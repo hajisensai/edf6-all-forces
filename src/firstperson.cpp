@@ -2470,71 +2470,102 @@ void DrawSelected(void* model,void* ctx,int pass,void* view) {
 }
 
 // --- A model drawn moved (render_offset.h) ---
-// The table the game thread writes (Set / Clear) and the render thread reads under its lock (shared): the model and its
-// move, the inverse kept beside it (the pose put back after the draw without a copy of the array: a rigid move's
-// inverse). kOffsetsMost rows; a model drawn moved is a support arrival's, a handful at once.
+// The table the game thread writes (Set / Clear) and the render thread reads under its lock (shared). A row is a vehicle
+// by identity (its address and its control block, the ObjRef's) and its model (+0xE40); a draw matches it only while
+// the drawn model's owner still is that object and not removed (ModelOwnerIs: a pooled address is not its identity, a
+// hull deleted by the native sync on a guest is matched no more from its delete on, before the arrival's own tick ends
+// the row). kOffsetsMost rows; a model drawn moved is a support arrival's, a handful at once.
 constexpr int kOffsetsMost=16;
-struct OffsetRow { const void* model; float move[16],back[16]; };
+struct OffsetRow { const void* model; const void* ctrl; float move[16]; };
 OffsetRow offsets[kOffsetsMost]{};
 int offsetCount=0;
 SRWLOCK offsetLock=SRWLOCK_INIT;
 std::atomic<int> offsetLive{0};   // rows set: the draws skip the lock while none
 thread_local int offsetDepth=0;    // a draw inside a moved model's draw: not moved twice
+// Each drawing thread's copy of the poses it moved (its own: the shadow and the colour passes may draw on other threads):
+// the poses as they were and as it wrote them, kMostInsts x kMostBones bones. Allocated on the thread's first moved draw.
+struct OffsetPoses { float before[kMostInsts][kMostBones*16]; float wrote[kMostInsts][kMostBones*16]; };
+thread_local OffsetPoses* offsetPoses=nullptr;
 // The translucent draw (AnimationModel slot 2 0x6C2C10, 4 arguments: the model, the context, and two of the draw's; H):
 // chained per vtable as a model of it is first moved.
 using TranslucentFn=void(__fastcall*)(void*,void*,void*,void*);
 constexpr unsigned kTranslucentDraw=0x6C2C10;
-constexpr std::size_t kTranslucentSlot=2,kTranslucentOwnPose=0x482;
+constexpr std::size_t kTranslucentSlot=2,kTranslucentOwnPose=0x482,kOffsetOwner=0xE40;
 struct HookedTranslucent { const void* vtable; TranslucentFn next; };
 HookedTranslucent translucent[8]{};
 int translucentCount=0;
 SRWLOCK translucentLock=SRWLOCK_INIT;
 
-void RigidInverse(const float* m,float* out) noexcept {
-    for(int i=0;i<3;++i)for(int j=0;j<3;++j)out[i*4+j]=m[j*4+i];
-    out[3]=out[7]=out[11]=0.0f;out[15]=1.0f;
-    for(int j=0;j<3;++j)out[12+j]=-(m[12]*out[j]+m[13]*out[4+j]+m[14]*out[8+j]);
-}
-// Every draw pose of `model`'s instances times `m` (p' = p x m on each bone's world matrix).
-void MovePoses(void* model,const float* m) noexcept {
-    unsigned char* insts[kMostInsts];
-    const int n=InstancesOf(static_cast<unsigned char*>(model),insts);
-    for(int k=0;k<n;++k) {
-        const auto count=At<std::int32_t>(insts[k],kInstCount);
-        float* const pose=At<float*>(insts[k],kInstPose);
-        if(!pose || count<=0 || count>kMostBones)continue;
-        const M4 move=MatrixAt(reinterpret_cast<const unsigned char*>(m));
-        for(std::int32_t i=0;i<count;++i) {
-            float* const p=pose+i*16;
-            const M4 moved=fpview::Mul(MatrixAt(reinterpret_cast<const unsigned char*>(p)),move);
-            std::memcpy(p,moved.m,64);
-        }
-    }
-}
-// While alive, `model` drawn where its row says: its poses moved on entry, put back on exit.
+// While alive, `model` drawn where its row says. The draw pose array ([inst+0x30]) is the game thread's: the vehicle's
+// update copies its bones' world matrices into it every step (0x1100F10 from slot 3 via 0x6C06A0; sazabi-re.md §2), and
+// the draw reads it in place (fp-render-re.md §2). So nothing is multiplied back after the draw (a rounding drift, and a
+// fresh copy the update wrote meanwhile turned into a wrong one): each bone is put back to what it was only while it
+// still holds what this draw wrote; a bone the update rewrote during the draw keeps the update's.
 class OffsetScope {
 public:
     explicit OffsetScope(void* model) noexcept {
         if(offsetLive.load(std::memory_order_acquire)<=0 || offsetDepth>0)return;
+        float move[16];
+        bool found=false;
         AcquireSRWLockShared(&offsetLock);
         for(int i=0;i<offsetCount;++i)if(offsets[i].model==model) {
-            std::memcpy(back_,offsets[i].back,sizeof back_);
-            __try { MovePoses(model,offsets[i].move);model_=model; } __except(EXCEPTION_EXECUTE_HANDLER){model_=nullptr;}
+            found=ModelOwnerIs(model,kOffsetOwner,offsets[i].ctrl);
+            if(found)std::memcpy(move,offsets[i].move,sizeof move);
             break;
         }
         ReleaseSRWLockShared(&offsetLock);
-        if(model_)++offsetDepth;
+        if(!found)return;
+        if(!offsetPoses)offsetPoses=static_cast<OffsetPoses*>(HeapAlloc(GetProcessHeap(),0,sizeof(OffsetPoses)));
+        if(!offsetPoses)return;
+        bool faulted=false;
+        __try { Move(static_cast<unsigned char*>(model),move); } __except(EXCEPTION_EXECUTE_HANDLER){faulted=true;}
+        if(faulted){PutBack();n_=0;return;}   // a model torn down under the draw: drawn as it is
+        if(n_>0)++offsetDepth;
     }
     ~OffsetScope() {
-        if(!model_)return;
+        if(n_<=0)return;
         --offsetDepth;
-        __try { MovePoses(model_,back_); } __except(EXCEPTION_EXECUTE_HANDLER){}
+        PutBack();
     }
     OffsetScope(const OffsetScope&)=delete;
     OffsetScope& operator=(const OffsetScope&)=delete;
 private:
-    void* model_=nullptr;
-    float back_[16]{};
+    void Move(unsigned char* model,const float* m) noexcept {
+        unsigned char* insts[kMostInsts];
+        const int count=InstancesOf(model,insts);
+        const M4 move=MatrixAt(reinterpret_cast<const unsigned char*>(m));
+        for(int k=0;k<count;++k) {
+            const auto bones=At<std::int32_t>(insts[k],kInstCount);
+            float* const pose=At<float*>(insts[k],kInstPose);
+            if(!pose || bones<=0 || bones>kMostBones)continue;
+            float* const before=offsetPoses->before[n_];
+            float* const wrote=offsetPoses->wrote[n_];
+            std::memcpy(before,pose,static_cast<std::size_t>(bones)*64);
+            for(std::int32_t i=0;i<bones;++i) {
+                const M4 moved=fpview::Mul(MatrixAt(reinterpret_cast<const unsigned char*>(before+i*16)),move);
+                std::memcpy(wrote+i*16,moved.m,64);
+            }
+            insts_[n_]=insts[k];poses_[n_]=pose;bones_[n_]=bones;++n_;
+            std::memcpy(pose,wrote,static_cast<std::size_t>(bones)*64);
+        }
+    }
+    void PutBack() noexcept { __try { Restore(); } __except(EXCEPTION_EXECUTE_HANDLER){} }
+    void Restore() noexcept {
+        for(int k=0;k<n_;++k) {
+            // The instance's array as it was moved (a model rebuilt in the draw: not touched).
+            if(At<float*>(insts_[k],kInstPose)!=poses_[k] || At<std::int32_t>(insts_[k],kInstCount)!=bones_[k])continue;
+            const float* const before=offsetPoses->before[k];
+            const float* const wrote=offsetPoses->wrote[k];
+            for(std::int32_t i=0;i<bones_[k];++i) {
+                float* const p=poses_[k]+i*16;
+                if(std::memcmp(p,wrote+i*16,64)==0)std::memcpy(p,before+i*16,64);
+            }
+        }
+    }
+    unsigned char* insts_[kMostInsts]{};
+    float* poses_[kMostInsts]{};
+    std::int32_t bones_[kMostInsts]{};
+    int n_=0;
 };
 TranslucentFn NextTranslucent(const void* model) noexcept {
     const void* vt=At<const void*>(model,0);
@@ -2848,8 +2879,13 @@ void FirstPersonCameraOverride(const void* camera,bool overridden) noexcept {
 
 void ResetFirstPerson() noexcept { session.fetch_add(1,std::memory_order_release); }
 namespace renderoffset {
-bool Set(const void* model,const float* move) noexcept {
-    if(!drawOk || !model || !move)return false;
+bool Set(const void* vehicle,const float* move) noexcept {
+    if(!drawOk || !vehicle || !move)return false;
+    const auto* const owner=static_cast<const unsigned char*>(vehicle);
+    if(!Readable(owner,kOffsetOwner+8) || !Readable(owner,kSelfCtrl+8))return false;
+    const void* const model=owner+kOffsetOwner;
+    const void* const ctrl=At<const void*>(owner,kSelfCtrl);
+    if(!ctrl)return false;
     void** const vt=At<void**>(model,0);
     // Its class's slot 1 must be the chained draw (every AnimationModel's, InstallFirstPerson; another class's: hooked now).
     if(!HookDrawOf(vt))return false;
@@ -2858,9 +2894,8 @@ bool Set(const void* model,const float* move) noexcept {
     if(At<unsigned char>(model,kTranslucentOwnPose) && !ownPoseTold) {
         ownPoseTold=true;Log("FP render offset: model %p draws its translucent parts from its own pose (+0x482): those drawn unmoved",model);
     }
-    OffsetRow row{model,{},{}};
+    OffsetRow row{model,ctrl,{}};
     std::memcpy(row.move,move,sizeof row.move);
-    RigidInverse(row.move,row.back);
     AcquireSRWLockExclusive(&offsetLock);
     int at=-1;
     for(int i=0;i<offsetCount;++i)if(offsets[i].model==model){at=i;break;}
@@ -2870,7 +2905,9 @@ bool Set(const void* model,const float* move) noexcept {
     ReleaseSRWLockExclusive(&offsetLock);
     return at>=0;
 }
-void Clear(const void* model) noexcept {
+void Clear(const void* vehicle) noexcept {
+    if(!vehicle)return;
+    const void* const model=static_cast<const unsigned char*>(vehicle)+kOffsetOwner;
     AcquireSRWLockExclusive(&offsetLock);
     for(int i=0;i<offsetCount;++i)if(offsets[i].model==model){offsets[i]=offsets[--offsetCount];break;}
     offsetLive.store(offsetCount,std::memory_order_release);

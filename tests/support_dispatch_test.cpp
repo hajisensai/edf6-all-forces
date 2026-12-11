@@ -407,9 +407,9 @@ int arrivalDrops=0,arrivalEmerges=0,arrivalSinks=0;
 bool SupportHeavyChuteReady() noexcept {return true;}
 bool ArrivalSkyClear(const float*) noexcept {return false;}
 bool ArrivalCloudAt(const float*) noexcept {return false;}
-void ArrivalDropBegin(unsigned char*,float,float,float,const float*) noexcept {++arrivalDrops;}
+bool ArrivalDropBegin(unsigned char*,float,float,float,const float*) noexcept {++arrivalDrops;return true;}
 void ArrivalEmergeBegin(unsigned char*) noexcept {++arrivalEmerges;}
-void ArrivalSinkBegin(unsigned char*) noexcept {++arrivalSinks;}
+bool ArrivalSinkBegin(unsigned char*) noexcept {++arrivalSinks;return true;}
 bool ArrivalSinking(const void*) noexcept {return arrivalSinks>0;}
 bool ArrivalSunk(const void*) noexcept {return arrivalSinks>0;}
 void ArrivalForget(const void*) noexcept {}

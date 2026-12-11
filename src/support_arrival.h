@@ -16,16 +16,22 @@ plugin_net::Channel ArrivalNetChannel() noexcept;
 void PreloadHeavyChute(bool wanted) noexcept;   // support_spawn.cpp PreloadSupportVehicles: `wanted` the mission takes ground hulls
 // A hull made high over `landing` (its ground point) for a paradrop: from now on it falls under its canopies (1..3 by
 // its half width / half length) and is set down there; `height` its height (m: the canopies hang from its roof).
-void ArrivalDropBegin(unsigned char* hull,float halfWidth,float halfLength,float height,const float* landing) noexcept;
+// False: refused (every arrival row holds a hull mid-arrival, logged) on the machine that runs the hull: the caller rolls
+// the hull back (never let fall unheld). A remote copy (moved by the native sync) is never refused: only its canopies.
+bool ArrivalDropBegin(unsigned char* hull,float halfWidth,float halfLength,float height,const float* landing) noexcept;
 // The drill transport made at its entry: drawn boring up out of the ground there (support_arrival_logic.h EmergeOffset),
-// held still and unhurt meanwhile, the ground broken open where it comes out.
+// held still and unhurt meanwhile, the ground broken open where it comes out. Refused (rows full, logged): drawn where
+// it stands at once.
 void ArrivalEmergeBegin(unsigned char* hull) noexcept;
-// The drill transport leaving: drawn boring down into the ground where it stands, held still and unhurt.
-void ArrivalSinkBegin(unsigned char* hull) noexcept;
+// The drill transport leaving: drawn boring down into the ground where it stands, held still and unhurt. False: refused
+// (rows full, logged): the caller deletes it where it stands.
+bool ArrivalSinkBegin(unsigned char* hull) noexcept;
 bool ArrivalSinking(const void* hull) noexcept;
-// Whether its sinking is over (drawn under the ground: its crew and then it may be deleted). Call ArrivalForget right
-// after the hull is deleted.
+// Whether its sinking is over (drawn under the ground: its crew and then it may be deleted). DeleteSupportVehicle calls
+// ArrivalForget before its delete; a hull deleted otherwise (a guest's native delete) has its row ended by ArrivalTick and
+// is never drawn moved from its delete on (render_offset.h: matched by identity).
 bool ArrivalSunk(const void* hull) noexcept;
+// Its row ended now, every undo of it done (protection flags given back, draw offset cleared, canopies freed).
 void ArrivalForget(const void* hull) noexcept;
 // Whether `hull` has arrived as it is seen: not falling (landed, or no drop of it), not boring out. Its AI starts after.
 bool ArrivalSettled(const void* hull) noexcept;

@@ -269,6 +269,9 @@ bool DeleteSupportVehicle(unsigned char* v) noexcept {
     for(auto& ref:created)if(ref.Is(v)) {
         // A transaction must remove its real crew first. Never destroy a player's occupied vehicle.
         for(unsigned seat=0;seat<SeatCount(v);++seat)if(SeatRider(SeatAt(v,seat))!=Rider::none)return false;
+        // Its arrival (support_arrival.h) ended first, while it still exists: its protection flags given back, its draw
+        // offset and canopies gone with it on every delete path of the plugin's.
+        ArrivalForget(v);
         if(!NativeDelete(v))return false;
         ref=ObjRef{};return true;
     }

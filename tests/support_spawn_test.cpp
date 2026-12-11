@@ -103,6 +103,7 @@ int snapshots=0;
 void SnapshotZwVehicles() noexcept { ++snapshots; }
 // support_arrival.cpp: the ground vehicles' canopy taken with them (support_arrival_test / selftest cover it).
 void PreloadHeavyChute(bool) noexcept {}
+void ArrivalForget(const void*) noexcept {}
 // support_firepower.cpp: an armed hull is marked before its setup, its firepower written after it.
 bool MarkSupportFirepower(unsigned char* v,supportlevel::Curve curve) noexcept {
     fixture::Check(v==fixture::object,"the made hull marked");
