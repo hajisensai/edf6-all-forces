@@ -19,9 +19,9 @@ namespace crew {
 bool SupportHeavyChuteReady() noexcept {return true;}
 bool ArrivalSkyClear(const float*) noexcept {return false;}
 bool ArrivalCloudAt(const float*) noexcept {return false;}
-void ArrivalDropBegin(unsigned char*,float,float,float,const float*) noexcept {}
+bool ArrivalDropBegin(unsigned char*,float,float,float,const float*) noexcept {return true;}
 void ArrivalEmergeBegin(unsigned char*) noexcept {}
-void ArrivalSinkBegin(unsigned char*) noexcept {}
+bool ArrivalSinkBegin(unsigned char*) noexcept {return true;}
 bool ArrivalSinking(const void*) noexcept {return false;}
 bool ArrivalSunk(const void*) noexcept {return true;}
 void ArrivalForget(const void*) noexcept {}

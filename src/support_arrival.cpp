@@ -47,6 +47,7 @@
 #include <cstring>
 
 namespace crew {
+int FaultLog(const char* where,const EXCEPTION_POINTERS* e) noexcept;   // jet.cpp
 
 namespace {
 using objref::Alive;
@@ -75,7 +76,17 @@ constexpr ULONGLONG kRetroOutMs=800;
 constexpr float kDrillBack=3.6f;
 // The ground opened where it comes out: radius and depth (m), its hull's half width and more.
 constexpr float kHoleRadius=5.5f,kHoleDepth=4.0f;
-constexpr int kRowsMost=12;
+// The rows: every hull in an arrival at once (a deployment's ground hulls and the Vehicler's resupplies seldom pass a
+// dozen). Full: a row only finishing (a landed hull's canopies settling, a sunk hull waiting for its delete) is ended
+// early; none such, the new arrival is refused (logged): a drop then fails its spawn on the machine that runs the hull
+// (support_dispatch.cpp BoardGround / zw_vehicle_dispatch.cpp ApplyDeliver roll it back), never a hull let fall unheld
+// nor another's row overwritten with its canopies, its draw offset and its protection flags left behind.
+constexpr int kRowsMost=48;
+// A drop stopped short (its body's sink under -0.2 m/s while -1 m/s or more was commanded) counts as down only after
+// kStallMs of it and with a corner of its footprint within kStallReach m of the ground (a roof's edge the centre ray
+// missed); stopped higher (an asleep body) it is driven on, logged once.
+constexpr ULONGLONG kStallMs=400;
+constexpr float kStallReach=1.5f;
 
 enum class Kind : std::uint8_t { none, drop, emerge, sink };
 struct Canopy { ObjRef obj; float lean[3]; float tilt; };
@@ -87,11 +98,11 @@ struct Row {
     float landing[3]{},halfWidth=0,halfLength=0,height=0;
     Canopy canopy[3]{};
     int canopies=0;
-    bool cut=false,measured=false,sunk=false,flagged=false,offset=false,broke=false;
+    bool cut=false,measured=false,sunk=false,flagged=false,offset=false,broke=false,stallTold=false,faulted=false;
     std::uint32_t flagsBefore=0;
     float cutRoof[3]{},cutFwd[3]{};
     float commanded=0.0f;
-    const void* model=nullptr;   // the model its draw offset was set on (cleared by it: the hull may be gone already)
+    ULONGLONG stallSince=0;
 };
 Row rows[kRowsMost]{};
 bool velocityOk=false,velocityChecked=false,offsetTold=false;
@@ -108,13 +119,20 @@ Row* RowOf(const void* hull) noexcept {
     for(auto& r:rows)if(r.kind!=Kind::none && r.hull.Is(hull))return &r;
     return nullptr;
 }
+void EndRow(Row& r,const char* why) noexcept;
+// Its row (an earlier one of the same hull ended first: every undo of it done), a free one, or one only finishing ended
+// early; nullptr when every row holds a hull mid-arrival (logged: the caller refuses the arrival).
 Row* NewRow(unsigned char* hull,Kind kind) noexcept {
     Row* r=RowOf(hull);
-    if(!r)for(auto& s:rows)if(s.kind==Kind::none){r=&s;break;}
+    if(r)EndRow(*r,"begun again");
+    else for(auto& s:rows)if(s.kind==Kind::none){r=&s;break;}
+    if(!r)for(auto& s:rows)
+        if((s.kind==Kind::drop && s.drop.phase==arrival::DropPhase::landed) || (s.kind==Kind::sink && s.sunk)) {
+            EndRow(s,"ended early: every arrival row taken");r=&s;break;
+        }
     if(!r) {
-        // Full: the oldest row's hull keeps what it is doing unseen (its canopies freed): never a hull dropped unheld for none.
-        for(auto& s:rows)if(!r || s.start<r->start)r=&s;
-        Log("ARRIVAL: %d rows taken: the oldest dropped",kRowsMost);
+        Log("ARRIVAL hull %p: every one of %d arrival rows holds a hull mid-arrival: this arrival refused",static_cast<void*>(hull),kRowsMost);
+        return nullptr;
     }
     *r=Row{};
     r->kind=kind;r->hull=ObjRef::Of(hull);r->start=r->last=GameMs();
@@ -149,18 +167,20 @@ void* Body(unsigned char* v) noexcept {
     void* const body=Readable(v+kChassisBody,8) ? At<void*>(v,kChassisBody) : nullptr;
     return body && Readable(body,0x100) ? body : nullptr;
 }
-// The machine that runs `v` gives its body this velocity and spin (world, m/s and rad/s).
-void Drive(unsigned char* v,const float* lin,const float* spin) noexcept {
-    if(!VelocityOk() || !OnlineRunsHere(v))return;
+// The machine that runs `v` gives its body this velocity and spin (world, m/s and rad/s). A fault in Havok's calls is
+// logged (FaultLog: its code and place) and marks the row faulted: ArrivalTick ends it (its hull let go to the physics).
+void Drive(Row& r,unsigned char* v,const float* lin,const float* spin) noexcept {
+    if(r.faulted || !VelocityOk() || !OnlineRunsHere(v))return;
     void* const body=Body(v);
     if(!body)return;
     __try {
         alignas(16) float l[4]={lin[0],lin[1],lin[2],0.0f},a[4]={spin[0],spin[1],spin[2],0.0f};
         reinterpret_cast<SetVecFn>(image+kSetLinVel)(body,l);
         reinterpret_cast<SetVecFn>(image+kSetAngVel)(body,a);
-    } __except(EXCEPTION_EXECUTE_HANDLER){}
+    } __except(FaultLog("ARRIVAL set velocity",GetExceptionInformation())){r.faulted=true;}
 }
-bool ReadVelocity(unsigned char* v,float* out) noexcept {
+bool ReadVelocity(Row& r,unsigned char* v,float* out) noexcept {
+    if(r.faulted)return false;
     void* const body=Body(v);
     if(!body)return false;
     __try {
@@ -168,7 +188,7 @@ bool ReadVelocity(unsigned char* v,float* out) noexcept {
         if(!now || !Readable(now,12))return false;
         out[0]=now[0];out[1]=now[1];out[2]=now[2];
         return std::isfinite(out[0]+out[1]+out[2]);
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    } __except(FaultLog("ARRIVAL read velocity",GetExceptionInformation())){r.faulted=true;return false;}
 }
 void Protect(Row& r,unsigned char* v,bool on) noexcept {
     if(!Readable(v+kFlags,4,true))return;
@@ -253,11 +273,25 @@ void Retro(const Row& r,const unsigned char* v,float level,ULONGLONG ms) noexcep
     NozzleFlames(v,m,4,size,levels,ms);
 }
 
+// The least ground clearance under its footprint's four corners (its half width and length along its own axes, from its
+// origin); kNoGround*: none seen.
+float FootprintClearance(const Row& r,const unsigned char* v) noexcept {
+    const float* m=reinterpret_cast<const float*>(v+kMatrix);
+    float least=1e9f;
+    for(int i=0;i<4;++i) {
+        const float sx=(i&1) ? r.halfWidth : -r.halfWidth,sz=(i&2) ? r.halfLength : -r.halfLength;
+        const float at[3]={m[12]+m[0]*sx+m[8]*sz,m[13]+m[1]*sx+m[9]*sz,m[14]+m[2]*sx+m[10]*sz};
+        const float clear=GroundClearance(at);
+        if(clear>kNoGround*0.5f && clear<least)least=clear;
+    }
+    return least;
+}
+
 // ---- The rows ----
 void EndRow(Row& r,const char* why) noexcept {
     unsigned char* const v=objref::Exists(r.hull) ? const_cast<unsigned char*>(static_cast<const unsigned char*>(r.hull.obj)) : nullptr;
     if(v)Protect(r,v,false);
-    if(r.offset){renderoffset::Clear(r.model);r.offset=false;}
+    if(r.offset){renderoffset::Clear(r.hull.obj);r.offset=false;}
     FreeCanopies(r);
     if(why)Log("ARRIVAL hull %p: %s",r.hull.obj,why);
     r=Row{};
@@ -270,11 +304,25 @@ void DropFrame(Row& r,unsigned char* v,ULONGLONG ms,float dt) noexcept {
         const auto before=r.drop.phase;
         const float vy=arrival::DropStep(r.drop,agl,dt);
         float vel[3]{};
-        const bool read=ReadVelocity(v,vel);
-        // Stopped on something the ray did not see (a roof's edge, its own origin over its tracks): down.
+        const bool read=ReadVelocity(r,v,vel);
+        // Down is the ground's clearance (DropStep: kLanded). Its body stopped while sinking was commanded is down too
+        // only when it stays stopped kStallMs with a footprint corner on something (a roof's edge the centre ray did
+        // not see); stopped higher it is not let go (an asleep body or one held by the world: driven on, logged once).
         // (The machine that drives it only: a guest's copy is moved by the native sync, its body's velocity not the fall's.)
-        if(read && OnlineRunsHere(v) && r.commanded< -1.0f && vel[1]> -0.2f && ms-r.start>1000 && r.drop.phase!=arrival::DropPhase::drogue)
-            r.drop=arrival::DropState{arrival::DropPhase::landed,0.0f};
+        const bool stalled=read && OnlineRunsHere(v) && r.commanded< -1.0f && vel[1]> -0.2f && r.drop.phase!=arrival::DropPhase::drogue;
+        if(!stalled)r.stallSince=0;
+        else if(!r.stallSince)r.stallSince=ms;
+        else if(ms-r.stallSince>=kStallMs) {
+            const float corner=FootprintClearance(r,v);
+            if(corner<=kStallReach) {
+                Log("ARRIVAL hull %p: stopped %.1f m over a footprint corner (%.0f m by its centre ray): down",static_cast<void*>(v),corner,agl);
+                r.drop=arrival::DropState{arrival::DropPhase::landed,0.0f};
+            } else if(!r.stallTold) {
+                r.stallTold=true;
+                Log("ARRIVAL hull %p: its body stopped %.0f m up (commanded %.1f m/s, has %.1f m/s): driven on",static_cast<void*>(v),
+                    agl,r.commanded,vel[1]);
+            }
+        }
         if(!r.measured && r.drop.phase==arrival::DropPhase::main && read && r.drop.vy>= -arrival::kMainSink-0.01f) {
             r.measured=true;
             Log("ARRIVAL hull %p: under the mains %.0f m up: commanded %.1f m/s, its body has %.1f m/s (drift %.1f m/s)",
@@ -289,7 +337,7 @@ void DropFrame(Row& r,unsigned char* v,ULONGLONG ms,float dt) noexcept {
             float up[3]={m[4],m[5],m[6]};Normalize(up);
             float spin[3];arrival::Upright(up,0.0f,spin);
             const float lin[3]={vx,vy,vz};
-            Drive(v,lin,spin);
+            Drive(r,v,lin,spin);
             r.commanded=vy;
         }
         if(arrival::MainsOut(r.drop))MoveCanopies(r,v);
@@ -297,7 +345,7 @@ void DropFrame(Row& r,unsigned char* v,ULONGLONG ms,float dt) noexcept {
         if(r.drop.phase==arrival::DropPhase::landed) {
             r.landedAt=ms;r.cut=true;r.cutAt=ms;
             Roof(r,v,r.cutRoof);Heading(v,r.cutFwd);
-            const float still[3]{};Drive(v,still,still);
+            const float still[3]{};Drive(r,v,still,still);
             // Its dust as it settles (gpufx: an impact of its mass at its touchdown speed).
             gpufx::CollapseEvent e{};
             std::memcpy(e.pos,pos,sizeof e.pos);e.ground=pos[1];e.kind=gpufx::CollapseKind::impact;
@@ -323,7 +371,7 @@ void DropFrame(Row& r,unsigned char* v,ULONGLONG ms,float dt) noexcept {
 void OffsetFrame(Row& r,unsigned char* v,const arrival::Offset& o) noexcept {
     float move[16];
     arrival::OffsetMatrix(reinterpret_cast<const float*>(v+kMatrix),o,kDrillBack,move);
-    if(renderoffset::Set(v+kModel,move)){r.offset=true;r.model=v+kModel;}
+    if(renderoffset::Set(v,move))r.offset=true;
     else if(!offsetTold){offsetTold=true;Log("ARRIVAL: the model draw hook is not in (first person off?): the drill transport is not drawn boring");}
 }
 void BreakGround(Row& r,unsigned char* v) noexcept {
@@ -343,7 +391,7 @@ void BreakGround(Row& r,unsigned char* v) noexcept {
 void BoreFrame(Row& r,unsigned char* v,ULONGLONG ms) noexcept {
     const ULONGLONG t=ms-r.start;
     const float still[3]{};
-    Drive(v,still,still);
+    Drive(r,v,still,still);
     Protect(r,v,true);
     DrillSpinFor(v,ms+500);
     if(r.kind==Kind::emerge) {
@@ -436,36 +484,40 @@ void ArrivalBreakGround(const float* centre,float radius,float depth) noexcept {
     TerrainMeltAt(centre,radius,depth);
 }
 
-void ArrivalDropBegin(unsigned char* hull,float halfWidth,float halfLength,float height,const float* landing) noexcept {
-    if(!hull || !landing)return;
+bool ArrivalDropBegin(unsigned char* hull,float halfWidth,float halfLength,float height,const float* landing) noexcept {
+    if(!hull || !landing)return false;
     Row* r=NewRow(hull,Kind::drop);
+    // A remote copy is moved by the native sync: without its row only its canopies are not drawn.
+    if(!r)return !OnlineRunsHere(hull);
     r->halfWidth=halfWidth;r->halfLength=halfLength;r->height=height;
     std::memcpy(r->landing,landing,sizeof r->landing);
     const float* pos=reinterpret_cast<const float*>(hull+kPosition);
     Log("ARRIVAL hull %p: paradropped from %.0f m over (%.0f,%.0f,%.0f), %d canopies%s",static_cast<void*>(hull),pos[1]-landing[1],
         landing[0],landing[1],landing[2],arrival::ChuteCount(halfWidth,halfLength),OnlineRunsHere(hull) ? "" : " (a remote copy: its canopies only)");
+    return true;
 }
 void ArrivalEmergeBegin(unsigned char* hull) noexcept {
     if(!hull)return;
     Row* r=NewRow(hull,Kind::emerge);
+    if(!r)return;   // drawn where it stands at once (logged)
     OffsetFrame(*r,hull,arrival::EmergeOffset(0));   // drawn under the ground from its first frame
     Log("ARRIVAL hull %p: boring out of the ground",static_cast<void*>(hull));
 }
-void ArrivalSinkBegin(unsigned char* hull) noexcept {
-    if(!hull || ArrivalSinking(hull))return;
-    NewRow(hull,Kind::sink);
+bool ArrivalSinkBegin(unsigned char* hull) noexcept {
+    if(!hull)return false;
+    if(ArrivalSinking(hull))return true;
+    if(!NewRow(hull,Kind::sink))return false;
     Log("ARRIVAL hull %p: boring down into the ground",static_cast<void*>(hull));
     // The host's withdrawal decides it (support_dispatch.cpp WithdrawGround): every guest is told to draw it too.
     if(plugin_net::Ready() && plugin_net::Host())SendSink(hull);
+    return true;
 }
 bool ArrivalSinking(const void* hull) noexcept { const Row* r=RowOf(hull);return r && r->kind==Kind::sink; }
 bool ArrivalSunk(const void* hull) noexcept { const Row* r=RowOf(hull);return r && r->kind==Kind::sink && r->sunk; }
 void ArrivalForget(const void* hull) noexcept {
-    Row* r=RowOf(hull);
-    if(!r)return;
-    if(r->offset){renderoffset::Clear(r->model);r->offset=false;}
-    FreeCanopies(*r);
-    *r=Row{};
+    // Every undo in one place (EndRow): its protection flags given back while it still exists, its draw offset cleared,
+    // its canopies freed.
+    if(Row* r=RowOf(hull))EndRow(*r,nullptr);
 }
 bool ArrivalSettled(const void* hull) noexcept {
     const Row* r=RowOf(hull);
@@ -488,6 +540,10 @@ bool ArrivalAircraftGone(const float* pos,const float* viewer,bool late) noexcep
     return gone>=arrival::kCloudGoneLeast && ArrivalCloudAt(pos);
 }
 bool ArrivalSkyClear(const float* at) noexcept {
+    // Its highest drop inside the Havok world: the broadphase is a cube of HavokHalf() a side from the origin, vertical too
+    // (0x11AD395: cinfo+0x90 / +0xA0 = -/+(3000, 3000, 3000), or BigWorld's 10000; docs/map-edge-re.md §3); a body past it
+    // is no longer simulated. Never so on the stock maps (their ground well under 2 km); a map that high is not dropped onto.
+    if(at[1]+arrival::kDropHighest>HavokHalf()-kArrivalRoom)return false;
     const float from[3]={at[0],at[1]+2.0f,at[2]},to[3]={at[0],at[1]+3000.0f,at[2]};
     float hit[3];return MapRay(from,to,hit)<0.0f;
 }
@@ -548,10 +604,14 @@ void ArrivalTick() noexcept {
         }
         const float dt=GameStep(ms-r.last);
         r.last=ms;
+        bool faulted=false;
         __try {
             if(r.kind==Kind::drop)DropFrame(r,v,ms,dt);
             else BoreFrame(r,v,ms);
-        } __except(EXCEPTION_EXECUTE_HANDLER){EndRow(r,"faulted: let go");}
+        } __except(FaultLog("ARRIVAL frame",GetExceptionInformation())){faulted=true;}
+        // A fault in its frame or in Havok's calls (logged with its code by FaultLog): its row ended, every undo done
+        // (its hull let go to the game's physics, drawn where it is, its protection given back).
+        if((faulted || r.faulted) && r.kind!=Kind::none)EndRow(r,"faulted: let go");
     }
 }
 void ResetArrivals() noexcept {

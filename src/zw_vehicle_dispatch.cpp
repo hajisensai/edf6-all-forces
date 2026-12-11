@@ -726,15 +726,20 @@ bool ApplyDeliver(std::uint64_t tx,const SupportPlan& plan,bool remote) noexcept
         if(objects[1].obj)DeleteSupportSoldier(objects[1]);
         DeleteSupportVehicle(vehicle);return false;
     }
-    if(arrival::IsDropPlan(hu.matrix[13],cu.matrix[13]))
-        if(const ZwVehicleSpec* v=ZwVehicleInfo(kind)) {
-            const float landing[3]={plan.target[0],cu.matrix[13],plan.target[2]};
-            ArrivalDropBegin(vehicle,v->halfWidth,v->halfLength,v->height,landing);
-        }
     if(!PvpAttachSupportPlan(plan,objects,2)) {
         Log("ZW DELIVER spawn %llu: not attached to its PvP owner: rolled back",static_cast<unsigned long long>(tx));
         PvpForgetSupportObject(objects[0]);PvpForgetSupportObject(objects[1]);
         DeleteSupportSoldier(objects[1]);DeleteSupportVehicle(vehicle);return false;
+    }
+    // Made high over the spot: its fall held from its first frame, else rolled back (never let fall unheld).
+    if(arrival::IsDropPlan(hu.matrix[13],cu.matrix[13])) {
+        const ZwVehicleSpec* v=ZwVehicleInfo(kind);
+        const float landing[3]={plan.target[0],cu.matrix[13],plan.target[2]};
+        if(!v || !ArrivalDropBegin(vehicle,v->halfWidth,v->halfLength,v->height,landing)) {
+            Log("ZW DELIVER spawn %llu: its paradrop not begun: rolled back",static_cast<unsigned long long>(tx));
+            PvpForgetSupportObject(objects[0]);PvpForgetSupportObject(objects[1]);
+            DeleteSupportSoldier(objects[1]);DeleteSupportVehicle(vehicle);return false;
+        }
     }
     *m=Made{};
     m->transaction=tx;m->serial=++serial;m->vehicle=objects[0];m->kind=kind;m->remote=remote;

@@ -1331,8 +1331,7 @@ void WithdrawGround(Deployment& deployed) noexcept {
     }
     auto& retired=deployed.retiredFrame[0];
     if(retired) {
-        if(DeleteSupportVehicle(hull)) {
-            ArrivalForget(hull);   // its sink's draw offset dropped with it (the model's address is free now)
+        if(DeleteSupportVehicle(hull)) {   // its arrival row ended with it (ArrivalForget)
             Log("SUPPORT deployment %llu: its vehicle withdrawn (deleted)",static_cast<unsigned long long>(deployed.id));
             deployed.withdrawing=false;return;
         }
@@ -1380,12 +1379,13 @@ void WithdrawGround(Deployment& deployed) noexcept {
         if(drill) {
             if(!there && !late)return;
             NpcPrepareVehicleRoutePost(hull,position,kVehicleDriverHold);
-            ArrivalSinkBegin(hull);
-            return;
+            if(ArrivalSinkBegin(hull))return;
+            Log("SUPPORT deployment %llu: its drill transport's sink refused (logged): removed where it is",static_cast<unsigned long long>(deployed.id));
+        } else {
+            if(!ArrivalOutOfSight(position,spec->height) && !late)return;
+            if(late)Log("SUPPORT deployment %llu: still in sight after %llu s withdrawing: removed where it is",
+                        static_cast<unsigned long long>(deployed.id),static_cast<unsigned long long>(kWithdrawMostMs/1000));
         }
-        if(!ArrivalOutOfSight(position,spec->height) && !late)return;
-        if(late)Log("SUPPORT deployment %llu: still in sight after %llu s withdrawing: removed where it is",
-                    static_cast<unsigned long long>(deployed.id),static_cast<unsigned long long>(kWithdrawMostMs/1000));
     }
     ClearSeated(deployed,0,hull);
     retired=GameFrame()+1;
@@ -1524,7 +1524,11 @@ bool BoardGround(Deployment& deployed,bool networked) noexcept {
             SupportVehicleKind kind{};SupportCrewMode mode{};
             const SupportVehicleSpec* spec=GroundCatalog(plan.catalogId,kind,mode) ? SupportVehicleInfo(kind) : nullptr;
             const float landing[3]={plan.units[i].matrix[12],plan.units[first].matrix[13],plan.units[i].matrix[14]};
-            if(spec)ArrivalDropBegin(vehicle,spec->halfWidth,spec->halfLength,spec->height,landing);
+            // Made high over its landing point: never left there unheld (no spec, or every arrival row taken: rolled back).
+            if(!spec || !ArrivalDropBegin(vehicle,spec->halfWidth,spec->halfLength,spec->height,landing)) {
+                Log("SUPPORT spawn %llu: its paradropped vehicle %u has no drop: rolled back",static_cast<unsigned long long>(deployed.id),i);
+                return false;
+            }
         }
     }
     return true;
@@ -2297,12 +2301,14 @@ void ArrivalTestCall() noexcept {
         unsigned char* v=objref::Exists(t.hull) ? static_cast<unsigned char*>(const_cast<void*>(t.hull.obj)) : nullptr;
         if(!v){t.sent=true;return;}
         if(!ArrivalSinking(v)) {
-            if(now-t.madeAt>=kArrivalTestHoldMs){ArrivalSinkBegin(v);Log("SUPPORT ArrivalTest 2: boring back down");}
+            if(now-t.madeAt<kArrivalTestHoldMs)return;
+            if(ArrivalSinkBegin(v)){Log("SUPPORT ArrivalTest 2: boring back down");return;}
+            t.sent=true;
+            Log("SUPPORT ArrivalTest 2: its sink refused: %s",DeleteSupportVehicle(v) ? "deleted" : "not deleted (occupied)");
             return;
         }
         if(!ArrivalSunk(v))return;
         const bool gone=DeleteSupportVehicle(v);
-        ArrivalForget(v);
         t.sent=true;
         Log("SUPPORT ArrivalTest 2: sunk, %s",gone ? "deleted" : "not deleted (occupied)");
         return;

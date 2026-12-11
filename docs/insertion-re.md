@@ -79,7 +79,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址都是 RVA。置信度：**H** = 指�
 
 ## 4.5 载具入场（2026-12-12）
 
-地面载具的伞降、钻地运兵车的钻出 / 下钻、乘员出生即坐车与离场删除线见 `support-deployment.md`「入场 / 离场动画」。逆向要点（待实机核）：底盘刚体 `vehicle+0x1698`，`SetLinearVelocity 0x11B18F0` / `SetAngularVelocity 0x11B1760`（签名在 `zw_hover.cpp`）；CarBase 预更新 `0x673A40` 读回线速度再写，因此插件写的速度能穿过它的一步（TankBase 路径未读，首次伞降会记录「指令 vs 实测」下沉速度）；画面偏移靠 AnimationModel vtable `0x17C4030` slot1 `0x6BF9F0` / slot2 `0x6C2C10` 前后改写 `inst+0x30` 骨骼姿态（slot2 在 `model+0x482` 非 0 时自行重建姿态，偏移不生效，会记一行日志）。
+地面载具的伞降、钻地运兵车的钻出 / 下钻、乘员出生即坐车与离场删除线见 `support-deployment.md`「入场 / 离场动画」。逆向要点（待实机核）：底盘刚体 `vehicle+0x1698`，`SetLinearVelocity 0x11B18F0` / `SetAngularVelocity 0x11B1760`（签名在 `zw_hover.cpp`）；CarBase 预更新 `0x673A40` 读回线速度再写，因此插件写的速度能穿过它的一步（TankBase 路径未读，首次伞降会记录「指令 vs 实测」下沉速度）；画面偏移靠 AnimationModel vtable `0x17C4030` slot1 `0x6BF9F0` / slot2 `0x6C2C10` 前后改写 `inst+0x30` 骨骼姿态（绘制在渲染线程，姿态数组由游戏线程载具更新 `0x1100F10` 写：改前存副本，改后只还原仍等于自己写入值的骨骼；slot2 在 `model+0x482` 非 0 时自行重建姿态，偏移不生效，会记一行日志）。Havok 宽相竖直范围同水平 ±3000 m（`0x11AD395` 写 ±(3000,3000,3000)），伞降最高 800 m 远在其内。
 
 ## 5. 未做：地下地图用钻地坦克送兵
 
