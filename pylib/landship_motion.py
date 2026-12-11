@@ -68,6 +68,7 @@ def _repeat(phase, seconds, source):
 
 class Rig:
     def __init__(self, folder, shift):
+        self.folder = folder
         root = Path(folder) / 'anims/Live/Content'
         vehicle = root / 'Vehicles/Ground/GR036_ldbs1/Animation'
         boss = root / 'Animation/A_Boss/GR036_ldbs1'
@@ -100,6 +101,8 @@ class Rig:
             bone.local[12:15] = list(pivot - self.origin)
             bone.inv_bind = mdb.inverse_affine(mdb.bind_world(md)[bone.index])
             bone.kind, bone.bounded = 3, 1
+        import landship_airlift
+        landship_airlift.bind(md, body, self.shift)
         self.indices = {name: mdb.bone_named(md, name) for name in self.pivots}
 
     def skin(self, part, uv, default):
@@ -134,7 +137,11 @@ class Rig:
             b.half = [*(np.ptp(local, axis=0) / 2), 1.]
         if uv == '4' and np.any(assigned < 0):
             raise ValueError('Unbound main track geometry')
-        return [((int(idx), 1.0),) if idx >= 0 else rest for idx, rest in zip(assigned, default)]
+        skins = [((int(idx), 1.0),) if idx >= 0 else rest for idx, rest in zip(assigned, default)]
+        if uv == '2':
+            import landship_airlift
+            return landship_airlift.skin_thrusters(part, skins, self.model, self.folder, self.shift)
+        return skins
 
     def _lids(self, tracks, phase, state):
         for name, (pivot, clips) in self.hatches.items():

@@ -17,7 +17,7 @@ def build(game, glb, dds, out, ac8=None):
     if out.exists() and any(out.iterdir()):
         raise ValueError('--out must be empty')
     files, report = land_battleship.build(game, glb, dds, ac8)
-    files.update(mission.mission_files(game))
+    files.update(mission.mission_files(game, airlift=bool(ac8)))
     files[mission.PLUGIN] = (Path(__file__).resolve().parents[1] / 'build/tools/EDF6LandBattleship.dll').read_bytes()
     files[mission.MANIFEST] = mission.manifest(files)
     for path, raw in sorted(files.items()):

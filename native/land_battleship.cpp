@@ -9,6 +9,7 @@
 #include "edf/layout.h"
 #include "edf/memory.h"
 #include "../src/map_floor.h"
+#include "landship_flight.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -158,7 +159,9 @@ void FitAxle(unsigned char* physics,const unsigned char* world,const float* pare
     for(const auto& q:contacts)support=(std::max)(support,q.y-pose[1]*q.x-pose[9]*q.z);
     if(std::abs(support-pose[13])>8.f)return;
     // Margin for the gaps between samples and the projected footprint on slopes.
-    pose[13]=support+.065f;
+    // Both forward pairs cross convex crests. Tips between the ray samples
+    // reached 3-8 mm below the terrain with the common 65 mm allowance.
+    pose[13]=support+(along>0.f?.085f:.065f);
     // Write the same pose into both spaces. The next animation evaluation can
     // rebuild the world matrix from this local without losing ground contact.
     float local[16]{};
@@ -174,6 +177,108 @@ void FitAxle(unsigned char* physics,const unsigned char* world,const float* pare
     edf::Put<int>(record,8,1);
 }
 
+struct Drop {
+    unsigned char* owner{};
+    unsigned first{};
+    float base[16]{};
+    int bones[35]{};
+    unsigned char* records{};
+} drop;
+
+void TransformBone(unsigned char* records,int index,const float* base,const float* local) {
+    if(index<0)return;
+    auto* rec=records+index*kStride;
+    const auto parent=edf::At<std::uint32_t>(rec,0x10);
+    if(parent>=static_cast<unsigned>(index))return;
+    const auto* p=reinterpret_cast<float*>(records+parent*kStride+kWorld);
+    float world[16]{},relative[16]{};
+    world[15]=relative[15]=1.f;
+    for(int i=0;i<4;++i)for(int j=0;j<3;++j) {
+        world[4*i+j]=i==3 ? base[12+j] : 0.f;
+        for(int k=0;k<3;++k)world[4*i+j]+=local[4*i+k]*base[4*k+j];
+    }
+    for(int i=0;i<4;++i)for(int j=0;j<3;++j)
+        for(int k=0;k<3;++k)
+            relative[4*i+j]+=(world[4*i+k]-(i==3?p[12+k]:0.f))*p[4*j+k];
+    std::memcpy(rec+kLocal,relative,sizeof(relative));
+    std::memcpy(rec+kWorld,world,sizeof(world));
+    edf::Put<int>(rec,8,1);
+}
+
+void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float* m,
+             float t,const landship::Flight& f) {
+    using Index=int(__fastcall*)(void*,const std::wstring*);
+    if(records!=drop.records) {
+        static const std::wstring names[]={L"ls_flight",L"ls_sling",L"ls_flame",
+            L"ls_L1_01",L"ls_L1_02",L"ls_L1_03",L"ls_L1_Cover",L"ls_L1_Unit",
+            L"ls_L2_01",L"ls_L2_02",L"ls_L2_03",L"ls_L2_Cover",L"ls_L2_Unit",
+            L"ls_R1_01",L"ls_R1_02",L"ls_R1_03",L"ls_R1_Cover",L"ls_R1_Unit",
+            L"ls_R2_01",L"ls_R2_02",L"ls_R2_03",L"ls_R2_Cover",L"ls_R2_Unit",
+            L"ls_prop_0_1",L"ls_prop_0_2",L"ls_prop_0_3",L"ls_prop_0_4",
+            L"ls_prop_1_1",L"ls_prop_1_2",L"ls_prop_1_3",L"ls_prop_1_4",
+            L"ls_prop_2_1",L"ls_prop_2_2",L"ls_prop_2_3",L"ls_prop_2_4"};
+        for(int i=0;i<35;++i) {
+            const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&names[i]);
+            drop.bones[i]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
+        }
+        drop.records=records;
+    }
+    for(int i=0;i<35;++i) {
+        float local[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+        const float* base=m;
+        if(i<2 || i>=23) {
+            base=drop.base;
+            local[13]=96.f+landship::altitude;
+            local[14]=f.plane;
+            if(i>=23) {
+                constexpr float hubs[]={42.230515f,21.182015f,-21.181585f,-42.230085f};
+                const int p=i-23;
+                const float angle=33.f*t+.67f*static_cast<float>(p);
+                local[0]=local[5]=std::cos(angle);
+                local[1]=std::sin(angle);local[4]=-local[1];
+                local[12]=hubs[p%4];local[13]+=17.608543f;
+                local[14]+=24.265674f+146.f*static_cast<float>(p/4-1);
+            }
+            if(i==1)local[5]=f.cable;
+            if(t>100.f || (i==1 && f.cable==0.f)) {
+                local[0]=local[1]=local[4]=local[5]=local[10]=0.f;
+                local[14]=0.f;
+            }
+        } else if(i==2) {
+            local[13]=15.55f;
+            local[5]=f.flame*(1.f+.055f*std::sin(28.f*t));
+            if(f.flame==0.f)local[0]=local[10]=0.f;
+        } else {
+            const int group=(i-3)/5, part=(i-3)%5;
+            const float side=group<2?1.f:-1.f,dir=group%2?-1.f:1.f;
+            constexpr float x[]={17.5f,17.5f,22.f,14.5f,19.5f};
+            constexpr float z[]={57.5f,66.5f,61.5f,63.f,62.5f};
+            local[12]=side*(x[part]+(part==3?0.f:11.f*f.swing));
+            local[13]=(part==3?17.5f:part==4?24.f:22.f)+.048125f;
+            local[14]=dir*z[part]+(dir<0?.5f:0.f)-28.287f;
+            if(part==3) {
+                const float a=-side*1.45f*f.covers;
+                local[0]=local[5]=std::cos(a);
+                local[1]=std::sin(a);local[4]=-local[1];
+            } else if(part<3) {
+                const float a=dir*1.5707963f*f.swing;
+                local[5]=local[10]=std::cos(a);
+                local[6]=std::sin(a);local[9]=-local[6];
+            }
+            if(t>=29.f) {
+                // Restore the model's normal body animation after the arrival.
+                auto* rec=drop.bones[i]<0?nullptr:records+drop.bones[i]*kStride;
+                if(!rec)continue;
+                const auto parent=edf::At<std::uint32_t>(rec,0x10);
+                if(parent>=static_cast<unsigned>(drop.bones[i]))continue;
+                base=reinterpret_cast<const float*>(records+parent*kStride+kWorld);
+                local[13]-=152.965f;
+            }
+        }
+        TransformBone(records,drop.bones[i],base,local);
+    }
+}
+
 void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
     auto* owner=skeleton-kSkeleton;
     auto* physics=edf::At<unsigned char*>(image,kPhysics);
@@ -181,12 +286,48 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
     const auto* world=holder ? holder+0x20 : nullptr;
     const bool active=LandShip(owner) && !edf::At<unsigned char>(owner,edf::kDead) &&
         edf::Readable(world,0x28) && edf::At<void*>(world,0)==image+0x18BC9C0;
-    if(active)GroundHull(physics,world,m);
+    const bool flying=active && reinterpret_cast<KeyFn>(image+kFindKey)(owner+0xA0,L"edf6vc_airlift");
+    float t=0.f;
+    landship::Flight flight{};
+    if(flying) {
+        const auto tick=edf::At<unsigned>(physics,0xCE0);
+        if(drop.owner!=owner || tick<drop.first) {
+            drop={};
+            drop.owner=owner;drop.first=tick;
+            std::memcpy(drop.base,m,sizeof(drop.base));
+            const float norm=std::hypot(m[8],m[10]);
+            if(norm>.001f)SetSlope(drop.base,m[10]/norm,m[8]/norm,0.f,0.f);
+        }
+        t=static_cast<float>(tick-drop.first)/60.f;
+        flight=landship::sample(t);
+        if(t<=landship::touchdown+.05f) {
+            std::memcpy(m,drop.base,sizeof(drop.base));
+            m[12]+=m[8]*flight.ship;m[14]+=m[10]*flight.ship;
+            // Fade the actual ground pose in over the last metres of descent.
+            const float blend=1.f-landship::ease(flight.height/12.f);
+            if(blend>0.f) {
+                float ground[16];
+                std::memcpy(ground,m,sizeof(ground));GroundHull(physics,world,ground);
+                for(int j=0;j<15;++j)m[j]+=(ground[j]-m[j])*blend;
+            }
+            m[13]+=flight.height;
+        } else {
+            GroundHull(physics,world,m);
+            // The shoes retain their own contact planes. Only the sprung hull
+            // settles and rebounds, and only immediately after touchdown.
+            const float since=t-landship::touchdown;
+            if(since<2.f)m[13]-=.8f*std::exp(-3.1f*since)*std::sin(7.f*since);
+        }
+    } else if(active)GroundHull(physics,world,m);
     reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kPose)(skeleton,m);
     if(!active)return;
     auto* records=edf::At<unsigned char*>(skeleton,0x10);
     const auto count=edf::At<std::size_t>(skeleton,0x20);
     if(!records || count>256 || !edf::Readable(records,count*kStride,true))return;
+    if(flying) {
+        Visuals(skeleton,records,count,m,t,flight);
+        if(t<landship::touchdown-.15f)return;
+    }
     using IndexFn=int(__fastcall*)(void*,const std::wstring*);
     const auto index=reinterpret_cast<IndexFn>(image+kBoneIndex);
     static const std::wstring names[]={L"ls_axle_1",L"ls_axle_2",L"ls_axle_3",L"ls_axle_4"};
@@ -200,13 +341,17 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
         FitAxle(physics,world,reinterpret_cast<float*>(records+parent*kStride+kWorld),record,centres[i]);
     }
 }
+void __fastcall BeginHull(unsigned char* skeleton,float* m) {
+    if(drop.owner==skeleton-kSkeleton)drop={};
+    PlaceHull(skeleton,m);
+}
 } // namespace
 
 extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     info->infoVersion=PluginInfo::MaxInfoVer;
     info->name="EDF6 Land Battleship Support";
-    info->version=PLUG_VER(1,2,0,0);
+    info->version=PLUG_VER(1,3,0,0);
     image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
     constexpr unsigned char assignment[]={0xBA,0x01,0x00,0x00,0x00,0x48,0x8B,0xCE};
     if(!image || std::memcmp(image+kPartAssignment-sizeof(assignment),assignment,sizeof(assignment)))return false;
@@ -220,6 +365,7 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
        && !changed)return false;
     // Once the first call is installed the module must remain loaded.
     for(const auto call:kPoseCalls)
-        edf::RedirectCall(image+call,image+kPose,reinterpret_cast<void*>(&PlaceHull),changed);
+        edf::RedirectCall(image+call,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
+                          reinterpret_cast<void*>(&PlaceHull),changed);
     return true;
 }

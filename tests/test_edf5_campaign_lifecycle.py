@@ -143,6 +143,12 @@ class CampaignLifecycleTests(unittest.TestCase):
         mission = campaign.land_battleship_mission
         script = mission.mission_script().decode('utf-8-sig')
         self.assertIn(f'CreateFriend("{mission.SPAWN}", shipResource', script)
+        self.assertLess(script.index('CreatePlayer('), script.index('CreateFriend('))
+        self.assertLess(script.index('Quake('), script.index('battleship.SetAiRoute('))
+        self.assertLess(script.index('battleship.SetAiRoute('), script.index('ObjectGroup first'))
+        self.assertNotIn('SceneEffect_FugitiveDust', mission.mission_script(False).decode())
+        self.assertEqual(script.count('CreateEventObject2('), len(mission.FOOTPRINTS))
+        self.assertEqual(script.count('DeleteObject(dust'), len(mission.FOOTPRINTS))
         self.assertNotIn('while (battleship.IsAlive())', script)
         self.assertIn('while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0)', script)
         self.assertEqual(script.count('SupportWave(battleship,'), 3)

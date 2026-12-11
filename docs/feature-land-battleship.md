@@ -2,9 +2,13 @@
 
 在全军出击的测试场任务包选择「陆地战舰支援」。玩家从我方战舰侧面出发，一同迎击三波入侵者。关卡使用 M045 平原和原生要塞路线。敌群全部消灭后结算。
 
+动画版开场可自由移动。三架大型运输机分别吊住舰首、中段和舰尾，以 36 米/秒飞越平原。第 12 秒脱钩时，飞机继续平飞，战舰继承水平速度。再过 3 秒，四组推进器向下喷射，让舰体在第 24 秒着陆。悬挂回弹、喷口收回后，战舰才沿原路线推进，第一波敌人随即出现。这段空降是为 EDF6 设计的演出。
+
 ## 构建与安装
 
 输入为一号舰 GR036 的完整高精度 GLB 和 AC8_LandBattleships.7z 的解压目录。构建器读取其中的 `anims/Live/Content` 和 `static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/SM_GR036_ldb1_Body_All.glb`。构建环境需要 NumPy、SciPy、Pillow 和项目的 edf6cmpl.dll。
+
+空降版还读取同目录的 `Thruster/Model` 部件，以及项目模型库中的 `c130/transport.obj`、贴图和材质。运输机采用本地 FlightGear C-130 模型的 4.3 倍比例。三机编队用于进场演出，没有独立载具碰撞。未提供 `--ac8` 的静态版本保留地面开场。
 
 ```powershell
 cmake --build build --target edf6cmpl EDF6LandBattleship

@@ -441,6 +441,9 @@ def build(game, path, source_dds=None, ac8=None):
         textures, slots = _textures(scene, source_dds)
     print('Packing hull meshes', flush=True)
     hull = _mesh(skeleton, HULL_BONE, host, host_mesh, geometry, slots, rig, material_names)
+    if rig:
+        import landship_airlift
+        hull = landship_airlift.transports(hull, host, host_mesh, textures, shift)
     stats = []
     models = model_lod.lods(hull, (model_lod.Level(0.47, 2.0), model_lod.Level(0.16, 5.0)), stats=stats)
     issues = model_lod.check_lods(hull, models)
@@ -480,6 +483,8 @@ def build(game, path, source_dds=None, ac8=None):
         game_object_durability=6500.0,
         game_object_camera_setting=[[0.0, 120.0, -175.0], [0.0, 280.0, -430.0]],
     )
+    if rig:
+        stock['edf6vc_airlift'] = 1
     files[_object(KEY)] = sgo.write_depth_first(version, dict(sorted(stock.items())))
     audit(files)
     return files, {'triangles': int(len(scene.triangles)), 'size_m': (hi - lo).tolist(),
@@ -537,6 +542,12 @@ def audit(files):
             if any(md.name_of(b.name).startswith('BN_') for b in md.bones):
                 from landship_motion import validate
                 validate(files[app_key(am[1])], md)
+            if parent.get('edf6vc_airlift') == 1:
+                import landship_airlift
+                landship_airlift.validate(md)
+                for lod in models[1:]:
+                    landship_airlift.validate(mdb.mdb_read(next(f.data for f in archive.files
+                                                                if f.name.lower() == lod.lower())))
             continue
         muzzle, fire, effect, _ = config['battery_config']
         locators = {loc.name: loc for i, loc in mab_legacy.mab_locators(am[2]) if i == 0}
