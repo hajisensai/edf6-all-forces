@@ -512,9 +512,9 @@ C130_FILES = {f'EDF6VC_C130_{m.upper()}.MRAB': m for m in ('gunship', 'transport
 # The support's air carrier (pylib/helicarrier_model.py ARCHIVE: the support carriers' Helicarrier): made from the model
 # pack's folder too.
 HELICARRIER_FILE = 'EDF6VC_HELICARRIER.MRAB'
-# The support calls' real aircraft (pylib/real_jet_model.py FILES, archive -> model: the A-10, F-22, F-14 and F/A-18F the
+# The support calls' real aircraft (pylib/real_jet_model.py FILES, archive -> model: the A-10, J-20, MiG-31 and J-16 the
 # strike jet, fighter, interceptor and multirole fly): made from the model pack's folder too.
-REALJET_FILES = {f'EDF6VC_REALJET_{m.upper()}.MRAB': m for m in ('a10', 'f22', 'f14', 'fa18f')}
+REALJET_FILES = {f'EDF6VC_REALJET_{m.upper()}.MRAB': m for m in ('a10', 'j20', 'mig31', 'j16')}
 # The Arsenal Bird (pylib/salvo_model.py MODELS, vcobjects.SALVO_MODEL: the salvo and the Arsenal carrier) and its M101
 # drone (vcobjects.M101_MODEL; tools/make_jets.py writes both): made from the model pack's folder too.
 SALVO_FILE = 'EDF6VC_SALVO_INTERCEPTOR.MRAB'
@@ -750,13 +750,16 @@ NOZZLE_EXITS: dict[str | None, tuple[ExitBox, bool]] = {    # (box, mirrored: a 
     # little wider in z than its rim for the half floats the positions are stored in (7.8 mm steps at |z| 8 m):
     #  - the A-10: the round ends of its two engine pods high on the rear fuselage, their lips at z -4.56 (1.16 m across,
     #    centred x 1.45, y 2.0);
-    #  - the F-22: its two flat two-dimensional nozzles, their openings (x 0.15 .. 1.14, y 0.64 .. 1.19) at z -6.84;
-    #  - the F-14: the round ends of its engines, far apart under the tail, their rims at z -8.72 (0.77 m across);
-    #  - the F/A-18F: its two round nozzles close together, their rims at z -8.18 .. -8.20 (0.65 m across).
+    #  - the J-20: its two round nozzles between the tail booms, their rims at z -9.60 (0.82 m across, centred x 0.70,
+    #    y 1.06; the deeper rings at -9.46 .. -9.57 their throat);
+    #  - the MiG-31: its two big round nozzles side by side, their rims at z -11.33 .. -11.34 (1.32 m across, centred
+    #    x 0.72, y 1.50);
+    #  - the J-16: its two round nozzles far apart under the tails, their rims at z -8.96 (1.11 m across, centred
+    #    x 1.12 / -1.21: the model is not quite symmetric about its centred box).
     'EDF6VC_REALJET_A10.MRAB': (((0.8, 2.1), (1.35, 2.65), (-4.575, -4.545)), True),
-    'EDF6VC_REALJET_F22.MRAB': (((0.12, 1.15), (0.6, 1.25), (-6.89, -6.79)), True),
-    'EDF6VC_REALJET_F14.MRAB': (((1.0, 1.9), (0.85, 1.75), (-8.75, -8.70)), True),
-    'EDF6VC_REALJET_FA18F.MRAB': (((0.13, 0.85), (0.8, 1.6), (-8.207, -8.17)), True),
+    'EDF6VC_REALJET_J20.MRAB': (((0.25, 1.15), (0.6, 1.5), (-9.61, -9.59)), True),
+    'EDF6VC_REALJET_MIG31.MRAB': (((0.05, 1.4), (0.8, 2.2), (-11.35, -11.32)), True),
+    'EDF6VC_REALJET_J16.MRAB': (((0.5, 1.85), (0.05, 1.3), (-8.975, -8.945)), True),
 }
 CARRIER_FILE = 'EDF6VC_CARRIER.MRAB'
 CARRIER_SGO = 'V508_TRANSPORT.SGO'   # the stock transport whose model (x MODELS[CARRIER_FILE].scale) the carrier wears

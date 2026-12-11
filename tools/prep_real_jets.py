@@ -1,15 +1,17 @@
 """Developer-only: the support calls' four jets in real aircraft (docs/feature-support-jet-models.md §9; the user,
-2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」) out of four Sketchfab models (SOURCES: bohmerang's
-"... - Free" series, CC BY-NC-SA 4.0: SOURCE.txt) into the model folder the installer builds them from
+2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」, then 「来个歼-20、歼-16之类的？苏联的或者说俄罗斯的也来一个」)
+out of four Sketchfab models (SOURCES; their licences: SOURCE.txt) into the model folder the installer builds them from
 (pylib/real_jet_model.py):
 
     <models>/real_jets/<model>.obj / .mtl     one aircraft in game space and metres (+Y up, +Z the nose, +X its left),
                                               standing on its lowest point, centred on x and z; one OBJ object (its
-                                              hull), two materials: <model> (the airframe) and <model>_glass
-    <models>/real_jets/<material>_df.png      its colour (the source's base colour texture; the glass a flat dark tint)
-    <models>/real_jets/<material>_nm.png      its normal map in the game's (DirectX) green (the source's, flipped; the
-                                              glass flat)
-    <models>/real_jets/<material>_rml.png     R roughness, G metal, B 0 (the source's metallic-roughness map)
+                                              hull), one material per source material kept (<model>_m<k>) and its glass
+                                              (<model>_glass)
+    <models>/real_jets/<material>_df.png      its colour (the source's base colour texture, or its flat colour; the
+                                              glass a flat dark tint of the source's)
+    <models>/real_jets/<material>_nm.png      its normal map in the game's (DirectX) green (the source's, flipped where
+                                              it is OpenGL's: Source.green; flat without one)
+    <models>/real_jets/<material>_rml.png     R roughness, G metal, B 0 (the source's metallic-roughness map or factors)
     <models>/real_jets/real_jets.json         every model's bones, materials, size, triangles and source
     <models>/real_jets/SOURCE.txt             where they came from
 
@@ -18,12 +20,14 @@
 The downloads folder holds one folder per model (SOURCES' folder), each with the model's Sketchfab download as
 model.glb (the glTF binary the download API gives, read as data by pylib/gltf.py: nothing in it runs).
 
-Flying, not parked: every source has its landing gear twice, down (its "landingOn" / "gearOn" node) and stowed with its
-doors shut ("landingOff" / "gearOff"): the stowed one is kept, the gear down, its lights, the cockpit interior and the
-HUD glass are left out (the canopy is drawn opaque: the game's hull material is; DROP). Canopy and light covers become
-the glass material, a dark tint of the source's glass colour. The sources' frame: +x the nose, +y up, +z the right
-wing, in decimetres (each source's span and length match the real aircraft's at 0.1: SIZE); game space (x, y, z) =
-(-z, y, x) x 0.1 (a rotation: windings kept).
+Flying, not parked: the landing gear is left out. The A-10 (bohmerang's series) has it twice, down ("landingOn") and
+stowed with its doors shut ("landingOff"): the stowed one is kept, by node (Source.keep). mgg8's J-20 and MiG-31 have it
+down only, in the same meshes as the rest: every connected piece wholly inside a gear box (Source.gear, source space:
+wheels, legs, open doors) is left out, the wells stay open under the belly. andertan's J-16 has none. The cockpit
+interior, HUD glass and navigation lights are left out (Source.keep / drop); canopies are drawn opaque (the game's hull
+material is), a dark tint of the source's glass colour. Each source's own frame and units are turned into game space
+by a rotation and a uniform scale (Source.nose, Source.scale: windings kept); each is held to the real aircraft's span
+and length (Source.span, Source.length).
 """
 from __future__ import annotations
 
@@ -31,20 +35,25 @@ import io
 import json
 import os
 import re
+import struct
 import sys
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, field
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 DEV_MODELS = r'D:\APP\edf6-models'
 OUT_SUBDIR = 'real_jets'
 MANIFEST = 'real_jets.json'
-SCALE = 0.1           # m per source unit
 SLACK = 0.3           # m: a model's span and length against the real aircraft's
 GLASS_SHADE = 0.18    # the opaque glass: the source's glass colour x this, + GLASS_FLOOR
 GLASS_FLOOR = 0.02
 GLASS_ROUGH, GLASS_METAL = 40, 90
 FLAT = 16             # px: a flat map's side
+PALETTE_BELOW = 16    # px: a map this thin is a palette strip (_png)
+PALETTE = 4
+
+Box = tuple[tuple[float, float, float], tuple[float, float, float]]
 
 
 @dataclass(frozen=True)
@@ -57,30 +66,45 @@ class Source:
     span: float       # m: the real aircraft's span and length (Wikipedia's specifications), what the model must match
     length: float
     triangles: int    # the source's, all of it
-    keep: str         # regex on the mesh's node name: kept (else dropped)
-    glass: str        # regex on the kept node names drawn as glass
-    green: str = 'up'     # its normal map's green (texfile_accel.directx_normals): glTF's, but the A-10's is DirectX's
+    nose: str         # the source axis its nose points along ('x': +x, game = (-z, y, x); 'z': +z, game = (x, y, z))
+    scale: float      # m per source unit
+    green: str = 'up'                       # its normal maps' green (texfile_accel.directx_normals)
+    keep: str = ''                          # regex on a mesh's node name: kept (else dropped); '' every node
+    glass: frozenset[int] = frozenset()     # source materials drawn as the opaque glass
+    drop: frozenset[int] = frozenset()      # source materials left out (lights, a HUD's glow)
+    gear: tuple[Box, ...] = field(default=())   # source-space boxes: a piece wholly inside one is left out
+    mirror_gear: bool = True                # each gear box stands for its twin at -x too
 
 
-# Nodes: '<prefix>-airframe_0', '-canopy_1', '-cockpit_2', '-hud_3', '-instrGlass_4', '-landingOff_5', '-landingOn_6',
-# '-landingOnLight_7', '-rails_7' (the pylons; the F/A-18F's span is its wing's, 13.05 m, without the tip launchers' 13.62), the F-14's '-gearOff' / '-gearOn' / '-refuelOff' (its probe stowed).
 SOURCES = {
+    # bohmerang's series: nodes '<prefix>-airframe_0', '-canopy_1', '-cockpit_2', '-hud_3', '-instrGlass_4',
+    # '-landingOff_5', '-landingOn_6', '-landingOnLight_7'; decimetres, +x the nose.
     'a10': Source('sketchfab_a10', 'f297968397534b59bd41fe989497ffcb', 'A-10 Thunderbolt II - Free',
                   'https://sketchfab.com/3d-models/a-10-thunderbolt-ii-free-f297968397534b59bd41fe989497ffcb',
-                  'Fairchild Republic A-10 Thunderbolt II', 17.53, 16.26, 47944,
-                  r'-(airframe|canopy|instrGlass|landingOff)_\d+$', r'-(canopy|instrGlass)_\d+$', 'down'),
-    'f22': Source('sketchfab_f22', '508de5c48845456bb033fb267ebe1d1e', 'F-22 Raptor - Fighter Jet - Free',
-                  'https://sketchfab.com/3d-models/f-22-raptor-fighter-jet-free-508de5c48845456bb033fb267ebe1d1e',
-                  'Lockheed Martin F-22 Raptor', 13.56, 18.92, 41072,
-                  r'-(airframe|canopy|instrGlass|landingOff)_\d+$', r'-(canopy|instrGlass)_\d+$'),
-    'f14': Source('sketchfab_f14', '497f77c311b5411d9b567d8707a81c33', 'F-14 Tomcat - Fighter Jet - Free',
-                  'https://sketchfab.com/3d-models/f-14-tomcat-fighter-jet-free-497f77c311b5411d9b567d8707a81c33',
-                  'Grumman F-14 Tomcat (wings spread)', 19.55, 19.1, 43154,
-                  r'-(airframe|canopyFr|instrGlass|gearOff|refuelOff)_\d+$', r'-(canopyFr|instrGlass)_\d+$'),
-    'fa18f': Source('sketchfab_fa18f', '447caa975f534554a83f70f0877b73fb', 'Boeing F/A-18F Super Hornet - Free',
-                  'https://sketchfab.com/3d-models/boeing-fa-18f-super-hornet-free-447caa975f534554a83f70f0877b73fb',
-                    'Boeing F/A-18F Super Hornet', 13.05, 18.31, 49910,
-                    r'-(airframe|canopy|instrGlass|landingOff|rails)_\d+$', r'-(canopy|instrGlass)_\d+$'),
+                  'Fairchild Republic A-10 Thunderbolt II', 17.53, 16.26, 47944, 'x', 0.1, green='down',
+                  keep=r'-(airframe|canopy|instrGlass|landingOff)_\d+$', glass=frozenset({1}), drop=frozenset({2, 3})),
+    # mgg8's: metres, +z the nose, the gear down. Materials: 0-2 the paint (top / side / bottom), 3 / 5 the details,
+    # 4 the canopy, 6-8 the engines' paint, 9 / 10 the navigation lights.
+    'j20': Source('sketchfab_j20_mgg8', '28275101534249d98fecfdfdce221921', 'Chengdu J-20 — 62103',
+                  'https://sketchfab.com/3d-models/chengdu-j-20-62103-28275101534249d98fecfdfdce221921',
+                  'Chengdu J-20', 13.0, 21.2, 88769, 'z', 1.0,
+                  glass=frozenset({4}), drop=frozenset({9, 10}),
+                  gear=(((-0.35, 0.0, 3.7), (0.45, 1.6, 6.3)),       # the nose gear, its doors
+                        ((1.0, 0.0, -3.3), (2.0, 1.95, -1.1)))),     # a main gear, its doors
+    # Materials: 0 / 4 the details, 1-3 the paint, 5 / 6 the navigation lights, 7 the canopy.
+    'mig31': Source('sketchfab_mig31_mgg8', '8a12484bc1e745ffb59f7326b7e70c1d', 'Mikoyan-Gurevich MiG-31BM — RF-92379',
+                    'https://sketchfab.com/3d-models/mikoyan-gurevich-mig-31bm-rf-92379-8a12484bc1e745ffb59f7326b7e70c1d',
+                    'Mikoyan MiG-31BM', 13.46, 22.69, 113029, 'z', 1.0,
+                    glass=frozenset({7}), drop=frozenset({5, 6}),
+                    gear=(((-0.35, 0.0, 2.7), (0.35, 1.65, 4.15)),        # the nose gear, its doors
+                          ((1.45, 0.0, -4.45), (2.2, 1.75, -2.2)),        # a main gear (two wheels in tandem)
+                          ((1.0, 0.5, -1.1), (1.65, 1.55, 0.25)))),       # its doors
+    # andertan's: +x the nose, 29.86 units long (the J-16's 21.9 m), no gear. Materials: 0 the paint, 1 / 4 black,
+    # 2 the tails' markings, 3 the canopy, 5 the HUD's glow.
+    'j16': Source('sketchfab_j16_andertan', '2b950f910677457fbb52b6096f81e70b', 'Shenyang J16 "Hidden Dragon"',
+                  'https://sketchfab.com/3d-models/shenyang-j16-hidden-dragon-2b950f910677457fbb52b6096f81e70b',
+                  'Shenyang J-16', 14.7, 21.9, 14392, 'x', 21.9 / 29.86,
+                  glass=frozenset({3}), drop=frozenset({5})),
 }
 
 
@@ -109,90 +133,175 @@ def mesh_nodes(g: dict) -> list[str]:
     return out
 
 
+def read_first_uvs(glb: str):  # noqa: ANN201 - gltf.Scene
+    """pylib/gltf.py read of `glb` with every map on the second UVs left out (mgg8's normal and metal-rough maps lie on
+    them; pylib/gltf.py reads TEXCOORD_0 only): the material then has its factors, its normals flat."""
+    import gltf
+    g, binary = gltf._container(glb)
+    dropped = 0
+    for m in g.get('materials', []):
+        pbr = m.get('pbrMetallicRoughness', {})
+        for holder, key in ((m, 'normalTexture'), (m, 'occlusionTexture'), (pbr, 'metallicRoughnessTexture')):
+            if holder.get(key, {}).get('texCoord', 0) != 0:
+                del holder[key]
+                dropped += 1
+    if not dropped:
+        return gltf.read(glb)
+    _req(binary is not None, f'{glb}: not a .glb')
+    js = json.dumps(g).encode('utf-8')
+    js += b' ' * (-len(js) % 4)
+    bn = binary + b'\0' * (-len(binary) % 4)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'model.glb')
+        with open(path, 'wb') as h:
+            h.write(struct.pack('<III', 0x46546C67, 2, 28 + len(js) + len(bn)) + struct.pack('<II', len(js), 0x4E4F534A)
+                    + js + struct.pack('<II', len(bn), 0x004E4942) + bn)
+        return gltf.read(path)
+
+
 def build(src: Source, glb: str) -> dict:
-    """{'positions' (n, 3) game space, 'normals', 'uvs' (top-left origin), 'tris' (m, 3), 'glass' (m,) bool,
-    'airframe' (the source's airframe material), 'glass_colour', 'extras', 'size'}."""
+    """{'positions' (n, 3) game space, 'normals', 'uvs', 'tris' (m, 3), 'material' (m,) source material per triangle,
+    'materials' (the source's), 'size', 'gear' (triangles left out as gear)}."""
     import numpy as np
     import gltf
-    s = gltf.read(glb)
+    import prep_glb_model
+    s = read_first_uvs(glb)
     g, _bin = gltf._container(glb)
     _req(len(s.triangles) == src.triangles and s.uvs is not None and s.normals is not None,
          f'{glb}: {len(s.triangles)} triangles: not the {src.title} this was made for ({src.triangles})')
-    names = mesh_nodes(g)
-    _req(s.mesh is not None and len(names) == int(s.mesh.max()) + 1, f'{glb}: mesh nodes {names}')
-    keep = np.array([bool(re.search(src.keep, names[k])) for k in s.mesh])
-    glass = np.array([bool(re.search(src.glass, names[k])) for k in s.mesh])
-    airframes = sorted({int(m) for m in s.material[keep & ~glass]})
-    _req(len(airframes) == 1 and s.materials[airframes[0]].texture is not None,
-         f'{glb}: the kept airframe in materials {airframes}, not one textured one')
-    glass_mats = sorted({int(m) for m in s.material[glass]})
-    _req(len(glass_mats) == 1, f'{glb}: the glass in materials {glass_mats}')
+    keep = ~np.isin(s.material, list(src.drop))
+    if src.keep:
+        names = mesh_nodes(g)
+        _req(s.mesh is not None and len(names) == int(s.mesh.max()) + 1, f'{glb}: mesh nodes {names}')
+        keep &= np.array([bool(re.search(src.keep, names[k])) for k in s.mesh])
+    gear = 0
+    if src.gear:
+        boxes = [(np.array(a), np.array(b)) for a, b in src.gear]
+        if src.mirror_gear:
+            boxes += [(np.array([-b[0], a[1], a[2]]), np.array([-a[0], b[1], b[2]])) for a, b in boxes]
+        sel = np.flatnonzero(keep)
+        piece = prep_glb_model.pieces(s.triangles[sel], s.positions)
+        for k in range(int(piece.max()) + 1):
+            tri = sel[piece == k]
+            Q = s.positions[np.unique(s.triangles[tri])]
+            lo, hi = Q.min(0), Q.max(0)
+            if any((a <= lo).all() and (hi <= b).all() for a, b in boxes):
+                keep[tri] = False
+                gear += len(tri)
+        _req(gear > 0, f'{src.real}: no piece inside its gear boxes')
     T = s.triangles[keep]
     used = np.unique(T)
     remap = np.full(len(s.positions), -1, dtype=np.int64)
     remap[used] = np.arange(len(used))
-    P = s.positions[used]
-    # game (x, y, z) = (-z, y, x) x SCALE: the nose (+x) forward (+z), the right wing (+z) to the right (-x)
-    P = np.stack([-P[:, 2], P[:, 1], P[:, 0]], 1) * SCALE
-    N = s.normals[used]
-    N = np.stack([-N[:, 2], N[:, 1], N[:, 0]], 1)
+    P, N = s.positions[used], s.normals[used]
+    if src.nose == 'x':   # game (x, y, z) = (-z, y, x): the nose (+x) forward (+z), a rotation
+        P = np.stack([-P[:, 2], P[:, 1], P[:, 0]], 1)
+        N = np.stack([-N[:, 2], N[:, 1], N[:, 0]], 1)
+    else:
+        _req(src.nose == 'z', f'{src.real}: nose {src.nose!r}')
+    P = P * src.scale
     lo, hi = P.min(0), P.max(0)
     P = P - np.array([(lo[0] + hi[0]) / 2.0, lo[1], (lo[2] + hi[2]) / 2.0])
     size = P.max(0) - P.min(0)
     _req(abs(size[0] - src.span) < SLACK and abs(size[2] - src.length) < SLACK,
          f'{src.real}: {size[0]:.2f} m across, {size[2]:.2f} m long, not {src.span} x {src.length}')
-    base = s.materials[glass_mats[0]].base[:3]
-    return {'positions': P, 'normals': N, 'uvs': s.uvs[used], 'tris': remap[T], 'glass': glass[keep],
-            'airframe': s.materials[airframes[0]], 'glass_colour': tuple(GLASS_FLOOR + GLASS_SHADE * c for c in base),
-            'extras': s.extras, 'size': [round(float(v), 3) for v in size]}
+    return {'positions': P, 'normals': N, 'uvs': s.uvs[used], 'tris': remap[T], 'material': s.material[keep],
+            'materials': s.materials, 'size': [round(float(v), 3) for v in size], 'gear': gear}
 
 
-def write(folder: str, model: str, made: dict) -> dict:
-    """<model>.obj / .mtl and its materials' maps; its manifest entry."""
+def _png(rgb, path: str) -> None:  # noqa: ANN001 - numpy array
+    """`rgb` as a PNG; a palette strip (mgg8's 128 x 4 / 256 x 4 colour tables, one colour per texel) blown up PALETTE
+    times, nearest, so that each of the game's 4 x 4 compression blocks holds one colour (pylib/real_jet_model.py
+    compresses the colour as BC7, the roughness / metal as DXT1: a block's colours would bleed into each other)."""
+    import numpy as np
+    from PIL import Image
+    if min(rgb.shape[:2]) < PALETTE_BELOW:
+        rgb = np.repeat(np.repeat(rgb, PALETTE, 0), PALETTE, 1)
+    Image.fromarray(rgb, 'RGB').save(path)
+
+
+def write_material(folder: str, name: str, mat, glass: bool, green: str) -> list[int]:  # noqa: ANN001 - gltf.Material
+    """<name>_df / _nm / _rml.png of one source material; its colour map's size."""
     import numpy as np
     from PIL import Image
     import pbr_maps
     import texfile_accel
-    glass = f'{model}_glass'
-    lines = [f'# {model}: tools/prep_real_jets.py from the Sketchfab "{SOURCES[model].title}" '
-             f'(uid {SOURCES[model].uid}, CC BY-NC-SA 4.0)', f'mtllib {model}.mtl']
-    for p in made['positions']:
-        lines.append(f'v {p[0]:.5f} {p[1]:.5f} {p[2]:.5f}')
-    for uv in made['uvs']:
-        lines.append(f'vt {uv[0]:.6f} {1.0 - uv[1]:.6f}')
-    for n in made['normals']:
-        lines.append(f'vn {n[0]:.5f} {n[1]:.5f} {n[2]:.5f}')
+    base = [min(1.0, max(0.0, c)) for c in mat.base[:3]]
+    if glass:
+        tint = tuple(int(round(255 * (GLASS_FLOOR + GLASS_SHADE * c) ** (1 / 2.2))) for c in base)
+        Image.new('RGB', (FLAT, FLAT), tint).save(os.path.join(folder, f'{name}_df.png'))
+        Image.new('RGB', (FLAT, FLAT), (128, 128, 255)).save(os.path.join(folder, f'{name}_nm.png'))
+        Image.new('RGB', (FLAT, FLAT), (GLASS_ROUGH, GLASS_METAL, 0)).save(os.path.join(folder, f'{name}_rml.png'))
+        return [FLAT, FLAT]
+    if mat.texture is not None:
+        with Image.open(io.BytesIO(mat.texture)) as im:
+            rgb = np.asarray(im.convert('RGB'), dtype=np.float64)
+        if any(c < 1.0 for c in base):   # the base colour factor multiplies the texture (linear: on its sRGB, ^2.2)
+            rgb = 255.0 * ((rgb / 255.0) ** 2.2 * np.array(base)) ** (1 / 2.2)
+        df = np.clip(np.round(rgb), 0, 255).astype(np.uint8)
+    else:
+        df = np.full((FLAT, FLAT, 3), [int(round(255 * c ** (1 / 2.2))) for c in base], dtype=np.uint8)
+    _png(df, os.path.join(folder, f'{name}_df.png'))
+    if mat.normal is not None:
+        with Image.open(io.BytesIO(mat.normal)) as im:
+            nrm = np.asarray(im.convert('RGB'))
+        _png(texfile_accel.directx_normals(nrm, green, f'{name} normal map'), os.path.join(folder, f'{name}_nm.png'))
+    else:
+        Image.new('RGB', (FLAT, FLAT), (128, 128, 255)).save(os.path.join(folder, f'{name}_nm.png'))
+    _png(pbr_maps.roughness_metal(mat), os.path.join(folder, f'{name}_rml.png'))
+    return [int(df.shape[1]), int(df.shape[0])]
+
+
+def write(folder: str, model: str, made: dict) -> dict:
+    """<model>.obj / .mtl and its materials' maps; its manifest entry."""
+    src = SOURCES[model]
+    mats = sorted({int(k) for k in made['material']})
+    names = {k: f'{model}_glass' if k in src.glass else f'{model}_m{k}' for k in mats}
+    _req(len(set(names.values())) == len(mats) or len(src.glass) > 1, f'{model}: material names {names}')
+    lines = [f'# {model}: tools/prep_real_jets.py from the Sketchfab "{src.title}" (uid {src.uid})', f'mtllib {model}.mtl']
+    lines += [f'v {p[0]:.5f} {p[1]:.5f} {p[2]:.5f}' for p in made['positions']]
+    lines += [f'vt {uv[0]:.6f} {1.0 - uv[1]:.6f}' for uv in made['uvs']]
+    lines += [f'vn {n[0]:.5f} {n[1]:.5f} {n[2]:.5f}' for n in made['normals']]
     lines.append(f'o {model}')
-    for material, sel in ((model, ~made['glass']), (glass, made['glass'])):
-        lines.append(f'usemtl {material}')
-        for t in made['tris'][sel]:
+    out_names: list[str] = []
+    for name in dict.fromkeys(names.values()):
+        lines.append(f'usemtl {name}')
+        sel = [k for k in mats if names[k] == name]
+        for t in made['tris'][[int(m) in sel for m in made['material']]]:
             a, b, c = (int(k) + 1 for k in t)
             lines.append(f'f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}')
+        out_names.append(name)
     with open(os.path.join(folder, f'{model}.obj'), 'w', encoding='utf-8', newline='\n') as h:
         h.write('\n'.join(lines) + '\n')
     with open(os.path.join(folder, f'{model}.mtl'), 'w', encoding='utf-8', newline='\n') as h:
-        h.write(f'newmtl {model}\nmap_Kd {model}_df.png\n\nnewmtl {glass}\nmap_Kd {glass}_df.png\n')
-    mat = made['airframe']
-    with Image.open(io.BytesIO(mat.texture)) as im:
-        im.convert('RGB').save(os.path.join(folder, f'{model}_df.png'))
-        side = im.size
-    _req(mat.normal is not None and mat.metal_rough is not None, f'{model}: its airframe has no normal or metal-rough map')
-    with Image.open(io.BytesIO(mat.normal)) as im:
-        rgb = np.asarray(im.convert('RGB'))
-    # glTF says OpenGL's green (up), as the F-22's, F-14's and F/A-18F's are (texfile_accel.green_down_score -0.46,
-    # -0.17, -0.37); the A-10's is baked in DirectX's (+0.44): each source's own way (Source.green), held to the measure
-    Image.fromarray(texfile_accel.directx_normals(rgb, SOURCES[model].green, f'{model} normal map'), 'RGB').save(
-        os.path.join(folder, f'{model}_nm.png'))
-    Image.fromarray(pbr_maps.roughness_metal(mat), 'RGB').save(os.path.join(folder, f'{model}_rml.png'))
-    colour = tuple(int(round(255 * min(1.0, c) ** (1 / 2.2))) for c in made['glass_colour'])
-    Image.new('RGB', (FLAT, FLAT), colour).save(os.path.join(folder, f'{glass}_df.png'))
-    Image.new('RGB', (FLAT, FLAT), (128, 128, 255)).save(os.path.join(folder, f'{glass}_nm.png'))
-    Image.new('RGB', (FLAT, FLAT), (GLASS_ROUGH, GLASS_METAL, 0)).save(os.path.join(folder, f'{glass}_rml.png'))
-    src = SOURCES[model]
-    return {'bones': {model: {'parent': None, 'pivot': [0.0, 0.0, 0.0]}}, 'materials': [model, glass],
-            'size': made['size'], 'polygons': int(len(made['tris'])), 'texture': list(side), 'aircraft': src.real,
-            'source': {'url': src.url, 'uid': src.uid, 'title': src.title,
-                       'author': made['extras'].get('author', '?'), 'license': made['extras'].get('license', '?')}}
+        h.write(''.join(f'newmtl {n}\nmap_Kd {n}_df.png\n\n' for n in out_names))
+    sizes = {}
+    for k in mats:
+        if names[k] not in sizes:
+            sizes[names[k]] = write_material(folder, names[k], made['materials'][k], k in src.glass, src.green)
+    meta = read_meta(model)
+    return {'bones': {model: {'parent': None, 'pivot': [0.0, 0.0, 0.0]}}, 'materials': out_names,
+            'size': made['size'], 'polygons': int(len(made['tris'])), 'gear_left_out': made['gear'], 'textures': sizes,
+            'aircraft': src.real,
+            'source': {'url': src.url, 'uid': src.uid, 'title': src.title, 'author': meta['author'],
+                       'license': meta['license']}}
+
+
+_META: dict[str, dict] = {}
+
+
+def read_meta(model: str) -> dict:
+    return _META[model]
+
+
+def load_meta(downloads: str, model: str) -> None:
+    """The download's sketchfab_meta.json (the API's record, data): its author and licence."""
+    with open(os.path.join(downloads, SOURCES[model].folder, 'sketchfab_meta.json'), encoding='utf-8') as h:
+        m = json.load(h)
+    _req(m.get('uid') == SOURCES[model].uid, f'{model}: its download is uid {m.get("uid")}, not {SOURCES[model].uid}')
+    lic = m.get('license')
+    _META[model] = {'author': f"{m['user']['displayName']} ({m['user']['profileUrl']})",
+                    'license': lic.get('label', '?') if isinstance(lic, dict) else str(lic)}
 
 
 def source_text(manifest: dict) -> str:
@@ -206,14 +315,14 @@ def source_text(manifest: dict) -> str:
   Licence: {s['license']}
 """)
     return ("""Real aircraft models used by EDF6VehicleCrew (free, non-commercial mod): the support calls' strike jet (A-10),
-fighter (F-22), interceptor (F-14) and multirole (F/A-18F).
+fighter (J-20), interceptor (MiG-31) and multirole (J-16).
 
 """ + '\n'.join(rows) + """
 Downloaded 2026-12-11 through the Sketchfab download API (glTF binary).
-Changes: the landing gear down, its lights, the cockpit interior and the HUD glass left out (the gear stowed, its doors
-shut, as the sources have it too); canopy and light covers drawn as opaque dark glass; scaled from decimetres to
-metres, turned nose-forward, stood on the lowest point and centred; normal maps flipped to DirectX green; converted to
-the game's model format by the mod's installer, which adds its bones, exhaust points and collision.
+Changes: the landing gear down, the cockpit interior, the HUD glass and the navigation lights left out (the A-10's gear
+stowed, as its source has it too); canopies drawn as opaque dark glass; maps on the second UV set dropped; scaled to
+metres, turned nose-forward, stood on the lowest point and centred; normal maps flipped to DirectX green where needed;
+converted to the game's model format by the mod's installer, which adds its bones, exhaust points and collision.
 Made by tools/prep_real_jets.py.
 """)
 
@@ -225,13 +334,17 @@ def main(argv: list[str]) -> int:
     out_root = argv[1] if len(argv) > 1 else DEV_MODELS
     folder = os.path.join(out_root, OUT_SUBDIR)
     os.makedirs(folder, exist_ok=True)
+    stale = [f for f in os.listdir(folder) if f.endswith(('.obj', '.mtl', '.png'))]
+    for f in stale:   # a model folder this tool made before (other models, other materials): made afresh
+        os.remove(os.path.join(folder, f))
     manifest: dict = {'models': {}}
     for model, src in SOURCES.items():
+        load_meta(argv[0], model)
         made = build(src, os.path.join(argv[0], src.folder, 'model.glb'))
         manifest['models'][model] = write(folder, model, made)
         print(model, json.dumps({k: v for k, v in manifest['models'][model].items() if k not in ('bones', 'source')}))
     with open(os.path.join(folder, MANIFEST), 'w', encoding='utf-8', newline='\n') as h:
-        json.dump(manifest, h, indent=1)
+        json.dump(manifest, h, indent=1, ensure_ascii=False)
     with open(os.path.join(folder, 'SOURCE.txt'), 'w', encoding='utf-8', newline='\n') as h:
         h.write(source_text(manifest))
     return 0

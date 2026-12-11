@@ -378,10 +378,10 @@ void Loadout() {
     wchar_t bad[kFileMost];wcscpy_s(bad,fa);bad[std::wcslen(L"EDF6VC_LO_INTERCEPTOR_")]=L'G';
     Check(!VariantOfFile(bad,VehicleBody::interceptor,nullptr),"loadout: not hex: no");
     Check(!VariantOfFile(L"EDF6VC_LO_INTERCEPTOR_0123.SGO",VehicleBody::interceptor,nullptr) &&
-          !VariantOfFile(L"EDF6VC_DN_SUPPORT_INTERCEPTOR.SGO",VehicleBody::interceptor,nullptr),"loadout: other names: no");
+          !VariantOfFile(L"EDF6VC_REALJET_SUPPORT_INTERCEPTOR.SGO",VehicleBody::interceptor,nullptr),"loadout: other names: no");
     // Rows: stock first, the current loadout next, the rest in the list's order, the current one not twice, other bodies'
     // and other files skipped.
-    const wchar_t* names[]={L"EDF6VC_DN_SUPPORT_INTERCEPTOR.SGO",fc,ft,fa,fb,fb};
+    const wchar_t* names[]={L"EDF6VC_REALJET_SUPPORT_INTERCEPTOR.SGO",fc,ft,fa,fb,fb};
     const auto nameOf=[&](int i) noexcept {return names[i];};
     const auto stateOf=[&](const wchar_t* f) noexcept {return !std::wcscmp(f,fb) ? State::next : State::ready;};
     Row rows[kRowsMost]{};

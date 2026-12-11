@@ -152,13 +152,13 @@ inline constexpr Boardable kBoardable[]={
     {Body::xmAttack,Airframe::wing,Arm::none,Wing("xmAttack",MarkOf(Body::xmAttack),Npc(jet::Role::multirole),aero::kFA18,5.0f),kCatchPlayerFighter,kXmCatch},
     {Body::xmHeavyAttack,Airframe::wing,Arm::none,Wing("xmHeavyAttack",MarkOf(Body::xmHeavyAttack),Npc(jet::Role::multirole),aero::kFA18,7.0f),kCatchPlayerFighter,kXmCatch},
     {Body::xmBomber,Airframe::wing,Arm::none,Wing("xmBomber",MarkOf(Body::xmBomber),Npc(jet::Role::strike),aero::kA10,10.0f),kCatchPlayerFighter,kXmCatch},
-    // The support calls' aircraft (jet_internal.h Body::sup*: the Dreadnought models, 28 / 29 / 18 x 30 / 30 m across), each
-    // flown as its kind; caught by a player jet (no twin of its own): the strike jet's the player strike jet, the others' the
-    // player fighter.
-    {Body::supStrike,Airframe::wing,Arm::none,Wing("supStrike",MarkOf(Body::supStrike),Npc(jet::Role::strike),aero::kA10,14.0f),kCatchPlayerStrike,kSupportCatch},
-    {Body::supFighter,Airframe::wing,Arm::none,Wing("supFighter",MarkOf(Body::supFighter),Npc(jet::Role::fighter),aero::kF16,14.0f),kCatchPlayerFighter,kSupportCatch},
-    {Body::supInterceptor,Airframe::wing,Arm::none,Wing("supInterceptor",MarkOf(Body::supInterceptor),Npc(jet::Role::interceptor),aero::kF15,15.0f),kCatchPlayerFighter,kSupportCatch},
-    {Body::supMultirole,Airframe::wing,Arm::none,Wing("supMultirole",MarkOf(Body::supMultirole),Npc(jet::Role::multirole),aero::kFA18,15.0f),kCatchPlayerFighter,kSupportCatch},
+    // The support calls' aircraft (jet_internal.h Body::sup*: the real A-10, J-20, MiG-31 and J-16, 17.6 / 13.0 / 13.5 /
+    // 14.7 m across), each flown as its kind; caught by a player jet (no twin of its own): the strike jet's the player strike
+    // jet, the others' the player fighter.
+    {Body::supStrike,Airframe::wing,Arm::none,Wing("supStrike",MarkOf(Body::supStrike),Npc(jet::Role::strike),aero::kA10,9.0f),kCatchPlayerStrike,kSupportCatch},
+    {Body::supFighter,Airframe::wing,Arm::none,Wing("supFighter",MarkOf(Body::supFighter),Npc(jet::Role::fighter),aero::kF16,7.0f),kCatchPlayerFighter,kSupportCatch},
+    {Body::supInterceptor,Airframe::wing,Arm::none,Wing("supInterceptor",MarkOf(Body::supInterceptor),Npc(jet::Role::interceptor),aero::kF15,7.0f),kCatchPlayerFighter,kSupportCatch},
+    {Body::supMultirole,Airframe::wing,Arm::none,Wing("supMultirole",MarkOf(Body::supMultirole),Npc(jet::Role::multirole),aero::kFA18,7.5f),kCatchPlayerFighter,kSupportCatch},
     // The support's C-130s (jet_internal.h Body::transportPlane, Body::c130Gunship: 40 m across, 30 m long): the paratroop
     // plane flown as the strike jet, the AC-130 flown and crewed as the gunship.
     {Body::transportPlane,Airframe::wing,Arm::none,Wing("transportPlane",MarkOf(Body::transportPlane),Npc(jet::Role::strike),aero::kC130,20.0f),kCatchPlayerStrike,kC130Catch},

@@ -1,10 +1,11 @@
 """The support calls' real aircraft (docs/feature-support-jet-models.md §9; the user, 2026-12-11: 「召唤的飞机换成现实的那种
-飞机，不要用无畏舰的那几个」): the strike jet an A-10, the fighter an F-22, the interceptor an F-14, the multirole an F/A-18F,
-each an archive EDF6VC_REALJET_<MODEL>.MRAB built at install from the model folder tools/prep_real_jets.py makes out of
-four Sketchfab models (CC BY-NC-SA 4.0: the folder's SOURCE.txt; never in the repository) and the player's own Root.cpk.
+飞机，不要用无畏舰的那几个」, then 「来个歼-20、歼-16之类的？苏联的或者说俄罗斯的也来一个」): the strike jet an A-10, the
+fighter a J-20, the interceptor a MiG-31, the multirole a J-16, each an archive EDF6VC_REALJET_<MODEL>.MRAB built at
+install from the model folder tools/prep_real_jets.py makes out of four Sketchfab models (their licences: the folder's
+SOURCE.txt; never in the repository) and the player's own Root.cpk.
 
 The folder holds, per model (MODELS), <model>.obj / .mtl in game space and metres (+Y up, +Z the nose, +X its left; one
-OBJ object, the hull, its two materials <model> (the airframe) and <model>_glass, real_jets.json the manifest), and per
+OBJ object, the hull, its materials <model>_m<k> and <model>_glass, real_jets.json the manifest), and per
 material its colour (<material>_df.png), normal map (_nm) and R roughness / G metal / B 0 map (_rml).
 
 The skeleton (preorder; every bone bound level, as the Dreadnought's fighters': dreadnought_model.py, whose support
@@ -33,7 +34,7 @@ from mdb import Mdb, Object, Rab, RabFile, bind_world, cmpl_compress, insert_mem
 
 MODEL_SUBDIR = 'real_jets'
 MANIFEST = 'real_jets.json'
-MODELS = ('a10', 'f22', 'f14', 'fa18f')
+MODELS = ('a10', 'j20', 'mig31', 'j16')
 HULL = 'rj_hull'
 SKELETON_BONES = 5   # mdl, the model's, globalSRT, body, the hull (check_archive holds it; nozzles and the eye besides)
 
@@ -51,10 +52,10 @@ BODY_AT = (0.0, 1.637, 0.0)      # the V506 CAS's `default` clip: body's positio
 BODY_HOST = ('V505_TANK.MRAB', 'v505_tank.mdb', 'v505_tank')   # (archive, model, material): the hull material
 BODY_SLOTS = ('albedo', 'normal', 'param_r_m_occ_hr')     # R roughness, G metal, B occlusion (255: none)
 # The real aircraft's span and length (m; tools/prep_real_jets.py SOURCES, which held the sources to them): the A-10's
-# 17.53 x 16.26, the F-22's 13.56 x 18.92, the F-14's wings spread 19.55 x 19.1, the F/A-18F's wing 13.05 x 18.31.
-SIZE = {'a10': (17.53, 16.26), 'f22': (13.56, 18.92), 'f14': (19.55, 19.1), 'fa18f': (13.05, 18.31)}
+# 17.53 x 16.26, the J-20's 13.0 x 21.2, the MiG-31's 13.46 x 22.69, the J-16's 14.7 x 21.9.
+SIZE = {'a10': (17.53, 16.26), 'j20': (13.0, 21.2), 'mig31': (13.46, 22.69), 'j16': (14.7, 21.9)}
 SIZE_SLACK = 0.3
-MIN_TRIANGLES = 20000   # every model's (26629 .. 31819 as prepared, 2026-12-11)
+MIN_TRIANGLES = 14000   # every model's (14384 .. 93675 as prepared, 2026-12-11)
 
 
 class RealJetModelError(Exception):

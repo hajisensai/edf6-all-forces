@@ -1018,26 +1018,35 @@ JET_BLAST_FILES: dict[str, tuple[float, float]] = {
 }
 JET_BLAST_ALIVE = 2.0
 _BLAST = tuple('app:/weapon/' + f.lower() for f in JET_BLAST_FILES)
-# The support calls' aircraft (the support deployment's: tools/calls.py the DN jets EDF6VC_CALL_INTERCEPTOR .. FIGHTER, each one sortie since 2026-11-29;
-# src/jet_internal.h kLaunchRows, Body::supStrike .. supMultirole): each its kind's durability and arms (JETS
-# 'edf6tr_jet_<role>_mission') in the airframe of that kind the model pack has, a Dreadnought fighter's model
-# (pylib/dreadnought_model.py; the player 及开, 2026-11-07: 「飞机的模型换成对应的模型」, docs/feature-support-jet-models.md):
-# the strike jet the Dreadnought bomber (ground attack), the fighter its fighter, the interceptor its interceptor, the
-# multirole its defender. Each under a mark of its own (a mark names one body's model: its masses, stores, boarding),
-# crewed as the kinds are (a Dreadnought fighter of the hangar's is crewless); built by tools/make_dreadnought.py with the
-# model pack's folder, or not at all (that support is then not deployed: src/jet_spawn.cpp SupportAircraftReady).
-# role -> (JETS name, mark, Dreadnought model, the kind it is: its JETS name and mark).
+# The support calls' aircraft (the support deployment's: tools/calls.py EDF6VC_CALL_INTERCEPTOR .. FIGHTER, each one sortie
+# since 2026-11-29; src/jet_internal.h kLaunchRows, Body::supStrike .. supMultirole): each its kind's durability and arms
+# (JETS 'edf6tr_jet_<role>_mission') in a real aircraft of that kind the model pack has (pylib/real_jet_model.py; the
+# user, 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」, then 「来个歼-20、歼-16之类的？苏联的或者说俄罗斯的也
+# 来一个」, docs/feature-support-jet-models.md §9; the
+# Dreadnought's fighters they wore before, 7061-7064, are its hangar's alone again): the strike jet an A-10 (ground
+# attack: its sortie the gun run), the fighter a J-20, the interceptor a MiG-31, the multirole a J-16. Each under a
+# mark of its own (a mark names one body's model: its masses, stores, boarding; a new model a new mark, §6.3), crewed as
+# the kinds are; built by tools/make_real_jets.py with the model pack's folder, or not at all (that support is then not
+# deployed: src/jet_spawn.cpp SupportAircraftReady).
+# role -> (JETS name, mark, real_jet_model model, the kind it is: its JETS name and mark).
 SUPPORT_JETS: dict[str, tuple[str, float, str, str, float]] = {
-    'strike': ('edf6tr_dn_support_strike', 7061.0, 'bomber', 'edf6tr_jet_strike_mission', 7001.0),
-    'fighter': ('edf6tr_dn_support_fighter', 7062.0, 'fighter', 'edf6tr_jet_fighter_mission', 7002.0),
-    'interceptor': ('edf6tr_dn_support_interceptor', 7063.0, 'interceptor', 'edf6tr_jet_interceptor_mission', 7003.0),
-    'multirole': ('edf6tr_dn_support_multirole', 7064.0, 'defender', 'edf6tr_jet_multirole_mission', 7004.0),
+    'strike': ('edf6tr_realjet_support_strike', 7073.0, 'a10', 'edf6tr_jet_strike_mission', 7001.0),
+    'fighter': ('edf6tr_realjet_support_fighter', 7074.0, 'j20', 'edf6tr_jet_fighter_mission', 7002.0),
+    'interceptor': ('edf6tr_realjet_support_interceptor', 7075.0, 'mig31', 'edf6tr_jet_interceptor_mission', 7003.0),
+    'multirole': ('edf6tr_realjet_support_multirole', 7076.0, 'j16', 'edf6tr_jet_multirole_mission', 7004.0),
 }
+# The aircraft each model is (docs, tools/calls.py's names).
+SUPPORT_AIRCRAFT = {'a10': 'A-10', 'j20': 'J-20', 'mig31': 'MiG-31', 'j16': 'J-16'}
 
 
 def support_file(role: str) -> str:
-    """A support aircraft's SGO (SUPPORT_JETS; tools/make_dreadnought.py writes it, src/jet_internal.h kBodies names it)."""
-    return f'EDF6VC_DN_SUPPORT_{role.upper()}.SGO'
+    """A support aircraft's SGO (SUPPORT_JETS; tools/make_real_jets.py writes it, src/jet_internal.h kBodies names it)."""
+    return f'EDF6VC_REALJET_SUPPORT_{role.upper()}.SGO'
+
+
+def realjet_file(model: str) -> str:
+    """A real aircraft's archive (pylib/real_jet_model.py archive_name)."""
+    return f'EDF6VC_REALJET_{model.upper()}.MRAB'
 
 
 # kg: a jet's mass without stores, by its mark (src/stores.inc kJetMasses: what its stores' mass is weighed against, and
@@ -1066,12 +1075,13 @@ JET_MASSES = {
     7030.0: 11800.0,
     7201.0: 19300.0, 7202.0: 21600.0,   # the player's fighter and strike jet: their kinds' (7002, 7001)
     7401.0: 71200.0,   # the Sazabi (not an aircraft): its canonical full weight (30.5 t empty)
-    # the Dreadnought's hangar fighters: the same models as the support's (SUPPORT_JETS), so their roles' prototypes:
+    # the Dreadnought's hangar fighters: their roles' prototypes (the support calls wore the same models until 2026-12-11):
     # the fighter F-15C, the defender F/A-18E, the bomber F-15E, the interceptor F-14D; the Dreadnought (a ship, not an
     # aircraft): a supercarrier's displacement (~100 kt)
     7041.0: 19300.0, 7042.0: 21200.0, 7043.0: 21600.0, 7044.0: 27200.0, 7601.0: 1.0e8}
 # ...the support aircraft weigh what their kinds do (SUPPORT_JETS: the same arms, the same payload; src/support_loadout.h
-# kVehicleBodies payloadKg)
+# kVehicleBodies payloadKg), whatever real aircraft they wear (the A-10's own is 16.3 t, a MiG-31's over 40 t: kept to their
+# kinds' so that a call carries what it did, docs/feature-support-jet-models.md §9)
 JET_MASSES.update({mark: JET_MASSES[kind_mark] for _n, mark, _m, _k, kind_mark in SUPPORT_JETS.values()})
 # ...the Arsenal Bird (200 x 27.9 x 42.8 m since 2026-11-28, salvo_model; weighed at 106.6 m across, kept): the
 # Stratolaunch the size it was (117 m across, 73 m long, 15 m high). Wikipedia gives no fuel figure: its 589,670 kg maximum takeoff weight less its 250,000 kg external
@@ -1573,9 +1583,9 @@ JETS: dict[str, Jet] = {
                  'body', 'body')
        for k, (name, mark, hp, arms) in DREADNOUGHT_FIGHTERS.items()},
 }
-# The support aircraft (SUPPORT_JETS): their kinds' arms and durability in their Dreadnought models.
+# The support aircraft (SUPPORT_JETS): their kinds' arms and durability in their real aircraft's models.
 JETS.update({name: Jet(mark, JETS[kind].durability, JETS[kind].weapons,
-                       (f'app:/object/{dn_file(model, "MRAB").lower()}', f'edf6vc_dn_{model}.mdb'), dn_file(model, 'MRAB'),
+                       (f'app:/object/{realjet_file(model).lower()}', f'edf6vc_realjet_{model}.mdb'), realjet_file(model),
                        'body', 'body')
              for name, mark, model, kind, kind_mark in SUPPORT_JETS.values()})
 assert all(JETS[kind].mark == kind_mark for _n, _m, _d, kind, kind_mark in SUPPORT_JETS.values())

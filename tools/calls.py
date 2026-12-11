@@ -428,7 +428,7 @@ def _catalog(flown: list[Call]) -> tuple[Call, ...]:
     「·出击」 chip on that airframe's row of the map's bar, src/map_buttons.h GroupSupport: consecutive entries, one name)."""
     def twinned(c: Call) -> bool:   # a sortie of an airframe some guard / follow call flies too
         return bool(c.sortie) and any(not o.sortie and _base(o) == _base(c) for o in flown)
-    # A sortie that is its airframe's only call (the DN jets since 2026-11-29) keeps its CALLS place.
+    # A sortie that is its airframe's only call (the support jets since 2026-11-29) keeps its CALLS place.
     out = [c for c in flown if not twinned(c)]
     for c in (c for c in flown if twinned(c)):
         twins = [i for i, o in enumerate(out) if _base(o) == _base(c)]
@@ -959,28 +959,28 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
                                       'the fighter.'),
     },
     'interceptor': {
-        'SC': ('DN 截击机', '对空出击：两架 DN 截击机从图外高速飞到标记点上空，只攻击标记点周围的空中目标（空空导弹和机炮缠斗），不攻击地面；空域清空、弹药打光或附近没有空中目标时爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 截擊機', '對空出擊：兩架 DN 截擊機從圖外高速飛到標記點上空，只攻擊標記點周圍的空中目標（空空飛彈和機砲纏鬥），不攻擊地面；空域清空、彈藥打光或附近沒有空中目標時爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN 迎撃機', '対空出撃。DN 迎撃機 2 機がマップ外から高速で指示地点の上空へ向かい、その周囲の空中の敵だけを空対空ミサイルと機関砲で攻撃する。地上は攻撃しない。空域を制圧するか、弾切れか、付近に空中の敵がいなければ上昇して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Interceptor', 'Air sweep: two DN Interceptors fly in fast from off the map to the sky over the mark and fight only the flying enemies around it (air-to-air missiles and cannon), never the ground; once that sky is clear, they are out of rounds or no flyer is near, they climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('米格-31 截击机', '对空出击：两架 米格-31 截击机从图外高速飞到标记点上空，只攻击标记点周围的空中目标（空空导弹和机炮缠斗），不攻击地面；空域清空、弹药打光或附近没有空中目标时爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('米格-31 截擊機', '對空出擊：兩架 米格-31 截擊機從圖外高速飛到標記點上空，只攻擊標記點周圍的空中目標（空空飛彈和機砲纏鬥），不攻擊地面；空域清空、彈藥打光或附近沒有空中目標時爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('ミグ31 迎撃機', '対空出撃。ミグ31 迎撃機 2 機がマップ外から高速で指示地点の上空へ向かい、その周囲の空中の敵だけを空対空ミサイルと機関砲で攻撃する。地上は攻撃しない。空域を制圧するか、弾切れか、付近に空中の敵がいなければ上昇して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('MiG-31 Foxhound', 'Air sweep: two MiG-31s fly in fast from off the map to the sky over the mark and fight only the flying enemies around it (air-to-air missiles and cannon), never the ground; once that sky is clear, they are out of rounds or no flyer is near, they climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'strike': {
-        'SC': ('DN 轰炸机', '出击：两架 DN 轰炸机笔直切入地图上拉出的攻击带（地图上按实际覆盖宽度显示），火箭、对地导弹、炸弹和机炮沿带打完后爬升离场，不绕圈。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 轟炸機', '出擊：兩架 DN 轟炸機筆直切入地圖上拉出的攻擊帶（地圖上按實際覆蓋寬度顯示），火箭、對地飛彈、炸彈和機砲沿帶打完後爬升離場，不繞圈。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN 爆撃機', '出撃。DN 爆撃機 2 機がマップで引いた攻撃帯（実際の幅で表示）にまっすぐ進入し、ロケット・対地ミサイル・爆弾・機関砲を帯に撃ち込んで上昇離脱する。旋回し直さない。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Bomber', 'Sortie: two DN Bombers fly straight into the attack band drawn on the map (shown as wide as it really covers), emptying rockets, air-to-ground missiles, bombs and cannon along it, and climb away without circling. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('A-10 雷电攻击机', '出击：两架 A-10 攻击机笔直切入地图上拉出的攻击带（地图上按实际覆盖宽度显示），火箭、对地导弹、炸弹和机炮沿带打完后爬升离场，不绕圈。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('A-10 雷電攻擊機', '出擊：兩架 A-10 攻擊機筆直切入地圖上拉出的攻擊帶（地圖上按實際覆蓋寬度顯示），火箭、對地飛彈、炸彈和機砲沿帶打完後爬升離場，不繞圈。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('A-10 サンダーボルト攻撃機', '出撃。A-10 攻撃機 2 機がマップで引いた攻撃帯（実際の幅で表示）にまっすぐ進入し、ロケット・対地ミサイル・爆弾・機関砲を帯に撃ち込んで上昇離脱する。旋回し直さない。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('A-10 Thunderbolt II', 'Sortie: two A-10s fly straight into the attack band drawn on the map (shown as wide as it really covers), emptying rockets, air-to-ground missiles, bombs and cannon along it, and climb away without circling. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'multirole': {
-        'SC': ('DN 防御者战斗机', '出击：两架 DN 防御者战斗机高速掠过标记点，各自把空对地导弹分别打向不同的目标，也会攻击附近的空中目标，不减速飞走。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 防禦者戰鬥機', '出擊：兩架 DN 防禦者戰鬥機高速掠過標記點，各自把空對地飛彈分別打向不同的目標，也會攻擊附近的空中目標，不減速飛走。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN ディフェンダー', '出撃。DN ディフェンダー 2 機が高速で指示地点の上を航過し、空対地ミサイルを別々の目標へ撃ち分け、付近の空中の敵も攻撃し、減速せずに飛び去る。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Defender', 'Sortie: two DN Defenders sweep fast over the mark, each putting its air-to-ground missiles on different targets and engaging flying ones nearby, and fly on without slowing. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('歼-16 多用途战斗机', '出击：两架 歼-16 战斗机高速掠过标记点，各自把空对地导弹分别打向不同的目标，也会攻击附近的空中目标，不减速飞走。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('殲-16 多用途戰鬥機', '出擊：兩架 殲-16 戰鬥機高速掠過標記點，各自把空對地飛彈分別打向不同的目標，也會攻擊附近的空中目標，不減速飛走。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('殲-16 マルチロール機', '出撃。殲-16 戦闘機 2 機が高速で指示地点の上を航過し、空対地ミサイルを別々の目標へ撃ち分け、付近の空中の敵も攻撃し、減速せずに飛び去る。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('J-16', 'Sortie: two J-16s sweep fast over the mark, each putting its air-to-ground missiles on different targets and engaging flying ones nearby, and fly on without slowing. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'fighter': {
-        'SC': ('DN 战斗机', '对空出击：四架 DN 战斗机从图外高速飞到标记点上空，只攻击标记点周围的空中目标（空空导弹和机炮缠斗），不攻击地面；空域清空、弹药打光或附近没有空中目标时爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 戰鬥機', '對空出擊：四架 DN 戰鬥機從圖外高速飛到標記點上空，只攻擊標記點周圍的空中目標（空空飛彈和機砲纏鬥），不攻擊地面；空域清空、彈藥打光或附近沒有空中目標時爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN 戦闘機', '対空出撃。DN 戦闘機 4 機がマップ外から高速で指示地点の上空へ向かい、その周囲の空中の敵だけを空対空ミサイルと機関砲で攻撃する。地上は攻撃しない。空域を制圧するか、弾切れか、付近に空中の敵がいなければ上昇して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Fighter', 'Air sweep: four DN Fighters fly in fast from off the map to the sky over the mark and fight only the flying enemies around it (air-to-air missiles and cannon), never the ground; once that sky is clear, they are out of rounds or no flyer is near, they climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('歼-20 战斗机', '对空出击：四架 歼-20 战斗机从图外高速飞到标记点上空，只攻击标记点周围的空中目标（空空导弹和机炮缠斗），不攻击地面；空域清空、弹药打光或附近没有空中目标时爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('殲-20 戰鬥機', '對空出擊：四架 殲-20 戰鬥機從圖外高速飛到標記點上空，只攻擊標記點周圍的空中目標（空空飛彈和機砲纏鬥），不攻擊地面；空域清空、彈藥打光或附近沒有空中目標時爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('殲-20 戦闘機', '対空出撃。殲-20 戦闘機 4 機がマップ外から高速で指示地点の上空へ向かい、その周囲の空中の敵だけを空対空ミサイルと機関砲で攻撃する。地上は攻撃しない。空域を制圧するか、弾切れか、付近に空中の敵がいなければ上昇して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('J-20 Mighty Dragon', 'Air sweep: four J-20s fly in fast from off the map to the sky over the mark and fight only the flying enemies around it (air-to-air missiles and cannon), never the ground; once that sky is clear, they are out of rounds or no flyer is near, they climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'carrier': {
         'SC': ('Helicarrier 空中航母', '呼叫无人机母舰：在空中盘旋，派出无人机攻击范围内的敌人。'),
@@ -1039,28 +1039,28 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
         'EN': ('Brute 410', 'Sortie: a Brute flies one low circle round the mark, its door guns firing into the middle all the way round, then leaves.'),
     },
     'sortie_dive': {
-        'SC': ('DN 轰炸机', '出击：两架 DN 轰炸机沿地图上拉出的攻击线浅角度俯冲，火箭、对地导弹、炸弹和机炮沿线打完后爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 轟炸機', '出擊：兩架 DN 轟炸機沿地圖上拉出的攻擊線淺角度俯衝，火箭、對地飛彈、炸彈和機砲沿線打完後爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN 爆撃機', '出撃。DN 爆撃機 2 機がマップで引いた攻撃線に沿って浅い角度で急降下し、ロケット・対地ミサイル・爆弾・機関砲を線上に撃ち込んで上昇離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Bomber', 'Sortie: two DN Bombers dive in at a shallow angle along the attack line drawn on the map, emptying rockets, air-to-ground missiles, bombs and cannon along it, and climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('A-10 雷电攻击机', '出击：两架 A-10 攻击机沿地图上拉出的攻击线浅角度俯冲，火箭、对地导弹、炸弹和机炮沿线打完后爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('A-10 雷電攻擊機', '出擊：兩架 A-10 攻擊機沿地圖上拉出的攻擊線淺角度俯衝，火箭、對地飛彈、炸彈和機砲沿線打完後爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('A-10 サンダーボルト攻撃機', '出撃。A-10 攻撃機 2 機がマップで引いた攻撃線に沿って浅い角度で急降下し、ロケット・対地ミサイル・爆弾・機関砲を線上に撃ち込んで上昇離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('A-10 Thunderbolt II', 'Sortie: two A-10s dive in at a shallow angle along the attack line drawn on the map, emptying rockets, air-to-ground missiles, bombs and cannon along it, and climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'sortie_missile_pass': {
-        'SC': ('DN 防御者战斗机', '出击：两架 DN 防御者战斗机高速掠过标记点，各自把空对地导弹分别打向不同的目标，不减速飞走。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 防禦者戰鬥機', '出擊：兩架 DN 防禦者戰鬥機高速掠過標記點，各自把空對地飛彈分別打向不同的目標，不減速飛走。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN ディフェンダー', '出撃。DN ディフェンダー 2 機が高速で指示地点の上を航過し、空対地ミサイルを別々の目標へ撃ち分け、減速せずに飛び去る。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Defender', 'Sortie: two DN Defenders sweep fast over the mark, each putting its air-to-ground missiles on different targets, and fly on without slowing. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('歼-16 多用途战斗机', '出击：两架 歼-16 战斗机高速掠过标记点，各自把空对地导弹分别打向不同的目标，不减速飞走。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('殲-16 多用途戰鬥機', '出擊：兩架 殲-16 戰鬥機高速掠過標記點，各自把空對地飛彈分別打向不同的目標，不減速飛走。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('殲-16 マルチロール機', '出撃。殲-16 戦闘機 2 機が高速で指示地点の上を航過し、空対地ミサイルを別々の目標へ撃ち分け、減速せずに飛び去る。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('J-16', 'Sortie: two J-16s sweep fast over the mark, each putting its air-to-ground missiles on different targets, and fly on without slowing. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'sortie_carpet': {
-        'SC': ('地毯轰炸（DN 轰炸机）', '出击：三架 DN 轰炸机编队沿地图上拉出的攻击线平飞，把炸弹均匀铺满整条线后离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('地毯轟炸（DN 轟炸機）', '出擊：三架 DN 轟炸機編隊沿地圖上拉出的攻擊線平飛，把炸彈均勻鋪滿整條線後離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('絨毯爆撃（DN 爆撃機）', '出撃。DN 爆撃機 3 機が編隊でマップに引いた攻撃線に沿って水平飛行し、線全体に爆弾を均等に敷いて離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('Carpet Bombing (DN Bomber)', 'Sortie: three DN Bombers fly level in formation along the attack line drawn on the map and spread their bombs evenly down all of it, then leave. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('地毯轰炸（A-10 攻击机）', '出击：三架 A-10 攻击机编队沿地图上拉出的攻击线平飞，把炸弹均匀铺满整条线后离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('地毯轟炸（A-10 攻擊機）', '出擊：三架 A-10 攻擊機編隊沿地圖上拉出的攻擊線平飛，把炸彈均勻鋪滿整條線後離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('絨毯爆撃（A-10 攻撃機）', '出撃。A-10 攻撃機 3 機が編隊でマップに引いた攻撃線に沿って水平飛行し、線全体に爆弾を均等に敷いて離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('Carpet Bombing (A-10)', 'Sortie: three A-10s fly level in formation along the attack line drawn on the map and spread their bombs evenly down all of it, then leave. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'sortie_popup': {
-        'SC': ('打了就跑（DN 轰炸机）', '出击：一架 DN 轰炸机低空进场，在标记点扔下两颗炸弹后急跃升离开。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('打了就跑（DN 轟炸機）', '出擊：一架 DN 轟炸機低空進場，在標記點扔下兩顆炸彈後急躍升離開。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('ヒット＆アウェイ（DN 爆撃機）', '出撃。DN 爆撃機 1 機が低空で進入し、指示地点に爆弾を 2 発落としてから急上昇で離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('Hit and Run (DN Bomber)', 'Sortie: a DN Bomber comes in low, drops two bombs on the mark and climbs steeply away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('打了就跑（A-10 攻击机）', '出击：一架 A-10 攻击机低空进场，在标记点扔下两颗炸弹后急跃升离开。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('打了就跑（A-10 攻擊機）', '出擊：一架 A-10 攻擊機低空進場，在標記點扔下兩顆炸彈後急躍升離開。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('ヒット＆アウェイ（A-10 攻撃機）', '出撃。A-10 攻撃機 1 機が低空で進入し、指示地点に爆弾を 2 発落としてから急上昇で離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('Hit and Run (A-10)', 'Sortie: an A-10 comes in low, drops two bombs on the mark and climbs steeply away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'sortie_missile_rain': {
         'SC': ('武库鸟', '整舱导弹齐射模式：武库鸟从远处进场，从机腹一次齐射至多 256 枚发光的子母弹，每枚释放 4 枚追踪子弹。锁定框内每个敌人先分一枚，余弹均分，打完后飞出地图边界。'),
@@ -1075,16 +1075,16 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
         'EN': ('Arsenal Bird', 'Drone sortie: the Arsenal Bird comes in and flies one lap round the marked point, releasing M101 drones in pairs from its belly to strafe the targets. Each drone flies back to its belly after its run; after its lap the Arsenal Bird takes its drones back in and flies away.'),
     },
     'sortie_hammer': {
-        'SC': ('锤与砧（Eros 506／DN 轰炸机）', '出击组合：两架 Eros 直升机先低空扫射压制，25 秒后再呼叫一架 DN 轰炸机低空投弹收尾（相当于「直升机扫射」接「打了就跑」）。'),
-        'CN': ('錘與砧（Eros 506／DN 轟炸機）', '出擊組合：兩架 Eros 直升機先低空掃射壓制，25 秒後再呼叫一架 DN 轟炸機低空投彈收尾（相當於「直升機掃射」接「打了就跑」）。'),
-        'JA': ('ハンマー＆アンヴィル（エロス 506／DN 爆撃機）', '出撃の組み合わせ。エロス 2 機がまず低空掃射で制圧し、25 秒後に DN 爆撃機 1 機が低空爆撃で仕上げる（「ヘリ機銃掃射」のあとに「ヒット＆アウェイ」）。'),
-        'EN': ('Hammer and Anvil (Eros 506 / DN Bomber)', 'Combined sortie: two Eros helicopters suppress the mark with a strafing pass, and 25 s later a DN Bomber finishes it with a low bombing run (Heli Strafing Pass, then Hit and Run).'),
+        'SC': ('锤与砧（Eros 506／A-10 攻击机）', '出击组合：两架 Eros 直升机先低空扫射压制，25 秒后再呼叫一架 A-10 攻击机低空投弹收尾（相当于「直升机扫射」接「打了就跑」）。'),
+        'CN': ('錘與砧（Eros 506／A-10 攻擊機）', '出擊組合：兩架 Eros 直升機先低空掃射壓制，25 秒後再呼叫一架 A-10 攻擊機低空投彈收尾（相當於「直升機掃射」接「打了就跑」）。'),
+        'JA': ('ハンマー＆アンヴィル（エロス 506／A-10 攻撃機）', '出撃の組み合わせ。エロス 2 機がまず低空掃射で制圧し、25 秒後に A-10 攻撃機 1 機が低空爆撃で仕上げる（「ヘリ機銃掃射」のあとに「ヒット＆アウェイ」）。'),
+        'EN': ('Hammer and Anvil (Eros 506 / A-10)', 'Combined sortie: two Eros helicopters suppress the mark with a strafing pass, and 25 s later an A-10 finishes it with a low bombing run (Heli Strafing Pass, then Hit and Run).'),
     },
     'sortie_wolfpack': {
-        'SC': ('DN 战斗机', '出击：四架 DN 战斗机从远处扑来，沿地图上拉出的攻击线各自俯冲扫射一轮后散开离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 戰鬥機', '出擊：四架 DN 戰鬥機從遠處撲來，沿地圖上拉出的攻擊線各自俯衝掃射一輪後散開離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN 戦闘機', '出撃。DN 戦闘機 4 機が遠方から襲いかかり、マップに引いた攻撃線に沿ってそれぞれ急降下掃射を 1 回行ってから散開して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Fighter', 'Sortie: four DN Fighters pounce from afar, each makes one diving strafing run along the attack line drawn on the map, and they scatter away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('歼-20 战斗机', '出击：四架 歼-20 战斗机从远处扑来，沿地图上拉出的攻击线各自俯冲扫射一轮后散开离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('殲-20 戰鬥機', '出擊：四架 殲-20 戰鬥機從遠處撲來，沿地圖上拉出的攻擊線各自俯衝掃射一輪後散開離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('殲-20 戦闘機', '出撃。殲-20 戦闘機 4 機が遠方から襲いかかり、マップに引いた攻撃線に沿ってそれぞれ急降下掃射を 1 回行ってから散開して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('J-20 Mighty Dragon', 'Sortie: four J-20s pounce from afar, each makes one diving strafing run along the attack line drawn on the map, and they scatter away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'sortie_guided': {
         'SC': ('C-130 炮艇机', '出击：炮艇机在标记点上空盘旋一整圈，一路向附近的地面敌人开炮，转完离场。'),

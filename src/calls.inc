@@ -28,10 +28,10 @@ const Call kCalls[]={
 constexpr int kCallCount=static_cast<int>(sizeof(kCalls)/sizeof(kCalls[0]));
 // kCalls' names on the in-mission pick's banner (the SC names the weapons carry).
 const wchar_t* const kCallLabels[]={
-    L"DN 截击机",
-    L"DN 轰炸机",
-    L"DN 防御者战斗机",
-    L"DN 战斗机",
+    L"米格-31 截击机",
+    L"A-10 雷电攻击机",
+    L"歼-16 多用途战斗机",
+    L"歼-20 战斗机",
     L"Helicarrier 空中航母·守点",
     L"Helicarrier 空中航母·跟随",
     L"Brute 410·守点",
