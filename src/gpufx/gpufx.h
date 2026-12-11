@@ -39,6 +39,15 @@ void QueueCollapse(const CollapseEvent& e) noexcept;
 void* ShotBegin(unsigned char* weapon) noexcept;
 void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept;
 
+// Any thread: an engine's jet meets a surface (booster.cpp / the VTOL plume's ground contact), reported as often as
+// the caller likes. `at` the contact, `normal` the surface's, `flow` the jet's velocity there (m/s), `radius` its
+// footprint (m), `strength` 0..1+, `tempK` the surface's skin temperature (K: it builds up while the jet heats it,
+// 1450-1700 K molten; the glow and sparks start at ~900 K), `surface` the kind (gpufx_jetwash.h JetSurface, the same
+// numbers as src/plume_material.h). Merged by place into impacts that emit at rates continuous in strength, radius and
+// temperature while reported (an impact unreported for 0.25 s stops). Visual only, this machine's: no network message.
+void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
+                       int surface) noexcept;
+
 // Render thread (thermal.cpp's world begin / end redirect, firstperson.cpp's mesh callback).
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept;
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept;

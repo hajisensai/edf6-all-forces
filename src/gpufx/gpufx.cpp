@@ -3,6 +3,7 @@
 #include "gpufx_efs.h"
 #include "gpufx_glow.h"
 #include "gpufx_gpu.h"
+#include "gpufx_jetwash.h"
 #include "gpufx_layers.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
@@ -1274,6 +1275,16 @@ constexpr float kShotRefire=0.35f;
 struct RecentShot { const void* weapon=nullptr;ULONGLONG ms=0; };
 RecentShot recentShots[16]{};
 
+// The jets on surfaces (GpuFxQueueJetWash): reports merged by place into impacts (under eventLock), each emitting while
+// it is reported (TickNative, SpawnJetWashes).
+constexpr int kMostImpacts=32;
+constexpr ULONGLONG kImpactHoldMs=250;
+struct JetImpact { JetWashEvent e{};JetWashDebt debt{};ULONGLONG ms=0;bool live=false; };
+JetImpact impacts[kMostImpacts]{};
+JetWashDescs jetDescs{};
+Rng jetRng{0x7E7A5A11u};
+std::atomic<unsigned> jetReports{0},jetParticles{0};
+
 // Weapon fields (docs/gpufx-re.md, layers): the owner +0x120, the stock muzzle effect +0x480 (0x697F85 skips a null
 // one), AmmoExplosion +0x8B0, the muzzle list +0x1D0 / count +0x1E0, stride 0xF0, an entry's forward +0x70 and
 // position +0x80.
@@ -1458,6 +1469,32 @@ void SpawnLayers() noexcept {
     layerShots.fetch_add(static_cast<unsigned>(ns),std::memory_order_relaxed);
     layerBlasts.fetch_add(static_cast<unsigned>(nb),std::memory_order_relaxed);
     layerParticles.fetch_add(made,std::memory_order_relaxed);
+}
+
+void SpawnJetWashes(float dt) noexcept {
+    if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
+    if(!jetDescs.Ready() || !(dt>0.0f))return;
+    JetImpact now[kMostImpacts];
+    const ULONGLONG ms=GameMs();
+    AcquireSRWLockExclusive(&eventLock);
+    for(JetImpact& i:impacts)if(i.live && ms-i.ms>kImpactHoldMs)i.live=false;
+    std::memcpy(now,impacts,sizeof(now));
+    ReleaseSRWLockExclusive(&eventLock);
+    float eye[3]{};
+    const bool haveEye=ListenerPosition(eye);
+    unsigned made=0;
+    for(int k=0;k<kMostImpacts;++k) {
+        JetImpact& i=now[k];
+        if(!i.live)continue;
+        float d=0.0f;
+        if(haveEye){const float x=i.e.at[0]-eye[0],y=i.e.at[1]-eye[1],z=i.e.at[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
+        made+=static_cast<unsigned>(SpawnJetWash(*pool,jetDescs,jetRng,i.e,dt,LayerLod(d,pool->Live(),kBudget),i.debt));
+    }
+    // The debts back (the fractions carried to the next frame).
+    AcquireSRWLockExclusive(&eventLock);
+    for(int k=0;k<kMostImpacts;++k)if(impacts[k].live && now[k].live)impacts[k].debt=now[k].debt;
+    ReleaseSRWLockExclusive(&eventLock);
+    jetParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
 void RegisterDescs() noexcept {
@@ -1828,6 +1865,7 @@ void TickNative() noexcept {
     // A light steady breeze: the stock has no wind field the smoke could follow.
     pool->SetWind(1.5f,0.0f,0.5f);
     if(optLayers.load(std::memory_order_relaxed))SpawnLayers();
+    SpawnJetWashes(dt);
     if(dt>0.0f)pool->Step(dt);
     shapes::Step(dt);   // also at dt 0: a shape spawned this frame is published (drawn) at its age 0
     if(staging.size()!=static_cast<std::size_t>(kBudget)){staging.resize(kBudget);stagingIds.resize(kBudget);}
@@ -1986,11 +2024,44 @@ void QueueCollapse(const CollapseEvent& e) noexcept {
     if(!kept)layerQueueFull.fetch_add(1,std::memory_order_relaxed);
 }
 
+void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
+                       int surface) noexcept {
+    if(!optEnabled.load(std::memory_order_relaxed) || !at || !normal || !flow)return;
+    JetWashEvent e{};
+    for(int a=0;a<3;++a){e.at[a]=at[a];e.normal[a]=normal[a];e.flow[a]=flow[a];}
+    for(int a=0;a<3;++a)if(!std::isfinite(e.at[a]) || !std::isfinite(e.normal[a]) || !std::isfinite(e.flow[a]))return;
+    if(!(radius>0.0f) || !std::isfinite(radius) || !(strength>0.0f) || !std::isfinite(strength) || !std::isfinite(tempK))return;
+    e.radius=radius;e.strength=strength;e.tempK=tempK;e.surface=surface>=0 && surface<kSurfaces ? surface : kSurfDirt;
+    const ULONGLONG ms=GameMs();
+    jetReports.fetch_add(1,std::memory_order_relaxed);
+    AcquireSRWLockExclusive(&eventLock);
+    // The same impact: one of this surface within half its footprint (a sweeping jet moves its impact along).
+    int at_=-1,oldest=0;
+    for(int k=0;k<kMostImpacts;++k) {
+        const JetImpact& i=impacts[k];
+        if(i.live && i.e.surface==e.surface) {
+            const float x=i.e.at[0]-e.at[0],y=i.e.at[1]-e.at[1],z=i.e.at[2]-e.at[2];
+            const float r=(std::max)(1.0f,0.5f*(std::max)(i.e.radius,e.radius));
+            if(x*x+y*y+z*z<r*r){at_=k;break;}
+        }
+        // Else a free one, else the longest unreported.
+        const JetImpact& o=impacts[oldest];
+        if(o.live && (!i.live || i.ms<o.ms))oldest=k;
+    }
+    JetImpact& slot=impacts[at_>=0 ? at_ : oldest];
+    if(at_<0)slot.debt=JetWashDebt{};
+    slot.e=e;slot.ms=ms;slot.live=true;
+    ReleaseSRWLockExclusive(&eventLock);
+}
+
 void Reset() noexcept {
     AcquireSRWLockExclusive(&eventLock);
     shotQueued=blastQueued=0;collapseQueue.count=0;
     ReleaseSRWLockExclusive(&eventLock);
     for(auto& r:recentShots)r=RecentShot{};
+    AcquireSRWLockExclusive(&eventLock);
+    for(JetImpact& i:impacts)i=JetImpact{};
+    ReleaseSRWLockExclusive(&eventLock);
     if(pool)pool->Clear();
     poolDropped.store(0,std::memory_order_relaxed);
     anchored=false;spawnDebt=0.0f;lastMs=0;ticked=~ULONGLONG(0);
