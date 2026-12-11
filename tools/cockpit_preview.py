@@ -89,6 +89,7 @@ def main() -> int:
     ap.add_argument('stem')
     ap.add_argument('--out', default=os.path.join(HERE, '..', 'tmp', 'cockpit_preview'))
     ap.add_argument('--size', default='1280x720')
+    ap.add_argument('--texture-side', default='512', help="cabin_view.py's --texture-side (2048: the model's own detail)")
     ap.add_argument('--fov', default='70')
     ap.add_argument('--game', default=rootcpk.DEFAULT_GAME)
     ap.add_argument('--generator', help='a tools/ module whose build(game root) makes OBJECT/<STEM>.MRAB')
@@ -122,7 +123,7 @@ def main() -> int:
         h.write(data)
     model = model_member(data, stem)
     md = mdb_read(next(f for f in rab_read(data).files if f.name == model).data)
-    common = ['--size', args.size, '--fov', args.fov]
+    common = ['--size', args.size, '--fov', args.fov, '--texture-side', args.texture_side]
     for fit in fits:
         if args.seat and fit.seat not in args.seat:
             continue
