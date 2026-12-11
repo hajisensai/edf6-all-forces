@@ -1,11 +1,16 @@
 #include "gpufx.h"
+#include "gpufx_air.h"
 #include "gpufx_batch.h"
 #include "gpufx_efs.h"
 #include "gpufx_glow.h"
 #include "gpufx_gpu.h"
+#include "gpufx_gpusim.h"
+#include "gpufx_jetwash.h"
 #include "gpufx_layers.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
+#include "gpufx_world.h"
+#include "../heli.h"
 #include "../edf_layout.h"
 #include "../config.h"
 #include "../plugin_log.h"
@@ -22,6 +27,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -60,10 +66,12 @@ constexpr unsigned kRendererPtr=0x20B2958;
 using DrawFn=void(__fastcall*)(void*,void*,int,const void*);
 
 // ---- game thread ----
-constexpr int kBudget=8192;   // the layers' smoke lives up to 30 s; Renderer::kMaxInstances leaves the rest to the takeover
-// On the heap, made by the first tick: a static Pool<4096> would grow the image's .data past the guard
+// Our particles live on the GPU (gpufx_gpusim.h SlotPool here, gpufx_compute.h there): 65536 slots. The effects
+// (shots, blasts, collapses, jet wash) thin out past kEffectsBudget (LayerLod), so the world's clouds keep theirs.
+constexpr int kEffectsBudget=49152;
+// On the heap, made by the first tick: a static pool would grow the image's .data past the guard
 // (tests/plugin_image_size_guard).
-std::unique_ptr<Pool<kBudget>> pool;
+std::unique_ptr<SlotPool<kGpuParticles>> pool;
 std::atomic<unsigned> poolDropped{0};   // the render thread's probe line reads this, never the pool
 Rng testRng{0x6F5EED01u};
 int deskFixed=-1,deskPuff=-1;
@@ -72,22 +80,32 @@ float anchor[3]{},right[3]{},anchorFrom[3]{},ground=0.0f;   // anchorFrom: the p
 ULONGLONG lastMs=0;
 float spawnDebt=0.0f;
 ULONGLONG ticked=~ULONGLONG(0);
-std::vector<Instance> staging;
-std::vector<std::uint32_t> stagingIds;
+std::vector<SpawnRecord> recordStaging;   // this tick's records (reserved for every slot: no allocation after)
+Disturber airStaging[kMostDisturbers];
+// The blasts' shock waves (gpufx_disturb.h MakeBlast), kept while their air lives.
+constexpr int kMostBlastAir=32;
+struct BlastAir { Disturber d;bool live; };
+BlastAir blastAir[kMostBlastAir]{};
+int blastAirNext=0;
 
 // The published frame: the game thread swaps a full vector in, the render thread copies it out.
 SRWLOCK publishLock=SRWLOCK_INIT;
-std::vector<Instance> published;
-std::vector<std::uint32_t> publishedIds;   // each one's spawn serial (the fill budget keeps a stable subset)
-// The fill budget (gpufx_sim.h ThinToBudget): ours covers at most this many pixels a view (about 6 screens at 4K, 24
-// at 1080p); past it the biggest puffs are thinned to a stable subset drawn with its opacity raised.
+// The GPU particles' frame: the records not yet taken by the render thread (merged per slot), the descs, the clock,
+// the wind, the slots in use and this tick's air.
+std::unique_ptr<RecordBacklog> publishedRecords;
+std::vector<GpuDesc> publishedDescs;
+unsigned publishedDescVersion=~0u;
+float publishedNow=0.0f,publishedWind[3]{};
+int publishedHighWater=0,publishedLive=0;
+std::vector<Disturber> publishedAir;
+// The fill budget (gpufx_gpusim.h CapFromHistogram, on the GPU): ours covers at most this many pixels a view (about 6
+// screens at 4K, 24 at 1080p); past it the biggest puffs are thinned to a stable subset drawn with its opacity raised.
 constexpr float kFillPixels=50.0e6f;
-std::vector<float> fillScratch;
 // The rounds' halos (gpufx_glow.h), published with the smoke, drawn under their own fill budget (about one 4K screen).
 std::vector<Instance> publishedGlow;
 std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
-std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optEfs{false},optTrails{false};
+std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optEfs{false},optTrails{false},optAir{false},optWorld{false};
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
 bool trailsInstalled=false;   // Install: the trail draws redirected and their slots hooked
@@ -120,8 +138,16 @@ const void* currentView=nullptr;
 bool inWorld=false,observed=false;
 ComPtr<ID3D11Texture2D> observedDepth;
 unsigned observedFormat=0;
-std::vector<Instance> renderOwn;
-std::vector<std::uint32_t> renderOwnIds;
+// The GPU particles' frame as this thread has it: the records not yet applied (kept until a Draw ran them), the rest
+// copied from the published frame each view.
+std::unique_ptr<RecordBacklog> renderRecords;
+std::vector<GpuDesc> renderDescs;
+unsigned renderDescVersion=~0u;
+std::vector<Disturber> renderAir;
+SimFrame renderSim{};
+float renderHaze[4]{},renderHazeColor[3]{};
+int renderLive=0;
+bool simRefusedLogged=false;
 std::vector<Instance> renderGlow;
 std::vector<ShapePrim> renderShapes;   // the shapes (gpufx_shapes.h) published for this frame
 std::vector<std::uint32_t> renderGlowIds;
@@ -177,7 +203,6 @@ struct Probe {
     unsigned litReplaced=0,litSetB=0,litCaptures=0,litCaptureFailed=0;
     unsigned records=0,draws=0,views=0;   // per probe log: the stock draws' records and the draws they coalesced into
     unsigned kinds[16]{};                 // the records by kind
-    unsigned ownBefore=0,ownDrawn=0,ownViews=0;float covered=0.0f,coveredMax=0.0f,keepMin=1.0f;   // the fill budget
     unsigned tableJoins=0;                // stock draws joined to the last draw by its texture table
     unsigned breakKind=0,breakTexture=0,breakLayout=0,breakOther=0;   // why a record opened a new draw after the last
     bool litLogged=false;
@@ -597,7 +622,7 @@ bool TakeOver(const unsigned char* core,const float* world,void* native,Source s
     const int grid=read ? StockGrid(n.frames) : 0;
     if(wantNative && read && inWorld && chain && n.live && (n.lit==0 || (litCapture.complete && (n.litSet==2 || optLitA.load(std::memory_order_relaxed)))) && (n.blend==1 || n.blend==2) && n.count>0 && grid) {
         auto* srv=static_cast<ID3D11ShaderResourceView*>(Resolve(n,chain));
-        const int room=Renderer::kMaxInstances-kBudget-static_cast<int>(nativeInstances.size());
+        const int room=Renderer::kMaxInstances-glow::kMostGlows-static_cast<int>(nativeInstances.size());
         if(srv && room>0 && DrawRoom()) {
             const std::size_t start=nativeInstances.size();
             nativeInstances.resize(start+static_cast<std::size_t>(room));
@@ -959,7 +984,7 @@ bool EfsTakeOver(const unsigned char* ctx,const float* world,const unsigned char
     if(!g || g->state!=2 || !efsSystem){++efsProbe.refusedGeom;return false;}
     const long long count=At<long long>(desc,kEfsCount);
     if(count<=0)return true;   // nothing to draw
-    const int room=(Renderer::kMaxInstances-kBudget-static_cast<int>(nativeInstances.size()))/2;
+    const int room=(Renderer::kMaxInstances-glow::kMostGlows-static_cast<int>(nativeInstances.size()))/2;
     if(count>room || !DrawRoom()){++efsProbe.refusedRoom;return false;}
     const auto* records=At<const EfsRecord*>(desc,kEfsRecords);
     const auto* comps=At<const EfsComposite*>(desc,kEfsComposites);
@@ -1251,6 +1276,8 @@ void PublishOptions() noexcept {
     optEfs.store(c.enabled && c.gpuFx && c.gpuFxEfs && efsDrawNext,std::memory_order_relaxed);
     optTrails.store(c.enabled && c.gpuFx && c.gpuFxTrails && trailsInstalled,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
+    optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
+    optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
     optTest.store(c.gpuFxTest,std::memory_order_relaxed);
     shapes::SetEnabled(c.enabled && c.gpuFx);
 }
@@ -1273,6 +1300,16 @@ std::atomic<unsigned> layerShots{0},layerBlasts{0},layerParticles{0},layerQueueF
 constexpr float kShotRefire=0.35f;
 struct RecentShot { const void* weapon=nullptr;ULONGLONG ms=0; };
 RecentShot recentShots[16]{};
+
+// The jets on surfaces (GpuFxQueueJetWash): reports merged by place into impacts (under eventLock), each emitting while
+// it is reported (TickNative, SpawnJetWashes).
+constexpr int kMostImpacts=32;
+constexpr ULONGLONG kImpactHoldMs=250;
+struct JetImpact { JetWashEvent e{};JetWashDebt debt{};ULONGLONG ms=0;bool live=false; };
+JetImpact impacts[kMostImpacts]{};
+JetWashDescs jetDescs{};
+Rng jetRng{0x7E7A5A11u};
+std::atomic<unsigned> jetReports{0},jetParticles{0};
 
 // Weapon fields (docs/gpufx-re.md, layers): the owner +0x120, the stock muzzle effect +0x480 (0x697F85 skips a null
 // one), AmmoExplosion +0x8B0, the muzzle list +0x1D0 / count +0x1E0, stride 0xF0, an entry's forward +0x70 and
@@ -1414,6 +1451,8 @@ void ApplyLayerPatches(bool on) noexcept {
     Log("GPUFX layers %s: stock fireballs kept (<=%df), big smoke card %s (%d)",on ? "on" : "off",kStockFireballMaxFrames,on ? "off" : "back",smoke);
 }
 
+int WorldLive() noexcept;   // the world clouds' puffs (below): not counted against the effects' budget
+
 // The camera's stand-in for the lod (the game thread has no camera): the player.
 bool ListenerPosition(float* out) noexcept {
     const unsigned char* h=PlayerHuman();
@@ -1438,12 +1477,17 @@ void SpawnLayers() noexcept {
     auto lodAt=[&](const float* p){
         float d=0.0f;
         if(haveEye){const float x=p[0]-eye[0],y=p[1]-eye[1],z=p[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
-        return LayerLod(d,pool->Live(),kBudget);
+        return LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget);
     };
     // A barrage (many blasts in one frame): past the first 24, each one thinner, so a frame never spawns more than
     // about a frame's worth of the budget.
     unsigned made=0;
     for(std::size_t i=0;i<nb;++i) {
+        // Its shock wave stirs the air round it (twice the fireball's reach, at most 60 m), from this clock on.
+        BlastAir& air=blastAir[blastAirNext];
+        blastAirNext=(blastAirNext+1)%kMostBlastAir;
+        air.d=MakeBlast(blasts[i].pos,(std::min)(60.0f,2.0f*blasts[i].radius),pool->Now());
+        air.live=true;
         float lod=lodAt(blasts[i].pos);
         if(i>=24)lod*=0.35f;
         made+=static_cast<unsigned>(SpawnBlast(*pool,layerDescs,layerRng,blasts[i],lod));
@@ -1458,6 +1502,32 @@ void SpawnLayers() noexcept {
     layerShots.fetch_add(static_cast<unsigned>(ns),std::memory_order_relaxed);
     layerBlasts.fetch_add(static_cast<unsigned>(nb),std::memory_order_relaxed);
     layerParticles.fetch_add(made,std::memory_order_relaxed);
+}
+
+void SpawnJetWashes(float dt) noexcept {
+    if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
+    if(!jetDescs.Ready() || !(dt>0.0f))return;
+    JetImpact now[kMostImpacts];
+    const ULONGLONG ms=GameMs();
+    AcquireSRWLockExclusive(&eventLock);
+    for(JetImpact& i:impacts)if(i.live && ms-i.ms>kImpactHoldMs)i.live=false;
+    std::memcpy(now,impacts,sizeof(now));
+    ReleaseSRWLockExclusive(&eventLock);
+    float eye[3]{};
+    const bool haveEye=ListenerPosition(eye);
+    unsigned made=0;
+    for(int k=0;k<kMostImpacts;++k) {
+        JetImpact& i=now[k];
+        if(!i.live)continue;
+        float d=0.0f;
+        if(haveEye){const float x=i.e.at[0]-eye[0],y=i.e.at[1]-eye[1],z=i.e.at[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
+        made+=static_cast<unsigned>(SpawnJetWash(*pool,jetDescs,jetRng,i.e,dt,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),i.debt));
+    }
+    // The debts back (the fractions carried to the next frame).
+    AcquireSRWLockExclusive(&eventLock);
+    for(int k=0;k<kMostImpacts;++k)if(impacts[k].live && now[k].live)impacts[k].debt=now[k].debt;
+    ReleaseSRWLockExclusive(&eventLock);
+    jetParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
 void RegisterDescs() noexcept {
@@ -1791,12 +1861,146 @@ int BuildGlows(ULONGLONG now) {
     return n;
 }
 
+// ---- the world's clouds (gpufx_world.h) ----
+// The map's name: the .mac path the mission's map preload passes (the script's 0x1B89A0 and the bvm's 0x2259BD calls of
+// the preload 0x7A3780, the sites terrain_destruct.cpp redirects first: chained over whatever they call by then, at the
+// mission phase's install). Any thread may preload; the name is copied under mapLock and its serial bumped.
+using PreloadFn=void(__fastcall*)(void*,const wchar_t*,std::int32_t,std::int32_t);
+constexpr unsigned kMapScriptSite=0x1B89A0,kMapBvmSite=0x2259BD,kMapPreload=0x7A3780;
+void* mapNext[2]{};
+SRWLOCK mapLock=SRWLOCK_INIT;
+char mapName[64]{};
+std::atomic<unsigned> mapSerial{0};
+void NoteMap(const wchar_t* path) noexcept {
+    if(!path)return;
+    std::size_t n=0;
+    while(n<512 && path[n])++n;
+    if(n<5 || n>=512)return;
+    const wchar_t* e=path+n-4;
+    if(e[0]!=L'.' || (e[1]|0x20)!=L'm' || (e[2]|0x20)!=L'a' || (e[3]|0x20)!=L'c')return;
+    std::size_t from=n-4;
+    while(from>0 && path[from-1]!=L'/' && path[from-1]!=L'\\' && path[from-1]!=L':')--from;
+    char name[sizeof(mapName)]{};
+    std::size_t k=0;
+    for(std::size_t i=from;i<n-4 && k+1<sizeof(name);++i) {
+        const wchar_t c=path[i];
+        name[k++]=c>=L'a' && c<=L'z' ? static_cast<char>(c-L'a'+'A') : c<0x80 ? static_cast<char>(c) : '_';
+    }
+    AcquireSRWLockExclusive(&mapLock);
+    std::memcpy(mapName,name,sizeof(mapName));
+    ReleaseSRWLockExclusive(&mapLock);
+    mapSerial.fetch_add(1,std::memory_order_acq_rel);
+}
+template<int K>
+void __fastcall MapPreloadHook(void* manager,const wchar_t* path,std::int32_t group,std::int32_t arg) {
+    NoteMap(path);
+    reinterpret_cast<PreloadFn>(mapNext[K])(manager,path,group,arg);
+}
+// Points the call at `rva` to `hook` over whatever it calls now: the stock preload, or another's near thunk (common/
+// memory.cpp AllocateNearThunk: mov rax,imm64; jmp rax) ending in it (bullet_expand_cull.cpp Chain's way).
+bool ChainSite(unsigned rva,void* hook,void** next) noexcept {
+    __try {
+        unsigned char* const site=image+rva;
+        if(!Readable(site,5) || site[0]!=0xE8)return false;
+        std::int32_t rel=0;std::memcpy(&rel,site+1,sizeof(rel));
+        unsigned char* const now=site+5+rel;
+        const bool thunk=now!=image+kMapPreload && Readable(now,12) && now[0]==0x48 && now[1]==0xB8 && now[10]==0xFF && now[11]==0xE0;
+        if(now!=image+kMapPreload && !thunk)return false;
+        *next=now;
+        bool changed=false;
+        if(edf::RedirectCall(site,now,hook,changed,edf::Claim::kLayered) || changed)return changed;
+        *next=nullptr;
+        return false;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+using WorldStreamer=world::Streamer<SlotPool<kGpuParticles>>;
+std::unique_ptr<WorldStreamer> worldStream;
+WorldStreamer::Descs worldDescs;
+bool worldOn=false;
+unsigned worldMapSeen=~0u;
+const world::Preset* worldPresetHere=&world::kGeneric;   // game thread
+std::atomic<const world::Preset*> worldPreset{nullptr};  // GpuFxCloudCover's (null: the world off)
+std::atomic<float> worldCloudScale{1.0f};
+float publishedHaze[4]{},publishedHazeColor[3]{};       // under publishLock
+int WorldLive() noexcept { return worldStream ? worldStream->Clouds()+worldStream->Fog() : 0; }
+
+// Game thread, before the pool's step: the cells around the player streamed in and out (gpufx_world.h Streamer), the
+// map's preset picked when its name changed, the haze published.
+void WorldTick() noexcept {
+    const bool on=optWorld.load(std::memory_order_relaxed);
+    if(!worldStream) {
+        if(!on)return;
+        worldStream=std::make_unique<WorldStreamer>();
+    }
+    const unsigned serial=mapSerial.load(std::memory_order_acquire);
+    if(!on || serial!=worldMapSeen) {
+        if(worldOn)worldStream->Clear(*pool);
+        worldOn=false;
+        if(!on) {
+            worldPreset.store(nullptr,std::memory_order_release);
+            AcquireSRWLockExclusive(&publishLock);
+            for(float& h:publishedHaze)h=0.0f;
+            ReleaseSRWLockExclusive(&publishLock);
+            return;
+        }
+        worldMapSeen=serial;
+        char name[sizeof(mapName)];
+        AcquireSRWLockShared(&mapLock);
+        std::memcpy(name,mapName,sizeof(name));
+        ReleaseSRWLockShared(&mapLock);
+        name[sizeof(name)-1]=0;
+        worldPresetHere=&world::PresetFor(name);
+        Log("GPUFX world map %s: preset %s (clouds %.2f at %.0f m, fog %.2f, mist %.2f, haze %.2f/km)",name[0] ? name : "(none)",
+            worldPresetHere->map ? worldPresetHere->map : "generic",worldPresetHere->cloudCover,worldPresetHere->cloudBase,
+            worldPresetHere->fog,worldPresetHere->mist,worldPresetHere->haze);
+        worldOn=true;
+    }
+    if(worldDescs.cloud<0)worldDescs.cloud=pool->Register(world::CloudDesc());
+    if(worldDescs.fog<0)worldDescs.fog=pool->Register(world::FogDesc());
+    const Config& c=Cfg();
+    world::Scales sc{};sc.cloud=c.gpuFxCloudDensity;sc.fog=c.gpuFxFogDensity;sc.haze=c.gpuFxHaze;
+    const world::Preset& p=*worldPresetHere;
+    worldCloudScale.store(sc.cloud,std::memory_order_relaxed);
+    worldPreset.store(&p,std::memory_order_release);
+    const float k=p.haze*sc.haze*0.001f;
+    AcquireSRWLockExclusive(&publishLock);
+    publishedHaze[0]=k;publishedHaze[1]=1.0f/(std::max)(p.hazeHeight,1.0f);publishedHaze[2]=0.0f;publishedHaze[3]=k>0.0f ? 8000.0f : 0.0f;
+    std::memcpy(publishedHazeColor,p.hazeColor,sizeof(publishedHazeColor));
+    ReleaseSRWLockExclusive(&publishLock);
+    float eye[3];
+    if(!ListenerPosition(eye))return;
+    worldStream->Tick(*pool,worldDescs,p,sc,eye,[](float x,float z,float& y) noexcept {
+        if(!MapRayReady())return false;
+        const float top[3]{x,3000.0f,z},bottom[3]{x,-1000.0f,z};
+        float hit[3]{};
+        if(!(MapGroundRay(top,bottom,hit)>=0.0f))return false;
+        y=hit[1];
+        return true;
+    });
+}
+
+// This tick's air (gpufx_disturb.h): the blasts' shock waves still alive, then the moving bodies nearest the player
+// (gpufx_air.h), at most kMostDisturbers.
+int GatherAir() noexcept {
+    const float now=pool->Now();
+    int n=0;
+    for(BlastAir& b:blastAir) {
+        if(!b.live)continue;
+        if(now-b.d.b[0]>b.d.param){b.live=false;continue;}
+        if(optAir.load(std::memory_order_relaxed))airStaging[n++]=b.d;
+    }
+    float eye[3];
+    if(optAir.load(std::memory_order_relaxed) && ListenerPosition(eye))n+=air::Gather(eye,now,airStaging+n,kMostDisturbers-n);
+    return n;
+}
+
 void TickNative() noexcept {
     const ULONGLONG now=GameMs();
     const float dt=lastMs && now>lastMs ? (std::min)(0.1f,static_cast<float>(now-lastMs)*0.001f) : 0.0f;
     lastMs=now;
     if(GamePaused())return;
-    if(!pool)pool=std::make_unique<Pool<kBudget>>();
+    if(!pool){pool=std::make_unique<SlotPool<kGpuParticles>>();recordStaging.reserve(kGpuParticles);}
     if(optTest.load(std::memory_order_relaxed)) {
         RegisterDescs();
         if(anchored && optTest.load(std::memory_order_relaxed)==2 && stressFired<3 && now>=stressAt)StressStrike(now);
@@ -1828,18 +2032,28 @@ void TickNative() noexcept {
     // A light steady breeze: the stock has no wind field the smoke could follow.
     pool->SetWind(1.5f,0.0f,0.5f);
     if(optLayers.load(std::memory_order_relaxed))SpawnLayers();
-    if(dt>0.0f)pool->Step(dt);
+    SpawnJetWashes(dt);
+    WorldTick();
+    if(dt>0.0f)pool->Advance(dt);
     shapes::Step(dt);   // also at dt 0: a shape spawned this frame is published (drawn) at its age 0
-    if(staging.size()!=static_cast<std::size_t>(kBudget)){staging.resize(kBudget);stagingIds.resize(kBudget);}
-    const int n=pool->Build(staging.data(),kBudget,kFlipFrames,stagingIds.data());
     poolDropped.store(pool->Dropped(),std::memory_order_relaxed);
-    std::vector<Instance> next(staging.begin(),staging.begin()+n);
-    std::vector<std::uint32_t> nextIds(stagingIds.begin(),stagingIds.begin()+n);
+    recordStaging.clear();
+    bool cleared=false;
+    pool->TakeRecords(recordStaging,cleared);
+    const int airCount=GatherAir();
     const int glows=BuildGlows(now);
     std::vector<Instance> nextGlow(glowStaging.begin(),glowStaging.begin()+glows);
     std::vector<std::uint32_t> nextGlowIds(glowStagingIds.begin(),glowStagingIds.begin()+glows);
     AcquireSRWLockExclusive(&publishLock);
-    published.swap(next);publishedIds.swap(nextIds);
+    if(!publishedRecords)publishedRecords=std::make_unique<RecordBacklog>();
+    publishedRecords->Add(recordStaging.data(),recordStaging.size(),cleared);
+    if(publishedDescVersion!=pool->DescVersion()) {
+        publishedDescs.assign(pool->GpuDescs(),pool->GpuDescs()+pool->DescCount());
+        publishedDescVersion=pool->DescVersion();
+    }
+    publishedNow=pool->Now();std::memcpy(publishedWind,pool->Wind(),sizeof(publishedWind));
+    publishedHighWater=pool->HighWater();publishedLive=pool->Live();
+    publishedAir.assign(airStaging,airStaging+airCount);
     publishedGlow.swap(nextGlow);publishedGlowIds.swap(nextGlowIds);
     ReleaseSRWLockExclusive(&publishLock);
 }
@@ -1986,18 +2200,68 @@ void QueueCollapse(const CollapseEvent& e) noexcept {
     if(!kept)layerQueueFull.fetch_add(1,std::memory_order_relaxed);
 }
 
+bool InstallWorld() noexcept {
+    const bool script=ChainSite(kMapScriptSite,reinterpret_cast<void*>(&MapPreloadHook<0>),&mapNext[0]);
+    const bool bvm=ChainSite(kMapBvmSite,reinterpret_cast<void*>(&MapPreloadHook<1>),&mapNext[1]);
+    Log("GPUFX world: map name hooks script=%d bvm=%d",script,bvm);
+    return script && bvm;
+}
+
+bool GpuFxCloudCover(const float pos[3]) noexcept {
+    const world::Preset* p=worldPreset.load(std::memory_order_acquire);
+    if(!p || !pos)return false;
+    world::Scales s{};s.cloud=worldCloudScale.load(std::memory_order_relaxed);
+    return world::CloudCover(*p,s,pos);
+}
+
+void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
+                       int surface) noexcept {
+    if(!optEnabled.load(std::memory_order_relaxed) || !at || !normal || !flow)return;
+    JetWashEvent e{};
+    for(int a=0;a<3;++a){e.at[a]=at[a];e.normal[a]=normal[a];e.flow[a]=flow[a];}
+    for(int a=0;a<3;++a)if(!std::isfinite(e.at[a]) || !std::isfinite(e.normal[a]) || !std::isfinite(e.flow[a]))return;
+    if(!(radius>0.0f) || !std::isfinite(radius) || !(strength>0.0f) || !std::isfinite(strength) || !std::isfinite(tempK))return;
+    e.radius=radius;e.strength=strength;e.tempK=tempK;e.surface=surface>=0 && surface<kSurfaces ? surface : kSurfDirt;
+    const ULONGLONG ms=GameMs();
+    jetReports.fetch_add(1,std::memory_order_relaxed);
+    AcquireSRWLockExclusive(&eventLock);
+    // The same impact: one of this surface within half its footprint (a sweeping jet moves its impact along).
+    int at_=-1,oldest=0;
+    for(int k=0;k<kMostImpacts;++k) {
+        const JetImpact& i=impacts[k];
+        if(i.live && i.e.surface==e.surface) {
+            const float x=i.e.at[0]-e.at[0],y=i.e.at[1]-e.at[1],z=i.e.at[2]-e.at[2];
+            const float r=(std::max)(1.0f,0.5f*(std::max)(i.e.radius,e.radius));
+            if(x*x+y*y+z*z<r*r){at_=k;break;}
+        }
+        // Else a free one, else the longest unreported.
+        const JetImpact& o=impacts[oldest];
+        if(o.live && (!i.live || i.ms<o.ms))oldest=k;
+    }
+    JetImpact& slot=impacts[at_>=0 ? at_ : oldest];
+    if(at_<0)slot.debt=JetWashDebt{};
+    slot.e=e;slot.ms=ms;slot.live=true;
+    ReleaseSRWLockExclusive(&eventLock);
+}
+
 void Reset() noexcept {
     AcquireSRWLockExclusive(&eventLock);
     shotQueued=blastQueued=0;collapseQueue.count=0;
     ReleaseSRWLockExclusive(&eventLock);
     for(auto& r:recentShots)r=RecentShot{};
+    AcquireSRWLockExclusive(&eventLock);
+    for(JetImpact& i:impacts)i=JetImpact{};
+    ReleaseSRWLockExclusive(&eventLock);
     if(pool)pool->Clear();
+    if(worldStream)worldStream->Forget();   // the pool emptied them: the cells stream back in
+    for(BlastAir& b:blastAir)b.live=false;
+    air::Reset();
     poolDropped.store(0,std::memory_order_relaxed);
     anchored=false;spawnDebt=0.0f;lastMs=0;ticked=~ULONGLONG(0);
     bench.started=false;bench.efsTried=false;for(bool& r:bench.efsReady)r=false;stressFired=0;
     anchorReady.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&publishLock);
-    published.clear();publishedIds.clear();
+    publishedAir.clear();
     publishedGlow.clear();publishedGlowIds.clear();
     ReleaseSRWLockExclusive(&publishLock);
     glowCache.Clear();
@@ -2045,13 +2309,22 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         scars::InView(vp.view,vp.proj,scarsHere);
         vp.scars=&scarsHere;
         if(!enabled && scarsHere.empty()){ClearCollected();return;}
-        AcquireSRWLockShared(&publishLock);
-        renderOwn.assign(published.begin(),published.end());
-        renderOwnIds.assign(publishedIds.begin(),publishedIds.end());
+        if(!renderRecords)renderRecords=std::make_unique<RecordBacklog>();
+        AcquireSRWLockExclusive(&publishLock);
+        if(publishedRecords)renderRecords->Take(*publishedRecords);
+        if(renderDescVersion!=publishedDescVersion){renderDescs.assign(publishedDescs.begin(),publishedDescs.end());renderDescVersion=publishedDescVersion;}
+        renderAir.assign(publishedAir.begin(),publishedAir.end());
+        renderSim.now=publishedNow;std::memcpy(renderSim.wind,publishedWind,sizeof(renderSim.wind));
+        renderSim.highWater=publishedHighWater;renderLive=publishedLive;
+        std::memcpy(renderHaze,publishedHaze,sizeof(renderHaze));std::memcpy(renderHazeColor,publishedHazeColor,sizeof(renderHazeColor));
         renderGlow.assign(publishedGlow.begin(),publishedGlow.end());
         renderGlowIds.assign(publishedGlowIds.begin(),publishedGlowIds.end());
         float anchorNow[3];std::memcpy(anchorNow,anchorShared,sizeof(anchorNow));
-        ReleaseSRWLockShared(&publishLock);
+        ReleaseSRWLockExclusive(&publishLock);
+        renderSim.descs=renderDescs.data();renderSim.descCount=static_cast<int>(renderDescs.size());renderSim.descVersion=renderDescVersion;
+        renderSim.records=renderRecords->Records().data();renderSim.recordCount=static_cast<int>(renderRecords->Records().size());
+        renderSim.clear=renderRecords->Clear();
+        renderSim.disturbers=renderAir.data();renderSim.disturberCount=static_cast<int>(renderAir.size());
         // The depth: what is bound at the world's end, else the scene depth seen in this view's opaque pass.
         ComPtr<ID3D11DepthStencilView> dsv;
         context->OMGetRenderTargets(0,nullptr,&dsv);
@@ -2085,17 +2358,12 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.trailSystem=trailSystem.Get();vp.trailSampler=trailSampler.Get();vp.trailRaster=trailRaster.Get();
         if(optProbe.load(std::memory_order_relaxed) && efsSysDumps>=1 && efsSysDumps<8 && efsProbe.replaced>0)EfsDumpSystem(context,efsSystem.Get(),"at world end");
         batches.clear();
-        if(!renderOwn.empty() && renderOwnIds.size()==renderOwn.size()) {
-            const float screens=kFillPixels/static_cast<float>(lastTargetPixels ? lastTargetPixels : 3840u*2160u);
-            const Thinned t=ThinToBudget(renderOwn.data(),renderOwnIds.data(),static_cast<int>(renderOwn.size()),vp.view,vp.proj,
-                                         vp.proj[11]<0.0f,screens,fillScratch);
-            probe.ownBefore+=static_cast<unsigned>(renderOwn.size());probe.ownDrawn+=static_cast<unsigned>(t.count);
-            probe.covered+=t.covered;probe.coveredMax=(std::max)(probe.coveredMax,t.covered);probe.keepMin=(std::min)(probe.keepMin,t.keep);
-            ++probe.ownViews;
-            renderOwn.resize(static_cast<std::size_t>(t.count));
-        }
-        if(!renderOwn.empty() && flipGiven) {
-            Batch b{};b.instances=renderOwn.data();b.count=static_cast<int>(renderOwn.size());
+        // Ours: the GPU particles (simulated in the Draw: vp.sim), culled, thinned to the fill budget and sorted there.
+        vp.sim=&renderSim;
+        std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
+        if(renderSim.highWater>0 && flipGiven) {
+            Batch b{};b.gpu=true;
+            b.fillBudget=kFillPixels/static_cast<float>(lastTargetPixels ? lastTargetPixels : 3840u*2160u);
             batches.push_back(b);
         }
         // The rounds' halos: their own fill budget, one additive batch (Kind::glow draws its own falloff; the renderer
@@ -2149,6 +2417,12 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         if((!batches.empty() || !scarsHere.empty()) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         if(drew){Calibrate(st,vp);lastTargetPixels=static_cast<unsigned>(st.viewport[2]*st.viewport[3]);}
+        // Applied: gone; else kept (merged with the next frame's) for the next Draw that runs.
+        if(st.simulated)renderRecords->Drop();
+        if(st.simRefused && !simRefusedLogged) {
+            simRefusedLogged=true;
+            Log("GPUFX GPU particles off: %s (the device has no usable cs_5_0; our smoke, dust and clouds are not drawn)",st.simRefused);
+        }
         ClearCollected();litCapture.Reset();
         const double ms=NowMs()-t0;
         probe.cpuMs+=ms;++probe.cpuSamples;
@@ -2198,14 +2472,12 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         Log("GPUFX   own live=%d/%d dropped=%u; stock draws=%u (pass2 %u, pass5 %u) core draws=%u taken over=%u (cores %u) refused=%u "
             "(lit %u blend %u grid %u) outside the world view=%u chain=%d",
-            static_cast<int>(renderOwn.size()),kBudget,poolDropped.load(std::memory_order_relaxed),probe.nativeCalls,probe.byPass[2],probe.byPass[5],
+            renderLive,kGpuParticles,poolDropped.load(std::memory_order_relaxed),probe.nativeCalls,probe.byPass[2],probe.byPass[5],
             probe.coreCalls,probe.nativeReplaced,probe.coreReplaced,probe.nativeRefused,probe.refusedLit,probe.refusedBlend,probe.refusedGrid,
             probe.nativeOutside,textureChain.load(std::memory_order_relaxed));
-        if(probe.ownViews)Log("GPUFX   fill budget %.1f screens: ours %.0f -> %.0f a view, cover %.1f screens a view (most %.1f), kept at least %.2f",
-            kFillPixels/static_cast<float>(lastTargetPixels ? lastTargetPixels : 1u),static_cast<double>(probe.ownBefore)/probe.ownViews,
-            static_cast<double>(probe.ownDrawn)/probe.ownViews,static_cast<double>(probe.covered)/probe.ownViews,static_cast<double>(probe.coveredMax),
-            static_cast<double>(probe.keepMin));
-        probe.ownBefore=probe.ownDrawn=probe.ownViews=0;probe.covered=probe.coveredMax=0.0f;probe.keepMin=1.0f;
+        Log("GPUFX   gpu particles: slots %d (live %d), clock %.2f s, air %d, fill budget %.1f screens, %s",st.gpuSlots,renderLive,
+            static_cast<double>(renderSim.now),static_cast<int>(renderAir.size()),
+            kFillPixels/static_cast<float>(lastTargetPixels ? lastTargetPixels : 1u),st.simRefused ? st.simRefused : "simulated on the GPU");
         Log("GPUFX   efs %s: quad draws %u taken over %u (quads %u) outside %u; refused read %u lit %u soft %u blend %u depth %u geom %u "
             "texture %u room %u, split stock %u; system changed %u, texture chain %d (differs from the bound %u), quads known %u",optEfs.load(std::memory_order_relaxed) ? "on" : "off",
             efsProbe.calls,efsProbe.replaced,efsProbe.quads,efsProbe.outside,efsProbe.refusedRead,efsProbe.refusedLit,efsProbe.refusedSoft,

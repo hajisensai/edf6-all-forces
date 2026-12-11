@@ -1,0 +1,648 @@
+// GPU particle effects: the simulation's compute shaders (gpufx_compute.h). The HLSL keeps gpufx_gpusim.h's and
+// gpufx_disturb.h's formulas in their order (the CPU reference the offline tests check); their tuning constants are
+// handed in as macros written from the C++ ones, so the two cannot drift apart.
+#include "gpufx_compute.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <utility>
+
+namespace crew::gpufx {
+namespace {
+
+constexpr char kCompute[]=R"hlsl(
+struct Instance { float3 pos; float size; float4 color; float rot; float frame; float soft; float emissive; };
+struct GpuParticle {
+    float3 pos; float born; float3 vel; float life; float3 home; float stir;
+    float size0; float rot; float spin; float frame0; float kill; float killFade; uint desc; uint serial;
+};
+struct GpuDesc {
+    float sizeT[6]; float sizeV[6]; float alphaT[6]; float alphaV[6]; float mixT[6]; float mixV[6];
+    int sizeN; int alphaN; int mixN;
+    float3 color0; float3 color1;
+    float drag; float buoyancy; float windFollow; float frameRate; float emissive; float soft;
+    float stir; float recover; float home; float fadeIn; float pad;
+};
+struct SpawnRecord { GpuParticle p; uint slot; uint op; uint pad0; uint pad1; };
+struct Disturber {
+    float3 a; float radius; float3 b; uint kind; float3 vel; float strength; float3 axis; float param; float3 center; float reach;
+};
+
+cbuffer SimCb : register(b0) {
+    float Now; float Prev; uint Count; uint RecordCount;
+    float3 Wind; uint DisturberCount;
+};
+cbuffer ViewCb : register(b1) {
+    row_major float4x4 View;
+    float ProjScale; uint LookNegZ; float Budget; uint N;
+    uint Frames; uint Live; float ViewNow; uint ViewPad;
+};
+cbuffer SortCb : register(b2) { uint SortK; uint SortJ; uint SortPad0; uint SortPad1; };
+
+StructuredBuffer<SpawnRecord> Records : register(t0);
+StructuredBuffer<GpuDesc> Descs : register(t1);
+StructuredBuffer<Disturber> Disturbers : register(t2);
+RWStructuredBuffer<GpuParticle> P : register(u0);
+RWStructuredBuffer<Instance> Inst : register(u1);
+RWStructuredBuffer<float> Cover : register(u2);
+RWStructuredBuffer<uint2> Keys : register(u3);
+RWStructuredBuffer<Instance> Out : register(u4);
+RWBuffer<uint> Hist : register(u5);
+RWBuffer<uint> Misc : register(u6);
+RWBuffer<uint> Args : register(u7);
+
+static const uint NO_DESC = 0xFFFFFFFFu;
+static const float NEVER = 3.0e38;
+
+// ---- gpufx_gpusim.h ----
+float CurveAt(float kt[6], float kv[6], int n, float x) {
+    if (n <= 0) return 0.0;
+    if (!(x > kt[0])) return kv[0];
+    float r = kv[clamp(n - 1, 0, 5)];
+    bool done = false;
+    [unroll] for (int i = 1; i < 6; ++i) {
+        if (!done && i < n && x <= kt[i]) {
+            float span = kt[i] - kt[i - 1];
+            float f = span > 0.0 ? (x - kt[i - 1]) / span : 1.0;
+            r = kv[i - 1] + (kv[i] - kv[i - 1]) * f;
+            done = true;
+        }
+    }
+    return r;
+}
+bool Alive(GpuParticle p, float now) { return p.desc != NO_DESC && !(now - p.born >= p.life) && now < p.kill; }
+float PuffSize(GpuParticle p, GpuDesc d, float now) {
+    float t = (now - p.born) / p.life;
+    return p.size0 * CurveAt(d.sizeT, d.sizeV, d.sizeN, t) * (1.0 + p.stir);
+}
+
+// ---- gpufx_disturb.h ----
+float BodyShare(float radius, float puff) { float s = radius / (0.5 * max(puff, 0.1)); return min(1.0, s * s); }
+void CapsuleAir(Disturber d, float3 p, float puff, inout float3 u) {
+    float speed = length(d.vel);
+    if (!(speed > 0.2)) return;
+    float3 f = d.vel * (1.0 / speed);
+    float3 ab = d.b - d.a;
+    float l2 = dot(ab, ab);
+    float t = l2 > 1e-8 ? saturate(dot(p - d.a, ab) / l2) : 0.0;
+    float3 dv = p - (d.a + ab * t);
+    float r = length(dv);
+    float R = max(d.radius, 0.05);
+    float k = speed * d.strength * BodyShare(R, puff);
+    float rr = max(r, R);
+    float nearW = (R / rr) * (R / rr) * (1.0 - smoothstep(NEAR0 * R, NEAR1 * R, r));
+    float3 n = r > 1e-4 ? dv * (1.0 / r) : float3(0.0, 1.0, 0.0);
+    float ahead = max(0.0, dot(n, f));
+    u = u + n * (k * nearW) + f * (k * nearW * 0.5 * ahead);
+    float h = -dot(dv, f);
+    if (h > 0.0) {
+        float3 lat = dv + f * h;
+        float l = length(lat);
+        float w = R + 0.15 * h;
+        float q = l / w;
+        float wake = exp(-h / (WAKELEN * R)) * exp(-q * q);
+        u = u + d.vel * (WAKESHARE * d.strength * BodyShare(R, puff) * wake);
+    }
+    if (l2 > 1e-8) {
+        float span = sqrt(l2);
+        float3 s = ab * (1.0 / span);
+        float cw = length(cross(s, f)) * smoothstep(VFROM, VFULL, speed);
+        if (cw > 0.0) {
+            float gamma = 0.25 * speed * span * cw * d.strength;
+            float rc = max(R, 0.08 * span);
+            float decay = min(4.0 * speed, VMOST);
+            [unroll] for (int tip = 0; tip < 2; ++tip) {
+                float3 e = tip == 0 ? d.a : d.b;
+                float sigma = tip == 0 ? 1.0 : -1.0;
+                float3 de = p - e;
+                float he = -dot(de, f);
+                if (he > 0.0) {
+                    float3 rv = de + f * he;
+                    float rho = length(rv);
+                    if (rho > 1e-4) {
+                        float ut = gamma * 0.15915494 * rho / (rho * rho + rc * rc) * exp(-he / decay) *
+                                   (1.0 - smoothstep(1.5 * span, 3.0 * span, rho));
+                        u = u + cross(f, rv * (1.0 / rho)) * (sigma * ut);
+                    }
+                }
+            }
+        }
+    }
+}
+void BlastAir(Disturber d, float3 p, float born, float now, inout float3 u) {
+    float birth = d.b.x;
+    float age = now - birth;
+    if (age < 0.0 || age > d.param || born >= birth) return;
+    float3 dv = p - d.a;
+    float r = length(dv);
+    float R = max(d.radius, 0.1);
+    float tau = max(d.b.y, 0.01);
+    float front = R * (1.0 - exp(-age / tau));
+    float amp = d.strength * exp(-age / (0.35 * max(d.param, 0.05)));
+    float mag = r < front ? amp * r / max(front, 1e-3) : 0.0;
+    float x = (r - front) / (SHELL * R + 0.5);
+    mag += amp * exp(-x * x);
+    float3 n = r > 1e-4 ? dv * (1.0 / r) : float3(0.0, 1.0, 0.0);
+    u = u + n * mag;
+}
+void RotorAir(Disturber d, float3 p, inout float3 u) {
+    float3 ax = d.axis;
+    float3 rel = p - d.a;
+    float along = dot(rel, ax);
+    float3 rad = rel - ax * along;
+    float rho = length(rad);
+    float R = max(d.radius, 0.5);
+    float H = max(d.param, 0.1);
+    float vi = d.strength;
+    if (along > -0.5 * R && along < H) {
+        float col = 1.0 - smoothstep(0.8 * R, 1.3 * R, rho);
+        float fall = exp(-max(along, 0.0) / (8.0 * R));
+        u = u + ax * (2.0 * vi * col * fall);
+    }
+    float hg = H - along;
+    if (hg > -1.0 && hg < 1.5 * R && rho > 0.3 * R) {
+        float reachW = exp(-H / (3.0 * R));
+        float radial = 2.0 * vi * reachW * (R / max(rho, R)) * exp(-max(hg, 0.0) / (0.5 * R)) *
+                       (1.0 - smoothstep(4.0 * R, 7.0 * R, rho));
+        u = u + rad * (radial / rho);
+    }
+}
+groupshared Disturber Shared[256];
+float3 Induced(float3 p, float puff, float born, float now) {
+    float3 u = 0.0;
+    for (uint i = 0; i < DisturberCount; ++i) {
+        Disturber s = Shared[i];
+        float3 c = p - s.center;
+        if (dot(c, c) > s.reach * s.reach) continue;
+        if (s.kind == 0u) CapsuleAir(s, p, puff, u);
+        else if (s.kind == 1u) BlastAir(s, p, born, now, u);
+        else if (s.kind == 2u) RotorAir(s, p, u);
+    }
+    float m = length(u);
+    if (m > MOSTAIR) u = u * (MOSTAIR / m);
+    return u;
+}
+
+// ---- the frame ----
+[numthreads(256, 1, 1)]
+void CsClear(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= Count) return;
+    GpuParticle p = (GpuParticle)0;
+    p.desc = NO_DESC; p.kill = NEVER; p.life = 1.0;
+    P[id.x] = p;
+}
+[numthreads(256, 1, 1)]
+void CsSpawn(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= RecordCount) return;
+    SpawnRecord r = Records[id.x];
+    if (r.op == 0u) P[r.slot] = r.p;
+    else { P[r.slot].kill = r.p.kill; P[r.slot].killFade = r.p.killFade; }
+}
+[numthreads(256, 1, 1)]
+void CsSimulate(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    if (gi < DisturberCount) Shared[gi] = Disturbers[gi];
+    GroupMemoryBarrierWithGroupSync();
+    if (id.x >= Count) return;
+    GpuParticle p = P[id.x];
+    if (!Alive(p, Now)) return;
+    float dt = Now - max(Prev, p.born);
+    if (!(dt > 0.0)) return;
+    GpuDesc d = Descs[p.desc];
+    float3 u = 0.0;
+    if (d.stir > 0.0 && DisturberCount > 0u) u = Induced(p.pos, PuffSize(p, d, Now), p.born, Now) * d.stir;
+    float ul = length(u);
+    float keep = pow(max(0.0, 1.0 - d.drag), dt) * exp(-COUPLE * saturate(ul * 0.5) * dt);
+    float3 target = Wind * d.windFollow + u;
+    p.vel = target + (p.vel - target) * keep;
+    p.vel.y += d.buoyancy * dt;
+    if (d.home > 0.0) p.vel += (p.home - p.pos) * d.home * dt;
+    p.pos += p.vel * dt;
+    p.rot += p.spin * dt;
+    float g = ul / STIRSPEED;
+    p.stir = min(STIRMOST, p.stir + g * g * dt) * exp(-d.recover * dt);
+    P[id.x] = p;
+}
+
+// ---- the view ----
+Instance BuildInstance(GpuParticle p, GpuDesc d, float now) {
+    Instance o;
+    float age = now - p.born;
+    float t = age / p.life;
+    o.pos = p.pos;
+    float spread = 1.0 + p.stir;
+    o.size = p.size0 * CurveAt(d.sizeT, d.sizeV, d.sizeN, t) * spread;
+    float m = saturate(CurveAt(d.mixT, d.mixV, d.mixN, t));
+    o.color.rgb = d.color0 + (d.color1 - d.color0) * m;
+    float a = saturate(CurveAt(d.alphaT, d.alphaV, d.alphaN, t)) / (spread * spread);
+    if (d.fadeIn > 0.0) a *= saturate(age / d.fadeIn);
+    if (p.kill < NEVER && p.killFade > 0.0) a *= saturate((p.kill - now) / p.killFade);
+    o.color.a = a;
+    o.rot = p.rot;
+    float f = 0.0;
+    if (Frames > 1u) {
+        float last = (float)(Frames - 1u);
+        f = d.frameRate > 0.0 ? fmod(p.frame0 + age * d.frameRate, last) : t * last;
+        f = clamp(f, 0.0, last);
+    }
+    o.frame = f; o.soft = d.soft; o.emissive = d.emissive;
+    return o;
+}
+// gpufx_sim.h Coverage.
+float CoverOf(Instance o) {
+    float3 v = mul(float4(o.pos, 1.0), View).xyz;
+    float s = o.size;
+    if (!(s > 0.0)) return 0.0;
+    float centre = length(v);
+    if (centre <= 0.25 * s) return 0.0;
+    float d = LookNegZ != 0u ? -v.z : v.z;
+    if (d <= s) return d <= -s ? 0.0 : 1.0;
+    return min(1.0, s * s * ProjScale / (d * d));
+}
+int CoverBucket(float c) {
+    float b = (log2(min(c, 1.0)) + 32.0) * 4.0;
+    return clamp((int)floor(b), 0, 127);
+}
+float BucketCover(uint b) { return exp2(((float)b + 0.5) / 4.0 - 32.0); }
+float SerialUnit(uint id) {
+    id ^= id >> 16; id *= 0x7FEB352Du; id ^= id >> 15; id *= 0x846CA68Bu; id ^= id >> 16;
+    return (float)(id >> 8) * (1.0 / 16777216.0);
+}
+uint DepthKey(float ahead) {
+    uint u = asuint(ahead);
+    u ^= (u >> 31) != 0u ? 0xFFFFFFFFu : 0x80000000u;
+    return ~u;
+}
+[numthreads(256, 1, 1)]
+void CsCull(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= N) return;
+    float c = 0.0;
+    if (id.x < Live) {
+        GpuParticle p = P[id.x];
+        if (p.desc != NO_DESC && Alive(p, ViewNow)) {
+            Instance o = BuildInstance(p, Descs[p.desc], ViewNow);
+            c = CoverOf(o);
+            Inst[id.x] = o;
+            if (c > 0.0) InterlockedAdd(Hist[CoverBucket(c)], 1u);
+        }
+    }
+    Cover[id.x] = c;
+}
+[numthreads(1, 1, 1)]
+void CsCap() {
+    float total = 0.0, rest = 0.0;
+    for (uint j = 0; j < 128u; ++j) { float n = (float)Hist[j]; total += n * BucketCover(j); rest += n; }
+    float cap = NEVER;
+    if (total > Budget && Budget > 0.0) {
+        float below = 0.0;
+        bool found = false;
+        for (uint b = 0; b < 128u; ++b) {
+            uint n = Hist[b];
+            if (found || n == 0u) continue;
+            float cv = BucketCover(b);
+            if (below + rest * cv >= Budget) { cap = (Budget - below) / rest; found = true; }
+            else { below += (float)n * cv; rest -= (float)n; }
+        }
+    }
+    Misc[0] = asuint(cap);
+    Misc[1] = 0u;
+}
+[numthreads(256, 1, 1)]
+void CsKeys(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= N) return;
+    float c = Cover[id.x];
+    uint key = 0xFFFFFFFFu;
+    if (c > 0.0) {
+        float cap = asfloat(Misc[0]);
+        bool keep = true;
+        Instance o = Inst[id.x];
+        if (c > cap) {
+            float k = cap / c;
+            keep = SerialUnit(P[id.x].serial) < k;
+            if (keep) { o.color.a = 1.0 - pow(1.0 - saturate(o.color.a), 1.0 / k); Inst[id.x] = o; }
+        }
+        if (keep) {
+            float z = mul(float4(o.pos, 1.0), View).z;
+            key = DepthKey(LookNegZ != 0u ? -z : z);
+            InterlockedAdd(Misc[1], 1u);
+        }
+    }
+    Keys[id.x] = uint2(key, id.x);
+}
+bool KeyLess(uint2 a, uint2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); }
+groupshared uint2 SortShared[1024];
+void SortStep(uint gi, uint i, uint k, uint j) {
+    uint partner = gi ^ j;
+    uint2 a = SortShared[gi];
+    uint2 b = SortShared[partner];
+    bool asc = (i & k) == 0u;
+    bool takeMin = (gi < partner) == asc;
+    uint2 r = KeyLess(b, a) == takeMin ? b : a;
+    GroupMemoryBarrierWithGroupSync();
+    SortShared[gi] = r;
+    GroupMemoryBarrierWithGroupSync();
+}
+[numthreads(1024, 1, 1)]
+void CsSortLocal(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    SortShared[gi] = Keys[id.x];
+    GroupMemoryBarrierWithGroupSync();
+    for (uint k = 2u; k <= 1024u; k <<= 1)
+        for (uint j = k >> 1; j > 0u; j >>= 1) SortStep(gi, id.x, k, j);
+    Keys[id.x] = SortShared[gi];
+}
+[numthreads(256, 1, 1)]
+void CsSortGlobal(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= N) return;
+    uint partner = id.x ^ SortJ;
+    if (partner <= id.x) return;
+    uint2 a = Keys[id.x];
+    uint2 b = Keys[partner];
+    bool asc = (id.x & SortK) == 0u;
+    if (KeyLess(b, a) == asc) { Keys[id.x] = b; Keys[partner] = a; }
+}
+[numthreads(1024, 1, 1)]
+void CsSortMerge(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    SortShared[gi] = Keys[id.x];
+    GroupMemoryBarrierWithGroupSync();
+    for (uint j = 512u; j > 0u; j >>= 1) SortStep(gi, id.x, SortK, j);
+    Keys[id.x] = SortShared[gi];
+}
+[numthreads(256, 1, 1)]
+void CsGather(uint3 id : SV_DispatchThreadID) {
+    uint count = Misc[1];
+    if (id.x == 0u) { Args[0] = 4u; Args[1] = count; Args[2] = 0u; Args[3] = 0u; }
+    if (id.x < count && id.x < N) Out[id.x] = Inst[Keys[id.x].y];
+}
+)hlsl";
+
+struct SimConstants { float now,prev;std::uint32_t count,records;float wind[3];std::uint32_t disturbers; };
+struct ViewConstants {
+    float view[16];
+    float projScale;std::uint32_t lookNegZ;float budget;std::uint32_t n;
+    std::uint32_t frames,live;float now;std::uint32_t pad;
+};
+struct SortConstants { std::uint32_t k,j,pad[2]; };
+static_assert(sizeof(SimConstants)==32 && sizeof(ViewConstants)==96 && sizeof(SortConstants)==16,"constant buffer sizes");
+constexpr int kRecordChunk=8192;
+
+std::string Literal(float v) {
+    char b[48];
+    std::snprintf(b,sizeof b,"%.9g",static_cast<double>(v));
+    std::string s(b);
+    if(s.find_first_of(".eE")==std::string::npos)s+=".0";
+    return s;
+}
+
+template<class T> bool Upload(ID3D11DeviceContext* c,ID3D11Buffer* b,const T& v) noexcept {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if(FAILED(c->Map(b,0,D3D11_MAP_WRITE_DISCARD,0,&m)))return false;
+    std::memcpy(m.pData,&v,sizeof(v));
+    c->Unmap(b,0);
+    return true;
+}
+UINT Groups(int n,int per) noexcept { return static_cast<UINT>((n+per-1)/per); }
+
+}  // namespace
+
+bool ComputeSim::Init(ID3D11Device* device,CompileFn compile) noexcept {
+    if(tried_)return ready_;
+    tried_=true;
+    ready_=Make(device,compile);
+    if(!ready_){const char* why=failure_;Reset();failure_=why;tried_=true;}
+    fresh_=ready_;   // the new buffers hold nothing known: the first Simulate empties every slot
+    return ready_;
+}
+
+void ComputeSim::Reset() noexcept {
+    *this=ComputeSim{};
+}
+
+bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
+    try {
+        if(!device || !compile){failure_="no device or compiler";return false;}
+        if(device->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0){failure_="feature level below 11_0 (no cs_5_0)";return false;}
+        device_=device;
+        // The tuning from the C++ headers.
+        const std::pair<const char*,float> tune[]={{"NEAR0",disturb::kNearFall0},{"NEAR1",disturb::kNearFall1},
+            {"WAKELEN",disturb::kWakeLength},{"WAKESHARE",disturb::kWakeShare},{"VFROM",disturb::kVortexFrom},
+            {"VFULL",disturb::kVortexFull},{"VMOST",disturb::kVortexMost},{"SHELL",disturb::kBlastShell},
+            {"MOSTAIR",disturb::kMostAir},{"STIRMOST",kStirMost},{"STIRSPEED",kStirSpeed},{"COUPLE",kCouple}};
+        std::vector<std::string> values;
+        for(const auto& t:tune)values.push_back(Literal(t.second));
+        std::vector<D3D_SHADER_MACRO> macros;
+        for(std::size_t i=0;i<values.size();++i)macros.push_back(D3D_SHADER_MACRO{tune[i].first,values[i].c_str()});
+        macros.push_back(D3D_SHADER_MACRO{nullptr,nullptr});
+        struct Entry { const char* name;ComPtr<ID3D11ComputeShader>* cs; };
+        const Entry entries[]={{"CsClear",&clear_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
+            {"CsKeys",&keys_},{"CsSortLocal",&sortLocal_},{"CsSortGlobal",&sortGlobal_},{"CsSortMerge",&sortMerge_},{"CsGather",&gather_}};
+        for(const Entry& e:entries) {
+            ComPtr<ID3DBlob> code,errors;
+            if(FAILED(compile(kCompute,sizeof(kCompute)-1,"gpufx_compute",macros.data(),nullptr,e.name,"cs_5_0",
+                              D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors))) {
+                if(errors)std::fprintf(stderr,"gpufx_compute %s: %.*s\n",e.name,static_cast<int>(errors->GetBufferSize()),
+                                       static_cast<const char*>(errors->GetBufferPointer()));
+                failure_="a compute shader did not compile";
+                return false;
+            }
+            if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,e.cs->GetAddressOf()))) {
+                failure_="a compute shader was refused";
+                return false;
+            }
+        }
+        auto structured=[&](UINT stride,UINT count,UINT bind,ComPtr<ID3D11Buffer>& b,D3D11_USAGE usage=D3D11_USAGE_DEFAULT) {
+            D3D11_BUFFER_DESC d{};d.ByteWidth=stride*count;d.Usage=usage;d.BindFlags=bind;
+            d.CPUAccessFlags=usage==D3D11_USAGE_DYNAMIC ? static_cast<UINT>(D3D11_CPU_ACCESS_WRITE) : 0u;
+            d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=stride;
+            return SUCCEEDED(device->CreateBuffer(&d,nullptr,&b));
+        };
+        auto typed=[&](UINT count,UINT misc,ComPtr<ID3D11Buffer>& b,ComPtr<ID3D11UnorderedAccessView>& uav) {
+            D3D11_BUFFER_DESC d{};d.ByteWidth=4*count;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_UNORDERED_ACCESS;d.MiscFlags=misc;
+            if(FAILED(device->CreateBuffer(&d,nullptr,&b)))return false;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_R32_UINT;u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
+            u.Buffer.NumElements=count;
+            return SUCCEEDED(device->CreateUnorderedAccessView(b.Get(),&u,&uav));
+        };
+        auto uavOf=[&](ID3D11Buffer* b,UINT count,ComPtr<ID3D11UnorderedAccessView>& uav) {
+            D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_UNKNOWN;u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
+            u.Buffer.NumElements=count;
+            return SUCCEEDED(device->CreateUnorderedAccessView(b,&u,&uav));
+        };
+        auto srvOf=[&](ID3D11Buffer* b,UINT count,ComPtr<ID3D11ShaderResourceView>& srv) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC s{};s.Format=DXGI_FORMAT_UNKNOWN;s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+            s.Buffer.NumElements=count;
+            return SUCCEEDED(device->CreateShaderResourceView(b,&s,&srv));
+        };
+        constexpr UINT kSlots=kGpuParticles;
+        const UINT uav=D3D11_BIND_UNORDERED_ACCESS,srv=D3D11_BIND_SHADER_RESOURCE;
+        const bool ok=structured(sizeof(GpuParticle),kSlots,uav,particles_) && uavOf(particles_.Get(),kSlots,particlesUav_) &&
+            structured(sizeof(Instance),kSlots,uav,inst_) && uavOf(inst_.Get(),kSlots,instUav_) &&
+            structured(4,kSlots,uav,cover_) && uavOf(cover_.Get(),kSlots,coverUav_) &&
+            structured(8,kSlots,uav,keysBuf_) && uavOf(keysBuf_.Get(),kSlots,keysUav_) &&
+            structured(sizeof(Instance),kSlots,uav|srv,out_) && uavOf(out_.Get(),kSlots,outUav_) && srvOf(out_.Get(),kSlots,outSrv_) &&
+            typed(kCoverBuckets,0,hist_,histUav_) && typed(4,0,misc_,miscUav_) &&
+            typed(4,D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS,args_,argsUav_) &&
+            structured(sizeof(SpawnRecord),kRecordChunk,srv,records_,D3D11_USAGE_DYNAMIC) && srvOf(records_.Get(),kRecordChunk,recordsSrv_) &&
+            structured(sizeof(GpuDesc),kDescs,srv,descs_) && srvOf(descs_.Get(),kDescs,descsSrv_) &&
+            structured(sizeof(Disturber),kMostDisturbers,srv,disturbers_,D3D11_USAGE_DYNAMIC) &&
+            srvOf(disturbers_.Get(),kMostDisturbers,disturbersSrv_);
+        if(!ok){failure_="a compute buffer was refused";return false;}
+        D3D11_BUFFER_DESC cb{};cb.Usage=D3D11_USAGE_DYNAMIC;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        cb.ByteWidth=sizeof(SimConstants);
+        if(FAILED(device->CreateBuffer(&cb,nullptr,&simCb_))){failure_="a constant buffer was refused";return false;}
+        cb.ByteWidth=sizeof(ViewConstants);
+        if(FAILED(device->CreateBuffer(&cb,nullptr,&viewCb_))){failure_="a constant buffer was refused";return false;}
+        cb.ByteWidth=sizeof(SortConstants);
+        if(FAILED(device->CreateBuffer(&cb,nullptr,&sortCb_))){failure_="a constant buffer was refused";return false;}
+        return true;
+    } catch(...) { failure_="out of memory";return false; }
+}
+
+void ComputeSim::Unbind(ID3D11DeviceContext* c) noexcept {
+    ID3D11UnorderedAccessView* none[8]{};
+    c->CSSetUnorderedAccessViews(0,8,none,nullptr);
+    ID3D11ShaderResourceView* noSrv[3]{};
+    c->CSSetShaderResources(0,3,noSrv);
+    ID3D11Buffer* noCb[3]{};
+    c->CSSetConstantBuffers(0,3,noCb);
+    c->CSSetShader(nullptr,nullptr,0);
+}
+
+void ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
+    if(!ready_ || !c)return;
+    if(f.descs && f.descCount>0 && f.descVersion!=descVersion_) {
+        D3D11_BOX box{0,0,0,static_cast<UINT>(sizeof(GpuDesc))*static_cast<UINT>((std::min)(f.descCount,kDescs)),1,1};
+        c->UpdateSubresource(descs_.Get(),0,&box,f.descs,0,0);
+        descVersion_=f.descVersion;
+    }
+    // A new device's slots hold nothing the pool wrote (the particles it still counts are lost: never drawn, their
+    // slots rewritten when reused).
+    const bool clear=f.clear || fresh_;
+    fresh_=false;
+    if(clear){now_=0.0f;highWater_=0;}
+    SimConstants k{};
+    k.now=f.now;k.prev=now_;k.count=static_cast<std::uint32_t>(kGpuParticles);
+    std::memcpy(k.wind,f.wind,sizeof(k.wind));
+    k.disturbers=static_cast<std::uint32_t>(std::clamp(f.disturberCount,0,kMostDisturbers));
+    ID3D11Buffer* cbs[1]={simCb_.Get()};
+    ID3D11UnorderedAccessView* u0=particlesUav_.Get();
+    c->CSSetUnorderedAccessViews(0,1,&u0,nullptr);
+    c->CSSetConstantBuffers(0,1,cbs);
+    if(clear) {
+        if(!Upload(c,simCb_.Get(),k))return Unbind(c);
+        c->CSSetShader(clear_.Get(),nullptr,0);
+        c->Dispatch(Groups(kGpuParticles,256),1,1);
+    }
+    // The records, a chunk at a time (one slot appears once in all of them: SlotPool and gpufx.cpp merge by slot).
+    ID3D11ShaderResourceView* rs=recordsSrv_.Get();
+    c->CSSetShaderResources(0,1,&rs);
+    c->CSSetShader(spawn_.Get(),nullptr,0);
+    for(int at=0;f.records && at<f.recordCount;at+=kRecordChunk) {
+        const int n=(std::min)(kRecordChunk,f.recordCount-at);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if(FAILED(c->Map(records_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))break;
+        std::memcpy(m.pData,f.records+at,sizeof(SpawnRecord)*static_cast<std::size_t>(n));
+        c->Unmap(records_.Get(),0);
+        k.records=static_cast<std::uint32_t>(n);
+        if(!Upload(c,simCb_.Get(),k))break;
+        c->Dispatch(Groups(n,256),1,1);
+    }
+    highWater_=std::clamp(f.highWater,0,kGpuParticles);
+    if(f.now>now_ && highWater_>0) {
+        if(k.disturbers>0) {
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(SUCCEEDED(c->Map(disturbers_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m))) {
+                std::memcpy(m.pData,f.disturbers,sizeof(Disturber)*k.disturbers);
+                c->Unmap(disturbers_.Get(),0);
+            } else k.disturbers=0;
+        }
+        k.records=0;
+        k.count=static_cast<std::uint32_t>(highWater_);
+        if(Upload(c,simCb_.Get(),k)) {
+            ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),disturbersSrv_.Get()};
+            c->CSSetShaderResources(0,3,srvs);
+            c->CSSetShader(simulate_.Get(),nullptr,0);
+            c->Dispatch(Groups(highWater_,256),1,1);
+        }
+    }
+    now_=(std::max)(now_,f.now);
+    Unbind(c);
+}
+
+bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float proj[16],bool lookNegZ,float budget) noexcept {
+    if(!ready_ || !c || highWater_<=0)return false;
+    int n=1024;
+    while(n<highWater_)n<<=1;
+    sortN_=n;
+    ViewConstants v{};
+    std::memcpy(v.view,view,sizeof(v.view));
+    v.projScale=std::fabs(proj[0]*proj[5]);v.lookNegZ=lookNegZ ? 1u : 0u;v.budget=budget;v.n=static_cast<std::uint32_t>(n);
+    v.frames=static_cast<std::uint32_t>(kFlipFrames);v.live=static_cast<std::uint32_t>(highWater_);v.now=now_;
+    if(!Upload(c,viewCb_.Get(),v))return false;
+    const UINT zero[4]{};
+    c->ClearUnorderedAccessViewUint(histUav_.Get(),zero);
+    ID3D11UnorderedAccessView* uavs[8]={particlesUav_.Get(),instUav_.Get(),coverUav_.Get(),keysUav_.Get(),outUav_.Get(),
+                                        histUav_.Get(),miscUav_.Get(),argsUav_.Get()};
+    c->CSSetUnorderedAccessViews(0,8,uavs,nullptr);
+    ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),nullptr};
+    c->CSSetShaderResources(0,3,srvs);
+    ID3D11Buffer* cbs[3]={simCb_.Get(),viewCb_.Get(),sortCb_.Get()};
+    c->CSSetConstantBuffers(0,3,cbs);
+    c->CSSetShader(cull_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1);
+    c->CSSetShader(cap_.Get(),nullptr,0);c->Dispatch(1,1,1);
+    c->CSSetShader(keys_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1);
+    c->CSSetShader(sortLocal_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1);
+    for(int k=2048;k<=n;k<<=1) {
+        for(int j=k>>1;j>=1024;j>>=1) {
+            SortConstants s{static_cast<std::uint32_t>(k),static_cast<std::uint32_t>(j),{0,0}};
+            if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
+            c->CSSetShader(sortGlobal_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1);
+        }
+        SortConstants s{static_cast<std::uint32_t>(k),512u,{0,0}};
+        if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
+        c->CSSetShader(sortMerge_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1);
+    }
+    c->CSSetShader(gather_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1);
+    Unbind(c);
+    return true;
+}
+
+bool ComputeSim::ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept {
+    try {
+        D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Buffer> staging;
+        if(FAILED(device_->CreateBuffer(&d,nullptr,&staging)))return false;
+        D3D11_BOX box{0,0,0,bytes,1,1};
+        c->CopySubresourceRegion(staging.Get(),0,0,0,0,b,0,&box);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if(FAILED(c->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)))return false;
+        out.assign(static_cast<const unsigned char*>(m.pData),static_cast<const unsigned char*>(m.pData)+bytes);
+        c->Unmap(staging.Get(),0);
+        return true;
+    } catch(...) { return false; }
+}
+
+bool ComputeSim::ReadParticles(ID3D11DeviceContext* c,std::vector<GpuParticle>& out) noexcept {
+    if(!ready_)return false;
+    std::vector<unsigned char> raw;
+    if(!ReadBuffer(c,particles_.Get(),static_cast<unsigned>(sizeof(GpuParticle))*kGpuParticles,raw))return false;
+    try { out.resize(kGpuParticles); } catch(...) { return false; }
+    std::memcpy(out.data(),raw.data(),raw.size());
+    return true;
+}
+
+bool ComputeSim::ReadDrawn(ID3D11DeviceContext* c,std::vector<Instance>& out) noexcept {
+    if(!ready_)return false;
+    std::vector<unsigned char> args,raw;
+    if(!ReadBuffer(c,args_.Get(),16,args))return false;
+    std::uint32_t count=0;std::memcpy(&count,args.data()+4,4);
+    if(count>static_cast<std::uint32_t>(kGpuParticles))return false;
+    try { out.resize(count); } catch(...) { return false; }
+    if(count==0)return true;
+    if(!ReadBuffer(c,out_.Get(),static_cast<unsigned>(sizeof(Instance))*count,raw))return false;
+    std::memcpy(out.data(),raw.data(),raw.size());
+    return true;
+}
+
+}  // namespace crew::gpufx

@@ -54,6 +54,13 @@ struct Desc {
     float frameRate=0.0f;                  // flipbook frames a second; 0: the whole flipbook over the life
     float emissive=0.0f;                   // 0 = lit alpha smoke, 1 = pure additive glow (premultiplied: one draw)
     float soft=1.5f;                       // soft-particle depth fade (metres)
+    // The GPU simulation's (gpufx_gpusim.h, gpufx_disturb.h): how much moving air pushes and stirs it (0: a flash, a
+    // spark, a chunk: untouched), how fast its stir settles back (1/s; a cloud refills its hole), the spring pulling it
+    // back to where it was born (1/s^2; 0: none), and a fade-in over its first seconds (0: none).
+    float stir=1.0f;
+    float recover=0.0f;
+    float home=0.0f;
+    float fadeIn=0.0f;
 };
 
 // What the render thread draws: 48 bytes, the HLSL StructuredBuffer's element (gpufx_gpu.cpp keeps the same order).

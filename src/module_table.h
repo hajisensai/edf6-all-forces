@@ -200,6 +200,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kThermal,"thermal",nullptr) \
     M(kNativePad,"native pad",kLoadOnly) \
     M(kGpuFx,"gpufx",nullptr) \
+    M(kGpuFxWorld,"gpufx world",kLoadOnly) \
     M(kViewDepth,"view depth",kLoadOnly) \
     M(kView,"view","viewdiag.cpp's last diagnosis: dropped while the new mission's play area is unmeasured (ResetPlayArea, ViewDiagTick)") \
     M(kFirstPerson,"first person",nullptr) \
@@ -539,6 +540,7 @@ constexpr InstallEntry kInstalls[]={
     // before any mission: the online code that names players knows All Forces' classes 4 / 5 (soldier_identity.h)
     {IP::kFeatures,Id::kSoldierIdentity,&Install<&InstallSoldierIdentity>},
     {IP::kFeatures,Id::kCombinedArms,&Install<&InstallCombinedArms>},
+    {IP::kMission,Id::kGpuFxWorld,&Install<&gpufx::InstallWorld>},   // the map preload chained over terrain_destruct.cpp's redirect: the world clouds' map preset (gpufx_world.h)
     {IP::kMission,Id::kMission,&Install<&InstallMission>},         // the mission's start (ResetAll, the preloads) and a trigger of the per-frame hooks
     // after the mission's: its scene-end hook lets the groups go (refused without it)
     {IP::kMission,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_<KK>_ textures from the per-map pool groups Mods/MAP/_SHARED_<KK>.RAB (ini TexturePool; texture_pool.cpp)

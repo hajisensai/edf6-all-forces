@@ -1,4 +1,5 @@
 #include "gpufx_gpu.h"
+#include "gpufx_compute.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -39,6 +40,9 @@ cbuffer Frame : register(b0) {
     float4 Screen;     // width, height, 1/width, 1/height
     float4 Fade;       // the stock particle distance fade: x mul, y add (alpha *= sat(1 - (distance * x + y)));
                        // z: the depth target's UNORM steps (2^24 - 1 for D24; 0: a float depth)
+    float4 Haze;       // the aerial perspective (gpufx_world.h): x extinction at y = z (1/m), y 1 / scale height, w the
+                       // distance the sky counts as (0: no haze)
+    float4 HazeColor;  // rgb: the scattered light's tint
 };
 cbuffer BatchConstants : register(b1) {
     uint Base;
@@ -432,7 +436,49 @@ float4 PsGroup(V i, const uint group) {
     if (Kind == 1u) return float4(t.rgb * i.color.rgb * a, a);
     return float4(t.rgb * i.color.rgb * fade, a);
 }
-float4 PsOurs(V i) : SV_Target0 { return PsGroup(i, 0u); }
+// The aerial perspective (gpufx_world.h's preset, ViewParams::haze): one full-screen triangle over the scene before
+// any particle, the air between the camera and the scene's depth (the sky's at Haze.w) in an exponential height fog:
+// the optical depth k * L * e^(-(y0 - Y)/H) * (1 - e^(-dy/H)) / (dy/H) along the ray from the eye's height y0 rising dy.
+float3 HazeLight(float3 dir) {
+    float cosT = dot(dir, SunView.xyz);
+    float hg = 0.0796 * (1.0 - 0.36) / pow(max(1.36 - 1.2 * cosT, 1e-3), 1.5);   // Henyey-Greenstein, g = 0.6
+    return HazeColor.rgb * (Ambient.rgb + SunColor.rgb * (0.25 + hg * 2.5)) * SunColor.w;
+}
+float HazeAlpha(float3 vp) {
+    // view -> world: the view's rotation rows (row vectors: world = view * transpose(R)); y of the eye and of the point
+    float3 r1 = float3(View._21, View._22, View._23);
+    float3 t = float3(View._41, View._42, View._43);
+    float eyeY = -dot(t, r1);
+    float dy = dot(vp, r1);
+    float len = length(vp);
+    float x = dy * Haze.y;
+    float shape = abs(x) > 1e-3 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
+    float tau = Haze.x * len * exp(-(eyeY - Haze.z) * Haze.y) * shape;
+    return 1.0 - exp(-max(tau, 0.0));
+}
+float4 PsOurs(V i) : SV_Target0 {
+    float4 c = PsGroup(i, 0u);
+    // Our smoke and the world's clouds behind the same air as the scene (PsHaze): a far bank fades into the haze.
+    [branch] if (Haze.w > 0.0) {
+        float h = HazeAlpha(i.vpos.xyz);
+        c.rgb = c.rgb * (1.0 - h) + HazeLight(normalize(i.vpos.xyz)) * (h * c.a);
+    }
+    return c;
+}
+
+float4 HazeVs(uint id : SV_VertexID) : SV_Position {
+    float2 c = float2((id << 1) & 2u, id & 2u);
+    return float4(c * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
+    float d = SceneDistance(pos.xy);
+    if (!(d < Haze.w)) d = Haze.w;   // the sky (the far plane) and beyond: the sky's distance
+    float2 ndc = float2(pos.x * Screen.z * 2.0 - 1.0, 1.0 - pos.y * Screen.w * 2.0);
+    float zs = Proj._34 < 0.0 ? -1.0 : 1.0;   // which way the view looks (-z: the engine's)
+    float3 vp = float3(ndc.x * d / Proj._11, ndc.y * d / Proj._22, zs * d);
+    float a = HazeAlpha(vp);
+    return float4(HazeLight(normalize(vp)) * a, a);
+}
 float4 PsStock(V i) : SV_Target0 { return PsGroup(i, 1u); }
 float4 PsStockLit(V i) : SV_Target0 { return PsGroup(i, 2u); }
 float4 PsEfs(V i) : SV_Target0 { return PsGroup(i, 3u); }
@@ -841,6 +887,7 @@ bool DepthFormats(DXGI_FORMAT view,DXGI_FORMAT& resource,DXGI_FORMAT& shader) no
 struct FrameConstants {
     float view[16],proj[16];
     float sun[4],sunColor[4],ambient[4],screen[4],fade[4];
+    float haze[4],hazeColor[4];
 };
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
@@ -938,6 +985,8 @@ struct Renderer::Impl final {
     // Kind::shape: its shaders and constants, the primitives' buffer (grown to fit, never capped), and the copy of
     // the colour target a dark lens bends (made at the first lens of a Draw).
     ComPtr<ID3D11VertexShader> shapeVs;
+    ComPtr<ID3D11VertexShader> hazeVs;
+    ComPtr<ID3D11PixelShader> hazePs;
     ComPtr<ID3D11PixelShader> shapePs;
     ComPtr<ID3D11Buffer> shapeBuffer,shapeCb;
     ComPtr<ID3D11ShaderResourceView> shapeView;
@@ -950,6 +999,7 @@ struct Renderer::Impl final {
     D3D11_TEXTURE2D_DESC sceneDesc{};
     DXGI_FORMAT sceneFormat=DXGI_FORMAT_UNKNOWN;
     bool failed=false;
+    ComputeSim sim;   // the GPU particles (made on the first Draw that wants them)
     bool burnTried=false;
     ComPtr<ID3D11VertexShader> burnVs;
     ComPtr<ID3D11PixelShader> burnPs;
@@ -1042,6 +1092,12 @@ struct Renderer::Impl final {
             if(!Compile("ShapeVs","vs_5_0",shapeVsCode) || !Compile("ShapePs","ps_5_0",shapePsCode) ||
                FAILED(device->CreateVertexShader(shapeVsCode->GetBufferPointer(),shapeVsCode->GetBufferSize(),nullptr,&shapeVs)) ||
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
+        }
+        {
+            ComPtr<ID3DBlob> hazeVsCode,hazePsCode;
+            if(!Compile("HazeVs","vs_5_0",hazeVsCode) || !Compile("PsHaze","ps_5_0",hazePsCode) ||
+               FAILED(device->CreateVertexShader(hazeVsCode->GetBufferPointer(),hazeVsCode->GetBufferSize(),nullptr,&hazeVs)) ||
+               FAILED(device->CreatePixelShader(hazePsCode->GetBufferPointer(),hazePsCode->GetBufferSize(),nullptr,&hazePs)))return false;
         }
         D3D11_BLEND_DESC b{};
         auto& rt=b.RenderTarget[0];
@@ -1414,8 +1470,15 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     auto* out=static_cast<Instance*>(map.pData);
     int total=0;
     bool anyTrail=false,anyShape=false;
+    int gpuBatch=-1;   // the first GPU particle batch (one a Draw: its instances are this view's, sorted once)
     for(int b=0;b<count;++b) {
         const Batch& batch=batches[b];
+        if(batch.gpu) {
+            const bool take=batch.kind==Kind::smoke && gpuBatch<0;
+            if(take)gpuBatch=b;
+            ranges[b]={0,take ? 1 : 0};
+            continue;
+        }
         if(IsTrail(batch.kind)){ranges[b]={0,0};anyTrail=anyTrail || (batch.trail && batch.count>0);continue;}
         if(batch.kind==Kind::shape){ranges[b]={0,0};anyShape=anyShape || (batch.shapes && batch.count>0);continue;}
         int n=batch.instances ? batch.count : 0;
@@ -1513,6 +1576,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     f.fade[2]=depthViewFormat==DXGI_FORMAT_D24_UNORM_S8_UINT ? 16777215.0f : 0.0f;
     f.screen[0]=static_cast<float>(cd.Width);f.screen[1]=static_cast<float>(cd.Height);
     f.screen[2]=1.0f/f.screen[0];f.screen[3]=1.0f/f.screen[1];
+    std::memcpy(f.haze,view.haze,sizeof(f.haze));std::memcpy(f.hazeColor,view.hazeColor,12);
     if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("constant map failed");
     std::memcpy(map.pData,&f,sizeof(f));
     context->Unmap(s.frameCb.Get(),0);
@@ -1521,8 +1585,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     const bool timed=!timing.pending;
     if(timed)timing.used=0;
     const bool profiled=timed && view.profile && [&]() noexcept {
-        if(timing.marks.size()==static_cast<std::size_t>(kMaxBatches+1))return true;
-        try { timing.marks.resize(kMaxBatches+1);timing.pipes.resize(kMaxBatches+1);timing.bucket.resize(kMaxBatches+1); } catch(...) { timing.marks.clear();return false; }
+        // A mark a batch, one before the GPU particles' compute and the last one after.
+        if(timing.marks.size()==static_cast<std::size_t>(kMaxBatches+2))return true;
+        try { timing.marks.resize(kMaxBatches+2);timing.pipes.resize(kMaxBatches+2);timing.bucket.resize(kMaxBatches+2); } catch(...) { timing.marks.clear();return false; }
         D3D11_QUERY_DESC md{};md.Query=D3D11_QUERY_TIMESTAMP;
         for(auto& m:timing.marks)if(FAILED(s.device->CreateQuery(&md,&m))){timing.marks.clear();return false;}
         md.Query=D3D11_QUERY_PIPELINE_STATISTICS;
@@ -1537,6 +1602,30 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     {
         ScopedContextState restore(s.context1.Get(),s.isolated.Get());
         context->ClearState();
+        // The GPU particles first (compute only, every binding undone before the draws below).
+        bool gpuReady=false;
+        if(view.sim || gpuBatch>=0) {
+            if(s.sim.Init(s.device.Get(),s.compile)) {
+                if(view.sim){s.sim.Simulate(context,*view.sim);st.simulated=true;}
+                if(gpuBatch>=0) {
+                    const auto prepare=[&]() noexcept {
+                        gpuReady=s.sim.Prepare(context,view.view,view.proj,st.lookNegZ,batches[gpuBatch].fillBudget);
+                    };
+                    // Timed in ours (bucket 0) like a draw: a mark before, the pipeline statistics around it.
+                    ID3D11Query* const pipe=profiled ? timing.pipes[static_cast<std::size_t>(timing.used)].Get() : nullptr;
+                    if(profiled) {
+                        timing.bucket[static_cast<std::size_t>(timing.used)]=0;
+                        context->End(timing.marks[static_cast<std::size_t>(timing.used++)].Get());
+                        context->Begin(pipe);
+                    }
+                    prepare();
+                    if(pipe)context->End(pipe);
+                }
+                st.gpuSlots=s.sim.HighWater();
+            } else {
+                st.simRefused=s.sim.Failure();
+            }
+        }
         s.PrepareFlipbook(context);
         context->CopyResource(s.depthCopy.Get(),depth);
         ID3D11RenderTargetView* target=targets[0].Get();
@@ -1560,6 +1649,18 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         ID3D11ShaderResourceView* dv=s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
         if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
+        // The aerial perspective over the scene (and its scars), before any particle: one triangle, no depth test.
+        if(view.haze[3]>0.0f && view.haze[0]>0.0f) {
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context->VSSetShader(s.hazeVs.Get(),nullptr,0);
+            context->PSSetShader(s.hazePs.Get(),nullptr,0);
+            context->OMSetDepthStencilState(s.noDepth.Get(),0);
+            context->Draw(3,0);
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            context->VSSetShader(s.vs.Get(),nullptr,0);
+            context->PSSetShader(nullptr,nullptr,0);
+            context->OMSetDepthStencilState(nullptr,0);
+        }
         ID3D11SamplerState* sm[]={s.sampler.Get(),s.samplerWrap.Get()};
         context->PSSetSamplers(0,2,sm);
         // The stock lighting, for the lit batches: borrowed buffers and views, bound read-only.
@@ -1590,6 +1691,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         for(int b=0;b<count;++b) {
             const Batch& batch=batches[b];
             if(ranges[b].count==0)continue;
+            if(batch.gpu && !gpuReady)continue;
             if(IsTrail(batch.kind)) {
                 if(!batch.texture)continue;
                 if(!trailBound) {
@@ -1695,6 +1797,15 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             if(pss!=psBound){context->PSSetShader(pss,nullptr,0);psBound=pss;}
             ID3D11DepthStencilState* const dss=efs ? s.noDepth.Get() : tested;
             if(dss!=depthBound){context->OMSetDepthStencilState(dss,0);depthBound=dss;}
+            if(batch.gpu) {
+                // The GPU's sorted instances in t0 for this one draw; its count is the GPU's (st.gpuSlots: the slots).
+                ID3D11ShaderResourceView* gv=s.sim.Instances();
+                context->VSSetShaderResources(0,1,&gv);
+                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); });
+                context->VSSetShaderResources(0,1,&pv);
+                ++st.batches;
+                continue;
+            }
             const int drawn=efs ? ranges[b].count/2 : ranges[b].count;
             const int bucket=group==3 ? 4 : group==4 ? 3 : group;
             st.bucketDrawn[bucket]+=drawn;

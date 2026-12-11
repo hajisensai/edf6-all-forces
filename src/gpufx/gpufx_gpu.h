@@ -20,6 +20,8 @@ struct ID3D11Texture2D;
 
 namespace crew::gpufx {
 
+struct SimFrame;   // gpufx_compute.h
+
 // How a batch's texels and colours become light. Ours (smoke) is premultiplied (ONE, INV_SRC_ALPHA, the target's alpha
 // untouched), so lit smoke and glow sort and draw together. The stock kinds keep the stock blend's effect exactly,
 // the target's alpha included (docs/gpufx-re.md, forward PS 0x19670A0): blend 1 SRC_ALPHA/INV_SRC_ALPHA with alpha
@@ -93,6 +95,10 @@ struct Batch {
     int depthFunc=0;
     const ShapePrim* shapes=nullptr;   // Kind::shape
     int count=0;
+    // Kind::smoke only: the GPU particles (gpufx_compute.h) instead of `instances`: culled, thinned to `fillBudget`
+    // screens and sorted back to front on the GPU, drawn indirect (`count` ignored).
+    bool gpu=false;
+    float fillBudget=0.0f;
 };
 
 struct ViewParams {
@@ -113,6 +119,14 @@ struct ViewParams {
     ID3D11SamplerState* trailSampler=nullptr;
     ID3D11RasterizerState* trailRaster=nullptr;
     bool profile=false;   // the probe: a timestamp around every batch, summed per bucket (Stats::bucketMs)
+    // The GPU particles' frame (gpufx_compute.h): its records applied and its slots stepped to its clock before any
+    // batch (once per clock: a second view of the same frame only applies records it has not seen). Stats::simulated
+    // says it ran; when not (the Draw refused), the caller keeps the records for the next Draw.
+    const SimFrame* sim=nullptr;
+    // The aerial perspective (gpufx_world.h Preset): x extinction at the height z (1/m), y 1 / scale height, w the
+    // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
+    float haze[4]{};
+    float hazeColor[3]{};
 };
 
 // A unit normal into a float's bits (10 bits a component, below the NaN patterns) and back (the HLSL decodes it).
@@ -148,6 +162,11 @@ struct Stats {
     bool sceneColor=false;  // a dark lens bent the scene's own colour (false: drawn with the approximation)
     bool reversed=false,lookNegZ=true;
     const char* refused=nullptr;   // why nothing was drawn (null when drawn)
+    // The GPU particles: ViewParams::sim applied; the slots in use; why there are none (no cs_5_0: logged once, our
+    // particles stay off; no CPU fallback).
+    bool simulated=false;
+    int gpuSlots=0;
+    const char* simRefused=nullptr;
 };
 
 class Renderer final {
@@ -178,7 +197,7 @@ public:
                        const float color[4]) noexcept;
     bool TrailsReady() const noexcept;
 
-    static constexpr int kMaxInstances=65536;   // ours (kBudget) and the taken-over stock cards of one view
+    static constexpr int kMaxInstances=65536;   // the taken-over stock cards and the round glows of one view (ours: on the GPU)
     static constexpr int kMaxBatches=1024;
     static constexpr int kMaxTrailQuads=16384;  // the taken-over trail quads of one view (16-bit indices: 4 vertices each)
     // The shapes have no cap: their buffer grows (doubling from this) to fit every primitive of a view.
