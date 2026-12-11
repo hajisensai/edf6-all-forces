@@ -2278,22 +2278,23 @@ unsigned ControlAbilities301(const void* object,enemy_control::Ability* out,unsi
     const Hull* h=HullOf(o);const Part* p=PartOf(o);
     if(h) {
         const auto hasGroup=[&](int group) {for(void* child:h->parts)if(const Part* q=PartOf(child);q && q->group==group && !q->dead && !q->gone && !q->statik)return true;return false;};
-        for(unsigned a=0;a<18;++a)mother_control::Ability(out,cap,count++,mother_control::Id301(a),i18n::Tr(controlNames301[a]),a<3 || (a!=12 && a!=17 && hasGroup(a<8 ? kBigCannon : a<13 ? kCannon : kPanel)));
-        mother_control::Ability(out,cap,count++,mother_control::Id301(19),i18n::Tr(N_(L"中型炮单次蓄力发射")),hasGroup(kCannon));
-        mother_control::Ability(out,cap,count++,mother_control::Id301(20),i18n::Tr(N_(L"切换中型炮束流攻击")),hasGroup(kCannon));
-        mother_control::Ability(out,cap,count++,mother_control::Id301(21),i18n::Tr(N_(L"炮台面板单次发射")),hasGroup(kPanel));
+        for(unsigned a=0;a<18;++a)mother_control::Ability(out,cap,count++,mother_control::Id301(a),controlNames301[a],a<3 || (a!=12 && a!=17 && hasGroup(a<8 ? kBigCannon : a<13 ? kCannon : kPanel)));
+        mother_control::Ability(out,cap,count++,mother_control::Id301(19),N_(L"中型炮单次蓄力发射"),hasGroup(kCannon));
+        mother_control::Ability(out,cap,count++,mother_control::Id301(20),N_(L"切换中型炮束流攻击"),hasGroup(kCannon));
+        mother_control::Ability(out,cap,count++,mother_control::Id301(21),N_(L"炮台面板单次发射"),hasGroup(kPanel));
         for(void* child:h->parts)if(const Part* q=PartOf(child);q && q->group==kHatch && !q->gone) {
-            wchar_t name[96];std::swprintf(name,96,T(L"发进舱 %d：召唤任务配置的敌人"),q->index+1);
-            mother_control::Ability(out,cap,count++,mother_control::Id301(mother_control::kSummon,static_cast<unsigned>(q->index)),i18n::Tr(name),q->configuredOnce && q->configured.path[0]!=0 && q->configured.count>0 &&
-                mother_control::SpawnWave::CanPrepare(ObjRef::Of(child),q->configured.path,static_cast<unsigned>(q->configured.count)));
+            const wchar_t* const name=N_(L"发进舱 %d：召唤任务配置的敌人");   // the format is the msgid; shown with its number
+            mother_control::Ability(out,cap,count++,mother_control::Id301(mother_control::kSummon,static_cast<unsigned>(q->index)),name,q->configuredOnce && q->configured.path[0]!=0 && q->configured.count>0 &&
+                mother_control::SpawnWave::CanPrepare(ObjRef::Of(child),q->configured.path,static_cast<unsigned>(q->configured.count)),
+                q->index+1);
         }
     } else if(p && CombatPart301(*p)) {
-        if(p->group==kHatch)mother_control::Ability(out,cap,count++,mother_control::Id301(mother_control::kSummon,static_cast<unsigned>(p->index)),i18n::Tr(N_(L"召唤任务配置的敌人")),p->configuredOnce && p->configured.path[0]!=0 && p->configured.count>0 &&
+        if(p->group==kHatch)mother_control::Ability(out,cap,count++,mother_control::Id301(mother_control::kSummon,static_cast<unsigned>(p->index)),N_(L"召唤任务配置的敌人"),p->configuredOnce && p->configured.path[0]!=0 && p->configured.count>0 &&
             mother_control::SpawnWave::CanPrepare(ObjRef::Of(o),p->configured.path,static_cast<unsigned>(p->configured.count)));
         else { const unsigned first=p->group==kBigCannon ? 3u : p->group==kCannon ? 8u : 13u;
-            for(unsigned a=first;a<first+5;++a)mother_control::Ability(out,cap,count++,mother_control::Id301(a),i18n::Tr(controlNames301[a]),a!=12 && a!=17);
-            if(p->group==kCannon) {mother_control::Ability(out,cap,count++,mother_control::Id301(19),i18n::Tr(N_(L"单次蓄力发射")));mother_control::Ability(out,cap,count++,mother_control::Id301(20),i18n::Tr(N_(L"切换束流攻击")));}
-            if(p->group==kPanel)mother_control::Ability(out,cap,count++,mother_control::Id301(21),i18n::Tr(N_(L"单次发射"))); }
+            for(unsigned a=first;a<first+5;++a)mother_control::Ability(out,cap,count++,mother_control::Id301(a),controlNames301[a],a!=12 && a!=17);
+            if(p->group==kCannon) {mother_control::Ability(out,cap,count++,mother_control::Id301(19),N_(L"单次蓄力发射"));mother_control::Ability(out,cap,count++,mother_control::Id301(20),N_(L"切换束流攻击"));}
+            if(p->group==kPanel)mother_control::Ability(out,cap,count++,mother_control::Id301(21),N_(L"单次发射")); }
     }
     return count;
 }

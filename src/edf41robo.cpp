@@ -2443,7 +2443,7 @@ unsigned ControlAbilities(const void* object,enemy_control::Ability* out,unsigne
     for(unsigned i=0;i<(std::min)(capacity,count);++i) {
         enemy_control::Ability ability{};ability.channel=i;ability.flags=enemy_control::AbilityFlag::edge;
         ability.id=i<4 ? CommandId(i) : AttackId(r.attacks[i-4],i-4);
-        wcsncpy_s(ability.name,i18n::Tr(i<4 ? kControlNames[i] : AttackName(r.attacks[i-4])),_TRUNCATE);   // the table names are msgids (N_)
+        wcsncpy_s(ability.name,i<4 ? kControlNames[i] : AttackName(r.attacks[i-4]),_TRUNCATE);   // the table names are msgids (N_): translated when shown (enemy_control.cpp)
         using State=enemy_control::AbilityState;
         ability.state=State::unavailable;
         if(!r.dead && r.body<kS10) {

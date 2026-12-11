@@ -442,16 +442,19 @@ bool Command(const NativeLease& lease,const NativeAbility& ability,const NamedAc
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 }
-void AbilityText(const NativeAbility& a,wchar_t* out,std::size_t size) noexcept {
+unsigned AbilityText(const NativeAbility& a,wchar_t* out,std::size_t size,unsigned (&numbers)[2]) noexcept {
     // The names built from a number: the msgid is their format (the label's own is the same, in the source language).
     const auto key=static_cast<unsigned>(a.argument);
+    const wchar_t* format=nullptr;unsigned count=0;
     switch(a.kind) {
-    case AbilityKind::deiroiFire:_snwprintf_s(out,size,_TRUNCATE,T(L"腿 %u 炮位 %u：准星射击"),(key>>16)+1,(key&0xFFFFu)+1);return;
-    case AbilityKind::deiroiAuto:_snwprintf_s(out,size,_TRUNCATE,T(L"腿 %u 炮位 %u：恢复自动"),(key>>16)+1,(key&0xFFFFu)+1);return;
-    case AbilityKind::humanoidWeapon:_snwprintf_s(out,size,_TRUNCATE,T(L"武器 %u：独立开火"),key+1);return;
-    case AbilityKind::walkingGun:_snwprintf_s(out,size,_TRUNCATE,T(L"炮位 %u：独立开火"),key+1);return;
-    default:wcsncpy_s(out,size,i18n::Tr(a.name),_TRUNCATE);return;   // a msgid, or a name the game gave
+    case AbilityKind::deiroiFire:format=N_(L"腿 %u 炮位 %u：准星射击");numbers[0]=(key>>16)+1;numbers[1]=(key&0xFFFFu)+1;count=2;break;
+    case AbilityKind::deiroiAuto:format=N_(L"腿 %u 炮位 %u：恢复自动");numbers[0]=(key>>16)+1;numbers[1]=(key&0xFFFFu)+1;count=2;break;
+    case AbilityKind::humanoidWeapon:format=N_(L"武器 %u：独立开火");numbers[0]=key+1;count=1;break;
+    case AbilityKind::walkingGun:format=N_(L"炮位 %u：独立开火");numbers[0]=key+1;count=1;break;
+    default:break;   // a msgid, or a name the game gave
     }
+    wcsncpy_s(out,size,format ? format : a.name,_TRUNCATE);
+    return count;
 }
 unsigned Abilities(const NativeLease& lease,NativeAbility* out,unsigned capacity) noexcept {
     __try { return List(lease,out,capacity); }

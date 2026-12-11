@@ -148,7 +148,7 @@ bool RunHumanoidInput(NativeLease& lease,const Input& input,InputFn original,voi
 }
 bool ReadAbilityState(const NativeLease&,const NativeAbility&,enemy_control::Ability*) noexcept {return true;}
 bool ReadAbilityStates(const NativeLease&,const NativeAbility*,enemy_control::Ability*,unsigned) noexcept {return true;}
-void AbilityText(const NativeAbility& a,wchar_t* out,std::size_t size) noexcept {wcsncpy_s(out,size,a.name,_TRUNCATE);}   // the fixture names are plain text: the catalogue's translation is not under test here
+unsigned AbilityText(const NativeAbility& a,wchar_t* out,std::size_t size,unsigned (&)[2]) noexcept {wcsncpy_s(out,size,a.name,_TRUNCATE);return 0;}   // the fixture names are plain text: the catalogue's translation is not under test here
 unsigned Abilities(const NativeLease&,NativeAbility* out,unsigned cap) noexcept {
     if(fixtureActive==&fixtureSoldier) {   // the native order: pad buttons 0, 3, 4, 5, 6, then a weapon
         const NativeAbility soldier[]={

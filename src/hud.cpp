@@ -565,7 +565,7 @@ void EnemyControlHud(void* drawer,void* ctx,Text* text,float width,float height,
     const float statusH=active ? (snapshot.sourceProtected ? 104.0f : 84.0f)+(hp ? 12.0f : 0.0f) : 52.0f;
     Rect(drawer,ctx,x-8.0f*s,top-8.0f*s,right,top+statusH*s,kMapBand);
     Rect(drawer,ctx,x-8.0f*s,top-8.0f*s,x-5.0f*s,top+statusH*s,kCyan);
-    Label(text,lines,at,x,top+8.0f*s,0,kLineScale*0.72f,kCyan,Tr(Tx::enemyControlActive),snapshot.name);
+    Label(text,lines,at,x,top+8.0f*s,0,kLineScale*0.72f,kCyan,Tr(Tx::enemyControlActive),i18n::Tr(snapshot.name));
     if(*at>0)FitLine(text,lines[*at-1],x,right-8.0f*s);
     float y=top+24.0f*s;
     if(!active) {

@@ -2040,8 +2040,8 @@ unsigned ControlAbilities401(const void* object,enemy_control::Ability* out,unsi
     std::lock_guard<std::recursive_mutex> hold(lock);const Part* p=Find(object);if(!p || !CombatPart401(*p))return 0;
     const auto kind=static_cast<unsigned>(p->kind);
     if(p->kind==Kind::finalCannon) {
-        mother_control::Ability(out,cap,0,mother_control::Id401(0,kind),i18n::Tr(N_(L"灭绝炮：原生蓄力与发射")));
-        mother_control::Ability(out,cap,1,mother_control::Id401(1,kind),i18n::Tr(N_(L"闪电炮：原生蓄力与五连射")));return 2;
+        mother_control::Ability(out,cap,0,mother_control::Id401(0,kind),N_(L"灭绝炮：原生蓄力与发射"));
+        mother_control::Ability(out,cap,1,mother_control::Id401(1,kind),N_(L"闪电炮：原生蓄力与五连射"));return 2;
     }
     const bool generator=p->kind==Kind::generator || p->kind==Kind::finalGenerator;
     mother_control::Ability(out,cap,0,mother_control::Id401(0,kind),i18n::Tr(generator ? N_(L"召唤任务配置的敌人") : p->kind==Kind::bigCannon ? N_(L"主炮：开门、蓄力与激光扫射") :
