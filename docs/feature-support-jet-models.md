@@ -333,7 +333,7 @@
 - 没有 `real_jets/` 时 `make_real_jets` 什么也不写、提示一行；插件在规划阶段拒绝这四种支援（`SupportAircraftReady`，同 §4），不退回旧外形。
 - 发版：`tools/build_release.py` `RELEASE_MODELS` 与冻结安装器 hiddenimports 加入 `real_jets` / `make_real_jets` / `real_jet_model`；
   分享包 `run_export.py` `EXTERNAL_MODELS` 加 `real_jets`。`data/release-model-inputs.json` 的私有 overlay 换成新包
-  （原 44 个文件 + `real_jets` 76 个，sha256 `8d4d9978…c072`，本机 `D:\APP\edf6-share\.work\release-models\`）：**合并前须上传到测试站 R2**
+  （原 44 个文件 + `real_jets` 76 个，sha256 `217ba164…550c`（2026-12-12 座舱封底 / 裙边后重打，取代 `8d4d9978…`），本机 `D:\APP\edf6-share\.work\release-models\`）：**合并前须上传到测试站 R2**
   `ci/release-models/<sha256>.zip`，否则 main 的 CI 拉模型失败。
 
 ### 9.5 验证与待实测
