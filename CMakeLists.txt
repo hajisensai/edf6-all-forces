@@ -2271,6 +2271,13 @@ add_executable(rip_sampler EXCLUDE_FROM_ALL tools/rip_sampler.cpp)
 target_link_libraries(rip_sampler PRIVATE dbghelp psapi winmm)
 target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
 
+# Optional companion of the locally built land battleship mission.
+add_library(EDF6LandBattleship MODULE EXCLUDE_FROM_ALL native/land_battleship.cpp)
+target_include_directories(EDF6LandBattleship PRIVATE third_party/EDFModLoader)
+target_link_libraries(EDF6LandBattleship PRIVATE edf6common psapi)
+target_compile_options(EDF6LandBattleship PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(EDF6LandBattleship PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
+
 # EDF6Autopilot: a test-only plugin for background measurement runs (tests/autopilot/autopilot.cpp, driven by
 # tests/autopilot/drive.py); a MODULE into build/tools, never shipped:
 # cmake --build build --target EDF6Autopilot

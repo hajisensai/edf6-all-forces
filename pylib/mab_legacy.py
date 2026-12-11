@@ -464,15 +464,15 @@ def mab_add_locators(b: bytes, new: list[Locator]) -> bytes:
     return result
 
 
-def mab_retarget(b: bytes, name: str, node: str) -> bytes:
-    """The MAB block `b` with every record of list 0 called `name` moved onto bone `node` (its position, extent and
+def mab_retarget(b: bytes, name: str, node: str, *, list_index: int = 0) -> bytes:
+    """The MAB block `b` with every matching record of the selected list moved onto bone `node` (its position, extent and
     angles are in the bone's frame, so they are kept as they are).
 
     Why: a locator keeps its place in the model but not its bone when the bone is replaced by a finer chain: EDF6's
     UfoSmall507 fires from the locator 銃口 and expects it on its `gun` bone, which the gun's aim turns, while 4.1's
     UFO401 hangs every locator on `center`. Only the record's node field changes; the string `node` is the block's
     own when it has it, else appended past the last string (the string area is the block's end; only the header's
-    size of it grows, nothing moves). ValueError when no record of list 0 has that name."""
+    size of it grows, nothing moves). ValueError when no record of the selected list has that name."""
     lay, recs = _records(b)
     rel = lay.flag == RELATIVE
     texts = {_text_at(b, s): s for s in lay.strings}
@@ -483,7 +483,7 @@ def mab_retarget(b: bytes, name: str, node: str) -> bytes:
         out += text
         nlists, ntracks, nvec, nstr = struct.unpack_from('<4H', b, 0x0C)
         struct.pack_into('<4H', out, 0x0C, nlists, ntracks, nvec, nstr + len(text))
-    hits = [r for i, r in recs if i == 0 and _text_at(b, r + _i32(b, r) if rel else _i32(b, r)) == name]
+    hits = [r for i, r in recs if i == list_index and _text_at(b, r + _i32(b, r) if rel else _i32(b, r)) == name]
     if not hits:
         raise ValueError(f'MAB has no locator {name}')
     for r in hits:

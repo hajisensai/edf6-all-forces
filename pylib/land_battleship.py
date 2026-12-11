@@ -12,6 +12,7 @@ from scipy.sparse.csgraph import connected_components
 import aircraft_collision
 import c130_model
 import cas_pose
+import dsgo
 import gltf
 import hkfile
 import hkshape
@@ -19,9 +20,11 @@ import mab_legacy
 import mdb
 import model_lod
 import obj_model
+import pbr_maps
 import sgo
 import texfile
 import texfile_accel
+import vcobjects
 
 
 KEY = 'EDF6VC_LAND_BATTLESHIP'
@@ -34,8 +37,8 @@ LOC = mab_legacy.Locator
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
 LAUNCHERS = tuple((x, y, z) for y, z in ((29.49, 175.2), (29.20, -149.9))
                   for x in (-2.8, -0.95, 0.95, 2.8))
-ROUNDS_PER_LAUNCHER = 32
-MISSILE_INTERVAL = 6
+ROUNDS_PER_LAUNCHER = vcobjects.SALVO_ROUNDS // len(LAUNCHERS)
+MISSILE_INTERVAL = vcobjects.SALVO_VOLLEY_GAP
 
 # Measurements in the GLB's world coordinates. The two bow turrets share a
 # material and overlap longitudinally, so select their connected shells as units.
@@ -133,6 +136,31 @@ def _flat(red, green, blue):
     return texfile.Image(16, 16, bytearray(bytes((red, green, blue, 255)) * 256))
 
 
+def _surface_maps(scene, folder):
+    path = folder / 'static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/SM_GR036_ldb1_Body_All.glb'
+    source = {mat.name: mat for mat in gltf.read(str(path)).materials}
+    textures, slots = {}, {}
+    for i, material in enumerate(scene.materials):
+        mat = source[material.name]
+        stem = f'edf6vc_landship_{i:02d}'
+        names = [stem + suffix for suffix in ('_df.dds', '_nm.dds', '_rm.dds')]
+        slots[i] = dict(zip(c130_model.BODY_SLOTS, names))
+        textures[names[0]] = _encoded_albedo(mat, None)
+        with Image.open(BytesIO(mat.normal)) as normal:
+            normal = normal.convert('RGBA').resize((2048, 2048), Image.Resampling.LANCZOS)
+            # Embedded glTF normals are Y-up. EDF samples the DirectX green channel.
+            pixels = bytearray(normal.tobytes())
+            pixels[1::4] = pixels[1::4].translate(bytes(range(255, -1, -1)))
+            textures[names[1]] = texfile_accel.bc5_normal_dds(texfile.Image(*normal.size, pixels))
+        with Image.open(BytesIO(mat.metal_rough)) as orm:
+            orm = orm.convert('RGB').resize((2048, 2048), Image.Resampling.LANCZOS)
+            occlusion, roughness, metallic = orm.split()
+            occlusion = Image.fromarray(pbr_maps.occlusion_floor(np.asarray(occlusion)))
+            rgba = Image.merge('RGB', (roughness, metallic, occlusion)).convert('RGBA')
+            textures[names[2]] = texfile_accel.dxt1_dds(texfile.Image(*rgba.size, bytearray(rgba.tobytes())))
+    return textures, slots
+
+
 def _textures(scene, source_dds):
     def diffuse_name(index):
         return f'edf6vc_landship_{index:02d}_df.dds'
@@ -149,16 +177,20 @@ def _textures(scene, source_dds):
     }
 
 
-def _mesh(skeleton, bone, host, host_mesh, parts, slots):
+def _mesh(skeleton, bone, host, host_mesh, parts, slots, rig=None, materials=None):
     md = replace(skeleton, objects=[], materials=[], textures=[], buffer_order=None)
+    if rig:
+        rig.bind(md, bone)
     meshes = []
     bone_index = mdb.bone_named(md, bone)
     extent = obj_model.reach(part for _, part in parts)
     for material, part in parts:
         md, index = obj_model.add_material(md, host, c130_model.BODY_HOST[2],
                                            f'edf6vc_landship_m{material:02d}', slots[material])
-        meshes.extend(obj_model.build_meshes(host_mesh, [(part, obj_model.rigid(part, bone_index))],
-                                             index, extent=extent))
+        skins = obj_model.rigid(part, bone_index)
+        if rig:
+            skins = rig.skin(part, materials[material].rsplit('_UV', 1)[1], skins)
+        meshes.extend(obj_model.build_meshes(host_mesh, [(part, skins)], index, extent=extent))
     return replace(md, objects=[replace(skeleton.objects[0], meshes=[
         replace(mesh, mesh_index=i) for i, mesh in enumerate(meshes)
     ])])
@@ -226,7 +258,8 @@ def _hull_collision(scene, owners, shift):
     keep = hull[(hull[:, 1] >= 23.0) & (hull[:, 1] <= 32.0)]
     minimum, maximum = hull.min(axis=0), hull.max(axis=0)
     boxes = []
-    for fore, aft in zip(edges := np.linspace(minimum[2], maximum[2], 25), edges[1:]):
+    edges = np.linspace(minimum[2], maximum[2], 25)
+    for fore, aft in zip(edges, edges[1:]):
         section = keep[(keep[:, 2] >= fore) & (keep[:, 2] < aft)]
         if not len(section):
             continue
@@ -262,9 +295,59 @@ def _animation_ref(archive, member, animation, mab, bounds, lod=(), cas=0):
 
 def _battery(game):
     version, stock = sgo.read(_read_object(game, STOCK_BATTERY))
-    for key in ('subparts', 'initial_local_angle', 'custom_bullet', 'bullet_custom_param'):
+    for key in ('subparts', 'initial_local_angle', 'custom_bullet', 'bullet_custom_param',
+                'bullet_medium_entity', 'payload_effect_std'):
         stock.pop(key, None)
     return version, stock
+
+
+def _edf_salvo(game):
+    """Carry the EDF guided salvo on a native entity so each shot inherits a target."""
+    def values(node):
+        if isinstance(node, dsgo.Node):
+            if node.names:
+                raise ValueError('Expected positional salvo parameters')
+            return [values(item) for item in node.items]
+        if isinstance(node, dsgo.Blob):
+            return node.data
+        return node
+
+    name = vcobjects.store_file('SALVO', vcobjects.SALVO_ROUNDS)
+    weapon = dsgo.parse(vcobjects.store_sgo(game, name)).root
+    cp = values(weapon.get('Ammo_CustomParameter'))
+    if weapon.get('AmmoClass') != 'MissileBullet02' or cp[15][4] != 'MissileBullet01':
+        raise ValueError('EDF split salvo contract changed')
+    # Battery's TypeBullet has no weapon holder to supply an AmmoModel pose.
+    # The splitter dereferences that pose on its first draw. Fire the actual
+    # guided daughter rounds directly, with the store's vertical launch phase.
+    child = cp[15]
+    guidance = child[13]
+    guidance[7] = cp[7]
+    guidance[8] = cp[8]
+    fields = [0, weapon.get('AmmoSpeed'), 1, int(child[10]), 2, child[9], 5, 1,
+              8, child[7], 9, child[8], 12, child[12], 13, weapon.get('AmmoGravityFactor'),
+              14, child[18][1]]
+    # A bare TypeBullet does not copy the lock point from its parent. The native
+    # entity carrier does. Use its locator schema with the EDF model and bindings.
+    template = sgo.read(_read_object(game, STOCK_BATTERY))[1]['bullet_medium_entity']
+    visual, collision = template[1][2][0]
+    model_path = child[14]
+    model_name = model_path.rsplit('/', 1)[1].rsplit('.', 1)[0]
+    member = model_name + '.mdb'
+    rab = mdb.rab_read(game.read('WEAPON', model_name + '.rab'))
+    model = mdb.mdb_read(next(f.data for f in rab.files if f.name.lower() == member))
+    bone = model.bones[mdb.bone_named(model, model_name)]
+    visual[0] = [model_path, member]
+    visual[2] = mab_legacy.mab_retarget(visual[2], 'ターゲット', model_name, list_index=1)
+    version, bindings = sgo.read(collision[1])
+    target = bindings['ragdoll_from_animation'][0][0][1]
+    bindings['ragdoll_from_animation'][0][0][0] = model_name
+    bindings['animation_from_ragdoll'][0][0][1] = model_name
+    centre, half = np.array(bone.centre[:3]), np.array(bone.half[:3])
+    fitted = _relocated_physics(game, collision, target, [(centre - half, centre + half)])
+    collision[:] = [_app(KEY + '_EDF_ROUND', 'SHKT'), sgo.write_depth_first(version, bindings)]
+    payload = ['EntityMissileBody', [1, fields, [[visual, collision], [child[4], guidance]]], template[2]]
+    return {'bullet_edf_salvo': payload, 'resource': [model_path]}, fitted
 
 
 def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset, shift):
@@ -274,6 +357,9 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
     source_physics = battery['ragdoll']
     proxy_name = f'{bone}.{bone}'
     plasma = sgo.read(_read_object(game, PLASMA_BATTERY))[1]['bullet_small_3']
+    # The stock fortress's 15 m plasma core saturates the view at deck height.
+    settings = plasma[1][1]
+    settings[settings.index(8) + 1] = 3.0
     files, slots_used = {}, []
     locations = []
     for num, (point, yaw, _, _) in enumerate(TURRETS, start=1):
@@ -293,7 +379,7 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
                       game_object_durability=1400.0,
                       bullet_landship=plasma,
                       battery_config=['landship_muzzle',
-                                      ['bullet_landship', 4, 0.0, 60.0, '歩行要塞プラズマキャノン発射',
+                                      ['bullet_landship', 1, 0.0, 60.0, '歩行要塞プラズマキャノン発射',
                                        0, 4, 3, 0.004], 'charge_effect_std', 120 + num * 24])
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_gun_{num}'
@@ -312,15 +398,16 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
     mab = mab_legacy.mab_add_locators(battery['animation_model'][2], [
         _locator('landship_vertical_muzzle', bone, (0, 0.22, 0), pitch=-math.pi / 2)
     ])
+    salvo, files[_object(KEY + '_EDF_ROUND', 'SHKT')] = _edf_salvo(game)
     for num, point in enumerate(LAUNCHERS):
         name = f'{launcher}_{num + 1}'
-        config = dict(battery, animation_model=_animation_ref(launcher, member, battery['animation_model'], mab, bounds),
+        config = dict(battery, **salvo, animation_model=_animation_ref(launcher, member, battery['animation_model'], mab, bounds),
                       ragdoll=[_app(launcher, 'SHKT'), *source_physics[1:]],
                       aim_config=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0],
                       attack=[[720, 810]], attack_target_range=[0, 1350], game_object_durability=240.0,
                       battery_config=['landship_vertical_muzzle',
-                                      ['bullet_medium_entity', MISSILE_INTERVAL * ROUNDS_PER_LAUNCHER, 0.0, 12.0,
-                                       '歩行要塞ミサイル発射音', 0, MISSILE_INTERVAL, 1, 0.0],
+                                      ['bullet_edf_salvo', ROUNDS_PER_LAUNCHER, 0.0, vcobjects.STORES['SALVO'].weapon.damage,
+                                       'weapon_KUBAKUBallisticMissle01_go', 0, MISSILE_INTERVAL, 1, vcobjects.SALVO_FAN],
                                       'charge_effect_std', 75 + (num % 4) * 10])
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_vls_{num + 1}'
@@ -329,7 +416,7 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
     return files, slots_used, locations
 
 
-def build(game, path, source_dds=None):
+def build(game, path, source_dds=None, ac8=None):
     """Return the private Mods paths and a build report. The game is read-only."""
     scene = gltf.read(str(path))
     material_names = [m.name for m in scene.materials]
@@ -345,9 +432,15 @@ def build(game, path, source_dds=None):
     version, stock = sgo.read(_read_object(game, STOCK_HULL))
     archive_version, skeleton = _open_model(game, stock['animation_model'])
     host, host_mesh = c130_model._host(game)
-    textures, slots = _textures(scene, source_dds)
+    rig = None
+    if ac8:
+        from landship_motion import Rig
+        rig = Rig(ac8, shift)
+        textures, slots = _surface_maps(scene, ac8)
+    else:
+        textures, slots = _textures(scene, source_dds)
     print('Packing hull meshes', flush=True)
-    hull = _mesh(skeleton, HULL_BONE, host, host_mesh, geometry, slots)
+    hull = _mesh(skeleton, HULL_BONE, host, host_mesh, geometry, slots, rig, material_names)
     stats = []
     models = model_lod.lods(hull, (model_lod.Level(0.47, 2.0), model_lod.Level(0.16, 5.0)), stats=stats)
     issues = model_lod.check_lods(hull, models)
@@ -360,11 +453,12 @@ def build(game, path, source_dds=None):
     files, settings, locators = _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset, shift)
     core = (0.0, 43.0, -0.5 + shift[2])
     boxes = _hull_collision(scene, owners, shift)
+    animation = _animation(game, stock['animation_model'])
     files.update({
         _object(KEY, 'MRAB'): _archive(archive_version, [(member, hull), *[
             (name, md) for (name, _), (md, _) in zip(lod_names, models)
         ]], textures),
-        _object(KEY, 'CAS'): _animation(game, stock['animation_model']),
+        _object(KEY, 'CAS'): rig.bake(animation) if rig else animation,
         _object(KEY, 'SHKT'): _relocated_physics(game, stock['ragdoll'],
                                                f'{STOCK_HULL.lower()}.{HULL_BONE}', boxes, core),
     })
@@ -374,6 +468,7 @@ def build(game, path, source_dds=None):
     old = stock['animation_model']
     mab = mab_legacy.mab_add_locators(old[2], locators)
     stock.update(
+        edf6vc_land_battleship=1,
         animation_model=_animation_ref(KEY, member, old, mab, (lo + shift, hi + shift),
                                        lod_names, _app(KEY, 'CAS')),
         parts_setting=settings,
@@ -388,6 +483,8 @@ def build(game, path, source_dds=None):
     files[_object(KEY)] = sgo.write_depth_first(version, dict(sorted(stock.items())))
     audit(files)
     return files, {'triangles': int(len(scene.triangles)), 'size_m': (hi - lo).tolist(),
+                   'animated_hatches': len(rig.hatches) if rig else 0,
+                   'suspension_groups': len(rig.pivots) - len(rig.hatches) if rig else 0,
                    'hull_lods': stats, 'collision_pieces': len(boxes), 'main_turrets': len(TURRETS),
                    'vls_launchers': len(LAUNCHERS), 'rounds_per_launcher': ROUNDS_PER_LAUNCHER}
 
@@ -408,8 +505,11 @@ def audit(files):
 
     parent = read_members(_object(KEY))
     require(parent.get('xgs_scene_object_class') == 'MovingFortress', 'Hull must use MovingFortress')
+    require(parent.get('edf6vc_land_battleship') == 1, 'Missing allied battery ownership marker')
     parts = parent['parts_setting']
     require(len(parts) == len(TURRETS) + len(LAUNCHERS), 'Unexpected number of fortress parts')
+    require([p[2] for p in parts] == [0] * len(TURRETS) + [1] * len(LAUNCHERS),
+            'Mission part lookup requires group masks 1 and 2')
     parent_points = {loc.name for i, loc in mab_legacy.mab_locators(parent['animation_model'][2]) if i == 0}
     require(all(p[3] in parent_points for p in parts), 'Missing parent turret or VLS locator')
     require(len({p[3] for p in parts}) == len(parts), 'A fortress part locator is used more than once')
@@ -430,6 +530,12 @@ def audit(files):
         if am[1]:
             files[app_key(am[1])]
         if rel == _object(KEY):
+            md = mdb.mdb_read(next(f.data for f in archive.files if f.name.lower() == ref[1].lower()))
+            problems = obj_model.texture_problems(archive, md, ref[1])
+            require(not problems, f'{rel}: {problems}')
+            if any(md.name_of(b.name).startswith('BN_') for b in md.bones):
+                from landship_motion import validate
+                validate(files[app_key(am[1])], md)
             continue
         muzzle, fire, effect, _ = config['battery_config']
         locators = {loc.name: loc for i, loc in mab_legacy.mab_locators(am[2]) if i == 0}
@@ -437,6 +543,11 @@ def audit(files):
                 f'{rel}: missing a native battery locator')
         require(fire[0] in config and effect in config, f'{rel}: missing native weapon or charge effect')
         if '_VLS_' in rel:
+            require(fire[0] == 'bullet_edf_salvo' and 'bullet_medium_entity' not in config,
+                    f'{rel}: expected the EDF guided salvo')
+            visual, projectile = config[fire[0]][1][2]
+            require(projectile[0] == 'MissileBullet01' and visual[0][0][0].lower() == 'app:/weapon/bullet_missile.rab'
+                    and app_key(visual[1][0]) in files, f'{rel}: EDF model, guidance or collision missing')
             require(abs(locators[muzzle].c[0] + math.pi / 2) < 1e-5, f'{rel}: VLS muzzle does not point up')
-            require(fire[1] == ROUNDS_PER_LAUNCHER * fire[6] and fire[7] == 1,
+            require(fire[1] == ROUNDS_PER_LAUNCHER and fire[6:8] == [MISSILE_INTERVAL, 1],
                     f'{rel}: VLS cadence does not match the intended burst')

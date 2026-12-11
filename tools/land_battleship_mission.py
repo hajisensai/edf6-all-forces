@@ -8,6 +8,7 @@ from pathlib import Path
 
 import modfiles
 import rmpa
+from combined_arms_mission import ENEMY_ANT, ENEMY_BEE, ENEMY_SPIDER
 
 OBJECT = 'EDF6VC_LAND_BATTLESHIP'
 KEY = 'EDF6/AF_LAND_BATTLESHIP'
@@ -19,27 +20,54 @@ MAP = 'ig_Heigen601'
 SPAWN = '歩行要塞'
 PLAYER = 'プレイヤー'
 ROUTE = '歩行要塞ルート1'
-TITLE = dict(SC='陆地战舰', CN='陸地戰艦', EN='Land Battleship', JA='陸上戦艦', KR='육상 전함')
+TITLE = dict(SC='陆地战舰支援', CN='陸地戰艦支援', EN='Land Battleship Support', JA='陸上戦艦の支援', KR='육상 전함 지원')
 BRIEF = {
-    'SC': '拦截横穿平原的陆地战舰。躲避三座主炮与舰首、舰尾的垂发齐射，摧毁舰桥中央的核心。',
-    'CN': '攔截橫越平原的陸地戰艦。躲避三座主砲與艦首、艦尾的垂直發射齊射，摧毀艦橋中央的核心。',
-    'EN': 'Intercept the land battleship crossing the plain. Survive its three main turrets and deck-launched missile '
-          'salvos, then destroy the core in the superstructure.',
-    'JA': '平原を進む陸上戦艦を迎撃せよ。主砲と艦首・艦尾のミサイルを避け、艦橋の中枢を破壊する。',
-    'KR': '평원을 가로지르는 육상 전함을 저지하라. 주포와 수직 발사 미사일을 피하고 함교의 코어를 파괴하라.',
+    'SC': '我方陆地战舰将沿平原推进，以主炮和 EDF 导弹齐射掩护你。与战舰协同，消灭三波入侵者。',
+    'CN': '我方陸地戰艦將沿平原推進，以主砲和 EDF 飛彈齊射掩護你。與戰艦協同，消滅三波入侵者。',
+    'EN': 'Advance alongside the allied land battleship. Its guns and EDF missile salvos will support you against three waves.',
+    'JA': '味方の陸上戦艦が主砲とEDFのミサイル斉射で援護する。平原を進み、敵の三波を撃退せよ。',
+    'KR': '아군 육상 전함의 주포와 EDF 미사일 일제 사격 지원을 받아 세 차례의 적 공세를 격퇴하라.',
 }
 MISSION_FILES = tuple(f'{DIR}/{leaf}' for leaf in ('MISSION.AC', 'MISSION.RMPA', 'MISSION.JSON'))
 OBJECT_FILES = tuple(f'OBJECT/{name}.{ext}' for name, extensions in (
     (OBJECT, ('SGO', 'MRAB', 'CAS', 'SHKT')),
     *((f'{OBJECT}_GUN_{i}', ('SGO', 'MRAB', 'SHKT')) for i in range(1, 4)),
     (f'{OBJECT}_VLS', ('MRAB', 'SHKT')),
+    (f'{OBJECT}_EDF_ROUND', ('SHKT',)),
     *((f'{OBJECT}_VLS_{i}', ('SGO',)) for i in range(1, 9)),
 ) for ext in extensions)
-EXPECTED = frozenset((*MISSION_FILES, *OBJECT_FILES))
+PLUGIN = 'Plugins/EDF6LandBattleship.dll'
+EXPECTED = frozenset((*MISSION_FILES, *OBJECT_FILES, PLUGIN))
 
 
 def mission_script() -> bytes:
     return f'''#include "app:/Mission/AsCommon.h"
+
+void SupportWave(Object ship, ObjectGroup targets)
+{{
+    // MovingFortress looks up a child by its group bit, then the index within that group.
+    ObjectGroup mounts;
+    for (int i = 0; i < 3; ++i) mounts += ship.GetPartsObject(1, i);
+    for (int i = 0; i < 8; ++i) mounts += ship.GetPartsObject(2, i);
+    for (uint i = 0; i < mounts.Count(); ++i) {{
+        if (mounts[i].IsAlive()) mounts[i].SetTeamID(TEAM_ID_FRIEND);
+    }}
+    while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0) {{
+        if (ship.IsAlive()) {{
+            for (uint i = 0; i < mounts.Count(); ++i) {{
+                if (!mounts[i].IsAlive()) continue;
+                for (uint j = 0; j < targets.Count(); ++j) {{
+                    Object target = targets[(i * 5 + j) % targets.Count()];
+                    if (target.IsAlive()) {{
+                        mounts[i].LockAttackTarget(target);
+                        break;
+                    }}
+                }}
+            }}
+        }}
+        Wait(0.5f);
+    }}
+}}
 
 void Main()
 {{
@@ -54,6 +82,9 @@ void Main()
     Preload("app:/ui/UiResourceGroup_MissionCleared.sgo", -1);
     Preload("app:/ui/UiResourceGroup_MissionFailed.sgo", -1);
     Preload(shipResource, -1);
+    Preload("{ENEMY_ANT}", -1);
+    Preload("{ENEMY_SPIDER}", -1);
+    Preload("{ENEMY_BEE}", -1);
     PreloadPlayerResource();
     WaitPreload();
     Online_WaitStart();
@@ -61,7 +92,7 @@ void Main()
 
     Map(map, "cloudy");
     CreatePlayer("{PLAYER}");
-    Object battleship = CreateEnemy("{SPAWN}", shipResource, 1.0f, true);
+    Object battleship = CreateFriend("{SPAWN}", shipResource, 1.0f, false);
     if (!battleship.IsAlive()) {{
         MissionGameOverEvent();
         return;
@@ -69,7 +100,17 @@ void Main()
     battleship.Action(MOVINGFORTRESS_ACTION_MOVING);
     battleship.SetAiRoute("{ROUTE}");
     battleship.Action(3);
-    while (battleship.IsAlive()) yield();
+    ObjectGroup first = CreateEnemyGroup("ヘビータンク2", 90, "{ENEMY_ANT}", 24, 1.0f, true);
+    SupportWave(battleship, first);
+    Wait(4.0f);
+    ObjectGroup second = CreateEnemyGroup("ヘビータンク1", 100, "{ENEMY_SPIDER}", 18, 1.0f, true);
+    second += CreateEnemyGroup("ヘビータンク3", 80, "{ENEMY_BEE}", 12, 1.0f, true);
+    SupportWave(battleship, second);
+    Wait(4.0f);
+    ObjectGroup third = CreateEnemyGroup("撤退部隊4", 95, "{ENEMY_ANT}", 30, 1.0f, true);
+    third += CreateEnemyGroup("撤退部隊2", 90, "{ENEMY_SPIDER}", 18, 1.0f, true);
+    third += CreateEnemyGroup("撤退部隊3", 70, "{ENEMY_BEE}", 15, 1.0f, true);
+    SupportWave(battleship, third);
     Wait(5.0f);
     MissionClear();
 }}

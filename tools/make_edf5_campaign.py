@@ -1199,7 +1199,7 @@ def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = N
     return paths
 
 
-def refresh_range(root: str) -> list[str]:
+def refresh_range(root: str, *, preserve_scenarios: bool = False) -> list[str]:
     """Rebuild only an installed range's menu and section of packs.ini. Other mission packs keep their own files."""
     if not range_installed(root):
         raise Refused('尚未安装测试场任务包。请先通过安装器安装测试场。')
@@ -1208,8 +1208,29 @@ def refresh_range(root: str) -> list[str]:
     if not ours(manifest['files'].get(PACKS_FILE), old_ini) or old_ini is None:
         raise Refused(f'{PACKS_FILE} 不是安装器登记的版本，无法只更新测试场。')
     game = rootcpk.Game(root)
-    district = mushroom_mission.row(root)
+    district = (mushroom_mission.row(root, keep_installed_terrain=True)
+                if preserve_scenarios else mushroom_mission.row(root))
     rows = range_rows(game, district, land_battleship_mission.row(root))
+    scenario_files = {combined_arms_mission.SCRIPT: combined_arms_mission.mission_script(),
+                      combined_arms_mission.POINTS: combined_arms_mission.mission_rmpa()}
+    if district:
+        scenario_files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
+    if preserve_scenarios:
+        previous = installed_keys(root, RANGE.list, manifest)
+        if previous is None or set(previous) - {land_battleship_mission.KEY} - {r['key'] for r in rows}:
+            raise Refused('无法保留现有测试场关卡，已取消更新。')
+        for row in rows:
+            if row['key'] not in (combined_arms_mission.KEY, mushroom_mission.KEY):
+                continue
+            for name in ('MISSION.AC', 'MISSION.RMPA'):
+                path = f"MISSION/{row['key']}/{name}"
+                if path not in scenario_files or path not in manifest['files']:
+                    continue
+                data = on_disk(root, path)
+                if not ours(manifest['files'][path], data):
+                    raise Refused(f'现有关卡文件有改动，已取消更新：{path}')
+                scenario_files[path] = data
+                row['sha'][name] = modfiles.sha256(data)
     legacy = legacy_layouts(root, manifest, (RANGE,), {RANGE.group: rows})
     new_ini = packs_ini((RANGE,), {RANGE.group: rows}, legacy)
     header = f'[Pack{CONTENT[RANGE.tag]}]'.encode('ascii')
@@ -1219,10 +1240,7 @@ def refresh_range(root: str) -> list[str]:
         raise Refused(f'{PACKS_FILE} 缺少唯一的测试场任务包段。')
     files = pack_files(game, RANGE, rows)
     files[PACKS_FILE] = section.sub(lambda _: match.group().rstrip() + b'\r\n\r\n', old_ini)
-    files[combined_arms_mission.SCRIPT] = combined_arms_mission.mission_script()
-    files[combined_arms_mission.POINTS] = combined_arms_mission.mission_rmpa()
-    if district:
-        files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
+    files.update(scenario_files)
     content = Contents(manifest.get('content', 0), manifest['range'], manifest.get('edf41', 0))
     return install(root, (files, content, {'legacy': legacy}),
                    scope={*RANGE.files(), PACKS_FILE, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS,

@@ -77,10 +77,11 @@ def thumbnail() -> bytes:
     raise FileNotFoundError('models/mushroom_district/mission.dds')
 
 
-def row(root: str) -> dict | None:
+def row(root: str, *, keep_installed_terrain: bool = False) -> dict | None:
     """Publish the mission only when the installer can authenticate the actual installed assets and points."""
     import make_mushroom_district
-    signature = make_mushroom_district.installed_signature(root)
+    signature = (make_mushroom_district.installed_signature(root, keep_installed_terrain=True)
+                 if keep_installed_terrain else make_mushroom_district.installed_signature(root))
     if not signature:
         return None
     with open(os.path.join(root, 'Mods', POINTS), 'rb') as file:

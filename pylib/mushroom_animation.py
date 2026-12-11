@@ -139,15 +139,18 @@ def _pose_player(stock: bytes) -> bytes:
 
 
 def build(data: bytes, motion_tracks=None) -> bytes:
+    return bake_channels(_pose_player(data), motion_tracks, sample=_sample)
+
+
+def bake_channels(data: bytes, motion_tracks, *, sample=None) -> bytes:
     """Keep all stock state commands and channel indices. Append quaternion channels for new bones.
 
     A CAS has two offset domains: the outer player's references to the final string pool,
     and the embedded CANM's clip/name/track-relative references. Relocate both on expansion.
     """
-    data = _pose_player(data)
     layout = cas.cas_layout(data)
     if layout.version != cas.CAS_6:
-        raise ValueError('expected a native EDF6 ant CAS')
+        raise ValueError('expected a native EDF6 CAS')
     cm = layout.canm
     prefix = bytearray(data[:cm.at])
     names = list(cm.names)
@@ -156,7 +159,7 @@ def build(data: bytes, motion_tracks=None) -> bytes:
     rows = []
     for clip in cm.clips:
         tracks = list(clip.tracks)
-        keys = [_sample(clip,i/max(1,clip.frames-1),False) for i in range(clip.frames)]
+        keys = [sample(clip, i/max(1,clip.frames-1), False) if sample else {} for i in range(clip.frames)]
         for name, values in (motion_tracks or {}).get(clip.name, {}).items():
             if len(values) != len(keys):
                 raise ValueError(f'{clip.name}: {name} frame count differs')
@@ -176,12 +179,16 @@ def build(data: bytes, motion_tracks=None) -> bytes:
                 channels.append(values)
             entry = added.setdefault(name, [names.index(name), -1, -1, -1])
             entry[1 if is_translation else 2] = channel_ids[values]
+        for i, track in enumerate(tracks):
+            entry = added.pop(names[track[0]], None)
+            if entry is not None:
+                tracks[i] = tuple(old if new == -1 else new for old, new in zip(track, entry))
         tracks.extend(tuple(entry) for entry in added.values())
         rows.append(tracks)
 
     channel_count = len(cm.channels)+len(channels)
     if channel_count >= 32768:
-        raise ValueError('mushroom animation exceeds signed CANM channel index')
+        raise ValueError('animation exceeds signed CANM channel index')
     stock_key_start = cm.channels_at+48*len(cm.channels)
     # New descriptors push the original key payload forward. Its keys otherwise stay byte-identical.
     key_shift = 48*len(channels)
@@ -242,5 +249,5 @@ def build(data: bytes, motion_tracks=None) -> bytes:
     result=bytes(prefix+blob+strings)
     checked=cas.cas_layout(result).canm
     if len(checked.clips)!=len(cm.clips) or checked.names!=names:
-        raise ValueError('mushroom CAS failed native layout round trip')
+        raise ValueError('CAS failed native layout round trip')
     return result

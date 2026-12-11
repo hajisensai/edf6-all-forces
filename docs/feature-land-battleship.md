@@ -1,13 +1,14 @@
-# 陆地战舰
+# 陆地战舰支援
 
-测试场任务包的「陆地战舰」使用 M045 平原，沿原生移动要塞路线入场。玩家从舰体侧面拦截，舰桥是可攻击的核心区域。任务通过独立的资源名和任务目录加载，可与原版要塞同时存在。
+在全军出击的测试场任务包选择「陆地战舰支援」。玩家从我方战舰侧面出发，一同迎击三波入侵者。关卡使用 M045 平原和原生要塞路线。敌群全部消灭后结算。
 
 ## 构建与安装
 
-在本项目的 Python 环境里运行以下命令。输入为这艘战舰的已贴图 GLB。可从附件解压 13 张原始 DDS 并通过 `--dds` 指定，构建时转为带 mip 的 2K 颜色贴图。
+输入为一号舰 GR036 的完整高精度 GLB 和 AC8_LandBattleships.7z 的解压目录。构建器读取其中的 `anims/Live/Content` 和 `static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/SM_GR036_ldb1_Body_All.glb`。构建环境需要 NumPy、SciPy、Pillow 和项目的 edf6cmpl.dll。
 
 ```powershell
-python tools/make_land_battleship.py build <模型.glb> --dds <贴图目录> --out <输出目录>
+cmake --build build --target edf6cmpl EDF6LandBattleship
+python tools/make_land_battleship.py build <模型.glb> --ac8 <解压目录> --out <输出目录>
 python tools/make_land_battleship.py check <输出目录>
 python tools/make_land_battleship.py install <输出目录>
 ```
@@ -17,6 +18,9 @@ python tools/make_land_battleship.py install <输出目录>
 ## 对象契约
 
 - 468 米级舰体保留源比例，在一个 MRAB 中保存近距网格和两级 LOD。矩形碰撞沿甲板和履带布置。碰撞层使用原生 SHKT，舰桥核心单独有碰撞体。
-- 移动沿用 MovingFortress 的 CAS 根运动，舰体跳过原版步行要塞起立和行走时的上下起伏。履带随舰体前进。
-- 三座主炮从源网格按连通件拆分。每座由原生 Battery 单独瞄准和开火。舰首、舰尾各四个垂发点，每个点的配置为一次连发 32 枚。
+- 舰体使用原始高精度几何。动画包中的一号舰整舰网格仅有 13,119 个三角面，从它提取 13 组颜色、法线和表面参数贴图。EDF6 原生路线驱动位移，起步、行进起伏、8 组悬挂、28 扇舱盖和损毁姿态取自一号舰 PSA。舱盖时序映射到 EDF6 的起步、转弯、行驶和停车状态。
+- 任务用 `CreateFriend` 登记战舰。三座主炮从源网格按连通件拆分。舰首、舰尾各四个垂发点，从 `vcobjects.store_sgo` 提取 EDF 齐射挂载中的制导子弹和垂发参数。脚本从每波存活敌人中为各挂点分配目标。原生 Battery 独立计时，每个挂点配置 32 枚。关卡在所有波次结束后按剩余敌方单位数结算。
+- 原生 MovingFortress 在更新时按敌方编号重设挂点阵营。随任务安装的 `EDF6LandBattleship.dll` 在该调用点识别带 `edf6vc_land_battleship` 标记的我方舰体，让其挂点继承友军阵营。实体导弹容器传递锁定目标，弹体引用 EDF 的 `bullet_missile.rab`，碰撞按该模型拟合。
+- 要塞炮台缺少车载武器提供的母弹姿态对象。直接使用 `MissileBullet02` 会在绘制时触发 EDF.dll 0x1100B90。这里从挂载的子弹配置中取出 `MissileBullet01` 直接发射，省去空中分裂阶段。
+- 玩家使用旧版贴图时可替换为 `--dds <贴图目录>` 构建静态版。安装器只在游戏关闭后挂载全军出击配置，按任务清单校验资源，刷新时保留现有关卡和脚本。
 - 原生移动要塞在构造阶段会启动指定序号的材质播放器。保留其播放器表，即使这些轨道的原版材质名在舰体上没有对应材质。空表会在生成时触发 EDF.dll 0x6DC844。
