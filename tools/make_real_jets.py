@@ -4,8 +4,9 @@
 (tools/prep_real_jets.py made it out of four Sketchfab models: its SOURCE.txt) and the player's own Root.cpk (only read):
 
   Mods/OBJECT/EDF6VC_REALJET_<MODEL>.MRAB            each aircraft (pylib/real_jet_model.py: its hull on the V506
-                                                     frame, a nozzle at each engine's exhaust, its sensor view) and its
-                                                     LODs (pylib/model_lod.py)
+                                                     frame, a nozzle at each engine's exhaust), its pilot's first-person
+                                                     cockpit under its canopy grafted in (pylib/cockpit_fits_plugin.py)
+                                                     and its LODs (pylib/model_lod.py)
   Mods/OBJECT/EDF6VC_REALJET_<MODEL>_AIRFRAME.SHKT   its collision, measured off it as built (pylib/aircraft_collision.py)
   Mods/OBJECT/EDF6VC_REALJET_SUPPORT_<ROLE>.SGO      the support aircraft (src/jet_internal.h Body::sup*): each its kind's
                                                      arms, durability and mass under a mark of its own (pylib/vcobjects.py
@@ -66,7 +67,9 @@ def build(root: str) -> dict[str, bytes]:
             game, md, jet_models.model_box(game, name)[0])
     for file, name in SGOS.items():
         files[f'OBJECT/{file}'] = vc.jet_sgo(game, name)
-    files = model_lod.finish(files)   # its models merged by material and given their LODs (pylib/model_lod.py)
+    import cockpits
+    # its pilot's first-person cockpit (pylib/cockpits.py), then its models merged by material and given their LODs
+    files = model_lod.finish(cockpits.graft_files(game, files))
     check(files, game)   # what is written is held to the same contract
     return files
 
@@ -104,7 +107,55 @@ def check(files: dict[str, bytes], game: vc.Game) -> None:
         missing = {b for b, _ in v['vehicle_weapon_setting']} - bones
         assert not missing, f'{file}: model lacks weapon bones {missing}'
         make_jets.check_own_model(files, file)
+        check_cockpit(md, rm.archive_name(model))
     make_jets.check_weapon_bones(files, game)
+
+
+CANOPY_REACH = 2.5   # m round the eye: the canopy (the farthest glass of the four, the A-10's bubble's back, 2.3 m)
+SHELL_SEAT0 = 1      # cockpit_shell's seat mask bit of the pilot's seat
+
+
+def check_cockpit(md, archive: str) -> None:  # noqa: ANN001 - mdb.Mdb, as written
+    """The pilot's cockpit (pylib/cockpits.py) where its fit puts it, and the canopy kept out of its view: the eye's
+    marker on the hull at the fit's eye; the room round the eye closed on every side (its native cabin a shell region,
+    cockpit_shell: hidden from the seat); every glass triangle within CANOPY_REACH of the eye that faces it (would be
+    drawn to it: the canopy is opaque) on a shell child hidden from seat 0. Without the cockpit assets nothing is
+    grafted (cockpits.graft_files says so): then no eye at all."""
+    import numpy as np
+    import cockpits
+    import cockpit_fits
+    import cockpit_shell
+    import graft_pure as g
+    from mdb import bind_world, read_elem
+    names = [md.name_of(b.name) for b in md.bones]
+    eye_bone = cockpits.MARKER.format(0)
+    if not cockpits.assets_present():
+        assert eye_bone not in names, f'{archive}: an eye without the cockpit assets'
+        return
+    (fit,) = cockpit_fits.FITS[archive.removesuffix('.MRAB')]
+    assert eye_bone in names, f'{archive}: no cockpit (bones {names[:8]} ...)'
+    eye = md.bones[names.index(eye_bone)]
+    assert names[eye.parent] == fit.bone == rm.HULL, f'{archive}: its eye on {names[eye.parent]}'
+    at = np.array(bind_world(md)[eye.index]).reshape(4, 4)[3, :3]
+    assert np.allclose(at, fit.eye, atol=2e-3), f'{archive}: its eye at {at}, not {fit.eye}'
+    shells = [n for n in names if n.startswith(cockpit_shell.PREFIX)]
+    assert shells, f'{archive}: the native cabin round the eye is not a shell region (its room open on a side)'
+    o = np.array(fit.eye)
+    drawn = 0
+    for me in md.objects[0].meshes:
+        if 'glass' not in md.name_of(md.materials[me.material].name):
+            continue
+        p = np.array(g.mesh_positions(me))
+        t = p[np.array(g.triangles(me))]
+        bone = np.array(read_elem(me, 'BLENDINDICES', 0))[np.array(g.triangles(me))[:, 0], 0]
+        c = t.mean(1)
+        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        facing = ((n * (o - c)).sum(1) > 0) & (np.linalg.norm(c - o, axis=1) < CANOPY_REACH)
+        for k in np.flatnonzero(facing):
+            name = names[int(bone[k])]
+            hidden = name.startswith(cockpit_shell.PREFIX) and int(name.split('_')[2]) & SHELL_SEAT0
+            drawn += not hidden
+    assert not drawn, f'{archive}: {drawn} canopy triangles face the pilot\'s eye and are drawn to it'
 
 
 def names() -> list[str]:

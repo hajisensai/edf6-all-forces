@@ -12,8 +12,9 @@ The skeleton (preorder; every bone bound level, as the Dreadnought's fighters': 
 role these take over):
   mdl (root: the V506 MAB's locators hang on it, vcobjects.JET_MAB_ROOT) -> <model> (the skinned object's bone),
   globalSRT -> body (the V506's anchor, at BODY_AT; no geometry) -> rj_hull (the airframe, at the origin) ->
-  nozzle_<i> (each engine's exhaust exit, jet_models.NOZZLE_EXITS: the plugin's flames) and vc_eye_0 (the sensor view,
-  cockpits.airframe_eyes).
+  nozzle_<i> (each engine's exhaust exit, jet_models.NOZZLE_EXITS: the plugin's flames). The pilot's first-person
+  cockpit (its eye vc_eye_0, the kit's bones and meshes, the shell's visibility children: pylib/cockpits.py) is grafted
+  in by tools/make_real_jets.py at its real canopy (pylib/cockpit_fits_plugin.py).
 The model stands on its lowest point (origin y = 0), centred on x and z. Its materials are the V505's hull material with
 the folder's maps.
 
@@ -36,7 +37,7 @@ MODEL_SUBDIR = 'real_jets'
 MANIFEST = 'real_jets.json'
 MODELS = ('a10', 'j20', 'mig31', 'j16')
 HULL = 'rj_hull'
-SKELETON_BONES = 5   # mdl, the model's, globalSRT, body, the hull (check_archive holds it; nozzles and the eye besides)
+SKELETON_BONES = 5   # mdl, the model's, globalSRT, body, the hull (check_archive holds it; nozzles and the cockpit besides)
 
 
 def archive_name(model: str) -> str:
@@ -55,7 +56,7 @@ BODY_SLOTS = ('albedo', 'normal', 'param_r_m_occ_hr')     # R roughness, G metal
 # 17.53 x 16.26, the J-20's 13.0 x 21.2, the MiG-31's 13.46 x 22.69, the J-16's 14.7 x 21.9.
 SIZE = {'a10': (17.53, 16.26), 'j20': (13.0, 21.2), 'mig31': (13.46, 22.69), 'j16': (14.7, 21.9)}
 SIZE_SLACK = 0.3
-MIN_TRIANGLES = 14000   # every model's (14384 .. 93675 as prepared, 2026-12-11)
+MIN_TRIANGLES = 13000   # every model's (13726 .. 86272 as prepared, 2026-12-11)
 
 
 class RealJetModelError(Exception):
@@ -122,10 +123,9 @@ def _textures(folder: str, material: str, made: bool = True) -> tuple[dict[str, 
 
 def build_model(game, folder: str, model: str, textures: bool = True) -> tuple[Mdb, dict[str, bytes], dict]:  # noqa: ANN001
     """(model, its textures {file: DDS}, info): `game` a rootcpk.Game. Without `textures` the textures are named, not made
-    (empty): the model alone, as jet_models measures it. Its nozzles (jet_models.NOZZLE_EXITS) and its sensor view
-    (cockpits.airframe_eyes) on."""
+    (empty): the model alone, as jet_models measures it. Its nozzles (jet_models.NOZZLE_EXITS) on; no cockpit yet
+    (tools/make_real_jets.py grafts it)."""
     import numpy as np
-    import cockpits
     import jet_models
     import procmesh
     entry = read_manifest(folder)['models'][model]
@@ -167,7 +167,6 @@ def build_model(game, folder: str, model: str, textures: bool = True) -> tuple[M
     _req(abs(size[0] - span) < SIZE_SLACK and abs(size[2] - length) < SIZE_SLACK,
          f'{model}: {size[0]:.2f} m across, {size[2]:.2f} m long, not {span} x {length}')
     md = jet_models.with_nozzles(md, jet_models.exit_nozzles(md, archive_name(model)))
-    md = cockpits.airframe_eyes(md, HULL)
     info = {'triangles': tris, 'meshes': len(meshes), 'materials': len(md.materials), 'bones': len(md.bones),
             'size': [round(float(x), 2) for x in size],
             'nozzles': [[round(x, 3) for x in n.bind[12:15]] + [n.width] for n in jet_models.nozzle_bones(md)]}
@@ -191,9 +190,10 @@ def build_archive(game, folder: str, model: str) -> tuple[bytes, dict, Mdb]:  # 
 
 def check_archive(arc: bytes, model: str) -> None:
     """Re-read `arc`: archive and model round-trip; the V506 frame's bones first, then the hull; its nozzles as
-    jet_models measures them (check_nozzle_bones) and its sensor view (cockpits.grafted_bone) besides; one object on the
-    kind-2 bone `model`; every texture member in place; bind x inverse bind the identity; every vertex 100 % on the hull;
-    the model standing on its origin."""
+    jet_models measures them (check_nozzle_bones) besides; one object on the kind-2 bone `model`; every texture member
+    in place; bind x inverse bind the identity; every vertex 100 % on the hull; the model standing on its origin. The
+    pilot's cockpit tools/make_real_jets.py grafts in (pylib/cockpits.py: its marker bones, its kit's materials, the
+    shell's children of the hull) is left out of the bones' and the meshes' checks (make_real_jets.check_cockpit)."""
     import cockpits
     import graft_pure as g
     import jet_models
@@ -213,6 +213,8 @@ def check_archive(arc: bytes, model: str) -> None:
     _req(len(md.objects) == 1 and md.bones[md.objects[0].bone].kind == 2, 'not one object on a kind-2 bone')
     w = bind_world(md)
     for b in md.bones:
+        if cockpits.grafted_bone(md.name_of(b.name)):
+            continue
         p = mmul(w[b.index], b.inv_bind)
         err = max(abs(p[k] - (1.0 if k in (0, 5, 10, 15) else 0.0)) for k in range(16))
         _req(err < 1e-4, f'bone {md.name_of(b.name)}: bind x inverse bind off identity by {err}')
@@ -221,9 +223,13 @@ def check_archive(arc: bytes, model: str) -> None:
     for j, me in enumerate(md.objects[0].meshes):
         idx = struct.unpack(f'<{len(me.indices) // 2}H', me.indices)
         _req(bool(idx) and len(idx) % 3 == 0 and max(idx) < me.nverts < 0x10000, f'mesh {j}: index buffer')
+        if cockpits.grafted_material(md.name_of(md.materials[me.material].name)):
+            continue
         bi, bw = g.skin_columns(me)
         for p, r, wt in zip(g.mesh_positions(me), bi, bw):
-            _req(int(r[0]) == hull and md.bones[hull].kind == 3 and abs(wt[0] - 1.0) < 1e-3, f'mesh {j}: skin {r} {wt}')
+            # a cockpit shell region's child stands for the hull (cockpits.own_bone)
+            _req(cockpits.own_bone(md, int(r[0])) == HULL and md.bones[hull].kind == 3 and abs(wt[0] - 1.0) < 1e-3,
+                 f'mesh {j}: skin {r} {wt}')
             lo = min(lo, p[1])
     _req(-0.05 < lo < 0.05, f'{model}: its lowest point at y {lo:.3f}, not the origin')
 

@@ -23,9 +23,14 @@ model.glb (the glTF binary the download API gives, read as data by pylib/gltf.py
 Flying, not parked: the landing gear is left out. The A-10 (bohmerang's series) has it twice, down ("landingOn") and
 stowed with its doors shut ("landingOff"): the stowed one is kept, by node (Source.keep). mgg8's J-20 and MiG-31 have it
 down only, in the same meshes as the rest: every connected piece wholly inside a gear box (Source.gear, source space:
-wheels, legs, open doors) is left out, the wells stay open under the belly. andertan's J-16 has none. The cockpit
-interior, HUD glass and navigation lights are left out (Source.keep / drop); canopies are drawn opaque (the game's hull
-material is), a dark tint of the source's glass colour. Each source's own frame and units are turned into game space
+wheels, legs, open doors) is left out, the wells stay open under the belly. andertan's J-16 has none. HUD glass and
+navigation lights are left out (Source.keep / drop), and the A-10's cockpit interior (its own nodes); the others' is in
+the same meshes as the hull and stays (seen from the seat, the first-person cockpit replaces it: cockpit_shell).
+Canopies are drawn opaque (the game's hull material is), a dark tint of the source's glass colour, one-sided facing out:
+from the seat they are back faces, not drawn. Where a source closes its canopy into a solid (the J-20's lens, the
+MiG-31's painted canopy frame and windscreen, the J-16's glass tube) its floor is left out (canopy_floor, Source.floor):
+seen from nowhere outside (under the opaque canopy, over the cockpit), it stood where the pilot's cockpit is and cut the
+room the first-person cockpit is laid out in (cockpits.clearance) off at the canopy's sill. Each source's own frame and units are turned into game space
 by a rotation and a uniform scale (Source.nose, Source.scale: windings kept); each is held to the real aircraft's span
 and length (Source.span, Source.length).
 """
@@ -74,6 +79,7 @@ class Source:
     drop: frozenset[int] = frozenset()      # source materials left out (lights, a HUD's glow)
     gear: tuple[Box, ...] = field(default=())   # source-space boxes: a piece wholly inside one is left out
     mirror_gear: bool = True                # each gear box stands for its twin at -x too
+    floor: Box | None = None                # game-space box round the floor closing its canopy (canopy_floor)
 
 
 SOURCES = {
@@ -90,7 +96,8 @@ SOURCES = {
                   'Chengdu J-20', 13.0, 21.2, 88769, 'z', 1.0,
                   glass=frozenset({4}), drop=frozenset({9, 10}),
                   gear=(((-0.35, 0.0, 3.7), (0.45, 1.6, 6.3)),       # the nose gear, its doors
-                        ((1.0, 0.0, -3.3), (2.0, 1.95, -1.1)))),     # a main gear, its doors
+                        ((1.0, 0.0, -3.3), (2.0, 1.95, -1.1))),      # a main gear, its doors
+                  floor=((-0.55, 1.8, 4.7), (0.55, 2.4, 7.75))),     # the canopy lens's underside (y 1.84-2.34)
     # Materials: 0 / 4 the details, 1-3 the paint, 5 / 6 the navigation lights, 7 the canopy.
     'mig31': Source('sketchfab_mig31_mgg8', '8a12484bc1e745ffb59f7326b7e70c1d', 'Mikoyan-Gurevich MiG-31BM — RF-92379',
                     'https://sketchfab.com/3d-models/mikoyan-gurevich-mig-31bm-rf-92379-8a12484bc1e745ffb59f7326b7e70c1d',
@@ -98,13 +105,16 @@ SOURCES = {
                     glass=frozenset({7}), drop=frozenset({5, 6}),
                     gear=(((-0.35, 0.0, 2.7), (0.35, 1.65, 4.15)),        # the nose gear, its doors
                           ((1.45, 0.0, -4.45), (2.2, 1.75, -2.2)),        # a main gear (two wheels in tandem)
-                          ((1.0, 0.5, -1.1), (1.65, 1.55, 0.25)))),       # its doors
+                          ((1.0, 0.5, -1.1), (1.65, 1.55, 0.25))),        # its doors
+                    # the canopy frame's solid (painted) closed at the sill (y 2.22-2.49) and the windscreen's underside
+                    floor=((-0.55, 2.15, 1.8), (0.55, 2.55, 6.1))),
     # andertan's: +x the nose, 29.86 units long (the J-16's 21.9 m), no gear. Materials: 0 the paint, 1 / 4 black,
     # 2 the tails' markings, 3 the canopy, 5 the HUD's glow.
     'j16': Source('sketchfab_j16_andertan', '2b950f910677457fbb52b6096f81e70b', 'Shenyang J16 "Hidden Dragon"',
                   'https://sketchfab.com/3d-models/shenyang-j16-hidden-dragon-2b950f910677457fbb52b6096f81e70b',
                   'Shenyang J-16', 14.7, 21.9, 14392, 'x', 21.9 / 29.86,
-                  glass=frozenset({3}), drop=frozenset({5})),
+                  glass=frozenset({3}), drop=frozenset({5}),
+                  floor=((-0.45, 1.2, 4.2), (0.45, 2.4, 7.7))),       # the canopy's glass tube's lower half
 }
 
 
@@ -205,8 +215,54 @@ def build(src: Source, glb: str) -> dict:
     size = P.max(0) - P.min(0)
     _req(abs(size[0] - src.span) < SLACK and abs(size[2] - src.length) < SLACK,
          f'{src.real}: {size[0]:.2f} m across, {size[2]:.2f} m long, not {src.span} x {src.length}')
-    return {'positions': P, 'normals': N, 'uvs': s.uvs[used], 'tris': remap[T], 'material': s.material[keep],
-            'materials': s.materials, 'size': [round(float(v), 3) for v in size], 'gear': gear}
+    T, M = remap[T], s.material[keep]
+    floor = canopy_floor(P, T, np.isin(M, list(src.glass)), src.floor)
+    return {'positions': P, 'normals': N, 'uvs': s.uvs[used], 'tris': T[~floor], 'material': M[~floor],
+            'materials': s.materials, 'size': [round(float(v), 3) for v in size], 'gear': gear,
+            'canopy_floor': int(floor.sum())}
+
+
+FLOOR_NORMAL = -0.5   # canopy_floor: a face turned more downward than this (its normal's y)
+
+
+def canopy_floor(P, T, glass, box: Box | None):  # noqa: ANN001, ANN201 - numpy in, a bool per triangle out
+    """The floor closing a canopy into a solid (Source.floor: the box round it): the triangles in `box` facing down
+    (their winding's normal, the side drawn, FLOOR_NORMAL) with the canopy's glass (`glass`, a bool per triangle of T)
+    straight above their centre. Down-facing, they are drawn only to an eye under them (none: the canopy is opaque, the
+    cockpit under it); to the seat's eye above them they are back faces, yet a wall: cockpits.clearance measures the
+    cockpit's room to them."""
+    import numpy as np
+    floor = np.zeros(len(T), dtype=bool)
+    if box is None:
+        return floor
+    t = P[T]
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    centre = t.mean(1)
+    cand = np.flatnonzero((n[:, 1] < FLOOR_NORMAL) & (centre >= box[0]).all(1) & (centre <= box[1]).all(1))
+    centre = centre[cand]
+
+    def hit(points, tris, up: bool):  # noqa: ANN001, ANN202 - a vertical ray from each point meets one of `tris`
+        out = np.zeros(len(points), dtype=bool)
+        a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+        d = (b[:, 2] - c[:, 2]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 2] - c[:, 2])
+        ok = np.abs(d) > 1e-12
+        a, b, c, d = a[ok], b[ok], c[ok], d[ok]
+        for k in range(0, len(points), 64):
+            q = points[k:k + 64, None, :]
+            l1 = ((b[:, 2] - c[:, 2]) * (q[..., 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (q[..., 2] - c[:, 2])) / d
+            l2 = ((c[:, 2] - a[:, 2]) * (q[..., 0] - c[:, 0]) + (a[:, 0] - c[:, 0]) * (q[..., 2] - c[:, 2])) / d
+            l3 = 1.0 - l1 - l2
+            y = l1 * a[:, 1] + l2 * b[:, 1] + l3 * c[:, 1]
+            inside = (l1 >= 0) & (l2 >= 0) & (l3 >= 0)
+            side = y > q[..., 1] + 1e-3 if up else y < q[..., 1] - 1e-3
+            out[k:k + 64] = (inside & side).any(1)
+        return out
+
+    if len(cand):
+        floor[cand] = hit(centre, t[glass], True)
+    _req(floor.any(), f'no canopy floor in {box}')
+    return floor
 
 
 def _png(rgb, path: str) -> None:  # noqa: ANN001 - numpy array
@@ -281,7 +337,8 @@ def write(folder: str, model: str, made: dict) -> dict:
             sizes[names[k]] = write_material(folder, names[k], made['materials'][k], k in src.glass, src.green)
     meta = read_meta(model)
     return {'bones': {model: {'parent': None, 'pivot': [0.0, 0.0, 0.0]}}, 'materials': out_names,
-            'size': made['size'], 'polygons': int(len(made['tris'])), 'gear_left_out': made['gear'], 'textures': sizes,
+            'size': made['size'], 'polygons': int(len(made['tris'])), 'gear_left_out': made['gear'],
+            'canopy_floor_left_out': made['canopy_floor'], 'textures': sizes,
             'aircraft': src.real,
             'source': {'url': src.url, 'uid': src.uid, 'title': src.title, 'author': meta['author'],
                        'license': meta['license']}}
@@ -319,8 +376,9 @@ fighter (J-20), interceptor (MiG-31) and multirole (J-16).
 
 """ + '\n'.join(rows) + """
 Downloaded 2026-12-11 through the Sketchfab download API (glTF binary).
-Changes: the landing gear down, the cockpit interior, the HUD glass and the navigation lights left out (the A-10's gear
-stowed, as its source has it too); canopies drawn as opaque dark glass; maps on the second UV set dropped; scaled to
+Changes: the landing gear down, the HUD glass and the navigation lights left out (the A-10's gear stowed, as its
+source has it too, and its cockpit interior left out); canopies drawn as opaque dark glass, the floor of a canopy closed
+into a solid left out; maps on the second UV set dropped; scaled to
 metres, turned nose-forward, stood on the lowest point and centred; normal maps flipped to DirectX green where needed;
 converted to the game's model format by the mod's installer, which adds its bones, exhaust points and collision.
 Made by tools/prep_real_jets.py.
