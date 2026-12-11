@@ -178,6 +178,7 @@ struct Drill {
     bool keys=true;               // input device used by the local pilot; the HUD labels the actual launch binding
     ULONGLONG sentAt,receivedAt;
     Flight sentFlight;
+    ULONGLONG spinUntil;          // DrillSpinFor: held spinning until this GameMs (a drill transport boring out / in)
 };
 Drill drills[kMaxDrills]{};
 bool triggerOk=false;
@@ -781,6 +782,10 @@ bool InstallDrill() noexcept {
     return triggerOk;
 }
 
+void DrillSpinFor(unsigned char* v,ULONGLONG until) noexcept {
+    if(!triggerOk || !Cfg().drill || !v)return;
+    if(Drill* const d=DrillTank(v))d->spinUntil=until;
+}
 bool IsDrillTank(const void* v) noexcept {
     return v && Is505(v) && BoneRecord506(static_cast<const unsigned char*>(v)+kModelInst,kDrillBone)!=nullptr;
 }
@@ -847,6 +852,7 @@ void DrillFrame(unsigned char* v) noexcept {
     // Overheated, none.
     if(!d->player)d->held=d->npc && d->touchAt && ms-d->touchAt<kNpcHoldMs;
     if(flying)d->held=true;
+    if(ms<d->spinUntil)d->held=true;   // boring out of / into the ground (support_arrival.cpp)
     if(d->overheated)d->held=false;
     const float rate=d->held ? top/c.drillSpinUpSec : -top/c.drillSpinDownSec;
     d->rpm+=rate*dt;

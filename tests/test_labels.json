@@ -9867,6 +9867,13 @@
    ],
    "scripts": []
   },
+  "support_arrival": {
+   "labels": [
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "support_config": {
    "labels": [
     "plugin-air",
@@ -18436,6 +18443,69 @@
     "os",
     "src",
     "tempfile"
+   ]
+  },
+  "heavy_chute_geometry_and_build": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py",
+    "tools/terrain_check.py"
+   ],
+   "uses": [
+    "ROOT",
+    "__name__",
+    "_chute_game",
+    "dsgo",
+    "heavy_chute_geometry_and_build",
+    "ledger",
+    "os",
+    "src"
+   ]
+  },
+  "heavy_chute_wired_through": {
+   "labels": [
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tools/selftest.py"
+   ],
+   "uses": [
+    "ROOT",
+    "heavy_chute_wired_through",
+    "os",
+    "re",
+    "src"
    ]
   },
   "heli_mouse_aim_wired": {

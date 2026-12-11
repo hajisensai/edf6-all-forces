@@ -10,6 +10,11 @@ The same for a helicopter's rope (src/transport.cpp's rope descent, src/playerje
 rope() its geometry, build(game, ROPE) / sgo(game, ROPE) / check(arc, ROPE). Its top at the object's origin, hanging
 ROPE_LENGTH down its -y: two crossed double-sided strips ROPE_WIDTH wide, in the same fabric.
 
+The heavy chute, EDF6VC_CHUTE_HEAVY.MRAB / .SGO, is src/support_arrival.cpp's vehicle drop (one to three, by the body's size,
+set over the vehicle's roof and tilted apart): heavy() its geometry, build / sgo / check with HEAVY. Its origin is the hook
+point at the roof's middle: a HEAVY_RADIUS dome HEAVY_RIM_Y up, HEAVY_LINES lines to a point HEAVY_CONFLUENCE_Y up, four slings
+from there to the roof's corners (+-SLING_HALF_X, 0, +-SLING_HALF_Z); the same fabric, bone and winding.
+
 The model, in the object's frame (y up, +z its front; the plugin puts the object CANOPY_UP over the player's feet):
   - a dome canopy: half an ellipsoid RADIUS across the rim and HEIGHT tall, its rim RIM_Y up, open underneath, two
     shells (the outside facing out, the inside facing in, SHELL_GAP apart) so it shows from above and from below
@@ -40,13 +45,14 @@ from mdb_jet import pack_vertex
 OUT_ARC = 'EDF6VC_CHUTE.MRAB'
 OUT_MDB = 'edf6vc_chute.mdb'
 SGO_FILE = 'EDF6VC_CHUTE.SGO'
-CHUTE, ROPE = 'chute', 'rope'
+CHUTE, ROPE, HEAVY = 'chute', 'rope', 'heavy'
 ROPE_ARC, ROPE_MDB, ROPE_SGO = 'EDF6VC_ROPE.MRAB', 'edf6vc_rope.mdb', 'EDF6VC_ROPE.SGO'
 ROPE_LENGTH = 28.0       # src/transport_logic.h kRopeLength (the helicopter holds kRopeHeight 18 m over the ground)
 ROPE_WIDTH = 0.08        # a fast rope's few cm, made a little wider so it shows from the ground
 # kind -> (archive, model member, SGO, object bone name, skin bone name)
 FILES = {CHUTE: (OUT_ARC, OUT_MDB, SGO_FILE, 'edf6vc_chute', 'canopy'),
-         ROPE: (ROPE_ARC, ROPE_MDB, ROPE_SGO, 'edf6vc_rope', 'rope')}
+         ROPE: (ROPE_ARC, ROPE_MDB, ROPE_SGO, 'edf6vc_rope', 'rope'),
+         HEAVY: ('EDF6VC_CHUTE_HEAVY.MRAB', 'edf6vc_chute_heavy.mdb', 'EDF6VC_CHUTE_HEAVY.SGO', 'edf6vc_chute_heavy', 'canopy')}
 DONOR_ARC, DONOR_MDB = 'VEHICLE401_STRIKER.MRAB', 'Vehicle401_STRIKER.mdb'
 FABRIC = 'v401_interiorSheet_col.DDS'      # the albedo of the donor material taken
 STOCK_SGO = 'EV601_PLANT.SGO'              # a stock FarEventObject (the far-off plant): its SGO, its model ours
@@ -62,6 +68,19 @@ RINGS = 10               # rim to crown
 SHELL_GAP = 0.02         # the inside shell under the outside one
 LINES = 16
 LINE_WIDTH = 0.04
+# The heavy-vehicle chute (a supported vehicle's drop, src/support_arrival.cpp): the object's origin is the hook point at the
+# middle of the vehicle's roof; the canopy HEAVY_RIM_Y over it, 24 lines down to the confluence, 4 slings to the roof corners.
+HEAVY_RADIUS = 7.5       # 15 m across the rim
+HEAVY_HEIGHT = 5.0       # rim to crown
+HEAVY_RIM_Y = 14.0       # the rim over the hook point
+HEAVY_SEGMENTS = 48
+HEAVY_RINGS = 12
+HEAVY_LINES = 24
+HEAVY_LINE_WIDTH = 0.08
+HEAVY_CONFLUENCE_Y = 4.0   # where the lines meet, over the roof
+SLING_HALF_X = 1.4       # the 4 slings end at (+-SLING_HALF_X, 0, +-SLING_HALF_Z)
+SLING_HALF_Z = 2.4
+SLING_WIDTH = 0.15
 TILE = 1.0               # m of canopy per repeat of the 128 px weave (the seats': 1 uv per m)
 
 Vertex = tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float],
@@ -103,35 +122,36 @@ def facing(verts: list[Vertex], t: Tri) -> float:
     return sum(n[k] * verts[t[0]][1][k] for k in range(3))
 
 
-def _dome(verts: list[Vertex], tris: list[Tri], inside: bool) -> None:
-    """One shell: (SEGMENTS + 1) x (RINGS + 1) vertices (the seam column doubled for the texture), quads rim to
+def _dome(verts: list[Vertex], tris: list[Tri], inside: bool, radius: float = RADIUS, height: float = HEIGHT,
+          rim_y: float = RIM_Y, segments: int = SEGMENTS, rings: int = RINGS) -> None:
+    """One shell: (segments + 1) x (rings + 1) vertices (the seam column doubled for the texture), quads rim to
     crown, the crown row's quads as single triangles (its vertices meet at the apex)."""
-    a, b = RADIUS - (SHELL_GAP if inside else 0.0), HEIGHT - (SHELL_GAP if inside else 0.0)
-    tiles_u = max(1, round(2.0 * math.pi * RADIUS / TILE))
+    a, b = radius - (SHELL_GAP if inside else 0.0), height - (SHELL_GAP if inside else 0.0)
+    tiles_u = max(1, round(2.0 * math.pi * radius / TILE))
     first = len(verts)
     arc = [0.0]   # arc length rim -> crown along a meridian, per ring
-    for k in range(1, RINGS + 1):
-        t0, t1 = (k - 1) / RINGS * math.pi / 2, k / RINGS * math.pi / 2
+    for k in range(1, rings + 1):
+        t0, t1 = (k - 1) / rings * math.pi / 2, k / rings * math.pi / 2
         arc.append(arc[-1] + math.hypot(a * (math.cos(t1) - math.cos(t0)), b * (math.sin(t1) - math.sin(t0))))
-    for k in range(RINGS + 1):
-        th = k / RINGS * math.pi / 2
-        for s in range(SEGMENTS + 1):
-            ph = s / SEGMENTS * 2.0 * math.pi
+    for k in range(rings + 1):
+        th = k / rings * math.pi / 2
+        for s in range(segments + 1):
+            ph = s / segments * 2.0 * math.pi
             c, sn = math.cos(ph), math.sin(ph)
-            p = (a * math.cos(th) * c, RIM_Y + b * math.sin(th), a * math.cos(th) * sn)
-            n = _norm((math.cos(th) * c / a, math.sin(th) / b, math.cos(th) * sn / a)) if k < RINGS else (0.0, 1.0, 0.0)
+            p = (a * math.cos(th) * c, rim_y + b * math.sin(th), a * math.cos(th) * sn)
+            n = _norm((math.cos(th) * c / a, math.sin(th) / b, math.cos(th) * sn / a)) if k < rings else (0.0, 1.0, 0.0)
             # u around (phi rising), v up the meridian; tangents as the stock layout has them (dP/du, dP/dv)
             du = _norm((-sn, 0.0, c))
-            dv = _norm(_cross(n, du)) if k < RINGS else _norm((-c, 0.0, -sn))
+            dv = _norm(_cross(n, du)) if k < rings else _norm((-c, 0.0, -sn))
             if inside:
                 n = _neg(n)
-            verts.append((p, n, du, dv, (s / SEGMENTS * tiles_u, arc[k] / TILE)))
-    row = SEGMENTS + 1
-    for k in range(RINGS):
-        for s in range(SEGMENTS):
+            verts.append((p, n, du, dv, (s / segments * tiles_u, arc[k] / TILE)))
+    row = segments + 1
+    for k in range(rings):
+        for s in range(segments):
             v00, v01 = first + k * row + s, first + k * row + s + 1
             v10, v11 = first + (k + 1) * row + s, first + (k + 1) * row + s + 1
-            quad = [(v00, v10, v01), (v01, v10, v11)] if k < RINGS - 1 else [(v00, v10, v01)]
+            quad = [(v00, v10, v01), (v01, v10, v11)] if k < rings - 1 else [(v00, v10, v01)]
             for t in quad:
                 tris.append((t[0], t[2], t[1]) if inside else t)
 
@@ -178,6 +198,31 @@ def rope() -> tuple[list[Vertex], list[Tri]]:
     top, bottom = (0.0, 0.0, 0.0), (0.0, -ROPE_LENGTH, 0.0)
     _strip(verts, tris, top, bottom, (1.0, 0.0, 0.0), ROPE_WIDTH)
     _strip(verts, tris, top, bottom, (0.0, 0.0, 1.0), ROPE_WIDTH)
+    return verts, tris
+
+
+def heavy() -> tuple[list[Vertex], list[Tri]]:
+    """The heavy chute, in the object's frame (origin = the hook point on the vehicle's roof): a two-shell dome, its
+    lines down to the confluence, four slings from there to the roof's corners."""
+    verts: list[Vertex] = []
+    tris: list[Tri] = []
+    for inside in (False, True):
+        _dome(verts, tris, inside, HEAVY_RADIUS, HEAVY_HEIGHT, HEAVY_RIM_Y, HEAVY_SEGMENTS, HEAVY_RINGS)
+    joint = (0.0, HEAVY_CONFLUENCE_Y, 0.0)
+    for i in range(HEAVY_LINES):
+        ph = (i + 0.5) / HEAVY_LINES * 2.0 * math.pi
+        rim = (HEAVY_RADIUS * math.cos(ph), HEAVY_RIM_Y, HEAVY_RADIUS * math.sin(ph))
+        across = _norm((-math.sin(ph), 0.0, math.cos(ph)))
+        out = _norm(_cross(across, _norm(_sub(joint, rim))))
+        _strip(verts, tris, rim, joint, across, HEAVY_LINE_WIDTH)
+        _strip(verts, tris, rim, joint, out, HEAVY_LINE_WIDTH)
+    for sx in (-1.0, 1.0):
+        for sz in (-1.0, 1.0):
+            corner = (sx * SLING_HALF_X, 0.0, sz * SLING_HALF_Z)
+            along = _norm(_sub(corner, joint))
+            flat = _norm(_cross(along, (0.0, 1.0, 0.0)))
+            _strip(verts, tris, joint, corner, flat, SLING_WIDTH)
+            _strip(verts, tris, joint, corner, _norm(_cross(flat, along)), SLING_WIDTH)
     return verts, tris
 
 
@@ -242,7 +287,7 @@ def model(donor: Mdb, occ: tuple[float, float], kind: str = CHUTE) -> Mdb:
         t = donor.textures[x.texture]
         slots.append(replace(x, texture=len(textures)))
         textures.append(Texture(len(textures), t.name, t.filename, t.unk))
-    verts, tris = canopy() if kind == CHUTE else rope()
+    verts, tris = {CHUTE: canopy, ROPE: rope, HEAVY: heavy}[kind]()
     vdata = b''.join(pack_vertex(tmpl.elems, tmpl.vsize, _row(tmpl.elems, v, occ, 2)) for v in verts)
     _req(len(verts) < 0x10000, f'{len(verts)} vertices')
     mesh = Mesh(tmpl.flags, 0, tmpl.unk08, tmpl.vsize, list(tmpl.elems), 0, vdata,
@@ -323,6 +368,10 @@ def check(arc: bytes, kind: str = CHUTE) -> None:
     if kind == ROPE:
         _req(abs(max(xs) - min(xs) - ROPE_WIDTH) < 0.005, f'rope width {max(xs) - min(xs):.3f} m')
         _req(abs(max(ys)) < 0.01 and abs(min(ys) + ROPE_LENGTH) < 0.01, f'rope {max(ys):.2f}..{min(ys):.2f} m')
+    elif kind == HEAVY:
+        _req(abs(max(xs) - min(xs) - 2 * HEAVY_RADIUS) < 0.05, f'span {max(xs) - min(xs):.2f} m')
+        _req(abs(max(ys) - HEAVY_RIM_Y - HEAVY_HEIGHT) < 0.02, f'crown {max(ys):.2f} m')
+        _req(abs(min(ys)) < SLING_WIDTH / 2 + 1e-3, f'slings end {min(ys):.2f} m')
     else:
         _req(abs(max(xs) - min(xs) - 2 * RADIUS) < 0.05, f'span {max(xs) - min(xs):.2f} m')
         _req(abs(max(ys) - RIM_Y - HEIGHT) < 0.02, f'crown {max(ys):.2f} m')

@@ -198,7 +198,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/support_soldier.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/npc_arms.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/npc_gunner_aim.cpp src/real_driver_native.cpp src/mission_crew.cpp src/vehicle_target.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/command_unit.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/support_spawn.cpp src/support_firepower.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/support_spawn.cpp src/support_firepower.cpp src/support_arrival.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_catalog.cpp src/zw_vehicle_dispatch.cpp)
 # The Vehicler's V4..V9: unlocks by progress and capture, 1K17's heat, TV-8's fallout (src/zw_vehicle_gear.h).
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_gear.cpp)
@@ -964,6 +964,11 @@ add_test(NAME airstrike COMMAND airstrike_test)
 add_executable(support_entry_test tests/support_entry_test.cpp)
 target_compile_options(support_entry_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME support_entry COMMAND support_entry_test)
+# The support units' arrival / departure as seen (src/support_arrival_logic.h, 2026-12-12): the paradrop's fall, the landing
+# point, the drill transport's boring out / in, the aircraft's deletion out of sight.
+add_executable(support_arrival_test tests/support_arrival_test.cpp)
+target_compile_options(support_arrival_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME support_arrival COMMAND support_arrival_test)
 # A jet's marked gun run flown offline (src/strike_path.h; 2026-11-29: no lap, onto its lane by the window).
 add_executable(strike_path_test tests/strike_path_test.cpp)
 target_compile_options(strike_path_test PRIVATE /W4 /WX /utf-8 /permissive-)

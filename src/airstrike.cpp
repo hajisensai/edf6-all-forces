@@ -674,6 +674,9 @@ bool SupportStrikeAt(int strike,const float* target,wchar_t* note,std::size_t ca
     return started;
 }
 namespace {
+// m/s the entry's journey is reckoned at (support::Reach::journey): a jet's cruise at the least (jet_internal.h rows: 100+),
+// a helicopter's stock top speed (heli.cpp kTopSpeed) unless HeliSpeed is set higher.
+constexpr float kJetEntrySpeed=100.0f,kHeliEntrySpeed=17.0f;
 support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,const float* observer,const float* heading,
                              float runHalf,support::Route* route,bool logged) noexcept {
     // A spec that brings an aircraft: a jet row, a heli row, or the paratroop plane (no row of either).
@@ -698,7 +701,10 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
     // (EntryClear) clear to its own end over the target. The paratroop plane's line must also leave the map past the
     // target with room to turn round (its passes: SupportPassTurn, support::MakePassLine).
     const PlayArea area=MapPlayArea();
-    const support::Reach reach{ArrivalHalf(),NearDrawDistance()};
+    // Its way in pushed out past the caller's draw distance as far as kEntryMostSec of its flight allows (a jet at
+    // kJetEntrySpeed, a helicopter at its configured speed): out of sight where that reaches, never a long wait.
+    const float speed=spec.heli>=0 ? std::fmax(Cfg().heliSpeed,kHeliEntrySpeed) : kJetEntrySpeed;
+    const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};
     const float altitude=spec.heli>=0 ? std::fmax(Cfg().heliHeight,60.0f) : kAboveTarget;
     const float spacing=spec.heli>=0 ? 0.6f : 1.0f;
     const auto entry=[&](const float* from,const float* to) noexcept {
@@ -724,9 +730,9 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
                                          runIn,runHalf>0.0f);
     if(logged && refusal==support::Refusal::none)
         Log("SUPPORT air entry (%.0f,%.0f,%.0f): %.0f m from the target (its run in %.0f m), %.0f m from the caller (draws to %.0f m: "
-            "%s), the physical square +-%.0f",route->from[0],route->from[1],route->from[2],support::FlatDistance(route->from,target),
+            "%s), the physical square +-%.0f, its journey at most %.0f m",route->from[0],route->from[1],route->from[2],support::FlatDistance(route->from,target),
             runIn,observer ? support::FlatDistance(route->from,observer) : -1.0f,reach.draw,route->beyond ? "past it" :
-            "none past it in the square, the farthest taken",reach.half);
+            "not past it: the square / its journey stops short",reach.half,reach.journey);
     return refusal;
 }
 }  // namespace

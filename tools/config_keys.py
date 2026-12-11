@@ -2935,6 +2935,15 @@ K('AirdropTest', 'airdropTest', INT, '0',
   ini=(
       '; Tests only (tests/autopilot drive.py): 1 / 2 / 3 asks a container airdrop of the tank / APC / truck once a mission,',
       "; 40 m from the player towards the map's middle, and puts the player into the vehicle it brings. 0: off.")),
+K('ArrivalTest', 'arrivalTest', INT, '0',
+  lo='0', hi='3',
+  note=(
+      'tests (tests/autopilot): the support arrivals at a fixed point once a mission: 1 a tank paradropped,',
+      '2 a drill transport boring out and back down (offline), 3 a helicopter flown in and sent away'),
+  ini=(
+      '; Tests only (tests/autopilot drive.py): once a mission, 60 m from the player towards the map\'s middle:',
+      '; 1 calls a tank (paradropped under open sky), 2 bores a drill transport up out of the ground and back down',
+      '; (offline only), 3 calls a helicopter and sends it away a minute after it came. 0: off.')),
 K('DreadnoughtStockMass', 'dreadnoughtStockMass', BOOL, False,
   note=("tests (tests/autopilot): the Dreadnought's flight body left at the 506's 1 kg (no HullMass)",),
   ini=(

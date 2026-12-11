@@ -7,6 +7,9 @@
 
 namespace crew {
 void SupportAircraftFrame(unsigned char*) noexcept {}   // jet_spawn.cpp: no support aircraft here
+// support_arrival.cpp: a departing heli's reap distance (the player's draw distance; none here: never gone but late).
+bool ArrivalAircraftGone(const float*,const float*,bool late) noexcept { return late; }
+float ArrivalAircraftGoneAt(const float*,const float*) noexcept { return 3300.0f; }
 bool BodyWorldBox(const void*,float*) noexcept { return false; }   // body_box.cpp: no enemy body to measure here
 void NoteAirTraffic(const unsigned char*,bool) noexcept {}   // jet.cpp: no jet traffic here
 bool NpcDriver(const unsigned char* v) noexcept { return v && SeatCount(v)>0 && SeatRider(SeatAt(const_cast<unsigned char*>(v),0))==Rider::dummy; }

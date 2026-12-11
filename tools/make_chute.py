@@ -6,6 +6,8 @@
                                   (pylib/chute_model.py sgo)
   Mods/OBJECT/EDF6VC_ROPE.MRAB    a helicopter's fast rope (pylib/chute_model.py rope(): src/transport.cpp's rope descent)
   Mods/OBJECT/EDF6VC_ROPE.SGO     the same FarEventObject with that model
+  Mods/OBJECT/EDF6VC_CHUTE_HEAVY.MRAB  the heavy-vehicle chute (pylib/chute_model.py heavy(): src/support_arrival.cpp's drop)
+  Mods/OBJECT/EDF6VC_CHUTE_HEAVY.SGO   the same FarEventObject with that model
 
 The plugin preloads the SGO at a mission's start when the file is there and keeps one over the player while their
 parachute is open. Built in memory first, then written atomically and recorded in the ledger as this tool's

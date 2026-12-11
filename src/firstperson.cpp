@@ -80,6 +80,7 @@
 #include "vhud.h"
 #include "render_snapshot.h"
 #include "firstperson.h"
+#include "render_offset.h"
 #include "edf/weapon.h"
 #include "fp_view.h"
 #include "vehicle_look.h"
@@ -2468,8 +2469,106 @@ void DrawSelected(void* model,void* ctx,int pass,void* view) {
     DrawOwnedModel(model,ctx,pass,view,part,hand,next);
 }
 
+// --- A model drawn moved (render_offset.h) ---
+// The table the game thread writes (Set / Clear) and the render thread reads under its lock (shared): the model and its
+// move, the inverse kept beside it (the pose put back after the draw without a copy of the array: a rigid move's
+// inverse). kOffsetsMost rows; a model drawn moved is a support arrival's, a handful at once.
+constexpr int kOffsetsMost=16;
+struct OffsetRow { const void* model; float move[16],back[16]; };
+OffsetRow offsets[kOffsetsMost]{};
+int offsetCount=0;
+SRWLOCK offsetLock=SRWLOCK_INIT;
+std::atomic<int> offsetLive{0};   // rows set: the draws skip the lock while none
+thread_local int offsetDepth=0;    // a draw inside a moved model's draw: not moved twice
+// The translucent draw (AnimationModel slot 2 0x6C2C10, 4 arguments: the model, the context, and two of the draw's; H):
+// chained per vtable as a model of it is first moved.
+using TranslucentFn=void(__fastcall*)(void*,void*,void*,void*);
+constexpr unsigned kTranslucentDraw=0x6C2C10;
+constexpr std::size_t kTranslucentSlot=2,kTranslucentOwnPose=0x482;
+struct HookedTranslucent { const void* vtable; TranslucentFn next; };
+HookedTranslucent translucent[8]{};
+int translucentCount=0;
+SRWLOCK translucentLock=SRWLOCK_INIT;
+
+void RigidInverse(const float* m,float* out) noexcept {
+    for(int i=0;i<3;++i)for(int j=0;j<3;++j)out[i*4+j]=m[j*4+i];
+    out[3]=out[7]=out[11]=0.0f;out[15]=1.0f;
+    for(int j=0;j<3;++j)out[12+j]=-(m[12]*out[j]+m[13]*out[4+j]+m[14]*out[8+j]);
+}
+// Every draw pose of `model`'s instances times `m` (p' = p x m on each bone's world matrix).
+void MovePoses(void* model,const float* m) noexcept {
+    unsigned char* insts[kMostInsts];
+    const int n=InstancesOf(static_cast<unsigned char*>(model),insts);
+    for(int k=0;k<n;++k) {
+        const auto count=At<std::int32_t>(insts[k],kInstCount);
+        float* const pose=At<float*>(insts[k],kInstPose);
+        if(!pose || count<=0 || count>kMostBones)continue;
+        const M4 move=MatrixAt(reinterpret_cast<const unsigned char*>(m));
+        for(std::int32_t i=0;i<count;++i) {
+            float* const p=pose+i*16;
+            const M4 moved=fpview::Mul(MatrixAt(reinterpret_cast<const unsigned char*>(p)),move);
+            std::memcpy(p,moved.m,64);
+        }
+    }
+}
+// While alive, `model` drawn where its row says: its poses moved on entry, put back on exit.
+class OffsetScope {
+public:
+    explicit OffsetScope(void* model) noexcept {
+        if(offsetLive.load(std::memory_order_acquire)<=0 || offsetDepth>0)return;
+        AcquireSRWLockShared(&offsetLock);
+        for(int i=0;i<offsetCount;++i)if(offsets[i].model==model) {
+            std::memcpy(back_,offsets[i].back,sizeof back_);
+            __try { MovePoses(model,offsets[i].move);model_=model; } __except(EXCEPTION_EXECUTE_HANDLER){model_=nullptr;}
+            break;
+        }
+        ReleaseSRWLockShared(&offsetLock);
+        if(model_)++offsetDepth;
+    }
+    ~OffsetScope() {
+        if(!model_)return;
+        --offsetDepth;
+        __try { MovePoses(model_,back_); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    }
+    OffsetScope(const OffsetScope&)=delete;
+    OffsetScope& operator=(const OffsetScope&)=delete;
+private:
+    void* model_=nullptr;
+    float back_[16]{};
+};
+TranslucentFn NextTranslucent(const void* model) noexcept {
+    const void* vt=At<const void*>(model,0);
+    TranslucentFn next=reinterpret_cast<TranslucentFn>(image+kTranslucentDraw);
+    AcquireSRWLockShared(&translucentLock);
+    for(int i=0;i<translucentCount;++i)if(translucent[i].vtable==vt){next=translucent[i].next;break;}
+    ReleaseSRWLockShared(&translucentLock);
+    return next;
+}
+void __fastcall TranslucentHook(void* model,void* ctx,void* a,void* b) {
+    // Its own-pose path (model +0x482 set) builds the palette from the bone records again (0x11009A0 into model+0xC8),
+    // not from the draw poses moved here: such a model's glass is drawn where the body is (logged once by Set).
+    OffsetScope moved(model);
+    NextTranslucent(model)(model,ctx,a,b);
+}
+bool HookTranslucentOf(void** vt) noexcept {
+    AcquireSRWLockExclusive(&translucentLock);
+    bool ok=false;
+    for(int i=0;i<translucentCount;++i)if(translucent[i].vtable==vt)ok=true;
+    if(!ok && vt && translucentCount<static_cast<int>(sizeof(translucent)/sizeof(translucent[0])) &&
+       vt[kTranslucentSlot]==image+kTranslucentDraw) {
+        void* next=nullptr;
+        if(edf::ChainVtableSlot(vt+kTranslucentSlot,reinterpret_cast<void*>(&TranslucentHook),&next)) {
+            translucent[translucentCount++]=HookedTranslucent{vt,reinterpret_cast<TranslucentFn>(next)};
+            ok=true;
+        }
+    }
+    ReleaseSRWLockExclusive(&translucentLock);
+    return ok;
+}
+
 void __fastcall DrawHook(void* model,void* ctx,int pass,void* view) {
     fpskin::ModelScope maskScope;
+    OffsetScope moved(model);   // render_offset.h: every pass (the shadow's too) of a model drawn moved
     if(pass==3 || pass==4 || pass>5){NextDraw(model)(model,ctx,pass,view);return;}
     // The magnified view sees from the shoulder camera when opening the scope from third person.
     // Omit its owner's body in the lens pass while preserving their main view and shadow.
@@ -2748,6 +2847,41 @@ void FirstPersonCameraOverride(const void* camera,bool overridden) noexcept {
 }
 
 void ResetFirstPerson() noexcept { session.fetch_add(1,std::memory_order_release); }
+namespace renderoffset {
+bool Set(const void* model,const float* move) noexcept {
+    if(!drawOk || !model || !move)return false;
+    void** const vt=At<void**>(model,0);
+    // Its class's slot 1 must be the chained draw (every AnimationModel's, InstallFirstPerson; another class's: hooked now).
+    if(!HookDrawOf(vt))return false;
+    static bool ownPoseTold=false;
+    if(!HookTranslucentOf(vt) && !ownPoseTold){ownPoseTold=true;Log("FP render offset: the translucent draw of vtable %p not chained: its glass drawn unmoved",static_cast<void*>(vt));}
+    if(At<unsigned char>(model,kTranslucentOwnPose) && !ownPoseTold) {
+        ownPoseTold=true;Log("FP render offset: model %p draws its translucent parts from its own pose (+0x482): those drawn unmoved",model);
+    }
+    OffsetRow row{model,{},{}};
+    std::memcpy(row.move,move,sizeof row.move);
+    RigidInverse(row.move,row.back);
+    AcquireSRWLockExclusive(&offsetLock);
+    int at=-1;
+    for(int i=0;i<offsetCount;++i)if(offsets[i].model==model){at=i;break;}
+    if(at<0 && offsetCount<kOffsetsMost)at=offsetCount++;
+    if(at>=0)offsets[at]=row;
+    offsetLive.store(offsetCount,std::memory_order_release);
+    ReleaseSRWLockExclusive(&offsetLock);
+    return at>=0;
+}
+void Clear(const void* model) noexcept {
+    AcquireSRWLockExclusive(&offsetLock);
+    for(int i=0;i<offsetCount;++i)if(offsets[i].model==model){offsets[i]=offsets[--offsetCount];break;}
+    offsetLive.store(offsetCount,std::memory_order_release);
+    ReleaseSRWLockExclusive(&offsetLock);
+}
+void ClearAll() noexcept {
+    AcquireSRWLockExclusive(&offsetLock);
+    offsetCount=0;offsetLive.store(0,std::memory_order_release);
+    ReleaseSRWLockExclusive(&offsetLock);
+}
+}  // namespace renderoffset
 void FirstPersonShot(const unsigned char* weapon) noexcept {
     if(!camOk || !weapon)return;
     State* before=selected;

@@ -837,9 +837,10 @@ void SetMode(Jet& j,Mode m,ULONGLONG ms) noexcept;
 bool EnterPhase(Jet& j,jetphase::Event e,ULONGLONG ms) noexcept;
 void Withdraw(Jet& j,const char* why,ULONGLONG ms) noexcept;
 // Withdrawing it climbs kWithdrawClimb over `viewer` and flies away from them (a bomber on along its run) at full speed,
-// off the map, and is deleted only out there (never in front of the player): kWithdrawFar from them, or kWithdrawNear once past
+// off the map, and is deleted only out there (never in front of the player): ArrivalAircraftGone (past their draw distance,
+// or in a cloud), or kWithdrawNear once past
 // its soft edge (or held by a wall, or after kWithdrawStuckMs of withdrawing).
-constexpr float kWithdrawFar=1600.0f,kWithdrawNear=900.0f,kWithdrawClimb=300.0f;
+constexpr float kWithdrawNear=900.0f,kWithdrawClimb=300.0f;   // (kWithdrawFar 1600: support_arrival.h ArrivalAircraftGone since 2026-12-12)
 constexpr ULONGLONG kWithdrawStuckMs=60000;
 // The soft edge (airbound.h: SoftEdge for a wing, Hover's goal for a rotor) holds every NPC jet in but one withdrawing:
 // that one leaves the map (the user, 2026-10-26: 「空中支援不会退场」). Held in, a withdrawal never got kWithdrawNear from a
@@ -854,7 +855,7 @@ inline bool SoftEdgeHolds(const Jet& j) noexcept { return j.phase!=jetphase::Pha
 inline bool StraightSortie(const Jet& j) noexcept {
     return j.sortie.pass==SortiePass::gunRun || j.sortie.pass==SortiePass::missilePass;
 }
-// Withdrawing: its guidance (`want`, `speed`) away from `viewer`, and its reap once out of sight (see kWithdrawFar). `walled`:
+// Withdrawing: its guidance (`want`, `speed`) away from `viewer`, and its reap once out of sight (ArrivalAircraftGone). `walled`:
 // Sense found it held by a wall this frame.
 void Away(Jet& j,const Kind& kind,const float* pos,const float* nose,const float* viewer,bool walled,ULONGLONG ms,float* want,
           float* speed) noexcept;
