@@ -484,7 +484,8 @@ def build(game, path, source_dds=None, ac8=None):
     audit(files)
     return files, {'triangles': int(len(scene.triangles)), 'size_m': (hi - lo).tolist(),
                    'animated_hatches': len(rig.hatches) if rig else 0,
-                   'suspension_groups': len(rig.pivots) - len(rig.hatches) if rig else 0,
+                   'suspension_groups': sum(n.startswith('BN_SubCat_') for n in rig.pivots) if rig else 0,
+                   'main_axles': sum(n.startswith('ls_axle_') for n in rig.pivots) if rig else 0,
                    'hull_lods': stats, 'collision_pieces': len(boxes), 'main_turrets': len(TURRETS),
                    'vls_launchers': len(LAUNCHERS), 'rounds_per_launcher': ROUNDS_PER_LAUNCHER}
 

@@ -11,6 +11,10 @@ import cas_pose
 import mdb
 import mushroom_animation
 
+# Model-space centres of the four connected left/right track assemblies.
+# The centre of each pivot is on the bottom tread run, below the axles.
+MAIN_TRACKS = {'ls_axle_1': -159.616, 'ls_axle_2': -85.016, 'ls_axle_3': 28.624, 'ls_axle_4': 101.214}
+
 
 @dataclass
 class Clip:
@@ -90,6 +94,7 @@ class Rig:
         for i, name in enumerate(self.suspension.names):
             if name.startswith('BN_SubCat_') and 'Suspension' not in name:
                 self.pivots[name] = self.suspension.keys[0, i, [2, 1, 0]] / 100. + self.shift
+        self.pivots.update({name: np.array((0., 0., z)) for name, z in MAIN_TRACKS.items()})
         for name, pivot in self.pivots.items():
             bone = md.bones[mdb.insert_bone(md, name, body)]
             bone.local[12:15] = list(pivot - self.origin)
@@ -98,7 +103,7 @@ class Rig:
         self.indices = {name: mdb.bone_named(md, name) for name in self.pivots}
 
     def skin(self, part, uv, default):
-        if uv not in ('2', '5'):
+        if uv not in ('2', '4', '5'):
             return default
         points = np.asarray(part.positions())
         triangles = np.asarray(part.tris)
@@ -107,13 +112,15 @@ class Rig:
         assigned = np.full(len(points), -1)
         for name, pivot in self.pivots.items():
             hatch = name in self.hatches
-            if hatch != (uv == '2'):
+            if hatch != (uv == '2') or (name in MAIN_TRACKS) != (uv == '4'):
                 continue
             x, _, z = pivot - self.shift
             if hatch:
                 # The fixed cell walls and the moving lid share the same UV sheet.
                 mask = ((np.abs(centres[:, 2] - z) < 1.49) & (np.abs(centres[:, 0] - x) < 6.6)
                         & (corners[:, :, 1].min(1) >= 34.6) & (corners[:, :, 1].max(1) <= 35.2))
+            elif name in MAIN_TRACKS:
+                mask = np.abs(centres[:, 2] - z) < 27.
             else:
                 mask = (np.sign(centres[:, 0]) == np.sign(x)) & (np.abs(centres[:, 2] - z) < 13.78)
             selected = np.unique(triangles[mask])
@@ -125,6 +132,8 @@ class Rig:
             b = self.model.bones[index]
             b.centre = [*((local.min(0) + local.max(0)) / 2), 1.]
             b.half = [*(np.ptp(local, axis=0) / 2), 1.]
+        if uv == '4' and np.any(assigned < 0):
+            raise ValueError('Unbound main track geometry')
         return [((int(idx), 1.0),) if idx >= 0 else rest for idx, rest in zip(assigned, default)]
 
     def _lids(self, tracks, phase, state):
@@ -189,7 +198,7 @@ class Rig:
             placed = Rotation.from_quat(xyzw).apply(origin) + self.shift + location[:, [1, 2, 0]]
             tracks[self.body] = _rows(xyzw)
             tracks[self.body + '_translation'] = _rows(placed)
-            for name in sorted(self.pivots.keys() - self.hatches.keys()):
+            for name in sorted(self.pivots.keys() - self.hatches.keys() - MAIN_TRACKS.keys()):
                 suspension = name.replace('SubCat_', 'SubCat_Suspension_')
                 src = source if clip.name == 'destroy' else self.suspension
                 curve = phase if clip.name == 'destroy' else _repeat(phase, seconds, src)
@@ -207,6 +216,10 @@ def validate(data, md):
     pose = cas_pose.CasPose(data)
     clips = {clip.name: clip for clip in pose.clips}
     names = {md.name_of(b.name) for b in md.bones if b.kind == 3 and md.name_of(b.name).startswith('BN_')}
+    for name in MAIN_TRACKS:
+        bone = md.bones[mdb.bone_named(md, name)]
+        if bone.kind != 3 or bone.half[2] < 20.:
+            raise ValueError(f'{name}: missing track bounds')
     lids = {name for name in names if 'hatch' in name.lower()}
     if len(lids) != 28 or len(names - lids) != 8:
         raise ValueError('Incomplete moving deck or suspension')

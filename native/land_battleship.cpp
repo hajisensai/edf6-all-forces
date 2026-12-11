@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 namespace {
 unsigned char* image=nullptr;
@@ -42,7 +43,11 @@ bool __fastcall AssignBattery(unsigned char* part,int team,bool registered) {
 // The same map-layer collector and body flags as MapFixedRay in heli.cpp.
 // The fortress itself is keyframed. A hit on it must never raise the next pose.
 constexpr std::size_t kPhysics=0x20B2958,kCast=0x11A7EE0,kReset=0xFDF00,kCollector=0x179CBE8;
-constexpr std::size_t kAdvanceCall=0x4C6CD9,kAdvance=0x116DFB0,kController=0x910;
+// Creation, movement-state initialization and the live pose all supply
+// owner + 0x60. The separate bind-pose load uses a shared identity matrix.
+constexpr std::size_t kPoseCalls[]={0x4C1265,0x4C4460,0x4C732D};
+constexpr std::size_t kPose=0x1100B90,kSkeleton=0x680;
+constexpr std::size_t kBoneIndex=0x11002A0,kStride=0x110,kLocal=0x70,kWorld=0xB0;
 struct alignas(16) Ray {
     float from[4],to[4];
     std::uint32_t layer,unused;
@@ -77,20 +82,29 @@ bool Ground(unsigned char* physics,const unsigned char* world,float x,float y,fl
     return true;
 }
 
-void GroundHull(float* m) noexcept {
-    auto* physics=edf::At<unsigned char*>(image,kPhysics);
-    if(!edf::Readable(physics,0x70))return;
-    const auto holder=edf::At<const unsigned char*>(physics,0x68);
-    if(!holder || !edf::Readable(holder+0x20,0x28))return;
-    const auto* world=holder+0x20;
-    if(edf::At<void*>(world,0)!=image+0x18BC9C0)return;
+void SetSlope(float* m,float c,float s,float pitch,float roll) noexcept {
+    const float invUp=1.f/std::sqrt(1.f+roll*roll+pitch*pitch);
+    const float invForward=1.f/std::sqrt(1.f+pitch*pitch);
+    m[4]=(-c*roll-s*pitch)*invUp;
+    m[5]=invUp;
+    m[6]=(s*roll-c*pitch)*invUp;
+    m[8]=s*invForward;
+    m[9]=pitch*invForward;
+    m[10]=c*invForward;
+    m[0]=m[5]*m[10]-m[6]*m[9];
+    m[1]=m[6]*m[8]-m[4]*m[10];
+    m[2]=m[4]*m[9]-m[5]*m[8];
+}
 
+void GroundHull(unsigned char* physics,const unsigned char* world,float* m) noexcept {
     // Local centres of the four long tread pairs and four pairs of side bogies.
     // Paired samples make cross-slope independent of the fore/aft regression.
     struct Pair { float halfWidth,along; };
     constexpr Pair tracks[]={{6.7f,-159.6f},{6.7f,-85.f},{6.7f,28.6f},{6.7f,101.2f},
                              {31.8f,-69.8f},{31.8f,-42.1f},{31.8f,-14.5f},{31.8f,13.2f}};
-    const float c=m[0],s=m[8];
+    const float len=std::hypot(m[8],m[10]);
+    if(!(len>.9f))return;
+    const float c=m[10]/len,s=m[8]/len;
     float count=0.f,sumZ=0.f,sumY=0.f,sumZZ=0.f,sumZY=0.f,sumXX=0.f,sumXY=0.f;
     for(const auto& track:tracks) {
         const float z=track.along,x=track.halfWidth;
@@ -109,25 +123,82 @@ void GroundHull(float* m) noexcept {
     if(!std::isfinite(pitch+roll) || std::abs(pitch)>.25f || std::abs(roll)>.25f)return;
     // Rebuild the orthonormal axes from the current heading. Never integrate
     // height or tilt, so neither error accumulates during a turn or a stop.
-    const float invUp=1.f/std::sqrt(1.f+roll*roll+pitch*pitch);
-    const float invForward=1.f/std::sqrt(1.f+pitch*pitch);
-    m[4]=(-c*roll-s*pitch)*invUp;
-    m[5]=invUp;
-    m[6]=(s*roll-c*pitch)*invUp;
-    m[8]=s*invForward;
-    m[9]=pitch*invForward;
-    m[10]=c*invForward;
-    m[0]=m[5]*m[10]-m[6]*m[9];
-    m[1]=m[6]*m[8]-m[4]*m[10];
-    m[2]=m[4]*m[9]-m[5]*m[8];
-    m[13]=(sumY-pitch*sumZ)/count-.22f;
+    SetSlope(m,c,s,pitch,roll);
+    m[13]=(sumY-pitch*sumZ)/count;
 }
 
-void __fastcall Advance(void* controller,float dt) {
-    auto* owner=static_cast<unsigned char*>(controller)-kController;
-    if(LandShip(owner) && !edf::At<unsigned char>(owner,edf::kDead))
-        GroundHull(reinterpret_cast<float*>(owner+edf::kMatrix));
-    reinterpret_cast<void(__fastcall*)(void*,float)>(image+kAdvance)(controller,dt);
+// Each axle carries two linked shoes. Fit its own tangent, then raise that
+// plane to its upper support point so it cannot cut through a change of grade.
+void FitAxle(unsigned char* physics,const unsigned char* world,const float* parent,
+             unsigned char* record,float along) noexcept {
+    const float len=std::hypot(parent[8],parent[10]);
+    if(!(len>.9f))return;
+    const float c=parent[10]/len,s=parent[8]/len;
+    constexpr float bodyPivot=152.965f;
+    float pose[16]{};
+    pose[15]=1.f;
+    for(int k=0;k<3;++k)pose[12+k]=parent[12+k]-bodyPivot*parent[4+k]+along*parent[8+k];
+    struct Contact { float x,z,y; };
+    Contact contacts[36];
+    int count=0;
+    float xx=0.f,zz=0.f,xy=0.f,zy=0.f;
+    for(int i=-4;i<=4;++i) {
+        const float z=4.375f*i;
+        for(float x:{-10.7f,-2.72f,2.72f,10.7f}) {
+            float y;
+            if(!Ground(physics,world,pose[12]+c*x+s*z,pose[13],pose[14]-s*x+c*z,y))return;
+            contacts[count++]={x,z,y};
+            xx+=x*x;zz+=z*z;xy+=x*y;zy+=z*y;
+        }
+    }
+    const float pitch=zy/zz,roll=xy/xx;
+    if(!std::isfinite(pitch+roll) || std::abs(pitch)>.25f || std::abs(roll)>.25f)return;
+    SetSlope(pose,c,s,pitch,roll);
+    float support=contacts[0].y-pose[1]*contacts[0].x-pose[9]*contacts[0].z;
+    for(const auto& q:contacts)support=(std::max)(support,q.y-pose[1]*q.x-pose[9]*q.z);
+    if(std::abs(support-pose[13])>8.f)return;
+    // Margin for the gaps between samples and the projected footprint on slopes.
+    pose[13]=support+.065f;
+    // Write the same pose into both spaces. The next animation evaluation can
+    // rebuild the world matrix from this local without losing ground contact.
+    float local[16]{};
+    local[15]=1.f;
+    for(int row=0;row<4;++row)for(int axis=0;axis<3;++axis) {
+        for(int k=0;k<3;++k) {
+            const float v=pose[4*row+k]-(row==3 ? parent[12+k] : 0.f);
+            local[4*row+axis]+=v*parent[4*axis+k];
+        }
+    }
+    std::memcpy(record+kLocal,local,sizeof(local));
+    std::memcpy(record+kWorld,pose,sizeof(pose));
+    edf::Put<int>(record,8,1);
+}
+
+void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
+    auto* owner=skeleton-kSkeleton;
+    auto* physics=edf::At<unsigned char*>(image,kPhysics);
+    const auto holder=edf::Readable(physics,0x70) ? edf::At<const unsigned char*>(physics,0x68) : nullptr;
+    const auto* world=holder ? holder+0x20 : nullptr;
+    const bool active=LandShip(owner) && !edf::At<unsigned char>(owner,edf::kDead) &&
+        edf::Readable(world,0x28) && edf::At<void*>(world,0)==image+0x18BC9C0;
+    if(active)GroundHull(physics,world,m);
+    reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kPose)(skeleton,m);
+    if(!active)return;
+    auto* records=edf::At<unsigned char*>(skeleton,0x10);
+    const auto count=edf::At<std::size_t>(skeleton,0x20);
+    if(!records || count>256 || !edf::Readable(records,count*kStride,true))return;
+    using IndexFn=int(__fastcall*)(void*,const std::wstring*);
+    const auto index=reinterpret_cast<IndexFn>(image+kBoneIndex);
+    static const std::wstring names[]={L"ls_axle_1",L"ls_axle_2",L"ls_axle_3",L"ls_axle_4"};
+    constexpr float centres[]={-159.616f,-85.016f,28.624f,101.214f};
+    for(int i=0;i<4;++i) {
+        const auto axle=static_cast<std::size_t>(index(skeleton,&names[i]));
+        if(axle>=count)continue;
+        auto* record=records+axle*kStride;
+        const auto parent=edf::At<std::uint32_t>(record,0x10);
+        if(parent>=axle)continue;
+        FitAxle(physics,world,reinterpret_cast<float*>(records+parent*kStride+kWorld),record,centres[i]);
+    }
 }
 } // namespace
 
@@ -135,18 +206,20 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     info->infoVersion=PluginInfo::MaxInfoVer;
     info->name="EDF6 Land Battleship Support";
-    info->version=PLUG_VER(1,1,0,0);
+    info->version=PLUG_VER(1,2,0,0);
     image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
     constexpr unsigned char assignment[]={0xBA,0x01,0x00,0x00,0x00,0x48,0x8B,0xCE};
     if(!image || std::memcmp(image+kPartAssignment-sizeof(assignment),assignment,sizeof(assignment)))return false;
     constexpr unsigned char cast[]={0x40,0x53,0x56,0x57,0x48,0x81,0xEC,0xA0};
-    if(std::memcmp(image+kCast,cast,sizeof(cast)) ||
+    constexpr unsigned char lookup[]={0x48,0x8B,0x09,0xE9,0xB8,0x7D,0x00,0x00};
+    if(std::memcmp(image+kCast,cast,sizeof(cast)) || std::memcmp(image+kBoneIndex,lookup,sizeof(lookup)) ||
        edf::At<void*>(image+kCollector,0x10)!=image+kReset ||
        edf::At<void*>(image+kCollector,0x20)!=image+0x208850)return false;
     bool changed=false;
     if(!edf::RedirectCall(image+kPartAssignment,image+kSetTeam,reinterpret_cast<void*>(&AssignBattery),changed)
        && !changed)return false;
     // Once the first call is installed the module must remain loaded.
-    edf::RedirectCall(image+kAdvanceCall,image+kAdvance,reinterpret_cast<void*>(&Advance),changed);
+    for(const auto call:kPoseCalls)
+        edf::RedirectCall(image+call,image+kPose,reinterpret_cast<void*>(&PlaceHull),changed);
     return true;
 }
