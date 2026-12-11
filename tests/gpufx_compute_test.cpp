@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -116,7 +118,7 @@ int main() {
         f.disturbers=air;f.disturberCount=4;f.now=now;std::memcpy(f.wind,pool->Wind(),12);f.highWater=pool->HighWater();
         // Every fifth frame "refused": the records wait in the backlog, merged with the next frame's.
         if(frame%5==4)continue;
-        sim.Simulate(context.Get(),f);
+        CHECK(sim.Simulate(context.Get(),f));
         ref.Frame(f);
         backlog.Drop();
     }
@@ -264,12 +266,12 @@ int main() {
         // the hardware depth of a scene `at` m ahead (z = -at under this projection)
         auto depthOf=[&](float at){const float zv=-at;return (zv*vp.proj[10]+vp.proj[14])/(zv*vp.proj[11]+vp.proj[15]);};
         std::vector<float> pixels(stripes.size());
+        D3D11_VIEWPORT vpt{0.0f,0.0f,static_cast<float>(kSize),static_cast<float>(kSize),0.0f,1.0f};
         auto drawOnce=[&](float sceneAt,Stats& st) {
             context->UpdateSubresource(color.Get(),0,nullptr,stripes.data(),kSize*16,0);
             context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,sceneAt>0.0f ? depthOf(sceneAt) : 1.0f,0);
             ID3D11RenderTargetView* t=rtv.Get();
             context->OMSetRenderTargets(1,&t,dsv.Get());
-            const D3D11_VIEWPORT vpt{0.0f,0.0f,static_cast<float>(kSize),static_cast<float>(kSize),0.0f,1.0f};
             context->RSSetViewports(1,&vpt);
             const bool ok=renderer.Draw(context.Get(),depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,nullptr,0,&st);
             context->CopyResource(read.Get(),color.Get());
@@ -291,6 +293,14 @@ int main() {
         const float nearGreen=px(192,192,1);
         std::printf("haze: green far %.3f near %.4f\n",static_cast<double>(farGreen),static_cast<double>(nearGreen));
         CHECK(farGreen>0.2f && nearGreen<farGreen*0.1f && nearGreen>0.0f);
+        // split screen: a viewport on the right half sees at its own centre what the whole target saw at its centre
+        // (the haze's NDC is the viewport's; the whole target's would put that pixel half way to the right edge)
+        vpt.TopLeftX=static_cast<float>(kSize/2);vpt.Width=static_cast<float>(kSize/2);
+        CHECK(drawOnce(0.0f,st));
+        const float splitGreen=px(kSize/2+kSize/4,192,1);
+        std::printf("haze split: centre %.4f (whole %.4f)\n",static_cast<double>(splitGreen),static_cast<double>(farGreen));
+        CHECK(std::fabs(splitGreen-farGreen)<farGreen*0.01f && px(8,192,1)==0.0f);
+        vpt.TopLeftX=0.0f;vpt.Width=static_cast<float>(kSize);
         vp.haze[3]=0.0f;
         // heat: a 4 m tall, 1.5 m wide column 15 m ahead
         heat::Prim h{};
@@ -307,6 +317,98 @@ int main() {
         const int hidden=changed(0,kSize,0,kSize);
         std::printf("heat behind a wall: %d pixels bent\n",hidden);
         CHECK(hidden==0);
+        // behind the camera: culled, not a full screen; round the camera: the full screen
+        h.a[2]=h.b[2]=15.0f;
+        CHECK(drawOnce(0.0f,st));
+        const int behind=changed(0,kSize,0,kSize);
+        std::printf("heat behind the camera: drawn %d, %d pixels bent\n",st.heatDrawn,behind);
+        CHECK(st.heatDrawn==0 && behind==0);
+        h.a[2]=h.b[2]=-0.5f;
+        CHECK(drawOnce(0.0f,st));
+        const int round=changed(0,kSize,0,kSize);
+        std::printf("heat round the camera: drawn %d, %d pixels bent\n",st.heatDrawn,round);
+        CHECK(st.heatDrawn==1 && round>1000);
+        // split screen: the column ahead in a left-half viewport bends only the left half
+        h.a[2]=h.b[2]=-15.0f;
+        vpt.Width=static_cast<float>(kSize/2);
+        CHECK(drawOnce(0.0f,st));
+        const int left=changed(0,kSize/2,0,kSize),right=changed(kSize/2,kSize,0,kSize);
+        std::printf("heat split: %d bent in the view, %d past it\n",left,right);
+        CHECK(left>20 && right==0);
+        vpt.Width=static_cast<float>(kSize);
+    }
+    // 6. NaN on the GPU: sources not finite past the gatherers (a NaN bound, a NaN end, an infinite blast) move no
+    // particle to NaN, and NaN puffs (written straight into slots) cover nothing: the fill budget's cap holds.
+    {
+        ComputeSim nsim;
+        CHECK(nsim.Init(device.Get(),compile));
+        auto npool=std::make_unique<SlotPool<kSlots>>();
+        const int puff=npool->Register(Smoke(0.6f,0.0f,1.0f,0.0f,0.0f,0.0f));
+        Rng r3{0xA11CEu};
+        for(int i=0;i<1500;++i) {
+            const float p[3]{r3.Range(-20.0f,20.0f),r3.Range(-5.0f,10.0f),r3.Range(-60.0f,-10.0f)},zero[3]{};
+            npool->Spawn(puff,p,zero,r3);
+        }
+        const float a[3]{0.0f,0.0f,-30.0f},b[3]{6.0f,0.0f,-30.0f},v[3]{40.0f,0.0f,0.0f};
+        // (the blast born just before the puffs: it acts on them)
+        Disturber raw[6]{MakeCapsule(a,b,4.0f,v),MakeCapsule(a,b,4.0f,v),MakeCapsule(a,b,4.0f,v),MakeBlast(a,20.0f,-0.01f),
+                         MakeCapsule(a,b,4.0f,v),MakeCapsule(a,b,4.0f,v)};
+        const float nan=std::numeric_limits<float>::quiet_NaN(),inf=std::numeric_limits<float>::infinity();
+        raw[0].center[0]=nan;raw[1].reach=nan;raw[2].a[1]=nan;raw[3].strength=inf;raw[4].vel[0]=nan;raw[5].vel[0]=inf;
+        std::vector<SpawnRecord> recs;
+        auto frame=[&](const std::vector<SpawnRecord>& extra,int highWater) {
+            npool->Advance(1.0f/30.0f);
+            recs.clear();bool cleared=false;
+            npool->TakeRecords(recs,cleared);
+            recs.insert(recs.end(),extra.begin(),extra.end());
+            SimFrame f{};
+            f.descs=npool->GpuDescs();f.descCount=npool->DescCount();f.descVersion=npool->DescVersion();
+            f.records=recs.data();f.recordCount=static_cast<int>(recs.size());f.clear=cleared;
+            f.disturbers=raw;f.disturberCount=6;f.now=npool->Now();f.highWater=(std::max)(highWater,npool->HighWater());
+            return nsim.Simulate(context.Get(),f);
+        };
+        for(int k=0;k<20;++k)CHECK(frame({},0));
+        std::vector<GpuParticle> slots;
+        CHECK(nsim.ReadParticles(context.Get(),slots));
+        int live=0,bad=0;
+        for(int i=0;i<npool->HighWater() && !slots.empty();++i) {
+            const GpuParticle& q=slots[static_cast<std::size_t>(i)];
+            if(q.desc==kNoDesc)continue;
+            ++live;
+            for(int c=0;c<3;++c)if(!std::isfinite(q.pos[c]) || !std::isfinite(q.vel[c]))++bad;
+            if(!std::isfinite(q.stir))++bad;
+        }
+        std::printf("NaN sources: %d live, %d values not finite\n",live,bad);
+        CHECK(live==1500 && bad==0);
+        std::vector<Instance> before,after;
+        CHECK(nsim.Prepare(context.Get(),view,proj,true,2.0f) && nsim.ReadDrawn(context.Get(),before));
+        // 400 NaN puffs past the pool's slots (as a NaN that reached a slot would be)
+        std::vector<SpawnRecord> poison;
+        const int hw=npool->HighWater();
+        for(int i=0;i<400;++i) {
+            SpawnRecord r{};
+            r.p=slots[0];r.p.pos[0]=nan;r.p.serial=0x40000000u+static_cast<std::uint32_t>(i);
+            r.slot=static_cast<std::uint32_t>(hw+i);r.op=kRecordWrite;
+            poison.push_back(r);
+        }
+        CHECK(frame(poison,hw+400));
+        CHECK(nsim.Prepare(context.Get(),view,proj,true,2.0f) && nsim.ReadDrawn(context.Get(),after));
+        int drawnBad=0;
+        for(const Instance& o:after)for(int c=0;c<3;++c)if(!std::isfinite(o.pos[c]))++drawnBad;
+        std::printf("NaN puffs: %zu drawn before, %zu after (%d not finite)\n",before.size(),after.size(),drawnBad);
+        CHECK(!before.empty() && after.size()*10>=before.size()*8 && drawnBad==0);
+        // Another device: built again on it (its first frame empties the slots), not the first device's answer.
+        ComPtr<ID3D11Device> device2;ComPtr<ID3D11DeviceContext> context2;
+        if(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device2,nullptr,&context2))) {
+            CHECK(nsim.Init(device2.Get(),compile) && nsim.Ready() && nsim.HighWater()==0);
+            recs.clear();
+            SimFrame f{};
+            f.descs=npool->GpuDescs();f.descCount=npool->DescCount();f.descVersion=npool->DescVersion();
+            f.now=npool->Now()+0.1f;f.highWater=npool->HighWater();
+            CHECK(nsim.Simulate(context2.Get(),f) && nsim.HighWater()==npool->HighWater());
+            CHECK(nsim.Init(device2.Get(),compile));   // the same device: answered, not rebuilt
+            CHECK(nsim.HighWater()==npool->HighWater());
+        }
     }
     FreeLibrary(compiler);
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}

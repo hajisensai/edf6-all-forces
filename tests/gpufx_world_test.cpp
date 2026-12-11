@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -240,6 +241,22 @@ void Heat() {
         CHECK(t.Add(p,up,1.0f,1.0f,1500.0f,static_cast<std::uint64_t>(k)));
     }
     CHECK(t.Live()==heat::kMostSources);
+    // Each view keeps the capsules its camera sees: identity view, looking down -z, 90 degrees.
+    float view[16]{},proj[16]{};
+    view[0]=view[5]=view[10]=view[15]=1.0f;
+    proj[0]=proj[5]=1.0f;proj[11]=-1.0f;proj[10]=1000.0f/(0.5f-1000.0f);proj[14]=0.5f*1000.0f/(0.5f-1000.0f);
+    auto prim=[](float ax,float ay,float az,float bx,float by,float bz,float r) {
+        heat::Prim p{};p.a[0]=ax;p.a[1]=ay;p.a[2]=az;p.a[3]=r;p.b[0]=bx;p.b[1]=by;p.b[2]=bz;p.b[3]=1.0f;return p;
+    };
+    CHECK(heat::Visible(prim(0,-2,-15,0,2,-15,1.5f),view,proj));          // ahead
+    CHECK(!heat::Visible(prim(0,-2,15,0,2,15,1.5f),view,proj));           // behind: no full screen
+    CHECK(!heat::Visible(prim(0,-2,2.5f,0,2,2.5f,1.5f),view,proj));       // just behind, not round the camera
+    CHECK(heat::Visible(prim(0,-2,1.0f,0,2,1.0f,1.0f),view,proj));        // the camera within 1.5 radii: seen
+    CHECK(heat::Visible(prim(0,0,10,0,0,-10,0.5f),view,proj));            // from behind to ahead
+    CHECK(!heat::Visible(prim(60,-2,-15,60,2,-15,1.5f),view,proj));       // off the right side
+    CHECK(heat::Visible(prim(16,-2,-15,16,2,-15,1.5f),view,proj));        // its shimmer at the right edge
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    CHECK(!heat::Visible(prim(nan,-2,-15,0,2,-15,1.5f),view,proj));
 }
 
 }  // namespace

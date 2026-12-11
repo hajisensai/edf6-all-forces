@@ -44,6 +44,7 @@ cbuffer Frame : register(b0) {
                        // distance the sky counts as (0: no haze)
     float4 HazeColor;  // rgb: the scattered light's tint
     float4 HeatTime;   // x: seconds (the heat haze's noise)
+    float4 ViewPort;   // the bound viewport: x, y, width, height (target pixels; split screen: this view's rectangle)
 };
 cbuffer BatchConstants : register(b1) {
     uint Base;
@@ -474,7 +475,8 @@ float4 HazeVs(uint id : SV_VertexID) : SV_Position {
 float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
     float d = SceneDistance(pos.xy);
     if (!(d < Haze.w)) d = Haze.w;   // the sky (the far plane) and beyond: the sky's distance
-    float2 ndc = float2(pos.x * Screen.z * 2.0 - 1.0, 1.0 - pos.y * Screen.w * 2.0);
+    // NDC within this view's viewport (split screen: its own rectangle, not the whole target)
+    float2 ndc = (pos.xy - ViewPort.xy) / ViewPort.zw * float2(2.0, -2.0) + float2(-1.0, 1.0);
     float zs = Proj._34 < 0.0 ? -1.0 : 1.0;   // which way the view looks (-z: the engine's)
     float3 vp = float3(ndc.x * d / Proj._11, ndc.y * d / Proj._22, zs * d);
     float a = HazeAlpha(vp);
@@ -872,7 +874,9 @@ float4 ShapePs(SV i) : SV_Target0 {
 
 // The heat haze (gpufx_heat.h): a camera-facing card a hot capsule (a: start, radius; b: end, strength), the scene's
 // colour copy (SceneColor, taken after our particles) read at a rising noise offset where the view ray passes the
-// capsule; nothing where the scene is in front of it, less with distance. A capsule round the camera: a full screen.
+// capsule; nothing where the scene is in front of it, less with distance. The camera within the shimmer's reach of the
+// capsule (1.5 radii of its segment), or the capsule reaching from behind the camera to ahead of it: a full screen; a
+// capsule wholly behind the camera: nothing (the Renderer culls those per view first: gpufx_heat.h Visible).
 struct HeatPrim { float4 a; float4 b; };
 StructuredBuffer<HeatPrim> Heats : register(t17);
 struct HeatV {
@@ -885,13 +889,23 @@ HeatV HeatVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float3 a = mul(float4(h.a.xyz, 1.0), View).xyz;
     float3 b = mul(float4(h.b.xyz, 1.0), View).xyz;
     float3 c = 0.5 * (a + b);
-    float half_ = 0.5 * length(b - a) + h.a.w * 1.5;
+    float reach = h.a.w * 1.5;
+    float half_ = 0.5 * length(b - a) + reach;
     float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? -1.0 : 1.0);
     float zs = Proj._34 < 0.0 ? -1.0 : 1.0;
+    // the camera's (the view space origin's) distance to the segment
+    float3 ab = b - a;
+    float near_ = length(a + ab * saturate(-dot(a, ab) / max(dot(ab, ab), 1e-6)));
     HeatV o;
     o.id = iid;
-    if (c.z * zs < half_ * 1.2) {
+    o.vpos = 0.0;
+    if (near_ < reach) {
         o.pos = float4(corner, 0.5, 1.0);
+        o.vpos = float3(corner.x / Proj._11, corner.y / Proj._22, zs);
+    } else if (max(a.z * zs, b.z * zs) + reach <= 0.0) {
+        o.pos = float4(0.0, 0.0, 0.5, 1.0);   // wholly behind: the four corners one point, no pixel
+    } else if (c.z * zs < half_ * 1.2) {
+        o.pos = float4(corner, 0.5, 1.0);     // from behind the camera to ahead of it: no card bounds it
         o.vpos = float3(corner.x / Proj._11, corner.y / Proj._22, zs);
     } else {
         o.vpos = float3(c.xy + corner * half_, c.z);
@@ -921,9 +935,10 @@ float4 PsHeat(HeatV i) : SV_Target0 {
     float amp = h.b.w * w * 0.003 * saturate(40.0 / max(plane, 1.0) + 0.25);   // of the screen: ~16 px at 4K, hottest, near
     if (!(amp > 1e-5)) discard;
     float tt = HeatTime.x;
-    float2 q = i.pos.xy * Screen.zw * float2(48.0, 30.0) + float2(0.0, tt * 3.0);
+    float2 q = (i.pos.xy - ViewPort.xy) / ViewPort.zw * float2(48.0, 30.0) + float2(0.0, tt * 3.0);
     float2 n = float2(sin(q.x * 1.7 + sin(q.y * 2.3 + tt * 4.0)), cos(q.y * 1.9 + sin(q.x * 1.3 - tt * 3.1)));
-    float2 px = clamp(i.pos.xy + n * amp * Screen.xy, 0.0, Screen.xy - 1.0);
+    // read within this view's viewport (split screen: never the other view's pixels)
+    float2 px = clamp(i.pos.xy + n * amp * ViewPort.zw, ViewPort.xy, ViewPort.xy + ViewPort.zw - 1.0);
     return SceneColor.Load(int3(int2(px), 0));
 }
 )hlsl";
@@ -947,7 +962,10 @@ struct FrameConstants {
     float sun[4],sunColor[4],ambient[4],screen[4],fade[4];
     float haze[4],hazeColor[4];
     float heatTime[4];
+    float viewport[4];
 };
+// The HLSL cbuffer Frame: two float4x4 and nine float4, the same order.
+static_assert(sizeof(FrameConstants)==2*64+9*16,"FrameConstants is the HLSL cbuffer Frame");
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
     float cornerScale,uInset;
@@ -1654,6 +1672,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     f.screen[2]=1.0f/f.screen[0];f.screen[3]=1.0f/f.screen[1];
     std::memcpy(f.haze,view.haze,sizeof(f.haze));std::memcpy(f.hazeColor,view.hazeColor,12);
     f.heatTime[0]=view.clock;
+    f.viewport[0]=vp.TopLeftX;f.viewport[1]=vp.TopLeftY;f.viewport[2]=vp.Width;f.viewport[3]=vp.Height;
     if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("constant map failed");
     std::memcpy(map.pData,&f,sizeof(f));
     context->Unmap(s.frameCb.Get(),0);
@@ -1683,7 +1702,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         bool gpuReady=false;
         if(view.sim || gpuBatch>=0) {
             if(s.sim.Init(s.device.Get(),s.compile)) {
-                if(view.sim){s.sim.Simulate(context,*view.sim);st.simulated=true;}
+                if(view.sim)st.simulated=s.sim.Simulate(context,*view.sim);   // false: the records kept for the next Draw
                 if(gpuBatch>=0) {
                     const auto prepare=[&]() noexcept {
                         gpuReady=s.sim.Prepare(context,view.view,view.proj,st.lookNegZ,batches[gpuBatch].fillBudget);
@@ -1890,10 +1909,14 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             st.drawn+=drawn;++st.batches;
         }
         // The heat haze over everything drawn so far, ours included (gpufx_heat.h): the colour copied, read bent.
-        if(view.heat && view.heatCount>0 && s.PrepareScene(cd,rtvDesc)) {
-            const int n=(std::min)(view.heatCount,heat::kMostHeat);
+        // Only the capsules this view can see (behind the camera or off its frustum: none drawn, no full screen).
+        heat::Prim seen[heat::kMostHeat];
+        int n=0;
+        for(int i=0;view.heat && i<(std::min)(view.heatCount,heat::kMostSources) && n<heat::kMostHeat;++i)
+            if(heat::Visible(view.heat[i],view.view,view.proj))seen[n++]=view.heat[i];
+        if(n>0 && s.PrepareScene(cd,rtvDesc)) {
             if(SUCCEEDED(context->Map(s.heatBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
-                std::memcpy(map.pData,view.heat,sizeof(heat::Prim)*static_cast<std::size_t>(n));
+                std::memcpy(map.pData,seen,sizeof(heat::Prim)*static_cast<std::size_t>(n));
                 context->Unmap(s.heatBuffer.Get(),0);
                 context->CopyResource(s.sceneCopy.Get(),color.Get());
                 ID3D11ShaderResourceView* hv[]={s.sceneView.Get(),s.heatView.Get()};

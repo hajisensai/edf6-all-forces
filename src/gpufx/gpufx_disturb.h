@@ -18,7 +18,8 @@ namespace crew::gpufx {
 
 constexpr int kMostDisturbers=256;
 
-enum class DisturbKind : std::uint32_t { capsule=0, blast=1, rotor=2 };
+// none: a refused one (FinishDisturber found a field not finite); induces nothing, and the gatherers drop it (Usable).
+enum class DisturbKind : std::uint32_t { capsule=0, blast=1, rotor=2, none=3 };
 
 // 80 bytes, the HLSL struct (gpufx_gpu.cpp kCompute keeps the same order). World metres, seconds (the simulation
 // clock), m/s. Per kind:
@@ -175,7 +176,7 @@ inline F3 Induced(const Disturber* d,int n,F3 p,float puffSize,float born,float 
     for(int i=0;i<n;++i) {
         const Disturber& s=d[i];
         const F3 c=p-Make(s.center);
-        if(Dot(c,c)>s.reach*s.reach)continue;
+        if(!(Dot(c,c)<=s.reach*s.reach))continue;   // also a bound not finite (a NaN source touches nothing)
         switch(static_cast<DisturbKind>(s.kind)) {
         case DisturbKind::capsule: Capsule(s,p,puffSize,u);break;
         case DisturbKind::blast: Blast(s,p,born,now,u);break;
@@ -183,15 +184,28 @@ inline F3 Induced(const Disturber* d,int n,F3 p,float puffSize,float born,float 
         default: break;
         }
     }
+    // Clamped to kMostAir; an air not finite (whatever source made it) is none: a NaN must never reach a particle.
     const float m=Len(u);
-    if(m>kMostAir)u=u*(kMostAir/m);
+    if(!(m<=kMostAir))u=std::isfinite(m) ? u*(kMostAir/m) : F3{0.0f,0.0f,0.0f};
     return u;
 }
 
 }  // namespace disturb
 
 // ---- making disturbers ----
+// Every float of the disturber finite (the bound included).
+inline bool DisturberFinite(const Disturber& d) noexcept {
+    const float f[]={d.a[0],d.a[1],d.a[2],d.radius,d.b[0],d.b[1],d.b[2],d.vel[0],d.vel[1],d.vel[2],d.strength,
+                     d.axis[0],d.axis[1],d.axis[2],d.param,d.center[0],d.center[1],d.center[2],d.reach};
+    for(float v:f)if(!std::isfinite(v))return false;
+    return true;
+}
+// A disturber the gatherers keep (not refused by FinishDisturber).
+inline bool Usable(const Disturber& d) noexcept { return d.kind!=static_cast<std::uint32_t>(DisturbKind::none); }
+
 // The bound (center, reach) of a filled disturber: every point the kernel can reach (the kernel itself is cut there).
+// A disturber with any field not finite (a body's matrix or velocity read as NaN, an overflow) becomes `none`, every
+// field zero: it induces nothing and takes no place (the gatherers drop it: Usable).
 inline void FinishDisturber(Disturber& d) noexcept {
     using namespace disturb;
     const F3 a=Make(d.a);
@@ -227,6 +241,10 @@ inline void FinishDisturber(Disturber& d) noexcept {
     default: break;
     }
     d.center[0]=c.x;d.center[1]=c.y;d.center[2]=c.z;d.reach=reach;
+    if(d.kind>static_cast<std::uint32_t>(DisturbKind::rotor) || !DisturberFinite(d)) {
+        d=Disturber{};
+        d.kind=static_cast<std::uint32_t>(DisturbKind::none);
+    }
 }
 
 inline Disturber MakeCapsule(const float a[3],const float b[3],float radius,const float vel[3],float strength=1.0f) noexcept {

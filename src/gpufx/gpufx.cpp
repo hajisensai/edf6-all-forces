@@ -93,8 +93,8 @@ BlastEvent airBlastQueue[kMostBlastAir];
 int airBlastQueued=0;
 // The heat haze's sources (GpuFxQueueHeatHaze, GpuFxQueueJetWash; any thread, under eventLock) and this tick's nearest.
 heat::Table heatTable;
-heat::Prim heatStaging[heat::kMostHeat]{};
-heat::Prim publishedHeat[heat::kMostHeat]{};   // under publishLock
+heat::Prim heatStaging[heat::kMostSources]{};
+heat::Prim publishedHeat[heat::kMostSources]{};   // under publishLock
 int publishedHeatCount=0;
 
 // The published frame: the game thread swaps a full vector in, the render thread copies it out.
@@ -155,7 +155,7 @@ unsigned renderDescVersion=~0u;
 std::vector<Disturber> renderAir;
 SimFrame renderSim{};
 float renderHaze[4]{},renderHazeColor[3]{};
-heat::Prim renderHeat[heat::kMostHeat]{};
+heat::Prim renderHeat[heat::kMostSources]{};
 int renderHeatCount=0;
 int renderLive=0;
 bool simRefusedLogged=false;
@@ -2019,7 +2019,7 @@ int GatherAir() noexcept {
             BlastAir& air=blastAir[blastAirNext];
             blastAirNext=(blastAirNext+1)%kMostBlastAir;
             air.d=MakeBlast(heard[i].pos,(std::min)(60.0f,2.0f*heard[i].radius),now);
-            air.live=true;
+            air.live=Usable(air.d);   // a blast reported at a position not finite: no air
         }
     }
     int n=0;
@@ -2084,7 +2084,7 @@ void TickNative() noexcept {
         float eye[3];
         if(ListenerPosition(eye)) {
             AcquireSRWLockExclusive(&eventLock);
-            heatCount=heatTable.Build(eye,now,heatStaging,heat::kMostHeat);
+            heatCount=heatTable.Build(eye,now,heatStaging,heat::kMostSources);
             ReleaseSRWLockExclusive(&eventLock);
         }
     }

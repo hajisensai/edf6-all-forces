@@ -2,7 +2,8 @@
 // The heat haze (shimmer over hot gas and hot ground): pure C++, no Windows, no game. The sources come in from any
 // thread (GpuFxQueueHeatHaze: an engine's exhaust, plume_heat.cpp; GpuFxQueueJetWash: the jet's impact on a hot
 // surface), merged by place into a fixed table, each living while it is reported (kLifeMs past the last report). Each
-// frame the live ones nearest the eye, at most kMostHeat, become HeatPrim capsules for the renderer's refraction pass
+// frame the live ones within reach of the eye, nearest first, become HeatPrim capsules; each view of the renderer keeps
+// the ones its camera sees (Visible: not behind it, not off its frustum), at most kMostHeat, for its refraction pass
 // (gpufx_gpu.cpp PsHeat: the scene's colour copy read at a noise offset, behind the scene's depth nothing, fading with
 // distance). Visual only, this machine's: no network message.
 
@@ -13,7 +14,7 @@
 namespace crew::gpufx::heat {
 
 constexpr int kMostSources=96;      // the merge table
-constexpr int kMostHeat=64;         // drawn a frame
+constexpr int kMostHeat=64;         // drawn a view (the nearest visible ones of the Build's, kMostSources at most)
 constexpr std::uint64_t kLifeMs=250;
 constexpr float kReach=600.0f;      // m: past it the shimmer is below a pixel at any strength
 
@@ -58,7 +59,9 @@ public:
         s.radius=radius;s.length=length;s.tempK=tempK;s.ms=ms;s.live=true;
         return true;
     }
-    // The live sources nearest `eye` (within kReach), the expired ones dropped; how many written (<= most).
+    // The live sources within kReach of `eye`, nearest first, the expired ones dropped; how many written (<= most).
+    // Not culled by a view here: this runs on the game thread for the listener, and every view (split screen) has its
+    // own camera; the renderer culls each view's (Visible) and draws the nearest kMostHeat of those.
     int Build(const float eye[3],std::uint64_t ms,Prim* out,int most) noexcept {
         struct Near { float d2;int k; };
         Near near_[kMostSources];
@@ -87,6 +90,42 @@ public:
 private:
     Source sources_[kMostSources]{};
 };
+
+// Whether a view can see any of the capsule's shimmer (its reach: 1.5 radii round the segment): the capsule
+// against the frustum's side planes and the camera plane (each: both ends of the segment past it by more than the
+// reach), under the engine's row-vector view and projection (clip =
+// view-space point * proj; either depth direction). False: wholly behind the camera or wholly off a side; a capsule
+// round the camera is always seen. Conservative (plane by plane): never drops a capsule that reaches a pixel.
+inline bool Visible(const Prim& p,const float view[16],const float proj[16]) noexcept {
+    float a[3],b[3];
+    for(int k=0;k<3;++k) {
+        a[k]=p.a[0]*view[k]+p.a[1]*view[4+k]+p.a[2]*view[8+k]+view[12+k];
+        b[k]=p.b[0]*view[k]+p.b[1]*view[4+k]+p.b[2]*view[8+k]+view[12+k];
+    }
+    const float reach=1.5f*p.a[3];
+    float ab[3],ab2=0.0f,dot=0.0f;
+    for(int k=0;k<3;++k){ab[k]=b[k]-a[k];ab2+=ab[k]*ab[k];dot-=a[k]*ab[k];}
+    const float t=ab2>1e-12f ? std::clamp(dot/ab2,0.0f,1.0f) : 0.0f;
+    float near2=0.0f;
+    for(int k=0;k<3;++k){const float q=a[k]+ab[k]*t;near2+=q*q;}
+    if(!std::isfinite(near2) || !std::isfinite(reach))return false;
+    if(near2<reach*reach)return true;   // the camera inside the shimmer: a full screen
+    // clip.i = sum_j v_j proj[4j+i] (w = 1); the planes w >= 0 (the camera plane) and -w <= x, y <= w.
+    auto column=[proj](int i,float* n) noexcept { for(int j=0;j<4;++j)n[j]=proj[4*j+i]; };
+    float x[4],y[4],w[4];
+    column(0,x);column(1,y);column(3,w);
+    const float planes[5][4]={{w[0],w[1],w[2],w[3]},
+                              {w[0]+x[0],w[1]+x[1],w[2]+x[2],w[3]+x[3]},{w[0]-x[0],w[1]-x[1],w[2]-x[2],w[3]-x[3]},
+                              {w[0]+y[0],w[1]+y[1],w[2]+y[2],w[3]+y[3]},{w[0]-y[0],w[1]-y[1],w[2]-y[2],w[3]-y[3]}};
+    for(const auto& n:planes) {
+        const float len=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+        if(!(len>1e-12f))continue;
+        // the capsule wholly outside the plane: both ends farther than its reach (exact for a capsule against a plane)
+        const float da=(n[0]*a[0]+n[1]*a[1]+n[2]*a[2]+n[3])/len,db=(n[0]*b[0]+n[1]*b[1]+n[2]*b[2]+n[3])/len;
+        if(da<-reach && db<-reach)return false;
+    }
+    return true;
+}
 
 // A jet's impact on a surface (GpuFxQueueJetWash): the shimmer rises off the footprint along its normal, as high as
 // the footprint is wide (1..6 m).
