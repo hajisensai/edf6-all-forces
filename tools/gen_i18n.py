@@ -24,6 +24,9 @@ import re
 import sys
 from dataclasses import dataclass
 
+if hasattr(sys.stdout, 'reconfigure'):   # the msgids are Chinese: CI's console is cp1252
+    sys.stdout.reconfigure(encoding='utf-8')
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401,E402  直接运行时补上 PYTHONPATH 的目录
 
@@ -525,6 +528,8 @@ def check() -> int:
                 failed.append(f'i18n/{code}.json: {k!r}: printf conversions {conversions(v)} differ from the msgid\'s {conversions(k)}')
             elif k in py_ids and k not in msgids and fields(k) != fields(v):
                 failed.append(f'i18n/{code}.json: {k!r}: format fields {fields(v)} differ from the msgid\'s {fields(k)}')
+            elif k in py_ids and k not in msgids and conversions(k) != conversions(v):
+                failed.append(f'i18n/{code}.json: {k!r}: printf conversions {conversions(v)} differ from the msgid\'s {conversions(k)}')
     for f in failed:
         print('FAIL', f)
     for code, pack in packs.items():
