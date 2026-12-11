@@ -1,0 +1,246 @@
+// Real Direct3D 11 (WARP) run of the GPU particle simulation (src/gpufx/gpufx_compute.cpp) against its CPU reference
+// (gpufx_gpusim.h StepParticle / BuildInstance, gpufx_sim.h Coverage, CapFromHistogram): the same particles after 90
+// frames of spawning, killing, slot reuse and moving air; a view's instances all there, back to front; past the fill
+// budget a stable subset with its opacity raised; the Renderer drawing them (DrawInstancedIndirect) where they are, the
+// records kept by a refused Draw applied by the next.
+#include "gpufx/gpufx_gpu.h"
+#include "gpufx/gpufx_compute.h"
+#include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+using namespace crew::gpufx;
+
+static int failures=0;
+#define CHECK(c) do { if(!(c)) { std::printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); ++failures; } } while(0)
+
+namespace {
+constexpr int kSlots=4096;
+
+void Identity(float m[16]) { std::memset(m,0,sizeof(float)*16);m[0]=m[5]=m[10]=m[15]=1.0f; }
+void Perspective(float p[16],float zn,float zf) {
+    std::memset(p,0,sizeof(float)*16);
+    p[0]=p[5]=1.0f;p[11]=-1.0f;p[10]=zf/(zn-zf);p[14]=zn*zf/(zn-zf);
+}
+
+// The CPU's copy of the slots, run as CsClear / CsSpawn / CsSimulate do.
+struct Reference {
+    std::vector<GpuParticle> slots=std::vector<GpuParticle>(kGpuParticles,EmptyParticle());
+    float now=0.0f;
+    void Frame(const SimFrame& f) {
+        if(f.clear){std::fill(slots.begin(),slots.end(),EmptyParticle());now=0.0f;}
+        ApplyRecords(slots,f.records,static_cast<std::size_t>(f.recordCount));
+        if(f.now>now)
+            for(int i=0;i<f.highWater;++i) {
+                GpuParticle& p=slots[static_cast<std::size_t>(i)];
+                if(p.desc==kNoDesc)continue;
+                StepParticle(p,f.descs[p.desc],f.wind,f.disturbers,f.disturberCount,now,f.now);
+            }
+        now=(std::max)(now,f.now);
+    }
+};
+
+Desc Smoke(float drag,float buoyancy,float stir,float home,float recover,float fadeIn) {
+    Desc d{};
+    d.lifeMin=2.0f;d.lifeMax=6.0f;d.sizeMin=0.8f;d.sizeMax=2.5f;
+    d.size=Curve{};d.size.Add(0.0f,0.6f);d.size.Add(0.4f,1.2f);d.size.Add(1.0f,2.0f);
+    d.alpha=Curve{};d.alpha.Add(0.0f,0.0f);d.alpha.Add(0.1f,0.9f);d.alpha.Add(1.0f,0.0f);
+    d.colorMix=Curve{};d.colorMix.Add(0.0f,0.0f);d.colorMix.Add(1.0f,1.0f);
+    d.color0[0]=0.3f;d.color0[1]=0.28f;d.color0[2]=0.25f;d.color1[0]=d.color1[1]=d.color1[2]=0.6f;
+    d.drag=drag;d.buoyancy=buoyancy;d.windFollow=0.6f;d.spin=0.8f;d.frameRate=5.0f;d.soft=2.0f;
+    d.stir=stir;d.home=home;d.recover=recover;d.fadeIn=fadeIn;
+    return d;
+}
+}  // namespace
+
+int main() {
+    ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
+    D3D_FEATURE_LEVEL level{};
+    if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,&level,&context)) ||
+       level<D3D_FEATURE_LEVEL_11_0){std::printf("gpufx_compute: no WARP device; skipped\n");return 77;}
+    HMODULE compiler=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!compiler){std::printf("gpufx_compute: no d3dcompiler_47; skipped\n");return 77;}
+    const auto compile=reinterpret_cast<pD3DCompile>(reinterpret_cast<void*>(GetProcAddress(compiler,"D3DCompile")));
+    ComputeSim sim;
+    CHECK(sim.Init(device.Get(),compile));
+    if(!sim.Ready()){std::printf("gpufx_compute: %s\n",sim.Failure() ? sim.Failure() : "not ready");return 1;}
+
+    // 1. 90 frames of spawns, kills and slot reuse (a small pool: full by frame 30) under the air of a tank, a jet's
+    // wing, a blast and a rotor; the GPU's slots equal the reference's.
+    auto pool=std::make_unique<SlotPool<kSlots>>();
+    const int plain=pool->Register(Smoke(0.6f,0.8f,1.0f,0.0f,0.0f,0.0f));
+    const int cloud=pool->Register(Smoke(0.9f,0.0f,1.0f,0.4f,0.3f,0.5f));
+    const int heavy=pool->Register(Smoke(0.2f,-3.0f,0.3f,0.0f,0.0f,0.0f));
+    pool->SetWind(1.5f,0.0f,0.5f);
+    Rng rng{0x5EED1234u};
+    Reference ref;
+    RecordBacklog backlog;
+    std::vector<SpawnRecord> records;
+    std::vector<int> spawned;
+    const float dt=1.0f/30.0f;
+    int kills=0;
+    for(int frame=0;frame<90;++frame) {
+        for(int i=0;i<150;++i) {
+            const float p[3]{rng.Range(-30.0f,30.0f),rng.Range(0.0f,20.0f),rng.Range(-80.0f,-10.0f)};
+            const float v[3]{rng.Range(-2.0f,2.0f),rng.Range(0.0f,4.0f),rng.Range(-2.0f,2.0f)};
+            const int desc=i%3==0 ? plain : i%3==1 ? cloud : heavy;
+            const int slot=pool->Spawn(desc,p,v,rng);
+            if(slot>=0)spawned.push_back(slot);
+        }
+        if(frame%7==3)
+            for(int k=0;k<40 && !spawned.empty();++k) {
+                const int slot=spawned[static_cast<std::size_t>(rng.Range(0.0f,static_cast<float>(spawned.size()-1)))];
+                if(pool->Kill(slot,pool->SerialAt(slot),0.5f))++kills;
+            }
+        pool->Advance(dt);
+        records.clear();
+        bool cleared=false;
+        pool->TakeRecords(records,cleared);
+        backlog.Add(records.data(),records.size(),cleared);
+        const float now=pool->Now();
+        const float tankA[3]{-6.0f,1.5f,-40.0f},tankB[3]{-2.0f,1.5f,-40.0f},tankV[3]{6.0f,0.0f,0.0f};
+        const float wingA[3]{-6.0f,12.0f,-30.0f},wingB[3]{6.0f,12.0f,-30.0f},jetV[3]{0.0f,0.0f,-150.0f};
+        const float blastAt[3]{10.0f,2.0f,-50.0f};
+        const float hub[3]{-15.0f,25.0f,-60.0f},down[3]{0.0f,-1.0f,0.0f},still[3]{};
+        const Disturber air[4]{MakeCapsule(tankA,tankB,2.0f,tankV),MakeCapsule(wingA,wingB,0.5f,jetV),
+                               MakeBlast(blastAt,12.0f,1.0f),MakeRotor(hub,down,7.0f,10.0f,25.0f,still)};
+        SimFrame f{};
+        f.descs=pool->GpuDescs();f.descCount=pool->DescCount();f.descVersion=pool->DescVersion();
+        f.records=backlog.Records().data();f.recordCount=static_cast<int>(backlog.Records().size());f.clear=backlog.Clear();
+        f.disturbers=air;f.disturberCount=4;f.now=now;std::memcpy(f.wind,pool->Wind(),12);f.highWater=pool->HighWater();
+        // Every fifth frame "refused": the records wait in the backlog, merged with the next frame's.
+        if(frame%5==4)continue;
+        sim.Simulate(context.Get(),f);
+        ref.Frame(f);
+        backlog.Drop();
+    }
+    std::vector<GpuParticle> got;
+    CHECK(sim.ReadParticles(context.Get(),got));
+    int compared=0,off=0,alive=0;
+    float worst=0.0f;
+    for(int i=0;i<kSlots && !got.empty();++i) {
+        const GpuParticle& a=got[static_cast<std::size_t>(i)];
+        const GpuParticle& b=ref.slots[static_cast<std::size_t>(i)];
+        if(a.desc!=b.desc || a.serial!=b.serial){++off;continue;}
+        if(b.desc==kNoDesc)continue;
+        ++compared;
+        if(Alive(b,ref.now))++alive;
+        float e=std::fabs(a.stir-b.stir);
+        for(int k=0;k<3;++k)e=(std::max)(e,(std::max)(std::fabs(a.pos[k]-b.pos[k]),std::fabs(a.vel[k]-b.vel[k])*0.1f));
+        worst=(std::max)(worst,e);
+        if(e>0.02f)++off;
+    }
+    std::printf("parity: %d slots compared (%d alive, %d kills, %u replaced), %d off, worst %.5f\n",compared,alive,kills,
+                pool->Dropped(),off,static_cast<double>(worst));
+    CHECK(compared>3000 && alive>1000 && pool->Dropped()>0 && kills>0);
+    CHECK(off==0);
+
+    // 2. The view: every visible one drawn once, back to front.
+    float view[16],proj[16];
+    Identity(view);Perspective(proj,0.5f,2000.0f);
+    std::vector<Instance> drawn;
+    CHECK(sim.Prepare(context.Get(),view,proj,true,0.0f));
+    CHECK(sim.ReadDrawn(context.Get(),drawn));
+    int visible=0;
+    for(int i=0;i<kSlots;++i) {
+        const GpuParticle& p=ref.slots[static_cast<std::size_t>(i)];
+        if(p.desc==kNoDesc)continue;
+        Instance o{};
+        if(!BuildInstance(p,pool->GpuDescs()[p.desc],ref.now,kFlipFrames,o))continue;
+        if(Coverage(o,view,proj,true)>0.0f)++visible;
+    }
+    bool ordered=true;
+    for(std::size_t i=1;i<drawn.size();++i)if(-drawn[i].pos[2]>-drawn[i-1].pos[2]+1e-4f)ordered=false;
+    std::printf("view: %zu drawn, %d visible by the reference, ordered %d\n",drawn.size(),visible,ordered ? 1 : 0);
+    CHECK(static_cast<int>(drawn.size())==visible && visible>500);
+    CHECK(ordered);
+
+    // 3. A fill budget of a quarter screen: fewer drawn, the kept ones' alpha raised, the same set twice (stable).
+    std::vector<Instance> thin,again;
+    CHECK(sim.Prepare(context.Get(),view,proj,true,0.25f) && sim.ReadDrawn(context.Get(),thin));
+    CHECK(sim.Prepare(context.Get(),view,proj,true,0.25f) && sim.ReadDrawn(context.Get(),again));
+    float cover=0.0f;
+    for(const Instance& o:thin)cover+=Coverage(o,view,proj,true);
+    std::printf("budget 0.25: %zu drawn, cover %.3f screens\n",thin.size(),static_cast<double>(cover));
+    CHECK(!thin.empty() && thin.size()<drawn.size());
+    CHECK(thin.size()==again.size() && (thin.empty() || std::memcmp(thin.data(),again.data(),thin.size()*sizeof(Instance))==0));
+
+    // 4. Through the Renderer: one GPU batch draws the slots (the Draw runs the frame first), a refused Draw keeps the
+    // frame for the next.
+    {
+        constexpr UINT kSize=96;
+        ComPtr<ID3D11Texture2D> color,depth,read;ComPtr<ID3D11RenderTargetView> rtv;ComPtr<ID3D11DepthStencilView> dsv;
+        D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&color)) && SUCCEEDED(device->CreateRenderTargetView(color.Get(),nullptr,&rtv)));
+        D3D11_TEXTURE2D_DESC r=d;r.Usage=D3D11_USAGE_STAGING;r.BindFlags=0;r.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&r,nullptr,&read)));
+        D3D11_TEXTURE2D_DESC z=d;z.Format=DXGI_FORMAT_R24G8_TYPELESS;z.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&z,nullptr,&depth)));
+        D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;v.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        CHECK(SUCCEEDED(device->CreateDepthStencilView(depth.Get(),&v,&dsv)));
+        std::vector<std::uint8_t> flip(static_cast<std::size_t>(kFlipSide)*kFlipSide*4);
+        GenerateSmokeFlipbook(flip.data());
+        Renderer renderer;
+        renderer.SetFlipbook(flip.data());
+        // A fresh pool: one big puff 20 m ahead.
+        SlotPool<1024> one;
+        const int puff=one.Register(Smoke(0.5f,0.0f,1.0f,0.0f,0.0f,0.0f));
+        const float at[3]{0.0f,0.0f,-20.0f},zero[3]{};
+        Rng r2{7u};
+        const int slot=one.Spawn(puff,at,zero,r2,4.0f);
+        CHECK(slot==0);
+        one.Advance(0.5f);
+        std::vector<SpawnRecord> recs;bool cleared=false;
+        one.TakeRecords(recs,cleared);
+        CHECK(cleared && recs.size()==1);
+        SimFrame f{};
+        f.descs=one.GpuDescs();f.descCount=one.DescCount();f.descVersion=one.DescVersion();
+        f.records=recs.data();f.recordCount=static_cast<int>(recs.size());f.clear=cleared;f.now=one.Now();f.highWater=one.HighWater();
+        ViewParams vp{};
+        Identity(vp.view);Perspective(vp.proj,0.5f,1000.0f);
+        vp.sim=&f;
+        Batch b{};b.gpu=true;b.fillBudget=8.0f;
+        const float clear[4]{0.0f,0.0f,0.0f,0.25f};
+        auto drawOnce=[&](ID3D11Texture2D* depthIn,Stats& st) {
+            context->ClearRenderTargetView(rtv.Get(),clear);
+            context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,1.0f,0);
+            ID3D11RenderTargetView* t=rtv.Get();
+            context->OMSetRenderTargets(1,&t,dsv.Get());
+            const D3D11_VIEWPORT vpt{0.0f,0.0f,static_cast<float>(kSize),static_cast<float>(kSize),0.0f,1.0f};
+            context->RSSetViewports(1,&vpt);
+            return renderer.Draw(context.Get(),depthIn,DXGI_FORMAT_D24_UNORM_S8_UINT,vp,&b,1,&st);
+        };
+        // Refused (a depth of another size): nothing simulated.
+        D3D11_TEXTURE2D_DESC tiny=z;tiny.Width=tiny.Height=32;
+        ComPtr<ID3D11Texture2D> other;device->CreateTexture2D(&tiny,nullptr,&other);
+        Stats st{};
+        CHECK(!drawOnce(other.Get(),st) && !st.simulated);
+        CHECK(drawOnce(depth.Get(),st));
+        if(st.refused)std::printf("refused: %s\n",st.refused);
+        CHECK(st.simulated && st.gpuSlots==1 && !st.simRefused);
+        context->CopyResource(read.Get(),color.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        float centre=0.0f,corner=0.0f;
+        if(SUCCEEDED(context->Map(read.Get(),0,D3D11_MAP_READ,0,&m))) {
+            auto half=[](std::uint16_t h){const int e=(h>>10)&31;const int fr=h&1023;
+                return e==0 ? std::ldexp(static_cast<float>(fr),-24) : std::ldexp(static_cast<float>(fr|1024),e-25);};
+            const auto* row=reinterpret_cast<const std::uint16_t*>(static_cast<const unsigned char*>(m.pData)+(kSize/2)*m.RowPitch);
+            centre=half(row[(kSize/2)*4]);
+            corner=half(reinterpret_cast<const std::uint16_t*>(m.pData)[0]);
+            context->Unmap(read.Get(),0);
+        }
+        std::printf("renderer: centre %.3f corner %.3f\n",static_cast<double>(centre),static_cast<double>(corner));
+        CHECK(centre>0.02f && corner==0.0f);
+    }
+    FreeLibrary(compiler);
+    if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}
+    std::printf("gpufx_compute: ok\n");
+    return 0;
+}

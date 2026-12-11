@@ -387,4 +387,56 @@ private:
     bool cleared_=true;
 };
 
+// ---- records on their way to the GPU ----
+// The records not yet applied (the game thread publishes a frame's, the render thread applies them in its next Draw
+// that runs the simulation; a refused Draw leaves them here): one per slot, merged in their order (CsSpawn writes all
+// of one dispatch at once, so a slot may appear once). A write replaces whatever came before for its slot; a kill on
+// a pending write patches its kill; `clear` (the pool cleared) drops everything before it.
+class RecordBacklog {
+public:
+    RecordBacklog() : at_(kGpuParticles,-1) { records_.reserve(kGpuParticles); }   // one a slot at most: no allocation after
+    bool Clear() const noexcept { return clear_; }
+    const std::vector<SpawnRecord>& Records() const noexcept { return records_; }
+    bool Empty() const noexcept { return !clear_ && records_.empty(); }
+    void Add(const SpawnRecord* r,std::size_t n,bool cleared) {
+        if(cleared){Drop();clear_=true;}
+        for(std::size_t i=0;i<n;++i)Put(r[i]);
+    }
+    // Everything of `other` after ours (its clear first); `other` left empty.
+    void Take(RecordBacklog& other) {
+        Add(other.records_.data(),other.records_.size(),other.clear_);
+        other.Drop();
+    }
+    // Applied: empty again.
+    void Drop() noexcept {
+        for(const SpawnRecord& r:records_)at_[r.slot]=-1;
+        records_.clear();clear_=false;
+    }
+
+private:
+    void Put(const SpawnRecord& r) {
+        if(r.slot>=static_cast<std::uint32_t>(kGpuParticles))return;
+        std::int32_t& at=at_[r.slot];
+        if(at<0){at=static_cast<std::int32_t>(records_.size());records_.push_back(r);return;}
+        SpawnRecord& was=records_[static_cast<std::size_t>(at)];
+        if(r.op==kRecordKill && was.op==kRecordWrite){was.p.kill=r.p.kill;was.p.killFade=r.p.killFade;}
+        else was=r;
+    }
+    std::vector<SpawnRecord> records_;
+    std::vector<std::int32_t> at_;
+    bool clear_=false;
+};
+
+// One frame's input to the GPU simulation (gpufx_compute.h ComputeSim::Simulate): gpufx.cpp publishes it from the game
+// thread, the render thread hands it to its Draws (gpufx_gpu.h ViewParams::sim).
+struct SimFrame {
+    const GpuDesc* descs=nullptr;int descCount=0;unsigned descVersion=0;
+    const SpawnRecord* records=nullptr;int recordCount=0;
+    bool clear=false;   // empty every slot before the records (SlotPool::Clear ran)
+    const Disturber* disturbers=nullptr;int disturberCount=0;
+    float now=0.0f;     // the simulation clock (SlotPool::Now)
+    float wind[3]{};
+    int highWater=0;    // SlotPool::HighWater
+};
+
 }  // namespace crew::gpufx

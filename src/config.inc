@@ -261,6 +261,13 @@
                                     // (with GpuFxNative 1 / 3)
     bool gpuFxTrails=true;          // ...the efs renderer's trails (ExtLine / LocusExtendLine / EmittingExtendLine: smoke trails,
                                     // tracers) drawn by the GPU renderer with the stock trail shaders, batched (with GpuFxNative 1 / 2)
+    bool gpuFxAir=true;             // ...the GPU smoke, dust and clouds pushed by what moves through them (gpufx_air.h: soldiers, vehicles,
+                                    // creatures, jets' wing vortices, helicopters' downwash; blasts' shock waves); local visuals only
+    bool gpuFxWorld=true;           // ...the world clouds (gpufx_world.h): high cloud banks, low valley fog and city haze, the distant
+                                    // aerial perspective; by the map's preset (an unknown map: the general one), GPU particles stirred like the smoke
+    float gpuFxCloudDensity=1.0f;   // the world clouds' amount over the map's preset (0 none)
+    float gpuFxFogDensity=1.0f;     // the valley fog and city haze over the map's preset (0 none)
+    float gpuFxHaze=1.0f;           // the distant aerial perspective over the map's preset (0 none)
     bool gpuFxProbe=false;          // ...render state, matrices, light block and stock particle state to the log
     int devFrameCap=0;              // with debug: the main loop held to at most this many frames a second (0 off; perf_probe.cpp):
                                     // test runs not about the frame rate
@@ -883,6 +890,11 @@
     n.gpuFxLayers=ReadBool(L"GpuFxLayers",n.gpuFxLayers);
     n.gpuFxEfs=ReadBool(L"GpuFxEfs",n.gpuFxEfs);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);
+    n.gpuFxAir=ReadBool(L"GpuFxAir",n.gpuFxAir);
+    n.gpuFxWorld=ReadBool(L"GpuFxWorld",n.gpuFxWorld);
+    n.gpuFxCloudDensity=ReadFloat(L"GpuFxCloudDensity",n.gpuFxCloudDensity);
+    n.gpuFxFogDensity=ReadFloat(L"GpuFxFogDensity",n.gpuFxFogDensity);
+    n.gpuFxHaze=ReadFloat(L"GpuFxHaze",n.gpuFxHaze);
     n.gpuFxProbe=ReadBool(L"GpuFxProbe",n.gpuFxProbe);
     n.devFrameCap=ReadInt(L"DevFrameCap",static_cast<DWORD>(n.devFrameCap));
     n.thermal=ReadBool(L"VehicleThermal",n.thermal);
@@ -1358,6 +1370,9 @@
     n.trailShrinkScale=static_cast<int>(FixInt("TrailShrinkScale",n.trailShrinkScale,1,16));
     n.gpuFxTest=static_cast<int>(FixInt("GpuFxTest",n.gpuFxTest,0,5));
     n.gpuFxNative=static_cast<int>(FixInt("GpuFxNative",n.gpuFxNative,0,2));
+    Fix("GpuFxCloudDensity",n.gpuFxCloudDensity,0.0f,3.0f);
+    Fix("GpuFxFogDensity",n.gpuFxFogDensity,0.0f,3.0f);
+    Fix("GpuFxHaze",n.gpuFxHaze,0.0f,3.0f);
     n.devFrameCap=static_cast<int>(FixInt("DevFrameCap",n.devFrameCap,0,240));
     n.thermalKey=static_cast<int>(FixInt("VehicleThermalKey",n.thermalKey,0,254));
     n.thermalButton=static_cast<int>(FixInt("VehicleThermalButton",n.thermalButton,0,255));

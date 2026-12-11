@@ -1,0 +1,59 @@
+// GPU particle effects (src/gpufx): the particle simulation's Direct3D 11 half (gpufx_compute.cpp). Render thread only,
+// owned by the Renderer (gpufx_gpu.cpp), which runs it inside its isolated context state: every compute shader and UAV
+// is bound there and unbound before the state is swapped back (nothing of it reaches the native pipeline).
+//
+// Per frame (Simulate): the slots emptied (a pool's Clear), the game thread's records written (CsSpawn), every slot up
+// to the high-water mark stepped to the frame's clock under the frame's moving air (CsSimulate: gpufx_gpusim.h
+// StepParticle). Per view (Prepare): each live slot's instance and screen cover (CsCull, the covers counted into a log
+// histogram), the fill budget's cap (CsCap), the thinning, the alpha raise and the depth key (CsKeys), a bitonic sort
+// of the keys back to front (CsSortLocal / CsSortGlobal / CsSortMerge) and the sorted instances gathered with the
+// indirect draw's arguments (CsGather): the Renderer draws them with its own VS / PsOurs (DrawInstancedIndirect).
+#pragma once
+#include "gpufx_disturb.h"
+#include "gpufx_gpusim.h"
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <vector>
+
+namespace crew::gpufx {
+
+class ComputeSim final {
+public:
+    using CompileFn=pD3DCompile;
+    // Shaders and buffers on `device` (feature level 11_0: cs_5_0). False: Failure() says why (no GPU particles).
+    bool Init(ID3D11Device* device,CompileFn compile) noexcept;
+    bool Ready() const noexcept { return ready_; }
+    const char* Failure() const noexcept { return failure_; }
+    void Reset() noexcept;
+    // Call inside the isolated state; leaves no compute binding behind.
+    void Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept;
+    // This view's sorted instances (false: none live). `budget` the fill budget in screens (<= 0: none).
+    bool Prepare(ID3D11DeviceContext* c,const float view[16],const float proj[16],bool lookNegZ,float budget) noexcept;
+    ID3D11ShaderResourceView* Instances() const noexcept { return outSrv_.Get(); }
+    ID3D11Buffer* Args() const noexcept { return args_.Get(); }
+    int HighWater() const noexcept { return highWater_; }
+    float Clock() const noexcept { return now_; }
+    // Tests and probes: the slots and the last Prepare's drawn instances read back (a stall: never in the frame).
+    bool ReadParticles(ID3D11DeviceContext* c,std::vector<GpuParticle>& out) noexcept;
+    bool ReadDrawn(ID3D11DeviceContext* c,std::vector<Instance>& out) noexcept;
+
+private:
+    template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
+    bool Make(ID3D11Device* device,CompileFn compile) noexcept;
+    bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
+    void Unbind(ID3D11DeviceContext* c) noexcept;
+    ComPtr<ID3D11Device> device_;
+    ComPtr<ID3D11ComputeShader> clear_,spawn_,simulate_,cull_,cap_,keys_,sortLocal_,sortGlobal_,sortMerge_,gather_;
+    ComPtr<ID3D11Buffer> particles_,inst_,cover_,keysBuf_,out_,hist_,misc_,args_,records_,descs_,disturbers_;
+    ComPtr<ID3D11Buffer> simCb_,viewCb_,sortCb_;
+    ComPtr<ID3D11UnorderedAccessView> particlesUav_,instUav_,coverUav_,keysUav_,outUav_,histUav_,miscUav_,argsUav_;
+    ComPtr<ID3D11ShaderResourceView> outSrv_,recordsSrv_,descsSrv_,disturbersSrv_;
+    unsigned descVersion_=~0u;
+    float now_=0.0f;
+    int highWater_=0,sortN_=0;
+    bool ready_=false,tried_=false,fresh_=false;
+    const char* failure_=nullptr;
+};
+
+}  // namespace crew::gpufx

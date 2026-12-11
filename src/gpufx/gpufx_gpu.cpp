@@ -1,4 +1,5 @@
 #include "gpufx_gpu.h"
+#include "gpufx_compute.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -950,6 +951,7 @@ struct Renderer::Impl final {
     D3D11_TEXTURE2D_DESC sceneDesc{};
     DXGI_FORMAT sceneFormat=DXGI_FORMAT_UNKNOWN;
     bool failed=false;
+    ComputeSim sim;   // the GPU particles (made on the first Draw that wants them)
     bool burnTried=false;
     ComPtr<ID3D11VertexShader> burnVs;
     ComPtr<ID3D11PixelShader> burnPs;
@@ -1414,8 +1416,15 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     auto* out=static_cast<Instance*>(map.pData);
     int total=0;
     bool anyTrail=false,anyShape=false;
+    int gpuBatch=-1;   // the first GPU particle batch (one a Draw: its instances are this view's, sorted once)
     for(int b=0;b<count;++b) {
         const Batch& batch=batches[b];
+        if(batch.gpu) {
+            const bool take=batch.kind==Kind::smoke && gpuBatch<0;
+            if(take)gpuBatch=b;
+            ranges[b]={0,take ? 1 : 0};
+            continue;
+        }
         if(IsTrail(batch.kind)){ranges[b]={0,0};anyTrail=anyTrail || (batch.trail && batch.count>0);continue;}
         if(batch.kind==Kind::shape){ranges[b]={0,0};anyShape=anyShape || (batch.shapes && batch.count>0);continue;}
         int n=batch.instances ? batch.count : 0;
@@ -1521,8 +1530,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     const bool timed=!timing.pending;
     if(timed)timing.used=0;
     const bool profiled=timed && view.profile && [&]() noexcept {
-        if(timing.marks.size()==static_cast<std::size_t>(kMaxBatches+1))return true;
-        try { timing.marks.resize(kMaxBatches+1);timing.pipes.resize(kMaxBatches+1);timing.bucket.resize(kMaxBatches+1); } catch(...) { timing.marks.clear();return false; }
+        // A mark a batch, one before the GPU particles' compute and the last one after.
+        if(timing.marks.size()==static_cast<std::size_t>(kMaxBatches+2))return true;
+        try { timing.marks.resize(kMaxBatches+2);timing.pipes.resize(kMaxBatches+2);timing.bucket.resize(kMaxBatches+2); } catch(...) { timing.marks.clear();return false; }
         D3D11_QUERY_DESC md{};md.Query=D3D11_QUERY_TIMESTAMP;
         for(auto& m:timing.marks)if(FAILED(s.device->CreateQuery(&md,&m))){timing.marks.clear();return false;}
         md.Query=D3D11_QUERY_PIPELINE_STATISTICS;
@@ -1537,6 +1547,30 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     {
         ScopedContextState restore(s.context1.Get(),s.isolated.Get());
         context->ClearState();
+        // The GPU particles first (compute only, every binding undone before the draws below).
+        bool gpuReady=false;
+        if(view.sim || gpuBatch>=0) {
+            if(s.sim.Init(s.device.Get(),s.compile)) {
+                if(view.sim){s.sim.Simulate(context,*view.sim);st.simulated=true;}
+                if(gpuBatch>=0) {
+                    const auto prepare=[&]() noexcept {
+                        gpuReady=s.sim.Prepare(context,view.view,view.proj,st.lookNegZ,batches[gpuBatch].fillBudget);
+                    };
+                    // Timed in ours (bucket 0) like a draw: a mark before, the pipeline statistics around it.
+                    ID3D11Query* const pipe=profiled ? timing.pipes[static_cast<std::size_t>(timing.used)].Get() : nullptr;
+                    if(profiled) {
+                        timing.bucket[static_cast<std::size_t>(timing.used)]=0;
+                        context->End(timing.marks[static_cast<std::size_t>(timing.used++)].Get());
+                        context->Begin(pipe);
+                    }
+                    prepare();
+                    if(pipe)context->End(pipe);
+                }
+                st.gpuSlots=s.sim.HighWater();
+            } else {
+                st.simRefused=s.sim.Failure();
+            }
+        }
         s.PrepareFlipbook(context);
         context->CopyResource(s.depthCopy.Get(),depth);
         ID3D11RenderTargetView* target=targets[0].Get();
@@ -1590,6 +1624,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         for(int b=0;b<count;++b) {
             const Batch& batch=batches[b];
             if(ranges[b].count==0)continue;
+            if(batch.gpu && !gpuReady)continue;
             if(IsTrail(batch.kind)) {
                 if(!batch.texture)continue;
                 if(!trailBound) {
@@ -1695,6 +1730,15 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             if(pss!=psBound){context->PSSetShader(pss,nullptr,0);psBound=pss;}
             ID3D11DepthStencilState* const dss=efs ? s.noDepth.Get() : tested;
             if(dss!=depthBound){context->OMSetDepthStencilState(dss,0);depthBound=dss;}
+            if(batch.gpu) {
+                // The GPU's sorted instances in t0 for this one draw; its count is the GPU's (st.gpuSlots: the slots).
+                ID3D11ShaderResourceView* gv=s.sim.Instances();
+                context->VSSetShaderResources(0,1,&gv);
+                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); });
+                context->VSSetShaderResources(0,1,&pv);
+                ++st.batches;
+                continue;
+            }
             const int drawn=efs ? ranges[b].count/2 : ranges[b].count;
             const int bucket=group==3 ? 4 : group==4 ? 3 : group;
             st.bucketDrawn[bucket]+=drawn;
