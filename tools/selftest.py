@@ -728,8 +728,46 @@ def rope_geometry_and_build() -> None:
     assert length and float(length.group(1)) == cm.ROPE_LENGTH, length
     text = src('src/playerjet.cpp')
     assert f'kRopeSgo=L"app:/object/{cm.ROPE_SGO.lower()}"' in text and f'kRopeFile=L"{cm.ROPE_SGO}"' in text
-    assert set(cm.FILES) == {cm.CHUTE, cm.ROPE} and 'chute_model.FILES.items()' in src('tools/make_chute.py')
+    assert set(cm.FILES) == {cm.CHUTE, cm.ROPE, cm.HEAVY} and 'chute_model.FILES.items()' in src('tools/make_chute.py')
     assert make_chute.OWNER in ledger.OWNERS
+
+
+@test
+def heavy_chute_geometry_and_build() -> None:
+    """pylib/chute_model.py heavy(): a HEAVY_RADIUS dome HEAVY_HEIGHT tall on HEAVY_RIM_Y, lines to the confluence, slings
+    to the roof's corners, every triangle wound as the stock models'; build / check / sgo on the stand-in Root.cpk and
+    tools/make_chute.py writing its files."""
+    import chute_model as cm
+    import make_chute
+    verts, tris = cm.heavy()
+    assert len(verts) < 0x10000 and tris and all(max(t) < len(verts) for t in tris), (len(verts), len(tris))
+    p = [v[0] for v in verts]
+    assert abs(max(x for x, _y, _z in p) - min(x for x, _y, _z in p) - 2 * cm.HEAVY_RADIUS) < 0.05
+    assert abs(max(y for _x, y, _z in p) - cm.HEAVY_RIM_Y - cm.HEAVY_HEIGHT) < 1e-3
+    assert abs(min(y for _x, y, _z in p)) < cm.SLING_WIDTH / 2 + 1e-6
+    assert max(abs(x) for x, _y, _z in p if _y < 1e-6) <= cm.SLING_HALF_X + cm.SLING_WIDTH
+    assert max(abs(z) for _x, _y, z in p if _y < 1e-6) <= cm.SLING_HALF_Z + cm.SLING_WIDTH
+    assert not [t for t in tris if cm.facing(verts, t) <= 0]
+    assert (cm.HEAVY_RADIUS, cm.HEAVY_HEIGHT, cm.HEAVY_RIM_Y) == (7.5, 5.0, 14.0)
+    game = _chute_game()
+    arc = cm.build(game, cm.HEAVY)
+    cm.check(arc, cm.HEAVY)
+    v = dsgo.to_py(dsgo.parse(cm.sgo(game, cm.HEAVY)).root)
+    assert v['animation_model'] == [['app:/Object/edf6vc_chute_heavy.mrab', 'edf6vc_chute_heavy.mdb'], 0.0, 0.0], v
+    assert cm.FILES[cm.HEAVY][:3] == ('EDF6VC_CHUTE_HEAVY.MRAB', 'edf6vc_chute_heavy.mdb', 'EDF6VC_CHUTE_HEAVY.SGO')
+    assert 'chute_model.FILES.items()' in src('tools/make_chute.py')
+    assert make_chute.OWNER in ledger.OWNERS
+
+
+@test
+def heavy_chute_wired_through() -> None:
+    """src/support_arrival.cpp's heavy chute SGO path, file and rim height agree with pylib/chute_model.py."""
+    import chute_model as cm
+    text = src('src/support_arrival.cpp')
+    assert 'kHeavyChuteSgo=L"app:/object/edf6vc_chute_heavy.sgo"' in text
+    assert 'kHeavyChuteFile=L"EDF6VC_CHUTE_HEAVY.SGO"' in text
+    up = re.search(r'kHeavyChuteRimUp=([\d.]+)f', text)
+    assert up and float(up.group(1)) == cm.HEAVY_RIM_Y, up
 
 
 @test

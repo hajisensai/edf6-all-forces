@@ -962,6 +962,11 @@ add_test(NAME airstrike COMMAND airstrike_test)
 add_executable(support_entry_test tests/support_entry_test.cpp)
 target_compile_options(support_entry_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME support_entry COMMAND support_entry_test)
+# The support units' arrival / departure as seen (src/support_arrival_logic.h, 2026-12-12): the paradrop's fall, the landing
+# point, the drill transport's boring out / in, the aircraft's deletion out of sight.
+add_executable(support_arrival_test tests/support_arrival_test.cpp)
+target_compile_options(support_arrival_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME support_arrival COMMAND support_arrival_test)
 # A jet's marked gun run flown offline (src/strike_path.h; 2026-11-29: no lap, onto its lane by the window).
 add_executable(strike_path_test tests/strike_path_test.cpp)
 target_compile_options(strike_path_test PRIVATE /W4 /WX /utf-8 /permissive-)
