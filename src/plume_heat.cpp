@@ -45,6 +45,8 @@ namespace crew::gpufx {
 // (K) and its plume_material.h surface.
 void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
                        int surface) noexcept;
+// The exhaust's own heat haze: the capsule from the exit along the jet, the exit gas temperature (K).
+void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float length,float tempK) noexcept;
 }  // namespace crew::gpufx
 
 namespace crew::plume {
@@ -366,6 +368,8 @@ void NozzleBody(const unsigned char* v,int index,Cycle cycle,const float* m,floa
     const float origin[3]={m[12],m[13],m[14]};
     float axis[3]={m[8],m[9],m[10]};
     if(!Unit(axis) || !std::isfinite(origin[0]+origin[1]+origin[2]))return;
+    // The hot gas shimmers over its thermal core (a little wider than the exit as it mixes).
+    gpufx::GpuFxQueueHeatHaze(origin,axis,0.65f*e.diameter,std::max(e.thermalCore,e.diameter),e.tempK);
     Hit h;
     if(!Cast(origin,axis,e.reach,h))return;
     const Impact im=ImpactAt(e,h.distance,std::fabs(Dot(axis,h.normal)));

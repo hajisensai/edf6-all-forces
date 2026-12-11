@@ -43,6 +43,7 @@ cbuffer Frame : register(b0) {
     float4 Haze;       // the aerial perspective (gpufx_world.h): x extinction at y = z (1/m), y 1 / scale height, w the
                        // distance the sky counts as (0: no haze)
     float4 HazeColor;  // rgb: the scattered light's tint
+    float4 HeatTime;   // x: seconds (the heat haze's noise)
 };
 cbuffer BatchConstants : register(b1) {
     uint Base;
@@ -868,6 +869,63 @@ float4 ShapePs(SV i) : SV_Target0 {
     if (!(o.a > 0.0) && !(max(o.r, max(o.g, o.b)) > 0.0)) discard;
     return o;
 }
+
+// The heat haze (gpufx_heat.h): a camera-facing card a hot capsule (a: start, radius; b: end, strength), the scene's
+// colour copy (SceneColor, taken after our particles) read at a rising noise offset where the view ray passes the
+// capsule; nothing where the scene is in front of it, less with distance. A capsule round the camera: a full screen.
+struct HeatPrim { float4 a; float4 b; };
+StructuredBuffer<HeatPrim> Heats : register(t17);
+struct HeatV {
+    float4 pos : SV_Position;
+    float3 vpos : TEXCOORD0;
+    nointerpolation uint id : TEXCOORD1;
+};
+HeatV HeatVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    HeatPrim h = Heats[iid];
+    float3 a = mul(float4(h.a.xyz, 1.0), View).xyz;
+    float3 b = mul(float4(h.b.xyz, 1.0), View).xyz;
+    float3 c = 0.5 * (a + b);
+    float half_ = 0.5 * length(b - a) + h.a.w * 1.5;
+    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? -1.0 : 1.0);
+    float zs = Proj._34 < 0.0 ? -1.0 : 1.0;
+    HeatV o;
+    o.id = iid;
+    if (c.z * zs < half_ * 1.2) {
+        o.pos = float4(corner, 0.5, 1.0);
+        o.vpos = float3(corner.x / Proj._11, corner.y / Proj._22, zs);
+    } else {
+        o.vpos = float3(c.xy + corner * half_, c.z);
+        o.pos = mul(float4(o.vpos, 1.0), Proj);
+    }
+    return o;
+}
+float4 PsHeat(HeatV i) : SV_Target0 {
+    HeatPrim h = Heats[i.id];
+    float3 A = mul(float4(h.a.xyz, 1.0), View).xyz;
+    float3 B = mul(float4(h.b.xyz, 1.0), View).xyz;
+    float3 r = normalize(i.vpos);
+    // the closest approach of the ray t * r and the segment A + s * (B - A)
+    float3 u = B - A;
+    float uu = max(dot(u, u), 1e-6), ur = dot(u, r), ua = dot(u, A), ra = dot(r, A);
+    float den = uu - ur * ur;
+    float s = den > 1e-6 ? saturate((ur * ra - ua) / den) : 0.0;
+    float3 P = A + s * u;
+    float t = max(dot(P, r), 0.0);
+    float d = length(P - t * r);
+    float w = saturate(1.0 - d / max(h.a.w, 0.01));
+    w *= w;
+    float plane = t * abs(r.z);                       // the closest point's distance from the camera plane
+    float scene = SceneDistance(i.pos.xy);
+    w *= saturate((scene - plane + h.a.w) / max(h.a.w, 0.01));   // the scene in front of it: none
+    w *= saturate(1.0 - plane / 600.0);
+    float amp = h.b.w * w * 0.003 * saturate(40.0 / max(plane, 1.0) + 0.25);   // of the screen: ~16 px at 4K, hottest, near
+    if (!(amp > 1e-5)) discard;
+    float tt = HeatTime.x;
+    float2 q = i.pos.xy * Screen.zw * float2(48.0, 30.0) + float2(0.0, tt * 3.0);
+    float2 n = float2(sin(q.x * 1.7 + sin(q.y * 2.3 + tt * 4.0)), cos(q.y * 1.9 + sin(q.x * 1.3 - tt * 3.1)));
+    float2 px = clamp(i.pos.xy + n * amp * Screen.xy, 0.0, Screen.xy - 1.0);
+    return SceneColor.Load(int3(int2(px), 0));
+}
 )hlsl";
 
 using CompileFunction=HRESULT(WINAPI*)(LPCVOID,SIZE_T,LPCSTR,const D3D_SHADER_MACRO*,ID3DInclude*,LPCSTR,LPCSTR,UINT,UINT,
@@ -888,6 +946,7 @@ struct FrameConstants {
     float view[16],proj[16];
     float sun[4],sunColor[4],ambient[4],screen[4],fade[4];
     float haze[4],hazeColor[4];
+    float heatTime[4];
 };
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
@@ -987,6 +1046,10 @@ struct Renderer::Impl final {
     ComPtr<ID3D11VertexShader> shapeVs;
     ComPtr<ID3D11VertexShader> hazeVs;
     ComPtr<ID3D11PixelShader> hazePs;
+    ComPtr<ID3D11VertexShader> heatVs;
+    ComPtr<ID3D11PixelShader> heatPs;
+    ComPtr<ID3D11Buffer> heatBuffer;
+    ComPtr<ID3D11ShaderResourceView> heatView;
     ComPtr<ID3D11PixelShader> shapePs;
     ComPtr<ID3D11Buffer> shapeBuffer,shapeCb;
     ComPtr<ID3D11ShaderResourceView> shapeView;
@@ -1098,6 +1161,19 @@ struct Renderer::Impl final {
             if(!Compile("HazeVs","vs_5_0",hazeVsCode) || !Compile("PsHaze","ps_5_0",hazePsCode) ||
                FAILED(device->CreateVertexShader(hazeVsCode->GetBufferPointer(),hazeVsCode->GetBufferSize(),nullptr,&hazeVs)) ||
                FAILED(device->CreatePixelShader(hazePsCode->GetBufferPointer(),hazePsCode->GetBufferSize(),nullptr,&hazePs)))return false;
+        }
+        {
+            ComPtr<ID3DBlob> heatVsCode,heatPsCode;
+            if(!Compile("HeatVs","vs_5_0",heatVsCode) || !Compile("PsHeat","ps_5_0",heatPsCode) ||
+               FAILED(device->CreateVertexShader(heatVsCode->GetBufferPointer(),heatVsCode->GetBufferSize(),nullptr,&heatVs)) ||
+               FAILED(device->CreatePixelShader(heatPsCode->GetBufferPointer(),heatPsCode->GetBufferSize(),nullptr,&heatPs)))return false;
+            D3D11_BUFFER_DESC hb{};hb.ByteWidth=static_cast<UINT>(sizeof(heat::Prim))*heat::kMostHeat;hb.Usage=D3D11_USAGE_DYNAMIC;
+            hb.BindFlags=D3D11_BIND_SHADER_RESOURCE;hb.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            hb.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;hb.StructureByteStride=sizeof(heat::Prim);
+            D3D11_SHADER_RESOURCE_VIEW_DESC hv{};hv.Format=DXGI_FORMAT_UNKNOWN;hv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+            hv.Buffer.FirstElement=0;hv.Buffer.NumElements=static_cast<UINT>(heat::kMostHeat);
+            if(FAILED(device->CreateBuffer(&hb,nullptr,&heatBuffer)) ||
+               FAILED(device->CreateShaderResourceView(heatBuffer.Get(),&hv,&heatView)))return false;
         }
         D3D11_BLEND_DESC b{};
         auto& rt=b.RenderTarget[0];
@@ -1577,6 +1653,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     f.screen[0]=static_cast<float>(cd.Width);f.screen[1]=static_cast<float>(cd.Height);
     f.screen[2]=1.0f/f.screen[0];f.screen[3]=1.0f/f.screen[1];
     std::memcpy(f.haze,view.haze,sizeof(f.haze));std::memcpy(f.hazeColor,view.hazeColor,12);
+    f.heatTime[0]=view.clock;
     if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("constant map failed");
     std::memcpy(map.pData,&f,sizeof(f));
     context->Unmap(s.frameCb.Get(),0);
@@ -1811,6 +1888,32 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             st.bucketDrawn[bucket]+=drawn;
             timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
             st.drawn+=drawn;++st.batches;
+        }
+        // The heat haze over everything drawn so far, ours included (gpufx_heat.h): the colour copied, read bent.
+        if(view.heat && view.heatCount>0 && s.PrepareScene(cd,rtvDesc)) {
+            const int n=(std::min)(view.heatCount,heat::kMostHeat);
+            if(SUCCEEDED(context->Map(s.heatBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+                std::memcpy(map.pData,view.heat,sizeof(heat::Prim)*static_cast<std::size_t>(n));
+                context->Unmap(s.heatBuffer.Get(),0);
+                context->CopyResource(s.sceneCopy.Get(),color.Get());
+                ID3D11ShaderResourceView* hv[]={s.sceneView.Get(),s.heatView.Get()};
+                context->VSSetShaderResources(16,2,hv);
+                context->PSSetShaderResources(16,2,hv);
+                ID3D11ShaderResourceView* depthSrv=s.depthView.Get();
+                context->PSSetShaderResources(2,1,&depthSrv);
+                ID3D11Buffer* frame=s.frameCb.Get();
+                context->VSSetConstantBuffers(0,1,&frame);
+                context->PSSetConstantBuffers(0,1,&frame);
+                context->IASetInputLayout(nullptr);
+                context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                context->RSSetState(s.raster.Get());
+                context->VSSetShader(s.heatVs.Get(),nullptr,0);
+                context->PSSetShader(s.heatPs.Get(),nullptr,0);
+                context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
+                context->OMSetDepthStencilState(s.noDepth.Get(),0);
+                context->DrawInstanced(4,static_cast<UINT>(n),0,0);
+                st.heatDrawn=n;
+            }
         }
         // Nothing of the native frame stays referenced by the private state.
         context->ClearState();

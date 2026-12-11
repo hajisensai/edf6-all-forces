@@ -4928,7 +4928,8 @@
   "gpufx_world": {
    "labels": [
     "plugin-hud",
-    "plugin-native"
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },

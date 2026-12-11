@@ -3,6 +3,7 @@
 // far band sparser, cells out of reach faded, the valley fog in the hollows only, the same puffs streamed back in).
 
 #include "gpufx/gpufx_gpusim.h"
+#include "gpufx/gpufx_heat.h"
 #include "gpufx/gpufx_world.h"
 #include <cmath>
 #include <cstdio>
@@ -183,12 +184,72 @@ void Streaming() {
     CHECK(stream->Clouds()==0 && stream->Fog()==0 && kills>0);
 }
 
+// The haze's ground: down fast to a low sample, up slowly to a high one; the probes ring the eye.
+void GroundLevels() {
+    world::GroundLevel g;
+    CHECK(!g.set);
+    g.Add(50.0f,0.016f);
+    CHECK(g.set && g.y==50.0f);
+    for(int i=0;i<60;++i)g.Add(10.0f,0.016f);   // a second of lower ground
+    CHECK(std::fabs(g.y-10.0f)<1.0f);
+    for(int i=0;i<60;++i)g.Add(80.0f,0.016f);   // a second on a roof: barely rises
+    CHECK(g.y<12.5f);
+    const float eye[3]{100.0f,5.0f,-40.0f};
+    float x=0.0f,z=0.0f;
+    g.Probe(eye,x,z);
+    CHECK(x==100.0f && z==-40.0f);
+    for(int k=1;k<9;++k) {
+        g.Probe(eye,x,z);
+        const float dx=x-eye[0],dz=z-eye[2];
+        CHECK(std::fabs(std::sqrt(dx*dx+dz*dz)-600.0f)<0.5f);
+    }
+    g.Probe(eye,x,z);
+    CHECK(x==100.0f && z==-40.0f);   // round again
+    g.Reset();
+    CHECK(!g.set);
+}
+
+// The heat haze's table: by temperature, merged by place, expired, nearest first.
+void Heat() {
+    CHECK(heat::Strength(300.0f)==0.0f && heat::Strength(450.0f)==0.0f);
+    float last=0.0f;
+    for(float t=460.0f;t<2500.0f;t+=40.0f){const float s=heat::Strength(t);CHECK(s>=last);last=s;}
+    CHECK(heat::Strength(1050.0f)>0.45f && heat::Strength(1050.0f)<0.55f && heat::Strength(5000.0f)==1.4f);
+    heat::Table t;
+    const float up[3]{0.0f,1.0f,0.0f},at[3]{0.0f,0.0f,0.0f};
+    CHECK(!t.Add(at,up,1.0f,3.0f,400.0f,0));        // too cold
+    const float none[3]{0.0f,0.0f,0.0f};
+    CHECK(!t.Add(at,none,1.0f,3.0f,1200.0f,0));     // no axis
+    CHECK(t.Add(at,up,1.0f,3.0f,1200.0f,0));
+    const float near_[3]{0.2f,0.0f,0.0f};
+    CHECK(t.Add(near_,up,1.0f,3.0f,1300.0f,10) && t.Live()==1);   // the same engine
+    const float apart[3]{5.0f,0.0f,0.0f};
+    CHECK(t.Add(apart,up,1.0f,3.0f,900.0f,10) && t.Live()==2);
+    heat::Prim out[heat::kMostHeat];
+    const float eye[3]{6.0f,0.0f,0.0f};
+    int n=t.Build(eye,100,out,heat::kMostHeat);
+    CHECK(n==2 && out[0].a[0]==5.0f && out[1].a[0]==0.2f);         // the nearest first
+    CHECK(std::fabs(out[1].b[1]-3.0f)<1e-5f && out[1].a[3]==1.0f && std::fabs(out[1].b[3]-heat::Strength(1300.0f))<1e-6f);
+    CHECK(t.Build(eye,100,out,1)==1 && out[0].a[0]==5.0f);
+    const float far_[3]{0.0f,0.0f,5000.0f};
+    CHECK(t.Build(far_,100,out,heat::kMostHeat)==0);               // out of reach
+    CHECK(t.Build(eye,10+heat::kLifeMs+1,out,heat::kMostHeat)==0 && t.Live()==0);   // unreported: gone
+    // a full table takes the longest unreported
+    for(int k=0;k<heat::kMostSources+10;++k) {
+        const float p[3]{static_cast<float>(k)*10.0f,0.0f,0.0f};
+        CHECK(t.Add(p,up,1.0f,1.0f,1500.0f,static_cast<std::uint64_t>(k)));
+    }
+    CHECK(t.Live()==heat::kMostSources);
+}
+
 }  // namespace
 
 int main() {
     Presets();
     CloudField();
     Streaming();
+    GroundLevels();
+    Heat();
     if(failures){std::printf("gpufx_world: %d failed\n",failures);return 1;}
     std::printf("gpufx_world: ok\n");
     return 0;
