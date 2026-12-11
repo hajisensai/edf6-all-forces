@@ -1862,7 +1862,7 @@ void MapPlacePanel(void* drawer,void* ctx,Text* text,float width,float s,float t
                   L"%ls",why);
             if(*at>0){Line& w=lines[*at-1];FitLine(text,w,x1-160.0f*s,right);w.x=right-w.w;right=w.x-6.0f*s;}
         }
-        Label(text,lines,at,x0+20.0f*s,mid,0,kLineScale*0.68f,armed || usable ? kWhite : kMapOrderDim,L"%ls",debugspawn::kEntries[row].name);
+        Label(text,lines,at,x0+20.0f*s,mid,0,kLineScale*0.68f,armed || usable ? kWhite : kMapOrderDim,L"%ls",i18n::Tr(debugspawn::kEntries[row].name));
         if(*at>0)FitLine(text,lines[*at-1],x0+20.0f*s,right);
         if(picked)Tri(drawer,ctx,x0+6.0f*s,mid,x0+14.0f*s,mid,4.5f*s,armed ? kWhite : kMapOrder);
         hit(x0,b,x1,d,row);

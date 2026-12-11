@@ -463,7 +463,7 @@ const Tx* DebugSpawnCategoryWords() noexcept {
 // The result line (a spawn's, for a moment): its words, the row's name.
 void DebugSpawnStatusLine(Text* text,Line* lines,int* at,float x,float y,int align,float scale,const DebugSpawnCue& c) noexcept {
     if(c.status==kDebugSpawnNone || c.statusRow<0 || c.statusRow>=debugspawn::kEntryCount)return;
-    const wchar_t* const name=debugspawn::kEntries[c.statusRow].name;
+    const wchar_t* const name=i18n::Tr(debugspawn::kEntries[c.statusRow].name);
     if(c.status==kDebugSpawnRequested || c.status==kDebugSpawnRefused) {   // a support call: its own answer after the name
         Label(text,lines,at,x,y,align,scale,c.status==kDebugSpawnRequested ? kGreen : kAmber,
               Tr(c.status==kDebugSpawnRequested ? Tx::debugSpawnRequested : Tx::debugSpawnRefused),name,c.note);
@@ -498,7 +498,7 @@ void DebugSpawnHud(void* drawer,void* ctx,Text* text,float width,float height,fl
         if(entry<0)break;
         const bool picked=index==c.pick;
         const float* tint=!picked ? kWhite : c.ready ? kYellow : kAmber;
-        Label(text,lines,at,x,top+row*(i+1.2f),0,kLineScale,tint,L"%ls %ls%ls",picked ? L">" : L"  ",debugspawn::kEntries[entry].name,
+        Label(text,lines,at,x,top+row*(i+1.2f),0,kLineScale,tint,L"%ls %ls%ls",picked ? L">" : L"  ",i18n::Tr(debugspawn::kEntries[entry].name),
               picked && !c.ready ? Tr(Tx::debugSpawnUnavailable) : L"");
     }
     wchar_t k[5][24];

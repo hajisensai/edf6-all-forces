@@ -896,7 +896,7 @@ inline ViewRow SquadRow(const Unit& u,int i) noexcept {
     ViewRow r;r.index=i;
     if(!u.squad.count){r.text=RowText::ownLoad;return r;}
     const SupportWeapon k=u.squad.kind[i];
-    r.text=RowText::soldier;r.kind=static_cast<int>(k);r.label=kSupportKindNames[r.kind].label;
+    r.text=RowText::soldier;r.kind=static_cast<int>(k);r.label=i18n::Tr(kSupportKindNames[r.kind].label);
     r.soldierClass=SupportSoldierClass(k);r.leader=i%4==0;
     r.primary=Rgba(u.squad.look[i].primary);r.secondary=Rgba(u.squad.look[i].secondary);r.pack=u.squad.look[i].pack;
     return r;
@@ -920,7 +920,7 @@ inline ViewRow VehicleRow(const Unit& u,int i) noexcept {
     }
     if(i==0){r.text=IsTank(u) ? (u.vehicle.apGun ? RowText::gunAP : RowText::gunHE) : RowText::guns;return r;}
     const LoadStore* s=LoadStoreOf(u.vehicle.store[i-1]);
-    r.text=RowText::pylon;r.index=i-1;r.store=u.vehicle.store[i-1];r.label=s ? s->label : nullptr;
+    r.text=RowText::pylon;r.index=i-1;r.store=u.vehicle.store[i-1];r.label=s ? i18n::Tr(s->label) : nullptr;
     r.rounds=kRoundCounts[u.vehicle.rounds[i-1]&0xF];
     return r;
 }

@@ -828,7 +828,7 @@ void FillRoom() noexcept {
     wchar_t disabled[rv::kRulesCap]{};
     for(int i=0;i<support.menu.unitCount;++i){
         const int c=unitCatalog[i];
-        const wchar_t* label=support.menu.unit[i].label;
+        const wchar_t* label=i18n::Tr(support.menu.unit[i].label);
         if(c<0 || hostcfg::SupportCallable(r,c) || !label || !*label)continue;
         if(disabled[0])wcsncat_s(disabled,T(L"、"),_TRUNCATE);
         wcsncat_s(disabled,label,_TRUNCATE);
