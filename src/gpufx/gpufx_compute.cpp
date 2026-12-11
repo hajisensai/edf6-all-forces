@@ -56,6 +56,9 @@ RWBuffer<uint> Args : register(u7);
 
 static const uint NO_DESC = 0xFFFFFFFFu;
 static const float NEVER = 3.0e38;
+// Finite by the bits (an exponent not all ones): no compare the compiler may fold under its no-NaN assumptions.
+bool Finite(float x) { return (asuint(x) & 0x7F800000u) != 0x7F800000u; }
+bool Finite3(float3 v) { return Finite(v.x) && Finite(v.y) && Finite(v.z); }
 
 // ---- gpufx_gpusim.h ----
 float CurveAt(float kt[6], float kv[6], int n, float x) {
@@ -170,19 +173,20 @@ void RotorAir(Disturber d, float3 p, inout float3 u) {
         u = u + rad * (radial / rho);
     }
 }
-groupshared Disturber Shared[256];
+groupshared Disturber Shared[MOSTDISTURBERS];
 float3 Induced(float3 p, float puff, float born, float now) {
     float3 u = 0.0;
     for (uint i = 0; i < DisturberCount; ++i) {
         Disturber s = Shared[i];
         float3 c = p - s.center;
-        if (dot(c, c) > s.reach * s.reach) continue;
+        if (!(dot(c, c) <= s.reach * s.reach)) continue;
         if (s.kind == 0u) CapsuleAir(s, p, puff, u);
         else if (s.kind == 1u) BlastAir(s, p, born, now, u);
         else if (s.kind == 2u) RotorAir(s, p, u);
     }
     float m = length(u);
-    if (m > MOSTAIR) u = u * (MOSTAIR / m);
+    if (!Finite(m)) u = 0.0;
+    else if (!(m <= MOSTAIR)) u = u * (MOSTAIR / m);
     return u;
 }
 
@@ -201,7 +205,7 @@ void CsSpawn(uint3 id : SV_DispatchThreadID) {
     if (r.op == 0u) P[r.slot] = r.p;
     else { P[r.slot].kill = r.p.kill; P[r.slot].killFade = r.p.killFade; }
 }
-[numthreads(256, 1, 1)]
+[numthreads(SIMGROUP, 1, 1)]
 void CsSimulate(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (gi < DisturberCount) Shared[gi] = Disturbers[gi];
     GroupMemoryBarrierWithGroupSync();
@@ -254,6 +258,7 @@ Instance BuildInstance(GpuParticle p, GpuDesc d, float now) {
 float CoverOf(Instance o) {
     float3 v = mul(float4(o.pos, 1.0), View).xyz;
     float s = o.size;
+    if (!Finite3(v) || !Finite(s)) return 0.0;   // NaN would end as min(1, NaN) = 1: a whole screen of the budget
     if (!(s > 0.0)) return 0.0;
     float centre = length(v);
     if (centre <= 0.25 * s) return 0.0;
@@ -386,6 +391,11 @@ struct ViewConstants {
 struct SortConstants { std::uint32_t k,j,pad[2]; };
 static_assert(sizeof(SimConstants)==32 && sizeof(ViewConstants)==96 && sizeof(SortConstants)==16,"constant buffer sizes");
 constexpr int kRecordChunk=8192;
+// CsSimulate's group: each thread loads at most one disturber into groupshared Shared[MOSTDISTURBERS] (both handed to
+// the HLSL as macros from here), so every disturber must have its thread, and Shared must fit cs_5_0's 32 KB.
+constexpr int kSimGroup=256;
+static_assert(kMostDisturbers<=kSimGroup,"CsSimulate loads one disturber a thread");
+static_assert(kMostDisturbers*sizeof(Disturber)<=32768,"groupshared Shared[] within cs_5_0's 32 KB");
 
 std::string Literal(float v) {
     char b[48];
@@ -407,10 +417,19 @@ UINT Groups(int n,int per) noexcept { return static_cast<UINT>((n+per-1)/per); }
 }  // namespace
 
 bool ComputeSim::Init(ID3D11Device* device,CompileFn compile) noexcept {
-    if(tried_)return ready_;
-    tried_=true;
+    // Tried once a device, as the Renderer is made once a device: another device (the old one lost, the game's made
+    // anew) builds everything again on it; the same one answers what it answered. A device removed since is not ready
+    // (nothing of it can run) until a new device comes.
+    if(tried_ && device==triedOn_.Get()) {
+        if(ready_ && device && FAILED(device->GetDeviceRemovedReason())) {
+            Reset();tried_=true;triedOn_=device;failure_="the device was removed";
+        }
+        return ready_;
+    }
+    Reset();
+    tried_=true;triedOn_=device;
     ready_=Make(device,compile);
-    if(!ready_){const char* why=failure_;Reset();failure_=why;tried_=true;}
+    if(!ready_){const char* why=failure_;Reset();failure_=why;tried_=true;triedOn_=device;}
     fresh_=ready_;   // the new buffers hold nothing known: the first Simulate empties every slot
     return ready_;
 }
@@ -431,8 +450,11 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
             {"MOSTAIR",disturb::kMostAir},{"STIRMOST",kStirMost},{"STIRSPEED",kStirSpeed},{"COUPLE",kCouple}};
         std::vector<std::string> values;
         for(const auto& t:tune)values.push_back(Literal(t.second));
+        const std::string simGroup=std::to_string(kSimGroup),mostDisturbers=std::to_string(kMostDisturbers);
         std::vector<D3D_SHADER_MACRO> macros;
         for(std::size_t i=0;i<values.size();++i)macros.push_back(D3D_SHADER_MACRO{tune[i].first,values[i].c_str()});
+        macros.push_back(D3D_SHADER_MACRO{"SIMGROUP",simGroup.c_str()});
+        macros.push_back(D3D_SHADER_MACRO{"MOSTDISTURBERS",mostDisturbers.c_str()});
         macros.push_back(D3D_SHADER_MACRO{nullptr,nullptr});
         struct Entry { const char* name;ComPtr<ID3D11ComputeShader>* cs; };
         const Entry entries[]={{"CsClear",&clear_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
@@ -509,8 +531,8 @@ void ComputeSim::Unbind(ID3D11DeviceContext* c) noexcept {
     c->CSSetShader(nullptr,nullptr,0);
 }
 
-void ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
-    if(!ready_ || !c)return;
+bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
+    if(!ready_ || !c)return false;
     if(f.descs && f.descCount>0 && f.descVersion!=descVersion_) {
         D3D11_BOX box{0,0,0,static_cast<UINT>(sizeof(GpuDesc))*static_cast<UINT>((std::min)(f.descCount,kDescs)),1,1};
         c->UpdateSubresource(descs_.Get(),0,&box,f.descs,0,0);
@@ -519,20 +541,23 @@ void ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     // A new device's slots hold nothing the pool wrote (the particles it still counts are lost: never drawn, their
     // slots rewritten when reused).
     const bool clear=f.clear || fresh_;
-    fresh_=false;
-    if(clear){now_=0.0f;highWater_=0;}
     SimConstants k{};
-    k.now=f.now;k.prev=now_;k.count=static_cast<std::uint32_t>(kGpuParticles);
+    k.now=f.now;k.prev=clear ? 0.0f : now_;k.count=static_cast<std::uint32_t>(kGpuParticles);
     std::memcpy(k.wind,f.wind,sizeof(k.wind));
     k.disturbers=static_cast<std::uint32_t>(std::clamp(f.disturberCount,0,kMostDisturbers));
+    // Any upload refused: false, the clock not advanced and nothing stepped. The caller keeps the frame's records and
+    // hands them in again (merged with the next frame's): a write record rewrites its slot's birth state and a kill
+    // record its kill, so applying one twice is applying it once, and the next step starts from the old clock.
+    const auto fail=[&]() noexcept { Unbind(c);return false; };
     ID3D11Buffer* cbs[1]={simCb_.Get()};
     ID3D11UnorderedAccessView* u0=particlesUav_.Get();
     c->CSSetUnorderedAccessViews(0,1,&u0,nullptr);
     c->CSSetConstantBuffers(0,1,cbs);
     if(clear) {
-        if(!Upload(c,simCb_.Get(),k))return Unbind(c);
+        if(!Upload(c,simCb_.Get(),k))return fail();
         c->CSSetShader(clear_.Get(),nullptr,0);
         c->Dispatch(Groups(kGpuParticles,256),1,1);
+        fresh_=false;now_=0.0f;highWater_=0;
     }
     // The records, a chunk at a time (one slot appears once in all of them: SlotPool and gpufx.cpp merge by slot).
     ID3D11ShaderResourceView* rs=recordsSrv_.Get();
@@ -541,33 +566,32 @@ void ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     for(int at=0;f.records && at<f.recordCount;at+=kRecordChunk) {
         const int n=(std::min)(kRecordChunk,f.recordCount-at);
         D3D11_MAPPED_SUBRESOURCE m{};
-        if(FAILED(c->Map(records_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))break;
+        if(FAILED(c->Map(records_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
         std::memcpy(m.pData,f.records+at,sizeof(SpawnRecord)*static_cast<std::size_t>(n));
         c->Unmap(records_.Get(),0);
         k.records=static_cast<std::uint32_t>(n);
-        if(!Upload(c,simCb_.Get(),k))break;
+        if(!Upload(c,simCb_.Get(),k))return fail();
         c->Dispatch(Groups(n,256),1,1);
     }
     highWater_=std::clamp(f.highWater,0,kGpuParticles);
     if(f.now>now_ && highWater_>0) {
         if(k.disturbers>0) {
             D3D11_MAPPED_SUBRESOURCE m{};
-            if(SUCCEEDED(c->Map(disturbers_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m))) {
-                std::memcpy(m.pData,f.disturbers,sizeof(Disturber)*k.disturbers);
-                c->Unmap(disturbers_.Get(),0);
-            } else k.disturbers=0;
+            if(FAILED(c->Map(disturbers_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
+            std::memcpy(m.pData,f.disturbers,sizeof(Disturber)*k.disturbers);
+            c->Unmap(disturbers_.Get(),0);
         }
         k.records=0;
         k.count=static_cast<std::uint32_t>(highWater_);
-        if(Upload(c,simCb_.Get(),k)) {
-            ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),disturbersSrv_.Get()};
-            c->CSSetShaderResources(0,3,srvs);
-            c->CSSetShader(simulate_.Get(),nullptr,0);
-            c->Dispatch(Groups(highWater_,256),1,1);
-        }
+        if(!Upload(c,simCb_.Get(),k))return fail();
+        ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),disturbersSrv_.Get()};
+        c->CSSetShaderResources(0,3,srvs);
+        c->CSSetShader(simulate_.Get(),nullptr,0);
+        c->Dispatch(Groups(highWater_,kSimGroup),1,1);
     }
     now_=(std::max)(now_,f.now);
     Unbind(c);
+    return true;
 }
 
 bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float proj[16],bool lookNegZ,float budget) noexcept {

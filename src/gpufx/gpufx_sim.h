@@ -231,6 +231,9 @@ inline float Coverage(const Instance& in,const float view[16],const float proj[1
     float v[3];
     for(int a=0;a<3;++a)v[a]=in.pos[0]*view[a]+in.pos[1]*view[4+a]+in.pos[2]*view[8+a]+view[12+a];
     const float s=in.size;
+    // A puff not finite covers nothing (NaN would fall through every test below to min(1, NaN) = 1: a whole screen
+    // each, the fill budget gone).
+    if(!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2]) || !std::isfinite(s))return 0.0f;
     if(!(s>0.0f))return 0.0f;
     const float centre=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
     if(centre<=0.25f*s)return 0.0f;

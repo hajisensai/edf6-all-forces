@@ -122,13 +122,15 @@ struct ViewParams {
     bool profile=false;   // the probe: a timestamp around every batch, summed per bucket (Stats::bucketMs)
     // The GPU particles' frame (gpufx_compute.h): its records applied and its slots stepped to its clock before any
     // batch (once per clock: a second view of the same frame only applies records it has not seen). Stats::simulated
-    // says it ran; when not (the Draw refused), the caller keeps the records for the next Draw.
+    // says it was wholly applied; when not (the Draw refused, or an upload of the frame's refused: ComputeSim::Simulate
+    // false), the caller keeps the records for the next Draw.
     const SimFrame* sim=nullptr;
     // The aerial perspective (gpufx_world.h Preset): x extinction at the height z (1/m), y 1 / scale height, w the
     // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
     float haze[4]{};
     float hazeColor[3]{};
-    // The heat haze (gpufx_heat.h Table::Build): its capsules, drawn last (the scene's colour copied once more).
+    // The heat haze (gpufx_heat.h Table::Build): its capsules (nearest first, at most heat::kMostSources), drawn last
+    // (the scene's colour copied once more): the nearest kMostHeat this view sees (heat::Visible).
     const heat::Prim* heat=nullptr;
     int heatCount=0;
     float clock=0.0f;   // seconds, the haze's noise

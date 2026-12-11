@@ -28,7 +28,8 @@ struct BodyPose {
 // The sizes are the class's (a soldier 0.35 m round and 1.8 m tall, a jet 14 m long with a 12 m wing, a helicopter's
 // rotor 7 m with a 10 m/s downwash); the per-object ones are the creature's cling sphere and the vehicle's mass.
 constexpr int kMostPerBody=2;
-inline int ShapeOf(const BodyPose& b,Disturber* out) noexcept {
+namespace detail {
+inline int MakeShapes(const BodyPose& b,Disturber* out) noexcept {
     auto along=[](const float* o,const float* d,float s,float* r) noexcept { for(int i=0;i<3;++i)r[i]=o[i]+d[i]*s; };
     float c[3],a[3],e[3];
     switch(b.body) {
@@ -76,6 +77,15 @@ inline int ShapeOf(const BodyPose& b,Disturber* out) noexcept {
     }
     }
     return 0;
+}
+}  // namespace detail
+// The usable ones only (a shape refused by FinishDisturber, a field not finite, takes no place).
+inline int ShapeOf(const BodyPose& b,Disturber* out) noexcept {
+    Disturber made[kMostPerBody];
+    const int n=detail::MakeShapes(b,made);
+    int kept=0;
+    for(int i=0;i<n;++i)if(Usable(made[i]))out[kept++]=made[i];
+    return kept;
 }
 
 // Game thread: the bodies near `eye` (at most `most`, the nearest; every one within kReach) into `out`; how many. `now`

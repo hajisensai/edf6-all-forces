@@ -80,6 +80,7 @@ bool PoseOf(const unsigned char* o,const Track& t,BodyPose& b) noexcept {
     if(!Readable(o,kMatrix+0x30))return false;
     std::memcpy(b.pos,t.pos,12);std::memcpy(b.vel,t.vel,12);
     std::memcpy(b.right,o+kMatrix,12);std::memcpy(b.up,o+kMatrix+0x10,12);std::memcpy(b.fwd,o+kMatrix+0x20,12);
+    for(int a=0;a<3;++a)if(!std::isfinite(b.right[a]) || !std::isfinite(b.up[a]) || !std::isfinite(b.fwd[a]))return false;
     if(IsHelicopter(o)) {
         b.body=Body::heli;
         const float hub[3]{b.pos[0]+b.up[0]*3.5f,b.pos[1]+b.up[1]*3.5f,b.pos[2]+b.up[2]*3.5f};

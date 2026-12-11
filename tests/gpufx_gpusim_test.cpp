@@ -4,6 +4,7 @@
 // budget's histogram cap against ThinToBudget's, the depth sort key, and the moving-air kernels (gpufx_disturb.h): a
 // soldier leaves a smoke bank as it was, a tank pushes it aside, a jet tears a channel through it, a blast clears a
 // ball, a rotor blows the ground dust outwards, a fast wing's vortices push down between its tips.
+#include "gpufx/gpufx_air.h"
 #include "gpufx/gpufx_disturb.h"
 #include "gpufx/gpufx_gpusim.h"
 #include "gpufx/gpufx_layers.h"
@@ -305,10 +306,54 @@ void WingVortices() {
     std::printf("  wing: behind the middle %.2f m/s up, outboard %.2f / %.2f\n",inboard.y,outboard.y,outboardA.y);
 }
 
+// A source not finite (a body's matrix or velocity read as NaN): refused where it is made, and a raw one that reached
+// the kernel anyway (a bound or a field NaN / infinite) moves no particle to NaN; a NaN puff covers nothing.
+void NanAir() {
+    const float nan=std::numeric_limits<float>::quiet_NaN(),inf=std::numeric_limits<float>::infinity();
+    const float a[3]{0.0f,1.0f,0.0f},b[3]{0.0f,2.5f,0.0f},v[3]{12.0f,0.0f,0.0f},down[3]{0.0f,-1.0f,0.0f};
+    const float badA[3]{nan,1.0f,0.0f},badV[3]{inf,0.0f,0.0f},badDown[3]{0.0f,nan,0.0f};
+    CHECK(Usable(MakeCapsule(a,b,0.4f,v)) && Usable(MakeBlast(a,10.0f,0.0f)) && Usable(MakeRotor(a,down,7.0f,10.0f,20.0f,v)));
+    CHECK(!Usable(MakeCapsule(badA,b,0.4f,v)) && !Usable(MakeCapsule(a,b,nan,v)) && !Usable(MakeCapsule(a,b,0.4f,badV)));
+    CHECK(!Usable(MakeBlast(badA,10.0f,0.0f)) && !Usable(MakeBlast(a,inf,0.0f)) && !Usable(MakeRotor(a,badDown,7.0f,10.0f,20.0f,v)));
+    const Disturber refused=MakeCapsule(badA,b,0.4f,v);
+    CHECK(DisturberFinite(refused) && refused.reach==0.0f);
+    // A body: a NaN wing axis drops the wing (the fuselage stays); a NaN up drops a soldier.
+    Disturber out[air::kMostPerBody];
+    air::BodyPose jet;jet.body=air::Body::jet;jet.vel[0]=200.0f;jet.right[0]=nan;
+    CHECK(air::ShapeOf(jet,out)==1 && Usable(out[0]) && out[0].radius==1.2f);
+    air::BodyPose man;man.up[1]=nan;
+    CHECK(air::ShapeOf(man,out)==0);
+    // Raw sources past the gatherers: a NaN centre, a NaN reach, a NaN end inside a finite bound, an infinite blast.
+    Disturber raw[6]{MakeCapsule(a,b,2.0f,v),MakeCapsule(a,b,2.0f,v),MakeCapsule(a,b,2.0f,v),MakeBlast(a,10.0f,0.0f),
+                     MakeCapsule(a,b,2.0f,v),MakeCapsule(a,b,2.0f,v)};
+    raw[0].center[0]=nan;raw[1].reach=nan;raw[2].a[1]=nan;raw[3].strength=inf;raw[4].vel[0]=nan;raw[5].vel[0]=inf;
+    using namespace disturb;
+    for(int i=0;i<6;++i) {
+        const F3 u=Induced(raw+i,1,F3{1.0f,1.5f,0.5f},3.0f,-1.0f,0.1f);
+        CHECK(std::isfinite(u.x) && std::isfinite(u.y) && std::isfinite(u.z));
+    }
+    Desc dd=SmokeDesc();dd.stir=1.0f;
+    const GpuDesc g=PackDesc(dd);
+    std::vector<Puff> puffs{Puff(1.0f,1.5f,0.5f),Puff(3.0f,1.0f,-1.0f),Puff(-2.0f,2.0f,0.0f)};
+    const float wind[3]{};
+    for(float t=0.0f;t<0.5f;t+=kDt)for(Puff& q:puffs)StepParticle(q.p,g,wind,raw,6,t,t+kDt);
+    for(const Puff& q:puffs)
+        for(int k=0;k<3;++k)CHECK(std::isfinite(q.p.pos[k]) && std::isfinite(q.p.vel[k]) && std::isfinite(q.p.stir));
+    // A NaN puff covers nothing (NaN would end as min(1, NaN) = 1: a whole screen of the fill budget).
+    float view[16]{},proj[16]{};
+    view[0]=view[5]=view[10]=view[15]=1.0f;proj[0]=proj[5]=1.0f;proj[11]=-1.0f;
+    Instance in{};in.pos[0]=nan;in.pos[2]=-10.0f;in.size=2.0f;
+    CHECK(Coverage(in,view,proj,true)==0.0f);
+    in.pos[0]=0.0f;in.size=inf;
+    CHECK(Coverage(in,view,proj,true)==0.0f);
+    in.size=2.0f;
+    CHECK(Coverage(in,view,proj,true)>0.0f);
+}
+
 }  // namespace
 
 int main() {
-    PoolParity();SlotBookkeeping();FillCap();Soldier();Tank();Jet();BlastBall();RotorWash();WingVortices();
+    PoolParity();SlotBookkeeping();FillCap();Soldier();Tank();Jet();BlastBall();RotorWash();WingVortices();NanAir();
     if(failures){std::printf("gpufx_gpusim: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_gpusim: ok\n");
     return 0;

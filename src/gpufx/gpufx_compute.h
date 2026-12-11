@@ -22,12 +22,15 @@ class ComputeSim final {
 public:
     using CompileFn=pD3DCompile;
     // Shaders and buffers on `device` (feature level 11_0: cs_5_0). False: Failure() says why (no GPU particles).
+    // Built once a device: a call with another device rebuilds on it (the first Simulate then empties every slot).
     bool Init(ID3D11Device* device,CompileFn compile) noexcept;
     bool Ready() const noexcept { return ready_; }
     const char* Failure() const noexcept { return failure_; }
     void Reset() noexcept;
-    // Call inside the isolated state; leaves no compute binding behind.
-    void Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept;
+    // Call inside the isolated state; leaves no compute binding behind. True: the frame wholly applied (its records
+    // written, the slots stepped to f.now), the caller drops its records; false (not ready, an upload refused): nothing
+    // stepped and the clock unchanged, the caller keeps the records for the next call (applying them again is safe).
+    bool Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept;
     // This view's sorted instances (false: none live). `budget` the fill budget in screens (<= 0: none).
     bool Prepare(ID3D11DeviceContext* c,const float view[16],const float proj[16],bool lookNegZ,float budget) noexcept;
     ID3D11ShaderResourceView* Instances() const noexcept { return outSrv_.Get(); }
@@ -43,7 +46,7 @@ private:
     bool Make(ID3D11Device* device,CompileFn compile) noexcept;
     bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
     void Unbind(ID3D11DeviceContext* c) noexcept;
-    ComPtr<ID3D11Device> device_;
+    ComPtr<ID3D11Device> device_,triedOn_;   // triedOn_: the device Init last tried (held: its address not reused)
     ComPtr<ID3D11ComputeShader> clear_,spawn_,simulate_,cull_,cap_,keys_,sortLocal_,sortGlobal_,sortMerge_,gather_;
     ComPtr<ID3D11Buffer> particles_,inst_,cover_,keysBuf_,out_,hist_,misc_,args_,records_,descs_,disturbers_;
     ComPtr<ID3D11Buffer> simCb_,viewCb_,sortCb_;
