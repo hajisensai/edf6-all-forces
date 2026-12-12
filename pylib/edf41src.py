@@ -85,10 +85,13 @@ def find(near: str | None = None) -> str | None:
 def describe(root41: str | None) -> str:
     """The source in words, for the installer's messages."""
     if not root41:
-        return tr(f'没有找到 EDF4.1，也没有 EDF4.1 素材包（安装器旁的 {FOLDER} 文件夹）',
-                  f'no EDF4.1 found, and no EDF4.1 asset pack (the {FOLDER} folder beside the installer)')
-    return tr(f'EDF4.1 素材包 {root41}', f'the EDF4.1 asset pack {root41}') if is_pack(root41) else \
-        tr(f'已安装的 EDF4.1 {root41}', f'the installed EDF4.1 {root41}')
+        return tr('没有找到 EDF4.1，也没有 EDF4.1 素材包（安装器旁的 {FOLDER} 文件夹）',
+                  'no EDF4.1 found, and no EDF4.1 asset pack (the {FOLDER} '
+                  'folder beside the installer)').format(FOLDER=FOLDER)
+    return tr('EDF4.1 素材包 {root41}',
+              'the EDF4.1 asset pack {root41}').format(root41=root41) if is_pack(root41) else \
+        tr('已安装的 EDF4.1 {root41}',
+           'the installed EDF4.1 {root41}').format(root41=root41)
 
 
 def key(rel: str) -> str:
@@ -107,10 +110,12 @@ class Pack:
             with open(os.path.join(root, MANIFEST), encoding='utf-8') as f:
                 doc = json.load(f)
         except (OSError, ValueError) as e:
-            raise ValueError(f'素材包清单 {MANIFEST} 读不了：{e}') from e
+            raise ValueError(tr('素材包清单 {MANIFEST} 读不了：{e}', 'Asset pack manifest {MANIFEST} cannot be read: {e}').format(MANIFEST=MANIFEST, e=e)) from e
         if not isinstance(doc, dict) or doc.get('kind') != KIND or doc.get('format') != FORMAT \
                 or not isinstance(doc.get('files'), dict):
-            raise ValueError(f'素材包清单 {MANIFEST} 不是这个版本认识的格式（kind {KIND}，format {FORMAT}）')
+            raise ValueError(tr('素材包清单 {MANIFEST} 不是这个版本认识的格式（kind {KIND}，format {FORMAT}）',
+                             'Asset pack manifest {MANIFEST} is not a format this version reads (kind {KIND}, format {FORMAT})'
+                             ).format(MANIFEST=MANIFEST, KIND=KIND, FORMAT=FORMAT))
         self.files: dict[str, dict] = {key(rel): e for rel, e in doc['files'].items()}
         self.names: dict[str, str] = {key(rel): rel for rel in doc['files']}
 
@@ -121,12 +126,13 @@ class Pack:
         """Why the file `rel` cannot be used, by its size (cheap); None when it can, as far as that tells."""
         entry = self.files.get(key(rel))
         if entry is None:
-            return f'素材包清单里没有 {rel}'
+            return tr('素材包清单里没有 {rel}', 'The asset pack manifest does not list {rel}').format(rel=rel)
         path = self.path(rel)
         if not os.path.isfile(path):
-            return f'素材包缺少 {rel}'
+            return tr('素材包缺少 {rel}', 'The asset pack lacks {rel}').format(rel=rel)
         if os.path.getsize(path) != entry['size']:
-            return f'素材包里的 {rel} 大小和清单不符（被改过或没复制完）'
+            return tr('素材包里的 {rel} 大小和清单不符（被改过或没复制完）',
+                      'The asset pack\'s {rel} differs in size from the manifest (altered or not fully copied)').format(rel=rel)
         return None
 
     def verify(self, rel: str) -> str | None:
@@ -191,7 +197,7 @@ def pack(root: str) -> Pack:
     try:
         st = os.stat(os.path.join(root, MANIFEST))
     except OSError as e:
-        raise ValueError(f'素材包清单 {MANIFEST} 读不了：{e}') from e
+        raise ValueError(tr('素材包清单 {MANIFEST} 读不了：{e}', 'Asset pack manifest {MANIFEST} cannot be read: {e}').format(MANIFEST=MANIFEST, e=e)) from e
     return _load(os.path.normpath(root), (st.st_size, st.st_mtime_ns))
 
 
@@ -222,4 +228,5 @@ def check(root41: str, full: bool = False) -> list[str]:
     except ValueError as e:
         return [str(e)]
     out = [why for rel in p.names.values() for why in [p.verify(rel) if full else p.problem(rel)] if why]
-    return out + [f'素材包里有清单没列的文件 {rel}' for rel in p.unlisted()]
+    return out + [tr('素材包里有清单没列的文件 {rel}', 'The asset pack has a file the manifest does not list: {rel}').format(rel=rel)
+                  for rel in p.unlisted()]

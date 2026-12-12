@@ -19,14 +19,15 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include "i18n.h"
 
 namespace crew::enemy_native {
 namespace {
 constexpr const char* kPadIds[]={"native_action_0","native_action_1","native_action_2","native_action_3",
     "native_action_4","native_action_5","native_action_6","native_action_7","native_action_8","native_action_9",
     "native_action_10","native_action_11","native_action_12","native_action_13","native_action_14","native_action_15"};
-constexpr const wchar_t* kPadNames[]={L"动作一",L"动作二",L"动作三",L"动作四",L"主攻击",L"副攻击",L"特殊动作一",L"特殊动作二",
-    L"特殊动作三",L"特殊动作四",L"特殊动作五",L"特殊动作六",L"特殊动作七",L"特殊动作八",L"特殊动作九",L"特殊动作十"};
+constexpr const wchar_t* kPadNames[]={N_(L"动作一"),N_(L"动作二"),N_(L"动作三"),N_(L"动作四"),N_(L"主攻击"),N_(L"副攻击"),N_(L"特殊动作一"),N_(L"特殊动作二"),
+    N_(L"特殊动作三"),N_(L"特殊动作四"),N_(L"特殊动作五"),N_(L"特殊动作六"),N_(L"特殊动作七"),N_(L"特殊动作八"),N_(L"特殊动作九"),N_(L"特殊动作十")};
 constexpr unsigned kMaxCatalogue=4096;
 struct StableId { char text[32]{}; };
 const char* TableId(bool merman,unsigned index) noexcept {
@@ -60,8 +61,8 @@ const DeiroiLabels* PartLabels(unsigned ordinal) noexcept {
             std::snprintf(value.fireId,sizeof(value.fireId),"deiroi_fire_%08X",ordinal);
             std::snprintf(value.autoId,sizeof(value.autoId),"deiroi_auto_%08X",ordinal);
             const unsigned leg=(ordinal>>16)+1,part=(ordinal&0xFFFFu)+1;
-            _snwprintf_s(value.fireName,_TRUNCATE,L"腿 %u 炮位 %u：准星射击",leg,part);
-            _snwprintf_s(value.autoName,_TRUNCATE,L"腿 %u 炮位 %u：恢复自动",leg,part);
+            _snwprintf_s(value.fireName,_TRUNCATE,N_(L"腿 %u 炮位 %u：准星射击"),leg,part);
+            _snwprintf_s(value.autoName,_TRUNCATE,N_(L"腿 %u 炮位 %u：恢复自动"),leg,part);
         }
         return &value;
     } catch(...) { return nullptr; }
@@ -73,7 +74,7 @@ const HumanWeaponLabel* HumanWeaponName(unsigned index) noexcept {
         Names() noexcept {
             for(unsigned i=0;i<64;++i) {
                 std::snprintf(slots[i].id,sizeof(slots[i].id),"humanoid_weapon_%u",i);
-                _snwprintf_s(slots[i].name,_TRUNCATE,L"武器 %u：独立开火",i+1);
+                _snwprintf_s(slots[i].name,_TRUNCATE,N_(L"武器 %u：独立开火"),i+1);
             }
         }
     };
@@ -82,63 +83,63 @@ const HumanWeaponLabel* HumanWeaponName(unsigned index) noexcept {
 }
 struct NamedLabel { const wchar_t* state;const wchar_t* name; };
 constexpr NamedLabel kAttackNames[]={
-    {L"attack_chop_l",L"左手劈击"},
-    {L"attack_chop_r",L"右手劈击"},
-    {L"attack_step_chop_l",L"踏步左劈"},
-    {L"attack_step_chop_r",L"踏步右劈"},
-    {L"attack_step_chop_w",L"踏步双劈"},
-    {L"attack_breath_t",L"上方吐息"},
-    {L"attack_breath_b",L"下方吐息"},
-    {L"attack_tail",L"甩尾"},
-    {L"attack_tackle",L"冲撞"},
-    {L"attack_tackle_long",L"长距离冲撞"},
-    {L"shout_A",L"咆哮一"},
-    {L"shout_B",L"咆哮二"},
-    {L"attack_ground_l",L"左脚践踏"},
-    {L"attack_ground_r",L"右脚践踏"},
-    {L"attack_ground",L"双脚践踏"},
-    {L"attack_dash",L"突进"},
-    {L"attack_dash2",L"强力突进"},
-    {L"attack_spring",L"跃击"},
-    {L"attack_rolling_b",L"后方翻滚"},
-    {L"attack_rolling_l",L"左侧翻滚"},
-    {L"attack_rolling_r",L"右侧翻滚"},
-    {L"attack_both_hand_stomp",L"双手重砸"},
-    {L"attack_jump",L"跳跃扑击"},
-    {L"attack_nearPress",L"近身压击"},
-    {L"attack_rolling",L"翻滚连击一"},
-    {L"attack_rolling2",L"翻滚连击二"},
-    {L"attack_rolling_thorn",L"刺弹翻滚一"},
-    {L"attack_rolling2_thorn",L"刺弹翻滚二"},
-    {L"attack_bite",L"撕咬"},
-    {L"attack_swing_l",L"左手横扫"},
-    {L"attack_swing_r",L"右手横扫"},
-    {L"attack_parm",L"掌击"},
-    {L"attack_step_swing_l",L"踏步左横扫"},
-    {L"attack_step_swing_r",L"踏步右横扫"},
-    {L"attack_side_spark_l",L"左侧电击"},
-    {L"attack_side_spark_r",L"右侧电击"},
-    {L"attack_spark",L"电击齐射"},
-    {L"attack_sniperSpark",L"远程电击"},
-    {L"step_f",L"向前踏步"},
-    {L"step_b",L"向后踏步"},
-    {L"attack_rolling_b_vs_big",L"后方翻滚（巨型目标）"},
-    {L"attack_rolling_l_vs_big",L"左侧翻滚（巨型目标）"},
-    {L"attack_rolling_r_vs_big",L"右侧翻滚（巨型目标）"},
-    {L"attack_rolling_vs_big",L"翻滚连击一（巨型目标）"},
-    {L"attack_rolling2_vs_big",L"翻滚连击二（巨型目标）"},
-    {L"attack_rolling_thorn_vs_big",L"刺弹翻滚一（巨型目标）"},
-    {L"attack_rolling2_thorn_vs_big",L"刺弹翻滚二（巨型目标）"},
-    {L"attack_side_spark_l_vs_big",L"左侧电击（巨型目标）"},
-    {L"attack_side_spark_r_vs_big",L"右侧电击（巨型目标）"},
-    {L"attack_spark_vs_big",L"电击齐射（巨型目标）"},
-    {L"attack_sniperSpark_vs_big",L"远程电击（巨型目标）"},
+    {L"attack_chop_l",N_(L"左手劈击")},
+    {L"attack_chop_r",N_(L"右手劈击")},
+    {L"attack_step_chop_l",N_(L"踏步左劈")},
+    {L"attack_step_chop_r",N_(L"踏步右劈")},
+    {L"attack_step_chop_w",N_(L"踏步双劈")},
+    {L"attack_breath_t",N_(L"上方吐息")},
+    {L"attack_breath_b",N_(L"下方吐息")},
+    {L"attack_tail",N_(L"甩尾")},
+    {L"attack_tackle",N_(L"冲撞")},
+    {L"attack_tackle_long",N_(L"长距离冲撞")},
+    {L"shout_A",N_(L"咆哮一")},
+    {L"shout_B",N_(L"咆哮二")},
+    {L"attack_ground_l",N_(L"左脚践踏")},
+    {L"attack_ground_r",N_(L"右脚践踏")},
+    {L"attack_ground",N_(L"双脚践踏")},
+    {L"attack_dash",N_(L"突进")},
+    {L"attack_dash2",N_(L"强力突进")},
+    {L"attack_spring",N_(L"跃击")},
+    {L"attack_rolling_b",N_(L"后方翻滚")},
+    {L"attack_rolling_l",N_(L"左侧翻滚")},
+    {L"attack_rolling_r",N_(L"右侧翻滚")},
+    {L"attack_both_hand_stomp",N_(L"双手重砸")},
+    {L"attack_jump",N_(L"跳跃扑击")},
+    {L"attack_nearPress",N_(L"近身压击")},
+    {L"attack_rolling",N_(L"翻滚连击一")},
+    {L"attack_rolling2",N_(L"翻滚连击二")},
+    {L"attack_rolling_thorn",N_(L"刺弹翻滚一")},
+    {L"attack_rolling2_thorn",N_(L"刺弹翻滚二")},
+    {L"attack_bite",N_(L"撕咬")},
+    {L"attack_swing_l",N_(L"左手横扫")},
+    {L"attack_swing_r",N_(L"右手横扫")},
+    {L"attack_parm",N_(L"掌击")},
+    {L"attack_step_swing_l",N_(L"踏步左横扫")},
+    {L"attack_step_swing_r",N_(L"踏步右横扫")},
+    {L"attack_side_spark_l",N_(L"左侧电击")},
+    {L"attack_side_spark_r",N_(L"右侧电击")},
+    {L"attack_spark",N_(L"电击齐射")},
+    {L"attack_sniperSpark",N_(L"远程电击")},
+    {L"step_f",N_(L"向前踏步")},
+    {L"step_b",N_(L"向后踏步")},
+    {L"attack_rolling_b_vs_big",N_(L"后方翻滚（巨型目标）")},
+    {L"attack_rolling_l_vs_big",N_(L"左侧翻滚（巨型目标）")},
+    {L"attack_rolling_r_vs_big",N_(L"右侧翻滚（巨型目标）")},
+    {L"attack_rolling_vs_big",N_(L"翻滚连击一（巨型目标）")},
+    {L"attack_rolling2_vs_big",N_(L"翻滚连击二（巨型目标）")},
+    {L"attack_rolling_thorn_vs_big",N_(L"刺弹翻滚一（巨型目标）")},
+    {L"attack_rolling2_thorn_vs_big",N_(L"刺弹翻滚二（巨型目标）")},
+    {L"attack_side_spark_l_vs_big",N_(L"左侧电击（巨型目标）")},
+    {L"attack_side_spark_r_vs_big",N_(L"右侧电击（巨型目标）")},
+    {L"attack_spark_vs_big",N_(L"电击齐射（巨型目标）")},
+    {L"attack_sniperSpark_vs_big",N_(L"远程电击（巨型目标）")},
 };
 const wchar_t* AttackName(const wchar_t* native) noexcept {
     for(const auto& label:kAttackNames)if(std::wcscmp(native,label.state)==0)return label.name;
     return native;
 }
-constexpr NativeAbility kCarrier{"carrier_hold_drop",L"保持开舱投送",0,0,AbilityKind::objectAction,nullptr,64};
+constexpr NativeAbility kCarrier{"carrier_hold_drop",N_(L"保持开舱投送"),0,0,AbilityKind::objectAction,nullptr,64};
 // E516's own moves only (enemy_control_boss_moves.h has the evidence). Not its stock-AI-dead
 // bodies: 回旋激光 drives a 中心砲台 part E516 does not have (crash), 灭绝光炮 / 光枪齐射 it never uses.
 constexpr const auto& kBoss=boss_moves::kAbilities;
@@ -194,43 +195,43 @@ bool HasState(const NativeLease& lease,const wchar_t* state) noexcept {
     return reinterpret_cast<int(__fastcall*)(void*,int,const wchar_t*,bool)>(image+0x11664F0)(model+0x330,casPlayer,state,true)>=0;
 }
 const wchar_t* PadName(const NativeProfile& p,unsigned bit) noexcept {
-    if(Same(p.name,"Humanoid_BigGreyBoss") && bit==7)return L"快速回避";
+    if(Same(p.name,"Humanoid_BigGreyBoss") && bit==7)return N_(L"快速回避");
     if(p.kind==Kind::humanoid) {
         switch(bit) {
-            case 0:return L"跳跃";case 3:return L"进入／退出掩体";case 4:return L"举枪瞄准";
-            case 5:return L"装备武器齐射";case 6:return L"翻滚回避";case 7:return L"特殊移动";case 8:return L"蹲伏";
+            case 0:return N_(L"跳跃");case 3:return N_(L"进入／退出掩体");case 4:return N_(L"举枪瞄准");
+            case 5:return N_(L"装备武器齐射");case 6:return N_(L"翻滚回避");case 7:return N_(L"特殊移动");case 8:return N_(L"蹲伏");
             default:break;
         }
     }
-    if(Same(p.name,"GiantAnt") || Same(p.name,"GiantAntEX"))return bit==4 ? L"喷酸／投掷捕获物" : L"抓取／咬甩";
-    if(Same(p.name,"GiantBee") || Same(p.name,"GiantBeeEX"))return bit==4 ? L"起飞" : L"针刺射击";
-    if(Same(p.name,"GiantSpider") || Same(p.name,"GiantSpiderEX"))return bit==4 ? L"跳跃" : L"吐丝";
-    if(Same(p.name,"GiantDango"))return bit==4 ? L"开始翻滚" : L"滚动攻击";
-    if(Same(p.name,"DragonSmall"))return bit==4 ? L"起飞" : bit==5 ? L"地面攻击／滑翔飞扑／投掷" : L"捕获后的咬甩";
-    if(Same(p.name,"EDF6_GiantDangoLarge"))return bit==0 ? L"滚动" : L"针弹射击";
-    if(Same(p.name,"EDF6_ShellFish"))return bit==0 ? L"打开甲壳" : bit==1 ? L"关闭甲壳" : L"炮口射击";
-    if(Same(p.name,"EDF6_SpinnerUfo"))return bit==0 ? L"吸附／脱离" : L"旋转炮击";
-    if(Same(p.name,"EDF6_SquidSmall"))return L"触手射击";
-    if(Same(p.name,"EDF6_Berserker_Large"))return bit==0 ? L"跳跃" : bit==4 ? L"臂炮齐射" : L"主攻击（依装备）";
-    if(p.kind==Kind::walking)return bit==0 ? L"跳跃" : bit==4 ? L"攻击／抓取保持" : L"主攻击（依装备）";
-    if(Same(p.name,"AlienTrailer") && bit==0)return L"切换高功率护盾";
-    if(Same(p.name,"EDF6_TimeShip"))return bit==0 ? L"跃迁消失／再现" : bit==1 ? L"目标指令" : L"跃迁撤离（结束操控）";
-    if(Same(p.name,"Nephila"))return L"吐丝";
-    if(Same(p.name,"Deiroi"))return bit==4 ? L"足部践踏" : L"主炮射击";
+    if(Same(p.name,"GiantAnt") || Same(p.name,"GiantAntEX"))return bit==4 ? N_(L"喷酸／投掷捕获物") : N_(L"抓取／咬甩");
+    if(Same(p.name,"GiantBee") || Same(p.name,"GiantBeeEX"))return bit==4 ? N_(L"起飞") : N_(L"针刺射击");
+    if(Same(p.name,"GiantSpider") || Same(p.name,"GiantSpiderEX"))return bit==4 ? N_(L"跳跃") : N_(L"吐丝");
+    if(Same(p.name,"GiantDango"))return bit==4 ? N_(L"开始翻滚") : N_(L"滚动攻击");
+    if(Same(p.name,"DragonSmall"))return bit==4 ? N_(L"起飞") : bit==5 ? N_(L"地面攻击／滑翔飞扑／投掷") : N_(L"捕获后的咬甩");
+    if(Same(p.name,"EDF6_GiantDangoLarge"))return bit==0 ? N_(L"滚动") : N_(L"针弹射击");
+    if(Same(p.name,"EDF6_ShellFish"))return bit==0 ? N_(L"打开甲壳") : bit==1 ? N_(L"关闭甲壳") : N_(L"炮口射击");
+    if(Same(p.name,"EDF6_SpinnerUfo"))return bit==0 ? N_(L"吸附／脱离") : N_(L"旋转炮击");
+    if(Same(p.name,"EDF6_SquidSmall"))return N_(L"触手射击");
+    if(Same(p.name,"EDF6_Berserker_Large"))return bit==0 ? N_(L"跳跃") : bit==4 ? N_(L"臂炮齐射") : N_(L"主攻击（依装备）");
+    if(p.kind==Kind::walking)return bit==0 ? N_(L"跳跃") : bit==4 ? N_(L"攻击／抓取保持") : N_(L"主攻击（依装备）");
+    if(Same(p.name,"AlienTrailer") && bit==0)return N_(L"切换高功率护盾");
+    if(Same(p.name,"EDF6_TimeShip"))return bit==0 ? N_(L"跃迁消失／再现") : bit==1 ? N_(L"目标指令") : N_(L"跃迁撤离（结束操控）");
+    if(Same(p.name,"Nephila"))return N_(L"吐丝");
+    if(Same(p.name,"Deiroi"))return bit==4 ? N_(L"足部践踏") : N_(L"主炮射击");
     if(Same(p.name,"EDF6_FlyingDyno")) {
         switch(bit) {
-            case 0:return L"火球";case 1:return L"水平火焰";case 2:return L"反向水平火焰";
-            case 3:return L"垂直火焰";case 6:return L"俯冲";case 7:return L"向左飞步";
-            case 11:return L"向右飞步";case 12:return L"二阶段水平火焰";case 13:return L"二阶段反向火焰";
-            case 8:return L"二阶段垂直火焰";case 10:return L"进入第二形态";default:break;
+            case 0:return N_(L"火球");case 1:return N_(L"水平火焰");case 2:return N_(L"反向水平火焰");
+            case 3:return N_(L"垂直火焰");case 6:return N_(L"俯冲");case 7:return N_(L"向左飞步");
+            case 11:return N_(L"向右飞步");case 12:return N_(L"二阶段水平火焰");case 13:return N_(L"二阶段反向火焰");
+            case 8:return N_(L"二阶段垂直火焰");case 10:return N_(L"进入第二形态");default:break;
         }
     }
     if(p.kind==Kind::monster) {
-        if(bit==4)return L"侧步回避";
-        if(bit==8)return L"奔跑";
+        if(bit==4)return N_(L"侧步回避");
+        if(bit==8)return N_(L"奔跑");
     }
-    if(Same(p.name,"UfoSmall507") || Same(p.name,"UfoSmall515"))return L"机载武器开火";
-    if(Same(p.name,"DropBoat512"))return L"打开舱门／登陆";
+    if(Same(p.name,"UfoSmall507") || Same(p.name,"UfoSmall515"))return N_(L"机载武器开火");
+    if(Same(p.name,"DropBoat512"))return N_(L"打开舱门／登陆");
     return kPadNames[bit];
 }
 bool MonsterTable(const NativeLease& lease,const unsigned char** rows,std::size_t* count) noexcept {
@@ -245,9 +246,9 @@ bool MermanTable(const NativeLease& lease,const unsigned char** rows,std::size_t
 }
 const wchar_t* MermanName(const wchar_t* native) noexcept {
     constexpr NamedLabel labels[]={
-        {L"dive",L"站立：俯冲"},{L"splash",L"站立：喷吐"},{L"both_hand",L"站立：双手攻击"},{L"encount",L"站立：咆哮"},
-        {L"wakeup",L"爬行：起身"},{L"sliding",L"爬行：滑铲"},{L"hopping",L"爬行：跃起"},
-        {L"roll_l",L"爬行：左翻滚"},{L"roll_r",L"爬行：右翻滚"},{L"dive_form_water",L"水中：跃出水面"}
+        {L"dive",N_(L"站立：俯冲")},{L"splash",N_(L"站立：喷吐")},{L"both_hand",N_(L"站立：双手攻击")},{L"encount",N_(L"站立：咆哮")},
+        {L"wakeup",N_(L"爬行：起身")},{L"sliding",N_(L"爬行：滑铲")},{L"hopping",N_(L"爬行：跃起")},
+        {L"roll_l",N_(L"爬行：左翻滚")},{L"roll_r",N_(L"爬行：右翻滚")},{L"dive_form_water",N_(L"水中：跃出水面")}
     };
     for(const auto& label:labels)if(std::wcscmp(native,label.state)==0)return label.name;
     return native;
@@ -440,6 +441,20 @@ bool Command(const NativeLease& lease,const NativeAbility& ability,const NamedAc
         return Identity(lease) && NativeStringIs(lease.object+0x1190,ability.action);
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+}
+unsigned AbilityText(const NativeAbility& a,wchar_t* out,std::size_t size,unsigned (&numbers)[2]) noexcept {
+    // The names built from a number: the msgid is their format (the label's own is the same, in the source language).
+    const auto key=static_cast<unsigned>(a.argument);
+    const wchar_t* format=nullptr;unsigned count=0;
+    switch(a.kind) {
+    case AbilityKind::deiroiFire:format=N_(L"腿 %u 炮位 %u：准星射击");numbers[0]=(key>>16)+1;numbers[1]=(key&0xFFFFu)+1;count=2;break;
+    case AbilityKind::deiroiAuto:format=N_(L"腿 %u 炮位 %u：恢复自动");numbers[0]=(key>>16)+1;numbers[1]=(key&0xFFFFu)+1;count=2;break;
+    case AbilityKind::humanoidWeapon:format=N_(L"武器 %u：独立开火");numbers[0]=key+1;count=1;break;
+    case AbilityKind::walkingGun:format=N_(L"炮位 %u：独立开火");numbers[0]=key+1;count=1;break;
+    default:break;   // a msgid, or a name the game gave
+    }
+    wcsncpy_s(out,size,format ? format : a.name,_TRUNCATE);
+    return count;
 }
 unsigned Abilities(const NativeLease& lease,NativeAbility* out,unsigned capacity) noexcept {
     __try { return List(lease,out,capacity); }

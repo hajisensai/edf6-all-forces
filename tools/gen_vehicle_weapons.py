@@ -39,7 +39,7 @@ def read(path: str) -> str:
 def stock_vehicles() -> list[str]:
     """The stock vehicles' object names (upper case, no extension), sorted."""
     names = set()
-    for sgo, mod in re.findall(r'\{Category::\w+,How::vehicle,"[^"]*",L"[^"]*",L"app:/object/([^"]+)",[^,]*,[^,]*,(true|false),',
+    for sgo, mod in re.findall(r'\{Category::\w+,How::vehicle,"[^"]*",(?:N_\()?L"[^"]*"\)?,L"app:/object/([^"]+)",[^,]*,[^,]*,(true|false),',
                                read(CATALOG)):
         if mod == 'false':
             names.add(sgo.rsplit('.', 1)[0].upper())

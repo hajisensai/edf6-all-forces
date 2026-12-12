@@ -203,8 +203,9 @@ def mount(game: str, *, for_game: bool = False) -> None:
         raise RuntimeError(tr('全军出击正在运行或正在切换目录，请先关闭游戏再试。',
                               'All Forces is currently active or running. Close EDF6 first.'))
     if os.path.exists(backup):
-        raise RuntimeError(tr(f'发现未恢复的备份目录 {BACKUP_DIR}，请检查游戏目录后再试。',
-                              f'Found unrecovered {BACKUP_DIR} in game folder. Please inspect before retrying.'))
+        raise RuntimeError(tr('发现未恢复的备份目录 {BACKUP_DIR}，请检查游戏目录后再试。',
+                              'Found unrecovered {BACKUP_DIR} in game folder. Please inspect '
+                              'before retrying.').format(BACKUP_DIR=BACKUP_DIR))
 
     # Legacy migration: if Mods-AllForces does not exist yet but Mods/ already holds All Forces,
     # treat current Mods/ as All Forces directly so unmount will move it into Mods-AllForces/.
@@ -276,9 +277,9 @@ def launch_and_wait(
                               'All Forces is not installed yet. Click Install / Update first.'))
     stale = stale_plugins(game, shipped)
     if stale:
-        raise RuntimeError(tr(f'游戏里装的全军出击不是本安装器这一版（{", ".join(stale)} 不同）：先点「更新 / 修复安装」。',
-                              f'The installed All Forces is not this installer\'s build ({", ".join(stale)} differ): '
-                              'click Update / Repair first.'))
+        raise RuntimeError(tr('游戏里装的全军出击不是本安装器这一版（{join_stale} 不同）：先点「更新 / 修复安装」。',
+                              "The installed All Forces is not this installer's build ({join_stale} "
+                              'differ): click Update / Repair first.').format(join_stale=', '.join(stale)))
 
     report('mounting')
     with mounted(game, for_game=True):

@@ -17,6 +17,7 @@ struct EnemyControlAdapter {
     bool (*Restore)(const void*) noexcept=nullptr;
     bool (*NetworkPoseReady)(const void*) noexcept=nullptr;
     bool (*PvpHooks)(const void*,controlled_pvp::Hooks*) noexcept=nullptr;
+    const wchar_t* title=nullptr; // the name shown to the player: a msgid (N_), shown through i18n::Tr; `name` is the log's
 };
 bool RegisterEnemyControlAdapter(const EnemyControlAdapter*) noexcept;
 }

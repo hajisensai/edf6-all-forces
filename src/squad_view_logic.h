@@ -3,6 +3,7 @@
 // 数据与规则全在 support_edit_logic.h 的 SquadEdit。
 #include "armory_nav.h"
 #include "support_edit_logic.h"
+#include "i18n.h"
 
 namespace crew::supportpages::squadview {
 namespace nav=crew::armory::nav;
@@ -179,15 +180,15 @@ public:
         ar::Layer& b=*base;
         // [装配] Sub-bar
         static constexpr const wchar_t* kSubNames[geo::kSubTabs]={
-            L"\x673A\x7532\x4E0E\x81EA\x5B9A\x4E49\x8F7D\x5177",
-            L"\x6218\x673A\x4E0E\x5766\x514B\x6302\x8F7D",
-            L"\x652F\x63F4\x5C0F\x961F\x7F16\x6210",
-            L"\x652F\x63F4\x4E58\x5458\x914D\x8272"};
+            N_(L"机甲与自定义载具"),
+            N_(L"战机与坦克挂载"),
+            N_(L"支援小队编成"),
+            N_(L"支援乘员配色")};
         for(int i=0;i<geo::kSubTabs;++i){
             const skin::Rect r=geo::SubTab(i);
             const bool on=i==2;
             skin::Pill(&b.quads,r,on,on,hoverKnown_ && r.Contains(hoverX_,hoverY_));
-            b.Say(kSubNames[i],(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
+            b.Say(i18n::Tr(kSubNames[i]),(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
         }
 
         skin::Rect hole{};
@@ -496,19 +497,19 @@ private:
             // Quick [设为队长] & [全队同色] buttons
             const bool canPromote=(pos_.item%4)!=0;
             skin::Pill(&b.quads,geo::kBtnPromote,canPromote ? uiskin::State::normal : uiskin::State::disable,false,canPromote && hoverKnown_ && geo::kBtnPromote.Contains(hoverX_,hoverY_));
-            b.Say(L"\x2605 \x8BBE\x4E3A\x961F\x957F",(geo::kBtnPromote.x0+geo::kBtnPromote.x1)*0.5f,
+            b.Say(EDF_TR(L"★ 设为队长"),(geo::kBtnPromote.x0+geo::kBtnPromote.x1)*0.5f,
                   geo::kBtnPromote.y0+7,18,canPromote ? skin::kText : skin::kTextDim,ar::Align::centre,true);
             const bool canSync=u.squad.count>1;
             skin::Pill(&b.quads,geo::kBtnSyncColor,canSync ? uiskin::State::normal : uiskin::State::disable,false,canSync && hoverKnown_ && geo::kBtnSyncColor.Contains(hoverX_,hoverY_));
-            b.Say(L"\x5168\x961F\x5E94\x7528\x6B64\x914D\x8272",(geo::kBtnSyncColor.x0+geo::kBtnSyncColor.x1)*0.5f,
+            b.Say(EDF_TR(L"全队应用此配色"),(geo::kBtnSyncColor.x0+geo::kBtnSyncColor.x1)*0.5f,
                   geo::kBtnSyncColor.y0+7,18,canSync ? skin::kText : skin::kTextDim,ar::Align::centre,true);
 
             if(paletteField_>0){
                 // Visual 42-color Swatch Grid Picker
                 b.quads.Box(geo::kPaletteBox,0xF212151Cu);
                 detail::Frame(&b.quads,geo::kPaletteBox,skin::kCursor,2.f);
-                b.Say(paletteField_==1 ? L"\x9009\x62E9\x4E3B\x8272 (Esc \x5173\x95ED)"
-                                       : L"\x9009\x62E9\x526F\x8272 (Esc \x5173\x95ED)",
+                b.Say(paletteField_==1 ? EDF_TR(L"选择主色 (Esc 关闭)")
+                                       : EDF_TR(L"选择副色 (Esc 关闭)"),
                       geo::kPaletteBox.x0+14,geo::kPaletteBox.y0+10,20,skin::kCursor,ar::Align::left,true,600);
                 const rm::Menu* m=page_->MenuOf();
                 const int total=m ? m->palette.count+1 : 1;
@@ -518,7 +519,7 @@ private:
                     const std::int32_t col=idx==0 ? kStockColour : m->palette.rgb[idx-1];
                     if(idx==0){
                         skin::Cell(&b.quads,tr);
-                        b.Say(L"\x539F\x7248",(tr.x0+tr.x1)*0.5f,tr.y0+10,16,skin::kText,ar::Align::centre,true);
+                        b.Say(EDF_TR(L"原版"),(tr.x0+tr.x1)*0.5f,tr.y0+10,16,skin::kText,ar::Align::centre,true);
                     }else{
                         b.quads.Box(tr,rm::Rgba(col));
                     }

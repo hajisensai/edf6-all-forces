@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
+#include "i18n.h"
 
 namespace crew::armory::wview {
 namespace nav=crew::armory::nav;
@@ -245,10 +246,10 @@ public:
             b.Say(page_->SubName(i),(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(cur),Align::centre,cur,r.W()-10);
         }
         skin::Pill(&b.quads,geo::kModeWeapons,true,true,hovered(geo::kModeWeapons));
-        b.Say(L"\x6B66\x5668\x88C5\x5907",(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+9,19,
+        b.Say(EDF_TR(L"武器装备"),(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+9,19,
               skin::TextOn(true),Align::centre,true,geo::kModeWeapons.W()-10);
         skin::Pill(&b.quads,geo::kModeLook,false,false,hovered(geo::kModeLook));
-        b.Say(L"\x5916\x89C2\x4E0E\x914D\x8272",(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
+        b.Say(EDF_TR(L"外观与配色"),(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
               skin::TextOn(false),Align::centre,false,geo::kModeLook.W()-10);
 
         // Left: rotatable 3D preview panel
@@ -273,13 +274,13 @@ public:
                   geo::kPreviewPanel.W()-56);
         }
         if(shown){
-            static constexpr const wchar_t* kCamNames[rp::kCameraPresetCount]={
-                L"\x81EA\x7531",L"\x6B63\x9762",L"\x4FA7\x9762",L"\x4FEF\x89C6",L"\x7279\x5199"};
+            static constexpr hudtext::Tx kCamNames[rp::kCameraPresetCount]={hudtext::Tx::spCamFree,hudtext::Tx::spCamFront,
+                hudtext::Tx::spCamSide,hudtext::Tx::spCamTop,hudtext::Tx::spCamClose};
             for(int c=0;c<rp::kCameraPresetCount;++c){
                 const skin::Rect r=geo::CamBtn(c);
                 const bool on=c==camPreset_;
                 skin::Pill(&b.quads,r,on,on,hovered(r));
-                b.Say(kCamNames[c],(r.x0+r.x1)*0.5f,r.y0+7,16,skin::TextOn(on),Align::centre,on,r.W()-8);
+                b.Say(hudtext::Tr(kCamNames[c]),(r.x0+r.x1)*0.5f,r.y0+7,16,skin::TextOn(on),Align::centre,on,r.W()-8);
             }
         }
 
@@ -322,7 +323,7 @@ public:
             const std::wstring& q=page_->Search();
             wchar_t shownQ[kTextMost]{};
             const bool empty=q.empty() && !page_->Typing();
-            CopyText(shownQ,kTextMost,empty ? L"/ \x641C\x7D22\x6B66\x5668..." : (q+(page_->Typing() ? L"_" : L"")).c_str());
+            CopyText(shownQ,kTextMost,empty ? EDF_TR(L"/ 搜索武器...") : (q+(page_->Typing() ? L"_" : L"")).c_str());
             b.Say(shownQ,geo::kSearch.x0+12,geo::kSearch.y0+8,19,empty ? skin::kTextDim : skin::kText,Align::left,false,
                   geo::kSearch.W()-24);
             if(!q.empty()){
@@ -537,7 +538,7 @@ private:
                 v+=L" \x2192 ";
                 v+=d.candidate ? *d.candidate : L"\x2014";
                 const wchar_t* mark=!(d.equipped && d.candidate) ? L"" : d.better>0 ? L" \x25B2" : d.better<0 ? L" \x25BC" :
-                                    *d.equipped==*d.candidate ? L" \xFF1D" : L"";
+                                    *d.equipped==*d.candidate ? L" ＝" : L"";
                 v+=mark;
                 const std::uint32_t col=d.better>0 ? 0xFF6CC070u : d.better<0 ? kStatusWarn : skin::kText;
                 const std::uint32_t lblCol=(d.maxStar>0 && d.star>=d.maxStar) ? 0xFFF5C842u : skin::kTextDim;
@@ -548,7 +549,7 @@ private:
                 y+=44;
             }
             if(start+geo::kCompareRowsShown<total)
-                b.Say(L"\x25BC \x6EDA\x8F6E\x67E5\x770B\x66F4\x591A\x5C5E\x6027",(p.x0+p.x1)*0.5f,geo::kEquip.y0-58,15,
+                b.Say(EDF_TR(L"▼ 滚轮查看更多属性"),(p.x0+p.x1)*0.5f,geo::kEquip.y0-58,15,
                       skin::kTextDim,Align::centre);
             if(Refused(*ln))b.SayWrapped(Reason(*ln),x,geo::kEquip.y0-42,18,kStatusWarn,w,20,2,true);
         }

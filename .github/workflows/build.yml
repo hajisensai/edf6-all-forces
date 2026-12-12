@@ -86,6 +86,10 @@ jobs:
           if ($LASTEXITCODE) { Write-Error 'src/calls.inc / sortie_pass.inc / barrage_kind.inc is stale: run python tools/gen_calls.py and commit it'; exit 1 }
           python tools/gen_config.py --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # src/i18n_languages.inc / src/i18n_catalog.inc from i18n/*.json and the sources' T( / N_( msgids; every C++ msgid
+          # has its English, every translation keeps its msgid's printf conversions (docs/i18n.md).
+          python tools/gen_i18n.py --check
+          if ($LASTEXITCODE) { Write-Error 'i18n is stale or incomplete: see the FAIL lines, run python tools/gen_i18n.py and commit it (docs/i18n.md)'; exit 1 }
           python tools/gen_stores.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git diff --exit-code -- src/stores.inc

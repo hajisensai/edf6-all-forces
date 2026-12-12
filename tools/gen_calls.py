@@ -60,7 +60,7 @@ def _strike(c: calls.Call) -> str:
     barrage = calls.BARRAGE_KINDS.index(c.barrage) if c.brings == 'barrage' else -1
     key = c.id[len(calls.ID_PREFIX):]
     return (f'    {{StrikeKind::{c.brings},{barrage},{_float(c.damage)},{c.pt}u,"{c.log}",{_wstr(key)},'
-            f'{_wstr(calls.call_name(c, "SC"))}}},')
+            f'N_({_wstr(calls.call_name(c, "SC"))})}},')
 
 
 def _row(c: calls.Call) -> str:
@@ -80,9 +80,9 @@ def render() -> str:
         *[_call(c) for c in calls.FLOWN],
         '};',
         'constexpr int kCallCount=static_cast<int>(sizeof(kCalls)/sizeof(kCalls[0]));',
-        '// kCalls\' names on the in-mission pick\'s banner (the SC names the weapons carry).',
+        '// kCalls\' names on the in-mission pick\'s banner (the SC names the weapons carry; N_ marks them for src/i18n.h, shown through i18n::Tr).',
         'const wchar_t* const kCallLabels[]={',
-        *[f'    {_wstr(calls.call_name(c, "SC"))},' for c in calls.FLOWN],
+        *[f'    N_({_wstr(calls.call_name(c, "SC"))}),' for c in calls.FLOWN],
         '};',
         'static_assert(sizeof(kCallLabels)/sizeof(kCallLabels[0])==kCallCount,"a label per call");',
         '// Every live weapon row tools/call_weapons.py installs (vehicle requests, thrown drones, guns): its id, weapon SGO, '

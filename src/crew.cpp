@@ -40,6 +40,7 @@
 #include "subcarrier.h"
 #include "core.h"
 #include "vhud.h"
+#include "hud.h"
 #include "npcai.h"
 #include "support_call.h"
 #include "transport.h"
@@ -919,6 +920,7 @@ void PerfTick() noexcept {
 void SharedFrameTick() noexcept {
     if(tickFrame==GameFrame())return;
     tickFrame=GameFrame();
+    UseTextLanguage();   // the words follow the language setting / the game's options (docs/i18n.md)
     PerfTick();
     const auto& cfg=Cfg();
     const bool timed=cfg.debug && cfg.perfProbe;

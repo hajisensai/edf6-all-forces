@@ -66,6 +66,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "i18n.h"
 
 namespace crew {
 namespace {
@@ -2259,10 +2260,10 @@ void NetPartIn(void* part,Part& p) noexcept {
 
 void NetForget(void* part) noexcept { partNets.erase(part); }
 // ---- player control: semantic commands feed the existing hull/part machines -------------------------
-const wchar_t* const controlNames301[]={L"立即停止旋转",L"缓慢停止旋转",L"恢复缓慢旋转",
- L"展开主炮",L"收起主炮",L"主炮持续攻击",L"主炮停止攻击",L"主炮单次扫射",
- L"展开中型炮",L"停用中型炮",L"中型炮持续攻击",L"中型炮停止攻击",L"中型炮强化",
- L"展开炮台面板",L"停用炮台面板",L"面板持续攻击",L"面板停止攻击",L"面板强化"};
+const wchar_t* const controlNames301[]={N_(L"立即停止旋转"),N_(L"缓慢停止旋转"),N_(L"恢复缓慢旋转"),
+ N_(L"展开主炮"),N_(L"收起主炮"),N_(L"主炮持续攻击"),N_(L"主炮停止攻击"),N_(L"主炮单次扫射"),
+ N_(L"展开中型炮"),N_(L"停用中型炮"),N_(L"中型炮持续攻击"),N_(L"中型炮停止攻击"),N_(L"中型炮强化"),
+ N_(L"展开炮台面板"),N_(L"停用炮台面板"),N_(L"面板持续攻击"),N_(L"面板停止攻击"),N_(L"面板强化")};
 bool CombatPart301(const Part& p) noexcept {
     const Hull* h=HullOf(p.hull);
     return h && !h->dead && !p.statik && !p.dead && !p.gone && p.group!=kCover && Live(p.hull) && HullAlive(p.hull);
@@ -2278,21 +2279,22 @@ unsigned ControlAbilities301(const void* object,enemy_control::Ability* out,unsi
     if(h) {
         const auto hasGroup=[&](int group) {for(void* child:h->parts)if(const Part* q=PartOf(child);q && q->group==group && !q->dead && !q->gone && !q->statik)return true;return false;};
         for(unsigned a=0;a<18;++a)mother_control::Ability(out,cap,count++,mother_control::Id301(a),controlNames301[a],a<3 || (a!=12 && a!=17 && hasGroup(a<8 ? kBigCannon : a<13 ? kCannon : kPanel)));
-        mother_control::Ability(out,cap,count++,mother_control::Id301(19),L"中型炮单次蓄力发射",hasGroup(kCannon));
-        mother_control::Ability(out,cap,count++,mother_control::Id301(20),L"切换中型炮束流攻击",hasGroup(kCannon));
-        mother_control::Ability(out,cap,count++,mother_control::Id301(21),L"炮台面板单次发射",hasGroup(kPanel));
+        mother_control::Ability(out,cap,count++,mother_control::Id301(19),N_(L"中型炮单次蓄力发射"),hasGroup(kCannon));
+        mother_control::Ability(out,cap,count++,mother_control::Id301(20),N_(L"切换中型炮束流攻击"),hasGroup(kCannon));
+        mother_control::Ability(out,cap,count++,mother_control::Id301(21),N_(L"炮台面板单次发射"),hasGroup(kPanel));
         for(void* child:h->parts)if(const Part* q=PartOf(child);q && q->group==kHatch && !q->gone) {
-            wchar_t name[96];std::swprintf(name,96,L"发进舱 %d：召唤任务配置的敌人",q->index+1);
+            const wchar_t* const name=N_(L"发进舱 %d：召唤任务配置的敌人");   // the format is the msgid; shown with its number
             mother_control::Ability(out,cap,count++,mother_control::Id301(mother_control::kSummon,static_cast<unsigned>(q->index)),name,q->configuredOnce && q->configured.path[0]!=0 && q->configured.count>0 &&
-                mother_control::SpawnWave::CanPrepare(ObjRef::Of(child),q->configured.path,static_cast<unsigned>(q->configured.count)));
+                mother_control::SpawnWave::CanPrepare(ObjRef::Of(child),q->configured.path,static_cast<unsigned>(q->configured.count)),
+                q->index+1);
         }
     } else if(p && CombatPart301(*p)) {
-        if(p->group==kHatch)mother_control::Ability(out,cap,count++,mother_control::Id301(mother_control::kSummon,static_cast<unsigned>(p->index)),L"召唤任务配置的敌人",p->configuredOnce && p->configured.path[0]!=0 && p->configured.count>0 &&
+        if(p->group==kHatch)mother_control::Ability(out,cap,count++,mother_control::Id301(mother_control::kSummon,static_cast<unsigned>(p->index)),N_(L"召唤任务配置的敌人"),p->configuredOnce && p->configured.path[0]!=0 && p->configured.count>0 &&
             mother_control::SpawnWave::CanPrepare(ObjRef::Of(o),p->configured.path,static_cast<unsigned>(p->configured.count)));
         else { const unsigned first=p->group==kBigCannon ? 3u : p->group==kCannon ? 8u : 13u;
             for(unsigned a=first;a<first+5;++a)mother_control::Ability(out,cap,count++,mother_control::Id301(a),controlNames301[a],a!=12 && a!=17);
-            if(p->group==kCannon) {mother_control::Ability(out,cap,count++,mother_control::Id301(19),L"单次蓄力发射");mother_control::Ability(out,cap,count++,mother_control::Id301(20),L"切换束流攻击");}
-            if(p->group==kPanel)mother_control::Ability(out,cap,count++,mother_control::Id301(21),L"单次发射"); }
+            if(p->group==kCannon) {mother_control::Ability(out,cap,count++,mother_control::Id301(19),N_(L"单次蓄力发射"));mother_control::Ability(out,cap,count++,mother_control::Id301(20),N_(L"切换束流攻击"));}
+            if(p->group==kPanel)mother_control::Ability(out,cap,count++,mother_control::Id301(21),N_(L"单次发射")); }
     }
     return count;
 }
@@ -2560,7 +2562,7 @@ void LiveSetRagdollLayer(void* ragdoll,int layer) noexcept {
 }  // namespace edf41layer
 
 const EnemyControlAdapter& Edf41Mother301ControlAdapter() noexcept {
-    static const EnemyControlAdapter adapter{"EDF4.1 母舰",&ControlMatch301,&ControlAbilities301,&ControlHash301,&ControlBegin301,&ControlApply301,&ControlRestore301,&ControlNetwork301,&ControlPvpHooks301};return adapter;
+    static const EnemyControlAdapter adapter{"EDF4.1 母舰",&ControlMatch301,&ControlAbilities301,&ControlHash301,&ControlBegin301,&ControlApply301,&ControlRestore301,&ControlNetwork301,&ControlPvpHooks301,N_(L"EDF4.1 母舰")};return adapter;
 }
 
 bool InstallEdf41Mother() noexcept {

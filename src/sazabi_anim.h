@@ -49,7 +49,7 @@ inline M3 Basis(V3 axis,V3 ref) {
     const V3 c=VCross(r,a);
     return {{r.x,r.y,r.z, a.x,a.y,a.z, c.x,c.y,c.z}};
 }
-inline M3 Turn(V3 axis0,V3 ref0,V3 axis1,V3 ref1) { return Mul(T(Basis(axis0,ref0)),Basis(axis1,ref1)); }
+inline M3 Turn(V3 axis0,V3 ref0,V3 axis1,V3 ref1) { return Mul(Transposed(Basis(axis0,ref0)),Basis(axis1,ref1)); }
 // The rotation whose +z is `fwd` and whose +y is as near `up` as that allows (the hand's: +z the rifle's barrel and the
 // tomahawk's edge, +y the rifle's top and the tomahawk's handle toward its blade).
 inline M3 Orient(V3 fwd,V3 up) {
@@ -62,7 +62,7 @@ inline M3 Orient(V3 fwd,V3 up) {
 // The turn `ang` about unit `k` (right-handed), row-vector form.
 inline M3 AxisAngle(V3 k,float ang) {
     const float c=std::cos(ang),s=std::sin(ang),t=1.0f-c;
-    return T(M3{{c+t*k.x*k.x,t*k.x*k.y-s*k.z,t*k.x*k.z+s*k.y,
+    return Transposed(M3{{c+t*k.x*k.x,t*k.x*k.y-s*k.z,t*k.x*k.z+s*k.y,
                  t*k.y*k.x+s*k.z,c+t*k.y*k.y,t*k.y*k.z-s*k.x,
                  t*k.z*k.x-s*k.y,t*k.z*k.y+s*k.x,c+t*k.z*k.z}});
 }
@@ -70,7 +70,7 @@ inline M3 AxisAngle(V3 k,float ang) {
 inline M3 RotLerp(const M3& a,const M3& b,float t) {
     if(t<=0.0f)return a;
     if(t>=1.0f)return b;
-    const M3 d=Mul(T(a),b);   // a then d is b
+    const M3 d=Mul(Transposed(a),b);   // a then d is b
     const float cosA=Clamp((d.m[0]+d.m[4]+d.m[8]-1.0f)*0.5f,-1.0f,1.0f),ang=std::acos(cosA);
     const V3 axis={d.m[5]-d.m[7],d.m[6]-d.m[2],d.m[1]-d.m[3]};
     const float l=VLen(axis);
@@ -135,12 +135,12 @@ inline void SolveArm(const Rig& rig,int side,const ArmGoal& g,Pose* p) {
     const V3 u=VUnit(e-s),f=VUnit(w-e),u0=VUnit(e0-s0),f0=VUnit(w0-e0),front={0.0f,0.0f,1.0f};
     // the bend's side: where the forearm goes off the upper arm (straight: away from the pole, its limit)
     const V3 bend=VUnit(VPerp(f,u)+(-pole)*0.05f,-pole);
-    p->rot[up]=Mul(Turn(u0,front,u,bend),T(p->modelRot[kBones[up].parent]));
+    p->rot[up]=Mul(Turn(u0,front,u,bend),Transposed(p->modelRot[kBones[up].parent]));
     Finish(p);
     const V3 rollBind=side==0 ? ShieldNormal(rig) : V3{0.0f,1.0f,0.0f};
-    p->rot[fo]=Mul(Turn(f0,rollBind,f,g.roll),T(p->modelRot[up]));
+    p->rot[fo]=Mul(Turn(f0,rollBind,f,g.roll),Transposed(p->modelRot[up]));
     Finish(p);
-    p->rot[ha]=side==0 ? Ident() : Mul(g.hand,T(p->modelRot[fo]));
+    p->rot[ha]=side==0 ? Ident() : Mul(g.hand,Transposed(p->modelRot[fo]));
 }
 
 // ------------------------------------------------------------------------------------------ tuning
@@ -566,7 +566,7 @@ inline void Gait(const PoseInput& in,Pose* p) {
     for(int side=0;side<2;++side) {   // the foot flat as it stands (the ground's frame), its toe up while swung
         const int f=side==0 ? kFootL : kFootR;
         const M3 want=Mul(RotX(-p->footToe[side]*kDeg),p->footStand[side]);
-        p->rot[f]=Mul(RotLerp(p->modelRot[f],want,feet),T(p->modelRot[kBones[f].parent]));
+        p->rot[f]=Mul(RotLerp(p->modelRot[f],want,feet),Transposed(p->modelRot[kBones[f].parent]));
     }
 }
 
@@ -657,7 +657,7 @@ inline AxeAt AxeInHand(const Rig& rig,V3 wrist,const M3& hand) {
 }
 // The hand that takes the tomahawk where it is (its wrist and turn: the inverse of AxeInHand).
 inline ArmGoal GrabGoal(const Rig& rig,const AxeAt& axe,V3 pole) {
-    const M3 hand=Mul(T(Turn(AxeUp(rig),AxeEdge(rig),{0.0f,1.0f,0.0f},{0.0f,0.0f,1.0f})),axe.rot);
+    const M3 hand=Mul(Transposed(Turn(AxeUp(rig),AxeEdge(rig),{0.0f,1.0f,0.0f},{0.0f,0.0f,1.0f})),axe.rot);
     const V3 fist=axe.butt+Row(hand,1)*kAxeGrip;
     return HandGoal(fist-Times(Of(kFist),hand),pole,hand);
 }

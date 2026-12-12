@@ -1636,7 +1636,7 @@ void Place(Game& g,int row,bool pointOk,const float* point) noexcept {
     if(state==RowState::online){Note(g,L"%ls",Tr(Tx::placeOnline));return;}
     // A row not loaded yet (or still loading) goes on: its spawn queues the load and is made here once it is complete.
     if(e.sgo && state!=RowState::ready && state!=RowState::notPreloaded && state!=RowState::loading) {
-        Note(g,L"%ls%ls",e.name,Tr(state==RowState::missing ? Tx::placeMissing : state==RowState::broken ? Tx::placeBroken :
+        Note(g,L"%ls%ls",i18n::Tr(e.name),Tr(state==RowState::missing ? Tx::placeMissing : state==RowState::broken ? Tx::placeBroken :
                                     Tx::debugSpawnUnavailable));
         return;
     }
@@ -2075,7 +2075,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
         using hudtext::Tx;
         if(r.act==rangeplace::Act::armed) {
             Arm(g,false,Order::none,-1);   // no order or support armed with it
-            Note(g,hudtext::Tr(Tx::placeArmed),debugspawn::kEntries[r.row].name);
+            Note(g,hudtext::Tr(Tx::placeArmed),i18n::Tr(debugspawn::kEntries[r.row].name));
         } else if(r.act==rangeplace::Act::disarmed)Note(g,L"%ls",hudtext::Tr(Tx::placeStopped));
         else if(r.act==rangeplace::Act::place)placeAt=r.row;
         else if(r.act==rangeplace::Act::opened)Log("MAPCMD place panel open (category %d)",g.place.category);

@@ -73,30 +73,36 @@ def problem(app_dir: str) -> str | None:
     except OSError:
         return None
     except (ValueError, KeyError):
-        return tr(f'{REQUIRED} 损坏，请重新解压主包。', f'{REQUIRED} is damaged; unpack the main package again.')
+        return tr('{REQUIRED} 损坏，请重新解压主包。',
+                  '{REQUIRED} is damaged; unpack the main package again.').format(REQUIRED=REQUIRED)
     try:
         with open(os.path.join(part_dir(app_dir, 'models'), MANIFEST), encoding='utf-8-sig') as f:
             have = json.load(f)
     except (OSError, ValueError):
-        return tr(f'这个安装器需要模型包 {want}，但安装器旁的 models 文件夹里没有它。'
-                  f'请把“模型包”的全部 zip（分成几片的，每片都要）解压到安装器所在文件夹（合并进 models 和 edf41）后重试。',
-                  f'This installer needs model pack {want}, but the models folder beside it does not have it. Unpack every '
-                  'zip of the "model pack" (each part, when it is split) into the installer\'s folder (merging into models and '
-                  'edf41), then try again.')
+        return tr('这个安装器需要模型包 {want}，但安装器旁的 models 文件夹里没有它。请把“模型包”的全部 zip（分成几片的，'
+                  '每片都要）解压到安装器所在文件夹（合并进 models 和 edf41）后重试。',
+                  'This installer needs model pack {want}, but the models folder '
+                  'beside it does not have it. Unpack every zip of the "model '
+                  'pack" (each part, when it is split) into the installer\'s '
+                  'folder (merging into models and edf41), then try again.').format(want=want)
     if not isinstance(have, dict) or have.get('version') != want:
         version = have.get('version') if isinstance(have, dict) else '?'
-        return tr(f'这个安装器需要模型包 {want}，但 models 文件夹是 {version}。'
-                  f'请解压对应版本“模型包”的全部 zip（每片都要）覆盖进 models 和 edf41 后重试。',
-                  f'This installer needs model pack {want}, but the models folder holds {version}. Unpack every zip (each '
-                  'part) of the matching "model pack" over models and edf41, then try again.')
+        return tr('这个安装器需要模型包 {want}，但 models 文件夹是 {version}。请解压对应版本“模型包”的全部 '
+                  'zip（每片都要）覆盖进 models 和 edf41 后重试。',
+                  'This installer needs model pack {want}, but the models folder '
+                  'holds {version}. Unpack every zip (each part) of the matching '
+                  '"model pack" over models and edf41, then try again.').format(want=want, version=version)
     files = have.get('files') if isinstance(have, dict) else None
     if not isinstance(files, dict) or any(str(rel).partition('/')[0] not in PARTS for rel in files):
-        return tr(f'模型包 {want} 的 {MANIFEST} 损坏，请重新解压“模型包”的全部 zip。',
-                  f'The {MANIFEST} of model pack {want} is damaged; unpack every zip of the "model pack" again.')
+        return tr('模型包 {want} 的 {MANIFEST} 损坏，请重新解压“模型包”的全部 zip。',
+                  'The {MANIFEST} of model pack {want} is damaged; unpack every '
+                  'zip of the "model pack" again.').format(want=want, MANIFEST=MANIFEST)
     for rel, size in files.items():
         p = path_of(app_dir, rel)
         if not os.path.isfile(p) or os.path.getsize(p) != size:
-            return tr(f'模型包 {want} 不完整（{rel} 缺失或大小不对）。模型包分成几片时每片都要解压，请重新解压“模型包”的全部 zip。',
-                      f'Model pack {want} is incomplete ({rel} missing or of the wrong size). When the pack is split, every '
-                      'part must be unpacked; unpack every zip of the "model pack" again.')
+            return tr('模型包 {want} 不完整（{rel} 缺失或大小不对）。模型包分成几片时每片都要解压，请重新解压“模型包”的全部 '
+                      'zip。',
+                      'Model pack {want} is incomplete ({rel} missing or of the '
+                      'wrong size). When the pack is split, every part must be '
+                      'unpacked; unpack every zip of the "model pack" again.').format(want=want, rel=rel)
     return None

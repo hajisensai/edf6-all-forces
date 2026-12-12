@@ -48,7 +48,7 @@ def refused(fn, *args) -> bool:
 
 
 header = read('src/support_loadout.h')
-kinds = re.findall(r'\{SupportWeapon::(\w+),L"(\w+)",L"([^"]+)"\}', header)
+kinds = re.findall(r'\{SupportWeapon::(\w+),L"(\w+)",(?:N_\()?L"([^"]+)"\)?\}', header)
 check([(n, label) for _, n, label in kinds] == [(n, label) for n, label, _ in sl.KINDS], 'kind names and labels equal the plugin\'s')
 check([n for _, n, _ in kinds][:5] == [n for n, _ in sc.WEAPONS], 'the Rangers\' kind names are the ini weapons\'')
 bodies = re.findall(r'L"app:/object/(\w+)\.sgo",L"app:/object/(\w+)\.sgo"', read('src/support_soldier.cpp'))
@@ -80,7 +80,7 @@ check(refused(sl.parse_preset, 'xminfantry@1E3A8A', 12) and refused(sl.parse_pre
 check(sl.decode_name('EDF6VC_NPC_XMINFANTRY_1E3A8A_X.SGO') is None, 'no variant file is decoded for xminfantry')
 check(refused(sl.soldier_file, None, 'xminfantry', False, (0x1E3A8A, -1)), 'no variant SGO is generated for xminfantry (no template is read)')
 check(sl.wanted_files('[VehicleCrew]\r\nSupportPreset_SQUAD=xminfantry*4\r\n') == [], 'a preset of xminfantry wants no generated file')
-stores = re.findall(r'\{(\d+),L"(\w+)",L"([^"]+)",LoadRole::(\w+),(true|false),(true|false)\}', header)
+stores = re.findall(r'\{(\d+),L"(\w+)",(?:N_\()?L"([^"]+)"\)?,LoadRole::(\w+),(true|false),(true|false)\}', header)
 check([(int(c), n, label, role, j == 'true', t == 'true') for c, n, label, role, j, t in stores] == list(sl.LOAD_STORES),
       'pylon stores equal the plugin\'s')
 check(re.search(r'kRoundCounts\[16\]=\{([^}]*)\}', header).group(1).split(',') == [str(n) for n in sl.ROUND_COUNTS],
@@ -280,7 +280,7 @@ check(re.search(r'SupportPreset_[A-Z_]+=[a-z]', shipped) and re.search(r'Support
 
 # Crew colours (stage 5; docs/feature-2026-10-12-room-loadout-menu.md): the same keys, grammar, files and editor rows.
 menu = read('src/room_menu.h')
-crew_specs = re.findall(r'\{(L"[A-Z_]*"|kCrewMissionKey),L"[^"]+",\d+,true\}', menu)
+crew_specs = re.findall(r'\{(L"[A-Z_]*"|kCrewMissionKey),(?:N_\()?L"[^"]+"\)?,\d+,true\}', menu)
 check([s[2:-1] if s.startswith('L"') else sl.MISSION for s in crew_specs] == list(sl.CREW_KEYS),
       'the crews the in-game menu lists are the installer menu 8 ones, in its order')
 check('kCrewMissionKey=L"' + sl.MISSION + '"' in header and

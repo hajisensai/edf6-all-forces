@@ -38,6 +38,7 @@ import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
+from i18n import tr  # noqa: E402
 
 OWNER = 'roomui'   # pylib/ledger.py OWNERS
 LAYOUTS = ('LYT_HUIONLINEROOM.SGO', 'LYT_HUIHQMAIN.SGO')   # Root.cpk UI/<name> -> Mods/UI/<name>
@@ -181,19 +182,21 @@ def main(argv: list[str]) -> int:
     if '--remove' in argv:
         deleted, kept = remove(root)
         for path in deleted:
-            print('删除', path)
+            print(tr('删除', 'Deleted'), path)
         for path in kept:
-            print('保留（已被别人改过）', path)
+            print(tr('保留（已被别人改过）', 'Kept (changed by someone else)'), path)
         return 0
     written, skipped, deleted, kept = install(root, build(root))
     for path in written:
-        print('写入', path)
+        print(tr('写入', 'Writing'), path)
     for path in skipped:
-        print('跳过（别的 mod 的布局，保持原样；这个画面里没有「整备」按钮）', path)
+        print(tr('跳过（别的 mod 的布局，保持原样；这个画面里没有「整备」按钮）',
+                 'Skipped (another mod\'s layout, left as it is; this screen has no "Loadout" button)'), path)
     for path in deleted:
-        print('删除（旧版战前配置菜单的文件，已不再使用）', path)
+        print(tr('删除（旧版战前配置菜单的文件，已不再使用）', 'Deleted (a file of the old pre-mission menu, no longer used)'), path)
     for path in kept:
-        print('保留（旧版战前配置菜单的文件，已被别人改过）', path)
+        print(tr('保留（旧版战前配置菜单的文件，已被别人改过）',
+                 'Kept (a file of the old pre-mission menu, changed by someone else)'), path)
     return 0
 
 

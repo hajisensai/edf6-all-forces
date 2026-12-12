@@ -11,6 +11,7 @@
 #include "netprobe.h"
 #include "mapcmd.h"
 #include "map_signal.h"
+#include "i18n.h"
 namespace crew {
 namespace {
 command_net::Session commands;
@@ -70,7 +71,7 @@ void Execute(void*,const char* sender,const command_net::Request& request,comman
 }
 bool Speaks(void*,const char* puid,const unsigned char* requester) noexcept {return SenderIsPlayer(requester,puid);}
 void Backend() noexcept {commands.Configure({nullptr,&Send,executor ? &Execute : nullptr,&Speaks});}
-void Note(wchar_t* note,std::size_t count,const wchar_t* text) noexcept {if(note && count)swprintf_s(note,count,L"%ls",text);}
+void Note(wchar_t* note,std::size_t count,const wchar_t* text) noexcept {if(note && count)_snwprintf_s(note,count,_TRUNCATE,L"%ls",text);}
 // An object's reference for a request (net_object_ref.h): a unit, an NPC, by its NetId (`native`); the focus by whatever
 // it is (a player by its slot).
 bool Id(const ObjRef& ref,unsigned char* id,bool native) noexcept {
@@ -137,27 +138,27 @@ std::uint32_t SubmitMapCommand(const ObjRef& requester,const ObjRef* units,unsig
     const mapcmd::Command& command,const ObjRef& focus,wchar_t* note,std::size_t noteSize,
     const std::uint32_t* formationSlots,std::uint32_t formationTotal,bool queued) noexcept {
     SupportNetTick();
-    if(!commands.Ready()) {Note(note,noteSize,L"开房者尚未启用联机 NPC 指挥，请确认版本并等待本关同步");return 0;}
-    if(!units || !count || count>kCommandNetUnits) {Note(note,noteSize,L"请选择 1～16 个 NPC 小队，超出数量不会截断执行");return 0;}
+    if(!commands.Ready()) {Note(note,noteSize,EDF_TR(L"开房者尚未启用联机 NPC 指挥，请确认版本并等待本关同步"));return 0;}
+    if(!units || !count || count>kCommandNetUnits) {Note(note,noteSize,EDF_TR(L"请选择 1～16 个 NPC 小队，超出数量不会截断执行"));return 0;}
     command_net::Request request;request.count=count;request.command=command;request.flags=queued ? command_net::kQueued : 0u;
     if(formationSlots && formationTotal) {
         request.formationTotal=formationTotal;std::memcpy(request.formationSlots,formationSlots,count*sizeof(std::uint32_t));
-    } else if(formationSlots || formationTotal) {Note(note,noteSize,L"守点阵形选择已失效，请重新选择");return 0;}
+    } else if(formationSlots || formationTotal) {Note(note,noteSize,EDF_TR(L"守点阵形选择已失效，请重新选择"));return 0;}
     // The requester by its mission slot (net_object_ref.h): a stock mission's player NetIds differ between machines.
-    if(!PlayerRequesterOf(requester,request.requester)) {Note(note,noteSize,L"当前玩家缺少有效的本关联机身份");return 0;}
+    if(!PlayerRequesterOf(requester,request.requester)) {Note(note,noteSize,EDF_TR(L"当前玩家缺少有效的本关联机身份"));return 0;}
     for(unsigned i=0;i<count;++i)if(!Id(units[i],request.units[i],true)) {
-        Note(note,noteSize,L"所选单位已失效或没有联机身份，请重新选择");return 0;
+        Note(note,noteSize,EDF_TR(L"所选单位已失效或没有联机身份，请重新选择"));return 0;
     }
     if(command.order==mapcmd::Order::focus && !Id(focus,request.focus,false)) {
-        Note(note,noteSize,L"攻击目标已失效或没有联机身份，请重新标记");return 0;
+        Note(note,noteSize,EDF_TR(L"攻击目标已失效或没有联机身份，请重新标记"));return 0;
     }
     if(command.order==mapcmd::Order::board && focus.obj && !Id(focus,request.focus,true)) {
-        Note(note,noteSize,L"要上的载具已失效或没有联机身份，请重新选择");return 0;
+        Note(note,noteSize,EDF_TR(L"要上的载具已失效或没有联机身份，请重新选择"));return 0;
     }
-    if(!command_net::ValidRequest(request)) {Note(note,noteSize,L"命令目标或单位选择无效");return 0;}
+    if(!command_net::ValidRequest(request)) {Note(note,noteSize,EDF_TR(L"命令目标或单位选择无效"));return 0;}
     const auto id=commands.Submit(request,localPuid,GetTickCount64());
-    if(!id){Note(note,noteSize,L"上一条指挥请求仍在等待开房者结果");return 0;}
-    Note(note,noteSize,commands.Result().state==CommandNetworkState::pending ? L"已请求开房者执行，等待真实指挥结果" : L"指挥请求已有结果");
+    if(!id){Note(note,noteSize,EDF_TR(L"上一条指挥请求仍在等待开房者结果"));return 0;}
+    Note(note,noteSize,commands.Result().state==CommandNetworkState::pending ? EDF_TR(L"已请求开房者执行，等待真实指挥结果") : EDF_TR(L"指挥请求已有结果"));
     return id;
 }
 } // namespace crew

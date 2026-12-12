@@ -357,6 +357,13 @@ def cmpl_binary() -> list[str]:
     return ['--add-binary', f'{CMPL_DLL}{os.pathsep}.']
 
 
+def i18n_data() -> list[str]:
+    """PyInstaller's --add-data for i18n/ (languages.json and every language's pack): pylib/i18n.py reads them from
+    _MEIPASS/i18n in both exes (the languages a --lang / EDF6_LANG may name, the texts of the languages besides Chinese
+    and English)."""
+    return ['--add-data', f'{os.path.join(ROOT, "i18n")}{os.pathsep}i18n']
+
+
 def project_paths() -> list[str]:
     """One unambiguous module namespace for both freezers and cached recipes."""
     import buildcache
@@ -376,6 +383,7 @@ def generator_cmd(work: str | None = None) -> list[str]:
     for mod in GENERATOR_EXCLUDES:
         cmd += ['--exclude-module', mod]
     cmd += cmpl_binary()
+    cmd += i18n_data()
     cmd.append(os.path.join(ROOT, 'tools', 'loadout_generator.py'))
     return cmd
 
@@ -431,6 +439,7 @@ def build_exe(name: str, generator: str | None = None) -> str:
     cmd += ['--add-data', f'{info}{seps}plugin']
     cmd += ['--add-data', f'{asset_index}{seps}plugin']
     cmd += cmpl_binary()
+    cmd += i18n_data()
     cmd += ['--add-data', f'{recipes}{seps}plugin']
     if generator:   # beside the plugin files: installer.generator_source finds it there
         cmd += ['--add-data', f'{generator}{seps}plugin']

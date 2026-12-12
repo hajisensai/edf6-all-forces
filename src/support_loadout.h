@@ -42,23 +42,24 @@
 #include <cstdint>
 #include <cwchar>
 #include <cwctype>
+#include "i18n.h"   // N_ marks the texts; Say translates them
 
 namespace crew {
 struct SupportKindName { SupportWeapon kind; const wchar_t* name; const wchar_t* label; };
 // The ini spelling and the editor's label of every kind, SupportWeapon order. The Rangers' names are the ini weapons'
 // (support_config.cpp kWeaponNames) so a preset reads like the older weapon keys.
 inline constexpr SupportKindName kSupportKindNames[]={
-    {SupportWeapon::rifle,L"rifle",L"突击兵·步枪"},{SupportWeapon::flame,L"flame",L"突击兵·火焰"},
-    {SupportWeapon::rocket,L"rocket",L"突击兵·火箭"},{SupportWeapon::shotgun,L"shotgun",L"突击兵·霰弹"},
-    {SupportWeapon::sniper,L"sniper",L"突击兵·狙击"},
-    {SupportWeapon::wingLance,L"lance",L"飞翼潜行兵·长矛"},{SupportWeapon::wingLaser,L"laser",L"飞翼潜行兵·激光"},
-    {SupportWeapon::wingMonster,L"monster",L"飞翼潜行兵·狙击"},{SupportWeapon::wingIzuna,L"izuna",L"飞翼潜行兵·雷链"},
-    {SupportWeapon::wingThunderBow,L"thunderbow",L"飞翼潜行兵·雷弓"},
-    {SupportWeapon::fencerCannon,L"cannon",L"剑兵·重炮"},{SupportWeapon::fencerMiddleCannon,L"midcannon",L"剑兵·中炮"},
-    {SupportWeapon::fencerPileBanker,L"pilebanker",L"剑兵·打桩"},{SupportWeapon::fencerShotgun,L"fshotgun",L"剑兵·霰弹"},
-    {SupportWeapon::xmInfantry,L"xminfantry",L"X-Morph 步兵"},
-    {SupportWeapon::zwVehicler,L"zwvehicler",L"载具手"},{SupportWeapon::zwRuneBlade,L"zwruneblade",L"刻印剑士"},
-    {SupportWeapon::airRaider,L"airraider",L"空袭兵"},
+    {SupportWeapon::rifle,L"rifle",N_(L"突击兵·步枪")},{SupportWeapon::flame,L"flame",N_(L"突击兵·火焰")},
+    {SupportWeapon::rocket,L"rocket",N_(L"突击兵·火箭")},{SupportWeapon::shotgun,L"shotgun",N_(L"突击兵·霰弹")},
+    {SupportWeapon::sniper,L"sniper",N_(L"突击兵·狙击")},
+    {SupportWeapon::wingLance,L"lance",N_(L"飞翼潜行兵·长矛")},{SupportWeapon::wingLaser,L"laser",N_(L"飞翼潜行兵·激光")},
+    {SupportWeapon::wingMonster,L"monster",N_(L"飞翼潜行兵·狙击")},{SupportWeapon::wingIzuna,L"izuna",N_(L"飞翼潜行兵·雷链")},
+    {SupportWeapon::wingThunderBow,L"thunderbow",N_(L"飞翼潜行兵·雷弓")},
+    {SupportWeapon::fencerCannon,L"cannon",N_(L"剑兵·重炮")},{SupportWeapon::fencerMiddleCannon,L"midcannon",N_(L"剑兵·中炮")},
+    {SupportWeapon::fencerPileBanker,L"pilebanker",N_(L"剑兵·打桩")},{SupportWeapon::fencerShotgun,L"fshotgun",N_(L"剑兵·霰弹")},
+    {SupportWeapon::xmInfantry,L"xminfantry",N_(L"X-Morph 步兵")},
+    {SupportWeapon::zwVehicler,L"zwvehicler",N_(L"载具手")},{SupportWeapon::zwRuneBlade,L"zwruneblade",N_(L"刻印剑士")},
+    {SupportWeapon::airRaider,L"airraider",N_(L"空袭兵")},
 };
 static_assert(sizeof(kSupportKindNames)/sizeof(kSupportKindNames[0])==static_cast<std::size_t>(kSupportWeaponCount),
               "one name per soldier kind");
@@ -132,6 +133,7 @@ inline bool Count(const wchar_t* a,const wchar_t* b,int most,int* out) noexcept 
 }
 inline void Say(wchar_t* why,std::size_t capacity,const wchar_t* text,const wchar_t* a=nullptr,const wchar_t* b=nullptr) noexcept {
     if(!why || !capacity)return;
+    text=i18n::Tr(text);
     std::size_t n=0;
     for(;*text && n+1<capacity;++text)why[n++]=*text;
     if(a)for(;a<b && n+1<capacity;++a)why[n++]=*a;
@@ -178,49 +180,49 @@ inline bool ParseSupportPreset(const wchar_t* text,int seatCount,SupportPreset* 
         const wchar_t* hash=Find(a,plus,L'#');
         const wchar_t* at=Find(a,hash,L'@');
         SupportWeapon kind;
-        if(!ParseSupportKind(a,at,&kind)){Say(why,whyCapacity,L"未知兵种：",a,at);return false;}
+        if(!ParseSupportKind(a,at,&kind)){Say(why,whyCapacity,N_(L"未知兵种："),a,at);return false;}
         // A kind whose bodies this install lacks (support_call.h SupportKindInstalled: the X-Morph model pack) is never
         // composed: the value is refused whole, the reason named, like any other fault.
-        if(!SupportKindInstalled(kind)){Say(why,whyCapacity,L"该兵种未安装（缺少它的模型文件）：",a,at);return false;}
+        if(!SupportKindInstalled(kind)){Say(why,whyCapacity,N_(L"该兵种未安装（缺少它的模型文件）："),a,at);return false;}
         SupportLook look;
         if(!SupportKindHasLooks(kind) && (at<hash || plus<star)) {
-            Say(why,whyCapacity,L"该兵种没有涂装与背包：",a,star);return false;
+            Say(why,whyCapacity,N_(L"该兵种没有涂装与背包："),a,star);return false;
         }
         if(at<hash) {
             const wchar_t* colon=Find(at+1,hash,L':');
             if(!Colour(at+1,colon,&look.primary) || (colon<hash && !Colour(colon+1,hash,&look.secondary))) {
-                Say(why,whyCapacity,L"颜色应为 @RRGGBB 或 @RRGGBB:RRGGBB（X = 原色）：",at,hash);return false;
+                Say(why,whyCapacity,N_(L"颜色应为 @RRGGBB 或 @RRGGBB:RRGGBB（X = 原色）："),at,hash);return false;
             }
         }
         FencerHands hands;
         if(hash<plus) {
-            if(!npctier::FencerKind(kind)){Say(why,whyCapacity,L"只有剑兵能指定左右手武器：",hash,plus);return false;}
+            if(!npctier::FencerKind(kind)){Say(why,whyCapacity,N_(L"只有剑兵能指定左右手武器："),hash,plus);return false;}
             const wchar_t* colon=Find(hash+1,plus,L':');
             if(colon==plus || !RowId(hash+1,colon,&hands.right) || !RowId(colon+1,plus,&hands.left)) {
-                Say(why,whyCapacity,L"左右手应为 #右手行号:左手行号（武器表行号）：",hash,plus);return false;
+                Say(why,whyCapacity,N_(L"左右手应为 #右手行号:左手行号（武器表行号）："),hash,plus);return false;
             }
-            if(!HandsFit(hands,kind)){Say(why,whyCapacity,L"不是剑兵的手持武器（武器表 200-205 类）：",hash,plus);return false;}
+            if(!HandsFit(hands,kind)){Say(why,whyCapacity,N_(L"不是剑兵的手持武器（武器表 200-205 类）："),hash,plus);return false;}
         }
         if(plus<star) {
             const wchar_t *pa=plus+1,*pb=star;Trim(pa,pb);
             const PackWeapon* pack=PackNamed(pa,pb);
-            if(!pack){Say(why,whyCapacity,L"未知或不支持的背包武器：",pa,pb);return false;}
+            if(!pack){Say(why,whyCapacity,N_(L"未知或不支持的背包武器："),pa,pb);return false;}
             if(!PackFits(pack->code,SupportSoldierClass(kind))) {
-                Say(why,whyCapacity,SupportSoldierClass(kind)==2 ? L"剑兵没有背包武器：" : L"背包武器与兵种不符：",pa,pb);
+                Say(why,whyCapacity,SupportSoldierClass(kind)==2 ? N_(L"剑兵没有背包武器：") : N_(L"背包武器与兵种不符："),pa,pb);
                 return false;
             }
             look.pack=pack->code;
         }
         int n=1;
-        if(star<b && !Count(star+1,b,kSupportLoadoutMost,&n)){Say(why,whyCapacity,L"人数应为 *1 到 *12：",star,b);return false;}
-        if(p.count+n>kSupportLoadoutMost){Say(why,whyCapacity,L"超过 12 人");return false;}
+        if(star<b && !Count(star+1,b,kSupportLoadoutMost,&n)){Say(why,whyCapacity,N_(L"人数应为 *1 到 *12："),star,b);return false;}
+        if(p.count+n>kSupportLoadoutMost){Say(why,whyCapacity,N_(L"超过 12 人"));return false;}
         for(int i=0;i<n;++i){p.kind[p.count]=kind;p.look[p.count]=look;p.hands[p.count]=hands;++p.count;}
         return true;
     });
     if(parsed && p.count>0 && p.count>seatCount) {
         parsed=false;
-        if(seatCount<=0)Say(why,whyCapacity,L"该单位没有可编组的座位");
-        else Say(why,whyCapacity,L"人数超过该单位的座位数");
+        if(seatCount<=0)Say(why,whyCapacity,N_(L"该单位没有可编组的座位"));
+        else Say(why,whyCapacity,N_(L"人数超过该单位的座位数"));
     }
     if(out)*out=parsed ? p : SupportPreset{};
     return parsed;
@@ -283,7 +285,7 @@ inline bool ParseCrewColour(const wchar_t* text,CrewColour* out,wchar_t* why,std
         const wchar_t* colon=Find(a,b,L':');
         c.set=true;
         if(!Colour(a,colon,&c.look.primary) || (colon<b && !Colour(colon+1,b,&c.look.secondary))) {
-            parsed=false;Say(why,whyCapacity,L"乘员颜色应为 RRGGBB 或 RRGGBB:RRGGBB（X = 原色）：",a,b);
+            parsed=false;Say(why,whyCapacity,N_(L"乘员颜色应为 RRGGBB 或 RRGGBB:RRGGBB（X = 原色）："),a,b);
         }
     }
     if(out)*out=parsed ? c : CrewColour{};
@@ -305,16 +307,16 @@ enum class LoadRole : std::uint8_t { air, ground, bomb, rocket, gun };
 // store_burden.h HolderLoad, its rounds and the pylons they hang on; 2026-11-29, the user: 「算挂架，和载具统一」).
 struct LoadStore { std::uint8_t code; const wchar_t* name; const wchar_t* label; LoadRole role; bool jet,tank; };
 inline constexpr LoadStore kLoadStores[]={
-    {1,L"AAM_S",L"AIM-9X 近程空空导弹",LoadRole::air,true,false},
-    {2,L"AAM_M",L"AIM-120 中程空空导弹",LoadRole::air,true,false},
-    {3,L"AAM_L",L"AIM-54 远程空空导弹",LoadRole::air,true,false},
-    {4,L"AGM",L"AGM-65 空地导弹",LoadRole::ground,true,false},
-    {5,L"AGM_L",L"AGM-114 轻型空地导弹",LoadRole::ground,true,false},
-    {6,L"MK82",L"Mk 82 炸弹",LoadRole::bomb,true,false},
-    {7,L"RKT",L"Hydra 70 火箭巢",LoadRole::rocket,true,false},
-    {8,L"AP",L"APFSDS 穿甲弹",LoadRole::gun,false,true},
-    {9,L"HE",L"HE 榴弹",LoadRole::gun,false,true},
-    {10,L"GLM",L"LAHAT 炮射导弹",LoadRole::ground,false,true},
+    {1,L"AAM_S",N_(L"AIM-9X 近程空空导弹"),LoadRole::air,true,false},
+    {2,L"AAM_M",N_(L"AIM-120 中程空空导弹"),LoadRole::air,true,false},
+    {3,L"AAM_L",N_(L"AIM-54 远程空空导弹"),LoadRole::air,true,false},
+    {4,L"AGM",N_(L"AGM-65 空地导弹"),LoadRole::ground,true,false},
+    {5,L"AGM_L",N_(L"AGM-114 轻型空地导弹"),LoadRole::ground,true,false},
+    {6,L"MK82",N_(L"Mk 82 炸弹"),LoadRole::bomb,true,false},
+    {7,L"RKT",N_(L"Hydra 70 火箭巢"),LoadRole::rocket,true,false},
+    {8,L"AP",N_(L"APFSDS 穿甲弹"),LoadRole::gun,false,true},
+    {9,L"HE",N_(L"HE 榴弹"),LoadRole::gun,false,true},
+    {10,L"GLM",N_(L"LAHAT 炮射导弹"),LoadRole::ground,false,true},
 };
 inline constexpr int kLoadStoreCount=static_cast<int>(sizeof(kLoadStores)/sizeof(kLoadStores[0]));
 // The round counts a pylon may hold, a 4-bit code each (the store file is EDF6VC_<NAME>_<count>.SGO).
@@ -487,7 +489,7 @@ constexpr bool WithinPayload(const VehicleLoadout& l) noexcept {
 // (the frame / core: the request's own). Empty: true, no loadout. False: *out none, `why` says why.
 inline bool ParseMechLoadout(const wchar_t* text,VehicleLoadout* out,wchar_t* why,std::size_t whyCapacity) noexcept {
     using namespace loadout_detail;
-    static constexpr const wchar_t* kSlotFault[kMechSlots]={L"右臂装不了：",L"左臂装不了：",L"右肩装不了：",L"左肩装不了："};
+    static constexpr const wchar_t* kSlotFault[kMechSlots]={N_(L"右臂装不了："),N_(L"左臂装不了："),N_(L"右肩装不了："),N_(L"左肩装不了：")};
     if(why && whyCapacity)why[0]=0;
     MechLoadout m;
     int tokens=0;
@@ -496,27 +498,27 @@ inline bool ParseMechLoadout(const wchar_t* text,VehicleLoadout* out,wchar_t* wh
         if(at>=kMechFields)return true;   // counted: refused below
         const bool none=b-a==1 && *a==L'-';
         if(at==0) {
-            if(none){Say(why,whyCapacity,L"机甲的第一项是底座请求");return false;}
+            if(none){Say(why,whyCapacity,N_(L"机甲的第一项是底座请求"));return false;}
             m.request=MechIndexOf(kMechRequests,a,b);
-            if(m.request<0){Say(why,whyCapacity,L"未知的机甲请求：",a,b);return false;}
+            if(m.request<0){Say(why,whyCapacity,N_(L"未知的机甲请求："),a,b);return false;}
         } else if(at==1) {
-            if(!none && (m.frame=MechIndexOf(kMechFrames,a,b))<0){Say(why,whyCapacity,L"未知的机体：",a,b);return false;}
+            if(!none && (m.frame=MechIndexOf(kMechFrames,a,b))<0){Say(why,whyCapacity,N_(L"未知的机体："),a,b);return false;}
         } else if(at==kMechFields-1) {
-            if(!none && (m.core=MechIndexOf(kMechCores,a,b))<0){Say(why,whyCapacity,L"未知的核心：",a,b);return false;}
-            if(m.core>=0 && !MechCoreAllowed(m.core,m.request)){Say(why,whyCapacity,L"核心等级高于底座请求：",a,b);return false;}
+            if(!none && (m.core=MechIndexOf(kMechCores,a,b))<0){Say(why,whyCapacity,N_(L"未知的核心："),a,b);return false;}
+            if(m.core>=0 && !MechCoreAllowed(m.core,m.request)){Say(why,whyCapacity,N_(L"核心等级高于底座请求："),a,b);return false;}
         } else if(!none) {
             const int slot=at-2,w=MechIndexOf(kMechWeapons,a,b);
-            if(w<0){Say(why,whyCapacity,L"未知的机甲武器：",a,b);return false;}
+            if(w<0){Say(why,whyCapacity,N_(L"未知的机甲武器："),a,b);return false;}
             if(!MechWeaponFits(w,slot)){Say(why,whyCapacity,kSlotFault[slot],a,b);return false;}
-            if(!MechWeaponAllowed(w,slot,m.request)){Say(why,whyCapacity,L"武器等级高于底座请求：",a,b);return false;}
+            if(!MechWeaponAllowed(w,slot,m.request)){Say(why,whyCapacity,N_(L"武器等级高于底座请求："),a,b);return false;}
             m.weapon[slot]=w;
         }
         return true;
     });
     if(parsed && tokens && tokens!=kMechFields) {
-        parsed=false;Say(why,whyCapacity,L"机甲写成 底座请求,机体,右臂,左臂,右肩,左肩,核心（7 项，空槽写 -）");
+        parsed=false;Say(why,whyCapacity,N_(L"机甲写成 底座请求,机体,右臂,左臂,右肩,左肩,核心（7 项，空槽写 -）"));
     }
-    if(parsed && tokens && MechCheck(m)==MechFault::noWeapon){parsed=false;Say(why,whyCapacity,L"至少装一件武器");}
+    if(parsed && tokens && MechCheck(m)==MechFault::noWeapon){parsed=false;Say(why,whyCapacity,N_(L"至少装一件武器"));}
     VehicleLoadout l{};
     if(parsed && tokens){l.body=VehicleBody::mech;l.count=1;l.mech=m;}
     if(out)*out=parsed ? l : VehicleLoadout{};
@@ -549,34 +551,34 @@ inline bool ParseGroundLoadout(const wchar_t* text,VehicleBody body,VehicleLoado
         if(at>=kGroundFields)return true;   // counted: refused below
         const bool none=b-a==1 && *a==L'-';
         if(at==0) {
-            if(none){Say(why,whyCapacity,L"第一项是底座请求");return false;}
+            if(none){Say(why,whyCapacity,N_(L"第一项是底座请求"));return false;}
             g.request=GroundIndexOf(kGroundRequests,a,b);
-            if(g.request<0){Say(why,whyCapacity,L"未知的载具请求：",a,b);return false;}
-            if(GroundFamilyOfRequest(g.request)!=family){Say(why,whyCapacity,L"请求不是这一类载具的：",a,b);return false;}
+            if(g.request<0){Say(why,whyCapacity,N_(L"未知的载具请求："),a,b);return false;}
+            if(GroundFamilyOfRequest(g.request)!=family){Say(why,whyCapacity,N_(L"请求不是这一类载具的："),a,b);return false;}
         } else if(at==1) {
             if(none)return true;
             g.hull=GroundIndexOf(kGroundHulls,a,b);
-            if(g.hull<0){Say(why,whyCapacity,L"未知的车体：",a,b);return false;}
-            if(kGroundHulls[g.hull].family!=family){Say(why,whyCapacity,L"车体不是这一类载具的：",a,b);return false;}
-            if(!GroundHullAllowed(g.hull,g.request)){Say(why,whyCapacity,L"车体等级高于底座请求：",a,b);return false;}
+            if(g.hull<0){Say(why,whyCapacity,N_(L"未知的车体："),a,b);return false;}
+            if(kGroundHulls[g.hull].family!=family){Say(why,whyCapacity,N_(L"车体不是这一类载具的："),a,b);return false;}
+            if(!GroundHullAllowed(g.hull,g.request)){Say(why,whyCapacity,N_(L"车体等级高于底座请求："),a,b);return false;}
         } else if(at==kGroundFields-1) {
             if(none)return true;
             g.engine=GroundIndexOf(kGroundEngines,a,b);
-            if(g.engine<0){Say(why,whyCapacity,L"未知的引擎：",a,b);return false;}
-            if(kGroundEngines[g.engine].family!=family){Say(why,whyCapacity,L"引擎不是这一类载具的：",a,b);return false;}
-            if(!GroundEngineAllowed(g.engine,g.request)){Say(why,whyCapacity,L"引擎等级高于底座请求：",a,b);return false;}
+            if(g.engine<0){Say(why,whyCapacity,N_(L"未知的引擎："),a,b);return false;}
+            if(kGroundEngines[g.engine].family!=family){Say(why,whyCapacity,N_(L"引擎不是这一类载具的："),a,b);return false;}
+            if(!GroundEngineAllowed(g.engine,g.request)){Say(why,whyCapacity,N_(L"引擎等级高于底座请求："),a,b);return false;}
         } else if(!none) {
-            static constexpr const wchar_t* kSlotFault[kGroundSlots]={L"第 1 槽装不了：",L"第 2 槽装不了：",L"第 3 槽装不了：",L"第 4 槽装不了："};
+            static constexpr const wchar_t* kSlotFault[kGroundSlots]={N_(L"第 1 槽装不了："),N_(L"第 2 槽装不了："),N_(L"第 3 槽装不了："),N_(L"第 4 槽装不了：")};
             const int slot=at-2,w=GroundIndexOf(kGroundWeapons,a,b),h=GroundHullOf(g);
-            if(w<0){Say(why,whyCapacity,L"未知的载具武器：",a,b);return false;}
+            if(w<0){Say(why,whyCapacity,N_(L"未知的载具武器："),a,b);return false;}
             if(!GroundWeaponFits(w,slot,h)){Say(why,whyCapacity,kSlotFault[slot],a,b);return false;}
-            if(!GroundWeaponAllowed(w,slot,h,g.request)){Say(why,whyCapacity,L"武器等级高于底座请求：",a,b);return false;}
+            if(!GroundWeaponAllowed(w,slot,h,g.request)){Say(why,whyCapacity,N_(L"武器等级高于底座请求："),a,b);return false;}
             g.weapon[slot]=w;
         }
         return true;
     });
     if(parsed && tokens && tokens!=kGroundFields) {
-        parsed=false;Say(why,whyCapacity,L"写成 底座请求,车体,槽1,槽2,槽3,槽4,引擎（7 项，原样写 -）");
+        parsed=false;Say(why,whyCapacity,N_(L"写成 底座请求,车体,槽1,槽2,槽3,槽4,引擎（7 项，原样写 -）"));
     }
     VehicleLoadout l{};
     if(parsed && tokens){l.body=body;l.count=1;l.ground=g;}
@@ -604,34 +606,34 @@ inline bool ParseVehicleLoadout(const wchar_t* text,VehicleBody body,VehicleLoad
     int tokens=0;bool guns=false,gun=false;
     bool parsed=Tokens(text,[&](const wchar_t* a,const wchar_t* b) noexcept {
         ++tokens;
-        if(!row){Say(why,whyCapacity,L"该单位没有可配置的挂点");return false;}
-        if(guns){Say(why,whyCapacity,L"GUNS 表示只带机炮，不能再写挂载");return false;}
+        if(!row){Say(why,whyCapacity,N_(L"该单位没有可配置的挂点"));return false;}
+        if(guns){Say(why,whyCapacity,N_(L"GUNS 表示只带机炮，不能再写挂载"));return false;}
         if(!row->tank && Same(a,b,L"GUNS")){guns=true;return true;}
         if(row->tank && tokens==1) {
             if(Same(a,b,L"HE") || Same(a,b,L"AP")){gun=true;l.apGun=Same(a,b,L"AP");return true;}
-            Say(why,whyCapacity,L"坦克的第一项是主炮 HE 或 AP：",a,b);return false;
+            Say(why,whyCapacity,N_(L"坦克的第一项是主炮 HE 或 AP："),a,b);return false;
         }
         const wchar_t* colon=Find(a,b,L':');
         const wchar_t *na=a,*nb=colon;Trim(na,nb);
         const LoadStore* store=nullptr;
         for(const auto& s:kLoadStores)if(Same(na,nb,s.name))store=&s;
         if(!store || !(row->tank ? store->tank : store->jet)) {
-            Say(why,whyCapacity,row->tank ? L"坦克可挂：AP / HE / GLM，不能挂：" : L"飞机可挂：AAM_S / AAM_M / AAM_L / AGM / AGM_L / MK82 / RKT，不能挂：",na,nb);
+            Say(why,whyCapacity,row->tank ? N_(L"坦克可挂：AP / HE / GLM，不能挂：") : N_(L"飞机可挂：AAM_S / AAM_M / AAM_L / AGM / AGM_L / MK82 / RKT，不能挂："),na,nb);
             return false;
         }
         int n=0;
         if(colon>=b || !Count(colon+1,b,99,&n) || RoundCode(n)<0) {
-            Say(why,whyCapacity,L"挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：",a,b);return false;
+            Say(why,whyCapacity,N_(L"挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40："),a,b);return false;
         }
-        if(l.count>=row->most){Say(why,whyCapacity,row->tank ? L"坦克最多 4 个挂点" : L"飞机最多 5 个挂点");return false;}
+        if(l.count>=row->most){Say(why,whyCapacity,row->tank ? N_(L"坦克最多 4 个挂点") : N_(L"飞机最多 5 个挂点"));return false;}
         l.store[l.count]=store->code;l.rounds[l.count]=static_cast<std::uint8_t>(RoundCode(n));++l.count;
         return true;
     });
-    if(parsed && tokens && row && row->tank && !gun){parsed=false;Say(why,whyCapacity,L"坦克的第一项是主炮 HE 或 AP");}
+    if(parsed && tokens && row && row->tank && !gun){parsed=false;Say(why,whyCapacity,N_(L"坦克的第一项是主炮 HE 或 AP"));}
     if(parsed && tokens)l.body=body;
     if(parsed && tokens && !WithinPayload(l)) {
         parsed=false;
-        if(why && whyCapacity)std::swprintf(why,whyCapacity,L"挂载共重 %d kg，超过该机可挂的 %d kg",LoadoutMassKg(l),PayloadBudgetKg(body));
+        if(why && whyCapacity)std::swprintf(why,whyCapacity,EDF_TR(L"挂载共重 %d kg，超过该机可挂的 %d kg"),LoadoutMassKg(l),PayloadBudgetKg(body));
     }
     if(out)*out=parsed ? l : VehicleLoadout{};
     return parsed;
