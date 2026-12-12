@@ -333,9 +333,9 @@ int SpawnShot(P& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod)
         // firing direction; the tips split left/right only on powder guns.
         const float u=static_cast<float>(i)/static_cast<float>((std::max)(1,c.flash-1));
         const float reach=(e.rail ? 5.8f : 3.4f)*s;
-        const bool split=!e.rail && c.flash>=6 && i>=c.flash-2;
-        const float lateral=split ? ((i&1) ? 1.f : -1.f) : 0.f;
-        const float shift=split ? 0.26f : u;
+        const bool splitTip=!e.rail && c.flash>=6 && i>=c.flash-2;
+        const float lateral=splitTip ? ((i&1) ? 1.f : -1.f) : 0.f;
+        const float shift=splitTip ? 0.26f : u;
         float at[3],v[3];
         for(int k=0;k<3;++k) {
             at[k]=e.pos[k]+e.dir[k]*reach*shift+a[k]*lateral*s*0.55f;
