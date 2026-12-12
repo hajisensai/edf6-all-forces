@@ -372,6 +372,7 @@
   },
   "armory_nav": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-net"
@@ -5048,6 +5049,7 @@
   },
   "hudtext_check": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native"
    ],
@@ -5062,6 +5064,25 @@
    ],
    "scripts": [
     "tests/hudtext_fit.py"
+   ]
+  },
+  "i18n_catalog": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "plugin-native",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/i18n_catalog_test.py"
    ]
   },
   "ifc_model": {
@@ -6298,6 +6319,7 @@
     "edf41",
     "edf5",
     "installer",
+    "misc",
     "pylib-model",
     "test-data",
     "worldmap"
@@ -9738,6 +9760,7 @@
     "edf41",
     "edf5",
     "installer",
+    "misc",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -12720,6 +12743,7 @@
     "HUD_LITERAL_WORDS",
     "HUD_SPEC",
     "HUD_TEXT_SOURCES",
+    "I18N_MSGID",
     "INI_MODULES",
     "LEGACY_CAS_SAME",
     "LEGACY_MDB_SAME",
@@ -17293,6 +17317,7 @@
     "HUD_LITERAL_WORDS",
     "HUD_SPEC",
     "HUD_TEXT_SOURCES",
+    "I18N_MSGID",
     "ROOT",
     "hud_literal_words",
     "hud_parts",
@@ -17602,6 +17627,7 @@
     "HUD_LITERAL_WORDS",
     "HUD_SPEC",
     "HUD_TEXT_SOURCES",
+    "I18N_MSGID",
     "INI_MODULES",
     "LEGACY_CAS_SAME",
     "LEGACY_MDB_SAME",
@@ -19243,6 +19269,7 @@
     "edf41",
     "edf5",
     "installer",
+    "misc",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -20265,6 +20292,7 @@
     "HUD_LITERAL_WORDS",
     "HUD_SPEC",
     "HUD_TEXT_SOURCES",
+    "I18N_MSGID",
     "INI_MODULES",
     "LEGACY_CAS_SAME",
     "LEGACY_MDB_SAME",
@@ -21733,6 +21761,7 @@
     "edf41",
     "edf5",
     "installer",
+    "misc",
     "pylib-model",
     "tools-misc",
     "worldmap"

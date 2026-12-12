@@ -16678,10 +16678,14 @@ def installer_speaks_english() -> None:
         assert os.environ[i18n.ENV] == 'en' and i18n.tr('中', 'en') == 'en'
         assert i18n.take_lang_arg(['install', '--lang=zh']) == ['install'] and i18n.lang() == 'zh-CN'
         assert i18n.tr('中', 'en') == '中' and i18n.is_zh()
-        i18n.set_lang('zh-TW')   # no zh-TW text: its fallback, the Chinese
-        assert i18n.tr('一条没有译文的消息', 'en') == '一条没有译文的消息' and i18n.is_zh()
-        i18n.set_lang('ja')      # no ja text: its fallback, the English
-        assert i18n.tr('一条没有译文的消息', 'en') == 'en' and not i18n.is_zh()
+        # A literal passed to tr() is extracted into the catalog, so use a computed key to exercise fallback.
+        probe = '一条没有译文的消息' + ' (fallback probe)'
+        i18n.set_lang('zh-TW')
+        assert i18n.tr('一条没有译文的消息', 'en') == '一條沒有譯文的訊息'
+        assert i18n.tr(probe, 'en') == probe and i18n.is_zh()
+        i18n.set_lang('ja')
+        assert i18n.tr('一条没有译文的消息', 'en') == '翻訳のないメッセージ'
+        assert i18n.tr(probe, 'en') == 'en' and not i18n.is_zh()
         try:
             i18n.take_lang_arg(['--lang', 'fr'])
             raise AssertionError('--lang fr accepted')
