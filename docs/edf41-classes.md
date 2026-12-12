@@ -249,9 +249,14 @@ call each with `pos`, `dir = (0,1,0,1)` (0x1C36A80) and a size:
 | Explosion_Big (0xB3650) | 0x2E7A30 `48 8B C4 55 53 56 57 41` | float a (1.0; carrier 2.0), bool 0 — calls ExplosionWind + Blazing + quake |
 | ExplosionWind (0xB36A0) | 0x2E4D90 `48 8B C4 48 89 58 10 48` | — (煙_01) |
 | ShockWave (0xB36D0) | 0x2E9B60 `48 8B C4 48 89 58 08 48` | float a, float 0.1, int 50, float 0 |
-| camera quake | 0x2E9B30 `F3 0F 10 05 D0 EC 47 01` | (egu, pos, float strength, float radius, int) |
+| camera quake | 0x2E9B30 `F3 0F 10 05 D0 EC 47 01` | (egu, pos, float strength, float radius, int mode) |
 
 Stock: **UfoCarrier508 death `0x4F9C10`**: `0x2E7A30(egu, &(pos.y−20), &obj+0x70 (up row), 1.0, 2.0, 0)`, then an area-damage
+For camera quake, the receiver computes `amount = strength − distance / R`. Mode 1 uses
+`R = radius × 800` and mode 0 uses `R = radius × strength × 800`. The effect reaches zero at
+`strength × R`, so the carrier example below reaches 2,000 m (0.025 × 100 × 800).
+See [the receiver calculation](building-collapse-re.md#32-接收端-0x1042b0h-算式m-接收者身份).
+
 GDI built on the stack → `0x542490(…, radius 60)`, then se [2] [3]. Carrier damage state 0x4F131E: quake `0x2E9B30(egu,
 +0x90, 0.025, 100, 1)`. MovingFortress death 0x4CAF76: `0x2E7A30(egu, pos, −up, 0.72, 1.0, 0)`. UfoMother511 0x507C2E /
 0x507D3D: Explosion_Big + Blazing.

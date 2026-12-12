@@ -27,7 +27,7 @@ from typing import Callable, Iterator
 import modfiles
 from i18n import tr
 
-AF_DIR = 'Mods-AllForces'
+AF_DIR = modfiles.AF_DIR
 BACKUP_DIR = 'Mods-VanillaBackup'
 STATE_FILE = '.edf6-allforces-active.json'
 INI_FILE = 'ModLoader.ini'
