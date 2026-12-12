@@ -551,6 +551,10 @@ internal sealed class InstallerStore {
             UseShellExecute = false, WorkingDirectory = folder
         };
         start.EnvironmentVariables["EDF6_SETUP_MANAGED"] = "1";
+        // The installer updates the exact copy that launched it. Never use the process working directory.
+        string setup = typeof(InstallerStore).Assembly.Location;
+        start.EnvironmentVariables["EDF6_SETUP_PATH"] = setup;
+        start.EnvironmentVariables["EDF6_SETUP_HASH"] = FileHash(setup);
         start.EnvironmentVariables["EDF6_SETUP_CHANNEL"] = Release.EffectiveChannel(channel) == ReleaseChannel.Debug ? "debug" : "stable";
         start.EnvironmentVariables["EDF6_SETUP_ROOT"] = root;
         string edf41 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "edf41");

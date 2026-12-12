@@ -65,7 +65,7 @@ def registries() -> None:
               f'{t.stem}: testrange/catalog.py INSTALLER_VEHICLES')
     check(aura.OWNER in ledger.OWNERS, 'ledger OWNERS lacks aura_vehicles')
     check(aura.OWNER in buildcache.GROUPS and aura.OWNER in buildcache.COCKPIT_GROUPS, 'buildcache GROUPS / COCKPIT_GROUPS')
-    for needle in ("('aura_vehicles', tr(", 'make_aura_vehicles.install(game, aura)', "('aura_vehicles', aura)",
+    for needle in ("('aura_vehicles', tr(", 'make_aura_vehicles.install(game, aura)', "built['aura_vehicles']",
                    'make_aura_vehicles.remove,'):
         check(needle in installer, f'tools/installer.py lacks {needle}')
     check("'make_aura_vehicles'" in text('tools/build_release.py'), 'tools/build_release.py does not freeze make_aura_vehicles')

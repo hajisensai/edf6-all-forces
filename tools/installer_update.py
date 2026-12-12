@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 from http.client import HTTPException
 import json
+import logging
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -35,6 +36,15 @@ RECEIPT = '.edf6-update-receipt'
 ACTIVE = '.edf6-update-active'
 INDEX = '.edf6-index.json'  # pylib/release_index.INDEX_NAME: the ZIP's last member, every file's chunks
 LOG = 'launcher.log'
+SETUP = 'EDF6AllForces-Setup.exe'
+MAX_SETUP = 4 << 20
+# These shipped launchers predate the path handoff. Only upgrade an exact, published copy on the desktop.
+LEGACY_SETUP_HASHES = frozenset({
+    '17bff809cea5695fc0e8df350aa34a4b41e076b7f6856fb50ee65398cd116cfd',  # v0.8.0
+    '05a422a2d0e812e5a35d0f748bc45b4b0dd1b9f9aaa74ea2edee600f9bcb1b20',  # v0.9.0
+    'de3a52f892d6ffa82275767cf762b36a5fe33ef861ca7dac7e40c8173d13f400',  # nightly 4ecfa64
+    'c809def8bb77322076fc2fb8860b86088525d27623c2424fd771e18612bf7e32',  # nightly 53ebcc1
+})
 SPAN = 16 << 20             # merged byte ranges per request
 HEX = re.compile('[0-9a-f]{64}', re.ASCII)
 
@@ -134,7 +144,73 @@ def _release(data: dict, channel: str = 'stable') -> Release | None:
     return release if f.get('name') == release.build + '.zip' and f.get('url') == release.url else None
 
 
-def newest(current: str, channel: str = 'stable', *, allow_channel_switch: bool = False) -> Release | None:
+def _desktop() -> Path:
+    if os.name == 'nt':
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders') as key:
+                return Path(winreg.QueryValueEx(key, 'Desktop')[0])
+        except OSError:
+            pass
+    return Path.home() / 'Desktop'
+
+
+def _setup_digest(path: Path) -> str | None:
+    if not path.is_absolute() or path.name.casefold() != SETUP.casefold() or path.is_symlink() or not path.is_file():
+        return None
+    with path.open('rb') as f:
+        if os.fstat(f.fileno()).st_nlink != 1:
+            return None
+        data = f.read(MAX_SETUP + 1)
+    if len(data) > MAX_SETUP or not data.startswith(b'MZ'):
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def refresh_setup(release: Release, data: dict, env: dict[str, str]) -> bool:
+    """Only the managed installer may update its launcher, using the matching release's verified second file."""
+    if env.get('EDF6_SETUP_MANAGED') != '1' or len(data['files']) < 2:
+        return False
+    row = data['files'][1]
+    url = f'/share/{release.slot}/{release.version}/1/file'
+    if not isinstance(row, dict) or row.get('name') != SETUP or row.get('url') != url:
+        return False
+    digest, size = row.get('sha256'), row.get('size_bytes')
+    if type(size) is not int or not 0 < size <= MAX_SETUP or not isinstance(digest, str) or not HEX.fullmatch(digest):
+        return False
+    supplied = env.get('EDF6_SETUP_PATH')
+    target = Path(supplied) if supplied else _desktop() / SETUP
+    before = _setup_digest(target)
+    if not before or before == digest:
+        return False
+    if supplied:
+        if before != env.get('EDF6_SETUP_HASH'):
+            return False
+    elif before not in LEGACY_SETUP_HASHES:
+        return False
+    tag = 'nightly' if release.channel == 'debug' else 'v' + release.version
+    public = '/download/installer-debug.exe' if release.channel == 'debug' else '/download/installer.exe'
+    for source in (public, f'{GITHUB}/download/{tag}/{SETUP}'):
+        try:
+            with _get(source, 10) as response:
+                blob = response.read(size + 1)
+        except (OSError, HTTPException):
+            continue
+        if len(blob) != size or not blob.startswith(b'MZ') or hashlib.sha256(blob).hexdigest() != digest:
+            raise ValueError('Launcher integrity check failed')
+        # Stage on the destination volume. Leave the old file in place on download or write failure.
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix='.edf6-setup-') as folder:
+            staged = Path(folder) / SETUP
+            staged.write_bytes(blob)
+            if _setup_digest(staged) != digest or _setup_digest(target) != before:
+                return False
+            os.replace(staged, target)
+        return True
+    raise OSError('Launcher download unavailable')
+
+
+def newest(current: str, channel: str = 'stable', *, allow_channel_switch: bool = False,
+           managed_env: dict[str, str] | None = None) -> Release | None:
     installed = BUILD.fullmatch(current)
     if not installed:
         return None
@@ -143,10 +219,18 @@ def newest(current: str, channel: str = 'stable', *, allow_channel_switch: bool 
     for path in feeds:
         try:
             with _get(path, 4) as response:
-                release = _release(json.loads(response.read(1 << 20)), channel=ch)
+                data = json.loads(response.read(1 << 20))
+                release = _release(data, channel=ch)
         except (OSError, ValueError, HTTPException):
             continue
         if release:
+            # Only an installer from this exact release can replace Setup. Even a failure leaves the
+            # ordinary installer usable and does not turn an older channel manifest into an update.
+            if managed_env and not allow_channel_switch and release.build == current:
+                try:
+                    refresh_setup(release, data, managed_env)
+                except (OSError, ValueError, HTTPException) as exc:
+                    logging.getLogger(__name__).warning('Setup update skipped: %s', exc)
             if ch == 'debug':
                 return release if release.build != current else None
             if allow_channel_switch and '-build.' in current:

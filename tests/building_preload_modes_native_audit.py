@@ -123,6 +123,31 @@ assert data(0x1268F5, 39) == bytes.fromhex('f30f10bf9c010000' '0f57c0' '0f28f7' 
                                            'f30f11b79c010000'), 'HP = min(max(HP - damage, 0), +0x198)'
 assert call_at(0x126922) == 0x126EF0, 'then the decision'
 
+# Establish why a radius-2 area hit can carry bit 1 (0x02) alone, and check the independent
+# writers before drawing conclusions about an observed source. Static game data only.
+assert data(0x2320FF, 4) == bytes.fromhex('6683c802')
+threshold = 0x23210A + struct.unpack('<i', data(0x232106, 4))[0]
+assert struct.unpack('<f', data(threshold, 4))[0] == 3.0
+assert data(0x232111, 6) == bytes.fromhex('720b6683c801')
+for address, field, flags in ((0x4A8060, 0xF90, 2), (0x44A373, 0x1480, 4), (0x556EFD, 0xC0, 0x21)):
+    assert data(address, 1) == b'\xb8' and struct.unpack('<I', data(address + 1, 4))[0] == flags
+    assert data(address + 5, 2) == b'\x66\x89' and struct.unpack('<I', data(address + 8, 4))[0] == field
+assert data(0x32D8FC, 2) == bytes.fromhex('33ff') and data(0x32D967, 7) == bytes.fromhex('6689bb900a0000')
+for first, second, offset in ((0x367B6F, 0x367BD2, 0xC0), (0x3A457C, 0x3A45EF, 0x90)):
+    assert data(first, 2) == bytes.fromhex('33f6')
+    assert data(first + 2, 4) == data(second, 4) == bytes([0x66, 0x89, 0x75, offset])
+assert call_at(0x5433AD) == call_at(0x6C7FBA) == 0x114210
+assert data(0x114299, 8) == bytes.fromhex('0fb7426066894160')
+for address in (0x4F5714, 0x4F9D6E):
+    assert struct.unpack('<I', data(address + 1, 4))[0] == 8
+
+# The request passes the same copied init and transform to the delayed construction path.
+assert call_at(0x118D79) == 0x13C5D0 and call_at(0x1236B3) == 0x112010
+assert data(0x1236A4, 8) == bytes.fromhex('498d5020' '4d8b4060')
+assert call_at(0x112021) == 0x1112F0 and call_at(0x11134C) == 0x12C2C0
+assert call_at(0x12CC9D) == 0x11B1760 and call_at(0x12CCFB) == 0x11B18F0
+assert data(0x11B15D3, 4) == bytes.fromhex('4883c030')
+
 # --- The plugin
 rt = (ROOT / 'src' / 'building_structure_runtime.cpp').read_text(encoding='utf-8')
 for at, target, hook in ((0x157686, 0x151460, 'PreloadBodyModes'), (0x15797A, 0x156e40, 'PreloadBuildRecords'),
@@ -136,7 +161,10 @@ for hook, phase in (('PreloadBodyModes', 'kRecords'), ('PreloadBuildRecords', 'k
 hit = re.search(r'void __fastcall PartHit\(.*?\n\}', rt, re.S).group(0)
 assert hit.index('firing->Charge();') < hit.index('image+kDecision'), 'PartHit charges the HP before it asks 0x126EF0'
 charge = re.search(r'void Charge\(\) \{(.*?)\n    \}', rt, re.S).group(1)
-assert '0x74u' in charge and 'flags&1u' in charge and '0x19c' in charge and '0x198' in charge, charge
+motion = (ROOT / 'src' / 'building_voxel_motion.h').read_text(encoding='utf-8')
+gate = re.search(r'bool ChargesDurability\(.*?\n\}', motion, re.S).group(0)
+assert '0x74u' in gate and 'flags&1u' in gate, gate
+assert 'ChargesDurability(flags,' in charge and '0x19c' in charge and '0x198' in charge, charge
 data_h = (ROOT / 'src' / 'building_structure_data.h').read_text(encoding='utf-8')
 assert re.search(r'return phase==PreloadPhase::kLayers \? authored : BodyMode\(authored,separate\);', data_h)
 print('building preload audit: records filed by the byte at 0x158D40 (1 +0x240, 3 +0x180, else +0xC0), layers read '

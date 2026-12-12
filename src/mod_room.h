@@ -195,7 +195,10 @@ namespace crew {
 //      J-20, MiG-31 and J-16: jet_internal.h Body::sup*, marks 7073-7076, EDF6VC_REALJET_SUPPORT_*.SGO), no longer the
 //      Dreadnought fighters (7061-7064). Every machine makes its own copy of a support aircraft from the plan: a build of
 //      47 would make a Dreadnought fighter under the old mark, where this one flies the real aircraft.
-constexpr std::int64_t kAllForcesRoomProtocol=49;
+// 50: the applied plan hull's loadout determines a sortie's pass and whether a run line is valid.
+// 51: range and PvP placements retain their IDs but use the real aircraft and their collision shapes.
+//     A peer on 50 would also spawn the old gunship and could still equip the retired requests.
+constexpr std::int64_t kAllForcesRoomProtocol=51;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

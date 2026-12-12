@@ -40,6 +40,30 @@ bool Earliest(bool found,Contact& out,bool hit,const Contact& c,std::uint32_t ob
     return true;
 }
 
+void FragmentMotion() {
+    const Vec3 centre{8,60,-4},fall{0,-13,0};
+    auto m=DebrisMotion::Of(centre,fall,{},{0,0,2});
+    Check(Near(m.VelocityAt(centre),fall),"a centre fragment inherits the drop");
+    Check(Near(m.VelocityAt(centre+Vec3{3,0,0}),{0,-7,0}) &&
+          Near(m.VelocityAt(centre-Vec3{3,0,0}),{0,-19,0}),"opposite ends carry opposite tangential velocity");
+    const Vec3 a{0.15f,0.72f,-0.31f},rate{0.2f,-0.4f,0.7f},point{-1,2,3};
+    const auto spin=DebrisMotion::Of(centre,fall,a,rate);
+    const Vec3 measured=(Rotate(point,a+rate*0.001f)-Rotate(point,a-rate*0.001f))*500.f;
+    Check(Near(spin.VelocityAt(centre+Rotate(point,a)),fall+measured,0.001f),"Euler rates rotate into world space");
+    int first=0,second=0;
+    float pose[16]{},other[16]{};other[12]=1;
+    DebrisQueue queue;
+    queue.Copy(&first,pose,&m);queue.Copy(&second,other,&spin);
+    Check(Near(queue.Take(&second,other).omega,spin.omega),"out-of-order spawn gets its own rotation");
+    Check(Near(queue.Take(&first,pose).velocity,fall) && !queue.Take(&first,pose).Moving(),"one-shot delivery");
+    queue.Copy(&first,pose,&m);queue.Copy(&first,pose,nullptr);
+    Check(!queue.Take(&first,pose).Moving(),"reused init does not inherit a cancelled release");
+    queue.Copy(&first,pose,&m);
+    Check(!queue.Take(&first,other).Moving(),"other transform refused");
+    queue.Copy(&first,pose,&m);queue.Clear();
+    Check(!queue.Take(&first,pose).Moving(),"mission end forgets pending motion");
+}
+
 void CrashSound() {
     const float placed[16]{1,0,0,0, 0,1,0,0, 0,0,1,0, 7,23,5,1};
     const Vec3 local{4,2,-3};
@@ -500,6 +524,26 @@ void FrameBudget() {
 // 150 ms apart and the last release leaves nothing of the building standing. Every band must still go to the native
 // pieces, the lowest first, and the building is finished (its whole destruction, +0x188) only after the last of them;
 // finished at the last release, no band was ever broken.
+void SettledRubble() {
+    Body b{};
+    b.sleeping=true;b.centre={0,5,0};b.half={1,2,3};b.offset={0,1,0};b.angles={0.4f,0.1f,0.3f};
+    RubbleSink sink;
+    Check(!sink.Advance(100,b,0,2) && !sink.active,"no immediate sink");
+    Wake(b);
+    Check(!sink.Advance(2000,b,0,2) && !sink.resting,"losing support cancels the hold");
+    b.sleeping=true;
+    Check(!sink.Advance(2500,b,0,2) && !sink.Advance(4499,b,0,2) && !sink.active,"hold restarts after settling");
+    b.restingOn=42;
+    Check(!sink.Advance(4500,b,0,2) && sink.active && !b.restingOn,"support released before sinking");
+    Check(!sink.Advance(6000,b,0,2) && Near(b.centre.y,(sink.from+sink.to)*0.5f),"halfway on the game clock");
+    Check(sink.Advance(7500,b,0,2) && BoxCentre(b).y+Extent(b.half,b.angles).y<0,"rotated rubble fully submerged");
+    Check(sink.Advance(8000,b,0,2) && Near(b.centre.y,sink.to),"no further drift after retirement");
+    Check(!ChargesDurability(2,1) && ChargesDurability(3,1),"radius-only hits leave ordinary HP alone");
+    for(unsigned k=0;k<8;++k)
+        Check(ChargesDurability(2,k)==(k==2 || k==4 || k==5 || k==6),"native durability categories");
+    Check(!ChargesDurability(8,1) && !ChargesDurability(4,1),"forced collapse flags do not independently charge HP");
+}
+
 void ShatterBands() {
     ShatterClock bands[3];
     for(int b=0;b<3;++b)bands[b].Arm(1000+150*static_cast<std::uint64_t>(b),0.35f);
@@ -531,6 +575,7 @@ void ShatterBands() {
 } // namespace
 
 int main() {
+    FragmentMotion();
     CrashSound();
     RotationBounds();
     EccentricSupport();
@@ -548,6 +593,7 @@ int main() {
     VisualContacts();
     Budget();
     FrameBudget();
+    SettledRubble();
     ShatterBands();
     return failures ? 1 : 0;
 }

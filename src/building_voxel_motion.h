@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <unordered_map>
 
 namespace buildingmotion {
 
@@ -91,12 +92,51 @@ inline void MoveMatrix(const float (&in)[16],const RigidMove& m,float (&out)[16]
     const Vec3 p=m.Point({in[12],in[13],in[14]});
     out[12]=p.x;out[13]=p.y;out[14]=p.z;out[15]=in[15];
 }
+// R = Ry(yaw) Rz(roll) Rx(pitch). Convert the integrator's Euler rates to angular velocity in world space.
+struct DebrisMotion {
+    Vec3 centre{},velocity{},omega{};
+    static DebrisMotion Of(Vec3 centre,Vec3 velocity,Vec3 angles,Vec3 spin) noexcept {
+        const auto axes=Orientation(angles);
+        const Vec3 roll{std::sin(angles.y),0,std::cos(angles.y)};
+        return {centre,velocity,axes.x*spin.x+Vec3{0,spin.y,0}+roll*spin.z};
+    }
+    bool Moving() const noexcept {
+        return Finite(centre) && Finite(velocity) && Finite(omega) && (Dot(velocity,velocity)>0 || Dot(omega,omega)>0);
+    }
+    Vec3 VelocityAt(Vec3 point) const noexcept {return velocity+Cross(omega,point-centre);}
+};
+
+// The native init lives through the delayed build, while the stack parameters live only through the copy.
+// Never dereference an old key. Every copy (including a stationary release) supersedes a reused address.
+class DebrisQueue {
+    struct Entry { DebrisMotion motion;float matrix[16]; };
+    std::unordered_map<const void*,Entry> entries;
+public:
+    void Copy(const void* key,const float* matrix,const DebrisMotion* motion) {
+        entries.erase(key);
+        if(!key || !matrix || !motion || !motion->Moving())return;
+        auto& e=entries[key];
+        e.motion=*motion;
+        std::memcpy(e.matrix,matrix,sizeof e.matrix);
+    }
+    DebrisMotion Take(const void* key,const float* matrix) {
+        const auto it=entries.find(key);
+        if(it==entries.end())return {};
+        DebrisMotion result{};
+        if(matrix && !std::memcmp(it->second.matrix,matrix,sizeof it->second.matrix))result=it->second.motion;
+        entries.erase(it);
+        return result;
+    }
+    void Clear() {entries.clear();}
+};
+
 // The native request copies its matrix and its sound origin separately (docs/building-collapse-re.md §4).
 // Only touch the stack parameter of this part's own release, and only during that synchronous copy.
 struct CrashPose {
     const float* placed;
     const float* moved;
     Vec3 local;
+    DebrisMotion motion{};
     static constexpr std::size_t kSound=0x180;
     template<class Copy>
     void Enqueue(const float* matrix,void* params,Copy copy) const {
@@ -571,6 +611,38 @@ std::size_t StepFrame(const std::vector<float>& distance2,std::size_t cursor,int
     return next;
 }
 
+// Use mission time, not wall time. A new impact during the rest period restarts the countdown.
+// Once the group leaves the supporting set, its trajectory is absolute (independent of frame rate).
+struct RubbleSink {
+    bool resting=false,active=false;
+    std::uint64_t since=0,start=0,lastSync=0;
+    float from=0,to=0;
+    static constexpr std::uint64_t kDuration=3000;
+    bool Advance(std::uint64_t now,Body& b,float floor,float holdSeconds) noexcept {
+        if(!active) {
+            if(!b.sleeping || !std::isfinite(floor) || !std::isfinite(holdSeconds)){resting=false;return false;}
+            if(!resting || now<since){resting=true;since=now;}
+            const auto hold=static_cast<std::uint64_t>(std::clamp(holdSeconds,0.f,600.f)*1000.f);
+            if(now-since<hold)return false;
+            start=since+hold;
+            from=b.centre.y;
+            const float top=BoxCentre(b).y+Extent(b.half,b.angles).y;
+            to=from-(std::max)(1.f,top-floor+1.f);
+            active=true;
+            b.restingOn=0;
+        }
+        b.sleeping=true;
+        const auto elapsed=now-(std::min)(start,now);
+        const float x=static_cast<float>((std::min)(elapsed,kDuration))/static_cast<float>(kDuration);
+        b.centre.y=from+(to-from)*x*x*(3.f-2.f*x);
+        return elapsed>=kDuration;
+    }
+};
+// Native durability and the decision to collapse are distinct (EDF+1267A0 / 126EF0).
+inline bool ChargesDurability(unsigned flags,unsigned objectClass) noexcept {
+    return (flags&1u)!=0 || ((1u<<(objectClass&31u))&0x74u)!=0;
+}
+
 // Shatter mode: when a falling group goes to the native pieces (building_motion_runtime.cpp DueShatters). It is due
 // `seconds` after it came loose, or at once on a landing harder than `hard`; it waits while there is no room for its
 // debris (it is never dropped) and is queued once. Until it has been handed over it still belongs to its building: the
@@ -589,6 +661,6 @@ struct ShatterClock {
     void Handed() noexcept { armed=queued=false; }
     bool Pending() const noexcept { return armed; }
 };
-// A building stays (is not destroyed whole) while a part of it stands or one of its groups still waits to shatter.
+// Do not finalize the building until all physical groups have shattered or retired.
 inline bool BuildingKept(bool standing,bool shatterPending) noexcept { return standing || shatterPending; }
 } // namespace buildingmotion

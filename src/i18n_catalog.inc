@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1070
+inline constexpr Entry kPack_en[]={   // en: 1065
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"Undo"},   // 撤回
@@ -250,7 +250,6 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0x398947662D92EDBFull,L"Vehicler (Personal Vehicle)"},   // 载具手（自带车）
     {0x3A0EA60A58CE7D5Cull,L"Martian LS"},   // 火星人 LS
     {0x3A40A0E2D9A866E0ull,L"Infantry Squad (4)"},   // 步兵小队（4人）
-    {0x3A5615C4EA437E0Eull,L"My Interceptor"},   // 我召唤的·截击机
     {0x3A80D0BDFB496867ull,L"M163 Vulcan"},   // M163 火神炮车
     {0x3AA8699B4A6E4978ull,L"All players need the matching EDF Coop update"},   // 敌方操控需要配套新版 EDF Coop，请所有玩家更新
     {0x3AEA76F229A7E250ull,L"AIM-9X Short-Range AAM"},   // AIM-9X 近程空空导弹
@@ -413,7 +412,6 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0x65B74D4E43B71023ull,L"Leg %u Gun %u: Resume Auto"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"Motorbike 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"Soldier assets not loaded for this mission"},   // 本关尚未预载支援士兵
-    {0x66E3AA343C716C80ull,L"My Air Superiority Fighter"},   // 我召唤的·制空战斗机
     {0x6751BC8B74A8C224ull,L"Update EDF6Coop for batch reception and congestion recovery."},   // EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。
     {0x6760EAB91CA4836Full,L"Rescue APC 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"Generator missing. Rerun the installer."},   // 找不到生成器（请用安装器重新安装）
@@ -546,7 +544,6 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0x85CD501E466CBFDBull,L"Blast Drone Carrier·Hold"},   // Helicarrier 空中航母（自爆无人机型）·守点
     {0x85F2D3EB517E48CCull,L"Medium Cannon: Toggle Beam Attack"},   // 切换中型炮束流攻击
     {0x8618EC9516DAD7CFull,L"Class has no paint or backpack: "},   // 该兵种没有涂装与背包：
-    {0x86574CC638BBFB8Full,L"My Player Fighter"},   // 我召唤的·玩家战斗机
     {0x866965653654C09Eull,L"A player failed to spawn the unit. Spawn rolled back."},   // 成员生成失败，本次生成已回滚
     {0x866FDA7BC7B6D49Bull,L"Cosmonaut (Assault)"},   // 异星航天员（突击）
     {0x86A718BCF91CBCD4ull,L"Elite Blue Type 3 Drone"},   // 高阶第３类无人机（蓝，飞）
@@ -581,7 +578,6 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0x8F92E14D14782968ull,L"Deployed to the forward helipad."},   // 已部署至前线 FARP 直升机坪
     {0x8F95E298EC6022D4ull,L"Preset (none) ▾"},   // 方案 (无) ▾
     {0x8FA2C1CB46807558ull,L"Balam 515"},   // 巨型机甲 Balam 515
-    {0x8FB1DF32529971A4ull,L"My Multirole Fighter"},   // 我召唤的·多用途机
     {0x8FB4BA68A4498CEFull,L"4.1 Transport Ship UFOCARRIER301"},   // 4.1 运输船（飞） UFOCARRIER301
     {0x8FDD88D3C2D86109ull,L"Target left the scene"},   // 目标已离开当前场景
     {0x8FF6650F68328668ull,L"Control unavailable"},   // 操控不可用
@@ -1034,7 +1030,6 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0xF6772811A2639766ull,L"Armored Kraken WW"},   // 装甲克拉肯 WW（飞）
     {0xF68BE4E2F7C54E7Cull,L"Host preset requires %ls. Support held. Run installer menu 7 after exiting."},   // 开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成
     {0xF709552DB633AB4Full,L"Cannot join: your terrain destruction data (Mods\\MAP\\*.DESTRUCT) differs from the host's (host %016llX, you %016llX%ls).\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016l...
-    {0xF73B83AFBEB86E21ull,L"My Attack Jet"},   // 我召唤的·玩家攻击机
     {0xF75B27B9C2978BA0ull,L"My Depth Crawler"},   // 我召唤的·深渊爬行战车
     {0xF7751937DDDFC007ull,L"Player list or connection changed. Spawn interrupted."},   // 联机参与者或连接已变化，本次生成中断
     {0xF7A8FD8137EFB1E9ull,L"4.1 Hector HECTOR401LC"},   // 4.1 赫克托 HECTOR401LC
@@ -1075,7 +1070,7 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1065
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"撤回"},   // 撤回
@@ -1322,7 +1317,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0x398947662D92EDBFull,L"載具手（自帶車）"},   // 载具手（自带车）
     {0x3A0EA60A58CE7D5Cull,L"火星人 LS"},   // 火星人 LS
     {0x3A40A0E2D9A866E0ull,L"步兵小隊（4人）"},   // 步兵小队（4人）
-    {0x3A5615C4EA437E0Eull,L"我召喚的·截擊機"},   // 我召唤的·截击机
     {0x3A80D0BDFB496867ull,L"M163 火神炮車"},   // M163 火神炮车
     {0x3AA8699B4A6E4978ull,L"敵方操控需要配套新版 EDF Coop，請所有玩家更新"},   // 敌方操控需要配套新版 EDF Coop，请所有玩家更新
     {0x3AEA76F229A7E250ull,L"AIM-9X 近程空空導彈"},   // AIM-9X 近程空空导弹
@@ -1485,7 +1479,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0x65B74D4E43B71023ull,L"腿 %u 炮位 %u：恢復自動"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"摩托 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"本關尚未預載支援士兵"},   // 本关尚未预载支援士兵
-    {0x66E3AA343C716C80ull,L"我召喚的·制空戰鬥機"},   // 我召唤的·制空战斗机
     {0x6751BC8B74A8C224ull,L"EDF6Coop 缺少批次收包與擁塞後自動恢復的聯機擴充套件介面，版本過舊。"},   // EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。
     {0x6760EAB91CA4836Full,L"救援裝甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"找不到生成器（請用安裝器重新安裝）"},   // 找不到生成器（请用安装器重新安装）
@@ -1618,7 +1611,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0x85CD501E466CBFDBull,L"Helicarrier 空中航母（自爆無人機型）·守點"},   // Helicarrier 空中航母（自爆无人机型）·守点
     {0x85F2D3EB517E48CCull,L"切換中型炮束流攻擊"},   // 切换中型炮束流攻击
     {0x8618EC9516DAD7CFull,L"該兵種沒有塗裝與揹包："},   // 该兵种没有涂装与背包：
-    {0x86574CC638BBFB8Full,L"我召喚的·玩家戰鬥機"},   // 我召唤的·玩家战斗机
     {0x866965653654C09Eull,L"成員生成失敗，本次生成已回滾"},   // 成员生成失败，本次生成已回滚
     {0x866FDA7BC7B6D49Bull,L"異星航天員（突擊）"},   // 异星航天员（突击）
     {0x86A718BCF91CBCD4ull,L"高階第３類無人機（藍，飛）"},   // 高阶第３类无人机（蓝，飞）
@@ -1653,7 +1645,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0x8F92E14D14782968ull,L"已部署至前線 FARP 直升機坪"},   // 已部署至前线 FARP 直升机坪
     {0x8F95E298EC6022D4ull,L"方案 (無) ▾"},   // 方案 (无) ▾
     {0x8FA2C1CB46807558ull,L"巨型機甲 Balam 515"},   // 巨型机甲 Balam 515
-    {0x8FB1DF32529971A4ull,L"我召喚的·多用途機"},   // 我召唤的·多用途机
     {0x8FB4BA68A4498CEFull,L"4.1 運輸船（飛） UFOCARRIER301"},   // 4.1 运输船（飞） UFOCARRIER301
     {0x8FDD88D3C2D86109ull,L"目標已離開當前場景"},   // 目标已离开当前场景
     {0x8FF6650F68328668ull,L"操控不可用"},   // 操控不可用
@@ -2106,7 +2097,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0xF6772811A2639766ull,L"裝甲克拉肯 WW（飛）"},   // 装甲克拉肯 WW（飞）
     {0xF68BE4E2F7C54E7Cull,L"開房者的武器預設需要 %ls，本機沒有：本次支援未出動；退出遊戲後執行安裝器選單 7 即可生成"},   // 开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成
     {0xF709552DB633AB4Full,L"本機的地形破壞資料（Mods\\MAP\\*.DESTRUCT）與開房者不一致（開房者 %016llX，本機 %016llX%ls），無法加入房間。\n\n請雙方安裝同一版本的全軍出擊安裝包後再聯機。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016l...
-    {0xF73B83AFBEB86E21ull,L"我召喚的·玩家攻擊機"},   // 我召唤的·玩家攻击机
     {0xF75B27B9C2978BA0ull,L"我召喚的·深淵爬行戰車"},   // 我召唤的·深渊爬行战车
     {0xF7751937DDDFC007ull,L"聯機參與者或連線已變化，本次生成中斷"},   // 联机参与者或连接已变化，本次生成中断
     {0xF7A8FD8137EFB1E9ull,L"4.1 赫克託 HECTOR401LC"},   // 4.1 赫克托 HECTOR401LC
@@ -2147,7 +2137,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1070
+inline constexpr Entry kPack_ja[]={   // ja: 1065
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"元に戻す"},   // 撤回
@@ -2394,7 +2384,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0x398947662D92EDBFull,L"ビークラー（専用車両）"},   // 载具手（自带车）
     {0x3A0EA60A58CE7D5Cull,L"火星人 LS"},   // 火星人 LS
     {0x3A40A0E2D9A866E0ull,L"歩兵小隊（4人）"},   // 步兵小队（4人）
-    {0x3A5615C4EA437E0Eull,L"自分が召喚した·迎撃機"},   // 我召唤的·截击机
     {0x3A80D0BDFB496867ull,L"M163 バルカン砲車"},   // M163 火神炮车
     {0x3AA8699B4A6E4978ull,L"敵操作には対応する新版 EDF Coop が必要です。全プレイヤーが更新してください"},   // 敌方操控需要配套新版 EDF Coop，请所有玩家更新
     {0x3AEA76F229A7E250ull,L"AIM-9X 短距離空対空ミサイル"},   // AIM-9X 近程空空导弹
@@ -2557,7 +2546,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0x65B74D4E43B71023ull,L"脚 %u 砲位 %u：自動に戻す"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"バイク 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"このステージでは支援兵士がまだ事前読み込みされていません"},   // 本关尚未预载支援士兵
-    {0x66E3AA343C716C80ull,L"自分が召喚した·制空戦闘機"},   // 我召唤的·制空战斗机
     {0x6751BC8B74A8C224ull,L"EDF6Coop に、一括受信と輻輳後の自動復旧のオンライン拡張インターフェースがなく、バージョンが古すぎます。"},   // EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。
     {0x6760EAB91CA4836Full,L"救援装甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"ジェネレーターが見つかりません（インストーラーで再インストールしてください）"},   // 找不到生成器（请用安装器重新安装）
@@ -2690,7 +2678,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0x85CD501E466CBFDBull,L"ヘリキャリア（空中母艦・自爆ドローン型）·防衛"},   // Helicarrier 空中航母（自爆无人机型）·守点
     {0x85F2D3EB517E48CCull,L"中型砲のビーム攻撃を切り替え"},   // 切换中型炮束流攻击
     {0x8618EC9516DAD7CFull,L"この兵科には塗装とバックパックがありません："},   // 该兵种没有涂装与背包：
-    {0x86574CC638BBFB8Full,L"自分が召喚した·プレイヤー戦闘機"},   // 我召唤的·玩家战斗机
     {0x866965653654C09Eull,L"メンバーの生成に失敗したため、今回の生成をロールバックしました"},   // 成员生成失败，本次生成已回滚
     {0x866FDA7BC7B6D49Bull,L"異星コスモノーツ（突撃）"},   // 异星航天员（突击）
     {0x86A718BCF91CBCD4ull,L"上位第3類ドローン（青、飛行）"},   // 高阶第３类无人机（蓝，飞）
@@ -2725,7 +2712,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0x8F92E14D14782968ull,L"前線FARPのヘリポートに配置されました"},   // 已部署至前线 FARP 直升机坪
     {0x8F95E298EC6022D4ull,L"プリセット (なし) ▾"},   // 方案 (无) ▾
     {0x8FA2C1CB46807558ull,L"巨大メカ バラム 515"},   // 巨型机甲 Balam 515
-    {0x8FB1DF32529971A4ull,L"自分が召喚した·多用途機"},   // 我召唤的·多用途机
     {0x8FB4BA68A4498CEFull,L"4.1 輸送船（飛行） UFOCARRIER301"},   // 4.1 运输船（飞） UFOCARRIER301
     {0x8FDD88D3C2D86109ull,L"目標は現在のシーンを離れました"},   // 目标已离开当前场景
     {0x8FF6650F68328668ull,L"操作は利用できません"},   // 操控不可用
@@ -3178,7 +3164,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0xF6772811A2639766ull,L"装甲クラーケン WW（飛行）"},   // 装甲克拉肯 WW（飞）
     {0xF68BE4E2F7C54E7Cull,L"ホストの武器プリセットには %ls が必要ですが、このPCにはありません：今回の支援は出動しません。ゲーム終了後にインストーラーのメニュー7を実行すると生成されます"},   // 开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成
     {0xF709552DB633AB4Full,L"このPCの地形破壊データ（Mods\\MAP\\*.DESTRUCT）がホストと一致しません（ホスト %016llX、このPC %016llX%ls）。ルームに参加できません。\n\n双方とも同じバージョンの全軍出撃インストールパッケージをインストールしてからオンラインでプレイしてください。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016l...
-    {0xF73B83AFBEB86E21ull,L"自分が召喚した·プレイヤー攻撃機"},   // 我召唤的·玩家攻击机
     {0xF75B27B9C2978BA0ull,L"自分が召喚した·ディープクロウラー"},   // 我召唤的·深渊爬行战车
     {0xF7751937DDDFC007ull,L"オンライン参加者または接続が変化したため、今回の生成は中断されました"},   // 联机参与者或连接已变化，本次生成中断
     {0xF7A8FD8137EFB1E9ull,L"4.1 ヘクトル HECTOR401LC"},   // 4.1 赫克托 HECTOR401LC
@@ -3219,4 +3204,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1070},{kPack_zh_TW,1070},{kPack_ja,1070}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1065},{kPack_zh_TW,1065},{kPack_ja,1065}};

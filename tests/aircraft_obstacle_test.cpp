@@ -29,6 +29,12 @@ int main() {
     Check(BigBox(edge) && !BigBox(under),"kBigBody is the line");
     const float bad[6]={1,0,0,0,1,1},nan[6]={0,0,0,std::nanf(""),20,1};
     Check(!BigBox(bad) && !BigBox(nan),"an inside-out or unmeasured box is not");
+    float hit[3]={2,3,4};
+    const auto ray=[](float* point,std::uint32_t* id){*id=17;point[0]=8;return 8.f;};
+    const auto moving=[](std::uint32_t id){return id==17;};
+    Check(crew::obstacle::NearestHull(2.f,hit,ray,moving)==2.f && hit[0]==2,"nearer object wins");
+    Check(crew::obstacle::NearestHull(-1.f,hit,ray,[](std::uint32_t){return false;})<0.f,"fixed roof stays map geometry");
+    Check(crew::obstacle::NearestHull(10.f,hit,ray,moving)==8.f && hit[0]==8,"moving map body wins at flight height");
     if(failures){std::printf("%d failure(s)\n",failures);return 1;}
     std::printf("aircraft_obstacle: ok\n");
     return 0;

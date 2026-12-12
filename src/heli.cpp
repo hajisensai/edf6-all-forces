@@ -4183,7 +4183,7 @@ float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) no
     return LayerRay(a,b,kObjectLayer,hit,body);
 }
 
-float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
+static float ObjectHullRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
     // kGetBody(world = *(image+kHavokGlobal)+0x10, id): the met body's wrapper (as gravity.cpp BodyOf), for its box.
     constexpr unsigned kBodyObject=0x108260,kTeleportShip=0x17C9DC0,kGetBody=0x11AD2E0;
     static const unsigned char kOwnerHead[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
@@ -4230,6 +4230,13 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
         for(int axis=0;axis<3;++axis)from[axis]=at[axis]+unit[axis]*0.05f;
     }
     return -1.0f;
+}
+float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
+    const float object=ObjectHullRay(a,b,aircraft,intentionalTarget,hit);
+    if(!bodyOk)return object;
+    return obstacle::NearestHull(object,hit,
+        [&](float* point,std::uint32_t* body) {return CastRay(a,b,point,false,nullptr,kMapLayer,nullptr,body);},
+        [](std::uint32_t id) {return BodyKind(id)==mapfloor::Body::moving;});
 }
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept {
     if(!rayOk)return -1.0f;

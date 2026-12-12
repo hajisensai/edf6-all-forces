@@ -704,14 +704,8 @@ def file_shas(paths: list[str]) -> dict[str, str]:
     archive's original)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    def one(path: str) -> str:
-        h = hashlib.sha256()
-        with open(path, 'rb') as f:
-            while chunk := f.read(1 << 24):
-                h.update(chunk)
-        return h.hexdigest()
     with ThreadPoolExecutor(HASH_WORKERS) as ex:
-        return dict(zip(paths, ex.map(one, paths)))
+        return dict(zip(paths, ex.map(modfiles.disk_digest, paths)))
 
 
 class Memo:

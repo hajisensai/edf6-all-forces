@@ -238,12 +238,13 @@ void Catalog() {
     hudtext::Use(hudtext::Lang::zhCN);
     auto specs=CatalogUnits(10,KeyAt,SeatsAt,NameAt);
     const int n=static_cast<int>(specs.size());
-    const int own=kPlayerVehicleCount;   // a player's own summons (support_loadout.h kPlayerVehicles), after the catalog's
-    Expect(n==12+own,"every entry with seats, a vehicle or a crew (10), the player's own summons, then the default and the mission crews");
+    const int own=3;
+    Expect(n==12+own,"only the three parts requests remain after the catalog");
+    Expect(n==12+own && Same(specs[10].key,L"OWN_MECH") && Same(specs[11].key,L"OWN_GROUND") &&
+           Same(specs[12].key,L"OWN_CRAWLER"),"no bomber requests");
     for(int i=0;i<own;++i)
-        Expect(n==12+own && Same(specs[10+i].key,kPlayerVehicles[i].key) && !specs[10+i].crew && specs[10+i].seats==0 &&
-               VehicleBodyOfKey(specs[10+i].key)==kPlayerVehicles[i].body,"a player's own summon: a vehicle unit, no crew");
-    Expect(Same(specs[10].label,L"我召唤的·玩家战斗机"),"labelled as the player's own");
+        Expect(n==12+own && !specs[10+i].crew && specs[10+i].seats==0 &&
+               IsPartsBody(VehicleBodyOfKey(specs[10+i].key)),"a player's own summon: a parts unit, no crew");
     Expect(n==12+own && Same(specs[0].key,L"STRIKE") && specs[0].seats==0 && specs[0].crew && Same(specs[0].label,L"对地攻击机"),"jet entry: a crew");
     Expect(n==12+own && Same(specs[2].key,L"GUNSHIP") && specs[2].crew && Same(specs[2].label,L"名字"),"gunship: a crew, the catalog's name");
     Expect(n==12+own && Same(specs[3].key,L"SQUAD") && specs[3].seats==12 && !specs[3].crew,"squad entry: no crew (HasCrew)");
@@ -253,7 +254,7 @@ void Catalog() {
     Expect(n==12+own && Same(specs[11+own].key,kCrewMissionKey) && specs[11+own].crew && Same(specs[11+own].label,hudtext::Tr(Tx::roomUnitCrewMission)),"the mission crews");
     roommenu::Menu m;
     roommenu::Load(m,specs.data(),n,nullptr,nullptr);
-    Expect(m.unitCount==13+own,"units: 2 jets, gunship crew, 2 squads, 2 tanks, APC riders + APC crew, 2 crews, the player's 6, default, mission");
+    Expect(m.unitCount==13+own,"units: 2 jets, gunship crew, 2 squads, 2 tanks, APC riders + APC crew, 2 crews, the player's 3, default, mission");
     int crews=0,vehiclesWithCrew=0;
     for(int i=0;i<m.unitCount;++i){crews+=roommenu::IsCrewUnit(m.unit[i]);vehiclesWithCrew+=m.unit[i].kind==roommenu::UnitKind::vehicle && m.unit[i].hasCrew;}
     int playerVehicles=0;

@@ -430,7 +430,7 @@ bool IsCallRow(const wchar_t* name) noexcept {
     }
     return false;
 }
-// Whether it is the placeholder of a support moved to the map (kMovedRows), exactly.
+// Whether it is a map support or retired request placeholder (kMovedRows), exactly.
 bool IsMovedRow(const wchar_t* name) noexcept {
     for(const wchar_t* id:kMovedRows) {
         const std::size_t len=std::wcslen(id)+1;
@@ -443,7 +443,7 @@ bool IsMovedRow(const wchar_t* name) noexcept {
 // (unlock_ported.h PortedWeapon: EDF6VC_E5_*, EDF6VC_E41_*) as well; how many of each were not yet (-1: no table).
 // Only ever sets bits there: switching the key off takes nothing back (a weapon a save has equipped must stay owned, and
 // the weapons are in MAIN.GST, which every mode shares); EDF6's own rows are never touched. The one bit cleared: the owned
-// one of a support moved to the map (kMovedRows; `moved` counts them), whose weapon no longer exists.
+// one of a map support or retired request (kMovedRows; `moved` counts them), whose weapon no longer exists.
 struct Granted { int calls=-1,ported=0,moved=0; };
 Granted GrantCalls(unsigned char* gs,bool ported) noexcept {
     Granted out;
@@ -615,13 +615,6 @@ const wchar_t* SupportAirCallName(int index) noexcept {
     return index>=0 && index<kCallCount ? i18n::Tr(kCallLabels[index]) : EDF_TR(L"支援");
 }
 std::uint32_t SupportAirCallPt(int index) noexcept { return index>=0 && index<kCallCount ? kCalls[index].pt : 0u; }
-bool SupportGroundRun(int catalog) noexcept {
-    SupportAircraft spec;
-    if(!SupportAircraftSpec(catalog,&spec) || spec.heli>=0 || spec.jet<0)return false;
-    const auto pass=static_cast<SortiePass>(spec.sortie);
-    return pass==SortiePass::gunRun;
-}
-
 // ---- The strikes (kStrikes): the map's bar calls them for the local player ----
 int SupportStrikeCount() noexcept { return kStrikeCount; }
 const wchar_t* SupportStrikeKey(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].key : nullptr; }

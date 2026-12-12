@@ -320,6 +320,9 @@ VEHICLE_KEYS: dict[str, str] = {
 }
 PLAYER_VEHICLE_KEYS = ('OWN_PFIGHTER', 'OWN_PSTRIKE', 'OWN_FIGHTER', 'OWN_INTERCEPTOR', 'OWN_MULTIROLE', 'OWN_MECH',
                        'OWN_GROUND', 'OWN_CRAWLER')   # kPlayerVehicles
+# Keep the old keys and variant IDs readable, but do not offer or build retired bomber requests.
+ACTIVE_VEHICLE_KEYS = tuple(k for k, body in VEHICLE_KEYS.items()
+                            if k not in PLAYER_VEHICLE_KEYS or body in ('MECH', 'GROUND', 'CRAWLER'))
 VEHICLE_LABELS = {'TANK_CREWED': '坦克·有人', 'TANK_DELIVERY': '坦克·空车交付', 'STRIKE': '对地攻击机',
                   'FIGHTER': '制空战斗机', 'INTERCEPTOR': '截击机', 'MULTIROLE': '多用途机', 'OWN_PFIGHTER': '我召唤的·玩家战斗机', 'OWN_PSTRIKE': '我召唤的·玩家攻击机',
                   'OWN_FIGHTER': '我召唤的·制空战斗机', 'OWN_INTERCEPTOR': '我召唤的·截击机', 'OWN_MULTIROLE': '我召唤的·多用途机',
@@ -733,7 +736,8 @@ def presets(text: str) -> dict[str, list[Soldier]]:
 def vehicles(text: str) -> dict[str, Loadout]:
     """Every valid vehicle loadout in the ini, {key: loadout}."""
     out = {}
-    for key, body in VEHICLE_KEYS.items():
+    for key in ACTIVE_VEHICLE_KEYS:
+        body = VEHICLE_KEYS[key]
         try:
             l = parse_vehicle(get(text, 'SupportVehicle_' + key), body)
         except Invalid:
@@ -1215,7 +1219,7 @@ def summary(text: str) -> str:
             shown = tr(f'（无效，插件按默认兵员：{e}）', f'(not valid, the plugin uses the default soldiers: {e})')
         rows.append(f'  {i:2d}. {label(key)} ({key}, ' + tr(f'{SEATS[key]} 座', f'{SEATS[key]} seats') + f'): {shown}')
     rows.append(tr('  载具挂载（战前配置每个挂点的武器）：', '  Vehicle stores (each pylon\'s weapon, set before the battle):'))
-    for i, key in enumerate(VEHICLE_KEYS, 1):
+    for i, key in enumerate(ACTIVE_VEHICLE_KEYS, 1):
         try:
             shown = describe_vehicle(parse_vehicle(get(text, 'SupportVehicle_' + key), VEHICLE_KEYS[key]))
         except Invalid as e:
@@ -1538,8 +1542,8 @@ def edit(text: str, ask: Callable[[str], str]) -> str:
                     text = put(text, 'SupportPreset_' + key, '')
                     continue
                 text = put(text, 'SupportPreset_' + key, format_preset(parse_preset(value, SEATS[key])))
-            elif pick.startswith('v') and pick[1:].isdigit() and 1 <= int(pick[1:]) <= len(VEHICLE_KEYS):
-                text = edit_vehicle(text, list(VEHICLE_KEYS)[int(pick[1:]) - 1], ask)
+            elif pick.startswith('v') and pick[1:].isdigit() and 1 <= int(pick[1:]) <= len(ACTIVE_VEHICLE_KEYS):
+                text = edit_vehicle(text, ACTIVE_VEHICLE_KEYS[int(pick[1:]) - 1], ask)
             elif pick.startswith('c') and pick[1:].isdigit() and 1 <= int(pick[1:]) <= len(CREW_KEYS):
                 text = edit_crew(text, CREW_KEYS[int(pick[1:]) - 1], ask)
             else:

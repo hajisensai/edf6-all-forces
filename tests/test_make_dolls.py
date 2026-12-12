@@ -55,7 +55,7 @@ class PluginContractTests(unittest.TestCase):
         self.assertEqual(buildcache.generator('dolls'), 'make_dolls')
         self.assertEqual(buildcache.MODEL_INPUTS['dolls'], tuple(f'doll_{d}' for d in dm.DOLLS))
         installer = src('tools/installer.py')
-        for needle in ('make_dolls.install(game, dolls)', 'make_dolls.remove', "('dolls', dolls)"):
+        for needle in ('make_dolls.install(game, dolls)', 'make_dolls.remove', "built['dolls']"):
             self.assertIn(needle, installer)
         release = src('tools/build_release.py')
         for needle in ("'make_dolls'", "'doll_model'", "'doll_nailong'", "'doll_tomori'"):

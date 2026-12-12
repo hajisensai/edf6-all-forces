@@ -106,6 +106,14 @@ using System.Threading;
 class Child {
     static void Main() {
         if (Environment.GetEnvironmentVariable("EDF6_SETUP_MANAGED") != "1") Environment.Exit(5);
+        string source = Environment.GetEnvironmentVariable("EDF6_SETUP_PATH");
+        if (String.IsNullOrEmpty(source) || !File.Exists(source) ||
+            !String.Equals(Path.GetFileName(source), "EDF6AllForces-Setup.exe", StringComparison.OrdinalIgnoreCase))
+            Environment.Exit(6);
+        using (var sha = System.Security.Cryptography.SHA256.Create()) {
+            string actual = BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(source))).Replace("-", "").ToLowerInvariant();
+            if (actual != Environment.GetEnvironmentVariable("EDF6_SETUP_HASH")) Environment.Exit(7);
+        }
         string model = File.ReadAllText(Path.Combine("models","fighter.txt"));
         File.WriteAllText(Environment.GetEnvironmentVariable("EDF6_SETUP_TEST_MARK"), model);
         // Stays running (its folder in use) while the test's hold file exists.

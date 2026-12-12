@@ -391,7 +391,8 @@ class Api:
             if not launcher_root_env and not installer_update.standalone(current_dir):
                 return {'available': False}
             allow_switch = target_ch != self._channel()
-            release = installer_update.newest(self._build, channel=target_ch, allow_channel_switch=allow_switch)
+            release = installer_update.newest(self._build, channel=target_ch, allow_channel_switch=allow_switch,
+                                              managed_env=self._env)
         except (OSError, ValueError, HTTPException):
             return {'available': False}
         if release is None:

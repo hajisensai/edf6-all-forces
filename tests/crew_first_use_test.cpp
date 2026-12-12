@@ -16,6 +16,7 @@ bool BoardingUnderway() noexcept { return false; }
 bool BoardButtonBlocked(const unsigned char*) noexcept { return false; }
 bool HumanOnFoot(const unsigned char*) noexcept { return true; }
 void SupportDispatchTick() noexcept {}
+void TickContinuousLaser() noexcept {}   // module_table.h includes the effect pass, not linked in this crew fixture
 void VehiclerStartTick() noexcept {}   // the Vehicler's start seat (vehicler_start.cpp, not linked here)
 void ZwVehicleGearTick() noexcept {}   // the Vehicler's V4..V9 gear (zw_vehicle_gear.cpp, not linked here)
 void TerrainDestructTick() noexcept {}   // terrain destruction (terrain_destruct.cpp, not linked here)

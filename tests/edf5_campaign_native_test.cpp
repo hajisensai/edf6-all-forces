@@ -227,6 +227,8 @@ int UnlockMode() {
 }
 int main(int argc,char** argv) {
     using namespace crew;
+    // The guest-notice assertions below check the Chinese text. No game frame selects a language in this fixture.
+    i18n::Use(i18n::kSource);
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES) {
         std::puts("SKIP: pass the supported EDF.dll path (private mapping, no DllMain)");return 77;
     }

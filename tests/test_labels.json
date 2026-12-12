@@ -4579,6 +4579,29 @@
     "tools/terrain_check.py"
    ]
   },
+  "geometry_determinism": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/geometry_determinism_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "gltf_glb": {
    "labels": [
     "cockpit",

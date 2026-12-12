@@ -290,7 +290,7 @@ inline std::vector<roommenu::UnitSpec> CatalogUnits(int count,KeyOf keyOf,SeatsO
         specs.push_back({key,UnitLabel(key,nameOf ? nameOf(i) : key),seats>0 ? seats : 0,crew});
     }
     // The vehicles this player summons with a vehicle request (support_loadout.h kPlayerVehicles): not catalog entries.
-    for(const auto& v:kPlayerVehicles)
+    for(const auto& v:kPlayerVehicles)if(v.Active())
         specs.push_back({v.key,UnitLabel(v.key,v.key),0,false});
     for(const wchar_t* key:{L"",kCrewMissionKey})
         specs.push_back({key,UnitLabel(key,key),0,true});

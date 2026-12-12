@@ -54,14 +54,23 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def disk_digest(path: str) -> str:
+    """Hash actual on-disk bytes. Bound scratch space even when several large map archives run in parallel."""
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        block = memoryview(bytearray(min(1 << 20, max(1, os.fstat(stream.fileno()).st_size))))
+        while size := stream.readinto(block):
+            digest.update(block[:size])
+    return digest.hexdigest()
+
+
 def sha256_file(path: str) -> str | None:
     """The file's SHA-256, or None when it does not exist. A map archive the map texture pool rewrote
     (pylib/maptexpool.py) answers its original's: what the ledger, the build cache and every writer recorded and
     compare against is the archive as its writer made it (the pool's step restores that byte for byte)."""
     if not os.path.isfile(path):
         return None
-    with open(path, 'rb') as f:
-        return _map_pool_original(path, sha256(f.read()))
+    return _map_pool_original(path, disk_digest(path))
 
 
 # pylib/maptexpool.py's manifest, in Mods: {'archives': {NAME.RAB: {'sha': original, 'pooled': [{'sha': ...}, ...]}}}.

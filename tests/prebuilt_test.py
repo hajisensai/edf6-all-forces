@@ -121,6 +121,31 @@ class Store(unittest.TestCase):
             self.assertEqual(sum(p.startswith('/prebuilt/blob/') for p in Site.store), 2)   # A and C: one blob
             self.assertIsNone(prebuilt.fetch('sub', k))   # another group's key: refused
 
+    def test_edf5_converted_collision_is_pinned_and_reused(self):
+        import edf5_dlc as dlc
+        from modfiles import sha256
+        rel = 'MAP/TEST.MAD'
+        body = b'converted collision bytes'
+        entry = dict(sha=sha256(body), size=len(body), kind='havok')
+        files = dlc.Files('G', [rel], {'files': {rel: entry}, 'blobs': {}})
+        with site(), patch.object(prebuilt, 'enabled', return_value=True), patch.object(
+                dlc.Files, '__getitem__', return_value=body) as build:
+            with patch.object(prebuilt, 'seeding', return_value=True):
+                self.assertEqual(files.for_install(rel), body)
+            self.assertEqual(files.for_install(rel), body)
+            self.assertEqual(build.call_count, 1)
+            # A tampered index cannot ask the player to fetch an extra file or a forged size.
+            path = next(k for k in Site.store if k.endswith('.json'))
+            index = json.loads(Site.store[path])
+            index['files'][0][2] += 1
+            Site.store[path] = json.dumps(index).encode()
+            with patch.object(prebuilt, 'blob', side_effect=AssertionError('unverified file requested')):
+                self.assertEqual(files.for_install(rel), body)
+            self.assertEqual(build.call_count, 2)
+            entry['kind'] = 'edf6'
+            with patch.object(prebuilt, 'fetch', side_effect=AssertionError('raw game file requested')):
+                self.assertEqual(files.for_install(rel), body)
+
     def test_big_file_goes_in_parts(self):
         import os
         big = {'OBJECT/BIG.MRAB': os.urandom(2500)}

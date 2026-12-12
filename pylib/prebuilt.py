@@ -306,7 +306,8 @@ def blob(digest: str, size: int, parts: tuple = ()) -> bytes:
     return data
 
 
-def fetch(group: str, k: str, pool: Any = None) -> dict[str, bytes] | None:
+def fetch(group: str, k: str, pool: Any = None, *,
+          expected: tuple[str, str, int] | None = None) -> dict[str, bytes] | None:
     """The group's files under `k`, None when the site has none or they cannot all be read (the group is generated).
     `pool`: an executor its files are downloaded on, several at once."""
     try:
@@ -314,6 +315,8 @@ def fetch(group: str, k: str, pool: Any = None) -> dict[str, bytes] | None:
         if raw is None:
             return None
         entries = check_index(group, json.loads(raw.decode('utf-8')))
+        if expected is not None and (len(entries) != 1 or entries[0][:3] != expected):
+            raise Bad('result disagrees with the bundled file registry')
         bodies = (pool.map if pool is not None else map)(lambda e: blob(*e[1:]), entries)
         return {e[0]: data for e, data in zip(entries, bodies)}
     except (Bad, ValueError, zlib.error, MemoryError) as e:   # a broken or hostile record: a miss, never a crash

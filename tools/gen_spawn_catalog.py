@@ -170,13 +170,14 @@ def row_archives(row: catalog.Row, read: Callable[[str], bytes | None]) -> list[
 
 
 def undeployed_rows() -> set[str]:
-    """The rows this machine cannot measure: an X-Morph unit's whose model folder it has not (pylib/xm_units.py; its
+    """Rows this machine cannot measure without the aircraft or X-Morph model folders (pylib/xm_units.py; its
     files are not made here, so game_reader has no SGO for it: --archives refuses, tools/selftest.py leaves it out)."""
     import gen
     import make_xmorph
     gone = {k for k in make_xmorph.KINDS if not make_xmorph.deployable(k)}
     rows = {r.sgo for r in catalog.rows()}
-    return {name for k in gone for name in (f'{gen.DERIVED_PREFIX}{k}_mission', f'edf6vc_{k}') if name in rows}
+    skipped = {name for k in gone for name in (f'{gen.DERIVED_PREFIX}{k}_mission', f'edf6vc_{k}') if name in rows}
+    return skipped | {name for name in gen.RANGE_AIRFRAMES if name in rows and not gen.makeable(name)}
 
 
 def game_reader(root: str) -> Callable[[str], bytes | None]:
@@ -186,8 +187,7 @@ def game_reader(root: str) -> Callable[[str], bytes | None]:
     one machine's install state (an older version's files, another mod's: the record measured on the developer's Mods
     was stale on every machine without it, 2026-12-05). Later writers over earlier ones, as tools/installer.py runs them:
 
-      - the range's own SGOs as its install writes them (testrange/gen.py install: on the merged archives, the jets on
-        the elevon bomber make_jets ships), the jets' guns and the Sazabi's weapons it writes beside them;
+      - the range's own SGOs as its install writes them (testrange/gen.py install, including real aircraft), the jets' guns and the Sazabi's weapons it writes beside them;
       - the generated vehicles' files (each GROUND_VEHICLES kind's tool: the tracked ones' weapons, the walkers', the
         X-Morph cars', the Katyusha's, the sedan's, ...), EDF4.1's ported objects and EDF5's DLC fortress as the
         installer ships them, the stock vehicles' stores (tools/make_stock_stores.py);
@@ -320,8 +320,7 @@ def game_reader(root: str) -> Callable[[str], bytes | None]:
         if rel in reg:
             return edf41_objects.read(rel)
         if rel in range_rows:
-            # on the archives this version installs: the generators' merged ones (pylib/texshare.py), the jets on the
-            # elevon bomber tools/make_jets.py ships (gen.install: JET_ELEVON_MODEL once it is in Mods)
+            # The archives this version installs, including the generators' merged ones (pylib/texshare.py).
             return texshare.redirect(gen.vehicle_sgo(game, range_rows[rel], gen.JET_ELEVON_MODEL), texshare.SHARED_IN)
         if rel in beside:
             return beside[rel]

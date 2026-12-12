@@ -975,7 +975,7 @@ def calls_table_consistent() -> None:
         # retired one: a sortie whose pass went (its row a placeholder, kMovedRows), nothing flown.
         assert not c.sortie or (c.sortie in calls.SORTIE_PASSES and c.brings in ('jets', 'helis') and not c.follow), c.id
         assert not c.sortie or (c.sortie.startswith('heli')) == (c.brings == 'helis'), c.id
-        assert not c.retired or (not c.sortie and c.brings in ('jets', 'helis') and c not in calls.FLOWN), c.id
+        assert not c.retired or (not c.sortie and c.brings in ('jets', 'helis', 'vehicle') and c not in calls.FLOWN), c.id
         thrown = c.brings == 'throw'
         assert bool(c.drone) == thrown and (not c.drone or c.drone in drones), c.id
         # A thrown drone's marker: the bits of 1.0 with its code in the low ones, never 1.0 itself (calls.throw_mark).
@@ -991,7 +991,8 @@ def calls_table_consistent() -> None:
         assert sum(map(bool, (c.jet, c.ground, c.heli))) <= 1 and (not c.ground or c.ground in vc.GROUND_VEHICLES), c.id
         assert not c.heli or (c.heli in xm_units.UNITS and xm_units.UNITS[c.heli].family == 'heli'), c.id
         assert not c.ground or vc.GROUND_VEHICLES[c.ground].sgo == c.vehicle, c.id
-        assert (c.count > 0) == (c.flown or thrown or bool(c.retired)) and bool(c.log) == (c.flown or thrown or bool(c.retired) or c.brings in ('ultimate', 'barrage', 'blackhole')), c.id
+        has_count = c.brings in ('jets', 'helis', 'sub', 'throw')
+        assert (c.count > 0) == has_count and bool(c.log) == (has_count or c.brings in ('ultimate', 'barrage', 'blackhole')), c.id
         assert not thrown or not c.flown, c.id   # not in the in-mission pick (kCalls)
         for lang in cw.LANGS:
             assert calls.call_name(c, lang) and calls.call_description(c, lang)
@@ -1205,7 +1206,7 @@ def thrown_drones_marked_and_wired() -> None:
 
 
 # ---------------------------------------------------------------- every call's SGO and text row
-# The kinds a live call brings (calls.Call.brings, not on_map): tools/call_weapons.py weapon_sgo / _text_row branch on each.
+# The kinds a live call brings (calls.Call.brings, has_weapon): tools/call_weapons.py weapon_sgo / _text_row branch on each.
 # The 2026-10-20 merge dropped a builder's `return dsgo.write(doc)` and a text branch's `return row` and nothing offline saw
 # it: these run every live call through both, on synthetic templates (no game: CI) and on the real ones (with the game).
 # A support on the map (on_map: the flown calls, the barrages, the ultimate) has neither: both refuse it.
@@ -1329,11 +1330,11 @@ def _refuses(fn: Callable[[], object]) -> bool:
 
 @test
 def every_call_kind_builds_synthetic() -> None:
-    """Every live call (calls.CALLS not on_map, every kind it brings) through weapon_sgo and _text_row on stand-ins for its
+    """Every live call (calls.Call.has_weapon, every kind it brings) through weapon_sgo and _text_row on stand-ins for its
     template (no game needed: CI): the SGO comes back as bytes with its kind's fields written, each language's menu row as a
     Node with its name, description and kind's lines; a vehicle request's durability goes on its durability line and on no
     other kind's. A support on the map gets neither (its row is a placeholder)."""
-    live = [c for c in calls.CALLS if not c.on_map]
+    live = [c for c in calls.CALLS if c.has_weapon]
     kinds = {c.brings for c in live}
     assert kinds == set(CALL_KINDS), f'a kind of call with no stand-in here: {sorted(kinds ^ set(CALL_KINDS))}'
     for c in live:
@@ -1347,9 +1348,9 @@ def every_call_kind_builds_synthetic() -> None:
                 _check_call_outputs(c, out, cw._text_row(text, c, lang, None, stats), lang, None)
     stand_in = _synthetic_call_sgo(live[0])
     for c in calls.CALLS:
-        if c.on_map:
-            assert _refuses(lambda: cw.weapon_sgo(stand_in, c)), f'{c.id}: a support on the map got a weapon SGO'
-            assert _refuses(lambda: cw._text_row(_dnode(['n', 'd', []]), c, 'EN')), f'{c.id}: a support got a menu row'
+        if not c.has_weapon:
+            assert _refuses(lambda: cw.weapon_sgo(stand_in, c)), f'{c.id}: a placeholder got a weapon SGO'
+            assert _refuses(lambda: cw._text_row(_dnode(['n', 'd', []]), c, 'EN')), f'{c.id}: a placeholder got a menu row'
     # The star curve as EDF.dll 0xD7CE0 reads it: the satellite's damage a fifth of its base at 0 stars, its base at 5,
     # about 1.5 times at 10 (the most); its pt twice its base at 0 (a falling curve), its base at 5.
     near = lambda a, b: abs(a - b) <= 1e-6 * abs(b)   # noqa: E731  (the game's float shares, read back as doubles)
@@ -1375,7 +1376,7 @@ def every_call_kind_builds_real() -> None:
     sgo = {t: cw.stock(game, f'WEAPON/{t.upper()}.SGO') for t in cw.templates()}
     km6 = dsgo.parse(sgo[cw.TEMPLATE]).root.get('ReloadTime')
     assert [round(float(x), 6) for x in km6.items] == [round(x, 6) for x in _STOCK_PT], dsgo.to_py(km6)
-    live = [c for c in calls.CALLS if not c.on_map]
+    live = [c for c in calls.CALLS if c.has_weapon]
     families = {cw.request_family(c) for c in live if c.brings == 'vehicle'}
     curves = {f: cw.request_curve(game, f) for f in families}
     for c in live:
@@ -1428,8 +1429,8 @@ def _placeholder_game_rows(game: str) -> list[str]:
 
 @test
 def supports_on_map_rows_are_placeholders() -> None:
-    """call_weapons.stack and install on a stand-in game: every support on the map (calls.Call.on_map) gets its
-    EDF6VC_RETIRED_ placeholder (its template's stock row: KM6's, the satellite's for the ultimate) at the index plan_rows
+    """call_weapons.stack and install on a stand-in game: every map support and retired request gets its
+    EDF6VC_RETIRED_ placeholder (its template's stock row) at the index plan_rows
     gives it, on a fresh table (appended, so every install has the same rows) and over a table an older release installed
     the live rows into (kept where they were); the SGOs that older install wrote for them go (ours), one another tool
     wrote under that name stays; every live row (vehicle requests, thrown drones, guns, the gravity gun) is its own,
@@ -1451,14 +1452,17 @@ def supports_on_map_rows_are_placeholders() -> None:
 
     # live: a row of its own (an X-Morph unit whose model folder is not here is a placeholder too: cw.undeployed)
     live = [c for c in calls.CALLS if not cw.placeholder(c)]
-    on_map = [c for c in calls.CALLS if c.on_map]
+    parked = [c for c in calls.CALLS if not c.has_weapon]
+    assert {c.kind for c in parked if c.brings == 'vehicle'} == {
+        'pjet_fighter', 'pjet_strike', 'fly_fighter', 'fly_interceptor', 'fly_multirole', 'fly_gunship'}
+    assert {'strike', 'fighter', 'interceptor', 'multirole', 'gunship'} <= {c.role for c in calls.FLOWN}
 
     def fake_sgo(template: bytes, c: calls.Call, *_a: object, **_k: object) -> bytes:
-        assert not c.on_map, f'{c.id}: stack built an SGO for a support on the map'
+        assert c.has_weapon, f'{c.id}: stack built an SGO for a placeholder'
         return f'sgo {c.id}'.encode()
 
     def fake_text(template: dsgo.Node, c: calls.Call, lang: str, *_a: object) -> dsgo.Node:
-        assert not c.on_map, f'{c.id}: stack wrote a live menu row for a support on the map'
+        assert c.has_weapon, f'{c.id}: stack wrote a live menu row for a placeholder'
         return dsgo.Node([calls.call_name(c, lang), 'live', dsgo.Node([])])
 
     # An install before 2026-10-26: every call's own row (the ported weapons waiting for their games), another mod's after.
@@ -1481,8 +1485,8 @@ def supports_on_map_rows_are_placeholders() -> None:
             for c in calls.CALLS:
                 want = calls.retired_id(c.id) if cw.placeholder(c) else c.id
                 assert ids[at[c.id]] == want, (c.id, at[c.id], ids[at[c.id]])
-            assert not any(c.id in ids for c in on_map), 'a support on the map kept its live row'
-            assert all(cw.sgo_file(c) not in out for c in on_map), 'an SGO was built for a support on the map'
+            assert not any(c.id in ids for c in parked), 'a placeholder kept its live row'
+            assert all(cw.sgo_file(c) not in out for c in parked), 'an SGO was built for a placeholder'
 
         # A fresh table: every call appended in CALLS order, the supports as placeholders of their templates' rows.
         out = cw.stack(game)
@@ -1501,12 +1505,13 @@ def supports_on_map_rows_are_placeholders() -> None:
         rows = {r.items[0]: r for r in dsgo.parse(out[cw.TABLE]).root.get('table').items}
         for cid in cw.custom_requests.IDS:
             assert (rows[cid].items[3], rows[cid].items[5]) == (0.0, 2.0), (cid, 'backing row may enter the drop pool')
-        for c in on_map:
+        for c in parked:
             placeholder, tpl = rows[calls.retired_id(c.id)], rows[cw.template_of(c)]
             assert dsgo.to_py(placeholder)[1:] == dsgo.to_py(tpl)[1:], (c.id, 'not its template\'s stock row')
-            assert cw.template_of(c) == (cw.ULTIMATE_TEMPLATE if c.brings == 'ultimate' else cw.TEMPLATE), c.id
+            if c.on_map:
+                assert cw.template_of(c) == (cw.ULTIMATE_TEMPLATE if c.brings == 'ultimate' else cw.TEMPLATE), c.id
         text = dsgo.parse(out['WEAPON/WEAPONTEXT.EN.SGO']).root.get('text_table').items
-        for c in on_map:
+        for c in parked:
             assert text[at[c.id]].items[0] == calls.retired_name(c, 'EN'), (c.id, text[at[c.id]].items[0])
         for c in live:
             assert out[cw.sgo_file(c)] == f'sgo {c.id}'.encode() and text[at[c.id]].items[1] == 'live', c.id
@@ -1519,7 +1524,7 @@ def supports_on_map_rows_are_placeholders() -> None:
         written = {cw.sgo_file(c): f'old {c.id}'.encode() for c in calls.CALLS}
         for rel, data in written.items():
             modfiles.atomic_write(_mods(game, rel), data)
-        foreign = cw.sgo_file(on_map[0])
+        foreign = cw.sgo_file(parked[0])
         modfiles.atomic_write(_mods(game, cw.MANIFEST), json.dumps(
             {'created': sorted(written), 'replaced': [], 'written': {rel: modfiles.sha256(d) for rel, d in written.items()},
              'rows': {c.id: old_release.index(c.id) for c in calls.CALLS}}).encode())
@@ -1534,14 +1539,14 @@ def supports_on_map_rows_are_placeholders() -> None:
             assert len(ids) == len(old_release) + len(zw.IDS + cw.custom_requests.IDS), 'unexpected table growth on upgrade'
             check_rows(ids, old_at)
             assert [x for x in ids if cw.slot_of(x) is None] == base_ids + OTHER, 'another row moved'
-            for c in on_map:
+            for c in parked:
                 rel = cw.sgo_file(c)
                 assert os.path.isfile(_mods(game, rel)) == (rel == foreign), (rel, 'an old SGO of ours left, or a foreign one removed')
             for c in live:
                 assert _read(_mods(game, cw.sgo_file(c))) == f'sgo {c.id}'.encode(), c.id
             manifest = cw.load_manifest(game)
             assert all(manifest['rows'][c.id] == old_at[c.id] for c in calls.CALLS), 'manifest rows'
-            assert not any(cw.sgo_file(c) in manifest['written'] or cw.sgo_file(c) in manifest['created'] for c in on_map
+            assert not any(cw.sgo_file(c) in manifest['written'] or cw.sgo_file(c) in manifest['created'] for c in parked
                            if cw.sgo_file(c) != foreign), 'a removed SGO still recorded as ours'
             assert cw.check(game) is False   # the foreign file under a support's name is reported
             os.remove(_mods(game, foreign))
@@ -3415,7 +3420,14 @@ def range_parks_every_boardable_aircraft_apart() -> None:
     began 11 m over its spot)."""
     import gen
     import rmpa
-    from vcobjects import JETS
+    JETS = gen.JETS
+    for name, role in gen.RANGE_AIRFRAMES.items():
+        jet = JETS[name]
+        original = vc.JETS[name]
+        assert jet.file == vc.realjet_file(vc.SUPPORT_JETS[role][2]), name
+        assert (jet.mark, jet.player, jet.parked, jet.weapons) == (original.mark, original.player, original.parked, original.weapons), name
+    assert not any(j.file in (None, 'EDF6VC_INTERCEPTOR.MRAB', 'EDF6VC_MULTIROLE.MRAB', 'EDF6VC_GUNSHIP.MRAB')
+                   for name, j in JETS.items() if name in gen.DERIVED), 'a range aircraft still wears a stock bomber'
     table = src('src/jet_internal.h').split('kBodies[kBodyCount]={', 1)[1].split('};', 1)[0]
     marks = {body: int(mark) for body, mark in
              re.findall(r'\{Body::(\w+),L"[^"]*",L"[^"]*",(\d+)\.0f,', re.sub(r'\s+', ' ', table))}
@@ -3718,8 +3730,10 @@ def range_leaves_out_what_is_not_installed() -> None:
     with tempfile.TemporaryDirectory() as root:
         kept, said = gen.without_missing(root, plan)
         gone = {s for s in gen.RANGE_NEW if s in gen.OPTIONAL_VEHICLES}
+        gone.update(s for s in (*plan.vehicles, *plan.friends) if not gen.makeable(s))
         assert gone and not gone & set(kept.vehicles) and len(said) == len(gone), (said, kept.vehicles)
-        assert {s: n for s, n in plan.vehicles.items() if s not in gone} == kept.vehicles and kept.friends == plan.friends
+        assert {s: n for s, n in plan.vehicles.items() if s not in gone} == kept.vehicles
+        assert kept.friends == {s: n for s, n in plan.friends.items() if s not in gone}
         assert 'v507_rescuetank_ai' in kept.vehicles, 'a stock vehicle is never left out'
         for rel in gen.catalog.files_of(gen.OPTIONAL_VEHICLES['edf6vc_sedan']):
             path = os.path.join(root, 'Mods', *rel.split('/'))
@@ -3880,6 +3894,9 @@ def carrier_camera_and_ragdoll_on_its_box_centre() -> None:
     assert now[0][2] < carrier[0][2] - 20.0 and now[0][1] > carrier[1][1] + 10.0, now   # behind and over it
     fighter = ((-8.047, 0.0, -8.234), (8.047, 2.762, 11.609))
     assert vc.seat_camera(eye, look, (0.0, 1.381, 1.688), fighter, heli, heli_centre) is None, 'a fighter keeps the stock rig'
+    tall = ((-7.0, 0.0, -11.34), (7.0, 5.08, 11.34))
+    fit = vc.seat_camera(eye, look, (0, 0, 0), tall, heli, (0, 0, 0))
+    assert vc.sight_problem(eye, look, tall) and fit and not vc.sight_problem(*fit, tall), 'a tall tail hides the view from outside'
     assert vc.sight_problem((0.0, 6.0, -50.0), (0.0, 8.0, 0.0), carrier), 'a line of sight under the carrier top at its tail'
     blob = sgo.write(1, {
         'ragdoll_from_animation': [[['body', 'RagDollProxys.body'], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
@@ -4082,7 +4099,7 @@ def heli_sight_after_aim_lines() -> None:
     import support_config
     import support_loadout
     suffixes = {'SupportAircraftCount_': support_config.UNIT_KEYS, 'SupportPreset_': tuple(support_loadout.SEATS),
-                'SupportVehicle_': tuple(support_loadout.VEHICLE_KEYS),
+                'SupportVehicle_': support_loadout.ACTIVE_VEHICLE_KEYS,
                 'SupportCrewColour_': (*support_loadout.CREW_KEYS, support_loadout.MISSION)}   # 阶段 5: the crews' colours
     example = {'SupportAircraftCount_': r'\d', 'SupportPreset_': r'[a-z]', 'SupportVehicle_': r'[A-Z]',
                'SupportCrewColour_': r'[0-9A-FX]'}   # a count; a kind; a gun; a colour

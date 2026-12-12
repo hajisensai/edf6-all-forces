@@ -83,6 +83,7 @@ class Call:
     # SORTIE_PASSES[sortie] at the mark and leave the map, no guard / follow version: its airframe's 「·出击」 (call_name),
     # what it fires the stores configured for that airframe (src/support_dispatch.cpp HullOf).
     sortie: str = ''
+    # Date a request or support was retired. Keep its slot even when the player can no longer call it.
     # A support taken off the map's bar (that date): its row stays a placeholder (on_map, kMovedRows) as every row stays,
     # but it is no call any more (not flown, not in kCalls / the catalog). 2026-11-27 (the user: 「出击里面的，什么俯冲扫射
     # 之类的删掉吧，都换成载具名」): the sorties named for an attack whose airframe already had one (the missile hunter, the
@@ -105,6 +106,11 @@ class Call:
         """A support called from the M map's support bar for pt since 2026-10-26 (src/support_dispatch.cpp's catalog: the
         flown calls, then the strikes, STRIKES), no weapon: its weapon table row is a placeholder (RETIRED_PREFIX)."""
         return self.brings in ('jets', 'helis', 'sub', 'barrage', 'ultimate', 'blackhole')
+
+    @property
+    def has_weapon(self) -> bool:
+        """Map supports and retired requests keep only a placeholder at the original save index."""
+        return not self.on_map and not self.retired
 
     @property
     def pt(self) -> int:
@@ -185,11 +191,13 @@ CALLS: tuple[Call, ...] = (
     # Appended 2026-10-04: the submarine carrier (src/subcarrier.cpp): one, it stays the mission following the
     # player (it surfaces kSubAhead past the marker, its 1664 m hull clear of the caller; three at most).
     Call('EDF6VC_CALL_SUB', 7117, 'sub', True, 1, 7200, 3.0, 'sub', 'submarine carrier'),
+    # 2026-12-12: reserve BOMBER401/501 for native airstrikes. Park both PJET requests and the four
+    # bomber-based FLY requests below. Map sorties and the AC-130 use their own airframes.
     # Appended 2026-10-04: the jets the player flies (src/playerjet.cpp kKinds), vehicle requests.
     Call('EDF6VC_CALL_PJET_FIGHTER', 7201, 'pjet_fighter', False, 0, 6000, 1.0, 'vehicle',
-         vehicle='EDF6VC_PJET_FIGHTER', jet='edf6tr_pjet_fighter_mission'),
+         vehicle='EDF6VC_PJET_FIGHTER', jet='edf6tr_pjet_fighter_mission', retired='2026-12-12'),
     Call('EDF6VC_CALL_PJET_STRIKE', 7202, 'pjet_strike', False, 0, 6500, 0.8, 'vehicle',
-         vehicle='EDF6VC_PJET_STRIKE', jet='edf6tr_pjet_strike_mission'),
+         vehicle='EDF6VC_PJET_STRIKE', jet='edf6tr_pjet_strike_mission', retired='2026-12-12'),
     # Appended 2026-10-04: the gunship (src/jet.cpp GunshipFire), a bomber401 circling and shelling. 0.7.0 had
     # put these two before the player jets', which moved those rows (WITHDRAWN).
     Call('EDF6VC_CALL_GUNSHIP', 7118, 'gunship', False, 1, 2600, 1.2, 'jets', 'gunship (guard)', 600, 'gunship'),
@@ -216,13 +224,13 @@ CALLS: tuple[Call, ...] = (
     # (pylib/vcobjects.py REQUEST_KINDS, tools/make_jets.py EDF6VC_FLY_*.SGO), `mark` its NPC kind's (the plugin tells
     # the kind by it). The strike jet, the bomber takeovers and the blast / doll drones are left out (REQUEST_KINDS says why).
     Call('EDF6VC_CALL_FLY_INTERCEPTOR', 7003, 'fly_interceptor', False, 0, 6500, 1.2, 'vehicle',
-         vehicle='EDF6VC_FLY_INTERCEPTOR', jet='edf6tr_jet_interceptor_request_mission'),
+         vehicle='EDF6VC_FLY_INTERCEPTOR', jet='edf6tr_jet_interceptor_request_mission', retired='2026-12-12'),
     Call('EDF6VC_CALL_FLY_FIGHTER', 7002, 'fly_fighter', False, 0, 5500, 0.9, 'vehicle',
-         vehicle='EDF6VC_FLY_FIGHTER', jet='edf6tr_jet_fighter_request_mission'),
+         vehicle='EDF6VC_FLY_FIGHTER', jet='edf6tr_jet_fighter_request_mission', retired='2026-12-12'),
     Call('EDF6VC_CALL_FLY_MULTIROLE', 7004, 'fly_multirole', False, 0, 8000, 1.5, 'vehicle',
-         vehicle='EDF6VC_FLY_MULTIROLE', jet='edf6tr_jet_multirole_request_mission'),
+         vehicle='EDF6VC_FLY_MULTIROLE', jet='edf6tr_jet_multirole_request_mission', retired='2026-12-12'),
     Call('EDF6VC_CALL_FLY_GUNSHIP', 7011, 'fly_gunship', False, 0, 16000, 2.2, 'vehicle',
-         vehicle='EDF6VC_FLY_GUNSHIP', jet='edf6tr_jet_gunship_request_mission'),
+         vehicle='EDF6VC_FLY_GUNSHIP', jet='edf6tr_jet_gunship_request_mission', retired='2026-12-12'),
     Call('EDF6VC_CALL_FLY_DRONE', 7006, 'fly_drone', False, 0, 3500, 0.3, 'vehicle',
          vehicle='EDF6VC_FLY_DRONE', jet='edf6tr_jet_drone_request_mission'),
     Call('EDF6VC_CALL_FLY_CARRIER', 7005, 'fly_carrier', False, 0, 24000, 2.6, 'vehicle',

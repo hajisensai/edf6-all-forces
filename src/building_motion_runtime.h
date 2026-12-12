@@ -23,9 +23,9 @@ bool BuildingPartMoving(const unsigned char* object,std::uint32_t part) noexcept
 // Where a moving part is now: the rigid move of its island from the part's placed pose.
 bool BuildingPartPose(const unsigned char* object,std::uint32_t part,buildingmotion::RigidMove& out) noexcept;
 void ForgetBuildingPart(const unsigned char* object,std::uint32_t part) noexcept;
-// Shatter mode: a group of this building has come loose and is still to be handed to the native pieces. The building
+// A physical group still needs to shatter or finish sinking. The building
 // is not finished (destroyed whole) before (buildingmotion::BuildingKept).
-bool BuildingShatterPending(const unsigned char* object) noexcept;
+bool BuildingReleasePending(const unsigned char* object) noexcept;
 void BuildingMotionTick() noexcept;
 void WakeBuildingFloor(float x0,float z0,float x1,float z1) noexcept;
 void ResetBuildingMotion(bool restore) noexcept;
