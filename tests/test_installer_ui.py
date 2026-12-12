@@ -161,6 +161,57 @@ class PublicInstallerUpdateTests(unittest.TestCase):
     def offer(self, current):
         return installer_update.newest(current)
 
+    def test_managed_setup_handoff_and_legacy_desktop(self):
+        old, new = b'MZ-old-setup', b'MZ-verified-setup'
+        digest = lambda b: hashlib.sha256(b).hexdigest()
+        url = '/share/installer/2.10.0/1/file'
+        row = {'name': installer_update.SETUP, 'size_bytes': len(new), 'sha256': digest(new), 'url': url}
+        self.manifest['files'][1] = row
+        with tempfile.TemporaryDirectory() as folder, patch.object(installer_update, '_desktop', return_value=Path(folder)):
+            exe = Path(folder) / installer_update.SETUP
+            exe.write_bytes(old)
+            env = {'EDF6_SETUP_MANAGED': '1'}
+            with patch.object(installer_update, '_get') as get:
+                self.assertFalse(installer_update.refresh_setup(self.release, self.manifest, env))
+                get.assert_not_called()
+            with patch.object(installer_update, 'LEGACY_SETUP_HASHES', {digest(old)}), patch.object(
+                    installer_update, '_get', side_effect=[io.BytesIO(json.dumps(self.manifest).encode()), io.BytesIO(new)]) as get:
+                self.assertIsNone(installer_update.newest(self.release.build, managed_env=env))
+                self.assertEqual(get.call_args.args[0], '/download/installer.exe')
+            self.assertEqual(exe.read_bytes(), new)
+            env.update(EDF6_SETUP_PATH=str(exe), EDF6_SETUP_HASH=digest(old))
+            exe.write_bytes(old)
+            with patch.object(installer_update, '_get', return_value=io.BytesIO(b'MZ-wrong')):
+                with self.assertRaises(ValueError):
+                    installer_update.refresh_setup(self.release, self.manifest, env)
+            self.assertEqual(exe.read_bytes(), old)
+            with patch.object(installer_update, '_get', return_value=io.BytesIO(new)):
+                self.assertTrue(installer_update.refresh_setup(self.release, self.manifest, env))
+                self.assertFalse(installer_update.refresh_setup(self.release, self.manifest, env))
+            self.assertEqual(exe.read_bytes(), new)
+            self.assertEqual(list(Path(folder).iterdir()), [exe])
+
+    def test_setup_ignores_wrong_target_and_changed_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / installer_update.SETUP
+            exe.write_bytes(b'MZ-original')
+            digest = hashlib.sha256(b'MZ-original').hexdigest()
+            env = dict(EDF6_SETUP_MANAGED='1', EDF6_SETUP_PATH=str(exe), EDF6_SETUP_HASH=digest)
+            blob = b'MZ-new'
+            row = {'name': installer_update.SETUP, 'url': '/share/installer/2.10.0/1/file',
+                   'size_bytes': len(blob), 'sha256': hashlib.sha256(blob).hexdigest()}
+            self.manifest['files'][1] = row
+            for bad in ({'url': 'https://invalid.example/other'}, {'size_bytes': -1}, {'name': 'other.exe'}, {'sha256': 'bad'}):
+                self.manifest['files'][1] = {**row, **bad}
+                self.assertFalse(installer_update.refresh_setup(self.release, self.manifest, env))
+            self.manifest['files'][1] = row
+            def changed(*args):
+                exe.write_bytes(b'MZ-different')
+                return io.BytesIO(blob)
+            with patch.object(installer_update, '_get', side_effect=changed):
+                self.assertFalse(installer_update.refresh_setup(self.release, self.manifest, env))
+            self.assertEqual(exe.read_bytes(), b'MZ-different')
+
     def test_index_name_matches_the_publisher(self):
         self.assertEqual(installer_update.INDEX, release_index.INDEX_NAME)
 
