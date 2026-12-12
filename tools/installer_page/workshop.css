@@ -1,0 +1,73 @@
+.workshop {
+  position: relative; padding: 13px 18px; display: flex; flex-direction: column;
+  gap: 10px; min-height: 0; font-size: 13px;
+}
+.ws-row { display: flex; align-items: center; gap: 6px; }
+.workshop input, .workshop select { padding: 6px 8px; min-width: 0; font-size: 13px; }
+.workshop input[type="checkbox"], .workshop input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+.workshop button { padding: 7px 11px; white-space: nowrap; font-size: 13px; }
+.workshop .chosen, .workshop .chosen:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.ws-top input { flex: 1; }
+.ws-top select { width: clamp(152px, 19vw, 310px); }
+.ws-top { flex: 0 0 auto; }
+.ws-status { font-size: 12px; color: #b8cfe2; min-height: 18px; overflow-wrap: anywhere; max-height: 54px; overflow: auto; }
+.workshop .bad { color: #ff917f; }
+.workshop small, .workshop p, .workshop label { color: #a8bdd1; font-size: 12px; }
+.workshop h3 { font-size: 15px; margin: 0; }
+.ws-confirm p { color: var(--ink); font-size: 14px; margin: 0 0 20px; }
+.ws-config, .ws-board { flex: 1; min-height: 0; display: grid; gap: 12px; }
+.ws-config { grid-template-columns: 150px minmax(0,1fr); }
+.ws-groups, .ws-waves { display: flex; flex-direction: column; gap: 5px; overflow: auto; }
+.ws-groups button, .ws-waves button, .ws-library-list button { text-align: left; }
+.ws-options { overflow: auto; border-top: 1px solid var(--line); }
+.ws-option {
+  display: grid; grid-template-columns: minmax(0,1fr) clamp(145px, 19vw, 310px) auto; align-items: center;
+  gap: 12px; padding: 12px 10px; border-bottom: 1px solid var(--line); background: var(--card);
+}
+.ws-option.edited { box-shadow: inset 3px 0 var(--accent); background: var(--card-hover); }
+.ws-copy { overflow-wrap: anywhere; }
+.ws-help { font-size: 12px; color: #a8bdd1; margin-top: 3px; white-space: normal; }
+.ws-board { grid-template-columns: clamp(147px,17vw,260px) minmax(0,1fr) clamp(205px,22vw,302px); gap: 9px; }
+.ws-center, .ws-left, .ws-inspect { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 8px; }
+.ws-left, .ws-inspect { padding: 12px; border: 1px solid var(--line); background: var(--card); }
+.ws-inspect { display: block; overflow: auto; }
+.ws-inspect > * { margin: 0 0 10px; }
+.ws-inspect > input, .ws-inspect > select { width: 100%; }
+.ws-waves button { white-space: normal; overflow-wrap: anywhere; padding: 8px; }
+.ws-waves small { display: block; padding-left: 16px; font-variant-numeric: tabular-nums; }
+.ws-waves b { display: inline-block; width: 16px; }
+.ws-triple, .ws-pair { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; }
+.ws-pair { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.ws-pair input, .ws-triple input { width: 100%; margin-top: 4px; }
+.ws-triple input { padding: 5px; appearance: textfield; }
+.ws-triple input::-webkit-inner-spin-button { appearance: none; }
+.ws-tools { flex-wrap: wrap; }
+.ws-tools button, .ws-inspect button { padding: 6px 8px; }
+.ws-tools [data-tool="enemy"] { color: #ff806d; }
+.ws-tools [data-tool="npc"] { color: #50dfae; }
+.ws-tools label { margin-left: auto; display: flex; align-items: center; }
+.ws-plot { position: relative; background: #080f17; border: 1px solid var(--line-strong); flex: 1; min-height: 132px; overflow: hidden; }
+.ws-plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.ws-coord { position: absolute; top: 8px; left: 10px; background: #08111fc4; pointer-events: none; font-variant-numeric: tabular-nums; }
+.ws-play input { flex: 1; }
+.ws-play output { color: var(--accent); width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
+.ws-play button { width: 42px; }
+.ws-shade { position: absolute; inset: 0; background: #030810c9; display: grid; place-items: center; z-index: 2; }
+.ws-confirm, .ws-library { padding: 20px; background: var(--card); border: 1px solid var(--line-strong); width: min(90%, 460px); }
+.ws-confirm .ws-row { justify-content: flex-end; }
+.ws-library { display: flex; flex-direction: column; gap: 10px; width: min(92%, 680px); max-height: 94%; }
+.ws-library-list { display: grid; gap: 4px; overflow-y: auto; min-height: 80px; }
+.ws-library-list button { white-space: normal; overflow-wrap: anywhere; }
+.ws-library input { flex: 1; }
+#view-maps[aria-busy="true"] { pointer-events: none; opacity: .78; }
+@media (max-width: 1000px) {
+  nav { padding: 0 12px; }
+  nav .tab { padding: 10px 10px; }
+  .workshop { padding: 10px; }
+  .ws-left, .ws-inspect { padding: 8px; }
+  .workshop button { padding: 6px 7px; font-size: 12px; }
+  .ws-row { gap: 4px; }
+  .ws-center > small { font-size: 11px; }
+  .ws-board { gap: 6px; }
+  .nav-right .build-tag { display: none; }
+}

@@ -571,6 +571,7 @@
     float tankReverseMax=30.0f;     // ...the post behind it and nearer than this (m): it reverses onto it, else turns round
     // The map's support pt (support_points_logic.h Settings; the user, 2026-10-26: 「所有插件支援改成m里面消耗pt召唤」).
     int supportPtStart=6000;        // a mission begins with these
+    bool commanderAdaptivePt=true;
     int supportPtMost=30000;        // the pool holds no more
     float supportPtScale=1.0f;      // every price times this (0: free)
     // The Sazabi (sazabi.cpp, docs/gundam-plan.md): walked and flown by the plugin with the player in it.
@@ -1165,6 +1166,7 @@
     n.tankPostHold=ReadFloat(L"TankPostHold",n.tankPostHold);
     n.tankReverseMax=ReadFloat(L"TankReverseMax",n.tankReverseMax);
     n.supportPtStart=ReadInt(L"SupportPtStart",static_cast<DWORD>(n.supportPtStart));
+    n.commanderAdaptivePt=ReadBool(L"CommanderAdaptivePt",n.commanderAdaptivePt);
     n.supportPtMost=ReadInt(L"SupportPtMost",static_cast<DWORD>(n.supportPtMost));
     n.supportPtScale=ReadFloat(L"SupportPtScale",n.supportPtScale);
     n.sazabi=ReadBool(L"Sazabi",n.sazabi);

@@ -6,6 +6,7 @@
 // The exceptions: /download (share.js), the share package, public so a link to it can be passed around; and reading the
 // level plan, the story list and the story outline, so what the groups write can be shown to anyone.
 import { loadAccounts, checkLogin, makeSession, readSession, basicUser, secretMatches } from './auth.js';
+import { mapsRoute } from './maps.js';
 import { HttpError, json, body } from './http.js';
 import { clean, planRoute } from './plan.js';
 import { storyRoute } from './story.js';
@@ -173,6 +174,7 @@ async function route(request, env) {
     if (!dev) return redirect('/');
     return env.ASSETS.fetch(new Request(new URL(DEV_PAGES.get(path), url), request));
   }
+  if (path === '/api/maps' || path.startsWith('/api/maps/')) return mapsRoute(request, env, me, path);
   if (path === '/api/decisions' || path.startsWith('/api/decisions/')) {
     need(dev);
     const out = await decisionsRoute(request, env, me, path, url);

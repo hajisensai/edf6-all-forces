@@ -5,6 +5,7 @@
 
 const T = {
   zh: {
+    tabMaps: '地图编辑器', tabConfig: '模组设置',
     title: 'EDF6 全军出击启动器', channelStable: '正式版', channelDebug: '测试版',
     game: '游戏目录', gameFound: '已定位', gameMissing: '未自动找到，请手动选择', noGame: '尚未选择 EDF6 游戏根目录', pickGame: '更改游戏目录',
     updateOffer: '发现新版（{2}）：{0}（{1}）', updateNow: '立即更新并重启', updateLater: '稍后', dismiss: '关闭提示',
@@ -50,6 +51,7 @@ const T = {
     fbSend: '发送反馈', fbSending: '发送中……', fbSent: '已发送（#{0}），谢谢！', fbNeedNote: '请写一句说明。', fbAgain: '再反馈一条',
   },
   en: {
+    tabMaps: 'Map editor', tabConfig: 'Settings',
     title: 'EDF6 All Forces Launcher', channelStable: 'STABLE', channelDebug: 'DEBUG',
     game: 'Game folder', gameFound: 'Ready', gameMissing: 'Not detected automatically', noGame: 'Select your EDF6 installation folder', pickGame: 'Change folder',
     updateOffer: 'Update available ({2}): {0} ({1})', updateNow: 'Update & Restart', updateLater: 'Later', dismiss: 'Dismiss',
@@ -222,6 +224,7 @@ function localize() {
   renderTaskHeader();
   renderUpdate();
   if (fb) renderFeedback();
+  workshop.localize();
 }
 
 // ---------------------------------------------------------------- views
@@ -229,6 +232,7 @@ function localize() {
 function view(name) {
   for (const b of document.querySelectorAll('.tab')) b.classList.toggle('on', b.dataset.view === name);
   show('view-menu', name === 'menu');
+  workshop.show(name);
   show('view-feedback', name === 'feedback');
   if (name === 'feedback' && !fb && !fbBusy) collectFeedback();
 }

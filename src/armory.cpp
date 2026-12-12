@@ -1064,6 +1064,40 @@ bool Install() noexcept {
 }
 bool Installed() noexcept { return installed; }
 
+namespace {
+DrawFn nextSlots=nullptr;
+int (*slotPage)() noexcept=nullptr;
+std::uint64_t __fastcall DrawSlots(unsigned char* self,unsigned char* ctx) {
+    const auto result=nextSlots(self,ctx);
+    const int page=slotPage();
+    ID3D11DeviceContext* device=nullptr;
+    int vp[4]{};
+    if(page<0 || !self || !self[kShown] || !ctx || !ReadDrawCtx(ctx,&device,vp) || vp[2]<=0 || vp[3]<=0)return result;
+    std::lock_guard<std::mutex> hold(gpuLock);
+    if(!renderer)renderer=new(std::nothrow) uigpu::Renderer();
+    if(!labels)labels=new(std::nothrow) uitext::Labels();
+    const uigpu::Viewport viewport{static_cast<float>(vp[0]),static_cast<float>(vp[1]),static_cast<float>(vp[2]),static_cast<float>(vp[3])};
+    if(!renderer || !labels || renderer->Begin(device,viewport)!=uigpu::Renderer::Begun::ok)return result;
+    const auto lang=hudtext::InUse();
+    wchar_t text[96]{};
+    const wchar_t* title=lang==hudtext::Lang::en ? L"SAVES" : lang==hudtext::Lang::ja ? L"セーブ" :
+                         lang==hudtext::Lang::zhTW ? L"存檔" : L"存档";
+    _snwprintf_s(text,_TRUNCATE,L"Q / LB     ‹     %ls   %02d  –  %02d    /    16     ›     E / RB",title,page*4+1,page*4+4);
+    renderer->Rect(614,66,1306,122,0xEC0B1924u);
+    const float start=614.f+173.f*static_cast<float>(page);
+    renderer->Rect(start,119,start+173.f,122,0xFF52DBABu);
+    labels->Draw(*renderer,text,960.f,77.f,25.f,0xFFE4F4FFu,uitext::Align::centre,true,lang,++drawFrame,678.f);
+    renderer->End();
+    return result;
+}
+}  // namespace
+
+bool InstallSlotDraw(int (*page)() noexcept) noexcept {
+    for(const Sig& s:kSigs)if(!Matches(s.rva,s.bytes,s.size))return false;
+    slotPage=page;
+    return Chain(0x1807520,reinterpret_cast<void*>(&DrawSlots),nextSlots,"save slots");
+}
+
 void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::IniRead read,void* readContext,bool previewOn,
           int tab,bool waitInput) noexcept {
     if(!installed || !self)return;

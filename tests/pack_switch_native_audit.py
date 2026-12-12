@@ -86,6 +86,31 @@ check(img[co:co + 5] == bytes.fromhex('48895c2418'), 'its first instruction: the
 check(k['kHqSlot'] == 0x1804DD8 + 8 and rtti_name(0x1804DD8) == '.?AVHUiHQMain@ui@@', 'kHqSlot: ui::HUiHQMain slot 1')
 check(qword(k['kHqSlot']) - base == k['kHqUpdate'], f'the slot holds {qword(k["kHqSlot"]) - base:#x}')
 
+# SlotSelect keeps the two native four-row arrays and redirects the final directory number.
+check(rtti_name(0x1807510) == '.?AVHUiSlotSelect@ui@@' and qword(0x1807518) - base == 0x8CD850 and
+      qword(0x1807520) - base == 0x7FA970, 'HUiSlotSelect Update and Draw slots')
+for name, address in [('head', k['kFormat']), ('update', 0x8CD850), ('close', k['kSlotClose']),
+                      ('assign', k['kPreviewCall'] - 7)]:
+    raw = re.search(r'const unsigned char ' + name + r'\[\]=\{([^}]*)\};', text)[1]
+    want = bytes(int(x, 16) for x in raw.split(','))
+    check(img[address:address + len(want)] == want, f'{name} signature at {address:#X}')
+check(rip(0x8C8D53, 5) == k['kCloseExit'] and rip(0x8C8D5B, 5) == k['kSlotClose'] and
+      img[0x8C8D58:0x8C8D5B] == bytes.fromhex('488bcb'), 'native cancel also closes self')
+check(img[0x8C9900:0x8C9907] == bytes.fromhex('c6851209000001') and
+      img[0x8C9545:0x8C954C] == bytes.fromhex('c6811209000000'), 'pending deletion flag')
+check(img[0x17F1310:0x17F131D] == b'saveslot%02d\0', 'disk slot formatter')
+sites = [int(n, 16) for n in re.findall(r'0x[0-9A-F]+', re.search(r'unsigned sites\[\]=\{([^}]*)\}', text)[1])]
+refs = [m.start() for m in re.finditer(rb'\x4c\x8d\x05', img) if rip(m.start(), 7) == 0x17F1310]
+check(len(sites) == len(refs) == 15 and all(img[at] == 0xE8 and rip(at, 5) == k['kFormat'] and
+      7 <= at - ref <= 24 for at, ref in zip(sites, refs)), 'all fifteen slot path formatters')
+check(k['kConfigPath'] == 0x7BBCCA and k['kTrophyPath'] == 0x7BFD13 and
+      img[0x716FFD:0x717004] == bytes.fromhex('4181cd3c1e0000'), 'title always requests both sets')
+check(rip(k['kPreviewCall'], 5) == k['kPreviewAssign'] and rip(0x943890, 5) == 0x7C25D0 and
+      img[0x9456ED:0x9456F2] == bytes.fromhex('8b432ca83c') and
+      img[0x945710:0x945715] == bytes.fromhex('a9001e0000') and
+      img[0x945717:0x945726] == bytes.fromhex('48638ba40000004883c10448c1e104'),
+      'preview replacement releases old data and indexes by group and job row')
+
 # AngelScript: the module's vtable, and createCoRoutine's lookup through the active context.
 mv = k['kModuleVtable']
 check(rtti_name(mv) == '.?AVasCModule@@', f'{mv:#x} is asCModule\'s vtable')
@@ -125,6 +150,11 @@ except (OSError, KeyError) as e:
     raise SystemExit(0)
 check('string exec = "string " + current_routine + "()";' in script and 'createCoRoutine(exec)' in script,
       'main() starts each routine by "string <name>()"')
+slots_script = script.split('\nstring SlotSelect()', 1)[1].split('\n}\n', 1)[0]
+check(all(token in slots_script for token in ('object.WaitCloseRequest();', 'g_fade.Out();', '"StartToTitle"')),
+      'cancelling slot selection fades and requests StartToTitle')
+check(all(token in script for token in ('TitleLoadSaveData(is_langsavedataload)', 'WaitSaveLoad();',
+                                        'IsCompleteSaveLoad()', 'g_fade.Wait();')), 'refresh functions in the main module')
 check(re.search(r'\nbool ApplyModeNo\(int mode_index\)\n\{', script) is not None, 'bool ApplyModeNo(int) is the script\'s')
 apply = script[script.index('\nbool ApplyModeNo(int mode_index)'):]
 apply = apply[:apply.index('\n}\n')]

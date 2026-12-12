@@ -59,6 +59,10 @@ bool InstallSupportFirepower() noexcept {
 
 bool SupportFirepowerReady() noexcept { return ready; }
 
+bool SupportMissionLevel(std::int32_t& difficulty,float& progress,int& level) noexcept {
+    return ready && LevelNow(difficulty,progress,level) && std::isfinite(progress);
+}
+
 void ResetSupportFirepower() noexcept {
     for(auto& m:marks)m=Mark{};
 }
