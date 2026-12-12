@@ -225,6 +225,16 @@ class Dependencies(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             return repo.closure(repo.py_direct(write(d, 'probe.py', text)))
 
+    def test_buildcache_follows_registered_builders_only(self) -> None:
+        repo = shared_repo()
+        direct = repo.py_direct('pylib/buildcache.py')
+        self.assertIn('tools/make_real_jets.py', direct)
+        self.assertIn('tools/make_zw_classes.py', direct)
+        self.assertNotIn('tools/make_land_battleship.py', direct)
+        standalone = repo.py_direct('tools/make_land_battleship.py')
+        self.assertIn('#edf6landbattleship', standalone)
+        self.assertIn('tools/allforces_launch.py', standalone)
+
     def test_a_file_read_as_text_is_not_followed(self) -> None:
         deps = self.deps_of("import os\ntext = open(os.path.join('pylib', 'vcobjects.py')).read()\n")
         self.assertIn('~pylib/vcobjects.py', deps)
