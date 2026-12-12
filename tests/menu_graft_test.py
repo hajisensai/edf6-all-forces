@@ -19,6 +19,7 @@ slot, each jet body with five pylons and every jet store on some pylon, an even 
 """
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
@@ -119,7 +120,14 @@ def variants() -> list[sl.Loadout]:
     return out
 
 
-def check_real(root: str, game: object) -> None:
+def group_of(load: sl.Loadout) -> str:
+    if load.mech is not None or sl.BODIES[load.body][2]:
+        return 'stock'
+    base = sl.BODIES[load.body][0]
+    return 'real_jets' if base.startswith('EDF6VC_REALJET_') else 'jets'
+
+
+def check_real(root: str, game: object, cases: list[sl.Loadout]) -> None:
     captured: dict[str, bytes] = {}
     real_unify = menu_preview.unify_vehicle
 
@@ -128,7 +136,7 @@ def check_real(root: str, game: object) -> None:
         return real_unify(g, name, data, root_, menu)
     menu_preview.unify_vehicle = unify
     try:
-        for l in variants():
+        for l in cases:
             check_variant(root, game, l, captured)
     finally:
         menu_preview.unify_vehicle = real_unify
@@ -179,17 +187,23 @@ def check_variant(root: str, game: object, l: sl.Loadout, captured: dict[str, by
         check(sorted(points) == [f'pylon{i}' for i in range(n)], f'{f}: jet callouts {sorted(points)}')
 
 
-def installed_inputs(game_root: str, out: str) -> str:
+def installed_inputs(game_root: str, out: str, group: str, cases: list[sl.Loadout]) -> str:
     """A root (`out`) whose Mods holds what support_loadout reads from an install: the jets' bases and the archives they
     fly (tools/make_jets.py: EDF6VC_PJET_* / EDF6VC_FLY_* and EDF6VC_AIRCRAFT.MRAB; tools/make_real_jets.py:
     EDF6VC_REALJET_SUPPORT_* and the EDF6VC_REALJET_* models), built now from the game's Root.cpk (only read) and the model pack
     by the very builders the installer runs. Never this machine's own <game>/Mods: that is whatever was installed there
     last (any version, other mods), so the test would check that instead of this source. The tank's base is the stock
     V505_TANK_MISSION then (AutoTurret's recoil / the optics' redirect are other tools' tests)."""
-    import make_jets
-    import make_real_jets
-    files = {**make_jets.build(game_root), **make_real_jets.build(game_root)}
-    bases = [base for _b, (base, _most, tank) in sl.BODIES.items() if not tank and base.startswith('EDF6VC_')]
+    if group == 'stock':
+        return out
+    import derivedcache
+    if group == 'jets':
+        from make_jets import build
+    else:
+        from make_real_jets import build
+    # Keep the expensive inputs keyed by their own builder's code, game and model files. Always run the grafts.
+    files = derivedcache.fetch_group('menu_graft_inputs', game_root, group, lambda: build(game_root))
+    bases = sorted({sl.BODIES[case.body][0] for case in cases})
     lost = [base for base in bases if 'OBJECT/' + base not in files]
     check(not lost, f'the builders made no {lost} (the model pack, $EDF6VC_MODELS, is part of the install)')
     for rel, data in files.items():
@@ -201,7 +215,12 @@ def installed_inputs(game_root: str, out: str) -> str:
 
 
 def main() -> int:
-    check_offline()
+    groups = ('stock', 'jets', 'real_jets')
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--group', choices=groups)
+    selected = parser.parse_args().group
+    if selected in (None, 'stock'):
+        check_offline()
     try:
         import gamedir
         import rootcpk
@@ -212,8 +231,12 @@ def main() -> int:
         game = None
     if game is not None:
         import tempfile
-        with tempfile.TemporaryDirectory(prefix='menu_graft_') as tmp:
-            check_real(installed_inputs(game_root, tmp), game)
+        all_cases = variants()
+        for group in groups if selected is None else (selected,):
+            cases = [case for case in all_cases if group_of(case) == group]
+            check(bool(cases), f'no menu graft cases for {group}')
+            with tempfile.TemporaryDirectory(prefix='menu_graft_') as tmp:
+                check_real(installed_inputs(game_root, tmp, group, cases), game, cases)
     print(f'menu_graft_test: {checks} checks passed')
     return 0
 
