@@ -35,7 +35,7 @@ def _strings(out, table, names):
     return added
 
 
-def mapb(raw, scene, template):
+def mapb(raw, scene, template, terrain=()):
     mb = bigmap.MapB(raw)
     out = bytearray(raw)
     models = list(scene.models)
@@ -45,7 +45,7 @@ def mapb(raw, scene, template):
     for fn in filenames:
         map_build._align4(out)
         params[fn] = len(out)
-        out.extend(map_build.def_sgo(template, fn, False))
+        out.extend(map_build.def_sgo(template, fn, fn[:-4] in terrain))
 
     defs = _align(out)
     for k in range(mb.def_n):
@@ -59,8 +59,11 @@ def mapb(raw, scene, template):
     indices = {name: mb.def_n + k for k, name in enumerate(models)}
     for fn in filenames:
         at = len(out)
-        out.extend(struct.pack('<6i7f2i', map_build.OBJECT_TYPE, params[fn] - (at + 4), 0,
-                               names[fn] - (at + 12), -1, 0, 100., map_build.OBJECT_FAR, 0., 0., -1., 0., -1., 0, 0))
+        ground = fn[:-4] in terrain
+        kind = map_build.GROUND_TYPE if ground else map_build.OBJECT_TYPE
+        far = map_build.GROUND_FAR if ground else map_build.OBJECT_FAR
+        out.extend(struct.pack('<6i7f2i', kind, params[fn] - (at + 4), 0,
+                               names[fn] - (at + 12), -1, 0, 100., far, 0., 0., -1., 0., -1., 0, 0))
 
     records = _align(out)
     for i in range(mb.rec_n):
@@ -134,9 +137,9 @@ def mapo(raw, scene):
     return bytes(out)
 
 
-def mac(stock, scene, template):
+def mac(stock, scene, template, terrain=()):
     marc = bigmap.Marc.parse(stock)
-    marc.put('map.mapb', mapb(marc.get('map.mapb'), scene, template))
+    marc.put('map.mapb', mapb(marc.get('map.mapb'), scene, template, terrain))
     marc.put('map.mapo', mapo(marc.get('map.mapo'), scene))
     output = marc.build()
     problems = bigmap.verify(output)
@@ -155,6 +158,15 @@ def mad(stock, scene):
 
 def rab(stock, overlay):
     city = mdb.rab_read(stock)
+    # IG_KAIGAN502 numbers HD before MODEL but streams MODEL before HD.
+    # Preserve its member sequence and normalize only the folder indices so
+    # insert_member places every new model after its LODs, before HD data.
+    if city.folders == ['TEXTURE', 'HD-TEXTURE', 'MODEL']:
+        city.folders = ['TEXTURE', 'MODEL', 'HD-TEXTURE']
+        for member in city.files:
+            member.folder = (0, 2, 1)[member.folder]
+    if not mdb.folder_order_ok(city):
+        raise ValueError('unsupported overlay archive load order')
     available = {(city.folders[f.folder], f.name.casefold()) for f in city.files}
     extra = mdb.rab_read(overlay)
     for f in extra.files:

@@ -27,8 +27,12 @@ BRIEF = {
 
 def mission_script() -> bytes:
     """Stock squad defeat and the result UI use AsCommon.h's MissionGameOverEvent and MissionClear."""
+    return wave_script(MAP, WEATHER, ENEMY, WAVES, "Mushroom District")
+
+
+def wave_script(map_name, weather, enemy, groups, title):
     waves = []
-    for i, points in enumerate(WAVES):
+    for i, points in enumerate(groups):
         if i:
             waves.append('    Wait(1.5);')
         for point in points:
@@ -44,12 +48,12 @@ def mission_script() -> bytes:
 void Main()
 {{
     internal_Initialize(1);
-    internal_GetEventState(0).SetName("Mushroom District");
-    internal_InitEventThread(0, 1, "Main", "Mushroom District");
-    const string map = "app:/Map/{MAP}.mac";
-    const string enemy = "app:/Object/{ENEMY}.sgo";
+    internal_GetEventState(0).SetName("{title}");
+    internal_InitEventThread(0, 1, "Main", "{title}");
+    const string map = "app:/Map/{map_name}.mac";
+    const string enemy = "app:/Object/{enemy}.sgo";
     BeginLoading();
-    PreloadMap(map, "{WEATHER}", -1);
+    PreloadMap(map, "{weather}", -1);
     Preload("app:/ui/UiResourceGroup_InMission.sgo", -1);
     Preload("app:/ui/UiResourceGroup_MissionCleared.sgo", -1);
     Preload("app:/ui/UiResourceGroup_MissionFailed.sgo", -1);
@@ -59,7 +63,7 @@ void Main()
     Online_WaitStart();
     EndLoading();
 
-    Map(map, "{WEATHER}");
+    Map(map, "{weather}");
     CreatePlayer("player");
 {body}
     MissionClear();

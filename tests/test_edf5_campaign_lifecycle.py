@@ -121,8 +121,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         initial = campaign.load_manifest(self.root)
         new_row = {'key': district.KEY, 'group': 'range'}
         with (patch.object(campaign.rootcpk, 'Game'),
-              patch.object(campaign, 'range_rows', side_effect=lambda _, row, ship: prior_rows + ([row] if row else [])
-                           + ([ship] if ship else [])),
+              patch.object(campaign, 'range_rows', side_effect=lambda _, *rows: prior_rows + [r for r in rows if r]),
               patch.object(campaign, 'pack_files', side_effect=lambda *_: {k: self.files[k] for k in campaign.RANGE.files()}),
               patch.object(district, 'row', return_value=new_row) as select):
             written = campaign.refresh_range(self.root)
