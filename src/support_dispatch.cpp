@@ -482,17 +482,62 @@ bool HullLoadout(std::uint32_t catalog,VehicleLoadout* out,wchar_t* file,std::si
     if(!l.On() || l.body!=VehicleBodyOfKey(SupportCallKey(hull)) || !VehicleVariantFile(l,file,capacity))return false;
     *out=l;return true;
 }
+// Protocol 50: a jet has no infantry seats to compose. Its request payload carries the pilot's chosen
+// pylons even when the optional room advertisement ran out of space. A bare vehicle tag means stock.
+// Only the host can set kVariantApplied, after verifying the generated file across the room.
+bool JetRequest(std::uint32_t catalog) noexcept {
+    const int index=static_cast<int>(catalog);
+    return catalog<static_cast<unsigned>(AirCount()) && HullOf(index)>=0;
+}
+std::uint64_t JetRequestLoad(std::uint32_t catalog) noexcept {
+    VehicleLoadout l;wchar_t file[96];
+    return HullLoadout(catalog,&l,file,_countof(file)) ? LoadoutVariant(l) : kVariantVehicle;
+}
+bool RequestedJetVariant(std::uint32_t catalog,std::uint64_t value,std::uint64_t& variant) noexcept {
+    variant=0;
+    if(value==kVariantVehicle)return true;
+    const auto body=VehicleBodyOfKey(SupportCallKey(static_cast<int>(catalog)));
+    VehicleLoadout load;wchar_t file[96];
+    if((value&kVariantApplied) || !LoadoutOfVariant(value,body,&load) || !load.On() ||
+       LoadoutVariant(load)!=value || !VehicleVariantFile(load,file,_countof(file)))return false;
+    variant=DecideVariant(catalog,file,value);
+    return true;
+}
 // The entry's tank / jets: its hull catalog's SupportVehicle_<key> pylons (HullOf) as a variant of the hull.
 std::uint64_t HullVariant(std::uint32_t catalog) noexcept {
     VehicleLoadout l;wchar_t file[96];
     if(!HullLoadout(catalog,&l,file,_countof(file)))return 0;
     return DecideVariant(catalog,file,LoadoutVariant(l));
 }
+// A configured jet flies the job its actual stores can do. The plan already transmits this exact
+// variant and its applied bit, so guests never consult their own presets for a received flight.
+bool ResolvePass(std::uint32_t catalog,std::uint64_t variant,SupportAircraft& spec) noexcept {
+    if(!(variant&kVariantApplied) || spec.jet<0 || spec.heli>=0)return true;
+    const auto pass=static_cast<SortiePass>(spec.sortie);
+    if(pass!=SortiePass::gunRun && pass!=SortiePass::missilePass && pass!=SortiePass::airSweep)return true;
+    const int hull=HullOf(static_cast<int>(catalog));
+    VehicleLoadout load;
+    if(hull<0 || !LoadoutOfVariant(variant,VehicleBodyOfKey(SupportCallKey(hull)),&load))return false;
+    sortie::RunLoad stores{};
+    float speed=0;
+    if(!SupportRunLoad(spec,&load,&stores,&speed))return false;
+    spec.sortie=static_cast<int>(stores.bombs || stores.rockets ? SortiePass::gunRun :
+                                 stores.missiles ? SortiePass::missilePass : SortiePass::airSweep);
+    return true;
+}
+bool IsRun(const SupportAircraft& spec) noexcept {
+    return spec.jet>=0 && spec.heli<0 && spec.sortie==static_cast<int>(SortiePass::gunRun);
+}
+std::uint64_t PreviewVariant(std::uint32_t catalog) noexcept {
+    VehicleLoadout l;wchar_t file[96];
+    return SupportPeersAcceptVariants() && HullLoadout(catalog,&l,file,_countof(file)) && VariantApplies(file) ?
+           LoadoutVariant(l)|kVariantApplied : 0;
+}
 // m: the shortest ground run's line (sortie_plan.h RunLeast) entry `catalog`'s jets let all their ground stores go down,
 // flying `variant`'s pylons where it is applied (else their stock stores); 0 for an entry that flies no ground run.
 float RunLeastOf(std::uint32_t catalog,std::uint64_t variant) noexcept {
     SupportAircraft spec;
-    if(!SupportGroundRun(static_cast<int>(catalog)) || !SupportAircraftSpec(static_cast<int>(catalog),&spec))return 0.0f;
+    if(!PlannedAircraftSpec(catalog,variant,&spec) || !IsRun(spec))return 0.0f;
     VehicleLoadout l;
     const int hull=HullOf(static_cast<int>(catalog));
     const bool pylons=(variant&kVariantApplied) && hull>=0 &&
@@ -579,7 +624,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         Refuse(catalog,"invalid request or target (a strike is never planned)",EDF_TR(L"支援请求或目标无效"));return PlanResult::refused;
     }
     const auto run=out->run;
-    if(!sortie::RunValid(run) || (run.half>0.0f && !SupportGroundRun(static_cast<int>(catalog))) ||
+    if(!sortie::RunValid(run) || (run.half>0.0f && (catalog>=static_cast<unsigned>(AirCount()) || SupportSubCatalog(static_cast<int>(catalog)))) ||
        (sortie::HasHeading(run) && !SupportCatalogFlown(static_cast<int>(catalog))))return PlanResult::refused;
     // The heading it comes in on (the requester's: the map's turned entry, or from them toward the target, sortie_plan.h
     // RunSpec), the requester's own and not this machine's player's (online the host's): every flown entry's.
@@ -606,7 +651,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         Renew(planning);planning.active=true;planning.catalog=catalog;std::memcpy(planning.target,target,12);planning.loadout=loadout;planning.run=run;
         legacyNoticed=false;loadoutNoticed=false;variantNote[0]=0;
     }
-    if(!rescue)ComposeOnce(catalog);
+    if(!rescue && !JetRequest(catalog))ComposeOnce(catalog);
     const bool composed=!rescue && planning.composed;const SupportLoadout& load=planning.load;
     // A soldier kind this install lacks (support_call.h SupportKindInstalled: the X-Morph model pack) is never planned:
     // the whole request is refused, nothing made (every peer runs the same install; Validate refuses it there too).
@@ -656,12 +701,16 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         // as they need to let every ground store go (sortie_plan.h RunLeast) from the same start on the same way: the
         // requester's map drew it that long already, unless this decision flies other stores than it previewed (a peer
         // lacks the pylons' file, so stock: DecideVariant).
-        const std::uint64_t hullVariant=HullVariant(catalog);
+        std::uint64_t hullVariant=0;
+        if(JetRequest(catalog) && loadout) {
+            if(!RequestedJetVariant(catalog,loadout,hullVariant))return PlanResult::refused;
+        } else hullVariant=HullVariant(catalog);
+        if(!ResolvePass(catalog,hullVariant,spec) || (plan.run.half>0.f && !IsRun(spec)))return PlanResult::refused;
         float aim[3]={target[0],target[1],target[2]};
         // Every ground run flies a line (2026-11-29, the user: 「那个入场轰炸又绕圈去了」): a request with none (no map: a
         // radio call, the debug spawn) gets its least one centred on the target, along the way in the route takes below;
         // never a dogfight's dive at a point with its lap round it (jet_sortie.cpp gunRun).
-        if(SupportGroundRun(static_cast<int>(catalog)) && !(plan.run.half>0.0f)) {
+        if(IsRun(spec) && !(plan.run.half>0.0f)) {
             plan.run.half=std::fmax(RunLeastOf(catalog,hullVariant),sortie::kRunMin)*0.5f;
             Log("SUPPORT plan catalog=%u: no line asked for, its least %.0f m one on the target",catalog,2.0f*plan.run.half);
         }
@@ -1016,7 +1065,9 @@ support_net::PlanResult PlanForRequester(std::uint32_t peer,std::uint32_t catalo
     return result;
 }
 bool Validate(const SupportPlan& plan) noexcept {
-    if(!sortie::RunValid(plan.run) || (plan.run.half>0.0f && !SupportGroundRun(static_cast<int>(plan.catalogId))) ||
+    SupportAircraft runSpec;
+    if(!sortie::RunValid(plan.run) || (plan.run.half>0.f && (!plan.count || plan.catalogId>=static_cast<unsigned>(AirCount()) ||
+       !PlannedAircraftSpec(plan.catalogId,plan.units[0].variant,&runSpec) || !IsRun(runSpec))) ||
        (sortie::HasHeading(plan.run) && !SupportCatalogFlown(static_cast<int>(plan.catalogId))))return false;
     if(plan.catalogId==support_net::kMissionCrewCatalog)return ValidateMissionCrewPlan(plan);
     if(plan.catalogId==commander::kCatalog)return ValidateCommanderPlan(plan);
@@ -1121,7 +1172,8 @@ bool Validate(const SupportPlan& plan) noexcept {
     }
     // The rescue is not held to the mission's support rules (Plan does not ask them either).
     if(!IsRescue(plan.catalogId) && !support::Allowed(SupportMissionPolicy(),capability))return false;
-    if(air && !AircraftSpecOf(plan.catalogId,&aircraft))return false;
+    if(air && (!plan.count || !PlannedAircraftSpec(plan.catalogId,plan.units[0].variant,&aircraft) ||
+               (IsRun(aircraft) && !(plan.run.half>0.f))))return false;
     // Its hull must be installed and preloaded here too (as Plan checks the host's; the strike jet / fighter / interceptor /
     // multirole are the model pack's real aircraft, jet_internal.h Body::sup*): a peer without them answers READY !ok
     // at PREPARE, so the host refuses before anything is made instead of every machine making it and rolling it back.
@@ -1143,7 +1195,7 @@ bool Validate(const SupportPlan& plan) noexcept {
             // This version's airborne hull, or an older host's runway hull (applied as that host planned it).
             if(i%group==0) {
                 if((unit.resourceId!=kAircraft+kSupportAirborneOffset+plan.catalogId && unit.resourceId!=kAircraft+plan.catalogId) ||
-                   unit.role || plan.units[0].resourceId!=unit.resourceId)return false;
+                   unit.role || plan.units[0].resourceId!=unit.resourceId || plan.units[0].variant!=unit.variant)return false;
             }
             else if(!member(unit.resourceId) || unit.role!=i-i%group+1)return false;
         }
@@ -1487,7 +1539,7 @@ bool BoardAirborne(Deployment& deployed,bool networked) noexcept {
         }
         if(!deployed.remote) {
             SupportAircraft spec;
-            if(!AircraftSpecOf(plan.catalogId,&spec) || !ActivateSupportAircraft(vehicle,spec,plan.target,true,plan.run,AircraftPlace(plan,i)))return false;
+            if(!PlannedAircraftSpec(plan.catalogId,plan.units[i].variant,&spec) || !ActivateSupportAircraft(vehicle,spec,plan.target,true,plan.run,AircraftPlace(plan,i)))return false;
             // The paratroop plane flies its passes from the first frame (ferry_line.h): along the line it was planned on
             // (the heading in its matrix, support_entry.h AirRoute), not the strike body's patrol until every peer acks.
             if(bool platoon=false,plane=false;TransportCatalog(plan.catalogId,platoon,plane) && plane &&
@@ -1575,7 +1627,7 @@ bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool n
                     CarrierDroneOrdered(unit.resourceId));
             } else if(unit.resourceId<kVehicle) {
                 SupportAircraft spec;
-                if(AircraftSpecOf(plan.catalogId,&spec))vehicle=PrepareSupportAircraft(spec,unit.matrix,made);
+                if(PlannedAircraftSpec(plan.catalogId,unit.variant,&spec))vehicle=PrepareSupportAircraft(spec,unit.matrix,made);
             } else if(unit.resourceId==kSupportDrillTransportResource) {
                 if(DrillPlan(plan))vehicle=SpawnSupportDrillTransport(unit.matrix+12,unit.matrix+8,nullptr);
             } else {
@@ -1929,7 +1981,9 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
         // Cleared even when Submit refuses before allocating a request id: that attempt must not retain the previous
         // request's successful/failed notice.
         localRequest={};localRequest.acceptNotices=true;
-        accepted=SubmitSupportRequest(index,target,note,capacity,loadout,run);
+        const auto catalog=static_cast<std::uint32_t>(index);
+        const auto payload=JetRequest(catalog) ? JetRequestLoad(catalog) : loadout;
+        accepted=SubmitSupportRequest(index,target,note,capacity,payload,run);
         // Paid once the host has it: its accepted notice came inside the submit (support_protocol.cpp Session::Submit), so
         // its id is known and its outcome settles the pt (RequestNotice); one refused at once costs nothing (the held
         // price put back).
@@ -1989,7 +2043,7 @@ bool SupportCatalogFlown(int index) noexcept {
 }
 bool SupportPreviewEntry(int index,const float* target,float* from,const float* heading) noexcept {
     SupportAircraft spec;
-    if(!from || !target || !SupportCatalogAir(index) || !SupportAircraftSpec(index,&spec) || !player.at || !PlayAreaMeasured())return false;
+    if(!from || !target || !SupportCatalogAir(index) || !PreviewAircraftSpec(index,&spec) || !player.at || !PlayAreaMeasured())return false;
     support::Route route{};
     if(PreviewAirRoute(spec,target,player.pos,&route,heading)!=support::Refusal::none)return false;
     std::memcpy(from,route.from,12);
@@ -2153,14 +2207,21 @@ bool SupportRescueAt(const float* target,wchar_t* note,std::size_t capacity) noe
         accepted ? "accepted" : "not accepted");
     return accepted;
 }
+bool PlannedAircraftSpec(std::uint32_t catalog,std::uint64_t variant,SupportAircraft* out) noexcept {
+    return out && AircraftSpecOf(catalog,out) && ResolvePass(catalog,variant,*out);
+}
+bool PreviewAircraftSpec(int catalog,SupportAircraft* out) noexcept {
+    return out && SupportAircraftSpec(catalog,out) && ResolvePass(catalog,PreviewVariant(catalog),*out);
+}
+bool SupportGroundRun(int catalog) noexcept {
+    SupportAircraft spec;
+    return PreviewAircraftSpec(catalog,&spec) && IsRun(spec);
+}
 int SupportHullCatalog(int index) noexcept { return HullOf(index); }
 float SupportRunLeast(int index) noexcept {
     if(index<0 || index>=AirCount())return 0.0f;
-    VehicleLoadout l;wchar_t file[96];
     const auto catalog=static_cast<std::uint32_t>(index);
-    const std::uint64_t variant=SupportPeersAcceptVariants() && HullLoadout(catalog,&l,file,_countof(file)) && VariantApplies(file) ?
-                                LoadoutVariant(l)|kVariantApplied : 0;
-    return RunLeastOf(catalog,variant);
+    return RunLeastOf(catalog,PreviewVariant(catalog));
 }
 float SupportRunHalfWidth(int index) noexcept {
     SupportAircraft spec;
@@ -2468,7 +2529,7 @@ void SupportDispatchTick() noexcept {
                 auto* object=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[i].obj));
                 if(resource>=kAircraft && resource<kVehicle) {
                     SupportAircraft spec;   // an older host's runway hull
-                    started=AircraftSpecOf(deployed.plan.catalogId,&spec) && ActivateSupportAircraft(object,spec,deployed.plan.target,false,deployed.plan.run,
+                    started=PlannedAircraftSpec(deployed.plan.catalogId,deployed.plan.units[i].variant,&spec) && ActivateSupportAircraft(object,spec,deployed.plan.target,false,deployed.plan.run,
                                                                                     AircraftPlace(deployed.plan,i)) && started;
                 } else if(resource>=kVehicle)started=NpcPrepareVehicleRoutePost(object,
                     reinterpret_cast<const float*>(object+kPosition),kVehicleDriverHold) && started;

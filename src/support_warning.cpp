@@ -124,7 +124,7 @@ void Put(Kept& slot,const Kept& made) noexcept {
 
 // What a catalog entry brings in the air (its spec), false for none.
 bool AirSpec(int catalog,SupportAircraft* spec) noexcept {
-    return SupportAircraftSpec(catalog,spec);
+    return PreviewAircraftSpec(catalog,spec);
 }
 // A flown support's outline from `from` (where it comes in) to `mark`: its route, and what it does at the point.
 // `ring`: a second outline (a guard's circle, a sortie's area); false when there is none.
@@ -196,7 +196,7 @@ void WarnDeployment(const support_net::Plan& plan,const ObjRef& lead) noexcept {
     Kept route,ring;
     route.on=true;route.timed=false;
     SupportAircraft spec;
-    const bool flown=AirSpec(catalog,&spec);
+    const bool flown=SupportCatalogAir(catalog) && PlannedAircraftSpec(plan.catalogId,unit.variant,&spec);
     if(flown && plan.run.half>0.0f) {
         const float dx=plan.run.x*plan.run.half,dz=plan.run.z*plan.run.half;
         const float pts[3][3]={{from[0],from[1],from[2]},{mark[0]-dx,mark[1],mark[2]-dz},

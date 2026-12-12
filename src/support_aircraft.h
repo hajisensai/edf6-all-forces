@@ -17,7 +17,10 @@ const wchar_t* SupportAirCallName(int index) noexcept;
 const wchar_t* SupportAirCallKey(int index) noexcept;
 std::uint32_t SupportAirCallPt(int index) noexcept;   // its pt on the map's bar (tools/calls.py Call.pt)
 bool SupportAircraftSpec(int catalog,SupportAircraft* out) noexcept;
+// Preview uses the local available variant. A received plan always uses its own applied hull variant.
 bool SupportGroundRun(int catalog) noexcept;
+bool PreviewAircraftSpec(int catalog,SupportAircraft* out) noexcept;
+bool PlannedAircraftSpec(std::uint32_t catalog,std::uint64_t variant,SupportAircraft* out) noexcept;
 // Whether call `catalog` brings the submarine carrier (no aircraft: SupportAircraftSpec is false for it; the dispatcher
 // plans its real hull and pilot, support_dispatch.cpp PlanSubmarine).
 bool SupportSubCatalog(int catalog) noexcept;
