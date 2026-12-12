@@ -25,13 +25,6 @@ constexpr char kAttribute[]="AF_PACK";        // the room's pack line (EOS strin
 constexpr bool Reserved(std::int64_t id) noexcept { return id>=kBase && id<kBase+kCount; }
 static_assert(Reserved(65) && Reserved(71) && !Reserved(64) && !Reserved(72) && !Reserved(0) && !Reserved(2));
 
-// Each pack's name for the player (the dialogs), by content id.
-inline const wchar_t* Name(std::int64_t id) noexcept {
-    static const wchar_t* const names[kCount]={L"EDF5 本篇",L"EDF5 任务包１",L"EDF5 任务包２",L"EDF6VehicleCrew 测试场",
-        L"EDF4.1 本篇",L"EDF4.1 任务包１",L"EDF4.1 任务包２"};
-    return Reserved(id) ? names[id-kBase] : L"（未知任务包）";
-}
-
 // An older layout of a pack's rows, as a save written with it has them: each of its rows' row now (-1: that mission is
 // no longer in the pack). `from` is that layout's marker; 0 the saves from before the markers (2026-10-18).
 struct LayoutMap {
@@ -307,36 +300,6 @@ inline Admission Admit(std::int64_t dlc,const char* line,const Pack* local) noex
         if(local->Missing(r) && !a.host.Missing(r)){if(a.firstMissingHere<0)a.firstMissingHere=r;++a.missingHere;}
     if(a.missingHere)a.verdict=Verdict::kRowsMissing;
     return a;
-}
-
-// The dialog a refused guest sees: which pack, and what differs. False for kOk.
-inline bool Explain(std::int64_t dlc,const Admission& a,const Pack* local,wchar_t* out,std::size_t size) noexcept {
-    const wchar_t* name=Name(dlc);
-    switch(a.verdict) {
-    case Verdict::kOk: return false;
-    case Verdict::kNotInstalled:
-        std::swprintf(out,size,L"房间的任务包是「%ls」（内容编号 %lld），本机没有安装它。\n\n请运行全军出击安装器"
-            L"（EDF4.1 的任务包需要本机有 EDF4.1 或 EDF4.1 素材包）。",name,static_cast<long long>(dlc));
-        return true;
-    case Verdict::kNoIdentity:
-        std::swprintf(out,size,L"房间的任务包是「%ls」，但开房者的全军出击没有发布任务包身份（旧版本），"
-            L"无法确认两边的关卡列表一致。\n\n请双方更新到同一版本的全军出击。",name);
-        return true;
-    case Verdict::kMalformed: case Verdict::kOtherPack:
-        std::swprintf(out,size,L"房间的任务包信息与它的内容编号对不上（「%ls」），无法核对。\n\n请双方更新到同一版本的全军出击。",name);
-        return true;
-    case Verdict::kOtherVersion:
-        std::swprintf(out,size,L"房间的「%ls」任务包与本机的版本不同（开房者 %hs / %d 关，本机 %hs / %d 关）："
-            L"同一个关号在两边会是不同的关。\n\n请双方使用同一版本的全军出击，并重新运行安装器。",
-            name,a.host.digest,a.host.rows,local ? local->digest : "-",local ? local->rows : 0);
-        return true;
-    case Verdict::kRowsMissing:
-        std::swprintf(out,size,L"本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n"
-            L"请补齐资源后重新运行安装器（EDF4.1 的任务包需要 EDF4.1 或 EDF4.1 素材包）。",
-            name,a.missingHere,a.firstMissingHere+1);
-        return true;
-    }
-    return false;
 }
 
 constexpr std::int32_t kLockedShown=3;   // a mission select row's state: shown, not selectable (unlock_ported.h ListRow)

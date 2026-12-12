@@ -67,6 +67,7 @@
 #include <cwchar>
 #include <optional>
 #include <vector>
+#include "i18n.h"
 
 namespace crew {
 namespace {
@@ -611,7 +612,7 @@ const wchar_t* SupportAirCallKey(int index) noexcept {
     return index>=0 && index<kCallCount && std::wcslen(kCalls[index].id)>prefix ? kCalls[index].id+prefix : nullptr;
 }
 const wchar_t* SupportAirCallName(int index) noexcept {
-    return index>=0 && index<kCallCount ? kCallLabels[index] : L"支援";
+    return index>=0 && index<kCallCount ? i18n::Tr(kCallLabels[index]) : EDF_TR(L"支援");
 }
 std::uint32_t SupportAirCallPt(int index) noexcept { return index>=0 && index<kCallCount ? kCalls[index].pt : 0u; }
 bool SupportGroundRun(int catalog) noexcept {
@@ -624,7 +625,9 @@ bool SupportGroundRun(int catalog) noexcept {
 // ---- The strikes (kStrikes): the map's bar calls them for the local player ----
 int SupportStrikeCount() noexcept { return kStrikeCount; }
 const wchar_t* SupportStrikeKey(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].key : nullptr; }
-const wchar_t* SupportStrikeName(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].label : L"支援"; }
+const wchar_t* SupportStrikeName(int strike) noexcept {
+    return strike>=0 && strike<kStrikeCount ? i18n::Tr(kStrikes[strike].label) : EDF_TR(L"支援");
+}
 std::uint32_t SupportStrikePt(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].pt : 0u; }
 bool SupportStrikeUltimate(int strike) noexcept { return strike>=0 && strike<kStrikeCount && kStrikes[strike].kind==StrikeKind::ultimate; }
 bool SupportStrikeBlackhole(int strike) noexcept { return strike>=0 && strike<kStrikeCount && kStrikes[strike].kind==StrikeKind::blackhole; }
@@ -645,7 +648,7 @@ bool SupportStrikeAt(int strike,const float* target,wchar_t* note,std::size_t ca
     if(!note || !capacity)return false;
     note[0]=0;
     if(strike<0 || strike>=kStrikeCount || !target || !std::isfinite(target[0]+target[1]+target[2])) {
-        _snwprintf_s(note,capacity,_TRUNCATE,L"%ls",L"支援请求或目标无效");return false;
+        _snwprintf_s(note,capacity,_TRUNCATE,L"%ls",EDF_TR(L"支援请求或目标无效"));return false;
     }
     const Strike& k=kStrikes[strike];
     unsigned char* const caller=PlayerHuman();
@@ -669,11 +672,14 @@ bool SupportStrikeAt(int strike,const float* target,wchar_t* note,std::size_t ca
             if(!started)_snwprintf_s(note,capacity,_TRUNCATE,L"%ls",hudtext::Tr(hudtext::Tx::ultimateRefused));
         }
     } __except(FaultLog("AIRSTRIKE strike from the map",GetExceptionInformation())){started=false;}
-    if(started)_snwprintf_s(note,capacity,_TRUNCATE,hudtext::Tr(hudtext::Tx::strikeStarted),k.label);
+    if(started)_snwprintf_s(note,capacity,_TRUNCATE,hudtext::Tr(hudtext::Tx::strikeStarted),i18n::Tr(k.label));
     Log("AIRSTRIKE strike %s from the map at (%.0f,%.0f,%.0f): %s",k.name,target[0],target[1],target[2],started ? "started" : "not started");
     return started;
 }
 namespace {
+// m/s the entry's journey is reckoned at (support::Reach::journey): a jet's cruise at the least (jet_internal.h rows: 100+),
+// a helicopter's stock top speed (heli.cpp kTopSpeed) unless HeliSpeed is set higher.
+constexpr float kJetEntrySpeed=100.0f,kHeliEntrySpeed=17.0f;
 support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,const float* observer,const float* heading,
                              float runHalf,support::Route* route,bool logged) noexcept {
     // A spec that brings an aircraft: a jet row, a heli row, or the paratroop plane (no row of either).
@@ -698,7 +704,10 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
     // (EntryClear) clear to its own end over the target. The paratroop plane's line must also leave the map past the
     // target with room to turn round (its passes: SupportPassTurn, support::MakePassLine).
     const PlayArea area=MapPlayArea();
-    const support::Reach reach{ArrivalHalf(),NearDrawDistance()};
+    // Its way in pushed out past the caller's draw distance as far as kEntryMostSec of its flight allows (a jet at
+    // kJetEntrySpeed, a helicopter at its configured speed): out of sight where that reaches, never a long wait.
+    const float speed=spec.heli>=0 ? std::fmax(Cfg().heliSpeed,kHeliEntrySpeed) : kJetEntrySpeed;
+    const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};
     const float altitude=spec.heli>=0 ? std::fmax(Cfg().heliHeight,60.0f) : kAboveTarget;
     const float spacing=spec.heli>=0 ? 0.6f : 1.0f;
     const auto entry=[&](const float* from,const float* to) noexcept {
@@ -724,9 +733,9 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
                                          runIn,runHalf>0.0f);
     if(logged && refusal==support::Refusal::none)
         Log("SUPPORT air entry (%.0f,%.0f,%.0f): %.0f m from the target (its run in %.0f m), %.0f m from the caller (draws to %.0f m: "
-            "%s), the physical square +-%.0f",route->from[0],route->from[1],route->from[2],support::FlatDistance(route->from,target),
+            "%s), the physical square +-%.0f, its journey at most %.0f m",route->from[0],route->from[1],route->from[2],support::FlatDistance(route->from,target),
             runIn,observer ? support::FlatDistance(route->from,observer) : -1.0f,reach.draw,route->beyond ? "past it" :
-            "none past it in the square, the farthest taken",reach.half);
+            "not past it: the square / its journey stops short",reach.half,reach.journey);
     return refusal;
 }
 }  // namespace

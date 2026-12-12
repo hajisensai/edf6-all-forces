@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <vector>
+#include "i18n.h"   // N_ and i18n::Tr (the labels below are msgids; EDF_TR() is a macro)
 
 namespace crew::roommenu {
 
@@ -81,17 +82,17 @@ struct UnitSpec { const wchar_t* key; const wchar_t* label; int seats; bool crew
 // without the live catalog and for the tests.
 // The crews (crew true) are tools/support_loadout.py CREW_KEYS, in its order (its menu 8 c1..).
 inline constexpr UnitSpec kDefaultUnits[]={
-    {L"SQUAD",L"步兵小队",12},{L"PLATOON",L"步兵大队",12},{L"TRANSPORT_CREWED",L"装甲运兵车·有人（乘客）",4,true},
-    {L"TRUCK_CREWED",L"民用轻卡·有人（乘客）",4,true},{L"SQUAD_HELI",L"直升机机降·小队",12,true},
-    {L"PLATOON_HELI",L"直升机机降·大队",12,true},{L"SQUAD_AIRDROP",L"运输机空降·小队",12,true},
-    {L"PLATOON_AIRDROP",L"运输机空降·大队",12,true},
-    {L"TANK_CREWED",L"坦克·有人",0,true},{L"TANK_DELIVERY",L"坦克·空车交付",0,true},{L"STRIKE",L"对地攻击机",0,true},
-    {L"FIGHTER",L"制空战斗机",0,true},{L"INTERCEPTOR",L"截击机",0,true},{L"MULTIROLE",L"多用途机",0,true},
-    {L"OWN_PFIGHTER",L"我召唤的·玩家战斗机",0,false},{L"OWN_PSTRIKE",L"我召唤的·玩家攻击机",0,false},
-    {L"OWN_FIGHTER",L"我召唤的·制空战斗机",0,false},{L"OWN_INTERCEPTOR",L"我召唤的·截击机",0,false},
-    {L"OWN_MULTIROLE",L"我召唤的·多用途机",0,false},{L"OWN_MECH",L"我召唤的·机甲",0,false},
-    {L"OWN_GROUND",L"我召唤的·地面载具",0,false},{L"OWN_CRAWLER",L"我召唤的·深渊爬行战车",0,false},
-    {L"",L"所有支援乘员（默认）",0,true},{kCrewMissionKey,L"任务载具的支援乘员",0,true},
+    {L"SQUAD",N_(L"步兵小队"),12},{L"PLATOON",N_(L"步兵大队"),12},{L"TRANSPORT_CREWED",N_(L"装甲运兵车·有人（乘客）"),4,true},
+    {L"TRUCK_CREWED",N_(L"民用轻卡·有人（乘客）"),4,true},{L"SQUAD_HELI",N_(L"直升机机降·小队"),12,true},
+    {L"PLATOON_HELI",N_(L"直升机机降·大队"),12,true},{L"SQUAD_AIRDROP",N_(L"运输机空降·小队"),12,true},
+    {L"PLATOON_AIRDROP",N_(L"运输机空降·大队"),12,true},
+    {L"TANK_CREWED",N_(L"坦克·有人"),0,true},{L"TANK_DELIVERY",N_(L"坦克·空车交付"),0,true},{L"STRIKE",N_(L"对地攻击机"),0,true},
+    {L"FIGHTER",N_(L"制空战斗机"),0,true},{L"INTERCEPTOR",N_(L"截击机"),0,true},{L"MULTIROLE",N_(L"多用途机"),0,true},
+    {L"OWN_PFIGHTER",N_(L"我召唤的·玩家战斗机"),0,false},{L"OWN_PSTRIKE",N_(L"我召唤的·玩家攻击机"),0,false},
+    {L"OWN_FIGHTER",N_(L"我召唤的·制空战斗机"),0,false},{L"OWN_INTERCEPTOR",N_(L"我召唤的·截击机"),0,false},
+    {L"OWN_MULTIROLE",N_(L"我召唤的·多用途机"),0,false},{L"OWN_MECH",N_(L"我召唤的·机甲"),0,false},
+    {L"OWN_GROUND",N_(L"我召唤的·地面载具"),0,false},{L"OWN_CRAWLER",N_(L"我召唤的·深渊爬行战车"),0,false},
+    {L"",N_(L"所有支援乘员（默认）"),0,true},{kCrewMissionKey,N_(L"任务载具的支援乘员"),0,true},
 };
 inline constexpr int kDefaultUnitCount=static_cast<int>(sizeof(kDefaultUnits)/sizeof(kDefaultUnits[0]));
 
@@ -887,7 +888,7 @@ inline ViewRow UnitRow(const Menu& m,int i) noexcept {
     ViewRow r;r.index=i;r.cursor=i==m.unitAt;
     if(i>=m.unitCount){r.text=RowText::save;return r;}
     const Unit& u=m.unit[i];
-    r.text=IsSquad(u) ? RowText::squadUnit : IsCrewUnit(u) ? RowText::crewUnit : RowText::vehicleUnit;r.label=u.label;r.key=u.key;
+    r.text=IsSquad(u) ? RowText::squadUnit : IsCrewUnit(u) ? RowText::crewUnit : RowText::vehicleUnit;r.label=i18n::Tr(u.label);r.key=u.key;
     r.changed=UnitChanged(u);r.refused=u.refused || u.crewRefused;
     return r;
 }
@@ -895,7 +896,7 @@ inline ViewRow SquadRow(const Unit& u,int i) noexcept {
     ViewRow r;r.index=i;
     if(!u.squad.count){r.text=RowText::ownLoad;return r;}
     const SupportWeapon k=u.squad.kind[i];
-    r.text=RowText::soldier;r.kind=static_cast<int>(k);r.label=kSupportKindNames[r.kind].label;
+    r.text=RowText::soldier;r.kind=static_cast<int>(k);r.label=i18n::Tr(kSupportKindNames[r.kind].label);
     r.soldierClass=SupportSoldierClass(k);r.leader=i%4==0;
     r.primary=Rgba(u.squad.look[i].primary);r.secondary=Rgba(u.squad.look[i].secondary);r.pack=u.squad.look[i].pack;
     return r;
@@ -919,7 +920,7 @@ inline ViewRow VehicleRow(const Unit& u,int i) noexcept {
     }
     if(i==0){r.text=IsTank(u) ? (u.vehicle.apGun ? RowText::gunAP : RowText::gunHE) : RowText::guns;return r;}
     const LoadStore* s=LoadStoreOf(u.vehicle.store[i-1]);
-    r.text=RowText::pylon;r.index=i-1;r.store=u.vehicle.store[i-1];r.label=s ? s->label : nullptr;
+    r.text=RowText::pylon;r.index=i-1;r.store=u.vehicle.store[i-1];r.label=s ? i18n::Tr(s->label) : nullptr;
     r.rounds=kRoundCounts[u.vehicle.rounds[i-1]&0xF];
     return r;
 }

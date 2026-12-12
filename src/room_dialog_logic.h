@@ -8,6 +8,7 @@
 #pragma once
 #include "hudtext.h"
 #include "room_menu.h"
+#include "i18n.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -122,7 +123,7 @@ inline const wchar_t* PartsValueName(const VehicleLoadout& l,int row) noexcept {
 inline void PartsLine(const VehicleLoadout& l,int row,wchar_t* out,std::size_t n) noexcept {
     detail::Put(out,n,hudtext::Tr(Tx::roomMechPart),PartsRowName(l.body,row),PartsValueName(l,row));
 }
-inline const wchar_t* UnitName(const rm::Unit& u) noexcept { return u.label ? u.label : u.key ? u.key : L"?"; }
+inline const wchar_t* UnitName(const rm::Unit& u) noexcept { return u.label ? i18n::Tr(u.label) : u.key ? u.key : L"?"; }
 inline bool OwnDefault(const rm::Unit& u) noexcept { return !u.key || !*u.key; }   // the default's own crew row
 // Unit name without the "(edited)" suffix (for UI rows that draw a dedicated badge).
 inline void UnitPlainName(const rm::Unit& u,wchar_t* out,std::size_t n) noexcept {

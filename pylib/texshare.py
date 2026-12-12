@@ -27,12 +27,11 @@ models (testrange/gen.py) asks `installed` which archive is there and `redirect`
 Not merged, by measure (2026-11-29, the installed archives, members uncompressed; a merge pays only where its archives
 are always resident together, src/preload_set_logic.h decides what a mission loads):
   * the Dreadnought and its four fighters (tools/make_dreadnought.py, EDF6VC_DN_*.MRAB): the ship carries a copy of each
-    fighter's textures for the fighters parked in its bays (10.9 MB of its 59.1). But the fighters' models are also the
-    four support aircraft's (vcobjects.SUPPORT_JETS, Body::sup*), whose bodies every mission with the support bar on
-    preloads (SupportPreloadCatalog; SupportConfig.disabled is 0 by default), while the Dreadnought is loaded only when
-    a member equips its call. One archive for all five: +48.5 MB in every mission without the Dreadnought. The ship
-    with the fighters and the supports on the fighter archives apart: +1.4 MB when both are loaded (the default with
-    the Dreadnought equipped: the fighters' models twice), -10.9 MB only without the support bar. Neither is a gain.
+    fighter's textures for the fighters parked in its bays (10.9 MB of its 59.1). The fighters are loaded with the ship
+    alone (its hangar's; the support aircraft wore their models until 2026-12-11, real aircraft since), so merging them
+    in would save the copy; not measured since.
+  * the support aircraft (tools/make_real_jets.py, EDF6VC_REALJET_*.MRAB: the A-10, J-20, MiG-31, J-16): four
+    sources, no texture in common, nothing to share.
   * the Dreadnought with its emplacements (EDF6VC_EMP.MRAB wears the hull's 33.7 MB plating): the emplacements are
     calls of their own (src/calls.inc), the Dreadnought's turrets fire their rounds, not their models.
   * the rest (`python pylib/texshare.py <Mods/OBJECT> <every EDF6VC_*.MRAB>`: 582 MB of texture copies among 135

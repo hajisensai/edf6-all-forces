@@ -53,11 +53,16 @@ def generated(game_root: str, generator: str, stem: str, out: str, rebuild: bool
             return h.read()
     mod = importlib.import_module(generator)
     real = cockpits.graft_files
+    real_check = getattr(mod, 'check_cockpit', None)
     cockpits.graft_files = lambda game, files: dict(files)   # held back: grafted from the cache below
+    if real_check is not None:   # a generator that checks its grafted cockpits (make_real_jets): none yet here
+        mod.check_cockpit = lambda *_a, **_k: None
     try:
         files = mod.build(game_root)
     finally:
         cockpits.graft_files = real
+        if real_check is not None:
+            mod.check_cockpit = real_check
     rel = next((k for k in files if k.upper() == f'OBJECT/{stem.upper()}.MRAB'), None)
     if rel is None:
         models = sorted(k for k in files if k.upper().endswith('.MRAB'))
@@ -84,6 +89,7 @@ def main() -> int:
     ap.add_argument('stem')
     ap.add_argument('--out', default=os.path.join(HERE, '..', 'tmp', 'cockpit_preview'))
     ap.add_argument('--size', default='1280x720')
+    ap.add_argument('--texture-side', default='512', help="cabin_view.py's --texture-side (2048: the model's own detail)")
     ap.add_argument('--fov', default='70')
     ap.add_argument('--game', default=rootcpk.DEFAULT_GAME)
     ap.add_argument('--generator', help='a tools/ module whose build(game root) makes OBJECT/<STEM>.MRAB')
@@ -117,7 +123,7 @@ def main() -> int:
         h.write(data)
     model = model_member(data, stem)
     md = mdb_read(next(f for f in rab_read(data).files if f.name == model).data)
-    common = ['--size', args.size, '--fov', args.fov]
+    common = ['--size', args.size, '--fov', args.fov, '--texture-side', args.texture_side]
     for fit in fits:
         if args.seat and fit.seat not in args.seat:
             continue

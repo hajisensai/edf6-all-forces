@@ -11,10 +11,10 @@ import json
 import os
 from functools import cached_property
 
-import allforces_launch
 import edf41_maps
 import ledger
 import make_map_underlay
+import modfiles
 
 
 class Maps:
@@ -23,7 +23,7 @@ class Maps:
         self.maps = make_map_underlay.Maps(game)
         # During installation Mods is the mounted profile. An offline bake can explicitly
         # select a resting profile even if the player also has a separate vanilla Mods.
-        resting = os.path.join(game, allforces_launch.AF_DIR)
+        resting = os.path.join(game, modfiles.AF_DIR)
         if mods is None and not os.path.isdir(os.path.join(game, 'Mods')) and os.path.isdir(resting):
             mods = resting
         if mods is not None:

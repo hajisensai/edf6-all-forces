@@ -1,4 +1,5 @@
 #include "gpufx_gpu.h"
+#include "gpufx_compute.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -39,6 +40,11 @@ cbuffer Frame : register(b0) {
     float4 Screen;     // width, height, 1/width, 1/height
     float4 Fade;       // the stock particle distance fade: x mul, y add (alpha *= sat(1 - (distance * x + y)));
                        // z: the depth target's UNORM steps (2^24 - 1 for D24; 0: a float depth)
+    float4 Haze;       // the aerial perspective (gpufx_world.h): x extinction at y = z (1/m), y 1 / scale height, w the
+                       // distance the sky counts as (0: no haze)
+    float4 HazeColor;  // rgb: the scattered light's tint
+    float4 HeatTime;   // x: seconds (the heat haze's noise)
+    float4 ViewPort;   // the bound viewport: x, y, width, height (target pixels; split screen: this view's rectangle)
 };
 cbuffer BatchConstants : register(b1) {
     uint Base;
@@ -432,7 +438,50 @@ float4 PsGroup(V i, const uint group) {
     if (Kind == 1u) return float4(t.rgb * i.color.rgb * a, a);
     return float4(t.rgb * i.color.rgb * fade, a);
 }
-float4 PsOurs(V i) : SV_Target0 { return PsGroup(i, 0u); }
+// The aerial perspective (gpufx_world.h's preset, ViewParams::haze): one full-screen triangle over the scene before
+// any particle, the air between the camera and the scene's depth (the sky's at Haze.w) in an exponential height fog:
+// the optical depth k * L * e^(-(y0 - Y)/H) * (1 - e^(-dy/H)) / (dy/H) along the ray from the eye's height y0 rising dy.
+float3 HazeLight(float3 dir) {
+    float cosT = dot(dir, SunView.xyz);
+    float hg = 0.0796 * (1.0 - 0.36) / pow(max(1.36 - 1.2 * cosT, 1e-3), 1.5);   // Henyey-Greenstein, g = 0.6
+    return HazeColor.rgb * (Ambient.rgb + SunColor.rgb * (0.25 + hg * 2.5)) * SunColor.w;
+}
+float HazeAlpha(float3 vp) {
+    // view -> world: the view's rotation rows (row vectors: world = view * transpose(R)); y of the eye and of the point
+    float3 r1 = float3(View._21, View._22, View._23);
+    float3 t = float3(View._41, View._42, View._43);
+    float eyeY = -dot(t, r1);
+    float dy = dot(vp, r1);
+    float len = length(vp);
+    float x = dy * Haze.y;
+    float shape = abs(x) > 1e-3 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
+    float tau = Haze.x * len * exp(-(eyeY - Haze.z) * Haze.y) * shape;
+    return 1.0 - exp(-max(tau, 0.0));
+}
+float4 PsOurs(V i) : SV_Target0 {
+    float4 c = PsGroup(i, 0u);
+    // Our smoke and the world's clouds behind the same air as the scene (PsHaze): a far bank fades into the haze.
+    [branch] if (Haze.w > 0.0) {
+        float h = HazeAlpha(i.vpos.xyz);
+        c.rgb = c.rgb * (1.0 - h) + HazeLight(normalize(i.vpos.xyz)) * (h * c.a);
+    }
+    return c;
+}
+
+float4 HazeVs(uint id : SV_VertexID) : SV_Position {
+    float2 c = float2((id << 1) & 2u, id & 2u);
+    return float4(c * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
+    float d = SceneDistance(pos.xy);
+    if (!(d < Haze.w)) d = Haze.w;   // the sky (the far plane) and beyond: the sky's distance
+    // NDC within this view's viewport (split screen: its own rectangle, not the whole target)
+    float2 ndc = (pos.xy - ViewPort.xy) / ViewPort.zw * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    float zs = Proj._34 < 0.0 ? -1.0 : 1.0;   // which way the view looks (-z: the engine's)
+    float3 vp = float3(ndc.x * d / Proj._11, ndc.y * d / Proj._22, zs * d);
+    float a = HazeAlpha(vp);
+    return float4(HazeLight(normalize(vp)) * a, a);
+}
 float4 PsStock(V i) : SV_Target0 { return PsGroup(i, 1u); }
 float4 PsStockLit(V i) : SV_Target0 { return PsGroup(i, 2u); }
 float4 PsEfs(V i) : SV_Target0 { return PsGroup(i, 3u); }
@@ -822,6 +871,76 @@ float4 ShapePs(SV i) : SV_Target0 {
     if (!(o.a > 0.0) && !(max(o.r, max(o.g, o.b)) > 0.0)) discard;
     return o;
 }
+
+// The heat haze (gpufx_heat.h): a camera-facing card a hot capsule (a: start, radius; b: end, strength), the scene's
+// colour copy (SceneColor, taken after our particles) read at a rising noise offset where the view ray passes the
+// capsule; nothing where the scene is in front of it, less with distance. The camera within the shimmer's reach of the
+// capsule (1.5 radii of its segment), or the capsule reaching from behind the camera to ahead of it: a full screen; a
+// capsule wholly behind the camera: nothing (the Renderer culls those per view first: gpufx_heat.h Visible).
+struct HeatPrim { float4 a; float4 b; };
+StructuredBuffer<HeatPrim> Heats : register(t17);
+struct HeatV {
+    float4 pos : SV_Position;
+    float3 vpos : TEXCOORD0;
+    nointerpolation uint id : TEXCOORD1;
+};
+HeatV HeatVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    HeatPrim h = Heats[iid];
+    float3 a = mul(float4(h.a.xyz, 1.0), View).xyz;
+    float3 b = mul(float4(h.b.xyz, 1.0), View).xyz;
+    float3 c = 0.5 * (a + b);
+    float reach = h.a.w * 1.5;
+    float half_ = 0.5 * length(b - a) + reach;
+    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? -1.0 : 1.0);
+    float zs = Proj._34 < 0.0 ? -1.0 : 1.0;
+    // the camera's (the view space origin's) distance to the segment
+    float3 ab = b - a;
+    float near_ = length(a + ab * saturate(-dot(a, ab) / max(dot(ab, ab), 1e-6)));
+    HeatV o;
+    o.id = iid;
+    o.vpos = 0.0;
+    if (near_ < reach) {
+        o.pos = float4(corner, 0.5, 1.0);
+        o.vpos = float3(corner.x / Proj._11, corner.y / Proj._22, zs);
+    } else if (max(a.z * zs, b.z * zs) + reach <= 0.0) {
+        o.pos = float4(0.0, 0.0, 0.5, 1.0);   // wholly behind: the four corners one point, no pixel
+    } else if (c.z * zs < half_ * 1.2) {
+        o.pos = float4(corner, 0.5, 1.0);     // from behind the camera to ahead of it: no card bounds it
+        o.vpos = float3(corner.x / Proj._11, corner.y / Proj._22, zs);
+    } else {
+        o.vpos = float3(c.xy + corner * half_, c.z);
+        o.pos = mul(float4(o.vpos, 1.0), Proj);
+    }
+    return o;
+}
+float4 PsHeat(HeatV i) : SV_Target0 {
+    HeatPrim h = Heats[i.id];
+    float3 A = mul(float4(h.a.xyz, 1.0), View).xyz;
+    float3 B = mul(float4(h.b.xyz, 1.0), View).xyz;
+    float3 r = normalize(i.vpos);
+    // the closest approach of the ray t * r and the segment A + s * (B - A)
+    float3 u = B - A;
+    float uu = max(dot(u, u), 1e-6), ur = dot(u, r), ua = dot(u, A), ra = dot(r, A);
+    float den = uu - ur * ur;
+    float s = den > 1e-6 ? saturate((ur * ra - ua) / den) : 0.0;
+    float3 P = A + s * u;
+    float t = max(dot(P, r), 0.0);
+    float d = length(P - t * r);
+    float w = saturate(1.0 - d / max(h.a.w, 0.01));
+    w *= w;
+    float plane = t * abs(r.z);                       // the closest point's distance from the camera plane
+    float scene = SceneDistance(i.pos.xy);
+    w *= saturate((scene - plane + h.a.w) / max(h.a.w, 0.01));   // the scene in front of it: none
+    w *= saturate(1.0 - plane / 600.0);
+    float amp = h.b.w * w * 0.003 * saturate(40.0 / max(plane, 1.0) + 0.25);   // of the screen: ~16 px at 4K, hottest, near
+    if (!(amp > 1e-5)) discard;
+    float tt = HeatTime.x;
+    float2 q = (i.pos.xy - ViewPort.xy) / ViewPort.zw * float2(48.0, 30.0) + float2(0.0, tt * 3.0);
+    float2 n = float2(sin(q.x * 1.7 + sin(q.y * 2.3 + tt * 4.0)), cos(q.y * 1.9 + sin(q.x * 1.3 - tt * 3.1)));
+    // read within this view's viewport (split screen: never the other view's pixels)
+    float2 px = clamp(i.pos.xy + n * amp * ViewPort.zw, ViewPort.xy, ViewPort.xy + ViewPort.zw - 1.0);
+    return SceneColor.Load(int3(int2(px), 0));
+}
 )hlsl";
 
 using CompileFunction=HRESULT(WINAPI*)(LPCVOID,SIZE_T,LPCSTR,const D3D_SHADER_MACRO*,ID3DInclude*,LPCSTR,LPCSTR,UINT,UINT,
@@ -841,7 +960,12 @@ bool DepthFormats(DXGI_FORMAT view,DXGI_FORMAT& resource,DXGI_FORMAT& shader) no
 struct FrameConstants {
     float view[16],proj[16];
     float sun[4],sunColor[4],ambient[4],screen[4],fade[4];
+    float haze[4],hazeColor[4];
+    float heatTime[4];
+    float viewport[4];
 };
+// The HLSL cbuffer Frame: two float4x4 and nine float4, the same order.
+static_assert(sizeof(FrameConstants)==2*64+9*16,"FrameConstants is the HLSL cbuffer Frame");
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
     float cornerScale,uInset;
@@ -903,7 +1027,7 @@ struct Renderer::Impl final {
     ComPtr<ID3D11ShaderResourceView> particleView;
     ComPtr<ID3D11Texture2D> flip;
     ComPtr<ID3D11ShaderResourceView> flipView;
-    std::vector<std::uint8_t> flipPixels;
+    bool flipFailed=false;
     ComPtr<ID3D11Texture2D> depthCopy;
     ComPtr<ID3D11ShaderResourceView> depthView;
     D3D11_TEXTURE2D_DESC depthDesc{};
@@ -938,6 +1062,12 @@ struct Renderer::Impl final {
     // Kind::shape: its shaders and constants, the primitives' buffer (grown to fit, never capped), and the copy of
     // the colour target a dark lens bends (made at the first lens of a Draw).
     ComPtr<ID3D11VertexShader> shapeVs;
+    ComPtr<ID3D11VertexShader> hazeVs;
+    ComPtr<ID3D11PixelShader> hazePs;
+    ComPtr<ID3D11VertexShader> heatVs;
+    ComPtr<ID3D11PixelShader> heatPs;
+    ComPtr<ID3D11Buffer> heatBuffer;
+    ComPtr<ID3D11ShaderResourceView> heatView;
     ComPtr<ID3D11PixelShader> shapePs;
     ComPtr<ID3D11Buffer> shapeBuffer,shapeCb;
     ComPtr<ID3D11ShaderResourceView> shapeView;
@@ -950,6 +1080,7 @@ struct Renderer::Impl final {
     D3D11_TEXTURE2D_DESC sceneDesc{};
     DXGI_FORMAT sceneFormat=DXGI_FORMAT_UNKNOWN;
     bool failed=false;
+    ComputeSim sim;   // the GPU particles (made on the first Draw that wants them)
     bool burnTried=false;
     ComPtr<ID3D11VertexShader> burnVs;
     ComPtr<ID3D11PixelShader> burnPs;
@@ -1043,6 +1174,25 @@ struct Renderer::Impl final {
                FAILED(device->CreateVertexShader(shapeVsCode->GetBufferPointer(),shapeVsCode->GetBufferSize(),nullptr,&shapeVs)) ||
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
         }
+        {
+            ComPtr<ID3DBlob> hazeVsCode,hazePsCode;
+            if(!Compile("HazeVs","vs_5_0",hazeVsCode) || !Compile("PsHaze","ps_5_0",hazePsCode) ||
+               FAILED(device->CreateVertexShader(hazeVsCode->GetBufferPointer(),hazeVsCode->GetBufferSize(),nullptr,&hazeVs)) ||
+               FAILED(device->CreatePixelShader(hazePsCode->GetBufferPointer(),hazePsCode->GetBufferSize(),nullptr,&hazePs)))return false;
+        }
+        {
+            ComPtr<ID3DBlob> heatVsCode,heatPsCode;
+            if(!Compile("HeatVs","vs_5_0",heatVsCode) || !Compile("PsHeat","ps_5_0",heatPsCode) ||
+               FAILED(device->CreateVertexShader(heatVsCode->GetBufferPointer(),heatVsCode->GetBufferSize(),nullptr,&heatVs)) ||
+               FAILED(device->CreatePixelShader(heatPsCode->GetBufferPointer(),heatPsCode->GetBufferSize(),nullptr,&heatPs)))return false;
+            D3D11_BUFFER_DESC hb{};hb.ByteWidth=static_cast<UINT>(sizeof(heat::Prim))*heat::kMostHeat;hb.Usage=D3D11_USAGE_DYNAMIC;
+            hb.BindFlags=D3D11_BIND_SHADER_RESOURCE;hb.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            hb.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;hb.StructureByteStride=sizeof(heat::Prim);
+            D3D11_SHADER_RESOURCE_VIEW_DESC hv{};hv.Format=DXGI_FORMAT_UNKNOWN;hv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+            hv.Buffer.FirstElement=0;hv.Buffer.NumElements=static_cast<UINT>(heat::kMostHeat);
+            if(FAILED(device->CreateBuffer(&hb,nullptr,&heatBuffer)) ||
+               FAILED(device->CreateShaderResourceView(heatBuffer.Get(),&hv,&heatView)))return false;
+        }
         D3D11_BLEND_DESC b{};
         auto& rt=b.RenderTarget[0];
         rt.BlendEnable=TRUE;rt.SrcBlend=D3D11_BLEND_ONE;rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOp=D3D11_BLEND_OP_ADD;
@@ -1099,7 +1249,6 @@ struct Renderer::Impl final {
             if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
         }
         order.resize(kMaxInstances);keys.resize(kMaxInstances);
-        context=value;
         return true;
     }
 
@@ -1295,17 +1444,16 @@ struct Renderer::Impl final {
     }
 
     // The flipbook texture with its mips (the tiles keep 2 px of clear border: mips 0..4 never bleed between frames).
-    void PrepareFlipbook(ID3D11DeviceContext* ctx) noexcept {
-        if(flipView || flipPixels.empty())return;
+    void PrepareFlipbook(ID3D11DeviceContext* ctx,const std::vector<std::uint8_t>& flipPixels) noexcept {
+        if(flipView || flipFailed || flipPixels.empty())return;
         D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=kFlipSide;d.MipLevels=5;d.ArraySize=1;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
         d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
         if(FAILED(device->CreateTexture2D(&d,nullptr,&flip)) || FAILED(device->CreateShaderResourceView(flip.Get(),nullptr,&flipView))) {
-            flip.Reset();flipView.Reset();flipPixels.clear();return;
+            flip.Reset();flipView.Reset();flipFailed=true;return;
         }
         ctx->UpdateSubresource(flip.Get(),0,nullptr,flipPixels.data(),kFlipSide*4,0);
         ctx->GenerateMips(flipView.Get());
-        flipPixels.clear();flipPixels.shrink_to_fit();
     }
 };
 
@@ -1313,36 +1461,35 @@ Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
 
 void Renderer::SetFlipbook(const std::uint8_t* rgba) noexcept {
-    if(!rgba)return;
-    if(!impl_)impl_.reset(new(std::nothrow) Impl);
-    if(!impl_ || impl_->flipView)return;
-    try { impl_->flipPixels.assign(rgba,rgba+static_cast<std::size_t>(kFlipSide)*kFlipSide*4); }
-    catch(...) { impl_->flipPixels.clear(); }
+    if(!rgba || (impl_ && impl_->flipView))return;
+    try { flipPixels_.assign(rgba,rgba+static_cast<std::size_t>(kFlipSide)*kFlipSide*4); }
+    catch(...) { return; }
 }
 
-void Renderer::Reset() noexcept {
-    // The flipbook's pixels survive (they are the plugin's, not the device's): kept for the next device.
-    std::vector<std::uint8_t> keep;
-    if(impl_ && impl_->flipView==nullptr) keep.swap(impl_->flipPixels);
-    impl_.reset();
-    if(!keep.empty()) {
-        impl_.reset(new(std::nothrow) Impl);
-        if(impl_)impl_->flipPixels.swap(keep);
-    }
+void Renderer::TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept {
+    if(pixels.size()==static_cast<std::size_t>(kFlipSide)*kFlipSide*4 && !(impl_ && impl_->flipView))
+        flipPixels_.swap(pixels);
+}
+
+void Renderer::Reset() noexcept { impl_.reset(); }
+
+const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
+    // A deferred context is not a device change. Keep the live immediate pipeline intact.
+    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return "not an immediate context";
+    if(impl_ && impl_->context.Get()==context)return impl_->failed ? "initialisation failed earlier" : nullptr;
+    impl_.reset(new(std::nothrow) Impl);
+    if(!impl_)return "out of memory";
+    // Remember even a failed attempt, but only for this device's immediate context.
+    impl_->context=context;
+    impl_->failed=!impl_->Initialize(context);
+    return impl_->failed ? "initialisation failed" : nullptr;
 }
 
 bool Renderer::PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes,
                              const float color[4]) noexcept {
     if(!context || !vs || !ps || !color)return false;
-    if(!impl_)impl_.reset(new(std::nothrow) Impl);
-    if(!impl_)return false;
+    if(EnsureContext(context))return false;
     Impl& s=*impl_;
-    if(s.failed)return false;
-    if(!s.device) {
-        if(!s.Initialize(context)){s.failed=true;return false;}
-    } else if(s.context.Get()!=context) {
-        return false;
-    }
     if(s.trailVs)return true;
     if(s.trailFailed)return false;
     if(s.MakeTrails(vs,vsBytes,ps,psBytes,color))return true;
@@ -1359,15 +1506,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     st=Stats{};
     auto refuse=[&st](const char* why){st.refused=why;return false;};
     if(!context || !depth)return refuse("no context or depth");
-    if(!impl_)impl_.reset(new(std::nothrow) Impl);
-    if(!impl_)return refuse("out of memory");
+    if(const char* why=EnsureContext(context))return refuse(why);
     Impl& s=*impl_;
-    if(s.failed)return refuse("initialisation failed earlier");
-    if(!s.device) {
-        if(!s.Initialize(context)){s.failed=true;return refuse("initialisation failed");}
-    } else if(s.context.Get()!=context) {
-        return refuse("another device context");
-    }
     // The bound colour target: exactly one 2D single-sample RTV.
     std::array<ID3D11RenderTargetView*,kTargets> raw{};
     ComPtr<ID3D11DepthStencilView> boundDepth;
@@ -1414,8 +1554,15 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     auto* out=static_cast<Instance*>(map.pData);
     int total=0;
     bool anyTrail=false,anyShape=false;
+    int gpuBatch=-1;   // the first GPU particle batch (one a Draw: its instances are this view's, sorted once)
     for(int b=0;b<count;++b) {
         const Batch& batch=batches[b];
+        if(batch.gpu) {
+            const bool take=batch.kind==Kind::smoke && gpuBatch<0;
+            if(take)gpuBatch=b;
+            ranges[b]={0,take ? 1 : 0};
+            continue;
+        }
         if(IsTrail(batch.kind)){ranges[b]={0,0};anyTrail=anyTrail || (batch.trail && batch.count>0);continue;}
         if(batch.kind==Kind::shape){ranges[b]={0,0};anyShape=anyShape || (batch.shapes && batch.count>0);continue;}
         int n=batch.instances ? batch.count : 0;
@@ -1513,6 +1660,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     f.fade[2]=depthViewFormat==DXGI_FORMAT_D24_UNORM_S8_UINT ? 16777215.0f : 0.0f;
     f.screen[0]=static_cast<float>(cd.Width);f.screen[1]=static_cast<float>(cd.Height);
     f.screen[2]=1.0f/f.screen[0];f.screen[3]=1.0f/f.screen[1];
+    std::memcpy(f.haze,view.haze,sizeof(f.haze));std::memcpy(f.hazeColor,view.hazeColor,12);
+    f.heatTime[0]=view.clock;
+    f.viewport[0]=vp.TopLeftX;f.viewport[1]=vp.TopLeftY;f.viewport[2]=vp.Width;f.viewport[3]=vp.Height;
     if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("constant map failed");
     std::memcpy(map.pData,&f,sizeof(f));
     context->Unmap(s.frameCb.Get(),0);
@@ -1521,8 +1671,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     const bool timed=!timing.pending;
     if(timed)timing.used=0;
     const bool profiled=timed && view.profile && [&]() noexcept {
-        if(timing.marks.size()==static_cast<std::size_t>(kMaxBatches+1))return true;
-        try { timing.marks.resize(kMaxBatches+1);timing.pipes.resize(kMaxBatches+1);timing.bucket.resize(kMaxBatches+1); } catch(...) { timing.marks.clear();return false; }
+        // A mark a batch, one before the GPU particles' compute and the last one after.
+        if(timing.marks.size()==static_cast<std::size_t>(kMaxBatches+2))return true;
+        try { timing.marks.resize(kMaxBatches+2);timing.pipes.resize(kMaxBatches+2);timing.bucket.resize(kMaxBatches+2); } catch(...) { timing.marks.clear();return false; }
         D3D11_QUERY_DESC md{};md.Query=D3D11_QUERY_TIMESTAMP;
         for(auto& m:timing.marks)if(FAILED(s.device->CreateQuery(&md,&m))){timing.marks.clear();return false;}
         md.Query=D3D11_QUERY_PIPELINE_STATISTICS;
@@ -1537,7 +1688,31 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     {
         ScopedContextState restore(s.context1.Get(),s.isolated.Get());
         context->ClearState();
-        s.PrepareFlipbook(context);
+        // The GPU particles first (compute only, every binding undone before the draws below).
+        bool gpuReady=false;
+        if(view.sim || gpuBatch>=0) {
+            if(s.sim.Init(s.device.Get(),s.compile)) {
+                if(view.sim)st.simulated=s.sim.Simulate(context,*view.sim);   // false: the records kept for the next Draw
+                if(gpuBatch>=0) {
+                    const auto prepare=[&]() noexcept {
+                        gpuReady=s.sim.Prepare(context,view.view,view.proj,st.lookNegZ,batches[gpuBatch].fillBudget);
+                    };
+                    // Timed in ours (bucket 0) like a draw: a mark before, the pipeline statistics around it.
+                    ID3D11Query* const pipe=profiled ? timing.pipes[static_cast<std::size_t>(timing.used)].Get() : nullptr;
+                    if(profiled) {
+                        timing.bucket[static_cast<std::size_t>(timing.used)]=0;
+                        context->End(timing.marks[static_cast<std::size_t>(timing.used++)].Get());
+                        context->Begin(pipe);
+                    }
+                    prepare();
+                    if(pipe)context->End(pipe);
+                }
+                st.gpuSlots=s.sim.HighWater();
+            } else {
+                st.simRefused=s.sim.Failure();
+            }
+        }
+        s.PrepareFlipbook(context,flipPixels_);
         context->CopyResource(s.depthCopy.Get(),depth);
         ID3D11RenderTargetView* target=targets[0].Get();
         context->OMSetRenderTargets(1,&target,s.testView.Get());
@@ -1560,6 +1735,18 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         ID3D11ShaderResourceView* dv=s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
         if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
+        // The aerial perspective over the scene (and its scars), before any particle: one triangle, no depth test.
+        if(view.haze[3]>0.0f && view.haze[0]>0.0f) {
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context->VSSetShader(s.hazeVs.Get(),nullptr,0);
+            context->PSSetShader(s.hazePs.Get(),nullptr,0);
+            context->OMSetDepthStencilState(s.noDepth.Get(),0);
+            context->Draw(3,0);
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            context->VSSetShader(s.vs.Get(),nullptr,0);
+            context->PSSetShader(nullptr,nullptr,0);
+            context->OMSetDepthStencilState(nullptr,0);
+        }
         ID3D11SamplerState* sm[]={s.sampler.Get(),s.samplerWrap.Get()};
         context->PSSetSamplers(0,2,sm);
         // The stock lighting, for the lit batches: borrowed buffers and views, bound read-only.
@@ -1590,6 +1777,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         for(int b=0;b<count;++b) {
             const Batch& batch=batches[b];
             if(ranges[b].count==0)continue;
+            if(batch.gpu && !gpuReady)continue;
             if(IsTrail(batch.kind)) {
                 if(!batch.texture)continue;
                 if(!trailBound) {
@@ -1695,11 +1883,50 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             if(pss!=psBound){context->PSSetShader(pss,nullptr,0);psBound=pss;}
             ID3D11DepthStencilState* const dss=efs ? s.noDepth.Get() : tested;
             if(dss!=depthBound){context->OMSetDepthStencilState(dss,0);depthBound=dss;}
+            if(batch.gpu) {
+                // The GPU's sorted instances in t0 for this one draw; its count is the GPU's (st.gpuSlots: the slots).
+                ID3D11ShaderResourceView* gv=s.sim.Instances();
+                context->VSSetShaderResources(0,1,&gv);
+                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); });
+                context->VSSetShaderResources(0,1,&pv);
+                ++st.batches;
+                continue;
+            }
             const int drawn=efs ? ranges[b].count/2 : ranges[b].count;
             const int bucket=group==3 ? 4 : group==4 ? 3 : group;
             st.bucketDrawn[bucket]+=drawn;
             timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
             st.drawn+=drawn;++st.batches;
+        }
+        // The heat haze over everything drawn so far, ours included (gpufx_heat.h): the colour copied, read bent.
+        // Only the capsules this view can see (behind the camera or off its frustum: none drawn, no full screen).
+        heat::Prim seen[heat::kMostHeat];
+        int n=0;
+        for(int i=0;view.heat && i<(std::min)(view.heatCount,heat::kMostSources) && n<heat::kMostHeat;++i)
+            if(heat::Visible(view.heat[i],view.view,view.proj))seen[n++]=view.heat[i];
+        if(n>0 && s.PrepareScene(cd,rtvDesc)) {
+            if(SUCCEEDED(context->Map(s.heatBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+                std::memcpy(map.pData,seen,sizeof(heat::Prim)*static_cast<std::size_t>(n));
+                context->Unmap(s.heatBuffer.Get(),0);
+                context->CopyResource(s.sceneCopy.Get(),color.Get());
+                ID3D11ShaderResourceView* hv[]={s.sceneView.Get(),s.heatView.Get()};
+                context->VSSetShaderResources(16,2,hv);
+                context->PSSetShaderResources(16,2,hv);
+                ID3D11ShaderResourceView* depthSrv=s.depthView.Get();
+                context->PSSetShaderResources(2,1,&depthSrv);
+                ID3D11Buffer* frame=s.frameCb.Get();
+                context->VSSetConstantBuffers(0,1,&frame);
+                context->PSSetConstantBuffers(0,1,&frame);
+                context->IASetInputLayout(nullptr);
+                context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                context->RSSetState(s.raster.Get());
+                context->VSSetShader(s.heatVs.Get(),nullptr,0);
+                context->PSSetShader(s.heatPs.Get(),nullptr,0);
+                context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
+                context->OMSetDepthStencilState(s.noDepth.Get(),0);
+                context->DrawInstanced(4,static_cast<UINT>(n),0,0);
+                st.heatDrawn=n;
+            }
         }
         // Nothing of the native frame stays referenced by the private state.
         context->ClearState();

@@ -77,6 +77,10 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址都是 RVA。置信度：**H** = 指�
 
 另：对本机 Root.cpk 只读跑过 `make_chute.build`：`EDF6VC_ROPE.MRAB` 217912 字节，check 通过。
 
+## 4.5 载具入场（2026-12-12）
+
+地面载具的伞降、钻地运兵车的钻出 / 下钻、乘员出生即坐车与离场删除线见 `support-deployment.md`「入场 / 离场动画」。逆向要点（待实机核）：底盘刚体 `vehicle+0x1698`，`SetLinearVelocity 0x11B18F0` / `SetAngularVelocity 0x11B1760`（签名在 `zw_hover.cpp`）；CarBase 预更新 `0x673A40` 读回线速度再写，因此插件写的速度能穿过它的一步（TankBase 路径未读，首次伞降会记录「指令 vs 实测」下沉速度）；画面偏移靠 AnimationModel vtable `0x17C4030` slot1 `0x6BF9F0` / slot2 `0x6C2C10` 前后改写 `inst+0x30` 骨骼姿态（绘制在渲染线程，姿态数组由游戏线程载具更新 `0x1100F10` 写：改前存副本，改后只还原仍等于自己写入值的骨骼；slot2 在 `model+0x482` 非 0 时自行重建姿态，偏移不生效，会记一行日志）。Havok 宽相竖直范围同水平 ±3000 m（`0x11AD395` 写 ±(3000,3000,3000)），伞降最高 800 m 远在其内。
+
 ## 5. 未做：地下地图用钻地坦克送兵
 
 需要：钻地坦克（`EDF6VC_DRILL.SGO`，Blacker 车体，1 个座位）加乘客座（`make_jets.with_passenger_seats`，与运输直升机同法）；地下关卡的步兵支援改由钻地坦克从地面入口开进来、到达后乘客下车（复用「有人」运兵车的投送）；或在支援栏末尾追加一项。`SupportVehicleKind` 中间插一种会让其后所有支援序号（运输、投送、打击、救援）整体移位、并多出一项投送，所以不能简单加车种。另外，钻地坦克模型来自模型包（不入库），SGO 生成要随安装器与模型包一起改。这部分拆成单独任务。

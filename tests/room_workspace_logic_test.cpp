@@ -203,6 +203,7 @@ void FlatShellAndToast() {
 }  // namespace
 
 int main() {
+    i18n::Use(i18n::kSource);   // the checks read the source (Chinese) texts
     OfflineJoinCard();
     OnlineRoomAndPvpAndChat();
     FlatShellAndToast();

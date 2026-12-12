@@ -60,6 +60,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include "i18n.h"
 
 namespace crew {
 namespace {
@@ -2039,12 +2040,12 @@ unsigned ControlAbilities401(const void* object,enemy_control::Ability* out,unsi
     std::lock_guard<std::recursive_mutex> hold(lock);const Part* p=Find(object);if(!p || !CombatPart401(*p))return 0;
     const auto kind=static_cast<unsigned>(p->kind);
     if(p->kind==Kind::finalCannon) {
-        mother_control::Ability(out,cap,0,mother_control::Id401(0,kind),L"灭绝炮：原生蓄力与发射");
-        mother_control::Ability(out,cap,1,mother_control::Id401(1,kind),L"闪电炮：原生蓄力与五连射");return 2;
+        mother_control::Ability(out,cap,0,mother_control::Id401(0,kind),N_(L"灭绝炮：原生蓄力与发射"));
+        mother_control::Ability(out,cap,1,mother_control::Id401(1,kind),N_(L"闪电炮：原生蓄力与五连射"));return 2;
     }
     const bool generator=p->kind==Kind::generator || p->kind==Kind::finalGenerator;
-    mother_control::Ability(out,cap,0,mother_control::Id401(0,kind),generator ? L"召唤任务配置的敌人" : p->kind==Kind::bigCannon ? L"主炮：开门、蓄力与激光扫射" :
-        p->kind==Kind::rapid ? L"速射炮：蓄力与持续扫射" : p->kind==Kind::sniper ? L"狙击炮：蓄力与发射" : p->kind==Kind::plasma ? L"等离子炮：蓄力与发射" : L"激光炮：蓄力与发射",
+    mother_control::Ability(out,cap,0,mother_control::Id401(0,kind),i18n::Tr(generator ? N_(L"召唤任务配置的敌人") : p->kind==Kind::bigCannon ? N_(L"主炮：开门、蓄力与激光扫射") :
+        p->kind==Kind::rapid ? N_(L"速射炮：蓄力与持续扫射") : p->kind==Kind::sniper ? N_(L"狙击炮：蓄力与发射") : p->kind==Kind::plasma ? N_(L"等离子炮：蓄力与发射") : N_(L"激光炮：蓄力与发射")),
         !generator || (p->configuredOnce && p->configured.path[0] && p->configured.count>0 &&
         mother_control::SpawnWave::CanPrepare(ObjRef::Of(p->obj),p->configured.path,static_cast<unsigned>(p->configured.count))));return 1;
 }
@@ -2171,7 +2172,7 @@ bool ControlPvpHooks401(const void* object,controlled_pvp::Hooks* out) noexcept 
 }
 }  // namespace
 const EnemyControlAdapter& Edf41Mother401ControlAdapter() noexcept {
-    static const EnemyControlAdapter adapter{"EDF4.1 母舰战斗部件",&ControlMatch401,&ControlAbilities401,&ControlHash401,&ControlBegin401,&ControlApply401,&ControlRestore401,&ControlNetwork401,&ControlPvpHooks401};return adapter;
+    static const EnemyControlAdapter adapter{"EDF4.1 母舰战斗部件",&ControlMatch401,&ControlAbilities401,&ControlHash401,&ControlBegin401,&ControlApply401,&ControlRestore401,&ControlNetwork401,&ControlPvpHooks401,N_(L"EDF4.1 母舰战斗部件")};return adapter;
 }
 
 // Development bit 32768: Edf41DevShoot also shoots the mission's ordinary enemies (every live lockable hostile object that is not

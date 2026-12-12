@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include "i18n.h"
 
 namespace crew {
 namespace {
@@ -94,14 +95,14 @@ void VariantGenerator::Reap() noexcept {
 }
 
 bool VariantGenerator::Start(const wchar_t* exe,const wchar_t* args,wchar_t* why,std::size_t capacity) noexcept {
-    if(Running()){Say(why,capacity,L"生成器已在运行");return false;}
+    if(Running()){Say(why,capacity,EDF_TR(L"生成器已在运行"));return false;}
     Reap();
-    if(GetFileAttributesW(exe)==INVALID_FILE_ATTRIBUTES){Say(why,capacity,L"找不到生成器（请用安装器重新安装）");return false;}
+    if(GetFileAttributesW(exe)==INVALID_FILE_ATTRIBUTES){Say(why,capacity,EDF_TR(L"找不到生成器（请用安装器重新安装）"));return false;}
     std::wstring line=L"\""+std::wstring(exe)+L"\" "+args;   // CreateProcessW may write into its command line
     STARTUPINFOW si{};si.cb=sizeof(si);
     PROCESS_INFORMATION pi{};
     if(!CreateProcessW(exe,line.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW|priority_,nullptr,nullptr,&si,&pi)) {
-        Say(why,capacity,L"生成器没能启动");return false;
+        Say(why,capacity,EDF_TR(L"生成器没能启动"));return false;
     }
     CloseHandle(pi.hThread);
     process_=pi.hProcess;
@@ -119,9 +120,9 @@ static void Settle(GenerateStatus* s,bool ran,DWORD exitCode) noexcept {
     if(ran && exitCode && s->state==GenerateState::ok)s->state=GenerateState::idle;
     if(s->state==GenerateState::ok || s->state==GenerateState::failed || (!ran && s->state==GenerateState::idle))return;
     s->state=GenerateState::failed;
-    if(!ran)Say(s->message,std::size(s->message),L"上次生成没有完成，请重新生成");
-    else if(exitCode==3)Say(s->message,std::size(s->message),L"另一个生成器正在运行");
-    else _snwprintf_s(s->message,_TRUNCATE,L"生成器异常退出（退出码 %lu）",exitCode);
+    if(!ran)Say(s->message,std::size(s->message),EDF_TR(L"上次生成没有完成，请重新生成"));
+    else if(exitCode==3)Say(s->message,std::size(s->message),EDF_TR(L"另一个生成器正在运行"));
+    else _snwprintf_s(s->message,_TRUNCATE,EDF_TR(L"生成器异常退出（退出码 %lu）"),exitCode);
 }
 
 GenerateStatus VariantGenerator::Status(const wchar_t* statusPath) noexcept {
@@ -140,7 +141,7 @@ GenerateStatus VariantGenerator::Status(const wchar_t* statusPath) noexcept {
         return s;
     }
     s.state=GenerateState::running;
-    if(!s.message[0])Say(s.message,std::size(s.message),L"生成中");
+    if(!s.message[0])Say(s.message,std::size(s.message),EDF_TR(L"生成中"));
     return s;
 }
 

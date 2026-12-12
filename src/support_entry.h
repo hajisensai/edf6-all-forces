@@ -1,6 +1,7 @@
 // Physical support entry planning. No game memory or spawning: callers provide verified terrain.
 #pragma once
 #include "playarea.h"
+#include "support_arrival_logic.h"
 #include <cmath>
 
 namespace crew::support {
@@ -10,7 +11,9 @@ struct Route { float from[3]{},heading[3]{},to[3]{}; bool beyond=false; };
 // What an arrival may use, from the game (world.h): `half` the physical square |x|,|z| <= half a body may be made and fly in
 // (the Havok world and the jets' deletion: ArrivalHalf); `draw` the m out to which the observer's near camera draws
 // (NearDrawDistance: the mission's FarClipZ raised by ini ViewDistance).
-struct Reach { float half,draw; };
+// `journey`: m the aircraft may fly in at most (its speed times support_arrival_logic.h kEntryMostSec): with it the entry
+// is pushed along its bearing out past the observer's draw distance (never past it); 0: the nearest off the map.
+struct Reach { float half,draw,journey=0.0f; };
 constexpr float kEntryInset=30.0f,kMinJourney=600.0f,kObserverClear=800.0f;
 
 inline float FlatDistance(const float* a,const float* b) noexcept {
@@ -78,33 +81,48 @@ Refusal AirRoute(const PlayArea& area,const Reach& reach,const float* target,con
         // Visibility is not an admission condition. Use the nearest physically valid off-map entry.
         const float least=closest<kMinJourney ? kMinJourney : closest;
         const float most=farthest-kEntryInset>least ? farthest-kEntryInset : least;   // inside the square, its slots beside it
-        const float t=runIn>least ? (runIn<most ? runIn : most) : least;
-        const float at[3]={target[0]+ux*t,0.0f,target[2]+uz*t};
-        const bool beyond=!observer || FlatDistance(at,observer)>=reach.draw;
-        const float edge[2]={target[0]+ux*t,target[2]+uz*t};
-        Route candidate{{edge[0],target[1]+altitude,edge[1]},{-ux,0.0f,-uz},{target[0],target[1]+altitude,target[2]},beyond};
-        float end;
-        if(turn>0.0f) {
-            end=PassEnd(area,reach,target,-ux,-uz,turn);
-            if(end<0.0f || PassEnd(area,reach,target,ux,uz,turn)<0.0f)continue;   // it turns round at either end
-        } else end=std::fmin(ExitAlong(glo,ghi,target[0],target[2],-ux,-uz)+kOffMap,ExitAlong(plo,phi,target[0],target[2],-ux,-uz));
-        candidate.to[0]=target[0]-ux*end;candidate.to[2]=target[2]-uz*end;
-        float top=target[1]+altitude;
-        for(int sample=0;sample<=16;++sample) {
-            const float f=static_cast<float>(sample)/16.0f;
-            const float x=edge[0]+(target[0]-edge[0])*f,z=edge[1]+(target[2]-edge[1])*f;
-            float y;
-            if(!height(x,z,target[1],y) || !std::isfinite(y))continue;   // the void past the ground's edge: nothing to clear
-            if(y+altitude>top)top=y+altitude;
+        const float base=runIn>least ? (runIn<most ? runIn : most) : least;
+        // Out of the observer's sight where the square and its journey allow (2026-12-12: 「凭空出现」): along its bearing
+        // to where the observer's draw distance ends (the bearing itself kept: never refused or reordered by visibility; a
+        // pushed entry whose corridor is not clear falls back to the nearest one on that bearing).
+        float pushed=base;
+        if(observer && reach.journey>0.0f && std::isfinite(reach.draw) && reach.draw>0.0f) {
+            const float dx=target[0]-observer[0],dz=target[2]-observer[2],du=dx*ux+dz*uz;
+            const float disc=du*du-(dx*dx+dz*dz)+reach.draw*reach.draw;
+            const float beyond=disc>0.0f ? -du+std::sqrt(disc) : 0.0f;
+            pushed=arrival::EntryAlong(base,most,reach.journey,beyond);
         }
-        candidate.from[1]=top;candidate.to[1]=top;
-        const float over[3]={target[0],top,target[2]};
-        if(!clear(candidate.from,over))continue;
-        // Past the draw distance: the heading nearest `preferred`; none past it: the farthest from the observer (the least
-        // seen of its appearing), the heading only between equals.
-        const float align=candidate.heading[0]*preferred[0]+candidate.heading[2]*preferred[2];
-        const float score=align;
-        if(!found || score>best){found=true;best=score;route=candidate;}
+        for(int pass=0;pass<2;++pass) {
+            if(pass==1 && pushed==base)break;
+            const float t=pass==0 ? pushed : base;
+            const float at[3]={target[0]+ux*t,0.0f,target[2]+uz*t};
+            const bool beyond=!observer || FlatDistance(at,observer)>=reach.draw;
+            const float edge[2]={target[0]+ux*t,target[2]+uz*t};
+            Route candidate{{edge[0],target[1]+altitude,edge[1]},{-ux,0.0f,-uz},{target[0],target[1]+altitude,target[2]},beyond};
+            float end;
+            if(turn>0.0f) {
+                end=PassEnd(area,reach,target,-ux,-uz,turn);
+                if(end<0.0f || PassEnd(area,reach,target,ux,uz,turn)<0.0f)break;   // it turns round at either end (whatever t)
+            } else end=std::fmin(ExitAlong(glo,ghi,target[0],target[2],-ux,-uz)+kOffMap,ExitAlong(plo,phi,target[0],target[2],-ux,-uz));
+            candidate.to[0]=target[0]-ux*end;candidate.to[2]=target[2]-uz*end;
+            float top=target[1]+altitude;
+            for(int sample=0;sample<=16;++sample) {
+                const float f=static_cast<float>(sample)/16.0f;
+                const float x=edge[0]+(target[0]-edge[0])*f,z=edge[1]+(target[2]-edge[1])*f;
+                float y;
+                if(!height(x,z,target[1],y) || !std::isfinite(y))continue;   // the void past the ground's edge: nothing to clear
+                if(y+altitude>top)top=y+altitude;
+            }
+            candidate.from[1]=top;candidate.to[1]=top;
+            const float over[3]={target[0],top,target[2]};
+            if(!clear(candidate.from,over))continue;   // the nearest entry on this bearing next
+            // Past the draw distance: the heading nearest `preferred`; none past it: the farthest from the observer (the least
+            // seen of its appearing), the heading only between equals.
+            const float align=candidate.heading[0]*preferred[0]+candidate.heading[2]*preferred[2];
+            const float score=align;
+            if(!found || score>best){found=true;best=score;route=candidate;}
+            break;
+        }
         if(b<0 && found)break;   // the heading asked for (or its line's reverse): none better
     }
     return found ? Refusal::none : Refusal::noEntry;

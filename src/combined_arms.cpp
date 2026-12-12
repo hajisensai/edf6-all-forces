@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#include "i18n.h"
 
 namespace crew {
 namespace combined_arms {
@@ -300,11 +301,11 @@ void CommitDeploy(unsigned char* human) noexcept {
     const SpawnPoint sp = DeployPoint(localRole, slot);
     TeleportHumanTo(human, sp.x, sp.z);
     if (IsAirRole(localRole)) {
-        SetBanner(L"已部署至后方野战机场停机坪：登机后沿跑道滑跑起飞", 5000);
+        SetBanner(EDF_TR(L"已部署至后方野战机场停机坪：登机后沿跑道滑跑起飞"), 5000);
     } else if (localRole == Role::heli) {
-        SetBanner(L"已部署至前线 FARP 直升机坪", 4000);
+        SetBanner(EDF_TR(L"已部署至前线 FARP 直升机坪"), 4000);
     } else {
-        SetBanner(L"已部署至前线集结地：向中央平原推进！", 4000);
+        SetBanner(EDF_TR(L"已部署至前线集结地：向中央平原推进！"), 4000);
     }
     Log("COMBINED_ARMS deployed local player role=%d slot=%d at (%.0f, %.0f)",
         static_cast<int>(localRole), slot, sp.x, sp.z);
@@ -437,9 +438,9 @@ void StepCsarHost(float dt) noexcept {
         roster.csarTarget[0] = csar.targetX;
         roster.csarTarget[1] = csar.targetY;
         roster.csarTarget[2] = csar.targetZ;
-        if (csar.phase == CsarPhase::waiting) SetBanner(L"搜救直升机已降落，请登机返回后方机场！", 5000);
-        else if (csar.phase == CsarPhase::returning) SetBanner(L"搜救直升机起飞返航：正在运回后方机场", 4500);
-        else if (csar.phase == CsarPhase::arrived) SetBanner(L"已抵达后方机场停机坪，可下机换乘战机", 4500);
+        if (csar.phase == CsarPhase::waiting) SetBanner(EDF_TR(L"搜救直升机已降落，请登机返回后方机场！"), 5000);
+        else if (csar.phase == CsarPhase::returning) SetBanner(EDF_TR(L"搜救直升机起飞返航：正在运回后方机场"), 4500);
+        else if (csar.phase == CsarPhase::arrived) SetBanner(EDF_TR(L"已抵达后方机场停机坪，可下机换乘战机"), 4500);
         BroadcastRoster();
     }
 }
@@ -470,7 +471,7 @@ bool NetReceive(std::uint32_t, const char* puid, const void* bytes, std::size_t 
             if (RequestCsar(csar, cx, cy, cz, puid)) {
                 roster.csarPhase = csar.phase;
                 roster.csarTarget[0] = cx; roster.csarTarget[1] = cy; roster.csarTarget[2] = cz;
-                SetBanner(L"收到飞行员求救：后方搜救直升机已起飞！", 4500);
+                SetBanner(EDF_TR(L"收到飞行员求救：后方搜救直升机已起飞！"), 4500);
                 BroadcastRoster();
             }
             return true;
@@ -643,7 +644,7 @@ void CombinedArmsTick() noexcept {
                 const RearmStatus rs = StepRearm(rearm, pos[0], pos[2], isHeli, grounded, speed, needs, dt);
                 if (rs == RearmStatus::completed) {
                     ApplyRearmAndRepair(veh);
-                    SetBanner(rearm.atFarp ? L"前线 FARP 补给与维修完成！" : L"后方机场装填与维修完成！", 3500);
+                    SetBanner(rearm.atFarp ? EDF_TR(L"前线 FARP 补给与维修完成！") : EDF_TR(L"后方机场装填与维修完成！"), 3500);
                     Log("COMBINED_ARMS rearm & repair completed for %p at %s", veh, rearm.atFarp ? "FARP" : "Airfield");
                 }
                 snap.rearmStatus = rearm.status;
@@ -662,17 +663,17 @@ void CombinedArmsTick() noexcept {
                 if (RequestCsar(csar, pos[0], pos[1], pos[2], localPuid)) {
                     roster.csarPhase = csar.phase;
                     roster.csarTarget[0] = pos[0]; roster.csarTarget[1] = pos[1]; roster.csarTarget[2] = pos[2];
-                    SetBanner(L"已呼叫后方搜救直升机，请原地等待接应！", 4500);
+                    SetBanner(EDF_TR(L"已呼叫后方搜救直升机，请原地等待接应！"), 4500);
                     BroadcastRoster();
                 } else {
-                    SetBanner(L"搜救直升机正在执行任务中", 2500);
+                    SetBanner(EDF_TR(L"搜救直升机正在执行任务中"), 2500);
                 }
             } else {
                 unsigned char buf[64]{};
                 const std::size_t n = EncodeCsarRequest(pos[0], pos[1], pos[2], buf, sizeof(buf));
                 if (n > 0) {
                     plugin_net::SendHost(buf, n);
-                    SetBanner(L"已向房主请求后方搜救直升机！", 3500);
+                    SetBanner(EDF_TR(L"已向房主请求后方搜救直升机！"), 3500);
                 }
             }
         }
@@ -682,11 +683,11 @@ void CombinedArmsTick() noexcept {
         if (farpPressed && alive && onFoot && snap.inFarp && !farpTransfer.active) {
             farpTransfer.active = true;
             farpTransfer.progress = 0.0f;
-            SetBanner(L"正在从前线 FARP 转运回后方机场（保持在坪内 5 秒）...", 5000);
+            SetBanner(EDF_TR(L"正在从前线 FARP 转运回后方机场（保持在坪内 5 秒）..."), 5000);
         }
         if (StepFarpTransfer(farpTransfer, alive, onFoot, pos[0], pos[2], dt)) {
             TeleportHumanTo(human, kAirfieldReturnX, kAirfieldReturnZ);
-            SetBanner(L"已转运回后方野战机场停机坪", 4000);
+            SetBanner(EDF_TR(L"已转运回后方野战机场停机坪"), 4000);
             Log("COMBINED_ARMS player transferred from Forward FARP to Rear Airfield");
         }
         snap.farpTransferActive = farpTransfer.active;

@@ -39,6 +39,29 @@ void QueueCollapse(const CollapseEvent& e) noexcept;
 void* ShotBegin(unsigned char* weapon) noexcept;
 void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept;
 
+// Any thread: an engine's jet meets a surface (booster.cpp / the VTOL plume's ground contact), reported as often as
+// the caller likes. `at` the contact, `normal` the surface's, `flow` the jet's velocity there (m/s), `radius` its
+// footprint (m), `strength` 0..1+, `tempK` the surface's skin temperature (K: it builds up while the jet heats it,
+// 1450-1700 K molten; the glow and sparks start at ~900 K), `surface` the kind (gpufx_jetwash.h JetSurface, the same
+// numbers as src/plume_material.h). Merged by place into impacts that emit at rates continuous in strength, radius and
+// temperature while reported (an impact unreported for 0.25 s stops). Visual only, this machine's: no network message.
+void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
+                       int surface) noexcept;
+
+// Plugin setup, the mission phase (after terrain_destruct.cpp's redirects of the same calls): the map preload's two
+// call sites chained, so the world's clouds (gpufx_world.h) know the map's preset.
+bool InstallWorld() noexcept;
+// Any thread: whether `pos` is inside a cloud bank of the world's clouds (gpufx_world.h CloudCover: the map preset's
+// deterministic field, the same on every machine; the holes jets blow in the drawn puffs are not counted). False with
+// the world off (GpuFxWorld=0, GpuFx off) or a map without clouds (caves).
+bool GpuFxCloudCover(const float pos[3]) noexcept;
+
+// Any thread: hot gas shimmering this frame (plume_heat.cpp: an engine's exhaust, each frame it burns). The capsule
+// from `at` along `axis` for `length` m, `radius` m wide, at `tempK` (gpufx_heat.h Strength: none below ~450 K).
+// Merged by place, drawn while reported (0.25 s past the last report) as a refraction of the scene behind it. Visual
+// only, this machine's: no network message. GpuFxQueueJetWash's hot surfaces add their own.
+void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float length,float tempK) noexcept;
+
 // Render thread (thermal.cpp's world begin / end redirect, firstperson.cpp's mesh callback).
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept;
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept;

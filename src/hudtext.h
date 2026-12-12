@@ -1,7 +1,9 @@
 // The HUD's words in each language (docs/hud-re.md §11): every text the plugin's own HUD shows is a key of
 // src/hudtext.inc with its English, Simplified Chinese, Traditional Chinese and Japanese, and the code asks for it by
-// key (Tr). The language follows the game's own text language (Option_Language: the value EDF.dll keeps at
-// EDF+0x20B2B30, hud.cpp GameTextLanguage) unless the ini's HudLanguage names one.
+// key (Tr). The language is the one of src/i18n_lang.h (one for every text of the plugin, docs/i18n.md): the game's own
+// text language (Option_Language: the value EDF.dll keeps at EDF+0x20B2B30, hud.cpp GameTextLanguage) unless the ini's
+// Language names one. These tables have four columns (Lang); a language without a column of its own reads its fallback
+// chain's (i18n::Column). New texts go through src/i18n.h EDF_TR() instead of new keys here.
 //
 // A text is a printf format: every language's must take the same arguments in the same order as the English one
 // (tools/hudtext_check.cpp checks it, and that no language is missing a text). The words the HUD gets at run time as
@@ -12,14 +14,16 @@
 // weapon and ammunition designations (AIM-9X, Mk 82, Hydra 70), vehicle class names, key and button names (the
 // keyboard's, as Windows names them; the pad's LB / RT / A ...), units (m, km, km/h, s, %) and the g symbol (G).
 #pragma once
-#include <atomic>
 #include <cstring>
 #include <cwchar>
+#include "i18n_lang.h"
 
 namespace hudtext {
 
+// A column of the four-column tables (i18n::Column): en, zh-CN, zh-TW, ja.
 enum class Lang : int { en, zhCN, zhTW, ja };
 constexpr int kLangs=4;
+static_assert(kLangs==i18n::kColumns,"hudtext's columns are i18n's");
 
 enum class Tx : int {
 #define HUDTEXT(key,en,zhCN,zhTW,ja) key,
@@ -36,10 +40,12 @@ inline constexpr Entry kTable[kTexts]={
 #undef HUDTEXT
 };
 
-// The language the HUD draws in now (Use; read by any thread).
-inline std::atomic<int> current{static_cast<int>(Lang::en)};
-inline void Use(Lang l) noexcept { current.store(static_cast<int>(l),std::memory_order_relaxed); }
-inline Lang InUse() noexcept { return static_cast<Lang>(current.load(std::memory_order_relaxed)); }
+// The column a language (i18n_lang.h index) reads.
+inline Lang ColumnOf(int lang) noexcept { return static_cast<Lang>(i18n::Column(lang)); }
+// The column of the language in use now (i18n::InUse; read by any thread). Use(column) makes the language whose own
+// column it is the one in use (for every text: i18n::Use).
+inline void Use(Lang l) noexcept { i18n::Use(i18n::OfColumn(static_cast<int>(l))); }
+inline Lang InUse() noexcept { return ColumnOf(i18n::InUse()); }
 
 inline const wchar_t* Tr(Tx k,Lang l) noexcept {
     const int i=static_cast<int>(k),n=static_cast<int>(l);
@@ -85,44 +91,7 @@ inline void WordTo(const char* id,wchar_t* out,std::size_t size) noexcept {
     out[n]=L'\0';
 }
 
-// The ini's HudLanguage: auto (the game's) or one of the languages.
-enum class Setting : int { automatic, en, zhCN, zhTW, ja };
-// "auto", "en", "zh-CN", "zh-TW", "ja" (any case; "zh" alone is zh-CN); -1 for anything else.
-inline int ParseSetting(const wchar_t* s) noexcept {
-    struct Name { const wchar_t* name; Setting value; };
-    static const Name kNames[]={{L"auto",Setting::automatic},{L"",Setting::automatic},{L"en",Setting::en},{L"zh-CN",Setting::zhCN},
-                                {L"zh",Setting::zhCN},{L"zh-Hans",Setting::zhCN},{L"zh-TW",Setting::zhTW},{L"zh-Hant",Setting::zhTW},
-                                {L"ja",Setting::ja}};
-    if(!s)return static_cast<int>(Setting::automatic);
-    for(const Name& n:kNames)if(_wcsicmp(n.name,s)==0)return static_cast<int>(n.value);
-    return -1;
-}
-// The game's text language (EDF.dll's Option_Language index: 0 ja, 1 en, 2 kr, 3 cn = Traditional, 4 sc = Simplified;
-// the Steam language names map so in 0x706EF0) as the HUD's; Korean has no table of its own: English. -1 (not read): English.
-inline Lang FromGame(int game) noexcept {
-    switch(game) {
-    case 0: return Lang::ja;
-    case 3: return Lang::zhTW;
-    case 4: return Lang::zhCN;
-    default: return Lang::en;
-    }
-}
-inline Lang Resolve(int setting,int game) noexcept {
-    switch(static_cast<Setting>(setting)) {
-    case Setting::en: return Lang::en;
-    case Setting::zhCN: return Lang::zhCN;
-    case Setting::zhTW: return Lang::zhTW;
-    case Setting::ja: return Lang::ja;
-    default: return FromGame(game);
-    }
-}
-inline const char* Name(Lang l) noexcept {
-    switch(l) {
-    case Lang::zhCN: return "zh-CN";
-    case Lang::zhTW: return "zh-TW";
-    case Lang::ja: return "ja";
-    default: return "en";
-    }
-}
+// A column's language code.
+inline const char* Name(Lang l) noexcept { return i18n::Code(i18n::OfColumn(static_cast<int>(l))); }
 
 }  // namespace hudtext

@@ -34,6 +34,7 @@ constexpr Prefer LoadoutPrefer(Prefer kind,int airRounds,int groundRounds) noexc
 }
 
 int main() {
+    i18n::Use(i18n::kSource);   // the checks read the Chinese source texts
     // Kinds: every SupportWeapon by its ini name, any case.
     for(int i=0;i<kSupportWeaponCount;++i) {
         SupportWeapon k;const wchar_t* name=kSupportKindNames[i].name;

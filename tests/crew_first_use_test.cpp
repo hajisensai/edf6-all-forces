@@ -207,6 +207,7 @@ void HeliReap(void const *) noexcept{unexpectedHook();return;}
 void RescueTick(void) noexcept{unexpectedHook();return;}
 void HudSee(unsigned char *) noexcept{unexpectedHook();return;}
 void HudPublish(void) noexcept{unexpectedHook();return;}
+void UseTextLanguage() noexcept{}   // crew.cpp's SharedFrameTick sets the words' language (hud.cpp, not linked here)
 bool PlayerStockOwnSight(void const *) noexcept{unexpectedHook();return {};}
 void StockHudFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void BargaAimFrame(unsigned char *) noexcept{unexpectedHook();return;}

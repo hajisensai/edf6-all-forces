@@ -23,6 +23,7 @@
 #pragma once
 #include "enemy_control_native.h"
 #include <cwchar>
+#include "i18n.h"   // N_: the names are msgids shown through i18n::Tr
 
 namespace crew::enemy_native::boss_moves {
 // Native ObjectAction codes (444C10, message 0x1000000D) of the hand muzzles' attacks.
@@ -31,11 +32,11 @@ inline constexpr std::int32_t kHandBeam=4,kHandHoming=5;
 // The catalogue, in key order (enemy_control_binding_order.h: attacks keep this order, so the
 // left / right mouse buttons are the two hand beams the boss fires most).
 inline constexpr NativeAbility kAbilities[]={
-    {"boss_hand_beam",L"手部光束",0,0,kHand,nullptr,kHandBeam},
-    {"boss_hand_homing",L"追踪光束",0,0,kHand,nullptr,kHandHoming},
-    {"boss_bathing_kick",L"飞踢",0,0,AbilityKind::namedAction,L"attack_bathingKick",0},
-    {"boss_dive",L"俯冲攻击",0,0,AbilityKind::namedAction,L"attack_dive",0},
-    {"boss_meteor",L"陨石攻击",0,0,AbilityKind::namedAction,L"attack_meteorite",0},
+    {"boss_hand_beam",N_(L"手部光束"),0,0,kHand,nullptr,kHandBeam},
+    {"boss_hand_homing",N_(L"追踪光束"),0,0,kHand,nullptr,kHandHoming},
+    {"boss_bathing_kick",N_(L"飞踢"),0,0,AbilityKind::namedAction,L"attack_bathingKick",0},
+    {"boss_dive",N_(L"俯冲攻击"),0,0,AbilityKind::namedAction,L"attack_dive",0},
+    {"boss_meteor",N_(L"陨石攻击"),0,0,AbilityKind::namedAction,L"attack_meteorite",0},
 };
 // The named actions in wire-key order (enemy_control_command_actions.cpp: key = index here).
 inline constexpr const wchar_t* kNamed[]={L"attack_bathingKick",L"attack_dive",L"attack_meteorite"};

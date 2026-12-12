@@ -105,7 +105,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址为 RVA。置信度：H = 反汇编 /
 - lambda 实现 = `{vtable, 屏幕指针}`；屏幕 `+0x798` 玩家槽、`+0x7A0` 外观。MSVC `_Func_impl` vtable 6 槽：`_Copy / _Move / _Do_call / _Target_type / _Delete_this / _Get`，`_Copy` / `_Move` 写回自己的 vtable（`0x8AD410` / `0x8AD780`）。H
 
 插件：
-- 改调 `0x8ABC10`：请求类型为 6、正好 5 项、第 0 项的 vtable 是 `0x1805CF0`、屏幕玩家槽为 0 或 1、该玩家当前兵种三个文件都在 Mods → 用游戏自己的 `0x89950` 把第 0 项拷贝一份追加为第 6 项，文本换成 4.1 副标题（`hudtext outfit41Item`，按游戏语言 / ini `HudLanguage`：简中「绝望阴影再袭」、繁中「絕望陰影再襲」、英 `The Shadow of New Despair`、日 `THE SHADOW OF NEW DESPAIR`；`0x3D450` wstring::assign），其 `std::function` 的 vtable 换成插件的一份拷贝（`_Copy` / `_Move` 调原函数后再写回我们的 vtable，`_Do_call` 是我们的）。开着时光标落在第 6 项。
+- 改调 `0x8ABC10`：请求类型为 6、正好 5 项、第 0 项的 vtable 是 `0x1805CF0`、屏幕玩家槽为 0 或 1、该玩家当前兵种三个文件都在 Mods → 用游戏自己的 `0x89950` 把第 0 项拷贝一份追加为第 6 项，文本换成 4.1 副标题（`hudtext outfit41Item`，按游戏语言 / ini `Language`：简中「绝望阴影再袭」、繁中「絕望陰影再襲」、英 `The Shadow of New Despair`、日 `THE SHADOW OF NEW DESPAIR`；`0x3D450` wstring::assign），其 `std::function` 的 vtable 换成插件的一份拷贝（`_Copy` / `_Move` 调原函数后再写回我们的 vtable，`_Do_call` 是我们的）。开着时光标落在第 6 项。
 - 我们的 `_Do_call`：这名玩家开、写状态文件、关闭弹窗（`0x7E2EB0`，与原版 lambda 同）、调 `0x8BDE80(0, class, 0xD8700(GS,0))` 重建 3D 预览（原版选择会改存档值从而触发预览重建，我们不改存档值，所以自己发 msg 3）。
 - 五个原版项的 `_Do_call` 用 `ChainVtableSlot` 串钩：这名玩家原来开着则关掉、存文件、调原函数、再重建预览。五个都串上才加我们的项（否则选了关不掉）。1P 选择后立即把新值发布给房间（§6）。
 - 未覆盖：界面上若别处显示「当前外观名」，显示的是存档里的原版外观。

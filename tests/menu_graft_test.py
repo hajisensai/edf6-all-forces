@@ -181,14 +181,14 @@ def check_variant(root: str, game: object, l: sl.Loadout, captured: dict[str, by
 
 def installed_inputs(game_root: str, out: str) -> str:
     """A root (`out`) whose Mods holds what support_loadout reads from an install: the jets' bases and the archives they
-    fly (tools/make_jets.py: EDF6VC_PJET_* / EDF6VC_FLY_* and EDF6VC_AIRCRAFT.MRAB; tools/make_dreadnought.py:
-    EDF6VC_DN_SUPPORT_* and the EDF6VC_DN_* models), built now from the game's Root.cpk (only read) and the model pack
+    fly (tools/make_jets.py: EDF6VC_PJET_* / EDF6VC_FLY_* and EDF6VC_AIRCRAFT.MRAB; tools/make_real_jets.py:
+    EDF6VC_REALJET_SUPPORT_* and the EDF6VC_REALJET_* models), built now from the game's Root.cpk (only read) and the model pack
     by the very builders the installer runs. Never this machine's own <game>/Mods: that is whatever was installed there
     last (any version, other mods), so the test would check that instead of this source. The tank's base is the stock
     V505_TANK_MISSION then (AutoTurret's recoil / the optics' redirect are other tools' tests)."""
-    import make_dreadnought
     import make_jets
-    files = {**make_jets.build(game_root), **make_dreadnought.build(game_root)}
+    import make_real_jets
+    files = {**make_jets.build(game_root), **make_real_jets.build(game_root)}
     bases = [base for _b, (base, _most, tank) in sl.BODIES.items() if not tank and base.startswith('EDF6VC_')]
     lost = [base for base in bases if 'OBJECT/' + base not in files]
     check(not lost, f'the builders made no {lost} (the model pack, $EDF6VC_MODELS, is part of the install)')

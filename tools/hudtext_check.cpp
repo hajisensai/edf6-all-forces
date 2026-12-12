@@ -1,11 +1,12 @@
 // The HUD's string table (src/hudtext.h, src/hudtext.inc) checked offline: every text has every language, each
 // language's printf format takes the English one's arguments in its order (a text drawn with a wrong argument list
 // reads past the arguments: a crash or garbage, never a compile error), the run-time words map to their texts, and
-// the language the HUD picks from the game's Option_Language and the ini's HudLanguage. Exit code 1 on a failure.
+// the language the HUD picks from the game's Option_Language and the ini's Language. Exit code 1 on a failure.
 //
 //   hudtext_check
 #include "../src/hudtext.h"
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <string>
@@ -92,19 +93,30 @@ void Words() {
 }
 
 void Languages() {
-    struct Case { int setting,game; Lang want; const char* what; };
+    const auto of=[](const char* code){for(int i=0;i<i18n::kLanguageCount;++i)if(!std::strcmp(i18n::Code(i),code))return i;return -1;};
+    const int en=of("en"),sc=of("zh-CN"),tc=of("zh-TW"),ja=of("ja");
+    if(en<0 || sc<0 || tc<0 || ja<0){Fail("a column language is not in i18n/languages.json","-",-1);return;}
+    struct Case { int setting,game,want; const char* what; };
     const Case cases[]={
-        {0,0,Lang::ja,"auto, game ja"},{0,1,Lang::en,"auto, game en"},{0,2,Lang::en,"auto, game kr: English"},
-        {0,3,Lang::zhTW,"auto, game cn (Traditional)"},{0,4,Lang::zhCN,"auto, game sc (Simplified)"},
-        {0,-1,Lang::en,"auto, game not read"},{0,7,Lang::en,"auto, game out of range"},
-        {1,4,Lang::en,"en over sc"},{2,0,Lang::zhCN,"zh-CN over ja"},{3,1,Lang::zhTW,"zh-TW over en"},{4,4,Lang::ja,"ja over sc"},
+        {i18n::kAuto,0,ja,"auto, game ja"},{i18n::kAuto,1,en,"auto, game en"},{i18n::kAuto,2,en,"auto, game kr: English"},
+        {i18n::kAuto,3,tc,"auto, game cn (Traditional)"},{i18n::kAuto,4,sc,"auto, game sc (Simplified)"},
+        {i18n::kAuto,-1,en,"auto, game not read"},{i18n::kAuto,7,en,"auto, game out of range"},
+        {en+1,4,en,"en over sc"},{sc+1,0,sc,"zh-CN over ja"},{tc+1,1,tc,"zh-TW over en"},{ja+1,4,ja,"ja over sc"},
     };
-    for(const Case& c:cases)if(Resolve(c.setting,c.game)!=c.want)Fail("language",c.what,static_cast<int>(c.want));
+    for(const Case& c:cases)if(i18n::Resolve(c.setting,c.game)!=c.want)Fail("language",c.what,i18n::Column(c.want));
+    // Each column's language reads its own column, and Use(column) / InUse() go through the one language in use.
+    const int columns[]={en,sc,tc,ja};
+    for(int col=0;col<kLangs;++col) {
+        if(i18n::Column(columns[col])!=col || i18n::OfColumn(col)!=columns[col])Fail("column language","-",col);
+        Use(static_cast<Lang>(col));
+        if(i18n::InUse()!=columns[col] || InUse()!=static_cast<Lang>(col))Fail("Use(column)","-",col);
+    }
+    Use(Lang::en);
     struct Parse { const wchar_t* text; int want; };
-    const Parse parses[]={{L"auto",0},{L"AUTO",0},{L"",0},{L"en",1},{L"EN",1},{L"zh-CN",2},{L"zh-cn",2},{L"zh",2},{L"zh-TW",3},
-                          {L"zh-Hant",3},{L"ja",4},{L"jp",-1},{L"chinese",-1},{L"zh-HK",-1}};
-    for(const Parse& p:parses)if(ParseSetting(p.text)!=p.want){
-        char narrow[16];std::snprintf(narrow,sizeof(narrow),"%ls",p.text);Fail("HudLanguage parse",narrow,-1);
+    const Parse parses[]={{L"auto",0},{L"AUTO",0},{L"",0},{L"en",en+1},{L"EN",en+1},{L"zh-CN",sc+1},{L"zh-cn",sc+1},{L"zh",sc+1},
+                          {L"zh-TW",tc+1},{L"zh-Hant",tc+1},{L"ja",ja+1},{L"jp",-1},{L"chinese",-1},{L"HudLanguage",-1}};
+    for(const Parse& p:parses)if(i18n::ParseSetting(p.text)!=p.want){
+        char narrow[16];std::snprintf(narrow,sizeof(narrow),"%ls",p.text);Fail("Language parse",narrow,-1);
     }
     std::printf("languages: %zu resolve cases, %zu ini spellings\n",sizeof(cases)/sizeof(cases[0]),sizeof(parses)/sizeof(parses[0]));
 }

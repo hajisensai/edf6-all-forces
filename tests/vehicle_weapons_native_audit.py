@@ -52,7 +52,7 @@ def main() -> int:
     stock = {name: [w for w in weapons.split('\\0') if w]   # the C literal's \0
              for name, weapons in re.findall(r'^\s*\{L"([^"]+)",L"([^"]*)"\},', (ROOT / 'src/vehicle_weapons.inc').read_text(
                  encoding='utf-8'), re.MULTILINE)}
-    rows = re.findall(r'\{Category::\w+,How::vehicle,"([^"]+)",L"[^"]*",L"app:/object/([^"]+)",[^,]*,[^,]*,(true|false),',
+    rows = re.findall(r'\{Category::\w+,How::vehicle,"([^"]+)",(?:N_\()?L"[^"]*"\)?,L"app:/object/([^"]+)",[^,]*,[^,]*,(true|false),',
                       (ROOT / 'src/spawn_catalog.inc').read_text(encoding='utf-8'))
     assert rows, 'no vehicle row in src/spawn_catalog.inc'
     mods = args.game / 'Mods'
