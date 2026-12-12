@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <unordered_map>
 
 namespace buildingmotion {
 
@@ -91,12 +92,51 @@ inline void MoveMatrix(const float (&in)[16],const RigidMove& m,float (&out)[16]
     const Vec3 p=m.Point({in[12],in[13],in[14]});
     out[12]=p.x;out[13]=p.y;out[14]=p.z;out[15]=in[15];
 }
+// R = Ry(yaw) Rz(roll) Rx(pitch). Convert the integrator's Euler rates to angular velocity in world space.
+struct DebrisMotion {
+    Vec3 centre{},velocity{},omega{};
+    static DebrisMotion Of(Vec3 centre,Vec3 velocity,Vec3 angles,Vec3 spin) noexcept {
+        const auto axes=Orientation(angles);
+        const Vec3 roll{std::sin(angles.y),0,std::cos(angles.y)};
+        return {centre,velocity,axes.x*spin.x+Vec3{0,spin.y,0}+roll*spin.z};
+    }
+    bool Moving() const noexcept {
+        return Finite(centre) && Finite(velocity) && Finite(omega) && (Dot(velocity,velocity)>0 || Dot(omega,omega)>0);
+    }
+    Vec3 VelocityAt(Vec3 point) const noexcept {return velocity+Cross(omega,point-centre);}
+};
+
+// The native init lives through the delayed build, while the stack parameters live only through the copy.
+// Never dereference an old key. Every copy (including a stationary release) supersedes a reused address.
+class DebrisQueue {
+    struct Entry { DebrisMotion motion;float matrix[16]; };
+    std::unordered_map<const void*,Entry> entries;
+public:
+    void Copy(const void* key,const float* matrix,const DebrisMotion* motion) {
+        entries.erase(key);
+        if(!key || !matrix || !motion || !motion->Moving())return;
+        auto& e=entries[key];
+        e.motion=*motion;
+        std::memcpy(e.matrix,matrix,sizeof e.matrix);
+    }
+    DebrisMotion Take(const void* key,const float* matrix) {
+        const auto it=entries.find(key);
+        if(it==entries.end())return {};
+        DebrisMotion result{};
+        if(matrix && !std::memcmp(it->second.matrix,matrix,sizeof it->second.matrix))result=it->second.motion;
+        entries.erase(it);
+        return result;
+    }
+    void Clear() {entries.clear();}
+};
+
 // The native request copies its matrix and its sound origin separately (docs/building-collapse-re.md §4).
 // Only touch the stack parameter of this part's own release, and only during that synchronous copy.
 struct CrashPose {
     const float* placed;
     const float* moved;
     Vec3 local;
+    DebrisMotion motion{};
     static constexpr std::size_t kSound=0x180;
     template<class Copy>
     void Enqueue(const float* matrix,void* params,Copy copy) const {

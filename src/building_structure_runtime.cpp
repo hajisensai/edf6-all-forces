@@ -69,8 +69,57 @@ bool quakeReady=false;
 // The building's matrix the next native release on this thread hands its CrashModel request (null: the object's own).
 // Set only around one 0x1432E0 call (Event::Remove); nothing shared is written: the request takes its own copy.
 thread_local const buildingmotion::CrashPose* crashPose=nullptr;
+thread_local const void* queuedParams=nullptr;
+thread_local const buildingmotion::DebrisMotion* activeMotion=nullptr;
+template<class T> struct ScopedPointer {
+    const T*& slot;
+    const T* saved;
+    ScopedPointer(const T*& target,const T* value) noexcept : slot(target),saved(target) {slot=value;}
+    ~ScopedPointer() noexcept {slot=saved;}
+};
+buildingmotion::DebrisQueue debris;
+std::mutex debrisLock;
+
+// The ctor is delayed. Match the actual copy in the queue, never the closest placement or the preceding frame.
+void* __fastcall CopyDebrisInit(void* dst,const void* src) {
+    using Copy=void*(__fastcall*)(void*,const void*);
+    void* result=reinterpret_cast<Copy>(image+0x13c5d0)(dst,src);
+    const auto* pose=queuedParams==src ? crashPose : nullptr;
+    std::lock_guard<std::mutex> lock(debrisLock);
+    debris.Copy(dst,pose ? pose->moved : nullptr,pose ? &pose->motion : nullptr);
+    return result;
+}
+void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
+    using Spawn=void*(__fastcall*)(void*,const float*,void*);
+    buildingmotion::DebrisMotion motion;
+    {
+        std::lock_guard<std::mutex> lock(debrisLock);
+        motion=debris.Take(params,matrix);
+    }
+    ScopedPointer<buildingmotion::DebrisMotion> scope(activeMotion,motion.Moving() ? &motion : nullptr);
+    return reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
+}
+using SetMotion=void(__fastcall*)(void*,const float*);
+void ApplyDebrisVelocity(void* body,const float* velocity,Vec3 inherited,SetMotion write) {
+    const Vec3 sum=Vec3{velocity[0],velocity[1],velocity[2]}+inherited;
+    alignas(16) const float out[]={sum.x,sum.y,sum.z,velocity[3]};
+    write(body,buildingmotion::Finite(sum) ? out : velocity);
+}
+void __fastcall DebrisSpin(void* body,const float* velocity) {
+    auto write=reinterpret_cast<SetMotion>(image+0x11b1760);
+    if(!activeMotion){write(body,velocity);return;}
+    ApplyDebrisVelocity(body,velocity,activeMotion->omega,write);
+}
+void __fastcall DebrisVelocity(void* body,const float* velocity) {
+    auto write=reinterpret_cast<SetMotion>(image+0x11b18f0);
+    if(!activeMotion){write(body,velocity);return;}
+    using Position=const float*(__fastcall*)(void*);
+    const float* p=reinterpret_cast<Position>(image+0x11b15b0)(body);
+    ApplyDebrisVelocity(body,velocity,activeMotion->VelocityAt({p[0],p[1],p[2]}),write);
+}
 void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const float* matrix,void* params,unsigned char final) {
     const auto queue=[&](const float* transform) {
+        ScopedPointer<void> scope(queuedParams,crashPose && transform==crashPose->moved ? params : nullptr);
         reinterpret_cast<CrashRequestFn>(image+kCrashRequest)(list,record,owner,transform,params,final);
     };
     if(crashPose)crashPose->Enqueue(matrix,params,queue);
@@ -312,7 +361,7 @@ struct Event {
     // release hands its drawing and body to MapObject_CrashModel (the pre-broken _hk pieces), placed by `matrix`
     // (the building's world matrix moved with the part; null: where it was placed), hides this one visual and
     // removes only this part's collision. The building is checked for support at the end of the event.
-    bool Remove(std::size_t id,Hit& hit,const float* matrix=nullptr) {
+    bool Remove(std::size_t id,Hit& hit,const float* matrix=nullptr,const buildingnet::Group* moving=nullptr) {
         if(id>=present.size() || !present[id] || model->VisualOnly(id))return false;
         // A part hit while it falls breaks where it is, not where it was placed.
         alignas(16) float moved[16];
@@ -323,13 +372,17 @@ struct Event {
             buildingmotion::MoveMatrix(placed,move,moved);
             matrix=moved;
         }
+        buildingnet::Group own;
+        if(matrix && !moving && BuildingGroupState(object,static_cast<unsigned>(id),own))moving=&own;
+        const auto motion=moving && !moving->sleeping ?
+            buildingmotion::DebrisMotion::Of(moving->centre,moving->velocity,moving->angles,moving->spin) : buildingmotion::DebrisMotion{};
         present[id]=0;changed=dirty=true;
         ForgetBuildingPart(object,static_cast<unsigned>(id));
-        const buildingmotion::CrashPose pose{reinterpret_cast<const float*>(object+0x60),matrix,V(model->parts[id].centre)};
-        const auto* outer=crashPose;
-        crashPose=matrix ? &pose : nullptr;
-        reinterpret_cast<Release>(image+kRelease)(object,&hit,native[id],false,false);
-        crashPose=outer;
+        const buildingmotion::CrashPose pose{reinterpret_cast<const float*>(object+0x60),matrix,V(model->parts[id].centre),motion};
+        {
+            ScopedPointer<buildingmotion::CrashPose> scope(crashPose,matrix ? &pose : nullptr);
+            reinterpret_cast<Release>(image+kRelease)(object,&hit,native[id],false,false);
+        }
         BuildingCollisionRemoved(Record(),model->parts[id],matrix ? matrix : reinterpret_cast<const float*>(object+0x60));
         Publish(static_cast<unsigned>(id),hit);
         return true;
@@ -822,7 +875,8 @@ bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,f
     std::memcpy(matrix,world,sizeof matrix);
     // The guests break the same group at the pose it has here now (ReplayBuildingShatter).
     buildingnet::Group pose;
-    const bool online=buildingnet::Authoritative() && !parts.empty() && BuildingGroupState(object,parts.front(),pose);
+    const bool havePose=!retired && !parts.empty() && BuildingGroupState(object,parts.front(),pose);
+    const bool online=buildingnet::Authoritative() && havePose;
     const auto seed=At<unsigned>(object,0x1f0);
     Vec3 low{0,(std::numeric_limits<float>::max)(),0},sum{};
     std::size_t done=0;
@@ -834,7 +888,7 @@ bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,f
         // The native scatters the pieces about the hit's centre (0x12C80C: InitParam +0x80): the part's centre now.
         const Vec3 centre=move.Point(e.World(e.model->parts[k].centre));
         std::memcpy(impact.gdi+0x30,&centre,12);std::memcpy(impact.contact,&centre,12);
-        if(!e.Remove(k,impact.hit,moved))continue;
+        if(!e.Remove(k,impact.hit,moved,havePose || retired ? &pose : nullptr))continue;
         ++done;sum=sum+centre;
         if(centre.y<low.y)low=centre;
     }
@@ -877,7 +931,7 @@ bool ReplayBuildingShatter(const buildingnet::Group& pose,std::uint32_t seed,std
         // As the host's: the pieces scatter about the part's centre now; Remove places them by the part's move.
         const Vec3 centre=move.Point(e.World(e.model->parts[k].centre));
         std::memcpy(impact.gdi+0x30,&centre,12);std::memcpy(impact.contact,&centre,12);
-        if(e.Remove(k,impact.hit))removed.push_back(k);
+        if(e.Remove(k,impact.hit,nullptr,&pose))removed.push_back(k);
     }
     if(Cfg().debug)Log("BUILDING SHATTER replay record=%u parts=%zu/%zu",pose.record,removed.size(),pose.parts.size());
     return !removed.empty();
@@ -963,6 +1017,10 @@ void BuildingCollapseTick() noexcept {
     for(auto& p:later)pending.push_back(std::move(p));
 }
 void ResetBuildingCollapse() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(debrisLock);
+        debris.Clear();
+    }
     pending.clear();
     collapses.clear();
     holds.clear();
@@ -1057,7 +1115,8 @@ bool ApplyBuildingGroundChange(std::uint32_t record,const std::vector<std::uint8
 }
 
 bool InstallBuildingStructure(BuildingMap map) noexcept {
-    if(!InstallBuildingMotion())return false;
+    static constexpr unsigned char positionHead[]={0x48,0x83,0xec,0x28,0x48,0x8b,0x81,0x00,0x01,0x00,0x00,0x8b,0x91,0xf0,0,0,0};
+    if(!Matches(0x11b15b0,positionHead,sizeof positionHead) || !InstallBuildingMotion())return false;
     bool changed=false;
     if(!edf::RedirectCall(image+0x157686,image+0x151460,reinterpret_cast<void*>(&PreloadBodyModes),changed) ||
        !edf::RedirectCall(image+0x15797A,image+0x156e40,reinterpret_cast<void*>(&PreloadBuildRecords),changed) ||
@@ -1066,6 +1125,10 @@ bool InstallBuildingStructure(BuildingMap map) noexcept {
        !edf::RedirectCall(image+0x126922,image+kDecision,reinterpret_cast<void*>(&RootDecision),changed) ||
        !edf::RedirectCall(image+0x14353e,image+kDecision,reinterpret_cast<void*>(&FanoutDecision),changed) ||
        !edf::RedirectCall(image+0x142f2d,image+kRelease,reinterpret_cast<void*>(&PartHit),changed) ||
+       !edf::RedirectCall(image+0x12cc9d,image+0x11b1760,reinterpret_cast<void*>(&DebrisSpin),changed) ||
+       !edf::RedirectCall(image+0x12ccfb,image+0x11b18f0,reinterpret_cast<void*>(&DebrisVelocity),changed) ||
+       !edf::RedirectCall(image+0x1236b3,image+0x112010,reinterpret_cast<void*>(&SpawnDebris),changed) ||
+       !edf::RedirectCall(image+0x118d79,image+0x13c5d0,reinterpret_cast<void*>(&CopyDebrisInit),changed) ||
        !edf::RedirectCall(image+kCrashRequestCall,image+kCrashRequest,reinterpret_cast<void*>(&CrashRequest),changed))return false;
     static constexpr unsigned char quake[]={0xF3,0x0F,0x10,0x05,0xD0,0xEC,0x47,0x01};
     quakeReady=Matches(kQuake,quake,sizeof quake);

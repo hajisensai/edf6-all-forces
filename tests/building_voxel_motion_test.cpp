@@ -40,6 +40,30 @@ bool Earliest(bool found,Contact& out,bool hit,const Contact& c,std::uint32_t ob
     return true;
 }
 
+void FragmentMotion() {
+    const Vec3 centre{8,60,-4},fall{0,-13,0};
+    auto m=DebrisMotion::Of(centre,fall,{},{0,0,2});
+    Check(Near(m.VelocityAt(centre),fall),"a centre fragment inherits the drop");
+    Check(Near(m.VelocityAt(centre+Vec3{3,0,0}),{0,-7,0}) &&
+          Near(m.VelocityAt(centre-Vec3{3,0,0}),{0,-19,0}),"opposite ends carry opposite tangential velocity");
+    const Vec3 a{0.15f,0.72f,-0.31f},rate{0.2f,-0.4f,0.7f},point{-1,2,3};
+    const auto spin=DebrisMotion::Of(centre,fall,a,rate);
+    const Vec3 measured=(Rotate(point,a+rate*0.001f)-Rotate(point,a-rate*0.001f))*500.f;
+    Check(Near(spin.VelocityAt(centre+Rotate(point,a)),fall+measured,0.001f),"Euler rates rotate into world space");
+    int first=0,second=0;
+    float pose[16]{},other[16]{};other[12]=1;
+    DebrisQueue queue;
+    queue.Copy(&first,pose,&m);queue.Copy(&second,other,&spin);
+    Check(Near(queue.Take(&second,other).omega,spin.omega),"out-of-order spawn gets its own rotation");
+    Check(Near(queue.Take(&first,pose).velocity,fall) && !queue.Take(&first,pose).Moving(),"one-shot delivery");
+    queue.Copy(&first,pose,&m);queue.Copy(&first,pose,nullptr);
+    Check(!queue.Take(&first,pose).Moving(),"reused init does not inherit a cancelled release");
+    queue.Copy(&first,pose,&m);
+    Check(!queue.Take(&first,other).Moving(),"other transform refused");
+    queue.Copy(&first,pose,&m);queue.Clear();
+    Check(!queue.Take(&first,pose).Moving(),"mission end forgets pending motion");
+}
+
 void CrashSound() {
     const float placed[16]{1,0,0,0, 0,1,0,0, 0,0,1,0, 7,23,5,1};
     const Vec3 local{4,2,-3};
@@ -551,6 +575,7 @@ void ShatterBands() {
 } // namespace
 
 int main() {
+    FragmentMotion();
     CrashSound();
     RotationBounds();
     EccentricSupport();
