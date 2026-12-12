@@ -261,6 +261,7 @@
                                     // (with GpuFxNative 1 / 3)
     bool gpuFxTrails=true;          // ...the efs renderer's trails (ExtLine / LocusExtendLine / EmittingExtendLine: smoke trails,
                                     // tracers) drawn by the GPU renderer with the stock trail shaders, batched (with GpuFxNative 1 / 2)
+    bool continuousLaser=true;      // Render sustained attack lasers as a continuous beam anchored to the current emitter. Visual only.
     bool gpuFxAir=true;             // ...the GPU smoke, dust and clouds pushed by what moves through them (gpufx_air.h: soldiers, vehicles,
                                     // creatures, jets' wing vortices, helicopters' downwash; blasts' shock waves); local visuals only
     bool gpuFxHeatHaze=true;        // ...the heat haze (gpufx_heat.h): the scene bent over hot exhaust (plume_heat.cpp) and over a jet-heated
@@ -570,6 +571,7 @@
     float tankReverseMax=30.0f;     // ...the post behind it and nearer than this (m): it reverses onto it, else turns round
     // The map's support pt (support_points_logic.h Settings; the user, 2026-10-26: 「所有插件支援改成m里面消耗pt召唤」).
     int supportPtStart=6000;        // a mission begins with these
+    bool commanderAdaptivePt=true;
     int supportPtMost=30000;        // the pool holds no more
     float supportPtScale=1.0f;      // every price times this (0: free)
     // The Sazabi (sazabi.cpp, docs/gundam-plan.md): walked and flown by the plugin with the player in it.
@@ -899,6 +901,7 @@
     n.gpuFxLayers=ReadBool(L"GpuFxLayers",n.gpuFxLayers);
     n.gpuFxEfs=ReadBool(L"GpuFxEfs",n.gpuFxEfs);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);
+    n.continuousLaser=ReadBool(L"ContinuousLaser",n.continuousLaser);
     n.gpuFxAir=ReadBool(L"GpuFxAir",n.gpuFxAir);
     n.gpuFxHeatHaze=ReadBool(L"GpuFxHeatHaze",n.gpuFxHeatHaze);
     n.gpuFxWorld=ReadBool(L"GpuFxWorld",n.gpuFxWorld);
@@ -1163,6 +1166,7 @@
     n.tankPostHold=ReadFloat(L"TankPostHold",n.tankPostHold);
     n.tankReverseMax=ReadFloat(L"TankReverseMax",n.tankReverseMax);
     n.supportPtStart=ReadInt(L"SupportPtStart",static_cast<DWORD>(n.supportPtStart));
+    n.commanderAdaptivePt=ReadBool(L"CommanderAdaptivePt",n.commanderAdaptivePt);
     n.supportPtMost=ReadInt(L"SupportPtMost",static_cast<DWORD>(n.supportPtMost));
     n.supportPtScale=ReadFloat(L"SupportPtScale",n.supportPtScale);
     n.sazabi=ReadBool(L"Sazabi",n.sazabi);

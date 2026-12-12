@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1070
+inline constexpr Entry kPack_en[]={   // en: 1071
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"Undo"},   // 撤回
@@ -885,6 +885,7 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0xD3CF967DFEE29B8Dull,L"4.1 Giant Ant GIANTANT04SB"},   // 4.1 巨蚁 GIANTANT04SB
     {0xD43F7DDC54004051ull,L"Hold Hatch Open and Deploy"},   // 保持开舱投送
     {0xD5269066A660637Bull,L"%d %ls: %ls"},   // %d %ls：%ls
+    {0xD59D4A5C6C4349E7ull,L"SAVES"},   // 存档
     {0xD5B495DCEAC77152ull,L"4.1 Hector HECTOR401CG"},   // 4.1 赫克托 HECTOR401CG
     {0xD5C22DDCEAD2FDF6ull,L"4.1 Hector HECTOR401CC"},   // 4.1 赫克托 HECTOR401CC
     {0xD5EF3E71C6BF5396ull,L"Weapon exceeds base level: "},   // 武器等级高于底座请求：
@@ -1075,7 +1076,7 @@ inline constexpr Entry kPack_en[]={   // en: 1070
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"撤回"},   // 撤回
@@ -1957,6 +1958,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0xD3CF967DFEE29B8Dull,L"4.1 巨蟻 GIANTANT04SB"},   // 4.1 巨蚁 GIANTANT04SB
     {0xD43F7DDC54004051ull,L"保持開艙投送"},   // 保持开舱投送
     {0xD5269066A660637Bull,L"%d %ls：%ls"},   // %d %ls：%ls
+    {0xD59D4A5C6C4349E7ull,L"存檔"},   // 存档
     {0xD5B495DCEAC77152ull,L"4.1 赫克託 HECTOR401CG"},   // 4.1 赫克托 HECTOR401CG
     {0xD5C22DDCEAD2FDF6ull,L"4.1 赫克託 HECTOR401CC"},   // 4.1 赫克托 HECTOR401CC
     {0xD5EF3E71C6BF5396ull,L"武器等級高於底座請求："},   // 武器等级高于底座请求：
@@ -2147,7 +2149,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1070
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1070
+inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"元に戻す"},   // 撤回
@@ -3029,6 +3031,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0xD3CF967DFEE29B8Dull,L"4.1 巨大アリ GIANTANT04SB"},   // 4.1 巨蚁 GIANTANT04SB
     {0xD43F7DDC54004051ull,L"ハッチを開けたまま投下"},   // 保持开舱投送
     {0xD5269066A660637Bull,L"%d %ls：%ls"},   // %d %ls：%ls
+    {0xD59D4A5C6C4349E7ull,L"セーブ"},   // 存档
     {0xD5B495DCEAC77152ull,L"4.1 ヘクトル HECTOR401CG"},   // 4.1 赫克托 HECTOR401CG
     {0xD5C22DDCEAD2FDF6ull,L"4.1 ヘクトル HECTOR401CC"},   // 4.1 赫克托 HECTOR401CC
     {0xD5EF3E71C6BF5396ull,L"武器のレベルがベース要請より高いです："},   // 武器等级高于底座请求：
@@ -3219,4 +3222,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1070
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1070},{kPack_zh_TW,1070},{kPack_ja,1070}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1071},{kPack_zh_TW,1071},{kPack_ja,1071}};

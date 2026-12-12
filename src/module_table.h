@@ -20,6 +20,7 @@
 #include "booster.h"
 #include "campaign.h"
 #include "carrierlaser.h"
+#include "continuous_laser.h"
 #include "debug_spawn_api.h"
 #include "dreadnought.h"
 #include "drill.h"
@@ -200,6 +201,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kThermal,"thermal",nullptr) \
     M(kNativePad,"native pad",kLoadOnly) \
     M(kGpuFx,"gpufx",nullptr) \
+    M(kContinuousLaser,"continuous laser",nullptr) \
     M(kGpuFxWorld,"gpufx world",kLoadOnly) \
     M(kViewDepth,"view depth",kLoadOnly) \
     M(kView,"view","viewdiag.cpp's last diagnosis: dropped while the new mission's play area is unmeasured (ResetPlayArea, ViewDiagTick)") \
@@ -453,6 +455,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kViewDepth,&Install<&InstallViewDepth>},    // shared decal reconstruction follows the actual inverse projection
     {IP::kFeatures,Id::kView,[](const LoadContext&) noexcept {
         Log("VIEWDIAG umbra watch %s",InstallUmbraWatch() ? "on" : "NOT installed (EDF.dll's Umbra import is not as read)");}},
+    {IP::kFeatures,Id::kContinuousLaser,&Install<&InstallContinuousLaser>},
     {IP::kFeatures,Id::kFirstPerson,&Install<&InstallFirstPerson>},   // first person on foot: the camera step chained inside the map's (its view wins while open)
     {IP::kFeatures,Id::kScopeSpread,&Install<&InstallScopeSpread>},   // the player's scoped weapons spread by the scope (the shot entry's hook, the weapon creation's call)
     {IP::kFeatures,Id::kEnemyControl,[](const LoadContext&) noexcept {Log("ENEMY CONTROL native hooks=%d",InstallEnemyControl());}},
@@ -567,6 +570,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
     {RP::kMissionState,Id::kThermal,&Call<&thermal::Reset>},
+    {RP::kMissionState,Id::kContinuousLaser,&Call<&ResetContinuousLaser>},
     {RP::kMissionState,Id::kGpuFx,&Call<&gpufx::Reset>},
     {RP::kMissionState,Id::kCrew,&Call<&ResetCrew>},
     {RP::kMissionState,Id::kHeli,&Call<&ResetHelis>},
@@ -671,6 +675,7 @@ constexpr TickEntry kTicks[]={
     {TP::kWorld,Id::kRescue,PROFILE_WRAPPED(Call,RescueTick)},
     {TP::kBeforeHudPublish,Id::kWarn,PROFILE_WRAPPED(Call,WarnTick)},   // the HUD's publish carries what this decides
     {TP::kBeforeHudPublish,Id::kThermal,PROFILE_WRAPPED(Call,ThermalTick)},
+    {TP::kBeforeHudPublish,Id::kContinuousLaser,PROFILE_WRAPPED(Call,TickContinuousLaser)},
     {TP::kBeforeHudPublish,Id::kGpuFx,PROFILE_WRAPPED(Call,GpuFxTick)},
     {TP::kBeforeHudPublish,Id::kPvp,PROFILE_WRAPPED(Call,PvpFrame)},
     {TP::kBeforeHudPublish,Id::kEnemyControl,PROFILE_WRAPPED(Call,EnemyControlFrame)},

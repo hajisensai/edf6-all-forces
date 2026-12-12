@@ -34,6 +34,8 @@ def page_texts() -> dict[str, Any]:
         'crashReport': tr('一键上传崩溃报告', 'Send crash report'),
         'crashDismiss': tr('忽略', 'Dismiss'),
         'crashNotePrefix': tr('游戏崩溃报告（{0}）：', 'Game crash report ({0}): '),
+        'tabMaps': tr('地图编辑器', 'Map editor'),
+        'tabConfig': tr('模组设置', 'Settings'),
         'tabMenu': tr('安装管理', 'Deployment'),
         'tabFeedback': tr('反馈问题', 'Report a problem'),
         'back': tr('返回主页', 'Back to home'),

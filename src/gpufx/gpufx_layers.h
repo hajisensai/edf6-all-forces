@@ -12,6 +12,7 @@
 // crowded blast is fewer, bigger puffs, never a cut. Everything is visual and made on each machine from its own events.
 #pragma once
 #include "gpufx_sim.h"
+#include "gpufx.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,10 +38,10 @@ inline float ShotPower(float blast,float damage,float speed,bool vehicle,bool& l
 }
 
 struct LayerDescs {
-    int flash=-1,ring=-1,groundDust=-1,muzzleSmoke=-1;
+    int flash=-1,ring=-1,groundDust=-1,muzzleSmoke=-1,hot=-1,ion=-1,wisp=-1;
     int fireball=-1,dirt=-1,black=-1,debris=-1,residual=-1,bigDust=-1;
     int collapseDust=-1,collapsePlume=-1,chips=-1,crackPuff=-1;   // a building's collapse (CollapseEvent)
-    bool Ready() const noexcept { return flash>=0 && bigDust>=0 && collapseDust>=0 && collapsePlume>=0 && chips>=0 && crackPuff>=0; }
+    bool Ready() const noexcept { return flash>=0 && hot>=0 && ion>=0 && wisp>=0 && bigDust>=0 && collapseDust>=0 && collapsePlume>=0 && chips>=0 && crackPuff>=0; }
 };
 
 namespace layers_detail {
@@ -153,17 +154,30 @@ LayerDescs RegisterLayers(P& pool) noexcept {
         d.drag=0.9f;d.buoyancy=0.1f;d.windFollow=0.5f;d.spin=0.5f;d.soft=1.0f;
         l.crackPuff=pool.Register(d);
     }
+    {   // Sub-frame ignition would vanish at low frame rates. A small bright
+        // centre decays faster than the outer, cooler gas, with no smoke drift.
+        Desc d{};d.lifeMin=0.07f;d.lifeMax=0.105f;d.sizeMin=0.52f;d.sizeMax=0.68f;
+        d.size=Keys({{0.f,1.f},{0.25f,1.1f},{1.f,0.2f}});
+        d.alpha=Keys({{0.f,1.f},{0.3f,0.86f},{1.f,0.f}});
+        d.colorMix=Keys({{0.f,0.f},{1.f,1.f}});
+        d.drag=0.2f;d.windFollow=0.f;d.buoyancy=0.f;d.spin=0.f;d.stir=0.f;d.emissive=1.f;d.soft=0.15f;
+        Rgb(d.color0,12.f,10.f,6.f);Rgb(d.color1,5.f,1.6f,0.2f);
+        l.hot=pool.Register(d);
+        Rgb(d.color0,4.f,10.f,14.f);Rgb(d.color1,0.2f,1.5f,7.f);
+        l.ion=pool.Register(d);
+    }
+    {   // Belt fire: transparent, short-lived puffs. They can be stirred by the
+        // firing vehicle and do not pile into the main gun's lingering cloud.
+        Desc d{};d.lifeMin=0.48f;d.lifeMax=1.35f;d.sizeMin=0.38f;d.sizeMax=0.64f;
+        d.size=Keys({{0.f,0.7f},{0.24f,1.75f},{1.f,3.1f}});
+        d.alpha=Keys({{0.f,0.f},{0.07f,0.42f},{0.38f,0.22f},{1.f,0.f}});
+        Rgb(d.color0,0.45f,0.44f,0.42f);Rgb(d.color1,0.65f,0.66f,0.65f);
+        d.colorMix=Keys({{0.f,0.f},{1.f,1.f}});d.drag=0.97f;d.buoyancy=0.7f;d.soft=0.45f;
+        l.wisp=pool.Register(d);
+    }
     return l;
 }
 
-struct ShotEvent {
-    float pos[3];        // the muzzle
-    float dir[3];        // the bore (unit)
-    float blast=0.0f;    // the weapon's AmmoExplosion, m
-    float ground=0.0f;   // the ground's height under the muzzle (the shooter's feet / hull)
-    bool vehicle=false;  // a vehicle's gun (else a hand-held launcher)
-    bool launch=false;   // a missile's or a rocket's launch (ShotPower)
-};
 struct BlastEvent {
     float pos[3];
     float radius=5.0f;   // m (ExplosionRadius / ExplosionBigRadius from the stock call's size)
@@ -194,27 +208,55 @@ constexpr float kExplosionSizeUnit=5.0f,kExplosionBigSizeUnit=70.0f;
 constexpr float ExplosionRadius(float size) noexcept { return size*kExplosionSizeUnit; }
 constexpr float ExplosionBigRadius(float size) noexcept { return size*kExplosionBigSizeUnit; }
 
-// How many particles of each layer (before the caller's lod), for the budget and the tests.
+// Continuous size within a visual class. A burst keeps its flash at the muzzle
+// on every shot, but renews its smoke and ground wave at a much lower rate.
+inline bool PrepareShot(ShotEvent& e) noexcept {
+    const float len=std::sqrt(e.dir[0]*e.dir[0]+e.dir[1]*e.dir[1]+e.dir[2]*e.dir[2]);
+    if(!(len>1e-3f) || !std::isfinite(len) || !std::isfinite(e.blast) || e.blast<kCannonBlast)return false;
+    for(float v:e.pos)if(!std::isfinite(v))return false;
+    for(float& v:e.dir)v/=len;
+    e.ground=std::numeric_limits<float>::quiet_NaN();
+    return true;
+}
+
+inline float ShotScale(const ShotEvent& e) noexcept {
+    if(e.rapid)return std::clamp(e.blast*0.08f,0.21f,0.55f);
+    return std::clamp(e.blast/10.0f,0.4f,1.6f)*(e.vehicle ? 1.0f : 0.5f);
+}
+inline float DustReach(const ShotEvent& e) noexcept {
+    return e.launch ? 5.f : std::clamp(6.f*ShotScale(e),1.4f,8.f);
+}
+// How many particles of each layer after LOD, for the budget and the tests.
 struct ShotCounts { int flash,ring,dust,smoke; };
 inline ShotCounts CountShot(const ShotEvent& e,float lod) noexcept {
     ShotCounts c{0,0,0,0};
-    if(!(e.blast>=kCannonBlast))return c;
+    if(!(e.blast>=kCannonBlast) || !std::isfinite(e.blast) || !(lod>0.f) || !std::isfinite(lod))return c;
     const float k=std::clamp(e.blast/10.0f,0.4f,1.6f)*std::clamp(lod,0.0f,1.0f);
-    const bool nearGround=e.pos[1]-e.ground<5.0f;
+    const float gap=e.pos[1]-e.ground;
+    const bool nearGround=gap>=0.f && gap<DustReach(e);
     auto n=[](float v){return static_cast<int>(v+0.5f);};
     if(e.launch) {   // the tube's backblast on the ground; a rail launch in the air leaves the motor's own trail alone
-        if(!nearGround)return c;
+        if(!nearGround || e.repeat)return c;
         c.dust=n(10.0f*k);
         c.smoke=(std::max)(k>0.0f ? 2 : 0,n(6.0f*k));
         return c;
     }
     if(e.vehicle) {
-        c.flash=k>0.0f ? 2 : 0;
+        if(e.rapid) {
+            c.flash=lod>0.35f ? 3 : 1;
+            if(!e.repeat) {
+                c.smoke=e.rail ? 0 : 1+n(2.f*k);
+                c.dust=nearGround ? n(4.f*k) : 0;
+            }
+            return c;
+        }
+        c.flash=2+n((e.rail ? 9.f : 6.f)*k);
+        if(e.repeat)return c;
         c.ring=n(14.0f*k);
-        c.dust=nearGround ? n(18.0f*k) : 0;
-        c.smoke=(std::max)(k>0.0f ? 3 : 0,n(16.0f*k));
-    } else {
-        c.smoke=(std::max)(k>0.0f ? 2 : 0,n(6.0f*k));
+        c.dust=nearGround ? n(18.0f*k*std::clamp(2.f*(1.f-gap/DustReach(e)),0.f,1.f)) : 0;
+        c.smoke=e.rail ? 0 : (std::max)(3,n(16.0f*k));
+    } else if(!e.repeat) {
+        c.smoke=(std::max)(2,n(6.0f*k));
     }
     return c;
 }
@@ -282,13 +324,26 @@ int SpawnShot(P& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod)
     using namespace layers_detail;
     const ShotCounts c=CountShot(e,lod);
     const float g=LodGrow(lod);
-    const float s=std::clamp(e.blast/10.0f,0.4f,1.6f)*(e.vehicle ? 1.0f : 0.5f);
+    if(!(c.flash+c.ring+c.smoke+c.dust))return 0;
+    const float s=ShotScale(e);
     float a[3],b[3];Across(e.dir,a,b);
     int made=0;
     for(int i=0;i<c.flash;++i) {
-        const float at[3]{e.pos[0]+e.dir[0]*0.8f*s*static_cast<float>(i),e.pos[1]+e.dir[1]*0.8f*s*static_cast<float>(i),e.pos[2]+e.dir[2]*0.8f*s*static_cast<float>(i)};
-        const float v[3]{e.dir[0]*4.0f,e.dir[1]*4.0f,e.dir[2]*4.0f};
-        made+=pool.Spawn(l.flash,at,v,rng,g*1.6f*s)>=0;
+        // First card stays on the muzzle. A narrowing chain follows the actual
+        // firing direction; the tips split left/right only on powder guns.
+        const float u=static_cast<float>(i)/static_cast<float>((std::max)(1,c.flash-1));
+        const float reach=(e.rail ? 5.8f : 3.4f)*s;
+        const bool split=!e.rail && c.flash>=6 && i>=c.flash-2;
+        const float lateral=split ? ((i&1) ? 1.f : -1.f) : 0.f;
+        const float shift=split ? 0.26f : u;
+        float at[3],v[3];
+        for(int k=0;k<3;++k) {
+            at[k]=e.pos[k]+e.dir[k]*reach*shift+a[k]*lateral*s*0.55f;
+            v[k]=e.dir[k]*shift*9.f*s+a[k]*lateral*s*10.f;
+        }
+        const bool flame=!e.rail && i==1;
+        const float size=flame ? 1.34f : 1.3f-0.76f*u;
+        made+=pool.Spawn(e.rail ? l.ion : flame ? l.flash : l.hot,at,v,rng,g*size*s)>=0;
     }
     for(int i=0;i<c.ring;++i) {
         const float t=6.2831853f*(static_cast<float>(i)+rng.Unit()*0.5f)/static_cast<float>(c.ring);
@@ -311,15 +366,15 @@ int SpawnShot(P& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod)
         const float f=c.smoke>1 ? static_cast<float>(i)/static_cast<float>(c.smoke-1) : 0.0f;
         const float speed=((28.0f-20.0f*f)*s+rng.Range(-2.0f,2.0f))*(e.launch ? -0.4f : 1.0f);   // a launch's out back
         float v[3];for(int k=0;k<3;++k)v[k]=e.dir[k]*speed+(a[k]*rng.Range(-1.0f,1.0f)+b[k]*rng.Range(-1.0f,1.0f))*2.5f*s;
-        made+=pool.Spawn(l.muzzleSmoke,e.pos,v,rng,g*1.5f*s)>=0;
+        made+=pool.Spawn(e.rapid ? l.wisp : l.muzzleSmoke,e.pos,v,rng,g*1.5f*s)>=0;
     }
     return made;
 }
 
 // A blast's layers into the pool; returns the particles spawned.
 template<class P>
-int SpawnBlast(P& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lod) noexcept {
-    const BlastCounts c=CountBlast(e,lod);
+int SpawnBlast(P& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lod,const BlastCounts* selected=nullptr) noexcept {
+    const BlastCounts c=selected ? *selected : CountBlast(e,lod);
     const float g=LodGrow(lod);
     const float r=e.radius;
     const float s=BlastNearScale(r);              // the short-lived layers' unit sizes are per metre of this

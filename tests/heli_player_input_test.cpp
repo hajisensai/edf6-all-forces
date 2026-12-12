@@ -40,8 +40,11 @@ void ScopeSpreadShot(unsigned char* weapon,bool replay,ScopeShot* out) noexcept 
 }
 void ScopeSpreadRestore(const ScopeShot&) noexcept { ++scopeRestores;shotCallsAtScopeRestore=shotCalls; }
 namespace gpufx {   // gpufx.cpp: the War Thunder layers (gpufx_sim_test); no stock muzzle effect to hold back here
-void* ShotBegin(unsigned char*) noexcept { return nullptr; }
-void ShotEnd(unsigned char*,unsigned,void*) noexcept {}
+int shotAborts=0;
+void ShotBegin(unsigned char*,unsigned muzzle,PendingShot& shot) noexcept { shot.reserved=true;shot.emitter=muzzle; }
+void ShotEnd(unsigned char*,const PendingShot& shot,bool completed) noexcept {
+    if(!completed && shot.reserved && shot.emitter==3)++shotAborts;
+}
 }
 bool InSession() noexcept { return false; }
 bool OnlineRunsHere(const void*) noexcept { return true; }
@@ -167,6 +170,22 @@ void __fastcall StockShotSend(unsigned char* weapon,unsigned muzzle,unsigned sho
 
 // The local fire 0x690CC0 sends its shot rows (0x690D3B) before its shot entry 0x696FD0 (0x690D54): the first person's
 // turn is made before the send and the shot entry takes it, not a second turn; any other entry turns its own round.
+void __fastcall ThrowShot(unsigned char*,unsigned,void*,int*,bool) {
+    RaiseException(0xE1322AAFu,0,0,nullptr);
+}
+void CheckShotAborted() {
+    const auto prior=BeginLaserShot(inputSeat,7);
+    const int aims=aimRestores,scopes=scopeRestores,kicks=firstPersonShots;
+    medicShotNext=&ThrowShot;
+    bool caught=false;
+    __try { MedicShotHook(medicWeapon,3,nullptr,&shotCounter,false); }
+    __except(GetExceptionCode()==0xE1322AAFu ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { caught=true; }
+    Check(caught && gpufx::shotAborts==1 && firstPersonShots==kicks,"an aborted shot propagates and cancels its emission");
+    Check(laserShot.weapon==inputSeat && laserShot.muzzle==7 && aimRestores==aims+1 && scopeRestores==scopes+1,
+          "an aborted shot restores the outer laser source, scope and aim");
+    EndLaserShot(prior);
+    medicShotNext=&StockMedicShot;
+}
 void CheckShotSend() {
     const int32_t rel=static_cast<int32_t>(kShotSend-(kShotSendCall+5));
     image[kShotSendCall]=0xE8;std::memcpy(image+kShotSendCall+1,&rel,4);
@@ -256,6 +275,7 @@ void CheckMedicPermission() {
     Check(medicWeapon[kWeaponFriendlyDamage]==0,"missing owner is unchanged");
     RestoreMedicPermission(nullptr);
     CheckShotSend();
+    CheckShotAborted();
     inputConfig.enabled=true;inputConfig.medicGunnerAim=true;
     VirtualFree(trampoline,0,MEM_RELEASE);medicShotNext=nullptr;medicOn=false;
 }

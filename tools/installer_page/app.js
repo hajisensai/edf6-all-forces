@@ -135,6 +135,7 @@ function localize() {
   renderTaskHeader();
   renderUpdate();
   if (fb) renderFeedback();
+  workshop.localize();
 }
 
 // ---------------------------------------------------------------- views
@@ -142,6 +143,7 @@ function localize() {
 function view(name) {
   for (const b of document.querySelectorAll('.tab')) b.classList.toggle('on', b.dataset.view === name);
   show('view-menu', name === 'menu');
+  workshop.show(name);
   show('view-feedback', name === 'feedback');
   if (name === 'feedback' && !fb && !fbBusy) collectFeedback();
 }

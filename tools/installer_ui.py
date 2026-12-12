@@ -40,7 +40,7 @@ from installer_page_text import page_texts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE_DIR = 'installer_page'            # tools/installer_page; build_release.py bundles it under this name
-PAGE_FILES = ('index.html', 'style.css', 'app.js')
+PAGE_FILES = ('index.html', 'style.css', 'app.js', 'workshop.js', 'workshop.css')
 # The installer window's main action cards; feedback is the window's own tab.
 MODES = ('install', 'uninstall', 'check')
 OUTPUT_KEEP = 4 << 20                  # characters of a task's output kept for the page (an install prints far less)
@@ -64,7 +64,10 @@ def page_html(folder: str | None = None) -> str:
     """index.html with style.css and app.js put in its <style> / <script> placeholders: one string for the window
     (WebView2's NavigateToString), nothing served."""
     folder = folder or page_dir()
-    html, css, js = (Path(folder, n).read_text(encoding='utf-8') for n in PAGE_FILES)
+    html, css, js = (Path(folder, n).read_text(encoding='utf-8') for n in PAGE_FILES[:3])
+    if 'id="view-maps"' in html:
+        js += '\n' + Path(folder, 'workshop.js').read_text(encoding='utf-8')
+        css += '\n' + Path(folder, 'workshop.css').read_text(encoding='utf-8')
     if '</script' in js.lower() or '</style' in css.lower():
         raise ValueError('the page script / style must not close its own element')
     for mark in ('/*STYLE*/', '/*SCRIPT*/'):
@@ -324,6 +327,10 @@ class Api:
                     raise testhub.HubError(tr('全军出击已在启动或运行中。', 'All Forces is already launching or running.'))
                 if self._updating or (self._task is not None and self._task.running):
                     raise testhub.HubError(tr('已有任务在运行，请等它结束后再启动游戏。', 'Wait for the current task to finish first.'))
+                if (Path(allforces_launch.plugins_dir(game)) / 'EDF6MapEditor.backup.json').exists():
+                    import mission_editor
+                    self._require_idle_game()
+                    mission_editor.recover(game)
                 self._launch_state = 'mounting'
                 self._launch_error = ''
 
@@ -443,6 +450,42 @@ class Api:
             self._feedback = None
             return {'game': path}
         return self._guard(go)
+
+    def workshop(self, action: str, data: dict) -> dict[str, Any]:
+        """Fixed operations only. A shared plan can never choose a filesystem destination."""
+        def go():
+            if action == 'config':
+                import launcher_config
+                with self._lock:
+                    self._check_workshop(data)
+                    return launcher_config.edit(self._game_dir(), data['plugin'], data.get('changes', {}), data.get('revision', ''))
+            import mission_editor
+            if action in ('apply', 'restore'):
+                with self._lock:
+                    self._check_workshop(data)
+                    self._require_idle_game()
+                    return mission_editor.apply(self._game_dir(), data['plan'] if action == 'apply' else None)
+            if action in ('catalog', 'scene'):
+                game = self._game_dir()
+                if not game:
+                    raise ValueError(tr('请先选择游戏目录', 'Choose the game directory first.'))
+                return mission_editor.catalog_data(game) if action == 'catalog' else mission_editor.scene(game, data['site'])
+            return mission_editor.library(action, data)
+        return self._guard(go)
+
+    def _require_idle_game(self) -> None:
+        import modfiles
+        process = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {modfiles.PROCESS}', '/NH'],
+                                 capture_output=True, check=True, timeout=8, creationflags=CREATE_NO_WINDOW)
+        if modfiles.PROCESS.lower().encode() in process.stdout.lower() or modfiles.steam_running_app() == modfiles.STEAM_APP:
+            raise ValueError(tr('请先退出游戏', 'Close EDF6 first.'))
+
+    def _check_workshop(self, data: dict) -> None:
+        game = self._game_dir()
+        if not game or game != data.get('game'):
+            raise ValueError(tr('游戏目录变化，请重新载入', 'Game directory changed. Please reload.'))
+        if self._launch_state != 'idle' or self._updating or (self._task and self._task.running) or allforces_launch.is_mounted(game):
+            raise ValueError(tr('请先结束游戏或安装任务', 'Close EDF6 or wait for installation.'))
 
     # ---- the console menu's items
 

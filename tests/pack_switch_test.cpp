@@ -22,6 +22,47 @@ int Table(ModeView* m,const bool (&owned)[10]) {
     return 20;
 }
 
+void Slots() {
+    for(int p=0;p<kSlotPages;++p)for(int row=0;row<4;++row)
+        Expect(DiskSlot(p,row)==4*p+row,"one distinct save directory per slot");
+    Expect(DiskSlot(3,-1)==-1 && DiskSlot(3,4)==4,"never translate a sentinel");
+    Expect(DiskSlot(-1,3)==3 && DiskSlot(4,2)==2,"disabled hooks pass through");
+    Expect(SlotsIdle(0,0,0,0) && !SlotsIdle(1,0,0,0) && !SlotsIdle(0,1,0,0) &&
+           !SlotsIdle(0,0,1,0) && !SlotsIdle(0,0,0,1),"load, name, pending deletion and cancel all block paging");
+    SlotReload reload;
+    reload.active.store(1);
+    const auto load=[&](int omit,bool mixed) {
+        for(int i=7;i>=0;--i) {
+            const int row=i%4;
+            reload.Request(i-row,row);
+            if(i!=omit)reload.Replace(1u<<((i<4 ? 2 : 9)+row),row,
+                static_cast<std::uintptr_t>(0x1000+16*i+(mixed && i==0 ? 128 : 0)));
+        }
+    };
+    Expect(reload.Page(true)==1 && reload.Page(false)==1,"the wait phase does not redirect anything");
+    for(int missing=0;missing<8;++missing) {
+        reload.Begin(3);
+        load(missing,false);
+        Expect(!reload.Finish(true) && reload.Page(false)==1,"one old row refuses the entire page");
+    }
+    reload.Begin(3);
+    load(-1,true);
+    Expect(!reload.Finish(true) && reload.Page(true)==1,"split destinations never publish");
+    reload.Begin(3);
+    load(-1,false);
+    Expect(!reload.Finish(false) && reload.Page(false)==1,"native error refuses even a complete mask");
+    reload.Begin(3);
+    Expect(!reload.Finish(true) && reload.Page(true)==1,"old success flag alone cannot publish a page");
+    reload.Begin(3);
+    reload.Replace(4,0,0x1000);
+    load(-1,false);
+    Expect(!reload.Finish(true),"unrequested stale callback poisons the page");
+    reload.Begin(3);
+    Expect(reload.Page(true)==3 && reload.Page(false)==1,"pending previews do not redirect writes");
+    load(-1,false);
+    Expect(reload.Finish(true) && reload.Page(false)==3 && reload.Page(true)==3,"eight refreshed rows commit together");
+}
+
 void Steps() {
     ModeView m[kMaxModes]{};
     const bool all[10]={true,true,true,true,true,true,true,true,true,true};
@@ -143,6 +184,7 @@ void Scenario() {
 }  // namespace
 
 int main() {
+    Slots();
     Steps();
     Routines();
     KeyEdges();

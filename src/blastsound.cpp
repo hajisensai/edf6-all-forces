@@ -26,6 +26,7 @@
 #include "memory.h"
 #include "lazy_rows.h"
 #include "fuze.h"
+#include "gpufx/gpufx.h"
 #include "edf/host.h"
 #include <atomic>
 #include <cmath>
@@ -402,7 +403,9 @@ bool ArmouredVtable(const unsigned char* vt) noexcept {
 // The classes seen (their vtables, armoured or not): looked up once each.
 struct Armour { const unsigned char* vt; bool armoured; };
 constexpr std::size_t kArmours=128;
-Armour armours[kArmours]{};
+// Hits are observed even without a sound listener. Do not share a partially
+// filled RTTI entry between a native sweep and a second worker's impact.
+thread_local Armour armours[kArmours]{};
 bool Armoured(const unsigned char* object) noexcept {
     const auto vt=At<const unsigned char*>(object,0);
     if(vt<image+8 || vt>=image+edf::kImageSize)return false;
@@ -420,14 +423,19 @@ void MarkRound(const void* core,bool ours) noexcept {   // queueLock held
     *slot=Mark{core,ours,frameNo};
 }
 
-void Strike(const unsigned char* core,const float* vel,std::uint32_t body,const float* point,const float* normal,bool stepped) noexcept {
+void Strike(const unsigned char* core,const float* vel,std::uint32_t body,const float* point,const float* normal,bool stepped,bool audible) noexcept {
     const std::uintptr_t vt=ClassOf(core);
     const bool solid=vt==kSolid,rail=vt==kRail,shellClass=ShellClass(vt);
     if(!solid && !rail && !shellClass)return;   // a laser's, a flame's, a missile's...: the stock alone
     const unsigned char* object=reinterpret_cast<BodyObjectFn>(image+kBodyObject)(body);
-    if(!object || !Armoured(object))return;
+    const bool armour=object && Armoured(object);
+    if(object && !armour)return;   // a soft target keeps its own hit effect
     const std::uint32_t flags=At<std::uint32_t>(core,kCoreFlags);
     const bool explosive=(flags&fuze::kAreaOnHit) || Radius(core)>0.0f;
+    // The recorder also receives world hits (null object). Explosive rounds have
+    // a separate Explosion event: never emit a second impact for those here.
+    if(!explosive)gpufx::QueueStrike(point,normal,vel,armour,!solid);
+    if(!audible || !armour)return;
     const bool stockSe=stepped && !(flags&kNoHitSe) && At<std::int32_t>(core,kCoreMode)!=3 && (flags&fuze::kHitSound) &&
                        (!(flags&kPierce) || (flags&kPierceSe));
     if(explosive) {
@@ -453,9 +461,10 @@ void Strike(const unsigned char* core,const float* vel,std::uint32_t body,const 
 template<bool kStepped>
 void __fastcall HitSeen(void* core,void* from,void* vel,const std::uint32_t* body,const float* point,const float* normal,std::uint64_t material) {
     reinterpret_cast<HitRecordFn>(image+kHitRecord)(core,from,vel,body,point,normal,material);
-    if(broken || GetTickCount64()>=armedUntil.load(std::memory_order_relaxed) || !core || !vel || !body || !point || !normal)return;
+    const bool audible=!broken && GetTickCount64()<armedUntil.load(std::memory_order_relaxed);
+    if((!audible && !gpufx::StrikeLayersEnabled()) || !core || !vel || !body || !point || !normal)return;
     __try {
-        Strike(static_cast<const unsigned char*>(core),static_cast<const float*>(vel),*body,point,normal,kStepped);
+        Strike(static_cast<const unsigned char*>(core),static_cast<const float*>(vel),*body,point,normal,kStepped,audible);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
@@ -485,7 +494,9 @@ bool InstallBlastSound() noexcept {
                 else Log("HOOK blast sound: the call at EDF+%X is not the stock one: its explosions keep the stock sound",site);
             }
         Log("HOOK blast sound=%d (%d/%d calls)",sigOk && hooked>0,hooked,kSiteCount);
-        hitOk=sigOk && hooked>0 && Matches(kHitRecord,kHitRecordSig,sizeof(kHitRecordSig)) &&
+        // The hit recorder is shared with GPU effects. The sound path still checks
+        // sigOk/hooked when arming. Taking a visual sample never takes the sound.
+        hitOk=Matches(kHitRecord,kHitRecordSig,sizeof(kHitRecordSig)) &&
               Matches(kBodyObject,kBodyObjectSig,sizeof(kBodyObjectSig));
         hitHooked=0;
         if(hitOk)

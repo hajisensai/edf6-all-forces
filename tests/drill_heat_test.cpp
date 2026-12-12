@@ -1,6 +1,7 @@
 // Execute the production launch, heat and kill-cooling functions without EDF.dll. In particular, a launch that
 // reaches the cap must latch before the same frame's low-RPM cooling can drop heat below 1.
 #include "../src/drill.cpp"
+#include "drill_fx_stubs.h"
 #include <cstdio>
 
 namespace crew {
@@ -71,6 +72,23 @@ int main() {
     Check(d.overheated && d.heat==1.0f,"continuous spinning still latches when it reaches the cap");
     Shed(vehicle,d,1.0f-config.drillResumeHeat);
     Check(!d.overheated,"the resume boundary still unlocks after a kill");
+    config.gpuFx=config.gpuFxLayers=true;
+    d=Drill{};d.overheated=true;d.heat=1.0f;
+    HotBit(vehicle,d,1000);
+    Check(d.hotBit && gpufx::drillShimmers==1,"overheated bit starts a glow and shimmer");
+    const auto handle=d.hotBit;
+    d.flight=Flight::out;d.pos[0]=15.0f;d.axis[2]=1.0f;
+    HotBit(vehicle,d,1030);
+    Check(d.hotBit==handle && gpufx::drillShimmers==1 && gpufx::shapes::lastDrillBeam.to[0]==15.0f,
+          "moving bit retains one glow and does not flood the shimmer table");
+    d.overheated=false;d.heat=0.0f;
+    HotBit(vehicle,d,1050);
+    Check(!d.hotBit,"cold bit extinguishes");
+    d.rpm=config.drillMaxRpm;
+    const float wall[3]={15.0f,0.0f,7.0f};
+    CuttingSparks(vehicle,d,wall,true);
+    Check(gpufx::shapes::drillBeams>handle && gpufx::shapes::lastDrillBeam.from[2]<wall[2]-kInto,
+          "sparks start outside the contacted face");
     std::printf("drill_heat_test: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

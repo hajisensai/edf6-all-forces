@@ -58,6 +58,15 @@ selftest 会核对这三处是否一致。
 - 另有独立的填充预算 `kGlowFillPixels` = 8e6 像素（约一个 4K 屏），由 ThinToBudget 剔除，用来处理相机钻进弹群的情况。
 - debug 探针日志：`GPUFX   round glows: N glowing rounds, M halos published, K drawn this view (the stock-kinds bucket); not drawn: D dead (trail fading), U unlit (coasting)`。D / U 是带声明但这一帧没画的弹：齐射后 D 应在几秒内从几百降到 0，U 只在出膛后 0.4 s 内非零。
 
+## 高速尾流（2026-12-12）
+
+复用每帧的弹体遍历。上述两类已点火且存活的弹体，速度超过 40 m/s 时可产生短暂尾流。没有发光声明的原版弹体也有尾流，光晕仍只按声明绘制。尾流沿机体当前朝向向后延伸，使用与光晕相同的位置补偿。效果完全在本机生成。
+
+- `GpuFxHeatHaze` 控制跟随尾焰的热折射。每帧重新计算，熄火或消失后不再提交，原有地表和发动机热源优先使用容量。
+- `GpuFxLayers` 控制短尾雾。保留原版长烟，额外轻雾只存在 0.08–0.14 秒，沿用风场、扰动和软粒子遮挡。粒子池剩余不足八分之一时暂停生成。
+- 取玩家 240 米内最近的 12 个，额外热源每帧最多 12 个、轻雾每帧最多 24 团。速度越高，强度和生成率越高，距离越远，两者越低。
+- `GpuFxProbe=1` 的 `GPUFX   flight wakes` 记录本帧提交的热源数和新增轻雾数。离线用例见 `tests/gpufx_glow_test.cpp` 的 `Wakes()`。
+
 ## 现有用法
 
 | 弹药 | 声明 | 位置 |

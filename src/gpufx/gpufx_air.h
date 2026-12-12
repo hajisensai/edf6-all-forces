@@ -2,13 +2,15 @@
 // once a tick (gpufx.cpp TickNative) from what the game keeps: every object of every team (the team manager's walk
 // 0x5E0C80, team_walk.h: this machine's and the remote players, every NPC, vehicle and aircraft, a support's, team 5's
 // unmanned ones, the enemies lockable or not) within the reach of the player, and the local player's soldier. Their velocity is their position's change since the last gather (one rule for every class: no class's own
-// velocity field is trusted); their shape is their class's (gravity.h IsA, heli.h / jet.h): a soldier a standing
+// velocity field is trusted); their shape is their class's (gravity.h IsA, heli.h / plugin_body.h): a soldier a standing
 // capsule, a vehicle a capsule along its length, a jet its fuselage and its wing, a helicopter its rotor's downwash.
 // Pure local visuals: nothing goes over the network (each machine gathers what it sees).
 #pragma once
-#include "gpufx_disturb.h"
+#include "gpufx_gpusim.h"
 #include <algorithm>
 #include <cmath>
+
+namespace crew::gpufx { struct JetWashDescs; }
 
 namespace crew::gpufx::air {
 
@@ -21,12 +23,13 @@ struct BodyPose {
     float right[3]{1.0f,0.0f,0.0f},up[3]{0.0f,1.0f,0.0f},fwd[3]{0.0f,0.0f,1.0f};
     float vel[3]{};        // m/s
     float radius=0.4f;     // m: its girth (creature: its cling sphere; vehicle: from its mass)
+    float rotorRadius=7.0f,rotorWash=0.0f;  // rotor disc (m), induced flow (m/s), zero for a parked rotor
     float ground=-1.0f;    // heli: metres from the rotor down to the ground (-1: none within reach)
 };
 
 // The disturbers of one body (1 or 2: a jet's fuselage and wing, a helicopter's rotor and fuselage) into `out`; how many.
 // The sizes are the class's (a soldier 0.35 m round and 1.8 m tall, a jet 14 m long with a 12 m wing, a helicopter's
-// rotor 7 m with a 10 m/s downwash); the per-object ones are the creature's cling sphere and the vehicle's mass.
+// wash from its actual rotor speed and class radius); the per-object ones are the creature's cling sphere and the vehicle's mass.
 constexpr int kMostPerBody=2;
 namespace detail {
 inline int MakeShapes(const BodyPose& b,Disturber* out) noexcept {
@@ -67,12 +70,13 @@ inline int MakeShapes(const BodyPose& b,Disturber* out) noexcept {
         return 2;
     }
     case Body::heli: {
+        along(b.pos,b.up,1.5f,c);along(c,b.fwd,-6.0f,a);along(c,b.fwd,6.0f,e);
+        out[0]=MakeCapsule(a,e,1.5f,b.vel);
+        if(!(b.rotorWash>0.0f))return 1;
         along(b.pos,b.up,3.5f,c);
         const float down[3]{-b.up[0],-b.up[1],-b.up[2]};
         // Past 170 m (3 of the column's e-foldings) the ground is out of its reach (its wall jet exp(-H / 3R): nil).
-        out[0]=MakeRotor(c,down,7.0f,10.0f,b.ground>0.0f ? (std::min)(b.ground,170.0f) : 170.0f,b.vel);
-        along(b.pos,b.up,1.5f,c);along(c,b.fwd,-6.0f,a);along(c,b.fwd,6.0f,e);
-        out[1]=MakeCapsule(a,e,1.5f,b.vel);
+        out[1]=MakeRotor(c,down,b.rotorRadius,b.rotorWash,b.ground>0.0f ? (std::min)(b.ground,170.0f) : 170.0f,b.vel);
         return 2;
     }
     }
@@ -92,6 +96,9 @@ inline int ShapeOf(const BodyPose& b,Disturber* out) noexcept {
 // the particle clock (s: the velocities' time base).
 constexpr float kReach=1500.0f;
 int Gather(const float eye[3],float now,Disturber* out,int most) noexcept;
+// Game thread, before the next Gather. Use the same GPU descriptors as the engine wash,
+// but never occupy or overwrite a hot contact in the engine's merge table.
+int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rng,float dt,float lod) noexcept;
 void Reset() noexcept;   // a new mission: no velocity carried over
 
 }  // namespace crew::gpufx::air

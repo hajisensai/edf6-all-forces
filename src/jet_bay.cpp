@@ -15,6 +15,8 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "bay_rounds.h"
+#include "cannon_fx.h"
+#include <algorithm>
 #include "plugin_body.h"
 
 namespace crew {
@@ -315,6 +317,15 @@ unsigned char* ShellMake(const wchar_t* sgo,bool& ok,const unsigned char* owner,
         if(ifcWaitOk)Put<std::int32_t>(ifc,kIfcWait,0);   // it leaves on its first step, from `from` (see kIfcWait)
         alignas(16) const float st[4]={from[0],from[1],from[2],1.0f},am[4]={aim[0],aim[1],aim[2],1.0f};
         std::memcpy(ifc+kIfcFrom,st,16);std::memcpy(ifc+kIfcAim,am,16);
+        // These calls bypass the stock Weapon shot entry. Only the actual
+        // guns, never a bomb, impact charge or an EMC beam sharing this path.
+        if(sgo==kGunshipSgo)gpufx::DirectCannon(owner,from,aim,10.f,false);
+        else if(sgo==kGatlingSgo)gpufx::DirectCannon(owner,from,aim,2.f,true);
+        else if(sgo==kCannonSgo)gpufx::DirectCannon(owner,from,aim,4.f,false);
+        else for(const DnRound& r:kDnRounds)if(sgo==r.sgo) {
+            gpufx::DirectCannon(owner,from,aim,std::clamp(r.damage/40.f,2.f,16.f),false);
+            break;
+        }
         return o;
     } __except(FaultLog("JET shell setup",GetExceptionInformation())){return nullptr;}
 }
