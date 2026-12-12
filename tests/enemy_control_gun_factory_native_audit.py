@@ -61,6 +61,11 @@ exact(0x84C6F,'mov','qword ptr [rsi + 8], rdx')
 check('matches>1' in source and 'FaultGun(holder)' in source and 'FaultUnit(factory,descriptor)' in source,'ambiguous providers fail explicitly')
 check('!p.Fault' in source and 'gunFaulted' not in source and 'unitFaulted' not in source,'failures are delegated to the owning lease, never process-global stopped guns')
 check('if(!selected){Fn<Gun>(kGun)' in source and 'if(!selected)return Fn<Unit>(kUnit)' in source,'unowned native callers remain transparent')
+relay = re.search(r'void\* __fastcall UnitRelay\([^)]*\)\s*\{([^}]*)\}', source)
+check(relay is not None and re.sub(r'\s+', '', relay.group(1)) ==
+      'void*constresult=DispatchUnit(manager,matrix,factory,descriptor);'
+      'if(result)cannonfx::Created(matrix,factory,descriptor);returnresult;',
+      'visual observer sees only a non-null creation and the exact original result is returned')
 check('std::memcmp(image+s.rva,s.relay,5)' in source and 'return function==s.function' in source and 'thunk[10]!=0xFF' in source,'actual installed relay and thunk ownership checked')
 check('Same(guns[i],p)' in source and 'Same(units[i],p)' in source,'provider registration identity checked')
 exact(0x6D31BA,'mov','rax, qword ptr [rcx]')

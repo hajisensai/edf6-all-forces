@@ -85,6 +85,8 @@ struct Truck {
     bool domeUp=false;       // its dome stands now: whole, driven or parked, some pool left
     vshield::Dome pool;      // the dome's durability: this machine's hits and every peer's running total
     gpufx::shapes::Handle shell=0;
+    float lastLeft=-1.0f,pendingLoss=0.0f,ripplePower=0.0f;
+    ULONGLONG rippleAt=0,ringSample=0;
 };
 LazyRows<Truck,kTrucks> trucks;   // heap from the first use (plugin_image_size_guard: no image table)
 bool ok=false,netReady=false;
@@ -538,6 +540,42 @@ void LogStates(ULONGLONG ms) noexcept {
 }
 
 namespace {
+// The shared dome total covers both local and remote hits. It does not identify the
+// incident ray. Sweep the shell from its crown to its rim rather than inventing an
+// impact point. Coalesce sustained fire into one advancing front per shield.
+void Ripple(Truck& t,const vshield::Spec& spec,float left,bool present,ULONGLONG ms) noexcept {
+    const float loss=t.lastLeft-left;
+    t.lastLeft=left;
+    if(!present || !t.shell) {
+        t.pendingLoss=t.ripplePower=0.0f;
+        return;
+    }
+    if(loss>0.0f)t.pendingLoss+=loss;
+    constexpr ULONGLONG duration=380;
+    if(t.ripplePower>0.0f && ms-t.rippleAt>=duration)t.ripplePower=0.0f;
+    if(t.pendingLoss>0.0f && !(t.ripplePower>0.0f)) {
+        t.ripplePower=std::fmin(1.0f,std::sqrt(t.pendingLoss*16.0f/spec.domePool));
+        t.pendingLoss=0.0f;
+        t.rippleAt=ms;
+        t.ringSample=0;
+    }
+    if(!(t.ripplePower>0.0f) || (t.ringSample && ms-t.ringSample<25))return;
+    t.ringSample=ms;
+    const float phase=static_cast<float>(ms-t.rippleAt)/static_cast<float>(duration);
+    const float angle=0.1f+1.47f*phase;
+    gpufx::shapes::Arc a{};
+    std::memcpy(a.center,t.pos,sizeof(a.center));
+    a.center[1]+=spec.domeRadius*std::cos(angle);
+    a.radius=spec.domeRadius*std::sin(angle);
+    a.sweep=2.0f*kPi;a.sweepTime=0.0f;a.start=angle;
+    a.thickness=std::fmin(0.12f,0.6f/a.radius);
+    const bool low=left<spec.domePool*0.2f;
+    a.color[0]=low ? 1.0f : 0.05f;a.color[1]=low ? 0.3f : 0.75f;a.color[2]=low ? 0.08f : 1.0f;
+    a.intensity=(0.45f+1.1f*t.ripplePower)*(1.0f-phase);
+    a.env={0.08f,0.0f,0.07f};
+    gpufx::shapes::Spawn(a);
+}
+
 // Every peer draws its own copy from the same standing flag and replicated pool that protect its units.
 // Never retain a native vehicle pointer on the render thread.
 void UpdateShells(ULONGLONG ms,bool enabled) noexcept {
@@ -546,9 +584,11 @@ void UpdateShells(ULONGLONG ms,bool enabled) noexcept {
         const bool present=enabled && ms>=t.seen && ms-t.seen<=kGoneMs && objref::Alive(t.ref);
         AcquireSRWLockShared(&domeLock);
         const auto& spec=vshield::kSpecs[t.dome];
-        const bool broken=vshield::DomeLeft(t.pool,spec.domePool)<=0.f;
+        const float left=vshield::DomeLeft(t.pool,spec.domePool);
+        const bool broken=left<=0.f;
         const bool up=present && t.domeUp && !broken;
         ReleaseSRWLockShared(&domeLock);
+        Ripple(t,spec,left,up,ms);
         if(up) {
             if(t.shell && gpufx::shapes::Move(t.shell,t.pos))continue;
             gpufx::shapes::ShieldShell d{};

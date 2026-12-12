@@ -1289,6 +1289,9 @@ K('GpuFxTrails', 'gpuFxTrails', BOOL, True,
   ini=(
       '; 1 = efs 拖尾（ExtLine / LocusExtendLine / EmittingExtendLine：烟迹、曳光等）也改由 GPU 渲染器画：用原版拖尾着色器，多次绘制合成一批',
       ';     （随 GpuFxNative 的 1 / 2；2 时也按左右分屏）；0 = 原版自己画。读不到原版着色器或格式不符时留给原版并记一行日志。运行中改 ini 即时生效')),
+K('ContinuousLaser', 'continuousLaser', BOOL, True,
+  note=('Render sustained attack lasers as a continuous beam anchored to the current emitter. Visual only.',),
+  ini=('; 持续攻击激光随发射点更新为连续光束（需要 GpuFx），不改变命中、伤害与联机判定。0 = 使用原有显示。',)),
 K('GpuFxAir', 'gpuFxAir', BOOL, True,
   note=(
       '...the GPU smoke, dust and clouds pushed by what moves through them (gpufx_air.h: soldiers, vehicles,',

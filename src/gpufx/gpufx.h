@@ -25,9 +25,6 @@ void Tick() noexcept;
 // Mission shutdown (mission.cpp): our particles and the test anchor are dropped.
 void Reset() noexcept;
 
-// Game thread, heli.cpp's hook on the shot entry 0x696FD0 (every round of every weapon class, a remote player's too:
-// replayed through it). ShotBegin before the stock shot: a vehicle gun's stock muzzle effect off for this round (ours
-// draws it), returned; ShotEnd after it: the effect back, the round's layers queued (gpufx_layers.h).
 // Whether Install hooked EffectGenUtil::Explosion 0x2E5ED0 (its prologue is a jump now: edf41classes' fingerprint).
 bool ExplosionHooked() noexcept;
 // The same for EffectGenUtil::Explosion_Big 0x2E7A30.
@@ -36,8 +33,32 @@ bool ExplosionBigHooked() noexcept;
 // on its own bounded queue and spawned with the shot and blast layers; dropped when the queue is full or GpuFx is off.
 // The per-building rate limit is the caller's.
 void QueueCollapse(const CollapseEvent& e) noexcept;
-void* ShotBegin(unsigned char* weapon) noexcept;
-void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept;
+// Non-explosive solid rounds only, from the shared HitSeen recorder. Copy vectors
+// before taking any lock. Only the game thread looks up the map's surface.
+bool StrikeLayersEnabled() noexcept;
+void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy) noexcept;
+struct ShotEvent {
+    float pos[3];        // the muzzle
+    float dir[3];        // the bore (unit)
+    float blast=0.0f;    // the weapon's AmmoExplosion, m
+    float ground=0.0f;   // the queried dust surface. NaN when no dry surface was found
+    bool vehicle=false;  // a vehicle's gun (else a hand-held launcher)
+    bool launch=false;   // a missile's or a rocket's launch (ShotPower)
+    bool rapid=false;    // a machine gun / autocannon
+    bool rail=false;     // electric discharge, no powder smoke
+    bool repeat=false;   // within the same gun's smoke holdoff
+};
+
+// One per native call, including nested shots. Temporarily suppress a stock
+// flash only after acquiring a queue slot for this exact sampled muzzle.
+struct PendingShot {
+    ShotEvent event{};
+    void* effect=nullptr;
+    unsigned emitter=0,epoch=0;
+    bool reserved=false;
+};
+void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept;
+void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexcept;
 
 // Any thread: an engine's jet meets a surface (booster.cpp / the VTOL plume's ground contact), reported as often as
 // the caller likes. `at` the contact, `normal` the surface's, `flow` the jet's velocity there (m/s), `radius` its

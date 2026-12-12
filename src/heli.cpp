@@ -42,6 +42,7 @@
 #include "plugin_body.h"
 #include "dreadnought.h"
 #include "heli.h"
+#include "continuous_laser.h"
 #include "jet.h"
 #include "map.h"
 #include "missile.h"
@@ -842,7 +843,13 @@ thread_local SentAim sentAim{};
 void __fastcall ShotSendHook(unsigned char* weapon,unsigned muzzle,unsigned shots,unsigned seed) {
     sentAim=SentAim{weapon,muzzle,{}};
     FirstPersonAimShot(weapon,muzzle,false,&sentAim.aim);
-    shotSendNext(weapon,muzzle,shots,seed);
+    __try { shotSendNext(weapon,muzzle,shots,seed); }
+    __finally {
+        if(AbnormalTermination()) {
+            FirstPersonAimRestore(sentAim.aim);
+            sentAim=SentAim{};
+        }
+    }
 }
 
 void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overrideParam,int* counter,bool replay) {
@@ -867,11 +874,16 @@ void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overri
     // only, put back after the stock shot read them).
     ScopeShot scope{};
     ScopeSpreadShot(weapon,replay,&scope);
-    void* const muzzleEffect=gpufx::ShotBegin(weapon);
-    medicShotNext(weapon,muzzle,overrideParam,counter,replay);
-    gpufx::ShotEnd(weapon,muzzle,muzzleEffect);
-    ScopeSpreadRestore(scope);
-    FirstPersonAimRestore(aim);
+    gpufx::PendingShot shot{};
+    gpufx::ShotBegin(weapon,muzzle,shot);
+    const auto previous=BeginLaserShot(weapon,muzzle);
+    __try { medicShotNext(weapon,muzzle,overrideParam,counter,replay); }
+    __finally {
+        EndLaserShot(previous);
+        gpufx::ShotEnd(weapon,shot,!AbnormalTermination());
+        ScopeSpreadRestore(scope);
+        FirstPersonAimRestore(aim);
+    }
     // The one shot entry of every weapon class: the first person's kick and recoil take each round here (the muzzle
     // flash it used to wait for is missing on many weapons). It reads only this machine's first-person state.
     FirstPersonShot(weapon);
