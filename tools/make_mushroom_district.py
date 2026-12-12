@@ -48,7 +48,7 @@ def build(root: str) -> dict[str, bytes]:
     return files
 
 
-def installed_signature(root: str) -> str | None:
+def installed_signature(root: str, *, keep_installed_terrain: bool = False) -> str | None:
     """The verified gameplay digest, including locally built map and donor-derived assets."""
     marker = Path(root) / 'Mods' / MANIFEST
     if not marker.is_file():
@@ -68,6 +68,11 @@ def installed_signature(root: str) -> str | None:
             return None
         if sha256_file(led.disk(rel)) != expected:
             changed.add(rel)
+    # Refreshing the menu for a different mission does not build terrain. The
+    # installed map writer's exact final MAD hash survives a change of build cache.
+    if (keep_installed_terrain and changed == {'MAP/MI_MUSHROOM_DISTRICT.MAD'}
+            and led.written_by(OWNER, 'MAP/MI_MUSHROOM_DISTRICT.MAD')):
+        return digest
     if changed:
         # Terrain underlay can rewrite MADs after the mission is indexed. Accept its
         # output only if its own memo proves that it was built from these source hashes.

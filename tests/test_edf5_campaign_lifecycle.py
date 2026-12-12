@@ -121,7 +121,8 @@ class CampaignLifecycleTests(unittest.TestCase):
         initial = campaign.load_manifest(self.root)
         new_row = {'key': district.KEY, 'group': 'range'}
         with (patch.object(campaign.rootcpk, 'Game'),
-              patch.object(campaign, 'range_rows', side_effect=lambda _, row: prior_rows + ([row] if row else [])),
+              patch.object(campaign, 'range_rows', side_effect=lambda _, row, ship: prior_rows + ([row] if row else [])
+                           + ([ship] if ship else [])),
               patch.object(campaign, 'pack_files', side_effect=lambda *_: {k: self.files[k] for k in campaign.RANGE.files()}),
               patch.object(district, 'row', return_value=new_row) as select):
             written = campaign.refresh_range(self.root)
@@ -137,6 +138,27 @@ class CampaignLifecycleTests(unittest.TestCase):
             campaign.refresh_range(self.root)
             self.assertFalse(archive.exists())
             self.assertNotIn(district.SCRIPT, campaign.load_manifest(self.root)['files'])
+
+    def test_land_battleship_is_allied_and_clear_depends_on_hostile_waves(self) -> None:
+        mission = campaign.land_battleship_mission
+        script = mission.mission_script().decode('utf-8-sig')
+        self.assertIn(f'CreateFriend("{mission.SPAWN}", shipResource', script)
+        self.assertLess(script.index('CreatePlayer('), script.index('CreateFriend('))
+        self.assertLess(script.index('Quake('), script.index('battleship.SetAiRoute('))
+        self.assertLess(script.index('battleship.SetAiRoute('), script.index('ObjectGroup first'))
+        self.assertNotIn('SceneEffect_FugitiveDust', mission.mission_script(False).decode())
+        self.assertEqual(script.count('CreateEventObject2('), len(mission.FOOTPRINTS))
+        self.assertEqual(script.count('DeleteObject(dust'), len(mission.FOOTPRINTS))
+        self.assertEqual(script.count(f'"{mission.DRONE}", 1.0f, false'), 6)
+        self.assertNotIn(mission.DRONE, mission.mission_script(False).decode())
+        self.assertLess(script.index('battleship.SetAiRoute('), script.index('CreateFriend("LS_U00"'))
+        self.assertLess(script.index('CreateFriend("LS_U05"'), script.index('ObjectGroup first'))
+        self.assertNotIn('while (battleship.IsAlive())', script)
+        self.assertIn('while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0)', script)
+        self.assertEqual(script.count('SupportWave(battleship,'), 3)
+        self.assertIn('mounts[i].SetTeamID(TEAM_ID_FRIEND)', script)
+        self.assertIn('mounts[i].LockAttackTarget(target)', script)
+        self.assertGreater(script.index('MissionClear()'), script.rindex('CreateEnemyGroup('))
 
     def test_second_install_writes_no_file_in_place(self) -> None:
         """Files Mods already holds as this install writes them are compared, not rewritten (a second install rewrote

@@ -1959,7 +1959,7 @@ set_target_properties(ground_snap_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 add_dependencies(offline_checks ground_snap_check)
 add_test(NAME ground_snap_check COMMAND ground_snap_check)
 
-foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test)
+foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test landship_flight_test)
     add_executable(${check} EXCLUDE_FROM_ALL tests/${check}.cpp)
     target_include_directories(${check} PRIVATE src common)
     target_compile_options(${check} PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
@@ -2284,6 +2284,13 @@ add_test(NAME npc_gunners_online COMMAND npc_gunners_online_test)
 add_executable(rip_sampler EXCLUDE_FROM_ALL tools/rip_sampler.cpp)
 target_link_libraries(rip_sampler PRIVATE dbghelp psapi winmm)
 target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
+
+# Optional companion of the locally built land battleship mission.
+add_library(EDF6LandBattleship MODULE EXCLUDE_FROM_ALL native/land_battleship.cpp)
+target_include_directories(EDF6LandBattleship PRIVATE third_party/EDFModLoader)
+target_link_libraries(EDF6LandBattleship PRIVATE edf6common psapi)
+target_compile_options(EDF6LandBattleship PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(EDF6LandBattleship PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
 
 # EDF6Autopilot: a test-only plugin for background measurement runs (tests/autopilot/autopilot.cpp, driven by
 # tests/autopilot/drive.py); a MODULE into build/tools, never shipped:
