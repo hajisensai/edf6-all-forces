@@ -999,7 +999,13 @@ class StockMaps(unittest.TestCase):
             offset += nlinks * 36 + npoints * 8 + nanchors * 16
         self.assertEqual(offset, len(graph))
 
-    def test_stock_cities_bear_every_part(self) -> None:
+    def test_danti_bears_every_part(self) -> None:
+        self.check_city('NW_DANTI01', {'nw_hct_kensetu4030_01.mosb'}, 1000)
+
+    def test_kousoubld_bears_every_part(self) -> None:
+        self.check_city('NW_KOUSOUBLD601', set(), 450)
+
+    def check_city(self, name: str, left: set[str], written: int) -> None:
         """DSTR v10 on two whole stock cities: every solid part of each building written bears, contact by contact,
         on a grounded part; every visual part touches or hangs on a solid part. Only the known buildings with a part
         held from the side alone are left native: the building site whose facade panels (nw_hct_koujibldchip1) hang
@@ -1007,46 +1013,42 @@ class StockMaps(unittest.TestCase):
         (nw_sat_dummyroof1), shopping arcades whose insulators hang under the catenary poles' arms and highways whose
         underside panels lie on the girders' bottom flanges bear on the ground."""
         import building_geometry as bg
-        native = {'NW_DANTI01': ({'nw_hct_kensetu4030_01.mosb'}, 1000),
-                  'NW_KOUSOUBLD601': (set(), 450)}
         archives = dd.MapInputs(GAME).archives
-        for name, (left, written) in native.items():
-            with self.subTest(name):
-                mac = bigmap.Marc.parse(archives.read(name + '.MAC'))
-                mb, mo = bigmap.MapB(mac.get('map.mapb')), bigmap.MapO(mac.get('map.mapo'))
-                rejected: list[str] = []
-                graph = bg.encode(mb, mo, mdb.rab_read(archives.read(name + '.RAB')),
-                                  dd.mad_body_models(archives.read(name + '.MAD')), rejected)
-                self.assertEqual({re.search(r'\(([^)]+)\) left native', line).group(1) for line in rejected}, left)
-                records, models = building_models(graph)
-                self.assertGreater(len(records), written)
-                for parts, links in models:
-                    solid = [not part[10] & 2 for part in parts]
-                    grounded = [bool(part[10] & 1) for part in parts]
-                    ground = max(min(part[1] for part, s in zip(parts, solid) if s), 0.)
-                    self.assertTrue(all(part[1] <= ground + bg.GROUND for part, g in zip(parts, grounded) if g))
-                    carries = [[] for _ in parts]
-                    owned = list(solid)
-                    for a, b, _x, _y, _z, first, count, kind, area in links:
-                        self.assertIn(kind, (bg.SIDE, bg.A_CARRIES_B, bg.B_CARRIES_A, bg.ATTACHED))
-                        if kind == bg.ATTACHED:
-                            self.assertEqual((first, count, area, solid[a] != solid[b]), (0, 0, 0., True))
-                        else:
-                            self.assertTrue(count >= 3 and area > 0)
-                        if solid[a] != solid[b]:
-                            owned[b if solid[a] else a] = True
-                        if solid[a] and solid[b] and kind in (bg.A_CARRIES_B, bg.B_CARRIES_A):
-                            lower, upper = (a, b) if kind == bg.A_CARRIES_B else (b, a)
-                            carries[lower].append(upper)
-                    reached = list(grounded)
-                    stack = [i for i, g in enumerate(grounded) if g]
-                    while stack:
-                        for j in carries[stack.pop()]:
-                            if not reached[j]:
-                                reached[j] = True
-                                stack.append(j)
-                    self.assertEqual([i for i, s in enumerate(solid) if s and not reached[i]], [])
-                    self.assertTrue(all(owned))
+        mac = bigmap.Marc.parse(archives.read(name + '.MAC'))
+        mb, mo = bigmap.MapB(mac.get('map.mapb')), bigmap.MapO(mac.get('map.mapo'))
+        rejected: list[str] = []
+        graph = bg.encode(mb, mo, mdb.rab_read(archives.read(name + '.RAB')),
+                          dd.mad_body_models(archives.read(name + '.MAD')), rejected)
+        self.assertEqual({re.search(r'\(([^)]+)\) left native', line).group(1) for line in rejected}, left)
+        records, models = building_models(graph)
+        self.assertGreater(len(records), written)
+        for parts, links in models:
+            solid = [not part[10] & 2 for part in parts]
+            grounded = [bool(part[10] & 1) for part in parts]
+            ground = max(min(part[1] for part, s in zip(parts, solid) if s), 0.)
+            self.assertTrue(all(part[1] <= ground + bg.GROUND for part, g in zip(parts, grounded) if g))
+            carries = [[] for _ in parts]
+            owned = list(solid)
+            for a, b, _x, _y, _z, first, count, kind, area in links:
+                self.assertIn(kind, (bg.SIDE, bg.A_CARRIES_B, bg.B_CARRIES_A, bg.ATTACHED))
+                if kind == bg.ATTACHED:
+                    self.assertEqual((first, count, area, solid[a] != solid[b]), (0, 0, 0., True))
+                else:
+                    self.assertTrue(count >= 3 and area > 0)
+                if solid[a] != solid[b]:
+                    owned[b if solid[a] else a] = True
+                if solid[a] and solid[b] and kind in (bg.A_CARRIES_B, bg.B_CARRIES_A):
+                    lower, upper = (a, b) if kind == bg.A_CARRIES_B else (b, a)
+                    carries[lower].append(upper)
+            reached = list(grounded)
+            stack = [i for i, g in enumerate(grounded) if g]
+            while stack:
+                for j in carries[stack.pop()]:
+                    if not reached[j]:
+                        reached[j] = True
+                        stack.append(j)
+            self.assertEqual([i for i, s in enumerate(solid) if s and not reached[i]], [])
+            self.assertTrue(all(owned))
 
     def test_2015_hkp_maps_build(self) -> None:
         """IG_DESERT508 and NG_DLC_EDFROOM03 (EDF5 Mission Pack 1's maps, Havok 2015.1 collision converted by
@@ -1080,5 +1082,20 @@ class StockMaps(unittest.TestCase):
         self.assertEqual({r.name for r in reps}, set(groups))
 
 
+def sharded_suite(index: int, count: int) -> unittest.TestSuite:
+    # One expensive stock-map case per shard. Discover all tests before packing so a new case cannot get lost.
+    import testshard
+    if not 0 <= index < count:
+        raise ValueError('shard index must be in [0, count)')
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    cases = [case for group in suite for case in group]
+    stock = {case.id(): 1.0 for case in cases if isinstance(case, StockMaps)}
+    return unittest.TestSuite(testshard.pack(cases, count, stock, lambda case: case.id())[index])
+
+
 if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--shard':
+        shard, total = map(int, sys.argv[2].split('/'))
+        result = unittest.TextTestRunner(verbosity=2).run(sharded_suite(shard, total))
+        sys.exit(0 if result.wasSuccessful() else 1)
     unittest.main()

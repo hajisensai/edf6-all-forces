@@ -1524,8 +1524,11 @@ add_test(NAME menu_preview COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/
 set_tests_properties(menu_preview PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The loaded mechs' and jets' merged menu models and callouts (pylib/menu_graft.py): every variant's battle keys equal,
 # the menu key on the merged archive, the grafted bones and the callout points; with the game installed (read only).
-add_test(NAME menu_graft COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/menu_graft_test.py")
-set_tests_properties(menu_graft PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+set(MENU_GRAFT_GROUPS stock jets a10 j20 mig31 j16)
+foreach(group IN LISTS MENU_GRAFT_GROUPS)
+    add_test(NAME menu_graft_${group} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/menu_graft_test.py" --group ${group} --registered ${MENU_GRAFT_GROUPS})
+    set_tests_properties(menu_graft_${group} PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+endforeach()
 # The base map tiles file's reader (worldmap_tiles_test above) on a small pyramid the script builds.
 add_test(NAME worldmap_tiles COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/worldmap_tiles_test.py" $<TARGET_FILE:worldmap_tiles_test>)
 set_tests_properties(worldmap_tiles PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
@@ -3414,8 +3417,13 @@ add_test(NAME nvmd COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/te
 add_test(NAME navmesh_3d COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_navmesh_3d.py")
 add_test(NAME city_overlay COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_city_overlay.py")
 add_test(NAME mushroom_rig COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mushroom_rig.py")
-# Every map's terrain destruction data (tools/make_destruct_data.py, docs/destruct-format.md): a synthetic map.
-add_test(NAME destruct_data COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_data.py")
+# Separate the five full stock-map builds. The synthetic cases run even on CI without a game.
+set(DESTRUCT_DATA_SHARDS 5)
+math(EXPR _destruct_last "${DESTRUCT_DATA_SHARDS} - 1")
+foreach(_shard RANGE ${_destruct_last})
+    add_test(NAME destruct_data_${_shard} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_data.py"
+             --shard ${_shard}/${DESTRUCT_DATA_SHARDS})
+endforeach()
 # With the game: real maps underlaid and built into DESTRUCT data, each dug placement matching exactly one height field
 # as the runtime's FindField does and its cover measured on that field, each field under the lowest render ground and
 # each FMB told by its chunks (AttachHook). One test per map (each 1..3 min).
