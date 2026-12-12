@@ -23,6 +23,10 @@ ROUTE = '歩行要塞ルート1'
 # Unused starts in M045 at the four exhaust footprints. Heights are from the
 # collision triangles of ig_Heigen601, independent of the airborne hull.
 DUST = 'app:/object/mission_pe_BreakRoof.sgo'
+DRONE = 'app:/object/edf6vc_jet_drone.sgo'
+# Three pairs over the two banks of six lids. The ship holds its landing
+# pose until the last pair clears the deck.
+UAV_STARTS = [('タンク1-1', 'タンク1-2'), ('タンク2-1', 'タンク2-2'), ('タンク3-1', 'タンク3-2')]
 FOOTPRINTS = {'歩兵1': (-717.93,-8.99,-620.37), '歩兵2': (-663.02,-13.85,-649.15),
               '歩兵3': (-659.90,-8.15,-509.65), '歩兵4': (-604.99,-7.68,-538.44)}
 TITLE = dict(SC='陆地战舰支援', CN='陸地戰艦支援', EN='Land Battleship Support', JA='陸上戦艦の支援', KR='육상 전함 지원')
@@ -46,15 +50,23 @@ EXPECTED = frozenset((*MISSION_FILES, *OBJECT_FILES, PLUGIN))
 
 
 def mission_script(airlift=True) -> bytes:
+    launches = '\n    Wait(0.8f);\n    '.join(
+        '\n    '.join(f'CreateFriend("{point}", "{DRONE}", 1.0f, false);' for point in pair)
+        for pair in UAV_STARTS)
     dust = '\n    '.join(f'Object dust{i} = CreateEventObject2("{p}", "{DUST}");'
                           for i,p in enumerate(FOOTPRINTS))
     end_dust = '\n    '.join(f'DeleteObject(dust{i});' for i in range(len(FOOTPRINTS)))
-    arrival = f'''Wait(21.0f);
+    arrival = f'''Wait(16.75f);
     {dust}
     SceneEffect_FugitiveDust(0.065f, 90, 0.3f, 0.2f, 0.1f, 0.2f);
-    Wait(3.0f);
+    Wait(1.25f);
     Quake("歩行要塞", 0.65f, 800.0f);
-    Wait(3.0f);
+    Wait(1.4f);
+    if (battleship.IsAlive()) {{
+        {launches}
+    }} else {{
+        Wait(1.6f);
+    }}
     SceneEffect_FugitiveDust(0.0f, 0, 0.0f, 0.0f, 0.0f, 0.0f);
     Wait(2.0f);
     {end_dust}''' if airlift else ''
@@ -100,6 +112,7 @@ void Main()
     Preload("app:/ui/UiResourceGroup_MissionFailed.sgo", -1);
     Preload(shipResource, -1);
     {f'Preload("{DUST}", -1);' if airlift else ''}
+    {f'Preload("{DRONE}", -1);' if airlift else ''}
     Preload("{ENEMY_ANT}", -1);
     Preload("{ENEMY_SPIDER}", -1);
     Preload("{ENEMY_BEE}", -1);
@@ -142,8 +155,8 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
     player, ship = points[PLAYER], points[SPAWN]
     # On the outside of the route's first turn, with room to see the bow and
     # stern together from the first player spawn.
-    overlook = (-1035.0, 16.65, -90.0) if airlift else (-940.0, 6.0, -365.0)
-    face = (ship.pos[0] - (83 if airlift else 0), overlook[1], ship.pos[2] - (159 if airlift else 0))
+    overlook = (-1020.0, 15.1, -190.0) if airlift else (-940.0, 6.0, -365.0)
+    face = (ship.pos[0] - (62 if airlift else 0), overlook[1], ship.pos[2] - (118 if airlift else 0))
     other = points.get('プレイヤー2')
     # The initial placement precedes the first fortress update. Start at the
     # fitted M045 tread plane, so the hull never drops from the old walking
@@ -157,6 +170,14 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
         starts[other.name] = ((overlook[0] - 3.0, overlook[1], overlook[2] + 3.0), face)
     if airlift:
         starts.update({key:(p,(p[0],p[1],p[2]+1)) for key,p in FOOTPRINTS.items()})
+        # Measured M045 hull heading at rest. Keep the clear launch points
+        # above the open lids and face each pair outboard, away from the bridge.
+        for pair, along in zip(UAV_STARTS, (3.67, -2.49, -8.64)):
+            for point, side in zip(pair, (-1, 1)):
+                x = ship.pos[0] + .46427*along + .88569*side*18
+                z = ship.pos[2] + .88569*along - .46427*side*18
+                y = initial_y + 39.0 - side*.51
+                starts[point] = ((x,y,z), (x+side*8.857,y+4,z-side*4.643))
     first = rmpa.moved(source, starts)
     return {
         MISSION_FILES[0]: mission_script(airlift),

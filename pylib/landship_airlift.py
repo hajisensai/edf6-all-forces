@@ -1,4 +1,4 @@
-"""Visual rig for three cargo planes and the GR036 landing jets."""
+"""Six standard transports over the GR036 and the landing jets beneath it."""
 from dataclasses import replace
 from pathlib import Path
 import numpy as np
@@ -12,6 +12,8 @@ import obj_model as om
 import texfile
 import texfile_accel
 
+CARRIERS = [(x, z) for z in (-146., 0., 146.) for x in (-38., 38.)]
+
 
 def sockets(shift):
     for bank, side in [('L', 1), ('R', -1)]:
@@ -23,7 +25,7 @@ def sockets(shift):
 
 def validate(md):
     names = ['flight', 'sling', 'flame', *(key for key, _ in sockets(np.zeros(3))),
-             *(f'prop_{i}_{j}' for i in range(3) for j in range(1, 5))]
+             *(f'prop_{i}_{j}' for i in range(len(CARRIERS)) for j in range(1, 5))]
     expected = {mdb.bone_named(md, 'ls_' + name) for name in names}
     used = set()
     for obj in md.objects:
@@ -33,7 +35,7 @@ def validate(md):
                 raise ValueError('Unexpected airlift skin index format')
             # Every visual in this rig uses one rigid joint per vertex.
             used.update(mesh.vdata[joint.offset:mesh.vsize*mesh.nverts:mesh.vsize])
-    if len(expected) != 35 or not expected <= used:
+    if not expected <= used:
         missing = [name for name in names if mdb.bone_named(md, 'ls_'+name) not in used]
         raise ValueError(f'Missing weighted airlift parts: {missing}')
 
@@ -42,9 +44,9 @@ def bind(md, parent, shift):
     origin = np.array(mdb.bind_world(md)[mdb.bone_named(md,parent)][12:15])
     pivots = dict(sockets(shift))
     pivots.update(flight=(0,96,0), sling=(0,96,0), flame=(0,15.55,0))
-    for plane,z in enumerate((-146.,0.,146.)):
-        for j,x in enumerate((42.230515,21.182015,-21.181585,-42.230085),1):
-            pivots[f'prop_{plane}_{j}']=(x,113.608543,z+24.265674)
+    for plane, (across, along) in enumerate(CARRIERS):
+        for j, hub in enumerate((9.82105, 4.92605, -4.92595, -9.82095), 1):
+            pivots[f'prop_{plane}_{j}'] = (across + hub, 100.095, along + 5.64318)
     for name,pivot in pivots.items():
         b = md.bones[mdb.insert_bone(md,'ls_'+name,parent)]
         b.local[12:15] = list(pivot-origin)
@@ -104,7 +106,9 @@ def tube(name,a,b,rings):
     return mesh
 
 
-def transports(md,host,host_mesh,textures,shift):
+def transports(game,md,host,host_mesh,textures,shift):
+    import wt_tracked
+    from dreadnought_model import LIGHT_SLOTS
     folder=cargo.model_dir()
     if not folder:
         raise ValueError('Airlift requires the prepared c130/transport.obj model')
@@ -117,32 +121,49 @@ def transports(md,host,host_mesh,textures,shift):
         files,slots=cargo._textures(folder,'transport',name)
         textures.update(files)
         md,materials[name]=om.add_material(md,host,cargo.BODY_HOST[2],'airlift_'+name,slots)
-    for name,colours in [('sling',[(55,61,64)]*4),('flame',[(240,253,255),(133,218,255),(88,153,245),(226,136,54)])]:
+    layouts = {}
+    # GR036 AfterBurnerShock002 uses warm ivory and #FFCA00. A luminous
+    # interior and a separately blended turbulent fringe use EDF materials.
+    for name,colours in [('sling',[(55,61,64)]*4),
+                         ('flame',[(255,249,220),(255,222,135),(255,182,40),(246,98,8)]),
+                         ('glow',[(255,238,177),(255,202,0),(255,160,45),(204,115,53)])]:
         image=np.zeros((64,16,4),np.uint8)
         for i in range(3):
             image[:,:,i]=np.interp(np.arange(64),[0,16,40,63],[c[i] for c in colours])[:,None]
         image[:,:,3]=255
         fn='edf6vc_ls_'+name+'.dds'
-        textures[fn]=texfile_accel.dxt1_dds(texfile.Image(16,64,bytearray(image.tobytes())))
-        slots=dict(zip(cargo.BODY_SLOTS,[fn,'edf6vc_landship_00_nm.dds','edf6vc_landship_00_rm.dds']))
-        md,materials[name]=om.add_material(md,host,cargo.BODY_HOST[2],'airlift_'+name,slots)
+        spec = {'name': 'airlift_'+name}
+        if name == 'flame':
+            spec.update(template=wt_tracked.LIGHT, light=3.5)
+        if name == 'glow':
+            spec['alpha'] = {'mode':'blend'}
+            image[:,:,3] = np.interp(np.arange(64),[0,8,32,63],[75,140,47,0])[:,None]
+        encode = texfile_accel.dxt5_dds if name=='glow' else texfile_accel.dxt1_dds
+        textures[fn]=encode(texfile.Image(16,64,bytearray(image.tobytes())))
+        slots = LIGHT_SLOTS if name=='flame' else cargo.BODY_SLOTS
+        maps=dict(zip(slots,[fn,'edf6vc_landship_00_nm.dds','edf6vc_landship_00_rm.dds']))
+        md,materials[name],layouts[name]=wt_tracked.add_surface_material(game,md,host,cargo.BODY_HOST[2],spec,maps)
     batches={}
     def add(key,part):
         batches.setdefault((key,part.material),[]).append(part)
-    for plane,z in enumerate((-146.,0.,146.)):
+    for plane, (x,z) in enumerate(CARRIERS):
         for p in parts:
             key=f'prop_{plane}_{p.name[5:]}' if p.name.startswith('prop_') else 'flight'
-            add(key,replace(p,verts=[replace(v,pos=tuple((np.array(v.pos)-origin)*4.3+[0,96,z])) for v in p.verts]))
-        for side in (-1,1):
-            for fore in (-1,1):
-                add('sling',tube('sling',(side*17.,30.,z+fore*14.),(side*6.,100.,z+fore*20.),[(0,.52),(1,.52)]))
+            add(key,replace(p,verts=[replace(v,pos=tuple(np.array(v.pos)-origin+[x,96,z])) for v in p.verts]))
+        side = np.sign(x)
+        for fore in (-1,1):
+            add('sling',tube('sling',(side*17.,30.,z+fore*14.),(x,97.5,z+fore*4.),[(0,.36),(1,.36)]))
     for key,p in sockets(shift):
         if key[-2:] in ('01','02','03'):
             x,y,z=p
             x+=11 if x>0 else -11
-            add('flame',tube('flame',(x,15.55,z),(x,-10,z),[(0,2.32),(.16,2.65),(.42,2),(.66,1.64),(.79,1.37),(1,.06)]))
+            length = 21. + 2.2*int(key[-1])
+            add('flame',tube('flame',(x,15.55,z),(x,15.55-length,z),
+                             [(0,2.2),(.15,1.8),(.3,2.1),(.51,1.1),(.65,1.35),(.84,.6),(1,.04)]))
+            add('flame',tube('glow',(x,15.55,z),(x,15.55-length*1.45,z),
+                             [(0,2.46),(.18,3.6),(.42,3.1),(.66,3.9),(1,4.7)]))
     meshes=list(md.objects[0].meshes)
     for (key,mat),pieces in batches.items():
         bone=mdb.bone_named(md,'ls_'+key)
-        meshes.extend(om.build_meshes(host_mesh,[(p,om.rigid(p,bone)) for p in pieces],materials[mat],extent=510.))
+        meshes.extend(om.build_meshes(layouts.get(mat,host_mesh),[(p,om.rigid(p,bone)) for p in pieces],materials[mat],extent=510.))
     return replace(md,objects=[replace(md.objects[0],meshes=[replace(m,mesh_index=i) for i,m in enumerate(meshes)])])

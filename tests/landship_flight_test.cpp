@@ -4,6 +4,8 @@
 
 int main() {
     using namespace landship;
+    const auto burn=sample(ignition);
+    if(std::abs(burn.height-40.5f)>.01f || std::abs(touchdown-release-6.f)>.001f)return 9;
     const float dt=1.f/60;
     auto prev=sample(0);
     for(int i=1;i<=60*70;++i) {

@@ -181,7 +181,8 @@ struct Drop {
     unsigned char* owner{};
     unsigned first{};
     float base[16]{};
-    int bones[35]{};
+    int bones[47]{};
+    int lids[12]{};
     unsigned char* records{};
 } drop;
 
@@ -216,14 +217,36 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
             L"ls_R2_01",L"ls_R2_02",L"ls_R2_03",L"ls_R2_Cover",L"ls_R2_Unit",
             L"ls_prop_0_1",L"ls_prop_0_2",L"ls_prop_0_3",L"ls_prop_0_4",
             L"ls_prop_1_1",L"ls_prop_1_2",L"ls_prop_1_3",L"ls_prop_1_4",
-            L"ls_prop_2_1",L"ls_prop_2_2",L"ls_prop_2_3",L"ls_prop_2_4"};
-        for(int i=0;i<35;++i) {
+            L"ls_prop_2_1",L"ls_prop_2_2",L"ls_prop_2_3",L"ls_prop_2_4",
+            L"ls_prop_3_1",L"ls_prop_3_2",L"ls_prop_3_3",L"ls_prop_3_4",
+            L"ls_prop_4_1",L"ls_prop_4_2",L"ls_prop_4_3",L"ls_prop_4_4",
+            L"ls_prop_5_1",L"ls_prop_5_2",L"ls_prop_5_3",L"ls_prop_5_4"};
+        static_assert(std::size(names)==std::size(drop.bones));
+        for(int i=0;i<47;++i) {
             const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&names[i]);
             drop.bones[i]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
         }
+        for(int j=0;j<12;++j) {
+            const std::wstring lid=std::wstring(j<6?L"BN_uav_hatch_L_0":L"BN_uav_hatch_R_0")
+                +std::to_wstring(j%6+1);
+            const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&lid);
+            drop.lids[j]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
+        }
         drop.records=records;
     }
-    for(int i=0;i<35;++i) {
+    if(t>=landship::touchdown && t<landship::stowed) {
+        const float elapsed=t-landship::touchdown;
+        const float open=landship::ease((elapsed-.35f)/.85f)*(1.f-landship::ease((elapsed-3.6f)/1.1f));
+        constexpr float along[]={33.49f,30.41f,27.34f,24.26f,21.18f,18.12f};
+        for(int j=0;j<12;++j) {
+            const float side=j<6?-1.f:1.f;
+            const float angle=side*open*1.5707963f;
+            const float c=std::cos(angle),s=std::sin(angle);
+            const float hinge[]={c,s,0,0,-s,c,0,0,0,0,1,0,side*14.41f,34.948f,along[j%6]-28.287f,1};
+            TransformBone(records,drop.lids[j],m,hinge);
+        }
+    }
+    for(int i=0;i<47;++i) {
         float local[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         const float* base=m;
         if(i<2 || i>=23) {
@@ -231,13 +254,14 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
             local[13]=96.f+landship::altitude;
             local[14]=f.plane;
             if(i>=23) {
-                constexpr float hubs[]={42.230515f,21.182015f,-21.181585f,-42.230085f};
+                constexpr float hubs[]={9.82105f,4.92605f,-4.92595f,-9.82095f};
                 const int p=i-23;
                 const float angle=33.f*t+.67f*static_cast<float>(p);
                 local[0]=local[5]=std::cos(angle);
                 local[1]=std::sin(angle);local[4]=-local[1];
-                local[12]=hubs[p%4];local[13]+=17.608543f;
-                local[14]+=24.265674f+146.f*static_cast<float>(p/4-1);
+                local[12]=hubs[p%4]+((p/4)%2?38.f:-38.f);
+                local[13]+=4.095f;
+                local[14]+=5.64318f+146.f*static_cast<float>(p/8-1);
             }
             if(i==1)local[5]=f.cable;
             if(t>100.f || (i==1 && f.cable==0.f)) {
@@ -246,7 +270,8 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
             }
         } else if(i==2) {
             local[13]=15.55f;
-            local[5]=f.flame*(1.f+.055f*std::sin(28.f*t));
+            const float reach=(std::min)(1.f,(f.height+15.4f)/28.f);
+            local[5]=reach*f.flame*(.95f+.045f*std::sin(28.f*t)+.035f*std::sin(51.f*t));
             if(f.flame==0.f)local[0]=local[10]=0.f;
         } else {
             const int group=(i-3)/5, part=(i-3)%5;
@@ -265,7 +290,7 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
                 local[5]=local[10]=std::cos(a);
                 local[6]=std::sin(a);local[9]=-local[6];
             }
-            if(t>=29.f) {
+            if(t>=landship::stowed) {
                 // Restore the model's normal body animation after the arrival.
                 auto* rec=drop.bones[i]<0?nullptr:records+drop.bones[i]*kStride;
                 if(!rec)continue;
@@ -351,7 +376,7 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     info->infoVersion=PluginInfo::MaxInfoVer;
     info->name="EDF6 Land Battleship Support";
-    info->version=PLUG_VER(1,3,0,0);
+    info->version=PLUG_VER(1,4,0,0);
     image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
     constexpr unsigned char assignment[]={0xBA,0x01,0x00,0x00,0x00,0x48,0x8B,0xCE};
     if(!image || std::memcmp(image+kPartAssignment-sizeof(assignment),assignment,sizeof(assignment)))return false;

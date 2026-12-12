@@ -30,7 +30,6 @@ import vcobjects
 KEY = 'EDF6VC_LAND_BATTLESHIP'
 STOCK_HULL = 'E510_FORTRESS'
 STOCK_BATTERY = 'E510_FORTRESS_PARTS_SMALLCANNON1_AA'
-PLASMA_BATTERY = 'E510_FORTRESS_PARTS_SMALLCANNON3'
 HULL_BONE = 'body'
 CORE_BONE = 'core'
 LOC = mab_legacy.Locator
@@ -356,10 +355,15 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
     bone = skeleton.name_of(skeleton.objects[0].name)
     source_physics = battery['ragdoll']
     proxy_name = f'{bone}.{bone}'
-    plasma = sgo.read(_read_object(game, PLASMA_BATTERY))[1]['bullet_small_3']
-    # The stock fortress's 15 m plasma core saturates the view at deck height.
-    settings = plasma[1][1]
-    settings[settings.index(8) + 1] = 3.0
+    # Translate the game's Epsilon round into MovingFortress TypeBullet fields.
+    rail = dsgo.parse(game.read('WEAPON', 'V_403TANK_CANNON02.SGO')).root
+    if rail.get('AmmoClass') != 'SolidBullet01Rail' or rail.get('Ammo_CustomParameter').items:
+        raise ValueError('Unexpected EDF Epsilon round')
+    fields = [0, rail.get('AmmoSpeed'), 1, int(rail.get('AmmoAlive')), 2, 18.0, 5, 1,
+              8, rail.get('AmmoSize'), 9, rail.get('AmmoHitSizeAdjust'),
+              12, rail.get('AmmoColor').items, 13, rail.get('AmmoGravityFactor'),
+              14, rail.get('AmmoHitSe').items[1]]
+    projectile = [rail.get('AmmoClass'), [0, fields, []]]
     files, slots_used = {}, []
     locations = []
     for num, (point, yaw, _, _) in enumerate(TURRETS, start=1):
@@ -377,9 +381,9 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
                       aim_config=[[-0.18, -0.70, 0.0], [0.35, 0.70, 0.0], 0.004],
                       attack=[[20, 90]], attack_target_range=[35, 1200],
                       game_object_durability=1400.0,
-                      bullet_landship=plasma,
+                      bullet_landship=projectile,
                       battery_config=['landship_muzzle',
-                                      ['bullet_landship', 1, 0.0, 60.0, '歩行要塞プラズマキャノン発射',
+                                      ['bullet_landship', 1, 0.0, 60.0, rail.get('FireSe').items[1],
                                        0, 4, 3, 0.004], 'charge_effect_std', 120 + num * 24])
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_gun_{num}'
@@ -443,7 +447,7 @@ def build(game, path, source_dds=None, ac8=None):
     hull = _mesh(skeleton, HULL_BONE, host, host_mesh, geometry, slots, rig, material_names)
     if rig:
         import landship_airlift
-        hull = landship_airlift.transports(hull, host, host_mesh, textures, shift)
+        hull = landship_airlift.transports(game, hull, host, host_mesh, textures, shift)
     stats = []
     models = model_lod.lods(hull, (model_lod.Level(0.47, 2.0), model_lod.Level(0.16, 5.0)), stats=stats)
     issues = model_lod.check_lods(hull, models)
@@ -484,7 +488,7 @@ def build(game, path, source_dds=None, ac8=None):
         game_object_camera_setting=[[0.0, 120.0, -175.0], [0.0, 280.0, -430.0]],
     )
     if rig:
-        stock['edf6vc_airlift'] = 1
+        stock['edf6vc_airlift'] = 2
     files[_object(KEY)] = sgo.write_depth_first(version, dict(sorted(stock.items())))
     audit(files)
     return files, {'triangles': int(len(scene.triangles)), 'size_m': (hi - lo).tolist(),
@@ -542,7 +546,7 @@ def audit(files):
             if any(md.name_of(b.name).startswith('BN_') for b in md.bones):
                 from landship_motion import validate
                 validate(files[app_key(am[1])], md)
-            if parent.get('edf6vc_airlift') == 1:
+            if parent.get('edf6vc_airlift') == 2:
                 import landship_airlift
                 landship_airlift.validate(md)
                 for lod in models[1:]:
@@ -554,6 +558,8 @@ def audit(files):
         require(muzzle in locators and {'AIM', 'AIM_TARGET', 'AIM_AXIS'} <= locators.keys(),
                 f'{rel}: missing a native battery locator')
         require(fire[0] in config and effect in config, f'{rel}: missing native weapon or charge effect')
+        if '_GUN_' in rel and parent.get('edf6vc_airlift') == 2:
+            require(config[fire[0]][0] == 'SolidBullet01Rail', f'{rel}: missing Epsilon rail effect')
         if '_VLS_' in rel:
             require(fire[0] == 'bullet_edf_salvo' and 'bullet_medium_entity' not in config,
                     f'{rel}: expected the EDF guided salvo')
