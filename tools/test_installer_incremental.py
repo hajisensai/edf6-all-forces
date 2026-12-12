@@ -227,6 +227,8 @@ class IncrementalTests(unittest.TestCase):
             self.assertEqual(os.path.normcase(obj_model.texture_path(obj, 'body')),
                              os.path.normcase(str(folder / 'vehicle504_tankdf02.dds')))
 
+    # This test counts local builds with fake archive/recipe data, including when invoked outside selftest.
+    @patch.dict(os.environ, {'EDF6_PREBUILT': '0'})
     def test_second_install_never_builds_or_rewrites_cached_assets(self) -> None:
         import call_weapons
         import gen
@@ -312,7 +314,9 @@ class IncrementalTests(unittest.TestCase):
             self.assertEqual(paths[-1].read_bytes(), b'MZ fixture generator')
             timestamps = {p: p.stat().st_mtime_ns for p in paths}
             installer.install(str(self.game))
-            self.assertTrue(all(b.call_count == 1 for b in builders.values()))
+            self.assertEqual({g: b.call_count for g, b in builders.items() if b.call_count != 1}, {},
+                             'a repeated install must reuse every asset group')
+            self.assertTrue(buildcache.Cache(str(self.game)).current('real_jets'))
             self.assertEqual(timestamps, {p: p.stat().st_mtime_ns for p in paths})
             self.assertEqual(loadout.call_count, 2)   # rebuilt from the ini each time, written only the first
             self.assertEqual(shared.call_count, 2)  # mutable shared weapon table always checked/installed
