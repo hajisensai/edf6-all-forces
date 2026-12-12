@@ -27,7 +27,7 @@ bool BuildingStruck(unsigned char* object,std::uint32_t ordinal,buildingmotion::
 // ground: the floor under the group (its dust spreads there). False: nothing went (the group goes on rigid); either way
 // the building is finished if nothing of it stands and none of its groups is still to shatter.
 bool ShatterBuildingParts(unsigned char* object,const std::vector<std::uint32_t>& parts,float weight,float speed,
-                          float ground) noexcept;
+                          float ground,bool retired=false) noexcept;
 // Guest: the host's shatter. The group is put at the host's pose first (no easing), then its parts go to the native
 // CrashModel there (seed: the host's +0x1f0); `removed`: the parts that went. False: nothing went (not there yet).
 bool ReplayBuildingShatter(const buildingnet::Group& pose,std::uint32_t seed,std::vector<std::uint32_t>& removed) noexcept;

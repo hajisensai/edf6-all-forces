@@ -448,7 +448,7 @@ struct Event {
         charged=true;
         const auto* type=At<const unsigned*>(object,0x1c8);
         const unsigned flags=At<unsigned short>(gdi,0x60);
-        if(!(flags&1u) && !(Readable(type,4) && ((1u<<(*type&31u))&0x74u)))return;
+        if(!buildingmotion::ChargesDurability(flags,Readable(type,4) ? *type : 0u))return;
         const float hp=At<float>(object,0x19c),amount=At<float>(gdi,0x50);
         if(!std::isfinite(amount))return;
         Put<float>(object,0x19c,(std::min)((std::max)(hp-amount,0.f),At<float>(object,0x198)));
@@ -528,9 +528,9 @@ void FinishEvent(Event& e) {
     e.Settle();
     UpdateBuildingVisualParts(e.object,*e.model,e.native,e.present);
     // Parts waiting in the collapse queue still stand: the building is finished once they have gone too, and once its
-    // groups that came loose to shatter have been broken (ShatterBuildingParts finishes it after the last one): the
+    // detached groups have shattered or finished sinking (ShatterBuildingParts finishes the last one): the
     // native whole destruction sets +0x188, after which no part of it can go to the native pieces any more.
-    if(buildingmotion::BuildingKept(e.Standing(),BuildingShatterPending(e.object)))return;
+    if(buildingmotion::BuildingKept(e.Standing(),BuildingReleasePending(e.object)))return;
     FinishMovingBuilding(e.object,e.gdi);
     e.Publish(buildingnet::kFoundation,Hit{-1,0,e.gdi});
 }
@@ -538,13 +538,16 @@ void FinishEvent(Event& e) {
 // The held hits of one building since its last HOLD line (debug log only).
 struct Held { ULONGLONG ms=0;unsigned hits=0;float sum=0,most=0; };
 std::unordered_map<unsigned,Held> holds;
-void LogHold(unsigned record,std::size_t part,float amount,unsigned flags,float hp,float full) {
+void LogHold(unsigned record,std::size_t part,float amount,unsigned flags,float hp,float full,Byte* object,const Byte* gdi) {
     auto& h=holds[record];
     ++h.hits;h.sum+=amount;h.most=(std::max)(h.most,amount);
     const auto now=GameMs();
     if(h.ms && now-h.ms<1000)return;
-    Log("BUILDING HOLD record=%u part=%zu damage=%.2f flags=0x%x hp=%.0f/%.0f (%u hit(s) held since the last line, "
-        "%.2f in all, the most %.2f)",record,part,amount,flags,hp,full,h.hits,h.sum,h.most);
+    const auto* type=At<const unsigned*>(object,0x1c8);
+    const unsigned category=Readable(type,4) ? *type : 0u;
+    Log("BUILDING HOLD record=%u part=%zu damage=%.2f flags=0x%x hp=%.0f/%.0f class=%u effect=%u radius=%.2f charge=%d (%u hit(s) held since the last line, "
+        "%.2f in all, the most %.2f)",record,part,amount,flags,hp,full,category,At<unsigned>(gdi,0x20),
+        At<float>(gdi,0x58),buildingmotion::ChargesDurability(flags,category),h.hits,h.sum,h.most);
     h=Held{};h.ms=now;
 }
 
@@ -590,7 +593,7 @@ void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final
                     // weapons hit every frame for a fraction of a point each (the NPCs' laser rifles, about 0.3): one
                     // line a building a second, with what was held since the last one.
                     if(Cfg().debug && amount>0)
-                        LogHold(firing->Record(),k,amount,flags,At<float>(object,0x19c),At<float>(object,0x198));
+                        LogHold(firing->Record(),k,amount,flags,At<float>(object,0x19c),At<float>(object,0x198),object,hit->damage);
                     return;
                 }
             }
@@ -638,7 +641,7 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     // A direct foundation hit may leave all upper pieces intact.
     for(auto k:struck)e.Remove(k,hit);
     e.Settle();
-    const bool standing=buildingmotion::BuildingKept(e.Standing(),BuildingShatterPending(object));
+    const bool standing=buildingmotion::BuildingKept(e.Standing(),BuildingReleasePending(object));
     e.KeepDurability();
     e.partial=true;  // The original slot 14's all-mesh job has already been resolved above.
     if(!standing) {
@@ -807,8 +810,9 @@ bool BuildingStruck(Byte* object,std::uint32_t ordinal,Vec3 point,Vec3 direction
     return true;
 }
 
-bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,float weight,float speed,float ground) noexcept {
-    buildingnet::Break b;b.flags=1;b.direction={0,-1,0};
+bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,float weight,float speed,float ground,bool retired) noexcept {
+    // A fully submerged part still needs the native draw/collision release. Flag 8 requests no physical debris.
+    buildingnet::Break b;b.flags=retired ? 8u : 1u;b.direction={0,-1,0};
     ImpactBuffer impact(b);
     Event e{};e.object=object;e.gdi=impact.gdi;
     if(!e.Bind(false) || At<Byte>(object,0x188))return false;
@@ -835,12 +839,15 @@ bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,f
         if(centre.y<low.y)low=centre;
     }
     if(!done) {
-        // Nothing went (the group goes on rigid): it no longer keeps the building, which may be finished now.
+        // Nothing went. A remaining rigid group is still released by SinkResting after it comes to rest.
         if(Cfg().debug)Log("BUILDING SHATTER record=%u parts=0/%zu: none could go, it falls on rigid",e.Record(),parts.size());
         e.changed=true;
         FinishEvent(e);
         return false;
     }
+    // The normal break journal already records each retired part, including for a late join.
+    // Do not request another burst of visible fragments, sounds or impact effects on the peers.
+    if(retired){FinishEvent(e);return true;}
     if(online)buildingnet::Shattered(pose,seed);
     Vec3 pos{};float yaw=0;
     Placement(object,pos,yaw);
