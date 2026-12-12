@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 import combined_arms_mission as ca
+import steel_airfield
 import rmpa_legacy
 from land_battleship_mission import PLAIN
 
@@ -13,7 +14,7 @@ TITLE = dict(SC='空地联合：钢铁洪流', CN='空地聯合：鋼鐵洪流',
              JA='空地合同：鋼鉄の奔流', KR='공지합동: 강철의 물결')
 BRIEF = {
     'SC': '接应两翼撤军，等待三艘陆舰空降后反攻。拦截空中的巨神船，趁四足步行要塞和移动基地投兵时摧毁核心。'
-          '所有友舰均可损失。消灭敌军获胜，全员阵亡失败。战机在后方机场出发，地面部队和直升机在前线集结。',
+          '所有友舰均可损失。消灭敌军获胜，全员阵亡失败。战机在前线机场出发，沿黄线进入 36 跑道向北起飞。地面部队和直升机在前沿集结。',
     'CN': '接應兩翼撤軍，在三艘陸艦空降後反攻。攔截空中的巨神船，趁四足步行要塞和移動基地投兵時摧毀核心。'
           '所有友艦均可損失。消滅敵軍獲勝，全員陣亡失敗。',
     'EN': 'Cover the retreat, then counterattack with three airlifted battleships. Intercept Argo and destroy the '
@@ -116,7 +117,11 @@ def compile_battle(floor):
     vehicles = []
     for name, sgo, crewed in ca.FRIENDLY_VEHICLES:
         (x, _, z), _ = ca.SPAWN_POINTS[name]
-        point(name, x, z)
+        if name in steel_airfield.STANDS:
+            x, z = steel_airfield.STANDS[name]
+            point(name, x, z, steel_airfield.HEIGHT + 1.5)
+        else:
+            point(name, x, z)
         vehicles.append(f'Object rescue = CreateFriend("{name}", "{sgo}", 1.0f, false).SetTeamID(TEAM_ID_NEUTRAL);' if crewed else
                         f'CreateVehicle2("{name}", "{sgo}", 1.0f);')
 
@@ -451,10 +456,9 @@ def build(game):
     return compile_battle(floor)
 
 
-def private_map(game):
+def private_map(game, source: Path):
     """Bake the two AI sizes as one connected section each. Work on the
     installed custom plain without modifying the global map or its routing."""
-    import allforces_launch
     import import_navmesh
     import make_bigmap
     import make_destruct_data
@@ -463,18 +467,20 @@ def private_map(game):
     import numpy as np
     import nvmd
 
-    source = Path(allforces_launch.plugins_dir(game.root)).parent / 'MAP'
     name = Path(ca.MAP).stem.upper()
     maps = make_map_underlay.Maps(game.root)
-    scene = {}
-    for ext in ('MAC', 'MAD'):
-        scene[f'MAP/{PLAIN}.{ext}'] = (source / f'{name}.{ext}').read_bytes()
+    scene = {f'MAP/{PLAIN}.MAD': (source / f'{name}.MAD').read_bytes()}
     # Terrain looks up colour and normals by container stem, including both
     # LODs. The global RAB on disk can be stripped by the shared texture pool.
     # Start from the same seamless builder before pooling and rekey the layers.
     raw, _ = make_bigmap.seamless_far(maps.read_stock(name + '.RAB'))
     rab = mdb.rab_read(raw)
+    # Heigen's folder IDs are TEXTURE, HD, MODEL while its member order
+    # is TEXTURE, MODEL, HD. Align the IDs before inserting new models.
+    old_folders = rab.folders
+    rab.folders = ['TEXTURE', 'MODEL', 'HD-TEXTURE']
     for member in rab.files:
+        member.folder = rab.folders.index(old_folders[member.folder])
         if member.name.lower() in {name.lower() + suffix for suffix in
                                    ('_color.dds', '_normal.dds', '_color.lod.dds', '_normal.lod.dds')}:
             member.name = PLAIN.lower() + member.name[len(name):]
@@ -482,6 +488,7 @@ def private_map(game):
     if not {PLAIN.lower() + suffix for suffix in ('_color.dds', '_normal.dds')} <= layers:
         raise ValueError('Missing colour or normal map for the plain')
     scene[f'MAP/{PLAIN}.RAB'] = mdb.rab_write(rab)
+    steel_airfield.overlay(scene, maps, PLAIN)
 
     def read_map(leaf):
         if f'MAP/{leaf}' in scene:
@@ -500,11 +507,13 @@ def private_map(game):
     v, t = import_navmesh.map_triangles(scene[f'MAP/{PLAIN}.MAC'], scene[f'MAP/{PLAIN}.MAD'])
     soup = v[t]
     # Discard the far tiles, keeping collision well beyond the movement box.
-    verts = soup[np.all(abs(soup[:, :, [0, 2]]) < 2570, axis=(1, 2))].reshape(-1, 3).copy()
+    within = (abs(soup[:, :, 0]) < 2570) & (soup[:, :, 2] > -3880) & (soup[:, :, 2] < 2570)
+    verts = soup[within.all(axis=1)].reshape(-1, 3).copy()
     tris = np.arange(len(verts), dtype=np.int32).reshape(-1, 3)
     for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
-        cfg = import_navmesh.BakeConfig(large=large, cell_size=1.6 if large else 1.25,
-                                       tile_size_m=5200, edge_max_len=45, max_threads=1)
+        # Keep the single tile below Recast's 24-bit compact span index.
+        cfg = import_navmesh.BakeConfig(large=large, cell_size=1.9 if large else 1.7,
+                                       tile_size_m=6500, edge_max_len=45, max_threads=1)
         nav = import_navmesh.bake_triangles(verts, tris, large=large, config=cfg)
         if len(nav.sections) != 1 or not nav.total_faces:
             raise ValueError(f'Invalid {suffix} for Steel Tide')

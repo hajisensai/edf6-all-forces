@@ -47,6 +47,33 @@ void TestGeometryAndDeployPoints() {
     CHECK(Dist2D(f0.x, f0.z, f1.x, f1.z) >= 5.0f);
 }
 
+void TestForwardAirfield() {
+    CHECK(kStripLength == 1600.0f && kStripWidth == 104.0f);
+    CHECK(InAirfield(kStripX, kStripZ, true));
+    CHECK(InAirfield(kFieldPadX, kFieldPadZ, true));
+    CHECK(!InAirfield(kRunwayCenterX, kRunwayCenterZ, true));
+    CHECK(!InAirfield(110.0f, kStripZ, true));
+    const auto layout = ComputeLayout(1920.0f, 1080.0f, 1.0f, true);
+    for (int i = 0; i < static_cast<int>(Role::count); ++i) {
+        const Role r = static_cast<Role>(i);
+        CHECK(HitRole(layout, layout.pinX[i], layout.pinY[i]) == i);
+        for (int j = 0; j < kMaxMembers; ++j) {
+            const auto sp = DeployPoint(r, j, true);
+            CHECK(InAirfield(sp.x, sp.z, true) == IsAirRole(r));
+        }
+    }
+    CsarState rescue{};
+    CHECK(!RequestCsar(rescue, kFieldPadX, kFieldHeight, kFieldPadZ, "pilot", true));
+    rescue.phase = CsarPhase::returning;
+    StepCsar(rescue, true, kCsarPadX, kCsarPadZ, true, true, .5f, true);
+    CHECK(rescue.phase == CsarPhase::returning);
+    StepCsar(rescue, true, kFieldPadX, kFieldPadZ, true, true, .5f, true);
+    CHECK(rescue.phase == CsarPhase::arrived);
+    RearmState jet{};
+    CHECK(StepRearm(jet, kStripX, kStripZ, false, true, 2, true, .5f, true) == RearmStatus::working);
+    CHECK(StepRearm(jet, kStripX, kStripZ, false, false, 2, true, .5f, true) == RearmStatus::idle);
+}
+
 void TestMinimapHitTesting() {
     const MinimapLayout L = ComputeLayout(1920.0f, 1080.0f, 1.0f);
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
@@ -171,6 +198,7 @@ void TestWireProtocol() {
 
 int main() {
     TestGeometryAndDeployPoints();
+    TestForwardAirfield();
     TestMinimapHitTesting();
     TestRearmRules();
     TestCsarStateMachine();

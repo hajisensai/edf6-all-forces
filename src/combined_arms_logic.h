@@ -21,7 +21,7 @@ constexpr int kMaxMembers = 8;
 // --- Battlefield geometry on IG_HEIGEN601 (matches tools/combined_arms_mission.py) ---
 // Map extents displayed on the pre-deployment tactical minimap (world X, Z in metres).
 constexpr float kMapMinX = -2100.0f, kMapMaxX = 2100.0f;
-constexpr float kMapMinZ = -2100.0f, kMapMaxZ = 2100.0f;
+constexpr float kMapMinZ = -4250.0f, kMapMaxZ = 2100.0f;
 
 // Rear Airfield: runway along z = -1240 (x in [-400, +400]), apron along z = -1320.
 constexpr float kAirfieldMinX = -440.0f, kAirfieldMaxX = 440.0f;
@@ -37,7 +37,18 @@ constexpr float kFarpMinZ = -460.0f, kFarpMaxZ = -325.0f;
 constexpr float kFarpCenterX = 180.0f, kFarpCenterZ = -390.0f;
 constexpr float kForwardCenterX = -50.0f, kForwardCenterZ = -395.0f;
 
-constexpr bool InAirfield(float x, float z) noexcept {
+// Steel Tide's paved apron, runway and parallel taxiway. The basic test
+// pack without the landship map still uses the plain's original geometry.
+constexpr float kFieldHeight = 16.0f;
+constexpr float kFieldPadX = 120.0f, kFieldPadZ = -3260.0f;
+constexpr float kStripX = 320.0f, kStripZ = -2380.0f, kStripLength = 1600.0f, kStripWidth = 104.0f;
+constexpr float kApronMinX = 55.0f, kApronMaxX = 555.0f;
+constexpr float kApronMinZ = -3540.0f, kApronMaxZ = -3180.0f;
+constexpr bool InAirfield(float x, float z, bool forward = false) noexcept {
+    if (forward) {
+        return (x >= kApronMinX && x <= kApronMaxX && z >= kApronMinZ && z <= kApronMaxZ) ||
+               (x >= 230.0f && x <= 490.0f && z >= kApronMaxZ && z <= kStripZ + kStripLength * .5f);
+    }
     return x >= kAirfieldMinX && x <= kAirfieldMaxX && z >= kAirfieldMinZ && z <= kAirfieldMaxZ;
 }
 constexpr bool InFarp(float x, float z) noexcept {
@@ -67,9 +78,16 @@ constexpr bool IsAirRole(Role r) noexcept {
 struct SpawnPoint { float x, z; };
 
 // Deployment coordinates for each role; `slot` spreads multiple players picking the same role cleanly.
-inline SpawnPoint DeployPoint(Role r, int slot) noexcept {
+inline SpawnPoint DeployPoint(Role r, int slot, bool forward = false) noexcept {
     const float s = static_cast<float>(slot < 0 ? 0 : (slot > 7 ? 7 : slot));
     const float dx = (slot % 2 == 0 ? 1.0f : -1.0f) * static_cast<float>((slot + 1) / 2) * 8.0f;
+    if (forward && IsAirRole(r)) {
+        // Stand beside each aircraft's boarding locator, outside the wing.
+        const float queue = 2.5f * static_cast<float>(slot / 2);
+        if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 8.65f, -3386.5f - queue};
+        if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 13.0f, -3385.6f - queue};
+        return {461.5f, -3388.2f - 2.5f*s - (r == Role::gunshipGunner ? 1.25f : 0.0f)};
+    }
     switch (r) {
     case Role::ground:        return {-60.0f + dx, -420.0f - (s * 1.5f)};
     case Role::heli:          return {165.0f + dx, -420.0f - (s * 1.5f)};
@@ -108,7 +126,7 @@ inline void WorldToMap(const Rect& m, float wx, float wz, float* sx, float* sy) 
     *sy = m.y0 + cv * (m.y1 - m.y0);
 }
 
-inline MinimapLayout ComputeLayout(float screenW, float screenH, float s) noexcept {
+inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool forward = false) noexcept {
     MinimapLayout L{};
     const float pw = (screenW * 0.78f < 1040.0f * s) ? screenW * 0.78f : 1040.0f * s;
     const float ph = (screenH * 0.78f < 680.0f * s) ? screenH * 0.78f : 680.0f * s;
@@ -135,14 +153,14 @@ inline MinimapLayout ComputeLayout(float screenW, float screenH, float s) noexce
 
     L.pinRadius = 18.0f * s;
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
-        const SpawnPoint sp = DeployPoint(static_cast<Role>(i), 0);
+        const SpawnPoint sp = DeployPoint(static_cast<Role>(i), 0, forward);
         WorldToMap(L.map, sp.x, sp.z, &L.pinX[i], &L.pinY[i]);
         // The two gunship seats are only 18 m apart in the world. Fan out
         // the pick targets without changing anyone's actual boarding point.
         const float spread = (L.map.x1 - L.map.x0) * 0.16f;
         L.pinX[i] = (L.map.x0 + L.map.x1) * 0.5f +
                     (i < 2 ? 0.5f - static_cast<float>(i) : 3.5f - static_cast<float>(i)) * spread;
-        if (i >= 2) L.pinY[i] += 2.2f * L.pinRadius;
+        if (i >= 2) L.pinY[i] = L.map.y1 - 1.3f * L.pinRadius;
     }
     return L;
 }
@@ -180,13 +198,13 @@ constexpr float kHeliRearmMaxSpeed = 6.0f;
 
 // `isHeli`: helicopters may rearm at Forward FARP or Rear Airfield; fixed-wing & gunship ONLY at Rear Airfield.
 inline RearmStatus StepRearm(RearmState& st, float x, float z, bool isHeli, bool grounded, float speed,
-                             bool needsSupply, float dt) noexcept {
+                             bool needsSupply, float dt, bool forward = false) noexcept {
     if (dt < 0.0f || dt > 1.0f) dt = 0.0f;
     if (st.cooldown > 0.0f) {
         st.cooldown -= dt;
         if (st.cooldown < 0.0f) st.cooldown = 0.0f;
     }
-    const bool inAirfield = InAirfield(x, z);
+    const bool inAirfield = InAirfield(x, z, forward);
     const bool inFarp = isHeli && InFarp(x, z);
     const bool inZone = inAirfield || inFarp;
     const float maxSpd = isHeli ? kHeliRearmMaxSpeed : kJetRearmMaxSpeed;
@@ -236,9 +254,9 @@ constexpr float kCsarLandNear = 70.0f;      // m: close enough to pickup / dropo
 constexpr float kCsarWaitTimeout = 90.0f;   // s: abort pickup if nobody boards
 constexpr float kCsarDisembarkTimeout = 15.0f;
 
-inline bool RequestCsar(CsarState& st, float px, float py, float pz, const char* puid) noexcept {
+inline bool RequestCsar(CsarState& st, float px, float py, float pz, const char* puid, bool forward = false) noexcept {
     if (st.phase != CsarPhase::idle) return false;
-    if (InAirfield(px, pz)) return false;   // already at rear airfield
+    if (InAirfield(px, pz, forward)) return false;
     st.phase = CsarPhase::inbound;
     st.targetX = px; st.targetY = py; st.targetZ = pz;
     st.waitSec = 0.0f;
@@ -251,7 +269,7 @@ inline bool RequestCsar(CsarState& st, float px, float py, float pz, const char*
 }
 
 inline void StepCsar(CsarState& st, bool heliAlive, float hx, float hz, bool heliGrounded,
-                     bool pilotAboard, float dt) noexcept {
+                     bool pilotAboard, float dt, bool forward = false) noexcept {
     if (dt < 0.0f || dt > 1.0f) dt = 0.0f;
     if (!heliAlive) {
         st = CsarState{};
@@ -282,7 +300,8 @@ inline void StepCsar(CsarState& st, bool heliAlive, float hx, float hz, bool hel
         }
         break;
     case CsarPhase::returning:
-        if (heliGrounded && Dist2D(hx, hz, kCsarPadX, kCsarPadZ) <= kCsarLandNear) {
+        if (heliGrounded && Dist2D(hx, hz, forward ? kFieldPadX : kCsarPadX,
+                                    forward ? kFieldPadZ : kCsarPadZ) <= kCsarLandNear) {
             st.phase = pilotAboard ? CsarPhase::arrived : CsarPhase::idle;
             st.waitSec = 0.0f;
         }

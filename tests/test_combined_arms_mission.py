@@ -9,9 +9,33 @@ import gen
 import make_edf5_campaign as packs
 import rmpa_legacy
 import steel_tide
+import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_steel_tide_airfield(self) -> None:
+        import struct
+        files = steel_tide.compile_battle(lambda x, z: -20.0)
+        decoded, _ = rmpa_legacy.decode6(files[ca.POINTS])
+        pts = {p['name']: p for sec in decoded['points']['list'] for group in sec['items'] for p in group['items']}
+        x0, x1, z0, z1 = steel_airfield.APRON
+        for key, (x, z) in steel_airfield.STANDS.items():
+            pos, face = (struct.unpack('>4f', b''.join(pts[key][tag])) for tag in ('pos', 'face'))
+            self.assertEqual(pos[:3], (x, steel_airfield.HEIGHT + 1.5, z))
+            self.assertEqual(face[0], x)
+            self.assertGreater(face[2], z)
+            self.assertTrue(x0 < x < x1 and z0 < z < z1)
+        a, b, c, d = steel_airfield.RUNWAY
+        self.assertEqual((b-a, d-c, c), (104, 1600, z1))
+        self.assertEqual((a+b)/2, steel_airfield.STANDS['air_fighter_1'][0])
+        mesh = steel_airfield.Mesh()
+        steel_airfield.runway(mesh)
+        # Every physical triangle lies on the pavement, not its markings.
+        self.assertTrue(all(y == 0 for tri in mesh.collision for _, y, _ in tri))
+        area = sum(abs((q[0]-p[0])*(r[2]-p[2]) - (r[0]-p[0])*(q[2]-p[2]))/2
+                   for p, q, r in mesh.collision)
+        self.assertEqual(area, (490-230) * (d-c+steel_airfield.OVERRUN))
+
     def test_steel_tide_deployment_and_fleet(self) -> None:
         files = steel_tide.compile_battle(lambda x, z: 0.0)
         script = files[ca.SCRIPT].decode('utf-8-sig')

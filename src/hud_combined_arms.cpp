@@ -31,10 +31,10 @@ const wchar_t* RoleTitle(Role r) noexcept {
     switch (r) {
     case Role::ground:        return EDF_TR(L"[1] 地面部队（装甲 / 步兵）");
     case Role::heli:          return EDF_TR(L"[2] 直升机分队（前线 FARP）");
-    case Role::fighter:       return EDF_TR(L"[3] 战斗机中队（后方机场）");
-    case Role::strike:        return EDF_TR(L"[4] 对地攻击机（后方机场）");
-    case Role::gunshipPilot:  return EDF_TR(L"[5] 炮舰机 · 飞行员（后方机场）");
-    case Role::gunshipGunner: return EDF_TR(L"[6] 炮舰机 · 侧炮手（后方机场）");
+    case Role::fighter:       return EDF_TR(L"[3] 战斗机中队（前线机场）");
+    case Role::strike:        return EDF_TR(L"[4] 对地攻击机（前线机场）");
+    case Role::gunshipPilot:  return EDF_TR(L"[5] 炮舰机 · 飞行员（前线机场）");
+    case Role::gunshipGunner: return EDF_TR(L"[6] 炮舰机 · 侧炮手（前线机场）");
     default:                  return EDF_TR(L"未知编队");
     }
 }
@@ -60,7 +60,7 @@ void FrameBox(void* drawer, void* ctx, const combined_arms::Rect& r, float t, co
 
 void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float height, float s,
                        const CombinedArmsHudSnapshot& st, Line* lines, int* at) noexcept {
-    const MinimapLayout L = ComputeLayout(width, height, s);
+    const MinimapLayout L = ComputeLayout(width, height, s, st.forwardField);
 
     // Outer tactical modal panel
     Rect(drawer, ctx, L.panel.x0, L.panel.y0, L.panel.x1, L.panel.y1, kBgModal);
@@ -111,16 +111,28 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     // 3. Rear Airfield & Runway
     float ax0, ay0, ax1, ay1;
-    WorldToMap(L.map, kAirfieldMaxX, kAirfieldMaxZ, &ax0, &ay0);
-    WorldToMap(L.map, kAirfieldMinX, kAirfieldMinZ, &ax1, &ay1);
+    const bool field = st.forwardField;
+    WorldToMap(L.map, field ? kApronMaxX : kAirfieldMaxX, field ? kApronMaxZ : kAirfieldMaxZ, &ax0, &ay0);
+    WorldToMap(L.map, field ? kApronMinX : kAirfieldMinX, field ? kApronMinZ : kAirfieldMinZ, &ax1, &ay1);
     Rect(drawer, ctx, ax0, ay0, ax1, ay1, kAirZone);
     FrameBox(drawer, ctx, {ax0, ay0, ax1, ay1}, 1.5f * s, kCyan);
     float rx0, ry0, rx1, ry1;
-    WorldToMap(L.map, kRunwayHalfLen, kRunwayCenterZ + kRunwayHalfWid, &rx0, &ry0);
-    WorldToMap(L.map, -kRunwayHalfLen, kRunwayCenterZ - kRunwayHalfWid, &rx1, &ry1);
+    const float cx = field ? kStripX : kRunwayCenterX, cz = field ? kStripZ : kRunwayCenterZ;
+    const float dx = field ? kStripWidth * .5f : kRunwayHalfLen;
+    const float dz = field ? kStripLength * .5f : kRunwayHalfWid;
+    WorldToMap(L.map, cx + dx, cz + dz, &rx0, &ry0);
+    WorldToMap(L.map, cx - dx, cz - dz, &rx1, &ry1);
     Rect(drawer, ctx, rx0, ry0, rx1, ry1, kRunwayFill);
-    Seg(drawer, ctx, rx0 + 8.0f * s, (ry0 + ry1) * 0.5f, rx1 - 8.0f * s, (ry0 + ry1) * 0.5f, 1.5f * s, kCaWhite);
-    Label(text, lines, at, (ax0 + ax1) * 0.5f, ay1 + 6.0f * s, 1, kLineScale * 0.88f, kCyan, EDF_TR(L"后方野战机场（跑道起降 / 降落维修装填 / 搜救直升机）"));
+    if (field) {
+        const float mx = (rx0 + rx1) * .5f;
+        Seg(drawer, ctx, mx, ry0, mx, ry1, 1.6f * s, kCaWhite);
+        Seg(drawer, ctx, rx0, ry0 + 9.0f*s, mx, ry0, 1.6f*s, kCaWhite);
+        Seg(drawer, ctx, rx1, ry0 + 9.0f*s, mx, ry0, 1.6f*s, kCaWhite);
+        Label(text, lines, at, rx1 + 8.0f*s, ry0, 0, kLineScale, kCyan, L"36");
+    } else {
+        Seg(drawer, ctx, rx0 + 8.0f * s, (ry0 + ry1) * 0.5f, rx1 - 8.0f * s, (ry0 + ry1) * 0.5f, 1.5f * s, kCaWhite);
+    }
+    Label(text, lines, at, (ax0 + ax1) * 0.5f, ay1 + 6.0f * s, 1, kLineScale * 0.88f, kCyan, EDF_TR(L"前线机场（跑道起降 / 降落维修装填 / 搜救直升机）"));
 
     // Count players per role for live badges on map pins & cards
     int roleCounts[static_cast<int>(Role::count)]{};
@@ -215,9 +227,10 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
 
     // 1. World markers for Rear Airfield runway & Forward FARP when flying or stranded
     if (st.inAirVehicle || st.inHeli || (st.onFoot && st.alive)) {
-        const float runwayPt[3]{kRunwayCenterX, 18.0f, kRunwayCenterZ};
+        const float runwayPt[3]{st.forwardField ? kStripX : kRunwayCenterX, st.forwardField ? kFieldHeight+6 : 18.0f,
+                                st.forwardField ? kStripZ : kRunwayCenterZ};
         DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, runwayPt, st.playerPos, kCyan,
-                          EDF_TR(L"后方机场跑道"), lines, at);
+                          EDF_TR(L"前线机场跑道"), lines, at);
         if (st.inHeli || st.onFoot) {
             const float farpPt[3]{kFarpCenterX, 14.0f, kFarpCenterZ};
             DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, farpPt, st.playerPos, kGreen,
@@ -238,7 +251,7 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
         Rect(drawer, ctx, bx - 10.0f * s, by - 28.0f * s, bx + bw + 10.0f * s, by + bh + 10.0f * s, kPanel);
         Bar(drawer, ctx, bx, by, bw, bh, st.rearmProgress, st.rearmProgress, kCyan, s);
         Label(text, lines, at, width * 0.5f, by - 22.0f * s, 1, kLineScale, kCyan,
-              st.rearmAtFarp ? EDF_TR(L"前线 FARP 维修与补给中... %.0f%%") : EDF_TR(L"后方机场装填与维修中... %.0f%%"),
+              st.rearmAtFarp ? EDF_TR(L"前线 FARP 维修与补给中... %.0f%%") : EDF_TR(L"前线机场装填与维修中... %.0f%%"),
               st.rearmProgress * 100.0f);
     }
 
@@ -249,15 +262,15 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
         Rect(drawer, ctx, bx - 10.0f * s, by - 26.0f * s, bx + bw + 10.0f * s, by + bh + 8.0f * s, kPanel);
         Bar(drawer, ctx, bx, by, bw, bh, st.farpTransferProgress, st.farpTransferProgress, kGreen, s);
         Label(text, lines, at, width * 0.5f, by - 20.0f * s, 1, kLineScale, kGreen,
-              EDF_TR(L"前线 FARP 转运回后方机场... %.0f%%"), st.farpTransferProgress * 100.0f);
+              EDF_TR(L"前线 FARP 转运回前线机场... %.0f%%"), st.farpTransferProgress * 100.0f);
     } else if (st.alive && st.onFoot && !st.inAirfield) {
         const float py = height * 0.84f;
         if (st.inFarp) {
             Label(text, lines, at, width * 0.5f, py, 1, kLineScale * 0.92f, kGreen,
-                  EDF_TR(L"[F8] 从前线 FARP 转运回后方机场   |   [F7] 呼叫后方搜救直升机"));
+                  EDF_TR(L"[F8] 从前线 FARP 转运回前线机场   |   [F7] 呼叫搜救直升机"));
         } else if (st.csarPhase == CsarPhase::idle) {
             Label(text, lines, at, width * 0.5f, py, 1, kLineScale * 0.92f, kAmber,
-                  EDF_TR(L"[F7] 呼叫后方搜救直升机接回机场（也可由队友直升机接应或前往前线 FARP）"));
+                  EDF_TR(L"[F7] 呼叫搜救直升机接回机场（也可由队友直升机接应或前往前线 FARP）"));
         }
     }
 

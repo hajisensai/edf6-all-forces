@@ -25,13 +25,15 @@ def build(game, glb, dds, out, ac8=None):
 
 
 def add_fleet(game, files):
+    import allforces_launch
     import sgo
     import steel_tide
 
     if sgo.read(files[f'OBJECT/{mission.OBJECT}.SGO'])[1].get('edf6vc_airlift') != 3:
         raise ValueError('Steel Tide requires the six-aircraft airlift with working drone hangars')
     battle = steel_tide.build(game)
-    files.update(steel_tide.private_map(game))
+    source = Path(allforces_launch.plugins_dir(game.root)).parent / 'MAP'
+    files.update(steel_tide.private_map(game, source))
     for path, src in zip(mission.FLEET, (steel_tide.ca.SCRIPT, steel_tide.ca.POINTS)):
         files[path] = battle[src]
 
