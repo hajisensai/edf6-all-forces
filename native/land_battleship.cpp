@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <type_traits>
 
 namespace {
 unsigned char* image=nullptr;
@@ -22,6 +23,7 @@ constexpr std::size_t kPartAssignment=0x4C75FB;
 constexpr std::size_t kSetTeam=0x54EE70;
 constexpr std::size_t kPartOwner=0x5C8;
 constexpr std::size_t kMovingFortress=0x17C6900;
+constexpr std::size_t kCoreOpen=0xE68;
 constexpr std::size_t kFindKey=0x528A0;
 constexpr int kFriendly=2;
 using SetTeamFn=bool(__fastcall*)(void*,int,bool);
@@ -180,6 +182,7 @@ void FitAxle(unsigned char* physics,const unsigned char* world,const float* pare
 struct Drop {
     unsigned char* owner{};
     unsigned first{};
+    unsigned last{};
     float base[16]{};
     int bones[47]{};
     int lids[12]{};
@@ -189,7 +192,20 @@ struct Drop {
     unsigned deckTick{};
     bool ready{};
     unsigned char* records{};
-} drop;
+};
+
+// One animation clock and one set of cached bone indices per live hull. Never
+// follow an old owner pointer: tick and owner are only identity information.
+Drop fleet[3]{};
+Drop& HullDrop(unsigned char* owner,unsigned tick) noexcept {
+    Drop* oldest=&fleet[0];
+    for(auto& state:fleet) {
+        if(state.owner==owner)return state;
+        if(!state.owner || (oldest->owner && tick-state.last>tick-oldest->last))oldest=&state;
+    }
+    *oldest={};
+    return *oldest;
+}
 
 // Only CreateFriend's map-point lookup. The script still owns object creation,
 // team, network registration and pilot assignment, as for ordinary aircraft.
@@ -198,13 +214,25 @@ using PointFn=bool(__fastcall*)(void*,float*,const std::wstring*);
 bool __fastcall DeckPoint(void* map,float* pose,const std::wstring* name) {
     const auto lookup=reinterpret_cast<PointFn>(image+kPointMatrix);
     if(!lookup(map,pose,name))return false;
-    if(!drop.ready || name->size()!=6 || name->compare(0,5,L"LS_U0")!=0)return true;
+    if(name->size()!=6 || name->compare(0,4,L"LS_U")!=0)return true;
+    const int lane=(*name)[4]-L'0';
     const int slot=(*name)[5]-L'0';
-    if(slot<0 || slot>=6 || drop.released[slot] || drop.lifts[slot]<0)return true;
+    if(lane<0 || lane>2 || slot<0 || slot>=6)return true;
     const auto physics=edf::At<unsigned char*>(image,kPhysics);
-    if(!physics || edf::At<unsigned>(physics,0xCE0)-drop.deckTick>2u)return true;
-    std::memcpy(pose,drop.deck[slot],sizeof(drop.deck[slot]));
-    drop.released[slot]=true;
+    if(!physics)return true;
+    const unsigned tick=edf::At<unsigned>(physics,0xCE0);
+    // Match the mission point to the actual drop site, independent of the
+    // order of network creation. The solo LS_U0x points use the same rule.
+    Drop* best=nullptr;
+    float distance=150.f;
+    for(auto& state:fleet) {
+        if(!state.ready || tick-state.deckTick>2u || state.released[slot] || state.lifts[slot]<0)continue;
+        const float d=std::hypot(pose[12]-state.base[12],pose[14]-state.base[14]);
+        if(d<distance){best=&state;distance=d;}
+    }
+    if(!best)return true;
+    std::memcpy(pose,best->deck[slot],sizeof(best->deck[slot]));
+    best->released[slot]=true;
     return true;
 }
 
@@ -228,7 +256,7 @@ void TransformBone(unsigned char* records,int index,const float* base,const floa
     edf::Put<int>(rec,8,1);
 }
 
-void Hangar(unsigned char* records,float t) {
+void Hangar(Drop& drop,unsigned char* records,float t) {
     drop.ready=false;
     if(drop.lifts[0]<0)return;
     const auto parent=edf::At<std::uint32_t>(records+drop.lifts[0]*kStride,0x10);
@@ -263,7 +291,7 @@ void Hangar(unsigned char* records,float t) {
     }
 }
 
-void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float* m,
+void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,const float* m,
              float t,const landship::Flight& f) {
     using Index=int(__fastcall*)(void*,const std::wstring*);
     if(records!=drop.records) {
@@ -278,7 +306,7 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
             L"ls_prop_3_1",L"ls_prop_3_2",L"ls_prop_3_3",L"ls_prop_3_4",
             L"ls_prop_4_1",L"ls_prop_4_2",L"ls_prop_4_3",L"ls_prop_4_4",
             L"ls_prop_5_1",L"ls_prop_5_2",L"ls_prop_5_3",L"ls_prop_5_4"};
-        static_assert(std::size(names)==std::size(drop.bones));
+        static_assert(std::size(names)==std::extent_v<decltype(Drop::bones)>);
         for(int i=0;i<47;++i) {
             const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&names[i]);
             drop.bones[i]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
@@ -296,7 +324,7 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
         }
         drop.records=records;
     }
-    Hangar(records,t);
+    Hangar(drop,records,t);
     for(int i=0;i<47;++i) {
         float local[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         const float* base=m;
@@ -365,15 +393,19 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
     const bool flying=active && reinterpret_cast<KeyFn>(image+kFindKey)(owner+0xA0,L"edf6vc_airlift");
     float t=0.f;
     landship::Flight flight{};
+    Drop* current=nullptr;
     if(flying) {
         const auto tick=edf::At<unsigned>(physics,0xCE0);
-        if(drop.owner!=owner || tick<drop.first) {
+        auto& drop=HullDrop(owner,tick);
+        current=&drop;
+        if(drop.owner!=owner || tick<drop.last) {
             drop={};
             drop.owner=owner;drop.first=tick;
             std::memcpy(drop.base,m,sizeof(drop.base));
             const float norm=std::hypot(m[8],m[10]);
             if(norm>.001f)SetSlope(drop.base,m[10]/norm,m[8]/norm,0.f,0.f);
         }
+        drop.last=tick;
         t=static_cast<float>(tick-drop.first)/60.f;
         flight=landship::sample(t);
         if(t<=landship::touchdown+.05f) {
@@ -397,11 +429,17 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
     } else if(active)GroundHull(physics,world,m);
     reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kPose)(skeleton,m);
     if(!active)return;
+    // Native MovingFortress only accepts hits on the core while the enemy
+    // drop hatch is open. The marked friendly ship has an exposed bridge
+    // instead, and never owns an enemy generator. Keep the game's own team,
+    // hit-part, HP and death checks, including for the first ship to land.
+    if(edf::At<int>(owner,edf::kTeam)==kFriendly && (!flying || t>=landship::touchdown))
+        edf::Put<unsigned char>(owner,kCoreOpen,1);
     auto* records=edf::At<unsigned char*>(skeleton,0x10);
     const auto count=edf::At<std::size_t>(skeleton,0x20);
     if(!records || count>256 || !edf::Readable(records,count*kStride,true))return;
     if(flying) {
-        Visuals(skeleton,records,count,m,t,flight);
+        Visuals(*current,skeleton,records,count,m,t,flight);
         if(t<landship::touchdown-.15f)return;
     }
     using IndexFn=int(__fastcall*)(void*,const std::wstring*);
@@ -418,7 +456,7 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
     }
 }
 void __fastcall BeginHull(unsigned char* skeleton,float* m) {
-    if(drop.owner==skeleton-kSkeleton)drop={};
+    for(auto& drop:fleet)if(drop.owner==skeleton-kSkeleton)drop={};
     PlaceHull(skeleton,m);
 }
 } // namespace
@@ -427,7 +465,7 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     info->infoVersion=PluginInfo::MaxInfoVer;
     info->name="EDF6 Land Battleship Support";
-    info->version=PLUG_VER(1,5,0,0);
+    info->version=PLUG_VER(1,6,0,0);
     image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
     constexpr unsigned char assignment[]={0xBA,0x01,0x00,0x00,0x00,0x48,0x8B,0xCE};
     if(!image || std::memcmp(image+kPartAssignment-sizeof(assignment),assignment,sizeof(assignment)))return false;

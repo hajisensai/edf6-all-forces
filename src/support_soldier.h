@@ -52,6 +52,10 @@ bool ApplySupportSoldierSpawn(const float* worldMatrix,bool leader,const unsigne
 bool ApplySupportSoldierResource(const float* worldMatrix,std::uint32_t resource,const unsigned char* nativeNetId32,
                                  bool local,ObjRef* out,const wchar_t* look=nullptr,std::uint64_t weapon=0,
                                  std::uint64_t offhand=0) noexcept;
+// Reserved for the mission crew registry. These passengers must not use
+// the slots that belong to players' own support calls.
+bool ApplyMissionCrewSoldier(const float* matrix,std::uint32_t resource,const unsigned char* id,ObjRef* out,
+                             const wchar_t* look,std::uint64_t weapon,std::uint64_t offhand) noexcept;
 // The same, but an ID-bearing soldier is not registered yet: the caller seats it first (a crew made aboard an aircraft
 // in the air) and then registers it with RegisterSupportObject(soldier, id); on failure it deletes it.
 bool CreateSupportSoldierUnregistered(const float* worldMatrix,std::uint32_t resource,const unsigned char* nativeNetId32,

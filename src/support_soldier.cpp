@@ -1,4 +1,5 @@
 #include "support_soldier.h"
+#include "mission_crew_radar.h"
 #include "preload_set.h"
 #include "support_call.h"
 #include "memory.h"
@@ -130,9 +131,17 @@ void RecordFault(SupportSpawnFailure cause) noexcept {
     faulted=true;failure=firstFault;
 }
 // `armed`: it carries a player weapon (npc_tier.h): the player's attack coefficient (CoefHook), not the difficulty's.
-struct Owned { ObjRef ref; unsigned epoch=0; bool held=false; bool armed=false; };
-constexpr unsigned kOwnedLimit=96;
-Owned owned[kOwnedLimit]{};
+struct Owned { ObjRef ref; unsigned epoch=0; bool held=false; bool armed=false; bool missionCrew=false; };
+// Mission seats are accounted by the deployment registry. A large formation
+// must never consume the player's separate allotment of support soldiers.
+constexpr unsigned kSupportLimit=96;
+constexpr unsigned kOwnedLimit=kSupportLimit+crewradar::kMost;
+struct OwnedTable {
+    Owned slots[kOwnedLimit]{};
+    unsigned used=0;
+    Owned* begin() noexcept {return slots;}
+    Owned* end() noexcept {return slots+used;}
+} owned;
 unsigned epoch=0;
 
 void ReleaseWeak(Owned& entry) noexcept {
@@ -143,12 +152,18 @@ void ReleaseWeak(Owned& entry) noexcept {
 bool Live(const Owned& entry) noexcept {
     return objref::Exists(entry.ref);   // dead or not: a fallen soldier stays its entry's until it leaves the scene
 }
-Owned* FreeEntry() noexcept {
+Owned* FreeEntry(bool missionCrew) noexcept {
+    unsigned count=0;
+    Owned* free=nullptr;
     for(auto& entry:owned) {
         if(entry.ref && !Live(entry))ReleaseWeak(entry);
-        if(!entry.ref)return &entry;
+        if(!entry.ref) {
+            if(!free)free=&entry;
+        } else if(entry.missionCrew==missionCrew)++count;
     }
-    return nullptr;
+    if(count>=(missionCrew ? crewradar::kMost : kSupportLimit))return nullptr;
+    if(free)return free;
+    return owned.used<kOwnedLimit ? &owned.slots[owned.used++] : nullptr;
 }
 void* __fastcall LoadWeaponHook(void* human,const MsvcWide* path,const void* stars) noexcept {
     if(!arming.on || (arming.applied && human!=arming.human) || arming.applied>=(arming.second ? 2 : 1))
@@ -212,7 +227,8 @@ int SpawnFault(const char* stage,const EXCEPTION_POINTERS* error,const float* re
 // `weapon`: a player weapon it carries (npctier::PackArms, its kind's; support_net.h Unit::arms), 0: the template's.
 // `offhand`: a Fencer's second hand (Unit::offhand, npctier::UnpackHand) in place of its AI shield, 0: the shield.
 bool Spawn(const float* matrix,std::uint32_t resource,ObjRef* out,const unsigned char* netId=nullptr,bool local=false,
-           bool registerNow=true,const wchar_t* look=nullptr,std::uint64_t weapon=0,std::uint64_t offhand=0) noexcept {
+           bool registerNow=true,const wchar_t* look=nullptr,std::uint64_t weapon=0,std::uint64_t offhand=0,
+           bool missionCrew=false) noexcept {
     *out=ObjRef{};
     if(!Gate(netId!=nullptr,local))return false;
     const wchar_t* const body=Body(resource) && look ? look : Body(resource);
@@ -246,7 +262,7 @@ bool Spawn(const float* matrix,std::uint32_t resource,ObjRef* out,const unsigned
         failure=SupportSpawnFailure::onlineReplication;return false;
     }
     if(!Matrix(matrix)){failure=SupportSpawnFailure::transform;return false;}
-    Owned* entry=FreeEntry();
+    Owned* entry=FreeEntry(missionCrew);
     if(!entry){failure=SupportSpawnFailure::capacity;return false;}
     unsigned char* soldier=nullptr;
     const char* volatile stage="create";
@@ -281,7 +297,7 @@ bool Spawn(const float* matrix,std::uint32_t resource,ObjRef* out,const unsigned
         }
         // Retain only the weak count. The scene manager owns the actual soldier, exactly as CreateFriend.
         objref::Retain(ctrl);
-        *entry=Owned{ObjRef::Of(soldier),epoch,true,carried.on};
+        *entry=Owned{ObjRef::Of(soldier),epoch,true,carried.on,missionCrew};
         stage="team";
         team(soldier,2,true);
         stage="level";
@@ -387,6 +403,7 @@ void ResetSupportSoldiers() noexcept {
     preloaded=false;missionManager=nullptr;++epoch;
     // Mission teardown owns deletion. Release retained weak blocks only; no call into a previous scene.
     for(auto& entry:owned)ReleaseWeak(entry);
+    owned.used=0;
 }
 void PreloadSupportSoldiers() noexcept {
     using namespace support_native;
@@ -465,6 +482,11 @@ bool ApplySupportSoldierResource(const float* matrix,std::uint32_t resource,cons
                                  const wchar_t* look,std::uint64_t weapon,std::uint64_t offhand) noexcept {
     if(!out)return false;
     return support_native::Spawn(matrix,resource,out,id,local && !id,true,look,weapon,offhand);
+}
+bool ApplyMissionCrewSoldier(const float* matrix,std::uint32_t resource,const unsigned char* id,ObjRef* out,
+                             const wchar_t* look,std::uint64_t weapon,std::uint64_t offhand) noexcept {
+    if(!out)return false;
+    return support_native::Spawn(matrix,resource,out,id,false,true,look,weapon,offhand,true);
 }
 bool CreateSupportSoldierUnregistered(const float* matrix,std::uint32_t resource,const unsigned char* id,bool local,ObjRef* out,
                                       const wchar_t* look,std::uint64_t weapon,std::uint64_t offhand) noexcept {

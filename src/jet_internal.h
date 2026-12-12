@@ -714,7 +714,9 @@ struct Jet {
     jetescort::Track escortTrack{};
     unsigned char* Vehicle() const noexcept { return static_cast<unsigned char*>(const_cast<void*>(ref.obj)); }
 };
-constexpr int kMaxJets=64,kPatrolRings=6;
+// Two airborne carriers, their two complements, the deck drones and both
+// flights of mission aircraft can coexist with player support calls.
+constexpr int kMaxJets=128,kPatrolRings=6;
 extern Jet jets[kMaxJets];
 inline const Kind& KindOf(const Jet& j) noexcept { return KindOf(j.role); }
 // The plugin's drones (drone, blast, doll): no one sits in them. One the plugin launched (Launch: a carrier's, the

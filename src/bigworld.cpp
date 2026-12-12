@@ -125,6 +125,21 @@ bool MoveAreaBox(float* lo,float* hi) noexcept {
     return std::isfinite(lo[0]) && std::isfinite(hi[0]) && std::isfinite(lo[2]) && std::isfinite(hi[2]) && lo[0]<hi[0] && lo[2]<hi[2];
 }
 
+bool EnsureMoveArea(float minHalf) noexcept {
+    float lo[3],hi[3];
+    if(!MoveAreaBox(lo,hi) || !std::isfinite(lo[1]) || !std::isfinite(hi[1]) || lo[1]>=hi[1])return false;
+    const float x=(hi[0]-lo[0])*0.5f,z=(hi[2]-lo[2])*0.5f;
+    if(x>=minHalf && z>=minHalf)return true;
+    if(!Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return false;
+    // The singleton points at the second vtable, eight bytes into the manager.
+    auto* const p=At<unsigned char*>(image,kMoveArea);
+    if(!p || !Readable(p-8,kMoveMax+16,true))return false;
+    alignas(16) float box[8]={(lo[0]+hi[0])*0.5f,(lo[1]+hi[1])*0.5f,(lo[2]+hi[2])*0.5f,1.0f,
+                              x<minHalf?minHalf:x,(hi[1]-lo[1])*0.5f,z<minHalf?minHalf:z,0.0f};
+    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(p-8,box);
+    return true;
+}
+
 void WidenMoveArea() noexcept {
     const float want=Cfg().bigWorld-kMoveMargin;
     if(!(want>1000.0f) || !Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return;

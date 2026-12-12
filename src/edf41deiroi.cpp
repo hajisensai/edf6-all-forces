@@ -25,6 +25,28 @@ constexpr unsigned char kRayBytes[8]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C};
 using RayFn=void(__fastcall*)(void*,const float*,char*);
 char hitMarker;
 
+// A Deiroi foot receives Havok events even after a contact has lost its
+// manifold. The stock callback checks the cache pointer only *after* reading
+// the cache's property offset. A detached pair has no contact to change.
+constexpr unsigned kFootContact=0x328280;
+constexpr unsigned char kFootHead[]={0x80,0xB9,0x39,0x06,0,0,0,0x74,0x2E};
+constexpr unsigned char kFootCache[]={0x49,0x8B,0x50,0x20,0x0F,0xB7,0x4A,0x28};
+using FootContactFn=void(__fastcall*)(const unsigned char*,void*,const unsigned char*);
+void __fastcall FootContact(const unsigned char* foot,void* context,const unsigned char* event) noexcept {
+    if(!foot[0x639] || !event || !At<const void*>(event,0x20))return;
+    // The replaced prefix was only the foot's enable test. The continuation
+    // starts with the cache load, with the original three arguments intact.
+    reinterpret_cast<FootContactFn>(image+kFootContact+sizeof(kFootHead))(foot,context,event);
+}
+
+bool InstallFootContact() noexcept {
+    auto* site=image+kFootContact;
+    if(!Matches(kFootContact,kFootHead,sizeof(kFootHead)) ||
+       !Matches(kFootContact+sizeof(kFootHead),kFootCache,sizeof(kFootCache)))return false;
+    auto* thunk=AllocateNearThunk(site,reinterpret_cast<void*>(&FootContact));
+    return thunk && edf::RedirectToThunk(site,kFootHead,sizeof(kFootHead),thunk,edf::Branch::kJump);
+}
+
 void __fastcall FallRay(void* world,const float* in,char* out) {
     if(world) { reinterpret_cast<RayFn>(image+kWorldRay)(world,in,out); return; }
     if(!in || !out || !Readable(in,32) || !Readable(out,0x58))return;
@@ -47,6 +69,8 @@ void __fastcall FallRay(void* world,const float* in,char* out) {
 }  // namespace
 
 bool InstallEdf41Deiroi() noexcept {
+    const bool foot=InstallFootContact();
+    Log("EDF41DEIROI contact cache validation=%d",foot ? 1 : 0);
     if(!Readable(image+kCallSite-2,7) || std::memcmp(image+kCallSite-2,kSiteBytes,7)!=0 || !Readable(image+kWorldRay,8)
        || std::memcmp(image+kWorldRay,kRayBytes,8)!=0) {
         Log("EDF41DEIROI the falling state's ray call is not what this was written for: not hooked");
@@ -55,6 +79,6 @@ bool InstallEdf41Deiroi() noexcept {
     bool changed=false;
     const bool ok=RedirectCall(image+kCallSite,image+kWorldRay,reinterpret_cast<void*>(&FallRay),changed);
     Log("EDF41DEIROI falling Deiroi's null-world landing ray %s",ok ? "redirected to the map ray" : "NOT hooked");
-    return ok;
+    return ok && foot;
 }
 }  // namespace crew

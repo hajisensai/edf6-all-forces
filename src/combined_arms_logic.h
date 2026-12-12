@@ -20,8 +20,8 @@ constexpr int kMaxMembers = 8;
 
 // --- Battlefield geometry on IG_HEIGEN601 (matches tools/combined_arms_mission.py) ---
 // Map extents displayed on the pre-deployment tactical minimap (world X, Z in metres).
-constexpr float kMapMinX = -1500.0f, kMapMaxX = 1500.0f;
-constexpr float kMapMinZ = -1550.0f, kMapMaxZ = 1250.0f;
+constexpr float kMapMinX = -2100.0f, kMapMaxX = 2100.0f;
+constexpr float kMapMinZ = -2100.0f, kMapMaxZ = 2100.0f;
 
 // Rear Airfield: runway along z = -1240 (x in [-400, +400]), apron along z = -1320.
 constexpr float kAirfieldMinX = -440.0f, kAirfieldMaxX = 440.0f;
@@ -137,6 +137,12 @@ inline MinimapLayout ComputeLayout(float screenW, float screenH, float s) noexce
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
         const SpawnPoint sp = DeployPoint(static_cast<Role>(i), 0);
         WorldToMap(L.map, sp.x, sp.z, &L.pinX[i], &L.pinY[i]);
+        // The two gunship seats are only 18 m apart in the world. Fan out
+        // the pick targets without changing anyone's actual boarding point.
+        const float spread = (L.map.x1 - L.map.x0) * 0.16f;
+        L.pinX[i] = (L.map.x0 + L.map.x1) * 0.5f +
+                    (i < 2 ? 0.5f - static_cast<float>(i) : 3.5f - static_cast<float>(i)) * spread;
+        if (i >= 2) L.pinY[i] += 2.2f * L.pinRadius;
     }
     return L;
 }

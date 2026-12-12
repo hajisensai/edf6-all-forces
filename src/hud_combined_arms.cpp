@@ -67,7 +67,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     FrameBox(drawer, ctx, L.panel, 2.0f * s, kCyan);
 
     Label(text, lines, at, L.panel.x0 + 20.0f * s, L.panel.y0 + 14.0f * s, 0, kTitleScale, kTitle,
-          EDF_TR(L"空地联合：平原激战 — 开局战术部署小地图"));
+          EDF_TR(L"选择出击编队"));
     Label(text, lines, at, L.panel.x1 - 20.0f * s, L.panel.y0 + 18.0f * s, 2, kLineScale * 0.92f, kCaMuted,
           st.online ? EDF_TR(L"点击地图节点或右侧卡片选择编队（1-6 键），全员确认后出击")
                     : EDF_TR(L"点击地图节点或右侧卡片选择编队（1-6 键），按 Enter / 点击确认出击"));
@@ -86,11 +86,20 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     // 1. Enemy Frontline zone (north plain)
     float ex0, ey0, ex1, ey1;
-    WorldToMap(L.map, 700.0f, 1000.0f, &ex0, &ey0);
-    WorldToMap(L.map, -700.0f, 180.0f, &ex1, &ey1);
+    WorldToMap(L.map, 1500.0f, 1550.0f, &ex0, &ey0);
+    WorldToMap(L.map, -1500.0f, 180.0f, &ex1, &ey1);
     Rect(drawer, ctx, ex0, ey0, ex1, ey1, kEnemyZone);
     FrameBox(drawer, ctx, {ex0, ey0, ex1, ey1}, 1.5f * s, kDown);
     Label(text, lines, at, (ex0 + ex1) * 0.5f, ey0 + 10.0f * s, 1, kLineScale * 0.95f, kDown, EDF_TR(L"中央平原主战场（敌军推进方向）"));
+
+    for (float lane : {-940.0f, 0.0f, 940.0f}) {
+        float x, y, tx, ty;
+        WorldToMap(L.map, lane, 340.0f, &x, &y);
+        WorldToMap(L.map, lane, 1130.0f, &tx, &ty);
+        Seg(drawer, ctx, x, y, tx, ty, 2.0f * s, kCyan);
+        for (float side : {-1.0f, 1.0f})
+            Seg(drawer, ctx, tx, ty, tx + side * 8.0f * s, ty + 12.0f * s, 2.0f * s, kCyan);
+    }
 
     // 2. Forward Staging / FARP zone
     float fx0, fy0, fx1, fy1;

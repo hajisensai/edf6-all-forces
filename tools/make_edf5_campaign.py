@@ -722,7 +722,8 @@ def pack_image(game: rootcpk.Game, rows: list[dict], kind: str = OFFLINE) -> byt
     return mdb.rab_write(rab)
 
 
-def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dict | None = None) -> list[dict]:
+def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dict | None = None,
+               fleet: dict | None = None) -> list[dict]:
     """The test range pack's rows: RANGE_ROW, then the PvP presets (PVP_ROWS), with RANGE_LIKE's music, progress and
     flags as the game has them."""
     table = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
@@ -730,7 +731,11 @@ def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dic
     if like is None:
         raise Refused(f'原版离线任务列表里没有 {RANGE_LIKE}：不知道测试场这一关按什么取参数。')
     # stable: every install since the range had a pack (2026-10-09) has had this one row
-    combined = combined_arms_mission.row()
+    if fleet:
+        import steel_tide
+        combined = steel_tide.row(fleet)
+    else:
+        combined = combined_arms_mission.row()
     extra = tuple(row for row in (district, battleship) if row)
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
              'stable': row not in (combined, *extra)}
@@ -874,7 +879,9 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     if empty:
         raise Refused(f'没有可安装的任务：{", ".join(empty)}（不写入空任务包）。')
     district = mushroom_mission.row(root) if test_range else None
-    by_pack[RANGE.group] = range_rows(game, district, land_battleship_mission.row(root)) if test_range else []
+    battleship = land_battleship_mission.row(root) if test_range else None
+    fleet = land_battleship_mission.fleet_files(root, battleship)
+    by_pack[RANGE.group] = range_rows(game, district, battleship, fleet) if test_range else []
     for p41 in PACKS41:
         by_pack[p41.pack.group] = [r for r in p['rows'] if r['group'] == p41.pack.group]
     with41 = [p41 for p41 in PACKS41 if campaign and any(available(r) for r in by_pack[p41.pack.group])]
@@ -893,7 +900,9 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
         for r in by_pack[p41.pack.group]:
             for name in r['files'] if available(r) else ():   # a placeholder's mission is not installed
                 out[f'MISSION/{p41.folder}/{r["path"]}/{name}'] = edf41_script(r['path'], name, p41.data)
-    if test_range:
+    if fleet:
+        out.update(fleet)
+    elif test_range:
         out[combined_arms_mission.SCRIPT] = combined_arms_mission.mission_script()
         out[combined_arms_mission.POINTS] = combined_arms_mission.mission_rmpa()
     if district:
@@ -1199,7 +1208,7 @@ def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = N
     return paths
 
 
-def refresh_range(root: str, *, preserve_scenarios: bool = False) -> list[str]:
+def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combined: bool = False) -> list[str]:
     """Rebuild only an installed range's menu and section of packs.ini. Other mission packs keep their own files."""
     if not range_installed(root):
         raise Refused('尚未安装测试场任务包。请先通过安装器安装测试场。')
@@ -1210,8 +1219,10 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False) -> list[str]:
     game = rootcpk.Game(root)
     district = (mushroom_mission.row(root, keep_installed_terrain=True)
                 if preserve_scenarios else mushroom_mission.row(root))
-    rows = range_rows(game, district, land_battleship_mission.row(root))
-    scenario_files = {combined_arms_mission.SCRIPT: combined_arms_mission.mission_script(),
+    battleship = land_battleship_mission.row(root)
+    fleet = land_battleship_mission.fleet_files(root, battleship)
+    rows = range_rows(game, district, battleship, fleet)
+    scenario_files = fleet or {combined_arms_mission.SCRIPT: combined_arms_mission.mission_script(),
                       combined_arms_mission.POINTS: combined_arms_mission.mission_rmpa()}
     if district:
         scenario_files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
@@ -1229,6 +1240,8 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False) -> list[str]:
                 data = on_disk(root, path)
                 if not ours(manifest['files'][path], data):
                     raise Refused(f'现有关卡文件有改动，已取消更新：{path}')
+                if row['key'] == combined_arms_mission.KEY and (replace_combined or fleet):
+                    continue
                 scenario_files[path] = data
                 row['sha'][name] = modfiles.sha256(data)
     legacy = legacy_layouts(root, manifest, (RANGE,), {RANGE.group: rows})
