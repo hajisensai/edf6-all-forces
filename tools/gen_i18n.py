@@ -12,7 +12,8 @@
   python tools/gen_i18n.py --check          exit 1 when a written file is stale, a C++ msgid has no English, a translation's
                                             printf conversions differ from its msgid's, or two msgids share a hash; reports
                                             (not fails) stale pack entries and the other languages' coverage (CI)
-  python tools/gen_i18n.py --missing en     list the C++ msgids the pack lacks (file:line and text)
+  python tools/gen_i18n.py --missing en     list missing C++ translations (installer English stays inline)
+  python tools/gen_i18n.py --missing ja     list missing C++ and installer translations (file:line and text)
   python tools/gen_i18n.py --add en F.json  merge F.json's {"msgid": "text"} into i18n/en.json (sorted), then regenerate
 """
 from __future__ import annotations
@@ -542,16 +543,23 @@ def check() -> int:
     return 1 if failed else 0
 
 
+def missing_entries(code: str, pack: dict[str, str], cpp: list[Msgid], py: list[tuple[Msgid, str]]) -> list[Msgid]:
+    # English installer text comes from tr() itself. A shared C++ key still needs its catalog entry.
+    candidates = cpp if code == 'en' else cpp + [m for m, _ in py]
+    absent: dict[str, Msgid] = {}
+    for m in candidates:
+        if not pack.get(m.text):
+            absent.setdefault(m.text, m)
+    return list(absent.values())
+
+
 def missing(code: str) -> int:
     langs, found, _msgids, packs = gather()
     if code not in langs.packs():
         raise SystemExit(f'--missing {code}: one of {", ".join(langs.packs())}')
-    seen = set()
-    py, _ = collect_py()
-    for m in found + [m for m, _ in py]:
-        if m.text not in packs[code] and m.text not in seen:
-            seen.add(m.text)
-            print(f'{m.path}:{m.line}\t{json.dumps(m.text, ensure_ascii=False)}')
+    py = collect_py()[0] if code != 'en' else []
+    for m in missing_entries(code, packs[code], found, py):
+        print(f'{m.path}:{m.line}\t{json.dumps(m.text, ensure_ascii=False)}')
     return 0
 
 

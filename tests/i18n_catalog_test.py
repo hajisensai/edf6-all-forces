@@ -65,6 +65,14 @@ check(g.conversions('%-5.1f %03d %hs %llu') == ['f', 'd', 'hs', 'llu'], 'flags, 
 check(g.conversions('%ls %d') != g.conversions('%d %ls'), 'order matters')
 check(g.fields('写入 {path}（{n} 个）{{x}}') == ['{n}', '{path}'], 'Python format fields')
 
+# --missing uses the installer catalog except for inline English. Shared keys are reported once.
+cpp_key = g.Msgid('支援', 'x.cpp', 1)
+py_key = g.Msgid('安装', 'x.py', 2)
+py_calls = [(py_key, 'Install'), (g.Msgid('支援', 'x.py', 3), 'Support')]
+check(g.missing_entries('en', {}, [cpp_key], py_calls) == [cpp_key], 'inline English excludes only Python-only keys')
+check(g.missing_entries('ja', {}, [cpp_key], py_calls) == [cpp_key, py_key], 'missing installer and plugin keys')
+check(g.missing_entries('ja', {'安装': 'インストール'}, [], py_calls) == [py_calls[1][0]], 'translated keys omitted')
+
 # The languages.
 langs = g.load_languages()
 check(langs.languages[langs.index(langs.source)].code == 'zh-CN', 'the source language')
