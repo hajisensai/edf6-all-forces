@@ -64,7 +64,7 @@ import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 import sk_map  # noqa: E402
 import terrain_check  # noqa: E402
-from modfiles import load_json, sha256, sha256_file  # noqa: E402
+from modfiles import load_json, sha256  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
 VERSION = 7           # raise when a converter's output changes: installed maps are converted again
@@ -280,9 +280,8 @@ def _current(led: ledger.Ledger, stamp: dict, name: str, source: dict[str, list[
     # Only the final pass checks their geometry receipt. A standalone install must bake its own.
     if not defer_navigation and entry.get('navigation_deferred'):
         return False
-    mine = set(led.owned_by(OWNER))
     required = files_of(name, include_navigation=not defer_navigation) + entry.get('material_shaders', [])
-    return all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT for rel in required)
+    return all(OWNER in led.owners(rel) and led.state(rel) == ledger.CURRENT for rel in required)
 
 
 NO_EDF41 = '没有找到 EDF4.1 也没有 EDF4.1 素材包（需要其中之一才能转换它的地图）'
@@ -420,7 +419,7 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print, *
         material_shaders = sorted(rel for rel in files if rel.startswith('SHADER/'))
         wanted.update(ledger.key(rel) for rel in material_shaders)
         for rel, data in files.items():
-            if ledger.key(rel) in set(led.owned_by(OWNER)) and sha256_file(led.disk(rel)) == sha256(data):
+            if OWNER in led.owners(rel) and ledger.disk_sha(led.mods, led.disk(rel)) == sha256(data):
                 continue
             led.put(OWNER, rel, data, written=written)
         del files

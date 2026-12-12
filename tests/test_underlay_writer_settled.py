@@ -41,6 +41,9 @@ class Files(Mapping[str, bytes]):
         self.read.append(rel)
         return self.data[rel]
 
+    def for_install(self, rel: str) -> bytes:
+        return self[rel]
+
     def __iter__(self) -> Iterator[str]:
         return iter(self.data)
 

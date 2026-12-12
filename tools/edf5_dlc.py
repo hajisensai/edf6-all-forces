@@ -383,6 +383,27 @@ class Files(Mapping[str, bytes]):
             self._e6 = Edf6(self.root)
         return assemble(rel, self.reg['files'][rel], self._e6, self.reg['blobs'])
 
+    def for_install(self, rel: str) -> bytes:
+        """Only cache generated Havok conversions. Raw game files and donor archives stay local.
+        The packaged registry already pins every output byte, independent of a particular PC or release."""
+        import prebuilt
+        if rel not in self.rels:
+            raise KeyError(rel)
+        entry = self.reg['files'][rel]
+        if entry['kind'] != 'havok' or not rel.startswith('MAP/') or not rel.endswith('.MAD') or not prebuilt.enabled():
+            return self[rel]
+        group = 'edf5dlc/' + rel
+        key = sha256((group + ':' + entry['sha']).encode('ascii'))
+        expected = (rel, entry['sha'], entry['size'])
+        fetched = prebuilt.fetch(group, key, expected=expected)
+        if fetched is not None:
+            print(f'  [prebuilt] {rel} ({len(fetched[rel])} bytes)')
+            return fetched[rel]
+        data = self[rel]  # assemble verifies the final bytes against entry['sha']
+        if prebuilt.seeding() and prebuilt.upload(group, key, {rel: data}) is False:
+            prebuilt.seed_failed('edf5dlc', rel)
+        return data
+
     def __iter__(self) -> Iterator[str]:
         return iter(self.rels)
 
@@ -413,7 +434,7 @@ def install(root: str, files: Files, underlaid: Underlaid | None = None) -> list
     for rel in files:
         if _in_place(led, rel, files.sha(rel), over):
             continue
-        led.put(OWNER, rel, files[rel], written=paths)
+        led.put(OWNER, rel, files.for_install(rel), written=paths)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 
