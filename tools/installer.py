@@ -1406,10 +1406,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
             print(tr('写入', 'Writing'), path)
     else:
         make_bigmap.set_big_world(game, make_bigmap.world_half(1))
-    for group, files in (('jets', jets), ('sub', sub), ('katyusha', katyusha), ('artillery', artillery),
-                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('dolls', dolls), ('proteus', proteus), ('optics', optics),
-                         ('zwclass', zwclass), ('airraider', airraider), ('zwvehicle', zwvehicle)):
-        if files is not None:
+    # Record the same groups build_assets processed, including downloaded groups. A second hand-written
+    # list used to miss real_jets, rebuilding every support aircraft even when the files were up to date.
+    # The big map has a (MAC, pieces) result, converted to its on-disk paths below.
+    for group, files in built.items():
+        if group != 'bigmap' and files is not None:
             cache.record(group, files)
     if bigmap is not None:
         mac, pieces = bigmap
