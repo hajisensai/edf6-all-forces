@@ -64,7 +64,8 @@ jobs:
           call tools\msvc-x64-env.cmd
           if errorlevel 1 exit /b 1
           cmake --build build --target offline_checks
-          if errorlevel 1 exit /b 1
+          rem A failed link can return -1, which cmd's "if errorlevel 1" misses.
+          if not "%ERRORLEVEL%"=="0" exit /b 1
           rem Every test owns its scratch (temporary directories, its own output): they run one per core.
           ctest --test-dir build --output-on-failure -j %NUMBER_OF_PROCESSORS%
 
