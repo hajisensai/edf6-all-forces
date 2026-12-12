@@ -18,6 +18,7 @@ import cockpits
 import dsgo
 import goldcoat
 import sgo
+from i18n import tr
 from mdb import Bone, Mdb, bind_world, ident, inverse_affine, mdb_read, mdb_write, mmul, rab_read, rab_write, read_elem, cmpl_compress
 from mdb_jet import link
 
@@ -291,7 +292,7 @@ def mark_model(md: Mdb, spec: Model, sgo_data: bytes) -> Mdb:
 def build_model(game, spec: Model) -> bytes:
     """Preserve loose texture changes only when the model geometry contract matches."""
     name = spec.stem + spec.ext
-    print(f'    {name}：读取模型资源……', flush=True)
+    print(tr('    {name}：读取模型资源……', '    {name}: reading the model resources...').format(name=name), flush=True)
     loose = Path(game.root, 'Mods', spec.folder, name)
     arc = rab_read(loose.read_bytes() if loose.is_file() else game.read(spec.folder, name))
     model = next(f for f in arc.files if f.name.lower() == spec.stem.lower()+'.mdb')
@@ -300,7 +301,7 @@ def build_model(game, spec: Model) -> bytes:
         raise ValueError(f'{name}: model geometry differs from the audited optic profile; preserving the other mod')
     # The SGO only for a camera lens's locator (a cockpit-only skin's model may have no SGO of its own name).
     sgo_data = game.read('OBJECT', spec.stem+'.SGO') if any(lens.camera for lens in spec.lenses) else b''
-    print(f'    {name}：解析几何与生成瞄具骨骼……', flush=True)
+    print(tr('    {name}：解析几何与生成瞄具骨骼……', '    {name}: parsing the geometry and building the optic bones...').format(name=name), flush=True)
     marked = mark_model(mdb_read(raw), spec, sgo_data)
     textures: dict[str, bytes] = {}
     if spec.cockpits:
@@ -309,11 +310,11 @@ def build_model(game, spec: Model) -> bytes:
         except cockpits.CockpitAssetsMissing as e:   # the optics still; the seats keep the stock camera
             print(f'{name}: no cockpits ({e})')
     if goldcoat.covers(spec.stem):
-        print(f'    {name}：金色涂装转为 EDF6 金属金材质……', flush=True)
+        print(tr('    {name}：金色涂装转为 EDF6 金属金材质……', '    {name}: converting the gold paint to the EDF6 metallic gold material...').format(name=name), flush=True)
         marked, notes = goldcoat.apply(arc, marked, model.name)
         for note in notes:
             print(f'    {note}')
-    print(f'    {name}：压缩模型与打包贴图……', flush=True)
+    print(tr('    {name}：压缩模型与打包贴图……', '    {name}: compressing the model and packing the textures...').format(name=name), flush=True)
     model.stored = cmpl_compress(mdb_write(marked))
     cockpits.add_textures(arc, textures)
     return rab_write(arc)

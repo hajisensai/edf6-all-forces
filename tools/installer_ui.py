@@ -35,7 +35,8 @@ import allforces_launch
 import gamedir
 import installer_update
 import testhub
-from i18n import lang, set_lang, take_lang_arg, tr
+from i18n import lang, languages, parse, set_lang, take_lang_arg, tr
+from installer_page_text import page_texts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE_DIR = 'installer_page'            # tools/installer_page; build_release.py bundles it under this name
@@ -305,7 +306,8 @@ class Api:
                 pass
         with self._lock:
             lstate = self._launch_state
-        return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': game,
+        # the page's texts and the languages to pick from, in the language in use (installer_page_text.py)
+        return {'lang': lang(), 'texts': page_texts(), 'languages': languages(), 'build': self._build, 'channel': self._channel(), 'game': game,
                 'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game),
                 'af_installed': allforces_launch.is_installed(game), 'af_stale': self._stale(game),
                 'launch_state': lstate}
@@ -640,14 +642,17 @@ def _message_box(text: str, title: str) -> None:
 
 def refuse(reason: str) -> None:
     """No window: the console's line and a message box, then installer.py's console menu."""
-    print(tr(f'[installer] 无法打开安装器窗口：{reason}；改用控制台菜单。',
-             f'[installer] cannot open the installer window: {reason}; using the console menu.'), flush=True)
-    _message_box(tr('安装器窗口需要 Microsoft Edge WebView2 运行时（Windows 10 / 11 一般已自带）。\n\n'
-                    f'原因：{reason}\n\n可以从 {WEBVIEW2_URL} 安装后重新打开安装器。\n'
-                    '现在先在控制台窗口里用文字菜单（所有功能都在）。',
-                    'The installer window needs the Microsoft Edge WebView2 Runtime (Windows 10 / 11 usually has it).\n\n'
-                    f'Reason: {reason}\n\nInstall it from {WEBVIEW2_URL} and open the installer again.\n'
-                    'For now the console window has the text menu (everything is there).'),
+    print(tr('[installer] 无法打开安装器窗口：{reason}；改用控制台菜单。',
+             '[installer] cannot open the installer window: {reason}; '
+             'using the console menu.').format(reason=reason), flush=True)
+    _message_box(tr('安装器窗口需要 Microsoft Edge WebView2 运行时（Windows 10 / 11 一般已自带）'
+                    '。\n\n原因：{reason}\n\n可以从 {WEBVIEW2_URL} 安装后重新打开安装器。\n现在先在控制台窗口里用文字菜单（所有功能都在）'
+                    '。',
+                    'The installer window needs the Microsoft Edge WebView2 Runtime '
+                    '(Windows 10 / 11 usually has it).\n\nReason: {reason}\n\nInstall '
+                    'it from {WEBVIEW2_URL} and open the installer again.\nFor '
+                    'now the console window has the text menu (everything is '
+                    'there).').format(reason=reason, WEBVIEW2_URL=WEBVIEW2_URL),
                  tr('EDF6 全军出击 安装器', 'EDF6 All Forces installer'))
 
 
@@ -671,8 +676,8 @@ def run_window(argv: list[str], build: str = '', shipped: Callable[[], dict[str,
     had_lang_arg = any(a == '--lang' or a.startswith('--lang=') for a in argv)
     take_lang_arg(argv)
     if not had_lang_arg:
-        env_lang = os.environ.get('EDF6_SETUP_LANG', '').strip().lower()
-        if env_lang in ('zh', 'en'):
+        env_lang = parse(os.environ.get('EDF6_SETUP_LANG', ''))
+        if env_lang:
             set_lang(env_lang)
     if getattr(sys, 'frozen', False) and os.environ.get('EDF6_SETUP_MANAGED') != '1':
         try:
@@ -693,8 +698,8 @@ def run_window(argv: list[str], build: str = '', shipped: Callable[[], dict[str,
         refuse(f'{type(e).__name__}: {e}')
         return None
     if getattr(winforms, 'renderer', '') != 'edgechromium':
-        refuse(tr(f'pywebview 没有选用 WebView2（{getattr(winforms, "renderer", "?")}）',
-                  f'pywebview did not pick WebView2 ({getattr(winforms, "renderer", "?")})'))
+        refuse(tr('pywebview 没有选用 WebView2（{p0}）',
+                  'pywebview did not pick WebView2 ({p0})').format(p0=getattr(winforms, 'renderer', '?')))
         return None
     api = Api(build, shipped=shipped)
     title = tr('EDF6 全军出击启动器', 'EDF6 All Forces Launcher') + (f' {build}' if build else '')

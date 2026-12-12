@@ -13,9 +13,9 @@ import config_keys as ck
 import modfiles
 import support_config
 import support_loadout as loadout
-from i18n import tr
+from i18n import codes, tr
 
-CHOICES = {'HudLanguage': ['auto', 'zh-CN', 'zh-TW', 'ja', 'en'],
+CHOICES = {'Language': ['auto', *codes()],
            'BuildingCollapseMode': ['shatter', 'rigid'],
            'MapUnderlay': ['0', '1'], 'MapTexturePool': ['0', '1'], 'Edf41MaterialCompatibility': ['0', '1'],
            # PackContent in src/plugin.cpp only accepts the fixed IDs in mission_packs.h or 0.

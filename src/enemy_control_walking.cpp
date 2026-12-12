@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include "i18n.h"
 
 namespace crew::enemy_native {
 namespace walking_control {
@@ -132,10 +133,10 @@ bool Row(const NativeLease& lease,unsigned ordinal,Handle* out,const wchar_t** n
 const wchar_t* LabelFor(const wchar_t* name) noexcept {
     struct Pair {const wchar_t* state;const wchar_t* label;};
     constexpr Pair labels[]={
-        {L"attack_armStomp_l",L"左臂重击"},{L"attack_armStomp_r",L"右臂重击"},{L"attack_armStomp_both",L"双臂重击"},
-        {L"attack_shoot_both",L"双拳齐发"},{L"attack_shoot_lr",L"先左后右连拳"},{L"attack_shoot_rl",L"先右后左连拳"},
-        {L"attack_head_cannon",L"头部炮击"},{L"attack_head_beam",L"头部光束"},
-        {L"attack_suicideBomb_banzai",L"举弹自爆"},{L"attack_suicideBomb_try",L"前扑自爆"}
+        {L"attack_armStomp_l",N_(L"左臂重击")},{L"attack_armStomp_r",N_(L"右臂重击")},{L"attack_armStomp_both",N_(L"双臂重击")},
+        {L"attack_shoot_both",N_(L"双拳齐发")},{L"attack_shoot_lr",N_(L"先左后右连拳")},{L"attack_shoot_rl",N_(L"先右后左连拳")},
+        {L"attack_head_cannon",N_(L"头部炮击")},{L"attack_head_beam",N_(L"头部光束")},
+        {L"attack_suicideBomb_banzai",N_(L"举弹自爆")},{L"attack_suicideBomb_try",N_(L"前扑自爆")}
     };
     for(const auto& pair:labels)if(std::wcscmp(name,pair.state)==0)return pair.label;
     return name;

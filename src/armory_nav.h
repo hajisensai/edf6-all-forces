@@ -31,6 +31,7 @@
 #include "armory_logic.h"
 #include "room_view_logic.h"
 #include <cwchar>
+#include "i18n.h"
 
 namespace crew::armory::nav {
 
@@ -830,8 +831,8 @@ inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets
     b.quads.Box(skin::Rect{0,78,uichrome::kWidth,80},skin::CellEdge());
     auto hovered=[&](const skin::Rect& r) noexcept { return h.pointerKnown && r.Contains(h.pointerX,h.pointerY); };
     const int activeWs=WorkspaceOf(h.drawer);
-    const wchar_t* const labels[geo::kShellTabs]={hub.pvp ? L"\x623F\x95F4" : L"\x52A0\x5165\x623F\x95F4",
-                                                  L"\x88C5\x5907",L"\x88C5\x914D",L"\x5730\x56FE"};
+    const wchar_t* const labels[geo::kShellTabs]={hub.pvp ? EDF_TR(L"房间") : EDF_TR(L"加入房间"),
+                                                  EDF_TR(L"装备"),EDF_TR(L"装配"),EDF_TR(L"地图")};
     for(int ws=0;ws<geo::kShellTabs;++ws){
         const skin::Rect r=geo::ShellTab(ws);
         const bool cur=ws==activeWs;
@@ -844,17 +845,17 @@ inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets
         wchar_t cap[kTextMost]{};
         const bool have=ps.current>=0 && ps.current<ps.count;
         if(have){
-            if(ps.modified)_snwprintf_s(cap,kTextMost,_TRUNCATE,L"\x65B9\x6848 %d \x00B7 %ls [\x5DF2\x6539] \x25BE",ps.current+1,ps.names[ps.current]);
-            else _snwprintf_s(cap,kTextMost,_TRUNCATE,L"\x65B9\x6848 %d \x00B7 %ls \x25BE",ps.current+1,ps.names[ps.current]);
+            if(ps.modified)_snwprintf_s(cap,kTextMost,_TRUNCATE,EDF_TR(L"方案 %d · %ls [已改] ▾"),ps.current+1,ps.names[ps.current]);
+            else _snwprintf_s(cap,kTextMost,_TRUNCATE,EDF_TR(L"方案 %d · %ls ▾"),ps.current+1,ps.names[ps.current]);
         }else{
-            CopyText(cap,kTextMost,L"\x65B9\x6848 (\x65E0) \x25BE");
+            CopyText(cap,kTextMost,EDF_TR(L"方案 (无) ▾"));
         }
         b.Say(cap,geo::kShellPreset.x0+14,geo::kShellPreset.y0+12,19,ps.modified ? 0xFFF5B742u : skin::kText,
               Align::left,true,geo::kShellPreset.W()-28);
     }
     // Undo button
     skin::Pill(&b.quads,geo::kShellUndo,ps.canUndo ? uiskin::State::normal : uiskin::State::disable,false,ps.canUndo && hovered(geo::kShellUndo));
-    b.Say(L"\x64A4\x56DE",(geo::kShellUndo.x0+geo::kShellUndo.x1)*0.5f,geo::kShellUndo.y0+12,18,
+    b.Say(EDF_TR(L"撤回"),(geo::kShellUndo.x0+geo::kShellUndo.x1)*0.5f,geo::kShellUndo.y0+12,18,
           ps.canUndo ? skin::kText : skin::kTextDim,Align::centre,ps.canUndo,geo::kShellUndo.W()-10);
     // A local player switch, or in a room the incoming preset offer.
     if(!hub.pvp && hub.localPlayer>=0){
@@ -865,7 +866,7 @@ inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets
     }else if(ps.roomOffer){
         b.quads.Box(geo::kShellOffer,0xE8163A24u);
         b.quads.Box(skin::Rect{geo::kShellOffer.x0,geo::kShellOffer.y0,geo::kShellOffer.x1,geo::kShellOffer.y0+2},0xFF5CD070u);
-        b.Say(L"\x6536\x5230\x65B9\x6848!",(geo::kShellOffer.x0+geo::kShellOffer.x1)*0.5f,geo::kShellOffer.y0+13,18,
+        b.Say(EDF_TR(L"收到方案!"),(geo::kShellOffer.x0+geo::kShellOffer.x1)*0.5f,geo::kShellOffer.y0+13,18,
               0xFF8EF0A4u,Align::centre,true,geo::kShellOffer.W()-10);
     }
     // Mission Mini-Card

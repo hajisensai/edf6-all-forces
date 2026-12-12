@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 import calls
-from i18n import is_zh, tr
+from i18n import tr
 
 SECTION = 'VehicleCrew'
 # src/support_config.cpp kWeaponNames (the ini spelling, the label shown).
@@ -44,8 +44,7 @@ LABELS_EN = dict(zip(AIR_KEYS + GROUND_KEYS, (
     'Interceptor', 'Ground attack jet', 'Multirole jet', 'Air superiority fighter', 'Drone carrier (hold)', 'Drone carrier (follow)', 'Helicopter (hold)', 'Helicopter, Brute 410 (sortie)',
     'Helicopter (follow)', 'Helicopter, Eros 506 (sortie)', 'Suicide drone carrier (hold)', 'Suicide drone carrier (follow)',
     'Doll drone carrier (hold)', 'Doll drone carrier (follow)', 'Submarine carrier', 'Gunship (hold)', 'Gunship (follow)',
-    'Gunship (sortie)', 'Medical helicopter (hold)', 'Medical helicopter (follow)', 'Arsenal Bird (hold)',
-    'Arsenal Bird (follow)',
+    'Gunship (sortie)', 'Medical helicopter (hold)', 'Medical helicopter (follow)', 'Arsenal Bird',
     'Infantry squad (4)',
     'Infantry platoon (12)', 'Tank, crewed', 'Tank, delivered empty', 'APC, crewed', 'APC, delivered empty',
     'Light truck, crewed', 'Light truck, delivered empty', 'Helicopter insertion: squad (4)',
@@ -60,16 +59,16 @@ WEAPON_KEYS_EN = {'SupportSquadWeapon': '4-soldier squad members', 'SupportSquad
 
 
 def label(key: str) -> str:
-    """A unit's name in the installer's language."""
-    return LABELS[key] if is_zh() else LABELS_EN[key]
+    """A unit's name in the installer's language (LABELS' Chinese is the msgid of the plugin's own table, i18n/<code>.json)."""
+    return tr(LABELS[key], LABELS_EN[key])
 
 
 def weapon_label(name: str) -> str:
-    return dict(WEAPONS)[name] if is_zh() else WEAPONS_EN[name]
+    return tr(dict(WEAPONS)[name], WEAPONS_EN[name])
 
 
 def weapon_key_label(key: str) -> str:
-    return dict(WEAPON_KEYS)[key] if is_zh() else WEAPON_KEYS_EN[key]
+    return tr(dict(WEAPON_KEYS)[key], WEAPON_KEYS_EN[key])
 DEFAULTS = {'SupportDisabled': '', 'SupportSquadWeapon': 'rifle', 'SupportSquadLeaderWeapon': 'rifle',
             'SupportPlatoonWeapons': 'rifle,rocket,sniper', 'SupportVehicleCrewWeapon': 'rifle', 'SupportAircraftCrewWeapon': 'rifle'}
 AIRCRAFT_MOST = 8   # src/support_config.h kSupportAircraftMost
@@ -85,15 +84,17 @@ def weapon(text: str) -> str:
     for i, (name, label) in enumerate(WEAPONS, 1):
         if t.lower() == name or t == label or t.lower() == WEAPONS_EN[name] or t == str(i):
             return name
-    raise Invalid(tr(f'未知武器“{text}”：可选 ', f'unknown weapon "{text}": one of ')
+    raise Invalid(tr('未知武器“{text}”：可选 ',
+                     'unknown weapon "{text}": one of ').format(text=text)
                   + ' / '.join(f'{n} ({weapon_label(n)})' for n, _ in WEAPONS))
 
 
 def platoon(text: str) -> str:
     parts = [p for p in re.split(r'[,，;、\s]+', text.strip()) if p]
     if len(parts) != 3:
-        raise Invalid(tr(f'大队武器需要正好三个（每个小队一个），收到 {len(parts)} 个',
-                         f'a platoon needs exactly three weapons (one per squad), got {len(parts)}'))
+        raise Invalid(tr('大队武器需要正好三个（每个小队一个），收到 {len_parts} 个',
+                         'a platoon needs exactly three weapons (one per squad), got '
+                         '{len_parts}').format(len_parts=len(parts)))
     return ','.join(weapon(p) for p in parts)
 
 
@@ -108,8 +109,9 @@ def units(text: str) -> str:
 def aircraft_count(text: str) -> str:
     t = text.strip()
     if not t.isdigit() or int(t) > AIRCRAFT_MOST:
-        raise Invalid(tr(f'架数“{text}”无效：0（该呼叫默认）到 {AIRCRAFT_MOST}',
-                         f'aircraft count "{text}" is not valid: 0 (the call\'s default) to {AIRCRAFT_MOST}'))
+        raise Invalid(tr('架数“{text}”无效：0（该呼叫默认）到 {AIRCRAFT_MOST}',
+                         'aircraft count "{text}" is not valid: 0 (the call\'s default) '
+                         'to {AIRCRAFT_MOST}').format(text=text, AIRCRAFT_MOST=AIRCRAFT_MOST))
     return str(int(t))
 
 
@@ -165,7 +167,8 @@ def summary(text: str) -> str:
     off = set(disabled(text))
     rows = [f'  {i + 1:2d}. [{tr("关", "off") if k in off else tr("开", "on")}] {label(k)} ({k})' for i, k in enumerate(UNIT_KEYS)]
     rows.append(tr('  武器：', '  Weapons: ') + tr('，', ', ').join(f'{weapon_key_label(key)} {get(text, key)}' for key, _ in WEAPON_KEYS) +
-                tr(f'，大队三个小队 {get(text, "SupportPlatoonWeapons")}', f', the platoon\'s three squads {get(text, "SupportPlatoonWeapons")}'))
+                tr('，大队三个小队 {p0}',
+                   ", the platoon's three squads {p0}").format(p0=get(text, 'SupportPlatoonWeapons')))
     counts = [f'{k}={get(text, "SupportAircraftCount_" + k)}' for k in AIR_KEYS if get(text, 'SupportAircraftCount_' + k) not in ('', '0')]
     rows.append(tr('  架数：', '  Aircraft: ') + (tr('，', ', ').join(counts) if counts else tr('全部为该呼叫默认', 'each call\'s default')))
     return '\n'.join(rows)
@@ -193,7 +196,8 @@ def edit(text: str, ask) -> str:
                     print(f'  {i}. {weapon_key_label(key)} ({key}) = {get(text, key)}')
                 which = ask(tr('改哪一项（编号）：', 'Which one (number): ')).strip()
                 if not which.isdigit() or not 1 <= int(which) <= len(WEAPON_KEYS):
-                    raise Invalid(tr(f'没有第 {which} 项', f'there is no item {which}'))
+                    raise Invalid(tr('没有第 {which} 项',
+                                     'there is no item {which}').format(which=which))
                 key = WEAPON_KEYS[int(which) - 1][0]
                 text = put(text, key, weapon(ask(tr('武器（', 'Weapon (') + ' / '.join(f'{i}={n}' for i, (n, _) in enumerate(WEAPONS, 1))
                                                  + tr('）：', '): '))))
@@ -203,9 +207,10 @@ def edit(text: str, ask) -> str:
             elif pick == 'c':
                 key = ask(tr('哪个空中单位（如 FIGHTER、HELI_F）：', 'Which air unit (like FIGHTER, HELI_F): ')).strip().upper()
                 if key not in AIR_KEYS:
-                    raise Invalid(tr(f'“{key}”不是空中单位', f'"{key}" is not an air unit'))
-                text = put(text, 'SupportAircraftCount_' + key, aircraft_count(ask(tr(f'架数（0-{AIRCRAFT_MOST}，0 = 默认）：',
-                                                                                     f'Aircraft (0-{AIRCRAFT_MOST}, 0 = default): '))))
+                    raise Invalid(tr('“{key}”不是空中单位',
+                                     '"{key}" is not an air unit').format(key=key))
+                text = put(text, 'SupportAircraftCount_' + key, aircraft_count(ask(tr('架数（0-{AIRCRAFT_MOST}，0 = 默认）：',
+                                                                                      'Aircraft (0-{AIRCRAFT_MOST}, 0 = default): ').format(AIRCRAFT_MOST=AIRCRAFT_MOST))))
             elif pick == 'l':   # the out-of-game loadouts (tools/support_loadout.py, src/support_loadout.h)
                 import support_loadout
                 text = support_loadout.edit(text, ask)
@@ -216,6 +221,8 @@ def edit(text: str, ask) -> str:
                     if _line(text.splitlines(), 'SupportAircraftCount_' + key) is not None:
                         text = put(text, 'SupportAircraftCount_' + key, '0')
             else:
-                raise Invalid(tr(f'不认识“{pick}”', f'"{pick}" is not a choice'))
+                raise Invalid(tr('不认识“{pick}”',
+                                 '"{pick}" is not a choice').format(pick=pick))
         except Invalid as e:
-            print(tr(f'  未修改：{e}', f'  Not changed: {e}'))
+            print(tr('  未修改：{e}',
+                     '  Not changed: {e}').format(e=e))

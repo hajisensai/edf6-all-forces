@@ -19,7 +19,10 @@ struct Ability {
     AbilityState state=AbilityState::native;
     float cooldownSeconds=0;
     bool cooldownKnown=false;
-    wchar_t name[96]{};
+    wchar_t name[96]{};   // the msgid (an N_ text: the ids hash it, the same in every language), not its translation: shown
+                          // through enemy_control.cpp LocalizeAbilityName (EnemyControlAbilities) in the language in use then
+    std::uint32_t number[2]{};   // what a name built from numbers fills its printf format (name) with, `numbers` of them
+    std::uint8_t numbers=0;
 };
 // Stable semantic identities; never function addresses, native pointers, CAS indices,
 // or arbitrary caller-provided state strings. The complete catalogue can have any

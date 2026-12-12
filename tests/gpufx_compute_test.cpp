@@ -176,70 +176,81 @@ int main() {
     // 4. Through the Renderer: one GPU batch draws the slots (the Draw runs the frame first), a refused Draw keeps the
     // frame for the next.
     {
-        constexpr UINT kSize=96;
-        ComPtr<ID3D11Texture2D> color,depth,read;ComPtr<ID3D11RenderTargetView> rtv;ComPtr<ID3D11DepthStencilView> dsv;
-        D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
-        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
-        CHECK(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&color)) && SUCCEEDED(device->CreateRenderTargetView(color.Get(),nullptr,&rtv)));
-        D3D11_TEXTURE2D_DESC r=d;r.Usage=D3D11_USAGE_STAGING;r.BindFlags=0;r.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-        CHECK(SUCCEEDED(device->CreateTexture2D(&r,nullptr,&read)));
-        D3D11_TEXTURE2D_DESC z=d;z.Format=DXGI_FORMAT_R24G8_TYPELESS;z.BindFlags=D3D11_BIND_DEPTH_STENCIL;
-        CHECK(SUCCEEDED(device->CreateTexture2D(&z,nullptr,&depth)));
-        D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;v.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
-        CHECK(SUCCEEDED(device->CreateDepthStencilView(depth.Get(),&v,&dsv)));
         std::vector<std::uint8_t> flip(static_cast<std::size_t>(kFlipSide)*kFlipSide*4);
         GenerateSmokeFlipbook(flip.data());
         Renderer renderer;
         renderer.SetFlipbook(flip.data());
-        // A fresh pool: one big puff 20 m ahead.
-        SlotPool<1024> one;
-        const int puff=one.Register(Smoke(0.5f,0.0f,1.0f,0.0f,0.0f,0.0f));
-        const float at[3]{0.0f,0.0f,-20.0f},zero[3]{};
-        Rng r2{7u};
-        const int slot=one.Spawn(puff,at,zero,r2,4.0f);
-        CHECK(slot==0);
-        one.Advance(0.5f);
-        std::vector<SpawnRecord> recs;bool cleared=false;
-        one.TakeRecords(recs,cleared);
-        CHECK(cleared && recs.size()==1);
-        SimFrame f{};
-        f.descs=one.GpuDescs();f.descCount=one.DescCount();f.descVersion=one.DescVersion();
-        f.records=recs.data();f.recordCount=static_cast<int>(recs.size());f.clear=cleared;f.now=one.Now();f.highWater=one.HighWater();
-        ViewParams vp{};
-        Identity(vp.view);Perspective(vp.proj,0.5f,1000.0f);
-        vp.sim=&f;
-        Batch b{};b.gpu=true;b.fillBudget=8.0f;
-        const float clear[4]{0.0f,0.0f,0.0f,0.25f};
-        auto drawOnce=[&](ID3D11Texture2D* depthIn,Stats& st) {
-            context->ClearRenderTargetView(rtv.Get(),clear);
-            context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,1.0f,0);
-            ID3D11RenderTargetView* t=rtv.Get();
-            context->OMSetRenderTargets(1,&t,dsv.Get());
-            const D3D11_VIEWPORT vpt{0.0f,0.0f,static_cast<float>(kSize),static_cast<float>(kSize),0.0f,1.0f};
-            context->RSSetViewports(1,&vpt);
-            return renderer.Draw(context.Get(),depthIn,DXGI_FORMAT_D24_UNORM_S8_UINT,vp,&b,1,&st);
+        // Upload only once. Each device must draw the same puff from a fresh simulation and texture.
+        auto checkRenderer=[&](ID3D11Device* dev,ID3D11DeviceContext* dc) {
+            constexpr UINT kSize=96;
+            ComPtr<ID3D11Texture2D> color,depth,read;ComPtr<ID3D11RenderTargetView> rtv;ComPtr<ID3D11DepthStencilView> dsv;
+            D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+            CHECK(SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&color)) && SUCCEEDED(dev->CreateRenderTargetView(color.Get(),nullptr,&rtv)));
+            D3D11_TEXTURE2D_DESC r=d;r.Usage=D3D11_USAGE_STAGING;r.BindFlags=0;r.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            CHECK(SUCCEEDED(dev->CreateTexture2D(&r,nullptr,&read)));
+            D3D11_TEXTURE2D_DESC z=d;z.Format=DXGI_FORMAT_R24G8_TYPELESS;z.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+            CHECK(SUCCEEDED(dev->CreateTexture2D(&z,nullptr,&depth)));
+            D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;v.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+            CHECK(SUCCEEDED(dev->CreateDepthStencilView(depth.Get(),&v,&dsv)));
+            // A fresh pool: one big puff 20 m ahead.
+            SlotPool<1024> one;
+            const int puff=one.Register(Smoke(0.5f,0.0f,1.0f,0.0f,0.0f,0.0f));
+            const float at[3]{0.0f,0.0f,-20.0f},zero[3]{};
+            Rng r2{7u};
+            const int slot=one.Spawn(puff,at,zero,r2,4.0f);
+            CHECK(slot==0);
+            one.Advance(0.5f);
+            std::vector<SpawnRecord> recs;bool cleared=false;
+            one.TakeRecords(recs,cleared);
+            CHECK(cleared && recs.size()==1);
+            SimFrame f{};
+            f.descs=one.GpuDescs();f.descCount=one.DescCount();f.descVersion=one.DescVersion();
+            f.records=recs.data();f.recordCount=static_cast<int>(recs.size());f.clear=cleared;f.now=one.Now();f.highWater=one.HighWater();
+            ViewParams vp{};
+            Identity(vp.view);Perspective(vp.proj,0.5f,1000.0f);
+            vp.sim=&f;
+            Batch b{};b.gpu=true;b.fillBudget=8.0f;
+            const float clear[4]{0.0f,0.0f,0.0f,0.25f};
+            auto drawOnce=[&](ID3D11Texture2D* depthIn,Stats& st) {
+                dc->ClearRenderTargetView(rtv.Get(),clear);
+                dc->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,1.0f,0);
+                ID3D11RenderTargetView* t=rtv.Get();
+                dc->OMSetRenderTargets(1,&t,dsv.Get());
+                const D3D11_VIEWPORT vpt{0.0f,0.0f,static_cast<float>(kSize),static_cast<float>(kSize),0.0f,1.0f};
+                dc->RSSetViewports(1,&vpt);
+                return renderer.Draw(dc,depthIn,DXGI_FORMAT_D24_UNORM_S8_UINT,vp,&b,1,&st);
+            };
+            // Refused (a depth of another size): nothing simulated.
+            D3D11_TEXTURE2D_DESC tiny=z;tiny.Width=tiny.Height=32;
+            ComPtr<ID3D11Texture2D> other;dev->CreateTexture2D(&tiny,nullptr,&other);
+            Stats st{};
+            CHECK(!drawOnce(other.Get(),st) && !st.simulated);
+            CHECK(drawOnce(depth.Get(),st));
+            if(st.refused)std::printf("refused: %s\n",st.refused);
+            CHECK(st.simulated && st.gpuSlots==1 && !st.simRefused);
+            dc->CopyResource(read.Get(),color.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            float centre=0.0f,corner=0.0f;
+            if(SUCCEEDED(dc->Map(read.Get(),0,D3D11_MAP_READ,0,&m))) {
+                auto half=[](std::uint16_t h){const int e=(h>>10)&31;const int fr=h&1023;
+                    return e==0 ? std::ldexp(static_cast<float>(fr),-24) : std::ldexp(static_cast<float>(fr|1024),e-25);};
+                const auto* row=reinterpret_cast<const std::uint16_t*>(static_cast<const unsigned char*>(m.pData)+(kSize/2)*m.RowPitch);
+                centre=half(row[(kSize/2)*4]);
+                corner=half(reinterpret_cast<const std::uint16_t*>(m.pData)[0]);
+                dc->Unmap(read.Get(),0);
+            }
+            std::printf("renderer: centre %.3f corner %.3f\n",static_cast<double>(centre),static_cast<double>(corner));
+            CHECK(centre>0.02f && corner==0.0f);
         };
-        // Refused (a depth of another size): nothing simulated.
-        D3D11_TEXTURE2D_DESC tiny=z;tiny.Width=tiny.Height=32;
-        ComPtr<ID3D11Texture2D> other;device->CreateTexture2D(&tiny,nullptr,&other);
-        Stats st{};
-        CHECK(!drawOnce(other.Get(),st) && !st.simulated);
-        CHECK(drawOnce(depth.Get(),st));
-        if(st.refused)std::printf("refused: %s\n",st.refused);
-        CHECK(st.simulated && st.gpuSlots==1 && !st.simRefused);
-        context->CopyResource(read.Get(),color.Get());
-        D3D11_MAPPED_SUBRESOURCE m{};
-        float centre=0.0f,corner=0.0f;
-        if(SUCCEEDED(context->Map(read.Get(),0,D3D11_MAP_READ,0,&m))) {
-            auto half=[](std::uint16_t h){const int e=(h>>10)&31;const int fr=h&1023;
-                return e==0 ? std::ldexp(static_cast<float>(fr),-24) : std::ldexp(static_cast<float>(fr|1024),e-25);};
-            const auto* row=reinterpret_cast<const std::uint16_t*>(static_cast<const unsigned char*>(m.pData)+(kSize/2)*m.RowPitch);
-            centre=half(row[(kSize/2)*4]);
-            corner=half(reinterpret_cast<const std::uint16_t*>(m.pData)[0]);
-            context->Unmap(read.Get(),0);
-        }
-        std::printf("renderer: centre %.3f corner %.3f\n",static_cast<double>(centre),static_cast<double>(corner));
-        CHECK(centre>0.02f && corner==0.0f);
+        checkRenderer(device.Get(),context.Get());
+        ComPtr<ID3D11Device> replacement;
+        ComPtr<ID3D11DeviceContext> replacementContext;
+        CHECK(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                          &replacement,nullptr,&replacementContext)));
+        if(replacement && replacementContext)checkRenderer(replacement.Get(),replacementContext.Get());
+        renderer.Reset();
+        checkRenderer(device.Get(),context.Get());
     }
     // 5. The aerial perspective and the heat haze through the Renderer (no batch): over a striped scene, the haze
     // brightens the far scene and barely the near; the heat bends the stripes round its capsule, nowhere else, and not

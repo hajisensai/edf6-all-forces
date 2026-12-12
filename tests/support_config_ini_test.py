@@ -29,7 +29,7 @@ def read(rel: str) -> str:
 
 
 cpp = read('src/support_config.cpp')
-weapons = re.findall(r'\{SupportWeapon::(\w+),L"(\w+)",L"([^"]+)"\}', cpp)
+weapons = re.findall(r'\{SupportWeapon::(\w+),L"(\w+)",(?:N_\()?L"([^"]+)"\)?\}', cpp)
 check([(n, l) for _, n, l in weapons] == list(sc.WEAPONS), 'weapon names and labels equal the plugin parser\'s')
 dispatch = read('src/support_dispatch.cpp')
 ground = re.search(r'static const wchar_t\* keys\[\]=\{([^}]*)\}', dispatch).group(1)
@@ -55,7 +55,7 @@ check(all(sc.LABELS[c.id[len(calls.ID_PREFIX):]] == calls.call_name(c, 'SC') for
 check(sc.UNIT_KEYS[-1] == 'RESCUE', "the sea rescue is the catalog's last entry (support_dispatch.cpp RescueCatalog)")
 names = re.search(r'static const wchar_t\* labels\[\]=\{([^}]*)\}', dispatch).group(1)
 # SupportCallName's rescue line follows its labels[] (SupportCallKey's own returns the key L"RESCUE").
-rescue_name = re.search(r'labels\[\]=\{[^}]*\};\s*if\(index==SupportRescueCatalog\(\)\)return L"([^"]+)";', dispatch)
+rescue_name = re.search(r'labels\[\]=\{[^}]*\};\s*if\(index==SupportRescueCatalog\(\)\)return EDF_TR\(L"([^"]+)"\);', dispatch)
 check(rescue_name is not None and sc.LABELS['RESCUE'] == rescue_name.group(1), "the rescue label equals SupportCallName's")
 check(tuple(re.findall(r'L"([^"]+)"', names)) == tuple(sc.LABELS[k] for k in sc.GROUND_KEYS[2:8]),
       "ground labels equal SupportCallName's")

@@ -94,7 +94,8 @@ def _run(job: Job) -> bytes:
     with contextlib.redirect_stdout(output):
         print(tr('开始生成……', 'generating...'), flush=True)
         result = function(*arguments)
-        print(tr(f'生成完成（{time.perf_counter()-started:.1f} 秒）', f'generated ({time.perf_counter()-started:.1f} s)'), flush=True)
+        print(tr('生成完成（{p0:.1f} 秒）',
+                 'generated ({p0:.1f} s)').format(p0=time.perf_counter() - started), flush=True)
     return result
 
 
@@ -125,7 +126,8 @@ def ordered_jobs(jobs: list[Job], workers: int) -> Iterator[Any]:
         for job in jobs:
             yield _run(job)
         return
-    print(tr(f'  使用 {count} 个转换进程（共 {len(jobs)} 个任务）', f'  {count} conversion processes ({len(jobs)} jobs)'), flush=True)
+    print(tr('  使用 {count} 个转换进程（共 {len_jobs} 个任务）',
+             '  {count} conversion processes ({len_jobs} jobs)').format(count=count, len_jobs=len(jobs)), flush=True)
     with _one_blas_thread(), ProcessPoolExecutor(max_workers=count, mp_context=multiprocessing.get_context('spawn')) as pool:
         waiting: deque = deque()
         queue = iter(jobs)
@@ -146,7 +148,8 @@ def run_jobs(jobs: list[Job], workers: int | None = None) -> list[bytes]:
     count = min(len(jobs), worker_count() if workers is None else workers)
     if count <= 1:
         return [_run(job) for job in jobs]
-    print(tr(f'  使用 {count} 个生成进程（共 {len(jobs)} 个模型任务）', f'  {count} generator processes ({len(jobs)} model jobs)'), flush=True)
+    print(tr('  使用 {count} 个生成进程（共 {len_jobs} 个模型任务）',
+             '  {count} generator processes ({len_jobs} model jobs)').format(count=count, len_jobs=len(jobs)), flush=True)
     with _one_blas_thread(), ProcessPoolExecutor(max_workers=count, mp_context=multiprocessing.get_context('spawn')) as pool:
         results = [b''] * len(jobs)
         pending = {pool.submit(_run, job): i for i, job in enumerate(jobs)}

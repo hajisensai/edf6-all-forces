@@ -279,7 +279,7 @@ using ResetFn=void(__fastcall*)(void*,int,int);
 using AllowedFn=std::uintptr_t(__fastcall*)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t);
 using Call4=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t);
 
-hudtext::Lang Language() noexcept { return hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()); }
+hudtext::Lang Language() noexcept { return hudtext::ColumnOf(TextLanguage()); }
 
 const wchar_t* __fastcall KcLabel(int page,int row,void*) noexcept {
     const kb::Slot* s=kb::SlotAt(page,row);

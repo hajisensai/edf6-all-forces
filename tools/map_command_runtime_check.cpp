@@ -1051,7 +1051,7 @@ void RtsClicks() noexcept {
         for(int i=0;i<2;++i)made=made && ParseVehicleLoadout(kValues[i],VehicleBody::interceptor,&l[i],why,80) &&
                                  VehicleVariantFile(l[i],files[i],maploadout::kFileMost);
         Check(made,"loadout: the variant files named");
-        mod_file::dirs[0].files={L"EDF6VC_DN_SUPPORT_INTERCEPTOR.SGO",files[0],L"EDF6VC_LO_FIGHTER_0000000000000001.SGO",files[1]};
+        mod_file::dirs[0].files={L"EDF6VC_REALJET_SUPPORT_INTERCEPTOR.SGO",files[0],L"EDF6VC_LO_FIGHTER_0000000000000001.SGO",files[1]};
         loadoutReadyFile=files[0];loadoutCfg=SupportConfig{};loadoutSaves=0;supportCalls=0;
         const float row0[4]={20,160,240,186};const int entry0=0;
         MapCommandSupportButtons(row0,&entry0,1);

@@ -38,6 +38,8 @@
 #include <iterator>
 #include <string>
 #include <utility>
+#include "mission_packs_text.h"
+#include "i18n.h"
 
 namespace crew {
 namespace {
@@ -95,20 +97,20 @@ bool Ours(const Config& cfg,int id) noexcept {
 // that branch (Lobby_WarnWeaponEquip, 0x8EC6BB..0x8EC7B0, then the join anyway through 0x8E7060) needs the content's
 // name from 0xE3F80, which has none past 2 (0xE3FA4), so the join just does not happen: this dialog is the only one.
 void ExplainRefusedPack(const Config& cfg,int id) noexcept {
-    wchar_t text[512]{};
+    wchar_t text[1024]{};
     const packs::Pack* pack=Installed(cfg,id);
     const bool select=missionsReady || !pack || !pack->MissingCount();
-    if(pack && !select)std::swprintf(text,std::size(text),L"房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上"
-        L"（日志 HOOK ported missions=0），所以不能使用这个任务包。\n\n请把日志发给作者。",packs::Name(id),pack->MissingCount());
-    else if(pack)std::swprintf(text,std::size(text),L"房间的任务包是「%ls」。本机装了它，但给任务包存档换算关号的读档钩子没有装上"
-        L"（日志 CALLS ownership），所以不能使用这个任务包。\n\n请把日志发给作者。",packs::Name(id));
+    if(pack && !select)std::swprintf(text,std::size(text),EDF_TR(L"房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上"
+        L"（日志 HOOK ported missions=0），所以不能使用这个任务包。\n\n请把日志发给作者。"),packs::Name(id),pack->MissingCount());
+    else if(pack)std::swprintf(text,std::size(text),EDF_TR(L"房间的任务包是「%ls」。本机装了它，但给任务包存档换算关号的读档钩子没有装上"
+        L"（日志 CALLS ownership），所以不能使用这个任务包。\n\n请把日志发给作者。"),packs::Name(id));
     else packs::Explain(id,packs::Admission{packs::Verdict::kNotInstalled},nullptr,text,std::size(text));
     const char* const reason=!pack ? packs::Reason(packs::Verdict::kNotInstalled) : !select ? "pack-placeholders-unguarded"
                            : "pack-save-hook-missing";
     Log("ROOM join refused: reason=%s content=%d (the room's mission pack is not usable here)",reason,id);
     char key[64]{};
     std::snprintf(key,sizeof(key),"room-pack;%d;%s",id,reason);
-    notice::Post(key,L"全军出击：无法加入联机房间",text,0);
+    notice::Post(key,EDF_TR(L"全军出击：无法加入联机房间"),text,0);
 }
 
 // One hook per site, each asking what that site called before (so a chained plugin still sees every call).

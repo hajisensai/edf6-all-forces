@@ -1,6 +1,6 @@
 // The map and settings tabs share the installer's local bridge and theme.
 const workshop = (() => {
-  const T = (zh, en) => info.lang === 'en' ? en : zh;
+  const T = (zh, en) => !info.lang.startsWith('zh') ? en : zh;
   const maps = $('view-maps'), settings = $('view-config');
   const box = (cls, ...kids) => {
     const b = el('div', undefined, cls);
@@ -60,7 +60,7 @@ const workshop = (() => {
   const configState = new Map();
   let plugin = 'VehicleCrew', section = '', query = '', configBusy = false;
   function group(name) {
-    if (/^(Commander|SupportPt|FrameRateCap|HudLanguage|HudScale|AutoSortiePrep|ViewDistance|Enabled)/.test(name)) return T('常用', 'General');
+    if (/^(Commander|SupportPt|FrameRateCap|Language|HudScale|AutoSortiePrep|ViewDistance|Enabled)/.test(name)) return T('常用', 'General');
     if (/(Key|Button)$/.test(name)) return T('按键', 'Controls');
     if (/^(Support|Npc|Map|Room|Pvp)/i.test(name)) return T('支援与指挥', 'Command');
     if (/Jet|Heli|Pilot|Air|Flight|Carrier/i.test(name)) return T('航空', 'Air');
@@ -127,7 +127,7 @@ const workshop = (() => {
           k.type === 'BOOL' ? {'1': T('开启', 'On'), '0': T('关闭', 'Off')} : null;
         if (options && !Object.hasOwnProperty.call(options, value)) options[value] = value;
         const field = options ? select(options, value, k.name) : input(value, k.name);
-        const desc = info.lang === 'en' && k.en ? k.en : k.help;
+        const desc = !info.lang.startsWith('zh') && k.en ? k.en : k.help;
         const details = el('div', desc || k.name, 'ws-help');
         const def = btn(T('默认', 'Reset'), () => { field.value = k.default; field.oninput(); });
         def.title = k.default;
@@ -163,7 +163,7 @@ const workshop = (() => {
   let busy = false, zoom = 1, cx = 0, cz = 0, dragging = null, refs = true, filter = '', hover = '';
   let observer, coord, actions, undo, redo, summary, duration = 60, routeTool;
   const selectedWave = () => plan.waves[selected];
-  const label = w => info.lang === 'en' ? w.unit : catalog[w.side][w.unit];
+  const label = w => !info.lang.startsWith('zh') ? w.unit : catalog[w.side][w.unit];
   function snapshot() { return {plan: clone(plan), selected}; }
   function stash(s = snapshot()) {
     before.push(s);
@@ -265,7 +265,7 @@ const workshop = (() => {
       kinds.replaceChildren();
       for (const [k, name] of Object.entries(catalog[w.side])) {
         if (!(k + name).toLowerCase().includes(filter.toLowerCase())) continue;
-        kinds.add(new Option(info.lang === 'en' ? k : name, k));
+        kinds.add(new Option(!info.lang.startsWith('zh') ? k : name, k));
       }
       kinds.value = w.unit;
       if (!kinds.value) kinds.add(new Option(T('选择单位', 'Select unit'), '', true, true), 0);
@@ -364,7 +364,7 @@ const workshop = (() => {
     const base = ref.unit.toLowerCase().replace(/_leader$/, '');
     const key = Object.keys(catalog[ref.side]).find(k => k.toLowerCase() === base);
     const unit = select(Object.fromEntries(Object.entries(catalog[ref.side]).map(([k, v]) =>
-      [k, info.lang === 'en' ? k : v])), key || '', T('使用单位', 'Unit to use'));
+      [k, !info.lang.startsWith('zh') ? k : v])), key || '', T('使用单位', 'Unit to use'));
     if (!key) unit.add(new Option(T('请指定替代单位', 'Select a supported unit'), '', true, true), 0);
     const max = ref.side === 'npc' ? 12 : 64;
     const count = Math.min(max, Math.max(1, ref.count || 1));

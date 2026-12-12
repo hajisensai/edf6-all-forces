@@ -23,6 +23,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'pylib')):
 
 import gamedir  # noqa: E402
 import modfiles  # noqa: E402
+from i18n import tr  # noqa: E402
 
 PLUGIN = 'EDF6VehicleCrew'                           # tools/installer.py PLUGIN
 GENERATOR = PLUGIN + '.generator.exe'                # src/loadout_store.cpp kGenerator
@@ -83,11 +84,15 @@ def wait_generate_lock(game: str, timeout: float | None = None, say=print, poll:
                 yield True
                 return
         if time.monotonic() >= deadline:
-            say(f'后台生成器（{GENERATOR}）仍在运行，已等待 {timeout:.0f} 秒：本次没有写入任何文件，请稍后再试。')
+            say(tr('后台生成器（{GENERATOR}）仍在运行，已等待 {timeout:.0f} 秒：本次没有写入任何文件，请稍后再试。',
+                   'The background generator ({GENERATOR}) is still running after waiting {timeout:.0f} s: '
+                   'nothing was written this time, try again later.').format(GENERATOR=GENERATOR, timeout=timeout))
             yield False
             return
         if not told:
-            say(f'后台生成器（{GENERATOR}，游戏内战前配置菜单启动的）正在运行：等它结束（最多 {timeout:.0f} 秒）……')
+            say(tr('后台生成器（{GENERATOR}，游戏内战前配置菜单启动的）正在运行：等它结束（最多 {timeout:.0f} 秒）……',
+                   'The background generator ({GENERATOR}, started by the in-game pre-mission menu) is running: '
+                   'waiting for it to end (up to {timeout:.0f} s)...').format(GENERATOR=GENERATOR, timeout=timeout))
             told = True
         time.sleep(poll)
 
@@ -125,8 +130,12 @@ def generate_summary(written: list[str], errors: dict[str, str]) -> tuple[str, s
     """(state, message) for the status file."""
     if errors:
         name, why = next(iter(errors.items()))
-        return 'failed', f'{len(errors)} 个没有生成（{name}：{why}）；已生成 {len(written)} 个'
-    return 'ok', f'已生成 {len(written)} 个文件' if written else '没有需要生成的文件'
+        return 'failed', tr('{errors} 个没有生成（{name}：{why}）；已生成 {written} 个',
+                            '{errors} not generated ({name}: {why}); {written} generated').format(
+                                errors=len(errors), name=name, why=why, written=len(written))
+    if written:
+        return 'ok', tr('已生成 {written} 个文件', '{written} files generated').format(written=len(written))
+    return 'ok', tr('没有需要生成的文件', 'No files needed generating')
 
 
 def loadout_generate(game: str) -> int:
@@ -144,7 +153,7 @@ def loadout_generate(game: str) -> int:
 
 
 def _generate_held(game: str) -> int:
-    write_generate_status(game, 'running', message='正在生成支援预设需要的文件')
+    write_generate_status(game, 'running', message=tr('正在生成支援预设需要的文件', 'Generating the files the support presets need'))
     try:
         written, errors = generate_variants(game)
     except Exception as e:   # said in the status file the plugin shows, and the line, never swallowed
@@ -153,11 +162,11 @@ def _generate_held(game: str) -> int:
         print(generate_line('failed'))
         return 1
     for path in written:
-        print('写入', path)
+        print(tr('写入', 'Writing'), path)
     try:   # the menu's screen, when an install before it did not write it: new files only, as the variants
         import room_layout
         for path in room_layout.install_missing(game):
-            print('写入', path)
+            print(tr('写入', 'Writing'), path)
     except Exception as e:   # said in the status, never swallowed
         errors['LYT_HUIONLINEROOM.SGO / LYT_HUIHQMAIN.SGO'] = f'{type(e).__name__}: {e}'
     state, message = generate_summary(written, errors)

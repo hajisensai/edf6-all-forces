@@ -54,7 +54,7 @@ FOREIGNER = frozenset((
     'EDF6_Berserker_Large', 'AlienTrailer', 'UfoSmall507', 'UfoSmall515', 'UfoCarrier508', 'UfoRobo', 'UfoMother301',
     'UfoMother401'))
 
-ROW = re.compile(r'\{Category::(enemy41|enemy),How::\w+,"([^"]*)",L"[^"]*",L"app:/object/([^"]*)\.sgo"')
+ROW = re.compile(r'\{Category::(enemy41|enemy),How::\w+,"([^"]*)",(?:N_\()?L"[^"]*"\)?,L"app:/object/([^"]*)\.sgo"')
 KEPT = re.compile(r'^\{"([^"]+)",Side::(\w+)\},\s*// (\S+)')
 LEFT = re.compile(r'^// excluded: (\S+) \((\S+)\)')
 

@@ -29,7 +29,7 @@ void Edf5OnlineRoomTick() noexcept {UnexpectedRoomDependency();}
 void HostSettingsRoomTick() noexcept {UnexpectedRoomDependency();}
 int HostSettingsLines(roomsync::SyncLine*,int) noexcept {UnexpectedRoomDependency();return 0;}
 const wchar_t* ConfigPath() noexcept {UnexpectedRoomDependency();return nullptr;}
-int GameTextLanguage() noexcept {UnexpectedRoomDependency();return 0;}
+void UseTextLanguage() noexcept {UnexpectedRoomDependency();}
 bool MapHoldsKeys() noexcept {UnexpectedRoomDependency();return false;}
 int SupportCallCount() noexcept {UnexpectedRoomDependency();return 0;}
 const wchar_t* SupportCallName(int) noexcept {UnexpectedRoomDependency();return nullptr;}

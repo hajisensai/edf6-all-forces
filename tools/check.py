@@ -77,6 +77,7 @@ BUSY = 3   # exit code: this worktree's check is already queued or running
 GENERATED = [
     (['tools/gen_calls.py'], ['src/calls.inc', 'src/sortie_pass.inc', 'src/barrage_kind.inc']),
     (['tools/gen_config.py', '--check'], None),
+    (['tools/gen_i18n.py', '--check'], None),
     (['tools/gen_stores.py'], ['src/stores.inc']),
     (['tools/gen_cockpit_fields.py', '--check'], None),
     (['tools/gen_vehicle_shields.py', '--check'], None),

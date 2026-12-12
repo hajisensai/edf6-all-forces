@@ -195,10 +195,9 @@ bool InstallHud() noexcept {
         if(worldOff)Log("HUD world text off: the text renderer's matrices are not as docs/world-text-re.md 5.2 has them "
                         "(EDF+%X): the world labels flat (2D)",worldOff);
         Log("HOOK hud quad=%d text=%d screen=%d language=%d worldText=%d (drawn from the follower gauge's call: HOOK sub gauge=1 "
-            "needed; screen=0: sized on the viewport; language=0: HudLanguage auto is English; worldText: WorldText3D=%d)",quadOk,
+            "needed; screen=0: sized on the viewport; language=0: Language auto is English; worldText: WorldText3D=%d)",quadOk,
             textOk,uiOk,langOk,worldTextOk,Cfg().worldText3D);
-        Log("HUD language: game %d, HudLanguage %d: %s",GameTextLanguage(),Cfg().hudLanguage,
-            hudtext::Name(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage())));
+        Log("HUD language: game %d, Language setting %d: %s",GameTextLanguage(),Cfg().language,i18n::Code(TextLanguage()));
         return quadOk;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
@@ -212,6 +211,8 @@ int GameTextLanguage() noexcept {
         return v>=0 && v<=4 ? v : -1;
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
+int TextLanguage() noexcept { return i18n::Resolve(Cfg().language,GameTextLanguage()); }
+void UseTextLanguage() noexcept { i18n::Use(TextLanguage()); }
 
 void HudSee(unsigned char* v) noexcept {
     if(!Cfg().vehicleHud || !quadOk || v[kDead] || IsSub(v))return;
@@ -461,7 +462,7 @@ const Tx* DebugSpawnCategoryWords() noexcept {
 // The result line (a spawn's, for a moment): its words, the row's name.
 void DebugSpawnStatusLine(Text* text,Line* lines,int* at,float x,float y,int align,float scale,const DebugSpawnCue& c) noexcept {
     if(c.status==kDebugSpawnNone || c.statusRow<0 || c.statusRow>=debugspawn::kEntryCount)return;
-    const wchar_t* const name=debugspawn::kEntries[c.statusRow].name;
+    const wchar_t* const name=i18n::Tr(debugspawn::kEntries[c.statusRow].name);
     if(c.status==kDebugSpawnRequested || c.status==kDebugSpawnRefused) {   // a support call: its own answer after the name
         Label(text,lines,at,x,y,align,scale,c.status==kDebugSpawnRequested ? kGreen : kAmber,
               Tr(c.status==kDebugSpawnRequested ? Tx::debugSpawnRequested : Tx::debugSpawnRefused),name,c.note);
@@ -496,7 +497,7 @@ void DebugSpawnHud(void* drawer,void* ctx,Text* text,float width,float height,fl
         if(entry<0)break;
         const bool picked=index==c.pick;
         const float* tint=!picked ? kWhite : c.ready ? kYellow : kAmber;
-        Label(text,lines,at,x,top+row*(i+1.2f),0,kLineScale,tint,L"%ls %ls%ls",picked ? L">" : L"  ",debugspawn::kEntries[entry].name,
+        Label(text,lines,at,x,top+row*(i+1.2f),0,kLineScale,tint,L"%ls %ls%ls",picked ? L">" : L"  ",i18n::Tr(debugspawn::kEntries[entry].name),
               picked && !c.ready ? Tr(Tx::debugSpawnUnavailable) : L"");
     }
     wchar_t k[5][24];
@@ -564,7 +565,7 @@ void EnemyControlHud(void* drawer,void* ctx,Text* text,float width,float height,
     const float statusH=active ? (snapshot.sourceProtected ? 104.0f : 84.0f)+(hp ? 12.0f : 0.0f) : 52.0f;
     Rect(drawer,ctx,x-8.0f*s,top-8.0f*s,right,top+statusH*s,kMapBand);
     Rect(drawer,ctx,x-8.0f*s,top-8.0f*s,x-5.0f*s,top+statusH*s,kCyan);
-    Label(text,lines,at,x,top+8.0f*s,0,kLineScale*0.72f,kCyan,Tr(Tx::enemyControlActive),snapshot.name);
+    Label(text,lines,at,x,top+8.0f*s,0,kLineScale*0.72f,kCyan,Tr(Tx::enemyControlActive),i18n::Tr(snapshot.name));
     if(*at>0)FitLine(text,lines[*at-1],x,right-8.0f*s);
     float y=top+24.0f*s;
     if(!active) {
@@ -673,8 +674,6 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         const int w=At<std::int32_t>(viewport,8),h=At<std::int32_t>(viewport,0xC);
         if(!drawer || w<=0 || h<=0)return;
         const float width=static_cast<float>(w),height=static_cast<float>(h),s=HudScaleOf(w,h);
-        // The words in the language the game's text is in now (it may change in the options mid-game), or the ini's.
-        hudtext::Use(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()));
         alignas(16) unsigned char renderer[kRendererSize]{},font[kFontSize]{};
         Text text{};
         text.ctx=ctx;text.renderer=renderer;text.font=font;text.mgr=At<unsigned char*>(image,kFontMgr);text.s=s;

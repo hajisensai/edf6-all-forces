@@ -191,7 +191,11 @@ namespace crew {
 //      in the air with its crew walking up to board it; every ground hull's crew is made seated in it (NpcSeatCrewNow
 //      before its NetIds are registered); the drill transport's bore down is told by the host (ARRV v1). A build of 47
 //      would neither seat, nor draw the canopies, nor take ARRV.
-constexpr std::int64_t kAllForcesRoomProtocol=48;
+// 49 (2026-12-12, both changes required because both branches used 48): the support deployment's strike jet, fighter, interceptor and multirole fly real aircraft (the A-10,
+//      J-20, MiG-31 and J-16: jet_internal.h Body::sup*, marks 7073-7076, EDF6VC_REALJET_SUPPORT_*.SGO), no longer the
+//      Dreadnought fighters (7061-7064). Every machine makes its own copy of a support aircraft from the plan: a build of
+//      47 would make a Dreadnought fighter under the old mark, where this one flies the real aircraft.
+constexpr std::int64_t kAllForcesRoomProtocol=49;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

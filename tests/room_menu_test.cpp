@@ -944,6 +944,7 @@ void GroundRows(VehicleBody body,const wchar_t* key,const wchar_t* start) {
 }
 
 int main() {
+    i18n::Use(i18n::kSource);   // the asserted texts are the source language (docs/i18n.md)
     XmInfantryNotInstalled();
     SetSupportKindInstalled(SupportWeapon::xmInfantry,true);   // the rest: the model pack installed
     GrammarExamples();

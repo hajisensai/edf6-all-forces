@@ -28,6 +28,7 @@ import cockpit_shell
 import graft_pure as g
 import obj_model as om
 import texfile
+from i18n import tr
 from mdb import Mdb, Mesh, Rab, cmpl_compress, mdb_read, mdb_write, rab_read, rab_write
 
 Vec3 = tuple[float, float, float]
@@ -302,14 +303,15 @@ def graft(md: Mdb, fits: tuple[Fit, ...], kits: dict[str, KitFn], game,  # noqa:
     import cockpit_instruments
     import cockpit_shell
     root = asset_root()
-    print('      座舱：提取车壳三角形……', flush=True)
+    print(tr('      座舱：提取车壳三角形……', '      Cockpit: extracting the hull triangles...'), flush=True)
     hull = hull_triangles(md)
     thumbnail = cockpit_instruments.silhouette(hull, 'front' if any(f.kit.startswith('mech_') for f in fits) else 'top')
     kit_of: dict[int, Kit] = {}
     controls: dict[int, dict[str, str]] = {}
     for fit in fits:
         started = time.perf_counter()
-        print(f'      席位 {fit.seat}（{fit.kit}）：开始适配座舱……', flush=True)
+        print(tr('      席位 {seat}（{kit}）：开始适配座舱……', '      Seat {seat} ({kit}): fitting the cockpit...').format(
+            seat=fit.seat, kit=fit.kit), flush=True)
         kit_of[fit.seat] = fitted(hull, fit, kits[fit.kit])
         kit = kit_of[fit.seat]
         controls[fit.seat] = {}
@@ -347,7 +349,8 @@ def graft(md: Mdb, fits: tuple[Fit, ...], kits: dict[str, KitFn], game,  # noqa:
                 bind(control,index)
         for index,control in enumerate(kit.controls,len(kit.screens)):
             bind(control,index)
-        print(f'      席位 {fit.seat}：适配完成（{time.perf_counter()-started:.1f} 秒）', flush=True)
+        print(tr('      席位 {seat}：适配完成（{seconds:.1f} 秒）', '      Seat {seat}: fitted ({seconds:.1f} s)').format(
+        seat=fit.seat, seconds=time.perf_counter() - started), flush=True)
     md = cockpit_shell.separate(md, fits, hull)
     md = clear_cab_interior(md, fits)
     for fit in fits:
@@ -365,7 +368,7 @@ def graft(md: Mdb, fits: tuple[Fit, ...], kits: dict[str, KitFn], game,  # noqa:
             if marker in seen:marker+=f'_{index}'  # mirrored displays may have the same kind and size
             seen.add(marker)
             md = vehicle_optics.add_marker(md, fit.bone, marker, screen_frame(scr, fit))
-    print('      座舱：生成骨骼与网格……', flush=True)
+    print(tr('      座舱：生成骨骼与网格……', '      Cockpit: building the bones and meshes...'), flush=True)
     md = preorder(md)
     if len(md.bones) > 256:
         raise ValueError(f'cockpit needs {len(md.bones)} bones, beyond the MDB ubyte skin-index limit')
@@ -392,9 +395,10 @@ def graft(md: Mdb, fits: tuple[Fit, ...], kits: dict[str, KitFn], game,  # noqa:
         tex = texture_name(kit_name, key)
         if tex not in textures:
             started = time.perf_counter()
-            print(f'      贴图 {kit_name}/{key}：转换中……', flush=True)
+            print(tr('      贴图 {texture}：转换中……', '      Texture {texture}: converting...').format(texture=f'{kit_name}/{key}'), flush=True)
             textures[tex] = albedo_dds(materials[(kit_name, key)], root)
-            print(f'      贴图 {kit_name}/{key}：完成（{time.perf_counter()-started:.1f} 秒）', flush=True)
+            print(tr('      贴图 {texture}：完成（{seconds:.1f} 秒）', '      Texture {texture}: done ({seconds:.1f} s)').format(
+                texture=f'{kit_name}/{key}', seconds=time.perf_counter() - started), flush=True)
         spec = materials[(kit_name, key)]
         md, mi = om.add_material(md, tmpl_md, 'Light01' if spec.emissive else TEMPLATE_MATERIAL,
                                  f'edf6vc_cpit_{kit_name}_{key}',
@@ -680,10 +684,11 @@ def fitted(tris, fit: Fit, kit_fn: KitFn) -> Kit:  # noqa: ANN001 - numpy
     (exposed), the walls it presses on are pulled in SHRINK (at most SHRINK_ROUNDS rounds): the room is measured
     straight left, up, ahead ...; a round turret's corners are nearer than that."""
     m = frame(fit)
-    print(f'        席位 {fit.seat}：测量座舱空间……', flush=True)
+    print(tr('        席位 {seat}：测量座舱空间……', '        Seat {seat}: measuring the cockpit room...').format(seat=fit.seat), flush=True)
     room = clearance(tris, fit.eye, m)
     for round_index in range(SHRINK_ROUNDS + 1):
-        print(f'        席位 {fit.seat}：适配第 {round_index+1}/{SHRINK_ROUNDS+1} 轮，读取座舱部件……', flush=True)
+        print(tr('        席位 {seat}：适配第 {round}/{rounds} 轮，读取座舱部件……', '        Seat {seat}: fitting round {round}/{rounds}, reading the cockpit parts...').format(
+            seat=fit.seat, round=round_index + 1, rounds=SHRINK_ROUNDS + 1), flush=True)
         kit = kit_fn(room)
         if kit.conform:
             _conform(tris, kit, m, fit.scale)
@@ -691,7 +696,8 @@ def fitted(tris, fit: Fit, kit_fn: KitFn) -> Kit:  # noqa: ANN001 - numpy
         local = [v.pos for p in inside for v in p.verts]
         if not local:   # nothing inside the hull to keep in (a remote station's display)
             return kit
-        print(f'        席位 {fit.seat}：检查 {len(local)} 个顶点是否露出车壳……', flush=True)
+        print(tr('        席位 {seat}：检查 {count} 个顶点是否露出车壳……', '        Seat {seat}: checking whether {count} vertices stick out of the hull...').format(
+            seat=fit.seat, count=len(local)), flush=True)
         bad = exposed(tris, [to_model(q, m, fit.scale) for q in local])
         if not bad.any():
             return kit
@@ -721,7 +727,7 @@ def _graft_one(root: str, rel: str, data: bytes) -> bytes:
     if member is None:
         raise ValueError(f'{rel}: which of its models {[f.name for f in mdbs]} has the seats?')
     md, textures = graft(mdb_read(member.data), fits, cockpit_kits.KITS, game, vehicle_optics.preorder)
-    print(f'{rel}：压缩模型与打包贴图……', flush=True)
+    print(tr('{rel}：压缩模型与打包贴图……', '{rel}: compressing the model and packing the textures...').format(rel=rel), flush=True)
     member.stored = cmpl_compress(mdb_write(md))
     add_textures(rab, textures)
     return rab_write(rab)

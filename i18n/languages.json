@@ -1,0 +1,10 @@
+{
+ "source": "zh-CN",
+ "game_default": "en",
+ "languages": [
+  {"code": "zh-CN", "name": "简体中文", "game": 4, "fallback": [], "aliases": ["zh", "zh-Hans", "zh-SG"]},
+  {"code": "en", "name": "English", "game": 1, "fallback": [], "aliases": []},
+  {"code": "zh-TW", "name": "繁體中文", "game": 3, "fallback": ["zh-CN"], "aliases": ["zh-Hant", "zh-HK", "zh-MO"]},
+  {"code": "ja", "name": "日本語", "game": 0, "fallback": ["en"], "aliases": ["ja-JP"]}
+ ]
+}

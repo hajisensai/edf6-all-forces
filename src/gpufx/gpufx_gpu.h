@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 struct ID3D11Buffer;
 struct ID3D11DeviceContext;
@@ -187,6 +188,7 @@ public:
     // The smoke flipbook's pixels (kFlipSide^2 RGBA8, GenerateSmokeFlipbook); copied into a texture with mips on the
     // next Draw. Until given, smoke batches are skipped.
     void SetFlipbook(const std::uint8_t* rgba) noexcept;
+    void TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept;
 
     // Call with the world's colour target bound as the only RTV and the view's viewport set (thermal.cpp EndHook). `depth`: the scene depth texture
     // this view rendered with and its DSV format (D16/D24S8/D32/D32S8); same size as the colour target, one sample.
@@ -213,7 +215,10 @@ public:
 
 private:
     struct Impl;
+    const char* EnsureContext(ID3D11DeviceContext* context) noexcept;
     std::unique_ptr<Impl> impl_;
+    // Device-independent, including after a successful upload or a failed device initialization.
+    std::vector<std::uint8_t> flipPixels_;
 };
 
 }  // namespace crew::gpufx

@@ -207,7 +207,7 @@ void Vehicles() {
     }
     Expect(VehicleFileOf(VehicleBody::strike,tank,false,b,96)==0 && b[0]==0,"a loadout of another body: none");
     Expect(VehicleFileOf(VehicleBody::rmultirole,false,b,96)>0 && !std::wcscmp(b,L"OBJECT\\EDF6VC_FLY_MULTIROLE.SGO"),"jet file under Mods");
-    Expect(VehicleFileOf(VehicleBody::strike,true,b,96)>0 && !std::wcscmp(b,L"app:/object/edf6vc_dn_support_strike.sgo"),"path");
+    Expect(VehicleFileOf(VehicleBody::strike,true,b,96)>0 && !std::wcscmp(b,L"app:/object/edf6vc_realjet_support_strike.sgo"),"path");
     Expect(VehicleFileOf(VehicleBody::none,true,b,96)==0 && b[0]==0,"no body: none");
     Expect(VehicleFileOf(VehicleBody::strike,true,b,10)==0 && b[0]==0,"too small: none");
     Expect(!std::wcscmp(kJetMenuCas,L"MENUOBJECT\\EDF6VC_MENU_V506_HELI.CAS"),"the jets' menu CAS");
