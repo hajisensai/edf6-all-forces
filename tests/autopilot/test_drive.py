@@ -71,6 +71,160 @@ class DriverTest(unittest.TestCase):
     def path(self, ext):
         return self.plugins / (drive.NAME + ext)
 
+    def test_live_rounds(self):
+        with patch.dict(sys.modules, {'drive': drive}):
+            import live
+            self.assertIs(live.drive, drive)
+            ini = self.plugins / 'EDF6VehicleCrew.ini'
+            original = b'\xef\xbb\xbf[VehicleCrew]\r\nTestRangeContent=68\r\nObjectUpdateMT=0\r\n'
+            ini.write_bytes(original)
+            case = self.root / 'live.json'
+            case.write_text('{"steps":["mem","expect MEM cmd commit"]}')
+            job = live.Live(self.game, case, None, self.root)
+            drive.place_file(self.game, live.perfrun.INI_DEST, job.payload)
+            log = Path(job.crew)
+            log.write_bytes(b'[0] LIVEPERF ready\r\n')
+            auto = Path(job.auto)
+            auto.write_text('[0] RUNNING: the mission runs (row 0, difficulty 1, mode 7, content id 68)\n')
+            self.pids.return_value = [7]
+            commands = []
+
+            def send(game, text, gate):
+                commands.append(text)
+                self.assertEqual(gate, job.gate)
+                with auto.open('a') as f:
+                    f.write('[1] CMD ' + text + '\n')
+                    if text == 'mem':
+                        f.write('[1] MEM cmd commit 100 MB\n')
+                    else:
+                        f.write('[2] NEXT 1 entered: the mission runs (row 0, difficulty 1, mode 7, content id 68)\n')
+                        with log.open('a') as crew:
+                            crew.write('[2] HAVOKMT reset: requested=0\n[3] LIVEPERF ready\n')
+
+            def reload_ini(game, dest, payload):
+                replace(game, dest, payload)
+                with log.open('a') as f:
+                    f.write('[2] CONFIG reloaded\n')
+                    f.write('[2] OBJMT active=' + live.value(payload, 'ObjectUpdateMT') + '\n')
+
+            def paused(_):
+                if job.round == 1:
+                    case.write_text('{"ini":{"ObjectUpdateMT":1}}')
+                elif job.round == 2:
+                    case.write_text('{"ini":{"HavokMultithread":0}}')
+                elif job.round == 3:
+                    raise drive.RunEnded('complete')
+
+            replace = drive.replace_placed
+            with patch.object(drive, 'command', send), patch.object(job, 'pause', paused), \
+                    patch.object(drive, 'replace_placed', reload_ini):
+                job.watch()
+            self.assertTrue(job.ok)
+            self.assertEqual((job.round, job.entry), (3, 1))
+            self.assertEqual(commands, ['mem', 'next range 1'])
+            self.assertEqual(live.value(ini.read_bytes(), 'ObjectUpdateMT'), '0')
+            self.pids.return_value = []
+            self.assertTrue(drive.restore_placed(self.game))
+            self.assertEqual(ini.read_bytes(), original)
+
+    def test_live_rejects_invalid_and_stale(self):
+        with patch.dict(sys.modules, {'drive': drive}):
+            import live
+            for raw in (b'{"mission":"1","steps":["quit"]}', b'{"mission":"1","ini":{"MaxFrameLatency":2}}',
+                        b'{"mission":"1","steps":["probe a\\nquit"]}', b'{"mission":"1","difficulty":5}',
+                        b'{"mission":"1","ini":{"FrameRateCap":60}}', b'{"mission":"range"}', b'{'):
+                with self.assertRaises(ValueError):
+                    live.parse(raw, self.game)
+            log = self.plugins / 'EDF6VehicleCrew.log'
+            log.write_bytes(b'[1] HAVOKMT reset: requested=1\r\n[2] HAVOKMT 4 worker threads process\r\n')
+            mark = live.perfrun.log_mark(str(log))
+            with log.open('ab') as f:
+                f.write(b'[3] HAVOKMT reset: requested=1\r\n')
+            with patch.object(live.perfrun, 'RELOAD_TIMEOUT', 1), \
+                    patch.object(live.perfrun.time, 'monotonic', side_effect=[0, 0, 2]), \
+                    patch.object(live.perfrun.time, 'sleep'):
+                self.assertTrue(live.perfrun.wait_havok(str(log), mark, '1', drive.Gate()))
+            with log.open('ab') as f:
+                f.write(b'[4] HAVOKMT 4 worker threads process\r\n')
+            self.assertIsNone(live.perfrun.wait_havok(str(log), mark, '1', drive.Gate()))
+            leg = live.perfrun.leg_option('stress:1')
+            for name, stays in (('HavokMultithread', False), ('LoadTimeProbe', False), ('ObjectUpdateMT', True)):
+                legs = live.perfrun.flip_legs([leg], [name + '=0'], 2)
+                self.assertEqual([l['stay'] for l in legs], [False, stays, stays, stays])
+            for setting in ('MaxFrameLatency=1', 'FrameRateCap=55', 'HavokMultithread=2'):
+                with self.assertRaises(SystemExit):
+                    live.perfrun.flip_legs([leg], [setting], 1)
+
+    def test_live_preserves_external_change_and_failed_swap(self):
+        import modfiles
+        file = self.plugins / 'test.ini'
+        dest = 'Plugins/test.ini'
+        file.write_bytes(b'original')
+        drive.place_file(self.game, dest, b'first')
+        file.write_bytes(b'external')
+        with self.assertRaises(RuntimeError):
+            drive.replace_placed(self.game, dest, b'second')
+        self.assertEqual(file.read_bytes(), b'external')
+        file.write_bytes(b'first')
+        with patch.object(modfiles, 'atomic_write', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            drive.replace_placed(self.game, dest, b'second')
+        self.assertTrue(drive.restore_placed(self.game))
+        self.assertEqual(file.read_bytes(), b'original')
+
+    def test_live_havok_abba(self):
+        with patch.dict(sys.modules, {'drive': drive}):
+            import perfrun
+            _, opts = perfrun.options(['stress:1', '--flip', 'HavokMultithread=0', '--dll', 'installed'])
+            legmarks = [{} for _ in range(4)]
+            ini = self.plugins / 'EDF6VehicleCrew.ini'
+            ini.write_bytes(b'[VehicleCrew]\nHavokMultithread=1\nTestRangeContent=68\n')
+            log = Path(perfrun.plugin_log(self.game))
+            state = {'gate': drive.Gate(), 'ini': ini.read_bytes(), 'launch_mark': perfrun.log_mark(str(log))}
+            drive.place_file(self.game, perfrun.INI_DEST, state['ini'])
+            log.write_text('[0] LIVEPERF armed\n')
+            samples, rows = [], []
+            replace = drive.replace_placed
+
+            def reload_ini(game, dest, payload):
+                replace(game, dest, payload)
+                with log.open('a') as f:
+                    f.write('[0] CONFIG reloaded\n')
+
+            def enter(game, cmd, gate):
+                stage = f'NEXT {len(rows)} entered' if rows else 'RUNNING'
+                rows.append('[0] ' + stage + ': the mission runs (row 0, difficulty 1, mode 7, content id 68)')
+                enabled = drive.pack_content(game, 'HavokMultithread')
+                with log.open('a') as f:
+                    f.write(f'[1] HAVOKMT reset: requested={enabled}\n')
+                    if enabled:
+                        f.write('[1] HAVOKMT 4 worker threads process the physics task queue\n')
+                    f.write('[2] LIVEPERF ready\n')
+
+            def sample(out, warm, cpu, stacks, interval, marks, monitor):
+                samples.append(drive.pack_content(self.game, 'HavokMultithread'))
+                marks['windows'] = {}
+
+            enter(self.game, 'running', state['gate'])
+            with patch.object(drive, 'rows', return_value=rows), patch.object(drive, 'command', enter), \
+                    patch.object(drive, 'replace_placed', reload_ini), patch.object(perfrun, '_sample', sample):
+                perfrun.run_legs(self.game, opts['legs'], [None]*4, [0]*4, [1]*4, ['']*4, legmarks, [[]]*4, state, opts)
+            self.assertEqual(samples, [1, 0, 0, 1], legmarks)
+            self.assertEqual(len(rows), 4)
+            self.assertTrue(drive.restore_placed(self.game))
+
+    def test_live_isolated_mount(self):
+        import allforces_launch
+        af = Path(self.game, 'Mods-AllForces', 'Plugins')
+        af.mkdir(parents=True)
+        (af / 'EDF6VehicleCrew.dll').write_bytes(b'crew')
+        (self.plugins / 'other.dll').write_bytes(b'other')
+        with self.assertRaises(ValueError), drive.test_mount(self.game):
+            self.assertEqual((self.plugins / 'EDF6VehicleCrew.dll').read_bytes(), b'crew')
+            raise ValueError('bad edit')
+        self.assertFalse(allforces_launch.is_mounted(self.game))
+        self.assertEqual((af / 'EDF6VehicleCrew.dll').read_bytes(), b'crew')
+        self.assertEqual((self.plugins / 'other.dll').read_bytes(), b'other')
+
     def test_install_preserves_each_existing_file(self):
         for ext in drive.SESSION_EXTS:
             with self.subTest(ext=ext):

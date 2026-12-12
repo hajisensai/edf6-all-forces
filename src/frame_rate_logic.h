@@ -36,6 +36,17 @@ constexpr std::uint64_t PresentPeriod(std::uint64_t freq,int cap) noexcept {
     return (freq+c-1)/c;
 }
 
+// On a running gate, 0 uses the same tick-only path as loading. Only a cold 0 leaves the hooks out.
+struct Limit {
+    int slots;
+    std::uint64_t period;
+    bool vsync;
+};
+constexpr Limit LimitFor(int cap,int refresh,std::uint64_t freq) noexcept {
+    const int slots=cap==kRefresh ? kUnlimited : cap;
+    return {slots,PresentPeriod(freq,slots),cap==kOff || cap==kRefresh || (cap>1 && refresh>1 && cap<=refresh)};
+}
+
 // The presentation slots. The loop's count of ticks (0x11DAE60) moves the game's last boundary on, so it is asked only
 // once a frame is going to run: first the slot, then the count, and the frame steps whatever ticks the count gives (0 on
 // a presentation frame). A step may so wait for the next slot, never more than one slot period; 0x11DAE60 counts from

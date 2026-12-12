@@ -487,6 +487,7 @@
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/live.py",
     "tests/autopilot/test_drive.py",
     "tools/terrain_check.py"
    ]

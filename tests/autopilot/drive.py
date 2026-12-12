@@ -2,6 +2,7 @@
 to the desktop and the game window stays off screen, below the others (the user, 2026-10-07: "let it run in the
 background"). For measurements, e.g. the big map's memory against the stock test range.
 
+  python tests/autopilot/live.py [CASE.json]        stay in one launch and rerun on save (docs/live-tests.md)
   python tests/autopilot/drive.py install            copy build/tools/EDF6Autopilot.dll into <game>/Mods/Plugins
   python tests/autopilot/drive.py launch             start the game (LaunchGame.exe from its folder, never through Steam's
                                                      launch: pylib/gamelaunch.py), its window off screen, at the back
@@ -92,6 +93,7 @@ go under one `python tools/gamequeue.py hold`, with its EDF6_GAME_LEASE set for 
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -297,6 +299,27 @@ def require_closed() -> None:
         raise RuntimeError('EDF6 is running: never touched')
 
 
+@contextlib.contextmanager
+def test_mount(game: str):
+    """Inside the game lease. Only unmount our own isolated install, after the process exits."""
+    import allforces_launch
+    import modfiles
+    require_closed()
+    if allforces_launch.is_mounted(game) or not os.path.isdir(os.path.join(game, modfiles.AF_DIR)):
+        yield
+        return
+    if not allforces_launch.is_installed(game):
+        raise RuntimeError('incomplete Mods-AllForces installation')
+    allforces_launch.mount(game, for_game=True)
+    try:
+        yield
+    finally:
+        if game_pids():
+            print('!!! game still running; All Forces stays mounted')
+        else:
+            allforces_launch.unmount(game)
+
+
 def install(game: str, binary: str | None = None) -> None:
     require_closed()
     directory = plugins(game)
@@ -438,12 +461,17 @@ def replace_placed(game: str, dest: str, payload: bytes) -> None:
     entry = next((e for e in entries if os.path.normcase(e['dest']) == os.path.normcase(dest)), None)
     if entry is None:
         raise RuntimeError(f'{dest} was not placed for this run')
-    entry['payload_sha256'] = hashlib.sha256(payload).hexdigest()
-    _write_manifest(game, entries)
     path = os.path.join(game, 'Mods', dest)
-    with open(path + '.tmp', 'wb') as f:
-        f.write(payload)
-    os.replace(path + '.tmp', path)
+    if _sha(path) != entry['payload_sha256']:
+        raise RuntimeError(f'{dest} changed outside the test; left untouched')
+    # A crash on either side of replace must leave the current bytes recognisable by restore_placed.
+    entry['previous_sha256'] = entry['payload_sha256']
+    entry['payload_sha256'] = hashlib.sha256(payload).hexdigest()
+    import modfiles
+    _write_manifest(game, entries)
+    modfiles.atomic_write(path, payload)
+    del entry['previous_sha256']
+    _write_manifest(game, entries)
 
 
 def _unmake(game: str, entry: dict) -> None:
@@ -477,7 +505,7 @@ def restore_placed(game: str) -> bool:
         path = os.path.join(game, 'Mods', e['dest'])
         kept = os.path.join(placed_dir(game), e['kept']) if e['kept'] else None
         now = _sha(path)
-        if now == e['payload_sha256'] and now != e['original_sha256']:
+        if now in (e['payload_sha256'], e.get('previous_sha256', '')) and now != e['original_sha256']:
             if kept is None:
                 os.remove(path)
                 print('removed', path)
@@ -805,7 +833,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
         quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
-        probe_dll: str | None = None) -> int:
+        probe_dll: str | None = None, nudge: bool = True) -> int:
     """`during`: called on a thread of its own once the mission has started (tools/perfrun.py samples the game there);
     the run quits as soon as it returns, SECONDS then only the longest stay. `gate`: what `during` writes into the game
     folder goes through it (command / key with gate=, the range's files under gate.writing()): the run's `quit` ends it
@@ -826,7 +854,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
     put_back = [False]
     rc = _session(game, mission, difficulty, seconds, keep, put_back, extra=extra, loadout=loadout, shots=shots,
                   keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
-                  gate=gate or Gate(), probe_dll=probe_dll)
+                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge)
     return rc if put_back[0] else rc or 1
 
 
@@ -834,7 +862,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
              extra: tuple[str, ...], loadout: str | None, shots: str | None, keys: tuple[tuple[str, float, int], ...],
              place: tuple[str, ...], ini: tuple[str, ...], hq: bool, every: float,
              during: Callable[[], None] | None, quit_wait: int, cycle: tuple[int, float, bool] | None,
-             gate: Gate, probe_dll: str | None = None) -> int:
+             gate: Gate, probe_dll: str | None = None, nudge: bool = True) -> int:
     """run's launch and stay; put_back[0] set once everything placed is put back (its finally)."""
     if probe_dll:
         install(game, probe_dll)
@@ -868,7 +896,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         start = time.time()
         end = start + seconds
         next_shot = start + every
-        nudge_at = start + min(20, seconds / 2)
+        nudge_at = start + min(20, seconds / 2) if nudge else 0
         pending = sorted(keys, key=lambda k: k[1])
         worker = threading.Thread(target=during, daemon=True) if during else None
         if worker:
@@ -1288,7 +1316,8 @@ def command_main(argv: list[str]) -> int:
     elif cmd == 'uninstall':
         uninstall(game)
     elif cmd == 'restore':
-        return 0 if restore_placed(game) else 1
+        with test_mount(game):
+            return 0 if restore_placed(game) else 1
     elif cmd == 'launch':
         launch(game)
     elif cmd == 'hide':

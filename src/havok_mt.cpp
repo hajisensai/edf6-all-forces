@@ -21,6 +21,8 @@ using QueueCloseFn=void(*)(void* sub);
 using ResetFn=void(*)(void* holder);
 
 unsigned attaches=0,detaches=0;
+// Owned by the game thread. An attached queue cannot be closed until the game is replacing it.
+bool usePool=false;
 StepAction lastRefusal=StepAction::none;
 const void* lastRefusedPool=nullptr;
 
@@ -118,6 +120,7 @@ const char* RefusalText(StepAction a) noexcept {
 
 // 步进前（0x119932F，原来调 ret 0 的 0x118F270），游戏线程，rcx = holder。
 void BeforeStep(unsigned char* holder) noexcept {
+    if(!usePool)return;
     if(probeOn) {
         gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
         // 第一次重叠立刻记一行（之后的累计在每次复位时记），不每帧刷屏
@@ -171,8 +174,10 @@ void Detach(unsigned char* holder) noexcept {
 }
 
 void BeforeReset(unsigned char* holder) noexcept {
-    Detach(holder);
+    if(usePool)Detach(holder);
     reinterpret_cast<ResetFn>(image+kReset)(holder);   // 原版复位：释放并重建 pool 与 queue（新 pool 下一帧再接）
+    usePool=Cfg().havokMultithread;
+    Log("HAVOKMT reset: requested=%d",usePool ? 1 : 0);
 }
 
 bool CheckCode() noexcept {
@@ -206,7 +211,8 @@ void Restore(const CallSite& s) noexcept {
 }  // namespace
 
 bool InstallHavokMultithread() noexcept {
-    if(!Cfg().havokMultithread){Log("HAVOKMT off (ini HavokMultithread=0): the physics step stays on the game thread");return false;}
+    usePool=Cfg().havokMultithread;
+    if(!usePool && !Cfg().livePerf){Log("HAVOKMT off (ini HavokMultithread=0): the physics step stays on the game thread");return false;}
     __try {
         if(!CheckCode())return false;
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("HAVOKMT refused: code unreadable");return false;}
@@ -229,7 +235,7 @@ bool InstallHavokMultithread() noexcept {
         Log("HAVOKMT refused: a call site could not be redirected (all put back): the physics step stays on the game thread");
         return false;
     }
-    Log("HAVOKMT on: the game's worker pool processes the physics task queue from the next step (step %#x, resets %#x %#x)",
+    Log("HAVOKMT installed: requested=%d (step %#x, resets %#x %#x)",usePool ? 1 : 0,
         kStepSite.call,kResetSites[0].call,kResetSites[1].call);
     if(Cfg().debug)InstallProbe();
     return true;

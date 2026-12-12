@@ -251,15 +251,32 @@ void SeeLoad(bool loading,std::uint64_t now) noexcept {
         static_cast<double>(now-loadSince)/static_cast<double>(qpcFreq),static_cast<unsigned long long>(loadFrames));
 }
 
+// GateCount and the sync submission run on the game thread. Change the entire schedule at a
+// frame boundary, dropping the old presentation deadline but never touching the simulation clock.
+void SetLimit(int value) noexcept {
+    DEVMODEW mode{};
+    mode.dmSize=sizeof(mode);
+    const int refresh=EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode) ? static_cast<int>(mode.dmDisplayFrequency) : 0;
+    const auto limit=framerate::LimitFor(value,refresh,qpcFreq);
+    cap=value;
+    gateCap=limit.slots;
+    slotPeriod=limit.period;
+    vsyncWanted=limit.vsync;
+    gate={};
+    Log("FRAMERATE display %d Hz, cap %d: sync interval %d (0 for %d ticks after a catch-up)",refresh,cap,vsyncWanted ? 1 : 0,kCatchUpTicks);
+}
+
 std::uint64_t GateCount() noexcept {
+    const int requested=Cfg().frameRateCap;
+    if(requested!=cap)SetLimit(requested);
     const bool loading=LoadingNow();
     SeeLoad(loading,Now());
-    if(loading) {
+    if(loading || cap==framerate::kOff) {
         // The game's cadence (frame_rate_logic.h LoadingRuns): the ticks first, a frame only with ticks.
         const std::uint32_t n=reinterpret_cast<CountFn>(image+kTickCount)();
         if(!framerate::LoadingRuns(gate,n))return 0;
         SwapFlipWait();   // once a frame that presents, as below
-        ++loadFrames;
+        if(loading)++loadFrames;
         frameAlpha=1.0f;
         return 1u|static_cast<std::uint64_t>(n)<<32;
     }
@@ -275,7 +292,7 @@ std::uint64_t GateCount() noexcept {
 // TickWait (frame_pacing.cpp) asks this while the gate is on: QPC counts to the next slot.
 // While loading: to the next tick boundary, as the game's own wait.
 std::uint64_t GateWaitCounts(std::uint64_t now) noexcept {
-    if(LoadingNow())return pacing::CountsToBoundary(now,*reinterpret_cast<const std::uint64_t*>(image+kTickBase),
+    if(LoadingNow() || cap==framerate::kOff)return pacing::CountsToBoundary(now,*reinterpret_cast<const std::uint64_t*>(image+kTickBase),
                                                     *reinterpret_cast<const std::uint64_t*>(image+kTickLast),tickPeriod);
     return framerate::WaitCounts(gate,now,gateCap);
 }
@@ -532,11 +549,6 @@ bool InstallInputMove() noexcept {
 
 bool InstallSync() noexcept {
     if(!edf::Matches(image,kSyncCall-sizeof(kSyncSig),kSyncSig,sizeof(kSyncSig)))return false;
-    DEVMODEW mode{};
-    mode.dmSize=sizeof(mode);
-    const int refresh=EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode) ? static_cast<int>(mode.dmDisplayFrequency) : 0;
-    vsyncWanted=cap==framerate::kRefresh || (cap!=framerate::kUnlimited && refresh>1 && cap<=refresh);
-    Log("FRAMERATE display %d Hz, cap %d: sync interval %d (0 for %d ticks after a catch-up)",refresh,cap,vsyncWanted ? 1 : 0,kCatchUpTicks);
     bool changed=false;
     return edf::RedirectCall(image+kSyncCall,image+kSyncSubmit,reinterpret_cast<void*>(&SyncHook),changed);
 }
@@ -559,12 +571,10 @@ void InstallFrameRate() noexcept {
     Log("FRAMERATE FrameRateCap=%d: input wrappers updated before the step=%d, Present statistics=%d, flip swap chain=%d "
         "(developer: FrameRateFlip)",c.frameRateCap,input,present,flip);
     if(!input)return;
-    cap=c.frameRateCap;
     LARGE_INTEGER freq;
     QueryPerformanceFrequency(&freq);
     qpcFreq=static_cast<std::uint64_t>(freq.QuadPart);
-    gateCap=cap==framerate::kRefresh ? framerate::kUnlimited : cap;
-    slotPeriod=framerate::PresentPeriod(qpcFreq,gateCap);
+    SetLimit(c.frameRateCap);
     tickPeriod=pacing::TickPeriod(qpcFreq);
     // Everything a 0-tick frame would do wrong goes in before the gate that makes them: the guards, the takes, the sync.
     const int guards=InstallGuards();
