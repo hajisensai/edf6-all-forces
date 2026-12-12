@@ -107,7 +107,8 @@ public:
     void Stop() noexcept;
     void Suspend() noexcept;
     bool Suspended() const noexcept { return suspended_; }
-    // `loadout`: support_call.h PackSupportLoadout (0: the call's own), sent in the request's `challenge`. `arms`: the
+    // Request challenge: composed troops, or the jet's selected pylons (protocol 50, JetRequestLoad).
+    // The host decides whether the variant can be applied. The arms field holds the
     // requester's soldier weapons (null: none, the stock templates), sent in the request's unit fields.
     bool Submit(std::uint32_t catalog,const float* target,std::uint64_t now,std::uint64_t loadout=0,
                 const RequesterArms* arms=nullptr,const sortie::RunSpec& run={}) noexcept;

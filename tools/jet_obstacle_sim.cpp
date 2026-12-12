@@ -38,6 +38,7 @@
 // The "before" build (jet_obstacle_sim_before) compiles the same files with Wing's Ahead call and Strike's InSight
 // test cut out (CMakeLists.txt makes the copies), so the two show what Ahead and InSight change.
 #include "../src/jet_internal.h"
+#include "../src/aircraft_obstacle_logic.h"
 #include "../src/flight_plan.h"
 #include "../src/gear.h"
 #include "../src/jet_pullout.h"
@@ -74,6 +75,7 @@ std::FILE* logFile=nullptr;
 struct Box { float lo[3],hi[3]; };
 std::vector<Box> boxes;
 std::vector<Box> aircraftBoxes;
+std::vector<Box> platformBoxes;  // map-layer moving hulls, invisible to the layer-11 object query
 
 // Ray a->b against box `b`: the fraction to its entry face, or -1 (missed, or `a` inside it: nothing of it seen).
 float RayBox(const float* a,const float* d,const Box& b) noexcept {
@@ -127,6 +129,10 @@ float MapRay(const float* a,const float* b,float* hit) noexcept {
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     float best=2.0f;
     if(a[1]>0.0f && b[1]<=0.0f)best=a[1]/(a[1]-b[1]);
+    for(const auto& bx:platformBoxes) {
+        const float t=RayBox(a,d,bx);
+        if(t>=0.f && t<best)best=t;
+    }
     for(const auto& bx:boxes) {
         const float t=RayBox(a,d,bx);
         if(t>=0.0f && t<best)best=t;
@@ -142,9 +148,17 @@ float AircraftObstacleRay(const float* a,const float* b,const void*,const void*,
         const float t=RayBox(a,d,box);
         if(t>=0.0f && t<best)best=t;
     }
-    if(best>1.0f)return -1.0f;
-    for(int i=0;i<3;++i)hit[i]=a[i]+d[i]*best;
-    return best*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+    const float length=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+    if(best<=1.f)for(int i=0;i<3;++i)hit[i]=a[i]+d[i]*best;
+    return obstacle::NearestHull(best>1.f ? -1.f : best*length,hit,
+        [&](float* point,std::uint32_t* body) {
+            const float distance=MapRay(a,b,point);
+            for(const auto& bx:platformBoxes) {
+                const float f=RayBox(a,d,bx);
+                if(f>=0.f && std::fabs(f*length-distance)<0.001f)*body=1;
+            }
+            return distance;
+        },[](std::uint32_t body){return body==1;});
 }
 // Nothing else is in this world: no enemies to visit (Strike gets its target from the harness), nobody in line.
 // The enemies the harness puts in (--selftest's focus cases); none elsewhere.
@@ -621,6 +635,36 @@ int SelfTest(const char* outDir) {
         const bool cleared=aircraft.m.obstUntil==0;
         std::printf("aircraft hull detected and cleared: %s\n",seen && cleared ? "ok" : "FAIL");
         if(!seen || !cleared)++bad;
+        // The usual low map check passes under this hull. Only a moving map body at flight height can see it.
+        const Box fortress{{-90.f,90.f,160.f},{90.f,160.f,260.f}};
+        platformBoxes.push_back(fortress);
+        aircraft.m.sweep=0;
+        Wing(aircraft,kind,mem.data(),here,100.f,heading,want,180.f,kDt,3000);
+        const bool platform=aircraft.m.obstHull && aircraft.m.obstUntil>3000 && aircraft.m.obstTop==160.f;
+        platformBoxes.clear();
+        Wing(aircraft,kind,mem.data(),here,100.f,heading,want,180.f,kDt,4000);
+        const bool gone=aircraft.m.obstUntil==0;
+        std::printf("moving map hull at flight height detected and cleared: %s\n",platform && gone ? "ok" : "FAIL");
+        if(!platform || !gone)++bad;
+        // A suspended deck whose underside is above the low terrain sample. Fly through its original lane
+        // until past its far side and require an actual detour or climb, not just a logged detection.
+        const Box deck{{-70.f,90.f,680.f},{70.f,145.f,780.f}};
+        platformBoxes.push_back(deck);
+        Place(aircraft,mem.data(),ctrl.data(),Role::strike,here,heading,180.f,0.f);
+        float* pos=reinterpret_cast<float*>(mem.data()+kPosition);
+        bool crossed=false,blocked=false,reacted=false;
+        for(int frame=0;frame<720;++frame) {
+            const ULONGLONG tick=5000+static_cast<ULONGLONG>(frame*1000/60);
+            float ahead[3]={0.f,0.f,1.f};
+            Wing(aircraft,kind,mem.data(),pos,100.f,heading,ahead,180.f,kDt,tick);
+            reacted|=aircraft.m.obstHull && aircraft.m.obstUntil>tick;
+            Move(aircraft,mem.data());
+            blocked|=Inside(pos,deck);
+            if(pos[2]>deck.hi[2]){crossed=true;break;}
+        }
+        platformBoxes.clear();
+        std::printf("suspended deck: reacted=%d passed=%d blocked=%d\n",reacted,crossed,blocked);
+        if(!reacted || !crossed || blocked)++bad;
     }
     float worst=1e9f;
     // Loaded: the strike jet's 6 AGM, 6 Mk 82, 38 rockets and 2 AIM-9X on its 22 t (1.21); the multirole's load on 18 t.

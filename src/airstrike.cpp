@@ -615,13 +615,6 @@ const wchar_t* SupportAirCallName(int index) noexcept {
     return index>=0 && index<kCallCount ? i18n::Tr(kCallLabels[index]) : EDF_TR(L"支援");
 }
 std::uint32_t SupportAirCallPt(int index) noexcept { return index>=0 && index<kCallCount ? kCalls[index].pt : 0u; }
-bool SupportGroundRun(int catalog) noexcept {
-    SupportAircraft spec;
-    if(!SupportAircraftSpec(catalog,&spec) || spec.heli>=0 || spec.jet<0)return false;
-    const auto pass=static_cast<SortiePass>(spec.sortie);
-    return pass==SortiePass::gunRun;
-}
-
 // ---- The strikes (kStrikes): the map's bar calls them for the local player ----
 int SupportStrikeCount() noexcept { return kStrikeCount; }
 const wchar_t* SupportStrikeKey(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].key : nullptr; }

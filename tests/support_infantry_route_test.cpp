@@ -50,7 +50,6 @@ int SupportStrikeCount() noexcept{return 0;}
 const wchar_t* SupportStrikeKey(int) noexcept{return nullptr;}
 const wchar_t* SupportStrikeName(int) noexcept{return L"strike";}
 std::uint32_t SupportStrikePt(int) noexcept{return 0;}
-bool SupportGroundRun(int) noexcept {return false;}
 int SupportStrikeBarrage(int) noexcept{return -1;}
 bool SupportStrikeUltimate(int) noexcept{return false;}
 bool SupportStrikeBlackhole(int) noexcept{return false;}

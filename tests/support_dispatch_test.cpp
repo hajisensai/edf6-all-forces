@@ -182,8 +182,6 @@ int SupportStrikeCount() noexcept {return 2;}
 const wchar_t* SupportStrikeKey(int k) noexcept {return k>=0 && k<2 ? strikeKeys[k] : nullptr;}
 const wchar_t* SupportStrikeName(int k) noexcept {return k==0 ? L"火箭齐射" : L"天罚";}
 std::uint32_t SupportStrikePt(int k) noexcept {return k==0 ? 2000u : k==1 ? 15000u : 0u;}
-bool groundRun=false;   // whether the air calls fly a ground run (airstrike.cpp SupportGroundRun)
-bool SupportGroundRun(int) noexcept {return groundRun;}
 int SupportStrikeBarrage(int k) noexcept {return k==0 ? 0 : -1;}
 bool SupportStrikeUltimate(int k) noexcept {return k==1;}
 bool SupportStrikeBlackhole(int) noexcept {return false;}
@@ -1456,8 +1454,11 @@ int RunSupportDispatch() {
         check(SupportHullCatalog(2)==2 && SupportHullCatalog(tankEntry)==tankEntry && SupportHullCatalog(8)==-1,
               "a keyed entry (the strike jet's sortie, a tank) is its own hull; an unkeyed jet sortie takes none (stock)");
         // Its least line: 12 bombs a 150 ms apart at 200 m/s, 330 m; stock (6 bombs) 150 m; no ground run none.
+        airSortie=static_cast<int>(SortiePass::none);
         check(SupportRunLeast(2)==0.0f,"no ground run, no least line");
-        groundRun=true;
+        airSortie=static_cast<int>(SortiePass::airSweep);
+        check(SupportGroundRun(2),"a configured ground load overrides the stock sweep");
+        airSortie=static_cast<int>(SortiePass::gunRun);
         check(std::fabs(SupportRunLeast(2)-330.0f)<0.5f,"the configured pylons' 12 bombs need 330 m");
         variantFiles.erase(strikeFile);
         check(std::fabs(SupportRunLeast(2)-150.0f)<0.5f,"without the pylons' file it flies stock: 6 bombs, 150 m");
@@ -1473,7 +1474,62 @@ int RunSupportDispatch() {
         check(std::fabs(sortiePlan.run.half-165.0f)<0.5f && std::fabs(sortiePlan.target[0]-(start[0]+165.0f))<0.5f &&
               std::fabs(sortiePlan.target[2]-start[2])<0.5f,"the short line lengthened to 330 m, its start kept");
         ResetSupportDispatch();
-        groundRun=false;unsortied=-1;
+        // A guest with a different local preset must resolve the transmitted variant, including its applied bit.
+        for(int id:{0,2,4,6}) {
+            const VehicleBody body=VehicleBodyOfKey(airKeys[id]);
+            for(const auto& pair:{std::make_pair(L"AAM_M:2",SortiePass::airSweep),std::make_pair(L"AGM:1",SortiePass::missilePass),
+                                  std::make_pair(L"RKT:1",SortiePass::gunRun),std::make_pair(L"AAM_M:1,MK82:1",SortiePass::gunRun)}) {
+                VehicleLoadout load;
+                wchar_t why[128]{};
+                check(ParseVehicleLoadout(pair.first,body,&load,why,128),"valid configured jet load");
+                SupportAircraft resolved{};
+                const auto desired=LoadoutVariant(load);
+                check(PlannedAircraftSpec(id,desired|kVariantApplied,&resolved) &&
+                      resolved.sortie==static_cast<int>(pair.second),"applied plan determines pass, not the local preset");
+                check(PlannedAircraftSpec(id,desired,&resolved) && resolved.sortie==airSortie,"unapplied variant uses stock pass");
+            }
+        }
+        // Real host planning reads member 2's loadout rather than the host's local STRIKE bombs.
+        // Replaying that plan after the scope exits must not recompute the route from this machine's preset.
+        memberConfig=SupportConfig{};
+        auto& guestJet=memberConfig.vehicle[2];
+        wchar_t reason[128]{},guestFile[96]{};
+        check(ParseVehicleLoadout(L"AAM_M:2",VehicleBodyOfKey(airKeys[2]),&guestJet,reason,128) &&
+              VehicleVariantFile(guestJet,guestFile,96),"the guest has a pure air preset");
+        variantFiles.insert(guestFile);
+        SupportPlan guestFlight{};
+        check(PlanForRequester(2,2,target,0,&guestFlight)==support_net::PlanResult::ready &&
+              guestFlight.units[0].variant==(LoadoutVariant(guestJet)|kVariantApplied) && guestFlight.run.half==0,
+              "host plans the member's air load without a ground line");
+        SupportAircraft actual{};
+        check(SupportGroundRun(2) && Validate(guestFlight) &&
+              PlannedAircraftSpec(2,guestFlight.units[0].variant,&actual) && actual.sortie==static_cast<int>(SortiePass::airSweep),
+              "the host's own ground preset cannot change the guest's flight");
+        guestFlight.run={1,0,100};
+        check(!Validate(guestFlight),"an air sweep cannot carry a forged ground line");
+        // The request wins even if the room advertisement is stale. A peer cannot force the applied bit.
+        const auto request=LoadoutVariant(guestJet);
+        memberConfig=SupportConfig{};
+        guestFlight={};
+        check(PlanForRequester(2,2,target,request,&guestFlight)==support_net::PlanResult::ready &&
+              guestFlight.units[0].variant==(request|kVariantApplied) && Validate(guestFlight),
+              "pylons survive an omitted room advertisement");
+        guestFlight={};
+        check(PlanForRequester(2,2,target,request|kVariantApplied,&guestFlight)==support_net::PlanResult::refused,
+              "only the host can mark a variant applied");
+        check(PlanForRequester(2,2,target,request|(1ull<<55),&guestFlight)==support_net::PlanResult::refused,
+              "noncanonical pylon bits refused");
+        guestFlight={};
+        check(PlanForRequester(2,2,target,kVariantVehicle,&guestFlight)==support_net::PlanResult::ready &&
+              guestFlight.units[0].variant==0 && guestFlight.run.half>0.f,"an explicit stock request stays stock");
+        ResetSupportDispatch();
+        testOnline=true;submitReady=true;lastNetLoadout=0;fixtureMs+=40000;
+        check(SupportCallAt(2,target,note,128) && lastNetLoadout==LoadoutVariant(SupportCfg().vehicle[2]),
+              "the sender includes the current aircraft preset in the actual request");
+        testOnline=false;
+        variantFiles.erase(guestFile);
+        ResetSupportDispatch();
+        unsortied=-1;
         airJet=savedJet;airHeli=savedHeli;airCount=savedCount;airSortie=savedSortie;airFollow=savedFollow;
     }
     {
