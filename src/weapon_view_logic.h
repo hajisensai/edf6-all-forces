@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
+#include "hudtext.h"
 #include "i18n.h"
 
 namespace crew::armory::wview {

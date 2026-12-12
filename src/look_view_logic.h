@@ -4,6 +4,7 @@
 #include "armory_look_logic.h"
 #include "armory_nav.h"
 #include "preview_camera.h"
+#include "hudtext.h"
 #include "i18n.h"
 
 namespace crew::armory::lookview {

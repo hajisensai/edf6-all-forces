@@ -7874,7 +7874,12 @@ def hud_text_localized() -> None:
     assert shown <= ids, f'shown on the HUD without a word: {sorted(shown - ids)}'
     hud, plugin, ini, readme = hud_src(), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
     assert 'kLangValue=0x20B2B30' in hud and 'CallsTo(0x963724,kLangGet) && CallsTo(0x96372E,kFontLoad)' in hud
-    assert 'void UseTextLanguage() noexcept { i18n::Use(TextLanguage()); }' in hud and '        UseTextLanguage();\n' in hud
+    assert 'void UseTextLanguage() noexcept { i18n::Use(TextLanguage()); }' in hud
+    # The mission and the room/HQ have separate frame loops. Neither is part of hud.cpp.
+    mission = src('src/crew.cpp').split('void SharedFrameTick() noexcept {', 1)[1].split('\n}', 1)[0]
+    room = src('src/room_ui.cpp').split('std::uint64_t Frame(Screen&', 1)[1].split('\n}', 1)[0]
+    for frame in (mission, room):
+        assert re.search(r'^\s*UseTextLanguage\(\);', frame, re.M)
     assert 'i18n::Resolve(Cfg().language,GameTextLanguage())' in hud
     assert 'GetPrivateProfileStringW(L"VehicleCrew",L"Language"' in plugin and 'n.language=ReadLanguage(' in plugin
     assert re.search(r'^Language=auto$', ini, re.M) and '`Language`' in readme and '§11' in src('src/hudtext.h')

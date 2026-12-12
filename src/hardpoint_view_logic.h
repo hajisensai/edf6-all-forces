@@ -4,6 +4,7 @@
 #include "armory_nav.h"
 #include "support_edit_logic.h"
 #include <vector>
+#include "hudtext.h"
 #include "i18n.h"
 
 namespace crew::supportpages::hardpointview {

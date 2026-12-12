@@ -3,6 +3,7 @@
 // 数据与规则全在 support_edit_logic.h 的 SquadEdit。
 #include "armory_nav.h"
 #include "support_edit_logic.h"
+#include "hudtext.h"
 #include "i18n.h"
 
 namespace crew::supportpages::squadview {
