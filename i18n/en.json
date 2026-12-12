@@ -408,6 +408,7 @@
  "女王（中型，飞）": "Medium Queen Bee",
  "女王（飞）": "Queen Bee",
  "子母火箭": "Cluster Rockets",
+ "存档": "SAVES",
  "存档还在原版那套（原版启动留下的），没能换回 MOD 存档，详见 EDF6VehicleCrew.log。\n\n为了不让 MOD 游戏在原版存档上运行（这一局的进度会存错那套），游戏这次不启动。\n先关掉还开着的「原版启动」窗口，或运行安装器选 1（安装 / 更新）换回存档，再启动游戏。": "The saves are still the vanilla set (left over from a vanilla launch) and could not be switched back to the MOD saves; see EDF6VehicleCrew.log.\n\nTo keep the MOD game from running on vanilla saves (this run's progress would be saved to the wrong set), the game will not start this time.\nClose any open \"vanilla launch\" window, or run the installer and choose 1 (Install / Update) to switch the saves back, then start the game.",
  "守点阵形选择已失效，请重新选择": "Hold formation expired. Select it again.",
  "安德柳沙燃烧子母火箭炮车": "Andryusha Incendiary Rocket Launcher",

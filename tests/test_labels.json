@@ -1577,6 +1577,13 @@
     "tests/config_roundtrip_test.py"
    ]
   },
+  "continuous_laser": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "coop_attr": {
    "labels": [
     "plugin-core",
@@ -2027,6 +2034,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -2052,6 +2060,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -2092,6 +2101,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
     "plugin-support"

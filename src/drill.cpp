@@ -39,6 +39,8 @@
 #include "body506.h"
 #include "exhaust_pose.h"
 #include "drill_net.h"
+#include "gpufx/gpufx.h"
+#include "gpufx/gpufx_shapes.h"
 #include "online_authority.h"
 #include "layout.h"
 #include "memory.h"
@@ -178,6 +180,9 @@ struct Drill {
     bool keys=true;               // input device used by the local pilot; the HUD labels the actual launch binding
     ULONGLONG sentAt,receivedAt;
     Flight sentFlight;
+    gpufx::shapes::Handle hotBit=0;
+    ULONGLONG hotAt=0;
+    bool hotLatched=false;
     ULONGLONG spinUntil;          // DrillSpinFor: held spinning until this GameMs (a drill transport boring out / in)
 };
 Drill drills[kMaxDrills]{};
@@ -519,11 +524,87 @@ void Bitten(Drill& d,const void* who,ULONGLONG ms) noexcept {
     *slot=Victim{ObjRef::Of(who),ms};
 }
 
+// The drill's visible axis in both poses. No additional physics queries: the
+// flight already has its drawn axis and the home pose is relative to the hull.
+bool BitPose(const unsigned char* v,const Drill& d,float* base,float* axis) noexcept {
+    if(d.flight==Flight::home) {
+        HomeBase(v,base);
+        std::memcpy(axis,v+kMatrix+8*sizeof(float),12);
+    } else {
+        std::memcpy(base,d.pos,12);std::memcpy(axis,d.axis,12);
+    }
+    return std::isfinite(base[0]+base[1]+base[2]) && Unit(axis,axis);
+}
+
+// Sparks leave tangentially at the bite. For terrain, "at" is deliberately behind
+// the face by kInto. A target's lock point can be nowhere near its contact with the
+// bit, so project it back onto the cone. The original charge supplies the impact.
+void CuttingSparks(const unsigned char* v,const Drill& d,const float* at,bool terrain) noexcept {
+    if(!Cfg().gpuFx || !Cfg().gpuFxLayers || !(d.rpm>0.0f) || !std::isfinite(at[0]+at[1]+at[2]))return;
+    float base[3],axis[3],u[3],w[3];
+    if(!BitPose(v,d,base,axis))return;
+    gpufx::shapes::PlaneBasis(axis,nullptr,u,w);
+    const float relative[3]{at[0]-base[0],at[1]-base[1],at[2]-base[2]};
+    const float depth=Clamp(Dot(relative,axis),0.0f,kDrillLength);
+    const float radius=kDrillRadius*(1.0f-depth/kDrillLength);
+    const float share=Clamp(d.rpm/std::fmax(1.0f,Cfg().drillMaxRpm),0.0f,1.0f);
+    const int count=2+static_cast<int>(share*4.0f);
+    for(int j=0;j<count;++j) {
+        const float a=d.angle+static_cast<float>(j)*2.4f;
+        const float s=std::sin(a),c=std::cos(a);
+        gpufx::shapes::Beam spark{};
+        for(int k=0;k<3;++k) {
+            const float radial=c*u[k]+s*w[k],tangent=c*w[k]-s*u[k];
+            spark.from[k]=terrain ? at[k]-axis[k]*(kInto+0.08f) : base[k]+depth*axis[k]+radius*radial;
+            spark.to[k]=spark.from[k]+(tangent+0.35f*radial-0.4f*axis[k])*(0.25f+share*(0.7f+0.3f*c));
+        }
+        spark.radius=0.025f+0.035f*share;spark.coreWidth=0.25f;spark.farFade=0.85f;
+        spark.color[0]=1.0f;spark.color[1]=0.4f+0.3f*d.heat;spark.color[2]=0.08f;
+        spark.intensity=2.0f+share;spark.soft=0.06f;spark.env={0.09f,0.0f,0.075f};
+        gpufx::shapes::Spawn(spark);
+    }
+}
+
+// Short-lived even if a drill disappears. Reposition the same glow every frame,
+// including replicated flight; update its tint and the heat shimmer at most 10 Hz.
+void HotBit(const unsigned char* v,Drill& d,ULONGLONG ms) noexcept {
+    float base[3],axis[3];
+    if(!Cfg().gpuFx || !Cfg().gpuFxLayers || (!d.overheated && d.heat<=0.62f) ||
+       !std::isfinite(d.heat) || !BitPose(v,d,base,axis)) {
+        if(d.hotBit)gpufx::shapes::Kill(d.hotBit);
+        d.hotBit=0;
+        return;
+    }
+    gpufx::shapes::Beam glow{};
+    for(int i=0;i<3;++i) {
+        glow.from[i]=base[i]+0.42f*kDrillLength*axis[i];
+        glow.to[i]=base[i]+kDrillLength*axis[i];
+    }
+    if(d.hotBit && d.hotLatched==d.overheated && ms-d.hotAt<100 &&
+       gpufx::shapes::SetBeam(d.hotBit,glow.from,glow.to))return;
+    if(d.hotBit)gpufx::shapes::Kill(d.hotBit);
+    const float heat=Clamp(d.heat,0.0f,1.0f);
+    const float power=d.overheated ? 0.4f+0.6f*heat : Clamp((heat-0.62f)/0.38f,0.0f,1.0f);
+    glow.radius=kDrillRadius*(0.35f+0.35f*power);
+    glow.color[0]=1.0f;glow.color[1]=0.1f+0.25f*power;glow.color[2]=0.015f;
+    glow.core[0]=1.0f;glow.core[1]=0.24f+0.4f*power;glow.core[2]=0.08f;
+    glow.intensity=power*(d.overheated ? 2.4f : 1.25f);
+    glow.flicker=0.0f;glow.soft=0.15f;glow.env={0.2f,0.0f,0.08f};
+    d.hotBit=gpufx::shapes::Spawn(glow);
+    d.hotAt=ms;d.hotLatched=d.overheated;
+    // Map the normalized heat gauge to the renderer's distortion curve, visual only.
+    gpufx::GpuFxQueueHeatHaze(glow.from,axis,glow.radius,0.58f*kDrillLength,450.0f+650.0f*power);
+}
+
 // One charge fired by the drill (`who`: the enemy it is aimed at, null for the map), counted and logged (kLogMs).
 void Charge(unsigned char* v,Drill& d,const float* from,const float* at,float damage,const void* who,const char* what,
             ULONGLONG ms) noexcept {
     const bool fired=DrillCharge(v,from,at,damage);
-    if(fired){++d.bites;if(who)Bitten(d,who,ms);}
+    if(fired){
+        ++d.bites;
+        if(who)Bitten(d,who,ms);
+        CuttingSparks(v,d,at,who==nullptr);
+    }
     else ++d.misses;
     if(Cfg().debug && (ms-d.biteLogAt>=kLogMs || !fired)) {
         d.biteLogAt=ms;
@@ -839,6 +920,7 @@ void DrillFrame(unsigned char* v) noexcept {
             Jet(v,*d,ms);
             if(!PoseFlight(v,*d))Catch(v,*d,ms,"no remote pose");
         } else PoseHome(*d);
+        HotBit(v,*d,ms);
         KeepRound(v);
         return;
     }
@@ -872,6 +954,7 @@ void DrillFrame(unsigned char* v) noexcept {
             if(d->rpm>0.0f || (d->npc && !d->overheated))Bite(v,*d,share,ms);
         }
     }
+    HotBit(v,*d,ms);
     if(d->rpm>0.0f || d->flight!=Flight::home)LogPose(v,*d,ms);
     if(d->player)Publish(*d);
     KeepRound(v);

@@ -1,5 +1,6 @@
 // Run the production receive/frame/bone-pose path with fake vehicle memory, not a second flight implementation.
 #include "../src/drill.cpp"
+#include "drill_fx_stubs.h"
 #include <cstdio>
 #include <cstdlib>
 

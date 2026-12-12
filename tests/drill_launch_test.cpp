@@ -3,6 +3,7 @@
 // along, not a cylinder round an axis 4.21 m up), its spin is the launch's and never the trigger's, and the weapon's
 // live round count stays at its one drill (1), launched or not, whatever takes a round off it.
 #include "../src/drill.cpp"
+#include "drill_fx_stubs.h"
 #include <cstdio>
 #include <cstdlib>
 

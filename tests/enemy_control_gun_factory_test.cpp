@@ -84,7 +84,13 @@ void TestAdmission(){
  auto* replacement=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1800000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));CHECK(replacement!=nullptr);const auto saved=image;image=replacement;
  CHECK(!InstallNativeGunFactoryDispatcher() && !InstallNativeUnitFactoryDispatcher());image=saved;VirtualFree(replacement,0,MEM_RELEASE);
 }
+unsigned emitted=0;
+void ObserveCreated(const float* matrix,const void* factory,const void* descriptor) noexcept {
+ CHECK(matrix==seenMatrix && factory==seenFactory && descriptor==seenDescriptor);
+ ++emitted;
+}
 void TestRelay(){
+ cannonfx::observer.store(&ObserveCreated);
  alignas(16) float matrix[16]{};std::uint64_t seed=0x123456789ABCDull;
  GunRelay(&unknown,matrix,&seed);CHECK(gunOriginal==1 && !gunA && !gunB);CHECK(seenHolder==&unknown && seenMatrix==matrix && seenSeed==&seed);
  for(unsigned i=0;i<10000;++i){void* holder=i%2 ? static_cast<void*>(&holderA) : &holderB;GunRelay(holder,matrix,&seed);CHECK(seenHolder==holder && seenMatrix==matrix && seenSeed==&seed);}
@@ -93,6 +99,8 @@ void TestRelay(){
  for(unsigned i=0;i<10000;++i){void* factory=i%2 ? static_cast<void*>(&factoryA) : &factoryB;void* descriptor=i%2 ? static_cast<void*>(&descriptorA) : &descriptorB;
   output=UnitRelay(&manager,matrix,factory,descriptor);CHECK(output==&created && seenManager==&manager && seenMatrix==matrix && seenFactory==factory && seenDescriptor==descriptor);}
  CHECK(unitA==5000 && unitB==5000 && unitOriginal==10001);CHECK(DispatchNativeUnitFactory(&manager,matrix,&factoryB,&descriptorB)==&created && unitB==5001 && unitOriginal==10002);refuse=true;const auto attempts=unitOriginal;CHECK(!UnitRelay(&manager,matrix,&factoryA,&descriptorA));CHECK(unitOriginal==attempts+1);refuse=false;
+ CHECK(emitted==10002); // the refused create has no muzzle event
+ cannonfx::observer.store(nullptr);
  // Native failure is preserved. This dispatcher never promotes an attempt or
  // an incrementing native counter into an accepted projectile or an ACK.
 }

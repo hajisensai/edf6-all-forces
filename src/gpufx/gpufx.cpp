@@ -1,8 +1,12 @@
 #include "gpufx.h"
+#include "gpufx_contacts.h"
+#include "../continuous_laser.h"
+#include "../continuous_laser_logic.h"
 #include "gpufx_air.h"
 #include "gpufx_batch.h"
 #include "gpufx_efs.h"
 #include "gpufx_glow.h"
+#include "gpufx_wake.h"
 #include "gpufx_gpu.h"
 #include "gpufx_gpusim.h"
 #include "gpufx_heat.h"
@@ -21,6 +25,7 @@
 #include "../support_call.h"
 #include "../memory.h"
 #include "../vhud.h"
+#include "../cannon_fx.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include <d3d11.h>
@@ -1302,8 +1307,11 @@ void PublishOptions() noexcept {
 // is replayed through 0x696FD0 (replay 1), a remote blast is this machine's own bullet's.
 SRWLOCK eventLock=SRWLOCK_INIT;
 constexpr std::size_t kQueueMost=256;
-ShotEvent shotQueue[kQueueMost];std::size_t shotQueued=0;
+ShotEvent shotQueue[kQueueMost];std::size_t shotQueued=0,shotReserved=0;
+unsigned shotEpoch=0;   // eventLock: a reservation never crosses a mission reset
 BlastEvent blastQueue[kQueueMost];std::size_t blastQueued=0;
+contact::Queue strikeQueue{};
+Rng contactRng{0xA52EDC1u};
 constexpr std::size_t kCollapseQueueMost=64;
 CollapseQueue<kCollapseQueueMost> collapseQueue;   // a building's collapse stages (QueueCollapse)
 LayerDescs layerDescs{};
@@ -1311,8 +1319,8 @@ Rng layerRng{0x5EED7A11u};
 std::atomic<unsigned> layerShots{0},layerBlasts{0},layerParticles{0},layerQueueFull{0};
 // A fast gun (an autocannon with a blast) makes a full shot's layers only every kShotRefire s; between, a thin one.
 constexpr float kShotRefire=0.35f;
-struct RecentShot { const void* weapon=nullptr;ULONGLONG ms=0; };
-RecentShot recentShots[16]{};
+struct RecentShot { const void* source=nullptr;unsigned emitter=0;ULONGLONG ms=0; };
+RecentShot recentShots[96]{};
 
 // The jets on surfaces (GpuFxQueueJetWash): reports merged by place into impacts (under eventLock), each emitting while
 // it is reported (TickNative, SpawnJetWashes).
@@ -1329,8 +1337,79 @@ std::atomic<unsigned> jetReports{0},jetParticles{0};
 // position +0x80.
 // AmmoSpeed +0x894 (m a frame) and AmmoDamage +0x89C (the SGO's, vehmix.h) size the shot (gpufx_layers.h ShotPower).
 constexpr std::size_t kWeaponOwner=0x120,kWeaponMuzzleEffect=0x480,kWeaponBlast=0x8B0,kWeaponMuzzles=0x1D0,
-    kWeaponMuzzleCount=0x1E0,kMuzzleStride=0xF0,kMuzzleForward=0x70,kMuzzlePosition=0x80,kWeaponSpeed=0x894,
-    kWeaponDamage=0x89C;
+    kWeaponMuzzleCount=0x1E0,kMuzzleStride=0xF0,kMuzzleForward=0x70,kMuzzlePosition=0x80,
+    kWeaponDamage=0x89C,kWeaponInterval=0x36C;
+
+// The same factory names and game parameters as rounds.cpp and vehsound.cpp.
+// Never replace a laser, flame or maser's native muzzle with a powder burst.
+bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
+    RoundModel model{};
+    if(!ReadRound(weapon,&model) || EnergyWeapon(model.style) || !model.label || !model.rtti)return false;
+    const bool vehicle=KnownVehicle(At<const void*>(weapon,kWeaponOwner));
+    const float burst=At<float>(weapon,kWeaponBlast),damage=At<float>(weapon,kWeaponDamage);
+    if(!std::isfinite(burst) || !std::isfinite(damage) || damage<0.f || (model.lobbed && model.speed<0.4f))return false;
+    const bool gun=std::strcmp(model.label,"GUN")==0;
+    const bool shell=std::strcmp(model.label,"CANNON")==0 || model.lobbed;
+    const bool motor=model.kind==RoundKind::rocket || model.kind==RoundKind::homing;
+    if(!(gun || shell || motor))return false;
+    e.rail=std::strcmp(model.rtti,".?AVFactory@SolidBullet01Rail@@")==0;
+    e.vehicle=vehicle || e.rail;
+    e.blast=ShotPower(burst,damage,model.speed,vehicle,e.launch);
+    // The HUD also knows slow grenade rounds and fast missiles. Use their
+    // actual category ahead of the speed heuristic.
+    if(model.lobbed)e.launch=false;
+    if(e.rail){e.launch=false;e.blast=(std::max)(e.blast,7.f);}
+    if(motor){e.launch=true;e.blast=burst;}
+    e.rapid=vehicle && !e.launch && !e.rail &&
+        (At<std::int32_t>(weapon,kWeaponInterval)<=5 || (gun && e.blast<kCannonBlast));
+    if(e.rapid)e.blast=std::clamp(e.blast,kCannonBlast,6.f);
+    return e.blast>=kCannonBlast;
+}
+
+// Consolidate only the long-lived layers. Never read through source; the
+// queue and smoke budget contain no pointer to a live game object to follow.
+void PushShotLocked(ShotEvent& e,const void* source,unsigned emitter,ULONGLONG now) noexcept {
+    RecentShot* slot=&recentShots[0];
+    for(auto& r:recentShots) {
+        if(r.source==source && r.emitter==emitter){slot=&r;break;}
+        if(r.ms<slot->ms)slot=&r;
+    }
+    e.repeat=source && slot->source==source && slot->emitter==emitter &&
+        now-slot->ms<static_cast<ULONGLONG>(kShotRefire*1000.0f);
+    if(!e.repeat)*slot=RecentShot{source,emitter,now};
+    shotQueue[shotQueued++]=e;
+}
+
+void QueueShot(ShotEvent& e,const void* source,unsigned emitter) noexcept {
+    if(!PrepareShot(e))return;
+    const ULONGLONG now=GameMs();
+    AcquireSRWLockExclusive(&eventLock);
+    if(shotQueued+shotReserved<kQueueMost)PushShotLocked(e,source,emitter,now);
+    else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&eventLock);
+}
+
+// Enemy units instantiate projectiles directly. The factory relay passes the
+// accepted matrix and BulletCreateInfo; use only reviewed solid/shell classes
+// (rounds.cpp kClasses, enemy_control_projectile_native.h kProjectileScalar32).
+void EnemyShot(const float* matrix,const void* factory,const void* descriptor) noexcept {
+    if(!optLayers.load(std::memory_order_relaxed))return;
+    __try {
+        if(!Readable(factory,8) || !Readable(matrix,64) || !Readable(descriptor,0xB4))return;
+        const auto table=At<const unsigned char*>(factory,0);
+        const bool rail=table==image+0x17A3ED0;
+        const bool solid=table==image+0x17A3E90;
+        if(!solid && !rail && table!=image+0x17A4440 && table!=image+0x17A1688 && table!=image+0x17A16C8)return;
+        const float speed=At<float>(descriptor,0x94),burst=At<float>(descriptor,0xB0);
+        if(!std::isfinite(speed) || speed<0.4f || !std::isfinite(burst) || !(burst>=kCannonBlast || rail || solid))return;
+        ShotEvent e{};
+        e.vehicle=true;e.rail=rail;e.rapid=solid && burst<kCannonBlast;
+        e.blast=rail ? (std::max)(burst,7.f) : (std::max)(burst,kCannonBlast);
+        std::memcpy(e.pos,matrix+12,sizeof(e.pos));std::memcpy(e.dir,matrix+8,sizeof(e.dir));
+        QueueShot(e,At<const void*>(descriptor,0x38),static_cast<unsigned>(table-image));
+    } __except(EXCEPTION_EXECUTE_HANDLER) { Log("GPUFX enemy shot: unreadable emitter"); }
+}
+
 
 // EffectGenUtil::Explosion 0x2E5ED0: its head hook (the 15-byte prologue, no relative instructions). Stock fireball
 // ParticleObjects are kept (and rendered on GPU via GpuFxNative when enabled), with their InitParam@ParticleObject
@@ -1480,17 +1559,48 @@ bool ListenerPosition(float* out) noexcept {
     return true;
 }
 
+// Keep native scene queries off the event hooks. At most one short vertical
+// contact query per burst, only on the game thread and only for close events.
+// Distant, air and over-budget events still have their own smoke and shock wave.
+int BlastSurface(const BlastEvent& e,float& y) noexcept {
+    const float band=std::clamp(0.25f+e.radius*0.16f,0.3f,3.0f);
+    const float x=e.pos[0],z=e.pos[2];
+    float floorY=0.0f,seaY=0.0f;
+    const bool floorHit=ScorchGroundAt(x,e.pos[1]+0.35f,z,e.pos[1]-band,&floorY);
+    const bool water=SeaAt(x,z,&seaY)==Sea::water;
+    if(contact::Wet(e.pos[1],band,floorHit,floorY,water,seaY)) {
+        y=seaY;
+        return kSurfWater;
+    }
+    if(!floorHit || !std::isfinite(floorY))return contact::kAir;
+    y=floorY;
+    return TerrainSurfaceAt(x,z,y);
+}
+
+int StrikeSurface(const contact::Strike& hit) noexcept {
+    if(hit.armour)return kSurfMetal;
+    // A vertical face is not the ground below it. Keep sparks aligned to the
+    // recorded face, even on a wall high above the water.
+    if(std::fabs(hit.normal[1])<0.45f)return kSurfConcrete;
+    float seaY=0.0f;
+    if(SeaAt(hit.pos[0],hit.pos[2],&seaY)==Sea::water && std::fabs(hit.pos[1]-seaY)<0.18f)return kSurfWater;
+    return TerrainSurfaceAt(hit.pos[0],hit.pos[2],hit.pos[1]);
+}
+
 void SpawnLayers() noexcept {
     if(!layerDescs.Ready())layerDescs=RegisterLayers(*pool);
     if(!layerDescs.Ready())return;
     ShotEvent shots[kQueueMost];BlastEvent blasts[kQueueMost];CollapseEvent collapses[kCollapseQueueMost];
     AcquireSRWLockExclusive(&eventLock);
     const std::size_t ns=shotQueued,nb=blastQueued;
+    const contact::Queue strikes=strikeQueue;
+    strikeQueue.count=0;
     std::memcpy(shots,shotQueue,ns*sizeof(ShotEvent));std::memcpy(blasts,blastQueue,nb*sizeof(BlastEvent));
     shotQueued=blastQueued=0;
     const std::size_t nc=collapseQueue.Take(collapses);
     ReleaseSRWLockExclusive(&eventLock);
-    if(ns==0 && nb==0 && nc==0)return;
+    if(ns==0 && nb==0 && nc==0 && !strikes.count)return;
+    if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     float eye[3]{};
     const bool haveEye=ListenerPosition(eye);
     auto lodAt=[&](const float* p){
@@ -1501,10 +1611,37 @@ void SpawnLayers() noexcept {
     // A barrage (many blasts in one frame): past the first 24, each one thinner, so a frame never spawns more than
     // about a frame's worth of the budget.
     unsigned made=0;
+    const auto closeToEye=[&](const float* p,float reach){
+        const float x=p[0]-eye[0],y=p[1]-eye[1],z=p[2]-eye[2];
+        return !haveEye || x*x+y*y+z*z<=reach*reach;
+    };
+    const bool sample=(nb || strikes.count) && jetDescs.Ready() && MapRayReady();
+    int blastBudget=12,hitBudget=12;
     for(std::size_t i=0;i<nb;++i) {
-        float lod=lodAt(blasts[i].pos);
+        const BlastEvent& blast=blasts[i];
+        float lod=lodAt(blast.pos);
         if(i>=24)lod*=0.35f;
-        made+=static_cast<unsigned>(SpawnBlast(*pool,layerDescs,layerRng,blasts[i],lod));
+        float surfaceY=blast.pos[1];
+        int material=contact::kAir;
+        if(sample && blastBudget && blast.radius>0.2f && closeToEye(blast.pos,650.0f)) {
+            --blastBudget;
+            material=BlastSurface(blast,surfaceY);
+            if(blast.radius>=3.0f && material!=kSurfWater && closeToEye(blast.pos,160.0f)) {
+                const float up[3]{0.0f,1.0f,0.0f};
+                const float size=BlastScale((std::min)(blast.radius,40.0f));
+                GpuFxQueueHeatHaze(blast.pos,up,0.4f*size,0.85f*size,1050.0f);
+            }
+        }
+        made+=static_cast<unsigned>(contact::Blast(*pool,layerDescs,jetDescs,layerRng,blast,lod,material,surfaceY));
+    }
+    for(int i=0;jetDescs.Ready() && i<strikes.count;++i) {
+        const contact::Strike& hit=strikes.hits[i];
+        if(!closeToEye(hit.pos,hit.heavy ? 300.0f : 130.0f))continue;
+        if(!hit.armour) {
+            if(!sample || !hitBudget)continue;
+            --hitBudget;
+        }
+        made+=static_cast<unsigned>(contact::Emit(*pool,layerDescs,jetDescs,contactRng,hit,lodAt(hit.pos),StrikeSurface(hit)));
     }
     // Collapse stages: the queue's cap bounds a frame; past the first 16 each one thinner, like a barrage of blasts.
     for(std::size_t i=0;i<nc;++i) {
@@ -1512,7 +1649,26 @@ void SpawnLayers() noexcept {
         if(i>=16)lod*=0.5f;
         made+=static_cast<unsigned>(SpawnCollapse(*pool,layerDescs,layerRng,collapses[i],lod));
     }
-    for(std::size_t i=0;i<ns;++i)made+=static_cast<unsigned>(SpawnShot(*pool,layerDescs,layerRng,shots[i],lodAt(shots[i].pos)));
+    // A hull or aircraft origin is not the ground. Probe at the dust source
+    // on the game thread, with a bounded number of short static-world queries.
+    unsigned checks=0;
+    for(std::size_t i=0;i<ns;++i) {
+        ShotEvent& e=shots[i];
+        float lod=lodAt(e.pos);
+        if(i>=24)lod*=0.35f;
+        if(!e.repeat && (e.vehicle || e.launch) && checks<24 && lod>0.f) {
+            ++checks;
+            const float x=e.pos[0]+2.f*e.dir[0],z=e.pos[2]+2.f*e.dir[2];
+            float floorY=0.f,water=0.f;
+            if(ScorchGroundAt(x,e.pos[1],z,e.pos[1]-DustReach(e),&floorY) &&
+               !(SeaAt(x,z,&water)==Sea::water && water>floorY))e.ground=floorY;
+        }
+        made+=static_cast<unsigned>(SpawnShot(*pool,layerDescs,layerRng,e,lod));
+        if(i<32 && !e.launch && e.vehicle && lod>0.f) {
+            const float size=ShotScale(e);
+            GpuFxQueueHeatHaze(e.pos,e.dir,0.58f*size,3.8f*size,560.f+425.f*size);
+        }
+    }
     layerShots.fetch_add(static_cast<unsigned>(ns),std::memory_order_relaxed);
     layerBlasts.fetch_add(static_cast<unsigned>(nb),std::memory_order_relaxed);
     layerParticles.fetch_add(made,std::memory_order_relaxed);
@@ -1541,6 +1697,7 @@ void SpawnJetWashes(float dt) noexcept {
     AcquireSRWLockExclusive(&eventLock);
     for(int k=0;k<kMostImpacts;++k)if(impacts[k].live && now[k].live)impacts[k].debt=now[k].debt;
     ReleaseSRWLockExclusive(&eventLock);
+    made+=static_cast<unsigned>(air::SpawnContacts(*pool,jetDescs,jetRng,dt,LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget)));
     jetParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
@@ -1798,16 +1955,27 @@ constexpr unsigned kBulletSystem=0x20B32F0;
 constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kBulletCore=0x140,kCoreCustom=0xA58,kCorePos=0xB80,kCoreVel=0xB90;
 constexpr int kMostWalked=4096;
 glow::Cache glowCache;
-struct GlowHit { const unsigned char* core; glow::Glow glow; };
+struct GlowHit { Instance card; std::uint32_t id; };
+int vapourDesc=-1;
+std::atomic<int> wakePuffs{0},wakeHeat{0};
 std::vector<GlowHit> glowHits;
 std::vector<Instance> glowStaging;
 std::vector<std::uint32_t> glowStagingIds;
 std::atomic<unsigned> glowSeen{0},glowKept{0};   // the last frame's glowing rounds and the halos made of them (probe)
 std::atomic<unsigned> glowDead{0},glowUnlit{0};  // the last frame's declared rounds not drawn: dead (their trail fading), unlit
 
-// The glowing rounds on the list now into `hits` (at most `most`): their core and their declaration; only the live ones
-// with their flame lit (glow::Shines: a dead missile stays on the list while its trail fades, an unlit one is coasting).
-int WalkGlows(GlowHit* hits,int most,ULONGLONG now) noexcept {
+// A glowing round's position, velocity (m/s) and nose now; false: not readable or not finite.
+bool GlowAt(const unsigned char* core,float* pos,float* vel,float* nose) noexcept {
+    __try {
+        std::memcpy(pos,core+kCorePos,12);std::memcpy(vel,core+kCoreVel,12);
+        std::memcpy(nose,core+glow::kCoreNose,12);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+    return std::isfinite(pos[0]+pos[1]+pos[2]);
+}
+
+// Collect halos and nearby lit wakes in one walk. Only declarations get a halo;
+// stock rounds of the same two types have the same flame flag and can leave a wake.
+int WalkGlows(GlowHit* hits,int most,ULONGLONG now,wake::Batch& wakes,const float* eye) noexcept {
     int n=0;
     unsigned dead=0,unlit=0;
     __try {
@@ -1832,10 +2000,18 @@ int WalkGlows(GlowHit* hits,int most,ULONGLONG now) noexcept {
                 const bool ok=glow::CanDeclare(count,free) && glow::Parse(v,got,&g);
                 e=glowCache.Put(key,now,ok ? &g : nullptr);
             }
-            if(!e->glows || n>=most)continue;
+            if(!e->glows && !eye)continue;
             const std::uint32_t flags=At<std::uint32_t>(core,glow::kCoreFlags);
-            if(!glow::Shines(flags,At<unsigned char>(core,static_cast<std::size_t>(glow::kCoreFlame)))){++(flags&glow::kDead ? dead : unlit);continue;}
-            hits[n].core=core;hits[n].glow=e->glow;++n;
+            if(!glow::Shines(flags,At<unsigned char>(core,static_cast<std::size_t>(glow::kCoreFlame)))) {
+                if(e->glows)++(flags&glow::kDead ? dead : unlit);
+                continue;
+            }
+            float pos[3],vel[3],nose[3];
+            if(!GlowAt(core,pos,vel,nose))continue;
+            const auto id=glow::IdOf(reinterpret_cast<std::uintptr_t>(core));
+            const Instance card=glow::Make(e->glow,pos,vel,nose,1.0f);
+            if(eye)wakes.Offer(id,eye,card,vel,nose);
+            if(e->glows && n<most)hits[n++]={card,id};
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     glowDead.store(dead,std::memory_order_relaxed);
@@ -1843,31 +2019,22 @@ int WalkGlows(GlowHit* hits,int most,ULONGLONG now) noexcept {
     return n;
 }
 
-// A glowing round's position, velocity (m/s) and nose now; false: not readable or not finite.
-bool GlowAt(const unsigned char* core,float* pos,float* vel,float* nose) noexcept {
-    __try {
-        std::memcpy(pos,core+kCorePos,12);std::memcpy(vel,core+kCoreVel,12);
-        std::memcpy(nose,core+glow::kCoreNose,12);
-    } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
-    return std::isfinite(pos[0]+pos[1]+pos[2]);
-}
-
 // This frame's halos into glowStaging / glowStagingIds (their count).
-int BuildGlows(ULONGLONG now) {
+int BuildGlows(ULONGLONG now,wake::Batch& wakes,const float* eye) {
     if(glowHits.size()!=static_cast<std::size_t>(kMostWalked))glowHits.resize(kMostWalked);
     if(glowStaging.size()!=static_cast<std::size_t>(glow::kMostGlows)) {
         glowStaging.resize(glow::kMostGlows);glowStagingIds.resize(glow::kMostGlows);
     }
-    const int hits=WalkGlows(glowHits.data(),kMostWalked,now);
+    const int hits=WalkGlows(glowHits.data(),kMostWalked,now,wakes,eye);
     const float share=glow::KeepShare(hits);
     int n=0;
     for(int i=0;i<hits && n<glow::kMostGlows;++i) {
         const GlowHit& h=glowHits[static_cast<std::size_t>(i)];
-        const std::uint32_t id=glow::IdOf(reinterpret_cast<std::uintptr_t>(h.core));
-        float pos[3],vel[3],nose[3];
-        if(!glow::Kept(id,share) || !GlowAt(h.core,pos,vel,nose))continue;
-        glowStaging[static_cast<std::size_t>(n)]=glow::Make(h.glow,pos,vel,nose,share);
-        glowStagingIds[static_cast<std::size_t>(n)]=id;
+        if(!glow::Kept(h.id,share))continue;
+        Instance& card=glowStaging[static_cast<std::size_t>(n)];
+        card=h.card;
+        if(share<1.0f)for(int c=0;c<3;++c)card.color[c]/=share;
+        glowStagingIds[static_cast<std::size_t>(n)]=h.id;
         ++n;
     }
     glowSeen.store(static_cast<unsigned>(hits),std::memory_order_relaxed);
@@ -2075,21 +2242,27 @@ void TickNative() noexcept {
     WorldTick(dt);
     if(dt>0.0f)pool->Advance(dt);
     shapes::Step(dt);   // also at dt 0: a shape spawned this frame is published (drawn) at its age 0
+    const bool heatOn=optHeat.load(std::memory_order_relaxed),vapourOn=optLayers.load(std::memory_order_relaxed);
+    float wakeEye[3]{};
+    const bool haveListener=(heatOn || vapourOn) && ListenerPosition(wakeEye);
+    wake::Batch wakes{};
+    const int glows=BuildGlows(now,wakes,haveListener ? wakeEye : nullptr);
+    const int made=vapourOn ? wakes.Emit(*pool,vapourDesc,dt,static_cast<std::uint32_t>(now)) : 0;
+    wakePuffs.store(made,std::memory_order_relaxed);
     poolDropped.store(pool->Dropped(),std::memory_order_relaxed);
     recordStaging.clear();
     bool cleared=false;
     pool->TakeRecords(recordStaging,cleared);
     const int airCount=GatherAir();
-    int heatCount=0;
-    if(optHeat.load(std::memory_order_relaxed)) {
-        float eye[3];
-        if(ListenerPosition(eye)) {
-            AcquireSRWLockExclusive(&eventLock);
-            heatCount=heatTable.Build(eye,now,heatStaging,heat::kMostSources);
-            ReleaseSRWLockExclusive(&eventLock);
-        }
+    int heatCount=0,written=0;
+    if(heatOn && haveListener) {
+        AcquireSRWLockExclusive(&eventLock);
+        heatCount=heatTable.Build(wakeEye,now,heatStaging,heat::kMostSources);
+        ReleaseSRWLockExclusive(&eventLock);
+        written=wakes.Append(heatStaging+heatCount,heat::kMostSources-heatCount);
+        heatCount+=written;
     }
-    const int glows=BuildGlows(now);
+    wakeHeat.store(written,std::memory_order_relaxed);
     std::vector<Instance> nextGlow(glowStaging.begin(),glowStaging.begin()+glows);
     std::vector<std::uint32_t> nextGlowIds(glowStagingIds.begin(),glowStagingIds.begin()+glows);
     AcquireSRWLockExclusive(&publishLock);
@@ -2136,6 +2309,7 @@ void LogLight() noexcept {
 } // namespace
 
 bool Install() noexcept {
+    cannonfx::observer.store(&EnemyShot,std::memory_order_release);
     if(installed.load(std::memory_order_acquire))return true;
     PublishOptions();
     if(HANDLE t=CreateThread(nullptr,0,&FlipbookThread,nullptr,0,nullptr))CloseHandle(t);
@@ -2187,57 +2361,69 @@ void Tick() noexcept {
 bool ExplosionHooked() noexcept { return explosionNext!=nullptr; }
 bool ExplosionBigHooked() noexcept { return explosionBigNext!=nullptr; }
 
-void* ShotBegin(unsigned char* weapon) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed))return nullptr;
+void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept {
+    if(!optLayers.load(std::memory_order_relaxed))return;
     __try {
-        if(!Readable(weapon,kWeaponBlast+4,true) || !KnownVehicle(At<const void*>(weapon,kWeaponOwner)))return nullptr;
-        bool launch=false;
-        const float power=ShotPower(At<float>(weapon,kWeaponBlast),At<float>(weapon,kWeaponDamage),At<float>(weapon,kWeaponSpeed),
-                                    true,launch);
-        if(launch || !(power>=kCannonBlast))return nullptr;   // a launch keeps its stock tube puff
-        void* effect=At<void*>(weapon,kWeaponMuzzleEffect);
-        *reinterpret_cast<void**>(weapon+kWeaponMuzzleEffect)=nullptr;   // ours draws a vehicle gun's flash and smoke
-        return effect;
-    } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+        if(!Readable(weapon,kWeaponBlast+4) || !RoundEvent(weapon,shot.event))return;
+        const auto list=At<const unsigned char*>(weapon,kWeaponMuzzles);
+        const auto count=At<std::uint64_t>(weapon,kWeaponMuzzleCount);
+        if(!list || count==0 || count>64 || !Readable(list,count*kMuzzleStride))return;
+        shot.emitter=static_cast<unsigned>(muzzle%count);
+        const unsigned char* const m=list+shot.emitter*kMuzzleStride;
+        ShotEvent& event=shot.event;
+        std::memcpy(event.pos,m+kMuzzlePosition,sizeof(event.pos));
+        std::memcpy(event.dir,m+kMuzzleForward,sizeof(event.dir));
+        if(!PrepareShot(event))return;
+        const bool replace=event.vehicle && !event.launch;
+        if(replace && !Readable(weapon+kWeaponMuzzleEffect,sizeof(void*),true))return;
+        AcquireSRWLockExclusive(&eventLock);
+        if(shotQueued+shotReserved<kQueueMost) {
+            ++shotReserved;shot.epoch=shotEpoch;shot.reserved=true;
+        } else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
+        ReleaseSRWLockExclusive(&eventLock);
+        if(shot.reserved && replace) {
+            shot.effect=At<void*>(weapon,kWeaponMuzzleEffect);
+            if(shot.effect)Put<void*>(weapon,kWeaponMuzzleEffect,nullptr);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        if(shot.reserved)ShotEnd(weapon,shot,false);
+        shot=PendingShot{};
+        Log("GPUFX muzzle preflight failed, keeping stock flash");
+    }
 }
 
-void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept {
+void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexcept {
+    if(!shot.reserved)return;
     __try {
-        if(muzzleEffect)*reinterpret_cast<void**>(weapon+kWeaponMuzzleEffect)=muzzleEffect;
-        if(!optLayers.load(std::memory_order_relaxed) || !Readable(weapon,kWeaponBlast+4))return;
-        const unsigned char* owner=At<const unsigned char*>(weapon,kWeaponOwner);
-        const bool vehicle=KnownVehicle(owner);
-        bool launch=false;
-        const float blast=ShotPower(At<float>(weapon,kWeaponBlast),At<float>(weapon,kWeaponDamage),At<float>(weapon,kWeaponSpeed),
-                                    vehicle,launch);
-        if(!(blast>=kCannonBlast))return;
-        const unsigned char* list=At<const unsigned char*>(weapon,kWeaponMuzzles);
-        const std::uint64_t count=At<std::uint64_t>(weapon,kWeaponMuzzleCount);
-        if(count==0 || count>64 || !Readable(list,count*kMuzzleStride))return;
-        const unsigned char* m=list+(muzzle%count)*kMuzzleStride;
-        ShotEvent e{};
-        std::memcpy(e.pos,m+kMuzzlePosition,sizeof(e.pos));std::memcpy(e.dir,m+kMuzzleForward,sizeof(e.dir));
-        const float len=std::sqrt(e.dir[0]*e.dir[0]+e.dir[1]*e.dir[1]+e.dir[2]*e.dir[2]);
-        if(!(len>1e-3f) || !std::isfinite(e.pos[0]) || !std::isfinite(e.pos[1]) || !std::isfinite(e.pos[2]))return;
-        for(float& v:e.dir)v/=len;
-        e.vehicle=vehicle;e.launch=launch;
-        e.ground=Readable(owner,edf::kPosition+12) ? At<float>(owner,edf::kPosition+4) : e.pos[1]-10.0f;
-        e.blast=blast;
-        // A fast gun: the full layers once per kShotRefire, a thin shot (a fifth) between.
-        const ULONGLONG now=GameMs();
-        RecentShot* slot=&recentShots[0];
-        for(auto& r:recentShots) {
-            if(r.weapon==weapon){slot=&r;break;}
-            if(r.ms<slot->ms)slot=&r;
-        }
-        const bool thin=slot->weapon==weapon && now-slot->ms<static_cast<ULONGLONG>(kShotRefire*1000.0f);
-        if(!thin){slot->weapon=weapon;slot->ms=now;}
-        if(thin)e.blast=(std::max)(kCannonBlast,e.blast*0.2f);
-        AcquireSRWLockExclusive(&eventLock);
-        if(shotQueued<kQueueMost)shotQueue[shotQueued++]=e;
-        else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
-        ReleaseSRWLockExclusive(&eventLock);
-    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        if(shot.effect)Put<void*>(weapon,kWeaponMuzzleEffect,shot.effect);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        Log("GPUFX failed to restore stock muzzle effect");
+    }
+    const ULONGLONG now=completed ? GameMs() : 0;
+    ShotEvent event=shot.event;
+    AcquireSRWLockExclusive(&eventLock);
+    if(shot.epoch==shotEpoch) {
+        --shotReserved;
+        if(completed)PushShotLocked(event,weapon,shot.emitter,now);
+    }
+    ReleaseSRWLockExclusive(&eventLock);
+}
+
+bool StrikeLayersEnabled() noexcept { return optLayers.load(std::memory_order_relaxed); }
+void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy) noexcept {
+    contact::Strike hit{};
+    if(!StrikeLayersEnabled() || !contact::Capture(hit,point,normal,velocity,armour,heavy))return;
+    AcquireSRWLockExclusive(&eventLock);
+    if(!strikeQueue.Add(hit))layerQueueFull.fetch_add(1,std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&eventLock);
+}
+
+void DirectCannon(const void* source,const float* from,const float* to,float size,bool rapid) noexcept {
+    if(!optLayers.load(std::memory_order_relaxed) || !from || !to || !std::isfinite(size) || size<2.f || size>16.f)return;
+    ShotEvent e{};
+    for(int i=0;i<3;++i){e.pos[i]=from[i];e.dir[i]=to[i]-from[i];}
+    e.vehicle=true;e.rapid=rapid;e.blast=size;
+    QueueShot(e,source,static_cast<unsigned>(size));
 }
 
 void QueueCollapse(const CollapseEvent& e) noexcept {
@@ -2305,10 +2491,9 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 
 void Reset() noexcept {
     AcquireSRWLockExclusive(&eventLock);
-    shotQueued=blastQueued=0;collapseQueue.count=0;
-    ReleaseSRWLockExclusive(&eventLock);
+    ++shotEpoch;shotReserved=0;
+    shotQueued=blastQueued=0;collapseQueue.count=0;strikeQueue.count=0;
     for(auto& r:recentShots)r=RecentShot{};
-    AcquireSRWLockExclusive(&eventLock);
     for(JetImpact& i:impacts)i=JetImpact{};
     ReleaseSRWLockExclusive(&eventLock);
     if(pool)pool->Clear();
@@ -2329,6 +2514,7 @@ void Reset() noexcept {
     publishedGlow.clear();publishedGlowIds.clear();
     ReleaseSRWLockExclusive(&publishLock);
     glowCache.Clear();
+    wakePuffs.store(0,std::memory_order_relaxed);wakeHeat.store(0,std::memory_order_relaxed);
     shapes::Clear();
     probeReset.store(true,std::memory_order_release);
 }
@@ -2348,6 +2534,11 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         simRefusedLogged=false;
     }
     currentView=view;inWorld=MainView(view);observed=false;
+    D3D11_VIEWPORT area{};
+    UINT n=1;
+    if(inWorld && context)context->RSGetViewports(&n,&area);
+    const continuous::ViewKey key{context,view,area.TopLeftX,area.TopLeftY,area.Width,area.Height};
+    BeginContinuousLaserView(key,inWorld && n==1 && optEnabled.load(std::memory_order_relaxed));
     if(inWorld)std::memcpy(splitView,static_cast<const unsigned char*>(view)+0x20,sizeof(splitView));
     observedDepth.Reset();observedFormat=0;fade.copiedThisWorld=false;
     litCapture.Reset();
@@ -2369,6 +2560,13 @@ void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
 }
 
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
+    EndContinuousLaserView();
+    // An early exit (including an exception during shape staging) revokes this
+    // viewport's proof. Other particle batches can succeed without the beam.
+    struct LaserReceipt {
+        bool submitted=false,idle=false;
+        ~LaserReceipt() { ContinuousLaserDrawResult(submitted,idle); }
+    } laser;
     if(!installed.load(std::memory_order_acquire) || view!=currentView || !inWorld) {inWorld=false;return;}
     inWorld=false;
     stockProfile.ViewEnds(context);
@@ -2486,6 +2684,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         // The shapes last: over the stock and our cards (a dark core covers them, its lens bends them).
         shapes::Take(renderShapes);
+        const auto beforeLasers=renderShapes.size();
+        AppendContinuousLasers(view,renderShapes);
         if(!renderShapes.empty()) {
             Batch b{};b.kind=Kind::shape;b.shapes=renderShapes.data();b.count=static_cast<int>(renderShapes.size());b.sorted=true;
             batches.push_back(b);
@@ -2495,6 +2695,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.profile=optProbe.load(std::memory_order_relaxed);
         if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
+        laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
+        laser.idle=beforeLasers==renderShapes.size() && depth.Get()!=nullptr;
         if(drew){Calibrate(st,vp);lastTargetPixels=static_cast<unsigned>(st.viewport[2]*st.viewport[3]);}
         // Applied: gone; else kept (merged with the next frame's) for the next Draw that runs.
         if(st.simulated)renderRecords->Drop();
@@ -2523,6 +2725,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             "not drawn: %u dead (trail fading), %u unlit (coasting)",
             glowSeen.load(std::memory_order_relaxed),glowKept.load(std::memory_order_relaxed),static_cast<int>(renderGlow.size()),
             glowDead.load(std::memory_order_relaxed),glowUnlit.load(std::memory_order_relaxed));
+        Log("GPUFX   flight wakes: %d heat capsules published, %d vapour puffs spawned",
+            wakeHeat.load(std::memory_order_relaxed),wakePuffs.load(std::memory_order_relaxed));
         Log("GPUFX   shapes: %d live, %d primitives published, %d drawn this view (ours bucket), lens %s",shapes::LiveCount(),
             static_cast<int>(renderShapes.size()),st.shapesDrawn,st.sceneColor ? "bends the scene colour" : "approximated or none");
         {

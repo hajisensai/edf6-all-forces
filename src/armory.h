@@ -17,6 +17,7 @@ namespace crew::armoryui {
 // (logged REFUSED): the screen cannot be drawn, room_ui never opens it.
 bool Install() noexcept;
 bool Installed() noexcept;
+bool InstallSlotDraw(int (*page)() noexcept) noexcept;
 
 // --- The UI thread (room_ui.cpp Frame) ---
 // Opened on screen object `self` over a copy of `units` (room_ui's menu, loaded from the ini just now through `read`;

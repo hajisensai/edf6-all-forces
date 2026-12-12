@@ -44,6 +44,16 @@ inline std::int32_t Price(std::uint32_t pt,float scale) noexcept {
     return p>=2.0e9 ? 2000000000 : static_cast<std::int32_t>(p);
 }
 
+// The stock cap reflects the mission within its pack. Use progress as well: the cap
+// plateaus on Inferno and is identical on Easy and Normal. Round only once, before Pool::Start caps it.
+inline std::int32_t CommanderStart(std::int32_t base,int difficulty,float progress,int level) noexcept {
+    if(base<=0 || difficulty<0 || difficulty>4 || level<0 || !std::isfinite(progress))return base;
+    const double part=progress<0 ? 0.0 : progress>1 ? 1.0 : progress;
+    const double ratio=0.75+0.10*difficulty+0.25*part+0.006*(level>100 ? 100 : level);
+    const double amount=base*ratio;
+    return amount>2.0e9 ? 2000000000 : static_cast<std::int32_t>(amount+0.5);
+}
+
 // One machine's pool. `seen`: the team score it last took (none at a mission's start: its first read only sets it).
 struct Pool {
     std::int32_t points=0;

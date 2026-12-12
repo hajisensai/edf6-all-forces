@@ -80,6 +80,7 @@
 #include "vhud.h"
 #include "render_snapshot.h"
 #include "firstperson.h"
+#include "continuous_laser.h"
 #include "render_offset.h"
 #include "edf/weapon.h"
 #include "fp_view.h"
@@ -2673,9 +2674,9 @@ void* nextLaserDraw=nullptr;
 constexpr std::size_t kLaserStart=0x120,kLaserEnd=0x130;
 constexpr float kLaserBelow=0.02f,kLaserBeam=10.0f;
 // The muzzle's matrix in the weapon's draw pose and the skeleton instance holding its bone; false: not readable as one.
-bool LaserMuzzle(const unsigned char* weapon,unsigned char** inst,M4* out) noexcept {
+bool LaserMuzzle(const unsigned char* weapon,unsigned char** inst,M4* out,std::uint64_t port=0) noexcept {
     if(!Readable(weapon,kWeaponModel+kBaseLod+kLodInst+8))return false;
-    const unsigned char* const muzzle=edf::MuzzleAt(weapon,0);
+    const unsigned char* const muzzle=edf::MuzzleAt(weapon,port);
     if(!muzzle)return false;
     const auto bone=At<const unsigned char*>(muzzle,0);
     unsigned char* insts[kMostInsts];
@@ -2848,6 +2849,39 @@ bool HookDrawOf(void** vt) noexcept {
     return true;
 }
 }  // namespace
+
+// The attack beam uses the actual port, without the sight attachment's 2 cm offset.
+// Match both the weapon and its lifetime before touching a render pose. A viewmodel
+// gets exactly the transform its mesh got in this viewport, not the other player's.
+static bool AttackMuzzleNow(const void* view,const unsigned char* weapon,const void* control,
+                            unsigned index,float from[3],bool localView) noexcept {
+    __try {
+        if(!weapon || !control || !ModelOwnerIs(weapon+kWeaponModel,kWeaponModel,control))return false;
+        const auto count=At<std::uint64_t>(weapon,edf::kMuzzleCount);
+        if(!count || count>256)return false;
+        unsigned char* inst=nullptr;
+        M4 pose;
+        if(!LaserMuzzle(weapon,&inst,&pose,index%count))return false;
+        const DrawSnap& d=Snap();
+        const int hand=localView && d.on && !d.riding ? SnapHand(d,weapon+kWeaponModel) : -1;
+        if(hand>=0 && d.viewOk[hand]) {
+            M4 t[2];
+            if(!DrawTransforms(inst,Part::inHand,hand,DrawCamera(view),t))return false;
+            pose=fpview::Mul(pose,t[0]);
+        }
+        if(!FinitePoint(pose.m+12))return false;
+        std::memcpy(from,pose.m+12,12);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+}
+bool ContinuousLaserMuzzle(const void* view,const unsigned char* weapon,const void* control,
+                           unsigned index,float from[3]) noexcept {
+    State* state=ViewState(view);
+    if(!state)return AttackMuzzleNow(view,weapon,control,index,from,false);
+    StateScope scope(state);
+    const DrawSnapScope taken;
+    return AttackMuzzleNow(view,weapon,control,index,from,static_cast<bool>(taken));
+}
 
 // Called by the outer camera hook after it has chosen this viewport's final view. Keep the underlying eye for
 // its transition back to first person, while returning every render-side override to the native world model.

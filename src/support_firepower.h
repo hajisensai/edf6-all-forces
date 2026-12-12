@@ -21,6 +21,7 @@ namespace crew {
 bool InstallSupportFirepower() noexcept;
 // Installed: an armed support vehicle can be marked (support_spawn.cpp SupportVehicleReady asks).
 bool SupportFirepowerReady() noexcept;
+bool SupportMissionLevel(std::int32_t& difficulty,float& progress,int& level) noexcept;
 // A mission's start: the marks of the last one forgotten.
 void ResetSupportFirepower() noexcept;
 // Mark a vehicle this machine just made for the support (before its first mission setup), with the support level now.
