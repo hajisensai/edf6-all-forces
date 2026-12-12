@@ -19,6 +19,37 @@ def build(game, glb, dds, out, ac8=None):
     files, report = land_battleship.build(game, glb, dds, ac8)
     files.update(mission.mission_files(game, airlift=bool(ac8)))
     files[mission.PLUGIN] = (Path(__file__).resolve().parents[1] / 'build/tools/EDF6LandBattleship.dll').read_bytes()
+    if ac8:
+        add_fleet(game, files)
+    write_bundle(files, out, report)
+
+
+def add_fleet(game, files):
+    import allforces_launch
+    import sgo
+    import steel_tide
+
+    if sgo.read(files[f'OBJECT/{mission.OBJECT}.SGO'])[1].get('edf6vc_airlift') != 3:
+        raise ValueError('Steel Tide requires the six-aircraft airlift with working drone hangars')
+    battle = steel_tide.build(game)
+    source = Path(allforces_launch.plugins_dir(game.root)).parent / 'MAP'
+    files.update(steel_tide.private_map(game, source))
+    for path, src in zip(mission.FLEET, (steel_tide.ca.SCRIPT, steel_tide.ca.POINTS)):
+        files[path] = battle[src]
+
+
+def repack(game, bundle, out):
+    """Recompile mission logic and replace the DLL without re-exporting meshes."""
+    if out.exists() and any(out.iterdir()):
+        raise ValueError('--out must be empty')
+    files = check(bundle)
+    del files[mission.MANIFEST]
+    files[mission.PLUGIN] = (Path(__file__).resolve().parents[1] / 'build/tools/EDF6LandBattleship.dll').read_bytes()
+    add_fleet(game, files)
+    write_bundle(files, out, json.loads((bundle / 'land-battleship-build.json').read_bytes()))
+
+
+def write_bundle(files, out, report):
     files[mission.MANIFEST] = mission.manifest(files)
     for path, raw in sorted(files.items()):
         target = out / path
@@ -47,7 +78,7 @@ def deploy(game, bundle, *, uninstall=False):
     import modfiles
 
     files = {} if uninstall else check(bundle)
-    paths = (*sorted(mission.EXPECTED), mission.MANIFEST)
+    paths = (*sorted(mission.WITH_FLEET), mission.MANIFEST)
     with gamelease.lease(game, 'land battleship'):
         modfiles.refuse_while_running()
         with allforces_launch.mounted(game):
@@ -63,19 +94,24 @@ def _change_mission(game, files, paths, uninstall):
         raise ValueError('Install the EDF6VehicleCrew test-range pack before adding the mission')
     owned = ledger.Ledger(game)
     old = _owned(owned, paths)
+    fleet_change = any(p in files or p in old for p in mission.FLEET)
+    if mission.FLEET[0] in files:
+        import steel_tide
+        steel_tide.verify_resources(rootcpk.Game(game), Path(game) / 'Mods', files[mission.FLEET[0]], files)
     try:
-        if uninstall:
-            owned.release(mission.OWNER, list(old), writer=True)
-        else:
+        retired = sorted(set(old) - set(files))
+        if retired:
+            owned.release(mission.OWNER, retired, writer=True)
+        if not uninstall:
             owned.put_files(mission.OWNER, files)
-        campaign.refresh_range(game, preserve_scenarios=True)
+        campaign.refresh_range(game, preserve_scenarios=True, replace_combined=fleet_change)
         available = mission.row(game) is not None
         if available == uninstall:
             raise ValueError('The installed mission manifest did not verify')
     except Exception:
         owned.release(mission.OWNER, [path for path in paths if path not in old], writer=True)
         owned.put_files(mission.OWNER, old)
-        campaign.refresh_range(game, preserve_scenarios=True)
+        campaign.refresh_range(game, preserve_scenarios=True, replace_combined=fleet_change)
         raise
 
 
@@ -83,9 +119,35 @@ def check(bundle):
     import land_battleship
 
     files = mission.read_bundle(bundle)
+    if mission.FLEET[0] in files:
+        import make_destruct_data
+        import nvmd
+        make_destruct_data.unpack(files[f'MAP/{mission.PLAIN}.DESTRUCT'])
+        for suffix in ('NAVMESH', 'NAVMESH_H'):
+            path = f'MAP/{mission.PLAIN}.{suffix}'
+            nvmd.verify_pair(files[path + '.HKT'], files[path + '.NVMD'])
     land_battleship.audit(files)
     print(f'Verified {len(files)} game files in {bundle.resolve()}')
     return files
+
+
+def launch(game):
+    """Run the matching local build using the same mount lifecycle as the launcher."""
+    import allforces_launch
+    import gamelease
+    import modfiles
+
+    build = Path(__file__).resolve().parents[1] / 'build'
+    shipped = {'EDF6VehicleCrew.dll': (build / 'Mods/Plugins/EDF6VehicleCrew.dll').read_bytes(),
+               'EDF6LandBattleship.dll': (build / 'tools/EDF6LandBattleship.dll').read_bytes()}
+    with gamelease.lease(game, 'Steel Tide'):
+        modfiles.refuse_while_running()
+        mods = Path(allforces_launch.plugins_dir(game)).parent
+        import combined_arms_mission as ca
+        for src, dst in zip(mission.FLEET, (ca.SCRIPT, ca.POINTS)):
+            if (mods / src).read_bytes() != (mods / dst).read_bytes():
+                raise ValueError('Steel Tide is not installed in the combined-arms slot')
+        allforces_launch.launch_and_wait(game, shipped=shipped)
 
 
 def main():
@@ -99,13 +161,21 @@ def main():
     source.add_argument('--ac8', type=Path, help='extracted animation pack containing anims/ and static/')
     build_parser.add_argument('--out', type=Path, required=True, help='an empty output directory')
     actions.add_parser('check').add_argument('bundle', type=Path)
+    refresh = actions.add_parser('fleet')
+    refresh.add_argument('bundle', type=Path)
+    refresh.add_argument('--out', type=Path, required=True)
     actions.add_parser('install').add_argument('bundle', type=Path)
     actions.add_parser('uninstall')
+    actions.add_parser('launch')
     args = parser.parse_args()
     if args.action == 'build':
         build(rootcpk.Game(args.game), args.glb, args.dds, args.out, args.ac8)
+    elif args.action == 'fleet':
+        repack(rootcpk.Game(args.game), args.bundle, args.out)
     elif args.action == 'check':
         check(args.bundle)
+    elif args.action == 'launch':
+        launch(args.game)
     elif args.action == 'install':
         deploy(args.game, args.bundle)
     else:

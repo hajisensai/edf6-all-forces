@@ -46,6 +46,12 @@ OBJECT_FILES = tuple(f'OBJECT/{name}.{ext}' for name, extensions in (
 ) for ext in extensions)
 PLUGIN = 'Plugins/EDF6LandBattleship.dll'
 EXPECTED = frozenset((*MISSION_FILES, *OBJECT_FILES, PLUGIN))
+FLEET = (f'{DIR}/STEELTIDE.AC', f'{DIR}/STEELTIDE.RMPA')
+PLAIN = 'AF_STEELTIDE'
+PLAIN_FILES = tuple(f'MAP/{PLAIN}.{ext}' for ext in (
+    'MAC', 'MAD', 'RAB', 'DESTRUCT', 'NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD',
+)) + (f'MAP/{PLAIN}_CLOUDY.MAE', f'MAP/{PLAIN}_CLOUDY.RAB')
+WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES)
 
 
 def mission_script(airlift=True) -> bytes:
@@ -193,7 +199,7 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
 
 
 def manifest(files: dict[str, bytes]) -> bytes:
-    if set(files) != EXPECTED:
+    if set(files) not in (EXPECTED, WITH_FLEET):
         raise ValueError(f'{KEY}: mismatching files: {sorted(set(files) ^ EXPECTED)}')
     values = {path: hashlib.sha256(data).hexdigest() for path, data in sorted(files.items())}
     return (json.dumps({'files': values}, indent=2) + '\n').encode()
@@ -202,7 +208,7 @@ def manifest(files: dict[str, bytes]) -> bytes:
 def read_bundle(folder: Path) -> dict[str, bytes]:
     record = (folder / MANIFEST).read_bytes()
     hashes = json.loads(record)['files']
-    if set(hashes) != EXPECTED:
+    if set(hashes) not in (EXPECTED, WITH_FLEET):
         raise ValueError(f'{MANIFEST}: unexpected resource manifest')
     files = {path: (folder / path).read_bytes() for path in hashes}
     if manifest(files) != record:
@@ -217,9 +223,23 @@ def row(root: str) -> dict | None:
         return None
     raw = record.read_bytes()
     hashes = json.loads(raw)['files']
-    if set(hashes) != EXPECTED:
+    if set(hashes) not in (EXPECTED, WITH_FLEET):
         raise ValueError(f'{record}: unexpected resource manifest')
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
+        if set(hashes) == WITH_FLEET:
+            raise ValueError(f'{record}: Steel Tide installation damaged')
         return None
     return {'group': 'range', 'key': KEY, 'map': MAP, 'thumb': 'EDF6/M045',
             'title': TITLE, 'brief': BRIEF, 'sha': {'ASSETS': hashlib.sha256(raw).hexdigest()}}
+
+
+def fleet_files(root, battleship):
+    """The landship package owns the compiled source pair, the campaign
+    installer alone owns the two files mounted in the combined-arms slot."""
+    if not battleship:
+        return None
+    import combined_arms_mission as ca
+    mods = Path(root) / 'Mods'
+    if set(json.loads((mods / MANIFEST).read_bytes())['files']) != WITH_FLEET:
+        return None
+    return {dst: (mods / src).read_bytes() for src, dst in zip(FLEET, (ca.SCRIPT, ca.POINTS))}

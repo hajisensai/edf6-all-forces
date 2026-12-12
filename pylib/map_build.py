@@ -217,11 +217,11 @@ EMPTY_SGO = struct.pack('<4s7I', b'SGO\0', 0x102, 0, 0x20, 0, 0x20, 0, 0x20)
 GROUND_TYPE, OBJECT_TYPE = 3, 1
 
 
-def def_sgo(template: dict, filename: str, ground: bool) -> bytes:
+def def_sgo(template: dict, filename: str, ground: bool, *, draw_distance=None) -> bytes:
     """A def's SGO: the template ground def's (IG_TEST_BLUEFLD's) with this model's file, draw distance and type."""
     m = dict(template)
     m['filename'] = filename
-    m['Disappear'] = int(GROUND_FAR if ground else OBJECT_FAR)
+    m['Disappear'] = int(draw_distance if draw_distance is not None else (GROUND_FAR if ground else OBJECT_FAR))
     m['Durability'] = 0
     if not ground:
         m['Type'] = 'ビル'
@@ -319,14 +319,19 @@ def mapo(scene) -> bytes:  # noqa: ANN001
     return bytes(o)
 
 
-def mac(scene, template_mac: bytes) -> bytes:  # noqa: ANN001
-    """The map's MAC: the template's (IG_TEST_BLUEFLD) rmpa, wire class and externals with the scene's mapb / mapo."""
-    t = bigmap.Marc.parse(template_mac)
-    tb = bigmap.MapB(t.get('map.mapb'))
+def ground_template(tb: bigmap.MapB) -> dict:
+    """Read the static ground def used by both full maps and overlays."""
     k = next(k for k in range(tb.def_n) if tb.def_name(k) == 'ig_transparentfld01.mdx')
     o = tb.def_off + k * bigmap.DEF
     rel, size = struct.unpack_from('<ii', tb.raw, o + 4)
     _, template_sgo = sgo.read(tb.raw[o + 4 + rel:])
+    return template_sgo
+
+
+def mac(scene, template_mac: bytes) -> bytes:  # noqa: ANN001
+    """The map's MAC: the template's (IG_TEST_BLUEFLD) rmpa, wire class and externals with the scene's mapb / mapo."""
+    t = bigmap.Marc.parse(template_mac)
+    template_sgo = ground_template(bigmap.MapB(t.get('map.mapb')))
     out = bigmap.Marc(t.version, [(n, d) for n, d in t.files if n in ('map.rmpa', 'elec_wire_default.erb', 'externals.sgo')])
     out.files.append(('map.mapb', mapb(scene, template_sgo)))
     out.files.append(('map.mapo', mapo(scene)))

@@ -9,9 +9,84 @@ import combined_arms_mission as ca
 import gen
 import make_edf5_campaign as packs
 import rmpa_legacy
+import steel_tide
+import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_steel_tide_airfield(self) -> None:
+        import struct
+        files = steel_tide.compile_battle(lambda x, z: -20.0)
+        decoded, _ = rmpa_legacy.decode6(files[ca.POINTS])
+        pts = {p['name']: p for sec in decoded['points']['list'] for group in sec['items'] for p in group['items']}
+        x0, x1, z0, z1 = steel_airfield.APRON
+        for key, (x, z) in steel_airfield.STANDS.items():
+            pos, face = (struct.unpack('>4f', b''.join(pts[key][tag])) for tag in ('pos', 'face'))
+            self.assertEqual(pos[:3], (x, steel_airfield.HEIGHT + 1.5, z))
+            self.assertEqual(face[0], x)
+            self.assertGreater(face[2], z)
+            self.assertTrue(x0 < x < x1 and z0 < z < z1)
+        a, b, c, d = steel_airfield.RUNWAY
+        self.assertEqual((b-a, d-c, c), (104, 1600, z1))
+        self.assertEqual((a+b)/2, steel_airfield.STANDS['air_fighter_1'][0])
+        mesh = steel_airfield.Mesh()
+        steel_airfield.runway(mesh)
+        # Every physical triangle lies on the pavement, not its markings.
+        self.assertTrue(all(y == 0 for tri in mesh.collision for _, y, _ in tri))
+        area = sum(abs((q[0]-p[0])*(r[2]-p[2]) - (r[0]-p[0])*(q[2]-p[2]))/2
+                   for p, q, r in mesh.collision)
+        self.assertEqual(area, (490-230) * (d-c+steel_airfield.OVERRUN))
+
+    def test_steel_tide_deployment_and_fleet(self) -> None:
+        files = steel_tide.compile_battle(lambda x, z: 0.0)
+        script = files[ca.SCRIPT].decode('utf-8-sig')
+        self.assertEqual(steel_tide.row(files)['key'], packs.definition_keys(packs.RANGE)[8])
+        self.assertIn('SetTeamID(TEAM_ID_NEUTRAL)', script)
+        self.assertIn('GetTeamObjectCount(TEAM_ID_FRIEND)', script)
+        main = script.split('void Main()')[1]
+        self.assertIn('app:/Map/AF_STEELTIDE.mac', main)
+        self.assertNotIn('ig_Heigen601.mac', main)
+        self.assertLess(main.index('GetTeamObjectCount(TEAM_ID_FRIEND)'), main.index('Counterattack();'))
+        self.assertNotIn('CreateEnemy(', main)
+        self.assertNotIn('Wait(8.', main)
+        self.assertNotIn('MissionGameOverEvent(', script)
+        self.assertNotIn('SetDurabilityMin(', script)
+        self.assertNotIn('SetInvincible(', script)
+        for name, count in ((steel_tide.ARGO, 4), (steel_tide.BASE, 2), (steel_tide.WALKER, 2),
+                            (steel_tide.HULL, 3), ('edf6vc_jet_drone', 18)):
+            # One preload and exactly count individual creation sites.
+            self.assertEqual(script.count(f'"{steel_tide.asset(name)}"'), count + 1)
+        self.assertEqual(set(re.findall(r'(argo\d)\.Action\(0\)', script)), {'argo0', 'argo3'})
+        self.assertIn('MOVINGFORTRESS_CORE', script)
+        self.assertEqual(script.count('Advance(armor'), 27)
+        self.assertEqual(script.count('Advance(squad'), 9)
+        self.assertEqual(script.count('Survivors(column'), 27)
+        self.assertEqual(script.count('Survivors(foot'), 9)
+        self.assertEqual(script.count('MissionClear();'), 1)
+        self.assertEqual(set(re.findall(r'"(app:/object/[^"]+)"', script)),
+                         set(re.findall(r'Preload\("(app:/object/[^"]+)"', script)))
+
+    def test_steel_tide_waypoints(self) -> None:
+        files = steel_tide.compile_battle(lambda x, z: x * .005 + z * .003)
+        script = files[ca.SCRIPT].decode('utf-8-sig')
+        decoded, _ = rmpa_legacy.decode6(files[ca.POINTS])
+        pts = {p['name'] for sec in decoded['points']['list'] for ps in sec['items'] for p in ps['items']}
+        refs = re.findall(r'(?:Create(?:Friend(?:Squad)?|Player|Vehicle2|Enemy(?:Group)?|EventObject2)|'
+                          r'Quake|Factor_PlayerPointDistance|PointAirStrike)\("([^"]+)"', script)
+        self.assertEqual(set(refs), pts)
+        self.assertEqual(len([p for p in pts if p.startswith('LS_U')]), 18)
+        routes = decoded['routes']['list'][0]
+        starts = set()
+        for route in routes['routes']:
+            ids = route['idx']
+            self.assertEqual(len(ids), 5)
+            starts.add(routes['wps'][ids[0]]['name'])
+            for idx in ids:
+                self.assertTrue(set(routes['wps'][idx]['links']).issubset(ids))
+        self.assertEqual(len(starts), 117)
+        for start in starts:
+            self.assertIn(f'"{start}"', script)
+
     def test_rmpa_round_trip_and_points(self) -> None:
         raw = ca.mission_rmpa()
         decoded, _ = rmpa_legacy.decode6(raw)

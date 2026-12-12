@@ -210,7 +210,7 @@ def _vec(p: tuple[float, float, float]) -> tuple[bytes, bytes, bytes, bytes]:
     )
 
 
-def mission_rmpa() -> bytes:
+def mission_rmpa(points=None, routes=(), nodes=()) -> bytes:
     """Build the EDF6 MISSION.RMPA (version 1) for EDF6TR_COMBINED_ARMS."""
     ids = iter(range(1, 1 << 30))
     sets = [
@@ -229,14 +229,14 @@ def mission_rmpa() -> bytes:
                 }
             ],
         }
-        for name, (pos, face) in SPAWN_POINTS.items()
+        for name, (pos, face) in (SPAWN_POINTS if points is None else points).items()
     ]
     empty = {'i0': -1, 'namelen': 0, 'name': '', 'items': []}
     tree = {
         'version': 1,
         'h28': 0,
         'h2c': 0,
-        'routes': {'list': [{'i0': -1, 'namelen': 0, 'name': '', 'routes': [], 'wps': []}]},
+        'routes': {'list': [{'i0': -1, 'namelen': 0, 'name': '', 'routes': list(routes), 'wps': list(nodes)}]},
         'shapes': {'list': [dict(empty)]},
         'cameras': {'list': [dict(empty)]},
         'points': {'list': [dict(empty, items=sets)]},

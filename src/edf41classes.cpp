@@ -1082,6 +1082,16 @@ bool Blast(void* owner,const float* pos,float radius,float damage) noexcept {
 // object 0x1194280 returned) is kept here a while; the redirect skips the draw for it and calls the stock one for any other.
 namespace {
 constexpr std::size_t kGrenadeExplodeCall=0x264BD9,kGrenadeBulletPos=0xCC0;
+// The Umbra draw visitor is independent of the slot-3 pose update list.
+// It has already drawn the trail when it calls DrawLod(drawable, ..., pose,
+// pose+0x28, ...). A model-free effect has neither a mesh nor a palette.
+// Keep the rest of the visitor, including all real projectile draws.
+constexpr std::size_t kGrenadeDrawCall=0x264D3E,kDrawLod=0x1104100;
+using DrawLodFn=void(__fastcall*)(void*,void*,unsigned,void*,void*,bool);
+void __fastcall DrawGrenadeModel(void* mesh,void* view,unsigned pass,void* pose,void* matrices,bool flag) noexcept {
+    if(mesh && pose)
+        reinterpret_cast<DrawLodFn>(image+kDrawLod)(mesh,view,pass,pose,matrices,flag);
+}
 constexpr int kQuietSlots=64;
 constexpr std::uint64_t kQuietMs=1000;   // a 1-frame bullet dies in a frame or two; an entry older than this is stale
 std::atomic<std::uintptr_t> quietBullet[kQuietSlots];
@@ -1107,6 +1117,16 @@ void __fastcall GrenadeExplosion(void* egu,const float* pos,const float* dir,flo
 bool InstallQuietBlasts() noexcept {
     if(quietIn.load())return true;
     bool changed=false;
+    static bool drawInstalled=false;
+    if(!drawInstalled) {
+        drawInstalled=RedirectCall(image+kGrenadeDrawCall,image+kDrawLod,
+                                   reinterpret_cast<void*>(&DrawGrenadeModel),changed) || changed;
+        if(!drawInstalled) {
+            Log("EDF41CLASS cannot register model-free effect draw path");
+            return false;
+        }
+        changed=false;
+    }
     if(!RedirectCall(image+kGrenadeExplodeCall,image+kExplosion,reinterpret_cast<void*>(&GrenadeExplosion),changed)) {
         Log("EDF41CLASS GrenadeBullet01's explosion call (EDF.dll+0x%zX) is not what this was written for: no quiet blasts",
             kGrenadeExplodeCall);

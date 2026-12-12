@@ -40,7 +40,7 @@ constexpr float kLegStartDown[kGearLegs]={0.6f,0.0f,0.3f};  // ...after a down c
 constexpr float kGearDrag=1.5f;
 constexpr float kWarnHeight=150.0f,kWarnSpeed=90.0f;        // m, m/s: under both (and not climbing) with it not down: GEAR
 constexpr float kNpcGearHeight=60.0f,kNpcGearSpeed=70.0f;   // m, m/s
-constexpr int kMaxGear=96;   // every NPC jet (jet.cpp kMaxJets 64) and player jet (playerjet.cpp 16) at once, gearless ones too
+constexpr int kMaxGear=144;   // 128 NPC jets and 16 player jets, gearless ones too
 constexpr ULONGLONG kStaleFrames=120;   // an entry not stepped for this many frames is free (its jet gone or gearless)
 
 struct Gear {

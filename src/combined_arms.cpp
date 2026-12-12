@@ -14,6 +14,9 @@
 #include "campaign.h"
 #include "worldmap.h"
 #include "map.h"
+#include "mapbounds.h"
+#include "sidecar.h"
+#include "seats.h"
 #include "mission_packs.h"
 #include "heli.h"
 #include "body506.h"
@@ -40,9 +43,6 @@ using namespace combined_arms;
 // Verified EDF.dll RVAs (same as aura.cpp & bigworld.cpp).
 constexpr unsigned kTeamWalk = 0x5E11D0;
 constexpr std::size_t kTeamManager = 0x20B2978;
-constexpr std::size_t kMoveArea = 0x20B2998, kMoveMin = 0x10, kMoveMax = 0x20;
-constexpr unsigned kSetMoveBox = 0x5AA5C0;
-const unsigned char kSetMoveBoxSig[] = {0x48, 0x83, 0xEC, 0x18, 0x0F, 0x10, 0x12, 0x0F, 0x28, 0xDA, 0x0F, 0xC6, 0xD2, 0xFF};
 const unsigned char kTeamWalkSig[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57};
 
 // Weapon holder & magazine offsets (verified in aura.cpp / stores.cpp).
@@ -51,16 +51,14 @@ constexpr std::size_t kHolderWeapon = 0x10, kHolderCtrl = 0x18;
 constexpr std::size_t kWeaponAmmo = 0xBE8, kCapacity = 0x248;
 constexpr std::size_t kReloadTime = 0x20C, kReloadLeft = 0xE68, kReloading = 0xE6C;
 constexpr std::size_t kHpDiff = 0x5B4;
-constexpr std::size_t kHumanVehicle = 0x1550;
+constexpr std::size_t kHumanVehicle = kHumanVehicleCtrl - sizeof(void*);
 
 constexpr int kKeyCsar = VK_F7;
 constexpr int kKeyFarpTransfer = VK_F8;
-constexpr float kPlainMoveHalf = 1620.0f;
+constexpr float kPlainMoveHalf = 2100.0f;
 
 using WalkFn = void(__fastcall*)(void*, std::int32_t, void*);
-using SetMoveBoxFn = void(__fastcall*)(void*, const float*);
 
-bool moveBoxOk = false;
 bool teamWalkOk = false;
 
 // Shared state between game thread and draw thread.
@@ -72,6 +70,7 @@ std::atomic<float> hudScreenW{1920.0f}, hudScreenH{1080.0f}, hudScreenScale{1.0f
 // Game-thread mission state.
 bool active = false;
 bool moveBoxWidened = false;
+bool forwardField = false;
 bool deployOpen = false;
 bool deployed = false;
 bool localReady = false;
@@ -108,40 +107,27 @@ bool IsCombinedArmsMission() noexcept {
 }
 
 void WidenPlainMoveArea() noexcept {
-    if (moveBoxWidened || !moveBoxOk) return;
-    __try {
-        void* const mgr = *reinterpret_cast<void**>(image + kMoveArea);
-        if (!mgr || !Readable(mgr, kMoveMax + 12)) return;
-        const float* const lo = reinterpret_cast<const float*>(static_cast<const unsigned char*>(mgr) + kMoveMin);
-        const float* const hi = reinterpret_cast<const float*>(static_cast<const unsigned char*>(mgr) + kMoveMax);
-        const float halfX = (hi[0] - lo[0]) * 0.5f;
-        const float halfZ = (hi[2] - lo[2]) * 0.5f;
-        if (halfX >= kPlainMoveHalf && halfZ >= kPlainMoveHalf) {
-            moveBoxWidened = true;
-            return;
-        }
-        alignas(16) float box[8]{
-            (lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f, 0.0f,
-            kPlainMoveHalf, (hi[1] - lo[1]) * 0.5f, kPlainMoveHalf, 0.0f
-        };
-        reinterpret_cast<SetMoveBoxFn>(image + kSetMoveBox)(mgr, box);
+    const float half = forwardField ? 3800.0f : kPlainMoveHalf;
+    if (!moveBoxWidened && EnsureMoveArea(half)) {
         moveBoxWidened = true;
-        Log("COMBINED_ARMS widened move_limit to +-%.0f m for Rear Airfield access", kPlainMoveHalf);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        Log("COMBINED_ARMS move_limit at least %.0f m across", 2.0f * half);
+    }
 }
 
-void TeleportHumanTo(unsigned char* human, float x, float z) noexcept {
-    if (!human || !Readable(human, kPosition + 12)) return;
+bool TeleportHumanTo(unsigned char* human, float x, float z) noexcept {
+    if (!human || !Readable(human, kPosition + 12)) return false;
     float y = 20.0f;
-    if (!MapGroundNear(x, z, 200.0f, &y, true)) {
+    if (forwardField && InAirfield(x, z, true)) {
+        y = kFieldHeight;
+    } else if (!MapGroundNear(x, z, 200.0f, &y, true)) {
         const float a[3]{x, 300.0f, z}, b[3]{x, -100.0f, z};
         float hit[3]{};
-        if (MapRay(a, b, hit) >= 0.0f) y = hit[1];
+        if (MapRay(a, b, hit) < 0.0f) return false;
+        y = hit[1];
     }
-    float* const pos = reinterpret_cast<float*>(human + kPosition);
-    pos[0] = x;
-    pos[1] = y + 0.6f;
-    pos[2] = z;
+    // A visual transform write is discarded by the next controller update.
+    const float pos[3]{x, y + 0.6f, z};
+    return WarpHuman(human, pos);
 }
 
 bool HolderAlive(const unsigned char* holder) noexcept {
@@ -214,27 +200,29 @@ bool IsFixedWingOrGunship(const unsigned char* v) noexcept {
 
 // Team walk visitor to locate the Rear Airfield CSAR rescue helicopter (spawned near kCsarPadX/Z).
 struct FindCsarHeli {
+    void** vtable;
+    bool forward = false;
     unsigned char* best = nullptr;
     float bestDist = 180.0f;
+    static void __fastcall Destroy(void*, unsigned) noexcept {}
     static void __fastcall Visit(void* self, unsigned char* o) noexcept {
         auto* f = static_cast<FindCsarHeli*>(self);
         if (!o || !Readable(o, kPosition + 12) || o[kDead]) return;
         if (!IsHelicopter(o)) return;
         const float* p = reinterpret_cast<const float*>(o + kPosition);
-        const float d = Dist2D(p[0], p[2], kCsarPadX, kCsarPadZ);
+        const float base = Dist2D(p[0], p[2], kCsarPadX, kCsarPadZ);
+        const float field = Dist2D(p[0], p[2], kFieldPadX, kFieldPadZ);
+        const float d = field < base ? field : base;
         if (d < f->bestDist) {
+            f->forward = field < base;
             f->bestDist = d;
             f->best = o;
         }
     }
 };
 
-struct TeamWalkCtx {
-    void* vtable;
-    FindCsarHeli* finder;
-};
-
-void* const kFindCsarVtable[1] = {reinterpret_cast<void*>(&FindCsarHeli::Visit)};
+void* kFindCsarVtable[] = {reinterpret_cast<void*>(&FindCsarHeli::Destroy),
+                           reinterpret_cast<void*>(&FindCsarHeli::Visit)};
 
 unsigned char* ResolveCsarHeli() noexcept {
     if (csarHeliPtr && csarHeliRef.Is(csarHeliPtr)) {
@@ -246,18 +234,24 @@ unsigned char* ResolveCsarHeli() noexcept {
     __try {
         void* const mgr = *reinterpret_cast<void**>(image + kTeamManager);
         if (!mgr) return nullptr;
-        FindCsarHeli finder{};
-        TeamWalkCtx ctx{const_cast<void**>(kFindCsarVtable), &finder};
-        // Friendly vehicles live on team 0 (player) or team 2 (friend) or team 5 (vehicle).
-        const std::int32_t teams[3]{2, 0, 5};
+        FindCsarHeli finder{kFindCsarVtable};
+        // The rescue crew is neutral on the apron until the deployment order.
+        const std::int32_t teams[]{kTeamNeutral, 2};
         for (std::int32_t team : teams) {
-            reinterpret_cast<WalkFn>(image + kTeamWalk)(mgr, team, &ctx);
+            reinterpret_cast<WalkFn>(image + kTeamWalk)(mgr, team, &finder);
         }
         if (finder.best) {
+            // Both packs use row 8. Bind the geometry of the actual pad
+            // before the pilot leaves, and keep it after the helicopter dies.
+            if (deployOpen && finder.forward != forwardField) {
+                forwardField = finder.forward;
+                moveBoxWidened = false;
+                WidenPlainMoveArea();
+            }
             csarHeliPtr = finder.best;
             csarHeliRef = ObjRef::Of(finder.best);
             HeliKeep(finder.best);
-            Log("COMBINED_ARMS bound Rear Airfield CSAR rescue helicopter %p", finder.best);
+            Log("COMBINED_ARMS bound CSAR %p forwardField=%d", finder.best, forwardField);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return csarHeliPtr;
@@ -293,15 +287,22 @@ void SendLocalPick() noexcept {
 
 void CommitDeploy(unsigned char* human) noexcept {
     if (deployed) return;
+    const int slot = RoleSlotIndex(roster, localPuid, localRole);
+    const SpawnPoint sp = DeployPoint(localRole, slot, forwardField);
+    if (!TeleportHumanTo(human, sp.x, sp.z)) {
+        Log("COMBINED_ARMS could not place player at (%.0f, %.0f)", sp.x, sp.z);
+        return;
+    }
+    if (auto* rescue = ResolveCsarHeli(); rescue && At<int>(rescue, kTeam) == kTeamNeutral) {
+        SetObjectTeam(rescue, 2);
+        Log("COMBINED_ARMS rescue crew dispatched, team=%d", At<int>(rescue, kTeam));
+    }
     deployed = true;
     deployOpen = false;
     holdsKeys.store(false, std::memory_order_relaxed);
     roster.deployed = true;
-    const int slot = RoleSlotIndex(roster, localPuid, localRole);
-    const SpawnPoint sp = DeployPoint(localRole, slot);
-    TeleportHumanTo(human, sp.x, sp.z);
     if (IsAirRole(localRole)) {
-        SetBanner(EDF_TR(L"已部署至后方野战机场停机坪：登机后沿跑道滑跑起飞"), 5000);
+        SetBanner(EDF_TR(L"已部署至前线机场停机坪：登机后沿跑道滑跑起飞"), 5000);
     } else if (localRole == Role::heli) {
         SetBanner(EDF_TR(L"已部署至前线 FARP 直升机坪"), 4000);
     } else {
@@ -335,13 +336,14 @@ bool KeyPressedEdge(int idx, int vk) noexcept {
 }
 
 void StepPreDeployInput(unsigned char* human, float* cursorX, float* cursorY) noexcept {
-    if (MapHoldsKeys()) return;
+    // MapHoldsKeys includes this very overlay. Its owner must still read input.
     const bool online = plugin_net::Ready();
+    if (!online && InSession()) return;
     const bool host = !online || plugin_net::Host();
     const float hw = hudScreenW.load(std::memory_order_relaxed);
     const float hh = hudScreenH.load(std::memory_order_relaxed);
     const float hs = hudScreenScale.load(std::memory_order_relaxed);
-    const MinimapLayout L = ComputeLayout(hw, hh, hs);
+    const MinimapLayout L = ComputeLayout(hw, hh, hs, forwardField);
 
     float mx = -1.0f, my = -1.0f;
     const bool hasCursor = ReadHudCursor(&mx, &my);
@@ -396,7 +398,7 @@ void StepPreDeployInput(unsigned char* human, float* cursorX, float* cursorY) no
     }
 
     if (online && host) {
-        if (wantForce || AllReady(roster)) {
+        if (wantForce || (static_cast<unsigned>(roster.count) == plugin_net::PeerCount()+1u && AllReady(roster))) {
             CommitDeploy(human);
         }
     } else if (online && roster.deployed) {
@@ -415,7 +417,7 @@ void StepCsarHost(float dt) noexcept {
     const bool grounded = HeliGrounded(heli) || GroundClearance(hp) < 4.0f;
     const bool pilotAboard = HasPlayerPassenger(heli);
     const CsarPhase before = csar.phase;
-    StepCsar(csar, true, hp[0], hp[2], grounded, pilotAboard, dt);
+    StepCsar(csar, true, hp[0], hp[2], grounded, pilotAboard, dt, forwardField);
 
     if (csar.phase == CsarPhase::inbound) {
         const float target[3]{csar.targetX, csar.targetY, csar.targetZ};
@@ -423,11 +425,10 @@ void StepCsarHost(float dt) noexcept {
     } else if (csar.phase == CsarPhase::waiting) {
         const float target[3]{csar.targetX, csar.targetY, csar.targetZ};
         HeliFerry(heli, target, true);
-    } else if (csar.phase == CsarPhase::returning) {
-        const float pad[3]{kCsarPadX, 12.0f, kCsarPadZ};
-        HeliFerry(heli, pad, true);
-    } else if (csar.phase == CsarPhase::arrived) {
-        const float pad[3]{kCsarPadX, 12.0f, kCsarPadZ};
+    } else if (csar.phase == CsarPhase::returning || csar.phase == CsarPhase::arrived ||
+               (forwardField && csar.phase == CsarPhase::idle)) {
+        const float pad[3]{forwardField ? kFieldPadX : kCsarPadX,
+                           forwardField ? kFieldHeight : 12.0f, forwardField ? kFieldPadZ : kCsarPadZ};
         HeliFerry(heli, pad, true);
     } else if (before != CsarPhase::idle) {
         HeliFerry(heli, nullptr, false);
@@ -438,9 +439,9 @@ void StepCsarHost(float dt) noexcept {
         roster.csarTarget[0] = csar.targetX;
         roster.csarTarget[1] = csar.targetY;
         roster.csarTarget[2] = csar.targetZ;
-        if (csar.phase == CsarPhase::waiting) SetBanner(EDF_TR(L"搜救直升机已降落，请登机返回后方机场！"), 5000);
-        else if (csar.phase == CsarPhase::returning) SetBanner(EDF_TR(L"搜救直升机起飞返航：正在运回后方机场"), 4500);
-        else if (csar.phase == CsarPhase::arrived) SetBanner(EDF_TR(L"已抵达后方机场停机坪，可下机换乘战机"), 4500);
+        if (csar.phase == CsarPhase::waiting) SetBanner(EDF_TR(L"搜救直升机已降落，请登机返回前线机场！"), 5000);
+        else if (csar.phase == CsarPhase::returning) SetBanner(EDF_TR(L"搜救直升机起飞返航：正在运回前线机场"), 4500);
+        else if (csar.phase == CsarPhase::arrived) SetBanner(EDF_TR(L"已抵达前线机场停机坪，可下机换乘战机"), 4500);
         BroadcastRoster();
     }
 }
@@ -448,13 +449,17 @@ void StepCsarHost(float dt) noexcept {
 // --- plugin_net channel callbacks ('AFCA') ---
 void NetUpdate(const CommandNetworkContext& c, std::uint64_t) noexcept {
     if (c.ready && c.localPuid && c.localPuid[0]) {
+        const bool changed = std::strcmp(localPuid, c.localPuid) != 0;
+        const int index = FindMember(roster, localPuid);
         std::memset(localPuid, 0, sizeof(localPuid));
         const std::size_t n = std::strlen(c.localPuid);
         std::memcpy(localPuid, c.localPuid, n < 64 ? n : 64);
+        if (changed && deployOpen && index >= 0)
+            std::memcpy(roster.members[index].puid, localPuid, sizeof(localPuid));
     }
 }
 
-bool NetReceive(std::uint32_t, const char* puid, const void* bytes, std::size_t size, std::uint64_t) noexcept {
+bool NetReceive(std::uint32_t peer, const char* puid, const void* bytes, std::size_t size, std::uint64_t) noexcept {
     if (!OwnedPacket(bytes, size)) return false;
     if (!active) return true;
     if (plugin_net::Host()) {
@@ -468,16 +473,17 @@ bool NetReceive(std::uint32_t, const char* puid, const void* bytes, std::size_t 
         }
         float cx = 0.0f, cy = 0.0f, cz = 0.0f;
         if (DecodeCsarRequest(bytes, size, &cx, &cy, &cz)) {
-            if (RequestCsar(csar, cx, cy, cz, puid)) {
+            if (RequestCsar(csar, cx, cy, cz, puid, forwardField)) {
                 roster.csarPhase = csar.phase;
                 roster.csarTarget[0] = cx; roster.csarTarget[1] = cy; roster.csarTarget[2] = cz;
-                SetBanner(EDF_TR(L"收到飞行员求救：后方搜救直升机已起飞！"), 4500);
+                SetBanner(EDF_TR(L"收到飞行员求救：搜救直升机已起飞！"), 4500);
                 BroadcastRoster();
             }
             return true;
         }
         return false;
     }
+    if (peer != plugin_net::HostPeer()) return true;
     Roster next{};
     if (DecodeState(bytes, size, &next)) {
         roster = next;
@@ -514,14 +520,14 @@ void PublishHudGeometry(float width, float height, float scale) noexcept {
 }  // namespace combined_arms
 
 bool InstallCombinedArms() noexcept {
-    moveBoxOk = Matches(kSetMoveBox, kSetMoveBoxSig, sizeof(kSetMoveBoxSig));
     teamWalkOk = Matches(kTeamWalk, kTeamWalkSig, sizeof(kTeamWalkSig));
-    Log("HOOK combined_arms moveBox=%d teamWalk=%d", moveBoxOk, teamWalkOk);
+    Log("HOOK combined_arms teamWalk=%d", teamWalkOk);
     return true;
 }
 
 void ResetCombinedArms() noexcept {
     active = false;
+    forwardField = false;
     moveBoxWidened = false;
     deployOpen = false;
     deployed = false;
@@ -573,10 +579,17 @@ void CombinedArmsTick() noexcept {
     float cursorX = -1.0f, cursorY = -1.0f;
     if (deployOpen && human) {
         holdsKeys.store(true, std::memory_order_relaxed);
+        // Bind the parked crew before it can drift out of the apron search.
+        if (auto* parked = ResolveCsarHeli()) HeliKeep(parked);
         StepPreDeployInput(human, &cursorX, &cursorY);
         if (plugin_net::Ready() && plugin_net::Host() && now - lastBroadcastMs >= 500) {
             lastBroadcastMs = now;
             BroadcastRoster();
+        } else if (plugin_net::Ready() && !plugin_net::Host() && now - lastBroadcastMs >= 500) {
+            const int i = FindMember(roster, localPuid);
+            if (i < 0 || roster.members[i].role != localRole || roster.members[i].ready != localReady)
+                SendLocalPick();
+            lastBroadcastMs = now;
         }
     } else {
         holdsKeys.store(false, std::memory_order_relaxed);
@@ -590,6 +603,7 @@ void CombinedArmsTick() noexcept {
 
     CombinedArmsHudSnapshot snap{};
     snap.active = true;
+    snap.forwardField = forwardField;
     snap.deployOpen = deployOpen;
     snap.online = plugin_net::Ready();
     snap.host = isAuthority;
@@ -614,13 +628,13 @@ void CombinedArmsTick() noexcept {
         snap.alive = alive;
         snap.onFoot = onFoot;
         std::memcpy(snap.playerPos, pos, 12);
-        snap.inAirfield = InAirfield(pos[0], pos[2]);
+        snap.inAirfield = InAirfield(pos[0], pos[2], forwardField);
         snap.inFarp = InFarp(pos[0], pos[2]);
 
         // 1. Rear Airfield & Forward FARP landing rearm / repair
         if (alive && veh && Readable(veh, kPosition + 12) && !veh[kDead]) {
-            const bool isHeli = IsHelicopter(veh);
             const bool isAir = IsFixedWingOrGunship(veh);
+            const bool isHeli = !isAir && IsHelicopter(veh);
             snap.inHeli = isHeli;
             snap.inAirVehicle = isAir;
             if (isHeli || isAir) {
@@ -641,10 +655,10 @@ void CombinedArmsTick() noexcept {
                 const bool grounded = isHeli ? (HeliGrounded(veh) || (clear != kNoGround && clear < 4.5f))
                                              : (clear != kNoGround && clear < 5.5f);
                 const bool needs = VehicleNeedsSupply(veh);
-                const RearmStatus rs = StepRearm(rearm, pos[0], pos[2], isHeli, grounded, speed, needs, dt);
+                const RearmStatus rs = StepRearm(rearm, pos[0], pos[2], isHeli, grounded, speed, needs, dt, forwardField);
                 if (rs == RearmStatus::completed) {
                     ApplyRearmAndRepair(veh);
-                    SetBanner(rearm.atFarp ? EDF_TR(L"前线 FARP 补给与维修完成！") : EDF_TR(L"后方机场装填与维修完成！"), 3500);
+                    SetBanner(rearm.atFarp ? EDF_TR(L"前线 FARP 补给与维修完成！") : EDF_TR(L"前线机场装填与维修完成！"), 3500);
                     Log("COMBINED_ARMS rearm & repair completed for %p at %s", veh, rearm.atFarp ? "FARP" : "Airfield");
                 }
                 snap.rearmStatus = rearm.status;
@@ -660,10 +674,10 @@ void CombinedArmsTick() noexcept {
         const bool csarPressed = KeyPressedEdge(8, kKeyCsar);
         if (csarPressed && alive && onFoot && !snap.inAirfield) {
             if (isAuthority) {
-                if (RequestCsar(csar, pos[0], pos[1], pos[2], localPuid)) {
+                if (RequestCsar(csar, pos[0], pos[1], pos[2], localPuid, forwardField)) {
                     roster.csarPhase = csar.phase;
                     roster.csarTarget[0] = pos[0]; roster.csarTarget[1] = pos[1]; roster.csarTarget[2] = pos[2];
-                    SetBanner(EDF_TR(L"已呼叫后方搜救直升机，请原地等待接应！"), 4500);
+                    SetBanner(EDF_TR(L"已呼叫搜救直升机，请原地等待接应！"), 4500);
                     BroadcastRoster();
                 } else {
                     SetBanner(EDF_TR(L"搜救直升机正在执行任务中"), 2500);
@@ -673,7 +687,7 @@ void CombinedArmsTick() noexcept {
                 const std::size_t n = EncodeCsarRequest(pos[0], pos[1], pos[2], buf, sizeof(buf));
                 if (n > 0) {
                     plugin_net::SendHost(buf, n);
-                    SetBanner(EDF_TR(L"已向房主请求后方搜救直升机！"), 3500);
+                    SetBanner(EDF_TR(L"已向房主请求搜救直升机！"), 3500);
                 }
             }
         }
@@ -683,11 +697,11 @@ void CombinedArmsTick() noexcept {
         if (farpPressed && alive && onFoot && snap.inFarp && !farpTransfer.active) {
             farpTransfer.active = true;
             farpTransfer.progress = 0.0f;
-            SetBanner(EDF_TR(L"正在从前线 FARP 转运回后方机场（保持在坪内 5 秒）..."), 5000);
+            SetBanner(EDF_TR(L"正在从前线 FARP 转运回前线机场（保持在坪内 5 秒）..."), 5000);
         }
-        if (StepFarpTransfer(farpTransfer, alive, onFoot, pos[0], pos[2], dt)) {
-            TeleportHumanTo(human, kAirfieldReturnX, kAirfieldReturnZ);
-            SetBanner(EDF_TR(L"已转运回后方野战机场停机坪"), 4000);
+        if (StepFarpTransfer(farpTransfer, alive, onFoot, pos[0], pos[2], dt) &&
+            TeleportHumanTo(human, forwardField ? 300.0f : kAirfieldReturnX, forwardField ? -3432.0f : kAirfieldReturnZ)) {
+            SetBanner(EDF_TR(L"已转运回前线机场停机坪"), 4000);
             Log("COMBINED_ARMS player transferred from Forward FARP to Rear Airfield");
         }
         snap.farpTransferActive = farpTransfer.active;

@@ -42,10 +42,11 @@ def mapb(raw, scene, template):
     filenames = [name + '.mdx' for name in models]
     names = _strings(out, 0x08, filenames)
     params = {}
-    for fn in filenames:
+    for model, fn in zip(models, filenames):
         map_build._align4(out)
         params[fn] = len(out)
-        out.extend(map_build.def_sgo(template, fn, False))
+        out.extend(map_build.def_sgo(template, fn, getattr(scene.models[model], 'ground', False),
+                                     draw_distance=getattr(scene, 'draw_distance', None)))
 
     defs = _align(out)
     for k in range(mb.def_n):
@@ -57,10 +58,13 @@ def mapb(raw, scene, template):
                 bigmap._put(d, f, old + value - len(out))
         out.extend(d)
     indices = {name: mb.def_n + k for k, name in enumerate(models)}
-    for fn in filenames:
+    for model, fn in zip(models, filenames):
         at = len(out)
-        out.extend(struct.pack('<6i7f2i', map_build.OBJECT_TYPE, params[fn] - (at + 4), 0,
-                               names[fn] - (at + 12), -1, 0, 100., map_build.OBJECT_FAR, 0., 0., -1., 0., -1., 0, 0))
+        ground = getattr(scene.models[model], 'ground', False)
+        kind = map_build.GROUND_TYPE if ground else map_build.OBJECT_TYPE
+        far = getattr(scene, 'draw_distance', map_build.GROUND_FAR if ground else map_build.OBJECT_FAR)
+        out.extend(struct.pack('<6i7f2i', kind, params[fn] - (at + 4), 0,
+                               names[fn] - (at + 12), -1, 0, 100., far, 0., 0., -1., 0., -1., 0, 0))
 
     records = _align(out)
     for i in range(mb.rec_n):
@@ -147,7 +151,8 @@ def mac(stock, scene, template):
 
 def mad(stock, scene):
     marc = bigmap.Marc.parse(stock)
-    bodies = [hkcms_build.Body(f'{model.name}.{model.name}', model.collision) for model in scene.models.values()]
+    bodies = [hkcms_build.Body(f'{model.name}.{model.name}', model.collision, ground=getattr(model, 'ground', False))
+              for model in scene.models.values()]
     hkt = hkcms_build.build_collision(marc.get('collision.hkt'), '', None, 0., 0., 1., bodies, keep_bodies=True)
     marc.put('collision.hkt', hkt)
     return marc.build()

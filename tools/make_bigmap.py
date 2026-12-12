@@ -104,9 +104,13 @@ def sink(mac: bytes, i: int) -> bytes:
 
 
 def build_map(root: str, radius: int) -> bytes:
+    return tile_map(stock_file(root, MAP_FILE), radius)
+
+
+def tile_map(stock: bytes, radius: int) -> bytes:
+    """Tile only the terrain, retaining any unique non-terrain placements."""
     if not 1 <= radius <= 3:
         raise ValueError('radius 1..3')
-    stock = stock_file(root, MAP_FILE)
     block, ring = pieces(stock)
     copies = [(i, gx * BLOCK, 0.0, gz * BLOCK) for gx in range(-radius, radius + 1) for gz in range(-radius, radius + 1)
               if (gx, gz) != (0, 0) for i in block]

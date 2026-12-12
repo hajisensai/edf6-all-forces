@@ -15,6 +15,8 @@
 namespace crew {
 // The move area's corners (x, y, z) now; false when MoveAreaManager cannot be read (bigworld.cpp).
 bool MoveAreaBox(float* lo,float* hi) noexcept;
+// Widen horizontal axes only. Leave wider maps and the current sky limit alone.
+bool EnsureMoveArea(float minHalf) noexcept;
 
 inline airbound::Box PlayBox() noexcept {
     const PlayArea a=MapPlayArea();
