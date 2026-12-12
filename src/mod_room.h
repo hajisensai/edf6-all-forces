@@ -196,7 +196,9 @@ namespace crew {
 //      Dreadnought fighters (7061-7064). Every machine makes its own copy of a support aircraft from the plan: a build of
 //      47 would make a Dreadnought fighter under the old mark, where this one flies the real aircraft.
 // 50: the applied plan hull's loadout determines a sortie's pass and whether a run line is valid.
-constexpr std::int64_t kAllForcesRoomProtocol=50;
+// 51: range and PvP placements retain their IDs but use the real aircraft and their collision shapes.
+//     A peer on 50 would also spawn the old gunship and could still equip the retired requests.
+constexpr std::int64_t kAllForcesRoomProtocol=51;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

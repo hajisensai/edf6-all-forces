@@ -2008,7 +2008,8 @@ def sight_problem(eye, look, bounds: Bounds) -> str | None:
 def seat_camera(eye, look, centre, bounds: Bounds, heli: Bounds, heli_centre) -> tuple[list[float], list[float]] | None:
     """New (eye, look) locator offsets on `mdl` for a jet whose box centre is `centre` and model `bounds` (its frame), from
     the stock ones (`eye`, `look`; `heli`, `heli_centre`: the V506 model's bounds and box centre); None to keep them."""
-    if not _inside([centre[i] + eye[i] for i in range(3)], bounds):
+    # A camera outside a tall tail can still look through it. Fit on the same criterion as check_camera.
+    if sight_problem([centre[i] + eye[i] for i in range(3)], [centre[i] + look[i] for i in range(3)], bounds) is None:
         return None
     s = (bounds[1][2] - bounds[0][2]) / (heli[1][2] - heli[0][2])
     return ([round(s * (heli_centre[i] + eye[i]) - centre[i], 3) for i in range(3)],
@@ -2180,13 +2181,15 @@ def jet_own_cas(jet: Jet) -> str | None:
 
 
 def jet_sgo(game: Game, name: str, model: list[str] | None = None, body: str = JET_BODY_BONE,
-            rigid: list[list[float]] | None = None, airborne: bool = False) -> bytes:
+            rigid: list[list[float]] | None = None, airborne: bool = False, *, jet: Jet | None = None) -> bytes:
     """`model`: the model archive and file (default JET_MODEL, the stock bomber); `body`: its mesh bone, which
     the root and the ragdoll drive; `rigid`: the collision box [centre, half extents] (default JET_RIGID_BODY).
     A jet with its own model (Jet.model) always flies it: these three come from the Jet then. `airborne`: only ever
     made in the air (a stock bomber an airstrike's jet takes over, tools/make_jets.py BOMBERS): its box is its model's
     as it is, not cut at its origin (on_origin: a vehicle made on the ground stands on its origin)."""
-    jet = JETS[name]
+    # The range can issue a mission variant in a different airframe, keeping the original name and tier.
+    if jet is None:
+        jet = JETS[name]
     root = anchor = JET_ROOT_BONE   # root: see JET_MAB_ROOT
     if jet.model is not None:
         model, body, rigid = list(jet.model), jet.body, [list(x) for x in jet.rigid] if jet.rigid else None
@@ -2326,7 +2329,7 @@ def _moves_door(jet: Jet) -> bool:
     # A player's vehicle with a model another builder makes (the Sazabi) is boarded on the ground too.
     # An X-Morph jet's requested twin is dropped on the ground for the player to board.
     return (jet.file is None or jet.file in jet_models.MODELS or jet.file in jet_models.XM_FILES or jet.box_model is not None
-            or jet.player)
+            or jet.player or (jet.parked and jet.file in jet_models.REALJET_FILES))
 
 
 def as_mission_sgo(data: bytes) -> bytes:

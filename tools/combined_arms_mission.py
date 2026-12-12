@@ -147,7 +147,7 @@ FRIENDLY_VEHICLES = (
     ('air_fighter_2', 'app:/object/edf6tr_pjet_fighter_mission.sgo', False),
     ('air_strike_1', 'app:/object/edf6tr_pjet_strike_mission.sgo', False),
     ('air_strike_2', 'app:/object/edf6tr_pjet_strike_mission.sgo', False),
-    ('air_gunship_1', 'app:/object/edf6vc_fly_gunship.sgo', False),
+    ('air_gunship_1', 'app:/object/edf6vc_c130_gunship.sgo', False),
     ('air_csar_heli', 'app:/object/edf6tr_vehicle410_heli_mission.sgo', True),
     ('gnd_tank_1', 'app:/object/edf6tr_vehicle403_tank_mission.sgo', False),
     ('gnd_tank_2', 'app:/object/edf6tr_vehicle403_tank_mission.sgo', False),
@@ -177,13 +177,28 @@ ENEMY_ERGINUS = 'app:/object/monster501.sgo'
 ENEMY_JET = 'app:/object/edf6tr_jet_enemy_fighter_mission.sgo'
 
 
+def _airfield() -> tuple[list[tuple[str, str, bool]], bool]:
+    """Only reference aircraft from installed model packs, in both the script and the range's manifest."""
+    import c130_model
+    import real_jet_model
+    jets = bool(real_jet_model.model_dir())
+    gunship = bool(c130_model.model_dir())
+    vehicles = [v for v in FRIENDLY_VEHICLES if (jets or '/edf6tr_pjet_' not in v[1])
+                and (gunship or v[0] != 'air_gunship_1')]
+    return vehicles, jets
+
+
 def spawned() -> set[str]:
     """Every object SGO name (no app:/object/, no .sgo) the script creates that is not a stock enemy or soldier: the
     vehicles and the enemy jet. The edf6tr_ ones are the test range's generated vehicles, which testrange/gen.py only
     writes when something it installs creates them (gen.always_spawned): a script that creates an SGO the game cannot
     find never gets past the loading screen."""
-    return {sgo.removeprefix('app:/object/').removesuffix('.sgo') for _, sgo, _ in FRIENDLY_VEHICLES} | \
-        {ENEMY_JET.removeprefix('app:/object/').removesuffix('.sgo')}
+    vehicles, jets = _airfield()
+    paths = {sgo for _, sgo, _ in vehicles}
+    if jets:
+        paths.add(ENEMY_JET)
+    return {sgo.removeprefix('app:/object/').removesuffix('.sgo') for sgo in paths}
+
 
 
 def _vec(p: tuple[float, float, float]) -> tuple[bytes, bytes, bytes, bytes]:
@@ -231,8 +246,10 @@ def mission_rmpa() -> bytes:
 
 def mission_script() -> bytes:
     """EDF6 AngelScript for the 4-wave combined-arms plain battle."""
+    vehicles, jets = _airfield()
+    enemy_pair = '\n'.join(f'    CreateFriend("w1_jet_{i}", "{ENEMY_JET}", 1.0, false);' for i in (1, 2)) if jets else ''
     preloads = sorted({
-        *(sgo for _, sgo, _ in FRIENDLY_VEHICLES),
+        *(sgo for _, sgo, _ in vehicles),
         SOLDIER_LEADER,
         SOLDIER_FOLLOWER,
         ENEMY_ANT,
@@ -247,13 +264,13 @@ def mission_script() -> bytes:
         ENEMY_UFO,
         ENEMY_CARRIER,
         ENEMY_ERGINUS,
-        ENEMY_JET,
+        *((ENEMY_JET,) if jets else ()),
     })
     preload_lines = '\n'.join(f'    Preload("{p}", -1);' for p in preloads)
     vehicle_lines = '\n'.join(
         f'    CreateFriend("{pt}", "{sgo}", 1.0, false);' if crewed
         else f'    CreateVehicle2("{pt}", "{sgo}", 1.0);'
-        for pt, sgo, crewed in FRIENDLY_VEHICLES
+        for pt, sgo, crewed in vehicles
     )
 
     script = f'''#include "app:/Mission/AsCommon.h"
@@ -309,8 +326,7 @@ void Main()
     SpawnGroup("w1_gnd_4", "{ENEMY_ANT}", 12, 1.0);
     SpawnGroup("w1_air_1", "{ENEMY_BEE}", 8, 1.0);
     SpawnGroup("w1_air_2", "{ENEMY_UFO}", 10, 1.0);
-    CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
-    CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
+{enemy_pair}
     WaitEnemiesAtMost(8);
 
     // === Wave 2: Armored Assault & Air Defense ===
@@ -323,8 +339,7 @@ void Main()
     SpawnGroup("w2_heavy_4", "{ENEMY_RED_ANT}", 12, 1.0);
     SpawnGroup("w2_air_1", "{ENEMY_UFO}", 12, 1.0);
     SpawnGroup("w2_air_2", "{ENEMY_BEE}", 10, 1.0);
-    CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
-    CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
+{enemy_pair}
     WaitEnemiesAtMost(8);
 
     // === Wave 3: Multi-directional Dropships & Combined Push ===
@@ -335,8 +350,7 @@ void Main()
     SpawnGroup("w3_gnd_1", "{ENEMY_ARMOR_FROG}", 6, 1.0);
     SpawnGroup("w3_gnd_2", "{ENEMY_MARTIAN}", 5, 1.0);
     SpawnGroup("w2_air_1", "{ENEMY_UFO}", 10, 1.0);
-    CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
-    CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
+{enemy_pair}
     WaitEnemiesAtMost(6);
 
     // === Wave 4: Climax — Giant Erginus & Elite Escort ===
@@ -346,8 +360,7 @@ void Main()
     SpawnGroup("w4_escort_2", "{ENEMY_ARMOR_FROG}", 6, 1.0);
     SpawnGroup("w4_air_1", "{ENEMY_UFO}", 12, 1.0);
     SpawnGroup("w4_air_2", "{ENEMY_BEE}", 10, 1.0);
-    CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
-    CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
+{enemy_pair}
     WaitEnemiesAtMost(0);
 
     MissionClear();

@@ -137,7 +137,7 @@ def vehicle_file(call: Call) -> str:
 def our_sgos() -> list[str]:
     """Every weapon file install writes: the live calls' SGOs (not the supports moved to the map) and the earlier games'
     SGOs and assets (tools/ported_weapons.py files), the new classes' weapons (tools/zw_weapons.py)."""
-    return ([sgo_file(c) for c in CALLS if not c.on_map] + [rel for p in pw.PORTS for rel in pw.files(p)]
+    return ([sgo_file(c) for c in CALLS if c.has_weapon] + [rel for p in pw.PORTS for rel in pw.files(p)]
             + [rel for w in zw.WEAPONS for rel in zw.files(w)]
             + [rel for cid, req in custom_requests.BY_ID.items() for rel in _custom_files(cid, req)])
 
@@ -175,9 +175,9 @@ def _custom_text_row(template: Node, cid: str, lang: str, retired: bool = False)
 
 
 def moved_sgos() -> list[str]:
-    """The SGOs an install before 2026-10-26 wrote for the supports now on the map (calls.Call.on_map): install, uninstall
+    """Old weapon SGOs of map supports and retired requests: install, uninstall
     and repair delete each one still ours (ours())."""
-    return [sgo_file(c) for c in CALLS if c.on_map]
+    return [sgo_file(c) for c in CALLS if not c.has_weapon]
 
 
 def undeployed(call: Call) -> bool:
@@ -192,8 +192,8 @@ def undeployed(call: Call) -> bool:
 
 
 def placeholder(call: Call) -> bool:
-    """Its row is a placeholder (RETIRED_PREFIX, no SGO of ours): a support on the map, or an undeployed unit."""
-    return call.on_map or undeployed(call)
+    """Its row is a placeholder (RETIRED_PREFIX, no SGO of ours): a map support, retired request or undeployed unit."""
+    return not call.has_weapon or undeployed(call)
 
 
 def parked_sgos() -> list[str]:
@@ -744,7 +744,9 @@ def gravity_sgo(template: bytes, call: Call) -> bytes:
 
 def weapon_sgo(template: bytes, call: Call, curve: list[tuple[float, float, float]] | None = None,
                *, fallback: bool = False) -> bytes:
-    """A live call's weapon SGO (a support on the map has none: its row is a placeholder)."""
+    """A live call's weapon SGO."""
+    if not call.has_weapon:
+        raise ValueError(f'{call.id} has a placeholder row: no weapon SGO')
     if call.brings == 'gun':
         return gun_sgo(template, call)
     if call.brings == 'gravity':
@@ -753,7 +755,7 @@ def weapon_sgo(template: bytes, call: Call, curve: list[tuple[float, float, floa
         return vehicle_sgo(template, call, request_tier(curve or [], call.level), fallback=fallback)
     if call.brings == 'throw':
         return throw_sgo(template, call)
-    raise ValueError(f'{call.id} is a support on the map (calls.Call.on_map): no weapon SGO')
+    raise ValueError(f'{call.id} has unknown weapon kind {call.brings}')
 
 
 def _table_row(template: Node, call: Call) -> Node:
@@ -794,8 +796,8 @@ def gun_stats(template: bytes) -> list[tuple[float, list, float]]:
 def _text_row(template: Node, call: Call, lang: str, durability: float | None = None,
               gun: list[tuple[float, list, float]] | None = None) -> Node:
     """A live call's menu row (a support on the map's is its placeholder's: _retired_text_row)."""
-    if call.on_map:
-        raise ValueError(f'{call.id} is a support on the map (calls.Call.on_map): its row is a placeholder')
+    if not call.has_weapon:
+        raise ValueError(f'{call.id} has a placeholder row: no live menu entry')
     row = copy.deepcopy(template)
     row.items[0] = call_name(call, lang)
     row.items[1] = calls.call_description(call, lang)
@@ -1277,7 +1279,7 @@ def install(game_root: str, files: dict[str, bytes] | None = None) -> dict[str, 
     manifest['rows'] = {slot_of(x): i for i, x in enumerate(ids) if slot_of(x)}   # placeholders too, as uninstall
     commit(game_root, {**gone, **files, MANIFEST: _manifest_bytes(manifest)})
     for rel, data in gone.items():
-        why = 'its unit is not deployed' if rel in parked else 'the support is called from the map now'
+        why = 'its unit is not deployed' if rel in parked else 'this weapon request is retired'
         print(f'{"removed" if data is None else "restored"} {rel} ({why})')
     moved = {c: (old_rows[c], manifest['rows'].get(c)) for c in old_rows if old_rows[c] != manifest['rows'].get(c)}
     for c, (was, now) in moved.items():
@@ -1417,7 +1419,7 @@ def check(game_root: str) -> bool:
         if placeholder(c):
             # A support called from the map, an undeployed unit: its row a placeholder, its SGO an earlier install wrote
             # gone.
-            where = 'on the map' if c.on_map else 'not deployed: no model folder'
+            where = 'retired' if c.retired else 'on the map' if c.on_map else 'not deployed: no model folder'
             note = f' ({where}, its row a placeholder)' if state == 'placeholder' else \
                 f' ({where}: its row must be a placeholder; install again)' if state == 'in' else ''
             print(f'  {i if state != "missing" else "-":>5} {c.id}: {state}{note}{moved}')

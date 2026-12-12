@@ -54,7 +54,7 @@ def schema(plugin: str) -> list[ck.Key]:
             keys.append(ck.Key('SupportPreset_' + name, None, ck.TEXT, '',
                                ini=(loadout.label(name) + tr(f' 编组，最多 {seats} 人，例如 rifle*2,sniper。',
                                                              f' roster, up to {seats} soldiers, e.g. rifle*2,sniper.'),)))
-        for name in loadout.VEHICLE_KEYS:
+        for name in loadout.ACTIVE_VEHICLE_KEYS:
             keys.append(ck.Key('SupportVehicle_' + name, None, ck.TEXT, '',
                                ini=(loadout.vehicle_label(name) + tr(' 配装，留空为原版。修改后重新安装生成资源。',
                                                                      ' loadout. Blank for stock. Reinstall to build resources.'),)))

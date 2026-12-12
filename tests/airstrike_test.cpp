@@ -294,9 +294,12 @@ int main() {
 
     // ---- The rows: the live ones owned, the supports' placeholders told apart (and un-owned at a save load) ----
     for(const auto& r:kCallRows)Check(IsCallRow(r.id) && !IsMovedRow(r.id),"a live row is a call row, never a moved one");
-    Check(kMovedRowCount==kCallCount+kRetiredCallCount+kStrikeCount,"every flown support, retired sortie and strike's row is retired");
+    Check(kMovedRowCount==kCallCount+kRetiredCallCount+kStrikeCount,"every flown support, retired call and strike's row is retired");
     for(const wchar_t* id:kMovedRows)Check(IsMovedRow(id) && !IsCallRow(id) && !std::wcsncmp(id,L"EDF6VC_RETIRED_",15),
                                            "a support's row is its placeholder");
+    Check(IsMovedRow(L"EDF6VC_RETIRED_PJET_FIGHTER") && IsMovedRow(L"EDF6VC_RETIRED_FLY_GUNSHIP") &&
+          !IsCallRow(L"EDF6VC_CALL_PJET_FIGHTER") && !IsCallRow(L"EDF6VC_CALL_FLY_GUNSHIP") &&
+          IsCallRow(L"EDF6VC_CALL_FLY_DRONE"),"retire bomber requests without removing drones");
     Check(!IsMovedRow(L"EDF6VC_RETIRED_KATYUSHA") && !IsMovedRow(L"EDF6VC_CALL_INTERCEPTOR"),
           "an uninstalled live call's placeholder, or a support's old id, is no moved row");
     {unsigned char record[12]{1|4,3,3,3,3,3,3,3,3,0,0,0};
