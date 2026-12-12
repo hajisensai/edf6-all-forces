@@ -275,6 +275,20 @@ class DiskSha(unittest.TestCase):
             f.write(data)
         os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
 
+    def test_large_files_use_the_same_digest_and_pool_identity(self) -> None:
+        import modfiles
+        import json
+        physical = os.path.join(self.mods, 'MAP', 'M.RAB')
+        for payload in (b'', b'a' * (1 << 20), b'z' * (2 << 20) + b'end'):
+            with open(physical, 'wb') as f:
+                f.write(payload)
+            self.assertEqual(modfiles.disk_digest(physical), sha256(payload))
+        original = sha256(b'original')
+        with open(os.path.join(self.mods, modfiles.MAP_POOL_MANIFEST), 'w', encoding='utf-8') as out:
+            json.dump({'archives': {'M.RAB': {'sha': original, 'pooled': [{'sha': sha256(payload)}]}}}, out)
+        self.assertEqual(modfiles.sha256_file(physical), original)
+        self.assertEqual(modfiles.disk_digest(physical), sha256(payload))
+
     def test_hashed_once_per_state(self) -> None:
         self.assertEqual(ledger.known_sha(self.mods, self.path), (False, None))
         self.assertEqual(ledger.disk_sha(self.mods, self.path), sha256(b'mad'))
