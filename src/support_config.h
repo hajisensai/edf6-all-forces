@@ -33,7 +33,7 @@ struct SupportConfig {
     VehicleLoadout playerVehicle[kPlayerVehicleCount]{};   // SupportVehicle_OWN_*: what this player's own summons carry
     CrewColour crew[kSupportConfigUnits]{};         // SupportCrewColour_<key>; not set: crewDefault
     CrewColour crewDefault{},crewMission{};         // SupportCrewColour; SupportCrewColour_MISSION
-    wchar_t problems[256]{};                   // the invalid settings, for the HUD and the log; empty: none
+    wchar_t problems[1024]{};                   // the invalid settings, for the HUD and the log; empty: none
     bool Enabled(int catalog) const noexcept {
         return catalog<0 || catalog>=kSupportConfigUnits || !((disabled>>catalog)&1u);
     }

@@ -2962,7 +2962,7 @@ int Scenes(const std::wstring& dir) {
         for(std::size_t i=0;i<drew.size();++i) {
             const Drew& p=drew[i];
             if(p.text.empty())continue;
-            if(p.text.find(debugspawn::kEntries[sceneDebugSpawn.row].name)!=std::wstring::npos)picked=true;
+            if(p.text.find(L"> ")==0 && p.text.find(i18n::Tr(debugspawn::kEntries[sceneDebugSpawn.row].name),2)==2)picked=true;
             if(p.x0<0.0f || p.x1>1920.0f || p.y0<0.0f || p.y1>1080.0f)inside=false;
             for(std::size_t k=i+1;k<drew.size();++k) {
                 const Drew& q=drew[k];
