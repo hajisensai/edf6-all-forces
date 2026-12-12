@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#include <unordered_map>
 
 namespace crew {
 namespace {
@@ -49,9 +50,10 @@ struct Seen {
     ObjRef turret;
     bool turretTried=false;
 };
-constexpr int kSeenMost=96;
-Seen seen[kSeenMost];
-unsigned victim=0;
+// One entry per actual chassis. A FIFO evicted live tanks on every pass
+// through a mixed vehicle list and repeated the entire gearbox setup.
+std::unordered_map<const void*,Seen> seen;
+void ReleaseTurret(Seen& s) noexcept;
 
 bool Named(const char* name,std::initializer_list<const char*> names) noexcept {
     if(!name)return false;
@@ -82,18 +84,15 @@ bool ScaleRows(unsigned char* v,float top) noexcept {
 }
 
 Seen* Take(unsigned char* v) noexcept {
-    Seen* free=nullptr;
-    for(auto& s:seen) {
-        if(s.ref.obj==v) {
-            if(s.ref.Is(v))return &s;
-            s=Seen{};
-        }
-        if(!free && !s.ref)free=&s;
-    }
-    if(!free)for(auto& s:seen)if(!objref::Exists(s.ref)){s=Seen{};free=&s;break;}
-    if(!free){free=&seen[victim++%kSeenMost];*free=Seen{};}
-    free->ref=ObjRef::Of(v);
+    auto found=seen.find(v);
+    if(found!=seen.end() && found->second.ref.Is(v))return &found->second;
     const Kind kind=KindOf(v);
+    if(kind==Kind::none)return nullptr;
+    auto& entry=seen[v];
+    if(entry.turret)ReleaseTurret(entry);
+    entry=Seen{};
+    Seen* free=&entry;
+    free->ref=ObjRef::Of(v);
     std::size_t n=0;
     const wchar_t* file=kind==Kind::none ? nullptr : WeaponFile(v,&n);
     int hull=-1,engine=-1,weapon0=-1;
@@ -203,7 +202,8 @@ void GroundDriveInput(unsigned char* v) noexcept {
     __try {
         if(!v)return;
         if(v[kDead]) {
-            for(auto& s:seen)if(s.ref.Is(v)){ReleaseTurret(s);break;}
+            auto it=seen.find(v);
+            if(it!=seen.end() && it->second.ref.Is(v)){ReleaseTurret(it->second);seen.erase(it);}
             return;
         }
         Seen* s=Take(v);
@@ -215,6 +215,7 @@ void GroundDriveInput(unsigned char* v) noexcept {
 }
 
 void ResetGroundDrive() noexcept {
-    for(auto& s:seen){ReleaseTurret(s);s=Seen{};}
+    for(auto& item:seen)ReleaseTurret(item.second);
+    seen.clear();
 }
 }  // namespace crew

@@ -1,6 +1,7 @@
 // The map's real play area (playarea.h): measured once a mission off the map's ground with map rays.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "playarea.h"
+#include "combined_arms.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -70,7 +71,14 @@ float MeasureSide(int s) noexcept {
 bool PlayAreaMeasured() noexcept {return measured;}
 
 PlayArea MapPlayArea() noexcept {
-    return areaSet ? walls : Square();
+    PlayArea a=areaSet ? walls : Square();
+    // The extra north and south terrain tiles extend past the usual
+    // 3x3 plain. Do not turn a landing aircraft away from the apron.
+    if(SteelTideActive() && HavokHalf()>=6000.f) {
+        a.lo[1]=-5800.f;
+        a.hi[1]=5800.f;
+    }
+    return a;
 }
 
 void PlayAreaTick() noexcept {

@@ -2,6 +2,7 @@
 // drone's way back and docking; the blast and doll drones' charges and the dolls they carry.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "combined_arms.h"
 #include "pvp.h"
 #include "support_drone.h"
 #include "support_net.h"
@@ -211,9 +212,13 @@ int LaunchOne(Jet& c,const float* pos,const float* nose,const float* aim,const v
     const CarrierSpec& spec=CarrierOf(c.role);
     int i=first;
     const bool guest=InSession() && !OnlineHostOnly();
-    while(i<spec.places && (cs.transaction[i].token || DroneOut(c,i) || (!guest && cs.dock[i]>ms)))++i;
+    // The two rear stations share the air patrol with eighteen deck drones.
+    // Keep two attack/escort pairs per station, leaving called carriers alone.
+    const int places=c.role==Role::arsenal && !c.launched && c.cmd.order==Order::none &&
+                     SteelTideActive() ? 4 : spec.places;
+    while(i<places && (cs.transaction[i].token || DroneOut(c,i) || (!guest && cs.dock[i]>ms)))++i;
     int reserved=0;for(const auto& slot:cs.transaction)reserved+=slot.pending ? 1 : 0;
-    if(i>=spec.places || (!guest && (cs.sorties<=reserved || !SlotFree())))return -1;
+    if(i>=places || (!guest && (cs.sorties<=reserved || !SlotFree())))return -1;
     cs.launchAt=ms;
     float from[3];
     BayAt(spec,i,pos,nose,from);

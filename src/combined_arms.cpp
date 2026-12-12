@@ -107,7 +107,7 @@ bool IsCombinedArmsMission() noexcept {
 }
 
 void WidenPlainMoveArea() noexcept {
-    const float half = forwardField ? 3800.0f : kPlainMoveHalf;
+    const float half = forwardField ? 5800.0f : kPlainMoveHalf;
     if (!moveBoxWidened && EnsureMoveArea(half)) {
         moveBoxWidened = true;
         Log("COMBINED_ARMS move_limit at least %.0f m across", 2.0f * half);
@@ -553,6 +553,8 @@ void ResetCombinedArms() noexcept {
     ReleaseSRWLockExclusive(&hudLock);
 }
 
+bool SteelTideActive() noexcept { return active && forwardField && deployed; }
+
 void CombinedArmsTick() noexcept {
     const bool inMission = IsCombinedArmsMission();
     if (!inMission) {
@@ -629,7 +631,7 @@ void CombinedArmsTick() noexcept {
         snap.onFoot = onFoot;
         std::memcpy(snap.playerPos, pos, 12);
         snap.inAirfield = InAirfield(pos[0], pos[2], forwardField);
-        snap.inFarp = InFarp(pos[0], pos[2]);
+        snap.inFarp = InFarp(pos[0], pos[2], forwardField);
 
         // 1. Rear Airfield & Forward FARP landing rearm / repair
         if (alive && veh && Readable(veh, kPosition + 12) && !veh[kDead]) {
@@ -699,8 +701,8 @@ void CombinedArmsTick() noexcept {
             farpTransfer.progress = 0.0f;
             SetBanner(EDF_TR(L"正在从前线 FARP 转运回前线机场（保持在坪内 5 秒）..."), 5000);
         }
-        if (StepFarpTransfer(farpTransfer, alive, onFoot, pos[0], pos[2], dt) &&
-            TeleportHumanTo(human, forwardField ? 300.0f : kAirfieldReturnX, forwardField ? -3432.0f : kAirfieldReturnZ)) {
+        if (StepFarpTransfer(farpTransfer, alive, onFoot, pos[0], pos[2], dt, forwardField) &&
+            TeleportHumanTo(human, forwardField ? 300.0f : kAirfieldReturnX, forwardField ? kRearZ - 3432.0f : kAirfieldReturnZ)) {
             SetBanner(EDF_TR(L"已转运回前线机场停机坪"), 4000);
             Log("COMBINED_ARMS player transferred from Forward FARP to Rear Airfield");
         }

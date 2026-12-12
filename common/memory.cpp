@@ -43,15 +43,23 @@ unsigned char Allows(DWORD protect) noexcept {
     }
 }
 
-// Per thread, direct-mapped by page number; an entry counts only in the tick it was written. An entry is the page's
-// address with what it allows in the low bits (a page address has 12 zero bits), and its tick: 16 bytes, 128 KB. A
-// battle's game thread looks at ~5,000 pages a frame (300 ants and their gunners): 1024 entries were too few, each
-// frame pushed out what it would ask again (perfrun blast, 2026-11-07: 4,800 working-set calls a frame).
+// Four pages per cache line. A direct-mapped table evicted simultaneously
+// live pages at identical offsets in different 32 MiB heaps. Keep the same
+// validity window and protection checks, including negative answers.
 struct PageCache {
-    static constexpr int kSize=8192;
     struct Entry { std::uintptr_t pageAllows; ULONGLONG tick; };
-    Entry e[kSize];
-    Entry& Slot(std::uintptr_t page) noexcept { return e[(page/kPage)%kSize]; }
+    struct alignas(64) Set { Entry slot[4]; };
+    Set sets[4096];
+    Entry& Slot(std::uintptr_t page,ULONGLONG now) noexcept {
+        const auto h=(page/kPage)*0x9E3779B97F4A7C15ull;
+        auto& set=sets[h>>52];
+        Entry* victim=&set.slot[(h>>48)&3];
+        for(auto& e:set.slot) {
+            if((e.pageAllows&~(kPage-1))==page)return e;
+            if(e.tick!=now)victim=&e;
+        }
+        return *victim;
+    }
 };
 // Made on a thread's first ask, freed when the thread ends (a game or Coop thread that comes and goes leaks nothing).
 struct PageCacheOwner {
@@ -125,7 +133,7 @@ unsigned char Record(PageCache& cache,const PSAPI_WORKING_SET_EX_INFORMATION& as
         MEMORY_BASIC_INFORMATION mbi{};
         if(Query(page,mbi,now) && mbi.State==MEM_COMMIT) allows=Allows(mbi.Protect);
     }
-    cache.Slot(page)={page|allows,now};
+    cache.Slot(page,now)={page|allows,now};
     return allows;
 }
 }  // namespace
@@ -145,7 +153,7 @@ bool Readable(const void* ptr,std::size_t size,bool writable) noexcept {
     PSAPI_WORKING_SET_EX_INFORMATION ask[kMaxPages];
     int asked=0;
     for(std::uintptr_t page=first;;page+=kPage) {
-        const auto& hit=cache->Slot(page);
+        const auto& hit=cache->Slot(page,now);
         if((hit.pageAllows&~(kPage-1))==page && hit.tick==now) {
             ++stats.pageHits;
             if((hit.pageAllows&need)!=need) return false;
@@ -179,7 +187,7 @@ public:
         const std::uintptr_t first=at&~(kPage-1),last=(at+size-1)&~(kPage-1);
         if((last-first)/kPage+1>kMaxPages) return;   // Readable asks such a span by region
         for(std::uintptr_t page=first;;page+=kPage) {
-            const auto& hit=cache_.Slot(page);
+            const auto& hit=cache_.Slot(page,now_);
             bool queued=(hit.pageAllows&~(kPage-1))==page && hit.tick==now_;
             for(int i=0;i<asked_ && !queued;++i) queued=reinterpret_cast<std::uintptr_t>(ask_[i].VirtualAddress)==page;
             if(!queued) {

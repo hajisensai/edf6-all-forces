@@ -3,6 +3,7 @@
 #include <cmath>
 
 namespace landship {
+constexpr float approach=44.f;
 constexpr float release=12.f, altitude=108.f, speed=36.f;
 constexpr float gravity=9.6f, coast=3.75f;
 constexpr float ignition=release+coast, descentSpeed=gravity*coast;
@@ -13,6 +14,27 @@ struct Flight { float plane, ship, height, covers, swing, flame, cable; };
 inline float ease(float x) noexcept {
     x=std::clamp(x,0.f,1.f);
     return x*x*(3.f-2.f*x);
+}
+inline float cellOpen(float t,int lid) noexcept {
+    return ease((t-touchdown+1.65f-.12f*static_cast<float>(lid/2))/.95f);
+}
+// Closed, arc-length parametrised loop in axle space. Positive travel
+// moves the lower run aft, leaving a contact stationary on the ground.
+constexpr float radius=2.93f,straight=40.28f,arc=3.14159265f*radius,beltLength=2.f*(straight+arc);
+struct Pad { float y,z,c,s; };
+inline Pad pad(float travel,int j) noexcept {
+    float d=std::fmod(travel+beltLength*(1.f+static_cast<float>(j)/16.f),beltLength);
+    constexpr float front=1.19f+straight*.5f,back=front-straight;
+    if(d<straight)return {0.f,front-d,1.f,0.f};
+    d-=straight;
+    if(d<arc) {
+        const float a=d/radius;
+        return {radius*(1.f-std::cos(a)),back-radius*std::sin(a),std::cos(a),std::sin(a)};
+    }
+    d-=arc;
+    if(d<straight)return {2.f*radius,back+d,-1.f,0.f};
+    const float a=(d-straight)/radius;
+    return {radius*(1.f+std::cos(a)),front+radius*std::sin(a),-std::cos(a),-std::sin(a)};
 }
 // A pair of adjacent lids clears the wings of one PD607. The three lifts
 // on each side cycle independently, 0.8 s apart, matching the mission script.

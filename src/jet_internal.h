@@ -661,6 +661,8 @@ struct Jet {
     bool farOff;             // its render node is not the one FarRender knows: far rendering left alone
     Motion m;
     Aim t;
+    struct Cell { const void* weapon{}; ULONGLONG ready{}; int pending{}; };
+    Cell cells[kMostStores]{};
     Surfaces surf;           // its elevons, or a carrier's thrusters (Elevons, Thrusters)
     CarrierState carrier;
     DroneState drone;

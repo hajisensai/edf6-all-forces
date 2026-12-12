@@ -86,16 +86,17 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     // 1. Enemy Frontline zone (north plain)
     float ex0, ey0, ex1, ey1;
-    WorldToMap(L.map, 1500.0f, 1550.0f, &ex0, &ey0);
-    WorldToMap(L.map, -1500.0f, 180.0f, &ex1, &ey1);
+    const float front = st.forwardField ? kFrontZ : 0.0f;
+    WorldToMap(L.map, 1500.0f, front + 1550.0f, &ex0, &ey0);
+    WorldToMap(L.map, -1500.0f, front + 180.0f, &ex1, &ey1);
     Rect(drawer, ctx, ex0, ey0, ex1, ey1, kEnemyZone);
     FrameBox(drawer, ctx, {ex0, ey0, ex1, ey1}, 1.5f * s, kDown);
     Label(text, lines, at, (ex0 + ex1) * 0.5f, ey0 + 10.0f * s, 1, kLineScale * 0.95f, kDown, EDF_TR(L"中央平原主战场（敌军推进方向）"));
 
     for (float lane : {-940.0f, 0.0f, 940.0f}) {
         float x, y, tx, ty;
-        WorldToMap(L.map, lane, 340.0f, &x, &y);
-        WorldToMap(L.map, lane, 1130.0f, &tx, &ty);
+        WorldToMap(L.map, lane, front + 340.0f, &x, &y);
+        WorldToMap(L.map, lane, front + 1130.0f, &tx, &ty);
         Seg(drawer, ctx, x, y, tx, ty, 2.0f * s, kCyan);
         for (float side : {-1.0f, 1.0f})
             Seg(drawer, ctx, tx, ty, tx + side * 8.0f * s, ty + 12.0f * s, 2.0f * s, kCyan);
@@ -103,8 +104,8 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     // 2. Forward Staging / FARP zone
     float fx0, fy0, fx1, fy1;
-    WorldToMap(L.map, 320.0f, -300.0f, &fx0, &fy0);
-    WorldToMap(L.map, -260.0f, -480.0f, &fx1, &fy1);
+    WorldToMap(L.map, 320.0f, front - 300.0f, &fx0, &fy0);
+    WorldToMap(L.map, -260.0f, front - 480.0f, &fx1, &fy1);
     Rect(drawer, ctx, fx0, fy0, fx1, fy1, kFarpZone);
     FrameBox(drawer, ctx, {fx0, fy0, fx1, fy1}, 1.5f * s, kGreen);
     Label(text, lines, at, (fx0 + fx1) * 0.5f, fy0 - 16.0f * s, 1, kLineScale * 0.88f, kGreen, EDF_TR(L"前线集结地 / FARP（地面部队 + 直升机）"));
@@ -232,7 +233,7 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
         DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, runwayPt, st.playerPos, kCyan,
                           EDF_TR(L"前线机场跑道"), lines, at);
         if (st.inHeli || st.onFoot) {
-            const float farpPt[3]{kFarpCenterX, 14.0f, kFarpCenterZ};
+            const float farpPt[3]{kFarpCenterX, 14.0f, kFarpCenterZ + (st.forwardField ? kFrontZ : 0.0f)};
             DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, farpPt, st.playerPos, kGreen,
                               EDF_TR(L"前线 FARP"), lines, at);
         }

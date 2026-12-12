@@ -103,6 +103,19 @@ class Rig:
             bone.kind, bone.bounded = 3, 1
         import landship_airlift
         landship_airlift.bind(md, body, self.shift)
+        # 16 pairs of transverse cleats per axle ride the continuous belt.
+        # The runtime moves their local matrices by signed ground travel.
+        self.cleats = []
+        for axle, z in MAIN_TRACKS.items():
+            for j in range(16):
+                b = md.bones[mdb.insert_bone(md, f'{axle}_pad{j}', axle)]
+                b.local[12:15] = [0., 0., 0.]
+                b.inv_bind = mdb.inverse_affine(mdb.bind_world(md)[b.index])
+                b.kind, b.bounded = 3, 1
+                b.centre, b.half = [0., 3., 1., 1.], [11., 3.5, 24., 1.]
+                self.cleats.append((b.index, z))
+        if len(md.bones) > 256:
+            raise ValueError('Ship exceeds native skin palette')
         self.indices = {name: mdb.bone_named(md, name) for name in self.pivots}
 
     def skin(self, part, uv, default):
@@ -138,29 +151,26 @@ class Rig:
         if uv == '4' and np.any(assigned < 0):
             raise ValueError('Unbound main track geometry')
         skins = [((int(idx), 1.0),) if idx >= 0 else rest for idx, rest in zip(assigned, default)]
+        if uv == '4':
+            import obj_model as om
+            # Ribs share the belt texture and fit within its collision margin.
+            for bone, z in self.cleats:
+                for side in (-1, 1):
+                    for axis in range(3):
+                        for sign in (-1, 1):
+                            normal = np.eye(3)[axis] * sign
+                            u = np.eye(3)[(axis+1) % 3]
+                            v = np.cross(normal, u)
+                            a = len(part.verts)
+                            for i, j in ((-1,-1), (1,-1), (1,1), (-1,1)):
+                                p = (normal + i*u + j*v) * (3.98, .095, .28) + (side*6.71, 0., z)
+                                part.verts.append(om.Vertex(tuple(p), tuple(normal), (.65+i*.004, .172+j*.001)))
+                                skins.append(((bone, 1.),))
+                            part.tris.extend(((a, a+1, a+2), (a, a+2, a+3)))
         if uv == '2':
             import landship_airlift
             return landship_airlift.skin_thrusters(part, skins, self.model, self.folder, self.shift)
         return skins
-
-    def _lids(self, tracks, phase, state):
-        for name, (pivot, clips) in self.hatches.items():
-            if state == 'cycle':
-                # An open-to-open loop: close, hold, then play the actual opening take.
-                close = np.clip((phase - .20) / .28, 0, 1)
-                opening = np.clip((phase - .62) / .32, 0, 1)
-                q = clips['Close'].sample(name, close)[1].as_quat()
-                holding = phase < .20
-                q[holding] = clips['Idle'].sample(name, phase[holding] / .20)[1].as_quat()
-                later = phase >= .55
-                q[later] = clips['OPEN'].sample(name, opening[later])[1].as_quat()
-            else:
-                q = clips[state].sample(name, phase)[1].as_quat()
-            # Both banks have a different rest orientation. Recover the opening
-            # angle about the long hinge, relative to each leaf's closed pose.
-            rest = Rotation.from_quat(clips['OPEN'].keys[0, clips['OPEN'].names.index(name), 3:7])
-            angle = (Rotation.from_quat(q) * rest.inv()).magnitude() * np.sign(pivot[0])
-            tracks[name] = _rows(Rotation.from_euler('z', angle[:, None]).as_quat())
 
     def bake(self, data):
         motion = {}
@@ -170,24 +180,22 @@ class Rig:
                 continue
             tracks = motion[clip.name] = {}
             phase = np.linspace(0., 1., clip.frames)
+            # Only the launch sequencer owns doors. No locomotion clip
+            # opens a bay, including turning, braking and standing.
+            for name in self.hatches:
+                tracks[name] = [(0., 0., 0., 1.)] * clip.frames
             if clip.name == 'stand':
-                # The supplied Idle clip holds the lid fully open. Stand between
-                # movement cycles at the closed endpoint, ready to open again.
-                self._lids(tracks, np.zeros_like(phase), 'OPEN')
                 continue
             seconds = clip.duration / 60.
             if walk:
                 source = self.travel['Gongza_rush1_lp' if clip.name == 'walk_f' else 'Gongza_rush2_lp']
                 samples = _repeat(phase, seconds, source)
-                self._lids(tracks, phase, 'cycle')
             elif clip.name == 'destroy':
                 source = self.travel['Destroy']
                 samples = phase
-                self._lids(tracks, np.minimum(phase * 3., 1.), 'Close')
             else:
                 source = self.travel['Gongza_start']
                 samples = phase if clip.name == 'move_start' else 1. - phase
-                self._lids(tracks, phase, 'OPEN' if clip.name == 'move_start' else 'Close')
             location, rotation = source.sample('BN_Body', samples)
             # Boss sequences use a world-space, Z-up root. Rotate about the
             # source origin while keeping the EDF skeleton's high body pivot.
@@ -236,14 +244,9 @@ def validate(data, md):
             raise ValueError(f'{clip}: missing or duplicate ship animation track')
         for name in lids:
             index = tracks[name].rotation
-            side = 1 if '_R_' in name else -1
-            if index < 0:
-                raise ValueError(f'{clip}: no motion for {name}')
-            if clip in ('move_start', 'move_end'):
-                opened, closed = (99999, 0) if clip == 'move_start' else (0, 99999)
-                tip = np.asarray((side, 0, 0)) @ cas_pose.quat_rows(cas_pose.rotation(pose, index, opened))
-                if tip[1] < .98 or abs(cas_pose.rotation(pose, index, closed)[2]) > .02:
-                    raise ValueError(f'{clip}: wrong hinge direction for {name}')
+            if index < 0 or any(abs(cas_pose.rotation(pose, index, t)[2]) > .001
+                                for t in (0, 10, 99999)):
+                raise ValueError(f'{clip}: locomotion controls {name}')
         if clip == 'walk_f':
             for name in names - lids:
                 channel = tracks[name].translation

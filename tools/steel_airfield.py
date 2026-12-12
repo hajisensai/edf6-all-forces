@@ -1,4 +1,4 @@
-"""Steel Tide's forward air station. EDF metres, north is +Z.
+"""Steel Tide's rear air station. EDF metres, north is +Z.
 The surface mesh is also the source for Havok and both navigation grids.
 Markings are paint, never collision triangles or destructible building parts.
 """
@@ -8,6 +8,8 @@ import math
 from collections import defaultdict
 from types import SimpleNamespace
 
+REAR = -2100
+FRONT = 3500
 HEIGHT = 16.0
 RUNWAY = (268, 372, -3180, -1580)
 OVERRUN = 200
@@ -251,20 +253,20 @@ def overlay(scene, maps, plain):
         fn(mesh)
         model = mesh.finish(name, (x, 0, z))
         field.models[name] = model
-        field.placements.append(SimpleNamespace(model=name, pos=(x, HEIGHT, z), node=name, yaw=0.0))
+        field.placements.append(SimpleNamespace(model=name, pos=(x, HEIGHT, z + REAR), node=name, yaw=0.0))
     template = bigmap.MapB(bigmap.Marc.parse(maps.read_stock(map_build.TEMPLATE_MAC)).get('map.mapb'))
     # Overlay before tiling: only terrain gets repeated, and both stock
     # string pools are still terminal at this point.
     mac = city_overlay.mac(maps.read_stock(make_bigmap.MAP_FILE), field, map_build.ground_template(template))
     # The first vehicle update clamps to the map's own bounds, before the
     # BigWorld expansion. Set the bounds in the map file itself.
-    container = bigmap.Marc.parse(make_bigmap.tile_map(mac, 1))
+    container = bigmap.Marc.parse(make_bigmap.tile_map(mac, 1, z_radius=2))
     rmpa, _ = rmpa_legacy.decode6(container.get('map.rmpa'))
     limits = [shape for section in rmpa['shapes']['list'] for group in section['items']
               for shape in group['items'] if group['name'] == 'move_limit' and shape['type'] == 'Rectangle']
     if len(limits) != 1:
         raise ValueError('Expected a single plain movement rectangle')
-    limits[0]['data'][0]['v1'] = tuple(struct.pack('>f', x) for x in (2400., 620., 3800., 0.))
+    limits[0]['data'][0]['v1'] = tuple(struct.pack('>f', x) for x in (2400., 900., 5800., 0.))
     container.put('map.rmpa', rmpa_legacy.encode6(rmpa))
     scene[f'MAP/{plain}.MAC'] = container.build()
     scene[f'MAP/{plain}.MAD'] = city_overlay.mad(scene[f'MAP/{plain}.MAD'], field)

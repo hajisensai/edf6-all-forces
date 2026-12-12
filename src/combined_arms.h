@@ -50,6 +50,7 @@ struct CombinedArmsHudSnapshot {
 
 bool InstallCombinedArms() noexcept;
 void ResetCombinedArms() noexcept;
+bool SteelTideActive() noexcept;
 void CombinedArmsTick() noexcept;
 bool CombinedArmsHoldsKeys() noexcept;
 bool CombinedArmsHudState(CombinedArmsHudSnapshot* out) noexcept;

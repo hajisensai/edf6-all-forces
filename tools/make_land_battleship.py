@@ -122,6 +122,28 @@ def check(bundle):
     if mission.FLEET[0] in files:
         import make_destruct_data
         import nvmd
+        import dsgo
+        import sgo
+        import struct
+        import vcobjects
+        _, bird = sgo.read(files[f'OBJECT/{mission.BIRD}.SGO'])
+        ports = set()
+        arms = bird['mission_setup'][3]
+        mounts = bird['vehicle_weapon_setting']
+        if len(arms) != len(mounts):
+            raise ValueError('Carrier weapon and mount counts differ')
+        for path in mission.CELLS:
+            refs = [mount for arm, mount in zip(arms, mounts) if arm[0] == 'app:/' + path.lower()]
+            if refs != [[vcobjects.ARSENAL_VLS_BONE, 0]]:
+                raise ValueError(f'{path}: expected one independent dorsal holder')
+            cell = dsgo.parse(files[path]).root
+            if (cell.get('FireBurstCount'), cell.get('FireInterval'), cell.get('AmmoCount')) != (1, 5400, 32):
+                raise ValueError(f'{path}: wrong VLS cadence')
+            block = cell.get('animation_model').items[2].data
+            points = {struct.unpack_from('<3f', block, i) for _, _, i in vcobjects.mab_muzzles(block)}
+            if len(points) != 1 or ports.intersection(points):
+                raise ValueError(f'{path}: overlapping cell or wandering emitter')
+            ports.update(points)
         make_destruct_data.unpack(files[f'MAP/{mission.PLAIN}.DESTRUCT'])
         for suffix in ('NAVMESH', 'NAVMESH_H'):
             path = f'MAP/{mission.PLAIN}.{suffix}'

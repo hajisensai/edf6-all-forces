@@ -7,6 +7,8 @@
 #include "plugin_log.h"
 #include "mapbounds.h"
 #include "damagestats.h"
+#include "edf/step_objects.h"
+#include <unordered_map>
 
 namespace crew {
 namespace jet {
@@ -86,41 +88,24 @@ struct Pick { Jet* j; const float* pos; const float* anchor; float range; ULONGL
              const void* claimed[kMaxJets]={}; int claims=0; };   // its flight-mates' targets (flight_spread.h Claims)
 // Whether `object` (lock point `p`) flies: its root more than kFlyerClear over the ground, or no ground
 // under it (see kFlyerProbe); one ray per object per kFlyerMemoMs, shared by every jet.
-// The memo: kFlyerSets sets of kFlyerWays, an object's set picked by a multiplicative hash of its address (the
-// game allocates objects at a fixed stride: their low address bits alone put whole waves of targets in one slot,
-// which then evicted each other on every look, re-probed and re-logged each frame); a new object takes its set's
-// least recently looked at way.
-struct FlyerMemo { const void* object; ULONGLONG at; bool flyer; };
-constexpr int kFlyerSets=128,kFlyerWays=4;
-FlyerMemo flyerMemo[kFlyerSets][kFlyerWays]{};
-FlyerMemo& FlyerSlot(const void* object,bool* first) noexcept {
-    const std::uint64_t h=static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(object))*0x9E3779B97F4A7C15ull;
-    FlyerMemo* const set=flyerMemo[h>>57];   // the top 7 bits: kFlyerSets
-    FlyerMemo* oldest=&set[0];
-    for(int i=0;i<kFlyerWays;++i) {
-        if(set[i].object==object){*first=false;return set[i];}
-        if(set[i].at<oldest->at)oldest=&set[i];
-    }
-    *first=true;
-    return *oldest;
-}
-const FlyerMemo& Probe(const void* object,const float* p,ULONGLONG ms) noexcept {
-    bool first=false;
-    auto& m=FlyerSlot(object,&first);
-    if(!first && ms-m.at<kFlyerMemoMs)return m;
+// A fixed associativity bound caused every aircraft to repeat terrain
+// rays for the same lock points, even in a single step. Keep all contacts
+// for the mission. A new control block at the same address starts fresh.
+struct FlyerMemo { ObjRef ref; ULONGLONG at{}; bool flyer{}; };
+std::unordered_map<const void*,FlyerMemo> flyerMemo;
+bool Flies(const void* object,const float* p,ULONGLONG ms) noexcept {
+    auto& m=flyerMemo[object];
+    if(m.ref.Is(object) && ms-m.at<kFlyerMemoMs)return m.flyer;
     const auto o=static_cast<const unsigned char*>(object);
-    const float* root=Readable(o+kPosition,12) ? reinterpret_cast<const float*>(o+kPosition) : p;
+    const float* root=stepobj::Reads(o,kPosition+12) ? reinterpret_cast<const float*>(o+kPosition) : p;
     const float off[3]={root[0]-p[0],root[1]-p[1],root[2]-p[2]};
     if(!std::isfinite(Dot(off,off)) || Dot(off,off)>300.0f*300.0f)root=p;   // not where its lock point is
     const float top[3]={root[0],root[1]+kFlyerProbe,root[2]},bottom[3]={root[0],root[1]-kFlyerDepth,root[2]};
     float hit[3];
     const bool ground=MapRay(top,bottom,hit)>=0.0f;
-    m={object,ms,!ground || root[1]-hit[1]>kFlyerClear};
-    if(first && Cfg().debug)Log("JET target %p: root y=%.0f, lock point y=%.0f, ground %s: %s",object,root[1],p[1],
-                              ground ? "under it" : "none seen",m.flyer ? "flies" : "on the ground");
-    return m;
+    m={ObjRef::Of(object),ms,!ground || root[1]-hit[1]>kFlyerClear};
+    return m.flyer;
 }
-bool Flies(const void* object,const float* p,ULONGLONG ms) noexcept { return Probe(object,p,ms).flyer; }
 
 // Whether jet `j` sends charge drones at its targets: a charge drone itself, or a carrier launching them (LaunchOne:
 // jet_internal.h CarrierDrone). They fly at the target and have to touch it: one out of their range is let go.
@@ -147,7 +132,7 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
         k.focus=true;k.best=object;k.score=-1e30f;std::memcpy(k.aim,p,12);k.flyer=Flies(object,p,k.ms);
         return;
     }
-    if(k.focus || PastEdge(*k.j,p) || HoldFire(k.j->Vehicle(),object))return;   // no round would hurt it now: no target
+    if(k.focus || PastEdge(*k.j,p))return;
     const float d[3]={p[0]-k.anchor[0],p[1]-k.anchor[1],p[2]-k.anchor[2]};
     // An air sweep (jet_sortie.cpp airSweep) takes the flyers about its mark alone (sortie_plan.h SweepTakes), the one it
     // fights as well: it never chases one out of there, never goes for the ground.
@@ -181,7 +166,9 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
         if(k.j->gunless && k.j->sortie.pass==SortiePass::none)return;
         score+=2000.0f;   // the other kind: only with none of its own
     }
-    if(!k.best || score<k.score){k.best=object;k.score=score;std::memcpy(k.aim,p,12);k.flyer=flyer;}
+    // HoldFire can trace a path to each distinct fortress part. Only a
+    // candidate which beats the best usable point can change this selection.
+    if((!k.best || score<k.score) && !HoldFire(k.j->Vehicle(),object)){k.best=object;k.score=score;std::memcpy(k.aim,p,12);k.flyer=flyer;}
 }
 
 // Whether `at` lies inside the circle the jet turns on toward it (level, at its kind's g, at its speed):
@@ -565,25 +552,27 @@ bool WeaponsFree(const Jet& j) noexcept {
            j.mode!=Mode::takeoff;
 }
 
-// The Arsenal Bird's VLS (AC7's launchers over its wing, firing on as it launches its drones: Kind::missileRange of a
-// carrier): its salvo store (stores.h IsSalvoStore, pylib/vcobjects.py _ARSENAL; at flyers and the ground alike, so
-// not PickStore's) triggered once the game has a lock with it, from kMissileMin to its reach, every kVlsGapMs; each
-// trigger is a whole salvo (its burst: lockon.cpp SalvoVolley spreads it over every enemy locked). Its nose need not
-// be on the target: the rounds pop up out of the wing and turn (the store's wide lock cone).
-constexpr ULONGLONG kVlsGapMs=12000;
+// The carrier's store list is stable across lock loss and changes of target.
+// Each cell owns its reload. A rejected trigger consumes no reload time.
 void VlsFire(Jet& j,const Kind& k,const float* pos,const Arms& a,ULONGLONG ms) noexcept {
-    Aim& t=j.t;
-    if(k.missileRange<=0.0f || !WeaponsFree(j) || !t.target || ms-t.missileAt<kVlsGapMs)return;
-    const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
-    const float dist=Len(to);
-    if(dist<kMissileMin || dist>k.missileRange)return;
-    for(int i=0;i<a.storeCount;++i) {
+    const Aim& t=j.t;
+    if(k.missileRange<=0.f)return;
+    for(int i=0;i<a.storeCount && i<kMostStores;++i) {
         const Store& s=a.stores[i];
-        if(!IsSalvoStore(s.spec) || s.ammo<=0 || s.locked<=0 || dist>s.lockRange)continue;
-        t.missileAt=ms;
+        if(!IsSalvoStore(s.spec))continue;
+        auto& cell=j.cells[i];
+        if(cell.weapon!=s.weapon)cell={s.weapon,j.bornAt+5000ull+2500ull*static_cast<unsigned>(i),0};
+        if(cell.pending && s.ammo<cell.pending) {
+            cell.pending=0;
+            cell.ready=ms+90000ull;
+            if(Cfg().debug)Log("JET v=%p VLS cell %d fired, %d left, reloading 90 s",j.Vehicle(),i,s.ammo);
+        }
+        if(ms<cell.ready || s.ammo<=0 || s.locked<=0 || !t.target || !WeaponsFree(j))continue;
+        const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
+        const float dist=Len(to);
+        if(dist<kMissileMin || dist>k.missileRange || dist>s.lockRange)continue;
+        cell.pending=s.ammo;
         TriggerStore(s);
-        if(Cfg().debug)Log("JET v=%p VLS: %s, %.0f m, %d locked, %d left",j.Vehicle(),s.spec->name,dist,s.locked,s.ammo);
-        return;
     }
 }
 
@@ -719,7 +708,7 @@ bool JetBarrelLog(const unsigned char* v,const float* pos) noexcept {
 
 // A new mission: the flyer memo's objects were the last mission's.
 void ResetTargets() noexcept {
-    for(auto& set:flyerMemo)for(auto& m:set)m=FlyerMemo{};
+    flyerMemo.clear();
 }
 }  // namespace jet
 }  // namespace crew

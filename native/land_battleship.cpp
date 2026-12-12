@@ -130,10 +130,27 @@ void GroundHull(unsigned char* physics,const unsigned char* world,float* m) noex
     m[13]=(sumY-pitch*sumZ)/count;
 }
 
+// Cache only successful fixed-terrain queries. Keep the fitted transforms
+// live during braking and suspension movement. Each contact has its own
+// world-space key so a pivot turn invalidates the outer samples first.
+struct FloorSample {
+    float x{},z{},y{};
+    bool valid{};
+    bool Read(unsigned char* physics,const unsigned char* world,float wx,float top,float wz,float& h) noexcept {
+        if(valid && std::abs(wx-x)<.12f && std::abs(wz-z)<.12f && std::abs(top-y)<8.f) {
+            h=y;
+            return true;
+        }
+        valid=Ground(physics,world,wx,top,wz,h);
+        if(valid){x=wx;z=wz;y=h;}
+        return valid;
+    }
+};
+
 // Each axle carries two linked shoes. Fit its own tangent, then raise that
 // plane to its upper support point so it cannot cut through a change of grade.
 void FitAxle(unsigned char* physics,const unsigned char* world,const float* parent,
-             unsigned char* record,float along) noexcept {
+             unsigned char* record,float along,FloorSample* cache) noexcept {
     const float len=std::hypot(parent[8],parent[10]);
     if(!(len>.9f))return;
     const float c=parent[10]/len,s=parent[8]/len;
@@ -149,7 +166,9 @@ void FitAxle(unsigned char* physics,const unsigned char* world,const float* pare
         const float z=4.375f*i;
         for(float x:{-10.7f,-2.72f,2.72f,10.7f}) {
             float y;
-            if(!Ground(physics,world,pose[12]+c*x+s*z,pose[13],pose[14]-s*x+c*z,y))return;
+            const float wx=pose[12]+c*x+s*z,wz=pose[14]-s*x+c*z;
+            if(cache ? !cache[count].Read(physics,world,wx,pose[13],wz,y)
+                     : !Ground(physics,world,wx,pose[13],wz,y))return;
             contacts[count++]={x,z,y};
             xx+=x*x;zz+=z*z;xy+=x*y;zy+=z*y;
         }
@@ -185,7 +204,10 @@ struct Drop {
     unsigned last{};
     float base[16]{};
     int bones[47]{};
-    int lids[12]{};
+    int lids[12]{},cells[16]{},pads[4][16]{},axles[4]{};
+    FloorSample terrain[4][36]{};
+    float travel{},previousX{},previousZ{};
+    bool rolling{};
     int lifts[6]{};
     float deck[6][16]{};
     bool released[6]{};
@@ -262,6 +284,16 @@ void Hangar(Drop& drop,unsigned char* records,float t) {
     const auto parent=edf::At<std::uint32_t>(records+drop.lifts[0]*kStride,0x10);
     if(parent>=static_cast<unsigned>(drop.lifts[0]))return;
     const auto* hull=reinterpret_cast<const float*>(records+parent*kStride+kWorld);
+    // Eight paired launch cells on the long side decks. Opening starts
+    // on final approach. Script activation follows touchdown and clearance.
+    constexpr float hinges[]={-19.57f,-22.64f,-25.72f,-28.79f,-31.88f,-34.94f,-38.03f,-41.11f};
+    for(int i=0;i<16;++i) {
+        const float side=i<8?-1.f:1.f;
+        const float angle=side*landship::cellOpen(t,i%8)*1.5707963f;
+        const float c=std::cos(angle),s=std::sin(angle);
+        const float hinge[]={c,s,0,0,-s,c,0,0,0,0,1,0,side*14.41f,34.948f-152.965f,hinges[i%8]-28.28719f,1};
+        TransformBone(records,drop.cells[i],hull,hinge);
+    }
     constexpr float centres[]={3.67f,-2.49f,-8.64f};
     constexpr float lidZ[]={5.203f,2.123f,-.947f,-4.027f,-7.107f,-10.167f};
     constexpr float bodyPivot=152.965f;
@@ -322,9 +354,29 @@ void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,
             const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&name);
             drop.lifts[j]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
         }
+        const auto lookup=[&](const std::wstring& name) {
+            const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&name);
+            return n>=0 && static_cast<std::size_t>(n)<count ? n : -1;
+        };
+        for(int i=0;i<16;++i) {
+            const std::wstring lid=i<8 ? L"BN_swdct_Hatch_L_0" : L"BN_swdct_Hatch_R_0";
+            drop.cells[i]=lookup(lid+std::to_wstring(i%8+1));
+        }
+        for(int i=0;i<4;++i) {
+            const auto axle=L"ls_axle_"+std::to_wstring(i+1);
+            drop.axles[i]=lookup(axle);
+            for(int j=0;j<16;++j)drop.pads[i][j]=lookup(axle+L"_pad"+std::to_wstring(j));
+        }
         drop.records=records;
     }
     Hangar(drop,records,t);
+    if(t<landship::touchdown-.15f) {
+        for(int i=0;i<4;++i)if(drop.axles[i]>=0)for(int j=0;j<16;++j) {
+            const auto p=landship::pad(0.f,j);
+            const float local[]={1,0,0,0,0,p.c,p.s,0,0,-p.s,p.c,0,0,p.y,p.z,1};
+            TransformBone(records,drop.pads[i][j],reinterpret_cast<float*>(records+drop.axles[i]*kStride+kWorld),local);
+        }
+    }
     for(int i=0;i<47;++i) {
         float local[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         const float* base=m;
@@ -406,7 +458,7 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
             if(norm>.001f)SetSlope(drop.base,m[10]/norm,m[8]/norm,0.f,0.f);
         }
         drop.last=tick;
-        t=static_cast<float>(tick-drop.first)/60.f;
+        t=static_cast<float>(tick-drop.first)/60.f-landship::approach;
         flight=landship::sample(t);
         if(t<=landship::touchdown+.05f) {
             std::memcpy(m,drop.base,sizeof(drop.base));
@@ -446,13 +498,27 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
     const auto index=reinterpret_cast<IndexFn>(image+kBoneIndex);
     static const std::wstring names[]={L"ls_axle_1",L"ls_axle_2",L"ls_axle_3",L"ls_axle_4"};
     constexpr float centres[]={-159.616f,-85.016f,28.624f,101.214f};
+    if(current) {
+        if(current->rolling) {
+            const float ds=(m[12]-current->previousX)*m[8]+(m[14]-current->previousZ)*m[10];
+            current->travel=std::fmod(current->travel+ds,landship::beltLength);
+        }
+        current->rolling=true;
+        current->previousX=m[12];current->previousZ=m[14];
+    }
     for(int i=0;i<4;++i) {
-        const auto axle=static_cast<std::size_t>(index(skeleton,&names[i]));
+        const auto axle=static_cast<std::size_t>(current ? current->axles[i] : index(skeleton,&names[i]));
         if(axle>=count)continue;
         auto* record=records+axle*kStride;
         const auto parent=edf::At<std::uint32_t>(record,0x10);
         if(parent>=axle)continue;
-        FitAxle(physics,world,reinterpret_cast<float*>(records+parent*kStride+kWorld),record,centres[i]);
+        FitAxle(physics,world,reinterpret_cast<float*>(records+parent*kStride+kWorld),record,centres[i],
+                current ? current->terrain[i] : nullptr);
+        if(current)for(int j=0;j<16;++j) {
+            const auto p=landship::pad(current->travel,j);
+            const float local[]={1,0,0,0,0,p.c,p.s,0,0,-p.s,p.c,0,0,p.y,p.z,1};
+            TransformBone(records,current->pads[i][j],reinterpret_cast<float*>(record+kWorld),local);
+        }
     }
 }
 void __fastcall BeginHull(unsigned char* skeleton,float* m) {

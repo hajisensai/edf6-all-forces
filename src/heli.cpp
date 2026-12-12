@@ -42,6 +42,7 @@
 #include "plugin_body.h"
 #include "dreadnought.h"
 #include "heli.h"
+#include "combined_arms.h"
 #include "continuous_laser.h"
 #include "jet.h"
 #include "map.h"
@@ -114,6 +115,8 @@ constexpr std::size_t kTargetObject=enemypoints::kTargetObject,kTargetAim=enemyp
 constexpr std::size_t kTargetValid=enemypoints::kTargetValid;
 constexpr std::int32_t kMaxTeam=enemypoints::kMaxTeam;
 constexpr float kPi=3.14159265f;
+constexpr std::size_t kLiftPerRotor=0x1610,kLiftMass=0x161C;
+burden::HeliFlight FlightNow(const unsigned char* v) noexcept;
 constexpr float kBoardRange=25.0f;   // a landed heli stays down while the player is this close
 constexpr float kLandDistance=20.0f; // it lands this far from a player standing still
 constexpr float kRotorGain=4.0f;     // throttle per unit the rotor is off the wanted rotor
@@ -540,7 +543,7 @@ struct Heli {
     // A guard heli's orbit (GuardOrbit): the centre it flies round (eased toward where it should be), whether
     // it orbits now (for the log of each change), and its last orbit log.
     float orbitCentre[3];
-    bool orbitSet,orbiting;
+    bool orbitSet,orbiting,sector;
     ULONGLONG orbitLogAt;
     // A map command (HeliCommand, mapcmd.cpp) is the same post as a call's: guard / post / hold written as HeliCalled
     // writes them; what they were before the first command kept here to put back on its release.
@@ -706,6 +709,32 @@ bool EnemyRegistry(std::int32_t& team,const unsigned char*& head,const std::int3
     relation=edf::Relations(image,team);
     return relation && edf::LockList(image,head,nodes);
 }
+// The enemies of a side copied once per scene step (enemy_points.h): the registry walked once per side per frame,
+// not once per gunner seat. The copy is taken at the side's first ask in the step; one that has died since is skipped.
+// Keyed by the native scene step (SceneStepNow), not GameFrame: that one moves on only after the first vehicle's input,
+// where the gunners run. With the step unreadable: the live walk.
+struct StepPoints { SceneStep step; bool taken,ok; std::vector<enemypoints::Point> points; };
+StepPoints stepPoints[kMaxTeam];
+// The side's copy for this step, or null: the step unreadable or the team out of the table (the live walk then).
+StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
+    const SceneStep step=SceneStepNow();
+    std::int32_t team=At<std::int32_t>(vehicle,kTeam);
+    if(team==kTeamVehicle)team=player.team;
+    if(!step.scene || team<0 || team>=kMaxTeam)return nullptr;
+    StepPoints& s=stepPoints[team];
+    if(!s.taken || s.step.scene!=step.scene || s.step.count!=step.count || s.step.mission!=step.mission) {
+        const unsigned char* head=nullptr;
+        const std::int32_t* relation=nullptr;
+        std::uint64_t nodes=0;
+        s.ok=EnemyRegistry(team,head,relation,nodes);
+        if(s.ok)enemypoints::Collect(head,relation,s.points,nodes);
+        else s.points.clear();
+        s.step=step;s.taken=true;
+        // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
+        for(const enemypoints::Point& p:s.points)WatchTarget(p.object);
+    }
+    return &s;
+}
 template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f) noexcept {
     const unsigned char* head=nullptr;
     const std::int32_t* relation=nullptr;
@@ -718,6 +747,18 @@ template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f) noe
     });
 }
 template<class F> bool ForEachEnemy(const unsigned char* v,F&& f) noexcept {
+    // Share the same scene-step registry copy as gunner seats. Workers
+    // never read the game thread's mutable vector.
+    if(perfprobe::work::gameThread) {
+        const auto& cfg=Cfg();
+        return perfprobe::work::MeasureWalk(cfg.debug && cfg.perfProbe,[&]() noexcept {
+            StepPoints* const points=PointsThisStep(v);
+            if(!points)return ForEachEnemyOf(At<std::int32_t>(v,kTeam),v,static_cast<F&&>(f));
+            if(!points->ok)return false;
+            enemypoints::Visit(points->points,v,static_cast<F&&>(f));
+            return true;
+        });
+    }
     return ForEachEnemyOf(At<std::int32_t>(v,kTeam),v,static_cast<F&&>(f));
 }
 
@@ -961,8 +1002,7 @@ bool PickTarget(Heli& h,const unsigned char* v,const float* around,const float* 
         if(h.focus.Is(object)){if(held())return;focusSeen=true;bestObject=object;std::memcpy(bestAim,a,12);return;}
         const float d[3]={a[0]-around[0],a[1]-around[1],a[2]-around[2]};
         const bool current=h.target.Is(object);
-        if((!current || h.cmd.order!=Order::none) && d[0]*d[0]+d[1]*d[1]+d[2]*d[2]>range*range)return;
-        if(held())return;
+        if((!current || h.sector || h.cmd.order!=Order::none) && d[0]*d[0]+d[1]*d[1]+d[2]*d[2]>range*range)return;
         const float f[3]={a[0]-from[0],a[1]-from[1],a[2]-from[2]};
         float score=std::sqrt(f[0]*f[0]+f[1]*f[1]+f[2]*f[2])+extra;
         if(current)score-=circler ? kCircleKeep : kKeepTarget;
@@ -972,7 +1012,7 @@ bool PickTarget(Heli& h,const unsigned char* v,const float* around,const float* 
             score+=kTurnCost*std::fabs(Wrap(std::atan2(f[0],f[2])-std::atan2(h.vel[0],h.vel[2])));
         for(const auto& o:helis)if(&o!=&h && o.ref && now-o.seen<2000 && o.target.Is(object))score+=kShareTarget;
         if(std::sqrt(Dot2(f,f))<minHoriz)score+=kTooClose;
-        if(!bestObject || score<best){best=score;bestObject=object;std::memcpy(bestAim,a,12);}
+        if((!bestObject || score<best) && !held()){best=score;bestObject=object;std::memcpy(bestAim,a,12);}
     });
     if(h.focus && !focusSeen) {
         Log("HELI v=%p focus target %p no longer among its targets: back to its order",v,h.focus.obj);
@@ -2002,6 +2042,20 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     std::memcpy(h.pos,pos,12);
     if(!h.started) {
         h.started=true;h.last=now;std::memcpy(h.prev,pos,12);
+        if(!h.called && !playerAboard && !Ferrying(h) && h.cmd.order==Order::none && SteelTideActive()
+           && pos[2]>combined_arms::kFrontZ-1650.f && pos[2]<combined_arms::kFrontZ-1350.f && pos[1]>60.f) {
+            h.sector=Enter(h,heliphase::Event::guard);
+            if(h.sector) {
+                // Mission-created aircraft enter airborne with cold rotors.
+                const float lift=FlightNow(v).lift,mass=At<float>(v,kLiftMass);
+                if(lift>1e-3f && mass>0.f && std::isfinite(lift+mass) && At<float>(v,kRotor)<.2f)
+                    Put<float>(v,kRotor,aim::HoverRotor(lift,mass));
+                h.post[0]=pos[0];h.post[1]=0.f;
+                h.post[2]=combined_arms::kFrontZ+(h.type->attack==Attack::gunship ? -180.f : 180.f);
+                std::memcpy(h.hold,h.post,12);
+                h.hold[1]=HeliHeightOf(h)+(pos[0]>0.f ? 12.f : 0.f);
+            }
+        }
         if(!Guard(h))std::memcpy(h.hold,pos,12);   // a guard heli's is its post (HeliCalled)
         const float rotor=At<float>(v,kRotor);
         h.hover=std::isfinite(rotor) && rotor>0.2f && rotor<1.0f ? rotor : 0.5f;
@@ -2164,6 +2218,7 @@ Mode SelectMode(const Heli& h,const Sense& s) noexcept {
         return s.dist<s.aimRange && std::fabs(s.bearingOff)<kAimOff ? Mode::aim : Mode::run;
     }
     if(s.follow)return roaming ? Mode::escort : Mode::orbit;
+    if(h.sector && h.cmd.order==Order::none)return Mode::hold;
     return s.guardOrbit ? Mode::guard : Mode::hold;
 }
 
@@ -2330,6 +2385,15 @@ Control Steer(Heli& h,const Sense& s,Mode mode,Want& w) noexcept {
     const float dy=w.height-pos[1];
     const float climb=Clamp(dy*0.25f,-3.0f,3.0f);
     c.rotor=At<float>(s.v,kRotor);
+    // A transient climb used to freeze a biased hover integral outside
+    // +/-6 m (observed rotor .56, learned .86 at 400 m above station).
+    // Bound trim by current mass and lift, and unwind outside the capture band.
+    const float lift=FlightNow(s.v).lift,mass=At<float>(s.v,kLiftMass);
+    if(lift>1e-3f && mass>0.f && std::isfinite(lift+mass)) {
+        const float trim=aim::HoverRotor(lift,mass);
+        const float slack=std::fabs(dy)<6.f ? .06f : .015f;
+        h.hover=Clamp(h.hover,trim-slack,trim+slack);
+    }
     c.throttle=aim::StockThrottle(climb,h.vel[1],c.rotor,&h.hover,std::fabs(dy)<6.0f,s.dt,kRotorGains);
     c.stickF=forward;c.stickL=lateral;
     if(s.grounded)h.groundAt=s.ms;
@@ -2568,7 +2632,7 @@ bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullpt
 // lifts it (aim::HoverRotor: 0.424 for the 506's 34 / 60; the cue was missing for the 506 and stuck at 1% for the 602
 // while it took +0x1610 for 70).
 namespace {
-constexpr std::size_t kLiftPerRotor=0x1610,kLiftMass=0x161C;
+
 // ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/aircraft-re.md §2「挂载重量」) ----
 // Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) over
 // its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
@@ -4323,34 +4387,6 @@ bool VisitEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx) noe
     return ForEachEnemy(vehicle,[&](const void* object,const float* aim) noexcept { visit(ctx,object,aim); });
 }
 
-// The enemies of a side copied once per scene step (enemy_points.h): the registry walked once per side per frame,
-// not once per gunner seat. The copy is taken at the side's first ask in the step; one that has died since is skipped.
-// Keyed by the native scene step (SceneStepNow), not GameFrame: that one moves on only after the first vehicle's input,
-// where the gunners run. With the step unreadable: the live walk.
-namespace {
-struct StepPoints { SceneStep step; bool taken,ok; std::vector<enemypoints::Point> points; };
-StepPoints stepPoints[kMaxTeam];
-// The side's copy for this step, or null: the step unreadable or the team out of the table (the live walk then).
-StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
-    const SceneStep step=SceneStepNow();
-    std::int32_t team=At<std::int32_t>(vehicle,kTeam);
-    if(team==kTeamVehicle)team=player.team;
-    if(!step.scene || team<0 || team>=kMaxTeam)return nullptr;
-    StepPoints& s=stepPoints[team];
-    if(!s.taken || s.step.scene!=step.scene || s.step.count!=step.count || s.step.mission!=step.mission) {
-        const unsigned char* head=nullptr;
-        const std::int32_t* relation=nullptr;
-        std::uint64_t nodes=0;
-        s.ok=EnemyRegistry(team,head,relation,nodes);
-        if(s.ok)enemypoints::Collect(head,relation,s.points,nodes);
-        else s.points.clear();
-        s.step=step;s.taken=true;
-        // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
-        for(const enemypoints::Point& p:s.points)WatchTarget(p.object);
-    }
-    return &s;
-}
-}  // namespace
 bool NearestEnemyThisStep(const unsigned char* vehicle,const float* from,float reach,EnemyUsable usable,void* ctx,
                           const void*& best,float& bestDist) noexcept {
     best=nullptr;bestDist=1e30f;

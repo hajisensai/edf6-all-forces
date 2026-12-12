@@ -33,6 +33,7 @@
 // all of them at the mission's start (ResetJets), with nothing of the last mission's touched.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "combined_arms.h"
 #include "flight_plan.h"
 #include "online_authority.h"
 #include "support_aircraft.h"
@@ -120,6 +121,12 @@ Jet* CrewPlaced(unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
         Log("JET v=%p is the enemy's: team %d",v,At<std::int32_t>(v,kTeam));
     }
     std::memcpy(j->anchor,pos,12);j->mode=Mode::takeoff;
+    if(SteelTideActive()) {
+        // A placed squadron has a sector even when the pilot starts 9 km away.
+        // Retain its lateral station. Do not add cruising altitude to spawn Y.
+        j->anchor[1]=0.f;
+        j->anchor[2]=combined_arms::kFrontZ+(j->role==Role::arsenal ? -1350.f : 390.f);
+    }
     JoinFlight(*j,kPlacedFlight);
     j->fuelMs=static_cast<ULONGLONG>(static_cast<float>(Cfg().jetFuelSec)*KindOf(*j).fuel*1000.0f);
     Log("JET v=%p crewed: %s, hp=%.0f, ceiling=%.0f",v,KindOf(*j).name,At<float>(v,kHp),CeilingY());
@@ -842,7 +849,7 @@ void JetFrame(unsigned char* v) noexcept {
     // The Arsenal Bird's escorts (EscortsMother) work round it, wherever it flies.
     const float* anchor=gunner ? GunnerAnchor(*j,crewOrder) : ordered ? mother->carrier.order :
                         mother ? (EscortsMother(*j,*mother) ? reinterpret_cast<const float*>(mother->Vehicle()+kPosition) : j->anchor) :
-                        CommandAnchor(*j,follow,follow && !j->launched ? player.pos : j->anchor);
+                        CommandAnchor(*j,follow,follow && !j->launched && !SteelTideActive() ? player.pos : j->anchor);
     const float* viewer=follow ? player.pos : mother ? reinterpret_cast<const float*>(mother->Vehicle()+kPosition) : anchor;
     // Worked round from inside its soft edge (airbound.h): a strike point, a guard post or a commanded point out past it
     // is taken in by its patrol circle, so the circle and the fight round it stay in.

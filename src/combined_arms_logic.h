@@ -21,7 +21,9 @@ constexpr int kMaxMembers = 8;
 // --- Battlefield geometry on IG_HEIGEN601 (matches tools/combined_arms_mission.py) ---
 // Map extents displayed on the pre-deployment tactical minimap (world X, Z in metres).
 constexpr float kMapMinX = -2100.0f, kMapMaxX = 2100.0f;
-constexpr float kMapMinZ = -4250.0f, kMapMaxZ = 2100.0f;
+// Two stations on opposite terrain tiles. Keep the full corridor inside +/-6000 m Havok.
+constexpr float kFrontZ = 3500.0f, kRearZ = -2100.0f;
+constexpr float kMapMinZ = -5900.0f, kMapMaxZ = 5900.0f;
 
 // Rear Airfield: runway along z = -1240 (x in [-400, +400]), apron along z = -1320.
 constexpr float kAirfieldMinX = -440.0f, kAirfieldMaxX = 440.0f;
@@ -40,10 +42,10 @@ constexpr float kForwardCenterX = -50.0f, kForwardCenterZ = -395.0f;
 // Steel Tide's paved apron, runway and parallel taxiway. The basic test
 // pack without the landship map still uses the plain's original geometry.
 constexpr float kFieldHeight = 16.0f;
-constexpr float kFieldPadX = 120.0f, kFieldPadZ = -3260.0f;
-constexpr float kStripX = 320.0f, kStripZ = -2380.0f, kStripLength = 1600.0f, kStripWidth = 104.0f;
+constexpr float kFieldPadX = 120.0f, kFieldPadZ = kRearZ - 3260.0f;
+constexpr float kStripX = 320.0f, kStripZ = kRearZ - 2380.0f, kStripLength = 1600.0f, kStripWidth = 104.0f;
 constexpr float kApronMinX = 55.0f, kApronMaxX = 555.0f;
-constexpr float kApronMinZ = -3540.0f, kApronMaxZ = -3180.0f;
+constexpr float kApronMinZ = kRearZ - 3540.0f, kApronMaxZ = kRearZ - 3180.0f;
 constexpr bool InAirfield(float x, float z, bool forward = false) noexcept {
     if (forward) {
         return (x >= kApronMinX && x <= kApronMaxX && z >= kApronMinZ && z <= kApronMaxZ) ||
@@ -51,7 +53,8 @@ constexpr bool InAirfield(float x, float z, bool forward = false) noexcept {
     }
     return x >= kAirfieldMinX && x <= kAirfieldMaxX && z >= kAirfieldMinZ && z <= kAirfieldMaxZ;
 }
-constexpr bool InFarp(float x, float z) noexcept {
+constexpr bool InFarp(float x, float z, bool forward = false) noexcept {
+    if (forward) z -= kFrontZ;
     return x >= kFarpMinX && x <= kFarpMaxX && z >= kFarpMinZ && z <= kFarpMaxZ;
 }
 inline float Dist2D(float ax, float az, float bx, float bz) noexcept {
@@ -84,13 +87,13 @@ inline SpawnPoint DeployPoint(Role r, int slot, bool forward = false) noexcept {
     if (forward && IsAirRole(r)) {
         // Stand beside each aircraft's boarding locator, outside the wing.
         const float queue = 2.5f * static_cast<float>(slot / 2);
-        if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 8.65f, -3386.5f - queue};
-        if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 13.0f, -3385.6f - queue};
-        return {461.5f, -3388.2f - 2.5f*s - (r == Role::gunshipGunner ? 1.25f : 0.0f)};
+        if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 8.65f, kRearZ - 3386.5f - queue};
+        if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 13.0f, kRearZ - 3385.6f - queue};
+        return {461.5f, kRearZ - 3388.2f - 2.5f*s - (r == Role::gunshipGunner ? 1.25f : 0.0f)};
     }
     switch (r) {
-    case Role::ground:        return {-60.0f + dx, -420.0f - (s * 1.5f)};
-    case Role::heli:          return {165.0f + dx, -420.0f - (s * 1.5f)};
+    case Role::ground:        return {-60.0f + dx, (forward ? kFrontZ : 0.0f) - 420.0f - (s * 1.5f)};
+    case Role::heli:          return {165.0f + dx, (forward ? kFrontZ : 0.0f) - 420.0f - (s * 1.5f)};
     case Role::fighter:       return {-180.0f + dx, -1342.0f};
     case Role::strike:        return {-10.0f + dx, -1342.0f};
     case Role::gunshipPilot:  return {136.0f + dx * 0.5f, -1342.0f};
@@ -205,7 +208,7 @@ inline RearmStatus StepRearm(RearmState& st, float x, float z, bool isHeli, bool
         if (st.cooldown < 0.0f) st.cooldown = 0.0f;
     }
     const bool inAirfield = InAirfield(x, z, forward);
-    const bool inFarp = isHeli && InFarp(x, z);
+    const bool inFarp = isHeli && InFarp(x, z, forward);
     const bool inZone = inAirfield || inFarp;
     const float maxSpd = isHeli ? kHeliRearmMaxSpeed : kJetRearmMaxSpeed;
 
@@ -328,10 +331,10 @@ struct FarpTransfer {
 constexpr float kFarpTransferSec = 5.0f;
 
 // Returns true on the frame transfer completes. Strictly requires alive & on foot inside FARP.
-inline bool StepFarpTransfer(FarpTransfer& ft, bool alive, bool onFoot, float x, float z, float dt) noexcept {
+inline bool StepFarpTransfer(FarpTransfer& ft, bool alive, bool onFoot, float x, float z, float dt, bool forward = false) noexcept {
     if (dt < 0.0f || dt > 1.0f) dt = 0.0f;
     if (!ft.active) return false;
-    if (!alive || !onFoot || !InFarp(x, z)) {
+    if (!alive || !onFoot || !InFarp(x, z, forward)) {
         ft = FarpTransfer{};
         return false;
     }

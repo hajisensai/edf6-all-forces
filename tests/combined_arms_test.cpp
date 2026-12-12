@@ -49,6 +49,9 @@ void TestGeometryAndDeployPoints() {
 
 void TestForwardAirfield() {
     CHECK(kStripLength == 1600.0f && kStripWidth == 104.0f);
+    CHECK(kFrontZ - (kStripZ + .5f*kStripLength) >= 7000.f);
+    CHECK(InFarp(kFarpCenterX, kFarpCenterZ + kFrontZ, true));
+    CHECK(!InFarp(kFarpCenterX, kFarpCenterZ, true));
     CHECK(InAirfield(kStripX, kStripZ, true));
     CHECK(InAirfield(kFieldPadX, kFieldPadZ, true));
     CHECK(!InAirfield(kRunwayCenterX, kRunwayCenterZ, true));

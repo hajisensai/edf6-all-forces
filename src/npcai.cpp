@@ -88,6 +88,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <unordered_map>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -3469,20 +3470,19 @@ struct NpcVehicleAi {
     unsigned steps[static_cast<std::size_t>(DriveStep::count)]{};unsigned actions=0;   // since the last log
     GunnerStep gunner[kVehicleAiSeats]{};unsigned gunnerFrames[kVehicleAiSeats]{},gunnerTriggers[kVehicleAiSeats]{};
 };
-constexpr int kVehicleAiRecords=64;   // as many as npcpost's posts
 constexpr ULONGLONG kVehicleAiLogMs=5000,kVehicleAiChangeMs=1000,kVehicleAiThinkMs=1000;
-NpcVehicleAi vehicleAi[kVehicleAiRecords]{};
-void ResetVehicleAi() noexcept { for(auto& r:vehicleAi)r=NpcVehicleAi{}; }
-// `v`'s record, or a new one in the slot seen longest ago (nullptr: none there and `make` false).
+// A full table used to evict the next live driver on each Think. Keep one
+// record per address until mission reset, checking identity even on a hit.
+std::unordered_map<const void*,NpcVehicleAi> vehicleAi;
+void ResetVehicleAi() noexcept { vehicleAi.clear(); }
 NpcVehicleAi* VehicleAiOf(const unsigned char* v,bool make) noexcept {
-    NpcVehicleAi* slot=nullptr;
-    for(auto& r:vehicleAi) {
-        if(r.v.Is(v))return &r;
-        if(!slot || !r.v || (slot->v && r.seen<slot->seen))slot=&r;
-    }
-    if(!make || !slot)return nullptr;
-    *slot=NpcVehicleAi{};slot->v=ObjRef::Of(v);
-    return slot;
+    auto it=vehicleAi.find(v);
+    if(it!=vehicleAi.end() && it->second.v.Is(v))return &it->second;
+    if(!make)return nullptr;
+    auto& slot=vehicleAi[v];
+    slot=NpcVehicleAi{};
+    slot.v=ObjRef::Of(v);
+    return &slot;
 }
 
 std::size_t SeatRounds(const unsigned char* v,char* out,std::size_t size) noexcept {

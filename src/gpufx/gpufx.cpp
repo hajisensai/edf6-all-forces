@@ -27,6 +27,7 @@
 #include "../vhud.h"
 #include "../cannon_fx.h"
 #include "edf/memory.h"
+#include "edf/step_objects.h"
 #include "edf/patch.h"
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -88,6 +89,13 @@ float spawnDebt=0.0f;
 ULONGLONG ticked=~ULONGLONG(0);
 std::vector<SpawnRecord> recordStaging;   // this tick's records (reserved for every slot: no allocation after)
 Disturber airStaging[kMostDisturbers];
+// Body wakes are visual only. Reuse the immutable shapes across catch-up
+// steps of a presentation frame. Shock waves and particle time still run
+// on every step. No native pointers cross a frame in this cache.
+Disturber bodyWakes[kMostDisturbers];
+std::uint64_t wakePeriod=0;
+int wakeCount=0;
+float contactElapsed=0.f;
 // The blasts' shock waves (gpufx_disturb.h MakeBlast), kept while their air lives.
 constexpr int kMostBlastAir=32;
 struct BlastAir { Disturber d;bool live; };
@@ -1697,7 +1705,12 @@ void SpawnJetWashes(float dt) noexcept {
     AcquireSRWLockExclusive(&eventLock);
     for(int k=0;k<kMostImpacts;++k)if(impacts[k].live && now[k].live)impacts[k].debt=now[k].debt;
     ReleaseSRWLockExclusive(&eventLock);
-    made+=static_cast<unsigned>(air::SpawnContacts(*pool,jetDescs,jetRng,dt,LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget)));
+    contactElapsed=(std::min)(.1f,contactElapsed+dt);
+    if(!wakePeriod || wakePeriod!=stepobj::Period()) {
+        made+=static_cast<unsigned>(air::SpawnContacts(*pool,jetDescs,jetRng,contactElapsed,
+                                     LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget)));
+        contactElapsed=0.f;
+    }
     jetParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
@@ -2197,7 +2210,18 @@ int GatherAir() noexcept {
         if(optAir.load(std::memory_order_relaxed))airStaging[n++]=b.d;
     }
     float eye[3];
-    if(optAir.load(std::memory_order_relaxed) && ListenerPosition(eye))n+=air::Gather(eye,now,airStaging+n,kMostDisturbers-n);
+    if(optAir.load(std::memory_order_relaxed) && ListenerPosition(eye)) {
+        const auto period=stepobj::Period();
+        if(!period || period!=wakePeriod) {
+            wakeCount=air::Gather(eye,now,bodyWakes,kMostDisturbers);
+            wakePeriod=period;
+        }
+        const int bodies=(std::min)(wakeCount,kMostDisturbers-n);
+        std::memcpy(airStaging+n,bodyWakes,sizeof(Disturber)*static_cast<std::size_t>(bodies));
+        n+=bodies;
+    } else {
+        wakePeriod=0;wakeCount=0;
+    }
     return n;
 }
 
@@ -2504,6 +2528,7 @@ void Reset() noexcept {
     heatTable.Clear();
     ReleaseSRWLockExclusive(&eventLock);
     air::Reset();
+    wakePeriod=0;wakeCount=0;contactElapsed=0.f;
     poolDropped.store(0,std::memory_order_relaxed);
     anchored=false;spawnDebt=0.0f;lastMs=0;ticked=~ULONGLONG(0);
     bench.started=false;bench.efsTried=false;for(bool& r:bench.efsReady)r=false;stressFired=0;

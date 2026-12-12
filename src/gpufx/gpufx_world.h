@@ -46,6 +46,9 @@ inline constexpr Preset kPresets[]={
     {"IG_EDFROOM*",0,0,0,1,0,0,0,0,1,{0,0,0}},
     {"IG_TEST*",0,0,0,1,0,0,0,0,1,{0,0,0}},
     {"MI_MYFIELD*",0,0,0,1,0,0,0,0,1,{0,0,0}},
+    // Steel Tide has a long flat approach. Continuous aerial perspective
+    // instead of ground sprites, with broad banks above the flight lanes.
+    {"AF_STEELTIDE*",720.0f,345.0f,0.46f,1950.0f,0,0,0,0.12f,1100.0f,{0.69f,0.78f,0.88f}},
     // plains: scattered fair-weather banks, a little ground mist
     {"IG_HEIGEN*",450.0f,280.0f,0.38f,1200.0f,0.30f,0.08f,25.0f,0.20f,700.0f,{0.70f,0.80f,0.94f}},
     // mountains, terraces, villages: low banks on the slopes, thick fog in the valleys
@@ -247,7 +250,7 @@ public:
     template<class Ground>
     void Tick(Pool& slots,const Descs& d,const Preset& p,const Scales& s,const float eye[3],Ground&& ground) noexcept {
         Stream(slots,d.cloud,Layer::cloud,kCloudSpec,clouds_,clouds_live_,kMostClouds,p,s,eye,ground);
-        Stream(slots,d.fog,Layer::fog,kFogSpec,fog_,fog_live_,kMostFog,p,s,eye,ground);
+        if(p.fogDepth>0.f || fog_live_)Stream(slots,d.fog,Layer::fog,kFogSpec,fog_,fog_live_,kMostFog,p,s,eye,ground);
     }
 
 private:

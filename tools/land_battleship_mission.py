@@ -20,14 +20,9 @@ MAP = 'ig_Heigen601'
 SPAWN = '歩行要塞'
 PLAYER = 'プレイヤー'
 ROUTE = '歩行要塞ルート1'
-# Unused starts in M045 at the four exhaust footprints. Heights are from the
-# collision triangles of ig_Heigen601, independent of the airborne hull.
-DUST = 'app:/object/mission_pe_BreakRoof.sgo'
 DRONE = 'app:/object/edf6vc_jet_drone.sgo'
 # Six private names let the plugin resolve the actual moving lift transforms.
 UAV_STARTS = [(f'LS_U{i:02}', f'LS_U{i+1:02}') for i in (0, 2, 4)]
-FOOTPRINTS = {'歩兵1': (-717.93,-8.99,-620.37), '歩兵2': (-663.02,-13.85,-649.15),
-              '歩兵3': (-659.90,-8.15,-509.65), '歩兵4': (-604.99,-7.68,-538.44)}
 TITLE = dict(SC='陆地战舰支援', CN='陸地戰艦支援', EN='Land Battleship Support', JA='陸上戦艦の支援', KR='육상 전함 지원')
 BRIEF = {
     'SC': '我方陆地战舰将沿平原推进，以主炮和 EDF 导弹齐射掩护你。与战舰协同，消灭三波入侵者。',
@@ -51,7 +46,9 @@ PLAIN = 'AF_STEELTIDE'
 PLAIN_FILES = tuple(f'MAP/{PLAIN}.{ext}' for ext in (
     'MAC', 'MAD', 'RAB', 'DESTRUCT', 'NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD',
 )) + (f'MAP/{PLAIN}_CLOUDY.MAE', f'MAP/{PLAIN}_CLOUDY.RAB')
-WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES)
+BIRD = 'EDF6VC_STEEL_ARSENAL'
+CELLS = tuple(f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(4))
+WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES, CELLS, {'OBJECT/EDF6VC_STEEL_OUTPOST.SGO', f'OBJECT/{BIRD}.SGO'})
 
 
 def mission_script(airlift=True) -> bytes:
@@ -60,20 +57,12 @@ def mission_script(airlift=True) -> bytes:
         '\n'.join(f'        CreateFriend("{point}", "{DRONE}", 1.0f, false);' for point in pair)
         + '\n    }'
         for pair in UAV_STARTS)
-    dust = '\n    '.join(f'Object dust{i} = CreateEventObject2("{p}", "{DUST}");'
-                          for i,p in enumerate(FOOTPRINTS))
-    end_dust = '\n    '.join(f'DeleteObject(dust{i});' for i in range(len(FOOTPRINTS)))
-    arrival = f'''Wait(16.75f);
-    {dust}
-    SceneEffect_FugitiveDust(0.065f, 90, 0.3f, 0.2f, 0.1f, 0.2f);
-    Wait(1.25f);
+    arrival = '''Wait(62.0f);
     Quake("歩行要塞", 0.65f, 800.0f);
     Wait(0.35f);''' if airlift else ''
     departure = f'''Wait(2.0f);
     {launches}
-    SceneEffect_FugitiveDust(0.0f, 0, 0.0f, 0.0f, 0.0f, 0.0f);
-    Wait(1.05f);
-    {end_dust}''' if airlift else ''
+    Wait(1.05f);''' if airlift else ''
     return f'''#include "app:/Mission/AsCommon.h"
 
 void SupportWave(Object ship, ObjectGroup targets)
@@ -115,7 +104,6 @@ void Main()
     Preload("app:/ui/UiResourceGroup_MissionCleared.sgo", -1);
     Preload("app:/ui/UiResourceGroup_MissionFailed.sgo", -1);
     Preload(shipResource, -1);
-    {f'Preload("{DUST}", -1);' if airlift else ''}
     {f'Preload("{DRONE}", -1);' if airlift else ''}
     Preload("{ENEMY_ANT}", -1);
     Preload("{ENEMY_SPIDER}", -1);
@@ -174,7 +162,6 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
     if other:
         starts[other.name] = ((overlook[0] - 3.0, overlook[1], overlook[2] + 3.0), face)
     if airlift:
-        starts.update({key:(p,(p[0],p[1],p[2]+1)) for key,p in FOOTPRINTS.items()})
         # Reuse unused M045 points with equal-length names. Keep a fallback
         # position above the deck for installations without the pose plugin.
         for i, pair in enumerate(UAV_STARTS, 1):

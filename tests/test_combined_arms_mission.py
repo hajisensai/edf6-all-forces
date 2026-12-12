@@ -22,9 +22,9 @@ class CombinedArmsMissionTest(unittest.TestCase):
         x0, x1, z0, z1 = steel_airfield.APRON
         for key, (x, z) in steel_airfield.STANDS.items():
             pos, face = (struct.unpack('>4f', b''.join(pts[key][tag])) for tag in ('pos', 'face'))
-            self.assertEqual(pos[:3], (x, steel_airfield.HEIGHT + 1.5, z))
+            self.assertEqual(pos[:3], (x, steel_airfield.HEIGHT + 1.5, z + steel_airfield.REAR))
             self.assertEqual(face[0], x)
-            self.assertGreater(face[2], z)
+            self.assertGreater(face[2], pos[2])
             self.assertTrue(x0 < x < x1 and z0 < z < z1)
         a, b, c, d = steel_airfield.RUNWAY
         self.assertEqual((b-a, d-c, c), (104, 1600, z1))
@@ -58,6 +58,10 @@ class CombinedArmsMissionTest(unittest.TestCase):
             self.assertEqual(script.count(f'"{steel_tide.asset(name)}"'), count + 1)
         self.assertEqual(set(re.findall(r'(argo\d)\.Action\(0\)', script)), {'argo0', 'argo3'})
         self.assertIn('MOVINGFORTRESS_CORE', script)
+        self.assertGreaterEqual(steel_airfield.FRONT - steel_airfield.REAR - steel_airfield.RUNWAY[3], 7000)
+        for token in ('AirStrike', 'mission_pe_breakroof', 'FugitiveDust', 'demosatellitelaser', 'demomissile'):
+            self.assertNotIn(token, script)
+        self.assertEqual(script.count('e513_shieldbearer.sgo'), 5)
         self.assertEqual(script.count('Advance(armor'), 27)
         self.assertEqual(script.count('Advance(squad'), 9)
         self.assertEqual(script.count('Survivors(column'), 27)
@@ -65,6 +69,18 @@ class CombinedArmsMissionTest(unittest.TestCase):
         self.assertEqual(script.count('MissionClear();'), 1)
         self.assertEqual(set(re.findall(r'"(app:/object/[^"]+)"', script)),
                          set(re.findall(r'Preload\("(app:/object/[^"]+)"', script)))
+
+    def test_steel_tide_reinforcements(self) -> None:
+        script = steel_tide.compile_battle(lambda x, z: 0.0)[ca.SCRIPT].decode('utf-8-sig')
+        counts = [0] * 5
+        for wave, size in re.findall(r'CreateEnemyGroup\("line(\d+)_\d+", [^,]+, "[^"]+", (\d+),', script):
+            counts[int(wave)] += int(size)
+        self.assertEqual(counts, [240] * 5)
+        self.assertEqual(script.count('AwaitRoom('), 1 + 16 * 4)
+        self.assertLess(script.rindex('CreateEnemyGroup('), script.rindex('Finale();'))
+        for actor in ('monster501', 'monster501_king', 'e504_monstera', 'ufocarrier301', 'ufocarrier401',
+                      'dragonsmall401', 'edf41_dragonsmall401', 'dragonbig401', 'edf6vc_steel_arsenal'):
+            self.assertGreater(script.count(f'"{steel_tide.asset(actor)}"'), 1, actor)
 
     def test_steel_tide_waypoints(self) -> None:
         files = steel_tide.compile_battle(lambda x, z: x * .005 + z * .003)
@@ -83,7 +99,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
             starts.add(routes['wps'][ids[0]]['name'])
             for idx in ids:
                 self.assertTrue(set(routes['wps'][idx]['links']).issubset(ids))
-        self.assertEqual(len(starts), 117)
+        self.assertEqual(len(starts), 121)
         for start in starts:
             self.assertIn(f'"{start}"', script)
 

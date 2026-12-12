@@ -34,10 +34,12 @@ HULL_BONE = 'body'
 CORE_BONE = 'core'
 LOC = mab_legacy.Locator
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
-LAUNCHERS = tuple((x, y, z) for y, z in ((29.49, 175.2), (29.20, -149.9))
-                  for x in (-2.8, -0.95, 0.95, 2.8))
-ROUNDS_PER_LAUNCHER = vcobjects.SALVO_ROUNDS // len(LAUNCHERS)
-MISSILE_INTERVAL = vcobjects.SALVO_VOLLEY_GAP
+# Each paired swdct door is 6.29 m across. Centres measured on UV2,
+# halfway between successive hinges. The old bow/stern plates are fixed.
+LAUNCHERS = tuple((side * 17.665, 35.12, z) for side in (-1, 1)
+                  for z in (-21.105, -27.255, -33.41, -39.57))
+ROUNDS_PER_LAUNCHER = 1
+MISSILE_INTERVAL = 3600  # each battery has its own minute-long refill
 
 # Measurements in the GLB's world coordinates. The two bow turrets share a
 # material and overlap longitudinally, so select their connected shells as units.
@@ -364,6 +366,9 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
               12, rail.get('AmmoColor').items, 13, rail.get('AmmoGravityFactor'),
               14, rail.get('AmmoHitSe').items[1]]
     projectile = [rail.get('AmmoClass'), [0, fields, []]]
+    # Preserve the native effect record, but remove its off-model particle
+    # and point-light emitters. The rounds retain their own trails.
+    battery['charge_effect_std'] = [[]]
     files, slots_used = {}, []
     locations = []
     for num, (point, yaw, _, _) in enumerate(TURRETS, start=1):
@@ -374,12 +379,19 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
         member = name.lower() + '.mdb'
         files[_object(name, 'MRAB')] = _archive(ship_version, [(member, model)], textures)
         files[_object(name, 'SHKT')] = _relocated_physics(game, source_physics, proxy_name, [bounds])
-        muzzle = _locator('landship_muzzle', bone, (0, 2.5, bounds[1][2] + 0.18))
+        # The three main turrets have different trunnion heights. Derive
+        # the centre bore from its end ring after rotating the stern assembly.
+        pts = np.concatenate([np.asarray(part.positions()) for _, part in parts])
+        tip = pts[(pts[:, 2] >= bounds[1][2] - .04) & (np.abs(pts[:, 0]) < 1.)]
+        if len(tip) < 4 or np.ptp(tip[:, 1]) < .7:
+            raise ValueError(f'{name}: missing centre muzzle ring')
+        centre = (tip.min(0) + tip.max(0)) * .5
+        muzzle = _locator('landship_muzzle', bone, centre)
         mab = mab_legacy.mab_add_locators(battery['animation_model'][2], [muzzle])
         config = dict(battery, animation_model=_animation_ref(name, member, battery['animation_model'], mab, bounds),
                       ragdoll=[_app(name, 'SHKT'), *source_physics[1:]],
-                      aim_config=[[-0.18, -0.70, 0.0], [0.35, 0.70, 0.0], 0.004],
-                      attack=[[20, 90]], attack_target_range=[35, 1200],
+                      aim_config=[[-0.045, -1.15, 0.0], [0.045, 1.15, 0.0], 0.009],
+                      attack=[[20, 90]], attack_target_range=[35, 1850],
                       game_object_durability=1400.0,
                       bullet_landship=projectile,
                       battery_config=['landship_muzzle',
@@ -387,7 +399,7 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
                                        0, 4, 3, 0.004], 'charge_effect_std', 120 + num * 24])
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_gun_{num}'
-        locations.append(_locator(locator, HULL_BONE, np.asarray(point) + shift - body_offset, yaw=yaw))
+        locations.append(_locator(locator, HULL_BONE, np.asarray(point) + shift - body_offset + (0, .68, 0), yaw=yaw))
         slots_used.append([3, 0, 0, locator, _app(name)])
 
     launcher = KEY + '_VLS'
@@ -408,11 +420,11 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
         config = dict(battery, **salvo, animation_model=_animation_ref(launcher, member, battery['animation_model'], mab, bounds),
                       ragdoll=[_app(launcher, 'SHKT'), *source_physics[1:]],
                       aim_config=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0],
-                      attack=[[720, 810]], attack_target_range=[0, 1350], game_object_durability=240.0,
+                      attack=[[3600 + num * 37, 3840 + num * 37]], attack_target_range=[0, 1750], game_object_durability=240.0,
                       battery_config=['landship_vertical_muzzle',
                                       ['bullet_edf_salvo', ROUNDS_PER_LAUNCHER, 0.0, vcobjects.STORES['SALVO'].weapon.damage,
                                        'weapon_KUBAKUBallisticMissle01_go', 0, MISSILE_INTERVAL, 1, vcobjects.SALVO_FAN],
-                                      'charge_effect_std', 75 + (num % 4) * 10])
+                                      'charge_effect_std', 90 + num * 60])
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_vls_{num + 1}'
         locations.append(_locator(locator, HULL_BONE, np.asarray(point) + shift - body_offset))
@@ -482,7 +494,7 @@ def build(game, path, source_dds=None, ac8=None):
         ragdoll=[_app(KEY, 'SHKT'), *stock['ragdoll'][1:]],
         collision_patches=[], moving_collision_setting=[], orthotic=[],
         moving_collision_setting_sp=[[f'landship_contact_{i}'] for i in range(1, 7)],
-        ai_move_limit=[325.0, 325.0],
+        ai_move_limit=[325.0, 325.0], ai_move_random_route=0,
         ai_battle_config=[[1800, 3600], [[960, 300], [1800, 600]], [[0, 1.0], [1, 1.0]]],
         game_object_durability=6500.0,
         game_object_camera_setting=[[0.0, 120.0, -175.0], [0.0, 280.0, -430.0]],
@@ -525,6 +537,7 @@ def audit(files):
     require(len({p[3] for p in parts}) == len(parts), 'A fortress part locator is used more than once')
     settings = [(parent, _object(KEY)), *[(read_members(app_key(p[4])), app_key(p[4])) for p in parts]]
     archives = {}
+    cell_delays = set()
     for config, rel in settings:
         require(bool(config.get('material_animation')), f'{rel}: native material player is missing')
         am = config['animation_model']
@@ -568,5 +581,8 @@ def audit(files):
             require(projectile[0] == 'MissileBullet01' and visual[0][0][0].lower() == 'app:/weapon/bullet_missile.rab'
                     and app_key(visual[1][0]) in files, f'{rel}: EDF model, guidance or collision missing')
             require(abs(locators[muzzle].c[0] + math.pi / 2) < 1e-5, f'{rel}: VLS muzzle does not point up')
+            start = config['battery_config'][3]
+            require(start not in cell_delays and config['attack'][0][0] >= 3600, f'{rel}: shared or short VLS cycle')
+            cell_delays.add(start)
             require(fire[1] == ROUNDS_PER_LAUNCHER and fire[6:8] == [MISSILE_INTERVAL, 1],
                     f'{rel}: VLS cadence does not match the intended burst')

@@ -1,5 +1,6 @@
 // GPU particle effects: the moving bodies' air (gpufx_air.h). Game thread.
 #include "gpufx_air.h"
+#include "edf/step_objects.h"
 #include "../edf_layout.h"
 #include "../gravity.h"
 #include "../heli.h"
@@ -46,17 +47,10 @@ struct Candidate { const unsigned char* object;float dist2;int track; };
 Candidate candidates[kMostTracks];
 int candidateCount=0;
 
-const Track* FindLast(const void* object) noexcept {
-    const Track* first=last;
-    const Track* end=first+lastCount;
-    const Track* t=std::lower_bound(first,end,object,[](const Track& a,const void* o) noexcept { return a.object<o; });
-    return t!=end && t->object==object ? t : nullptr;
-}
-
 // Tracked: the objects within the reach (and a margin: one coming in has its velocity when it arrives) of the eye.
 struct Walk { float now;float eye[3]; };
 void Track1(const Walk& w,const unsigned char* o) noexcept {
-    if(!o || nextCount>=kMostTracks || !Readable(o,kPosition+12) || o[kDead])return;
+    if(!o || nextCount>=kMostTracks || !stepobj::Reads(o,kPosition+12) || o[kDead])return;
     Track& t=next[nextCount];
     std::memcpy(t.pos,o+kPosition,12);
     if(!std::isfinite(t.pos[0]) || !std::isfinite(t.pos[1]) || !std::isfinite(t.pos[2]))return;
@@ -265,11 +259,18 @@ int Gather(const float eye[3],float now,Disturber* out,int most) noexcept {
     __try { Track1(w,PlayerHuman()); } __except(EXCEPTION_EXECUTE_HANDLER) {}
     std::sort(next,next+nextCount,[](const Track& a,const Track& b) noexcept { return a.object<b.object; });
     // Velocities from the last gather (a jump past 400 m/s: a teleport, a respawn; no air from it), smoothed a little.
+    // Merge two sorted, unique streams in linear time. In particular the
+    // local player may be present in the team walk as well as PlayerHuman().
+    nextCount=static_cast<int>(std::unique(next,next+nextCount,[](const Track& a,const Track& b) noexcept {
+        return a.object==b.object;
+    })-next);
     candidateCount=0;
+    int previous=0;
     for(int i=0;i<nextCount;++i) {
         Track& t=next[i];
-        if(i>0 && next[i-1].object==t.object){t.object=nullptr;continue;}
-        if(const Track* p=FindLast(t.object);p && p->ctrl==t.ctrl) {
+        while(previous<lastCount && last[previous].object<t.object)++previous;
+        if(previous<lastCount && last[previous].object==t.object && last[previous].ctrl==t.ctrl) {
+            const Track* p=&last[previous];
             const float dt=t.at-p->at;
             if(dt>1e-3f) {
                 float v[3],v2=0.0f;
@@ -303,10 +304,7 @@ int Gather(const float eye[3],float now,Disturber* out,int most) noexcept {
         if(!ok)continue;
         n+=ShapeOf(b,out+n);
     }
-    // This gather's tracks become the last (the removed duplicates squeezed out).
-    int kept=0;
-    for(int i=0;i<nextCount;++i)if(next[i].object)next[kept++]=next[i];
-    std::swap(last,next);lastCount=kept;
+    std::swap(last,next);lastCount=nextCount;
     return n;
 }
 
