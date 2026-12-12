@@ -2223,8 +2223,9 @@ def barrage_copies_agree() -> None:
     import buildcache
     assert make_barrage.OWNER in ledger.OWNERS and 'barrage' in buildcache.GROUPS
     inst = src('tools/installer.py')
-    assert "('barrage', tr(" in inst and 'make_barrage.install(game, barrage)' in inst and \
-        'make_barrage.remove' in inst and "('barrage', barrage)" in inst
+    # Asset groups are recorded from build_assets' results, not a second list of (group, files) pairs.
+    # IncrementalTests checks that the installed group really is current after the second install.
+    assert "('barrage', tr(" in inst and 'make_barrage.install(game, barrage)' in inst and 'make_barrage.remove' in inst
     assert "'make_barrage'" in src('tools/build_release.py')
     cmake = src('CMakeLists.txt')
     assert 'src/barrage.cpp' in cmake and 'add_executable(barrage_check EXCLUDE_FROM_ALL tools/barrage_check.cpp)' in cmake

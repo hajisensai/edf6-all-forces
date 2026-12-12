@@ -316,7 +316,9 @@ class IncrementalTests(unittest.TestCase):
             installer.install(str(self.game))
             self.assertEqual({g: b.call_count for g, b in builders.items() if b.call_count != 1}, {},
                              'a repeated install must reuse every asset group')
-            self.assertTrue(buildcache.Cache(str(self.game)).current('real_jets'))
+            installed = buildcache.Cache(str(self.game))
+            for group in ('real_jets', 'barrage'):
+                self.assertTrue(installed.current(group), group)
             self.assertEqual(timestamps, {p: p.stat().st_mtime_ns for p in paths})
             self.assertEqual(loadout.call_count, 2)   # rebuilt from the ini each time, written only the first
             self.assertEqual(shared.call_count, 2)  # mutable shared weapon table always checked/installed
