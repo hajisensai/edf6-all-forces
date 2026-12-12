@@ -161,8 +161,9 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
             Problem(c,key,text,fallback);
         }
     }
-    // SupportVehicle_OWN_* (support_loadout.h kPlayerVehicles): the jets this player summons with a vehicle request.
+    // Do not generate or publish old loadouts for retired aircraft requests.
     for(int i=0;i<kPlayerVehicleCount;++i) {
+        if(!kPlayerVehicles[i].Active())continue;
         wchar_t key[96],why[160];
         _snwprintf_s(key,_TRUNCATE,L"SupportVehicle_%ls",kPlayerVehicles[i].key);
         if(!read(context,key,text,std::size(text)))continue;

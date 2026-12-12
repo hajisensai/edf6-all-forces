@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unittest
+from unittest.mock import patch
 
 import combined_arms_mission as ca
 import gen
@@ -22,10 +23,15 @@ class CombinedArmsMissionTest(unittest.TestCase):
         }
         self.assertEqual(pts, set(ca.SPAWN_POINTS))
 
-    def test_script_references_only_defined_points(self) -> None:
+    @patch('real_jet_model.model_dir', return_value='models')
+    @patch('c130_model.model_dir', return_value='models')
+    def test_script_references_only_defined_points(self, *_models) -> None:
         script = ca.mission_script().decode('utf-8-sig')
         self.assertIn('CreatePlayer("player")', script)
         self.assertIn('MissionClear()', script)
+        self.assertNotIn('edf6vc_fly_gunship', script)
+        self.assertIn('edf6vc_c130_gunship.sgo', script)
+        self.assertEqual(script.count(ca.ENEMY_JET), 9)  # preload and two in each of four waves
         for pt in ('air_fighter_1', 'air_strike_1', 'air_gunship_1', 'air_csar_heli',
                    'gnd_tank_1', 'farp_heli_1', 'w4_boss'):
             self.assertIn(f'"{pt}"', script)
@@ -40,7 +46,23 @@ class CombinedArmsMissionTest(unittest.TestCase):
         for args in calls:
             self.assertEqual(len(args.split(',')), 5, args)
 
-    def test_generated_vehicles_are_installed_with_every_range(self) -> None:
+    @patch('real_jet_model.model_dir', return_value=None)
+    @patch('c130_model.model_dir', return_value=None)
+    def test_no_pack_never_restores_bombers(self, *_models) -> None:
+        script = ca.mission_script().decode('utf-8-sig')
+        self.assertNotIn('edf6tr_pjet_', script)
+        self.assertNotIn(ca.ENEMY_JET, script)
+        self.assertNotIn('gunship.sgo', script)
+        self.assertIn('air_csar_heli', script)
+        self.assertFalse(set(gen.RANGE_AIRFRAMES) & gen.always_spawned())
+        self.assertFalse(set(gen.RANGE_AIRFRAMES) & gen.placeable_derived())
+        self.assertFalse(any(gen.AIR_ENEMY in s for s in gen.grand_air()))
+        plan, _ = gen.without_missing('', gen.air_battle(gen.Plan()))
+        self.assertFalse(plan.air.enabled)
+        self.assertFalse(set(gen.RANGE_AIRFRAMES) & gen.spawned(plan))
+
+    @patch('real_jet_model.model_dir', return_value='models')
+    def test_generated_vehicles_are_installed_with_every_range(self, *_models) -> None:
         # The range writes only the generated vehicles something it installs creates: the combined-arms battle's must
         # be among them whatever the launcher's plan is, or the mission names an SGO the game cannot find.
         ours = {name for name in ca.spawned() if name.startswith(gen.DERIVED_PREFIX)}

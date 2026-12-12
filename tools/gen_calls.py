@@ -5,7 +5,7 @@
   kCallLabels  their names on the bar (the SC names their weapons carried)
   kCallRows    every live weapon row tools/call_weapons.py installs (vehicle requests, thrown drones, guns): its id, its
                weapon SGO under Mods/WEAPON and the object SGO a vehicle request brings under Mods/OBJECT (nullptr: none)
-  kMovedRows   the placeholders' ids of the supports moved to the map (2026-10-26, calls.Call.on_map): the plugin un-owns
+  kMovedRows   placeholder ids for map supports and retired requests (not calls.Call.has_weapon): the plugin un-owns
                them at every save load
   kThrows      the thrown drones (Robot Bombs, brings 'throw'): the marker's float bits, the drone, its fuel
   kStrikes     the strikes on the map's bar after the airdrops (calls.STRIKES: the barrages, then the ultimate): its kind,
@@ -88,15 +88,15 @@ def render() -> str:
         '// Every live weapon row tools/call_weapons.py installs (vehicle requests, thrown drones, guns): its id, weapon SGO, '
         'object SGO.',
         'const CallRow kCallRows[]={',
-        *[_row(c) for c in calls.CALLS if not c.on_map],
+        *[_row(c) for c in calls.CALLS if c.has_weapon],
         '};',
         'constexpr int kCallRowCount=static_cast<int>(sizeof(kCallRows)/sizeof(kCallRows[0]));',
-        "// The rows of the supports moved to the map (2026-10-26) and of the sorties retired (2026-11-27, calls.Call.retired):",
+        "// The rows of the supports moved to the map (2026-10-26) and of retired supports and vehicle requests:",
         "// their placeholders' ids, un-owned at every save load.",
-        'const wchar_t* const kMovedRows[]={' + ','.join(_wstr(calls.retired_id(c.id)) for c in calls.CALLS if c.on_map)
+        'const wchar_t* const kMovedRows[]={' + ','.join(_wstr(calls.retired_id(c.id)) for c in calls.CALLS if not c.has_weapon)
         + '};',
         'constexpr int kMovedRowCount=static_cast<int>(sizeof(kMovedRows)/sizeof(kMovedRows[0]));',
-        f'constexpr int kRetiredCallCount={sum(1 for c in calls.CALLS if c.retired)};   // the sorties retired (no kCalls entry)',
+        f'constexpr int kRetiredCallCount={sum(1 for c in calls.CALLS if c.retired)};   // retired calls (no kCalls entry)',
         '// The thrown drones: their weapons\' AmmoHitSizeAdjust bits (weapon +0x8C4), in tools/calls.py CALLS order.',
         'const Throw kThrows[]={',
         *[_throw(c) for c in calls.CALLS if c.brings == 'throw'],

@@ -430,7 +430,7 @@ bool IsCallRow(const wchar_t* name) noexcept {
     }
     return false;
 }
-// Whether it is the placeholder of a support moved to the map (kMovedRows), exactly.
+// Whether it is a map support or retired request placeholder (kMovedRows), exactly.
 bool IsMovedRow(const wchar_t* name) noexcept {
     for(const wchar_t* id:kMovedRows) {
         const std::size_t len=std::wcslen(id)+1;
@@ -443,7 +443,7 @@ bool IsMovedRow(const wchar_t* name) noexcept {
 // (unlock_ported.h PortedWeapon: EDF6VC_E5_*, EDF6VC_E41_*) as well; how many of each were not yet (-1: no table).
 // Only ever sets bits there: switching the key off takes nothing back (a weapon a save has equipped must stay owned, and
 // the weapons are in MAIN.GST, which every mode shares); EDF6's own rows are never touched. The one bit cleared: the owned
-// one of a support moved to the map (kMovedRows; `moved` counts them), whose weapon no longer exists.
+// one of a map support or retired request (kMovedRows; `moved` counts them), whose weapon no longer exists.
 struct Granted { int calls=-1,ported=0,moved=0; };
 Granted GrantCalls(unsigned char* gs,bool ported) noexcept {
     Granted out;

@@ -33,8 +33,19 @@ import sazabi_model  # noqa: E402
 import sgo  # noqa: E402
 import xm_units  # noqa: E402
 # The generated jets and vehicles are shared with tools/make_jets.py and tools/make_sub.py (pylib/vcobjects.py).
-from vcobjects import (DEFAULT_GAME, DREADNOUGHT_JET, DREADNOUGHT_TURRETS, SAZABI_JET, JET_ELEVON_FILE, JET_ELEVON_MODEL, JETS, PARKED_KINDS, Game,  # noqa: E402,F401
-                       GROUND_VEHICLES, TRACKED, WALKERS, as_mission_sgo, jet_guns, jet_sgo, object_dir, parked_name, weapon_dir)
+from vcobjects import (DEFAULT_GAME, DREADNOUGHT_JET, DREADNOUGHT_TURRETS, SAZABI_JET, JET_ELEVON_FILE, JET_ELEVON_MODEL, JETS as BASE_JETS, PARKED_KINDS, Game,  # noqa: E402,F401
+                       GROUND_VEHICLES, SUPPORT_JETS, TRACKED, WALKERS, as_mission_sgo, jet_guns, jet_sgo, object_dir, parked_name, weapon_dir)
+
+# Reserve the EDF bomber shapes for native airstrikes. Mission names and marks also encode the
+# side, seats and pilot, so change the airframe only. The installer's source recipes stay untouched.
+RANGE_AIRFRAMES = {'edf6tr_pjet_fighter_mission': 'fighter', 'edf6tr_pjet_strike_mission': 'strike',
+                   'edf6tr_jet_enemy_fighter_mission': 'interceptor'}
+for role, (_, _, _, kind, _) in SUPPORT_JETS.items():
+    RANGE_AIRFRAMES[kind] = RANGE_AIRFRAMES[parked_name(kind)] = role
+JETS = BASE_JETS.copy()
+for mission, role in RANGE_AIRFRAMES.items():
+    airframe = BASE_JETS[SUPPORT_JETS[role][0]]
+    JETS[mission] = replace(BASE_JETS[mission], model=airframe.model, file=airframe.file, body=airframe.body, anchor=airframe.anchor)
 
 OWNER = 'testrange'   # pylib/ledger.py: the files the range writes or uses
 MARKER = 'EDF6TestRange.txt'
@@ -200,6 +211,9 @@ def makeable(sgo_name: str) -> bool:
     cannot make is left out and said so, never stops the install (test site #35, docs/feedback-2026-11-08-testrange-xm.md).
     The M map's panel lists every row whatever the machine (src/spawn_catalog.inc is generated in CI) and shows a row
     whose Mods files install did not write as not installed (src/debug_spawn.cpp ModRowLacks: catalog.files_of)."""
+    if sgo_name in RANGE_AIRFRAMES:
+        import real_jet_model
+        return bool(real_jet_model.model_dir())
     if sgo_name in MODEL_FOLDERS:
         return bool(MODEL_FOLDERS[sgo_name]())
     if GROUND_MISSION.get(sgo_name) == 'make_xmorph':
@@ -462,6 +476,11 @@ PVP_PLANS: dict[str, Plan] = {
     'EDF6TR_PVP_MIXED': pvp_plan('M045', {PVP_FIGHTER: 2, PVP_EROS: 2, PVP_TANK: 2, PVP_BALAM: 2, PVP_BEGARUTA: 2}),
 }
 PVP_MISSIONS = packs.PVP_MISSIONS
+
+
+def grand_air() -> tuple[str, ...]:
+    """The same available aircraft for the script, its preload list and the generated objects."""
+    return tuple(s for s in GRAND_AIR if s != f'app:/object/{AIR_ENEMY}.sgo' or makeable(AIR_ENEMY))
 
 
 def grand_points(lay: Layout) -> list[tuple[str, float, rmpa.Point]]:
@@ -771,7 +790,7 @@ def script(plan: Plan, lay: Layout, *, arena: Site | None = None, resources: tup
     grand = plan.scenario == GRAND
     preload = sorted({f'app:/object/{mission_vehicle(s)}.sgo' for s, _ in chosen} | ({f'app:/object/{w.enemy}.sgo'} if w.enabled else set())
                      | ({f'app:/object/{AIR_ENEMY}.sgo'} if air.enabled else set())
-                     | ({s for s, _ in GRAND_SHIPS} | set(GRAND_GROUND) | set(GRAND_AIR) | set(GRAND_SOLDIERS) | {GRAND_BEARER}
+                     | ({s for s, _ in GRAND_SHIPS} | set(GRAND_GROUND) | set(grand_air()) | set(GRAND_SOLDIERS) | {GRAND_BEARER}
                         if grand else set())
                      | (set(GRAND_SOLDIERS) if plan.squads > 0 else set())
                      | {f'app:/object/{e}.sgo' for e in plan.enemies} | set(resources))
@@ -1014,7 +1033,7 @@ def grand_threads(plan: Plan, lay: Layout) -> list[str]:
     ships = {p.name for _, _, p in grand_points(lay)}
     far = ', '.join(_q(p.name) for p in lay.far_points if p.name not in ships) or ground
     gk = ', '.join(_q(x) for x in GRAND_GROUND)
-    ak = ', '.join(_q(x) for x in GRAND_AIR)
+    ak = ', '.join(_q(x) for x in grand_air())
     lv = f'{plan.vehicle_level:.2f}'
     return [
         'void GrandGround()',
@@ -1249,7 +1268,7 @@ def _vehicle_sgo(game: Game, sgo_name: str, jet_model: list[str] | None = None) 
         return make_jets.with_passenger_seats(jet_sgo(game, sgo_name, jet_model), 0, DREADNOUGHT_TURRETS,
                                               game.read('OBJECT', make_jets.GUNNER_STOCK))
     if sgo_name in JETS:
-        return jet_sgo(game, sgo_name, jet_model)
+        return jet_sgo(game, sgo_name, jet_model, jet=JETS[sgo_name])
     row = OPTIONAL_VEHICLES.get(sgo_name) or next(
         (item for item in OPTIONAL_VEHICLES.values() if item.spawn_sgo == sgo_name), None)
     if row:   # a private configured twin when present; the call-in prototype stays untouched
@@ -1564,6 +1583,11 @@ def _need_model(led: ledger.Ledger, game: Game, file: str) -> str:
         if folder is None:
             raise RuntimeError('没有无畏舰模型目录（models/dreadnought）：测试场放不了无畏舰')
         led.put(OWNER, rel, dreadnought_model.build_archive(game, folder, jet_models.DN_FILES[file])[0])
+    elif file in jet_models.REALJET_FILES:
+        # Standalone range: use the same cockpit and LOD build as the support aircraft.
+        import make_real_jets
+        files = make_real_jets.build(game.root, models=(jet_models.REALJET_FILES[file],))
+        led.put(OWNER, rel, files[rel])
     elif file in jet_models.GENERATED_FILES:
         led.put(OWNER, rel, jet_models.generated(game, file))
     else:
@@ -1628,7 +1652,7 @@ def spawned(plan: Plan) -> set[str]:
     if plan.air.enabled:
         names.add(AIR_ENEMY)
     if plan.scenario == GRAND:
-        names |= {sgo.removeprefix('app:/object/').removesuffix('.sgo') for sgo in GRAND_AIR}
+        names |= {sgo.removeprefix('app:/object/').removesuffix('.sgo') for sgo in grand_air()}
     return names
 
 
@@ -1865,6 +1889,10 @@ def without_missing(game_root: str, plan: Plan) -> tuple[Plan, list[str]]:
     held = {*plan.vehicles, *plan.friends}
     gone = sorted(s for s in held if s in OPTIONAL_VEHICLES and not catalog.available(game_root, OPTIONAL_VEHICLES[s]))
     undeployed = sorted(s for s in held if not makeable(s))
+    if plan.air.enabled and not makeable(AIR_ENEMY):
+        plan = replace(plan, air=replace(plan.air, enabled=False))
+        if AIR_ENEMY not in undeployed:
+            undeployed.append(AIR_ENEMY)
     if not gone and not undeployed:
         return plan, []
     left = {*gone, *undeployed}

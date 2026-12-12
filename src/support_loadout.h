@@ -418,7 +418,13 @@ inline constexpr VehicleKey kVehicleKeys[]={
 // `vehicle`, written by tools/make_jets.py). These entries are independent of the host's support catalog.
 // Jets are identified by their dedicated twin. Parts builds use CustomRequestOfPath for
 // dispatch; their twin here identifies the default vehicle used to build that family.
-struct PlayerVehicle { const wchar_t* key; VehicleBody body; const wchar_t* twin; };
+struct PlayerVehicle {
+    const wchar_t* key;
+    VehicleBody body;
+    const wchar_t* twin;
+    // Preserve indices for the loadout protocol. Only the parts requests are still in the equipment menu.
+    constexpr bool Active() const noexcept { return IsPartsBody(body); }
+};
 inline constexpr PlayerVehicle kPlayerVehicles[]={
     {L"OWN_PFIGHTER",VehicleBody::pfighter,L"EDF6VC_PJET_FIGHTER.SGO"},
     {L"OWN_PSTRIKE",VehicleBody::pstrike,L"EDF6VC_PJET_STRIKE.SGO"},

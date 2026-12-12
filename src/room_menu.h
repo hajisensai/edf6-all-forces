@@ -88,9 +88,7 @@ inline constexpr UnitSpec kDefaultUnits[]={
     {L"PLATOON_AIRDROP",N_(L"运输机空降·大队"),12,true},
     {L"TANK_CREWED",N_(L"坦克·有人"),0,true},{L"TANK_DELIVERY",N_(L"坦克·空车交付"),0,true},{L"STRIKE",N_(L"对地攻击机"),0,true},
     {L"FIGHTER",N_(L"制空战斗机"),0,true},{L"INTERCEPTOR",N_(L"截击机"),0,true},{L"MULTIROLE",N_(L"多用途机"),0,true},
-    {L"OWN_PFIGHTER",N_(L"我召唤的·玩家战斗机"),0,false},{L"OWN_PSTRIKE",N_(L"我召唤的·玩家攻击机"),0,false},
-    {L"OWN_FIGHTER",N_(L"我召唤的·制空战斗机"),0,false},{L"OWN_INTERCEPTOR",N_(L"我召唤的·截击机"),0,false},
-    {L"OWN_MULTIROLE",N_(L"我召唤的·多用途机"),0,false},{L"OWN_MECH",N_(L"我召唤的·机甲"),0,false},
+    {L"OWN_MECH",N_(L"我召唤的·机甲"),0,false},
     {L"OWN_GROUND",N_(L"我召唤的·地面载具"),0,false},{L"OWN_CRAWLER",N_(L"我召唤的·深渊爬行战车"),0,false},
     {L"",N_(L"所有支援乘员（默认）"),0,true},{kCrewMissionKey,N_(L"任务载具的支援乘员"),0,true},
 };
