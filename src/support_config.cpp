@@ -40,8 +40,14 @@ template<class Each> bool Tokens(const wchar_t* text,Each each) noexcept {
 }
 void Problem(SupportConfig& c,const wchar_t* key,const wchar_t* value,const wchar_t* fallback) noexcept {
     const std::size_t used=std::wcslen(c.problems);
-    if(used+4>=std::size(c.problems))return;
-    _snwprintf_s(c.problems+used,std::size(c.problems)-used,_TRUNCATE,EDF_TR(L"%ls%ls=%ls 无效，改用 %ls"),used ? EDF_TR(L"；") : L"",key,value,fallback);
+    if(used+1>=std::size(c.problems))return;
+    const int written=_snwprintf_s(c.problems+used,std::size(c.problems)-used,_TRUNCATE,EDF_TR(L"%ls%ls=%ls 无效，改用 %ls"),used ? EDF_TR(L"；") : L"",key,value,fallback);
+    if(written<0) {
+        // Make the bounded summary's truncation visible, without splitting a UTF-16 pair.
+        std::size_t end=std::size(c.problems)-2;
+        if(c.problems[end-1]>=0xd800 && c.problems[end-1]<=0xdbff)--end;
+        c.problems[end]=L'…';c.problems[end+1]=0;
+    }
 }
 void ReadWeapon(SupportIniRead read,void* context,SupportConfig& c,const wchar_t* key,SupportWeapon& out) noexcept {
     wchar_t text[64]{};
@@ -203,7 +209,7 @@ void LoadSupportConfig(const wchar_t* iniPath) noexcept {
     IniFile ini{iniPath};
     auto* next=new(std::nothrow) SupportConfig(ParseSupportConfig(&ReadIni,&ini,&SupportCallKey,SupportCallCount(),&SupportCallSeats));
     if(!next)return;
-    char problems[1024]{};   // UTF-8 of SupportConfig::problems (256 wide, up to 3 bytes each)
+    char problems[3*std::size(next->problems)]{};   // UTF-8: up to three bytes per UTF-16 code unit
     if(next->problems[0])WideCharToMultiByte(CP_UTF8,0,next->problems,-1,problems,sizeof(problems),nullptr,nullptr);
     int presets=0,looks=0,vehicles=0;
     for(const auto& p:next->preset) {
