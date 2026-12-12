@@ -128,7 +128,6 @@ MODULE_DIRS = {'pylib', 'tools', 'testrange', 'tests', 'tests/autopilot', 'tools
 SOURCE_EXT = ('.py', '.pyw', '.cpp', '.h', '.hpp', '.c', '.cmd')
 # What a file imports in a way the analysis cannot see (a module name built from a variable and imported elsewhere).
 EXTRA = {
-    'pylib/buildcache.py': ('tools/make_*.py',),          # generator(group): 'make_' + group, imported by tool()
     'tools/cockpit_preview.py': ('pylib/cockpit*.py',),   # import_module(generator) from its command line
 }
 # The tests that read the whole repository (git ls-files, every source of every folder) without naming what they read:
@@ -382,6 +381,12 @@ class Repo:
                     for m, files in self.modules.items():
                         if m.startswith(head):
                             out.update(files)
+        if path == 'pylib/buildcache.py':
+            # Follow exactly the registered generators. Standalone tools also use the make_ prefix,
+            # but importing them here would give every cached model the optional deployer's DLLs.
+            import buildcache
+            for group in buildcache.GROUPS + buildcache.RECIPE_ONLY:
+                out.update(self.modules.get(buildcache.generator(group), ()))
         for pattern in EXTRA.get(path, ()):
             out.update(f for f in self.files if fnmatch.fnmatchcase(f, pattern))
         if path != 'tools/selftest.py':   # its listings apply to the selftest tests that reach them (selftest_deps)
