@@ -1964,7 +1964,6 @@ foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolat
     add_test(NAME ${check} COMMAND ${check})
 endforeach()
 target_link_libraries(proteus_frame_test PRIVATE edf6common user32)
-set_tests_properties(landship_flight_test PROPERTIES LABELS "testrange;plugin-native")
 add_executable(proteus_net_test tests/proteus_net_test.cpp)
 target_compile_options(proteus_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME proteus_net COMMAND proteus_net_test)
