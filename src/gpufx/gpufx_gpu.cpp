@@ -1027,7 +1027,7 @@ struct Renderer::Impl final {
     ComPtr<ID3D11ShaderResourceView> particleView;
     ComPtr<ID3D11Texture2D> flip;
     ComPtr<ID3D11ShaderResourceView> flipView;
-    std::vector<std::uint8_t> flipPixels;
+    bool flipFailed=false;
     ComPtr<ID3D11Texture2D> depthCopy;
     ComPtr<ID3D11ShaderResourceView> depthView;
     D3D11_TEXTURE2D_DESC depthDesc{};
@@ -1249,7 +1249,6 @@ struct Renderer::Impl final {
             if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
         }
         order.resize(kMaxInstances);keys.resize(kMaxInstances);
-        context=value;
         return true;
     }
 
@@ -1445,17 +1444,16 @@ struct Renderer::Impl final {
     }
 
     // The flipbook texture with its mips (the tiles keep 2 px of clear border: mips 0..4 never bleed between frames).
-    void PrepareFlipbook(ID3D11DeviceContext* ctx) noexcept {
-        if(flipView || flipPixels.empty())return;
+    void PrepareFlipbook(ID3D11DeviceContext* ctx,const std::vector<std::uint8_t>& flipPixels) noexcept {
+        if(flipView || flipFailed || flipPixels.empty())return;
         D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=kFlipSide;d.MipLevels=5;d.ArraySize=1;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
         d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
         if(FAILED(device->CreateTexture2D(&d,nullptr,&flip)) || FAILED(device->CreateShaderResourceView(flip.Get(),nullptr,&flipView))) {
-            flip.Reset();flipView.Reset();flipPixels.clear();return;
+            flip.Reset();flipView.Reset();flipFailed=true;return;
         }
         ctx->UpdateSubresource(flip.Get(),0,nullptr,flipPixels.data(),kFlipSide*4,0);
         ctx->GenerateMips(flipView.Get());
-        flipPixels.clear();flipPixels.shrink_to_fit();
     }
 };
 
@@ -1463,36 +1461,35 @@ Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
 
 void Renderer::SetFlipbook(const std::uint8_t* rgba) noexcept {
-    if(!rgba)return;
-    if(!impl_)impl_.reset(new(std::nothrow) Impl);
-    if(!impl_ || impl_->flipView)return;
-    try { impl_->flipPixels.assign(rgba,rgba+static_cast<std::size_t>(kFlipSide)*kFlipSide*4); }
-    catch(...) { impl_->flipPixels.clear(); }
+    if(!rgba || (impl_ && impl_->flipView))return;
+    try { flipPixels_.assign(rgba,rgba+static_cast<std::size_t>(kFlipSide)*kFlipSide*4); }
+    catch(...) { return; }
 }
 
-void Renderer::Reset() noexcept {
-    // The flipbook's pixels survive (they are the plugin's, not the device's): kept for the next device.
-    std::vector<std::uint8_t> keep;
-    if(impl_ && impl_->flipView==nullptr) keep.swap(impl_->flipPixels);
-    impl_.reset();
-    if(!keep.empty()) {
-        impl_.reset(new(std::nothrow) Impl);
-        if(impl_)impl_->flipPixels.swap(keep);
-    }
+void Renderer::TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept {
+    if(pixels.size()==static_cast<std::size_t>(kFlipSide)*kFlipSide*4 && !(impl_ && impl_->flipView))
+        flipPixels_.swap(pixels);
+}
+
+void Renderer::Reset() noexcept { impl_.reset(); }
+
+const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
+    // A deferred context is not a device change. Keep the live immediate pipeline intact.
+    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return "not an immediate context";
+    if(impl_ && impl_->context.Get()==context)return impl_->failed ? "initialisation failed earlier" : nullptr;
+    impl_.reset(new(std::nothrow) Impl);
+    if(!impl_)return "out of memory";
+    // Remember even a failed attempt, but only for this device's immediate context.
+    impl_->context=context;
+    impl_->failed=!impl_->Initialize(context);
+    return impl_->failed ? "initialisation failed" : nullptr;
 }
 
 bool Renderer::PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes,
                              const float color[4]) noexcept {
     if(!context || !vs || !ps || !color)return false;
-    if(!impl_)impl_.reset(new(std::nothrow) Impl);
-    if(!impl_)return false;
+    if(EnsureContext(context))return false;
     Impl& s=*impl_;
-    if(s.failed)return false;
-    if(!s.device) {
-        if(!s.Initialize(context)){s.failed=true;return false;}
-    } else if(s.context.Get()!=context) {
-        return false;
-    }
     if(s.trailVs)return true;
     if(s.trailFailed)return false;
     if(s.MakeTrails(vs,vsBytes,ps,psBytes,color))return true;
@@ -1509,15 +1506,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     st=Stats{};
     auto refuse=[&st](const char* why){st.refused=why;return false;};
     if(!context || !depth)return refuse("no context or depth");
-    if(!impl_)impl_.reset(new(std::nothrow) Impl);
-    if(!impl_)return refuse("out of memory");
+    if(const char* why=EnsureContext(context))return refuse(why);
     Impl& s=*impl_;
-    if(s.failed)return refuse("initialisation failed earlier");
-    if(!s.device) {
-        if(!s.Initialize(context)){s.failed=true;return refuse("initialisation failed");}
-    } else if(s.context.Get()!=context) {
-        return refuse("another device context");
-    }
     // The bound colour target: exactly one 2D single-sample RTV.
     std::array<ID3D11RenderTargetView*,kTargets> raw{};
     ComPtr<ID3D11DepthStencilView> boundDepth;
@@ -1722,7 +1712,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 st.simRefused=s.sim.Failure();
             }
         }
-        s.PrepareFlipbook(context);
+        s.PrepareFlipbook(context,flipPixels_);
         context->CopyResource(s.depthCopy.Get(),depth);
         ID3D11RenderTargetView* target=targets[0].Get();
         context->OMSetRenderTargets(1,&target,s.testView.Get());

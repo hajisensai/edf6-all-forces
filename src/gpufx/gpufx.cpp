@@ -142,6 +142,7 @@ DWORD WINAPI FlipbookThread(void*) {
 // ---- render thread ----
 std::atomic<bool> installed{false};
 Renderer renderer;
+ComPtr<ID3D11DeviceContext> worldContext;
 bool flipGiven=false;
 const void* currentView=nullptr;
 bool inWorld=false,observed=false;
@@ -2334,6 +2335,18 @@ void Reset() noexcept {
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
+    // Discard captures before the first stock draw on the replacement device. In particular the first
+    // trail must stay stock until its shaders and the new device's bindings have both been acquired.
+    if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+        worldContext=context;
+        renderer.Reset();
+        fade=FadeReader{};
+        stockProfile=StockProfile{};
+        efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;
+        trailSystem.Reset();trailSampler.Reset();trailRaster.Reset();
+        trailCaptured=false;trailPrepared=0;trailTextureChain=0;
+        simRefusedLogged=false;
+    }
     currentView=view;inWorld=MainView(view);observed=false;
     if(inWorld)std::memcpy(splitView,static_cast<const unsigned char*>(view)+0x20,sizeof(splitView));
     observedDepth.Reset();observedFormat=0;fade.copiedThisWorld=false;
@@ -2364,7 +2377,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
     const bool wantProbe=optProbe.load(std::memory_order_relaxed);
     if(!context){ClearCollected();return;}
     const double t0=NowMs();
-    if(!flipGiven && flipReady.load(std::memory_order_acquire)){renderer.SetFlipbook(flipPixels.data());flipGiven=true;}
+    if(!flipGiven && flipReady.load(std::memory_order_acquire)){renderer.TakeFlipbook(flipPixels);flipGiven=true;}
     try {
         ViewParams vp{};
         ReadMatrices(view,vp);
