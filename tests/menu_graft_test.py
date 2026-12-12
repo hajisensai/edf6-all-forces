@@ -124,7 +124,8 @@ def group_of(load: sl.Loadout) -> str:
     if load.mech is not None or sl.BODIES[load.body][2]:
         return 'stock'
     base = sl.BODIES[load.body][0]
-    return 'real_jets' if base.startswith('EDF6VC_REALJET_') else 'jets'
+    import make_real_jets
+    return make_real_jets.MODEL_OF.get(base, 'jets')
 
 
 def check_real(root: str, game: object, cases: list[sl.Loadout]) -> None:
@@ -197,12 +198,14 @@ def installed_inputs(game_root: str, out: str, group: str, cases: list[sl.Loadou
     if group == 'stock':
         return out
     import derivedcache
+    # Keep expensive inputs keyed by the builder's code, game and model files. Always run the grafts.
     if group == 'jets':
-        from make_jets import build
+        import make_jets
+        files = derivedcache.fetch_group('menu_graft_inputs', game_root, group, lambda: make_jets.build(game_root))
     else:
-        from make_real_jets import build
-    # Keep the expensive inputs keyed by their own builder's code, game and model files. Always run the grafts.
-    files = derivedcache.fetch_group('menu_graft_inputs', game_root, group, lambda: build(game_root))
+        import make_real_jets
+        files = derivedcache.fetch_group('menu_graft_inputs', game_root, 'real_jets',
+                                         lambda: make_real_jets.build(game_root, models=(group,)), model=group)
     bases = sorted({sl.BODIES[case.body][0] for case in cases})
     lost = [base for base in bases if 'OBJECT/' + base not in files]
     check(not lost, f'the builders made no {lost} (the model pack, $EDF6VC_MODELS, is part of the install)')
@@ -215,10 +218,15 @@ def installed_inputs(game_root: str, out: str, group: str, cases: list[sl.Loadou
 
 
 def main() -> int:
-    groups = ('stock', 'jets', 'real_jets')
+    import real_jet_model
+    groups = ('stock', 'jets', *real_jet_model.MODELS)
     parser = argparse.ArgumentParser()
     parser.add_argument('--group', choices=groups)
-    selected = parser.parse_args().group
+    parser.add_argument('--registered', nargs='+')
+    args = parser.parse_args()
+    selected = args.group
+    if args.registered is not None:
+        check(tuple(args.registered) == groups, 'CTest covers all menu input groups')
     if selected in (None, 'stock'):
         check_offline()
     try:

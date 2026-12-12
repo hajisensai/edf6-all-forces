@@ -44,8 +44,8 @@ MODEL_OF = {vc.support_file(role): model for role, (_n, _m, model, *_r) in vc.SU
 assert sorted(MODEL_OF.values()) == sorted(rm.MODELS), (MODEL_OF, rm.MODELS)
 
 
-def build(root: str) -> dict[str, bytes]:
-    """Every file this tool writes, {path under Mods: bytes}; none without the model folder."""
+def build(root: str, *, models: tuple[str, ...] = rm.MODELS) -> dict[str, bytes]:
+    """Every file for the given models (all for installation), {path under Mods: bytes}; none without the pack."""
     game = vc.Game(root)
     folder = rm.model_dir()
     if folder is None:
@@ -57,7 +57,7 @@ def build(root: str) -> dict[str, bytes]:
                  'multirole supports and calls will not deploy. Put the model pack in place and install again.'))
         return {}
     files: dict[str, bytes] = {}
-    for model in rm.MODELS:
+    for model in models:
         name = rm.archive_name(model)
         arc, _info, md = rm.build_archive(game, folder, model)
         files[f'OBJECT/{name}'] = arc
@@ -66,24 +66,27 @@ def build(root: str) -> dict[str, bytes]:
         files[f'OBJECT/{aircraft_collision.REALJET_FILES[name]}'] = aircraft_collision.airframe(
             game, md, jet_models.model_box(game, name)[0])
     for file, name in SGOS.items():
-        files[f'OBJECT/{file}'] = vc.jet_sgo(game, name)
+        if MODEL_OF[file] in models:
+            files[f'OBJECT/{file}'] = vc.jet_sgo(game, name)
     import cockpits
     # its pilot's first-person cockpit (pylib/cockpits.py), then its models merged by material and given their LODs
     files = model_lod.finish(cockpits.graft_files(game, files))
-    check(files, game)   # what is written is held to the same contract
+    check(files, game, models=models)   # what is written is held to the same contract
     return files
 
 
-def check(files: dict[str, bytes], game: vc.Game) -> None:
+def check(files: dict[str, bytes], game: vc.Game, *, models: tuple[str, ...] = rm.MODELS) -> None:
     """Every SGO names its model (and the V506's CAS) and its airframe, carries its mark and its kind's durability and
     arms, every weapon on a bone its model has; every archive passes real_jet_model.check_archive; nothing else is
     written."""
-    want = set(names())
+    want = set(names(models=models))
     assert set(files) == want, sorted(set(files) ^ want)
     assert not model_lod.check_files(files), model_lod.check_files(files)   # the LOD tables model_lod.finish adds
     kinds = {name: (kind, kind_mark, mark) for name, mark, _m, kind, kind_mark in vc.SUPPORT_JETS.values()}
     for file, name in SGOS.items():
         model = MODEL_OF[file]
+        if model not in models:
+            continue
         arc = files[f'OBJECT/{rm.archive_name(model)}']
         rm.check_archive(arc, model)
         md = mdb_read(next(f for f in rab_read(arc).files if f.name.lower() == rm.mdb_name(model)).data)
@@ -167,13 +170,13 @@ def check_cockpit(md, archive: str) -> None:  # noqa: ANN001 - mdb.Mdb, as writt
     assert not drawn, f'{archive}: {len(drawn)} canopy triangles face the pilot\'s eye and are drawn to it: {drawn[:6]}'
 
 
-def names() -> list[str]:
+def names(*, models: tuple[str, ...] = rm.MODELS) -> list[str]:
     """Every path under Mods this tool writes (with the model folder)."""
     out = []
-    for model in rm.MODELS:
+    for model in models:
         name = rm.archive_name(model)
         out += [f'OBJECT/{name}', f'OBJECT/{aircraft_collision.REALJET_FILES[name]}']
-    return out + [f'OBJECT/{f}' for f in SGOS]
+    return out + [f'OBJECT/{f}' for f in SGOS if MODEL_OF[f] in models]
 
 
 def install(root: str, files: dict[str, bytes]) -> list[str]:
