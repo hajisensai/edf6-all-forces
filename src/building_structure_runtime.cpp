@@ -68,9 +68,13 @@ bool quakeReady=false;
 
 // The building's matrix the next native release on this thread hands its CrashModel request (null: the object's own).
 // Set only around one 0x1432E0 call (Event::Remove); nothing shared is written: the request takes its own copy.
-thread_local const float* crashMatrix=nullptr;
+thread_local const buildingmotion::CrashPose* crashPose=nullptr;
 void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const float* matrix,void* params,unsigned char final) {
-    reinterpret_cast<CrashRequestFn>(image+kCrashRequest)(list,record,owner,crashMatrix ? crashMatrix : matrix,params,final);
+    const auto queue=[&](const float* transform) {
+        reinterpret_cast<CrashRequestFn>(image+kCrashRequest)(list,record,owner,transform,params,final);
+    };
+    if(crashPose)crashPose->Enqueue(matrix,params,queue);
+    else queue(matrix);
 }
 
 // A model whose installed parts do not match the loaded placement (Event::Attach). Its placements loaded from then on
@@ -321,10 +325,11 @@ struct Event {
         }
         present[id]=0;changed=dirty=true;
         ForgetBuildingPart(object,static_cast<unsigned>(id));
-        const float* outer=crashMatrix;
-        crashMatrix=matrix;
+        const buildingmotion::CrashPose pose{reinterpret_cast<const float*>(object+0x60),matrix,V(model->parts[id].centre)};
+        const auto* outer=crashPose;
+        crashPose=matrix ? &pose : nullptr;
         reinterpret_cast<Release>(image+kRelease)(object,&hit,native[id],false,false);
-        crashMatrix=outer;
+        crashPose=outer;
         BuildingCollisionRemoved(Record(),model->parts[id],matrix ? matrix : reinterpret_cast<const float*>(object+0x60));
         Publish(static_cast<unsigned>(id),hit);
         return true;

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace buildingmotion {
@@ -90,6 +91,28 @@ inline void MoveMatrix(const float (&in)[16],const RigidMove& m,float (&out)[16]
     const Vec3 p=m.Point({in[12],in[13],in[14]});
     out[12]=p.x;out[13]=p.y;out[14]=p.z;out[15]=in[15];
 }
+// The native request copies its matrix and its sound origin separately (docs/building-collapse-re.md §4).
+// Only touch the stack parameter of this part's own release, and only during that synchronous copy.
+struct CrashPose {
+    const float* placed;
+    const float* moved;
+    Vec3 local;
+    static constexpr std::size_t kSound=0x180;
+    template<class Copy>
+    void Enqueue(const float* matrix,void* params,Copy copy) const {
+        if(!moved || matrix!=placed || !params){copy(matrix);return;}
+        float xyz[3];
+        for(int i=0;i<3;++i)
+            xyz[i]=moved[12+i]+local.x*moved[i]+local.y*moved[4+i]+local.z*moved[8+i];
+        auto* origin=static_cast<unsigned char*>(params)+kSound;
+        unsigned char saved[sizeof xyz];
+        std::memcpy(saved,origin,sizeof saved);
+        std::memcpy(origin,xyz,sizeof xyz);
+        copy(moved);
+        std::memcpy(origin,saved,sizeof saved);
+    }
+};
+
 inline Vec3 Extent(Vec3 half,Vec3 angles) noexcept {
     const Axes m=Orientation(angles);
     return {std::fabs(m.x.x)*half.x+std::fabs(m.y.x)*half.y+std::fabs(m.z.x)*half.z,

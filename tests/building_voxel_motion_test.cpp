@@ -40,6 +40,36 @@ bool Earliest(bool found,Contact& out,bool hit,const Contact& c,std::uint32_t ob
     return true;
 }
 
+void CrashSound() {
+    const float placed[16]{1,0,0,0, 0,1,0,0, 0,0,1,0, 7,23,5,1};
+    const Vec3 local{4,2,-3};
+    const RigidMove move{{7,23,5},{12,6,19},Attitude({0.4f,0.2f,-0.6f})};
+    alignas(16) float moved[16];
+    MoveMatrix(placed,move,moved);
+    const CrashPose pose{placed,moved,local};
+    unsigned char source[0x1d0]{},copied[sizeof source]{};
+    std::memset(source,0x5a,sizeof source);
+    int calls=0;
+    pose.Enqueue(placed,source,[&](const float* matrix){
+        ++calls;
+        Check(matrix==moved,"the moved drawable and its sound travel in the same request");
+        std::memcpy(copied,source,sizeof source);
+    });
+    float xyz[3];
+    std::memcpy(xyz,copied+0x180,sizeof xyz);
+    Check(calls==1 && Near({xyz[0],xyz[1],xyz[2]},move.Point({11,25,2})),"sound at the rotated falling part centre");
+    for(std::size_t i=0;i<sizeof source;++i) {
+        Check(source[i]==0x5a,"the native stack is restored");
+        if(i<0x180 || i>=0x18c)Check(copied[i]==0x5a,"keep w and all other init fields");
+    }
+    float other[16]{};
+    pose.Enqueue(other,source,[&](const float* matrix){
+        ++calls;
+        Check(matrix==other && source[0x180]==0x5a,"an unrelated release keeps its own pose");
+    });
+    Check(calls==2,"each request enqueued once");
+}
+
 void RotationBounds() {
     const Vec3 half{0.4f,2.0f,1.3f};
     const Vec3 angles{0.21f,0.61f,-0.54f};
@@ -501,6 +531,7 @@ void ShatterBands() {
 } // namespace
 
 int main() {
+    CrashSound();
     RotationBounds();
     EccentricSupport();
     FrameRates();
