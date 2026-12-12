@@ -3075,6 +3075,8 @@ add_test(NAME edf41_sound_lifecycle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOU
 add_test(NAME tracked_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_tracked_install.py")
 # The test processes' shared store of the tracked vehicles' builds (pylib/derivedcache.py): off for the installer, a hit
 # only for the same key, a torn entry built again, a stored build the same as a fresh one.
+add_test(NAME geometry_determinism COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/geometry_determinism_test.py")
+set_tests_properties(geometry_determinism PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 add_test(NAME derived_cache COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_derivedcache.py")
 # Its lifecycle classes in one test, NativeRangeTests (a ~2 min build a vehicle) one vehicle a shard (EDF6_TEST_SHARD;
 # all in one run took ~330 s).

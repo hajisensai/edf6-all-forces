@@ -32,6 +32,8 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+import fixed_geometry as fixed
+
 import graft_pure as g
 import obj_model as om
 import tracked_combat_model as t
@@ -234,7 +236,7 @@ def trimmed(spec: Spec, rig: Rig, k: int) -> tuple[np.ndarray, np.ndarray, np.nd
         bits.setdefault(root(vid[t[0]]), []).append(i)
     joint = spec.point(bone)
     keep = sorted(i for ts in bits.values()
-                  if np.linalg.norm(pos[np.unique(tris[ts])].mean(0) - joint) <= radius for i in ts)
+                  if fixed.norm(pos[np.unique(tris[ts])].mean(0) - joint) <= radius for i in ts)
     _req(bool(keep), f'{bone}: nothing within {radius} m of its joint')
     used = np.unique(tris[keep])
     remap = np.full(len(pos), -1, dtype=np.int64)
@@ -261,14 +263,14 @@ def host_point(md: Mdb, bone: str) -> np.ndarray:
 
 def _turn(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The least rotation taking direction a onto direction b (column vectors: R @ a ~ b)."""
-    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
-    v, c = np.cross(a, b), float(np.dot(a, b))
+    a, b = a / fixed.norm(a), b / fixed.norm(b)
+    v, c = np.cross(a, b), float(fixed.dot(a, b))
     if c < -1 + 1e-9:     # opposite: half a turn about any axis across a
         axis = np.cross(a, [1.0, 0.0, 0.0] if abs(a[0]) < 0.9 else [0.0, 1.0, 0.0])
-        axis /= np.linalg.norm(axis)
+        axis /= fixed.norm(axis)
         return 2 * np.outer(axis, axis) - np.eye(3)
     k = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
-    return np.eye(3) + k + k @ k / (1 + c)
+    return np.eye(3) + k + fixed.mul(k, k) / (1 + c)
 
 
 @dataclass
@@ -282,12 +284,12 @@ class Placement:
 
     def apply(self, bone: str, p: np.ndarray) -> np.ndarray:
         A, b = self.maps[bone]
-        return np.asarray(p, dtype=np.float64) @ A.T + b
+        return fixed.mul(p, A.T) + b
 
     def normals(self, bone: str, n: np.ndarray) -> np.ndarray:
         A, _b = self.maps[bone]
-        m = np.asarray(n, dtype=np.float64) @ np.linalg.inv(A)
-        return m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-12)
+        m = fixed.mul(n, fixed.inv3(A))
+        return m / np.maximum(fixed.norm(m)[:, None], 1e-12)
 
     def far_weight(self, bone: str, placed: np.ndarray) -> np.ndarray:
         """Each placed point's weight on the far bone (0 at the segment's near end, 1 at its far end, clamped); zeros
@@ -297,7 +299,7 @@ class Placement:
             return np.zeros(len(placed))
         _far, h0, h1 = self.blends[bone]
         d = h1 - h0
-        return np.clip((placed - h0) @ d / float(d @ d), 0.0, 1.0)
+        return np.clip(fixed.dot(placed - h0, d) / float(fixed.dot(d, d)), 0.0, 1.0)
 
 
 def place(spec: Spec, rig: Rig, md: Mdb) -> Placement:
@@ -315,14 +317,14 @@ def place(spec: Spec, rig: Rig, md: Mdb) -> Placement:
             x1, h1 = spec.point(seg.to[0]) * s, host_point(md, seg.to[1])
             ax, hx = x1 - x0, h1 - h0
             R = _turn(ax, hx)
-            u = hx / np.linalg.norm(hx)
-            k = float(np.linalg.norm(hx) / np.linalg.norm(ax))
-            A = (np.eye(3) + (k - 1) * np.outer(u, u)) @ R @ A      # turn, then stretch along the host's segment
+            u = hx / fixed.norm(hx)
+            k = fixed.norm(hx) / fixed.norm(ax)
+            A = fixed.mul(fixed.mul(np.eye(3) + (k - 1) * np.outer(u, u), R), A)      # turn, then stretch along the host's segment
             if seg.far is not None:
                 blends[b] = (seg.far, h0, h1)
         else:
             _req(seg.far is None, f'{b}: a blended Seg needs its far joint (to)')
-        maps[b] = (A, h0 - A @ (x0 / s))
+        maps[b] = (A, h0 - fixed.dot(A, x0 / s))
         bones[b] = seg.host
         for hb in (seg.host, seg.far):
             _req(hb is None or (md.bone_index(hb) >= 0 and md.bones[md.bone_index(hb)].kind == 3),
