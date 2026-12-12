@@ -84,7 +84,8 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
   --flip "KEY=VALUE[;KEY=VALUE]"
                     each scenario leg becomes A (as given) then B (these settings), B, A, A, B ... as stay legs
                     (2 x --rounds windows, default ABBA: a drift of the scene over the launch falls on both alike), summary.md's A/B table of the means a phase; --cpu defaults
-                    to FLIP_CPU there. e.g. perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"
+                    to FLIP_CPU there. HavokMultithread, PreloadMode and LoadTimeProbe re-enter for every sample
+                    in the same launch; startup-only switches require separate launches. e.g. perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"
   --normal-priority the game at normal priority (default below normal: tests/autopilot/drive.py BELOW_NORMAL, so the
                     desktop stays usable under a bench of thousands)
 
@@ -494,6 +495,38 @@ def wait_population(game: str, log: str, timeout: float, gate=None, want: int = 
     return 'no live enemy wave before the readiness deadline (--leg-timeout)'
 
 
+# Changing these requires a new physics world or a new mission load. Re-enter for A and B alike.
+REENTRY = {'LoadTimeProbe', 'PreloadMode', 'HavokMultithread'}
+FIXED = {'LivePerf', 'Debug', 'PerfProbe', 'FrameRateFlip', 'MaxFrameLatency', 'ShaderCacheKeyFix',
+         'TexturePool', 'Enabled', 'TestRangeContent', 'EDF41Content', 'EDF5CampaignContent'}
+
+
+def switch_names(settings: list[str]) -> set[str]:
+    return {s.partition('=')[0].strip().lower() for s in settings}
+
+
+def wait_ready(log: str, mark: tuple[int, int], gate, timeout: float) -> str | None:
+    """MissionMgr can say RUNNING before the player preload ends. Wait for its first world frame."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and gate.state == gate.OPEN:
+        if b'] LIVEPERF ready' in (run_log(log, mark) or b''):
+            return None
+        time.sleep(.25)
+    return 'no first world frame after preload (LIVEPERF ready)'
+
+
+def wait_havok(log: str, mark: tuple[int, int], enabled: str, gate) -> str | None:
+    """The last reset and (when enabled) a successful attachment after that reset, never the previous pool."""
+    deadline = time.monotonic() + RELOAD_TIMEOUT
+    while time.monotonic() < deadline and gate.state == gate.OPEN:
+        _, reset, tail = (run_log(log, mark) or b'').rpartition(b'HAVOKMT reset: requested=')
+        if reset and tail.startswith((enabled.encode() + b'\r', enabled.encode() + b'\n')):
+            if enabled == '0' or re.search(rb'HAVOKMT [1-9]\d* worker threads process', tail):
+                return None
+        time.sleep(.2)
+    return 'no fresh physics reset confirming HavokMultithread=' + enabled
+
+
 RELOADED = re.compile(rb'\] CONFIG reloaded')
 RELOAD_TIMEOUT = 15.0   # the plugin looks at the ini's write time once a second, once a frame (a bench's 3 a second)
 
@@ -800,10 +833,17 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                 marks['done'] = time.time()
                 continue
             entry += 1
+            reset_mark = log_mark(plugin_log(game)) if i else state['launch_mark']
             if i:
                 if leg['ini'] or legs[i - 1]['ini']:   # this leg's settings (or the launch's again) before its way in
+                    payload = drive.ini_text_with(state['ini'], tuple(leg['ini']))
                     with gate.writing():
-                        drive.replace_placed(game, INI_DEST, drive.ini_text_with(state['ini'], tuple(leg['ini'])))
+                        drive.replace_placed(game, INI_DEST, payload)
+                    if opts.get('flip'):
+                        why = wait_reload(plugin_log(game), reset_mark, RELOAD_TIMEOUT, gate)
+                        if why:
+                            marks['error'] = why
+                            return
                 seen = len(drive.rows(game))
                 # the range's files and the `next`, each checked and written under the run's gate: nothing after the
                 # run's quit (it would overwrite it) or once it puts things back (left behind) -- drive.Gate
@@ -815,6 +855,15 @@ def run_legs(game: str, legs: list[dict], plans: list, warms: list[float], diffi
                 drive.command(game, drive.next_command(mission, difficulties[i], opts['next_reboot']), gate)
             # in its mission once the mission runs (the loading over), every leg the same way: its warm-up from there
             why = wait_next(game, entry, seen, opts['leg_timeout'], mission, difficulties[i], gate)
+            if not why and not i:
+                state['live'] = b'] LIVEPERF armed' in (run_log(plugin_log(game), state['launch_mark']) or b'')
+            if not why and state.get('live'):
+                why = wait_ready(plugin_log(game), reset_mark, gate,
+                                 opts['leg_timeout'] - (time.monotonic() - began))
+            if not why and 'havokmultithread' in switch_names(opts.get('flip') or []):
+                import support_config
+                wanted = support_config.get(drive.ini_with(game, ()).decode('utf-8-sig'), 'HavokMultithread') or '1'
+                why = wait_havok(plugin_log(game), reset_mark, wanted, gate)
             if why:
                 marks['error'] = why
                 return
@@ -866,13 +915,20 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
     difficulties = [leg['difficulty'] if leg['difficulty'] is not None else opts['difficulty'] for leg in legs]
     legmarks: list[dict] = [{} for _ in legs]
     skipped: list = [[] for _ in legs]
-    launch_ini = ('Debug=1', 'PerfProbe=1', *opts['ini'])
+    launch_ini = ('Debug=1', 'PerfProbe=1', 'LivePerf=1', *opts['ini'])
     # the launch's ini (before drive.run places it, from the game's own): a later leg's ini= go over it
     state = {'gate': drive.Gate(), 'written': False, 'ini': drive.ini_with(game, launch_ini)}
+    if 'frameratecap' in switch_names(opts.get('flip') or []):
+        import support_config
+        initial = drive.ini_text_with(state['ini'], tuple(legs[0]['ini']))
+        cap = int(support_config.get(initial.decode('utf-8-sig'), 'FrameRateCap') or '170')
+        if cap not in (-1, 1) and cap < 61:
+            raise SystemExit('FrameRateCap=0 at launch installs no frame gate: start with --ini FrameRateCap=170')
     log = plugin_log(game)
     log_at = log_mark(log)
     clog = coop_log(game)
     clog_at = log_mark(clog)
+    state['launch_mark'] = log_at
     loaded = loaded_plugins(game, dll)
     kept = keep_symbols(dll, out)
     start = time.time()
@@ -1082,6 +1138,18 @@ def flip_legs(legs: list[dict], flip: list[str], rounds: int) -> list[dict]:
     """--flip: each leg as A, then 2 x `rounds` - 1 stay legs of it, B (`flip` over its ini=) and A in the order
     AB BA AB BA ...: a steady drift of the scene over the launch (the bench's wave thinning, the camera's view) weighs
     on A's and B's windows alike."""
+    names = switch_names(flip)
+    for setting in flip:
+        key, _, value = setting.partition('=')
+        if key.strip().lower() == 'frameratecap':
+            if not re.fullmatch(r'-?[0-9]{1,4}', value) or (int(value) not in (-1, 0, 1) and not 61 <= int(value) <= 1000):
+                raise SystemExit('FrameRateCap: use -1, 0, 1 or 61..1000')
+        if key.strip().lower() == 'havokmultithread' and value not in ('0', '1'):
+            raise SystemExit('HavokMultithread: use 0 or 1')
+    fixed = names & {key.lower() for key in FIXED}
+    if fixed:
+        raise SystemExit('needs a separate launch, cannot --flip: ' + ', '.join(sorted(fixed)))
+    stay = not names.intersection(key.lower() for key in REENTRY)
     out = []
     for leg in legs:
         base = leg['scenario'].replace(':', '_')
@@ -1094,7 +1162,7 @@ def flip_legs(legs: list[dict], flip: list[str], rounds: int) -> list[dict]:
                 out.append({**leg, 'variant': 'A', 'name': name})
                 continue
             out.append({'scenario': leg['scenario'], 'keys': [], 'warm': None, 'difficulty': leg['difficulty'],
-                        'ini': [*leg['ini'], *flip] if v == 'B' else list(leg['ini']), 'stay': True,
+                        'ini': [*leg['ini'], *flip] if v == 'B' else list(leg['ini']), 'stay': stay,
                         'variant': v, 'name': name})
     return out
 
@@ -1119,7 +1187,7 @@ def main(argv: list[str]) -> int:
     import perf_report
     drive.BELOW_NORMAL = not opts['normal_priority']
     if opts['restore']:
-        with gamelease.lease(game, 'perfrun --restore'):
+        with gamelease.lease(game, 'perfrun --restore'), drive.test_mount(game):
             if drive.game_pids():
                 raise SystemExit('the game is running: close it first')
             print('the range mission put back' if gen.restore_scenario(game) else 'no range mission kept to put back')
@@ -1131,7 +1199,7 @@ def main(argv: list[str]) -> int:
     stamp = time.strftime('%m%d-%H%M%S')
     if len(opts['legs']) > 1:
         out = os.path.abspath(opts['out'] or os.path.join(ROOT, 'tmp', 'perf', f'legs-{stamp}'))
-        with gamelease.lease(game, 'perfrun ' + ' '.join(argv)):
+        with gamelease.lease(game, 'perfrun ' + ' '.join(argv)), drive.test_mount(game):
             rc = multi_run(game, opts['legs'], out, opts['dll'], opts)
         dirs = [os.path.join(out, n) for n in leg_names(opts['legs'])]
         for d in dirs:
@@ -1153,7 +1221,7 @@ def main(argv: list[str]) -> int:
         print('saved in', out)
         return rc
     out = os.path.abspath(opts['out'] or os.path.join(ROOT, 'tmp', 'perf', f'{scenario.replace(":", "_")}-{stamp}'))
-    with gamelease.lease(game, 'perfrun ' + ' '.join(argv)):
+    with gamelease.lease(game, 'perfrun ' + ' '.join(argv)), drive.test_mount(game):
         if opts['ab']:
             why = ab_turrets(game, *opts['ab'])
             if why:

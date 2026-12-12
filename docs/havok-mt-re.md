@@ -243,7 +243,7 @@ modifier 在 `0x704F20` 经 `0xDD3E00` 注册，共三个：Havok 原版 FlipBac
 
 ## 12. 实现（`src/havok_mt.cpp`、`src/havok_mt_logic.h`）
 
-ini `HavokMultithread`（默认 1，实测见 §13；只在插件启动时读，改了要重启游戏）。为 0 时什么都不改，日志 `HAVOKMT off`。
+ini `HavokMultithread`（默认 1，实测见 §13；安装后每次原版物理复位时重新读取）。普通启动为 0 时什么都不改，日志 `HAVOKMT off`。开发测试 `LivePerf=1` 预装钩子，复位后按新值决定是否接队列。
 
 插件启动时（`src/plugin.cpp`，`InstallPhysics()` 之后）先核对，任何一项不符就一处不改、记一行 `HAVOKMT refused: …`：
 

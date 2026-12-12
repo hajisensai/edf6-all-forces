@@ -71,10 +71,15 @@ void OnMismatch(void* container,const char* what,const char* when) noexcept {
 // ---- 调用点 ----
 void WindowOpen(void* arg) noexcept {
     engine.stock.lock(arg);
-    ReadLayers();
     engine.Open();
-    // ini 热重载关掉 ObjectUpdateMT（启动时开着才装上）：这一窗全由游戏线程当场做，与原版同（perfrun 一次启动内 A/B）
+    // One decision for this complete update window. A worker fault stays latched in Engine::Open.
     if(!Cfg().objectUpdateMT)engine.open=false;
+    if(engine.open)ReadLayers();
+    static int last=-1;
+    if(last!=static_cast<int>(engine.open)) {
+        last=engine.open ? 1 : 0;
+        Log("OBJMT active=%d (update window)",last);
+    }
 }
 void WindowClose(void* arg) noexcept {
     engine.Close();
@@ -123,7 +128,7 @@ bool Verify() noexcept {
 }  // namespace
 
 bool InstallObjectUpdateMultithread() noexcept {
-    if(!Cfg().objectUpdateMT){Log("OBJMT off (ini ObjectUpdateMT=0)");return false;}
+    if(!Cfg().objectUpdateMT && !Cfg().livePerf){Log("OBJMT off (ini ObjectUpdateMT=0)");return false;}
     if(!Verify())return false;
     const DWORD cores=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     const unsigned workers=cores>1 ? (cores-1<Engine::kMaxThreads ? cores-1 : Engine::kMaxThreads) : 0;
@@ -155,7 +160,7 @@ bool InstallObjectUpdateMultithread() noexcept {
     const bool human=edf::RedirectCall(image+kRegisterHuman,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterContainer),changed);
     if(!insect || !human)Log("OBJMT: register call %s not redirected (stays synchronous)",!insect ? "InsectBase" : "HumanBase");
     installed=insect || human;
-    Log("OBJMT on: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
+    Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;
 }

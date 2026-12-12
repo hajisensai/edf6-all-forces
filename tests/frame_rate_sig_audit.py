@@ -355,7 +355,8 @@ check(img[0x1B9971:0x1B9974] == bytes.fromhex('488d0d') and rip(0x1B9971, 7) == 
 jr = consts['kLoadJobRead']
 check(img[jr:jr + 5] == arrays['kLoadJobReadSig'] and img[jr - 3:jr] == bytes.fromhex('418bc7') and img[jr + 5:jr + 9] == bytes.fromhex('85c00f8f'),
       'the job thread reads the count (lock xadd [rbp+34h],r15d) and skips its queue above 0')
-check('if(LoadingNow())return pacing::CountsToBoundary(' in src and 'if(!framerate::LoadingRuns(gate,n))return 0;' in src,
-      'while loading the gate counts first and waits to tick boundaries')
+check('if(LoadingNow() || cap==framerate::kOff)return pacing::CountsToBoundary(' in src and
+      'if(loading || cap==framerate::kOff)' in src and 'if(!framerate::LoadingRuns(gate,n))return 0;' in src,
+      'while loading or live-capped at stock cadence, count first and wait to tick boundaries')
 check(re.search(r'constexpr int kGuards=8;', src) and 'guards!=kGuards' in src, 'the gate needs all 8 guards')
 print(f'frame rate signatures: {checks} checks ok')

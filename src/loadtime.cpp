@@ -239,7 +239,7 @@ Process ReadProcess() noexcept {
 enum class Phase : unsigned char { idle,loading,watching };
 Phase phase=Phase::idle;
 LONGLONG releasedAt=0,startAt=0,preloadAt=0,pluginAt=0,watchFrom=0,lastFrame=0;
-bool fromRelease=false;
+bool fromRelease=false,livePending=false;
 unsigned loads=0;
 Process processAt;
 FirstFrames first;
@@ -303,6 +303,7 @@ bool Install() noexcept {
     const auto& c=Cfg();
     if(!c.enabled){Log("HOOK loadtime off (Enabled=0)");return false;}
     const bool fix=c.shaderCacheKeyFix && InstallKeyFix();
+    if(c.livePerf)Log("LIVEPERF armed");
     const bool workers=InstallProbe();  // NPC arms need the recursive load scopes even with timings off.
     const bool probe=workers && c.loadTimeProbe;
     Log("HOOK loadtime key fix=%d/4%s probe=%d%s",keyFix,c.shaderCacheKeyFix ? "" : " (ShaderCacheKeyFix=0)",probe ? 1 : 0,
@@ -310,8 +311,19 @@ bool Install() noexcept {
     return fix || workers;
 }
 
+bool SampleLoad() noexcept {
+    const bool enabled=Cfg().loadTimeProbe;
+    probing.store(enabled && weaponload::allSites.load(),std::memory_order_relaxed);
+    if(!enabled) {
+        phase=Phase::idle;
+        releasedAt=0;
+    }
+    return enabled;
+}
+
 void SceneReleased() noexcept {
-    if(!Cfg().loadTimeProbe)return;
+    livePending=false;
+    if(!SampleLoad())return;
     const LONGLONG now=Qpc();
     if(phase==Phase::watching)LogFirst(" cut=release");
     phase=Phase::idle;
@@ -320,7 +332,8 @@ void SceneReleased() noexcept {
 }
 
 void PreloadEntered() noexcept {
-    if(!Cfg().loadTimeProbe || phase==Phase::loading)return;
+    livePending=Cfg().livePerf;
+    if(phase==Phase::loading || !SampleLoad())return;
     const LONGLONG now=Qpc();
     if(phase==Phase::watching)LogFirst(" cut=preload");
     fromRelease=releasedAt!=0;
@@ -334,6 +347,12 @@ void PluginPhasesDone() noexcept {
 }
 
 void Frame() noexcept {
+    // MissionMgr already says running while the loading screen is up. This is the first
+    // actual world frame after preload, including when the timing probe itself is off.
+    if(livePending) {
+        livePending=false;
+        Log("LIVEPERF ready");
+    }
     if(phase==Phase::idle)return;
     const LONGLONG now=Qpc();
     if(phase==Phase::loading) {

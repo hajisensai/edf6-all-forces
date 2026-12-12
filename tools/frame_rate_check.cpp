@@ -33,6 +33,13 @@ void Expect(bool ok,const char* what,double a=0,double b=0) {
 }
 
 void CapSettings() {
+    constexpr u64 hz=10'000'000;
+    constexpr auto display=LimitFor(kRefresh,144,hz),off=LimitFor(kOff,0,hz),freeRun=LimitFor(kUnlimited,144,hz);
+    Expect(display.slots==kUnlimited && display.period==0 && display.vsync,"refresh paces without software slots");
+    Expect(off.slots==kOff && off.period==0 && off.vsync,"live off uses tick cadence with sync");
+    Expect(freeRun.slots==kUnlimited && freeRun.period==0 && !freeRun.vsync,"unlimited removes both limits");
+    Expect(LimitFor(120,144,hz).period==83334 && LimitFor(120,144,hz).vsync &&
+           !LimitFor(170,144,hz).vsync && !LimitFor(120,0,hz).vsync,"cap and display decide sync together");
     Expect(FixCap(0)==kOff,"0 is off");
     Expect(FixCap(-1)==kUnlimited,"-1 is no cap");
     Expect(FixCap(-2)==kOff && FixCap(-1000)==kOff,"under -1 is off");

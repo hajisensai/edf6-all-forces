@@ -129,7 +129,8 @@ void Flush() noexcept {
 
 // The cache lock: an invocation's start. Its frame (the hook's return slot) is the same for every later site of it.
 void* __fastcall LockHook(void* guard,void* mutex) {
-    if(!Live())return nextLock(guard,mutex);
+    // Only admit a new top-level sample when enabled. Never strand a partially timed call on reload.
+    if(!Live() || (!stack.depth && (!Cfg().debug || !Cfg().syncLoadProbe)))return nextLock(guard,mutex);
     const LONGLONG in=Qpc();
     Call* const c=stack.Begin(_AddressOfReturnAddress(),0);
     if(!c)return nextLock(guard,mutex);
@@ -194,7 +195,7 @@ void Install() noexcept {
     LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);
     tickMs=1000.0/static_cast<double>(hz.QuadPart);
     const Config& c=Cfg();
-    if(!c.debug || !c.syncLoadProbe)return;
+    if(!c.debug || (!c.syncLoadProbe && !c.livePerf))return;
     if(!perfprobe::FrameAnchored()) {
         Log("HOOK sync load probe NOT installed: no frame anchor (HOOK perf frame=0), so no game thread to time");
         return;
