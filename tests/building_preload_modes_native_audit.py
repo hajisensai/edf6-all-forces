@@ -123,6 +123,13 @@ assert data(0x1268F5, 39) == bytes.fromhex('f30f10bf9c010000' '0f57c0' '0f28f7' 
                                            'f30f11b79c010000'), 'HP = min(max(HP - damage, 0), +0x198)'
 assert call_at(0x126922) == 0x126EF0, 'then the decision'
 
+# The request passes the same copied init and transform to the delayed construction path.
+assert call_at(0x118D79) == 0x13C5D0 and call_at(0x1236B3) == 0x112010
+assert data(0x1236A4, 8) == bytes.fromhex('498d5020' '4d8b4060')
+assert call_at(0x112021) == 0x1112F0 and call_at(0x11134C) == 0x12C2C0
+assert call_at(0x12CC9D) == 0x11B1760 and call_at(0x12CCFB) == 0x11B18F0
+assert data(0x11B15D3, 4) == bytes.fromhex('4883c030')
+
 # --- The plugin
 rt = (ROOT / 'src' / 'building_structure_runtime.cpp').read_text(encoding='utf-8')
 for at, target, hook in ((0x157686, 0x151460, 'PreloadBodyModes'), (0x15797A, 0x156e40, 'PreloadBuildRecords'),
