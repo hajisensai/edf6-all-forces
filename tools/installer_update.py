@@ -43,6 +43,7 @@ LEGACY_SETUP_HASHES = frozenset({
     '17bff809cea5695fc0e8df350aa34a4b41e076b7f6856fb50ee65398cd116cfd',  # v0.8.0
     '05a422a2d0e812e5a35d0f748bc45b4b0dd1b9f9aaa74ea2edee600f9bcb1b20',  # v0.9.0
     'de3a52f892d6ffa82275767cf762b36a5fe33ef861ca7dac7e40c8173d13f400',  # nightly 4ecfa64
+    'c809def8bb77322076fc2fb8860b86088525d27623c2424fd771e18612bf7e32',  # nightly 53ebcc1
 })
 SPAN = 16 << 20             # merged byte ranges per request
 HEX = re.compile('[0-9a-f]{64}', re.ASCII)
