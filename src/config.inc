@@ -424,6 +424,7 @@
     float buildingBearingStrength=250.0f; // what a bearing contact carries per m^2 before a falling group's impact breaks it (building_structure_data.h ImpactLoad)
     float buildingCrushRatio=4.0f;  // an impact this many times what the struck part's contacts bear crushes the part itself
     float buildingShatterSpeed=6.0f; // shatter mode: a falling group landing faster than this (m/s) breaks into the native pieces at once
+    float buildingRubbleSeconds=15.0f; // seconds of uninterrupted rest before a rigid rubble group sinks (host decides)
     int buildingDebrisBudget=2500;  // the native debris pieces alive at which building parts wait a frame before shattering (0: no limit; the native caps itself at 4000)
     float buildingQuake=1.0f;       // strength of the screen shake when a big building group lands (0: none)
     bool edf41Sound=true;           // EDF4.1's weapon sound effects and voices added to EDF6's banks (edf41sound.cpp), from the game's start
@@ -1039,6 +1040,7 @@
     n.buildingBearingStrength=ReadFloat(L"BuildingBearingStrength",n.buildingBearingStrength);
     n.buildingCrushRatio=ReadFloat(L"BuildingCrushRatio",n.buildingCrushRatio);
     n.buildingShatterSpeed=ReadFloat(L"BuildingShatterSpeed",n.buildingShatterSpeed);
+    n.buildingRubbleSeconds=ReadFloat(L"BuildingRubbleSeconds",n.buildingRubbleSeconds);
     n.buildingDebrisBudget=ReadInt(L"BuildingDebrisBudget",static_cast<DWORD>(n.buildingDebrisBudget));
     n.buildingQuake=ReadFloat(L"BuildingQuake",n.buildingQuake);
     n.edf41Sound=ReadBool(L"Edf41Sound",n.edf41Sound);
@@ -1489,6 +1491,7 @@
     Fix("BuildingBearingStrength",n.buildingBearingStrength,1.0f,100000.0f);
     Fix("BuildingCrushRatio",n.buildingCrushRatio,1.0f,1000.0f);
     Fix("BuildingShatterSpeed",n.buildingShatterSpeed,0.0f,100.0f);
+    Fix("BuildingRubbleSeconds",n.buildingRubbleSeconds,0.0f,600.0f);
     n.buildingDebrisBudget=static_cast<int>(FixInt("BuildingDebrisBudget",n.buildingDebrisBudget,0,3900));
     Fix("BuildingQuake",n.buildingQuake,0.0f,4.0f);
     n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,31));

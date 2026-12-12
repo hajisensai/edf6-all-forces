@@ -500,6 +500,26 @@ void FrameBudget() {
 // 150 ms apart and the last release leaves nothing of the building standing. Every band must still go to the native
 // pieces, the lowest first, and the building is finished (its whole destruction, +0x188) only after the last of them;
 // finished at the last release, no band was ever broken.
+void SettledRubble() {
+    Body b{};
+    b.sleeping=true;b.centre={0,5,0};b.half={1,2,3};b.offset={0,1,0};b.angles={0.4f,0.1f,0.3f};
+    RubbleSink sink;
+    Check(!sink.Advance(100,b,0,2) && !sink.active,"no immediate sink");
+    Wake(b);
+    Check(!sink.Advance(2000,b,0,2) && !sink.resting,"losing support cancels the hold");
+    b.sleeping=true;
+    Check(!sink.Advance(2500,b,0,2) && !sink.Advance(4499,b,0,2) && !sink.active,"hold restarts after settling");
+    b.restingOn=42;
+    Check(!sink.Advance(4500,b,0,2) && sink.active && !b.restingOn,"support released before sinking");
+    Check(!sink.Advance(6000,b,0,2) && Near(b.centre.y,(sink.from+sink.to)*0.5f),"halfway on the game clock");
+    Check(sink.Advance(7500,b,0,2) && BoxCentre(b).y+Extent(b.half,b.angles).y<0,"rotated rubble fully submerged");
+    Check(sink.Advance(8000,b,0,2) && Near(b.centre.y,sink.to),"no further drift after retirement");
+    Check(!ChargesDurability(2,1) && ChargesDurability(3,1),"radius-only hits leave ordinary HP alone");
+    for(unsigned k=0;k<8;++k)
+        Check(ChargesDurability(2,k)==(k==2 || k==4 || k==5 || k==6),"native durability categories");
+    Check(!ChargesDurability(8,1) && !ChargesDurability(4,1),"forced collapse flags do not independently charge HP");
+}
+
 void ShatterBands() {
     ShatterClock bands[3];
     for(int b=0;b<3;++b)bands[b].Arm(1000+150*static_cast<std::uint64_t>(b),0.35f);
@@ -548,6 +568,7 @@ int main() {
     VisualContacts();
     Budget();
     FrameBudget();
+    SettledRubble();
     ShatterBands();
     return failures ? 1 : 0;
 }

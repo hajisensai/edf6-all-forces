@@ -571,6 +571,38 @@ std::size_t StepFrame(const std::vector<float>& distance2,std::size_t cursor,int
     return next;
 }
 
+// Use mission time, not wall time. A new impact during the rest period restarts the countdown.
+// Once the group leaves the supporting set, its trajectory is absolute (independent of frame rate).
+struct RubbleSink {
+    bool resting=false,active=false;
+    std::uint64_t since=0,start=0,lastSync=0;
+    float from=0,to=0;
+    static constexpr std::uint64_t kDuration=3000;
+    bool Advance(std::uint64_t now,Body& b,float floor,float holdSeconds) noexcept {
+        if(!active) {
+            if(!b.sleeping || !std::isfinite(floor) || !std::isfinite(holdSeconds)){resting=false;return false;}
+            if(!resting || now<since){resting=true;since=now;}
+            const auto hold=static_cast<std::uint64_t>(std::clamp(holdSeconds,0.f,600.f)*1000.f);
+            if(now-since<hold)return false;
+            start=since+hold;
+            from=b.centre.y;
+            const float top=BoxCentre(b).y+Extent(b.half,b.angles).y;
+            to=from-(std::max)(1.f,top-floor+1.f);
+            active=true;
+            b.restingOn=0;
+        }
+        b.sleeping=true;
+        const auto elapsed=now-(std::min)(start,now);
+        const float x=static_cast<float>((std::min)(elapsed,kDuration))/static_cast<float>(kDuration);
+        b.centre.y=from+(to-from)*x*x*(3.f-2.f*x);
+        return elapsed>=kDuration;
+    }
+};
+// Native durability and the decision to collapse are distinct (EDF+1267A0 / 126EF0).
+inline bool ChargesDurability(unsigned flags,unsigned objectClass) noexcept {
+    return (flags&1u)!=0 || ((1u<<(objectClass&31u))&0x74u)!=0;
+}
+
 // Shatter mode: when a falling group goes to the native pieces (building_motion_runtime.cpp DueShatters). It is due
 // `seconds` after it came loose, or at once on a landing harder than `hard`; it waits while there is no room for its
 // debris (it is never dropped) and is queued once. Until it has been handed over it still belongs to its building: the
@@ -589,6 +621,6 @@ struct ShatterClock {
     void Handed() noexcept { armed=queued=false; }
     bool Pending() const noexcept { return armed; }
 };
-// A building stays (is not destroyed whole) while a part of it stands or one of its groups still waits to shatter.
+// Do not finalize the building until all physical groups have shattered or retired.
 inline bool BuildingKept(bool standing,bool shatterPending) noexcept { return standing || shatterPending; }
 } // namespace buildingmotion

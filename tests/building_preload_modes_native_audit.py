@@ -136,7 +136,10 @@ for hook, phase in (('PreloadBodyModes', 'kRecords'), ('PreloadBuildRecords', 'k
 hit = re.search(r'void __fastcall PartHit\(.*?\n\}', rt, re.S).group(0)
 assert hit.index('firing->Charge();') < hit.index('image+kDecision'), 'PartHit charges the HP before it asks 0x126EF0'
 charge = re.search(r'void Charge\(\) \{(.*?)\n    \}', rt, re.S).group(1)
-assert '0x74u' in charge and 'flags&1u' in charge and '0x19c' in charge and '0x198' in charge, charge
+motion = (ROOT / 'src' / 'building_voxel_motion.h').read_text(encoding='utf-8')
+gate = re.search(r'bool ChargesDurability\(.*?\n\}', motion, re.S).group(0)
+assert '0x74u' in gate and 'flags&1u' in gate, gate
+assert 'ChargesDurability(flags,' in charge and '0x19c' in charge and '0x198' in charge, charge
 data_h = (ROOT / 'src' / 'building_structure_data.h').read_text(encoding='utf-8')
 assert re.search(r'return phase==PreloadPhase::kLayers \? authored : BodyMode\(authored,separate\);', data_h)
 print('building preload audit: records filed by the byte at 0x158D40 (1 +0x240, 3 +0x180, else +0xC0), layers read '
