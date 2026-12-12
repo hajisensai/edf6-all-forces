@@ -46,6 +46,25 @@ int main() {
         const float dx=target[0]-route.from[0],dz=target[2]-route.from[2],d=std::sqrt(dx*dx+dz*dz);
         check(std::fabs(dx/d-route.heading[0])<1e-3f && std::fabs(dz/d-route.heading[2])<1e-3f,"the heading is the line to the target");
     }
+    // With its journey (Reach::journey, 2026-12-12: 「凭空出现」) the entry is pushed along the same bearing out past the
+    // observer's draw distance where the square and the journey allow, never off its bearing; a short journey stops short;
+    // a corridor clear only near falls back to the nearest entry on that bearing (never a refusal by visibility).
+    {
+        Route nearest;check(AirRoute(area,stock,target,observer,preferred,150,0,clear,mapGround(area),nearest)==Refusal::none,"nearest");
+        const Reach far{stock.half,1000.0f,100000.0f};
+        check(AirRoute(area,far,target,observer,preferred,150,0,clear,mapGround(area),route)==Refusal::none,"pushed: planned");
+        const float along=FlatDistance(route.from,target),before=FlatDistance(nearest.from,target);
+        check(along>before && FlatDistance(route.from,observer)>=1000.0f-0.5f && route.beyond,"pushed out past the draw distance");
+        check(std::fabs(route.heading[0]-nearest.heading[0])<1e-4f && std::fabs(route.heading[2]-nearest.heading[2])<1e-4f,
+              "on the same bearing");
+        check(InSquare(route.from,stock.half),"still inside the physical square");
+        const Reach shortJourney{stock.half,100000.0f,before+50.0f};
+        check(AirRoute(area,shortJourney,target,observer,preferred,150,0,clear,mapGround(area),route)==Refusal::none &&
+              FlatDistance(route.from,target)<=before+50.0f+0.5f,"a short journey stops it short of the draw distance");
+        const auto nearOnly=[&](const float* from,const float*){return FlatDistance(from,target)<=before+1.0f;};
+        check(AirRoute(area,far,target,observer,preferred,150,0,nearOnly,mapGround(area),route)==Refusal::none &&
+              std::fabs(FlatDistance(route.from,target)-before)<1.0f,"a far corridor not clear: the nearest on the bearing");
+    }
     auto unknown=area;unknown.ground=false;
     check(AirRoute(unknown,stock,target,observer,preferred,150,0,clear,ground,route)==Refusal::noArea,"unknown map extent cannot spawn locally");
     auto blocked=[](const float*,const float*){return false;};

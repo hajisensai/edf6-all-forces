@@ -251,7 +251,89 @@ std::uint64_t __fastcall HqUpdate(unsigned char* self,void* ctx) {
     return result;
 }
 
-// The routine for `mode` in the module createCoRoutine looks routines up in, compiled there the first time.
+// HUiSlotSelect has two fixed arrays of four previews. Change only the number passed
+// to the game's saveslot%02d formatter, for all jobs (including delete, backups and
+// the title's preview requests). A partially installed set stays an identity mapping.
+SlotReload slots;
+int waitingPage=-1;  // script thread only, consumed by AF_ReloadSlots
+constexpr unsigned kSlotClose=0x7E2EB0,kPreviewAssign=0x943880,kPreviewCall=0x945739;
+constexpr unsigned kConfigPath=0x7BBCCA,kTrophyPath=0x7BFD13;
+constexpr int kWaitSlots=-2,kReloadSlots=-1;
+Pending slotRequest;
+void* nextSlots=nullptr;
+Keys slotKeys{};
+std::atomic<bool> selecting{false};
+int VisiblePage() noexcept { return selecting.load() ? slots.active.load() : -1; }
+
+constexpr unsigned kFormat=0x7BBBD0;
+template<int Offset>
+int __fastcall FormatSlot(char* dst,std::size_t size,const char* fmt,int row) noexcept {
+    using Format=int(__cdecl*)(char*,std::size_t,const char*,...);
+    const int disk=DiskSlot(slots.Page(Offset>=0),row);
+    const int n=reinterpret_cast<Format>(image+kFormat)(dst,size,fmt,disk);
+    if constexpr(Offset==0 || Offset==4) {
+        if(n==10)slots.Request(Offset,row);  // saveslotNN
+    }
+    return n;
+}
+// EDF+9456ED..945739: title result -> [loader+8A0] + 16*(group+job.row);
+// 943880 releases the old record even for a missing file (empty slot).
+void* __fastcall AssignPreview(unsigned char* dest,unsigned char* source) noexcept {
+    using Assign=void*(__fastcall*)(unsigned char*,unsigned char*);
+    void* const result=reinterpret_cast<Assign>(image+kPreviewAssign)(dest,source);
+    if(slots.reading.load()>=0) {
+        const unsigned char* const job=source-0xA8;
+        slots.Replace(Read<unsigned>(job,0x2C),Read<int>(job,0xA4),reinterpret_cast<std::uintptr_t>(dest));
+    }
+    return result;
+}
+bool SlotIdle(const unsigned char* self) noexcept {
+    return SlotsIdle(self[0x910],self[0x911],self[0x912],self[0x914]);
+}
+std::uint64_t __fastcall SlotUpdate(unsigned char* self,void* ctx) {
+    const auto input=reinterpret_cast<GetInputFn>(image+kGetInput);
+    const bool owned=selecting.load() && ctx && SlotIdle(self) && input(self,ctx);
+    const auto result=reinterpret_cast<UpdateFn>(nextSlots)(self,ctx);
+    const Keys keys=ReadKeys();
+    const int dir=Pressed(slotKeys,keys);
+    slotKeys=keys;
+    const int page=slots.active.load();
+    if(owned && page>=0 && dir && SlotIdle(self) && input(self,ctx) &&
+       Ask(slotRequest,(page+dir+kSlotPages)%kSlotPages)) {
+        // HUiSlotSelect cancel, 8C8D47..8C8D5B: close request AND start the close.
+        reinterpret_cast<CloseExitFn>(image+kCloseExit)(255);
+        reinterpret_cast<void(__fastcall*)(unsigned char*)>(image+kSlotClose)(self);
+    }
+    return result;
+}
+bool InstallSlots() noexcept {
+    constexpr unsigned sites[]={0x7BBCCA,0x7BC03A,0x7BC3AA,0x7BC71A,0x7BCA7A,0x7BCDDA,0x7BD13A,
+        0x7BE050,0x7BE507,0x7BEB10,0x7BF4EC,0x7BF877,0x7BFD13,0x7C1531,0x7C3BE2};
+    const unsigned char head[]={0x4C,0x89,0x44,0x24,0x18,0x4C,0x89,0x4C,0x24,0x20};
+    const unsigned char update[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
+    const unsigned char close[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xD9,0xFF,0x50,0x38};
+    const unsigned char assign[]={0x48,0x8D,0x93,0xA8,0x00,0x00,0x00,0xE8,0x42,0xE1,0xFF,0xFF};
+    if(!Matches(kSlotClose,close,sizeof(close)) || !Matches(kPreviewCall-7,assign,sizeof(assign)) ||
+       !Matches(kFormat,head,sizeof(head)) || !Matches(0x8CD850,update,sizeof(update)) ||
+       !Matches(0x17F1310,reinterpret_cast<const unsigned char*>("saveslot%02d"),13) ||
+       Read<void*>(image,0x1807518)!=image+0x8CD850)return false;
+    for(unsigned site:sites) {
+        if(image[site]!=0xE8 || image+site+5+Read<std::int32_t>(image,site+1)!=image+kFormat)return false;
+    }
+    bool changed=false;
+    if(!RedirectCall(image+kPreviewCall,image+kPreviewAssign,reinterpret_cast<void*>(&AssignPreview),changed))return false;
+    for(unsigned site:sites) {
+        auto hook=site==kConfigPath ? &FormatSlot<0> : site==kTrophyPath ? &FormatSlot<4> :
+                  (site==0x7BF4EC || site==0x7C1531) ? &FormatSlot<8> : &FormatSlot<-1>;
+        if(!RedirectCall(image+site,image+kFormat,reinterpret_cast<void*>(hook),changed))return false;
+    }
+    if(!armoryui::InstallSlotDraw(&VisiblePage) ||
+       !edf::ChainVtableSlot(reinterpret_cast<void**>(image+0x1807518),reinterpret_cast<void*>(&SlotUpdate),&nextSlots))return false;
+    slots.active.store(0);
+    return true;
+}
+
+// The routine for the requested screen in the main script module.
 bool EnsureRoutine(int mode,const char* decl) noexcept {
     __try {
         void* const ctx=reinterpret_cast<ActiveContextFn>(image+kActiveContext)();
@@ -272,7 +354,12 @@ bool EnsureRoutine(int mode,const char* decl) noexcept {
         const auto byDecl=reinterpret_cast<ByDeclFn>(modTable[kModByDecl]);
         if(byDecl(module,decl))return true;
         char code[256];
-        if(!Code(mode,code,sizeof(code)))return false;
+        if(mode==kWaitSlots) {
+            strcpy_s(code,"string AF_WaitSlots() { g_fade.Wait(); WaitSaveLoad(); return \"AF_ReloadSlots\"; }");
+        } else if(mode==kReloadSlots) {
+            strcpy_s(code,"string AF_ReloadSlots() { TitleLoadSaveData(false); WaitSaveLoad(); "
+                          "if(!IsCompleteSaveLoad()) return \"StartToTitle\"; return \"SlotSelect\"; }");
+        } else if(!Code(mode,code,sizeof(code)))return false;
         const int r=reinterpret_cast<CompileFn>(modTable[kModCompile])(module,"AllForcesPackSwitch",code,0,kAddToModule,nullptr);
         const bool ok=r>=0 && byDecl(module,decl);
         Log("PACKSWITCH %s compiled into the main script: %d (%s)",decl,r,ok ? "found" : "NOT found");
@@ -300,12 +387,49 @@ bool ReadDecl(const NativeWString* decl,wchar_t* out,std::size_t cap) noexcept {
     }
 }
 
+template<std::size_t N>
+void* StartRoutine(void* out,const wchar_t (&decl)[N]) {
+    static_assert(N>8);
+    NativeWString name{};
+    name.u.ptr=decl;
+    name.len=name.cap=N-1;
+    return nextCoRoutine(out,&name);
+}
+
 void* __fastcall CoRoutineHook(void* out,const NativeWString* decl) {
     wchar_t got[128]{};
     const bool haveDecl=ReadDecl(decl,got,std::size(got));
     const int dropped=mapAsk.exchange(-1);
     if(dropped>=0)Log("PACKSWITCH the world map's pack %d dropped: the HQ went on to a routine (%ls) first",dropped,
                       haveDecl ? got : L"-");
+    const int page=Take(slotRequest);
+    const bool opening=haveDecl && std::wcscmp(got,L"string SlotSelect()")==0;
+    const bool title=haveDecl && std::wcscmp(got,L"string StartToTitle()")==0;
+    selecting.store(false);
+    if(slots.reading.load()>=0) {
+        if(!slots.Finish(opening)) {
+            // A refused loader can leave the previous success flag and partial
+            // previews. Rebuild from the committed page through the normal title;
+            // do not let a mixed list open, including on a failed recovery.
+            Log("SAVES incomplete refresh (%X/%X), reloading the active page from title",
+                slots.requested.load(),slots.replaced.load());
+            slots.Begin(slots.active.load());
+            return StartRoutine(out,L"string StartToTitle()");
+        }
+        Log("SAVES page %d preview refreshed",slots.active.load()+1);
+    }
+    const int target=waitingPage;
+    waitingPage=-1;
+    if(target>=0 && haveDecl && std::wcscmp(got,L"string AF_ReloadSlots()")==0) {
+        slots.Begin(target);
+        return nextCoRoutine(out,decl);
+    }
+    if(page>=0 && title && Read<int>(image,0x20B39D8)==255 &&
+       EnsureRoutine(kReloadSlots,"string AF_ReloadSlots()") && EnsureRoutine(kWaitSlots,"string AF_WaitSlots()")) {
+        waitingPage=page;
+        return StartRoutine(out,L"string AF_WaitSlots()");
+    }
+    selecting.store(opening);
     const int mode=Take(pending);
     if(mode<0 || !haveDecl)return nextCoRoutine(out,decl);
     if(std::wcscmp(got,L"string StartToTitle()")!=0) {
@@ -381,6 +505,7 @@ bool InstallPackSwitch() noexcept {
         return false;
     }
     installed=true;
+    Log("HOOK in-game save slots: %s",InstallSlots() ? "16" : "REFUSED; original 4");
     Log("HOOK pack switch=1 (the HQ's Q / E, LB / RB: the previous / next mission pack; the world map's pack menu)");
     return true;
 }

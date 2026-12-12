@@ -264,3 +264,12 @@ CREATE TABLE IF NOT EXISTS report_messages (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS report_messages_r ON report_messages(report_id, id);
+
+CREATE TABLE IF NOT EXISTS mission_maps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  author TEXT NOT NULL,
+  site TEXT NOT NULL,
+  title TEXT NOT NULL,
+  plan TEXT NOT NULL,
+  at INTEGER NOT NULL
+);

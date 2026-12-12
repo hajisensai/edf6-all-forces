@@ -91,6 +91,7 @@ void Setup() {
 }
 int main() {
     using namespace crew;
+    i18n::Use(i18n::kSource);   // the checks read the Chinese source texts
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x20C0000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     Check(image!=nullptr,"private image");
     float poses[12][16]{};

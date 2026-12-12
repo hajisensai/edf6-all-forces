@@ -465,7 +465,7 @@ void AddItem(unsigned char* req) noexcept {
         Put<std::int32_t>(req,kReqCursor,0);
     }
     if(!ValidLocal(who) || !Installed(ClassOf(who)))return;
-    const wchar_t* label=hudtext::Tr(hudtext::Tx::outfit41Item,hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()));
+    const wchar_t* label=hudtext::Tr(hudtext::Tx::outfit41Item,hudtext::ColumnOf(TextLanguage()));
     // a copy of item 0 pushed as the game's loop pushes (game_dialog.h: grown when full, the size first), then relabelled
     unsigned char* item=gamedialog::PushCopyOf(ops,vec,0);
     edf::wstr::Assign(image,item+kItemText,label);

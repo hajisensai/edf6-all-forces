@@ -648,6 +648,144 @@ class DeveloperViewTests(unittest.TestCase):
         self.assertIn('client=', line)
 
 
+class WorkshopMapTests(unittest.TestCase):
+    @staticmethod
+    def plan() -> dict:
+        group = dict(side='npc', unit='AiArmySoldier_AF', pos=[20, 0, 0], at=6, count=5,
+                     radius=10, speed=1, gap=6, repeat=2, route=[[30, 0, 20], [30, 0, 70]])
+        enemy = dict(group, side='enemy', unit='giantant01', at=3, repeat=1, pos=[40, 0, 0])
+        return dict(v=1, title='Local', site='M045', player=[0, 0, 0], waves=[group, enemy])
+
+    def test_generated_timeline_and_independent_paths(self):
+        import mission_editor as editor
+        tree = {name: {'list': []} for name in ('routes', 'shapes', 'cameras', 'points')}
+        original = editor.codec.encode6(dict(tree, version=1))
+        script, data = editor.compile_plan(editor.gen.SITES[0], original, self.plan())
+        self.assertEqual(script.count('CreateFriendSquad('), 2)
+        self.assertEqual(script.count('CreateEnemyGroup('), 1)
+        self.assertEqual(script.count('Wait(3.0);'), 2)
+        self.assertLess(script.index('CreateEnemyGroup('), script.index('CreateFriendSquad('))
+        self.assertIn('SetAiRoute("AF_1_W0")', script)
+        self.assertIn('SetAiRoute("AF_0_W0")', script)
+        decoded, _ = editor.codec.decode6(data)
+        nodes = decoded['routes']['list'][0]['wps']
+        self.assertEqual([n['links'] for n in nodes], [[1], [0, 2], [1], [4], [3, 5], [4]])
+
+    def test_untrusted_plans_are_data_only(self):
+        import mission_editor as editor
+        for change in (dict(script='return'), dict(unit='../other'), dict(count=True),
+                       dict(pos=[float('nan'), 0, 0]), dict(repeat=5000)):
+            p = self.plan()
+            p['waves'][0].update(change)
+            with self.assertRaises(ValueError):
+                editor.validate(p)
+
+    def test_restore_interrupted_apply(self):
+        import mission_editor as editor
+        with tempfile.TemporaryDirectory() as folder:
+            live, backup = editor._destinations(folder)
+            live.mkdir(parents=True)
+            (live / editor.gen.MARKER).touch()
+            saved = dict.fromkeys(editor.FILES, b'original')
+            for name, data in saved.items():
+                (live / name).write_bytes(data)
+            target = dict(saved, **{'MISSION.AC': b'new'})
+            record = {'active': editor._hashes(saved),
+                      'pending': {'previous': editor._snapshot(saved), 'target': editor._hashes(target), 'first': True}}
+            editor.modfiles.save_json(str(backup), record)
+            (live / 'MISSION.AC').write_bytes(b'new')
+            (live / 'MISSION.JSON').write_bytes(b'external')
+            with self.assertRaises(ValueError):
+                editor.recover(folder)
+            self.assertEqual((live / 'MISSION.JSON').read_bytes(), b'external')
+            (live / 'MISSION.JSON').write_bytes(b'original')
+            editor.recover(folder)
+            self.assertEqual(editor._range(live), saved)
+            self.assertFalse(backup.exists())
+
+
+class WorkshopConfigTests(unittest.TestCase):
+    def setUp(self):
+        import launcher_config
+        self.editor = launcher_config
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.game = temp.name
+        self.plugins = Path(temp.name, 'Mods-AllForces', 'Plugins')
+        self.plugins.mkdir(parents=True)
+        self.ini = self.plugins / 'EDF6VehicleCrew.ini'
+        self.ini.write_bytes(b'[VehicleCrew]\r\nDebug=1\r\n')
+
+    def read(self):
+        return self.editor.edit(self.game, 'VehicleCrew', {}, '')
+
+    def save(self, before, changes):
+        return self.editor.edit(self.game, 'VehicleCrew', changes, before['revision'])
+
+    def test_preserves_legacy_bytes_sections_bom_and_inline_comments(self):
+        other = Path(self.game, 'Mods', 'Plugins', self.ini.name)
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b'vanilla')
+        initial = (b'\xef\xbb\xbf; \x98\xfc\r\n[VEHICLECrew]\r\n dEbug = 1   ; detail\r\n'
+                   b'SupportDisabled=HELI ; FIGHTER\r\nSupportPlatoonWeapons=rifle;rocket;sniper\r\n'
+                   b'[Other]\r\nDebug=1')
+        self.ini.write_bytes(initial)
+        before = self.read()
+        entries = {item['name']: item for item in before['items']}
+        self.assertIn('2', entries['Debug']['choices'])
+        self.assertEqual(entries['SupportDisabled']['value'], 'HELI ; FIGHTER')
+        self.assertEqual(entries['SupportPlatoonWeapons']['value'], 'rifle;rocket;sniper')
+        self.save(before, {'Debug': '2', 'SupportDisabled': 'SQUAD', 'SupportAircraftCount_FIGHTER': '4'})
+        expected = initial.replace(b'1   ; detail', b'2   ; detail').replace(b'HELI ; FIGHTER', b'SQUAD')
+        self.assertEqual(self.ini.read_bytes(), expected.replace(b'[Other]', b'SupportAircraftCount_FIGHTER=4\r\n[Other]'))
+        self.assertEqual(Path(str(self.ini) + '.bak').read_bytes(), initial)
+        self.assertEqual(other.read_bytes(), b'vanilla')
+
+    def test_validates_before_write_and_rejects_external_changes(self):
+        old = self.read()
+        raw = self.ini.read_bytes()
+        for key, value in [('Debug', '3'), ('SupportPtStart', '1\nDebug=2'), ('FrameRateCap', '2'),
+                           ('ViewDistance', '50'), ('TestRangeContent', '96'), ('SupportPtScale', 'nan'),
+                           ('SupportAircraftCount_HELI', '0x5'), ('SupportAircraftCount_HELI', '9'),
+                           ('SupportCrewColour', 'ABC'), ('SupportPreset_SQUAD', 'rifle*13'),
+                           ('SupportVehicle_FIGHTER', 'invalid'), ('Unknown', '1')]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                self.save(old, {'CommanderMode': '1', key: value})
+            self.assertEqual(self.ini.read_bytes(), raw)
+        self.assertFalse(Path(str(self.ini) + '.bak').exists())
+        self.ini.write_bytes(raw + b'; changed externally\n')
+        with self.assertRaises(ValueError):
+            self.save(old, {'Debug': '0'})
+        self.assertEqual(self.ini.read_bytes(), raw + b'; changed externally\n')
+
+    def test_dynamic_rows_alias_and_utf16(self):
+        self.ini.write_bytes('[VehicleCrew]\r\nSazabiSwitchKey=0x30\r\nSupportPreset_SQUAD=rifle;sniper'.encode('utf-16'))
+        before = self.read()
+        alias = next(k.name for k in self.editor.ck.KEYS if k.old == 'SazabiSwitchKey')
+        items = {k['name']: k for k in before['items']}
+        self.assertEqual(items[alias]['value'], '0x30')
+        self.assertEqual(items['SupportPreset_SQUAD']['value'], 'rifle;sniper')
+        result = self.save(before, {'SupportPreset_SQUAD': 'rifle*4', 'SupportCrewColour_FIGHTER': 'ff9900:X'})
+        changed = {k['name']: k['value'] for k in result['items']}
+        self.assertEqual(changed['SupportCrewColour_FIGHTER'].upper(), 'FF9900')
+        self.assertNotIn(';sniper', self.ini.read_bytes().decode('utf-16'))
+        self.assertNotEqual(result['revision'], before['revision'])
+
+    def test_frozen_turret_schema_and_defaults(self):
+        shipped = Path(self.game, 'plugin', 'EDF6AutoTurret.ini')
+        shipped.parent.mkdir()
+        shipped.write_text('[AutoTurret]\nDebug=0\nTrackRange=0.75\n', encoding='utf-8')
+        ini = self.plugins / shipped.name
+        ini.write_bytes(b'[AutoTurret]\nDebug=1\n')
+        with patch.object(sys, '_MEIPASS', self.game, create=True):
+            current = self.editor.edit(self.game, 'AutoTurret', {}, '')
+            self.assertEqual([e['value'] for e in current['items']], ['1', '0.75'])
+            with self.assertRaises(ValueError):
+                self.editor.edit(self.game, 'AutoTurret', {'Debug': '2'}, current['revision'])
+            self.editor.edit(self.game, 'AutoTurret', {'TrackRange': '0.5'}, current['revision'])
+        self.assertEqual(ini.read_bytes(), b'[AutoTurret]\nDebug=1\nTrackRange=0.5\n')
+
+
 class WindowPieceTests(unittest.TestCase):
     def test_webview2_version(self) -> None:
         self.assertIsNone(installer_ui.webview2_version(lambda hive, path: None))

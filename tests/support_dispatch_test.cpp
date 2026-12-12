@@ -401,6 +401,23 @@ bool DeleteSupportSoldier(const ObjRef& ref) noexcept {
     }
     return true;
 }
+// support_arrival.cpp: the arrivals as they are seen (no sky over these tests' maps: ground vehicles driven in; the drill
+// transport bored out and settled at once; a withdrawn hull out of sight at once, its sink done).
+int arrivalDrops=0,arrivalEmerges=0,arrivalSinks=0;
+bool SupportHeavyChuteReady() noexcept {return true;}
+bool ArrivalSkyClear(const float*) noexcept {return false;}
+bool ArrivalCloudAt(const float*) noexcept {return false;}
+bool ArrivalDropBegin(unsigned char*,float,float,float,const float*) noexcept {++arrivalDrops;return true;}
+void ArrivalEmergeBegin(unsigned char*) noexcept {++arrivalEmerges;}
+bool ArrivalSinkBegin(unsigned char*) noexcept {++arrivalSinks;return true;}
+bool ArrivalSinking(const void*) noexcept {return arrivalSinks>0;}
+bool ArrivalSunk(const void*) noexcept {return arrivalSinks>0;}
+void ArrivalForget(const void*) noexcept {}
+bool ArrivalSettled(const void*) noexcept {return true;}
+bool ArrivalOutOfSight(const float*,float) noexcept {return true;}
+bool ArrivalWithdrawPoint(const float*,float*) noexcept {return false;}
+void ArrivalTick() noexcept {}
+void ResetArrivals() noexcept {}
 int registered=0;bool registerSupportOk=true;
 bool RegisterSupportObject(const void*,const unsigned char*) noexcept {++registered;if(!seatNow)++registeredBeforeSeat;return registerSupportOk;}
 bool SupportVehicleReady(SupportVehicleKind,SupportCrewMode) noexcept {return true;}
@@ -527,6 +544,7 @@ static void TestIniPath(wchar_t (&path)[MAX_PATH],const wchar_t* stem) {
 }
 int RunSupportDispatch() {
     using namespace crew;
+    i18n::Use(i18n::kSource);   // the checks read the Chinese source texts
     int checks=0;const auto check=[&](bool condition,const char* why){++checks;if(!condition){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}};
     float target[3]={0,0,0};wchar_t note[128];
     airSortie=static_cast<int>(SortiePass::gunRun);
@@ -1698,6 +1716,7 @@ int RunSupportDispatch() {
     // entry, where its driver and the hull are deleted (never the soldiers it delivered).
     {
         ResetSupportDispatch();made=deleted=followed=delivered=boardRequests=unseated=0;resourceCount=0;drillSpawns=0;
+        arrivalEmerges=arrivalSinks=0;const int seatsBefore=seatNow;
         fixtureMs+=40000;routeResult=npc::navigation::Result::moving;
         check(SupportCallAt(AirCount()+1,target,note,128),"a platoon underground: taken");
         SupportDispatchTick();
@@ -1711,7 +1730,10 @@ int RunSupportDispatch() {
         float most=0;
         for(unsigned i=1;i<14;++i)most=std::fmax(most,support::FlatDistance(d.plan.units[i].matrix+12,d.plan.units[0].matrix+12));
         check(most<20.0f,"its thirteen gather on both sides of it (not a 27 m file)");
-        check(d.assigned && boardRequests==1 && !d.started,"all thirteen asked aboard at once; not off before they are seated");
+        // 2026-12-12 (the user: 「乘员改用 NpcSeatCrewNow 直接坐进车里出场」): all thirteen seated in it as it is made, its
+        // boring out of the ground begun (support_arrival.h); nobody asked to walk aboard.
+        check(d.assigned && boardRequests==0 && seatNow==seatsBefore+1 && arrivalEmerges==1,
+              "all thirteen seated in it at once (NpcSeatCrewNow), its boring out begun; none asked aboard");
         const SupportPlan drillPlan=d.plan;
         check(Validate(drillPlan),"a peer validates the drill transport's plan underground");
         {
@@ -1743,13 +1765,18 @@ int RunSupportDispatch() {
         // The delivery's end (transport.cpp EndTrip -> SupportWithdrawVehicle): they got off, it drives back to its entry.
         for(unsigned i=1;i<13;++i)Put<const void*>(SeatAt(v,i),kSeatRider,nullptr);
         check(SupportWithdrawVehicle(v) && d.withdrawing,"it goes back");
+        // It drives to its way out (ArrivalWithdrawPoint: none found in this fixture, so where it stands), bores down
+        // there (ArrivalSinkBegin), and once sunk its driver and then the hull are deleted.
         routeResult=npc::navigation::Result::moving;vehiclePosts=0;
         fixtureMs+=16;SupportDispatchTick();
-        check(d.withdrawing && vehiclePosts==1 && !std::memcmp(routeTo,d.plan.units[0].matrix+12,12) &&
-              routeRadius==VehicleRouteProfile(kSupportDrillTransport).radius,"driven back to the entry it came in at, on its own profile");
+        check(d.withdrawing && d.exitChosen && vehiclePosts==1 && !std::memcmp(routeTo,d.exitAt,12) &&
+              !std::memcmp(d.exitAt,v+kPosition,12) && routeRadius==VehicleRouteProfile(kSupportDrillTransport).radius && !arrivalSinks,
+              "driven to its way out, on its own profile; not boring down yet");
         routeResult=npc::navigation::Result::arrived;deleted=0;
         fixtureMs+=16;SupportDispatchTick();
-        check(deleted==1 && d.withdrawing,"out at its entry: its driver deleted");
+        check(arrivalSinks==1 && deleted==0 && d.withdrawing,"there: it bores down, nobody deleted yet");
+        fixtureMs+=16;SupportDispatchTick();
+        check(deleted==1 && d.withdrawing,"sunk: its driver deleted");
         fixtureMs+=16;SupportDispatchTick();
         check(deleted==2 && !d.withdrawing,"then the drill transport");
         routeResult=npc::navigation::Result::pending;

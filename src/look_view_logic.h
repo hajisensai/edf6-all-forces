@@ -4,6 +4,8 @@
 #include "armory_look_logic.h"
 #include "armory_nav.h"
 #include "preview_camera.h"
+#include "hudtext.h"
+#include "i18n.h"
 
 namespace crew::armory::lookview {
 namespace nav=crew::armory::nav;
@@ -175,10 +177,10 @@ public:
             b.Say(edit_->ClassName(i),(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(cur),Align::centre,cur,r.W()-10);
         }
         skin::Pill(&b.quads,geo::kModeWeapons,false,false,hoverKnown_ && geo::kModeWeapons.Contains(hoverX_,hoverY_));
-        b.Say(L"\x6B66\x5668\x88C5\x5907",(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+9,19,
+        b.Say(EDF_TR(L"武器装备"),(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+9,19,
               skin::TextOn(false),Align::centre,false,geo::kModeWeapons.W()-10);
         skin::Pill(&b.quads,geo::kModeLook,true,true,hoverKnown_ && geo::kModeLook.Contains(hoverX_,hoverY_));
-        b.Say(L"\x5916\x89C2\x4E0E\x914D\x8272",(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
+        b.Say(EDF_TR(L"外观与配色"),(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
               skin::TextOn(true),Align::centre,true,geo::kModeLook.W()-10);
 
         skin::Rect hole{};
@@ -200,13 +202,13 @@ public:
         const wchar_t* caption=!preview_ ? t->previewOff : shown ? edit_->ClassName(cls_) : t->previewOther;
         b.Say(caption,x,geo::kView3D.y0+12,22,shown ? skin::kText : skin::kTextDim,Align::left,shown,w);
         if(shown){
-            static constexpr const wchar_t* kCamNames[rp::kCameraPresetCount]={
-                L"\x81EA\x7531",L"\x6B63\x9762",L"\x4FA7\x9762",L"\x4FEF\x89C6",L"\x7279\x5199"};
+            static constexpr hudtext::Tx kCamNames[rp::kCameraPresetCount]={hudtext::Tx::spCamFree,hudtext::Tx::spCamFront,
+                hudtext::Tx::spCamSide,hudtext::Tx::spCamTop,hudtext::Tx::spCamClose};
             for(int c=0;c<rp::kCameraPresetCount;++c){
                 const skin::Rect r=geo::CamBtn(c);
                 const bool on=c==camPreset_;
                 skin::Pill(&b.quads,r,on,on,hoverKnown_ && r.Contains(hoverX_,hoverY_));
-                b.Say(kCamNames[c],(r.x0+r.x1)*0.5f,r.y0+7,16,skin::TextOn(on),Align::centre,on,r.W()-8);
+                b.Say(hudtext::Tr(kCamNames[c]),(r.x0+r.x1)*0.5f,r.y0+7,16,skin::TextOn(on),Align::centre,on,r.W()-8);
             }
         }
         for(int r=0;r<edit_->Rows(cls_);++r)DrawSection(b,*t,r);

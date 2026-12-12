@@ -2,6 +2,9 @@
 // (support_points_logic.h: EDF.dll 0x693EAC..0x693F1E), kept by the host and shared with its team's guests
 // (support_points_net.h: the SPTS channel). Offline this machine is its own host.
 #include "support_points.h"
+#include "support_firepower.h"
+#include "host_settings.h"
+#include "pvp.h"
 #include "support_points_logic.h"
 #include "support_points_net.h"
 #include "objref.h"
@@ -172,8 +175,20 @@ plugin_net::Channel SupportPointsNetChannel() noexcept {
 }
 
 void SupportPointsReset() noexcept {
-    pools.Start(Settings());
-    mirror.Start(Settings(),plugin_net::NewOrigin());
+    auto initial=Settings();
+    PvpStatus pvp{};
+    if(CommanderModeInEffect() && Cfg().commanderAdaptivePt && !(ReadPvpStatus(&pvp) && pvp.enabled)) {
+        std::int32_t difficulty=-1;
+        float progress=0.0f;
+        int level=-1;
+        if(SupportMissionLevel(difficulty,progress,level)) {
+            initial.start=support_points::CommanderStart(initial.start,difficulty,progress,level);
+            Log("SUPPORT PT commander: difficulty=%d progress=%.3f level=%d base=%d before cap=%d",
+                difficulty,progress,level,Cfg().supportPtStart,initial.start);
+        } else Log("SUPPORT PT commander: mission level unavailable, using SupportPtStart");
+    }
+    pools.Start(initial);
+    mirror.Start(initial,plugin_net::NewOrigin());
     for(Guest& g:guests)g=Guest{};
     ledger.Clear();held=Held{};netLogs=0;
     guest=IsGuest();stateDirty=true;stateAt=0;

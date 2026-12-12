@@ -5,15 +5,16 @@
 #include <cwctype>
 #include <iterator>
 #include <new>
+#include "i18n.h"
 
 namespace crew {
 void Log(const char* fmt,...) noexcept;
 namespace {
 struct WeaponName { SupportWeapon weapon; const wchar_t* name; const wchar_t* label; };
 constexpr WeaponName kWeaponNames[]={
-    {SupportWeapon::rifle,L"rifle",L"步枪"},{SupportWeapon::flame,L"flame",L"火焰"},
-    {SupportWeapon::rocket,L"rocket",L"火箭"},{SupportWeapon::shotgun,L"shotgun",L"霰弹"},
-    {SupportWeapon::sniper,L"sniper",L"狙击"},
+    {SupportWeapon::rifle,L"rifle",N_(L"步枪")},{SupportWeapon::flame,L"flame",N_(L"火焰")},
+    {SupportWeapon::rocket,L"rocket",N_(L"火箭")},{SupportWeapon::shotgun,L"shotgun",N_(L"霰弹")},
+    {SupportWeapon::sniper,L"sniper",N_(L"狙击")},
 };
 // The ini names only the Rangers (support_call.h kSupportRangerWeaponCount): the other kinds come in a composed load.
 static_assert(sizeof(kWeaponNames)/sizeof(kWeaponNames[0])==static_cast<std::size_t>(kSupportRangerWeaponCount));
@@ -39,8 +40,14 @@ template<class Each> bool Tokens(const wchar_t* text,Each each) noexcept {
 }
 void Problem(SupportConfig& c,const wchar_t* key,const wchar_t* value,const wchar_t* fallback) noexcept {
     const std::size_t used=std::wcslen(c.problems);
-    if(used+4>=std::size(c.problems))return;
-    _snwprintf_s(c.problems+used,std::size(c.problems)-used,_TRUNCATE,L"%ls%ls=%ls 无效，改用 %ls",used ? L"；" : L"",key,value,fallback);
+    if(used+1>=std::size(c.problems))return;
+    const int written=_snwprintf_s(c.problems+used,std::size(c.problems)-used,_TRUNCATE,EDF_TR(L"%ls%ls=%ls 无效，改用 %ls"),used ? EDF_TR(L"；") : L"",key,value,fallback);
+    if(written<0) {
+        // Make the bounded summary's truncation visible, without splitting a UTF-16 pair.
+        std::size_t end=std::size(c.problems)-2;
+        if(c.problems[end-1]>=0xd800 && c.problems[end-1]<=0xdbff)--end;
+        c.problems[end]=L'…';c.problems[end+1]=0;
+    }
 }
 void ReadWeapon(SupportIniRead read,void* context,SupportConfig& c,const wchar_t* key,SupportWeapon& out) noexcept {
     wchar_t text[64]{};
@@ -65,7 +72,7 @@ const wchar_t* SupportWeaponName(SupportWeapon weapon) noexcept {
 }
 const wchar_t* SupportWeaponLabel(SupportWeapon weapon) noexcept {
     const auto i=static_cast<int>(weapon);
-    return i>=0 && i<kSupportRangerWeaponCount ? kWeaponNames[i].label : L"步枪";
+    return i>=0 && i<kSupportRangerWeaponCount ? i18n::Tr(kWeaponNames[i].label) : EDF_TR(L"步枪");
 }
 
 static int KeyIndexOf(SupportKeyOf keyOf,int units,const wchar_t* key) noexcept {
@@ -90,8 +97,8 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
             }
             disabled|=std::uint64_t{1}<<i;return true;
         });
-        if(!lengthOk)Problem(c,L"SupportDisabled",L"(过长的单位名)",L"按已识别的停用");
-        else if(bad)Problem(c,L"SupportDisabled",unknown,L"忽略这些未知单位");
+        if(!lengthOk)Problem(c,L"SupportDisabled",EDF_TR(L"(过长的单位名)"),EDF_TR(L"按已识别的停用"));
+        else if(bad)Problem(c,L"SupportDisabled",unknown,EDF_TR(L"忽略这些未知单位"));
         c.disabled=disabled;
     }
     ReadWeapon(read,context,c,L"SupportSquadWeapon",c.squad);
@@ -108,7 +115,7 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         if(valid && n==3)for(int i=0;i<3;++i)c.platoon[i]=three[i];
         else if(n || !valid) {
             wchar_t fallback[64];
-            _snwprintf_s(fallback,_TRUNCATE,L"%ls,%ls,%ls（需正好三个）",SupportWeaponName(c.platoon[0]),
+            _snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"%ls,%ls,%ls（需正好三个）"),SupportWeaponName(c.platoon[0]),
                          SupportWeaponName(c.platoon[1]),SupportWeaponName(c.platoon[2]));
             Problem(c,L"SupportPlatoonWeapons",text,fallback);
         }
@@ -126,7 +133,7 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         while(end && *end && std::iswspace(*end))++end;
         if(end && !*end && end!=value && n>=0 && n<=kSupportAircraftMost)c.aircraft[i]=static_cast<std::uint8_t>(n);
         else {
-            wchar_t fallback[48];_snwprintf_s(fallback,_TRUNCATE,L"默认数量（允许 0-%d）",kSupportAircraftMost);
+            wchar_t fallback[48];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"默认数量（允许 0-%d）"),kSupportAircraftMost);
             Problem(c,key,value,fallback);
         }
     }
@@ -138,7 +145,7 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         _snwprintf_s(key,_TRUNCATE,L"SupportPreset_%ls",unit);
         if(!read(context,key,text,std::size(text)))continue;
         if(!ParseSupportPreset(text,seatsOf ? seatsOf(i) : kSupportLoadoutMost,&c.preset[i],why,std::size(why))) {
-            wchar_t fallback[128];_snwprintf_s(fallback,_TRUNCATE,L"该单位自己的兵员（%ls）",why);
+            wchar_t fallback[128];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"该单位自己的兵员（%ls）"),why);
             Problem(c,key,text,fallback);
         }
     }
@@ -150,7 +157,7 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         _snwprintf_s(key,_TRUNCATE,L"SupportVehicle_%ls",unit);
         if(!read(context,key,text,std::size(text)))continue;
         if(!ParseVehicleLoadout(text,VehicleBodyOfKey(unit),&c.vehicle[i],why,std::size(why))) {
-            wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,L"原版挂载（%ls）",why);
+            wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"原版挂载（%ls）"),why);
             Problem(c,key,text,fallback);
         }
     }
@@ -160,7 +167,7 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         _snwprintf_s(key,_TRUNCATE,L"SupportVehicle_%ls",kPlayerVehicles[i].key);
         if(!read(context,key,text,std::size(text)))continue;
         if(!ParseVehicleLoadout(text,kPlayerVehicles[i].body,&c.playerVehicle[i],why,std::size(why))) {
-            wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,L"原版挂载（%ls）",why);
+            wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"原版挂载（%ls）"),why);
             Problem(c,key,text,fallback);
         }
     }
@@ -169,10 +176,10 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         if(!read(context,key,text,std::size(text)))return;
         wchar_t why[160];
         if(!ParseCrewColour(text,&out,why,std::size(why))) {
-            wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,L"默认乘员颜色（%ls）",why);
+            wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"默认乘员颜色（%ls）"),why);
             Problem(c,key,text,fallback);
         } else if(crewless && out.set) {
-            out=CrewColour{};Problem(c,key,text,L"原色（该单位没有乘员，只有小队）");
+            out=CrewColour{};Problem(c,key,text,EDF_TR(L"原色（该单位没有乘员，只有小队）"));
         }
     };
     readCrew(L"SupportCrewColour",c.crewDefault,false);
@@ -202,7 +209,7 @@ void LoadSupportConfig(const wchar_t* iniPath) noexcept {
     IniFile ini{iniPath};
     auto* next=new(std::nothrow) SupportConfig(ParseSupportConfig(&ReadIni,&ini,&SupportCallKey,SupportCallCount(),&SupportCallSeats));
     if(!next)return;
-    char problems[1024]{};   // UTF-8 of SupportConfig::problems (256 wide, up to 3 bytes each)
+    char problems[3*std::size(next->problems)]{};   // UTF-8: up to three bytes per UTF-16 code unit
     if(next->problems[0])WideCharToMultiByte(CP_UTF8,0,next->problems,-1,problems,sizeof(problems),nullptr,nullptr);
     int presets=0,looks=0,vehicles=0;
     for(const auto& p:next->preset) {

@@ -17,6 +17,10 @@ void Check(bool ok,const char* what) {
 
 int main() {
     using namespace crew::support_points;
+    Check(CommanderStart(6000,0,0,2)==4572,"early Easy");
+    Check(CommanderStart(6000,4,1,99)==11964,"late Inferno");
+    Check(CommanderStart(6000,4,0.9f,99)>CommanderStart(6000,4,0.8f,99),"still grows after cap plateau");
+    Check(CommanderStart(0,4,1,99)==0 && CommanderStart(6000,-1,0,-1)==6000,"zero or unknown");
     // A frame's points: whole ones (cvttss2si truncates), the stock cut past 1500.
     Check(FramePoints(100.9f,0.0f)==100,"a rise is taken in whole points, truncated");
     Check(FramePoints(1500.0f,0.0f)==1500,"1500 is taken whole (jbe)");

@@ -76,7 +76,7 @@
     int vehicleHudCount=6;          // ...over at most this many of them (nearest first)
     float vehicleHudRange=500.0f;   // ...within this many metres of the player
     float hudScale=1.0f;            // every HUD the plugin draws, times this on top of the screen's own scale (src/hudscale.h)
-    int hudLanguage=0;              // the HUD's words: 0 the game's text language, else hudtext::Setting (en, zh-CN, zh-TW, ja)
+    int language=0;                 // the plugin's words: 0 the game's text language, else an i18n/languages.json index + 1 (src/i18n_lang.h)
     bool worldText3D=true;          // the HUD's labels of things in the world stand in it (hologram-like 3D text), else flat (hud.cpp WorldLabel)
     bool carrierLaser=true;         // with a submarine carrier out, the e508 teleportation ships charge and fire a portal laser (carrierlaser.cpp)
     float carrierLaserDamage=2500.0f; // the main beam's damage
@@ -261,6 +261,16 @@
                                     // (with GpuFxNative 1 / 3)
     bool gpuFxTrails=true;          // ...the efs renderer's trails (ExtLine / LocusExtendLine / EmittingExtendLine: smoke trails,
                                     // tracers) drawn by the GPU renderer with the stock trail shaders, batched (with GpuFxNative 1 / 2)
+    bool continuousLaser=true;      // Render sustained attack lasers as a continuous beam anchored to the current emitter. Visual only.
+    bool gpuFxAir=true;             // ...the GPU smoke, dust and clouds pushed by what moves through them (gpufx_air.h: soldiers, vehicles,
+                                    // creatures, jets' wing vortices, helicopters' downwash; blasts' shock waves); local visuals only
+    bool gpuFxHeatHaze=true;        // ...the heat haze (gpufx_heat.h): the scene bent over hot exhaust (plume_heat.cpp) and over a jet-heated
+                                    // surface (GpuFxQueueJetWash), by temperature, hidden behind what stands in front, fading with distance
+    bool gpuFxWorld=true;           // ...the world clouds (gpufx_world.h): high cloud banks, low valley fog and city haze, the distant
+                                    // aerial perspective; by the map's preset (an unknown map: the general one), GPU particles stirred like the smoke
+    float gpuFxCloudDensity=1.0f;   // the world clouds' amount over the map's preset (0 none)
+    float gpuFxFogDensity=1.0f;     // the valley fog and city haze over the map's preset (0 none)
+    float gpuFxHaze=1.0f;           // the distant aerial perspective over the map's preset (0 none)
     bool gpuFxProbe=false;          // ...render state, matrices, light block and stock particle state to the log
     int devFrameCap=0;              // with debug: the main loop held to at most this many frames a second (0 off; perf_probe.cpp):
                                     // test runs not about the frame rate
@@ -404,6 +414,11 @@
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
     int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
+    bool plumeHeat=true;            // exhaust plumes heat what they strike by throttle and nozzle size (plume_heat.cpp): dust, glow, scorch, damage; read live
+    bool plumeMelt=true;            // the plumes' heat and pressure really remove ground and building faces (TerrainMeltAt, the quiet building blast); host-only online
+    float plumeHeatScale=4.0f;      // the game's multiplier on the plume's heat transfer to a face (1: the real impinging jet's)
+    float plumeMeltScale=1.0f;      // the multiplier on the volume a plume removes (heat past the removal temperature, the pressure's erosion)
+    float plumeDamageScale=1.0f;    // the multiplier on the plume's heat damage to the things in its impact (1: 1 damage per 20 kJ on 2 m^2)
     int buildingCollapseMode=0;     // how a building's unsupported groups come down (building_structure_runtime.cpp): 0 shatter (the native pre-broken pieces where the group is), 1 rigid (whole parts fall)
     float buildingSideStrength=8.0f; // how much a side contact holds of a part nothing carries from below (DSTR weight per m^2 of contact, the lever counted; building_structure_data.h SupportRules)
     float buildingBearingStrength=250.0f; // what a bearing contact carries per m^2 before a falling group's impact breaks it (building_structure_data.h ImpactLoad)
@@ -556,6 +571,7 @@
     float tankReverseMax=30.0f;     // ...the post behind it and nearer than this (m): it reverses onto it, else turns round
     // The map's support pt (support_points_logic.h Settings; the user, 2026-10-26: 「所有插件支援改成m里面消耗pt召唤」).
     int supportPtStart=6000;        // a mission begins with these
+    bool commanderAdaptivePt=true;
     int supportPtMost=30000;        // the pool holds no more
     float supportPtScale=1.0f;      // every price times this (0: free)
     // The Sazabi (sazabi.cpp, docs/gundam-plan.md): walked and flown by the plugin with the player in it.
@@ -620,6 +636,8 @@
     int dreadnoughtAheadButton=64;  // the seat's button bits: 0x40 L3; 0 none
     int airdropTest=0;              // tests (tests/autopilot): 1-3 = a container airdrop of the tank / APC / truck asked
                                     // once a mission near the player, then the player put into what it brings
+    int arrivalTest=0;              // tests (tests/autopilot): the support arrivals at a fixed point once a mission: 1 a tank paradropped,
+                                    // 2 a drill transport boring out and back down (offline), 3 a helicopter flown in and sent away
     bool dreadnoughtStockMass=false; // tests (tests/autopilot): the Dreadnought's flight body left at the 506's 1 kg (no HullMass)
     bool npcCrewTest=false;         // tests (tests/autopilot): auto-crew also for empty vehicles no player has driven yet
     bool testDriveCycle=false;      // tests (tests/autopilot): the player driver's throttle a fixed cycle (drivegear.cpp TestDriveInput)
@@ -883,6 +901,13 @@
     n.gpuFxLayers=ReadBool(L"GpuFxLayers",n.gpuFxLayers);
     n.gpuFxEfs=ReadBool(L"GpuFxEfs",n.gpuFxEfs);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);
+    n.continuousLaser=ReadBool(L"ContinuousLaser",n.continuousLaser);
+    n.gpuFxAir=ReadBool(L"GpuFxAir",n.gpuFxAir);
+    n.gpuFxHeatHaze=ReadBool(L"GpuFxHeatHaze",n.gpuFxHeatHaze);
+    n.gpuFxWorld=ReadBool(L"GpuFxWorld",n.gpuFxWorld);
+    n.gpuFxCloudDensity=ReadFloat(L"GpuFxCloudDensity",n.gpuFxCloudDensity);
+    n.gpuFxFogDensity=ReadFloat(L"GpuFxFogDensity",n.gpuFxFogDensity);
+    n.gpuFxHaze=ReadFloat(L"GpuFxHaze",n.gpuFxHaze);
     n.gpuFxProbe=ReadBool(L"GpuFxProbe",n.gpuFxProbe);
     n.devFrameCap=ReadInt(L"DevFrameCap",static_cast<DWORD>(n.devFrameCap));
     n.thermal=ReadBool(L"VehicleThermal",n.thermal);
@@ -1005,6 +1030,11 @@
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
     n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
     n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
+    n.plumeHeat=ReadBool(L"PlumeHeat",n.plumeHeat);
+    n.plumeMelt=ReadBool(L"PlumeMelt",n.plumeMelt);
+    n.plumeHeatScale=ReadFloat(L"PlumeHeatScale",n.plumeHeatScale);
+    n.plumeMeltScale=ReadFloat(L"PlumeMeltScale",n.plumeMeltScale);
+    n.plumeDamageScale=ReadFloat(L"PlumeDamageScale",n.plumeDamageScale);
     n.buildingSideStrength=ReadFloat(L"BuildingSideStrength",n.buildingSideStrength);
     n.buildingBearingStrength=ReadFloat(L"BuildingBearingStrength",n.buildingBearingStrength);
     n.buildingCrushRatio=ReadFloat(L"BuildingCrushRatio",n.buildingCrushRatio);
@@ -1136,6 +1166,7 @@
     n.tankPostHold=ReadFloat(L"TankPostHold",n.tankPostHold);
     n.tankReverseMax=ReadFloat(L"TankReverseMax",n.tankReverseMax);
     n.supportPtStart=ReadInt(L"SupportPtStart",static_cast<DWORD>(n.supportPtStart));
+    n.commanderAdaptivePt=ReadBool(L"CommanderAdaptivePt",n.commanderAdaptivePt);
     n.supportPtMost=ReadInt(L"SupportPtMost",static_cast<DWORD>(n.supportPtMost));
     n.supportPtScale=ReadFloat(L"SupportPtScale",n.supportPtScale);
     n.sazabi=ReadBool(L"Sazabi",n.sazabi);
@@ -1191,6 +1222,7 @@
     n.dreadnoughtAheadKey=ReadInt(L"DreadnoughtAheadKey",static_cast<DWORD>(n.dreadnoughtAheadKey));
     n.dreadnoughtAheadButton=ReadInt(L"DreadnoughtAheadButton",static_cast<DWORD>(n.dreadnoughtAheadButton));
     n.airdropTest=ReadInt(L"AirdropTest",static_cast<DWORD>(n.airdropTest));
+    n.arrivalTest=ReadInt(L"ArrivalTest",static_cast<DWORD>(n.arrivalTest));
     n.dreadnoughtStockMass=ReadBool(L"DreadnoughtStockMass",n.dreadnoughtStockMass);
     n.npcCrewTest=ReadBool(L"NpcCrewTest",n.npcCrewTest);
     n.testDriveCycle=ReadBool(L"TestDriveCycle",n.testDriveCycle);
@@ -1358,6 +1390,9 @@
     n.trailShrinkScale=static_cast<int>(FixInt("TrailShrinkScale",n.trailShrinkScale,1,16));
     n.gpuFxTest=static_cast<int>(FixInt("GpuFxTest",n.gpuFxTest,0,5));
     n.gpuFxNative=static_cast<int>(FixInt("GpuFxNative",n.gpuFxNative,0,2));
+    Fix("GpuFxCloudDensity",n.gpuFxCloudDensity,0.0f,3.0f);
+    Fix("GpuFxFogDensity",n.gpuFxFogDensity,0.0f,3.0f);
+    Fix("GpuFxHaze",n.gpuFxHaze,0.0f,3.0f);
     n.devFrameCap=static_cast<int>(FixInt("DevFrameCap",n.devFrameCap,0,240));
     n.thermalKey=static_cast<int>(FixInt("VehicleThermalKey",n.thermalKey,0,254));
     n.thermalButton=static_cast<int>(FixInt("VehicleThermalButton",n.thermalButton,0,255));
@@ -1447,6 +1482,9 @@
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
     n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
+    Fix("PlumeHeatScale",n.plumeHeatScale,0.0f,100.0f);
+    Fix("PlumeMeltScale",n.plumeMeltScale,0.0f,100.0f);
+    Fix("PlumeDamageScale",n.plumeDamageScale,0.0f,100.0f);
     Fix("BuildingSideStrength",n.buildingSideStrength,0.0f,1000.0f);
     Fix("BuildingBearingStrength",n.buildingBearingStrength,1.0f,100000.0f);
     Fix("BuildingCrushRatio",n.buildingCrushRatio,1.0f,1000.0f);
@@ -1571,6 +1609,7 @@
     n.dreadnoughtAheadKey=static_cast<int>(FixInt("DreadnoughtAheadKey",n.dreadnoughtAheadKey,0,254));
     n.dreadnoughtAheadButton=static_cast<int>(FixInt("DreadnoughtAheadButton",n.dreadnoughtAheadButton,0,255));
     n.airdropTest=static_cast<int>(FixInt("AirdropTest",n.airdropTest,0,3));
+    n.arrivalTest=static_cast<int>(FixInt("ArrivalTest",n.arrivalTest,0,3));
     n.debugSpawnKey=static_cast<int>(FixInt("DebugSpawnKey",n.debugSpawnKey,0,254));
     n.debugSpawnPrevKey=static_cast<int>(FixInt("DebugSpawnPrevKey",n.debugSpawnPrevKey,0,254));
     n.debugSpawnNextKey=static_cast<int>(FixInt("DebugSpawnNextKey",n.debugSpawnNextKey,0,254));
@@ -1609,6 +1648,7 @@
     {L"SazabiCannonKey","superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)"},
     {L"PlayerJetGearButton","superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)"},
     {L"HqAutoMissionSelect","superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)"},
+    {L"HudLanguage","superseded by Language (2026-12-11: one language for all the plugin's text, docs/i18n.md)"},
 #else
 #error define one of EDF6_CONFIG_FIELDS / _LOAD / _VALIDATE / _RETIRED before including config.inc
 #endif

@@ -368,7 +368,7 @@ hook 0x6BF9F0(model, ctx, pass, view):
 
 ## 15. 实体仪表语言与整车状态图（2026-10-16）
 
-`Readings.language` 使用 `hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage())`，顺序 en／zh-CN／zh-TW／ja。`l_language_gate` 选择语言网格，gate 0 无条件，其他值为 field+1 的可用性条件；`v_field` 隐藏不可用栏底；`p_field_place_segment` 从 share 生成 0–100 的百分比，保留 `d_` 对旧资源的原始读数语义；`c_field_level` 选择三种整体耐久颜色。当前席位数据不扩散成其他席位的数值。全部操作只发生在模型绘制姿态，随后还原。
+`Readings.language` 使用 `hudtext::ColumnOf(TextLanguage())`（`i18n::Resolve(Cfg().language,GameTextLanguage())` 的列），顺序 en／zh-CN／zh-TW／ja。`l_language_gate` 选择语言网格，gate 0 无条件，其他值为 field+1 的可用性条件；`v_field` 隐藏不可用栏底；`p_field_place_segment` 从 share 生成 0–100 的百分比，保留 `d_` 对旧资源的原始读数语义；`c_field_level` 选择三种整体耐久颜色。当前席位数据不扩散成其他席位的数值。全部操作只发生在模型绘制姿态，随后还原。
 
 生成器在原模型三角形上做俯视／机甲正面投影，保留长宽比例，得到该模型自己的轮廓。语言字形按屏幕合并并共享控制骨骼；乘客不重复驾驶位的大数字和燃料栏，所有原有多席载具继续满足 ubyte 骨骼索引上限。`snd_BRDF_Common_Light` 的 light_color 是独立的发光项，固定色仪表必须设置相应线性 RGB，不能一律白色。
 

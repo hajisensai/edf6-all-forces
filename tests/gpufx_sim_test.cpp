@@ -6,6 +6,7 @@
 #include "gpufx/gpufx_batch.h"
 #include "gpufx/gpufx_efs.h"
 #include "gpufx/gpufx_layers.h"
+#include "gpufx/gpufx_contacts.h"
 #include "gpufx/gpufx_sim.h"
 #include "gpufx/gpufx_trail.h"
 #include <chrono>
@@ -212,8 +213,28 @@ static void Layers() {
     ShotEvent rifle{{0.0f,1.5f,0.0f},{0.0f,0.0f,1.0f},0.0f,0.0f,false};
     CHECK(SpawnShot(pool,l,rng,rifle,1.0f)==0 && pool.Live()==0);   // a small arm makes nothing
     ShotEvent tank{{0.0f,2.5f,0.0f},{0.0f,0.0f,1.0f},10.0f,0.0f,true};
+    ShotEvent malformed=tank;
+    malformed.dir[2]=0.f;CHECK(!PrepareShot(malformed));
+    malformed.dir[2]=std::numeric_limits<float>::infinity();CHECK(!PrepareShot(malformed));
+    malformed.dir[2]=3.f;malformed.pos[1]=std::numeric_limits<float>::quiet_NaN();CHECK(!PrepareShot(malformed));
+    malformed.pos[1]=2.f;CHECK(PrepareShot(malformed) && Near(malformed.dir[2],1.f));
     const ShotCounts tc=CountShot(tank,1.0f);
-    CHECK(tc.flash==2 && tc.ring==14 && tc.dust==18 && tc.smoke==16);
+    CHECK(tc.flash==8 && tc.ring==14 && tc.dust==18 && tc.smoke==16);
+    ShotEvent rapid=tank;rapid.rapid=true;rapid.blast=2.f;
+    CHECK(ShotScale(rapid)<ShotScale(tank) && CountShot(rapid,1.f).flash>0);
+    CHECK(CountShot(rapid,1.f).smoke<tc.smoke && CountShot(rapid,1.f).ring==0);
+    rapid.repeat=true;
+    const ShotCounts repeat=CountShot(rapid,1.f);
+    CHECK(repeat.flash>0 && repeat.smoke+repeat.ring+repeat.dust==0);
+    ShotEvent electric=tank;electric.rail=true;
+    CHECK(CountShot(electric,1.f).smoke==0 && CountShot(electric,1.f).flash>tc.flash);
+    CHECK(CountShot(electric,0.f).flash==0);
+    ShotEvent buried=tank;buried.ground=3.f;
+    CHECK(CountShot(buried,1.f).dust==0);
+    CHECK(SpawnShot(pool,l,rng,rapid,1.f)==repeat.flash);
+    pool.Step(0.2f);
+    CHECK(pool.Live()==0);
+    pool.Clear();
     ShotEvent high=tank;high.pos[1]=30.0f;
     CHECK(CountShot(high,1.0f).dust==0);   // no dust ring off the ground
     ShotEvent launcher=tank;launcher.vehicle=false;
@@ -256,6 +277,38 @@ static void Layers() {
     pool.Step(12.5f);
     CHECK(pool.Live()==0);
     pool.Clear();
+
+    // A deck above the sea stays dry, suspended blasts never eject soil. An
+    // armour hit keeps its own normal. Pellet clusters count just once per face.
+    {
+        CHECK(!contact::Wet(0.3f,1.0f,true,0.3f,true,0.0f));
+        CHECK(contact::Wet(0.3f,1.0f,true,-0.2f,true,0.0f));
+        CHECK(!contact::Wet(10.0f,1.0f,false,0.0f,true,0.0f));
+        const float point[3]{0,0,0},normal[3]{0,-2,0},velocity[3]{4,-1,0};
+        contact::Strike hit{};
+        CHECK(!contact::Capture(hit,point,point,velocity,true,false));
+        CHECK(contact::Capture(hit,point,normal,velocity,true,false));
+        CHECK(Near(hit.normal[1],1.0f) && contact::Dot(hit.normal,hit.incoming)<0.0f);
+        contact::Queue queue;
+        CHECK(queue.Add(hit));
+        hit.heavy=true;
+        CHECK(queue.Add(hit) && queue.count==1 && queue.hits[0].heavy);
+        for(int i=1;i<contact::kMaxStrikes;++i){hit.pos[0]=static_cast<float>(i);CHECK(queue.Add(hit));}
+        hit.pos[0]=99.0f;
+        CHECK(!queue.Add(hit));
+        static Pool<512> contacts;
+        const auto desc=RegisterLayers(contacts);
+        const auto wash=RegisterJetWash(contacts);
+        Rng seeded(123);
+        const BlastEvent test{{0.0f,0.0f,0.0f},10.0f};
+        const auto full=CountBlast(test,1.0f);
+        const auto air=contact::Smoke(full,contact::kAir),wet=contact::Smoke(full,kSurfWater);
+        CHECK(!air.debris && !air.dirt && !air.bigDust && !wet.debris && !wet.dirt && !wet.bigDust);
+        const int plume=contact::Blast(contacts,desc,wash,seeded,test,1.0f,kSurfWater,0.0f);
+        CHECK(plume>wet.black && contacts.Live()==plume);
+        CHECK(contact::Emit(contacts,desc,wash,seeded,hit,1.0f,kSurfMetal)>0);
+        CHECK(contact::Emit(contacts,desc,wash,seeded,hit,0.0f,kSurfMetal)==0);
+    }
 
     // Blasts: the heavy one adds the wide dust; the lod cuts counts, never to nothing.
     BlastEvent grenade{{0.0f,0.0f,0.0f},5.0f},shell{{0.0f,0.0f,0.0f},20.0f};

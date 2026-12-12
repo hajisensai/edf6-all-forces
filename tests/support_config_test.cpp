@@ -48,16 +48,25 @@ int main() {
     Check(c.aircraft[1]==2 && c.aircraft[2]==0,"aircraft counts per unit, 0 = the call's own");
     ini={{L"SupportDisabled",L"FIGHTER,BOGUS,TANK"},{L"SupportSquadWeapon",L"laser"},{L"SupportPlatoonWeapons",L"rifle,rifle"},
          {L"SupportAircraftCount_FIGHTER",L"12"},{L"SupportAircraftCount_HELI",L"two"}};
-    c=Parse();
-    Check(!c.Enabled(1) && c.Enabled(5),"unknown units ignored, known ones still disabled");
-    Check(c.squad==SupportWeapon::rifle && c.platoon[0]==SupportWeapon::rifle && c.platoon[1]==SupportWeapon::rocket,
-          "invalid weapon and a two-squad platoon keep the defaults");
-    Check(c.aircraft[1]==0 && c.aircraft[2]==0,"out of range / non-numeric counts keep the call's own");
-    const std::wstring problems=c.problems;
-    Check(problems.find(L"BOGUS")!=std::wstring::npos && problems.find(L"TANK")!=std::wstring::npos &&
-          problems.find(L"SupportSquadWeapon=laser")!=std::wstring::npos && problems.find(L"SupportPlatoonWeapons")!=std::wstring::npos &&
-          problems.find(L"SupportAircraftCount_FIGHTER=12")!=std::wstring::npos && problems.find(L"SupportAircraftCount_HELI=two")!=std::wstring::npos,
-          "every invalid setting is named with its value");
+    const int previous=i18n::InUse();
+    for(int lang=0;lang<i18n::kLanguageCount;++lang) {
+        i18n::Use(lang);
+        c=Parse();
+        Check(!c.Enabled(1) && c.Enabled(5),"unknown units ignored, known ones still disabled");
+        Check(c.squad==SupportWeapon::rifle && c.platoon[0]==SupportWeapon::rifle && c.platoon[1]==SupportWeapon::rocket,
+              "invalid weapon and a two-squad platoon keep the defaults");
+        Check(c.aircraft[1]==0 && c.aircraft[2]==0,"out of range / non-numeric counts keep the call's own");
+        const std::wstring problems=c.problems;
+        Check(problems.find(L"BOGUS")!=std::wstring::npos && problems.find(L"TANK")!=std::wstring::npos &&
+              problems.find(L"SupportSquadWeapon=laser")!=std::wstring::npos && problems.find(L"SupportPlatoonWeapons")!=std::wstring::npos &&
+              problems.find(L"SupportAircraftCount_FIGHTER=12")!=std::wstring::npos && problems.find(L"SupportAircraftCount_HELI=two")!=std::wstring::npos,
+              "every invalid setting is named with its value");
+    }
+    i18n::Use(previous);
+    const std::wstring longValue(std::size(c.problems),L'x');
+    c=SupportConfig{};
+    Problem(c,L"key",longValue.c_str(),L"default");
+    Check(std::wstring(c.problems).back()==L'…',"a truncated diagnostic is marked");
     ini={{L"SupportPlatoonWeapons",L"rifle,rocket,sniper,flame"}};
     c=Parse();Check(c.problems[0] && c.platoon[2]==SupportWeapon::sniper,"four platoon weapons is invalid, not silently truncated");
     // The production path: a real ini file, read with GetPrivateProfileStringW, published for the dispatcher.

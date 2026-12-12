@@ -54,6 +54,13 @@ struct Desc {
     float frameRate=0.0f;                  // flipbook frames a second; 0: the whole flipbook over the life
     float emissive=0.0f;                   // 0 = lit alpha smoke, 1 = pure additive glow (premultiplied: one draw)
     float soft=1.5f;                       // soft-particle depth fade (metres)
+    // The GPU simulation's (gpufx_gpusim.h, gpufx_disturb.h): how much moving air pushes and stirs it (0: a flash, a
+    // spark, a chunk: untouched), how fast its stir settles back (1/s; a cloud refills its hole), the spring pulling it
+    // back to where it was born (1/s^2; 0: none), and a fade-in over its first seconds (0: none).
+    float stir=1.0f;
+    float recover=0.0f;
+    float home=0.0f;
+    float fadeIn=0.0f;
 };
 
 // What the render thread draws: 48 bytes, the HLSL StructuredBuffer's element (gpufx_gpu.cpp keeps the same order).
@@ -224,6 +231,9 @@ inline float Coverage(const Instance& in,const float view[16],const float proj[1
     float v[3];
     for(int a=0;a<3;++a)v[a]=in.pos[0]*view[a]+in.pos[1]*view[4+a]+in.pos[2]*view[8+a]+view[12+a];
     const float s=in.size;
+    // A puff not finite covers nothing (NaN would fall through every test below to min(1, NaN) = 1: a whole screen
+    // each, the fill budget gone).
+    if(!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2]) || !std::isfinite(s))return 0.0f;
     if(!(s>0.0f))return 0.0f;
     const float centre=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
     if(centre<=0.25f*s)return 0.0f;

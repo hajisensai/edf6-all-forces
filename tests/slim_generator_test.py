@@ -51,7 +51,7 @@ def imports_of(path: str) -> set[str]:
 
 
 # What the generator may import (stdlib, and the repository's own SGO / CPK readers the real builder was measured to use).
-ALLOWED = {'__future__', 'contextlib', 'os', 'sys', 'time', 'traceback', 'typing', 'msvcrt', 'gamedir', 'modfiles', 'support_loadout',
+ALLOWED = {'__future__', 'contextlib', 'os', 'sys', 'time', 'traceback', 'typing', 'msvcrt', 'gamedir', 'modfiles', 'i18n', 'support_loadout',
            'menu_preview', 'rootcpk', 'room_layout',   # the preview's menu SGOs (stage 7), the screen's layouts (stage 4)
            'vanilla_launch', 'save_backup'}   # 原版启动.cmd's `vanilla-launch <game>`, the plugin's `backup-saves`
 got = imports_of(os.path.join(ROOT, 'tools', 'loadout_generator.py'))
@@ -68,7 +68,7 @@ check(vl_imports <= {'__future__', 'base64', 'contextlib', 'ctypes', 'hashlib', 
       f'vanilla_launch imports only the stdlib and modfiles: {sorted(vl_imports)}')
 # its messages' language (pylib/i18n.py, 2026-11-10): the stdlib only too
 i18n_imports = imports_of(os.path.join(ROOT, 'pylib', 'i18n.py'))
-check(i18n_imports <= {'__future__', 'ctypes', 'os', 'sys'}, f'i18n imports only the stdlib: {sorted(i18n_imports)}')
+check(i18n_imports <= {'__future__', 'ctypes', 'os', 'sys', 'json', 'functools'}, f'i18n imports only the stdlib: {sorted(i18n_imports)}')
 sb_imports = imports_of(os.path.join(ROOT, 'tools', 'save_backup.py'))
 check(sb_imports <= {'__future__', 'datetime', 'hashlib', 'os', 'shutil'}, f'save_backup imports only the stdlib: {sorted(sb_imports)}')
 mp_imports = imports_of(os.path.join(ROOT, 'tools', 'menu_preview.py'))
@@ -144,6 +144,9 @@ check(cmd[cmd.index('--name') + 1] + '.exe' == lg.GENERATOR, 'named as the plugi
 excluded = {cmd[i + 1] for i, a in enumerate(cmd) if a == '--exclude-module'}
 check({'numpy', 'PIL', 'tkinter', 'testhub', 'installer'} <= excluded, f'the heavy modules excluded: {sorted(excluded)}')
 check('--hidden-import' not in cmd, 'nothing extra pulled in')
+catalog = os.path.join(ROOT, 'i18n')
+check(any(a == '--add-data' and b == f'{catalog}{os.pathsep}i18n' for a, b in zip(cmd, cmd[1:])),
+      'the frozen generator can read the same language packs as the installer')
 ran: list[list[str]] = []
 real_run, real_check = subprocess.run, build_release.check_bundled
 subprocess.run = lambda c, **kwargs: ran.append(list(c))   # type: ignore[assignment]

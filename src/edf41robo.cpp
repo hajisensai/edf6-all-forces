@@ -58,6 +58,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "i18n.h"
 
 namespace crew {
 namespace {
@@ -1335,7 +1336,7 @@ void AiTick(Robo& r) noexcept {
 // ---- external player commands: only the AI chooser is replaced ----------------------------------------------------
 constexpr const char* kControlProfile="EDF41.UfoRobo";
 constexpr const wchar_t* kControlCommands[]={L"transform",L"small_gun",L"middle_gun",L"ship_buster"};
-constexpr const wchar_t* kControlNames[]={L"变形为机器人",L"膝部双管光束炮 / 飞船小型齐射",L"肩部导弹 / 飞船中型齐射",L"飞船巴斯特炮"};
+constexpr const wchar_t* kControlNames[]={N_(L"变形为机器人"),N_(L"膝部双管光束炮 / 飞船小型齐射"),N_(L"肩部导弹 / 飞船中型齐射"),N_(L"飞船巴斯特炮")};
 std::uint32_t CommandId(unsigned command) noexcept {
     return command<4 ? enemy_control::AbilityId(kControlProfile,kControlCommands[command],command) : 0;
 }
@@ -1345,10 +1346,10 @@ std::uint32_t AttackId(const AttackEntry& attack,unsigned index) noexcept {
 const wchar_t* AttackName(const AttackEntry& attack) noexcept {
     struct Name { const wchar_t* state;const wchar_t* label; };
     constexpr Name names[]={
-        {L"attack_chop_r",L"右手劈击"},{L"attack_chop_l",L"左手劈击"},
-        {L"attack_stomp_r",L"右脚踩踏"},{L"attack_stomp_l",L"左脚踩踏"},
-        {L"attack_fire360",L"双手环形光束扫射"},{L"attack_fire_cross",L"双手交叉光束扫射"},
-        {L"attack_fire_genocide",L"歼灭炮"},{L"attack_fire_straight",L"双手直射光束"}};
+        {L"attack_chop_r",N_(L"右手劈击")},{L"attack_chop_l",N_(L"左手劈击")},
+        {L"attack_stomp_r",N_(L"右脚踩踏")},{L"attack_stomp_l",N_(L"左脚踩踏")},
+        {L"attack_fire360",N_(L"双手环形光束扫射")},{L"attack_fire_cross",N_(L"双手交叉光束扫射")},
+        {L"attack_fire_genocide",N_(L"歼灭炮")},{L"attack_fire_straight",N_(L"双手直射光束")}};
     for(const auto& name:names)if(attack.state==name.state)return name.label;
     return attack.state.c_str(); // a new authored action remains in the catalogue, rather than silently disappearing
 }
@@ -2442,7 +2443,7 @@ unsigned ControlAbilities(const void* object,enemy_control::Ability* out,unsigne
     for(unsigned i=0;i<(std::min)(capacity,count);++i) {
         enemy_control::Ability ability{};ability.channel=i;ability.flags=enemy_control::AbilityFlag::edge;
         ability.id=i<4 ? CommandId(i) : AttackId(r.attacks[i-4],i-4);
-        wcsncpy_s(ability.name,i<4 ? kControlNames[i] : AttackName(r.attacks[i-4]),_TRUNCATE);
+        wcsncpy_s(ability.name,i<4 ? kControlNames[i] : AttackName(r.attacks[i-4]),_TRUNCATE);   // the table names are msgids (N_): translated when shown (enemy_control.cpp)
         using State=enemy_control::AbilityState;
         ability.state=State::unavailable;
         if(!r.dead && r.body<kS10) {

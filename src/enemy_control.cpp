@@ -54,6 +54,7 @@
 #include <vector>
 #include <iterator>
 #include <deque>
+#include "i18n.h"
 
 namespace crew {
 namespace {
@@ -170,7 +171,9 @@ bool ReadCatalogue(const ObjRef& target,Catalogue& result) {
         for(const auto& old:result.abilities)if(old.id==ability.id)return false;
         ability.flags=(native.held ? AbilityFlag::held : 0u)|(native.pressed ? AbilityFlag::edge : 0u);
         if(!native.held && !native.pressed)ability.flags=AbilityFlag::edge;
-        wcsncpy_s(ability.name,native.name,_TRUNCATE);
+        unsigned numbers[2]{};   // the msgid is kept (the id above hashes it); EnemyControlAbilities translates it when shown
+        ability.numbers=static_cast<std::uint8_t>(enemy_native::AbilityText(native,ability.name,sizeof(ability.name)/sizeof(ability.name[0]),numbers));
+        ability.number[0]=numbers[0];ability.number[1]=numbers[1];
         result.abilities.push_back(ability);
         Hash32(hash,ability.id);Hash32(hash,ability.flags);Hash32(hash,native.held);Hash32(hash,native.pressed);
         Hash32(hash,static_cast<std::uint32_t>(native.kind));Hash32(hash,static_cast<std::uint32_t>(native.argument));
@@ -309,7 +312,8 @@ void MakeId(const ObjRef& object,unsigned char (&id)[32],std::uint64_t serial,un
 void FillSnapshot(Snapshot& snapshot,const ObjRef& owner,const ObjRef& target,const Catalogue& catalogue) noexcept {
     snapshot={};snapshot.revision=++revision;snapshot.ownerHumanKey=reinterpret_cast<std::uintptr_t>(owner.obj);
     snapshot.profileHash=catalogue.hash;snapshot.abilityCount=static_cast<std::uint32_t>(catalogue.abilities.size());
-    Name(catalogue.adapter ? catalogue.adapter->name : catalogue.profile ? catalogue.profile->name : "Enemy",snapshot.name);
+    if(catalogue.adapter && catalogue.adapter->title)wcsncpy_s(snapshot.name,catalogue.adapter->title,_TRUNCATE);   // the msgid: translated when shown (hud.cpp, hud_map.cpp)
+    else Name(catalogue.adapter ? catalogue.adapter->name : catalogue.profile ? catalogue.profile->name : "Enemy",snapshot.name);
     MakeId(owner,snapshot.owner,snapshot.revision,1);MakeId(target,snapshot.target,snapshot.revision,2);
     ReadBodyStatus(snapshot,target);
     Selected(snapshot,catalogue);
@@ -517,7 +521,7 @@ bool RefreshAdapterCatalogue(Session& session) {
     if(!current.empty() && adapter->Abilities(session.target.obj,current.data(),static_cast<unsigned>(current.size()))!=current.size())return false;
     for(unsigned i=0;i<current.size();++i) {
         const auto& before=session.catalogue.abilities[i];const auto& after=current[i];
-        if(before.id!=after.id || before.flags!=after.flags || std::wcscmp(before.name,after.name))return false;
+        if(before.id!=after.id || before.flags!=after.flags)return false;   // the name is text in the language in use: it may change
         current[i].channel=i;
     }
     session.catalogue.abilities=std::move(current);return true;
@@ -867,6 +871,16 @@ bool EnemyControlReplacesPlayerHud(const void* human) noexcept {
     Snapshot snapshot{};
     return human && EnemyControlReadSnapshotForView(reinterpret_cast<std::uintptr_t>(human),&snapshot) && snapshot.phase==Phase::active;
 }
+// An ability's name in the language in use now (the catalogue keeps the msgid; a ReadCatalogue-time translation would stay
+// in the language of that moment): translated, a number-built name's format filled.
+void LocalizeAbilityName(Ability& ability) noexcept {
+    wchar_t text[96]{};
+    const wchar_t* const shown=i18n::Tr(ability.name);
+    if(ability.numbers)_snwprintf_s(text,_countof(text),_TRUNCATE,shown,ability.number[0],ability.number[1]);
+    else wcsncpy_s(text,shown,_TRUNCATE);
+    wcsncpy_s(ability.name,text,_TRUNCATE);
+    ability.numbers=0;
+}
 unsigned EnemyControlAbilities(const Snapshot& snapshot,unsigned first,Ability* out,unsigned capacity) noexcept {
     if(!out || !capacity)return 0;unsigned count=0;
     AcquireSRWLockShared(&publishLock);
@@ -875,6 +889,7 @@ unsigned EnemyControlAbilities(const Snapshot& snapshot,unsigned first,Ability* 
         if(first<p.abilities.size()) {
             count=(std::min)(capacity,static_cast<unsigned>(p.abilities.size()-first));
             std::copy_n(p.abilities.begin()+first,count,out);
+            for(unsigned i=0;i<count;++i)LocalizeAbilityName(out[i]);
         }
         break;
     }

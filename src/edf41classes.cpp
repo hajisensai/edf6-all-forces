@@ -490,7 +490,8 @@ bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexc
     std::memcpy(param+0xCC,&b.hitStop,4);
     std::memcpy(param+0xD0,b.color,16);
     param[0xB7]=1;   // direct hits pass the shooter's friends
-    std::memcpy(param+0x90,o+kTeamAt,4);
+    if(b.team>=0)std::memcpy(param+0x90,&b.team,4);
+    else std::memcpy(param+0x90,o+kTeamAt,4);
     reinterpret_cast<WeakAssignFn>(image+kWeakAssign)(param+0x38,o+kWeakSelfAt);
     if(edf41bullet::GivesModel(b.life,b.modelWeapon!=nullptr)) {
         if(!MakeShotModel(param,b.modelWeapon,factory)) {
@@ -1116,10 +1117,14 @@ bool InstallQuietBlasts() noexcept {
 }
 
 bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept {
+    return QuietBlast(owner,pos,radius,damage,-2);
+}
+bool QuietBlast(void* owner,const float* pos,float radius,float damage,std::int32_t team) noexcept {
     if(!quietIn.load() || !Prims())return false;
     Bullet b;
     float m[16];
     BlastBullet(pos,radius,damage,b,m);
+    b.team=team>=0 ? team : -2;
     void* made=nullptr;
     if(!FireMade(owner,m,b,&made))return false;
     if(made) {

@@ -4,6 +4,7 @@
 // not a dead missile whose trail is fading nor one coasting before ignition), and the card a round gets (set back along
 // its nose into its flame).
 #include "gpufx/gpufx_glow.h"
+#include "gpufx/gpufx_wake.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -125,7 +126,41 @@ static void Card() {
     CHECK(Near(glow::Make(flame,pos,still,still,1.0f).pos[1],20.0f) && Near(glow::Make(flame,pos,still,bad,1.0f).pos[0],10.0f));
 }
 
+static void Wakes() {
+    const float eye[3]{},fast[3]{300.0f,0.0f,0.0f},slow[3]{20.0f,0.0f,0.0f};
+    const float bad[3]{NAN,0.0f,0.0f},nose[3]{2.0f,0.0f,0.0f};
+    Instance card{};
+    wake::Batch batch{};
+    batch.Offer(0,eye,card,slow,nose);
+    batch.Offer(0,eye,card,bad,nose);
+    batch.Offer(0,eye,card,fast,bad);
+    batch.Offer(0,eye,card,fast,eye);
+    card.pos[0]=wake::kDistance+1.0f;
+    batch.Offer(0,eye,card,fast,nose);
+    CHECK(batch.count==0);
+    for(unsigned i=20;i>0;--i) {
+        card.pos[0]=static_cast<float>(i);
+        batch.Offer(i,eye,card,fast,nose);   // no glow declaration: still a lit round
+    }
+    CHECK(batch.count==wake::kMost);
+    CHECK(batch.kept[0].id==1 && batch.kept[batch.count-1].id==static_cast<unsigned>(wake::kMost));
+    heat::Prim out[3]{};
+    CHECK(batch.Append(out,0)==0);
+    CHECK(batch.Append(out,2)==2);
+    CHECK(Near(out[0].a[0],1.0f) && out[0].b[0]<1.0f && out[0].b[3]>0.0f && out[2].b[3]==0.0f);
+    CHECK(wake::Batch{}.Append(out,2)==0);   // no carried heat past the flame
+    Pool<32> p;
+    int desc=-1;
+    CHECK(batch.Emit(p,desc,0.0f,10)==0 && desc==-1);
+    const int made=batch.Emit(p,desc,0.1f,20);
+    CHECK(made==2*wake::kMost && p.Live()==made);
+    CHECK(batch.Emit(p,desc,0.1f,21)==28-made);  // preserve the last eighth
+    CHECK(batch.Emit(p,desc,0.1f,22)==0 && p.Dropped()==0);
+    CHECK(p.DescAt(desc) && p.DescAt(desc)->lifeMax<0.15f);
+}
+
 int main() {
+    Wakes();
     Classes();Parse();CacheWorks();Cap();Shines();Card();
     if(failures){std::printf("gpufx_glow: %d failures\n",failures);return 1;}
     std::printf("gpufx_glow: ok\n");

@@ -3,6 +3,7 @@
 // stage), soft against a private copy of the scene depth. The whole native pipeline is swapped out and back with a
 // D3D11.1 context state (SwapDeviceContextState), so no native binding, shader constant or state object changes.
 #pragma once
+#include "gpufx_heat.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
 #include "gpufx_trail.h"
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 struct ID3D11Buffer;
 struct ID3D11DeviceContext;
@@ -19,6 +21,8 @@ struct ID3D11ShaderResourceView;
 struct ID3D11Texture2D;
 
 namespace crew::gpufx {
+
+struct SimFrame;   // gpufx_compute.h
 
 // How a batch's texels and colours become light. Ours (smoke) is premultiplied (ONE, INV_SRC_ALPHA, the target's alpha
 // untouched), so lit smoke and glow sort and draw together. The stock kinds keep the stock blend's effect exactly,
@@ -93,6 +97,10 @@ struct Batch {
     int depthFunc=0;
     const ShapePrim* shapes=nullptr;   // Kind::shape
     int count=0;
+    // Kind::smoke only: the GPU particles (gpufx_compute.h) instead of `instances`: culled, thinned to `fillBudget`
+    // screens and sorted back to front on the GPU, drawn indirect (`count` ignored).
+    bool gpu=false;
+    float fillBudget=0.0f;
 };
 
 struct ViewParams {
@@ -113,6 +121,20 @@ struct ViewParams {
     ID3D11SamplerState* trailSampler=nullptr;
     ID3D11RasterizerState* trailRaster=nullptr;
     bool profile=false;   // the probe: a timestamp around every batch, summed per bucket (Stats::bucketMs)
+    // The GPU particles' frame (gpufx_compute.h): its records applied and its slots stepped to its clock before any
+    // batch (once per clock: a second view of the same frame only applies records it has not seen). Stats::simulated
+    // says it was wholly applied; when not (the Draw refused, or an upload of the frame's refused: ComputeSim::Simulate
+    // false), the caller keeps the records for the next Draw.
+    const SimFrame* sim=nullptr;
+    // The aerial perspective (gpufx_world.h Preset): x extinction at the height z (1/m), y 1 / scale height, w the
+    // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
+    float haze[4]{};
+    float hazeColor[3]{};
+    // The heat haze (gpufx_heat.h Table::Build): its capsules (nearest first, at most heat::kMostSources), drawn last
+    // (the scene's colour copied once more): the nearest kMostHeat this view sees (heat::Visible).
+    const heat::Prim* heat=nullptr;
+    int heatCount=0;
+    float clock=0.0f;   // seconds, the haze's noise
 };
 
 // A unit normal into a float's bits (10 bits a component, below the NaN patterns) and back (the HLSL decodes it).
@@ -144,10 +166,16 @@ struct Stats {
     // The scene's luminance before our draw (the median of five 16x16 blocks of the colour target, read back a few
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
-    int shapesDrawn=0;      // Kind::shape primitives this Draw (timed in bucket 0, ours)
+    int shapesDrawn=0;
+    int heatDrawn=0;        // heat haze capsules drawn (0: none, or the colour target not copyable)      // Kind::shape primitives this Draw (timed in bucket 0, ours)
     bool sceneColor=false;  // a dark lens bent the scene's own colour (false: drawn with the approximation)
     bool reversed=false,lookNegZ=true;
     const char* refused=nullptr;   // why nothing was drawn (null when drawn)
+    // The GPU particles: ViewParams::sim applied; the slots in use; why there are none (no cs_5_0: logged once, our
+    // particles stay off; no CPU fallback).
+    bool simulated=false;
+    int gpuSlots=0;
+    const char* simRefused=nullptr;
 };
 
 class Renderer final {
@@ -160,6 +188,7 @@ public:
     // The smoke flipbook's pixels (kFlipSide^2 RGBA8, GenerateSmokeFlipbook); copied into a texture with mips on the
     // next Draw. Until given, smoke batches are skipped.
     void SetFlipbook(const std::uint8_t* rgba) noexcept;
+    void TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept;
 
     // Call with the world's colour target bound as the only RTV and the view's viewport set (thermal.cpp EndHook). `depth`: the scene depth texture
     // this view rendered with and its DSV format (D16/D24S8/D32/D32S8); same size as the colour target, one sample.
@@ -178,7 +207,7 @@ public:
                        const float color[4]) noexcept;
     bool TrailsReady() const noexcept;
 
-    static constexpr int kMaxInstances=65536;   // ours (kBudget) and the taken-over stock cards of one view
+    static constexpr int kMaxInstances=65536;   // the taken-over stock cards and the round glows of one view (ours: on the GPU)
     static constexpr int kMaxBatches=1024;
     static constexpr int kMaxTrailQuads=16384;  // the taken-over trail quads of one view (16-bit indices: 4 vertices each)
     // The shapes have no cap: their buffer grows (doubling from this) to fit every primitive of a view.
@@ -186,7 +215,10 @@ public:
 
 private:
     struct Impl;
+    const char* EnsureContext(ID3D11DeviceContext* context) noexcept;
     std::unique_ptr<Impl> impl_;
+    // Device-independent, including after a successful upload or a failed device initialization.
+    std::vector<std::uint8_t> flipPixels_;
 };
 
 }  // namespace crew::gpufx

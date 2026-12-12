@@ -16,6 +16,8 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include "mission_packs_text.h"
+#include "i18n.h"
 
 namespace crew::roompack {
 namespace {
@@ -250,15 +252,15 @@ const unsigned char* terrainRoom=nullptr;   // the room screen the verdict is fo
 // A guest digs by its host's dig events on its own copy of the map's data (terrain_destruct_net.h): other data here
 // would dig other craters, so the room is left with the reason said.
 void ExplainTerrain(std::uint64_t host,std::uint64_t mine) noexcept {
-    wchar_t text[512]{};
-    swprintf_s(text,L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致"
-                    L"（开房者 %016llX，本机 %016llX%ls），联机时双方炸出的弹坑会不同，已退出房间。\n\n"
-                    L"请双方安装同一版本的全军出击安装包后再联机。",
-               static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine),mine==0 ? L"：本机没有装" : L"");
+    wchar_t text[1024]{};
+    swprintf_s(text,EDF_TR(L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致"
+                      L"（开房者 %016llX，本机 %016llX%ls），联机时双方炸出的弹坑会不同，已退出房间。\n\n"
+                      L"请双方安装同一版本的全军出击安装包后再联机。"),
+               static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine),mine==0 ? EDF_TR(L"：本机没有装") : L"");
     char key[96]{};
     std::snprintf(key,sizeof(key),"room-terrain-data;%016llX;%016llX",static_cast<unsigned long long>(host),
                   static_cast<unsigned long long>(mine));
-    if(!notice::Post(key,L"全军出击：已退出联机房间",text,0))Log("ROOMPACK the dialog for %s is already shown (not again)",key);
+    if(!notice::Post(key,EDF_TR(L"全军出击：已退出联机房间"),text,0))Log("ROOMPACK the dialog for %s is already shown (not again)",key);
 }
 // The verdict decided once the host's word reads (a guest in a room, UI thread): its g= this machine's, or not (the room
 // left after its frame, GuestAfter). Nothing while the word is not read yet (still pending).
@@ -304,15 +306,15 @@ void GuestTerrain(unsigned char* room) noexcept {
 }
 
 void Explain(std::int32_t id,const packs::Admission& a,const packs::Pack* local) noexcept {
-    wchar_t why[512]{},text[768]{};
+    wchar_t why[1024]{},text[1536]{};
     if(a.verdict==packs::Verdict::kNoIdentity)
-        swprintf_s(why,L"开房者的任务包列表里没有「%ls」的身份（超出了长度上限），无法确认两边的关卡列表一致。",packs::Name(id));
+        swprintf_s(why,EDF_TR(L"开房者的任务包列表里没有「%ls」的身份（超出了长度上限），无法确认两边的关卡列表一致。"),packs::Name(id));
     else if(!packs::Explain(id,a,local,why,std::size(why)))
-        swprintf_s(why,L"无法核对「%ls」。",packs::Name(id));
-    swprintf_s(text,L"开房者把房间的任务包换成了「%ls」，本机不能跟随，已退出房间。\n\n%ls",packs::Name(id),why);
+        swprintf_s(why,EDF_TR(L"无法核对「%ls」。"),packs::Name(id));
+    swprintf_s(text,EDF_TR(L"开房者把房间的任务包换成了「%ls」，本机不能跟随，已退出房间。\n\n%ls"),packs::Name(id),why);
     char key[96]{};
     std::snprintf(key,sizeof(key),"room-pack-follow;%d;%s",static_cast<int>(id),packs::Reason(a.verdict));
-    if(!notice::Post(key,L"全军出击：已退出联机房间",text,0))Log("ROOMPACK the dialog for %s is already shown (not again)",key);
+    if(!notice::Post(key,EDF_TR(L"全军出击：已退出联机房间"),text,0))Log("ROOMPACK the dialog for %s is already shown (not again)",key);
 }
 // The follow's input check (FollowInput): true while the stock follow must not run (a pack not admitted, or not decided
 // yet, pending; the room being left). Only that call is answered null: every other input of the frame is the room's.
@@ -375,8 +377,8 @@ void GuestAfter(unsigned char* room) noexcept {
     Log("ROOMPACK the room left the stock way (OnRequest_Exit's Yes)%s",done ? "" : ": FAULTED");
     if(guest.follow==Follow::refused)Explain(guest.target,guest.admission,InstalledMissionPack(guest.target));
     else if(guest.terrainHost==TerrainDestructFingerprint() && !BuildingHooksReady())
-        notice::Post("room-building-physics",L"全军出击：已退出联机房间",
-                     L"开房者启用了建筑物理，本机未能加载对应功能。请核对游戏版本和插件后再联机。",0);
+        notice::Post("room-building-physics",EDF_TR(L"全军出击：已退出联机房间"),
+                     EDF_TR(L"开房者启用了建筑物理，本机未能加载对应功能。请核对游戏版本和插件后再联机。"),0);
     else ExplainTerrain(guest.terrainHost,TerrainDestructFingerprint());
 }
 

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include "../src/i18n_lang.h"
 
 namespace {
 int checks=0;
@@ -255,6 +256,7 @@ void Process() {
 }  // namespace
 
 int main() {
+    i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts; the game default is en
     Rewrites();
     Crews();
     Shapes();

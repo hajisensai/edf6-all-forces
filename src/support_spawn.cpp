@@ -1,6 +1,7 @@
 // Native ground support creation, EDF.dll TimeDateStamp 0x678CCB46. The independent setup path is
 // the first half of RideAi(true), already used by playerjet.cpp for an empty catch aircraft.
 #include "support_spawn.h"
+#include "support_arrival.h"
 #include "vehicle_weapons.h"
 #include "preload_set.h"
 #include "objref.h"
@@ -100,6 +101,7 @@ void PreloadSupportVehicles() noexcept {
     drillPreloaded=false;
     for(auto& p:zwPreloaded)p=false;
     for(auto& ref:created)ref=ObjRef{};
+    PreloadHeavyChute(false);   // last mission's canopy forgotten (taken again below when this one wants it)
     // This machine's players' Vehicler vehicle this mission (the request's kind: vehicler_start, M3).
     SnapshotZwVehicles();
     profile=CheckProfile();
@@ -136,6 +138,10 @@ void PreloadSupportVehicles() noexcept {
             QueueVehicleWeapons(mgr,reinterpret_cast<VehicleWeaponPreloadFn>(image+kPreload),kZwVehicles[k].sgo);
             zwPreloaded[k]=true;
         }
+        // The ground vehicles' canopies (support_arrival.cpp): a mission that may call a ground hull or a Vehicler's vehicle.
+        bool hulls=preload::Want(preload::Item::groundHulls);
+        for(int k=0;k<kZwVehicleCount && !hulls;++k)hulls=preload::Want(preload::ZwVehicle(k));
+        PreloadHeavyChute(hulls);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         for(auto& p:preloaded)p=false;
         drillPreloaded=false;
@@ -263,6 +269,9 @@ bool DeleteSupportVehicle(unsigned char* v) noexcept {
     for(auto& ref:created)if(ref.Is(v)) {
         // A transaction must remove its real crew first. Never destroy a player's occupied vehicle.
         for(unsigned seat=0;seat<SeatCount(v);++seat)if(SeatRider(SeatAt(v,seat))!=Rider::none)return false;
+        // Its arrival (support_arrival.h) ended first, while it still exists: its protection flags given back, its draw
+        // offset and canopies gone with it on every delete path of the plugin's.
+        ArrivalForget(v);
         if(!NativeDelete(v))return false;
         ref=ObjRef{};return true;
     }

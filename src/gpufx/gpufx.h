@@ -25,9 +25,6 @@ void Tick() noexcept;
 // Mission shutdown (mission.cpp): our particles and the test anchor are dropped.
 void Reset() noexcept;
 
-// Game thread, heli.cpp's hook on the shot entry 0x696FD0 (every round of every weapon class, a remote player's too:
-// replayed through it). ShotBegin before the stock shot: a vehicle gun's stock muzzle effect off for this round (ours
-// draws it), returned; ShotEnd after it: the effect back, the round's layers queued (gpufx_layers.h).
 // Whether Install hooked EffectGenUtil::Explosion 0x2E5ED0 (its prologue is a jump now: edf41classes' fingerprint).
 bool ExplosionHooked() noexcept;
 // The same for EffectGenUtil::Explosion_Big 0x2E7A30.
@@ -36,8 +33,55 @@ bool ExplosionBigHooked() noexcept;
 // on its own bounded queue and spawned with the shot and blast layers; dropped when the queue is full or GpuFx is off.
 // The per-building rate limit is the caller's.
 void QueueCollapse(const CollapseEvent& e) noexcept;
-void* ShotBegin(unsigned char* weapon) noexcept;
-void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept;
+// Non-explosive solid rounds only, from the shared HitSeen recorder. Copy vectors
+// before taking any lock. Only the game thread looks up the map's surface.
+bool StrikeLayersEnabled() noexcept;
+void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy) noexcept;
+struct ShotEvent {
+    float pos[3];        // the muzzle
+    float dir[3];        // the bore (unit)
+    float blast=0.0f;    // the weapon's AmmoExplosion, m
+    float ground=0.0f;   // the queried dust surface. NaN when no dry surface was found
+    bool vehicle=false;  // a vehicle's gun (else a hand-held launcher)
+    bool launch=false;   // a missile's or a rocket's launch (ShotPower)
+    bool rapid=false;    // a machine gun / autocannon
+    bool rail=false;     // electric discharge, no powder smoke
+    bool repeat=false;   // within the same gun's smoke holdoff
+};
+
+// One per native call, including nested shots. Temporarily suppress a stock
+// flash only after acquiring a queue slot for this exact sampled muzzle.
+struct PendingShot {
+    ShotEvent event{};
+    void* effect=nullptr;
+    unsigned emitter=0,epoch=0;
+    bool reserved=false;
+};
+void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept;
+void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexcept;
+
+// Any thread: an engine's jet meets a surface (booster.cpp / the VTOL plume's ground contact), reported as often as
+// the caller likes. `at` the contact, `normal` the surface's, `flow` the jet's velocity there (m/s), `radius` its
+// footprint (m), `strength` 0..1+, `tempK` the surface's skin temperature (K: it builds up while the jet heats it,
+// 1450-1700 K molten; the glow and sparks start at ~900 K), `surface` the kind (gpufx_jetwash.h JetSurface, the same
+// numbers as src/plume_material.h). Merged by place into impacts that emit at rates continuous in strength, radius and
+// temperature while reported (an impact unreported for 0.25 s stops). Visual only, this machine's: no network message.
+void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
+                       int surface) noexcept;
+
+// Plugin setup, the mission phase (after terrain_destruct.cpp's redirects of the same calls): the map preload's two
+// call sites chained, so the world's clouds (gpufx_world.h) know the map's preset.
+bool InstallWorld() noexcept;
+// Any thread: whether `pos` is inside a cloud bank of the world's clouds (gpufx_world.h CloudCover: the map preset's
+// deterministic field, the same on every machine; the holes jets blow in the drawn puffs are not counted). False with
+// the world off (GpuFxWorld=0, GpuFx off) or a map without clouds (caves).
+bool GpuFxCloudCover(const float pos[3]) noexcept;
+
+// Any thread: hot gas shimmering this frame (plume_heat.cpp: an engine's exhaust, each frame it burns). The capsule
+// from `at` along `axis` for `length` m, `radius` m wide, at `tempK` (gpufx_heat.h Strength: none below ~450 K).
+// Merged by place, drawn while reported (0.25 s past the last report) as a refraction of the scene behind it. Visual
+// only, this machine's: no network message. GpuFxQueueJetWash's hot surfaces add their own.
+void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float length,float tempK) noexcept;
 
 // Render thread (thermal.cpp's world begin / end redirect, firstperson.cpp's mesh callback).
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept;

@@ -7,6 +7,9 @@
 
 namespace crew {
 void SupportAircraftFrame(unsigned char*) noexcept {}   // jet_spawn.cpp: no support aircraft here
+// support_arrival.cpp: a departing heli's reap distance (the player's draw distance; none here: never gone but late).
+bool ArrivalAircraftGone(const float*,const float*,bool late) noexcept { return late; }
+float ArrivalAircraftGoneAt(const float*,const float*) noexcept { return 3300.0f; }
 bool BodyWorldBox(const void*,float*) noexcept { return false; }   // body_box.cpp: no enemy body to measure here
 void NoteAirTraffic(const unsigned char*,bool) noexcept {}   // jet.cpp: no jet traffic here
 bool NpcDriver(const unsigned char* v) noexcept { return v && SeatCount(v)>0 && SeatRider(SeatAt(const_cast<unsigned char*>(v),0))==Rider::dummy; }
@@ -65,8 +68,8 @@ void FirstPersonAimRestore(const FpShotAim&) noexcept { MissingDependency(); }
 void ScopeSpreadShot(unsigned char*,bool,ScopeShot*) noexcept { MissingDependency(); }   // scope_spread.cpp: no medic shot here
 void ScopeSpreadRestore(const ScopeShot&) noexcept { MissingDependency(); }
 namespace gpufx {   // gpufx.cpp: no medic shot here
-void* ShotBegin(unsigned char*) noexcept { MissingDependency();return nullptr; }
-void ShotEnd(unsigned char*,unsigned,void*) noexcept { MissingDependency(); }
+void ShotBegin(unsigned char*,unsigned,PendingShot&) noexcept { MissingDependency(); }
+void ShotEnd(unsigned char*,const PendingShot&,bool) noexcept { MissingDependency(); }
 }
 bool IsDreadnought(const void*) noexcept { return false; }
 namespace jet { int LockersOf(const void*,float (*)[3],int) noexcept { MissingDependency();return 0; } }

@@ -2,6 +2,7 @@
 // of native state/counters and accepted wire events; this layer never coalesces
 // shots, guesses a family from a team, or sends function addresses.
 #include "enemy_control_gun_factory.h"
+#include "cannon_fx.h"
 #include "edf_layout.h"
 #include "memory.h"
 #include <cstring>
@@ -69,7 +70,7 @@ void __fastcall GunRelay(void* holder,const float* matrix,std::uint64_t* seed) {
     __try {selected->Invoke(holder,matrix,seed);}
     __except(EXCEPTION_EXECUTE_HANDLER){FaultGun(holder);}
 }
-void* __fastcall UnitRelay(void* manager,const float* matrix,void* factory,void* descriptor) {
+void* DispatchUnit(void* manager,const float* matrix,void* factory,void* descriptor) {
     const NativeUnitFactoryProvider* selected=nullptr;unsigned matches=0;
     __try {for(unsigned i=0;i<unitCount;++i)if(units[i].Owns(factory,descriptor)){selected=units+i;++matches;}}
     __except(EXCEPTION_EXECUTE_HANDLER){FaultUnit(factory,descriptor);return nullptr;}
@@ -77,6 +78,13 @@ void* __fastcall UnitRelay(void* manager,const float* matrix,void* factory,void*
     if(!selected)return Fn<Unit>(kUnit)(manager,matrix,factory,descriptor);
     __try {return selected->Invoke(manager,matrix,factory,descriptor);}
     __except(EXCEPTION_EXECUTE_HANDLER){FaultUnit(factory,descriptor);return nullptr;}
+}
+// Observe only the completed result. Visual emission never participates in
+// provider selection, replay decisions, or the original exception boundary.
+void* __fastcall UnitRelay(void* manager,const float* matrix,void* factory,void* descriptor) {
+    void* const result=DispatchUnit(manager,matrix,factory,descriptor);
+    if(result)cannonfx::Created(matrix,factory,descriptor);
+    return result;
 }
 void FaultBeam(const void* bullet) noexcept {for(unsigned i=0;i<beamCount;++i)beams[i].Fault(bullet);}
 void __fastcall BeamRelay(void* bullet) {

@@ -144,7 +144,7 @@ try:
         check(code == 0 and not built and out.strip().splitlines()[-1] == installer.generate_line('ok', 0, 0),
               'a second run: nothing missing, nothing built or written')
         check({n: read(os.path.join(dp, n)) for dp, _, fs in os.walk(obj) for n in fs} == before, 'every file as it was')
-        check(status(game)['message'] == '没有需要生成的文件', 'said so')
+        check(status(game)['message'] in ('没有需要生成的文件', 'No files needed generating'), 'said so')
         with open(led.disk('UI/LYT_HUIHQMAIN.SGO'), 'wb') as f:   # a layout already there (another mod's, or ours older)
             f.write(b'another layout')
         os.remove(led.disk('UI/LYT_HUIONLINEROOM.SGO'))

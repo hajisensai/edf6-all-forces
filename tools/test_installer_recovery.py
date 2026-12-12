@@ -109,6 +109,8 @@ class RecoveryTests(unittest.TestCase):
         self.stack.enter_context(patch.object(installer, 'wt_sound_files', return_value={}))
         self.stack.enter_context(patch.object(at_build, 'check', return_value=True))
         self.stack.enter_context(patch.object(call_weapons, 'check', return_value=True))
+        import rebuild_navigation   # no maps in this test's game: the navigation meshes are another check's
+        self.stack.enter_context(patch.object(rebuild_navigation, 'check', return_value=[]))
         import make_edf5_campaign
         self.stack.enter_context(patch.object(make_edf5_campaign, 'check', return_value=True))
         self.stack.enter_context(patch.object(make_edf5_campaign, 'range_installed', return_value=True))

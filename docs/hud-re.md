@@ -447,7 +447,7 @@ fd  (0x38 字节): +0x00..+0x14 = mgr+0x80..+0x94 的 6 个 float；+0x18 = 1；
 地图打开时按 Esc（暂停菜单同时打开）的表现（地图镜头按墙钟 300 ms 判关闭、15 帧缓回，未改）；用户说的「飞走」若是原版 HUD 的滑出动画（10.1 最后一行），那是原版行为。
 
 
-## 11. HUD 文字的语言（2026-10-06，`src/hudtext.h`、`src/hudtext.inc`、`hud.cpp GameTextLanguage`，ini `HudLanguage`）
+## 11. HUD 文字的语言（2026-10-06，`src/hudtext.h`、`src/hudtext.inc`、`hud.cpp GameTextLanguage`，ini `Language`；2026-12-11 起全插件统一语言，见 `docs/i18n.md`）
 
 用户要求：「hud 增加翻译版本」。插件自己画的 HUD 文字原来全是英文（THR / FUEL / GUN、AUTO-AIM ON、HIGH CAM、NPC 指挥、地图图例和按键说明、直升机按键提示、LOW FUEL……）。
 
@@ -461,7 +461,7 @@ fd  (0x38 字节): +0x00..+0x14 = mgr+0x80..+0x94 的 6 个 float；+0x18 = 1；
 | 谁读 | 字体加载 `0x963830` 的调用方（`0x963724 call 0xE4000` → `0x96372E call 0x963830`）以及另外约 20 处（文本表等） | H |
 
 插件：`InstallHud` 核对 `0xE4000` / `0xE4030` 的 7 字节和上面两处 call，全部对上才读（`HOOK hud ... language=1`），否则当作读不到（`auto` 显示英文）。
-每帧绘制前按 ini `HudLanguage`（auto / en / zh-CN / zh-TW / ja）和这个值决定语言（`hudtext::Resolve`）：auto 时 ja → 日文、sc → 简体、cn → 繁体、en 和 kr → 英文（韩文没有译本）。选项里改语言，下一帧 HUD 就换。
+每帧绘制前按 ini `Language`（auto 或 `i18n/languages.json` 的语言代码）和这个值决定语言（`i18n::Resolve`，`hud.cpp UseTextLanguage`）：auto 时 ja → 日文、sc → 简体、cn → 繁体、en 和 kr → 英文（韩文没有译本）。选项里改语言，下一帧 HUD 就换。
 
 ### 11.2 字形：原版字体链（H）
 

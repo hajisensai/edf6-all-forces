@@ -728,8 +728,46 @@ def rope_geometry_and_build() -> None:
     assert length and float(length.group(1)) == cm.ROPE_LENGTH, length
     text = src('src/playerjet.cpp')
     assert f'kRopeSgo=L"app:/object/{cm.ROPE_SGO.lower()}"' in text and f'kRopeFile=L"{cm.ROPE_SGO}"' in text
-    assert set(cm.FILES) == {cm.CHUTE, cm.ROPE} and 'chute_model.FILES.items()' in src('tools/make_chute.py')
+    assert set(cm.FILES) == {cm.CHUTE, cm.ROPE, cm.HEAVY} and 'chute_model.FILES.items()' in src('tools/make_chute.py')
     assert make_chute.OWNER in ledger.OWNERS
+
+
+@test
+def heavy_chute_geometry_and_build() -> None:
+    """pylib/chute_model.py heavy(): a HEAVY_RADIUS dome HEAVY_HEIGHT tall on HEAVY_RIM_Y, lines to the confluence, slings
+    to the roof's corners, every triangle wound as the stock models'; build / check / sgo on the stand-in Root.cpk and
+    tools/make_chute.py writing its files."""
+    import chute_model as cm
+    import make_chute
+    verts, tris = cm.heavy()
+    assert len(verts) < 0x10000 and tris and all(max(t) < len(verts) for t in tris), (len(verts), len(tris))
+    p = [v[0] for v in verts]
+    assert abs(max(x for x, _y, _z in p) - min(x for x, _y, _z in p) - 2 * cm.HEAVY_RADIUS) < 0.05
+    assert abs(max(y for _x, y, _z in p) - cm.HEAVY_RIM_Y - cm.HEAVY_HEIGHT) < 1e-3
+    assert abs(min(y for _x, y, _z in p)) < cm.SLING_WIDTH / 2 + 1e-6
+    assert max(abs(x) for x, _y, _z in p if _y < 1e-6) <= cm.SLING_HALF_X + cm.SLING_WIDTH
+    assert max(abs(z) for _x, _y, z in p if _y < 1e-6) <= cm.SLING_HALF_Z + cm.SLING_WIDTH
+    assert not [t for t in tris if cm.facing(verts, t) <= 0]
+    assert (cm.HEAVY_RADIUS, cm.HEAVY_HEIGHT, cm.HEAVY_RIM_Y) == (7.5, 5.0, 14.0)
+    game = _chute_game()
+    arc = cm.build(game, cm.HEAVY)
+    cm.check(arc, cm.HEAVY)
+    v = dsgo.to_py(dsgo.parse(cm.sgo(game, cm.HEAVY)).root)
+    assert v['animation_model'] == [['app:/Object/edf6vc_chute_heavy.mrab', 'edf6vc_chute_heavy.mdb'], 0.0, 0.0], v
+    assert cm.FILES[cm.HEAVY][:3] == ('EDF6VC_CHUTE_HEAVY.MRAB', 'edf6vc_chute_heavy.mdb', 'EDF6VC_CHUTE_HEAVY.SGO')
+    assert 'chute_model.FILES.items()' in src('tools/make_chute.py')
+    assert make_chute.OWNER in ledger.OWNERS
+
+
+@test
+def heavy_chute_wired_through() -> None:
+    """src/support_arrival.cpp's heavy chute SGO path, file and rim height agree with pylib/chute_model.py."""
+    import chute_model as cm
+    text = src('src/support_arrival.cpp')
+    assert 'kHeavyChuteSgo=L"app:/object/edf6vc_chute_heavy.sgo"' in text
+    assert 'kHeavyChuteFile=L"EDF6VC_CHUTE_HEAVY.SGO"' in text
+    up = re.search(r'kHeavyChuteRimUp=([\d.]+)f', text)
+    assert up and float(up.group(1)) == cm.HEAVY_RIM_Y, up
 
 
 @test
@@ -1978,11 +2016,12 @@ def hand_copies_agree() -> None:
     import make_dreadnought
     import make_c130
     import make_helicarrier
+    import make_real_jets
     written = ({n.split('/', 1)[1] for n in make_jets.names()} | {vc.DRILL_CHARGE_FILE} | set(vc.EMC_FILES)
                | set(vc.SAZABI_ROUND_FILES) | {make_proteus.SHIELD_FILE.split('/', 1)[1]} | set(vc.ULT_FILES)
                | set(vc.BARRAGE_FILES) | set(vc.ANDRYUSHA_BOMBLET_FILES)   # ...the Andryusha's: tools/make_katyusha.py
                | set(make_dreadnought.FIGHTER_SGOS.values()) | set(make_dreadnought.TURRET_ROUNDS.values())
-               | set(make_dreadnought.SUPPORT_SGOS.values())   # the support aircraft in the fighters' models
+               | set(make_real_jets.SGOS)   # the support aircraft in real aircraft: tools/make_real_jets.py
                | set(make_c130.SGOS)   # the support's gunship and paratroop plane in the C-130s: tools/make_c130.py
                | set(make_helicarrier.SGOS)   # the support's carriers in the Helicarrier: tools/make_helicarrier.py
                # ...and the X-Morph jets' bodies: tools/make_xmorph.py (pylib/xm_jet.py)
@@ -3086,15 +3125,17 @@ def boardable_seats_take_every_class() -> None:
 @test
 def support_jets_wear_their_models() -> None:
     """The support deployment's strike jet, fighter, interceptor and multirole (the player 及开, 2026-11-07: 「飞机的模型换成
-    对应的模型」; docs/feature-support-jet-models.md) fly bodies of their own in the model pack's Dreadnought models: src/
-    jet_internal.h kLaunchRows sends each JetRole to its Body::sup* row, whose SGO, mark and role are pylib/vcobjects.py
-    SUPPORT_JETS' (tools/make_dreadnought.py writes those SGOs); each is its kind's durability and arms in that model,
+    对应的模型」; 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」; docs/feature-support-jet-models.md §9) fly
+    bodies of their own in the model pack's real aircraft (pylib/real_jet_model.py: an A-10, a J-20, a MiG-31, a J-16):
+    src/jet_internal.h kLaunchRows sends each JetRole to its Body::sup* row, whose SGO, mark and role are
+    pylib/vcobjects.py SUPPORT_JETS' (tools/make_real_jets.py writes those SGOs); each is its kind's durability and arms
+    in that model,
     weighs what its kind weighs, is boardable, crewed (not BodyRow::crewless) and a support loadout's base
     (src/support_loadout.h kVehicleBodies, tools/support_loadout.py BODIES); its model has its exhausts measured
     (jet_models.NOZZLE_EXITS). The gunship and the transport plane fly the C-130s (support_c130_models); the carriers fly
     the Helicarrier (support_helicarrier_models)."""
-    import dreadnought_model as dm
     import jet_models
+    import real_jet_model as rm
     import support_loadout as sl
     table = re.sub(r'\s+', ' ', src('src/jet_internal.h').split('kBodies[kBodyCount]={', 1)[1].split('};', 1)[0])
     rows = {b: (sgo_path, f, float(mark), role, rest) for b, sgo_path, f, mark, role, rest in re.findall(
@@ -3111,9 +3152,9 @@ def support_jets_wear_their_models() -> None:
         assert 'true' not in rows[body][4], f'{body}: crewless or hostile'
         assert body in boardable and mark in vc.BOARDABLE_MARKS, f'{body}: not boardable'
         jet, base = vc.JETS[name], vc.JETS[kind]
-        assert base.mark == kind_mark and jet.mark == mark and model in dm.NOZZLED, (role, base.mark, jet.mark)
+        assert base.mark == kind_mark and jet.mark == mark and model in rm.MODELS, (role, base.mark, jet.mark)
         assert (jet.durability, jet.weapons) == (base.durability, base.weapons), f'{name}: not the arms of its kind'
-        assert jet.file == dm.archive_name(model) and jet.model == (f'app:/object/{jet.file.lower()}', dm.mdb_name(model))
+        assert jet.file == rm.archive_name(model) and jet.model == (f'app:/object/{jet.file.lower()}', rm.mdb_name(model))
         assert jet.file in jet_models.NOZZLE_EXITS, f'{jet.file}: no exhaust measured'
         assert vc.JET_MASSES[mark] == vc.JET_MASSES[kind_mark], f'{name}: weighs other than its kind'
         key = role.upper()
@@ -3121,9 +3162,10 @@ def support_jets_wear_their_models() -> None:
     marks = [m for _n, m, *_r in vc.SUPPORT_JETS.values()]
     others = [j.mark for n, j in vc.JETS.items() if n not in {v[0] for v in vc.SUPPORT_JETS.values()}]
     assert len(set(marks)) == len(marks) and not set(marks) & set(others), 'a support mark another jet has'
+    assert sorted(m for _n, _k, m, *_r in vc.SUPPORT_JETS.values()) == sorted(rm.MODELS), 'a real aircraft no support flies'
     assert launch['gunship'] == 'c130Gunship' and launch['carrier'] == 'supCarrier', launch
-    # the room protocol names the change (an older build made the stock-bomber support aircraft)
-    assert int(re.search(r'kAllForcesRoomProtocol=(\d+)', src('src/mod_room.h')).group(1)) >= 8
+    # the room protocol names the change (an older build made the Dreadnought fighters under marks 7061-7064)
+    assert int(re.search(r'kAllForcesRoomProtocol=(\d+)', src('src/mod_room.h')).group(1)) >= 48
 
 
 @test
@@ -7076,7 +7118,7 @@ def map_wired() -> None:
     # The scene's end (mission.cpp ReleaseGroupHook, FreeResourceGroup(2)): every step stamp stale, the scope wheel let go.
     # (the group's test inline, or named `scene` once: the texture pool's step runs after the original release)
     assert re.search(r'if\(static_cast<std::uint32_t>\(group\)==kSceneGroup\)\s*\{?\s*SceneOver\(\);', mission) or \
-        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*SceneOver\(\);',
+        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*(?:disc::Stop\(\);\s*)?SceneOver\(\);',
                   mission), 'the scene end must reach SceneOver'
     for key in ('Map', 'MapKey', 'MapButton', 'MapViewDistance'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
@@ -7167,7 +7209,7 @@ def map_wired() -> None:
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
                                       'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp']), f'a new key reader: make it give way to the map ({readers})'
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
-    assert 'if(!InFront() || MapHoldsKeys()){in.ntyped=0;return in;}' in src('src/armory.cpp'), "整备's keys give way to the map"
+    assert re.search(r'if\(!InFront\(\) \|\| MapHoldsKeys\(\)\)\{[^;]*;(?:[^;]*;){0,4}?\s*in\.ntyped=0;\s*return in;', src('src/armory.cpp')), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'
     assert 'Keys k;\n    if(MapHoldsKeys())return k;' in src('src/pack_switch.cpp'), "the HQ's pack switch keys give way to the map"
     assert 'if(MapHoldsKeys())return false;' in src('src/vehicler_logistics.cpp'), "the Vehicler's resupply key gives way to the map"
@@ -7761,9 +7803,15 @@ HUD_LITERAL_WORDS = {'LB', 'RB', 'LT', 'RT', 'km'}
 HUD_SPEC = re.compile(r'%[-+ #0]*\d*(?:\.\d+)?(?:hs|ls|l?[dufxXsc]|%)')
 
 
+# A msgid of src/i18n.h (EDF_TR(L"...") / N_(L"..."), docs/i18n.md): translated, so not a literal left behind.
+I18N_MSGID = re.compile(r'(?<![\w.:>])(?:EDF_TR|N_)\(\s*(?:L"(?:[^"\\]|\\.)*"\s*)+\)')
+
+
 def hud_literal_words(text: str) -> list[tuple[int, str]]:
-    """The words (two letters or more, or any non-ASCII character) in a source's wide literals, with their lines."""
+    """The words (two letters or more, or any non-ASCII character) in a source's wide literals, with their lines; the
+    msgids of src/i18n.h (I18N_MSGID) are translated and do not count."""
     found = []
+    text = I18N_MSGID.sub(lambda m: '\n' * m.group(0).count('\n'), text)
     # `L"` opens a wide literal only as a token of its own: the L closing a narrow one ("DISMOUNT ALL") is no prefix.
     for m in re.finditer(r'(?<!\w)L"((?:[^"\\]|\\.)*)"', text):
         line = text.count('\n', 0, m.start()) + 1
@@ -7791,7 +7839,7 @@ def hud_text_localized() -> None:
     language's characters its own script's (zh-CN in GB2312, zh-TW in Big5, ja in Shift JIS: a Traditional character in
     the Simplified text, or a Simplified one in the Traditional, is caught), the run-time identifiers the HUD shows (a
     round's class label, a jet's role, a carrier part) each a word of the table; the language follows the game's
-    Option_Language (read signature-checked) and the ini's HudLanguage, which is read, shipped and documented; the
+    Option_Language (read signature-checked) and the ini's Language, which is read, shipped and documented; the
     offline checks (tools/hudtext_check.cpp, hud_view in every language) are CTests. With the game here, every character
     is in one of the game's four fonts (the font chain the game draws with: Root.cpk UI/*.TTF)."""
     for path in hud_parts() + list(HUD_TEXT_SOURCES):
@@ -7826,9 +7874,15 @@ def hud_text_localized() -> None:
     assert shown <= ids, f'shown on the HUD without a word: {sorted(shown - ids)}'
     hud, plugin, ini, readme = hud_src(), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
     assert 'kLangValue=0x20B2B30' in hud and 'CallsTo(0x963724,kLangGet) && CallsTo(0x96372E,kFontLoad)' in hud
-    assert 'hudtext::Use(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()));' in hud
-    assert 'GetPrivateProfileStringW(L"VehicleCrew",L"HudLanguage"' in plugin and 'n.hudLanguage=ReadLanguage(' in plugin
-    assert re.search(r'^HudLanguage=auto$', ini, re.M) and 'HudLanguage' in readme and '§11' in src('src/hudtext.h')
+    assert 'void UseTextLanguage() noexcept { i18n::Use(TextLanguage()); }' in hud
+    # The mission and the room/HQ have separate frame loops. Neither is part of hud.cpp.
+    mission = src('src/crew.cpp').split('void SharedFrameTick() noexcept {', 1)[1].split('\n}', 1)[0]
+    room = src('src/room_ui.cpp').split('std::uint64_t Frame(Screen&', 1)[1].split('\n}', 1)[0]
+    for frame in (mission, room):
+        assert re.search(r'^\s*UseTextLanguage\(\);', frame, re.M)
+    assert 'i18n::Resolve(Cfg().language,GameTextLanguage())' in hud
+    assert 'GetPrivateProfileStringW(L"VehicleCrew",L"Language"' in plugin and 'n.language=ReadLanguage(' in plugin
+    assert re.search(r'^Language=auto$', ini, re.M) and '`Language`' in readme and '§11' in src('src/hudtext.h')
     cmake = src('CMakeLists.txt')
     assert 'EXCLUDE_FROM_ALL tools/hudtext_check.cpp' in cmake and 'hudtext_check' in cmake.split('set(EDF6_OFFLINE_CHECKS', 1)[1]
     assert 'failed+=Scenes(at);' in src('tools/hud_view.cpp')
@@ -7928,7 +7982,8 @@ def support_arrives_from_off_the_map() -> None:
     assert srcscan.has(spawn, 'if(!At<const void*>(node,kNodeUmbra))return Far::later;'), 'no Umbra object yet: setBitmask would get a null this'
     # The planner's body (PlanAirSupport and the map's preview, PreviewAirRoute, both call it).
     plan = src('src/airstrike.cpp').split('support::Refusal AirRouteFor(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const support::Reach reach{ArrivalHalf(),NearDrawDistance()};' in plan
+    assert 'const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};' in plan, \
+        'the entry pushed past the draw distance, at most kEntryMostSec of flight (support_arrival_logic.h)'
     assert 'std::fabs(at[0])>reach.half || std::fabs(at[2])>reach.half' in plan, 'each formation slot inside the physical square'
     assert 'at[0]<area.lo[0]' not in plan, 'no slot is held to the map any more'
     assert 'SupportPassTurn(spec)' in plan
@@ -12093,7 +12148,7 @@ def edf41_outfit_item_label() -> None:
     texts = re.findall(r'L"((?:[^"\\]|\\.)*)"', line)
     assert len(texts) == 4 and texts[1] == eo.ITEM_ZH, (texts, eo.ITEM_ZH)
     installer = src('tools/installer.py')
-    assert '{edf41_outfits.ITEM_ZH}' in installer and '选「EDF4.1」' not in installer, 'the installer names the item itself'
+    assert 'item=edf41_outfits.ITEM_ZH' in installer and '选「EDF4.1」' not in installer, 'the installer names the item itself'
 
 
 @test
@@ -16619,13 +16674,23 @@ def installer_speaks_english() -> None:
     real installer run with --lang en shows its banner and menu in English."""
     import subprocess
     import i18n
-    assert i18n.lang_of(0x0804) == i18n.lang_of(0x0404) == i18n.lang_of(0x0C04) == 'zh'
-    assert i18n.lang_of(0x0409) == i18n.lang_of(0x0411) == i18n.lang_of(0x0809) == 'en'
+    assert i18n.lang_of(0x0804) == i18n.lang_of(0x1004) == 'zh-CN' and i18n.lang_of(0x0404) == i18n.lang_of(0x0C04) == 'zh-TW'
+    assert i18n.lang_of(0x0409) == i18n.lang_of(0x0809) == 'en' and i18n.lang_of(0x0411) == 'ja'
+    assert set(i18n.codes()) >= {'zh-CN', 'en', 'zh-TW', 'ja'} and i18n.parse('ZH') == 'zh-CN' and i18n.parse('fr') is None
     saved = os.environ.get(i18n.ENV)
     try:
         assert i18n.take_lang_arg(['--lang', 'en', 'check']) == ['check'] and i18n.lang() == 'en'
         assert os.environ[i18n.ENV] == 'en' and i18n.tr('中', 'en') == 'en'
-        assert i18n.take_lang_arg(['install', '--lang=zh']) == ['install'] and i18n.tr('中', 'en') == '中'
+        assert i18n.take_lang_arg(['install', '--lang=zh']) == ['install'] and i18n.lang() == 'zh-CN'
+        assert i18n.tr('中', 'en') == '中' and i18n.is_zh()
+        # A literal passed to tr() is extracted into the catalog, so use a computed key to exercise fallback.
+        probe = '一条没有译文的消息' + ' (fallback probe)'
+        i18n.set_lang('zh-TW')
+        assert i18n.tr('一条没有译文的消息', 'en') == '一條沒有譯文的訊息'
+        assert i18n.tr(probe, 'en') == probe and i18n.is_zh()
+        i18n.set_lang('ja')
+        assert i18n.tr('一条没有译文的消息', 'en') == '翻訳のないメッセージ'
+        assert i18n.tr(probe, 'en') == 'en' and not i18n.is_zh()
         try:
             i18n.take_lang_arg(['--lang', 'fr'])
             raise AssertionError('--lang fr accepted')

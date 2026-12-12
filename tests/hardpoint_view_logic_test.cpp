@@ -9,6 +9,7 @@
 #include <iterator>
 #include <cwchar>
 #include <random>
+#include "../src/i18n_lang.h"
 
 namespace {
 namespace ar=crew::armory;
@@ -372,6 +373,7 @@ void Fuzz() {
 }  // namespace
 
 int main() {
+    i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts; the game default is en
     Opening();
     Groups();
     LargeCatalog();

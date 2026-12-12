@@ -12,6 +12,7 @@ import os
 import subprocess
 import time
 
+AF_DIR = 'Mods-AllForces'
 PROCESS = 'EDF6.exe'
 STEAM_APP = 2291060
 

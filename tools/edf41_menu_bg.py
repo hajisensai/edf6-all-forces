@@ -504,18 +504,24 @@ def build(root: str, root41: str) -> dict[str, bytes]:
 
 
 # ------------------------------------------------------------------------------------------- installing
-NO_EDF41 = '没有找到 EDF4.1 也没有 EDF4.1 素材包（4.1 的本部背景要从其中之一转换）'
+NO_EDF41 = '没有找到 EDF4.1 也没有 EDF4.1 素材包（4.1 的本部背景要从其中之一转换）'   # the msgid; no_edf41() says it
+
+
+def no_edf41() -> str:
+    return tr(NO_EDF41, 'Neither EDF4.1 nor an EDF4.1 asset pack was found (the 4.1 HQ background is converted from one '
+                        'of them)')
 
 
 def unavailable(root: str, root41: str | None) -> str | None:
     """Why nothing is installed (before converting), None when it can be."""
     if not root41:
-        return NO_EDF41
+        return no_edf41()
     foreign = [rel for rel in FILES if ledger.Ledger(root).blocked(OWNER, rel)]
     if foreign:
-        return f"Mods 里已有别的 MOD 的文件：{', '.join(foreign)}"
+        return tr('Mods 里已有别的 MOD 的文件：{files}',
+                  'Mods already has files of another mod: {files}').format(files=', '.join(foreign))
     bad = edf41src.problems(root41, list(SOURCES))
-    return '；'.join(bad) if bad else None
+    return '; '.join(bad) if bad else None
 
 
 def install(root: str, root41: str | None, say: Callable[[str], None] = print) -> tuple[list[str], list[str]]:
@@ -529,7 +535,7 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print) -
             src = Source(root41)
             source = {rel: src.fingerprint(rel) for rel in SOURCES}
         except (ValueError, KeyError, OSError) as e:
-            why = f'源文件不可用：{type(e).__name__}: {e}'
+            why = tr('源文件不可用：{error}', 'Source file unusable: {error}').format(error=f'{type(e).__name__}: {e}')
     if why is not None:
         led.release(OWNER, sorted(set(led.owned_by(OWNER))))
         if os.path.exists(stamp_path):
@@ -545,7 +551,7 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print) -
         files = build(root, root41)
     except (ValueError, KeyError, IndexError, AssertionError, NotImplementedError, struct.error) as e:
         led.release(OWNER, sorted(mine))
-        return [], [f'转换失败：{type(e).__name__}: {e}']
+        return [], [tr('转换失败：{error}', 'Conversion failed: {error}').format(error=f'{type(e).__name__}: {e}')]
     written = []
     for rel, data in files.items():
         if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256(data):
@@ -573,7 +579,7 @@ def main(argv: list[str]) -> int:
     root = argv[1] if len(argv) > 1 else rootcpk.DEFAULT_GAME
     root41 = argv[2] if len(argv) > 2 else edf41src.find(near=root)
     if not root41:
-        print(NO_EDF41)
+        print(no_edf41())
         return 1
     del gamedir
     for rel, data in build(root, root41).items():

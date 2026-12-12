@@ -16,6 +16,7 @@
 #include "PluginAPI.h"
 #pragma warning(pop)
 #include "crash_dump.h"
+#include "i18n_lang.h"
 #include "frame_pacing.h"
 #include "perf_probe.h"
 #include "sync_load_probe.h"
@@ -89,6 +90,8 @@
 #include "pad_hold.h"
 #include "aura.h"
 #include "module.h"
+#include "hud.h"
+#include "i18n.h"
 
 namespace crew {
 unsigned char* image=nullptr;
@@ -126,15 +129,17 @@ float ReadFloat(const wchar_t* key,float fallback) noexcept {
     if(!edf::ParseFloat(text,&v))Log("CONFIG %ls=%ls is not a number: %g used",key,text,fallback);
     return v;
 }
-// HudLanguage: auto / en / zh-CN / zh-TW / ja (hudtext.h ParseSetting); anything else is logged and auto used.
+// Language: auto or a code of i18n/languages.json (i18n_lang.h ParseSetting); anything else is logged and auto used.
 int ReadLanguage(int fallback) noexcept {
     wchar_t text[32]{};
-    GetPrivateProfileStringW(L"VehicleCrew",L"HudLanguage",L"",text,32,iniPath);
+    GetPrivateProfileStringW(L"VehicleCrew",L"Language",L"",text,32,iniPath);
     if(!text[0])return fallback;
-    const int v=hudtext::ParseSetting(text);
+    const int v=i18n::ParseSetting(text);
     if(v>=0)return v;
-    Log("CONFIG HudLanguage=%ls unknown (auto / en / zh-CN / zh-TW / ja): auto used",text);
-    return static_cast<int>(hudtext::Setting::automatic);
+    char known[160]{};
+    for(int i=0;i<i18n::kLanguageCount;++i){strcat_s(known," / ");strcat_s(known,i18n::Code(i));}
+    Log("CONFIG Language=%ls unknown (auto%s): auto used",text,known);
+    return i18n::kAuto;
 }
 // BuildingCollapseMode: shatter (0) / rigid (1); anything else is logged and shatter used.
 int ReadCollapseMode(int fallback) noexcept {
@@ -175,11 +180,11 @@ int PackContent(const char* key,int v,int fixed) noexcept {
     if(v==0 || v==fixed)return v;
     Log("CONFIG %s=%d is an older installer's mission pack id (now fixed %d): its packs are not owned until the "
         "installer runs again",key,v,fixed);
-    wchar_t text[400]{};
-    swprintf_s(text,L"EDF6VehicleCrew.ini 里的 %hs=%d 是旧版安装器写的任务包编号（现在固定为 %d）。\n\n"
+    wchar_t text[1024]{};
+    swprintf_s(text,EDF_TR(L"EDF6VehicleCrew.ini 里的 %hs=%d 是旧版安装器写的任务包编号（现在固定为 %d）。\n\n"
         L"新版全军出击的任务包需要新版安装器重新生成（编号、关卡列表和任务包身份都变了），在重新运行安装器之前，"
-        L"EDF5 / 测试场 / EDF4.1 任务包会显示为「尚未购买」。\n\n请退出游戏，运行新版全军出击安装器选「安装」。",key,v,fixed);
-    notice::Post("ini-old-pack-ids",L"全军出击：请重新运行安装器",text,notice::kOnce);
+        L"EDF5 / 测试场 / EDF4.1 任务包会显示为「尚未购买」。\n\n请退出游戏，运行新版全军出击安装器选「安装」。"),key,v,fixed);
+    notice::Post("ini-old-pack-ids",EDF_TR(L"全军出击：请重新运行安装器"),text,notice::kOnce);
     return 0;
 }
 // EDF6VehicleCrew.packs.ini beside the ini (tools/make_edf5_campaign.py PACKS_FILE): [Pack<id>] Tag, Digest, Rows,
@@ -292,7 +297,10 @@ void LoadConfig() noexcept {
         n.frameRateCap=framerate::FixCap(raw);
         if(n.frameRateCap!=raw)Log("CONFIG FrameRateCap=%d: %d used (1 the display's refresh rate, 0 the game's own 59.94, -1 no cap, 61..1000)",raw,n.frameRateCap);
     }
-    n.hudLanguage=ReadLanguage(n.hudLanguage);
+    n.language=ReadLanguage(n.language);
+    // At once: the texts made while loading (PackContent's notes below) are in this language. The game's own language is read
+    // live (GameTextLanguage: -1 until InstallHud has checked it, never cached here); the frame ticks follow it from then on.
+    i18n::Use(i18n::Resolve(n.language,GameTextLanguage()));
     n.buildingCollapseMode=ReadCollapseMode(n.buildingCollapseMode);
     {   // its hangar modules (dreadnought_deck.h module m): the installer builds the model by these same keys
         static const wchar_t* const kHangarKeys[]={L"DreadnoughtHangarLeftFore",L"DreadnoughtHangarLeftAft",L"DreadnoughtHangarRightFore",
@@ -309,6 +317,7 @@ void LoadConfig() noexcept {
     }
     if(n.dreadnoughtStockMass)Log("CONFIG DreadnoughtStockMass=1 (tests only): the Dreadnought's flight body left at the stock 1 kg");
     if(n.airdropTest)Log("CONFIG AirdropTest=%d (tests only): a container airdrop asked once a mission",n.airdropTest);
+    if(n.arrivalTest)Log("CONFIG ArrivalTest=%d (tests only): a support arrival at a fixed point once a mission",n.arrivalTest);
     if(n.npcCrewTest)Log("CONFIG NpcCrewTest=1 (tests only): empty vehicles are crewed without a player having driven them");
     if(n.testDriveCycle)Log("CONFIG TestDriveCycle=1 (tests only): the player driver's throttle runs a fixed cycle (idle, full, half, brake)");
     GetPrivateProfileStringW(L"VehicleCrew",L"TraceFile",L"",n.traceFile,static_cast<DWORD>(std::size(n.traceFile)),iniPath);
@@ -338,7 +347,7 @@ void LoadConfig() noexcept {
     Log("CONFIG soft edge: jets %.0f m / %.1f turns, ceiling %.0f m, helis %.0f m",n.airSoftEdge,n.airSoftTurns,n.airSoftCeil,n.heliSoftEdge);
     Log("CONFIG sub hullHp=%.0f heavyHit=%.0f",n.subHullHp,n.subHeavyHit);
     Log("CONFIG hud vehicles=%d count=%d range=%.0f stockVehicleHud=%d bargaAimMarker=%d hideStockGauges=%d scale=%.2f language=%d worldText3D=%d",
-        n.vehicleHud,n.vehicleHudCount,n.vehicleHudRange,n.stockVehicleHud,n.bargaAimMarker,n.hideStockGauges,n.hudScale,n.hudLanguage,n.worldText3D);
+        n.vehicleHud,n.vehicleHudCount,n.vehicleHudRange,n.stockVehicleHud,n.bargaAimMarker,n.hideStockGauges,n.hudScale,n.language,n.worldText3D);
     Log("CONFIG sazabi=%d walk=%.0f run=%.0f fly=%.0f dash=%.0f climb=%.0f gravity=%.1f turn=%.0f mouse=%.2f thrusters=%.1fs regen=%.2f invert=%d dashKey=0x%X descendKey=0x%X funnels=0x%X/%d cannon=0x%X/%d melee=0x%X/%d guard=0x%X/%d share=%.2f axe=%.0f cannon=%.0f funnel=%.0f testBoard=%d",
         n.sazabi,n.sazabiWalk,n.sazabiRun,n.sazabiFly,n.sazabiDash,n.sazabiClimb,n.sazabiGravity,n.sazabiTurn,n.sazabiMouseTurn,
         n.sazabiThrusterSec,n.sazabiThrusterRegen,n.sazabiInvertAim,n.sazabiDashKey,n.sazabiDescendKey,n.sazabiFunnelKey,
@@ -594,10 +603,10 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
         Log("REFUSED: the saves are still in the vanilla set (原版启动): the game ended before it reads them");
         FlushLog();
         MessageBoxW(nullptr,
-            L"存档还在原版那套（原版启动留下的），没能换回 MOD 存档，详见 EDF6VehicleCrew.log。\n\n"
-            L"为了不让 MOD 游戏在原版存档上运行（这一局的进度会存错那套），游戏这次不启动。\n"
-            L"先关掉还开着的「原版启动」窗口，或运行安装器选 1（安装 / 更新）换回存档，再启动游戏。",
-            L"全军出击：存档还在原版那套",MB_OK|MB_ICONERROR|MB_TOPMOST|MB_SETFOREGROUND);
+            EDF_TR(L"存档还在原版那套（原版启动留下的），没能换回 MOD 存档，详见 EDF6VehicleCrew.log。\n\n"
+              L"为了不让 MOD 游戏在原版存档上运行（这一局的进度会存错那套），游戏这次不启动。\n"
+              L"先关掉还开着的「原版启动」窗口，或运行安装器选 1（安装 / 更新）换回存档，再启动游戏。"),
+            EDF_TR(L"全军出击：存档还在原版那套"),MB_OK|MB_ICONERROR|MB_TOPMOST|MB_SETFOREGROUND);
         TerminateProcess(GetCurrentProcess(),1);
         return false;
     }

@@ -88,7 +88,7 @@ inline M3 Mul(const M3& a,const M3& b) {
     for(int i=0;i<3;++i)for(int j=0;j<3;++j)r.m[i*3+j]=a.m[i*3]*b.m[j]+a.m[i*3+1]*b.m[3+j]+a.m[i*3+2]*b.m[6+j];
     return r;
 }
-inline M3 T(const M3& a) { return {{a.m[0],a.m[3],a.m[6], a.m[1],a.m[4],a.m[7], a.m[2],a.m[5],a.m[8]}}; }
+inline M3 Transposed(const M3& a) { return {{a.m[0],a.m[3],a.m[6], a.m[1],a.m[4],a.m[7], a.m[2],a.m[5],a.m[8]}}; }
 inline void Apply(const float* v,const M3& a,float* out) {   // out = v a
     const float x=v[0],y=v[1],z=v[2];
     for(int j=0;j<3;++j)out[j]=x*a.m[j]+y*a.m[3+j]+z*a.m[6+j];
@@ -116,7 +116,7 @@ inline M3 Align(const float* a,const float* b) {
     const M3 col={{v[0]*v[0]*k+c, v[0]*v[1]*k-v[2], v[0]*v[2]*k+v[1],
                    v[1]*v[0]*k+v[2], v[1]*v[1]*k+c, v[1]*v[2]*k-v[0],
                    v[2]*v[0]*k-v[1], v[2]*v[1]*k+v[0], v[2]*v[2]*k+c}};
-    return T(col);
+    return Transposed(col);
 }
 
 // ------------------------------------------------------------------------------------------ input, output
@@ -195,7 +195,7 @@ inline void Finish(Pose* p) {
 // Finish left it (the parent must be finished first).
 inline void PlaceAt(Pose* p,int i,const M3& rot,const float* at) {
     const int par=kBones[i].parent;
-    const M3 inv=T(p->modelRot[par]);
+    const M3 inv=Transposed(p->modelRot[par]);
     p->rot[i]=Mul(rot,inv);
     const float d[3]={at[0]-p->modelPos[par][0],at[1]-p->modelPos[par][1],at[2]-p->modelPos[par][2]};
     Apply(d,inv,p->pos[i]);

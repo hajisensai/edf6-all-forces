@@ -27,7 +27,7 @@
 // marker (its post) Cfg().heliGuardRadius out, Cfg().heliHeight over it (GuardOrbit), and fights what comes
 // within heliRange of it, never following nor landing; a follow heli flies like any NPC heli. Its weapons are not refilled: with every round fired,
 // its fuel (HeliCalled's fuelSec) gone or below kLeaveHp of its HP it flies off away from the player
-// (StartLeave), fighting no more, and is deleted (HeliReap) kGoneFar from them or kLeaveMaxMs after.
+// (StartLeave), fighting no more, and is deleted (HeliReap) out of their sight (ArrivalAircraftGone) or kLeaveMaxMs after.
 // What differs per type (reach, gun range, attack, circle, turret, how it fires) is one row of kHeliTypes.
 // Per heli the module keeps a Heli, keyed by its ObjRef (a new object at an old address is a new heli),
 // dropped at a new mission (ResetHelis, with the player's track and the rescue) and reused only once its heli
@@ -42,6 +42,7 @@
 #include "plugin_body.h"
 #include "dreadnought.h"
 #include "heli.h"
+#include "continuous_laser.h"
 #include "jet.h"
 #include "map.h"
 #include "missile.h"
@@ -90,6 +91,8 @@
 #include "plugin_work_probe.h"
 #include "edf/world_tables.h"
 #include "npc_logic.h"
+#include "support_arrival.h"
+#include "support_arrival_logic.h"
 #include "fp_view.h"
 #include "heli_logic.h"
 #include "store_burden.h"
@@ -840,7 +843,13 @@ thread_local SentAim sentAim{};
 void __fastcall ShotSendHook(unsigned char* weapon,unsigned muzzle,unsigned shots,unsigned seed) {
     sentAim=SentAim{weapon,muzzle,{}};
     FirstPersonAimShot(weapon,muzzle,false,&sentAim.aim);
-    shotSendNext(weapon,muzzle,shots,seed);
+    __try { shotSendNext(weapon,muzzle,shots,seed); }
+    __finally {
+        if(AbnormalTermination()) {
+            FirstPersonAimRestore(sentAim.aim);
+            sentAim=SentAim{};
+        }
+    }
 }
 
 void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overrideParam,int* counter,bool replay) {
@@ -865,11 +874,16 @@ void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overri
     // only, put back after the stock shot read them).
     ScopeShot scope{};
     ScopeSpreadShot(weapon,replay,&scope);
-    void* const muzzleEffect=gpufx::ShotBegin(weapon);
-    medicShotNext(weapon,muzzle,overrideParam,counter,replay);
-    gpufx::ShotEnd(weapon,muzzle,muzzleEffect);
-    ScopeSpreadRestore(scope);
-    FirstPersonAimRestore(aim);
+    gpufx::PendingShot shot{};
+    gpufx::ShotBegin(weapon,muzzle,shot);
+    const auto previous=BeginLaserShot(weapon,muzzle);
+    __try { medicShotNext(weapon,muzzle,overrideParam,counter,replay); }
+    __finally {
+        EndLaserShot(previous);
+        gpufx::ShotEnd(weapon,shot,!AbnormalTermination());
+        ScopeSpreadRestore(scope);
+        FirstPersonAimRestore(aim);
+    }
     // The one shot entry of every weapon class: the first person's kick and recoil take each round here (the muzzle
     // flash it used to wait for is missing on many weapons). It reads only this machine's first-person state.
     FirstPersonShot(weapon);
@@ -1646,9 +1660,12 @@ void DoorGun(Door& g,const ObjRef& share,bool refill,unsigned char* v,int i,bool
 
 bool doorOk=false;   // the 410 layout DoorGun writes matched and its weapon-user hook is in (InstallDoorGuns)
 
-// A called heli leaving: kLeaveOut away from the player (or on along its heading), kLeaveClimb higher.
-constexpr float kLeaveOut=3000.0f,kLeaveClimb=60.0f,kGoneFar=1000.0f;
-constexpr ULONGLONG kLeaveMaxMs=90000;
+// A called heli leaving: away from the player (or on along its heading) past where it is deleted (support_arrival.h
+// ArrivalAircraftGoneAt: past the player's draw distance, as the square allows) by kLeaveBeyond, kLeaveClimb higher;
+// deleted there, or in a cloud, or kLeaveMaxMs after it left (logged: never flown about for ever). Before 2026-12-12 it
+// was deleted 1 km from the player, in plain sight on any draw distance past that.
+constexpr float kLeaveBeyond=300.0f,kLeaveClimb=60.0f;
+constexpr ULONGLONG kLeaveMaxMs=120000;
 constexpr float kLeaveHp=0.25f;
 void StartLeave(Heli& h,const float* pos,const float* fwd,const char* why) noexcept {
     float d[3]={pos[0]-player.pos[0],0.0f,pos[2]-player.pos[2]};
@@ -1659,7 +1676,8 @@ void StartLeave(Heli& h,const float* pos,const float* fwd,const char* why) noexc
     // ferry used to keep `ferry` set, flew Mode::land / hold over its drop point instead of away, and HeliFerry(nullptr)
     // could no longer end it: it was leaving).
     if(!Enter(h,heliphase::Event::leave))return;
-    h.hold[0]=pos[0]+d[0]/l*kLeaveOut;h.hold[1]=pos[1]+kLeaveClimb;h.hold[2]=pos[2]+d[2]/l*kLeaveOut;
+    const float out=(player.at ? ArrivalAircraftGoneAt(pos,player.pos) : arrival::kGoneLeast)+kLeaveBeyond;
+    h.hold[0]=pos[0]+d[0]/l*out;h.hold[1]=pos[1]+kLeaveClimb;h.hold[2]=pos[2]+d[2]/l*out;
     h.leftAt=GameMs();h.target=ObjRef{};h.extend=false;
     Log("HELI v=%p %s: leaving towards (%.0f,%.0f)",h.ref.obj,why,h.hold[0],h.hold[2]);
 }
@@ -2023,8 +2041,13 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     const ULONGLONG ms=GameMs();
     s.ms=ms;
     s.flight=FlightOf(h,ms);
-    if(h.mission.phase==heliphase::Phase::leaving && !playerAboard &&
-       (Dist2(pos,player.pos)>kGoneFar || GameMs()-h.leftAt>kLeaveMaxMs))Enter(h,heliphase::Event::reap);
+    if(h.mission.phase==heliphase::Phase::leaving && !playerAboard) {
+        const bool late=GameMs()-h.leftAt>kLeaveMaxMs;
+        if(ArrivalAircraftGone(pos,player.pos,late)) {
+            Log("HELI v=%p gone %.0f m from the player%s",h.ref.obj,Dist2(pos,player.pos),late ? " (its leave took past kLeaveMaxMs)" : "");
+            Enter(h,heliphase::Event::reap);
+        }
+    }
     // A sea rescue (RescueTick) flies to its goal, fighting nothing, following nobody.
     s.rescuing=!Leaving(h) && RescueGoal(v,s.rescueGoal,&s.rescueHeight,&s.rescueClimb,&s.rescueSlow,&s.rescueLow);
     s.follow=!s.rescuing && !playerAboard && player.at && ms-player.at<10000 && !Guard(h) && !Leaving(h) && !Ferrying(h);

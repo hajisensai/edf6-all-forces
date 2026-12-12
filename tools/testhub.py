@@ -85,10 +85,32 @@ REPORT_STATUSES = ('open', 'doing', 'verify', 'done', 'closed')
 RESULTS = {'1': ('pass', '修好了'), '2': ('fail', '还有问题'), '3': ('new', '发现新问题'), '4': ('info', '只是补充信息')}
 
 
+# The spellings of the Chinese languages when pylib/i18n.py cannot be imported (this module stays standard library only and
+# may run outside the installer's paths): zh-CN, zh-TW and their aliases (i18n/languages.json).
+_ZH_SPELLINGS = frozenset(('zh', 'zh-cn', 'zh-hans', 'zh-sg', 'zh-tw', 'zh-hant', 'zh-hk', 'zh-mo'))
+
+
+def _speaks_chinese(value: str) -> bool:
+    """Whether the language EDF6_LANG names reads Chinese: zh-CN, zh-TW (a code or alias), or a language whose fallback
+    chain reaches Chinese before English. Anything else, an unknown value too, is English."""
+    try:
+        import i18n   # pylib/i18n.py: the installer's languages (a frozen exe has it; a bare checkout run may not)
+        code = i18n.parse(value)
+        if code is None:
+            return False
+        for c in (code, *i18n.fallback(code)):
+            if c in (i18n.SOURCE, i18n.ENGLISH):
+                return c == i18n.SOURCE
+        return False
+    except Exception:   # no pylib / its data: the Chinese spellings only
+        return value.strip().lower() in _ZH_SPELLINGS
+
+
 def _tr(zh: str, en: str) -> str:
-    """The player's messages in the installer's language: it puts its choice in EDF6_LANG (pylib/i18n.py); this module
-    stays standard library only, and run on its own (a developer) it speaks Chinese."""
-    return en if os.environ.get('EDF6_LANG') == 'en' else zh
+    """The player's messages in the installer's language: it puts its choice in EDF6_LANG (pylib/i18n.py): Chinese for
+    zh-CN / zh-TW, English for the rest. Run on its own (a developer, no EDF6_LANG) it speaks Chinese."""
+    value = os.environ.get('EDF6_LANG')
+    return zh if not value or _speaks_chinese(value) else en
 
 
 class HubError(Exception):

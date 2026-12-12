@@ -2962,7 +2962,7 @@ int Scenes(const std::wstring& dir) {
         for(std::size_t i=0;i<drew.size();++i) {
             const Drew& p=drew[i];
             if(p.text.empty())continue;
-            if(p.text.find(debugspawn::kEntries[sceneDebugSpawn.row].name)!=std::wstring::npos)picked=true;
+            if(p.text.find(L"> ")==0 && p.text.find(i18n::Tr(debugspawn::kEntries[sceneDebugSpawn.row].name),2)==2)picked=true;
             if(p.x0<0.0f || p.x1>1920.0f || p.y0<0.0f || p.y1>1080.0f)inside=false;
             for(std::size_t k=i+1;k<drew.size();++k) {
                 const Drew& q=drew[k];
@@ -3074,7 +3074,7 @@ int PhysicalInstrumentFeedChecks() {
     Snapshot s{};s.stock=true;s.stockHud.hp=900;s.stockHud.hpMax=1000;
     s.armor=true;s.armorRo.armor.hp=10;s.armorRo.armor.most=200;
     s.armorRo.hasHull=true;s.armorRo.hull.hp=900;s.armorRo.hull.most=1000;
-    config.hudLanguage=2;PublishInstruments(s);
+    config.language=i18n::OfColumn(static_cast<int>(hudtext::Lang::zhCN))+1;PublishInstruments(s);
     check(deliveredInstruments.value[instruments::hp]==900 && std::fabs(deliveredInstruments.share[instruments::hp]-.9f)<1e-6f,
           "vehicle diagram uses vehicle durability, not rider armor");
     check(deliveredInstruments.language==1,"physical language uses the same HUD resolver");
@@ -3116,7 +3116,7 @@ int wmain(int argc,wchar_t** argv) {
     int only=-1;   // --lang: that language (and English, which the others are compared with) alone
     for(int i=1;i+1<argc;++i) {
         if(!wcscmp(argv[i],L"--out"))dir=argv[i+1];
-        if(!wcscmp(argv[i],L"--lang"))only=hudtext::ParseSetting(argv[i+1]);
+        if(!wcscmp(argv[i],L"--lang"))only=i18n::ParseSetting(argv[i+1]);   // 0 auto, else a language + 1
     }
     CreateDirectoryW(dir.c_str(),nullptr);
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2200000,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
@@ -3136,8 +3136,9 @@ int wmain(int argc,wchar_t** argv) {
     failed+=RestoreCaught();
     for(int l=0;l<hudtext::kLangs;++l) {   // English first: the others are compared with it
         const hudtext::Lang lang=static_cast<hudtext::Lang>(l);
-        if(only>1 && only!=l+1 && lang!=hudtext::Lang::en)continue;
-        config.hudLanguage=l+1;   // hudtext::Setting: en, zh-CN, zh-TW, ja
+        const int en=i18n::OfColumn(static_cast<int>(hudtext::Lang::en));
+        if(only>0 && only-1!=en && only-1!=i18n::OfColumn(l) && lang!=hudtext::Lang::en)continue;
+        config.language=i18n::OfColumn(l)+1;   // the column's language (i18n_lang.h setting: index + 1)
         hudtext::Use(lang);
         std::wstring at=dir;
         if(lang!=hudtext::Lang::en) {
@@ -3154,7 +3155,7 @@ int wmain(int argc,wchar_t** argv) {
     failed+=lineLosses;
     std::printf("fit: %zu texts cut with ... by FitLine (past kMinScale in their slot)\n",fitCuts.size());
     for(const std::string& c:fitCuts)std::printf("      %s\n",c.c_str());
-    config.hudLanguage=1;hudtext::Use(hudtext::Lang::en);
+    config.language=i18n::OfColumn(static_cast<int>(hudtext::Lang::en))+1;hudtext::Use(hudtext::Lang::en);
     std::printf(failed ? "layout: %d FAILED\n" : "layout: all apart\n",failed);
     // The HUD's scale (src/hudscale.h).
     hasStock=true;

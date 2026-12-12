@@ -8,7 +8,7 @@ only --out.
                                           (yaw toward its +x, the left; pitch toward its +y), the camera's up turned
                                           with it (looking straight down, the bone's +z is the top of the picture)
         [--up x,y,z | --bone-up]          the camera's up (world +y by default; --bone-up: the bone's +y row, so it rolls)
-        [--fov 70] [--size 1280x720] [--near 0.02] [--cull | --mark-back] [--no-ground]
+        [--fov 70] [--size 1280x720] [--near 0.02] [--cull | --mark-back] [--no-ground] [--texture-side 512]
         [--first-person-seat N]          apply the native-shell visibility of this seat (outside view: omit it)
         [--pose "bone=axis:deg,..."]      the main model's pose, as pylib/model_view.py --pose
         [--color @tex|flat|@mat|PREFIX,..] (default @tex: each pixel in its material's albedo texture)
@@ -79,6 +79,9 @@ class Scene:
         self.textures.extend(textures)
 
 
+TEXTURE_SIDE = 512   # px: each albedo map sampled at this size (--texture-side; 2048 shows a model's own detail)
+
+
 @functools.lru_cache(maxsize=None)
 def load(archive: str, model: str) -> Mdb:
     """model_view.load, decoding only the albedo textures (the normal/roughness maps cost seconds a model and are
@@ -101,7 +104,7 @@ def load(archive: str, model: str) -> Mdb:
         if f.name.lower() in wanted:
             try:
                 im = Image.open(io.BytesIO(f.data))
-                textures[f.name.lower()] = im.convert('RGB').resize((512, 512))
+                textures[f.name.lower()] = im.convert('RGB').resize((TEXTURE_SIDE, TEXTURE_SIDE))
             except Exception:   # a format PIL cannot read: that material keeps its plain colour
                 pass
     mv.TEXTURES[id(md)] = textures
@@ -401,6 +404,7 @@ def join_negative_vectors(argv: list[str]) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    global TEXTURE_SIDE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('archive')
     ap.add_argument('model')
@@ -414,6 +418,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument('--turn', help="yaw,pitch degrees from the bone's +z row (with --bone, no --look)")
     ap.add_argument('--fov', type=float, default=70.0, help='vertical, degrees')
     ap.add_argument('--size', default='1280x720')
+    ap.add_argument('--texture-side', type=int, default=TEXTURE_SIDE, help='albedo maps resampled to this size (px)')
     ap.add_argument('--near', type=float, default=0.02)
     ap.add_argument('--pose', default='')
     ap.add_argument('--color', default='@tex')
@@ -426,6 +431,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument('--extra-bone', action='append', default=[])
     ap.add_argument('--out')
     a = ap.parse_args(join_negative_vectors(argv))
+    TEXTURE_SIDE = a.texture_side
     md = load(a.archive, a.model)
     if a.first_person_seat is not None:
         md = first_person_shell(md, a.first_person_seat)

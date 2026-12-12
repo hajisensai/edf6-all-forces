@@ -7,6 +7,16 @@
 namespace crew {
 bool TerrainBuildingGround(float x,float y,float z,float& height) noexcept;
 void QueueGroundScorch(const float* world,float radius) noexcept; // native visual blast on this peer; copied by the queue
+// The exhaust plumes (plume_heat.cpp). The map's ground at world (x, z) near height y as a plume_material.h surface
+// (the DESTRUCT hardness records mapped by plume::SurfaceFromTerrain; no dig data there: soil). Game thread.
+int TerrainSurfaceAt(float x,float z,float y) noexcept;
+// A crater `depth` m deep at its centre (falling off to `radius`), dug as a blast's is: offline / the host apply it
+// with the next tick and send it to the room as one TDIG event per placed piece (guests dig on the host's events and
+// drop their own); ini TerrainDestruction off or the room's dig check failing: nothing. Any thread.
+void TerrainMeltAt(const float centre[3],float radius,float depth) noexcept;
+// An area hit about to be made at `centre` digs no crater (the plume's quiet blast on a building's face: the building's
+// part is what it breaks; the ground the plume melts goes through TerrainMeltAt). For the next few frames.
+void TerrainIgnoreBlast(const float centre[3]) noexcept;
 bool InstallTerrainDestruct() noexcept;   // after the big world and the terrain share (it chains their hooks)
 void ResetTerrainDestruct() noexcept;     // the mission's start: every crater of the last run put back, the run new
 void TerrainDestructSceneOver() noexcept; // the scene's end (mission.cpp, before group 2's shapes go): the ground put back

@@ -97,8 +97,9 @@ def prepare(game: str) -> None:
     never overwritten: the ini now may be a vanilla one, which would be kept as 'the original' for good."""
     ini, state = _paths(game)
     if os.path.exists(state):
-        raise RuntimeError(tr(f'{state} 已存在（上一次原版启动的 ini 还没恢复）：不覆盖',
-                              f'{state} is already there (the last vanilla launch has not put the ini back yet): not overwritten'))
+        raise RuntimeError(tr('{state} 已存在（上一次原版启动的 ini 还没恢复）：不覆盖',
+                              '{state} is already there (the last vanilla launch has not '
+                              'put the ini back yet): not overwritten').format(state=state))
     before = modfiles.read(ini)
     after = vanilla_ini((before or b'').decode('utf-8-sig', errors='replace')).encode('utf-8')
     modfiles.save_json(state, {'had': before is not None,
@@ -124,9 +125,12 @@ def _restore(game: str) -> str | None:
             modfiles.atomic_write(ini, base64.b64decode(saved.get('original', '')))
         else:
             os.remove(ini)
-        said = tr(f'已恢复 {ini}（MOD 照常加载）', f'Restored {ini} (mods load as usual)')
+        said = tr('已恢复 {ini}（MOD 照常加载）',
+                  'Restored {ini} (mods load as usual)').format(ini=ini)
     else:
-        said = tr(f'{ini} 在原版启动后被改过，保留现在的内容', f'{ini} was changed after the vanilla launch; kept as it is now')
+        said = tr('{ini} 在原版启动后被改过，保留现在的内容',
+                  '{ini} was changed after the vanilla launch; kept as it is '
+                  'now').format(ini=ini)
     os.remove(state)
     return said
 
@@ -270,9 +274,10 @@ def swap_in_saves(keep: bool | None = None) -> None:
     Never while the game runs (GameRunning, nothing changed): a mod game started during launch's first-run prompt would
     go on playing on the vanilla set, and its progress be stored as the vanilla set's after it exits."""
     if modfiles.game_running():
-        raise GameRunning(tr(f'{modfiles.PROCESS} 已经在运行（启动原版之前被正常启动了）：不切换存档。先退出游戏再原版启动。',
-                             f'{modfiles.PROCESS} is already running (started normally before the vanilla launch): the saves '
-                             'are not switched. Close the game, then launch vanilla.'))
+        raise GameRunning(tr('{modfiles_PROCESS} 已经在运行（启动原版之前被正常启动了）：不切换存档。先退出游戏再原版启动。',
+                             '{modfiles_PROCESS} is already running (started normally '
+                             'before the vanilla launch): the saves are not switched. '
+                             'Close the game, then launch vanilla.').format(modfiles_PROCESS=modfiles.PROCESS))
     if keep is None:
         keep = first_time() and first_vanilla_saves()
     all_slots = slots()
@@ -331,7 +336,7 @@ def exclusive():
     (nothing waited for). A named mutex: a holder that dies (killed, the machine off) leaves it abandoned, which the
     next one takes (WAIT_ABANDONED), so a dead holder never locks anyone out."""
     if sys.platform != 'win32':
-        raise OSError('原版启动只支持 Windows')
+        raise OSError(tr('原版启动只支持 Windows', 'Vanilla launch only supports Windows'))
     k32 = ctypes.WinDLL('kernel32', use_last_error=True)
     k32.CreateMutexW.restype = ctypes.c_void_p
     k32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
@@ -388,9 +393,9 @@ def _start() -> set[int]:
     be taken for the vanilla game and waited on. The EDF6.exe PIDs before the start: launch waits for a new one."""
     before = game_pids()
     if before or modfiles.game_running():
-        raise GameRunning(tr(f'{modfiles.PROCESS} 在原版启动之前已经运行：不启动，存档和 ini 换回 MOD 的。',
-                             f'{modfiles.PROCESS} was running before the vanilla launch: not starting; the saves and the ini '
-                             'are back to the mod\'s.'))
+        raise GameRunning(tr('{modfiles_PROCESS} 在原版启动之前已经运行：不启动，存档和 ini 换回 MOD 的。',
+                             '{modfiles_PROCESS} was running before the vanilla launch: '
+                             "not starting; the saves and the ini are back to the mod's.").format(modfiles_PROCESS=modfiles.PROCESS))
     os.startfile(STEAM_URL)
     return before
 
@@ -450,8 +455,9 @@ def launch(game: str) -> int:
 
 def _launch(game: str) -> int:
     if modfiles.game_running():
-        print(tr(f'{modfiles.PROCESS} 已经在运行，先退出游戏再原版启动。',
-                 f'{modfiles.PROCESS} is already running; close the game, then launch vanilla.'))
+        print(tr('{modfiles_PROCESS} 已经在运行，先退出游戏再原版启动。',
+                 '{modfiles_PROCESS} is already running; close the game, then '
+                 'launch vanilla.').format(modfiles_PROCESS=modfiles.PROCESS))
         return 1
     if not modfiles.wait_steam_released():   # just quit: Steam still counts the game running for a few seconds
         print(tr('Steam 仍认为游戏在运行（退出后 60 秒没清除），稍后再原版启动。',
@@ -477,12 +483,15 @@ def _launch(game: str) -> int:
         waited = 0.0
         while not (new := game_pids() - before):
             if waited >= START_TIMEOUT:
-                print(tr(f'{int(START_TIMEOUT)} 秒内没有看到 {modfiles.PROCESS} 启动（Steam 没打开或启动被取消）。',
-                         f'{modfiles.PROCESS} did not start within {int(START_TIMEOUT)} s (Steam not open, or the start was cancelled).'))
+                print(tr('{int_START_TIMEOUT} 秒内没有看到 {modfiles_PROCESS} 启动（Steam 没打开或启动被取消）'
+                         '。',
+                         '{modfiles_PROCESS} did not start within {int_START_TIMEOUT} '
+                         's (Steam not open, or the start was cancelled).').format(int_START_TIMEOUT=int(START_TIMEOUT), modfiles_PROCESS=modfiles.PROCESS))
                 return 1
             time.sleep(POLL)
             waited += POLL
-        print(tr(f'游戏已启动（PID {min(new)}），等它退出……', f'The game started (PID {min(new)}); waiting for it to exit...'))
+        print(tr('游戏已启动（PID {min_new}），等它退出……',
+                 'The game started (PID {min_new}); waiting for it to exit...').format(min_new=min(new)))
         while modfiles.game_running():
             time.sleep(POLL)
         print(tr('游戏已退出。', 'The game has exited.'))

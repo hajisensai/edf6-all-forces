@@ -64,11 +64,12 @@ constexpr std::uint32_t Id401(unsigned command,unsigned kind) noexcept {
     return command<3 && kind<12 ? 0x41400000u|(command<<8)|kind : 0;
 }
 inline void Ability(enemy_control::Ability* out,unsigned capacity,unsigned at,std::uint32_t id,const wchar_t* name,
-                    bool available=true) noexcept {
+                    bool available=true,int number=-1) noexcept {
     if(!out || at>=capacity)return;
     auto& a=out[at];a={};a.id=id;a.flags=enemy_control::edge;a.channel=at;
     a.state=available ? enemy_control::AbilityState::native : enemy_control::AbilityState::unavailable;
     const auto n=(std::min)(std::wcslen(name),std::size_t{95});std::wmemcpy(a.name,name,n);a.name[n]=0;
+    if(number>=0){a.number[0]=static_cast<std::uint32_t>(number);a.numbers=1;}   // `name` is then a printf format of it
 }
 inline bool Sample(enemy_legacy::Control& control,const enemy_control::Input& input,bool first) noexcept {
     return control.Apply(input,first);

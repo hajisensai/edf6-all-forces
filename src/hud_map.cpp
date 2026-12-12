@@ -1471,7 +1471,7 @@ float MapEnemyPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
     Label(text,lines,at,right,top+titleH*0.5f,2,kLineScale*0.5f,kMapOrderDim,L"%ls",
         Tr(engaged ? Tx::enemyControlToggle : open ? Tx::enemyControlFoldOpen : Tx::enemyControlFoldClosed));
     if(!open) {
-        MapTipSet(c,x0,top,x1,panelBottom,L"%ls",candidate ? snapshot.name : Tr(Tx::enemyControlEmpty));
+        MapTipSet(c,x0,top,x1,panelBottom,L"%ls",candidate ? i18n::Tr(snapshot.name) : Tr(Tx::enemyControlEmpty));
         MapCommandEnemyButtons(rects,codes,hits,&snapshot);return panelBottom;
     }
     float y=top+titleH;
@@ -1486,13 +1486,13 @@ float MapEnemyPanel(void* drawer,void* ctx,Text* text,float width,float s,float 
             hitbox(a,y,b,y+20.0f*z,direction<0 ? enemyui::kTargetPrev : enemyui::kTargetNext);
             MapTipSet(c,a,y,b,y+20.0f*z,L"%ls",Tr(Tx::enemyControlCycleTip));
         }
-        Label(text,lines,at,(left+right)*0.5f,y+10.0f*z,1,kLineScale*0.6f,candidate ? kWhite : kAmber,L"%ls",candidate ? snapshot.name : Tr(Tx::enemyControlEmpty));
+        Label(text,lines,at,(left+right)*0.5f,y+10.0f*z,1,kLineScale*0.6f,candidate ? kWhite : kAmber,L"%ls",candidate ? i18n::Tr(snapshot.name) : Tr(Tx::enemyControlEmpty));
         if(*at>0) {
             Line& row=lines[*at-1];FitLine(text,row,left+arrow+4.0f*z,right-arrow-4.0f*z);
             row.x=(left+right-row.w)*0.5f;
         }
     } else {
-        Label(text,lines,at,left,y+10.0f*z,0,kLineScale*0.6f,active ? kWhite : kAmber,L"%ls",candidate ? snapshot.name : Tr(Tx::enemyControlEmpty));
+        Label(text,lines,at,left,y+10.0f*z,0,kLineScale*0.6f,active ? kWhite : kAmber,L"%ls",candidate ? i18n::Tr(snapshot.name) : Tr(Tx::enemyControlEmpty));
         if(*at>0)FitLine(text,lines[*at-1],left,right);
     }
     y+=22.0f*z;
@@ -1862,7 +1862,7 @@ void MapPlacePanel(void* drawer,void* ctx,Text* text,float width,float s,float t
                   L"%ls",why);
             if(*at>0){Line& w=lines[*at-1];FitLine(text,w,x1-160.0f*s,right);w.x=right-w.w;right=w.x-6.0f*s;}
         }
-        Label(text,lines,at,x0+20.0f*s,mid,0,kLineScale*0.68f,armed || usable ? kWhite : kMapOrderDim,L"%ls",debugspawn::kEntries[row].name);
+        Label(text,lines,at,x0+20.0f*s,mid,0,kLineScale*0.68f,armed || usable ? kWhite : kMapOrderDim,L"%ls",i18n::Tr(debugspawn::kEntries[row].name));
         if(*at>0)FitLine(text,lines[*at-1],x0+20.0f*s,right);
         if(picked)Tri(drawer,ctx,x0+6.0f*s,mid,x0+14.0f*s,mid,4.5f*s,armed ? kWhite : kMapOrder);
         hit(x0,b,x1,d,row);
