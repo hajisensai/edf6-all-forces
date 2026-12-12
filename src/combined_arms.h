@@ -7,6 +7,7 @@
 #include "plugin_net_logic.h"
 
 namespace crew {
+namespace combined_arms { void PublishHudGeometry(float width,float height,float scale) noexcept; }
 
 // HUD snapshot published once per frame on the game thread, read lock-free via SRWLOCK on the draw thread.
 struct CombinedArmsHudSnapshot {

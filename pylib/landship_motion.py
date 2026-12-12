@@ -16,6 +16,49 @@ import mushroom_animation
 MAIN_TRACKS = {'ls_axle_1': -159.616, 'ls_axle_2': -85.016, 'ls_axle_3': 28.624, 'ls_axle_4': 101.214}
 
 
+DECK_X = ((-2.880, -2.147, -1.397, -.662, .638, 1.371, 2.121, 2.856),
+          (-7.600, -6.865, -6.115, -5.382, -4.082, -3.347, -2.597, -1.864),
+          (1.874, 2.606, 3.357, 4.092, 5.392, 6.124, 6.874, 7.610))
+BOW_Z = (168.025, 169.040, 170.170, 171.185, 172.452, 173.468, 174.595, 175.611,
+         176.773, 177.789, 178.912, 179.927, 181.239, 182.254, 183.382, 184.398)
+STERN_Z = (-154.342, -153.326, -152.203, -151.188, -149.876, -148.861, -147.733, -146.718)
+DECK_Z = BOW_Z + STERN_Z * 2
+DECK_Y = (29.431, 29.428, 29.424, 29.422, 29.414, 29.411, 29.406, 29.404,
+          29.396, 29.394, 29.387, 29.385, 29.382, 29.380, 29.369, 29.367) + (
+          29.112, 29.109, 29.103, 29.101, 29.098, 29.095, 29.085, 29.082) * 2
+# The three service panels replace three square covers each.
+OMITTED = {13: {1, 2, 3}, 21: {4, 5, 6}, 29: {1, 2, 3}}
+DECK_PORTS = [(row, x, DECK_Y[row], z) for row, z in enumerate(DECK_Z)
+              for j, x in enumerate(DECK_X[0 if row < 16 else 1 + (row-16)//8]) if j not in OMITTED.get(row, ())]
+
+
+def lid_shells(points, triangles):
+    """Weld only UV3 seams. Hinges, hinges' feet and service covers stay on the deck."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    _, idx = np.unique(np.rint(points[triangles.ravel()] * 10000).astype('i'), axis=0, return_inverse=True)
+    idx = idx.reshape(-1, 3)
+    _, labels = connected_components(coo_matrix((np.ones(idx.size), (idx.ravel(), idx[:, (1, 2, 0)].ravel()))),
+                                     directed=False)
+    owner = labels[idx[:, 0]]
+    sizes = np.bincount(owner)
+    found = {}
+    for i in np.flatnonzero(sizes == 198):
+        ids = np.unique(triangles[owner == i])
+        corners = points[ids]
+        if not np.allclose(np.ptp(corners, axis=0), (.716, .076, .716), atol=.003):
+            continue
+        centre = (corners.min(0) + corners.max(0)) * .5
+        port, = [k for k, (_, x, y, z) in enumerate(DECK_PORTS) if abs(centre[0]-x)<.003
+                 and abs(centre[2]-z)<.003 and abs(centre[1]-y)<.004]
+        if port in found:
+            raise ValueError('Two deck covers at a single port')
+        found[port] = ids
+    if len(found) != len(DECK_PORTS) or len(found) != 247:
+        raise ValueError(f'UV3 deck covers: {len(found)} of 247')
+    return found
+
+
 @dataclass
 class Clip:
     names: list[str]
@@ -103,11 +146,22 @@ class Rig:
             bone.kind, bone.bounded = 3, 1
         import landship_airlift
         landship_airlift.bind(md, body, self.shift)
-        # 16 pairs of transverse cleats per axle ride the continuous belt.
+        # Each of the 247 separate square covers follows its actual hinge
+        # line. Shared row animation needs 32 bones, independent of firing.
+        self.rows = []
+        for row, z in enumerate(DECK_Z):
+            pivot = np.asarray((0., DECK_Y[row], z + (.358 if row % 2 == 0 else -.358))) + self.shift
+            b = md.bones[mdb.insert_bone(md, f'ls_row_{row}', body)]
+            b.local[12:15] = list(pivot-self.origin)
+            b.inv_bind = mdb.inverse_affine(mdb.bind_world(md)[b.index])
+            b.kind, b.bounded = 3, 1
+            b.centre, b.half = [0., 0., 0., 1.], [8.2, .8, .8, 1.]
+            self.rows.append(b.index)
+        # Eight pairs of transverse cleats per axle ride the continuous belt.
         # The runtime moves their local matrices by signed ground travel.
         self.cleats = []
         for axle, z in MAIN_TRACKS.items():
-            for j in range(16):
+            for j in range(8):
                 b = md.bones[mdb.insert_bone(md, f'{axle}_pad{j}', axle)]
                 b.local[12:15] = [0., 0., 0.]
                 b.inv_bind = mdb.inverse_affine(mdb.bind_world(md)[b.index])
@@ -119,6 +173,12 @@ class Rig:
         self.indices = {name: mdb.bone_named(md, name) for name in self.pivots}
 
     def skin(self, part, uv, default):
+        if uv == '3':
+            lids = lid_shells(np.asarray(part.positions())-self.shift, np.asarray(part.tris))
+            for port, ids in lids.items():
+                for idx in ids:
+                    default[idx] = ((self.rows[DECK_PORTS[port][0]], 1.),)
+            return default
         if uv not in ('2', '4', '5'):
             return default
         points = np.asarray(part.positions())

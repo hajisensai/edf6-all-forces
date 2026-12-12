@@ -22,6 +22,7 @@
 // load make every one stale, as the count stands still in the menus; nothing is drawn while the game is paused (GamePaused).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "hud_internal.h"
+#include "combined_arms.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -879,6 +880,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
     } __except(EXCEPTION_EXECUTE_HANDLER) {worldLens=screenview::Lens{};}
 }
 bool HudScopeHoldsCrosshair(const void* soldier) noexcept {
+    if(CombinedArmsHoldsKeys())return true;
     AcquireSRWLockShared(&scopeDrawnLock);
     const scopehold::Drawn d=scopeDrawn;
     ReleaseSRWLockShared(&scopeDrawnLock);

@@ -1,11 +1,20 @@
 #include "../native/landship_flight.h"
 #include <cmath>
+#include "../native/landship_deck.h"
 #include <cstdio>
 
 int main() {
     using namespace landship;
     const auto burn=sample(ignition);
-    for(int j=0;j<16;++j) {
+    Deck deck{};
+    int counts[3]{};
+    for(int i=0;i<247;++i) {
+        const auto id=deck.Take(100u);
+        if(id<0)return 16;
+        ++counts[ports[id].row<16?0:ports[id].row<24?1:2];
+    }
+    if(counts[0]!=125 || counts[1]!=61 || counts[2]!=61 || deck.Take(3699u)>=0 || deck.Take(3700u)<0)return 17;
+    for(int j=0;j<8;++j) {
         if(cellOpen(touchdown,j%8)<.999f || cellOpen(release,j%8)>0.f)return 14;
         for(int k=0;k<100;++k) {
             const auto a=pad(k*.85f,j),b=pad(k*.85f-beltLength,j);

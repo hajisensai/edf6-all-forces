@@ -1098,6 +1098,12 @@ bool PlayerMap(MapReadout* out) noexcept {
     return fresh;
 }
 
+bool MapPointerInput(const unsigned char* human,float* dx,float* dy) noexcept {
+    if(!human || !InFront())return false;
+    if(!MouseDelta(human,dx,dy))*dx=*dy=0.f;
+    return true;
+}
+
 bool MapHoldsKeys() noexcept { return holds.load(std::memory_order_relaxed) || TvHoldsKeys() || CamcorderHoldsKeys() || CombinedArmsHoldsKeys(); }
 bool MapHoldsHumanKeys(const unsigned char* human) noexcept {
     if(!human)return false;

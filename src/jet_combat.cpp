@@ -85,6 +85,7 @@ constexpr float kDogfightKeep=1.5f;
 // `anchor`, the current one counting nearer (kKeepScale, kKeepTarget).
 struct Pick { Jet* j; const float* pos; const float* anchor; float range; ULONGLONG ms; bool charges;
              const void* best; float score,aim[3]; bool flyer,focus,focusSeen;
+             const Arms* sweepArms=nullptr; bool bestLocked=false;
              const void* claimed[kMaxJets]={}; int claims=0; };   // its flight-mates' targets (flight_spread.h Claims)
 // Whether `object` (lock point `p`) flies: its root more than kFlyerClear over the ground, or no ground
 // under it (see kFlyerProbe); one ray per object per kFlyerMemoMs, shared by every jet.
@@ -145,7 +146,8 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     const bool flyer=Flies(object,p,k.ms);
     if(sweep && !sortie::SweepTakes(run.mark,p,flyer))return;
     const float f[3]={p[0]-k.pos[0],p[1]-k.pos[1],p[2]-k.pos[2]};
-    float score=Len(f);
+    const float distance=Len(f);
+    float score=distance;
     if(object==k.j->t.target)score=score*kKeepScale-kKeepTarget;
     // An attack run at a ground target (Strike: its dive, pull and extend round to come at it again) is that target's to the
     // end: another nearer once it pulled out and flew out (the extend's 700 m) began the M101s' approach over and over, a
@@ -168,7 +170,19 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     }
     // HoldFire can trace a path to each distinct fortress part. Only a
     // candidate which beats the best usable point can change this selection.
-    if((!k.best || score<k.score) && !HoldFire(k.j->Vehicle(),object)){k.best=object;k.score=score;std::memcpy(k.aim,p,12);k.flyer=flyer;}
+    bool locked=false;
+    if(k.sweepArms && flyer) {
+        for(int i=0;i<k.sweepArms->storeCount;++i) {
+            if(k.sweepArms->sweepLock[i]==object && distance<=k.sweepArms->stores[i].lockRange) {
+                locked=true;
+                break;
+            }
+        }
+    }
+    if((!k.best || (locked!=k.bestLocked ? locked : score<k.score)) && !HoldFire(k.j->Vehicle(),object)) {
+        k.best=object;k.score=score;k.flyer=flyer;k.bestLocked=locked;
+        std::memcpy(k.aim,p,12);
+    }
 }
 
 // Whether `at` lies inside the circle the jet turns on toward it (level, at its kind's g, at its speed):
@@ -403,7 +417,9 @@ Arms ReadArms(unsigned char* v) noexcept {
     const auto seat=SeatAt(v,0);
     const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
     const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
-    if(count>8 || !Readable(holders,count*8))return a;
+    // Same native holder bound as ReadStores and lockon.cpp. The six
+    // deck cells, guns, secondary store and fuel use ten distinct slots.
+    if(count>16 || !Readable(holders,count*8))return a;
     for(std::uint64_t i=0;i<count;++i) {
         if(!Readable(holders[i],kHolderWeapon+8))continue;
         const auto w=At<const unsigned char*>(holders[i],kHolderWeapon);
@@ -438,7 +454,7 @@ Arms ReadArms(unsigned char* v) noexcept {
     return a;
 }
 
-void PickStore(Arms& a,bool flyer,float dist) noexcept {
+void PickStore(Arms& a,bool flyer,float dist,const void* sweepTarget) noexcept {
     if(a.storeCount==0)return;   // no stores known: every homing weapon, the 506's own fire byte
     const StoreRole want=flyer ? StoreRole::air : StoreRole::ground;
     int best=-1;
@@ -448,11 +464,16 @@ void PickStore(Arms& a,bool flyer,float dist) noexcept {
         if(best<0){best=i;continue;}
         const Store& b=a.stores[best];
         const bool reaches=s.lockRange>=dist,bestReaches=b.lockRange>=dist;
+        if(sweepTarget) {
+            const bool ready=reaches && a.sweepLock[i]==sweepTarget;
+            const bool bestReady=bestReaches && a.sweepLock[best]==sweepTarget;
+            if(ready!=bestReady){if(ready)best=i;continue;}
+        }
         if(reaches!=bestReaches ? reaches : reaches ? s.lockRange<b.lockRange : s.lockRange>b.lockRange)best=i;
     }
     a.pick=best;
     a.missiles=best<0 ? 0 : a.stores[best].ammo;
-    a.locked=best<0 ? 0 : a.stores[best].locked;
+    a.locked=best<0 || (sweepTarget && a.sweepLock[best]!=sweepTarget) ? 0 : a.stores[best].locked;
     a.missileRange=best<0 ? 0.0f : a.stores[best].lockRange;
     a.hasMissile=best>=0;
 }
@@ -470,8 +491,8 @@ void Lead(const float* from,const float* aim,const float* tv,const Arms& a,float
     }
 }
 
-void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,float range,float dt,ULONGLONG ms) noexcept {
-    Pick pick{&j,pos,anchor,range,ms,Charges(j),nullptr,0.0f,{},false,false,false};
+void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,float range,float dt,ULONGLONG ms,const Arms* sweepArms) noexcept {
+    Pick pick{&j,pos,anchor,range,ms,Charges(j),nullptr,0.0f,{},false,false,false,sweepArms};
     const bool hostile=HostileJet(v);   // a mission's placed flight holds both sides: only its own side's claims
     for(const Jet& o:jets)
         if(&o!=&j && o.flight==j.flight && o.t.target && Flown(o,ms) && !jetphase::Leaving(o.phase) && HostileJet(o.Vehicle())==hostile)
@@ -652,7 +673,12 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         const float missileReach=MissileReach(k,a);
         if(!missileOk || off>kMissileCone)t.lockAt=0;
         else if(!t.lockAt)t.lockAt=ms;
-        missile=missileOk && a.missiles>0 && a.locked>0 && t.lockAt && ms-t.lockAt>=SortieLockMs(j,kLockMs) && tdist>kMissileMin &&
+        // On a sweep the native store has already completed its lock on this enemy.
+        // Its own LockonTime and hold window govern that lock throughout the pass.
+        const bool sweepLocked=j.sortie.pass==SortiePass::airSweep && !j.sortie.done && a.pick>=0 &&
+                               t.target && a.sweepLock[a.pick]==t.target;
+        const bool held=sweepLocked || (t.lockAt && ms-t.lockAt>=SortieLockMs(j,kLockMs));
+        missile=missileOk && a.missiles>0 && a.locked>0 && held && tdist>kMissileMin &&
                 tdist<missileReach && ms-t.missileAt>SortieMissileGapMs(j,kMissileMs) && !FriendInLine(pos,t.aim,v);
         if(missile && a.pick>=0)
             missile=!HoldFire(v,t.target,pos,At<float>(a.stores[a.pick].weapon,kWeaponSpeed)*60.0f,
@@ -661,7 +687,7 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
             t.missileAt=ms;
             if(Cfg().debug)Log("JET v=%p missiles: %s, %.0f m, %.1f deg off the nose, held %.1f s, %d locked",v,
                              a.pick>=0 ? a.stores[a.pick].spec->name : "stock",tdist,off*180.0f/kPi,
-                             static_cast<float>(ms-t.lockAt)*0.001f,a.locked);
+                             t.lockAt ? static_cast<float>(ms-t.lockAt)*0.001f : 0.0f,a.locked);
             if(a.pick>=0){TriggerStore(a.stores[a.pick]);missile=false;}   // its own trigger, not holder 2's byte
         }
         Bomb(j,v,pos,a,ms);

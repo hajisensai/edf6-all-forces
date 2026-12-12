@@ -5,9 +5,6 @@
 #include "i18n.h"
 
 namespace crew {
-namespace combined_arms {
-void PublishHudGeometry(float width, float height, float scale) noexcept;
-}
 
 namespace hudi {
 namespace {
@@ -31,10 +28,10 @@ const wchar_t* RoleTitle(Role r) noexcept {
     switch (r) {
     case Role::ground:        return EDF_TR(L"[1] 地面部队（装甲 / 步兵）");
     case Role::heli:          return EDF_TR(L"[2] 直升机分队（前线 FARP）");
-    case Role::fighter:       return EDF_TR(L"[3] 战斗机中队（前线机场）");
-    case Role::strike:        return EDF_TR(L"[4] 对地攻击机（前线机场）");
-    case Role::gunshipPilot:  return EDF_TR(L"[5] 炮舰机 · 飞行员（前线机场）");
-    case Role::gunshipGunner: return EDF_TR(L"[6] 炮舰机 · 侧炮手（前线机场）");
+    case Role::fighter:       return EDF_TR(L"[3] 战斗机中队（后方机场）");
+    case Role::strike:        return EDF_TR(L"[4] 对地攻击机（后方机场）");
+    case Role::gunshipPilot:  return EDF_TR(L"[5] 炮舰机 · 飞行员（后方机场）");
+    case Role::gunshipGunner: return EDF_TR(L"[6] 炮舰机 · 侧炮手（后方机场）");
     default:                  return EDF_TR(L"未知编队");
     }
 }
@@ -133,7 +130,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     } else {
         Seg(drawer, ctx, rx0 + 8.0f * s, (ry0 + ry1) * 0.5f, rx1 - 8.0f * s, (ry0 + ry1) * 0.5f, 1.5f * s, kCaWhite);
     }
-    Label(text, lines, at, (ax0 + ax1) * 0.5f, ay1 + 6.0f * s, 1, kLineScale * 0.88f, kCyan, EDF_TR(L"前线机场（跑道起降 / 降落维修装填 / 搜救直升机）"));
+    Label(text, lines, at, (ax0 + ax1) * 0.5f, L.map.y1 - 26.0f * s, 1, kLineScale * 0.88f, kCyan, EDF_TR(L"后方机场（跑道起降 / 降落维修装填 / 搜救直升机）"));
 
     // Count players per role for live badges on map pins & cards
     int roleCounts[static_cast<int>(Role::count)]{};
@@ -187,7 +184,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
         Rect(drawer, ctx, L.forceBtn.x0, L.forceBtn.y0, L.forceBtn.x1, L.forceBtn.y1, hoverForce ? kCardHover : kCardNormal);
         FrameBox(drawer, ctx, L.forceBtn, 1.5f * s, kAmber);
         Label(text, lines, at, (L.forceBtn.x0 + L.forceBtn.x1) * 0.5f, L.forceBtn.y0 + 9.0f * s, 1, kLineScale * 0.86f,
-              kAmber, EDF_TR(L"房主：立即全员出击"));
+              kAmber, EDF_TR(L"房主立即出击 [Shift+Enter]"));
     }
 
     const bool hoverReady = InRect(L.readyBtn, st.cursorX, st.cursorY);
@@ -195,7 +192,15 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
          st.localReady ? kReadyOn : (hoverReady ? kReadyOn : kReadyOff));
     FrameBox(drawer, ctx, L.readyBtn, 2.0f * s, kCaWhite);
     Label(text, lines, at, (L.readyBtn.x0 + L.readyBtn.x1) * 0.5f, L.readyBtn.y0 + 13.0f * s, 1, kTitleScale * 0.92f,
-          kCaWhite, st.online ? (st.localReady ? EDF_TR(L"已就绪（点击取消）") : EDF_TR(L"确认就绪")) : EDF_TR(L"确认出击 [Enter]"));
+          kCaWhite, st.online ? (st.localReady ? EDF_TR(L"已就绪（点击取消）") : EDF_TR(L"确认就绪 [Enter]")) : EDF_TR(L"确认出击 [Enter]"));
+
+    // Topmost, with a dark outline even over sky and active cards.
+    if(st.cursorX>=0.f && st.cursorY>=0.f) {
+        const float x=st.cursorX,y=st.cursorY;
+        Tri(drawer,ctx,x+9*s,y+14*s,x,y,7*s,kBgMap);
+        Tri(drawer,ctx,x+8*s,y+12*s,x+1*s,y+1*s,5*s,kCaWhite);
+        Seg(drawer,ctx,x+7*s,y+10*s,x+13*s,y+20*s,3*s,kCaWhite);
+    }
 }
 
 void DrawWorldWaypoint(void* drawer, void* ctx, Text* text, const float* vp, float width, float height, float s,
@@ -231,7 +236,7 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
         const float runwayPt[3]{st.forwardField ? kStripX : kRunwayCenterX, st.forwardField ? kFieldHeight+6 : 18.0f,
                                 st.forwardField ? kStripZ : kRunwayCenterZ};
         DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, runwayPt, st.playerPos, kCyan,
-                          EDF_TR(L"前线机场跑道"), lines, at);
+                          EDF_TR(L"后方机场跑道"), lines, at);
         if (st.inHeli || st.onFoot) {
             const float farpPt[3]{kFarpCenterX, 14.0f, kFarpCenterZ + (st.forwardField ? kFrontZ : 0.0f)};
             DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, farpPt, st.playerPos, kGreen,
@@ -252,7 +257,7 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
         Rect(drawer, ctx, bx - 10.0f * s, by - 28.0f * s, bx + bw + 10.0f * s, by + bh + 10.0f * s, kPanel);
         Bar(drawer, ctx, bx, by, bw, bh, st.rearmProgress, st.rearmProgress, kCyan, s);
         Label(text, lines, at, width * 0.5f, by - 22.0f * s, 1, kLineScale, kCyan,
-              st.rearmAtFarp ? EDF_TR(L"前线 FARP 维修与补给中... %.0f%%") : EDF_TR(L"前线机场装填与维修中... %.0f%%"),
+              st.rearmAtFarp ? EDF_TR(L"前线 FARP 维修与补给中... %.0f%%") : EDF_TR(L"后方机场装填与维修中... %.0f%%"),
               st.rearmProgress * 100.0f);
     }
 
@@ -263,12 +268,12 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
         Rect(drawer, ctx, bx - 10.0f * s, by - 26.0f * s, bx + bw + 10.0f * s, by + bh + 8.0f * s, kPanel);
         Bar(drawer, ctx, bx, by, bw, bh, st.farpTransferProgress, st.farpTransferProgress, kGreen, s);
         Label(text, lines, at, width * 0.5f, by - 20.0f * s, 1, kLineScale, kGreen,
-              EDF_TR(L"前线 FARP 转运回前线机场... %.0f%%"), st.farpTransferProgress * 100.0f);
+              EDF_TR(L"前线 FARP 转运回后方机场... %.0f%%"), st.farpTransferProgress * 100.0f);
     } else if (st.alive && st.onFoot && !st.inAirfield) {
         const float py = height * 0.84f;
         if (st.inFarp) {
             Label(text, lines, at, width * 0.5f, py, 1, kLineScale * 0.92f, kGreen,
-                  EDF_TR(L"[F8] 从前线 FARP 转运回前线机场   |   [F7] 呼叫搜救直升机"));
+                  EDF_TR(L"[F8] 从前线 FARP 转运回后方机场   |   [F7] 呼叫搜救直升机"));
         } else if (st.csarPhase == CsarPhase::idle) {
             Label(text, lines, at, width * 0.5f, py, 1, kLineScale * 0.92f, kAmber,
                   EDF_TR(L"[F7] 呼叫搜救直升机接回机场（也可由队友直升机接应或前往前线 FARP）"));

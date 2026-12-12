@@ -54,6 +54,7 @@ constexpr std::size_t kMenuModelCall=0x93AD30,kModelLoad=0x6BF380,kFindMember=0x
 // (2: another player's, the update clears +0x30C and Draw skips the view).
 constexpr std::size_t kWorldMatrixCall=0x93D1A1,kSetWorldMatrix=0x1100B90,kViewScene=0x120,kSceneModel=0x88,kModelMatrix=0xA0,
     kViewSelect=0x304;
+constexpr std::size_t kPoseHandsCall=0x93D1AC,kPoseHands=0x941940;
 constexpr unsigned kMsgWeapon=4;
 constexpr std::int32_t kSelectOther=2,kSelectNone=0;
 constexpr int kWeaponSlots=4;
@@ -151,6 +152,20 @@ float* At4(unsigned char* view,std::size_t off) noexcept { return reinterpret_ca
 bool Send(unsigned char* view,unsigned id,void* payload) noexcept {
     const auto vt=At<void* const*>(view,0);
     return reinterpret_cast<MessageFn>(vt[kSlotMessage])(view,id,payload);
+}
+
+// The worker's 0x940100 clears and rebuilds grip data on shared hand models
+// under the Async critical section. The stock update drops it after copying
+// the shared_ptrs at 0x93D119. Keep the grip matrices and bone pointer stable
+// for the entire native pose calculation. A busy worker leaves the last pose
+// for this frame without blocking the UI / asset loader.
+void __fastcall PoseHands(unsigned char* view,void* ctx) {
+    const auto pose=reinterpret_cast<void(__fastcall*)(unsigned char*,void*)>(image+kPoseHands);
+    auto* async=At<CRITICAL_SECTION*>(view,kViewAsync);
+    if(!async){pose(view,ctx);return;}
+    if(!TryEnterCriticalSection(async))return;
+    __try { pose(view,ctx); }
+    __finally { LeaveCriticalSection(async); }
 }
 
 // --- The placement: the model matrix the update hands SetWorldMatrix (UI thread, inside the view's update) ---
@@ -730,6 +745,7 @@ bool Hook() noexcept {
     bool changed=false;
     if(!edf::RedirectCall(image+kMenuModelCall,image+kModelLoad,reinterpret_cast<void*>(&MenuModelLoad),changed))return false;
     if(!edf::RedirectCall(image+kWorldMatrixCall,image+kSetWorldMatrix,reinterpret_cast<void*>(&WorldMatrix),changed))return false;
+    if(!edf::RedirectCall(image+kPoseHandsCall,image+kPoseHands,reinterpret_cast<void*>(&PoseHands),changed))return false;
     // The build hooks first: armed stays null (no rewrite) until the view's update adopts a view.
     if(!Chain(kBuildVtable1,kSlotDoCall,reinterpret_cast<void*>(&Build1),reinterpret_cast<void**>(&nextBuild1)))return false;
     if(!Chain(kBuildVtable3,kSlotDoCall,reinterpret_cast<void*>(&Build3),reinterpret_cast<void**>(&nextBuild3)))return false;

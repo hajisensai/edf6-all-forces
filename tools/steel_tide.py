@@ -8,7 +8,7 @@ from pathlib import Path
 import combined_arms_mission as ca
 import steel_airfield
 import rmpa_legacy
-from land_battleship_mission import PLAIN, BIRD, CELLS
+from land_battleship_mission import PLAIN, BIRD, BIRD_PORTS, CELLS, PARKED
 
 TITLE = dict(SC='空地联合：钢铁洪流', CN='空地聯合：鋼鐵洪流', EN='Combined Arms: Steel Tide',
              JA='空地合同：鋼鉄の奔流', KR='공지합동: 강철의 물결')
@@ -132,6 +132,9 @@ def compile_battle(floor):
         (x, _, z), _ = ca.SPAWN_POINTS[name]
         if name in steel_airfield.STANDS:
             x, z = steel_airfield.STANDS[name]
+            original = Path(sgo).stem.lower()
+            if original in PARKED:
+                sgo = asset(PARKED[original].lower())
             point(name, x, z, steel_airfield.HEIGHT + 1.5)
         else:
             point(name, x, z)
@@ -179,21 +182,31 @@ def compile_battle(floor):
             at(91 + .3 * j, f'Advance({key}, "{advance}");')
             at(.22 * j, f'foot{i} += {key};')
         major(7 + i, f'carrier{i}', 'e508_carrier', center + 225, 1510, 325 + i * 60,
-              f'.SetEnemyGenerator(0, "{asset((SPIDER, ANT, RED)[i])}", 10, level, 0.65f, 38.0f, true)')
+              f'.SetEnemyGenerator(0, "{asset((SPIDER, ANT, RED)[i])}", 6, level, 1.25f, 60.0f, true)')
 
-    # Reuse the complete order of battle five times, with relief waves
-    # crossing the north edge in sections. Keep the first approach spread
-    # out and launch each following section only as earlier losses free room.
+    relief = []
+    # Split each opening column in two. At most one section crosses a
+    # lane at once. Keep all 1,200 troops and the original fleet timeline.
     for wave in range(5):
         for n, (kind, count, x) in enumerate(NORMAL):
-            t = (2, 3, 4, 5, 6, 7, 17, 18, 19, 39, 42, 45, 144, 146, 148, 150)[n] if wave == 0 else (
-                175 + (wave - 1) * 94 + n * 5)
-            if wave:
-                at(t, f'AwaitRoom({count});')
-            # Rotate the lanes on each passage. No spawn inside the friendly
-            # march corridor, even when the relief wave waits for losses.
-            z = (1300 + 75 * (n % 4)) if not wave else 2010 + 60 * ((n + wave) % 3)
-            swarm(t, f'line{wave}_{n}', kind, count, -x if wave % 2 else x, z, 260 if kind == UFO else None)
+            when = (2, 4, 6, 9, 12, 15, 19, 22, 25, 39, 42, 45, 144, 146, 148, 150)[n]
+            parts = (count // 2, count - count // 2) if wave == 0 else (count,)
+            for part, size in enumerate(parts):
+                # The first echelon follows the fixed timeline. Other groups
+                # enter the independent reinforcement queue.
+                t = (when if not part else 175 + n * 6) if not wave else 275 + (wave-1)*110 + n*6
+                z = (1330 + 75 * (n % 4)) if not (part or wave) else 1950 + 55 * ((n + wave) % 3)
+                key = f'line{wave}_{n}_{part}'
+                lane = -x if wave % 2 else x
+                altitude = 260 if kind == UFO else None
+                if wave or part:
+                    point(key, lane, z, altitude, False)
+                    relief.append(f'if (columnIndex == {len(relief)}) {{\n'
+                                  f'        if (battleClock < {t}.0f || contacts.Count() + {size} > 128) return;\n'
+                                  f'        contacts += CreateEnemyGroup("{key}", 105.0f, "{asset(kind)}", {size}, reliefLevel, true);\n'
+                                  f'        ++columnIndex; nextColumn = battleClock + 6.0f; return;\n    }}')
+                else:
+                    swarm(t, key, kind, size, lane, z, altitude)
 
     for n, (kind, x) in enumerate(((TADPOLE, -1100), (DRAGON, 1100), ('edf41_redsmalldragon', 0),
                                     (TADPOLE, 1110), (DRAGON, -1100), ('edf41_yerrowsmalldragon', 0))):
@@ -252,7 +265,7 @@ def compile_battle(floor):
     air(158, 'escort', JET, 8, 680, -1130, 335)
     for i, x in enumerate(LANES):
         major(164 + i * 3, f'anchor{i}', 'e505_generator', x, 1610,
-              cmd=f'.SetEnemyGenerator(0, "{asset((ANT, SPIDER, RED)[i])}", 12, level, 0.55f, 36.0f, true)')
+              cmd=f'.SetEnemyGenerator(0, "{asset((ANT, SPIDER, RED)[i])}", 6, level, 1.25f, 60.0f, true)')
     radio(181, '两翼出现艾尔基努斯！巴尔加部队，进入战场！')
     for j, x in enumerate((-760, 760)):
         major(182 + j * 7, f'giant{j}', 'monster501', x, 1550)
@@ -262,7 +275,7 @@ def compile_battle(floor):
     at(200, 'if (PlayerCount() >= 3) priority += CreateEnemy("giant2", "app:/object/monster501.sgo", level, true);')
     radio(215, '各机注意，掩护轰炸编队。先拔掉增援源头，别让敌人重新集结！')
     air(216, 'strike', 'edf6vc_jet_strike', 8, 0, -1180, 440)
-    at(535, 'Finale();')
+    at(705, 'Finale();')
     body, last = [], 0
     for tick, statement in sorted(events, key=lambda e: e[0]):
         if tick > last:
@@ -270,6 +283,7 @@ def compile_battle(floor):
         body.append(statement)
         last = tick
     source = SCRIPT.replace('@vehicles', '\n    '.join(vehicles)).replace('@events', '\n    '.join(body))
+    source = source.replace('@columns', '\n    '.join(relief)).replace('@count', str(len(relief)))
     paths = sorted(set(re.findall(r'"(app:/object/[^"]+\.sgo)"', source, flags=re.I)))
     loads = '\n    '.join(f'Preload("{sgo}", -1);' for sgo in paths)
     ac = source.replace('@preload', loads).replace('@map', PLAIN).encode('utf-8-sig')
@@ -363,31 +377,35 @@ void UpdateFleet()
     }
 }
 
+// Only the finite march columns count towards admission. A blocked
+// column never blocks the carriers, bosses, radio or fleet AI.
+int columnIndex = 0;
+float battleClock = 0.0f, nextColumn = 175.0f, reliefLevel = 1.0f;
+void Reinforce()
+{
+    if (battleClock < nextColumn || columnIndex >= @count) return;
+    @columns
+}
+
 void Run(float seconds)
 {
     while (seconds > 0.001f) {
         float dt = seconds < 0.5f ? seconds : 0.5f;
         Wait(dt);
         seconds -= dt;
+        battleClock += dt;
         fireClock += dt;
         if (fireClock >= 0.5f) {
             fireClock -= 0.5f;
             UpdateFleet();
+            Reinforce();
         }
     }
 }
 
-void AwaitRoom(int arriving)
-{
-    // Only count the march columns. Never block on the fortresses' many
-    // child parts or their replenishing garrisons. Bound the wait if a
-    // detached unit cannot reach the battle.
-    for (int i = 0; i < 12 && int(contacts.Count()) + arriving > 205; ++i) Run(1.0f);
-}
-
 void Finale()
 {
-    while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0 || priority.Count() > 0) Run(1.0f);
+    while (columnIndex < @count || GetTeamObjectCount(TEAM_ID_ENEMY) > 0 || priority.Count() > 0) Run(1.0f);
     Run(4.0f);
     while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0) Run(1.0f);
     if (internal_BeginFinishing()) MissionClear();
@@ -397,6 +415,7 @@ void Counterattack()
 {
     float level = 1.0f;
     if (PlayerCount() > 1) level += 0.1f * float(PlayerCount() - 1);
+    reliefLevel = level;
     @events
 }
 
@@ -435,6 +454,11 @@ def verify_resources(game, mods: Path, script: bytes, bundle):
     stock = {name.upper() for name in game.names('OBJECT')}
     missing = [n for n in sorted(names) if n.upper() not in stock and f'OBJECT/{n.upper()}' not in bundle
                and not (mods / 'OBJECT' / n).is_file()]
+    for model in ('J20', 'A10'):
+        for suffix in ('.MRAB', '_AIRFRAME.SHKT'):
+            file = f'EDF6VC_REALJET_{model}{suffix}'
+            if not (mods / 'OBJECT' / file).is_file():
+                missing.append(file)
     if not (mods / 'OBJECT' / 'MONSTER501_KING.RAB').is_file():
         missing.append('MONSTER501_KING.RAB (EDF4.1)')
     if missing:
@@ -484,8 +508,17 @@ def build(game):
     return compile_battle(floor)
 
 
+def airfield_jets(game):
+    """Regenerate both player aircraft from the range recipes. An installed
+    range can still have the legacy bomber under the same mission name."""
+    import gen
+    import vcobjects as vc
+    return {f'OBJECT/{private}.SGO': vc.jet_sgo(game, key, jet=gen.JETS[key])
+            for key, private in PARKED.items()}
+
+
 def arsenal(game):
-    """Four independently locked holders, each attached to its own dorsal cell."""
+    """Six independently locked holders, each attached to its own dorsal cell."""
     import dsgo
     import sgo
     import struct
@@ -499,7 +532,7 @@ def arsenal(game):
         raise ValueError('Unexpected carrier hardpoints')
     source = vc.store_sgo(game, vc.store_file('SALVO', vc.ARSENAL_VLS_ROUNDS))
     files = {}
-    for i, (path, x) in enumerate(zip(CELLS, (1.05, -1.05, -1.76, 1.76))):
+    for i, (path, pos) in enumerate(zip(CELLS, BIRD_PORTS)):
         # Keep the fuel tank in its original fourth slot. FileOf resolves
         # the store by leaf name, each directory owns a different emitter.
         arm = ['app:/' + path.lower(), arms[2][1]]
@@ -521,7 +554,7 @@ def arsenal(game):
         if len(offsets) != 4:
             raise ValueError('Unexpected dorsal launcher layout')
         for _, _, offset in offsets:
-            struct.pack_into('<3f', block, offset, x, .12, .2)
+            struct.pack_into('<3f', block, offset, *pos)
         model.items[2] = dsgo.Blob(bytes(block), model.items[2].kind)
         files[path] = dsgo.write(doc)
     files[f'OBJECT/{BIRD}.SGO'] = sgo.write_depth_first(version, body)
@@ -546,6 +579,45 @@ def outpost(game):
     data['parts_setting'] = [row for i, row in enumerate(mounts) if row[2] not in (2, 3, 4) or i in keep]
     data['ai_move_random_route'] = 0
     return sgo.write_depth_first(version, data)
+
+
+def isolate_ground(scene, read_map):
+    """Provide private near meshes and height fields along the playable corridor.
+    Other tiles keep TerrainShare's single read-only mesh and collision.
+    """
+    import bigmap
+    import map_clone
+    import map_underlay
+    from land_battleship_mission import DIG_TILES
+
+    mac_key, mad_key = f'MAP/{PLAIN}.MAC', f'MAP/{PLAIN}.MAD'
+    mac = bigmap.Marc.parse(scene[mac_key])
+    table = bigmap.MapB(mac.get('map.mapb'))
+    changed, counts = {}, {}
+    for stem, z in DIG_TILES:
+        matches = [i for i in range(table.rec_n) if table.pos(i) == (0., 0., float(z))
+                   and table.def_name(table.def_index(i)).lower() == stem + '.fmep']
+        if len(matches) != 1:
+            raise ValueError(f'{stem}: {len(matches)} ground tiles at {z}')
+        counts[stem] = counts.get(stem, 0) + 1
+        private = map_clone.clone_name(stem, counts[stem])
+        changed[matches[0]] = private + '.fmep'
+        scene[f'MAP/{private.upper()}.FMB'] = read_map(stem.upper() + '.FMB')
+    # Map loading resolves every .fmep from the MAC's external table.
+    # A loose FMB alone leaves the native loader without a resource.
+    import sgo
+    version, external = sgo.read(mac.get('externals.sgo'))
+    external['resource'].extend(Path(name).with_suffix('.fmb').name for name in changed.values())
+    mac.put('externals.sgo', sgo.write_depth_first(version, external))
+    mac.put('map.mapb', map_clone.clone_mapb(table.raw, changed))
+    scene[mac_key] = mac.build()
+    # Clone before computing the height fields: never alias a writable field
+    # between the battle, the airfield and the background copies.
+    old = scene[mad_key]
+    stripped = map_underlay.strip(old) if map_underlay.underlaid(old) else old
+    mad = map_clone.clone_mad(stripped, counts)
+    lookup = map_underlay.MapLookup.from_mac(scene[mac_key])
+    scene[mad_key] = map_underlay.underlay(mad, lookup)
 
 
 def private_map(game, source: Path):
@@ -588,6 +660,7 @@ def private_map(game, source: Path):
         local = source / leaf
         return local.read_bytes() if local.is_file() else maps.read_stock(leaf)
 
+    isolate_ground(scene, read_map)
     # The installed source map may have been produced by an older plugin.
     # Derive destruction data from our own terrain, with this build's schema.
     data, _ = make_destruct_data.build(PLAIN, read_map, make_destruct_data.KIND_MOD,
@@ -614,6 +687,7 @@ def private_map(game, source: Path):
         nvmd.verify_pair(data, meta)
         scene[f'MAP/{PLAIN}.{suffix}.HKT'] = data
         scene[f'MAP/{PLAIN}.{suffix}.NVMD'] = meta
+    scene.update(airfield_jets(game))
     scene.update(arsenal(game))
     scene[f'OBJECT/{BASE.upper()}.SGO'] = outpost(game)
     return scene

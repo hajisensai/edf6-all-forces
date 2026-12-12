@@ -19,7 +19,7 @@
 //    it lands and rolls out, hitting the ground (or a building, or anything else in its way) hard it is damaged,
 //    destroyed at 0 HP; what it rams takes damage too (ImpactDamage);
 //  - physics (506 slot 57, body506.cpp -> PlayerJetBodyStep): its linear and angular velocity, as jet.cpp writes
-//    them. Parked (stopped on the ground, throttle closed) nothing is written: the stock heli code holds it.
+//    them. Parked, the contacts set its resting attitude and carry its weight.
 // Every step is in the game's time (body506.h GameStep): the game moves a body 1/60 s of its velocity a frame
 // however long the frame took, so a slow frame is neither a faster plane nor a wall it was held back by.
 // Water is not ground for it: the 506's ditching (twice its HP in damage every frame, body506.cpp's message hook)
@@ -253,6 +253,8 @@ struct PJet {
     bool keys;                   // flown on the keyboard and mouse last frame
     bool mouseFlies;             // ...by the mouse's aim: it moved since a key was last pressed (Air)
     int flier;                   // who flew it last frame: 0 the keys, 1 the mouse's aim, 2 a pad (FlightWatch)
+    float parkY{},parkTilt{},parkDy{},parkSpin{};
+    unsigned parkSamples{};
     float watchBank,watchHead;   // its bank and heading kWatchMs ago (FlightWatch), rad
     ULONGLONG watchAt,watchLogAt;
     int store;                   // the store the secondary fires (an index into ReadStores' list)
@@ -830,6 +832,16 @@ float AimSteer(PJet& j,const unsigned char* v,const Stick& s,const float* dir,co
             const float t=Clamp(turn*Dot(toward,wingwise)*rudder,-handling::kRudderG*kG,handling::kRudderG*kG);
             for(int i=0;i<3;++i){side[i]=wingwise[i]*t;lift[i]-=side[i];}
         }
+    }
+    if(s.keys && !j.autopilot && !j.steered && !vertical) {
+        float horizontal[3];Cross(dir,level,horizontal);
+        const float lateral=turn*Dot(toward,horizontal)*(1.f-rudder);
+        const float bank=handling::MouseBank(lateral,hold,most);
+        const float cBank=std::cos(bank),sBank=std::sin(bank);
+        float want[3];
+        for(int i=0;i<3;++i)want[i]=level[i]*cBank+horizontal[i]*sBank;
+        BankToward(j.up,dir,want,(std::min)(1.65f,handling::AimRoll(PathRoll(*j.kind),off))*dt);
+        return Clamp(Dot(lift,j.up),-kPush*most,most);
     }
     float want[3];std::memcpy(want,lift,12);
     const bool turning=off>=kAimTurnFrom,steep=vertical || std::fabs(dir[1])>kAimSteep;
@@ -1783,6 +1795,18 @@ void Fly(PJet& j,unsigned char* v,ULONGLONG ms) noexcept {
     }
     // Parked too: held still on its contacts (the stock step pulled it level against its gear), as long as the solver's
     // velocity can be read (pjet_handling.h Drives).
+    if(Cfg().debug && j.phase==Phase::parked) {
+        const float tilt=At<float>(v,kMatrix+9*sizeof(float));
+        if(j.parkSamples) {
+            j.parkDy=(std::max)(j.parkDy,std::fabs(j.parkY-pos[1]));
+            j.parkSpin=(std::max)(j.parkSpin,std::fabs(j.parkTilt-tilt));
+        }
+        j.parkY=pos[1];j.parkTilt=tilt;
+        if(++j.parkSamples==120) {
+            Log("PJET park v=%p 120 steps peak delta y=%.5f m pitch-sine=%.6f",v,j.parkDy,j.parkSpin);
+            j.parkSamples=0;j.parkDy=j.parkSpin=0.f;
+        }
+    } else {j.parkSamples=0;j.parkDy=j.parkSpin=0.f;}
     j.active=!v[kDead] && handling::Drives(j.phase==Phase::parked,Body506ReadsSolver());
     std::memcpy(j.sent,j.vel,12);
     MirrorEntry(j,v);
@@ -1880,7 +1904,11 @@ bool PlayerJetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     // solver left them: body506.cpp PhysicsHook); in the air the flight's is the whole of it.
     if(j->phase!=Phase::air) {
         const float* m=reinterpret_cast<const float*>(v+kMatrix);
-        if(Body506ReadsSolver())handling::GroundContact(m+4,j->vel,j->omega,lin,ang);
+        if(Body506ReadsSolver()) {
+            handling::GroundContact(m+4,j->vel,j->omega,lin,ang);
+            if(j->phase==Phase::parked && j->clear!=kNoGround && j->clear<kTouch && std::fabs(lin[1])<.35f)
+                handling::RestingSpin(ang);
+        }
         else handling::GroundFallback(m+4,j->vel,j->omega,j->measured,lin,ang);   // rolling only: parked is the stock's
     } else for(int i=0;i<3;++i){lin[i]=j->vel[i];ang[i]=j->omega[i];}
     return true;

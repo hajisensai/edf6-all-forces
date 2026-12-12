@@ -175,7 +175,8 @@ bool WastedFire(const void*,const void* target) noexcept { return target && targ
 bool HoldFire(const void*,const void* target,const float*,float,float,float*) noexcept { return target && target==simWasted; }
 bool GunBarrel(const unsigned char*,const unsigned char*,float*,float*) noexcept { return false; }
 int ReadStores(unsigned char*,Store*,int) noexcept { return 0; }
-void TriggerStore(const Store&) noexcept {}
+unsigned char* triggeredStore=nullptr;
+void TriggerStore(const Store& store) noexcept { triggeredStore=store.weapon; }
 bool StoreLands(const Store&,float,float*,float*) noexcept { return false; }   // no bomb round flown here
 void NpcGear(unsigned char*,float,float) noexcept {}
 void JetFlames(const unsigned char*,float,bool,ULONGLONG) noexcept {}
@@ -612,6 +613,49 @@ AirResult AirCase(Role role,float range,float up,float circle,float seconds) {
     return r;
 }
 
+// Testhub #132: two valid flyers, two missile stores. Only the second store
+// has completed a native lock, and its target is not the nearer flyer.
+int SweepLocks() {
+    const float pos[3]={0,100,0},nose[3]={0,0,1};
+    std::vector<unsigned char> body(kBodySize),ctrl(kCtrlSize),nearEnemy(0x400),lockedEnemy(0x400);
+    std::vector<unsigned char> shortStore(0xD00),longStore(0xD00);
+    simEnemies={{nearEnemy.data(),{0,100,300}},{lockedEnemy.data(),{300,100,300}}};
+    std::memcpy(nearEnemy.data()+kPosition,simEnemies[0].aim,12);
+    std::memcpy(lockedEnemy.data()+kPosition,simEnemies[1].aim,12);
+    Jet& j=jets[0];
+    Place(j,body.data(),ctrl.data(),Role::fighter,pos,nose,150,0);
+    j.sortie.pass=SortiePass::airSweep;
+    j.phase=jetphase::Phase::fly;
+    j.mode=Mode::chase;
+    std::memcpy(j.sortie.mark,pos,12);
+    const StoreSpec spec{L"sim","sim",StoreRole::air,0,0};
+    Arms a{};
+    a.rocket=-1;
+    a.storeCount=2;
+    a.stores[0]={shortStore.data(),&spec,2,0,700};
+    a.stores[1]={longStore.data(),&spec,2,1,1000};
+    a.sweepLock[1]=lockedEnemy.data();
+    nowMs=10000;
+    PickTarget(j,body.data(),pos,pos,1800,kDt,nowMs,&a);
+    int failures=j.t.target!=lockedEnemy.data();
+    PickStore(a,true,425,j.t.target);
+    failures+=a.pick!=1 || a.locked!=1;
+    triggeredStore=nullptr;
+    Fire(j,body.data(),pos,nose,j.t.aim,false,true,a,nowMs);
+    failures+=triggeredStore!=longStore.data();
+    // A different target cannot use that completed lock.
+    j.t.target=nearEnemy.data();
+    PickStore(a,true,300,j.t.target);
+    triggeredStore=nullptr;
+    Fire(j,body.data(),pos,nose,j.t.aim,false,true,a,nowMs+5000);
+    failures+=a.locked!=0 || triggeredStore!=nullptr;
+    simEnemies.clear();
+    jets[0]=Jet{};
+    ResetTargets();
+    std::printf("sweep native target, store, release and mismatched lock: %d failures\n",failures);
+    return failures;
+}
+
 int SelfTest(const char* outDir) {
     const std::string logPath=std::string(outDir)+"/selftest.log";
     logFile=std::fopen(logPath.c_str(),"w");
@@ -619,7 +663,7 @@ int SelfTest(const char* outDir) {
     // A world big enough that no case reaches the play edge's soft line (src/airbound.h, the edge suite's business): an
     // entry 2600 m out, a dive's pull-out run out to 4 km.
     config.bigWorld=20000.0f;
-    int bad=0,cases=0;
+    int bad=SweepLocks(),cases=0;
     {
         std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0);
         Jet aircraft{};
@@ -1904,6 +1948,11 @@ int main(int argc,char** argv) {
         else if(!std::strcmp(argv[a],"--out") && a+1<argc)outDir=argv[++a];
         else if(!std::strcmp(argv[a],"--tag") && a+1<argc)tag=argv[++a];
         else if(!std::strcmp(argv[a],"--selftest"))selftest=true;
+        else if(!std::strcmp(argv[a],"--sweep-lock-suite")) {
+            config.jetPilot=true;
+            config.bigWorld=20000.f;
+            return SweepLocks();
+        }
         else if(!std::strcmp(argv[a],"--ground-settle-suite"))return GroundSettleSuite();
         else if(!std::strcmp(argv[a],"--wobble-suite"))wobble=true;
         else if(!std::strcmp(argv[a],"--player-rotor-suite"))playerRotors=true;

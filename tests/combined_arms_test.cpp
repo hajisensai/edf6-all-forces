@@ -59,7 +59,7 @@ void TestForwardAirfield() {
     const auto layout = ComputeLayout(1920.0f, 1080.0f, 1.0f, true);
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
         const Role r = static_cast<Role>(i);
-        CHECK(HitRole(layout, layout.pinX[i], layout.pinY[i]) == i);
+        CHECK(InRect(layout.map, layout.pinX[i], layout.pinY[i]));
         for (int j = 0; j < kMaxMembers; ++j) {
             const auto sp = DeployPoint(r, j, true);
             CHECK(InAirfield(sp.x, sp.z, true) == IsAirRole(r));
@@ -77,7 +77,22 @@ void TestForwardAirfield() {
     CHECK(StepRearm(jet, kStripX, kStripZ, false, false, 2, true, .5f, true) == RearmStatus::idle);
 }
 
-void TestMinimapHitTesting() {
+void TestMinimapLayout() {
+    DeployPointer p{};
+    const auto field=ComputeLayout(3840.f,2160.f,2.f,true);
+    CHECK(!p.Move(field,3840,2160,true,0,0,true));
+    CHECK(InRect(field.readyBtn,p.x,p.y));
+    CHECK(!p.Move(field,3840,2160,true,0,0,false));
+    for(int i=0;i<6;++i) {
+        CHECK(p.Move(field,3840,2160,true,(field.pinX[i]-p.x)/2,(field.pinY[i]-p.y)/2,true));
+        CHECK(HitRole(field,p.x,p.y)==i);
+        CHECK(!p.Move(field,3840,2160,true,0,0,true));
+        CHECK(!p.Move(field,3840,2160,true,0,0,false));
+    }
+    CHECK(!p.Move(field,3840,2160,false,0,0,true));
+    CHECK(!p.Move(field,3840,2160,true,0,0,true));
+    CHECK(!p.Move(field,3840,2160,true,5000,-5000,false));
+    CHECK(p.x==3839.f && p.y==0.f);
     const MinimapLayout L = ComputeLayout(1920.0f, 1080.0f, 1.0f);
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
         // Clicking each side role card hits that exact role.
@@ -202,7 +217,7 @@ void TestWireProtocol() {
 int main() {
     TestGeometryAndDeployPoints();
     TestForwardAirfield();
-    TestMinimapHitTesting();
+    TestMinimapLayout();
     TestRearmRules();
     TestCsarStateMachine();
     TestFarpTransferAndNoDownedRespawn();

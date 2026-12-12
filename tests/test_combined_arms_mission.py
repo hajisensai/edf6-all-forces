@@ -73,10 +73,14 @@ class CombinedArmsMissionTest(unittest.TestCase):
     def test_steel_tide_reinforcements(self) -> None:
         script = steel_tide.compile_battle(lambda x, z: 0.0)[ca.SCRIPT].decode('utf-8-sig')
         counts = [0] * 5
-        for wave, size in re.findall(r'CreateEnemyGroup\("line(\d+)_\d+", [^,]+, "[^"]+", (\d+),', script):
+        for wave, size in re.findall(r'CreateEnemyGroup\("line(\d+)_\d+_\d+", [^,]+, "[^"]+", (\d+),', script):
             counts[int(wave)] += int(size)
         self.assertEqual(counts, [240] * 5)
-        self.assertEqual(script.count('AwaitRoom('), 1 + 16 * 4)
+        self.assertIn('while (columnIndex < 80 ||', script)
+        for model in ('j20', 'a10'):
+            self.assertEqual(script.count(f'"app:/object/edf6vc_steel_{model}.sgo"'), 3)
+        self.assertNotIn('edf6tr_pjet_', script)
+        self.assertEqual(script.count('> 128) return;'), 80)
         self.assertLess(script.rindex('CreateEnemyGroup('), script.rindex('Finale();'))
         for actor in ('monster501', 'monster501_king', 'e504_monstera', 'ufocarrier301', 'ufocarrier401',
                       'dragonsmall401', 'edf41_dragonsmall401', 'dragonbig401', 'edf6vc_steel_arsenal'):

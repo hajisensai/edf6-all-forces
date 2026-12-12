@@ -23,7 +23,7 @@ inline float cellOpen(float t,int lid) noexcept {
 constexpr float radius=2.93f,straight=40.28f,arc=3.14159265f*radius,beltLength=2.f*(straight+arc);
 struct Pad { float y,z,c,s; };
 inline Pad pad(float travel,int j) noexcept {
-    float d=std::fmod(travel+beltLength*(1.f+static_cast<float>(j)/16.f),beltLength);
+    float d=std::fmod(travel+beltLength*(1.f+static_cast<float>(j)/8.f),beltLength);
     constexpr float front=1.19f+straight*.5f,back=front-straight;
     if(d<straight)return {0.f,front-d,1.f,0.f};
     d-=straight;

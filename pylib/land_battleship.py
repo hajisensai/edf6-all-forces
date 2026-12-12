@@ -5,6 +5,7 @@ from io import BytesIO
 import math
 
 import numpy as np
+from landship_motion import DECK_PORTS
 from PIL import Image
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -34,12 +35,12 @@ HULL_BONE = 'body'
 CORE_BONE = 'core'
 LOC = mab_legacy.Locator
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
-# Each paired swdct door is 6.29 m across. Centres measured on UV2,
-# halfway between successive hinges. The old bow/stern plates are fixed.
-LAUNCHERS = tuple((side * 17.665, 35.12, z) for side in (-1, 1)
-                  for z in (-21.105, -27.255, -33.41, -39.57))
+# The eight native parts only acquire targets and dispatch shots. The
+# actual independent cells are measured from UV3 and checked at export.
+LAUNCHERS = tuple((x, y+.10, z) for _, x, y, z in DECK_PORTS)
+CONTROLLERS = tuple(LAUNCHERS[i] for i in (0, 61, 125, 186, 32, 93, 155, 216))
 ROUNDS_PER_LAUNCHER = 1
-MISSILE_INTERVAL = 3600  # each battery has its own minute-long refill
+MISSILE_INTERVAL = 1  # single dispatch, cooldown is per cell in landship_flight.h
 
 # Measurements in the GLB's world coordinates. The two bow turrets share a
 # material and overlap longitudinally, so select their connected shells as units.
@@ -415,20 +416,22 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
         _locator('landship_vertical_muzzle', bone, (0, 0.22, 0), pitch=-math.pi / 2)
     ])
     salvo, files[_object(KEY + '_EDF_ROUND', 'SHKT')] = _edf_salvo(game)
-    for num, point in enumerate(LAUNCHERS):
+    for num, point in enumerate(CONTROLLERS):
         name = f'{launcher}_{num + 1}'
         config = dict(battery, **salvo, animation_model=_animation_ref(launcher, member, battery['animation_model'], mab, bounds),
                       ragdoll=[_app(launcher, 'SHKT'), *source_physics[1:]],
                       aim_config=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0],
-                      attack=[[3600 + num * 37, 3840 + num * 37]], attack_target_range=[0, 1750], game_object_durability=240.0,
+                      edf6vc_deck_dispatch=1, attack=[[130 + num, 152 + num]], attack_target_range=[0, 1750], game_object_durability=240.0,
                       battery_config=['landship_vertical_muzzle',
                                       ['bullet_edf_salvo', ROUNDS_PER_LAUNCHER, 0.0, vcobjects.STORES['SALVO'].weapon.damage,
                                        'weapon_KUBAKUBallisticMissle01_go', 0, MISSILE_INTERVAL, 1, vcobjects.SALVO_FAN],
-                                      'charge_effect_std', 90 + num * 60])
+                                      'charge_effect_std', 22 + num * 4])
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_vls_{num + 1}'
         locations.append(_locator(locator, HULL_BONE, np.asarray(point) + shift - body_offset))
         slots_used.append([3, 0, 1, locator, _app(name)])
+    for i, point in enumerate(LAUNCHERS):
+        locations.append(_locator(f'ls_port_{i}', HULL_BONE, np.asarray(point) + shift - body_offset))
     return files, slots_used, locations
 
 
@@ -529,10 +532,17 @@ def audit(files):
     require(parent.get('xgs_scene_object_class') == 'MovingFortress', 'Hull must use MovingFortress')
     require(parent.get('edf6vc_land_battleship') == 1, 'Missing allied battery ownership marker')
     parts = parent['parts_setting']
-    require(len(parts) == len(TURRETS) + len(LAUNCHERS), 'Unexpected number of fortress parts')
-    require([p[2] for p in parts] == [0] * len(TURRETS) + [1] * len(LAUNCHERS),
+    require(len(parts) == len(TURRETS) + len(CONTROLLERS), 'Unexpected number of fortress parts')
+    require([p[2] for p in parts] == [0] * len(TURRETS) + [1] * len(CONTROLLERS),
             'Mission part lookup requires group masks 1 and 2')
     parent_points = {loc.name for i, loc in mab_legacy.mab_locators(parent['animation_model'][2]) if i == 0}
+    ports = [loc for i, loc in mab_legacy.mab_locators(parent['animation_model'][2])
+             if i == 0 and loc.name.startswith('ls_port_')]
+    require(len(ports) == len(LAUNCHERS) == 247 and len({p.a for p in ports}) == 247,
+            'Each square cover requires its own marker')
+    for i, port in enumerate(ports):
+        require(port.name == f'ls_port_{i}' and np.allclose(np.subtract(port.a[:3], ports[0].a[:3]),
+                np.subtract(LAUNCHERS[i], LAUNCHERS[0]), atol=.001), f'Port {i}: shifted deck marker')
     require(all(p[3] in parent_points for p in parts), 'Missing parent turret or VLS locator')
     require(len({p[3] for p in parts}) == len(parts), 'A fortress part locator is used more than once')
     settings = [(parent, _object(KEY)), *[(read_members(app_key(p[4])), app_key(p[4])) for p in parts]]
@@ -582,7 +592,7 @@ def audit(files):
                     and app_key(visual[1][0]) in files, f'{rel}: EDF model, guidance or collision missing')
             require(abs(locators[muzzle].c[0] + math.pi / 2) < 1e-5, f'{rel}: VLS muzzle does not point up')
             start = config['battery_config'][3]
-            require(start not in cell_delays and config['attack'][0][0] >= 3600, f'{rel}: shared or short VLS cycle')
+            require(start not in cell_delays and config.get('edf6vc_deck_dispatch') == 1, f'{rel}: shared or short VLS cycle')
             cell_delays.add(start)
             require(fire[1] == ROUNDS_PER_LAUNCHER and fire[6:8] == [MISSILE_INTERVAL, 1],
                     f'{rel}: VLS cadence does not match the intended burst')

@@ -87,8 +87,8 @@ inline SpawnPoint DeployPoint(Role r, int slot, bool forward = false) noexcept {
     if (forward && IsAirRole(r)) {
         // Stand beside each aircraft's boarding locator, outside the wing.
         const float queue = 2.5f * static_cast<float>(slot / 2);
-        if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 8.65f, kRearZ - 3386.5f - queue};
-        if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 13.0f, kRearZ - 3385.6f - queue};
+        if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 7.2f, kRearZ - 3386.5f - queue};
+        if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 9.5f, kRearZ - 3386.5f - queue};
         return {461.5f, kRearZ - 3388.2f - 2.5f*s - (r == Role::gunshipGunner ? 1.25f : 0.0f)};
     }
     switch (r) {
@@ -102,7 +102,7 @@ inline SpawnPoint DeployPoint(Role r, int slot, bool forward = false) noexcept {
     }
 }
 
-// --- Pre-deployment minimap layout & hit-testing (shared by draw and mouse click) ---
+// --- Pre-deployment minimap layout ---
 struct Rect { float x0, y0, x1, y1; };
 inline bool InRect(const Rect& r, float x, float y) noexcept {
     return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
@@ -163,7 +163,7 @@ inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool f
         const float spread = (L.map.x1 - L.map.x0) * 0.16f;
         L.pinX[i] = (L.map.x0 + L.map.x1) * 0.5f +
                     (i < 2 ? 0.5f - static_cast<float>(i) : 3.5f - static_cast<float>(i)) * spread;
-        if (i >= 2) L.pinY[i] = L.map.y1 - 1.3f * L.pinRadius;
+        if (i >= 2) L.pinY[i] = L.map.y1 - 3.2f * L.pinRadius;
     }
     return L;
 }
@@ -182,6 +182,32 @@ inline int HitRole(const MinimapLayout& L, float mx, float my) noexcept {
     }
     return best;
 }
+
+// The game captures and recentres the system cursor. Use its own relative
+// movement in HUD pixels, just like the command map. Initial press and
+// focus regain cannot accidentally select a role.
+struct DeployPointer {
+    float x=-1.f,y=-1.f,w=0.f,h=0.f;
+    bool held=false,focused=false;
+    bool Move(const MinimapLayout& layout,float width,float height,bool front,float dx,float dy,bool left) noexcept {
+        if(!front || width<=100.f || height<=100.f) { focused=false;held=false;return false; }
+        if(!w || !h) {
+            x=(layout.readyBtn.x0+layout.readyBtn.x1)*.5f;
+            y=(layout.readyBtn.y0+layout.readyBtn.y1)*.5f;
+        } else if(w!=width || h!=height) {
+            x*=width/w;y*=height/h;
+        }
+        w=width;h=height;
+        if(focused && std::isfinite(dx) && std::isfinite(dy)) {
+            const float gain=h/1080.f;
+            x=std::fmax(0.f,std::fmin(w-1.f,x+gain*dx));
+            y=std::fmax(0.f,std::fmin(h-1.f,y+gain*dy));
+        }
+        const bool clicked=focused && left && !held;
+        held=left;focused=true;
+        return clicked;
+    }
+};
 
 // --- Rearm & Repair state machine ---
 enum class RearmStatus : std::uint8_t { idle, working, completed, cooldown };

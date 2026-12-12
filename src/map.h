@@ -50,6 +50,7 @@ void MapSetCommander(bool on) noexcept;
 // mission's reset). A flag of its own: the PvP tick sets its own every frame. Any thread.
 void MapSetCommanderMode(bool on) noexcept;
 // The map holds the player's input (every key the plugin reads gives way: KeyHeld helpers test this).
+bool MapPointerInput(const unsigned char* human,float* dx,float* dy) noexcept;
 bool MapHoldsKeys() noexcept;
 // Published map/TV input ownership for this exact soldier, including closing-key drain.
 bool MapHoldsHumanKeys(const unsigned char* human) noexcept;

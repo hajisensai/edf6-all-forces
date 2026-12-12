@@ -45,6 +45,7 @@
 #include "booster.h"
 #include "playerjet.h"
 #include "missile.h"
+#include "lockon.h"
 #include "view.h"
 #include <initializer_list>
 
@@ -880,10 +881,21 @@ void JetFrame(unsigned char* v) noexcept {
         targetAnchor=runAnchor;
     }
     const bool moving=j->sortie.pass==SortiePass::none && !j->focus && MapCommandMoving(*j,pos,anchor,targetRange);
+    const bool sweep=j->sortie.pass==SortiePass::airSweep && !j->sortie.done;
+    if(sweep) {
+        for(int i=0;i<arms.storeCount;++i) {
+            const Store& store=arms.stores[i];
+            if(store.spec->role==StoreRole::air && store.ammo>0 && store.locked>0)
+                arms.sweepLock[i]=WeaponLockObject(store.weapon);
+        }
+    }
     if(!moving && j->phase==jetphase::Phase::fly && j->mode!=Mode::takeoff)
-        PickTarget(*j,v,pos,targetAnchor,targetRange,dt,ms);
+        PickTarget(*j,v,pos,targetAnchor,targetRange,dt,ms,sweep ? &arms : nullptr);
     else j->t.target=nullptr;
-    if(j->t.target){const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};PickStore(arms,j->t.flyer,Len(to));}
+    if(j->t.target) {
+        const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};
+        PickStore(arms,j->t.flyer,Len(to),sweep ? j->t.target : nullptr);
+    }
     if(kind.weapon==Weapon::charge && j->t.target && !jetphase::Leaving(j->phase)) {
         // Its run at the target (airchase::Step): within its trigger it goes off; held off it (by its body, from any side)
         // within its charge's blast, as well; farther out it keeps after it.

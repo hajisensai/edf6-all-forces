@@ -126,6 +126,12 @@ def check(bundle):
         import sgo
         import struct
         import vcobjects
+        import bigmap
+        mac = bigmap.Marc.parse(files[f'MAP/{mission.PLAIN}.MAC'])
+        _, external = sgo.read(mac.get('externals.sgo'))
+        terrain = {f'MAP/{name.upper()}' for name in external['resource']}
+        if not set(mission.private_ground_files()) <= terrain:
+            raise ValueError('Private terrain missing from the map preload table')
         _, bird = sgo.read(files[f'OBJECT/{mission.BIRD}.SGO'])
         ports = set()
         arms = bird['mission_setup'][3]

@@ -334,7 +334,12 @@ struct Event {
                 // The draw flag is consumed next render. The native body is removed at once.
                 const bool body=reinterpret_cast<bool(__fastcall*)(Byte*)>(image+0x17e7a0)(rec);
                 if(candidate.VisualOnly(k) && body)return "a visual part has a body (other physics installed)";
-                present[k]=(At<unsigned short>(draw,0x24)&1u) && (body || candidate.VisualOnly(k));
+                const bool drawn=(At<unsigned short>(draw,0x24)&1u)!=0;
+                present[k]=buildingmotion::PartPresent(candidate.VisualOnly(k),drawn,body);
+                if(!drawn && body && Cfg().debug) {
+                    static unsigned reports=0;
+                    if(reports++<16)Log("BUILDING live collision with hidden draw record=%u part=%zu",Record(),k);
+                }
                 break;
             }
         }

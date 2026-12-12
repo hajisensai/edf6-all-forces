@@ -661,6 +661,12 @@ struct ShatterClock {
     void Handed() noexcept { armed=queued=false; }
     bool Pending() const noexcept { return armed; }
 };
+// Physical parts follow the live native body, including the retry window
+// when the renderer has not restored its draw bit. Only decorations lack
+// a physics record and rely solely on the draw flag.
+constexpr bool PartPresent(bool visualOnly,bool drawn,bool body) noexcept {
+    return visualOnly ? drawn : body;
+}
 // Do not finalize the building until all physical groups have shattered or retired.
 inline bool BuildingKept(bool standing,bool shatterPending) noexcept { return standing || shatterPending; }
 } // namespace buildingmotion

@@ -47,8 +47,26 @@ PLAIN_FILES = tuple(f'MAP/{PLAIN}.{ext}' for ext in (
     'MAC', 'MAD', 'RAB', 'DESTRUCT', 'NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD',
 )) + (f'MAP/{PLAIN}_CLOUDY.MAE', f'MAP/{PLAIN}_CLOUDY.RAB')
 BIRD = 'EDF6VC_STEEL_ARSENAL'
-CELLS = tuple(f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(4))
-WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES, CELLS, {'OBJECT/EDF6VC_STEEL_OUTPOST.SGO', f'OBJECT/{BIRD}.SGO'})
+# Dorsal panel centres on the supplied 200 m model, in ab_vls space.
+# The bone is at y=12.918637, above the actual curved skin at all six points.
+BIRD_PORTS = tuple((side*x, y+.10-12.918637, z) for x, y, z in
+                   ((4.4, 9.81, 3.46), (12.2, 9.78, 2.0), (16., 10.51, 9.0)) for side in (-1, 1))
+CELLS = tuple(f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(len(BIRD_PORTS)))
+DIG_TILES = (('ig_heigen507_2', 3500), ('ig_heigen507_2', 0), ('ig_heigen507_2', -3500),
+             *((f'ig_heigen601_enkei{side}', 3500) for side in ('bottom', 'left', 'right', 'up')))
+PARKED = {'edf6tr_pjet_fighter_mission': 'EDF6VC_STEEL_J20', 'edf6tr_pjet_strike_mission': 'EDF6VC_STEEL_A10'}
+
+
+def private_ground_files():
+    import map_clone
+    counts = {}
+    for name, _ in DIG_TILES:
+        counts[name] = counts.get(name, 0) + 1
+        yield f'MAP/{map_clone.clone_name(name, counts[name]).upper()}.FMB'
+
+
+WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES, CELLS, private_ground_files(),
+                            {f'OBJECT/{name}.SGO' for name in PARKED.values()}, {'OBJECT/EDF6VC_STEEL_OUTPOST.SGO', f'OBJECT/{BIRD}.SGO'})
 
 
 def mission_script(airlift=True) -> bytes:
