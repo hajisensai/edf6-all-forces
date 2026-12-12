@@ -14,6 +14,15 @@ inline float ease(float x) noexcept {
     x=std::clamp(x,0.f,1.f);
     return x*x*(3.f-2.f*x);
 }
+// A pair of adjacent lids clears the wings of one PD607. The three lifts
+// on each side cycle independently, 0.8 s apart, matching the mission script.
+struct Bay { float open, height, outward; };
+inline Bay bay(float t,int pair) noexcept {
+    const float phase=t-touchdown-.8f*static_cast<float>(pair);
+    const float open=ease((phase-.25f)/.72f)*(1.f-ease((phase-2.44f)/.8f));
+    const float rise=ease((phase-.97f)/1.34f);
+    return {open,31.8f+7.2f*rise,16.45f+1.55f*ease((phase-1.81f)/.5f)};
+}
 inline Flight sample(float t) noexcept {
     // Distances relative to the touchdown point. Integrate forward velocity
     // through release, coast and braking. The carrier never gets a brake term.

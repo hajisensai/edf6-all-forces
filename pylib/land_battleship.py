@@ -488,7 +488,7 @@ def build(game, path, source_dds=None, ac8=None):
         game_object_camera_setting=[[0.0, 120.0, -175.0], [0.0, 280.0, -430.0]],
     )
     if rig:
-        stock['edf6vc_airlift'] = 2
+        stock['edf6vc_airlift'] = 3
     files[_object(KEY)] = sgo.write_depth_first(version, dict(sorted(stock.items())))
     audit(files)
     return files, {'triangles': int(len(scene.triangles)), 'size_m': (hi - lo).tolist(),
@@ -546,19 +546,20 @@ def audit(files):
             if any(md.name_of(b.name).startswith('BN_') for b in md.bones):
                 from landship_motion import validate
                 validate(files[app_key(am[1])], md)
-            if parent.get('edf6vc_airlift') == 2:
+            if parent.get('edf6vc_airlift', 0) >= 2:
                 import landship_airlift
-                landship_airlift.validate(md)
+                lifts = parent['edf6vc_airlift'] >= 3
+                landship_airlift.validate(md, lifts)
                 for lod in models[1:]:
                     landship_airlift.validate(mdb.mdb_read(next(f.data for f in archive.files
-                                                                if f.name.lower() == lod.lower())))
+                                                                if f.name.lower() == lod.lower())), lifts)
             continue
         muzzle, fire, effect, _ = config['battery_config']
         locators = {loc.name: loc for i, loc in mab_legacy.mab_locators(am[2]) if i == 0}
         require(muzzle in locators and {'AIM', 'AIM_TARGET', 'AIM_AXIS'} <= locators.keys(),
                 f'{rel}: missing a native battery locator')
         require(fire[0] in config and effect in config, f'{rel}: missing native weapon or charge effect')
-        if '_GUN_' in rel and parent.get('edf6vc_airlift') == 2:
+        if '_GUN_' in rel and parent.get('edf6vc_airlift', 0) >= 2:
             require(config[fire[0]][0] == 'SolidBullet01Rail', f'{rel}: missing Epsilon rail effect')
         if '_VLS_' in rel:
             require(fire[0] == 'bullet_edf_salvo' and 'bullet_medium_entity' not in config,

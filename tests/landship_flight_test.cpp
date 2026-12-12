@@ -7,6 +7,17 @@ int main() {
     const auto burn=sample(ignition);
     if(std::abs(burn.height-40.5f)>.01f || std::abs(touchdown-release-6.f)>.001f)return 9;
     const float dt=1.f/60;
+    for(int pair=0;pair<3;++pair) {
+        const float start=touchdown+.8f*pair;
+        const auto sealed=bay(start,pair), ready=bay(start+2.35f,pair);
+        if(sealed.open>0.f || sealed.height+2.34f>=34.6f)return 10;
+        if(ready.open<.999f || ready.height<38.99f || ready.outward<17.99f)return 11;
+        if(bay(stowed,pair).open>0.f)return 12;
+        for(int tick=0;tick<140;++tick) {
+            const auto lift=bay(start+tick*dt,pair);
+            if(lift.height+2.34f>=34.6f && lift.open<.999f)return 13;
+        }
+    }
     auto prev=sample(0);
     for(int i=1;i<=60*70;++i) {
         const float t=i*dt;

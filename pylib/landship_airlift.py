@@ -13,6 +13,7 @@ import texfile
 import texfile_accel
 
 CARRIERS = [(x, z) for z in (-146., 0., 146.) for x in (-38., 38.)]
+LIFTS = tuple(f'lift_{i}' for i in range(6))
 
 
 def sockets(shift):
@@ -23,10 +24,12 @@ def sockets(shift):
                 yield f'{bank}{row}_{part}', shift + (side*x, y, direction*z + (.5 if row=='2' else 0))
 
 
-def validate(md):
+def validate(md, lifts=False):
     names = ['flight', 'sling', 'flame', *(key for key, _ in sockets(np.zeros(3))),
              *(f'prop_{i}_{j}' for i in range(len(CARRIERS)) for j in range(1, 5))]
     expected = {mdb.bone_named(md, 'ls_' + name) for name in names}
+    if lifts:
+        expected.update(mdb.bone_named(md, 'ls_' + name) for name in LIFTS)
     used = set()
     for obj in md.objects:
         for mesh in obj.meshes:
@@ -36,7 +39,7 @@ def validate(md):
             # Every visual in this rig uses one rigid joint per vertex.
             used.update(mesh.vdata[joint.offset:mesh.vsize*mesh.nverts:mesh.vsize])
     if not expected <= used:
-        missing = [name for name in names if mdb.bone_named(md, 'ls_'+name) not in used]
+        missing = [md.name_of(md.bones[i].name) for i in expected-used]
         raise ValueError(f'Missing weighted airlift parts: {missing}')
 
 
@@ -47,6 +50,8 @@ def bind(md, parent, shift):
     for plane, (across, along) in enumerate(CARRIERS):
         for j, hub in enumerate((9.82105, 4.92605, -4.92595, -9.82095), 1):
             pivots[f'prop_{plane}_{j}'] = (across + hub, 100.095, along + 5.64318)
+    for i, name in enumerate(LIFTS):
+        pivots[name] = (-16.45 if i%2 == 0 else 16.45, 31.8, (3.67, -2.49, -8.64)[i//2])
     for name,pivot in pivots.items():
         b = md.bones[mdb.insert_bone(md,'ls_'+name,parent)]
         b.local[12:15] = list(pivot-origin)
@@ -106,6 +111,35 @@ def tube(name,a,b,rings):
     return mesh
 
 
+def deck_drones(game, md, textures, meshes):
+    """Park the same PD607 that the mission hands to EDF's aircraft AI."""
+    import jet_models
+    name = 'EDF6VC_DRONE.MRAB'
+    recipe = jet_models.MODELS[name]
+    archive = mdb.rab_read(jet_models.build(game, {name: recipe})[name])
+    model = mdb.mdb_read(next(f.data for f in archive.files if f.name.lower() == recipe.model.lower()))
+    source = model.objects[0].meshes[0]
+    material = model.materials[source.material]
+    slots = {s.kind: model.textures[s.texture].filename for s in material.textures}
+    for filename in slots.values():
+        textures[filename] = next(f.data for f in archive.files if f.name.lower() == filename.lower())
+    md, index = om.add_material(md, model, model.name_of(material.name), 'ls_deck_drone', slots)
+    positions = mdb.read_elem(source, 'POSITION')
+    normals = mdb.read_elem(source, 'NORMAL')
+    uv = mdb.read_elem(source, 'TEXCOORD')
+    triangles = np.frombuffer(source.indices, '<u2').reshape(-1,3).tolist()
+    bind = mdb.bind_world(md)
+    pieces = []
+    for lift in LIFTS:
+        joint = mdb.bone_named(md, 'ls_' + lift)
+        pivot = np.asarray(bind[joint][12:15])
+        verts = [om.Vertex(tuple(pivot + p[:3]), n[:3], tex) for p,n,tex in zip(positions,normals,uv)]
+        part = om.Part(lift, 'ls_deck_drone', verts, triangles)
+        pieces.append((part, om.rigid(part, joint)))
+    meshes.extend(om.build_meshes(source, pieces, index, extent=510.))
+    return md
+
+
 def transports(game,md,host,host_mesh,textures,shift):
     import wt_tracked
     from dreadnought_model import LIGHT_SLOTS
@@ -163,6 +197,7 @@ def transports(game,md,host,host_mesh,textures,shift):
             add('flame',tube('glow',(x,15.55,z),(x,15.55-length*1.45,z),
                              [(0,2.46),(.18,3.6),(.42,3.1),(.66,3.9),(1,4.7)]))
     meshes=list(md.objects[0].meshes)
+    md = deck_drones(game, md, textures, meshes)
     for (key,mat),pieces in batches.items():
         bone=mdb.bone_named(md,'ls_'+key)
         meshes.extend(om.build_meshes(layouts.get(mat,host_mesh),[(p,om.rigid(p,bone)) for p in pieces],materials[mat],extent=510.))

@@ -183,8 +183,30 @@ struct Drop {
     float base[16]{};
     int bones[47]{};
     int lids[12]{};
+    int lifts[6]{};
+    float deck[6][16]{};
+    bool released[6]{};
+    unsigned deckTick{};
+    bool ready{};
     unsigned char* records{};
 } drop;
+
+// Only CreateFriend's map-point lookup. The script still owns object creation,
+// team, network registration and pilot assignment, as for ordinary aircraft.
+constexpr std::size_t kFriendPoint=0x1B03AE,kPointMatrix=0x6F83B0;
+using PointFn=bool(__fastcall*)(void*,float*,const std::wstring*);
+bool __fastcall DeckPoint(void* map,float* pose,const std::wstring* name) {
+    const auto lookup=reinterpret_cast<PointFn>(image+kPointMatrix);
+    if(!lookup(map,pose,name))return false;
+    if(!drop.ready || name->size()!=6 || name->compare(0,5,L"LS_U0")!=0)return true;
+    const int slot=(*name)[5]-L'0';
+    if(slot<0 || slot>=6 || drop.released[slot] || drop.lifts[slot]<0)return true;
+    const auto physics=edf::At<unsigned char*>(image,kPhysics);
+    if(!physics || edf::At<unsigned>(physics,0xCE0)-drop.deckTick>2u)return true;
+    std::memcpy(pose,drop.deck[slot],sizeof(drop.deck[slot]));
+    drop.released[slot]=true;
+    return true;
+}
 
 void TransformBone(unsigned char* records,int index,const float* base,const float* local) {
     if(index<0)return;
@@ -204,6 +226,41 @@ void TransformBone(unsigned char* records,int index,const float* base,const floa
     std::memcpy(rec+kLocal,relative,sizeof(relative));
     std::memcpy(rec+kWorld,world,sizeof(world));
     edf::Put<int>(rec,8,1);
+}
+
+void Hangar(unsigned char* records,float t) {
+    drop.ready=false;
+    if(drop.lifts[0]<0)return;
+    const auto parent=edf::At<std::uint32_t>(records+drop.lifts[0]*kStride,0x10);
+    if(parent>=static_cast<unsigned>(drop.lifts[0]))return;
+    const auto* hull=reinterpret_cast<const float*>(records+parent*kStride+kWorld);
+    constexpr float centres[]={3.67f,-2.49f,-8.64f};
+    constexpr float lidZ[]={5.203f,2.123f,-.947f,-4.027f,-7.107f,-10.167f};
+    constexpr float bodyPivot=152.965f;
+    for(int slot=0;slot<6;++slot) {
+        const int pair=slot/2;
+        const float side=slot%2?1.f:-1.f;
+        const auto bay=landship::bay(t,pair);
+        const float angle=side*bay.open*1.5707963f;
+        const float c=std::cos(angle),s=std::sin(angle);
+        for(int j=pair*2;j<pair*2+2;++j) {
+            const float hinge[]={c,s,0,0,-s,c,0,0,0,0,1,0,side*14.41f,34.948f-bodyPivot,lidZ[j],1};
+            TransformBone(records,drop.lids[(slot%2)*6+j],hull,hinge);
+        }
+        const int index=drop.lifts[slot];
+        if(index<0)continue;
+        // Local +Z points outboard. Keep the visual on its animated parent
+        // until the script takes over at this exact world-space pose.
+        const float facing=drop.released[slot] || t>=landship::stowed ? 0.f:side;
+        const float mount[]={0,0,-facing,0,0,std::abs(facing),0,0,facing,0,0,0,
+                             side*bay.outward,bay.height-bodyPivot,centres[pair],1};
+        TransformBone(records,index,hull,mount);
+        if(facing!=0.f)std::memcpy(drop.deck[slot],records+index*kStride+kWorld,sizeof(drop.deck[slot]));
+    }
+    if(t>=landship::touchdown && t<landship::stowed) {
+        drop.deckTick=edf::At<unsigned>(edf::At<unsigned char*>(image,kPhysics),0xCE0);
+        drop.ready=true;
+    }
 }
 
 void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float* m,
@@ -232,20 +289,14 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
             const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&lid);
             drop.lids[j]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
         }
+        for(int j=0;j<6;++j) {
+            const auto name=L"ls_lift_"+std::to_wstring(j);
+            const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&name);
+            drop.lifts[j]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
+        }
         drop.records=records;
     }
-    if(t>=landship::touchdown && t<landship::stowed) {
-        const float elapsed=t-landship::touchdown;
-        const float open=landship::ease((elapsed-.35f)/.85f)*(1.f-landship::ease((elapsed-3.6f)/1.1f));
-        constexpr float along[]={33.49f,30.41f,27.34f,24.26f,21.18f,18.12f};
-        for(int j=0;j<12;++j) {
-            const float side=j<6?-1.f:1.f;
-            const float angle=side*open*1.5707963f;
-            const float c=std::cos(angle),s=std::sin(angle);
-            const float hinge[]={c,s,0,0,-s,c,0,0,0,0,1,0,side*14.41f,34.948f,along[j%6]-28.287f,1};
-            TransformBone(records,drop.lids[j],m,hinge);
-        }
-    }
+    Hangar(records,t);
     for(int i=0;i<47;++i) {
         float local[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         const float* base=m;
@@ -290,8 +341,8 @@ void Visuals(void* skeleton,unsigned char* records,std::size_t count,const float
                 local[5]=local[10]=std::cos(a);
                 local[6]=std::sin(a);local[9]=-local[6];
             }
-            if(t>=landship::stowed) {
-                // Restore the model's normal body animation after the arrival.
+            {
+                // Follow the sprung hull during rollout, including retraction.
                 auto* rec=drop.bones[i]<0?nullptr:records+drop.bones[i]*kStride;
                 if(!rec)continue;
                 const auto parent=edf::At<std::uint32_t>(rec,0x10);
@@ -376,7 +427,7 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     info->infoVersion=PluginInfo::MaxInfoVer;
     info->name="EDF6 Land Battleship Support";
-    info->version=PLUG_VER(1,4,0,0);
+    info->version=PLUG_VER(1,5,0,0);
     image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
     constexpr unsigned char assignment[]={0xBA,0x01,0x00,0x00,0x00,0x48,0x8B,0xCE};
     if(!image || std::memcmp(image+kPartAssignment-sizeof(assignment),assignment,sizeof(assignment)))return false;
@@ -389,6 +440,7 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!edf::RedirectCall(image+kPartAssignment,image+kSetTeam,reinterpret_cast<void*>(&AssignBattery),changed)
        && !changed)return false;
     // Once the first call is installed the module must remain loaded.
+    edf::RedirectCall(image+kFriendPoint,image+kPointMatrix,reinterpret_cast<void*>(&DeckPoint),changed);
     for(const auto call:kPoseCalls)
         edf::RedirectCall(image+call,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
                           reinterpret_cast<void*>(&PlaceHull),changed);

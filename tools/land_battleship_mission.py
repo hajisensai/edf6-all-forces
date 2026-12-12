@@ -24,9 +24,8 @@ ROUTE = '歩行要塞ルート1'
 # collision triangles of ig_Heigen601, independent of the airborne hull.
 DUST = 'app:/object/mission_pe_BreakRoof.sgo'
 DRONE = 'app:/object/edf6vc_jet_drone.sgo'
-# Three pairs over the two banks of six lids. The ship holds its landing
-# pose until the last pair clears the deck.
-UAV_STARTS = [('タンク1-1', 'タンク1-2'), ('タンク2-1', 'タンク2-2'), ('タンク3-1', 'タンク3-2')]
+# Six private names let the plugin resolve the actual moving lift transforms.
+UAV_STARTS = [(f'LS_U{i:02}', f'LS_U{i+1:02}') for i in (0, 2, 4)]
 FOOTPRINTS = {'歩兵1': (-717.93,-8.99,-620.37), '歩兵2': (-663.02,-13.85,-649.15),
               '歩兵3': (-659.90,-8.15,-509.65), '歩兵4': (-604.99,-7.68,-538.44)}
 TITLE = dict(SC='陆地战舰支援', CN='陸地戰艦支援', EN='Land Battleship Support', JA='陸上戦艦の支援', KR='육상 전함 지원')
@@ -51,7 +50,9 @@ EXPECTED = frozenset((*MISSION_FILES, *OBJECT_FILES, PLUGIN))
 
 def mission_script(airlift=True) -> bytes:
     launches = '\n    Wait(0.8f);\n    '.join(
-        '\n    '.join(f'CreateFriend("{point}", "{DRONE}", 1.0f, false);' for point in pair)
+        'if (battleship.IsAlive()) {\n' +
+        '\n'.join(f'        CreateFriend("{point}", "{DRONE}", 1.0f, false);' for point in pair)
+        + '\n    }'
         for pair in UAV_STARTS)
     dust = '\n    '.join(f'Object dust{i} = CreateEventObject2("{p}", "{DUST}");'
                           for i,p in enumerate(FOOTPRINTS))
@@ -61,14 +62,11 @@ def mission_script(airlift=True) -> bytes:
     SceneEffect_FugitiveDust(0.065f, 90, 0.3f, 0.2f, 0.1f, 0.2f);
     Wait(1.25f);
     Quake("歩行要塞", 0.65f, 800.0f);
-    Wait(1.4f);
-    if (battleship.IsAlive()) {{
-        {launches}
-    }} else {{
-        Wait(1.6f);
-    }}
+    Wait(0.35f);''' if airlift else ''
+    departure = f'''Wait(2.0f);
+    {launches}
     SceneEffect_FugitiveDust(0.0f, 0, 0.0f, 0.0f, 0.0f, 0.0f);
-    Wait(2.0f);
+    Wait(1.05f);
     {end_dust}''' if airlift else ''
     return f'''#include "app:/Mission/AsCommon.h"
 
@@ -132,6 +130,7 @@ void Main()
     battleship.Action(MOVINGFORTRESS_ACTION_MOVING);
     battleship.SetAiRoute("{ROUTE}");
     battleship.Action(3);
+    {departure}
     ObjectGroup first = CreateEnemyGroup("ヘビータンク2", 90, "{ENEMY_ANT}", 24, 1.0f, true);
     SupportWave(battleship, first);
     Wait(4.0f);
@@ -170,8 +169,15 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
         starts[other.name] = ((overlook[0] - 3.0, overlook[1], overlook[2] + 3.0), face)
     if airlift:
         starts.update({key:(p,(p[0],p[1],p[2]+1)) for key,p in FOOTPRINTS.items()})
-        # Measured M045 hull heading at rest. Keep the clear launch points
-        # above the open lids and face each pair outboard, away from the bridge.
+        # Reuse unused M045 points with equal-length names. Keep a fallback
+        # position above the deck for installations without the pose plugin.
+        for i, pair in enumerate(UAV_STARTS, 1):
+            for j, name in enumerate(pair, 1):
+                old = f'タンク{i}-{j}'.encode('utf-16-be') + b'\0\0'
+                new = name.encode('utf-16-be') + b'\0\0'
+                if len(new) != len(old) or source.count(old) != 1:
+                    raise ValueError('M045 drone point layout changed')
+                source = source.replace(old, new)
         for pair, along in zip(UAV_STARTS, (3.67, -2.49, -8.64)):
             for point, side in zip(pair, (-1, 1)):
                 x = ship.pos[0] + .46427*along + .88569*side*18
