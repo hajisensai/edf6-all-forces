@@ -202,6 +202,22 @@ FITS: dict[str, tuple[Fit, ...]] = {
     # (plane_deck) still crossed the island's slanted walls after every shrink: he commands from the monitor (the drones'
     # and the gunship gunner's remote_display), as the carrier's drones are what fights.
     'EDF6VC_HELICARRIER': (Fit(0, 'hc_hull', (-4.0, 12.5, -19.0), 'remote_display'),),
+    # The support's real jets (pylib/real_jet_model.py: the model pack's A-10, J-20, MiG-31, J-16, standing on their
+    # lowest point, centred; +x their left, the nose +z): the pilot under the model's own canopy, in the fighters'
+    # cockpit (jet_f16: the native canopy and cabin round the eye are the shell cockpit_shell hides from the seat; the
+    # opaque canopy is one-sided, facing out). Read off the hulls (tools/prep_real_jets.py, its canopy floors out;
+    # 2026-12-11; room left, right, up, down, ahead, back: cockpits.clearance): the A-10's bubble (glass top y 2.79 at
+    # z 4.75-5.0; the windscreen's foot z 5.8; an empty tub; room 0.39, 0.39, 0.34, 1.82, 1.08, 1.53); the J-20's
+    # canopy (top y 2.65 at z 6.0-6.25; its native seat's back z 5.5-5.6, the panel z 6.95; 0.45, 0.45, 0.27, 0.74, 1.0,
+    # 0.4); the MiG-31's front seat (its canopy top y 2.99 at z 4-4.75, the windscreen from z 5.2; the front seat's back
+    # z 4.25-4.45, the rear seat's 2.6-2.8; 0.44, 0.44, 0.28, 0.81, 0.93, 0.41); the J-16's front seat (its glass tube's
+    # top y 2.6 there, the windscreen from z 6.6, the front seat's back z 5.75-6.1, the rear seat's 4.0-4.3; the tube's
+    # centre x 0.02; 0.35, 0.35, 0.32, 0.46, 0.75, 0.21). make_real_jets.check holds the canopy round each eye hidden from
+    # the seat.
+    'EDF6VC_REALJET_A10': (Fit(0, 'rj_hull', (0.002, 2.45, 4.75), 'jet_f16'),),
+    'EDF6VC_REALJET_J20': (Fit(0, 'rj_hull', (0.002, 2.38, 6.05), 'jet_f16'),),
+    'EDF6VC_REALJET_MIG31': (Fit(0, 'rj_hull', (0.002, 2.7, 4.85), 'jet_f16'),),
+    'EDF6VC_REALJET_J16': (Fit(0, 'rj_hull', (0.022, 2.25, 6.2), 'jet_f16'),),
     # The transport helicopter (410 with ten passengers): the stock 410's pilot and pod guns (pylib/cockpit_fits_air.py
     # VEHICLE410_HELI, the same model) and its cabin's passengers in the UH-60M's troop seats.
     'EDF6VC_HELI_TRANSPORT': _AIR['VEHICLE410_HELI'] + _heli_cabin('body', _410_CABIN, range(3, 13)),

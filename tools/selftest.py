@@ -2016,11 +2016,12 @@ def hand_copies_agree() -> None:
     import make_dreadnought
     import make_c130
     import make_helicarrier
+    import make_real_jets
     written = ({n.split('/', 1)[1] for n in make_jets.names()} | {vc.DRILL_CHARGE_FILE} | set(vc.EMC_FILES)
                | set(vc.SAZABI_ROUND_FILES) | {make_proteus.SHIELD_FILE.split('/', 1)[1]} | set(vc.ULT_FILES)
                | set(vc.BARRAGE_FILES) | set(vc.ANDRYUSHA_BOMBLET_FILES)   # ...the Andryusha's: tools/make_katyusha.py
                | set(make_dreadnought.FIGHTER_SGOS.values()) | set(make_dreadnought.TURRET_ROUNDS.values())
-               | set(make_dreadnought.SUPPORT_SGOS.values())   # the support aircraft in the fighters' models
+               | set(make_real_jets.SGOS)   # the support aircraft in real aircraft: tools/make_real_jets.py
                | set(make_c130.SGOS)   # the support's gunship and paratroop plane in the C-130s: tools/make_c130.py
                | set(make_helicarrier.SGOS)   # the support's carriers in the Helicarrier: tools/make_helicarrier.py
                # ...and the X-Morph jets' bodies: tools/make_xmorph.py (pylib/xm_jet.py)
@@ -3124,15 +3125,17 @@ def boardable_seats_take_every_class() -> None:
 @test
 def support_jets_wear_their_models() -> None:
     """The support deployment's strike jet, fighter, interceptor and multirole (the player 及开, 2026-11-07: 「飞机的模型换成
-    对应的模型」; docs/feature-support-jet-models.md) fly bodies of their own in the model pack's Dreadnought models: src/
-    jet_internal.h kLaunchRows sends each JetRole to its Body::sup* row, whose SGO, mark and role are pylib/vcobjects.py
-    SUPPORT_JETS' (tools/make_dreadnought.py writes those SGOs); each is its kind's durability and arms in that model,
+    对应的模型」; 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」; docs/feature-support-jet-models.md §9) fly
+    bodies of their own in the model pack's real aircraft (pylib/real_jet_model.py: an A-10, a J-20, a MiG-31, a J-16):
+    src/jet_internal.h kLaunchRows sends each JetRole to its Body::sup* row, whose SGO, mark and role are
+    pylib/vcobjects.py SUPPORT_JETS' (tools/make_real_jets.py writes those SGOs); each is its kind's durability and arms
+    in that model,
     weighs what its kind weighs, is boardable, crewed (not BodyRow::crewless) and a support loadout's base
     (src/support_loadout.h kVehicleBodies, tools/support_loadout.py BODIES); its model has its exhausts measured
     (jet_models.NOZZLE_EXITS). The gunship and the transport plane fly the C-130s (support_c130_models); the carriers fly
     the Helicarrier (support_helicarrier_models)."""
-    import dreadnought_model as dm
     import jet_models
+    import real_jet_model as rm
     import support_loadout as sl
     table = re.sub(r'\s+', ' ', src('src/jet_internal.h').split('kBodies[kBodyCount]={', 1)[1].split('};', 1)[0])
     rows = {b: (sgo_path, f, float(mark), role, rest) for b, sgo_path, f, mark, role, rest in re.findall(
@@ -3149,9 +3152,9 @@ def support_jets_wear_their_models() -> None:
         assert 'true' not in rows[body][4], f'{body}: crewless or hostile'
         assert body in boardable and mark in vc.BOARDABLE_MARKS, f'{body}: not boardable'
         jet, base = vc.JETS[name], vc.JETS[kind]
-        assert base.mark == kind_mark and jet.mark == mark and model in dm.NOZZLED, (role, base.mark, jet.mark)
+        assert base.mark == kind_mark and jet.mark == mark and model in rm.MODELS, (role, base.mark, jet.mark)
         assert (jet.durability, jet.weapons) == (base.durability, base.weapons), f'{name}: not the arms of its kind'
-        assert jet.file == dm.archive_name(model) and jet.model == (f'app:/object/{jet.file.lower()}', dm.mdb_name(model))
+        assert jet.file == rm.archive_name(model) and jet.model == (f'app:/object/{jet.file.lower()}', rm.mdb_name(model))
         assert jet.file in jet_models.NOZZLE_EXITS, f'{jet.file}: no exhaust measured'
         assert vc.JET_MASSES[mark] == vc.JET_MASSES[kind_mark], f'{name}: weighs other than its kind'
         key = role.upper()
@@ -3159,9 +3162,10 @@ def support_jets_wear_their_models() -> None:
     marks = [m for _n, m, *_r in vc.SUPPORT_JETS.values()]
     others = [j.mark for n, j in vc.JETS.items() if n not in {v[0] for v in vc.SUPPORT_JETS.values()}]
     assert len(set(marks)) == len(marks) and not set(marks) & set(others), 'a support mark another jet has'
+    assert sorted(m for _n, _k, m, *_r in vc.SUPPORT_JETS.values()) == sorted(rm.MODELS), 'a real aircraft no support flies'
     assert launch['gunship'] == 'c130Gunship' and launch['carrier'] == 'supCarrier', launch
-    # the room protocol names the change (an older build made the stock-bomber support aircraft)
-    assert int(re.search(r'kAllForcesRoomProtocol=(\d+)', src('src/mod_room.h')).group(1)) >= 8
+    # the room protocol names the change (an older build made the Dreadnought fighters under marks 7061-7064)
+    assert int(re.search(r'kAllForcesRoomProtocol=(\d+)', src('src/mod_room.h')).group(1)) >= 48
 
 
 @test

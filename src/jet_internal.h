@@ -185,17 +185,19 @@ inline constexpr BodyRow kBodies[kBodyCount]={
      Role::drone,"xmHeavyAttack"},
     {Body::xmBomber,L"app:/object/edf6vc_xm_large_bomber_core.sgo",L"EDF6VC_XM_LARGE_BOMBER_CORE.SGO",7054.0f,Role::strike,
      Role::drone,"xmBomber"},
-    // The support calls' aircraft (kLaunchRows; tools/make_dreadnought.py, pylib/vcobjects.py SUPPORT_JETS): each kind's arms and
-    // durability in the Dreadnought fighter model of that kind (the player, 2026-11-07: 「飞机的模型换成对应的模型」), crewed as
-    // the support deployment brings it. Only with the model pack installed: without, the support is not deployed.
-    {Body::supStrike,L"app:/object/edf6vc_dn_support_strike.sgo",L"EDF6VC_DN_SUPPORT_STRIKE.SGO",7061.0f,Role::strike,Role::drone,
-     "supStrike"},
-    {Body::supFighter,L"app:/object/edf6vc_dn_support_fighter.sgo",L"EDF6VC_DN_SUPPORT_FIGHTER.SGO",7062.0f,Role::fighter,Role::drone,
-     "supFighter"},
-    {Body::supInterceptor,L"app:/object/edf6vc_dn_support_interceptor.sgo",L"EDF6VC_DN_SUPPORT_INTERCEPTOR.SGO",7063.0f,
+    // The support calls' aircraft (kLaunchRows; tools/make_real_jets.py, pylib/vcobjects.py SUPPORT_JETS): each kind's arms and
+    // durability in a real aircraft of that kind (the user, 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」):
+    // the strike jet an A-10, the fighter a J-20, the interceptor a MiG-31, the multirole a J-16; crewed as the support
+    // deployment brings it. Only with the model pack installed: without, the support is not deployed. Marks 7061-7064 (the
+    // Dreadnought fighters they wore until then) are not reused: a mark names one model (docs/feature-support-jet-models.md §6.3).
+    {Body::supStrike,L"app:/object/edf6vc_realjet_support_strike.sgo",L"EDF6VC_REALJET_SUPPORT_STRIKE.SGO",7073.0f,Role::strike,
+     Role::drone,"supStrike"},
+    {Body::supFighter,L"app:/object/edf6vc_realjet_support_fighter.sgo",L"EDF6VC_REALJET_SUPPORT_FIGHTER.SGO",7074.0f,Role::fighter,
+     Role::drone,"supFighter"},
+    {Body::supInterceptor,L"app:/object/edf6vc_realjet_support_interceptor.sgo",L"EDF6VC_REALJET_SUPPORT_INTERCEPTOR.SGO",7075.0f,
      Role::interceptor,Role::drone,"supInterceptor"},
-    {Body::supMultirole,L"app:/object/edf6vc_dn_support_multirole.sgo",L"EDF6VC_DN_SUPPORT_MULTIROLE.SGO",7064.0f,Role::multirole,
-     Role::drone,"supMultirole"},
+    {Body::supMultirole,L"app:/object/edf6vc_realjet_support_multirole.sgo",L"EDF6VC_REALJET_SUPPORT_MULTIROLE.SGO",7076.0f,
+     Role::multirole,Role::drone,"supMultirole"},
     // The support's gunship (kLaunchRows: the gunship calls, guarding / following, and the guided strike) in the model pack's
     // AC-130 (tools/make_c130.py, pylib/vcobjects.py C130_JETS; the maintainer, 2026-11-10: 「没有模型来源的支援机型 直接去网站上
     // 拿呗」): the gunship's arms, durability and side gunner under a mark of its own, so its rounds leave off its own airframe
@@ -355,7 +357,7 @@ static_assert(CarrierDrone(Row(Body::carrier))==Body::drone && CarrierDrone(Row(
 
 // The roles a launch asks for (jet.h JetRole) and the body each flies in. The blast and doll carriers are
 // carriers whose own bodies' marks name their drones. The support deployment's strike jet, fighter, interceptor and
-// multirole fly their kinds' Dreadnought-model bodies, its carriers the Helicarrier ones and its gunship the AC-130; the
+// multirole fly their kinds' real-aircraft bodies, its carriers the Helicarrier ones and its gunship the AC-130; the
 // Arsenal Bird's M101 carrier, in a model of its own
 // (Body::sup*, Body::c130Gunship; the plain bodies stay the player's parked / requested twins' and the test range's).
 struct LaunchRow { JetRole as; Body body; };

@@ -466,7 +466,7 @@ void PresetHands(std::uint32_t catalog,const SupportLoadout& load,int i,support_
 }
 // The catalog entry whose SupportVehicle_<key> pylons entry `catalog`'s hull flies (the user, 2026-11-27: every air
 // support flies the plane as configured outside the battle, no sortie with a loadout of its own): its own where its key
-// names a body (support_loadout.h kVehicleKeys: the tank's, the DN jets' STRIKE / FIGHTER / INTERCEPTOR / MULTIROLE --
+// names a body (support_loadout.h kVehicleKeys: the tank's, the support jets' STRIKE / FIGHTER / INTERCEPTOR / MULTIROLE --
 // since 2026-11-29 each jet's one call, its sortie); -1 none (the helicopters take no pylons, the gunship and the
 // Arsenal Bird none either). Derived from the call table alone, so the same on every machine of the room.
 int HullOf(int catalog) noexcept {
@@ -644,7 +644,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             return PlanResult::refused;
         }
         // Its hull must be installed and preloaded (the strike jet / fighter / interceptor / multirole are the model pack's
-        // Dreadnought models: jet_internal.h Body::sup*): refused before any pt is spent or route planned, never another body.
+        // real aircraft: jet_internal.h Body::sup*): refused before any pt is spent or route planned, never another body.
         if(!SupportAircraftReady(spec)) {
             Log("SUPPORT plan catalog=%u: %ls not installed / preloaded",catalog,SupportAircraftFile(spec));
             Refuse(catalog,"its aircraft's SGO not installed / preloaded",L"这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装");
@@ -1122,7 +1122,7 @@ bool Validate(const SupportPlan& plan) noexcept {
     if(!IsRescue(plan.catalogId) && !support::Allowed(SupportMissionPolicy(),capability))return false;
     if(air && !AircraftSpecOf(plan.catalogId,&aircraft))return false;
     // Its hull must be installed and preloaded here too (as Plan checks the host's; the strike jet / fighter / interceptor /
-    // multirole are the model pack's Dreadnought models, jet_internal.h Body::sup*): a peer without them answers READY !ok
+    // multirole are the model pack's real aircraft, jet_internal.h Body::sup*): a peer without them answers READY !ok
     // at PREPARE, so the host refuses before anything is made instead of every machine making it and rolling it back.
     if(air && !SupportAircraftReady(aircraft)) {
         Log("SUPPORT validate catalog=%u: %ls not installed / preloaded here (the model pack)",plan.catalogId,SupportAircraftFile(aircraft));
