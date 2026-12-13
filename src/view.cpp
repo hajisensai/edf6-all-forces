@@ -13,6 +13,7 @@
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "view.h"
+#include "combined_arms.h"
 #include "memory.h"
 #include "view_clip.h"
 #include "decal_depth.h"
@@ -132,6 +133,7 @@ void ViewMapClip(bool on,float farClip,float nearClip) noexcept {
         if(mapClip.on){RestoreMap();Log("VIEW map closed: the clip planes as they were");}
         return;
     }
+    if(SteelTideActive() && farClip>0.f && farClip<12000.f)farClip=12000.f;
     if(!mapClip.on) {
         mapClip.on=true;
         if(auto env=EnvNow())SaveClip(mapClip.env,env,kFarClip,false);
@@ -155,6 +157,7 @@ void ViewTick() noexcept {
     if(!decalDepthPending.load(std::memory_order_acquire) && !ViewDepthReady()){RestoreAllClips();return;}
     float want=ViewDistanceWanted();
     if(want<=0.0f)return;
+    if(SteelTideActive() && want<12000.f)want=12000.f;
     auto env=EnvNow();
     if(Cfg().viewDistance<0.0f && env && At<float>(env,kDistantFar)>want)want=At<float>(env,kDistantFar);
     for(int i=0;i<kCameraCount;++i)if(auto cam=CameraNow(i)) {

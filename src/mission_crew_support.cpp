@@ -7,6 +7,7 @@
 #include "support_loadout.h"
 #include "support_variants.h"
 #include "npc_arms.h"
+#include "npcai.h"
 #include "real_driver_native.h"
 #include "online_authority.h"
 #include "memory.h"
@@ -28,7 +29,7 @@ static_assert(kSoldier==kSupportRangerResource && kLeader==kSupportLeaderResourc
 // quiet[i]: this machine cleared crew[i]'s random-talk bit while it sat in the vehicle and owes it back
 // (mission_crew_quiet.h; 测试站 #41). aboard[i]: crew[i] sat in the deployment's own live vehicle at the last look (no
 // radar dot of its own then: mission_crew_radar.h).
-struct Deployment { std::uint64_t transaction; ObjRef vehicle; ObjRef crew[15]; unsigned count; bool applied,remote,restorePending; bool boarded[15],quiet[15],aboard[15]; };
+struct Deployment { std::uint64_t transaction; ObjRef vehicle; ObjRef crew[15]; unsigned count; bool applied,remote,restorePending,settled; bool boarded[15],quiet[15],aboard[15]; };
 Deployment deployments[128]{};
 static_assert(sizeof(deployments)/sizeof(deployments[0])*15==crewradar::kMost,"the radar's hidden set holds every soldier");
 bool teamReady=false;
@@ -98,9 +99,14 @@ bool Build(unsigned char* v,SupportPlan* out) noexcept {
 }
 
 void BoardPending(Deployment& d) noexcept {
+    if(d.settled && !d.restorePending)return;
     if(!d.applied || !Alive(d.vehicle) || (InSession() && !SupportTransactionActive(d.transaction)))return;
-    for(unsigned i=0;i<d.count;++i)if(Alive(d.crew[i]))HoldSupportSoldier(d.crew[i],false);
-    if(d.remote)return;
+    // Once a deployment has released its soldiers and seated them, the quiet
+    // and radar pass still observes departures. A restore explicitly wakes it.
+    bool released=true;
+    for(unsigned i=0;i<d.count;++i)
+        if(Alive(d.crew[i]) && !HoldSupportSoldier(d.crew[i],false))released=false;
+    if(d.remote){d.settled=released;return;}
     auto* v=static_cast<unsigned char*>(const_cast<void*>(d.vehicle.obj));
     if(d.restorePending) {
         for(unsigned i=0;i<d.count;++i)if(Alive(d.crew[i]))
@@ -114,6 +120,7 @@ void BoardPending(Deployment& d) noexcept {
         else if(!d.boarded[i])humans[n++]=h;
     }
     if(n)NpcBoardCrew(v,humans,n);
+    d.settled=released && !n;
 }
 void TeamChanged(void* object,int team) noexcept {
     for(auto& d:deployments)if(d.applied && d.vehicle.Is(object))
@@ -232,6 +239,38 @@ bool MissionCrewRiding(const unsigned char* v,const unsigned char* h) noexcept {
     }
     return false;
 }
+bool RetireFlightCrew(unsigned char* v) noexcept {
+    if(!v || InSession())return false;
+    for(auto& d:deployments) {
+        if(!d.applied || d.remote || !d.vehicle.Is(v) || !Alive(d.vehicle))continue;
+        // Preflight the entire cabin before touching even the first seat. Do not
+        // take a replacement pilot, passenger or dismounted squad with the hull.
+        const unsigned n=SeatCount(v);
+        int crew[16]{};
+        if(!n || n>16)return false;
+        for(unsigned s=0;s<n;++s) {
+            auto* seat=SeatAt(v,s);
+            if(SeatRider(seat)==Rider::none)continue;
+            if(AnyPlayerIn(seat) || !NpcCanYieldSeat(seat))return false;
+            const void* rider=At<const void*>(seat,kSeatRider);
+            for(unsigned i=0;i<d.count;++i)
+                if(d.crew[i].Is(rider) && Alive(d.crew[i]))crew[s]=static_cast<int>(i)+1;
+            if(!crew[s])return false;
+        }
+        bool changed=false;
+        for(unsigned s=0;s<n;++s)if(crew[s]) {
+            const unsigned i=static_cast<unsigned>(crew[s]-1);
+            if(!d.crew[i].Is(At<const void*>(SeatAt(v,s),kSeatRider)) || !NpcMoveSeat(v,s,-1))continue;
+            d.aboard[i]=false;
+            PublishRadar();   // withdraw the pointer before deleting its soldier
+            changed=true;
+            if(DeleteSupportSoldier(d.crew[i]))d.crew[i]={};
+        }
+        return changed;
+    }
+    return false;
+}
+
 void ResetMissionCrewSupport() noexcept {
     // Mission teardown owns scene deletion; discard borrowed refs rather than deleting unrelated new objects.
     // A quieted soldier's bit is not given back either: its object is the teardown's (mission_crew_quiet.h).

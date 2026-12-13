@@ -584,6 +584,23 @@ void __fastcall BeginHull(unsigned char* skeleton,float* m) {
 }
 } // namespace
 
+// Called from the same simulation thread as the hull updates. Only copy
+// fresh transforms, indexed by landing lane even when a hull was destroyed.
+extern "C" __declspec(dllexport) void EDF6LandedFleetV1(float* out) {
+    const auto physics=edf::At<unsigned char*>(image,kPhysics);
+    if(!physics)return;
+    const unsigned tick=edf::At<unsigned>(physics,0xCE0);
+    for(const auto& d:fleet) {
+        if(!d.owner || !d.rolling || tick-d.last>2u)continue;
+        const float* m=d.deckWorld;
+        const float length=std::hypot(m[8],m[10]);
+        if(!(length>.01f) || !std::isfinite(m[12]+m[14]+length))continue;
+        const int lane=d.base[12]<-470.f ? 1 : d.base[12]>470.f ? 2 : 0;
+        float* p=out+4*lane;
+        p[0]=m[12];p[1]=m[14];p[2]=m[8]/length;p[3]=m[10]/length;
+    }
+}
+
 extern "C" __declspec(dllexport) void EDF6DeckCounts(unsigned* registered,unsigned* fired,unsigned* denied) {
     *registered=dispatchCount.load();*fired=launchCount.load();*denied=blockedCount.load();
 }

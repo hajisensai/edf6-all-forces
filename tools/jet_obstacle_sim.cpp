@@ -103,6 +103,7 @@ PlayArea MapPlayArea() noexcept {
     return PlayArea{{-e,-e},{e,e},groundHalf>0.0f,0.0f,false};
 }
 ULONGLONG GameMs() noexcept { return nowMs; }
+bool SteelTideActive() noexcept { return false; }
 ULONGLONG GameFrame() noexcept { return nowMs/16; }
 // The extend-flip suite's tally of SetMode's transitions (its "%s -> %s" line, with Cfg().debug) and PlanExtend's plans.
 struct ModeTally { int extendIn=0,extendOut=0,plans=0; };

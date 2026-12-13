@@ -9,6 +9,8 @@ void EnsureInputs() noexcept {}
 bool nativeReady=true,setupWorks=true;int preparations=0;
 bool RealDriverNativeReady() noexcept {return nativeReady;}
 bool PrepareNpcVehicle(unsigned char*,bool) noexcept {++preparations;return setupWorks;}
+bool deploying=false;
+bool CombinedArmsHoldsKeys() noexcept {return deploying;}
 bool alreadyCrewed=false;
 bool NpcDriver(const unsigned char*) noexcept {return alreadyCrewed;}
 bool OnlineMaySeatNpc(const void*) noexcept {return true;}
@@ -35,7 +37,10 @@ int main() {
  call(vehicle,true);
  Check(At<int>(vehicle,0xE30)==1 && entries[0].requested,"script creation retains intercepted snapshot origin");
  MissionCrewVehicleFrame(vehicle);Check(requests==0,"unready support waits without manufacturing a rider");
- ConfigureMissionCrew(&Factory,&Id);MissionCrewVehicleFrame(vehicle);
+ ConfigureMissionCrew(&Factory,&Id);
+ deploying=true;MissionCrewVehicleFrame(vehicle);
+ Check(!requests && entries[0].requested && !entries[0].dispatched,"no boarding during deployment");
+ deploying=false;MissionCrewVehicleFrame(vehicle);
  Check(requests==1 && entries[0].dispatched,"unified support factory dispatches script crew once");
  MissionCrewVehicleFrame(vehicle);Check(requests==1,"frame updates do not duplicate deployment");
  unsigned char id[32]{};Id(vehicle,id);Check(MissionVehicleById(id)==vehicle,"existing vehicle resolved by canonical ID");

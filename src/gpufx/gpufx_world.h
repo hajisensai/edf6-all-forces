@@ -249,7 +249,7 @@ public:
 
     template<class Ground>
     void Tick(Pool& slots,const Descs& d,const Preset& p,const Scales& s,const float eye[3],Ground&& ground) noexcept {
-        Stream(slots,d.cloud,Layer::cloud,kCloudSpec,clouds_,clouds_live_,kMostClouds,p,s,eye,ground);
+        if(s.cloud>0.f || clouds_live_)Stream(slots,d.cloud,Layer::cloud,kCloudSpec,clouds_,clouds_live_,kMostClouds,p,s,eye,ground);
         if(p.fogDepth>0.f || fog_live_)Stream(slots,d.fog,Layer::fog,kFogSpec,fog_,fog_live_,kMostFog,p,s,eye,ground);
     }
 

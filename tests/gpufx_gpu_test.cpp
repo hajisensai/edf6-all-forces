@@ -97,6 +97,26 @@ int main() {
     Renderer r;
     r.SetFlipbook(flip.data());
     const float clear[4]{0.0f,0.0f,0.0f,0.25f};
+    // From below and above, the same opaque bank hides distant geometry
+    // but must not bleed over a foreground surface. No particle batches.
+    for(float side:{-1.f,1.f}) {
+        ViewParams clouds=vp;
+        clouds.cloud[0]=100.f;clouds.cloud[1]=300.f;
+        clouds.cloud[2]=1.f;clouds.cloud[3]=1950.f;
+        clouds.view[5]=0.f;clouds.view[10]=0.f;
+        clouds.view[6]=side;clouds.view[9]=-side;
+        clouds.view[14]=side>0.f ? -500.f : 0.f;
+        for(bool farScene:{false,true}) {
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
+            rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,farScene ? 1.f : .5f,0);
+            bindNative();
+            Stats stats{};
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,clouds,nullptr,0,&stats));
+            const auto pixels=rig.Read();
+            CHECK(farScene ? centre(pixels)[0]>.05f : centre(pixels)[0]==0.f);
+            CHECK(std::fabs(centre(pixels)[3]-.25f)<1e-3f);
+        }
+    }
     // 1. Far scene: the card shows in the centre, not in the corner; the alpha channel is untouched.
     rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
     rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,1.0f,0);

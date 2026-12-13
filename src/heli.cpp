@@ -498,12 +498,11 @@ struct Heli {
     const HeliType* type; // what its flight is made of
     ULONGLONG crewedAt,seen,loggedAt,missileAt,targetAt,groundAt;
     ULONGLONG seenFrame;  // the game frame it was last flown in (HeliReap deletes only a heli flown just now)
-    LARGE_INTEGER last;
     float prev[3],vel[3];
     float hover;          // learned rotor speed that holds height
-    float prevHeading,lastYaw,yawRate;
-    int yawSign,votes;    // +1: a positive yaw input increases atan2(fwd.x, fwd.z)
-    bool yawLocked,started;
+    float prevHeading,yawRate;
+    int yawSign;    // +1: a positive yaw input increases atan2(fwd.x, fwd.z)
+    bool started;
     ObjRef target;
     float hold[3];        // where it holds when it has nobody to follow
     float pos[3];         // last position, for the other helis' formation and separation
@@ -2032,7 +2031,6 @@ bool CommandMoving(Heli& h,const float* pos,const float* anchor) noexcept {
 
 // The first frame (false): it only starts its state. Else (true) the frame's sensing in `s`.
 bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
-    LARGE_INTEGER now,freq;QueryPerformanceCounter(&now);QueryPerformanceFrequency(&freq);
     s.v=v;s.type=h.type;
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
     s.pos=pos;
@@ -2041,7 +2039,7 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     s.heading=std::atan2(fwd[0],fwd[2]);
     std::memcpy(h.pos,pos,12);
     if(!h.started) {
-        h.started=true;h.last=now;std::memcpy(h.prev,pos,12);
+        h.started=true;std::memcpy(h.prev,pos,12);
         if(!h.called && !playerAboard && !Ferrying(h) && h.cmd.order==Order::none && SteelTideActive()
            && pos[2]>combined_arms::kFrontZ-1650.f && pos[2]<combined_arms::kFrontZ-1350.f && pos[1]>60.f) {
             h.sector=Enter(h,heliphase::Event::guard);
@@ -2062,8 +2060,10 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
         h.prevHeading=s.heading;h.yawSign=1;
         return false;
     }
-    const float dt=Clamp(static_cast<float>(now.QuadPart-h.last.QuadPart)/static_cast<float>(freq.QuadPart),0.004f,0.1f);
-    s.dt=dt;h.last=now;
+    // This hook runs once per physics step. A catch-up frame advances two
+    // or three fixed steps, even when their wall-clock gaps differ wildly.
+    constexpr float dt=1.f/60.f;
+    s.dt=dt;
     if(h.tuned) {   // see Tune
         Put<float>(v,kSpeedGain,h.params[0]);Put<float>(v,kBlend,h.params[1]);
         Put<float>(v,kMaxYaw,h.params[2]);Put<float>(v,kYawSmooth,h.params[3]);
@@ -2076,14 +2076,11 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     s.grounded=OnGround(contact,probed,probed ? CastRay(pos,down) : -1.0f);
     s.perched=contact && !s.grounded;
 
-    // Learn the yaw sign from the turn the last input produced.
+    // Rotor lag and banking can reverse the observed turn for several frames. Use
+    // the same signed control convention as the player, never invert from feedback.
+    h.yawSign=static_cast<int>(aim::YawSign(At<float>(v,kMaxYaw)));
     const float turned=Wrap(s.heading-h.prevHeading);h.prevHeading=s.heading;
     h.yawRate+=(turned/dt-h.yawRate)*0.3f;
-    if(!s.grounded && !h.yawLocked && std::fabs(h.lastYaw)>0.3f && std::fabs(turned)>0.0005f) {
-        h.votes+=(turned>0)==(h.lastYaw*static_cast<float>(h.yawSign)>0) ? 1 : -1;   // did it turn the way we meant?
-        if(h.votes<=-15){h.yawSign=-h.yawSign;h.votes=0;Log("HELI v=%p yaw sign flipped to %d",v,h.yawSign);}
-        else if(h.votes>=30){h.yawLocked=true;Log("HELI v=%p yaw sign locked at %d",v,h.yawSign);}
-    }
     // The nose (the guns are fixed along it), pitch included.
     const float* noseRow=reinterpret_cast<const float*>(v+kMatrix+0x20);
     const float noseLen=std::sqrt(noseRow[0]*noseRow[0]+noseRow[1]*noseRow[1]+noseRow[2]*noseRow[2]);
@@ -2119,7 +2116,8 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     const bool medic=Medic(v);
     if(medic!=h.medic)Log("HELI v=%p %s",v,medic ? "medic: its door guns heal, it aims at hurt friends" : "no longer a medic");
     h.medic=medic;
-    const bool moving=!h.focus && CommandMoving(h,pos,anchor);   // a focus order: at it first
+    const bool transit=h.sector && h.cmd.order==Order::none && Dist2(pos,h.post)>350.f;
+    const bool moving=!h.focus && (transit || CommandMoving(h,pos,anchor));   // a focus order: at it first
     s.arms=Arms(h,v,ms);   // before the pick: an unarmed heli (Unarmed) takes on nothing
     s.engage=!moving && !Ferrying(h) && !s.rescuing && !Leaving(h) && !Unarmed(h,s.arms) && PickTarget(h,v,anchor,pos,pick,s.aim);
     if(s.engage) {
@@ -2412,7 +2410,7 @@ Control Steer(Heli& h,const Sense& s,Mode mode,Want& w) noexcept {
         c.offYaw=Wrap(std::atan2(face[0],face[2])-s.heading);
         c.yaw=aim::StockYaw(c.offYaw,h.yawRate,faceRate,kYawDamp,kYawFeed)*static_cast<float>(h.yawSign);
     }
-    h.lastYaw=c.yaw;
+    else c.yaw=aim::StockYaw(0.f,h.yawRate,0.f,kYawDamp,kYawFeed)*static_cast<float>(h.yawSign);
 
     Put<float>(s.v,kInLateral,c.stickL);Put<float>(s.v,kInForward,c.stickF);Put<float>(s.v,kInThrottle,c.throttle);
     Put<float>(s.v,kInW,1.0f);Put<float>(s.v,kInYaw,c.yaw);
@@ -2511,10 +2509,10 @@ void FlyLog(Heli& h,const Sense& s,Mode mode,const Want& w,const Control& c,cons
     h.loggedAt=ms;
     const float speed=std::sqrt(Dot2(h.vel,h.vel)),aimedLead=Dist2(s.aim,s.lead);
     const Avoidance& a=c.avoid;
-    Log("HELI v=%p %s%s flight=%d.%d ammo=%d/%d/%d y=%.1f goal=%.1f vy=%.2f thr=%.3f hover=%.3f rotor=%.3f fwd=%.2f lat=%.2f yaw=%.2f rate=%.0fdeg/s sign=%d%s votes=%d dGoal=%.0f ground=%d target=%p dist=%.0f off=%.0fdeg miss=%.1fdeg pitch=%.0fdeg gun=%d msl=%d spd=%.1f want=%.1f dipWant=%.0fdeg cone=%.1fdeg lead=%.1f tv=%.1f los=%.0fdeg/s ahead=%.0f clear=%.0f roof=%.0f any=%.0f/%X rotorWall=%.1f/%d over=%.0f lift=%.0f%s%s",
+    Log("HELI v=%p %s%s flight=%d.%d ammo=%d/%d/%d y=%.1f goal=%.1f vy=%.2f thr=%.3f hover=%.3f rotor=%.3f fwd=%.2f lat=%.2f yaw=%.2f rate=%.0fdeg/s sign=%d dGoal=%.0f ground=%d target=%p dist=%.0f off=%.0fdeg miss=%.1fdeg pitch=%.0fdeg gun=%d msl=%d spd=%.1f want=%.1f dipWant=%.0fdeg cone=%.1fdeg lead=%.1f tv=%.1f los=%.0fdeg/s ahead=%.0f clear=%.0f roof=%.0f any=%.0f/%X rotorWall=%.1f/%d over=%.0f lift=%.0f%s%s",
         v,s.perched ? "perched " : "",kModeNames[static_cast<int>(mode)],
         s.flight.group,s.flight.wing,s.arms.ammo[0],s.arms.ammo[1],s.arms.ammo[2],pos[1],w.height,h.vel[1],c.throttle,h.hover,c.rotor,
-        c.stickF,c.stickL,c.yaw,h.yawRate*180.0f/kPi,h.yawSign,h.yawLocked ? "(locked)" : "",h.votes,w.off,s.grounded,
+        c.stickF,c.stickL,c.yaw,h.yawRate*180.0f/kPi,h.yawSign,w.off,s.grounded,
         s.engage ? h.target.obj : nullptr,s.dist,c.offYaw*180.0f/kPi,shot.miss,-s.dip*180.0f/kPi,shot.gun,shot.missile,
         speed,std::sqrt(Dot2(w.vel,w.vel)),s.dipWant*180.0f/kPi,shot.cone,aimedLead,std::sqrt(Dot2(h.tgtVel,h.tgtVel)),s.losRate*180.0f/kPi,
         a.ahead,a.clear,a.roof,a.anyRoof,a.anyFlags,a.rotor.nearest,a.rotor.walls,a.rotor.roof,h.losLift,s.hidden ? " hidden" : "",s.wallAhead ? " wall" : "");

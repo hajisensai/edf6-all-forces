@@ -5,6 +5,7 @@
 //  - Rear Airfield CSAR rescue helicopter (HeliFerry out & back) + Forward FARP shuttle transfer.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "combined_arms.h"
+#include "fleet_escort.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "edf/input_source.h"
@@ -298,7 +299,7 @@ void CommitDeploy(unsigned char* human) noexcept {
     }
     deployed = true;
     deployOpen = false;
-    drainClick=pointer.held;
+    drainClick=true;
     holdsKeys.store(drainClick, std::memory_order_relaxed);
     roster.deployed = true;
     if (IsAirRole(localRole)) {
@@ -499,6 +500,8 @@ bool InstallCombinedArms() noexcept {
 }
 
 void ResetCombinedArms() noexcept {
+    fleetescort::enabled=false;
+    for(auto& h:fleetescort::hulls)h={};
     active = false;
     forwardField = false;
     moveBoxWidened = false;
@@ -551,6 +554,26 @@ void CombinedArmsTick() noexcept {
 
     WidenPlainMoveArea();
 
+    if(SteelTideActive()) {
+        using ReadFleet=void(*)(float*);
+        static const auto read=[] {
+            const auto module=GetModuleHandleW(L"EDF6LandBattleship.dll");
+            const auto proc=module ? GetProcAddress(module,"EDF6LandedFleetV1") : nullptr;
+            ReadFleet fn{};
+            std::memcpy(&fn,&proc,sizeof(fn));
+            return fn;
+        }();
+        fleetescort::enabled=read!=nullptr;
+        float poses[12]{};
+        if(read)read(poses);
+        for(int lane=0;lane<3;++lane) {
+            auto& h=fleetescort::hulls[lane];
+            const float* p=poses+4*lane;
+            if(Cfg().debug && !h.fx && !h.fz && (p[2] || p[3]))
+                Log("STEEL escort lane %d landed (%.0f,%.0f)",lane,p[0],p[1]);
+            h={p[0],p[1],p[2],p[3]};
+        }
+    }
     if(deployed && forwardField && Cfg().debug) {
         using Counts=void(*)(unsigned*,unsigned*,unsigned*);
         static const auto counts=[] {
@@ -583,7 +606,7 @@ void CombinedArmsTick() noexcept {
             lastBroadcastMs = now;
         }
     } else {
-        drainClick=drainClick && (edf::AsyncKey(VK_LBUTTON)&0x8000)!=0;
+        drainClick=drainClick && ((edf::AsyncKey(VK_LBUTTON)|edf::AsyncKey(VK_RETURN)|edf::AsyncKey(VK_SPACE))&0x8000)!=0;
         holdsKeys.store(drainClick, std::memory_order_relaxed);
     }
 

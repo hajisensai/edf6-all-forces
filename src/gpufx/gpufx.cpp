@@ -168,6 +168,7 @@ std::vector<GpuDesc> renderDescs;
 unsigned renderDescVersion=~0u;
 std::vector<Disturber> renderAir;
 SimFrame renderSim{};
+float renderCloud[4]{};
 float renderHaze[4]{},renderHazeColor[3]{};
 heat::Prim renderHeat[heat::kMostSources]{};
 int renderHeatCount=0;
@@ -2117,6 +2118,7 @@ const world::Preset* worldPresetHere=&world::kGeneric;   // game thread
 world::GroundLevel worldGround;                          // game thread: the haze's ground
 std::atomic<const world::Preset*> worldPreset{nullptr};  // GpuFxCloudCover's (null: the world off)
 std::atomic<float> worldCloudScale{1.0f};
+float publishedCloud[4]{};
 float publishedHaze[4]{},publishedHazeColor[3]{};       // under publishLock
 int WorldLive() noexcept { return worldStream ? worldStream->Clouds()+worldStream->Fog() : 0; }
 
@@ -2136,6 +2138,7 @@ void WorldTick(float dt) noexcept {
             worldPreset.store(nullptr,std::memory_order_release);
             AcquireSRWLockExclusive(&publishLock);
             for(float& h:publishedHaze)h=0.0f;
+            publishedCloud[2]=0.f;
             ReleaseSRWLockExclusive(&publishLock);
             return;
         }
@@ -2177,6 +2180,11 @@ void WorldTick(float dt) noexcept {
     // The haze waits for the map's ground (none drawn before its first sample).
     const float k=worldGround.set ? p.haze*sc.haze*0.001f : 0.0f;
     AcquireSRWLockExclusive(&publishLock);
+    const bool volume=&p==&world::PresetFor("AF_STEELTIDE") && p.cloudThick>0.f;
+    publishedCloud[0]=p.cloudBase;publishedCloud[1]=p.cloudThick;
+    publishedCloud[2]=volume ? p.cloudCover*sc.cloud : 0.f;
+    publishedCloud[3]=p.cloudFeature;
+    if(volume)sc.cloud=0.f; // the GPU draws the layer, the gameplay query keeps its density
     publishedHaze[0]=k;publishedHaze[1]=1.0f/(std::max)(p.hazeHeight,1.0f);publishedHaze[2]=worldGround.y;
     publishedHaze[3]=k>0.0f ? 8000.0f : 0.0f;
     std::memcpy(publishedHazeColor,p.hazeColor,sizeof(publishedHazeColor));
@@ -2617,6 +2625,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         renderSim.highWater=publishedHighWater;renderLive=publishedLive;
         std::memcpy(renderHeat,publishedHeat,sizeof(heat::Prim)*static_cast<std::size_t>(publishedHeatCount));
         renderHeatCount=publishedHeatCount;
+        std::memcpy(renderCloud,publishedCloud,sizeof(renderCloud));
         std::memcpy(renderHaze,publishedHaze,sizeof(renderHaze));std::memcpy(renderHazeColor,publishedHazeColor,sizeof(renderHazeColor));
         renderGlow.assign(publishedGlow.begin(),publishedGlow.end());
         renderGlowIds.assign(publishedGlowIds.begin(),publishedGlowIds.end());
@@ -2662,6 +2671,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         // Ours: the GPU particles (simulated in the Draw: vp.sim), culled, thinned to the fill budget and sorted there.
         vp.sim=&renderSim;
         vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.clock=renderSim.now;
+        std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
             Batch b{};b.gpu=true;
@@ -2718,7 +2728,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         Stats st{};
         bool drew=false;
         vp.profile=optProbe.load(std::memory_order_relaxed);
-        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f) && depth)
+        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f || vp.cloud[2]>0.f) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
         laser.idle=beforeLasers==renderShapes.size() && depth.Get()!=nullptr;

@@ -38,7 +38,7 @@ struct Deck {
         for(unsigned n=0;n<ports.size();++n) {
             const unsigned i=next;
             next=(next+63u)%247u; // coprime stride, alternate ends of the hull
-            if(used[i] && tick-at[i]<3600u+(i%9u)*60u)continue;
+            if(used[i] && tick-at[i]<10800u+(i%9u)*60u)continue;
             used[i]=true;at[i]=tick;++shots;
             return static_cast<int>(i);
         }

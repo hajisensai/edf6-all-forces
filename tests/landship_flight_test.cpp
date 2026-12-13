@@ -13,7 +13,7 @@ int main() {
         if(id<0)return 16;
         ++counts[ports[id].row<16?0:ports[id].row<24?1:2];
     }
-    if(counts[0]!=125 || counts[1]!=61 || counts[2]!=61 || deck.Take(3699u)>=0 || deck.Take(3700u)<0)return 17;
+    if(counts[0]!=125 || counts[1]!=61 || counts[2]!=61 || deck.Take(10899u)>=0 || deck.Take(10900u)<0)return 17;
     for(int j=0;j<8;++j) {
         if(cellOpen(touchdown,j%8)<.999f || cellOpen(release,j%8)>0.f)return 14;
         for(int k=0;k<100;++k) {

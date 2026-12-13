@@ -631,6 +631,7 @@ struct Sortie {
     float mark[3]{};
     sortie::Sweep sweep{};
 };
+constexpr int kNpcStores=16; // native holder limit, independent of player loadouts
 struct Jet {
     ObjRef ref;              // the vehicle: address and weak-this control block, on which a weak reference is
                              // held while the entry is (HoldRef): the block outlives the object, so a destroyed
@@ -662,7 +663,8 @@ struct Jet {
     Motion m;
     Aim t;
     struct Cell { const void* weapon{}; ULONGLONG ready{}; int pending{}; };
-    Cell cells[kMostStores]{};
+    Cell cells[kNpcStores]{};
+    ULONGLONG nextCell{};
     Surfaces surf;           // its elevons, or a carrier's thrusters (Elevons, Thrusters)
     CarrierState carrier;
     DroneState drone;
@@ -943,8 +945,8 @@ struct Arms {
     std::int32_t guns,missiles,locked,bombs;
     bool hasGun,hasMissile,hasRocket;   // hasRocket: a rocket store (StoreRole::rocket), spent or not
     bool gunHeld;   // a gun's native weapon update actually latched its trigger on the last frame
-    Store stores[kMostStores];
-    const void* sweepLock[kMostStores]{};  // first live enemy locked by each air store on this sweep frame
+    Store stores[kNpcStores];
+    const void* sweepLock[kNpcStores]{};  // first live enemy locked by each air store on this sweep frame
     int storeCount,pick;     // pick: the missile store PickStore chose (-1: none, or no stores: the stock fire byte)
     int rocket;              // the rocket store with rounds left (StoreRole::rocket), or -1
 };

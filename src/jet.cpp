@@ -34,6 +34,7 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
 #include "combined_arms.h"
+#include "mission_crew_support.h"
 #include "flight_plan.h"
 #include "online_authority.h"
 #include "support_aircraft.h"
@@ -964,10 +965,18 @@ void JetReap(const void* self) noexcept {
     const ULONGLONG ms=GameMs();
     static ULONGLONG frame=~0ull;
     const ULONGLONG f=GameFrame();
-    if(f!=frame){frame=f;Publish(false);Sweep(ms);}
+    // This hook runs on every vehicle. Visit the fleet once per step, with
+    // one extra opportunity for the first caller (never delete under self).
+    static const void* deferred=nullptr;
+    const bool first=f!=frame || !f;
+    if(first){frame=f;deferred=nullptr;Publish(false);Sweep(ms);}
+    else if(!deferred || deferred==self)return;
+    const void* retry=deferred;
+    deferred=nullptr;
     bool changed=false;
     for(auto& j:jets) {
-        if(!j.ref || !j.reap || j.ref.obj==self)continue;
+        if(!j.ref || !j.reap || (!first && j.ref.obj!=retry))continue;
+        if(j.ref.obj==self){deferred=self;continue;}
         // Only the same object, still there: one destroyed meanwhile is the game's (its entry just goes).
         unsigned char* const v=j.Vehicle();
         if(Alive(j.ref) && !v[kDead] && crew::BodyOf(v)==PluginBody::jet) {
@@ -978,6 +987,11 @@ void JetReap(const void* self) noexcept {
             // (see kReapSettleFrames); never with the player in any of its seats.
             const Rider aboard=Aboard(v);
             if(aboard!=Rider::none) {
+                if(aboard==Rider::other && SteelTideActive() && j.phase==jetphase::Phase::withdraw &&
+                   RetireFlightCrew(v)) {
+                    j.emptyFrame=f;
+                    if(Cfg().debug)Log("JET v=%p retired mission crew, waiting for empty hull",v);
+                }
                 if(aboard==Rider::dummy && !j.emptyFrame) {
                     for(unsigned i=0;i<SeatCount(v);++i)
                         if(SeatRider(SeatAt(v,i))==Rider::dummy)reinterpret_cast<KickFn>(image+kSeatKick)(v,SeatAt(v,i));

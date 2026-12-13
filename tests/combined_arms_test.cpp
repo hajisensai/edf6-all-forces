@@ -2,6 +2,7 @@
 // multiplayer roster & wire protocol 'AFCA', airfield / FARP rearm rules, CSAR rescue helicopter,
 // and Forward FARP shuttle transfer).
 #include "combined_arms_logic.h"
+#include "fleet_escort.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -215,6 +216,25 @@ void TestWireProtocol() {
 }  // namespace
 
 int main() {
+    {
+        namespace escort=crew::fleetescort;
+        escort::enabled=true;
+        for(int i=0;i<3;++i) {
+            for(int j=0;j<18;++j) {
+                const float side=j%2 ? -1.f : 1.f;
+                const float x=side*(166+29*((j%9)/2)),z=(j<9 ? 164.f : -80.f)-47*((j%9)/2);
+                const float p[3]={escort::centre(i)+x,0,escort::landing(i)+z};
+                const auto slot=escort::Station(p,false);
+                CHECK(slot.lane==i && slot.across==x && slot.along==z);
+                float at[3]={0,10,0};
+                CHECK(!escort::Goal(slot,at));
+                escort::hulls[i]={200,100,1,0};
+                CHECK(escort::Goal(slot,at) && at[0]==200+z && at[1]==10 && at[2]==100-x);
+                escort::hulls[i]={};
+            }
+        }
+        escort::enabled=false;
+    }
     TestGeometryAndDeployPoints();
     TestForwardAirfield();
     TestMinimapLayout();

@@ -32,6 +32,7 @@
 #include "heli.h"
 #include "mapcmd.h"
 #include "npcai.h"
+#include "fleet_escort.h"
 #include "body506.h"
 #include "layout.h"
 #include "online_authority.h"
@@ -79,6 +80,7 @@ enum class Family : std::uint8_t { none, carBase, mech, barga };
 // wrote/last: the plugin's last write to the two channels it drives (steer / throttle, the Barga's turn / forward).
 struct Post {
     ObjRef ref; ULONGLONG seen,loggedAt; float at[3],home[3]; bool commanded; bool active;
+    fleetescort::Slot formation{};
     Command cmd; bool wrote; float last[2]; float routeArrival; ObjRef focus{},escort{};
 };
 Post posts[kMaxPosts]{};
@@ -116,6 +118,11 @@ Post* PostOf(const unsigned char* v,ULONGLONG ms) noexcept {
     const bool spawn=!resumed && FamilyOf(v)==Family::carBase && std::isfinite(goal[0]+goal[1]+goal[2]) && npc::Horiz(pos,goal)<kGoalNear;
     std::memcpy(slot->at,spawn ? goal : pos,12);
     std::memcpy(slot->home,slot->at,12);
+    if(fleetescort::enabled && MissionAiVehicle(v) && FamilyOf(v)!=Family::barga) {
+        slot->formation=fleetescort::Station(slot->home,false);
+        if(slot->formation.lane>=0 && Cfg().debug)
+            Log("STEEL armor v=%p lane=%d offset=(%.0f,%.0f)",v,slot->formation.lane,slot->formation.across,slot->formation.along);
+    }
     Log("NPCPOST v=%p %s post (%.0f,%.0f,%.0f)",v,spawn ? "spawn" : "first-seen",slot->at[0],slot->at[1],slot->at[2]);
     return slot;
 }
@@ -458,6 +465,10 @@ void NpcPostInput(unsigned char* v) noexcept {
         p->cmd=Command{Order::guard,{request.at[0],request.at[1],request.at[2]}};
         request=PendingPost{};break;
     }
+    // Once the scenario route ends the unit is commandable. Player orders,
+    // focus and support navigation always supersede its moving default post.
+    const bool screening=!p->commanded && p->cmd.order==Order::none && !p->routeArrival &&
+                         !p->focus && !p->escort && fleetescort::Goal(p->formation,p->at);
     // BACKING OFF (tactical.h BackOffGoal): an enemy so close none of its guns lays on it (vehicle_target.cpp TacticalPick,
     // under the lowest stop or inside the barrel) has it reverse straight away to the stand-off its guns need, its front
     // kept to the enemy (backAngle 0: tail onto the point). Before the post and the stock-driving checks: it holds with
@@ -485,7 +496,7 @@ void NpcPostInput(unsigned char* v) noexcept {
     // its crew first sat, and walked it back there with its back to the Erginus (the player 2026-10-17). It keeps a post
     // only when the player gives it one on the map.
     if(f==Family::barga && !p->commanded && !p->routeArrival && MissionAiVehicle(v)){p->active=false;TakeBack(v,f,*p);return;}
-    if(!Cfg().tankReturnToPost && !p->commanded && !p->routeArrival){TakeBack(v,f,*p);return;}
+    if(!screening && !Cfg().tankReturnToPost && !p->commanded && !p->routeArrival){TakeBack(v,f,*p);return;}
     const bool reads=f!=Family::carBase || (At<std::uint32_t>(v,kDriveMode)&1);   // a CarBase's slot 55 reads the stick
     // The Barga's stock AI walks after its target (the tanks' and the mechs' only turn): an NPC-driven Barga fights where
     // it stands, up to NpcLeash from its post (the soldiers' own leash round their anchor), and past it the plugin takes
@@ -496,7 +507,7 @@ void NpcPostInput(unsigned char* v) noexcept {
     // Inside the leash with a target (+0x518, the stock AI's) it is fighting, standing still to punch included: the stock
     // AI's, not a stray from its post to bring back.
     const bool fighting=f==Family::barga && At<const void*>(v,kTarget)!=nullptr;
-    if(!reads || (!leashed && (fighting || StockDriving(v,f,*p)))){p->active=false;p->wrote=false;return;}
+    if(!reads || (!screening && !leashed && (fighting || StockDriving(v,f,*p)))){p->active=false;p->wrote=false;return;}
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     // A navigation waypoint is not an area guard post. The route planner supplies its arrival
     // contract; using the ordinary 6 m guard radius would swallow a 4 m grid edge without driving.

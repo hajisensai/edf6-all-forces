@@ -62,8 +62,12 @@ class CombinedArmsMissionTest(unittest.TestCase):
         for token in ('AirStrike', 'mission_pe_breakroof', 'FugitiveDust', 'demosatellitelaser', 'demomissile'):
             self.assertNotIn(token, script)
         self.assertEqual(script.count('e513_shieldbearer.sgo'), 5)
-        self.assertEqual(script.count('Advance(armor'), 27)
-        self.assertEqual(script.count('Advance(squad'), 9)
+        self.assertNotIn('Advance(', script)  # never override a player order by timer
+        self.assertEqual(script.count('SetAiRoute("out_armor'), 27)
+        self.assertEqual(script.count('SetAiRoute("out_squad'), 9)
+        self.assertEqual(script.count('JoinFront(CreateEnemyGroup('), 80)
+        self.assertTrue(all(min(abs(steel_tide.front_lane(x)-c) for c in steel_tide.LANES) <= 141
+                            for _, _, x in steel_tide.NORMAL))
         self.assertEqual(script.count('Survivors(column'), 27)
         self.assertEqual(script.count('Survivors(foot'), 9)
         self.assertEqual(script.count('MissionClear();'), 1)
@@ -80,7 +84,13 @@ class CombinedArmsMissionTest(unittest.TestCase):
         for model in ('j20', 'a10'):
             self.assertEqual(script.count(f'"app:/object/edf6vc_steel_{model}.sgo"'), 3)
         self.assertNotIn('edf6tr_pjet_', script)
-        self.assertEqual(script.count('> 128) return;'), 80)
+        self.assertEqual(script.count('> capacity) return;'), 80)
+        self.assertIn('int capacity = 128;', script)
+        self.assertIn('if (population > 160) capacity = 88;', script)
+        self.assertIn('if (population > 200) capacity = 48;', script)
+        self.assertEqual(len(set(steel_tide.BIRD_PORTS)), 12)
+        for x, y, z in steel_tide.BIRD_PORTS:
+            self.assertIn((-x, y, z), steel_tide.BIRD_PORTS)
         self.assertLess(script.rindex('CreateEnemyGroup('), script.rindex('Finale();'))
         for actor in ('monster501', 'monster501_king', 'e504_monstera', 'ufocarrier301', 'ufocarrier401',
                       'dragonsmall401', 'edf41_dragonsmall401', 'dragonbig401', 'edf6vc_steel_arsenal'):
@@ -103,7 +113,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
             starts.add(routes['wps'][ids[0]]['name'])
             for idx in ids:
                 self.assertTrue(set(routes['wps'][idx]['links']).issubset(ids))
-        self.assertEqual(len(starts), 121)
+        self.assertEqual(len(starts), 88)
         for start in starts:
             self.assertIn(f'"{start}"', script)
 

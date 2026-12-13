@@ -46,6 +46,16 @@ SQUADS = (('aiarmysoldier_s_af_leader', 'aiarmysoldier_s_follower1'),
           ('aipalewing_lance_leader', 'aipalewing_lance'), ('aiheavyarmor_sc_leader', 'aiheavyarmor_sc'))
 
 
+def front_lane(x):
+    # Keep offsets inside a three-ship frontage, including the old gaps at +/-470.
+    middle = min(LANES, key=lambda c: abs(x - c))
+    return middle + round((x - middle) * .30)
+
+
+def landing(i):
+    return -690 if i == 0 else -585
+
+
 def asset(name):
     return f'app:/object/{name}.sgo'
 
@@ -118,7 +128,7 @@ def compile_battle(floor):
 
     def swarm(t, name, kind, count, x, z, y=None):
         point(name, x, z, y, False)
-        at(t, f'contacts += CreateEnemyGroup("{name}", 105.0f, "{asset(kind)}", {count}, level, true);')
+        at(t, f'contacts += CreateEnemyGroup("{name}", 68.0f, "{asset(kind)}", {count}, level, true);')
 
     def major(t, name, kind, x, z, y=None, cmd=''):
         unit(t, name, kind, x, z, y, cmd=cmd, keep=f'Object {name} = ')
@@ -149,44 +159,45 @@ def compile_battle(floor):
         at(0, f'ObjectGroup foot{i};')
         for j in range(18):
             side = -1 if j % 2 else 1
-            x = center + side * (255 + (j // 2 % 3) * 62)
+            # Route ends are the formation stations read by fleet_escort.h.
+            row = (j % 9) // 2
+            x = center + side * (166 + 29 * row)
+            station = landing(i) + (164 if j < 9 else -80) - 47 * row
             z = 120 + 96 * (j // 6) + 22 * (j % 3)
             key = f'armor{i}_{j}'
             kind = ('vehicle404_bigtank_ai' if j % 9 < 3 else 'v505_tank_ai' if j % 9 < 7 else 'v504_begaruta_ai')
             if j >= 9:
-                relief = route('relief_' + key, x, -1380, 890)
+                relief = route('relief_' + key, x, -1380, station)
                 unit((111 if j < 14 else 187) + .25 * j, key, kind, x, -1490 - 36 * (j % 3), ally=True,
-                     level='1.0f', cmd=f'.Vehicle_SetAiAttack(true).SetAiRoute("{relief}")',
+                     level='1.0f', cmd=f'.Vehicle_SetAiAttack(true).SetAiRoute("{relief}").SetAiEncountRouteCancel(false)',
                      keep=f'if (Survivors(column{i}).Count() < 8) column{i} += ')
                 continue
-            retreat = route('out_' + key, x, z, -515 - 92 * (j // 6))
-            advance = route('in_' + key, x, -380, 930)
+            retreat = route('out_' + key, x, z, station)
             unit(.1 * j, key, kind, x, z, ally=True, north=False, level='1.0f',
                  cmd=f'.Vehicle_SetAiAttack(true).SetAiRoute("{retreat}").SetAiEncountRouteCancel(false)',
                  keep=f'Object {key} = ')
-            at(89 + .28 * j, f'Advance({key}, "{advance}");')
             at(.1 * j, f'column{i} += {key};')
         for j in range(6):
-            x = center + (-1 if j % 2 else 1) * (165 + j // 2 * 27)
+            x = center + (-1 if j % 2 else 1) * 126
+            station = landing(i) + 120 - 113 * (j // 2)
             lead, member = SQUADS[j % len(SQUADS)]
             key = point(f'squad{i}_{j}', x, 40 + j * 50 if j < 3 else -1440, north=j >= 3)
             if j >= 3:
-                relief = route('relief_' + key, x, -1350, 880)
+                relief = route('relief_' + key, x, -1350, station)
                 at(121 + .5 * j, f'if (Survivors(foot{i}).Count() < 3) foot{i} += CreateFriendSquad('
-                   f'"{key}", 15.0f, "{asset(lead)}", "{asset(member)}", 5, 1.0f, false).SetAiRoute("{relief}");')
+                   f'"{key}", 15.0f, "{asset(lead)}", "{asset(member)}", 5, 1.0f, false).SetAiRoute("{relief}").SetAiEncountRouteCancel(false);')
                 continue
-            retreat = route('out_' + key, x, 80, -340)
-            advance = route('in_' + key, x, -285, 870)
+            retreat = route('out_' + key, x, 40 + j * 50, station)
             at(.22 * j, f'Object {key} = CreateFriendSquad("{key}", 15.0f, "{asset(lead)}", "{asset(member)}", '
                f'5, 1.0f, false).SetAiRoute("{retreat}").SetAiEncountRouteCancel(false);')
-            at(91 + .3 * j, f'Advance({key}, "{advance}");')
             at(.22 * j, f'foot{i} += {key};')
-        major(7 + i, f'carrier{i}', 'e508_carrier', center + 225, 1510, 325 + i * 60,
-              f'.SetEnemyGenerator(0, "{asset((SPIDER, ANT, RED)[i])}", 6, level, 1.25f, 60.0f, true)')
+        major(7 + i, f'carrier{i}', 'e508_carrier', center + 115, 1510, 325 + i * 60,
+              f'.SetEnemyGenerator(0, "{asset((SPIDER, ANT, RED)[i])}", 4, level, 1.25f, 60.0f, true)')
 
     relief = []
     # Split each opening column in two. At most one section crosses a
     # lane at once. Keep all 1,200 troops and the original fleet timeline.
+    approaches = {x: route(f'push{i}', x, 1780, 680) for i, x in enumerate(LANES)}
     for wave in range(5):
         for n, (kind, count, x) in enumerate(NORMAL):
             when = (2, 4, 6, 9, 12, 15, 19, 22, 25, 39, 42, 45, 144, 146, 148, 150)[n]
@@ -197,23 +208,25 @@ def compile_battle(floor):
                 t = (when if not part else 175 + n * 6) if not wave else 275 + (wave-1)*110 + n*6
                 z = (1330 + 75 * (n % 4)) if not (part or wave) else 1950 + 55 * ((n + wave) % 3)
                 key = f'line{wave}_{n}_{part}'
-                lane = -x if wave % 2 else x
+                lane = front_lane(-x if wave % 2 else x)
                 altitude = 260 if kind == UFO else None
                 if wave or part:
                     point(key, lane, z, altitude, False)
+                    axis = min(LANES, key=lambda c: abs(lane - c))
+                    path = approaches[axis] if kind in (SPIDER, ANT, RED, FROG, MARS) else ''
                     relief.append(f'if (columnIndex == {len(relief)}) {{\n'
-                                  f'        if (battleClock < {t}.0f || contacts.Count() + {size} > 128) return;\n'
-                                  f'        contacts += CreateEnemyGroup("{key}", 105.0f, "{asset(kind)}", {size}, reliefLevel, true);\n'
+                                  f'        if (battleClock < {t}.0f || contacts.Count() + {size} > capacity) return;\n'
+                                  f'        JoinFront(CreateEnemyGroup("{key}", 68.0f, "{asset(kind)}", {size}, reliefLevel, true), "{path}");\n'
                                   f'        ++columnIndex; nextColumn = battleClock + 6.0f; return;\n    }}')
                 else:
                     swarm(t, key, kind, size, lane, z, altitude)
 
     for n, (kind, x) in enumerate(((TADPOLE, -1100), (DRAGON, 1100), ('edf41_redsmalldragon', 0),
                                     (TADPOLE, 1110), (DRAGON, -1100), ('edf41_yerrowsmalldragon', 0))):
-        swarm(57 + n * 53, f'wings{n}', kind, 12, x, 2070, 340 + 38 * (n % 3))
+        swarm(57 + n * 53, f'wings{n}', kind, 12, front_lane(x), 2070, 340 + 38 * (n % 3))
     for i, (ship, payload, x) in enumerate((('ufocarrier301', ANT, -760), ('ufocarrier401', SPIDER, 760))):
         major(105 + 18 * i, f'transport41_{i}', ship, x, 1910, 370 + i * 95,
-              f'.SetEnemyGenerator(0, "{asset(payload)}", 8, level, 1.2f, 64.0f, true)')
+              f'.SetEnemyGenerator(0, "{asset(payload)}", 5, level, 1.2f, 64.0f, true)')
     major(262, 'king', 'monster501_king', -1030, 2040)
     major(298, 'archelus', 'e504_monstera', 1030, 2010)
     major(365, 'elder_dragon', 'dragonbig401', 0, 2040, 385)
@@ -236,7 +249,7 @@ def compile_battle(floor):
 
     for i, x in enumerate(LANES):
         t = 66 + 5 * i
-        z = -690 if i == 0 else -585
+        z = landing(i)
         height = floor(x, z)
         # A clear 468 m hull lane. Keep the central drop aft of the FARP.
         unit(t - 44, f'ls{i}', HULL, x, z, height, ally=True, level='1.0f', keep=f'Object hull{i} = ')
@@ -265,7 +278,7 @@ def compile_battle(floor):
     air(158, 'escort', JET, 8, 680, -1130, 335)
     for i, x in enumerate(LANES):
         major(164 + i * 3, f'anchor{i}', 'e505_generator', x, 1610,
-              cmd=f'.SetEnemyGenerator(0, "{asset((ANT, SPIDER, RED)[i])}", 6, level, 1.25f, 60.0f, true)')
+              cmd=f'.SetEnemyGenerator(0, "{asset((ANT, SPIDER, RED)[i])}", 4, level, 1.25f, 60.0f, true)')
     radio(181, '两翼出现艾尔基努斯！巴尔加部队，进入战场！')
     for j, x in enumerate((-760, 760)):
         major(182 + j * 7, f'giant{j}', 'monster501', x, 1550)
@@ -303,12 +316,6 @@ void Report(const string &in text)
     DebugMessage(text, 6.0f);
 }
 
-void Advance(Object leader, const string &in path)
-{
-    if (!leader.IsAlive()) return;
-    leader.CancelAiRoute().SetAiRoute(path).SetAiEncountRouteCancel(false);
-}
-
 void Launch(Object hull, const string &in path)
 {
     if (!hull.IsAlive()) return;
@@ -323,11 +330,11 @@ void Fortress(Object fort, const string &in path, bool fourLeg, float level)
         // Alien4LegTank301 has a different action table. 0/2/4 enable its
         // three battery groups. Its single generator routes to the core.
         fort.Action(0).Action(2).Action(4);
-        fort.SetEnemyGenerator(0, "app:/object/e507_goldufo.sgo", 6, level, 0.8f, 38.0f, true);
+        fort.SetEnemyGenerator(0, "app:/object/e507_goldufo.sgo", 3, level, 0.8f, 38.0f, true);
     } else {
         fort.Action(MOVINGFORTRESS_ACTION_MOVING).Action(MOVINGFORTRESS_ACTION_ACTIVATE_ALL);
-        fort.SetEnemyGenerator(MOVINGFORTRESS_GENERATOR, "app:/object/e507_goldufo.sgo", 6, level, 0.7f, 46.0f, true);
-        fort.SetEnemyGenerator(MOVINGFORTRESS_CORE, "app:/object/e651_spider01_light.sgo", 8, level, 0.7f, 35.0f, true);
+        fort.SetEnemyGenerator(MOVINGFORTRESS_GENERATOR, "app:/object/e507_goldufo.sgo", 3, level, 0.7f, 46.0f, true);
+        fort.SetEnemyGenerator(MOVINGFORTRESS_CORE, "app:/object/e651_spider01_light.sgo", 4, level, 0.7f, 35.0f, true);
     }
     forts += fort;
     fort.SetAiRoute(path).SetAiEncountRouteCancel(false).SetEncount();
@@ -381,9 +388,24 @@ void UpdateFleet()
 // column never blocks the carriers, bosses, radio or fleet AI.
 int columnIndex = 0;
 float battleClock = 0.0f, nextColumn = 175.0f, reliefLevel = 1.0f;
+void JoinFront(ObjectGroup column, const string &in path)
+{
+    contacts += column;
+    if (path == "") return;
+    for (uint i = 0; i < column.Count(); ++i) {
+        if (column[i].IsAlive()) column[i].SetAiRoute(path).SetAiEncountRouteCancel(true);
+    }
+}
+
 void Reinforce()
 {
     if (battleClock < nextColumn || columnIndex >= @count) return;
+    // Scripted generators and multipart bosses also take simulation time.
+    // Leave room for them, but always admit finite columns after enough losses.
+    int capacity = 128;
+    int population = GetTeamObjectCount(TEAM_ID_ENEMY);
+    if (population > 160) capacity = 88;
+    if (population > 200) capacity = 48;
     @columns
 }
 
@@ -544,7 +566,7 @@ def arsenal(game):
         doc = dsgo.parse(source)
         r = doc.root
         for k, v in (('AmmoCount', 32.), ('FireBurstCount', 1.), ('FireBurstInterval', 1.),
-                     ('FireInterval', 5400.), ('LockonTime', 24.)):
+                     ('FireInterval', 10800.), ('LockonTime', 24.)):
             r.set(k, v)
         model = r.get('animation_model')
         block = bytearray(model.items[2].data)

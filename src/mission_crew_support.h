@@ -7,6 +7,8 @@ bool ValidateMissionCrewPlan(const SupportPlan& plan) noexcept;
 bool ApplyMissionCrewPlan(std::uint64_t transaction,const SupportPlan& plan,bool remote) noexcept;
 void DestroyMissionCrewPlan(std::uint64_t transaction) noexcept;
 void ResetMissionCrewSupport() noexcept;
+// Offline, after a mission aircraft has completed its withdrawal.
+bool RetireFlightCrew(unsigned char* vehicle) noexcept;
 // Once a frame on every machine (support_dispatch.cpp SupportDispatchTick): each committed deployment's soldiers keep
 // quiet (no talk of their own) while they sit in its vehicle, and get their talk back once off it (mission_crew_quiet.h).
 void MissionCrewQuietTick() noexcept;

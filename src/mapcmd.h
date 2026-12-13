@@ -291,7 +291,9 @@ void MapCommandPlaceButtons(const float* rects,const int* codes,int n,int window
 bool MapCommandWheel(int delta) noexcept;
 // The legend's title row as drawn (hud.cpp MapLegend; null: none, a pad), and whether it is open (a click on it turns
 // it). Any thread.
-void MapCommandLegendButton(const float* rect) noexcept;
+// Right of splitX toggles the enemy overlay independently of the legend.
+void MapCommandLegendButton(const float* rect,float splitX=0.f) noexcept;
+bool MapEnemyMarks() noexcept;
 bool MapLegendOpen() noexcept;
 struct PvpStatus;
 // The panel's rows (map_pvp_input.h): the host's mode and relation preset, one row per faction; kPvpFold: the panel's

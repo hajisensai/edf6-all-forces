@@ -2,6 +2,7 @@
 // Missile) and the fire gate every weapon of a jet goes through (WeaponsFree).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "combined_arms.h"
 #include "lockon.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -444,7 +445,7 @@ Arms ReadArms(unsigned char* v) noexcept {
             a.gunRange=std::isfinite(reach) && reach>0.0f ? reach : 400.0f;
         }
     }
-    a.storeCount=ReadStores(v,a.stores,kMostStores);
+    a.storeCount=ReadStores(v,a.stores,kNpcStores);
     a.rocket=-1;
     for(int i=0;i<a.storeCount;++i) {
         if(a.stores[i].spec->role==StoreRole::bomb)a.bombs+=a.stores[i].ammo;
@@ -493,11 +494,24 @@ void Lead(const float* from,const float* aim,const float* tv,const Arms& a,float
 
 void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,float range,float dt,ULONGLONG ms,const Arms* sweepArms) noexcept {
     Pick pick{&j,pos,anchor,range,ms,Charges(j),nullptr,0.0f,{},false,false,false,sweepArms};
-    const bool hostile=HostileJet(v);   // a mission's placed flight holds both sides: only its own side's claims
-    for(const Jet& o:jets)
-        if(&o!=&j && o.flight==j.flight && o.t.target && Flown(o,ms) && !jetphase::Leaving(o.phase) && HostileJet(o.Vehicle())==hostile)
-            pick.claimed[pick.claims++]=o.t.target;
-    VisitEnemies(v,&VisitTarget,&pick);
+    // Keep live aim samples for velocity prediction, but stagger full rankings across
+    // aircraft. Revalidate the current object against this step's team registry,
+    // including its range and damage checks. Never keep a raw point across steps.
+    const ULONGLONG frame=GameFrame();
+    const bool full=!SteelTideActive() || j.focus || sweepArms || j.cmd.order!=Order::none ||
+                    j.sortie.pass!=SortiePass::none || !frame || (frame+(reinterpret_cast<std::uintptr_t>(v)>>6))%6==0;
+    if(!full) {
+        if(!j.t.target)return;
+        VisitEnemies(v,[](void* ctx,const void* object,const float* p) {
+            if(object==static_cast<Pick*>(ctx)->j->t.target)VisitTarget(ctx,object,p);
+        },&pick);
+    } else {
+        const bool hostile=HostileJet(v);   // only its own side's claims
+        for(const Jet& o:jets)
+            if(&o!=&j && o.flight==j.flight && o.t.target && Flown(o,ms) && !jetphase::Leaving(o.phase) && HostileJet(o.Vehicle())==hostile)
+                pick.claimed[pick.claims++]=o.t.target;
+        VisitEnemies(v,&VisitTarget,&pick);
+    }
     if(j.focus && !pick.focusSeen) {
         Log("JET v=%p focus target %p no longer among the enemies: back to its order",j.Vehicle(),j.focus.obj);
         j.focus={};
@@ -508,7 +522,6 @@ void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,flo
     // (a gun's gate, a phase its caller sits out) divided several frames' move by one (CrewShell's half second: 30 times
     // too fast), a second call in a frame a move of 0. Either keeps the velocity it had; a new target starts it at 0.
     const bool same=pick.best==t.target;
-    const ULONGLONG frame=GameFrame();
     const bool step=same && t.trackFrame+1==frame;
     for(int i=0;i<3;++i) {
         const float raw=(pick.aim[i]-t.tgtPrev[i])/dt;
@@ -578,21 +591,22 @@ bool WeaponsFree(const Jet& j) noexcept {
 void VlsFire(Jet& j,const Kind& k,const float* pos,const Arms& a,ULONGLONG ms) noexcept {
     const Aim& t=j.t;
     if(k.missileRange<=0.f)return;
-    for(int i=0;i<a.storeCount && i<kMostStores;++i) {
+    for(int i=0;i<a.storeCount && i<kNpcStores;++i) {
         const Store& s=a.stores[i];
         if(!IsSalvoStore(s.spec))continue;
         auto& cell=j.cells[i];
-        if(cell.weapon!=s.weapon)cell={s.weapon,j.bornAt+5000ull+2500ull*static_cast<unsigned>(i),0};
+        if(cell.weapon!=s.weapon)cell={s.weapon,j.bornAt+5000ull,0};
         if(cell.pending && s.ammo<cell.pending) {
             cell.pending=0;
-            cell.ready=ms+90000ull;
-            if(Cfg().debug)Log("JET v=%p VLS cell %d fired, %d left, reloading 90 s",j.Vehicle(),i,s.ammo);
+            cell.ready=ms+180000ull;
+            if(Cfg().debug)Log("JET v=%p VLS cell %d fired, %d left, reloading 180 s",j.Vehicle(),i,s.ammo);
         }
-        if(ms<cell.ready || s.ammo<=0 || s.locked<=0 || !t.target || !WeaponsFree(j))continue;
+        if(ms<j.nextCell || ms<cell.ready || s.ammo<=0 || s.locked<=0 || !t.target || !WeaponsFree(j))continue;
         const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
         const float dist=Len(to);
         if(dist<kMissileMin || dist>k.missileRange || dist>s.lockRange)continue;
         cell.pending=s.ammo;
+        j.nextCell=ms+600ull;
         TriggerStore(s);
     }
 }

@@ -1157,6 +1157,12 @@ DWORD WINAPI Loop(void*) {
                 const unsigned long vk=std::strtoul(p,&end,16);
                 if(end==p){++p;continue;}
                 if(vk<kInputCodes)next[vk]=1;
+                // One relative movement per changed command, in the game's
+                // virtual desktop only. Signed 12-bit offset biased by 2048.
+                if(cursorSet && vk>=0x2000 && vk<0x4000) {
+                    const LONG delta=static_cast<LONG>(vk&0xfff)-2048;
+                    InterlockedExchangeAdd(vk<0x3000 ? &cursorX : &cursorY,delta);
+                }
                 p=end;
             }
             const std::uint64_t reads=static_cast<std::uint64_t>(InterlockedCompareExchange64(&keyboardReads,0,0));

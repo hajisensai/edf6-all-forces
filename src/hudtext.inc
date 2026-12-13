@@ -486,6 +486,8 @@ HUDTEXT(supportTabStrike,L"STRIKE",L"炮击",L"砲擊",L"砲撃")
 HUDTEXT(supportTabGround,L"GROUND",L"地面",L"地面",L"地上")
 HUDTEXT(supportPt,L"%d / %d pt",L"%d / %d 点",L"%d / %d 點",L"%d / %d ポイント")
 HUDTEXT(supportPtShort,L"Not enough pt: %d needed, %d held",L"pt 不足：需要 %d，现有 %d",L"pt 不足：需要 %d，現有 %d",L"pt が足りません：必要 %d、所持 %d")
+HUDTEXT(enemyMarksOn,L"Hostiles ON",L"敌标 开",L"敵標 開",L"敵表示 ON")
+HUDTEXT(enemyMarksOff,L"Hostiles OFF",L"敌标 关",L"敵標 關",L"敵表示 OFF")
 HUDTEXT(legendTitle,L"LEGEND",L"图例",L"圖例",L"凡例")
 HUDTEXT(cmdNoMark,L"NO MARK (RIGHT-CLICK AN ENEMY)",L"没有标记（右键点击敌人）",L"沒有標記（右鍵點擊敵人）",
         L"マークなし（敵を右クリック）")

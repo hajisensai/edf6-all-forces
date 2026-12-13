@@ -352,6 +352,11 @@ def _edf_salvo(game):
     return {'bullet_edf_salvo': payload, 'resource': [model_path]}, fitted
 
 
+def deck_cadence(index):
+    """Controller timing in simulation steps. The deck plugin times each cell."""
+    return [[108 + index, 130 + index]], 16 + index * 3
+
+
 def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset, shift):
     version, battery = _battery(game)
     ship_version, skeleton = _open_model(game, battery['animation_model'])
@@ -418,14 +423,15 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
     salvo, files[_object(KEY + '_EDF_ROUND', 'SHKT')] = _edf_salvo(game)
     for num, point in enumerate(CONTROLLERS):
         name = f'{launcher}_{num + 1}'
+        attack, charge = deck_cadence(num)
         config = dict(battery, **salvo, animation_model=_animation_ref(launcher, member, battery['animation_model'], mab, bounds),
                       ragdoll=[_app(launcher, 'SHKT'), *source_physics[1:]],
                       aim_config=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0],
-                      edf6vc_deck_dispatch=1, attack=[[130 + num, 152 + num]], attack_target_range=[0, 1750], game_object_durability=240.0,
+                      edf6vc_deck_dispatch=1, attack=attack, attack_target_range=[0, 1750], game_object_durability=240.0,
                       battery_config=['landship_vertical_muzzle',
                                       ['bullet_edf_salvo', ROUNDS_PER_LAUNCHER, 0.0, vcobjects.STORES['SALVO'].weapon.damage,
                                        'weapon_KUBAKUBallisticMissle01_go', 0, MISSILE_INTERVAL, 1, vcobjects.SALVO_FAN],
-                                      'charge_effect_std', 22 + num * 4])
+                                      'charge_effect_std', charge])
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_vls_{num + 1}'
         locations.append(_locator(locator, HULL_BONE, np.asarray(point) + shift - body_offset))

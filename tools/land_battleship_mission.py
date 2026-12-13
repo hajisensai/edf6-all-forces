@@ -48,9 +48,10 @@ PLAIN_FILES = tuple(f'MAP/{PLAIN}.{ext}' for ext in (
 )) + (f'MAP/{PLAIN}_CLOUDY.MAE', f'MAP/{PLAIN}_CLOUDY.RAB')
 BIRD = 'EDF6VC_STEEL_ARSENAL'
 # Dorsal panel centres on the supplied 200 m model, in ab_vls space.
-# The bone is at y=12.918637, above the actual curved skin at all six points.
+# The twelve matching 66-triangle islands, relative to the ab_vls bone.
 BIRD_PORTS = tuple((side*x, y+.10-12.918637, z) for x, y, z in
-                   ((4.4, 9.81, 3.46), (12.2, 9.78, 2.0), (16., 10.51, 9.0)) for side in (-1, 1))
+                   ((4.427, 9.968, 3.319), (12.225, 9.922, 1.850), (15.988, 10.502, 9.192),
+                    (26.876, 10.442, -1.932), (46.961, 12.292, -5.171), (72.877, 16.571, -7.797)) for side in (-1, 1))
 CELLS = tuple(f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(len(BIRD_PORTS)))
 DIG_TILES = (('ig_heigen507_2', 3500), ('ig_heigen507_2', 0), ('ig_heigen507_2', -3500),
              *((f'ig_heigen601_enkei{side}', 3500) for side in ('bottom', 'left', 'right', 'up')))
@@ -203,8 +204,13 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
     }
 
 
+# Historical manifests may be verified and upgraded. Never infer a file list
+# from untrusted paths or silently mount an incomplete twelve-port bundle.
+LEGACY_FLEET = WITH_FLEET.difference(CELLS[6:])
+
+
 def manifest(files: dict[str, bytes]) -> bytes:
-    if set(files) not in (EXPECTED, WITH_FLEET):
+    if set(files) not in (EXPECTED, WITH_FLEET, LEGACY_FLEET):
         raise ValueError(f'{KEY}: mismatching files: {sorted(set(files) ^ EXPECTED)}')
     values = {path: hashlib.sha256(data).hexdigest() for path, data in sorted(files.items())}
     return (json.dumps({'files': values}, indent=2) + '\n').encode()
@@ -213,7 +219,7 @@ def manifest(files: dict[str, bytes]) -> bytes:
 def read_bundle(folder: Path) -> dict[str, bytes]:
     record = (folder / MANIFEST).read_bytes()
     hashes = json.loads(record)['files']
-    if set(hashes) not in (EXPECTED, WITH_FLEET):
+    if set(hashes) not in (EXPECTED, WITH_FLEET, LEGACY_FLEET):
         raise ValueError(f'{MANIFEST}: unexpected resource manifest')
     files = {path: (folder / path).read_bytes() for path in hashes}
     if manifest(files) != record:
@@ -228,10 +234,10 @@ def row(root: str) -> dict | None:
         return None
     raw = record.read_bytes()
     hashes = json.loads(raw)['files']
-    if set(hashes) not in (EXPECTED, WITH_FLEET):
+    if set(hashes) not in (EXPECTED, WITH_FLEET, LEGACY_FLEET):
         raise ValueError(f'{record}: unexpected resource manifest')
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
-        if set(hashes) == WITH_FLEET:
+        if set(hashes) in (WITH_FLEET, LEGACY_FLEET):
             raise ValueError(f'{record}: Steel Tide installation damaged')
         return None
     return {'group': 'range', 'key': KEY, 'map': MAP, 'thumb': 'EDF6/M045',
@@ -245,6 +251,6 @@ def fleet_files(root, battleship):
         return None
     import combined_arms_mission as ca
     mods = Path(root) / 'Mods'
-    if set(json.loads((mods / MANIFEST).read_bytes())['files']) != WITH_FLEET:
+    if set(json.loads((mods / MANIFEST).read_bytes())['files']) not in (WITH_FLEET, LEGACY_FLEET):
         return None
     return {dst: (mods / src).read_bytes() for src, dst in zip(FLEET, (ca.SCRIPT, ca.POINTS))}
