@@ -135,11 +135,18 @@ int main() {
     Check(SumOf(inc,&ant)->count==0 && SumOf(inc,&tank)->count==1,"moved at once");
     Stake(inc,&a,nullptr,0.0f,now);
     Check(SumOf(inc,&tank)->count==0,"dropped at once");
-    // The lots: 40 soldiers on an ant 10 of them kill in the horizon (covered 4 with each): about 10 stay.
-    static int squad[40];int stay=0;
-    for(int& q:squad)stay+=CrowdFactor(HolderCovered(4.0f,3.9f,Lot(&q,&ant)),false)==1.0f ? 1 : 0;
-    std::printf("lots: %d of 40 stay\n",stay);
-    Check(stay>=5 && stay<=16,"about a quarter stay");
+    // Fixed quantiles test the exact threshold independently of process address randomization.
+    int stay=0;
+    for(int i=0;i<40;++i)stay+=CrowdFactor(HolderCovered(4.0f,3.9f,i/40.0f),false)==1.0f ? 1 : 0;
+    Check(stay==10 && HolderCovered(4.0f,3.9f,0.25f)==3.9f,"exactly the lowest quarter stays");
+    // Also exercise the real hash on a large set of distinct addresses, not a single noisy sample of 40.
+    static int squad[16384];int low=0;
+    for(int& q:squad){
+        const float lot=Lot(&q,&ant);
+        Check(lot>=0.0f && lot<1.0f,"lot in range");
+        low+=lot<0.25f ? 1 : 0;
+    }
+    Check(low>=3584 && low<=4608,"the address hash puts about a quarter below 0.25");
     Check(HolderCovered(0.8f,0.5f,0.99f)==0.5f,"not overcovered: everyone stays");
     Check(Lot(&squad[0],&ant)==Lot(&squad[0],&ant) && Lot(&squad[0],&ant)<1.0f,"a fixed lot in 0..1");
 

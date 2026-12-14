@@ -20,6 +20,7 @@ import bc7  # noqa: E402
 import bigmap  # noqa: E402
 import block_visibility as bv  # noqa: E402
 import gamedir  # noqa: E402
+import modfiles  # noqa: E402
 import hkfile  # noqa: E402
 import hkheightfield as hf  # noqa: E402
 import ledger  # noqa: E402
@@ -567,6 +568,8 @@ class Portable(unittest.TestCase):
 
 
 GAME = gamedir.find()
+# An unmounted All Forces install keeps its entire profile outside the stock Mods folder.
+PROFILE = modfiles.AF_DIR if GAME and os.path.isdir(os.path.join(GAME, modfiles.AF_DIR)) else 'Mods'
 
 
 class StockOnly(mmu.Maps):
@@ -738,7 +741,7 @@ class Stock(unittest.TestCase):
         self.assertNotIn(wall, rep.clones)
         self.assertTrue(any(n.startswith(f'{wall}: not dug ({bv.REASON})') for n in rep.notes), rep.notes)
 
-    @unittest.skipUnless(GAME and os.path.isfile(os.path.join(GAME, 'Mods', 'MAP', 'NW_SOUKOGAI01.MAD')),
+    @unittest.skipUnless(GAME and os.path.isfile(os.path.join(GAME, PROFILE, 'MAP', 'NW_SOUKOGAI01.MAD')),
                          'needs the EDF4.1 maps installed')
     def test_block_with_no_clear_quad_is_left_whole(self) -> None:
         """NW_SOUKOGAI01's crane rail nw_sou_cranerail100m01 (placed 4 times, 0.1 m high: no quad of it can lie CLEAR)
@@ -746,11 +749,12 @@ class Stock(unittest.TestCase):
         make_destruct_data reads as 'not retiled'), and the check finds nothing."""
         import dig_coverage
         maps = dig_coverage.installed_maps(GAME)
+        maps.mods = os.path.join(GAME, PROFILE, 'MAP')
         rail = 'nw_sou_cranerail100m01'
         mac = maps.read('NW_SOUKOGAI01.MAC')
         mad0 = maps.read('NW_SOUKOGAI01.MAD')
         self.assertEqual(len(map_clone.candidates(mac, mad0).get(rail, [])), 4)
-        mad, out, rep = mmu.build_map(maps, 'NW_SOUKOGAI01', stats=True, clone=True)
+        mad, out, rep = mmu.build_map(maps, 'NW_SOUKOGAI01', stats=True, clone=True, stock=())
         self.assertNotIn(rail, rep.clones)
         self.assertFalse(any(rail in r.name for r in rep.retiled))
         self.assertFalse(any(p.model == rail and p.dug for p in rep.pieces))
