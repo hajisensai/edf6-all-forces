@@ -89,6 +89,16 @@ def run(**bad):
                     f'ground={0 if fell else 1} pool=1 ok={0 if fell else 1}')
     if bad.get('retried'):
         rows.append('[12:00:00.000] SWDROP retry key=(0,-2) lap=0 ref=1 try=1: not still after 20000 ms (moved 0.0621 m over 500 ms)')
+    if not bad.get('no_far'):
+        rows.append('[12:00:00.000] SWFAR start from x=0.0 z=0.0 y=300.0 to x=5000.0 z=0.0 (5000 m) in 10 s, the window\'s half 2148 m')
+        rows.append('[12:00:00.000] SWFAR take x=4998.20 z=0.00 t=5.60 radius=20.00 depth=6.000 host=1 queued=1 probe=1')
+        rows.append('[12:00:00.000] SWDIG seq=4 x=4998.20 z=0.00 radius=20.00 depth=6.00 live=0 far=1')
+        dug = not bad.get('far_kept')
+        rows.append(f'[12:00:00.000] SWFAR done ok={1 if dug else 0} seq={4 if dug else 0} x=4998.20 z=0.00 key=(4,0) in_window=0 '
+                    f'taken_at_x=2140.1 depth=6.000 before=10.0000 after={4.0 if dug else 10.0:.4f} q_before=8000 '
+                    f'q_after={7900 if dug else 8000} late_ms=1016')
+    if bad.get('far_fail'):
+        rows.append('[12:00:00.000] SWFAR fail: the shot lands on the window\'s ground (at x=100.0 z=0.0)')
     if not bad.get('no_ref'):
         ride = 0.30 if bad.get('ref_off') else 0.150
         rows.append(f'[12:00:00.000] SWDROP key=(0,-2) lap=0 ref=1 slot=-1 moved_ms=0 placed_y=15.0000 x=200.00 z=-1280.00 '
@@ -184,6 +194,12 @@ check(not verdict(run(tow=True, lost_cam=True)), 'towed: the camera 300 m off th
 check(not verdict(run(tow=True, never=True)), 'towed: never at the track\'s start fails')
 check(verdict(run(lagging=True)) and not sa.analyze(sa.this_run(run()), dist=1000.0)['tow'], 'not towed: no tow criteria')
 check(not verdict(run(late=True)), 'a focus\'s block 900 ms late fails')
+check(not verdict(run(no_far=True)), 'no shell past the window judged fails')
+check(not verdict(run(far_kept=True)), 'a shell past the window whose crater is not in the table fails')
+check(not verdict(run(far_fail=True)), 'a far shot that failed (SWFAR fail) fails')
+r = sa.analyze(sa.this_run(run()), dist=1000.0)
+check(len(r['far']) == 1 and any('a shell past the window: taken at x=2140.1, crater seq 4' in li for li in sa.table(r, 'x')[0]),
+      'the table reports the far shot')
 check(not verdict(run(left=True)), 'a focus\'s block left behind unlaid fails')
 check(not verdict([r for r in run() if 'SWMEM' not in r]), 'no SWMEM rows fails')
 r = sa.analyze(sa.this_run(run()), dist=1000.0)

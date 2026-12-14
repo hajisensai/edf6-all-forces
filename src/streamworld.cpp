@@ -104,6 +104,11 @@ using UmbraPlaceFn=void(__fastcall*)(void*,const float*);
 constexpr unsigned kBulletSystem=0x20B32F0;
 constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kBulletCore=0x140,kCorePos=0xB80,kCoreVel=0xB90,kCoreAcc=0xBA0;
 constexpr std::size_t kCoreFlags=0xAF4,kCoreBurst=0x788,kCoreBlast=0xA20;   // blastsound.cpp's: the hit's flags, the radii
+// The round's GameDamageInfo is core+0x730 (docs/drill-re.md §3, docs/decoy-blast-re.md §1.2): +0x50 damage, +0x58 the area
+// radius (kCoreBurst), +0x60 the demolition flags (u16): what 0x542860 gets when it bursts (terrain_destruct.cpp's blast).
+constexpr std::size_t kCoreDamage=0x780,kCoreDemolition=0x790;
+constexpr std::size_t kObjectFlags=0x18;          // a scene object's: bit 4 set by 0x118A1B0 (edf41classes.cpp DeleteObject)
+constexpr std::uint32_t kObjectDeleted=0x10;
 constexpr int kMostWalked=4096,kMostShells=24;
 // --- the scene's objects (streamworld_shift.cpp): the update list, the vehicle cast ------------------------------------
 constexpr unsigned kCast=0x12DA7AA,kSceneObjectType=0x2006450,kVehicleType=0x2006480;
@@ -209,6 +214,10 @@ std::set<sw::BlockKey> lastHeld;
 // The places a support call will need ground at (StreamWorldHoldLocal: world, until GameMs).
 struct Hold { double x=0,z=0,radius=0; ULONGLONG until=0; };
 std::vector<Hold> holds;
+// The shells taken over past the window (§7.4, §11.14): their craters due (dug by the host, StreamWorldFarShells), counts.
+sw::FarShells farShells;
+unsigned farTaken=0,farQueued=0,farDug=0,farFull=0;
+ULONGLONG shellTickMs=0;      // the last AddShells (its step: FarShellCall's tick)
 // Over budget (Plan's unmet): how many ticks, the last line's GameMs.
 unsigned unmetTicks=0;
 ULONGLONG unmetSaidAt=0;
@@ -720,9 +729,77 @@ bool Bursts(const unsigned char* core) noexcept {
     const float burst=At<float>(core,kCoreBurst),blast=At<float>(core,kCoreBlast);
     return (At<std::uint32_t>(core,kCoreFlags)&fuze::kAreaOnHit) || (std::isfinite(burst) && burst>0.0f) || (std::isfinite(blast) && blast>0.0f);
 }
+// The probe's far shot (`probe streamworld far`, and the racetrack's before its flight): a shell of its own, stepped here
+// as the game steps a round, through the same FarShellCall; taken, its crater must be in the edit table when it lands
+// and in its block's build (what the block will be when it is laid), with no game round needed.
+struct FarProbe {
+    int stage=0;                 // 0 none, 1 flying, 2 taken (waiting for its crater)
+    int result=0;                // the last shot's: 1 passed, -1 failed, 0 none yet
+    bool racetrack=false;        // the racetrack's: the flight follows
+    double p[3]{},v[3]{},a[3]{}; // world
+    double target[2]{};
+    ULONGLONG lastMs=0,since=0,due=0;
+    double ix=0,iz=0,radius=20.0,depth=0,before=0,tookAt=0;
+    std::uint16_t qBefore=0;
+};
+FarProbe farProbe;
+constexpr double kFarFlightS=10.0,kFarRadius=20.0,kFarDamage=100000.0;
+constexpr ULONGLONG kFarMostMs=40000,kFarDugMs=1000;
+// The sample of block `k` nearest (wx, wz) in its build: what its height field will hold there when it is laid.
+std::uint16_t BuiltAt(const sw::BlockKey& k,double wx,double wz) {
+    sw::BlockBuild b;
+    sw::BuildBlock(*edits,k,origin.y,b);
+    const int i=static_cast<int>(std::lround((wx-sw::BlockOriginX(k))/sw::kCell)),j=static_cast<int>(std::lround((wz-sw::BlockOriginZ(k))/sw::kCell));
+    const int n=sw::kSamples;
+    const std::size_t row=static_cast<std::size_t>(n);
+    if(i<0 || j<0 || i>=n || j>=n || b.q.size()!=row*row)return 0;
+    return b.q[static_cast<std::size_t>(j)*row+static_cast<std::size_t>(i)];
+}
+// A bursting shell landing past the window taken over (FarShellCall kTake): its game round (`bullet`; none for the probe's)
+// deleted before it leaves the Havok world or flies on through where there is no ground, its crater queued for when it would
+// have landed. The host's alone (offline too): a guest deletes its copy, the host's copy of the same round digs it and its
+// event digs here. No damage: nothing is simulated outside the window (docs/streamworld-re.md §11.14).
+void TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float damage,std::uint16_t flags) noexcept {
+    terraindig::Blast b{};
+    b.radius=radius;b.damage=damage;b.demolitionFlags=flags;
+    terraindig::Params params;
+    params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
+    const double depth=terraindig::CentreDepth(b,params,0);
+    const ULONGLONG now=GameMs();
+    const ULONGLONG due=now+static_cast<ULONGLONG>(std::llround((std::max)(0.0,im.t)*1000.0));
+    const bool host=OnlineHostOnly();
+    bool queued=false;
+    if(host && depth>0.0) {
+        try { queued=farShells.Push(sw::FarShell{im.x,im.z,static_cast<double>(radius),depth,due}); } catch(...) { queued=false; }
+        if(queued)++farQueued;else ++farFull;
+    }
+    ++farTaken;
+    if(bullet)edf41c::DeleteObject(bullet);
+    if(!bullet || logs<kMostLogs) {
+        if(bullet)++logs;
+        Log("SWFAR take x=%.2f z=%.2f t=%.2f radius=%.2f depth=%.3f host=%d queued=%d%s",im.x,im.z,im.t,static_cast<double>(radius),depth,
+            host ? 1 : 0,queued ? 1 : 0,bullet ? "" : " probe=1");
+    }
+    if(!bullet && farProbe.stage==1) {
+        farProbe.stage=2;
+        farProbe.ix=im.x;farProbe.iz=im.z;farProbe.depth=depth;farProbe.due=due;farProbe.tookAt=farProbe.p[0]-origin.x;
+        farProbe.before=edits->Sample(im.x,im.z);
+        farProbe.qBefore=BuiltAt(sw::BlockOf(im.x,im.z),im.x,im.z);
+    }
+}
+// The step FarShellCall judges a shell over: since the last AddShells (a stall or the first: one 60th).
+double ShellTick() noexcept {
+    const ULONGLONG ms=GameMs();
+    const ULONGLONG gap=shellTickMs && ms>shellTickMs ? ms-shellTickMs : 17;
+    shellTickMs=ms;
+    return (std::min)(0.25,static_cast<double>(gap)*0.001);
+}
 // The bursting rounds' landing points (their ballistic path against the final ground): the ground is there when they hit. A
 // guided missile's path is not ballistic: its tangent is looked ahead each frame, closing on the real point as it comes in.
+// One landing past the window's ground is taken over (TakeShell) once it lands or would leave the Havok world.
 void AddShells(std::vector<sw::Focus>& foci) noexcept {
+    const double tick=ShellTick();
+    const sw::Window window=CurrentWindow();
     const auto sys=At<const unsigned char*>(image,kBulletSystem);
     if(!sys || !Readable(sys+kSystemSentinel,8))return;
     const auto sentinel=At<const unsigned char*>(sys,kSystemSentinel);
@@ -745,8 +822,79 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         const double vw[3]={v[0],v[1],v[2]},aw[3]={a[0],a[1],a[2]};
         const sw::Impact im=sw::PredictImpact(*edits,pw,vw,aw,kShellTime,0.25);
         ++predicted;
-        if(im.hit)foci.push_back(sw::Focus{im.x,im.z,kShellRadius,sw::kShell});
+        const double pl[3]={p[0],p[1],p[2]};
+        const sw::FarCall call=sw::FarShellCall(window,pl,vw,im,tick);
+        if(call==sw::FarCall::kLeave) {
+            if(im.hit)foci.push_back(sw::Focus{im.x,im.z,kShellRadius,sw::kShell});
+            continue;
+        }
+        if(call!=sw::FarCall::kTake)continue;   // landing past the window, later: no block can be laid there
+        unsigned char* const bullet=const_cast<unsigned char*>(core)-kBulletCore;
+        if(!Readable(bullet+kObjectFlags,4) || !Readable(core+kCoreDamage,4) || !Readable(core+kCoreDemolition,2))continue;
+        if(At<std::uint32_t>(bullet,kObjectFlags)&kObjectDeleted)continue;   // taken already (its list node goes later)
+        const float radius=At<float>(core,kCoreBurst),damage=At<float>(core,kCoreDamage);
+        TakeShell(bullet,im,std::isfinite(radius) ? radius : 0.0f,std::isfinite(damage) ? damage : 0.0f,At<std::uint16_t>(core,kCoreDemolition));
     }
+    // the probe's shot, stepped as a round
+    if(farProbe.stage==1) {
+        for(int i=0;i<3;++i){farProbe.p[i]+=farProbe.v[i]*tick+0.5*farProbe.a[i]*tick*tick;farProbe.v[i]+=farProbe.a[i]*tick;}
+        const sw::Impact im=sw::PredictImpact(*edits,farProbe.p,farProbe.v,farProbe.a,kShellTime,0.25);
+        const double pl[3]={farProbe.p[0]-origin.x,farProbe.p[1]-origin.y,farProbe.p[2]-origin.z};
+        const sw::FarCall call=sw::FarShellCall(window,pl,farProbe.v,im,tick);
+        if(call==sw::FarCall::kTake)TakeShell(nullptr,im,static_cast<float>(kFarRadius),static_cast<float>(kFarDamage),terraindig::kBreakBuilding);
+        else if(call==sw::FarCall::kLeave) {
+            Log("SWFAR fail: the shot %s (at x=%.1f z=%.1f)",im.hit ? "lands on the window's ground" : "lands nowhere within 30 s",farProbe.p[0],farProbe.p[2]);
+            farProbe.stage=0;farProbe.result=-1;
+        }
+    }
+}
+// The probe's far shot started: from 300 m over the player to `dist` m along +x of it, landing kFarFlightS s later (a lob
+// against gravity). False: refused, said.
+bool FarStart(double dist,bool racetrack) noexcept {
+    if(farProbe.stage!=0){Log("SWFAR refused: a shot is out");return false;}
+    if(!OnlineHostOnly()){Log("SWFAR refused: a guest (the host digs the far craters)");return false;}
+    const unsigned char* const h=PlayerHuman();
+    if(!h){Log("SWFAR refused: no player");return false;}
+    const float* q=reinterpret_cast<const float*>(h+kPosition);
+    FarProbe f;
+    f.racetrack=racetrack;
+    f.p[0]=q[0]+origin.x;f.p[2]=q[2]+origin.z;f.p[1]=edits->Sample(f.p[0],f.p[2])+300.0;
+    f.target[0]=f.p[0]+dist;f.target[1]=f.p[2];
+    const double ty=edits->Sample(f.target[0],f.target[1]),t=kFarFlightS;
+    f.a[1]=-9.8;
+    f.v[0]=dist/t;f.v[1]=(ty-f.p[1]+0.5*9.8*t*t)/t;f.v[2]=0.0;
+    f.stage=1;f.since=GameMs();
+    farProbe=f;
+    Log("SWFAR start from x=%.1f z=%.1f y=%.1f to x=%.1f z=%.1f (%.0f m) in %.0f s, the window's half %.0f m",f.p[0],f.p[2],f.p[1],
+        f.target[0],f.target[1],dist,t,static_cast<double>(HavokHalf()));
+    return true;
+}
+// The probe's far shot judged once it would have landed (and kFarDugMs more for the dig): its crater (a host's event at the
+// landing point) in the edit table, the ground there lowered by half its depth at least, the block's build there lower too
+// (what it holds when it is laid: the crater is still there when the window comes to it), the block outside the window.
+void FarStep() noexcept {
+    if(farProbe.stage==0)return;
+    const ULONGLONG ms=GameMs();
+    if(ms-farProbe.since>kFarMostMs) {
+        Log("SWFAR fail: %s within %llu s (TerrainDestruction on? the far craters are dug by its tick)",
+            farProbe.stage==1 ? "not taken" : "its crater not in the edit table",static_cast<unsigned long long>(kFarMostMs/1000));
+        farProbe.stage=0;farProbe.result=-1;
+        return;
+    }
+    if(farProbe.stage!=2 || ms<farProbe.due+kFarDugMs)return;
+    const sw::BlockKey k=sw::BlockOf(farProbe.ix,farProbe.iz);
+    std::uint32_t seq=0;
+    if(const std::vector<sw::Event>* evs=room.Table().EventsIn(k))
+        for(const sw::Event& e:*evs)if(std::fabs(e.x-farProbe.ix)<0.5 && std::fabs(e.z-farProbe.iz)<0.5)seq=e.seq;
+    const double after=edits->Sample(farProbe.ix,farProbe.iz);
+    std::uint16_t qAfter=0;
+    try { qAfter=BuiltAt(k,farProbe.ix,farProbe.iz); } catch(...) { qAfter=0; }
+    const bool inside=sw::InWindow(CurrentWindow(),k);
+    const bool ok=seq && after<=farProbe.before-0.5*farProbe.depth && qAfter && qAfter<farProbe.qBefore && !inside;
+    Log("SWFAR done ok=%d seq=%u x=%.2f z=%.2f key=(%d,%d) in_window=%d taken_at_x=%.1f depth=%.3f before=%.4f after=%.4f q_before=%u q_after=%u "
+        "late_ms=%llu",ok ? 1 : 0,seq,farProbe.ix,farProbe.iz,k.x,k.z,inside ? 1 : 0,farProbe.tookAt,farProbe.depth,farProbe.before,after,
+        static_cast<unsigned>(farProbe.qBefore),static_cast<unsigned>(qAfter),static_cast<unsigned long long>(ms-farProbe.due));
+    farProbe.stage=0;farProbe.result=ok ? 1 : -1;
 }
 // The living units (every side's: heli.cpp VisitLockPoints walks the lock points of every object not dead, the enemies, the
 // NPC soldiers and the vehicles): the block each stands on is wanted (kLive) and, once it has its slot, never recycled while
@@ -795,7 +943,7 @@ void AddHolds(std::vector<sw::Focus>& foci) noexcept {
 SRWLOCK requestLock=SRWLOCK_INIT;
 sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
-enum class Run : std::uint8_t { kIdle,kFill,kHold,kDrop,kJump,kFly,kPlace,kFind,kSettle };
+enum class Run : std::uint8_t { kIdle,kFill,kHold,kDrop,kJump,kFar,kFly,kPlace,kFind,kSettle };
 // A warp check: the soldier warped onto the window's block not laid nor wanted farthest from it (kJumps in turn), watched kJumpWatchMs:
 // its block live the tick after the warp (laid before the physics step), the soldier standing on the streamed surface and
 // never more than kJumpDrop m under where it was put.
@@ -956,9 +1104,10 @@ void Status() noexcept {
     const std::size_t queuedJobs=jobs.size();
     ReleaseSRWLockShared(&jobLock);
     Log("STREAMWORLD status: phase %d, origin (%.2f, %.2f, %.2f), %zu edits, last frame %.3f ms, %zu jobs queued, %zu retired images, "
-        "%u laid at once (%u before a physics step), %zu units' blocks, %zu holds, %u ticks over budget",
+        "%u laid at once (%u before a physics step), %zu units' blocks, %zu holds, %u ticks over budget; shells past the window: %u taken, "
+        "%u queued (%u refused, the queue full), %u dug, %zu due",
         static_cast<int>(phase),origin.x,origin.y,origin.z,edits->Count(),lastFrameMs,queuedJobs,retired.size(),syncLays,stepLays,lastUnits,
-        holds.size(),unmetTicks);
+        holds.size(),unmetTicks,farTaken,farQueued,farFull,farDug,farShells.Size());
     for(int s=0;s<sw::kPoolSlots;++s) {
         const Block& b=blocks[s];
         Log("STREAMWORLD slot %2d %s at (%d,%d) target (%d,%d) gen %u published %u moved %u",s,!b.resolved ? "unresolved" :
@@ -992,6 +1141,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             LiveAt(r.x,r.z) ? 1 : 0,before,sw::SurfaceY(*edits,origin.y,r.x,r.z));
         return;
     }
+    if(r.kind==sw::ProbeRequest::kFar){FarStart(r.dist,false);return;}
     if(probe.run!=Run::kIdle){Log("SWRUN refused: a run is going");return;}
     if(InSession()){Log("SWRUN refused: a session is on (the probe runs alone)");return;}
     // The track inside the move area (Lay grew it to the window; a script may have set it since): else every vehicle on it
@@ -1289,6 +1439,14 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     if(probe.run==Run::kJump) {
         JumpStep(foci,pinned);
         if(probe.run!=Run::kJump || !probe.jumps.empty())return;
+        // a shot past the window (SWFAR) before the flight
+        if(!FarStart(5000.0,true)){ProbeStop("the far shot could not start (see SWFAR)");return;}
+        probe.run=Run::kFar;
+        return;
+    }
+    if(probe.run==Run::kFar) {
+        if(farProbe.stage!=0)return;
+        if(farProbe.result<0){ProbeStop("the far shot failed (see SWFAR)");return;}
         // the flight: its memory counted from here (the drops' tank loaded by now)
         probe.run=Run::kFly;
         probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;
@@ -1675,6 +1833,7 @@ void LiveTick() noexcept {
         } else vehicleMotion=Motion{};
     }
     AddShells(foci);
+    FarStep();
     std::set<sw::BlockKey> held;   // the living units' blocks (pinned too for the plan, not for the latency lines)
     AddUnits(foci,held);
     AddCamera(foci);
@@ -1682,7 +1841,8 @@ void LiveTick() noexcept {
     for(const sw::Focus& f:extraFoci)foci.push_back(f);
     extraFoci.clear();
     if(probe.run==Run::kFly)FlyStep(foci,pinned);
-    else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop || probe.run==Run::kJump)HoldStep(foci,pinned);
+    else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop || probe.run==Run::kJump || probe.run==Run::kFar)
+        HoldStep(foci,pinned);
     else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
     // The plan over the active slots.
     std::vector<sw::Slot> slots;
@@ -1927,6 +2087,23 @@ void StreamWorldSawDevice(void* d) noexcept { if(d)device.store(d,std::memory_or
 
 bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order_acquire)==2; }
 
+void StreamWorldFarShells(bool dig) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    if(phase==Phase::kLive) {
+        std::vector<sw::FarShell> due;
+        try { due=farShells.TakeDue(GameMs()); } catch(...) { due.clear(); }
+        if(dig && OnlineHostOnly())for(const sw::FarShell& f:due) {
+            const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
+            if(seq)++farDug;
+            if(seq && (probe.run!=Run::kIdle || farProbe.stage || logs<kMostLogs)) {
+                if(probe.run==Run::kIdle && !farProbe.stage)++logs;
+                Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d far=1",seq,f.x,f.z,f.radius,f.depth,LiveAt(f.x,f.z) ? 1 : 0);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept {
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive) {
@@ -2102,6 +2279,7 @@ void ResetStreamWorld() noexcept {
     origin=sw::Origin{};
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();
+    farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;
     unmetTicks=0;unmetSaidAt=0;lastUnits=0;
     playerMotion=vehicleMotion=Motion{};
     activeSlots.clear();

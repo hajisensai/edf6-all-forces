@@ -4,7 +4,8 @@ EDF6_STREAMWORLD=1 (tools/make_streamworld.py: the big map, when installed, take
 this build's EDF6VehicleCrew.dll in, enters the empty test range in the background (tests/autopilot/drive.py run) and
 asks `probe streamworld racetrack ...`: a focus flies a racetrack inside the physics window (a jet's speed, 9 of the
 pool's slots: blocks are recycled every lap), digs craters half a lap ahead of itself, passes them again after their
-blocks were recycled, then a tank is parked by the first crater and left to settle. Once it logs `SWRUN done` (or stops)
+blocks were recycled, then a tank is parked by the first crater and left to settle. Before the flight a shell is lobbed
+5 km out, past the window (SWFAR): taken over, its crater must be in the edit table when it lands. Once it logs `SWRUN done` (or stops)
 the game is quit, everything put back, and tests/autopilot/streamworld_analyze.py prints the verdict.
 
   python tests/autopilot/streamworld_run.py [--dist 50000] [--speed 400] [--slots 9] [--digs 3] [--tow] [--mission range]
@@ -89,9 +90,9 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]} tow={o["tow"]}')
-    # the scene, the first ring, the memory's settling (at most 180 s, src/streamworld.cpp kMostSettleMs), the flight, the
-    # tank's 30 s to appear and 12 s to settle, with room to spare
-    seconds = 360 + o['dist'] // max(1, o['speed'])
+    # the scene, the first ring, the memory's settling (at most 180 s, src/streamworld.cpp kMostSettleMs), the far shot, the
+    # flight, the tank's 30 s to appear and 12 s to settle, with room to spare
+    seconds = 400 + o['dist'] // max(1, o['speed'])   # 40 s of it the far shot's (src/streamworld.cpp kFarMostMs)
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_run.log')
     rc = 1
     with gamelease.lease(game, 'streamworld_run.py ' + ' '.join(argv)):

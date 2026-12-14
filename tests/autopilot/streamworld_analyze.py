@@ -36,6 +36,9 @@ The run passes when:
   - warps (SWJUMP, before the flight): the soldier warped JUMPS times onto the window's farthest block not laid stands
     on it: the block live the tick after the warp (laid before the physics step), never more than 0.1 m under where it
     was put, on the ground and within 0.1 m of the streamed surface at the end (ok=1);
+  - a shell past the window (SWFAR, after the warps, before the flight): a shot lobbed 5 km out was taken over and its
+    crater is the host's event in the edit table at its landing point, the ground there lowered, the block's build there
+    too, the block outside the window (SWFAR done ok=1), no SWFAR fail;
   - towed (SWRUN mode tow=1: the player's soldier flown round the track, the foci the game's own): it reached the track's
     start (SWTOW at the start) and kept with the track point: its distance behind it (SWPROBE tow_lag) at most the track
     the probe advanced since the warp before last (lead: the position read may be that warp's) plus MOST_TOW_SLIP (p99),
@@ -260,6 +263,8 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     fly_mem = [m for m in mem if m.get('phase') in ('lap', 'flown') and _finite(m.get('grew')) and _finite(m.get('secs'))]
     every_drop = [x for x in (parse(r, 'SWDROP') for r in rows if 'SWDROP fail' not in r and 'SWDROP retry' not in r) if x]
     retries = [r[r.find('SWDROP'):] for r in rows if 'SWDROP retry' in r]
+    far = [x for x in (parse(r, 'SWFAR done') for r in rows) if x]
+    far_fails = [r[r.find('SWFAR'):] for r in rows if 'SWFAR fail' in r or 'SWFAR refused' in r]
     refs = [x for x in every_drop if x.get('ref') == 1]
     drops = [x for x in every_drop if x.get('ref') != 1]
     jumps = [x for x in (parse(r, 'SWJUMP') for r in rows) if x]
@@ -402,6 +407,14 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
         why.append(f'{len(before)} drops before the flight < {DROPS_BEFORE}')
     if len(lap_drops) < laps_flown:
         why.append(f'drops in {len(lap_drops)} laps of {laps_flown} flown')
+    why += [f'far shot: {f}' for f in far_fails]
+    if not far:
+        why.append('no shell past the window judged (SWFAR done)')
+    for x in far:
+        if x.get('ok') != 1:
+            why.append(f'the shell past the window: crater seq {x.get("seq")} at ({x.get("x")}, {x.get("z")}) block {x.get("key")} '
+                       f'in the window {x.get("in_window")}, ground {x.get("before")} -> {x.get("after")} (depth {x.get("depth")}), '
+                       f'its build {x.get("q_before")} -> {x.get("q_after")}')
     left = [x for x in late if x.get('left') == 1]
     late_ms = [x['ms'] for x in late if _finite(x.get('ms')) and x['ms'] >= 0]
     worst_late = max(late_ms, default=0.0)
@@ -418,7 +431,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             'settle_secs': hold.get('secs') if hold else math.nan, 'worst_lap_mb': worst_lap['grew'] if worst_lap else math.nan,
             'worst_lap': worst_lap.get('n') if worst_lap else None, 'worst_lap_pubs': worst_lap.get('pubs') if worst_lap else None,
             'worst_lap_pub_mb': worst_pub_mb, 'again_mean': again_mean, 'lap_median_mb': lap_median, 'rest_mb': rest_mb,
-            'step': step, 'retries': retries,
+            'step': step, 'retries': retries, 'far': far,
             'tow': tow, 'tow_lag': p99(lags), 'tow_slip': p99(slips), 'cam': max(cams, default=math.nan),
             'cam_over': max(cam_over, default=math.nan), 'worst_tick_ms': worst_tick,
             'first_pubs': firsts, 'again_pubs': again, 'pool': pool, 'drops': len(drops), 'jumps': len(jumps),
@@ -475,6 +488,9 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
         lines.append(f'rigid-body drops: {result["drops"]}, the ride height on the airfield {result["ride"]:.4f} m, at rest at most '
                      f'{result["drop_off"]:.4f} m off ride / cos(slope), the origin over the collision at most '
                      f'{result["seam"]:.4f} m off its gap over the height field')
+    for x in result.get('far', []):
+        lines.append(f'a shell past the window: taken at x={x.get("taken_at_x")}, crater seq {x.get("seq")} at ({x.get("x")}, '
+                     f'{x.get("z")}), ground {x.get("before")} -> {x.get("after")}, dug {x.get("late_ms")} ms after it landed')
     if result.get('jumps'):
         lines.append(f'warps: {result["jumps"]}, at most {result["jump_drop"]:.4f} m under where the soldier was put')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')

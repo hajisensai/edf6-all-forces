@@ -25,6 +25,10 @@ void StreamWorldSawDevice(void* device) noexcept;
 bool StreamWorldTakesBlasts() noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
 void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept;
+// The bursting shells taken over past the physics window (docs/streamworld-re.md §11.14) whose time to land has come: their
+// craters dug as the host's events (`dig`: terrain_destruct's tick, the room not refusing and this machine the host; else
+// dropped). Game thread.
+void StreamWorldFarShells(bool dig) noexcept;
 // The room's edit table (streamworld_net.h) on the terrain destruction's channel (TDIG kinds 6..13, terrain_destruct.cpp
 // routes them): false when the message is not one of the streamed ground's. Game thread.
 bool StreamWorldNetReceive(std::uint32_t peer,const void* bytes,std::size_t size) noexcept;
