@@ -372,5 +372,61 @@ class Shots(unittest.TestCase):
                                'built slot 1 (b_1@30): the shot line is b_1@-30'])
 
 
+class MapoHk(unittest.TestCase):
+    """map.mapo's +0x58 table (pylib/mapo_hk.py): the debris pieces' support points."""
+
+    def test_support_points_of_a_box(self) -> None:
+        import mapo_hk
+        lo, hi = np.array([-1.0, -2.0, -0.5]), np.array([3.0, 2.0, 0.5])
+        hull = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        pts, v = mapo_hk.support_points(hull, 0.01)
+        self.assertEqual(pts.shape, (6, 3))
+        self.assertAlmostEqual(pts[0, 0], -1.01)        # least x, pushed out along -x
+        self.assertAlmostEqual(pts[5, 2], 0.51)         # greatest z, pushed out along +z
+        self.assertAlmostEqual(v, 0.5 * float(np.linalg.norm(hi - lo + 0.02)), places=6)
+
+    def test_write_read(self) -> None:
+        import mapo_hk
+        pts, v = mapo_hk.support_points(np.array([[0, 0, 0], [1, 2, 3]]), 0.0)
+        data, tail = mapo_hk.child_bytes(pts, v)
+        mo = mapo_hk.write([('a_hk.hkt', [('a_hk1', 6, data, tail), ('a_hk2', 6, data, tail)]), ('b_hk.hkt', [])])
+        got = mapo_hk.read(mo)
+        self.assertEqual([(n, [k[0] for k in kids]) for n, kids in got], [('a_hk.hkt', ['a_hk1', 'a_hk2']), ('b_hk.hkt', [])])
+        self.assertTrue(np.allclose(got[0][1][1][1], pts))
+        self.assertEqual(got[0][1][0][2], (np.float32(v), np.float32(v)))
+        self.assertEqual(mapo_hk.read(mapo_hk.write([])), [])
+
+    @unittest.skipUnless(GAME, 'needs the game (a stock map with _hk debris)')
+    def test_stock_floats_are_the_runtime_ones(self) -> None:
+        # the stock exporter's floats are what 0x1317E0 computes from the box shape: half the support points' box
+        import struct
+        import bigmap
+        import edf41_maps
+        import hkfile
+        import map_underlay
+        import mapo_hk
+        read = edf41_maps.Archives(GAME).read
+        recs = {}
+        for name, kids in mapo_hk.read(bigmap.Marc.parse(read('NW_DANTI01.MAC')).get('map.mapo')):
+            for cname, _, fl in kids:
+                recs[(name.lower().rsplit('.', 1)[0], cname.lower())] = fl[0]
+        _, ci = map_underlay._cinfos(hkfile.read(bigmap.Marc.parse(read('NW_DANTI01.MAD')).get('collision.hkt')))
+        compared = 0
+        for j in range(ci.count):
+            nm = ci[j]['name'].string().lower()
+            shp = ci[j]['shape'].target
+            if '|' not in nm or shp.type.full_name != 'hknpBoxShape':
+                continue
+            want = recs.get((nm.split('.', 1)[0], nm.rsplit('|', 1)[1]))
+            if want is None:
+                continue
+            hull = shp.value['hull'].target
+            hv = np.frombuffer(b''.join(bytes(hull[k].raw) for k in range(hull.count)), np.float32).reshape(-1, 3)
+            _, v = mapo_hk.support_points(hv, struct.unpack('<f', bytes(shp.value['convexRadius'].raw))[0])
+            self.assertAlmostEqual(v, want, delta=1e-5 * max(1.0, want), msg=nm)
+            compared += 1
+        self.assertGreater(compared, 1000)
+
+
 if __name__ == '__main__':
     unittest.main()
