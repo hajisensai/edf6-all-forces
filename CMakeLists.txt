@@ -149,6 +149,9 @@ target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_prop
 # The origin shift probe, run only on the autopilot's `probe swshift` (src/streamworld_shift.cpp; the pure part
 # src/streamworld_shift_logic.h, tools/streamworld_shift_check.cpp; docs/streamworld-re.md §9.1).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_shift.cpp)
+# The streamed world's terrain blocks: the pool moved under the player, shaped by the base ground and the edit table
+# (src/streamworld.cpp; the pure part src/streamworld_logic.h, tools/streamworld_check.cpp; docs/streamworld-re.md §9.8).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
 target_sources(EDF6VehicleCrew PRIVATE src/plume_heat.cpp)
 # The Proteus rework (its own line too).

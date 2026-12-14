@@ -415,6 +415,19 @@ void Runtime() {
         jump=std::max(jump,std::hypot(x-px,z-pz));px=x;pz=z;
     }
     Check(jump<=1.0+1e-9,"the track has no jump");
+
+    // The probe's requests.
+    ProbeRequest q;
+    Check(ParseProbe("status",q,&why) && q.kind==ProbeRequest::kStatus,"probe status");
+    Check(ParseProbe(" dig 100.5 -2000",q,&why) && q.kind==ProbeRequest::kDig && q.x==100.5 && q.z==-2000.0 && q.radius==20.0 &&
+          q.depth==6.0,"probe dig with defaults");
+    Check(ParseProbe("dig 1 2 30 9",q,&why) && q.radius==30.0 && q.depth==9.0,"probe dig with radius and depth");
+    Check(!ParseProbe("dig 1",q,&why) && !ParseProbe("dig 1 2 0",q,&why) && !ParseProbe("dig 1 2 5 50",q,&why),"bad digs refused");
+    Check(ParseProbe("racetrack",q,&why) && q.kind==ProbeRequest::kTrack && q.dist==50000.0 && q.slots==9,"racetrack defaults");
+    Check(ParseProbe("racetrack dist=20000 speed=300 slots=12 digs=2 xh=1500",q,&why) && q.dist==20000.0 && q.speed==300.0 &&
+          q.slots==12 && q.digs==2 && q.xh==1500.0,"racetrack options");
+    Check(!ParseProbe("racetrack slots=40",q,&why) && !ParseProbe("racetrack fast=1",q,&why) && !ParseProbe("racetrack dist",q,&why) &&
+          !ParseProbe("status now",q,&why) && !ParseProbe("fly",q,&why) && !ParseProbe(nullptr,q,&why),"bad requests refused");
 }
 }  // namespace
 

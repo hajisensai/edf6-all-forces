@@ -23,6 +23,7 @@ void VehiclerStartTick() noexcept {}   // the Vehicler's start seat (vehicler_st
 void ZwVehicleGearTick() noexcept {}   // the Vehicler's V4..V9 gear (zw_vehicle_gear.cpp, not linked here)
 void TerrainDestructTick() noexcept {}   // terrain destruction (terrain_destruct.cpp, not linked here)
 void StreamWorldShiftTick() noexcept {}   // the origin shift probe (streamworld_shift.cpp, not linked here)
+void StreamWorldTick() noexcept {}   // the streamed world's blocks (streamworld.cpp, not linked here)
 void FlushLog() noexcept {}
 namespace modules {   // the reset pass is modules_load.cpp's (not linked here): a module taken off has nothing to reset
 ResetRun ResetModule(Id) noexcept { return {}; }

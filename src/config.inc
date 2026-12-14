@@ -418,6 +418,7 @@
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
+    bool streamWorld=true;          // a map with Mods/MAP/<name>.STREAM: its pool of terrain blocks moved under the player and shaped (streamworld.cpp)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
     int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
     bool plumeHeat=true;            // exhaust plumes heat what they strike by throttle and nozzle size (plume_heat.cpp): dust, glow, scorch, damage; read live
@@ -1041,6 +1042,7 @@
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
+    n.streamWorld=ReadBool(L"StreamWorld",n.streamWorld);
     n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
     n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
     n.plumeHeat=ReadBool(L"PlumeHeat",n.plumeHeat);

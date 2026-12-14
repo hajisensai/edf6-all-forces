@@ -18,10 +18,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -568,6 +570,70 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
     if(t<2.0*xh){*x=xh-t;*z=zh;return;}
     t-=2.0*xh;
     *x=-xh;*z=zh-t;
+}
+
+// The autopilot's `probe streamworld ...` (src/streamworld.cpp, tests/autopilot/streamworld_run.py):
+//   status                       the slot table, the ground under the player, the last frame's cost
+//   dig X Z [RADIUS] [DEPTH]     one edit event at world (X, Z) (default 20 m, 6 m)
+//   racetrack [dist=M] [speed=M/S] [alt=M] [xh=M] [zh=M] [r=M] [slots=N] [digs=N]
+//                                a focus flown round the rectangle |x| <= xh, |z| <= zh (local) for dist m at speed,
+//                                its radius r, the pool capped at `slots` (so blocks are recycled), `digs` events far
+//                                ahead of it on the track; then a tank parked on the first dig's block for 10 s.
+struct ProbeRequest {
+    enum Kind : int { kNone,kStatus,kDig,kTrack } kind=kNone;
+    double x=0,z=0,radius=20.0,depth=6.0;
+    double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
+    int slots=9,digs=3;
+};
+inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
+    const auto fail=[&](const char* w){ if(why)*why=w;return false; };
+    if(!args)return fail("no arguments");
+    while(*args==' ')++args;
+    ProbeRequest r;
+    const auto word=[&](const char* w) {
+        const std::size_t n=std::strlen(w);
+        if(std::strncmp(args,w,n)!=0 || (args[n]!=0 && args[n]!=' '))return false;
+        args+=n;return true;
+    };
+    const auto number=[&](double* v) {
+        while(*args==' ')++args;
+        if(!*args)return false;
+        char* end=nullptr;
+        const double d=std::strtod(args,&end);
+        if(end==args || !std::isfinite(d) || (*end!=0 && *end!=' '))return false;
+        *v=d;args=end;return true;
+    };
+    if(word("status"))r.kind=ProbeRequest::kStatus;
+    else if(word("dig")) {
+        r.kind=ProbeRequest::kDig;
+        if(!number(&r.x) || !number(&r.z))return fail("dig wants X Z [RADIUS] [DEPTH]");
+        if(number(&r.radius))number(&r.depth);
+        Event e;e.seq=1;e.x=r.x;e.z=r.z;e.radius=r.radius;e.depth=r.depth;
+        if(!ValidEvent(e))return fail("dig: not a valid event (radius 0..1000, depth 0..max(8, 2 radius))");
+    } else if(word("racetrack")) {
+        r.kind=ProbeRequest::kTrack;
+        for(;;) {
+            while(*args==' ')++args;
+            if(!*args)break;
+            const char* eq=std::strchr(args,'=');
+            if(!eq)return fail("racetrack options are key=value");
+            const std::string key(args,static_cast<std::size_t>(eq-args));
+            args=eq+1;
+            double v=0;
+            if(!number(&v))return fail("racetrack: a value is not a number");
+            if(key=="dist")r.dist=v;else if(key=="speed")r.speed=v;else if(key=="alt")r.alt=v;
+            else if(key=="xh")r.xh=v;else if(key=="zh")r.zh=v;else if(key=="r")r.r=v;
+            else if(key=="slots")r.slots=static_cast<int>(v);else if(key=="digs")r.digs=static_cast<int>(v);
+            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs)");
+        }
+        if(!(r.dist>0 && r.dist<=1e6) || !(r.speed>0 && r.speed<=2000) || !(r.alt>=0 && r.alt<=2000) || !(r.xh>=100) ||
+           !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8)
+            return fail("racetrack: a value out of range");
+    } else return fail("expected status, dig or racetrack");
+    while(*args==' ')++args;
+    if(*args)return fail("trailing words");
+    out=r;
+    return true;
 }
 
 }  // namespace crew::streamworld
