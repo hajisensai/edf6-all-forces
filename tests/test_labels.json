@@ -9172,6 +9172,13 @@
    ],
    "scripts": []
   },
+  "scene_pool": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "scope_crosshair": {
    "labels": [
     "plugin-air",
