@@ -32,13 +32,12 @@ import gamedir  # noqa: E402
 import hkfile  # noqa: E402
 import map_underlay  # noqa: E402
 import map_pack_index  # noqa: E402
+import mapo_hk  # noqa: E402
 import mdb  # noqa: E402
 
-HDR_INTS = 24
-HDR_BYTES = HDR_INTS * 4
-TABLE = 22                      # header int index of the hkt table (+0x58 offset, +0x5C count)
-POOL = 18                       # header ints 18 / 19: the string pool (offset, UTF-16 units)
-ITEM, CHILD, REC = 0xC, 0x14, 8
+# the +0x58 table's layout (pylib/mapo_hk.py: what the game does with it)
+HDR_INTS, HDR_BYTES, TABLE, POOL = mapo_hk.HDR_INTS, mapo_hk.HDR_BYTES, mapo_hk.TABLE, mapo_hk.POOL
+ITEM, CHILD, REC = mapo_hk.ITEM, mapo_hk.CHILD, mapo_hk.REC
 
 
 def _lod_key(name: str) -> str:
@@ -127,36 +126,8 @@ def build_mapo(donor_mapo: bytes, models: list[str]) -> bytes:
     entries = donor_table(donor_mapo, models)
     if not entries:
         raise ValueError(f'{models}: no entry in the donor mapo table')
-    hdr = list(struct.unpack_from(f'<{HDR_INTS}i', donor_mapo, 0))
-    for i in range(2, HDR_INTS):
-        hdr[i] = 0                                  # every table empty (the donor's own empty tables are 0, 0)
-    n = len(entries)
-    items_at = HDR_BYTES
-    kids_at = items_at + n * ITEM
-    nkids = sum(len(k) for _, k in entries)
-    blobs_at = kids_at + nkids * CHILD
-    pool_at = blobs_at + sum(c[1] * REC for _, k in entries for c in k)
-    pool = bytearray()
-    at: dict[str, int] = {}
-    for s in sorted({s for name, k in entries for s in [name, *[c[0] for c in k]]}):
-        at[s] = pool_at + len(pool)
-        pool += s.encode('utf-16le') + b'\0\0'
-    out = bytearray(pool_at) + pool
-    kid = kids_at
-    blob = blobs_at
-    for i, (name, kids) in enumerate(entries):
-        e = items_at + i * ITEM
-        struct.pack_into('<3i', out, e, at[name] - e, len(kids), kid - e)
-        for cname, cnt, data, tail in kids:
-            struct.pack_into('<3i', out, kid, at[cname] - kid, cnt, blob - (kid + 8))
-            out[kid + 0xC:kid + CHILD] = tail
-            out[blob:blob + len(data)] = data
-            kid += CHILD
-            blob += len(data)
-    hdr[TABLE], hdr[TABLE + 1] = items_at, n
-    hdr[POOL], hdr[POOL + 1] = pool_at, len(pool) // 2
-    struct.pack_into(f'<{HDR_INTS}i', out, 0, *hdr)
-    return bytes(out)
+    # every other table empty (the donor's own empty tables are 0, 0)
+    return mapo_hk.write(entries, list(struct.unpack_from(f'<{HDR_INTS}i', donor_mapo, 0)))
 
 
 def build_mac(raw: bytes, models: list[str], members: list[str] = ()) -> bytes:

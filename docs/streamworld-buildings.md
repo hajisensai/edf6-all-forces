@@ -16,27 +16,33 @@
 | LOD `<stem>_lod.mdb` | 同结构的简化版 | **从零生成**：只取外环并按 1 m 简化，去掉内院和裙边；坡顶压成平顶 |
 | 贴图（RAB 的 TEXTURE / HD-TEXTURE 目录） | 按名在**同一档案**内绑定 | **从零生成**：程序化外立面（office / apartment / house / old_eu / industrial 五种风格 × 3 种色调）、3 种屋顶、混凝土裙边，编码为 BC7；法线贴图与 rmo 用平贴 |
 | 主体碰撞 `<stem>.<stem>`（MAD collision.hkt） | 主体用 hknpCompressedMeshShape | **从零生成**：`hkcms_build` 写 compressed mesh（超过一个 section 时外面包一层 compound）。只有物理系统和库段借用 donor `IG_HEIGEN601.MAD`，与 `map_build.mad` 相同 |
-| MAC | 包里必须有 `map.mapo` | **从零生成**：只写空表的 mapo 头（`'MAPO', 0, 0…`，即 map_pack `_empty_mapo` 的结果） |
-| 碎块 `_hk.mdb` / `_hk.hkt`，以及 mapo +0x58 表 | 可破坏建筑基本都有 | **v1 不生成**，见下节 |
+| MAC | 包里必须有 `map.mapo` | **从零生成**：mapo 只有 +0x58 碎块表（`mapo_hk.write`），其余表为空 |
+| 碎块 `_hk.mdb` / `_hk.hkt`，以及 mapo +0x58 表 | 可破坏建筑基本都有 | **v2 从零生成**（`pylib/building_hk.py`），见下节；cinfo 模板借 donor 的第一个 `_hk` body |
 | IDX | — | `map_pack_index.entries` 生成，与 `tools/map_pack.py` 同一套 |
 
 所以除碰撞 donor 外全部从零生成，不必拿原版建筑当模板替换几何。donor 只是物理系统的外壳，各个 body 都是新写的。
 
-### 破坏：v1 不带碎块（与「预碎裂方案 B」的差异）
+### 破坏：v2 预碎裂碎块（方案 B 的数据一半）
 
-- 2026-12-08 定的是预碎裂方案 B：逐层连锁坍塌加粉尘。v1 **没有做到**，被毁时走原版「部件没有碎块数据」的路径。
-  - 原版本身就容忍悬空的 `_hk` 名：DANTI01 有 65 个部件的 `_hk.mdb` / `_hk.hkt` 在 RAB / MAD 里不存在（实）。
-  - 探针的 `StemNames` 也照写这两个名字。
-  - 被毁时的观感（整栋消失，或主模型当一块残骸）**未实机验证**（推）。
-- 为什么不在 v1 生成碎块：
-  - 原版里，有 `_hk.hkt` body 的建筑 100% 都有 mapo +0x58 表项（实，统计），说明这张表很可能必需。
-  - 表项每块的结构是：名字、6 条 8 字节记录（4 个 half）、2 个相同的 float（约等于盒半对角线）。语义没有解完；加载器 `0x18C5E0` 的消费方也没追完。
-  - 照猫画虎写出来，一旦实机出错就无从查起。
-- v2 的预碎裂路线（与方案 B 一致）：
-  - `_hk.mdb`：每块一根 kind 2 bone 加一个 object（原版就是这样，实）。
-  - `_hk.hkt`：每块一个 Box / Convex body，`hkshape.build_hull` 已能写凸包。
-  - 按楼层水平切片，再按开间竖切。
-  - +0x58 表项：先逆向 `0x18C5E0` 和它的消费方，再生成。
+- 2026-12-08 定的是预碎裂方案 B：逐层连锁坍塌加粉尘。v2 生成原版破坏路径要的全部碎块数据；楼被毁时由原版 CrashModel 按这些块散开（docs/building-collapse-re.md §1、§6.5）。v1（没有 `_hk`）在实机上是整栋消失、不留碎块（2026-12-14 拍照局 `runtime_parts=0`）。
+- 切法（`building_hk.pieces`）：
+  - 竖向按楼层切成层板（起步 1 层一板），横向在楼的矩形坐标系里按约 5 m 的网格切；一块 = 一格内的足迹（内院保留）× 一块层板。
+  - 每栋最多 24 块（原版 CrashModel 的负载预算是每档 260–300，见 building-collapse-re §2.2）。超了先把格子放大 1.5 倍，格子数不多于层板数时改为合并楼层。
+  - 足迹先耳切成三角形，再逐个三角形对网格线做 Sutherland–Hodgman 裁剪；交点按端点排序后计算，共享边两侧得到逐位相同的点，块内部的边因此成对抵消，只剩外墙和切面。
+  - 外墙贴立面，切面、层板上下面贴混凝土（`base`），最顶一板的顶面贴屋顶。坡屋顶不进碎块（碎块到檐口为止），未做。
+- 文件（形态照 NW_KOUSOUBLD601 `ksm_ym_parkbridge01_hk` 实读）：
+  - `<stem>_hk.mdb`：根 bone `<stem>_hk`（kind 0、不 bounded），每块一根 kind 2 bounded bone `<stem>_hkNNN`（local / inv_bind 为单位阵）；只有 1 个 object，挂在第 1 块的 bone 上并以它命名，每种材质一个 mesh；顶点在模型空间，用 BLENDINDICES 第 0 列蒙皮到所属块。块 bone 的 half / centre 是该块顶点的包围盒，第 1 块的是整个网格的（原版同样如此）。
+  - `<stem>_hk.hkt`：每块一个 body `<stem>_hk.<stem>_hk_col|<stem>_hkNNN`，位置是该块包围盒中心，无旋转；形状是包围盒 8 角点的 hknpConvexShape（凸半径 0.01 m，`hkshape.write_convex`，带质量属性）。cinfo 从 donor IG_HEIGEN601 的第一个 `_hk` body 复制（motionType 0、mass 0、dragProperties、速度 w 等），没有 palette 命名变体（原版 `_hk` body 也没有）。
+  - mapo +0x58：每个 `<stem>_hk.hkt` 一项，每块一个子项（名字是 `|` 之后的部分小写），点和 float 用 `mapo_hk.support_points` 算，即运行时自己会算出的值；这张表只是缓存。
+- bone 按名字绑到 body：bone 名与 body 名 `|` 之后的部分逐字相同。
+- 物件表 v2 的模型行加 `hk_mdb` / `hk_hkt`，`tools/streamworld_props_buildings.py` 把这对名字写进 props 模板的部件（`P_HK_MDB` / `P_HK_HKT`），旧表（v1）拒收。
+- 体积（2026-12-15 实跑，`--far`，地面取自 hires 包）：
+  - 样例 3 栋（47 块）：0.41 → 0.44 MB（MAD +17 KB、RAB +10 KB、MAC +6 KB）。
+  - 布拉格：无归并 35.8 → 85.5 MB，`--merge 1.0` 33.2 → 77.5 MB；荣：无归并 37.6 → 101.3 MB，`--merge 1.0` 33.6 → 87.9 MB。最大的包 23–34 MB，仍在 50 MB 切包线以下。
+  - 大头是 `_hk.mdb`（布拉格 m1_m1 包：主模型 6.1 MB、LOD 2.6 MB、碎块 19.3 MB，未压缩）：每块都有自己的顶 / 底面和墙面。首版逐三角形出顶面、每块一个形状时是 137 MB，改成每格重新串环耳切、相同凸包共用形状后降到上面的数。再要省就降 `MOST_PIECES`（24）。
+- 还没做（实机才能定）：
+  - 「逐层连锁坍塌」：现在一栋生成楼是**一个部件**，被毁时原版一次把全部碎块交给 CrashModel。插件的部件 → 连通组 → 逐层倒塌管线（`building_structure_runtime`）按部件工作，要让它接管，就得把每层做成一个部件（mapo 多部件记录 + DSTR 数据），这要改流式物件的模板契约，未做。
+  - 碎块的材质号沿用 donor 岩石碎块的值，落地音效 / 火花是否合适未验证。
 
 ## 2. 数据
 
@@ -67,8 +73,16 @@
 
 - 以最小面积外接矩形定朝向（角度落在 ±45° 内），局部坐标量化到 0.25 m。
 - 正矩形的边长量化到 0.5 m。
-- 环从字典序最小的顶点起算。这样，平移、旋转后的同一轮廓得到同一个 Shape（测试里核对过）。
+- 环从字典序最小的顶点起算；再在四个直角转向里取环最小的那个（yaw 相应加 90° 的倍数）。这样，平移、旋转后的同一轮廓得到同一个 Shape（测试里核对过）。
 - 模型键 = (环, 墙高 0.5 m, 屋顶, 屋顶高, 风格, 色调, 裙边)。在包内相同 Shape 共用一个模型。
+
+### 归并量化（`--merge M`，默认关）
+
+- 环顶点与矩形边长按 M m 量化，矩形边最少 2 m。
+- 无洞、≤ 8 角、与其外接矩形双向 Hausdorff ≤ 1 m 的轮廓直接装成矩形。
+- 墙高取整层（3.2 m），屋顶高按 1 m，裙边取 4 / 12 / 24 m 三档（裙边在地下，加深不多出三角形）。
+- 色调改由环决定，使相同轮廓只出一个模型。
+- 视觉误差由 `placement_error` 逐栋统计：外轮廓 Hausdorff（每 0.5 m 采样）、面积相对差、墙高差。build 会打印这三项。
 
 ### 网格
 
@@ -91,15 +105,36 @@
   - 每个包带齐自己用到的贴图（贴图只在同一个 RAB 内绑定），模型名与贴图名都加包前缀（`bd_<地点>_<cx>_<cz>_NNNN`）。原因是同一个名字若出现在两个包的索引里，会归先读到的那个。
   - stem 长度 < 40，满足探针的 kStemMax − 8。
 
-### 物件表 `<site>.buildings.json`（v1）
+### 物件表 `<site>.buildings.json`（v2）
 
-- 字段：`format`、`version`、`data_version`、`site`、`frame`、`block_m` = 1024、`packs`、`models`（pack / mdb / lod / hkt / 尺寸 / 屋顶 / 风格）。
+- 字段：`format`、`version`、`data_version`、`site`、`frame`、`block_m` = 1024、`packs`、`models`（pack / mdb / lod / hkt / hk_mdb / hk_hkt / 尺寸 / 屋顶 / 风格）。v2 加了 `hk_mdb` / `hk_hkt`。
 - 物件按块存：`blocks[{cx, cz, objects[{id, model, pack, pos, yaw_deg, durability, source}]}]`。
 - `id` 按 §3.6 计算：FNV-1a64(数据版本, cx, cz, 块内序号)。
 - 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = 东，y = 上，z = −北；yaw 从上方看逆时针，对应右手 R_y。
   - 与原版记录一致（实，静态）：mapb 记录 +0x10 / +0x14 / +0x18 是三个 float 角度（不是 int），`0x1169B0`（0x116B63..0x116C4D）各乘 π/180 后合成矩阵；x、z 为 0 时行向量为 (cos, 0, −sin)、(0, 1, 0)、(sin, 0, cos)，即 yaw 把 +x 转向 −z。所以 `yaw_deg` 直接写进记录 +0x14，工厂矩阵用同一式子（`streamworld_objects_logic.h` `PlaceMatrix`）。
   - 渲染与碰撞是否真按这个落地，由 §4.1 的定向截图在实机判定。
-- 另一个子代理在定义正式的「站点物件表」格式；格式出来后在 `Generator.build` 末尾转换，或改写 `table` 即可。
+- 正式的站点物件表是 SWPR（`docs/streamworld-props.md`），由 `tools/streamworld_props_buildings.py` 从本 JSON 转换。
+
+### 远景组（`--far`，SWPR v3 `far`，`pylib/building_far.py`）
+
+- 分组：
+  - 每个 1024 m 流式块内按 160 m 网格分组，组不跨块。
+  - 成员 > 64 或成员足迹包围盒对角线 > 300 m 时，沿较长方向在中位数处对半切，直到满足为止。单栋楼自成一组，不论多大。
+  - 每栋楼正好属于一组。
+- 组位置：x、z 取成员位置的形心；y 取该点的站点地形高（hires），没有地形时取成员最低的 y。`yaw_deg` 为 0。
+- 合并低模：每组一个 `.mdb`，坐标系就是组的坐标系。
+  - 每栋取 LOD 网格（外环简化、无洞、无裙边），按自己的 yaw 转过去，平移到「楼位置 − 组位置」处，底边顶点再下移 2 m。
+  - 网格按贴图合成一个部件；单个 bone、单个 object。
+  - 不出碰撞，不出 `_lod`。
+- 命名与共用：
+  - 每个块单独一个包 `EDF6BLD_<地点>_far_<cx>_<cz>`，低模名为 `<包前缀>_fNNN`，不会与楼的模型重名。
+  - 同块内成员形状、相对位置与 yaw 都相同（1 cm / 0.01°）的组共用一个低模。
+- JSON：
+  - `models` 里每个低模一条：`{pack, mdb, lod: "", hkt: ""}`。
+  - 顶层 `far[{id, model, pos, yaw_deg, members[对象 id]}]`。组 id = `stable_id(cx, cz, 0x40000000 + 块内组序号)`，与物件 id 不重。
+- `validate` 另外检查：
+  - 每个成员都是物件，所有成员在同一块内，一个物件最多属于一组；
+  - 组的模型不是任何楼的模型，它的 mdb 在自己的包里，且没有 lod / hkt。
 
 ## 4. 离线验证（`validate`，测试与 build 都会跑）
 
@@ -107,24 +142,32 @@
 - 用 `map_resources.unresolved_resources(MAC, 各包 RAB 名并集, 各包碰撞组并集)` 检查，必须为空。
 - LOD 另查，因为 `needs` 不管 +0x28 字段，而 Preload 会查它，查不到就崩。
 - 每个名字只能出现在一个包的 IDX 里，并且正好是物件表里那个物件所属的包。
-- 回读：每个 mdb 读回（1 bone、1 object），贴图都在本包的 RAB 里；每个 MAD body 读回，形状是 compressed mesh 或其 compound。
+- 回读：每个 mdb 读回（1 bone、1 object），贴图都在本包的 RAB 里；每个 MAD body 读回，形状是 compressed mesh 或其 compound，`_hk` body 是凸包。
+- 碎块（`building_hk.problems`）：`_hk.mdb` 是 kind 0 根加 kind 2 块、一个 object 挂第 1 块、每块都有顶点；`_hk.hkt` 的 body 与 bone 一一同名同序；mapo +0x58 项的子项就是这些块（小写）。
 - 测试额外覆盖：
   - 把包删掉一个，必须报 unresolved。
   - 耳切面积守恒；内院墙的法线朝向院内。
   - mdb 写出后读回，再写一次，字节一致。
 
+### 4.0 贴图亮度
+
+贴图 = 调色板 × `ALBEDO_GAIN`（0.62），落在原版楼的反照率范围内（NW_DANTI01 楼体网格：屋顶 70–87，墙 53–147）。游戏的太阳把朝上的面提亮约 2.2 倍（IG_HEIGEN601 地形色图均值 (32, 30, 19)，同机位照片里是 (70, 67, 43)），第一次实跑平屋顶 127 拍成一整块 255、墙 183 拍到 250 且一半像素饱和。乘 0.62 后平屋顶 78（估计亮约 172，不饱和），最亮的墙 138。
+
 ### 4.1 实机定向截图（`--row` / `--shots`）
 
 - 探针请求 `row=stem@yaw,... shot=1`：模型 b 换成一排包内模型，各转自己的 yaw，沿世界 +x 间隔 70 m 摆在玩家前方 d 米处；记录 +0x14 与工厂矩阵同为该 yaw。
-- 模型 b 第一轮、三个时刻各做一批：放置前（empty）、放置并校验后（built）、0 号楼被炸后（damaged，只拍 0 号）。每个槽位：
+- 模型 b 第一轮、三个时刻各做一批：建 Preload 之前（empty；建好的 Preload 已经在槽位上画出模型，放置只是加碰撞，2026-12-14 第一次实跑在 Preload 建好后拍 empty，empty 和 built 两张都有楼）、放置并校验后（built）、0 号楼被炸后（damaged，只拍 0 号）。每个槽位：
   - 测绘：以放置点为中心 55 m × 55 m、1 m 一格向下打射线，每格记一个字符（命中高度取整，`.` 为未命中），每行一条 `SWOBJ tag=survey` 日志。
-  - 拍照：摄像机（`CamcorderScript`，不论 ini 的 Camera）放在放置点南 50 m、上 70 m，看向放置点上方 6 m；屏幕右方即世界 +x。停 1.5 s 后整屏拍一张（camcorder 的 Present 截帧），`SWOBJ tag=shot` 记下 yaw、位置和当时的 view-projection，紧随其后的 `CAMERA photo <路径>` 是这张图。
+  - 拍照：摄像机（`CamcorderScript`，不论 ini 的 Camera）放在放置点南 50 m、上 70 m，看向放置点上方 6 m；屏幕右方即世界 +x。停 1.5 s 后整屏拍一张（camcorder 的 Present 截帧），`SWOBJ tag=shot` 记下 yaw、位置、eye / look 和这一帧实际画出的 view-projection（`LastShownViewProj`：摄像机接管视角时 `LastViewProj` 仍是游戏自己的相机，第一次实跑记成了玩家相机的、四槽相同的过期矩阵），紧随其后的 `CAMERA photo <路径>` 是这张图。
 - 判定（`pylib/building_shots.py`）：把模型局部系的 8 种转 / 翻（正方形二面体群）各配上 ±yaw，按 hkt 三角形算出每种假设在测绘网格上覆盖的格子、在照片上投影出的轮廓：
-  - 碰撞：覆盖格（> 1.5 m）与射线命中格的 IoU；
-  - 渲染：投影轮廓与「built 相对 empty 变了的像素」的 IoU（只在各假设轮廓的并集内比，天空和 HUD 不算）。
+  - 碰撞：覆盖格（> 1.5 m）与射线命中格的 IoU。命中高度减去同槽 empty 测绘的高度（地面起伏不算楼：第一次实跑 0 号槽西侧坡地高 3 m，被算进楼里，IoU 0.679，炸后也被当成「残留 122 格、3 m」）；假设的墙面恰好落在射线上的格子（±5 cm 内占用不一致）不计，那里命中与否只取决于凸半径。
+  - 渲染：投影轮廓与「built 相对 empty 变了的像素」的 IoU（只在各假设轮廓的并集内比，天空和 HUD 不算）。先核对日志里的 view-projection 就是这次拍照的视角（反算出的 eye 与记录的 eye 差 ≤ 0.5 m、中心视线与 eye→look 夹角 ≤ 1°），不符判 `bad_view`，不拿错的视角去比。
   - 期望假设（恒等 / +yaw）得分最高且领先 ≥ 0.05 判 `ok`；对称模型自己的转 / 翻在 0.01 内算并列。否则报出胜出的假设。
   - 样例排法里 L 形楼不对称，yaw 0 时 24 m 长边沿 +x、缺口在东北；第 4 座是同一 L 形转 90°，长边应沿 −z（北）。双坡顶 30° 区分 yaw 的正负号。
 - 被炸后：`tag=damaged` 行加上 0 号楼的射线（`ray_down0` / `ray_across0`）与本轮自有碰撞体数；判定报告给出炸前 / 炸后的占用格数、最高点和变化像素数。
+- 2026-12-14 第一次实跑的另外两处现象（实，读该轮日志与照片）：
+  - 0 号楼炸后原地「红色发亮的团」：探针的爆炸 `edf41c::Blast`（GrenadeBullet01 的火球、震屏、焦痕贴花和光）留下的原版焦痕贴花，刚炸时发红，冷却后变黑（同图别处有黑色旧痕）。不是占位物。楼整栋消失、没有碎块，是因为 v1 的包没有 `_hk`（`runtime_parts=0`），v2 已补（§1）。
+  - 最差帧 1716 ms 出现在 `tag=begin round=0` 行：那一行统计的是任务载入后的头几帧（start → ready 之间，waited 3157 ms），在开包和截图之前。开包那段 `open_us=288950`，帧最差 ≤ 172 ms；截图 / 放置阶段最差 223 ms（verify 行）。现在 `tag=ready` 行单列 `load_frame_ms_max` 并清零，载入期不再算进探针各段的 cost。
 - 输出：照片从游戏的 `Captures` 移到 `--shots` 目录，`judged-<槽>-<stem>.png` 叠画期望轮廓（绿）与最佳其他假设（红），`report.json`，`swobj.log`。
 
 ## 5. 样例统计（2 km × 2 km，地面高度取自 hires 包）
@@ -135,6 +178,29 @@
 | sakae（PLATEAU） | 4777（另有 2 个被拒） | 4768 | 4773 | 4 | 32.6 MB（最大 11.1 MB） | 80 MB（最大包 27 MB） | 13.5 万 |
 
 - 真实轮廓几乎不重复，实例复用只有约 0.2%。把 400 m² 以下的近矩形也装成盒子试过，也只省了约 0.4%，因此没有采用：不为复用牺牲轮廓。
+
+### 5.1 远景组与归并量化（`--far`，地面同上；2026-12-14 实跑）
+
+| 站点 / 量化 | 模型（各包之和） | 包合计 | 常驻 | 外轮廓误差 p50 / p95 / max | 面积差 p95 | 墙高差 p95 / max | 远景组 / 低模 / 远景包 |
+|---|---|---|---|---|---|---|---|
+| prague 默认 | 2726 | 35.8 MB | 94 MB | 0.13 / 0.17 / 0.85 m | 2.9 % | 0 / 0 m | 172 / 172 / 5.4 MB |
+| prague `--merge 0.5` | 2692（−1.2 %） | 34.9 MB | 92 MB | 0.27 / 0.64 / 1.34 m | 7.0 % | 1.2 / 1.6 m | 172 / 172 / 5.3 MB |
+| prague `--merge 1` | 2645（−3.0 %） | 33.2 MB | 88 MB | 0.53 / 0.72 / 4.24 m | 11.2 % | 1.2 / 1.6 m | 173 / 173 / 5.3 MB |
+| sakae 默认 | 4771 | 37.6 MB | 98 MB | 0.12 / 0.17 / 2.67 m | 5.3 % | 0.2 / 0.25 m | 164 / 164 / 5.1 MB |
+| sakae `--merge 0.5` | 4546（−4.7 %） | 36.1 MB | 94 MB | 0.16 / 0.52 / 1.64 m | 7.1 % | 1.5 / 1.6 m | 164 / 164 / 5.0 MB |
+| sakae `--merge 1` | 4167（−12.7 %） | 33.6 MB | 88 MB | 0.28 / 0.66 / 3.30 m | 13.5 % | 1.5 / 1.6 m | 164 / 164 / 5.0 MB |
+
+- 「包合计」含远景包。远景组：最多 61 / 64 栋，对角线最大 299.9 / 274.1 m，没有超过 300 m 的组。
+- 归并的收益小。1 m 档下，按 Shape 字段逐个去掉再数不同模型数：
+  - 布拉格（2730 栋，2624 种）：去掉环只剩 314 种；去掉高度、裙边、色调、屋顶中的任何一项，只少 0–45 种。环单独就有 2469 种（90 %）。复用的瓶颈是轮廓本身。
+  - 荣（4777 栋，4081 种）：去掉环只剩 592 种；去掉高度少 739 种，去掉裙边少 496 种。环单独有 2239 种（47 %，日本小楼多为矩形）。
+  - 所以裙边改成三档（4 / 12 / 24 m）：荣 1 m 档从 4431 降到 4167。高度已经按整层，再粗就会差出一层。
+- 再往上走只能「把轮廓换成原型」，误差会到米级，所以默认不开 `--merge`。远景开销由 far 组解决：每块约 40–50 个低模、约 1.3 MB。
+- 量化后的模型数只在同一个包内共用。按块分包，跨块的相同模型各存一份（荣 1 m 档：不同形状 3649，各包之和 4167）。
+- 转换器（`tools/streamworld_props_buildings.py`，SWPR v3）跑通四份输出，capacity 无超宽组，也没有不属于任何组的楼：
+  - 布拉格默认：2898 个模板（2726 栋楼的 + 172 个远景），2730 个 prop，4 块，172 组，`.PROPS` 10.5 MB；
+  - 荣默认：4935 个模板，4777 个 prop，4 块，164 组，17.8 MB；
+  - `--merge 1`：布拉格 2818 个模板 / 173 组，荣 4331 个模板 / 164 组。
 - 每个流式块（1 km²）约 10 MB、约 25 MB 常驻，按 17 ms/MB 估算开包 ≈ 0.2 s（推）。
 - 常驻量里没有算引擎为每个物件建的 Havok body 和 render 实例（推：每个物件还会再多出一些）。
 
@@ -144,6 +210,8 @@
 python -I tools/worldmap_buildings.py fetch osm prague          # 或 fetch plateau sakae
 python -I tools/worldmap_buildings.py build prague --source osm --hires D:\APP\edf6-models\worldmap\hires\EDF6VehicleCrew.worldhires.bin --out DIR --preview DIR
 python -I tools/worldmap_buildings.py sample --out DIR          # 内置 3 座楼的单包 EDF6BLDPK_SAMPLE
+python -I tools/worldmap_buildings.py build sakae --source plateau --hires ... --far [--merge 1] --out DIR   # 带远景组（§3）、可选归并量化
+python tools/streamworld_props_buildings.py --json DIR/sakae.buildings.json --map BLD_SAKAE --out PROPS_DIR   # 转 SWPR v3 并打印 capacity
 python tests/autopilot/streamworld_objects_run.py --b edf6bldpk_sample_0002 --pack-dir DIR --n 3   # 实机：探针放 3 栋生成楼
 python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --shots OUT --cycles 0   # 实机：定向截图（§4.1）
 ```
@@ -151,7 +219,7 @@ python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --
 ## 7. 未解决项
 
 1. 实机已跑通挂载、查名、建出、炸毁、拆除、关包（样例包第一次实机）。首轮 `ray_down=0` 是探针只在放置原点打竖直射线，而 L 形与内院楼的原点落在缺口 / 内院里（离线读回 MAD：屋顶三角形在、朝上、绕序同原版），已改探针。轴向与 yaw 的渲染 / 碰撞落地待 §4.1 的定向截图跑一次。
-2. 碎块与 mapo +0x58 表（v2，见 §1）。
+2. 碎块已生成（v2，§1）；逐层连锁坍塌要把每层做成部件，未做（§1「还没做」）。
 3. 非矩形轮廓一律平顶。布拉格老城多为坡顶，要做直骨架（straight skeleton）屋顶。
 4. 运行时还没有读物件表的代码。现在的探针只能把同一个 stem 放 N 份，还不能按表放置。
 5. 贴图只有一个开间 × 一层的平铺，底层没有店面，屋顶没有设备。

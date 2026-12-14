@@ -2,8 +2,8 @@
 (pylib/streamworld_props.py, docs/streamworld-props.md §6), so the props runtime places them.
 
   templates  one per (model, durability): def `<stem>.mosb`, one part naming `<stem>.mdb` (model + collision key
-             `<stem>.hkt`) and `<stem>_lod.mdb`, no `_hk` pieces and no `_gr` ground (the generator makes none: a
-             destroyed building leaves nothing); the def type, SGO, record and the part's other fields are the DONOR's
+             `<stem>.hkt`), `<stem>_lod.mdb` and the debris pair `<stem>_hk.mdb` / `<stem>_hk.hkt` (pylib/building_hk.py:
+             what the stock destruction breaks the building into), no `_gr` ground (the generator makes none); the def type, SGO, record and the part's other fields are the DONOR's
              (the first `.mosb` record of DONOR_MAP with one part and no links: the stream objects' rule,
              src/streamworld_objects.cpp ReadStockModel); the hull the model's `size` box (origin at the footprint's
              centre on the ground: x +-w/2, z +-d/2, y 0..h);
@@ -34,6 +34,7 @@ import map_pack_index  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 
 FORMAT = 'EDF6 building objects'
+VERSION = 2                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair
 DONOR_MAP = 'NW_KITAGUNICITY'
 WIDE_GROUP_M = 300.0     # a far group wider than this hands over to its singles late (printed by capacity)
 
@@ -73,6 +74,8 @@ def _hull(size) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
 def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], list[swp.Prop], list[swp.Far]]:
     if table.get('format') != FORMAT:
         raise ValueError(f'not a buildings table: format {table.get("format")!r}')
+    if table.get('version') != VERSION:
+        raise ValueError(f'buildings table version {table.get("version")!r}, not {VERSION}: generate it again')
     if table.get('block_m') != swp.BLOCK:
         raise ValueError(f'block_m {table.get("block_m")} is not the props table\'s {swp.BLOCK}')
     base = donor_t.parts[0]
@@ -84,12 +87,15 @@ def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], lis
         for o in blk['objects']:
             stem, dur = o['model'], float(o['durability'])
             m = models[stem]
-            if m['mdb'] != f'{stem}.mdb' or m['lod'] != f'{stem}_lod.mdb' or m['hkt'] != f'{stem}.hkt':
-                raise ValueError(f'model {stem}: names {m["mdb"]}, {m["lod"]}, {m["hkt"]} are not the stem\'s')
+            if (m['mdb'] != f'{stem}.mdb' or m['lod'] != f'{stem}_lod.mdb' or m['hkt'] != f'{stem}.hkt'
+                    or m['hk_mdb'] != f'{stem}_hk.mdb' or m['hk_hkt'] != f'{stem}_hk.hkt'):
+                raise ValueError(f'model {stem}: names {m["mdb"]}, {m["lod"]}, {m["hkt"]}, {m["hk_mdb"]}, {m["hk_hkt"]} '
+                                 'are not the stem\'s')
             key = (stem, dur)
             if key not in index:
                 names = [''] * 6
                 names[swp.P_HKT], names[swp.P_MDB], names[swp.P_LOD1] = m['hkt'], m['mdb'], m['lod']
+                names[swp.P_HK_MDB], names[swp.P_HK_HKT] = m['hk_mdb'], m['hk_hkt']
                 part = swp.Part(**{**base.__dict__, 'names': tuple(names)})
                 name = stem if not any(k[0] == stem for k in index) else f'{stem}.d{len(index)}'
                 index[key] = len(templates)
@@ -115,7 +121,8 @@ def _far_groups(table: dict, base: swp.Part, donor_t: swp.Template, templates: l
         m = models[stem]
         if stem in building_stems:
             raise ValueError(f'far model {stem} is also a building\'s model')
-        if m['mdb'] != f'{stem}.mdb' or m.get('hkt') or m.get('lod', '') not in ('', f'{stem}_lod.mdb'):
+        if (m['mdb'] != f'{stem}.mdb' or m.get('hkt') or m.get('hk_mdb') or m.get('hk_hkt')
+                or m.get('lod', '') not in ('', f'{stem}_lod.mdb')):
             raise ValueError(f'far model {stem}: names {m["mdb"]}, {m.get("lod")}, hkt {m.get("hkt")!r} (no collision)')
         if stem not in far_tpl:
             names = [''] * 6

@@ -5,9 +5,13 @@ screen's right world +x) once empty, once built and (building 0) once hit. This 
 slot, which way the game put the model: every turn / mirror of the model's local frame (the dihedral group of the square
 times the yaw's sign) is laid out the way it would land, and scored against
 
-  * the survey (collision): the cells a ray found over 1.5 m against the cells the hypothesis covers (IoU);
+  * the survey (collision): the cells a ray found over 1.5 m above the empty survey's (the ground: a slot on a slope
+    is not a building) against the cells the hypothesis covers (IoU); a cell on a wall's plane (the hypothesis covers
+    it, or not, EDGE_M aside) is left out: a ray there hits or misses by the convex radius;
   * the photos (render): the pixels the built photo changed from the empty one against the hypothesis's silhouette
-    projected through the logged view-projection (IoU).
+    projected through the logged view-projection (IoU), once that view is the shot's (its eye and look: VIEW_EYE_M,
+    VIEW_DIR_DEG; 2026-12-14 the logged view was the game's own camera, stale under the camcorder, and every slot
+    judged nothing).
 
 The expected frame (pylib/building_gen.py): local (x, z) turned by R_y(yaw) as rows (cos, 0, -sin), (sin, 0, cos), i.e.
 world = (c x + s z, -s x + c z) (0x1169B0's record rotation). Verdict `ok`: that hypothesis scores best on every slot by
@@ -27,6 +31,9 @@ OCCUPIED_M = 1.5       # a survey cell over this is a building (the ground and i
 DIFF_LEVEL = 40        # a pixel changed: its largest channel difference over this (0..255)
 MARGIN = 0.05          # the expected hypothesis must beat the next best by this much IoU
 TIE = 0.01             # hypotheses this close to the best tie with it (a symmetric model's own turns)
+EDGE_M = 0.05          # a survey cell this close to the hypothesis's wall (either way) is not counted
+VIEW_EYE_M = 0.5       # the logged view-projection's eye this close to the shot's eye ...
+VIEW_DIR_DEG = 1.0     # ... and its look this close to the shot's: the view is the shot's
 DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
 # The dihedral group of the square on local (x, z): name -> 2x2 acting on column vectors (x, z).
@@ -112,6 +119,8 @@ class Shot:
     vp: np.ndarray | None
     photo: str | None = None
     size: tuple[int, int] | None = None
+    eye: tuple[float, float, float] | None = None
+    look: tuple[float, float, float] | None = None
 
 
 _KV = re.compile(r'(\w+)=(\([^)]*\)|\S+)')
@@ -144,7 +153,8 @@ def parse(rows: list[str]) -> tuple[dict[tuple[str, int], Survey], list[Shot]]:
         elif 'SWOBJ tag=shot ' in row:
             f = _fields(row[row.index('SWOBJ'):])
             vp = None if f['vp'] == 'none' else np.array([float(x) for x in f['vp'].split(',')], np.float64).reshape(4, 4)
-            s = Shot(f['label'], int(f['slot']), f['stem'], float(f['yaw']), _vec(f['pos']), vp)
+            s = Shot(f['label'], int(f['slot']), f['stem'], float(f['yaw']), _vec(f['pos']), vp,
+                     eye=_vec(f['eye']) if 'eye' in f else None, look=_vec(f['look']) if 'look' in f else None)
             shots.append(s)
             waiting.append(s)
         else:
@@ -178,35 +188,64 @@ def triangles_from_pack(folder: str) -> dict[str, np.ndarray]:
 
 
 # ------------------------------------------------------------------------------------------------ collision: the survey
-def survey_scores(tris: np.ndarray, sv: Survey, pos: tuple[float, float, float], yaw: float) -> dict[str, float]:
-    """Hypothesis -> IoU of the cells it covers (over OCCUPIED_M) with the cells the rays found over OCCUPIED_M."""
-    h = sv.heights()
-    rows, cols = h.shape
+def _grid(sv: Survey, pos: tuple[float, float, float]) -> np.ndarray:
+    """The survey's ray points as world (x, z) offsets from `pos` ((rows * cols, 2), row-major)."""
+    h = sv.rows
+    rows, cols = max(h) + 1, max(len(r) for r in h.values())
     xs = sv.x0 + np.arange(cols) * sv.step - pos[0]
     zs = sv.z0 + np.arange(rows) * sv.step - pos[2]
     gx, gz = np.meshgrid(xs, zs)
-    world = np.stack([gx.ravel(), gz.ravel()], 1)
-    found = np.nan_to_num(h.ravel(), nan=0.0) > OCCUPIED_M
+    return np.stack([gx.ravel(), gz.ravel()], 1)
+
+
+def covered(tris: np.ndarray, world: np.ndarray, m2: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The model laid out by `m2` over world offsets ((N, 2)): its top there (0 none), whether that is over OCCUPIED_M,
+    and whether that is decided (the same at EDGE_M each way along x and z: not on a wall's plane)."""
+    inv = np.linalg.inv(m2).T
+    def occ(d: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
+        top = np.nan_to_num(top_heights(tris, (world + np.array(d)) @ inv), nan=0.0)
+        return top, top > OCCUPIED_M
+    top, here = occ((0.0, 0.0))
+    decided = np.ones(len(world), bool)
+    for d in ((EDGE_M, 0.0), (-EDGE_M, 0.0), (0.0, EDGE_M), (0.0, -EDGE_M)):
+        decided &= occ(d)[1] == here
+    return top, here, decided
+
+
+def raised(sv: Survey, ground: Survey | None) -> np.ndarray:
+    """The survey's heights over the ground survey's (the same slot empty; flat ground without), no hit 0 (row-major)."""
+    h = np.nan_to_num(sv.heights(), nan=0.0)
+    if ground is not None:
+        g = np.nan_to_num(ground.heights(), nan=0.0)
+        if g.shape != h.shape:
+            raise ValueError(f'the ground survey is {g.shape}, the survey {h.shape}')
+        h = h - g
+    return h.ravel()
+
+
+def survey_scores(tris: np.ndarray, sv: Survey, pos: tuple[float, float, float], yaw: float,
+                  ground: Survey | None = None) -> dict[str, float]:
+    """Hypothesis -> IoU of the cells it covers (over OCCUPIED_M) with the cells the rays found over OCCUPIED_M above
+    `ground`, over the cells it decides (covered)."""
+    world = _grid(sv, pos)
+    found = raised(sv, ground) > OCCUPIED_M
     out = {}
     for name, m in hypotheses(yaw).items():
-        local = world @ np.linalg.inv(m).T
-        top = top_heights(tris, local)
-        out[name] = iou(np.nan_to_num(top, nan=0.0) > OCCUPIED_M, found)
+        _, here, decided = covered(tris, world, m)
+        out[name] = iou(here & decided, found & decided)
     return out
 
 
-def survey_summary(tris: np.ndarray, sv: Survey, pos: tuple[float, float, float], yaw: float) -> dict:
-    """The expected hypothesis's height error over the cells both cover, and the covered cell counts."""
-    h = sv.heights()
-    rows, cols = h.shape
-    xs = sv.x0 + np.arange(cols) * sv.step - pos[0]
-    zs = sv.z0 + np.arange(rows) * sv.step - pos[2]
-    gx, gz = np.meshgrid(xs, zs)
-    local = np.stack([gx.ravel(), gz.ravel()], 1) @ np.linalg.inv(yaw_matrix(yaw)).T
-    top = np.nan_to_num(top_heights(tris, local), nan=0.0)
-    meas = np.nan_to_num(h.ravel(), nan=0.0)
-    both = (top > OCCUPIED_M) & (meas > OCCUPIED_M)
-    return {'cells_found': int((meas > OCCUPIED_M).sum()), 'cells_expected': int((top > OCCUPIED_M).sum()),
+def survey_summary(tris: np.ndarray, sv: Survey, pos: tuple[float, float, float], yaw: float,
+                   ground: Survey | None = None) -> dict:
+    """The expected hypothesis's height error over the cells both cover, the covered cell counts (decided cells) and
+    the cells on its walls' planes left out."""
+    top, here, decided = covered(tris, _grid(sv, pos), yaw_matrix(yaw))
+    meas = raised(sv, ground)
+    found = meas > OCCUPIED_M
+    both = here & found
+    return {'cells_found': int((found & decided).sum()), 'cells_expected': int((here & decided).sum()),
+            'cells_on_walls': int((~decided).sum()),
             'top_found_m': float(meas.max()) if meas.size else 0.0, 'top_expected_m': float(top.max()) if top.size else 0.0,
             'height_err_median_m': float(np.median(np.abs(meas[both] - top[both]))) if both.any() else None}
 
@@ -220,6 +259,33 @@ def project(vp: np.ndarray, pts: np.ndarray, w: int, h: int) -> tuple[np.ndarray
     wv = np.where(front, p[:, 3], 1.0)
     nx, ny = p[:, 0] / wv, p[:, 1] / wv
     return np.stack([0.5 * w * (1 + nx), 0.5 * h * (1 - ny)], 1), front
+
+
+def view_error(shot: Shot) -> str | None:
+    """None when the logged view-projection is the shot's view (its eye within VIEW_EYE_M of the shot's eye, its centre
+    ray within VIEW_DIR_DEG of the eye -> look); else what is off. The eye: clip (0, 0, 1, 0) through VP^-1 (w 0 and
+    x, y 0: hud.cpp RayOf); the centre ray toward clip (0, 0, 0.5, 1)."""
+    if shot.vp is None:
+        return 'no view-projection logged'
+    if shot.eye is None or shot.look is None:
+        return 'no eye / look logged'
+    try:
+        inv = np.linalg.inv(shot.vp)
+    except np.linalg.LinAlgError:
+        return 'the view-projection is singular'
+    e, a = np.array([0.0, 0.0, 1.0, 0.0]) @ inv, np.array([0.0, 0.0, 0.5, 1.0]) @ inv
+    if abs(e[3]) < 1e-12 or abs(a[3]) < 1e-12:
+        return 'the view-projection has no eye'
+    eye = e[:3] / e[3]
+    d = a[:3] / a[3] - eye
+    want = np.array(shot.look) - np.array(shot.eye)
+    off = float(np.linalg.norm(eye - np.array(shot.eye)))
+    cosang = float(d @ want / (np.linalg.norm(d) * np.linalg.norm(want)))
+    ang = math.degrees(math.acos(max(-1.0, min(1.0, cosang))))
+    if off > VIEW_EYE_M or ang > VIEW_DIR_DEG:
+        return (f'the logged view is not the shot\'s: its eye ({eye[0]:.2f}, {eye[1]:.2f}, {eye[2]:.2f}) is {off:.2f} m '
+                f'off and it looks {ang:.1f} deg away')
+    return None
 
 
 def silhouette(tris: np.ndarray, m2: np.ndarray, pos: tuple[float, float, float], vp: np.ndarray, size: tuple[int, int]) -> np.ndarray:
@@ -339,14 +405,19 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             report['ok'] = False
             continue
         tris = models[shot.stem]
-        sc = survey_scores(tris, sv, shot.pos, shot.yaw)
+        ground = surveys.get(('empty', slot))
+        sc = survey_scores(tris, sv, shot.pos, shot.yaw, ground)
         v = verdict(sc)
         entry = {'stem': shot.stem, 'yaw': shot.yaw, 'survey': {'verdict': v[0], 'best': v[1], 'lead': round(v[2], 3),
                                                                 'expected_iou': round(sc.get(EXPECTED, 0.0), 3)},
-                 'survey_detail': survey_summary(tris, sv, shot.pos, shot.yaw)}
+                 'survey_detail': survey_summary(tris, sv, shot.pos, shot.yaw, ground)}
         report['ok'] &= v[0] == 'ok'
         empty = by.get(('empty', slot))
-        if shot.photo and empty and empty.photo and shot.vp is not None and os.path.isfile(shot.photo) and os.path.isfile(empty.photo):
+        bad_view = view_error(shot)
+        if bad_view:
+            entry['photo'] = {'verdict': 'bad_view', 'error': bad_view}
+            report['ok'] = False
+        elif shot.photo and empty and empty.photo and os.path.isfile(shot.photo) and os.path.isfile(empty.photo):
             e, b = load_rgb(empty.photo), load_rgb(shot.photo)
             ps = photo_scores(tris, e, b, shot)
             pv = verdict(ps)
@@ -362,7 +433,8 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
     hit = surveys.get(('damaged', 0))
     built0 = surveys.get(('built', 0))
     if hit is not None and built0 is not None:
-        hb, hd = np.nan_to_num(built0.heights(), nan=0.0), np.nan_to_num(hit.heights(), nan=0.0)
+        ground = surveys.get(('empty', 0))   # over the empty slot's ground: a slope is not what the hit left
+        hb, hd = raised(built0, ground), raised(hit, ground)
         d = {'cells_built': int((hb > OCCUPIED_M).sum()), 'cells_after_hit': int((hd > OCCUPIED_M).sum()),
              'top_built_m': float(hb.max()), 'top_after_hit_m': float(hd.max())}
         shot_d, shot_e, shot_b = by.get(('damaged', 0)), by.get(('empty', 0)), by.get(('built', 0))

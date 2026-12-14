@@ -314,10 +314,19 @@ namespace hudi {
 SRWLOCK viewLock=SRWLOCK_INIT;
 float lastViewProj[16];
 bool hasViewProj=false;
+// The view the primary player's pass last drew, whoever set it (the map's, the TV's, the camcorder's included):
+// LastShownViewProj. lastViewProj keeps the game's own (the aim's) while one of those holds the camera.
+float shownViewProj[16];
+bool hasShownViewProj=false;
 
 void KeepViewProj(const float* viewProj) noexcept {
     AcquireSRWLockExclusive(&viewLock);
     std::memcpy(lastViewProj,viewProj,sizeof(lastViewProj));hasViewProj=true;
+    ReleaseSRWLockExclusive(&viewLock);
+}
+void KeepShownViewProj(const float* viewProj) noexcept {
+    AcquireSRWLockExclusive(&viewLock);
+    std::memcpy(shownViewProj,viewProj,sizeof(shownViewProj));hasShownViewProj=true;
     ReleaseSRWLockExclusive(&viewLock);
 }
 pview::Store playerViews{};   // under viewLock
@@ -342,6 +351,13 @@ bool LastViewProj(float* out) noexcept {
     AcquireSRWLockShared(&viewLock);
     const bool ok=hasViewProj;
     if(ok)std::memcpy(out,lastViewProj,sizeof(lastViewProj));
+    ReleaseSRWLockShared(&viewLock);
+    return ok;
+}
+bool LastShownViewProj(float* out) noexcept {
+    AcquireSRWLockShared(&viewLock);
+    const bool ok=hasShownViewProj;
+    if(ok)std::memcpy(out,shownViewProj,sizeof(shownViewProj));
     ReleaseSRWLockShared(&viewLock);
     return ok;
 }
@@ -663,7 +679,10 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
     // readouts to that player's camera. Neither the order of the passes nor being in the same vehicle identifies it.
     const Snapshot& snap=Latest();
     const bool ownPass=HudPassFor(snap.owner);
-    if(viewProj && (ownPass || !snap.owner) && !MapOwnsView())KeepViewProj(viewProj);
+    if(viewProj && (ownPass || !snap.owner)) {
+        KeepShownViewProj(viewProj);
+        if(!MapOwnsView())KeepViewProj(viewProj);
+    }
     if(!quadOk || !viewProj || !ctx || !viewport)return;   // the carriers' bars are drawn whatever VehicleHud says
     // The pause menu: nothing of the plugin's (docs/hud-re.md §10). The game still draws the scene and this HUD pass every
     // frame, and steps the cameras; the stock HUD slides out (its layouts' transition_slide). The snapshot's own age

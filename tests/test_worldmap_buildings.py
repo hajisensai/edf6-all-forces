@@ -191,6 +191,15 @@ class Geometry(unittest.TestCase):
         self.assertTrue(np.array_equal(a, bg.texture_pixels('old_eu_1')))
         self.assertFalse(np.array_equal(a, bg.texture_pixels('old_eu_2')))
 
+    def test_albedo_in_the_stock_range(self) -> None:
+        # 2026-12-14: the flat roof (127) shot as a solid 255 under the test field's sun; the stock buildings' roofs are
+        # 70..87, their walls 53..147 (NW_DANTI01)
+        for name in bg.ROOFS:
+            self.assertLessEqual(bg.texture_pixels(name).mean(), 90.0, name)
+        for style, tints in bg.TINTS.items():
+            for k in range(len(tints)):
+                self.assertLessEqual(bg.texture_pixels(f'{style}_{k}').mean(axis=(0, 1)).max(), 150.0, (style, k))
+
     def test_mdb_reads_back(self) -> None:
         p = bg.place(bg.sample_footprints()[2], 'eu', None)
         parts = bg.model_parts(p.shape)
@@ -200,6 +209,76 @@ class Geometry(unittest.TestCase):
         self.assertEqual((len(m.bones), len(m.objects), len(m.objects[0].meshes)), (1, 1, len(parts)))
         self.assertEqual(sum(len(me.indices) // 6 for me in m.objects[0].meshes), sum(len(q.tris) for q in parts))
         self.assertEqual(mdb.mdb_write(m), data)
+
+
+def _row_fp(k: int, e: float, n: float, turn: float = 0.0, w: float = 12.0) -> bf.Footprint:
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    ring = np.array([[0, 0], [w, 0], [w, 9], [0, 9]], np.float64) @ np.array([[c, s], [-s, c]]) + (e, n)
+    return bf.normalise(bf.Footprint(f'osm:w{k}', ring, [], 10.0, 'flat', 0.0, 3, 'apartments', None, 'osm'), bf.Stats())
+
+
+class Far(unittest.TestCase):
+    """SWPR v3 far groups (pylib/building_far.py, docs/streamworld-props.md §8.2)."""
+
+    def test_merged_model_lands_on_the_members(self) -> None:
+        import building_far
+        ps = [bg.place(_row_fp(k, 30.0 * k, 20.0 + 3 * k, 17.0 * k), 'eu', lambda e, n: 5.0 + 0.0 * np.asarray(e))
+              for k in range(4)]
+        gs = building_far.groups(ps, bg.block_of, lambda e, n: np.full(len(np.atleast_1d(e)), 4.0))
+        self.assertEqual(len(gs), 1)
+        g = gs[0]
+        xs = np.array([p.pos() for p in ps])
+        self.assertAlmostEqual(g.pos[0], xs[:, 0].mean())
+        self.assertAlmostEqual(g.pos[2], xs[:, 2].mean())
+        self.assertEqual(g.pos[1], 4.0, 'y is the ground at the centroid')
+        parts = building_far.merged_parts(g, lambda s: bg.model_parts(s, lod=True))
+        pos = np.concatenate([q.pos for q in parts]).astype(np.float64)
+        self.assertAlmostEqual(float(pos[:, 1].min()), 1.0 - building_far.FAR_SKIRT, places=4,
+                               msg='members at y 5 over a group ground of 4: bottoms at 1 - FAR_SKIRT')
+        for p in ps:                     # every member's footprint corner is a vertex of the low model (world - group)
+            x, _, z = p.pos()
+            c, s = math.cos(p.angle), math.sin(p.angle)
+            for a, b in p.shape.outer():
+                wx, wz = x + a * c - b * s, z - (a * s + b * c)
+                d = np.hypot(pos[:, 0] - (wx - g.pos[0]), pos[:, 2] - (wz - g.pos[2]))
+                self.assertLess(float(d.min()), 1e-3)
+        n = sum(len(q.tris) for q in parts)
+        self.assertEqual(n, sum(len(q.tris) for p in ps for q in bg.model_parts(p.shape, lod=True)))
+        self.assertLess(building_far.diagonal(g), building_far.FAR_DIAG_MAX)
+
+    def test_cut_by_block_and_size(self) -> None:
+        import building_far
+        ps = [bg.place(_row_fp(k, 1000.0 + 14.0 * (k % 10), 5.0 + 11.0 * (k // 10)), 'eu', None) for k in range(100)]
+        gs = building_far.groups(ps, bg.block_of)
+        self.assertEqual(sum(len(g.members) for g in gs), 100)
+        self.assertTrue(all(len(g.members) <= building_far.FAR_MOST for g in gs))
+        for g in gs:
+            self.assertEqual(len({bg.block_of(m) for m in g.members}), 1, 'a group never crosses a stream block')
+        self.assertGreater(len({g.block for g in gs}), 1, 'the row straddles x = 1024')
+        wide = [bg.place(_row_fp(k, 20.0 + 6.0 * k, 20.0, w=150.0), 'eu', None) for k in range(3)]   # long sheds
+        for g in building_far.groups(wide, bg.block_of):
+            self.assertTrue(len(g.members) == 1 or building_far.diagonal(g) <= building_far.FAR_DIAG_MAX)
+
+    def test_same_layout_shares(self) -> None:
+        import building_far
+        a = building_far.groups([bg.place(_row_fp(k, 20.0 * k, 0.0), 'eu', None) for k in range(3)], bg.block_of)
+        b = building_far.groups([bg.place(_row_fp(k, 20.0 * k + 480.0, 0.0), 'eu', None) for k in range(3)],
+                                bg.block_of)
+        c = building_far.groups([bg.place(_row_fp(k, 21.0 * k, 0.0), 'eu', None) for k in range(3)], bg.block_of)
+        self.assertEqual(building_far.layout_key(a[0]), building_far.layout_key(b[0]))
+        self.assertNotEqual(building_far.layout_key(a[0]), building_far.layout_key(c[0]))
+
+
+class Merge(unittest.TestCase):
+    def test_merge_shares_more_and_stays_close(self) -> None:
+        rng = np.random.default_rng(7)
+        fps = [_row_fp(k, 40.0 * k, 0.0, float(rng.uniform(0, 90)), float(rng.uniform(10.0, 13.0))) for k in range(60)]
+        fine = {bg.place(f, 'eu', None).shape for f in fps}
+        coarse = [bg.place(f, 'eu', None, merge=1.0) for f in fps]
+        self.assertLess(len({p.shape for p in coarse}), len(fine) / 3)
+        for f, p in zip(fps, coarse):
+            self.assertLess(abs(p.area - bf.area(f.outer)), 0.6 * math.sqrt(bf.area(f.outer)) * 2)
+            self.assertAlmostEqual(p.shape.height / bg.STOREY_M, round(p.shape.height / bg.STOREY_M), places=6)
 
 
 @unittest.skipUnless(GAME and _native(), 'needs the game (the collision donor) and build/pylib/edf6cmpl.dll (BC7)')
@@ -217,11 +296,30 @@ class Packs(unittest.TestCase):
         for fp in bg.sample_footprints():
             two.add(fp)
         cls.two = two.build()
+        far = bg.Generator('sample', 'EDF6BLDPK_FAR', 'eu', {'site': 'sample'}, None, donor, log=lambda *_: None,
+                           far=True)
+        for fp in bg.sample_footprints():
+            far.add(fp)
+        cls.far = far.build()
 
     def test_validates(self) -> None:
         self.assertEqual(bg.validate(self.res), [])
         self.assertEqual(bg.validate(self.two), [])
         self.assertEqual(len(self.two.packs), 2, 'the sample spans two stream blocks')
+
+    def test_far(self) -> None:
+        self.assertEqual(bg.validate(self.far), [])
+        t = self.far.table
+        ids = {o['id'] for b in t['blocks'] for o in b['objects']}
+        members = [i for g in t['far'] for i in g['members']]
+        self.assertEqual(sorted(members), sorted(ids), 'every building in exactly one group')
+        for g in t['far']:
+            m = t['models'][g['model']]
+            self.assertEqual((m['lod'], m['hkt'], g['yaw_deg']), ('', '', 0.0))
+            self.assertTrue(m['pack'].startswith('EDF6BLDPK_FAR_far'))
+        bad = dict(t, far=t['far'] + [dict(t['far'][0], id='x')])
+        got = bg.validate(bg.Result(self.far.site, self.far.frame, self.far.packs, bad, self.far.placed, {}))
+        self.assertTrue(any(' in ' in p and p.startswith('far: object') for p in got), got)
 
     def test_index(self) -> None:
         pk = self.res.packs[0]
@@ -244,6 +342,10 @@ class Packs(unittest.TestCase):
     def test_table(self) -> None:
         t = self.res.table
         self.assertEqual((t['format'], t['version']), (bg.FORMAT, bg.VERSION))
+        import streamworld_props_buildings as bld
+        self.assertEqual((bld.FORMAT, bld.VERSION), (bg.FORMAT, bg.VERSION), 'the props converter reads this table')
+        m = t['models'][t['blocks'][0]['objects'][0]['model']]
+        self.assertEqual(m['hk_mdb'], m['mdb'][:-4] + '_hk.mdb')
         objs = [o for b in t['blocks'] for o in b['objects']]
         self.assertEqual(len(objs), 3)
         self.assertEqual(len({o['id'] for o in objs}), 3)
@@ -253,7 +355,8 @@ class Packs(unittest.TestCase):
 
 
 def _view_proj(eye: np.ndarray, look: np.ndarray, focal: float = 1.2, aspect: float = 16 / 9) -> np.ndarray:
-    """A row-vector view-projection (clip = [p, 1] @ vp, w = depth) looking from `eye` at `look`, y up."""
+    """A row-vector view-projection (clip = [p, 1] @ vp, w = depth, z a D3D depth with the near plane at 0.5) looking from
+    `eye` at `look`, y up."""
     f = (look - eye) / np.linalg.norm(look - eye)
     r = np.cross(f, (0.0, 1.0, 0.0))
     r /= np.linalg.norm(r)
@@ -262,7 +365,7 @@ def _view_proj(eye: np.ndarray, look: np.ndarray, focal: float = 1.2, aspect: fl
     v[:3, 0], v[:3, 1], v[:3, 2] = r, u, f
     v[3, :3] = -eye @ np.stack([r, u, f], 1)
     p = np.zeros((4, 4))
-    p[0, 0], p[1, 1], p[2, 2], p[2, 3] = focal / aspect, focal, 1.0, 1.0
+    p[0, 0], p[1, 1], p[2, 2], p[2, 3], p[3, 2] = focal / aspect, focal, 1.0, 1.0, -0.5
     return v @ p
 
 
@@ -306,6 +409,51 @@ class Shots(unittest.TestCase):
         # yaw 90 the other way is the expected turn and a half (the first name of equal maps is kept)
         self.assertTrue(np.allclose(bs.hypotheses(90.0)[v[1]], bs.yaw_matrix(-90.0)), v)
 
+    def test_survey_counts_over_the_ground(self) -> None:
+        # 2026-12-14: slot 0 stood on a slope rising 3 m to the west; its cells over 1.5 m of the slot's ground point
+        # were counted as the building's (IoU 0.679) and as what the hit left (122 cells, 3 m)
+        bs = self.bs
+        tris = self.tris['sample:l']
+        sv, pos = self.survey(tris, bs.yaw_matrix(0.0))
+        cols = max(len(r) for r in sv.rows.values())
+        slope = [min(61, max(0, round(3.0 * (cols - 1 - i) / (cols - 1)))) for i in range(cols)]
+        ground = bs.Survey(sv.x0, sv.z0, sv.step, {j: ''.join(bs.DIGITS[v] for v in slope) for j in sv.rows})
+        built = bs.Survey(sv.x0, sv.z0, sv.step, {j: ''.join(bs.DIGITS[max(bs.DIGITS.index(c), g)] for c, g in zip(r, slope))
+                                                    for j, r in sv.rows.items()})
+        self.assertLess(bs.survey_scores(tris, built, pos, 0.0)[bs.EXPECTED], 0.9)
+        sc = bs.survey_scores(tris, built, pos, 0.0, ground)
+        self.assertEqual(sc[bs.EXPECTED], 1.0)
+        self.assertEqual(bs.verdict(sc)[0], 'ok')
+        self.assertFalse((bs.raised(ground, ground) > bs.OCCUPIED_M).any())   # the slope alone: nothing left standing
+
+    def test_survey_leaves_out_the_walls_planes(self) -> None:
+        # the rays on a wall's plane hit or miss by the convex radius: either way the expected layout scores 1
+        bs = self.bs
+        tris = self.tris['sample:l']
+        sv, pos = self.survey(tris, bs.yaw_matrix(0.0))
+        shrunk = bs.Survey(sv.x0, sv.z0, sv.step, {})
+        h = sv.heights()
+        for j in sv.rows:
+            row = ''
+            for i in range(h.shape[1]):
+                edge = any(0 <= j + dj < h.shape[0] and 0 <= i + di < h.shape[1] and h[j + dj, i + di] == 0
+                           for dj, di in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                row += '0' if edge else sv.rows[j][i]
+            shrunk.rows[j] = row
+        self.assertEqual(bs.survey_scores(tris, shrunk, pos, 0.0)[bs.EXPECTED], 1.0)
+
+    def test_view_error(self) -> None:
+        # 2026-12-14: the logged view was the game's own camera's (stale while the camcorder held the view): every
+        # silhouette landed off the building and the photos judged nothing
+        bs = self.bs
+        eye, look = np.array([100.0, 70.0, 100.0]), np.array([100.0, 6.0, 50.0])
+        shot = bs.Shot('built', 0, 'x', 0.0, (100.0, 0.0, 50.0), _view_proj(eye, look), eye=tuple(eye), look=tuple(look))
+        self.assertIsNone(bs.view_error(shot))
+        shot.vp = _view_proj(np.array([-250.0, 2.7, 227.8]), np.array([-300.0, 2.3, 140.0]))
+        self.assertIn('not the shot', bs.view_error(shot))
+        shot.eye = None
+        self.assertEqual(bs.view_error(shot), 'no eye / look logged')
+
     def test_photo(self) -> None:
         bs = self.bs
         tris = self.tris['sample:l']
@@ -339,6 +487,7 @@ class Shots(unittest.TestCase):
         self.assertIsNone(shots[0].vp)
         self.assertEqual(shots[1].vp.shape, (4, 4))
         self.assertEqual((shots[1].yaw, shots[1].pos), (30.0, (1.0, 2.0, 3.0)))
+        self.assertEqual((shots[1].eye, shots[1].look), ((1.0, 72.0, 53.0), (1.0, 8.0, 3.0)))
 
     def test_nothing_logged_is_not_a_pass(self) -> None:
         # 2026-12-14: the request never reached the plugin, no row logged, and the report said ok with no slot
@@ -370,6 +519,126 @@ class Shots(unittest.TestCase):
             got = bs.missing(surveys, shots, [('a_0', 0.0), ('b_1', 30.0)])
         self.assertEqual(got, ['damaged slot 0 (a_0@0): no photo logged',
                                'built slot 1 (b_1@30): the shot line is b_1@-30'])
+
+
+class Debris(unittest.TestCase):
+    """The prefractured `_hk` pieces (pylib/building_hk.py)."""
+
+    def test_clip_shares_the_crossing(self) -> None:
+        import building_hk as bh
+        # two triangles sharing the diagonal, cut at x = 0.5: each half one region bounded by 5 edges (the cut side
+        # split where the diagonal meets it), nothing along the diagonal
+        tris = np.array([[[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]]], np.float64)
+        cells = bh.cell_polys(tris, np.array([0.0, 0.5, 1.0]), np.array([0.0, 1.0]))
+        self.assertEqual(sorted(cells), [(0, 0), (1, 0)])
+        for polys in cells.values():
+            self.assertAlmostEqual(sum(bh._area(q) for q in polys), 0.5)
+            self.assertEqual(len(bh.boundary(polys)), 5)
+            rings = bh.loops(bh.boundary(polys))                   # chained again: the half square, 4 corners
+            self.assertEqual([len(r) for r in rings], [4])
+            self.assertAlmostEqual(sum(bh._area(np.array(t)) for t in bh.caps(rings)), 0.5)
+        # a courtyard: the hole stays a hole under its outline
+        sq = np.array([[0, 0], [4, 0], [4, 4], [0, 4]], np.float64)
+        hole = np.array([[1, 1], [1, 3], [3, 3], [3, 1]], np.float64)
+        self.assertAlmostEqual(sum(bh._area(np.array(t)) for t in bh.caps([sq, hole])), 12.0)
+
+    def test_pieces_fill_the_building(self) -> None:
+        import building_hk as bh
+        import mapo_hk
+        for fp in bg.sample_footprints():
+            s = bg.place(fp, 'eu', None).shape
+            d = bh.pieces(s, 'x_0000')
+            n = len(d.bones)
+            self.assertTrue(1 <= n <= bh.MOST_PIECES, n)
+            self.assertLessEqual(n, d.cells[0] * d.cells[1] * d.slabs)      # an L leaves cells empty
+            self.assertEqual(n % d.slabs, 0)
+            self.assertEqual((len(d.bodies), len(d.mapo[1])), (n, n))
+            up = [pt for pt in d.parts if pt.tex == s.roof_tex][0]
+            area = 0.0
+            for t in up.tris:
+                a, b, c = up.pos[t].astype(np.float64)
+                area += 0.5 * float(np.cross(b - a, c - a)[1])
+            self.assertAlmostEqual(area, s.area(), delta=1e-3 * s.area())       # the top slab's tops: the footprint
+            pos = np.concatenate([pt.pos for pt in d.parts])
+            lo, hi = s.outer().min(0), s.outer().max(0)
+            self.assertGreaterEqual(pos[:, 1].min(), -1e-4)
+            self.assertLessEqual(pos[:, 1].max(), s.height + 1e-4)
+            self.assertTrue(np.all(pos[:, 0] >= lo[0] - 1e-4) and np.all(pos[:, 0] <= hi[0] + 1e-4))
+            bone = np.concatenate([pt.bone for pt in d.parts])
+            self.assertEqual(set(bone.tolist()), set(range(1, n + 1)))
+            for k, body in enumerate(d.bodies):
+                p = pos[bone == k + 1]
+                box = (p.min(0) + p.max(0)) / 2
+                self.assertTrue(np.allclose(body.position, box, atol=1e-4), (k, body.position, box))
+                self.assertEqual(body.name, f'x_0000_hk.x_0000_hk_col|{d.bones[k]}')
+                pts = np.frombuffer(d.mapo[1][k][2], np.float16).reshape(-1, 4)[:, :3].astype(np.float64)
+                self.assertTrue(np.allclose(pts.max(0), (p.max(0) - p.min(0)) / 2, atol=0.02))
+            self.assertEqual(d.mapo[0], 'x_0000_hk.hkt')
+            self.assertEqual(mapo_hk.read(mapo_hk.write([d.mapo]))[0][0], 'x_0000_hk.hkt')
+
+    def test_tall_building_stays_in_budget(self) -> None:
+        import building_hk as bh
+        ring = np.array([[0, 0], [60, 0], [60, 40], [0, 40]], np.float64)
+        fp = bf.normalise(bf.Footprint('osm:w9', ring, [], 120.0, 'flat', 0.0, 38, 'office', None, 'osm'), bf.Stats())
+        d = bh.pieces(bg.place(fp, 'eu', None).shape, 'x_0001')
+        self.assertLessEqual(len(d.bones), bh.MOST_PIECES)
+        self.assertGreater(d.slabs, 1)
+
+
+class MapoHk(unittest.TestCase):
+    """map.mapo's +0x58 table (pylib/mapo_hk.py): the debris pieces' support points."""
+
+    def test_support_points_of_a_box(self) -> None:
+        import mapo_hk
+        lo, hi = np.array([-1.0, -2.0, -0.5]), np.array([3.0, 2.0, 0.5])
+        hull = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+        pts, v = mapo_hk.support_points(hull, 0.01)
+        self.assertEqual(pts.shape, (6, 3))
+        self.assertAlmostEqual(pts[0, 0], -1.01)        # least x, pushed out along -x
+        self.assertAlmostEqual(pts[5, 2], 0.51)         # greatest z, pushed out along +z
+        self.assertAlmostEqual(v, 0.5 * float(np.linalg.norm(hi - lo + 0.02)), places=6)
+
+    def test_write_read(self) -> None:
+        import mapo_hk
+        pts, v = mapo_hk.support_points(np.array([[0, 0, 0], [1, 2, 3]]), 0.0)
+        data, tail = mapo_hk.child_bytes(pts, v)
+        mo = mapo_hk.write([('a_hk.hkt', [('a_hk1', 6, data, tail), ('a_hk2', 6, data, tail)]), ('b_hk.hkt', [])])
+        got = mapo_hk.read(mo)
+        self.assertEqual([(n, [k[0] for k in kids]) for n, kids in got], [('a_hk.hkt', ['a_hk1', 'a_hk2']), ('b_hk.hkt', [])])
+        self.assertTrue(np.allclose(got[0][1][1][1], pts))
+        self.assertEqual(got[0][1][0][2], (np.float32(v), np.float32(v)))
+        self.assertEqual(mapo_hk.read(mapo_hk.write([])), [])
+
+    @unittest.skipUnless(GAME, 'needs the game (a stock map with _hk debris)')
+    def test_stock_floats_are_the_runtime_ones(self) -> None:
+        # the stock exporter's floats are what 0x1317E0 computes from the box shape: half the support points' box
+        import struct
+        import bigmap
+        import edf41_maps
+        import hkfile
+        import map_underlay
+        import mapo_hk
+        read = edf41_maps.Archives(GAME).read
+        recs = {}
+        for name, kids in mapo_hk.read(bigmap.Marc.parse(read('NW_DANTI01.MAC')).get('map.mapo')):
+            for cname, _, fl in kids:
+                recs[(name.lower().rsplit('.', 1)[0], cname.lower())] = fl[0]
+        _, ci = map_underlay._cinfos(hkfile.read(bigmap.Marc.parse(read('NW_DANTI01.MAD')).get('collision.hkt')))
+        compared = 0
+        for j in range(ci.count):
+            nm = ci[j]['name'].string().lower()
+            shp = ci[j]['shape'].target
+            if '|' not in nm or shp.type.full_name != 'hknpBoxShape':
+                continue
+            want = recs.get((nm.split('.', 1)[0], nm.rsplit('|', 1)[1]))
+            if want is None:
+                continue
+            hull = shp.value['hull'].target
+            hv = np.frombuffer(b''.join(bytes(hull[k].raw) for k in range(hull.count)), np.float32).reshape(-1, 3)
+            _, v = mapo_hk.support_points(hv, struct.unpack('<f', bytes(shp.value['convexRadius'].raw))[0])
+            self.assertAlmostEqual(v, want, delta=1e-5 * max(1.0, want), msg=nm)
+            compared += 1
+        self.assertGreater(compared, 1000)
 
 
 if __name__ == '__main__':
