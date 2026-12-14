@@ -32,8 +32,8 @@ struct Request {
     // to be found in: the probe does not name it to map_packs, it asks for the names (mappacks::Ensure, the packs'
     // indexes choose) and checks this is the pack chosen. Empty for none (b then finds only the open map's own pack).
     char pack[kStemMax]="";
-    // After the rounds: the pack's lease let go and the pack closed (once nothing holds its resources), an idle baseline,
-    // then this many cycles of the same pack asked for / model b's round built, hit, deleted, released / the pack let go
+    // After the rounds: the pack's lease let go and the pack closed (once nothing holds its resources), a wait until the
+    // memory has settled (Settle; not settled in time: no cycles, logged), then this many cycles of the same pack asked for / model b's round built, hit, deleted, released / the pack let go
     // and closed, the memory logged after each close (0: none).
     int cycles=0;
 };
@@ -130,6 +130,31 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
 }
 
 // Grid point i of n (row-major, ceil(sqrt n) columns), centred on (0, 0): x across, z along the facing.
+// Before the pack cycles (Request::cycles): wait until the process's memory has settled, or the cycles' memory would
+// carry whatever the scene is still loading (the sixth run's fixed 30 s window took +1750 MB private / -412 MB heap of
+// the test range's own load, and any rate taken off with it let everything pass). One sample a second (private and
+// CRT heap MB); settled once the last kSettleSamples samples (kSettleSamples-1 seconds) each span under kSettleSpanMb.
+// The caller gives up (the cycles not run, u6 invalid) after kSettleMostMs.
+constexpr int kSettleSamples=11;
+constexpr double kSettleSpanMb=4.0;
+constexpr unsigned long long kSettleEveryMs=1000,kSettleMostMs=180000;
+struct Settle {
+    double priv[kSettleSamples]{},heap[kSettleSamples]{};
+    int count=0;   // samples taken (the ring holds the last kSettleSamples)
+    // One sample in; true when the window is full and both spans are under kSettleSpanMb.
+    bool Feed(double p,double h) noexcept {
+        priv[count%kSettleSamples]=p;
+        heap[count%kSettleSamples]=h;
+        ++count;
+        return count>=kSettleSamples && Span(priv)<kSettleSpanMb && Span(heap)<kSettleSpanMb;
+    }
+    static double Span(const double (&v)[kSettleSamples]) noexcept {
+        double lo=v[0],hi=v[0];
+        for(double x:v){lo=x<lo ? x : lo;hi=x>hi ? x : hi;}
+        return hi-lo;
+    }
+};
+
 inline void GridPoint(int i,int n,float spacing,float* across,float* along) noexcept {
     int cols=1;
     while(cols*cols<n)++cols;

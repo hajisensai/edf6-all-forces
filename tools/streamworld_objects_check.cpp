@@ -42,6 +42,28 @@ int main() {
     Check(ParseRequest("pack=P",r,&why) && r.cycles==0,"no cycles by default");
     Check(!ParseRequest("cycles=51",r,&why) && !ParseRequest("cycles=-1",r,&why) && !ParseRequest("cycles=2.5",r,&why),
           "cycles is a whole 0..50");
+    {
+        Settle s;
+        bool settled=false;
+        for(int i=0;i<kSettleSamples-1;++i)settled=s.Feed(9000.0,1700.0) || settled;
+        Check(!settled,"settle: not before the window is full");
+        Check(s.Feed(9000.0,1700.0),"settle: a full window of flat samples settles");
+        Settle load;
+        int at=-1;
+        for(int i=0;i<60 && at<0;++i) {
+            const double p=i<20 ? 7500.0+90.0*i : 9300.0+(i%2 ? 1.5 : -1.5);   // the load, then flat with jitter
+            if(load.Feed(p,1700.0))at=i;
+        }
+        Check(at==19+kSettleSamples,"settle: the first full window after the load (jitter under the span) settles");
+        Settle drift;
+        bool drifted=false;
+        for(int i=0;i<60;++i)drifted=drift.Feed(9000.0+0.5*i,1700.0) || drifted;
+        Check(!drifted,"settle: a steady 0.5 MB/s drift (5 MB over the window) never settles");
+        Settle heap;
+        bool heapMoved=false;
+        for(int i=0;i<60;++i)heapMoved=heap.Feed(9000.0,1700.0-(i%10==0 ? 6.0 : 0.0)) || heapMoved;
+        Check(!heapMoved,"settle: the heap moving 6 MB inside every window keeps it unsettled");
+    }
     Check(ParseRequest(" n=9 d=150 models=b thread=worker dur=20 dmg=5000 r=4 spacing=30 b=com_kk_largevision01 ",r,&why),"the full request");
     Check(r.n==9 && r.d==150.0f && !r.modelA && r.modelB && r.thread==Thread::kWorker && r.durability==20.0f && r.damage==5000.0f &&
           r.radius==4.0f && r.spacing==30.0f && std::strcmp(r.stemB,"com_kk_largevision01")==0,"every field read");
