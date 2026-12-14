@@ -94,10 +94,12 @@ def _members(marc: bigmap.Marc) -> list[str]:
     return [n for n, _ in marc.files]
 
 
-def needs(mac: bytes | bigmap.Marc) -> list[Need]:
+def needs(mac: bytes | bigmap.Marc, parts: bool = True) -> list[Need]:
+    """Every Need of the MAC's records, in record order; `parts=False` leaves the map.mapo parts' (RAB / MAD) out (what
+    `completed` reads on every MAC written: the defs only)."""
     marc = mac if isinstance(mac, bigmap.Marc) else bigmap.Marc.parse(mac)
     mb = bigmap.MapB(marc.get('map.mapb'))
-    mo = bigmap.MapO(marc.get('map.mapo')) if 'map.mapo' in _members(marc) else None
+    mo = bigmap.MapO(marc.get('map.mapo')) if parts and 'map.mapo' in _members(marc) else None
     out: list[Need] = []
     seen: set = set()
 
@@ -117,7 +119,7 @@ def needs(mac: bytes | bigmap.Marc) -> list[Need]:
             add(Need(stem + '.hkt', 'mad', False, 'fmep.hkt', d))
         elif ext == 'trb':
             add(Need(stem + '.trb', 'mac', True, 'trb.trb', d))
-        elif ext in ('mdx', 'mosb') and mo is not None and i < mo.ent_n:
+        elif parts and ext in ('mdx', 'mosb') and mo is not None and i < mo.ent_n:
             for part in _parts(mo, i):
                 for field, where, required, rule in ((PART_MDB, 'rab', True, 'part.mdb'), (PART_HKT, 'mad', True, 'part.hkt'),
                                                      (PART_HK_MDB, 'rab', False, 'part.hk_mdb'),
@@ -146,7 +148,7 @@ def unresolved_resources(mac: bytes | bigmap.Marc, rab: bytes | set | None = Non
         rab_names = {n.lower() for n in rab}
     groups = collision_groups(mad) if isinstance(mad, (bytes, bytearray)) else mad
     out = []
-    for n in needs(marc):
+    for n in needs(marc, parts=rab is not None or mad is not None):
         if not n.required:
             continue
         if n.where == 'externals':
@@ -169,7 +171,7 @@ def completed(marc: bigmap.Marc) -> bigmap.Marc:
     have = _externals(marc)
     known = {r.lower() for r in have} | {n.lower() for n in _members(marc)}
     add = []
-    for n in needs(marc):
+    for n in needs(marc, parts=False):
         if n.where == 'externals' and n.name.lower() not in known:
             known.add(n.name.lower())
             add.append(n.name)

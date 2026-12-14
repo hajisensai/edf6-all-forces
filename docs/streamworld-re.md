@@ -493,8 +493,8 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 - **现象**：`STREAMWORLD map IG_HEIGEN601 ... 30 blocks` 之后、`TEXPOOL ... IG_HEIGEN601.rab` 之后，原版工作线程 `CRASH ... C0000005 at EDF.dll+0x1170B7, reading 0x4`。
 - **解引用的是什么（H，汇编 + dump 寄存器）**：`0x1169B0`（逐条记录建 Preload）的 `.fmep` 分支把 def 名去掉扩展名、接 `.fmb`（字符串 `0x1769F48`），先在 MapResource 已载的资源里找（`0x117084` 调 `0x18F720`），找不到再到 MAC 自己的成员表里找（`0x1170B2` 调 `0x1198D0`，表 = `*(MapResource+0x10)`），对返回值**不判空**读 `+4`（条目的数据偏移）。dump 里 `rax = 0`：两处都没有这个 FMB。名字所在的堆串不在 dump 里，但只有块池的 def 不满足条件，见下。
 - **哪条记录、根因**：块池的 30 条记录（下标 ≥ 原记录数，def `edf6sw_blk_NN.fmep`）。地图要预载的 FMB 由 MAC 成员 `externals.sgo` 的 `resource` 列表决定（原版测试场列了 `ig_heigen507_2.fmb` 与四块 enkei 的 FMB；`sk_map` / `map_import` 新建的地图也是靠它）；安装侧把 30 个 `EDF6SW_BLK_NN.FMB` 写进了 `Mods\MAP`，却没登记进 `externals.sgo`，所以游戏从不加载它们，第一条块池记录就崩。与原版地面去掉 body 无关（那条路径在 Preload_Fmex 里有判空，见 11.1），原版 5 个 `.fmep` 的 FMB 仍在列表里、照常加载。
-- **修法**：`streamworld.add_records` 把 `edf6sw_blk_00..29.fmb` 追加到 `externals.sgo` 的 `resource`（`with_resources`，原有条目与顺序不变，SGO 版本 258，往返逐字节一致）。不删也不改任何记录，所以不涉及 MAPO 按下标命名的条目，也无需核对任务脚本是否按下标引用。
-- **离线守卫**：`streamworld.unresolved_fmeps(mac)` 列出 FMB 既不在 `externals.sgo` 也不在 MAC 成员里的 `.fmep` def；`problems()`（即 `make_streamworld.py --check`）对每条报错；`tests/test_streamworld.py::Stock::test_every_fmep_finds_its_fmb` 断言生成的 MAC 为空、换回原版 `externals.sgo` 时正好报出块池的 30 个 def。
+- **修法**：`edf6sw_blk_00..29.fmb` 追加到 `externals.sgo` 的 `resource`（原有条目与顺序不变，SGO 版本 258，往返逐字节一致）。最初是 `streamworld.add_records` 手写的 `with_resources`，现已改为所有 MAC 统一从记录推导、写出时自动补（11.6）。不删也不改任何记录，所以不涉及 MAPO 按下标命名的条目，也无需核对任务脚本是否按下标引用。
+- **离线守卫**（现为 11.6 的 `map_resources.unresolved_resources`）：原 `streamworld.unresolved_fmeps(mac)` 列出 FMB 既不在 `externals.sgo` 也不在 MAC 成员里的 `.fmep` def；`problems()`（即 `make_streamworld.py --check`）对每条报错；`tests/test_streamworld.py::Stock::test_every_fmep_finds_its_fmb` 断言生成的 MAC 为空、换回原版 `externals.sgo` 时正好报出块池的 30 个 def。
 - `tests/autopilot/streamworld_run.py` 同时改为只保存本次启动追加的日志行，崩溃时汇总写出 CRASH 行和崩溃前最后一条 STREAMWORLD / SWRUN 行。
 
 ### 11.4 第二次实机：认块拒绝「not exactly one body」（2026-12-14，已修，待实机）
@@ -547,6 +547,45 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   - 从「关注点要它而它不在」到它发布的延迟，逐块记一行 `SWLATE key ms phase`。关注点离开时块还没铺好，记 `ms=-1 left=1`。
   - 分析器判据：飞行和坦克阶段的延迟 ≤ 500 ms，且没有 `left`。
 - **「the ring filled: 7 blocks」符合预期**：这行是在探针开跑后才满足的，那时关注点是虚拟的，半径 600 m，加上 3 s 前视点（半径 512 m）。玩家半径设成了 0，只钉住玩家所在的块，所以想要的块就是这 7 个，不是玩家默认半径 1536 m 时的 5×5 = 25 个。这行现在注明是「the foci want」的块。
+
+### 11.6 地图资源清单从记录推导（2026-12-14，`pylib/map_resources.py`）
+
+用户原话：「地图的资源清单弄成自动加载呢，或者全自动写入，不然到时候跨世界不是得崩溃」。所以不再有任何生成器手写「这张图要哪些文件」：按载图代码的规则从 MAC 的记录读出来，核对 MAC / RAB / MAD，`externals.sgo` 能补的自动补。
+
+规则（H = 汇编读出；S = Chunk02.cpk 全部原版图成立，代码没逐个跟完）。只算有记录用到的 def（`0x1169B0` 按记录逐条走）：
+
+| 记录的 def | 要的资源 | 在哪 | 必需 | 依据 |
+|---|---|---|---|---|
+| `.fmep` | `<stem>.fmb` | `externals.sgo` 的 `resource` 或 MAC 成员 | 是 | H：`0x18F720` → `0x1198D0`，`0x1170B7` 不判空，缺了崩（11.3） |
+| `.fmep` | `<stem>.hkt` 碰撞组 | MAD | 否 | H：Preload_Fmex `0x152E9E` 判空 |
+| `.trb` | `<stem>.trb` | MAC 成员 | 是 | S：原版 212/212 |
+| `.mdx` / `.mosb` | 记录每个 mapo part 的 `+0x20` 模型 `.mdb` | RAB | 是 | S：62.7 万个全在 |
+| 同上 | part `+0x04` 碰撞键 `.hkt` | MAD 碰撞组（`collision_key`） | 是 | S：57.6 万个全在 |
+| 同上 | part `+0x14` `_hk.mdb`、`+0x18` `_hk.hkt` | RAB / MAD | 否 | S：原版缺 3.4 万 / 9.2 万 |
+| `.efs` | 无 | | | |
+
+def 自己的 `<stem>.mdb`（`.mdx` / `.mosb`）不需要：原版 480 个 def 在 RAB 里没有。
+
+- **接口**：`needs(mac)`（全部 Need：名字、在哪、是否必需、规则、所属 def）、`unresolved_resources(mac, rab=None, mad=None)`（缺的必需项；RAB / MAD 给了才核）、`completed(marc)` / `with_required(mac)`、`collision_key` / `collision_groups`（从 streamworld 移来，streamworld 保留别名）。只依赖 `bigmap` / `sgo`（RAB 用 `mdb`、MAD 用 `hkfile`，按需 import），`tools/swobj_pack.py` 可直接 import。
+- **自动写入**：`bigmap.Marc.build()` 写任何含 `map.mapb` 的 MAC 前先跑 `completed`：`.fmep` 要的 FMB 既不在 `externals.sgo` 也不是成员的，追加到 `resource` 末尾；没有 `externals.sgo` 就在 `map.mapb` 前新建一个。原有条目和顺序不动，什么都不缺就原样写出。所以写 MAC 的生成器（make_bigmap、map_import、sk_map、map_clone、map_build、building_split、city_overlay、map_legacy、edf41_maps、make_edf5_dlc、steel_airfield、streamworld 等）全部经这一处接上，不用逐个改。只有 `build(complete=False)`（测试造坏 MAC 用）跳过。只有 externals 能补的才自动写；`.trb` 成员、RAB 模型、MAD 碰撞缺了是生成器自己的错，`unresolved_resources` 报出来。
+- **核对**：`tests/test_map_resources.py`（ctest `map_resources`）逐条规则、自动补写；有游戏时对 Chunk02.cpk 的全部原版图断言 `unresolved_resources(mac, rab, mad) == []`，且 `Marc.parse(mac).build()` 逐字节等于原文件。`streamworld.problems()`（`make_streamworld.py --check`）对块池 MAC 跑 `unresolved_resources(mac, mad=...)`。
+- **运行时**：MAD 碰撞或块池 Fmex 缺了，`Resolve` 已经会拒绝启用并记一行（不崩）。FMB 缺了则在原版载图线程 `0x1170B7` 崩，插件在这之前唯一能插手的点是 `StreamWorldMapLoading`（载图前，有地图名）。这里能做的通用检查（读 MAC 推导 → 查已装文件）由建筑探针那边的资源服务提供，挂在这个入口上；流式块自身的资源已由安装侧保证。
+
+### 11.7 第四次实机：PASS，内存判据改为按圈（2026-12-14）
+
+- 50 km、1101 样本，ray-surf 0.0002，p99 3.12 ms，关注点脚下块最晚 19.1 ms。坦克放在坑底，py 与地面差 0.0001 m。移动区域已扩到 x/z ±2048、y -1000..3600。
+- **旧内存判据是空的**：静止 10 s 量到 65 MB/s，这是开局还在载入的瞬态（`MEMORY the map in` 在探针开始后 7 s 才打出）。拿它外推，飞行 125 s 得 -6313 MB，什么泄漏都会被吃掉。
+- **第 1 圈的 +1870 MB 不是块池槽的一次性成本（M，本局日志）**：
+  - 增长速率：静止段 653 MB / 10 s = 65 MB/s（0 次发布），第 1 圈 1870 MB / 27 s = 69 MB/s（13 次发布），第 2–5 圈约 0（每圈 11–15 次发布，键与槽和第 1 圈相同）。速率与发布次数无关，是按时间走的。
+  - 第 1 圈里槽的首次发布只有 2 次（槽 7、8，19:35:36），其余 11 次是旧槽复用。若是首次发布的成本，每槽要约 900 MB，而填环时的 6 次首次发布连同游戏自身载入总共才 367 MB。
+  - 关注点是虚拟的，镜头留在玩家处，所以也不是视角相关的首次绘制。
+  - 结论：是测试场开局后游戏自身的延迟载入，约在开局后 60 s 内结束（任务开始 4.5 GB → 平台 8.9 GB）。无流式的 SWSHIFT 两局（11.5）同样涨到 9.1 GB。
+  - 块的常驻成本按 11.5 的分配算约 1.7 MB 一块。下一局有直接读数：`SWPUB first=1 grew=` 就是槽首次发布本身提交的内存。
+- **改动**：
+  - 开飞前先 `hold` 秒，再等内存平稳：5 s 内变化 < 16 MB，最多 180 s。`SWMEM phase=hold` 带上 `settled` / `window_mb` / `window_secs`，`secs` 即平稳用时。
+  - `SWPROBE` 带 `commit`，可看出圈内的曲线。`SWPUB` 带 `first`（该槽本次载图后的首次发布）、`commit`、`grew`（发布调用本身提交的内存）。
+  - 分析器判据：hold 须 `settled=1`；第 2 圈起每圈 |增长| ≤ 32 MB；须至少有一圈过了第一圈。第 1 圈和首次发布的成本只报告、不判。不再扣基线速率。
+  - `streamworld_run.py` 总时长加 180 s。
 
 ### 11.2 依赖原版地面坐标的测试场物件（供运行时决定怎么贴地）
 
