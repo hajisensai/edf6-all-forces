@@ -33,6 +33,7 @@
 #include "helisight.h"
 #include "terrain_destruct.h"
 #include "streamworld_shift.h"
+#include "streamworld.h"
 #include "streamworld_objects.h"
 #include "highcam.h"
 #include "hud.h"
@@ -299,6 +300,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kTerrainShare,"terrain share",nullptr) \
     M(kTerrainDestruct,"terrain destruct",nullptr) \
     M(kStreamWorldShift,"stream world shift",nullptr) \
+    M(kStreamWorld,"stream world",nullptr) \
     M(kStreamWorldObjects,"stream world objects",nullptr) \
     M(kMission,"mission","the mission's start hook itself: what a mission keeps is the modules' (ResetAll)") \
     M(kLoadout,"loadout",kLoadOnly) \
@@ -552,6 +554,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEnemyControlWeaponAim,[](const LoadContext&) noexcept {Log("ENEMY CONTROL weapon aiming=%d",InstallEnemyControlWeaponAim());}},
     {IP::kFeatures,Id::kTerrainShare,&Install<&InstallTerrainShare>},   // before any map loads: the pieces of one terrain decoded once
     {IP::kFeatures,Id::kTerrainDestruct,&Install<&InstallTerrainDestruct>},   // after the terrain share: blasts dig the FMB ground (terrain_destruct.cpp)
+    {IP::kFeatures,Id::kStreamWorld,&Install<&InstallStreamWorld>},   // after terrain destruct: its preload / attach / destructor hooks hand the pool on (streamworld.cpp)
     // before any mission: the online code that names players knows All Forces' classes 4 / 5 (soldier_identity.h)
     {IP::kFeatures,Id::kSoldierIdentity,&Install<&InstallSoldierIdentity>},
     {IP::kFeatures,Id::kCombinedArms,&Install<&InstallCombinedArms>},
@@ -666,6 +669,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kBigWorld,&Call<&ResetBigWorld>},
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kTerrainDestruct,&Call<&ResetTerrainDestruct>},
+    {RP::kMissionState,Id::kStreamWorld,&Call<&ResetStreamWorld>},   // the blocks parked, the edits cleared, laid again (streamworld.cpp)
     {RP::kMissionState,Id::kStreamWorldShift,&Call<&ResetStreamWorldShift>},   // a probe run in progress dropped (streamworld_shift.cpp)
     {RP::kMissionState,Id::kStreamWorldObjects,&Call<&ResetStreamWorldObjects>},   // a probe run in progress dropped (streamworld_objects.cpp)
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
@@ -721,6 +725,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kJetSound,PROFILE_WRAPPED(Call,JetSoundTick)},
     {TP::kAfterHudPublish,Id::kBlastSound,PROFILE_WRAPPED(Call,BlastSoundTick)},
     {TP::kAfterHudPublish,Id::kMapQueue,PROFILE_WRAPPED(Call,MapCommandQueueTick)},   // the Shift-queued points of this machine's units (mapcmd.cpp)
+    {TP::kAfterHudPublish,Id::kStreamWorld,PROFILE_WRAPPED(Call,StreamWorldTick)},   // the blocks moved and rebuilt; before terrain destruct (it hands the frame's blasts here) (streamworld.cpp)
     {TP::kAfterHudPublish,Id::kTerrainDestruct,PROFILE_WRAPPED(Call,TerrainDestructTick)},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorldShift,PROFILE_WRAPPED(Call,StreamWorldShiftTick)},   // the autopilot's origin shift probe, idle unless asked (streamworld_shift.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorldObjects,PROFILE_WRAPPED(Call,StreamWorldObjectsTick)},   // the autopilot's map objects probe, idle unless asked (streamworld_objects.cpp)

@@ -7,6 +7,7 @@
 #include "world.h"
 #include "heli.h"
 #include "memory.h"
+#include "streamworld.h"
 
 namespace crew {
 namespace {
@@ -74,6 +75,18 @@ PlayArea MapPlayArea() noexcept {
 }
 
 void PlayAreaTick() noexcept {
+    // A streamed map (streamworld.h): its ground is the physics window the blocks are laid in, not measured (the parked
+    // pool and the seams between blocks are no map edge); read every frame (it moves with the origin).
+    PlayArea streamed{};
+    switch(StreamWorldPlayArea(&streamed)) {
+    case StreamArea::kPending: return;
+    case StreamArea::kReady:
+        if(!measured)Log("AREA streamed ground: the walls x %.0f..%.0f, z %.0f..%.0f (the physics window less %.0f m)",streamed.lo[0],
+                         streamed.hi[0],streamed.lo[1],streamed.hi[1],area::kVoidMargin);
+        walls=streamed;areaSet=measured=true;
+        return;
+    case StreamArea::kNone: break;
+    }
     if(measured)return;
     const ULONGLONG ms=GameMs();
     if(!measureFrom){measureFrom=ms;return;}

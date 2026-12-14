@@ -149,6 +149,9 @@ target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_prop
 # The origin shift probe, run only on the autopilot's `probe swshift` (src/streamworld_shift.cpp; the pure part
 # src/streamworld_shift_logic.h, tools/streamworld_shift_check.cpp; docs/streamworld-re.md §9.1).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_shift.cpp)
+# The streamed world's terrain blocks: the pool moved under the player, shaped by the base ground and the edit table
+# (src/streamworld.cpp; the pure part src/streamworld_logic.h, tools/streamworld_check.cpp; docs/streamworld-re.md §9.8).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
 # The map objects probe, run only on the autopilot's `probe swobj` (src/streamworld_objects.cpp; the pure part
 # src/streamworld_objects_logic.h, tools/streamworld_objects_check.cpp; docs/streamworld-objects-re.md §4).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)
@@ -1918,6 +1921,8 @@ target_compile_options(streamworld_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(streamworld_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_check)
 add_test(NAME streamworld_check COMMAND streamworld_check)
+# The streamed blocks' racetrack verdict (tests/autopilot/streamworld_analyze.py, src/streamworld.cpp) on made-up logs.
+add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_analyze_test.py")
 add_dependencies(offline_checks pjet_turn_sim)
 add_test(NAME pjet_turn_check COMMAND pjet_turn_sim --check)
 # The hail's approach flown offline: the logged crashes (legacy law) against src/hail_glide.h, and a sweep.

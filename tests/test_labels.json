@@ -9627,6 +9627,19 @@
    ],
    "scripts": []
   },
+  "streamworld_analyze": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/streamworld_analyze_test.py"
+   ]
+  },
   "streamworld_check": {
    "labels": [
     "plugin-core",

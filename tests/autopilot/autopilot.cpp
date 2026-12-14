@@ -203,6 +203,24 @@ void StreamWorldShiftForward() noexcept {
     Log("PROBE swshift handed over accepted=%d (%s)",shift(swshiftArgs) ? 1 : 0,swshiftArgs);
     swshiftWaiting=false;
 }
+// "probe streamworld <args>" (src/streamworld.cpp: status | dig X Z [R] [D] | racetrack key=value...): handed to
+// EDF6VehicleCrew_StreamWorldV1 the same way.
+char streamworldArgs[160]{};
+bool streamworldWaiting=false,streamworldNoExportLogged=false;
+void StreamWorldForward() noexcept {
+    if(!streamworldWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto fn=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldV1"));
+    if(!fn) {
+        if(!streamworldNoExportLogged)Log("PROBE streamworld: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldV1 (an older build)");
+        streamworldNoExportLogged=true;
+        streamworldWaiting=false;
+        return;
+    }
+    Log("PROBE streamworld handed over accepted=%d (%s)",fn(streamworldArgs) ? 1 : 0,streamworldArgs);
+    streamworldWaiting=false;
+}
 // "probe swobj <args>" (docs/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
 char swobjArgs[160]{};
 bool swobjWaiting=false,swobjNoExportLogged=false;
@@ -1157,6 +1175,14 @@ void RunCommand(const char* text) noexcept {
             Log("PROBE swshift queued for EDF6VehicleCrew (%s)",swshiftArgs);
             StreamWorldShiftForward();
         }
+        else if(named && !std::strcmp(what,"streamworld")) {   // "probe streamworld status | dig X Z [R] [D] | racetrack ..."
+            const char* args=std::strstr(text,"streamworld")+11;
+            while(*args==' ')++args;
+            strncpy_s(streamworldArgs,args,_TRUNCATE);
+            streamworldWaiting=true;
+            Log("PROBE streamworld queued for EDF6VehicleCrew (%s)",streamworldArgs);
+            StreamWorldForward();
+        }
         else if(named && !std::strcmp(what,"swobj")) {   // "probe swobj [n=4] [d=200] [models=ab] [thread=both] ..."
             const char* args=std::strstr(text,"swobj")+5;
             while(*args==' ')++args;
@@ -1248,6 +1274,7 @@ DWORD WINAPI Loop(void*) {
         if(!padIn)InstallPad();
         PluginInputTick();
         StreamWorldShiftForward();
+        StreamWorldForward();
         StreamWorldObjectsForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();

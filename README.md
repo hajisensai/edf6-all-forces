@@ -828,6 +828,20 @@ EDF5 任务的引导线改为跟随脚本点名的目标。转角会比原版的
   不用时取消勾选再点安装，或点卸载（两者都会删掉这个 ini）。日志里每次生效有一行 `LOADOUT preload/create class=...`。
   勾「开局补满」时，进关建人后再把所有武器弹药和空袭兵的载具呼叫次数补满（`LOADOUT refill weapons=N`），不用先攒点数。
 
+### 流式大世界地形块（开发中，ini `StreamWorld=1` 默认开，未实机）
+
+测试场地图装了块池（安装时设 `EDF6_STREAMWORLD=1`，或 `python tools/make_streamworld.py`；与大地图互斥）后，地图带
+`Mods/MAP/IG_HEIGEN601.STREAM`，插件（`src/streamworld.cpp`）在进关时：
+
+- 把 30 块 1 km 的平地块挪到玩家周围，按程序地形（`src/streamworld_logic.h` 的 `Height`）加弹坑表重建渲染和碰撞（装了块池的图没有原版地面）；先同步铺玩家脚下一块，其余逐帧补满；
+- 之后每帧跟着玩家、玩家载具（前瞻 3 秒）和爆炸类炮弹的预测落点挪块，每帧最多换 2 块、发布 1 块，只在物理窗口内铺；
+- 落在块上的爆炸挖坑（深度同地形破坏 `TerrainDestructScale` / `TerrainDestructDamageRef`），记进弹坑表；块被回收后再铺回来，坑还在；
+- 地图边界墙取物理窗口（减 150 m），不再按地面测量。联机时块照样跟随，但不挖坑（还没有同步通道）。
+
+没有 `.STREAM` 文件的地图不受影响；文件不全（块没全部到位、高度场格式不对）时日志写 `STREAMWORLD refused ...`，这张图不启用。
+调试：autopilot `probe streamworld status`（槽位表、脚下射线与地形值之差、最近帧耗时）、`probe streamworld dig X Z [半径] [深度]`；
+全自动实测 `python tests/autopilot/streamworld_run.py`（判定 `tests/autopilot/streamworld_analyze.py`），设计与逆向见 `docs/streamworld-re.md` §9.9。
+
 ### 实测排队（多个会话共用一个游戏）
 
 一台机器上只有一个游戏目录、一个 EDF6.exe：两个会话同时实测时，一个装的 DLL 会被另一个覆盖，一个跑到一半另一个又启动游戏，两边的结果都作废。
