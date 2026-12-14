@@ -5954,6 +5954,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "level_cap_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "level_list": {
    "labels": [
     "autoturret-tools",
@@ -7200,6 +7207,14 @@
    "scripts": [
     "tests/npc_driver_payload_native.py"
    ]
+  },
+  "npc_goal_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "npc_grid_check": {
    "labels": [
@@ -9871,6 +9886,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "streamworld_net": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "streamworld_objects_analyze": {
    "labels": [
     "pylib-model",
@@ -9913,6 +9935,20 @@
    "scripts": [
     "tests/streamworld_props_test.py",
     "tools/terrain_check.py"
+   ]
+  },
+  "streamworld_props_analyze": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/streamworld_props_analyze_test.py"
    ]
   },
   "streamworld_props_check": {
@@ -11567,6 +11603,27 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "worldmap_buildings": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_worldmap_buildings.py",
+    "tools/terrain_check.py"
+   ]
   },
   "worldmap_data": {
    "labels": [

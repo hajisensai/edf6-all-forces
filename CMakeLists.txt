@@ -2437,6 +2437,8 @@ add_dependencies(offline_checks streamworld_props_check)
 add_test(NAME streamworld_props_check COMMAND streamworld_props_check)
 add_test(NAME streamworld_props COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_test.py"
          "$<TARGET_FILE:streamworld_props_check>")
+# Its live run's analyzer (tests/autopilot/streamworld_props_analyze.py) on made-up logs.
+add_test(NAME streamworld_props_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_analyze_test.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
 # The test launch of the game without Steam's launch flow (pylib/gamelaunch.py: drive.py, perfrun.py, run_test.py).

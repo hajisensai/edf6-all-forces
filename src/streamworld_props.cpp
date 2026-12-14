@@ -527,7 +527,7 @@ void WatchStep(Block& b) noexcept {
         const bool destroyed=At<unsigned char>(o,ms::kObjDestroyed)!=0;
         if(destroyed && aiobstacle::Held(p.obstacle)) {
             ObstacleGone(p);
-            Log("SWPROP obstacle gone id=%llu (destroyed)",static_cast<unsigned long long>(tp.id));
+            Log("SWPROP obstacle gone id=%llu block=(%d,%d) why=destroyed",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z);
         }
         if(!records)continue;
         const sp::Seen seen{destroyed,At<float>(o,ms::kObjHp),destroyed ? 0 : BrokenParts(p)};
@@ -750,6 +750,186 @@ void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned ch
 }
 void StreamWorldPropsStatesClear() noexcept { states.Clear(); }
 
+// ------------------------------------------------------------------------------------------------------------ the probe
+// The autopilot's `probe swprops destroy=N break=M settle=S` (tests/autopilot/streamworld_props_run.py, docs §7): from the
+// request on, the frame times (SWPTEST frames, every kProbeEveryMs) and the obstacles (held / in their worlds); once
+// `settle` s passed, N standing props of N different published blocks other than the player's destroyed the stock's
+// forced way (slot 15 0x125A30 with the GDI flags 4, as terrain_props.cpp), and M others with a part hidden (its render
+// item's draw bit cleared: what slot 3 0x143680 does to a part broken off), each logged once. The racetrack recycles
+// their blocks; the analyzer then reads what came back (SWPROP replay).
+namespace {
+constexpr ULONGLONG kProbeEveryMs=10000;
+constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjRecord=0x1A8,kObjDurability=0x19C;
+const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
+struct ProbeReq { int destroy=6,breaks=4,settle=60; };
+SRWLOCK probeLock=SRWLOCK_INIT;
+ProbeReq probeQueued;
+std::atomic<bool> probeAsked{false};
+struct ProbeRun {
+    bool on=false,acted=false;
+    ProbeReq req;
+    ULONGLONG began=0,reportAt=0;
+    LARGE_INTEGER last{};
+    std::vector<float> frames;   // ms
+} probe;
+
+bool ParseProbe(const char* args,ProbeReq& r) noexcept {
+    if(!args)return true;
+    const char* at=args;
+    while(*at) {
+        while(*at==' ')++at;
+        if(!*at)break;
+        char key[16]{};int value=0,used=0;
+        if(sscanf_s(at,"%15[a-z]=%d%n",key,static_cast<unsigned>(sizeof key),&value,&used)!=2 || used<=0)return false;
+        if(!std::strcmp(key,"destroy"))r.destroy=value;
+        else if(!std::strcmp(key,"break"))r.breaks=value;
+        else if(!std::strcmp(key,"settle"))r.settle=value;
+        else return false;
+        at+=used;
+    }
+    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600;
+}
+
+// The destroyed's GDI (terrain_props.cpp Impact: centre +0x30, direction +0x40, damage +0x50, radius +0x58, flags +0x60,
+// contacts +0x78, count +0x80 / +0x88; a contact: position, +0xC 1, +0x20 its id).
+void ForceDestroy(unsigned char* o,const float* at) noexcept {
+    alignas(16) unsigned char gdi[0x90]{};
+    alignas(16) unsigned char contact[0x30]{};
+    std::memcpy(gdi+0x30,at,12);
+    Put<float>(gdi,0x3C,1.0f);
+    const float down[3]={0.0f,-1.0f,0.0f};
+    std::memcpy(gdi+0x40,down,12);
+    Put<float>(gdi,0x50,1.0f);
+    Put<float>(gdi,0x58,1.0f);
+    Put<std::uint16_t>(gdi,0x60,4);
+    std::memcpy(contact,at,12);
+    Put<float>(contact,0xC,1.0f);
+    Put<std::uint32_t>(contact,0x20,0xFFFFFFFFu);
+    Put<unsigned char*>(gdi,0x78,contact);
+    Put<std::size_t>(gdi,0x80,1);
+    Put<std::size_t>(gdi,0x88,1);
+    using ForcedFn=void(__fastcall*)(unsigned char*,int,unsigned char*);
+    reinterpret_cast<ForcedFn>(At<void**>(o,0)[kForcedSlot])(o,At<std::int32_t>(o,kObjRecord),gdi);
+    Put<float>(o,kObjDurability,0.0f);
+}
+
+// Part j's draw bit cleared (true: it was drawn).
+bool HidePart(void* preload,std::uint64_t j) noexcept {
+    if(ms::PartDrawn(preload,j)!=1)return false;
+    const auto p=static_cast<unsigned char*>(preload);
+    unsigned char* const part=At<unsigned char*>(p,ms::kPreloadParts)+j*ms::kPartStride;
+    const auto items=At<unsigned char*>(ms::PartRender(p,part),ms::kRenderItems);
+    unsigned char* const flags=items+static_cast<std::size_t>(At<std::int32_t>(part,ms::kPartRenderItem))*ms::kItemStride+ms::kItemFlags;
+    Put<std::uint16_t>(flags,0,static_cast<std::uint16_t>(At<std::uint16_t>(flags,0)&~1u));
+    return true;
+}
+
+sw::BlockKey PlayerBlock(bool& have) noexcept {
+    have=false;
+    unsigned char* const human=PlayerHuman();
+    if(!human || !originKnown || !Readable(human,kPosition+12))return {};
+    const float* const p=reinterpret_cast<const float*>(human+kPosition);
+    have=true;
+    return sw::BlockOf(static_cast<double>(p[0])+origin[0],static_cast<double>(p[2])+origin[2]);
+}
+
+void ProbeAct() noexcept {
+    bool have=false;
+    const sw::BlockKey mine=PlayerBlock(have);
+    const bool code=Matches(kForced,kForcedHead,sizeof kForcedHead);
+    int destroyed=0,broke=0;
+    for(auto& kv:blocks) {
+        Block& b=*kv.second;
+        if(b.stage!=Stage::kLive || !b.published || (have && b.key==mine))continue;
+        bool usedBlock=false;
+        for(Prop& p:b.props) {
+            if(!p.placed || !ms::Alive(p.object.ctrl) || p.build.destroyed || p.build.omit)continue;
+            auto o=static_cast<unsigned char*>(p.object.ptr);
+            if(!Readable(o,ms::kObjSpan) || At<unsigned char>(o,ms::kObjDestroyed))continue;
+            const sp::Prop& tp=table->PropAt(p.index);
+            if(!usedBlock && destroyed<probe.req.destroy) {
+                if(!code || At<void**>(o,0)[kForcedSlot]!=image+kForced) {
+                    Log("SWPTEST destroy refused id=%llu: slot 15 is not 0x125A30",static_cast<unsigned long long>(tp.id));
+                    continue;
+                }
+                ForceDestroy(o,p.pos);
+                ++destroyed;usedBlock=true;
+                Log("SWPTEST destroyed id=%llu block=(%d,%d) flag=%d gr=%d hull=%u",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
+                    At<unsigned char>(o,ms::kObjDestroyed),TemplateOf(p).EntryName(0)[0] ? 1 : 0,TemplateOf(p).hull);
+                continue;
+            }
+            if(broke<probe.req.breaks && ms::PartCount(p.preload.ptr)>=2) {
+                const std::uint64_t j=ms::PartCount(p.preload.ptr)-1;
+                if(!HidePart(p.preload.ptr,j))continue;
+                ++broke;
+                const int k=sp::TemplatePart(TemplateOf(p).parts,p.build.omit,static_cast<std::uint32_t>(j));
+                Log("SWPTEST broke id=%llu block=(%d,%d) part=%llu tpart=%d",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
+                    static_cast<unsigned long long>(j),k);
+                break;   // one a block
+            }
+        }
+        if(destroyed>=probe.req.destroy && broke>=probe.req.breaks)break;
+    }
+    Log("SWPTEST armed destroyed=%d broke=%d asked_destroy=%d asked_break=%d player_block=(%d,%d)",destroyed,broke,probe.req.destroy,
+        probe.req.breaks,have ? mine.x : 0,have ? mine.z : 0);
+}
+
+void ProbeReport() noexcept {
+    std::vector<float> f;
+    f.swap(probe.frames);
+    if(!f.empty()) {
+        std::sort(f.begin(),f.end());
+        const auto at=[&](double q){return static_cast<double>(f[(std::min)(f.size()-1,static_cast<std::size_t>(q*static_cast<double>(f.size())))]);};
+        Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f",f.size(),at(0.5),at(0.99),static_cast<double>(f.back()));
+    }
+    int held=0,inWorld=0;
+    for(const auto& kv:blocks)
+        for(const Prop& p:kv.second->props)
+            for(int w=0;w<aiobstacle::kWorlds;++w) {
+                unsigned char* const c=p.obstacle.ctrl[w];
+                if(!c)continue;
+                ++held;
+                if(At<long>(c,8)>=2)++inWorld;   // the world's reference beside ours
+            }
+    Log("SWPTEST obstacles held=%d in_world=%d",held,inWorld);
+}
+
+void ProbeTick() noexcept {
+    if(probeAsked.exchange(false,std::memory_order_acq_rel)) {
+        AcquireSRWLockShared(&probeLock);
+        probe.req=probeQueued;
+        ReleaseSRWLockShared(&probeLock);
+        probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;
+        probe.frames.clear();
+        QueryPerformanceCounter(&probe.last);
+        Log("SWPTEST start destroy=%d break=%d settle=%d",probe.req.destroy,probe.req.breaks,probe.req.settle);
+        return;
+    }
+    if(!probe.on)return;
+    LARGE_INTEGER now,f;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&f);
+    if(probe.frames.size()<100000)
+        probe.frames.push_back(static_cast<float>(static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart)));
+    probe.last=now;
+    if(!probe.acted && GameMs()-probe.began>=static_cast<ULONGLONG>(probe.req.settle)*1000){probe.acted=true;ProbeAct();}
+    if(GameMs()>=probe.reportAt){probe.reportAt=GameMs()+kProbeEveryMs;ProbeReport();}
+}
+}  // namespace
+
+bool StreamWorldPropsProbe(const char* args) noexcept {
+    ProbeReq r;
+    if(!ParseProbe(args,r)) {
+        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600)",args ? args : "");
+        return false;
+    }
+    AcquireSRWLockExclusive(&probeLock);
+    probeQueued=r;
+    ReleaseSRWLockExclusive(&probeLock);
+    probeAsked.store(true,std::memory_order_release);
+    return true;
+}
+
 void StreamWorldPropsTick() noexcept {
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
     if(!table || refused)return;
@@ -802,6 +982,7 @@ void StreamWorldPropsTick() noexcept {
             ++it;
         }
         Summary();
+        ProbeTick();
     } catch(...) {
         refused=true;
         Log("SWPROP refused: out of memory (the props left as they are)");
@@ -821,3 +1002,8 @@ void ResetStreamWorldProps() noexcept {
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
 }
 }  // namespace crew
+
+// The autopilot's `probe swprops <args>` (tests/autopilot/autopilot.cpp): any thread; false when they do not parse.
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldPropsV1(const char* args) {
+    return crew::StreamWorldPropsProbe(args);
+}

@@ -139,3 +139,31 @@ python tools/streamworld_props_buildings.py --json DIR/prague.buildings.json --m
 - **挂接**：每帧 4 栋时，最密的块 1678 栋要 420 帧（60 fps 约 7 s），布拉格 884 栋 221 帧（约 3.7 s）；Preload 是每栋一个（模型不复用，没有共享），工作线程造 1678 个 Preload 也在同一量级。玩家以 100 m/s 以上移动时，预取多出的约 500 m 只够 5 s，会看到整块楼晚几秒冒出。
 - **在场上限**：`kMostLive` 16384；3×3 块环都像荣最密的块时约 1.5 万栋，贴着上限。
 - **要改的方向**（未做，下一段）：按距离分级——只在玩家周围约 500 m 内挂单栋（带碰撞、可破坏、带轮廓），更远的块用生成器预先合并的每块一个低模（无碰撞、不可破坏、一个 Preload），近处挂齐后再撤该块的低模；挂接预算改为只按时间（µs）不按个数，单栋按到玩家距离排序先挂近的。这样每帧挂的只是一圈近处的几百栋，在场数和 Preload 数都降一个量级。
+
+## 7. 实机探针（`tests/autopilot/streamworld_props_run.py`）
+
+一条命令（父会话排队跑，子代理不排）：
+
+```
+python tests/autopilot/streamworld_props_run.py [--dist 80000] [--speed 200] [--destroy 6] [--break 4] [--settle 60]
+```
+
+- 装：地形块池（同 `streamworld_run.py`，大地图先摘）、测试生成器的 `IG_HEIGEN601.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `StreamWorld=1 StreamWorldProps=1`。
+- 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：对 N 个不同已发布块（不含玩家所在块）里的站立物件走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max=`（ms，每帧 tick 间隔）与 `SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）。
+- 只保留本次启动的日志段（`build/streamworld_props_run.log`），崩溃报 CRASH 行。
+
+判据（`tests/autopilot/streamworld_props_analyze.py`，离线测试 `tests/streamworld_props_analyze_test.py` 用造的日志逐条破坏）：
+
+| 项 | 判据 |
+|---|---|
+| 跑完 | `SWRUN done`、无 CRASH、读到表、探针打满要求的破坏数 |
+| 弹出延迟 | 每个 `SWPROP ready` 的 ms ≤ 1500（发布 → 挂齐），failed = 0，placed + skipped = props |
+| 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms |
+| 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
+| 寻路障碍 | 登记总数 > 0；每个从 live 拆的块：`obstacles_released` + 其间被毁放掉的 = 它 ready 时登记的；`in_world` ≥ 90% `held` |
+| 破坏重放 | 被毁 id 有 destroyed 事件；块回收再来后 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）；有 `_gr` 时 render ≠ 0（地面模型已登记绘制），无 `_gr` 时 none=1 |
+| 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
+| 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
+| 卡住 | 最后一条 summary 的 stuck = 0 |
+
+「敌人 / NPC 寻路不穿楼」：全自动的走位判据没做。能量化的是上表的登记 / 撤销 / 被 world 收下三组计数，加上离线可核：原版 AI 只认导航网格与动态障碍，障碍登记且被 world 收下（`in_world`）就进了它的剪切；插件自己的地面寻路按地图射线判净空，挂上 / 拆除时 `navchanges::Changed` 让经过的路线重搜。要做走位判据，下一步是让探针在一栋带轮廓的物件两侧各放一个地面单位、命令它走向另一侧，判它的路径点不进入轮廓（`SWPTEST path inside=0`）。
