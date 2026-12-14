@@ -21,6 +21,7 @@ import ledger
 import make_bigmap
 import make_streamworld as msw
 import map_underlay
+import sgo
 import streamworld as sw
 
 GAME = gamedir.find()
@@ -314,6 +315,26 @@ class Stock(unittest.TestCase):
         self.assertTrue(any('stock ground' in p for p in sw.problems(bad)))
         bad = {**self.files, sw.MAP_FILE: self.mac}
         self.assertTrue(any('not sunk' in p for p in sw.problems(bad)))
+
+    def test_every_fmep_finds_its_fmb(self) -> None:
+        """The 2026-12-14 load crash (EDF.dll+0x1170B7): 0x1169B0 looks a `.fmep` record's `<stem>.fmb` up among the FMBs
+        externals.sgo names, then among the MAC's members, and reads +4 of what it gets unchecked. Every def of the
+        built MAC resolves; the pool's FMBs are named and written; with the stock externals.sgo put back the pool's 30
+        defs are found unresolved and problems() says so."""
+        mac = self.files[sw.MAP_FILE]
+        self.assertEqual(sw.unresolved_fmeps(mac), [])
+        self.assertEqual(sw.unresolved_fmeps(self.mac), [])
+        marc = bigmap.Marc.parse(mac)
+        ext = sgo.load(data=marc.get('externals.sgo'))['resource']
+        stock = sgo.load(data=bigmap.Marc.parse(self.mac).get('externals.sgo'))['resource']
+        self.assertEqual(ext, stock + [sw.model_name(k) + '.fmb' for k in range(sw.POOL)])
+        for k in range(sw.POOL):
+            self.assertEqual(sw.file_name(k).lower(), ext[len(stock) + k])
+            self.assertIn(sw.file_name(k), self.files)
+        marc.put('externals.sgo', bigmap.Marc.parse(self.mac).get('externals.sgo'))
+        bad = marc.build()
+        self.assertEqual(sw.unresolved_fmeps(bad), [sw.model_name(k) + '.fmep' for k in range(sw.POOL)])
+        self.assertTrue(any('externals.sgo' in p for p in sw.problems({**self.files, sw.MAP_FILE: bad})))
 
 
 if __name__ == '__main__':
