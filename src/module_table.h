@@ -21,6 +21,8 @@
 #include "campaign.h"
 #include "carrierlaser.h"
 #include "continuous_laser.h"
+#include "fortress_aa.h"
+#include "ant_burrow.h"
 #include "debug_spawn_api.h"
 #include "dreadnought.h"
 #include "drill.h"
@@ -202,6 +204,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kNativePad,"native pad",kLoadOnly) \
     M(kGpuFx,"gpufx",nullptr) \
     M(kContinuousLaser,"continuous laser",nullptr) \
+    M(kFortressAA,"fortress AA",nullptr) \
+    M(kAntBurrow,"ant burrow",nullptr) \
     M(kGpuFxWorld,"gpufx world",kLoadOnly) \
     M(kViewDepth,"view depth",kLoadOnly) \
     M(kView,"view","viewdiag.cpp's last diagnosis: dropped while the new mission's play area is unmeasured (ResetPlayArea, ViewDiagTick)") \
@@ -410,6 +414,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kNativePerformance,[](const LoadContext&) noexcept {
         if(!Cfg().enabled)return;
         Log("BONES subtree composition: %u/3 native callers redirected",InstallNativeBoneUpdate());
+        Log("BONES skin palette: AVX=%d",InstallNativePalette());
+        Log("BONES bounds and draw pose: AVX=%d",InstallNativePoseSync());
         Log("PHYSICS attachment and collision: %u/%u native paths optimized",InstallNativeBodyMath(),kNativeBodyMathSites);
     }},
     {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
@@ -456,6 +462,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kView,[](const LoadContext&) noexcept {
         Log("VIEWDIAG umbra watch %s",InstallUmbraWatch() ? "on" : "NOT installed (EDF.dll's Umbra import is not as read)");}},
     {IP::kFeatures,Id::kContinuousLaser,&Install<&InstallContinuousLaser>},
+    {IP::kFeatures,Id::kFortressAA,&Install<&InstallFortressAA>},
+    {IP::kFeatures,Id::kAntBurrow,&Install<&InstallAntBurrow>},
     {IP::kFeatures,Id::kFirstPerson,&Install<&InstallFirstPerson>},   // first person on foot: the camera step chained inside the map's (its view wins while open)
     {IP::kFeatures,Id::kScopeSpread,&Install<&InstallScopeSpread>},   // the player's scoped weapons spread by the scope (the shot entry's hook, the weapon creation's call)
     {IP::kFeatures,Id::kEnemyControl,[](const LoadContext&) noexcept {Log("ENEMY CONTROL native hooks=%d",InstallEnemyControl());}},
@@ -571,6 +579,8 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
     {RP::kMissionState,Id::kThermal,&Call<&thermal::Reset>},
     {RP::kMissionState,Id::kContinuousLaser,&Call<&ResetContinuousLaser>},
+    {RP::kMissionState,Id::kFortressAA,&Call<&ResetFortressAA>},
+    {RP::kMissionState,Id::kAntBurrow,&Call<&ResetAntBurrow>},
     {RP::kMissionState,Id::kGpuFx,&Call<&gpufx::Reset>},
     {RP::kMissionState,Id::kCrew,&Call<&ResetCrew>},
     {RP::kMissionState,Id::kHeli,&Call<&ResetHelis>},
@@ -676,6 +686,8 @@ constexpr TickEntry kTicks[]={
     {TP::kBeforeHudPublish,Id::kWarn,PROFILE_WRAPPED(Call,WarnTick)},   // the HUD's publish carries what this decides
     {TP::kBeforeHudPublish,Id::kThermal,PROFILE_WRAPPED(Call,ThermalTick)},
     {TP::kBeforeHudPublish,Id::kContinuousLaser,PROFILE_WRAPPED(Call,TickContinuousLaser)},
+    {TP::kBeforeHudPublish,Id::kFortressAA,PROFILE_WRAPPED(Call,TickFortressAA)},
+    {TP::kBeforeHudPublish,Id::kAntBurrow,PROFILE_WRAPPED(Call,TickAntBurrow)},
     {TP::kBeforeHudPublish,Id::kGpuFx,PROFILE_WRAPPED(Call,GpuFxTick)},
     {TP::kBeforeHudPublish,Id::kPvp,PROFILE_WRAPPED(Call,PvpFrame)},
     {TP::kBeforeHudPublish,Id::kEnemyControl,PROFILE_WRAPPED(Call,EnemyControlFrame)},

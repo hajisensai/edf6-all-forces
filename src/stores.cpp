@@ -61,45 +61,47 @@ const wchar_t* FileOf(const unsigned char* weapon,std::size_t* length) noexcept 
     return key+at;
 }
 
-// kStores' prefix lengths, and how many leading characters every prefix shares (gen_stores.py: all EDF6VC_...), at
-// compile time: SpecOf runs for every weapon asked about (each seat's, each lock candidate's) and most are stock ones,
-// which the shared part rejects in one compare instead of a wcslen and a compare a store.
+// The XM entries share no leading character with EDF6VC_. Group the
+// catalogue by the exact prefix length instead. One-based indices and
+// reverse construction preserve catalogue order, including any aliases.
 constexpr std::size_t PrefixLength(const wchar_t* s) noexcept {
     std::size_t n=0;
     while(s[n])++n;
     return n;
 }
-struct StorePrefixes { std::size_t length[std::size(kStores)]; std::size_t common; };
+struct StorePrefixes {
+    std::size_t first[261]{},next[std::size(kStores)]{};
+    bool valid=true;
+};
 constexpr StorePrefixes MakePrefixes() noexcept {
     StorePrefixes r{};
-    r.common=PrefixLength(kStores[0].prefix);
-    for(std::size_t i=0;i<std::size(kStores);++i) {
-        r.length[i]=PrefixLength(kStores[i].prefix);
-        std::size_t c=0;
-        while(c<r.common && c<r.length[i] && kStores[i].prefix[c]==kStores[0].prefix[c])++c;
-        r.common=c;
+    for(std::size_t i=std::size(kStores);i>0;--i) {
+        const auto* p=kStores[i-1].prefix;
+        const auto n=PrefixLength(p);
+        if(!n || n>=std::size(r.first) || (p[n-1]>=L'0' && p[n-1]<=L'9')){r.valid=false;continue;}
+        r.next[i-1]=r.first[n];
+        r.first[n]=i;
     }
     return r;
 }
 constexpr StorePrefixes kPrefixes=MakePrefixes();
+static_assert(kPrefixes.valid,"Each store prefix must end before the numeric count");
 
-// The store whose files `name` (`length` characters) is one of: its prefix, then digits (the rounds it is loaded with,
-// into `rounds` when asked), then ".SGO".
+// Parse the numeric suffix once. Most native filenames have no count.
 const StoreSpec* SpecOf(const wchar_t* name,std::size_t length,std::int32_t* rounds=nullptr) noexcept {
-    // Every store's prefix begins with the shared part: a name too short for it or without it is none of them.
-    if(length<=kPrefixes.common+4 || _wcsnicmp(name,kStores[0].prefix,kPrefixes.common)!=0)return nullptr;
-    for(std::size_t k=0;k<std::size(kStores);++k) {
-        const StoreSpec& s=kStores[k];
-        const std::size_t p=kPrefixes.length[k];
-        if(length<=p+4 || _wcsnicmp(name,s.prefix,p)!=0 || _wcsnicmp(name+length-4,L".SGO",4)!=0)continue;
-        bool digits=true;
-        std::int32_t n=0;
-        for(std::size_t i=p;i<length-4;++i) {
-            digits=digits && std::iswdigit(name[i]);
-            if(digits && n<100000)n=n*10+static_cast<std::int32_t>(name[i]-L'0');
+    if(length<=5)return nullptr;
+    const auto end=length-4;
+    auto p=end;
+    while(p && std::iswdigit(name[p-1]))--p;
+    if(p==end || p>=std::size(kPrefixes.first) || !kPrefixes.first[p] || _wcsnicmp(name+end,L".SGO",4)!=0)return nullptr;
+    for(auto i=kPrefixes.first[p];i;i=kPrefixes.next[i-1]) {
+        const StoreSpec& s=kStores[i-1];
+        if(_wcsnicmp(name,s.prefix,p)!=0)continue;
+        if(rounds) {
+            std::int32_t n=0;
+            for(auto j=p;j<end && n<100000;++j)n=n*10+static_cast<std::int32_t>(name[j]-L'0');
+            *rounds=n;
         }
-        if(!digits)continue;
-        if(rounds)*rounds=n;
         return &s;
     }
     return nullptr;
@@ -288,6 +290,21 @@ bool IsLoadoutWeapon(const unsigned char* w) noexcept {
     return name && length>7 && _wcsnicmp(name,L"EDF6VC_",7)==0;
 }
 
+bool ReadCheckedStore(unsigned char* w,Store& out) noexcept {
+    std::size_t length=0;
+    const wchar_t* name=FileOf(w,&length);
+    std::int32_t rounds=0;
+    const StoreSpec* spec=name ? SpecOf(name,length,&rounds) : nullptr;
+    if(!spec)return false;
+    const std::int32_t ammo=At<std::int32_t>(w,kWeaponAmmo);
+    const auto locked=At<std::uint64_t>(w,kWeaponLocked);
+    const float range=At<float>(w,kWeaponLockRange);
+    const unsigned lockLimit=IsSalvoStore(spec) ? kSalvoLockLimit : 63;
+    out=Store{w,spec,ammo>0 ? ammo : 0,locked<=lockLimit ? static_cast<std::int32_t>(locked) : 0,
+                   std::isfinite(range) && range>0.0f ? range : 0.0f,rounds};
+    return true;
+}
+
 int ReadStores(unsigned char* v,Store* out,int most) noexcept {
     if(SeatCount(v)==0)return 0;   // without the loop patch the first four holders still have their weapons
     const auto seat=SeatAt(v,0);
@@ -299,17 +316,7 @@ int ReadStores(unsigned char* v,Store* out,int most) noexcept {
         if(!Readable(holders[i],kHolderWeapon+8))continue;
         const auto w=At<unsigned char*>(holders[i],kHolderWeapon);
         if(!Readable(w,kWeaponLocked+8))continue;
-        std::size_t length=0;
-        const wchar_t* name=FileOf(w,&length);
-        std::int32_t rounds=0;
-        const StoreSpec* spec=name ? SpecOf(name,length,&rounds) : nullptr;
-        if(!spec)continue;
-        const std::int32_t ammo=At<std::int32_t>(w,kWeaponAmmo);
-        const auto locked=At<std::uint64_t>(w,kWeaponLocked);
-        const float range=At<float>(w,kWeaponLockRange);
-        const unsigned lockLimit=IsSalvoStore(spec) ? kSalvoLockLimit : 63;
-        out[n++]=Store{w,spec,ammo>0 ? ammo : 0,locked<=lockLimit ? static_cast<std::int32_t>(locked) : 0,
-                       std::isfinite(range) && range>0.0f ? range : 0.0f,rounds};
+        if(ReadCheckedStore(w,out[n]))++n;
     }
     return n;
 }

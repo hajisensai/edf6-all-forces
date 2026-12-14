@@ -48,6 +48,16 @@ void TestGeometryAndDeployPoints() {
 }
 
 void TestForwardAirfield() {
+    const auto rear = DeployPoint(Role::fighter, 0, true, true);
+    CHECK(InAirfield(rear.x, rear.z, true, true));
+    CHECK(!InAirfield(rear.x, rear.z, true, false));
+    CHECK(!InAirfield(kStripX, kForwardZ, true, true));
+    CHECK(InRefuelStrip(kStripX, kForwardZ, true));
+    CHECK(!InRefuelStrip(kStripX, kForwardZ, false));
+    CHECK(Guide(320, 0, 100, 38, true, true).lowFuel);
+    CHECK(!Guide(320, 0, 100, 39, true, true).lowFuel);
+    CHECK(Guide(320, 0, 100, -1, true, true).shortStrip);
+    CHECK(!Guide(320, -8500, 100, -1, true, true).shortStrip);
     CHECK(kStripLength == 1600.0f && kStripWidth == 104.0f);
     CHECK(InAirfield(kStripX, kStripZ, true));
     CHECK(InAirfield(kFieldPadX, kFieldPadZ, true));

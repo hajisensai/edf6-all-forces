@@ -71,6 +71,8 @@ void TestFinishedParticleNeverSkipped() {
     for(unsigned step=2;step<=10;++step) {
         const Decision d=c.OnUpdate(step,0x300000ull,false,0,cfg);
         Check(!d.skipUpdate,"finished particle (emitting=0, alive=0) never skipped");
+        const auto fading=c.OnUpdate(step,0x300430ull,false,6,cfg);
+        Check(!fading.skipUpdate,"a stopped emitter ages at native speed until its last particle expires");
     }
 }
 

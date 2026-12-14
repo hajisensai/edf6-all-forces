@@ -75,5 +75,12 @@ int main() {
  Check(!entries[0].dispatched && preparations==0,"an existing real pilot does not discard deferred native setup");
  nativeReady=true;MissionCrewVehicleFrame(vehicle);
  Check(entries[0].dispatched && preparations==1 && requests==0,"existing real crew keeps its identity after deferred setup");
+ // A vacant earlier slot must not shadow the existing request later in the table.
+ Entry* first=Observe(vehicle);
+ entries[31]=*first;*first=Entry{};
+ Check(Observe(vehicle)==&entries[31] && entries[31].dispatched,"lookup reaches matching identity past an empty slot");
+ unsigned char replacement[16]{};
+ Put<void*>(vehicle,kSelfCtrl,replacement);
+ Check(Observe(vehicle)==first && !first->dispatched && !first->requested,"reused address starts with fresh intent");
  VirtualFree(image,0,MEM_RELEASE);std::printf("mission_crew: %d checks passed\n",checks);
 }

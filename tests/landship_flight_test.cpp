@@ -1,9 +1,32 @@
 #include "../native/landship_flight.h"
+#include "../native/landship_ground.h"
 #include <cmath>
 #include <cstdio>
 
 int main() {
     using namespace landship;
+    {
+        unsigned axles[]={2,4,6,8},parents[]={1,1,1,1};
+        if(!terrain::Independent(axles,parents,9) || terrain::Independent(axles,parents,8))return 20;
+        parents[3]=axles[0];
+        if(terrain::Independent(axles,parents,9))return 21;
+        parents[3]=1;axles[3]=axles[1];
+        if(terrain::Independent(axles,parents,9))return 22;
+        float pose[16]{};pose[12]=135.1f;pose[13]=-2.25f;pose[14]=-125.3f;
+        for(int heading=-36;heading<=36;++heading) {
+            const float c=std::cos(.1f*heading),s=std::sin(.1f*heading);
+            terrain::Sample points[terrain::kPerAxle]{};
+            terrain::Footprint(points,pose,c,s);
+            unsigned j=0;
+            for(int k=-4;k<=4;++k)for(float x:{-10.7f,-2.72f,2.72f,10.7f}) {
+                const auto& p=points[j++];
+                const float z=4.375f*k;
+                if(p.x!=pose[12]+c*x+s*z || p.y!=pose[13] || p.z!=pose[14]-s*x+c*z || p.hit)return 23;
+            }
+            if(j!=terrain::kPerAxle)return 24;
+        }
+        std::puts("Axle dependencies and 2628 terrain sample coordinates verified.");
+    }
     const auto burn=sample(ignition);
     if(std::abs(burn.height-40.5f)>.01f || std::abs(touchdown-release-6.f)>.001f)return 9;
     const float dt=1.f/60;

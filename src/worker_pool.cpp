@@ -15,15 +15,30 @@ struct Job {
     int count=0;
     unsigned mxcsr=0;
     std::atomic<int> next{0};        // the next index not taken
-    std::atomic<int> out{0};         // woken workers not yet checked out
+    // High bit closes admission. Bits 8..15 are unused permits, bits
+    // 0..7 the number of workers actually holding a reference to this job.
+    static constexpr unsigned closed=1u<<31,permit=1u<<8,active=permit-1;
+    std::atomic<unsigned> gate{closed};
+    bool Enter() noexcept {
+        auto value=gate.load();
+        while(!(value&closed) && value>=permit) {
+            if(gate.compare_exchange_weak(value,value-permit+1))return true;
+        }
+        return false;
+    }
+    bool LastAfterClose() noexcept {
+        const unsigned before=gate.fetch_sub(1);
+        return (before&(closed|active))==(closed|1u);
+    }
     std::atomic<int> faults{0};
     std::atomic<bool> faultTaken{false};
     Fault first{};
 };
 
 Job job;
-HANDLE wake=nullptr;                 // one count per worker to wake
-HANDLE done=nullptr;                 // the last woken worker checked out
+HANDLE wake=nullptr;
+std::atomic<int> pending{0}; // semaphore credits not yet collected
+HANDLE done=nullptr; // last admitted worker after the caller closed the gate
 HANDLE threads[kMostWorkers]{};
 int made=0;                          // workers running
 std::atomic<bool> quit{false};
@@ -98,11 +113,15 @@ DWORD WINAPI Worker(void*) {
     for(;;) {
         WaitForSingleObject(wake,INFINITE);
         if(quit.load())return 0;
+        pending.fetch_sub(1);
+        // A late wake may join a newer, still open batch. Never read
+        // job data before admission, even if the wake was for this job.
+        if(!job.Enter())continue;
         const unsigned mine=_mm_getcsr();
         _mm_setcsr(job.mxcsr);
         Drain();
         _mm_setcsr(mine);
-        if(job.out.fetch_sub(1)==1)SetEvent(done);
+        if(job.LastAfterClose())SetEvent(done);
     }
 }
 
@@ -110,7 +129,12 @@ bool Make(int want) noexcept {
     if(!wake) {
         wake=CreateSemaphoreW(nullptr,0,kMostWorkers,nullptr);
         done=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-        if(!wake || !done)return false;
+        if(!wake || !done) {
+            if(wake)CloseHandle(wake);
+            if(done)CloseHandle(done);
+            wake=done=nullptr;
+            return false;
+        }
     }
     while(made<want) {
         const HANDLE t=CreateThread(nullptr,256*1024,&Worker,nullptr,0,nullptr);
@@ -136,10 +160,21 @@ int Run(TaskFn fn,void* ctx,int count,Fault* fault) noexcept {
     if(wakeN>0 && Make(wakeN)) {
         if(wakeN>made)wakeN=made;
     } else wakeN=0;
-    job.out.store(wakeN);
-    if(wakeN>0)ReleaseSemaphore(wake,wakeN,nullptr);
+    if(wakeN>0) {
+        job.gate.store(static_cast<unsigned>(wakeN)*Job::permit);
+        // Old unconsumed credits can wake workers for this job. Only
+        // the caller posts, workers can only decrease pending.
+        const int post=wakeN-pending.load();
+        if(post>0) {
+            pending.fetch_add(post);
+            if(!ReleaseSemaphore(wake,post,nullptr))pending.fetch_sub(post);
+        }
+    }
     Drain();
-    if(wakeN>0)WaitForSingleObject(done,INFINITE);   // every woken worker checked out: the job is free again
+    // Every index has been claimed. Close admission atomically with
+    // counting in-flight readers. Only those readers must finish.
+    if(wakeN>0 && (job.gate.fetch_or(Job::closed)&Job::active))
+        WaitForSingleObject(done,INFINITE);
     const int faulted=job.faults.load();
     if(fault){*fault=job.first;fault->count=faulted;}
     return faulted;
@@ -148,10 +183,14 @@ int Run(TaskFn fn,void* ctx,int count,Fault* fault) noexcept {
 void Shutdown() noexcept {
     if(!made)return;
     quit.store(true);
+    // There may still be unconsumed credits from a completed job.
+    while(WaitForSingleObject(wake,0)==WAIT_OBJECT_0){}
     ReleaseSemaphore(wake,made,nullptr);
     WaitForMultipleObjects(static_cast<DWORD>(made),threads,TRUE,INFINITE);
     for(int i=0;i<made;++i){CloseHandle(threads[i]);threads[i]=nullptr;}
     made=0;
+    CloseHandle(wake);CloseHandle(done);wake=done=nullptr;
+    pending.store(0);
     quit.store(false);
 }
 }  // namespace crew::workers

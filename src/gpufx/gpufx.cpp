@@ -5,6 +5,7 @@
 #include "gpufx_air.h"
 #include "gpufx_batch.h"
 #include "gpufx_efs.h"
+#include "gpufx_efs_pool.h"
 #include "gpufx_glow.h"
 #include "gpufx_wake.h"
 #include "gpufx_gpu.h"
@@ -19,6 +20,7 @@
 #include "../edf_layout.h"
 #include "../config.h"
 #include "../plugin_log.h"
+#include "../lazy_rows.h"
 #include "../scene.h"
 #include "../terrain_destruct.h"
 #include "../infantryscope.h"
@@ -29,6 +31,7 @@
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include <d3d11.h>
+#include "gpufx_efs_d3d.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
@@ -36,6 +39,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <future>
 #include <vector>
 
 namespace crew::gpufx {
@@ -183,7 +187,8 @@ std::vector<TrailQuad> nativeTrail;   // the taken-over trail draws' quads (the 
 std::vector<NativeBatch> nativeBatches;
 // The records coalesced (gpufx_batch.h): one draw per key in a run of additive records, the stock order kept elsewhere.
 Coalescing<NativeBatch> coalescing;
-std::vector<NativeBatch> drawBatches;
+Submission submission;
+std::atomic<bool> optPackingStats{false};
 std::vector<Instance> drawInstances;
 std::vector<TrailQuad> drawTrail;
 // One draw's state but for its textures.
@@ -312,7 +317,9 @@ struct NativeView {
     void* chain[3];
 };
 // `core`: a particle core (a ParticleRender's +0x70 or the 0x3027B0 draw's own); `world` its object -> world matrix.
-bool ReadNative(const unsigned char* obj,const float* world,NativeView& n) noexcept {
+// Discover all chains only before the stock binding is known, or for
+// detailed diagnostics. Always read the current SRV, never retain it.
+bool ReadNative(const unsigned char* obj,const float* world,NativeView& n,int chain=0) noexcept {
     __try {
         if(!Readable(obj,kCoreSize) || !world || !Readable(world,sizeof(n.world)))return false;
         n.blend=At<int>(obj,kBlend);n.lit=At<unsigned char>(obj,kLit);n.frames=At<int>(obj,kFrames);
@@ -322,13 +329,14 @@ bool ReadNative(const unsigned char* obj,const float* world,NativeView& n) noexc
         n.snapshot=At<const unsigned char*>(obj,kSnapshot);
         std::memcpy(n.world,world,sizeof(n.world));
         n.chain[0]=n.chain[1]=n.chain[2]=nullptr;
-        const unsigned char* b=At<const unsigned char*>(obj,kTextureB);
+        if(!n.live)return true;
+        const unsigned char* b=!chain || chain==1 ? At<const unsigned char*>(obj,kTextureB) : nullptr;
         if(b && Readable(b,0x18))n.chain[0]=At<void*>(b,0x10);
-        const unsigned char* t=At<const unsigned char*>(obj,kTexture);
+        const unsigned char* t=chain==1 ? nullptr : At<const unsigned char*>(obj,kTexture);
         if(t && Readable(t,0x18)) {
             const unsigned char* mid=At<const unsigned char*>(t,0x10);
             n.chain[2]=const_cast<unsigned char*>(mid);
-            if(mid && Readable(mid,0x28))n.chain[1]=At<void*>(mid,0x10);
+            if(chain!=3 && mid && Readable(mid,0x28))n.chain[1]=At<void*>(mid,0x10);
         }
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -630,20 +638,24 @@ bool TakeOver(const unsigned char* core,const float* world,void* native,Source s
     const int nativeMode=optNative.load(std::memory_order_relaxed);
     const bool wantNative=nativeMode!=0 && optEnabled.load(std::memory_order_relaxed);
     NativeView n{};
-    const bool read=ReadNative(core,world,n);
-    ID3D11DeviceContext* context=native && Readable(native,0x10) ? At<ID3D11DeviceContext*>(native,8) : nullptr;
-    if(inWorld && context)fade.Copy(context);
+    const int chain=textureChain.load(std::memory_order_relaxed);
+    const bool read=ReadNative(core,world,n,wantProbe ? 0 : chain);
+    if(inWorld && !fade.copiedThisWorld && native && Readable(native,0x10))
+        fade.Copy(At<ID3D11DeviceContext*>(native,8));
     // The takeover: our world's view, a card emitter (a lit one once this view's stock lighting is captured), blend
     // 1 / 2, a stock atlas grid, its texture's chain known.
-    const int chain=textureChain.load(std::memory_order_relaxed);
     const int grid=read ? StockGrid(n.frames) : 0;
     if(wantNative && read && inWorld && chain && n.live && (n.lit==0 || (litCapture.complete && (n.litSet==2 || optLitA.load(std::memory_order_relaxed)))) && (n.blend==1 || n.blend==2) && n.count>0 && grid) {
         auto* srv=static_cast<ID3D11ShaderResourceView*>(Resolve(n,chain));
         const int room=Renderer::kMaxInstances-glow::kMostGlows-static_cast<int>(nativeInstances.size());
         if(srv && room>0 && DrawRoom()) {
             const std::size_t start=nativeInstances.size();
-            nativeInstances.resize(start+static_cast<std::size_t>(room));
-            const int got=CopySnapshot(n,nativeInstances.data()+start,room);
+            // resize value-initializes every new instance. Doing that for
+            // all remaining capacity on every emitter clears up to 3 MiB per
+            // draw even when it contributes one card.
+            const int take=SnapshotCount(n.count,room);
+            nativeInstances.resize(start+static_cast<std::size_t>(take));
+            const int got=CopySnapshot(n,nativeInstances.data()+start,take);
             nativeInstances.resize(start+static_cast<std::size_t>(got));
             bool all=true;
             if(got>0 && nativeMode==2)all=Split(core,n,start,got);
@@ -683,13 +695,15 @@ bool TakeOver(const unsigned char* core,const float* world,void* native,Source s
 
 // After a stock draw that was not taken over: which texture chain is the SRV it bound, and (probe) its state.
 void AfterStock(const unsigned char* core,const float* world,void* native,bool logState) noexcept {
+    const int known=textureChain.load(std::memory_order_relaxed);
+    if(known && !logState && (!inWorld || litCapture.tried))return;
     ID3D11DeviceContext* context=native && Readable(native,0x10) ? At<ID3D11DeviceContext*>(native,8) : nullptr;
     if(!context)return;
     NativeView n{};
-    if(!ReadNative(core,world,n) || n.live==0)return;
+    if(!ReadNative(core,world,n,known) || n.live==0)return;
     if(n.lit && inWorld && !litCapture.tried)litCapture.Capture(context,n.litSet);
-    void* bound=BoundTexture(context);
-    if(bound && !textureChain.load(std::memory_order_relaxed)) {
+    void* bound=known ? nullptr : BoundTexture(context);
+    if(bound) {
         for(int c=1;c<=3;++c) if(Resolve(n,c)==bound){textureChain.store(c,std::memory_order_relaxed);Log("GPUFX native texture chain %d (%s) is the bound SRV",c,
             c==1 ? "core+0x1D0 -> +0x10" : c==2 ? "core+0x1C0 -> +0x10 -> +0x10" : "core+0x1C0 -> +0x10");break;}
     }
@@ -1065,6 +1079,8 @@ bool EfsTakeOver(const unsigned char* ctx,const float* world,const unsigned char
     return true;
 }
 
+#include "gpufx_efs_pool.inc"
+
 void __fastcall EfsQuadHook(void* self,void* ctx,const float* world,const unsigned char* desc) {
     ++efsProbe.calls;
     const int mode=optNative.load(std::memory_order_relaxed);
@@ -1075,7 +1091,7 @@ void __fastcall EfsQuadHook(void* self,void* ctx,const float* world,const unsign
     ID3D11DeviceContext* dc=Readable(c,kCtxDevice+8) ? At<ID3D11DeviceContext*>(c,kCtxDevice) : nullptr;
     const int count=Readable(desc+kEfsCount,8) ? static_cast<int>(At<std::uint64_t>(desc,kEfsCount)) : 0;
     const int profiled=inWorld && dc && count>0 ? stockProfile.Before(dc,4,count) : -1;
-    efsDrawNext(self,ctx,world,desc);
+    { nativepool::Scope active(0,dc);efsDrawNext(self,ctx,world,desc); }
     if(profiled>=0)stockProfile.After(dc,profiled);
     if(inWorld && dc && want)EfsAfterStock(dc,desc);
 }
@@ -1290,8 +1306,10 @@ void PublishOptions() noexcept {
     optLayers.store(c.enabled && c.gpuFx && c.gpuFxLayers && layersInstalled,std::memory_order_relaxed);
     optNative.store(c.gpuFxNative,std::memory_order_relaxed);
     optLitA.store(c.gpuFxLitA,std::memory_order_relaxed);
+    nativepool::enabled.store(c.enabled && c.gpuFx && c.gpuFxEfsPool,std::memory_order_relaxed);
     optEfs.store(c.enabled && c.gpuFx && c.gpuFxEfs && efsDrawNext,std::memory_order_relaxed);
     optTrails.store(c.enabled && c.gpuFx && c.gpuFxTrails && trailsInstalled,std::memory_order_relaxed);
+    optPackingStats.store(c.perfProbe!=0,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
     optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
@@ -2336,6 +2354,7 @@ bool Install() noexcept {
         }
         if(c.enabled && c.gpuFx) {
             const bool efs=InstallEfs();
+            nativepool::InstallPool();
             Log("GPUFX efs quad draw EDF+%X (slot EDF+%X): %s",kEfsQuadDraw,kEfsQuadSlot,efs ? "hooked" : "not as expected; stays stock");
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
@@ -2490,6 +2509,7 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 }
 
 void Reset() noexcept {
+    nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
     shotQueued=blastQueued=0;collapseQueue.count=0;strikeQueue.count=0;
@@ -2533,6 +2553,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         trailCaptured=false;trailPrepared=0;trailTextureChain=0;
         simRefusedLogged=false;
     }
+    nativepool::Begin(context);
     currentView=view;inWorld=MainView(view);observed=false;
     D3D11_VIEWPORT area{};
     UINT n=1;
@@ -2559,6 +2580,26 @@ void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
     observedFormat=static_cast<unsigned>(d.Format);
 }
 
+namespace {
+struct PackStats { unsigned jobs=0,ready=0,views=0,direct=0;double wait=0; };
+PackStats packs;
+void PackNative() {
+    // The records' payloads regrouped: instances, or a trail kind's quads.
+    drawInstances.clear();drawInstances.reserve(nativeInstances.size());
+    drawTrail.clear();drawTrail.reserve(nativeTrail.size());
+    submission.Pack(nativeBatches,SameBatch,OrderFree,[&](const NativeBatch& r) {
+        if(IsTrail(r.kind)) {
+            const std::size_t at=drawTrail.size();
+            drawTrail.insert(drawTrail.end(),nativeTrail.begin()+r.start,nativeTrail.begin()+r.start+r.count);
+            return at;
+        }
+        const std::size_t at=drawInstances.size();
+        drawInstances.insert(drawInstances.end(),nativeInstances.begin()+r.start,nativeInstances.begin()+r.start+r.count);
+        return at;
+    });
+}
+}
+
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
     EndContinuousLaserView();
     // An early exit (including an exception during shape staging) revokes this
@@ -2583,6 +2624,22 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         scars::InView(vp.view,vp.proj,scarsHere);
         vp.scars=&scarsHere;
         if(!enabled && scarsHere.empty()){ClearCollected();return;}
+        // inWorld is already false: all native records for this view
+        // are frozen. Overlap their packing with the snapshot handoff,
+        // depth/lighting setup and glow selection on the immediate thread.
+        // Destruction of an async future also joins on exception, before
+        // the catch below clears the view's source vectors.
+        const bool readyProbe=optPackingStats.load(std::memory_order_relaxed);
+        std::future<void> preparation;
+        // Captured runs already in submission order can upload directly
+        // from their retained vectors. Only interleaved runs need packing.
+        const bool direct=static_cast<std::size_t>(coalescing.draws)==nativeBatches.size();
+        // Small jobs take less than a thread handoff. Only overlap
+        // regrouping on large, interleaved views.
+        if(enabled && !direct && (nativeBatches.size()>=512 || nativeInstances.size()+nativeTrail.size()>=8192)) {
+            try { preparation=std::async(std::launch::async,PackNative); }
+            catch(const std::system_error&) { /* no worker available; pack here at the join */ }
+        }
         if(!renderRecords)renderRecords=std::make_unique<RecordBacklog>();
         AcquireSRWLockExclusive(&publishLock);
         if(publishedRecords)renderRecords->Take(*publishedRecords);
@@ -2656,36 +2713,38 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             b.kind=Kind::glow;b.gridX=b.gridY=b.frames=1;b.sorted=false;
             batches.push_back(b);
         }
-        // The records' payloads regrouped: instances, or a trail kind's quads.
-        drawInstances.clear();drawInstances.reserve(nativeInstances.size());
-        drawTrail.clear();drawTrail.reserve(nativeTrail.size());
-        CoalesceWith(nativeBatches,drawBatches,SameBatch,OrderFree,[&](const NativeBatch& r) {
-            if(IsTrail(r.kind)) {
-                const std::size_t at=drawTrail.size();
-                drawTrail.insert(drawTrail.end(),nativeTrail.begin()+r.start,nativeTrail.begin()+r.start+r.count);
-                return at;
-            }
-            const std::size_t at=drawInstances.size();
-            drawInstances.insert(drawInstances.end(),nativeInstances.begin()+r.start,nativeInstances.begin()+r.start+r.count);
-            return at;
-        });
-        probe.records+=static_cast<unsigned>(nativeBatches.size());probe.draws+=static_cast<unsigned>(drawBatches.size());++probe.views;
-        for(const auto& nb:drawBatches) {
+        // Prepare shapes and beams in parallel with the stock batches; submit them last.
+        shapes::Take(renderShapes);
+        const auto beforeLasers=renderShapes.size();
+        AppendContinuousLasers(view,renderShapes);
+        // Join before resolving texture pointers or reading any packed span.
+        if(preparation.valid()) {
+            const double began=NowMs();
+            if(readyProbe && preparation.wait_for(std::chrono::seconds(0))==std::future_status::ready)++packs.ready;
+            preparation.get();
+            if(readyProbe){++packs.jobs;packs.wait+=NowMs()-began;}
+        } else if(!direct)PackNative();
+        if(readyProbe && direct)++packs.direct;
+        if(readyProbe && ++packs.views==300) {
+            Log("PERF PACK views=%u async=%u ready=%u wait=%.3f ms direct=%u",packs.views,packs.jobs,packs.ready,packs.wait,packs.direct);
+            packs={};
+        }
+        const std::size_t draws=direct ? nativeBatches.size() : submission.draws.size();
+        probe.records+=static_cast<unsigned>(nativeBatches.size());probe.draws+=static_cast<unsigned>(draws);++probe.views;
+        for(std::size_t index=0;index<draws;++index) {
+            const auto span=direct ? DrawSpan{index,nativeBatches[index].start,nativeBatches[index].count} : submission.draws[index];
+            const auto& nb=nativeBatches[span.key];
             Batch b{};b.texture=nb.texture.Get();b.kind=nb.kind;b.frames=nb.frames;
             b.gridX=b.gridY=nb.grid;b.frames=nb.frames;b.cornerScale=0.70710678f;b.uInset=0.0005f;b.sorted=false;
-            if(IsTrail(nb.kind)){b.trail=drawTrail.data()+nb.start;b.depthFunc=nb.depthFunc;}
-            else b.instances=drawInstances.data()+nb.start;
-            b.count=nb.count;
+            if(IsTrail(nb.kind)){b.trail=(direct ? nativeTrail : drawTrail).data()+span.start;b.depthFunc=nb.depthFunc;}
+            else b.instances=(direct ? nativeInstances : drawInstances).data()+span.start;
+            b.count=span.count;
             b.litSet=nb.litSet;std::memcpy(b.litWeights,nb.litWeights,sizeof(b.litWeights));
             b.moreCount=nb.moreCount;
             for(int i=0;i<nb.moreCount;++i)b.more[i]=nb.more[i].Get();
             if(nb.geom>=0 && static_cast<std::size_t>(nb.geom)<efsGeoms.size())std::memcpy(b.efsFetch,efsGeoms[nb.geom].strip,sizeof(b.efsFetch));
             batches.push_back(b);
         }
-        // The shapes last: over the stock and our cards (a dark core covers them, its lens bends them).
-        shapes::Take(renderShapes);
-        const auto beforeLasers=renderShapes.size();
-        AppendContinuousLasers(view,renderShapes);
         if(!renderShapes.empty()) {
             Batch b{};b.kind=Kind::shape;b.shapes=renderShapes.data();b.count=static_cast<int>(renderShapes.size());b.sorted=true;
             batches.push_back(b);

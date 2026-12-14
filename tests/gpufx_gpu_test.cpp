@@ -3,9 +3,11 @@
 // alpha and every native binding survive the draw, a stock-texture batch draws with its own texture, and the efs
 // trails draw through the stock trail shaders' pipeline (blends, compares, batching, order against cards).
 #include "gpufx/gpufx_efs.h"
+#include "gpufx/gpufx_efs_pool.h"
 #include "gpufx/gpufx_gpu.h"
 #include <windows.h>
 #include <d3d11.h>
+#include "gpufx/gpufx_efs_d3d.h"
 #include <d3dcommon.h>
 #include <wrl/client.h>
 #include <cmath>
@@ -61,6 +63,110 @@ struct Rig {
     }
 };
 
+// Issue two writes to the same native-shaped resource with an intervening
+// GPU copy and no CPU wait. Verify both copies after the second submission.
+void CheckNativePool(Rig& rig) {
+    using namespace crew::gpufx::efspool;
+    for(unsigned stride:kStride)for(unsigned count:{1u,19u,256u}) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=stride*count;desc.Usage=D3D11_USAGE_DEFAULT;
+        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;desc.StructureByteStride=stride;
+        ComPtr<ID3D11Buffer> gpu,copy[2];
+        if(FAILED(rig.device->CreateBuffer(&desc,nullptr,&gpu))){CHECK(false);return;}
+        CHECK(MatchesBuffer(gpu.Get(),stride,count));
+        CHECK(!MatchesBuffer(gpu.Get(),stride,count+1));
+        CHECK(!MatchesBuffer(gpu.Get(),stride+4,count));
+        ComPtr<ID3D11ShaderResourceView> view;
+        if(FAILED(rig.device->CreateShaderResourceView(gpu.Get(),nullptr,&view))){CHECK(false);return;}
+        desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=desc.MiscFlags=desc.StructureByteStride=0;
+        desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        alignas(8) LONG ctrl[6]={0,0,1,1,0,0};
+        void* resource[]={gpu.Get(),view.Get(),nullptr};
+        Native owner{&rig,resource,reinterpret_cast<unsigned char*>(ctrl),rig.device.Get(),resource};
+        Native held{};Copy(held,owner);
+        CHECK(ctrl[2]==2 && ctrl[3]==1);
+        std::vector<unsigned char> src(desc.ByteWidth);
+        for(int i=0;i<2;++i) {
+            if(FAILED(rig.device->CreateBuffer(&desc,nullptr,&copy[i]))){CHECK(false);return;}
+            CHECK(!MatchesBuffer(copy[i].Get(),stride,count));
+            std::memset(src.data(),0x35+i,src.size());
+            Native out{};
+            Upload(rig.context.Get(),gpu.Get(),out,held,src.data());
+            CHECK(ctrl[2]==3 && ctrl[3]==1 && out.alias==resource && out.resource==resource && out.ctrl==held.ctrl);
+            rig.context->CopyResource(copy[i].Get(),gpu.Get());
+            InterlockedDecrement(ctrl+2);
+        }
+        for(int i=0;i<2;++i) {
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(FAILED(rig.context->Map(copy[i].Get(),0,D3D11_MAP_READ,0,&m))){CHECK(false);return;}
+            std::memset(src.data(),0x35+i,src.size());
+            CHECK(!std::memcmp(m.pData,src.data(),src.size()));
+            rig.context->Unmap(copy[i].Get(),0);
+        }
+        CHECK(InterlockedDecrement(ctrl+2)==1);
+    }
+}
+
+// Native compute input at t5: queue repeated dispatches, evict hot
+// entries, then read all outputs. No wait between overwrites.
+bool CheckComputeInputs(Rig& rig,ID3DBlob* code) {
+    using namespace crew::gpufx::efspool;
+    constexpr unsigned count=5,bytes=count*32,rounds=2*kVariants+4;
+    ComPtr<ID3D11ComputeShader> cs;
+    if(FAILED(rig.device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs)))return false;
+    ComPtr<ID3D11Buffer> input[kVariants],result,read[rounds];
+    ComPtr<ID3D11ShaderResourceView> views[kVariants];
+    ComPtr<ID3D11UnorderedAccessView> output;
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth=bytes;desc.Usage=D3D11_USAGE_DEFAULT;desc.StructureByteStride=32;
+    desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+    if(FAILED(rig.device->CreateBuffer(&desc,nullptr,&result)) ||
+       FAILED(rig.device->CreateUnorderedAccessView(result.Get(),nullptr,&output)))return false;
+    for(unsigned i=0;i<kVariants;++i) {
+        if(FAILED(rig.device->CreateBuffer(&desc,nullptr,&input[i])) ||
+           FAILED(rig.device->CreateShaderResourceView(input[i].Get(),nullptr,&views[i])))return false;
+    }
+    desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=desc.MiscFlags=desc.StructureByteStride=0;
+    desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    for(auto& copy:read)if(FAILED(rig.device->CreateBuffer(&desc,nullptr,&copy)))return false;
+    unsigned char expected[rounds][bytes]{};
+    Contents row{};
+    alignas(8) LONG ctrl[6]={0,0,1,1,0,0};
+    auto* dc=rig.context.Get();
+    unsigned copies=0;
+    for(unsigned r=0;r<rounds;++r) {
+        auto* data=expected[r];
+        data[bytes-1]=static_cast<unsigned char>(r/2);
+        const int found=row.Find(count,data);
+        const unsigned slot=found>=0 ? static_cast<unsigned>(found) : row.next;
+        void* resource[]={input[slot].Get(),views[slot].Get(),nullptr};
+        Native held{&rig,resource,reinterpret_cast<unsigned char*>(ctrl),rig.device.Get(),resource},local{};
+        if(found>=0){Copy(local,held);++copies;}
+        else{Upload(dc,input[slot].Get(),local,held,data);row.Store(count,data);}
+        auto* srv=static_cast<ID3D11ShaderResourceView*>(static_cast<void**>(local.alias)[1]);
+        dc->CSSetShader(cs.Get(),nullptr,0);
+        dc->CSSetShaderResources(5,1,&srv);
+        dc->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
+        dc->Dispatch(1,1,1);
+        ID3D11UnorderedAccessView* unbind=nullptr;
+        dc->CSSetUnorderedAccessViews(0,1,&unbind,nullptr);
+        srv=nullptr;dc->CSSetShaderResources(5,1,&srv);
+        dc->CSSetShader(nullptr,nullptr,0);
+        dc->CopyResource(read[r].Get(),result.Get());
+        if(InterlockedDecrement(ctrl+2)!=1)return false;
+    }
+    for(unsigned i=0;i<rounds;++i) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(dc->Map(read[i].Get(),0,D3D11_MAP_READ,0,&mapped)))return false;
+        const bool same=!std::memcmp(mapped.pData,expected[i],bytes);
+        dc->Unmap(read[i].Get(),0);
+        if(!same)return false;
+    }
+    return copies==rounds/2;
+}
+
 void Perspective(float p[16],float zn,float zf) {
     std::memset(p,0,sizeof(float)*16);
     p[0]=p[5]=1.0f;p[11]=-1.0f;p[10]=zf/(zn-zf);p[14]=zn*zf/(zn-zf);
@@ -70,6 +176,7 @@ void Perspective(float p[16],float zn,float zf) {
 int main() {
     Rig rig;
     if(!rig.Make()){std::printf("gpufx_gpu: no WARP device; skipped\n");return 77;}
+    CheckNativePool(rig);
     std::vector<std::uint8_t> flip(static_cast<std::size_t>(kFlipSide)*kFlipSide*4);
     GenerateSmokeFlipbook(flip.data());
 
@@ -475,6 +582,21 @@ float4 ps(VO i):SV_Target{float4 c=tex.Sample(smp,i.uv.xy)*g_color*i.color;retur
         CHECK(compiler!=nullptr);
         const auto compile=compiler ? reinterpret_cast<Compile>(reinterpret_cast<void*>(GetProcAddress(compiler,"D3DCompile"))) : nullptr;
         ComPtr<ID3DBlob> vsCode,psCode,errors;
+        {
+            constexpr char source[]=R"(
+struct Element {uint4 a;uint4 b;};
+StructuredBuffer<Element> incoming:register(t5);
+RWStructuredBuffer<Element> result:register(u0);
+[numthreads(32,1,1)] void main(uint3 id:SV_DispatchThreadID) {
+    uint n,stride;
+    incoming.GetDimensions(n,stride);
+    if(id.x<n)result[id.x]=incoming[id.x];
+})";
+            ComPtr<ID3DBlob> code;
+            CHECK(compile && SUCCEEDED(compile(source,sizeof(source)-1,"compute input",nullptr,nullptr,
+                                               "main","cs_5_0",0,0,&code,&errors)));
+            CHECK(code && CheckComputeInputs(rig,code.Get()));
+        }
         CHECK(compile && SUCCEEDED(compile(kStockTrail,sizeof(kStockTrail)-1,"trail",nullptr,nullptr,"vs","vs_5_0",0,0,&vsCode,&errors)));
         if(errors)std::printf("%s\n",static_cast<const char*>(errors->GetBufferPointer()));
         CHECK(compile && SUCCEEDED(compile(kStockTrail,sizeof(kStockTrail)-1,"trail",nullptr,nullptr,"ps","ps_5_0",0,0,&psCode,&errors)));

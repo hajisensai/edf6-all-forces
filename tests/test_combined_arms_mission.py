@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import combined_arms_mission as ca
 import gen
+import formations as order
 import make_edf5_campaign as packs
 import rmpa_legacy
 import steel_tide
@@ -14,6 +15,175 @@ import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_fixed_start_does_not_wait_through_battle(self):
+        import perfrun
+        for fixed in (True, False):
+            marks = {}
+            with patch('drive.game_pids', return_value=[1]), patch('perfrun.time.sleep'), \
+                    patch('perfrun.wait_quiet', return_value=180) as quiet, \
+                    patch('perfrun.subprocess.Popen', side_effect=RuntimeError('stop before sampling')):
+                perfrun.sample('.', 12, 218, 0, 3, marks, fixed_start=fixed)
+            self.assertEqual(marks['quiet_wait'], 0 if fixed else 180)
+            self.assertEqual(quiet.call_count, 0 if fixed else 1)
+            self.assertIn('stop before sampling', marks['error'])
+
+    def test_load_separates_game_from_machine(self):
+        import tempfile
+        from pathlib import Path
+        from combined_bench import record_load
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            run = dict(machine={'busy_cores': 8.56}, windows={'cpu': [200, 300]})
+            record_load(out, run)
+            self.assertEqual(run['machine'], {'busy_cores': 8.56})
+            (out/'cpu.txt').write_text('C 12 52000\nC total 232000\n')
+            (out/'autopilot.log').write_text('machine ram free 5170 / 65156\nmachine ram free 1119 / 65156\n')
+            record_load(out, run)
+            self.assertEqual(run['machine'], dict(busy_cores=8.56, game_cores=2.32,
+                                                  other_cores=6.24, run_min_free_mb=1119))
+
+    def test_170_budget_uses_raw_intervals(self):
+        from pathlib import Path
+        import json
+        import tempfile
+        import time
+        from combined_bench import summarize170
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            start = time.mktime((2026, 12, 13, 23, 59, 57, 0, 0, -1))
+            (out/'run.json').write_text(json.dumps(dict(deployed=start-20, windows={'cpu': [start, start+11]})))
+            def row(t, ms=5000, late=8):
+                return (f'[{t}] PERF170 frames=850 late={late} elapsed_ms={ms} stepped=300 '
+                        'late_stepped=6 stepped_ms=2000 catchup=2 max=10.43\n')
+            log = out/'vehiclecrew.log'
+            def hud(t, frames, steps):
+                return (f'[{t}] PERFHUD frames={frames} steps={steps} calls 1/1/1/1/1/1/1 '
+                        'ms 1.0/2.0/3.0/4.0/5.0/10.0/20.0\n')
+            log.write_text(hud('23:59:56.000', 100, 100) + row('23:59:57.500') + hud('23:59:58.000', 10, 2) +
+                           row('00:00:02.500') + hud('00:00:04.000', 20, 4) + row('00:00:07.500', 5000.001) +
+                           row('00:00:12.500'))
+            result = summarize170(out)
+            self.assertEqual(result['periods'], 2)
+            self.assertEqual(result['passed_periods'], 1)  # second period rounds to 170 but falls short
+            self.assertEqual(result['stepped_missed_pct'], 2.0)
+            self.assertEqual(result['render_only_missed_pct'], 0.36)
+            self.assertEqual(result['catchup_frames'], 4)
+            phase, = json.loads((out/'budget170.json').read_text())['phases']
+            self.assertEqual(phase['fps'], result['fps'])
+            self.assertEqual(phase['passed_periods'], 1)
+            main = phase['main_thread']
+            self.assertEqual((main['steps'], main['frames']), (6, 30))
+            self.assertEqual((main['step_ms'], main['recording_ms']), (5, 2))
+            self.assertEqual(main['projected_ms_per_second_at_170'], 639.7)
+            log.write_text(row('23:59:57.500') + row('00:00:02.500', late=9))
+            self.assertEqual(summarize170(out)['passed_periods'], 0)
+            log.write_text(row('23:59:57.500') + row('00:00:02.500', late=3))
+            with self.assertRaises(ValueError):
+                summarize170(out)
+            log.write_text('[00:00:02.500] PERF90 frames=850 late=0\n')
+            self.assertIsNone(summarize170(out))
+
+    def test_170_phase_boundaries_and_missing_scopes(self):
+        from combined_bench import _phase_budgets
+        rows = [dict(end_s=t, frames=100, ms=1000, late=1, catchup=0, passed=False)
+                for t in (65, 142, 143, 205, 205.01)]
+        rows[2].update(frames=400, ms=2000)
+        phases = _phase_budgets(rows, [])
+        self.assertEqual([p['periods'] for p in phases], [1, 1, 2, 1])
+        self.assertEqual(phases[2]['fps'], 166.67)
+        self.assertEqual(phases[2]['missed_pct'], 0.4)
+        self.assertNotIn('main_thread', phases[2])
+
+    def test_formations_and_waves(self):
+        self.assertEqual(order.formation('排')[0].personnel, 40)
+        self.assertEqual(order.formation('合成连')[0].personnel, 148)
+        self.assertEqual(len(order.formation('合成营')), 3)
+        self.assertEqual(len(order.formation('重装连')[0].vehicles), 14)
+        self.assertEqual(order.formation('残部', 3)[0].personnel, 3)
+        with self.assertRaises(ValueError):
+            order.formation('残部', 9)
+        groups = [(steel_tide.ANT, 1), (steel_tide.MARS, 5), (steel_tide.FROG, 2)]
+        points = order.budget('标准')
+        self.assertNotEqual(order.balance(order.formation('合成营'), points), order.balance(order.formation('残部'), points))
+        counts = order.allocate('标准', groups)
+        self.assertLessEqual(sum(n*order.THREAT[k] for n, (k, _) in zip(counts, groups)), points)
+        self.assertTrue(all(1 <= n <= order.SWARM for n in counts))
+        script = steel_tide.compile_battle(lambda x, z: 0.)[ca.SCRIPT].decode('utf-8-sig')
+        self.assertNotIn('@', script)
+        self.assertIn('pending0_3_column0 && Survivors(column0).Count() <= 6', script)
+        self.assertIn('第1营-1连-第3排增援抵达', script)
+        self.assertIn('int(GetDifficulty())', script)
+        self.assertEqual(script.count('CreateEnemySquad('), 7)
+        self.assertEqual(script.count('Patrol(CreateEnemyGroup'), 10)
+        no_skills = steel_tide.compile_battle(lambda x, z: 0., heavy_squads=False, drone_screen=False, bee_patrol=False)
+        self.assertNotIn(b'CreateEnemySquad(', no_skills[ca.SCRIPT])
+        self.assertNotIn(b'Patrol(CreateEnemyGroup', no_skills[ca.SCRIPT])
+
+    def test_wide_steel_tide(self):
+        import struct
+        from types import SimpleNamespace
+        import numpy as np
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from make_land_battleship import wide_bounds
+        files = steel_tide.compile_battle(lambda x, z: -20., wide=True)
+        with TemporaryDirectory() as folder:
+            mods = Path(folder)
+            ini = mods / 'Plugins/EDF6VehicleCrew.ini'
+            ini.parent.mkdir()
+            original = b'[EDF6VehicleCrew]\r\nBigWorld=6000\r\n'
+            ini.write_bytes(original)
+            with self.assertRaises(RuntimeError):
+                with wide_bounds(mods, files[ca.SCRIPT]):
+                    self.assertIn(b'BigWorld=10100', ini.read_bytes())
+                    raise RuntimeError('launch failed')
+            self.assertEqual(ini.read_bytes(), original)
+        decoded, _ = rmpa_legacy.decode6(files[ca.POINTS])
+        pts = {p['name']: p for sec in decoded['points']['list'] for group in sec['items'] for p in group['items']}
+        for key, (x, z) in steel_airfield.STANDS.items():
+            pos = struct.unpack('>4f', b''.join(pts[key]['pos']))
+            self.assertEqual(pos[:3], (x, steel_airfield.HEIGHT + 1.5, z + steel_airfield.REAR_SHIFT))
+        mesh = steel_airfield.Mesh()
+        edge = {side: lambda _: 0. for side in (-1, 1)}
+        steel_airfield.outer_ground(mesh, SimpleNamespace(px=edge, pz=edge))
+        tri = np.asarray(mesh.collision)
+        normals = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+        self.assertTrue((normals[:, 1] > 0).all())
+        self.assertAlmostEqual(normals[:, 1].sum()/2, 20000**2 - 3500**2)
+        self.assertLess(len(tri), 20000)
+        self.assertEqual(len(mesh.faces['earth'])*2, len(tri))
+
+    def test_airfield_map_placement(self):
+        import bigmap
+        from unittest.mock import Mock
+        from test_destruct_data import mapb
+
+        def fits(shift, *, wide=False, missing=False, extra=False, tilt=0.):
+            defs = [(3, f'st36_{name}.mdx') for name in ('strip', 'apron', 'tower')]
+            positions = (-2380., -3370., -3360.)
+            records = [(i, (320., 16., z+shift), (0., tilt, 0.), 0) for i, z in enumerate(positions)]
+            if missing:
+                records.pop(1)
+            if extra:
+                records.append(records[1])
+            container = Mock()
+            container.get.return_value = mapb(defs, records)
+            with patch.object(bigmap.Marc, 'parse', return_value=container):
+                result = steel_airfield.aligned(b'mock map', wide)
+                container.get.assert_called_once_with('map.mapb')
+                return result
+
+        self.assertTrue(fits(0))
+        self.assertFalse(fits(-2100))  # same filenames, observed legacy apron centre at -5470
+        self.assertTrue(fits(-6000, wide=True))
+        self.assertFalse(fits(-6000))
+        self.assertFalse(fits(0, wide=True))
+        self.assertFalse(fits(0, missing=True))
+        self.assertFalse(fits(0, extra=True))
+        self.assertFalse(fits(0, tilt=0.3))
+
     def test_steel_tide_airfield(self) -> None:
         import struct
         files = steel_tide.compile_battle(lambda x, z: -20.0)
@@ -58,10 +228,10 @@ class CombinedArmsMissionTest(unittest.TestCase):
             self.assertEqual(script.count(f'"{steel_tide.asset(name)}"'), count + 1)
         self.assertEqual(set(re.findall(r'(argo\d)\.Action\(0\)', script)), {'argo0', 'argo3'})
         self.assertIn('MOVINGFORTRESS_CORE', script)
-        self.assertEqual(script.count('Advance(armor'), 27)
+        self.assertEqual(script.count('Advance(armor'), 30)
         self.assertEqual(script.count('Advance(squad'), 9)
-        self.assertEqual(script.count('Survivors(column'), 27)
-        self.assertEqual(script.count('Survivors(foot'), 9)
+        self.assertEqual(script.count('Survivors(column'), 6)
+        self.assertEqual(script.count('Survivors(foot'), 3)
         self.assertEqual(script.count('MissionClear();'), 1)
         self.assertEqual(set(re.findall(r'"(app:/object/[^"]+)"', script)),
                          set(re.findall(r'Preload\("(app:/object/[^"]+)"', script)))
@@ -71,7 +241,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
         script = files[ca.SCRIPT].decode('utf-8-sig')
         decoded, _ = rmpa_legacy.decode6(files[ca.POINTS])
         pts = {p['name'] for sec in decoded['points']['list'] for ps in sec['items'] for p in ps['items']}
-        refs = re.findall(r'(?:Create(?:Friend(?:Squad)?|Player|Vehicle2|Enemy(?:Group)?|EventObject2)|'
+        refs = re.findall(r'(?:Create(?:Friend(?:Squad)?|Player|Vehicle2|Enemy(?:Group|Squad)?|EventObject2)|'
                           r'Quake|Factor_PlayerPointDistance|PointAirStrike)\("([^"]+)"', script)
         self.assertEqual(set(refs), pts)
         self.assertEqual(len([p for p in pts if p.startswith('LS_U')]), 18)
@@ -83,7 +253,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
             starts.add(routes['wps'][ids[0]]['name'])
             for idx in ids:
                 self.assertTrue(set(routes['wps'][idx]['links']).issubset(ids))
-        self.assertEqual(len(starts), 117)
+        self.assertEqual(len(starts), 130)
         for start in starts:
             self.assertIn(f'"{start}"', script)
 

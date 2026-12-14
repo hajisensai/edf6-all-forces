@@ -165,6 +165,7 @@ void ResetStockGauges() noexcept;   // mission.cpp MissionStart
 bool PlayerStockArmor(armorhud::Readout* out) noexcept;
 // The fuel tank of `vehicle` (a helicopter's, the 506 bodies' of the plugin's aircraft, the 503 / 511 bikes'), its burn
 // measured over the game clock; game thread. False (out->ok false) with no tank or the reads off.
+bool RefillAircraftFuel(unsigned char* vehicle) noexcept;
 bool FuelGauge(const void* vehicle,FuelReading* out) noexcept;
 // Whether a tank reads low: under kLowFuelShare, or under kLowFuelSec at its burn.
 constexpr float kLowFuelShare=0.15f,kLowFuelSec=60.0f;

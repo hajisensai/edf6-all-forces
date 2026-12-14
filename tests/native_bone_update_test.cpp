@@ -1,5 +1,6 @@
 // The real and reimplemented subtree traversal, using private native DLL mapping and independent skeleton copies.
 #include "../src/native_bone_update.cpp"
+#include "../src/native_material.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -48,6 +49,217 @@ bool SameBranch(UpdateFn stock,UpdateFn candidate,std::vector<Record> fixture,in
     return std::memcmp(fixture.data(),changed.data(),fixture.size()*sizeof(Record))==0;
 }
 
+// Compare the complete native material walk and the optimized one.
+// Only the final D3D calls are replaced. Every slot update remains
+// observable, including repeats separated by a different handler.
+struct BindCapture {
+    void** vtable;
+    std::vector<std::array<std::uintptr_t,3>> events;
+    template<unsigned Slot> static void Set(BindCapture* self,unsigned first,unsigned count,void** values) {
+        if(count!=1)std::abort();
+        self->events.push_back({Slot,first,reinterpret_cast<std::uintptr_t>(*values)});
+    }
+    static void Other(unsigned char*,unsigned char* ctx,unsigned char*) {
+        auto* self=edf::At<BindCapture*>(ctx,8);
+        self->events.push_back({0,0,0});
+        std::memset(ctx+0x9C8,0,6*16*8);
+    }
+};
+bool CompareMaterials() {
+    using namespace crew::material;
+    if(!Matches(image))return false;
+    void* methods[80]{};
+    auto mock=[&](auto... slots) {
+        ((methods[slots]=reinterpret_cast<void*>(&BindCapture::Set<decltype(slots)::value>)),...);
+    };
+    // VS, HS, DS, GS, PS, CS samplers and resource views, then CS UAV.
+    mock(std::integral_constant<unsigned,26>{},std::integral_constant<unsigned,61>{},
+         std::integral_constant<unsigned,65>{},std::integral_constant<unsigned,32>{},
+         std::integral_constant<unsigned,10>{},std::integral_constant<unsigned,70>{},
+         std::integral_constant<unsigned,25>{},std::integral_constant<unsigned,59>{},
+         std::integral_constant<unsigned,63>{},std::integral_constant<unsigned,31>{},
+         std::integral_constant<unsigned,8>{},std::integral_constant<unsigned,67>{},
+         std::integral_constant<unsigned,68>{});
+    BindCapture trace{methods,{}};
+    void* other[]={nullptr,reinterpret_cast<void*>(&BindCapture::Other)};
+    Byte ctx[0x3000]{},ref[sizeof(ctx)]{},mat[0x120]{},table[16]{},tech[96]{},passes[128]{};
+    Byte group[3][32]{},items[3][128]{},values[4][32]{};
+    void* groups[]={group[0],group[1],group[2]};
+    edf::Put(mat,0x78,groups);edf::Put(mat,0xB8,groups);edf::Put(mat,0x110,table);
+    edf::Put(table,8,tech);edf::Put(tech,2*32+8,passes);
+    for(unsigned i=0;i<3;++i) {
+        edf::Put(group[i],8,items[i]);edf::Put(group[i],16,items[i]);
+        if(i==2)edf::Put(group[i],0,1);
+        for(unsigned j=0;j<4;++j) {
+            edf::Put(items[i],(i ? 16+32*j : 8+24*j),j==1 ? nullptr : values[j]);
+            for(unsigned k:{0u,16u,24u})edf::Put(values[j],k,values[j]+k);
+        }
+    }
+    std::mt19937 rng(1151330);
+    for(int round=0;round<4096;++round) {
+        Byte cmd[48][40]{},list[48*16]{};
+        unsigned n=rng()%49;
+        for(unsigned i=0;i<n;++i) {
+            const unsigned kind=rng()%4;
+            const unsigned length=rng()%4==0 ? rng()%5 : 1;
+            const unsigned first=rng()%((kind==0 ? 16 : kind==2 ? 8 : 128)-length+1);
+            void* vt=kind==3 ? static_cast<void*>(other) : image+(kind==0 ? 0x1A3C830 : 0x1A3C848);
+            edf::Put(cmd[i],0,vt);edf::Put(cmd[i],8,kind==2 ? 5u : rng()%6);
+            edf::Put(cmd[i],16,kind);edf::Put(cmd[i],24,first);edf::Put(cmd[i],32,length);
+            edf::Put(list,16*i,i && rng()%3==0 ? cmd[i-1] : cmd[i]);
+        }
+        edf::Put(passes,3*32+8,list);edf::Put(passes,3*32+24,n);
+        edf::Put(ctx,8,&trace);
+        std::memcpy(ref,ctx,sizeof(ctx));
+        trace.events.clear();
+        reinterpret_cast<MaterialFn>(image+kMaterials)(ref,mat,2,3);
+        auto events=trace.events;
+        trace.events.clear();
+        Apply(image,ctx,mat,2,3);
+        if(std::memcmp(ctx,ref,sizeof(ctx)) || events!=trace.events)return false;
+    }
+    return true;
+}
+
+// Stand in for just the terminal UpdateSubresource call. The privately
+// mapped game still runs its own palette kernel and upload wrappers.
+struct Capture {
+    void** methods;
+    float* output;
+    unsigned bytes;
+    int calls;
+    static void __fastcall Write(Capture* self,void* resource,unsigned subresource,void* box,
+                                 const void* source,unsigned pitch,unsigned slice) {
+        if(self!=resource || subresource || box || pitch || slice)std::abort();
+        ++self->calls;
+        if(self->output)std::memcpy(self->output,source,self->bytes);
+    }
+};
+
+bool ComparePalettes(std::mt19937& rng) {
+    if(!InstallNativePalette() || InstallNativePalette())return false;
+    const auto stock=reinterpret_cast<PaletteFn>(image+kPalette);
+    const auto* site=image+kDrawPalette;
+    const auto candidate=reinterpret_cast<PaletteFn>(site+5+edf::At<std::int32_t>(site,1));
+    void* methods[49]{};
+    methods[48]=reinterpret_cast<void*>(&Capture::Write);
+    Capture capture{methods,nullptr,0,0};
+    void* context[]={nullptr,&capture};
+    unsigned char skeleton[0x58]{};
+    edf::Put<void*>(skeleton,0x50,context+1);
+    std::uniform_real_distribution<float> number(-2.f,2.f);
+    for(int count: {-1,0,1,2,3,7,32,79,128,192,255,1024}) {
+        const auto n=static_cast<std::size_t>((std::max)(1,count));
+        auto bones=MakeBones(static_cast<int>(n),rng);
+        std::vector<float> pose(n*16+1),original(n*12),updated(n*12);
+        edf::Put<void*>(skeleton,kRecords,bones.data());
+        edf::Put<int>(skeleton,kCount,count);
+        void* poses[]={nullptr,pose.data()+1};
+        for(int pass=0;pass<30;++pass) {
+            for(auto& v:pose)v=number(rng);
+            for(auto& bone:bones)for(unsigned i=0;i<16;++i)
+                edf::Put<float>(bone.bytes,0x30+i*4,i%7 ? number(rng) : -0.f);
+            capture.bytes=static_cast<unsigned>(n*48);
+            capture.calls=0;
+            capture.output=original.data();
+            stock(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+            if(capture.calls!=(count>0))return false;
+            capture.output=updated.data();
+            candidate(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+            if(capture.calls!=2*(count>0) || std::memcmp(original.data(),updated.data(),capture.bytes)!=0)return false;
+        }
+        if(count!=32 && count!=192)continue;
+        capture.output=nullptr;
+        const auto bench=[&](PaletteFn fn) {
+            const auto start=std::chrono::steady_clock::now();
+            for(int i=0;i<50000;++i)fn(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+            return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        };
+        std::array<double,5> a{},b{};
+        for(int i=0;i<5;++i) {
+            if(i%2) { b[i]=bench(candidate); a[i]=bench(stock); }
+            else { a[i]=bench(stock); b[i]=bench(candidate); }
+        }
+        std::sort(a.begin(),a.end());
+        std::sort(b.begin(),b.end());
+        std::printf("50,000 palettes of %d bones: %.2f -> %.2f ms (median, mock upload)\n",count,a[2],b[2]);
+    }
+    return true;
+}
+
+struct PoseScene {
+    alignas(16) unsigned char model[0x100]{},skeleton[0xC0]{};
+    std::vector<Record> bones;
+    std::vector<float> pose;
+    PoseScene(int n,std::mt19937& random):bones(MakeBones(n,random)),pose(16*n+4,-9.f) {
+        auto range=std::uniform_real_distribution<float>(-9.f,9.f);
+        for(auto& b:bones) {
+            b.bytes[9]=random()%3 ? 1 : 0;
+            for(unsigned j=0;j<8;++j)edf::Put<float>(b.bytes,0xF0+j*4,range(random));
+        }
+        edf::Put<void*>(skeleton,0,model);
+        edf::Put<void*>(skeleton,kRecords,bones.data());
+        edf::Put<std::uint64_t>(skeleton,kCount,n);
+        edf::Put<float*>(skeleton,0x30,pose.data());
+        for(unsigned i=0;i<16;++i)edf::Put<float>(skeleton,0x70+i*4,range(random));
+        skeleton[0xB0]=1;
+    }
+};
+
+bool ComparePoseSync(std::mt19937& rng) {
+    if(!InstallNativePoseSync() || InstallNativePoseSync())return false;
+    const auto* site=image+kSyncPose;
+    if(site[0]!=0xE8 || site[sizeof(kSyncPoseCode)-1]!=0x90)return false;
+    const auto updated=reinterpret_cast<SyncFn>(site+5+edf::At<std::int32_t>(site,1));
+    unsigned checks=0;
+    for(int n:{1,2,5,17,32,128,241,512,1024,1025})for(int i=0;i<100;++i) {
+        PoseScene s(n,rng);
+        s.model[0xF0]=i%11==0 ? 1 : 0;
+        s.model[0x48]=i%2;
+        s.skeleton[0xB0]=i%10 ? 1 : 0;
+        if(i%7==0)for(auto& b:s.bones)b.bytes[9]=0;
+        if(i%13==0)s.bones.back().bytes[9]=2;
+        if(i>=70 && i<94) {
+            auto* b=s.bones.back().bytes;
+            b[9]=1;
+            const std::uint32_t bits[]={0x80000000u,0x7F800000u,0x7FC01556u,0x00000001u};
+            edf::Put<std::uint32_t>(b,kWorld+(i-70)*4,bits[i%4]);
+        }
+        alignas(16) unsigned char reference[sizeof(s.skeleton)];
+        std::memcpy(reference,s.skeleton,sizeof(reference));
+        auto pose=s.pose;
+        edf::Put<float*>(reference,0x30,pose.data());
+        StockSync(reference);
+        updated(s.skeleton);
+        edf::Put<float*>(reference,0x30,s.pose.data());
+        if(std::memcmp(reference,s.skeleton,sizeof(reference)) ||
+           std::memcmp(pose.data(),s.pose.data(),pose.size()*sizeof(float))) {
+            std::printf("pose mismatch n=%d i=%d\n",n,i);
+            return false;
+        }
+        ++checks;
+    }
+    std::printf("bounds & pose: %u complete byte comparisons\n",checks);
+    for(int n:{8,64,192}) {
+        std::vector<PoseScene> scenes;
+        scenes.reserve(512);
+        for(int i=0;i<512;++i)scenes.emplace_back(n,rng);
+        auto bench=[&](SyncFn fn) {
+            const auto start=std::chrono::steady_clock::now();
+            for(int pass=0;pass<48;++pass)for(auto& s:scenes){s.skeleton[0xB0]=1;fn(s.skeleton);}
+            return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        };
+        std::array<double,5> original{},fast{};
+        for(int i=0;i<5;++i) {
+            if(i%2) {original[i]=bench(StockSync);fast[i]=bench(updated);}
+            else {fast[i]=bench(updated);original[i]=bench(StockSync);}
+        }
+        std::sort(original.begin(),original.end());std::sort(fast.begin(),fast.end());
+        std::printf("24576 pose syncs x %d bones: %.3f -> %.3f ms\n",n,original[2],fast[2]);
+    }
+    return true;
+}
+
 double Bench(UpdateFn update,std::vector<Record>& fixture) {
     Skeleton skeleton(fixture);
     const auto first=std::chrono::steady_clock::now();
@@ -72,6 +284,8 @@ int main(int argc,char** argv) {
         std::puts("FAIL: native kernel or one of its three call sites does not match");
         return 1;
     }
+    if(!CompareMaterials()){std::puts("FAIL: material pass or binding order");return 1;}
+    std::puts("material pass: 4096 native comparisons ok");
     const auto stock=reinterpret_cast<UpdateFn>(image+kUpdateBranch);
     std::array<UpdateFn,std::size(kSites)> redirects{};
     for(std::size_t i=0;i<redirects.size();++i) {
@@ -80,6 +294,14 @@ int main(int argc,char** argv) {
         redirects[i]=reinterpret_cast<UpdateFn>(site+5+edf::At<std::int32_t>(site,1));
     }
     std::mt19937 rng(20261126);
+    if(!ComparePalettes(rng)) {
+        std::puts("FAIL: native skin palette signatures, upload count or contents");
+        return 1;
+    }
+    if(!ComparePoseSync(rng)) {
+        std::puts("FAIL: sync call sequence, bounds or draw pose");
+        return 1;
+    }
     int compared=0;
     for(const auto update:redirects) {
         for(int i=0;i<300;++i) {

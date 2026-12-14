@@ -22,6 +22,7 @@
 #include "keyconfig.h"
 #include "step_fresh.h"
 #include "edf/step_objects.h"
+#include "edf/hash_index.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -223,10 +224,15 @@ struct State {
 constexpr int kMaxStates=128;
 constexpr ULONGLONG kStaleMs=2000;
 State states[kMaxStates]{};
+edf::PtrSlots<kMaxStates> stateSlots{};
 ULONGLONG fullLoggedAt=0;
 
 // The state of a vehicle we track, without claiming a slot for one we do not.
 State* FindState(const void* vehicle) noexcept {
+    if(stepobj::Period()) {
+        const int i=stateSlots.Find(vehicle,[vehicle](int slot) {return states[slot].ref.Is(vehicle);});
+        return i>=0 ? &states[i] : nullptr;
+    }
     for(auto& s:states)if(s.ref.Is(vehicle))return &s;
     return nullptr;
 }
@@ -257,16 +263,17 @@ std::int32_t OwnTeam(const unsigned char* vehicle) noexcept {
 // the same address, or one whose vehicle is stale. Never a live vehicle's: with none free, nullptr (the
 // vehicle is left to the stock game, logged).
 State* StateFor(const void* vehicle,ULONGLONG now) noexcept {
+    if(State* current=FindState(vehicle))return current;
     State* slot=nullptr;
     for(auto& s:states) {
-        if(s.ref.Is(vehicle))return &s;
-        if(!slot && (!s.ref || s.ref.obj==vehicle || now-s.seen>kStaleMs))slot=&s;
+        if(!s.ref || s.ref.obj==vehicle || now-s.seen>kStaleMs){slot=&s;break;}
     }
     if(!slot) {
         if(now-fullLoggedAt>10000){fullLoggedAt=now;Log("CREW table full (%d live vehicles): v=%p left to the stock game",kMaxStates,vehicle);}
         return nullptr;
     }
     *slot=State{};slot->ref=ObjRef::Of(vehicle);slot->seen=now;
+    stateSlots.Bind(static_cast<std::size_t>(slot-states),vehicle);
     return slot;
 }
 
@@ -342,6 +349,7 @@ using aimline::LineWant;
 // point buffer first: EnsurePoints). A line is only ever zeroed with its count kept, so none is lost for good.
 void SetLine(State& st,unsigned char* line,LineWant want,const float* at) noexcept {
     const auto segments=At<std::int32_t>(line,kAimLineSegments);
+    if(want==LineWant::hide && segments<=0)return;
     HiddenLine* h=HiddenOf(st,line);
     if(want==LineWant::hide && segments>0) {
         if(!h)h=HiddenOf(st,nullptr);
@@ -378,10 +386,14 @@ void AimLines(unsigned char* vehicle) noexcept {
     if(!st)return;
     const unsigned count=SeatCount(vehicle);
     const bool enabled=Cfg().enabled;
-    const bool ownSight=enabled && (PlayerJetOwnSight(vehicle) || PlayerHeliOwnSight(vehicle) || PlayerStockOwnSight(vehicle));
+    // Only the local player's line depends on the three HUDs.
+    const auto ownSight=[&] {
+        return PlayerJetOwnSight(vehicle) || PlayerHeliOwnSight(vehicle) || PlayerStockOwnSight(vehicle);
+    };
     for(unsigned i=0;i<count && i<16;++i) {
         auto seat=SeatAt(vehicle,i);
-        const LineWant want=enabled ? aimline::Want(LineHolder(seat),ownSight) : LineWant::show;
+        const auto holder=enabled ? LineHolder(seat) : aimline::Holder::other;
+        const LineWant want=enabled ? aimline::Want(holder,holder==aimline::Holder::player && ownSight()) : LineWant::show;
         const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
         const auto n=At<std::uint64_t>(seat,kSeatWeaponCount);
         if(want==LineWant::keep || n>16 || !Readable(holders,n*8))continue;
@@ -989,7 +1001,15 @@ void CrewVehicle(unsigned char* v,int cls) noexcept { Crew(v,cls); }
 void AimLinesVehicle(unsigned char* v) noexcept { AimLines(v); }
 void JetReapVehicle(unsigned char* v) noexcept { JetReap(v); }
 void HeliReapVehicle(unsigned char* v) noexcept { HeliReap(v); }
-void HeliVehicle(unsigned char* v) noexcept { if(IsHelicopter(v))HeliFrame(v); }
+void HeliVehicle(unsigned char* v) noexcept {
+    if(!IsHelicopter(v))return;
+    if(!Cfg().perfProbe || !perfprobe::work::gameThread){HeliFrame(v);return;}
+    static unsigned seed=16127;
+    seed=seed*1664525u+1013904223u;
+    const bool was=perfprobe::work::sampleAir;
+    perfprobe::work::sampleAir=(seed>>29)==0;
+    __try {HeliFrame(v);} __finally {perfprobe::work::sampleAir=was;}
+}
 void SubVehicle(unsigned char* v) noexcept { if(BodyOf(v)==PluginBody::sub){SubFrame(v);CarrierLaserFrame(v);} }
 void GroundVehicle(unsigned char* v) noexcept { if(IsGroundRobo(v))GroundFrame(v); }
 void UnderPlayerTick() noexcept { UnderPlayer(); }
@@ -1130,6 +1150,7 @@ void ResetCrew() noexcept {
     ResetMissionCrew();
     exitWatch=ExitWatch{};
     for(auto& s:states)s=State{};
+    stateSlots.Clear();
     fullLoggedAt=0;
     for(auto& p:doorLogged)p=nullptr;
     testBoarded=false;testBoardSeen=0;testBoardTries=0;

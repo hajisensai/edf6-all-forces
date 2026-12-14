@@ -5,6 +5,7 @@
 // stock strips.
 #include "gpufx/gpufx_batch.h"
 #include "gpufx/gpufx_efs.h"
+#include "gpufx/gpufx_efs_pool.h"
 #include "gpufx/gpufx_layers.h"
 #include "gpufx/gpufx_contacts.h"
 #include "gpufx/gpufx_sim.h"
@@ -717,6 +718,29 @@ static void CoalescePayloads() {
     CHECK(out.size()==2u);
     if(out.size()==2u){CHECK(out[0].key==1 && out[0].start==0 && out[0].count==4);CHECK(out[1].key==2 && out[1].start==0 && out[1].count==6);}
     CHECK(outA==a);CHECK(outB==b);
+    CHECK(SnapshotCount(1,65536)==1 && SnapshotCount(0,65536)==0);
+    CHECK(SnapshotCount(UINT64_MAX,123)==123 && SnapshotCount(17,0)==0);
+    // Worker submission uses indices and does not copy GPU ownership.
+    Submission submission;
+    auto pack=[&](const std::vector<Rec>& input) {
+        outA.clear();outB.clear();
+        submission.Pack(input,same,orderFree,[&](const Rec& r) {
+            const auto& from=r.key==1 ? a : b;auto& to=r.key==1 ? outA : outB;
+            const auto at=to.size();
+            to.insert(to.end(),from.begin()+r.start,from.begin()+r.start+r.count);
+            return at;
+        });
+    };
+    pack(records);
+    CHECK(outA==a && outB==b && submission.draws.size()==2);
+    CHECK(submission.draws[0].key==0 && submission.draws[0].count==4);
+    CHECK(submission.draws[1].key==1 && submission.draws[1].count==6);
+    records[1].add=false;
+    pack(records);
+    CHECK(submission.draws.size()==4);
+    CHECK(submission.draws[2].start==2 && submission.draws[3].start==3);
+    pack({});
+    CHECK(submission.draws.empty() && outA.empty() && outB.empty());
 }
 
 // The stock strips (0x10C2240 / 0x10C1E20 as decompiled): the untransformed vertices and the strip's triangles.
@@ -844,7 +868,60 @@ static void Trails() {
     }
 }
 
+static void NativeEfsPool() {
+    using namespace crew::gpufx::efspool;
+    unsigned char data[64]{};
+    for(unsigned i=0;i<kInputs;++i) {
+        CHECK(Eligible(i,kStride[i],1,data));
+        CHECK(Eligible(i,kStride[i],kMaxCount,data));
+        CHECK(!Eligible(i,kStride[(i+1)%kInputs],1,data));
+        CHECK(!Eligible(i,kStride[i],0,data));
+        CHECK(!Eligible(i,kStride[i],kMaxCount+1,data));
+        CHECK(!Eligible(i,kStride[i],1,nullptr));
+    }
+    CHECK(Eligible(3,32,1,data));
+    CHECK(!Eligible(3,80,1,data)); // persistent output
+    CHECK(!Eligible(kInputs,32,1,data));
+    Contents contents{};
+    unsigned char bytes[kSmall*32]{};
+    for(unsigned count:{1u,5u,kSmall}) {
+        contents.Clear();
+        for(unsigned i=0;i<kVariants;++i) {
+            bytes[count*32-1]=static_cast<unsigned char>(i);
+            CHECK(contents.Find(count,bytes)==-1 && contents.next==i);
+            contents.Store(count,bytes);
+            CHECK(contents.Find(count,bytes)==static_cast<int>(i));
+        }
+        bytes[count*32-1]=0;
+        CHECK(contents.Find(count,bytes)==0);
+        bytes[0]=1;
+        CHECK(contents.Find(count,bytes)==-1);
+        contents.Store(count,bytes);
+        CHECK(contents.Find(count,bytes)==0 && contents.next==1);
+        bytes[0]=0;
+        CHECK(contents.Find(count,bytes)==-1);
+        bytes[count*32-1]=1;
+        CHECK(contents.Find(count,bytes)==1);
+        contents.Clear();
+        CHECK(contents.Find(count,bytes)==-1);
+    }
+    efspool::Key row[kSlots]{};
+    for(unsigned i=1;i<=kSlots;++i) {
+        const auto cold=Pick(row,i);
+        CHECK(!cold.hit && cold.slot<kSlots);
+        row[cold.slot]={i,i};
+        CHECK(Pick(row,i).hit && Pick(row,i).slot==cold.slot);
+    }
+    row[Pick(row,kSmall+1).slot].last=100;
+    const auto next=Pick(row,256);
+    CHECK(!next.hit && row[next.slot].count==kSmall+2);
+    row[next.slot]={256,101};
+    CHECK(!Pick(row,kSmall+2).hit && Pick(row,kSmall+1).hit);
+    for(unsigned i=1;i<=kSmall;++i)CHECK(Pick(row,i).hit);
+}
+
 int main() {
+    NativeEfsPool();
     Curves();Budget();Physics();Ordering();Depth();Flipbook();Determinism();StockCard();Layers();Collapse();Efs();CoalesceRuns();CoalescePayloads();Trails();FillBudget();
     if(failures){std::printf("gpufx_sim: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_sim: ok\n");

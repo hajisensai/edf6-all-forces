@@ -39,8 +39,12 @@
 
 namespace terraindig {
 constexpr float kVoxelHeight=0.25f;
-constexpr std::uint16_t kVoxelLayers=32;
-constexpr float kMaxDepth=kVoxelLayers*kVoxelHeight;
+// One sparse counter per column, regardless of depth. The collision field and
+// the distance to pinned edges determine available depth at each sample.
+constexpr std::uint16_t kColumnCapacity=UINT16_MAX;
+inline std::uint16_t AvailableLayers(float height,float floor) noexcept {
+    return static_cast<std::uint16_t>(std::clamp((height-floor)/kVoxelHeight,0.0f,static_cast<float>(kColumnCapacity)));
+}
 constexpr float kExitGrade=0.70f;  // rise/run a crater wall may add to the ground's own slope, about 35 degrees
 constexpr std::uint32_t kMaxVertices=65535;   // maximum count accepted from a stock u16 leaf
 
@@ -385,6 +389,7 @@ struct Blast {
     float centre[3];   // piece model space
     float radius,damage;
     std::uint16_t demolitionFlags=kBreakBuilding;
+    bool opening=false,ridge=false;
 };
 
 inline float CentreDepth(const Blast& b,const Params& p,int hardness) noexcept {
@@ -392,7 +397,7 @@ inline float CentreDepth(const Blast& b,const Params& p,int hardness) noexcept {
     const float power=std::min(1.0f,b.damage/p.damageRef);
     const int h=hardness<0 ? 0 : hardness>3 ? 3 : hardness;
     const float strength=static_cast<float>(DemolitionStrength(b.demolitionFlags));
-    return std::min(kMaxDepth,p.scale*b.radius*power*strength/(1.0f+static_cast<float>(h)));
+    return p.scale*b.radius*power*strength/(1.0f+static_cast<float>(h));
 }
 // (1 - t^2)^2 inside the radius: 1 at the centre, flat at the rim.
 inline float Falloff(float t) noexcept {
@@ -412,8 +417,14 @@ inline bool InGrid(const Grid& g,std::int32_t i,std::int32_t j) noexcept { retur
 // empty voxels are a single run [0, removed), followed by the damaged solid voxel and then untouched solid ones.
 struct VoxelColumn {
     std::uint16_t removed=0,fracture=0;  // fraction of the next voxel's work already done, in 256ths
-    float Depth() const noexcept { return removed*kVoxelHeight; }
-    bool operator==(const VoxelColumn& other) const noexcept { return removed==other.removed && fracture==other.fracture; }
+    std::uint8_t loose=0;  // removed by an ant, collapsible without undoing the pre-existing pit
+    std::uint8_t raised=0; // displaced soil on intact ground, in quarter metres
+    int Layers() const noexcept { return static_cast<int>(removed)-raised; }
+    float Depth() const noexcept { return Layers()*kVoxelHeight; }
+    std::uint8_t SurfaceByte() const noexcept {
+        return raised ? static_cast<std::uint8_t>(0x80u|raised) : loose;
+    }
+    bool operator==(const VoxelColumn& other) const noexcept { return removed==other.removed && fracture==other.fracture && loose==other.loose && raised==other.raised; }
     bool operator!=(const VoxelColumn& other) const noexcept { return !(*this==other); }
 };
 using Depths=std::unordered_map<std::uint32_t,VoxelColumn>;
@@ -460,7 +471,7 @@ struct FieldHeights {
 };
 // Whether a dug point is among a grid point's 3 x 3.
 inline bool NearDug(const Depths& d,std::int32_t i,std::int32_t j) noexcept {
-    for(std::int32_t b=j-1;b<=j+1;++b)for(std::int32_t a=i-1;a<=i+1;++a)if(DepthOf(d,a,b)>0.0f)return true;
+    for(std::int32_t b=j-1;b<=j+1;++b)for(std::int32_t a=i-1;a<=i+1;++a)if(DepthOf(d,a,b)!=0.0f)return true;
     return false;
 }
 // Missing ground is also an edge inside a rectangular grid (e.g. a 3 m basement clearance in a city).
@@ -486,7 +497,7 @@ struct Carve {
     bool Closed(std::int32_t i,std::int32_t j) const noexcept { return closed && i>=0 && j>=0 && closed->count(Key(i,j)); }
     bool Flat(const Depths& d,std::int32_t i,std::int32_t j) const noexcept { return field && !Pinned(i,j) && (Closed(i,j) || NearDug(d,i,j)); }
     // a layer over the ground here goes with its instance
-    bool Gone(const Depths& d,std::int32_t i,std::int32_t j) const noexcept { return field && !Pinned(i,j) && (Closed(i,j) || DepthOf(d,i,j)>0.0f); }
+    bool Gone(const Depths& d,std::int32_t i,std::int32_t j) const noexcept { return field && !Pinned(i,j) && (Closed(i,j) || DepthOf(d,i,j)!=0.0f); }
 };
 // The grid points inside box (min x, min z, max x, max z, model space) added to `out` (Carve::closed).
 inline void MarkBox(const Grid& g,const float* box,std::unordered_set<std::uint32_t>& out) {
@@ -546,8 +557,8 @@ struct Changed {
 // A column's contribution to the order-independent room digest. Mix the coordinate together with both layer
 // fields (SplitMix64 finalizer); replacing a column XORs out its old contribution and XORs in the new one.
 inline std::uint64_t ColumnHash(std::uint32_t key,const VoxelColumn& c) noexcept {
-    if(!c.removed && !c.fracture)return 0;
-    std::uint64_t h=(static_cast<std::uint64_t>(key)<<32)|(static_cast<std::uint32_t>(c.removed)<<16)|c.fracture;
+    if(!c.removed && !c.fracture && !c.raised)return 0;
+    std::uint64_t h=(static_cast<std::uint64_t>(key)<<32)|(static_cast<std::uint32_t>(c.removed)<<16)|(static_cast<std::uint32_t>(c.SurfaceByte())<<8)|c.fracture;
     h=(h^(h>>30))*0xbf58476d1ce4e5b9ull;
     h=(h^(h>>27))*0x94d049bb133111ebull;
     return h^(h>>31);
@@ -559,16 +570,17 @@ inline unsigned VoxelCost(std::uint32_t key,std::uint16_t layer) noexcept {
     const std::uint32_t patch=Key(static_cast<std::int32_t>(key&0xFFFFu)/2,static_cast<std::int32_t>(key>>16)/2);
     std::uint32_t h=patch*0x9e3779b9u;
     h=(h^(h>>16))*0x85ebca6bu;
-    return 224u+((h^(h>>13))&127u)+24u*layer;
+    return 224u+((h^(h>>13))&127u)+24u*std::min<unsigned>(layer,32u);
 }
 
 inline VoxelColumn Excavate(VoxelColumn column,std::uint32_t key,float work,std::uint16_t limit) noexcept {
-    unsigned budget=static_cast<unsigned>(std::min(kMaxDepth,work)*(256.0f/kVoxelHeight)+0.5f);
+    if(!(work>0.0f))return column;
+    unsigned budget=static_cast<unsigned>(std::min(work,static_cast<float>(kColumnCapacity))*(256.0f/kVoxelHeight)+0.5f);
     while(budget && column.removed<limit) {
         const unsigned cost=VoxelCost(key,column.removed);
         const unsigned left=((256u-column.fracture)*cost+255u)/256u;
         if(budget<left) {
-            column.fracture+=static_cast<std::uint16_t>(budget*256u/cost);
+            column.fracture+=static_cast<std::uint16_t>(std::max(1u,budget*256u/cost));
             break;
         }
         budget-=left;
@@ -581,20 +593,20 @@ inline VoxelColumn Excavate(VoxelColumn column,std::uint32_t key,float work,std:
 // The crater's walls stand at most kExitGrade (rise / run) steeper than the ground had them, between every pair of
 // neighbouring columns (the 4 sides and both diagonals): a crater can always be walked out of, whichever side. A blast
 // first spends its work on the exposed voxels inside its radius; then a wall left too steep slumps (its high side
-// loses whole voxels, no work spent) out to kSlumpReach past the radius, so a crater deepens by widening. A column
+// loses whole voxels, no work spent) over the affected slope, so a crater deepens by widening. A column
 // that cannot move (outside the dig rectangle, a field edge, past the slump reach) bounds how deep its neighbours may
 // go instead, and a cliff the ground already had (a rise over kExitGrade) is kept: only the dug part is graded.
 // In voxel counts: the pair c, n holds when D_n <= D_c + Allowance(c -> n), a whole number of voxels >= 0, so the
 // untouched ground (every D 0) always holds and every machine gets the same columns.
-constexpr float kSlumpReach=kMaxDepth/kExitGrade;   // m past a blast's radius its crater's wall may slump
 inline std::int32_t Allowance(float yFrom,float yTo,float run) noexcept {
     const float rise=std::max(kExitGrade*run,std::fabs(yFrom-yTo));
     return static_cast<std::int32_t>(std::floor((rise-(yFrom-yTo))/kVoxelHeight+1e-3f));
 }
 template<class Ground,class NoDigFn>
-Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Ground ground,NoDigFn noDig) {
+Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Ground ground,NoDigFn noDig,
+                float floor=-INFINITY) {
     Changed c{};
-    if(!(centreDepth>0.0f) || !(b.radius>0.0f) || !InGrid(g,0,0) || !(g.sx>0) || !(g.sz>0) ||
+    if(!(centreDepth>0.0f) || !std::isfinite(centreDepth) || !(b.radius>0.0f) || !InGrid(g,0,0) || !(g.sx>0) || !(g.sz>0) ||
        !std::isfinite(b.centre[0]+b.centre[1]+b.centre[2]+b.radius+g.x0+g.z0+g.sx+g.sz))return c;
     const auto first=[&](float centre,float reach,float origin,float step,int count) {
         return static_cast<int>(std::clamp(std::ceil((centre-reach-origin)/step),0.0f,static_cast<float>(count)));
@@ -606,7 +618,12 @@ Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Gr
     const int bi0=first(b.centre[0],b.radius,g.x0,g.sx,g.nx),bi1=last(b.centre[0],b.radius,g.x0,g.sx,g.nx);
     const int bj0=first(b.centre[2],b.radius,g.z0,g.sz,g.nz),bj1=last(b.centre[2],b.radius,g.z0,g.sz,g.nz);
     if(bi1<bi0 || bj1<bj0)return c;
-    const float reach=b.radius+kSlumpReach;
+    // Include the existing pit as well as this event. An estimate using
+    // only the new work would eventually pin the rim of a repeated hit.
+    float dug=0.0f;
+    for(int j=bj0;j<=bj1;++j)for(int i=bi0;i<=bi1;++i)
+        dug=std::max(dug,DepthOf(depths,i,j));
+    const float reach=b.ridge ? b.radius : std::max(std::nextafter(b.radius*std::sqrt(2.0f),INFINITY),b.radius+(dug+centreDepth*(256.0f/224.0f)+kVoxelHeight)/kExitGrade);
     const int i0=std::max(0,first(b.centre[0],reach,g.x0,g.sx,g.nx)-1),i1=std::min(g.nx-1,last(b.centre[0],reach,g.x0,g.sx,g.nx)+1);
     const int j0=std::max(0,first(b.centre[2],reach,g.z0,g.sz,g.nz)-1),j1=std::min(g.nz-1,last(b.centre[2],reach,g.z0,g.sz,g.nz)+1);
     const int w=i1-i0+1,h=j1-j0+1;
@@ -626,7 +643,7 @@ Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Gr
         // placement received the blast (the grid's high end rounds outwards): the outer two rings never move.
         const float dx=x-b.centre[0],dz=z-b.centre[2];
         e.dig=!(i==0 || j==0 || i>=g.nx-2 || j>=g.nz-2) && dx*dx+dz*dz<=reach*reach && !noDig(x,z);
-        e.cap=e.dig ? std::max<std::int32_t>(kVoxelLayers,e.before.removed) : e.before.removed;
+        e.cap=e.dig ? std::max<int>(AvailableLayers(y,floor),e.before.removed) : e.before.Layers();
     }
     // The grid's rectangular outer ring alone misses boundaries inside a block. Preserve the last
     // valid row as a fixed slope constraint instead of allowing the slump pass to lower it into the void.
@@ -634,7 +651,7 @@ Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Gr
         Cell& e=at(i,j);
         if(e.dig && !InteriorSample(i,j,[&](int x,int z){return at(x,z).ground;})) {
             e.dig=false;
-            e.cap=e.before.removed;
+            e.cap=e.before.Layers();
         }
     }
     static constexpr int kNear[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,-1},{1,-1},{-1,1}};
@@ -657,7 +674,7 @@ Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Gr
                         if(!n.ground)continue;
                         if(upper) {   // D_e <= D_n + Allowance(n -> e)
                             const std::int32_t bound=n.cap+Allowance(n.y,e.y,run(k));
-                            const std::int32_t next=std::max<std::int32_t>(bound,e.before.removed);
+                            const std::int32_t next=std::max<std::int32_t>(bound,e.before.Layers());
                             if(next<e.cap){e.cap=next;moved=true;}
                         } else {      // D_e >= D_n - Allowance(e -> n)
                             const std::int32_t bound=std::min(e.cap,n.low-Allowance(e.y,n.y,run(k)));
@@ -668,7 +685,7 @@ Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Gr
             if(!moved)break;
         }
     };
-    relax(true);
+    if(!b.ridge)relax(true);
     // the blast's work on the exposed voxels inside its radius, each column within the bound its neighbours set
     for(int j=bj0;j<=bj1;++j)for(int i=bi0;i<=bi1;++i) {
         Cell& e=at(i,j);
@@ -679,22 +696,54 @@ Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Gr
         c.nearestSq=std::min(c.nearestSq,distanceSq);
         const float add=centreDepth*Falloff(std::sqrt(distanceSq)/b.radius);
         if(!(add>0.0f)){++c.beyond;continue;}
-        if(e.before.removed>=kVoxelLayers){++c.full;continue;}
-        e.after=Excavate(e.before,Key(i,j),add,static_cast<std::uint16_t>(std::clamp<std::int32_t>(e.cap,0,kVoxelLayers)));
+        if(b.ridge) {
+            // Never fill an existing hole, or stack a new bank on an older one.
+            if(!e.before.removed) {
+                const int lift=std::clamp(static_cast<int>(add/kVoxelHeight+.5f),0,4);
+                e.after.raised=static_cast<std::uint8_t>(std::max<int>(lift,e.before.raised));
+            }
+            continue;
+        }
+        if(e.before.raised)e.after.raised=0;
+        if(e.before.loose) {
+            // Reuse a mouth instead of stacking excavations. Only a blast
+            // fills it; plume heat is not a blast. The slope pass follows.
+            if(b.opening)continue;
+            if(b.damage>0.f) {
+                e.after={static_cast<std::uint16_t>(e.before.removed-e.before.loose),0};
+                continue;
+            }
+        }
+        if(e.before.removed>=e.cap){++c.full;continue;}
+        e.after=Excavate(e.after,Key(i,j),add,static_cast<std::uint16_t>(e.cap));
     }
     // the walls left too steep slump
-    for(Cell& e:cells)e.low=e.after.removed;
+    // Bank around the mouth, with undisturbed clearance beyond it.
+    if(b.opening)for(int j=j0;j<=j1;++j)for(int i=i0;i<=i1;++i) {
+        Cell& e=at(i,j);
+        if(!e.dig || e.after.removed || std::fabs(e.y-b.centre[1])>b.radius)continue;
+        const float x=g.x0+i*g.sx-b.centre[0],z=g.z0+j*g.sz-b.centre[2];
+        const float edge=std::fabs(std::sqrt(x*x+z*z)-b.radius);
+        if(edge<.42f*b.radius)e.after.raised=std::max<std::uint8_t>(e.after.raised,edge<.22f*b.radius ? 2 : 1);
+    }
+    for(Cell& e:cells)e.low=e.after.Layers();
     relax(false);
     for(int j=j0;j<=j1;++j)for(int i=i0;i<=i1;++i) {
         Cell& e=at(i,j);
         if(!e.ground || !e.dig)continue;
-        if(e.low>e.after.removed)e.after=VoxelColumn{static_cast<std::uint16_t>(e.low),0};
+        if(e.low>e.after.Layers()) {
+            if(e.low<=0)e.after.raised=static_cast<std::uint8_t>(-e.low);
+            else e.after=VoxelColumn{static_cast<std::uint16_t>(e.low),0};
+        }
+        if(b.opening && e.after.removed>e.before.removed)
+            e.after.loose=static_cast<std::uint8_t>(std::min(255,e.after.removed-e.before.removed+e.before.loose));
         if(e.after==e.before)continue;
         const std::uint32_t key=Key(i,j);
-        depths[key]=e.after;
+        if(e.after.Layers() || e.after.fracture)depths[key]=e.after;
+        else depths.erase(key);
         c.digestDelta^=ColumnHash(key,e.before)^ColumnHash(key,e.after);
         c.keys.push_back(key);
-        if(e.after.removed!=e.before.removed)c.surfaceKeys.push_back(key);
+        if(e.after.Layers()!=e.before.Layers())c.surfaceKeys.push_back(key);
         if(c.points==0){c.i0=c.i1=i;c.j0=c.j1=j;}
         c.i0=std::min(c.i0,i);c.i1=std::max(c.i1,i);c.j0=std::min(c.j0,j);c.j1=std::max(c.j1,j);
         ++c.points;
@@ -1459,19 +1508,21 @@ struct Event {
     std::uint32_t instance=0;    // DESTRUCT instance index
     float centre[3]={};          // world
     float radius=0.0f,damage=0.0f;
-    float depth=0.0f;            // m at the centre (CentreDepth), <= kMaxDepth
+    float depth=0.0f;            // excavation work for this event, independent of accumulated depth
+    bool opening=false,ridge=false,paving=false;
 };
-constexpr std::size_t kEventBytes=4+4+12+4+4+4;
+constexpr std::size_t kEventBytes=4+4+12+4+4+4+1;
 inline void PutEvent(const Event& e,unsigned char* out) noexcept {
     std::memcpy(out,&e.seq,4);std::memcpy(out+4,&e.instance,4);std::memcpy(out+8,e.centre,12);
-    std::memcpy(out+20,&e.radius,4);std::memcpy(out+24,&e.damage,4);std::memcpy(out+28,&e.depth,4);
+    std::memcpy(out+20,&e.radius,4);std::memcpy(out+24,&e.damage,4);std::memcpy(out+28,&e.depth,4);out[32]=static_cast<unsigned char>((e.ridge ? 2 : e.opening ? 1 : 0)|(e.paving ? 4 : 0));
 }
 inline bool GetEvent(const unsigned char* in,std::size_t n,Event& e) noexcept {
     if(n<kEventBytes)return false;
     std::memcpy(&e.seq,in,4);std::memcpy(&e.instance,in+4,4);std::memcpy(e.centre,in+8,12);
-    std::memcpy(&e.radius,in+20,4);std::memcpy(&e.damage,in+24,4);std::memcpy(&e.depth,in+28,4);
+    std::memcpy(&e.radius,in+20,4);std::memcpy(&e.damage,in+24,4);std::memcpy(&e.depth,in+28,4);e.opening=(in[32]&1)!=0;e.ridge=(in[32]&2)!=0;e.paving=(in[32]&4)!=0;
+    if((in[32]&~7u) || (e.opening && e.ridge) || (e.paving && !(e.opening || e.ridge)) || e.damage<0 || (in[32] && e.damage!=0) || (e.ridge && e.depth>1.f))return false;
     return std::isfinite(e.centre[0]+e.centre[1]+e.centre[2]+e.radius+e.damage+e.depth) && e.radius>0.0f &&
-           e.radius<1000.0f && e.depth>0.0f && e.depth<=kMaxDepth && e.seq>0;
+           e.radius<1000.0f && e.depth>0.0f && e.depth<=std::max(8.0f,2.0f*e.radius) && e.seq>0;
 }
 
 // ------------------------------------------------------------------------------------------- Havok shape trees

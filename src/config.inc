@@ -4,7 +4,7 @@
 #undef EDF6_CONFIG_FIELDS
     bool enabled=true;
     bool debug=true;
-    int perfProbe=0;                // with debug: 1 frame and graph probes, 2 also samples collision tasks
+    int perfProbe=0;                // with debug: 1 frame and graph probes, 2 also samples collision and solver tasks
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
     bool livePerf=false;            // developer: arm performance switches even when initially off (read at startup)
@@ -89,6 +89,7 @@
     int chassisQuality=9;           // the hknp quality preset the car chassis is moved to while BodyQualityUpgrade is on (9 VEHICLE)
     bool bodyFlipBackface=false;    // experimental: body flag 0x2000 on the chassis while BodyQualityUpgrade is on; where the engine reads it is not known
     bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); sampled at physics reset; on since the game tests (docs/havok-mt-re.md §13)
+    bool havokCastCull=true;        // ...exact conservative separation at the solve-finalization convex cast site
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/object-update-mt-re.md)
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/bullet-expand-cull-re.md)
     bool particleThrottle=true;     // high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live
@@ -260,6 +261,7 @@
                                     // blast particles and vehicle guns' muzzle effects off
     bool gpuFxEfs=true;             // ...the efs renderer's Texture quads (muzzle flashes, efs bullets...) drawn by the GPU renderer
                                     // (with GpuFxNative 1 / 3)
+    bool gpuFxEfsPool=true;         // ...reuse native EFS and compute input buffers on the immediate context
     bool gpuFxTrails=true;          // ...the efs renderer's trails (ExtLine / LocusExtendLine / EmittingExtendLine: smoke trails,
                                     // tracers) drawn by the GPU renderer with the stock trail shaders, batched (with GpuFxNative 1 / 2)
     bool continuousLaser=true;      // Render sustained attack lasers as a continuous beam anchored to the current emitter. Visual only.
@@ -409,6 +411,9 @@
     bool portedWeaponsUnlocked=false; // every ported weapon owned at the next save load (airstrike.cpp UnlockDlcHook); never taken back
     bool allWeaponsUnlocked=false;  // every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back
     bool terrainShare=true;         // every placement of one terrain piece drawn from one decode (fieldshare.cpp), from the game's start
+    bool spiderHeliWeb=true;        // web hits temporarily reduce helicopter lift and horizontal response
+    bool antBurrow=true;            // host-driven underground movement on surveyed map surfaces
+    bool antBurrowGround=true;      // surface traces of burrowing, independent of the movement switch
     bool terrainDestruction=true;   // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
@@ -757,6 +762,7 @@
     n.chassisQuality=ReadInt(L"ChassisQuality",static_cast<DWORD>(n.chassisQuality));
     n.bodyFlipBackface=ReadBool(L"BodyFlipBackface",n.bodyFlipBackface);
     n.havokMultithread=ReadBool(L"HavokMultithread",n.havokMultithread);
+    n.havokCastCull=ReadBool(L"HavokCastCull",n.havokCastCull);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
     n.expandCull=ReadBool(L"ExpandCull",n.expandCull);
     n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
@@ -903,6 +909,7 @@
     n.gpuFxLitA=ReadBool(L"GpuFxLitA",n.gpuFxLitA);
     n.gpuFxLayers=ReadBool(L"GpuFxLayers",n.gpuFxLayers);
     n.gpuFxEfs=ReadBool(L"GpuFxEfs",n.gpuFxEfs);
+    n.gpuFxEfsPool=ReadBool(L"GpuFxEfsPool",n.gpuFxEfsPool);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);
     n.continuousLaser=ReadBool(L"ContinuousLaser",n.continuousLaser);
     n.gpuFxAir=ReadBool(L"GpuFxAir",n.gpuFxAir);
@@ -1027,6 +1034,9 @@
     n.portedWeaponsUnlocked=ReadBool(L"PortedWeaponsUnlocked",n.portedWeaponsUnlocked);
     n.allWeaponsUnlocked=ReadBool(L"AllWeaponsUnlocked",n.allWeaponsUnlocked);
     n.terrainShare=ReadBool(L"TerrainShare",n.terrainShare);
+    n.spiderHeliWeb=ReadBool(L"SpiderHeliWeb",n.spiderHeliWeb);
+    n.antBurrow=ReadBool(L"AntBurrow",n.antBurrow);
+    n.antBurrowGround=ReadBool(L"AntBurrowGround",n.antBurrowGround);
     n.terrainDestruction=ReadBool(L"TerrainDestruction",n.terrainDestruction);
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);

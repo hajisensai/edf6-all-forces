@@ -364,6 +364,17 @@ void ResetStockGauges() noexcept {
     SetStockGaugeCover(false);
 }
 
+// The display weapon has one round. The actual supply lives on the 506 body.
+bool RefillAircraftFuel(unsigned char* v) noexcept {
+    if(!fuelOk || !v || !IsHelicopter(v) || !Readable(v,kHeliTank+kTankLeft+4))return false;
+    unsigned char* const tank=v+kHeliTank;
+    const float capacity=At<float>(tank,kTankCapacity);
+    if(!tank[kTankOn] || !std::isfinite(capacity) || !(capacity>0.0f))return false;
+    Put<float>(tank,kTankLeft,capacity);
+    *BurnOf(v)=Burn{ObjRef::Of(v),capacity,GameMs(),-1.0f};
+    return true;
+}
+
 bool FuelGauge(const void* v,FuelReading* out) noexcept {
     *out=FuelReading{false,0.0f,-1.0f};
     if(!fuelOk || !v)return false;

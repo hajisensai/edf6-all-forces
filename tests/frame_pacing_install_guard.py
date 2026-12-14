@@ -75,7 +75,24 @@ check(lat, 'InstallFrameLatency found')
 redirect = lat.find('RedirectCall(image+kDeviceInitCall,image+kDeviceInit,reinterpret_cast<void*>(&DeviceInitHook)')
 check(redirect >= 0, 'the device init redirected to DeviceInitHook')
 check(re.search(r'if\(!Cfg\(\)\.maxFrameLatency\)\{[^}]*return false;\}', lat[:redirect]), 'MaxFrameLatency=0 returns before the redirect')
-check(sum(len(re.findall(rf'(?<![\w]){n}\s*\(', srcscan.masked(src))) for n in ('RedirectCall', 'RedirectImportCall', 'PatchCode', 'PatchVtableSlot')) == 4, 'frame_pacing.cpp patches only its four sites')
+world = srcscan.body(src, 'bool InstallWorldFlush() noexcept', braces=False)
+check('ok && InstallWorldFlush()' in fence, 'world batching requires the native fence path')
+check('!tickWaitInstalled || EdfVrInstalled()' in world, 'do not batch with a foreign frame limiter')
+order = [world.find(s) for s in ('kProcessCall', 'kCommands', 'kFlushCall', 'RedirectToThunk(image+site',
+                               'PatchVtableSlot(slot,image+kCommander', 'RedirectCall(image+kProcessSite,image+kProcess',
+                               'batchReady.store(changed')]
+check(min(order) >= 0 and order == sorted(order), 'verify first and activate the world scope last')
+materials = srcscan.body(src, 'unsigned InstallMaterials() noexcept', braces=False)
+check('if(changed)Log(' in world and world.find('InstallMaterials()') > world.find('RedirectCall(image+kProcessSite'),
+      'material calls require the verified view hook')
+check(0 <= materials.find('if(!material::Matches(image))return 0;') < materials.find('RedirectCall(image+site,image+material::kMaterials'),
+      'material pass and both handlers are verified before redirecting')
+apply = srcscan.body(src, 'void ApplyMaterial(', braces=False)
+check('if(activeView)material::Apply(' in apply and 'else reinterpret_cast<material::MaterialFn>' in apply,
+      'original material dispatcher outside a world view')
+for name, count in [('RedirectCall', 4), ('RedirectImportCall', 2), ('PatchCode', 0),
+                    ('PatchVtableSlot', 1), ('RedirectToThunk', 1)]:
+    check(len(re.findall(rf'(?<![\w]){name}\s*\(', srcscan.masked(src))) == count, f'{name} owns its expected sites')
 
 # Both are installed at load, before the application's init (the fence loop and the device init run in it).
 # The load's installs are the module registry's table (src/module_table.h kInstalls), run in its order.

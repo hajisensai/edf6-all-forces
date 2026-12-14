@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import re
 import json
 from pathlib import Path
 
@@ -24,28 +26,28 @@ def build(game, glb, dds, out, ac8=None):
     write_bundle(files, out, report)
 
 
-def add_fleet(game, files):
+def add_fleet(game, files, wide=False):
     import allforces_launch
     import sgo
     import steel_tide
 
     if sgo.read(files[f'OBJECT/{mission.OBJECT}.SGO'])[1].get('edf6vc_airlift') != 3:
         raise ValueError('Steel Tide requires the six-aircraft airlift with working drone hangars')
-    battle = steel_tide.build(game)
+    battle = steel_tide.build(game, wide)
     source = Path(allforces_launch.plugins_dir(game.root)).parent / 'MAP'
-    files.update(steel_tide.private_map(game, source))
+    files.update(steel_tide.private_map(game, source, wide))
     for path, src in zip(mission.FLEET, (steel_tide.ca.SCRIPT, steel_tide.ca.POINTS)):
         files[path] = battle[src]
 
 
-def repack(game, bundle, out):
+def repack(game, bundle, out, wide=False):
     """Recompile mission logic and replace the DLL without re-exporting meshes."""
     if out.exists() and any(out.iterdir()):
         raise ValueError('--out must be empty')
     files = check(bundle)
     del files[mission.MANIFEST]
     files[mission.PLUGIN] = (Path(__file__).resolve().parents[1] / 'build/tools/EDF6LandBattleship.dll').read_bytes()
-    add_fleet(game, files)
+    add_fleet(game, files, wide)
     write_bundle(files, out, json.loads((bundle / 'land-battleship-build.json').read_bytes()))
 
 
@@ -131,6 +133,38 @@ def check(bundle):
     return files
 
 
+@contextlib.contextmanager
+def wide_bounds(mods: Path, script: bytes):
+    """Scope the Havok expansion to a launch of the optional wide bundle."""
+    import modfiles
+    if not script.startswith(b'\xef\xbb\xbf// AF_STEELTIDE_WIDE\n'):
+        yield
+        return
+    ini = mods / 'Plugins/EDF6VehicleCrew.ini'
+    original = ini.read_bytes()
+    setting = re.compile(rb'(?im)^([ \t]*BigWorld[ \t]*=[ \t]*)([0-9.]+)')
+    matches = list(setting.finditer(original))
+    if len(matches) != 1:
+        raise ValueError('Wide Steel Tide requires a single BigWorld setting')
+    if float(matches[0][2]) >= 10100:
+        yield
+        return
+    # BigWorld reserves 100 m beyond the movement rectangle.
+    expanded = setting.sub(lambda m: m[1] + b'10100', original)
+    modfiles.atomic_write(str(ini), expanded)
+    try:
+        yield
+    finally:
+        current = ini.read_bytes()
+        if current == expanded:
+            modfiles.atomic_write(str(ini), original)
+        elif current != original:
+            # Preserve any unrelated edits made while the game was running.
+            restored = setting.sub(lambda m: m[1] + matches[0][2] if m[2] == b'10100' else m[0], current)
+            if restored != current:
+                modfiles.atomic_write(str(ini), restored)
+
+
 def launch(game):
     """Run the matching local build using the same mount lifecycle as the launcher."""
     import allforces_launch
@@ -147,7 +181,8 @@ def launch(game):
         for src, dst in zip(mission.FLEET, (ca.SCRIPT, ca.POINTS)):
             if (mods / src).read_bytes() != (mods / dst).read_bytes():
                 raise ValueError('Steel Tide is not installed in the combined-arms slot')
-        allforces_launch.launch_and_wait(game, shipped=shipped)
+        with wide_bounds(mods, (mods / ca.SCRIPT).read_bytes()):
+            allforces_launch.launch_and_wait(game, shipped=shipped)
 
 
 def main():
@@ -163,6 +198,7 @@ def main():
     actions.add_parser('check').add_argument('bundle', type=Path)
     refresh = actions.add_parser('fleet')
     refresh.add_argument('bundle', type=Path)
+    refresh.add_argument('--wide', action='store_true', help='experimental +/-10 km map, requires BigWorld >= 10000')
     refresh.add_argument('--out', type=Path, required=True)
     actions.add_parser('install').add_argument('bundle', type=Path)
     actions.add_parser('uninstall')
@@ -171,7 +207,7 @@ def main():
     if args.action == 'build':
         build(rootcpk.Game(args.game), args.glb, args.dds, args.out, args.ac8)
     elif args.action == 'fleet':
-        repack(rootcpk.Game(args.game), args.bundle, args.out)
+        repack(rootcpk.Game(args.game), args.bundle, args.out, args.wide)
     elif args.action == 'check':
         check(args.bundle)
     elif args.action == 'launch':

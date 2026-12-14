@@ -23,7 +23,7 @@
 
 namespace crew::plugin_net {
 constexpr std::uint32_t kMaxPeers=1024;
-constexpr std::size_t kMaxChannels=24;
+constexpr std::size_t kMaxChannels=32;
 constexpr std::size_t kMaxPayload=1024;   // EDF6COOP_EXTENSION_MAX_PAYLOAD
 
 struct Channel {
@@ -59,6 +59,7 @@ enum class StateStream : std::uint32_t {
     jetLever=5,        // a registered jet's engine lever (object: its slot on the machine that runs it, jet_lever_net.cpp)
     auraVehicles=6,    // the aura trucks' standing auras, the host's (object 0, aura.cpp)
     runeBlade=7,       // a Rune Blade's ether gauge, its own machine's (object: its player slot, runeblade.cpp)
+    fortressAA=10,    // latest aircraft samples from the host
     disc=9,            // AFCD: offer, accept and four interleaved audio packet keys
     blackholeKeep=8,   // the black hole call: a playing show's keep (object: its show slot, < blackhole::kMaxShows)
 };

@@ -8,6 +8,10 @@
 // The tools every owner needs the same way (the body part, the attitude, the ground and ceiling, the bones, the
 // game's step, the death) are here too (body506.h).
 #include "body506.h"
+#include "layout.h"
+#include "objref.h"
+#include "step_fresh.h"
+#include <intrin.h>
 #include "ifc_model.h"
 #include <atomic>
 #include "memory.h"
@@ -15,6 +19,7 @@
 #include "vecmath.h"
 #include <cwchar>
 #include "edf_layout.h"
+#include "edf/step_objects.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "plugin_body.h"
@@ -286,7 +291,31 @@ bool Dispatch(void* obj,std::uint32_t msg,void* data,MessageRestore* restore) no
     }
 }
 
+// Both SpiderStringBase and SpiderStringBullet03 deliver damage through
+// slot 9 synchronously. The two return PCs distinguish silk from ordinary hits.
+struct Web { WeakRef craft; stepfresh::Step until=0; };
+Web webs[32];
+SRWLOCK webLock=SRWLOCK_INIT;
+void WebHit(void* obj,std::uint32_t msg,const void* caller) noexcept {
+    if(msg!=kMsgDamage || (caller!=image+0x27D675 && caller!=image+0x285F0A) ||
+       !Cfg().spiderHeliWeb || BodyOf(obj)!=PluginBody::none)return;
+    const auto now=stepfresh::Now();
+    AcquireSRWLockExclusive(&webLock);
+    Web* best=webs;
+    for(auto& w:webs) {
+        if(w.craft.Is(obj)){best=&w;break;}
+        if(w.until<best->until)best=&w;
+    }
+    best->craft=ObjRef::Of(obj);
+    best->until=now+90;
+    ReleaseSRWLockExclusive(&webLock);
+}
+bool __fastcall HeliMessage(void* obj,std::uint32_t msg,void* data) {
+    WebHit(obj,msg,_ReturnAddress());
+    return reinterpret_cast<MessageFn>(image+kMessage506)(obj,msg,data);
+}
 bool __fastcall MessageHook(void* obj,std::uint32_t msg,void* data) {
+    WebHit(obj,msg,_ReturnAddress());
     MessageRestore restore{nullptr,0.0f};
     if(Dispatch(obj,msg,data,&restore))return true;
     const bool handled=nextMessage(obj,msg,data);
@@ -301,6 +330,15 @@ bool InstallMessages() noexcept {
         Log("BODY506 message handler: unexpected EDF.dll code: no water / damage handling, no death message");
         return false;
     }
+    const unsigned char deliver[]={0xFF,0x50,0x48};
+    if(Matches(0x27D672,deliver,sizeof(deliver)) && Matches(0x285F07,deliver,sizeof(deliver))) {
+        const unsigned tables[]={kVt409,kVt410,kVtHeliBase};
+        for(unsigned table:tables) {
+            auto** message=reinterpret_cast<void**>(image+table)+kSlotMessage;
+            if(*message!=image+kMessage506 || !PatchVtableSlot(message,image+kMessage506,reinterpret_cast<void*>(&HeliMessage)))
+                Log("HELI WEB unrecognised message handler for %X",table);
+        }
+    }
     const auto slot=reinterpret_cast<void**>(image+kHeli506)+kSlotMessage;
     void* const current=*slot;
     if(current!=image+kMessage506)Log("BODY506 messages: slot 9 is %p, not EDF+%X: chained onto it",current,kMessage506);
@@ -309,8 +347,26 @@ bool InstallMessages() noexcept {
 }
 }  // namespace
 
+bool HelicopterWebbed(const void* vehicle) noexcept {
+    if(!Cfg().spiderHeliWeb)return false;
+    bool held=false;
+    const auto now=stepfresh::Now();
+    AcquireSRWLockShared(&webLock);
+    for(const auto& w:webs)if(w.until>now && w.craft.Is(vehicle)){held=true;break;}
+    ReleaseSRWLockShared(&webLock);
+    return held;
+}
+void ClearHelicopterWebs() noexcept {
+    AcquireSRWLockExclusive(&webLock);
+    for(auto& w:webs){w.craft.Reset();w.until=0;}
+    ReleaseSRWLockExclusive(&webLock);
+}
+
 float BodyMark(const void* vehicle) noexcept {
     const auto v=static_cast<const unsigned char*>(vehicle);
+    // The System holds the complete object until release. Still test the
+    // live vtable and read the current mark only for this exact class.
+    if(stepobj::Trusted(v))return At<const unsigned char*>(v,0)==image+kHeli506 ? At<float>(v,kSpeedGain) : 0.0f;
     // The vtable first (one page), the mark's 0x1630 bytes only for a 506: every object the ride prompt and the jet
     // tests visit asks this each frame. Same answer: an unreadable head or another class is 0 either way.
     if(!Readable(v,8) || At<const unsigned char*>(v,0)!=image+kHeli506 || !Readable(v,kSpeedGain+4))return 0.0f;
@@ -319,8 +375,9 @@ float BodyMark(const void* vehicle) noexcept {
 
 bool Heli506Vtable(const void* vtable) noexcept { return vtable==image+kHeli506; }
 
-PluginBody BodyOf(const void* vehicle) noexcept {
-    const float k=BodyMark(vehicle);
+PluginBody BodyOf(const void* vehicle) noexcept { return BodyFromMark(BodyMark(vehicle)); }
+
+PluginBody BodyFromMark(float k) noexcept {
     for(const auto& m:kMarks)if(k>=m.first && k<=m.last)return m.body;
     return PluginBody::none;
 }
@@ -407,10 +464,20 @@ unsigned char* BoneRecord506(const unsigned char* inst,const wchar_t* name) noex
     const auto count=At<std::int32_t>(inst,kInstBoneCount);
     const auto bones=At<unsigned char*>(inst,kInstBones506);
     if(count<=0 || count>256 || !Readable(bones,static_cast<std::size_t>(count)*kBoneStride))return nullptr;
+    // Bone strings share pages. Keep a validated page only for this walk,
+    // never a record or name across a model swap. Check split names in full.
+    std::uintptr_t known=0;
     for(std::int32_t i=0;i<count;++i) {
         unsigned char* rec=bones+static_cast<std::size_t>(i)*kBoneStride;
         const auto n=At<const wchar_t*>(rec,0);
-        if(n && Readable(n,32) && std::wcsncmp(n,name,16)==0)return rec;
+        if(!n)continue;
+        const auto at=reinterpret_cast<std::uintptr_t>(n);
+        const auto page=at>>12;
+        if(!known || page!=known || (at&4095u)>4096u-32u) {
+            if(!Readable(n,32))continue;
+            known=page;
+        }
+        if(*n==*name && std::wcsncmp(n,name,16)==0)return rec;
     }
     return nullptr;
 }

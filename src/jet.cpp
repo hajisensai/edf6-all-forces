@@ -33,6 +33,8 @@
 // all of them at the mission's start (ResetJets), with nothing of the last mission's touched.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "plugin_work_probe.h"
+#include "combined_arms.h"
 #include "flight_plan.h"
 #include "online_authority.h"
 #include "support_aircraft.h"
@@ -40,6 +42,8 @@
 #include "support_drone.h"
 #include <intrin.h>
 #include "plugin_log.h"
+#include "edf/hash_index.h"
+#include "edf/step_objects.h"
 #include "plugin_body.h"
 #include "booster.h"
 #include "playerjet.h"
@@ -50,6 +54,7 @@
 namespace crew {
 namespace jet {
 Jet jets[kMaxJets]{};
+static edf::PtrSlots<kMaxJets> jetSlots{};
 
 namespace {
 constexpr std::size_t kInLateral=0x1540,kInThrottle=0x1544,kInForward=0x1548,kInW=0x154C,kInYaw=0x1550;
@@ -89,6 +94,7 @@ void Release(Jet& j) noexcept {
     if(IsPrimer(j))PrimerDied(j);   // a shot-down centipede's body is posed on as it falls (its own reference)
     DropRef(j.followBy);
     DropRef(j.ref);
+    jetSlots.Bind(static_cast<std::size_t>(IndexOf(j)),nullptr);
     j=Jet{};
 }
 
@@ -121,7 +127,7 @@ Jet* CrewPlaced(unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
     }
     std::memcpy(j->anchor,pos,12);j->mode=Mode::takeoff;
     JoinFlight(*j,kPlacedFlight);
-    j->fuelMs=static_cast<ULONGLONG>(static_cast<float>(Cfg().jetFuelSec)*KindOf(*j).fuel*1000.0f);
+    j->fuelMs=static_cast<ULONGLONG>(static_cast<float>(Cfg().jetFuelSec+CombinedArmsTransitSeconds())*KindOf(*j).fuel*1000.0f);
     Log("JET v=%p crewed: %s, hp=%.0f, ceiling=%.0f",v,KindOf(*j).name,At<float>(v,kHp),CeilingY());
     Publish(true);
     return j;
@@ -241,9 +247,9 @@ bool PlannedRun(const Jet& j) noexcept {
 // By its body (its mark: jet_internal.h kBodies), so the C-130 transport (a strike role) has its own; anything not a
 // plugin jet body (a player's stock helicopter, a plugin helicopter) is light.
 flightplan::Size SizeOf(const unsigned char* v) noexcept {
-    const PluginBody body=v ? crew::BodyOf(v) : PluginBody::none;
+    const float k=v ? BodyMark(v) : 0.0f;
+    const PluginBody body=BodyFromMark(k);
     if(body!=PluginBody::jet && body!=PluginBody::playerJet)return flightplan::Size::light;
-    const float k=BodyMark(v);
     if(k>0.0f && k==Row(Body::transportPlane).mark)return flightplan::Size::transport;
     for(const auto& b:kBodies) {
         if(b.mark<=0.0f || k!=b.mark)continue;
@@ -271,20 +277,20 @@ bool AirTrafficLive(const AirCraft& a,ULONGLONG frame) noexcept { return a.v && 
 }  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {
     spread::Mate mates[kMaxJets+kMaxAirTraffic];int count=0;
-    const bool hostile=HostileJet(j.Vehicle());
+    const bool hostile=j.hostileBody;
     const bool planned=PlannedRun(j),locked=j.sortie.locked && !j.sortie.done;
-    const flightplan::Size mine=SizeOf(j.Vehicle());
+    const flightplan::Size mine=j.trafficSize;
     for(int i=0;i<kMaxJets;++i) {
         const Jet& o=jets[i];
         if(&o==&j || !Flown(o,ms))continue;
         const Kind& ok=KindOf(o);
-        const bool mate=o.flight==j.flight && HostileJet(o.Vehicle())==hostile;
+        const bool mate=o.flight==j.flight && o.hostileBody==hostile;
         float room=spread::kSepWant;
         if(mate) {
             if(ok.flight!=FlightModel::wing || locked || (planned && PlannedRun(o)))continue;
         } else {
             if(!Traffic(ok))continue;
-            room=flightplan::TrafficWant(mine,SizeOf(o.Vehicle()));
+            room=flightplan::TrafficWant(mine,o.trafficSize);
         }
         const float* p=reinterpret_cast<const float*>(o.Vehicle()+kPosition);
         spread::Mate& m=mates[count++];
@@ -409,6 +415,14 @@ static void SetFollow(Jet& j,const ObjRef& who) noexcept {
 Jet* FindJet(const unsigned char* v) noexcept {
     if(!v)return nullptr;
     const void* const ctrl=At<const void*>(v,kSelfCtrl);
+    // The index is maintained by the game thread. Non-game callers
+    // and transitions outside a scene period retain the original walk.
+    if(stepobj::Period()) {
+        const int i=jetSlots.Find(v,[v,ctrl](int slot) {
+            return jets[slot].ref.obj==v && jets[slot].ref.ctrl==ctrl;
+        });
+        return i>=0 ? &jets[i] : nullptr;
+    }
     for(auto& j:jets)if(j.ref.obj==v && j.ref.ctrl==ctrl)return &j;
     return nullptr;
 }
@@ -428,8 +442,9 @@ Jet* NewEntry(unsigned char* v,ULONGLONG ms) noexcept {
     Jet* const j=FreeSlot();
     if(!j)return nullptr;
     *j=Jet{};
-    j->ref=ref;HoldRef(ref);
+    j->ref=ref;jetSlots.Bind(static_cast<std::size_t>(IndexOf(*j)),v);HoldRef(ref);
     j->role=role;j->carrier.drones=drones;j->carrier.gunDrone=GunDroneOf(v);j->carrier.sorties=CarrierOf(role).sorties;j->drone.slot=-1;
+    j->trafficSize=SizeOf(v);j->hostileBody=HostileJet(v);
     j->crewless=CrewlessJet(v);
     j->liftFans=LiftFanJet(v);
     j->bornAt=j->modeAt=j->seen=ms;
@@ -443,8 +458,8 @@ void JoinFlight(Jet& j,unsigned flight) noexcept {
 }
 
 bool IsJetVehicle(const unsigned char* v,Role* role,Role* drones) noexcept {
-    if(crew::BodyOf(v)!=PluginBody::jet)return false;
     const float k=BodyMark(v);
+    if(BodyFromMark(k)!=PluginBody::jet)return false;
     for(const auto& b:kBodies) {
         if(b.mark<=0.0f || k!=b.mark)continue;
         if(role)*role=b.role;
@@ -454,27 +469,27 @@ bool IsJetVehicle(const unsigned char* v,Role* role,Role* drones) noexcept {
     return false;
 }
 bool CrewlessJet(const unsigned char* v) noexcept {
-    if(crew::BodyOf(v)!=PluginBody::jet)return false;
     const float k=BodyMark(v);
+    if(BodyFromMark(k)!=PluginBody::jet)return false;
     for(const auto& b:kBodies)if(b.mark>0.0f && k==b.mark)return b.crewless;
     return false;
 }
 Body GunDroneOf(const void* v) noexcept {
     const auto* const p=static_cast<const unsigned char*>(v);
-    if(!p || crew::BodyOf(p)!=PluginBody::jet)return Body::drone;
-    const float k=BodyMark(p);
+    const float k=p ? BodyMark(p) : 0.0f;
+    if(BodyFromMark(k)!=PluginBody::jet)return Body::drone;
     for(const auto& b:kBodies)if(b.mark>0.0f && k==b.mark)return b.gunDrone;
     return Body::drone;
 }
 bool LiftFanJet(const unsigned char* v) noexcept {
-    if(crew::BodyOf(v)!=PluginBody::jet)return false;
     const float k=BodyMark(v);
+    if(BodyFromMark(k)!=PluginBody::jet)return false;
     for(const Body b:{Body::supCarrier,Body::supBlastCarrier,Body::supDollCarrier})if(k==Row(b).mark)return true;
     return false;
 }
 bool HostileJet(const unsigned char* v) noexcept {
-    if(crew::BodyOf(v)!=PluginBody::jet)return false;
     const float k=BodyMark(v);
+    if(BodyFromMark(k)!=PluginBody::jet)return false;
     for(const auto& b:kBodies)if(b.mark>0.0f && k==b.mark)return b.hostile;
     return false;
 }
@@ -762,6 +777,8 @@ bool JetCommand(const void* vehicle,const Command& c,const ObjRef& focus,const O
 }
 
 void JetFrame(unsigned char* v) noexcept {
+    using perfprobe::work::Air;
+    perfprobe::work::AirClock timer;
     if(!HooksOk())return;
     Jet* const staged=FindJet(v);
     if(staged && staged->supportDrone && staged->supportPending) {
@@ -812,6 +829,7 @@ void JetFrame(unsigned char* v) noexcept {
     if(IsPrimer(*j)){PrimerFrame(*j,v,pos,dt,ms);return;}   // the Primer creatures: enemies, flown by primer.cpp
 
     const Kind& kind=KindOf(*j);
+    timer.Mark(Air::JetStart);
     Arms arms=ReadArms(v);
     j->burden=BurdenOf(BodyMark(v),arms.stores,arms.storeCount);
     {
@@ -827,6 +845,7 @@ void JetFrame(unsigned char* v) noexcept {
         j->loadPrefer=LoadoutPrefer(kind.prefer,left>0 ? air : 0,left>0 ? ground : 0);j->loadSet=true;
         j->gunless=!arms.hasGun && air+ground>0;   // its stores its only arms (a charge or a drone bay is none: no kind)
     }
+    timer.Mark(Air::Stores);
     const bool follow=player.at && ms-player.at<10000;
     // A drone works round its launch assignment, a launched jet round its strike point, a placed one guards the
     // player. Each withdraws away from the player (`viewer`), so it is deleted out of their sight.
@@ -860,6 +879,7 @@ void JetFrame(unsigned char* v) noexcept {
     const bool walled=Sense(*j,pos,ms);
     if(walled)LogImpact("JET",v,pos,was);   // what held it back (impact.cpp)
 
+    timer.Mark(Air::Orders);
     // The target and its motion.
     const float targetRange=ordered ? kOrderRange : j->reach>0.0f ? j->reach : TargetRange(kind);
     float runAnchor[3]{};
@@ -890,18 +910,23 @@ void JetFrame(unsigned char* v) noexcept {
     else std::memcpy(lead,pos,12);
 
     // Guidance, then the flight its kind flies.
+    timer.Mark(Air::Select);
     const float clear=GroundClearance(pos);
+    timer.Mark(Air::Clearance);
     const float base=j->t.target && !j->t.flyer ? j->t.aim[1] : anchor[1];
     const float height=base+(j->phase==jetphase::Phase::ferry ? kFerryAlt : mapcmd::JetOver(kind.alt,j->high));
     float want[3]={nose[0],0,nose[2]},speed=kind.cruise;
     bool gunsOk=false,missileOk=false;
     Guide(*j,kind,arms,mother,pos,nose,anchor,viewer,lead,height,clear,walled,ms,want,&speed,&gunsOk,&missileOk);
+    timer.Mark(Air::Guidance);
     if(kind.flight==FlightModel::wing && j->mode!=Mode::takeoff)FlightSeparation(*j,pos,want,&speed,ms);   // its mates kept off
+    timer.Mark(Air::Formation);
     // SPRINT (the map's Z): its afterburner -- the speed it asks for raised past its saturated thrust (Wing: JetFlames burns).
     if(ms<j->burnUntil && kind.flight!=FlightModel::rotor)speed*=mapcmd::kAfterburnerSpeed;
     if(kind.flight==FlightModel::rotor)Rotor(*j,kind,v,mother,pos,anchor,want,height,hp,hpMax,dt,ms);
     else Wing(*j,kind,v,pos,clear,nose,want,speed,dt,ms);
     HoldOffGround(*j,pos,clear,dt,ms);
+    timer.Mark(Air::JetMotion);
     j->m.ready=true;
     BayFrame(*j,pos);
     // HOLD FIRE (the map's H; mapcmd.h UnitHoldsFire): it flies and aims as ever, and nothing of its own leaves it until
@@ -911,6 +936,7 @@ void JetFrame(unsigned char* v) noexcept {
     else Arm(*j,kind,v,pos,nose,j->sortie.strafing ? j->sortie.shotPoint : lead,gunsOk,missileOk,arms,ms);
     if(!gunner && !holding && j->phase!=jetphase::Phase::withdraw)SortieFire(*j,v,pos,arms,ms);   // a sortie's bombs (jet_sortie.cpp)
     NpcFlares(*j,v,pos,nose,ms);
+    timer.Mark(Air::JetEnd);
     if(Cfg().debug && ms-j->loggedAt>1000) {
         j->loggedAt=ms;
         JetLog(*j,v,pos,arms,speed,clear,ms);
@@ -945,10 +971,18 @@ void JetReap(const void* self) noexcept {
     const ULONGLONG ms=GameMs();
     static ULONGLONG frame=~0ull;
     const ULONGLONG f=GameFrame();
-    if(f!=frame){frame=f;Publish(false);Sweep(ms);}
+    // Reap once per step. The current input owner is never deleted here;
+    // revisit only that owner on the next vehicle if its retirement is due.
+    static const void* deferred=nullptr;
+    const bool sweepAll=f!=frame;
+    if(sweepAll){frame=f;Publish(false);Sweep(ms);deferred=nullptr;}
+    else if(!deferred || deferred==self)return;
+    const void* only=deferred;
+    deferred=nullptr;
     bool changed=false;
     for(auto& j:jets) {
-        if(!j.ref || !j.reap || j.ref.obj==self)continue;
+        if(!j.ref || !j.reap || (!sweepAll && j.ref.obj!=only))continue;
+        if(j.ref.obj==self){deferred=self;continue;}
         // Only the same object, still there: one destroyed meanwhile is the game's (its entry just goes).
         unsigned char* const v=j.Vehicle();
         if(Alive(j.ref) && !v[kDead] && crew::BodyOf(v)==PluginBody::jet) {
@@ -1028,7 +1062,10 @@ jet::Jet* jet::Adopt(unsigned char* v) noexcept {
 // still there to drop it from, and keeping it would leak the block every mission.
 void ResetJets() noexcept {
     ResetSupportDrones();
-    for(auto& j:jets){PvpForgetSupportObject(j.ref);DropRef(j.followBy);DropRef(j.ref);j=Jet{};}
+    for(auto& j:jets){
+        PvpForgetSupportObject(j.ref);DropRef(j.followBy);DropRef(j.ref);
+        jetSlots.Bind(static_cast<std::size_t>(IndexOf(j)),nullptr);j=Jet{};
+    }
     ResetCorpses();
     ResetDolls();
     ResetWalls();

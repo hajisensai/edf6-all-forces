@@ -1,6 +1,8 @@
 // src/tactical_target.h offline: the gun reach test, the attacker ledger, the score, holding a target, the help board and
 // the blast-among-friends rule (docs/feedback-1129-tactical-target.md).
 #include "tactical_target.h"
+#include "vehicle_candidates.h"
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -12,6 +14,29 @@ constexpr float kDeg=3.14159265f/180.0f;
 }  // namespace
 
 int main() {
+    // Exact slot identity after every admission or rejection. The original
+    // first-maximum rule determines later tie-breaking and visit order.
+    {
+        using Set=tactic::VehicleCandidates<128>;
+        Set kept;
+        Set::Item ref[128];
+        unsigned char objects[4096]{};
+        unsigned seed=2468;
+        std::size_t count=0;
+        for(auto& object:objects) {
+            seed=seed*1664525u+1013904223u;
+            const float score=static_cast<float>(static_cast<int>(seed>>27)-16);
+            kept.Consider(&object,score);
+            if(count<128)ref[count++]={&object,score};
+            else {
+                auto* worst=std::max_element(ref,ref+count,[](const Set::Item& a,const Set::Item& b){return a.score<b.score;});
+                if(score<worst->score)*worst={&object,score};
+            }
+            Check(kept.count==count,"candidate count");
+            for(std::size_t i=0;i<count;++i)
+                Check(kept.items[i].obj==ref[i].obj && kept.items[i].score==ref[i].score,"candidate slot and tie order");
+        }
+    }
     using namespace tactic;
     // A tank's main gun: -10..+20 degrees, a 5 m barrel.
     const Mount gun{-10.0f*kDeg,20.0f*kDeg,true,5.0f};
@@ -36,6 +61,30 @@ int main() {
     Check(GunReach(side,0.0f,30.0f,4.0f)==Reach::ok,"a full turn: no side stop");
     Check(std::fabs(WrapPi(3.0f*kPi/2.0f)+kPi/2.0f)<1e-4f,"wrapped into -pi..pi");
     Check(GunLoaded(3) && !GunLoaded(0),"rounds left");
+    // Differential check against the old combined predicate. NaNs and
+    // infinities keep the old convention for a measurement not known.
+    {
+        auto reference=[](const Mount& m,float elevation,float across,float azimuth) {
+            if(m.barrel>0.0f && std::isfinite(across) && across<m.barrel+kBarrelSlack)return Reach::insideBarrel;
+            if(m.yawKnown && !FullTurn(m.yawLo,m.yawHi) && std::isfinite(azimuth) &&
+               (azimuth<m.yawLo-kStopSlack || azimuth>m.yawHi+kStopSlack))return Reach::sideStop;
+            if(!m.pitchKnown || !std::isfinite(elevation))return Reach::ok;
+            if(elevation<m.lowest-kStopSlack)return Reach::belowStop;
+            if(elevation>m.highest+kStopSlack)return Reach::aboveStop;
+            return Reach::ok;
+        };
+        for(unsigned flags=0;flags<16;++flags) {
+            const Mount m{-0.12f,0.75f,(flags&1)!=0,(flags&2) ? 3.0f : 0.0f,-kPi,(flags&4) ? kPi : 0.9f,(flags&8)!=0};
+            const float values[]={0.0f,1.0f,-2.0f,6.0f,m.yawHi+kStopSlack,m.lowest-kStopSlack,
+                                  m.highest+kStopSlack,m.barrel+kBarrelSlack,NAN,INFINITY,-INFINITY};
+            for(float up:values)for(float across:values)for(float sideAngle:values) {
+                const auto expected=reference(m,up,across,sideAngle);
+                const auto first=HorizontalReach(m,across,sideAngle);
+                const auto actual=first==Reach::ok ? PitchReach(m,up) : first;
+                Check(actual==expected && GunReach(m,up,across,sideAngle)==expected,"split predicate matches reference");
+            }
+        }
+    }
 
     // The ledger: a kind with heavy bites over one with light ones; a biting attacker over a quiet one.
     static Ledger l;Clear(l);

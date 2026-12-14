@@ -113,8 +113,10 @@ public:
             ++stats_.capped;
         }
 
-        // Never skip an already-finished particle object so stock OnUpdate can self-delete it immediately.
-        if(!emitting && aliveCount<=0) {
+        // The native worker advances ages only when it runs. Skipping a
+        // fading particle extends its lifetime (up to 4x), keeping its draw,
+        // culling and scene-list entry alive. Throttle active emitters only.
+        if(!emitting && (!d.stopEmitting || aliveCount<=0)) {
             ++stats_.ran;
             return d;
         }

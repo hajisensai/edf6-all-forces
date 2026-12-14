@@ -7,11 +7,16 @@
 #include "plugin_net_logic.h"
 
 namespace crew {
+// Extra transit time only for mission aircraft on the extended map.
+unsigned CombinedArmsTransitSeconds() noexcept;
 
 // HUD snapshot published once per frame on the game thread, read lock-free via SRWLOCK on the draw thread.
 struct CombinedArmsHudSnapshot {
     bool active = false;                 // currently in EDF6TR_COMBINED_ARMS
     bool forwardField = false;           // North-facing runway on the expanded plain
+    bool wide = false;
+    bool fuelOnly = false;
+    combined_arms::Guidance guidance{};
     bool deployOpen = false;             // pre-deployment tactical minimap is open
     bool online = false;
     bool host = false;

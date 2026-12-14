@@ -61,11 +61,41 @@ bool FrameKey(std::uint64_t& key) noexcept {
     return true;
 }
 
+// Slot 5 drives each object on the game thread. Sample the complete
+// callback (including its native callees), grouped by dispatch address.
+// No wrapping of object vtables and no object reference kept after return.
+struct Span { UpdateFn fn=nullptr; LONGLONG ticks=0; unsigned calls=0; };
+Span spans[512]{};
+unsigned randomState=1;
+bool probeUpdates=false;
+void SampleUpdate(UpdateFn fn,LONGLONG elapsed) noexcept {
+    unsigned i=static_cast<unsigned>((reinterpret_cast<std::uintptr_t>(fn)>>4)*0x9E3779B97F4A7C15ull >> 55);
+    for(unsigned k=0;k<512;++k,i=(i+1)&511) {
+        auto& s=spans[i];
+        if(!s.fn || s.fn==fn){s.fn=fn;s.ticks+=elapsed;++s.calls;break;}
+    }
+}
+void ReportUpdates() noexcept {
+    if(probeUpdates) {
+        LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);
+        std::partial_sort(spans,spans+12,spans+512,[](const Span& a,const Span& b){return a.ticks>b.ticks;});
+        for(unsigned i=0;i<12 && spans[i].calls;++i) {
+            const auto& s=spans[i];
+            const auto rva=reinterpret_cast<std::uintptr_t>(s.fn)-reinterpret_cast<std::uintptr_t>(image);
+            Log("PERF SLOT5 update=%p rva=%llX samples=%u sampled_ms=%.3f",reinterpret_cast<void*>(s.fn),rva,s.calls,
+                static_cast<double>(s.ticks)*1000.0/static_cast<double>(hz.QuadPart));
+        }
+        for(auto& s:spans)s=Span{};
+    }
+    probeUpdates=Cfg().perfProbe!=0;
+}
+
 void Summary() noexcept {
     if(!Cfg().debug)return;
     const ULONGLONG now=GetTickCount64();
     if(now-lastSummary<5000)return;
     lastSummary=now;
+    ReportUpdates();
     const auto& s=index.stats;
     Log("TARGETGRID %llu picks (%llu on the grid, %llu stock walks), %llu builds (%llu untracked), %llu kept apart; scored %llu+%llu of %llu; shadow %llu, mismatches %llu (+%llu)",
         s.queries,s.answered,stockWalks,s.builds,s.untracked,s.apartMoves,s.first,s.second,s.members,shadowRuns,mismatches,mismatches-lastMismatches);
@@ -121,8 +151,16 @@ std::uintptr_t __fastcall EraseHook(void* row,void* key,void* r8,void* r9) {
 std::uintptr_t __fastcall UpdateObject(void* o,void* arg,UpdateFn update) {
     struct Depth { Depth(){++updateDepth;} ~Depth(){--updateDepth;} };
     std::uintptr_t r;
+    bool sample=false;
+    LARGE_INTEGER start{},finish{};
+    if(probeUpdates) {
+        randomState=randomState*1664525u+1013904223u;
+        sample=(randomState>>28)==0;
+        if(sample)QueryPerformanceCounter(&start);
+    }
     { const Depth depth;r=update(o,arg); }
-    if(index.Built())
+    if(sample){QueryPerformanceCounter(&finish);SampleUpdate(update,finish.QuadPart-start.QuadPart);}
+    if(index.MayMoveCell(o))
         if(void* const mgr=edf::At<void*>(image,kTeams)) {
             EnterCriticalSection(LockOf(mgr));
             index.Updated(o);

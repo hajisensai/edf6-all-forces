@@ -47,6 +47,7 @@
 #include "airdrop.h"
 #include "support_arrival.h"
 #include "combined_arms.h"
+#include "fortress_aa.h"
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -239,6 +240,7 @@ void RegisterPluginChannels() noexcept {
     plugin_net::RegisterChannel(ArrivalNetChannel());
     plugin_net::RegisterChannel(CombinedArmsNetChannel());
     plugin_net::RegisterChannel(disc::Channel());
+    plugin_net::RegisterChannel(FortressAAChannel());
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.

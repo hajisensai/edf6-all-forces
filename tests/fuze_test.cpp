@@ -2,6 +2,7 @@
 // the Apocalypse locked on a target 12.5 m off): the proximity fuse went off 6.8 m from the tank, 7 frames out of the pod,
 // and its 12 m blast took 175 off the tank every shot.
 #include "../src/fuze.h"
+#include "../src/fortress_aa_logic.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -13,7 +14,50 @@ void Check(bool condition,const char* description) {
 }
 }  // namespace
 
+static void CheckFortress() {
+    using namespace crew::fortaa;
+    Sky sky{};
+    sky.count=1;
+    const float origin[3]{};
+    // At 60 simulation steps/s the jet traverses three EDF metres per step.
+    for(int altitude=335;altitude<=440;altitude+=5) {
+        const float y=static_cast<float>(altitude);
+        for(int layer=0;layer<2;++layer) {
+            const float z=layer ? 950.f : 2000.f;
+            const int life=layer ? 125 : 257;
+            const float speed=layer ? 12.f : 700.f/60.f;
+            const float factor=speed/std::sqrt(y*y+z*z);
+            float velocity[]={0.f,y*factor,z*factor};
+            sky.planes[0]=Plane{{0,y,z},{3,0,0}};
+            Check(Lead(sky,origin,velocity,life),"marked battery sees a crossing");
+            Check(std::fabs(LengthSq(velocity)-speed*speed)<.01f,"speed conserved");
+            bool met=false;
+            for(int step=0;step<life;++step) {
+                float pos[3]{};
+                for(int k=0;k<3;++k)pos[k]=velocity[k]*step;
+                sky.planes[0].pos[0]=3.f*step;
+                if(Airburst(sky,pos,6.6f)){met=true;break;}
+            }
+            Check(met,"level pass bursts");
+        }
+    }
+    float straight[3]={0,0,12};
+    sky.planes[0]=Plane{{0,0,3100},{0,0,0}};
+    Check(!Lead(sky,origin,straight,257),"outside the envelope");
+    sky.planes[0]=Plane{{500,0,0},{0,0,0}};
+    Check(!Lead(sky,origin,straight,257),"unrelated shot");
+    sky.count=kSlots;
+    unsigned char bytes[1024]{};
+    const auto size=Encode(sky,bytes,sizeof(bytes));
+    Sky guest{};
+    Check(size && Decode(guest,bytes,size) && guest.count==kSlots && guest.planes[0].pos[0]==500.f,"room round trip");
+    Check(!Decode(guest,bytes,size-1),"truncated sky rejected");
+    bytes[8]=255;
+    Check(!Decode(guest,bytes,size),"invalid count rejected");
+}
+
 int main() {
+    CheckFortress();
     using namespace crew::fuze;
     // The Apocalypse at (-272, 1, 184): world boxes for its hull and turret round where it stood (approximate: the hull's
     // 6.6 x 3.0 x 12.5 m box, models/wt_apocalypse collision `body`, turned off the axes makes a world box about this size).

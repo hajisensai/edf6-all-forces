@@ -2,6 +2,8 @@
 // Link payload.cpp, stores.cpp, rounds.cpp, launcher.cpp, edf6common and user32 (/Gy /OPT:REF).
 #include "../src/turretcam.cpp"
 #include "../src/stores.h"
+#include "../src/store_table.h"
+#include <string>
 #include "seat_net_fake.inc"
 #include <cstdio>
 #include <cstdlib>
@@ -148,6 +150,12 @@ void CheckNativeLifecycle(unsigned vt,const wchar_t* path,bool lofted,bool custo
     Check(file && size>7 && (custom ? _wcsnicmp(file,L"EDF6VC_",7)==0 : _wcsnicmp(file,L"V_407",5)==0),"real resource-node parser retains the native weapon filename");
     Check(IsLoadoutWeapon(v.native.data)==custom && !IsStoreWeapon(v.native.data) && !StoreOf(v.native.data),"EDF6VC native weapon is not a catalogued add-on store");
     Check(IsLoadoutWeapon(v.store.data) && IsStoreWeapon(v.store.data) && StoreOf(v.store.data),"RKT_19 resource matches actual catalogued Hydra store");
+    Store list[kMostStores]{},one{};
+    Check(!ReadCheckedStore(v.native.data,one),"checked non-store does not append an entry");
+    Check(ReadStores(v.vehicle,list,kMostStores)==1 && ReadCheckedStore(v.store.data,one) &&
+          one.weapon==v.store.data && one.weapon==list[0].weapon && one.spec==list[0].spec &&
+          one.ammo==list[0].ammo && one.locked==list[0].locked && one.lockRange==list[0].lockRange &&
+          one.rounds==19 && one.rounds==list[0].rounds,"single traversal matches the full seat scan");
     Check(NativeOnly(v),"real payload query finds native primary before any camera acquisition");
     Step(v);PayloadReadout payload{};
     Check(PlayerPayload(&payload) && payload.count==2 && payload.entry[0].fire==PayloadFire::primary && payload.entry[1].fire==PayloadFire::store,
@@ -179,7 +187,25 @@ void CheckNativeLifecycle(unsigned vt,const wchar_t* path,bool lofted,bool custo
     Check(NativeOnly(v) && TurretCamServes(v.vehicle) && shared.take==rebound,"returning to seat 0 reacquires once and remains stable next frame");
     Check(!v.native.data[0x139] && !v.store.data[0x139],"classification and camera lifecycle never write firing latches");
 }
+void CheckCatalogue() {
+    NativeWeapon w{};
+    for(const auto& spec:kStores) {
+        std::wstring path=L"WEAPON/";
+        path+=spec.prefix;
+        for(const wchar_t* tail:{L"0019.SGO",L"0.sgo",L"99999999999.SgO"}) {
+            const auto file=path+tail;
+            w.Set(file.c_str(),0);
+            Check(StoreOf(w.data)==&spec,"all generated prefixes accept numeric counts and mixed extension case");
+        }
+        for(const wchar_t* tail:{L".SGO",L"-5.SGO",L"4.SG",L"6x.SGO",L"4.SGOX"}) {
+            const auto file=path+tail;
+            w.Set(file.c_str(),0);
+            Check(StoreOf(w.data)==nullptr,"invalid suffix rejected after reuse of same weapon and node");
+        }
+    }
+}
 void Run() {
+    CheckCatalogue();
     config.enabled=true;config.stockStores=true;config.debug=false;config.playerJetSwitchKey=0;config.freeLookKey=0;config.freeLookButton=0;
     std::vector<unsigned char> module(0x20B2960);image=module.data();
     unsigned char world[0x80]{},physics[0x30]{};void* gravityTable[]={reinterpret_cast<void*>(&Gravity)};

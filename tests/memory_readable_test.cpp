@@ -12,10 +12,12 @@
 #include <psapi.h>
 
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 
 #include "edf/memory.h"
+#include "edf/step_prefetch.h"
 
 namespace {
 int failures = 0;
@@ -182,6 +184,96 @@ int main() {
         const double usOld = std::chrono::duration<double, std::micro>(t2 - t1).count() / kOldAsks;
         std::printf("     cost per ask in a 256 MB region: %.2f us now, %.2f us the old way (x%.0f)\n", us, usOld,
                     us > 0 ? usOld / us : 0.0);
+        // A worker queries residency only. A later tick must not trust
+        // its stale permissions even if the batch is still in flight.
+        WaitTick();
+        for(unsigned i=0;i<1024;++i)Readable(heap+i*kPage,4);
+        WaitTick();
+        Readable(heap,4);
+        edf::StartStepPrefetch();
+        unsigned char* const changed=heap+710*kPage;
+        VirtualProtect(changed,kPage,PAGE_NOACCESS,&old);
+        WaitTick();
+        edf::FinishStepPrefetch();
+        Check(!Readable(changed,4),"stale worker answer cannot resurrect a protected page");
+        Check(Readable(heap+702*kPage,4,true),"unaffected page after worker handoff");
+        // Alternating disjoint input / update page sets span two ticks.
+        // Permissions for an older candidate must be asked again.
+        for(unsigned i=0;i<600;++i)Readable(heap+(i+2000)*kPage,8);
+        WaitTick();
+        for(unsigned i=0;i<600;++i)Readable(heap+(i+3000)*kPage,8);
+        unsigned char* const split=heap+2300*kPage;
+        VirtualProtect(split,kPage,PAGE_READONLY,&old);
+        WaitTick();
+        edf::StartStepPrefetch();
+        for(unsigned i=0;i<64;++i)Readable(heap+(i+3000)*kPage,8);
+        edf::FinishStepPrefetch();
+        Check(Readable(split,4) && !Readable(split,4,true),"older candidates carry no old write permission");
+        Check(!Readable(split-8,16,true),"mixed-page write checks every new protection");
+        // The object loop spans a tick. A hot list may start an
+        // additional asynchronous batch but must still revalidate all
+        // pages, including one that is now protected.
+        edf::TakePrefetchStats();
+        unsigned char* const cold=heap+5000*kPage;
+        edf::ObjectPrefetchWindow(true);
+        bool valid=true;
+        for(unsigned pass=0;pass<5;++pass) {
+            WaitTick();
+            for(unsigned i=0;i<1300;++i)valid&=Readable(cold+i*kPage,8,true);
+        }
+        Check(valid && edf::TakePrefetchStats().during>0,"object-phase misses start fresh working-set queries");
+        VirtualProtect(cold+1024*kPage,kPage,PAGE_NOACCESS,&old);
+        VirtualProtect(cold+1026*kPage,kPage,PAGE_READONLY,&old);
+        WaitTick();
+        for(unsigned i=0;i<1024;++i)Readable(cold+i*kPage,8);
+        Check(!Readable(cold+1024*kPage-4,8),"object phase never reuses a stale read permission");
+        Check(Readable(cold+1026*kPage,4) && !Readable(cold+1026*kPage-4,8,true),
+              "object phase never reuses a stale write permission");
+        edf::ObjectPrefetchWindow(false);
+        edf::TakePrefetchStats();
+        WaitTick();
+        for(unsigned i=0;i<1024;++i)Readable(cold+i*kPage,8);
+        Check(!edf::TakePrefetchStats().during,"closing the object phase stops demand scheduling");
+        edf::FinishStepPrefetch();
+        edf::ObjectPrefetchWindow(true);
+        Check(!edf::BeginRenderPrefetch(),"object and render prefetch do not share the same window");
+        edf::ObjectPrefetchWindow(false);
+        edf::TakePrefetchStats();
+        Check(edf::BeginInputPrefetch(),"input phase opens after the object window");
+        Check(!edf::BeginInputPrefetch() && !edf::BeginRenderPrefetch(),"no nested input or render stream");
+        for(unsigned pass=0;pass<3;++pass) {
+            WaitTick();
+            for(unsigned i=0;i<1024;++i)valid&=Readable(cold+i*kPage,8,true);
+            valid&=!Readable(cold+1024*kPage-4,8) && !Readable(cold+1026*kPage-4,8,true);
+        }
+        edf::EndInputPrefetch();
+        Check(valid && edf::TakePrefetchStats().during>0,"input phase revalidates mixed permissions each tick");
+        WaitTick();
+        for(unsigned i=0;i<1024;++i)Readable(cold+i*kPage,8);
+        Check(!edf::TakePrefetchStats().during,"closing input stops demand scheduling");
+        bool okRender=true;
+        std::thread renderer([&] {
+            for(unsigned pass=0;pass<5;++pass) {
+                WaitTick();
+                if(!edf::BeginRenderPrefetch()){okRender=false;return;}
+                okRender&=!edf::BeginRenderPrefetch();
+                for(unsigned i=0;i<1200;++i)okRender&=Readable(heap+(i+8192)*kPage,8);
+                okRender&=!Readable(cold+1024*kPage,8);
+                okRender&=!Readable(cold+1026*kPage,8,true);
+                edf::EndRenderPrefetch();
+            }
+            okRender&=edf::TakePrefetchStats().submitted>0;
+        });
+        for(unsigned i=0;i<5;++i) {
+            WaitTick();
+            edf::StartStepPrefetch();
+            for(unsigned j=0;j<1024;++j)valid&=Readable(heap+(j+12288)*kPage,8,true);
+            edf::FinishStepPrefetch();
+        }
+        renderer.join();
+        Check(valid && okRender && edf::TakePrefetchStats().submitted>0,"independent render and game prefetch");
+        Check(edf::BeginRenderPrefetch(),"render window can change threads");
+        edf::EndRenderPrefetch();
         VirtualFree(heap, 0, MEM_RELEASE);
     }
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);

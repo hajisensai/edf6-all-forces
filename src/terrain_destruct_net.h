@@ -4,7 +4,7 @@
 // The host alone turns blasts into dig events; a guest never digs from a blast of its own (each machine would dig its own
 // craters, twice where both heard one), it applies the host's. An event is numbered per placed piece (its DESTRUCT
 // instance): a piece's ground is f(the map's data, its events in their order), and the pieces do not touch each other.
-// Everything rides one channel, magic TDIG version 5 (every message the 24-byte Head first):
+// Everything rides one channel, magic TDIG version 8 (every message the 24-byte Head first):
 //  - event (host -> all): one dig, as terraindig::Event (seq: the piece's running number);
 //  - hashes (host -> all, right after its mission's start and then every ini TerrainDestructHashSeconds; to one guest
 //    that says hello): the run (a round of no row when nothing is dug: a guest still learns the run is new) and each
@@ -37,7 +37,7 @@
 
 namespace terraindig::net {
 constexpr std::uint32_t kMagic=0x47494454;   // 'TDIG'
-constexpr std::uint32_t kVersion=6;   // 6: pin exposed edges and paved columns when replaying a dig
+constexpr std::uint32_t kVersion=8;   // signed surface relief and collapsible mouths
 constexpr std::size_t kMaxPayload=1024;      // plugin_net::kMaxPayload (EDF6COOP_EXTENSION_MAX_PAYLOAD)
 enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4, hello=5 };
 constexpr std::size_t kHead=24;              // magic, version, u64 data, u32 run, u32 kind
@@ -45,7 +45,7 @@ constexpr std::size_t kEventMessage=kHead+kEventBytes;
 constexpr std::size_t kHashRow=16;           // u32 instance, u32 seq, u64 hash
 constexpr std::size_t kHashRows=(kMaxPayload-kHead-4)/kHashRow;
 constexpr std::size_t kSnapshotHead=kHead+20;   // + u32 instance, seq, total, first, count
-constexpr std::size_t kSnapshotRow=8;           // u32 Key, u16 excavated layers, u16 fracture of next layer
+constexpr std::size_t kSnapshotRow=8;           // u32 Key, u16 excavated layers, u8 fracture, u8 loose layers (intact ground: 0x80 | raised layers)
 constexpr std::size_t kSnapshotRows=(kMaxPayload-kSnapshotHead)/kSnapshotRow;
 constexpr std::size_t kRequestMessage=kHead+8;
 constexpr std::size_t kHelloMessage=kHead+4;   // + u32 the run the guest left (0: none)
@@ -84,8 +84,8 @@ inline Bytes Head(const RunKey& k,Kind kind,std::size_t size) {
 inline void Put32(Bytes& b,std::size_t at,std::uint32_t v) noexcept { std::memcpy(b.data()+at,&v,4); }
 inline std::uint32_t Get32(const unsigned char* p,std::size_t at) noexcept { std::uint32_t v;std::memcpy(&v,p+at,4);return v; }
 inline bool GoodColumn(const VoxelColumn& c) noexcept {
-    return (c.removed || c.fracture) && c.removed<=kVoxelLayers && c.fracture<256 &&
-           (c.removed<kVoxelLayers || !c.fracture);
+    return (c.removed || c.fracture || c.raised) && c.raised<=4 && !(c.removed && c.raised) && c.fracture<256 && c.loose<=c.removed &&
+           (c.removed<kColumnCapacity || !c.fracture);
 }
 }  // namespace detail
 
@@ -131,7 +131,7 @@ inline std::vector<Bytes> EncodeSnapshot(const RunKey& k,std::uint32_t instance,
             const auto& row=v[at+i];
             std::memcpy(r,&row.first,4);
             std::memcpy(r+4,&row.second.removed,2);
-            std::memcpy(r+6,&row.second.fracture,2);
+            r[6]=static_cast<unsigned char>(row.second.fracture);r[7]=row.second.SurfaceByte();
         }
         out.push_back(std::move(b));
         at+=n;
@@ -155,7 +155,7 @@ inline std::size_t SnapshotBytes(std::size_t points) noexcept {
     return parts*kSnapshotHead+points*kSnapshotRow;
 }
 
-// Only complete TDIG v5 messages with valid fields are accepted.
+// Only complete TDIG v8 messages with valid fields are accepted.
 inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     const auto* p=static_cast<const unsigned char*>(bytes);
     if(!p || size<kHead || size>kMaxPayload || detail::Get32(p,0)!=kMagic || detail::Get32(p,4)!=kVersion)return false;
@@ -194,9 +194,14 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
         for(std::uint32_t i=0;i<n;++i) {
             const unsigned char* r=p+kSnapshotHead+static_cast<std::size_t>(i)*kSnapshotRow;
             auto& row=t.rows[i];
+            row.second={}; // resize can retain the prior fragment at this index
             std::memcpy(&row.first,r,4);
             std::memcpy(&row.second.removed,r+4,2);
-            std::memcpy(&row.second.fracture,r+6,2);
+            row.second.fracture=r[6];
+            if(!row.second.removed && r[7]) {
+                if(r[7]<=0x80)return false;
+                row.second.raised=r[7]&0x7f;
+            } else row.second.loose=r[7];
             if(!detail::GoodColumn(row.second) || (i && t.rows[i-1].first>=row.first))return false;
         }
         return true;

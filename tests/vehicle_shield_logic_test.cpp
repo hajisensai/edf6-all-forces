@@ -19,6 +19,17 @@ int RowOf(const wchar_t* s) { return crew::vshield::SpecOf(s,std::wcslen(s)); }
 
 int main() {
     using namespace crew::vshield;
+    NoShieldBucket negatives;
+    int keys[6]{};
+    Check(!negatives.Has(nullptr,nullptr),"no negative hit on an empty key");
+    negatives.Remember(keys,keys+1);
+    negatives.Remember(keys+2,keys+3);
+    Check(negatives.Has(keys,keys+1) && negatives.Has(keys+2,keys+3),"colliding vehicles share a bucket");
+    Check(!negatives.Has(keys,keys+3) && !negatives.Has(keys+2,keys+1),"address reuse rechecks the body");
+    negatives.Remember(keys+4,keys+5);
+    Check(!negatives.Has(keys,keys+1) && negatives.Has(keys+2,keys+3),"only a negative result was forgotten");
+    negatives={};
+    Check(!negatives.Has(keys+4,keys+5),"reset forgets the last mission");
     // The table: the called and the test range's bodies, any case; anything else none.
     Check(kSpecCount>=2,"rows generated");
     const int tank=RowOf(L"EDF6VC_XM_MEDIUM_TANK_ADVANCED.SGO");

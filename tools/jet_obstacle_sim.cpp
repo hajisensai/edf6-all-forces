@@ -164,6 +164,9 @@ float AircraftObstacleRay(const float* a,const float* b,const void*,const void*,
 // The enemies the harness puts in (--selftest's focus cases); none elsewhere.
 struct SimEnemy { const void* object; float aim[3]; };
 std::vector<SimEnemy> simEnemies;
+bool VisitFlightEnemies(const unsigned char* v,EnemyVisitor visit,void* ctx,const enemypoints::FlightFilter&) noexcept {
+    return VisitEnemies(v,visit,ctx);
+}
 bool VisitEnemies(const unsigned char*,EnemyVisitor visit,void* ctx) noexcept {
     for(const auto& e:simEnemies)visit(ctx,e.object,e.aim);
     return !simEnemies.empty();
@@ -174,7 +177,7 @@ const void* simWasted=nullptr;
 bool WastedFire(const void*,const void* target) noexcept { return target && target==simWasted; }
 bool HoldFire(const void*,const void* target,const float*,float,float,float*) noexcept { return target && target==simWasted; }
 bool GunBarrel(const unsigned char*,const unsigned char*,float*,float*) noexcept { return false; }
-int ReadStores(unsigned char*,Store*,int) noexcept { return 0; }
+bool ReadCheckedStore(unsigned char*,Store&) noexcept { return false; }
 void TriggerStore(const Store&) noexcept {}
 bool StoreLands(const Store&,float,float*,float*) noexcept { return false; }   // no bomb round flown here
 void NpcGear(unsigned char*,float,float) noexcept {}
@@ -665,6 +668,47 @@ int SelfTest(const char* outDir) {
         platformBoxes.clear();
         std::printf("suspended deck: reacted=%d passed=%d blocked=%d\n",reacted,crossed,blocked);
         if(!reacted || !crossed || blocked)++bad;
+    }
+    {
+        // Steel Tide: a stalled drone at (-535,136,1046), ground y=15,
+        // repeatedly climbing into an overhang. The boxes are synthetic.
+        std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0);
+        const float here[]={-535.f,136.f,1046.f},heading[]={0.f,.6f,.8f};
+        boxes.push_back({{-900.f,0.f,680.f},{-180.f,15.f,1400.f}});
+        platformBoxes.push_back({{-570.f,137.f,1010.f},{-500.f,200.f,1080.f}});
+        auto selected=[&](bool locked) {
+            Jet drone{};
+            Place(drone,mem.data(),ctrl.data(),Role::drone,here,heading,65.f,0.f);
+            drone.sortie.locked=locked;
+            auto& m=drone.m;
+            m.ready=true;m.real=5.f;m.prevAt=10384;m.blockedFor=250;
+            std::memcpy(m.prevPos,here,12);
+            auto& e=m.escape;
+            e.tracked=true;e.until=10000;e.direction[1]=.6f;
+            std::memcpy(e.start,here,12);
+            e.blockedAt=10100;e.consecutive=2;e.into[1]=1.f;
+            Sense(drone,here,10400);
+            float want[]={0.f,1.f,0.f};
+            Guard(drone,here,GroundClearance(here),want,10400);
+            const bool result=e.shallow && want[1]<0.f && m.vel[1]==0.f;
+            ResetWalls();
+            return result;
+        };
+        const bool allowed=selected(false),lockedOut=!selected(true);
+        // Entire route is free at centre height. A second deck blocks
+        // the lower probe without changing the measured terrain.
+        aircraftBoxes.push_back({{-900.f,96.f,680.f},{-180.f,99.f,1400.f}});
+        const bool margin=!selected(false);
+        aircraftBoxes.clear();
+        // An elevated floor only under the exits leaves less than 50 m.
+        boxes.push_back({{-900.f,15.f,680.f},{-570.f,65.f,1400.f}});
+        boxes.push_back({{-500.f,15.f,680.f},{-180.f,65.f,1400.f}});
+        boxes.push_back({{-570.f,15.f,680.f},{-500.f,65.f,1010.f}});
+        boxes.push_back({{-570.f,15.f,1080.f},{-500.f,65.f,1400.f}});
+        const bool floor=!selected(false);
+        boxes.clear();platformBoxes.clear();
+        std::printf("drone under deck: steer=%d locked=%d margin=%d floor=%d\n",allowed,lockedOut,margin,floor);
+        if(!allowed || !lockedOut || !margin || !floor)++bad;
     }
     float worst=1e9f;
     // Loaded: the strike jet's 6 AGM, 6 Mk 82, 38 rockets and 2 AIM-9X on its 22 t (1.21); the multirole's load on 18 t.

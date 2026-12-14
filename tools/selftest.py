@@ -4062,7 +4062,7 @@ def aim_lines_hide_real_crews() -> None:
     crew, npcai = src('src/crew.cpp'), src('src/npcai.cpp')
     aim = crew.split('void AimLines(', 1)[1].split('\n}\n', 1)[0]
     holder = crew.split('aimline::Holder LineHolder(', 1)[1].split('\n}\n', 1)[0]
-    assert 'aimline::Want(LineHolder(seat),ownSight)' in aim, 'AimLines: holder by NpcInSeat'
+    assert 'holder=enabled ? LineHolder(seat)' in aim and 'aimline::Want(holder,holder==aimline::Holder::player && ownSight())' in aim, 'AimLines: holder by NpcInSeat and sight by local rider'
     want = src('src/aim_line_want.h').split('constexpr LineWant Want(', 1)[1].split('\n}\n', 1)[0]
     assert 'case Holder::empty: return LineWant::hide;' in want, 'an empty seat hides its line whoever drives (2026-10-14)'
     assert 'NpcInSeat(seat)' in holder and 'Rider::dummy' not in aim, 'LineHolder: an NPC is NpcInSeat, not the Dummy alone'
@@ -7949,12 +7949,16 @@ def soft_edge_wired() -> None:
     assert srcscan.has(jet, 'anchor=SoftAnchor(*j,anchor,anchorIn);')
     # Targets past it let be; the map's focus target (2026-10-09) only out past the play area's walls, where no jet goes.
     visit = combat.split('void VisitTarget(void* ctx,const void* object,const float* p) noexcept {', 1)[1].split('\n}\n', 1)[0]
-    assert 'if(k.focus || PastEdge(*k.j,p) || HoldFire(k.j->Vehicle(),object))return;' in visit
+    assert 'pick.box=PlayBox();pick.held=j.m.edgeBack ? JetHeldBox(j) : pick.box;' in combat
+    assert 'if(k.focus || !airbound::Inside(k.held,p))return;' in visit
+    assert visit.index('if(k.best && score>=k.score)return;') < visit.index('if(HoldFire(k.j->Vehicle(),object))return;') < visit.index('k.best=object;k.score=score;')
     focus = visit.split('if(k.j->focus.Is(object)) {', 1)[1].split('\n    }\n', 1)[0]
-    assert 0 <= focus.find('if(!airbound::Inside(PlayBox(),p))return;') < focus.find('k.focus=true;'), \
+    assert 0 <= focus.find('if(!airbound::Inside(k.box,p))return;') < focus.find('k.focus=true;'), \
         'a focus target out past the play area is waited for, not chased'
     fly = heli[heli.index('void Fly(Heli& h,unsigned char* v,bool playerAboard)'):]
-    assert 'SoftEdge(h,s,mode,w);' in fly[:600] and srcscan.has(heli, 'airbound::LimitOut(')
+    fly = fly.split('\n}', 1)[0]
+    assert fly.index('Want w=FlyMode(') < fly.index('SoftEdge(h,s,mode,w);') < fly.index('const Control c=Steer(')
+    assert srcscan.has(heli, 'airbound::LimitOut(')
     assert srcscan.has(jet, 'LogImpact("JET",v,pos,was);') and srcscan.has(src('src/playerjet.cpp'), 'LogImpact("PJET",v,pos,j.sent);')
     cm = src('CMakeLists.txt')
     assert 'target_sources(EDF6VehicleCrew PRIVATE src/impact.cpp)' in cm

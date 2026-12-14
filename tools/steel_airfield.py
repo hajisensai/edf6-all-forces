@@ -9,6 +9,9 @@ from collections import defaultdict
 from types import SimpleNamespace
 
 HEIGHT = 16.0
+REAR_SHIFT = -6000
+LIMIT = 10000
+FORWARD_STRIP = (265, 375, -3400, -2600)
 RUNWAY = (268, 372, -3180, -1580)
 OVERRUN = 200
 APRON = (55, 555, -3540, -3180)
@@ -235,7 +238,92 @@ def buildings(m):
         m.box('door', 109, -3450+j*20, .5, 12, 0, 6)
 
 
-def overlay(scene, maps, plain):
+def forward_runway(mesh):
+    a, b, c, d = FORWARD_STRIP
+    mesh.top('asphalt', a, b, c, d, solid=True)
+    for z in range(c + 20, d, 40):
+        mesh.top('paint', 319, 321, z, z+18, .04)
+    for x in (a+3, b-3):
+        mesh.top('yellow', x, x+1, c, d, .04)
+    for end in (c, d-20):
+        for x in range(a+8, b-8, 8):
+            mesh.top('paint', x, x+4, end, end+20, .04)
+    for x, z, u, v in ((a,c,a,d), (a,d,b,d), (b,d,b,c), (b,c,a,c)):
+        def skirt(px, pz):
+            return (px + (80 if px == b else -80), -36, pz + (80 if pz == d else -80))
+        mesh.quad('earth', (x, 0, z), skirt(x, z), skirt(u, v), (u, 0, v), solid=True)
+
+
+def edge_profiles(mad):
+    import bigmap
+    import hkcms
+    import hktag
+    import numpy as np
+    import seams
+
+    raw = bigmap.Marc.parse(mad).get('collision.hkt')
+    tag, buf = hktag.Tag(raw), bytearray(raw)
+    edges = [hkcms.Compound(tag, buf, body).triangles().reshape(-1, 3)
+             for name, body in hkcms.bodies(tag).items() if 'enkei' in name.lower() and 'underlay' not in name.lower()]
+    return seams.Field(np.concatenate(edges))
+
+
+def outer_ground(mesh, edge):
+    """One low-poly annulus, with identical triangles in the render and collision."""
+    import seams
+    half = int(seams.HALF)
+    # A 250 m outer step. Sample the original perimeter every 50 m and
+    # retain the same subdivision in each successive ring to avoid T junctions.
+    def ring(radius):
+        pts = []
+        for side in range(4):
+            for t in range(-half, half, 50):
+                x, z = ((-half, t), (t, half), (half, -t), (-t, -half))[side]
+                if radius == half:
+                    y = edge.px[x // half](z) if abs(x) == half else edge.pz[z // half](x)
+                else:
+                    y = -7 + 3 * math.sin(x*radius/half/680) * math.cos(z*radius/half/470)
+                pts.append((x*radius/half, float(y)-HEIGHT, z*radius/half))
+        return pts
+
+    inside = ring(half)
+    for distance in range(half+250, LIMIT+1, 250):
+        outside = ring(distance)
+        for i in range(len(inside)):
+            j = (i+1) % len(inside)
+            mesh.quad('earth', inside[i], outside[i], outside[j], inside[j], solid=True)
+        inside = outside
+
+
+# Placement is part of the mission contract. Earlier packages used
+# the same map basename with the field 2100 m farther south.
+def field_models(wide=False):
+    shift = REAR_SHIFT if wide else 0
+    return (('st36_strip', runway, 320, -2380+shift),
+            ('st36_apron', apron, 320, -3370+shift),
+            ('st36_tower', buildings, 320, -3360+shift))
+
+
+def aligned(mac, wide=False):
+    """The actual MAPB ground records must match this generator, not just the file name."""
+    import bigmap
+    import struct
+    mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
+    expect = {name+'.mdx': (x, HEIGHT, z) for name, _, x, z in field_models(wide)}
+    found = set()
+    for i in range(mb.rec_n):
+        definition = mb.def_index(i)
+        name = mb.def_name(definition).lower()
+        if name not in expect:
+            continue
+        if (name in found or mb.def_type(definition) != 3 or mb.pos(i) != expect[name]
+                or any(struct.unpack_from('<3f', mb.record(i), 16))):
+            return False
+        found.add(name)
+    return found == expect.keys()
+
+
+def overlay(scene, maps, plain, wide=False):
     import bigmap
     import city_overlay
     import make_bigmap
@@ -244,29 +332,44 @@ def overlay(scene, maps, plain):
     import struct
 
     field = SimpleNamespace(edf_name=plain, xm=SimpleNamespace(prefix='st36'), textures=textures(), models={}, placements=[],
-                            draw_distance=4000)
-    for name, fn, x, z in [('st36_strip', runway, 320, -2380), ('st36_apron', apron, 320, -3370),
-                           ('st36_tower', buildings, 320, -3360)]:
+                            draw_distance=20000 if wide else 4000)
+    for name, fn, x, placed_z in field_models(wide):
         mesh = Mesh()
         fn(mesh)
-        model = mesh.finish(name, (x, 0, z))
+        model = mesh.finish(name, (x, 0, placed_z - (REAR_SHIFT if wide else 0)))
         field.models[name] = model
-        field.placements.append(SimpleNamespace(model=name, pos=(x, HEIGHT, z), node=name, yaw=0.0))
+        field.placements.append(SimpleNamespace(model=name, pos=(x, HEIGHT, placed_z), node=name, yaw=0.0))
+    if wide:
+        for name, fn, origin in [('st36_forward', forward_runway, (320, 0, -3000)),
+                                 ('st36_outer', lambda m: outer_ground(m, edge_profiles(scene[f'MAP/{plain}.MAD'])), (0, 0, 0))]:
+            mesh = Mesh()
+            fn(mesh)
+            field.models[name] = mesh.finish(name, origin)
+            field.placements.append(SimpleNamespace(model=name, pos=(origin[0], HEIGHT, origin[2]), node=name, yaw=0.0))
     template = bigmap.MapB(bigmap.Marc.parse(maps.read_stock(map_build.TEMPLATE_MAC)).get('map.mapb'))
     # Overlay before tiling: only terrain gets repeated, and both stock
     # string pools are still terminal at this point.
     mac = city_overlay.mac(maps.read_stock(make_bigmap.MAP_FILE), field, map_build.ground_template(template))
     # The first vehicle update clamps to the map's own bounds, before the
     # BigWorld expansion. Set the bounds in the map file itself.
-    container = bigmap.Marc.parse(make_bigmap.tile_map(mac, 1))
+    if wide:
+        _, ring = make_bigmap.pieces(mac)
+        if ring is not None:
+            mac = make_bigmap.sink(mac, ring)
+    else:
+        mac = make_bigmap.tile_map(mac, 1)
+    container = bigmap.Marc.parse(mac)
     rmpa, _ = rmpa_legacy.decode6(container.get('map.rmpa'))
     limits = [shape for section in rmpa['shapes']['list'] for group in section['items']
               for shape in group['items'] if group['name'] == 'move_limit' and shape['type'] == 'Rectangle']
     if len(limits) != 1:
         raise ValueError('Expected a single plain movement rectangle')
-    limits[0]['data'][0]['v1'] = tuple(struct.pack('>f', x) for x in (2400., 620., 3800., 0.))
+    bounds = (LIMIT, 620., LIMIT, 0.) if wide else (2400., 620., 3800., 0.)
+    limits[0]['data'][0]['v1'] = tuple(struct.pack('>f', x) for x in bounds)
     container.put('map.rmpa', rmpa_legacy.encode6(rmpa))
     scene[f'MAP/{plain}.MAC'] = container.build()
+    if not aligned(scene[f'MAP/{plain}.MAC'], wide):
+        raise ValueError('Generated airfield placement does not match the Steel Tide mission')
     scene[f'MAP/{plain}.MAD'] = city_overlay.mad(scene[f'MAP/{plain}.MAD'], field)
     scene[f'MAP/{plain}.RAB'] = city_overlay.rab(scene[f'MAP/{plain}.RAB'], map_build.rab(field))
     files = {p[4:]: data for p, data in scene.items()}

@@ -10,6 +10,8 @@
 #include "edf/memory.h"
 #include "../src/map_floor.h"
 #include "landship_flight.h"
+#include "landship_ground.h"
+#include "edf/aimlink.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -51,38 +53,8 @@ constexpr std::size_t kPhysics=0x20B2958,kCast=0x11A7EE0,kReset=0xFDF00,kCollect
 constexpr std::size_t kPoseCalls[]={0x4C1265,0x4C4460,0x4C732D};
 constexpr std::size_t kPose=0x1100B90,kSkeleton=0x680;
 constexpr std::size_t kBoneIndex=0x11002A0,kStride=0x110,kLocal=0x70,kWorld=0xB0;
-struct alignas(16) Ray {
-    float from[4],to[4];
-    std::uint32_t layer,unused;
-    std::uint64_t pad;
-};
-
-bool Ground(unsigned char* physics,const unsigned char* world,float x,float y,float z,float& height) noexcept {
-    const float top[]={x,y+24.f,z},bottom[]={x,y-60.f,z};
-    const auto cast=[&](const float* from,const float* to,float* hit,std::uint32_t* id) {
-        const Ray ray{{x,from[1],z,1.f},{x,to[1],z,1.f},0x16,0,0};
-        alignas(16) unsigned char result[0xA0]{};
-        edf::Put(result,0,image+kCollector);
-        reinterpret_cast<void(*)(void*)>(image+kReset)(result);
-        reinterpret_cast<void(*)(void*,void*,const Ray*)>(image+kCast)(physics+0x10,result,&ray);
-        if(!edf::At<int>(result,0x0C))return -1.f;
-        std::memcpy(hit,result+0x30,12);
-        *id=edf::At<std::uint32_t>(result,0x78);
-        return from[1]-hit[1];
-    };
-    const auto kind=[&](std::uint32_t id) {
-        const auto index=id&0xFFFFFFu;
-        const auto bodies=edf::At<const unsigned char*>(world,0x18);
-        if(!bodies || index>=edf::At<std::uint32_t>(world,0x20))return mapfloor::Body::moving;
-        const auto body=bodies+std::size_t{index}*0xB0;
-        return (edf::At<std::uint32_t>(body,0x50)&0xFFFFFFu)==index &&
-               mapfloor::BodyOf(edf::At<std::uint32_t>(body,0x54))==mapfloor::Body::fixed
-               ? mapfloor::Body::fixed : mapfloor::Body::moving;
-    };
-    float hit[3]{};
-    if(mapfloor::Fixed(top,bottom,cast,kind,hit)<0.f || !std::isfinite(hit[1]))return false;
-    height=hit[1];
-    return true;
+inline bool Ground(unsigned char* physics,const unsigned char* world,float x,float y,float z,float& height) noexcept {
+    return landship::terrain::Ground(image,physics,world,x,y,z,height);
 }
 
 void SetSlope(float* m,float c,float s,float pitch,float roll) noexcept {
@@ -132,15 +104,20 @@ void GroundHull(unsigned char* physics,const unsigned char* world,float* m) noex
 
 // Each axle carries two linked shoes. Fit its own tangent, then raise that
 // plane to its upper support point so it cannot cut through a change of grade.
-void FitAxle(unsigned char* physics,const unsigned char* world,const float* parent,
-             unsigned char* record,float along) noexcept {
+bool AxleOrigin(const float* parent,float along,float* pose,float& c,float& s) noexcept {
     const float len=std::hypot(parent[8],parent[10]);
-    if(!(len>.9f))return;
-    const float c=parent[10]/len,s=parent[8]/len;
+    if(!(len>.9f))return false;
+    c=parent[10]/len;s=parent[8]/len;
     constexpr float bodyPivot=152.965f;
-    float pose[16]{};
     pose[15]=1.f;
     for(int k=0;k<3;++k)pose[12+k]=parent[12+k]-bodyPivot*parent[4+k]+along*parent[8+k];
+    return true;
+}
+
+void FitAxle(unsigned char* physics,const unsigned char* world,const float* parent,
+             unsigned char* record,float along,const landship::terrain::Sample* samples) noexcept {
+    float pose[16]{},c,s;
+    if(!AxleOrigin(parent,along,pose,c,s))return;
     struct Contact { float x,z,y; };
     Contact contacts[36];
     int count=0;
@@ -149,7 +126,10 @@ void FitAxle(unsigned char* physics,const unsigned char* world,const float* pare
         const float z=4.375f*i;
         for(float x:{-10.7f,-2.72f,2.72f,10.7f}) {
             float y;
-            if(!Ground(physics,world,pose[12]+c*x+s*z,pose[13],pose[14]-s*x+c*z,y))return;
+            if(samples) {
+                if(!samples[count].hit)return;
+                y=samples[count].height;
+            } else if(!Ground(physics,world,pose[12]+c*x+s*z,pose[13],pose[14]-s*x+c*z,y))return;
             contacts[count++]={x,z,y};
             xx+=x*x;zz+=z*z;xy+=x*y;zy+=z*y;
         }
@@ -383,7 +363,7 @@ void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,
     }
 }
 
-void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
+void PlaceHullImpl(unsigned char* skeleton,float* m,bool live) {
     auto* owner=skeleton-kSkeleton;
     auto* physics=edf::At<unsigned char*>(image,kPhysics);
     const auto holder=edf::Readable(physics,0x70) ? edf::At<const unsigned char*>(physics,0x68) : nullptr;
@@ -446,15 +426,35 @@ void __fastcall PlaceHull(unsigned char* skeleton,float* m) {
     const auto index=reinterpret_cast<IndexFn>(image+kBoneIndex);
     static const std::wstring names[]={L"ls_axle_1",L"ls_axle_2",L"ls_axle_3",L"ls_axle_4"};
     constexpr float centres[]={-159.616f,-85.016f,28.624f,101.214f};
-    for(int i=0;i<4;++i) {
-        const auto axle=static_cast<std::size_t>(index(skeleton,&names[i]));
-        if(axle>=count)continue;
-        auto* record=records+axle*kStride;
-        const auto parent=edf::At<std::uint32_t>(record,0x10);
-        if(parent>=axle)continue;
-        FitAxle(physics,world,reinterpret_cast<float*>(records+parent*kStride+kWorld),record,centres[i]);
+    namespace terrain=landship::terrain;
+    unsigned axles[terrain::kAxles]{},parents[terrain::kAxles]{};
+    for(unsigned i=0;i<terrain::kAxles;++i) {
+        axles[i]=static_cast<unsigned>(index(skeleton,&names[i]));
+        if(axles[i]<count)parents[i]=edf::At<unsigned>(records+axles[i]*kStride,0x10);
+    }
+    const auto parentOf=[&](unsigned i) {return reinterpret_cast<const float*>(records+parents[i]*kStride+kWorld);};
+    terrain::Sample samples[terrain::kPoints];
+    const bool batched=[&]() noexcept {
+        if(!live || !terrain::Independent(axles,parents,count))return false;
+        static terrain::BatchFn cache=nullptr;
+        static ULONGLONG tried=0;
+        const auto batch=edf::aimlink::Resolve(edf::aimlink::kCrewDll,terrain::kBatchName,cache,tried);
+        if(!batch)return false;
+        for(unsigned i=0;i<terrain::kAxles;++i) {
+            float pose[16]{},c,s;
+            if(!AxleOrigin(parentOf(i),centres[i],pose,c,s))return false;
+            terrain::Footprint(samples+i*terrain::kPerAxle,pose,c,s);
+        }
+        return batch(physics,samples,terrain::kPoints);
+    }();
+    for(unsigned i=0;i<terrain::kAxles;++i) {
+        if(axles[i]>=count || parents[i]>=axles[i])continue;
+        FitAxle(physics,world,parentOf(i),records+axles[i]*kStride,centres[i],
+                batched ? samples+i*terrain::kPerAxle : nullptr);
     }
 }
+void __fastcall PlaceHull(unsigned char* skeleton,float* m) {PlaceHullImpl(skeleton,m,false);}
+void __fastcall UpdateHull(unsigned char* skeleton,float* m) {PlaceHullImpl(skeleton,m,true);}
 void __fastcall BeginHull(unsigned char* skeleton,float* m) {
     for(auto& drop:fleet)if(drop.owner==skeleton-kSkeleton)drop={};
     PlaceHull(skeleton,m);
@@ -481,6 +481,6 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     edf::RedirectCall(image+kFriendPoint,image+kPointMatrix,reinterpret_cast<void*>(&DeckPoint),changed);
     for(const auto call:kPoseCalls)
         edf::RedirectCall(image+call,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
-                          reinterpret_cast<void*>(&PlaceHull),changed);
+                          call==kPoseCalls[2]?reinterpret_cast<void*>(&UpdateHull):reinterpret_cast<void*>(&PlaceHull),changed);
     return true;
 }

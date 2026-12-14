@@ -8,6 +8,9 @@
 #include "../src/hud.h"
 
 namespace crew {
+// body506.cpp is absent from this fixture. No web contacts.
+bool HelicopterWebbed(const void*) noexcept { return false; }
+void ClearHelicopterWebs() noexcept {}
 void SupportAircraftFrame(unsigned char*) noexcept {}   // jet_spawn.cpp: no support aircraft here
 // support_arrival.cpp: a departing heli's reap distance (the player's draw distance; none here: never gone but late).
 bool ArrivalAircraftGone(const float*,const float*,bool late) noexcept { return late; }
