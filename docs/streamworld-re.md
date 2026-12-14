@@ -113,8 +113,10 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   - broadphase（`world+0x4E0`，hknpSimdTreeBroadPhase）vfunc+0x20 = `0x16075A0`，平移树（子代理核）；
   - FinalizeShiftWorldTask（`0xE84210`）：约束枢轴（`world+0x4A8`）平移；**`world+0x4F0` / `+0x500`（世界边界，构造时在 `0xDA2A63` 由 cinfo+0x90 / +0xA0 写入）也加 offset**（`0xE84529..41`，已抽查）；然后调 `world+0x4D0` vfunc+0x10、`0xE4C7C0(world+0x4B8)`，最后发 `world+0x738` 信号（`0xE83E20`）。
 - **游戏从不调用**（`0xDAF740`、`0xE84BD0`、`0xE83ED0` 都没有调用者，H）。
-- **关键后果**：边界跟着一起移，玩家相对边界的位置不变。要真正回中，平移后还得把边界写回 ±B，并让 int-space 工具（`world+0x540`，构造时在 `0xDA2095` 取址初始化；`0xE53330` 和 `0xE51FB8` 用它把 AABB 量化成 16 位写进 `body+0x5A..0x5F`）跟着重设。finalize 里没看到写 `+0x540` 的指令（L）。**这是原点搬移在物理侧最大的未知**，由 §9.1 的探针确认。
-- **时机**：System::update 在 `0x1199359` 步进 `g+0x10`，在 `0x1199479` 步进 `g+0x130`（子代理核）。搬移放在两次步进之外，用 terraindig 那个 tick（`TP::kAfterHudPublish`）。两个世界都要移（M）。
+- **关键后果**：边界跟着一起移，玩家相对边界的位置不变。要真正回中，平移后还得把边界写回 ±B。
+- **更正（2026-12-14，探针实现时逐条核汇编，H）**：`world+0x540` **不是** int-space 量化工具，是 solverInfo 类结构：构造 `0xE48C70` 填常量，`0xE49070` 由 cinfo+0xE4 / +0xE8（求解器 tau / damp）设值，`0xE48E40` 设步长信息（构造路径 `0xDA2376..0xDA23B4`）。`0xE53330`（唯一调用者 `0xE51FB8`）的参数是 (`world+0x540`, ?, **`world+0x4F0` 边界——每次现读**, body, motion)：扩展后的 AABB 不在 r8 指向的边界内就在 `0xE53ABD` 置 `body+0x58 |= 0x10`。`body+0x5A/5C/5E` 是夹到 u16 的求解器量（像 TIM），不是整数 AABB。其它现读边界的地方：`0xE65480`（每步上下文复制 +0x4F0 / +0x500）、`0xDAB573`（getCinfo）、`0xE52207`。broadphase 平移 `0x16075A0` 是对树节点的纯浮点加法，没有相对边界的量化。**结论：shiftWorld 之后没有任何按旧边界量化的状态，把 +0x4F0 / +0x500 写回即回中**（待 §9.1 实机确认）。
+- **补充（H）**：`0xE84BD0` 开头把 offset.w 清零，再调写接口 slot 15 = `0xDA72A0` 冲掉待加入 / 待提交列表，然后才跑 ShiftWorldTask。入口 `0xDAF740` 用 `movaps` 读 offset，**offset 必须 16 字节对齐**。finalize 里 `world+0x4D0` 是 hknpDynamicSpaceSplitter（vtable `0x18C19B0`），平移它的是 slot 2 = `0xE7C620`（格子中心）。
+- **时机**：System::update 在 `0x1199359` 步进 `g+0x10`（holder = `*(g+0x68)`），随后 `0x11993DB..0x1199451` 跑对象循环（`g+0x448` 根数组，每个 vfunc +0x28；前后的 `0xDAC5B0` / `0xDB04B0` 是空操作），再在 `0x1199479` 步进 `g+0x130`（holder = `*(g+0x188)`）（H）。插件的 SharedFrameTick 在对象循环里，即第一个世界步进之后、物理步之外。搬移放在 `TP::kAfterHudPublish`（terrain_destruct 写 Havok 的同一处），搬前先 `FlushObjectUpdates()`（ObjectUpdateMT 推迟的骨骼→代理写入）。两个世界都要移（M）。
 - **更正**：docs/bigworld-re.md 说 cinfo+0x86 是「越界处理方式」，这是错的。它在 `0xDA2AC6` 被当成 broadphase 工厂表的下标（H，已抽查）。越界的 body 由 `0xE53330` 在 `body+0x58` 置 0x10（子代理核），之后怎么处理未解（L），所以**任何 body 都不能出界**。
 
 ### 3.2 游戏侧要一起平移的（只在「高空航行」时搬）
@@ -286,6 +288,14 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 ### 9.1 第 0 步：原地反复 shiftWorld 探针（先于一切）
 
 目的：在写块的生成和回收之前，先确定 §0.2 / §3.1 的两个未知（搬移后能不能回中、int-space 有没有跟着更新），以及它和 §0.4 掉穿地面的关系。
+
+**已实现（2026-12-14，以此为准，下面的原计划只作背景）**：
+- 代码 `src/streamworld_shift.cpp`（纯逻辑 `src/streamworld_shift_logic.h`，离线 `tools/streamworld_shift_check.cpp`）。无 ini、无热键：只有 autopilot 的 `--cmd "probe swshift mode=ABC d=2000 n=6 [wait=10]"` 经导出 `EDF6VehicleCrew_StreamWorldShiftV1` 排队，模块 tick（`TP::kAfterHudPublish`）平时只读一个原子量。单人 + 测试场（`RangePlaceOn`）才跑。
+- 模式：A = pingpong（边界随 shiftWorld 走）；B = recentre（搬完把两个世界的 +0x4F0 / +0x500 写回搬前值）；C = B + 对两个世界全部非静态 body 调写接口 slot 47 `0xE4F1D0` 清碰撞缓存。原计划的 `recentre-isu` 取消：§3.1 已核明 +0x540 是 solverInfo，没有量化工具可重建，碰撞缓存是唯一按旧坐标生成的状态。**三种模式都带游戏侧一起平移**（委托方要求，覆盖下面「游戏侧对象不动」）。
+- 游戏侧实际平移：update 列表（`g+0x448`）里能 RTTI 转成 GameObject 的对象 +0x90；4 台相机眼睛 +0x250，CharacterGhostCamera 另加 +0x630 / +0x640；MoveArea 用 `0x5AA5C0` 平移中心。**跳过并在日志记 `SWSHIFT skip`**：任务点、地图件渲染 chunk / umbra 盒、飞行中弹体、声音 / 粒子 / 雾、导航网格、相机 +0x3B0、列表对象的子对象。
+- 签名：`0xDAF740` / `0xE84BD0` / `0xE4F1D0` / `0x5AA5C0` 开头字节，以及 vtable `0x18BC740` 的 slot 76 / 47 指向；holder 的 +0x18 / +0x20 vtable。不符就记一行，不运行。
+- 日志：每次搬移记一行 `SWSHIFT tag=shift`（off、us / us_havok / us_game / us_rebuild、各世界 before / after / final 边界、平移计数），以及 `pre` / `post0` / `post1` / `post60`（1 s）/ `post600`（wait 结束）各一行 `SWSHIFT tag=...`（tank / player / cam 坐标和 `_h` 离地高、坦克 body 的 vy / bflags / aabbi / aabbf、各世界边界、`w0oob` / `w1oob` 越界计数和 +0x58 按位或、+0x540 起 0x40 字节）。
+- 一条命令实测：`python tests/autopilot/streamworld_shift_run.py`（BigWorld 3000、10000 各开一次，因为 BigWorld 只在插件加载时读），分析 `tests/autopilot/streamworld_shift_analyze.py`，单测 `tests/streamworld_shift_analyze_test.py`。
 
 - **触发**：`tests/autopilot/drive.py --cmd "probe shiftworld <mode> <D> <N>"`，同时支持 ini `StreamWorldShiftProbe=<mode>,<D>,<N>`。探针只在测试场任务、单人时启用，代码放在 `src/streamworld_probe.cpp`（插件内，ini 开关），autopilot 只负责发命令。
 - **场景**：测试场 `range:N`。插件在出生点旁 20 m 处生成一辆坦克（停着，不加油门），玩家站在原地。等 5 s 让物体落稳。
