@@ -38,6 +38,7 @@
 #include "ground_navigation.h"
 #include "ground_snap.h"
 #include "npcai.h"
+#include "config.h"
 #include "online_authority.h"
 #include "memory.h"
 #include "hudtext.h"
@@ -75,6 +76,16 @@ constexpr int kDeployments=16;
 constexpr ULONGLONG kBoardLimit=120000;
 constexpr ULONGLONG kStuckMs=20000;   // a delivery making no way this long gets off where it is (see Deployment::stuckSince)
 constexpr float kStuckMove=5.0f;      // m: moved this far from where its wait began, it is making way
+// A delivered squad's point: held as its own goal (npc_goal_logic.h: it may go to help a pressed friend or regroup, and
+// comes back), with goals off (NpcGoals=0) as a guard order.
+void HoldSupportPoint(const void* top,const float* target) noexcept {
+    if(Cfg().npcGoals) {
+        const char* why=nullptr;
+        if(!NpcSquadSetGoal(top,npcgoal::HoldBase(target),ObjRef{},&why))
+            Log("SUPPORT squad %p delivered at (%.0f,%.0f,%.0f): its hold goal not set (%s)",top,target[0],target[1],target[2],
+                why ? why : "?");
+    } else NpcSquadSetOrder(top,mapcmd::Command{mapcmd::Order::guard,{target[0],target[1],target[2]}},false);
+}
 // The deployments' trace (always on, rate-limited): every kTraceMs while it comes in, kTraceAfterMs on after delivery.
 constexpr ULONGLONG kTraceMs=5000,kTraceAfterMs=60000;
 constexpr float kVehicleWaypointRadius=1.5f,kVehicleDriverHold=1.0f,kVehicleArrival=5.0f;
@@ -2606,8 +2617,7 @@ void SupportDispatchTick() noexcept {
                         // No trip: put them off here anyway (they walk to the point) and send it back.
                         Log("SUPPORT deployment %llu: its passengers not handed to their transport: off here",static_cast<unsigned long long>(deployed.id));
                         for(unsigned i=0;i<deployed.plan.count;++i)if(passenger(i))Unseat(deployed.objects[i]);
-                        for(int k=0;k<squadCount;++k)
-                            NpcSquadSetOrder(tops[k],mapcmd::Command{mapcmd::Order::guard,{deployed.plan.target[0],deployed.plan.target[1],deployed.plan.target[2]}},false);
+                        for(int k=0;k<squadCount;++k)HoldSupportPoint(tops[k],deployed.plan.target);
                         SupportWithdrawVehicle(vehicle);
                     }
                 }
@@ -2635,7 +2645,7 @@ void SupportDispatchTick() noexcept {
                     if(stuck) {
                         // Its route held it where it stood: let the squad go, with the point as its own guard order (its
                         // own AI walks / fights there; it can be ordered like any squad).
-                        NpcSquadSetOrder(object,mapcmd::Command{mapcmd::Order::guard,{deployed.plan.target[0],deployed.plan.target[1],deployed.plan.target[2]}},false);
+                        HoldSupportPoint(object,deployed.plan.target);
                         route.done=route.released=true;
                         Log("SUPPORT deployment %llu: squad %d made no way for %llu s (route %d): let go toward the point",
                             static_cast<unsigned long long>(deployed.id),k,static_cast<unsigned long long>(kStuckMs/1000),static_cast<int>(path));

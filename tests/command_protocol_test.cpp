@@ -87,7 +87,7 @@ void Codec() {
     Check(static_cast<int>(mapcmd::Order::hold)==13 && static_cast<int>(mapcmd::Order::formation)==14 &&
           static_cast<int>(mapcmd::Order::fastMove)==15 && mapcmd::kLastOrder==mapcmd::Order::decoy,
           "HOLD is appended (13), the formation order after it (14), the Broken Arrow orders after that (15..22)");
-    Check(kVersion==12,"the wire is version 12 (FAST MOVE / SMOKE retired, BOARD's vehicle), the one spoken (net-6: no negotiation)");
+    Check(kVersion==13,"the wire is version 13 (the units' own goals, Kind::goal), the one spoken (net-6: no negotiation)");
     {   // The requester only a player's reference, a unit only a NetId, the focus either (an enemy player in PvP).
         Request r=Make(2,mapcmd::Order::focus);
         Check(ValidRequest(r),"a focus by its NetId");
@@ -153,7 +153,11 @@ void Version8() {
         unsigned char edit[kWireSize];std::memcpy(edit,bytes,sizeof(edit));std::memcpy(edit+4,&old,4);
         Check(Owned(edit,sizeof(edit)) && !Decode(edit,sizeof(edit),copy),"an older build's request is consumed, never read");
     }
-    Check(Encode(m,bytes,sizeof(bytes)) && bytes[4]==kVersion && !bytes[5] && !bytes[6] && !bytes[7],"everything goes out at version 12");
+    Check(Encode(m,bytes,sizeof(bytes)) && bytes[4]==kVersion && !bytes[5] && !bytes[6] && !bytes[7],"everything goes out at version 13");
+    {   // A version-12 build (before the goals) is not spoken to either way.
+        unsigned char edit[kWireSize];std::memcpy(edit,bytes,sizeof(edit));const std::uint32_t old=12;std::memcpy(edit+4,&old,4);
+        Check(Owned(edit,sizeof(edit)) && !Decode(edit,sizeof(edit),copy),"a version-12 message is consumed, never read");
+    }
 }
 // Version 11: the Broken Arrow orders, a point order's line (a right drag) in its parameter, the switches' params, and
 // the pings (Kind::ping), relayed by the host to every other member when the sender speaks for its player.
@@ -334,6 +338,72 @@ void WaysReconnect() {
     r.nodes[0]->session->PublishWays(kept,now,pts,2);r.Pump();
     Check(r.nodes[1]->session->WaysOf(kept,&got) && got.n==2,"a later change after the reconnect applies");
 }
+// Kind::goal (version 13): the host's units' own goals for the clients' maps, kept as the ways are.
+void GoalMessages() {
+    Message m;m.kind=Kind::goal;m.epoch=7;m.sequence=4;m.request.count=1;m.request.units[0][0]=9;
+    m.request.command.param=5u|kGoalDrives;m.request.command.at[0]=12;m.request.command.at[2]=-3;
+    unsigned char bytes[kWireSize];Message copy;
+    Check(Encode(m,bytes,sizeof(bytes)) && Decode(bytes,sizeof(bytes),copy) && copy.kind==Kind::goal &&
+          copy.request.command.param==(5u|kGoalDrives) && copy.request.command.at[0]==12 && copy.request.command.at[2]==-3,
+          "a unit's goal round trips (its kind, whether it drives, its point)");
+    {Message bad=m;bad.request.command.param=kGoalKinds+1;Check(!Encode(bad,bytes,sizeof(bytes)),"a kind past the last refused");}
+    {Message bad=m;bad.request.command.param=kGoalDrives;Check(!Encode(bad,bytes,sizeof(bytes)),"a clearing does not drive");}
+    {Message bad=m;bad.request.command.param=0x200u|1u;Check(!Encode(bad,bytes,sizeof(bytes)),"no other bit in its parameter");}
+    {Message bad=m;bad.request.command.order=mapcmd::Order::guard;Check(!Encode(bad,bytes,sizeof(bytes)),"it carries no order");}
+    {Message bad=m;bad.request.units[1][0]=3;Check(!Encode(bad,bytes,sizeof(bytes)),"one unit only");}
+    {Message bad=m;bad.request.command.at[1]=std::numeric_limits<float>::infinity();Check(!Encode(bad,bytes,sizeof(bytes)),"no infinite point");}
+    {Message bad=m;bad.sequence=0;Check(!Encode(bad,bytes,sizeof(bytes)),"a revision is required");}
+    {Message bad=m;bad.request.focus[0]=1;Check(!Encode(bad,bytes,sizeof(bytes)),"no focus");}
+    {Message clear=m;clear.request.command.param=0;clear.request.command.at[0]=clear.request.command.at[2]=0;
+     Check(Encode(clear,bytes,sizeof(bytes)),"a clearing: no kind, no point");
+     clear.request.command.at[0]=1;Check(!Encode(clear,bytes,sizeof(bytes)),"a clearing carries no point");}
+
+    Room r(3);
+    const unsigned char unit[32]={6};
+    command_net::Goal g;g.kind=3;g.drives=true;g.at[0]=40;g.at[2]=8;
+    const auto goalsTo=[&](unsigned to){unsigned n=0;for(const auto& p:r.sent)if(p.to==to && p.message.kind==Kind::goal)++n;return n;};
+    r.nodes[0]->session->PublishGoal(unit,g);r.Pump();
+    command_net::Goal got;
+    Check(r.nodes[1]->session->GoalOf(unit,&got) && got.kind==3 && got.drives && got.at[0]==40 && got.at[2]==8,"a client gets the host's goal");
+    Check(goalsTo(2)==1 && r.nodes[2]->session->GoalOf(unit,&got),"so does every other client");
+    const auto sent=r.sent.size();r.nodes[0]->session->PublishGoal(unit,g);r.Pump();
+    Check(r.sent.size()==sent,"unchanged: not sent again");
+    g.drives=false;r.nodes[0]->session->PublishGoal(unit,g);r.Pump();
+    Check(r.nodes[1]->session->GoalOf(unit,&got) && !got.drives,"under a player's order now: sent (the goal kept, not driving)");
+    const auto before=goalsTo(1);
+    Message hello;hello.epoch=r.epoch;
+    r.nodes[0]->session->Receive(1,r.Name(1),hello,r.now);r.Pump();
+    Check(goalsTo(1)==before+1,"hello: the goals out sent to it again");
+    // An older revision arriving late does not undo a newer one.
+    Message late;for(const auto& p:r.sent)if(p.to==1 && p.message.kind==Kind::goal && (p.message.request.command.param&kGoalDrives))late=p.message;
+    r.nodes[1]->session->Receive(1,r.Name(0),late,r.now);
+    Check(r.nodes[1]->session->GoalOf(unit,&got) && !got.drives,"an older revision is ignored");
+    r.nodes[1]->session->PublishGoal(unit,command_net::Goal{});r.Pump();
+    Check(r.nodes[1]->session->GoalOf(unit,&got),"a client publishes nothing");
+    unsigned char out[4][32];Check(r.nodes[0]->session->PublishedGoals(out,4)==1,"the host lists what is out");
+    r.nodes[0]->session->PublishGoal(unit,command_net::Goal{});r.Pump();
+    Check(!r.nodes[1]->session->GoalOf(unit,&got) && !r.nodes[0]->session->PublishedGoals(out,4),"cleared on both sides");
+    // The table full (review 2026-12-14): one more is refused out loud (false, the caller logs it), never dropped silently;
+    // a clearing frees its slot for it; a clearing of one never published is done.
+    {
+        Room full(1);
+        unsigned char ids[Session::kGoalUnits+1][32]{};
+        bool all=true;
+        for(unsigned i=0;i<=Session::kGoalUnits;++i){ids[i][0]=static_cast<unsigned char>(1+i%200);ids[i][1]=static_cast<unsigned char>(1+i/200);}
+        for(unsigned i=0;i<Session::kGoalUnits;++i)all=full.nodes[0]->session->PublishGoal(ids[i],g) && all;
+        Check(all,"every unit up to the table's size published");
+        Check(!full.nodes[0]->session->PublishGoal(ids[Session::kGoalUnits],g),"one past it: refused (false), not silently dropped");
+        Check(full.nodes[0]->session->PublishGoal(ids[0],command_net::Goal{}),"a clearing taken");
+        Check(full.nodes[0]->session->PublishGoal(ids[Session::kGoalUnits],g),"its slot freed: the refused one published");
+        Check(full.nodes[0]->session->PublishGoal(ids[0],command_net::Goal{}),"a clearing of one not out: done");
+        unsigned char listed[Session::kGoalUnits][32];
+        Check(full.nodes[0]->session->PublishedGoals(listed,Session::kGoalUnits)==Session::kGoalUnits,"the table full again, the new one in it");
+    }
+    Check(!r.nodes[1]->session->PublishGoal(unit,g),"a client's publish: refused");
+    r.nodes[0]->session->PublishGoal(unit,g);r.Pump();
+    ++r.epoch;r.Step();
+    Check(!r.nodes[1]->session->GoalOf(unit,&got),"a new mission forgets them");
+}
 void Protocol() {
     Room r;Check(r.nodes[1]->session->Ready(),"host command capability negotiated on current support epoch");
     Check(r.nodes[1]->session->Submit(Make(2),r.Name(1),r.now)==1,"request queues without pretending to execute");
@@ -368,4 +438,4 @@ void Protocol() {
     Check(rebound.nodes[0]->executed==1 && rebound.sent.size()==packets,"peer index cannot inherit another PUID's capability or result cache");
 }
 }
-int main(){Codec();Version8();Version11();Version12();Negotiation();WaysMessages();WaysReconnect();Protocol();std::printf("command protocol: %d checks passed\n",checks);}
+int main(){Codec();Version8();Version11();Version12();Negotiation();WaysMessages();WaysReconnect();GoalMessages();Protocol();std::printf("command protocol: %d checks passed\n",checks);}

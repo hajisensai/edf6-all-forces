@@ -409,6 +409,8 @@
     // The ported content unlocked (unlock_ported.h; both off by default: a shared package keeps everyone's progress):
     bool portedMissionsUnlocked=false; // every mission of the EDF5 / EDF4.1 packs selectable (edf5campaign.cpp InstallPortedMissions), live
     bool portedWeaponsUnlocked=false; // every ported weapon owned at the next save load (airstrike.cpp UnlockDlcHook); never taken back
+    bool offlineWeaponCap=true;     // offline modes: the player picks weapons up to the previous mission's drop level only (weapon_equip.cpp PreviousDropCap) and armor is held to the online mode's cap (mission_armor_floor.cpp), as a room with both limits on; live
+    bool npcWeaponLevelCap=true;    // a support soldier's weapon is held to the mission's support level (npc_tier.h CapLevel, npc_arms.cpp ReadPlayer); the requester's machine, live
     bool allWeaponsUnlocked=false;  // every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back
     bool terrainShare=true;         // every placement of one terrain piece drawn from one decode (fieldshare.cpp), from the game's start
     bool spiderHeliWeb=true;        // web hits temporarily reduce helicopter lift and horizontal response
@@ -516,6 +518,8 @@
     float npcFlankDeg=45.0f;        // ...their combat spot this many degrees off the player's own line to the target
     bool npcWeaponSwitch=true;      // ...they switch weapons for the target's range and kind
     int npcParallelThink=1;         // ...the soldiers' combat queries (target pick, line of sight, friends in the shot) worked out on worker threads, applied on the game thread (npcai.cpp, docs/npc-ai-design.md)
+    bool npcGoals=true;             // ...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: src/npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live
+    float npcGoalLeash=120.0f;      // ...m past a hold's radius (an advance's point's, a ground vehicle's post's) its own goals reach: a friend under pressure is helped only inside it, a squad out of it goes back (npc_goal_logic.h Anchor)
     bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
     bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/npc-backpack-re.md)
     float npcEngageShare=0.85f;     // ...they fight at this share of their longest weapon's true reach (the stock: half, at least 25 m)
@@ -1032,6 +1036,8 @@
     n.bigWorld=ReadFloat(L"BigWorld",n.bigWorld);
     n.portedMissionsUnlocked=ReadBool(L"PortedMissionsUnlocked",n.portedMissionsUnlocked);
     n.portedWeaponsUnlocked=ReadBool(L"PortedWeaponsUnlocked",n.portedWeaponsUnlocked);
+    n.offlineWeaponCap=ReadBool(L"OfflineWeaponCap",n.offlineWeaponCap);
+    n.npcWeaponLevelCap=ReadBool(L"NpcWeaponLevelCap",n.npcWeaponLevelCap);
     n.allWeaponsUnlocked=ReadBool(L"AllWeaponsUnlocked",n.allWeaponsUnlocked);
     n.terrainShare=ReadBool(L"TerrainShare",n.terrainShare);
     n.spiderHeliWeb=ReadBool(L"SpiderHeliWeb",n.spiderHeliWeb);
@@ -1126,6 +1132,8 @@
     n.npcFlankDeg=ReadFloat(L"NpcFlankDeg",n.npcFlankDeg);
     n.npcWeaponSwitch=ReadBool(L"NpcWeaponSwitch",n.npcWeaponSwitch);
     n.npcParallelThink=ReadInt(L"NpcParallelThink",static_cast<DWORD>(n.npcParallelThink));
+    n.npcGoals=ReadBool(L"NpcGoals",n.npcGoals);
+    n.npcGoalLeash=ReadFloat(L"NpcGoalLeash",n.npcGoalLeash);
     n.npcAiStagger=ReadBool(L"NpcAiStagger",n.npcAiStagger);
     n.npcBackpack=ReadBool(L"NpcBackpack",n.npcBackpack);
     n.npcEngageShare=ReadFloat(L"NpcEngageShare",n.npcEngageShare);
@@ -1542,6 +1550,7 @@
     Fix("NpcLaneLength",n.npcLaneLength,10.0f,1000.0f);
     Fix("NpcFlankDeg",n.npcFlankDeg,10.0f,80.0f);
     n.npcParallelThink=static_cast<int>(FixInt("NpcParallelThink",n.npcParallelThink,0,1));
+    Fix("NpcGoalLeash",n.npcGoalLeash,0.0f,1000.0f);
     Fix("NpcEngageShare",n.npcEngageShare,0.2f,1.0f);
     Fix("NpcDangerRange",n.npcDangerRange,2.0f,100.0f);
     Fix("NpcCrowd",n.npcCrowd,0.2f,20.0f);

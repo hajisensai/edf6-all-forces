@@ -69,6 +69,13 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x77386D, 0x15, 'serialize selected armor pickups from record +0x24 after the room cap'),
     (0x78EB20, 0x14, 'initial sortie record +4 is the player class'),
     (0x5A40CB, 0x39, 'player construction converts armor and sets maximum HP and initial HP'),
+    # The offline level cap (docs/weapon-level-cap-re.md §4b-4c): the weapon page attaches the cap predicate only when
+    # ModeList member 8 is non-zero (0x8B43F6 je; patched to nops); the HQ status / list tint predicate 0x95B1E0 (its
+    # two calls redirected); the stock armor cap reads only the mode node at cfg+0x18; the mission progress.
+    (0x8B43D3, 0x23, 'weapon page: GS+0x38 mode, member 8 (+0x68) compared; the je at 0x8B43F6 (patched) not signed'),
+    (0x95B1E0, 0x29, 'HQ over-cap tint predicate (level): byte GS+0x14FC8 && (unsigned)level > 0xD8850(GS)'),
+    (0x0E06B0, 0x20, 'stock armor cap (cfg, difficulty, progress): only the mode node cfg+0x18, member 7'),
+    (0x0D7B60, 0x2C, 'mission progress (GS): GS+0x48 / (rows - 1), 0 at one row or fewer'),
 )
 
 

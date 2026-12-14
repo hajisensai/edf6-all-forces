@@ -53,6 +53,7 @@ bool AnnounceNpcDismount(unsigned char*) noexcept { return true; }
 #ifndef NPC_CORE_EXTERNAL_COMMAND_NETWORK
 NpcCommandExecutor configuredExecutor=nullptr;
 void ConfigureNpcCommandNetwork(NpcCommandExecutor execute) noexcept {configuredExecutor=execute;}
+bool ReadMapCommandGoal(const ObjRef&,std::uint8_t*,bool*,float*) noexcept { return false; }   // command_net.cpp: no host's goal
 #endif
 #ifndef NPC_CORE_EXTERNAL_COMMAND_IDENTITY
 bool ReadNativeObjectId(const unsigned char* object,unsigned char* id) noexcept {

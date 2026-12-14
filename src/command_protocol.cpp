@@ -17,7 +17,17 @@ bool Same(const Request& a,const Request& b) noexcept {
         a.formationTotal==b.formationTotal && !std::memcmp(a.formationSlots,b.formationSlots,sizeof(a.formationSlots));
 }
 bool Valid(const Message& m) noexcept {
-    if(!m.epoch || m.kind<Kind::hello || m.kind>Kind::ping || m.rpc>=Rpc::count)return false;
+    if(!m.epoch || m.kind<Kind::hello || m.kind>Kind::goal || m.rpc>=Rpc::count)return false;
+    if(m.kind==Kind::goal) {   // one unit's goal: its kind and point, nothing else (a clearing: both zero)
+        const Request& r=m.request;
+        const std::uint32_t kind=r.command.param&~kGoalDrives;
+        if(m.rpc!=Rpc::none || !m.sequence || r.count!=1 || !CanonicalId(r.units[0]) || r.flags || r.command.order!=mapcmd::Order::none ||
+           kind>kGoalKinds || (!kind && r.command.param) || !Empty(r.requester) || !Empty(r.focus) || r.formationTotal)return false;
+        for(float f:r.command.at)if(kind ? (!std::isfinite(f) || std::fabs(f)>1.0e6f) : f!=0.0f)return false;
+        for(unsigned i=0;i<kCommandNetUnits;++i)
+            if((i && !Empty(r.units[i])) || r.formationSlots[i] || m.results[i].reason || m.results[i].affected)return false;
+        return true;
+    }
     if(m.kind==Kind::ping) {   // a player's point and the ping's kind, nothing else
         const Request& r=m.request;
         if(m.rpc!=Rpc::none || !m.sequence || r.count || r.flags || r.command.order!=mapcmd::Order::none || r.command.param>=kPingKinds ||
@@ -139,6 +149,7 @@ bool Owned(const void* bytes,std::size_t size) noexcept {
 void Session::Reset() noexcept {
     ready_=false;hostCapable_=false;epoch_=0;nextSequence_=0;lastHello_=0;result_={};for(auto& p:peer_)p=Peer{};
     ways_.fill(WaysEntry{});waysRevision_=0;
+    goals_.fill(GoalEntry{});goalsRevision_=0;
     pings_.fill(Ping{});pingHead_=pingCount_=0;pingSequence_=0;lastPing_=0;
 }
 void Session::Heard(const Ping& p) noexcept {
@@ -214,6 +225,52 @@ bool Session::WaysOf(const unsigned char* unit,Ways* out) const noexcept {
     for(const auto& e:ways_)if(e.used && !std::memcmp(e.unit,unit,32) && e.ways.n){*out=e.ways;return true;}
     return false;
 }
+Session::GoalEntry* Session::GoalSlot(const unsigned char* unit,bool make) noexcept {
+    GoalEntry* free=nullptr;
+    for(auto& e:goals_) {
+        if(e.used && !std::memcmp(e.unit,unit,32))return &e;
+        if(!e.used && !free)free=&e;
+    }
+    if(!make || !free)return nullptr;
+    *free=GoalEntry{};free->used=true;std::memcpy(free->unit,unit,32);
+    return free;
+}
+void Session::SendGoal(std::uint32_t peer,const GoalEntry& e) noexcept {
+    if(!peer || peer>peers_ || !peer_[peer].capable)return;
+    Message m;m.kind=Kind::goal;m.epoch=epoch_;m.sequence=e.revision;
+    m.request.count=1;std::memcpy(m.request.units[0],e.unit,32);
+    m.request.command.param=e.goal.kind ? e.goal.kind|(e.goal.drives ? kGoalDrives : 0u) : 0u;
+    std::memcpy(m.request.command.at,e.goal.at,12);
+    Send(peer,m);
+}
+bool Session::PublishGoal(const unsigned char* unit,const Goal& goal) noexcept {
+    if(!ready_ || !host_ || !unit || !CanonicalId(unit) || goal.kind>kGoalKinds || goalsRevision_==UINT32_MAX)return false;
+    Goal next{};
+    if(goal.kind) {
+        next.kind=goal.kind;next.drives=goal.drives;
+        for(unsigned c=0;c<3;++c) {
+            if(!std::isfinite(goal.at[c]) || std::fabs(goal.at[c])>1.0e6f)return false;
+            next.at[c]=goal.at[c];
+        }
+    }
+    GoalEntry* e=GoalSlot(unit,next.kind!=0);
+    if(!e)return !next.kind;   // a clearing of none out: done; a goal with the table full: not taken
+    if(e->goal.kind==next.kind && e->goal.drives==next.drives && !std::memcmp(e->goal.at,next.at,sizeof(next.at)))return true;
+    e->goal=next;e->revision=++goalsRevision_;
+    for(std::uint32_t peer=1;peer<=peers_;++peer)SendGoal(peer,*e);
+    if(!next.kind)e->used=false;   // its clearing sent: forgotten
+    return true;
+}
+unsigned Session::PublishedGoals(unsigned char (*out)[32],unsigned most) const noexcept {
+    unsigned n=0;
+    for(const auto& e:goals_)if(e.used && n<most)std::memcpy(out[n++],e.unit,32);
+    return n;
+}
+bool Session::GoalOf(const unsigned char* unit,Goal* out) const noexcept {
+    if(!unit || !out || host_)return false;
+    for(const auto& e:goals_)if(e.used && !std::memcmp(e.unit,unit,32) && e.goal.kind){*out=e.goal;return true;}
+    return false;
+}
 bool Session::Ready() const noexcept {return ready_ && epoch_ && (host_ ? backend_.execute!=nullptr : hostCapable_);}
 bool Session::Send(std::uint32_t to,const Message& message) noexcept {return backend_.send && backend_.send(backend_.context,to,message);}
 void Session::ResultOf(const Message& m) noexcept {
@@ -277,6 +334,7 @@ void Session::Receive(std::uint32_t peer,const char* puid,const Message& message
             reply.rpc=backend_.execute ? Rpc::none : Rpc::unsupported;Send(peer,reply);
             // A new member (or one back): every queue out now, so its map draws them from the start.
             for(const auto& e:ways_)if(e.used)SendWays(peer,e);
+            for(const auto& e:goals_)if(e.used)SendGoal(peer,e);
         } else if(message.kind==Kind::request)Execute(peer,puid,message,now);
         else if(message.kind==Kind::ping && identity.capable && (!identity.lastPingAt || now-identity.lastPingAt>=kPingGapMs) &&
                 backend_.speaks && backend_.speaks(backend_.context,puid,message.request.requester)) {
@@ -291,7 +349,7 @@ void Session::Receive(std::uint32_t peer,const char* puid,const Message& message
             // The host answers a hello with this, then every queue it has out (above): what was kept here is of before
             // and may hold one the host cleared while this machine was away in the same epoch (a short drop: Update
             // keeps the epoch's state, the clearing was never heard). Forgotten, so only what follows is drawn.
-            ways_.fill(WaysEntry{});
+            ways_.fill(WaysEntry{});goals_.fill(GoalEntry{});
             hostCapable_=message.rpc==Rpc::none;
         }
         else if(message.kind==Kind::ping) {
@@ -304,6 +362,16 @@ void Session::Receive(std::uint32_t peer,const char* puid,const Message& message
             if(e && message.sequence>e->revision) {   // newest wins (a reordered older one ignored)
                 e->revision=message.sequence;e->ways=message.ways;
                 if(!message.ways.n)e->used=false;
+            }
+        }
+        else if(message.kind==Kind::goal) {
+            const std::uint32_t kind=message.request.command.param&~kGoalDrives;
+            GoalEntry* e=GoalSlot(message.request.units[0],kind!=0);
+            if(e && message.sequence>e->revision) {   // newest wins
+                e->revision=message.sequence;
+                e->goal=Goal{kind,(message.request.command.param&kGoalDrives)!=0,
+                             {message.request.command.at[0],message.request.command.at[1],message.request.command.at[2]}};
+                if(!kind)e->used=false;
             }
         }
         else if(message.kind==Kind::result && result_.state==CommandNetworkState::pending &&

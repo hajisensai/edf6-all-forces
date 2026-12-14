@@ -54,6 +54,16 @@ def audit_source() -> None:
     redirected_sites = {int(site, 16) for site in re.findall(r'\{0x([0-9a-fA-F]+),\w+,reinterpret_cast<void\*>', armor)}
     check(redirected_sites and redirected_sites.isdisjoint({0x78EE4F, 0x78D6FA}),
           'the standalone sender and the Coop packet-fit relay retain ownership of their call sites')
+    # The offline level cap (docs/weapon-level-cap-re.md §4b): GS+0x14FC8 stays the game's own (written only by the
+    # room UI and the session); the plugin decides offline in its own predicates instead of writing it.
+    check(not re.search(r'Put<[^>]*>\(\s*gs\s*,\s*kGsCapOn', text) and 'SyncOfflineCapFlag' not in text,
+          'weapon_equip.cpp never writes the stock cap flag GS+0x14FC8')
+    for const in ('kPredicateSlot=0x1806928', 'kPredicateStock=0x8BC850', 'kHqOverCap=0x95B1E0',
+                  'kHqOverCapCalls[]={0x885603,0x8AD203}', 'kPredicateSkip=0x8B43F6'):
+        check(const in text, f'weapon_equip.cpp {const}')
+    check('kStockArmorCap=0xE06B0' in armor and 'kProgress=0xD7B60' in armor and
+          'kMemberOnline=0x68,kMemberContent=0x74,kMemberType=0x80' in armor,
+          'mission_armor_floor.cpp reads the online twin mode\'s armor cap through 0xE06B0')
 
 
 def audit_code(img: bytes) -> None:
@@ -108,6 +118,28 @@ def audit_code(img: bytes) -> None:
     cases = [struct.unpack_from('<I', img, table + 4 * i)[0] for i in range(8)]
     check(bytes.fromhex('8D42FD83F807') in img[0x93B320:0x93B380] and 0x93B320 < cases[1] < table and
           cases.count(cases[1]) == 1, 'preview OnMessage: message 4 (index 1) has a case of its own')
+
+
+def audit_offline_cap(base: int, img: bytes) -> None:
+    """The offline level cap's hooks: the predicate slot, the tint predicate's only two calls, the attach branch, and
+    the stock writers of GS+0x14FC8 being the four docs/weapon-level-cap-re.md §2 lists (the plugin writes none)."""
+    import struct
+
+    def rel(at: int) -> int:
+        return at + 5 + struct.unpack_from('<i', img, at + 1)[0]
+    check(struct.unpack_from('<Q', img, 0x1806928)[0] - base == 0x8BC850,
+          'HUiHQWeaponSelect lambda_1 _Func_impl vtable 0x1806918 slot 2 is the cap predicate 0x8BC850')
+    check(img[0x8B43F8:0x8B43FB] == b'\x48\x8D\x05' and 0x8B43FF + struct.unpack_from('<i', img, 0x8B43FB)[0] == 0x1806918,
+          'the weapon page builds the predicate from that vtable (lea at 0x8B43F8)')
+    check(img[0x8B43F6:0x8B43F8] == b'\x74\x4F', 'offline (member 8 zero) jumps over the predicate at 0x8B43F6')
+    check(all(img[s] == 0xE8 and rel(s) == 0x95B1E0 for s in (0x885603, 0x8AD203)),
+          '0x95B1E0 is called at 0x885603 and 0x8AD203')
+    calls = [m.start() for m in re.finditer(rb'[\xE8\xE9]', img)
+             if m.start() + 5 <= len(img) and rel(m.start()) == 0x95B1E0]
+    check(calls == [0x885603, 0x8AD203], f'0x95B1E0 has no other direct call or jump ({[hex(c) for c in calls]})')
+    writes = sorted(m.start() for m in re.finditer(rb'\xC6\x80\xC8\x4F\x01\x00[\x00\x01]|\x88\x90\xC8\x4F\x01\x00', img))
+    check(writes == [0x786A62, 0x786A80, 0x8F2747, 0x9016FF],
+          f'the stock writers of GS+0x14FC8 are 0x786A62 / 0x786A80 / 0x8F2747 / 0x9016FF ({[hex(w) for w in writes]})')
 
 
 def audit_spec(base: int, img: bytes) -> None:
@@ -170,6 +202,7 @@ def main() -> int:
         pe, img = room_preview_sigs.image(dll)
         audit_code(img)
         audit_spec(pe.OPTIONAL_HEADER.ImageBase, img)
+        audit_offline_cap(pe.OPTIONAL_HEADER.ImageBase, img)
         audit_data(rootcpk.Game(game_dir))
     else:
         print('weapon_equip_native_audit: no game; EDF.dll / Root.cpk checks skipped')

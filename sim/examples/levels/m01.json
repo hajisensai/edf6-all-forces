@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "name": "M01 开局：友军优势",
+  "note": "示例关卡组（数值自拟，不是游戏数据），演示 suite：每关一个文件，按关卡出总表。",
+  "level": {
+    "difficulty": "normal",
+    "progress": 0.0
+  },
+  "intent": {
+    "stance": "ally_advantage"
+  },
+  "map": {
+    "bounds": [
+      -200,
+      -300,
+      200,
+      300
+    ],
+    "points": {
+      "line": [
+        0,
+        -120
+      ],
+      "nest": [
+        0,
+        250
+      ],
+      "player_start": [
+        0,
+        -140
+      ]
+    }
+  },
+  "unit_types": {
+    "ranger": {
+      "hp": 200,
+      "speed": 4.0,
+      "sight": 160,
+      "scaling": "mission_ally",
+      "revives": true,
+      "weapons": [
+        {
+          "name": "步枪",
+          "damage": 5,
+          "magazine": 40,
+          "interval": 0.1,
+          "reload": 4.0,
+          "range": 140,
+          "speed": 300,
+          "spread_deg": 1.5
+        }
+      ],
+      "down": {
+        "bleedout": 40,
+        "revive_time": 3,
+        "revive_hp": 0.3,
+        "max_downs": 2
+      }
+    },
+    "storm1": {
+      "hp": 700,
+      "speed": 5.0,
+      "sight": 200,
+      "scaling": "player",
+      "regen": 1.0,
+      "weapons": [
+        {
+          "name": "突击步枪（高一档）",
+          "damage": 6,
+          "magazine": 60,
+          "interval": 0.1,
+          "reload": 2.5,
+          "range": 180,
+          "speed": 400,
+          "spread_deg": 0.8
+        },
+        {
+          "name": "火箭筒（高一档）",
+          "damage": 80,
+          "magazine": 2,
+          "interval": 1.0,
+          "reload": 4.0,
+          "range": 220,
+          "speed": 110,
+          "spread_deg": 0.8,
+          "blast_radius": 9,
+          "friendly_fire": true
+        }
+      ]
+    },
+    "ant": {
+      "hp": 120,
+      "speed": 9.0,
+      "radius": 1.5,
+      "sight": 250,
+      "scaling": "enemy",
+      "melee": {
+        "damage": 10,
+        "interval": 0.8,
+        "reach": 2.5
+      }
+    },
+    "frog": {
+      "hp": 400,
+      "speed": 3.0,
+      "radius": 1.2,
+      "sight": 200,
+      "scaling": "enemy",
+      "keep_range": 0.9,
+      "weapons": [
+        {
+          "name": "外星步枪",
+          "damage": 6,
+          "magazine": 30,
+          "interval": 0.2,
+          "reload": 4.0,
+          "range": 130,
+          "speed": 200,
+          "spread_deg": 2.5
+        }
+      ]
+    }
+  },
+  "placements": [
+    {
+      "name": "squad1",
+      "side": "friend",
+      "unit": "ranger",
+      "count": 6,
+      "at": [
+        -30.0,
+        -120
+      ],
+      "spread": 8
+    },
+    {
+      "name": "squad2",
+      "side": "friend",
+      "unit": "ranger",
+      "count": 6,
+      "at": [
+        0.0,
+        -120
+      ],
+      "spread": 8
+    },
+    {
+      "name": "squad3",
+      "side": "friend",
+      "unit": "ranger",
+      "count": 6,
+      "at": [
+        30.0,
+        -120
+      ],
+      "spread": 8
+    },
+    {
+      "name": "wave1",
+      "side": "enemy",
+      "unit": "ant",
+      "count": 30,
+      "at": "nest",
+      "spread": 30,
+      "trigger": {
+        "time": 0
+      }
+    },
+    {
+      "name": "wave2",
+      "side": "enemy",
+      "unit": "ant",
+      "count": 20,
+      "at": "nest",
+      "spread": 30,
+      "trigger": {
+        "time": 30
+      }
+    }
+  ],
+  "players": [
+    {
+      "name": "storm1",
+      "unit": "storm1",
+      "at": "player_start",
+      "policy": "follow_main"
+    }
+  ],
+  "victory": {
+    "time_limit": 600,
+    "on_timeout": "draw"
+  }
+}
