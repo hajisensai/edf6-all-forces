@@ -4,6 +4,7 @@
   python -B tools/worldmap_hires.py coarse                     download ETOPO 2022 (60 arc-second) and cut the coarse heights
   python -B tools/worldmap_hires.py build SITE_OR_PLACE ...    download + project one site: Sentinel-2 cloud-free
                                                                composite (10 m) and Copernicus DEM GLO-30 (-> 32 m nodes)
+  python -B tools/worldmap_hires.py rim SITE ...               recompute the rim height bias of built sites (after coarse)
   python -B tools/worldmap_hires.py pack [OUT]                 every built site (+ coarse) in one EF6 .worldhires.bin
   python -B tools/worldmap_hires.py preview SITE [DIR]         a PNG: imagery with contour lines
 
@@ -497,6 +498,12 @@ def etopo_download(root: str, log) -> None:
     log(f'  etopo sha256 {h.hexdigest()}')
 
 
+def coarse_transform(m: np.ndarray) -> np.ndarray:
+    """What the coarse layer stores (the land is what matters between the places): metres, the sea floor clamped to
+    -100 m (it is a flat sea in the game and deep-ocean noise is most of the file), floor to 4 m steps."""
+    return (np.maximum(np.rint(m).astype(np.int32), -100) // 4 * 4).astype(np.int16)
+
+
 def build_coarse(root: str, log) -> hf.Coarse:
     t = etopo_open(root)
     cols, rows = t.width, t.height
@@ -507,9 +514,30 @@ def build_coarse(root: str, log) -> hf.Coarse:
             tile = t.decode_tile(t.fetch(off, off + size - 1))
             c = min(hf.COARSE_CHUNK, cols - cx * hf.COARSE_CHUNK)
             r = min(hf.COARSE_CHUNK, rows - cy * hf.COARSE_CHUNK)
-            m = np.clip(np.rint(tile[:r, :c]), -32768, 32767).astype(np.int16)
+            m = coarse_transform(np.clip(tile[:r, :c], -32768, 32767))
             chunks[(cx, cy)] = hf.encode_coarse(m)
     return hf.Coarse(cols, rows, 60, chunks)
+
+
+def save_coarse(root: str, c: hf.Coarse) -> None:
+    d = os.path.join(root, 'coarse')
+    os.makedirs(d, exist_ok=True)
+    for (cx, cy), blob in c.chunks.items():
+        with open(os.path.join(d, f'{cx}_{cy}.bin'), 'wb') as f:
+            f.write(blob)
+    with open(os.path.join(d, 'coarse.json'), 'w', encoding='utf-8') as f:
+        json.dump({'cols': c.cols, 'rows': c.rows, 'arcsec': c.arcsec}, f)
+
+
+def load_coarse(root: str) -> hf.Coarse | None:
+    d = os.path.join(root, 'coarse')
+    if not os.path.isfile(os.path.join(d, 'coarse.json')):
+        return None
+    info = json.load(open(os.path.join(d, 'coarse.json'), encoding='utf-8'))
+    c = hf.Coarse(info['cols'], info['rows'], info['arcsec'], {})
+    for k in hf.coarse_grid(c):
+        c.chunks[k] = open(os.path.join(d, f'{k[0]}_{k[1]}.bin'), 'rb').read()
+    return c
 
 
 def coarse_sample(t: cogread.Tiff, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
@@ -587,7 +615,7 @@ def rim_bias(root: str, plan: hf.SitePlan, q: np.ndarray) -> int:
     e = plan.e_min + (cc - 1) * hf.CELL_M
     n = plan.n_max - (rr - 1) * hf.CELL_M
     lat, lon = geoproj.tm_inverse(e, n, plan.lat0, plan.lon0)
-    coarse_q = hf.quantize_height(coarse_sample(t, lat, lon))
+    coarse_q = hf.quantize_height(coarse_transform(coarse_sample(t, lat, lon)))
     return int(round(float(np.mean(q[rr, cc].astype(np.int64) - coarse_q.astype(np.int64)))))
 
 
@@ -642,7 +670,7 @@ def preview(root: str, plan: hf.SitePlan, out_dir: str, name: str | None = None)
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('cmd', choices=('plan', 'coarse', 'build', 'pack', 'preview'))
+    ap.add_argument('cmd', choices=('plan', 'coarse', 'build', 'rim', 'pack', 'preview'))
     ap.add_argument('args', nargs='*')
     ap.add_argument('--dir', default=DEFAULT_DIR)
     a = ap.parse_args(argv)
@@ -662,10 +690,7 @@ def main(argv: list[str]) -> int:
     if a.cmd == 'coarse':
         etopo_download(root, log)
         c = build_coarse(root, log)
-        path = os.path.join(root, 'coarse.edwh-coarse')
-        import pickle
-        with open(path, 'wb') as f:
-            pickle.dump(c, f)
+        save_coarse(root, c)
         log(f'coarse: {sum(len(v) for v in c.chunks.values()) / 1e6:.1f} MB in {len(c.chunks)} chunks')
         return 0
     if a.cmd == 'build':
@@ -673,15 +698,23 @@ def main(argv: list[str]) -> int:
         for key in a.args:
             build_site(root, net, find_site(plans, key), log)
         return 0
+    if a.cmd == 'rim':            # recompute rim_bias_q of built sites (after `coarse`, or after coarse_transform changed)
+        for key in a.args:
+            plan = find_site(plans, key)
+            sj = os.path.join(site_dir(root, plan), 'site.json')
+            info = json.load(open(sj, encoding='utf-8'))
+            info['rim_bias_q'] = rim_bias(root, plan, np.load(os.path.join(site_dir(root, plan), 'nodes.npy')))
+            with open(sj, 'w', encoding='utf-8') as f:
+                json.dump(info, f, ensure_ascii=False, indent=1)
+            log(f'{plan.id}: rim_bias_q {info["rim_bias_q"]}')
+        return 0
     if a.cmd == 'preview':
         out = a.args[1] if len(a.args) > 1 else os.path.join(root, 'preview')
         print(preview(root, find_site(plans, a.args[0]), out))
         return 0
     if a.cmd == 'pack':
-        import pickle
         sites = [s for s in (load_site(root, p) for p in plans) if s]
-        cp = os.path.join(root, 'coarse.edwh-coarse')
-        coarse = pickle.load(open(cp, 'rb')) if os.path.isfile(cp) else None
+        coarse = load_coarse(root)
         data = hf.pack(sites, coarse, CREDIT)
         out = a.args[0] if a.args else os.path.join(root, 'EDF6VehicleCrew.worldhires.bin')
         with open(out, 'wb') as f:

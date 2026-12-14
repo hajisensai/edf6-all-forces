@@ -1,0 +1,266 @@
+# 流式世界高清数据（任务地点周围的卫星图 + 高度）
+
+用户 2026-12-14：「如果地图用更高清的地图会更好吗」「自动给任务地点周围做高清」「不一定一定要用卫星图吧，可以部分换成真的那种建模？」。
+本文是数据管线的结论：数据源与许可、文件格式、体量、已知问题，以及「真实建模数据源」的调研（第 9 节起）。
+工具 `tools/worldmap_hires.py`，库 `pylib/hires_format.py`（格式）/ `pylib/geoproj.py`（投影）/ `pylib/cogread.py`（COG 读取），
+测试 `tests/test_worldmap_hires.py`。运行时（C++）还没接，本文只定数据。
+
+## 1. 数据源与许可
+
+原则：全自动下载、不要账号和密钥、许可允许在免费 mod 里再分发。查不到原文的写「未核实」，**未核实的不当作可用的根据**。
+
+| 用途 | 数据源 | 取用方式 | 分辨率 / 投影 | 许可结论 |
+|---|---|---|---|---|
+| 影像 | Sentinel-2 L2A（AWS Open Data `sentinel-cogs`，us-west-2） | STAC `https://earth-search.aws.element84.com/v1/search`，取 `visual`（TCI，8 位 RGB COG）和 `scl`（场景分类，20 m），HTTP Range 只读用到的 1024 px 瓦片 | 10 m，UTM | Copernicus Sentinel 数据法律声明：免费、完整、开放，允许复制、分发、改编（读自声明 PDF）。署名 "Contains modified Copernicus Sentinel data [年份]"。AWS 登记页写 "free, full and open" |
+| 高度（细） | Copernicus DEM GLO-30（AWS `copernicus-dem-30m`） | `https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N35_00_E139_00_DEM/Copernicus_DSM_COG_10_N35_00_E139_00_DEM.tif`，1° 一块约 37 MB（3600×3600 float32，COG） | 1 角秒（约 30 m），WGS84 经纬度，EGM2008 高程 | 许可原文 PDF 抓取超时：**原文未核实**。AWS 登记页写 "free basis for general public"。署名 "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved" |
+| 高度（粗） | ETOPO 2022 60 角秒（NOAA NCEI） | `https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif`，465,969,062 字节，21600×10800 float32 | 1 角秒的 60 倍（约 1.85 km），含海底 | 公有领域一说**未核实**（数据手册 PDF 404）；NOAA 数据一般无使用限制，但没拿到原文。引用 "NOAA National Centers for Environmental Information. 2022: ETOPO 2022 60 Arc-Second Global Relief Model. DOI: 10.25921/fd45-gt74" |
+
+下载文件的 sha256 逐个写进 `manifest.jsonl`；ETOPO 整文件 sha256 `9d27d4b8ea8e76977e2988bca667d7c8fa68b927355feffcddd6b4875a7fd08e`。
+
+不用的：
+
+- **EOX Sentinel-2 cloudless**（拼好的无云图，本来最省事）：许可是 CC BY-NC-SA 4.0，商用另需 EOX 许可（RestrictedUse），且不允许再授权；逐年条款没找到。免费 mod 里再分发「改编后的数据」与 NC/SA 的关系说不清，不用。我们自己对 Sentinel-2 L2A 做云过滤合成，来源是 Copernicus 本身。
+- NASA GIBS / Landsat：分辨率 30 m 以下或服务端渲染的瓦片，没有深入研究，未选。SRTM / GEBCO：Copernicus DEM 更新更准且已有 COG；GEBCO 与 ETOPO 同类，未选。均「未核实」，不依赖。
+
+许可方面总的判断：三个数据源都是官方开放数据，署名即可；Copernicus DEM 与 ETOPO 的原文没取到，**发布前需要有人读一遍原文再放进正式版**（记在 8 节）。署名文本见第 6 节。
+
+## 2. 规格与取舍
+
+- 每处约 40.96 km 方形（8×8 块，每块 5120 m，与游戏单位 1:1）。影像 10 m/px（一块 512×512 px），高度 32 m 节点（运行时 8 倍升到 4 m）。
+- 与方案书的差异：高度原定 30 m 取 32 m（5120/32 = 160 整除；32 = 8×4 m，和 `streamworld_logic.h` 的 4 m 网格整倍）。
+- 相邻 / 重叠的地点合并，不重复存：贪心合并，地点的 40.96 km 方形互相重叠、且合并后外接矩形不超过 20 块一边就并入一个站点（site）。站点矩形取整块。
+  45 处 → **23 个站点，2428 块（63,649 km2）**（`python -B tools/worldmap_hires.py plan`）：
+  合并的有 aokigahara 16×14（aokigahara、gotemba、hakone、higashifuji）、chiyoda 19×20（chiyoda、denenchofu、futako、hachioji、honmoku、ikebukuro、kanamachi、kasai、kawasaki、odaiba、omiya、shinagawa、shinjuku、takashimadaira、tama）、ichihara 16×12（ichihara、kujukuri、makuhari）、kyoto 14×16（kyoto、namba、umeda）、nasu 12×16（nasu、oya）；单独的 8×8 或 8×9：akiyoshi、aso、ergchebbi、fukuoka、hoshitoge、kamikochi、kirigamine、kurobe、minamialps、niigata、prague、ryusendo、sakae、sapporo、sendai、shirakawago、tojinbo、tokachi。
+- 全球粗高度层：ETOPO 2022 60 角秒，供地点之间的区域和羽化带使用（见 5 节）。
+
+## 3. 本地坐标
+
+每个站点一个本地横轴墨卡托（WGS84，k0 = 1，中央经线 = 站点中心经度，Krüger n^6 级数），东 / 北向米。
+`pylib/geoproj.py`：`tm_forward / tm_inverse`（经纬度 ↔ 本地米）、`utm_zone / utm_forward`（读 Sentinel UTM 瓦片用）、`site_to_geo / geo_to_site`。
+站点内距离与游戏单位 1:1（比例尺因子 1，离中央经线 50 km 处与真实距离差约 0.01 %，可忽略）。
+格式只规定「东、北、行 0 = 最北」。游戏的 z 轴是朝北还是朝南、x 是否朝东，由运行时映射，**数据里不假设**（要对 `pylib/worldmap.py` 已有的底图方向核一次，见 8 节）。
+
+## 4. 文件格式 EDWH v1（`EF6VehicleCrew.worldhires.bin`，小端）
+
+随机访问：先读头和各表，再按 `(站点, bx, by)` 取一块。
+
+### 4.1 头（64 字节，`<4s5I4Q2I`）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| magic | 4s | `EDWH` |
+| version | u32 | 1 |
+| site_count | u32 | 站点数 |
+| place_count | u32 | 地点数 |
+| flags | u32 | bit0 = 有粗高度层 |
+| reserved | u32 | 0 |
+| site_off | u64 | 站点表偏移 |
+| place_off | u64 | 地点表偏移 |
+| coarse_off | u64 | 粗层记录偏移（无则 0） |
+| credit_off | u64 | 署名文本偏移 |
+| credit_len | u32 | 署名文本长度（UTF-8） |
+| pad | u32 | 0 |
+
+### 4.2 站点记录（104 字节，`<32s2d2i2I4IiI2Q`）
+
+`id`（32 字节，NUL 填充）、`lat0`、`lon0`（double，本地投影原点）、`e_min`、`n_min`（i32，矩形西南角，本地米）、
+`nx`、`ny`（u32，块数）、`img_m = 10`、`cell_m = 32`、`block_m = 5120`、`feather_m = 2560`（u32）、
+`rim_bias_q`（i32）、`reserved`（u32）、`img_index_off`、`hgt_index_off`（u64，两张块索引表的偏移）。
+矩形：东 `[e_min, e_min + nx*5120)`，北 `[n_min, n_min + ny*5120)`。
+
+### 4.3 地点记录（`<32s2dIIdd`，64 字节）
+
+`id`、`lat`、`lon`、所属站点序号（u32）、reserved、地点在站点本地坐标里的 `east`、`north`（double）。
+
+### 4.4 块索引
+
+每个站点两张表（影像、高度），`nx*ny` 项，行优先、`by = 0` 是最北一行：每项 `<QI`（绝对偏移 u64，字节数 u32）；大小 0 = 该块无数据（运行时显示全球底图 / 粗高度）。
+
+### 4.5 影像块
+
+512×512 像素、10 m、JPEG q85（4:2:0）。像素 `(i, j)` 的中心在：东 = `e_min + (bx*512 + i + 0.5)*10`，北 = `n_min + ny*5120 - (by*512 + j + 0.5)*10`。
+
+### 4.6 高度块
+
+163×163 个 u16 节点，32 m 间距、角点配准，覆盖「块前 1 个节点到块后 2 个节点」（这样双三次升采样不用读邻块）。
+节点 `(c, r)` 在东 = `e_min + (bx*160 + c - 1)*32`，北 = `n_min + ny*5120 - (by*160 + r - 1)*32`。
+值 `q`：高度 = `q/4 - 500` m（0.25 m 步长，范围 -500 … 15883 m）。
+编码：每行做差分（模 65536），小端，zlib 9。
+
+### 4.7 升采样（运行时必须逐位一致）
+
+32 m 节点 → 4 m 样本，每格 8×8。Catmull-Rom 整数权重（×1024），`k` 为格内 4 m 步序号 0…7、半格数 `k/8`：
+
+```
+w(-1) = -k^3 + 16k^2 - 64k
+w( 0) = 3k^3 - 40k^2 + 1024
+w( 1) = -3k^3 + 32k^2 + 64k
+w( 2) = k^3 - 8k^2                 (四个权重之和 = 1024；k = 4 → [-64, 576, 576, -64])
+```
+
+可分离：先横向再纵向，中间不取整；结果 `clamp((t + 2^19) >> 20, 0, 65535)`。`tests/test_worldmap_hires.py` 钉了一份结果的 sha256（`1fcbb3eb…739fa`），改权重就会红。
+参考实现 `hires_format.upsample(q, p0x, p0y, nx, ny)`；运行时用 `int32` 完全够（最大值 65535×1024×1024 < 2^36 要用 int64，C++ 里用 `int64_t`）。
+
+### 4.8 粗高度层与羽化约定
+
+- 粗层记录 `<8I`：列数、行数、块边长 256、角秒 60、4 个保留；后接 `ceil(cols/256)*ceil(rows/256)` 项 `<QI` 索引。块行 0 = 最北，列 0 = 西经 180°。
+  块内容为 int16 米，行内差分，zlib 9。采样：经纬度 → 60 角秒格 → 双线性（运行时定，不在数据里固定）。
+  存的是 `coarse_transform` 的结果：海平面以下压到 -100 m（游戏里海是平的，深海噪声占文件大头），向下取整到 4 m 的倍数。
+- **羽化带**：站点矩形内侧 `feather_m = 2560` m（半块）为过渡带。`feather_weight_q16(d_m)` = 距矩形边 `d` 米处高清的权重（smoothstep，0…65536，`d ≥ feather_m` 为 65536，`d ≤ 0` 为 0）。
+  运行时高度 = `(coarse*(65536 - w) + hires*w) >> 16`；影像把高清块以同一 `w` 作透明度叠在全球底图上。
+  `rim_bias_q`（i32，q 单位）= 矩形边缘一圈 `高清 - 粗层` 的平均偏差：高清层是 DSM（含楼和树）、粗层是地面，运行时可把粗层加上这个偏差后再混，免得边缘出台阶。
+  （样本，q 单位：sakae 26 即 +6.5 m、prague 22 即 +5.5 m、sendai 66 即 +16.5 m——仙台一边是海，粗层在海岸附近偏离大。）
+
+### 4.9 署名文本
+
+头部 `credit_off/credit_len` 指向一段 UTF-8 文本（`worldmap_hires.CREDIT`），打包时写入；内容见第 6 节。
+
+## 5. 体量与时间
+
+实测三处（`build`，4 路并发、每请求间隔 ≥0.05 s、断点续传，缓存的 Range 不重复下载）：
+
+| 站点 | 块数 | 耗时 | 下载（请求数） | 影像产物 | 高度产物 | 备注 |
+|---|---|---|---|---|---|---|
+| sakae（名古屋，日本城市） | 8×8 | 334 s | 171.1 MB（462） | 5.5 MB | 1.30 MB | 4 个 DEM 瓦片约 148 MB；合成选 4 景，≥2 次有效观测占 99.4 % |
+| prague（国外） | 8×8 | 334 s | 139.8 MB（686） | 3.7 MB | 1.35 MB | 2 个 DEM 瓦片 |
+| sendai（沿海） | 8×8 | 228 s | 81.7 MB（388） | 3.3 MB | 1.40 MB | 2 个 DEM 瓦片，东侧是海 |
+
+粗层（全球一份，3655 块 256×256）：**48.0 MB**（实测；第一版不压海底是 207.9 MB，超预算，改为海底压到 -100 m、4 m 步长）。三站点 + 粗层打包成 64.7 MB（`pack` 实测，`Pack` 读回高度块、影像块、粗块均正确）。
+
+外推到 45 处（23 站点 / 2428 块）：
+
+- 影像约 86 KB/块 → 约 **209 MB**（城市多的块偏大，沙漠、海偏小）；高度约 20 KB/块 → 约 **49 MB**。
+- 粗层：**48.0 MB**（实测，全球）。
+- 合计约 **306 MB**（209 + 49 + 48），在 500 MB 预算内；还剩约 190 MB 余量，可用于 JPEG 质量提高或第 9 节的建筑 / 土地覆盖数据。
+- 时间：每块 3.6–5.2 s → 2428 块约 **2.5–3.5 小时**；下载约 **3–6 GB**（DEM 瓦片多站点共用，只下一次）。主要耗时是影像 COG 的 Range 请求，不是 CPU。
+- 全部 45 处**没有下载**，等确认方案再跑（8 节）。
+
+## 6. 署名文本（README / 关于页）
+
+```
+Contains modified Copernicus Sentinel data (Sentinel-2 L2A, ESA / European Union).
+Copernicus DEM GLO-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018,
+provided under COPERNICUS by the European Union and ESA; all rights reserved.
+NOAA National Centers for Environmental Information. 2022: ETOPO 2022 60 Arc-Second Global Relief Model.
+DOI: 10.25921/fd45-gt74.
+```
+
+用了第 9 节的数据时另加：OpenStreetMap 的 "© OpenStreetMap contributors, ODbL 1.0"；PLATEAU 的 "出典：国土交通省 PLATEAUウェブサイト"，并注明「经加工」（见 9 节）；ESA WorldCover 的署名措辞**未核实**（暂用 "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium"，发布前要对官方页面）。
+
+## 7. 运行命令
+
+```
+python -B tools/worldmap_hires.py plan                        # 站点与块数
+python -B tools/worldmap_hires.py coarse                      # 下载 ETOPO 并切出粗层（465 MB，一次）
+python -B tools/worldmap_hires.py build sakae prague sendai   # 站点或地点 id，按站点下载并生成
+python -B tools/worldmap_hires.py rim sakae                   # 粗层重做后重算 rim_bias_q
+python -B tools/worldmap_hires.py pack [OUT]                  # 所有已建站点 + 粗层 -> .worldhires.bin
+python -B tools/worldmap_hires.py preview sakae [DIR]         # 影像 + 等高线 PNG
+python -B tools/worldmap_bldg_sample.py plateau sakae         # 9 节的真实建筑小样（PLATEAU）
+python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Overpass）
+```
+
+`--dir` 默认 `D:\APP\edf6-models\worldmap\hires`（原始下载、站点产物、粗层，都在仓库外）。下载来的数据一律当不可信数据：只按图像 / 栅格解析，读它们的临时脚本用 `python -I`（仓库自己的工具不能加 `-I`，它依赖脚本目录导入 `_paths`）。
+离线测试：`python -B -m unittest tests/test_worldmap_hires.py`（经纬度投影、格式往返、定点升采样确定性、重叠合并、合成 COG 读取，22 项）。
+
+合成算法（每站点）：STAC 搜约 20 个月、云量 < 40 % 的景；SCL 有效类 {2, 4, 5, 6, 11}（暗区、植被、裸地、水、雪）；贪心至多 5 景直到 ≥99 % 像素被有效观测 ≥2 次；逐像素取中值；再重投影到站点本地 10 m 格。
+
+## 8. 已知问题与待办
+
+1. **10 m/px 近地面是糊的**（见实际截图 `hires-preview\sakae.png`：道路、建筑只有几个像素）。作为远景和地面底色可以，贴近地面看不清。建议近地用「细节层」叠加：按地表类别（9.3 节 WorldCover）选重复的草 / 土 / 沙 / 雪细节贴图，与 10 m 底色相乘（色调取自卫星图）；道路、建筑用矢量数据（第 9 节）生成真实形状，而不是指望卫星图；近处加微噪声法线。
+2. **云和阴影**：中值合成压掉大部分云，仍可能残留薄云和云影（sendai 预览里可见零星白斑）；合成时 SCL 把云阴影类（3）排除了，薄雾（卷云，10）也排除，仍有漏判。选景偏冬季时太阳低、阴影长（sakae 选了 11 月一景）；没有加季节约束。
+3. **影像与高度对不齐**：影像是 UTM 10 m 配准，DEM 是经纬度；两者的配准误差各自约 10 m 量级，大建筑 / 山脊处肉眼会有错位。DEM 是 DSM：含树和楼（森林地区高 10–30 m，城区楼顶），不是地面。
+4. **海**：DEM 在开阔海面缺块，按 0 m；海岸的粗层与高清层接缝处偏差大（sendai rim_bias 66 q，约 16.5 m）。
+5. **极地 / 高纬**：投影、UTM 区在 ±84° 以外失效；45 处里没有。高纬 DEM 的东西向分辨率下降，同样不涉及。
+6. **瓦片接缝**：Sentinel 景之间不同日期的色差、UTM 区交界处两景拼接会留下细缝；DEM 1° 瓦片边界各复制 1 像素，边缘节点会有 ≤1 个 30 m 像元的平移。
+7. **ETOPO 的海岸**：粗层 1.85 km 一格，海岸线、狭长湾和岛会被抹掉，只用于远处和过渡带，不用于近景。
+8. **粗层许可、Copernicus DEM 许可原文**：未取到原文，**发正式版前要有人读原文核实**。
+9. **z 轴朝向**：见第 3 节，运行时要对着已有底图核一次。
+10. 站点合并导致的巨站（chiyoda 19×20 = 380 块）一次 `build` 时间长；`build` 对已存在的块可续跑，但没做并发多站点。
+
+## 9. 真实建模数据源（用户 2026-12-14：不一定要卫星图，可以部分换成真的建模）
+
+### 9.1 数据源与许可
+
+**PLATEAU（日本国土交通省 3D 都市模型）**
+
+- 许可：站点政策 `https://www.mlit.go.jp/plateau/site-policy/`：内容适用政府标准利用规约第 2.0 版（PDL 1.0），「与 CC BY 4.0 兼容」（原文：「クリエイティブ・コモンズ・ライセンスの表示4.0 国際ライセンス…と互換性があります」）。必须注明出处，示例「出典：国土交通省 PLATEAUウェブサイト（当該ページのURL）」；**加工后必须写明是加工物、不得说成国交省作成**；G 空间信息中心上的 3D 都市模型，著作权归各自治体；有的数据可能适用测量法。我读到的是政策页本体，条文细节（测量法对再分发的影响）**未逐条核实**。
+- 获取：匿名 S3 `https://gic-plateau-op.s3.ap-northeast-1.amazonaws.com/main/data/3d-tiles/bldg/<市code>/<区code>/{notexture,texture,low_resolution}/tileset.json` + `data/dataN.b3dm`；目录 API（无需 key）`https://api.plateauview.mlit.go.jp/datacatalog/citygml/m:<6 位 3 次メッシュ>` 列出该网格里的城市、年度、CityGML zip 和每个 3 次メッシュ的建物文件（`maxLod`、`features`、`lod0…4`、`fileSize`；字段可能缺）。
+- 内容：建物 LOD1（拉伸体）/ LOD2（带屋顶形状，部分有壁面），有的城市有贴图；属性里有计测高度、地上层数、用途、建物 ID。
+- 体量（名古屋市中区实测，含 sakae）：无贴图 3D Tiles 47.9 MB（约 13 km2，约 3.6 MB/km2），带贴图 161.1 MB，低精度 64.7 MB。其他城市的贴图有无**未核实**。
+- 范围：日本主要城市（扩展中，年度不同）。覆盖到区 / 市边界为止。
+
+**OpenStreetMap（全球）**
+
+- 建筑轮廓 `building=*`，高度 `height` / `building:levels`，另有道路、水体、林地、草地。Overpass API 匿名可取（要克制频率）。
+- 许可 ODbL 1.0，署名 "© OpenStreetMap contributors"。**对 mod 里发行的生成模型的真实含义**（非法律意见）：osmfoundation 的 Produced Work 指引：成品「以提取原始数据为目的」的是数据库，否则是 Produced Work；Produced Work 可用任意许可，但「底层数据库也必须公开」（ODbL 4.6）；基于 OSM 改造出的派生数据库要在 ODbL 下提供，改动要公开（share-alike）。3D 模型是否算 Produced Work 指引里没提，**属灰区，未核实**。实际做法：署名 + 在公开仓库里放生成脚本和加工后的提取文件（派生数据库），并说明是 ODbL；不把 OSM 数据夹带进别的许可。
+- 本仓库是公开的，可满足「公开派生数据库」；但要注意：打进 mod 安装包的建筑**不要再声明成自家独占许可**。
+
+**ESA WorldCover 10 m（v200，2021）**
+
+- 全球 10 m 土地覆盖（树、灌木、草地、农田、建成区、裸地、雪冰、水、湿地、苔原、红树林）。许可 CC BY 4.0（AWS 登记页和 ESA 下载页）。
+- 匿名 S3 `https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N33E135_Map.tif`（3°×3° COG，EPSG:4326，实测 HEAD 200，36.7 MB）。
+- 署名措辞未核实（见 6 节）。
+
+**明确不用：商业倾斜摄影 3D Tiles（Google Photorealistic 3D Tiles 等）**
+
+- Google Map Platform 政策页原文：「you must not pre-fetch, index, store, or cache any Content except under the limited conditions…」；离线使用被禁止（"Offline uses"）；「Don't create content based on Google Maps Content」，其举例就含「build 3D or terrain models」；也禁止在服务之外再分发（「redistribute Google Maps Content outside the Services」）。所以既不能预抓取成包，也不能把它转成模型随 mod 发。
+- 其他商业摄影测量瓦片（Cesium ion 托管的商用图层、Bing 等）没有逐一调查，**未核实**，同样不用。
+
+### 9.2 45 处能用到哪一档
+
+分档依据：PLATEAU 目录 API，以地点为中心 3×3 个 3 次メッシュ（约 3.4 km 见方）里的建物文件：一半以上要素是 LOD2 → LOD2；有的网格是 LOD2、其余 LOD1 → LOD1+（混合）；只有 LOD1 / 未标 LOD2 → LOD1；日本之外或没有覆盖 → 仅 OSM。「几乎没有」指连 OSM 在乡村也基本没建筑（如沙漠 ergchebbi、山区 kamikochi、kurobe 等）。
+（`features` 字段缺的网格按 LOD1 记，所以 LOD1 档是下限。）
+
+| 档 | 数量 | 地点 |
+|---|---|---|
+| PLATEAU LOD2 为主 | 3 | chiyoda（9/9 网格，7384/9821 要素 LOD2）、kyoto（7/9，20997/32019）、odaiba（8/9，1228/1494） |
+| PLATEAU LOD1 + 部分 LOD2（混合） | 14 | denenchofu、fukuoka、futako、hachioji、ikebukuro、kanamachi、kasai、namba、omiya、shinagawa、shinjuku、takashimadaira、tama、umeda |
+| PLATEAU 仅 LOD1（或未标） | 10 | gotemba、hakone、honmoku、kawasaki、kirigamine、niigata、oya、sakae、sapporo、sendai |
+| 仅 OSM / 几乎没有（PLATEAU 无覆盖） | 18 | akiyoshi、aokigahara、aso、ergchebbi、higashifuji、hoshitoge、ichihara、kamikochi、kujukuri、kurobe、makuhari、minamialps、nasu、prague、ryusendo、shirakawago、tojinbo、tokachi |
+
+（sakae 的实采显示：目录标 LOD1 的格子里，下载到的 b3dm 实际 LOD1、LOD2 混有，见 9.3，所以 LOD1 档的实际质量可能高于标注。）
+其中 18 处的 OSM 建筑数，2 km 见方内：@@OSM@@
+
+### 9.3 实采小样
+
+**日本城市样本：sakae（名古屋市中区，中心 35.170N 136.908E，2 km × 2 km）— PLATEAU 无贴图 3D Tiles**
+
+- 下载 81 个 b3dm（26.7 MB，是中区无贴图集的一部分）。
+- **4876 栋建筑（1219 栋/km2）**，**178,308 个三角形（44,577 个/km2，平均每栋 36.6 个）**。
+- 有「计测高度」4824 栋，有层数 3948 栋；高度中位数 17.0 m，p90 38.0 m，最高 178.8 m。LOD1 / LOD2 混有（30 瓦片抽样：LOD1 1948，LOD2 728）。
+- 无贴图（只有白模）。样本框东北角在东区，不在中区文件里，所以那一片没有建筑。
+- 脚印和 Sentinel 影像对得很好。预览：`C:\Users\wrds\AppData\Local\Temp\claude\s\523709478845\scratchpad\hires-preview\bldg_plateau_sakae.png`（按高度着色的脚印叠在影像上）。
+- 解析要点：b3dm 头 `<4s6I`（version、总长、feature table JSON / bin、batch table JSON / bin）；其后是 glb；RTC 中心在 glTF 扩展 `CESIUM_RTC`（feature table 里没有）；顶点是相对 RTC 的 ECEF 偏移；batch table 里有二进制属性（`byteOffset`、`componentType: DOUBLE`，如计测高度）和 JSON 数组（建物 ID、地上階数、用途、_lod）。
+
+**国外样本：prague（2 km × 2 km）— OSM（Overpass，只取 way）**
+
+- **2596 栋（649 栋/km2）**，估算三角形约 **108,910 个（27,228 个/km2，平均每栋 42）**（每边 2 个墙三角形 + 屋顶扇形三角化的估算）。
+- 高度来源：`height` 标签 77，`building:levels` 1906，都没有只能取默认值（7 m）613。
+- 另有道路 5651 条 243.3 km，水体 43 条，林地 / 草地 252 条。Overpass JSON 6.65 MB。
+- **只取了 way，没取 relation（多边形建筑）**，布拉格老城里有很多 relation，所以建筑数偏少。
+- 预览：`C:\Users\wrds\AppData\Local\Temp\claude\s\523709478845\scratchpad\hires-preview\bldg_osm_prague.png`。
+
+### 9.4 对游戏负担的判断
+
+读了 `docs/map-import.md` 和 `docs/plan-2026-11-29-map-redesign.md` / `docs/feedback-2026-12-08-building-collapse.md`：
+
+- 导入端：glTF / glb，1 单位 = 1 m，Y 向上；`GROUND_*` / `COL_*` / `NOCOL_*` 命名，材质 `MAT_<name>`（map.json）；地面按 `ground_step` 采样成高度网格再烘成 FMB 地形块，**地形层最多 15 种、每个网格点一层、不混合**；贴图缩到 2 的幂、最大 2048；相同网格按指纹实例化（100 栋相同的楼共用一个网格，每个实例约 100 字节）；开口边会被标记；导航网格 Recast 用完整碰撞三角形烘。
+- 破坏：选了方案 B（安装期预碎裂）：原版的 `_hk.mdb` 预碎片 + 插件的运动层。生成的楼没有碎片数据；LOD1 盒子也没有碎片。
+- **负担**：城区约 1200 栋/km2、约 4.5 万三角形/km2。一座 40 km 见方的站点的城区部分若全量转换，是几十万栋、上千万三角形，碰撞与导航烘焙不可能全量做。实例化对「每栋形状都不同」的真实楼基本没用。所以真实建筑不能铺满，只能**一圈**（任务地点周围若干 km）。
+- 与现有流程的缺口：
+  1. 脚印 → 网格的生成器（拉伸、屋顶；OSM 没有屋顶数据只能平顶 / 简单坡顶）还没有。
+  2. 生成楼的预碎裂数据没有；LOD1 盒子要么不可破坏，要么用统一的碎裂模板（需要设计）。
+  3. 逐楼碰撞 / 导航烘焙成本（约 1200 栋/km2）没有评估；需要按块流式加载、卸载 mdb / 碰撞。
+  4. 白模没有贴图：需要按用途 / 层数 / 地表类别的材质方案（材质层最多 15 种）。
+  5. 道路、水体、林地没有现成的导入通道（道路可以作为地面材质层或贴花；水体要接水面实体；林地要接植被刷）。
+  6. 数据的下载、发行：PLATEAU / OSM 的体量和许可（OSM 的 ODbL）要决定是在安装器里现取还是随包。
+
+### 9.5 建议的分层
+
+1. **正中**：原版任务地图（原样，不改）。
+2. **外一圈**：真实建筑圈（半径约 1–2 km，LOD1/LOD2 白模或简单贴图，可破坏性按预碎裂模板）。优先 chiyoda / kyoto / odaiba（LOD2）和 PLATEAU 覆盖的城市；国外和无覆盖的地点用 OSM 脚印（平顶，高度取标签或默认）。
+3. **再外**：地形，地面材质按 WorldCover 土地覆盖选（草 / 林 / 农田 / 裸地 / 建成区 / 水 / 雪），高度用本文的 4 m 升采样高度；树用 WorldCover 的树类做植被刷。
+4. **最外**：卫星影像作底色（10 m/px），在远处和羽化带里和粗高度一起提供。
+
+近地面的清晰度由第 2、3 层负责，卫星图只管远景和底色（见 8 节第 1 条）。
