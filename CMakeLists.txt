@@ -155,6 +155,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
 # The map objects probe, run only on the autopilot's `probe swobj` (src/streamworld_objects.cpp; the pure part
 # src/streamworld_objects_logic.h, tools/streamworld_objects_check.cpp; docs/streamworld-objects-re.md §4).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)
+# Extra map resource packs mounted mid-mission (src/map_packs.h; docs/streamworld-objects-re.md §5.6).
+target_sources(EDF6VehicleCrew PRIVATE src/map_packs.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
 target_sources(EDF6VehicleCrew PRIVATE src/plume_heat.cpp)
 # The Proteus rework (its own line too).

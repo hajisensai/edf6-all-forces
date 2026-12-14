@@ -7,7 +7,8 @@ unknown, with the costs the run measured.
 The plugin itself decides each unknown (src/streamworld_objects_logic.h, the `SWOBJ verdict` line); an unknown passes
 when its value is one of PASS_VALUES below:
   u1 a model the map never referenced loads by name mid-mission (model b: rays hit it, its render is registered;
-     not_in_pack: the open map's resource cache has no such model / collision, so nothing was built);
+     not_in_pack: neither the open map's resource cache nor an extra pack has the model / collision, so nothing was
+     built; pack_not_open: the extra pack asked for (pack=) did not open);
   u2 the Preload (0x1169B0) made on a worker thread mid-mission without a fault (or, thread=game, on the game thread);
   u3 Delete -> expiry -> Preload release leaves none of the round's own Havok bodies in the world and no ray hit, and
      the respawn attaches no more than the first (the scene's body count moves with debris and the battle: logged only);
@@ -132,6 +133,7 @@ def analyze(rows: list[str]) -> dict:
     skips = {}
     verify = []
     released = []
+    packs = []
     for f in lines:
         tag = f['tag']
         if isinstance(f.get('frame_ms_max'), (int, float)):
@@ -152,6 +154,8 @@ def analyze(rows: list[str]) -> dict:
             verify.append(f)
         elif tag == 'released':
             released.append(f)
+        elif tag in ('pack', 'pack_close', 'pack_left'):
+            packs.append(f)
     return {
         'verdict': {u: str(verdict.get(u)) for u in UNKNOWNS} if verdict else None,
         'done': any(r.rstrip().endswith('SWOBJ done') for r in rows),
@@ -163,6 +167,7 @@ def analyze(rows: list[str]) -> dict:
         'lookups': lookups,
         'verify': verify,
         'released': released,
+        'packs': packs,
     }
 
 
@@ -171,6 +176,10 @@ def _detail(u: str, result: dict) -> str:
         rows = [v for v in result['verify'] if v.get('model') == 'b' and v.get('round') == 0]
         parts = [f'lookup {b.get("name")} {b.get("type")} hit={b.get("hit")} {b.get("us")} us'
                  for b in result['lookups'].get('b', []) if b.get('round', 0) == 0]
+        for pk in result['packs']:
+            if pk['tag'] == 'pack' and pk.get('state') != 'opening':
+                parts.insert(0, f'pack {pk.get("name")} {pk.get("state")} open {pk.get("open_us")} us '
+                                f'warm {pk.get("warm_us")} us')
         skip = result['skips'].get('b')
         if skip:
             parts.append(f'skipped: {skip.get("reason")}')
@@ -206,6 +215,16 @@ def table(result: dict, label: str = '', rc: int | None = None) -> tuple[list[st
     if c['priv_mb']:
         mem = f', private {c["priv_mb"][0]:.0f} -> {c["priv_mb"][-1]:.0f} MB (peak {max(c["priv_mb"]):.0f})'
     lines.append(f'cost: worst frame {c["frame_ms_max"]:.2f} ms, worst place {c["place_us_max"]:.0f} us{mem}')
+    for pk in result['packs']:
+        if pk['tag'] == 'pack' and pk.get('state') not in ('opening', None):
+            lines.append(f'pack {pk.get("name")}: {pk.get("state")}, open {pk.get("open_us")} us + warm '
+                         f'{pk.get("warm_us")} us (waited {pk.get("wait_ms")} ms), private {pk.get("priv_before")} -> '
+                         f'{pk.get("priv_after")} MB')
+        elif pk['tag'] == 'pack_close':
+            lines.append(f'pack {pk.get("name")} closed: {pk.get("close_us")} us, private {pk.get("priv_before")} -> '
+                         f'{pk.get("priv_after")} MB')
+        elif pk['tag'] == 'pack_left':
+            lines.append(f'pack {pk.get("name")} left open (the run stopped with it held)')
     if not result['done']:
         lines.append('run not done (no `SWOBJ done`)')
     if result['crash']:

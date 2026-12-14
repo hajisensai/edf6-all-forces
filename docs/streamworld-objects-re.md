@@ -194,14 +194,14 @@ struct StreamObj {
 - 修法（`src/streamworld_objects.cpp` MapRegister / MapUnregister）：工厂之后、slot 0 之前照原版 try_emplace 并写节点 +0x18，再用 `0x11E790` 读回，必须得到该对象才 attach；释放 Preload 前用 `0x1243D0(map, node, node->next)` 删掉自己的节点（键是 Preload 地址，下一个 Preload 可能复用同一地址）。`0x17D86E` 起的 16 字节也进了签名核对。
 - 探针不再重试出错的调用：每个游戏线程上的原版调用前记下 `run.inCall`，tick 正常返回才清；下一 tick 发现它还在，就写一行 `SWOBJ tag=fault_ptrs`（Preload、部件数组、havok_Body+0xC8、条目表头与个数、`0x11E790` 查到的值、对象及其 +0x30，各带是否可读）后停止。
 
-### 5.3 中途按名载入地图模型：只能从本图资源包取（第三轮实机的崩溃）
+### 5.3 中途按名载入地图模型：原版只从本图资源包取（第三轮实机的崩溃）
 
 第三轮实机（2026-12-14）：模型 a 两轮都跑通，模型 b（`ksm_ym_parkbridge01`）进工作线程后游戏崩溃。插件日志 `CRASH unhandled exception C0000005 at EDF.dll+0x172EDD, reading 0x90`，前一行 `SWOBJ tag=lookup model=b name=ksm_ym_parkbridge01.hkt hit=0`（探针当时查不到也照样建）。dump 栈（工作线程）：`0x111020`（`0x111052`）→ `0x1169B0`（`0x116E28`）→ Preload_Structure ctor（`0x157A11`，给 +0xC0 渲染对象调 `0x16E0B0`）→ `0x16E194` → `0x1729D0`，在 `0x172EDD mov rsi,[rsi+0x90]` 读空指针。
 
 - `rsi` 来自 `[rsp+0x30]`，`0x172C17` 处取 `[[rbx+0x90]]`：网格条目的**模型资源指针**，为空。模型由 `0x158D40`（ctor `0x15797A` 经 `0x156E40` 调）取：`0x18DD30(MapResource+0x60, &out, 部件+0x20 的名字, L"mb" @0x176AB40, 0)`，结果直接交给 `0x1705A0`，**不判空**。LOD（部件 +0x28 / +0x30，`0x158E40..0x158E94`：名字非空且 max(某个渲染设置的浮点, 部件 +0x24 / +0x2C) > 0）同样按 `L"mb"` 取后交 `0x171E10`，也不判空。只有 `.hkt`（`0x157E8C`）和 `<模型>.mab`（`0x15818B`，经 dynamic_cast 判空）查不到能跳过。
 - `0x18DD30` 查不到时做什么：加锁、按名字哈希（`0x18F830`）依次查 cache+0x28（在途表：没有就新建一个 0x38 字节的在途记录 vtable `0x17906a8` 挂进去，同名并发请求在它上面等）、+0x70、+0xB0 两张已载表；都没有就按类型分派：`L"mb"` 取 `[cache+0xE8]`（= MapResource 本身，`0x190010` 在 MapResource ctor `0x112732` / `0x1182AC` 里写入）的 `"Model"` 组（`0x18FDD0`），`0x192560` 判组里有没有这个名字，有就从**内存里的包数据**（`0x195D30`）当场同步建模型对象（0x270 / 0x290 字节，ctor `0x185020`）并进已载表；组里没有就返回空。贴图走 `"Texture"` 组同理。**没有从磁盘或别的包按名加载的分支**：地图模型 / 贴图只能来自开图时载入的本图 MAD / RAB。在途记录看来只是同名请求的锁，函数尾部 `0x188D80(cache+0x30)` 像是把它摘掉（M，没逐条核）；它不进 +0x70 / +0xB0 已载表，重复查同一个缺失名字仍会走到分派、仍返回空。
 - 所以「请求载入 → 等完成 → 建」在原版里就是这一个同步调用：命中即已载入。探针照做：建 Preload 之前在游戏线程把 ctor 要的每个资源按同样的参数查一遍（`Preflight`），命中的 shared_ptr 持有到本轮 Preload 建完（`DropHeld`），任何一项落空就不进工作线程、不建、写明原因，模型 b 判 u1=`not_in_pack`，u2–u4 只按跑过的模型算。
-- 结论（u1）：开图后不能按名取一个本图资源包里没有的模型。流式件用到的楼型必须在安装时写进目标地图的 MAD / RAB（§7 的安装侧产出），或者由插件把别的图的资源条目并进 MapResource 的 `"Model"` / `"Texture"` 组（组条目布局与读另一份 RAB 都没逆，L）。
+- 结论（u1，2026-12-14 更正）：原版查找只认本图那一个 MapResource，所以本图包里没有的模型查不到；这是原版查找的范围，不是终点。插件在运行中再开一个附加资源包、让 `0x18DD30` 落空时去问它（§5.6），本图之外的模型就能按名载入；安装时写进本图 MAD / RAB 不再是唯一的路。
 
 ### 5.4 向下射线为什么是 0（测量方法错）
 
@@ -213,9 +213,23 @@ struct StreamObj {
 
 - 改为只数本轮自己的 body：各 Preload 的部件（+0x310，+0x320 个）→ havok_Body +0xA8 的条目链表（`std::list<Info>`，Info 内嵌在节点 +0x10，`0x17DF70` 传的就是节点 +0x10）→ Info +0x80 的 body 句柄（`0x17CD80` 写入；Detach 只移出不清空），用 `0x17E720` 判是否在世界里。verify 时记 `own_attached`，过期后、释放 Preload 前记 `own_left`，u3 要求 `own_left = 0`、第二轮 `own_attached` 不多于第一轮；释放前后同一 tick 的全场计数差记为 `release_removed`（Preload dtor 放掉句柄时释放的 body），只写日志。
 
+### 5.6 运行中挂附加资源包（`src/map_packs.{h,cpp}`，H 为静态核对，实机待跑）
+
+§5.3 说的是「原版查找只认本图那一个 MapResource」，不是做不到：原版开图就是「新建一个 MapResource → `0x190770` 打开 MAC / RAB / MAD」，同一套可以在任务中途对第二份包再走一遍，再让查找在本图落空时去问它。
+
+- **资源名清单怎么来的**（`swobj::PreloadNeeds`，按 Preload_Structure ctor `0x157580` 的调用顺序）：部件 +0x20 主模型（`L"mb"`，`0x158D40` → `0x1705A0`，不判空）、+0x28 / +0x30 两级 LOD（`L"mb"`，`0x158E94` → `0x171E10`，名字非空就查，不判空）、+4 碰撞（`L"hkt"`，`0x157E7C`，判空）；`<模型>.mab`（`0x15818B`）判空、可缺，不算。贴图不按名查：`0x192870` 开 RAB 时同一档案里的 TEXTURE 成员按名绑进模型（`map-redesign-re-rabtex.md` §2），所以「模型所在的包带齐它引用的贴图」就够（`tools/swobj_pack.py` 逐个 mdb 收贴图，缺一个就报错）。`_hk.mdb` / `_hk.hkt`（部件 names[1] / names[2]）ctor 不查，包里照带（破坏碎块用）。
+- **包的格式**：与原版地图同一套三件，放 `Mods\MAP\<名字>.MAC / .RAB / .MAD`。MAC 只含 `map.mapo`（`0x190770` 按名找它、找不到直接解空指针，所以必须有），mapo 只填 +0x58 / +0x5C 碰撞组表（`0x18C5E0` 读：每项 0xC 字节 {名字, 子项数, 子项表}，子项 0x14 字节，+0 名字、+8 指向 6×8 字节记录）与字符串池，其余表个数 0；RAB 是模型的 mdb 与它们引用的全部贴图；MAD 只有 `collision.hkt`，bodyCinfos 只留 `<模型>.*` 与 `<模型>_hk.*`。工具从 Root.cpk 原版地图现切（不入库任何游戏内容）。
+- **请求入口**（`mappacks::Request(name)`，游戏线程）：核对三个文件都在（缺就记一行、返回 -1、不开），照 `0x117F90 0x1181C1..0x1182B1` 的 make_shared 原样造一个 MapResource（`0x12D85B0` 分配 0x6B8、控制块 vtable `0x176A178`、`0x113E60` 缓存、`0x114340` 碰撞表、`0x1140A0` 哈希器、`0x190010` 把缓存 +0xE8 指回 MapResource），起一条工作线程：先按 `WorkThread_MapPreLoad 0x11D820` 的做法挂 Havok 内存路由，再调 `0x190770(MapResource, L"app:/Map/<名字>.mac", L"app:/Map/<名字>.rab", 1)`（RAB 进 +0x18、MAC 进 +0x10、MAD 的 `collision.hkt` 进碰撞表 +0x238；它随后按地图名找的三份 navmesh 包里没有，`0xDA7C0` / `0x11A57D0` 只返回 false），然后 `0x18F170`（原版开图的 `map::async::CreateStaticResource`）把包里每个模型先查一遍建好。游戏线程不阻塞。
+- **完成入口**（`mappacks::Poll(id)`，游戏线程每帧）：工作线程的 done 标志一亮就 join，按 `MacData(+0x10)≠0 且 RAB ok(+0x28)≠0` 判开成没开成，开成就在 SRW 锁里把包的缓存（MapResource+0x60）挂进查找表。探针用 `Phase::kPack` 等它（60 s 超时）。
+- **查找回退**：`0x18DD30` 在 EDF.dll 里的全部 40 个调用点（`vanilla.py refs 18DD30` 的完整清单，覆盖所有 Preload 类型，不只建筑）用 `edf::RedirectCall` 改到 `mappacks::Find`：先原样查调用方的缓存，返回空且有开着的包时，逐个对包的缓存再调一次原函数（包自己的查找不回退）。选改调用点而不是钩函数入口：入口要搬序言做蹦床，仓库里没有现成的、40 个点每个都能核对 E8 目标；任何一个点不对就全部还原、记一行、不挂包。查找分派、在途锁、已载表、模型对象（ctor `0x185020` 拿的是包自己的 MapResource+0x18）都是原版代码，包只是又一个 MapResource。
+- **硬门**：建 Preload 之前，探针的 `Preflight` 用同一个 `Find` 把清单逐项查一遍，任何一项在本图与所有包里都查不到就不进工作线程、不建，写 `SWOBJ tag=skip reason=not_in_pack`（包没开成时 u1=`pack_not_open`）。插件里 `0x1169B0` 只有这一个调用者，都要先过这道门。
+- **释放路径**（`mappacks::Release(id)`，游戏线程，最后一个用户放手时立即关）：先在 SRW 锁里把包从查找表撤下（等所有正在查的线程退出），锁外放掉 MapResource 的 shared_ptr：`0x123F30` → dtor `0x116460`（`0x192D50` 放 RAB 档案的引用，档案节点 +0x80 计数到 0 才拆，拆时析构贴图；碰撞表、已载模型随之释放）→ `0x123D40` 释放 0x6B8 块。前后各记工作集 / 私有内存。约定：关包前用它建的东西都已释放（探针在 b 的两轮都 Delete → 过期 → 释放 Preload、离第 0 轮爆炸已过 20 s 以上之后才关）。模型对象是否另外持有档案引用（从而碎块晚于关包也安全）没核（M）。探针中途停或任务结束时还持有的包不关，记 `SWOBJ tag=pack_left`（与留给地图拆除的 Preload 一致）。
+- **探针流程（模型 b）**：`pack=EDF6SWPK_PARKBRIDGE` → `tag=pack state=opening` → `tag=pack state=open open_us= warm_us= wait_ms= ws/priv 前后` → 预查（命中）→ 建 → 挂 → 炸 → Delete → 释放 → 第二轮 → `tag=pack_close close_us= ws/priv 前后`。`tests/autopilot/streamworld_objects_run.py` 跑前用 `tools/swobj_pack.py` 从 `NW_KOUSOUBLD601` 切出包装进 `Mods\MAP`，结束（游戏已退）后删掉；`--no-pack` 复现原来的 not_in_pack。
+- **地形 FMB 那条路没接**：`0x1169B0` 的地形记录分支（ctor `0x150AF0`，约 `0x117084`）先查预载表 `0x18F720`、再查 MAC 成员 `0x1198D0`，都落空就在 `0x1170B7` 不判空读 +4。它不走 `0x18DD30`，附加包的回退管不到；要让岛 / 区块的地形也能从附加包来，需对这两个调用点做同样的回退（包的 MapResource 已有自己的 MAC 与预载表）。现在的约束是地形记录只引用本图 MAC 里有的 FMB（安装侧已写进 `externals.sgo`）。
+
 ## 6. 仍未解（按严重度）
 
-1. **中途查资源（阻断，静态已答 H，§5.3）**：`0x18DD30` 只从本图 MAD / RAB 已载入的 `"Model"` / `"Texture"` 组同步取，本图包里没有的名字一律为空（Preload ctor 对模型不判空，直接崩）。所以流式件用到的楼型必须在安装时写进地图的 MAD / RAB；探针的第四轮实机要用「写进了 MAD / RAB、但 mapb 没引用」的模型再跑 u1。插件侧合并资源组（逆 `"Model"` 组条目布局、读另一份 RAB）是备选，没做。
+1. **中途查资源（已有实现，待实机，§5.3、§5.6）**：`0x18DD30` 原版只从本图 MAD / RAB 取，本图包里没有的名字为空（Preload ctor 对模型不判空，直接崩）。现在由 `src/map_packs` 在运行中开附加包（`0x190770` 开进独立 MapResource）并把 40 个查找调用点接上回退，探针前置硬门保证查不到就不建。第四轮实机跑 b 的「开包 → 查到 → 建 → 炸 → 拆 → 关包」与每步耗时 / 内存。地形 FMB 查找（`0x18F720` / `0x1198D0`）还没接回退。
 2. **`0x1169B0` 在工作线程上与游戏线程并发（高，L）**：见 §5。探针同时要压测：生成中不停开火、爆炸。
 3. **Delete 之后 Preload slot 1 的调用时机（中，M）**：对象析构由管理器的清理时机决定；在这之前 body 仍在世界里。第三轮实机：Delete 后约 16 ms（一帧）对象就过期，过期时自己的 body 已离开世界（§5.5）。生成和回收同一位置交替时，最多重叠这一帧。
 4. ~~`MapMgr+0xD8` 映射的读者没找到~~（已解，§5.2）：读者是 havok_Body 挂进世界 / 改属性时的 `0x17D7D0`，不登记必崩。流式件必须登记，并在释放 Preload 前删掉。

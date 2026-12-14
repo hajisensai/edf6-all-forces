@@ -28,6 +28,9 @@ struct Request {
     float durability=50.0f;       // def +0x18 of the spawned buildings
     float damage=100000.0f,radius=8.0f;   // the area hit on building 0 of each model's first round
     char stemB[kStemMax]="ksm_ym_parkbridge01";
+    // An extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD) mounted for model b before its
+    // resources are asked for, closed after its rounds: empty for none (b then finds only the open map's own pack).
+    char pack[kStemMax]="";
 };
 
 namespace detail {
@@ -104,6 +107,14 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
             }
             std::memcpy(r.stemB,v,vlen);
             r.stemB[vlen]=0;
+        } else if(detail::Key(tok,klen,"pack")) {
+            if(vlen>=static_cast<std::size_t>(kStemMax)-8){*why="the pack name is too long";return false;}
+            for(std::size_t i=0;i<vlen;++i) {
+                const char c=v[i];
+                if(!((c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9') || c=='_')){*why="the pack name is [A-Za-z0-9_]";return false;}
+            }
+            std::memcpy(r.pack,v,vlen);
+            r.pack[vlen]=0;
         } else {*why="an unknown key";return false;}
     }
     out=r;
@@ -317,6 +328,7 @@ struct ModelStats {
     // A name of the model's part (.mdb as "mb", .hkt as "hkt") the open map's resource cache does not have: nothing built
     // (the Preload would take its null model, docs/streamworld-objects-re.md §5.3), the model's rounds not run.
     bool notInPack=false;
+    bool packAsked=false,packOpen=false;   // an extra pack asked for (Request::pack) / opened before the model's lookups
     RoundStats round[kRounds];
     bool damaged=false,destroyed=false;   // building 0 took the area hit / its destroyed flag set
     float hpBefore=NAN,hpAfter=NAN;
@@ -327,7 +339,7 @@ struct ModelStats {
 // U1: a model the map never referenced loads by name mid-mission (model b's lookup, collision and render).
 inline const char* VerdictU1(const ModelStats& b) noexcept {
     if(!b.asked)return "skipped";
-    if(b.notInPack)return "not_in_pack";
+    if(b.notInPack)return b.packAsked && !b.packOpen ? "pack_not_open" : "not_in_pack";
     const RoundStats& r=b.round[0];
     if(!r.ran)return "no_run";
     if(r.placed<r.asked)return "no_object";

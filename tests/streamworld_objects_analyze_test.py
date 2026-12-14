@@ -107,6 +107,21 @@ lines, ok = sa.table(sa.analyze(rows))
 check(not ok and ' FAIL ' in lines[2] and 'not_in_pack' in lines[2] and 'skipped: not_in_pack' in lines[2],
       'u1 not_in_pack: fails with the skip reason')
 
+# model b found in an extra pack: its open and close in the table, u1 detail names it
+rows = run()
+rows.insert(3, '[12:00:01.000] SWOBJ tag=pack model=b name=EDF6SWPK_PARKBRIDGE state=opening')
+rows.insert(4, '[12:00:01.500] SWOBJ tag=pack model=b name=EDF6SWPK_PARKBRIDGE state=open open_us=120000 warm_us=30000 '
+               'wait_ms=180 ws_before=3000.0 ws_after=3050.0 priv_before=2000.0 priv_after=2040.0 '
+               + STATE.format(priv=2040.0, frame=16.6))
+rows.insert(-2, '[12:00:20.000] SWOBJ tag=pack_close model=b name=EDF6SWPK_PARKBRIDGE close_us=9000 ws_before=3050.0 '
+                'ws_after=3010.0 priv_before=2040.0 priv_after=2005.0 ' + STATE.format(priv=2005.0, frame=16.6))
+lines, ok = sa.table(sa.analyze(rows))
+check(ok and 'pack EDF6SWPK_PARKBRIDGE open open 120000 us warm 30000 us' in lines[2],
+      'u1 through an extra pack: passes, the pack in the detail')
+check(any(ln.startswith('pack EDF6SWPK_PARKBRIDGE: open, open 120000 us') for ln in lines) and
+      any(ln.startswith('pack EDF6SWPK_PARKBRIDGE closed: 9000 us, private 2040.0 -> 2005.0 MB') for ln in lines),
+      'the pack open and close costs printed')
+
 # the game died mid-run: the plugin's CRASH line named, with the last SWOBJ line
 died = run(verdict=False)[:-2] + [
     '[18:34:12.523] SWOBJ tag=enter what=worker model=b round=0 slot=-1',

@@ -10095,6 +10095,26 @@
    ],
    "scripts": []
   },
+  "swobj_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/swobj_pack_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "sync_load_logic": {
    "labels": [
     "plugin-native",

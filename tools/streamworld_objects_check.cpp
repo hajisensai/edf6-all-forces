@@ -35,7 +35,9 @@ int main() {
     const char* why="";
     Request r;
     Check(ParseRequest("",r,&why) && r.n==4 && r.d==200.0f && r.modelA && r.modelB && r.thread==Thread::kBoth,"empty: the defaults");
-    Check(std::strcmp(r.stemB,"ksm_ym_parkbridge01")==0,"the default model b");
+    Check(std::strcmp(r.stemB,"ksm_ym_parkbridge01")==0 && r.pack[0]==0,"the default model b, no extra pack");
+    Check(ParseRequest("pack=EDF6SWPK_PARKBRIDGE",r,&why) && std::strcmp(r.pack,"EDF6SWPK_PARKBRIDGE")==0,"the extra pack's name");
+    Check(!ParseRequest("pack=../x",r,&why) && !ParseRequest("pack=a.b",r,&why),"a pack name with other characters");
     Check(ParseRequest(" n=9 d=150 models=b thread=worker dur=20 dmg=5000 r=4 spacing=30 b=com_kk_largevision01 ",r,&why),"the full request");
     Check(r.n==9 && r.d==150.0f && !r.modelA && r.modelB && r.thread==Thread::kWorker && r.durability==20.0f && r.damage==5000.0f &&
           r.radius==4.0f && r.spacing==30.0f && std::strcmp(r.stemB,"com_kk_largevision01")==0,"every field read");
@@ -164,6 +166,10 @@ int main() {
     m[1].notInPack=true;
     Check(std::strcmp(VerdictU1(m[1]),"not_in_pack")==0 && std::strcmp(VerdictU3(m,2),"clean")==0 &&
           std::strcmp(VerdictU4(m,2),"safe")==0,"u1 not in the pack; u3 / u4 on model a alone");
+    m[1].packAsked=true;
+    Check(std::strcmp(VerdictU1(m[1]),"pack_not_open")==0,"u1 the extra pack asked for did not open");
+    m[1].packOpen=true;
+    Check(std::strcmp(VerdictU1(m[1]),"not_in_pack")==0,"u1 the extra pack open, the model still in no pack");
     {
         Part p;
         StemNames("ksm_ym_parkbridge01",p);
