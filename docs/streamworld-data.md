@@ -220,7 +220,7 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 | 仅 OSM / 几乎没有（PLATEAU 无覆盖） | 18 | akiyoshi、aokigahara、aso、ergchebbi、higashifuji、hoshitoge、ichihara、kamikochi、kujukuri、kurobe、makuhari、minamialps、nasu、prague、ryusendo、shirakawago、tojinbo、tokachi |
 
 （sakae 的实采显示：目录标 LOD1 的格子里，下载到的 b3dm 实际 LOD1、LOD2 混有，见 9.3，所以 LOD1 档的实际质量可能高于标注。）
-其中 18 处的 OSM 建筑数，2 km 见方内：@@OSM@@
+这 18 处的 OSM 建筑数只拿到零星几处（Overpass 公共服务当时频繁 502 / 超时，批量统计没跑完，不再硬等）：2 km 见方内 akiyoshi 236 栋（way 数）、aso 1 栋、prague 2596 栋（9.3 节，城区）。结论只能是：乡村和山区地点的 OSM 建筑量级是个位数到几百，远低于城区，「仅 OSM」档的负担不是问题，问题是数据太少；要精确数，需用 Geofabrik 的日本 / 欧洲 PBF 提取本地统计（未做）。
 
 ### 9.3 实采小样
 
