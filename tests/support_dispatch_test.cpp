@@ -496,7 +496,7 @@ bool NpcMoveSeat(unsigned char* v,unsigned seat,int to) noexcept {
 int squadOrders=0;mapcmd::Command lastSquadOrder{};
 bool NpcSquadSetOrder(const void*,const mapcmd::Command& c,bool) noexcept {++squadOrders;lastSquadOrder=c;return true;}
 int squadGoals=0;npcgoal::Base lastSquadGoal{};
-bool NpcSquadSetGoal(const void*,const npcgoal::Base& b,const ObjRef&) noexcept {++squadGoals;lastSquadGoal=b;return true;}
+bool NpcSquadSetGoal(const void*,const npcgoal::Base& b,const ObjRef&,const char**) noexcept {++squadGoals;lastSquadGoal=b;return true;}
 bool SquadCommand(const void*,const Command&) noexcept {++orders;return true;}
 bool NpcPrepareSquadRoute(unsigned char*,const float*,float) noexcept {++routeOrders;return true;}
 bool NpcFinishSquadRoute(unsigned char*,const float*) noexcept {return true;}

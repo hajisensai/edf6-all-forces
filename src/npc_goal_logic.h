@@ -58,6 +58,7 @@ inline constexpr float kRegroupLeave=0.6f;      // strength from which it stops 
 inline constexpr float kRegroupRange=400.0f;    // m: calm friends this near are regrouped on
 inline constexpr float kRegroupArrive=20.0f;    // m: at its regroup point
 inline constexpr std::uint64_t kRegroupRestMs=15000;   // calm at the point this long: regrouped (strength rebased)
+inline constexpr float kLeashExtra=120.0f;      // m: an anchored base's reach past its radius (ini NpcGoalLeash, Context::leash)
 inline constexpr float kRetargetM=20.0f;        // m: a goal point moved less than this is the same goal (not re-issued)
 inline constexpr unsigned kRouteMost=8;         // an advance's points at most
 inline constexpr unsigned kGroupsMost=8;        // enemy groups summarised at most
@@ -96,8 +97,10 @@ inline bool BaseValid(const Base& b) noexcept {
     return true;
 }
 
-// Another friendly squad as the caller sees it: its key (any nonzero id of the caller's), where it is, its pressure.
-struct Friend { std::uint32_t key=0; float at[3]{}; float pressure=0.0f; };
+// Another friendly squad as the caller sees it: its key (any nonzero id of the caller's), where it is, its pressure;
+// `follows`: it follows a player (a recruited squad: that player looks after it, so only an anchored squad whose leash
+// reaches it helps it, Pick rule 3).
+struct Friend { std::uint32_t key=0; float at[3]{}; float pressure=0.0f; bool follows=false; };
 // An enemy group near the squad: its centre (weighted), its weight (Threat weights summed), its nearest member's
 // distance from the squad.
 struct Group { float at[3]{}; float weight=0.0f; float nearest=0.0f; };
@@ -144,8 +147,9 @@ inline bool EnemyNear(const Group* g,int n,const float* at,float r) noexcept {
 }
 
 // What Step reads. power: its members' health summed now (the living ones). engaged: Engaged(groups). escortAlive /
-// escortAt: the escorted unit (an escort base's).
+// escortAt: the escorted unit (an escort base's). leash: an anchored base's reach past its radius (Anchor).
 struct Context {
+    float leash=kLeashExtra;
     std::uint64_t ms=0;
     float at[3]{};
     float power=0.0f;
@@ -175,6 +179,16 @@ inline bool Dynamic(Kind k) noexcept { return k==Kind::hunt || k==Kind::support;
 // player, as before goals) and not an escort (it stays with its unit).
 inline bool Free(Kind base) noexcept { return base!=Kind::follow && base!=Kind::escort; }
 
+// An anchored base's anchor and its leash (the reach its dynamic goals stay inside, and past which it goes back): a hold's
+// point, an advance's point it is on (its last once all are done); radius the base's plus c.leash. None (false) for
+// follow, escort (they keep with their unit), hunt and none (free: no point of their own).
+inline bool Anchor(const Base& b,const Context& c,float* at,float* reach) noexcept {
+    if(b.kind==Kind::hold && b.n)Copy(at,b.at[0]);
+    else if(b.kind==Kind::advance && b.n)Copy(at,b.at[b.next<b.n ? b.next : b.n-1]);
+    else return false;
+    *reach=b.radius+(c.leash>0.0f && std::isfinite(c.leash) ? c.leash : 0.0f);
+    return true;
+}
 // The base's progress (an advance's points): the point it is on is done once the squad is within the base's radius of
 // it with no enemy group within that radius of it, or gone by (the squad already nearer the following point than this
 // one is: never walked back to). An escort whose unit is gone becomes a hold where the unit was last.
@@ -217,31 +231,37 @@ inline void RegroupPoint(const State& s,const Context& c,float* out) noexcept {
 // The goal the rules want now (pure; the state read only for its hysteresis), in their order:
 //  1. follow base: follow.
 //  2. regrouping (Step's flag): regroup at RegroupPoint.
-//  3. a Free base, strength >= kSupportStrength: the friend it supports still under kSupportLeave-or-more pressure
-//     within kSupportKeepRange; else, not engaged, the friend under the most pressure >= kSupportEnter within
-//     kSupportRange (a tie: the nearer): support at that friend.
+//  3. a Free base, strength >= kSupportStrength, not out of its leash (an anchored base: the squad within Anchor's reach
+//     of the anchor): the friend it supports still under kSupportLeave-or-more pressure within kSupportKeepRange; else,
+//     not engaged, the friend under the most pressure >= kSupportEnter within kSupportRange (a tie: the nearer): support
+//     at that friend. Either one, for an anchored base, within the reach of the anchor; a friend that follows a player
+//     only for an anchored base (whose reach it is in), never for a free one.
 //  4. hold base: hold its point. advance: advance to its next point, hold the last once all are done. escort: escort
 //     the unit's position (gone: Progress made it a hold).
 //  5. hunt base or none: the nearest enemy group (by its nearest member) within kHuntRange, the one hunted kept while
-//     within kHuntKeep of that distance: hunt its centre. None: hold home (kHome).
+//     within kHuntKeep of that distance: hunt its centre. None: hold home (kHome). (No anchor reaches here: a hold and
+//     an advance never hunt, rule 4.)
 inline Goal Pick(const State& s,const Context& c) noexcept {
     const Base& b=s.base;
     Goal g;
     if(b.kind==Kind::follow){g.kind=Kind::follow;return g;}
     if(s.regrouping){g.kind=Kind::regroup;RegroupPoint(s,c,g.at);g.radius=kRegroupArrive;return g;}
-    if(Free(b.kind) && Strength(s,c.power)>=kSupportStrength) {
+    float anchor[3],reach=0.0f;
+    const bool anchored=Anchor(b,c,anchor,&reach);
+    const auto may=[&](const Friend& f) noexcept { return anchored ? Horiz(anchor,f.at)<=reach : !f.follows; };
+    if(Free(b.kind) && Strength(s,c.power)>=kSupportStrength && !(anchored && Horiz(c.at,anchor)>reach)) {
         int pick=-1;
         if(s.current.kind==Kind::support)
             for(int i=0;i<c.friendCount;++i) {
                 const Friend& f=c.friends[i];
-                if(f.key==s.supportKey && f.pressure>=kSupportLeave && Horiz(c.at,f.at)<=kSupportKeepRange){pick=i;break;}
+                if(f.key==s.supportKey && f.pressure>=kSupportLeave && Horiz(c.at,f.at)<=kSupportKeepRange && may(f)){pick=i;break;}
             }
         if(pick<0 && !c.engaged) {
             float bestP=0.0f,bestD=0.0f;
             for(int i=0;i<c.friendCount;++i) {
                 const Friend& f=c.friends[i];
                 const float d=Horiz(c.at,f.at);
-                if(f.pressure<kSupportEnter || d>kSupportRange)continue;
+                if(f.pressure<kSupportEnter || d>kSupportRange || !may(f))continue;
                 if(pick<0 || f.pressure>bestP || (f.pressure==bestP && d<bestD)){pick=i;bestP=f.pressure;bestD=d;}
             }
         }
@@ -282,7 +302,8 @@ inline bool Changed(const Goal& a,const Goal& b) noexcept {
 //    the squad has stood calm (not engaged) within kRegroupArrive of its regroup point for kRegroupRestMs: regrouped,
 //    the reference rebased on the power it has now (a smaller squad, whole again). A follow / escort base never regroups.
 //  - dwell: a switch into or out of hunt / support (but into regroup, or a base change) waits until the current goal
-//    has been held kDwellMs; meanwhile the current goal stays as it was.
+//    has been held kDwellMs; meanwhile the current goal stays as it was. Not for an anchored base out of its leash
+//    (the squad farther than Anchor's reach from the anchor): it goes back at once.
 //  - the same kind and param with its point moved under kRetargetM: kept as it was (no re-issue).
 inline bool Step(State& s,const Context& c) noexcept {
     if(!Due(s,c.ms))return false;
@@ -301,7 +322,9 @@ inline bool Step(State& s,const Context& c) noexcept {
         if(!s.regrouping){s.restSince=0;want=Pick(s,c);}
     }
     const Goal was=s.current;
-    if(was.kind!=Kind::none && want.kind!=was.kind && want.kind!=Kind::regroup && was.kind!=Kind::regroup &&
+    float anchor[3],reach=0.0f;
+    const bool leashed=Anchor(s.base,c,anchor,&reach) && Horiz(c.at,anchor)>reach;
+    if(was.kind!=Kind::none && want.kind!=was.kind && want.kind!=Kind::regroup && was.kind!=Kind::regroup && !leashed &&
        (Dynamic(want.kind) || Dynamic(was.kind)) && c.ms-s.since<kDwellMs)return false;
     // Fallen idle (a hold at home): its home is where it stands now, unless it was already idle there.
     if(want.kind==Kind::hold && want.param==kHome && !(was.kind==Kind::hold && was.param==kHome && s.homeSet)) {

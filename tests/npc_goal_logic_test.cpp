@@ -19,8 +19,9 @@ struct World {
     Friend friends[4]{};int nf=0;
     Group groups[kGroupsMost]{};int ng=0;
     bool escortAlive=false;float escortAt[3]{};
+    float leash=kLeashExtra;
     Context Ctx() const {
-        Context c;c.ms=ms;Copy(c.at,at);c.power=power;c.friends=friends;c.friendCount=nf;c.groups=groups;c.groupCount=ng;
+        Context c;c.leash=leash;c.ms=ms;Copy(c.at,at);c.power=power;c.friends=friends;c.friendCount=nf;c.groups=groups;c.groupCount=ng;
         c.engaged=Engaged(groups,ng);c.escortAlive=escortAlive;Copy(c.escortAt,escortAt);
         return c;
     }
@@ -235,6 +236,87 @@ void GroupSummary() {
 }
 }  // namespace
 
+// The leash (review 2026-12-14): an anchored base's support stays within the base's radius + leash of its anchor, a
+// squad out of it goes back at once, re-picks over and over never carry it farther, and a friend following a player is
+// helped only by an anchored squad whose reach it is in.
+void Leash() {
+    const float origin[3]={0,0,0};
+    const float reach=kHoldRadius+kLeashExtra;
+    // A chain of pressed friends, each one 140 m past where the squad now stands: it never ends up past its reach.
+    {
+        State s;SetBase(s,HoldBase(origin));
+        World w;Step(s,w,kDwellMs);
+        float worst=0.0f;
+        for(int i=0;i<40;++i) {
+            w.friends[0]={static_cast<std::uint32_t>(100+i),{w.at[0]+140.0f,0.0f,0.0f},3.0f};w.nf=1;
+            Step(s,w,kDwellMs);
+            Check(Horiz(s.current.at,origin)<=reach,"each re-pick: its goal inside the anchor's reach");
+            Copy(w.at,s.current.at);   // it gets there
+            if(Horiz(w.at,origin)>worst)worst=Horiz(w.at,origin);
+        }
+        Check(worst<=reach,"forty re-picks along a chain of friends: never farther than the reach");
+        Check(worst>0.0f,"...and it did go and help the one inside it");
+    }
+    // Two holds 250 m apart helping each other in turn: each stays inside its own reach.
+    {
+        const float b0[3]={250.0f,0.0f,0.0f};
+        State a,b;SetBase(a,HoldBase(origin));SetBase(b,HoldBase(b0));
+        World wa,wb;Copy(wb.at,b0);
+        Step(a,wa,kDwellMs);Step(b,wb,kDwellMs);
+        for(int i=0;i<60;++i) {
+            const bool aPressed=(i/7)%2==0;
+            wa.friends[0]={2,{wb.at[0],0.0f,wb.at[2]},aPressed ? 0.0f : 3.0f};wa.nf=1;
+            wb.friends[0]={1,{wa.at[0],0.0f,wa.at[2]},aPressed ? 3.0f : 0.0f};wb.nf=1;
+            Step(a,wa);Step(b,wb);
+            // Each walks halfway to its goal a think.
+            for(int c=0;c<3;c+=2){wa.at[c]=(wa.at[c]+a.current.at[c])*0.5f;wb.at[c]=(wb.at[c]+b.current.at[c])*0.5f;}
+            Check(Horiz(a.current.at,origin)<=reach && Horiz(b.current.at,b0)<=reach,"two holds helping each other: goals inside their reaches");
+            Check(Horiz(wa.at,origin)<=reach && Horiz(wb.at,b0)<=reach,"...and so are the squads, think after think");
+        }
+    }
+    // Pushed out of its reach while supporting (a fight carried it off): back to its hold at once, the dwell or not.
+    {
+        State s;SetBase(s,HoldBase(origin));
+        World w;Step(s,w,kDwellMs);
+        w.friends[0]={5,{100.0f,0.0f,0.0f},3.0f};w.nf=1;Step(s,w,kDwellMs);
+        Check(s.current.kind==Kind::support,"supporting a friend inside its reach");
+        w.at[0]=reach+30.0f;w.friends[0].at[0]=reach+40.0f;Step(s,w);
+        Check(s.current.kind==Kind::hold && s.current.at[0]==0.0f,"out of its reach: back to its hold at once (no dwell)");
+    }
+    // The leash is the caller's (ini NpcGoalLeash): none, the hold's own radius alone.
+    {
+        State s;SetBase(s,HoldBase(origin));
+        World w;w.leash=0.0f;Step(s,w,kDwellMs);
+        w.friends[0]={5,{100.0f,0.0f,0.0f},3.0f};w.nf=1;Step(s,w,kDwellMs);
+        Check(s.current.kind==Kind::hold,"leash 0: a friend past the hold's radius is not helped");
+    }
+    // An advance's anchor is the point it is on.
+    {
+        const float pts[2][3]={{400,0,0},{800,0,0}};
+        State s;SetBase(s,AdvanceBase(pts,2,15.0f));
+        World w;Step(s,w,kDwellMs);
+        w.friends[0]={5,{100.0f,0.0f,0.0f},3.0f};w.nf=1;Step(s,w,kDwellMs);
+        Check(s.current.kind==Kind::advance,"a friend 300 m short of the advance's point: past its reach, not helped");
+        w.at[0]=380.0f;w.friends[0].at[0]=450.0f;Step(s,w,kDwellMs);
+        Check(s.current.kind==Kind::support,"one by the point it is on: helped");
+    }
+    // A recruited squad (its player looks after it): a free squad leaves it; an anchored one helps it only inside its reach.
+    {
+        State f;SetBase(f,Base{});
+        World w;Step(f,w,kDwellMs);
+        Friend recruited{5,{100.0f,0.0f,0.0f},3.0f,true};
+        w.friends[0]=recruited;w.nf=1;Step(f,w,kDwellMs);
+        Check(f.current.kind==Kind::hold && f.current.param==kHome,"a free squad does not run off to a player's recruited squad");
+        State h;SetBase(h,HoldBase(origin));
+        World v;Step(h,v,kDwellMs);
+        v.friends[0]=recruited;v.nf=1;Step(h,v,kDwellMs);
+        Check(h.current.kind==Kind::support,"a hold helps a recruited squad already inside its reach");
+        State g;SetBase(g,HoldBase(origin));
+        World x;Step(g,x,kDwellMs);
+        x.friends[0]=recruited;x.friends[0].at[0]=reach+20.0f;x.at[0]=60.0f;x.nf=1;Step(g,x,kDwellMs);
+        Check(g.current.kind==Kind::hold,"...not one past it");
+    }
+}
 int main() {
     PlayerFirst();
     FollowUnchanged();
@@ -245,6 +327,7 @@ int main() {
     HuntAndIdle();
     EscortAndBase();
     GroupSummary();
+    Leash();
     std::printf("npc_goal_logic: %d checks ok\n",checks);
     return 0;
 }

@@ -2434,6 +2434,11 @@ K('NpcGoals', 'npcGoals', BOOL, True,
   ini=(
       '; 1 = 友军小队和地面载具有自己的目标（守点、推进、搜剿、支援受压友军、战损后重整），玩家在地图上下的指令优先，按「停止」后回到自己的目标',
       '; 已招募的小队自己的目标就是跟随玩家（和以前一样）；0 = 关掉，没有指令时照旧（对照用）；运行中改了即生效')),
+K('NpcGoalLeash', 'npcGoalLeash', FLOAT, '120',
+  lo='0.0f', hi='1000.0f',
+  note=("...m past a hold's radius (an advance's point's, a ground vehicle's post's) its own goals reach: a friend under "
+        "pressure is helped only inside it, a squad out of it goes back (npc_goal_logic.h Anchor)",),
+  ini=('; 守点 / 推进点 / 载具岗位的活动余量（米，0~1000）：只支援守点半径加这个距离以内的友军，走出这个范围立刻回位',)),
 K('NpcAiStagger', 'npcAiStagger', BOOL, True,
   note=('...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live',),
   ini=(

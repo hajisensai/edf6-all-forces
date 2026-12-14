@@ -156,7 +156,8 @@ bool NpcSquadSetOrder(const void* top,const mapcmd::Command& c,bool keepBoarding
 // advance along points, escort `escort`, hunt, follow, none), on the machine that runs it (IsOnlineAuthority) and not a
 // script's; false: no such squad here now, or a base npcgoal::BaseValid refuses. A map order of the player's still goes
 // first (the base is kept under it); the player's FOLLOW sets the follow base again. Game thread.
-bool NpcSquadSetGoal(const void* top,const npcgoal::Base& base,const ObjRef& escort) noexcept;
+// `why` (may be null): the refusal's reason, for the caller's log (null when set).
+bool NpcSquadSetGoal(const void* top,const npcgoal::Base& base,const ObjRef& escort,const char** why=nullptr) noexcept;
 // Its current goal; `drives`: the goal drives it now (goals on, no player order, no support route).
 bool NpcSquadGoalOf(const void* top,npcgoal::Goal* out,bool* drives) noexcept;
 // For the vehicles' goals (npcpost.cpp): the friendly squads' pressure table (made at most every 0.5 s), and the enemy

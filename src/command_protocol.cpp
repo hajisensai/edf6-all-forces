@@ -243,22 +243,23 @@ void Session::SendGoal(std::uint32_t peer,const GoalEntry& e) noexcept {
     std::memcpy(m.request.command.at,e.goal.at,12);
     Send(peer,m);
 }
-void Session::PublishGoal(const unsigned char* unit,const Goal& goal) noexcept {
-    if(!ready_ || !host_ || !unit || !CanonicalId(unit) || goal.kind>kGoalKinds || goalsRevision_==UINT32_MAX)return;
+bool Session::PublishGoal(const unsigned char* unit,const Goal& goal) noexcept {
+    if(!ready_ || !host_ || !unit || !CanonicalId(unit) || goal.kind>kGoalKinds || goalsRevision_==UINT32_MAX)return false;
     Goal next{};
     if(goal.kind) {
         next.kind=goal.kind;next.drives=goal.drives;
         for(unsigned c=0;c<3;++c) {
-            if(!std::isfinite(goal.at[c]) || std::fabs(goal.at[c])>1.0e6f)return;
+            if(!std::isfinite(goal.at[c]) || std::fabs(goal.at[c])>1.0e6f)return false;
             next.at[c]=goal.at[c];
         }
     }
     GoalEntry* e=GoalSlot(unit,next.kind!=0);
-    if(!e)return;   // none out for it and none now
-    if(e->goal.kind==next.kind && e->goal.drives==next.drives && !std::memcmp(e->goal.at,next.at,sizeof(next.at)))return;
+    if(!e)return !next.kind;   // a clearing of none out: done; a goal with the table full: not taken
+    if(e->goal.kind==next.kind && e->goal.drives==next.drives && !std::memcmp(e->goal.at,next.at,sizeof(next.at)))return true;
     e->goal=next;e->revision=++goalsRevision_;
     for(std::uint32_t peer=1;peer<=peers_;++peer)SendGoal(peer,*e);
     if(!next.kind)e->used=false;   // its clearing sent: forgotten
+    return true;
 }
 unsigned Session::PublishedGoals(unsigned char (*out)[32],unsigned most) const noexcept {
     unsigned n=0;

@@ -112,8 +112,10 @@ public:
     bool TakePing(Ping* out) noexcept;
     // The units' own goals the host publishes for the clients' maps (Kind::goal), kept as the ways are: host `unit`'s goal
     // now (kind 0: none), sent to every peer when it differs from the last sent; client: the host's for `unit`.
+    // PublishGoal false: not taken (the table full, or not the host / a bad goal): the caller says so, never silently.
+    // The table holds every unit the map lists (command_net.cpp static_assert); the caller clears the gone first.
     static constexpr unsigned kGoalUnits=96;
-    void PublishGoal(const unsigned char* unit,const Goal& goal) noexcept;
+    bool PublishGoal(const unsigned char* unit,const Goal& goal) noexcept;
     unsigned PublishedGoals(unsigned char (*out)[32],unsigned most) const noexcept;
     bool GoalOf(const unsigned char* unit,Goal* out) const noexcept;
 private:

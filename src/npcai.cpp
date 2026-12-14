@@ -1737,6 +1737,7 @@ void GoalFriends(ULONGLONG ms) noexcept {
         GoalFriend e{&q,{}};
         e.f.key=GoalKey(q);std::memcpy(e.f.at,Pos(top),12);
         e.f.pressure=npcgoal::Pressure(weight,q.alive,q.hurtAt && ms-q.hurtAt<kGoalHurtMs);
+        e.f.follows=q.control==npc::Control::recruited;   // its player's to look after (Pick rule 3: an anchored helper's reach only)
         goalFriends.push_back(e);
     }
 }
@@ -1762,7 +1763,7 @@ void GoalThink(Squad& q,const unsigned char* top,ULONGLONG ms) noexcept {
     npcgoal::Group groups[npcgoal::kGroupsMost];
     npcgoal::Friend friends[kGoalFriendsMost];
     npcgoal::Context c;
-    c.ms=ms;std::memcpy(c.at,at,12);c.power=q.hp;
+    c.ms=ms;std::memcpy(c.at,at,12);c.power=q.hp;c.leash=Cfg().npcGoalLeash;
     c.groupCount=npcgoal::Groups(pos,weight,n,at,groups,static_cast<int>(npcgoal::kGroupsMost));c.groups=groups;
     // ThreatsNear lists the first kMaxThreats in range, not the nearest: the nearest enemy asked of as well.
     const Enemy* nearest=NearestEnemy(at);
@@ -5234,13 +5235,21 @@ bool GoalSide(std::int32_t team) noexcept {
     return team==player.team || (friendly(team) && friendly(player.team));
 }
 }  // namespace
-bool NpcSquadSetGoal(const void* top,const npcgoal::Base& base,const ObjRef& escort) noexcept {
+bool NpcSquadSetGoal(const void* top,const npcgoal::Base& base,const ObjRef& escort,const char** why) noexcept {
+    const char* unused=nullptr;
+    const char*& reason=why ? *why : unused;
+    reason=nullptr;
     __try {
         auto* const t=TransportTop(top);
-        if(!t || !ok || !npcgoal::BaseValid(base) || (base.kind==npcgoal::Kind::escort && !npcmark::Alive(escort)) ||
-           !IsOnlineAuthority(t))return false;
+        if(!ok){reason="the NPC AI is not running";return false;}
+        if(!t){reason="no squad top";return false;}
+        if(!npcgoal::BaseValid(base)){reason="an invalid base";return false;}
+        if(base.kind==npcgoal::Kind::escort && !npcmark::Alive(escort)){reason="its escorted unit is gone";return false;}
+        if(!IsOnlineAuthority(t)){reason="another machine runs it";return false;}
         Squad* const q=FindSquad(t);
-        if(!q || !q->top.Is(t) || GameMs()-q->seen>kOrderSeenMs || npc::Scripted(q->control))return false;
+        if(!q || !q->top.Is(t)){reason="not a squad seen here";return false;}
+        if(GameMs()-q->seen>kOrderSeenMs){reason="not seen lately";return false;}
+        if(npc::Scripted(q->control)){reason="a script's squad";return false;}
         npcgoal::SetBase(q->goal,base);q->goalLead=npc::LeadOf(q->control);q->goalLeadSet=true;
         npcmark::Assign(q->goalEscort,base.kind==npcgoal::Kind::escort ? escort : ObjRef{});
         q->goalDriving=false;   // taken up afresh next frame (GoalFrame)

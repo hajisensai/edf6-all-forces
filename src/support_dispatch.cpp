@@ -79,8 +79,12 @@ constexpr float kStuckMove=5.0f;      // m: moved this far from where its wait b
 // A delivered squad's point: held as its own goal (npc_goal_logic.h: it may go to help a pressed friend or regroup, and
 // comes back), with goals off (NpcGoals=0) as a guard order.
 void HoldSupportPoint(const void* top,const float* target) noexcept {
-    if(Cfg().npcGoals)NpcSquadSetGoal(top,npcgoal::HoldBase(target),ObjRef{});
-    else NpcSquadSetOrder(top,mapcmd::Command{mapcmd::Order::guard,{target[0],target[1],target[2]}},false);
+    if(Cfg().npcGoals) {
+        const char* why=nullptr;
+        if(!NpcSquadSetGoal(top,npcgoal::HoldBase(target),ObjRef{},&why))
+            Log("SUPPORT squad %p delivered at (%.0f,%.0f,%.0f): its hold goal not set (%s)",top,target[0],target[1],target[2],
+                why ? why : "?");
+    } else NpcSquadSetOrder(top,mapcmd::Command{mapcmd::Order::guard,{target[0],target[1],target[2]}},false);
 }
 // The deployments' trace (always on, rate-limited): every kTraceMs while it comes in, kTraceAfterMs on after delivery.
 constexpr ULONGLONG kTraceMs=5000,kTraceAfterMs=60000;

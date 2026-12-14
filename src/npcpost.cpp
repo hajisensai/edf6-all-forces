@@ -464,7 +464,7 @@ void PostGoal(unsigned char* v,Post& p,ULONGLONG ms,bool drive) noexcept {
         npcgoal::Group groups[npcgoal::kGroupsMost];
         npcgoal::Friend friends[kGoalFriendsMost];
         npcgoal::Context c;
-        c.ms=ms;std::memcpy(c.at,pos,12);
+        c.ms=ms;std::memcpy(c.at,pos,12);c.leash=Cfg().npcGoalLeash;
         const float hp=At<float>(v,kHp);c.power=std::isfinite(hp) && hp>0.0f ? hp : 0.0f;
         c.groupCount=NpcGoalGroups(pos,groups,static_cast<int>(npcgoal::kGroupsMost),&c.engaged);c.groups=groups;
         c.friendCount=NpcGoalFriends(friends,kGoalFriendsMost);c.friends=friends;

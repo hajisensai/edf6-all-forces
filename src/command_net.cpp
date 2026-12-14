@@ -125,22 +125,40 @@ unsigned ReadMapCommandWays(const ObjRef& unit,mapcmd::Command* current,float (*
     for(unsigned i=0;i<n;++i)for(unsigned c=0;c<3;++c)at[i][c]=ways.at[i][c];
     return n;
 }
+// Every unit the map lists (mapcmd.cpp kCmdUnits) has its slot: the table is never full of the living.
+static_assert(command_net::Session::kGoalUnits>=mapcmd::kMaxFormationUnits,"the goals' table holds every unit the map lists");
 void SyncMapCommandGoals(const MapCommandGoal* list,unsigned count) noexcept {
     if(!context.ready || !context.host)return;
-    unsigned char ids[command_net::Session::kGoalUnits][32]{};unsigned published=0;
-    for(unsigned i=0;i<count && published<command_net::Session::kGoalUnits;++i) {
+    static unsigned char ids[mapcmd::kMaxFormationUnits][32];
+    unsigned listed=0,unmatched=0,refused=0;
+    for(unsigned i=0;i<count;++i) {
         if(!list[i].kind || list[i].kind>command_net::kGoalKinds)continue;
-        if(!Id(ObjRef{list[i].obj,list[i].ctrl},ids[published],true))continue;   // no native identity: nothing a client can match
-        command_net::Goal g;g.kind=list[i].kind;g.drives=list[i].drives;std::memcpy(g.at,list[i].at,12);
-        commands.PublishGoal(ids[published],g);
-        ++published;
+        if(listed>=mapcmd::kMaxFormationUnits){++refused;continue;}
+        if(!Id(ObjRef{list[i].obj,list[i].ctrl},ids[listed],true)){++unmatched;continue;}   // no native identity: nothing a client can match
+        ++listed;
     }
+    // The gone cleared first (their slots free for the new), then each one now published.
     unsigned char out[command_net::Session::kGoalUnits][32];
     const unsigned n=commands.PublishedGoals(out,command_net::Session::kGoalUnits);
     for(unsigned i=0;i<n;++i) {
         bool now=false;
-        for(unsigned k=0;k<published && !now;++k)now=!std::memcmp(out[i],ids[k],32);
+        for(unsigned k=0;k<listed && !now;++k)now=!std::memcmp(out[i],ids[k],32);
         if(!now)commands.PublishGoal(out[i],command_net::Goal{});   // its goal gone (or its unit): cleared on every map
+    }
+    for(unsigned i=0,k=0;i<count && k<listed;++i) {
+        if(!list[i].kind || list[i].kind>command_net::kGoalKinds)continue;
+        unsigned char id[32];
+        if(!Id(ObjRef{list[i].obj,list[i].ctrl},id,true))continue;
+        command_net::Goal g;g.kind=list[i].kind;g.drives=list[i].drives;std::memcpy(g.at,list[i].at,12);
+        if(!commands.PublishGoal(id,g))++refused;
+        ++k;
+    }
+    static ULONGLONG saidAt=0;
+    const ULONGLONG ms=GetTickCount64();
+    if((refused || unmatched) && (!saidAt || ms-saidAt>=10000)) {
+        saidAt=ms;
+        Log("COMMAND NET goals: %u of %u not published (%u refused by the table, %u with no network identity)",
+            refused+unmatched,count,refused,unmatched);
     }
 }
 bool ReadMapCommandGoal(const ObjRef& unit,std::uint8_t* kind,bool* drives,float* at) noexcept {

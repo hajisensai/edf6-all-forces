@@ -383,6 +383,23 @@ void GoalMessages() {
     unsigned char out[4][32];Check(r.nodes[0]->session->PublishedGoals(out,4)==1,"the host lists what is out");
     r.nodes[0]->session->PublishGoal(unit,command_net::Goal{});r.Pump();
     Check(!r.nodes[1]->session->GoalOf(unit,&got) && !r.nodes[0]->session->PublishedGoals(out,4),"cleared on both sides");
+    // The table full (review 2026-12-14): one more is refused out loud (false, the caller logs it), never dropped silently;
+    // a clearing frees its slot for it; a clearing of one never published is done.
+    {
+        Room full(1);
+        unsigned char ids[Session::kGoalUnits+1][32]{};
+        bool all=true;
+        for(unsigned i=0;i<=Session::kGoalUnits;++i){ids[i][0]=static_cast<unsigned char>(1+i%200);ids[i][1]=static_cast<unsigned char>(1+i/200);}
+        for(unsigned i=0;i<Session::kGoalUnits;++i)all=full.nodes[0]->session->PublishGoal(ids[i],g) && all;
+        Check(all,"every unit up to the table's size published");
+        Check(!full.nodes[0]->session->PublishGoal(ids[Session::kGoalUnits],g),"one past it: refused (false), not silently dropped");
+        Check(full.nodes[0]->session->PublishGoal(ids[0],command_net::Goal{}),"a clearing taken");
+        Check(full.nodes[0]->session->PublishGoal(ids[Session::kGoalUnits],g),"its slot freed: the refused one published");
+        Check(full.nodes[0]->session->PublishGoal(ids[0],command_net::Goal{}),"a clearing of one not out: done");
+        unsigned char listed[Session::kGoalUnits][32];
+        Check(full.nodes[0]->session->PublishedGoals(listed,Session::kGoalUnits)==Session::kGoalUnits,"the table full again, the new one in it");
+    }
+    Check(!r.nodes[1]->session->PublishGoal(unit,g),"a client's publish: refused");
     r.nodes[0]->session->PublishGoal(unit,g);r.Pump();
     ++r.epoch;r.Step();
     Check(!r.nodes[1]->session->GoalOf(unit,&got),"a new mission forgets them");
