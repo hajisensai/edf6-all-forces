@@ -35,6 +35,7 @@ import hkcms_build  # noqa: F401  (hkfile's builder types come with it)
 import hkfile
 import hkheightfield
 import map_clone
+import map_resources
 import map_underlay
 import sgo
 
@@ -210,7 +211,6 @@ def add_records(mac: bytes) -> bytes:
         raise ValueError(f'{MAP_FILE}: ' + '; '.join(problems[:5]))
     marc = bigmap.Marc.parse(out)
     marc.put('map.mapb', map_clone.clone_mapb(marc.get('map.mapb'), {n + k: model_name(k) + '.fmep' for k in range(POOL)}))
-    marc.put('externals.sgo', with_resources(marc.get('externals.sgo'), [model_name(k) + '.fmb' for k in range(POOL)]))
     out = marc.build()
     out = sink_stock(out, n)
     problems = bigmap.verify(out)
@@ -219,39 +219,11 @@ def add_records(mac: bytes) -> bytes:
     return out
 
 
-EXTERNALS_VERSION = 258     # externals.sgo's SGO version, in every stock map (sk_map.SGO_VERSION)
-
-
-def with_resources(externals: bytes, names: list[str]) -> bytes:
-    """The MAC's externals.sgo with `names` added to its `resource` list. The map loader loads every FMB this list names
-    before the records; a record's def `<stem>.fmep` finds its `<stem>.fmb` there (0x1169B0 at 0x117084, 0x18F720) and
-    otherwise among the MAC's own members (0x1198D0), and dereferences what that returns unchecked (0x1170B7): an FMB
-    named by neither crashes the load (docs/streamworld-re.md 11.3)."""
-    ext = sgo.load(data=externals)
-    have = list(ext['resource'])
-    return sgo.write_depth_first(EXTERNALS_VERSION, {**ext, 'resource': have + [n for n in names if n not in have]})
-
-
-def unresolved_fmeps(mac: bytes) -> list[str]:
-    """Every `.fmep` def of the MAC whose FMB neither externals.sgo names nor the MAC holds (each crashes the map load at
-    EDF.dll+0x1170B7; empty = fine)."""
-    marc = bigmap.Marc.parse(mac)
-    mb = bigmap.MapB(marc.get('map.mapb'))
-    ext = sgo.load(data=marc.get('externals.sgo')) if 'externals.sgo' in [n for n, _ in marc.files] else {'resource': []}
-    named = {r.lower() for r in ext['resource']} | {n.lower() for n, _ in marc.files}
-    out = []
-    for k in range(mb.def_n):
-        d = mb.def_name(k)
-        if d.lower().endswith('.fmep') and d[:-len('.fmep')].lower() + '.fmb' not in named:
-            out.append(d)
-    return out
-
-
-def collision_key(body_name: str) -> str:
-    """The key the map's collision load files a MAD body under (0x190770 -> 0x18C5E0, per cinfo of every system): the
-    name up to its first '.' (the whole name when it has none) and '.hkt'; a model's bodies share it (its group: one
-    body when the group has one cinfo, one compound body of them all otherwise, 0x13F400)."""
-    return body_name.partition('.')[0] + '.hkt'
+# The pool's FMBs reach externals.sgo the way every MAC's do: bigmap.Marc.build completes it from the records
+# (map_resources.completed; an FMB named by neither it nor a member crashes the load at 0x1170B7, docs/streamworld-re.md
+# 11.3 / 11.6).
+collision_key = map_resources.collision_key
+collision_groups = map_resources.collision_groups
 
 
 def fmex_key(def_name: str) -> str:
@@ -260,14 +232,6 @@ def fmex_key(def_name: str) -> str:
     group under it: no body, which the game takes (0x152E9E)."""
     stem, dot, _ = def_name.rpartition('.')
     return (stem if dot else def_name) + '.hkt'
-
-
-def collision_groups(mad: bytes) -> dict[str, list[hkfile.Body]]:
-    """The MAD's bodies by `collision_key`, in file order."""
-    out: dict[str, list[hkfile.Body]] = {}
-    for b in hkfile.Physics(hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))).bodies():
-        out.setdefault(collision_key(b.name), []).append(b)
-    return out
 
 
 def sink_stock(mac: bytes, n: int) -> bytes:
@@ -382,8 +346,8 @@ def problems(files: dict[str, bytes]) -> list[str]:
         out.append('STREAM differs from the pool as defined here')
     # MAC: every .fmep def's FMB loaded with the map; one record per slot at its parking spot, by its own def
     mac = files[MAP_FILE]
-    out += [f'{d}: its FMB is neither in externals.sgo nor in the MAC (the map load crashes at EDF.dll+0x1170B7)'
-            for d in unresolved_fmeps(mac)]
+    out += [f'{n.def_name}: {n.name} ({n.rule}) not in the {n.where}'
+            for n in map_resources.unresolved_resources(mac, mad=files.get(COLLISION_FILE))]
     mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
     placed: dict[str, tuple[float, float, float]] = {}
     for i in range(mb.rec_n):
