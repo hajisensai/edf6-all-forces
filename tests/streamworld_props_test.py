@@ -230,9 +230,9 @@ check(map_pack_index.fold('ktg_yy_TVTower.mdb') == 'ktg_yy_tvtower.mdb' and
 
 # --- the real buildings' table (tools/worldmap_buildings.py) as props ---
 donor_t = template('donor', ['dn_main'], 'dn_gr', hull=())
-site = {'format': bld.FORMAT, 'block_m': 1024.0, 'packs': ['P'],
+site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs': ['P'],
         'models': {f'bm_{i}': {'pack': 'P', 'mdb': f'bm_{i}.mdb', 'lod': f'bm_{i}_lod.mdb', 'hkt': f'bm_{i}.hkt',
-                               'size': [10.0 + i, 20.0, 8.0]} for i in range(3)},
+                               'hk_mdb': f'bm_{i}_hk.mdb', 'hk_hkt': f'bm_{i}_hk.hkt', 'size': [10.0 + i, 20.0, 8.0]} for i in range(3)},
         'blocks': [{'cx': 0, 'cz': -1, 'objects': [
             {'id': '00000000000000a1', 'model': 'bm_0', 'pos': [10.0, 5.0, -20.0], 'yaw_deg': 90.0, 'durability': 500.0},
             {'id': 'ffffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'durability': 600.0},
@@ -244,7 +244,8 @@ bts, bps, bfs = bld.convert(site, donor_t)
 check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
 check(all(t.entry_names == ('', '', '') and len(t.parts) == 1 and t.sgo == donor_t.sgo and t.record == donor_t.record
           for t in bts), 'no _gr, one part, the donor\'s SGO and record')
-check(swp.resources(bts[0]) == {'mb': ['bm_0.mdb', 'bm_0_lod.mdb'], 'hkt': ['bm_0.hkt']}, 'the part names the model, LOD, key')
+check(swp.resources(bts[0]) == {'mb': ['bm_0.mdb', 'bm_0_lod.mdb', 'bm_0_hk.mdb'], 'hkt': ['bm_0.hkt', 'bm_0_hk.hkt']},
+      'the part names the model, LOD, key and the _hk debris pair')
 check(bts[1].hull[2] == (5.5, 0.0, 4.0) and bts[1].hull[4][1] == 20.0, 'the hull the size box round the origin')
 check([p.id for p in bps] == [0xa1, 0xffffffff00000002, 0xa3, 0xa4, 0xb1], 'ids the hex')
 check(abs(bps[0].yaw - math.pi / 2) < 1e-9 and abs(bps[1].yaw - math.pi / 2) < 1e-9 and abs(abs(bps[2].yaw) - math.pi) < 1e-9

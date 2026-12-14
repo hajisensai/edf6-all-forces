@@ -342,6 +342,10 @@ class Packs(unittest.TestCase):
     def test_table(self) -> None:
         t = self.res.table
         self.assertEqual((t['format'], t['version']), (bg.FORMAT, bg.VERSION))
+        import streamworld_props_buildings as bld
+        self.assertEqual((bld.FORMAT, bld.VERSION), (bg.FORMAT, bg.VERSION), 'the props converter reads this table')
+        m = t['models'][t['blocks'][0]['objects'][0]['model']]
+        self.assertEqual(m['hk_mdb'], m['mdb'][:-4] + '_hk.mdb')
         objs = [o for b in t['blocks'] for o in b['objects']]
         self.assertEqual(len(objs), 3)
         self.assertEqual(len({o['id'] for o in objs}), 3)
@@ -515,6 +519,63 @@ class Shots(unittest.TestCase):
             got = bs.missing(surveys, shots, [('a_0', 0.0), ('b_1', 30.0)])
         self.assertEqual(got, ['damaged slot 0 (a_0@0): no photo logged',
                                'built slot 1 (b_1@30): the shot line is b_1@-30'])
+
+
+class Debris(unittest.TestCase):
+    """The prefractured `_hk` pieces (pylib/building_hk.py)."""
+
+    def test_clip_shares_the_crossing(self) -> None:
+        import building_hk as bh
+        # two triangles sharing the diagonal, cut at x = 0.5: each half one region bounded by 5 edges (the cut side
+        # split where the diagonal meets it), nothing along the diagonal
+        tris = np.array([[[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 1], [0, 1]]], np.float64)
+        cells = bh.cell_polys(tris, np.array([0.0, 0.5, 1.0]), np.array([0.0, 1.0]))
+        self.assertEqual(sorted(cells), [(0, 0), (1, 0)])
+        for polys in cells.values():
+            self.assertAlmostEqual(sum(bh._area(q) for q in polys), 0.5)
+            self.assertEqual(len(bh.boundary(polys)), 5)
+
+    def test_pieces_fill_the_building(self) -> None:
+        import building_hk as bh
+        import mapo_hk
+        for fp in bg.sample_footprints():
+            s = bg.place(fp, 'eu', None).shape
+            d = bh.pieces(s, 'x_0000')
+            n = len(d.bones)
+            self.assertTrue(1 <= n <= bh.MOST_PIECES, n)
+            self.assertLessEqual(n, d.cells[0] * d.cells[1] * d.slabs)      # an L leaves cells empty
+            self.assertEqual(n % d.slabs, 0)
+            self.assertEqual((len(d.bodies), len(d.mapo[1])), (n, n))
+            up = [pt for pt in d.parts if pt.tex == s.roof_tex][0]
+            area = 0.0
+            for t in up.tris:
+                a, b, c = up.pos[t].astype(np.float64)
+                area += 0.5 * float(np.cross(b - a, c - a)[1])
+            self.assertAlmostEqual(area, s.area(), delta=1e-3 * s.area())       # the top slab's tops: the footprint
+            pos = np.concatenate([pt.pos for pt in d.parts])
+            lo, hi = s.outer().min(0), s.outer().max(0)
+            self.assertGreaterEqual(pos[:, 1].min(), -1e-4)
+            self.assertLessEqual(pos[:, 1].max(), s.height + 1e-4)
+            self.assertTrue(np.all(pos[:, 0] >= lo[0] - 1e-4) and np.all(pos[:, 0] <= hi[0] + 1e-4))
+            bone = np.concatenate([pt.bone for pt in d.parts])
+            self.assertEqual(set(bone.tolist()), set(range(1, n + 1)))
+            for k, body in enumerate(d.bodies):
+                p = pos[bone == k + 1]
+                box = (p.min(0) + p.max(0)) / 2
+                self.assertTrue(np.allclose(body.position, box, atol=1e-4), (k, body.position, box))
+                self.assertEqual(body.name, f'x_0000_hk.x_0000_hk_col|{d.bones[k]}')
+                pts = np.frombuffer(d.mapo[1][k][2], np.float16).reshape(-1, 4)[:, :3].astype(np.float64)
+                self.assertTrue(np.allclose(pts.max(0), (p.max(0) - p.min(0)) / 2, atol=0.02))
+            self.assertEqual(d.mapo[0], 'x_0000_hk.hkt')
+            self.assertEqual(mapo_hk.read(mapo_hk.write([d.mapo]))[0][0], 'x_0000_hk.hkt')
+
+    def test_tall_building_stays_in_budget(self) -> None:
+        import building_hk as bh
+        ring = np.array([[0, 0], [60, 0], [60, 40], [0, 40]], np.float64)
+        fp = bf.normalise(bf.Footprint('osm:w9', ring, [], 120.0, 'flat', 0.0, 38, 'office', None, 'osm'), bf.Stats())
+        d = bh.pieces(bg.place(fp, 'eu', None).shape, 'x_0001')
+        self.assertLessEqual(len(d.bones), bh.MOST_PIECES)
+        self.assertGreater(d.slabs, 1)
 
 
 class MapoHk(unittest.TestCase):

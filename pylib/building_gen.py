@@ -6,7 +6,8 @@ A footprint (pylib/building_footprints.py: rings in the site frame, heights, roo
     one storey), as map_build writes X-Morph's static models (one kind-2 bone, one object, a mesh per material);
     a LOD (`<stem>_lod.mdb`: the outer ring at 1 m, no skirt, no holes, one facade and one roof material);
     a collision body `<stem>.<stem>` (hknpCompressedMeshShape of the main mesh, hkcms_build, like the stock buildings'
-    main bodies). No `_hk` debris (v1: docs/streamworld-buildings.md "破坏");
+    main bodies); the `_hk` debris (pylib/building_hk.py: storey slabs x cells, a `<stem>_hk.mdb` bone, a convex body
+    of `<stem>_hk.hkt` and a map.mapo +0x58 child per piece);
   * a PLACEMENT: the model's origin at the footprint's minimum-area-rectangle centre, on the highest ground under the
     footprint, turned about +Y.
 Footprints of the same shape (rings quantised in their own rectangle frame, height, roof, style, tint, skirt) share a
@@ -34,16 +35,18 @@ import numpy as np
 import bigmap
 import building_far
 import building_footprints as bf
+import building_hk
 import hkcms_build
 import map_build
 import map_pack_index
 import map_resources
+import mapo_hk
 import mdb
 import texfile
 import texfile_accel
 
 FORMAT = 'EDF6 building objects'
-VERSION = 1
+VERSION = 2                       # 2: the models' `_hk` debris pair (tools/streamworld_props_buildings.py)
 DATA_VERSION = 1                  # in every stable id: bump when the same input would place different objects
 BLOCK = 1024.0                    # the stream block (pylib/streamworld.py BLOCK)
 QUANT = 0.25                      # m: ring vertices in their rectangle frame
@@ -676,6 +679,7 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
     add_texture(files.rmo, texfile.solid_dxt1(map_build.FLAT_RMO, 16))
     meshes: list[tuple[str, list[SimpleNamespace]]] = []       # (mdb name, parts)
     bodies = []
+    debris: list[building_hk.Debris] = []
     tris = 0
     if far is None:
         for s, stem in stems.items():
@@ -683,11 +687,12 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
             tris += sum(len(pt.tris) for pt in parts)
             meshes += [(stem, parts), (f'{stem}_lod', model_parts(s, lod=True))]
             bodies.append(hkcms_build.Body(f'{stem}.{stem}', collision_triangles(parts)))
+            debris.append(building_hk.pieces(s, stem))
     else:                                                      # far low models (building_far): no collision
         for stem, parts in far.items():
             tris += sum(len(pt.tris) for pt in parts)
             meshes.append((stem, parts))
-    used = sorted({pt.tex for _, parts in meshes for pt in parts})
+    used = sorted({pt.tex for _, parts in meshes for pt in parts} | {pt.tex for d in debris for pt in d.parts})
     scene = SimpleNamespace(textures={t: SimpleNamespace(name=f'{prefix}_{t}', mode='opaque') for t in used})
     for t in used:
         add_texture(files.albedo(f'{prefix}_{t}'), texture_dds(t))
@@ -695,11 +700,17 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
         data = map_build.model_mdb(SimpleNamespace(name=nm, parts=parts), scene, files)
         resident += len(data)
         mdb.insert_member(rab, mdb.RabFile(f'{nm}.mdb', 1, 0, mdb.cmpl_compress(data)))
+    for d in debris:
+        data = building_hk.debris_mdb(d, scene, files)
+        resident += len(data)
+        mdb.insert_member(rab, mdb.RabFile(f'{d.name}.mdb', 1, 0, mdb.cmpl_compress(data)))
     rab_bytes = mdb.rab_write(rab)
     donor = bigmap.Marc.parse(donor_mad).get('collision.hkt')
-    mad = hkcms_build.write_mad(hkcms_build.build_collision(donor, prefix, None, 0.0, 0.0, 1.0, bodies))
+    mad = hkcms_build.write_mad(hkcms_build.build_collision(donor, prefix, None, 0.0, 0.0, 1.0, bodies,
+                                                            pieces=[b for d in debris for b in d.bodies]))
     resident += len(mad)
-    mac = bigmap.Marc(5, [('map.mapo', empty_mapo())]).build()
+    mapo = mapo_hk.write([d.mapo for d in debris]) if debris else empty_mapo()
+    mac = bigmap.Marc(5, [('map.mapo', mapo)]).build()
     out = {f'{name}.MAC': mac, f'{name}.RAB': rab_bytes, f'{name}.MAD': mad,
            f'{name}.IDX': map_pack_index.write(map_pack_index.entries(mac, rab_bytes, mad))}
     what = f'{len(placed)} objects, {len(stems)} models' if far is None else f'{len(far)} far models'
@@ -786,6 +797,7 @@ class Generator:
             for stem, s in pk.models.items():
                 o, lo, hi = s.outer(), s.outer().min(0), s.outer().max(0)
                 models[stem] = {'pack': pk.name, 'mdb': f'{stem}.mdb', 'lod': f'{stem}_lod.mdb', 'hkt': f'{stem}.hkt',
+                                'hk_mdb': f'{stem}_hk.mdb', 'hk_hkt': f'{stem}_hk.hkt',
                                 'size': [round(float(hi[0] - lo[0]), 2), round(s.height + s.roof_height, 2),
                                          round(float(hi[1] - lo[1]), 2)], 'vertices': len(o), 'roof': s.roof,
                                 'style': s.style}
@@ -906,6 +918,7 @@ def validate(res: Result) -> list[str]:
     owner: dict[tuple[str, str], str] = {}
     rab_names: set[str] = set()
     groups: dict = {}
+    debris: dict[str, mdb.Mdb] = {}
     for p in res.packs:
         for kind, nm in map_pack_index.read(p.files[f'{p.name}.IDX']):
             if (kind, nm) in owner:
@@ -916,7 +929,10 @@ def validate(res: Result) -> list[str]:
         g = map_resources.collision_groups(p.files[f'{p.name}.MAD'])
         groups.update(g)
         for f in rab.files:
-            if f.name.endswith('.mdb'):
+            if f.name.endswith('_hk.mdb'):
+                m = mdb.mdb_read(mdb.cmpl_decompress(f.data))
+                debris[f'{p.name}/{f.name[:-4]}'] = m
+            elif f.name.endswith('.mdb'):
                 m = mdb.mdb_read(mdb.cmpl_decompress(f.data))
                 if len(m.bones) != 1 or len(m.objects) != 1 or not m.objects[0].meshes:
                     problems.append(f'{p.name}/{f.name}: {len(m.bones)} bones, {len(m.objects)} objects')
@@ -925,16 +941,26 @@ def validate(res: Result) -> list[str]:
                     problems.append(f'{p.name}/{f.name}: textures not in its own RAB: {sorted(tex)}')
         tf = hkfile.read(bigmap.Marc.parse(p.files[f'{p.name}.MAD']).get('collision.hkt'))
         for b in hkfile.Physics(tf).bodies():
-            # hkcms_build: a compressed mesh, or a compound of them when the mesh needs more than one section
-            if b.shape is None or b.shape.type.name not in ('hknpCompressedMeshShape', 'hknpCompoundShape'):
+            # hkcms_build: a compressed mesh, or a compound of them when the mesh needs more than one section; the
+            # debris pieces (building_hk) convex
+            want = ('hknpConvexShape',) if '_hk.' in b.name else ('hknpCompressedMeshShape', 'hknpCompoundShape')
+            if b.shape is None or b.shape.type.name not in want:
                 problems.append(f'{p.name}: body {b.name} shape {b.shape.type.name if b.shape else None}')
+        mapo = dict((n, [c[0] for c in kids]) for n, kids in
+                    mapo_hk.read(bigmap.Marc.parse(p.files[f'{p.name}.MAC']).get('map.mapo')))
+        for key, m in debris.items():
+            if not key.startswith(f'{p.name}/'):
+                continue
+            hkt = f'{key.split("/", 1)[1]}.hkt'
+            problems += building_hk.problems(key, m, g.get(hkt, []), mapo.get(hkt))
     stems = [o['model'] for blk in res.table['blocks'] for o in blk['objects']]
     pack_of = {o['model']: o['pack'] for blk in res.table['blocks'] for o in blk['objects']}
     uniq = sorted(set(stems))
     for n in map_resources.unresolved_resources(check_mac(uniq), rab_names, groups):
         problems.append(f'unresolved {n.rule} {n.name}')
     for s in uniq:
-        for kind, nm in (('mb', f'{s}.mdb'), ('mb', f'{s}_lod.mdb'), ('hkt', f'{s}.hkt')):
+        for kind, nm in (('mb', f'{s}.mdb'), ('mb', f'{s}_lod.mdb'), ('hkt', f'{s}.hkt'), ('mb', f'{s}_hk.mdb'),
+                         ('hkt', f'{s}_hk.hkt')):
             got = owner.get((kind, nm))
             if got != pack_of[s]:
                 problems.append(f'{kind} {nm}: index says {got}, the object table {pack_of[s]}')
@@ -956,7 +982,7 @@ def _validate_far(res: Result, owner: dict[tuple[str, str], str]) -> list[str]:
         if m is None or g['model'] in building_stems:
             problems.append(f'far {g["id"]}: model {g["model"]} missing or a building\'s')
             continue
-        if m['lod'] or m['hkt'] or owner.get(('mb', m['mdb'])) != m['pack']:
+        if m['lod'] or m['hkt'] or m.get('hk_mdb') or m.get('hk_hkt') or owner.get(('mb', m['mdb'])) != m['pack']:
             problems.append(f'far {g["id"]}: model row {m}')
         if not 0 < len(g['members']) <= building_far.FAR_MOST:
             problems.append(f'far {g["id"]}: {len(g["members"])} members')
