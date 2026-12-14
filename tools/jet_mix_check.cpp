@@ -103,6 +103,10 @@ int main() {
         Check(in[2] && in[4] && !in[0] && !in[3] && !in[1],"rank within 8 voices: the loudest that fit (4 + 3), none past it");
         jetmix::Rank(loud,was,need,5,0,9,engine::kOpenGain,order,in);   // 4 + 3 + 2
         Check(in[2] && in[4] && in[0] && !in[1],"rank within 9 voices: one more");
+        jetmix::Rank(loud,was,need,5,4,11,engine::kOpenGain,order,in);
+        Check(in[0] && in[1] && in[2] && !in[3] && in[4],"exact fit counts only audible voices");
+        jetmix::Rank(loud,was,need,5,3,11,engine::kOpenGain,order,in);
+        Check(in[0] && !in[1] && in[2] && !in[3] && in[4],"a binding jet cap still needs ranking");
         const int big[3]={5,1,1};
         const float l3[3]={0.3f,0.2f,0.1f};
         bool w3[3]{},r3[3]{};int o3[3];

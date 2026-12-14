@@ -308,11 +308,56 @@ fconsts = {m[0]: int(m[1], 0) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+|\d+
 farrays = {name: bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})', body))
            for name, body in re.findall(r'\b(k\w+)\[\]=\{([^}]*)\}', flip)}
 create, present = fconsts['kCreateCall'], fconsts['kPresentFlags']
+colour = fconsts['kColourCall']
+check(img[colour:colour+6] == farrays['kColourSig'] and img[colour-9:colour] == farrays['kColourArgs'],
+      'GetBuffer(0) colour target call and arguments')
+iid = rip(colour-9, 7)
+check(img[iid:iid+16] == bytes.fromhex('f2aa156f08d2894e9ab4489535d34f9c'), 'GetBuffer requests ID3D11Texture2D')
+check(img[colour+6:colour+8] == bytes.fromhex('85c0') and img[0x1120F3C:0x1120F3F] == bytes.fromhex('ff5048'),
+      'engine checks GetBuffer and creates a render target view')
 check(img[create:create + 6] == farrays['kCreateSig'], 'kCreateCall: mov rax,[rcx]; call [rax+50h] (IDXGIFactory::CreateSwapChain)')
 check(img[create - 14:create - 9] == b'\x4c\x8d\x44\x24\x30', 'kCreateCall: r8 = the description on the stack')
 check(sorted(direct_callers(0x111B220)) == [0x111B77B, 0x111C8EC], 'the swap chain is built only by its two callers')
 check(img[present:present + 6] == farrays['kPresentSig'], 'kPresentFlags: mov rax,[rcx]; xor r8d,r8d')
 check(img[present + 0xF:present + 0x12] == b'\xff\x50\x40', 'kPresentFlags: IDXGISwapChain::Present follows')
+# The renderer's EFS structured inputs. Verify all three draws separately,
+# including the ring path not guaranteed to occur in a given mission.
+pool = open(os.path.join(ROOT, 'src', 'gpufx', 'gpufx_efs_pool.inc'), encoding='utf-8').read()
+for slot, draw, calls in (
+    (0x1A09DC0, 0x10DD1F0, (0x10DD422, 0x10DD447, 0x10DD4BB)),
+    (0x19DC0B0, 0x10DC020, (0x10DC252, 0x10DC277, 0x10DC2EB)),
+    (0x1A39DA0, 0x10DE520, (0x10DEA1E, 0x10DEA41, 0x10DEAA2)),
+):
+    check(struct.unpack_from('<Q', img, slot)[0] == base+draw, f'EFS draw {draw:X} vtable')
+    for call, stride in zip(calls, (64, 48, 16)):
+        check(f'0x{call:X}' in pool and img[call] == 0xe8 and rel_target(call, 5) == 0x1116820,
+              f'EFS {call:X} creates a structured buffer')
+        check(img[call-17:call-11] == bytes.fromhex('41b8') + struct.pack('<I', stride) and
+              img[call-11:call-8] == bytes.fromhex('488d15') and rip(call-11, 7) == 0x2136FF0,
+              f'EFS {call:X} stride and renderer')
+# Only the 32-byte stack temporary is reusable. Verify the whole
+# lifetime, including the distinct persistent 80-byte output.
+digest = 2166136261
+for byte in img[0x16AE40:0x16B369]:
+    digest = ((digest ^ byte) * 16777619) & 0xffffffff
+check(digest == 0x86130D0C and f'0x{digest:X}u' in pool, 'compute input lifetime signature')
+for site, dest in ((0x16C9B1, 0x16AE40), (0x16AF29, 0x1116820), (0x16AF67, 0x1116820), (0x16B340, 0x11167E0)):
+    check(img[site] == 0xe8 and rel_target(site, 5) == dest, f'compute input call {site:X}')
+check('0x16AF29' in pool and '0x16C9B1' in pool and '0x16AF67' not in pool and
+      img[0x16AF18:0x16AF1E] == bytes.fromhex('41b820000000') and rip(0x16AF1E, 7) == 0x2136FF0 and
+      img[0x16AF25:0x16AF29] == bytes.fromhex('488d4def'), 'compute stack input, stride and renderer')
+for site, offset in ((0x16B1B1, 0x218), (0x16B1D0, 0x148), (0x16B30A, 0x218)):
+    check(img[site:site+6] == bytes.fromhex('ff90') + struct.pack('<I', offset), f'compute bind/dispatch/clear {site:X}')
+for rva, pattern in (
+    (0x11168DA, 'c7400801000000c7400c01000000'),  # reference counts
+    (0x11168F2, '48895810'),                       # shared object in control block
+    (0x1116953, '488b47084885c0740848894720'),       # wrapper alias
+    (0x113F5A2, '49891e'), (0x113F640, '49895f08'), # buffer and SRV
+    (0x15E657, 'f0ff4108'),                        # bind retains the control block
+    (0x11167E0, '488d05f92d6500488901e931990400'), # wrapper destructor
+):
+    check(img[rva:rva+len(pattern)//2] == bytes.fromhex(pattern), f'EFS lifetime layout {rva:X}')
+
 # The volume smoothing (rcx = the sound, xmm1 = dt) and the load meter's store, both guarded to frames with ticks.
 vol = consts['kVolumeCall']
 check(img[vol] == 0xE8 and rel_target(vol, 5) == consts['kVolume'] and img[vol - 12:vol - 7] == bytes.fromhex('f3410f100e'),

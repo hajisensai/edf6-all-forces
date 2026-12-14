@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <cstdint>
 
+namespace enemypoints { struct FlightFilter; }
 namespace crew {
 enum class SortiePass : std::uint8_t;   // jet.h (sortie_pass.inc)
 bool IsHelicopter(const void* vehicle) noexcept;
@@ -76,6 +77,7 @@ enum class Sea { unknown, land, water };
 Sea SeaAt(float x,float z,float* surface) noexcept;
 // Every enemy lock point of `vehicle`'s side.
 using EnemyVisitor=void(*)(void* ctx,const void* object,const float* aim);
+bool VisitFlightEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx,const enemypoints::FlightFilter& filter) noexcept;
 bool VisitEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx) noexcept;
 bool VisitEnemiesOf(std::int32_t team,EnemyVisitor visit,void* ctx) noexcept;   // the enemies of a side
 // The enemy of `vehicle`'s side nearest `from` (npc::Dist to its lock point) within `reach` that `usable(ctx, object)`

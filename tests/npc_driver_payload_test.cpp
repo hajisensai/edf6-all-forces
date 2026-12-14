@@ -65,6 +65,22 @@ int main() {
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2200000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
     if(!image)return 2;
+    // Same low twelve bits, equal seat. All 64 vehicles used to evict
+    // each other, and a recycled vehicle pointer accepted an old target.
+    for(unsigned i=1;i<=64;++i) {
+        auto* v=image+0x100000+i*4096;
+        Put<void*>(v,kSelfCtrl,v);
+        auto& slot=GunnerSlotFor(v,1);
+        slot.vehicle=ObjRef::Of(v);slot.seat=1;slot.step=i;
+    }
+    for(unsigned i=1;i<=64;++i) {
+        auto* v=image+0x100000+i*4096;
+        auto& slot=GunnerSlotFor(v,1);
+        Expect(slot.vehicle.Is(v) && slot.step==i,"separate page-aligned vehicles retain their own pick");
+        Put<void*>(v,kSelfCtrl,image);
+        Expect(!slot.vehicle.Is(v),"a replaced vehicle must repick before using the cached target");
+    }
+    ResetGunnerInputs();
     Expect(!InstallDriverPayload(),"unknown original callsites refuse patching");
     std::memcpy(image+kSeatFire,kSeatFireSig,sizeof(kSeatFireSig));
     // SeatFire signature includes pushes rbp/rsi/rdi/r12/r13/r14. Match all six.

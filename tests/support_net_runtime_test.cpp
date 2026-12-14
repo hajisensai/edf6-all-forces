@@ -4,6 +4,7 @@
 #include "../src/edf_layout.h"
 #include "../src/coop_extension_api.h"
 #include "../src/support_protocol.h"
+#include "../src/fortress_aa_logic.h"
 #include <deque>
 #include <cstring>
 #include <cstdio>
@@ -144,6 +145,12 @@ bool ReceiveCombinedArms(std::uint32_t,const char*,const void*,std::size_t,std::
 plugin_net::Channel CombinedArmsNetChannel() noexcept {
     plugin_net::Channel c;c.name="combined_arms";c.magic=0x41434641u;c.version=1;
     c.minSize=11;c.maxSize=1024;c.receive=&ReceiveCombinedArms;return c;
+}
+plugin_net::Channel FortressAAChannel() noexcept {
+    plugin_net::Channel c{};c.name="fortress AA";c.magic=fortaa::kMagic;c.version=fortaa::kVersion;
+    c.minSize=12;c.receive=&ReceiveCombinedArms;
+    c.takesState=[](const void*,std::size_t) noexcept {return true;};
+    return c;
 }
 plugin_net::Channel disc::Channel() noexcept {
     plugin_net::Channel c;c.name="Fushi CD";c.magic=0x44434641u;c.version=1;

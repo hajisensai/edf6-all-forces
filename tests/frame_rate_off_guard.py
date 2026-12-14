@@ -72,7 +72,10 @@ check(not re.search(r'(?im)^\s*;?\s*FrameRateFlip\s*=', ini), 'the shipped ini h
 check(re.search(r'\bbool frameRateFlip=false;', read('src', 'config.h')), 'Config::frameRateFlip defaults to off')
 check(re.search(r'InstallSwapFlip\(c\.frameRateFlip\)', body), 'InstallFrameRate passes the developer switch to InstallSwapFlip')
 sf = code(read('src', 'swap_flip.cpp'))
-check(re.search(r'if\(!flipModel\)return true;\s*return callTo\(kCreateCall', sf), 'the creation hook only with flipModel, after the Present')
+install = sf.split('bool InstallSwapFlip(bool flipModel)', 1)[1]
+off = install.index('if(!flipModel)return true;')
+check(install.index('if(!InstallPresent())return false;') < off < install.index('callTo(kColourCall') <
+      install.index('callTo(kCreateCall'), 'both colour and creation hooks only with flipModel, after the Present')
 check(callers['framerateview::Install()'] == ['frame_rate.cpp'], f"framerateview::Install only from frame_rate.cpp: {callers['framerateview::Install()']}")
 # Stage 4 (frame_rate_objects.cpp): installed from framerateview::Install only (after its hooks are in, so with the
 # frame gate), and every entry point does nothing before it.

@@ -60,6 +60,31 @@ def rel_target(at: int, length: int) -> int:
     return at + length + struct.unpack_from('<i', img, at + length - 4)[0]
 
 
+def numbers(name):
+    text = re.search(r'\b' + name + r'\[\]=\{([^}]+)\}', src)[1]
+    return [int(s, 0) for s in text.split(',')]
+
+
+# Exact world scopes, not a global change to ID3D11DeviceContext.
+sites = numbers('kFlushSites')
+command = consts['kCommander']
+check(struct.unpack_from('<Q', img, consts['kCommanderSlot'])[0] == base+command, 'world commander slot')
+check(img[command:command+3] == bytes.fromhex('83fa09'), 'commander command in edx')
+check(struct.unpack_from('<10I', img, consts['kCommandTable']) == tuple(numbers('kCommands')), 'command jump table')
+flush = bytes(numbers('kFlushCall'))
+check(flush == bytes.fromhex('498b4510488b4808488b01ff9078030000'), 'native immediate context slot 111')
+check(len(set(sites)) == 9 and all(img[r-11:r+6] == flush for r in sites), 'nine world Flush calls')
+check(sites[-1] == 0x11E4101 and rel_target(0x11E41F0, 5) == sites[-1]-11, 'command 5 shares the draw flush')
+check(img[0x11E41D6:0x11E41DC] == bytes.fromhex('ff90e0000000'), 'occlusion query End before flush')
+check(rel_target(0x11E4244, 5) == 0x1631790, 'query reads retained')
+check(img[0x1118AC0:0x1118ACE] == bytes.fromhex('488b4908488b0148ffa078030000'), 'frame-end Flush untouched')
+site = consts['kProcessSite']
+check(img[site-10:site+5] == bytes(numbers('kProcessCall')) and rel_target(site, 5) == consts['kProcess'],
+      'world visibility call')
+check(imports[rel_target(consts['kProcess'], 6)][1] == '?processVisibility@Camera@Umbra@@QEAAXPEAVCommander@2@@Z',
+      'Umbra camera processes one commander')
+
+
 for site, name in (('kPumpSleep', 'Pump'), ('kTickSleep', 'Tick')):
     rva = consts[site]
     sig, arg = arrays[f'k{name}Sig'], arrays[f'k{name}Arg']
@@ -179,4 +204,16 @@ for target, only in ((init, call), (0x12DAED0, 0x111B595)):
     check(hits == [only], f'{target:#x} is called only from {only:#x}: {[hex(h) for h in hits]}')
 check(re.search(r'RedirectCall\(image\+kDeviceInitCall,image\+kDeviceInit,reinterpret_cast<void\*>\(&DeviceInitHook\)', src),
       'DeviceInitHook is what kDeviceInitCall is redirected to')
+# Calls that replay a material's command list inside world views.
+material = open(os.path.join(ROOT, 'src', 'native_material.h'), encoding='utf-8').read()
+for site in (0x10FF59C, 0x10FF77C, 0x10FF8FE, 0x10FFA3D, 0x1154736, 0x1154B46, 0x115521E, 0x115579F, 0x1155A2D):
+    check(f'0x{site:X}' in src and img[site] == 0xe8 and rel_target(site, 5) == 0x1151330,
+          f'material dispatcher {site:X}')
+for slot, handler in ((0x1A3C838, 0x1145000), (0x1A3C850, 0x1145180)):
+    check(struct.unpack_from('<Q', img, slot)[0] == base+handler, f'binding handler {slot:X}')
+for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0x11452A0), (0x111F3E0, 0x111F56C)):
+    h = 2166136261
+    for byte in img[begin:end]:
+        h = ((h ^ byte)*16777619) & 0xffffffff
+    check(f'0x{h:X}' in material, f'material signature {begin:X}')
 print(f'frame pacing signatures: {checks} checks ok')

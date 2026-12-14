@@ -68,7 +68,8 @@ for path, lists, walks in (('src/heli.cpp', 2, 1), ('autoturret/src/plugin.cpp',
 plugin = (ROOT / 'autoturret/src/plugin.cpp').read_text(encoding='utf-8')
 check('enemypoints::Collect(head,nullptr,worldPoints,nodes)' in plugin, 'autoturret/src/plugin.cpp: the snapshot given the count')
 heli = (ROOT / 'src/heli.cpp').read_text(encoding='utf-8')
-check(heli.count('enemypoints::Walk(') == 1 and 'enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes);' in heli,
-      'src/heli.cpp: the shared walk given the registry count')
+check(heli.count('enemypoints::Walk(') == 1 and 'enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes,stop);' in heli,
+      'src/heli.cpp: the shared walk given the registry count and stop flag')
+check('enemypoints::Collect(head,relation,s.points,nodes);' in heli, 'src/heli.cpp: the snapshot given the registry count')
 
 print(f'lock_registry_native_audit: {checks} checks passed')

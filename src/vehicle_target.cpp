@@ -35,6 +35,7 @@
 #include "memory.h"
 #include "scene.h"
 #include "tactical.h"
+#include "vehicle_candidates.h"
 #include "weapon_mount.h"
 #include "edf/weapon.h"
 #include <algorithm>
@@ -71,8 +72,7 @@ using InReachFn=bool(__fastcall*)(void*,const float*);
 SearchFn nextSearch[kVt]{};
 bool ready=false;
 
-struct Candidate { const unsigned char* obj; float score; };
-struct Walk { const void* const* vtable; const unsigned char* self; float from[3]; bool weighted; int n; Candidate c[kMaxEnemies]; };
+struct Walk { const void* const* vtable; const unsigned char* self; float from[3]; bool weighted; tactic::VehicleCandidates<kMaxEnemies> candidates; };
 using VisitFn=void(__fastcall*)(void*,std::int32_t,Walk*);
 
 // The stock walk's per-object step (0x54A3B0): an active enemy (+0x39C none but bit 1), its score its distance from
@@ -85,9 +85,7 @@ void Consider(Walk& w,const unsigned char* o) noexcept {
     float score=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
     if(w.weighted)score*=At<float>(o,kObjWeight);
     if(!std::isfinite(score))return;
-    if(w.n<kMaxEnemies){w.c[w.n++]={o,score};return;}
-    Candidate* worst=std::max_element(w.c,w.c+w.n,[](const Candidate& a,const Candidate& b){return a.score<b.score;});
-    if(score<worst->score)*worst={o,score};
+    w.candidates.Consider(o,score);
 }
 void __fastcall WalkNone(Walk*) noexcept {}
 void __fastcall WalkStep(Walk* w,const unsigned char* object) noexcept {
@@ -170,7 +168,9 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
 // of rounds is not asked while another has some. `gun`: the one taken (its index), `straight`: its round flies the line
 // (the friend line is judged for it), `drop`: how far the point is under its muzzle.
 struct Verdict { bool ok;bool mountBlocked;float turn;int gun;bool straight;float drop; };
-Verdict Judge(const unsigned char* v,const Guns& guns,const float* p) noexcept {
+// A passenger search needs the classification only. The driver also
+// needs the winning row, turn, drop and straightness for ranking.
+template<bool Rank=true> Verdict Judge(const unsigned char* v,const Guns& guns,const float* p) noexcept {
     if(guns.n==0)return Verdict{true,false,0.0f,-1,false,0.0f};   // no gun read: the stock check alone, as before
     Verdict out{false,true,1e30f,-1,false,0.0f};
     const std::int32_t team=At<std::int32_t>(v,kTeam);
@@ -181,19 +181,25 @@ Verdict Judge(const unsigned char* v,const Guns& guns,const float* p) noexcept {
         if(loaded && !tactic::GunLoaded(g.rounds))continue;
         const float d[3]={p[0]-g.muzzle[0],p[1]-g.muzzle[1],p[2]-g.muzzle[2]};
         const float across=Dot(d,guns.right),up=Dot(d,guns.up),ahead=Dot(d,guns.ahead);
-        const float flat=std::sqrt(across*across+ahead*ahead);
+        if constexpr(Rank)if(i==0 || -up>out.drop)out.drop=-up;
         // The point's distance from the pivot across the ground: within the barrel's length the gun cannot be laid on it.
         const float q[3]={p[0]-g.pivot[0],p[1]-g.pivot[1],p[2]-g.pivot[2]};
         const float qa=Dot(q,guns.right),qb=Dot(q,guns.ahead);
         const float fromPivot=std::sqrt(qa*qa+qb*qb);
-        float elevation=tactic::LineElevation(up,flat),frames=0.0f;
-        if(g.speed>0.0 && !edf::BallisticArc(flat,up,g.speed,g.drop,false,elevation,frames))
-            elevation=tactic::LineElevation(up,flat);   // out of the low arc's reach: the stock check says so
-        const float azimuth=g.mount.yawKnown ? tactic::AxisFor(g.yawAngle,g.heading,std::atan2(across,ahead)) : 0.0f;
-        if(i==0 || -up>out.drop)out.drop=-up;
-        if(tactic::GunReach(g.mount,elevation,fromPivot,azimuth)!=tactic::Reach::ok)continue;
+        const bool limited=g.mount.yawKnown && !tactic::FullTurn(g.mount.yawLo,g.mount.yawHi);
+        const float azimuth=limited ? tactic::AxisFor(g.yawAngle,g.heading,std::atan2(across,ahead)) : 0.0f;
+        if(tactic::HorizontalReach(g.mount,fromPivot,azimuth)!=tactic::Reach::ok)continue;
+        const float flat=std::sqrt(across*across+ahead*ahead);
+        const float elevation=[&]() noexcept {
+            if constexpr(!Rank)if(!g.mount.pitchKnown)return 0.0f;
+            float e=0.0f,frames=0.0f;
+            if(g.speed>0.0 && edf::BallisticArc(flat,up,g.speed,g.drop,false,e,frames))return e;
+            return tactic::LineElevation(up,flat);
+        }();
+        if(tactic::PitchReach(g.mount,elevation)!=tactic::Reach::ok)continue;
         out.mountBlocked=false;
         if(tactical::BlastAmongFriendsAt(v,team,g.w,p))continue;
+        if constexpr(!Rank) {out.ok=true;return out;}
         const float len=std::sqrt(Dot(d,d));
         const float c=len>0.01f ? Dot(d,g.dir)/len : 1.0f;
         const float turn=std::acos(c<-1.0f ? -1.0f : c>1.0f ? 1.0f : c);
@@ -245,7 +251,7 @@ void* TacticalPick(unsigned char* v) noexcept {
     const auto teams=At<void*>(image,kTeams);
     if(!teams)return nullptr;
     Walk w;   // about 2 KB on this hook's own frame (c[] is filled up to n, never read past it)
-    w.vtable=kWalkVtable;w.self=v;std::memcpy(w.from,v+kObjPos,12);w.weighted=v[kWeighted]!=0;w.n=0;
+    w.vtable=kWalkVtable;w.self=v;std::memcpy(w.from,v+kObjPos,12);w.weighted=v[kWeighted]!=0;
     reinterpret_cast<VisitFn>(image+kVisitEnemies)(teams,At<std::int32_t>(v,kTeam),&w);
     const std::uint64_t now=GameMs();
     Guns guns;ReadGuns(v,0,guns);
@@ -254,8 +260,9 @@ void* TacticalPick(unsigned char* v) noexcept {
     int heldAt=-1;
     // The nearest close enemy every gun's mount keeps off (the back-off's): its point, its distance, the drop to it.
     float backAt[3]{},backD=1e30f,backDrop=0.0f;
-    for(int i=0;i<w.n;++i) {
-        const unsigned char* const o=w.c[i].obj;
+    for(std::size_t i=0;i<w.candidates.count;++i) {
+        const auto& candidate=w.candidates.items[i];
+        const unsigned char* const o=candidate.obj;
         const float* p=LockPoint(o);
         if(!p || !std::isfinite(p[0]+p[1]+p[2]))continue;
         const Verdict verdict=Judge(v,guns,p);
@@ -273,7 +280,7 @@ void* TacticalPick(unsigned char* v) noexcept {
         const tactical::Weigh side=tactical::WeighFor(v,o,HpOf(o),now);
         t.team=tactic::TeamWeight(side.weight,1.0f,tactic::CrowdFactor(side.covered,side.help));
         Ranked& e=r[n];
-        e.obj=o;e.score=tactic::Score(w.c[i].score,t,verdict.turn);std::memcpy(e.at,p,12);e.at[3]=0.0f;
+        e.obj=o;e.score=tactic::Score(candidate.score,t,verdict.turn);std::memcpy(e.at,p,12);e.at[3]=0.0f;
         e.gun=verdict.gun;e.straight=verdict.straight;
         if(o==hold.held.object)heldAt=n;
         ++n;
@@ -320,7 +327,7 @@ SeatGunsCache seatGunsCache{};
 
 // A gunner seat's say on a point (npcai.cpp NpcGunnersInput, the same rule as seat 0's here).
 // Caches ReadGuns per (vehicle, seat, GameFrame) so scanning N candidate enemies reads the seat's guns once per step.
-tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p) noexcept {
+tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p,bool worldReady) noexcept {
     const ULONGLONG now=GameFrame();
     __try {
         if(seatGunsCache.frame!=now || seatGunsCache.v!=v || seatGunsCache.seat!=seat) {
@@ -330,7 +337,9 @@ tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p) n
             seatGunsCache.seat=seat;
             seatGunsCache.frame=now;
         }
-        const Verdict verdict=Judge(v,seatGunsCache.guns,p);
+        // A late friend check can build the shared world on first use.
+        // Do not shorten a visit while that side effect is still possible.
+        const Verdict verdict=worldReady ? Judge<false>(v,seatGunsCache.guns,p) : Judge(v,seatGunsCache.guns,p);
         return verdict.ok ? tactical::GunLay::ok : verdict.mountBlocked ? tactical::GunLay::mounts : tactical::GunLay::friends;
     } __except(EXCEPTION_EXECUTE_HANDLER){seatGunsCache.frame=~0ull;return tactical::GunLay::ok;}
 }

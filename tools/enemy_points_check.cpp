@@ -85,7 +85,7 @@ std::vector<Seen> FromCopy(const std::vector<Point>& points,const void* self) {
 
 int main() {
     std::mt19937 rng(1107);
-    int bad=0,badAfterDeaths=0,visits=0,selfSkipped=0,runs=0;
+    int bad=0,badStop=0,badAfterDeaths=0,visits=0,selfSkipped=0,runs=0;
     for(int run=0;run<300;++run) {
         Registry r;
         Make(r,rng,1+static_cast<int>(rng()%200),static_cast<int>(rng()%1500));
@@ -98,6 +98,18 @@ int main() {
         for(const void* self:selves) {
             const auto live=Live(r,self),got=FromCopy(copy,self);
             bad+=!Same(live,got);
+            const auto limit=1+run%(live.size()+1);
+            std::vector<Seen> prefix;
+            bool stop=false;
+            const auto n=Walk(r.head,r.relation,self,[&](const void* o,const float* a) {
+                Seen point{o,{}};std::memcpy(point.aim,a,12);prefix.push_back(point);
+                stop=prefix.size()==limit;
+            },~0ull,&stop);
+            std::size_t count=0;
+            Walk(r.head,r.relation,self,[&](const void*,const float*) {++count;},n);
+            auto expected=live;
+            if(expected.size()>limit)expected.resize(limit);
+            badStop+=count!=prefix.size() || !Same(expected,prefix) || stop!=(limit<=live.size());
             visits+=static_cast<int>(live.size());
             selfSkipped+=self && Live(r,nullptr).size()!=live.size();
         }
@@ -108,12 +120,13 @@ int main() {
     }
     std::printf("  %d registries: %d visits compared, %d asks that left their own vehicle out\n",runs,visits,selfSkipped);
     Check(bad==0,"the copy's visits equal the live walk's for every vehicle",bad);
+    Check(badStop==0,"early exit preserves the exact prefix and node count",badStop);
     Check(badAfterDeaths==0,"and after some died since the copy",badAfterDeaths);
     Check(visits>10000 && selfSkipped>1000,"the registries exercise the filter and the vehicle's own points",visits,selfSkipped);
     // Nearest (the gunner seats' pick): the object, its distance and every usable() asked, as the nearest-within-reach
     // visitor over the live walk; also after some died since the copy. usable() refuses some objects (WastedFire).
     {
-        int badPick=0,picked=0,asked=0;
+        int badPick=0,picked=0,asked=0,badPacked=0,badFlight=0;
         auto dist=[](const float* a,const float* b){
             const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};return std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
         };
@@ -122,6 +135,8 @@ int main() {
             Make(r,rng,1+static_cast<int>(rng()%200),static_cast<int>(rng()%1500));
             std::vector<Point> copy;
             Collect(r.head,r.relation,copy);
+            std::vector<Four> packed;
+            Pack(copy,packed);
             if(run%2)for(auto& o:r.objects)if(rng()%6==0)o[edf::kDead]=1;
             std::uniform_real_distribution<float> pos(-500.0f,500.0f),reachOf(0.0f,700.0f);
             for(int k=0;k<20;++k) {
@@ -143,10 +158,46 @@ int main() {
                 });
                 badPick+=got.object!=liveBest || std::memcmp(&got.dist,&liveD,4)!=0 || askedLive!=askedCopy;
                 picked+=got.object!=nullptr;asked+=static_cast<int>(askedCopy.size());
+                askedCopy.clear();
+                const auto fast=NearestPacked(copy,packed,self,from,reach,[&](const void* o){
+                    askedCopy.push_back(o);return (reinterpret_cast<std::uintptr_t>(o)>>4)%5!=refuse;
+                });
+                badPacked+=fast.object!=liveBest || std::memcmp(&fast.dist,&liveD,4)!=0 || askedLive!=askedCopy;
+
+                // A sweep has its own range check. Current/focus can be
+                // arbitrarily far away and still change the answer.
+                const auto* current=r.objects[rng()%r.objects.size()].get();
+                const auto* focus=k%3 ? nullptr : r.objects[rng()%r.objects.size()].get();
+                const float anchor[3]={pos(rng),pos(rng),pos(rng)};
+                const float* centre=k%4 ? anchor : nullptr;
+                const float range2=reach*reach;
+                const void* winner=nullptr;
+                float score=0;
+                std::vector<const float*> watch;
+                auto visit=[&](const void* o,const float* aim) {
+                    if(o==focus){watch.push_back(aim);winner=o;score=-1e30f;return;}
+                    const float dx=anchor[0]-aim[0],dy=anchor[1]-aim[1],dz=anchor[2]-aim[2];
+                    if(o!=current && centre && dx*dx+dy*dy+dz*dz>range2)return;
+                    float cost=dist(from,aim);
+                    if(o==current)cost=k%2 ? cost*.6f-90 : -1e29f;
+                    if(winner && cost>=score)return;
+                    watch.push_back(aim);
+                    if((reinterpret_cast<std::uintptr_t>(o)>>4)%5==refuse)return;
+                    cost+=static_cast<float>((reinterpret_cast<std::uintptr_t>(o)>>4)%4)*30.0f;
+                    if(!winner || cost<score){winner=o;score=cost;}
+                };
+                Visit(copy,self,visit);
+                const auto expected=watch;
+                const auto* target=winner;const float expectedScore=score;
+                watch.clear();winner=nullptr;score=0;
+                Flight(copy,packed,self,{from,centre,range2,current,focus,&winner,&score},visit);
+                badFlight+=winner!=target || score!=expectedScore || watch!=expected;
             }
         }
         std::printf("  Nearest: %d picks, %d usable() asks\n",picked,asked);
         Check(badPick==0,"Nearest: the live visitor's pick, distance and usable() asks",badPick);
+        Check(!badPacked,"four-lane nearest: identity, distance bits and eligibility order",badPacked);
+        Check(!badFlight,"four-lane flight: focus, sweep, current bonus, query order and score",badFlight);
         Check(picked>1000 && asked>picked,"Nearest: picks made and refusals exercised",picked,asked);
     }
     // The walk's node count (the registry's own, its +0x10): no more nodes than it says, a list of any length whole.

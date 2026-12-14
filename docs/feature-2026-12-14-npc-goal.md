@@ -180,7 +180,7 @@
   - 主机每 500 ms 从 `MapCommandQueueTick` 调 `ShareGoals` → `SyncMapCommandGoals`：变化的发出，消失的清除；成员 hello 时全部重发；客户端收到 capability 时清空。
   - 客户端：`ReadMapCommandGoal` 读取，填进 `CmdMark` / 远端 `SquadRow`。
   - 容量：主机表 `kGoalUnits`（96）≥ 地图能列出的单位数 `kMaxFormationUnits`（static_assert），而且先清除已消失的再发布新的，所以在场的单位总有位置。`PublishGoal` 不接收时返回 false，`SyncMapCommandGoals` 记日志（每 10 s 至多一行），不会静默丢弃。
-- **版本**：`command_net::kVersion` 12 → 13，`kAllForcesRoomProtocol` 51 → 52。旧版本解不开新消息，房主侧拒绝它进房，不写兼容分支。
+- **版本**：`command_net::kVersion` 12 → 13，`kAllForcesRoomProtocol` 53 → 54。旧版本解不开新消息，房主侧拒绝它进房，不写兼容分支。
 
 ## 7. 没做 / 不能离线验证
 

@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <random>
 #include <vector>
+#include <thread>
 
 namespace {
 using namespace crew::objmt;
@@ -233,6 +234,9 @@ void PureCompute(World& w) {
                     }
         for(unsigned j=0;j<r.nodeCount;++j) {
             ++nodesSeen;
+            const auto* const node=static_cast<const unsigned char*>(r.nodes[j].node);
+            for(unsigned axis=0;axis<4;++axis)
+                CHECK(r.nodes[j].position[axis]==static_cast<double>(At<float>(node,kNodePos+4*axis)),"prepared position differs");
             CHECK(!std::memcmp(static_cast<unsigned char*>(r.nodes[j].node)+kNodeBox,r.nodes[j].box,32),"node box differs");
         }
         if(r.compound && r.any)CHECK(!std::memcmp(k+kKAabb,r.aabb,32),"union differs");
@@ -375,6 +379,22 @@ void Triggers(World& w) {
     // 窗口结束
     e->Open();e->Register(l.containers[5]);e->Close();
     CHECK(e->stats.flushes[static_cast<unsigned>(Reason::kWindowEnd)]>=1 && !e->pending,"window end flush");
+    CHECK(!e->stats.computeTicks.load() && !e->stats.commitTicks && !e->stats.waitTicks,
+          "normal mode skips diagnostic timers");
+    const unsigned original=e->stats.committed;
+    unsigned expected=0;
+    for(unsigned n=0;n<512;++n) {
+        e->measure=(n&1)!=0;
+        e->Open();
+        const unsigned count=n%4==0 ? 20u : n%4;
+        for(unsigned i=0;i<count;++i)e->Register(l.containers[i]);
+        if(n%3==0)e->Flush(Reason::kPlugin);
+        e->Close();
+        expected+=count;
+    }
+    CHECK(e->stats.committed==original+expected && !e->pending && !e->stats.handedBack,
+          "alternating single, short and multi-worker bursts commit once across windows");
+    CHECK(e->stats.computeTicks.load()>0 && e->stats.commitTicks>0,"diagnostic timing survives toggles");
     e->Shutdown();delete e;
 
     // 容量：引擎任务表满
@@ -448,6 +468,7 @@ void Timing(World& w) {
     const DWORD cores=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     const unsigned workers=cores>1 ? std::min<unsigned>(cores-1,Engine::kMaxThreads) : 0;
     e->Init(image,workers);
+    e->measure=true;
     std::array<double,5> a{},b{};
     for(unsigned round=0;round<5;++round) {
         for(unsigned pass=0;pass<2;++pass) {
@@ -467,6 +488,108 @@ void Timing(World& w) {
     std::printf("timing: 600 containers a frame, stock %.3f ms -> registered + %u workers %.3f ms (median of five); "
                 "of which compute %.3f ms (parallel, summed over threads), serial commit %.3f ms\n",Median(a),workers,Median(b),computeMs,commitMs);
     e->Shutdown();delete e;
+}
+struct SceneRecord {
+    void** table;
+    LONG calls;
+    int value,input;
+    unsigned char padding[108];
+};
+static_assert(sizeof(SceneRecord)==128);
+void RunSceneRecord(SceneRecord* job) {
+    InterlockedIncrement(&job->calls);
+    job->value=job->input*3+1;
+}
+template<unsigned n> void SceneBatches() {
+    namespace sj=scenejobs;
+    static_assert(n==8 || n==15);
+    alignas(16) unsigned char pool[0x38]{},workers[n][0x48]{};
+    void* slots[n][2]{};
+    void* vt=image+sj::kWorkerVtable;
+    auto store=[](void* at,const void* p){std::memcpy(at,&p,8);};
+    store(pool+8,slots);
+    pool[0x18]=n;
+    HANDLE ready[n],done[n];
+    std::thread threads[n];
+    std::atomic<bool> quit=false;
+    for(unsigned i=0;i<n;++i) {
+        slots[i][1]=workers[i];
+        ready[i]=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        done[i]=CreateEventW(nullptr,TRUE,TRUE,nullptr);
+        store(workers[i],vt);store(workers[i]+0x18,pool+0x20);
+        store(workers[i]+0x28,ready[i]);store(workers[i]+0x30,done[i]);
+        workers[i][0x38]=1;
+        threads[i]=std::thread([&,i] {
+            while(WaitForSingleObject(ready[i],INFINITE)==WAIT_OBJECT_0) {
+                if(quit.load())return;
+                for(;;) {
+                    const LONG next=InterlockedIncrement(reinterpret_cast<LONG*>(pool+0x2C))-1;
+                    if(next>=At<int>(pool,0x28))break;
+                    At<sj::Loop>(pool,0x30)(At<void*>(pool,0x20),next,1);
+                }
+                SetEvent(done[i]);
+            }
+        });
+    }
+    sj::Batch batch{};
+    CHECK(!batch.Prepare(pool,nullptr,1) && !batch.Prepare(pool,vt,0),"wrong worker or zero jobs");
+    workers[3][0x38]=0;
+    CHECK(!batch.Prepare(pool,vt,3),"shutting down worker");
+    workers[3][0x38]=1;
+    void* methods[]={nullptr,reinterpret_cast<void*>(&RunSceneRecord)};
+    std::vector<SceneRecord> buffer(4097);
+    auto* jobs=buffer.data();
+    CHECK(batch.Prepare(pool,vt,1),"small batch prepared");
+    ResetEvent(done[n-1]);
+    CHECK(!batch.Begin(pool,nullptr,jobs,1) && !At<void*>(pool,0x20),"startup event not ready: stock before publishing");
+    SetEvent(done[n-1]);
+    const auto loop=reinterpret_cast<sj::Loop>(image+sj::kLoop);
+    unsigned signalled=0;
+    for(int round=0;round<200;++round)for(int size:{1,2,7,8,9,257}) {
+        for(int i=0;i<size;++i) {
+            jobs[i].table=methods;jobs[i].input=round+i;jobs[i].calls=0;
+        }
+        const int width=1<<(round%5);
+        sj::Ranges ranges{loop,jobs,size,width};
+        const bool valid=batch.Prepare(pool,vt,ranges.Groups());
+        CHECK(valid,"native batch not ready");
+        if(!valid)break;
+        signalled+=batch.wake;
+        if(!batch.Begin(pool,&sj::Ranges::Run,&ranges,ranges.Groups())) {
+            CHECK(false,"batch rejected while workers idle");
+            break;
+        }
+        batch.Finish(pool,[](unsigned char*) { CHECK(false,"unexpected wait failure"); });
+        for(int i=0;i<size;++i)
+            CHECK(jobs[i].calls==1 && jobs[i].value==(round+i)*3+1,"scene job not completed exactly once");
+        CHECK(!At<void*>(pool,0x20) && !At<int>(pool,0x28) && !At<sj::Loop>(pool,0x30),"descriptor cleared");
+    }
+    if constexpr(n==8)CHECK(signalled==40*(34+23+17+14+13),"demand-driven wake count");
+    std::printf("scene jobs: 1200 batches through native loop, %u/%u workers signalled\n",signalled,1200*n);
+    for(int size:{1,2,14,15,16,239,240,241,1535,1536,1537,2600,4096,4097}) {
+        for(int i=0;i<size;++i) {
+            jobs[i].table=methods;jobs[i].input=i;jobs[i].calls=0;
+        }
+        sj::Ranges ranges{loop,jobs,size,sj::GroupWidth(size,n)};
+        CHECK(batch.Prepare(pool,vt,size),"policy batch ready");
+        batch.wake=sj::WorkersFor(size,n);
+        CHECK(batch.wake<=n && batch.wake<=static_cast<unsigned>(ranges.Groups()),"no excess workers");
+        if(batch.total==15 && size>=240 && size<=4096) {
+            CHECK(batch.wake==(size<1536 ? 8u : 12u),"normal and heavy dispatch");
+        } else if(size>=static_cast<int>(n))CHECK(batch.wake==n,"stock width outside measured range");
+        if(!batch.Begin(pool,&sj::Ranges::Run,&ranges,ranges.Groups())) {
+            CHECK(false,"could not dispatch policy batch");
+            break;
+        }
+        batch.Finish(pool,[](unsigned char*) { CHECK(false,"policy join failed"); });
+        for(int i=0;i<size;++i)
+            CHECK(jobs[i].calls==1 && jobs[i].value==i*3+1,"policy skipped or duplicated a scene job");
+    }
+    quit=true;
+    for(auto e:ready)SetEvent(e);
+    for(auto& t:threads)t.join();
+    for(auto e:ready)CloseHandle(e);
+    for(auto e:done)CloseHandle(e);
 }
 }  // namespace
 
@@ -491,6 +614,8 @@ int main(int argc,char** argv) {
     w.base=static_cast<unsigned char*>(VirtualAlloc(nullptr,w.size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     world=&w;
     Signatures();
+    SceneBatches<8>();
+    SceneBatches<15>();
     PureCompute(w);
     Equivalence(w);
     HandBack(w);

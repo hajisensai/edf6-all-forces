@@ -20,6 +20,17 @@ import installer
 import ledger
 
 
+def stand_in_fortress(stack: ExitStack) -> dict[str, bytes]:
+    """Replace just the archive and data conversion. Keep installation, ownership and removal real."""
+    from types import SimpleNamespace
+    import fortress_aa
+    files = {path: path.encode('ascii') for path in fortress_aa.STOCK}
+    archive = SimpleNamespace(read=lambda folder, name: files[folder + '/' + name])
+    stack.enter_context(patch.object(fortress_aa, 'rootcpk', SimpleNamespace(Game=lambda root: archive)))
+    stack.enter_context(patch.object(fortress_aa, 'tune', lambda data, spec: data))
+    return files
+
+
 def cri_stream(tokens: list[int | tuple[int, int]]) -> tuple[bytes, bytes]:
     """Tiny CRILAYLA fixture encoder with literals, overlapping runs and extended lengths."""
     import struct
@@ -258,6 +269,7 @@ class IncrementalTests(unittest.TestCase):
             stack.enter_context(patch.object(installer.model_workers, 'group_workers', lambda: 1))
             import rootcpk   # the installer points it at its game: not this stand-in, for the tests after this one
             stack.enter_context(patch.object(rootcpk, 'use', lambda root: None))
+            stand_in_fortress(stack)
             shared = stack.enter_context(patch.object(call_weapons, 'install'))
             mission = stack.enter_context(patch.object(gen, 'install', return_value=[]))
             import support_loadout   # no Root.cpk here: its files stand in; its install (skip unchanged) runs for real

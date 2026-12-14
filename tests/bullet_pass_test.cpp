@@ -102,9 +102,12 @@ int main() {
     jets[0].ref=ObjRef{owner,nullptr};jets[0].seen=GameMs();jets[0].flight=1;
     jets[1].ref=ObjRef{target,nullptr};jets[1].seen=GameMs();jets[1].flight=1;
     Publish(true);
+    Check(flights.Find(owner)==flights.jet && flights.Find(target)==flights.jet+1 &&
+          !flights.Find(nullptr) && !flights.Find(image),"published snapshot indexes only active identities");
     addBody(collector,7);
     Check(stockCalls==3 && lookups==3,"a jet's round through its wingman is left out");
     jets[0]=Jet{};jets[1]=Jet{};Publish(true);
+    Check(!flights.Find(owner) && !flights.Find(target),"republishing removes released slots");
     addBody(collector,7);
     Check(stockCalls==4 && lookups==3,"no jet flown: the gate shuts");
 

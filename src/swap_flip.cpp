@@ -14,8 +14,9 @@
 // system has it (IDXGIFactory5::CheckFeatureSupport) and the chain is windowed; then the Present (0x1118B36: `mov rax,
 // [rcx]; xor r8d,r8d`, the flags) passes DXGI_PRESENT_ALLOW_TEARING on a frame whose sync interval is 0 (frame_rate.cpp
 // SyncHook: a cap above the refresh rate, no cap, the catch-up), so such frames are not held to the refresh either.
-// The flip model forbids a multisampled back buffer: a description with SampleDesc.Count > 1 (the game's MSAA, 0x111B28D)
-// is created as the game made it and logged. A flip chain the system refuses is created as the game made it and logged.
+// With MSAA the renderer keeps the original multisampled colour target.
+// Only the presentation buffers are single-sampled. The game thread
+// never resolves them. Unsupported configurations keep the stock blt chain.
 //
 // The waitable object (latency-5). With the frame gate on (frame_rate.cpp), the chain is made with
 // FRAME_LATENCY_WAITABLE_OBJECT and its queue set to ini MaxFrameLatency (the device's setting no longer applies to such
@@ -35,6 +36,8 @@
 #include <atomic>
 #include <cstring>
 #include <dxgi1_5.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 
 namespace crew {
 namespace {
@@ -95,9 +98,73 @@ void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
     windowCalls=0;
 }
 
+// 0x1120EE0 acquires the colour texture and makes its RTV. Redirect
+// only that call. Capture, overlays and DXGI still see the presented
+// buffer. The swap chain owns its private target through COM, so no old
+// target survives a device rebuild through a plugin cache.
+using Microsoft::WRL::ComPtr;
+constexpr unsigned kColourCall=0x1120F17;
+constexpr unsigned char kColourSig[]={0x48,0x8B,0xCB,0xFF,0x50,0x48};
+constexpr unsigned char kColourArgs[]={0x4C,0x8D,0x05,0x9B,0xA5,0x91,0x00,0x33,0xD2};
+constexpr GUID kMultisampleTarget={0x56732baf,0xb652,0x4bee,{0x90,0x2e,0x8c,0xb3,0xa7,0xe9,0xad,0x6a}};
+bool colourHook=false;
+ComPtr<ID3D11Texture2D> ColourOf(IDXGISwapChain* chain) noexcept {
+    ComPtr<ID3D11Texture2D> target;
+    UINT size=sizeof(ID3D11Texture2D*);
+    if(FAILED(chain->GetPrivateData(kMultisampleTarget,&size,target.GetAddressOf())))return {};
+    return target;
+}
+HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid,void** out) {
+    if(index==0 && out && iid==__uuidof(ID3D11Texture2D)) {
+        auto target=ColourOf(chain);
+        if(target){*out=target.Detach();return S_OK;}
+    }
+    return chain->GetBuffer(index,iid,out);
+}
+bool PrepareColour(IUnknown* unknown,const DXGI_SWAP_CHAIN_DESC& desc,ID3D11Texture2D** out) noexcept {
+    if(!colourHook || !desc.Windowed || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
+       !(desc.BufferUsage&DXGI_USAGE_RENDER_TARGET_OUTPUT) ||
+       (desc.BufferUsage&DXGI_USAGE_UNORDERED_ACCESS))return false;
+    const auto format=desc.BufferDesc.Format;
+    if(format!=DXGI_FORMAT_R8G8B8A8_UNORM && format!=DXGI_FORMAT_B8G8R8A8_UNORM &&
+       format!=DXGI_FORMAT_R10G10B10A2_UNORM && format!=DXGI_FORMAT_R16G16B16A16_FLOAT)return false;
+    ComPtr<ID3D11Device> dev;
+    if(FAILED(unknown->QueryInterface(IID_PPV_ARGS(&dev))))return false;
+    UINT support=0;
+    if(FAILED(dev->CheckFormatSupport(format,&support)) || !(support&D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE))return false;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=desc.BufferDesc.Width;d.Height=desc.BufferDesc.Height;
+    d.MipLevels=1;d.ArraySize=1;d.SampleDesc=desc.SampleDesc;d.Format=format;
+    d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+    if(desc.BufferUsage&DXGI_USAGE_SHADER_INPUT)d.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+    return SUCCEEDED(dev->CreateTexture2D(&d,nullptr,out));
+}
+
+void ResolveColour(IDXGISwapChain* chain) noexcept {
+    auto colour=ColourOf(chain);
+    if(!colour)return;
+    ComPtr<ID3D11Texture2D> back;
+    if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))))return;
+    D3D11_TEXTURE2D_DESC a{},b{};
+    colour->GetDesc(&a);back->GetDesc(&b);
+    if(a.Width!=b.Width || a.Height!=b.Height || a.Format!=b.Format || b.SampleDesc.Count!=1)return;
+    ComPtr<ID3D11Device> dev;
+    colour->GetDevice(&dev);
+    ComPtr<ID3D11DeviceContext> context;
+    dev->GetImmediateContext(&context);
+    context->ResolveSubresource(back.Get(),0,colour.Get(),0,a.Format);
+    static bool logged=false;
+    if(!logged){logged=true;Log("FLIP resolved %ux%u MSAA %u to presentation buffer",a.Width,a.Height,a.SampleDesc.Count);}
+}
+
 // In place of the chain's Present at 0x1118B45 (`call [rax+40h]`: the leaf stub at 0x1118B36 loads rax with
 // presentTable, whose slot 8 is this), render thread. The chain's own Present, then the counts.
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
+    if(colourHook)ResolveColour(chain);
+    if(flags&DXGI_PRESENT_ALLOW_TEARING) {
+        BOOL exclusive=FALSE;
+        if(sync || FAILED(chain->GetFullscreenState(&exclusive,nullptr)) || exclusive)flags&=~DXGI_PRESENT_ALLOW_TEARING;
+    }
     if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
     if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
@@ -125,20 +192,28 @@ bool TearingSupported(IDXGIFactory* factory) noexcept {
 HRESULT CreateSwapChainHook(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHAIN_DESC* desc,IDXGISwapChain** out) {
     const auto create=reinterpret_cast<CreateFn>((*reinterpret_cast<void***>(factory))[10]);
     tearingFlags=0;
-    if(desc->SampleDesc.Count>1) {
-        Log("FLIP the game asks for a multisampled back buffer (%u samples): the flip model has none, the swap chain stays blt",
-            desc->SampleDesc.Count);
+    waitable.store(nullptr);
+    ComPtr<ID3D11Texture2D> colour;
+    if(desc->SampleDesc.Count>1 && !PrepareColour(device,*desc,colour.GetAddressOf())) {
+        Log("FLIP kept blt: %ux%u format=%u samples=%u usage=%x windowed=%d",
+            desc->BufferDesc.Width,desc->BufferDesc.Height,static_cast<unsigned>(desc->BufferDesc.Format),
+            desc->SampleDesc.Count,desc->BufferUsage,desc->Windowed);
         return create(factory,device,desc,out);
     }
     DXGI_SWAP_CHAIN_DESC flip=*desc;
+    if(colour)flip.SampleDesc={1,0};
     flip.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
     flip.BufferCount=kBuffers;
     const bool tearing=flip.Windowed && TearingSupported(factory);
     if(tearing)flip.Flags|=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     if(waitableLatency)flip.Flags|=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    waitable.store(nullptr);
     const HRESULT hr=create(factory,device,&flip,out);
     if(SUCCEEDED(hr)) {
+        if(colour && FAILED((*out)->SetPrivateDataInterface(kMultisampleTarget,colour.Get()))) {
+            (*out)->Release();*out=nullptr;
+            Log("FLIP unable to retain the multisample colour target, reverting to blt");
+            return create(factory,device,desc,out);
+        }
         tearingFlags=tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
         HANDLE object=nullptr;
         if(waitableLatency && out && *out) {
@@ -242,6 +317,15 @@ bool InstallSwapFlip(bool flipModel) noexcept {
     // fires. None of it is tested on the real game: players keep the game's blt chain (sync interval 1 is enough for
     // the display's refresh rate).
     if(!flipModel)return true;
+    if(edf::Matches(image,kColourCall-sizeof(kColourArgs),kColourArgs,sizeof(kColourArgs)) &&
+       edf::Matches(image,kColourCall,kColourSig,sizeof(kColourSig))) {
+        // Restore the displaced rcx=rbx (chain), preserve edx/r8/r9.
+        unsigned char leaf[]={0x48,0x8B,0xCB,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+        const auto fn=reinterpret_cast<std::uintptr_t>(&ColourHook);
+        std::memcpy(leaf+5,&fn,sizeof(fn));
+        void* const stub=edf::AllocateNearCode(image+kColourCall,leaf,sizeof(leaf));
+        colourHook=stub && callTo(kColourCall,stub,kColourSig);
+    }
     return callTo(kCreateCall,createStub,kCreateSig);
 }
 }  // namespace crew

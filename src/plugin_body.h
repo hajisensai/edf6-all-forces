@@ -13,6 +13,7 @@ namespace crew {
 // spin to set (false: leave the stock step's).
 enum class PluginBody { none, jet, sub, playerJet, sazabi, dreadnought };
 PluginBody BodyOf(const void* vehicle) noexcept;
+PluginBody BodyFromMark(float mark) noexcept;
 float BodyMark(const void* vehicle) noexcept;      // the mark of a 506 body, 0 for anything else
 // A 506's vtable (BodyMark is 0 for any other: so is IsJet): for an object the caller knows is live (one the game's
 // walk hands over), whose vtable it read itself.

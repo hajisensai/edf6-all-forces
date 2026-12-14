@@ -65,6 +65,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <list>
 #include <map>
 #include <memory>
@@ -268,6 +269,7 @@ struct Placed {
     terraindig::Grid grid;
     std::shared_ptr<const terraindig::FieldHeights> field;   // undo.field as installed, on the grid (the render's Carve)
     terraindig::Depths depths;
+    std::unordered_set<std::uint32_t> brokenPaving;
     std::uint64_t depthHash=0;   // DepthsHash(depths), maintained under placeLock with each column change
     terraindig::grass::Contacts grassContacts;
     terraindig::grass::Dirty grassDirty;
@@ -439,7 +441,7 @@ std::shared_ptr<const scars::Patch> BakeScar(const RedrawJob& job,const Redrawn&
         const int x=static_cast<int>(fi),z=static_cast<int>(fj);
         const float u=fi-static_cast<float>(x),w=fj-static_cast<float>(z);
         auto d=[&](int a,int b){return terraindig::InGrid(g,a,b) ? terraindig::DepthOf(depths,a,b) : 0.f;};
-        v.depth=terraindig::FoldLerp(u,w,d(x,z),d(x+1,z),d(x,z+1),d(x+1,z+1));
+        v.depth=std::fabs(terraindig::FoldLerp(u,w,d(x,z),d(x+1,z),d(x,z+1),d(x+1,z+1)));
     }
     auto patch=std::make_shared<scars::Patch>();
     constexpr auto missing=std::numeric_limits<scars::Patch::Index>::max();
@@ -524,53 +526,90 @@ struct RenderEdges {
         for(const auto& box:job.closed)terraindig::MarkBox(g,box.data(),boxes);
         for(const auto key:boxes)if(closed.insert(key).second)
             guard(static_cast<int>(key&0xffffu),static_cast<int>(key>>16));
-        for(const auto& e:job.delta)if(e.second.removed) {
+        for(const auto& e:job.delta)if(e.second.Layers()) {
             const int x=static_cast<int>(e.first&0xffffu),z=static_cast<int>(e.first>>16);
             for(int j=z-1;j<=z+1;++j)for(int i=x-1;i<=x+1;++i)
                 if(!closed.count(terraindig::Key(i,j)))guard(i,j);
         }
+        // A nonzero displacement was checked against the field, no-dig and
+        // covers before entering the delta. Honour it on breached pavement.
+        for(const auto& e:job.delta) {
+            if(e.second.Layers())rim.erase(e.first);
+            else guard(static_cast<int>(e.first&0xffffu),static_cast<int>(e.first>>16));
+        }
     }
 };
 
+// Immutable until the batch joins. Only the coordinator advances the
+// placement mirror, and only the game thread owns the native GPU handles.
+Redrawn BuildLeaf(const RedrawJob& j,const terraindig::Depths& d,const RenderEdges& edge) {
+    Redrawn r;
+    r.epoch=j.epoch;r.gen=j.gen;r.leaf=j.leaf;
+    const double t0=NowMs();
+    const auto ground=[&](const float* a,const float* b,const float* c) {
+        return terraindig::IsGround(a,b,c,[&](float x,float z,float* y){ return LowestOver(*j.layers,x,z,y); });
+    };
+    const terraindig::Carve carve{j.field.get(),&edge.closed,&edge.rim};
+    r.ok=j.block ? terraindig::RebuildMdb(j.block->mesh,j.copy->verts,j.ml.m,j.grid,d,r.b,ground,&carve)
+                 : terraindig::Rebuild(j.copy->verts,j.copy->meshes,j.grid,d,r.v,r.m,ground,&carve);
+    if(r.ok) {
+        r.scar=BakeScar(j,r,d);
+        if(j.block)r.draw.emplace_back(r.b.tris);
+        else for(auto& indices:r.m)r.draw.emplace_back(indices);
+    }
+    r.ms=NowMs()-t0;
+    if(!r.ok){r.v.clear();r.m.clear();r.b=terraindig::mdb::RenderMesh{};}
+    return r;
+}
+
+constexpr unsigned kLeafBatch=4;
+std::atomic<unsigned> parallelLeaves{0};
 DWORD WINAPI RedrawWorker(void*) {
     std::unordered_map<std::uint64_t,terraindig::Depths> mirror;
     std::unordered_map<std::uint64_t,RenderEdges> edges;
+    const unsigned width=(std::min)(kLeafBatch,(std::max)(1u,static_cast<unsigned>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS))/4));
     for(;;) {
+        RedrawJob batch[kLeafBatch];
+        unsigned count=0;
         AcquireSRWLockExclusive(&workLock);
         while(work.empty())SleepConditionVariableSRW(&workWake,&workLock,INFINITE,0);
-        RedrawJob j=std::move(work.front());
-        if(j.kind==RedrawJob::kRedraw)queuedRedraw.erase({j.epoch,j.leaf});
-        work.pop_front();
+        // A delta or forget is a hard boundary, even on the same epoch.
+        // Dequeue only adjacent leaves drawn from the identical mirror.
+        do {
+            auto& next=work.front();
+            if(count && (next.kind!=RedrawJob::kRedraw || next.epoch!=batch[0].epoch))break;
+            if(next.kind==RedrawJob::kRedraw)queuedRedraw.erase({next.epoch,next.leaf});
+            batch[count++]=std::move(next);
+            work.pop_front();
+        } while(count<width && batch[0].kind==RedrawJob::kRedraw && !work.empty());
         ReleaseSRWLockExclusive(&workLock);
+        const auto& j=batch[0];
         if(j.kind==RedrawJob::kForget){mirror.erase(j.epoch);edges.erase(j.epoch);continue;}
-        terraindig::Depths& d=mirror[j.epoch];
+        auto& d=mirror[j.epoch];
+        auto& edge=edges[j.epoch];
         if(j.kind==RedrawJob::kDelta) {
             for(const auto& e:j.delta) {
-                if(e.second.removed)d[e.first]=e.second;
+                if(e.second.Layers())d[e.first]=e.second;
                 else d.erase(e.first);
             }
-            edges[j.epoch].Update(j);
+            edge.Update(j);
             continue;
         }
-        Redrawn r;
-        r.epoch=j.epoch;r.gen=j.gen;r.leaf=j.leaf;
-        const double t0=NowMs();
-        const auto ground=[&](const float* a,const float* b,const float* c) {
-            return terraindig::IsGround(a,b,c,[&](float x,float z,float* y){ return LowestOver(*j.layers,x,z,y); });
+        Redrawn result[kLeafBatch];
+        std::future<void> helpers[kLeafBatch];
+        const auto build=[&](unsigned i) {
+            result[i]=BuildLeaf(batch[i],d,edge);
         };
-        const auto& edge=edges[j.epoch];
-        const terraindig::Carve carve{j.field.get(),&edge.closed,&edge.rim};
-        r.ok=j.block ? terraindig::RebuildMdb(j.block->mesh,j.copy->verts,j.ml.m,j.grid,d,r.b,ground,&carve)
-                     : terraindig::Rebuild(j.copy->verts,j.copy->meshes,j.grid,d,r.v,r.m,ground,&carve);
-        if(r.ok) {
-            r.scar=BakeScar(j,r,d);
-            if(j.block)r.draw.emplace_back(r.b.tris);
-            else for(auto& indices:r.m)r.draw.emplace_back(indices);
+        for(unsigned i=1;i<count;++i) {
+            try {
+                helpers[i]=std::async(std::launch::async,build,i);
+                parallelLeaves.fetch_add(1,std::memory_order_relaxed);
+            } catch(const std::system_error&) {build(i);}
         }
-        r.ms=NowMs()-t0;
-        if(!r.ok){r.v.clear();r.m.clear();r.b=terraindig::mdb::RenderMesh{};}
+        build(0);
+        for(unsigned i=1;i<count;++i)if(helpers[i].valid())helpers[i].get();
         AcquireSRWLockExclusive(&workLock);
-        done.push_back(std::move(r));
+        for(unsigned i=0;i<count;++i)done.push_back(std::move(result[i]));
         ReleaseSRWLockExclusive(&workLock);
     }
 }
@@ -636,8 +675,8 @@ std::vector<terraindig::Seen> seen;
 // The exhaust plumes' melting (TerrainMeltAt, plume_heat.cpp): a crater of a depth worked out by the plume's physics,
 // dug by the host as a blast's (one event per placed piece, the room's TDIG channel), heardLock.
 static_assert(plume::kMeltLayer==terraindig::kVoxelHeight,"a plume melt event is one voxel layer");
-static_assert(plume::kMeltMaxDepth==terraindig::kMaxDepth,"a plume crater at most the dig's depth");
-struct Melt { float centre[3]; float radius,depth; };
+static_assert(plume::kMeltMaxDepth==8.0f,"TDIG melt work per event");
+struct Melt { float centre[3]; float radius,depth; bool opening,ridge,paving; };
 std::vector<Melt> melts;
 // Area hits the plugin makes for a purpose of its own (TerrainIgnoreBlast: a plume melting a building's face) that must
 // dig no crater here: their centres, for a few frames (heardLock).
@@ -1052,7 +1091,7 @@ void PutBack(Undo& u) noexcept {
 void Restore(Placed& p) noexcept {
     ReleaseChunks(p);
     PutBack(p.undo);
-    p.depths.clear();
+    p.depths.clear();p.brokenPaving.clear();
     p.depthHash=0;
     Forget(p);
     p.applied=terraindig::net::Applied{};
@@ -1066,7 +1105,7 @@ void HandOn(Placed& p) noexcept {
         pending.push_back(std::move(p.undo));
         p.undo=Undo{};
     }
-    p.depths.clear();
+    p.depths.clear();p.brokenPaving.clear();
     p.depthHash=0;
     Forget(p);
 }
@@ -1377,7 +1416,7 @@ bool UpdateGrassRegion(Placed& p) {
     return grass->index.Update(p.grassContacts,*p.grassCursor,64,[&](const float* root,terraindig::grass::Contact old) {
         float local[3];
         ToModel(p.m,root,local);
-        return terraindig::grass::Recheck(old,terraindig::grass::RootDepth(p.grid,p.depths,local[0],local[2])>0.01f,[&] {
+        return terraindig::grass::Recheck(old,std::fabs(terraindig::grass::RootDepth(p.grid,p.depths,local[0],local[2]))>0.01f,[&] {
             float base;
             return Surface(p,local[0],local[2],&base) && std::fabs(base-local[1])<=kFieldMismatch;
         });
@@ -1705,6 +1744,7 @@ std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,Commi
     dj.kind=RedrawJob::kDelta;dj.epoch=p.epoch;dj.grid=p.grid;
     dj.layers=p.layers;dj.field=p.field;
     dj.delta.reserve(surfaceKeys.size());
+    bool redrawRoad=false;
     auto& undo=p.undo;
     auto& field=undo.field;
     bool wrote=false;
@@ -1719,10 +1759,15 @@ std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,Commi
         if(i>=field.resX || j>=field.resZ)continue;
         const auto at=static_cast<std::uint32_t>(j)*static_cast<std::uint32_t>(field.resX)+static_cast<std::uint32_t>(i);
         std::uint16_t sample;
-        if(column.removed) {
+        if(p.block && GridSurface(p,i,j,p.grid.x0+i*p.grid.sx,p.grid.z0+j*p.grid.sz)==-INFINITY) {
+            redrawRoad=true;
+            if(column.Layers())p.brokenPaving.insert(key);
+            else p.brokenPaving.erase(key);
+        }
+        if(column.Layers()) {
             const auto orig=undo.samples.try_emplace(at,field.storage[at]).first->second;
             const float h=static_cast<float>(orig)*field.hScale+field.hOff-column.Depth();
-            sample=std::min(orig,terraindig::Quantize(h,field.hScale,field.hOff));
+            sample=terraindig::Quantize(h,field.hScale,field.hOff);
             dug.push_back(key);
         } else {
             const auto was=undo.samples.find(at);
@@ -1781,7 +1826,7 @@ std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,Commi
     std::size_t asked=0;
     for(std::size_t k=0;k<p.leaves.size();++k) {
         const LeafCopy& l=*p.leaves[k];
-        if(l.hardness==3 || l.hi[0]<x0 || l.lo[0]>x1 || l.hi[2]<z0 || l.lo[2]>z1)continue;
+        if((l.hardness==3 && !redrawRoad && p.brokenPaving.empty()) || l.hi[0]<x0 || l.lo[0]>x1 || l.hi[2]<z0 || l.lo[2]>z1)continue;
         RedrawJob r;
         r.kind=RedrawJob::kRedraw;r.epoch=p.epoch;r.leaf=k;r.gen=++p.gens[k];r.copy=p.leaves[k];r.grid=p.grid;r.layers=p.layers;r.field=p.field;
         std::memcpy(r.world,p.m,sizeof r.world);
@@ -1800,6 +1845,10 @@ void PublishRedrawn() noexcept {
     for(Redrawn& r:done)ready.push_back(std::move(r));
     done.clear();
     ReleaseSRWLockExclusive(&workLock);
+    if(Cfg().perfProbe && !ready.empty()) {
+        const unsigned dispatched=parallelLeaves.exchange(0,std::memory_order_relaxed);
+        if(dispatched)Log("PERF REDRAW parallel=%u",dispatched);
+    }
     const double t0=NowMs();
     while(!ready.empty() && NowMs()-t0<kPublishBudgetMs) {
         Redrawn r=std::move(ready.front());
@@ -1842,7 +1891,7 @@ bool Apply(const terraindig::Event& e) noexcept {
     if(!Resolve(p))return false;
     terraindig::Blast b{};
     ToModel(p.m,e.centre,b.centre);
-    b.radius=e.radius;b.damage=e.damage;
+    b.radius=e.radius;b.damage=e.damage;b.opening=e.opening;b.ridge=e.ridge;
     // why the samples under the blast were not dug (logged when none was)
     struct Why { int samples=0,noMesh=0,paved=0,covered=0,mismatch=0,noDig=0; float worst=0.0f; } why;
     // The dug surface is the field's (what the collision and the render both become over a crater: Carve), wherever
@@ -1850,8 +1899,14 @@ bool Apply(const terraindig::Event& e) noexcept {
     // under it (rounding of the field's quantisation and of the render).
     const auto ground=[&](std::int32_t i,std::int32_t j,float x,float z,float* y) {
         ++why.samples;
-        const float render=GridSurface(p,i,j,x,z);
-        if(render==-INFINITY){++why.paved;return false;}
+        float render=GridSurface(p,i,j,x,z);
+        if(render==-INFINITY) {
+            // Green ants can displace road slabs, but never a basement,
+            // unsupported layer or a field seam. Ordinary ground stays pinned.
+            if(!p.block || (!e.paving && p.brokenPaving.empty()) || !Surface(p,x,z,&render)) {
+                ++why.paved;return false;
+            }
+        }
         if(!std::isfinite(render)){++why.noMesh;return false;}
         // other ground over this sample under the blast's sphere top takes the blast (a street block over the FMB)
         if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius)){++why.covered;return false;}
@@ -1865,24 +1920,29 @@ bool Apply(const terraindig::Event& e) noexcept {
         const float m[3]={x,0.0f,z};
         float w[3];
         ToWorld(p.m,m,w);
+        if(p.block && !e.paving && !p.brokenPaving.empty()) {
+            const int i=static_cast<int>(std::round((x-p.grid.x0)/p.grid.sx));
+            const int j=static_cast<int>(std::round((z-p.grid.z0)/p.grid.sz));
+            if(GridSurface(p,i,j,x,z)==-INFINITY && !p.brokenPaving.count(terraindig::Key(i,j)))return true;
+        }
         const bool no=terraindig::NoDig(*p.d,w[0],w[2]);
         why.noDig+=no ? 1 : 0;
         return no;
     };
-    const terraindig::Changed c=terraindig::DigGrid(p.depths,p.grid,b,e.depth,ground,noDig);
+    const terraindig::Changed c=terraindig::DigGrid(p.depths,p.grid,b,e.depth,ground,noDig,p.undo.field.hOff+p.undo.field.yBase);
     if(c.keys.empty()) {
         // every sample is in one bucket: off the grid / no mesh / cover / mismatch / outside, or on the ground and
-        // past the blast's radius (its centre over the ground: a hit on a wall, a building, an enemy) / already kMaxDepth
+        // past the blast's radius (its centre over the ground: a hit on a wall, a building, an enemy) / at a pinned edge or collision floor
         if(logs++<kMostLogs || Cfg().debug)
             Log("TERRAINDIG event %u: instance %u at %.1f %.1f %.1f r %.1f depth %.2f: nothing dug: of %d samples under the "
                 "blast %d under no ground mesh, %d paved, %d under other ground (cover), %d with the field more "
                 "than %.1f m over / %.1f m under the ground mesh (worst %.2f m), %d outside the dig rectangle, %d on the ground past the "
-                "blast's radius (the nearest %.2f m from its centre), %d already %.1f m deep%s",e.seq,e.instance,
+                "blast's radius (the nearest %.2f m from its centre), %d at the local excavation limit%s",e.seq,e.instance,
                 static_cast<double>(e.centre[0]),static_cast<double>(e.centre[1]),static_cast<double>(e.centre[2]),
                 static_cast<double>(e.radius),static_cast<double>(e.depth),why.samples,why.noMesh,why.paved,why.covered,
                 why.mismatch,static_cast<double>(kFieldMismatch),static_cast<double>(terraindig::kGapMost),
                 static_cast<double>(why.worst),why.noDig,c.beyond,
-                static_cast<double>(std::sqrt(c.nearestSq)),c.full,static_cast<double>(terraindig::kMaxDepth),
+                static_cast<double>(std::sqrt(c.nearestSq)),c.full,
                 why.samples ? "" : " (no sample: the blast's box misses the grid, or no depth)");
         return false;
     }
@@ -1907,14 +1967,20 @@ bool Apply(const terraindig::Event& e) noexcept {
 // The placement's whole grid set to the room's (placeLock held): a snapshot of the host's, or whole again (empty).
 void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexcept {
     if(!Resolve(p))return;
+    const float floor=p.undo.field.hOff+p.undo.field.yBase;
+    for(const auto& row:target) {
+        const int i=static_cast<int>(row.first&0xffffu),j=static_cast<int>(row.first>>16);
+        if(!terraindig::InGrid(p.grid,i,j) ||
+           row.second.removed>terraindig::AvailableLayers(SampleHeight(p,i,j),floor))return;
+    }
     std::vector<std::uint32_t> surfaceKeys;
     for(const auto& old:p.depths) {
         const auto it=target.find(old.first);
-        const auto removed=it==target.end() ? 0 : it->second.removed;
-        if(removed!=old.second.removed)surfaceKeys.push_back(old.first);
+        const auto removed=it==target.end() ? 0 : it->second.Layers();
+        if(removed!=old.second.Layers())surfaceKeys.push_back(old.first);
     }
     for(const auto& next:target)
-        if(next.second.removed && !p.depths.count(next.first))surfaceKeys.push_back(next.first);
+        if(next.second.Layers() && !p.depths.count(next.first))surfaceKeys.push_back(next.first);
     p.depths=target;
     p.depthHash=terraindig::DepthsHash(target);
     const std::size_t asked=Commit(p,surfaceKeys);
@@ -1930,7 +1996,7 @@ extern "C" void OnArea(const unsigned char* gdi) noexcept {
     Heard h{};
     std::memcpy(h.centre,gdi+0x30,12);
     h.damage=Rd<float>(gdi,0x50);h.radius=Rd<float>(gdi,0x58);
-    if(!(h.radius>1e-6f) || !(h.damage>0.0f) || !std::isfinite(h.centre[0]+h.centre[1]+h.centre[2]+h.radius+h.damage))return;
+    if(!(h.radius>1e-6f && h.radius<1000.f) || !(h.damage>0.0f) || !std::isfinite(h.centre[0]+h.centre[1]+h.centre[2]+h.radius+h.damage))return;
     h.demolitionFlags=Rd<std::uint16_t>(gdi,0x60);
     if(!terraindig::DemolitionStrength(h.demolitionFlags))return;
     terraindig::Seen s{gdi,{h.centre[0],h.centre[1],h.centre[2]},GameFrame()};
@@ -2106,7 +2172,7 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
             bool inside=true;
             for(int k=0;k<3;++k) {
                 // The installer records the original surface. A blast may now land at the bottom of a deep crater.
-                const float lo=in.wlo[k]-(k==1 ? terraindig::kMaxDepth : 0.0f);
+                const float lo=k==1 && !p.depths.empty() ? -INFINITY : in.wlo[k];
                 inside=inside && h.centre[k]>=lo-h.radius && h.centre[k]<=in.whi[k]+h.radius;
             }
             if(!inside || !Resolve(p))continue;
@@ -2145,12 +2211,12 @@ void HostMelts(const std::vector<Melt>& list) noexcept {
             const terraindig::Instance& in=d->instances[p.instance];
             bool inside=true;
             for(int k=0;k<3;++k) {
-                const float lo=in.wlo[k]-(k==1 ? terraindig::kMaxDepth : 0.0f);
+                const float lo=k==1 && !p.depths.empty() ? -INFINITY : in.wlo[k];
                 inside=inside && m.centre[k]>=lo-m.radius && m.centre[k]<=in.whi[k]+m.radius;
             }
             if(!inside || !Resolve(p))continue;
             const terraindig::Event e{node.NextSeq(p.instance),p.instance,{m.centre[0],m.centre[1],m.centre[2]},m.radius,0.0f,
-                                      std::min(m.depth,terraindig::kMaxDepth)};
+                                      m.depth,m.opening,m.ridge,m.paving};
             if(Apply(e))node.Dug(e,p.applied);
         }
         ReleaseSRWLockExclusive(&placeLock);
@@ -2234,6 +2300,7 @@ void scars::InView(const float* view,const float* proj,Visible& out) {
     out.clear();
     const Frustum frustum(view,proj);
     scorch::AppendVisible(frustum,out);
+    VisibleAntDebris(frustum,out);
     const std::lock_guard<std::mutex> lock(scarLock);
     for(const auto& entry:scarPatches)if(frustum.Contains(*entry.second))out.push_back(entry.second);
 }
@@ -2248,10 +2315,12 @@ bool TerrainBuildingGround(float x,float y,float z,float& height) noexcept {
     ReleaseSRWLockShared(&placeLock);
     return sampled>=0;
 }
-int TerrainSurfaceAt(float x,float z,float y) noexcept {
+static int QuerySurface(float x,float z,float y,bool strict,float* original=nullptr) noexcept {
     const auto d=CurrentDestruct();
-    if(!d || !installed)return plume::kSoil;
-    if(terraindig::HardFootprint(*d,x,z))return plume::kConcrete;
+    if(!d || !installed)return strict ? -1 : plume::kSoil;
+    if(strict && terraindig::NoDig(*d,x,z))return -1;
+    const bool footprint=terraindig::HardFootprint(*d,x,z);
+    if(footprint && !strict)return plume::kConcrete;
     int best=plume::kSoil;
     float bestGap=INFINITY;
     AcquireSRWLockExclusive(&placeLock);
@@ -2265,20 +2334,33 @@ int TerrainSurfaceAt(float x,float z,float y) noexcept {
         ToModel(p.m,w,m);
         float top=0.0f;
         // of pieces over one another (a bridge over the ground, a block over the FMB) the one whose surface is at y
-        const float gap=Surface(p,m[0],m[2],&top) ? std::fabs(top-m[1]) : 1e6f;
+        const float dug=strict && !original ? terraindig::grass::RootDepth(p.grid,p.depths,m[0],m[2]) : 0.f;
+        const float gap=Surface(p,m[0],m[2],&top) ? std::fabs(top-dug-m[1]) : 1e6f;
         if(gap>=bestGap)continue;
         bestGap=gap;
-        best=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,false);
+        if(original)*original=y+top-m[1];
+        best=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,footprint);
     }
     ReleaseSRWLockExclusive(&placeLock);
-    return best;
+    return !strict || bestGap<=kFieldMismatch ? best : -1;
+}
+// Follow the undeformed layer. Surveying the moving collision surface
+// makes a burrow run into the lip of its own newly excavated hole.
+int BurrowSurfaceAt(float x,float z,float& originalY) noexcept {
+    return QuerySurface(x,z,originalY,true,&originalY);
+}
+int TerrainSurfaceAt(float x,float z,float y) noexcept {
+    return QuerySurface(x,z,y,false);
+}
+int SurveyedSurfaceAt(float x,float z,float y) noexcept {
+    return QuerySurface(x,z,y,true);
 }
 
-void TerrainMeltAt(const float centre[3],float radius,float depth) noexcept {
+void TerrainMeltAt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool paving) noexcept {
     if(!installed || !centre || !std::isfinite(centre[0]+centre[1]+centre[2]+radius+depth) || !(radius>0.0f) ||
-       !(depth>0.0f))return;
+       !(depth>0.0f) || radius>=1000.f || depth>(std::max)(8.f,2.f*radius))return;
     AcquireSRWLockExclusive(&heardLock);
-    if(melts.size()<kMostHeard)melts.push_back(Melt{{centre[0],centre[1],centre[2]},radius,depth});
+    if(melts.size()<kMostHeard)melts.push_back(Melt{{centre[0],centre[1],centre[2]},radius,depth,opening,ridge,paving});
     ReleaseSRWLockExclusive(&heardLock);
 }
 

@@ -47,13 +47,20 @@ inline float AxisFor(float axis,float now,float want) noexcept { return axis+Wra
 // `elevation`: the elevation the round needs, in the pitch stops' terms; `across`: how far the point is from the pitch
 // pivot across the vehicle's ground plane; `azimuth`: the yaw axis' angle for it (AxisFor). Inside the barrel first:
 // there the elevation from the muzzle means nothing (the point is behind it).
-inline Reach GunReach(const Mount& m,float elevation,float across,float azimuth=0.0f) noexcept {
+inline Reach HorizontalReach(const Mount& m,float across,float azimuth) noexcept {
     if(m.barrel>0.0f && std::isfinite(across) && across<m.barrel+kBarrelSlack)return Reach::insideBarrel;
     if(m.yawKnown && !FullTurn(m.yawLo,m.yawHi) && std::isfinite(azimuth) && (azimuth<m.yawLo-kStopSlack || azimuth>m.yawHi+kStopSlack))return Reach::sideStop;
+    return Reach::ok;
+}
+inline Reach PitchReach(const Mount& m,float elevation) noexcept {
     if(!m.pitchKnown || !std::isfinite(elevation))return Reach::ok;
     if(elevation<m.lowest-kStopSlack)return Reach::belowStop;
     if(elevation>m.highest+kStopSlack)return Reach::aboveStop;
     return Reach::ok;
+}
+inline Reach GunReach(const Mount& m,float elevation,float across,float azimuth=0.0f) noexcept {
+    const auto horizontal=HorizontalReach(m,across,azimuth);
+    return horizontal==Reach::ok ? PitchReach(m,elevation) : horizontal;
 }
 // A gun whose magazine is empty and reloading (weapon+0xBE8 rounds <= 0) is passed over while another gun of the seat
 // has rounds; all of them empty: judged as ever (the rounds come back where they stand).

@@ -16,6 +16,26 @@ inline LONGLONG Now() noexcept {
 }
 
 inline thread_local bool gameThread=false,insideWalk=false;
+
+// Non-overlapping checkpoints for sampled game-thread aircraft updates.
+// The inner Wing sequence is included in JetMotion, reported separately.
+enum class Air : unsigned { JetStart,Stores,Orders,Select,Clearance,Guidance,Formation,JetMotion,JetEnd,
+                            Ahead,Guard,Controls,Visual,HeliSense,HeliRest,Count };
+inline constexpr const char* airNames[]={"jet_start","stores","orders","select","clearance","guidance","formation","jet_motion",
+                                         "jet_end","wing_ahead","wing_guard","wing_controls","wing_visual","heli_sense","heli_rest"};
+inline constexpr unsigned kAirStages=static_cast<unsigned>(Air::Count);
+static_assert(sizeof(airNames)/sizeof(airNames[0])==kAirStages);
+inline Cost airCosts[kAirStages]{};
+inline thread_local bool sampleAir=false;
+struct AirClock {
+    LONGLONG start=sampleAir ? Now() : 0;
+    void Mark(Air stage) noexcept {
+        if(!start)return;
+        const auto now=Now();
+        airCosts[static_cast<unsigned>(stage)].Add(now-start);
+        start=now;
+    }
+};
 inline Cost keyConfig{},gameWalks{},workerWalks{};
 // Only the frame anchor's thread records these. The two scopes are disjoint:
 // damage observers surround the native handler, numbers run inside it.

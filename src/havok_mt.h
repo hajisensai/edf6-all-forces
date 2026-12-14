@@ -6,4 +6,5 @@ namespace crew {
 // 0x119932F 换成每帧接队列，复位 0x118F0A0 的两个调用点先 close 队列并等 worker 退出。全有或全无：任何字节、
 // vtable 槽或函数指纹不符就一处不改，记一行 HAVOKMT refused。启动时为 0 且未开 LivePerf 则不安装。安装后只在原版复位时切换。
 bool InstallHavokMultithread() noexcept;
+void ReportWorldTasks(double tickMs) noexcept;
 }  // namespace crew

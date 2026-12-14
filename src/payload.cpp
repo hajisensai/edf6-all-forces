@@ -48,6 +48,7 @@
 #include "netprobe.h"
 #include "vhud.h"
 #include "payload.h"
+#include <algorithm>
 #include "npcai.h"
 #include "support_call.h"
 #include "transport.h"
@@ -253,10 +254,20 @@ bool Spent(const unsigned char* w) noexcept {
 void CopyName(const unsigned char* w,wchar_t* out,std::size_t size) noexcept {
     out[0]=L'\0';
     const auto name=At<const wchar_t*>(w,kWeaponName);
-    if(name && Readable(name,2)) {
+    if(name && size) {
         std::size_t n=0;
-        while(n+1<size && Readable(name+n,2) && name[n])++n;
-        std::memcpy(out,name,n*sizeof(wchar_t));out[n]=L'\0';
+        while(n+1<size) {
+            // Stop at NUL or the first unreadable character. Validate
+            // one page at a time, including an unaligned split wchar.
+            const auto offset=reinterpret_cast<std::uintptr_t>(name+n)&4095u;
+            const auto room=(4096u-offset)/sizeof(wchar_t);
+            const auto take=(std::min)(room ? room : std::size_t{1},size-1-n);
+            if(!Readable(name+n,take*sizeof(wchar_t)))break;
+            const auto stop=n+take;
+            while(n<stop && name[n]){out[n]=name[n];++n;}
+            if(n!=stop)break;
+        }
+        out[n]=L'\0';
     }
     if(out[0])return;
     std::size_t n=0;

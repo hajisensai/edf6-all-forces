@@ -44,8 +44,14 @@ constexpr float kFieldPadX = 120.0f, kFieldPadZ = -3260.0f;
 constexpr float kStripX = 320.0f, kStripZ = -2380.0f, kStripLength = 1600.0f, kStripWidth = 104.0f;
 constexpr float kApronMinX = 55.0f, kApronMaxX = 555.0f;
 constexpr float kApronMinZ = -3540.0f, kApronMaxZ = -3180.0f;
-constexpr bool InAirfield(float x, float z, bool forward = false) noexcept {
+constexpr float kRearShift = -6000.0f, kForwardZ = -3000.0f;
+constexpr float Shift(bool wide) noexcept { return wide ? kRearShift : 0.0f; }
+constexpr bool InRefuelStrip(float x, float z, bool wide) noexcept {
+    return wide && x >= 265.0f && x <= 375.0f && z >= kForwardZ-400 && z <= kForwardZ+400;
+}
+constexpr bool InAirfield(float x, float z, bool forward = false, bool wide = false) noexcept {
     if (forward) {
+        z -= Shift(wide);
         return (x >= kApronMinX && x <= kApronMaxX && z >= kApronMinZ && z <= kApronMaxZ) ||
                (x >= 230.0f && x <= 490.0f && z >= kApronMaxZ && z <= kStripZ + kStripLength * .5f);
     }
@@ -70,6 +76,17 @@ enum class Role : std::uint8_t {
     count = 6
 };
 
+struct Guidance { float distance; bool shortStrip, lowFuel; };
+inline Guidance Guide(float x, float z, float speed, float fuelSeconds, bool forward, bool wide) noexcept {
+    const float home = forward ? Dist2D(x,z,kStripX,kStripZ+Shift(wide)) : Dist2D(x,z,kRunwayCenterX,kRunwayCenterZ);
+    const float strip = Dist2D(x,z,kStripX,kForwardZ);
+    const bool useStrip = wide && strip < home;
+    const float distance = useStrip ? strip : home;
+    // A stopped aircraft still has a useful return estimate. Ignore unknown burn rates.
+    const float cruise = speed > 60.0f ? speed : 180.0f;
+    return {distance, useStrip, fuelSeconds >= 0 && fuelSeconds * cruise < distance * 1.3f};
+}
+
 constexpr bool ValidRole(std::uint8_t r) noexcept { return r < static_cast<std::uint8_t>(Role::count); }
 constexpr bool IsAirRole(Role r) noexcept {
     return r == Role::fighter || r == Role::strike || r == Role::gunshipPilot || r == Role::gunshipGunner;
@@ -78,15 +95,15 @@ constexpr bool IsAirRole(Role r) noexcept {
 struct SpawnPoint { float x, z; };
 
 // Deployment coordinates for each role; `slot` spreads multiple players picking the same role cleanly.
-inline SpawnPoint DeployPoint(Role r, int slot, bool forward = false) noexcept {
+inline SpawnPoint DeployPoint(Role r, int slot, bool forward = false, bool wide = false) noexcept {
     const float s = static_cast<float>(slot < 0 ? 0 : (slot > 7 ? 7 : slot));
     const float dx = (slot % 2 == 0 ? 1.0f : -1.0f) * static_cast<float>((slot + 1) / 2) * 8.0f;
     if (forward && IsAirRole(r)) {
         // Stand beside each aircraft's boarding locator, outside the wing.
-        const float queue = 2.5f * static_cast<float>(slot / 2);
+        const float queue = 2.5f * static_cast<float>(slot / 2) - Shift(wide);
         if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 8.65f, -3386.5f - queue};
         if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 13.0f, -3385.6f - queue};
-        return {461.5f, -3388.2f - 2.5f*s - (r == Role::gunshipGunner ? 1.25f : 0.0f)};
+        return {461.5f, -3388.2f + Shift(wide) - 2.5f*s - (r == Role::gunshipGunner ? 1.25f : 0.0f)};
     }
     switch (r) {
     case Role::ground:        return {-60.0f + dx, -420.0f - (s * 1.5f)};
@@ -116,17 +133,17 @@ struct MinimapLayout {
     float pinRadius;
 };
 
-inline void WorldToMap(const Rect& m, float wx, float wz, float* sx, float* sy) noexcept {
+inline void WorldToMap(const Rect& m, float wx, float wz, float* sx, float* sy, bool wide = false) noexcept {
     // Match hud_map.cpp convention: north is +Z (up on screen), east is -X (right on screen).
     const float u = (kMapMaxX - wx) / (kMapMaxX - kMapMinX);
-    const float v = (kMapMaxZ - wz) / (kMapMaxZ - kMapMinZ);
+    const float v = (kMapMaxZ - wz) / (kMapMaxZ - kMapMinZ - Shift(wide));
     const float cu = u < 0.0f ? 0.0f : (u > 1.0f ? 1.0f : u);
     const float cv = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
     *sx = m.x0 + cu * (m.x1 - m.x0);
     *sy = m.y0 + cv * (m.y1 - m.y0);
 }
 
-inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool forward = false) noexcept {
+inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool forward = false, bool wide = false) noexcept {
     MinimapLayout L{};
     const float pw = (screenW * 0.78f < 1040.0f * s) ? screenW * 0.78f : 1040.0f * s;
     const float ph = (screenH * 0.78f < 680.0f * s) ? screenH * 0.78f : 680.0f * s;
@@ -153,8 +170,8 @@ inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool f
 
     L.pinRadius = 18.0f * s;
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
-        const SpawnPoint sp = DeployPoint(static_cast<Role>(i), 0, forward);
-        WorldToMap(L.map, sp.x, sp.z, &L.pinX[i], &L.pinY[i]);
+        const SpawnPoint sp = DeployPoint(static_cast<Role>(i), 0, forward, wide);
+        WorldToMap(L.map, sp.x, sp.z, &L.pinX[i], &L.pinY[i], wide);
         // The two gunship seats are only 18 m apart in the world. Fan out
         // the pick targets without changing anyone's actual boarding point.
         const float spread = (L.map.x1 - L.map.x0) * 0.16f;
@@ -198,13 +215,13 @@ constexpr float kHeliRearmMaxSpeed = 6.0f;
 
 // `isHeli`: helicopters may rearm at Forward FARP or Rear Airfield; fixed-wing & gunship ONLY at Rear Airfield.
 inline RearmStatus StepRearm(RearmState& st, float x, float z, bool isHeli, bool grounded, float speed,
-                             bool needsSupply, float dt, bool forward = false) noexcept {
+                             bool needsSupply, float dt, bool forward = false, bool wide = false) noexcept {
     if (dt < 0.0f || dt > 1.0f) dt = 0.0f;
     if (st.cooldown > 0.0f) {
         st.cooldown -= dt;
         if (st.cooldown < 0.0f) st.cooldown = 0.0f;
     }
-    const bool inAirfield = InAirfield(x, z, forward);
+    const bool inAirfield = InAirfield(x, z, forward, wide) || (!isHeli && InRefuelStrip(x, z, wide));
     const bool inFarp = isHeli && InFarp(x, z);
     const bool inZone = inAirfield || inFarp;
     const float maxSpd = isHeli ? kHeliRearmMaxSpeed : kJetRearmMaxSpeed;
@@ -254,9 +271,9 @@ constexpr float kCsarLandNear = 70.0f;      // m: close enough to pickup / dropo
 constexpr float kCsarWaitTimeout = 90.0f;   // s: abort pickup if nobody boards
 constexpr float kCsarDisembarkTimeout = 15.0f;
 
-inline bool RequestCsar(CsarState& st, float px, float py, float pz, const char* puid, bool forward = false) noexcept {
+inline bool RequestCsar(CsarState& st, float px, float py, float pz, const char* puid, bool forward = false, bool wide = false) noexcept {
     if (st.phase != CsarPhase::idle) return false;
-    if (InAirfield(px, pz, forward)) return false;
+    if (InAirfield(px, pz, forward, wide)) return false;
     st.phase = CsarPhase::inbound;
     st.targetX = px; st.targetY = py; st.targetZ = pz;
     st.waitSec = 0.0f;
@@ -269,7 +286,7 @@ inline bool RequestCsar(CsarState& st, float px, float py, float pz, const char*
 }
 
 inline void StepCsar(CsarState& st, bool heliAlive, float hx, float hz, bool heliGrounded,
-                     bool pilotAboard, float dt, bool forward = false) noexcept {
+                     bool pilotAboard, float dt, bool forward = false, bool wide = false) noexcept {
     if (dt < 0.0f || dt > 1.0f) dt = 0.0f;
     if (!heliAlive) {
         st = CsarState{};
@@ -301,7 +318,7 @@ inline void StepCsar(CsarState& st, bool heliAlive, float hx, float hz, bool hel
         break;
     case CsarPhase::returning:
         if (heliGrounded && Dist2D(hx, hz, forward ? kFieldPadX : kCsarPadX,
-                                    forward ? kFieldPadZ : kCsarPadZ) <= kCsarLandNear) {
+                                    forward ? kFieldPadZ + Shift(wide) : kCsarPadZ) <= kCsarLandNear) {
             st.phase = pilotAboard ? CsarPhase::arrived : CsarPhase::idle;
             st.waitSec = 0.0f;
         }

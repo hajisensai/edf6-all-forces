@@ -274,7 +274,7 @@ BurnVertex BurnVs(float4 v : POSITION) {
     float4 eye=mul(float4(v.xyz,1.0),View);
     o.clip=mul(eye,Proj);
     o.cameraZ=eye.z;
-    o.sampled=asuint(v.w)>>31;
+    o.sampled=v.w>=20000 ? (v.w>=20002 ? 3u : 2u) : asuint(v.w)>>31;
     o.ground=float3(v.xz,abs(v.w));
     return o;
 }
@@ -293,6 +293,14 @@ float4 BurnPs(BurnVertex i) : SV_Target0 {
     // Require the same surface in the opaque depth buffer. This covers both depth conventions and an
     // occluding vehicle, bridge or soldier wins the test. Four D24 steps accommodate transform rounding.
     float scene=Depth.Load(int3(int2(i.clip.xy),0));
+    if(i.sampled>=2u) {
+        if(abs(i.cameraZ)>SceneDistance(i.clip.xy)+.01)discard;
+        float grain=BurnNoise(i.ground.xy*13.0);
+        float flecks=BurnNoise(i.ground.xy*42.0);
+        float3 tint=i.sampled==3 ? float3(.34,.32,.29) : float3(.17,.089,.042);
+        float light=frac(i.ground.z)*(.53+.49*grain+.48*flecks);
+        return float4(tint*light*max(.2,SunColor.w),1.0);
+    }
     if(i.sampled!=0u) {
         // Sampled static collision and visible geometry can differ slightly (grass, rounded model vertices).
         // Project only in a narrow band round the sampled surface; keep foreground vehicles and empty sky clean.
@@ -1085,6 +1093,7 @@ struct Renderer::Impl final {
     ComPtr<ID3D11VertexShader> burnVs;
     ComPtr<ID3D11PixelShader> burnPs;
     ComPtr<ID3D11InputLayout> burnLayout;
+    ComPtr<ID3D11Buffer> movingSoil;
 
     void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
         if(!burnTried) {
@@ -1106,6 +1115,24 @@ struct Renderer::Impl final {
         constexpr UINT stride=sizeof(scars::Vertex),offset=0;
         static_assert(sizeof(scars::Patch::Index)==4,"R32_UINT terrain scar indices");
         for(const auto& p:patches) {
+            if(p->moving) {
+                if(p->vertices.empty() || p->vertices.size()>scars::kMovingVertices)continue;
+                if(!movingSoil) {
+                    D3D11_BUFFER_DESC d{};
+                    d.ByteWidth=stride*scars::kMovingVertices;
+                    d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+                    d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+                    if(FAILED(device->CreateBuffer(&d,nullptr,&movingSoil)))continue;
+                }
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if(FAILED(ctx->Map(movingSoil.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))continue;
+                std::memcpy(mapped.pData,p->vertices.data(),stride*p->vertices.size());
+                ctx->Unmap(movingSoil.Get(),0);
+                ID3D11Buffer* vb=movingSoil.Get();
+                ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+                ctx->Draw(static_cast<UINT>(p->vertices.size()),0);
+                continue;
+            }
             if(p->vertices.empty() || p->vertices.size()>UINT_MAX/stride || p->indices.empty() ||
                p->indices.size()>UINT_MAX/sizeof(scars::Patch::Index))continue;
             if(!p->gpu || p->gpu->owner!=device.Get()) {

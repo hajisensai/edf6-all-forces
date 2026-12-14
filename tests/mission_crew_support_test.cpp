@@ -48,10 +48,9 @@ int armsAsked=0;std::uint64_t weapons[15]{};
 bool SupportSoldierArmsReady() noexcept {return armsReady;}
 void LocalRequesterArms(support_net::RequesterArms* out) noexcept {*out=localArms;}
 support_net::PlanResult NpcArmsLoaded(const support_net::Plan&) noexcept {++armsAsked;return armsLoad;}
-bool ApplySupportSoldierResource(const float*,std::uint32_t resource,const unsigned char*,bool local,ObjRef* out,const wchar_t* look,
+bool ApplyMissionCrewSoldier(const float*,std::uint32_t resource,const unsigned char*,ObjRef* out,const wchar_t* look,
                                  std::uint64_t weapon,std::uint64_t) noexcept {
     if(failAt && spawned+1==failAt)return false;
-    if(local)return false;   // the mission crew is never a local-only soldier (as ApplySupportSoldierSpawn was)
     looks[spawned]=look;resources[spawned]=resource;weapons[spawned]=weapon;
     Put<void*>(people[spawned],kSelfCtrl,pctrl[spawned]);Put<int>(pctrl[spawned],8,1);
     *out=ObjRef::Of(people[spawned++]);return true;
@@ -148,7 +147,29 @@ int main(){using namespace crew;image=static_cast<unsigned char*>(VirtualAlloc(n
   Put<void*>(stranger,kSelfCtrl,sctrl);Put<void*>(otherCar,kSelfCtrl,octrl);
   Check(!MissionCrewRiding(vehicle,stranger),"a soldier of no mission deployment boarding it (the player's, a commanded one) sounds");
   Check(!MissionCrewRiding(otherCar,people[0]),"the mission crew boarding another vehicle sounds");
+  // A real period with just the first soldier in the System list.
+  alignas(16) unsigned char systemBytes[0x400]{};
+  const void* systemPtr=systemBytes;
+  auto* lock=reinterpret_cast<CRITICAL_SECTION*>(systemBytes+stepobj::kLock);
+  InitializeCriticalSection(lock);
+  void* node[4]{};
+  void* head=&node;
+  void* empty=&empty;
+  node[0]=node[1]=&head;node[2]=people[0];node[3]=pctrl[0];
+  Put<void*>(systemBytes,stepobj::kObjects,&head);
+  Put<std::uint64_t>(systemBytes,stepobj::kObjects+8,1);
+  Put<void*>(systemBytes,stepobj::kAdded,&empty);
+  stepobj::Install(&systemPtr);stepobj::Released(true);
+  const auto rider=ObjRef::Of(people[0]);
+  Check(HeldThisStep(rider) && Alive(rider),"system-held actor and control match");
+  Check(!HeldThisStep({people[0],pctrl[1]}) && !Alive({people[0],pctrl[1]}),"reused address has a different identity");
+  people[0][kDead]=1;Check(!Alive(rider),"held actor still checks death");people[0][kDead]=0;
+  people[0][objref::kObjectFlags]|=objref::kRemoved;
+  Check(!Alive(rider),"held actor still checks removal");
+  people[0][objref::kObjectFlags]&=static_cast<unsigned char>(~objref::kRemoved);
   aboard(0,true);aboard(1,true);MissionCrewQuietTick();
+  stepobj::Install(nullptr);DeleteCriticalSection(lock);
+  Check(!HeldThisStep(rider) && Alive(rider),"after release the ordinary checks still work");
   Check(flags(0)==kOther && flags(1)==kOther,"seated in its vehicle: each soldier's talk bit cleared, nothing else");
   Check(MissionCrewRadarHidden(people[0]) && MissionCrewRadarHidden(people[1]) && !MissionCrewRadarHidden(vehicle),
         "seated in its vehicle: no radar dot of its own, the vehicle's dot stays");

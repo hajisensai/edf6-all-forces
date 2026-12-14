@@ -59,12 +59,14 @@ inline bool BombOf(const Craft* c,int n,const void* owner,unsigned flight) noexc
 
 // The verdict on candidate body `body` (its object `target`, nullptr when it has none) of a round of `owner`, among the
 // `n` flown jets `c`.
-inline Judged Judge(const Craft* c,int n,const void* owner,const void* target,std::uint32_t body) noexcept {
-    const Craft* const s=Find(c,n,owner);
+inline Judged JudgeKnown(const Craft* c,int n,const void* owner,const void* target,std::uint32_t body,
+                         const Craft* s,const Craft* t) noexcept {
     if(s && (target==s->vehicle || HasBody(*s,body)))return Judged{Verdict::own,s,target!=s->vehicle};
-    const Craft* const t=Find(c,n,target);
     if(!t)return Judged{Verdict::stock,nullptr,false};
     const bool pass=s ? s->flight==t->flight : BombOf(c,n,owner,t->flight);
     return Judged{pass ? Verdict::wingman : Verdict::stock,nullptr,false};
+}
+inline Judged Judge(const Craft* c,int n,const void* owner,const void* target,std::uint32_t body) noexcept {
+    return JudgeKnown(c,n,owner,target,body,Find(c,n,owner),Find(c,n,target));
 }
 }  // namespace ownround

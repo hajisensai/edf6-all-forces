@@ -40,6 +40,8 @@
 #include <new>
 #include "surround.h"
 #include "jet_mix.h"
+#include "jet_hearing.h"
+#include "edf/step_objects.h"
 #include "jet_air.h"
 #include <cmath>
 #include <cstdio>
@@ -90,17 +92,8 @@ struct Sound {
     float seed[2]{};                         // its pitch randomizers' picks (engine::kSeed, kSeed2), drawn as it comes
     bool armed=true;                         // a passby may start (jetair::Fires; again once its closest is behind)
 };
-// What one jet is heard as now: from its trail, the sample whose sound reaches the camera now (engine::Retarded).
-struct Hearing {
-    const engine::Sample* r=nullptr;
-    SoundPlace p{};
-    float cone=0.0f,farGain=1.0f,doppler=1.0f;
-    engine::Inputs in{};                     // its sample's, with the listener's own (speed_relative, Direction)
-    float rel[3]{};                          // its velocity against the camera's (m/s)
-    int n=0;
-    engine::Heard h[engine::kMostEventLayers];
-};
-// One jet's entry: its sound, what it is heard as and its past (the trail, 46 KB of the entry's 48).
+using jetmix::Hearing;
+// One jet's entry: its sound, what it is heard as and its past (the trail is the largest part).
 struct Entry { Sound s; Hearing h; engine::Trail trail; };
 // One entry a jet, made on the heap as the jets come (none for a mission with no jet; not in the image: 1.5 MB of
 // .data committed for every player otherwise, tests/plugin_image_size_guard.py) and never freed: a jet gone leaves
@@ -494,11 +487,27 @@ void Mix() noexcept {
     bool* const was=mixWas;
     bool* const in=mixIn;
     int* const need=mixNeed;
-    int budget=VoicesFree();   // the pool's free voices and those the jets hold: theirs to share
+    int budget=VoicesFree();   // old voices are added below in row order
+    jetmix::Source sources[kMostJets];
+    int active=0;
+    for(int i=0;i<rowCount;++i) {
+        auto& e=*rows[i];
+        if(e.s.ref && e.s.event)sources[active++]={&e.trail,e.s.event,&e.h,e.s.level};
+        else {e.h.r=nullptr;e.h.n=0;}
+    }
+    jetmix::Batch batch{sources,active,listener,listenerVel,ms,m.reach,4};
+    static bool workerFault=false;
+    // Short batches stay local. The pool claims two chunks at a time.
+    const bool parallel=active>=32 && !workerFault && Cfg().objectUpdateMT && stepobj::Period();
+    if(jetmix::Prepare(batch,parallel)) {
+        workerFault=true;
+        Log("SOUND jet worker fault: repeated on game thread, mixing serially for this run");
+    }
+    // Commit in row order. Only this thread may log or change voices.
     for(int i=0;i<rowCount;++i) {
         Sound& s=rows[i]->s;
-        Hearing& h=rows[i]->h;
-        h.r=nullptr;h.n=0;loud[i]=0.0f;was[i]=false;need[i]=0;
+        const Hearing& h=rows[i]->h;
+        loud[i]=0.0f;was[i]=false;need[i]=0;
         for(int l:s.voice)budget+=l ? 1 : 0;
         if(!s.ref || !s.event)continue;
         if(!s.gone && ms-s.seen>kStaleMs) {   // deleted, or gone with the mission: heard out, not cut
@@ -507,27 +516,12 @@ void Mix() noexcept {
                                s.own ? "own" : "ai",static_cast<unsigned long long>(ms-s.seen));
         }
         const engine::Trail& trail=rows[i]->trail;
-        h.r=engine::Retarded(trail,listener,ms);
-        if(!h.r || !Place(h.r->pos,h.r->vel,&h.p)){h.r=nullptr;Silence(s);continue;}
+        if(!h.r){Silence(s);continue;}
         const bool caught=s.gone && h.r==&trail.s[trail.head];
         if(caught && !s.caught && Cfg().debug)
             Log("SOUND jet %s: its last sound heard (%.0f m), fading out",s.own ? "own" : "ai",h.p.distance);
         s.caught=caught;
-        h.cone=engine::ConeAngle(h.r->nose,h.p.toCamera);
-        // The listener's own inputs (ours): speed_relative its velocity against the camera's (m/s), Direction where
-        // it is round the camera's facing (0 ahead .. 180 behind).
-        h.in=h.r->in;
-        for(int k=0;k<3;++k)h.rel[k]=h.r->vel[k]-listenerVel[k];
-        h.in.v[engine::kSpeedRel]=std::sqrt(Dot(h.rel,h.rel));
-        h.in.v[engine::kDirection]=std::atan2(std::fabs(h.p.side),h.p.front)*57.29578f;
-        h.n=engine::Hear(*s.event,h.in,h.p.distance,h.cone,h.h);
-        h.farGain=jetmix::FarGain(s.event->maxD,h.p.distance,m.reach);
-        h.doppler=engine::Doppler(*s.event,h.p.doppler,h.cone);
-        float sum=0.0f;
-        for(int k=0;k<h.n;++k)sum+=h.h[k].gain;
-        loud[i]=s.level*h.farGain*sum;
-        was[i]=s.ranked;
-        for(int k=0;k<h.n;++k)need[i]+=s.level*h.farGain*h.h[k].gain>=engine::kCloseGain ? 1 : 0;   // its voices, heard
+        loud[i]=h.loud;was[i]=s.ranked;need[i]=h.need;
     }
     jetmix::Rank(loud,was,need,rowCount,m.most,budget,engine::kOpenGain,mixOrder,in);
     const float duck=PassbyDuck();

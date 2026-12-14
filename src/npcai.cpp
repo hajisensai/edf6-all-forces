@@ -94,10 +94,11 @@
 #include <deque>
 #include <memory>
 #include <vector>
+#include <unordered_map>
 
 namespace crew {
 bool InstallVehicleTargetSearch() noexcept;   // vehicle_target.cpp
-tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p) noexcept;   // vehicle_target.cpp
+tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p,bool worldReady) noexcept;   // vehicle_target.cpp
 bool IsJet(const void* vehicle) noexcept;      // jet.cpp: a fighter (BOARD never seats a squad in one: Boardable)
 namespace {
 void ResetGunnerInputs() noexcept;
@@ -3579,20 +3580,28 @@ struct NpcVehicleAi {
     unsigned steps[static_cast<std::size_t>(DriveStep::count)]{};unsigned actions=0;   // since the last log
     GunnerStep gunner[kVehicleAiSeats]{};unsigned gunnerFrames[kVehicleAiSeats]{},gunnerTriggers[kVehicleAiSeats]{};
 };
-constexpr int kVehicleAiRecords=64;   // as many as npcpost's posts
 constexpr ULONGLONG kVehicleAiLogMs=5000,kVehicleAiChangeMs=1000,kVehicleAiThinkMs=1000;
-NpcVehicleAi vehicleAi[kVehicleAiRecords]{};
-void ResetVehicleAi() noexcept { for(auto& r:vehicleAi)r=NpcVehicleAi{}; }
-// `v`'s record, or a new one in the slot seen longest ago (nullptr: none there and `make` false).
+// Vehicle passFrame and the driver's last transition belong to that live
+// object. Evicting them when another crew spawns repeats the AI pass.
+std::unordered_map<const void*,NpcVehicleAi> vehicleAi;
+ULONGLONG vehicleSweep=0;
+void ResetVehicleAi() noexcept { vehicleAi.clear();vehicleSweep=0; }
 NpcVehicleAi* VehicleAiOf(const unsigned char* v,bool make) noexcept {
-    NpcVehicleAi* slot=nullptr;
-    for(auto& r:vehicleAi) {
-        if(r.v.Is(v))return &r;
-        if(!slot || !r.v || (slot->v && r.seen<slot->seen))slot=&r;
+    const auto frame=GameFrame();
+    if(frame-vehicleSweep>=120) {
+        vehicleSweep=frame;
+        for(auto it=vehicleAi.begin();it!=vehicleAi.end();) {
+            if(!objref::Exists(it->second.v))it=vehicleAi.erase(it);
+            else ++it;
+        }
     }
-    if(!make || !slot)return nullptr;
-    *slot=NpcVehicleAi{};slot->v=ObjRef::Of(v);
-    return slot;
+    auto it=vehicleAi.find(v);
+    if(it!=vehicleAi.end() && it->second.v.Is(v))return &it->second;
+    if(!make)return nullptr;
+    auto& entry=vehicleAi[v];
+    entry=NpcVehicleAi{};
+    entry.v=ObjRef::Of(v);
+    return &entry;
 }
 
 std::size_t SeatRounds(const unsigned char* v,char* out,std::size_t size) noexcept {
@@ -5544,7 +5553,7 @@ bool GunnerUsable(void* ctx,const void* object) {
     const auto& g=*static_cast<const GunnerSeat*>(ctx);
     if(WastedFire(g.v,object))return false;
     const float* const at=AimOf(object);
-    const tactical::GunLay lay=SeatLays(g.v,g.seat,at);
+    const tactical::GunLay lay=SeatLays(g.v,g.seat,at,world.frame==GameFrame());
     if(lay==tactical::GunLay::mounts && npc::Dist(Pos(g.v),Pos(static_cast<const unsigned char*>(object)))<=tactic::kHelpNear)
         tactical::RaiseHelp(object,g.v,at,GameMs());
     return lay==tactical::GunLay::ok;
@@ -5559,19 +5568,28 @@ std::vector<GunnerWrite> gunnerWrites;
 constexpr std::size_t kGunnerInputs[4]={0x2D0,0x2D4,0x2E4,0x2E0};
 // Per-(vehicle, seat) staggered target cache: avoids full enemy grid scans every step when the previous target
 // is still alive, in reach, and usable. Immediate full re-pick whenever the target dies, moves out of reach, or blocks.
-constexpr std::size_t kGunnerCacheSlots=256;
+// Vehicles allocated a page (or a multiple) apart used to select the
+// same slot at every station. Mix the high bits and retain four ways.
+constexpr std::size_t kGunnerWays=4,kGunnerSets=256;
 constexpr ULONGLONG kGunnerRepickSteps=3;
 struct GunnerPickSlot {
-    const void* vehicle=nullptr;
+    ObjRef vehicle{};
     unsigned seat=0;
     ObjRef target{};
     ULONGLONG step=0;
 };
-GunnerPickSlot gunnerPickCache[kGunnerCacheSlots]{};
+GunnerPickSlot gunnerPickCache[kGunnerSets*kGunnerWays]{};
 GunnerPickSlot& GunnerSlotFor(const void* v,unsigned seat) noexcept {
-    const std::size_t h=(static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(v)>>4)*11400714819323198485ull)
-                        ^(static_cast<std::size_t>(seat)*2654435761ull);
-    return gunnerPickCache[h&(kGunnerCacheSlots-1)];
+    const auto key=(reinterpret_cast<std::uintptr_t>(v)>>4)^seat;
+    const auto bucket=(key*0x9E3779B97F4A7C15ull)>>56;
+    auto* const set=gunnerPickCache+bucket*kGunnerWays;
+    auto* victim=set;
+    for(std::size_t i=0;i<kGunnerWays;++i) {
+        auto& slot=set[i];
+        if(slot.seat==seat && slot.vehicle.obj==v)return slot;
+        if(!slot.vehicle || slot.step<victim->step)victim=&slot;
+    }
+    return *victim;
 }
 void ResetGunnerInputs() noexcept {
     gunnerWrites.clear();
@@ -5848,7 +5866,7 @@ void NpcGunnersInput(unsigned char* v) noexcept {
             GunnerPickSlot& slot=GunnerSlotFor(v,i);
             const ULONGLONG phase=((reinterpret_cast<std::uintptr_t>(v)>>4)+i)%kGunnerRepickSteps;
             bool reused=false;
-            if(Cfg().npcAiStagger && listed && slot.vehicle==v && slot.seat==i && slot.target.obj &&
+            if(Cfg().npcAiStagger && listed && slot.vehicle.Is(v) && slot.seat==i && slot.target.obj &&
                (curStep%kGunnerRepickSteps)!=phase && curStep>slot.step && (curStep-slot.step)<kGunnerRepickSteps) {
                 const auto* const cached=static_cast<const unsigned char*>(slot.target.obj);
                 if(world.enemyIndex.Find(cached)>=0 && stepobj::Reads(cached,kSelfCtrl+8) &&
@@ -5861,7 +5879,7 @@ void NpcGunnersInput(unsigned char* v) noexcept {
             }
             if(!reused) {
                 NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
-                slot.vehicle=v;
+                slot.vehicle=ObjRef::Of(v);
                 slot.seat=i;
                 slot.target=p.best ? ObjRef::Of(p.best) : ObjRef{};
                 slot.step=curStep;

@@ -3,6 +3,7 @@
 // the walls it learns.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "plugin_work_probe.h"
 #include "support_arrival.h"
 #include "gear.h"
 #include "jet_pullout.h"
@@ -568,7 +569,41 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
     if(Len(n)<s*0.3f || !Normalize(n))return false;   // held from below or above: Guard's
     const float clear=GroundClearance(pos);
     const bool jet=JetNear(j,pos,ms);
-    if(!jet && (clear==kNoGround || clear>kWallGround))LearnWall(pos,n,ms);
+    const bool airborne=clear==kNoGround || clear>kWallGround;
+    const auto& kind=KindOf(j);
+    const bool locked=j.sortie.locked && !j.sortie.done;
+    const bool stalled=mo.real>=0 && mo.real<s*0.5f;
+    const auto route=obstacle::Route(mo.escape,pos,ms,clear,stalled,j.role==Role::drone);
+    const bool recover=airborne && (!jet || stalled) && !locked && kind.flight==FlightModel::wing && kind.weapon!=Weapon::charge &&
+        obstacle::Blocked(mo.escape,n,ms,[&](const float* heading,float& hull) noexcept {
+            constexpr float reach=obstacle::kProbe;
+            float end[3],hit[3];
+            for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
+            hull=AircraftObstacleRay(pos,end,j.Vehicle(),nullptr,hit);
+            const float map=MapRay(pos,end,hit);
+            const float open=std::fmin(map<0 ? reach : map,hull<0 ? reach : hull);
+            if(route==obstacle::Exit::shallow && heading[1]<0 && open>=reach) {
+                // Require a clear strip below the route as well as a
+                // measured floor under the exit. Guard still runs every step.
+                const float low[3]={pos[0],pos[1]-kMinAlt,pos[2]};
+                const float out[3]={end[0],end[1]-kMinAlt,end[2]};
+                if(MapRay(low,out,hit)>=0 || AircraftObstacleRay(low,out,j.Vehicle(),nullptr,hit)>=0 ||
+                   !(GroundClearance(end)>=2*kMinAlt))return 0.f;
+            }
+            return open;
+        },stalled,route,pos);
+    if(recover) {
+        // Like WallSlide, shed only the blocked component. Repeatedly
+        // commanding upward velocity into the underside of a carrier
+        // holds the craft against it even with the way below clear.
+        if(mo.escape.direction[1]<0 && mo.vel[1]>0 && moved[1]<=0.3f*dt*mo.vel[1])
+            mo.vel[1]=Clamp(moved[1]/dt,0.0f,mo.vel[1]);
+        if(Cfg().debug && ms+2500==mo.escape.until)
+            Log("JET v=%p repeated flight block at (%.0f,%.0f,%.0f), steering %s",j.Vehicle(),pos[0],pos[1],pos[2],
+                mo.escape.shallow ? "shallow exit" : mo.escape.direction[1]<0 ? "below overhang" : "clear");
+        return true;
+    }
+    if(!jet && airborne)LearnWall(pos,n,ms);
     // n: the part of the commanded velocity the body did not make, the wall's normal into it; turned toward the jet.
     const float toward[3]={-n[0],0.0f,-n[2]};
     float slide[3];airbound::WallSlide(dir,toward,slide);
@@ -846,6 +881,9 @@ void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcep
     // Learned walls: turned off from a turn's radius out (more closing fast), never flown into.
     const float r=s*s/(k.maxG*kG);
     for(const auto& w:learned)if(Holds(w,pos,ms))TurnOff(w,j,pos,r,want);
+    // A confirmed escape keeps a stable steering goal despite the
+    // conflicting learned normals. The edge, ground and ceiling still win.
+    if(!locked && obstacle::Active(j.m.escape,pos,ms))std::memcpy(want,j.m.escape.direction,12);
     // The soft edge last: coming back in comes before its fight, its target out there, a learned wall.
     SoftEdge(j,pos,want,ms);
     const float ahead[3]={pos[0]+j.m.vel[0]*kLookAhead,pos[1]+j.m.vel[1]*kLookAhead,pos[2]+j.m.vel[2]*kLookAhead};
@@ -1110,12 +1148,16 @@ float Ferry(Jet& j,const float* pos,float height,float* want) noexcept {
 
 void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,const float* nose,float* want,float speed,float dt,
           ULONGLONG ms) noexcept {
+    using perfprobe::work::Air;
+    perfprobe::work::AirClock timer;
     // A play area too small for its turns at full speed: no faster than turns inside it (TightSpeed). A bomber on its
     // run keeps its run's speed, a sortie's straight pass (StraightSortie: in, down its line and out, never round) its
     // attack speed.
     if(j.mode!=Mode::bomb && !StraightSortie(j)){const float most=TightSpeed(k,airbound::HalfOf(PlayBox()));if(speed>most)speed=most;}
     Ahead(j,pos,ms);
+    timer.Mark(Air::Ahead);
     Guard(j,pos,clear,want,ms);
+    timer.Mark(Air::Guard);
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     float up[3];
     float bodyUp[3]={m[4],m[5],m[6]};
@@ -1125,6 +1167,7 @@ void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,con
     if(!Normalize(dir))std::memcpy(dir,nose,12);
     PitchBy(j.m.aoa,dir,up);
     Attitude(j,k,v,dir,up);
+    timer.Mark(Air::Controls);
     if(k.pose==Pose::elevons)Elevons(j,k,v,dt);
     else if(k.pose==Pose::flap)Flap(j,k,v,dt);
     NpcGear(v,Len(j.m.vel),dt);   // the landing gear up in flight (gear.cpp; a model without it: nothing)
@@ -1132,6 +1175,7 @@ void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,con
     // where the thrust it commands is saturated.
     JetFlames(v,Clamp(j.m.power,0.4f,1.0f),wing::Burner(j.m.power),ms);
     JetSmoke(v,Entering(j,ms),ms);   // arriving: smoke from its exhausts (booster.cpp)
+    timer.Mark(Air::Visual);
 }
 }  // namespace jet
 }  // namespace crew

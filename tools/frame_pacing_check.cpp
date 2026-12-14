@@ -184,6 +184,17 @@ int main() {
     DueTime();
     Loop();
     ForeignWaits();
+    WorldFlushPolicy policy{};
+    for(unsigned i=0;i<65;++i) {
+        Expect(!policy.Submit(0) && !policy.Submit(1),"draw setup can batch");
+        Expect(policy.Submit(4)==(i%8==0),"bounded draw submission",i);
+        Expect(policy.Submit(5),"shared call always submits occlusion queries",i);
+    }
+    for(unsigned i=0;i<32;++i)if(i!=0 && i!=1 && i!=4)
+        Expect(policy.Submit(i),"unknown and non-draw commands submit immediately",i);
+    Expect(policy.Submit(~0u),"foreign or nested command outside scope");
+    policy={};
+    Expect(policy.Submit(4),"first draw of a fresh view submits");
     if(failures){std::printf("frame pacing: %d of %d checks failed\n",failures,checks);return 1;}
     std::printf("frame pacing: %d checks ok\n",checks);
     return 0;

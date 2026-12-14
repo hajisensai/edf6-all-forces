@@ -11,9 +11,13 @@
 // The groups of a run keep the order of their first records; the records of a group keep the stock order.
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace crew::gpufx {
+constexpr int SnapshotCount(std::uint64_t count,int room) noexcept {
+    return room<=0 ? 0 : count<static_cast<std::uint64_t>(room) ? static_cast<int>(count) : room;
+}
 
 // While the records are collected: how many draws they will coalesce into (the renderer's batch cap is checked
 // against this, not against the record count).
@@ -83,6 +87,24 @@ void CoalesceWith(const std::vector<Record>& records,std::vector<Record>& out,Sa
         i=end;
     }
 }
+
+// Sorting uses indices rather than copies of records: the renderer holds
+// all texture references, so a worker only reads keys and CPU buffers.
+struct DrawSpan { std::size_t key; int start,count; };
+struct Submission {
+    std::vector<DrawSpan> input,draws;
+    template<class Record,class Same,class OrderFree,class Emit>
+    void Pack(const std::vector<Record>& records,Same same,OrderFree orderFree,Emit emit) {
+        input.clear();
+        input.reserve(records.size());
+        for(std::size_t i=0;i<records.size();++i)
+            input.push_back({i,static_cast<int>(records[i].start),static_cast<int>(records[i].count)});
+        CoalesceWith(input,draws,
+            [&](const DrawSpan& a,const DrawSpan& b){return same(records[a.key],records[b.key]);},
+            [&](const DrawSpan& a){return orderFree(records[a.key]);},
+            [&](const DrawSpan& a){return emit(records[a.key]);});
+    }
+};
 
 // The same with one payload: `records` (start / count into `instances`) with their instances regrouped into
 // `outInstances`.

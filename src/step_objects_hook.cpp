@@ -9,6 +9,8 @@
 #include "edf/game_frame.h"
 #include "edf/memory.h"
 #include "edf/step_objects.h"
+#include "edf/step_prefetch.h"
+#include "object_update_mt.h"
 
 namespace crew {
 namespace {
@@ -26,6 +28,9 @@ void __fastcall FrameRelease(void* system) {
     stepobj::Releasing();
     reinterpret_cast<SystemFn>(image+kRelease)(system);
     stepobj::Released(true);
+    // After object reclamation. Overlap the input and AI page queries
+    // with native recording. ScopeEndAt<kSafe> consumes only ready results.
+    if(Cfg().objectUpdateMT && Cfg().havokMultithread && ObjectUpdateWorkersReady())edf::StartStepPrefetch();
     // Once a frame on the game thread before its steps, vehicles or none (the vehicles' input hook was the only
     // caller: a battle without one never reloaded, perfrun --flip's B windows ran A, 2026-11-28). At most a file
     // time a second (IniWatch); the steps' workers are idle here.

@@ -21,7 +21,7 @@ support::Policy SupportMissionPolicy() noexcept { return {support::Environment::
 bool InstallRealDriverNative(NpcSeatInputOwnedFn) noexcept { return true; }
 bool InstallCrewedRouteWatch() noexcept { return true; }
 bool InstallVehicleTargetSearch() noexcept { return true; }   // vehicle_target.cpp: a vtable hook, nothing to stand in
-tactical::GunLay SeatLays(const unsigned char*,unsigned,const float*) noexcept { return tactical::GunLay::ok; }   // vehicle_target.cpp: every gun lays
+tactical::GunLay SeatLays(const unsigned char*,unsigned,const float*,bool) noexcept { return tactical::GunLay::ok; }   // vehicle_target.cpp: every gun lays
 // npc_backpack.cpp stand-ins: one sub slot (packSlot) when packReady; its uses and reloads recorded, the use going on
 // (packBusy) as the case sets.
 bool packReady=false,packBusy=false,packCanUse=true;int packSlots=0,packUses=0,packUseSlot=-1,packReloads=0;

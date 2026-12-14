@@ -10,6 +10,16 @@
 #include <intrin.h>
 
 namespace crew::pacing {
+// Only the verified world view command stream can defer a driver
+// Flush. Command 5 issues occlusion queries and shares a call site
+// with command 4. Keep its submission even for empty query batches.
+struct WorldFlushPolicy {
+    unsigned batches=0;
+    bool Submit(unsigned command) noexcept {
+        if(command==4)return (batches++ & 7u)==0; // first and every eighth draw batch in this view
+        return command!=0 && command!=1;
+    }
+};
 // `imul rcx,rax,0x64` then the division by 5994 the compiler made a multiply by 0xAEF006D5604455C3 >> 76.
 constexpr std::uint64_t TickPeriod(std::uint64_t freq) noexcept {return freq*100u/5994u;}
 

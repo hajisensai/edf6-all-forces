@@ -26,6 +26,7 @@
 #include "plugin_body.h"
 #include "heli.h"
 #include "edf/world_tables.h"
+#include "edf/host.h"
 
 namespace crew::gravity {
 namespace {
@@ -118,18 +119,33 @@ std::uint32_t IdOf(const void* b) noexcept { return b && Readable(b,kBodyIdAt+4)
 bool IsA(const void* obj,std::uint32_t td) noexcept {
     if(!obj || !Readable(obj,8))return false;
     const auto vt=At<const unsigned char*>(obj,0);
-    if(!vt || !Readable(vt-8,8))return false;
+    if(!vt || (!edf::InImage(image,vt-8,8) && !Readable(vt-8,8)))return false;
     const auto col=*reinterpret_cast<const std::uint32_t* const*>(vt-8);
-    if(!col || !Readable(col,24) || col[0]!=1 || col[1]!=0)return false;
+    // Cloned vtables can have a different locator at the same address.
+    // Cache only fully validated, image-resident class hierarchies. Read
+    // the live object's vptr and locator again even on a cache hit.
+    struct Result { const void* locator; std::uint32_t base; bool found; };
+    static thread_local Result answers[512]{};
+    const auto slot=((reinterpret_cast<std::uintptr_t>(col)>>3) ^ (td>>3))*0x9e3779b97f4a7c15ull >> 55;
+    auto& cached=answers[slot];
+    if(!col)return false;
+    if(cached.locator==col && cached.base==td)return cached.found;
+    bool stable=edf::InImage(image,col,24);
+    if(!Readable(col,24) || col[0]!=1 || col[1]!=0)return false;
     const auto chd=reinterpret_cast<const std::uint32_t*>(image+col[4]);
     if(!Readable(chd,16) || chd[2]==0 || chd[2]>64)return false;
     const auto bca=reinterpret_cast<const std::uint32_t*>(image+chd[3]);
     if(!Readable(bca,chd[2]*4))return false;
+    stable=stable && edf::InImage(image,chd,16) && edf::InImage(image,bca,chd[2]*4);
+    bool match=false;
     for(std::uint32_t i=0;i<chd[2];++i) {
         const auto bcd=reinterpret_cast<const std::uint32_t*>(image+bca[i]);
-        if(Readable(bcd,4) && bcd[0]==td)return true;
+        if(!Readable(bcd,4)){stable=false;continue;}
+        stable=stable && edf::InImage(image,bcd,4);
+        if(bcd[0]==td){match=true;break;}
     }
-    return false;
+    if(stable)cached={col,td,match};
+    return match;
 }
 
 namespace {

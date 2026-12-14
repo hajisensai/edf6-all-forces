@@ -16,6 +16,7 @@
 #include "PluginAPI.h"
 #pragma warning(pop)
 #include "edf/aimlink.h"
+#include "../native/landship_ground.h"
 #include "log.h"
 #include "plugin_load_util.h"
 #include <cstring>
@@ -30,6 +31,7 @@ namespace aimlink=edf::aimlink;
 const char* const kCrewExports[]={
     "EML6_Load",
     "EDF6VehicleCrew_SetInputSourceV1","EDF6VehicleCrew_SetInputSourceV2",      // src/plugin.cpp
+    "EDF6VehicleCrew_LandshipGroundV1",                                         // src/havok_mt.cpp
     "EDF6VehicleCrew_InputHeldV1",                                              // src/map.cpp
     "EDF6VehicleCrew_KeyConfigPagesV1",                                         // src/keyconfig.cpp
     "EDF6AF_DecodeRoomType","EDF6AF_RoomPackCompatible","EDF6AF_RoomTerrainCompatible","EDF6AF_RoomIsolationReady",   // src/mod_room.cpp
@@ -167,6 +169,13 @@ int main(int argc,char** argv) {
     second.module=plugintest::LoadPlugin(second.copy);
     CheckExports(first,second.module);
     CheckExports(second,first.module);
+    landship::terrain::BatchFn terrain=nullptr;
+    ULONGLONG tried=0;
+    const auto ground=aimlink::Resolve(aimlink::kCrewDll,landship::terrain::kBatchName,terrain,tried);
+    landship::terrain::Sample points[landship::terrain::kPoints]{};
+    points[0].height=4.5f;
+    Check(ground && !ground(nullptr,points,landship::terrain::kPoints) && points[0].height==4.5f,
+          "landship ground query resolves and declines without a physics world");
     for(std::size_t i=0;i<std::size(kLinks);++i) {
         const Link& l=kLinks[i];
         const HMODULE owner=l.crew ? crew.module : turret.module;
