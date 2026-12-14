@@ -1,0 +1,185 @@
+# 流式大世界：任务中途增 / 卸地图物件（建筑、道路件、树、桥）
+
+EDF.dll TimeDateStamp `0x678CCB46`，地址都是 RVA。H = 汇编逐条核过；M = 调用链核过、行为没实机看；L = 推测。
+上游：`docs/streamworld-re.md` §4（本文接着它往下解）、`docs/building-collapse-re.md`、`docs/terrain-props-re.md`、`docs/destruct-format.md`、`docs/objref-re.md`。
+
+用户取向（2026-12-14「真实建筑只能在安装时按地点生成好 我们直接改掉就是，非得限制于原版干什么」；2026-11-29「支持完全修改游戏，不用怕」）：原版没有「中途加物件」的接口，就由插件自己按原版的两遍摆放流程去调；安装侧可以随意改地图资源。
+
+## 0. 结论
+
+- **主路：自己按原版两遍流程逐件调（三条路里的路 2，复用原版 ctor）**。工作线程调 `0x1169B0` 建 Preload，游戏线程照 `0x11A3F0` 的做法调 objmgr 工厂建 MapObject，再调 Preload slot 0 挂进世界。不进 MapMgr 的对象表和网络组，id 和同步都由插件自管。
+- **备路：对象池（路 3）**。只在「换位置」这一点上可行：开图时预放 N 栋同型楼，用 `0x11B1A00`（物理）+ `0x11B30C0`（umbra）搬到需要的位置。换 mdb / 碰撞要重建 Preload 的 Havok shape 和三个渲染对象，等于把路 2 再做一遍，所以不可行。备路只在主路的「中途查资源」探针失败（§6 第 1 项）时启用，代价是全部楼型都得常驻。
+- **路 1（重放整张图）不可行**（H）：`0x117F90` 遇到不同名的图会先 `0x119290` 全清（`0x11806E`），是替换不是追加。第二遍 `0x11A3F0` 每跑一次都会重建全部 MapObject（`docs/terrain-props-re.md` §1）。
+
+| 路 | 结论 | 置信度 | 决定性证据 |
+|---|---|---|---|
+| 1 重放摆放 | 不可行 | H | `0x117F90` → `0x119290` 全清；`0x11A3F0` 整表重建 |
+| 2 自己构造（复用原版 ctor） | **主路** | 构造链 H，中途查资源 M/L | `0x1169B0` 签名已解；`0x11A3F0` 的 cinfo 布局与工厂签名已解；slot 0 调用点 `0x11B65F` |
+| 2' 从零自建 Havok body + 渲染 | 不选 | — | Preload_Structure 是部件数组（步长 0x120）+ 三个渲染对象，破坏 / 倒塌逻辑都挂在它上面；自建等于重写破坏系统 |
+| 3 对象池 | 备路（只换位置） | M | 移动接口 `0x11B1A00` / `0x11B30C0` 已知（`streamworld-re.md` §1.2 / §1.3） |
+
+## 1. 原版摆放流程（H）
+
+### 1.1 第一遍：建 Preload（工作线程）
+
+- `0x118A10`（脚本原生 `Map`）→ `0x117F90` → `0x11E1E0`：先把 `MapMgr+0x120` 向量（16 字节 `shared_ptr` 槽）扩到 mapb 记录数（`mapb+0x24`）；最多 4 条工作线程（`0x114A40` 任务，0x90 字节；`0x3E750` 设优先级 −15；`0x3E5A0` CreateThread），线程函数是 `0x111020`；全部做完才返回（调用方同步阻塞）。
+- `0x111020(out, idx, mapb, mapo, MapResource*, MapMgr*)` → `0x1169B0(0, out, idx, mapb, mapo, MapResource*, MapMgr*)`。
+- **`0x1169B0` 签名已解（H）**：rcx 不用；rdx = 输出 `shared_ptr<Preload_*>*`；r8d = 记录号；r9 = mapb；栈 `+0x28` = mapo，`+0x30` = `MapResource*`（MapMgr+0x28），`+0x38` = `MapMgr*`。
+- 内部：记录 = `mapb + mapb[+0x20] + idx·0x48`；`def = rec + rec[0]`（def+0 = 类型，def+4 → 属性串，def+0xC → 模型名，宽字符，都是相对偏移）；pos 在 rec+4/+8/+C，rot（int）在 +0x10/+0x14/+0x18；mapo 条目 = `mapo + mapo[+8] + idx·0x1C`，交给 `0x150AF0(args, matrix, mapoEntry, idx)`。
+- 轻量模式门 `[0x20B2BCC]`：def 类型 2（树）且值 > 5 时跳过；类型 4..9 且值 ≠ 0 时跳过（第二遍 `0x11AA2F` / `0x11AA87` 同样判）。流式件必须过同一道门，否则轻量模式下会出现「有 Preload 无对象」。
+- 按模型名扩展名分发：
+
+| 扩展名 | make_shared 大小 / 控制块 vtable | ctor | 类型 |
+|---|---|---|---|
+| `.mosb` | 0x340 / `0x176A218` | `0x157580` | Preload_Structure（vtable `0x176C168`） |
+| `.mdx`（属性无 `HAS_ANIMATION`） | 0x2C0 / `0x176A290` | `0x1555A0` | Preload_Model（vtable `0x176C0A8`） |
+| `.mdx`（有 `HAS_ANIMATION`） | 0x2A0 / `0x176A268` | `0x14EC50` | 动画模型 |
+| `.fmep` | 0x1360 / `0x176A240` | `0x1527D0` | Preload_Fmex（地形块，见 `streamworld-re.md`，本文不用） |
+
+- 模型资源由 Preload ctor 按名查 MapResource（`0x18DD30`，带哈希缓存，未命中走加载链 `0x18F8F0` / `0x192560` 等；M）。
+
+### 1.2 Preload 的 vtable（H）
+
+| 类型 | slot 0 挂进世界 | slot 1 摘除 | slot 2 dtor |
+|---|---|---|---|
+| Structure | `0x159310`：对 +0x310 部件数组（步长 0x120，个数 +0x320）逐个 `0x17DD40` | `0x159370`：逐个 `0x17DF70`；+0xC0 / +0x180 / +0x240 三个渲染对象各 `0x170020`（→ umbra 注销 `0x11B2880`） | `0x159290` |
+| Model | `0x156B20`：+0x180 → `0x17DD40` | `0x156B30`：`0x170020(+0xC0)` + `0x17DF70(+0x180)` | `0x156A70` |
+| Fmex | `0x153EB0` | `0x153EC0` | `0x153E50` |
+
+**slot 0 的调用点在第二遍 `0x11B65F`（`call [rax]`）**，补上 `streamworld-re.md` §4「slot 0 由谁调用没解」（H）。
+
+### 1.3 第二遍：建 MapObject（游戏线程，`0x121470` → `0x11A3F0`）
+
+对每条记录：
+
+1. 用 rec 的旋转、位置建矩阵；从 `MapMgr+0x120[idx]` 取 Preload。
+2. cinfo：`0x125AF0(cinfo, mapoEntry, idx)`（vtable `0x176A640`，+0x50 = mapoEntry，+0x58 = 记录号）；再填 +0x30 = MapMgr、+0x38 = 属性、+0x40 = rec、+0x48 = def、+0x60 = Preload 裸指针。
+3. 工厂 `F(objmgr=[0x20B2958], &outSp, &matrix, &cinfo)`：`.mosb` → `0x111C50`（0x200，ctor `0x141A40`，MapObject_Structure vtable `0x176B818`）；`.mdx` → `0x111A70` / 动画 `0x111110`；其他 → `0x111890` / `0x1114D0`。工厂内部已调 `0x1195A20` + `0x1197050` 注册进场景。
+4. 登记：`0x112ED0(MapMgr+0xD8, …, &preload)`（以 Preload 为键的映射，读者没找到，L）；`0x119750(MapMgr, …, &sp)` 往 `MapMgr+0x140` 追加 `weak_ptr`（按记录号下标）。
+5. `0x11B65F` 调 Preload slot 0。
+6. 只对 Structure / Model：`0x75F920(group, &sp, …)` 加进网络组；全部做完后 `0x7832F0([0x20B2AC8], &group, 0)` 注册网络组。
+
+**原版建筑的网络标识 = 这个组里按载入顺序的位置**（结构 H，语义 M）。
+
+### 1.4 MapObject_Base（ctor `0x125C80`，H）
+
+- `+0x190` = Preload；有 Preload 时 MapMgr / 属性 / def / 记录取自 Preload，否则取自 cinfo。
+- `+0x198` / `+0x19C` = 耐久（def+0x18）；**`+0x1A8` = cinfo+0x58（记录号）**；`+0x188` = 已毁标志。
+- 每条 Preload[0xA] 子条目建一个 0x120 子对象（存 +0x168）；Preload[0xF] ≠ 0 时 `0x15A360` 注册进 `[0x20B2990]+0x288`。
+- 析构（基类 slot 1 `0x126640`）：调 Preload slot 1（摘除）→ `+0x190 = 0` → 释放 +0x168 / +0x158 / +0x130。Structure dtor `0x142760` 先释放 +0x1E0 链表。
+- 破坏：slot 15 `0x125A30`（防重入 `+0x188`）→ slot 14（Structure `0x143530`）→ `0x1278F0`。另一路 `0x126940`：在 slot 14 之后 `+0x19C = 0`，并调 `0xEC160([0x20B2AB8], +0x1A8, 1)`。
+
+## 2. 两个按记录号的耦合点（流式件必须避开）
+
+1. **联动破坏 `0x1278F0` → `0x11E880`**（H）：读 mapo 条目 `+0x2C` 的联动表，按记录号直接下标 `MapMgr+0x140[idx]`（`idx·0x10 + base`，**不查边界**），取出对象后调它的 slot 15。流式件的 mapo 条目 **`+0x2C` 必须写 0**（无联动），否则会打到原版对象或越界。
+2. **AI 世界「已毁」广播 `0xEC160`**（H）：把 `(+0x1A8, 1)` 排进 `[0x20B2AB8]+0x70` 队列；`0xEB8B0` → `0xF39A0` 用记录号查 hkai 障碍表（`+0x28`，个数 `+8`，查边界，`0xFFFF` 表示无），命中就把导航障碍标成已毁。流式件的 **cinfo+0x58 必须给一个 ≥ 原版记录数的值**，例如 `0x40000000 | slot`，让 `0xF39A0` 落空；不能直接用传给 `0x1169B0` 的局部下标（会和原版的导航障碍撞号）。
+
+cinfo 是插件自己填的，所以 `0x1169B0` 的 idx（对插件 mapb 片段的局部下标）和 cinfo+0x58（对外记录号）可以不同。
+
+## 3. 实现清单（主路）
+
+### 3.1 新文件
+
+`src/streamworld_objects.{h,cpp}`。不新增 hook：全是插件主动调用。只复用 `src/building_structure_runtime.h` / `src/building_sync.h` 的破坏回放，把它们的 `record` 换成下文的稳定 id。
+
+### 3.2 要调的原版函数
+
+| 用途 | 地址 | 签名 / 前提 | 线程 |
+|---|---|---|---|
+| 建 Preload | `0x1169B0` | `(void*, shared_ptr<Preload>* out, u32 idx, const u8* mapb, const u8* mapo, MapResource*, MapMgr*)`；mapb / mapo 是插件自己的片段，格式同原版（mapb 记录 0x48、mapo 条目 0x1C） | 工作线程（原版就在 `0x111020` 线程上调） |
+| cinfo 初始化 | `0x125AF0` | `(cinfo*, mapoEntry*, u32 recordForObject)`；之后补 +0x30/+0x38/+0x40/+0x48/+0x60 | 游戏线程 |
+| 工厂 | `0x111C50`（mosb）/ `0x111A70`（mdx）/ `0x111110`（动画 mdx） | `(objmgr=[0x20B2958], shared_ptr* out, const Matrix4* m, cinfo*)`，内部已注册进场景 | 游戏线程 |
+| 挂进世界 | Preload vtable slot 0 | `(Preload*)` | 游戏线程 |
+| 删除 | `0x118A1B0`（SceneObject::Delete） | 置 `+0x18 & 4`，经 `0x1195E80` 注销；管理器下一次清理时放掉 shared_ptr，引用归零后 dtor `0x126640` 调 Preload slot 1 摘除（`docs/objref-re.md`） | 游戏线程 |
+| 强制破坏（回放） | 沿用插件已有路径：GDI flags `|4` → slot 15 → `+0x19C = 0`；**不调 `0xEC160`** | — | 游戏线程 |
+
+不调 `0x119750`（不进 `MapMgr+0x140`）、不调 `0x112ED0`、不进网络组 `0x75F920`。
+
+### 3.3 数据结构
+
+```
+struct StreamObj {
+  u64 id;                 // 稳定 id，见 3.6
+  u32 localIdx;           // 插件 mapb 片段里的下标
+  shared_ptr<Preload> pre;  // 工作线程产出
+  weak_ptr<MapObject> obj;  // 游戏线程产出
+  enum { Idle, Preloading, Ready, Live, Deleting } st;
+};
+```
+
+- 表按块（`streamworld-re.md` §7 的块）分组；每块一个 mapb / mapo 片段（安装期生成，见 3.7）。
+- Preload 的 shared_ptr 由插件持有到对象析构之后再放（MapObject 只存它的裸指针 +0x190）。**释放顺序：Delete → 等 weak_ptr 过期（对象 dtor 已调 slot 1）→ 放 Preload shared_ptr（slot 2 dtor）**。反过来会让 dtor 访问已释放的 Preload。
+
+### 3.4 生命周期
+
+1. 块进入范围：工作线程逐件 `0x1169B0`，每件结果写回槽，`st = Ready`。
+2. 游戏线程每帧（物理步之外，`streamworld-re.md` §9.7 的位置）取至多 K 件 Ready：cinfo → 工厂 → slot 0 → 按改动表回放破坏（3.5）→ `st = Live`。
+3. 块离开范围：游戏线程逐件 Delete（每帧至多 K 件）→ 下一帧起检查 weak_ptr 过期 → 放 Preload。
+4. 退关 / 换图（`0x119290` 之前，接 `streamworld-re.md` §9.8 的退关钩子）：先同步删完自己的全部对象并放掉 Preload，再让原版清 MapResource。MapResource 被清后还持有 Preload 会悬垂。
+5. 工作线程上的 Preload 任务在退关时必须先 join，不能被丢弃。
+
+### 3.5 破坏状态的衔接
+
+- 改动表（按稳定 id 记）：`{ destroyed : bool, brokenParts : bitset（Structure 部件，对应 Preload +0x310 数组下标）, collapseDone : bool }`。写入点就是插件现有的破坏回调（`building_structure_runtime` 的 Break / Group 事件）。
+- 回收前不用额外抓取：改动表在破坏发生时就已更新。
+- 重新生成：`destroyed` 的整栋**不生成**（原版倒塌后也只剩临时 CrashModel 碎块，不留常驻残骸，见 `building-collapse-re.md`）；部分损坏的生成后立即静默回放部件破坏（不出特效、不计碎块预算，复用 `Replay::waiting` 的「对象还没到」语义）。
+- 原版地图件（非流式）照旧按 mapb 记录号；两套 id 不混用，流式 id 的高位置标志位。
+
+### 3.6 联机标识
+
+- `id = FNV-1a64(数据版本, 块坐标 cx, cz, 块内序号)`；数据版本 = 流式数据文件头的哈希，并入 `destruct-format.md` 的房间指纹 `g=`。指纹不一致由房主拒绝进房，不做兼容分支。
+- 破坏消息沿用 `building_sync` 的 Group / Break / Fx，把 `record` 字段扩成 64 位 id（协议变更，所需版本号一起抬）。
+- 原版的网络组同步不覆盖流式件（不在组里）；所有状态都由插件通道（`src/plugin_net.h`）同步。房主权威：客人生成某块时向房主要该块改动表的快照。
+
+### 3.7 安装侧产出
+
+- `Mods\MAP\<图名>.STREAM.OBJ`（新格式，版本号写进头）：每块一段 mapb 片段 + mapo 片段（mapo `+0x2C` 恒为 0），外加块索引表 `{cx, cz, 偏移, 件数}`。
+- 流式件用到的 `.mosb` / `.mdx` / 贴图写进**该图自己的 MAD / RAB**（按地点生成真实建筑时一起写）。这样中途查资源走的是 MapResource 原生的查找链（§6 第 1 项要实机证实）。
+- 每个流式 Structure 的 DSTR 部件数据进 `.DESTRUCT`（键用稳定 id），让插件的部件级破坏能对上。
+- 资源或数据文件缺失：记一行日志，流式件功能不出动，不回退。
+
+### 3.8 每帧预算（M，要实测定）
+
+- 游戏线程：每帧至多 K = 4 件「工厂 + slot 0」，加至多 8 件 Delete；单帧上限 2 ms，超了就留到下一帧。
+- 工作线程：1 条，优先级同原版（−15），一次只跑一块。
+- 碎块预算：流式件被炸时，碎块走原版的 `0x134210` 判定（`0x20B2BD0` 计数），不另开。
+
+### 3.9 原点搬移（`streamworld-re.md` §3）
+
+- 活着的流式对象随世界一起被 shiftWorld 平移：Havok body 由 Havok 平移，渲染与 umbra 由 §3.2 的游戏侧清单平移（同原版件，不另做）。
+- 插件自己的数据（mapb 片段里的 pos、块坐标、改动表）一律存**绝对世界坐标**；生成时用「绝对坐标 − 当前原点偏移」算矩阵。搬移发生时正在工作线程上建的 Preload：结果作废、重建（Preload 构造时已经把位置烘进部件 body 的初值，M）。
+- 稳定 id 只用块坐标 + 序号，与原点无关。
+
+## 4. 全自动实机验证（一次运行）
+
+`tests/autopilot/drive.py` 进空测试场，插件调试命令驱动，同一局跑完：
+
+1. `swobj spawn 50 200`：在玩家前方 200 m 处排一个 5×10 网格（间距 30 m）的流式 Structure（安装期为测试场生成的那份流式数据）。日志写每件 id、生成帧号、`工厂 + slot 0` 耗时。
+2. 存在判定：对每件在楼顶上方发向下射线 `0x11A7EE0`，命中距离应落在「楼高 ± 0.5 m」；加 objmgr 遍历计数 +50；固定机位截一帧，脚本按楼体区域像素差判定可见。
+3. 炸 5 栋：插件发强制破坏（GDI `|4` → slot 15），其中 3 栋整栋倒塌，2 栋只打掉指定部件。等 10 秒，改动表应记下 3 个 `destroyed`、2 个部件位图。
+4. 回收：命令卸载这一块 → 等所有 weak_ptr 过期 → 放 Preload。判定：射线不再命中；objmgr 计数回到原值；umbra 注册查询 `0x11B2870` 对这些渲染对象为否。
+5. 再生成：同一命令。判定：47 栋存在、3 栋不存在（射线落空），2 栋的被毁部件射线落空、其余部件命中；同机位截图与第 3 步结束时的帧逐区域比对。
+6. 在 `[0x20B2BCC]` 置 1 / 置 0 各跑一轮 2–5，确认轻量模式门两遍一致。
+7. 全程记帧时间：生成 / 回收那几帧的峰值不超过基线 + 2 ms；回收后进程工作集回到生成前 ± 5%（查泄漏）。
+8. 退关：在有 50 件存活时直接退任务，确认不崩（验证 3.4 第 4 步的顺序）。
+
+## 5. 每帧与线程的约束（M）
+
+- `0x1169B0` 原版只在开图阶段的工作线程上跑，当时游戏线程阻塞在 `0x11E1E0`。任务中途在工作线程上跑时，和游戏线程并发访问 MapResource 的资源缓存（`0x18DD30` 的哈希表）。是否带锁没核：函数入口有 `0x50BC0` / `0x50BE0` 调用（疑似加解锁，L）。
+- 第二遍的一切（工厂、slot 0、Delete）只在游戏线程、物理步之外调用（`docs/havok-mt-re.md`：body 增删只在游戏线程）。
+
+## 6. 仍未解（按严重度）
+
+1. **中途查资源（阻断，M/L）**：`0x18DD30` 在开图之后、按名查一个开图时没用到的 RAB 条目，能不能当场加载、加载是不是同步、会不会和渲染线程抢资源，都没核。第一个 PR 必须先做探针：开图后在工作线程上对一个已写进 MAD 却没被 mapb 引用的 `.mosb` 调 `0x1169B0`，看返回和日志。不行就改为「开图时把流式件用到的楼型全部预载一次（每型一份 Preload 模板）」，或者落到备路对象池。
+2. **`0x1169B0` 在工作线程上与游戏线程并发（高，L）**：见 §5。探针同时要压测：生成中不停开火、爆炸。
+3. **Delete 之后 Preload slot 1 的调用时机（中，M）**：对象析构由管理器的清理时机决定；在这之前 body 仍在世界里。生成和回收同一位置交替时，可能短暂出现双份碰撞。要在第 4 步的验证里用射线计数核对。
+4. **`MapMgr+0xD8` 映射的读者没找到（中，L）**：如果有原版逻辑按 Preload 反查 MapObject（例如命中分发），不登记会让那条路径查不到流式件。验证第 3 步（炸楼）能覆盖到。
+5. **原版 NetworkObject 不进网络组时是否安全（中，L）**：MapObject_Structure 的 `0x75F550` 会把它转换成 `net::NetworkObject`；不在组里时，它在破坏时会不会发原版同步消息、会不会因为没注册而空指针，没核。联机双机验收要专门覆盖。
+6. Preload[0xF] → `0x15A360` 注册进 `[0x20B2990]+0x288` 的那个管理器：析构时是否自己注销没核（低，M）。
+
+## 7. 工作量
+
+1. PR 1：探针（`0x1169B0` 中途调 + 工厂 + slot 0 + Delete，单件），回答 §6 第 1、2、3 项。
+2. PR 2：安装侧 `STREAM.OBJ` 格式 + MAD / RAB 写入 + DESTRUCT 稳定 id 键 + 离线检查。
+3. PR 3：运行时 `streamworld_objects`（块调度、预算、改动表、回放）+ §4 全自动验证。
+4. PR 4：联机（id 扩 64 位、改动表快照、指纹），双机验收登记 leftover。

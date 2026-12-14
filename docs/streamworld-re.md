@@ -142,6 +142,8 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 
 ## 4. 运行中增 / 卸原版地图件（岛）（子代理核，已抽查 Map 原生和 `0x117F90` 的替换分支）
 
+> 逐件增 / 卸物件（建筑、道路件、树、桥）的选路、slot 0 调用点 `0x11B65F`、两个按记录号的耦合点和实现清单见 [streamworld-objects-re.md](streamworld-objects-re.md)。
+
 1. **`0x1169B0` 签名**（H）：
    - 参数：rcx 不用；rdx = 输出 `shared_ptr<Preload_*>*`；r8d = 记录号；r9 = mapb。三个栈参数依次是 mapo、`MapResource*`（MapMgr+0x28）、`MapMgr*`（依据 `0x111020` 转参、`0x11E50E`）。
    - `MapMgr+0x120[idx]` 是 make_shared 的 `shared_ptr<Preload_*>`，控制块 vtable `0x176A240` / `0x176A218`。
