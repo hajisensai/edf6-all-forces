@@ -1,0 +1,693 @@
+"""Export balance-simulator scenarios (sim/, docs/feature-2026-12-14-balance-sim.md) from the game and our generators.
+
+    python tools/sim_export.py types e650_giantant01 n601_common_ranger_af ...   unit types read from the game's SGOs
+    python tools/sim_export.py steel-tide                                         Steel Tide (tools/steel_tide.py)
+    python tools/sim_export.py plan PLAN.json                                     a test-range plan (testrange/gen.py)
+    python tools/sim_export.py missions [--only EDF6/M0] [--scenarios]            every stock EDF6 mission's roster
+
+Everything read from the game (durability, weapons, mission rosters) is game data: the output goes to build/sim/
+(untracked) and is never committed. Fields the SGOs do not give (enemy attacks, move speeds of most classes, what
+FireAccuracy means in degrees) are estimates; each export writes <name>.report.json listing them per type, and the
+scenario's note says so. Read-only: the game directory is never written.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import rootcpk  # noqa: E402
+import sgo  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+OUT = REPO / 'build' / 'sim'
+FPS = 60.0
+DIFFICULTIES = ('easy', 'normal', 'hard', 'hardest', 'inferno')
+
+
+def dump(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write('\n')
+    print(f'wrote {path}')
+
+
+def stem(path: str) -> str:
+    """app:/object/X.sgo -> x (the type name used in scenarios)."""
+    return path.replace('\\', '/').split('/')[-1].rsplit('.', 1)[0].lower()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Unit types from SGOs
+
+
+class Types:
+    """Builds scenario unit types from the game's object and weapon SGOs, recording every estimated field."""
+
+    def __init__(self, game: rootcpk.Game):
+        self.game = game
+        self.types: dict[str, dict] = {}
+        self.uncertain: dict[str, list[str]] = {}
+        self.missing: list[str] = []
+
+    def _load(self, folder: str, name: str) -> dict | None:
+        try:
+            return sgo.load(data=self.game.read(folder, name.upper() + '.SGO'))
+        except KeyError:
+            return None
+
+    @staticmethod
+    def _num(v, field: str, notes: list[str]) -> float | None:
+        if isinstance(v, bool):
+            return float(v)
+        if isinstance(v, (int, float)):
+            return float(v)
+        if isinstance(v, list) and v and isinstance(v[0], (int, float)):
+            notes.append(f'{field}: 星级曲线 / 数组，取第 1 个值')
+            return float(v[0])
+        return None
+
+    def weapon(self, path: str, notes: list[str]) -> dict | None:
+        name = stem(path)
+        d = self._load('WEAPON', name)
+        if d is None:
+            notes.append(f'武器 {name}: 游戏里没有这个 SGO')
+            return None
+        n = lambda k, default=0.0: self._num(d.get(k), f'{name}.{k}', notes) if k in d else default  # noqa: E731
+        damage = n('AmmoDamage') or 0.0
+        speed = (n('AmmoSpeed') or 0.0) * FPS
+        alive = n('AmmoAlive') or 0.0
+        rng = speed / FPS * alive
+        magazine = int(n('AmmoCount', 1.0) or 1)
+        reload_frames = n('ReloadTime', 0.0) or 0.0
+        if reload_frames < 0:
+            # -1: never reloads (a vehicle's magazine is all it has); the sim reloads, so make it very long
+            notes.append(f'{name}: ReloadTime < 0（打完不装填），按 600 s 装填近似')
+            reload_frames = 600 * FPS
+        interval = max(n('FireInterval', 1.0) or 1.0, 1.0) / FPS
+        pellets = max(int(n('FireCount', 1.0) or 1), 1)
+        accuracy = n('FireAccuracy', 0.0) or 0.0
+        blast = n('AmmoExplosion', 0.0) or 0.0
+        notes.append(f'{name}: FireAccuracy {accuracy:g} 按弧度近似成散布角；爆炸伤害按距离线性衰减到边缘 50%（未核对）')
+        w = {'name': name, 'damage': round(damage, 4), 'pellets': pellets, 'magazine': max(magazine, 1),
+             'interval': round(interval, 4), 'reload': round(reload_frames / FPS, 3),
+             'range': round(max(rng, 1.0), 1), 'spread_deg': round(min(math.degrees(accuracy), 45.0), 3)}
+        if speed > 0:
+            w['speed'] = round(speed, 1)
+        if blast > 0:
+            w['blast_radius'] = round(blast, 2)
+            w['friendly_fire'] = True
+        return w
+
+    def get(self, path: str, side: str) -> str | None:
+        """The type name of object `path` (adding it on first use), or None when the game has no such SGO."""
+        name = stem(path)
+        if name in self.types:
+            return name
+        d = self._load('OBJECT', name)
+        if d is None:
+            self.missing.append(name)
+            return None
+        notes: list[str] = []
+        cls = str(d.get('xgs_scene_object_class', ''))
+        hp = self._num(d.get('game_object_durability'), 'game_object_durability', notes) or 1.0
+        t: dict = {'hp': round(hp, 3)}
+        weapons: list[dict] = []
+        soldier = 'soldier_load_weapon' in d
+        vehicle = 'mission_setup' in d or 'vehicle_setup' in d
+        for p in d.get('soldier_load_weapon') or []:
+            w = self.weapon(str(p), notes)
+            if w:
+                weapons.append(w)
+        if vehicle:
+            setup = d.get('mission_setup') or d.get('vehicle_setup')
+            try:
+                for entry in setup[2]:
+                    w = self.weapon(str(entry[0]), notes)
+                    if w:
+                        weapons.append(w)
+            except (TypeError, IndexError):
+                notes.append('mission_setup 结构读不出，载具没有武器')
+            t['vehicle'] = True
+            t['radius'] = round(float(d.get('ai_character_radius', 2.0)), 2)
+        flying = bool(re.search(r'ufo|dragon|fly|bee|drone|squid|ship|jet|heli', cls + name, re.I))
+        if flying:
+            t['flying'] = True
+            t['altitude'] = 30.0
+            notes.append('flying / altitude: 按类名猜的')
+        if 'insectbase_MoveSpeed' in d:
+            v = self._num(d['insectbase_MoveSpeed'], 'insectbase_MoveSpeed', notes) or 0.4
+            scale = self._num(d.get('insectbase_MoveSpeedScale', 1.0), 'insectbase_MoveSpeedScale', notes) or 1.0
+            t['speed'] = round(v * scale * FPS * 0.25, 2)
+            notes.append('speed: insectbase_MoveSpeed × 60 × 0.25（单位换算未核对）')
+        else:
+            t['speed'] = 4.0 if soldier else 8.0 if vehicle else 3.0 if not flying else 10.0
+            notes.append('speed: SGO 没有统一字段，按兵种给的默认值')
+        if side == 'enemy':
+            t['scaling'] = 'enemy'
+            if not weapons:
+                # Class-specific attacks (ant acid, frog guns, UFO beams) live in fields per class; not decoded yet.
+                if re.search(r'ant|spider|bee|insect', cls, re.I) and not flying:
+                    t['melee'] = {'damage': 10.0, 'interval': 1.0, 'reach': 3.0}
+                    notes.append('melee: 占位值（敌人攻击没有从 SGO 解出来，要手工填 / 实机校准）')
+                else:
+                    weapons.append({'name': 'placeholder', 'damage': 8.0, 'magazine': 20, 'interval': 0.3,
+                                    'reload': 3.0, 'range': 120.0, 'speed': 200.0, 'spread_deg': 2.0})
+                    notes.append('weapons: 占位值（敌人攻击没有从 SGO 解出来，要手工填 / 实机校准）')
+        else:
+            t['scaling'] = 'mission_ally'
+            if soldier:
+                t['revives'] = True
+                t['down'] = {'bleedout': 60, 'revive_time': 3, 'revive_hp': 0.3, 'max_downs': 3}
+                notes.append('down: 倒地 / 救援规则是模拟器默认值')
+            if not weapons:
+                weapons.append({'name': 'placeholder', 'damage': 5.0, 'magazine': 30, 'interval': 0.1,
+                                'reload': 3.0, 'range': 120.0, 'speed': 300.0, 'spread_deg': 2.0})
+                notes.append('weapons: 没读到武器，占位值')
+        if weapons:
+            t['weapons'] = weapons
+        if cls:
+            notes.insert(0, f'class {cls}')
+        self.types[name] = t
+        self.uncertain[name] = notes
+        return name
+
+
+def open_game() -> rootcpk.Game:
+    return rootcpk.default()
+
+
+def level_block(args) -> dict:
+    lv: dict = {'difficulty': args.difficulty}
+    if args.mission_level is not None:
+        lv['mission_level'] = args.mission_level
+    else:
+        lv['progress'] = args.progress
+    return lv
+
+
+def support_curve(game: rootcpk.Game) -> list[list[float]] | None:
+    """[UI level, damage multiplier] of the stock vehicle requests (tools/call_weapons.py request_curve)."""
+    try:
+        import call_weapons
+        return [[lv, dmg] for lv, _dur, dmg in call_weapons.request_curve(game.root)]
+    except Exception as e:  # the curve is a nice-to-have of an export, not a reason to fail it
+        print(f'support_damage_curve not exported: {e}', file=sys.stderr)
+        return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Script parsing (AC text: the shipped EDF6 missions and our generated ones)
+
+
+def strip_comments(src: str) -> str:
+    src = re.sub(r'/\*.*?\*/', ' ', src, flags=re.S)
+    return re.sub(r'//[^\n]*', ' ', src)
+
+
+def split_args(s: str) -> list[str]:
+    out, depth, cur, quote = [], 0, '', False
+    for ch in s:
+        if ch == '"':
+            quote = not quote
+        if not quote:
+            if ch in '([{':
+                depth += 1
+            elif ch in ')]}':
+                depth -= 1
+            elif ch == ',' and depth == 0:
+                out.append(cur.strip())
+                cur = ''
+                continue
+        cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def calls(src: str, names: str):
+    """(function, [args], start offset) of every call of a function matching regex `names` (balanced parentheses)."""
+    for m in re.finditer(r'\b(' + names + r')\s*\(', src):
+        i, depth = m.end(), 1
+        while i < len(src) and depth:
+            depth += {'(': 1, ')': -1}.get(src[i], 0)
+            i += 1
+        yield m.group(1), split_args(src[m.end():i - 1]), m.start()
+
+
+NUM = re.compile(r'^[-+]?(\d+\.?\d*|\.\d+)f?$', re.I)
+
+
+def value(arg: str, consts: dict[str, float]) -> float | None:
+    a = arg.strip()
+    if NUM.match(a):
+        return float(a.rstrip('fF'))
+    if a in consts:
+        return consts[a]
+    return None
+
+
+def constants(src: str) -> dict[str, float]:
+    """name = number assignments (the first of each name): `level`, `friend_level`, counts kept in variables."""
+    out: dict[str, float] = {}
+    for m in re.finditer(r'\b([A-Za-z_]\w*)\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)f?)\s*;', src):
+        out.setdefault(m.group(1), float(m.group(2).rstrip('fF')))
+    return out
+
+
+def string_constants(src: str) -> dict[str, str]:
+    """name = "....sgo" assignments (the first of each name): models kept in variables."""
+    out: dict[str, str] = {}
+    for m in re.finditer(r'\b([A-Za-z_]\w*)\s*=\s*("[^"]*\.sgo")\s*;', src, re.I):
+        out.setdefault(m.group(1), m.group(2))
+    return out
+
+
+SKIP = re.compile(r'^Create(Neutral|Player\w*|Mob\w*|Ui\w*|UI\w*|Efs|EventObject\w*|Vehicle2?)$')
+FRIEND = re.compile(r'^Create(Friend\w*|Colonel\w*|Sergent\w*|Lieutenant\w*|Corporal\w*|Professor\w*|Escape\w*|Barga\w*)$')
+ENEMY = re.compile(r'^(Create(Enemy\w*|FlyingEnemy\w*|Rash\w*|Rush\w*|Monster\w*|LastAnchor\w*|Dropship\w*|'
+                   r'Bomber\w*|Transporter\w*|MobTimeShip)|SetEnemyGenerator\w*)$')
+
+
+def roster_entry(func: str, args: list[str], consts: dict[str, float], sconsts: dict[str, str] | None = None) -> dict | None:
+    """What one creation call adds: side, [(type sgo or named NPC, count)], level, estimated fields."""
+    args = [(sconsts or {}).get(a, a) for a in args]
+    if SKIP.match(func) or any(re.match(r'^(const\s|string\s|float\s|int\s|bool\s|Object\s)', a) for a in args):
+        return None   # a definition, not a call; or something that is not a combatant
+    side = 'friend' if FRIEND.match(func) else 'enemy' if ENEMY.match(func) else None
+    if side is None:
+        return None
+    est: list[str] = []
+    sgos = [i for i, a in enumerate(args) if re.match(r'^"[^"]*\.sgo"$', a, re.I)]
+    nums = lambda after: [i for i in range(after + 1, len(args)) if value(args[i], consts) is not None  # noqa: E731
+                          or re.match(r'^[A-Za-z_]\w*$', args[i]) and args[i].lower() not in ('true', 'false')]
+
+    def num(i: int | None, what: str, default: float) -> float:
+        if i is None:
+            est.append(f'{what}: 没有这个参数，按 {default:g}')
+            return default
+        v = value(args[i], consts)
+        if v is None:
+            est.append(f'{what}: {args[i]!r} 解不出常量，按 {default:g}')
+            return default
+        return v
+
+    units: list[tuple[str, float]] = []
+    group = bool(re.search(r'Group|Generator|_Area', func))
+    if func.startswith('SetEnemyGenerator'):
+        if not sgos:
+            est.append(f'{func}: 模型参数 {args[1] if len(args) > 1 else "?"!r} 解不出，跳过')
+            return {'func': func, 'side': side, 'units': [], 'level': 1.0, 'estimated': est}
+        after = nums(sgos[0])
+        count = num(after[0] if after else None, 'count', 1)
+        level = num(after[1] if len(after) > 1 else None, 'level', 1.0)
+        units.append((args[sgos[0]].strip('"'), count))
+        est.append('generator: 每波数量；总量取决于发生间隔和存活时间，按 1 波计')
+    elif len(sgos) >= 2:
+        # leader + members: CreateFriendSquad(pt, r, leader, member, count, level, ...) /
+        # CreateEnemySquad(pt, r, leader, leader level, member, count, level, ...)
+        after = nums(sgos[1])
+        count = num(after[0] if after else None, 'count', 1)
+        level = num(after[1] if len(after) > 1 else None, 'level', 1.0)
+        between = nums(sgos[0])
+        if between and between[0] < sgos[1]:
+            level = num(between[0], 'leader level', level)
+        units += [(args[sgos[0]].strip('"'), 1), (args[sgos[1]].strip('"'), count)]
+    elif len(sgos) == 1:
+        after = nums(sgos[0])
+        if group or 'Squad' in func:
+            count = num(after[0] if after else None, 'count', 1)
+            level = num(after[1] if len(after) > 1 else None, 'level', 1.0)
+        else:
+            count = 1
+            level = num(after[0] if after else None, 'level', 1.0)
+        if 'Squad' in func and not func.startswith(('CreateEnemySquad', 'CreateFlyingEnemySquad', 'CreateFriendSquad')):
+            units.append((func[len('Create'):].split('Squad')[0].lower() + '_leader', 1))
+            est.append(f'{func}: 队长是固定角色，类型按名字记')
+        units.append((args[sgos[0]].strip('"'), count))
+    else:
+        # named characters: CreateColonel(pt, level, join) / CreateSergentSquad(pt, r, level, join)
+        numeric = nums(0)
+        if 'Squad' in func:
+            level = num(numeric[1] if len(numeric) > 1 else None, 'level', 1.0)
+            units.append((func[len('Create'):].lower(), 4))
+            est.append(f'{func}: 固定角色小队，人数按 4（队长 + 3）估计')
+        else:
+            level = num(numeric[0] if numeric else None, 'level', 1.0)
+            units.append((func[len('Create'):].lower(), 1))
+        est.append(f'{func}: 固定角色，SGO 在引擎里写死，类型只按名字记')
+    return {'func': func, 'side': side, 'units': units, 'level': level, 'estimated': est}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# missions
+
+
+def mission_list(game: rootcpk.Game) -> list[str]:
+    lst = sgo.load(data=game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO'))
+    return [str(row[2]) for row in lst['table']]
+
+
+def cmd_missions(args) -> None:
+    game = open_game()
+    keys = mission_list(game)
+    if args.only:
+        keys = [k for k in keys if k.upper().startswith(args.only.upper())]
+    types = Types(game)
+    total = len(mission_list(game))
+    index_of = {k: i for i, k in enumerate(mission_list(game))}
+    rows, coverage = [], collections.Counter()
+    unknown_funcs = collections.Counter()
+    out_dir = Path(args.out) if args.out else OUT / 'missions'
+    for key in keys:
+        try:
+            raw = game.read('MISSION/' + key.upper(), 'MISSION.AC')
+        except KeyError:
+            coverage['no_ac'] += 1
+            rows.append({'mission': key, 'error': 'MISSION.AC 不在 Root.cpk（BVM 关卡还没接）'})
+            continue
+        src = strip_comments(raw.decode('utf-8-sig', 'replace'))
+        consts = constants(src)
+        sconsts = string_constants(src)
+        friends: dict[str, float] = collections.Counter()
+        enemies: dict[str, float] = collections.Counter()
+        levels: dict[str, set] = collections.defaultdict(set)
+        est: list[str] = []
+        n_calls = 0
+        for func, a, _pos in calls(src, r'Create\w+|SetEnemyGenerator\w*'):
+            e = roster_entry(func, a, consts, sconsts)
+            if e is None:
+                if not SKIP.match(func):
+                    unknown_funcs[func] += 1
+                continue
+            n_calls += 1
+            for t, n in e['units']:
+                name = stem(t)
+                (friends if e['side'] == 'friend' else enemies)[name] += n
+                levels[name].add(round(e['level'], 3))
+            est += e['estimated']
+        loops = len(re.findall(r'\b(for|while)\s*\(', src))
+        if loops:
+            est.append(f'脚本有 {loops} 处循环 / 条件刷怪，数量按静态出现次数计，没有展开')
+        coverage['parsed'] += 1
+        i = index_of.get(key, 0)
+        rows.append({'mission': key, 'index': i, 'progress': round(i / max(total - 1, 1), 4),
+                     'friends': dict(sorted(friends.items())), 'enemies': dict(sorted(enemies.items())),
+                     'levels': {k: sorted(v) for k, v in sorted(levels.items())}, 'calls': n_calls,
+                     'estimated': sorted(set(est))})
+        if args.scenarios and (friends or enemies):
+            scen = mission_scenario(key, rows[-1], types, args)
+            dump(out_dir / 'scenarios' / f'{i:03d}_{key.replace("/", "_")}.json', scen)
+    report = {'missions': len(keys), 'coverage': dict(coverage), 'unrecognized_calls': dict(unknown_funcs.most_common()),
+              'missing_sgos': sorted(set(types.missing)), 'types_estimated': types.uncertain,
+              'note': '数量是脚本里的静态出现次数：循环、条件、生成器只按出现一次计；固定角色（大佐、军曹等）的类型只按名字记。'}
+    dump(out_dir / 'missions.json', rows)
+    dump(out_dir / 'missions.report.json', report)
+    print(f'{coverage["parsed"]}/{len(keys)} missions parsed; {sum(unknown_funcs.values())} calls not recognized')
+
+
+def mission_scenario(key: str, row: dict, types: Types, args) -> dict:
+    """A skeleton scenario: every friend at the south point, every enemy at the north one, all at t = 0. No map,
+    no timeline: only for force ratios and suite tables, never for positional conclusions."""
+    placements, unit_types = [], {}
+    for side, at in (('friend', 'south'), ('enemy', 'north')):
+        for name, count in row['friends' if side == 'friend' else 'enemies'].items():
+            t = types.get(f'app:/object/{name}.sgo', side)
+            if t is None:
+                continue
+            unit_types[t] = types.types[t]
+            lv = row['levels'].get(name, [1.0])[0]
+            placements.append({'name': f'{side}_{name}', 'side': side, 'unit': t, 'count': max(int(round(count)), 1),
+                               'at': at, 'spread': 40, 'level': lv if lv > 0 else 1.0})
+    level = level_block(args)
+    level['progress'] = row['progress']
+    level.pop('mission_level', None)
+    return {
+        'version': 1, 'name': key,
+        'note': '从原版任务脚本导出的骨架（游戏数据，不入库）：友军全在南点、敌军全在北点、全部 t=0；敌人攻击是占位值。'
+                '只能看兵力对比和总表，不能拿来下位置相关的结论。估计字段见 missions.report.json。',
+        'level': level,
+        'map': {'bounds': [-600, -600, 600, 600], 'points': {'south': [0, -300], 'north': [0, 300]}},
+        'unit_types': unit_types,
+        'placements': placements,
+        'victory': {'time_limit': 900, 'on_timeout': 'draw'},
+    }
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Steel Tide
+
+
+def cmd_steel_tide(args) -> None:
+    import steel_tide
+    import combined_arms_mission as ca
+    fields: list = []
+
+    class Recording(steel_tide.Field):
+        def __init__(self, floor):
+            super().__init__(floor)
+            self.route_lines: dict[str, list[list[float]]] = {}
+            fields.append(self)
+
+        def route(self, name, x, start, end):
+            first = super().route(name, x, start, end)
+            self.route_lines[first] = [[float(x), float(start + (end - start) * j / 4)] for j in range(5)]
+            return first
+
+    steel_tide.Field = Recording
+    built = steel_tide.compile_battle(lambda x, z: 0.0)
+    field = fields[0]
+    src = strip_comments(built[ca.SCRIPT].decode('utf-8-sig'))
+    # steel_tide.SCRIPT puts the timeline (@events) in Counterattack(); Main() only adds the rescue vehicles.
+    start = src.index('void Counterattack()')
+    main = src[start:src.index('\n}', start)]
+    game = open_game()
+    types = Types(game)
+    points = {name: [p[0][0], p[0][2]] for name, p in field.points.items()}
+    xs = [p[0] for p in points.values()] + [x for r in field.route_lines.values() for x, _ in r]
+    zs = [p[1] for p in points.values()] + [z for r in field.route_lines.values() for _, z in r]
+    bounds = [min(xs) - 100, min(zs) - 100, max(xs) + 100, max(zs) + 100]
+    placements, squads, commands, notes = [], {}, [], []
+    objects: dict[str, str] = {}      # script variable -> placement name
+    groups_of: dict[str, list[str]] = collections.defaultdict(list)
+    t = 0.0
+    # Walk statements in order: Run(dt) advances the clock.
+    for stmt in re.split(r';\s*', main):
+        stmt = stmt.strip()
+        m = re.match(r'Run\(\s*([\d.]+)f?\s*\)$', stmt)
+        if m:
+            t += float(m.group(1))
+            continue
+        trig = re.match(r'if \(Survivors\((\w+)\)\.Count\(\) < (\d+)\) (\w+) \+= (.*)$', stmt, re.S)
+        cond = None
+        if trig:
+            cond = {'group': trig.group(1), 'count': int(trig.group(2))}
+            stmt = f'{trig.group(3)} += {trig.group(4)}'
+        var = None
+        m = re.match(r'(?:Object (\w+) = |(\w+) \+= )(Create.*)$', stmt, re.S)
+        groups_of_name = None
+        if m:
+            var, groups_of_name, stmt = m.group(1), m.group(2), m.group(3)
+        else:
+            m = re.match(r'(\w+) \+= (\w+)$', stmt)
+            if m and m.group(2) in objects:
+                groups_of[objects[m.group(2)]].append(m.group(1))
+                continue
+            m = re.match(r'Advance\((\w+), "(\w+)"\)$', stmt)
+            if m and m.group(1) in objects:
+                commands.append({'time': round(t, 2), 'squad': objects[m.group(1)],
+                                 'set_base': {'kind': 'advance', 'route': m.group(2), 'hold_radius': 60}})
+                continue
+        for func, a, _ in calls(stmt, r'CreateFriendSquad|CreateFriend|CreateEnemyGroup|CreateEnemy'):
+            point = a[0].strip('"')
+            if point not in points:
+                notes.append(f'{func} at {point}: 点位没记录到，跳过')
+                continue
+            side = 'friend' if func.startswith('CreateFriend') else 'enemy'
+            sg = [x.strip('"') for x in a if x.endswith('.sgo"')]
+            if func == 'CreateFriendSquad':
+                spec = [(sg[0], 1), (sg[1], int(float(a[4].rstrip('f'))))]
+            elif func == 'CreateEnemyGroup':
+                spec = [(sg[0], int(float(a[3].rstrip('f'))))]
+            else:
+                spec = [(sg[0], 1)]
+            if 'edf6vc_jet_enemy' in sg[0]:
+                side = 'enemy'   # the plugin turns these CreateFriend jets hostile (steel_tide.air)
+            base = point
+            route_m = re.search(r'SetAiRoute\("(\w+)"\)', stmt)
+            for k, (path, count) in enumerate(spec):
+                tname = types.get(path, side)
+                if tname is None:
+                    notes.append(f'{path}: 游戏里没有这个 SGO（插件自带模型？），跳过')
+                    continue
+                name = base if k == 0 else f'{base}_m'
+                p = {'name': name, 'side': side, 'unit': tname, 'count': count, 'at': point,
+                     'spread': 15 if count > 1 else 2, 'squad': base}
+                lvl = a[2] if func in ('CreateFriend', 'CreateEnemy') else a[5] if func == 'CreateFriendSquad' else a[4]
+                if 'level' not in lvl:
+                    p['level'] = float(lvl.rstrip('fF'))
+                if t > 0 or cond:
+                    p['trigger'] = {'time': round(t, 2)}
+                    if cond:
+                        p['trigger']['group_below'] = cond
+                if groups_of_name:
+                    p.setdefault('groups', []).append(groups_of_name)
+                placements.append(p)
+            if side == 'friend' and any(p['squad'] == base for p in placements if 'squad' in p):
+                squads[base] = {'goal': {'kind': 'advance', 'route': route_m.group(1), 'hold_radius': 60}} if route_m else \
+                    {'goal': {'kind': 'hold', 'point': point, 'radius': 60}}
+            if var:
+                objects[var] = base
+            gen = re.search(r'SetEnemyGenerator\(0, "([^"]+)", (\d+), level, ([\d.]+)f, ([\d.]+)f', stmt)
+            if gen:
+                gt = types.get(gen.group(1), 'enemy')
+                if gt:
+                    placements.append({'name': base + '_gen', 'side': 'enemy', 'unit': gt, 'count': int(gen.group(2)),
+                                       'at': point, 'spread': 30, 'trigger': {'time': round(t + 10, 2)},
+                                       'repeat': {'interval': float(gen.group(4)), 'times': 8}})
+                    notes.append(f'{base}: 生成器按「每 {gen.group(4)} s 一波、共 8 波」近似（实际持续到它被击毁）')
+    for p in placements:
+        for g in groups_of.get(p.get('squad', p['name']), []):
+            p.setdefault('groups', []).append(g)
+    # Field.route returns the first node's name (<route>_0): the name SetAiRoute and Advance pass.
+    used = {g['goal'].get('route') for g in squads.values()} | {c['set_base']['route'] for c in commands}
+    routes = {k: v for k, v in field.route_lines.items() if k in used}
+    notes.append('脚本函数 Fortress / Launch / Finale、空袭、陆舰空降、救援车辆没有模拟；高度全按平地')
+    level = level_block(args)
+    curve = support_curve(game)
+    if curve:
+        level['support_damage_curve'] = curve
+    scen = {
+        'version': 1, 'name': 'Steel Tide（导出）',
+        'note': '从 tools/steel_tide.py 导出（游戏数据，不入库）。估计字段见同名 .report.json。' + '；'.join(notes[:6]),
+        'level': level,
+        'intent': {'stance': 'ally_advantage'},
+        'map': {'bounds': bounds, 'points': points, 'routes': routes},
+        'unit_types': types.types,
+        'squads': squads,
+        'placements': placements,
+        'commands': sorted(commands, key=lambda c: c['time']),
+        'victory': {'time_limit': 900, 'on_timeout': 'draw'},
+    }
+    out = Path(args.out) if args.out else OUT / 'steel_tide.json'
+    dump(out, scen)
+    dump(out.with_suffix('.report.json'), {'types_estimated': types.uncertain, 'missing_sgos': sorted(set(types.missing)),
+                                           'notes': sorted(set(notes))})
+    print(f'{len(placements)} placements, {len(types.types)} types; not in Root.cpk (mod / ported models, skipped): '
+          f'{", ".join(sorted(set(types.missing)))}')
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# test-range plan
+
+
+def cmd_plan(args) -> None:
+    import gen
+    plan = gen.load_plan(args.plan)
+    game = open_game()
+    types = Types(game)
+    placements, notes = [], []
+    points = {'player': [0.0, 0.0], 'enemies': [0.0, 400.0], 'vehicles': [0.0, -40.0]}
+    for i in range(plan.squads):
+        lead, member = gen.GRAND_SOLDIERS
+        for k, (path, n) in enumerate(((lead, 1), (member, 5))):
+            t = types.get(path, 'friend')
+            if t:
+                placements.append({'name': f'squad{i}{"_m" if k else ""}', 'side': 'friend', 'unit': t, 'count': n,
+                                   'at': [-40.0 + 20 * i, -20.0], 'spread': 8, 'squad': f'squad{i}'})
+    for name, n in plan.friends.items():
+        t = types.get(f'app:/object/{name}.sgo', 'friend')
+        if t:
+            placements.append({'name': f'friend_{name}', 'side': 'friend', 'unit': t, 'count': n, 'at': 'vehicles',
+                               'spread': 20, 'level': plan.vehicle_level})
+    if plan.vehicles:
+        notes.append(f'空载具 {sorted(plan.vehicles)} 没有模拟（玩家自己开）')
+    w = plan.waves
+    if w.enabled:
+        t = types.get(f'app:/object/{w.enemy}.sgo', 'enemy')
+        if t:
+            placements.append({'name': 'waves', 'side': 'enemy', 'unit': t, 'count': w.per_wave, 'at': 'enemies',
+                               'spread': 60, 'level': w.level, 'groups': ['waves'],
+                               'trigger': {'time': w.first_delay, 'group_below': {'group': 'waves', 'count': w.max_alive}},
+                               'repeat': {'interval': w.interval, 'times': 40}})
+    for name, n in plan.enemies.items():
+        t = types.get(f'app:/object/{name}.sgo', 'enemy')
+        if t:
+            placements.append({'name': f'enemy_{name}', 'side': 'enemy', 'unit': t, 'count': n, 'at': 'enemies', 'spread': 80})
+    if plan.air.enabled:
+        notes.append('空战波次没有模拟')
+    if plan.scenario:
+        notes.append(f'scenario {plan.scenario!r}（大会战）只导出了上面这些，剧本部分没有模拟')
+    if not any(p['side'] == 'friend' for p in placements):
+        notes.append('这个配置没有友军 NPC：只能配 players 跑「有玩家」')
+    scen = {
+        'version': 1, 'name': f'测试场 {Path(args.plan).stem}',
+        'note': '从测试场配置导出（游戏数据，不入库）：用于和实机同配置对照校准。' + '；'.join(notes),
+        'level': level_block(args),
+        'map': {'bounds': [-600, -600, 600, 600], 'points': points},
+        'unit_types': types.types,
+        'placements': placements,
+        'victory': {'time_limit': args.time_limit, 'on_timeout': 'draw'},
+    }
+    out = Path(args.out) if args.out else OUT / f'plan_{Path(args.plan).stem}.json'
+    dump(out, scen)
+    dump(out.with_suffix('.report.json'), {'types_estimated': types.uncertain, 'missing_sgos': sorted(set(types.missing)),
+                                           'notes': notes})
+
+
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def cmd_types(args) -> None:
+    game = open_game()
+    types = Types(game)
+    for n in args.names:
+        side = 'enemy' if re.match(r'^e\d|giant|ufo|frog|dragon|monster', n, re.I) and not args.friend else 'friend'
+        if types.get(f'app:/object/{n}.sgo', 'friend' if args.friend else side) is None:
+            print(f'{n}: 游戏里没有这个 SGO', file=sys.stderr)
+    out = Path(args.out) if args.out else OUT / 'types.json'
+    data = {'unit_types': types.types}
+    curve = support_curve(game)
+    if curve:
+        data['support_damage_curve'] = curve
+    dump(out, data)
+    dump(out.with_suffix('.report.json'), {'types_estimated': types.uncertain, 'missing_sgos': types.missing})
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+
+    def common(p):
+        p.add_argument('--out', help='output file (default under build/sim/, untracked)')
+        p.add_argument('--difficulty', choices=DIFFICULTIES, default='normal')
+        p.add_argument('--progress', type=float, default=0.0, help='0..1: first..last mission')
+        p.add_argument('--mission-level', type=float, help='the mission level directly (instead of --progress)')
+
+    p = sub.add_parser('types')
+    common(p)
+    p.add_argument('names', nargs='+')
+    p.add_argument('--friend', action='store_true', help='treat every name as a friend')
+    p = sub.add_parser('steel-tide')
+    common(p)
+    p = sub.add_parser('plan')
+    common(p)
+    p.add_argument('plan')
+    p.add_argument('--time-limit', type=float, default=600.0)
+    p = sub.add_parser('missions')
+    common(p)
+    p.add_argument('--only', help='mission key prefix, e.g. EDF6/M0')
+    p.add_argument('--scenarios', action='store_true', help='also write a skeleton scenario per mission')
+    args = ap.parse_args(argv)
+    {'types': cmd_types, 'steel-tide': cmd_steel_tide, 'plan': cmd_plan, 'missions': cmd_missions}[args.cmd](args)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
