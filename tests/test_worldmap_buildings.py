@@ -342,7 +342,8 @@ class Packs(unittest.TestCase):
 
 
 def _view_proj(eye: np.ndarray, look: np.ndarray, focal: float = 1.2, aspect: float = 16 / 9) -> np.ndarray:
-    """A row-vector view-projection (clip = [p, 1] @ vp, w = depth) looking from `eye` at `look`, y up."""
+    """A row-vector view-projection (clip = [p, 1] @ vp, w = depth, z a D3D depth with the near plane at 0.5) looking from
+    `eye` at `look`, y up."""
     f = (look - eye) / np.linalg.norm(look - eye)
     r = np.cross(f, (0.0, 1.0, 0.0))
     r /= np.linalg.norm(r)
@@ -351,7 +352,7 @@ def _view_proj(eye: np.ndarray, look: np.ndarray, focal: float = 1.2, aspect: fl
     v[:3, 0], v[:3, 1], v[:3, 2] = r, u, f
     v[3, :3] = -eye @ np.stack([r, u, f], 1)
     p = np.zeros((4, 4))
-    p[0, 0], p[1, 1], p[2, 2], p[2, 3] = focal / aspect, focal, 1.0, 1.0
+    p[0, 0], p[1, 1], p[2, 2], p[2, 3], p[3, 2] = focal / aspect, focal, 1.0, 1.0, -0.5
     return v @ p
 
 
@@ -395,6 +396,51 @@ class Shots(unittest.TestCase):
         # yaw 90 the other way is the expected turn and a half (the first name of equal maps is kept)
         self.assertTrue(np.allclose(bs.hypotheses(90.0)[v[1]], bs.yaw_matrix(-90.0)), v)
 
+    def test_survey_counts_over_the_ground(self) -> None:
+        # 2026-12-14: slot 0 stood on a slope rising 3 m to the west; its cells over 1.5 m of the slot's ground point
+        # were counted as the building's (IoU 0.679) and as what the hit left (122 cells, 3 m)
+        bs = self.bs
+        tris = self.tris['sample:l']
+        sv, pos = self.survey(tris, bs.yaw_matrix(0.0))
+        cols = max(len(r) for r in sv.rows.values())
+        slope = [min(61, max(0, round(3.0 * (cols - 1 - i) / (cols - 1)))) for i in range(cols)]
+        ground = bs.Survey(sv.x0, sv.z0, sv.step, {j: ''.join(bs.DIGITS[v] for v in slope) for j in sv.rows})
+        built = bs.Survey(sv.x0, sv.z0, sv.step, {j: ''.join(bs.DIGITS[max(bs.DIGITS.index(c), g)] for c, g in zip(r, slope))
+                                                    for j, r in sv.rows.items()})
+        self.assertLess(bs.survey_scores(tris, built, pos, 0.0)[bs.EXPECTED], 0.9)
+        sc = bs.survey_scores(tris, built, pos, 0.0, ground)
+        self.assertEqual(sc[bs.EXPECTED], 1.0)
+        self.assertEqual(bs.verdict(sc)[0], 'ok')
+        self.assertFalse((bs.raised(ground, ground) > bs.OCCUPIED_M).any())   # the slope alone: nothing left standing
+
+    def test_survey_leaves_out_the_walls_planes(self) -> None:
+        # the rays on a wall's plane hit or miss by the convex radius: either way the expected layout scores 1
+        bs = self.bs
+        tris = self.tris['sample:l']
+        sv, pos = self.survey(tris, bs.yaw_matrix(0.0))
+        shrunk = bs.Survey(sv.x0, sv.z0, sv.step, {})
+        h = sv.heights()
+        for j in sv.rows:
+            row = ''
+            for i in range(h.shape[1]):
+                edge = any(0 <= j + dj < h.shape[0] and 0 <= i + di < h.shape[1] and h[j + dj, i + di] == 0
+                           for dj, di in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                row += '0' if edge else sv.rows[j][i]
+            shrunk.rows[j] = row
+        self.assertEqual(bs.survey_scores(tris, shrunk, pos, 0.0)[bs.EXPECTED], 1.0)
+
+    def test_view_error(self) -> None:
+        # 2026-12-14: the logged view was the game's own camera's (stale while the camcorder held the view): every
+        # silhouette landed off the building and the photos judged nothing
+        bs = self.bs
+        eye, look = np.array([100.0, 70.0, 100.0]), np.array([100.0, 6.0, 50.0])
+        shot = bs.Shot('built', 0, 'x', 0.0, (100.0, 0.0, 50.0), _view_proj(eye, look), eye=tuple(eye), look=tuple(look))
+        self.assertIsNone(bs.view_error(shot))
+        shot.vp = _view_proj(np.array([-250.0, 2.7, 227.8]), np.array([-300.0, 2.3, 140.0]))
+        self.assertIn('not the shot', bs.view_error(shot))
+        shot.eye = None
+        self.assertEqual(bs.view_error(shot), 'no eye / look logged')
+
     def test_photo(self) -> None:
         bs = self.bs
         tris = self.tris['sample:l']
@@ -428,6 +474,7 @@ class Shots(unittest.TestCase):
         self.assertIsNone(shots[0].vp)
         self.assertEqual(shots[1].vp.shape, (4, 4))
         self.assertEqual((shots[1].yaw, shots[1].pos), (30.0, (1.0, 2.0, 3.0)))
+        self.assertEqual((shots[1].eye, shots[1].look), ((1.0, 72.0, 53.0), (1.0, 8.0, 3.0)))
 
     def test_nothing_logged_is_not_a_pass(self) -> None:
         # 2026-12-14: the request never reached the plugin, no row logged, and the report said ok with no slot

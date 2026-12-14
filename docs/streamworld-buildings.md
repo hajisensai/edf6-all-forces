@@ -145,12 +145,12 @@
 ### 4.1 实机定向截图（`--row` / `--shots`）
 
 - 探针请求 `row=stem@yaw,... shot=1`：模型 b 换成一排包内模型，各转自己的 yaw，沿世界 +x 间隔 70 m 摆在玩家前方 d 米处；记录 +0x14 与工厂矩阵同为该 yaw。
-- 模型 b 第一轮、三个时刻各做一批：放置前（empty）、放置并校验后（built）、0 号楼被炸后（damaged，只拍 0 号）。每个槽位：
+- 模型 b 第一轮、三个时刻各做一批：建 Preload 之前（empty；建好的 Preload 已经在槽位上画出模型，放置只是加碰撞，2026-12-14 第一次实跑在 Preload 建好后拍 empty，empty 和 built 两张都有楼）、放置并校验后（built）、0 号楼被炸后（damaged，只拍 0 号）。每个槽位：
   - 测绘：以放置点为中心 55 m × 55 m、1 m 一格向下打射线，每格记一个字符（命中高度取整，`.` 为未命中），每行一条 `SWOBJ tag=survey` 日志。
-  - 拍照：摄像机（`CamcorderScript`，不论 ini 的 Camera）放在放置点南 50 m、上 70 m，看向放置点上方 6 m；屏幕右方即世界 +x。停 1.5 s 后整屏拍一张（camcorder 的 Present 截帧），`SWOBJ tag=shot` 记下 yaw、位置和当时的 view-projection，紧随其后的 `CAMERA photo <路径>` 是这张图。
+  - 拍照：摄像机（`CamcorderScript`，不论 ini 的 Camera）放在放置点南 50 m、上 70 m，看向放置点上方 6 m；屏幕右方即世界 +x。停 1.5 s 后整屏拍一张（camcorder 的 Present 截帧），`SWOBJ tag=shot` 记下 yaw、位置、eye / look 和这一帧实际画出的 view-projection（`LastShownViewProj`：摄像机接管视角时 `LastViewProj` 仍是游戏自己的相机，第一次实跑记成了玩家相机的、四槽相同的过期矩阵），紧随其后的 `CAMERA photo <路径>` 是这张图。
 - 判定（`pylib/building_shots.py`）：把模型局部系的 8 种转 / 翻（正方形二面体群）各配上 ±yaw，按 hkt 三角形算出每种假设在测绘网格上覆盖的格子、在照片上投影出的轮廓：
-  - 碰撞：覆盖格（> 1.5 m）与射线命中格的 IoU；
-  - 渲染：投影轮廓与「built 相对 empty 变了的像素」的 IoU（只在各假设轮廓的并集内比，天空和 HUD 不算）。
+  - 碰撞：覆盖格（> 1.5 m）与射线命中格的 IoU。命中高度减去同槽 empty 测绘的高度（地面起伏不算楼：第一次实跑 0 号槽西侧坡地高 3 m，被算进楼里，IoU 0.679，炸后也被当成「残留 122 格、3 m」）；假设的墙面恰好落在射线上的格子（±5 cm 内占用不一致）不计，那里命中与否只取决于凸半径。
+  - 渲染：投影轮廓与「built 相对 empty 变了的像素」的 IoU（只在各假设轮廓的并集内比，天空和 HUD 不算）。先核对日志里的 view-projection 就是这次拍照的视角（反算出的 eye 与记录的 eye 差 ≤ 0.5 m、中心视线与 eye→look 夹角 ≤ 1°），不符判 `bad_view`，不拿错的视角去比。
   - 期望假设（恒等 / +yaw）得分最高且领先 ≥ 0.05 判 `ok`；对称模型自己的转 / 翻在 0.01 内算并列。否则报出胜出的假设。
   - 样例排法里 L 形楼不对称，yaw 0 时 24 m 长边沿 +x、缺口在东北；第 4 座是同一 L 形转 90°，长边应沿 −z（北）。双坡顶 30° 区分 yaw 的正负号。
 - 被炸后：`tag=damaged` 行加上 0 号楼的射线（`ray_down0` / `ray_across0`）与本轮自有碰撞体数；判定报告给出炸前 / 炸后的占用格数、最高点和变化像素数。

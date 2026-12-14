@@ -794,7 +794,9 @@ void ProbeSceneStep() noexcept {
         if(now-run.since>kSceneMs)Stop("the scene never stayed ready for 3 s within 60 s");
         return;
     }
-    Log("SWOBJ tag=ready waited_ms=%llu",static_cast<unsigned long long>(now-run.since));
+    // The mission's own first frames (the load, the spawn) are not the probe's: their worst logged apart, then forgotten.
+    Log("SWOBJ tag=ready waited_ms=%llu load_frame_ms_max=%.2f",static_cast<unsigned long long>(now-run.since),run.frameMax);
+    run.frameMax=0.0;
     const float len=std::sqrt(fwd[0]*fwd[0]+fwd[2]*fwd[2]);
     run.forward[0]=fwd[0]/len;run.forward[1]=fwd[2]/len;
     std::memcpy(run.player,human+kPosition,12);
@@ -991,6 +993,9 @@ void PackStep() noexcept {
     run.phase=Phase::kBegin;
 }
 
+void StartBuild() noexcept;
+void StartShots(const char* label,int only,void (*then)()) noexcept;
+
 void ProbeBeginStep() noexcept {
     if(AskPack())return;
     RoundStats& st=Stats();
@@ -1000,11 +1005,20 @@ void ProbeBeginStep() noexcept {
     st.asked=run.req.n;
     if(!LayOut()){Stop(nullptr);return;}
     st.bodies0=LiveBodies();
-    const bool worker=swobj::RoundOnWorker(run.req.thread,run.round);
     Line l;
-    l.Add("SWOBJ tag=begin model=%s round=%d n=%d thread=%s",ModelName(run.m),run.round,run.req.n,worker ? "worker" : "game");
+    l.Add("SWOBJ tag=begin model=%s round=%d n=%d thread=%s",ModelName(run.m),run.round,run.req.n,
+          swobj::RoundOnWorker(run.req.thread,run.round) ? "worker" : "game");
     AddState(l);
     Log("%s",l.text);
+    // The empty slots photographed before the Preloads are built: a built Preload draws its model at the slot already
+    // (the placement adds the collision), so a photo after it is not of the empty ground.
+    if(Shooting()){StartShots("empty",-1,&StartBuild);return;}
+    StartBuild();
+}
+
+// The round's Preloads built, on the worker or the game thread (ProbeBeginStep, after the empty shots when shooting).
+void StartBuild() noexcept {
+    const bool worker=swobj::RoundOnWorker(run.req.thread,run.round);
     run.next=0;
     if(worker) {
         Job& j=run.job;
@@ -1099,7 +1113,7 @@ void ShootStep() noexcept {
     if(h.stage==1) {
         if(GameMs()-h.since<kShotSettleMs)return;
         alignas(16) float vp[16];
-        const bool hasVp=LastViewProj(vp);
+        const bool hasVp=LastShownViewProj(vp);   // the camcorder's view drawn (LastViewProj keeps the game's own meanwhile)
         Line l;
         l.Add("SWOBJ tag=shot label=%s slot=%d stem=%s yaw=%.3f pos=(%.3f,%.3f,%.3f) eye=(%.3f,%.3f,%.3f) look=(%.3f,%.3f,%.3f) vp=",h.label,slot,
               run.req.rowStem[slot],s.yaw,s.pos[0],s.pos[1],s.pos[2],eye[0],eye[1],eye[2],look[0],look[1],look[2]);
@@ -1125,11 +1139,8 @@ void GoPlace() noexcept {
     run.next=0;
     run.phase=Phase::kPlace;
 }
-// The Preloads built: the empty slots photographed first when shooting.
-void AfterBuilt() noexcept {
-    if(Shooting())StartShots("empty",-1,&GoPlace);
-    else GoPlace();
-}
+// The Preloads built: placed (the empty slots were photographed before they were built, StartBuild).
+void AfterBuilt() noexcept { GoPlace(); }
 void GoDelete() noexcept {
     run.phase=Phase::kDelete;
     run.since=GameMs();
