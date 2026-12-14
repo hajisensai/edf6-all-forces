@@ -148,7 +148,10 @@ void Groups() {
     r.OpenDrawer(l[1].row);
     Check(r.view.At().row==l[1].row,"on the mech");
     r.Tap(ar::kTabNext);
-    Check(hv::GroupOf(r.Unit())==hv::kGroupOwn,"RB: the next group's first");
+    int nextHeader=1;
+    while(nextHeader<n && l[nextHeader].row>=0)++nextHeader;
+    Check(nextHeader+1<n && l[nextHeader].group==hv::kGroupJets && r.view.At().row==l[nextHeader+1].row,
+          "RB skips the empty own group and selects the first jet");
     r.Tap(ar::kTabPrev);
     Check(r.view.At().row==l[1].row,"LB: back to the mech");
     // down walks the list's order (kGroupMech promotes OWN_MECH, OWN_GROUND, OWN_CRAWLER together)

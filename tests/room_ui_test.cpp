@@ -275,7 +275,7 @@ void Catalog() {
     for(const auto& vehicle:kPlayerVehicles) {
         bool found=false;
         for(const auto& unit:m.unit)if(Same(unit.key,vehicle.key) && unit.body==vehicle.body)found=true;
-        Expect(found,"every own vehicle, including the mech, follows the expanded live catalog");
+        Expect(found==vehicle.Active(),"the expanded live catalog includes only active player requests");
         const auto catalogSeats=[](const wchar_t*) noexcept {return -1;};
         Expect(LoadoutSeats(LoadoutField::vehicle,vehicle.key,catalogSeats)==0 &&
                LoadoutSeats(LoadoutField::crew,vehicle.key,catalogSeats)<0,

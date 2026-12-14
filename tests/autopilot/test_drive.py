@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from unittest.mock import Mock, patch
 
 
@@ -17,6 +17,21 @@ drive = importlib.util.module_from_spec(spec)
 with patch.object(ctypes, 'WinDLL', side_effect=lambda *a, **k: Mock()):
     spec.loader.exec_module(drive)
 REAL_WATCH = drive.DesktopWatch
+
+
+@contextmanager
+def use_test_drive():
+    # Restoring all of sys.modules unloads newly imported native extensions such as NumPy.
+    missing = object()
+    prior = sys.modules.get('drive', missing)
+    sys.modules['drive'] = drive
+    try:
+        yield
+    finally:
+        if prior is missing:
+            sys.modules.pop('drive', None)
+        else:
+            sys.modules['drive'] = prior
 
 
 class QuietWatch:
@@ -72,7 +87,7 @@ class DriverTest(unittest.TestCase):
         return self.plugins / (drive.NAME + ext)
 
     def test_live_rounds(self):
-        with patch.dict(sys.modules, {'drive': drive}):
+        with use_test_drive():
             import live
             self.assertIs(live.drive, drive)
             ini = self.plugins / 'EDF6VehicleCrew.ini'
@@ -128,7 +143,7 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(ini.read_bytes(), original)
 
     def test_live_rejects_invalid_and_stale(self):
-        with patch.dict(sys.modules, {'drive': drive}):
+        with use_test_drive():
             import live
             for raw in (b'{"mission":"1","steps":["quit"]}', b'{"mission":"1","ini":{"MaxFrameLatency":2}}',
                         b'{"mission":"1","steps":["probe a\\nquit"]}', b'{"mission":"1","difficulty":5}',
@@ -172,7 +187,7 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(file.read_bytes(), b'original')
 
     def test_live_havok_abba(self):
-        with patch.dict(sys.modules, {'drive': drive}):
+        with use_test_drive():
             import perfrun
             _, opts = perfrun.options(['stress:1', '--flip', 'HavokMultithread=0', '--dll', 'installed'])
             legmarks = [{} for _ in range(4)]
