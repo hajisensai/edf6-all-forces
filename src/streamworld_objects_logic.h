@@ -343,7 +343,8 @@ inline int PreloadNeeds(const Part& p,Need (&out)[kMostNeeds]) noexcept {
 struct RoundStats {
     int asked=0,built=0,placed=0,attached=0;   // Preloads made, objects made, slot 0 called
     // Buildings hit by a building-layer ray from above (the hit higher than the ground under it: the ground may be on that
-    // layer too) / across (where the same ray hit nothing before the spawn), render registered.
+    // layer too; over the origin or, when that misses, just inside the wall the across ray met: an origin in a courtyard or
+    // an L's notch has no roof over it) / across (where the same ray hit nothing before the spawn), render registered.
     int rayDown=0,rayAcross=0,umbra=0;
     // Live Havok bodies, both worlds: the whole scene's (debris, ragdolls, the battle go in and out), for the log only.
     long bodies0=-1,bodiesSpawned=-1,bodiesDeleted=-1,bodiesReleased=-1;

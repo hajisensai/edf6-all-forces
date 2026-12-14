@@ -105,6 +105,11 @@ constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=3000,k
 // (Preload_Fmex and Preload_Structure both take filter 0x106120, 0x152EA7 / 0x157EA7), so a ray down to the ground meets
 // it on the building layer too (docs/streamworld-objects-re.md §5.4).
 constexpr float kRayUp=300.0f,kRoofClear=0.5f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
+// A building's origin need not be under its roof (a courtyard block's or an L's middle is open: the generated buildings,
+// docs/streamworld-buildings.md): the down ray then misses a building that has a roof. So a second ray goes down just
+// inside the wall the across ray met (it runs +x: kRoofInside further on), ending kRayAcrossHeight over the slot's ground
+// point, above the ground there on the flat range and below any roof over a wall that ray hit at that height.
+constexpr float kRoofInside=0.5f;
 constexpr std::size_t kSlotStride=(swobj::kFragmentMost+kCinfoSize+63)&~std::size_t{63};
 
 struct Shared { void* ptr; unsigned char* ctrl; };
@@ -464,16 +469,24 @@ bool RoofRay(const Slot& s) noexcept {
     return BuildingRay(a,b,hit)>=0.0f;
 }
 
-// How many of the round's buildings a downward / across BuildingRay hits.
+// How many of the round's buildings a downward / across BuildingRay hits. Down: over the origin (RoofRay) or, when that
+// misses, just inside the wall the across ray met (kRoofInside).
 struct Rays { int down=0,across=0; };
 Rays RaysNow(int count,bool onlyNew) noexcept {
     Rays r;
     for(int i=0;i<count;++i) {
         const Slot& s=run.slots[i];
         float hit[3];
-        if(RoofRay(s) && !(onlyNew && s.rayBefore))++r.down;
         const float c[3]={s.pos[0]-kRayAcross,s.pos[1]+kRayAcrossHeight,s.pos[2]},d[3]={s.pos[0]+kRayAcross,s.pos[1]+kRayAcrossHeight,s.pos[2]};
-        if(BuildingRay(c,d,hit)>=0.0f)++r.across;
+        const bool across=BuildingRay(c,d,hit)>=0.0f;
+        if(across)++r.across;
+        bool down=RoofRay(s);
+        if(!down && across) {
+            float roof[3];
+            const float a[3]={hit[0]+kRoofInside,s.pos[1]+kRayUp,hit[2]},b[3]={hit[0]+kRoofInside,s.pos[1]+kRayAcrossHeight,hit[2]};
+            down=BuildingRay(a,b,roof)>=0.0f;
+        }
+        if(down && !(onlyNew && s.rayBefore))++r.down;
     }
     return r;
 }
