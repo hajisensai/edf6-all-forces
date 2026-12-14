@@ -9671,9 +9671,17 @@
   },
   "streamworld_shift_analyze": {
    "labels": [
-    "test-data"
+    "misc",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/streamworld_shift_analyze_test.py"
+   ]
   },
   "streamworld_shift_check": {
    "labels": [
@@ -11284,6 +11292,12 @@
     "tests/worldmap_data_test.py",
     "tools/terrain_check.py"
    ]
+  },
+  "worldmap_hires": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
   },
   "worldmap_pack": {
    "labels": [
