@@ -13,6 +13,7 @@ scenario's note says so. Read-only: the game directory is never written.
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import json
 import math
@@ -253,12 +254,44 @@ NUM = re.compile(r'^[-+]?(\d+\.?\d*|\.\d+)f?$', re.I)
 
 
 def value(arg: str, consts: dict[str, float]) -> float | None:
+    """A number, a constant's name, or simple arithmetic of those with C casts (`int (0.9*count_adjust)`)."""
     a = arg.strip()
     if NUM.match(a):
         return float(a.rstrip('fF'))
     if a in consts:
         return consts[a]
-    return None
+    if not re.fullmatch(r'[\w\s.+\-*/()]+', a) or not re.search(r'[+\-*/]', a):
+        return None
+    cast_int = bool(re.match(r'^\(?\s*int\b', a))
+    expr = re.sub(r'\(\s*(int|float)\s*\)|\b(int|float)\b', '', a)
+    expr = re.sub(r'(\d+\.?\d*|\.\d+)[fF]\b', r'\1', expr)
+    try:
+        tree = ast.parse(expr.strip(), mode='eval')
+    except SyntaxError:
+        return None
+
+    def ev(n):
+        if isinstance(n, ast.Expression):
+            return ev(n.body)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return float(n.value)
+        if isinstance(n, ast.Name) and n.id in consts:
+            return consts[n.id]
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+            v = ev(n.operand)
+            return -v if isinstance(n.op, ast.USub) else v
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            x, y = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Div):
+                return x / y if y else None
+            return x + y if isinstance(n.op, ast.Add) else x - y if isinstance(n.op, ast.Sub) else x * y
+        raise ValueError(n)
+
+    try:
+        v = ev(tree)
+    except (ValueError, TypeError):
+        return None
+    return None if v is None else float(int(v)) if cast_int else v
 
 
 def constants(src: str) -> dict[str, float]:
@@ -283,18 +316,25 @@ ENEMY = re.compile(r'^(Create(Enemy\w*|FlyingEnemy\w*|Rash\w*|Rush\w*|Monster\w*
                    r'Bomber\w*|Transporter\w*|MobTimeShip)|SetEnemyGenerator\w*)$')
 
 
+def is_definition(args: list[str]) -> bool:
+    """`CreateRush(float adjust)`: a script-local function's own definition (typed parameters), not a call."""
+    return bool(args) and all(re.fullmatch(r'(const\s+)?(string|float|int|uint|bool|Object)\s+[A-Za-z_]\w*', a.strip())
+                              for a in args)
+
+
 def roster_entry(func: str, args: list[str], consts: dict[str, float], sconsts: dict[str, str] | None = None) -> dict | None:
     """What one creation call adds: side, [(type sgo or named NPC, count)], level, estimated fields."""
     args = [(sconsts or {}).get(a, a) for a in args]
-    if SKIP.match(func) or any(re.match(r'^(const\s|string\s|float\s|int\s|bool\s|Object\s)', a) for a in args):
+    if SKIP.match(func) or is_definition(args):
         return None   # a definition, not a call; or something that is not a combatant
     side = 'friend' if FRIEND.match(func) else 'enemy' if ENEMY.match(func) else None
     if side is None:
         return None
     est: list[str] = []
     sgos = [i for i, a in enumerate(args) if re.match(r'^"[^"]*\.sgo"$', a, re.I)]
-    nums = lambda after: [i for i in range(after + 1, len(args)) if value(args[i], consts) is not None  # noqa: E731
-                          or re.match(r'^[A-Za-z_]\w*$', args[i]) and args[i].lower() not in ('true', 'false')]
+    # numeric slots after an argument: numbers, constants' names and expressions (not strings / booleans)
+    nums = lambda after: [i for i in range(after + 1, len(args)) if not args[i].startswith('"')  # noqa: E731
+                          and args[i].strip().lower() not in ('true', 'false')]
 
     def num(i: int | None, what: str, default: float) -> float:
         if i is None:
@@ -302,6 +342,13 @@ def roster_entry(func: str, args: list[str], consts: dict[str, float], sconsts: 
             return default
         v = value(args[i], consts)
         if v is None:
+            # runtime multipliers (count_adjust, small_count_adjust: player count / difficulty) taken as 1
+            names = set(re.findall(r'[A-Za-z_]\w*', args[i])) - {'int', 'float'}
+            if names and all(re.search(r'adjust|scale|rate', n, re.I) for n in names):
+                v = value(args[i], {**consts, **{n: 1.0 for n in names}})
+                if v is not None:
+                    est.append(f'{what}: {args[i]!r} 里的 {"、".join(sorted(names))} 运行时才定，按 1 计')
+                    return v
             est.append(f'{what}: {args[i]!r} 解不出常量，按 {default:g}')
             return default
         return v
@@ -388,7 +435,15 @@ def cmd_missions(args) -> None:
         levels: dict[str, set] = collections.defaultdict(set)
         est: list[str] = []
         n_calls = 0
-        for func, a, _pos in calls(src, r'Create\w+|SetEnemyGenerator\w*'):
+        found = list(calls(src, r'Create\w+|SetEnemyGenerator\w*'))
+        # Functions the script defines itself (CreateRush, CreateDropship...): their bodies' creation calls are read
+        # like the rest of the script (once each); a call of one is not a unit.
+        local = {f for f, a, _ in found if is_definition(a)}
+        for func, a, _pos in found:
+            if func in local:
+                if not is_definition(a):
+                    est.append(f'{func}: 脚本自己定义的函数，函数体里的刷怪按出现一次计，调用次数没展开')
+                continue
             e = roster_entry(func, a, consts, sconsts)
             if e is None:
                 if not SKIP.match(func):
