@@ -6,7 +6,7 @@
 //!
 //! 场景里的全局旋钮（Knobs）是叠在这之上的额外乘数，见 [`Multipliers`]。
 
-use crate::scenario::{Difficulty, Knobs, LevelConfig, Scaling, Side, UnitType};
+use crate::scenario::{Difficulty, Knobs, LevelConfig, Melee, Scaling, Side, UnitType, Weapon};
 
 /// EDF6 本篇各难度的 [lvMin, lvMax]（eartheater 笔记第 3 节，EDF6 列）。
 pub fn level_range(d: Difficulty) -> [f32; 2] {
@@ -97,9 +97,48 @@ pub fn support_damage(curve: &[[f32; 2]], ui_level: u32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Multipliers {
     pub hp: f32,
+    /// 没有等级曲线的武器的伤害乘数（等级 × 旋钮）。
     pub damage: f32,
     /// 射击间隔与装填时间的乘数。
     pub cycle: f32,
+    /// 等级系数 s（placement.level × lv / 10）。
+    pub s: f32,
+    /// 伤害里旋钮那一份（有 `by_level.damage` 曲线的武器：曲线值 × 它）。
+    pub knob_damage: f32,
+    /// 是否用武器的 `by_level` 曲线（只有 `scaling: enemy`）。
+    pub curves: bool,
+}
+
+/// 一个单位某件武器此刻的数值（等级曲线已代入，伤害已乘旋钮；间隔 / 装填还没乘 cycle）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponAt {
+    pub damage: f32,
+    pub pellets: u32,
+    pub interval: f32,
+    pub reload: f32,
+}
+
+pub fn weapon_at(w: &Weapon, m: &Multipliers) -> WeaponAt {
+    let b = if m.curves { w.by_level.as_ref() } else { None };
+    let damage = match b.and_then(|b| b.damage.as_ref()) {
+        Some(c) => c.at(m.s) * m.knob_damage,
+        None => w.damage * m.damage,
+    };
+    let pellets = b.and_then(|b| b.pellets.as_ref()).map_or(w.pellets, |c| c.at(m.s).floor().max(1.0) as u32);
+    let interval = b.and_then(|b| b.interval.as_ref()).map_or(w.interval, |c| c.at(m.s).max(1e-3));
+    let reload = b.and_then(|b| b.reload.as_ref()).map_or(w.reload, |c| c.at(m.s).max(0.0));
+    WeaponAt { damage, pellets, interval, reload }
+}
+
+/// 近战此刻的 (每下伤害, 间隔秒)。
+pub fn melee_at(me: &Melee, m: &Multipliers) -> (f32, f32) {
+    let b = if m.curves { me.by_level.as_ref() } else { None };
+    let damage = match b.and_then(|b| b.damage.as_ref()) {
+        Some(c) => c.at(m.s) * m.knob_damage,
+        None => me.damage * m.damage,
+    };
+    let interval = b.and_then(|b| b.interval.as_ref()).map_or(me.interval, |c| c.at(m.s).max(1e-3));
+    (damage, interval)
 }
 
 /// 全场共用的等级量（每局开始算一次）。
@@ -121,8 +160,8 @@ impl LevelState {
 
 /// 原版缩放 × 旋钮。`placement_level` 是脚本 level 倍率。
 pub fn multipliers(t: &UnitType, side: Side, placement_level: f32, cfg: &LevelConfig, st: &LevelState, k: &Knobs) -> Multipliers {
-    let s = placement_level * st.lv / 10.0;
-    let (mut hp, mut dmg) = match t.scaling {
+    let s = placement_level * t.level_adjust * st.lv / 10.0;
+    let (mut hp, dmg_level) = match t.scaling {
         Scaling::Enemy => (
             s * cfg.enemy_durability_factor * cfg.online_factor,
             if cfg.enemy_damage_scales_with_level { s } else { 1.0 },
@@ -133,34 +172,37 @@ pub fn multipliers(t: &UnitType, side: Side, placement_level: f32, cfg: &LevelCo
         Scaling::Player | Scaling::Fixed => (1.0, 1.0),
     };
     let mut cycle = 1.0;
+    let knob;
     if t.scaling == Scaling::Player {
         hp *= k.player_hp;
-        dmg *= k.player_damage;
+        knob = k.player_damage;
     } else if side == Side::Enemy {
         hp *= k.enemy_hp * st.ally_power_hp;
-        dmg *= k.enemy_damage;
+        knob = k.enemy_damage;
     } else if t.vehicle {
         hp *= k.vehicle_hp;
-        dmg *= k.vehicle_damage;
+        knob = k.vehicle_damage;
     } else {
-        dmg *= k.npc_damage;
+        knob = k.npc_damage;
         cycle *= k.npc_reload;
     }
-    Multipliers { hp, damage: dmg, cycle }
+    Multipliers { hp, damage: dmg_level * knob, cycle, s, knob_damage: knob, curves: t.scaling == Scaling::Enemy }
 }
 
 /// 持续 DPS（含装填）：Σ 每发伤害 × 弹丸 × 弹匣 / (弹匣 × 间隔 + 装填) + 近战。
 pub fn sustained_dps(t: &UnitType, m: &Multipliers) -> f64 {
     let mut d = 0.0f64;
     for w in &t.weapons {
+        let a = weapon_at(w, m);
         let mag = w.magazine as f64;
-        let cycle = (mag * w.interval as f64 + w.reload as f64) * m.cycle as f64;
-        d += w.damage as f64 * w.pellets as f64 * mag / cycle.max(1e-3);
+        let cycle = (mag * a.interval as f64 + a.reload as f64) * m.cycle as f64;
+        d += a.damage as f64 * a.pellets as f64 * mag / cycle.max(1e-3);
     }
     if let Some(me) = &t.melee {
-        d += me.damage as f64 / me.interval.max(1e-3) as f64;
+        let (dmg, iv) = melee_at(me, m);
+        d += dmg as f64 / (iv * m.cycle).max(1e-3) as f64;
     }
-    d * m.damage as f64
+    d
 }
 
 #[cfg(test)]
@@ -200,5 +242,24 @@ mod tests {
         assert_eq!(support_damage(&c, 0), 1.0);
         assert_eq!(support_damage(&c, 20), 2.0);
         assert_eq!(support_damage(&c, 99), 3.0);
+    }
+
+    #[test]
+    fn by_level_curves_only_for_enemies() {
+        let w: Weapon = serde_json::from_value(serde_json::json!({
+            "damage": 9, "interval": 2, "range": 50, "pellets": 2,
+            "by_level": { "damage": { "k": [0, 5], "min": 1 }, "pellets": { "k": [1, 2], "max": 16 }, "interval": { "k": [0.75, 0, 0, 1.5] } }
+        }))
+        .unwrap();
+        let m = Multipliers { hp: 1.0, damage: 3.0, cycle: 1.0, s: 3.0, knob_damage: 2.0, curves: true };
+        let a = weapon_at(&w, &m);
+        assert_eq!(a.damage, 30.0, "曲线 5·s = 15，× 旋钮 2");
+        assert_eq!(a.pellets, 7, "floor(1 + 2·3)");
+        assert!((a.interval - 1.25).abs() < 1e-6, "0.75 + 1.5/3");
+        let m = Multipliers { s: 20.0, ..m };
+        assert_eq!(weapon_at(&w, &m).pellets, 16, "封顶");
+        let m = Multipliers { curves: false, ..m };
+        let a = weapon_at(&w, &m);
+        assert!(a.damage == 27.0 && a.pellets == 2 && a.interval == 2.0, "非敌人：曲线不用，伤害 = 基数 × 乘数");
     }
 }

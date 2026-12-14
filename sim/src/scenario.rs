@@ -92,7 +92,8 @@ pub struct LevelConfig {
     pub ally_attack_factor: f32,
     /// 友军 HP 系数（0xD7810 / 0xD78D0）。
     pub ally_durability_factor: f32,
-    /// 敌怪伤害是否随有效等级缩放（逆向笔记未覆盖，默认不缩放）。
+    /// 敌怪伤害随有效等级缩放：没有 `by_level.damage` 曲线的武器 × s（默认开：已解出的敌人公式全都随 s 涨，
+    /// 难度只经等级区间起作用——敌人子弹伤害过的 0xD7700 是恒等函数，见 docs/feature-2026-12-14-balance-sim.md）。
     pub enemy_damage_scales_with_level: bool,
     /// 覆盖援军界面等级表（联机剧情 CONFIG.SGO 成员 7[难度] 元素 6 的原始值）。
     pub support_ui_table: Option<Vec<f32>>,
@@ -111,7 +112,7 @@ impl Default for LevelConfig {
             online_factor: 1.0,
             ally_attack_factor: 1.0,
             ally_durability_factor: 1.0,
-            enemy_damage_scales_with_level: false,
+            enemy_damage_scales_with_level: true,
             support_ui_table: None,
             support_damage_curve: Vec::new(),
         }
@@ -315,6 +316,15 @@ pub struct UnitType {
     /// 每秒回血（模拟回复道具，主要给玩家替身用）。
     #[serde(default)]
     pub regen: f32,
+    /// 攻击（伤害或节奏）是占位值、没从游戏数据解出来：run / suite 统计这类单位的占比并在占比高时警告。
+    #[serde(default)]
+    pub placeholder: bool,
+    /// 类型自带的等级倍率（SGO game_object_level_adjust：金蚁 5、银蛛 1.5…）；s = placement.level × 它 × lv / 10。
+    #[serde(default = "one_f")]
+    pub level_adjust: f32,
+    /// 不攻击也不移动（蚁卵、巢、生成器、运输船…）：只当靶子。
+    #[serde(default)]
+    pub passive: bool,
 }
 
 fn half() -> f32 {
@@ -371,8 +381,78 @@ pub struct Weapon {
     pub friendly_fire: bool,
     #[serde(default = "any_target")]
     pub targets: TargetFilter,
+    /// 敌人的量随等级系数 s 变（从原版公式导出）；写了就替代对应的固定值。只对 `scaling: enemy` 生效。
+    #[serde(default)]
+    pub by_level: Option<ByLevel>,
 }
 
+/// 随等级变的量：`k[0] + k[1]·s + k[2]·s² + k[3]/s`，再夹到 [min, max]。s = 敌人等级系数（placement.level × lv / 10，
+/// 对象 +0x49C / 10）。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Curve {
+    pub k: Vec<f32>,
+    #[serde(default)]
+    pub min: Option<f32>,
+    #[serde(default)]
+    pub max: Option<f32>,
+}
+
+impl Curve {
+    pub fn at(&self, s: f32) -> f32 {
+        let c = |i: usize| self.k.get(i).copied().unwrap_or(0.0);
+        let s = s.max(1e-3);
+        let mut v = c(0) + c(1) * s + c(2) * s * s + c(3) / s;
+        if let Some(m) = self.min {
+            v = v.max(m);
+        }
+        if let Some(m) = self.max {
+            v = v.min(m);
+        }
+        v
+    }
+    fn check(&self, path: &str, errs: &mut Vec<(String, &'static str)>) {
+        if self.k.is_empty() || self.k.len() > 4 || self.k.iter().any(|v| !v.is_finite()) {
+            errs.push((format!("{path}.k"), "要 1~4 个有限数（k0 + k1·s + k2·s² + k3/s）"));
+        }
+        if let (Some(a), Some(b)) = (self.min, self.max) {
+            if a > b {
+                errs.push((path.to_string(), "min > max"));
+            }
+        }
+    }
+}
+
+/// 武器 / 近战随等级变的量（伤害：每发 / 每下；弹丸数取整；间隔、装填：秒）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ByLevel {
+    #[serde(default)]
+    pub damage: Option<Curve>,
+    #[serde(default)]
+    pub pellets: Option<Curve>,
+    #[serde(default)]
+    pub interval: Option<Curve>,
+    #[serde(default)]
+    pub reload: Option<Curve>,
+}
+
+impl ByLevel {
+    fn check(&self, path: &str, melee: bool, errs: &mut Vec<(String, &'static str)>) {
+        for (k, c) in [("damage", &self.damage), ("pellets", &self.pellets), ("interval", &self.interval), ("reload", &self.reload)] {
+            if let Some(c) = c {
+                c.check(&format!("{path}.{k}"), errs);
+                if melee && (k == "pellets" || k == "reload") {
+                    errs.push((format!("{path}.{k}"), "近战只有 damage / interval"));
+                }
+            }
+        }
+    }
+}
+
+fn one_f() -> f32 {
+    1.0
+}
 fn one_u() -> u32 {
     1
 }
@@ -389,6 +469,8 @@ pub struct Melee {
     pub damage: f32,
     pub interval: f32,
     pub reach: f32,
+    #[serde(default)]
+    pub by_level: Option<ByLevel>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -895,8 +977,11 @@ impl Scenario {
             if t.sight <= 0.0 {
                 err(format!("{p}.sight"), "要 > 0");
             }
-            if t.weapons.is_empty() && t.melee.is_none() {
-                err(p.clone(), "既没有 weapons 也没有 melee，打不了任何人");
+            if t.weapons.is_empty() && t.melee.is_none() && !t.passive {
+                err(p.clone(), "既没有 weapons 也没有 melee，打不了任何人（只当靶子就写 passive: true）");
+            }
+            if t.level_adjust.is_nan() || t.level_adjust <= 0.0 || !t.level_adjust.is_finite() {
+                err(format!("{p}.level_adjust"), "要 > 0");
             }
             if t.behavior == Behavior::Melee && t.melee.is_none() {
                 err(format!("{p}.behavior"), "melee 行为要有 melee 攻击");
@@ -935,10 +1020,24 @@ impl Scenario {
                 if w.blast_radius < 0.0 {
                     err(format!("{wp}.blast_radius"), "不能为负");
                 }
+                if let Some(b) = &w.by_level {
+                    let mut e = Vec::new();
+                    b.check(&format!("{wp}.by_level"), false, &mut e);
+                    for (path, m) in e {
+                        err(path, m);
+                    }
+                }
             }
             if let Some(m) = &t.melee {
                 if m.interval <= 0.0 || m.reach <= 0.0 || m.damage < 0.0 {
                     err(format!("{p}.melee"), "interval、reach 要 > 0，damage 不能为负");
+                }
+                if let Some(b) = &m.by_level {
+                    let mut e = Vec::new();
+                    b.check(&format!("{p}.melee.by_level"), true, &mut e);
+                    for (path, m) in e {
+                        err(path, m);
+                    }
                 }
             }
             if let Some(d) = &t.down {

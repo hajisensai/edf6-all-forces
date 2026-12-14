@@ -291,3 +291,24 @@ fn run_scenario_both_modes() {
     assert!(sums[1].metrics.contains_key("player_damage_share"));
     assert!(sums[0].intent.is_some());
 }
+
+#[test]
+fn placeholder_share_counted() {
+    let mut v = tiny();
+    v["unit_types"]["bug"]["placeholder"] = json!(true);
+    v["placements"][1]["repeat"] = json!({ "interval": 10, "times": 1 });
+    let c = sim::compile(&parse(&v), false).unwrap();
+    assert_eq!((c.power.placeholder_units, c.power.placed_units), (60, 68), "30 只 × 2 波占位，8 个友军不是");
+    assert!(c.power.placeholder_share() > sim::PLACEHOLDER_WARN);
+    let c = sim::compile(&parse(&tiny()), false).unwrap();
+    assert_eq!(c.power.placeholder_share(), 0.0);
+}
+
+#[test]
+fn by_level_errors_name_the_field() {
+    let mut v = tiny();
+    v["unit_types"]["bug"]["melee"]["by_level"] = json!({ "pellets": { "k": [1] }, "damage": { "k": [] } });
+    let e = scenario::parse_value(v).and_then(|s| s.validate()).unwrap_err();
+    assert!(e.contains("unit_types.bug.melee.by_level.pellets"), "{e}");
+    assert!(e.contains("unit_types.bug.melee.by_level.damage.k"), "{e}");
+}

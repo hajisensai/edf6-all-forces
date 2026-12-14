@@ -95,9 +95,23 @@ pub struct Power {
     pub friend_npc_count: u32,
     pub enemy_count: u32,
     pub player_count: u32,
+    /// 摆放的单位（两边，含后续波次，不含玩家替身）里，类型标了 `placeholder`（攻击是占位值）的个数 / 总数。
+    pub placeholder_units: u32,
+    pub placed_units: u32,
 }
 
+/// 占位单位占比超过它时，结果打警告。
+pub const PLACEHOLDER_WARN: f64 = 0.2;
+
 impl Power {
+    pub fn placeholder_share(&self) -> f64 {
+        if self.placed_units > 0 {
+            self.placeholder_units as f64 / self.placed_units as f64
+        } else {
+            0.0
+        }
+    }
+
     pub fn ratio(&self) -> f64 {
         if self.enemy > 0.0 {
             self.friend_npc / self.enemy
@@ -260,6 +274,10 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
             power.enemy += (t.def.hp * m.hp) as f64 * level::sustained_dps(&t.def, &m) * (pl.count * waves) as f64;
             power.enemy_count += pl.count * waves;
         }
+        power.placed_units += pl.count * waves;
+        if t.def.placeholder {
+            power.placeholder_units += pl.count * waves;
+        }
         placements.push(PlacementC {
             side: pl.side,
             ty,
@@ -393,6 +411,8 @@ enum UState {
 struct WState {
     ammo: u32,
     cd: f32,
+    /// 这个单位这件武器的数值（等级曲线、旋钮已代入）。
+    at: level::WeaponAt,
 }
 
 struct Unit {
@@ -407,12 +427,13 @@ struct Unit {
     pos: V2,
     hp: f32,
     max_hp: f32,
-    dmg: f32,
     cycle: f32,
     threat: f32,
     eye: f32,
     wstart: u32,
     melee_cd: f32,
+    melee_dmg: f32,
+    melee_iv: f32,
     target: u32,
     target_los: bool,
     retarget_at: f32,
@@ -770,8 +791,10 @@ impl<'a> Sim<'a> {
         let id = self.units.len() as u32;
         let wstart = self.wstate.len() as u32;
         for w in &t.weapons {
-            self.wstate.push(WState { ammo: w.magazine, cd: self.rng.range(0.0, w.interval) });
+            let at = level::weapon_at(w, &m);
+            self.wstate.push(WState { ammo: w.magazine, cd: self.rng.range(0.0, at.interval), at });
         }
+        let (melee_dmg, melee_iv) = t.melee.as_ref().map_or((0.0, 1.0), |me| level::melee_at(me, &m));
         let max_hp = t.hp * m.hp;
         let eye = if t.flying { t.altitude.max(5.0) } else { 1.5 + t.radius };
         let sq = &mut self.squads[squad];
@@ -792,12 +815,13 @@ impl<'a> Sim<'a> {
             pos: at,
             hp: max_hp,
             max_hp,
-            dmg: m.damage,
             cycle: m.cycle,
             threat,
             eye,
             wstart,
             melee_cd: 0.0,
+            melee_dmg,
+            melee_iv,
             target: NONE,
             target_los: false,
             retarget_at: self.now + self.rng.range(0.0, self.c.cfg.retarget),
@@ -1274,6 +1298,9 @@ impl<'a> Sim<'a> {
             let w = &mut self.wstate[ws + k];
             w.cd -= dt;
         }
+        if tdef.passive {
+            return;
+        }
         // 目标
         let tgt = self.units[i].target;
         if (tgt != NONE && self.units[tgt as usize].state != UState::Up) || self.now >= self.units[i].retarget_at {
@@ -1374,14 +1401,12 @@ impl<'a> Sim<'a> {
                     self.fire(i, k, tgt as usize, tdist);
                 }
             }
-            if let Some(m) = &tdef.melee {
-                if tdist <= melee_reach && self.units[i].melee_cd <= 0.0 && (!target_flying || tdef.flying) {
-                    let dmg = m.damage * self.units[i].dmg;
-                    self.units[i].melee_cd = m.interval * self.units[i].cycle;
-                    self.units[i].acted = true;
-                    let (src_ty, src_side, src_player) = (ty as u16, self.units[i].side, self.units[i].player >= 0);
-                    self.damage(tgt as usize, dmg, i as u32, src_ty, src_side, src_player);
-                }
+            if tdef.melee.is_some() && tdist <= melee_reach && self.units[i].melee_cd <= 0.0 && (!target_flying || tdef.flying) {
+                let dmg = self.units[i].melee_dmg;
+                self.units[i].melee_cd = self.units[i].melee_iv * self.units[i].cycle;
+                self.units[i].acted = true;
+                let (src_ty, src_side, src_player) = (ty as u16, self.units[i].side, self.units[i].player >= 0);
+                self.damage(tgt as usize, dmg, i as u32, src_ty, src_side, src_player);
             }
         }
         if !stop {
@@ -1499,16 +1524,17 @@ impl<'a> Sim<'a> {
         let w = &c.types[ty].def.weapons[k];
         let ws = self.units[i].wstart as usize + k;
         let cycle = self.units[i].cycle;
-        {
+        let at = {
             let st = &mut self.wstate[ws];
             st.ammo -= 1;
             if st.ammo == 0 {
                 st.ammo = w.magazine;
-                st.cd = (w.interval + w.reload) * cycle;
+                st.cd = (st.at.interval + st.at.reload) * cycle;
             } else {
-                st.cd = w.interval * cycle;
+                st.cd = st.at.interval * cycle;
             }
-        }
+            st.at
+        };
         self.units[i].acted = true;
         let tu = &self.units[tgt];
         let tt = &c.types[tu.ty as usize].def;
@@ -1528,8 +1554,8 @@ impl<'a> Sim<'a> {
         }
         let src = self.units[i].side;
         let src_player = self.units[i].player >= 0;
-        let dmg = w.damage * self.units[i].dmg;
-        for _ in 0..w.pellets {
+        let dmg = at.damage;
+        for _ in 0..at.pellets {
             let hit = self.rng.chance(p);
             let point = if hit {
                 tpos

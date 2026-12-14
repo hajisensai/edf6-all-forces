@@ -221,7 +221,7 @@ fn real_main(a: &Args) -> Result<(), String> {
             let mut text = String::new();
             let _ = writeln!(
                 text,
-                "{} {} {} {} {} {} {} {} {}  偏离",
+                "{} {} {} {} {} {} {} {} {} {}  偏离",
                 pad("关卡", 30),
                 pad("意图", 16),
                 rpad("友军NPC", 7),
@@ -230,7 +230,8 @@ fn real_main(a: &Args) -> Result<(), String> {
                 rpad("无玩家胜", 9),
                 rpad("有玩家胜", 9),
                 rpad("玩家伤害", 9),
-                rpad("时长s", 7)
+                rpad("时长s", 7),
+                rpad("占位%", 6)
             );
             for f in &files {
                 let variants = load(f, &a.sets)?;
@@ -259,7 +260,7 @@ fn real_main(a: &Args) -> Result<(), String> {
                 let dur = with.as_ref().or(no.as_ref()).map_or(0.0, |s| s.metrics["duration"].mean);
                 let _ = writeln!(
                     text,
-                    "{} {} {:>7} {:>6} {:>7.2} {:>9} {:>9} {:>9} {:>7.0}  {}",
+                    "{} {} {:>7} {:>6} {:>7.2} {:>9} {:>9} {:>9} {:>7.0} {:>6}  {}",
                     pad(&first.scenario, 30),
                     pad(&stance, 16),
                     first.power.friend_npc_count,
@@ -269,6 +270,7 @@ fn real_main(a: &Args) -> Result<(), String> {
                     pct(with.as_ref().map(|s| s.win.friend)),
                     pct(share),
                     dur,
+                    format!("{:.0}{}", first.power.placeholder_share() * 100.0, if first.power.placeholder_share() > sim::PLACEHOLDER_WARN { "!" } else { "" }),
                     dev
                 );
                 rows.push(json!({ "file": f.display().to_string(), "summaries": sums, "deviation": total }));

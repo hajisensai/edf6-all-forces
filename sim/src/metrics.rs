@@ -423,6 +423,11 @@ pub fn text_summary(s: &Summary) -> String {
         s.level.support_damage,
         s.level.enemy_hp_ally_power
     );
+    let share = s.power.placeholder_share();
+    if share > 0.0 {
+        let warn = if share > crate::sim::PLACEHOLDER_WARN { "  警告：占位过多，胜率 / 伤害只能看相对变化，不能当绝对值" } else { "" };
+        let _ = writeln!(o, "占位单位（攻击没从游戏数据解出）：{} / {} = {:.1}%{warn}", s.power.placeholder_units, s.power.placed_units, share * 100.0);
+    }
     if let Some(r) = &s.intent {
         let _ = writeln!(o, "{}", intent_line(r));
     }
