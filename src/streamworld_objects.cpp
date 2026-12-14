@@ -307,10 +307,10 @@ struct Slot {
     Shared preload{};               // the Preload's shared_ptr (ours)
     Shared object{};                // the object's weak_ptr (the scene's)
     double buildUs=0.0,placeUs=0.0;
-    bool faulted=false,rayBefore=false;
+    bool rayBefore=false;
 };
 
-// The worker's job (the slots are the run's; the worker touches only `preload`, `buildUs` and `faulted` of each).
+// The worker's job (the slots are the run's; the worker touches only `preload` and `buildUs` of each).
 struct Job {
     Slot* slots=nullptr;
     int count=0;
@@ -319,36 +319,34 @@ struct Job {
     bool router=false;
 };
 
-// One Preload made (either thread): 0x111020 on the slot's fragment. False on a fault.
+// One Preload made (either thread): 0x111020 on the slot's fragment. No fault handler here or around any other game
+// call of this probe: a fault inside the game's code may hold one of its locks (the resource cache's CRITICAL_SECTION,
+// docs/streamworld-objects-re.md), and the crash dump with the last SWOBJ line says more than a game left half-locked.
 bool MakePreload(Slot& s,const Map& map) noexcept {
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     Shared out{};
-    __try {
-        reinterpret_cast<MakePreloadFn>(image+kMakePreload)(&out,s.local,s.frag+s.layout.mapb,s.frag+s.layout.mapo,map.resource,map.mgr);
-    } __except(EXCEPTION_EXECUTE_HANDLER) { s.faulted=true;s.buildUs=UsSince(t0);return false; }
+    reinterpret_cast<MakePreloadFn>(image+kMakePreload)(&out,s.local,s.frag+s.layout.mapb,s.frag+s.layout.mapo,map.resource,map.mgr);
     s.preload=out;
     s.buildUs=UsSince(t0);
     return out.ptr!=nullptr;
 }
 
+// The thread's Havok memory router, as WorkThread_MapPreLoad (0x11D820) sets it up and takes it down. False (nothing
+// done) when the memory system is not there.
 bool RouterUp(unsigned char* router) noexcept {
-    __try {
-        reinterpret_cast<RouterFn>(image+kRouterCtor)(router);
-        void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
-        if(!sys)return false;
-        reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotInit])(sys,router,kRouterFlags);
-        reinterpret_cast<RouterFn>(image+kRouterInstall)(router);
-    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
+    if(!sys)return false;
+    reinterpret_cast<RouterFn>(image+kRouterCtor)(router);
+    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotInit])(sys,router,kRouterFlags);
+    reinterpret_cast<RouterFn>(image+kRouterInstall)(router);
     return true;
 }
 void RouterDown(unsigned char* router) noexcept {
-    __try {
-        reinterpret_cast<RouterClearFn>(image+kRouterClear)();
-        void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
-        if(sys)reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotQuit])(sys,router,kRouterFlags);
-        reinterpret_cast<RouterFn>(image+kRouterDtor)(router);
-    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    reinterpret_cast<RouterClearFn>(image+kRouterClear)();
+    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
+    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotQuit])(sys,router,kRouterFlags);
+    reinterpret_cast<RouterFn>(image+kRouterDtor)(router);
 }
 
 DWORD WINAPI BuildThread(void* arg) {
@@ -390,6 +388,12 @@ struct Run {
 Run run;
 
 const char* ModelName(int m) noexcept { return m==0 ? "a" : "b"; }
+
+// A game call about to run, written out at once: when the game dies in it, this is the log's last SWOBJ line.
+void Mark(const char* what,int m,int slot) noexcept {
+    Log("SWOBJ tag=enter what=%s model=%s round=%d slot=%d",what,ModelName(m),run.round,slot);
+    FlushLog();
+}
 
 void Stop(const char* why) noexcept {
     if(why)Log("SWOBJ stop: %s",why);
@@ -436,14 +440,12 @@ void Lookup(int m) noexcept {
     Shared out{};
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
-    bool faulted=false;
-    __try {
-        reinterpret_cast<LookupFn>(image+kLookup)(run.map.resource+kResourceCache,&out,name,reinterpret_cast<const wchar_t*>(image+kHktType),false);
-    } __except(EXCEPTION_EXECUTE_HANDLER) { faulted=true; }
+    Mark("lookup",m,-1);
+    reinterpret_cast<LookupFn>(image+kLookup)(run.map.resource+kResourceCache,&out,name,reinterpret_cast<const wchar_t*>(image+kHktType),false);
     const double us=UsSince(t0);
-    run.stats[m].lookupHkt=!faulted && out.ptr;
-    Log("SWOBJ tag=lookup model=%s name=%ls hit=%d fault=%d us=%.0f",ModelName(m),name,out.ptr ? 1 : 0,faulted ? 1 : 0,us);
-    if(!faulted)DropStrong(out.ctrl);
+    run.stats[m].lookupHkt=out.ptr!=nullptr;
+    Log("SWOBJ tag=lookup model=%s name=%ls hit=%d us=%.0f",ModelName(m),name,out.ptr ? 1 : 0,us);
+    DropStrong(out.ctrl);
 }
 
 // A round's fragments laid out over the grid. False (logged) when the ground or the memory is not there.
@@ -486,8 +488,8 @@ bool LayOut() noexcept {
     return true;
 }
 
-// One object made from a slot's Preload (game thread) and its Preload attached. False (logged by the caller) on a
-// null object or a fault.
+// One object made from a slot's Preload (game thread) and its Preload attached. False (logged by the caller) when the
+// factory gave no object (obj +0x18 bit 2 at its creation).
 bool Place(Slot& s) noexcept {
     unsigned char* const cinfo=s.frag+swobj::kFragmentMost;
     std::memset(cinfo,0,kCinfoSize);
@@ -496,19 +498,18 @@ bool Place(Slot& s) noexcept {
     alignas(16) float matrix[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, s.pos[0],s.pos[1],s.pos[2],1};
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
-    __try {
-        reinterpret_cast<CinfoCtorFn>(image+kCinfoCtor)(cinfo,s.frag+s.layout.entry,s.external);
-        Put<void*>(cinfo,kCinfoMgr,run.map.mgr);
-        reinterpret_cast<SetSgoFn>(image+kSetSgo)(cinfo+kCinfoSgo,sgo);
-        Put<const void*>(cinfo,kCinfoRecord,s.frag+s.layout.record);
-        Put<const void*>(cinfo,kCinfoDef,def);
-        Put<void*>(cinfo,kCinfoPreload,s.preload.ptr);
-        Shared weak{};
-        reinterpret_cast<FactoryFn>(image+kFactory)(scene::ObjectManager(),&weak,matrix,cinfo);
-        s.object=weak;
-        if(!weak.ptr){s.placeUs=UsSince(t0);return false;}
-        reinterpret_cast<PreloadSlotFn>(At<void**>(s.preload.ptr,0)[0])(s.preload.ptr);
-    } __except(EXCEPTION_EXECUTE_HANDLER) { s.faulted=true;s.placeUs=UsSince(t0);return false; }
+    reinterpret_cast<CinfoCtorFn>(image+kCinfoCtor)(cinfo,s.frag+s.layout.entry,s.external);
+    Put<void*>(cinfo,kCinfoMgr,run.map.mgr);
+    reinterpret_cast<SetSgoFn>(image+kSetSgo)(cinfo+kCinfoSgo,sgo);
+    Put<const void*>(cinfo,kCinfoRecord,s.frag+s.layout.record);
+    Put<const void*>(cinfo,kCinfoDef,def);
+    Put<void*>(cinfo,kCinfoPreload,s.preload.ptr);
+    Shared weak{};
+    reinterpret_cast<FactoryFn>(image+kFactory)(scene::ObjectManager(),&weak,matrix,cinfo);
+    s.object=weak;
+    if(!weak.ptr){s.placeUs=UsSince(t0);return false;}
+    Mark("attach",run.m,static_cast<int>(&s-run.slots));
+    reinterpret_cast<PreloadSlotFn>(At<void**>(s.preload.ptr,0)[0])(s.preload.ptr);
     s.placeUs=UsSince(t0);
     return true;
 }
@@ -573,6 +574,7 @@ void ProbeBeginStep() noexcept {
         j.map=run.map;
         j.router=false;
         j.done.store(false,std::memory_order_relaxed);
+        Mark("worker",run.m,-1);   // the worker's Preloads: a death before `tag=built` is in 0x1169B0 on the worker
         run.worker=CreateThread(nullptr,0,&BuildThread,&j,0,nullptr);
         if(!run.worker){Stop("CreateThread failed");return;}
         run.phase=Phase::kWorker;
@@ -583,20 +585,18 @@ void ProbeBeginStep() noexcept {
 void LogBuilt(const char* where) noexcept {
     RoundStats& st=Stats();
     double sum=0.0,most=0.0;
-    int faults=0;
     st.built=0;
     for(int i=0;i<run.req.n;++i) {
         const Slot& s=run.slots[i];
         if(s.preload.ptr && At<const void*>(s.preload.ptr,0)==image+kPreloadVtbl)++st.built;
         sum+=s.buildUs;
         if(s.buildUs>most)most=s.buildUs;
-        if(s.faulted)++faults;
     }
     const Slot& s0=run.slots[0];
     const auto p0=static_cast<const unsigned char*>(s0.preload.ptr);
     Line l;
-    l.Add("SWOBJ tag=built model=%s round=%d thread=%s built=%d/%d faults=%d us_sum=%.0f us_max=%.0f",ModelName(run.m),run.round,where,
-          st.built,run.req.n,faults,sum,most);
+    l.Add("SWOBJ tag=built model=%s round=%d thread=%s built=%d/%d us_sum=%.0f us_max=%.0f",ModelName(run.m),run.round,where,
+          st.built,run.req.n,sum,most);
     if(p0 && Readable(p0,kPreloadSpan))
         l.Add(" vtbl=0x%llX index=%u parts=%llu",static_cast<unsigned long long>(At<const unsigned char*>(p0,0)-image),At<std::uint32_t>(p0,kPreloadIndex),
               static_cast<unsigned long long>(At<std::uint64_t>(p0,kPreloadPartCount)));
@@ -622,7 +622,10 @@ void WorkerStep() noexcept {
 }
 
 void BuildStep() noexcept {
-    for(int k=0;k<kPerFrame && run.next<run.req.n;++k,++run.next)MakePreload(run.slots[run.next],run.map);
+    for(int k=0;k<kPerFrame && run.next<run.req.n;++k,++run.next) {
+        Mark("preload",run.m,run.next);
+        MakePreload(run.slots[run.next],run.map);
+    }
     if(run.next<run.req.n)return;
     LogBuilt("game");
     run.next=0;
@@ -637,16 +640,16 @@ void PlaceStep() noexcept {
             Log("SWOBJ tag=place model=%s round=%d slot=%d skipped=no_preload",ModelName(run.m),run.round,run.next);
             continue;
         }
+        Mark("place",run.m,run.next);
         const bool ok=Place(s);
         if(s.object.ptr)++st.placed;
         if(ok)++st.attached;
         const auto o=static_cast<const unsigned char*>(s.object.ptr);
-        Log("SWOBJ tag=place model=%s round=%d slot=%d ok=%d fault=%d obj=%p vtbl=0x%llX record=0x%X hp=%.1f us=%.0f pos=(%.1f,%.1f,%.1f)",ModelName(run.m),
-            run.round,run.next,ok ? 1 : 0,s.faulted ? 1 : 0,s.object.ptr,
+        Log("SWOBJ tag=place model=%s round=%d slot=%d ok=%d obj=%p vtbl=0x%llX record=0x%X hp=%.1f us=%.0f pos=(%.1f,%.1f,%.1f)",ModelName(run.m),
+            run.round,run.next,ok ? 1 : 0,s.object.ptr,
             o && Readable(o,kObjSpan) ? static_cast<unsigned long long>(At<const unsigned char*>(o,0)-image) : 0ull,
             o && Readable(o,kObjSpan) ? At<std::uint32_t>(o,kObjRecord) : 0u,o && Readable(o,kObjSpan) ? At<float>(o,kObjHp) : -1.0f,
             s.placeUs,s.pos[0],s.pos[1],s.pos[2]);
-        if(s.faulted){Stop("the placement faulted");return;}
     }
     if(run.next<run.req.n)return;
     run.phase=Phase::kSettle;
@@ -678,6 +681,7 @@ void SettleStep() noexcept {
         ms.hpBefore=At<float>(o,kObjHp);
         ms.stockDestroyedBefore=StockDestroyed(run.map);
         const float at[3]={s.pos[0],s.pos[1]+3.0f,s.pos[2]};
+        Mark("blast",run.m,0);
         ms.damaged=edf41c::Blast(PlayerHuman(),at,run.req.radius,run.req.damage);
         Log("SWOBJ tag=damage model=%s blast=%d hp=%.1f r=%.1f dmg=%.0f stock_destroyed=%ld",ModelName(run.m),ms.damaged ? 1 : 0,ms.hpBefore,
             run.req.radius,run.req.damage,ms.stockDestroyedBefore);
@@ -713,6 +717,7 @@ void DeleteStep() noexcept {
         if(!Alive(s.object.ctrl))continue;
         auto o=static_cast<unsigned char*>(s.object.ptr);
         if(At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted)continue;
+        Mark("delete",run.m,i);
         scene::DeleteSceneObject(o);
         ++asked;
     }
@@ -760,7 +765,12 @@ void ExpireStep() noexcept {
         Slot& s=run.slots[i];
         if(s.object.ctrl && Alive(s.object.ctrl)){++kept;continue;}
         if(s.object.ctrl){DropWeak(s.object.ctrl);s.object=Shared{};}
-        if(s.preload.ctrl){DropStrong(s.preload.ctrl);s.preload=Shared{};++released;}
+        if(s.preload.ctrl) {
+            Mark("release",run.m,i);
+            DropStrong(s.preload.ctrl);
+            s.preload=Shared{};
+            ++released;
+        }
     }
     Log("SWOBJ tag=release model=%s round=%d released=%d kept=%d",ModelName(run.m),run.round,released,kept);
     if(kept) {
