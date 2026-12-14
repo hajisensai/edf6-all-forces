@@ -19,10 +19,12 @@
 // debris, sound); only its end state is recorded.
 #include "streamworld_props.h"
 #include "streamworld_props_logic.h"
+#include "ai_obstacle.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "map_packs.h"
 #include "map_spawn.h"
+#include "nav_changes.h"
 #include "memory.h"
 #include "netprobe.h"
 #include "plugin_log.h"
@@ -67,6 +69,8 @@ struct Prop {
     ms::Shared preload{};
     ms::Shared object{};
     unsigned char* node=nullptr;
+    aiobstacle::Handle obstacle;      // the hull in the stock AI's worlds while the prop stands
+    float box[4]{};                   // its footprint, game x0 z0 x1 z1 (navchanges): set when placed
     double buildUs=0.0;
     bool placed=false,skipped=false;
 };
@@ -137,7 +141,7 @@ bool refused=false;
 ULONGLONG summaryAt=0;
 struct Motion { bool have=false; double x=0,z=0,vx=0,vz=0; ULONGLONG ms=0; } motion;
 // The summary's counts since the last one.
-int sumReady=0,sumTorn=0,sumEvents=0;
+int sumReady=0,sumTorn=0,sumEvents=0,sumObstacles=0,sumObstaclesGone=0;
 double sumWorstReadyMs=0.0,sumWorstFrameUs=0.0;
 
 double NowMs() noexcept {
@@ -374,7 +378,30 @@ void BuildDone() noexcept {
     b.next=0;
 }
 
-// One prop made and attached; its state written when it is not the def's.
+// The prop's hull in game coordinates (n points, xyz) and its footprint box; n 0: no hull (the box the position's).
+std::uint32_t HullOf(const Prop& p,float* pts,float box[4]) noexcept {
+    const sp::TemplateView t=TemplateOf(p);
+    const float yaw=table->PropAt(p.index).yaw,c=std::cos(yaw),s=std::sin(yaw);
+    box[0]=box[2]=p.pos[0];box[1]=box[3]=p.pos[2];
+    const std::uint32_t n=(std::min)(t.hull,sp::kMostHull);
+    for(std::uint32_t i=0;i<n;++i) {
+        float v[3];
+        t.HullPoint(i,v);
+        // YawMatrix's rows: x (c, 0, -s), z (s, 0, c).
+        const float x=v[0]*c+v[2]*s+p.pos[0],z=-v[0]*s+v[2]*c+p.pos[2];
+        pts[i*3]=x;pts[i*3+1]=v[1]+p.pos[1];pts[i*3+2]=z;
+        box[0]=(std::min)(box[0],x);box[1]=(std::min)(box[1],z);box[2]=(std::max)(box[2],x);box[3]=(std::max)(box[3],z);
+    }
+    return n;
+}
+// The obstacle let go and the walkers told the ground under the footprint changed (the building went, or fell).
+void ObstacleGone(Prop& p) noexcept {
+    if(aiobstacle::Held(p.obstacle)){aiobstacle::Release(p.obstacle);++sumObstaclesGone;}
+    navchanges::Changed(p.box[0],p.box[1],p.box[2],p.box[3]);
+}
+
+// One prop made and attached; its state written when it is not the def's. Standing: its hull put in the AI's worlds
+// (the hull in its own frame under the object's matrix) and the plugin's walkers told its footprint changed.
 bool PlaceOne(Prop& p,const ms::Map& map) noexcept {
     if(!ms::IsStructurePreload(p.preload.ptr))return false;
     const unsigned char* const def=p.frag+p.layout.def;
@@ -390,6 +417,15 @@ bool PlaceOne(Prop& p,const ms::Map& map) noexcept {
         if(p.build.destroyed){Put<unsigned char>(o,ms::kObjDestroyed,1);Put<float>(o,ms::kObjHp,0.0f);}
         else if(p.build.hp>=0.0f)Put<float>(o,ms::kObjHp,p.build.hp);
     }
+    float world[sp::kMostHull*3];
+    const std::uint32_t n=HullOf(p,world,p.box);
+    if(ok && !p.build.destroyed && n>=3) {
+        const sp::TemplateView t=TemplateOf(p);
+        float local[sp::kMostHull*3];
+        for(std::uint32_t i=0;i<n;++i)t.HullPoint(i,local+i*3);
+        if(aiobstacle::Register(local,n,m,p.obstacle))++sumObstacles;
+    }
+    navchanges::Changed(p.box[0],p.box[1],p.box[2],p.box[3]);
     return ok;
 }
 
@@ -452,9 +488,10 @@ void AttachStep(Block& b,const ms::Map& map) noexcept {
     const double readyMs=NowMs()-b.pubMs;
     const long bodies=ms::LiveBodies();
     int own=0;
-    for(const Prop& p:b.props)if(p.placed)own+=ms::OwnBodies(p.preload.ptr);
-    Log("SWPROP ready block=(%d,%d) props=%zu placed=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d bodies_delta=%ld",
-        b.key.x,b.key.z,b.props.size(),b.placed,b.skipped,b.failedPlace,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,
+    int obstacles=0;
+    for(const Prop& p:b.props)if(p.placed){own+=ms::OwnBodies(p.preload.ptr);obstacles+=aiobstacle::Held(p.obstacle) ? 1 : 0;}
+    Log("SWPROP ready block=(%d,%d) props=%zu placed=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d obstacles=%d bodies_delta=%ld",
+        b.key.x,b.key.z,b.props.size(),b.placed,b.skipped,b.failedPlace,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,obstacles,
         bodies>=0 && b.bodiesBefore>=0 ? bodies-b.bodiesBefore : -1);
     ++sumReady;
     sumWorstReadyMs=(std::max)(sumWorstReadyMs,readyMs);
@@ -477,15 +514,22 @@ std::uint64_t BrokenParts(const Prop& p) noexcept {
 }
 
 // The live block's props read (all of them every kWatchMs) and the changes posted.
+// A prop fallen here (every machine: the stock plays the fall on each) lets its obstacle go.
 void WatchStep(Block& b) noexcept {
-    if(!Records() || GameMs()<b.watchAt)return;
+    if(GameMs()<b.watchAt)return;
     b.watchAt=GameMs()+kWatchMs;
+    const bool records=Records();
     for(Prop& p:b.props) {
         if(!p.placed || !ms::Alive(p.object.ctrl))continue;
         auto o=static_cast<unsigned char*>(p.object.ptr);
         if(!Readable(o,ms::kObjSpan))continue;
         const sp::Prop& tp=table->PropAt(p.index);
         const bool destroyed=At<unsigned char>(o,ms::kObjDestroyed)!=0;
+        if(destroyed && aiobstacle::Held(p.obstacle)) {
+            ObstacleGone(p);
+            Log("SWPROP obstacle gone id=%llu (destroyed)",static_cast<unsigned long long>(tp.id));
+        }
+        if(!records)continue;
         const sp::Seen seen{destroyed,At<float>(o,ms::kObjHp),destroyed ? 0 : BrokenParts(p)};
         sp::StateEvent ev[2];
         const int n=sp::NewEvents(states.Of(tp.id),seen,TemplateOf(p).durability,kHpStep,ev);
@@ -494,15 +538,16 @@ void WatchStep(Block& b) noexcept {
 }
 
 void BeginTeardown(Block& b) noexcept {
-    int asked=0;
+    int asked=0,obstacles=0;
     for(Prop& p:b.props) {
+        if(p.placed){obstacles+=aiobstacle::Held(p.obstacle) ? 1 : 0;ObstacleGone(p);}
         if(!p.placed || !ms::Alive(p.object.ctrl))continue;
         auto o=static_cast<unsigned char*>(p.object.ptr);
         if(At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted)continue;
         scene::DeleteSceneObject(o);
         ++asked;
     }
-    Log("SWPROP teardown block=(%d,%d) from=%s deleted=%d",b.key.x,b.key.z,StageName(b.stage),asked);
+    Log("SWPROP teardown block=(%d,%d) from=%s deleted=%d obstacles_released=%d",b.key.x,b.key.z,StageName(b.stage),asked,obstacles);
     b.stage=Stage::kTearing;
     b.since=GameMs();
 }
@@ -604,15 +649,16 @@ void Summary() noexcept {
     if(now-summaryAt<kSummaryMs)return;
     summaryAt=now;
     int counts[7]{};
-    std::size_t live=0;
+    std::size_t live=0,obstacles=0;
     for(const auto& kv:blocks) {
         ++counts[static_cast<int>(kv.second->stage)];
-        for(const Prop& p:kv.second->props)if(p.placed && ms::Alive(p.object.ctrl))++live;
+        for(const Prop& p:kv.second->props){if(p.placed && ms::Alive(p.object.ctrl))++live;if(aiobstacle::Held(p.obstacle))++obstacles;}
     }
     Log("SWPROP summary blocks leasing=%d building=%d built=%d attach=%d live=%d tearing=%d failed=%d stuck=%zu props_live=%zu "
-        "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu",counts[0],counts[1],counts[2],counts[3],counts[4],
-        counts[5],counts[6],stuck.size(),live,sumReady,sumWorstReadyMs,sumWorstFrameUs,sumTorn,sumEvents,states.Count());
-    sumReady=sumTorn=sumEvents=0;
+        "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%d obstacles_out=%d",
+        counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],stuck.size(),live,sumReady,sumWorstReadyMs,sumWorstFrameUs,
+        sumTorn,sumEvents,states.Count(),obstacles,sumObstacles,sumObstaclesGone);
+    sumReady=sumTorn=sumEvents=sumObstacles=sumObstaclesGone=0;
     sumWorstReadyMs=sumWorstFrameUs=0.0;
 }
 
