@@ -51,6 +51,11 @@ def expected_lines(data: bytes) -> list[str]:
                      f'hull={len(tp.hull)}/{hull:.3f}')
     for k in sorted(t.buckets):
         lines.append(f'bucket {k[0]} {k[1]} ' + ' '.join(str(p.id) for p in t.buckets[k]))
+    props = list(t.props())
+    for i, f in enumerate(t.fars):
+        ids = [p.id for p in props if p.far == i]
+        b = swp.block_of(f.x, f.z)
+        lines.append(f'far {i} {b[0]} {b[1]} {t.templates[f.template].name} {len(ids)} ' + ' '.join(str(n) for n in ids))
     return lines
 
 
@@ -121,11 +126,46 @@ refused(lambda: swp.write([template('h17', ['x'], hull=BOX * 3)], []), 'write re
 refused(lambda: swp.write([template('hfar', ['x'], hull=((0.0, 0.0, 0.0), (2000.0, 0.0, 0.0), (0.0, 0.0, 1.0)))], []),
         'write refuses a hull point past 1000 m')
 check(swp.read(swp.write([template('h16', ['x'], hull=BOX * 2)], [])).templates[0].hull == BOX * 2, '16 hull points read back')
-check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 2,
-      'version 2; the hull count at the template header +24')
-v1 = bytearray(data)
-v1[4:8] = struct.pack('<I', 1)
-check(swp.problems(bytes(v1)) != [], 'read refuses version 1')
+check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 3,
+      'version 3; the hull count at the template header +24')
+v2 = bytearray(data)
+v2[4:8] = struct.pack('<I', 2)
+check(swp.problems(bytes(v2)) != [], 'read refuses version 2 (no far groups)')
+
+# --- far groups (§8) ---
+FAR_T = swp.Template(name='far_a', def_name='far_a.mosb', def_type=1, durability=1000.0, record=record(),
+                     entry_names=('', '', ''), entry_c=0.0, parts=(part('far_a'),), sgo=b'SGO\0' + bytes(28))
+FT = [*TEMPLATES, FAR_T]
+FI = len(TEMPLATES)
+# two groups given out of block order: group 0 in block (1, -1), group 1 in (0, 0)
+FARS = [swp.Far(1600.0, 0.0, -500.0, 0.25, FI), swp.Far(150.0, 0.0, 200.0, 0.0, FI)]
+FPROPS = [swp.Prop(**{**p.__dict__, 'far': {5: 1, 2: 1, 3: 0}.get(p.id, -1)}) for p in PROPS]
+fdata = swp.write(FT, FPROPS, FARS)
+ft = swp.read(fdata)
+check(swp.problems(fdata) == [] and ft.fars == (FARS[1], FARS[0]), 'far groups written by block (renumbered)')
+check({p.id: p.far for p in ft.props()} == {5: 0, 2: 0, 3: 1, 7: -1, 9: -1}, 'the members follow their group')
+check(struct.unpack_from('<I', fdata, 24)[0] == 2 and len(fdata) == len(swp.write(FT, PROPS)) + 2 * swp.FAR.size - 0,
+      'the header counts the groups, 40 bytes each')
+
+
+def far_refused(edit, what):
+    t, ps, fs = list(FT), list(FPROPS), list(FARS)
+    edit(t, ps, fs)
+    refused(lambda: swp.write(t, ps, fs), what)
+
+
+far_refused(lambda t, ps, fs: t.__setitem__(FI, swp.Template(**{**FAR_T.__dict__, 'hull': BOX})), 'write refuses a far template with a hull')
+far_refused(lambda t, ps, fs: t.__setitem__(FI, swp.Template(**{**FAR_T.__dict__, 'parts': (part('far_a', 'far_a.hkt'),)})),
+            'write refuses a far template with collision')
+far_refused(lambda t, ps, fs: t.__setitem__(FI, swp.Template(**{**FAR_T.__dict__, 'entry_names': ('g.mdb', '', '')})),
+            'write refuses a far template with a _gr ground')
+far_refused(lambda t, ps, fs: fs.append(swp.Far(0.0, 0.0, 0.0, 0.0, FI)), 'write refuses a far group with no members')
+far_refused(lambda t, ps, fs: fs.__setitem__(1, swp.Far(900.0, 0.0, 1500.0, 0.0, FI)), 'write refuses a group outside its members\' block')
+far_refused(lambda t, ps, fs: fs.__setitem__(1, swp.Far(150.0, 0.0, 200.0, 0.0, 0)), 'write refuses a group on a prop\'s template')
+far_refused(lambda t, ps, fs: ps.__setitem__(0, swp.Prop(**{**ps[0].__dict__, 'far': 7})), 'write refuses a prop naming no group')
+fb = bytearray(fdata)
+struct.pack_into('<I', fb, len(fdata) - swp.FAR.size + 32, 5)
+check(swp.problems(bytes(fb)) != [], 'read refuses a member count that is not the props naming the group')
 
 broken = bytearray(data)
 broken[len(data) - swp.PROP.size + 8:len(data) - swp.PROP.size + 16] = struct.pack('<d', 5000.0)
@@ -142,6 +182,12 @@ if CHECKER:
     rc, out = cpp(bytes(broken))
     check(rc == 1 and out and out[0].startswith('refused:'), 'C++ refuses the moved prop too')
     check(cpp(swp.write(TEMPLATES, []))[0] == 0, 'C++ reads a table without props')
+    rc, out = cpp(fdata)
+    check(rc == 0 and out == expected_lines(fdata), 'C++ reads the far groups the same (block, template, members)')
+    if out != expected_lines(fdata):
+        print('  C++:   ', out)
+        print('  Python:', expected_lines(fdata))
+    check(cpp(bytes(fb))[0] == 1, 'C++ refuses the wrong member count too')
 else:
     print('streamworld_props: no checker path given, the C++ comparison skipped')
 
@@ -175,7 +221,7 @@ site = {'format': bld.FORMAT, 'block_m': 1024.0, 'packs': ['P'],
             {'id': '00000000000000a4', 'model': 'bm_0', 'pos': [70.0, 0.0, -80.0], 'yaw_deg': 0.0, 'durability': 700.0}]},
                    {'cx': -1, 'cz': 0, 'objects': [
             {'id': '00000000000000b1', 'model': 'bm_2', 'pos': [-5.0, 0.0, 5.0], 'yaw_deg': 359.0, 'durability': 800.0}]}]}
-bts, bps = bld.convert(site, donor_t)
+bts, bps, bfs = bld.convert(site, donor_t)
 check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
 check(all(t.entry_names == ('', '', '') and len(t.parts) == 1 and t.sgo == donor_t.sgo and t.record == donor_t.record
           for t in bts), 'no _gr, one part, the donor\'s SGO and record')
@@ -189,10 +235,29 @@ bdata = swp.write(bts, bps)
 check(swp.problems(bdata) == [] and sorted(swp.read(bdata).buckets) == [(-1, 0), (0, -1)], 'a valid table, by block')
 refused(lambda: bld.convert({**site, 'block_m': 512}, donor_t), 'convert refuses another block size')
 cap = bld.capacity(bts, bps)
-check(cap[1].startswith('  block (0, -1): 4 props, 3 templates, 1 attach frames'), 'capacity per block')
+check(cap[1].startswith('  block (0, -1): 4 props, 3 templates, 0 far groups, 4 props with none'), 'capacity per block')
+check(bfs == [], 'no far list: no far groups')
+far_site = {**site, 'models': {**site['models'], 'fm_0': {'pack': 'P', 'mdb': 'fm_0.mdb', 'lod': '', 'hkt': ''}},
+            'far': [{'id': 'f1', 'model': 'fm_0', 'pos': [40.0, 0.0, -50.0], 'yaw_deg': 0.0,
+                     'members': ['00000000000000a1', 'ffffffff00000002', '00000000000000a3']}]}
+fts, fps, ffs = bld.convert(far_site, donor_t)
+check(len(fts) == len(bts) + 1 and fts[-1].name == 'fm_0' and swp.resources(fts[-1]) == {'mb': ['fm_0.mdb'], 'hkt': []}
+      and fts[-1].hull == () and fts[-1].entry_names == ('', '', ''), 'a far model: a template of the model alone')
+check([p.far for p in fps] == [0, 0, 0, -1, -1] and ffs == [swp.Far(40.0, 0.0, -50.0, 0.0, len(bts))], 'the group and its members')
+fdata2 = swp.write(fts, fps, ffs)
+check(swp.problems(fdata2) == [], 'the converted far table is valid')
+check(bld.capacity(fts, fps, ffs)[1].startswith('  block (0, -1): 4 props, 3 templates, 1 far groups, 1 props with none'),
+      'capacity counts the far groups')
+refused(lambda: bld.convert({**far_site, 'models': {**far_site['models'], 'fm_0': {'mdb': 'fm_0.mdb', 'hkt': 'fm_0.hkt'}}}, donor_t),
+        'convert refuses a far model with collision')
+refused(lambda: bld.convert({**far_site, 'far': far_site['far'] * 2}, donor_t), 'convert refuses a member in two groups')
+refused(lambda: bld.convert({**far_site, 'far': [{**far_site['far'][0], 'members': ['ab']}]}, donor_t),
+        'convert refuses a member that is no object')
 if CHECKER:
     rc, out = cpp(bdata)
     check(rc == 0 and out == expected_lines(bdata), 'C++ reads the converted table the same')
+    rc, out = cpp(fdata2)
+    check(rc == 0 and out == expected_lines(fdata2), 'C++ reads the converted far table the same')
 
 # --- real templates (Root.cpk) ---
 import gamedir  # noqa: E402

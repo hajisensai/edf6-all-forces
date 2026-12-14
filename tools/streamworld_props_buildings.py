@@ -10,12 +10,17 @@
   props      one per object: id its hex, x / z its position, yaw its yaw_deg in radians (the same right-handed R_y the
              props runtime's YawMatrix turns by), dy 0: the object's y is the highest ground under its footprint on the
              site's own terrain, the runtime puts a prop on the streamed base ground under its position, which is that
-             terrain (docs/streamworld-props.md §6).
+             terrain (docs/streamworld-props.md §6);
+  far groups the JSON's optional `far` list (docs/streamworld-props.md §8): one group per entry, its `model` a far
+             model of `models` (`<stem>.mdb`, optional `<stem>_lod.mdb`, no `hkt`: no collision), one far template per
+             far model (the donor's part with the model alone: no hull, no `_gr`), the group at its `pos` (dy 0) turned
+             by its `yaw_deg`, its `members` the object ids it stands in for (each in one group at most, all in the
+             group's 1024 m block).
 
-  convert(table: dict, donor: swp.Template) -> (templates, props)
+  convert(table: dict, donor: swp.Template) -> (templates, props, fars)
   python tools/streamworld_props_buildings.py --json SITE.buildings.json --map MAP --out DIR [--game DIR]
       writes DIR/<MAP>.PROPS, checks every template's names against the packs' indexes beside the JSON, prints the
-      capacity per block (props, templates, attach frames at StreamWorldPropsPerFrame)
+      capacity per block (props, templates, far groups)
 """
 from __future__ import annotations
 
@@ -30,7 +35,7 @@ import streamworld_props as swp  # noqa: E402
 
 FORMAT = 'EDF6 building objects'
 DONOR_MAP = 'NW_KITAGUNICITY'
-PER_FRAME = 4            # config StreamWorldPropsPerFrame's default
+WIDE_GROUP_M = 300.0     # a far group wider than this hands over to its singles late (printed by capacity)
 
 
 def donor_of(mac) -> swp.Template:  # noqa: ANN001 - bigmap.Marc or MAC bytes
@@ -65,7 +70,7 @@ def _hull(size) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
     return tuple((x, y, z) for y in (0.0, h) for x, z in ((-w / 2, -d / 2), (w / 2, -d / 2), (w / 2, d / 2), (-w / 2, d / 2)))
 
 
-def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], list[swp.Prop]]:
+def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], list[swp.Prop], list[swp.Far]]:
     if table.get('format') != FORMAT:
         raise ValueError(f'not a buildings table: format {table.get("format")!r}')
     if table.get('block_m') != swp.BLOCK:
@@ -93,18 +98,64 @@ def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], lis
                                               parts=(part,), sgo=donor_t.sgo, hull=_hull(m['size'])))
             x, _, z = (float(v) for v in o['pos'])
             props.append(swp.Prop(id=int(o['id'], 16), x=x, dy=0.0, z=z, yaw=_yaw(float(o['yaw_deg'])), template=index[key]))
-    return templates, props
+    fars = _far_groups(table, base, donor_t, templates, props)
+    return templates, props, fars
 
 
-def capacity(templates: list[swp.Template], props: list[swp.Prop], per_frame: int = PER_FRAME) -> list[str]:
+def _far_groups(table: dict, base: swp.Part, donor_t: swp.Template, templates: list[swp.Template],
+                props: list[swp.Prop]) -> list[swp.Far]:
+    """The `far` entries as far groups (templates appended, props' far set in place)."""
+    models = table['models']
+    building_stems = {t.def_name[:-5] for t in templates}
+    at = {p.id: i for i, p in enumerate(props)}
+    far_tpl: dict[str, int] = {}
+    fars: list[swp.Far] = []
+    for g in table.get('far', ()):
+        stem = g['model']
+        m = models[stem]
+        if stem in building_stems:
+            raise ValueError(f'far model {stem} is also a building\'s model')
+        if m['mdb'] != f'{stem}.mdb' or m.get('hkt') or m.get('lod', '') not in ('', f'{stem}_lod.mdb'):
+            raise ValueError(f'far model {stem}: names {m["mdb"]}, {m.get("lod")}, hkt {m.get("hkt")!r} (no collision)')
+        if stem not in far_tpl:
+            names = [''] * 6
+            names[swp.P_MDB], names[swp.P_LOD1] = m['mdb'], m.get('lod', '')
+            part = swp.Part(**{**base.__dict__, 'names': tuple(names)})
+            far_tpl[stem] = len(templates)
+            templates.append(swp.Template(name=stem, def_name=f'{stem}.mosb', def_type=donor_t.def_type,
+                                          durability=donor_t.durability, record=donor_t.record, entry_names=('', '', ''),
+                                          entry_c=donor_t.entry_c, parts=(part,), sgo=donor_t.sgo))
+        x, _, z = (float(v) for v in g['pos'])
+        k = len(fars)
+        fars.append(swp.Far(x=x, dy=0.0, z=z, yaw=_yaw(float(g.get('yaw_deg', 0.0))), template=far_tpl[stem]))
+        for mid in g['members']:
+            i = at.get(int(mid, 16))
+            if i is None:
+                raise ValueError(f'far group {g.get("id")}: member {mid} is no object')
+            if props[i].far != -1:
+                raise ValueError(f'far group {g.get("id")}: member {mid} is in another group')
+            props[i] = swp.Prop(**{**props[i].__dict__, 'far': k})
+    return fars
+
+
+def capacity(templates: list[swp.Template], props: list[swp.Prop], fars: list[swp.Far] | tuple = ()) -> list[str]:
     blocks: dict[tuple[int, int], list[swp.Prop]] = {}
     for p in props:
         blocks.setdefault(swp.block_of(p.x, p.z), []).append(p)
+    groups: dict[int, list[swp.Prop]] = {}
+    for p in props:
+        if p.far != -1:
+            groups.setdefault(p.far, []).append(p)
     lines = [f'{len(templates)} templates (most {swp.MOST_TEMPLATES}), {len(props)} props (most {swp.MOST_PROPS}), '
-             f'{len(blocks)} blocks']
+             f'{len(blocks)} blocks, {len(fars)} far groups']
     for k, ps in sorted(blocks.items(), key=lambda kv: -len(kv[1])):
+        alone = sum(1 for p in ps if p.far == -1)
         lines.append(f'  block {k}: {len(ps)} props, {len({p.template for p in ps})} templates, '
-                     f'{math.ceil(len(ps) / per_frame)} attach frames at {per_frame}/frame')
+                     f'{len({p.far for p in ps if p.far != -1})} far groups, {alone} props with none (near only)')
+    for i, ms in sorted(groups.items()):
+        w = math.hypot(max(p.x for p in ms) - min(p.x for p in ms), max(p.z for p in ms) - min(p.z for p in ms))
+        if w > WIDE_GROUP_M:
+            lines.append(f'  far group {i}: {len(ms)} members over {w:.0f} m (past {WIDE_GROUP_M:.0f}: hands over late)')
     return lines
 
 
@@ -139,18 +190,18 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     with open(a.json, encoding='utf-8') as f:
         table = json.load(f)
-    templates, props = convert(table, donor(a.game or gamedir.find_or_dev()))
+    templates, props, fars = convert(table, donor(a.game or gamedir.find_or_dev()))
     bad = unanswered(templates, os.path.dirname(os.path.abspath(a.json)))
     for line in bad:
         print('PROBLEM ' + line)
     if bad:
         return 1
-    data = swp.write(templates, props)
+    data = swp.write(templates, props, fars)
     os.makedirs(a.out, exist_ok=True)
     path = os.path.join(a.out, f'{a.map}.PROPS')
     with open(path, 'wb') as f:
         f.write(data)
-    for line in capacity(templates, props):
+    for line in capacity(templates, props, fars):
         print(line)
     print(f'{path}  {len(data)} bytes')
     return 0

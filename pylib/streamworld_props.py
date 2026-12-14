@@ -11,8 +11,8 @@ its block is published and takes it out when the block goes.
 
 Fixed little-endian; offsets are from the file's start:
 
-  header     32 bytes  magic b'SWPR', u32 version (2), u32 templates, u32 buckets, u32 props, u32 template bytes
-                       (the template section's size), u64 reserved (0)
+  header     32 bytes  magic b'SWPR', u32 version (3), u32 templates, u32 buckets, u32 props, u32 template bytes
+                       (the template section's size), u32 far groups, u32 reserved (0)
   templates  back to back from byte 32, each 16-aligned in size:
              u32 size, u32 parts (1..kMostParts), u32 SGO bytes, i32 def type (the stock def +0), f32 durability (def
              +0x18), f32 entry +0xC, u32 hull points (0 or 3..16), u32 reserved (0); 48 bytes name (the template's key in this table, ASCII
@@ -31,19 +31,26 @@ Fixed little-endian; offsets are from the file's start:
   props      48 bytes each: u64 id (stable, unique, never 0: the destruction state and the room's events are keyed by
              it), f64 x, f64 dy, f64 z (world m; dy over the base ground Ground(x, z) of src/streamworld_logic.h, so the
              table holds when the elevation data changes), f32 yaw (radians in [-pi, pi], about +y), f32 scale (1.0:
-             stock sizes only), u16 template, u16 flags (0), u32 reserved (0); in a bucket by id
+             stock sizes only), u16 template, u16 flags (0), u32 far group + 1 (0: none); in a bucket by id
+  far groups 40 bytes each (docs/streamworld-props.md §8): f64 x, f64 dy, f64 z (the low model's origin; its block is
+             its members' block), f32 yaw, u16 template (a far template: no hull, no entry names, no collision or _hk
+             names in any part; never a prop's), u16 flags (0), u32 members (the props naming it, >= 1), u32 reserved
+             (0); by block
 
   template_of(mac, record, name) -> Template      resources(template) -> {'mb': [...], 'hkt': [...]}
-  write(templates, props) -> bytes      read(data) -> Table      problems(data) -> [str] (empty: valid)
+  write(templates, props, fars=()) -> bytes      read(data) -> Table      problems(data) -> [str] (empty: valid)
+  (Prop.far and Table's props' far: an index into the fars given / Table.fars, -1 none; write orders the groups by
+  block and renumbers)
 """
 from __future__ import annotations
 
+import collections
 import math
 import struct
 from dataclasses import dataclass, field
 
 MAGIC = b'SWPR'
-VERSION = 2
+VERSION = 3
 BLOCK = 1024.0
 NAME_BYTES = 48
 WIDE = 64                       # UTF-16 units a name field, the terminator included
@@ -54,17 +61,19 @@ MOST_PARTS = 64
 MOST_SGO = 1 << 20
 MOST_BUCKETS = 1 << 16
 MOST_PROPS = 1 << 20
+MOST_FARS = 1 << 20
 MOST_DY = 1000.0
 MOST_COORD = 1.0e8
 RECORD = 0x48
 REC_ZERO = ((0x00, 4), (0x04, 12), (0x2C, 4), (0x34, 16))   # def, position, linked list, GUID: the plugin's to write
 
-HEAD = struct.Struct('<4sIIIIIQ')
+HEAD = struct.Struct('<4sIIIIIII')
 THEAD = struct.Struct(f'<IIIiffII{NAME_BYTES}s{2 * WIDE}s{RECORD}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{3 * MOST_HULL}f')
 PART = struct.Struct(f'<ifffI3f4f{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
 BUCKET = struct.Struct('<iiII')
 PROP = struct.Struct('<QdddffHHI')
-assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size) == (32, 856, 816, 16, 48)
+FAR = struct.Struct('<dddfHHII')
+assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size, FAR.size) == (32, 856, 816, 16, 48, 40)
 
 # the part's name fields (index into Part.names), as map.mapo has them
 P_HKT, P_HK_MDB, P_HK_HKT, P_MDB, P_LOD1, P_LOD2 = range(6)
@@ -105,12 +114,23 @@ class Prop:
     yaw: float
     template: int
     scale: float = 1.0
+    far: int = -1                            # its far group (an index), -1 none
+
+
+@dataclass(frozen=True)
+class Far:
+    x: float
+    dy: float
+    z: float
+    yaw: float
+    template: int
 
 
 @dataclass(frozen=True)
 class Table:
     templates: tuple[Template, ...]
     buckets: dict = field(default_factory=dict)      # (bx, bz) -> tuple[Prop, ...] (by id)
+    fars: tuple[Far, ...] = ()
 
     def props(self):
         for key in sorted(self.buckets):
@@ -249,6 +269,52 @@ def _template_problems(i: int, t: Template) -> list[str]:
     return out
 
 
+def _far_template_problems(i: int, t: Template) -> list[str]:
+    where = f'far template {i} ({t.name!r})'
+    out = []
+    if t.hull:
+        out.append(f'{where}: a hull (a far model is no obstacle)')
+    if any(t.entry_names):
+        out.append(f'{where}: map.mapo entry names (a far model has no _gr ground)')
+    if any(p.names[k] for p in t.parts for k in (P_HKT, P_HK_MDB, P_HK_HKT)):
+        out.append(f'{where}: a part with collision or _hk pieces (a far model has none)')
+    return out
+
+
+def _far_problems(fars, props, templates) -> list[str]:  # noqa: ANN001
+    """The far groups' own rules and their members' (props by far index)."""
+    out = []
+    members: dict[int, list] = {}
+    for p in props:
+        if p.far != -1:
+            if not 0 <= p.far < len(fars):
+                out.append(f'prop {p.id}: far group {p.far} of {len(fars)}')
+                continue
+            members.setdefault(p.far, []).append(p)
+    used = {p.template for p in props}
+    for i, f in enumerate(fars):
+        where = f'far group {i}'
+        if not all(math.isfinite(v) for v in (f.x, f.dy, f.z, f.yaw)):
+            out.append(f'{where}: a value is not finite')
+            continue
+        if abs(f.x) >= MOST_COORD or abs(f.z) >= MOST_COORD or abs(f.dy) > MOST_DY:
+            out.append(f'{where}: ({f.x}, {f.dy}, {f.z}) out of range')
+        if abs(f.yaw) > math.pi + 1e-6:
+            out.append(f'{where}: yaw {f.yaw} outside [-pi, pi]')
+        if not 0 <= f.template < len(templates):
+            out.append(f'{where}: template {f.template} of {len(templates)}')
+        else:
+            out += _far_template_problems(f.template, templates[f.template])
+            if f.template in used:
+                out.append(f'{where}: template {f.template} is also a prop\'s')
+        ms = members.get(i, [])
+        if not ms:
+            out.append(f'{where}: no members')
+        elif any(block_of(p.x, p.z) != block_of(f.x, f.z) for p in ms if math.isfinite(p.x) and math.isfinite(p.z)):
+            out.append(f'{where}: a member not in its block {block_of(f.x, f.z)}')
+    return out
+
+
 def _prop_problems(p: Prop, templates: int) -> list[str]:
     out = []
     if not 0 < p.id < 1 << 64:
@@ -282,7 +348,7 @@ def _template_bytes(t: Template) -> bytes:
     return head + bytes(body) + bytes(size - THEAD.size - len(body))
 
 
-def write(templates: list[Template], props: list[Prop]) -> bytes:
+def write(templates: list[Template], props: list[Prop], fars: list[Far] | tuple = ()) -> bytes:
     """The table's bytes; ValueError naming every problem when the input breaks a rule."""
     bad = [s for i, t in enumerate(templates) for s in _template_problems(i, t)]
     names = [t.name for t in templates]
@@ -294,8 +360,9 @@ def write(templates: list[Template], props: list[Prop]) -> bytes:
         if p.id in seen:
             bad.append(f'prop {p.id}: id twice')
         seen.add(p.id)
-    if len(templates) > MOST_TEMPLATES or len(props) > MOST_PROPS:
-        bad.append(f'{len(templates)} templates / {len(props)} props: over {MOST_TEMPLATES} / {MOST_PROPS}')
+    if len(templates) > MOST_TEMPLATES or len(props) > MOST_PROPS or len(fars) > MOST_FARS:
+        bad.append(f'{len(templates)} templates / {len(props)} props / {len(fars)} far groups: over the limits')
+    bad += _far_problems(fars, props, templates)
     buckets: dict = {}
     for p in props:
         buckets.setdefault(block_of(p.x, p.z), []).append(p)
@@ -305,7 +372,9 @@ def write(templates: list[Template], props: list[Prop]) -> bytes:
         raise ValueError('PROPS: ' + '; '.join(bad))
     section = b''.join(_template_bytes(t) for t in templates)
     keys = sorted(buckets)
-    out = bytearray(HEAD.pack(MAGIC, VERSION, len(templates), len(keys), len(props), len(section), 0))
+    order = sorted(range(len(fars)), key=lambda i: (block_of(fars[i].x, fars[i].z), i))
+    renum = {old: new for new, old in enumerate(order)}
+    out = bytearray(HEAD.pack(MAGIC, VERSION, len(templates), len(keys), len(props), len(section), len(fars), 0))
     out += section
     first = 0
     ordered = []
@@ -315,7 +384,11 @@ def write(templates: list[Template], props: list[Prop]) -> bytes:
         first += len(group)
         ordered += group
     for p in ordered:
-        out += PROP.pack(p.id, p.x, p.dy, p.z, p.yaw, p.scale, p.template, 0, 0)
+        out += PROP.pack(p.id, p.x, p.dy, p.z, p.yaw, p.scale, p.template, 0, 0 if p.far == -1 else renum[p.far] + 1)
+    count = collections.Counter(p.far for p in props)
+    for i in order:
+        f = fars[i]
+        out += FAR.pack(f.x, f.dy, f.z, f.yaw, f.template, 0, count[i], 0)
     return bytes(out)
 
 
@@ -373,14 +446,14 @@ def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | N
 def _parse(data: bytes) -> tuple[Table | None, list[str]]:
     if len(data) < HEAD.size:
         return None, ['shorter than its header']
-    magic, version, nt, nb, np_, tbytes, reserved = HEAD.unpack_from(data, 0)
+    magic, version, nt, nb, np_, tbytes, nf, reserved = HEAD.unpack_from(data, 0)
     if magic != MAGIC or version != VERSION:
         return None, [f'magic {magic!r} version {version}']
     if reserved:
         return None, [f'header reserved {reserved}']
-    if nt > MOST_TEMPLATES or nb > MOST_BUCKETS or np_ > MOST_PROPS or tbytes % 16:
-        return None, [f'{nt} templates / {nb} buckets / {np_} props / {tbytes} template bytes over the limits']
-    want = HEAD.size + tbytes + nb * BUCKET.size + np_ * PROP.size
+    if nt > MOST_TEMPLATES or nb > MOST_BUCKETS or np_ > MOST_PROPS or nf > MOST_FARS or tbytes % 16:
+        return None, [f'{nt} templates / {nb} buckets / {np_} props / {nf} far groups / {tbytes} template bytes over the limits']
+    want = HEAD.size + tbytes + nb * BUCKET.size + np_ * PROP.size + nf * FAR.size
     if len(data) != want:
         return None, [f'{len(data)} bytes, the counts make {want}']
     bad = []
@@ -401,12 +474,29 @@ def _parse(data: bytes) -> tuple[Table | None, list[str]]:
     at = end + nb * BUCKET.size
     props = []
     for i in range(np_):
-        pid, x, dy, z, yaw, scale, tpl, flags, res = PROP.unpack_from(data, at + i * PROP.size)
-        p = Prop(pid, x, dy, z, yaw, tpl, scale)
+        pid, x, dy, z, yaw, scale, tpl, flags, far = PROP.unpack_from(data, at + i * PROP.size)
+        p = Prop(pid, x, dy, z, yaw, tpl, scale, far - 1)
         bad += _prop_problems(p, nt)
-        if flags or res:
-            bad.append(f'prop {pid}: flags {flags} / reserved {res}')
+        if flags:
+            bad.append(f'prop {pid}: flags {flags}')
         props.append(p)
+    at += np_ * PROP.size
+    fars = []
+    last = None
+    count = collections.Counter(p.far for p in props)
+    for i in range(nf):
+        x, dy, z, yaw, tpl, flags, members, res = FAR.unpack_from(data, at + i * FAR.size)
+        if flags or res:
+            bad.append(f'far group {i}: flags {flags} / reserved {res}')
+        if all(math.isfinite(v) for v in (x, z)):
+            k = block_of(x, z)
+            if last is not None and k < last:
+                bad.append(f'far group {i}: not by block')
+            last = k
+        if members != count[i]:
+            bad.append(f'far group {i}: {members} members, {count[i]} props name it')
+        fars.append(Far(x, dy, z, yaw, tpl))
+    bad += _far_problems(fars, props, templates)
     buckets = {}
     expect = 0
     last = None
@@ -432,7 +522,7 @@ def _parse(data: bytes) -> tuple[Table | None, list[str]]:
         buckets[(bx, bz)] = tuple(group)
     if expect != np_:
         bad.append(f'the buckets cover {expect} of {np_} props')
-    return Table(tuple(templates), buckets), bad
+    return Table(tuple(templates), buckets, tuple(fars)), bad
 
 
 def problems(data: bytes) -> list[str]:

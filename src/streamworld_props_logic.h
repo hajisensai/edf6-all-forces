@@ -29,12 +29,12 @@ namespace sw=crew::streamworld;
 
 // ---------------------------------------------------------------------------------------------------- the table
 constexpr char kMagic[4]={'S','W','P','R'};
-constexpr std::uint32_t kVersion=2;
-constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=816,kBucketBytes=16,kPropBytes=48;
+constexpr std::uint32_t kVersion=3;
+constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=816,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
 constexpr std::size_t kNameBytes=48;
 constexpr int kWide=64;                        // UTF-16 units a name field, the terminator included
 constexpr std::size_t kRecordBytes=0x48;
-constexpr std::uint32_t kMostTemplates=65535,kMostParts=64,kMostSgo=1u<<20,kMostBuckets=1u<<16,kMostProps=1u<<20;
+constexpr std::uint32_t kMostTemplates=65535,kMostParts=64,kMostSgo=1u<<20,kMostBuckets=1u<<16,kMostProps=1u<<20,kMostFars=1u<<20;
 constexpr double kMostDy=1000.0,kMostCoord=1.0e8;
 // The template's hull (the AI's obstacle, docs/streamworld-props.md §5): 0 or 3..16 points in the template's own frame
 // (before the prop's yaw, from its base), |coordinate| <= 1000, the unused slots zero.
@@ -93,8 +93,18 @@ struct Prop {
     double x=0,dy=0,z=0;
     float yaw=0.0f,scale=1.0f;
     std::uint16_t tpl=0;
+    std::uint32_t far=0;              // its far group + 1 (0: none, seen near only)
 };
 struct Bucket { sw::BlockKey key; std::uint32_t first=0,count=0; };
+// A far group (docs/streamworld-props.md §8): one merged low model standing in for its members (the props naming it)
+// while none of them is near and none is destroyed or broken.
+struct Far {
+    double x=0,dy=0,z=0;
+    float yaw=0.0f;
+    std::uint16_t tpl=0;
+    std::uint32_t members=0;
+    sw::BlockKey key;
+};
 
 // A template inside the table's bytes (valid while the Table lives).
 struct TemplateView {
@@ -125,13 +135,22 @@ public:
         Index();
         return true;
     }
-    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear(); }
+    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear(); }
     bool Empty() const noexcept { return bytes_.empty(); }
     std::size_t Templates() const noexcept { return templates_.size(); }
     std::size_t Props() const noexcept { return props_.size(); }
     const std::vector<Bucket>& Buckets() const noexcept { return buckets_; }
     const TemplateView& Template(std::size_t i) const noexcept { return templates_[i]; }
     const Prop& PropAt(std::size_t i) const noexcept { return props_[i]; }
+    std::size_t Fars() const noexcept { return fars_.size(); }
+    const Far& FarAt(std::size_t i) const noexcept { return fars_[i]; }
+    // The block's far groups: [first, first + count) of FarAt (the section is by block).
+    Bucket FarsOf(const sw::BlockKey& k) const noexcept {
+        const auto lo=std::lower_bound(fars_.begin(),fars_.end(),k,[](const Far& f,const sw::BlockKey& key){return f.key<key;});
+        auto hi=lo;
+        while(hi!=fars_.end() && hi->key==k)++hi;
+        return Bucket{k,static_cast<std::uint32_t>(lo-fars_.begin()),static_cast<std::uint32_t>(hi-lo)};
+    }
     // The block's props: [first, first + count) of PropAt; count 0 when the block has none.
     Bucket Find(const sw::BlockKey& k) const noexcept {
         const auto it=std::lower_bound(buckets_.begin(),buckets_.end(),k,[](const Bucket& b,const sw::BlockKey& key){return b.key<key;});
@@ -188,22 +207,33 @@ private:
         for(std::size_t i=static_cast<std::size_t>(need);i<t.size;++i)if(p[i])return "a template's padding is not 0";
         return nullptr;
     }
+    // A far group's template: a low model and nothing else (no hull, no `_gr` ground, no collision, no `_hk` pieces).
+    static const char* CheckFarTemplate(const TemplateView& t) noexcept {
+        if(t.hull)return "a far template has a hull";
+        for(int i=0;i<3;++i)if(detail::WideField(t.EntryName(i))!=0)return "a far template has a map.mapo entry name (a _gr ground)";
+        for(std::uint32_t k=0;k<t.parts;++k)
+            for(int i:{kNameHkt,kNameHkMdb,kNameHkHkt})
+                if(detail::WideField(t.PartName(k,i))!=0)return "a far template's part has collision or _hk pieces";
+        return nullptr;
+    }
     static const char* Check(const std::vector<unsigned char>& b) noexcept {
         using detail::Get;
         if(b.size()<kHeadBytes || std::memcmp(b.data(),kMagic,4)!=0 || Get<std::uint32_t>(b.data()+4)!=kVersion)
-            return "not an SWPR version 2 file";
+            return "not an SWPR version 3 file";
         const std::uint32_t nt=Get<std::uint32_t>(b.data()+8),nb=Get<std::uint32_t>(b.data()+12),np=Get<std::uint32_t>(b.data()+16),
-                            tbytes=Get<std::uint32_t>(b.data()+20);
-        if(Get<std::uint64_t>(b.data()+24))return "the header's reserved field is not 0";
-        if(nt>kMostTemplates || nb>kMostBuckets || np>kMostProps || tbytes%16)return "counts over the limits";
-        if(b.size()!=kHeadBytes+std::uint64_t{tbytes}+std::uint64_t{nb}*kBucketBytes+std::uint64_t{np}*kPropBytes)
+                            tbytes=Get<std::uint32_t>(b.data()+20),nf=Get<std::uint32_t>(b.data()+24);
+        if(Get<std::uint32_t>(b.data()+28))return "the header's reserved field is not 0";
+        if(nt>kMostTemplates || nb>kMostBuckets || np>kMostProps || nf>kMostFars || tbytes%16)return "counts over the limits";
+        if(b.size()!=kHeadBytes+std::uint64_t{tbytes}+std::uint64_t{nb}*kBucketBytes+std::uint64_t{np}*kPropBytes+std::uint64_t{nf}*kFarBytes)
             return "the size does not match the counts";
         std::size_t at=kHeadBytes;
         const std::size_t end=kHeadBytes+tbytes;
         std::vector<std::string> names;
+        std::vector<std::size_t> tplAt;
         for(std::uint32_t i=0;i<nt;++i) {
             if(const char* w=CheckTemplate(b.data()+at,end-at))return w;
             names.emplace_back(reinterpret_cast<const char*>(b.data()+at+kTName));
+            tplAt.push_back(at);
             at+=Get<std::uint32_t>(b.data()+at+kTSize);
         }
         if(at!=end)return "the templates do not fill their section";
@@ -215,6 +245,10 @@ private:
         sw::BlockKey last{};
         std::vector<std::uint64_t> ids;
         ids.reserve(np);
+        // Per template: 1 a prop's, 2 a far group's (never both). Per far group: its members counted, its block.
+        std::vector<unsigned char> use(nt,0);
+        std::vector<std::uint32_t> members(nf,0);
+        std::vector<sw::BlockKey> memberBlock(nf);
         for(std::uint32_t i=0;i<nb;++i) {
             const unsigned char* const q=buckets+std::size_t{i}*kBucketBytes;
             const sw::BlockKey key{Get<std::int32_t>(q),Get<std::int32_t>(q+4)};
@@ -235,15 +269,46 @@ private:
                 if(std::fabs(x)>=kMostCoord || std::fabs(z)>=kMostCoord || std::fabs(dy)>kMostDy)return "a prop is out of range";
                 if(std::fabs(static_cast<double>(yaw))>kPi+1e-6)return "a prop's yaw is outside [-pi, pi]";
                 if(scale!=1.0f)return "a prop's scale is not 1 (stock sizes only)";
-                if(Get<std::uint16_t>(p+40)>=nt)return "a prop's template is not in the table";
-                if(Get<std::uint16_t>(p+42) || Get<std::uint32_t>(p+44))return "a prop's flags / reserved are not 0";
+                const std::uint16_t tpl=Get<std::uint16_t>(p+40);
+                if(tpl>=nt)return "a prop's template is not in the table";
+                use[tpl]|=1;
+                if(Get<std::uint16_t>(p+42))return "a prop's flags are not 0";
                 if(!(sw::BlockOf(x,z)==key))return "a prop is not in its bucket's block";
+                const std::uint32_t far=Get<std::uint32_t>(p+44);
+                if(far>nf)return "a prop's far group is not in the table";
+                if(far) {
+                    if(members[far-1] && !(memberBlock[far-1]==key))return "a far group's members are in two blocks";
+                    memberBlock[far-1]=key;
+                    ++members[far-1];
+                }
             }
             expect=first+count;
         }
         if(expect!=np)return "the buckets do not cover every prop";
         std::sort(ids.begin(),ids.end());
         if(std::adjacent_find(ids.begin(),ids.end())!=ids.end())return "two props share an id";
+        const unsigned char* const fars=props+std::size_t{np}*kPropBytes;
+        sw::BlockKey lastFar{};
+        for(std::uint32_t i=0;i<nf;++i) {
+            const unsigned char* const f=fars+std::size_t{i}*kFarBytes;
+            const double x=Get<double>(f),dy=Get<double>(f+8),z=Get<double>(f+16);
+            const float yaw=Get<float>(f+24);
+            const std::uint16_t tpl=Get<std::uint16_t>(f+28);
+            if(!(std::isfinite(x) && std::isfinite(dy) && std::isfinite(z) && std::isfinite(yaw)))return "a far group's value is not finite";
+            if(std::fabs(x)>=kMostCoord || std::fabs(z)>=kMostCoord || std::fabs(dy)>kMostDy)return "a far group is out of range";
+            if(std::fabs(static_cast<double>(yaw))>kPi+1e-6)return "a far group's yaw is outside [-pi, pi]";
+            if(tpl>=nt)return "a far group's template is not in the table";
+            if(Get<std::uint16_t>(f+30) || Get<std::uint32_t>(f+36))return "a far group's flags / reserved are not 0";
+            const sw::BlockKey key=sw::BlockOf(x,z);
+            if(i && key<lastFar)return "the far groups are not by block";
+            lastFar=key;
+            const std::uint32_t n=Get<std::uint32_t>(f+32);
+            if(!n || n!=members[i])return "a far group's member count is not the props naming it (or 0)";
+            if(!(memberBlock[i]==key))return "a far group is not in its members' block";
+            use[tpl]|=2;
+            if(const char* w=CheckFarTemplate(ViewAt(b.data()+tplAt[tpl])))return w;
+        }
+        for(unsigned char u:use)if(u==3)return "a template is both a prop's and a far group's";
         return nullptr;
     }
     void Index() {
@@ -262,14 +327,24 @@ private:
             const unsigned char* const p=props+std::size_t{i}*kPropBytes;
             Prop r;
             r.id=Get<std::uint64_t>(p);r.x=Get<double>(p+8);r.dy=Get<double>(p+16);r.z=Get<double>(p+24);
-            r.yaw=Get<float>(p+32);r.scale=Get<float>(p+36);r.tpl=Get<std::uint16_t>(p+40);
+            r.yaw=Get<float>(p+32);r.scale=Get<float>(p+36);r.tpl=Get<std::uint16_t>(p+40);r.far=Get<std::uint32_t>(p+44);
             props_.push_back(r);
+        }
+        const std::uint32_t nf=Get<std::uint32_t>(b+24);
+        const unsigned char* const fars=props+std::size_t{np}*kPropBytes;
+        for(std::uint32_t i=0;i<nf;++i) {
+            const unsigned char* const f=fars+std::size_t{i}*kFarBytes;
+            Far r;
+            r.x=Get<double>(f);r.dy=Get<double>(f+8);r.z=Get<double>(f+16);r.yaw=Get<float>(f+24);r.tpl=Get<std::uint16_t>(f+28);
+            r.members=Get<std::uint32_t>(f+32);r.key=sw::BlockOf(r.x,r.z);
+            fars_.push_back(r);
         }
     }
     std::vector<unsigned char> bytes_;
     std::vector<TemplateView> templates_;
     std::vector<Bucket> buckets_;
     std::vector<Prop> props_;
+    std::vector<Far> fars_;
 };
 
 // ---------------------------------------------------------------------------------------------------- the names
@@ -629,5 +704,83 @@ inline void PrefetchBlocks(double px,double pz,double vx,double vz,const LeadPar
         }
     std::sort(got.begin(),got.end(),[](const auto& a,const auto& b){return a.first!=b.first ? a.first<b.first : a.second<b.second;});
     for(const auto& g:got)out.push_back(g.second);
+}
+
+// ---------------------------------------------------------------------------------------------------- tiers
+// docs/streamworld-props.md §8. A unit is a far group with its members, or a prop with none. Near (within `near` m of
+// the mover's lead segment: where it is to where it will be `leadS` s on, its speed capped) a unit's members are the
+// single props (collision, destruction, the AI's obstacle); otherwise its far group's low model, unless a member is
+// destroyed or broken (then the singles stay, in their state); a prop with no far group is not there at all. A unit
+// leaves near only past `near` + `leave` m (no flicker at the edge).
+struct NearParams { double near=500.0,leave=150.0,leadS=4.0,mostSpeed=400.0; };
+inline void LeadPoint(double px,double pz,double vx,double vz,const NearParams& np,double& ax,double& az) noexcept {
+    double speed=std::sqrt(vx*vx+vz*vz);
+    if(!std::isfinite(speed)){ax=px;az=pz;return;}
+    const double k=speed>np.mostSpeed && speed>0.0 ? np.mostSpeed/speed : 1.0;
+    ax=px+vx*k*np.leadS;az=pz+vz*k*np.leadS;
+}
+// Box: x0, z0, x1, z1 (world xz).
+inline double PointBoxDistance(double x,double z,const double box[4]) noexcept {
+    const double dx=x<box[0] ? box[0]-x : (x>box[2] ? x-box[2] : 0.0);
+    const double dz=z<box[1] ? box[1]-z : (z>box[3] ? z-box[3] : 0.0);
+    return std::sqrt(dx*dx+dz*dz);
+}
+inline double PointSegmentDistance(double x,double z,double px,double pz,double ax,double az) noexcept {
+    const double ux=ax-px,uz=az-pz,uu=ux*ux+uz*uz;
+    double t=uu>0.0 ? ((x-px)*ux+(z-pz)*uz)/uu : 0.0;
+    t=t<0.0 ? 0.0 : (t>1.0 ? 1.0 : t);
+    const double dx=px+ux*t-x,dz=pz+uz*t-z;
+    return std::sqrt(dx*dx+dz*dz);
+}
+// The segment p..a against the box: 0 when they meet, else the nearest of the segment's ends to the box and the box's
+// corners to the segment (a convex box and a segment apart are nearest there).
+inline double SegmentBoxDistance(double px,double pz,double ax,double az,const double box[4]) noexcept {
+    double t0=0.0,t1=1.0;
+    const double d[2]={ax-px,az-pz},o[2]={px,pz},lo[2]={box[0],box[1]},hi[2]={box[2],box[3]};
+    bool meet=true;
+    for(int i=0;i<2 && meet;++i) {
+        if(d[i]==0.0){if(o[i]<lo[i] || o[i]>hi[i])meet=false;continue;}
+        double a=(lo[i]-o[i])/d[i],b=(hi[i]-o[i])/d[i];
+        if(a>b)std::swap(a,b);
+        t0=(std::max)(t0,a);t1=(std::min)(t1,b);
+        if(t0>t1)meet=false;
+    }
+    if(meet)return 0.0;
+    double best=(std::min)(PointBoxDistance(px,pz,box),PointBoxDistance(ax,az,box));
+    const double cx[4]={box[0],box[2],box[2],box[0]},cz[4]={box[1],box[1],box[3],box[3]};
+    for(int i=0;i<4;++i)best=(std::min)(best,PointSegmentDistance(cx[i],cz[i],px,pz,ax,az));
+    return best;
+}
+// A prop's footprint in world xz: its hull turned by its yaw (YawMatrix: x' = x c + z s, z' = -x s + z c) about its
+// position; the position alone when it has no hull.
+inline void PropBox(const TemplateView& t,const Prop& p,double box[4]) noexcept {
+    box[0]=box[2]=p.x;box[1]=box[3]=p.z;
+    const double c=std::cos(static_cast<double>(p.yaw)),s=std::sin(static_cast<double>(p.yaw));
+    const std::uint32_t n=(std::min)(t.hull,kMostHull);
+    for(std::uint32_t i=0;i<n;++i) {
+        float v[3];
+        t.HullPoint(i,v);
+        const double x=v[0]*c+v[2]*s+p.x,z=-v[0]*s+v[2]*c+p.z;
+        box[0]=(std::min)(box[0],x);box[1]=(std::min)(box[1],z);box[2]=(std::max)(box[2],x);box[3]=(std::max)(box[3],z);
+    }
+}
+inline void Grow(double box[4],const double other[4]) noexcept {
+    box[0]=(std::min)(box[0],other[0]);box[1]=(std::min)(box[1],other[1]);
+    box[2]=(std::max)(box[2],other[2]);box[3]=(std::max)(box[3],other[3]);
+}
+inline bool NearNow(bool was,double d,const NearParams& np) noexcept { return was ? d<=np.near+np.leave : d<=np.near; }
+// A member's state that the far model cannot show: destroyed, or a part broken off.
+inline bool Marked(const State& s) noexcept { return s.destroyed || s.broken; }
+// What a unit shows (placed, or being placed): singles its members as props, far its far group's model. Handing over
+// (near to far or back) the outgoing side stays until the incoming one is in: `singlesIn` every member that can be
+// built placed, `farIn` the far model placed.
+struct Show { bool singles=false,far=false; };
+inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool farIn) noexcept {
+    Show s;
+    const bool wantSingles=isNear || (hasFar && marked);
+    const bool wantFar=hasFar && !wantSingles;
+    s.singles=wantSingles || (wantFar && !farIn);
+    s.far=wantFar || (hasFar && farIn && !singlesIn);
+    return s;
 }
 }  // namespace crew::swprops
