@@ -2959,7 +2959,8 @@
    ],
    "scripts": [
     "tests/test_edf5_campaign_lifecycle.py",
-    "tools/terrain_check.py"
+    "tools/terrain_check.py",
+    "tools/test_installer_incremental.py"
    ]
   },
   "edf5_campaign_lifecycle_1": {
@@ -2989,7 +2990,8 @@
    ],
    "scripts": [
     "tests/test_edf5_campaign_lifecycle.py",
-    "tools/terrain_check.py"
+    "tools/terrain_check.py",
+    "tools/test_installer_incremental.py"
    ]
   },
   "edf5_campaign_lifecycle_2": {
@@ -3019,7 +3021,8 @@
    ],
    "scripts": [
     "tests/test_edf5_campaign_lifecycle.py",
-    "tools/terrain_check.py"
+    "tools/terrain_check.py",
+    "tools/test_installer_incremental.py"
    ]
   },
   "edf5_campaign_lifecycle_3": {
@@ -3049,7 +3052,8 @@
    ],
    "scripts": [
     "tests/test_edf5_campaign_lifecycle.py",
-    "tools/terrain_check.py"
+    "tools/terrain_check.py",
+    "tools/test_installer_incremental.py"
    ]
   },
   "edf5_campaign_native": {

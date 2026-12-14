@@ -245,6 +245,15 @@ class Cells:
         return np.sort(self.order[at])
 
 
+def _into_frame(rows: np.ndarray, basis: np.ndarray) -> np.ndarray:
+    """Row vectors times a 3x3 basis. Keep the reduction out of CPU-specific BLAS kernels.
+
+    A rotation relative to itself cancels nearly to zero off the diagonal. Fused products
+    leave different residuals there even after conversion to float32.
+    """
+    return np.einsum('...i,ij->...j', rows, basis, optimize=False)
+
+
 def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.ndarray, r_p: np.ndarray,
                    pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray, skip: int,
                    cells: 'Cells | None' = None) -> list[np.ndarray]:
@@ -254,8 +263,8 @@ def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.
     at once (a chunk of them at a time), the ones whose box is outside first dropped. With `cells` (a big body), one
     placement at a time, only the triangles of its groups that reach the rectangle: the same triangles kept, the same
     bytes, in the same order."""
-    m = rots.transpose(0, 2, 1) @ r_p
-    shift = (poss - pos_p) @ r_p
+    m = _into_frame(rots.transpose(0, 2, 1), r_p)
+    shift = _into_frame(poss - pos_p, r_p)
     c = np.einsum('ec,mcd->med', box, m) + shift[:, None, :]
     lo_, hi_ = c.min(1), c.max(1)
     ok = (hi_[:, 0] >= glo[0]) & (lo_[:, 0] <= ghi[0]) & (hi_[:, 2] >= glo[1]) & (lo_[:, 2] <= ghi[1])
@@ -372,15 +381,15 @@ class Scene:
         if no_rocks:
             drop = drop | self.removable
         for r_p, pos_p, q in places:
-            lc = (self.pc - pos_p) @ r_p
+            lc = _into_frame(self.pc - pos_p, r_p)
             rs = self.pr
             ok = ((lc[:, 0] + rs >= glo[0] - NEAR_PAD) & (lc[:, 0] - rs <= ghi[0] + NEAR_PAD)
                   & (lc[:, 2] + rs >= glo[1] - NEAR_PAD) & (lc[:, 2] - rs <= ghi[1] + NEAR_PAD) & ~drop
                   & ~(mine & (self.pq == q)))
             sel = np.flatnonzero(ok)
             pk.append(self.pk[sel])
-            pm.append(self.prot[sel].transpose(0, 2, 1) @ r_p)
-            ps.append((self.ppos[sel] - pos_p) @ r_p)
+            pm.append(_into_frame(self.prot[sel].transpose(0, 2, 1), r_p))
+            ps.append(_into_frame(self.ppos[sel] - pos_p, r_p))
         k = np.ascontiguousarray(np.concatenate(pk), dtype=np.int64)
         if not len(k):
             return np.zeros((0, 3, 3))
