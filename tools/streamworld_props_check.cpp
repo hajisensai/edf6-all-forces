@@ -86,7 +86,7 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     b.resize(size);
     return b;
 }
-struct TProp { std::uint64_t id; double x,dy,z; float yaw; std::uint16_t tpl; float scale=1.0f; std::uint32_t far=0; };
+struct TProp { std::uint64_t id; double x,dy,z; float yaw; std::uint16_t tpl; float scale=1.0f; std::uint32_t group=0; };
 struct TFar { double x,dy,z; float yaw; std::uint16_t tpl; std::uint32_t members; };
 std::vector<unsigned char> TableBytes(const std::vector<TTemplate>& ts,std::vector<TProp> props,const std::vector<TFar>& fars={}) {
     std::vector<unsigned char> section;
@@ -111,7 +111,7 @@ std::vector<unsigned char> TableBytes(const std::vector<TTemplate>& ts,std::vect
     for(const auto& bk:buckets){PutV(b,bk.first.x);PutV(b,bk.first.z);PutV(b,first);PutV(b,bk.second);first+=bk.second;}
     for(const TProp& p:props) {
         PutV(b,p.id);PutV(b,p.x);PutV(b,p.dy);PutV(b,p.z);PutV(b,p.yaw);PutV(b,p.scale);PutV(b,p.tpl);
-        PutV<std::uint16_t>(b,0);PutV<std::uint32_t>(b,p.far);
+        PutV<std::uint16_t>(b,0);PutV<std::uint32_t>(b,p.group);
     }
     for(const TFar& f:fars) {
         PutV(b,f.x);PutV(b,f.dy);PutV(b,f.z);PutV(b,f.yaw);PutV(b,f.tpl);PutV<std::uint16_t>(b,0);PutV(b,f.members);
@@ -243,8 +243,8 @@ std::vector<TTemplate> FarSample() {
 }
 std::vector<TProp> FarProps() {
     std::vector<TProp> ps=SampleProps();
-    ps[0].far=1;ps[1].far=1;   // ids 5 and 2, block (0, 0)
-    ps[4].far=3;               // id 3, block (1, -1)
+    ps[0].group=1;ps[1].group=1;   // ids 5 and 2, block (0, 0)
+    ps[4].group=3;               // id 3, block (1, -1)
     return ps;                 // ids 9 and 7: no far group
 }
 std::vector<TFar> Fars() { return {{150.0,0.0,200.0,0.0f,2,2},{900.0,0.0,900.0,0.0f,2,0},{1600.0,0.0,-500.0,0.5f,2,1}}; }
@@ -253,14 +253,14 @@ void FarChecks() {
     std::vector<TFar> fs=Fars();
     fs[1].members=1;
     std::vector<TProp> ps=FarProps();
-    ps[3].far=2;   // id 7 at (1500, -20): block (1, -1), not group 2's (0, 0)
+    ps[3].group=2;   // id 7 at (1500, -20): block (1, -1), not group 2's (0, 0)
     Check(!Parses(TableBytes(FarSample(),ps,fs)),"refused: a far group's member in another block");
     ps=FarProps();
     fs=Fars();
     const char* why=nullptr;
     Check(!Parses(TableBytes(FarSample(),ps,fs),&why),"refused: a far group with no members");
     fs.erase(fs.begin()+1);
-    ps[4].far=2;
+    ps[4].group=2;
     sp::Table t;
     why=nullptr;
     Check(t.Parse(TableBytes(FarSample(),ps,fs),&why),"two far groups parse");
@@ -269,7 +269,7 @@ void FarChecks() {
     Check(t.Fars()==2 && f00.first==0 && f00.count==1 && f1m1.first==1 && f1m1.count==1 && t.FarsOf({5,5}).count==0,
           "the far groups by block");
     const sp::Bucket b00=t.Find({0,0});
-    Check(t.PropAt(b00.first).far==1 && t.PropAt(b00.first+1).far==1 && t.FarAt(1).members==1 && t.FarAt(1).yaw==0.5f,
+    Check(t.PropAt(b00.first).group==1 && t.PropAt(b00.first+1).group==1 && t.FarAt(1).members==1 && t.FarAt(1).yaw==0.5f,
           "the members' far numbers and the group's fields read back");
     auto refused=[&](auto&& edit,const char* what) {
         std::vector<TTemplate> ts2=FarSample();
@@ -279,7 +279,7 @@ void FarChecks() {
         Check(!Parses(TableBytes(ts2,ps2,fs2)),what);
     };
     refused([](auto&,auto&,auto& f){f[0].members=3;},"refused: a member count not the props naming the group");
-    refused([](auto&,auto& p,auto&){p[0].far=3;},"refused: a prop naming a far group past the table");
+    refused([](auto&,auto& p,auto&){p[0].group=3;},"refused: a prop naming a far group past the table");
     refused([](auto&,auto&,auto& f){std::swap(f[0],f[1]);},"refused: far groups not by block");
     refused([](auto& t,auto&,auto&){t[2].hull={0,0,0, 1,0,0, 0,0,1};},"refused: a far template with a hull");
     refused([](auto& t,auto&,auto&){t[2].parts[0].names[0]="far_0.hkt";},"refused: a far template with collision");
@@ -313,7 +313,7 @@ void TierChecks() {
     Check(std::fabs(pb[0]-95.0)<1e-4 && std::fabs(pb[2]-105.0)<1e-4 && std::fabs(pb[1]-95.0)<1e-4 && std::fabs(pb[3]-105.0)<1e-4,
           "a prop's box: its 10 m hull about its position");
     // Handing over (hasFar, near, marked, singlesIn, farIn).
-    auto show=[](bool f,bool n,bool m,bool si,bool fi){const sp::Show s=sp::UnitShow(f,n,m,si,fi);return (s.singles ? 1 : 0)|(s.far ? 2 : 0);};
+    auto show=[](bool f,bool n,bool m,bool si,bool fi){const sp::Show s=sp::UnitShow(f,n,m,si,fi);return (s.singles ? 1 : 0)|(s.farModel ? 2 : 0);};
     Check(show(true,false,false,false,true)==2,"far and clean: the far model only");
     Check(show(true,true,false,false,true)==3,"coming near: the far model stays until the singles are in");
     Check(show(true,true,false,true,true)==1,"near and the singles in: the far model goes");
@@ -523,7 +523,7 @@ int FileMode(const char* path) {
     for(std::size_t i=0;i<t.Fars();++i) {
         const sp::Far& g=t.FarAt(i);
         std::printf("far %zu %d %d %s %u",i,g.key.x,g.key.z,t.Template(g.tpl).Name(),g.members);
-        for(std::size_t k=0;k<t.Props();++k)if(t.PropAt(k).far==i+1)std::printf(" %llu",static_cast<unsigned long long>(t.PropAt(k).id));
+        for(std::size_t k=0;k<t.Props();++k)if(t.PropAt(k).group==i+1)std::printf(" %llu",static_cast<unsigned long long>(t.PropAt(k).id));
         std::printf("\n");
     }
     return 0;

@@ -13,6 +13,12 @@ same two things.
              shuffled with SEED, the first COUNT taken; each cell's district is its sector round the area's centre, its
              template one of that district's; a jitter of JITTER m and a yaw; dy 0 (on the base ground); ids 1..COUNT in
              cell order.
+  far groups the props (all but every FAR_LONE-th id: those stand near only) grouped by cells of a third of a block
+             (FAR_CELL m: a cell never straddles two blocks), one far group a cell at its members' centroid (dy 0, yaw
+             0); each district one far template `far_<d>` (docs/streamworld-props.md §8.1): its first template's root
+             part with only its model named (the LOD1 when it has one), no entry names, no hull, no collision; a group's
+             template its first member's district's. The stand-in for the real merged street-block model: it runs the
+             tiers' chain (lease, build, attach, hand over) on names the district's pack already answers.
   hulls      each template's AI obstacle (docs/streamworld-props.md §5): an upright box round the readable extents of its
              `_gr` and its parts' models (a part's model at its offset, the root part's at the origin), from the base to
              the highest top (at least STOREY over the highest part's offset); no readable model: no hull (the
@@ -67,6 +73,8 @@ STOREY = 3.5
 JITTER = 20.0
 AREA = (-2048.0, -2648.0, 2048.0, 1448.0)       # x0, z0, x1, z1 (world m): 4 x 4 km round the runway and spawn
 # The test range's level areas (src/streamworld_logic.h kLevelAreas) grown by their feather and a margin.
+FAR_CELL = swp.BLOCK / 3
+FAR_LONE = 4
 CLEAR = ((-440.0 - 300, -1400.0 - 300, 440.0 + 300, -1160.0 + 300), (-340.0 - 220, 110.0 - 220, -160.0 + 220, 315.0 + 220))
 
 
@@ -205,6 +213,42 @@ def scatter(ds: list[list[int]], count: int = COUNT, seed: int = SEED) -> list[s
     return props
 
 
+def far_template(t: swp.Template, d: int) -> swp.Template:
+    """District d's far template from its first template t: the root part with only its model (the LOD1 if any)."""
+    root = t.parts[0]
+    names = [''] * 6
+    names[swp.P_MDB] = root.names[swp.P_LOD1] or root.names[swp.P_MDB]
+    part = swp.Part(**{**root.__dict__, 'names': tuple(names)})
+    return swp.Template(**{**t.__dict__, 'name': f'far_{d}', 'entry_names': ('', '', ''), 'hull': (), 'parts': (part,)})
+
+
+def _cell(v: float) -> tuple[int, int]:
+    """The block and the third of it a coordinate is in (by the block first: a cell is in one block)."""
+    b = math.floor(v / swp.BLOCK)
+    return b, min(2, math.floor((v - b * swp.BLOCK) / FAR_CELL))
+
+
+def far_groups(ds: list[list[int]], props: list[swp.Prop], far_of: list[int]) -> tuple[list[swp.Prop], list[swp.Far]]:
+    """The props with their far group set and the groups: a group per FAR_CELL cell of the props not lone, the template
+    `far_of[district]` of its first member."""
+    district = {i: d for d, members in enumerate(ds) for i in members}
+    cells: dict[tuple, list[int]] = {}
+    for i, p in enumerate(props):
+        if p.id % FAR_LONE:
+            cells.setdefault(tuple(_cell(v) for v in (p.x, p.z)), []).append(i)
+    out = list(props)
+    fars = []
+    for _, members in sorted(cells.items()):
+        k = len(fars)
+        n = len(members)
+        fars.append(swp.Far(x=round(sum(props[i].x for i in members) / n, 3), dy=0.0,
+                            z=round(sum(props[i].z for i in members) / n, 3), yaw=0.0,
+                            template=far_of[district[props[members[0]].template]]))
+        for i in members:
+            out[i] = swp.Prop(**{**props[i].__dict__, 'far': k})
+    return out, fars
+
+
 def build(game: str, count: int = COUNT, seed: int = SEED) -> dict[str, bytes]:
     ts = templates(game)
     ds = districts(ts)
@@ -217,7 +261,12 @@ def build(game: str, count: int = COUNT, seed: int = SEED) -> dict[str, bytes]:
         for i in members:
             ts[i] = swp.Template(**{**ts[i].__dict__, 'hull': hull(ts[i], extent)})
         files.update(cut)
-    files[PROPS_FILE] = swp.write(ts, scatter(ds, count, seed))
+    far_of = []
+    for d, members in enumerate(ds):
+        far_of.append(len(ts))
+        ts.append(far_template(ts[members[0]], d))
+    props, fars = far_groups(ds, scatter(ds, count, seed), far_of)
+    files[PROPS_FILE] = swp.write(ts, props, fars)
     return files
 
 
@@ -244,10 +293,10 @@ def summary(files: dict[str, bytes]) -> list[str]:
     table = swp.read(files[PROPS_FILE])
     sizes = sorted((fn, len(b)) for fn, b in files.items())
     lines = [f'{PROPS_FILE}: {len(table.templates)} templates, {len(table.buckets)} blocks, '
-             f'{sum(len(v) for v in table.buckets.values())} props, {len(files[PROPS_FILE])} bytes']
+             f'{sum(len(v) for v in table.buckets.values())} props, {len(table.fars)} far groups, {len(files[PROPS_FILE])} bytes']
     lines += [f'  template {t.name}: hull ' + (f'x {t.hull[0][0]:.1f}..{t.hull[2][0]:.1f} z {t.hull[0][2]:.1f}..'
               f'{t.hull[2][2]:.1f} top {t.hull[4][1]:.1f}' if t.hull else 'none') for t in table.templates]
-    lines += [f'  block {k}: {len(v)} props' for k, v in sorted(table.buckets.items())]
+    lines += [f'  block {k}: {len(v)} props, {sum(1 for p in v if p.far != -1)} in far groups' for k, v in sorted(table.buckets.items())]
     lines += [f'{fn}: {n} bytes' for fn, n in sizes if fn != PROPS_FILE]
     return lines
 

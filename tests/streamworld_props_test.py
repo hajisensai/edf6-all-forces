@@ -204,6 +204,25 @@ check(all(not (x0 + gen.JITTER < p.x < x1 - gen.JITTER and z0 + gen.JITTER < p.z
 check(min(math.hypot(a.x - b.x, a.z - b.z) for i, a in enumerate(props) for b in props[i + 1:]) >= gen.CELL - 2 * gen.JITTER - 1e-6,
       'props at least a cell less the jitter apart')
 check(swp.problems(swp.write(fake, props)) == [], 'the scatter writes a valid table')
+gts = list(fake)
+far_of = []
+for d_, members_ in enumerate(ds):
+    far_of.append(len(gts))
+    gts.append(gen.far_template(fake[members_[0]], d_))
+gps, gfs = gen.far_groups(ds, props, far_of)
+check(all(t.hull == () and t.entry_names == ('', '', '') and len(t.parts) == 1 and len(swp.resources(t)['mb']) == 1
+          and swp.resources(t)['hkt'] == [] for t in gts[len(fake):]), 'a district\'s far template: one model, nothing else')
+check(swp.resources(gts[len(fake)])['mb'][0] in swp.resources(fake[ds[0][0]])['mb'], 'its model one its district already asks for')
+check(all((p.far == -1) == (p.id % gen.FAR_LONE == 0) for p in gps), 'every FAR_LONE-th prop lone, the rest grouped')
+check(all(swp.block_of(gfs[p.far].x, gfs[p.far].z) == swp.block_of(p.x, p.z) for p in gps if p.far != -1),
+      'a group in its members\' block')
+check(max(math.hypot(a.x - b.x, a.z - b.z) for a in gps for b in gps if a.far == b.far != -1) <= gen.FAR_CELL * math.sqrt(2),
+      'a group within one cell')
+gdata = swp.write(gts, gps, gfs)
+check(swp.problems(gdata) == [] and len(swp.read(gdata).fars) == len(gfs) > 0, 'the generator\'s far table is valid')
+if CHECKER:
+    rc, out = cpp(gdata)
+    check(rc == 0 and out == expected_lines(gdata), 'C++ reads the generator\'s far table the same')
 check(gen._stems(TEMPLATES[0]) == ['tw_gr', 'tw_main', 'tw_main_lod', 'tw_top', 'tw_top_lod'] and
       gen._collided(TEMPLATES[0]) == {'tw_gr', 'tw_main', 'tw_top'}, 'cut stems: LODs bodiless, the _gr its own')
 check(map_pack_index.fold('ktg_yy_TVTower.mdb') == 'ktg_yy_tvtower.mdb' and
@@ -274,9 +293,16 @@ else:
     check(all(t.sgo[:4] == b'SGO\0' and t.entry_names[0] for t in real), 'each has its SGO and a _gr ground')
     rdata = swp.write(real, gen.scatter(gen.districts(real), 120, 1))
     check(swp.read(rdata).templates == tuple(real), 'the stock templates read back equal')
+    rds = gen.districts(real)
+    rts = list(real) + [gen.far_template(real[m[0]], d_) for d_, m in enumerate(rds)]
+    rps, rfs = gen.far_groups(rds, gen.scatter(rds, 120, 1), list(range(len(real), len(rts))))
+    rfdata = swp.write(rts, rps, rfs)
+    check(swp.problems(rfdata) == [], 'the stock far templates (a root part\'s model alone) make a valid table')
     if CHECKER:
         rc, out = cpp(rdata)
         check(rc == 0 and out == expected_lines(rdata), 'C++ reads them and builds every template\'s fragment')
+        rc, out = cpp(rfdata)
+        check(rc == 0 and out == expected_lines(rfdata), 'C++ reads the stock far groups and builds their fragments')
 
 print(f'streamworld_props: {checks} checks, {len(failures)} failed')
 sys.exit(1 if failures else 0)

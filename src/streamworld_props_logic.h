@@ -93,7 +93,7 @@ struct Prop {
     double x=0,dy=0,z=0;
     float yaw=0.0f,scale=1.0f;
     std::uint16_t tpl=0;
-    std::uint32_t far=0;              // its far group + 1 (0: none, seen near only)
+    std::uint32_t group=0;              // its far group + 1 (0: none, seen near only)
 };
 struct Bucket { sw::BlockKey key; std::uint32_t first=0,count=0; };
 // A far group (docs/streamworld-props.md §8): one merged low model standing in for its members (the props naming it)
@@ -274,12 +274,12 @@ private:
                 use[tpl]|=1;
                 if(Get<std::uint16_t>(p+42))return "a prop's flags are not 0";
                 if(!(sw::BlockOf(x,z)==key))return "a prop is not in its bucket's block";
-                const std::uint32_t far=Get<std::uint32_t>(p+44);
-                if(far>nf)return "a prop's far group is not in the table";
-                if(far) {
-                    if(members[far-1] && !(memberBlock[far-1]==key))return "a far group's members are in two blocks";
-                    memberBlock[far-1]=key;
-                    ++members[far-1];
+                const std::uint32_t grp=Get<std::uint32_t>(p+44);
+                if(grp>nf)return "a prop's far group is not in the table";
+                if(grp) {
+                    if(members[grp-1] && !(memberBlock[grp-1]==key))return "a far group's members are in two blocks";
+                    memberBlock[grp-1]=key;
+                    ++members[grp-1];
                 }
             }
             expect=first+count;
@@ -327,7 +327,7 @@ private:
             const unsigned char* const p=props+std::size_t{i}*kPropBytes;
             Prop r;
             r.id=Get<std::uint64_t>(p);r.x=Get<double>(p+8);r.dy=Get<double>(p+16);r.z=Get<double>(p+24);
-            r.yaw=Get<float>(p+32);r.scale=Get<float>(p+36);r.tpl=Get<std::uint16_t>(p+40);r.far=Get<std::uint32_t>(p+44);
+            r.yaw=Get<float>(p+32);r.scale=Get<float>(p+36);r.tpl=Get<std::uint16_t>(p+40);r.group=Get<std::uint32_t>(p+44);
             props_.push_back(r);
         }
         const std::uint32_t nf=Get<std::uint32_t>(b+24);
@@ -712,7 +712,7 @@ inline void PrefetchBlocks(double px,double pz,double vx,double vz,const LeadPar
 // single props (collision, destruction, the AI's obstacle); otherwise its far group's low model, unless a member is
 // destroyed or broken (then the singles stay, in their state); a prop with no far group is not there at all. A unit
 // leaves near only past `near` + `leave` m (no flicker at the edge).
-struct NearParams { double near=500.0,leave=150.0,leadS=4.0,mostSpeed=400.0; };
+struct NearParams { double radius=500.0,leave=150.0,leadS=4.0,mostSpeed=400.0; };
 inline void LeadPoint(double px,double pz,double vx,double vz,const NearParams& np,double& ax,double& az) noexcept {
     double speed=std::sqrt(vx*vx+vz*vz);
     if(!std::isfinite(speed)){ax=px;az=pz;return;}
@@ -768,19 +768,19 @@ inline void Grow(double box[4],const double other[4]) noexcept {
     box[0]=(std::min)(box[0],other[0]);box[1]=(std::min)(box[1],other[1]);
     box[2]=(std::max)(box[2],other[2]);box[3]=(std::max)(box[3],other[3]);
 }
-inline bool NearNow(bool was,double d,const NearParams& np) noexcept { return was ? d<=np.near+np.leave : d<=np.near; }
+inline bool NearNow(bool was,double d,const NearParams& np) noexcept { return was ? d<=np.radius+np.leave : d<=np.radius; }
 // A member's state that the far model cannot show: destroyed, or a part broken off.
 inline bool Marked(const State& s) noexcept { return s.destroyed || s.broken; }
 // What a unit shows (placed, or being placed): singles its members as props, far its far group's model. Handing over
 // (near to far or back) the outgoing side stays until the incoming one is in: `singlesIn` every member that can be
 // built placed, `farIn` the far model placed.
-struct Show { bool singles=false,far=false; };
+struct Show { bool singles=false,farModel=false; };
 inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool farIn) noexcept {
     Show s;
     const bool wantSingles=isNear || (hasFar && marked);
     const bool wantFar=hasFar && !wantSingles;
     s.singles=wantSingles || (wantFar && !farIn);
-    s.far=wantFar || (hasFar && farIn && !singlesIn);
+    s.farModel=wantFar || (hasFar && farIn && !singlesIn);
     return s;
 }
 }  // namespace crew::swprops

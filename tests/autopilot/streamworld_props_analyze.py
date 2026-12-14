@@ -3,12 +3,19 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
 (src/streamworld_props.cpp) logs SWPROP, its probe (`probe swprops`) SWPTEST. Passes when:
 
   - run        SWRUN done, no CRASH, a props table read, the probe armed with every asked destroy (at least one);
-  - pop-in     every `SWPROP ready` within MOST_READY_MS of its publish, nothing failed, placed + skipped = props;
+  - pop-in     every `SWPROP ready` (each item its block wants in: the near singles, the far models) within
+               MOST_READY_MS of its publish, nothing failed;
+  - near       each SWPTEST near window after the first with missing_frames=0: no frame with a buildable single within
+               the near radius of the player not standing (the lead segment's prefetch, scaled with the speed, had it
+               in before the player got there); the fastest speed is printed;
+  - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
+               member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
   - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS;
   - teardown   every `SWPROP gone` with own_bodies=0 (the props' bodies all left the world);
-  - obstacles  every block torn down from live released what its ready registered, less the ones its destroyed props
-               let go (SWPROP obstacle gone); each SWPTEST obstacles row (after the first) with in_world >= LEAST_IN_WORLD of
-               held (the AI worlds took them: their own reference beside ours); some registered at all;
+  - obstacles  every SWPROP summary with obstacles_in - obstacles_out = obstacles_live (each one registered let go
+               exactly once, the held ones counted), some registered (the last obstacles_in > 0); each SWPTEST obstacles
+               row (after the first) with in_world >= LEAST_IN_WORLD of held (the AI worlds took them: their own
+               reference beside ours);
   - destroyed  each SWPTEST destroyed id: its destroyed event posted (SWPROP state kind=3), and a later replay (its block
                recycled and laid again) built destroyed: flag=1 (slot 15 refuses it: no collapse played again), and with a
                `_gr` its ground drawn (render != 0), without one nothing built (none=1);
@@ -78,10 +85,25 @@ def analyze(rows: list[str]) -> dict:
         if p.get('ms', 0.0) > MOST_READY_MS:
             why.append(f'block {p.get("block")} ready {p.get("ms")} ms after its publish > {MOST_READY_MS:.0f}')
         if p.get('failed', 0):
-            why.append(f'block {p.get("block")}: {p.get("failed")} props failed to place')
-        if p.get('placed', 0) + p.get('skipped', 0) != p.get('props', -1):
-            why.append(f'block {p.get("block")}: placed {p.get("placed")} + skipped {p.get("skipped")} != props {p.get("props")}')
+            why.append(f'block {p.get("block")}: {p.get("failed")} items failed to place')
     notes.append(f'{len(ready)} blocks made ready, the worst {worst:.0f} ms after its publish')
+
+    # --- near ---
+    near = _rows(rows, 'SWPTEST near')
+    if len(near) < 2:
+        why.append('fewer than 2 SWPTEST near windows')
+    for n in near[1:]:
+        if n.get('missing_frames', 0):
+            why.append(f'{n.get("missing_frames")} of {n.get("frames")} frames with up to {n.get("missing_max")} buildable singles '
+                       f'within {n.get("r")} m not standing (speed up to {n.get("speed_max")} m/s)')
+    if near:
+        notes.append(f'near radius {near[-1].get("r")} m, the fastest {max(n.get("speed_max", 0.0) for n in near):.0f} m/s')
+
+    # --- far ---
+    far_in = [(i, p) for i, r in indexed for p in [parse(r, 'SWPROP far in')] if p]
+    if tables and tables[-1].get('fars') and not far_in:
+        why.append(f'{tables[-1].get("fars")} far groups in the table, no far model attached (SWPROP far in)')
+    notes.append(f'{len(far_in)} far models attached')
 
     # --- frames ---
     frames = _rows(rows, 'SWPTEST frames')
@@ -101,25 +123,13 @@ def analyze(rows: list[str]) -> dict:
     notes.append(f'{len(gone)} blocks torn down')
 
     # --- obstacles ---
-    registered = sum(p.get('obstacles', 0) for _, p in ready)
+    summaries = _rows(rows, 'SWPROP summary')
+    for m in summaries:
+        if m.get('obstacles_in', 0) - m.get('obstacles_out', 0) != m.get('obstacles_live', 0):
+            why.append(f'obstacles in {m.get("obstacles_in")} - out {m.get("obstacles_out")} != held {m.get("obstacles_live")}')
+    registered = summaries[-1].get('obstacles_in', 0) if summaries else 0
     if registered <= 0:
-        why.append('no obstacle registered (SWPROP ready obstacles=)')
-    since: dict[str, tuple[int, int]] = {}      # block -> (its last ready's obstacles, those let go destroyed since)
-    for i, r in indexed:
-        p = parse(r, 'SWPROP ready')
-        if p:
-            since[p['block']] = (p.get('obstacles', 0), 0)
-            continue
-        p = parse(r, 'SWPROP obstacle gone')
-        if p and p.get('block') in since:
-            n, d = since[p['block']]
-            since[p['block']] = (n, d + 1)
-            continue
-        p = parse(r, 'SWPROP teardown')
-        if p and p.get('from') == 'live' and p.get('block') in since:
-            n, d = since.pop(p['block'])
-            if p.get('obstacles_released', 0) + d != n:
-                why.append(f'block {p.get("block")}: released {p.get("obstacles_released")} + destroyed {d} != registered {n}')
+        why.append('no obstacle registered (SWPROP summary obstacles_in=)')
     seen = _rows(rows, 'SWPTEST obstacles')
     for o in seen[1:]:
         if o.get('held', 0) and o.get('in_world', 0) < LEAST_IN_WORLD * o['held']:
@@ -127,13 +137,17 @@ def analyze(rows: list[str]) -> dict:
     notes.append(f'{registered} obstacles registered')
 
     # --- destroyed / broken replays ---
-    events = _rows(rows, 'SWPROP state')
     for i, r in indexed:
         d = parse(r, 'SWPTEST destroyed')
         if d:
             pid = d.get('id')
-            if not any(e.get('id') == pid and e.get('kind') == 3 for e in events):
+            posted = [j for j, rr in indexed[i + 1:] for e in [parse(rr, 'SWPROP state')] if e and e.get('id') == pid and e.get('kind') == 3]
+            if not posted:
                 why.append(f'destroyed id {pid}: no destroyed event posted')
+            elif d.get('group', -1) >= 0:
+                g = d['group']
+                if any(j > posted[0] and p.get('group') == g for j, p in far_in):
+                    why.append(f'destroyed id {pid}: its group {g}\'s far model attached again after the event (a whole block shown)')
             later = [p for _, rr in indexed[i + 1:] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]
             if not later:
                 why.append(f'destroyed id {pid}: never built again (its block not recycled and laid again)')
@@ -174,7 +188,6 @@ def analyze(rows: list[str]) -> dict:
         notes.append(f'memory: median {med:+.2f} MB a lap over {len(deltas)} laps, the largest step {step:+.1f} MB')
 
     # --- stuck ---
-    summaries = _rows(rows, 'SWPROP summary')
     if not summaries:
         why.append('no SWPROP summary')
     elif summaries[-1].get('stuck', 0) != 0:

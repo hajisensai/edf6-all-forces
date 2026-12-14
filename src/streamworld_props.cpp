@@ -1,21 +1,19 @@
-// The streamed world's site props at run time (streamworld_props.h; docs/streamworld-props.md §3, §4).
+// The streamed world's site props at run time (streamworld_props.h; docs/streamworld-props.md §3, §4, §8).
 //
-// Per block of the table (a bucket), one record through these stages:
+// Per block of the table (a bucket), one record:
 //   kLeasing   the block is near (PrefetchBlocks) or published: its templates' names asked of the extra packs
 //              (mappacks::Ensure, the packs opened on map_packs' worker);
-//   kBuilding  the lease ready, every name found (mappacks::Missing, the hits held until the Preloads are built): one
-//              worker (the Havok router up) lays each prop's fragment out and makes its Preload (0x111020);
-//   kBuilt     waiting for the block to be published;
-//   kAttach    published: a few props a frame (ini StreamWorldPropsPerFrame / StreamWorldPropsFrameUs) made and attached
-//              (map_spawn.h Spawn), then `SWPROP ready` with the ms from the publish;
-//   kLive      watched: a prop's destroyed flag / hp read every kWatchMs, a change posted as a block state event (the
-//              host's, or offline);
-//   kTearing   the block parked (or out of reach before it was ever published): the objects deleted, waited for to
-//              expire, their entries erased, the Preloads and fragments let go, the lease released; then the record goes
-//              (a block published again meanwhile starts a new one).
-// A prop is built from its state (streamworld_props_logic.h BuildFor): destroyed with its `_gr` ground only (+0x188 /
+//   kActive    the lease ready: its items (a single per prop, a far model per far group) shown by tier (§8:
+//              streamworld_props_logic.h UnitShow), each on its own: laid out and its Preload built on the worker
+//              (the nearest first, a batch at a time), attached once the block is published (the nearest first, within
+//              ini StreamWorldPropsFrameUs a frame), taken down when its unit no longer shows it (Delete, its object
+//              waited for to expire, its entry, Preload and fragment let go); the placed singles watched (destroyed / hp
+//              / parts read every kWatchMs, a change posted as a block state event, the host's or offline);
+//   kTearing   the block parked (or out of reach before it was ever published): every item taken down; then the record
+//              goes (a block published again meanwhile starts a new one).
+// A single is built from its state (streamworld_props_logic.h BuildFor): destroyed with its `_gr` ground only (+0x188 /
 // +0x19C written: the stock end state without the collapse), destroyed without one not at all, damaged without the
-// parts broken off and its hp written. A prop destroyed while live goes through the stock destruction (its collapse,
+// parts broken off and its hp written. A prop destroyed while placed goes through the stock destruction (its collapse,
 // debris, sound); only its end state is recorded.
 #include "streamworld_props.h"
 #include "streamworld_props_logic.h"
@@ -52,49 +50,59 @@ namespace sw=streamworld;
 namespace ms=mapspawn;
 
 constexpr std::uint32_t kSlotBase=0x100;          // past the probe's slots (streamworld_objects.cpp: < 16)
-constexpr std::uint32_t kMostLive=1u<<14;          // props out at once (a block ring of the table's densest: far under)
+constexpr std::uint32_t kMostLive=1u<<14;          // items laid out at once (slots: map records past the stock's)
 constexpr ULONGLONG kWatchMs=500,kExpireMs=15000,kLeaseMs=60000,kWorkerMs=60000,kSummaryMs=10000;
 constexpr float kHpStep=0.05f;                     // an hp event per 5 % of the def's durability lost
 constexpr double kDropMargin=512.0;                // m past the prefetch reach before an unpublished block's record goes
 constexpr std::size_t kMostTableBytes=std::size_t{256}<<20;
+constexpr std::size_t kJobMost=32;                 // items a worker batch builds at most (the nearest first)
+constexpr double kFarAway=1.0e30;
 
-struct Prop {
-    std::uint32_t index=0;            // into the table's props
+enum class Stage : std::uint8_t { kLeasing,kActive,kTearing,kFailed };
+const char* StageName(Stage s) noexcept {
+    switch(s) {
+    case Stage::kLeasing: return "leasing";
+    case Stage::kActive: return "live";
+    case Stage::kTearing: return "tearing";
+    case Stage::kFailed: return "failed";
+    }
+    return "?";
+}
+// An item's life: idle (nothing laid out) -> queued (laid out, in the worker's batch) -> ready (its Preload built) ->
+// placed (its object attached) -> going (Delete asked, waited for to expire) -> idle. failed: not tried again while the
+// block lives; stuck: its object would not expire (kept, never freed).
+enum class St : std::uint8_t { kIdle,kQueued,kReady,kPlaced,kGoing,kFailed,kStuck };
+
+struct Item {
+    std::uint32_t index=0;            // the table's prop (a single) or far group (a far model)
+    std::uint32_t unit=0;             // its unit in the block
+    bool isFar=false;
+    St st=St::kIdle;
+    bool none=false;                  // a single whose state builds nothing (destroyed, no `_gr`): never placed so
+    bool want=false;                  // this frame's
+    double dist=kFarAway;             // its unit's to the lead segment (the build / attach order)
     std::uint32_t slot=0;             // 0: none (kSlotBase + k)
     unsigned char* frag=nullptr;      // the fragment, then the cinfo after it
     std::size_t fragBytes=0;
     sp::Layout layout;
     sp::Build build;
     float pos[3]{};
+    double laid[3]{};                 // the origin the fragment was laid out under
     ms::Shared preload{};
     ms::Shared object{};
     unsigned char* node=nullptr;
-    aiobstacle::Handle obstacle;      // the hull in the stock AI's worlds while the prop stands
-    float box[4]{};                   // its footprint, game x0 z0 x1 z1 (navchanges): set when placed
+    aiobstacle::Handle obstacle;      // a single's hull in the stock AI's worlds while it stands
+    float box[4]{};                   // a single's footprint, game x0 z0 x1 z1 (navchanges): set when placed
     double buildUs=0.0;
-    bool placed=false,skipped=false;
+    ULONGLONG goneAt=0;
 };
-
-enum class Stage : std::uint8_t { kLeasing,kBuilding,kBuilt,kAttach,kLive,kTearing,kFailed };
-const char* StageName(Stage s) noexcept {
-    switch(s) {
-    case Stage::kLeasing: return "leasing";
-    case Stage::kBuilding: return "building";
-    case Stage::kBuilt: return "built";
-    case Stage::kAttach: return "attach";
-    case Stage::kLive: return "live";
-    case Stage::kTearing: return "tearing";
-    case Stage::kFailed: return "failed";
-    }
-    return "?";
-}
-
-struct Block;
-struct Job {
-    Block* block=nullptr;
-    ms::Map map;
-    std::atomic<bool> done{false};
-    bool router=false;
+// A far group with its members, or a prop with none (§8).
+struct Unit {
+    double box[4]{kFarAway,kFarAway,-kFarAway,-kFarAway};   // the members' footprints, world x0 z0 x1 z1
+    std::int32_t farItem=-1;              // the item of its far model; -1: none
+    std::uint32_t first=0,count=0;    // its singles: Block::members[first, first + count)
+    bool isNear=false,marked=false;
+    double dist=kFarAway,distNow=kFarAway;   // to the lead segment, to the player
 };
 
 struct Block {
@@ -104,15 +112,26 @@ struct Block {
     ULONGLONG since=0;                // GameMs the stage began
     bool published=false,again=false; // again: published again while tearing
     bool prefetched=false;            // the record began before the publish
+    bool readySaid=false;             // `SWPROP ready` logged since the publish
     double pubMs=0.0;                 // NowMs of the publish (the pop-in clock)
-    std::vector<Prop> props;
-    std::vector<mappacks::Ref> held;  // the names' cache hits, held until the Preloads are built
-    std::size_t next=0;               // the attach's / watch's position
+    std::vector<Item> items;          // the singles (bucket order), then the far models (FarsOf order); never resized
+    std::vector<Unit> units;          // the far groups (FarsOf order), then a unit per prop with none
+    std::vector<std::uint32_t> members;
+    int inJob=0;                      // items in the worker's batch (the record stays until 0)
+    std::uint32_t statesSeen=0;       // statesGen the marks were worked out at (0: never)
     ULONGLONG watchAt=0;
-    int placed=0,skipped=0,failedPlace=0;
-    double attachUs=0.0;
+    double attachUs=0.0;              // since the publish, until ready
     long bodiesBefore=-1;
-    double laid[3]{};                 // the origin the fragments were laid out under
+};
+
+struct Job {
+    std::vector<Item*> items;
+    std::vector<Block*> owners;       // each item's block (inJob)
+    std::vector<mappacks::Ref> held;  // the names' cache hits, held until the Preloads are built
+    ms::Map map;
+    std::atomic<bool> done{false};
+    bool router=false;
+    ULONGLONG since=0;
 };
 
 // --- state ---
@@ -128,21 +147,26 @@ std::shared_ptr<sp::Table> table;                  // the open map's (null: no p
 std::wstring mapName;
 std::vector<std::vector<sp::NeedName>> needs;      // per template
 sp::States states;
-bool registered=false;            // the objects channel taken (StreamWorldRegisterState, once)
+std::uint32_t statesGen=1;                         // bumped with every state applied or cleared (the marks redone)
+bool registered=false;                             // the objects channel taken (StreamWorldRegisterState, once)
 bool originKnown=false;
 double origin[3]{};
 std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
 std::vector<std::unique_ptr<Block>> stuck;         // torn down but an object would not expire: kept, never freed
 std::vector<std::uint8_t> slotUsed(kMostLive,0);
+bool slotsOutSaid=false;
 Job job;
 HANDLE worker=nullptr;
 bool workerSlowSaid=false;
 bool refused=false;
 ULONGLONG summaryAt=0;
 struct Motion { bool have=false; double x=0,z=0,vx=0,vz=0; ULONGLONG ms=0; } motion;
-// The summary's counts since the last one.
-int sumReady=0,sumTorn=0,sumEvents=0,sumObstacles=0,sumObstaclesGone=0;
+struct Lead { bool have=false; double x=0,z=0,ax=0,az=0; } lead;   // world; the lead segment's end
+// The summary's counts since the last one; the obstacles' in / out since the map (in - out = the ones held).
+int sumReady=0,sumTorn=0,sumEvents=0,sumAttached=0,sumFarIn=0,sumNearMissFrames=0,sumNearMissMost=0;
 double sumWorstReadyMs=0.0,sumWorstFrameUs=0.0;
+long long obstaclesIn=0,obstaclesOut=0,leakedBodies=0;
+int nearMissing=0;                                 // this frame: buildable singles within `near` of the player not placed
 
 double NowMs() noexcept {
     LARGE_INTEGER c,f;
@@ -219,27 +243,286 @@ void Post(const sp::Prop& p,const sp::StateEvent& e) noexcept {
         static_cast<double>(e.hp),static_cast<unsigned long long>(e.parts),seq);
 }
 
-// --- the blocks ---
-sp::TemplateView TemplateOf(const Prop& p) noexcept { return table->Template(table->PropAt(p.index).tpl); }
+// --- the items ---
+const sp::TemplateView& ItemTemplate(const Item& it) noexcept {
+    return table->Template(it.isFar ? table->FarAt(it.index).tpl : table->PropAt(it.index).tpl);
+}
+void ItemPlace(const Item& it,double& x,double& dy,double& z,float& yaw) noexcept {
+    if(it.isFar){const sp::Far& f=table->FarAt(it.index);x=f.x;dy=f.dy;z=f.z;yaw=f.yaw;return;}
+    const sp::Prop& p=table->PropAt(it.index);
+    x=p.x;dy=p.dy;z=p.z;yaw=p.yaw;
+}
+std::uint64_t ItemId(const Item& it) noexcept { return it.isFar ? 0 : table->PropAt(it.index).id; }
+// Its place in the physics world: its world place under the origin, on the base ground.
+void LocalPos(const Item& it,float pos[3]) noexcept {
+    double x,dy,z;
+    float yaw;
+    ItemPlace(it,x,dy,z,yaw);
+    pos[0]=static_cast<float>(x-origin[0]);
+    pos[1]=static_cast<float>(sw::Ground(x,z)+dy-origin[1]);
+    pos[2]=static_cast<float>(z-origin[2]);
+}
+// What it is built as now: a single from its state, a far model always whole.
+sp::Build BuildNow(const Item& it) {
+    if(it.isFar)return sp::Build{};
+    return sp::BuildFor(ItemTemplate(it),states.Of(table->PropAt(it.index).id));
+}
 
-// The lease of the block's templates' names. False (logged): a pack could not be asked for.
+// The fragment laid out (game thread): its build, its slot, its place.
+enum class Laid : std::uint8_t { kOk,kNoSlot,kBroken };
+Laid LayOut(Item& it,const ms::Map& map) {
+    it.build=BuildNow(it);
+    const sp::TemplateView& t=ItemTemplate(it);
+    it.slot=TakeSlot();
+    if(!it.slot) {
+        if(!slotsOutSaid){slotsOutSaid=true;Log("SWPROP %u items laid out already: no more until some go",kMostLive);}
+        return Laid::kNoSlot;
+    }
+    it.fragBytes=sp::FragmentSize(t)+ms::kCinfoSize;
+    it.frag=static_cast<unsigned char*>(_aligned_malloc(it.fragBytes,16));
+    if(!it.frag){FreeSlot(it.slot);it.slot=0;return Laid::kBroken;}
+    LocalPos(it,it.pos);
+    std::memcpy(it.laid,origin,sizeof it.laid);
+    double x,dy,z;
+    float yaw;
+    ItemPlace(it,x,dy,z,yaw);
+    sp::Place pl;
+    pl.local=map.records+it.slot;
+    std::memcpy(pl.pos,it.pos,sizeof pl.pos);
+    pl.yaw=yaw;
+    pl.omit=it.build.omit;
+    if(!sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,t,pl,it.layout)) {
+        _aligned_free(it.frag);it.frag=nullptr;
+        FreeSlot(it.slot);it.slot=0;
+        Log("SWPROP %s %llu: its fragment could not be laid out",it.isFar ? "far group" : "prop",
+            it.isFar ? static_cast<unsigned long long>(it.index) : static_cast<unsigned long long>(ItemId(it)));
+        return Laid::kBroken;
+    }
+    return Laid::kOk;
+}
+
+// Everything of it let go (its object expired or never made). Back to idle.
+void FreeItem(Item& it,const ms::Map& map) noexcept {
+    if(it.object.ctrl){ms::DropWeak(it.object.ctrl);it.object=ms::Shared{};}
+    if(!ms::Unregister(map,it.node,it.preload.ptr))Log("SWPROP slot %u: its MapMgr entry changed (left alone)",it.slot);
+    if(it.preload.ctrl){ms::DropStrong(it.preload.ctrl);}
+    it.preload=ms::Shared{};
+    if(it.frag){_aligned_free(it.frag);it.frag=nullptr;}
+    FreeSlot(it.slot);
+    it.slot=0;
+    it.st=St::kIdle;
+}
+
+// The single's hull in game coordinates (n points, xyz) and its footprint box; n 0: no hull (the box the position's).
+std::uint32_t HullOf(const Item& it,float* pts,float box[4]) noexcept {
+    const sp::TemplateView& t=ItemTemplate(it);
+    const float yaw=table->PropAt(it.index).yaw,c=std::cos(yaw),s=std::sin(yaw);
+    box[0]=box[2]=it.pos[0];box[1]=box[3]=it.pos[2];
+    const std::uint32_t n=(std::min)(t.hull,sp::kMostHull);
+    for(std::uint32_t i=0;i<n;++i) {
+        float v[3];
+        t.HullPoint(i,v);
+        // YawMatrix's rows: x (c, 0, -s), z (s, 0, c).
+        const float x=v[0]*c+v[2]*s+it.pos[0],z=-v[0]*s+v[2]*c+it.pos[2];
+        pts[i*3]=x;pts[i*3+1]=v[1]+it.pos[1];pts[i*3+2]=z;
+        box[0]=(std::min)(box[0],x);box[1]=(std::min)(box[1],z);box[2]=(std::max)(box[2],x);box[3]=(std::max)(box[3],z);
+    }
+    return n;
+}
+// The obstacle let go and the walkers told the ground under the footprint changed (the building went, or fell).
+void ObstacleGone(Item& it) noexcept {
+    if(aiobstacle::Held(it.obstacle)){aiobstacle::Release(it.obstacle);++obstaclesOut;}
+    navchanges::Changed(it.box[0],it.box[1],it.box[2],it.box[3]);
+}
+
+// The object made and attached; a single's state written when it is not the def's, and standing its hull put in the
+// AI's worlds (the hull in its own frame under the object's matrix) and the plugin's walkers told its footprint changed.
+// False: nothing attached cleanly (an object made all the same is still placed, to be taken down).
+bool PlaceOne(Item& it,const ms::Map& map) noexcept {
+    if(!ms::IsStructurePreload(it.preload.ptr))return false;
+    const unsigned char* const def=it.frag+it.layout.def;
+    const unsigned char* const sgo=it.layout.sgo ? it.frag+it.layout.sgo : nullptr;
+    double x,dy,z;
+    float yaw;
+    ItemPlace(it,x,dy,z,yaw);
+    float m[16];
+    sp::YawMatrix(yaw,it.pos,m);
+    const bool ok=ms::Spawn(map,it.preload,it.frag+(it.fragBytes-ms::kCinfoSize),it.frag+it.layout.entry,it.frag+it.layout.record,def,
+                            sgo,0x40000000u|it.slot,m,it.object,it.node);
+    if(!it.object.ptr)return false;
+    it.st=St::kPlaced;
+    if(it.isFar)return ok;
+    auto o=static_cast<unsigned char*>(it.object.ptr);
+    if(ok && Readable(o,ms::kObjSpan,true)) {
+        if(it.build.destroyed){Put<unsigned char>(o,ms::kObjDestroyed,1);Put<float>(o,ms::kObjHp,0.0f);}
+        else if(it.build.hp>=0.0f)Put<float>(o,ms::kObjHp,it.build.hp);
+    }
+    float world[sp::kMostHull*3];
+    const std::uint32_t n=HullOf(it,world,it.box);
+    if(ok && !it.build.destroyed && n>=3) {
+        const sp::TemplateView& t=ItemTemplate(it);
+        float local[sp::kMostHull*3];
+        for(std::uint32_t i=0;i<n;++i)t.HullPoint(i,local+i*3);
+        if(aiobstacle::Register(local,n,m,it.obstacle))++obstaclesIn;
+    }
+    navchanges::Changed(it.box[0],it.box[1],it.box[2],it.box[3]);
+    return ok;
+}
+
+// A single built from a state it was given (destroyed, parts broken off, hp): what it came out as. destroyed's flag is
+// the object's +0x188 (1: slot 15 refuses it, so no collapse is played on it); parts its Preload's (0 when destroyed);
+// render the render objects registered (destroyed with a `_gr`: the ground model's); bodies its own in the world.
+void LogReplay(const Block& b,const Item& it,bool ok) noexcept {
+    auto o=static_cast<unsigned char*>(it.object.ptr);
+    const bool read=o && Readable(o,ms::kObjSpan);
+    Log("SWPROP replay id=%llu block=(%d,%d) destroyed=%d none=0 flag=%d hp=%.1f omit=0x%llx parts=%llu render=%u bodies=%d ok=%d",
+        static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z,it.build.destroyed ? 1 : 0,
+        read ? At<unsigned char>(o,ms::kObjDestroyed) : -1,read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,
+        static_cast<unsigned long long>(it.build.omit),static_cast<unsigned long long>(ms::PartCount(it.preload.ptr)),
+        ms::RenderRegistered(it.preload.ptr),ms::OwnBodies(it.preload.ptr),ok ? 1 : 0);
+}
+
+// Attached now (game thread): made again first when its state changed since it was laid out (an event for a prop not
+// placed here) or the origin moved (the map shifted under the player since the worker built it).
+void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
+    if(!it.isFar) {
+        const sp::Build now=BuildNow(it);
+        if(now.none) {
+            it.none=true;
+            FreeItem(it,map);
+            Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
+            return;
+        }
+        if(now.omit!=it.build.omit || std::memcmp(it.laid,origin,sizeof origin)!=0) {
+            ms::DropStrong(it.preload.ctrl);it.preload=ms::Shared{};
+            LocalPos(it,it.pos);
+            std::memcpy(it.laid,origin,sizeof it.laid);
+            sp::Place pl;
+            pl.local=map.records+it.slot;
+            std::memcpy(pl.pos,it.pos,sizeof pl.pos);
+            pl.yaw=table->PropAt(it.index).yaw;
+            pl.omit=now.omit;
+            if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))
+                it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
+        }
+        it.build=now;
+    } else if(std::memcmp(it.laid,origin,sizeof origin)!=0) {
+        ms::DropStrong(it.preload.ctrl);it.preload=ms::Shared{};
+        LocalPos(it,it.pos);
+        std::memcpy(it.laid,origin,sizeof it.laid);
+        sp::Place pl;
+        pl.local=map.records+it.slot;
+        std::memcpy(pl.pos,it.pos,sizeof pl.pos);
+        pl.yaw=table->FarAt(it.index).yaw;
+        if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))
+            it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
+    }
+    const bool ok=PlaceOne(it,map);
+    ++sumAttached;
+    if(it.st!=St::kPlaced) {
+        FreeItem(it,map);
+        it.st=St::kFailed;
+        Log("SWPROP %s %llu block=(%d,%d): not attached (no object made)",it.isFar ? "far group" : "prop",
+            it.isFar ? static_cast<unsigned long long>(it.index) : static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
+        return;
+    }
+    if(it.isFar){++sumFarIn;Log("SWPROP far in group=%u block=(%d,%d) ok=%d",it.index,b.key.x,b.key.z,ok ? 1 : 0);}
+    else if(it.build.destroyed || it.build.omit || it.build.hp>=0.0f)LogReplay(b,it,ok);
+}
+
+// Delete asked (its obstacle let go first); freed once its object expired.
+void TakeDown(Item& it) noexcept {
+    if(!it.isFar)ObstacleGone(it);
+    it.st=St::kGoing;
+    it.goneAt=GameMs();
+    if(!ms::Alive(it.object.ctrl))return;
+    auto o=static_cast<unsigned char*>(it.object.ptr);
+    if(At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted)return;
+    scene::DeleteSceneObject(o);
+}
+
+// A going item's object expired: let go (true); past kExpireMs still alive: stuck (true, kept); else false.
+bool Expire(Block& b,Item& it,const ms::Map& map) noexcept {
+    if(!ms::Alive(it.object.ctrl)) {
+        leakedBodies+=ms::OwnBodies(it.preload.ptr);   // its own bodies still in the world (the dtor detached them: 0)
+        FreeItem(it,map);
+        return true;
+    }
+    if(GameMs()-it.goneAt<kExpireMs)return false;
+    it.st=St::kStuck;
+    Log("SWPROP block=(%d,%d) slot %u: its object still alive %llu s after Delete: kept (never freed)",b.key.x,b.key.z,it.slot,
+        static_cast<unsigned long long>(kExpireMs/1000));
+    return true;
+}
+
+// --- the blocks ---
+// The lease of the block's templates' names (its props' and its far groups'). False (logged): a pack could not be asked.
 bool AskLease(Block& b) noexcept {
-    const sp::Bucket k=table->Find(b.key);
+    const sp::Bucket k=table->Find(b.key),f=table->FarsOf(b.key);
     std::vector<bool> seen(table->Templates(),false);
     std::vector<mappacks::Name> names;
-    for(std::uint32_t i=k.first;i<k.first+k.count;++i) {
-        const std::uint16_t t=table->PropAt(i).tpl;
-        if(seen[t])continue;
+    auto add=[&](std::uint16_t t) {
+        if(seen[t])return;
         seen[t]=true;
         for(const sp::NeedName& n:needs[t])
             names.push_back({n.collision ? mappacks::Kind::kCollision : mappacks::Kind::kModel,reinterpret_cast<const wchar_t*>(n.name.c_str())});
-    }
+    };
+    for(std::uint32_t i=k.first;i<k.first+k.count;++i)add(table->PropAt(i).tpl);
+    for(std::uint32_t i=f.first;i<f.first+f.count;++i)add(table->FarAt(i).tpl);
     b.lease=names.empty() ? -1 : mappacks::Ensure(names.data(),static_cast<int>(names.size()));
     int ids[8];
     const int packs=b.lease>=0 ? mappacks::LeasePacks(b.lease,ids,8) : 0;
-    Log("SWPROP lease block=(%d,%d) props=%u names=%zu packs=%d prefetched=%d%s",b.key.x,b.key.z,k.count,names.size(),packs,
-        b.prefetched ? 1 : 0,b.lease<0 ? " refused" : "");
+    Log("SWPROP lease block=(%d,%d) props=%u fars=%u names=%zu packs=%d prefetched=%d%s",b.key.x,b.key.z,k.count,f.count,names.size(),
+        packs,b.prefetched ? 1 : 0,b.lease<0 ? " refused" : "");
     return b.lease>=0;
+}
+
+// The block's items and units from the table: a single per prop, a far model per far group, a unit per group (its
+// members) and per prop with none.
+void Populate(Block& b) {
+    const sp::Bucket k=table->Find(b.key),f=table->FarsOf(b.key);
+    b.items.resize(std::size_t{k.count}+f.count);
+    b.units.resize(f.count);
+    std::vector<std::uint32_t> per(f.count,0);
+    for(std::uint32_t i=0;i<k.count;++i) {
+        Item& it=b.items[i];
+        it.index=k.first+i;
+        const std::uint32_t g=table->PropAt(it.index).group;
+        if(g)++per[g-1-f.first];
+    }
+    std::uint32_t at=0;
+    for(std::uint32_t g=0;g<f.count;++g) {
+        Unit& u=b.units[g];
+        u.first=at;
+        at+=per[g];
+        u.farItem=static_cast<std::int32_t>(k.count+g);
+        Item& it=b.items[k.count+g];
+        it.index=f.first+g;
+        it.isFar=true;
+        it.unit=g;
+    }
+    b.members.resize(at);
+    for(std::uint32_t i=0;i<k.count;++i) {
+        Item& it=b.items[i];
+        const sp::Prop& p=table->PropAt(it.index);
+        double box[4];
+        sp::PropBox(table->Template(p.tpl),p,box);
+        if(p.group) {
+            const std::uint32_t g=p.group-1-f.first;
+            Unit& u=b.units[g];
+            b.members[u.first+u.count++]=i;
+            it.unit=g;
+            sp::Grow(u.box,box);
+        } else {
+            Unit u;
+            u.first=static_cast<std::uint32_t>(b.members.size());
+            u.count=1;
+            std::memcpy(u.box,box,sizeof box);
+            it.unit=static_cast<std::uint32_t>(b.units.size());
+            b.members.push_back(i);
+            b.units.push_back(u);
+        }
+    }
 }
 
 Block& NewBlock(const sw::BlockKey& key,bool published) {
@@ -251,16 +534,72 @@ Block& NewBlock(const sw::BlockKey& key,bool published) {
     b->since=GameMs();
     Block& r=*b;
     blocks[key]=std::move(b);
+    Populate(r);
     if(!AskLease(r)){r.stage=Stage::kFailed;}
     return r;
 }
 
-// Every name the block's templates ask for found now (held until the worker is done). False (logged): one missing.
-bool Gate(Block& b,const ms::Map& map) noexcept {
-    const sp::Bucket k=table->Find(b.key);
+// The marks (a far group's member destroyed or broken: §8.3) and the singles that build nothing, from the states.
+void Marks(Block& b) {
+    if(b.statesSeen==statesGen)return;
+    b.statesSeen=statesGen;
+    for(Unit& u:b.units) {
+        u.marked=false;
+        for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
+            Item& it=b.items[b.members[m]];
+            const sp::State s=states.Of(table->PropAt(it.index).id);
+            u.marked=u.marked || sp::Marked(s);
+            it.none=sp::BuildFor(ItemTemplate(it),s).none;
+        }
+    }
+}
+
+// Each unit's distances and near, each item's want (UnitShow); the singles near the player not placed counted.
+void Wants(Block& b,const sp::NearParams& np) {
+    Marks(b);
+    for(Unit& u:b.units) {
+        if(lead.have) {
+            u.dist=sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,u.box);
+            u.distNow=sp::PointBoxDistance(lead.x,lead.z,u.box);
+        } else u.dist=u.distNow=kFarAway;
+        u.isNear=sp::NearNow(u.isNear,u.dist,np);
+        bool singlesIn=true;
+        for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
+            const Item& it=b.items[b.members[m]];
+            if(it.none || it.st==St::kFailed || it.st==St::kStuck)continue;
+            if(it.st!=St::kPlaced)singlesIn=false;
+        }
+        const bool hasFar=u.farItem>=0;
+        const bool farIn=hasFar && b.items[static_cast<std::size_t>(u.farItem)].st==St::kPlaced;
+        const sp::Show s=sp::UnitShow(hasFar,u.isNear,u.marked,singlesIn,farIn);
+        for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
+            Item& it=b.items[b.members[m]];
+            it.want=s.singles;
+            it.dist=u.dist;
+            if(b.published && u.distNow<=np.radius && !it.none && it.st!=St::kPlaced && it.st!=St::kFailed && it.st!=St::kStuck)
+                ++nearMissing;
+        }
+        if(hasFar){Item& it=b.items[static_cast<std::size_t>(u.farItem)];it.want=s.farModel;it.dist=u.dist;}
+    }
+}
+
+// The items not wanted taken down or let go; the going ones waited for.
+void Settle(Block& b,const ms::Map& map) noexcept {
+    for(Item& it:b.items) {
+        switch(it.st) {
+        case St::kReady: if(!it.want)FreeItem(it,map);break;
+        case St::kPlaced: if(!it.want)TakeDown(it);break;
+        case St::kGoing: Expire(b,it,map);break;
+        default: break;
+        }
+    }
+}
+
+// Every name the batch's templates ask for found now (held until the worker is done). False (logged): one missing.
+bool Gate(const std::vector<Item*>& items,const ms::Map& map) {
     std::vector<bool> seen(table->Templates(),false);
-    for(std::uint32_t i=k.first;i<k.first+k.count;++i) {
-        const std::uint16_t t=table->PropAt(i).tpl;
+    for(const Item* it:items) {
+        const std::uint16_t t=it->isFar ? table->FarAt(it->index).tpl : table->PropAt(it->index).tpl;
         if(seen[t])continue;
         seen[t]=true;
         for(const sp::NeedName& n:needs[t]) {
@@ -268,57 +607,14 @@ bool Gate(Block& b,const ms::Map& map) noexcept {
             const mappacks::Name asked{n.collision ? mappacks::Kind::kCollision : mappacks::Kind::kModel,reinterpret_cast<const wchar_t*>(n.name.c_str())};
             const wchar_t* const missing=mappacks::Missing(map.resource+ms::kResourceCache,map.resource,&asked,1,&out);
             if(missing || !out.ptr) {
-                Log("SWPROP block=(%d,%d) not built: %ls is in no open pack nor the map (template %s; the install is broken)",b.key.x,
-                    b.key.z,asked.name,table->Template(t).Name());
-                for(mappacks::Ref& h:b.held)ms::DropStrong(h.ctrl);
-                b.held.clear();
+                Log("SWPROP %ls is in no open pack nor the map (template %s; the install is broken): its items not built",asked.name,
+                    table->Template(t).Name());
+                for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
+                job.held.clear();
                 return false;
             }
-            b.held.push_back(out);
+            job.held.push_back(out);
         }
-    }
-    return true;
-}
-
-// A prop's place in the physics world: its world place under the origin, on the base ground.
-void LocalPos(const sp::Prop& tp,float pos[3]) noexcept {
-    pos[0]=static_cast<float>(tp.x-origin[0]);
-    pos[1]=static_cast<float>(sw::Ground(tp.x,tp.z)+tp.dy-origin[1]);
-    pos[2]=static_cast<float>(tp.z-origin[2]);
-}
-
-// The props of the block laid out (game thread): each one's build from its state, its slot, its fragment, its place in
-// the physics world.
-bool LayOut(Block& b,const ms::Map& map) noexcept {
-    const sp::Bucket k=table->Find(b.key);
-    b.props.clear();
-    b.props.reserve(k.count);
-    std::memcpy(b.laid,origin,sizeof b.laid);
-    for(std::uint32_t i=k.first;i<k.first+k.count;++i) {
-        const sp::Prop& tp=table->PropAt(i);
-        const sp::TemplateView t=table->Template(tp.tpl);
-        Prop p;
-        p.index=i;
-        p.build=sp::BuildFor(t,states.Of(tp.id));
-        if(p.build.none){p.skipped=true;b.props.push_back(p);continue;}
-        p.slot=TakeSlot();
-        if(!p.slot){Log("SWPROP block=(%d,%d): %u props out already: the rest not built",b.key.x,b.key.z,kMostLive);return false;}
-        p.fragBytes=sp::FragmentSize(t)+ms::kCinfoSize;
-        p.frag=static_cast<unsigned char*>(_aligned_malloc(p.fragBytes,16));
-        if(!p.frag){FreeSlot(p.slot);return false;}
-        LocalPos(tp,p.pos);
-        sp::Place pl;
-        pl.local=map.records+p.slot;
-        std::memcpy(pl.pos,p.pos,sizeof pl.pos);
-        pl.yaw=tp.yaw;
-        pl.omit=p.build.omit;
-        if(!sp::BuildPropFragment(p.frag,p.fragBytes-ms::kCinfoSize,t,pl,p.layout)) {
-            _aligned_free(p.frag);
-            FreeSlot(p.slot);
-            Log("SWPROP block=(%d,%d) prop %llu: its fragment could not be laid out",b.key.x,b.key.z,static_cast<unsigned long long>(tp.id));
-            return false;
-        }
-        b.props.push_back(p);
     }
     return true;
 }
@@ -328,12 +624,11 @@ DWORD WINAPI BuildThread(void* arg) {
     alignas(16) unsigned char router[mappacks::kRouterSize]{};
     j->router=mappacks::RouterUp(router);
     if(j->router) {
-        for(Prop& p:j->block->props) {
-            if(p.skipped || !p.frag)continue;
+        for(Item* it:j->items) {
             LARGE_INTEGER t0;
             QueryPerformanceCounter(&t0);
-            p.preload=ms::MakePreload(p.frag+p.layout.mapb,p.frag+p.layout.mapo,j->map.records+p.slot,j->map);
-            p.buildUs=UsSince(t0);
+            it->preload=ms::MakePreload(it->frag+it->layout.mapb,it->frag+it->layout.mapo,j->map.records+it->slot,j->map);
+            it->buildUs=UsSince(t0);
         }
         mappacks::RouterDown(router);
     }
@@ -341,250 +636,185 @@ DWORD WINAPI BuildThread(void* arg) {
     return 0;
 }
 
-bool StartBuild(Block& b,const ms::Map& map) noexcept {
-    job.block=&b;
+// The next batch: the wanted idle items of the leased blocks, the nearest first, laid out, their names held, built on
+// the worker.
+void StartBatch(const ms::Map& map) {
+    std::vector<std::pair<double,std::pair<Block*,Item*>>> want;
+    for(auto& kv:blocks) {
+        Block& b=*kv.second;
+        if(b.stage!=Stage::kActive)continue;
+        for(Item& it:b.items)
+            if(it.st==St::kIdle && it.want && !it.none)want.push_back({it.dist,{&b,&it}});
+    }
+    if(want.empty())return;
+    const std::size_t n=(std::min)(want.size(),kJobMost);
+    std::partial_sort(want.begin(),want.begin()+static_cast<std::ptrdiff_t>(n),want.end(),
+                      [](const auto& a,const auto& c){return a.first<c.first;});
+    job.items.clear();job.owners.clear();job.held.clear();
+    for(std::size_t i=0;i<n;++i) {
+        Item& it=*want[i].second.second;
+        const Laid laid=LayOut(it,map);
+        if(laid==Laid::kNoSlot)break;   // none for the rest either
+        if(laid==Laid::kBroken){it.st=St::kFailed;continue;}
+        job.items.push_back(&it);
+        job.owners.push_back(want[i].second.first);
+    }
+    if(job.items.empty())return;
+    if(!Gate(job.items,map)) {
+        for(Item* it:job.items){FreeItem(*it,map);it->st=St::kFailed;}
+        job.items.clear();job.owners.clear();
+        return;
+    }
     job.map=map;
     job.router=false;
+    job.since=GameMs();
     job.done.store(false,std::memory_order_relaxed);
     worker=CreateThread(nullptr,0,&BuildThread,&job,0,nullptr);
-    if(!worker){Log("SWPROP block=(%d,%d): CreateThread failed",b.key.x,b.key.z);return false;}
+    if(!worker) {
+        Log("SWPROP CreateThread failed");
+        for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
+        job.held.clear();
+        for(Item* it:job.items)FreeItem(*it,map);
+        job.items.clear();job.owners.clear();
+        return;
+    }
     workerSlowSaid=false;
-    b.stage=Stage::kBuilding;
-    b.since=GameMs();
-    return true;
+    for(std::size_t i=0;i<job.items.size();++i){job.items[i]->st=St::kQueued;++job.owners[i]->inJob;}
 }
 
-void BuildDone() noexcept {
+void BatchDone(const ms::Map& map) noexcept {
     WaitForSingleObject(worker,INFINITE);
     CloseHandle(worker);
     worker=nullptr;
-    Block& b=*job.block;
-    job.block=nullptr;
-    for(mappacks::Ref& h:b.held)ms::DropStrong(h.ctrl);
-    b.held.clear();
-    int built=0,asked=0;
-    double sum=0.0,most=0.0;
-    for(const Prop& p:b.props) {
-        if(p.skipped)continue;
-        ++asked;
-        if(ms::IsStructurePreload(p.preload.ptr))++built;
-        sum+=p.buildUs;
-        most=(std::max)(most,p.buildUs);
+    for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
+    job.held.clear();
+    for(std::size_t i=0;i<job.items.size();++i) {
+        Item& it=*job.items[i];
+        --job.owners[i]->inJob;
+        if(ms::IsStructurePreload(it.preload.ptr)){it.st=St::kReady;continue;}
+        FreeItem(it,map);
+        it.st=St::kFailed;
     }
-    Log("SWPROP built block=(%d,%d) built=%d/%d us_sum=%.0f us_max=%.0f ms=%llu router=%d",b.key.x,b.key.z,built,asked,sum,most,
-        static_cast<unsigned long long>(GameMs()-b.since),job.router ? 1 : 0);
-    b.stage=Stage::kBuilt;
-    b.since=GameMs();
-    b.next=0;
+    job.items.clear();
+    job.owners.clear();
 }
 
-// The prop's hull in game coordinates (n points, xyz) and its footprint box; n 0: no hull (the box the position's).
-std::uint32_t HullOf(const Prop& p,float* pts,float box[4]) noexcept {
-    const sp::TemplateView t=TemplateOf(p);
-    const float yaw=table->PropAt(p.index).yaw,c=std::cos(yaw),s=std::sin(yaw);
-    box[0]=box[2]=p.pos[0];box[1]=box[3]=p.pos[2];
-    const std::uint32_t n=(std::min)(t.hull,sp::kMostHull);
-    for(std::uint32_t i=0;i<n;++i) {
-        float v[3];
-        t.HullPoint(i,v);
-        // YawMatrix's rows: x (c, 0, -s), z (s, 0, c).
-        const float x=v[0]*c+v[2]*s+p.pos[0],z=-v[0]*s+v[2]*c+p.pos[2];
-        pts[i*3]=x;pts[i*3+1]=v[1]+p.pos[1];pts[i*3+2]=z;
-        box[0]=(std::min)(box[0],x);box[1]=(std::min)(box[1],z);box[2]=(std::max)(box[2],x);box[3]=(std::max)(box[3],z);
+// The wanted ready items of the published blocks attached, the nearest first, within the frame's budget (one at least).
+void AttachStep(const ms::Map& map) noexcept {
+    std::vector<std::pair<double,std::pair<Block*,Item*>>> want;
+    for(auto& kv:blocks) {
+        Block& b=*kv.second;
+        if(b.stage!=Stage::kActive || !b.published)continue;
+        if(b.bodiesBefore<0)b.bodiesBefore=ms::LiveBodies();
+        for(Item& it:b.items)if(it.st==St::kReady && it.want)want.push_back({it.dist,{&b,&it}});
     }
-    return n;
-}
-// The obstacle let go and the walkers told the ground under the footprint changed (the building went, or fell).
-void ObstacleGone(Prop& p) noexcept {
-    if(aiobstacle::Held(p.obstacle)){aiobstacle::Release(p.obstacle);++sumObstaclesGone;}
-    navchanges::Changed(p.box[0],p.box[1],p.box[2],p.box[3]);
-}
-
-// One prop made and attached; its state written when it is not the def's. Standing: its hull put in the AI's worlds
-// (the hull in its own frame under the object's matrix) and the plugin's walkers told its footprint changed.
-bool PlaceOne(Prop& p,const ms::Map& map) noexcept {
-    if(!ms::IsStructurePreload(p.preload.ptr))return false;
-    const unsigned char* const def=p.frag+p.layout.def;
-    const unsigned char* const sgo=p.layout.sgo ? p.frag+p.layout.sgo : nullptr;
-    float m[16];
-    sp::YawMatrix(table->PropAt(p.index).yaw,p.pos,m);
-    const bool ok=ms::Spawn(map,p.preload,p.frag+(p.fragBytes-ms::kCinfoSize),p.frag+p.layout.entry,p.frag+p.layout.record,def,sgo,
-                            0x40000000u|p.slot,m,p.object,p.node);
-    if(!p.object.ptr)return false;
-    p.placed=true;
-    auto o=static_cast<unsigned char*>(p.object.ptr);
-    if(ok && Readable(o,ms::kObjSpan,true)) {
-        if(p.build.destroyed){Put<unsigned char>(o,ms::kObjDestroyed,1);Put<float>(o,ms::kObjHp,0.0f);}
-        else if(p.build.hp>=0.0f)Put<float>(o,ms::kObjHp,p.build.hp);
-    }
-    float world[sp::kMostHull*3];
-    const std::uint32_t n=HullOf(p,world,p.box);
-    if(ok && !p.build.destroyed && n>=3) {
-        const sp::TemplateView t=TemplateOf(p);
-        float local[sp::kMostHull*3];
-        for(std::uint32_t i=0;i<n;++i)t.HullPoint(i,local+i*3);
-        if(aiobstacle::Register(local,n,m,p.obstacle))++sumObstacles;
-    }
-    navchanges::Changed(p.box[0],p.box[1],p.box[2],p.box[3]);
-    return ok;
-}
-
-// A prop built from a state it was given (destroyed, parts broken off, hp): what it came out as. destroyed's flag is
-// the object's +0x188 (1: slot 15 refuses it, so no collapse is played on it); parts its Preload's (0 when destroyed);
-// render the render objects registered (destroyed with a `_gr`: the ground model's); bodies its own in the world.
-void LogReplay(const Block& b,const Prop& p,bool ok) noexcept {
-    auto o=static_cast<unsigned char*>(p.object.ptr);
-    const bool read=o && Readable(o,ms::kObjSpan);
-    Log("SWPROP replay id=%llu block=(%d,%d) destroyed=%d none=0 flag=%d hp=%.1f omit=0x%llx parts=%llu render=%u bodies=%d ok=%d",
-        static_cast<unsigned long long>(table->PropAt(p.index).id),b.key.x,b.key.z,p.build.destroyed ? 1 : 0,
-        read ? At<unsigned char>(o,ms::kObjDestroyed) : -1,read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,
-        static_cast<unsigned long long>(p.build.omit),static_cast<unsigned long long>(ms::PartCount(p.preload.ptr)),
-        ms::RenderRegistered(p.preload.ptr),ms::OwnBodies(p.preload.ptr),ok ? 1 : 0);
-}
-
-void AttachStep(Block& b,const ms::Map& map) noexcept {
-    const Config& c=Cfg();
-    const int most=(std::max)(1,c.streamWorldPropsPerFrame);
-    const double budget=static_cast<double>((std::max)(200,c.streamWorldPropsFrameUs));
+    if(want.empty())return;
+    std::sort(want.begin(),want.end(),[](const auto& a,const auto& c){return a.first<c.first;});
+    const double budget=static_cast<double>((std::max)(200,Cfg().streamWorldPropsFrameUs));
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
-    int n=0;
-    if(b.bodiesBefore<0 && b.next==0)b.bodiesBefore=ms::LiveBodies();
-    const bool shifted=std::memcmp(b.laid,origin,sizeof origin)!=0;
-    while(b.next<b.props.size() && n<most && (n==0 || UsSince(t0)<budget)) {
-        Prop& p=b.props[b.next++];
-        if(p.skipped){++b.skipped;continue;}
-        // A state that changed since the fragment was laid out (an event for a block not live here), or an origin that
-        // moved (the map shifted under the player since the worker built it): made again here.
-        const sp::Build now=sp::BuildFor(TemplateOf(p),states.Of(table->PropAt(p.index).id));
-        if(now.none) {
-            ms::DropStrong(p.preload.ctrl);p.preload=ms::Shared{};
-            p.skipped=true;++b.skipped;
-            Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(table->PropAt(p.index).id),b.key.x,b.key.z);
-            continue;
-        }
-        if(now.omit!=p.build.omit || shifted) {
-            ms::DropStrong(p.preload.ctrl);p.preload=ms::Shared{};
-            LocalPos(table->PropAt(p.index),p.pos);
-            sp::Place pl;
-            pl.local=map.records+p.slot;
-            std::memcpy(pl.pos,p.pos,sizeof pl.pos);
-            pl.yaw=table->PropAt(p.index).yaw;
-            pl.omit=now.omit;
-            if(sp::BuildPropFragment(p.frag,p.fragBytes-ms::kCinfoSize,TemplateOf(p),pl,p.layout))
-                p.preload=ms::MakePreload(p.frag+p.layout.mapb,p.frag+p.layout.mapo,pl.local,map);
-        }
-        p.build=now;
-        ++n;
-        const bool ok=PlaceOne(p,map);
-        if(ok)++b.placed;else ++b.failedPlace;
-        if(p.build.destroyed || p.build.omit || p.build.hp>=0.0f)LogReplay(b,p,ok);
+    for(std::size_t i=0;i<want.size() && (i==0 || UsSince(t0)<budget);++i) {
+        LARGE_INTEGER t1;
+        QueryPerformanceCounter(&t1);
+        Attach(*want[i].second.first,*want[i].second.second,map);
+        if(!want[i].second.first->readySaid)want[i].second.first->attachUs+=UsSince(t1);
     }
-    const double us=UsSince(t0);
-    b.attachUs+=us;
-    sumWorstFrameUs=(std::max)(sumWorstFrameUs,us);
-    if(n)Log("SWPROP attach block=(%d,%d) n=%d us=%.0f",b.key.x,b.key.z,n,us);
-    if(b.next<b.props.size())return;
+    sumWorstFrameUs=(std::max)(sumWorstFrameUs,UsSince(t0));
+}
+
+// `SWPROP ready` once every item the published block wants is placed (or cannot be): the ms from the publish.
+void ReadyCheck(Block& b) noexcept {
+    if(b.readySaid || !b.published || b.stage!=Stage::kActive)return;
+    int singles=0,fars=0,skipped=0,failed=0,own=0,obstacles=0;
+    for(const Item& it:b.items) {
+        if(it.st==St::kFailed || it.st==St::kStuck){++failed;continue;}
+        if(!it.isFar && it.none){++skipped;continue;}
+        if(it.want && it.st!=St::kPlaced)return;
+        if(it.st!=St::kPlaced)continue;
+        if(it.isFar)++fars;else ++singles;
+        own+=ms::OwnBodies(it.preload.ptr);
+        obstacles+=aiobstacle::Held(it.obstacle) ? 1 : 0;
+    }
+    b.readySaid=true;
     const double readyMs=NowMs()-b.pubMs;
     const long bodies=ms::LiveBodies();
-    int own=0;
-    int obstacles=0;
-    for(const Prop& p:b.props)if(p.placed){own+=ms::OwnBodies(p.preload.ptr);obstacles+=aiobstacle::Held(p.obstacle) ? 1 : 0;}
-    Log("SWPROP ready block=(%d,%d) props=%zu placed=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d obstacles=%d bodies_delta=%ld",
-        b.key.x,b.key.z,b.props.size(),b.placed,b.skipped,b.failedPlace,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,obstacles,
+    Log("SWPROP ready block=(%d,%d) props=%u singles=%d fars=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d obstacles=%d bodies_delta=%ld",
+        b.key.x,b.key.z,table->Find(b.key).count,singles,fars,skipped,failed,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,obstacles,
         bodies>=0 && b.bodiesBefore>=0 ? bodies-b.bodiesBefore : -1);
     ++sumReady;
     sumWorstReadyMs=(std::max)(sumWorstReadyMs,readyMs);
-    b.stage=Stage::kLive;
-    b.since=GameMs();
-    b.next=0;
 }
 
-// The template's parts a live prop shows broken off (its Preload's hidden parts, by the template part each one is).
-std::uint64_t BrokenParts(const Prop& p) noexcept {
+// The template's parts a placed single shows broken off (its Preload's hidden parts, by the template part each one is).
+std::uint64_t BrokenParts(const Item& it) noexcept {
     std::uint64_t broken=0;
-    const std::uint32_t parts=TemplateOf(p).parts;
-    const std::uint64_t n=ms::PartCount(p.preload.ptr);
+    const std::uint32_t parts=ItemTemplate(it).parts;
+    const std::uint64_t n=ms::PartCount(it.preload.ptr);
     for(std::uint64_t j=0;j<n;++j) {
-        if(ms::PartDrawn(p.preload.ptr,j)!=0)continue;
-        const int k=sp::TemplatePart(parts,p.build.omit,static_cast<std::uint32_t>(j));
+        if(ms::PartDrawn(it.preload.ptr,j)!=0)continue;
+        const int k=sp::TemplatePart(parts,it.build.omit,static_cast<std::uint32_t>(j));
         if(k>=0)broken|=std::uint64_t{1}<<k;
     }
     return broken;
 }
 
-// The live block's props read (all of them every kWatchMs) and the changes posted.
-// A prop fallen here (every machine: the stock plays the fall on each) lets its obstacle go.
+// The published block's placed singles read (all of them every kWatchMs) and the changes posted. A prop fallen here
+// (every machine: the stock plays the fall on each) lets its obstacle go.
 void WatchStep(Block& b) noexcept {
     if(GameMs()<b.watchAt)return;
     b.watchAt=GameMs()+kWatchMs;
     const bool records=Records();
-    for(Prop& p:b.props) {
-        if(!p.placed || !ms::Alive(p.object.ctrl))continue;
-        auto o=static_cast<unsigned char*>(p.object.ptr);
+    for(Item& it:b.items) {
+        if(it.isFar || it.st!=St::kPlaced || !ms::Alive(it.object.ctrl))continue;
+        auto o=static_cast<unsigned char*>(it.object.ptr);
         if(!Readable(o,ms::kObjSpan))continue;
-        const sp::Prop& tp=table->PropAt(p.index);
+        const sp::Prop& tp=table->PropAt(it.index);
         const bool destroyed=At<unsigned char>(o,ms::kObjDestroyed)!=0;
-        if(destroyed && aiobstacle::Held(p.obstacle)) {
-            ObstacleGone(p);
+        if(destroyed && aiobstacle::Held(it.obstacle)) {
+            ObstacleGone(it);
             Log("SWPROP obstacle gone id=%llu block=(%d,%d) why=destroyed",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z);
         }
         if(!records)continue;
-        const sp::Seen seen{destroyed,At<float>(o,ms::kObjHp),destroyed ? 0 : BrokenParts(p)};
+        const sp::Seen seen{destroyed,At<float>(o,ms::kObjHp),destroyed ? 0 : BrokenParts(it)};
         sp::StateEvent ev[2];
-        const int n=sp::NewEvents(states.Of(tp.id),seen,TemplateOf(p).durability,kHpStep,ev);
+        const int n=sp::NewEvents(states.Of(tp.id),seen,ItemTemplate(it).durability,kHpStep,ev);
         for(int i=0;i<n;++i){ev[i].id=tp.id;Post(tp,ev[i]);}
     }
 }
 
-void BeginTeardown(Block& b) noexcept {
+void BeginTeardown(Block& b,const ms::Map& map) noexcept {
     int asked=0,obstacles=0;
-    for(Prop& p:b.props) {
-        if(p.placed){obstacles+=aiobstacle::Held(p.obstacle) ? 1 : 0;ObstacleGone(p);}
-        if(!p.placed || !ms::Alive(p.object.ctrl))continue;
-        auto o=static_cast<unsigned char*>(p.object.ptr);
-        if(At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted)continue;
-        scene::DeleteSceneObject(o);
-        ++asked;
+    for(Item& it:b.items) {
+        if(it.st==St::kPlaced){obstacles+=aiobstacle::Held(it.obstacle) ? 1 : 0;TakeDown(it);++asked;}
+        else if(it.st==St::kReady)FreeItem(it,map);
     }
     Log("SWPROP teardown block=(%d,%d) from=%s deleted=%d obstacles_released=%d",b.key.x,b.key.z,StageName(b.stage),asked,obstacles);
     b.stage=Stage::kTearing;
     b.since=GameMs();
 }
 
-// True once the block's record can go (everything let go); false: still waiting for its objects to expire.
+// True once the block's record can go (every item let go or stuck); false: still waiting (the worker, an object).
 bool TeardownStep(Block& b,const ms::Map& map) noexcept {
-    int alive=0;
-    for(const Prop& p:b.props)if(p.placed && ms::Alive(p.object.ctrl))++alive;
-    if(alive && GameMs()-b.since<kExpireMs)return false;
-    if(alive) {
-        Log("SWPROP block=(%d,%d): %d objects still alive %llu s after Delete: their Preloads and fragments kept (never freed)",
-            b.key.x,b.key.z,alive,static_cast<unsigned long long>(kExpireMs/1000));
-        return true;   // the caller moves the record to `stuck`
+    if(b.inJob)return false;
+    bool waiting=false;
+    const long long leakedBefore=leakedBodies;
+    for(Item& it:b.items) {
+        if(it.st==St::kReady)FreeItem(it,map);
+        if(it.st==St::kGoing && !Expire(b,it,map))waiting=true;
     }
-    const long before=ms::LiveBodies();
-    int own=0;   // the props' own bodies still in the world once their objects expired (the dtor detached them: 0)
-    for(const Prop& p:b.props)if(p.placed)own+=ms::OwnBodies(p.preload.ptr);
-    for(Prop& p:b.props) {
-        if(p.object.ctrl){ms::DropWeak(p.object.ctrl);p.object=ms::Shared{};}
-        if(!ms::Unregister(map,p.node,p.preload.ptr))Log("SWPROP block=(%d,%d) slot %u: its MapMgr entry changed (left alone)",b.key.x,b.key.z,p.slot);
-        if(p.preload.ctrl){ms::DropStrong(p.preload.ctrl);p.preload=ms::Shared{};}
-        if(p.frag){_aligned_free(p.frag);p.frag=nullptr;}
-        FreeSlot(p.slot);
-        p.slot=0;
-    }
+    if(waiting)return false;
+    for(Item& it:b.items)if(it.st!=St::kStuck && it.st!=St::kIdle)FreeItem(it,map);
     if(b.lease>=0){mappacks::ReleaseLease(b.lease);b.lease=-1;}
-    const long after=ms::LiveBodies();
-    Log("SWPROP gone block=(%d,%d) props=%zu ms=%llu own_bodies=%d bodies_freed=%ld bodies_vs_before_attach=%ld",b.key.x,b.key.z,
-        b.props.size(),static_cast<unsigned long long>(GameMs()-b.since),own,before>=0 && after>=0 ? before-after : -1,
-        after>=0 && b.bodiesBefore>=0 ? after-b.bodiesBefore : -1);
+    int stuckItems=0;
+    for(const Item& it:b.items)stuckItems+=it.st==St::kStuck ? 1 : 0;
+    Log("SWPROP gone block=(%d,%d) items=%zu ms=%llu own_bodies=%lld stuck=%d",b.key.x,b.key.z,b.items.size(),
+        static_cast<unsigned long long>(GameMs()-b.since),leakedBodies-leakedBefore,stuckItems);
     ++sumTorn;
-    b.props.clear();
     return true;
 }
 
 // --- the tick's parts ---
-void TakeHooks() noexcept {
+void TakeHooks(const ms::Map& map) noexcept {
     std::vector<Hook> got;
     AcquireSRWLockExclusive(&hookLock);
     got.swap(hooks);
@@ -602,19 +832,22 @@ void TakeHooks() noexcept {
             if(it==blocks.end()){NewBlock(h.key,true);continue;}
             Block& b=*it->second;
             if(b.stage==Stage::kTearing){b.again=true;continue;}
-            if(!b.published){b.published=true;b.pubMs=NowMs();}
+            if(!b.published){b.published=true;b.pubMs=NowMs();b.readySaid=false;b.attachUs=0.0;b.bodiesBefore=-1;}
         } else {
             auto it=blocks.find(h.key);
             if(it==blocks.end())continue;
             Block& b=*it->second;
             b.published=false;
             b.again=false;
-            if(b.stage!=Stage::kTearing && b.stage!=Stage::kBuilding)BeginTeardown(b);
+            if(b.stage!=Stage::kTearing)BeginTeardown(b,map);
         }
     }
 }
 
-void Prefetch() noexcept {
+// The player (world) and the lead segment; the blocks ahead made ready; the records of blocks never published, now out
+// of reach, let go.
+void Prefetch(const ms::Map& map) noexcept {
+    lead.have=false;
     unsigned char* const human=PlayerHuman();
     if(!human || !originKnown || !Readable(human,kPosition+12))return;
     const float* const p=reinterpret_cast<const float*>(human+kPosition);
@@ -627,20 +860,24 @@ void Prefetch() noexcept {
             motion.x=wx;motion.z=wz;motion.ms=now;
         }
     } else if(!motion.have){motion.have=true;motion.x=wx;motion.z=wz;motion.ms=now;}
+    sp::NearParams np;
+    np.radius=static_cast<double>(Cfg().streamWorldPropsNear);
+    lead.have=true;
+    lead.x=wx;lead.z=wz;
+    sp::LeadPoint(wx,wz,motion.vx,motion.vz,np,lead.ax,lead.az);
     sp::LeadParams lp;
     std::vector<sw::BlockKey> want;
     sp::PrefetchBlocks(wx,wz,motion.vx,motion.vz,lp,want);
     for(const sw::BlockKey& k:want)
         if(table->Find(k).count && !blocks.count(k))NewBlock(k,false);
-    // Records of blocks never published, now well out of reach: let go.
     sp::LeadParams wide=lp;
     wide.reach+=kDropMargin;
     std::vector<sw::BlockKey> keep;
     sp::PrefetchBlocks(wx,wz,motion.vx,motion.vz,wide,keep);
     for(auto& kv:blocks) {
         Block& b=*kv.second;
-        if(b.published || b.stage==Stage::kTearing || b.stage==Stage::kBuilding)continue;
-        if(std::find(keep.begin(),keep.end(),kv.first)==keep.end())BeginTeardown(b);
+        if(b.published || b.stage==Stage::kTearing)continue;
+        if(std::find(keep.begin(),keep.end(),kv.first)==keep.end())BeginTeardown(b,map);
     }
 }
 
@@ -648,17 +885,22 @@ void Summary() noexcept {
     const ULONGLONG now=GameMs();
     if(now-summaryAt<kSummaryMs)return;
     summaryAt=now;
-    int counts[7]{};
-    std::size_t live=0,obstacles=0;
+    int counts[4]{};
+    std::size_t singles=0,fars=0,going=0,obstacles=0;
     for(const auto& kv:blocks) {
         ++counts[static_cast<int>(kv.second->stage)];
-        for(const Prop& p:kv.second->props){if(p.placed && ms::Alive(p.object.ctrl))++live;if(aiobstacle::Held(p.obstacle))++obstacles;}
+        for(const Item& it:kv.second->items) {
+            if(it.st==St::kPlaced)++(it.isFar ? fars : singles);
+            if(it.st==St::kGoing)++going;
+            if(aiobstacle::Held(it.obstacle))++obstacles;
+        }
     }
-    Log("SWPROP summary blocks leasing=%d building=%d built=%d attach=%d live=%d tearing=%d failed=%d stuck=%zu props_live=%zu "
-        "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%d obstacles_out=%d",
-        counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],stuck.size(),live,sumReady,sumWorstReadyMs,sumWorstFrameUs,
-        sumTorn,sumEvents,states.Count(),obstacles,sumObstacles,sumObstaclesGone);
-    sumReady=sumTorn=sumEvents=sumObstacles=sumObstaclesGone=0;
+    Log("SWPROP summary blocks leasing=%d live=%d tearing=%d failed=%d stuck=%zu singles=%zu fars=%zu going=%zu attached=%d far_in=%d "
+        "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%lld "
+        "obstacles_out=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d",
+        counts[0],counts[1],counts[2],counts[3],stuck.size(),singles,fars,going,sumAttached,sumFarIn,sumReady,sumWorstReadyMs,
+        sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,leakedBodies,sumNearMissFrames,sumNearMissMost);
+    sumReady=sumTorn=sumEvents=sumAttached=sumFarIn=sumNearMissFrames=sumNearMissMost=0;
     sumWorstReadyMs=sumWorstFrameUs=0.0;
 }
 
@@ -667,21 +909,24 @@ void LetGoAll(const char* why) noexcept {
         WaitForSingleObject(worker,INFINITE);
         CloseHandle(worker);
         worker=nullptr;
-        job.block=nullptr;
+        job.items.clear();job.owners.clear();
+        for(mappacks::Ref& h:job.held)h=mappacks::Ref{};
+        job.held.clear();
     }
     // The objects are the ended map's scene's: nothing here is let go into a cache that may be gone with the map (the
     // probe's rule). The leases are map_packs' (across missions): released.
     std::size_t left=0;
     for(auto& kv:blocks) {
         Block& b=*kv.second;
-        left+=b.props.size();
+        for(const Item& it:b.items)left+=it.st!=St::kIdle ? 1 : 0;
         if(b.lease>=0)mappacks::ReleaseLease(b.lease);
-        for(mappacks::Ref& h:b.held)h=mappacks::Ref{};
     }
-    if(!blocks.empty())Log("SWPROP %s: %zu blocks, %zu props left to the ended map",why,blocks.size(),left);
+    if(!blocks.empty())Log("SWPROP %s: %zu blocks, %zu items left to the ended map",why,blocks.size(),left);
     for(auto& kv:blocks)stuck.push_back(std::move(kv.second));
     blocks.clear();
     std::fill(slotUsed.begin(),slotUsed.end(),std::uint8_t{0});
+    slotsOutSaid=false;
+    obstaclesIn=obstaclesOut=leakedBodies=0;
 }
 // The map's table (MapLoading's) taken on the game thread: what is out of the last one let go first.
 void TakeTable() noexcept {
@@ -703,8 +948,9 @@ void TakeTable() noexcept {
         Log("SWPROP out of memory taking the table: no props");
         return;
     }
-    Log("SWPROP table %ls templates=%zu buckets=%zu props=%zu (on=%d per_frame=%d frame_us=%d)",mapName.c_str(),table->Templates(),
-        table->Buckets().size(),table->Props(),Cfg().streamWorldProps ? 1 : 0,Cfg().streamWorldPropsPerFrame,Cfg().streamWorldPropsFrameUs);
+    Log("SWPROP table %ls templates=%zu buckets=%zu props=%zu fars=%zu (on=%d near=%d frame_us=%d)",mapName.c_str(),table->Templates(),
+        table->Buckets().size(),table->Props(),table->Fars(),Cfg().streamWorldProps ? 1 : 0,Cfg().streamWorldPropsNear,
+        Cfg().streamWorldPropsFrameUs);
 }
 }  // namespace
 
@@ -747,16 +993,18 @@ void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned ch
         return;
     }
     try { states.Apply(e); } catch(...) { Log("SWPROP state seq=%u: out of memory",seq); }
+    ++statesGen;
 }
-void StreamWorldPropsStatesClear() noexcept { states.Clear(); }
+void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen; }
 
 // ------------------------------------------------------------------------------------------------------------ the probe
 // The autopilot's `probe swprops destroy=N break=M settle=S` (tests/autopilot/streamworld_props_run.py, docs §7): from the
-// request on, the frame times (SWPTEST frames, every kProbeEveryMs) and the obstacles (held / in their worlds); once
-// `settle` s passed, N standing props of N different published blocks other than the player's destroyed the stock's
-// forced way (slot 15 0x125A30 with the GDI flags 4, as terrain_props.cpp), and M others with a part hidden (its render
-// item's draw bit cleared: what slot 3 0x143680 does to a part broken off), each logged once. The racetrack recycles
-// their blocks; the analyzer then reads what came back (SWPROP replay).
+// request on, the frame times (SWPTEST frames, every kProbeEveryMs), the obstacles (held / in their worlds) and the near
+// ring (SWPTEST near: the frames with a buildable single within `near` of the player not placed); once `settle` s
+// passed, N placed singles of N different units (the farthest from the player first) destroyed the stock's forced way
+// (slot 15 0x125A30 with the GDI flags 4, as terrain_props.cpp), and M others with a part hidden (its render item's draw
+// bit cleared: what slot 3 0x143680 does to a part broken off), each logged once. The racetrack recycles their blocks;
+// the analyzer then reads what came back (SWPROP replay) and that a marked group's far model stayed away.
 namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
 constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjRecord=0x1A8,kObjDurability=0x19C;
@@ -771,6 +1019,8 @@ struct ProbeRun {
     ULONGLONG began=0,reportAt=0;
     LARGE_INTEGER last{};
     std::vector<float> frames;   // ms
+    int nearFrames=0,nearMissFrames=0,nearMissMost=0;
+    double speedMost=0.0;
 } probe;
 
 bool ParseProbe(const char* args,ProbeReq& r) noexcept {
@@ -837,38 +1087,49 @@ void ProbeAct() noexcept {
     bool have=false;
     const sw::BlockKey mine=PlayerBlock(have);
     const bool code=Matches(kForced,kForcedHead,sizeof kForcedHead);
-    int destroyed=0,broke=0;
+    struct Pick { double d; Block* b; Item* it; };
+    std::vector<Pick> picks;
     for(auto& kv:blocks) {
         Block& b=*kv.second;
-        if(b.stage!=Stage::kLive || !b.published || (have && b.key==mine))continue;
-        bool usedBlock=false;
-        for(Prop& p:b.props) {
-            if(!p.placed || !ms::Alive(p.object.ctrl) || p.build.destroyed || p.build.omit)continue;
-            auto o=static_cast<unsigned char*>(p.object.ptr);
+        if(b.stage!=Stage::kActive || !b.published)continue;
+        for(Item& it:b.items) {
+            if(it.isFar || it.st!=St::kPlaced || !ms::Alive(it.object.ctrl) || it.build.destroyed || it.build.omit)continue;
+            auto o=static_cast<unsigned char*>(it.object.ptr);
             if(!Readable(o,ms::kObjSpan) || At<unsigned char>(o,ms::kObjDestroyed))continue;
-            const sp::Prop& tp=table->PropAt(p.index);
-            if(!usedBlock && destroyed<probe.req.destroy) {
-                if(!code || At<void**>(o,0)[kForcedSlot]!=image+kForced) {
-                    Log("SWPTEST destroy refused id=%llu: slot 15 is not 0x125A30",static_cast<unsigned long long>(tp.id));
-                    continue;
-                }
-                ForceDestroy(o,p.pos);
-                ++destroyed;usedBlock=true;
-                Log("SWPTEST destroyed id=%llu block=(%d,%d) flag=%d gr=%d hull=%u",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
-                    At<unsigned char>(o,ms::kObjDestroyed),TemplateOf(p).EntryName(0)[0] ? 1 : 0,TemplateOf(p).hull);
+            picks.push_back({b.units[it.unit].distNow,&b,&it});
+        }
+    }
+    std::sort(picks.begin(),picks.end(),[](const Pick& a,const Pick& c){return a.d>c.d;});
+    std::vector<std::pair<const Block*,std::uint32_t>> used;   // a unit each
+    int destroyed=0,broke=0;
+    for(const Pick& pk:picks) {
+        if(destroyed>=probe.req.destroy && broke>=probe.req.breaks)break;
+        Block& b=*pk.b;
+        Item& it=*pk.it;
+        if(std::find(used.begin(),used.end(),std::make_pair(static_cast<const Block*>(&b),it.unit))!=used.end())continue;
+        auto o=static_cast<unsigned char*>(it.object.ptr);
+        const sp::Prop& tp=table->PropAt(it.index);
+        const sp::TemplateView& t=ItemTemplate(it);
+        if(destroyed<probe.req.destroy) {
+            if(!code || At<void**>(o,0)[kForcedSlot]!=image+kForced) {
+                Log("SWPTEST destroy refused id=%llu: slot 15 is not 0x125A30",static_cast<unsigned long long>(tp.id));
                 continue;
             }
-            if(broke<probe.req.breaks && ms::PartCount(p.preload.ptr)>=2) {
-                const std::uint64_t j=ms::PartCount(p.preload.ptr)-1;
-                if(!HidePart(p.preload.ptr,j))continue;
-                ++broke;
-                const int k=sp::TemplatePart(TemplateOf(p).parts,p.build.omit,static_cast<std::uint32_t>(j));
-                Log("SWPTEST broke id=%llu block=(%d,%d) part=%llu tpart=%d",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
-                    static_cast<unsigned long long>(j),k);
-                break;   // one a block
-            }
+            ForceDestroy(o,it.pos);
+            ++destroyed;
+            used.push_back({&b,it.unit});
+            Log("SWPTEST destroyed id=%llu block=(%d,%d) group=%d flag=%d gr=%d hull=%u",static_cast<unsigned long long>(tp.id),b.key.x,
+                b.key.z,tp.group ? static_cast<int>(tp.group-1) : -1,At<unsigned char>(o,ms::kObjDestroyed),t.EntryName(0)[0] ? 1 : 0,t.hull);
+            continue;
         }
-        if(destroyed>=probe.req.destroy && broke>=probe.req.breaks)break;
+        if(ms::PartCount(it.preload.ptr)<2)continue;
+        const std::uint64_t j=ms::PartCount(it.preload.ptr)-1;
+        if(!HidePart(it.preload.ptr,j))continue;
+        ++broke;
+        used.push_back({&b,it.unit});
+        const int k=sp::TemplatePart(t.parts,it.build.omit,static_cast<std::uint32_t>(j));
+        Log("SWPTEST broke id=%llu block=(%d,%d) group=%d part=%llu tpart=%d",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
+            tp.group ? static_cast<int>(tp.group-1) : -1,static_cast<unsigned long long>(j),k);
     }
     Log("SWPTEST armed destroyed=%d broke=%d asked_destroy=%d asked_break=%d player_block=(%d,%d)",destroyed,broke,probe.req.destroy,
         probe.req.breaks,have ? mine.x : 0,have ? mine.z : 0);
@@ -884,14 +1145,18 @@ void ProbeReport() noexcept {
     }
     int held=0,inWorld=0;
     for(const auto& kv:blocks)
-        for(const Prop& p:kv.second->props)
+        for(const Item& it:kv.second->items)
             for(int w=0;w<aiobstacle::kWorlds;++w) {
-                unsigned char* const c=p.obstacle.ctrl[w];
+                unsigned char* const c=it.obstacle.ctrl[w];
                 if(!c)continue;
                 ++held;
                 if(At<long>(c,8)>=2)++inWorld;   // the world's reference beside ours
             }
     Log("SWPTEST obstacles held=%d in_world=%d",held,inWorld);
+    Log("SWPTEST near r=%d speed_max=%.1f frames=%d missing_frames=%d missing_max=%d",Cfg().streamWorldPropsNear,probe.speedMost,
+        probe.nearFrames,probe.nearMissFrames,probe.nearMissMost);
+    probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
+    probe.speedMost=0.0;
 }
 
 void ProbeTick() noexcept {
@@ -901,6 +1166,8 @@ void ProbeTick() noexcept {
         ReleaseSRWLockShared(&probeLock);
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;
         probe.frames.clear();
+        probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
+        probe.speedMost=0.0;
         QueryPerformanceCounter(&probe.last);
         Log("SWPTEST start destroy=%d break=%d settle=%d",probe.req.destroy,probe.req.breaks,probe.req.settle);
         return;
@@ -912,6 +1179,11 @@ void ProbeTick() noexcept {
     if(probe.frames.size()<100000)
         probe.frames.push_back(static_cast<float>(static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart)));
     probe.last=now;
+    if(lead.have) {
+        ++probe.nearFrames;
+        probe.speedMost=(std::max)(probe.speedMost,std::sqrt(motion.vx*motion.vx+motion.vz*motion.vz));
+        if(nearMissing){++probe.nearMissFrames;probe.nearMissMost=(std::max)(probe.nearMissMost,nearMissing);}
+    }
     if(!probe.acted && GameMs()-probe.began>=static_cast<ULONGLONG>(probe.req.settle)*1000){probe.acted=true;ProbeAct();}
     if(GameMs()>=probe.reportAt){probe.reportAt=GameMs()+kProbeEveryMs;ProbeReport();}
 }
@@ -935,44 +1207,51 @@ void StreamWorldPropsTick() noexcept {
     if(!table || refused)return;
     try {
         if(!Cfg().streamWorldProps)return;
-        TakeHooks();
-        if(!originKnown)return;
         const ms::Map map=ms::MapNow();
-        if(!map.mgr)return;
+        TakeHooks(map);
+        if(!originKnown || !map.mgr)return;
         if(!ms::PrintsOk("SWPROP") || !mappacks::Installed()) {
             refused=true;
             Log("SWPROP refused: %s",mappacks::Installed() ? "the map placement code differs" : "the extra packs' hooks are not in");
             return;
         }
-        Prefetch();
-        if(worker && job.done.load(std::memory_order_acquire))BuildDone();
-        if(worker && !workerSlowSaid && GameMs()-job.block->since>kWorkerMs) {
+        Prefetch(map);
+        if(worker && job.done.load(std::memory_order_acquire))BatchDone(map);
+        if(worker && !workerSlowSaid && GameMs()-job.since>kWorkerMs) {
             workerSlowSaid=true;
             Log("SWPROP the worker has run past %llu s (still waited for)",kWorkerMs/1000);
         }
-        // One block a frame advanced past leasing (the nearest first: the map's order is by key; published ones first).
-        for(int pass=0;pass<2;++pass)
-            for(auto& kv:blocks) {
-                Block& b=*kv.second;
-                if((pass==0)!=b.published || b.stage!=Stage::kLeasing || worker)continue;
+        // The leases polled; the active blocks' wants (the tiers) worked out and what is no longer wanted taken down.
+        sp::NearParams np;
+        np.radius=static_cast<double>(Cfg().streamWorldPropsNear);
+        nearMissing=0;
+        for(auto& kv:blocks) {
+            Block& b=*kv.second;
+            if(b.stage==Stage::kLeasing) {
                 const mappacks::LeaseState ls=b.lease>=0 ? mappacks::PollLease(b.lease) : mappacks::LeaseState::kFailed;
                 if(ls==mappacks::LeaseState::kWaiting) {
                     if(GameMs()-b.since>kLeaseMs){Log("SWPROP block=(%d,%d): its packs not open in %llu s",b.key.x,b.key.z,kLeaseMs/1000);b.stage=Stage::kFailed;}
                     continue;
                 }
-                if(ls!=mappacks::LeaseState::kReady || !Gate(b,map) || !LayOut(b,map) || !StartBuild(b,map)) {
-                    b.stage=Stage::kFailed;
-                    continue;
-                }
+                if(ls!=mappacks::LeaseState::kReady){b.stage=Stage::kFailed;continue;}
+                b.stage=Stage::kActive;
+                b.since=GameMs();
             }
+            if(b.stage!=Stage::kActive)continue;
+            Wants(b,np);
+            Settle(b,map);
+        }
+        if(nearMissing){++sumNearMissFrames;sumNearMissMost=(std::max)(sumNearMissMost,nearMissing);}
+        if(!worker)StartBatch(map);
+        AttachStep(map);
         for(auto it=blocks.begin();it!=blocks.end();) {
             Block& b=*it->second;
-            if(b.stage==Stage::kBuilt && b.published){b.stage=Stage::kAttach;b.since=GameMs();}
-            if(b.stage==Stage::kAttach)AttachStep(b,map);
-            else if(b.stage==Stage::kLive)WatchStep(b);
-            else if(b.stage==Stage::kFailed && !b.published){BeginTeardown(b);}
+            if(b.stage==Stage::kActive && b.published){ReadyCheck(b);WatchStep(b);}
+            else if(b.stage==Stage::kFailed && !b.published)BeginTeardown(b,map);
             if(b.stage==Stage::kTearing && TeardownStep(b,map)) {
-                const bool again=b.again,stuckOnes=!b.props.empty();
+                bool stuckOnes=false;
+                for(const Item& x:b.items)stuckOnes=stuckOnes || x.st==St::kStuck;
+                const bool again=b.again;
                 const sw::BlockKey key=b.key;
                 if(stuckOnes)stuck.push_back(std::move(it->second));
                 it=blocks.erase(it);
@@ -998,6 +1277,8 @@ void ResetStreamWorldProps() noexcept {
     originKnown=false;
     refused=false;
     motion=Motion{};
+    lead=Lead{};
+    nearMissing=0;
     summaryAt=0;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
 }
