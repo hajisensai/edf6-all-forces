@@ -26,6 +26,7 @@
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "heli.h"
+#include "sidecar.h"
 #include "hud.h"
 #include "mapbounds.h"
 #include "memory.h"
@@ -664,8 +665,9 @@ SRWLOCK requestLock=SRWLOCK_INIT;
 sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
 enum class Run : std::uint8_t { kIdle,kFill,kHold,kDrop,kFly,kPlace,kFind,kSettle };
-// A rigid-body drop check: a tank let go kDropHeight m over a live block's centre (lap 0: before the flight; else at that
-// lap's start), its block pinned meanwhile; kDropRestMs after it appeared it must rest on the streamed surface.
+// A rigid-body drop check: a tank let go kDropHeight m over a live block's flattest spot (lap 0: before the flight, after the
+// reference drop on the airfield; else at that lap's start), its block pinned meanwhile; judged once it is still (or
+// kDropMostMs after it appeared): its origin over the streamed surface against the ride height the reference measured.
 struct DropCheck {
     sw::BlockKey key;
     int lap=0,slot=-1,stage=0;      // stage: 0 place, 1 find, 2 watch
@@ -674,7 +676,11 @@ struct DropCheck {
     float place[3]{};
     std::vector<const void*> before;
     unsigned char* obj=nullptr;
-    std::deque<std::pair<ULONGLONG,float>> ys;   // its y over the last second
+    bool ref=false;                 // the reference: on the rear airfield's level area (flat, y 12)
+    double cosine=1.0,resid=0.0;    // the ground plane fitted round the point: its slope's cosine, the worst sample off it
+    double rayOff=NAN;              // the collision's ground (MapFixedRay) under the drop point less SurfaceY there
+    struct At { ULONGLONG ms; float p[3]; };
+    std::deque<At> path;            // its position over the last kDropStillMs
 };
 struct Dig { std::uint32_t seq=0; double x=0,z=0,s=0; bool said=false; int pubSlot=-1; std::uint32_t pubGen=0; float before=NAN;
              double lastS=0; bool gone=false; int visits=0; };
@@ -698,10 +704,11 @@ struct Probe {
     int lap=0;
     unsigned pubs=0,lapPubs=0;
     std::deque<DropCheck> drops;    // the front one runs
-    // tow=1: 0 to the track's start, 1 round it, 2 down to the ground; when it jumped; the worst lag behind the track point
+    double ride=NAN;                // the tank's origin over flat streamed ground at rest (the reference drop)
+    // tow=1: 0 at the track's start, 1 round it, 2 down to the ground; when that stage began, the last state row
     int towStage=0;
-    bool jumped=false;
-    ULONGLONG towAt=0;
+    ULONGLONG towAt=0,towStateAt=0;
+    float towPut[3]{};              // local: where the last warp put the soldier
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
@@ -713,17 +720,26 @@ constexpr ULONGLONG kSettleWinMs=5000,kMostSettleMs=180000;
 constexpr float kMostTankSlide=2.0f; // m the tank may be off where it was placed, sideways, at its first sample
 constexpr int kDropsBefore=3;           // blocks dropped on before the flight (the newest published first)
 constexpr float kDropHeight=3.0f;       // m over the surface it is let go
-constexpr double kDropGap=0.1,kDropStill=0.02;   // m: off the surface at rest, its y's spread over its last second
-constexpr ULONGLONG kDropRestMs=3000,kDropFindMs=30000,kDropLiveMs=10000;
-// tow=1: the soldier's walk controller velocity (playerjet.cpp's parachute: +0x6B0, in m/s; in the air only y changes by
-// gravity a frame), the game's jump request (+0x1294 speed, +0x1290 flag) to leave the ground, the carried push and the
-// damage shove zeroed. It closes on the track point at kTowGain a second, at most kTowMost x the speed; it is at the
-// start within kTowNear m (kTowApproachMs at most), comes down at kTowSink m/s at the end (kTowLandMs at most).
-constexpr std::size_t kHumanVel=0x6B0,kHumanSupport=0x711,kHumanFlags=0x380,kJumpFlag=0x1290,kJumpSpeed=0x1294,
-                      kWalkPush=0x1210,kDamageShove=0x11F0;
+// At rest: its path over the last kDropStillMs within kDropStillM (its suspension rings ~1.1 s a cycle and is still by ~5 s:
+// the 2026-12-14 fifth run's tank). Judged then, kDropMostMs at most. Its origin over the ground at rest is the tank's
+// ride height, not a gap: on the stock ground the same row rests at kStockRide (SWSHIFT tank_h, 2026-12-14 17:30). The
+// reference drop on flat streamed ground measures it this run (within kRideSame of the stock's: no seam between the body
+// and the field); the others are dropped where the ground is a plane round the point (PlaneSpot) and must rest at
+// ride / cos(slope) within kDropTol plus the plane's own misfit.
+constexpr double kDropStillM=0.005,kStockRide=0.144,kRideSame=0.03,kDropTol=0.03;
+constexpr ULONGLONG kDropStillMs=500,kDropMostMs=10000,kDropFindMs=30000,kDropLiveMs=20000;
+constexpr double kRefX=200.0,kRefZ=-1280.0;   // world: inside sw::kLevelAreas[0] (the rear airfield, y 12)
+// tow=1: the soldier put on the track point every frame by the stock warp (sidecar.cpp WarpHuman: 0x11B9870 on the
+// controller), its walk controller velocity (+0x6B0, m/s) set along the track so the game's own state agrees. Writing
+// the velocity alone does not tow: the 2026-12-14 fifth run's soldier, commanded up to 600 m/s, moved 212 m/s at most
+// (p50 212.06, p90 212.17 over 1118 samples: the body's speed cap; vehicles' shared Havok preset is capped at 200 m/s
+// the same way, jetprops.cpp), and fell 1.7 km behind. The carried push and the damage shove are zeroed. At the end it
+// comes down at kTowSink m/s by the velocity (kTowLandMs at most). SWTOW state rows once a second: where the game left
+// it since the last warp (`drift`, the game's own motion over that frame) and the velocity it read.
+constexpr std::size_t kHumanVel=0x6B0,kHumanSupport=0x711,kHumanFlags=0x380,kWalkPush=0x1210,kDamageShove=0x11F0;
 constexpr std::uint32_t kRiding=0x80;
-constexpr double kTowGain=2.0,kTowMost=1.5,kTowNear=30.0,kTowSink=30.0;
-constexpr ULONGLONG kTowApproachMs=60000,kTowLandMs=20000;
+constexpr double kTowSink=30.0;
+constexpr ULONGLONG kTowLandMs=20000,kTowStateMs=1000;
 const char* RunName(Run r) noexcept {
     switch(r) {
     case Run::kIdle: return "idle";
@@ -872,6 +888,34 @@ int SlotHolding(const sw::BlockKey& k) noexcept {
     return -1;
 }
 // The drop checks. QueueDrops: `n` live blocks of the run's slots, the newest published first, not already queued.
+// The ground round (x, z) as a plane: a least-squares fit of SurfaceY on a 5 x 5 grid 4 m apart (the tank's footprint and
+// more), its slope's cosine and the worst sample off it.
+void FitPlane(double x,double z,double* cosine,double* resid) noexcept {
+    double h[5][5],sum=0,sx=0,sz=0;
+    for(int i=0;i<5;++i)for(int j=0;j<5;++j){h[i][j]=sw::SurfaceY(*edits,origin.y,x+(i-2)*4.0,z+(j-2)*4.0);sum+=h[i][j];}
+    for(int i=0;i<5;++i)for(int j=0;j<5;++j){sx+=h[i][j]*(i-2)*4.0;sz+=h[i][j]*(j-2)*4.0;}
+    const double norm=5.0*(4.0+1.0+0.0+1.0+4.0)*16.0;   // sum over the grid of ((i-2) 4)^2
+    const double a=sx/norm,b=sz/norm,c=sum/25.0;
+    double worst=0;
+    for(int i=0;i<5;++i)for(int j=0;j<5;++j)worst=(std::max)(worst,std::fabs(h[i][j]-(c+a*(i-2)*4.0+b*(j-2)*4.0)));
+    *cosine=1.0/std::sqrt(1.0+a*a+b*b);*resid=worst;
+}
+// The point of block k where the ground is most nearly a plane (a 64 m grid, 64 m in from its edges).
+void PlaneSpot(const sw::BlockKey& k,DropCheck& d) noexcept {
+    double best=1e9;
+    for(double u=64.0;u<=sw::kBlock-64.0;u+=64.0)for(double w=64.0;w<=sw::kBlock-64.0;w+=64.0) {
+        double c,r;
+        const double x=sw::BlockOriginX(k)+u,z=sw::BlockOriginZ(k)+w;
+        FitPlane(x,z,&c,&r);
+        if(r<best){best=r;d.x=x;d.z=z;d.cosine=c;d.resid=r;}
+    }
+}
+void QueueRefDrop() noexcept {
+    DropCheck d;
+    d.ref=true;d.key=sw::BlockOf(kRefX,kRefZ);d.x=kRefX;d.z=kRefZ;
+    FitPlane(d.x,d.z,&d.cosine,&d.resid);
+    probe.drops.push_back(std::move(d));
+}
 void QueueDrops(int n,int lap) noexcept {
     std::vector<int> order;
     for(int s:activeSlots)if(blocks[s].live)order.push_back(s);
@@ -880,9 +924,10 @@ void QueueDrops(int n,int lap) noexcept {
     for(int s:order) {
         if(n<=0)break;
         const sw::BlockKey k=blocks[s].at;
-        if(std::any_of(probe.drops.begin(),probe.drops.end(),[&](const DropCheck& d){ return d.key==k; }))continue;
+        if(std::any_of(probe.drops.begin(),probe.drops.end(),[&](const DropCheck& d){ return d.key==k && !d.ref; }))continue;
         DropCheck d;
-        d.key=k;d.lap=lap;d.slot=s;d.x=sw::BlockCentreX(k);d.z=sw::BlockCentreZ(k);d.movedMs=now-blocks[s].pubAt;
+        d.key=k;d.lap=lap;d.slot=s;d.movedMs=now-blocks[s].pubAt;
+        PlaneSpot(k,d);
         probe.drops.push_back(std::move(d));
         --n;
     }
@@ -918,6 +963,7 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         const float a[3]={lx,1200.0f,lz},b[3]={lx,-2000.0f,lz};
         float hit[3];
         if(MapFixedRay(a,b,hit)<0.0f){DropOver(d,"no ground under its centre");return;}
+        d.rayOff=static_cast<double>(hit[1])+origin.y-sw::SurfaceY(*edits,origin.y,d.x,d.z);
         hit[1]+=kDropHeight;
         std::memcpy(d.place,hit,12);
         d.before.clear();
@@ -949,19 +995,41 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     const float* p=reinterpret_cast<const float*>(d.obj+kPosition);
     if(ms-d.lastSample>=50) {
         d.lastSample=ms;
-        d.ys.emplace_back(ms,p[1]);
-        while(!d.ys.empty() && ms-d.ys.front().first>1000)d.ys.pop_front();
+        d.path.push_back(DropCheck::At{ms,{p[0],p[1],p[2]}});
+        while(!d.path.empty() && ms-d.path.front().ms>kDropStillMs)d.path.pop_front();
     }
-    if(ms-d.since<kDropRestMs)return;
-    float lo=p[1],hi=p[1];
-    for(const auto& y:d.ys){lo=(std::min)(lo,y.second);hi=(std::max)(hi,y.second);}
+    // still: its path over the last kDropStillMs (a full window) within kDropStillM every way
+    double moved=0;
+    for(const DropCheck::At& q:d.path)
+        moved=(std::max)(moved,static_cast<double>(std::sqrt((q.p[0]-p[0])*(q.p[0]-p[0])+(q.p[1]-p[1])*(q.p[1]-p[1])+(q.p[2]-p[2])*(q.p[2]-p[2]))));
+    const bool full=!d.path.empty() && ms-d.path.front().ms>=kDropStillMs-60;
+    const bool still=full && moved<kDropStillM;
+    if(!still && ms-d.since<kDropMostMs)return;
     const double wx=p[0]+origin.x,wz=p[2]+origin.z,y=p[1]+origin.y,surf=sw::SurfaceY(*edits,origin.y,wx,wz);
     bool pool=false;
     GroundY(wx,wz,&pool);
-    const double gap=y-surf,still=static_cast<double>(hi-lo);
-    const bool ok=std::fabs(gap)<kDropGap && still<kDropStill && pool && sw::BlockOf(wx,wz)==d.key;
-    Log("SWDROP key=(%d,%d) lap=%d slot=%d moved_ms=%.0f placed_y=%.4f x=%.2f z=%.2f y=%.4f surf=%.4f gap=%.4f still=%.4f pool=%d ok=%d",
-        d.key.x,d.key.z,d.lap,d.slot,d.movedMs,static_cast<double>(d.place[1])+origin.y,wx,wz,y,surf,gap,still,pool ? 1 : 0,ok ? 1 : 0);
+    const double gap=y-surf;
+    // the collision's ground right under it at rest: gap less rayGap is a seam between the body and the field
+    double rayGap=NAN;
+    {
+        const float a[3]={p[0],p[1]+50.0f,p[2]},b[3]={p[0],p[1]-50.0f,p[2]};
+        float hit[3];
+        if(MapFixedRay(a,b,hit)>=0.0f)rayGap=static_cast<double>(p[1]-hit[1]);
+    }
+    double expect=NAN;
+    bool ok=still && pool && sw::BlockOf(wx,wz)==d.key;
+    if(d.ref) {
+        probe.ride=gap;
+        expect=kStockRide;
+        ok=ok && std::fabs(gap-kStockRide)<kRideSame+d.resid;
+    } else {
+        expect=probe.ride/d.cosine;
+        ok=ok && std::isfinite(expect) && std::fabs(gap-expect)<kDropTol+d.resid;
+    }
+    Log("SWDROP key=(%d,%d) lap=%d ref=%d slot=%d moved_ms=%.0f placed_y=%.4f x=%.2f z=%.2f y=%.4f surf=%.4f gap=%.4f expect=%.4f "
+        "cos=%.5f resid=%.4f ray_off=%.4f ray_gap=%.4f still=%d settle_ms=%llu moved=%.4f pool=%d ok=%d",d.key.x,d.key.z,d.lap,d.ref ? 1 : 0,d.slot,d.movedMs,
+        static_cast<double>(d.place[1])+origin.y,wx,wz,y,surf,gap,expect,d.cosine,d.resid,d.rayOff,rayGap,still ? 1 : 0,
+        static_cast<unsigned long long>(ms-d.since),moved,pool ? 1 : 0,ok ? 1 : 0);
     DropOver(d,nullptr);
 }
 // Before the flight: the focus still at the track's start until every block it wants is live (LiveTick moves the run on to
@@ -989,7 +1057,7 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         probe.run=Run::kFly;
         probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;
         probe.memLap=CommittedMb();probe.pubs=probe.lapPubs=0;probe.lap=0;
-        probe.towStage=0;probe.towAt=ms;probe.jumped=false;
+        probe.towStage=0;probe.towAt=ms;probe.towStateAt=0;
         if(!probe.req.tow)QueueDrops(1,1);   // towed: once it is at the start (TowStep)
         return;
     }
@@ -1002,6 +1070,7 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         static_cast<double>(ms-probe.since)*0.001,probe.memHeld,probe.memHeld-probe.memFilled,probe.pubs,steady ? 1 : 0,m-probe.memWin,
         static_cast<double>(ms-probe.winMs)*0.001);
     probe.run=Run::kDrop;
+    QueueRefDrop();   // first: the ride height the others are judged by
     QueueDrops(kDropsBefore,0);
 }
 // One SWMEM row: the memory committed since the last (a lap, or what was flown of the last one).
@@ -1011,8 +1080,8 @@ void LapMemory(const char* what,ULONGLONG ms) noexcept {
         probe.s,m,m-probe.memLap,probe.pubs-probe.lapPubs);
     probe.memLap=m;probe.lapMs=ms;probe.lapPubs=probe.pubs;
 }
-// tow=1: the soldier's velocity toward the track point `s` along (stage 1) or the start (0), or straight down (2). False:
-// the run is over (stopped) or still on its way to the start / down (no sample, no lap).
+// tow=1: the soldier warped onto the track point `s` (stage 1; the start at stage 0, once), or let down (2). False: the run
+// is over (stopped) or still coming down (no sample, no lap).
 bool TowStep(ULONGLONG ms) noexcept {
     unsigned char* const h=PlayerHuman();
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("tow: the player is gone or aboard something");return false;}
@@ -1031,35 +1100,31 @@ bool TowStep(ULONGLONG ms) noexcept {
         }
         return false;
     }
-    if(ground && !probe.jumped) {   // off the ground first: on it the walk controller owns the velocity
-        Put<float>(h,kJumpSpeed,25.0f);h[kJumpFlag]=1;probe.jumped=true;
-        return false;
+    double tx,tz,nx,nz;
+    sw::TrackAt(probe.req.xh,probe.req.zh,probe.s,&tx,&tz);
+    sw::TrackAt(probe.req.xh,probe.req.zh,probe.s+1.0,&nx,&nz);
+    const double ty=sw::SurfaceY(*edits,origin.y,tx+origin.x,tz+origin.z)+probe.req.alt;
+    if(probe.towStage && ms-probe.towStateAt>=kTowStateMs) {
+        probe.towStateAt=ms;
+        const double drift=std::sqrt(static_cast<double>((p[0]-probe.towPut[0])*(p[0]-probe.towPut[0])+(p[1]-probe.towPut[1])*(p[1]-probe.towPut[1])+
+                                                         (p[2]-probe.towPut[2])*(p[2]-probe.towPut[2])));
+        const double lag=std::sqrt((p[0]-tx)*(p[0]-tx)+(p[2]-tz)*(p[2]-tz));
+        Log("SWTOW state t=%.2f s=%.1f x=%.2f y=%.2f z=%.2f vel=(%.2f,%.2f,%.2f) speed=%.2f drift=%.3f lag=%.2f ground=%d",
+            static_cast<double>(ms-probe.since)*0.001,probe.s,p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,vel[0],vel[1],vel[2],
+            std::sqrt(static_cast<double>(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2])),drift,lag,ground ? 1 : 0);
     }
-    double tx,tz,dx=0,dz=0;
-    sw::TrackAt(probe.req.xh,probe.req.zh,probe.towStage ? probe.s : 0.0,&tx,&tz);
-    if(probe.towStage) {   // the track's direction here
-        double nx,nz;
-        sw::TrackAt(probe.req.xh,probe.req.zh,probe.s+1.0,&nx,&nz);
-        dx=nx-tx;dz=nz-tz;
-    }
-    tx+=origin.x;tz+=origin.z;
-    const double wx=p[0]+origin.x,wy=p[1]+origin.y,wz=p[2]+origin.z;
-    const double ty=sw::SurfaceY(*edits,origin.y,tx,tz)+probe.req.alt;
+    const float at[3]={static_cast<float>(tx),static_cast<float>(ty-origin.y),static_cast<float>(tz)};
+    if(!WarpHuman(h,at)){ProbeStop("tow: the stock warp is not as read (SIDECAR)");return false;}
+    std::memcpy(probe.towPut,at,12);
     const double speed=probe.towStage ? probe.req.speed : 0.0;
-    double v[3]={dx*speed+(tx-wx)*kTowGain,(ty-wy)*kTowGain,dz*speed+(tz-wz)*kTowGain};
-    const double len=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]),most=kTowMost*probe.req.speed;
-    if(len>most)for(double& c:v)c*=most/len;
-    for(int i=0;i<3;++i)vel[i]=static_cast<float>(v[i]);
-    probe.fx=wx;probe.fz=wz;   // the samples: under the real object
+    vel[0]=static_cast<float>((nx-tx)*speed);vel[1]=0.0f;vel[2]=static_cast<float>((nz-tz)*speed);
+    probe.fx=tx+origin.x;probe.fz=tz+origin.z;
     if(probe.towStage==0) {
-        const double off=std::sqrt((tx-wx)*(tx-wx)+(tz-wz)*(tz-wz)+(ty-wy)*(ty-wy));
-        if(off<kTowNear) {
-            Log("SWTOW at the start after %.1f s",static_cast<double>(ms-probe.towAt)*0.001);
-            probe.towStage=1;
-            probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;
-            probe.memLap=CommittedMb();probe.pubs=probe.lapPubs=0;
-            QueueDrops(1,1);
-        } else if(ms-probe.towAt>kTowApproachMs)ProbeStop("tow: the player never reached the track's start (60 s)");
+        Log("SWTOW at the start after %.1f s",static_cast<double>(ms-probe.towAt)*0.001);
+        probe.towStage=1;
+        probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;probe.towStateAt=0;
+        probe.memLap=CommittedMb();probe.pubs=probe.lapPubs=0;
+        QueueDrops(1,1);
         return false;
     }
     return true;

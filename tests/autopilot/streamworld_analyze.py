@@ -21,10 +21,12 @@ The run passes when:
     loading after the first frame done), and from the second lap on (SWMEM lap / flown n >= 2: every block key and slot
     seen once) no lap committed more than MOST_LAP_MB either way. The first lap (each slot's first publish, SWPUB
     first=1 grew=: its one-time cost) is reported, not judged; no base rate is subtracted;
-  - the blocks' rigid-body collision: a tank dropped 3 m over a live block's centre rests on the streamed surface 3 s
-    after it appeared (SWDROP ok=1: within 0.1 m of it, its y's spread over its last second under 0.02 m, a pool block
-    under it, still in that block); DROPS_BEFORE of them before the flight (lap=0, the newest published blocks) and one
-    every lap flown (lap>=1), no SWDROP fail;
+  - the blocks' rigid-body collision: a tank dropped 3 m over the flat airfield first (SWDROP ref=1: its ride height, the
+    origin over the ground at rest, within 0.03 m of the same row's on the stock ground), then over a live block's
+    flattest spot comes to rest (its path over 0.5 s within 5 mm) at that ride height over the streamed plane there
+    (SWDROP ok=1: gap within 0.03 m of expect = ride / cos(slope), plus the plane's misfit; a pool block under it, still
+    in that block); the reference and DROPS_BEFORE more before the flight (lap=0, the newest published blocks), one every
+    lap flown (lap>=1), no SWDROP fail;
   - towed (SWRUN mode tow=1: the player's soldier flown round the track, the foci the game's own): it reached the track's
     start (SWTOW at the start), kept within MOST_TOW_LAG m of the track point (SWPROBE tow_lag, p99) and the camera's eye
     within MOST_CAM m of it (cam: the camera follows the real object), every sample under the soldier itself;
@@ -57,6 +59,7 @@ MOST_LATE_MS = 500.0       # ms from a focus wanting its block to the block bein
 DEFAULT_DIST = 50000.0
 
 _FIELD = re.compile(r'(\w+)=(\S+)')
+_POOL = re.compile(r'STREAMWORLD map \S+: .*, (\d+) blocks \(\d+ in the ring\)')   # the pool's slots
 _MEMORY = re.compile(r'MEMORY (.+?): the game (\d+) MB committed \(peak (\d+)\), (\d+) MB in RAM')
 
 
@@ -160,7 +163,10 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     firsts = [x['grew'] for x in pubs if x.get('first') == 1 and _finite(x.get('grew'))]
     again = [x['grew'] for x in pubs if x.get('first') == 0 and _finite(x.get('grew'))]
     fly_mem = [m for m in mem if m.get('phase') in ('lap', 'flown') and _finite(m.get('grew')) and _finite(m.get('secs'))]
-    drops = [x for x in (parse(r, 'SWDROP') for r in rows if 'SWDROP fail' not in r) if x]
+    every_drop = [x for x in (parse(r, 'SWDROP') for r in rows if 'SWDROP fail' not in r) if x]
+    refs = [x for x in every_drop if x.get('ref') == 1]
+    drops = [x for x in every_drop if x.get('ref') != 1]
+    pool = next((int(m.group(1)) for m in (_POOL.search(r) for r in rows) if m), 0)
     drop_fails = [r[r.find('SWDROP'):] for r in rows if 'SWDROP fail' in r]
     late = [x for x in (parse(r, 'SWLATE') for r in rows) if x and x.get('phase') in ('fly', 'tank')]
     memory = [m.groups() for m in (_MEMORY.search(r) for r in rows) if m]
@@ -257,10 +263,14 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     lap_drops = {x.get('lap') for x in drops if isinstance(x.get('lap'), int) and x['lap'] >= 1}
     laps_flown = len(fly_mem)
     why += [f'drop: {f}' for f in drop_fails]
-    for x in drops:
+    if not refs:
+        why.append('no reference drop (SWDROP ref=1: the ride height the others are judged by)')
+    for x in refs + drops:
         if x.get('ok') != 1:
-            why.append(f'a tank dropped on block {x.get("key")} (lap {x.get("lap")}) did not rest on it: gap {x.get("gap")} m, '
-                       f'spread {x.get("still")} m, pool {x.get("pool")}')
+            what = 'the reference tank on the airfield' if x in refs else f'a tank dropped on block {x.get("key")} (lap {x.get("lap")})'
+            why.append(f'{what} did not rest as expected: gap {x.get("gap")} m, expected {x.get("expect")} m '
+                       f'(plane misfit {x.get("resid")}), still {x.get("still")} (moved {x.get("moved")} m), '
+                       f'collision under it {x.get("ray_gap")} m, pool {x.get("pool")}')
     if len(before) < DROPS_BEFORE:
         why.append(f'{len(before)} drops before the flight < {DROPS_BEFORE}')
     if len(lap_drops) < laps_flown:
@@ -280,8 +290,12 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             'fly_mb': fly_grew, 'fly_secs': fly_secs, 'late_ms': worst_late,
             'settle_secs': hold.get('secs') if hold else math.nan, 'worst_lap_mb': worst_lap['grew'] if worst_lap else math.nan,
             'tow': tow, 'tow_lag': p99(lags), 'cam': max(cams, default=math.nan),
-            'first_pubs': firsts, 'again_pubs': again, 'drops': len(drops),
-            'drop_gap': max((abs(x['gap']) for x in drops if _finite(x.get('gap'))), default=math.nan),
+            'first_pubs': firsts, 'again_pubs': again, 'pool': pool, 'drops': len(drops),
+            'ride': refs[0].get('gap', math.nan) if refs else math.nan,
+            'drop_off': max((abs(x['gap'] - x['expect']) for x in drops if _finite(x.get('gap')) and _finite(x.get('expect'))),
+                            default=math.nan),
+            'seam': max((abs(x['gap'] - x['ray_gap']) for x in refs + drops if _finite(x.get('gap')) and _finite(x.get('ray_gap'))),
+                        default=math.nan),
             'laps': [(m.get('n'), m.get('grew'), m.get('pubs')) for m in fly_mem]}
 
 
@@ -304,11 +318,16 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
         f, a = result['first_pubs'], result['again_pubs']
         lines.append(f'memory a publish: a slot\'s first {sum(f) / len(f) if f else math.nan:.2f} MB ({len(f)} slots, '
                      f'{sum(f):.1f} MB), a re-publish {sum(a) / len(a) if a else math.nan:.2f} MB ({len(a)})')
+        mean = sum(f) / len(f) if f else math.nan
+        lines.append(f'the streamed blocks\' own resident memory: {result.get("pool", 0)} slots x {mean:.2f} MB = '
+                     f'{result.get("pool", 0) * mean:.1f} MB (the mean measured at a slot\'s first publish, {len(f)} measured)')
     if result.get('tow'):
         lines.append(f'towed: the soldier {result["tow_lag"]:.1f} m behind the track point (p99), the camera at most '
                      f'{result["cam"]:.1f} m off it')
     if result.get('drops'):
-        lines.append(f'rigid-body drops: {result["drops"]}, at rest at most {result["drop_gap"]:.4f} m off the surface')
+        lines.append(f'rigid-body drops: {result["drops"]}, the ride height on the airfield {result["ride"]:.4f} m, at rest at most '
+                     f'{result["drop_off"]:.4f} m off ride / cos(slope), the origin over the collision at most '
+                     f'{result["seam"]:.4f} m off its gap over the height field')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
     lines += result['why']
     return lines, result['pass']

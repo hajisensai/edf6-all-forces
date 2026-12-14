@@ -22,6 +22,7 @@ HALF = 0.03052
 def run(**bad):
     """One run's rows; `bad` spoils one thing."""
     rows = ['[12:00:00.000] SWRUN request queued: racetrack dist=1000',
+            '[12:00:00.000] STREAMWORLD map IG_HEIGEN601: d:\\x\\IG_HEIGEN601.STREAM, 30 blocks (25 in the ring)',
             f'[12:00:00.000] SWRUN start dist=1000 speed=400 alt=150 xh=1700 zh=1000 r=600 slots=9 digs=1 lap=10800 '
             f'origin_y=12.5000 half_step={HALF:.5f}',
             f'[12:00:00.000] SWRUN mode tow={1 if bad.get("tow") else 0}',
@@ -61,10 +62,19 @@ def run(**bad):
         grew = (1870.0, 2.0, -3.0)[n] + (40.0 if bad.get('leak') and n == 1 else -40.0 if bad.get('shrank') and n == 2 else 0.0)
         rows.append(f'[12:00:00.000] SWMEM phase={"flown" if n == 2 else "lap"} n={n + 1} secs=20.00 s={500 * (n + 1)} '
                     f'commit=8000.0 grew={grew:.1f} pubs=12')
+    if not bad.get('no_ref'):
+        ride = 0.30 if bad.get('ref_off') else 0.150
+        rows.append(f'[12:00:00.000] SWDROP key=(0,-2) lap=0 ref=1 slot=-1 moved_ms=0 placed_y=15.0000 x=200.00 z=-1280.00 '
+                    f'y={12.0 + ride:.4f} surf=12.0000 gap={ride:.4f} expect=0.1440 cos=1.00000 resid=0.0000 ray_off=0.0010 '
+                    f'ray_gap={ride - 0.001:.4f} still=1 settle_ms=4800 moved=0.0010 pool=1 ok={0 if bad.get("ref_off") else 1}')
     for k, lap in enumerate([0, 0, 0, 1, 2, 3][:5 if bad.get('few_drops') else 6]):
-        gap = 0.8 if bad.get('drop_off') and k == 4 else 0.002
-        rows.append(f'[12:00:00.000] SWDROP key=({k},-1) lap={lap} slot={k} moved_ms=120 placed_y=103.0000 x=512.00 z=-512.00 '
-                    f'y={100.0 + gap:.4f} surf=100.0000 gap={gap:.4f} still=0.0010 pool=1 ok={0 if gap > 0.1 else 1}')
+        expect = 0.150 / 0.98
+        gap = expect + (0.2 if bad.get('drop_off') and k == 4 else 0.004)
+        still = 0 if bad.get('drop_moving') and k == 2 else 1
+        ok = 1 if abs(gap - expect) < 0.03 and still else 0
+        rows.append(f'[12:00:00.000] SWDROP key=({k},-1) lap={lap} ref=0 slot={k} moved_ms=120 placed_y=103.0000 x=512.00 '
+                    f'z=-512.00 y={100.0 + gap:.4f} surf=100.0000 gap={gap:.4f} expect={expect:.4f} cos=0.98000 resid=0.0020 '
+                    f'ray_off=0.0010 ray_gap={gap - 0.002:.4f} still={still} settle_ms=5200 moved=0.0020 pool=1 ok={ok}')
     if bad.get('drop_fail'):
         rows.append('[12:00:00.000] SWDROP fail key=(9,9) lap=2: the tank did not appear within 30 s')
     if bad.get('one_lap'):
@@ -114,7 +124,10 @@ check(not verdict(run(leak=True)), 'a second lap committing 42 MB fails')
 check(not verdict(run(shrank=True)), 'a lap giving back 43 MB fails too (either way)')
 check(not verdict(run(unsettled=True)), 'a flight started before the memory settled fails')
 check(not verdict(run(one_lap=True)), 'no lap past the first fails (nothing to judge)')
-check(not verdict(run(drop_off=True)), 'a dropped tank 0.8 m off its block\'s surface fails')
+check(not verdict(run(drop_off=True)), 'a dropped tank 0.2 m off its ride height over the slope fails')
+check(not verdict(run(drop_moving=True)), 'a dropped tank never still fails')
+check(not verdict(run(no_ref=True)), 'no reference drop fails')
+check(not verdict(run(ref_off=True)), 'a reference ride height off the stock ground\'s fails')
 check(not verdict(run(drop_fail=True)), 'a drop that never ran (SWDROP fail) fails')
 check(not verdict(run(few_drops=True)), 'a lap without a drop fails')
 check(not verdict([r for r in run() if 'lap=0' not in r]), 'no drops before the flight fails')
@@ -134,6 +147,8 @@ lines, ok = sa.table(r, 'x')
 check(ok and r['drops'] == 6 and any('rigid-body drops: 6' in li for li in lines)
       and any('a slot\'s first 1.75 MB (1 slots' in li for li in lines) and any('after 41.3 s to settle' in li for li in lines),
       'the table reports the first publishes and the settling')
+check(any('own resident memory: 30 slots x 1.75 MB = 52.5 MB' in li for li in lines) and r['ride'] == 0.15
+      and any('ride height on the airfield 0.1500' in li for li in lines), 'the table: the blocks\' resident memory, the ride height')
 check(not verdict(run(stop=True)), 'a stopped run fails')
 check(not verdict([]), 'no run fails')
 lines, ok = sa.table(sa.analyze(sa.this_run(run(off=True)), dist=1000.0), 'x')
@@ -141,7 +156,7 @@ check(not ok and lines[0] == 'STREAMWORLD x' and lines[2].startswith('FAIL') and
       'the table: a result row, memory, why')
 
 # a crash: the CRASH row and the last streamed-world row before it, not a row of nan
-crashed = run()[:9] + ['18:38:54.598 TEXPOOL map APP:\\MAP\\IG_HEIGEN601.rab: groups 0x82009 open',
+crashed = run()[:10] + ['18:38:54.598 TEXPOOL map APP:\\MAP\\IG_HEIGEN601.rab: groups 0x82009 open',
                        '18:38:55.001 CRASH unhandled exception: exception C0000005 at EDF.dll+0x1170B7, reading 0x4']
 lines, ok = sa.table(sa.analyze(sa.this_run(crashed), dist=1000.0), 'x')
 check(not ok and any('EDF.dll+0x1170B7' in li for li in lines) and not any('nan' in li for li in lines),
