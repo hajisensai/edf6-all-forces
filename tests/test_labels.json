@@ -19578,7 +19578,8 @@
    ],
    "scripts": [
     "tools/selftest.py",
-    "tools/terrain_check.py"
+    "tools/terrain_check.py",
+    "tools/test_installer_incremental.py"
    ],
    "uses": [
     "AT_FILES",

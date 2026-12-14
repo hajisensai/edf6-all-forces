@@ -4837,7 +4837,9 @@ def gunship_muzzle_wired() -> None:
     # A plugin jet's own round never on its own airframe (src/ownround.h), whatever the bullet's owner bit: the collector's
     # hook asks Judge with the candidate's body id, Publish gives every jet its own body ids, the offline check runs.
     hooks = src('src/jet_hooks.cpp')
-    assert srcscan.has(hooks, 'ownround::Judge(flights.jet,flights.count,owner,target,body)'), 'jet_hooks.cpp Passes asks ownround::Judge'
+    passes = hooks.split('bool Passes(', 1)[1].split('\n}', 1)[0]
+    assert srcscan.has(passes, 'source=flights.Find(owner);') and srcscan.has(passes, 'dest=flights.Find(target);')
+    assert srcscan.has(passes, 'ownround::JudgeKnown(flights.jet,flights.count,owner,target,body,source,dest)')
     assert srcscan.has(hooks, 'Passes(owner,target,body)') and srcscan.has(hooks, 'OwnBodies(static_cast<const unsigned char*>(j.ref.obj),c);')
     assert 'own round kept off its airframe' in hooks, 'the own round is logged'
     assert 'add_executable(own_round_check EXCLUDE_FROM_ALL tools/own_round_check.cpp)' in cmake
@@ -5814,6 +5816,8 @@ def pack_install_upgrade_uninstall() -> None:
             enter(patched(buildcache, recipes=lambda: {g: 'recipe' for g in buildcache.GROUPS}))
             enter(patched(installer.model_workers, group_workers=lambda: 1))   # the stand-in builders are this process's
             enter(patched(rootcpk, use=lambda root: None))   # its readers are stubbed; DEFAULT_GAME stays
+            from test_installer_incremental import stand_in_fortress
+            fortress = stand_in_fortress(stack)
 
             def mission(game: str, plan: object) -> list[str]:
                 for folder in (gen.RANGE_MISSION, *gen.PVP_MISSIONS):   # the range and the PvP presets
@@ -5860,6 +5864,8 @@ def pack_install_upgrade_uninstall() -> None:
                 answers[:] = ['y']   # AT_C: back up the other mod's file and replace it
                 installer.install(game, campaign_requested=True)
                 assert _read(os.path.join(plugins, installer.GENERATOR)) == b'v1 generator'
+                for rel, data in fortress.items():
+                    assert _read(os.path.join(mods, *rel.split('/'))) == data, rel
                 assert e5c.enabled(game), 'explicit campaign opt-in was not installed'
                 assert not answers, 'install did not ask before replacing the other mod\'s AT_C'
                 for name in _cmake_plugins():
@@ -5883,6 +5889,8 @@ def pack_install_upgrade_uninstall() -> None:
                 _pack_bundle(bundle, b'v2 ', {'EDF6AutoTurret': '\r\n; new in v2\r\nNewTurretKey=5\r\n'})
                 installer.install(game)
                 assert _read(os.path.join(plugins, installer.GENERATOR)) == b'v2 generator'
+                for rel, data in fortress.items():
+                    assert _read(os.path.join(mods, *rel.split('/'))) == data, rel
                 assert e5c.enabled(game), 'ordinary update lost the campaign opt-in'
                 assert _read(os.path.join(plugins, 'EDF6AutoTurret.dll')) == b'v2 EDF6AutoTurret'
                 at_text = _read(os.path.join(plugins, 'EDF6AutoTurret.ini')).decode()
