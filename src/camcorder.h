@@ -19,6 +19,11 @@ struct CamInput {
 bool CamcorderFrame(unsigned char* human,bool mapOpen,const CamInput& in) noexcept;
 // The free camera's view (any thread): the soldier it is for, the eye and a point ahead; false: not flying free.
 bool CamcorderView(const void** human,float* eye,float* look) noexcept;
+// A probe's fixed view (game thread; tests: src/streamworld_objects.cpp's shots): the main view from `eye` toward
+// `look`, the soldier held, the keys and pads left alone, whatever the ini's Camera says, until CamcorderScriptOff (or
+// the next mission). False: no direction (eye == look).
+bool CamcorderScript(const float* eye,const float* look) noexcept;
+void CamcorderScriptOff() noexcept;
 // Whether the camera holds the plugin's keys (MapHoldsKeys), and this soldier's (MapHoldsHumanKeys).
 bool CamcorderHoldsKeys() noexcept;
 bool CamcorderHoldsHumanKeys(const unsigned char* human) noexcept;

@@ -25,7 +25,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址都是 RVA。H = 汇编逐条核过�
 - `0x118A10`（脚本原生 `Map`）→ `0x117F90` → `0x11E1E0`：先把 `MapMgr+0x120` 向量（16 字节 `shared_ptr` 槽）扩到 mapb 记录数（`mapb+0x24`）；最多 4 条工作线程（`0x114A40` 任务，0x90 字节；`0x3E750` 设优先级 −15；`0x3E5A0` CreateThread），线程函数是 `0x111020`；全部做完才返回（调用方同步阻塞）。
 - `0x111020(out, idx, mapb, mapo, MapResource*, MapMgr*)` → `0x1169B0(0, out, idx, mapb, mapo, MapResource*, MapMgr*)`。
 - **`0x1169B0` 签名已解（H）**：rcx 不用；rdx = 输出 `shared_ptr<Preload_*>*`；r8d = 记录号；r9 = mapb；栈 `+0x28` = mapo，`+0x30` = `MapResource*`（MapMgr+0x28），`+0x38` = `MapMgr*`。
-- 内部：记录 = `mapb + mapb[+0x20] + idx·0x48`；`def = rec + rec[0]`（def+0 = 类型，def+4 → 属性串，def+0xC → 模型名，宽字符，都是相对偏移）；pos 在 rec+4/+8/+C，rot（int）在 +0x10/+0x14/+0x18；mapo 条目 = `mapo + mapo[+8] + idx·0x1C`，交给 `0x150AF0(args, matrix, mapoEntry, idx)`。
+- 内部：记录 = `mapb + mapb[+0x20] + idx·0x48`；`def = rec + rec[0]`（def+0 = 类型，def+4 → 属性串，def+0xC → 模型名，宽字符，都是相对偏移）；pos 在 rec+4/+8/+C，rot 在 +0x10/+0x14/+0x18（三个 float 角度，`movss` 读，各乘 π/180；只有 y 时矩阵行为 (cos,0,−sin)、(0,1,0)、(sin,0,cos)，H）；mapo 条目 = `mapo + mapo[+8] + idx·0x1C`，交给 `0x150AF0(args, matrix, mapoEntry, idx)`。
 - 轻量模式门 `[0x20B2BCC]`：def 类型 2（树）且值 > 5 时跳过；类型 4..9 且值 ≠ 0 时跳过（第二遍 `0x11AA2F` / `0x11AA87` 同样判）。流式件必须过同一道门，否则轻量模式下会出现「有 Preload 无对象」。
 - 按模型名扩展名分发：
 

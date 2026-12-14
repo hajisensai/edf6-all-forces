@@ -17,10 +17,13 @@
 #include "streamworld_objects.h"
 #include "streamworld_objects_logic.h"
 #include "building_structure_runtime.h"
+#include "camcorder.h"
+#include "camcorder_capture.h"
 #include "debug_spawn.h"
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "heli.h"
+#include "hud.h"
 #include "map_packs.h"
 #include "memory.h"
 #include "netprobe.h"
@@ -110,6 +113,11 @@ constexpr float kRayUp=300.0f,kRoofClear=0.5f,kRayAcross=40.0f,kRayAcrossHeight=
 // inside the wall the across ray met (it runs +x: kRoofInside further on), ending kRayAcrossHeight over the slot's ground
 // point, above the ground there on the flat range and below any roof over a wall that ray hit at that height.
 constexpr float kRoofInside=0.5f;
+// The orientation shots (Request::shot): the fixed view held this long before its photo (the camera's move and the
+// streaming done), a photo's write waited for at most this long, survey rows cast a tick (kSurveySide rays each).
+constexpr ULONGLONG kShotSettleMs=1500,kShotSaveMs=10000;
+constexpr int kSurveyRowsPerTick=5;
+constexpr float kSurveyBelow=10.0f;   // the survey's rays end this far under the slot's ground point
 constexpr std::size_t kSlotStride=(swobj::kFragmentMost+kCinfoSize+63)&~std::size_t{63};
 
 struct Shared { void* ptr; unsigned char* ctrl; };
@@ -339,6 +347,7 @@ struct Slot {
     unsigned char* mapNode=nullptr; // our node in MapMgr +0xD8 (Preload -> object), erased before the Preload goes
     double buildUs=0.0,placeUs=0.0;
     bool rayBefore=false;
+    float yaw=0.0f;                 // degrees about +y (Request::row; 0 on the grid)
 };
 
 // The worker's job (the slots are the run's; the worker touches only `preload` and `buildUs` of each).
@@ -380,7 +389,20 @@ SRWLOCK requestLock=SRWLOCK_INIT;
 Request queued;
 std::atomic<bool> pending{false};
 
-enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDrain,kSettleMemory };
+enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDrain,kSettleMemory,kShoot };
+
+// A batch of orientation shots (Request::shot): for each of its slots the survey (kSurveyRowsPerTick rows a tick), then
+// the fixed view (camcorder's CamcorderScript) held kShotSettleMs, then a photo of the whole screen waited for; then
+// `then` goes on with the round.
+struct Shots {
+    const char* label=nullptr;
+    int slots[swobj::kMostBuildings]{};
+    int count=0,at=0;               // the batch's slots, the one on
+    int stage=0;                    // 0 survey, 1 the view held, 2 the photo waited for
+    int row=0;                      // the survey's next row
+    ULONGLONG since=0,savedAt=0;    // the stage's start; the capture's last result time before the photo was asked
+    void (*then)()=nullptr;
+};
 struct Run {
     Phase phase=Phase::kIdle;
     Request req;
@@ -402,7 +424,10 @@ struct Run {
     const char* inCall=nullptr; // the game call this tick is in (Mark), cleared when the tick returns
     int inSlot=-1;
     ULONGLONG readySince=0;     // the scene ready since (0: not ready this tick)
-    Shared held[swobj::kMostNeeds]{};   // the model's resources the preflight loaded, held until its Preloads are built
+    Shared held[swobj::kMostNeeds*swobj::kMostRow]{};   // the model's resources the preflight loaded, held until its Preloads are built
+    swobj::Part rowPart[swobj::kMostRow];   // model b's row (Request::row): each slot's part and def name
+    wchar_t rowDef[swobj::kMostRow][swobj::kNameLen]{};
+    Shots shots;
     int lease=-1;               // model b's names' lease (mappacks::Ensure) while it is held
     int packId=-1;              // the pack it holds (mappacks id; the probe expects one, Request::pack)
     bool chosenOk=false;        // the index chose Request::pack, and only it
@@ -424,6 +449,23 @@ void Mark(const char* what,int m,int slot,bool here=true) noexcept {
     FlushLog();
     if(here){run.inCall=what;run.inSlot=slot;}
 }
+
+// Model m's part for a slot: model b's row's (Request::row) or the model's own.
+bool InRow(int m) noexcept { return m==1 && run.req.rowCount>0; }
+const swobj::Part& PartOf(int m,int slot) noexcept { return InRow(m) ? run.rowPart[slot] : run.model[m].in.part; }
+// The model's distinct parts (a row may name a stem twice): how many, their slots in `out`.
+int DistinctParts(int m,int (&out)[swobj::kMostRow]) noexcept {
+    if(!InRow(m)){out[0]=0;return 1;}
+    int n=0;
+    for(int i=0;i<run.req.rowCount;++i) {
+        bool seen=false;
+        for(int k=0;k<n && !seen;++k)seen=std::wcscmp(run.rowPart[out[k]].names[3],run.rowPart[i].names[3])==0;
+        if(!seen)out[n++]=i;
+    }
+    return n;
+}
+// The orientation shots run in model b's first round of the rounds (not the cycles).
+bool Shooting() noexcept { return run.req.shot && run.m==1 && run.round==0 && run.cycle==0; }
 
 // The preflight's resources let go (the Preloads built hold their own; the cache keeps what it keeps). Game thread, the
 // map open.
@@ -451,6 +493,7 @@ void Stop(const char* why) noexcept {
     run.lease=-1;
     run.packId=-1;
     run.drain=-1;
+    CamcorderScriptOff();
     // Preloads, objects and fragments still out are left as they are: an object may still read its Preload and its
     // fragment (MapObject +0x190 / +0x1B8..), and the map's teardown may run before anything here could release them.
     run.phase=Phase::kIdle;
@@ -534,28 +577,33 @@ bool Registered(const void* preload) noexcept {
 // (logged, nothing held, the worker not entered) when one is missing: the ctor would take a null model and fault at
 // 0x172EDD (the third in-game run).
 bool Preflight(int m) noexcept {
-    swobj::Need need[swobj::kMostNeeds];
-    const swobj::Part& part=run.model[m].in.part;
-    const int count=swobj::PreloadNeeds(part,need);
     DropHeld();
     Mark("lookup",m,-1);
     const wchar_t* missing=nullptr;
-    for(int k=0;k<count;++k) {
-        const bool model=need[k].type==swobj::Res::kModel;
-        const wchar_t* const name=part.names[need[k].name];
-        LARGE_INTEGER t0;
-        QueryPerformanceCounter(&t0);
-        mappacks::Ref out{};
-        const mappacks::Name asked{model ? mappacks::Kind::kModel : mappacks::Kind::kCollision,name};
-        mappacks::Missing(run.map.resource+kResourceCache,run.map.resource,&asked,1,&out);
-        Log("SWOBJ tag=lookup model=%s round=%d name=%ls type=%s hit=%d us=%.0f",ModelName(m),run.round,name,model ? "mb" : "hkt",
-            out.ptr ? 1 : 0,UsSince(t0));
-        if(!model && run.round==0)run.stats[m].lookupHkt=out.ptr!=nullptr;
-        if(!out.ptr) {
-            if(!missing)missing=name;
-            continue;
+    int parts[swobj::kMostRow];
+    const int partCount=DistinctParts(m,parts);
+    int heldAt=0;
+    for(int p=0;p<partCount;++p) {
+        swobj::Need need[swobj::kMostNeeds];
+        const swobj::Part& part=PartOf(m,parts[p]);
+        const int count=swobj::PreloadNeeds(part,need);
+        for(int k=0;k<count;++k) {
+            const bool model=need[k].type==swobj::Res::kModel;
+            const wchar_t* const name=part.names[need[k].name];
+            LARGE_INTEGER t0;
+            QueryPerformanceCounter(&t0);
+            mappacks::Ref out{};
+            const mappacks::Name asked{model ? mappacks::Kind::kModel : mappacks::Kind::kCollision,name};
+            mappacks::Missing(run.map.resource+kResourceCache,run.map.resource,&asked,1,&out);
+            Log("SWOBJ tag=lookup model=%s round=%d name=%ls type=%s hit=%d us=%.0f",ModelName(m),run.round,name,model ? "mb" : "hkt",
+                out.ptr ? 1 : 0,UsSince(t0));
+            if(!model && run.round==0)run.stats[m].lookupHkt=out.ptr!=nullptr && (p==0 || run.stats[m].lookupHkt);
+            if(!out.ptr) {
+                if(!missing)missing=name;
+                continue;
+            }
+            run.held[heldAt++]=Shared{out.ptr,out.ctrl};
         }
-        run.held[k]=Shared{out.ptr,out.ctrl};
     }
     if(!missing)return true;
     DropHeld();
@@ -581,9 +629,17 @@ bool LayOut() noexcept {
         Slot& s=run.slots[i];
         s=Slot{};
         s.frag=run.block+kSlotStride*static_cast<std::size_t>(i);
-        float across=0.0f,along=0.0f;
-        swobj::GridPoint(i,n,run.req.spacing,&across,&along);
-        const float x=run.player[0]+fx*(centre+along)+fz*across,z=run.player[2]+fz*(centre+along)-fx*across;
+        float x=0.0f,z=0.0f;
+        if(InRow(run.m)) {   // along world +x through the point d ahead: the shots' views are world-aligned
+            x=run.player[0]+fx*run.req.d+swobj::RowOffset(i,n,run.req.spacing);
+            z=run.player[2]+fz*run.req.d;
+            s.yaw=run.req.rowYaw[i];
+        } else {
+            float across=0.0f,along=0.0f;
+            swobj::GridPoint(i,n,run.req.spacing,&across,&along);
+            x=run.player[0]+fx*(centre+along)+fz*across;
+            z=run.player[2]+fz*(centre+along)-fx*across;
+        }
         const float a[3]={x,run.player[1]+kRayUp,z},b[3]={x,run.player[1]-kRayUp,z};
         float hit[3];
         if(MapFixedRay(a,b,hit)<0.0f){Log("SWOBJ stop: no ground under grid point %d (%.0f, %.0f)",i,x,z);return false;}
@@ -591,6 +647,11 @@ bool LayOut() noexcept {
         s.local=swobj::LocalIndex(run.map.records,run.m*swobj::kMostBuildings+i);
         s.external=swobj::ExternalId(run.m*swobj::kMostBuildings+i);
         swobj::FragmentIn in=mod.in;
+        if(InRow(run.m)) {
+            in.part=run.rowPart[i];
+            std::memcpy(in.defName,run.rowDef[i],sizeof in.defName);
+            in.yaw=s.yaw;
+        }
         in.type=1;
         in.durability=run.req.durability;
         std::memcpy(in.pos,s.pos,12);
@@ -671,7 +732,8 @@ bool Place(Slot& s) noexcept {
     std::memset(cinfo,0,kCinfoSize);
     const unsigned char* const def=s.frag+s.layout.def;
     const unsigned char* const sgo=RelOf(def+swobj::kDefSgo,def+swobj::kDefSgo);
-    alignas(16) float matrix[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, s.pos[0],s.pos[1],s.pos[2],1};
+    alignas(16) float matrix[16];
+    swobj::PlaceMatrix(s.yaw,s.pos,matrix);   // what the stock pass makes of the record's rotation (+0x14 = s.yaw)
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     reinterpret_cast<CinfoCtorFn>(image+kCinfoCtor)(cinfo,s.frag+s.layout.entry,s.external);
@@ -745,6 +807,12 @@ void ProbeSceneStep() noexcept {
     b.part.kind=0;b.part.f1C=0.0f;b.part.f24=-1.0f;
     std::memset(b.part.v3,0,sizeof b.part.v3);
     std::swprintf(b.defName,swobj::kNameLen,L"%hs.mosb",run.req.stemB);
+    for(int k=0;k<run.req.rowCount;++k) {
+        run.rowPart[k]=b.part;
+        swobj::StemNames(run.req.rowStem[k],run.rowPart[k]);
+        std::swprintf(run.rowDef[k],swobj::kNameLen,L"%hs.mosb",run.req.rowStem[k]);
+        Log("SWOBJ tag=row slot=%d stem=%s yaw=%.1f",k,run.req.rowStem[k],run.req.rowYaw[k]);
+    }
     run.stats[0].asked=run.req.modelA;
     run.stats[1].asked=run.req.modelB;
     Log("SWOBJ tag=scene records=%u stock_record=%u a=%ls a_part=%ls b=%ls b_part=%ls sgo=%p",run.map.records,stock.stockRecord,
@@ -872,15 +940,19 @@ bool AskPack() noexcept {
     ModelStats& ms=run.stats[1];
     if(run.m!=1 || run.round!=0 || !run.req.pack[0] || ms.packAsked)return false;
     ms.packAsked=true;
-    swobj::Need need[swobj::kMostNeeds];
-    const swobj::Part& part=run.model[1].in.part;
-    const int count=swobj::PreloadNeeds(part,need);
-    mappacks::Name names[swobj::kMostNeeds+2];
+    mappacks::Name names[(swobj::kMostNeeds+2)*swobj::kMostRow];
     int n=0;
-    for(int k=0;k<count;++k)
-        names[n++]={need[k].type==swobj::Res::kModel ? mappacks::Kind::kModel : mappacks::Kind::kCollision,part.names[need[k].name]};
-    if(part.names[1][0])names[n++]={mappacks::Kind::kModel,part.names[1]};
-    if(part.names[2][0])names[n++]={mappacks::Kind::kCollision,part.names[2]};
+    int parts[swobj::kMostRow];
+    const int partCount=DistinctParts(1,parts);
+    for(int p=0;p<partCount;++p) {
+        swobj::Need need[swobj::kMostNeeds];
+        const swobj::Part& part=PartOf(1,parts[p]);
+        const int count=swobj::PreloadNeeds(part,need);
+        for(int k=0;k<count;++k)
+            names[n++]={need[k].type==swobj::Res::kModel ? mappacks::Kind::kModel : mappacks::Kind::kCollision,part.names[need[k].name]};
+        if(part.names[1][0])names[n++]={mappacks::Kind::kModel,part.names[1]};
+        if(part.names[2][0])names[n++]={mappacks::Kind::kCollision,part.names[2]};
+    }
     const char* const chosen=n ? mappacks::PackOf(names[0].kind,names[0].name) : nullptr;
     run.lease=mappacks::Ensure(names,n);
     int ids[8];
@@ -971,6 +1043,98 @@ void LogBuilt(const char* where) noexcept {
     Log("%s",l.text);
 }
 
+// --- the orientation shots (Request::shot) ---
+void StartShots(const char* label,int only,void (*then)()) noexcept {
+    Shots& h=run.shots;
+    h=Shots{};
+    h.label=label;
+    h.then=then;
+    if(only>=0)h.slots[h.count++]=only;
+    else for(int i=0;i<run.req.n;++i)h.slots[h.count++]=i;
+    h.since=GameMs();
+    Log("SWOBJ tag=shots label=%s slots=%d",label,h.count);
+    run.phase=Phase::kShoot;
+}
+
+// Survey rows [from, to) of a slot: one log line a row, a character a ray (swobj::SurveyChar).
+void SurveyRows(const Slot& s,int slot,const char* label,int from,int to) noexcept {
+    for(int j=from;j<to;++j) {
+        char h[swobj::kSurveySide+1];
+        const float z=s.pos[2]+static_cast<float>(j-swobj::kSurveyHalf)*swobj::kSurveyStep;
+        for(int i=0;i<swobj::kSurveySide;++i) {
+            const float x=s.pos[0]+static_cast<float>(i-swobj::kSurveyHalf)*swobj::kSurveyStep;
+            const float a[3]={x,s.pos[1]+kRayUp,z},b[3]={x,s.pos[1]-kSurveyBelow,z};
+            float hit[3];
+            const bool got=BuildingRay(a,b,hit)>=0.0f;
+            h[i]=swobj::SurveyChar(got,got ? hit[1]-s.pos[1] : 0.0f);
+        }
+        h[swobj::kSurveySide]=0;
+        Log("SWOBJ tag=survey label=%s slot=%d row=%d x0=%.3f z=%.3f step=%.2f h=%s",label,slot,j,
+            s.pos[0]-static_cast<float>(swobj::kSurveyHalf)*swobj::kSurveyStep,z,swobj::kSurveyStep,h);
+    }
+}
+
+void ShootStep() noexcept {
+    Shots& h=run.shots;
+    if(h.at>=h.count) {
+        CamcorderScriptOff();
+        Log("SWOBJ tag=shots_done label=%s",h.label);
+        if(h.then)h.then();
+        return;
+    }
+    const int slot=h.slots[h.at];
+    const Slot& s=run.slots[slot];
+    float eye[3],look[3];
+    swobj::ShotView(s.pos,eye,look);
+    if(h.stage==0) {
+        const int to=h.row+kSurveyRowsPerTick<swobj::kSurveySide ? h.row+kSurveyRowsPerTick : swobj::kSurveySide;
+        SurveyRows(s,slot,h.label,h.row,to);
+        h.row=to;
+        if(h.row<swobj::kSurveySide)return;
+        if(!CamcorderScript(eye,look)){Stop("the shot's view could not be set (eye on the look point)");return;}
+        h.stage=1;
+        h.since=GameMs();
+        return;
+    }
+    if(h.stage==1) {
+        if(GameMs()-h.since<kShotSettleMs)return;
+        alignas(16) float vp[16];
+        const bool hasVp=LastViewProj(vp);
+        Line l;
+        l.Add("SWOBJ tag=shot label=%s slot=%d stem=%s yaw=%.3f pos=(%.3f,%.3f,%.3f) eye=(%.3f,%.3f,%.3f) look=(%.3f,%.3f,%.3f) vp=",h.label,slot,
+              run.req.rowStem[slot],s.yaw,s.pos[0],s.pos[1],s.pos[2],eye[0],eye[1],eye[2],look[0],look[1],look[2]);
+        if(hasVp)for(int k=0;k<16;++k)l.Add("%s%.8g",k ? "," : "",vp[k]);
+        else l.Add("none");
+        Log("%s",l.text);
+        h.savedAt=camcap::Read().savedAt;
+        camcap::Photo(camcorder::kWhole);   // its file: the writer's "CAMERA photo <path>" line after this one
+        h.stage=2;
+        h.since=GameMs();
+        return;
+    }
+    const camcap::Status st=camcap::Read();
+    const bool done=st.savedAt!=h.savedAt;
+    if(!done && GameMs()-h.since<kShotSaveMs)return;
+    Log("SWOBJ tag=shot_saved label=%s slot=%d result=%d",h.label,slot,done ? st.saved : 0);
+    ++h.at;
+    h.stage=0;
+    h.row=0;
+}
+
+void GoPlace() noexcept {
+    run.next=0;
+    run.phase=Phase::kPlace;
+}
+// The Preloads built: the empty slots photographed first when shooting.
+void AfterBuilt() noexcept {
+    if(Shooting())StartShots("empty",-1,&GoPlace);
+    else GoPlace();
+}
+void GoDelete() noexcept {
+    run.phase=Phase::kDelete;
+    run.since=GameMs();
+}
+
 void WorkerStep() noexcept {
     if(!run.job.done.load(std::memory_order_acquire)) {
         if(GameMs()-run.since>kWorkerMs) {
@@ -985,8 +1149,7 @@ void WorkerStep() noexcept {
     if(!run.job.router){Stop("the worker's Havok memory router could not be set up");return;}
     DropHeld();
     LogBuilt("worker");
-    run.next=0;
-    run.phase=Phase::kPlace;
+    AfterBuilt();
 }
 
 void BuildStep() noexcept {
@@ -997,8 +1160,7 @@ void BuildStep() noexcept {
     if(run.next<run.req.n)return;
     DropHeld();
     LogBuilt("game");
-    run.next=0;
-    run.phase=Phase::kPlace;
+    AfterBuilt();
 }
 
 void PlaceStep() noexcept {
@@ -1025,6 +1187,7 @@ void PlaceStep() noexcept {
     run.since=GameMs();
 }
 
+void AfterVerify() noexcept;
 void SettleStep() noexcept {
     if(GameMs()-run.since<kSettleMs)return;
     RoundStats& st=Stats();
@@ -1044,6 +1207,12 @@ void SettleStep() noexcept {
           ModelName(run.m),run.round,st.placed,alive,st.rayDown,st.rayAcross,st.umbra,st.ownAttached,st.bodies0,st.bodiesSpawned-st.bodies0);
     AddState(l);
     Log("%s",l.text);
+    if(Shooting()){StartShots("built",-1,&AfterVerify);return;}
+    AfterVerify();
+}
+
+// The verify done: building 0 hit in the first round, else on to the delete.
+void AfterVerify() noexcept {
     if(run.round==0 && run.req.damage>0.0f && Alive(run.slots[0].object.ctrl)) {
         ModelStats& ms=run.stats[run.m];
         const Slot& s=run.slots[0];
@@ -1070,13 +1239,16 @@ void DamageStep() noexcept {
     ms.destroyed=!alive || At<unsigned char>(o,kObjDestroyed)!=0;
     ms.stockDestroyedAfter=StockDestroyed(run.map);
     ms.runtimeParts=BuildingModelParts(s.local);
+    // What is left of building 0 after the hit: its rays (down / across, as at the verify) and the round's own bodies.
+    const Rays r0=RaysNow(1,false);
     Line l;
-    l.Add("SWOBJ tag=damaged model=%s alive=%d destroyed=%d hp=%.1f stock_destroyed=%ld runtime_parts=%zu runtime_on=%d",ModelName(run.m),
-          alive ? 1 : 0,ms.destroyed ? 1 : 0,ms.hpAfter,ms.stockDestroyedAfter,ms.runtimeParts,BuildingModeInEffect() ? 1 : 0);
+    l.Add("SWOBJ tag=damaged model=%s alive=%d destroyed=%d hp=%.1f stock_destroyed=%ld runtime_parts=%zu runtime_on=%d ray_down0=%d "
+          "ray_across0=%d own_bodies=%d",ModelName(run.m),alive ? 1 : 0,ms.destroyed ? 1 : 0,ms.hpAfter,ms.stockDestroyedAfter,ms.runtimeParts,
+          BuildingModeInEffect() ? 1 : 0,r0.down,r0.across,OwnBodies());
     AddState(l);
     Log("%s",l.text);
-    run.phase=Phase::kDelete;
-    run.since=GameMs();
+    if(Shooting())StartShots("damaged",0,&GoDelete);
+    else GoDelete();
 }
 
 void DeleteStep() noexcept {
@@ -1188,8 +1360,9 @@ void Begin() noexcept {
     run.phase=Phase::kScene;
     run.since=GameMs();
     QueryPerformanceCounter(&run.lastTick);
-    Log("SWOBJ start: n=%d d=%.0f spacing=%.0f models=%s%s thread=%s dur=%.0f dmg=%.0f r=%.1f b=%s pack=%s cycles=%d",r.n,r.d,r.spacing,r.modelA ? "a" : "",
-        r.modelB ? "b" : "",swobj::ThreadName(r.thread),r.durability,r.damage,r.radius,r.stemB,r.pack[0] ? r.pack : "-",r.cycles);
+    Log("SWOBJ start: n=%d d=%.0f spacing=%.0f models=%s%s thread=%s dur=%.0f dmg=%.0f r=%.1f b=%s pack=%s cycles=%d row=%d shot=%d",r.n,r.d,
+        r.spacing,r.modelA ? "a" : "",r.modelB ? "b" : "",swobj::ThreadName(r.thread),r.durability,r.damage,r.radius,r.stemB,r.pack[0] ? r.pack : "-",
+        r.cycles,r.rowCount,r.shot ? 1 : 0);
 }
 }  // namespace
 
@@ -1231,6 +1404,7 @@ void StreamWorldObjectsTick() noexcept {
     case Phase::kRelease: ReleaseStep();break;
     case Phase::kDrain: DrainStep();break;
     case Phase::kSettleMemory: MemoryWaitStep();break;
+    case Phase::kShoot: ShootStep();break;
     default: break;
     }
     run.inCall=nullptr;

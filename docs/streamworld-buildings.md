@@ -96,7 +96,9 @@
 - 字段：`format`、`version`、`data_version`、`site`、`frame`、`block_m` = 1024、`packs`、`models`（pack / mdb / lod / hkt / 尺寸 / 屋顶 / 风格）。
 - 物件按块存：`blocks[{cx, cz, objects[{id, model, pack, pos, yaw_deg, durability, source}]}]`。
 - `id` 按 §3.6 计算：FNV-1a64(数据版本, cx, cz, 块内序号)。
-- 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = 东，y = 上，z = −北；yaw 从上方看逆时针，对应右手 R_y。这个**轴向约定是本生成器定的**，运行时要按同一约定映射（推：mapb 的旋转符号还没在实机核对）。
+- 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = 东，y = 上，z = −北；yaw 从上方看逆时针，对应右手 R_y。
+  - 与原版记录一致（实，静态）：mapb 记录 +0x10 / +0x14 / +0x18 是三个 float 角度（不是 int），`0x1169B0`（0x116B63..0x116C4D）各乘 π/180 后合成矩阵；x、z 为 0 时行向量为 (cos, 0, −sin)、(0, 1, 0)、(sin, 0, cos)，即 yaw 把 +x 转向 −z。所以 `yaw_deg` 直接写进记录 +0x14，工厂矩阵用同一式子（`streamworld_objects_logic.h` `PlaceMatrix`）。
+  - 渲染与碰撞是否真按这个落地，由 §4.1 的定向截图在实机判定。
 - 另一个子代理在定义正式的「站点物件表」格式；格式出来后在 `Generator.build` 末尾转换，或改写 `table` 即可。
 
 ## 4. 离线验证（`validate`，测试与 build 都会跑）
@@ -110,6 +112,20 @@
   - 把包删掉一个，必须报 unresolved。
   - 耳切面积守恒；内院墙的法线朝向院内。
   - mdb 写出后读回，再写一次，字节一致。
+
+### 4.1 实机定向截图（`--row` / `--shots`）
+
+- 探针请求 `row=stem@yaw,... shot=1`：模型 b 换成一排包内模型，各转自己的 yaw，沿世界 +x 间隔 70 m 摆在玩家前方 d 米处；记录 +0x14 与工厂矩阵同为该 yaw。
+- 模型 b 第一轮、三个时刻各做一批：放置前（empty）、放置并校验后（built）、0 号楼被炸后（damaged，只拍 0 号）。每个槽位：
+  - 测绘：以放置点为中心 55 m × 55 m、1 m 一格向下打射线，每格记一个字符（命中高度取整，`.` 为未命中），每行一条 `SWOBJ tag=survey` 日志。
+  - 拍照：摄像机（`CamcorderScript`，不论 ini 的 Camera）放在放置点南 50 m、上 70 m，看向放置点上方 6 m；屏幕右方即世界 +x。停 1.5 s 后整屏拍一张（camcorder 的 Present 截帧），`SWOBJ tag=shot` 记下 yaw、位置和当时的 view-projection，紧随其后的 `CAMERA photo <路径>` 是这张图。
+- 判定（`pylib/building_shots.py`）：把模型局部系的 8 种转 / 翻（正方形二面体群）各配上 ±yaw，按 hkt 三角形算出每种假设在测绘网格上覆盖的格子、在照片上投影出的轮廓：
+  - 碰撞：覆盖格（> 1.5 m）与射线命中格的 IoU；
+  - 渲染：投影轮廓与「built 相对 empty 变了的像素」的 IoU（只在各假设轮廓的并集内比，天空和 HUD 不算）。
+  - 期望假设（恒等 / +yaw）得分最高且领先 ≥ 0.05 判 `ok`；对称模型自己的转 / 翻在 0.01 内算并列。否则报出胜出的假设。
+  - 样例排法里 L 形楼不对称，yaw 0 时 24 m 长边沿 +x、缺口在东北；第 4 座是同一 L 形转 90°，长边应沿 −z（北）。双坡顶 30° 区分 yaw 的正负号。
+- 被炸后：`tag=damaged` 行加上 0 号楼的射线（`ray_down0` / `ray_across0`）与本轮自有碰撞体数；判定报告给出炸前 / 炸后的占用格数、最高点和变化像素数。
+- 输出：照片从游戏的 `Captures` 移到 `--shots` 目录，`judged-<槽>-<stem>.png` 叠画期望轮廓（绿）与最佳其他假设（红），`report.json`，`swobj.log`。
 
 ## 5. 样例统计（2 km × 2 km，地面高度取自 hires 包）
 
@@ -129,11 +145,12 @@ python -I tools/worldmap_buildings.py fetch osm prague          # 或 fetch plat
 python -I tools/worldmap_buildings.py build prague --source osm --hires D:\APP\edf6-models\worldmap\hires\EDF6VehicleCrew.worldhires.bin --out DIR --preview DIR
 python -I tools/worldmap_buildings.py sample --out DIR          # 内置 3 座楼的单包 EDF6BLDPK_SAMPLE
 python tests/autopilot/streamworld_objects_run.py --b edf6bldpk_sample_0002 --pack-dir DIR --n 3   # 实机：探针放 3 栋生成楼
+python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --shots OUT --cycles 0   # 实机：定向截图（§4.1）
 ```
 
 ## 7. 未解决项
 
-1. **实机未验证**：生成的包能否被探针挂载、能否渲染、碰撞是否生效、被毁时的表现，都要用上面的探针命令跑一次。这一步也会验证轴向与 yaw 的符号。
+1. 实机已跑通挂载、查名、建出、炸毁、拆除、关包（样例包第一次实机）。首轮 `ray_down=0` 是探针只在放置原点打竖直射线，而 L 形与内院楼的原点落在缺口 / 内院里（离线读回 MAD：屋顶三角形在、朝上、绕序同原版），已改探针。轴向与 yaw 的渲染 / 碰撞落地待 §4.1 的定向截图跑一次。
 2. 碎块与 mapo +0x58 表（v2，见 §1）。
 3. 非矩形轮廓一律平顶。布拉格老城多为坡顶，要做直骨架（straight skeleton）屋顶。
 4. 运行时还没有读物件表的代码。现在的探针只能把同一个 stem 放 N 份，还不能按表放置。

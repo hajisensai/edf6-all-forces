@@ -15,11 +15,19 @@ tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unkno
 
   python tests/autopilot/streamworld_objects_run.py [--n 4] [--d 200] [--thread both] [--b ksm_ym_parkbridge01]
                                                     [--mission range] [--no-pack | --pack-dir DIR] [--cycles 20]
+                                                    [--row sample|STEM@YAW,... [--shots DIR]]
 
 --no-pack: no extra pack (model b then finds only the range map's own pack: u1 not_in_pack).
 --pack-dir DIR: the extra pack is the one already built in DIR (its <name>.MAC / .RAB / .MAD / .IDX; one pack there),
 not a cut of the stock map: generated buildings (tools/worldmap_buildings.py sample --out DIR); --b names one of its
 models (its index must list <b>.mdb).
+--row STEM@YAW,... (with --pack-dir; `sample`: the sample pack's L block at 0, the house at 30, the courtyard block at 0
+and the L again at 90): model b is that row of the pack's models, each turned its yaw, along world +x 70 m apart.
+--shots DIR (with --row): the orientation shots (docs/streamworld-buildings.md): each slot surveyed by down rays and
+photographed from a fixed view from the south once empty, once built and (building 0) once hit; the photos are moved
+from the game's Captures folder into DIR and judged (pylib/building_shots.py: which turn / mirror of each model the
+collision and the picture show, against the generator's frame), DIR/judged-*.png with the expected outline in green
+and the best other one in red, DIR/report.json. Exit 1 too when a slot is not judged `ok`.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -29,7 +37,9 @@ build/streamworld_objects.log, and analysed from there. Exit code: 0 when every 
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import json
 import os
+import shutil
 import sys
 import time
 
@@ -42,11 +52,13 @@ import streamworld_objects_analyze as analyze  # noqa: E402
 import swobj_pack  # noqa: E402
 
 ENDED = ('SWOBJ done', 'SWOBJ stop:', 'SWOBJ request refused', 'SWOBJ refused')
+SAMPLE_ROW = 'edf6bldpk_sample_0000@0,edf6bldpk_sample_0001@30,edf6bldpk_sample_0002@0,edf6bldpk_sample_0000@90'
+ROW_SPACING = 70   # m: more than the survey's 55 m square (streamworld_objects_logic.h kSurveyHalf)
 
 
 def options(argv: list[str]) -> dict:
     o = {'n': 4, 'd': 200, 'thread': 'both', 'b': 'ksm_ym_parkbridge01', 'mission': 'range', 'pack': True, 'cycles': 20,
-         'pack_dir': None}
+         'pack_dir': None, 'row': None, 'shots': None}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -58,15 +70,30 @@ def options(argv: list[str]) -> dict:
             o['pack'] = False
         elif a == '--pack-dir':
             o['pack_dir'] = rest.pop(0)
+        elif a == '--row':
+            o['row'] = rest.pop(0)
+            o['row'] = SAMPLE_ROW if o['row'] == 'sample' else o['row']
+        elif a == '--shots':
+            o['shots'] = os.path.abspath(rest.pop(0))
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
     if o['pack_dir'] and not o['pack']:
         raise SystemExit('--pack-dir and --no-pack together')
+    if o['row'] and not o['pack_dir']:
+        raise SystemExit('--row needs --pack-dir (the row is the pack\'s models)')
+    if o['shots'] and not o['row']:
+        raise SystemExit('--shots needs --row')
+    if o['row']:
+        o['b'] = row_stems(o['row'])[0]
     return o
 
 
-def built_pack(folder: str, model: str) -> tuple[str, dict[str, bytes]]:
-    """(name, files) of the one pack in `folder` (its index lists `model`.mdb)."""
+def row_stems(row: str) -> list[str]:
+    return [item.split('@')[0] for item in row.split(',')]
+
+
+def built_pack(folder: str, models: list[str]) -> tuple[str, dict[str, bytes]]:
+    """(name, files) of the one pack in `folder` (its index lists every `model`.mdb)."""
     names = sorted(f[:-4] for f in os.listdir(folder) if f.upper().endswith('.IDX'))
     if len(names) != 1:
         raise SystemExit(f'{folder}: {len(names)} packs (.IDX) there, one wanted')
@@ -75,9 +102,50 @@ def built_pack(folder: str, model: str) -> tuple[str, dict[str, bytes]]:
     for ext in ('MAC', 'RAB', 'MAD', 'IDX'):
         with open(os.path.join(folder, f'{name}.{ext}'), 'rb') as f:
             files[f'{name}.{ext}'] = f.read()
-    if ('mb', f'{model}.mdb') not in map_pack_index.read(files[f'{name}.IDX']):
-        raise SystemExit(f'{name}.IDX does not list {model}.mdb: --b must name one of its models')
+    listed = map_pack_index.read(files[f'{name}.IDX'])
+    for model in models:
+        if ('mb', f'{model}.mdb') not in listed:
+            raise SystemExit(f'{name}.IDX does not list {model}.mdb: --b / --row must name its models')
     return name, files
+
+
+def collect_shots(rows: list[str], folder: str) -> list[str]:
+    """The photos the run logged (`CAMERA photo <path> (WxH)` after each `SWOBJ tag=shot`) moved into `folder` as
+    <label>-<slot>-<stem>.png; the rows with their paths rewritten."""
+    import building_shots
+    os.makedirs(folder, exist_ok=True)
+    _, shots = building_shots.parse(rows)
+    moved = {}
+    for s in shots:
+        if s.photo and os.path.isfile(s.photo):
+            to = os.path.join(folder, f'{s.label}-{s.slot}-{s.stem}.png')
+            shutil.move(s.photo, to)
+            moved[s.photo] = to
+    out = []
+    for r in rows:
+        for a, b in moved.items():
+            r = r.replace(f'CAMERA photo {a} (', f'CAMERA photo {b} (')
+        out.append(r)
+    return out
+
+
+def judge_shots(rows: list[str], pack_dir: str, folder: str) -> bool:
+    import building_shots
+    report = building_shots.judge(rows, building_shots.triangles_from_pack(pack_dir), folder)
+    with open(os.path.join(folder, 'report.json'), 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(report, f, indent=1)
+    for slot, e in sorted(report['slots'].items()):
+        if 'error' in e:
+            print(f'shots slot {slot}: {e["error"]}')
+            continue
+        sv, ph = e['survey'], e['photo']
+        print(f'shots slot {slot} {e["stem"]} yaw {e["yaw"]:g}: collision {sv["verdict"]} (best {sv["best"]}, lead {sv["lead"]}, '
+              f'IoU {sv["expected_iou"]}), picture {ph["verdict"]}' +
+              (f' (best {ph["best"]}, lead {ph["lead"]}, IoU {ph["expected_iou"]})' if 'best' in ph else ''))
+    if 'after_hit' in report:
+        print('shots building 0 after the hit:', report['after_hit'])
+    print(f'shots: {"PASS" if report["ok"] else "FAIL"} ({folder})')
+    return report['ok']
 
 
 def until_ended(log: str, start: int):
@@ -108,19 +176,21 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     probe = f'probe swobj n={o["n"]} d={o["d"]} models=ab thread={o["thread"]} b={o["b"]}'
+    if o['row']:
+        probe += f' row={o["row"]} spacing={ROW_SPACING}' + (' shot=1' if o['shots'] else '')
     files = {}
     if o['pack']:
         # cut from the stock map before the game is touched (Root.cpk read only): the MAC (map.mapo's collision groups
         # of the model), the RAB (its .mdb files and every texture they name), the MAD (its bodies)
         if o['pack_dir']:
-            pack_name, files = built_pack(o['pack_dir'], o['b'])
+            pack_name, files = built_pack(o['pack_dir'], row_stems(o['row']) if o['row'] else [o['b']])
         else:
             pack_name, files = swobj_pack.NAME, swobj_pack.build(game, model=o['b'])
         probe += f' pack={pack_name} cycles={o["cycles"]}'
     # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
     # rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the memory wait up to 180 s and each cycle's round
     # (the same) and the pack's close (its debris gone)
-    seconds = 180 + 2 * 2 * 25 + (180 + o['cycles'] * 45 if o['pack'] else 0)
+    seconds = 180 + 2 * 2 * 25 + (180 + o['cycles'] * 45 if o['pack'] else 0) + (90 if o['shots'] else 0)
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_objects.log')
     rc = 1
     with gamelease.lease(game, 'streamworld_objects_run.py ' + ' '.join(argv)):
@@ -149,12 +219,19 @@ def main(argv: list[str]) -> int:
                 allforces_launch.unmount(game)
     with open(kept, encoding='utf-8', errors='replace') as f:
         rows = analyze.this_run(f.read().splitlines())
+    shots_ok = True
+    if o['shots']:
+        rows = collect_shots(rows, o['shots'])
+        with open(os.path.join(o['shots'], 'swobj.log'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('\n'.join(rows) + '\n')
+        shots_ok = judge_shots(rows, o['pack_dir'], o['shots'])
     lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})', rc)
     if not rows:
         lines.append('no SWOBJ run in this launch\'s log (the probe never got the request: see PROBE swobj in the '
                      'autopilot log)')
         ok = False
     print('\n'.join(lines))
+    ok = ok and shots_ok
     print('PASS' if ok else 'FAIL')
     return 0 if ok else 1
 
