@@ -1,0 +1,427 @@
+"""The streamed world's site props table (docs/streamworld-props.md §1): Mods/MAP/<MAP>.PROPS beside the map's .STREAM,
+written at install time, read by the plugin (src/streamworld_props_logic.h ParseTable holds the same rules in C++).
+
+A prop is one stock map record placed in the world. The record's shape -- its def (type, SGO with the destruction
+actions, durability), its map.mapo entry (the `_gr` ground model and collision) and every part (models, collision,
+LODs, offsets) -- is a *template*, copied out of a stock map once (template_of) and stored in the table itself, so the
+plugin builds each prop's map fragment from the table alone; the resources the template names (.mdb / .hkt and the
+textures the models bind) come from extra map packs, which their indexes open by name (src/map_packs.h). Props are
+bucketed by the 1024 m terrain block they stand in (src/streamworld.cpp's blocks): the plugin brings a bucket in when
+its block is published and takes it out when the block goes.
+
+Fixed little-endian; offsets are from the file's start:
+
+  header     32 bytes  magic b'SWPR', u32 version (1), u32 templates, u32 buckets, u32 props, u32 template bytes
+                       (the template section's size), u64 reserved (0)
+  templates  back to back from byte 32, each 16-aligned in size:
+             u32 size, u32 parts (1..kMostParts), u32 SGO bytes, i32 def type (the stock def +0), f32 durability (def
+             +0x18), f32 entry +0xC, u32 reserved x2 (0); 48 bytes name (the template's key in this table, ASCII
+             [A-Za-z0-9_.-] 1..47, NUL-padded, unique); 64 UTF-16 units def name (<stem>.mosb ...); 0x48 bytes the stock
+             record (def / position / linked list / GUID zero: the plugin writes those); 3 x 64 UTF-16 units the
+             map.mapo entry's names (+0x10 the `_gr` model, +0x14 its collision, +0x18); then each part, 816 bytes:
+             i32 kind, f32 +0x1C, +0x24, +0x2C, u32 vectors (bit 0: +0xC vec3 present, bit 1: +0x10 vec4 present),
+             f32 vec3[3], f32 vec4[4], 6 x 64 UTF-16 units names (+4 collision, +0x14 _hk model, +0x18 _hk collision,
+             +0x20 model, +0x28 / +0x30 LODs; empty = none); then the SGO bytes (a whole SGO file); zero padding
+  buckets    16 bytes each: i32 bx, i32 bz (block = floor(world / 1024)), u32 first prop, u32 count; sorted by (bx, bz),
+             no two alike, none empty, their props back to back in bucket order covering the whole prop array
+  props      48 bytes each: u64 id (stable, unique, never 0: the destruction state and the room's events are keyed by
+             it), f64 x, f64 dy, f64 z (world m; dy over the base ground Ground(x, z) of src/streamworld_logic.h, so the
+             table holds when the elevation data changes), f32 yaw (radians in [-pi, pi], about +y), f32 scale (1.0:
+             version 1 places stock sizes only), u16 template, u16 flags (0), u32 reserved (0); in a bucket by id
+
+  template_of(mac, record, name) -> Template      resources(template) -> {'mb': [...], 'hkt': [...]}
+  write(templates, props) -> bytes      read(data) -> Table      problems(data) -> [str] (empty: valid)
+"""
+from __future__ import annotations
+
+import math
+import struct
+from dataclasses import dataclass, field
+
+MAGIC = b'SWPR'
+VERSION = 1
+BLOCK = 1024.0
+NAME_BYTES = 48
+WIDE = 64                       # UTF-16 units a name field, the terminator included
+MOST_TEMPLATES = 4096
+MOST_PARTS = 64
+MOST_SGO = 1 << 20
+MOST_BUCKETS = 1 << 16
+MOST_PROPS = 1 << 20
+MOST_DY = 1000.0
+MOST_COORD = 1.0e8
+RECORD = 0x48
+REC_ZERO = ((0x00, 4), (0x04, 12), (0x2C, 4), (0x34, 16))   # def, position, linked list, GUID: the plugin's to write
+
+HEAD = struct.Struct('<4sIIIIIQ')
+THEAD = struct.Struct(f'<IIIiffII{NAME_BYTES}s{2 * WIDE}s{RECORD}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
+PART = struct.Struct(f'<ifffI3f4f{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
+BUCKET = struct.Struct('<iiII')
+PROP = struct.Struct('<QdddffHHI')
+assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size) == (32, 664, 816, 16, 48)
+
+# the part's name fields (index into Part.names), as map.mapo has them
+P_HKT, P_HK_MDB, P_HK_HKT, P_MDB, P_LOD1, P_LOD2 = range(6)
+PART_FIELDS = (0x04, 0x14, 0x18, 0x20, 0x28, 0x30)
+
+
+@dataclass(frozen=True)
+class Part:
+    kind: int
+    names: tuple[str, ...]                   # 6, see PART_FIELDS ('' = none)
+    f1c: float = 0.0
+    f24: float = -1.0
+    f2c: float = 0.0
+    v3: tuple[float, float, float] | None = None
+    v4: tuple[float, float, float, float] | None = None
+
+
+@dataclass(frozen=True)
+class Template:
+    name: str
+    def_name: str
+    def_type: int
+    durability: float
+    record: bytes                            # 0x48, REC_ZERO fields zero
+    entry_names: tuple[str, str, str]        # map.mapo entry +0x10, +0x14, +0x18 ('' = none)
+    entry_c: float
+    parts: tuple[Part, ...]
+    sgo: bytes
+
+
+@dataclass(frozen=True)
+class Prop:
+    id: int
+    x: float
+    dy: float
+    z: float
+    yaw: float
+    template: int
+    scale: float = 1.0
+
+
+@dataclass(frozen=True)
+class Table:
+    templates: tuple[Template, ...]
+    buckets: dict = field(default_factory=dict)      # (bx, bz) -> tuple[Prop, ...] (by id)
+
+    def props(self):
+        for key in sorted(self.buckets):
+            yield from self.buckets[key]
+
+
+def block_of(x: float, z: float) -> tuple[int, int]:
+    return math.floor(x / BLOCK), math.floor(z / BLOCK)
+
+
+def _align(n: int, a: int = 16) -> int:
+    return (n + a - 1) & ~(a - 1)
+
+
+def _wide(s: str) -> bytes:
+    raw = s.encode('utf-16le')
+    if len(raw) >= 2 * WIDE:
+        raise ValueError(f'name {s!r} over {WIDE - 1} UTF-16 units')
+    return raw + bytes(2 * WIDE - len(raw))
+
+
+def _unwide(b: bytes) -> tuple[str, bool]:
+    """The name and whether the field is well formed (a terminator, nothing after it)."""
+    for i in range(0, len(b), 2):
+        if b[i] == 0 and b[i + 1] == 0:
+            return b[:i].decode('utf-16le', 'replace'), not any(b[i:])
+    return b.decode('utf-16le', 'replace'), False
+
+
+def _name_ok(s: str) -> bool:
+    return 0 < len(s) < NAME_BYTES and all(c.isascii() and (c.isalnum() or c in '_.-') for c in s)
+
+
+def resources(t: Template) -> dict[str, list[str]]:
+    """The names the template's Preload asks the resource cache for (src/streamworld_props_logic.h TemplateNeeds):
+    'mb' the models (each part's model, LODs and _hk model, the entry's +0x10), 'hkt' the collision keys."""
+    mb, hkt = [], []
+    for p in t.parts:
+        for i in (P_MDB, P_LOD1, P_LOD2, P_HK_MDB):
+            if p.names[i]:
+                mb.append(p.names[i])
+        for i in (P_HKT, P_HK_HKT):
+            if p.names[i]:
+                hkt.append(p.names[i])
+    if t.entry_names[0]:
+        mb.append(t.entry_names[0])
+    if t.entry_names[1]:
+        hkt.append(t.entry_names[1])
+    return {'mb': list(dict.fromkeys(mb)), 'hkt': list(dict.fromkeys(hkt))}
+
+
+# ------------------------------------------------------------------------------------------------ from a stock map
+def template_of(mac, record: int, name: str) -> Template:
+    """The template of stock map record `record` (a bigmap.Marc or MAC bytes): its def, SGO, entry and parts. A record
+    with linked records (+0x2C) is refused: its links are other records."""
+    import bigmap
+    import sgo
+    marc = mac if isinstance(mac, bigmap.Marc) else bigmap.Marc.parse(mac)
+    mb = bigmap.MapB(marc.get('map.mapb'))
+    mo = bigmap.MapO(marc.get('map.mapo'))
+    if not 0 <= record < mb.rec_n or record >= mo.ent_n:
+        raise ValueError(f'record {record} of {mb.rec_n}')
+    if bigmap.children(mb, record):
+        raise ValueError(f'record {record} links other records')
+    k = mb.def_index(record)
+    d = mb.def_off + k * bigmap.DEF
+    raw = mb.raw
+    rel = struct.unpack_from('<i', raw, d + 4)[0]
+    blob = b''
+    if rel:
+        version, members = sgo.read(raw[d + 4 + rel:])
+        blob = sgo.write(version, members)
+    rec = bytearray(mb.record(record))
+    for at, n in REC_ZERO:
+        rec[at:at + n] = bytes(n)
+    o = mo.ent_off + record * bigmap.ENT
+    ent = mo.raw
+
+    def wstr_at(base: int, fld: int) -> str:
+        v = struct.unpack_from('<i', ent, base + fld)[0]
+        return bigmap._wstr(ent, base + v) if v else ''
+
+    rel_parts, count = struct.unpack_from('<ii', ent, o + 4)
+    parts = []
+    for i in range(count if rel_parts else 0):
+        ref = o + rel_parts + 4 * i
+        p = ref + struct.unpack_from('<i', ent, ref)[0]
+        v3r, v4r = struct.unpack_from('<ii', ent, p + 0xC)
+        parts.append(Part(
+            kind=struct.unpack_from('<i', ent, p)[0],
+            names=tuple(wstr_at(p, f) for f in PART_FIELDS),
+            f1c=struct.unpack_from('<f', ent, p + 0x1C)[0],
+            f24=struct.unpack_from('<f', ent, p + 0x24)[0],
+            f2c=struct.unpack_from('<f', ent, p + 0x2C)[0],
+            v3=struct.unpack_from('<3f', ent, p + 0xC + v3r) if v3r else None,
+            v4=struct.unpack_from('<4f', ent, p + 0x10 + v4r) if v4r else None))
+    return Template(name=name, def_name=mb.def_name(k), def_type=mb.def_type(k),
+                    durability=struct.unpack_from('<f', raw, d + 0x18)[0], record=bytes(rec),
+                    entry_names=(wstr_at(o, 0x10), wstr_at(o, 0x14), wstr_at(o, 0x18)),
+                    entry_c=struct.unpack_from('<f', ent, o + 0xC)[0], parts=tuple(parts), sgo=blob)
+
+
+# ------------------------------------------------------------------------------------------------ checks
+def _template_problems(i: int, t: Template) -> list[str]:
+    out = []
+    where = f'template {i} ({t.name!r})'
+    if not _name_ok(t.name):
+        out.append(f'{where}: name not [A-Za-z0-9_.-], 1..{NAME_BYTES - 1}')
+    if not 0 < len(t.def_name) < WIDE:
+        out.append(f'{where}: def name {t.def_name!r}')
+    if not 1 <= len(t.parts) <= MOST_PARTS:
+        out.append(f'{where}: {len(t.parts)} parts (1..{MOST_PARTS})')
+    if len(t.sgo) > MOST_SGO or (t.sgo and t.sgo[:4] != b'SGO\0'):
+        out.append(f'{where}: SGO {len(t.sgo)} bytes, magic {t.sgo[:4]!r}')
+    if not (math.isfinite(t.durability) and t.durability > 0.0) or not math.isfinite(t.entry_c):
+        out.append(f'{where}: durability {t.durability} / entry +0xC {t.entry_c}')
+    if len(t.record) != RECORD or any(any(t.record[a:a + n]) for a, n in REC_ZERO):
+        out.append(f'{where}: the record is not 0x48 bytes with def / position / links / GUID zero')
+    for s in (*t.entry_names, *(n for p in t.parts for n in p.names)):
+        if len(s) >= WIDE:
+            out.append(f'{where}: name {s!r} over {WIDE - 1} units')
+    for k, p in enumerate(t.parts):
+        if len(p.names) != 6:
+            out.append(f'{where}: part {k} has {len(p.names)} names')
+        elif not p.names[P_MDB]:
+            out.append(f'{where}: part {k} has no model (+0x20)')
+        nums = [p.f1c, p.f24, p.f2c, *(p.v3 or ()), *(p.v4 or ())]
+        if not all(math.isfinite(v) for v in nums):
+            out.append(f'{where}: part {k}: a value is not finite')
+    return out
+
+
+def _prop_problems(p: Prop, templates: int) -> list[str]:
+    out = []
+    if not 0 < p.id < 1 << 64:
+        out.append(f'prop {p.id}: id not in 1..2^64-1')
+    if not all(math.isfinite(v) for v in (p.x, p.dy, p.z, p.yaw, p.scale)):
+        out.append(f'prop {p.id}: a value is not finite')
+        return out
+    if abs(p.x) >= MOST_COORD or abs(p.z) >= MOST_COORD or abs(p.dy) > MOST_DY:
+        out.append(f'prop {p.id}: ({p.x}, {p.dy}, {p.z}) out of range')
+    if abs(p.yaw) > math.pi + 1e-6:
+        out.append(f'prop {p.id}: yaw {p.yaw} outside [-pi, pi]')
+    if p.scale != 1.0:
+        out.append(f'prop {p.id}: scale {p.scale} (version 1 places stock sizes only: 1.0)')
+    if not 0 <= p.template < templates:
+        out.append(f'prop {p.id}: template {p.template} of {templates}')
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ write / read
+def _template_bytes(t: Template) -> bytes:
+    body = bytearray()
+    for p in t.parts:
+        flags = (1 if p.v3 is not None else 0) | (2 if p.v4 is not None else 0)
+        body += PART.pack(p.kind, p.f1c, p.f24, p.f2c, flags, *(p.v3 or (0.0, 0.0, 0.0)), *(p.v4 or (0.0, 0.0, 0.0, 0.0)),
+                          *(_wide(n) for n in p.names))
+    body += t.sgo
+    size = _align(THEAD.size + len(body))
+    head = THEAD.pack(size, len(t.parts), len(t.sgo), t.def_type, t.durability, t.entry_c, 0, 0,
+                      t.name.encode('ascii'), _wide(t.def_name), t.record, *(_wide(n) for n in t.entry_names))
+    return head + bytes(body) + bytes(size - THEAD.size - len(body))
+
+
+def write(templates: list[Template], props: list[Prop]) -> bytes:
+    """The table's bytes; ValueError naming every problem when the input breaks a rule."""
+    bad = [s for i, t in enumerate(templates) for s in _template_problems(i, t)]
+    names = [t.name for t in templates]
+    if len(set(names)) != len(names):
+        bad.append('two templates share a name')
+    bad += [s for p in props for s in _prop_problems(p, len(templates))]
+    seen = set()
+    for p in props:
+        if p.id in seen:
+            bad.append(f'prop {p.id}: id twice')
+        seen.add(p.id)
+    if len(templates) > MOST_TEMPLATES or len(props) > MOST_PROPS:
+        bad.append(f'{len(templates)} templates / {len(props)} props: over {MOST_TEMPLATES} / {MOST_PROPS}')
+    buckets: dict = {}
+    for p in props:
+        buckets.setdefault(block_of(p.x, p.z), []).append(p)
+    if len(buckets) > MOST_BUCKETS:
+        bad.append(f'{len(buckets)} buckets: over {MOST_BUCKETS}')
+    if bad:
+        raise ValueError('PROPS: ' + '; '.join(bad))
+    section = b''.join(_template_bytes(t) for t in templates)
+    keys = sorted(buckets)
+    out = bytearray(HEAD.pack(MAGIC, VERSION, len(templates), len(keys), len(props), len(section), 0))
+    out += section
+    first = 0
+    ordered = []
+    for k in keys:
+        group = sorted(buckets[k], key=lambda p: p.id)
+        out += BUCKET.pack(k[0], k[1], first, len(group))
+        first += len(group)
+        ordered += group
+    for p in ordered:
+        out += PROP.pack(p.id, p.x, p.dy, p.z, p.yaw, p.scale, p.template, 0, 0)
+    return bytes(out)
+
+
+def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | None, int, list[str]]:
+    if at + THEAD.size > end:
+        return None, end, [f'template {i}: past the section']
+    (size, nparts, nsgo, dtype, dur, entc, r1, r2, raw_name, dname, rec, e0, e1, e2) = THEAD.unpack_from(data, at)
+    need = THEAD.size + nparts * PART.size + nsgo
+    if size % 16 or size < need or at + size > end or nparts > MOST_PARTS or nsgo > MOST_SGO:
+        return None, end, [f'template {i}: size {size} for {nparts} parts and {nsgo} SGO bytes']
+    bad = []
+    if r1 or r2:
+        bad.append(f'template {i}: reserved fields not 0')
+    nm = raw_name.split(b'\0', 1)[0]
+    if raw_name[len(nm):].strip(b'\0'):
+        bad.append(f'template {i}: bytes after the name')
+    wides = []
+    for w in (dname, e0, e1, e2):
+        s, ok = _unwide(w)
+        if not ok:
+            bad.append(f'template {i}: a name field is not terminated cleanly')
+        wides.append(s)
+    parts = []
+    p = at + THEAD.size
+    for k in range(nparts):
+        v = PART.unpack_from(data, p)
+        p += PART.size
+        kind, f1c, f24, f2c, flags = v[:5]
+        if flags & ~3:
+            bad.append(f'template {i}: part {k} vector flags {flags}')
+        pn = []
+        for w in v[12:18]:
+            s, ok = _unwide(w)
+            if not ok:
+                bad.append(f'template {i}: part {k}: a name field is not terminated cleanly')
+            pn.append(s)
+        parts.append(Part(kind, tuple(pn), f1c, f24, f2c, tuple(v[5:8]) if flags & 1 else None,
+                          tuple(v[8:12]) if flags & 2 else None))
+    blob = data[p:p + nsgo]
+    if any(data[p + nsgo:at + size]):
+        bad.append(f'template {i}: padding not 0')
+    try:
+        name = nm.decode('ascii')
+    except UnicodeDecodeError:
+        name = repr(nm)
+    t = Template(name, wides[0], dtype, dur, rec, (wides[1], wides[2], wides[3]), entc, tuple(parts), blob)
+    return t, at + size, bad + _template_problems(i, t)
+
+
+def _parse(data: bytes) -> tuple[Table | None, list[str]]:
+    if len(data) < HEAD.size:
+        return None, ['shorter than its header']
+    magic, version, nt, nb, np_, tbytes, reserved = HEAD.unpack_from(data, 0)
+    if magic != MAGIC or version != VERSION:
+        return None, [f'magic {magic!r} version {version}']
+    if reserved:
+        return None, [f'header reserved {reserved}']
+    if nt > MOST_TEMPLATES or nb > MOST_BUCKETS or np_ > MOST_PROPS or tbytes % 16:
+        return None, [f'{nt} templates / {nb} buckets / {np_} props / {tbytes} template bytes over the limits']
+    want = HEAD.size + tbytes + nb * BUCKET.size + np_ * PROP.size
+    if len(data) != want:
+        return None, [f'{len(data)} bytes, the counts make {want}']
+    bad = []
+    templates = []
+    at, end = HEAD.size, HEAD.size + tbytes
+    for i in range(nt):
+        t, at, why = _read_template(data, at, end, i)
+        bad += why
+        if t is None:
+            return None, bad
+        templates.append(t)
+    if at != end:
+        bad.append(f'the templates end at {at}, the section at {end}')
+    names = [t.name for t in templates]
+    if len(set(names)) != len(names):
+        bad.append('two templates share a name')
+    spans = [BUCKET.unpack_from(data, end + i * BUCKET.size) for i in range(nb)]
+    at = end + nb * BUCKET.size
+    props = []
+    for i in range(np_):
+        pid, x, dy, z, yaw, scale, tpl, flags, res = PROP.unpack_from(data, at + i * PROP.size)
+        p = Prop(pid, x, dy, z, yaw, tpl, scale)
+        bad += _prop_problems(p, nt)
+        if flags or res:
+            bad.append(f'prop {pid}: flags {flags} / reserved {res}')
+        props.append(p)
+    buckets = {}
+    expect = 0
+    last = None
+    ids = set()
+    for bx, bz, first, count in spans:
+        if last is not None and (bx, bz) <= last:
+            bad.append(f'bucket ({bx}, {bz}) out of order or twice')
+        last = (bx, bz)
+        if count == 0 or first != expect:
+            bad.append(f'bucket ({bx}, {bz}): first {first} count {count}, expected first {expect} and some props')
+        group = props[first:first + count]
+        expect = first + count
+        prev = 0
+        for p in group:
+            if all(math.isfinite(v) for v in (p.x, p.z)) and block_of(p.x, p.z) != (bx, bz):
+                bad.append(f'prop {p.id}: at ({p.x}, {p.z}) is not in bucket ({bx}, {bz})')
+            if p.id <= prev:
+                bad.append(f'bucket ({bx}, {bz}): ids not ascending at {p.id}')
+            prev = p.id
+            if p.id in ids:
+                bad.append(f'prop {p.id}: id twice')
+            ids.add(p.id)
+        buckets[(bx, bz)] = tuple(group)
+    if expect != np_:
+        bad.append(f'the buckets cover {expect} of {np_} props')
+    return Table(tuple(templates), buckets), bad
+
+
+def problems(data: bytes) -> list[str]:
+    return _parse(data)[1]
+
+
+def read(data: bytes) -> Table:
+    table, bad = _parse(data)
+    if bad:
+        raise ValueError('PROPS: ' + '; '.join(bad[:8]))
+    return table

@@ -1,0 +1,383 @@
+// The streamed world's site props, pure part (src/streamworld_props_logic.h): the PROPS table's rules, the template's
+// resource names, the prop's map fragment read back the way 0x1169B0 reads a stock map, the destruction states and the
+// blocks made ready ahead.
+//   cmake --build build --target streamworld_props_check && build\streamworld_props_check.exe
+//   build\streamworld_props_check.exe --file T.PROPS    a table pylib/streamworld_props.py wrote: one summary line
+//                                                       (tests/streamworld_props_test.py compares it with Python's)
+#include "streamworld_props_logic.h"
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace {
+namespace sp=crew::swprops;
+namespace sw=crew::streamworld;
+int failures=0,checks=0;
+void Check(bool ok,const char* what) {
+    ++checks;
+    if(!ok){++failures;std::printf("FAIL %s\n",what);}
+}
+std::int32_t I32(const unsigned char* b,std::size_t at) { std::int32_t v;std::memcpy(&v,b+at,4);return v; }
+float F32(const unsigned char* b,std::size_t at) { float v;std::memcpy(&v,b+at,4);return v; }
+const unsigned char* Rel(const unsigned char* base,const unsigned char* field) {
+    const std::int32_t r=I32(field,0);
+    return r ? base+r : nullptr;
+}
+bool WideIs(const unsigned char* p,const char* s) {
+    if(!p)return false;
+    for(std::size_t i=0;;++i) {
+        const unsigned c=static_cast<unsigned>(p[2*i]|(p[2*i+1]<<8));
+        if(c!=static_cast<unsigned char>(s[i]))return false;
+        if(!c)return true;
+    }
+}
+
+// --- a small writer (the format again, independently of the parser) ---
+void Put(std::vector<unsigned char>& b,const void* p,std::size_t n) { const auto* c=static_cast<const unsigned char*>(p);b.insert(b.end(),c,c+n); }
+template<class T> void PutV(std::vector<unsigned char>& b,T v) { Put(b,&v,sizeof v); }
+void PutWide(std::vector<unsigned char>& b,const char* s) {
+    unsigned char f[2*sp::kWide]{};
+    for(std::size_t i=0;s[i] && i<sp::kWide-1;++i)f[2*i]=static_cast<unsigned char>(s[i]);
+    Put(b,f,sizeof f);
+}
+struct TPart { const char* names[6]; bool v3=true,v4=false; };
+struct TTemplate {
+    const char* name;
+    const char* defName;
+    const char* entry[3];
+    std::vector<TPart> parts;
+    std::size_t sgo=0;
+};
+std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
+    std::vector<unsigned char> body;
+    for(const TPart& p:t.parts) {
+        PutV<std::int32_t>(body,0);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
+        PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u));
+        const float v3[3]={0,0,16},v4[4]={1,1,1,0};
+        Put(body,v3,12);Put(body,v4,16);
+        for(const char* n:p.names)PutWide(body,n ? n : "");
+    }
+    if(t.sgo) {
+        std::vector<unsigned char> s(t.sgo);
+        std::memcpy(s.data(),"SGO\0",4);
+        for(std::size_t i=4;i<s.size();++i)s[i]=static_cast<unsigned char>(i*7);
+        Put(body,s.data(),s.size());
+    }
+    const std::size_t size=(sp::kTemplateHead+body.size()+15)&~std::size_t{15};
+    std::vector<unsigned char> b;
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(size));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.parts.size()));
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.sgo));PutV<std::int32_t>(b,1);PutV<float>(b,300.0f);PutV<float>(b,1000.0f);
+    PutV<std::uint32_t>(b,0);PutV<std::uint32_t>(b,0);
+    unsigned char name[sp::kNameBytes]{};
+    std::memcpy(name,t.name,std::strlen(t.name));
+    Put(b,name,sizeof name);
+    PutWide(b,t.defName);
+    unsigned char rec[sp::kRecordBytes]{};
+    const float rot[3]={0,90,0};
+    std::memcpy(rec+0x10,rot,12);
+    rec[0x20]=3;
+    Put(b,rec,sizeof rec);
+    for(const char* e:t.entry)PutWide(b,e ? e : "");
+    Put(b,body.data(),body.size());
+    b.resize(size);
+    return b;
+}
+struct TProp { std::uint64_t id; double x,dy,z; float yaw; std::uint16_t tpl; float scale=1.0f; };
+std::vector<unsigned char> TableBytes(const std::vector<TTemplate>& ts,std::vector<TProp> props) {
+    std::vector<unsigned char> section;
+    for(const TTemplate& t:ts){const auto tb=TemplateBytes(t);section.insert(section.end(),tb.begin(),tb.end());}
+    std::sort(props.begin(),props.end(),[](const TProp& a,const TProp& b){
+        const sw::BlockKey ka=sw::BlockOf(a.x,a.z),kb=sw::BlockOf(b.x,b.z);
+        return ka<kb || (ka==kb && a.id<b.id);
+    });
+    std::vector<std::pair<sw::BlockKey,std::uint32_t>> buckets;
+    for(const TProp& p:props) {
+        const sw::BlockKey k=sw::BlockOf(p.x,p.z);
+        if(buckets.empty() || buckets.back().first!=k)buckets.emplace_back(k,0);
+        ++buckets.back().second;
+    }
+    std::vector<unsigned char> b;
+    Put(b,"SWPR",4);PutV<std::uint32_t>(b,1);PutV<std::uint32_t>(b,static_cast<std::uint32_t>(ts.size()));
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(buckets.size()));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(props.size()));
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(section.size()));PutV<std::uint64_t>(b,0);
+    Put(b,section.data(),section.size());
+    std::uint32_t first=0;
+    for(const auto& bk:buckets){PutV(b,bk.first.x);PutV(b,bk.first.z);PutV(b,first);PutV(b,bk.second);first+=bk.second;}
+    for(const TProp& p:props) {
+        PutV(b,p.id);PutV(b,p.x);PutV(b,p.dy);PutV(b,p.z);PutV(b,p.yaw);PutV(b,p.scale);PutV(b,p.tpl);
+        PutV<std::uint16_t>(b,0);PutV<std::uint32_t>(b,0);
+    }
+    return b;
+}
+std::vector<TTemplate> Sample() {
+    TTemplate a{"bd7040_a","com_ym_bd7040.mosb",{"ym_bd7040_gr.mdb","ym_bd7040_gr.hkt",nullptr},{},64};
+    a.parts.push_back(TPart{{"p1.hkt","p1_hk.mdb","p1_hk.hkt","p1.mdb","p1_lod.mdb",nullptr},true,true});
+    a.parts.push_back(TPart{{"p2.hkt",nullptr,nullptr,"p2.mdb",nullptr,nullptr},false,false});
+    a.parts.push_back(TPart{{"p1.hkt",nullptr,nullptr,"p1.mdb",nullptr,nullptr},true,false});
+    TTemplate b{"bridge","ksm_nw_pbridge01.mosb",{nullptr,nullptr,nullptr},{},0};
+    b.parts.push_back(TPart{{"br.hkt","br_hk.mdb","br_hk.hkt","br.mdb","br_lod.mdb",nullptr},true,true});
+    return {a,b};
+}
+std::vector<TProp> SampleProps() {
+    return {{5,100.0,0.0,100.0,0.5f,0},{2,200.0,1.5,300.0,-1.0f,1},{9,-10.0,0.0,5.0,3.1f,0},{7,1500.0,0.0,-20.0,0.0f,1},
+            {3,1600.0,0.0,-900.0,0.0f,0}};
+}
+
+bool Parses(const std::vector<unsigned char>& b,const char** why=nullptr) {
+    sp::Table t;
+    const char* w=nullptr;
+    const bool ok=t.Parse(b,&w);
+    if(why)*why=w;
+    return ok;
+}
+
+void TableChecks() {
+    const std::vector<unsigned char> bytes=TableBytes(Sample(),SampleProps());
+    sp::Table t;
+    const char* why=nullptr;
+    Check(t.Parse(bytes,&why),"the sample table parses");
+    if(why)std::printf("  why: %s\n",why);
+    Check(t.Templates()==2 && t.Props()==5 && t.Buckets().size()==3,"2 templates, 5 props, 3 buckets");
+    const sp::Bucket b00=t.Find({0,0});
+    Check(b00.count==2 && t.PropAt(b00.first).id==2 && t.PropAt(b00.first+1).id==5,"block (0, 0): ids 2 and 5, by id");
+    Check(t.Find({-1,0}).count==1 && t.PropAt(t.Find({-1,0}).first).id==9,"block (-1, 0): id 9 (negative x)");
+    Check(t.Find({1,-1}).count==2 && t.PropAt(t.Find({1,-1}).first).id==3 && t.Find({1,0}).count==0,"block (1, -1) has ids 3 and 7, (1, 0) none");
+    Check(t.TemplateNamed("bridge")==1 && t.TemplateNamed("nope")<0,"templates by name");
+    const sp::TemplateView& tv=t.Template(0);
+    Check(tv.parts==3 && tv.sgoBytes==64 && tv.defType==1 && tv.durability==300.0f && WideIs(tv.DefName(),"com_ym_bd7040.mosb"),
+          "the template's head read back");
+    const sp::Prop& p=t.PropAt(t.Find({0,0}).first);
+    Check(p.dy==1.5 && p.yaw==-1.0f && p.tpl==1,"a prop read back");
+
+    auto broken=[&](auto&& edit,const char* what) {
+        std::vector<unsigned char> b=bytes;
+        edit(b);
+        Check(!Parses(b),what);
+    };
+    broken([](std::vector<unsigned char>& b){b[0]='X';},"refused: magic");
+    broken([](std::vector<unsigned char>& b){b.push_back(0);},"refused: a byte past the counts");
+    broken([](std::vector<unsigned char>& b){b[32+sp::kTName]='!';},"refused: a template name with '!'");
+    broken([](std::vector<unsigned char>& b){b[32+sp::kTRecord+4]=1;},"refused: a template record with a position");
+    broken([](std::vector<unsigned char>& b){b[32+sp::kTemplateHead+sp::kPFlags]=4;},"refused: a part's vector flags");
+    broken([](std::vector<unsigned char>& b){b[32+4]=0;},"refused: a template with no parts");
+    {
+        std::vector<TProp> ps=SampleProps();
+        ps[0].scale=2.0f;
+        Check(!Parses(TableBytes(Sample(),ps)),"refused: scale 2");
+        ps=SampleProps();
+        ps[1].id=5;
+        Check(!Parses(TableBytes(Sample(),ps)),"refused: two props with one id (same block)");
+        ps=SampleProps();
+        ps[4].id=5;
+        Check(!Parses(TableBytes(Sample(),ps)),"refused: two props with one id (other blocks)");
+        ps=SampleProps();
+        ps[0].tpl=2;
+        Check(!Parses(TableBytes(Sample(),ps)),"refused: a template index past the table");
+        ps=SampleProps();
+        ps[0].yaw=4.0f;
+        Check(!Parses(TableBytes(Sample(),ps)),"refused: yaw past pi");
+        ps=SampleProps();
+        ps[0].id=0;
+        Check(!Parses(TableBytes(Sample(),ps)),"refused: id 0");
+        std::vector<TTemplate> ts=Sample();
+        ts[1].name="bd7040_a";
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: two templates with one name");
+        ts=Sample();
+        ts[1].parts[0].names[3]=nullptr;
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: a part without a model");
+    }
+    // A prop outside its bucket's block: move the first prop of bucket (-1, 0) into block (0, 0) in place.
+    {
+        std::vector<unsigned char> b=bytes;
+        const std::uint32_t tb=static_cast<std::uint32_t>(I32(b.data(),20));
+        const std::size_t props=32+tb+3*sp::kBucketBytes;
+        const double x=10.0;
+        std::memcpy(b.data()+props+8,&x,8);   // the first prop in file order is block (-1, 0)'s
+        Check(!Parses(b),"refused: a prop not in its bucket's block");
+    }
+    // Buckets out of order: swap the first two bucket records.
+    {
+        std::vector<unsigned char> b=bytes;
+        const std::uint32_t tb=static_cast<std::uint32_t>(I32(b.data(),20));
+        unsigned char* const q=b.data()+32+tb;
+        unsigned char tmp[16];
+        std::memcpy(tmp,q,16);std::memcpy(q,q+16,16);std::memcpy(q+16,tmp,16);
+        Check(!Parses(b),"refused: buckets out of order");
+    }
+    Check(Parses(TableBytes(Sample(),{})),"a table of templates and no props parses");
+}
+
+void NeedsChecks() {
+    sp::Table t;
+    t.Parse(TableBytes(Sample(),SampleProps()),nullptr);
+    std::vector<sp::NeedName> n;
+    sp::TemplateNeeds(t.Template(0),n);
+    const char* const want[][2]={{"p1.mdb","m"},{"p1_lod.mdb","m"},{"p1_hk.mdb","m"},{"p2.mdb","m"},{"ym_bd7040_gr.mdb","m"},
+                                 {"p1.hkt","c"},{"p1_hk.hkt","c"},{"p2.hkt","c"},{"ym_bd7040_gr.hkt","c"}};
+    bool ok=n.size()==sizeof want/sizeof want[0];
+    for(std::size_t i=0;ok && i<n.size();++i) {
+        std::u16string w;
+        for(const char* c=want[i][0];*c;++c)w.push_back(static_cast<char16_t>(*c));
+        ok=n[i].name==w && n[i].collision==(want[i][1][0]=='c');
+    }
+    Check(ok,"the template's needs: models (parts, then the _gr), then collision, each once");
+}
+
+void FragmentChecks() {
+    sp::Table t;
+    t.Parse(TableBytes(Sample(),SampleProps()),nullptr);
+    const sp::TemplateView& tv=t.Template(0);
+    std::vector<unsigned char> buf(sp::FragmentSize(tv));
+    sp::Place pl;
+    pl.local=5000;
+    pl.pos[0]=10.0f;pl.pos[1]=2.0f;pl.pos[2]=-3.0f;
+    pl.yaw=static_cast<float>(sp::kPi/2);
+    pl.omit=2;   // part 1 broken off
+    sp::Layout o;
+    Check(sp::BuildPropFragment(buf.data(),buf.size(),tv,pl,o),"the fragment builds");
+    Check(o.size<=buf.size() && o.parts==2,"within FragmentSize, 2 of 3 parts kept");
+    const unsigned char* const b=buf.data();
+    const unsigned char* const rec=b+o.mapb+I32(b,o.mapb+sp::kMapbRecords)+std::size_t{5000}*sp::kRecordSize;
+    Check(rec==b+o.record,"mapb header +0x20 + local * 0x48 = the record");
+    const unsigned char* const ent=b+o.mapo+I32(b,o.mapo+sp::kMapoEntries)+std::size_t{5000}*sp::kEntrySize;
+    Check(ent==b+o.entry,"mapo header +8 + local * 0x1C = the entry");
+    const unsigned char* const def=Rel(rec,rec);
+    Check(def==b+o.def && I32(def,0)==1 && F32(def,0x18)==300.0f && WideIs(Rel(def+0xC,def+0xC),"com_ym_bd7040.mosb"),
+          "the def: type, durability, name");
+    const unsigned char* const sgo=Rel(def+4,def+4);
+    Check(sgo && std::memcmp(sgo,tv.Sgo(),64)==0,"the def's SGO is the template's, copied whole");
+    Check(F32(rec,4)==10.0f && F32(rec,8)==2.0f && F32(rec,12)==-3.0f && std::fabs(F32(rec,0x14)-90.0f)<1e-4f && rec[0x20]==3,
+          "the record: position, yaw in degrees, the template's other fields kept");
+    Check(I32(ent,8)==2 && F32(ent,0xC)==1000.0f && WideIs(Rel(ent,ent+0x10),"ym_bd7040_gr.mdb") &&
+          WideIs(Rel(ent,ent+0x14),"ym_bd7040_gr.hkt") && I32(ent,0x18)==0,"the entry: 2 parts, +0xC, the _gr names, +0x18 none");
+    const unsigned char* const arr=Rel(ent,ent+4);
+    const unsigned char* const p0=Rel(arr,arr);
+    const unsigned char* const p1=Rel(arr+4,arr+4);
+    Check(WideIs(Rel(p0,p0+0x20),"p1.mdb") && WideIs(Rel(p0,p0+0x28),"p1_lod.mdb") && I32(p0,0x30)==0 && F32(p0,0x24)==-1.0f,
+          "part 0 kept: its names, an absent LOD 0");
+    Check(WideIs(Rel(p1,p1+0x20),"p1.mdb") && WideIs(Rel(p1,p1+4),"p1.hkt") && I32(p1,0x14)==0,"part 1 is the template's part 2 (part 1 left out)");
+    const unsigned char* const v3=Rel(p0,p0+0xC);
+    const unsigned char* const v4=Rel(p0,p0+0x10);
+    Check(v3 && v4 && F32(v3,8)==16.0f && F32(v4,0)==1.0f,"part 0's vectors");
+    Check(I32(p1,0x10)==0 && Rel(p1,p1+0xC),"part 1: vec3 only");
+    // Destroyed: every part left out, the entry alone.
+    sp::Place gone=pl;
+    gone.omit=~std::uint64_t{0};
+    Check(sp::BuildPropFragment(buf.data(),buf.size(),tv,gone,o) && o.parts==0,"destroyed: no part, the entry and its _gr stay");
+    Check(!sp::BuildPropFragment(buf.data(),sp::FragmentSize(tv)-16,tv,pl,o),"refused: a buffer short of FragmentSize");
+    float m[16];
+    sp::YawMatrix(0.0f,pl.pos,m);
+    Check(m[0]==1.0f && m[10]==1.0f && m[12]==10.0f && m[15]==1.0f,"yaw 0: identity rotation, the position in row 4");
+}
+
+void StateChecks() {
+    std::vector<sp::StateEvent> evs={
+        {1,10,sp::EventKind::kHp,250.0f,0},{2,10,sp::EventKind::kHp,120.0f,0},{3,11,sp::EventKind::kBroken,0.0f,0x5},
+        {4,11,sp::EventKind::kBroken,0.0f,0x2},{5,12,sp::EventKind::kDestroyed,0.0f,0},{6,10,sp::EventKind::kHp,200.0f,0}};
+    sp::States a,b;
+    for(const auto& e:evs)a.Apply(e);
+    for(auto it=evs.rbegin();it!=evs.rend();++it)b.Apply(*it);
+    Check(a.Hash()==b.Hash() && a.Of(10).hp==120.0f && b.Of(10).hp==120.0f,"order-free: hp the lowest whatever the order");
+    Check(a.Of(11).broken==0x7 && a.Of(12).destroyed && !a.Of(10).destroyed && a.Of(99).hp<0.0f,"broken parts add up; destroyed sticks");
+    Check(!a.Apply(evs[0]) && a.Count()==6,"a seq applied twice is refused");
+    Check(!a.Apply({7,0,sp::EventKind::kHp,1.0f,0}) && !a.Apply({8,1,sp::EventKind::kHp,-1.0f,0}) &&
+          !a.Apply({9,1,sp::EventKind::kBroken,0.0f,0}) && !a.Apply({0,1,sp::EventKind::kDestroyed,0.0f,0}),
+          "refused: id 0, hp < 0, no parts, seq 0");
+    const std::vector<unsigned char> bytes=a.Serialize();
+    sp::States c;
+    Check(c.Deserialize(bytes.data(),bytes.size()) && c.Hash()==a.Hash() && c.Of(11).broken==0x7 && c.LastSeq()==6,
+          "serialised and read back: the same states and hash");
+    std::vector<unsigned char> bad=bytes;
+    bad[12+12]=9;   // the first event's kind
+    sp::States d;
+    Check(!d.Deserialize(bad.data(),bad.size()) && d.Count()==0,"refused whole: a bad event in the bytes");
+    Check(!d.Deserialize(bytes.data(),bytes.size()-1),"refused: a short buffer");
+}
+
+void BuildForChecks() {
+    sp::Table t;
+    t.Parse(TableBytes(Sample(),SampleProps()),nullptr);
+    sp::State s;
+    sp::Build b=sp::BuildFor(t.Template(0),s);
+    Check(!b.none && !b.omit && b.hp<0.0f && !b.destroyed,"untouched: whole, the def's hp");
+    s.hp=50.0f;s.broken=0x2|0x100;
+    b=sp::BuildFor(t.Template(0),s);
+    Check(b.omit==0x2 && b.hp==50.0f,"damaged: the broken part left out (bits past the part count ignored), hp 50");
+    s.broken=0x7;
+    b=sp::BuildFor(t.Template(0),s);
+    Check(b.omit==0x6,"every part broken but standing: the first part stays");
+    s.destroyed=true;
+    b=sp::BuildFor(t.Template(0),s);
+    Check(b.destroyed && b.omit==0x7 && b.hp==0.0f && !b.none,"destroyed with a _gr ground: every part left out, the ground built");
+    b=sp::BuildFor(t.Template(1),s);
+    Check(b.none,"destroyed and no _gr ground: nothing built");
+}
+
+void PrefetchChecks() {
+    sp::LeadParams lp;
+    std::vector<sw::BlockKey> got;
+    sp::PrefetchBlocks(512.0,512.0,0.0,0.0,lp,got);
+    Check(!got.empty() && got[0]==sw::BlockKey{0,0},"standing: its own block first");
+    bool all=true,ring=false,edge=false;
+    for(const auto& k:got) {
+        const double cx=sw::BlockCentreX(k),cz=sw::BlockCentreZ(k);
+        all=all && std::fabs(cx-512.0)<=lp.reach+512.0 && std::fabs(cz-512.0)<=lp.reach+512.0;
+        ring=ring || (k==sw::BlockKey{2,2});
+        edge=edge || (k==sw::BlockKey{2,0});
+    }
+    Check(all && edge && !ring && got.size()==21,"standing: the blocks within 2048 m (21: the 5 x 5 less its corners, 2172 m off)");
+    sp::PrefetchBlocks(512.0,512.0,200.0,0.0,lp,got);   // 200 m/s east: 1200 m ahead in 6 s
+    bool ahead=false;
+    for(const auto& k:got)ahead=ahead || (k==sw::BlockKey{3,0});
+    Check(ahead && got[0]==sw::BlockKey{1,0},"moving east: block 3 (2560 m off, 1360 m past the lead point) included, the block at the lead point first");
+    std::vector<sw::BlockKey> capped;
+    sp::PrefetchBlocks(512.0,512.0,4000.0,0.0,lp,capped);
+    bool past=false;
+    for(const auto& k:capped)past=past || k.x>=5;
+    Check(!past,"the speed capped: 4000 m/s leads no farther than 400 m/s");
+}
+
+int FileMode(const char* path) {
+    std::FILE* f=nullptr;
+    if(fopen_s(&f,path,"rb") || !f){std::printf("cannot open %s\n",path);return 2;}
+    std::vector<unsigned char> b;
+    unsigned char chunk[65536];
+    std::size_t n;
+    while((n=std::fread(chunk,1,sizeof chunk,f))>0)b.insert(b.end(),chunk,chunk+n);
+    std::fclose(f);
+    sp::Table t;
+    const char* why=nullptr;
+    if(!t.Parse(b,&why)){std::printf("refused: %s\n",why ? why : "?");return 1;}
+    // templates, buckets, props; per template: name, parts, SGO bytes, needs; per bucket: key and ids.
+    std::printf("templates=%zu buckets=%zu props=%zu\n",t.Templates(),t.Buckets().size(),t.Props());
+    std::vector<sp::NeedName> needs;
+    for(std::size_t i=0;i<t.Templates();++i) {
+        const sp::TemplateView& tv=t.Template(i);
+        sp::TemplateNeeds(tv,needs);
+        std::vector<unsigned char> buf(sp::FragmentSize(tv));
+        sp::Place pl;
+        pl.local=100000;
+        sp::Layout o;
+        const bool built=sp::BuildPropFragment(buf.data(),buf.size(),tv,pl,o);
+        std::printf("template %s parts=%u sgo=%u needs=%zu fragment=%d\n",tv.Name(),tv.parts,tv.sgoBytes,needs.size(),built ? 1 : 0);
+    }
+    for(const sp::Bucket& k:t.Buckets()) {
+        std::printf("bucket %d %d",k.key.x,k.key.z);
+        for(std::uint32_t i=k.first;i<k.first+k.count;++i)std::printf(" %llu",static_cast<unsigned long long>(t.PropAt(i).id));
+        std::printf("\n");
+    }
+    return 0;
+}
+}  // namespace
+
+int main(int argc,char** argv) {
+    if(argc==3 && std::strcmp(argv[1],"--file")==0)return FileMode(argv[2]);
+    TableChecks();
+    NeedsChecks();
+    FragmentChecks();
+    StateChecks();
+    BuildForChecks();
+    PrefetchChecks();
+    std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
+    return failures ? 1 : 0;
+}

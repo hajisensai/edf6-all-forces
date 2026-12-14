@@ -9737,6 +9737,21 @@
    ],
    "scripts": []
   },
+  "streamworld_props": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "streamworld_props_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "streamworld_shift_analyze": {
    "labels": [
     "misc",
