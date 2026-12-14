@@ -160,6 +160,11 @@ void WidenMoveArea() noexcept {
 // and the NPC jets keep under (CeilingY), +0x40 the top the area clamp holds every body under (0x5A9E50 bit 1: the
 // lower of it and the box's top). Both kSkyScale times as high once a mission, and the box's top raised to the new
 // limit when lower, so nothing still stops a climb at the stock height.
+// The top +0x40 is also raised to the Havok world's top at least (2026-12-14, the air by height: how high the player
+// climbs is the thin air's, atmosphere.h, under the plugin's own hard top world.h FlyerTop, its physics world less a
+// margin). The plugin's aircraft fly with their inset veh+0xE00 at -1e6 (jet.cpp kNoInset), so 0x5A9E50 holds them
+// under min(+0x40, box top + 1e6) = +0x40 alone: a map whose +0x40 times four is lower (the 3377 m playarea.h saw)
+// pinned a climbing player jet there. Every other body keeps under the box's top (min with it), as before.
 constexpr std::size_t kAreaTop=0x40,kAreaCeiling=0x44;
 constexpr float kSkyScale=4.0f;
 void RaiseSky() noexcept {
@@ -168,7 +173,8 @@ void RaiseSky() noexcept {
     if(!m || !Readable(m,kAreaCeiling+4,true))return;
     const float top=At<float>(m,kAreaTop),ceiling=At<float>(m,kAreaCeiling);
     if(!(top>0.0f && top<1.0e5f) || !(ceiling>0.0f && ceiling<1.0e5f))return;
-    Put<float>(m,kAreaTop,top*kSkyScale);
+    const float flyers=HavokHalf();
+    Put<float>(m,kAreaTop,std::fmax(top*kSkyScale,flyers));
     Put<float>(m,kAreaCeiling,ceiling*kSkyScale);
     const float* lo=reinterpret_cast<const float*>(m+kMoveMin);
     const float* hi=reinterpret_cast<const float*>(m+kMoveMax);
@@ -178,8 +184,8 @@ void RaiseSky() noexcept {
                                   (hi[0]-lo[0])*0.5f,(wantTop-lo[1])*0.5f,(hi[2]-lo[2])*0.5f,0.0f};
         reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(m,box);
     }
-    Log("SKY area top %.0f -> %.0f m, ceiling %.0f -> %.0f m, box top %.0f -> %.0f m",top,top*kSkyScale,ceiling,
-        ceiling*kSkyScale,boxTop,std::fmax(boxTop,wantTop));
+    Log("SKY area top %.0f -> %.0f m, ceiling %.0f -> %.0f m, box top %.0f -> %.0f m; the player's aircraft's top %.0f m",top,
+        std::fmax(top*kSkyScale,flyers),ceiling,ceiling*kSkyScale,boxTop,std::fmax(boxTop,wantTop),FlyerTop());
 }
 
 void BigWorldProbe() noexcept {

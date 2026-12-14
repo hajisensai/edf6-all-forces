@@ -33,6 +33,12 @@ float HavokHalf() noexcept;
 // both the Havok world (a body past it is no longer simulated) and the jets' deletion (jet.cpp kWorldGoneIn of WorldHalf).
 constexpr float kArrivalRoom=300.0f;
 inline float ArrivalHalf() noexcept { const float h=HavokHalf(),w=WorldHalf();return (h<w ? h : w)-kArrivalRoom; }
+// m: the hard top of the sky for whatever the player flies (playerjet.cpp SkyTop; the stock move area's +0x40 raised to
+// at least it, bigworld.cpp RaiseSky): the Havok world's top (its broadphase is a cube, vertical too) less kStockEdgeIn,
+// as the stock walls stand inside its sides: 2400 m on the stock world, 19.4 km on ini BigWorld 20000. How high each
+// craft gets under it is its own engine's and wing's in the thin air (atmosphere.h, aero.h, heli_aero.h). The NPC
+// aircraft keep their own ceiling (body506.cpp CeilingY).
+inline float FlyerTop() noexcept { return HavokHalf()-kStockEdgeIn; }
 // A bigger physics world and the map pieces' log (bigworld.cpp): at load, before any mission.
 bool InstallBigWorld() noexcept;
 }  // namespace crew
