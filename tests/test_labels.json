@@ -11295,9 +11295,13 @@
   },
   "worldmap_hires": {
    "labels": [
-    "test-data"
+    "pylib-model",
+    "test-data",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_worldmap_hires.py"
+   ]
   },
   "worldmap_pack": {
    "labels": [
