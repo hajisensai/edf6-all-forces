@@ -35,6 +35,7 @@
 #include "streamworld_shift.h"
 #include "streamworld.h"
 #include "streamworld_objects.h"
+#include "map_packs.h"
 #include "highcam.h"
 #include "hud.h"
 #include "jet.h"
@@ -302,6 +303,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStreamWorldShift,"stream world shift",nullptr) \
     M(kStreamWorld,"stream world",nullptr) \
     M(kStreamWorldObjects,"stream world objects",nullptr) \
+    M(kMapPacks,"map packs","its hooks set once at load; an open pack is its user's (Request / Release), across missions") \
     M(kMission,"mission","the mission's start hook itself: what a mission keeps is the modules' (ResetAll)") \
     M(kLoadout,"loadout",kLoadOnly) \
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
@@ -562,6 +564,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kMission,Id::kMission,&Install<&InstallMission>},         // the mission's start (ResetAll, the preloads) and a trigger of the per-frame hooks
     // after the mission's: its scene-end hook lets the groups go (refused without it)
     {IP::kMission,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_<KK>_ textures from the per-map pool groups Mods/MAP/_SHARED_<KK>.RAB (ini TexturePool; texture_pool.cpp)
+    {IP::kMission,Id::kMapPacks,&Install<&mappacks::InstallMapPacks>},   // the map resource lookup's 40 calls: extra packs found on a miss (map_packs.h)
     {IP::kMission,Id::kLoadout,[](const LoadContext& c) noexcept {InstallLoadout(c.iniPath);}},
     {IP::kMission,Id::kAirstrikes,[](const LoadContext&) noexcept {Log("AIRSTRIKE takeovers=%d",InstallAirstrikes());}},
     {IP::kMission,Id::kCrew,[](const LoadContext&) noexcept {

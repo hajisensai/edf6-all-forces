@@ -21,6 +21,7 @@
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "heli.h"
+#include "map_packs.h"
 #include "memory.h"
 #include "netprobe.h"
 #include "plugin_log.h"
@@ -49,8 +50,7 @@ constexpr std::size_t kResourceCache=0x60;
 constexpr std::size_t kMostRecords=1u<<20;
 // The calls (entry bytes read off EDF.dll 0x678CCB46).
 constexpr unsigned kMakePreload=0x111020,kCinfoCtor=0x125AF0,kSetSgo=0x52720,kFactory=0x111C50,kLookup=0x18DD30;
-constexpr unsigned kRouterCtor=0x979C10,kMemorySystem=0x983CB0,kRouterInstall=0x97E510,kRouterClear=0x97E3E0,kRouterDtor=0x979C40;
-constexpr unsigned kHktType=0x176AB48;
+constexpr unsigned kHktType=0x176AB48,kModelType=0x176AB40;   // L"hkt", L"mb": the type names 0x18DD30 takes
 constexpr unsigned kPreloadVtbl=0x176C168,kPreloadAttach=0x159310,kPreloadDetach=0x159370;
 // MapMgr +0xD8: std::unordered_map<Preload*, MapObject*> (list head +8, size +0x10, buckets +0x18, mask +0x30). The stock
 // pass 2 fills it right before Preload slot 0 (0x11B5D0 try_emplace, node +0x18 = the object); slot 0 -> 0x17DD40 a
@@ -69,22 +69,23 @@ const unsigned char kCinfoCtorSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x2
 const unsigned char kSetSgoSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xDA,0x48,0x8B,0xF9};
 const unsigned char kFactorySig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x20,0x57};
 const unsigned char kLookupSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C};
-const unsigned char kRouterCtorSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xE8,0x52,0x84,0x01,0x00,0x33,0xC0};
-const unsigned char kMemorySystemSig[]={0x48,0x8B,0x05,0x11,0x37,0x73,0x01,0xC3};
-const unsigned char kRouterInstallSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
-const unsigned char kRouterClearSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x41};
-const unsigned char kRouterDtorSig[]={0xE9,0xEB,0x11,0x00,0x00};
 const unsigned char kAttachSig[]={0x48,0x89,0x5C,0x24,0x10,0x56,0x48,0x83,0xEC,0x20,0x33,0xDB,0x48,0x8B,0xF1,0x48};
 const unsigned char kDetachSig[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x33,0xFF,0x48,0x8B,0xD9,0x48};
 const unsigned char kHktTypeBytes[]={'h',0,'k',0,'t',0,0,0};
-constexpr std::size_t kMemorySystemSlotInit=3,kMemorySystemSlotQuit=4;
-constexpr int kRouterFlags=3;
-constexpr std::size_t kRouterSize=0x100;   // WorkThread_MapPreLoad keeps it in 0x80 of its frame
+const unsigned char kModelTypeBytes[]={'m',0,'b',0,0,0};
+// A collision entry's body in the world (0x17E720, the test havok_Body::Detach's lambda 0x17EE50 makes before taking it
+// out): the body handle's world (+0x100 -> +0x58) has its id (+0xF0) added, or queued to be.
+constexpr unsigned kInWorld=0x17E720;
+const unsigned char kInWorldSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9};
 // The Preload_Structure (0x157580) and the MapObject (0x125C80).
 constexpr std::size_t kPreloadIndex=0x3C,kPreloadRender[3]={0xC0,0x180,0x240},kRenderUmbra=0x10,kPreloadPartCount=0x320;
 // The parts (slot 0 0x159310 walks them): Preload +0x310 an array of 0x120-byte parts, each a map::havok_Body first
 // (ctor 0x17C9F0): +0xA8 the collision entry list head, +0xB0 its count, +0xC8 the owner (the Preload).
 constexpr std::size_t kPreloadParts=0x310,kPartStride=0x120,kBodyEntries=0xA8,kBodyEntryCount=0xB0,kBodyOwner=0xC8;
+// The entry list is a std::list<Info> (node +0 next; the Info inline at +0x10: 0x17DF70 passes node +0x10), the Info's
+// body handle at +0x80 (0x17CD80 moves it in; Detach leaves it, the Preload's dtor lets it go).
+constexpr std::size_t kNodeInfo=0x10,kInfoBody=0x80;
+constexpr std::uint64_t kMostParts=256,kMostEntries=4096;
 constexpr std::size_t kPreloadSpan=0x340-0x10;
 constexpr std::size_t kObjDestroyed=0x188,kObjHp=0x19C,kObjRecord=0x1A8,kObjSpan=0x200;
 // cinfo (0x125AF0): +0x30 MapMgr, +0x38 SGO, +0x40 record, +0x48 def, +0x60 Preload; at least 0x68 (the stock frame).
@@ -97,7 +98,10 @@ constexpr std::size_t kUpdateCount=0x458;
 // The schedule.
 constexpr int kPerFrame=4;                                  // Preloads / objects a frame on the game thread (§4)
 constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000;
-constexpr float kRayUp=300.0f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
+// The down ray ends kRoofClear over the slot's ground point: the map's ground pieces carry the buildings' collision layer
+// (Preload_Fmex and Preload_Structure both take filter 0x106120, 0x152EA7 / 0x157EA7), so a ray down to the ground meets
+// it on the building layer too (docs/streamworld-objects-re.md §5.4).
+constexpr float kRayUp=300.0f,kRoofClear=0.5f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
 constexpr std::size_t kSlotStride=(swobj::kFragmentMost+kCinfoSize+63)&~std::size_t{63};
 
 struct Shared { void* ptr; unsigned char* ctrl; };
@@ -105,16 +109,12 @@ using MakePreloadFn=Shared*(__fastcall*)(Shared*,std::uint32_t,const void*,const
 using CinfoCtorFn=void*(__fastcall*)(void*,const void*,std::uint32_t);
 using SetSgoFn=void*(__fastcall*)(void*,const void*);
 using FactoryFn=Shared*(__fastcall*)(void*,Shared*,const float*,void*);
-using LookupFn=Shared*(__fastcall*)(void*,Shared*,const wchar_t*,const wchar_t*,bool);
-using RouterFn=void(__fastcall*)(void*);
-using RouterClearFn=void(__fastcall*)();
-using MemorySystemFn=void*(__fastcall*)();
-using MemorySlotFn=void(__fastcall*)(void*,void*,int);
 using PreloadSlotFn=void(__fastcall*)(void*);
 struct MapPlace { unsigned char* node; bool fresh; };
 using MapInsertFn=MapPlace*(__fastcall*)(void*,MapPlace*,const void* const*);
 using MapFindFn=void*(__fastcall*)(void*,const void*);
 using MapEraseFn=void*(__fastcall*)(void*,void*,void*);
+using InWorldFn=bool(__fastcall*)(const void*);
 
 volatile LONG* Uses(unsigned char* c) noexcept { return reinterpret_cast<volatile LONG*>(c+8); }
 volatile LONG* Weaks(unsigned char* c) noexcept { return reinterpret_cast<volatile LONG*>(c+0xC); }
@@ -133,12 +133,10 @@ bool PrintsOk() noexcept {
     if(state)return state==1;
     const bool code=Matches(kMakePreload,kMakePreloadSig,sizeof kMakePreloadSig) && Matches(kCinfoCtor,kCinfoCtorSig,sizeof kCinfoCtorSig) &&
                     Matches(kSetSgo,kSetSgoSig,sizeof kSetSgoSig) && Matches(kFactory,kFactorySig,sizeof kFactorySig) &&
-                    Matches(kLookup,kLookupSig,sizeof kLookupSig) && Matches(kRouterCtor,kRouterCtorSig,sizeof kRouterCtorSig) &&
-                    Matches(kMemorySystem,kMemorySystemSig,sizeof kMemorySystemSig) &&
-                    Matches(kRouterInstall,kRouterInstallSig,sizeof kRouterInstallSig) &&
-                    Matches(kRouterClear,kRouterClearSig,sizeof kRouterClearSig) && Matches(kRouterDtor,kRouterDtorSig,sizeof kRouterDtorSig) &&
+                    Matches(kLookup,kLookupSig,sizeof kLookupSig) && mappacks::RouterPrintsOk() &&
                     Matches(kPreloadAttach,kAttachSig,sizeof kAttachSig) && Matches(kPreloadDetach,kDetachSig,sizeof kDetachSig) &&
-                    Matches(kHktType,kHktTypeBytes,sizeof kHktTypeBytes) &&
+                    Matches(kHktType,kHktTypeBytes,sizeof kHktTypeBytes) && Matches(kModelType,kModelTypeBytes,sizeof kModelTypeBytes) &&
+                    Matches(kInWorld,kInWorldSig,sizeof kInWorldSig) &&
                     Matches(kMapInsert,kMapInsertSig,sizeof kMapInsertSig) && Matches(kMapFind,kMapFindSig,sizeof kMapFindSig) &&
                     Matches(kMapErase,kMapEraseSig,sizeof kMapEraseSig) && Matches(kPropertyRead,kPropertyReadSig,sizeof kPropertyReadSig) &&
                     Matches(scene::kDeleteObject,scene::kDeleteObjectEntry,sizeof scene::kDeleteObjectEntry);
@@ -354,30 +352,13 @@ bool MakePreload(Slot& s,const Map& map) noexcept {
     return out.ptr!=nullptr;
 }
 
-// The thread's Havok memory router, as WorkThread_MapPreLoad (0x11D820) sets it up and takes it down. False (nothing
-// done) when the memory system is not there.
-bool RouterUp(unsigned char* router) noexcept {
-    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
-    if(!sys)return false;
-    reinterpret_cast<RouterFn>(image+kRouterCtor)(router);
-    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotInit])(sys,router,kRouterFlags);
-    reinterpret_cast<RouterFn>(image+kRouterInstall)(router);
-    return true;
-}
-void RouterDown(unsigned char* router) noexcept {
-    reinterpret_cast<RouterClearFn>(image+kRouterClear)();
-    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
-    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotQuit])(sys,router,kRouterFlags);
-    reinterpret_cast<RouterFn>(image+kRouterDtor)(router);
-}
-
 DWORD WINAPI BuildThread(void* arg) {
     Job* const job=static_cast<Job*>(arg);
-    alignas(16) unsigned char router[kRouterSize]{};
-    job->router=RouterUp(router);
+    alignas(16) unsigned char router[mappacks::kRouterSize]{};
+    job->router=mappacks::RouterUp(router);
     if(job->router) {
         for(int i=0;i<job->count;++i)MakePreload(job->slots[i],job->map);
-        RouterDown(router);
+        mappacks::RouterDown(router);
     }
     job->done.store(true,std::memory_order_release);
     return 0;
@@ -388,7 +369,7 @@ SRWLOCK requestLock=SRWLOCK_INIT;
 Request queued;
 std::atomic<bool> pending{false};
 
-enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDone };
+enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDone };
 struct Run {
     Phase phase=Phase::kIdle;
     Request req;
@@ -410,6 +391,8 @@ struct Run {
     const char* inCall=nullptr; // the game call this tick is in (Mark), cleared when the tick returns
     int inSlot=-1;
     ULONGLONG readySince=0;     // the scene ready since (0: not ready this tick)
+    Shared held[swobj::kMostNeeds]{};   // the model's resources the preflight loaded, held until its Preloads are built
+    int pack=-1;                // model b's extra pack (mappacks id) while it is held
 };
 Run run;
 
@@ -424,6 +407,15 @@ void Mark(const char* what,int m,int slot,bool here=true) noexcept {
     if(here){run.inCall=what;run.inSlot=slot;}
 }
 
+// The preflight's resources let go (the Preloads built hold their own; the cache keeps what it keeps). Game thread, the
+// map open.
+void DropHeld() noexcept {
+    for(Shared& h:run.held) {
+        DropStrong(h.ctrl);
+        h=Shared{};
+    }
+}
+
 void Stop(const char* why) noexcept {
     if(why)Log("SWOBJ stop: %s",why);
     if(run.worker) {
@@ -431,6 +423,10 @@ void Stop(const char* why) noexcept {
         CloseHandle(run.worker);
     }
     run.worker=nullptr;
+    DropHeld();
+    // An extra pack still held stays open (a Preload or object left below may be built from it): logged, never closed.
+    if(run.pack>=0)Log("SWOBJ tag=pack_left model=b name=%s (the run stopped with it held: not closed)",run.req.pack);
+    run.pack=-1;
     // Preloads, objects and fragments still out are left as they are: an object may still read its Preload and its
     // fragment (MapObject +0x190 / +0x1B8..), and the map's teardown may run before anything here could release them.
     run.phase=Phase::kIdle;
@@ -442,19 +438,51 @@ void AddState(Line& l) noexcept {
     run.frameMax=0.0;
 }
 
+// A BuildingRay down onto a slot, ending kRoofClear over its ground point (the ground is on the same layer).
+bool RoofRay(const Slot& s) noexcept {
+    const float a[3]={s.pos[0],s.pos[1]+kRayUp,s.pos[2]},b[3]={s.pos[0],s.pos[1]+kRoofClear,s.pos[2]};
+    float hit[3];
+    return BuildingRay(a,b,hit)>=0.0f;
+}
+
 // How many of the round's buildings a downward / across BuildingRay hits.
 struct Rays { int down=0,across=0; };
 Rays RaysNow(int count,bool onlyNew) noexcept {
     Rays r;
     for(int i=0;i<count;++i) {
         const Slot& s=run.slots[i];
-        const float a[3]={s.pos[0],s.pos[1]+kRayUp,s.pos[2]},b[3]={s.pos[0],s.pos[1]-5.0f,s.pos[2]};
         float hit[3];
-        if(BuildingRay(a,b,hit)>=0.0f && !(onlyNew && s.rayBefore))++r.down;
+        if(RoofRay(s) && !(onlyNew && s.rayBefore))++r.down;
         const float c[3]={s.pos[0]-kRayAcross,s.pos[1]+kRayAcrossHeight,s.pos[2]},d[3]={s.pos[0]+kRayAcross,s.pos[1]+kRayAcrossHeight,s.pos[2]};
         if(BuildingRay(c,d,hit)>=0.0f)++r.across;
     }
     return r;
+}
+
+// The round's own bodies in the world: over each slot's Preload parts (+0x310, +0x320 of them), each part's havok_Body
+// collision entries (list at +0xA8) whose body handle (Info +0x80) 0x17E720 finds in the world. Game thread, the
+// Preloads held (ours until the release). The scene's live-body count is no measure of these: blast debris, ragdolls
+// and the battle move it by tens within a round.
+int OwnBodies() noexcept {
+    int n=0;
+    for(int i=0;i<run.req.n;++i) {
+        const auto p=static_cast<const unsigned char*>(run.slots[i].preload.ptr);
+        if(!p || !Readable(p,kPreloadSpan) || At<const void*>(p,0)!=image+kPreloadVtbl)continue;
+        const auto parts=At<const unsigned char*>(p,kPreloadParts);
+        const std::uint64_t partCount=At<std::uint64_t>(p,kPreloadPartCount);
+        if(!parts || partCount>kMostParts)continue;
+        for(std::uint64_t k=0;k<partCount;++k) {
+            const unsigned char* const body=parts+k*kPartStride;
+            const auto head=At<const unsigned char*>(body,kBodyEntries);
+            if(!head)continue;
+            std::uint64_t seen=0;
+            for(auto node=At<const unsigned char*>(head,0);node && node!=head && seen<kMostEntries;node=At<const unsigned char*>(node,0),++seen) {
+                const void* const handle=At<const void*>(node,kNodeInfo+kInfoBody);
+                if(handle && reinterpret_cast<InWorldFn>(image+kInWorld)(handle))++n;
+            }
+        }
+    }
+    return n;
 }
 
 bool Registered(const void* preload) noexcept {
@@ -462,19 +490,43 @@ bool Registered(const void* preload) noexcept {
     return p && Readable(p+kPreloadRender[0]+kRenderUmbra,8) && At<const void*>(p,kPreloadRender[0]+kRenderUmbra)!=nullptr;
 }
 
-// unknown 1, before anything is built: 0x18DD30 asked for the model's "<part>.hkt" by name (the game thread).
-void Lookup(int m) noexcept {
-    const wchar_t* const name=run.model[m].in.part.names[0];
-    if(!name[0]){Log("SWOBJ tag=lookup model=%s name=none",ModelName(m));return;}
-    Shared out{};
-    LARGE_INTEGER t0;
-    QueryPerformanceCounter(&t0);
+// The gate before anything of the round is built (the game thread): every resource the Preload ctor will ask the map's
+// resource cache for (swobj::PreloadNeeds), asked the way the ctor's own calls now ask (mappacks::Find: 0x18DD30 on the
+// open map's cache, then on each open extra pack's). That call is the load by name: a hit builds the resource from the
+// pack's "Model" group (its textures bound inside the same archive) at once and caches it; a miss in every pack is final
+// (docs/streamworld-objects-re.md §5.3, §5.6). The hits are held until the round's Preloads are built (DropHeld). False
+// (logged, nothing held, the worker not entered) when one is missing: the ctor would take a null model and fault at
+// 0x172EDD (the third in-game run).
+bool Preflight(int m) noexcept {
+    swobj::Need need[swobj::kMostNeeds];
+    const swobj::Part& part=run.model[m].in.part;
+    const int count=swobj::PreloadNeeds(part,need);
+    DropHeld();
     Mark("lookup",m,-1);
-    reinterpret_cast<LookupFn>(image+kLookup)(run.map.resource+kResourceCache,&out,name,reinterpret_cast<const wchar_t*>(image+kHktType),false);
-    const double us=UsSince(t0);
-    run.stats[m].lookupHkt=out.ptr!=nullptr;
-    Log("SWOBJ tag=lookup model=%s name=%ls hit=%d us=%.0f",ModelName(m),name,out.ptr ? 1 : 0,us);
-    DropStrong(out.ctrl);
+    const wchar_t* missing=nullptr;
+    for(int k=0;k<count;++k) {
+        const bool model=need[k].type==swobj::Res::kModel;
+        const wchar_t* const name=part.names[need[k].name];
+        LARGE_INTEGER t0;
+        QueryPerformanceCounter(&t0);
+        mappacks::Ref out{};
+        mappacks::Find(run.map.resource+kResourceCache,&out,name,reinterpret_cast<const wchar_t*>(image+(model ? kModelType : kHktType)),false);
+        Log("SWOBJ tag=lookup model=%s round=%d name=%ls type=%s hit=%d us=%.0f",ModelName(m),run.round,name,model ? "mb" : "hkt",
+            out.ptr ? 1 : 0,UsSince(t0));
+        if(!model && run.round==0)run.stats[m].lookupHkt=out.ptr!=nullptr;
+        if(!out.ptr) {
+            DropStrong(out.ctrl);
+            if(!missing)missing=name;
+            continue;
+        }
+        run.held[k]=Shared{out.ptr,out.ctrl};
+    }
+    if(!missing)return true;
+    DropHeld();
+    run.stats[m].notInPack=true;
+    Log("SWOBJ tag=skip model=%s round=%d reason=not_in_pack missing=%ls (the open map's resource pack has no such entry: "
+        "nothing built, the worker not entered)",ModelName(m),run.round,missing);
+    return false;
 }
 
 // A round's fragments laid out over the grid. False (logged) when the ground or the memory is not there.
@@ -511,8 +563,7 @@ bool LayOut() noexcept {
             Log("SWOBJ stop: the fragment for slot %d does not fit (SGO out of reach)",i);
             return false;
         }
-        const float up[3]={s.pos[0],s.pos[1]+kRayUp,s.pos[2]},down[3]={s.pos[0],s.pos[1]-5.0f,s.pos[2]};
-        s.rayBefore=BuildingRay(up,down,hit)>=0.0f;
+        s.rayBefore=RoofRay(s);
     }
     return true;
 }
@@ -664,14 +715,76 @@ void ProbeSceneStep() noexcept {
     run.phase=Phase::kBegin;
 }
 
+// Model b's extra pack let go (game thread): its rounds are over, their Preloads released (ExpireStep) and the hit's
+// debris long expired, so nothing built from it is referenced any more (map_packs.h Release). The close and its cost
+// logged.
+void ClosePack() noexcept {
+    if(run.pack<0)return;
+    const int id=run.pack;
+    run.pack=-1;
+    Mark("pack_close",1,-1);
+    mappacks::Release(id);
+    const mappacks::Cost c=mappacks::CostOf(id);
+    Line l;
+    l.Add("SWOBJ tag=pack_close model=b name=%s close_us=%.0f ws_before=%.1f ws_after=%.1f priv_before=%.1f priv_after=%.1f",run.req.pack,
+          c.closeUs,c.wsBefore,c.wsAfter,c.privBefore,c.privAfter);
+    AddState(l);
+    Log("%s",l.text);
+}
+
+void Verdict() noexcept;
+// The round over the model done: the next model's first round, or the verdict and the end.
+void NextModel() noexcept {
+    run.round=0;
+    if(run.m==1)ClosePack();
+    if(run.m==0 && run.req.modelB){run.m=1;run.phase=Phase::kBegin;return;}
+    Verdict();
+    Log("SWOBJ done");
+    run.phase=Phase::kIdle;
+}
+
+// Model b's extra pack asked for before its first lookups (Request::pack): Mods/MAP/<pack>.MAC / .RAB / .MAD opened on
+// map_packs' worker (0x190770 into a MapResource of its own), the lookups then find what the open map's pack has not.
+// True when the probe waits for it (Phase::kPack); false (logged) when there is none to wait for.
+bool AskPack() noexcept {
+    ModelStats& ms=run.stats[1];
+    if(run.m!=1 || run.round!=0 || !run.req.pack[0] || ms.packAsked)return false;
+    ms.packAsked=true;
+    run.pack=mappacks::Request(run.req.pack);
+    Log("SWOBJ tag=pack model=b name=%s state=%s",run.req.pack,run.pack>=0 ? "opening" : "refused");
+    if(run.pack<0)return false;
+    run.phase=Phase::kPack;
+    run.since=GameMs();
+    return true;
+}
+
+// Waiting for the pack's worker (the game thread goes on: map_packs' Poll only looks at its done flag).
+void PackStep() noexcept {
+    const mappacks::State state=mappacks::Poll(run.pack);
+    if(state==mappacks::State::kOpening) {
+        if(GameMs()-run.since>kWorkerMs){Stop("the extra pack has not opened within 60 s (its worker still waited for, the pack left)");}
+        return;
+    }
+    const mappacks::Cost c=mappacks::CostOf(run.pack);
+    const bool open=state==mappacks::State::kOpen;
+    run.stats[1].packOpen=open;
+    Line l;
+    l.Add("SWOBJ tag=pack model=b name=%s state=%s open_us=%.0f warm_us=%.0f wait_ms=%llu ws_before=%.1f ws_after=%.1f priv_before=%.1f priv_after=%.1f",
+          run.req.pack,open ? "open" : "failed",c.openUs,c.warmUs,static_cast<unsigned long long>(GameMs()-run.since),c.wsBefore,c.wsAfter,
+          c.privBefore,c.privAfter);
+    AddState(l);
+    Log("%s",l.text);
+    if(!open){mappacks::Release(run.pack);run.pack=-1;}
+    run.phase=Phase::kBegin;
+}
+
 void ProbeBeginStep() noexcept {
+    if(AskPack())return;
     RoundStats& st=Stats();
     st=RoundStats{};
+    if(!Preflight(run.m)){NextModel();return;}
     st.ran=true;
     st.asked=run.req.n;
-    if(run.round==0) {
-        Lookup(run.m);
-    }
     if(!LayOut()){Stop(nullptr);return;}
     st.bodies0=LiveBodies();
     const bool worker=swobj::RoundOnWorker(run.req.thread,run.round);
@@ -729,6 +842,7 @@ void WorkerStep() noexcept {
     CloseHandle(run.worker);
     run.worker=nullptr;
     if(!run.job.router){Stop("the worker's Havok memory router could not be set up");return;}
+    DropHeld();
     LogBuilt("worker");
     run.next=0;
     run.phase=Phase::kPlace;
@@ -740,6 +854,7 @@ void BuildStep() noexcept {
         MakePreload(run.slots[run.next],run.map);
     }
     if(run.next<run.req.n)return;
+    DropHeld();
     LogBuilt("game");
     run.next=0;
     run.phase=Phase::kPlace;
@@ -782,9 +897,10 @@ void SettleStep() noexcept {
         if(Alive(run.slots[i].object.ctrl))++alive;
     }
     st.bodiesSpawned=LiveBodies();
+    st.ownAttached=OwnBodies();
     Line l;
-    l.Add("SWOBJ tag=verify model=%s round=%d placed=%d alive=%d ray_down=%d ray_across=%d umbra=%d bodies0=%ld bodies_delta=%ld",ModelName(run.m),
-          run.round,st.placed,alive,st.rayDown,st.rayAcross,st.umbra,st.bodies0,st.bodiesSpawned-st.bodies0);
+    l.Add("SWOBJ tag=verify model=%s round=%d placed=%d alive=%d ray_down=%d ray_across=%d umbra=%d own_bodies=%d bodies0=%ld bodies_delta=%ld",
+          ModelName(run.m),run.round,st.placed,alive,st.rayDown,st.rayAcross,st.umbra,st.ownAttached,st.bodies0,st.bodiesSpawned-st.bodies0);
     AddState(l);
     Log("%s",l.text);
     if(run.round==0 && run.req.damage>0.0f && Alive(run.slots[0].object.ctrl)) {
@@ -867,12 +983,14 @@ void ExpireStep() noexcept {
     int umbra=0;
     for(int i=0;i<run.req.n;++i)if(Registered(run.slots[i].preload.ptr))++umbra;
     const Rays r=RaysNow(run.req.n,true);
+    st.ownLeft=OwnBodies();
     Line l;
-    l.Add("SWOBJ tag=expired model=%s round=%d expired=%d/%d ms=%llu umbra=%d ray_down=%d bodies_delta=%ld",ModelName(run.m),run.round,expired,placed,
-          static_cast<unsigned long long>(GameMs()-run.since),umbra,r.down,LiveBodies()-st.bodies0);
+    l.Add("SWOBJ tag=expired model=%s round=%d expired=%d/%d ms=%llu umbra=%d ray_down=%d own_bodies=%d bodies_delta=%ld",ModelName(run.m),run.round,
+          expired,placed,static_cast<unsigned long long>(GameMs()-run.since),umbra,r.down,st.ownLeft,LiveBodies()-st.bodies0);
     AddState(l);
     Log("%s",l.text);
     // The Preloads released (their objects are gone: nothing reads them any more), then their fragments.
+    const long liveBefore=LiveBodies();
     int released=0,kept=0;
     for(int i=0;i<run.req.n;++i) {
         Slot& s=run.slots[i];
@@ -886,7 +1004,9 @@ void ExpireStep() noexcept {
             ++released;
         }
     }
-    Log("SWOBJ tag=release model=%s round=%d released=%d kept=%d",ModelName(run.m),run.round,released,kept);
+    const long liveAfter=LiveBodies();
+    st.releaseRemoved=liveBefore>=0 && liveAfter>=0 ? liveBefore-liveAfter : -1;
+    Log("SWOBJ tag=release model=%s round=%d released=%d kept=%d bodies_freed=%ld",ModelName(run.m),run.round,released,kept,st.releaseRemoved);
     if(kept) {
         // An object still alive reads its Preload and its fragment: both stay, and no further round may reuse the block.
         Verdict();
@@ -907,15 +1027,12 @@ void ReleaseStep() noexcept {
     const Rays r=RaysNow(run.req.n,true);
     st.raysAfterRelease=r.down;
     Line l;
-    l.Add("SWOBJ tag=released model=%s round=%d ray_down=%d bodies_delta=%ld",ModelName(run.m),run.round,r.down,st.bodiesReleased-st.bodies0);
+    l.Add("SWOBJ tag=released model=%s round=%d ray_down=%d own_attached=%d own_left=%d release_removed=%ld bodies_delta=%ld",ModelName(run.m),
+          run.round,r.down,st.ownAttached,st.ownLeft,st.releaseRemoved,st.bodiesReleased-st.bodies0);
     AddState(l);
     Log("%s",l.text);
     if(++run.round<swobj::kRounds){run.phase=Phase::kBegin;return;}
-    run.round=0;
-    if(run.m==0 && run.req.modelB){run.m=1;run.phase=Phase::kBegin;return;}
-    Verdict();
-    Log("SWOBJ done");
-    run.phase=Phase::kIdle;
+    NextModel();
 }
 
 void Begin() noexcept {
@@ -930,8 +1047,8 @@ void Begin() noexcept {
     run.phase=Phase::kScene;
     run.since=GameMs();
     QueryPerformanceCounter(&run.lastTick);
-    Log("SWOBJ start: n=%d d=%.0f spacing=%.0f models=%s%s thread=%s dur=%.0f dmg=%.0f r=%.1f b=%s",r.n,r.d,r.spacing,r.modelA ? "a" : "",r.modelB ? "b" : "",
-        swobj::ThreadName(r.thread),r.durability,r.damage,r.radius,r.stemB);
+    Log("SWOBJ start: n=%d d=%.0f spacing=%.0f models=%s%s thread=%s dur=%.0f dmg=%.0f r=%.1f b=%s pack=%s",r.n,r.d,r.spacing,r.modelA ? "a" : "",r.modelB ? "b" : "",
+        swobj::ThreadName(r.thread),r.durability,r.damage,r.radius,r.stemB,r.pack[0] ? r.pack : "-");
 }
 }  // namespace
 
@@ -962,6 +1079,7 @@ void StreamWorldObjectsTick() noexcept {
     switch(run.phase) {
     case Phase::kScene: ProbeSceneStep();break;
     case Phase::kBegin: ProbeBeginStep();break;
+    case Phase::kPack: PackStep();break;
     case Phase::kWorker: WorkerStep();break;
     case Phase::kBuild: BuildStep();break;
     case Phase::kPlace: PlaceStep();break;
@@ -983,7 +1101,11 @@ void ResetStreamWorldObjects() noexcept {
         CloseHandle(run.worker);
         run.worker=nullptr;
     }
-    // What is still out belongs to the ended map's scene now (Stop's note); a new run starts clean.
+    // What is still out belongs to the ended map's scene now (Stop's note); a new run starts clean. The preflight's held
+    // resources too: their cache may be gone with the map, so they are not let go into it.
+    for(Shared& h:run.held)h=Shared{};
+    if(run.pack>=0)Log("SWOBJ tag=pack_left model=b name=%s (reset with it held: not closed)",run.req.pack);
+    run.pack=-1;
     run.block=nullptr;
     run.phase=Phase::kIdle;
 }

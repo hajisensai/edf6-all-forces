@@ -9666,20 +9666,25 @@
   },
   "streamworld_install": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
     "installer",
     "misc",
     "native-codec",
+    "plugin-native",
+    "plugin-support",
     "pylib-model",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/test_streamworld.py"
+    "tests/test_streamworld.py",
+    "tools/terrain_check.py"
    ]
   },
   "streamworld_objects_analyze": {
@@ -10089,6 +10094,26 @@
     "plugin-sound"
    ],
    "scripts": []
+  },
+  "swobj_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/swobj_pack_test.py",
+    "tools/terrain_check.py"
+   ]
   },
   "sync_load_logic": {
    "labels": [

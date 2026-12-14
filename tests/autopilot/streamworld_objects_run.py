@@ -2,14 +2,18 @@
 mounts All Forces (tools/allforces_launch.py), puts this build's EDF6VehicleCrew.dll in, enters the empty test range
 (ig_Heigen601's plain) in the background (tests/autopilot/drive.py run) and asks `probe swobj n=N d=D models=ab
 thread=T`: the plugin lays N buildings on a grid D m ahead of the camera, model a (a single-part .mosb of the open map,
-copied) then model b (--b STEM, a model the range map never references), each twice: Preload (0x1169B0, a worker
+copied) then model b (--b STEM, a model the range map never references; found in an extra resource pack that
+tools/swobj_pack.py cuts from the stock map that has it and puts in <game>/Mods/MAP for this run only, src/map_packs.h:
+opened before b's lookups, closed after its rounds), each twice: Preload (0x1169B0, a worker
 thread or the game thread) -> object (0x111C50) -> attach (Preload slot 0) -> rays / render / Havok bodies checked ->
 an area hit on building 0 (first round) -> Delete -> expiry -> Preload released -> rays and bodies checked again. Once
 it logs `SWOBJ done` (or stops) the game is quit, everything put back, and
 tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unknown.
 
   python tests/autopilot/streamworld_objects_run.py [--n 4] [--d 200] [--thread both] [--b ksm_ym_parkbridge01]
-                                                    [--mission range]
+                                                    [--mission range] [--no-pack]
+
+--no-pack: no extra pack (model b then finds only the range map's own pack: u1 not_in_pack).
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -28,12 +32,13 @@ import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
 import streamworld_objects_analyze as analyze  # noqa: E402
+import swobj_pack  # noqa: E402
 
 ENDED = ('SWOBJ done', 'SWOBJ stop:', 'SWOBJ request refused', 'SWOBJ refused')
 
 
 def options(argv: list[str]) -> dict:
-    o = {'n': 4, 'd': 200, 'thread': 'both', 'b': 'ksm_ym_parkbridge01', 'mission': 'range'}
+    o = {'n': 4, 'd': 200, 'thread': 'both', 'b': 'ksm_ym_parkbridge01', 'mission': 'range', 'pack': True}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -41,6 +46,8 @@ def options(argv: list[str]) -> dict:
             o[a[2:]] = int(rest.pop(0))
         elif a in ('--thread', '--b', '--mission'):
             o[a[2:]] = rest.pop(0)
+        elif a == '--no-pack':
+            o['pack'] = False
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
     return o
@@ -74,6 +81,12 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     probe = f'probe swobj n={o["n"]} d={o["d"]} models=ab thread={o["thread"]} b={o["b"]}'
+    files = {}
+    if o['pack']:
+        # cut from the stock map before the game is touched (Root.cpk read only): the MAC (map.mapo's collision groups
+        # of the model), the RAB (its .mdb files and every texture they name), the MAD (its bodies)
+        files = swobj_pack.build(game, model=o['b'])
+        probe += f' pack={swobj_pack.NAME}'
     # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
     # rounds of settle 1.5 s, the hit 3 s (round 0), expiry up to 15 s, release 0.5 s
     seconds = 180 + 2 * 2 * 25
@@ -81,7 +94,9 @@ def main(argv: list[str]) -> int:
     rc = 1
     with gamelease.lease(game, 'streamworld_objects_run.py ' + ' '.join(argv)):
         allforces_launch.mount(game, for_game=True)
+        placed = []
         try:
+            placed = swobj_pack.install(game, files) if files else []
             # The log of the mounted All Forces: <game>/Mods is the player's own again once unmounted (no SWOBJ row
             # there). Only this launch's rows are kept.
             log = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
@@ -94,12 +109,16 @@ def main(argv: list[str]) -> int:
                     f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
         finally:
             if drive.game_pids():
+                print('!!! the game is still running: the extra pack stays in Mods/MAP too')
+            else:
+                swobj_pack.remove(placed)
+            if drive.game_pids():
                 print('!!! the game is still running: All Forces stays mounted (allforces_launch.recover)')
             else:
                 allforces_launch.unmount(game)
     with open(kept, encoding='utf-8', errors='replace') as f:
         rows = analyze.this_run(f.read().splitlines())
-    lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})')
+    lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})', rc)
     if not rows:
         lines.append('no SWOBJ run in this launch\'s log (the probe never got the request: see PROBE swobj in the '
                      'autopilot log)')

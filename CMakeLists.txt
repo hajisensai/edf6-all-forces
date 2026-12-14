@@ -155,6 +155,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
 # The map objects probe, run only on the autopilot's `probe swobj` (src/streamworld_objects.cpp; the pure part
 # src/streamworld_objects_logic.h, tools/streamworld_objects_check.cpp; docs/streamworld-objects-re.md §4).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)
+# Extra map resource packs mounted mid-mission (src/map_packs.h; docs/streamworld-objects-re.md §5.6).
+target_sources(EDF6VehicleCrew PRIVATE src/map_packs.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
 target_sources(EDF6VehicleCrew PRIVATE src/plume_heat.cpp)
 # The Proteus rework (its own line too).
@@ -2405,6 +2407,8 @@ set_target_properties(streamworld_objects_check PROPERTIES RUNTIME_OUTPUT_DIRECT
 add_dependencies(offline_checks streamworld_objects_check)
 add_test(NAME streamworld_objects_check COMMAND streamworld_objects_check)
 add_test(NAME streamworld_objects_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_objects_analyze_test.py")
+# The extra map pack of one stock model for the streamed-object probe (tools/swobj_pack.py); the Root.cpk part skips without the game.
+add_test(NAME swobj_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/swobj_pack_test.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
 # The test launch of the game without Steam's launch flow (pylib/gamelaunch.py: drive.py, perfrun.py, run_test.py).

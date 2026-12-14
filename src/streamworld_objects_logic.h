@@ -28,6 +28,9 @@ struct Request {
     float durability=50.0f;       // def +0x18 of the spawned buildings
     float damage=100000.0f,radius=8.0f;   // the area hit on building 0 of each model's first round
     char stemB[kStemMax]="ksm_ym_parkbridge01";
+    // An extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD) mounted for model b before its
+    // resources are asked for, closed after its rounds: empty for none (b then finds only the open map's own pack).
+    char pack[kStemMax]="";
 };
 
 namespace detail {
@@ -104,6 +107,14 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
             }
             std::memcpy(r.stemB,v,vlen);
             r.stemB[vlen]=0;
+        } else if(detail::Key(tok,klen,"pack")) {
+            if(vlen>=static_cast<std::size_t>(kStemMax)-8){*why="the pack name is too long";return false;}
+            for(std::size_t i=0;i<vlen;++i) {
+                const char c=v[i];
+                if(!((c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9') || c=='_')){*why="the pack name is [A-Za-z0-9_]";return false;}
+            }
+            std::memcpy(r.pack,v,vlen);
+            r.pack[vlen]=0;
         } else {*why="an unknown key";return false;}
     }
     out=r;
@@ -276,17 +287,48 @@ inline void StemNames(const char* stem,Part& p) noexcept {
     p.f2C=0.0f;
 }
 
+// The resources the Preload ctor (0x157580) asks the map's resource cache (0x18DD30) for by a part's names, in its order:
+// the model (+0x20, "mb": 0x158D40 hands it to 0x1705A0 unchecked, a miss faults at 0x172EDD), the LODs (+0x28 / +0x30,
+// "mb", unchecked too: 0x171E10; asked when the name is there and max(a render setting's float, the part's +0x24 / +0x2C)
+// > 0, 0x158E40..0x158E71: the setting is not the part's, so any LOD name present counts) and the collision (+4, "hkt": a miss
+// is checked, 0x157E8C, and leaves the part without a body). (The "<model>.mab" lookup at 0x15818B is checked as well and
+// optional: not asked here.) Every one must be in the open map's pack for the building to be whole
+// (docs/streamworld-objects-re.md §5.3). Returns how many were written to `out` (names[] indices; the type each).
+enum class Res : std::uint8_t { kModel,kCollision };
+struct Need { int name; Res type; };
+constexpr int kMostNeeds=4;
+inline int PreloadNeeds(const Part& p,Need (&out)[kMostNeeds]) noexcept {
+    int n=0;
+    if(p.names[3][0])out[n++]={3,Res::kModel};
+    if(p.names[4][0])out[n++]={4,Res::kModel};
+    if(p.names[5][0])out[n++]={5,Res::kModel};
+    if(p.names[0][0])out[n++]={0,Res::kCollision};
+    return n;
+}
+
 // --- the verdicts (docs/streamworld-objects-re.md §6; the analyzer's PASS set is the first word of each) ---
 struct RoundStats {
     int asked=0,built=0,placed=0,attached=0;   // Preloads made, objects made, slot 0 called
-    int rayDown=0,rayAcross=0,umbra=0;          // buildings hit from above / across, render registered
-    long bodies0=-1,bodiesSpawned=-1,bodiesDeleted=-1,bodiesReleased=-1;   // live Havok bodies, both worlds
+    // Buildings hit by a building-layer ray from above (the hit higher than the ground under it: the ground may be on that
+    // layer too) / across (where the same ray hit nothing before the spawn), render registered.
+    int rayDown=0,rayAcross=0,umbra=0;
+    // Live Havok bodies, both worlds: the whole scene's (debris, ragdolls, the battle go in and out), for the log only.
+    long bodies0=-1,bodiesSpawned=-1,bodiesDeleted=-1,bodiesReleased=-1;
+    // The round's own bodies: collision entries of its Preloads' havok_Bodies whose body is in the world (0x17E720) once
+    // attached / once the objects expired (their dtor ran Preload slot 1, which takes them out). And for the log: the
+    // live-body count the Preloads' release took off within the tick (the dtor freeing them).
+    int ownAttached=-1,ownLeft=-1;
+    long releaseRemoved=-1;
     int raysAfterRelease=-1;                    // buildings still hit after the Preloads were released
     int expired=0;                              // objects whose weak_ptr expired after Delete
     bool ran=false;
 };
 struct ModelStats {
     bool asked=false,lookupHkt=false;   // 0x18DD30 found "<part>.hkt" by name before the spawn
+    // A name of the model's part (.mdb as "mb", .hkt as "hkt") the open map's resource cache does not have: nothing built
+    // (the Preload would take its null model, docs/streamworld-objects-re.md §5.3), the model's rounds not run.
+    bool notInPack=false;
+    bool packAsked=false,packOpen=false;   // an extra pack asked for (Request::pack) / opened before the model's lookups
     RoundStats round[kRounds];
     bool damaged=false,destroyed=false;   // building 0 took the area hit / its destroyed flag set
     float hpBefore=NAN,hpAfter=NAN;
@@ -297,6 +339,7 @@ struct ModelStats {
 // U1: a model the map never referenced loads by name mid-mission (model b's lookup, collision and render).
 inline const char* VerdictU1(const ModelStats& b) noexcept {
     if(!b.asked)return "skipped";
+    if(b.notInPack)return b.packAsked && !b.packOpen ? "pack_not_open" : "not_in_pack";
     const RoundStats& r=b.round[0];
     if(!r.ran)return "no_run";
     if(r.placed<r.asked)return "no_object";
@@ -310,7 +353,7 @@ inline const char* VerdictU1(const ModelStats& b) noexcept {
 inline const char* VerdictU2(const ModelStats* models,int count,Thread t) noexcept {
     bool workerRan=false,workerAll=true,gameRan=false,gameAll=true;
     for(int m=0;m<count;++m) {
-        if(!models[m].asked)continue;
+        if(!models[m].asked || models[m].notInPack)continue;
         for(int k=0;k<kRounds;++k) {
             const RoundStats& r=models[m].round[k];
             if(!r.ran)continue;
@@ -324,20 +367,23 @@ inline const char* VerdictU2(const ModelStats* models,int count,Thread t) noexce
     if(gameRan)return gameAll ? "game" : "game_short";
     return "no_run";
 }
-// U3: Delete -> expiry -> Preload release leaves no body and no ray hit, and the respawn adds no more than the first.
+// U3: Delete -> expiry -> Preload release leaves none of the round's own bodies and no ray hit, and the respawn attaches
+// no more bodies than the first.
 inline const char* VerdictU3(const ModelStats* models,int count) noexcept {
     bool any=false;
     for(int m=0;m<count;++m) {
-        if(!models[m].asked)continue;
+        if(!models[m].asked || models[m].notInPack)continue;
         const RoundStats* r=models[m].round;
         for(int k=0;k<kRounds;++k) {
             if(!r[k].ran)return "no_run";
             if(r[k].expired<r[k].placed)return "not_expired";
-            if(r[k].bodiesReleased!=r[k].bodies0)return "bodies_left";
+            // Its own bodies only (the scene's count moves with debris and the battle): none in the world past expiry.
+            if(r[k].ownAttached<0 || r[k].ownLeft<0)return "no_run";
+            if(r[k].ownLeft>0)return "bodies_left";
             if(r[k].raysAfterRelease!=0)return "ray_left";
             any=true;
         }
-        if(r[1].bodiesSpawned-r[1].bodies0>r[0].bodiesSpawned-r[0].bodies0)return "doubled";
+        if(r[1].ownAttached>r[0].ownAttached)return "doubled";
     }
     return any ? "clean" : "no_run";
 }
@@ -346,7 +392,7 @@ inline const char* VerdictU4(const ModelStats* models,int count) noexcept {
     bool any=false;
     for(int m=0;m<count;++m) {
         const ModelStats& s=models[m];
-        if(!s.asked || !s.damaged)continue;
+        if(!s.asked || s.notInPack || !s.damaged)continue;
         if(s.stockDestroyedAfter!=s.stockDestroyedBefore)return "stock_hit";
         if(s.runtimeParts!=0)return "runtime_took_it";
         if(!(s.hpAfter<s.hpBefore) && !s.destroyed)return "no_damage";
