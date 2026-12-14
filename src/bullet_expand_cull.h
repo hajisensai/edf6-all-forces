@@ -23,6 +23,15 @@
 // recorded at the cast, and its ray build (0x238014) and step-3 build (0x2382B6) run the ray / the narrowphase on the
 // whole list and on the cut one and compare the hit fields the game reads (EXPANDCULL MISMATCH; the whole list
 // used). PerfProbe: the PERF EXPANDCULL row.
+// SweepIndex (docs/bullet-sweep-index-re.md): the group lists' writers (a closed set: the constructor, destructor,
+// Init, Clear, AddInstance; their six call sites hooked) bump a write counter per group, so a copy is trusted until
+// the next write (checked against the live list every 64th use anyway, every use with debug; one changed without a
+// write ends the trust: SWEEPINDEX CHANGED). A copy's parts go into the thread's grid of the generation (4 m cells);
+// each cut cast queries it once for the parts its sweep touches; the broadphase hit callback (0x11AA760, vtable
+// 0x1AE2B08 slot 6) does not hand addBody a group none of whose parts the sweep touches when the list is not empty
+// (stock's chain up to the walk only ever leaves ids out), and the walk takes a group's touched parts from the query.
+// With debug the samples' decisions come from the index, each checked against the box test (SWEEPINDEX MISMATCH).
+// PerfProbe: the PERF SWEEPINDEX row.
 #pragma once
 
 namespace crew {

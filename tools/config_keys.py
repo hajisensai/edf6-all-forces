@@ -541,6 +541,12 @@ K('ExpandCull', 'expandCull', BOOL, True,
       '; 子弹命中检测提速：子弹每步扫到一个敌人时，原版把这个敌人的全部碰撞部件都交给后面逐个取出、建命令、做形状投射（不先看包围盒），敌人越密越慢。',
       '; 开启后在把部件交出去的那一步就只留包围盒碰得到这一步扫掠范围的部件；碰不到的部件本来就不会命中，命中、伤害、特效与原版相同。',
       '; 1 = 开（默认），0 = 原版。运行中改了即生效；Debug=1 时日志会抽样核对结果（EXPANDCULL MISMATCH）。')),
+K('SweepIndex', 'sweepIndex', BOOL, True,
+  note=("the bullets' casts find the enemy parts their sweep touches in a per-step grid of the parts' boxes (bullet_expand_cull.cpp): groups none of whose parts it touches are skipped before addBody, the others' parts taken from the grid; needs ExpandCull; read every cast (docs/bullet-sweep-index-re.md)",),
+  ini=(
+      '; 子弹命中检测宽相：在 ExpandCull 之上，每步把敌人碰撞部件的包围盒放进均匀网格，子弹每步只查自己扫过的格子，',
+      '; 一个部件都碰不到的敌人在交给 addBody 之前就跳过，不再逐个敌人展开、逐个部件判断；命中、伤害、特效与原版相同。',
+      '; 1 = 开（默认），0 = 只用 ExpandCull。需 ExpandCull=1。运行中改了即生效；Debug=1 时日志会抽样核对结果（SWEEPINDEX MISMATCH）。')),
 K('ParticleThrottle', 'particleThrottle', BOOL, True,
   note=('high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live',),
   ini=(

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <vector>
 
 namespace crew::expand_cull {
@@ -77,7 +78,36 @@ constexpr Fingerprint kFingerprints[]{
     {0x231840,0x2318DF,0x96c38df7a8a77646ull},   // the ray build: 0x8C0 / 0x8D0, the ids at 0x8C8 fetched as they are
     {0x237FF0,0x2380AF,0x8a5b473701efeb0full},   // the batch: step 1, the ray build per bullet; the rays' batch; their hits
     {0x234D20,0x234D49,0xce61e3362f498030ull},   // the ray's hit: core+0x8FC the count, core+0x920 the closest
+    // The sweep index's skip rests on these (docs/bullet-sweep-index-re.md): the broadphase hit callback (the world
+    // filter, then the collector's addBody, false), the bullets' addBody (reads only, then 0x109DA0) and the xgs body
+    // fetch (isValid, the 0x8001 property).
+    {0x11AA760,0x11AA79C,0x0e30c0a12786f759ull},
+    {0x232AA0,0x232E72,0x98f30590651a01b4ull},
+    {0x11AD2E0,0x11AD340,0xd69f3a18130c4667ull},
 };
+
+// ---- the sweep index's hooks ----
+// xgs::havok::internal::myBroadphaseAABBHitCollector (vtable 0x1AE2B08; the cast 0x11A70B0 builds one on its stack):
+// slot 6 0x11AA760 is called for each body the broadphase overlaps (r9 the hknpBody, +0x50 its id): the world's filter
+// (+0x28) asked, then the xgs collector's (+0x50) addBody (its vtable slot 0) with the id; it returns false (no
+// narrowphase in the cast). Its only addBody call.
+constexpr unsigned kBroadphaseVtable=0x1AE2B08,kBroadphaseSlot=6,kBroadphaseHit=0x11AA760;
+constexpr std::size_t kBroadphaseCollector=0x50,kHknpBodyId=0x50;
+// addBody's walk is reached only with the collector's +0x29 set (else 0x109FC4 appends the overlapped id itself).
+constexpr std::size_t kCollectorWalks=0x29;
+// The stock group lookup (0x11AD2E0, then addBody's): the reader's isValid, its property (id, key, size): key 0x8001
+// the xgs body (its +0x100 world, +0xF0 hknp id), key 1 of that id the instance group.
+constexpr unsigned kReaderPropertySlot=0xE8/8;
+constexpr unsigned kPropertyXgsBody=0x8001,kPropertyGroup=1;
+constexpr std::size_t kXgsWorld=0x100;
+// The group list's writers (the closed set, docs/bullet-sweep-index-re.md), each called once from these sites with the
+// group in rcx: the constructor, the destructor, Init, Clear (two sites), AddInstance.
+struct WriterSite { unsigned site,target; };
+constexpr WriterSite kWriterSites[]{{0x6E3C0A,0x109220},{0x6E3EBA,0x1093E0},{0x6E8C21,0x109750},
+                                    {0x6E3E40,0x109900},{0x6EC7A6,0x109900},{0x6E8DCD,0x109470}};
+// Copies trusted between writes are still checked against the live list every kVerifyEvery'th use (every use with
+// debug); one found changed without a write ends the trust for the session (every use checked, as ExpandCull alone).
+constexpr unsigned kVerifyEvery=64;
 
 // The collector (core+0x800), the group, its nodes (a std::list: +0 next), the node's object.
 constexpr std::size_t kCollectorCore=0x800;   // the bullet's collector is core+0x800
@@ -200,6 +230,14 @@ struct Stats {
     // body or its on byte changed in the generation); walks skipped wholesale by the group's union box; debug:
     // sampled walks checked against the copy's cut, differing.
     unsigned long long flatHits=0,flatBuilds=0,flatChanged=0,flatGroupCulled=0,flatChecked=0,flatMismatches=0;
+    // The sweep index: casts queried / refused (the sweep over too many cells, the grid full); entries visited, parts
+    // touched; broadphase hits in cut casts, skipped before addBody, not skipped (no group / a functor / an empty list
+    // / a touched part); walks served from the query, cut on their own (a copy made after the query, the query
+    // spoiled by a nested cast); copies trusted between writes (hits without the list check), checked anyway,
+    // changed without a write (the trust ended); copies made again after a write; debug: decisions checked against
+    // the box test, differing.
+    unsigned long long idxCasts=0,idxRefused=0,idxVisited=0,idxTouched=0,handed=0,skipped=0,passed=0,viaIndex=0,
+                       ownCut=0,trusted=0,verified=0,unannounced=0,rewritten=0,idxChecked=0,idxMismatches=0;
 };
 
 // One node of a group's live list as Same() checks it, packed in a single sequential stream.
@@ -227,30 +265,19 @@ struct FlatGroup {
     float* box=nullptr;                // 6 * stride floats, 16-byte aligned (SoA boxes)
     unsigned char* buf=nullptr;        // single contiguous owning allocation backing recs, ids, box
     std::size_t bufCap=0;
+    // The sweep index (SweepIndex): the group's list writes counter when the copy was made (GroupStamps: a write
+    // through one of the list's writers since makes it stale), the slot's copies made (the grid's entries carry it:
+    // an entry of an earlier copy is not this one's), the thread's copy serial at the make (a copy made after a
+    // cast's grid query is not in its result), whether its parts are all in the grid, the uses since the last check
+    // of the live list; the innermost cast whose query touched a part of it and the touched list's head.
+    unsigned stamp=0,version=0,verifyTick=0,hitHead=0;
+    unsigned long long serial=0,hitCast=0;
+    bool indexed=false;
 
     FlatGroup() noexcept=default;
     ~FlatGroup() { _aligned_free(buf); }
     FlatGroup(const FlatGroup&)=delete;
     FlatGroup& operator=(const FlatGroup&)=delete;
-    FlatGroup(FlatGroup&& o) noexcept
-        : group(o.group),head(o.head),gen(o.gen),nodeCount(o.nodeCount),active(o.active),stride(o.stride),
-          recs(o.recs),ids(o.ids),box(o.box),buf(o.buf),bufCap(o.bufCap) {
-        std::memcpy(groupLo,o.groupLo,sizeof(groupLo));
-        std::memcpy(groupHi,o.groupHi,sizeof(groupHi));
-        o.group=o.head=nullptr;o.gen=o.nodeCount=o.active=o.stride=0;
-        o.recs=nullptr;o.ids=nullptr;o.box=nullptr;o.buf=nullptr;o.bufCap=0;
-    }
-    FlatGroup& operator=(FlatGroup&& o) noexcept {
-        if(this==&o)return *this;
-        _aligned_free(buf);
-        group=o.group;head=o.head;gen=o.gen;nodeCount=o.nodeCount;active=o.active;stride=o.stride;
-        std::memcpy(groupLo,o.groupLo,sizeof(groupLo));
-        std::memcpy(groupHi,o.groupHi,sizeof(groupHi));
-        recs=o.recs;ids=o.ids;box=o.box;buf=o.buf;bufCap=o.bufCap;
-        o.group=o.head=nullptr;o.gen=o.nodeCount=o.active=o.stride=0;
-        o.recs=nullptr;o.ids=nullptr;o.box=nullptr;o.buf=nullptr;o.bufCap=0;
-        return *this;
-    }
 
     // Whether the live list from `liveHead` is the copy's: the head, and each node's next link, body and on byte, and each
     // active node's body's id (the fields stock's walk reads, all of them). A node is read only after the link before it
@@ -349,5 +376,145 @@ struct FlatGroup {
         }
         return kept;
     }
+};
+
+// ---- the sweep index (SweepIndex) ----
+// A group list's writers (the closed set in docs/bullet-sweep-index-re.md) bump the counter of the group's slot here,
+// before and after the write; a flat copy made with the counter as it is now is the live list's until the next write.
+// Collisions only make copies again.
+constexpr unsigned kStampBits=12,kStampSlots=1u<<kStampBits;
+inline unsigned StampSlot(const void* group) noexcept {
+    return static_cast<unsigned>((static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(group)>>4)*0x9E3779B97F4A7C15ull)>>(64-kStampBits));
+}
+
+// One part's box in the grid: its flat copy's slot and version (an entry of an earlier copy of the slot is skipped),
+// the part's position among the copy's active parts, the next entry of the cell.
+struct GridEntry { float lo[3]; unsigned slot; float hi[3]; unsigned version; unsigned part; unsigned next; };
+static_assert(sizeof(GridEntry)==40);
+
+// The parts of one generation's flat copies on one thread in a uniform grid of kCell metre cubes (a hash of the cells
+// touched, chains of entries in insertion order). A part in every cell its float box overlaps (the cell of a coordinate
+// floor(x / kCell), exact: kCell a power of two; clamped to +-2^20, monotone), so a sweep whose float box (Sweep::flo /
+// fhi) overlaps the part's has a cell in common with it: Query visits every entry whose box Touches can keep (and
+// others, and a part once per common cell). A part over more than kMostPartCells cells, or unbounded, is in the big
+// list every query visits. Full (half the cell table used): no more insertions this generation (the caller notes the
+// copy as not indexed).
+class SweepGrid {
+public:
+    static constexpr float kCell=4.0f,kInvCell=0.25f;
+    static constexpr unsigned kBits=17,kSlots=1u<<kBits,kMostCells=kSlots/2;
+    static constexpr long long kMostPartCells=27,kMostQueryCells=4096,kPruneOver=8;
+    static constexpr float kSlack=0.01f;   // the cells' boxes grown by this for the query's prune (rounding)
+    static constexpr int kClamp=1<<20;
+    static constexpr unsigned kNone=0xFFFFFFFFu;
+
+    // A new generation empties it (the cells by their tag). False: no table (allocation failed).
+    bool Begin(unsigned g) {
+        if(cells.empty()) {
+            try { cells.assign(kSlots,Cell{}); } catch(const std::bad_alloc&) { return false; }
+        }
+        if(g!=gen) {
+            gen=g;used=0;full=false;
+            entries.clear();big.clear();
+        }
+        return true;
+    }
+    unsigned Generation() const noexcept { return gen; }
+    bool Full() const noexcept { return full; }
+    std::size_t Entries() const noexcept { return entries.size()+big.size(); }
+
+    static int CellOf(float x) noexcept {
+        const float c=std::floor(x*kInvCell);
+        if(!(c>=-static_cast<float>(kClamp)))return -kClamp;   // also -inf
+        if(!(c<=static_cast<float>(kClamp-1)))return kClamp-1;
+        return static_cast<int>(c);
+    }
+    static bool Bounded(const float lo[3],const float hi[3]) noexcept {
+        for(int k=0;k<3;++k)if(!std::isfinite(lo[k]) || !std::isfinite(hi[k]))return false;
+        return true;
+    }
+    // The part's entries. False: the grid is full (nothing of the part kept: the copy is not indexed).
+    bool Insert(unsigned slot,unsigned version,unsigned part,const float lo[3],const float hi[3]) {
+        if(full)return false;
+        GridEntry e{};
+        std::memcpy(e.lo,lo,sizeof(e.lo));std::memcpy(e.hi,hi,sizeof(e.hi));
+        e.slot=slot;e.version=version;e.part=part;e.next=kNone;
+        int a[3],b[3];
+        long long n=1;
+        const bool bounded=Bounded(lo,hi);
+        if(bounded)
+            for(int k=0;k<3;++k){a[k]=CellOf(lo[k]);b[k]=CellOf(hi[k]);n*=static_cast<long long>(b[k])-a[k]+1;}
+        try {
+            if(!bounded || n>kMostPartCells){big.push_back(e);return true;}
+            for(int x=a[0];x<=b[0];++x)
+                for(int y=a[1];y<=b[1];++y)
+                    for(int z=a[2];z<=b[2];++z) {
+                        Cell* const c=Find(x,y,z,true);
+                        if(!c){full=true;return false;}
+                        e.next=c->head;
+                        c->head=static_cast<unsigned>(entries.size());
+                        entries.push_back(e);
+                    }
+        } catch(const std::bad_alloc&) {
+            full=true;
+            return false;
+        }
+        return true;
+    }
+    // Every entry in a cell the sweep's float box overlaps, and the big list's, to `visit(entry)`. False (nothing
+    // visited) when the box spans more than kMostQueryCells cells or the grid is full. Over kPruneOver cells (a long or
+    // diagonal sweep), a cell the sweep does not Touch (its box grown by kSlack) is passed over: a part the sweep
+    // Touches has a point within the sweep's reach, in one of the part's cells, which the sweep then Touches too
+    // (not when a cell index was clamped: its box is not the coordinates').
+    template<class Visit> bool Query(const Sweep& sw,Visit&& visit) {
+        if(full || cells.empty())return false;
+        int a[3],b[3];
+        long long n=1;
+        bool clamped=false;
+        for(int k=0;k<3;++k) {
+            a[k]=CellOf(sw.flo[k]);b[k]=CellOf(sw.fhi[k]);n*=static_cast<long long>(b[k])-a[k]+1;
+            clamped=clamped || a[k]<=-kClamp || b[k]>=kClamp-1;
+        }
+        if(n>kMostQueryCells)return false;
+        const bool prune=n>kPruneOver && !clamped;
+        for(int x=a[0];x<=b[0];++x)
+            for(int y=a[1];y<=b[1];++y)
+                for(int z=a[2];z<=b[2];++z) {
+                    if(prune) {
+                        const float lo[3]{static_cast<float>(x)*kCell-kSlack,static_cast<float>(y)*kCell-kSlack,static_cast<float>(z)*kCell-kSlack};
+                        const float hi[3]{static_cast<float>(x+1)*kCell+kSlack,static_cast<float>(y+1)*kCell+kSlack,static_cast<float>(z+1)*kCell+kSlack};
+                        if(!sw.Touches(lo,hi))continue;
+                    }
+                    if(const Cell* const c=Find(x,y,z,false))
+                        for(unsigned i=c->head;i!=kNone;i=entries[i].next)visit(entries[i]);
+                }
+        for(const GridEntry& e:big)visit(e);
+        return true;
+    }
+
+private:
+    struct Cell { std::uint64_t key; unsigned gen; unsigned head; };
+    static std::uint64_t Key(int x,int y,int z) noexcept {
+        const auto u=[](int v) noexcept { return static_cast<std::uint64_t>(static_cast<unsigned>(v+kClamp)&0x1FFFFFu); };
+        return u(x)|(u(y)<<21)|(u(z)<<42);
+    }
+    Cell* Find(int x,int y,int z,bool add) noexcept {
+        const std::uint64_t key=Key(x,y,z);
+        unsigned i=static_cast<unsigned>((key*0x9E3779B97F4A7C15ull)>>(64-kBits));
+        for(;;i=(i+1)&(kSlots-1)) {
+            Cell& c=cells[i];
+            if(c.gen!=gen) {
+                if(!add || used>=kMostCells)return nullptr;
+                ++used;
+                c.key=key;c.gen=gen;c.head=kNone;
+                return &c;
+            }
+            if(c.key==key)return &c;
+        }
+    }
+    std::vector<Cell> cells;
+    std::vector<GridEntry> entries,big;
+    unsigned gen=0,used=0;
+    bool full=false;
 };
 }  // namespace crew::expand_cull
