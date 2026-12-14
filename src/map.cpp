@@ -840,6 +840,9 @@ void Ease(float* at,const float* to,float k) noexcept { for(int i=0;i<3;++i)at[i
 // The stock view of the camera step last seen (the camcorder starts its free camera there: MapStockView), under stockLock.
 struct StockView { const void* targetRef; const void* target; float eye[3],fwd[3]; stepfresh::Step at; };
 StockView stockView{};
+// The view this hook last put on a camera in place of the stock one (its eye and the point it looks at), under stockLock.
+struct ShownView { float eye[3],look[3]; stepfresh::Step at; };
+ShownView shownView{};
 SRWLOCK stockLock=SRWLOCK_INIT;
 
 void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
@@ -896,7 +899,10 @@ void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
         const float k=1.0f/static_cast<float>(camSide.blend--);
         Ease(camSide.eye,stockEye,k);Ease(camSide.look,stockLook,k);
     }
-    if(!PutView(cam,camSide.eye,camSide.look)){camSide=CamSide{};cameraSession.Publish(generation,false);FrameRateCameraCut(cam);}
+    if(!PutView(cam,camSide.eye,camSide.look)){camSide=CamSide{};cameraSession.Publish(generation,false);FrameRateCameraCut(cam);return;}
+    AcquireSRWLockExclusive(&stockLock);
+    std::memcpy(shownView.eye,camSide.eye,12);std::memcpy(shownView.look,camSide.look,12);shownView.at=stepfresh::Now();
+    ReleaseSRWLockExclusive(&stockLock);
 }
 
 // The stock HUD held off while the map's view is on this camera (easing in, open, easing back), or while this camera is
@@ -1114,6 +1120,14 @@ bool MapStockView(const void* human,float* eye,float* forward) noexcept {
     ReleaseSRWLockShared(&stockLock);
     if(!human || !stepfresh::Fresh(v.at) || (v.targetRef!=human && v.target!=human))return false;
     std::memcpy(eye,v.eye,12);std::memcpy(forward,v.fwd,12);
+    return true;
+}
+bool MapShownView(float* eye,float* look) noexcept {
+    AcquireSRWLockShared(&stockLock);
+    const ShownView v=shownView;
+    ReleaseSRWLockShared(&stockLock);
+    if(!stepfresh::Fresh(v.at) || !cameraSession.Owns())return false;
+    std::memcpy(eye,v.eye,12);std::memcpy(look,v.look,12);
     return true;
 }
 bool MapLookMatrix(const float* eye,const float* look,float* m) noexcept {

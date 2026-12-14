@@ -26,6 +26,7 @@
 #include "scene.h"
 #include "bay_rounds.h"
 #include "strikes.h"
+#include "streamworld.h"
 #include "world.h"
 #include "npcai.h"
 #include "support_call.h"
@@ -888,6 +889,7 @@ BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,
     }
     std::int32_t team=0;
     __try { team=At<std::int32_t>(caller,kTeam); } __except(EXCEPTION_EXECUTE_HANDLER){return BarrageResult::noCaller;}
+    if(at)StreamWorldHoldLocal(at,256.0f,60000);   // the streamed ground under the barrage while its rounds come down
     return Start(kind,caller,team,at,heading,damage,IsPlayer(caller));
 }
 

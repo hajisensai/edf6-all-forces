@@ -654,7 +654,7 @@ def 自己的 `<stem>.mdb`（`.mdx` / `.mosb`）不需要：原版 480 个 def �
 
 ### 11.11 改动表联机（2026-12-14，`src/streamworld_net.h`，未双机实测）
 
-- 走 TDIG 通道，**v9**，房间协议 54。流式地面用 kind 6..11，`terrain_destruct.cpp` 的 Receive 按 `IsStreamKind` 分流到 `StreamWorldNetReceive`；房间检查（`RoomRefuses`）拦下时，两边都不收也不挖。
+- 走 TDIG 通道，**v9**，房间协议 54。流式地面用 kind 6..13（12、13 是 §11.12 的块状态事件），`terrain_destruct.cpp` 的 Receive 按 `IsStreamKind` 分流到 `StreamWorldNetReceive`；房间检查（`RoomRefuses`）拦下时，两边都不收也不挖。
   - Head.data：STREAM 文件的 FNV-1a。
   - Head.run：房主每次任务开始取的随机 run（`ResetStreamWorld` → `Room::Start(NewOrigin())`）。
   - 事件按世界坐标（x、z、半径、深度、形状），所在块由坐标推导。
@@ -676,6 +676,65 @@ def 自己的 `<stem>.mdb`（`.mdx` / `.mosb`）不需要：原版 480 个 def �
   - 客人先开局时拒收旧 run；
   - 角色错误的消息与线格式的拒收；
   - 另一张图的 hash 不参与比较。
+
+### 11.12 关注点补齐、物理步前铺块、块状态事件（2026-12-14，未实机）
+
+**关注点**（每帧 `LiveTick`，§7.2 表格的各项都接上了）：
+
+| 关注点 | 实现 | 半径 / 优先级 |
+|---|---|---|
+| 玩家、玩家载具 | `AddMover`（不变） | 1536 m / kPlayer，前瞻 kLive |
+| 存活的敌人 / NPC / 载具 | `AddUnits`：`VisitLockPoints`（heli.cpp）遍历所有阵营未死对象的锁定点，按块去重，只取物理窗口内的块 | 0（脚下那块）/ kLive |
+| 爆炸弹落点 | `AddShells`：不再按类名单判断，改用 blastsound 的规则——命中带范围伤害（core+0xAF4 & 0x10）或爆炸 / 冲击半径 > 0（+0x788 / +0xA20）。制导导弹每帧按切线重新外推，越近越准 | 48 m / kShell |
+| 被替换的镜头（M 地图、Tempest 电视、摄像机自由飞行） | `AddCamera`：map.cpp `MapShownView` 给出这一步实际显示的眼点和注视点，视线与最终地面求交（最远 8 km），不相交就取注视点 | 512 m / kCamera |
+| 支援呼叫目标点 | `StreamWorldHoldLocal`：support_dispatch 的 Plan（房主）、提交请求与离线规划（呼叫方）保持 180 s；BarrageStart / UltimateStart / BlackholeStart 保持 60 s。同一点再登记就续期，最多 64 个 | 256 m / kShell |
+
+- **非爆炸弹不算**：步枪弹、激光、火焰只命中、不挖坑。给空中每发子弹都建块，会把士兵脚下的块从池里挤走；子弹穿过一块没铺的地面也不改变任何东西。
+- **活物的块不回收**：单位所在的块，以及玩家 / 探针钉住的块，一起作为 `Plan` 的 pinned。单位的块不进 `SWLATE` 延迟统计，这一项只统计探针驱动的关注点。
+- **预算不足**：`Plan` 先回收没有人站、也没有关注点要的块。仍有块分不到槽（`unmet`）时，每 10 s 记一行 `STREAMWORLD over budget`，内容是缺几块、钉住多少块（其中玩家的、单位的各多少）、关注点数和累计帧数。不做休眠（§7.3 第 2 步留待以后）。实际物理窗口最多 4×4 = 16 块，池有 30 槽，正常游戏不会触发；探针把槽数限到 9 时可能触发。
+
+**物理步前铺块**（`BeforeStep`）：
+
+- 原版瞬移的入口很多，统一处理的点选在物理步前，而不是逐个瞬移入口。
+  - `0x11B9870`（角色控制器 setTransform 的转跳）有 10 个调用点：`0x47A91A`、`0x5705A0`（`0x5701B0` 把人放下车 / 换座）、`0x574EB5`、`0x57522F`、`0x578E63`、`0x579F5F`、`0x57B187`（乘坐状态的下车）、`0x57BABA`、`0x5835EC`、`0x60AD8E`。
+  - 载具的重生和脚本搬移改的是刚体，走的是 Havok 的 setPosition，不经过这里。插件自己也会 warp。
+  - 所以没有单一的「写位置」入口，钩各个入口总会漏掉一些。
+- 但这些写入都发生在物理步之前。System::update（`0x1198DA0`）每个 tick 步进两次，都调用 `0x11AD780`：
+  - `0x1199359`：对象更新（slot 5，`0x119940D`）之前；
+  - `0x1199479`：对象更新之后。
+- 插件把这两个调用改到 `StepHook`，`perf_probe.cpp` 在 kLast 照常叠在上面。每次步进前：
+  - 读玩家和玩家载具的当前位置。脚下的块已经 live 时，代价是两次读。
+  - 不 live 时，用上一 tick 的全部关注点加上这两个站立点做一次只含站立块的 `Plan`，再走 `LayStanding`，当场同步建块并发布。
+- 结果：无论谁、在什么时候移动了玩家（对象更新里的下车 / 重生 / 脚本 warp，或者插件 tick 里的 `WarpHuman`、探针），物理步都踩在已经铺好的地面上。
+  - 插件 warp 前的 `Arrive` 保留，它只是让同一件事在本 tick 更早发生，走的仍是 `LayStanding` 同一条路。
+  - 计数记在 `status` 和每分钟汇总里：`N laid at once (M before a physics step)`。
+- 两个调用点要么都钩上，要么都不钩：任一处改不了，流式地面整体不安装，记一行日志。
+
+**块状态事件**（给「物件随块流式」用，`streamworld_net.h`）：
+
+- **线格式**：TDIG v9 新增两种 kind。
+  - kind 12 `state`：房主 → 全体。
+  - kind 13 `report`：客人 → 房主。
+  - 事件格式：`{u32 seq, u16 channel, f64 x, f64 z, u16 size, data ≤ 256 B}`，所在块由 x、z 推出。
+- **编号**：和挖坑用**同一个房主序号**（`NextSeq = max(挖坑 head, 状态 head) + 1`），所以全房间对挖坑和状态事件的先后顺序一致。
+- **同步**：
+  - 后进房 / hello / ask 时，房主在整表之后逐条补发状态事件。客人按 seq 去重，只收自己缺的。
+  - hash 消息扩到 32 字节，带上状态事件的 count、head、hash，对不上就 ask。
+  - 新 run 时清空，并调用各 channel 的 `clear`。
+- **游戏侧接口**（`streamworld.h`，游戏线程）：
+  - `StreamWorldRegisterState(channel, apply, clear)`：安装时调一次。channel 取 `StateChannel`，物件已预留 `objects = 1`，新模块往枚举里加，号码不复用。
+  - `StreamWorldPostState(channel, x, z, data, size)`：房主（含离线）编号、应用并广播，返回 seq；客人上报给房主，返回 0，等房主编号后的事件回来再应用。规则和挖坑一样，客人不先行应用。
+  - `StreamWorldStatesIn(channel, bx, bz, visit)`：按房间顺序列出某块的事件，块重新铺上时用它重放。
+  - `apply` / `clear` 在流式锁之外调用，回调里可以再 Post。
+  - 每局最多 2^18 条，超出的新事件拒收并记日志。
+- **离线测试**：`streamworld_net` 覆盖以下场景：
+  - 线格式与各种拒收；
+  - 和挖坑共用序号；
+  - 客人上报后由房主编号；
+  - 按块按序列出；
+  - 丢包后由 hash 轮修复；
+  - 后进房；
+  - 新 run 清空。
 
 ### 11.2 依赖原版地面坐标的测试场物件（供运行时决定怎么贴地）
 

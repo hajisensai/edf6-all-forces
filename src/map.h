@@ -61,6 +61,9 @@ bool MapLookMatrix(const float* eye,const float* look,float* m) noexcept;
 // The stock view of the camera following `human` as the last camera step had it (its eye and forward row; game thread,
 // the camcorder's free camera starts there). False: no fresh step of that camera.
 bool MapStockView(const void* human,float* eye,float* forward) noexcept;
+// The view the camera hook shows in place of the stock one this step (the M map, the Tempest's TV, the camcorder's free
+// flight, easing in and out): its eye and the point it looks at (local). False: the stock view.
+bool MapShownView(float* eye,float* look) noexcept;
 // The map holds this camera's stock HUD off in the current mission: only its follower gauge bars give way too.
 bool MapHidesStockHud(const void* camera) noexcept;
 }  // namespace crew

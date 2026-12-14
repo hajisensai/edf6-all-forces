@@ -2065,7 +2065,7 @@ bool RoomRefuses() noexcept {
 
 bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
     if(RoomRefuses())return true;
-    if(StreamWorldNetReceive(peer,bytes,size))return true;   // the streamed ground's edit table (kinds 6..11)
+    if(StreamWorldNetReceive(peer,bytes,size))return true;   // the streamed ground's edit table (kinds 6..13)
     const terraindig::net::Stats before=node.Counts();
     node.Receive(peer,bytes,size);
     const terraindig::net::Stats& after=node.Counts();
