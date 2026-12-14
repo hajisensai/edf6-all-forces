@@ -248,6 +248,14 @@ def report(res: bg.Result, out: str) -> int:
           f'{st["models"]}, packs {st["packs"]}, {st["bytes"] / 1e6:.1f} MB on disk (largest pack {st["pack_mb_max"]:.1f} MB), '
           f'resident {st["resident_bytes"] / 1e6:.1f} MB all packs / {st["resident_mb_max_pack"]:.1f} MB largest, '
           f'{st["triangles"]} triangles')
+    if 'err_dist_p50' in st:
+        print(f'outline error (Hausdorff) p50 {st["err_dist_p50"]:.2f} / p95 {st["err_dist_p95"]:.2f} / max '
+              f'{st["err_dist_max"]:.2f} m, area p95 {100 * st["err_area_p95"]:.1f} %, wall height p95 '
+              f'{st["err_height_p95"]:.2f} / max {st["err_height_max"]:.2f} m')
+    if 'far_groups' in st:
+        print(f'far: {st["far_groups"]} groups, {st["far_models"]} low models, {st["far_bytes"] / 1e6:.1f} MB, '
+              f'members at most {st["far_members_max"]}, diagonal at most {st["far_diag_max"]} m '
+              f'({st["far_over_diag"]} over {bg.building_far.FAR_DIAG_MAX:.0f} m)')
     problems = bg.validate(res)
     for p in problems[:40]:
         print('  PROBLEM', p)
@@ -267,7 +275,8 @@ def cmd_build(a: argparse.Namespace) -> int:
     ground = HiresGround(a.hires, plan) if a.hires else None
     frame = {'site': plan.id, 'lat0': plan.lat0, 'lon0': plan.lon0, 'projection': 'geoproj local TM'}
     region = 'jp' if a.source == 'plateau' else 'eu'
-    gen = bg.Generator(plan.id, f'EDF6BLD_{a.place.upper()}', region, frame, ground, donor(a.game), log=print)
+    gen = bg.Generator(plan.id, f'EDF6BLD_{a.place.upper()}', region, frame, ground, donor(a.game), log=print,
+                       far=a.far, merge=a.merge)
     t = time.time()
     for fp in fps:
         gen.add(fp)
@@ -283,13 +292,16 @@ def cmd_build(a: argparse.Namespace) -> int:
 
 def cmd_sample(a: argparse.Namespace) -> int:
     frame = {'site': 'sample', 'lat0': 0.0, 'lon0': 0.0, 'projection': 'none (built-in footprints)'}
-    gen = bg.Generator('sample', SAMPLE_PACK, 'eu', frame, None, donor(a.game), single_pack=True)
+    gen = bg.Generator('sample', SAMPLE_PACK, 'eu', frame, None, donor(a.game), single_pack=True, far=a.far)
     fps = bg.sample_footprints()
     for fp in fps:
         gen.add(fp)
     res = gen.build()
     write_result(res, a.out)
     for stem, m in res.table['models'].items():
+        if 'style' not in m:
+            print(f'  far model {stem}')
+            continue
         print(f'  model {stem}: {m["style"]}, {m["roof"]} roof, {m["size"]} m')
     if a.preview:
         import building_preview
@@ -316,10 +328,13 @@ def main(argv: list[str]) -> int:
     bp.add_argument('--game')
     bp.add_argument('--hires', help='the hi-res pack (EDF6VehicleCrew.worldhires.bin) for the ground heights')
     bp.add_argument('--preview')
+    bp.add_argument('--far', action='store_true', help='far groups and their merged low models (SWPR v3 far)')
+    bp.add_argument('--merge', type=float, metavar='M', help='coarser models for more sharing: sides in M m, walls in storeys')
     sp = sub.add_parser('sample')
     sp.add_argument('--out', required=True)
     sp.add_argument('--game')
     sp.add_argument('--preview')
+    sp.add_argument('--far', action='store_true')
     a = ap.parse_args(argv)
     if a.cmd == 'build':
         return cmd_build(a)

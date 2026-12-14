@@ -202,6 +202,76 @@ class Geometry(unittest.TestCase):
         self.assertEqual(mdb.mdb_write(m), data)
 
 
+def _row_fp(k: int, e: float, n: float, turn: float = 0.0, w: float = 12.0) -> bf.Footprint:
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    ring = np.array([[0, 0], [w, 0], [w, 9], [0, 9]], np.float64) @ np.array([[c, s], [-s, c]]) + (e, n)
+    return bf.normalise(bf.Footprint(f'osm:w{k}', ring, [], 10.0, 'flat', 0.0, 3, 'apartments', None, 'osm'), bf.Stats())
+
+
+class Far(unittest.TestCase):
+    """SWPR v3 far groups (pylib/building_far.py, docs/streamworld-props.md §8.2)."""
+
+    def test_merged_model_lands_on_the_members(self) -> None:
+        import building_far
+        ps = [bg.place(_row_fp(k, 30.0 * k, 20.0 + 3 * k, 17.0 * k), 'eu', lambda e, n: 5.0 + 0.0 * np.asarray(e))
+              for k in range(4)]
+        gs = building_far.groups(ps, bg.block_of, lambda e, n: np.full(len(np.atleast_1d(e)), 4.0))
+        self.assertEqual(len(gs), 1)
+        g = gs[0]
+        xs = np.array([p.pos() for p in ps])
+        self.assertAlmostEqual(g.pos[0], xs[:, 0].mean())
+        self.assertAlmostEqual(g.pos[2], xs[:, 2].mean())
+        self.assertEqual(g.pos[1], 4.0, 'y is the ground at the centroid')
+        parts = building_far.merged_parts(g, lambda s: bg.model_parts(s, lod=True))
+        pos = np.concatenate([q.pos for q in parts]).astype(np.float64)
+        self.assertAlmostEqual(float(pos[:, 1].min()), 1.0 - building_far.FAR_SKIRT, places=4,
+                               msg='members at y 5 over a group ground of 4: bottoms at 1 - FAR_SKIRT')
+        for p in ps:                     # every member's footprint corner is a vertex of the low model (world - group)
+            x, _, z = p.pos()
+            c, s = math.cos(p.angle), math.sin(p.angle)
+            for a, b in p.shape.outer():
+                wx, wz = x + a * c - b * s, z - (a * s + b * c)
+                d = np.hypot(pos[:, 0] - (wx - g.pos[0]), pos[:, 2] - (wz - g.pos[2]))
+                self.assertLess(float(d.min()), 1e-3)
+        n = sum(len(q.tris) for q in parts)
+        self.assertEqual(n, sum(len(q.tris) for p in ps for q in bg.model_parts(p.shape, lod=True)))
+        self.assertLess(building_far.diagonal(g), building_far.FAR_DIAG_MAX)
+
+    def test_cut_by_block_and_size(self) -> None:
+        import building_far
+        ps = [bg.place(_row_fp(k, 1000.0 + 14.0 * (k % 10), 5.0 + 11.0 * (k // 10)), 'eu', None) for k in range(100)]
+        gs = building_far.groups(ps, bg.block_of)
+        self.assertEqual(sum(len(g.members) for g in gs), 100)
+        self.assertTrue(all(len(g.members) <= building_far.FAR_MOST for g in gs))
+        for g in gs:
+            self.assertEqual(len({bg.block_of(m) for m in g.members}), 1, 'a group never crosses a stream block')
+        self.assertGreater(len({g.block for g in gs}), 1, 'the row straddles x = 1024')
+        wide = [bg.place(_row_fp(k, 20.0 + 6.0 * k, 20.0, w=150.0), 'eu', None) for k in range(3)]   # long sheds
+        for g in building_far.groups(wide, bg.block_of):
+            self.assertTrue(len(g.members) == 1 or building_far.diagonal(g) <= building_far.FAR_DIAG_MAX)
+
+    def test_same_layout_shares(self) -> None:
+        import building_far
+        a = building_far.groups([bg.place(_row_fp(k, 20.0 * k, 0.0), 'eu', None) for k in range(3)], bg.block_of)
+        b = building_far.groups([bg.place(_row_fp(k, 20.0 * k + 480.0, 0.0), 'eu', None) for k in range(3)],
+                                bg.block_of)
+        c = building_far.groups([bg.place(_row_fp(k, 21.0 * k, 0.0), 'eu', None) for k in range(3)], bg.block_of)
+        self.assertEqual(building_far.layout_key(a[0]), building_far.layout_key(b[0]))
+        self.assertNotEqual(building_far.layout_key(a[0]), building_far.layout_key(c[0]))
+
+
+class Merge(unittest.TestCase):
+    def test_merge_shares_more_and_stays_close(self) -> None:
+        rng = np.random.default_rng(7)
+        fps = [_row_fp(k, 40.0 * k, 0.0, float(rng.uniform(0, 90)), float(rng.uniform(10.0, 13.0))) for k in range(60)]
+        fine = {bg.place(f, 'eu', None).shape for f in fps}
+        coarse = [bg.place(f, 'eu', None, merge=1.0) for f in fps]
+        self.assertLess(len({p.shape for p in coarse}), len(fine) / 3)
+        for f, p in zip(fps, coarse):
+            self.assertLess(abs(p.area - bf.area(f.outer)), 0.6 * math.sqrt(bf.area(f.outer)) * 2)
+            self.assertAlmostEqual(p.shape.height / bg.STOREY_M, round(p.shape.height / bg.STOREY_M), places=6)
+
+
 @unittest.skipUnless(GAME and _native(), 'needs the game (the collision donor) and build/pylib/edf6cmpl.dll (BC7)')
 class Packs(unittest.TestCase):
     @classmethod
@@ -217,11 +287,30 @@ class Packs(unittest.TestCase):
         for fp in bg.sample_footprints():
             two.add(fp)
         cls.two = two.build()
+        far = bg.Generator('sample', 'EDF6BLDPK_FAR', 'eu', {'site': 'sample'}, None, donor, log=lambda *_: None,
+                           far=True)
+        for fp in bg.sample_footprints():
+            far.add(fp)
+        cls.far = far.build()
 
     def test_validates(self) -> None:
         self.assertEqual(bg.validate(self.res), [])
         self.assertEqual(bg.validate(self.two), [])
         self.assertEqual(len(self.two.packs), 2, 'the sample spans two stream blocks')
+
+    def test_far(self) -> None:
+        self.assertEqual(bg.validate(self.far), [])
+        t = self.far.table
+        ids = {o['id'] for b in t['blocks'] for o in b['objects']}
+        members = [i for g in t['far'] for i in g['members']]
+        self.assertEqual(sorted(members), sorted(ids), 'every building in exactly one group')
+        for g in t['far']:
+            m = t['models'][g['model']]
+            self.assertEqual((m['lod'], m['hkt'], g['yaw_deg']), ('', '', 0.0))
+            self.assertTrue(m['pack'].startswith('EDF6BLDPK_FAR_far'))
+        bad = dict(t, far=t['far'] + [dict(t['far'][0], id='x')])
+        got = bg.validate(bg.Result(self.far.site, self.far.frame, self.far.packs, bad, self.far.placed, {}))
+        self.assertTrue(any(' in ' in p and p.startswith('far: object') for p in got), got)
 
     def test_index(self) -> None:
         pk = self.res.packs[0]

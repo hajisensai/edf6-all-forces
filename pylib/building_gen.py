@@ -32,6 +32,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import bigmap
+import building_far
 import building_footprints as bf
 import hkcms_build
 import map_build
@@ -57,6 +58,11 @@ TEX = 256                         # px, every texture square
 PACK_MB_MAX = 50.0                # a pack bigger than this (its files) is cut in four
 PREFIX_MAX = 26                   # stem prefix; stems stay under kStemMax - 8 (src/streamworld_objects_logic.h)
 DUR_MIN, DUR_MAX = 20.0, 5000.0
+MERGE_BOX_DIST = 1.0              # m, merge: a hole-free outline this close to its rectangle everywhere is boxed
+MERGE_CORNERS = 8
+MERGE_ROOF = 1.0                  # m: roof heights with merge
+MERGE_SKIRTS = (1.0, 2.0, 4.0, 8.0, 16.0, SKIRT_MAX)
+FAR_ID_BASE = 0x40000000           # far group ids: stable_id(cx, cz, FAR_ID_BASE + k), apart from the objects'
 LOD_TOL = 1.0
 DONOR_MAD = map_build.DONOR_MAD
 
@@ -480,32 +486,46 @@ class Placed:
         return math.degrees(self.angle)
 
 
-def place(fp: bf.Footprint, region: str, ground) -> Placed:  # noqa: ANN001 - ground(e, n) -> heights
-    """The model and placement of a footprint. `ground(e, n)` gives terrain heights (arrays) or None (flat 0)."""
-    angle, centre, w, d = min_rect(fp.outer)
-    outer = to_local(fp.outer, angle, centre)
-    holes = [to_local(h, angle, centre) for h in fp.holes]
-    rect_area = w * d
+def place(fp: bf.Footprint, region: str, ground, merge: float | None = None) -> Placed:  # noqa: ANN001 - ground(e, n) -> heights
+    """The model and placement of a footprint. `ground(e, n)` gives terrain heights (arrays) or None (flat 0).
+    merge (m): coarser models for more sharing (MERGE_*): ring vertices and rectangle sides in `merge`, a near-rectangle
+    (its rectangle within MERGE_BOX_DIST of the outline, at most MERGE_CORNERS corners, no hole) boxed, walls in whole storeys, roof heights
+    and skirts in coarser steps."""
+    angle0, centre, w0, d0 = min_rect(fp.outer)
+    rect_area = w0 * d0
     # a rectangle (its sides quantised coarser: shared more often). Real outlines rarely repeat otherwise (Prague: 2730
     # buildings, 2725 shapes; boxing near-rectangles under 400 m2 too only made it 2715): no coarser snapping than this
-    is_rect = not holes and len(fp.outer) == 4 and abs(bf.area(fp.outer) - rect_area) < 0.02 * rect_area
-    if is_rect:
-        unit = BOX_QUANT / 2                                    # half sides in BOX_QUANT / 2: sides in BOX_QUANT
-        iw, id_ = max(4, round(w / 2 / unit)), max(4, round(d / 2 / unit))
-        rings = (_canon_ring(np.array([[-iw, -id_], [iw, -id_], [iw, id_], [-iw, id_]])),)
-    else:
-        q = [np.round(r / QUANT).astype(np.int64) for r in [outer] + holes]
+    is_rect = not fp.holes and len(fp.outer) == 4 and abs(bf.area(fp.outer) - rect_area) < 0.02 * rect_area
+    if merge and not is_rect and not fp.holes and len(fp.outer) <= MERGE_CORNERS:
+        c, s = math.cos(angle0), math.sin(angle0)
+        box = np.array([[-w0, -d0], [w0, -d0], [w0, d0], [-w0, d0]]) / 2 @ np.array([[c, s], [-s, c]]) + centre
+        is_rect = max(float(_ring_dist(_densify(box), fp.outer).max()),
+                      float(_ring_dist(_densify(fp.outer), box).max())) <= MERGE_BOX_DIST
+    quant = merge or QUANT
+
+    def rings_at(turn: int) -> tuple:
+        """The quantised rings in the rectangle frame turned by turn x 90 degrees (the same building, another yaw)."""
+        a = angle0 + turn * math.pi / 2
+        if is_rect:
+            w, d = (d0, w0) if turn % 2 else (w0, d0)
+            unit = (merge or BOX_QUANT) / 2                     # half sides in unit: sides in BOX_QUANT (merge)
+            lo = max(1, round(1.0 / unit))                      # sides at least 2 m
+            iw, id_ = max(lo, round(w / 2 / unit)), max(lo, round(d / 2 / unit))
+            return (_canon_ring(np.array([[-iw, -id_], [iw, -id_], [iw, id_], [-iw, id_]])),), unit, a
         clean = []
-        for k, r in enumerate(q):
-            r2 = bf.clean_ring(r.astype(np.float64) * QUANT)
+        for k, r in enumerate([fp.outer] + list(fp.holes)):
+            q = np.round(to_local(r, a, centre) / quant).astype(np.int64)
+            r2 = bf.clean_ring(q.astype(np.float64) * quant)
             if len(r2) < 3 or abs(bf.area(r2)) < 1e-3:
                 if k == 0:
                     raise ValueError('degenerate after quantising')
                 continue
             if (bf.area(r2) > 0) != (k == 0):
                 r2 = r2[::-1]
-            clean.append(_canon_ring(np.round(r2 / QUANT).astype(np.int64)))
-        rings, unit = tuple(clean), QUANT
+            clean.append(_canon_ring(np.round(r2 / quant).astype(np.int64)))
+        return tuple(clean[:1] + sorted(clean[1:])), quant, a
+    # of the four quarter turns, the one with the smallest rings: one model for an outline whatever its min_rect turn
+    rings, unit, angle = min((rings_at(t) for t in range(4)), key=lambda c: c[0])
     shape_rings = [np.array(r, np.float64) for r in rings]
     if len(triangulate(shape_rings[0], shape_rings[1:])) == 0:
         raise ValueError('no roof triangles')
@@ -515,13 +535,15 @@ def place(fp: bf.Footprint, region: str, ground) -> Placed:  # noqa: ANN001 - gr
     if not is_rect:
         roof, rh = 'flat', 0.0
     elif roof == 'flat' and fp.source == 'plateau' and style == 'house':
-        roof, rh = 'hipped', min(2.5, 0.3 * min(w, d))
-    elif roof == 'flat' and region == 'eu' and style in ('old_eu', 'house') and max(w, d) <= 40 and fp.height <= 16:
-        roof, rh = 'gabled', min(6.0, 0.35 * min(w, d))
+        roof, rh = 'hipped', min(2.5, 0.3 * min(w0, d0))
+    elif roof == 'flat' and region == 'eu' and style in ('old_eu', 'house') and max(w0, d0) <= 40 and fp.height <= 16:
+        roof, rh = 'gabled', min(6.0, 0.35 * min(w0, d0))
     if roof != 'flat':
-        rh = max(H_QUANT, round(rh / H_QUANT) * H_QUANT)
+        rq = MERGE_ROOF if merge else H_QUANT
+        rh = max(rq, round(rh / rq) * rq)
     roof_tex = 'roof_flat' if roof == 'flat' else ('roof_red' if region == 'eu' else 'roof_grey')
-    tint = int(hashlib.sha1(fp.key.encode()).hexdigest()[:4], 16) % 3
+    # merge: the tint follows the outline (equal outlines, one model); otherwise the building
+    tint = int(hashlib.sha1((repr(rings) if merge else fp.key).encode()).hexdigest()[:4], 16) % 3
     gz = 0.0
     skirt = SKIRT_MIN
     if ground is not None:
@@ -529,9 +551,39 @@ def place(fp: bf.Footprint, region: str, ground) -> Placed:  # noqa: ANN001 - gr
         hs = np.asarray(ground(pts[:, 0], pts[:, 1]), np.float64)
         gz = float(hs.max())
         skirt = min(SKIRT_MAX, max(SKIRT_MIN, math.ceil((hs.max() - hs.min() + 0.5) / SKIRT_QUANT) * SKIRT_QUANT))
-    height = max(H_QUANT * 4, round(fp.height / H_QUANT) * H_QUANT)
+    if merge:
+        skirt = next(k for k in MERGE_SKIRTS if k >= skirt)
+        height = STOREY_M * max(1, round(fp.height / STOREY_M))
+    else:
+        height = max(H_QUANT * 4, round(fp.height / H_QUANT) * H_QUANT)
     s = Shape(rings, unit, height, roof, rh if roof != 'flat' else 0.0, style, tint, skirt, roof_tex)
     return Placed(fp.key, s, np.asarray(centre, np.float64), angle, gz, s.area(), height + s.roof_height)
+
+
+def _ring_dist(pts: np.ndarray, ring: np.ndarray) -> np.ndarray:
+    """Each point's distance to the closed polyline `ring`."""
+    a, b = ring, np.roll(ring, -1, 0)
+    ab = b - a
+    t = np.clip(((pts[:, None, :] - a[None]) * ab[None]).sum(2) / np.maximum((ab * ab).sum(1), 1e-12)[None], 0.0, 1.0)
+    return np.hypot(*(pts[:, None, :] - (a[None] + t[..., None] * ab[None])).transpose(2, 0, 1)).min(1)
+
+
+def _densify(ring: np.ndarray, step: float = 0.5) -> np.ndarray:
+    out = []
+    for a, b in zip(ring, np.roll(ring, -1, 0)):
+        n = max(1, int(math.ceil(np.linalg.norm(b - a) / step)))
+        out.append(a + (b - a) * (np.arange(n)[:, None] / n))
+    return np.concatenate(out)
+
+
+def placement_error(fp: bf.Footprint, p: Placed) -> tuple[float, float, float]:
+    """How far the placed model is from its footprint, seen from outside: (the outer outlines' Hausdorff distance, m,
+    sampled every 0.5 m; |model area - footprint area| / footprint area; |wall height - footprint height|, m)."""
+    c, s = math.cos(p.angle), math.sin(p.angle)
+    model = p.shape.outer() @ np.array([[c, s], [-s, c]]) + p.centre
+    dist = max(float(_ring_dist(_densify(model), fp.outer).max()), float(_ring_dist(_densify(fp.outer), model).max()))
+    fa = bf.area(fp.outer) - sum(abs(bf.area(h)) for h in fp.holes)
+    return dist, abs(p.area - fa) / max(fa, 1e-6), abs(p.shape.height - fp.height)
 
 
 def durability(p: Placed) -> float:
@@ -591,8 +643,10 @@ def _prefix(pack: str) -> str:
     return p
 
 
-def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print) -> tuple[Pack, dict[int, str]]:  # noqa: ANN001
-    """The four files of one pack holding `placed`'s models; returns the pack and {index in placed: stem}."""
+def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # noqa: ANN001
+               far: dict[str, list[SimpleNamespace]] | None = None) -> tuple[Pack, dict[int, str]]:
+    """The four files of one pack holding `placed`'s models; returns the pack and {index in placed: stem}. With `far`
+    ({stem: merged parts}, building_far) the pack holds those low models instead (no collision bodies)."""
     prefix = _prefix(name)
     stems: dict[Shape, str] = {}
     of: dict[int, str] = {}
@@ -613,20 +667,27 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print) -> 
 
     add_texture(files.normal, texfile.solid_bc5())
     add_texture(files.rmo, texfile.solid_dxt1(map_build.FLAT_RMO, 16))
-    used = sorted({t for s in stems for t in (facade_tex(s), s.roof_tex, BASE)})
+    meshes: list[tuple[str, list[SimpleNamespace]]] = []       # (mdb name, parts)
+    bodies = []
+    tris = 0
+    if far is None:
+        for s, stem in stems.items():
+            parts = model_parts(s)
+            tris += sum(len(pt.tris) for pt in parts)
+            meshes += [(stem, parts), (f'{stem}_lod', model_parts(s, lod=True))]
+            bodies.append(hkcms_build.Body(f'{stem}.{stem}', collision_triangles(parts)))
+    else:                                                      # far low models (building_far): no collision
+        for stem, parts in far.items():
+            tris += sum(len(pt.tris) for pt in parts)
+            meshes.append((stem, parts))
+    used = sorted({pt.tex for _, parts in meshes for pt in parts})
     scene = SimpleNamespace(textures={t: SimpleNamespace(name=f'{prefix}_{t}', mode='opaque') for t in used})
     for t in used:
         add_texture(files.albedo(f'{prefix}_{t}'), texture_dds(t))
-    bodies = []
-    tris = 0
-    for s, stem in stems.items():
-        parts = model_parts(s)
-        tris += sum(len(pt.tris) for pt in parts)
-        for nm, ps in ((stem, parts), (f'{stem}_lod', model_parts(s, lod=True))):
-            data = map_build.model_mdb(SimpleNamespace(name=nm, parts=ps), scene, files)
-            resident += len(data)
-            mdb.insert_member(rab, mdb.RabFile(f'{nm}.mdb', 1, 0, mdb.cmpl_compress(data)))
-        bodies.append(hkcms_build.Body(f'{stem}.{stem}', collision_triangles(parts)))
+    for nm, parts in meshes:
+        data = map_build.model_mdb(SimpleNamespace(name=nm, parts=parts), scene, files)
+        resident += len(data)
+        mdb.insert_member(rab, mdb.RabFile(f'{nm}.mdb', 1, 0, mdb.cmpl_compress(data)))
     rab_bytes = mdb.rab_write(rab)
     donor = bigmap.Marc.parse(donor_mad).get('collision.hkt')
     mad = hkcms_build.write_mad(hkcms_build.build_collision(donor, prefix, None, 0.0, 0.0, 1.0, bodies))
@@ -634,7 +695,8 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print) -> 
     mac = bigmap.Marc(5, [('map.mapo', empty_mapo())]).build()
     out = {f'{name}.MAC': mac, f'{name}.RAB': rab_bytes, f'{name}.MAD': mad,
            f'{name}.IDX': map_pack_index.write(map_pack_index.entries(mac, rab_bytes, mad))}
-    log(f'  {name}: {len(placed)} objects, {len(stems)} models, {sum(map(len, out.values())) / 1e6:.2f} MB')
+    what = f'{len(placed)} objects, {len(stems)} models' if far is None else f'{len(far)} far models'
+    log(f'  {name}: {what}, {sum(map(len, out.values())) / 1e6:.2f} MB')
     return Pack(name, prefix, out, {v: k for k, v in stems.items()}, used, resident, len(placed), tris), of
 
 
@@ -650,19 +712,25 @@ class Generator:
     """Footprints in, packs and the object table out."""
 
     def __init__(self, site: str, pack_base: str, region: str, frame: dict, ground=None, donor_mad: bytes = b'',  # noqa: ANN001
-                 log=print, single_pack: bool = False):  # noqa: ANN001
-        """single_pack: every object in the one pack `pack_base` (the probe's sample), not one pack per stream block."""
+                 log=print, single_pack: bool = False, far: bool = False, merge: float | None = None):  # noqa: ANN001
+        """single_pack: every object in the one pack `pack_base` (the probe's sample), not one pack per stream block.
+        far: the far groups and their low models too (building_far; a `<pack_base>_far_<cx>_<cz>` pack per block).
+        merge: the coarser quantisation (place: sides in `merge` m, heights in storeys) for more shared models."""
         if region not in ('jp', 'eu'):
             raise ValueError(region)
         self.single = single_pack
+        self.far = far
+        self.merge = merge
         self.site, self.base, self.region, self.frame = site, pack_base, region, frame
         self.ground, self.donor_mad, self.log = ground, donor_mad, log
         self.placed: list[Placed] = []
         self.rejected = 0
+        self.errors: list[tuple[float, float, float]] = []       # placement_error of each placed
 
     def add(self, fp: bf.Footprint) -> None:
         try:
-            self.placed.append(place(fp, self.region, self.ground))
+            self.placed.append(place(fp, self.region, self.ground, self.merge))
+            self.errors.append(placement_error(fp, self.placed[-1]))
         except ValueError as e:
             self.rejected += 1
             self.log(f'  skipped {fp.key}: {e}')
@@ -696,12 +764,14 @@ class Generator:
             for i, p in enumerate(ps):
                 model_of[id(p)] = (pack.name, of[i])
         blocks: dict[tuple[int, int], list[dict]] = {}
+        oid: dict[int, str] = {}
         for p in sorted(self.placed, key=lambda q: (block_of(q), q.source)):
             pk, stem = model_of[id(p)]
             cx, cz = block_of(p)
             objs = blocks.setdefault((cx, cz), [])
             x, y, z = p.pos()
-            objs.append({'id': f'{stable_id(cx, cz, len(objs)):016x}', 'model': stem, 'pack': pk,
+            oid[id(p)] = f'{stable_id(cx, cz, len(objs)):016x}'
+            objs.append({'id': oid[id(p)], 'model': stem, 'pack': pk,
                          'pos': [round(x, 3), round(y, 3), round(z, 3)], 'yaw_deg': round(p.yaw_deg(), 3),
                          'durability': durability(p), 'source': p.source})
         models = {}
@@ -712,10 +782,13 @@ class Generator:
                                 'size': [round(float(hi[0] - lo[0]), 2), round(s.height + s.roof_height, 2),
                                          round(float(hi[1] - lo[1]), 2)], 'vertices': len(o), 'roof': s.roof,
                                 'style': s.style}
+        far_rows, far_diag = self._far(packs, models, oid) if self.far else ([], [])
         table = {'format': FORMAT, 'version': VERSION, 'data_version': DATA_VERSION, 'site': self.site,
                  'frame': dict(self.frame, axes='x=east y=up z=-north; yaw_deg CCW from above (R_y right-handed)'),
                  'block_m': BLOCK, 'packs': [p.name for p in packs], 'models': models,
                  'blocks': [{'cx': cx, 'cz': cz, 'objects': objs} for (cx, cz), objs in sorted(blocks.items())]}
+        if self.far:
+            table['far'] = far_rows
         size = sum(len(d) for p in packs for d in p.files.values())
         per_block = [sum(map(len, p.files.values())) for p in packs]
         stats = {'buildings': len(self.placed), 'rejected': self.rejected,
@@ -724,7 +797,50 @@ class Generator:
                  'resident_bytes': sum(p.resident for p in packs),
                  'resident_mb_max_pack': max((p.resident for p in packs), default=0) / 1e6,
                  'triangles': sum(p.triangles for p in packs)}
+        if self.errors:
+            e = np.array(self.errors)
+            stats.update(err_dist_p50=float(np.median(e[:, 0])), err_dist_p95=float(np.percentile(e[:, 0], 95)),
+                         err_dist_max=float(e[:, 0].max()), err_area_p95=float(np.percentile(e[:, 1], 95)),
+                         err_height_p95=float(np.percentile(e[:, 2], 95)), err_height_max=float(e[:, 2].max()))
+        if self.far:
+            stats.update(far_groups=len(far_rows), far_models=len({r['model'] for r in far_rows}),
+                         far_members_max=max((len(r['members']) for r in far_rows), default=0),
+                         far_diag_max=round(max(far_diag, default=0.0), 1),
+                         far_over_diag=sum(d > building_far.FAR_DIAG_MAX for d in far_diag),
+                         far_bytes=sum(len(d) for p in packs if not p.models for d in p.files.values()))
         return Result(self.site, self.frame, packs, table, self.placed, stats)
+
+    def _far(self, packs: list[Pack], models: dict, oid: dict[int, str]) -> tuple[list[dict], list[float]]:
+        """The far groups (building_far): a low-model pack per block appended to `packs`, each low model's row added to
+        `models`; returns the table's `far` rows and each group's diagonal."""
+        gs = building_far.groups(self.placed, block_of, self.ground)
+        by_pack: dict[str, list] = {}
+        for g in gs:
+            cx, cz = g.block
+            by_pack.setdefault(f'{self.base}_far' if self.single else f'{self.base}_far_{_code(cx)}_{_code(cz)}', []).append(g)
+        rows: list[dict] = []
+        diag: list[float] = []
+        index: dict[tuple[int, int], int] = {}
+        for name, pgs in by_pack.items():
+            prefix = _prefix(name)
+            stem_of: dict[str, str] = {}
+            far: dict[str, list[SimpleNamespace]] = {}
+            for g in pgs:
+                key = building_far.layout_key(g)
+                if key not in stem_of:
+                    stem_of[key] = f'{prefix}_f{len(stem_of):03d}'
+                    far[stem_of[key]] = building_far.merged_parts(g, lambda s: model_parts(s, lod=True))
+                k = index[g.block] = index.get(g.block, -1) + 1
+                x, y, z = g.pos
+                rows.append({'id': f'{stable_id(*g.block, FAR_ID_BASE + k):016x}', 'model': stem_of[key],
+                             'pos': [round(x, 3), round(y, 3), round(z, 3)], 'yaw_deg': 0.0,
+                             'members': [oid[id(m)] for m in g.members]})
+                diag.append(building_far.diagonal(g))
+            pack, _ = build_pack(name, [], self.donor_mad, self.log, far=far)
+            packs.append(pack)
+            for stem in far:
+                models[stem] = {'pack': name, 'mdb': f'{stem}.mdb', 'lod': '', 'hkt': ''}
+        return rows, diag
 
 
 # ------------------------------------------------------------------------------------------------ checks
@@ -817,6 +933,33 @@ def validate(res: Result) -> list[str]:
                 problems.append(f'{kind} {nm}: index says {got}, the object table {pack_of[s]}')
         if len(s) >= 48 - 8:
             problems.append(f'{s}: stem too long for the probe')
+    problems += _validate_far(res, owner)
+    return problems
+
+
+def _validate_far(res: Result, owner: dict[tuple[str, str], str]) -> list[str]:
+    """SWPR v3 far (docs/streamworld-props.md §8.2): every member an object of one block, in one group at most; each
+    low model its own (no building's stem), its mdb in its pack, no _lod / hkt."""
+    problems: list[str] = []
+    block_of_id = {o['id']: (blk['cx'], blk['cz']) for blk in res.table['blocks'] for o in blk['objects']}
+    building_stems = {o['model'] for blk in res.table['blocks'] for o in blk['objects']}
+    seen: dict[str, str] = {}
+    for g in res.table.get('far', []):
+        m = res.table['models'].get(g['model'])
+        if m is None or g['model'] in building_stems:
+            problems.append(f'far {g["id"]}: model {g["model"]} missing or a building\'s')
+            continue
+        if m['lod'] or m['hkt'] or owner.get(('mb', m['mdb'])) != m['pack']:
+            problems.append(f'far {g["id"]}: model row {m}')
+        if not 0 < len(g['members']) <= building_far.FAR_MOST:
+            problems.append(f'far {g["id"]}: {len(g["members"])} members')
+        blocks = {block_of_id.get(i) for i in g['members']}
+        if None in blocks or len(blocks) != 1:
+            problems.append(f'far {g["id"]}: members in blocks {sorted(map(str, blocks))}')
+        for i in g['members']:
+            if i in seen:
+                problems.append(f'far: object {i} in {seen[i]} and {g["id"]}')
+            seen[i] = g['id']
     return problems
 
 
