@@ -206,8 +206,8 @@ void Post(const sp::Prop& p,const sp::StateEvent& e) noexcept {
     sp::EncodeEventData(e,data);
     const std::uint32_t seq=PostState(p.x,p.z,data,sizeof data);
     ++sumEvents;
-    Log("SWPROP state id=%llu kind=%d hp=%.1f seq=%u",static_cast<unsigned long long>(p.id),static_cast<int>(e.kind),
-        static_cast<double>(e.hp),seq);
+    Log("SWPROP state id=%llu kind=%d hp=%.1f parts=0x%llx seq=%u",static_cast<unsigned long long>(p.id),static_cast<int>(e.kind),
+        static_cast<double>(e.hp),static_cast<unsigned long long>(e.parts),seq);
 }
 
 // --- the blocks ---
@@ -388,6 +388,19 @@ bool PlaceOne(Prop& p,const ms::Map& map) noexcept {
     return ok;
 }
 
+// A prop built from a state it was given (destroyed, parts broken off, hp): what it came out as. destroyed's flag is
+// the object's +0x188 (1: slot 15 refuses it, so no collapse is played on it); parts its Preload's (0 when destroyed);
+// render the render objects registered (destroyed with a `_gr`: the ground model's); bodies its own in the world.
+void LogReplay(const Block& b,const Prop& p,bool ok) noexcept {
+    auto o=static_cast<unsigned char*>(p.object.ptr);
+    const bool read=o && Readable(o,ms::kObjSpan);
+    Log("SWPROP replay id=%llu block=(%d,%d) destroyed=%d none=0 flag=%d hp=%.1f omit=0x%llx parts=%llu render=%u bodies=%d ok=%d",
+        static_cast<unsigned long long>(table->PropAt(p.index).id),b.key.x,b.key.z,p.build.destroyed ? 1 : 0,
+        read ? At<unsigned char>(o,ms::kObjDestroyed) : -1,read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,
+        static_cast<unsigned long long>(p.build.omit),static_cast<unsigned long long>(ms::PartCount(p.preload.ptr)),
+        ms::RenderRegistered(p.preload.ptr),ms::OwnBodies(p.preload.ptr),ok ? 1 : 0);
+}
+
 void AttachStep(Block& b,const ms::Map& map) noexcept {
     const Config& c=Cfg();
     const int most=(std::max)(1,c.streamWorldPropsPerFrame);
@@ -405,7 +418,9 @@ void AttachStep(Block& b,const ms::Map& map) noexcept {
         const sp::Build now=sp::BuildFor(TemplateOf(p),states.Of(table->PropAt(p.index).id));
         if(now.none) {
             ms::DropStrong(p.preload.ctrl);p.preload=ms::Shared{};
-            p.skipped=true;++b.skipped;continue;
+            p.skipped=true;++b.skipped;
+            Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(table->PropAt(p.index).id),b.key.x,b.key.z);
+            continue;
         }
         if(now.omit!=p.build.omit || shifted) {
             ms::DropStrong(p.preload.ctrl);p.preload=ms::Shared{};
@@ -420,7 +435,9 @@ void AttachStep(Block& b,const ms::Map& map) noexcept {
         }
         p.build=now;
         ++n;
-        if(PlaceOne(p,map))++b.placed;else ++b.failedPlace;
+        const bool ok=PlaceOne(p,map);
+        if(ok)++b.placed;else ++b.failedPlace;
+        if(p.build.destroyed || p.build.omit || p.build.hp>=0.0f)LogReplay(b,p,ok);
     }
     const double us=UsSince(t0);
     b.attachUs+=us;
@@ -429,14 +446,29 @@ void AttachStep(Block& b,const ms::Map& map) noexcept {
     if(b.next<b.props.size())return;
     const double readyMs=NowMs()-b.pubMs;
     const long bodies=ms::LiveBodies();
-    Log("SWPROP ready block=(%d,%d) props=%zu placed=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d bodies_delta=%ld",
-        b.key.x,b.key.z,b.props.size(),b.placed,b.skipped,b.failedPlace,readyMs,b.attachUs,b.prefetched ? 1 : 0,
+    int own=0;
+    for(const Prop& p:b.props)if(p.placed)own+=ms::OwnBodies(p.preload.ptr);
+    Log("SWPROP ready block=(%d,%d) props=%zu placed=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d bodies_delta=%ld",
+        b.key.x,b.key.z,b.props.size(),b.placed,b.skipped,b.failedPlace,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,
         bodies>=0 && b.bodiesBefore>=0 ? bodies-b.bodiesBefore : -1);
     ++sumReady;
     sumWorstReadyMs=(std::max)(sumWorstReadyMs,readyMs);
     b.stage=Stage::kLive;
     b.since=GameMs();
     b.next=0;
+}
+
+// The template's parts a live prop shows broken off (its Preload's hidden parts, by the template part each one is).
+std::uint64_t BrokenParts(const Prop& p) noexcept {
+    std::uint64_t broken=0;
+    const std::uint32_t parts=TemplateOf(p).parts;
+    const std::uint64_t n=ms::PartCount(p.preload.ptr);
+    for(std::uint64_t j=0;j<n;++j) {
+        if(ms::PartDrawn(p.preload.ptr,j)!=0)continue;
+        const int k=sp::TemplatePart(parts,p.build.omit,static_cast<std::uint32_t>(j));
+        if(k>=0)broken|=std::uint64_t{1}<<k;
+    }
+    return broken;
 }
 
 // The live block's props read (all of them every kWatchMs) and the changes posted.
@@ -448,7 +480,8 @@ void WatchStep(Block& b) noexcept {
         auto o=static_cast<unsigned char*>(p.object.ptr);
         if(!Readable(o,ms::kObjSpan))continue;
         const sp::Prop& tp=table->PropAt(p.index);
-        const sp::Seen seen{At<unsigned char>(o,ms::kObjDestroyed)!=0,At<float>(o,ms::kObjHp)};
+        const bool destroyed=At<unsigned char>(o,ms::kObjDestroyed)!=0;
+        const sp::Seen seen{destroyed,At<float>(o,ms::kObjHp),destroyed ? 0 : BrokenParts(p)};
         sp::StateEvent ev[2];
         const int n=sp::NewEvents(states.Of(tp.id),seen,TemplateOf(p).durability,kHpStep,ev);
         for(int i=0;i<n;++i){ev[i].id=tp.id;Post(tp,ev[i]);}
@@ -480,6 +513,8 @@ bool TeardownStep(Block& b,const ms::Map& map) noexcept {
         return true;   // the caller moves the record to `stuck`
     }
     const long before=ms::LiveBodies();
+    int own=0;   // the props' own bodies still in the world once their objects expired (the dtor detached them: 0)
+    for(const Prop& p:b.props)if(p.placed)own+=ms::OwnBodies(p.preload.ptr);
     for(Prop& p:b.props) {
         if(p.object.ctrl){ms::DropWeak(p.object.ctrl);p.object=ms::Shared{};}
         if(!ms::Unregister(map,p.node,p.preload.ptr))Log("SWPROP block=(%d,%d) slot %u: its MapMgr entry changed (left alone)",b.key.x,b.key.z,p.slot);
@@ -490,8 +525,8 @@ bool TeardownStep(Block& b,const ms::Map& map) noexcept {
     }
     if(b.lease>=0){mappacks::ReleaseLease(b.lease);b.lease=-1;}
     const long after=ms::LiveBodies();
-    Log("SWPROP gone block=(%d,%d) props=%zu ms=%llu bodies_freed=%ld bodies_vs_before_attach=%ld",b.key.x,b.key.z,b.props.size(),
-        static_cast<unsigned long long>(GameMs()-b.since),before>=0 && after>=0 ? before-after : -1,
+    Log("SWPROP gone block=(%d,%d) props=%zu ms=%llu own_bodies=%d bodies_freed=%ld bodies_vs_before_attach=%ld",b.key.x,b.key.z,
+        b.props.size(),static_cast<unsigned long long>(GameMs()-b.since),own,before>=0 && after>=0 ? before-after : -1,
         after>=0 && b.bodiesBefore>=0 ? after-b.bodiesBefore : -1);
     ++sumTorn;
     b.props.clear();

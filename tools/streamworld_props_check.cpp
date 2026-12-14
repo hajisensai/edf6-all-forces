@@ -317,6 +317,17 @@ void EventDataChecks() {
     Check(sp::NewEvents(known,{true,0.0f},300.0f,0.05f,out)==1 && out[0].kind==sp::EventKind::kDestroyed,"destroyed: one event");
     known.destroyed=true;
     Check(sp::NewEvents(known,{true,0.0f},300.0f,0.05f,out)==0,"destroyed known: nothing more");
+    sp::State k2;
+    k2.hp=300.0f;
+    Check(sp::NewEvents(k2,{false,300.0f,0x6},300.0f,0.05f,out)==1 && out[0].kind==sp::EventKind::kBroken && out[0].parts==0x6,
+          "parts 1 and 2 broken off: a broken event");
+    k2.broken=0x6;
+    Check(sp::NewEvents(k2,{false,300.0f,0x6},300.0f,0.05f,out)==0,"the broken parts known: no event");
+    const int n=sp::NewEvents(k2,{false,100.0f,0x8},300.0f,0.05f,out);
+    Check(n==2 && out[0].kind==sp::EventKind::kBroken && out[0].parts==0xE && out[1].kind==sp::EventKind::kHp,
+          "a new part and the hp down: both, the parts with what was known");
+    Check(sp::TemplatePart(5,0,3)==3 && sp::TemplatePart(5,0x5,0)==1 && sp::TemplatePart(5,0x5,1)==3 && sp::TemplatePart(5,0x5,2)==4 &&
+          sp::TemplatePart(5,0x5,3)==-1,"a Preload part's template part: the kept ones in order");
 }
 
 void BuildForChecks() {

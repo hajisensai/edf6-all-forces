@@ -543,17 +543,29 @@ inline bool DecodeEventData(std::uint32_t seq,const unsigned char* p,std::size_t
     return true;
 }
 
-// What a live object's state says against what the table holds (the host posts the difference): destroyed newly, or the
-// hp down by at least `hpStep` of the def's (small hits are not worth an event each; the destroyed one carries hp 0).
-struct Seen { bool destroyed=false; float hp=0.0f; };
+// What a live object's state says against what the table holds (the host posts the difference): destroyed newly; parts
+// broken off that the table does not have (`broken`: the template's part bits); the hp down by at least `hpStep` of the
+// def's (small hits are not worth an event each; the destroyed one carries hp 0 and stands for everything else).
+struct Seen { bool destroyed=false; float hp=0.0f; std::uint64_t broken=0; };
 inline int NewEvents(const State& known,const Seen& now,float durability,float hpStep,StateEvent out[2]) noexcept {
     int n=0;
     if(now.destroyed && !known.destroyed){out[n]=StateEvent{};out[n].kind=EventKind::kDestroyed;++n;return n;}
-    if(known.destroyed || !std::isfinite(now.hp))return 0;
+    if(known.destroyed)return 0;
+    if(now.broken & ~known.broken){out[n]=StateEvent{};out[n].kind=EventKind::kBroken;out[n].parts=now.broken|known.broken;++n;}
+    if(!std::isfinite(now.hp))return n;
     const float was=known.hp<0.0f ? durability : known.hp;
     const float hp=(std::max)(now.hp,0.0f);
     if(was-hp>=hpStep*durability && hp<was){out[n]=StateEvent{};out[n].kind=EventKind::kHp;out[n].hp=hp;++n;}
     return n;
+}
+// The template part a built Preload's part `j` is: the j-th part `omit` kept (-1: none, j past them).
+inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) noexcept {
+    std::uint32_t seen=0;
+    for(std::uint32_t k=0;k<parts && k<kMostParts;++k) {
+        if(omit>>k&1u)continue;
+        if(seen++==j)return static_cast<int>(k);
+    }
+    return -1;
 }
 
 // What a prop is built as from its state: nothing (destroyed and the template has no `_gr` ground: nothing of it is
