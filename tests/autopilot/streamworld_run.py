@@ -7,7 +7,11 @@ pool's slots: blocks are recycled every lap), digs craters half a lap ahead of i
 blocks were recycled, then a tank is parked by the first crater and left to settle. Once it logs `SWRUN done` (or stops)
 the game is quit, everything put back, and tests/autopilot/streamworld_analyze.py prints the verdict.
 
-  python tests/autopilot/streamworld_run.py [--dist 50000] [--speed 400] [--slots 9] [--digs 3] [--mission range]
+  python tests/autopilot/streamworld_run.py [--dist 50000] [--speed 400] [--slots 9] [--digs 3] [--tow] [--mission range]
+
+--tow flies the player's own soldier round the track (its velocity written each frame, as the parachute's) instead of a
+virtual focus: the blocks follow the game's own foci (the player and its 3 s look-ahead), the camera and the move area a
+real object.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -34,12 +38,14 @@ ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 
 
 def options(argv: list[str]) -> dict:
-    o = {'dist': 50000, 'speed': 400, 'slots': 9, 'digs': 3, 'mission': 'range'}
+    o = {'dist': 50000, 'speed': 400, 'slots': 9, 'digs': 3, 'mission': 'range', 'tow': 0}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
         if a in ('--dist', '--speed', '--slots', '--digs'):
             o[a[2:]] = int(rest.pop(0))
+        elif a == '--tow':
+            o['tow'] = 1
         elif a == '--mission':
             o['mission'] = rest.pop(0)
         else:
@@ -82,7 +88,7 @@ def main(argv: list[str]) -> int:
     if drive.game_pids():
         print('the game is running: close it first (this run never touches a running game)')
         return 1
-    probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]}')
+    probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]} tow={o["tow"]}')
     # the scene, the first ring, the memory's settling (at most 180 s, src/streamworld.cpp kMostSettleMs), the flight, the
     # tank's 30 s to appear and 12 s to settle, with room to spare
     seconds = 360 + o['dist'] // max(1, o['speed'])

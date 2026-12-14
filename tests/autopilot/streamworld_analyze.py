@@ -1,5 +1,5 @@
 """The streamed blocks' racetrack verdict (src/streamworld.cpp `probe streamworld racetrack`; docs/streamworld-re.md §9.8):
-reads one run's SWRUN / SWPROBE / SWDIG / SWDIGPUB / SWREVISIT / SWTANK / SWPUB / SWMEM / SWLATE / MEMORY lines of EDF6VehicleCrew.log
+reads one run's SWRUN / SWPROBE / SWDIG / SWDIGPUB / SWREVISIT / SWTANK / SWDROP / SWPUB / SWMEM / SWLATE / MEMORY lines of EDF6VehicleCrew.log
 (from its last `SWRUN request queued` on) and prints a PASS / FAIL table.
 
   python tests/autopilot/streamworld_analyze.py LOG
@@ -21,6 +21,13 @@ The run passes when:
     loading after the first frame done), and from the second lap on (SWMEM lap / flown n >= 2: every block key and slot
     seen once) no lap committed more than MOST_LAP_MB either way. The first lap (each slot's first publish, SWPUB
     first=1 grew=: its one-time cost) is reported, not judged; no base rate is subtracted;
+  - the blocks' rigid-body collision: a tank dropped 3 m over a live block's centre rests on the streamed surface 3 s
+    after it appeared (SWDROP ok=1: within 0.1 m of it, its y's spread over its last second under 0.02 m, a pool block
+    under it, still in that block); DROPS_BEFORE of them before the flight (lap=0, the newest published blocks) and one
+    every lap flown (lap>=1), no SWDROP fail;
+  - towed (SWRUN mode tow=1: the player's soldier flown round the track, the foci the game's own): it reached the track's
+    start (SWTOW at the start), kept within MOST_TOW_LAG m of the track point (SWPROBE tow_lag, p99) and the camera's eye
+    within MOST_CAM m of it (cam: the camera follows the real object), every sample under the soldier itself;
   - a focus's own block live within MOST_LATE_MS of the frame the focus wanted it (SWLATE of the flight and the tank),
     never left behind unlaid (ms=-1).
 The ray against the base ground (Sample, before quantisation and folding) and the MEMORY lines are reported only.
@@ -43,6 +50,9 @@ MOST_P99_MS = 6.0
 MOST_REVISIT_DRIFT = 0.01  # m
 MOST_TANK_SLIDE = 2.0      # m sideways off where the tank was placed at its first sample
 MOST_LAP_MB = 32.0         # MB a lap from the second on may commit (either way)
+MOST_TOW_LAG = 100.0       # m the towed soldier may trail the track point (p99)
+MOST_CAM = 100.0           # m the camera's eye may be off the towed soldier, horizontally
+DROPS_BEFORE = 3           # blocks dropped on before the flight (src/streamworld.cpp kDropsBefore)
 MOST_LATE_MS = 500.0       # ms from a focus wanting its block to the block being live
 DEFAULT_DIST = 50000.0
 
@@ -150,6 +160,8 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     firsts = [x['grew'] for x in pubs if x.get('first') == 1 and _finite(x.get('grew'))]
     again = [x['grew'] for x in pubs if x.get('first') == 0 and _finite(x.get('grew'))]
     fly_mem = [m for m in mem if m.get('phase') in ('lap', 'flown') and _finite(m.get('grew')) and _finite(m.get('secs'))]
+    drops = [x for x in (parse(r, 'SWDROP') for r in rows if 'SWDROP fail' not in r) if x]
+    drop_fails = [r[r.find('SWDROP'):] for r in rows if 'SWDROP fail' in r]
     late = [x for x in (parse(r, 'SWLATE') for r in rows) if x and x.get('phase') in ('fly', 'tank')]
     memory = [m.groups() for m in (_MEMORY.search(r) for r in rows) if m]
 
@@ -230,6 +242,29 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
         elif abs(worst_lap['grew']) > MOST_LAP_MB:
             why.append(f'lap {worst_lap["n"]} committed {worst_lap["grew"]:.1f} MB ({worst_lap.get("pubs")} publishes) '
                        f'> {MOST_LAP_MB:.0f} MB either way')
+    tow = any(re.search(r'SWRUN mode tow=1\b', r) for r in rows)
+    lags = [p['tow_lag'] for p in probes if _finite(p.get('tow_lag'))]
+    cams = [p['cam'] for p in probes if _finite(p.get('cam'))]
+    if tow:
+        if not any('SWTOW at the start' in r for r in rows):
+            why.append('towed: the soldier never reached the track\'s start')
+        if not (p99(lags) <= MOST_TOW_LAG):
+            why.append(f'towed: the soldier {p99(lags):.1f} m behind the track point (p99) > {MOST_TOW_LAG:.0f} m')
+        if len(cams) < len(probes) or max(cams, default=math.inf) > MOST_CAM:
+            why.append(f'towed: the camera {max(cams, default=math.nan):.1f} m off the soldier ({len(cams)} of {len(probes)} '
+                       f'samples with a camera) > {MOST_CAM:.0f} m')
+    before = [x for x in drops if x.get('lap') == 0]
+    lap_drops = {x.get('lap') for x in drops if isinstance(x.get('lap'), int) and x['lap'] >= 1}
+    laps_flown = len(fly_mem)
+    why += [f'drop: {f}' for f in drop_fails]
+    for x in drops:
+        if x.get('ok') != 1:
+            why.append(f'a tank dropped on block {x.get("key")} (lap {x.get("lap")}) did not rest on it: gap {x.get("gap")} m, '
+                       f'spread {x.get("still")} m, pool {x.get("pool")}')
+    if len(before) < DROPS_BEFORE:
+        why.append(f'{len(before)} drops before the flight < {DROPS_BEFORE}')
+    if len(lap_drops) < laps_flown:
+        why.append(f'drops in {len(lap_drops)} laps of {laps_flown} flown')
     left = [x for x in late if x.get('left') == 1]
     late_ms = [x['ms'] for x in late if _finite(x.get('ms')) and x['ms'] >= 0]
     worst_late = max(late_ms, default=0.0)
@@ -244,7 +279,9 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             'digs': len(digs), 'passes': sum(len(v) for v in visits.values()), 'sink': worst_sink, 'memory': memory,
             'fly_mb': fly_grew, 'fly_secs': fly_secs, 'late_ms': worst_late,
             'settle_secs': hold.get('secs') if hold else math.nan, 'worst_lap_mb': worst_lap['grew'] if worst_lap else math.nan,
-            'first_pubs': firsts, 'again_pubs': again,
+            'tow': tow, 'tow_lag': p99(lags), 'cam': max(cams, default=math.nan),
+            'first_pubs': firsts, 'again_pubs': again, 'drops': len(drops),
+            'drop_gap': max((abs(x['gap']) for x in drops if _finite(x.get('gap'))), default=math.nan),
             'laps': [(m.get('n'), m.get('grew'), m.get('pubs')) for m in fly_mem]}
 
 
@@ -267,6 +304,11 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
         f, a = result['first_pubs'], result['again_pubs']
         lines.append(f'memory a publish: a slot\'s first {sum(f) / len(f) if f else math.nan:.2f} MB ({len(f)} slots, '
                      f'{sum(f):.1f} MB), a re-publish {sum(a) / len(a) if a else math.nan:.2f} MB ({len(a)})')
+    if result.get('tow'):
+        lines.append(f'towed: the soldier {result["tow_lag"]:.1f} m behind the track point (p99), the camera at most '
+                     f'{result["cam"]:.1f} m off it')
+    if result.get('drops'):
+        lines.append(f'rigid-body drops: {result["drops"]}, at rest at most {result["drop_gap"]:.4f} m off the surface')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
     lines += result['why']
     return lines, result['pass']
