@@ -23,7 +23,7 @@ constexpr std::size_t kGameStatus=0x20B2890;      // GS*
 constexpr std::size_t kRowCount=0xE23F0,kGetRow=0xE1CF0,kFindRow=0xE1BA0,kLevelCap=0xD8850;
 constexpr std::size_t kGsTable=0x130,kTableRows=0x188;   // cfg = GS+0x130；[cfg+0x188] 为空：表未载入
 constexpr std::size_t kGsMode=0x148,kModeOnline=0x68;   // GS+0x148：当前模式的 ModeList 节点；成员 8（是否在线）= 节点 + [节点+8] + 0x68
-constexpr std::size_t kGsCapOn=0x14FC8;           // 字节：等级上限生效（0x8BC863）
+constexpr std::size_t kGsCapOn=0x14FC8;           // 字节：联机房间的等级上限生效（原版自己写，插件只读，见 OfflineModeRaw 上的说明）
 constexpr std::size_t kGsClass=0x6E90,kGsEquipped=0x6E98,kGsPlayerStride=0x3E60,kGsClassStride=0x18;
 constexpr std::size_t kRowName=0x00,kRowCategory=0x10,kRowLevel=0x20;
 // The class table (SoldierInit, [cfg+0x20]): count, slots of a class, a class's display name (EDF.dll's own text).
