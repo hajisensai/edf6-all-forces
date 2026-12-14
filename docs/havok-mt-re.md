@@ -440,3 +440,7 @@ Cling、另一条角色接触监听器和 Walk 分别在 0x6DACD0、0x6F127A、0
 ### 复测
 
 见[钢铁洪流记录](steel-tide-solve.md)。时间包含图调度及汇合，串行对照在同一批之后重复查询所有点。原先某点失败会提前结束该车轴，完整复算计时不能直接当成任意地形的收益。测试覆盖当前 Steam 版和这张地图，未验证其他版本、双机或所有地形。
+
+## 14. worker 数（2026-12-15，`HavokWorkers`）
+
+原版 worker 数 = 物理核数 − 1：`0x118F1A9` 取 hkHardwareInfo（`0x20B8470`）`+0x18`（`RelationProcessorCore` 条数）减 1，8 核 16 线程机器上是 7 个（日志 `HAVOKMT 7 worker threads ...` 实证）。上文 §13 里「15 个 worker」的说法是错的。任务图的形状与 worker 数无关，Havok 每线程静态表容量 32（worker ≤ 31）。`HavokWorkers=N` 在步进前经原版 setNumThreads `0x130FF70` 热切换，0 = 原版。论证、上限与超订分析见 [scene-pool-re.md](scene-pool-re.md) §5。
