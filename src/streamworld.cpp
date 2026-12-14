@@ -20,6 +20,7 @@
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
 #include "streamworld_logic.h"
+#include "streamworld_net.h"
 #include "config.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
@@ -34,6 +35,7 @@
 #include "object_update_mt.h"
 #include "online_authority.h"
 #include "plugin_log.h"
+#include "plugin_net.h"
 #include "scene.h"
 #include "scene_object.h"
 #include "world.h"
@@ -176,7 +178,8 @@ int logs=0;
 // Game thread only.
 sw::Origin origin;
 std::shared_ptr<const sw::Edits> edits=std::make_shared<sw::Edits>();
-std::uint32_t nextSeq=0;
+std::uint64_t streamHash=0;              // the loaded STREAM file's FNV-1a (the room's messages carry it: streamworld_net.h)
+ULONGLONG lastHashRound=0;
 std::vector<sw::Focus> extraFoci;
 std::vector<int> activeSlots;          // the slots the planner may use (the probe caps it)
 std::vector<sw::Slot> planSlots(sw::kPoolSlots);
@@ -187,7 +190,7 @@ std::map<sw::BlockKey,double> entered; // a focus's block not live yet: NowMs it
 bool flushed=false;                    // this frame's object updates flushed before the first Havok write
 double lastFrameMs=0.0,windowMaxMs=0.0;
 int windowPublishes=0;
-bool onlineSaid=false;
+bool guestSaid=false;
 struct Motion { bool have=false; double x=0,z=0; ULONGLONG ms=0; double vx=0,vz=0; };
 Motion playerMotion,vehicleMotion;
 // The blocks the player (on foot or in its vehicle) stands on this tick, and the points a warp put it on: laid this tick when
@@ -610,6 +613,28 @@ bool ApplyEvent(const sw::Event& e) noexcept {
     }
     return true;
 }
+// The whole table replaced (a guest's table from its host, a new run): every planned block rebuilt.
+void ReplaceEdits(const sw::Edits& all) noexcept {
+    edits=std::make_shared<sw::Edits>(all);
+    for(int s=0;s<sw::kPoolSlots;++s)
+        if(planSlots[static_cast<std::size_t>(s)].used)Enqueue(s,planSlots[static_cast<std::size_t>(s)].key);
+}
+// The room's edit table (streamworld_net.h): the host numbers every dig, a guest's come from it. Under `lock` (the tick, the
+// channel's callbacks: game thread).
+class NetEnv final : public sw::net::Env {
+public:
+    bool Host() const override { return OnlineHostOnly(); }
+    std::uint32_t HostPeer() const override { return plugin_net::HostPeer(); }
+    bool Online() const override { return plugin_net::Ready(); }
+    std::uint64_t Data() const override { return streamHash; }
+    bool Send(std::uint32_t peer,const sw::net::Bytes& b) override { return plugin_net::Send(peer,b.data(),b.size()); }
+    void Broadcast(const sw::net::Bytes& b) override { plugin_net::Broadcast(b.data(),b.size()); }
+    bool SendHost(const sw::net::Bytes& b) override { return plugin_net::SendHost(b.data(),b.size()); }
+    void Apply(const sw::Event& e) override { ApplyEvent(e); }
+    void Replace(const sw::Edits& all) override { ReplaceEdits(all); }
+};
+NetEnv netEnv;
+sw::net::Room room(netEnv);
 bool KeyLive(const sw::BlockKey& k) noexcept {
     for(const Block& b:blocks)if(b.live && b.at==k)return true;
     return false;
@@ -851,10 +876,9 @@ void Status() noexcept {
             static_cast<double>(ray)-sample,static_cast<double>(ray)-surf,sw::kHalfStep,static_cast<double>(p[1])+origin.y);
     }
 }
+// A dig made here: the host's (offline too) numbered and sent to the room, its seq; a guest's asked of its host (0).
 std::uint32_t DigAt(double x,double z,double radius,double depth) noexcept {
-    sw::Event e;
-    e.seq=++nextSeq;e.x=x;e.z=z;e.radius=radius;e.depth=depth;
-    return ApplyEvent(e) ? e.seq : 0u;
+    return room.Dig(0,x,z,radius,depth);
 }
 void Begin(const sw::ProbeRequest& r) noexcept {
     // The tick hands a request over only once the ground has said (live, refused or off), never while it waits.
@@ -1658,6 +1682,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
     }
     AcquireSRWLockExclusive(&lock);
     stream=next;
+    streamHash=next ? terraindig::Fnv1a64(bytes.data(),bytes.size()) : 0;
     mapName=name;
     for(auto& p:poolFmex)p=nullptr;
     // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
@@ -1715,9 +1740,9 @@ bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept {
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive) {
-        if(!OnlineHostOnly() || InSession()) {
-            if(!onlineSaid)Log("STREAMWORLD a session is on: the streamed ground is not dug online yet (no room channel)");
-            onlineSaid=true;
+        if(!OnlineHostOnly()) {   // a guest: every machine heard the blast; the host's event digs it here
+            if(!guestSaid)Log("STREAMWORLD a guest: the host numbers the streamed ground's digs, its events dig them here");
+            guestSaid=true;
         } else {
             const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
             terraindig::Blast b{};
@@ -1741,10 +1766,37 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
 
 void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept {
     AcquireSRWLockExclusive(&lock);
-    if(phase==Phase::kLive && OnlineHostOnly() && !InSession()) {
+    if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wz=centre[2]+origin.z;
         if(LiveAt(wx,wz))DigAt(wx,wz,radius,depth);
     }
+    ReleaseSRWLockExclusive(&lock);
+}
+
+bool StreamWorldNetReceive(std::uint32_t peer,const void* bytes,std::size_t size) noexcept {
+    if(!sw::net::IsStreamKind(bytes,size))return false;
+    AcquireSRWLockExclusive(&lock);
+    const sw::net::Stats before=room.Counts();
+    try { room.Receive(peer,bytes,size); } catch(...) { Log("STREAMWORLD a room message from peer %u could not be taken (out of memory)",peer); }
+    const sw::net::Stats& after=room.Counts();
+    if(after.tables!=before.tables)Log("STREAMWORLD the host's edit table taken: %zu digs (run %u)",room.Table().Count(),room.Key().run);
+    if(after.mismatches!=before.mismatches)Log("STREAMWORLD the host's edit table hashes otherwise here: asked for it");
+    if(after.asks!=before.asks)Log("STREAMWORLD peer %u asked for the edit table: sent (%zu digs)",peer,room.Table().Count());
+    if(after.early!=before.early)Log("STREAMWORLD peer %u started its mission before this machine: its hello waits for this machine's next run",peer);
+    if(after.stale!=before.stale && logs<kMostLogs){++logs;Log("STREAMWORLD a message of the run this machine's last mission left: refused");}
+    if(after.dropped!=before.dropped && logs<kMostLogs){++logs;Log("STREAMWORLD peer %u: a room message dropped (not its role's, or unreadable)",peer);}
+    ReleaseSRWLockExclusive(&lock);
+    return true;
+}
+void StreamWorldNetJoined(std::uint32_t peer) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    try { room.Joined(peer); } catch(...) {}
+    if(OnlineHostOnly())Log("STREAMWORLD peer %u joined: the edit table sent (%zu digs)",peer,room.Table().Count());
+    ReleaseSRWLockExclusive(&lock);
+}
+void StreamWorldNetReset() noexcept {
+    AcquireSRWLockExclusive(&lock);
+    room.RoomReset();
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -1799,13 +1851,16 @@ void ResetStreamWorld() noexcept {
     entered.clear();
     for(Block& b:blocks)if(b.resolved){b.resolved=false;b.assigned=0;}
     edits=std::make_shared<sw::Edits>();
-    nextSeq=0;
+    // the host's next run (its digs numbered from 1 under it, announced by the next tick's hash round); a guest's table
+    // cleared and its host asked for the new run's (streamworld_net.h)
+    room.Start(plugin_net::NewOrigin());
+    lastHashRound=GetTickCount64();
     origin=sw::Origin{};
     extraFoci.clear();
     playerMotion=vehicleMotion=Motion{};
     activeSlots.clear();
     for(int s=0;s<sw::kPoolSlots;++s)activeSlots.push_back(s);
-    waitingSince=0;onlineSaid=false;logs=0;
+    waitingSince=0;guestSaid=false;logs=0;
     summaryAt=0;movedCount=rebuiltCount=0;worstMs=0.0;
     const bool on=installed && stream && Cfg().streamWorld;
     phase=on ? Phase::kWaiting : Phase::kOff;
@@ -1847,6 +1902,15 @@ void StreamWorldTick() noexcept {
         Begin(r);
     }
     if(phase==Phase::kLive)LiveTick();
+    // The host's hash round (streamworld_net.h): right after its mission's start, then every ini TerrainDestructHashSeconds.
+    {
+        const int period=Cfg().terrainDestructHashSeconds;
+        const ULONGLONG now=GetTickCount64();
+        if(stream && (room.RoundDue() || (period>0 && now-lastHashRound>=static_cast<ULONGLONG>(period)*1000u))) {
+            lastHashRound=now;
+            room.HashRound();
+        }
+    }
     ReleaseSRWLockExclusive(&lock);
     lastFrameMs=NowMs()-t0;
     windowMaxMs=(std::max)(windowMaxMs,lastFrameMs);

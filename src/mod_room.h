@@ -199,7 +199,8 @@ namespace crew {
 // 51: range and PvP placements retain their IDs but use the real aircraft and their collision shapes.
 //     A peer on 50 would also spawn the old gunship and could still equip the retired requests.
 // 53: TDIG v8, depth depends on the placed collision field.
-constexpr std::int64_t kAllForcesRoomProtocol=53;
+// 54: TDIG v9, the streamed ground's edit table online (streamworld_net.h): a build of 53 digs no streamed crater online.
+constexpr std::int64_t kAllForcesRoomProtocol=54;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

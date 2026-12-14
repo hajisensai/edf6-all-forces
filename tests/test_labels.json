@@ -9716,6 +9716,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "streamworld_net": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "streamworld_objects_analyze": {
    "labels": [
     "pylib-model",

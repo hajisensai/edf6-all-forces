@@ -2391,6 +2391,11 @@ add_executable(terrain_destruct_net_test tests/terrain_destruct_net_test.cpp)
 target_include_directories(terrain_destruct_net_test PRIVATE src common)
 target_compile_options(terrain_destruct_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME terrain_destruct_net COMMAND terrain_destruct_net_test)
+# The streamed ground's edit table online (src/streamworld_net.h): a host and its guests through queues.
+add_executable(streamworld_net_test tests/streamworld_net_test.cpp)
+target_include_directories(streamworld_net_test PRIVATE src common)
+target_compile_options(streamworld_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME streamworld_net COMMAND streamworld_net_test)
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 # The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
 # (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.

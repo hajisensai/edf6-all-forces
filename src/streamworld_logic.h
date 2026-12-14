@@ -206,6 +206,9 @@ public:
         return true;
     }
     std::size_t Count() const noexcept { return all_.size(); }
+    // Every event in seq order; the highest seq (0: none).
+    const std::map<std::uint32_t,Event>& All() const noexcept { return all_; }
+    std::uint32_t Head() const noexcept { return all_.empty() ? 0u : all_.rbegin()->first; }
     bool Has(std::uint32_t seq) const { return all_.count(seq)!=0; }
     void Clear() { all_.clear();byBlock_.clear(); }
     const std::vector<Event>* EventsIn(const BlockKey& k) const {

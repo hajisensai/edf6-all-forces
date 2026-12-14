@@ -7,6 +7,7 @@
 // world (world.h HavokHalf). Offline / hosting only for the edits; online the blocks follow but nothing is dug.
 #pragma once
 #include "playarea.h"
+#include <cstddef>
 #include <cstdint>
 
 namespace crew {
@@ -24,6 +25,11 @@ void StreamWorldSawDevice(void* device) noexcept;
 bool StreamWorldTakesBlasts() noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
 void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept;
+// The room's edit table (streamworld_net.h) on the terrain destruction's channel (TDIG kinds 6..11, terrain_destruct.cpp
+// routes them): false when the message is not one of the streamed ground's. Game thread.
+bool StreamWorldNetReceive(std::uint32_t peer,const void* bytes,std::size_t size) noexcept;
+void StreamWorldNetJoined(std::uint32_t peer) noexcept;
+void StreamWorldNetReset() noexcept;
 // Another module's need for ground this frame (enemies, NPCs, the camera: not wired yet), world x / z (= local while the
 // origin is 0), radius m, streamworld::Priority. Game thread, before StreamWorldTick; cleared by it.
 void StreamWorldAddFocus(double x,double z,double radius,int priority) noexcept;

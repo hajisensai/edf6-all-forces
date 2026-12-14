@@ -1,0 +1,193 @@
+// Offline room of src/streamworld_net.h: a host and its guests in one process, their messages through queues (the game's
+// plugin_net is a peer index and a payload). Each machine's game table is a separate sw::Edits fed only by Env::Apply /
+// Env::Replace, so "the room agrees" is every machine's game table hashing as the host's, and its final ground sampled
+// alike. Covered: the host's digs broadcast; a guest's dig asked of the host and numbered there; a peer joining late
+// (the whole table in parts); a lost event repaired by the hash round; a new run clearing the guests; a guest that
+// starts before its host (the run it left refused); the roles and the wire's refusals; the TDIG version and the routing.
+#include "streamworld_net.h"
+
+#include <cstdio>
+#include <deque>
+#include <vector>
+
+using namespace crew::streamworld;
+using namespace crew::streamworld::net;
+
+static int g_fail=0;
+#define CHECK(c) do{ if(!(c)){ std::printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); ++g_fail; } }while(0)
+
+namespace {
+constexpr std::uint64_t kData=0x5EED5EED12345678ull;
+
+struct Wire { std::uint32_t from,to; Bytes bytes; };
+std::deque<Wire> wires;
+bool lose=false;   // the next wire dropped (a lost message)
+
+class Machine final : public Env {
+public:
+    Machine(std::uint32_t id,bool host) : id_(id),host_(host),room(*this) {}
+    std::uint32_t id_;
+    bool host_;
+    std::uint32_t hostPeer=1;
+    std::vector<std::uint32_t> peers;
+    std::uint64_t data=kData;
+    Edits game;          // the game's table: what Apply / Replace made of it
+    int replaced=0;
+    Room room;
+
+    bool Host() const override { return host_; }
+    std::uint32_t HostPeer() const override { return host_ ? 0u : hostPeer; }
+    bool Online() const override { return true; }
+    std::uint64_t Data() const override { return data; }
+    bool Send(std::uint32_t peer,const Bytes& b) override { Put(peer,b);return true; }
+    void Broadcast(const Bytes& b) override { for(std::uint32_t p:peers)Put(p,b); }
+    bool SendHost(const Bytes& b) override { Put(hostPeer,b);return true; }
+    void Apply(const Event& e) override { game.Apply(e); }
+    void Replace(const Edits& all) override { game=all;++replaced; }
+private:
+    void Put(std::uint32_t to,const Bytes& b) {
+        if(lose){lose=false;return;}
+        wires.push_back({id_,to,b});
+    }
+};
+
+std::vector<Machine*> all;
+void Deliver() {
+    while(!wires.empty()) {
+        Wire w=std::move(wires.front());
+        wires.pop_front();
+        for(Machine* m:all)if(m->id_==w.to)m->room.Receive(w.from,w.bytes.data(),w.bytes.size());
+    }
+}
+bool Agree(const Machine& a,const Machine& b) {
+    if(a.game.Count()!=b.game.Count() || a.game.Hash()!=b.game.Hash())return false;
+    for(double x=-500.0;x<=500.0;x+=37.0)
+        for(double z=-500.0;z<=500.0;z+=41.0)
+            if(a.game.Sample(x,z)!=b.game.Sample(x,z))return false;
+    return true;
+}
+}  // namespace
+
+int main() {
+    // the wire
+    {
+        static_assert(terraindig::net::kVersion==9,"TDIG v9");
+        Event e;e.seq=7;e.shape=2;e.x=-1234.5;e.z=987.25;e.radius=12.0;e.depth=3.5;
+        const Bytes b=EncodeEvent(RunKey{kData,42},e);
+        CHECK(b.size()==kEventMessage && IsStreamKind(b.data(),b.size()));
+        Message m;
+        CHECK(Decode(b.data(),b.size(),m) && m.kind==Kind::event && m.key==(RunKey{kData,42}) && m.event.seq==7 && m.event.shape==2 &&
+              m.event.x==-1234.5 && m.event.z==987.25 && m.event.radius==12.0 && m.event.depth==3.5);
+        // the destruction's own kinds are not the stream's, nor is the stream's theirs
+        terraindig::net::Message tm;
+        CHECK(!terraindig::net::Decode(b.data(),b.size(),tm));
+        const terraindig::net::Bytes hello=terraindig::net::EncodeHello(RunKey{kData,1},0);
+        CHECK(!IsStreamKind(hello.data(),hello.size()));
+        // refusals: short, run 0, a bad event, an old version
+        Bytes c=b;c.pop_back();
+        CHECK(!Decode(c.data(),c.size(),m));
+        CHECK(!Decode(EncodeEvent(RunKey{kData,0},e).data(),kEventMessage,m));
+        Event bad=e;bad.radius=-1.0;
+        const Bytes d=EncodeEvent(RunKey{kData,1},bad);
+        CHECK(!Decode(d.data(),d.size(),m));
+        Bytes old=b;old[4]=8;
+        CHECK(!IsStreamKind(old.data(),old.size()) && !Decode(old.data(),old.size(),m));
+        // a table of 60 events: three parts, the last short; an empty one is one part
+        Edits t;
+        for(std::uint32_t i=1;i<=60;++i){Event x;x.seq=i;x.x=i*10.0;x.z=-5.0*i;x.radius=8.0;x.depth=2.0;t.Apply(x);}
+        const std::vector<Bytes> parts=EncodeTable(RunKey{kData,3},t);
+        CHECK(parts.size()==(60+kTableRows-1)/kTableRows);
+        for(const Bytes& p:parts)CHECK(p.size()<=terraindig::net::kMaxPayload && Decode(p.data(),p.size(),m) && m.kind==Kind::table);
+        CHECK(EncodeTable(RunKey{kData,3},Edits{}).size()==1);
+    }
+    Machine host(1,true),g1(2,false),g2(3,false);
+    host.peers={2};
+    all={&host,&g1,&g2};
+    host.room.Start(100);
+    g1.room.Start(0);
+    Deliver();
+    host.room.HashRound();   // the start's round: the run
+    Deliver();
+    CHECK(g1.room.Key()==(RunKey{kData,100}));
+    // the host's digs
+    for(int i=0;i<5;++i)CHECK(host.room.Dig(0,100.0*i,-50.0*i,15.0,4.0)==static_cast<std::uint32_t>(i+1));
+    Deliver();
+    CHECK(Agree(host,g1) && g1.game.Count()==5);
+    // a guest's dig: asked of the host, numbered there, back to every machine
+    CHECK(g1.room.Dig(1,-300.0,250.0,10.0,2.0)==0 && g1.game.Count()==5);
+    Deliver();
+    CHECK(host.game.Count()==6 && host.game.Has(6) && Agree(host,g1) && host.room.Counts().digs==1);
+    // a late peer: the whole table (40 more digs, past one part) and then the live ones
+    for(int i=0;i<40;++i)host.room.Dig(0,7.0*i,3.0*i,6.0,1.5);
+    Deliver();
+    host.peers={2,3};
+    g2.room.Start(0);   // its mission's start: hello, before the host knows it joined
+    host.room.Joined(3);
+    Deliver();
+    CHECK(Agree(host,g2) && g2.room.Counts().tables>=1 && g2.game.Count()==46);
+    host.room.Dig(0,-40.0,-40.0,9.0,3.0);
+    Deliver();
+    CHECK(Agree(host,g1) && Agree(host,g2));
+    // a lost event: the guest behind until the hash round asks for the table
+    lose=true;   // the broadcast to g1 is the first wire
+    host.room.Dig(0,600.0,-600.0,20.0,5.0);
+    Deliver();
+    CHECK(!Agree(host,g1) && Agree(host,g2));
+    host.room.HashRound();
+    Deliver();
+    CHECK(Agree(host,g1) && g1.room.Counts().mismatches==1 && host.room.Counts().asks==1);
+    // an ask answered once a round
+    const std::uint32_t asks=host.room.Counts().asks;
+    g1.room.Receive(1,nullptr,0);   // unreadable: dropped
+    host.room.Receive(2,EncodeAsk(host.room.Key()).data(),kAskMessage);
+    host.room.Receive(2,EncodeAsk(host.room.Key()).data(),kAskMessage);
+    CHECK(host.room.Counts().asks==asks);   // already answered this round (the mismatch's)
+    Deliver();
+    // the roles: a guest takes its host's alone; the host never takes an event
+    {
+        Event e;e.seq=999;e.x=1.0;e.z=1.0;e.radius=5.0;e.depth=1.0;
+        const Bytes b=EncodeEvent(g1.room.Key(),e);
+        const std::uint32_t dropped=g1.room.Counts().dropped;
+        g1.room.Receive(3,b.data(),b.size());   // from the other guest
+        CHECK(!g1.game.Has(999) && g1.room.Counts().dropped==dropped+1);
+        host.room.Receive(2,b.data(),b.size());
+        CHECK(!host.game.Has(999));
+        // a dig asked under another run of the host's: refused
+        const Bytes dig=EncodeDig(RunKey{kData,55},e);
+        const std::size_t before=host.game.Count();
+        host.room.Receive(2,dig.data(),dig.size());
+        CHECK(host.game.Count()==before);
+    }
+    // a new mission: the host's next run, the guests cleared
+    host.room.Start(100);   // the same origin drawn: the next run, never the last
+    CHECK(host.room.Key().run==101 && host.game.Count()==0);
+    g1.room.Start(0);g2.room.Start(0);
+    Deliver();
+    host.room.HashRound();
+    Deliver();
+    CHECK(g1.game.Count()==0 && g2.game.Count()==0 && g1.room.Key().run==101 && g2.room.Key().run==101);
+    host.room.Dig(0,10.0,10.0,10.0,2.0);
+    Deliver();
+    CHECK(Agree(host,g1) && Agree(host,g2) && host.game.Head()==1);
+    // a guest that starts its next mission before its host: the run it left (101) is refused, the next taken
+    g1.room.Start(0);
+    Deliver();   // its hello: the host is still in 101, which g1 left: not answered
+    CHECK(host.room.Counts().early==1 && g1.game.Count()==0);
+    host.room.Dig(0,20.0,20.0,10.0,2.0);   // still 101: refused at g1
+    Deliver();
+    CHECK(g1.game.Count()==0 && g1.room.Counts().stale>=1);
+    host.room.Start(7);g2.room.Start(0);
+    host.room.HashRound();
+    host.room.Dig(0,30.0,30.0,10.0,2.0);
+    Deliver();
+    CHECK(Agree(host,g1) && Agree(host,g2) && g1.room.Key().run==7 && host.game.Count()==1);
+    // a hash of another stream loaded here: nothing compared, nothing asked
+    g2.data=kData+1;
+    const std::uint32_t mism=g2.room.Counts().mismatches;
+    lose=true;host.room.Dig(0,40.0,40.0,10.0,2.0);   // lost to g1 (the first peer)
+    host.room.HashRound();
+    Deliver();
+    CHECK(g2.room.Counts().mismatches==mism && Agree(host,g1));
+    std::printf("%s (%d failures)\n",g_fail ? "FAIL" : "ok",g_fail);
+    return g_fail ? 1 : 0;
+}
