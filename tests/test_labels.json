@@ -9874,6 +9874,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
     "testhub",
     "testrange",
@@ -10313,6 +10314,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "sim",
     "test-data",
     "testrange",
     "tools-misc",
@@ -11557,6 +11559,27 @@
     "test-data"
    ],
    "scripts": []
+  },
+  "worldmap_buildings": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_worldmap_buildings.py",
+    "tools/terrain_check.py"
+   ]
   },
   "worldmap_data": {
    "labels": [
