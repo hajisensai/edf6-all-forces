@@ -731,6 +731,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kStreamWorld,PROFILE_WRAPPED(Call,StreamWorldTick)},   // the blocks moved and rebuilt; before terrain destruct (it hands the frame's blasts here) (streamworld.cpp)
     {TP::kAfterHudPublish,Id::kTerrainDestruct,PROFILE_WRAPPED(Call,TerrainDestructTick)},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorldShift,PROFILE_WRAPPED(Call,StreamWorldShiftTick)},   // the autopilot's origin shift probe, idle unless asked (streamworld_shift.cpp)
+    {TP::kAfterHudPublish,Id::kMapPacks,PROFILE_WRAPPED(Call,mappacks::Tick)},   // packs no user holds closed once nothing holds their resources (map_packs.h)
     {TP::kAfterHudPublish,Id::kStreamWorldObjects,PROFILE_WRAPPED(Call,StreamWorldObjectsTick)},   // the autopilot's map objects probe, idle unless asked (streamworld_objects.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)

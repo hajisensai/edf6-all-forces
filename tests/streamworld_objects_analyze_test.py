@@ -136,6 +136,38 @@ check(not ok and 'the game process ended mid-run (drive.py rc 3)' in lines[2], '
 lines, ok = sa.table(sa.analyze(died[:-1]), 'test', 0)
 check('ended mid-run' not in lines[2], 'rc 0: no death claimed')
 
+# the pack cycles (u6): the analyzer takes the baseline's growth off and fits the rest against the cycle count
+def cycled(n=6, per_cycle=0.0, closed=1, baseline=True, asked=None, background=10.0):
+    rows = run()
+    rows[1] = rows[1] + f' pack=EDF6SWPK_PARKBRIDGE cycles={n if asked is None else asked}'
+    t, priv = 0, 7000.0
+    if baseline:
+        rows.insert(-1, f'[12:01:00.000] SWOBJ tag=baseline_start t_ms=0 ws=7100.0 priv={priv:.1f} heap=3000.0')
+        rows.insert(-1, f'[12:01:30.000] SWOBJ tag=baseline_end t_ms=30000 ws=7100.0 priv={priv + 30 * background:.1f} heap=3000.0')
+    for i in range(1, n + 1):
+        t = 30000 + i * 20000
+        p = priv + background * t / 1000 + per_cycle * i + (0.7 if i % 2 else -0.7)
+        rows.insert(-1, f'[12:02:00.000] SWOBJ tag=cycle i={i} t_ms={t} built=4 placed=4 expired=4 closed={closed} dtor={closed} '
+                        f'close_us=900 drain_ms=1500 referencers=0 base=0 archive_refs=4 ws_before=7200.0 ws_after=7190.0 '
+                        f'priv_before={p + 9:.1f} priv_after={p:.1f} heap_before=3009.0 heap_after={3000.0 + per_cycle * i:.1f}')
+    return sa.table(sa.analyze(rows), 'test')
+
+
+lines, ok = sa.table(sa.analyze(run()), 'test')
+check(ok and any(ln.startswith('u6   SKIP') for ln in lines), 'u6 skipped when no cycles are asked')
+lines, ok = cycled()
+u6 = next(ln for ln in lines if ln.startswith('u6'))
+check(ok and 'PASS' in u6 and 'no_growth' in u6, 'u6: a steady background growth taken off, no growth with the cycles: passes')
+lines, ok = cycled(per_cycle=9.0)
+u6 = next(ln for ln in lines if ln.startswith('u6'))
+check(not ok and 'grows' in u6 and '+9.00 MB/cycle' in u6, 'u6: 9 MB a cycle left behind: fails with the slope')
+lines, ok = cycled(closed=0)
+check(not ok and 'not_closed' in next(ln for ln in lines if ln.startswith('u6')), 'u6: a close without its dtor fails')
+lines, ok = cycled(n=3, asked=20)
+check(not ok and '3 of 20 cycles' in next(ln for ln in lines if ln.startswith('u6')), 'u6: fewer cycles than asked: incomplete')
+lines, ok = cycled(baseline=False)
+check(not ok and 'incomplete' in next(ln for ln in lines if ln.startswith('u6')), 'u6: no baseline: incomplete')
+
 # rows_since: only what the launch appended; the whole file when it is shorter than the start (rolled over)
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, 'EDF6VehicleCrew.log')

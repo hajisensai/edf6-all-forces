@@ -3,15 +3,18 @@ mounts All Forces (tools/allforces_launch.py), puts this build's EDF6VehicleCrew
 (ig_Heigen601's plain) in the background (tests/autopilot/drive.py run) and asks `probe swobj n=N d=D models=ab
 thread=T`: the plugin lays N buildings on a grid D m ahead of the camera, model a (a single-part .mosb of the open map,
 copied) then model b (--b STEM, a model the range map never references; found in an extra resource pack that
-tools/swobj_pack.py cuts from the stock map that has it and puts in <game>/Mods/MAP for this run only, src/map_packs.h:
-opened before b's lookups, closed after its rounds), each twice: Preload (0x1169B0, a worker
+tools/swobj_pack.py cuts from the stock map that has it, with its index, and puts in <game>/Mods/MAP for this run only,
+src/map_packs.h: the probe asks for b's names, the index opens the pack before b's lookups; let go after its rounds and
+closed once nothing holds its resources), each twice: Preload (0x1169B0, a worker
 thread or the game thread) -> object (0x111C50) -> attach (Preload slot 0) -> rays / render / Havok bodies checked ->
 an area hit on building 0 (first round) -> Delete -> expiry -> Preload released -> rays and bodies checked again. Once
-it logs `SWOBJ done` (or stops) the game is quit, everything put back, and
+the pack is closed: an idle baseline (30 s), then --cycles times the pack asked for again, one round of b, the pack let
+go and closed, the memory logged after each close (the analyzer takes the baseline's growth off and checks it does not
+grow with the cycles). Once it logs `SWOBJ done` (or stops) the game is quit, everything put back, and
 tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unknown.
 
   python tests/autopilot/streamworld_objects_run.py [--n 4] [--d 200] [--thread both] [--b ksm_ym_parkbridge01]
-                                                    [--mission range] [--no-pack]
+                                                    [--mission range] [--no-pack] [--cycles 20]
 
 --no-pack: no extra pack (model b then finds only the range map's own pack: u1 not_in_pack).
 
@@ -38,11 +41,11 @@ ENDED = ('SWOBJ done', 'SWOBJ stop:', 'SWOBJ request refused', 'SWOBJ refused')
 
 
 def options(argv: list[str]) -> dict:
-    o = {'n': 4, 'd': 200, 'thread': 'both', 'b': 'ksm_ym_parkbridge01', 'mission': 'range', 'pack': True}
+    o = {'n': 4, 'd': 200, 'thread': 'both', 'b': 'ksm_ym_parkbridge01', 'mission': 'range', 'pack': True, 'cycles': 20}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
-        if a in ('--n', '--d'):
+        if a in ('--n', '--d', '--cycles'):
             o[a[2:]] = int(rest.pop(0))
         elif a in ('--thread', '--b', '--mission'):
             o[a[2:]] = rest.pop(0)
@@ -86,10 +89,11 @@ def main(argv: list[str]) -> int:
         # cut from the stock map before the game is touched (Root.cpk read only): the MAC (map.mapo's collision groups
         # of the model), the RAB (its .mdb files and every texture they name), the MAD (its bodies)
         files = swobj_pack.build(game, model=o['b'])
-        probe += f' pack={swobj_pack.NAME}'
+        probe += f' pack={swobj_pack.NAME} cycles={o["cycles"]}'
     # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
-    # rounds of settle 1.5 s, the hit 3 s (round 0), expiry up to 15 s, release 0.5 s
-    seconds = 180 + 2 * 2 * 25
+    # rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the baseline 30 s and each cycle's round
+    # (the same) and the pack's close (its debris gone)
+    seconds = 180 + 2 * 2 * 25 + (30 + o['cycles'] * 45 if o['pack'] else 0)
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_objects.log')
     rc = 1
     with gamelease.lease(game, 'streamworld_objects_run.py ' + ' '.join(argv)):

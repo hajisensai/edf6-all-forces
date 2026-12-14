@@ -8,13 +8,20 @@ The plugin itself decides each unknown (src/streamworld_objects_logic.h, the `SW
 when its value is one of PASS_VALUES below:
   u1 a model the map never referenced loads by name mid-mission (model b: rays hit it, its render is registered;
      not_in_pack: neither the open map's resource cache nor an extra pack has the model / collision, so nothing was
-     built; pack_not_open: the extra pack asked for (pack=) did not open);
+     built; pack_not_open: the pack expected (pack=) was not the one the indexes chose for b's names, or did not open);
   u2 the Preload (0x1169B0) made on a worker thread mid-mission without a fault (or, thread=game, on the game thread);
   u3 Delete -> expiry -> Preload release leaves none of the round's own Havok bodies in the world and no ray hit, and
      the respawn attaches no more than the first (the scene's body count moves with debris and the battle: logged only;
      own_uncounted: fewer own bodies counted at verify than buildings placed, so the count proves nothing);
   u4 the hit building took the stock destruction path, no stock map object went with it, the building runtime kept off;
   u5 no network group (the MapMgr +0xD8 entry is made, as the stock pass 2 does: the attach reads it): the run reached its end.
+And one the analyzer decides itself, from the `cycles=N` part of the run (skipped when N is 0):
+  u6 opening, using and closing the same pack N times leaks nothing: every cycle's pack closed (its dtor ran, after
+     its Preloads, objects and debris let its resources go), and private memory after each close, less the idle
+     baseline's growth over the same time (the test range grows by itself), does not grow with the cycle count (the
+     least-squares slope over cycles 2..N at most LEAK_MB_PER_CYCLE; the first left out: one-off caches). Values:
+     no_growth, grows, not_closed (a close missing, or its dtor did not run), incomplete (fewer cycles than asked, or no
+     baseline).
 No verdict line (the game died or the run stopped): every unknown FAILs, with the stop reason, whether the game process
 died mid-run (the plugin's CRASH line, or drive.py's exit code when the caller passes it) and the last SWOBJ line.
 Exit code 0 when every unknown asked passed, 1 otherwise (2: no SWOBJ run in the log).
@@ -27,6 +34,7 @@ import re
 import sys
 
 UNKNOWNS = ('u1', 'u2', 'u3', 'u4', 'u5')
+LEAK_MB_PER_CYCLE = 4.0   # a whole pack left behind is ~9 MB private (EDF6SWPK_PARKBRIDGE's open, the fourth run)
 PASS_VALUES = {
     'u1': {'yes', 'yes_after_build'},
     'u2': {'worker', 'game'},
@@ -41,6 +49,7 @@ TITLES = {
     'u3': 'despawn / respawn clean',
     'u4': 'record-number couplings',
     'u5': 'no network group',
+    'u6': 'pack cycles leak nothing',
 }
 
 _FIELD = re.compile(r'(\w+)=(\([^)]*\)|\S+)')
@@ -135,6 +144,11 @@ def analyze(rows: list[str]) -> dict:
     verify = []
     released = []
     packs = []
+    cycles = []
+    baseline = {}
+    start = next((r for r in reversed(rows) if 'SWOBJ start:' in r), '')
+    m = re.search(r'\bcycles=(\d+)', start)
+    asked = int(m.group(1)) if m else 0
     for f in lines:
         tag = f['tag']
         if isinstance(f.get('frame_ms_max'), (int, float)):
@@ -155,8 +169,12 @@ def analyze(rows: list[str]) -> dict:
             verify.append(f)
         elif tag == 'released':
             released.append(f)
-        elif tag in ('pack', 'pack_close', 'pack_left'):
+        elif tag in ('pack', 'pack_close', 'pack_left') and not f.get('cycle'):
             packs.append(f)
+        elif tag == 'cycle':
+            cycles.append(f)
+        elif tag in ('baseline_start', 'baseline_end'):
+            baseline[tag] = f
     return {
         'verdict': {u: str(verdict.get(u)) for u in UNKNOWNS} if verdict else None,
         'done': any(r.rstrip().endswith('SWOBJ done') for r in rows),
@@ -169,7 +187,40 @@ def analyze(rows: list[str]) -> dict:
         'verify': verify,
         'released': released,
         'packs': packs,
+        'cycles': cycles_verdict(asked, baseline, cycles),
     }
+
+
+def _slope(xs: list[float], ys: list[float]) -> float:
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    den = sum((x - mx) ** 2 for x in xs)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else 0.0
+
+
+def cycles_verdict(asked: int, baseline: dict, cycles: list[dict]) -> dict:
+    """u6 (the module docstring): {'value', 'detail'}."""
+    if not asked:
+        return {'value': 'skipped', 'detail': 'no cycles asked'}
+    b0, b1 = baseline.get('baseline_start'), baseline.get('baseline_end')
+    if len(cycles) < asked or not b0 or not b1:
+        return {'value': 'incomplete', 'detail': f'{len(cycles)} of {asked} cycles, baseline {"yes" if b0 and b1 else "no"}'}
+    bad = [c.get('i') for c in cycles if c.get('closed') != 1 or c.get('dtor') != 1]
+    if bad:
+        return {'value': 'not_closed', 'detail': f'cycles {bad} not closed / no dtor'}
+    span = float(b1['t_ms']) - float(b0['t_ms'])
+    rate = {k: (float(b1[k]) - float(b0[k])) / span if span > 0 else 0.0 for k in ('priv', 'heap')}
+    use = cycles[1:] if len(cycles) > 2 else cycles
+    xs = [float(c['i']) for c in use]
+    slopes = {}
+    for k in ('priv', 'heap'):
+        ys = [float(c[f'{k}_after']) - float(b0[k]) - rate[k] * float(c['t_ms']) for c in use]
+        slopes[k] = _slope(xs, ys) if len(xs) > 1 else 0.0
+    drain = max(float(c.get('drain_ms', 0)) for c in cycles)
+    refs = sorted({c.get('archive_refs') for c in cycles}, key=str)
+    detail = (f'{len(cycles)} cycles: private {slopes["priv"]:+.2f} MB/cycle, heap {slopes["heap"]:+.2f} MB/cycle after the '
+              f'baseline ({rate["priv"] * 1000:+.2f} / {rate["heap"] * 1000:+.2f} MB/s); drain max {drain:.0f} ms, '
+              f'archive refs at close {refs}')
+    return {'value': 'no_growth' if slopes['priv'] <= LEAK_MB_PER_CYCLE else 'grows', 'detail': detail}
 
 
 def _detail(u: str, result: dict) -> str:
@@ -211,6 +262,10 @@ def table(result: dict, label: str = '', rc: int | None = None) -> tuple[list[st
         state = 'SKIP' if value in SKIP_VALUES else 'PASS' if value in PASS_VALUES[u] else 'FAIL'
         ok = ok and state != 'FAIL'
         lines.append(f'{u:4} {state:6} {value:16} {TITLES[u]:28} {_detail(u, result)}')
+    cy = result['cycles']
+    state = 'SKIP' if cy['value'] == 'skipped' else 'PASS' if cy['value'] == 'no_growth' else 'FAIL'
+    ok = ok and state != 'FAIL'
+    lines.append(f'{"u6":4} {state:6} {cy["value"]:16} {TITLES["u6"]:28} {cy["detail"]}')
     c = result['costs']
     mem = ''
     if c['priv_mb']:
@@ -223,9 +278,10 @@ def table(result: dict, label: str = '', rc: int | None = None) -> tuple[list[st
                          f'{pk.get("priv_after")} MB')
         elif pk['tag'] == 'pack_close':
             lines.append(f'pack {pk.get("name")} closed: {pk.get("close_us")} us, private {pk.get("priv_before")} -> '
-                         f'{pk.get("priv_after")} MB')
+                         f'{pk.get("priv_after")} MB, heap {pk.get("heap_before")} -> {pk.get("heap_after")} MB, dtor '
+                         f'{pk.get("dtor")}, archive refs {pk.get("archive_refs")}, after {pk.get("drain_ms")} ms held')
         elif pk['tag'] == 'pack_left':
-            lines.append(f'pack {pk.get("name")} left open (the run stopped with it held)')
+            lines.append(f'pack {pk.get("name")} let go when the run stopped (closed once nothing holds it)')
     if not result['done']:
         lines.append('run not done (no `SWOBJ done`)')
     if result['crash']:

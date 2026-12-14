@@ -2410,8 +2410,10 @@ set_target_properties(streamworld_objects_check PROPERTIES RUNTIME_OUTPUT_DIRECT
 add_dependencies(offline_checks streamworld_objects_check)
 add_test(NAME streamworld_objects_check COMMAND streamworld_objects_check)
 add_test(NAME streamworld_objects_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_objects_analyze_test.py")
-# The extra map pack of one stock model for the streamed-object probe (tools/swobj_pack.py); the Root.cpk part skips without the game.
+# The extra map pack of one stock model for the streamed-object probe (tools/swobj_pack.py over tools/map_pack.py); the Root.cpk part skips without the game.
 add_test(NAME swobj_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/swobj_pack_test.py")
+# The extra map pack index (pylib/map_pack_index.py): the names a pack answers, read by src/map_packs.cpp.
+add_test(NAME map_pack_index COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_pack_index_test.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
 # The test launch of the game without Steam's launch flow (pylib/gamelaunch.py: drive.py, perfrun.py, run_test.py).
