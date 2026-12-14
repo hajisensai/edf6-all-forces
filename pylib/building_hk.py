@@ -4,7 +4,8 @@
 The building (building_gen.Shape) is cut into storey slabs (STOREYS_PER_PIECE storeys each) and, across, a grid of
 CELL_M cells in its rectangle frame; a piece is the footprint (holes kept) inside one cell, extruded through one slab.
 Too many pieces (> MOST_PIECES): the cells grow, then the slabs. Every piece is
-  * a bone of `<stem>_hk.mdb` (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
+  * a bone of `<stem>_hk.mdb` (each cell's outline re-chained from the cut triangles and ear-clipped again: one cap and
+    one wall quad per straight side, not one per footprint triangle) (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
     `<stem>_hk`, a kind-2 bounded bone per piece with identity local / inverse bind, one object on the first piece's
     bone and named after it, a mesh per material, vertices in model space skinned to their piece by BLENDINDICES column 0);
     outside walls carry the facade, cut faces and slab faces the concrete base texture, the top slab's top the roof's;
@@ -55,6 +56,15 @@ class _Acc:
         self.uv += list(uv)
         self.bone += [bone] * len(pts)
         self.tris += [(k0, k0 + i, k0 + i + 1) for i in range(1, len(pts) - 1)]
+
+    def mesh(self, pts: np.ndarray, n: np.ndarray, uv: np.ndarray, tris: list[tuple[int, int, int]], bone: int) -> None:
+        """Triangles over shared vertices `pts` (k, 3), wound as poly's."""
+        k0 = len(self.pos)
+        self.pos += list(pts)
+        self.nrm += [n] * len(pts)
+        self.uv += list(uv)
+        self.bone += [bone] * len(pts)
+        self.tris += [(k0 + a, k0 + b, k0 + c) for a, b, c in tris]
 
     def arrays(self) -> SimpleNamespace:
         return SimpleNamespace(tex=self.tex, pos=np.array(self.pos, np.float32).reshape(-1, 3),
@@ -137,6 +147,57 @@ def boundary(polys: list[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
     return list(edges.values())
 
 
+def loops(edges: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray]:
+    """The boundary edges chained into closed rings, collinear corners dropped (a straight side split where the cut
+    triangles met it is one side again): counter-clockwise outlines, clockwise holes."""
+    def key(p: np.ndarray) -> tuple:
+        return (round(float(p[0]) / KEY), round(float(p[1]) / KEY))
+    nxt: dict[tuple, list[tuple[np.ndarray, np.ndarray]]] = {}
+    for p, q in edges:
+        nxt.setdefault(key(p), []).append((p, q))
+    out = []
+    while nxt:
+        k = next(iter(nxt))
+        ring = []
+        while k in nxt:
+            p, q = nxt[k].pop()
+            if not nxt[k]:
+                del nxt[k]
+            ring.append(p)
+            k = key(q)
+        r = np.array(ring, np.float64)
+        keep = []
+        for i in range(len(r)):
+            a, b, c = r[i - 1], r[i], r[(i + 1) % len(r)]
+            if abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) > 1e-9:
+                keep.append(i)
+        if len(keep) >= 3:
+            out.append(r[keep])
+    return out
+
+
+def _inside(p: np.ndarray, ring: np.ndarray) -> bool:
+    x, y = float(p[0]), float(p[1])
+    hit = False
+    for i in range(len(ring)):
+        a, b = ring[i - 1], ring[i]
+        if (a[1] > y) != (b[1] > y) and x < a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]):
+            hit = not hit
+    return hit
+
+
+def caps(rings: list[np.ndarray]) -> list[np.ndarray]:
+    """Counter-clockwise triangles (k, 3, 2) of the region the rings bound (each hole under the outline holding it)."""
+    import building_gen as bg
+    outs = [r for r in rings if _area(r) > 0]
+    holes = [r for r in rings if _area(r) <= 0]
+    out = []
+    for o in outs:
+        mine = [h for h in holes if _inside(h.mean(0), o)]
+        out += list(bg.triangulate(o, mine))
+    return out
+
+
 def _p3(a: float, y: float, b: float) -> np.ndarray:
     return np.array([a, y, -b])                # building_gen._p3: model local (a, b) -> (x, z) = (a, -b)
 
@@ -171,22 +232,29 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
     children: list[tuple[str, int, bytes, bytes]] = []
     up, down = np.array([0.0, 1.0, 0.0]), np.array([0.0, -1.0, 0.0])
     for (i, j), polys in sorted(cells.items()):
-        edges = boundary(polys)
+        rings = loops(boundary(polys))
+        cap = caps(rings)
+        cap_pts: dict[tuple, int] = {}
+        for t in cap:
+            for q in t:
+                cap_pts.setdefault((float(q[0]), float(q[1])), len(cap_pts))
+        flat2 = np.array(list(cap_pts), np.float64).reshape(-1, 2)
+        cap_tris = [tuple(cap_pts[(float(q[0]), float(q[1]))] for q in t) for t in cap]
+        edges = [(r[k], r[(k + 1) % len(r)]) for r in rings for k in range(len(r))]
         for s in range(slabs):
             y0, y1 = ys[s], ys[s + 1]
             bone = len(bones) + 1
             bname = f'{name}{len(bones):03d}'
             bones.append(bname)
-            for poly in polys:
-                top = roof if s == slabs - 1 else base
-                top.poly(np.array([_p3(a, y1, b) for a, b in poly]), up, poly / 8.0, bone)
-                rev = poly[::-1]
-                base.poly(np.array([_p3(a, y0, b) for a, b in rev]), down, rev / 8.0, bone)
+            top = roof if s == slabs - 1 else base
+            top.mesh(np.array([_p3(a, y1, b) for a, b in flat2]), up, flat2 / 8.0, cap_tris, bone)
+            base.mesh(np.array([_p3(a, y0, b) for a, b in flat2]), down, flat2 / 8.0, [t[::-1] for t in cap_tris], bone)
             for p, q in edges:
                 d = q - p
                 ln = math.hypot(*d)
                 n = _p3(d[1] / ln, 0.0, -d[0] / ln)          # outward: right of the counter-clockwise edge
                 cut = (p[0] == q[0] and float(p[0]) in inner_x) or (p[1] == q[1] and float(p[1]) in inner_z)
+                # (a merged side keeps its kind: its corners were collinear, so a cut side stays on its grid line)
                 quad = np.array([_p3(p[0], y0, p[1]), _p3(q[0], y0, q[1]), _p3(q[0], y1, q[1]), _p3(p[0], y1, p[1])])
                 u = (d / ln)
                 up_, uq = float(np.dot(p, u)), float(np.dot(q, u))

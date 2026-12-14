@@ -611,8 +611,8 @@ def build_collision(donor: bytes, terrain_name: str, heights: np.ndarray | None,
     uint8 picks each quad's material of the terrain's palette (0..5, default 0). heights None: no lattice body (a map
     whose ground is meshes: its ground bodies are `bodies` with ground=True, on the terrain's palette). The donor's
     libraries and physics system are kept. keep_bodies appends to its bodies and named variants. `pieces`: debris
-    bodies (Piece) after the others, each a hknpConvexShape on the donor's first `_hk` body's cinfo (a donor without one
-    is refused)."""
+    bodies (Piece) after the others, each a hknpConvexShape (equal hulls share one) on the donor's first `_hk` body's
+    cinfo (a donor without one is refused)."""
     if tile_cells * tile_cells > MAX_PRIMS:
         raise ValueError('a tile holds at most %d quads' % MAX_PRIMS)
     tf = hkfile.read(donor)
@@ -664,13 +664,14 @@ def build_collision(donor: bytes, terrain_name: str, heights: np.ndarray | None,
         if keep_bodies:
             cinfos[k]['position'].set_vec((0.0, 0.0, 0.0))
             cinfos[k]['orientation'].set_vec((0.0, 0.0, 0.0, 1.0))
+    shared: dict[tuple, Block] = {}     # equal hulls, one shape (a grid's inner pieces are the same box)
     for k, pc in enumerate(pieces or [], old_count + len(made)):
-        don.cinfos.copy_element(hk_template, cinfos, k)
-        drag = cinfos[k]['dragProperties'].target
-        if drag is not None:
-            cinfos[k]['dragProperties'].set_target(hkfile.clone(drag))
-        shape = hkshape.write_convex(tf, hkshape.convex_data(np.asarray(pc.points, np.float64).tolist(), pc.radius))
-        cinfos[k]['shape'].set_target(shape)
+        don.cinfos.copy_element(hk_template, cinfos, k)      # (its dragProperties shared, read only)
+        pts = np.asarray(pc.points, np.float64)
+        sk = (round(float(pc.radius), 6),) + tuple(np.round(pts, 4).ravel().tolist())
+        if sk not in shared:
+            shared[sk] = hkshape.write_convex(tf, hkshape.convex_data(pts.tolist(), pc.radius))
+        cinfos[k]['shape'].set_target(shared[sk])
         cinfos[k]['name'].set_target(tf.string(pc.name))
         cinfos[k]['position'].set_vec((float(pc.position[0]), float(pc.position[1]), float(pc.position[2]), 0.0))
         cinfos[k]['orientation'].set_vec((0.0, 0.0, 0.0, 1.0))

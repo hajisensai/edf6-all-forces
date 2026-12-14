@@ -534,6 +534,13 @@ class Debris(unittest.TestCase):
         for polys in cells.values():
             self.assertAlmostEqual(sum(bh._area(q) for q in polys), 0.5)
             self.assertEqual(len(bh.boundary(polys)), 5)
+            rings = bh.loops(bh.boundary(polys))                   # chained again: the half square, 4 corners
+            self.assertEqual([len(r) for r in rings], [4])
+            self.assertAlmostEqual(sum(bh._area(np.array(t)) for t in bh.caps(rings)), 0.5)
+        # a courtyard: the hole stays a hole under its outline
+        sq = np.array([[0, 0], [4, 0], [4, 4], [0, 4]], np.float64)
+        hole = np.array([[1, 1], [1, 3], [3, 3], [3, 1]], np.float64)
+        self.assertAlmostEqual(sum(bh._area(np.array(t)) for t in bh.caps([sq, hole])), 12.0)
 
     def test_pieces_fill_the_building(self) -> None:
         import building_hk as bh
