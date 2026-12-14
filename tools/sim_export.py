@@ -502,7 +502,7 @@ def cmd_steel_tide(args) -> None:
             m = re.match(r'Advance\((\w+), "(\w+)"\)$', stmt)
             if m and m.group(1) in objects:
                 commands.append({'time': round(t, 2), 'squad': objects[m.group(1)],
-                                 'set_base': {'kind': 'advance', 'route': m.group(2), 'hold_radius': 60}})
+                                 'set_base': {'kind': 'advance', 'route': m.group(2), 'radius': 60}})
                 continue
         for func, a, _ in calls(stmt, r'CreateFriendSquad|CreateFriend|CreateEnemyGroup|CreateEnemy'):
             point = a[0].strip('"')
@@ -540,7 +540,7 @@ def cmd_steel_tide(args) -> None:
                     p.setdefault('groups', []).append(groups_of_name)
                 placements.append(p)
             if side == 'friend' and any(p['squad'] == base for p in placements if 'squad' in p):
-                squads[base] = {'goal': {'kind': 'advance', 'route': route_m.group(1), 'hold_radius': 60}} if route_m else \
+                squads[base] = {'goal': {'kind': 'advance', 'route': route_m.group(1), 'radius': 60}} if route_m else \
                     {'goal': {'kind': 'hold', 'point': point, 'radius': 60}}
             if var:
                 objects[var] = base

@@ -53,11 +53,13 @@ pub struct SimConfig {
     pub retarget: f32,
     /// 单位路径重算的最短间隔（秒）。
     pub path_refresh: f32,
+    /// 锚定目标的拴绳（米）：活动半径 = 守点 / 推进点半径 + 它（插件 ini NpcGoalLeash，默认 kLeashExtra）。
+    pub leash: f32,
 }
 
 impl Default for SimConfig {
     fn default() -> Self {
-        SimConfig { dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0 }
+        SimConfig { dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0, leash: crate::goal::K_LEASH_EXTRA }
     }
 }
 
@@ -529,72 +531,64 @@ fn retreat() -> f32 {
     0.3
 }
 
-/// 小队的自带目标（base）；规则见 goal.rs。
+/// 小队的自带目标（基础目标）；规则见 goal.rs（与 src/npc_goal_logic.h 同一套）。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SquadDef {
     pub goal: GoalDef,
-    /// 允许 support（去支援受压友军小队）；默认友军允许、敌军不允许。
-    #[serde(default)]
-    pub allow_support: Option<bool>,
-    /// 允许 regroup（战损过重后撤重整）；默认友军允许、敌军不允许。
-    #[serde(default)]
-    pub allow_regroup: Option<bool>,
-    /// 后撤重整点（默认出生点）。
-    #[serde(default)]
-    pub rally: Option<PointRef>,
 }
 
+/// 基础目标（C++ Base）。support / regroup 不是基础目标，由规则自选。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GoalDef {
-    /// 跟随某小队（不写 squad = 跟随最近的玩家替身）。
-    Follow {
-        #[serde(default)]
-        squad: Option<String>,
-    },
-    /// 守点：敌进半径迎击，清完回位。
+    /// 没有基础目标：自由小队（搜剿 200 m 内的敌群，没有就原地待命）。友军小队不写目标时就是它。
+    None {},
+    /// 跟着玩家（招募来的小队；有玩家替身时跟最近的那个，没有玩家时原地待命）。不参与支援 / 收拢。
+    Follow {},
+    /// 守点：敌进半径迎击，清完回位。锚点 = 这个点。
     Hold {
         point: PointRef,
         #[serde(default = "hold_r")]
         radius: f32,
     },
-    /// 向目标点或沿路线推进，沿途交战，到点转 hold。
+    /// 沿路线 / 点（最多 8 个）推进，边打边走，到点且点上没敌群算到达，全部到过守最后一个。锚点 = 正在去的点。
     Advance {
         #[serde(default)]
         route: Option<String>,
         #[serde(default)]
         points: Vec<PointRef>,
-        #[serde(default = "arrive_r")]
-        arrive: f32,
         #[serde(default = "hold_r")]
-        hold_radius: f32,
-    },
-    /// 护送某小队。
-    Escort {
-        squad: String,
-        #[serde(default = "escort_r")]
         radius: f32,
     },
-    /// 搜剿最近敌群。
-    Hunt {},
-    /// 支援某友军小队（多用于指令）。
-    Support { squad: String },
-    /// 后撤重整到某点。
-    Regroup {
-        #[serde(default)]
-        point: Option<PointRef>,
+    /// 护送某小队（它全灭后改守它最后的位置）。
+    Escort {
+        squad: String,
+        #[serde(default = "hold_r")]
+        radius: f32,
     },
+    /// 搜剿最近敌群（友军：200 m 内；敌军：全图最近的友方单位）。
+    Hunt {},
 }
 
 fn hold_r() -> f32 {
-    40.0
-}
-fn arrive_r() -> f32 {
-    15.0
-}
-fn escort_r() -> f32 {
     30.0
+}
+
+/// 玩家指令（C++ mapcmd::Command）：move = 只走；guard = 守那个点；attack_move = 边打边走。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PlayerOrder {
+    pub kind: OrderKind,
+    pub at: PointRef,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderKind {
+    Move,
+    Guard,
+    AttackMove,
 }
 
 /// 时刻指令：改自带目标（脚本的 Advance 之类）、下玩家指令、取消玩家指令。
@@ -606,7 +600,7 @@ pub struct Command {
     #[serde(default)]
     pub set_base: Option<GoalDef>,
     #[serde(default)]
-    pub order: Option<GoalDef>,
+    pub order: Option<PlayerOrder>,
     #[serde(default)]
     pub cancel_order: bool,
 }
@@ -1019,10 +1013,13 @@ impl Scenario {
         let check_goal = |g: &GoalDef, path: String, errs: &mut Vec<String>| {
             let mut e = |m: &str| errs.push(format!("{path}: {m}"));
             match g {
-                GoalDef::Follow { squad: Some(sq) } | GoalDef::Escort { squad: sq, .. } | GoalDef::Support { squad: sq }
-                    if !squad_side.contains_key(sq) =>
-                {
-                    e(&format!("小队 {sq:?} 不存在"));
+                GoalDef::Escort { squad: sq, radius } => {
+                    if !squad_side.contains_key(sq) {
+                        e(&format!("小队 {sq:?} 不存在"));
+                    }
+                    if *radius <= 0.0 {
+                        e("radius 要 > 0");
+                    }
                 }
                 GoalDef::Hold { point, radius } => {
                     if !self.point_exists(point) {
@@ -1032,18 +1029,25 @@ impl Scenario {
                         e("radius 要 > 0");
                     }
                 }
-                GoalDef::Advance { route, points, .. } => {
+                GoalDef::Advance { route, points, radius } => {
+                    let mut n = points.len();
                     match route {
-                        Some(r) if !self.map.routes.contains_key(r) => e(&format!("路线 {r:?} 不存在")),
+                        Some(r) => match self.map.routes.get(r) {
+                            Some(v) => n += v.len(),
+                            None => e(&format!("路线 {r:?} 不存在")),
+                        },
                         None if points.is_empty() => e("要写 route 或 points"),
                         _ => {}
+                    }
+                    if n > crate::goal::K_ROUTE_MOST {
+                        e(&format!("推进点最多 {} 个（和插件一致），现在 {n} 个", crate::goal::K_ROUTE_MOST));
                     }
                     if points.iter().any(|p| !self.point_exists(p)) {
                         e("points 引用了不存在的点位");
                     }
-                }
-                GoalDef::Regroup { point: Some(p) } if !self.point_exists(p) => {
-                    e("point 引用了不存在的点位");
+                    if *radius <= 0.0 {
+                        e("radius 要 > 0");
+                    }
                 }
                 _ => {}
             }
@@ -1053,11 +1057,6 @@ impl Scenario {
                 errs.push(format!("squads.{k}: 没有摆放条目属于这个小队"));
             }
             check_goal(&sd.goal, format!("squads.{k}.goal"), &mut errs);
-            if let Some(r) = &sd.rally {
-                if !self.point_exists(r) {
-                    errs.push(format!("squads.{k}.rally: 引用了不存在的点位"));
-                }
-            }
         }
         for (i, c) in self.commands.iter().enumerate() {
             let p = format!("commands[{i}]");
@@ -1073,8 +1072,10 @@ impl Scenario {
             if let Some(g) = &c.set_base {
                 check_goal(g, format!("{p}.set_base"), &mut errs);
             }
-            if let Some(g) = &c.order {
-                check_goal(g, format!("{p}.order"), &mut errs);
+            if let Some(o) = &c.order {
+                if !self.point_exists(&o.at) {
+                    errs.push(format!("{p}.order.at: 引用了不存在的点位"));
+                }
             }
         }
         if self.victory.time_limit <= 0.0 {

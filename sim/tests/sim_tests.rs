@@ -113,7 +113,7 @@ fn semantic_errors_name_the_field() {
     assert!(e.contains("unit_types.soldier.weapons[0].interval"), "{e}");
 
     let mut v = tiny();
-    v["commands"] = json!([{ "time": 5, "squad": "ghost", "order": { "kind": "hunt" } }]);
+    v["commands"] = json!([{ "time": 5, "squad": "ghost", "order": { "kind": "move", "at": [0, 0] } }]);
     let e = scenario::parse_value(v).unwrap_err();
     assert!(e.contains("commands[0].squad"), "{e}");
 
@@ -269,7 +269,7 @@ fn player_order_overrides_goal_in_scenario() {
     v["placements"] = json!([{ "name": "squad", "side": "friend", "unit": "soldier", "count": 4, "at": "a" }]);
     v["squads"] = json!({ "squad": { "goal": { "kind": "hold", "point": "a", "radius": 30 } } });
     v["commands"] = json!([
-        { "time": 20, "squad": "squad", "order": { "kind": "advance", "points": ["c"], "arrive": 10 } },
+        { "time": 20, "squad": "squad", "order": { "kind": "move", "at": "c" } },
         { "time": 60, "squad": "squad", "cancel_order": true }
     ]);
     v["victory"] = json!({ "time_limit": 100, "friend": [{ "kind": "hold", "point": "c", "radius": 15, "seconds": 3 }], "enemy": [] });

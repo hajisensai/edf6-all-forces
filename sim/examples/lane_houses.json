@@ -49,10 +49,10 @@
     }
   },
   "squads": {
-    "alpha": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" },
-    "bravo": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" },
-    "charlie": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" },
-    "rockets": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" }
+    "alpha": { "goal": { "kind": "hold", "point": "line", "radius": 60 } },
+    "bravo": { "goal": { "kind": "hold", "point": "line", "radius": 60 } },
+    "charlie": { "goal": { "kind": "hold", "point": "line", "radius": 60 } },
+    "rockets": { "goal": { "kind": "hold", "point": "line", "radius": 60 } }
   },
   "placements": [
     { "name": "alpha", "side": "friend", "unit": "ranger", "count": 6, "at": [-40, -130], "spread": 8 },

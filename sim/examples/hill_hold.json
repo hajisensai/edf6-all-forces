@@ -70,9 +70,9 @@
   "squads": {
     "hill_a": { "goal": { "kind": "hold", "point": "hill", "radius": 45 } },
     "hill_b": { "goal": { "kind": "hold", "point": "hill", "radius": 45 } },
-    "reserve": { "goal": { "kind": "hold", "point": "depot", "radius": 40 }, "allow_support": false },
-    "tanks": { "goal": { "kind": "advance", "route": "relief_road", "hold_radius": 50 } },
-    "aliens": { "goal": { "kind": "advance", "points": ["hill"], "arrive": 20 } }
+    "reserve": { "goal": { "kind": "hold", "point": "depot", "radius": 40 } },
+    "tanks": { "goal": { "kind": "advance", "route": "relief_road", "radius": 50 } },
+    "aliens": { "goal": { "kind": "advance", "points": ["hill"], "radius": 20 } }
   },
   "placements": [
     { "name": "hill_a", "side": "friend", "unit": "ranger", "count": 6, "at": [-15, 0], "spread": 8 },
@@ -91,8 +91,8 @@
     { "name": "storm1", "unit": "storm1", "at": "hill", "policy": "focus_threat", "retreat_hp": 0.3 }
   ],
   "commands": [
-    { "time": 90, "squad": "reserve", "set_base": { "kind": "advance", "route": "relief_road", "hold_radius": 40 } },
-    { "time": 100, "squad": "hill_b", "order": { "kind": "hold", "point": "west_flank", "radius": 30 } },
+    { "time": 90, "squad": "reserve", "set_base": { "kind": "advance", "route": "relief_road", "radius": 40 } },
+    { "time": 100, "squad": "hill_b", "order": { "kind": "guard", "at": "west_flank" } },
     { "time": 140, "squad": "hill_b", "cancel_order": true }
   ],
   "victory": {

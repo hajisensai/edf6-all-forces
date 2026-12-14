@@ -5,7 +5,7 @@
 //! - 射击不模拟真实弹道：开火时按散布与目标体型算命中概率，弹速有限时按飞行时间延后结算，并按目标横移量降低命中率；
 //!   没打中的弹落在目标附近，爆炸照样波及（含误伤）。
 
-use crate::goal::{self, Current, FollowTarget, Goal, Kind};
+use crate::goal::{self, Kind, Order};
 use crate::level::{self, LevelState, Multipliers};
 use crate::map::{Grid, V2};
 use crate::rng::Rng;
@@ -64,17 +64,18 @@ pub struct PlayerC {
 pub struct SquadC {
     pub name: String,
     pub side: Side,
-    pub base: Goal,
-    pub allow_support: bool,
-    pub allow_regroup: bool,
-    pub rally: V2,
+    pub base: goal::Base,
+    /// escort 的护送对象（小队下标）。
+    pub escort: Option<usize>,
+    /// 出生点（follow 没有玩家可跟时原地待命的点）。
+    pub start: V2,
     pub player: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum CommandC {
-    SetBase(Goal),
-    Order(Goal),
+    SetBase(goal::Base, Option<usize>),
+    Order(goal::Command),
     Cancel,
 }
 
@@ -127,7 +128,6 @@ pub struct Compiled {
     pub heat_w: usize,
     pub heat_h: usize,
     pub bounds: [f32; 4],
-    pub rules: goal::Rules,
     pub intent: Option<Intent>,
 }
 
@@ -138,24 +138,31 @@ fn resolve_point(s: &Scenario, p: &PointRef) -> V2 {
     }
 }
 
-fn goal_of(s: &Scenario, g: &GoalDef, squad_ix: &BTreeMap<String, usize>, rally: V2) -> Goal {
+fn base_of(s: &Scenario, g: &GoalDef, squad_ix: &BTreeMap<String, usize>) -> (goal::Base, Option<usize>) {
     match g {
-        GoalDef::Follow { squad: Some(q) } => Goal::Follow(FollowTarget::Squad(squad_ix[q])),
-        GoalDef::Follow { squad: None } => Goal::Follow(FollowTarget::Player),
-        GoalDef::Hold { point, radius } => Goal::Hold { point: resolve_point(s, point), radius: *radius },
-        GoalDef::Advance { route, points, arrive, hold_radius } => {
+        GoalDef::None {} => (goal::Base::default(), None),
+        GoalDef::Follow {} => (goal::follow_base(), None),
+        GoalDef::Hold { point, radius } => (goal::hold_base(resolve_point(s, point), *radius), None),
+        GoalDef::Advance { route, points, radius } => {
             let mut pts: Vec<V2> = Vec::new();
             if let Some(r) = route {
                 pts.extend(s.map.routes[r].iter().map(|p| resolve_point(s, p)));
             }
             pts.extend(points.iter().map(|p| resolve_point(s, p)));
-            Goal::Advance { points: pts, arrive: *arrive, hold_radius: *hold_radius }
+            (goal::advance_base(&pts, *radius), None)
         }
-        GoalDef::Escort { squad, radius } => Goal::Escort { squad: squad_ix[squad], radius: *radius },
-        GoalDef::Hunt {} => Goal::Hunt,
-        GoalDef::Support { squad } => Goal::Support { squad: squad_ix[squad] },
-        GoalDef::Regroup { point } => Goal::Regroup { point: point.as_ref().map(|p| resolve_point(s, p)).unwrap_or(rally) },
+        GoalDef::Escort { squad, radius } => (goal::escort_base(*radius), Some(squad_ix[squad])),
+        GoalDef::Hunt {} => (goal::hunt_base(), None),
     }
+}
+
+fn order_of(s: &Scenario, o: &PlayerOrder) -> goal::Command {
+    let order = match o.kind {
+        OrderKind::Move => Order::Move,
+        OrderKind::Guard => Order::Guard,
+        OrderKind::AttackMove => Order::AttackMove,
+    };
+    goal::Command { order, at: resolve_point(s, &o.at) }
 }
 
 pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
@@ -182,15 +189,9 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
         if !squad_ix.contains_key(&name) {
             squad_ix.insert(name.clone(), squads.len());
             let at = resolve_point(s, &pl.at);
-            squads.push(SquadC {
-                name,
-                side: pl.side,
-                base: Goal::Hunt,
-                allow_support: pl.side == Side::Friend,
-                allow_regroup: pl.side == Side::Friend,
-                rally: at,
-                player: false,
-            });
+            // 默认：友军 = 自由小队（没有基础目标），敌军 = 搜剿
+            let base = if pl.side == Side::Friend { goal::Base::default() } else { goal::hunt_base() };
+            squads.push(SquadC { name, side: pl.side, base, escort: None, start: at, player: false });
         }
     }
     let players_on = with_players && !s.players.is_empty();
@@ -201,46 +202,26 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
             squads.push(SquadC {
                 name: format!("player:{}", pd.name),
                 side: Side::Friend,
-                base: Goal::Hold { point: at, radius: 40.0 },
-                allow_support: false,
-                allow_regroup: false,
-                rally: at,
+                base: goal::hold_base(at, goal::K_HOLD_RADIUS),
+                escort: None,
+                start: at,
                 player: true,
             });
         }
     }
-    // 默认目标：友军守出生点，敌军搜剿
-    for sq in squads.iter_mut() {
-        if !sq.player {
-            sq.base = match sq.side {
-                Side::Friend => Goal::Hold { point: sq.rally, radius: 40.0 },
-                Side::Enemy => Goal::Hunt,
-            };
-        }
-    }
     for (k, sd) in &s.squads {
         let i = squad_ix[k];
-        if let Some(r) = &sd.rally {
-            squads[i].rally = resolve_point(s, r);
-        }
-        let rally = squads[i].rally;
-        squads[i].base = goal_of(s, &sd.goal, &squad_ix, rally);
-        if let Some(v) = sd.allow_support {
-            squads[i].allow_support = v;
-        }
-        if let Some(v) = sd.allow_regroup {
-            squads[i].allow_regroup = v;
-        }
+        (squads[i].base, squads[i].escort) = base_of(s, &sd.goal, &squad_ix);
     }
     let mut commands: Vec<(f32, usize, CommandC)> = Vec::new();
     for c in &s.commands {
         let i = squad_ix[&c.squad];
-        let rally = squads[i].rally;
         if let Some(g) = &c.set_base {
-            commands.push((c.time, i, CommandC::SetBase(goal_of(s, g, &squad_ix, rally))));
+            let (b, e) = base_of(s, g, &squad_ix);
+            commands.push((c.time, i, CommandC::SetBase(b, e)));
         }
-        if let Some(g) = &c.order {
-            commands.push((c.time, i, CommandC::Order(goal_of(s, g, &squad_ix, rally))));
+        if let Some(o) = &c.order {
+            commands.push((c.time, i, CommandC::Order(order_of(s, o))));
         }
         if c.cancel_order {
             commands.push((c.time, i, CommandC::Cancel));
@@ -356,7 +337,6 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
         heat_w,
         heat_h,
         bounds: b,
-        rules: goal::Rules::default(),
         intent: s.intent.clone(),
     })
 }
@@ -450,14 +430,57 @@ struct Unit {
     moved: bool,
 }
 
+/// 小队成员此刻怎么走、怎么打（C++：Effective(玩家指令, CommandOf(当前目标)) 交给成员的那一层）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// 跟着玩家（招募小队的默认）。
+    Follow,
+    /// 守点：敌进半径迎击，清完回位。
+    Guard,
+    /// 边打边走：射程内有敌就打。
+    AttackMove,
+    /// 只走（后撤重整、玩家的移动指令）。
+    Move,
+    /// 追着敌群打。
+    Hunt,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Drive {
+    mode: Mode,
+    at: V2,
+    radius: f32,
+}
+
 struct SquadR {
     goal: goal::State,
+    escort: Option<usize>,
+    /// 玩家指令（Order::None = 没有）。
+    order: goal::Command,
+    drive: Drive,
     members: Vec<u32>,
     maxhp_sum: f32,
-    view: goal::View,
+    /// 带队的（第一个站着的成员；C++ 的 top）、全队中心、站着的人数、血量和（power）、最近一次被敌人打的时刻。
+    top: V2,
+    center: V2,
+    alive: u32,
+    power: f32,
+    hurt_at: f32,
     stat: SquadStat,
     next_slot: u32,
 }
+
+/// 威胁权重：大型敌人算 3（C++：分值 ≥ kLargePoints；这里用碰撞半径 ≥ 4 m 近似），其余算 1。
+fn threat_weight(t: &TypeInfo) -> f32 {
+    if t.def.radius >= 4.0 {
+        3.0
+    } else {
+        1.0
+    }
+}
+
+/// 一次威胁列表最多几个（C++ kMaxThreats）。
+const MAX_THREATS: usize = 64;
 
 struct PlacementR {
     waves_left: u32,
@@ -498,7 +521,11 @@ pub struct Sim<'a> {
     hstart: Vec<u32>,
     hitems: Vec<u32>,
     scratch: Vec<u32>,
-    views: Vec<goal::View>,
+    friends: Vec<(usize, goal::Friend)>,
+    threats: Vec<(f32, u32)>,
+    tpos: Vec<V2>,
+    tweight: Vec<f32>,
+    groups: Vec<goal::Group>,
     hold_timers: Vec<f32>,
     res: RunResult,
     main_squad: Option<usize>,
@@ -519,13 +546,24 @@ impl<'a> Sim<'a> {
         let squads = c
             .squads
             .iter()
-            .map(|sq| SquadR {
-                goal: goal::State::new(sq.base.clone(), sq.allow_support, sq.allow_regroup, sq.rally),
-                members: Vec::new(),
-                maxhp_sum: 0.0,
-                view: goal::View { side: sq.side.index() as u8, pos: sq.rally, ..Default::default() },
-                stat: SquadStat { moving: 0.0, engaged: 0.0, idle: 0.0, arrive: None, supports: 0, regroups: 0 },
-                next_slot: 0,
+            .map(|sq| {
+                let mut g = goal::State::default();
+                goal::set_base(&mut g, sq.base.clone());
+                SquadR {
+                    goal: g,
+                    escort: sq.escort,
+                    order: goal::Command::default(),
+                    drive: Drive { mode: Mode::Guard, at: sq.start, radius: goal::K_HOLD_RADIUS },
+                    members: Vec::new(),
+                    maxhp_sum: 0.0,
+                    top: sq.start,
+                    center: sq.start,
+                    alive: 0,
+                    power: 0.0,
+                    hurt_at: f32::NEG_INFINITY,
+                    stat: SquadStat { moving: 0.0, engaged: 0.0, idle: 0.0, arrive: None, supports: 0, regroups: 0 },
+                    next_slot: 0,
+                }
             })
             .collect();
         let placements = c.placements.iter().map(|p| PlacementR { waves_left: p.total_waves, next_time: p.time }).collect();
@@ -549,7 +587,11 @@ impl<'a> Sim<'a> {
             hstart: vec![0; hw * hh + 1],
             hitems: Vec::new(),
             scratch: Vec::new(),
-            views: Vec::new(),
+            friends: Vec::new(),
+            threats: Vec::new(),
+            tpos: Vec::new(),
+            tweight: Vec::new(),
+            groups: Vec::new(),
             hold_timers: vec![0.0; ncond],
             res: RunResult {
                 seed,
@@ -667,7 +709,7 @@ impl<'a> Sim<'a> {
         self.res.squads = self
             .squads
             .iter()
-            .map(|s| SquadStat { supports: s.goal.support_count, regroups: s.goal.regroup_count, ..s.stat.clone() })
+            .map(|s| s.stat.clone())
             .collect();
         (self.res, self.violations)
     }
@@ -679,11 +721,14 @@ impl<'a> Sim<'a> {
         while self.next_cmd < self.c.commands.len() && self.c.commands[self.next_cmd].0 <= self.now {
             let c = self.c;
             let (_, sq, cmd) = &c.commands[self.next_cmd];
-            let st = &mut self.squads[*sq].goal;
+            let sq = &mut self.squads[*sq];
             match cmd {
-                CommandC::SetBase(g) => st.set_base(g.clone()),
-                CommandC::Order(g) => st.set_order(g.clone()),
-                CommandC::Cancel => st.cancel_order(),
+                CommandC::SetBase(b, e) => {
+                    goal::set_base(&mut sq.goal, b.clone());
+                    sq.escort = *e;
+                }
+                CommandC::Order(o) => sq.order = *o,
+                CommandC::Cancel => sq.order = goal::Command::default(),
             }
             self.next_cmd += 1;
         }
@@ -833,83 +878,246 @@ impl<'a> Sim<'a> {
     // -------------------------------------------------------------------------------------------------------------
     // 小队
 
+    fn ms(&self) -> u64 {
+        (self.now as f64 * 1000.0).round() as u64
+    }
+
     fn update_squads(&mut self) {
-        self.views.clear();
-        let er = self.c.rules.engage_radius;
         let mut best_main: Option<(u32, usize)> = None;
         for si in 0..self.squads.len() {
             let sq = &self.squads[si];
             let mut sum = [0.0f32, 0.0];
             let mut alive = 0u32;
             let mut hp = 0.0f32;
+            let mut top = None;
+            let mut hurt = f32::NEG_INFINITY;
             for &m in &sq.members {
                 let u = &self.units[m as usize];
+                hurt = hurt.max(u.last_hit_at);
                 if u.state == UState::Up {
+                    top.get_or_insert(u.pos);
                     sum[0] += u.pos[0];
                     sum[1] += u.pos[1];
                     alive += 1;
                     hp += u.hp;
                 }
             }
-            let mut v = sq.view;
-            if alive > 0 {
-                v.pos = [sum[0] / alive as f32, sum[1] / alive as f32];
+            let side = self.c.squads[si].side;
+            let sq = &mut self.squads[si];
+            if let Some(t) = top {
+                sq.top = t;
+                sq.center = [sum[0] / alive as f32, sum[1] / alive as f32];
             }
-            v.alive = alive;
-            v.strength = if sq.maxhp_sum > 0.0 { hp / sq.maxhp_sum } else { 0.0 };
-            let side = v.side;
-            let mut near = 0u32;
-            if alive > 0 {
-                self.near(v.pos, er, |j| {
-                    let u = &self.units[j as usize];
-                    if u.side != side && dist2(u.pos, v.pos) <= er * er {
-                        near += 1;
-                    }
-                });
-            }
-            v.enemies_near = near;
-            v.pressure = near as f32 / alive.max(1) as f32;
-            self.views.push(v);
-            if side == 0 && !self.c.squads[si].player && alive > 0 && best_main.is_none_or(|(a, _)| alive > a) {
+            sq.alive = alive;
+            sq.power = hp;
+            sq.hurt_at = hurt;
+            if side == Side::Friend && !self.c.squads[si].player && alive > 0 && best_main.is_none_or(|(a, _)| alive > a) {
                 best_main = Some((alive, si));
             }
         }
         self.main_squad = best_main.map(|(_, i)| i);
+        let ms = self.ms();
+        let mut friends_made = false;
         for si in 0..self.squads.len() {
-            self.squads[si].view = self.views[si];
-            if self.views[si].alive == 0 || self.c.squads[si].player {
+            if self.squads[si].alive == 0 || self.c.squads[si].player {
                 continue;
             }
-            if self.now < self.squads[si].goal.next_eval {
+            if goal::due(&self.squads[si].goal, ms) {
+                if self.c.squads[si].side == Side::Friend {
+                    if !friends_made {
+                        self.make_friends();
+                        friends_made = true;
+                    }
+                    self.friend_think(si, ms);
+                } else {
+                    self.enemy_think(si, ms);
+                }
+                let b = &self.squads[si].goal.base;
+                if b.kind == Kind::Advance && b.next >= b.at.len() && self.squads[si].stat.arrive.is_none() {
+                    self.squads[si].stat.arrive = Some(self.now);
+                }
+            }
+            self.squads[si].drive = self.drive_of(si);
+        }
+    }
+
+    /// 友军小队的压力表（C++ GoalFriends）：每支站着的 NPC 小队，60 m 内敌人权重 / 人数，5 s 内挨过打 +0.5。
+    fn make_friends(&mut self) {
+        let mut out = std::mem::take(&mut self.friends);
+        out.clear();
+        for si in 0..self.squads.len() {
+            let sq = &self.squads[si];
+            if sq.alive == 0 || self.c.squads[si].player || self.c.squads[si].side != Side::Friend {
                 continue;
             }
-            let pos = self.views[si].pos;
-            let side = self.views[si].side;
-            let mut nearest_enemy: Option<(f32, V2)> = None;
-            let mut nearest_player: Option<(f32, V2)> = None;
-            for u in &self.units {
-                if u.state != UState::Up {
-                    continue;
+            let top = sq.top;
+            let r = goal::K_PRESSURE_RANGE;
+            let mut w = 0.0f32;
+            self.near(top, r, |j| {
+                let u = &self.units[j as usize];
+                if u.side == 1 && dist2(u.pos, top) < r * r {
+                    w += threat_weight(&self.c.types[u.ty as usize]);
                 }
-                let d = dist2(u.pos, pos);
-                if u.side != side && nearest_enemy.is_none_or(|(bd, _)| d < bd) {
-                    nearest_enemy = Some((d, u.pos));
-                }
-                if u.player >= 0 && u.side == side && nearest_player.is_none_or(|(bd, _)| d < bd) {
-                    nearest_player = Some((d, u.pos));
-                }
-            }
-            let ctx = goal::Ctx {
-                now: self.now,
-                squads: &self.views,
-                nearest_enemy: nearest_enemy.map(|x| x.1),
-                nearest_player: nearest_player.map(|x| x.1),
+            });
+            let f = goal::Friend {
+                key: si as u32 + 1,
+                at: top,
+                pressure: goal::pressure(w, sq.alive as i32, self.now - sq.hurt_at < 5.0),
+                follows: sq.goal.base.kind == Kind::Follow,
             };
-            goal::evaluate(&mut self.squads[si].goal, si, &ctx, &self.c.rules);
-            let cur = self.squads[si].goal.current;
-            if cur.arrived && self.squads[si].stat.arrive.is_none() && cur.source == goal::Source::Base {
-                self.squads[si].stat.arrive = Some(self.now);
+            out.push((si, f));
+        }
+        self.friends = out;
+    }
+
+    fn friend_think(&mut self, si: usize, ms: u64) {
+        let top = self.squads[si].top;
+        // 200 m 内的敌人，按距离取最近的 MAX_THREATS 个（C++ 取网格里先遇到的 64 个，再单问最近的一个）
+        let mut th = std::mem::take(&mut self.threats);
+        th.clear();
+        let r = goal::K_HUNT_RANGE;
+        self.near(top, r, |j| {
+            let u = &self.units[j as usize];
+            let d = dist2(u.pos, top);
+            if u.side == 1 && d < r * r {
+                th.push((d, j));
             }
+        });
+        th.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        th.truncate(MAX_THREATS);
+        let mut tp = std::mem::take(&mut self.tpos);
+        let mut tw = std::mem::take(&mut self.tweight);
+        tp.clear();
+        tw.clear();
+        for &(_, j) in &th {
+            let u = &self.units[j as usize];
+            tp.push(u.pos);
+            tw.push(threat_weight(&self.c.types[u.ty as usize]));
+        }
+        let mut groups = std::mem::take(&mut self.groups);
+        goal::groups(&tp, &tw, top, &mut groups, goal::K_GROUPS_MOST);
+        let near_engaged = th.first().is_some_and(|&(d, _)| d.sqrt() <= goal::K_ENGAGE_RANGE);
+        let friends: Vec<goal::Friend> = self.friends.iter().filter(|(k, _)| *k != si).map(|(_, f)| *f).collect();
+        let (escort_alive, escort_at) = match self.squads[si].escort {
+            Some(e) if self.squads[e].alive > 0 => (true, self.squads[e].top),
+            _ => (false, [0.0, 0.0]),
+        };
+        let ctx = goal::Context {
+            leash: self.c.cfg.leash,
+            ms,
+            at: top,
+            power: self.squads[si].power,
+            engaged: goal::engaged(&groups) || near_engaged,
+            friends: &friends,
+            groups: &groups,
+            escort_alive,
+            escort_at,
+        };
+        let sq = &mut self.squads[si];
+        let was = sq.goal.current.kind;
+        if goal::step(&mut sq.goal, &ctx) {
+            let now = sq.goal.current.kind;
+            if now != was {
+                match now {
+                    Kind::Support => sq.stat.supports += 1,
+                    Kind::Regroup => sq.stat.regroups += 1,
+                    _ => {}
+                }
+            }
+        }
+        self.threats = th;
+        self.tpos = tp;
+        self.tweight = tw;
+        self.groups = groups;
+    }
+
+    /// 敌军小队：不走友军规则，只按基础目标——搜剿（全图最近的友方单位）/ 守点 / 沿点推进 / 护送。
+    fn enemy_think(&mut self, si: usize, ms: u64) {
+        let top = self.squads[si].top;
+        let target = match self.squads[si].goal.base.kind {
+            Kind::Hunt | Kind::None | Kind::Follow => self.nearest_unit(top, 0),
+            _ => None,
+        };
+        let escort = match self.squads[si].escort {
+            Some(e) if self.squads[e].alive > 0 => Some(self.squads[e].top),
+            _ => None,
+        };
+        let sq = &mut self.squads[si];
+        sq.goal.thought = ms;
+        let b = &mut sq.goal.base;
+        let g = match b.kind {
+            Kind::Hold => goal::Goal { kind: Kind::Hold, at: b.at[0], radius: b.radius, param: 0 },
+            Kind::Advance => {
+                while b.next < b.at.len() && goal::horiz(top, b.at[b.next]) <= b.radius {
+                    b.next += 1;
+                }
+                if b.next < b.at.len() {
+                    goal::Goal { kind: Kind::Advance, at: b.at[b.next], radius: b.radius, param: 0 }
+                } else {
+                    goal::Goal { kind: Kind::Hold, at: b.at[b.at.len() - 1], radius: b.radius, param: 0 }
+                }
+            }
+            Kind::Escort => match escort {
+                Some(at) => goal::Goal { kind: Kind::Escort, at, radius: b.radius, param: 0 },
+                None => goal::Goal { kind: Kind::Hold, at: sq.goal.current.at, radius: b.radius, param: 0 },
+            },
+            _ => match target {
+                Some(at) => goal::Goal { kind: Kind::Hunt, at, radius: goal::K_GROUP_RADIUS, param: 0 },
+                None => goal::Goal { kind: Kind::Hold, at: top, radius: goal::K_HOLD_RADIUS, param: goal::K_HOME },
+            },
+        };
+        sq.goal.current = g;
+    }
+
+    /// 离 `p` 最近的、`side` 方站着的单位的位置。
+    fn nearest_unit(&self, p: V2, side: u8) -> Option<V2> {
+        let mut best: Option<(f32, V2)> = None;
+        for u in &self.units {
+            if u.state != UState::Up || u.side != side {
+                continue;
+            }
+            let d = dist2(u.pos, p);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, u.pos));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// 玩家指令压过目标（C++ Effective），再换成成员的走法。
+    fn drive_of(&self, si: usize) -> Drive {
+        let sq = &self.squads[si];
+        if goal::player_drives(&sq.order) {
+            let mode = match sq.order.order {
+                Order::Move => Mode::Move,
+                Order::Guard => Mode::Guard,
+                _ => Mode::AttackMove,
+            };
+            return Drive { mode, at: sq.order.at, radius: goal::K_HOLD_RADIUS };
+        }
+        let g = sq.goal.current;
+        let d = |mode| Drive { mode, at: g.at, radius: g.radius.max(1.0) };
+        match g.kind {
+            Kind::Follow => {
+                // 招募小队：跟最近的玩家替身；没有玩家时在出生点待命
+                let mut best: Option<(f32, V2)> = None;
+                for &pu in &self.player_units {
+                    let u = &self.units[pu as usize];
+                    let dd = dist2(u.pos, sq.top);
+                    if u.state != UState::Dead && best.is_none_or(|(b, _)| dd < b) {
+                        best = Some((dd, u.pos));
+                    }
+                }
+                match best {
+                    Some((_, at)) => Drive { mode: Mode::Follow, at, radius: 20.0 },
+                    None => Drive { mode: Mode::Guard, at: self.c.squads[si].start, radius: goal::K_HOLD_RADIUS },
+                }
+            }
+            Kind::Hold | Kind::Escort => d(Mode::Guard),
+            Kind::Advance | Kind::Support => d(Mode::AttackMove),
+            Kind::Hunt => d(Mode::Hunt),
+            Kind::Regroup => d(Mode::Move),
+            Kind::None => Drive { mode: Mode::Guard, at: sq.top, radius: goal::K_HOLD_RADIUS },
         }
     }
 
@@ -1122,18 +1330,17 @@ impl<'a> Sim<'a> {
             if u.player >= 0 {
                 (dest, stop) = self.player_dest(i, tpos, tdist, engage_r);
             } else {
-                let cur: Current = self.squads[u.squad as usize].goal.current;
-                let gd = self.formation(i, cur.point);
+                let dr = self.squads[u.squad as usize].drive;
+                let gd = self.formation(i, dr.at);
                 dest = gd;
                 if let Some(tp) = tpos {
-                    let chase = match cur.kind {
-                        Kind::Regroup => false,
-                        Kind::Hunt => true,
-                        Kind::Advance if !cur.arrived => tdist <= tinfo.max_range.max(melee_reach) || (tinfo.melee_behavior && tdist < 40.0),
-                        Kind::Support => tdist <= tinfo.max_range.max(melee_reach) * 1.2,
-                        Kind::Follow | Kind::Escort if dist(pos, cur.point) > cur.radius * 1.5 => tdist <= engage_r,
-                        // hold / 到点的 advance / 跟随范围内：敌进半径迎击
-                        _ => dist(tp, cur.point) <= cur.radius + 30.0 || tdist <= engage_r,
+                    let chase = match dr.mode {
+                        Mode::Move => false,
+                        Mode::Hunt => true,
+                        Mode::AttackMove => tdist <= tinfo.max_range.max(melee_reach) || (tinfo.melee_behavior && tdist < 40.0),
+                        Mode::Follow if dist(pos, dr.at) > dr.radius * 1.5 => tdist <= engage_r,
+                        // 守点 / 跟随范围内：敌进半径迎击
+                        _ => dist(tp, dr.at) <= dr.radius + 30.0 || tdist <= engage_r,
                     };
                     if chase {
                         if tdist > engage_r || !self.units[i].target_los {
@@ -1185,7 +1392,7 @@ impl<'a> Sim<'a> {
     fn player_dest(&self, i: usize, tpos: Option<V2>, tdist: f32, engage_r: f32) -> (V2, bool) {
         let u = &self.units[i];
         let pc = &self.c.players[u.player as usize];
-        let main = self.main_squad.map(|s| self.views[s].pos);
+        let main = self.main_squad.map(|s| self.squads[s].center);
         let anchor = match pc.policy {
             PlayerPolicy::Hold => pc.at,
             _ => main.unwrap_or(pc.at),

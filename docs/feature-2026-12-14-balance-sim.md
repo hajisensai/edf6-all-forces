@@ -48,14 +48,14 @@ JSON，未知字段直接报错（报出字段路径）。完整例子见 `sim/e
 | `map` | `bounds [x0,z0,x1,z1]`；`obstacles`（`center`、`size`、`angle_deg`、`height`、可选 `hp`：可被爆炸打掉）；`heights`（高度区，只影响视线）；`points`（命名点）；`routes`（点名或坐标的折线） |
 | `unit_types` | 每个类型：`hp`、`speed`、`radius`、`flying` / `altitude`、`sight`、`scaling`（缩放类别）、`vehicle`、`weapons`、`melee`、`down`（倒地 / 救援）、`revives`（会去救人）、`behavior`（auto / melee / ranged）、`keep_range`、`fire_while_moving`、`regen` |
 | `weapons[]` | `damage`、`pellets`、`magazine`、`interval`、`reload`、`range`、`min_range`、`speed`（不写 = 即中）、`spread_deg`、`blast_radius`、`friendly_fire`、`targets`（any / ground / air） |
-| `squads` | 小队的自带目标 `goal`、`allow_support`、`allow_regroup`、`rally`（收拢点） |
+| `squads` | 小队的自带目标（基础目标）`goal` |
 | `placements[]` | `name`、`side`（friend / enemy）、`unit`、`count`、`at`（点名或坐标）、`spread`、`squad`（默认 = name）、`groups`、`level`（脚本等级倍率，原版 CreateEnemy 第 3 个参数）、`trigger`（`time`，`group_below: {group, count}`）、`repeat`（`interval`、`times`） |
 | `players[]` | 玩家替身：`unit`、`at`、`policy`（follow_main / focus_threat / hold）、`retreat_hp` |
-| `commands[]` | 时间轴上的指令：`set_base`（脚本改派基础目标）、`order`（玩家指令）、`cancel_order` |
+| `commands[]` | 时间轴上的指令：`set_base`（脚本改派基础目标）、`order`（玩家指令 `{kind: move / guard / attack_move, at}`）、`cancel_order` |
 | `victory` | `time_limit`、`on_timeout`（friend / enemy / draw）、`friend` / `enemy` 条件（annihilate / hold{point, radius, seconds} / players_dead），任一满足即胜 |
 | `variants[]` | `{name, patch: [...]}`，patch 是 JSON Patch 的 `add` / `replace` / `remove` 加 `scale`（数值乘一个倍数） |
 
-小队目标 `goal.kind`：`follow`（跟小队或玩家）、`hold`、`advance`（沿 route 或 points 推进，到终点后守住）、`escort`、`hunt`、`support`、`regroup`。
+基础目标 `goal.kind`：`none`（自由小队，友军不写时的默认）、`follow`（招募小队：跟玩家替身）、`hold{point, radius=30}`、`advance{route / points（合计 ≤ 8）, radius=30}`（到点且点上没敌群算到达，全部到过守最后一个）、`escort{squad, radius=30}`、`hunt`。support / regroup 不是基础目标，由规则自选。敌军小队默认 `hunt`。
 
 ### 变体
 
@@ -73,14 +73,25 @@ JSON，未知字段直接报错（报出字段路径）。完整例子见 `sim/e
 
 ## 友军「自带目标」规则
 
-集中在 `sim/src/goal.rs`，和插件里的 `src/npc_goal_logic.h`（另一条线，[feature-2026-12-14-npc-goal.md](feature-2026-12-14-npc-goal.md)）对照。每个友军小队有**基础目标**（场景 / 脚本给）和**当前目标**（约每 1 s 重新评估一次，带滞回）。优先级从高到低：
+**`sim/src/goal.rs` 与 `src/npc_goal_logic.h` 对应，改一边必须改另一边**（规则表见 [feature-2026-12-14-npc-goal.md](feature-2026-12-14-npc-goal.md)）。常量、Pick / Step 的顺序、滞回、拴绳逐条照搬；`goal.rs` 的单元测试照搬 `tests/npc_goal_logic_test.cpp` 的全部情形（玩家指令优先、放手取最新目标、推进顺序、支援 / 收拢滞回、搜剿、护送、敌群汇总、拴绳：连续 40 次重算不越界、两队互援不来回跑、出拴绳立即回位、招募小队），输入输出一致。
 
-1. 玩家指令（`order`）：覆盖一切；`cancel_order` 回到**最新的**基础目标（中途被 `set_base` 改过就回新的）。
-2. 收拢（regroup）：兵力 < 35% 且低于上次退出时 − 15% 才进入；在收拢点附近 15 s 无敌或兵力回到 70% 才退出。
-3. 支援（support）：自己压力低（附近敌我比 < 1），250 m 内同阵营小队压力 ≥ 2 时去支援压力最大的；至少待 5 s，对方压力降到 1 以下、对方全灭或自己压力 ≥ 2 时回去。
-4. 基础目标。推进（advance）的进度属于基础目标，被支援 / 收拢打断后接着走。
+每个友军小队有**基础目标**和**当前目标**（每 1 s 一次 `step`，带滞回）。从高到低：
 
-敌人不用这套：近战冲最近的目标，远程保持射程的 `keep_range` 倍，飞行单位无视障碍。
+1. 玩家指令（`order`：move / guard / attack_move）：压过当前目标（C++ `Effective`）。指令期间 `step` 照常跑，推进点被走过也算完成；`cancel_order` 后取最新的当前目标，不走回头路。
+2. follow 基础目标：一直跟玩家，不支援、不收拢。
+3. 收拢（regroup）：自由基础目标（不是 follow / escort）的兵力（存活血量和 / 历史最高）< 0.35 进入；回到 0.6，或在收拢点 20 m 内不交火待满 15 s（此时以当前兵力为新基准）退出。收拢点：400 m 内最近的平静友军（压力 < 0.4）> 守点 / 推进的上一点 / 护送对象 > 自己的待命点。
+4. 支援（support）：自由基础目标、兵力 ≥ 0.6、没出拴绳时：正在支援的友军压力仍 ≥ 0.4 且在 250 m 内就继续；否则自己没交火（60 m 内无敌）时，去 200 m 内压力 ≥ 1 的友军里压力最大的。
+   - **锚点**：守点 = 那个点；推进 = 正在去的点（全部到过取最后一个）；follow / escort / hunt / none 没有锚点。
+   - **活动半径** = 基础半径 + 拴绳（`sim.leash`，默认 kLeashExtra = 120 m，对应插件 ini `NpcGoalLeash`）。有锚点的小队只支援锚点活动半径内的友军；人在活动半径外时立即回位（不等 5 s 驻留）。
+   - **招募小队**（基础目标 follow，`Friend.follows`）：没有锚点的自由小队不去支援；有锚点的只在活动半径内才支援。
+5. 基础目标：hold 守点；advance 推进到下一点；escort 守着护送对象（它全灭后改守它最后的位置）。
+6. hunt / 没有基础目标：搜剿 200 m 内最近的敌群（按最近成员距离；正在搜剿的那群在最近距离 × 1.3 内就保持）；没有就原地待命（待命点 = 闲下来那一刻的位置）。
+
+驻留：进出 hunt / support 的切换要当前目标保持满 5 s（进出 regroup 和出拴绳除外）；同类同参数、目标点移动 < 20 m 不重下。
+
+接入模拟（`sim.rs`）：位置用带队的（第一个站着的成员，对应 C++ 的 top）；敌群 = 200 m 内最近的 64 个敌人按 40 m 聚类（C++ 取网格里先遇到的 64 个）；压力 = 60 m 内敌人权重 / 存活人数 + 5 s 内挨过打 0.5，大型敌人权重 3（C++ 按分值，这里用碰撞半径 ≥ 4 m 近似）；兵力 = 存活成员血量和。目标换成成员的走法：hold / escort / guard → 守点（敌进半径 + 30 m 或进射程迎击），advance / support / hunt / attack_move → 边打边走，regroup / move → 只走。
+
+敌人不用这套：按基础目标搜剿（全图最近的友方单位）/ 守点 / 沿点推进 / 护送；近战冲最近的目标，远程保持射程的 `keep_range` 倍，飞行单位无视障碍。
 
 ## 等级（按原版公式）
 
