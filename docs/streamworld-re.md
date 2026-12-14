@@ -399,3 +399,23 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 7. 高度场单独作为主地面时的手感：焊接、角色站立（M），E0 掠地段会验证。
 8. 近景和远景两个 pass 在 500–1000 m 重叠带的合成方式（L）；远景件怎么表现小坑。
 9. 岛的方案选 (I) 还是 (II)，以及联机拴绳：要上拍板台。
+
+## 11. 安装数据格式（安装侧，`pylib/streamworld.py`、`tools/make_streamworld.py`）
+
+安装把 `ig_Heigen601`（测试场地图）改成「一个 30 块的块池」，只改 `Mods\MAP` 下的文件，owner 登记为 `streamworld`。与大地图（`bigmap`）互斥：已装大地图时 `make_streamworld` 拒绝并提示先 `make_bigmap --remove`；安装器在测试场模式（环境变量 `EDF6_STREAMWORLD=1`，正式包永不设）下不装大地图、改装块池，卸载时一并移除。`make_streamworld.py --check` 只在内存里建并校验，不写游戏目录。
+
+**文件**（`Mods\MAP\`）：`IG_HEIGEN601.MAC`（原图 + 30 条放置记录）、`IG_HEIGEN601.MAD`（原图碰撞 + 30 个高度场 body）、`EDF6SW_BLK_00..29.FMB`（30 个相同的平地渲染件，各约 1.6 MB）、`IG_HEIGEN601.STREAM`（运行时登记表，3400 字节）。
+
+**块**：1024 m 见方，4 m 格，257 x 257 采样（与 `streamworld_logic.h` 的 kBlock / kCell / kCells / kSamples / kPoolSlots 一致，`tests/streamworld_guard.py` 守卫）。渲染件 = 64 个 33 x 33 顶点的叶，模型空间 [0,1024]，单一材质层（取自测试平原 `IG_HEIGEN507_2` 第 0 层，7 m / 100 m 平铺）；碰撞 = 一个 hkpHeightField 形状 + 一个 body，`filter info` 同 underlay（0x11），cinfo 抄原图地面 body。body 名 `edf6sw_blk_NN.edf6sw_blk_NN_edf6underlay0`。高度量化：offset -500、scale 4000/65535（float32）、aabb y 补成 [-500, 3500]（`hkheightfield.write` 只留了地板）。
+
+**STREAM**（小端）：头 40 字节 `<4sIIIffIffHH`：`b'EDSW'`、版本 1、块数 30、环内块数 25、block f32 1024、cell f32 4、samples u32 257、offset f32 -500、scale f32、平地量化值 u16 8191、保留 u16 0；其后每槽 112 字节 `<32s64s3fI`：模型名（NUL 补齐 ASCII）、完整 body 名、停靠位置 x y z（f32，块原点在碰撞世界的位置）、保留 u32 0。总长 40 + 30 x 112 = 3400。槽 0..24 是 5 x 5 环（`a, b = divmod(k, 5)`），25..29 是备用。
+
+**自己定的值**（要改请连同本节与测试一起改）：
+- 停靠位置：x = -2560 + 1024a、z = -2560 + 1024b；环块 y = -2400，备用块 y = -1800。块盒 y 范围是位置 + [-500, 3500]，全部落在默认物理世界 ±3000 内（BigWorld 0 时世界半宽 3000；安装在 ini 存在时把 BigWorld 设为 0），环块盒顶 y = 1100，备用顶 1700，低于游戏玩法区、不会和地面或载具相交。
+- 平地高度：量化取 floor，所以 0 m 对应 FLAT_Q = 8191，实际高度 -0.0610 m（比 0 低不到一格 scale）；渲染件和碰撞用同一个值，不会各差一点。
+- 渲染分割线：高度场的折叠 0 在每格沿 B-C 对角线切，原 `fmb_build` 沿 A-D 切；给 `fmb_build.build / leaf_blob` 加了 `fold_bc` 参数（默认 False，SK 地图不变），块池用 True，三角形索引 `[a,b,c,d,c,b]`。运行时改高度后渲染和碰撞才是同一张面。
+- 叶 32 格（33 x 33 顶点），不用 64：与现有 fmb_build 的叶大小一致。
+- 材质只一层、tint 为 1.0（`fmb_build.layer_table` 的写法），原版地块的 0.502 染色不复刻。块移动时贴图坐标是模型空间，所以贴图不会跟着地形静止（见第 2 节关于 fmbrt 贴图坐标的更正）。
+- 远景件（500–1000 m 之外的低精度 pass）不在安装里，由运行时按第 1 节另建。
+
+**与 underlay / 破坏数据的相处**：`map_underlay.strip()` 原本删除所有带 `_edf6underlay` 的 body，会把块池 body 一起删掉。新增常量 `STREAM_PREFIX = 'edf6sw_blk_'`，`strip` 保留名字以它开头的 body（块池的所有权归 `streamworld`）。underlay 对块池模型找不到地面网格，只记一行「no ground mesh」提示，不影响；`make_destruct_data` 把块池按可挖块算进去（35 块，约 235 KB，与第 1.4 节一致）。
