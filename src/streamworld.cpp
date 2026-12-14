@@ -118,7 +118,7 @@ struct Block {
     std::uint32_t bodyId=0;
     unsigned char* shape=nullptr;   // the height field shape (updateRegion's this)
     std::uint16_t* storage=nullptr;
-    Leaf leaves[sw::kLeaves];
+    std::vector<Leaf> leaves;       // kLeaves once resolved (on the heap: 30 blocks of 64 leaves are no static table)
     bool live=false;                // shows `at` (else parked)
     sw::BlockKey at,target;         // where it is / where it is to be
     std::uint32_t gen=0,pubGen=0;   // build asked / published
@@ -371,7 +371,7 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     if(found!=1)return fail("its body has no single 257 x 257 height field of the runtime's quantisation at its place");
     // The leaves: 64 chunks of 128 m, by their model boxes; each drawn from itself, upright at the parking place, its
     // umbra box the CopyChunk formula's (else this does not read the chunk right).
-    Leaf leaves[sw::kLeaves];
+    std::vector<Leaf> leaves(sw::kLeaves);
     int seen=0;
     for(unsigned char* c:ChunksOf(b.fmex)) {
         const float* box=reinterpret_cast<const float*>(c+kChunkBox);
@@ -396,7 +396,7 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     }
     if(seen!=sw::kLeaves)return fail("not 64 leaves of 128 m");
     b.body=bodies[0];b.bodyId=id;b.shape=shape;b.storage=storage;
-    for(int k=0;k<sw::kLeaves;++k)b.leaves[k]=leaves[k];
+    b.leaves=std::move(leaves);
     b.resolved=true;
     return true;
 }
