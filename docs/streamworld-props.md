@@ -99,9 +99,9 @@
 - 在场物件每 500 ms 读一次 +0x188 / +0x19C，与状态表比较（`NewEvents`）：新毁一条 destroyed 事件；hp 比表里低出耐久的 5% 以上一条 hp 事件。事件数据 22 B（`EncodeEventData`：版本、kind、id、hp、部件位）。部件被打掉：读 Preload 每个部件的渲染项可见位（下条），隐藏的按 `TemplatePart`（第 j 个保留部件 → 模板部件号）映射成模板部件位，表里没有的发一条 broken 事件（带已知位的并集）。
 - 部件可见位（H）：槽 13 `0x142E70` 对命中的部件调 `0x1432E0`（请求 CrashModel，部件入 obj+0x1E0 队列），下一帧槽 3 `0x143680` 对队列里每个部件调 `0x171E30(渲染对象, 部件+0x118, 0)` 清可见位；`0x171E30` 全 DLL 只有 `0x14371F` 这一处调用，所以「位清了」就是「被打掉了」。渲染对象由 `0x1594E0` 按 `[部件+0x110]` 的字节选（空 / 其它 +0xC0，3 → +0x180，1 → +0x240），项在 `[渲染对象+0x78] + 项号×0x50`，标志 u16 在项 +0x24，bit0 = 绘制（`0x170B50` 读它）。项号 −1 的部件没有渲染项，不判。
 - 只有房主（或离线）发事件：客人那边的伤害由原版转给房主，房主那栋同样会塌，客人再报一次只是重复。
-- 房主给事件编号（`StateEvent.seq`），与地形挖坑走同一条房间通道：TDIG v9 的块状态事件（`streamworld_net.h` `StreamWorldRegisterState` / `PostState` / `StatesIn`，channel objects = 1，地形侧提交 37919571）。该接口进主分支前，`streamworld_props.cpp` 的 `PostState` 是本机自编号的替身（标了合并点）：接上后改为安装时 `Register(objects, StreamWorldPropsState, StreamWorldPropsStatesClear)`、发事件走 `StreamWorldPostState`，其余不变。
+- 房主给事件编号（`StateEvent.seq`），与地形挖坑走同一条房间通道：块状态事件（`streamworld.h` `StreamWorldRegisterState` / `StreamWorldPostState`，channel objects = 1）。首次读地图时登记 `(1, StreamWorldPropsState, StreamWorldPropsStatesClear)`；房主（离线也是）发事件时由房间编号、本机应用并广播。新一局（新 run）由房间调 clear 清表，任务 reset 不另清。
 - 客人只应用房主的事件。在场物件的伤害由原版联机同步（`0x774260` 转发伤害），状态表只在重建时用。
-- 晚进房的客人收到 `Serialize` 的整表（`SWPS` 魔数，seq 序），用 `Hash` 对账。
+- 晚进房的客人随房间的表收到全部事件（逐条回调 apply），哈希轮次一并覆盖；`States::Serialize` / `Hash`（`SWPS`）留给离线检查对账。
 
 ## 5. 与原版系统的关系
 

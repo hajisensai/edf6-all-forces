@@ -469,6 +469,73 @@ void Runtime() {
           q.slots==12 && q.digs==2 && q.xh==1500.0,"racetrack options");
     Check(!ParseProbe("racetrack slots=40",q,&why) && !ParseProbe("racetrack fast=1",q,&why) && !ParseProbe("racetrack dist",q,&why) &&
           !ParseProbe("status now",q,&why) && !ParseProbe("fly",q,&why) && !ParseProbe(nullptr,q,&why),"bad requests refused");
+    Check(ParseProbe("far",q,&why) && q.kind==ProbeRequest::kFar && q.dist==5000.0 && ParseProbe("far 8000",q,&why) && q.dist==8000.0 &&
+          !ParseProbe("far 10",q,&why) && !ParseProbe("far x",q,&why) && !ParseProbe("far 5000 1",q,&why),"probe far: DIST 100..100000");
+}
+// ----------------------------------------------------------------------------------------------- shells leaving the window
+void FarShellTests() {
+    Edits ed;
+    Window w;w.half=2148.0;w.margin=100.0;   // the ground: blocks -2..1, local -2048..2048
+    const double g[3]={0.0,-9.8,0.0};
+    double lo[2],hi[2];
+    Check(WindowRect(w,lo,hi) && lo[0]==-2048.0 && hi[0]==2048.0,"the test window's ground is +-2048 m");
+    // lobbed from over the middle to 5 km along +x, 10 s
+    const double ty=ed.Sample(5000.0,0.0);
+    double p[3]={0.0,ed.Sample(0.0,0.0)+300.0,0.0};
+    double v[3]={500.0,(ty-p[1]+0.5*9.8*100.0)/10.0,0.0};
+    Impact im=PredictImpact(ed,p,v,g,60.0,0.25);
+    Check(im.hit && std::fabs(im.x-5000.0)<30.0 && std::fabs(im.t-10.0)<0.1,"the lob lands 5 km out at 10 s");
+    Check(FarShellCall(w,p,v,im,1.0/60.0)==FarCall::kWait,"landing outside, still well inside the Havok world: wait");
+    // stepped at 60 Hz: taken once its next step is past the side (x > 2148), never after
+    int steps=0;FarCall c=FarCall::kWait;
+    while(c==FarCall::kWait && steps<10000) {
+        const double dt=1.0/60.0;
+        for(int i=0;i<3;++i){p[i]+=v[i]*dt+0.5*g[i]*dt*dt;v[i]+=g[i]*dt;}
+        ++steps;
+        im=PredictImpact(ed,p,v,g,60.0,0.25);
+        c=FarShellCall(w,p,v,im,dt);
+    }
+    char d[96];std::snprintf(d,sizeof(d),"taken at x=%.1f after %d steps, landing at %.1f in %.2f s",p[0],steps,im.x,im.t);
+    Check(c==FarCall::kTake && p[0]<2148.0 && p[0]+v[0]/60.0>=2148.0 && std::fabs(im.x-5000.0)<30.0,"taken just before it leaves the Havok world",d);
+    // landing on the window's ground: left to the game, however close to the side
+    const double in[3]={1000.0,ed.Sample(1000.0,0.0)+50.0,0.0},inV[3]={300.0,0.0,0.0};
+    const Impact inside=PredictImpact(ed,in,inV,g,60.0,0.25);
+    Check(inside.hit && inside.x<2048.0 && FarShellCall(w,in,inV,inside,1.0/60.0)==FarCall::kLeave,"landing on the window's ground: left");
+    // landing past the ground's edge but inside the Havok world (the 100 m margin): taken the step it lands
+    Impact edge;edge.hit=true;edge.x=2100.0;edge.z=0.0;edge.t=0.01;
+    const double atEdge[3]={2099.0,0.0,0.0},slow[3]={10.0,-10.0,0.0};
+    Check(FarShellCall(w,atEdge,slow,edge,1.0/60.0)==FarCall::kTake,"landing in the margin (no ground) this step: taken");
+    edge.t=2.0;
+    Check(FarShellCall(w,atEdge,slow,edge,1.0/60.0)==FarCall::kWait,"landing in the margin later: wait");
+    Impact none;
+    Check(FarShellCall(w,atEdge,slow,none,1.0/60.0)==FarCall::kLeave,"no impact predicted: left to the game");
+    // the origin moved: the window with it
+    Window moved=w;moved.origin.x=5120.0;
+    Impact there;there.hit=true;there.x=5000.0;there.z=0.0;there.t=5.0;
+    const double mp[3]={0.0,300.0,0.0},mv[3]={0.0,0.0,0.0};
+    Check(FarShellCall(moved,mp,mv,there,1.0/60.0)==FarCall::kLeave,"5 km out is inside a window round x=5120: left");
+    // the queue: due in landing order, refused past its size or unusable
+    FarShells q;
+    Check(q.Push(FarShell{10.0,0.0,20.0,4.0,300}) && q.Push(FarShell{20.0,0.0,20.0,4.0,100}) && q.Push(FarShell{30.0,0.0,20.0,4.0,900}),"queued");
+    Check(!q.Push(FarShell{0.0,0.0,0.0,4.0,1}) && !q.Push(FarShell{0.0,0.0,5.0,0.0,1}) && !q.Push(FarShell{std::nan(""),0.0,5.0,1.0,1}),
+          "a shell that digs nothing is not queued");
+    const std::vector<FarShell> due=q.TakeDue(500);
+    Check(due.size()==2 && due[0].x==20.0 && due[1].x==10.0 && q.Size()==1,"due by 500: two, in landing order");
+    Check(q.TakeDue(500).empty() && q.TakeDue(900).size()==1 && q.Size()==0,"each taken once");
+    FarShells full;
+    std::size_t in2=0;
+    for(std::size_t i=0;i<kMostFarShells+5;++i)in2+=full.Push(FarShell{1.0,1.0,5.0,1.0,i}) ? 1u : 0u;
+    Check(in2==kMostFarShells,"at most kMostFarShells queued");
+    full.Clear();
+    Check(full.Size()==0,"cleared");
+    // the crater it digs: the edit table's, so the block built there (when it is laid) has it
+    Edits dug;
+    const double before=dug.Sample(5000.0,0.0);
+    Check(dug.Apply(Ev(1,5000.0,0.0,20.0,4.0)) && dug.Sample(5000.0,0.0)<before-3.9,"its event digs the far ground");
+    BlockBuild b0,b1;
+    const BlockKey k=BlockOf(5000.0,0.0);
+    BuildBlock(ed,k,0.0,b0);BuildBlock(dug,k,0.0,b1);
+    Check(b0.q!=b1.q,"the block built there has the crater");
 }
 }  // namespace
 
@@ -481,6 +548,7 @@ int main(int argc,char** argv) {
     EditsTests();
     Ring();
     Impacts();
+    FarShellTests();
     Runtime();
     std::printf("streamworld_check: %d assertions, %d failures\n",asserts,failures);
     return failures?1:0;

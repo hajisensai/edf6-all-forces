@@ -24,6 +24,7 @@
 #include "plugin_net.h"
 #include "scene.h"
 #include "strikes.h"
+#include "streamworld.h"
 #include "support_warning.h"
 #include <cmath>
 #include <cstdio>
@@ -376,6 +377,7 @@ Show& Begin(int i,bool remote,const Key& k,const unsigned char* caller,const flo
 
 bool BlackholeStart(const unsigned char* caller,const float* at,float damage,std::uint64_t seed) noexcept {
     if(!caller || !at || !std::isfinite(at[0]+at[1]+at[2])){Log("BLACKHOLE not started: no caller / target");return false;}
+    StreamWorldHoldLocal(at,256.0f,60000);   // the streamed ground under it while it plays
     if(!origin)origin=plugin_net::NewOrigin();
     const Key k{origin,serial+1};
     const int i=table.Claim(k,false);

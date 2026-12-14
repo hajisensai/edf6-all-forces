@@ -29,6 +29,7 @@
 #include "plugin_net.h"
 #include "scene.h"
 #include "scene_object.h"
+#include "streamworld.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -123,7 +124,7 @@ std::shared_ptr<sp::Table> table;                  // the open map's (null: no p
 std::wstring mapName;
 std::vector<std::vector<sp::NeedName>> needs;      // per template
 sp::States states;
-std::uint32_t localSeq=0;
+bool registered=false;            // the objects channel taken (StreamWorldRegisterState, once)
 bool originKnown=false;
 double origin[3]{};
 std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
@@ -187,14 +188,18 @@ std::shared_ptr<sp::Table> ReadTable(const std::wstring& file,bool* there) {
 }
 
 // --- state events ---
-// The merge point with the room's block state events (streamworld_net.h StateChannel::objects, docs/streamworld-re.md
-// §11.12): once streamworld.h has them, Register(objects, StreamWorldPropsState, StreamWorldPropsStatesClear) at install
-// and Post through StreamWorldPostState (the host numbers it in the digs' sequence and broadcasts it; a guest reports it
-// and gets it back numbered). Until then the events are this machine's alone, numbered here.
+// The room's block state events (streamworld_net.h StateChannel::objects, docs/streamworld-re.md §11.12): the host numbers
+// a post in the digs' sequence, applies it (StreamWorldPropsState) and broadcasts it; a late guest gets them all with the
+// table, a new run clears them (StreamWorldPropsStatesClear). 0: not numbered here (the map not streamed).
+constexpr std::uint16_t kObjectsChannel=1;
+void RegisterChannel() noexcept {
+    if(registered)return;
+    registered=true;
+    if(!StreamWorldRegisterState(kObjectsChannel,StreamWorldPropsState,StreamWorldPropsStatesClear))
+        Log("SWPROP the objects state channel is taken: the props' destruction is not recorded");
+}
 std::uint32_t PostState(double x,double z,const unsigned char* data,std::size_t size) noexcept {
-    const std::uint32_t seq=++localSeq;
-    StreamWorldPropsState(seq,x,z,data,size);
-    return seq;
+    return StreamWorldPostState(kObjectsChannel,x,z,data,size);
 }
 // Only the host (or offline) records what it sees: the stock forwards a guest's hits to the host, whose objects fall the
 // same; a guest's own reading would only repeat it (the table would take it: the states are order-free, but each is an
@@ -660,6 +665,7 @@ void TakeTable() noexcept {
 // ------------------------------------------------------------------------------------------------------------ the hooks
 void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
     if(!dir || !name)return;
+    RegisterChannel();
     try {
         bool there=false;
         auto t=ReadTable(std::wstring(dir)+L"\\Mods\\MAP\\"+name+L".PROPS",&there);
@@ -761,8 +767,7 @@ void ResetStreamWorldProps() noexcept {
     AcquireSRWLockExclusive(&hookLock);
     hooks.clear();
     ReleaseSRWLockExclusive(&hookLock);
-    states.Clear();
-    localSeq=0;
+    // The states are the room's: a new run clears them through the channel (StreamWorldPropsStatesClear), not the reset.
     originKnown=false;
     refused=false;
     motion=Motion{};

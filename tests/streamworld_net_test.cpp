@@ -3,11 +3,14 @@
 // Env::Replace, so "the room agrees" is every machine's game table hashing as the host's, and its final ground sampled
 // alike. Covered: the host's digs broadcast; a guest's dig asked of the host and numbered there; a peer joining late
 // (the whole table in parts); a lost event repaired by the hash round; a new run clearing the guests; a guest that
-// starts before its host (the run it left refused); the roles and the wire's refusals; the TDIG version and the routing.
+// starts before its host (the run it left refused); the roles and the wire's refusals; the TDIG version and the routing;
+// the block state events (one sequence with the digs, a guest's report numbered by the host, a late peer, a lost one repaired
+// by the hash round, a block's replay order, a new run clearing them, the wire's refusals).
 #include "streamworld_net.h"
 
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <vector>
 
 using namespace crew::streamworld;
@@ -44,6 +47,10 @@ public:
     bool SendHost(const Bytes& b) override { Put(hostPeer,b);return true; }
     void Apply(const Event& e) override { game.Apply(e); }
     void Replace(const Edits& all) override { game=all;++replaced; }
+    std::map<std::uint32_t,State> states;   // the game's: what ApplyState / ClearStates made of it
+    int cleared=0;
+    void ApplyState(const State& st) override { states.emplace(st.seq,st); }
+    void ClearStates() override { states.clear();++cleared; }
 private:
     void Put(std::uint32_t to,const Bytes& b) {
         if(lose){lose=false;return;}
@@ -188,6 +195,63 @@ int main() {
     host.room.HashRound();
     Deliver();
     CHECK(g2.room.Counts().mismatches==mism && Agree(host,g1));
+    // block state events
+    {
+        State st;st.seq=5;st.channel=1;st.x=-2048.5;st.z=3000.25;st.data={1,2,3};
+        const Bytes b=EncodeState(RunKey{kData,4},st);
+        Message m;
+        CHECK(IsStreamKind(b.data(),b.size()) && Decode(b.data(),b.size(),m) && m.kind==Kind::state && m.state==st);
+        Bytes c=b;c.pop_back();
+        CHECK(!Decode(c.data(),c.size(),m));   // its size says 3 bytes
+        State none=st;none.channel=0;
+        CHECK(!Decode(EncodeState(RunKey{kData,4},none).data(),kHead+kStateFixed+3,m));
+        const Bytes unnumbered=EncodeState(RunKey{kData,4},State{0,1,1.0,1.0,{}});
+        CHECK(!Decode(unnumbered.data(),unnumbered.size(),m));   // a state event without the host's seq
+        const Bytes report=EncodeState(RunKey{kData,4},st,Kind::report);
+        CHECK(!Decode(report.data(),report.size(),m));           // a report with one
+        std::vector<unsigned char> big(kMostStateBytes+1,7);
+        CHECK(host.room.PostState(StateChannel::objects,0.0,0.0,big.data(),big.size())==0);
+    }
+    g2.data=kData;
+    host.room.Start(9);g1.room.Start(0);g2.room.Start(0);
+    Deliver();
+    host.room.HashRound();
+    Deliver();
+    {
+        const unsigned char broken[]={9,8};
+        CHECK(host.room.Dig(0,5.0,5.0,10.0,2.0)==1);
+        CHECK(host.room.PostState(StateChannel::objects,100.0,100.0,broken,2)==2);   // one sequence with the digs
+        CHECK(host.room.Dig(0,6.0,6.0,10.0,2.0)==3);
+        Deliver();
+        CHECK(g1.states.size()==1 && g1.states.count(2) && g1.states[2].data==std::vector<unsigned char>({9,8}) && Agree(host,g1));
+        // a guest's report: numbered by the host, back to every machine (the guest applies it then, not before)
+        CHECK(g2.room.PostState(StateChannel::objects,101.0,90.0,nullptr,0)==0 && g2.states.size()==1 && !g2.states.count(4));
+        Deliver();
+        CHECK(host.states.count(4) && g1.states.count(4) && g2.states.count(4) && host.room.Counts().reports==1);
+        // a block's events in the room's order
+        const std::vector<const State*> in=g1.room.StatesIn(BlockOf(100.0,100.0));
+        CHECK(in.size()==2 && in[0]->seq==2 && in[1]->seq==4);
+        CHECK(g1.room.StatesIn(BlockOf(5000.0,5000.0)).empty());
+        // lost to g1: the hash round repairs it
+        lose=true;
+        CHECK(host.room.PostState(StateChannel::objects,-700.0,40.0,broken,1)==5);
+        Deliver();
+        CHECK(!g1.states.count(5) && g2.states.count(5));
+        host.room.HashRound();
+        Deliver();
+        CHECK(g1.states.size()==3 && g1.states.count(5) && g1.room.States().size()==host.room.States().size());
+        // a late peer gets them with the table
+        Machine g3(4,false);
+        all.push_back(&g3);
+        host.peers={2,3,4};
+        g3.room.Start(0);
+        Deliver();
+        CHECK(g3.states.size()==3 && Agree(host,g3));
+        // a new run clears them
+        host.room.Start(9);
+        CHECK(host.states.empty() && host.cleared>=1 && host.room.States().empty());
+        all.pop_back();
+    }
     std::printf("%s (%d failures)\n",g_fail ? "FAIL" : "ok",g_fail);
     return g_fail ? 1 : 0;
 }

@@ -3,6 +3,7 @@
 #include "flight_plan.h"
 #include "support_arrival.h"
 #include "support_arrival_logic.h"
+#include "streamworld.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -91,6 +92,9 @@ constexpr ULONGLONG kTraceMs=5000,kTraceAfterMs=60000;
 constexpr float kVehicleWaypointRadius=1.5f,kVehicleDriverHold=1.0f,kVehicleArrival=5.0f;
 constexpr float kInfantryWaypointRadius=1.5f,kInfantryRouteStop=1.0f,kInfantryArrival=3.0f;
 constexpr int kPlanCallsPerFrame=3;
+// The streamed ground (streamworld.h StreamWorldHoldLocal) held under a call's point while the call is planned and comes in.
+constexpr float kStreamHoldRadius=256.0f;
+constexpr unsigned kStreamHoldMs=180000;
 static_assert(kInfantryRouteStop<kInfantryWaypointRadius,"leader must advance before quiet movement stops");
 static_assert(kVehicleDriverHold<kVehicleWaypointRadius,"a route must advance before its driver stops");
 struct Planning {
@@ -634,6 +638,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
     if(int strike=0;!out || !target || catalog>=static_cast<unsigned>(SupportCallCount()) || StrikeCatalog(catalog,strike)) {
         Refuse(catalog,"invalid request or target (a strike is never planned)",EDF_TR(L"支援请求或目标无效"));return PlanResult::refused;
     }
+    StreamWorldHoldLocal(target,kStreamHoldRadius,kStreamHoldMs);   // the streamed ground under the call's point while it comes
     const auto run=out->run;
     if(!sortie::RunValid(run) || (run.half>0.0f && (catalog>=static_cast<unsigned>(AirCount()) || SupportSubCatalog(static_cast<int>(catalog)))) ||
        (sortie::HasHeading(run) && !SupportCatalogFlown(static_cast<int>(catalog))))return PlanResult::refused;
@@ -1994,6 +1999,7 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
         localRequest={};localRequest.acceptNotices=true;
         const auto catalog=static_cast<std::uint32_t>(index);
         const auto payload=JetRequest(catalog) ? JetRequestLoad(catalog) : loadout;
+        StreamWorldHoldLocal(target,kStreamHoldRadius,kStreamHoldMs);
         accepted=SubmitSupportRequest(index,target,note,capacity,payload,run);
         // Paid once the host has it: its accepted notice came inside the submit (support_protocol.cpp Session::Submit), so
         // its id is known and its outcome settles the pt (RequestNotice); one refused at once costs nothing (the held
@@ -2013,6 +2019,7 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
     }
     else if(offlinePending)Status(EDF_TR(L"上一项支援仍在核实入场路线"));
     else {
+        StreamWorldHoldLocal(target,kStreamHoldRadius,kStreamHoldMs);
         Renew(planning);planning.active=true;planning.catalog=static_cast<unsigned>(index);std::memcpy(planning.target,target,12);
         planning.loadout=loadout;planning.run=run;
         offlinePending=true;offlinePlanned=false;offlineSince=GameMs() ? GameMs() : 1;accepted=true;Status(EDF_TR(L"正在安排支援入口及路线"));

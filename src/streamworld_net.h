@@ -3,7 +3,7 @@
 //
 // The host numbers the room's digs: its table (streamworld_logic.h Edits, events keyed by world position, the blocks they
 // touch derived from it) is the room's. Its messages ride the terrain destruction's channel (TDIG, terrain_destruct_net.h;
-// its 24-byte Head first, version 9), kinds 6..11, routed here by IsStreamKind (terrain_destruct.cpp Receive):
+// its 24-byte Head first, version 9), kinds 6..13, routed here by IsStreamKind (terrain_destruct.cpp Receive):
 //  - event (host -> all): one dig, its seq the host's;
 //  - dig (guest -> host): a dig this guest made (the probe, a tool), not a blast's: blasts are heard on every machine and
 //    the host digs them (a guest digging its own would dig each crater twice); the host numbers it, applies and broadcasts;
@@ -12,16 +12,28 @@
 //    head (highest seq) and hash; a guest whose events up to that head hash otherwise asks for the table;
 //  - hello (guest -> host, its mission's start; + u32 the run it left, 0: none): the table sent unless the host is still in
 //    the run the guest left (it started first: the host's own start announces the next);
-//  - ask (guest -> host): the table again (once a hash round a peer).
+//  - ask (guest -> host): the table again (once a hash round a peer);
+//  - state (host -> all): a block state event (below), its seq the host's;
+//  - report (guest -> host): a block state event seen on this guest, for the host to number and broadcast.
+//
+// Block state events: the streamed world's other per-place records (a building broken, a prop taken: anything that must look
+// the same on every machine and outlive the block that shows it), numbered by the host in the same sequence as the digs (one
+// counter: a dig and a state event are never given the same seq, their order is the room's order). Each is {seq, channel,
+// world x / z (its block derived), up to kMostStateBytes of the channel's own data}. A channel is a module's (StateChannel);
+// streamworld.cpp's StreamWorldRegisterState hands each its events, and StreamWorldStatesIn replays a block's when it is laid
+// again. The host keeps them all (a late guest gets them with the table, a hash round covers them, a new run clears them).
 // Head.data is the loaded STREAM file's hash, Head.run the host's run (a new random one each mission start). A guest takes
 // the host's messages under (data, run): a new run clears its table first; the run its last mission left is refused (the
 // one it took first after its previous mission start), as TDIG's ledger (terrain_destruct_net.h) does.
 #pragma once
 #include "streamworld_logic.h"
 #include "terrain_destruct_net.h"
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -29,21 +41,43 @@ namespace crew::streamworld::net {
 namespace td=terraindig::net;
 using Bytes=td::Bytes;
 using RunKey=td::RunKey;
-enum class Kind : std::uint32_t { event=6, dig=7, table=8, hash=9, hello=10, ask=11 };
+enum class Kind : std::uint32_t { event=6, dig=7, table=8, hash=9, hello=10, ask=11, state=12, report=13 };
 constexpr std::size_t kHead=td::kHead;
 constexpr std::size_t kEventMessage=kHead+kEventBytes;
 constexpr std::size_t kDigBytes=1+8*4;                 // shape u8, x z radius depth f64
 constexpr std::size_t kDigMessage=kHead+kDigBytes;
 constexpr std::size_t kTableHead=kHead+12;             // + u32 total, first, count
 constexpr std::size_t kTableRows=(td::kMaxPayload-kTableHead)/kEventBytes;
-constexpr std::size_t kHashMessage=kHead+16;           // + u32 count, u32 head, u64 hash
+constexpr std::size_t kHashMessage=kHead+32;           // + u32 count, u32 head, u64 hash; the states': u32 count, u32 head, u64 hash
 constexpr std::size_t kHelloMessage=kHead+4;           // + u32 the run the guest left
 constexpr std::size_t kAskMessage=kHead;
 constexpr std::uint32_t kMostEvents=1u<<20;            // a table past it is refused (37 MB of messages)
+// A block state event: u32 seq, u16 channel, f64 x, f64 z, u16 size, then its data.
+constexpr std::size_t kStateFixed=4+2+8+8+2;
+constexpr std::size_t kMostStateBytes=256;
+constexpr std::size_t kStateMessageMost=kHead+kStateFixed+kMostStateBytes;
+constexpr std::uint32_t kMostStates=1u<<18;            // more held than that: a new one is refused
 static_assert(kEventMessage<=td::kMaxPayload && kTableHead+kTableRows*kEventBytes<=td::kMaxPayload && kTableRows>0,
               "stream messages fit one payload");
+static_assert(kStateMessageMost<=td::kMaxPayload && kHashMessage<=td::kMaxPayload,"a state event fits one payload");
 
 struct Part { std::uint32_t total=0,first=0; std::vector<Event> events; };
+// The channels: one per module that records block states (their numbers never reused; 0 is none).
+enum class StateChannel : std::uint16_t { none=0, objects=1 };
+struct State {
+    std::uint32_t seq=0;                 // the host's (0: a guest's report, not numbered yet)
+    std::uint16_t channel=0;
+    double x=0,z=0;                      // world
+    std::vector<unsigned char> data;     // the channel's own, at most kMostStateBytes
+    BlockKey Block() const noexcept { return BlockOf(x,z); }
+};
+inline bool ValidState(const State& st) noexcept {
+    return st.channel!=0 && std::isfinite(st.x) && std::isfinite(st.z) && std::fabs(st.x)<1e9 && std::fabs(st.z)<1e9 &&
+           st.data.size()<=kMostStateBytes;
+}
+inline bool operator==(const State& a,const State& b) noexcept {
+    return a.seq==b.seq && a.channel==b.channel && a.x==b.x && a.z==b.z && a.data==b.data;
+}
 struct Message {
     Kind kind=Kind::event;
     RunKey key;
@@ -51,7 +85,10 @@ struct Message {
     Part part;                  // table
     std::uint32_t count=0,head=0;
     std::uint64_t hash=0;       // hash
+    std::uint32_t stateCount=0,stateHead=0;
+    std::uint64_t stateHash=0;  // hash: the states'
     std::uint32_t left=0;       // hello
+    State state;                // state; report (seq 0)
 };
 
 namespace detail {
@@ -75,6 +112,22 @@ inline void GetDig(const unsigned char* p,Event& e) noexcept {
 }
 inline void PutEvent(unsigned char* p,const Event& e) noexcept { Put32(p,e.seq);PutDig(p+4,e); }
 inline void GetEvent(const unsigned char* p,Event& e) noexcept { e.seq=Get32(p);GetDig(p+4,e); }
+inline std::size_t StateBytes(const State& st) noexcept { return kStateFixed+st.data.size(); }
+inline void PutState(unsigned char* p,const State& st) noexcept {
+    const std::uint16_t c=st.channel,n=static_cast<std::uint16_t>(st.data.size());
+    Put32(p,st.seq);std::memcpy(p+4,&c,2);PutF(p+6,st.x);PutF(p+14,st.z);std::memcpy(p+22,&n,2);
+    if(n)std::memcpy(p+kStateFixed,st.data.data(),n);
+}
+// False when `size` is not exactly the event's.
+inline bool GetState(const unsigned char* p,std::size_t size,State& st) {
+    if(size<kStateFixed)return false;
+    std::uint16_t c=0,n=0;
+    st.seq=Get32(p);std::memcpy(&c,p+4,2);st.x=GetF(p+6);st.z=GetF(p+14);std::memcpy(&n,p+22,2);
+    st.channel=c;
+    if(n>kMostStateBytes || size!=kStateFixed+n)return false;
+    st.data.assign(p+kStateFixed,p+kStateFixed+n);
+    return true;
+}
 }  // namespace detail
 
 // A TDIG message of the streamed ground's (the channel's other kinds are terrain_destruct_net.h's).
@@ -82,7 +135,7 @@ inline bool IsStreamKind(const void* bytes,std::size_t size) noexcept {
     const auto* p=static_cast<const unsigned char*>(bytes);
     if(!p || size<kHead || detail::Get32(p)!=td::kMagic || detail::Get32(p+4)!=td::kVersion)return false;
     const std::uint32_t k=detail::Get32(p+20);
-    return k>=static_cast<std::uint32_t>(Kind::event) && k<=static_cast<std::uint32_t>(Kind::ask);
+    return k>=static_cast<std::uint32_t>(Kind::event) && k<=static_cast<std::uint32_t>(Kind::report);
 }
 
 inline Bytes EncodeEvent(const RunKey& k,const Event& e) {
@@ -114,9 +167,30 @@ inline std::vector<Bytes> EncodeTable(const RunKey& k,const Edits& t) {
     } while(at<all.size());
     return out;
 }
-inline Bytes EncodeHash(const RunKey& k,std::uint32_t count,std::uint32_t head,std::uint64_t hash) {
+// The states' count, head (highest seq) and hash: their bytes in seq order.
+struct StateSum { std::uint32_t count=0,head=0; std::uint64_t hash=0; };
+template<class Map> StateSum SumStates(const Map& states,std::uint32_t upTo=~0u) {
+    Bytes bytes;
+    StateSum s;
+    for(const auto& kv:states) {
+        if(kv.first>upTo)break;
+        const std::size_t at=bytes.size();
+        bytes.resize(at+detail::StateBytes(kv.second));
+        detail::PutState(bytes.data()+at,kv.second);
+        ++s.count;s.head=kv.first;
+    }
+    s.hash=terraindig::Fnv1a64(bytes.data(),bytes.size());
+    return s;
+}
+inline Bytes EncodeHash(const RunKey& k,std::uint32_t count,std::uint32_t head,std::uint64_t hash,const StateSum& st=StateSum{}) {
     Bytes b=detail::Head(k,Kind::hash,kHashMessage);
     detail::Put32(b.data()+kHead,count);detail::Put32(b.data()+kHead+4,head);std::memcpy(b.data()+kHead+8,&hash,8);
+    detail::Put32(b.data()+kHead+16,st.count);detail::Put32(b.data()+kHead+20,st.head);std::memcpy(b.data()+kHead+24,&st.hash,8);
+    return b;
+}
+inline Bytes EncodeState(const RunKey& k,const State& st,Kind kind=Kind::state) {
+    Bytes b=detail::Head(k,kind,kHead+detail::StateBytes(st));
+    detail::PutState(b.data()+kHead,st);
     return b;
 }
 inline Bytes EncodeStreamHello(const RunKey& k,std::uint32_t left) {
@@ -163,7 +237,12 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     case Kind::hash:
         if(size!=kHashMessage)return false;
         m.count=detail::Get32(p+kHead);m.head=detail::Get32(p+kHead+4);std::memcpy(&m.hash,p+kHead+8,8);
-        return m.count<=kMostEvents && (m.count==0)==(m.head==0);
+        m.stateCount=detail::Get32(p+kHead+16);m.stateHead=detail::Get32(p+kHead+20);std::memcpy(&m.stateHash,p+kHead+24,8);
+        return m.count<=kMostEvents && (m.count==0)==(m.head==0) && m.stateCount<=kMostStates && (m.stateCount==0)==(m.stateHead==0);
+    case Kind::state:
+    case Kind::report:
+        if(!detail::GetState(p+kHead,size-kHead,m.state) || !ValidState(m.state))return false;
+        return m.kind==Kind::state ? m.state.seq!=0 : m.state.seq==0;
     case Kind::hello:
         if(size!=kHelloMessage)return false;
         m.left=detail::Get32(p+kHead);
@@ -196,14 +275,26 @@ public:
     // The game's table: one event more (its blocks rebuilt), or the whole table replaced (every live block rebuilt).
     virtual void Apply(const Event& e)=0;
     virtual void Replace(const Edits& all)=0;
+    // A block state event in the room's table (its channel's handler applies it), and every one of them dropped (a new run).
+    virtual void ApplyState(const State&) {}
+    virtual void ClearStates() {}
 };
 
-struct Stats { std::uint32_t events=0,digs=0,tables=0,asks=0,mismatches=0,hellos=0,joined=0,early=0,stale=0,dropped=0; };
+struct Stats { std::uint32_t events=0,digs=0,tables=0,asks=0,mismatches=0,hellos=0,joined=0,early=0,stale=0,dropped=0,states=0,reports=0,full=0; };
 
 class Room {
 public:
     explicit Room(Env& env) : env_(env) {}
     const Edits& Table() const noexcept { return table_; }
+    const std::map<std::uint32_t,State>& States() const noexcept { return states_; }
+    // A block's state events in the room's order (a block laid again replays them).
+    std::vector<const State*> StatesIn(const BlockKey& k) const {
+        std::vector<const State*> out;
+        const auto it=byBlock_.find(k);
+        if(it==byBlock_.end())return out;
+        for(std::uint32_t seq:it->second)out.push_back(&states_.at(seq));
+        return out;
+    }
     const RunKey& Key() const noexcept { return key_; }
     const RunKey& Left() const noexcept { return left_; }
     Stats& Counts() noexcept { return stats_; }
@@ -236,13 +327,26 @@ public:
         env_.SendHost(EncodeDig(key_,e));
         return 0;
     }
+    // A block state event made here (a channel's; `data` at most kMostStateBytes). The host (offline too): numbered in the
+    // digs' sequence, applied (Env::ApplyState), sent to every peer; its seq. A guest: reported to the host (0; the host's
+    // state event applies it here too); 0 too when the guest has no run of its host's yet, or the event is not valid.
+    std::uint32_t PostState(StateChannel channel,double x,double z,const void* data,std::size_t size) {
+        State st;st.channel=static_cast<std::uint16_t>(channel);st.x=x;st.z=z;
+        if(size>kMostStateBytes || (size && !data))return 0;
+        if(size)st.data.assign(static_cast<const unsigned char*>(data),static_cast<const unsigned char*>(data)+size);
+        if(!ValidState(st))return 0;
+        if(env_.Host())return HostState(std::move(st));
+        if(!env_.Online() || !key_.run)return 0;
+        env_.SendHost(EncodeState(key_,st,Kind::report));
+        return 0;
+    }
     // The host, every hash period: the table's count, head and hash to every peer; the answered asks forgotten.
     void HashRound() {
         answered_.clear();
         if(!env_.Host() || !env_.Online())return;
         roundDue_=false;
         HostKey();
-        env_.Broadcast(EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),table_.Hash()));
+        env_.Broadcast(EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),table_.Hash(),SumStates(states_)));
     }
     // The host: a peer that joined gets the whole table and its hash.
     void Joined(std::uint32_t peer) {
@@ -272,12 +376,19 @@ public:
                 if(m.key.run!=key_.run){++stats_.dropped;return;}   // asked under another run of this host's
                 if(HostDig(m.event))++stats_.digs;
                 return;
+            case Kind::report:
+                if(m.key.run!=key_.run){++stats_.dropped;return;}
+                if(HostState(std::move(m.state)))++stats_.reports;
+                return;
             default:
                 ++stats_.dropped;
                 return;
             }
         }
-        if(peer!=env_.HostPeer() || m.kind==Kind::dig || m.kind==Kind::hello || m.kind==Kind::ask){++stats_.dropped;return;}
+        if(peer!=env_.HostPeer() || m.kind==Kind::dig || m.kind==Kind::hello || m.kind==Kind::ask || m.kind==Kind::report) {
+            ++stats_.dropped;
+            return;
+        }
         if(m.key!=key_) {
             if(left_.run && m.key==left_){++stats_.stale;return;}   // the run its last mission left: never again
             key_=m.key;
@@ -292,11 +403,15 @@ public:
         case Kind::table:
             TakePart(m.part);
             break;
+        case Kind::state:
+            TakeState(std::move(m.state));
+            break;
         case Kind::hash: {
             if(m.key.data!=env_.Data())break;   // another stream loaded here yet: nothing to compare
             std::uint32_t count=0;
             const std::uint64_t h=HashUpTo(table_,m.head,&count);
-            if(count==m.count && h==m.hash)break;
+            const StateSum st=SumStates(states_,m.stateHead);
+            if(count==m.count && h==m.hash && st.count==m.stateCount && (!st.count || st.hash==m.stateHash))break;
             ++stats_.mismatches;
             env_.SendHost(EncodeAsk(key_));
             break;
@@ -308,13 +423,43 @@ public:
 private:
     void HostKey() { if(env_.Host())key_=RunKey{env_.Data(),run_}; }
     void Clear() {
+        if(!states_.empty()){states_.clear();byBlock_.clear();env_.ClearStates();}
         if(!table_.Count())return;
         table_.Clear();
         env_.Replace(table_);
     }
+    // The next seq of the room's one sequence (digs and state events).
+    std::uint32_t NextSeq() const noexcept {
+        const std::uint32_t st=states_.empty() ? 0u : states_.rbegin()->first;
+        return std::max(table_.Head(),st)+1;
+    }
+    bool Keep(State&& st) {
+        if(states_.count(st.seq))return false;
+        const std::uint32_t seq=st.seq;
+        const BlockKey k=st.Block();
+        auto& at=states_.emplace(seq,std::move(st)).first->second;
+        auto& list=byBlock_[k];
+        list.insert(std::upper_bound(list.begin(),list.end(),seq),seq);
+        env_.ApplyState(at);
+        return true;
+    }
+    std::uint32_t HostState(State st) {
+        HostKey();
+        if(states_.size()>=kMostStates){++stats_.full;return 0;}
+        st.seq=NextSeq();
+        const std::uint32_t seq=st.seq;
+        const Bytes b=EncodeState(key_,st);
+        if(!Keep(std::move(st)))return 0;
+        if(env_.Online())env_.Broadcast(b);
+        return seq;
+    }
+    void TakeState(State&& st) {
+        if(states_.size()>=kMostStates){++stats_.full;return;}
+        if(Keep(std::move(st)))++stats_.states;
+    }
     std::uint32_t HostDig(Event e) {
         HostKey();
-        e.seq=table_.Head()+1;
+        e.seq=NextSeq();
         if(!table_.Apply(e))return 0;
         env_.Apply(e);
         if(env_.Online())env_.Broadcast(EncodeEvent(key_,e));
@@ -322,7 +467,8 @@ private:
     }
     void SendTable(std::uint32_t peer) {
         for(const Bytes& b:EncodeTable(key_,table_))env_.Send(peer,b);
-        env_.Send(peer,EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),table_.Hash()));
+        for(const auto& kv:states_)env_.Send(peer,EncodeState(key_,kv.second));   // a guest keeps the ones it lacks
+        env_.Send(peer,EncodeHash(key_,static_cast<std::uint32_t>(table_.Count()),table_.Head(),table_.Hash(),SumStates(states_)));
     }
     // A table's parts arrive in order (one peer's reliable stream); a part out of order drops the assembly (the next hash
     // round asks again). Complete: the table, with the events heard since past its head kept.
@@ -343,6 +489,8 @@ private:
     }
     Env& env_;
     Edits table_;
+    std::map<std::uint32_t,State> states_;
+    std::map<BlockKey,std::vector<std::uint32_t>> byBlock_;
     RunKey key_{},played_{},left_{};
     std::uint32_t run_=1;
     bool roundDue_=false,assembling_=false;
