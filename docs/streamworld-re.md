@@ -11,7 +11,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
    - 改高度的机制 terraindig 已经实机用过（`updateRegion 0xE3C530`、叶块重建和发布）。
 
    (b) 要从零构造 FieldRender 和 MapResource 侧的 body。这依赖地图工作线程、MapMgr 单例和 MAD 容器（§4），未知项多得多。
-2. **原点搬移**：Havok 自带的 `hknpWorld::shiftWorld` 编进了 EDF.dll，游戏从来没调用过它（H）。但它会把**世界边界一起平移**，玩家相对边界的位置不变；能不能单独靠它「回中」，还卡在 int-space 量化工具（`world+0x540`）有没有跟着更新（L）。游戏侧没有现成接口，需要自己平移的对象清单见 §3。**第一件要做的事是 §9.1 的原地搬移探针。**
+2. **原点搬移**：Havok 自带的 `hknpWorld::shiftWorld` 编进了 EDF.dll，游戏从来没调用过它（H）。但它会把**世界边界一起平移**，玩家相对边界的位置不变；`world+0x540` 不是量化工具（§3.1 更正）；§9.1 第一轮实机：搬完把边界写回即回中（模式 B，测试场静止坦克，离地高 / 位置误差 0、p99 ≤ 0.14 ms，M）。游戏侧没有现成接口，需要自己平移的对象清单见 §3。**第一件要做的事是 §9.1 的原地搬移探针。**
 3. **岛不能在运行中追加**：`Map()` 原生调用是替换整张图，不是追加（H）。见 §4。
 4. **最大阻断**：BigWorld=±10000 时，停在地上的载具反复掉穿地面（2026-10-04 实机），根因至今未解。可能与 int-space 16 位量化有关（L）。在它解决之前，物理窗口只能保持在小范围，所以原点搬移是走远路的**必需品**，不是可选项。
 5. **块不只跟玩家**（§7）：地形 = 基础数据 + 世界坐标键的稀疏改动表；块跟「关注点」走，关注点包括飞行中弹体的预测落点。弹体可以用插件已有的子弹链表遍历（`*(0x20B32F0)`，`src/blastsound.cpp`）枚举（H）。原版没有逐对象的「休眠 / 停更」开关（M），远处单位休眠要自己做。
@@ -114,10 +114,14 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   - FinalizeShiftWorldTask（`0xE84210`）：约束枢轴（`world+0x4A8`）平移；**`world+0x4F0` / `+0x500`（世界边界，构造时在 `0xDA2A63` 由 cinfo+0x90 / +0xA0 写入）也加 offset**（`0xE84529..41`，已抽查）；然后调 `world+0x4D0` vfunc+0x10、`0xE4C7C0(world+0x4B8)`，最后发 `world+0x738` 信号（`0xE83E20`）。
 - **游戏从不调用**（`0xDAF740`、`0xE84BD0`、`0xE83ED0` 都没有调用者，H）。
 - **关键后果**：边界跟着一起移，玩家相对边界的位置不变。要真正回中，平移后还得把边界写回 ±B。
-- **更正（2026-12-14，探针实现时逐条核汇编，H）**：`world+0x540` **不是** int-space 量化工具，是 solverInfo 类结构：构造 `0xE48C70` 填常量，`0xE49070` 由 cinfo+0xE4 / +0xE8（求解器 tau / damp）设值，`0xE48E40` 设步长信息（构造路径 `0xDA2376..0xDA23B4`）。`0xE53330`（唯一调用者 `0xE51FB8`）的参数是 (`world+0x540`, ?, **`world+0x4F0` 边界——每次现读**, body, motion)：扩展后的 AABB 不在 r8 指向的边界内就在 `0xE53ABD` 置 `body+0x58 |= 0x10`。`body+0x5A/5C/5E` 是夹到 u16 的求解器量（像 TIM），不是整数 AABB。其它现读边界的地方：`0xE65480`（每步上下文复制 +0x4F0 / +0x500）、`0xDAB573`（getCinfo）、`0xE52207`。broadphase 平移 `0x16075A0` 是对树节点的纯浮点加法，没有相对边界的量化。**结论：shiftWorld 之后没有任何按旧边界量化的状态，把 +0x4F0 / +0x500 写回即回中**（待 §9.1 实机确认）。
+- **更正（2026-12-14，探针实现时逐条核汇编，H）**：`world+0x540` **不是** int-space 量化工具，是 solverInfo 类结构：构造 `0xE48C70` 填常量，`0xE49070` 由 cinfo+0xE4 / +0xE8（求解器 tau / damp）设值，`0xE48E40` 设步长信息（构造路径 `0xDA2376..0xDA23B4`）。`0xE53330`（唯一调用者 `0xE51FB8`）的参数是 (`world+0x540`, ?, **`world+0x4F0` 边界——每次现读**, body, motion)：它重算 body 的扩展 AABB：新紧 AABB 仍在旧扩展 AABB 内且在边界内就什么都不写（`0xE53A1D..0xE53A2C` → `0xE53ADB`）；否则加余量后**在边界内**才在 `0xE53ABD` 置 `body+0x58 |= 0x10`，然后无论在不在都在 `0xE53AD3` / `0xE53AD7` 写回 AABB（**2026-12-14 再核更正：0x10 不是越界位，方向反了**，见下条）。`body+0x5A/5C/5E` 是夹到 u16 的求解器量（像 TIM），不是整数 AABB。其它现读边界的地方：`0xE65480`（每步上下文复制 +0x4F0 / +0x500）、`0xDAB573`（getCinfo）、`0xE52207`。broadphase 平移 `0x16075A0` 是对树节点的纯浮点加法，没有相对边界的量化。**结论：shiftWorld 之后没有任何按旧边界量化的状态，把 +0x4F0 / +0x500 写回即回中**（待 §9.1 实机确认）。
 - **补充（H）**：`0xE84BD0` 开头把 offset.w 清零，再调写接口 slot 15 = `0xDA72A0` 冲掉待加入 / 待提交列表，然后才跑 ShiftWorldTask。入口 `0xDAF740` 用 `movaps` 读 offset，**offset 必须 16 字节对齐**。finalize 里 `world+0x4D0` 是 hknpDynamicSpaceSplitter（vtable `0x18C19B0`），平移它的是 slot 2 = `0xE7C620`（格子中心）。
 - **时机**：System::update 在 `0x1199359` 步进 `g+0x10`（holder = `*(g+0x68)`），随后 `0x11993DB..0x1199451` 跑对象循环（`g+0x448` 根数组，每个 vfunc +0x28；前后的 `0xDAC5B0` / `0xDB04B0` 是空操作），再在 `0x1199479` 步进 `g+0x130`（holder = `*(g+0x188)`）（H）。插件的 SharedFrameTick 在对象循环里，即第一个世界步进之后、物理步之外。搬移放在 `TP::kAfterHudPublish`（terrain_destruct 写 Havok 的同一处），搬前先 `FlushObjectUpdates()`（ObjectUpdateMT 推迟的骨骼→代理写入）。两个世界都要移（M）。
-- **更正**：docs/bigworld-re.md 说 cinfo+0x86 是「越界处理方式」，这是错的。它在 `0xDA2AC6` 被当成 broadphase 工厂表的下标（H，已抽查）。越界的 body 由 `0xE53330` 在 `body+0x58` 置 0x10（子代理核），之后怎么处理未解（L），所以**任何 body 都不能出界**。
+- **更正**：docs/bigworld-re.md 说 cinfo+0x86 是「越界处理方式」，这是错的。它在 `0xDA2AC6` 被当成 broadphase 工厂表的下标（H，已抽查）。
+- **更正（2026-12-14，探针第一轮实机后再核汇编，H）**：`body+0x58` 的 0x10 是「扩展 AABB 已改写、待 broadphase 取走」的脏标记，不是越界位。证据：`0xE53330` 只在新 AABB **落在**边界内时置它（`0xE53A97..0xE53ABD`）；另一置位点 `0xDB1066` 紧接着就调 broadphase（holder+0x4E0 的 vfunc +0x38，`0xDB1080`）；`0xDA7B09` / `0xE54462` / `0xE54965` 也置它。实机里搬移前就有 381–484 个 body 带它（日志 `w0oob`，静止的测试场），坦克 bflags 在 pre 就是 0x0410。清除点未找到（L）。
+  - body 的扩展 AABB 布局（`0xE53A54..0xE53AD7`，H）：+0x60 / +0x64 / +0x68 是 max x / y / z，+0x6C 是 min z，+0x70 / +0x74 是 min x / y；+0x78 是形状指针（第一版探针把它的低半当浮点打出，10000 那次的 99094.88 即此，不是异常）。
+  - **真正的出界**是「扩展 AABB 不在 +0x4F0 / +0x500 内」：`0xE53330` 对这种 body 照写 AABB 但**不**置 0x10，即 broadphase 不更新它的条目。之后的碰撞会怎样仍未知（L），所以**任何 body 都不能出界**的规则不变，探针改按 AABB 与边界比较计数（`w0out`）。
+  - 坦克 bflags 在 0x0410 / 0x0638 间变、aabbi 在 (1,1,1) / (1,0,0) 间变，同时位置、离地高、vy 都不变：是 +0x58 其它位和 +0x5A..+0x5E 求解器量随休眠 / 激活变化（推测，L），不是异常。C 模式 RebuildBody 后 post0 的 0x0411、post1 时 `w0oob` 升到约 630、`w0or` 去掉 0x8000，是重建把 AABB 全标脏的结果（M）。
 
 ### 3.2 游戏侧要一起平移的（只在「高空航行」时搬）
 
@@ -249,7 +253,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 
 物理窗口小（阻断 1），远处轰炸的落点可能在窗口外。规则：
 
-1. **窗口外不允许存在活的物理对象**：单位在越出窗口前休眠（§7.3），流式块的 body 在越界前回停车位。理由：出界的 body 由 `0xE53330` 置 `body+0x58|0x10`，之后怎么处理未知（§3.1）。
+1. **窗口外不允许存在活的物理对象**：单位在越出窗口前休眠（§7.3），流式块的 body 在越界前回停车位。理由：出界 body 的 AABB 照写但 broadphase 不更新（`0xE53330` 不置 `body+0x58|0x10`），之后的碰撞会怎样未知（§3.1）。
 2. **窗口外不建碰撞块**。
 3. **弹体飞出窗口**：在它越出窗口之前（链表遍历里判断），由插件接管：
    - 按 §7.2 的外推，用 `SurfaceY`（基础 + 改动）算出落点和落地时刻；
@@ -296,8 +300,27 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 - 模式：A = pingpong（边界随 shiftWorld 走）；B = recentre（搬完把两个世界的 +0x4F0 / +0x500 写回搬前值）；C = B + 对两个世界全部非静态 body 调写接口 slot 47 `0xE4F1D0` 清碰撞缓存。原计划的 `recentre-isu` 取消：§3.1 已核明 +0x540 是 solverInfo，没有量化工具可重建，碰撞缓存是唯一按旧坐标生成的状态。**三种模式都带游戏侧一起平移**（委托方要求，覆盖下面「游戏侧对象不动」）。
 - 游戏侧实际平移：update 列表（`g+0x448`）里能 RTTI 转成 GameObject 的对象 +0x90；4 台相机眼睛 +0x250，CharacterGhostCamera 另加 +0x630 / +0x640；MoveArea 用 `0x5AA5C0` 平移中心。**跳过并在日志记 `SWSHIFT skip`**：任务点、地图件渲染 chunk / umbra 盒、飞行中弹体、声音 / 粒子 / 雾、导航网格、相机 +0x3B0、列表对象的子对象。
 - 签名：`0xDAF740` / `0xE84BD0` / `0xE4F1D0` / `0x5AA5C0` 开头字节，以及 vtable `0x18BC740` 的 slot 76 / 47 指向；holder 的 +0x18 / +0x20 vtable。不符就记一行，不运行。
-- 日志：每次搬移记一行 `SWSHIFT tag=shift`（off、us / us_havok / us_game / us_rebuild、各世界 before / after / final 边界、平移计数），以及 `pre` / `post0` / `post1` / `post60`（1 s）/ `post600`（wait 结束）各一行 `SWSHIFT tag=...`（tank / player / cam 坐标和 `_h` 离地高、坦克 body 的 vy / bflags / aabbi / aabbf、各世界边界、`w0oob` / `w1oob` 越界计数和 +0x58 按位或、+0x540 起 0x40 字节）。
-- 一条命令实测：`python tests/autopilot/streamworld_shift_run.py`（BigWorld 3000、10000 各开一次，因为 BigWorld 只在插件加载时读），分析 `tests/autopilot/streamworld_shift_analyze.py`，单测 `tests/streamworld_shift_analyze_test.py`。
+- 日志：每次搬移记一行 `SWSHIFT tag=shift`（off、us / us_havok / us_game / us_rebuild、各世界 before / after / final 边界、平移计数），以及 `pre` / `post0` / `post1` / `post60`（1 s）/ `post600`（wait 结束）各一行 `SWSHIFT tag=...`（tank / player / cam 坐标和 `_h` 离地高、坦克 body 的 vy / bflags / aabbi / `aabb=(min..max)`、各世界边界、`w%dlive` 活 body 数、`w%dout` 出界数（扩展 AABB 不在边界内）与第一个出界的 `w%dfirstout`、`w%df10` 带 0x10 脏标记的个数（只记不判）、+0x58 按位或、+0x540 起 0x40 字节）。第一版（实机第一轮用的）记的是 `w0oob`（0x10 计数，误当越界）和 `aabbf`（原始浮点 0/1/2/4/5/6，末项是形状指针）。
+- 一条命令实测：`python tests/autopilot/streamworld_shift_run.py`（BigWorld 3000、10000 各开一次，因为 BigWorld 只在插件加载时读），只把本次启动追加的日志行存进 `build/streamworld_shift_<world>.log` 并分析这份；分析 `tests/autopilot/streamworld_shift_analyze.py`，单测 `tests/streamworld_shift_analyze_test.py`（夹具是第一轮两份实机日志的 SWSHIFT 行，`tests/data/streamworld_shift/`）。
+  - 第一轮脚本报「no SWSHIFT run」的原因：它在 `allforces_launch.unmount` **之后**用 `drive.crew_rows` 读 `<game>/Mods/Plugins/EDF6VehicleCrew.log`，那时 `Mods` 已换回玩家自己的目录，日志不是这次的；`until_ended` 也读整份日志，上一次启动留下的 `SWSHIFT done` 会让它提前结束。现在挂载期间记下日志起始字节，只读之后追加的行。
+
+**第一轮实机结果（2026-12-14，测试场、坦克停在出生点旁、d=2000、n=6、wait=10 s；按改正后的判据重判，日志只有坦克 AABB 可判出界）**：
+
+| BigWorld | 模式 | 离地高变化 | 往返误差 | post600 vy | 坦克 AABB 出界 | p99 |
+|---|---|---|---|---|---|---|
+| 3000 | A / B / C | 0.000 m | 0.000 m（A） | 0 | 否 | 125 / 112 / 247 µs |
+| 10000 | A / B / C | 0.000 m | 0.000 m（A） | 0 | 否 | 140 / 126 / 322 µs |
+
+- 六组全 PASS；B / C 搬完后 w0 边界回到以原点为中心。
+- **正式做法定 B（recentre，M）**：B 与 C 的物理结果一样，C 多出 RebuildBody 的耗时（p99 约 2–2.5 倍）并把约 200 个额外 body 标脏。没有证据表明碰撞缓存需要重建；只有下一轮在「搬移瞬间有接触 / 在运动」的场景里 B 出现穿透或弹跳、C 没有，才改用 C。
+- **与 2026-10-04「±10000 停着的载具掉穿」的对比（不下结论）**：这次在 BigWorld=10000 下坦克停 3.5 分钟没有下沉，但坦克在原点附近（约 (−232, 1.4, 225)，搬移后最远到 +2000），body 坐标从没接近 ±10000；当年的载具停在大地图外缘（钢铁之潮宽版后方停机位 z ≈ −9390，docs/steel-tide.md）。其它差别：空测试场 vs 任务地图、无驾驶员 / AI、只停 3.5 分钟、车型不同、插件和游戏版本已变。所以这次只说明「BigWorld=10000 本身」不会让原点附近的静止载具下沉，**没有**排除「坐标大 → 精度 / 边界附近」这个解释，§10 第 1 条仍开。
+- **探针跳过项在正式运行时怎么补**：
+  - 渲染块 / umbra：只有流式块与原版地图件需要。正式运行时搬移时按 §1.3 逐块写 `L+0x100`、重算 OBB、调 `0x11B30C0`，费用随块数线性。需要下一轮探针：测一帧内重写全部块的耗时，以及搬移帧是否有一帧错位 / 剔除闪烁（截图量化）。
+  - 飞行中弹体：遍历 `0x20B32F0` 链表平移 core 的位置（以及上一帧位置 / 起点，字段待核，M）。需要下一轮探针：搬移时场上有连射中的子弹 / 导弹，比较搬移前后轨迹是否连续、命中是否正常。
+  - 粒子与音源：字段未找到（L）。正式做法优先「搬移只在高空航行时做」（§3.2），把影响降到可接受的一帧错位；下一轮探针截图看粒子是否跳位，必要时再逆向发射器位置字段。
+  - 任务点 `*(0x20B28A8)+0x10`（M）：下一轮在有任务点的地图（不是空测试场）搬移，看 HUD 标记和到达判定是否跟上。
+  - 相机 +0x3B0 插值块（M）：这次只移了眼睛 +0x250 和 ghost 相机 +0x630 / +0x640，第一轮没有发现镜头跳（未截图）。下一轮截搬移前后各两帧量化镜头位置，不跳就不补。
+- **下一轮探针要测**（攒进下一次开游戏的同一批）：新字段 `w0out` 全程为 0（全部 body，不只坦克）；坦克放到 ±9000 附近停 5 分钟，不搬与搬回中各一次（直接对应 §10 第 1 条）；搬移瞬间坦克在开动 / 有接触时 B 与 C 的对比；上一条列的弹体、渲染块、任务点、相机项。
 
 - **触发**：`tests/autopilot/drive.py --cmd "probe shiftworld <mode> <D> <N>"`，同时支持 ini `StreamWorldShiftProbe=<mode>,<D>,<N>`。探针只在测试场任务、单人时启用，代码放在 `src/streamworld_probe.cpp`（插件内，ini 开关），autopilot 只负责发命令。
 - **场景**：测试场 `range:N`。插件在出生点旁 20 m 处生成一辆坦克（停着，不加油门），玩家站在原地。等 5 s 让物体落稳。
@@ -314,7 +337,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   ```
   `<tag>` 取 `pre` / `post0` / `post1` / `post60` / `post600`。另外每次记一行 `SWSHIFT cost us=<两个世界 shiftWorld 的耗时>`。
 - **判定**（`tests/autopilot/streamworld_analyze.py shift`，退出码给结果）：
-  1. 任何时刻 `bflags & 0x10 == 0`，`mapbody_flags_or & 0x10 == 0`（没有 body 出界）。
+  1. 没有 body 出界（原计划写的 `bflags & 0x10 == 0` 是错的，见 §3.1 更正；现在是 `w0out` / `w1out` 为 0、坦克 AABB 在边界内）。
   2. `pingpong`：N 次之后，坦克位置与第一次 `pre` 的差 ≤ 1 cm；每次 `post600` 的 `vy` 绝对值 ≤ 0.05 m/s；`tank.y − ground` 与 `pre` 的差 ≤ 5 cm。
   3. `recentre`：每次 `post600` 满足 `tank.y − ground` 与 `pre` 的差 ≤ 5 cm（没有掉穿、没有浮起来）；`ground` 不为 none（在搬移后的坐标上射线还能打到地面）。
   4. `isu`：记录它在 `post0` 是否变化。如果边界写回后 `isu` 不变、而 `aabbi` 与「按新边界量化 `aabbf`」不一致，就判 int-space 没跟上，`recentre` 判红，进 `recentre-isu`。量化公式要从 `0xE53330` 读出来，写进分析脚本（这是第 0 步自己的逆向任务）。
@@ -402,9 +425,9 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 
 ## 10. 仍未解（按严重度）
 
-1. **±10000 时停着的载具掉穿地面**，根因未知，可能与 int-space 16 位量化有关（L）。它决定了物理窗口能开多大，也决定了搬移的频率。§9.1 的探针会给出第一份证据。
+1. **±10000 时停着的载具掉穿地面**，根因未知，可能与 int-space 16 位量化有关（L）。它决定了物理窗口能开多大，也决定了搬移的频率。§9.1 第一轮：BigWorld=10000 下原点附近停着的坦克 3.5 分钟不下沉，未覆盖 ±9000 附近，下一轮补。
 2. **shiftWorld 之后怎么回中**：边界和 `world+0x540` int-space 工具怎么重设（L）。
-3. **出界 body（`body+0x58|0x10`）的处理**（L）；§7.4 的规则就是为了不让它发生。
+3. **出界 body（扩展 AABB 不在边界内，`0xE53330` 照写 AABB 但不置 0x10、broadphase 不更新）的后果**（L）；§7.4 的规则就是为了不让它发生。
 4. 制导导弹在 core 里的目标字段（L），影响 §7.2 导弹落点的精度。
 5. 单位休眠的「存档 + 重建」能保存多少 AI 状态（M），以及插件单位以外的单位不能休眠（脚本句柄）。
 6. 游戏侧特效 / 粒子 / 雾的世界坐标字段（L）；`g+0x130` 世界的用途（L）。

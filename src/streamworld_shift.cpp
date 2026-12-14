@@ -142,21 +142,33 @@ Bounds BoundsOf(const unsigned char* h) noexcept {
     return b;
 }
 
-// Out of bounds bodies (+0x58 & 0x10) and the OR of every live body's +0x58.
-struct Oob { unsigned count=0; std::uint16_t flagsOr=0; };
+// Bodies out of the world (their expanded AABB not inside the bounds: swshift::Inside), the first of them, the bodies
+// with +0x58 bit 0x10 (an AABB rewritten for the broadphase: not judged) and the OR of every live body's +0x58.
+struct Oob { unsigned out=0,f10=0,live=0; std::uint16_t flagsOr=0; int first=-1; float firstLo[3]{},firstHi[3]{}; };
 Oob OobOf(const unsigned char* h) noexcept {
     Oob o;
     if(!h)return o;
     __try {
+        const float* const boundLo=reinterpret_cast<const float*>(h+kBoundsMin);
+        const float* const boundHi=reinterpret_cast<const float*>(h+kBoundsMax);
         const std::uint32_t n=BodyCount(h);
         for(std::uint32_t i=0;i<n;++i) {
             const unsigned char* const b=BodyAt(h,i);
             if(!b)continue;
+            ++o.live;
             const std::uint16_t f=At<std::uint16_t>(b,kBodyFlags2);
             o.flagsOr=static_cast<std::uint16_t>(o.flagsOr|f);
-            if(f&swshift::kOutOfBounds)++o.count;
+            if(f&swshift::kAabbRewritten)++o.f10;
+            float lo[3],hi[3];
+            swshift::AabbOf(reinterpret_cast<const float*>(b+kBodyAabb),lo,hi);
+            if(swshift::Inside(lo,hi,boundLo,boundHi))continue;
+            if(!o.out++) {
+                o.first=static_cast<int>(i);
+                std::memcpy(o.firstLo,lo,sizeof lo);
+                std::memcpy(o.firstHi,hi,sizeof hi);
+            }
         }
-    } __except(EXCEPTION_EXECUTE_HANDLER) { o.count=~0u; }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { o.out=~0u; }
     return o;
 }
 
@@ -217,7 +229,7 @@ unsigned char* Camera(int i) noexcept {
 
 // --- the log ---
 struct Line {
-    char text[2048];
+    char text[3072];
     std::size_t used=0;
     void Add(const char* format,...) noexcept {
         if(used>=sizeof text-1)return;
@@ -244,8 +256,11 @@ void AddWorlds(Line& l) noexcept {
         if(!h){l.Add(" w%d=none",w);continue;}
         const Bounds b=BoundsOf(h);
         const Oob o=OobOf(h);
-        l.Add(" w%dmin=(%.1f,%.1f,%.1f) w%dmax=(%.1f,%.1f,%.1f) w%doob=%u w%dor=0x%04X",w,b.lo[0],b.lo[1],b.lo[2],w,b.hi[0],b.hi[1],b.hi[2],w,o.count,w,
-              static_cast<unsigned>(o.flagsOr));
+        l.Add(" w%dmin=(%.1f,%.1f,%.1f) w%dmax=(%.1f,%.1f,%.1f) w%dlive=%u w%dout=%u w%df10=%u w%dor=0x%04X",w,b.lo[0],b.lo[1],b.lo[2],w,
+              b.hi[0],b.hi[1],b.hi[2],w,o.live,w,o.out,w,o.f10,w,static_cast<unsigned>(o.flagsOr));
+        if(o.first>=0)
+            l.Add(" w%dfirstout=%d:(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f)",w,o.first,o.firstLo[0],o.firstLo[1],o.firstLo[2],o.firstHi[0],
+                  o.firstHi[1],o.firstHi[2]);
     }
     if(const unsigned char* h=Holder(0)) {
         l.Add(" isu=");
@@ -267,11 +282,12 @@ void Sample(Tag tag) noexcept {
         const auto motions=At<const unsigned char*>(h,kMotions);
         const float vy=motions && motion<kMostBodies && Readable(motions+std::size_t{motion}*kMotionSize+kMotionVel,16)
                        ? At<float>(motions,std::size_t{motion}*kMotionSize+kMotionVel+4) : NAN;
-        const float* a=reinterpret_cast<const float*>(body+kBodyAabb);
-        l.Add(" vy=%.4f bflags=0x%04X aabbi=(%u,%u,%u) aabbf=(%.2f,%.2f,%.2f,%.2f,%.2f,%.2f)",vy,
+        float lo[3],hi[3];
+        swshift::AabbOf(reinterpret_cast<const float*>(body+kBodyAabb),lo,hi);
+        l.Add(" vy=%.4f bflags=0x%04X aabbi=(%u,%u,%u) aabb=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f)",vy,
               static_cast<unsigned>(At<std::uint16_t>(body,kBodyFlags2)),static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi)),
               static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi+2)),static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi+4)),
-              a[0],a[1],a[2],a[4],a[5],a[6]);
+              lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]);
     } else l.Add(" vy=none bflags=none");
     if(unsigned char* const human=PlayerHuman()) {
         float p[3];
