@@ -407,7 +407,7 @@
     // The ported content unlocked (unlock_ported.h; both off by default: a shared package keeps everyone's progress):
     bool portedMissionsUnlocked=false; // every mission of the EDF5 / EDF4.1 packs selectable (edf5campaign.cpp InstallPortedMissions), live
     bool portedWeaponsUnlocked=false; // every ported weapon owned at the next save load (airstrike.cpp UnlockDlcHook); never taken back
-    bool offlineWeaponCap=true;     // offline modes: the player picks weapons up to the previous mission's drop level only (weapon_equip.cpp PreviousDropCap), as a room with the weapon limit on; live
+    bool offlineWeaponCap=true;     // offline modes: the player picks weapons up to the previous mission's drop level only (weapon_equip.cpp PreviousDropCap) and armor is held to the online mode's cap (mission_armor_floor.cpp), as a room with both limits on; live
     bool npcWeaponLevelCap=true;    // a support soldier's weapon is held to the mission's support level (npc_tier.h CapLevel, npc_arms.cpp ReadPlayer); the requester's machine, live
     bool allWeaponsUnlocked=false;  // every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back
     bool terrainShare=true;         // every placement of one terrain piece drawn from one decode (fieldshare.cpp), from the game's start
