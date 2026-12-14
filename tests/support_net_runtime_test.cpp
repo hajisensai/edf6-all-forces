@@ -228,12 +228,6 @@ plugin_net::Channel ArrivalNetChannel() noexcept {
     plugin_net::Channel c;c.name="arrival";c.magic=0x56525241u;c.version=1;
     c.minSize=c.maxSize=41;c.receive=&ReceiveArrivalSink;return c;
 }
-// The fortress's anti-air sky (fortress_aa.cpp): AFAA states, not under test here (its sampling walks the game's enemies).
-bool ReceiveFortressAA(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
-plugin_net::Channel FortressAAChannel() noexcept {
-    plugin_net::Channel c;c.name="fortress AA";c.magic=0x41414641u;c.version=1;
-    c.minSize=12;c.receive=&ReceiveFortressAA;c.takesState=[](const void*,std::size_t) noexcept {return true;};return c;
-}
 void ResetPvpNetwork() noexcept { ++fixture::pvpResets; }
 void ResetPvp() noexcept { ResetPvpNetwork(); }
 int PvpSupportTeam(const char*) noexcept {return fixture::pvpTeam;}
