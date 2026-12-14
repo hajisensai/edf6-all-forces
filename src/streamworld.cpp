@@ -363,7 +363,7 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
         if(At<std::int32_t>(geom,kGeomResX)!=sw::kSamples || At<std::int32_t>(geom,kGeomResZ)!=sw::kSamples ||
            At<std::int32_t>(sh,kShapeIntSizeX)+1!=sw::kSamples || At<std::int32_t>(geom,kGeomStorageSize)!=sw::kSamples*sw::kSamples ||
            sc[0]!=static_cast<float>(sw::kCell) || sc[2]!=static_cast<float>(sw::kCell) || std::fabs(sc[1]-1.0f)>1e-4f ||
-           At<float>(geom,kGeomScale)!=sw::kHeightScale || At<float>(geom,kGeomOffset)!=sw::kHeightOffset || at.scaled ||
+           std::fabs(At<float>(geom,kGeomScale)-sw::kHeightScale)>1e-6f*sw::kHeightScale || std::fabs(At<float>(geom,kGeomOffset)-sw::kHeightOffset)>1e-3f || at.scaled ||
            std::fabs(at.t[0]-pos[0])>0.05f || std::fabs(at.t[1]-pos[1])>0.05f || std::fabs(at.t[2]-pos[2])>0.05f ||
            !st || !Readable(st,static_cast<std::size_t>(sw::kSamples)*sw::kSamples*2,true))return;
         ++found;shape=sh;storage=st;
@@ -419,13 +419,13 @@ void SinkForeign() noexcept {
         }
         if(f.bodies.empty())continue;   // a far piece, drawn only far away: no ground of the near world
         float top=-INFINITY;
-        for(const Moved& m:f.bodies)top=std::max(top,m.pos0[1]);
+        for(const Moved& m:f.bodies)top=(std::max)(top,m.pos0[1]);
         for(unsigned char* c:ChunksOf(fmex)) {
             Leaf l;
             l.chunk=c;
             std::memcpy(l.box0,c+kChunkBox,sizeof l.box0);std::memcpy(l.world0,c+kChunkWorld,sizeof l.world0);
             std::memcpy(l.obb0,c+kChunkObb,sizeof l.obb0);
-            top=std::max(top,l.world0[13]+l.box0[1]+std::fabs(l.box0[5]));
+            top=(std::max)(top,l.world0[13]+l.box0[1]+std::fabs(l.box0[5]));
             f.chunks.push_back(l);
         }
         f.dy=floorY-top;
@@ -494,7 +494,7 @@ bool Publish(int slot,const sw::BlockBuild& build) noexcept {
         const Leaf& l=b.leaves[k];
         std::memcpy(boxes[k],l.box0,sizeof boxes[k]);
         const float lo=build.lo[k],hi=build.hi[k];
-        boxes[k][1]=0.5f*(lo+hi);boxes[k][5]=std::max(0.5f*(hi-lo),0.05f);
+        boxes[k][1]=0.5f*(lo+hi);boxes[k][5]=(std::max)(0.5f*(hi-lo),0.05f);
         std::memcpy(worlds[k],l.world0,sizeof worlds[k]);
         worlds[k][12]=x;worlds[k][13]=y;worlds[k][14]=z;
         if(!sw::ObbOf(boxes[k],boxes[k]+4,worlds[k],ObbW(),obbs[k])) {
@@ -616,7 +616,7 @@ void AddMover(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,const 
     Track(m,wx,wz,GameMs());
     foci.push_back(sw::Focus{wx,wz,radius,priority});
     const double ax=wx+m.vx*kLookAheadS,az=wz+m.vz*kLookAheadS;
-    if(std::fabs(ax-wx)+std::fabs(az-wz)>1.0)foci.push_back(sw::Focus{ax,az,std::min(radius,512.0),sw::kLive});
+    if(std::fabs(ax-wx)+std::fabs(az-wz)>1.0)foci.push_back(sw::Focus{ax,az,(std::min)(radius,512.0),sw::kLive});
     pinned.insert(sw::BlockOf(wx,wz));
 }
 unsigned char* PlayerVehicle(const unsigned char* human) noexcept {
@@ -638,16 +638,17 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
     for(const unsigned char* n=At<const unsigned char*>(sentinel,0);n && n!=sentinel && walked<kMostWalked && predicted<kMostShells;
         n=At<const unsigned char*>(n,0),++walked) {
         if(!Readable(n,kNodeCore+8))break;
-        const unsigned char* const core=n+kNodeCore;
-        if(!Readable(core-kBulletCore,8) || !Readable(core+kCorePos,0x30))continue;
+        const unsigned char* const core=At<const unsigned char*>(n,kNodeCore);   // the node holds a pointer to the core
+        if(!core || !Readable(core-kBulletCore,8) || !Readable(core+kCorePos,0x30))continue;
         if(!ExplosiveClass(At<std::uintptr_t>(core-kBulletCore,0)-reinterpret_cast<std::uintptr_t>(image)))continue;
         const float* p=reinterpret_cast<const float*>(core+kCorePos);
         const float* v=reinterpret_cast<const float*>(core+kCoreVel);
         const float* a=reinterpret_cast<const float*>(core+kCoreAcc);
         if(!std::isfinite(p[0]+p[1]+p[2]+v[0]+v[1]+v[2]+a[0]+a[1]+a[2]))continue;
-        // per frame -> per second (the rounds step a frame at 60 Hz)
+        // m/s and m/s^2: the flight step (0x234AA7 / 0x233DC4) adds acc * const to vel, then vel * the same const to pos
+        // (barrage.cpp writes vel as m/s the same way)
         const double pw[3]={p[0]+origin.x,p[1]+origin.y,p[2]+origin.z};
-        const double vw[3]={v[0]*60.0,v[1]*60.0,v[2]*60.0},aw[3]={a[0]*3600.0,a[1]*3600.0,a[2]*3600.0};
+        const double vw[3]={v[0],v[1],v[2]},aw[3]={a[0],a[1],a[2]};
         const sw::Impact im=sw::PredictImpact(*edits,pw,vw,aw,kShellTime,0.25);
         ++predicted;
         if(im.hit)foci.push_back(sw::Focus{im.x,im.z,kShellRadius,sw::kShell});
@@ -660,7 +661,7 @@ sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
 enum class Run : std::uint8_t { kIdle,kFly,kPlace,kFind,kSettle };
 struct Dig { std::uint32_t seq=0; double x=0,z=0,s=0; bool said=false; int pubSlot=-1; std::uint32_t pubGen=0; float before=NAN;
-             int lastLap=-1; unsigned assignedAt=0; };
+             double lastS=0; bool gone=false; int visits=0; };
 struct Probe {
     Run run=Run::kIdle;
     sw::ProbeRequest req;
@@ -716,8 +717,11 @@ void ProbeStop(const char* why) noexcept {
     playerRadius=kPlayerRadius;
 }
 void Status() noexcept {
+    AcquireSRWLockShared(&jobLock);
+    const std::size_t queuedJobs=jobs.size();
+    ReleaseSRWLockShared(&jobLock);
     Log("STREAMWORLD status: phase %d, origin (%.2f, %.2f, %.2f), %zu edits, last frame %.3f ms, %zu jobs queued, %zu retired images",
-        static_cast<int>(phase),origin.x,origin.y,origin.z,edits->Count(),lastFrameMs,jobs.size(),retired.size());
+        static_cast<int>(phase),origin.x,origin.y,origin.z,edits->Count(),lastFrameMs,queuedJobs,retired.size());
     for(int s=0;s<sw::kPoolSlots;++s) {
         const Block& b=blocks[s];
         Log("STREAMWORLD slot %2d %s at (%d,%d) target (%d,%d) gen %u published %u moved %u",s,!b.resolved ? "unresolved" :
@@ -777,7 +781,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     const double lap=4.0*(r.xh+r.zh);
     for(int i=0;i<r.digs;++i) {
         Dig d;
-        d.s=lap*(0.3+0.5*static_cast<double>(i)/std::max(1,r.digs));
+        d.s=lap*(0.3+0.5*static_cast<double>(i)/(std::max)(1,r.digs));
         double lx,lz;
         sw::TrackAt(r.xh,r.zh,d.s,&lx,&lz);
         d.x=lx+origin.x;d.z=lz+origin.z;
@@ -793,7 +797,7 @@ int SlotHolding(const sw::BlockKey& k) noexcept {
 }
 void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     const ULONGLONG ms=GameMs();
-    const double dt=std::min(0.1,static_cast<double>(ms-probe.lastMs)*0.001);
+    const double dt=(std::min)(0.1,static_cast<double>(ms-probe.lastMs)*0.001);
     probe.lastMs=ms;
     probe.s+=probe.req.speed*dt;
     const double lap=4.0*(probe.req.xh+probe.req.zh);
@@ -803,10 +807,9 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
     double ax,az;
     sw::TrackAt(probe.req.xh,probe.req.zh,probe.s+probe.req.speed*kLookAheadS,&ax,&az);
     foci.push_back(sw::Focus{probe.fx,probe.fz,probe.req.r,sw::kPlayer});
-    foci.push_back(sw::Focus{ax+origin.x,az+origin.z,std::min(probe.req.r,512.0),sw::kLive});
+    foci.push_back(sw::Focus{ax+origin.x,az+origin.z,(std::min)(probe.req.r,512.0),sw::kLive});
     pinned.insert(sw::BlockOf(probe.fx,probe.fz));
     // The digs, half a lap ahead of the focus.
-    const int laps=static_cast<int>(probe.s/lap);
     for(Dig& d:probe.digs) {
         if(!d.seq && std::fmod(probe.s,lap)>=std::fmod(d.s+0.5*lap,lap)-1.0 && std::fmod(probe.s,lap)<std::fmod(d.s+0.5*lap,lap)+50.0) {
             bool pool=false;
@@ -816,8 +819,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
             const sw::BlockKey k=sw::BlockOf(d.x,d.z);
             d.pubSlot=SlotHolding(k);
             d.pubGen=d.pubSlot>=0 ? blocks[d.pubSlot].gen : 0;
-            for(const Block& b:blocks)if(b.at==k && b.live)d.assignedAt=b.assigned;
-            d.lastLap=laps;
+            d.lastS=probe.s;
             Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d ray_before=%.4f surf_before=%.4f surf_after=%.4f",d.seq,d.x,d.z,
                 probe.req.radius,probe.req.depth,d.pubSlot>=0 ? 1 : 0,static_cast<double>(d.before),surfBefore,sw::SurfaceY(*edits,origin.y,d.x,d.z));
             if(d.pubSlot<0)d.said=true;
@@ -829,19 +831,17 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
                 sw::SurfaceY(*edits,origin.y,d.x,d.z),pool ? 1 : 0);
             d.said=true;
         }
-        // Passing over it again on a later lap.
-        if(d.seq && laps>d.lastLap && std::hypot(probe.fx-d.x,probe.fz-d.z)<probe.req.speed*0.2+5.0) {
-            d.lastLap=laps;
+        // Its block recycled since (no block holds it): the next pass finds it laid again from the table.
+        if(d.seq && !LiveAt(d.x,d.z))d.gone=true;
+        // Passing over it again, half a lap or more since the last time.
+        if(d.seq && probe.s-d.lastS>0.5*lap && std::hypot(probe.fx-d.x,probe.fz-d.z)<probe.req.speed*0.2+5.0) {
+            d.lastS=probe.s;
+            ++d.visits;
             bool pool=false;
             const float ray=GroundY(d.x,d.z,&pool);
-            const sw::BlockKey k=sw::BlockOf(d.x,d.z);
-            unsigned moved=0;
-            for(const Block& b:blocks)moved+=b.assigned;
-            int recycled=0;
-            for(const Block& b:blocks)if(b.live && b.at==k)recycled=static_cast<int>(b.assigned)-static_cast<int>(d.assignedAt);
-            Log("SWREVISIT seq=%u lap=%d x=%.2f z=%.2f ray=%.4f surf=%.4f height=%.4f pool=%d rebuilt=%d",d.seq,laps,d.x,d.z,
-                static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,d.x,d.z),sw::Height(d.x,d.z),pool ? 1 : 0,recycled);
-            (void)moved;
+            Log("SWREVISIT seq=%u visit=%d x=%.2f z=%.2f ray=%.4f surf=%.4f height=%.4f pool=%d recycled=%d",d.seq,d.visits,d.x,d.z,
+                static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,d.x,d.z),sw::Height(d.x,d.z),pool ? 1 : 0,d.gone ? 1 : 0);
+            d.gone=false;
         }
     }
     // A sample every 100 ms.
@@ -933,6 +933,7 @@ bool Lay() noexcept {
     const auto s=stream;
     if(!s)return false;
     unsigned char* const human=PlayerHuman();
+    if(!human){waitingSince=0;return false;}   // loading: the wait counts from the player's first frame
     if(!waitingSince)waitingSince=GameMs();
     int attached=0;
     for(int k=0;k<sw::kPoolSlots;++k)attached+=poolFmex[k]!=nullptr;
@@ -1005,7 +1006,7 @@ void LiveTick() noexcept {
         if(std::isfinite(p[0]+p[1]+p[2]))AddMover(foci,pinned,p,playerMotion,playerRadius,sw::kPlayer);
         if(unsigned char* const v=PlayerVehicle(human)) {
             const float* q=reinterpret_cast<const float*>(v+kPosition);
-            if(std::isfinite(q[0]+q[1]+q[2]))AddMover(foci,pinned,q,vehicleMotion,std::max(playerRadius,512.0),sw::kPlayer);
+            if(std::isfinite(q[0]+q[1]+q[2]))AddMover(foci,pinned,q,vehicleMotion,(std::max)(playerRadius,512.0),sw::kPlayer);
         } else vehicleMotion=Motion{};
     }
     AddShells(foci);
@@ -1084,6 +1085,14 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
     mapName=name;
     for(auto& p:poolFmex)p=nullptr;
     foreignFmex.clear();
+    // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
+    // parked by StreamWorldSceneOver before its pieces went).
+    if(phase!=Phase::kLive) {
+        const bool on=installed && next && Cfg().streamWorld;
+        phase=on ? Phase::kWaiting : Phase::kOff;
+        livePhase=on ? 1 : 0;
+        waitingSince=0;
+    }
     ReleaseSRWLockExclusive(&lock);
     if(next)Log("STREAMWORLD map %ls: %ls, %u blocks (%u in the ring)%s",name,file.c_str(),next->count,next->ring,
                 Cfg().streamWorld ? "" : "; ini StreamWorld=0: not streamed");
@@ -1267,8 +1276,8 @@ void StreamWorldTick() noexcept {
     if(phase==Phase::kLive)LiveTick();
     ReleaseSRWLockExclusive(&lock);
     lastFrameMs=NowMs()-t0;
-    windowMaxMs=std::max(windowMaxMs,lastFrameMs);
-    worstMs=std::max(worstMs,lastFrameMs);
+    windowMaxMs=(std::max)(windowMaxMs,lastFrameMs);
+    worstMs=(std::max)(worstMs,lastFrameMs);
     const ULONGLONG ms=GameMs();
     if(!summaryAt)summaryAt=ms;
     if(phase==Phase::kLive && ms-summaryAt>=60000) {
