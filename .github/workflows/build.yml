@@ -56,6 +56,20 @@ jobs:
         shell: cmd
         run: call build.cmd
 
+      # The balance simulator (sim/, docs/feature-2026-12-14-balance-sim.md): plain Rust, no game. The runner image ships
+      # rustup's stable toolchain; Cargo.lock is committed, so --locked fails on an unpinned dependency change.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sim/target
+          key: sim-${{ runner.os }}-${{ hashFiles('sim/Cargo.lock') }}
+
+      - name: Balance simulator tests
+        shell: pwsh
+        run: cargo test --manifest-path sim/Cargo.toml --locked
+
       - name: Native regression tests
         shell: cmd
         env:

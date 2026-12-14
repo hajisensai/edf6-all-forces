@@ -400,7 +400,20 @@ def incremental_case() -> None:
                'remove: the memo gone too, every archive back')
 
 
+def isolated_read_case() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        orig = setup(root)
+        mp.run(root, log=lambda s: None)
+        expect(read(mapfile(root, 'A.RAB')) != orig['A.RAB'], 'fixture uses a pooled archive')
+        os.rename(os.path.join(root, 'Mods'), os.path.join(root, modfiles.AF_DIR))
+        modfiles.atomic_write(mapfile(root, 'A.RAB'), b'other profile')
+        isolated = os.path.join(root, modfiles.AF_DIR, 'MAP', 'A.RAB')
+        expect(mp.read_original(root, isolated) == orig['A.RAB'], 'restore from the unmounted profile')
+        expect(mp.read_original(root, mapfile(root, 'A.RAB')) == b'other profile', 'keep the active profile separate')
+
+
 def main() -> int:
+    isolated_read_case()
     expect(mp.wanted('') and mp.wanted('[VehicleCrew]\nMapTexturePool=1\n'), 'MapTexturePool missing or 1: on')
     expect(not mp.wanted('[VehicleCrew]\nmaptexturepool = 0 ; off\nMapTexturePool=1\n'), 'the first key, any case: 0 is off')
     expect(mp.wanted('[Other]\nMapTexturePool=0\n[VehicleCrew]\nMapTexturePool=x\n'), 'another section / not a number: on')

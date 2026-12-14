@@ -1948,6 +1948,19 @@ K('PortedWeaponsUnlocked', 'portedWeaponsUnlocked', BOOL, False,
       '; 装备界面直接可选。每次读档（主菜单选模式进入）时补给，和原版发放 DLC 武器同一步：第一次拿到带 NEW、0 星，捡箱子照常升星；',
       '; 已经有的不动星级。EDF6 自己的武器不碰。拥有记录跟捡到的武器一样写进存档（武器是所有模式共用的），改回 0 不会收回',
       '; （收回会让装备着它的存档在主菜单闪退）。联机房间的武器等级上限照常生效（测试场任务包的联机模式没有武器等级上限）。1 = 开；0 = 关（默认）')),
+K('OfflineWeaponCap', 'offlineWeaponCap', BOOL, True,
+  note=('offline modes: the player picks weapons up to the previous mission\'s drop level only (weapon_equip.cpp PreviousDropCap) and armor is held to the online mode\'s cap (mission_armor_floor.cpp), as a room with both limits on; live',),
+  ini=(
+      '; 线下模式的武器等级上限：和联机房间打开「武器等级限制」同一套算法（按任务包、难度、本关在列表里的位置取上一关的掉落上限），',
+      '; 整备界面里高于上限的武器不能再选。已装备的超限武器照联机房间的做法保留，只是不能再换上新的超限武器。可热改（下次打开整备界面生效）。',
+      '; 护甲同样按联机房间打开「护甲限制」的上限算（同一任务包联机模式、同一难度和关卡位置；保底为本兵种满上限 HP 的五分之一），只影响出击时的 HP，存档里的护甲不动。',
+      '; 测试场不受限。为的是「你是暴风一号，但也只是个拿着更好装备的士兵」：前期关卡里别靠满级武器碾压。1 = 开（默认）；0 = 关')),
+K('NpcWeaponLevelCap', 'npcWeaponLevelCap', BOOL, True,
+  note=('a support soldier\'s weapon is held to the mission\'s support level (npc_tier.h CapLevel, npc_arms.cpp ReadPlayer); the requester\'s machine, live',),
+  ini=(
+      '; 援军 / 指挥官步兵的武器等级上限：按本关的「援军等级」（难度和关卡进度决定，和援军载具的火力等级是同一个数）封顶。',
+      '; 玩家带满级武器进前期关卡时，叫来的 NPC 也只拿不高于这个等级的同系列型号（再往前取前一型号，已是系列第一型就降星级）。',
+      '; 由叫援军的玩家那台机器按本机 ini 选好后随请求发出，联机各端一致。1 = 开（默认）；0 = 关（只按「比玩家低一档」）')),
 K('AllWeaponsUnlocked', 'allWeaponsUnlocked', BOOL, False,
   note=('every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back',),
   ini=(
@@ -2437,6 +2450,17 @@ K('NpcParallelThink', 'npcParallelThink', INT, '1',
   ini=(
       '; 1 = 士兵 AI 的选目标、视线射线、友军挡枪检查在每帧开头由多个线程一起算好，再在游戏线程按原顺序逐个应用（结果与 0 完全相同，只是更快）',
       '; 0 = 全部在游戏线程上逐个算（排查问题时对照用）')),
+K('NpcGoals', 'npcGoals', BOOL, True,
+  note=("...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: "
+        "src/npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live",),
+  ini=(
+      '; 1 = 友军小队和地面载具有自己的目标（守点、推进、搜剿、支援受压友军、战损后重整），玩家在地图上下的指令优先，按「停止」后回到自己的目标',
+      '; 已招募的小队自己的目标就是跟随玩家（和以前一样）；0 = 关掉，没有指令时照旧（对照用）；运行中改了即生效')),
+K('NpcGoalLeash', 'npcGoalLeash', FLOAT, '120',
+  lo='0.0f', hi='1000.0f',
+  note=("...m past a hold's radius (an advance's point's, a ground vehicle's post's) its own goals reach: a friend under "
+        "pressure is helped only inside it, a squad out of it goes back (npc_goal_logic.h Anchor)",),
+  ini=('; 守点 / 推进点 / 载具岗位的活动余量（米，0~1000）：只支援守点半径加这个距离以内的友军，走出这个范围立刻回位',)),
 K('NpcAiStagger', 'npcAiStagger', BOOL, True,
   note=('...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live',),
   ini=(

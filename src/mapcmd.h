@@ -51,6 +51,9 @@ struct CommandUnit { const void* v; const char* name; Command now; bool air; flo
     // `decoys` it has decoys left (DECOY: a jet's flares). SMOKE retired (no unit has smoke of its own).
     bool holdFire=false,high=false,sprints=false,decoys=false;
     bool boards=false;      // a vehicle squads get into at all (npcai.h NpcBoardable; never a jet): BOARD's (mapcmd.cpp Carrier)
+    // Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md): `goal` its npcgoal::Kind (0 none), `goalDrives`
+    // the goal drives it now (no order of the player's on it: the map draws it and names it AUTO), `goalAt` its point.
+    std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};
     bool withdraws=false;   // an aircraft a support call brought (heli.cpp / jet.cpp): WITHDRAW sends it off the field; a
                             // squad paired with a support vehicle (transport.cpp TransportWithdrawable): WITHDRAW sends that
 };
@@ -80,6 +83,7 @@ struct SquadRow { const void* leader; char name[24]; char status[16]; int alive;
     bool riding=false; // its soldiers seated in a vehicle (status RIDING, no recruitment offered)
     int rank=1;        // mapcmd::SquadRank: the panel's order (the rows come sorted by it)
     float hp=0.0f,hpMax=0.0f;   // its members' health summed (the roster's bars; hpMax 0: unknown)
+    std::uint8_t goal=0; bool goalDrives=false;   // its own goal (CommandUnit::goal): the row's order word when it drives
 };
 constexpr int kMapSquadRows=48;   // the squads' rows published (MapCommandReadout::squad; the roster groups them)
 // Every squad listed, the ones riding and the ones a script drives (the folded panel's summary row).
@@ -192,7 +196,9 @@ struct CmdMark { float pos[3]; Command now; bool selected,air,locked; std::uint8
     // knows); `agl` its height over the ground below, m (-1 none found); `altSince` ms since V switched it (mapcue::kSwitchMs
     // and over: not lately).
     std::int8_t high=-1; float agl=-1.0f; std::uint32_t altSince=0xFFFFFFFFu;
-    bool holdFire=false; };   // HOLD FIRE on (the selection's cards)
+    bool holdFire=false;      // HOLD FIRE on (the selection's cards)
+    std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};   // its own goal (CommandUnit::goal; another machine's: its host's)
+};
 // The support catalog as the map's bar shows it (copied on the game thread: the draw reads no support state).
 constexpr int kMapSupports=64;
 constexpr int kMapSupportHits=kMapSupports*2;   // its rows and chips as hit (MapCommandSupportButtons)

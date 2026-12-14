@@ -30,6 +30,12 @@ struct MapCommandWays { const void* obj; const void* ctrl; mapcmd::Command curre
 void SyncMapCommandWays(const MapCommandWays* list,unsigned count) noexcept;
 // Client: the order the host's `unit` carries out now (`current`) and the points it keeps after it (at most `most`); 0 none.
 unsigned ReadMapCommandWays(const ObjRef& unit,mapcmd::Command* current,float (*at)[3],unsigned most) noexcept;
+// The units' own goals for the clients' maps (command protocol v13 Kind::goal; npc_goal_logic.h): host, this machine's
+// units' goals now (mapcmd.cpp MapCommandQueueTick), each one changed sent, one gone cleared; client: the host's goal of
+// `unit` (false: none). `kind` npcgoal::Kind (1..7), `drives` it drives the unit now (no order of the player's on it).
+struct MapCommandGoal { const void* obj; const void* ctrl; std::uint8_t kind; bool drives; float at[3]; };
+void SyncMapCommandGoals(const MapCommandGoal* list,unsigned count) noexcept;
+bool ReadMapCommandGoal(const ObjRef& unit,std::uint8_t* kind,bool* drives,float* at) noexcept;
 // The map's pings (F1-F4, command protocol v11 Kind::ping): `requester`'s ping of `kind` at `at` out to the room (false:
 // not online, or too soon after the last). The ones heard from the other machines go to map_signal.h as they come in
 // (ReceiveCommandNetwork).

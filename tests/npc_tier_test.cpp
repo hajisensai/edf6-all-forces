@@ -211,8 +211,54 @@ void FileNames() {
     for(const auto& h:npctier::kFencerHands)Check(id(h.sgo)==h.id,"every hand row's name is its id");
 }
 
+// The mission's support level caps the pick (docs/feature-npc-weapon-tier.md 2.6).
+void Cap() {
+    Check(UiLevel(0)==0 && UiLevel(20)==0 && UiLevel(400)==10 && UiLevel(850)==21 && UiLevel(1570)==39 && UiLevel(1970)==49,
+          "the UI level: raw x 25 truncated");
+    Check(UiLevel(-5)==0,"a negative level is 0");
+    Fake f;f.star=4;
+    // Minion Blast (30, UI 49) equipped: the tier below is MK3 (26, UI 39).
+    Inventory inv=Inv(f);inv.equipped[0]=30;
+    Arms a=PickArms(SupportWeapon::rifle,inv);
+    Check(a.id==26 && a.stars[0]==4,"no cap: the tier below");
+    inv.levelCap=39;
+    a=PickArms(SupportWeapon::rifle,inv);
+    Check(a.id==26 && a.stars[0]==4,"a cap at the pick's level: it stays");
+    inv.levelCap=30;
+    a=PickArms(SupportWeapon::rifle,inv);
+    Check(a.id==15 && a.stars[0]==4,"over the cap: the series' previous model (MK2, UI 21), stars kept");
+    inv.levelCap=5;
+    a=PickArms(SupportWeapon::rifle,inv);
+    Check(a.id==1 && a.stars[0]==4,"back to a first model under the cap: stars kept");
+    inv.levelCap=-1;
+    a=PickArms(SupportWeapon::rifle,inv);
+    Check(a.id==26,"cap -1: none");
+    // A series' first model over the cap: each star one less, once.
+    const TierRow* firstOver=nullptr;
+    for(const auto& r:kTierRows)if(r.prev<0 && UiLevel(r.level)>0){firstOver=&r;break;}
+    Check(firstOver!=nullptr,"a first model above UI level 0 exists");
+    if(firstOver) {
+        const auto kind=static_cast<SupportWeapon>(firstOver->kind);
+        inv=Inv(f);inv.equipped[0]=firstOver->id;inv.levelCap=0;
+        a=PickArms(kind,inv);
+        Check(a.id==firstOver->id && a.stars[0]==3,"the first model over the cap: the tier-below star step, not a second one");
+        a=PickBase(kind,inv);
+        Check(a.id==firstOver->id && a.stars[0]==3,"a commander's base weapon: the star step once");
+        // Not equipped: the best owned model is the base, walked back from there.
+    }
+    // A commander's base weapon is held to the cap too (no tier down first).
+    inv=Inv(f);inv.equipped[0]=30;inv.levelCap=39;
+    a=PickBase(SupportWeapon::rifle,inv);
+    Check(a.id==26 && a.stars[0]==4,"the base Minion Blast over a cap of 39: MK3");
+    // Arms with no series row (a stray id) and an off hand without a row pass through.
+    Arms stray=Make(5000,2);
+    Check(CapLevel(stray,0,SupportWeapon::rifle,false)==stray,"a weapon in no series is left as it is");
+    Check(CapLevel(Make(30,4),-1,SupportWeapon::rifle,false)==Make(30,4),"cap -1: unchanged");
+    Check(!CapLevel(Arms{},0,SupportWeapon::rifle,false).on,"none stays none");
+}
+
 int main() {
-    Table();Tier();Pick();Pack();Path();HandWeapons();FileNames();
+    Table();Tier();Pick();Pack();Path();HandWeapons();FileNames();Cap();
     std::printf("npc_tier_test: %d checks passed\n",checks);
     return 0;
 }

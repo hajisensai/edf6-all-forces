@@ -13,6 +13,16 @@ bool JetFliesItself(const void*) noexcept { return false; }   // no plugin jet i
 void MechJumpNpcDrive(unsigned char*,const float*,float) noexcept {}   // mech_jump.cpp: no walking mech here
 bool missionAi=false;   // mission_crew.cpp's answer: the stock RideAi was called on the vehicle
 bool MissionAiVehicle(const unsigned char*) noexcept { return missionAi; }
+// npcai.cpp's battle summary for the vehicles' own goals (npc_goal_logic.h): the groups and friends this world sets.
+int goalGroups=0;npcgoal::Group goalGroup[8]{};bool goalEngaged=false;
+int goalFriends=0;npcgoal::Friend goalFriend[8]{};
+int NpcGoalGroups(const float*,npcgoal::Group* out,int most,bool* engaged) noexcept {
+    const int n=goalGroups<most ? goalGroups : most;for(int i=0;i<n;++i)out[i]=goalGroup[i];
+    if(engaged)*engaged=goalEngaged;return n;
+}
+int NpcGoalFriends(npcgoal::Friend* out,int most) noexcept {
+    const int n=goalFriends<most ? goalFriends : most;for(int i=0;i<n;++i)out[i]=goalFriend[i];return n;
+}
 
 unsigned char* image=nullptr;
 Config config{};
@@ -168,6 +178,44 @@ int main() {
     Check(At<float>(seat,0x2C4)>0 && listed()==1,"AI authority can return and command its tank online");
     sessionOn=false;config.customNpcAi=false;Check(listed()==0 && !TankCommand(v,guard),"disabled AI cannot be commanded");
     ResetNpcPosts();Check(!posts[0].ref,"mission reset drops identity and orders");
+    // Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md): a hold of its post driven as the post always
+    // was; a friendly squad under pressure within reach helped by a route; the map's order over it (the goal kept up to
+    // date underneath); released, the newest goal taken up again; the friend calm, back to its post after the dwell.
+    {
+        config.customNpcAi=true;Put<void*>(v,0x518,nullptr);Put<void*>(v,0x520,nullptr);
+        Put<float>(v,kPosition,0);Put<float>(v,kPosition+8,0);Put<float>(v,kHp,1000);
+        neutral();NpcPostInput(v);
+        Check(posts[0].goalDriving && posts[0].goal.current.kind==npcgoal::Kind::hold && !paths[0] && posts[0].at[2]==0,
+              "a tank's own goal: hold its post, driven as the post always was (no route)");
+        goalFriends=1;goalFriend[0]=npcgoal::Friend{9,{0,0,150},2.0f};
+        now+=npcgoal::kThinkMs;neutral();NpcPostInput(v);
+        Check(posts[0].goal.current.kind==npcgoal::Kind::hold,"its hold kept through the dwell (kDwellMs) before a support");
+        now+=npcgoal::kDwellMs;neutral();NpcPostInput(v);
+        Check(posts[0].goal.current.kind==npcgoal::Kind::support && posts[0].at[2]==150 && paths[0] && At<float>(seat,0x2C4)!=0,
+              "a friend under pressure 150 m off: helped, driven there by a route");
+        CommandUnit u[1]{};
+        Check(TankCommandUnits(u,1)==1 && u[0].goal==static_cast<std::uint8_t>(npcgoal::Kind::support) && u[0].goalDrives && u[0].goalAt[2]==150,
+              "the map's row carries its own goal (AUTO: SUPPORT) while it drives");
+        Check(TankCommand(v,Command{Order::guard,{0,0,-50}}) ,"the map's guard taken over its goal");
+        neutral();NpcPostInput(v);
+        Check(!posts[0].goalDriving && posts[0].at[2]==-50 && posts[0].goal.current.kind==npcgoal::Kind::support,
+              "the player's order first: its point driven, the goal kept underneath");
+        goalFriend[0].at[2]=135;now+=npcgoal::kThinkMs;neutral();NpcPostInput(v);
+        Check(posts[0].at[2]==-50 && posts[0].goal.current.at[2]==150,"under the order the goal still thinks (the friend moved under kRetargetM: kept)");
+        goalFriend[0].at[2]=100;now+=npcgoal::kThinkMs;neutral();NpcPostInput(v);
+        Check(posts[0].at[2]==-50 && posts[0].goal.current.at[2]==100,"...and follows the friend that moved, driving nothing");
+        Check(TankCommand(v,Command{Order::none,{0,0,0}}),"released (STOP)");
+        neutral();NpcPostInput(v);
+        Check(posts[0].goalDriving && posts[0].at[2]==100 && paths[0],"released: the newest goal taken up, not the order's point nor the old one");
+        goalFriend[0].pressure=0.0f;now+=npcgoal::kThinkMs;neutral();NpcPostInput(v);
+        Check(posts[0].goal.current.kind==npcgoal::Kind::support,"the friend calm: support held through its dwell");
+        now+=npcgoal::kDwellMs;neutral();NpcPostInput(v);
+        Check(posts[0].goal.current.kind==npcgoal::Kind::hold && posts[0].at[2]==0,"after the dwell: back to its post");
+        config.npcGoals=false;neutral();NpcPostInput(v);
+        Check(!posts[0].goalDriving,"NpcGoals=0: no goal drives it");
+        config.npcGoals=true;goalFriends=0;
+        ResetNpcPosts();
+    }
     // A mech of the Begaruta family (slot 4 0x644350, no slot 72): no CarBase drive bit, and frames with no AI pass
     // clear nothing, so the plugin's own last stick must not read as the stock AI driving (2026-10-07).
     config.customNpcAi=true;

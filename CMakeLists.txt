@@ -1512,6 +1512,10 @@ add_test(NAME streamworld_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURC
 # A map's resource list derived from its records (pylib/map_resources.py): each rule, Marc.build completing externals.sgo,
 # every stock map resolving whole and building back byte for byte where the game is.
 add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_resources.py")
+# Real buildings -> map packs (pylib/building_footprints.py, pylib/building_gen.py; docs/streamworld-buildings.md): footprints
+# from an Overpass answer and a mesh, ear clipping, the stock winding, shared models, the mdb read back; where the game and
+# the native DLL are, the built-in three-building pack built and every object resolving in its own pack.
+add_test(NAME worldmap_buildings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_buildings.py")
 add_test(NAME streamworld_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_guard.py")
 add_test(NAME underlay_writer_settled COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_underlay_writer_settled.py")
 add_test(NAME zw_build_groups COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_zw_build_groups.py")
@@ -2470,6 +2474,17 @@ target_include_directories(npc_tier_test PRIVATE src common)
 target_compile_options(npc_tier_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks npc_tier_test)
 add_test(NAME npc_tier COMMAND npc_tier_test)
+# The weapon / armor level cap's mode rules (src/level_cap_logic.h, docs/weapon-level-cap-re.md §4b-4c).
+add_executable(level_cap_logic_test EXCLUDE_FROM_ALL tests/level_cap_logic_test.cpp)
+target_compile_options(level_cap_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks level_cap_logic_test)
+add_test(NAME level_cap_logic COMMAND level_cap_logic_test)
+# The friendly squads' own goals (src/npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md).
+add_executable(npc_goal_logic_test EXCLUDE_FROM_ALL tests/npc_goal_logic_test.cpp)
+target_include_directories(npc_goal_logic_test PRIVATE src common)
+target_compile_options(npc_goal_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks npc_goal_logic_test)
+add_test(NAME npc_goal_logic COMMAND npc_goal_logic_test)
 # The commander mode's decisions (src/commander_logic.h, docs/feature-2026-11-21-commander-mode.md).
 add_executable(commander_logic_test EXCLUDE_FROM_ALL tests/commander_logic_test.cpp)
 target_include_directories(commander_logic_test PRIVATE src common)
