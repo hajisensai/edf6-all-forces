@@ -29,17 +29,21 @@ namespace sw=crew::streamworld;
 
 // ---------------------------------------------------------------------------------------------------- the table
 constexpr char kMagic[4]={'S','W','P','R'};
-constexpr std::uint32_t kVersion=1;
-constexpr std::size_t kHeadBytes=32,kTemplateHead=664,kPartBytes=816,kBucketBytes=16,kPropBytes=48;
+constexpr std::uint32_t kVersion=2;
+constexpr std::size_t kHeadBytes=32,kTemplateHead=856,kPartBytes=816,kBucketBytes=16,kPropBytes=48;
 constexpr std::size_t kNameBytes=48;
 constexpr int kWide=64;                        // UTF-16 units a name field, the terminator included
 constexpr std::size_t kRecordBytes=0x48;
-constexpr std::uint32_t kMostTemplates=4096,kMostParts=64,kMostSgo=1u<<20,kMostBuckets=1u<<16,kMostProps=1u<<20;
+constexpr std::uint32_t kMostTemplates=65535,kMostParts=64,kMostSgo=1u<<20,kMostBuckets=1u<<16,kMostProps=1u<<20;
 constexpr double kMostDy=1000.0,kMostCoord=1.0e8;
+// The template's hull (the AI's obstacle, docs/streamworld-props.md §5): 0 or 3..16 points in the template's own frame
+// (before the prop's yaw, from its base), |coordinate| <= 1000, the unused slots zero.
+constexpr std::uint32_t kMostHull=16;
+constexpr double kMostHullCoord=1000.0;
 constexpr double kPi=3.14159265358979323846;
 // Template head fields.
-constexpr std::size_t kTSize=0,kTParts=4,kTSgo=8,kTDefType=12,kTDurability=16,kTEntryC=20,kTName=32,kTDefName=80,
-                      kTRecord=208,kTEntryNames=280;
+constexpr std::size_t kTSize=0,kTParts=4,kTSgo=8,kTDefType=12,kTDurability=16,kTEntryC=20,kTHullCount=24,kTName=32,
+                      kTDefName=80,kTRecord=208,kTEntryNames=280,kTHull=664;
 // Part fields.
 constexpr std::size_t kPKind=0,kPF1C=4,kPF24=8,kPF2C=12,kPFlags=16,kPV3=20,kPV4=32,kPNames=48;
 // The part's six names in map.mapo order (+4 collision, +0x14 _hk model, +0x18 _hk collision, +0x20 model, +0x28 /
@@ -98,6 +102,9 @@ struct TemplateView {
     std::uint32_t size=0,parts=0,sgoBytes=0;
     std::int32_t defType=0;
     float durability=0.0f,entryC=0.0f;
+    std::uint32_t hull=0;
+    // Hull point i: x, y, z.
+    void HullPoint(std::uint32_t i,float out[3]) const noexcept { std::memcpy(out,at+kTHull+static_cast<std::size_t>(i)*12,12); }
     const char* Name() const noexcept { return reinterpret_cast<const char*>(at+kTName); }
     const unsigned char* DefName() const noexcept { return at+kTDefName; }
     const unsigned char* Record() const noexcept { return at+kTRecord; }
@@ -145,6 +152,7 @@ private:
         t.at=p;
         t.size=Get<std::uint32_t>(p+kTSize);t.parts=Get<std::uint32_t>(p+kTParts);t.sgoBytes=Get<std::uint32_t>(p+kTSgo);
         t.defType=Get<std::int32_t>(p+kTDefType);t.durability=Get<float>(p+kTDurability);t.entryC=Get<float>(p+kTEntryC);
+        t.hull=Get<std::uint32_t>(p+kTHullCount);
         return t;
     }
     static const char* CheckTemplate(const unsigned char* p,std::size_t room) noexcept {
@@ -154,10 +162,16 @@ private:
         const std::uint64_t need=kTemplateHead+static_cast<std::uint64_t>(t.parts)*kPartBytes+t.sgoBytes;
         if(t.parts<1 || t.parts>kMostParts || t.sgoBytes>kMostSgo || t.size%16 || t.size<need || t.size>room)
             return "a template's size, part count or SGO size is wrong";
-        if(Get<std::uint32_t>(p+24) || Get<std::uint32_t>(p+28))return "a template's reserved fields are not 0";
+        if(Get<std::uint32_t>(p+28))return "a template's reserved field is not 0";
+        if(t.hull>kMostHull || t.hull==1 || t.hull==2)return "a template's hull is not 0 or 3..16 points";
+        for(std::uint32_t i=0;i<kMostHull*3;++i) {
+            const float v=Get<float>(p+kTHull+std::size_t{i}*4);
+            if(i>=t.hull*3 ? v!=0.0f || std::signbit(v) : !(std::isfinite(v) && std::fabs(v)<=kMostHullCoord))
+                return "a template's hull point is out of range (or an unused slot is not 0)";
+        }
         if(!detail::NameOk(p+kTName))return "a template's name is not [A-Za-z0-9_.-] 1..47";
         if(detail::WideField(t.DefName())<=0)return "a template's def name is empty or not terminated";
-        if(!detail::EndsMosb(t.DefName()))return "a template's def is not a .mosb (version 1: stock structures only)";
+        if(!detail::EndsMosb(t.DefName()))return "a template's def is not a .mosb (stock structures only)";
         for(int i=0;i<3;++i)if(detail::WideField(t.EntryName(i))<0)return "a template's entry name is not terminated";
         if(!(std::isfinite(t.durability) && t.durability>0.0f) || !std::isfinite(t.entryC))return "a template's durability is not > 0";
         for(const auto& z:kRecZero)
@@ -177,7 +191,7 @@ private:
     static const char* Check(const std::vector<unsigned char>& b) noexcept {
         using detail::Get;
         if(b.size()<kHeadBytes || std::memcmp(b.data(),kMagic,4)!=0 || Get<std::uint32_t>(b.data()+4)!=kVersion)
-            return "not an SWPR version 1 file";
+            return "not an SWPR version 2 file";
         const std::uint32_t nt=Get<std::uint32_t>(b.data()+8),nb=Get<std::uint32_t>(b.data()+12),np=Get<std::uint32_t>(b.data()+16),
                             tbytes=Get<std::uint32_t>(b.data()+20);
         if(Get<std::uint64_t>(b.data()+24))return "the header's reserved field is not 0";
@@ -220,7 +234,7 @@ private:
                 if(!(std::isfinite(x) && std::isfinite(dy) && std::isfinite(z) && std::isfinite(yaw)))return "a prop's value is not finite";
                 if(std::fabs(x)>=kMostCoord || std::fabs(z)>=kMostCoord || std::fabs(dy)>kMostDy)return "a prop is out of range";
                 if(std::fabs(static_cast<double>(yaw))>kPi+1e-6)return "a prop's yaw is outside [-pi, pi]";
-                if(scale!=1.0f)return "a prop's scale is not 1 (version 1)";
+                if(scale!=1.0f)return "a prop's scale is not 1 (stock sizes only)";
                 if(Get<std::uint16_t>(p+40)>=nt)return "a prop's template is not in the table";
                 if(Get<std::uint16_t>(p+42) || Get<std::uint32_t>(p+44))return "a prop's flags / reserved are not 0";
                 if(!(sw::BlockOf(x,z)==key))return "a prop is not in its bucket's block";

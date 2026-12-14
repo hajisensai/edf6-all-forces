@@ -12,6 +12,7 @@ import tempfile
 
 import map_pack_index
 import streamworld_props as swp
+import streamworld_props_buildings as bld
 import streamworld_props_gen as gen
 
 failures = []
@@ -45,7 +46,9 @@ def expected_lines(data: bytes) -> list[str]:
     lines = [f'templates={len(t.templates)} buckets={len(t.buckets)} props={sum(len(v) for v in t.buckets.values())}']
     for tp in t.templates:
         r = swp.resources(tp)
-        lines.append(f'template {tp.name} parts={len(tp.parts)} sgo={len(tp.sgo)} needs={len(r["mb"]) + len(r["hkt"])} fragment=1')
+        hull = sum(struct.unpack('<f', struct.pack('<f', c))[0] for v in tp.hull for c in v)
+        lines.append(f'template {tp.name} parts={len(tp.parts)} sgo={len(tp.sgo)} needs={len(r["mb"]) + len(r["hkt"])} fragment=1 '
+                     f'hull={len(tp.hull)}/{hull:.3f}')
     for k in sorted(t.buckets):
         lines.append(f'bucket {k[0]} {k[1]} ' + ' '.join(str(p.id) for p in t.buckets[k]))
     return lines
@@ -66,13 +69,16 @@ def part(model: str, hkt: str = '', v3=True) -> swp.Part:
     return swp.Part(kind=2, names=tuple(names), v3=(0.0, 0.0, 16.0) if v3 else None, v4=(1.0, 1.0, 1.0, 0.0))
 
 
-def template(name: str, models: list[str], gr: str = '', sgo: bytes = b'SGO\0' + bytes(28)) -> swp.Template:
+BOX = tuple((x, y, z) for y in (0.0, 12.0) for x, z in ((-4.0, -3.0), (4.0, -3.0), (4.0, 3.0), (-4.0, 3.0)))
+
+
+def template(name: str, models: list[str], gr: str = '', sgo: bytes = b'SGO\0' + bytes(28), hull=BOX) -> swp.Template:
     return swp.Template(name=name, def_name=f'{name}.mosb', def_type=1, durability=300.0, record=record(),
                         entry_names=(f'{gr}.mdb' if gr else '', f'{gr}.hkt' if gr else '', ''), entry_c=1000.0,
-                        parts=tuple(part(m, f'{m}.hkt') for m in models), sgo=sgo)
+                        parts=tuple(part(m, f'{m}.hkt') for m in models), sgo=sgo, hull=hull)
 
 
-TEMPLATES = [template('a_tower', ['tw_main', 'tw_top'], 'tw_gr'), template('b_shop', ['sh_main']),
+TEMPLATES = [template('a_tower', ['tw_main', 'tw_top'], 'tw_gr'), template('b_shop', ['sh_main'], hull=()),
              template('c_block', ['bl_main', 'bl_side', 'tw_top'], 'bl_gr')]
 PROPS = [swp.Prop(5, 100.0, 0.0, 100.0, 0.5, 0), swp.Prop(2, 200.0, 1.5, 300.0, -1.0, 1),
          swp.Prop(9, -10.0, 0.0, 5.0, 3.1, 2), swp.Prop(7, 1500.0, 0.0, -20.0, 0.0, 1), swp.Prop(3, 1600.0, -2.0, -900.0, 0.0, 0)]
@@ -110,6 +116,16 @@ refused(lambda: swp.write([template('bad name', ['x'])], []), 'write refuses a n
 refused(lambda: swp.write([swp.Template(**{**TEMPLATES[0].__dict__, 'def_name': 'x.mdx'})], []), 'write refuses a .mdx def')
 check(swp.problems(swp.write([template('no_gr', ['plain'])], [swp.Prop(1, 0.0, 0.0, 0.0, 0.0, 0)])) == [],
       'a template without a _gr ground (no entry names) is valid')
+refused(lambda: swp.write([template('h2', ['x'], hull=BOX[:2])], []), 'write refuses a hull of 2 points')
+refused(lambda: swp.write([template('h17', ['x'], hull=BOX * 3)], []), 'write refuses 17+ hull points')
+refused(lambda: swp.write([template('hfar', ['x'], hull=((0.0, 0.0, 0.0), (2000.0, 0.0, 0.0), (0.0, 0.0, 1.0)))], []),
+        'write refuses a hull point past 1000 m')
+check(swp.read(swp.write([template('h16', ['x'], hull=BOX * 2)], [])).templates[0].hull == BOX * 2, '16 hull points read back')
+check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 2,
+      'version 2; the hull count at the template header +24')
+v1 = bytearray(data)
+v1[4:8] = struct.pack('<I', 1)
+check(swp.problems(bytes(v1)) != [], 'read refuses version 1')
 
 broken = bytearray(data)
 broken[len(data) - swp.PROP.size + 8:len(data) - swp.PROP.size + 16] = struct.pack('<d', 5000.0)
@@ -147,6 +163,37 @@ check(gen._stems(TEMPLATES[0]) == ['tw_gr', 'tw_main', 'tw_main_lod', 'tw_top', 
 check(map_pack_index.fold('ktg_yy_TVTower.mdb') == 'ktg_yy_tvtower.mdb' and
       map_pack_index.answers([('mb', 'ktg_yy_TVTower.mdb')], 'mb', 'ktg_yy_tvtower.mdb'), 'index names match case-folded')
 
+# --- the real buildings' table (tools/worldmap_buildings.py) as props ---
+donor_t = template('donor', ['dn_main'], 'dn_gr', hull=())
+site = {'format': bld.FORMAT, 'block_m': 1024.0, 'packs': ['P'],
+        'models': {f'bm_{i}': {'pack': 'P', 'mdb': f'bm_{i}.mdb', 'lod': f'bm_{i}_lod.mdb', 'hkt': f'bm_{i}.hkt',
+                               'size': [10.0 + i, 20.0, 8.0]} for i in range(3)},
+        'blocks': [{'cx': 0, 'cz': -1, 'objects': [
+            {'id': '00000000000000a1', 'model': 'bm_0', 'pos': [10.0, 5.0, -20.0], 'yaw_deg': 90.0, 'durability': 500.0},
+            {'id': 'ffffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'durability': 600.0},
+            {'id': '00000000000000a3', 'model': 'bm_0', 'pos': [50.0, 0.0, -60.0], 'yaw_deg': 180.0, 'durability': 500.0},
+            {'id': '00000000000000a4', 'model': 'bm_0', 'pos': [70.0, 0.0, -80.0], 'yaw_deg': 0.0, 'durability': 700.0}]},
+                   {'cx': -1, 'cz': 0, 'objects': [
+            {'id': '00000000000000b1', 'model': 'bm_2', 'pos': [-5.0, 0.0, 5.0], 'yaw_deg': 359.0, 'durability': 800.0}]}]}
+bts, bps = bld.convert(site, donor_t)
+check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
+check(all(t.entry_names == ('', '', '') and len(t.parts) == 1 and t.sgo == donor_t.sgo and t.record == donor_t.record
+          for t in bts), 'no _gr, one part, the donor\'s SGO and record')
+check(swp.resources(bts[0]) == {'mb': ['bm_0.mdb', 'bm_0_lod.mdb'], 'hkt': ['bm_0.hkt']}, 'the part names the model, LOD, key')
+check(bts[1].hull[2] == (5.5, 0.0, 4.0) and bts[1].hull[4][1] == 20.0, 'the hull the size box round the origin')
+check([p.id for p in bps] == [0xa1, 0xffffffff00000002, 0xa3, 0xa4, 0xb1], 'ids the hex')
+check(abs(bps[0].yaw - math.pi / 2) < 1e-9 and abs(bps[1].yaw - math.pi / 2) < 1e-9 and abs(abs(bps[2].yaw) - math.pi) < 1e-9
+      and abs(bps[4].yaw + math.radians(1)) < 1e-9, 'yaw in radians, wrapped into [-pi, pi]')
+check(all(p.dy == 0.0 for p in bps), 'dy 0: on the streamed ground')
+bdata = swp.write(bts, bps)
+check(swp.problems(bdata) == [] and sorted(swp.read(bdata).buckets) == [(-1, 0), (0, -1)], 'a valid table, by block')
+refused(lambda: bld.convert({**site, 'block_m': 512}, donor_t), 'convert refuses another block size')
+cap = bld.capacity(bts, bps)
+check(cap[1].startswith('  block (0, -1): 4 props, 3 templates, 1 attach frames'), 'capacity per block')
+if CHECKER:
+    rc, out = cpp(bdata)
+    check(rc == 0 and out == expected_lines(bdata), 'C++ reads the converted table the same')
+
 # --- real templates (Root.cpk) ---
 import gamedir  # noqa: E402
 
@@ -155,6 +202,8 @@ if game is None:
     print('streamworld_props: no game here, the stock templates skipped')
 else:
     real = gen.templates(game)
+    dn = bld.donor(game)
+    check(len(dn.parts) == 1 and dn.def_name.lower().endswith('.mosb'), f'the buildings\' donor: {dn.def_name}, one part')
     check(len(real) == len(gen.TEMPLATES) and all(1 <= len(t.parts) <= swp.MOST_PARTS for t in real),
           f'{len(real)} stock templates, 1..{swp.MOST_PARTS} parts each')
     check(all(t.sgo[:4] == b'SGO\0' and t.entry_names[0] for t in real), 'each has its SGO and a _gr ground')

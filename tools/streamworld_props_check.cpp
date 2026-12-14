@@ -47,6 +47,7 @@ struct TTemplate {
     const char* entry[3];
     std::vector<TPart> parts;
     std::size_t sgo=0;
+    std::vector<float> hull={-5,0,-5, 5,0,-5, 5,0,5, -5,0,5, -5,20,-5, 5,20,-5, 5,20,5, -5,20,5};   // x y z each
 };
 std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> body;
@@ -67,7 +68,7 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> b;
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(size));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.parts.size()));
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.sgo));PutV<std::int32_t>(b,1);PutV<float>(b,300.0f);PutV<float>(b,1000.0f);
-    PutV<std::uint32_t>(b,0);PutV<std::uint32_t>(b,0);
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.hull.size()/3));PutV<std::uint32_t>(b,0);
     unsigned char name[sp::kNameBytes]{};
     std::memcpy(name,t.name,std::strlen(t.name));
     Put(b,name,sizeof name);
@@ -78,6 +79,9 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     rec[0x20]=3;
     Put(b,rec,sizeof rec);
     for(const char* e:t.entry)PutWide(b,e ? e : "");
+    std::vector<float> hull(t.hull);
+    hull.resize(sp::kMostHull*3,0.0f);
+    Put(b,hull.data(),hull.size()*sizeof(float));
     Put(b,body.data(),body.size());
     b.resize(size);
     return b;
@@ -97,7 +101,7 @@ std::vector<unsigned char> TableBytes(const std::vector<TTemplate>& ts,std::vect
         ++buckets.back().second;
     }
     std::vector<unsigned char> b;
-    Put(b,"SWPR",4);PutV<std::uint32_t>(b,1);PutV<std::uint32_t>(b,static_cast<std::uint32_t>(ts.size()));
+    Put(b,"SWPR",4);PutV<std::uint32_t>(b,sp::kVersion);PutV<std::uint32_t>(b,static_cast<std::uint32_t>(ts.size()));
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(buckets.size()));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(props.size()));
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(section.size()));PutV<std::uint64_t>(b,0);
     Put(b,section.data(),section.size());
@@ -187,7 +191,19 @@ void TableChecks() {
         Check(!Parses(TableBytes(ts,SampleProps())),"refused: a part without a model");
         ts=Sample();
         ts[1].defName="ktg_yy_tvtower.mdx";
-        Check(!Parses(TableBytes(ts,SampleProps())),"refused: a .mdx def (version 1: .mosb only)");
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: a .mdx def (.mosb only)");
+        ts=Sample();
+        ts[0].hull={0,0,0, 1,0,0};
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: a hull of 2 points");
+        ts=Sample();
+        ts[0].hull[4]=2000.0f;
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: a hull point past 1000 m");
+        ts=Sample();
+        ts[0].hull.clear();
+        Check(Parses(TableBytes(ts,SampleProps())),"a template without a hull (no obstacle) parses");
+        ts=Sample();
+        ts[0].hull.resize(17*3,1.0f);
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: 17 hull points");
     }
     // A prop outside its bucket's block: move the first prop of bucket (-1, 0) into block (0, 0) in place.
     {
@@ -395,7 +411,10 @@ int FileMode(const char* path) {
         pl.local=100000;
         sp::Layout o;
         const bool built=sp::BuildPropFragment(buf.data(),buf.size(),tv,pl,o);
-        std::printf("template %s parts=%u sgo=%u needs=%zu fragment=%d\n",tv.Name(),tv.parts,tv.sgoBytes,needs.size(),built ? 1 : 0);
+        double hullSum=0.0;
+        for(std::uint32_t h=0;h<tv.hull;++h){float v[3];tv.HullPoint(h,v);hullSum+=static_cast<double>(v[0])+v[1]+v[2];}
+        std::printf("template %s parts=%u sgo=%u needs=%zu fragment=%d hull=%u/%.3f\n",tv.Name(),tv.parts,tv.sgoBytes,needs.size(),
+                    built ? 1 : 0,tv.hull,hullSum);
     }
     for(const sp::Bucket& k:t.Buckets()) {
         std::printf("bucket %d %d",k.key.x,k.key.z);

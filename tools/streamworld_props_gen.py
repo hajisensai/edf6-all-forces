@@ -13,6 +13,10 @@ same two things.
              shuffled with SEED, the first COUNT taken; each cell's district is its sector round the area's centre, its
              template one of that district's; a jitter of JITTER m and a yaw; dy 0 (on the base ground); ids 1..COUNT in
              cell order.
+  hulls      each template's AI obstacle (docs/streamworld-props.md §5): an upright box round the readable extents of its
+             `_gr` and its parts' models (a part's model at its offset, the root part's at the origin), from the base to
+             the highest top (at least STOREY over the highest part's offset); no readable model: no hull (the
+             template blocks no path).
 
   build(game, count=COUNT, seed=SEED) -> {'IG_HEIGEN601.PROPS': bytes, '<pack>.MAC' / .RAB / .MAD / .IDX: bytes}
   python tools/streamworld_props_gen.py build --out DIR [--count N] [--seed S]
@@ -34,6 +38,7 @@ import edf41_maps  # noqa: E402
 import gamedir  # noqa: E402
 import map_pack  # noqa: E402
 import map_pack_index  # noqa: E402
+import mdb  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 
 MAP = 'IG_HEIGEN601'
@@ -58,6 +63,7 @@ PACK_PREFIX = 'EDF6SWP_TR_'
 COUNT = 360
 SEED = 20261214
 CELL = 120.0
+STOREY = 3.5
 JITTER = 20.0
 AREA = (-2048.0, -2648.0, 2048.0, 1448.0)       # x0, z0, x1, z1 (world m): 4 x 4 km round the runway and spawn
 # The test range's level areas (src/streamworld_logic.h kLevelAreas) grown by their feather and a margin.
@@ -89,6 +95,54 @@ def templates(game: str) -> list[swp.Template]:
             raise ValueError(f'{DONOR} record {record} is {t.def_name}, not {def_name}: not the stock map this expects')
         out.append(t)
     return out
+
+
+def _box(x0: float, x1: float, top: float, z0: float, z1: float) -> tuple[tuple[float, float, float], ...]:
+    c = swp.MOST_HULL_COORD
+    x0, x1, z0, z1 = (max(-c, min(c, v)) for v in (x0, x1, z0, z1))
+    top = max(0.0, min(c, top))
+    return tuple((x, y, z) for y in (0.0, top) for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1)))
+
+
+def hull(t: swp.Template, extent) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
+    """The template's hull: `extent(name)` -> ((x0, x1), (y0, y1), (z0, z1)) of a model, or None (not readable)."""
+    boxes = []
+    if t.entry_names[0]:
+        boxes.append((extent(t.entry_names[0]), (0.0, 0.0, 0.0)))
+    for i, p in enumerate(t.parts):
+        if p.names[swp.P_MDB]:
+            boxes.append((extent(p.names[swp.P_MDB]), p.v3 if i and p.v3 else (0.0, 0.0, 0.0)))
+    boxes = [(e, o) for e, o in boxes if e is not None]
+    if not boxes:
+        return ()
+    # A storey whose model is not readable still stands at its offset: the top at least STOREY over the highest part.
+    top = max([e[1][1] + o[1] for e, o in boxes] + [p.v3[1] + STOREY for i, p in enumerate(t.parts) if i and p.v3])
+    return _box(min(e[0][0] + o[0] for e, o in boxes), max(e[0][1] + o[0] for e, o in boxes), top,
+                min(e[2][0] + o[2] for e, o in boxes), max(e[2][1] + o[2] for e, o in boxes))
+
+
+def _extents(rab: bytes):  # noqa: ANN202
+    """extent(name) over a cut RAB's models (case-folded names): the vertices' box, None when a model has no readable
+    vertex (some stock models keep theirs where pylib/mdb does not read)."""
+    models = {map_pack_index.fold(f.name): f for f in mdb.rab_read(rab).files if f.name.lower().endswith('.mdb')}
+    memo: dict[str, object] = {}
+
+    def extent(name: str):  # noqa: ANN202
+        key = map_pack_index.fold(name)
+        if key not in memo:
+            f, box = models.get(key), None
+            if f is not None:
+                lo, hi = [math.inf] * 3, [-math.inf] * 3
+                for ob in mdb.mdb_read(f.data).objects:
+                    for me in ob.meshes:
+                        for v in mdb.read_elem(me, 'position') or ():
+                            for a in range(3):
+                                lo[a], hi[a] = min(lo[a], v[a]), max(hi[a], v[a])
+                if lo[0] <= hi[0] and all(math.isfinite(c) for c in lo + hi):
+                    box = tuple((lo[a], hi[a]) for a in range(3))
+            memo[key] = box
+        return memo[key]
+    return extent
 
 
 def districts(ts: list[swp.Template], n: int = PACKS) -> list[list[int]]:
@@ -154,11 +208,16 @@ def scatter(ds: list[list[int]], count: int = COUNT, seed: int = SEED) -> list[s
 def build(game: str, count: int = COUNT, seed: int = SEED) -> dict[str, bytes]:
     ts = templates(game)
     ds = districts(ts)
-    files: dict[str, bytes] = {PROPS_FILE: swp.write(ts, scatter(ds, count, seed))}
+    files: dict[str, bytes] = {}
     for d, members in enumerate(ds):
         stems = sorted({s for i in members for s in _stems(ts[i])})
         collided = {s for i in members for s in _collided(ts[i])}
-        files.update(map_pack.cut(game, DONOR, stems, f'{PACK_PREFIX}{d}', bodiless=frozenset(set(stems) - collided)))
+        cut = map_pack.cut(game, DONOR, stems, f'{PACK_PREFIX}{d}', bodiless=frozenset(set(stems) - collided))
+        extent = _extents(cut[f'{PACK_PREFIX}{d}.RAB'])
+        for i in members:
+            ts[i] = swp.Template(**{**ts[i].__dict__, 'hull': hull(ts[i], extent)})
+        files.update(cut)
+    files[PROPS_FILE] = swp.write(ts, scatter(ds, count, seed))
     return files
 
 
@@ -186,6 +245,8 @@ def summary(files: dict[str, bytes]) -> list[str]:
     sizes = sorted((fn, len(b)) for fn, b in files.items())
     lines = [f'{PROPS_FILE}: {len(table.templates)} templates, {len(table.buckets)} blocks, '
              f'{sum(len(v) for v in table.buckets.values())} props, {len(files[PROPS_FILE])} bytes']
+    lines += [f'  template {t.name}: hull ' + (f'x {t.hull[0][0]:.1f}..{t.hull[2][0]:.1f} z {t.hull[0][2]:.1f}..'
+              f'{t.hull[2][2]:.1f} top {t.hull[4][1]:.1f}' if t.hull else 'none') for t in table.templates]
     lines += [f'  block {k}: {len(v)} props' for k, v in sorted(table.buckets.items())]
     lines += [f'{fn}: {n} bytes' for fn, n in sizes if fn != PROPS_FILE]
     return lines

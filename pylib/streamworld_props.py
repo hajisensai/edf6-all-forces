@@ -11,15 +11,18 @@ its block is published and takes it out when the block goes.
 
 Fixed little-endian; offsets are from the file's start:
 
-  header     32 bytes  magic b'SWPR', u32 version (1), u32 templates, u32 buckets, u32 props, u32 template bytes
+  header     32 bytes  magic b'SWPR', u32 version (2), u32 templates, u32 buckets, u32 props, u32 template bytes
                        (the template section's size), u64 reserved (0)
   templates  back to back from byte 32, each 16-aligned in size:
              u32 size, u32 parts (1..kMostParts), u32 SGO bytes, i32 def type (the stock def +0), f32 durability (def
-             +0x18), f32 entry +0xC, u32 reserved x2 (0); 48 bytes name (the template's key in this table, ASCII
-             [A-Za-z0-9_.-] 1..47, NUL-padded, unique); 64 UTF-16 units def name (<stem>.mosb: version 1 places
-             stock structures only, the factory 0x111C50 / Preload_Structure path); 0x48 bytes the stock
+             +0x18), f32 entry +0xC, u32 hull points (0 or 3..16), u32 reserved (0); 48 bytes name (the template's key in this table, ASCII
+             [A-Za-z0-9_.-] 1..47, NUL-padded, unique); 64 UTF-16 units def name (<stem>.mosb: stock structures
+             only, the factory 0x111C50 / Preload_Structure path); 0x48 bytes the stock
              record (def / position / linked list / GUID zero: the plugin writes those); 3 x 64 UTF-16 units the
-             map.mapo entry's names (+0x10 the `_gr` model, +0x14 its collision, +0x18); then each part, 816 bytes:
+             map.mapo entry's names (+0x10 the `_gr` model, +0x14 its collision, +0x18; all empty is valid: no ruin
+             ground, the prop leaves nothing when destroyed); 16 x f32 x, y, z the hull (the template's own frame:
+             before the prop's yaw, from its base; |v| <= 1000; the AI's obstacle, the unused slots 0); then each
+             part, 816 bytes (the _hk names may be empty: no debris pieces):
              i32 kind, f32 +0x1C, +0x24, +0x2C, u32 vectors (bit 0: +0xC vec3 present, bit 1: +0x10 vec4 present),
              f32 vec3[3], f32 vec4[4], 6 x 64 UTF-16 units names (+4 collision, +0x14 _hk model, +0x18 _hk collision,
              +0x20 model, +0x28 / +0x30 LODs; empty = none); then the SGO bytes (a whole SGO file); zero padding
@@ -28,7 +31,7 @@ Fixed little-endian; offsets are from the file's start:
   props      48 bytes each: u64 id (stable, unique, never 0: the destruction state and the room's events are keyed by
              it), f64 x, f64 dy, f64 z (world m; dy over the base ground Ground(x, z) of src/streamworld_logic.h, so the
              table holds when the elevation data changes), f32 yaw (radians in [-pi, pi], about +y), f32 scale (1.0:
-             version 1 places stock sizes only), u16 template, u16 flags (0), u32 reserved (0); in a bucket by id
+             stock sizes only), u16 template, u16 flags (0), u32 reserved (0); in a bucket by id
 
   template_of(mac, record, name) -> Template      resources(template) -> {'mb': [...], 'hkt': [...]}
   write(templates, props) -> bytes      read(data) -> Table      problems(data) -> [str] (empty: valid)
@@ -40,11 +43,13 @@ import struct
 from dataclasses import dataclass, field
 
 MAGIC = b'SWPR'
-VERSION = 1
+VERSION = 2
 BLOCK = 1024.0
 NAME_BYTES = 48
 WIDE = 64                       # UTF-16 units a name field, the terminator included
-MOST_TEMPLATES = 4096
+MOST_TEMPLATES = 65535             # a prop's template is a u16
+MOST_HULL = 16
+MOST_HULL_COORD = 1000.0
 MOST_PARTS = 64
 MOST_SGO = 1 << 20
 MOST_BUCKETS = 1 << 16
@@ -55,11 +60,11 @@ RECORD = 0x48
 REC_ZERO = ((0x00, 4), (0x04, 12), (0x2C, 4), (0x34, 16))   # def, position, linked list, GUID: the plugin's to write
 
 HEAD = struct.Struct('<4sIIIIIQ')
-THEAD = struct.Struct(f'<IIIiffII{NAME_BYTES}s{2 * WIDE}s{RECORD}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
+THEAD = struct.Struct(f'<IIIiffII{NAME_BYTES}s{2 * WIDE}s{RECORD}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{3 * MOST_HULL}f')
 PART = struct.Struct(f'<ifffI3f4f{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
 BUCKET = struct.Struct('<iiII')
 PROP = struct.Struct('<QdddffHHI')
-assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size) == (32, 664, 816, 16, 48)
+assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size) == (32, 856, 816, 16, 48)
 
 # the part's name fields (index into Part.names), as map.mapo has them
 P_HKT, P_HK_MDB, P_HK_HKT, P_MDB, P_LOD1, P_LOD2 = range(6)
@@ -88,6 +93,7 @@ class Template:
     entry_c: float
     parts: tuple[Part, ...]
     sgo: bytes
+    hull: tuple[tuple[float, float, float], ...] = ()   # the AI's obstacle: 0 or 3..16 points, own frame, from the base
 
 
 @dataclass(frozen=True)
@@ -214,7 +220,11 @@ def _template_problems(i: int, t: Template) -> list[str]:
     if not _name_ok(t.name):
         out.append(f'{where}: name not [A-Za-z0-9_.-], 1..{NAME_BYTES - 1}')
     if not t.def_name.lower().endswith('.mosb'):
-        out.append(f'{where}: def {t.def_name!r} is not a .mosb (version 1 builds stock structures only: Preload_Structure)')
+        out.append(f'{where}: def {t.def_name!r} is not a .mosb (stock structures only: Preload_Structure)')
+    if len(t.hull) > MOST_HULL or len(t.hull) in (1, 2):
+        out.append(f'{where}: {len(t.hull)} hull points (0 or 3..{MOST_HULL})')
+    elif not all(len(v) == 3 and all(math.isfinite(c) and abs(c) <= MOST_HULL_COORD for c in v) for v in t.hull):
+        out.append(f'{where}: a hull point is not finite or past {MOST_HULL_COORD} m')
     if not 0 < len(t.def_name) < WIDE:
         out.append(f'{where}: def name {t.def_name!r}')
     if not 1 <= len(t.parts) <= MOST_PARTS:
@@ -251,7 +261,7 @@ def _prop_problems(p: Prop, templates: int) -> list[str]:
     if abs(p.yaw) > math.pi + 1e-6:
         out.append(f'prop {p.id}: yaw {p.yaw} outside [-pi, pi]')
     if p.scale != 1.0:
-        out.append(f'prop {p.id}: scale {p.scale} (version 1 places stock sizes only: 1.0)')
+        out.append(f'prop {p.id}: scale {p.scale} (stock sizes only: 1.0)')
     if not 0 <= p.template < templates:
         out.append(f'prop {p.id}: template {p.template} of {templates}')
     return out
@@ -266,8 +276,9 @@ def _template_bytes(t: Template) -> bytes:
                           *(_wide(n) for n in p.names))
     body += t.sgo
     size = _align(THEAD.size + len(body))
-    head = THEAD.pack(size, len(t.parts), len(t.sgo), t.def_type, t.durability, t.entry_c, 0, 0,
-                      t.name.encode('ascii'), _wide(t.def_name), t.record, *(_wide(n) for n in t.entry_names))
+    hull = [c for v in t.hull for c in v] + [0.0] * (3 * (MOST_HULL - len(t.hull)))
+    head = THEAD.pack(size, len(t.parts), len(t.sgo), t.def_type, t.durability, t.entry_c, len(t.hull), 0,
+                      t.name.encode('ascii'), _wide(t.def_name), t.record, *(_wide(n) for n in t.entry_names), *hull)
     return head + bytes(body) + bytes(size - THEAD.size - len(body))
 
 
@@ -311,13 +322,17 @@ def write(templates: list[Template], props: list[Prop]) -> bytes:
 def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | None, int, list[str]]:
     if at + THEAD.size > end:
         return None, end, [f'template {i}: past the section']
-    (size, nparts, nsgo, dtype, dur, entc, r1, r2, raw_name, dname, rec, e0, e1, e2) = THEAD.unpack_from(data, at)
+    (size, nparts, nsgo, dtype, dur, entc, nhull, r2, raw_name, dname, rec, e0, e1, e2, *hull) = THEAD.unpack_from(data, at)
     need = THEAD.size + nparts * PART.size + nsgo
     if size % 16 or size < need or at + size > end or nparts > MOST_PARTS or nsgo > MOST_SGO:
         return None, end, [f'template {i}: size {size} for {nparts} parts and {nsgo} SGO bytes']
     bad = []
-    if r1 or r2:
-        bad.append(f'template {i}: reserved fields not 0')
+    if r2:
+        bad.append(f'template {i}: reserved field not 0')
+    if nhull > MOST_HULL:
+        return None, end, [f'template {i}: {nhull} hull points']
+    if any(v != 0.0 or math.copysign(1.0, v) < 0 for v in hull[3 * nhull:]):
+        bad.append(f'template {i}: an unused hull slot is not 0')
     nm = raw_name.split(b'\0', 1)[0]
     if raw_name[len(nm):].strip(b'\0'):
         bad.append(f'template {i}: bytes after the name')
@@ -350,7 +365,8 @@ def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | N
         name = nm.decode('ascii')
     except UnicodeDecodeError:
         name = repr(nm)
-    t = Template(name, wides[0], dtype, dur, rec, (wides[1], wides[2], wides[3]), entc, tuple(parts), blob)
+    t = Template(name, wides[0], dtype, dur, rec, (wides[1], wides[2], wides[3]), entc, tuple(parts), blob,
+                 tuple(tuple(hull[3 * k:3 * k + 3]) for k in range(nhull)))
     return t, at + size, bad + _template_problems(i, t)
 
 
