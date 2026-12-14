@@ -37,6 +37,15 @@ void Check(bool pass,const char* name) {
     if(!pass)++failures;
 }
 }
+// No live object step in this fixture. Keep any dispatched work deterministic.
+namespace stepobj { std::uint64_t Period() noexcept {return 0;} }
+namespace crew::workers {
+int Run(TaskFn fn,void* ctx,int count,Fault* fault) noexcept {
+    if(fault)*fault=Fault{};
+    for(int i=0;i<count;++i)fn(ctx,i);
+    return 0;
+}
+}
 namespace edf {
 bool Readable(const void* p,std::size_t,bool) noexcept {return p!=nullptr;}
 bool Matches(const unsigned char*,std::size_t,const unsigned char*,std::size_t) noexcept {return true;}

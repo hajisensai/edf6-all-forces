@@ -76,7 +76,12 @@ class CampaignLifecycleTests(unittest.TestCase):
         import rootcpk
         plugins = {name: (b'new plugin', f'[{section}]\nStockVehicleStores=0\nEDF5CampaignContent=0\nTestRangeContent=0\n'.encode())
                    for name, section in installer.PLUGINS}
+        from test_installer_incremental import stand_in_fortress
         with ExitStack() as stack:
+            stand_in_fortress(stack)
+            # A campaign test must not fetch Coop or rebuild the shared generator across shards.
+            stack.enter_context(patch.object(installer, 'sync_edf6_coop', return_value=False))
+            stack.enter_context(patch.object(installer, 'fresh_source_generator', return_value=None))
             for name, value in {'check_loader': None, 'plugin_files': plugins, 'wt_sound_files': {}, 'stack_weapons': {},
                                 'build_autoturret': ({}, False), 'install_autoturret': None,
                                 'build_assets': collections.defaultdict(lambda: None), 'find_edf41': None, 'material_compat_wanted': False}.items():   # a stand-in game: no EDF4.1
@@ -121,7 +126,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         initial = campaign.load_manifest(self.root)
         new_row = {'key': district.KEY, 'group': 'range'}
         with (patch.object(campaign.rootcpk, 'Game'),
-              patch.object(campaign, 'range_rows', side_effect=lambda _, row, ship: prior_rows + ([row] if row else [])
+              patch.object(campaign, 'range_rows', side_effect=lambda _, row, ship, fleet: prior_rows + ([row] if row else [])
                            + ([ship] if ship else [])),
               patch.object(campaign, 'pack_files', side_effect=lambda *_: {k: self.files[k] for k in campaign.RANGE.files()}),
               patch.object(district, 'row', return_value=new_row) as select):
