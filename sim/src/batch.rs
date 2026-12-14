@@ -78,6 +78,8 @@ pub fn modes(s: &Scenario, p: Players) -> Vec<bool> {
         Players::Off => vec![false],
         Players::On => vec![true],
         Players::Auto if s.players.is_empty() => vec![false],
+        // 没有友军 NPC 的关（玩家单干）只跑有玩家：无玩家开局即全灭，没有意义
+        Players::Auto if !s.placements.iter().any(|p| p.side == scenario::Side::Friend) => vec![true],
         Players::Auto => vec![false, true],
     }
 }

@@ -11,7 +11,7 @@
 //! ```
 
 use edf6sim::batch::{self, Opts, Players};
-use edf6sim::metrics::{self, Summary};
+use edf6sim::metrics::{self, pad, rpad, Summary};
 use edf6sim::scenario;
 use edf6sim::sim;
 use serde_json::{json, Value};
@@ -221,8 +221,16 @@ fn real_main(a: &Args) -> Result<(), String> {
             let mut text = String::new();
             let _ = writeln!(
                 text,
-                "{:<28} {:<18} {:>7} {:>7} {:>8} {:>9} {:>9} {:>9} {:>8}  {}",
-                "关卡", "意图", "友军NPC", "敌军", "战力比", "无玩家胜", "有玩家胜", "玩家伤害", "时长s", "偏离"
+                "{} {} {} {} {} {} {} {} {}  偏离",
+                pad("关卡", 30),
+                pad("意图", 16),
+                rpad("友军NPC", 7),
+                rpad("敌军", 6),
+                rpad("战力比", 7),
+                rpad("无玩家胜", 9),
+                rpad("有玩家胜", 9),
+                rpad("玩家伤害", 9),
+                rpad("时长s", 7)
             );
             for f in &files {
                 let variants = load(f, &a.sets)?;
@@ -248,18 +256,19 @@ fn real_main(a: &Args) -> Result<(), String> {
                 if dev.is_empty() && first.intent.is_some() {
                     dev = "在意图内".into();
                 }
+                let dur = with.as_ref().or(no.as_ref()).map_or(0.0, |s| s.metrics["duration"].mean);
                 let _ = writeln!(
                     text,
-                    "{:<28} {:<18} {:>7} {:>7} {:>8.2} {:>9} {:>9} {:>9} {:>8.0}  {}",
-                    first.scenario,
-                    stance,
+                    "{} {} {:>7} {:>6} {:>7.2} {:>9} {:>9} {:>9} {:>7.0}  {}",
+                    pad(&first.scenario, 30),
+                    pad(&stance, 16),
                     first.power.friend_npc_count,
                     first.power.enemy_count,
                     first.power_ratio,
                     pct(no.as_ref().map(|s| s.win.friend)),
                     pct(with.as_ref().map(|s| s.win.friend)),
                     pct(share),
-                    first.metrics["duration"].mean,
+                    dur,
                     dev
                 );
                 rows.push(json!({ "file": f.display().to_string(), "summaries": sums, "deviation": total }));
@@ -271,7 +280,16 @@ fn real_main(a: &Args) -> Result<(), String> {
             let (path, values) = a.sweep.clone().ok_or("sweep 要给 --sweep /路径=v1,v2,...")?;
             let mut text = String::new();
             let _ = writeln!(text, "== 扫参 {path}（{} 个取值 × {} 个场景）", values.len(), files.len());
-            let _ = writeln!(text, "{:>12} {:<28} {:>9} {:>9} {:>9} {:>8}  {}", "取值", "关卡", "无玩家胜", "有玩家胜", "玩家伤害", "时长s", "偏离");
+            let _ = writeln!(
+                text,
+                "{} {} {} {} {} {}  偏离",
+                rpad("取值", 12),
+                pad("关卡", 30),
+                rpad("无玩家胜", 9),
+                rpad("有玩家胜", 9),
+                rpad("玩家伤害", 9),
+                rpad("时长s", 7)
+            );
             let mut rows = Vec::new();
             let mut totals = Vec::new();
             for val in &values {
@@ -290,13 +308,13 @@ fn real_main(a: &Args) -> Result<(), String> {
                     sum_dev += dev;
                     let _ = writeln!(
                         text,
-                        "{:>12} {:<28} {:>9} {:>9} {:>9} {:>8.0}  {}",
+                        "{:>12} {} {:>9} {:>9} {:>9} {:>7.0}  {}",
                         val.to_string(),
-                        sums[0].scenario,
+                        pad(&sums[0].scenario, 30),
                         pct(no.as_ref().map(|s| s.win.friend)),
                         pct(with.as_ref().map(|s| s.win.friend)),
                         pct(share),
-                        sums[0].metrics["duration"].mean,
+                        with.as_ref().or(no.as_ref()).map_or(0.0, |s| s.metrics["duration"].mean),
                         if has_intent { format!("{dev:.3}") } else { "-".into() }
                     );
                     rows.push(json!({ "value": val, "file": f.display().to_string(), "summaries": sums, "deviation": dev }));

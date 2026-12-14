@@ -129,8 +129,11 @@ pub fn mode_name(with_players: bool) -> &'static str {
     }
 }
 
+/// 一个目标区间 [下限, 上限]；None = 不考核。
+pub type Range = Option<[f32; 2]>;
+
 /// 没写目标区间时按 stance 的默认值：(无玩家胜率, 有玩家胜率, 玩家伤害占比)。
-pub fn default_targets(s: Stance) -> (Option<[f32; 2]>, Option<[f32; 2]>, Option<[f32; 2]>) {
+pub fn default_targets(s: Stance) -> (Range, Range, Range) {
     match s {
         Stance::AllyAdvantage => (Some([0.65, 0.9]), Some([0.85, 1.0]), Some([0.0, 0.35])),
         Stance::Even => (Some([0.4, 0.6]), Some([0.7, 0.85]), Some([0.1, 0.5])),
@@ -423,15 +426,15 @@ pub fn text_summary(s: &Summary) -> String {
     if let Some(r) = &s.intent {
         let _ = writeln!(o, "{}", intent_line(r));
     }
-    let _ = writeln!(o, "{:<44} {:>10} {:>10} {:>10} {:>10} {:>6}", "指标", "均值", "p10", "p50", "p90", "有值%");
+    let _ = writeln!(o, "{} {} {:>10} {:>10} {:>10} {}", pad("指标", 44), rpad("均值", 10), "p10", "p50", "p90", rpad("有值%", 6));
     let mut keys: Vec<&String> = s.metrics.keys().collect();
     keys.sort_by_key(|k| (KEY_METRICS.iter().position(|(m, _)| m == k).unwrap_or(usize::MAX), (*k).clone()));
     for k in keys {
         let st = &s.metrics[k];
         let _ = writeln!(
             o,
-            "{:<44} {:>10} {:>10} {:>10} {:>10} {:>6.0}",
-            label(k),
+            "{} {:>10} {:>10} {:>10} {:>10} {:>6.0}",
+            pad(&label(k), 44),
             fmt_num(st.mean),
             fmt_num(st.p10),
             fmt_num(st.p50),
@@ -448,12 +451,46 @@ pub fn text_summary(s: &Summary) -> String {
     o
 }
 
+/// 终端显示宽度（中日韩全角字符算 2 格）。
+pub fn display_width(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            let u = c as u32;
+            if (0x1100..=0x115F).contains(&u) || (0x2E80..=0xA4CF).contains(&u) || (0xAC00..=0xD7A3).contains(&u) || (0xF900..=0xFAFF).contains(&u) || (0xFE30..=0xFE4F).contains(&u) || (0xFF00..=0xFF60).contains(&u) || (0xFFE0..=0xFFE6).contains(&u) {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+/// 按显示宽度左对齐。
+pub fn pad(s: &str, w: usize) -> String {
+    let n = display_width(s);
+    if n >= w {
+        s.to_string()
+    } else {
+        format!("{s}{}", " ".repeat(w - n))
+    }
+}
+
+/// 按显示宽度右对齐。
+pub fn rpad(s: &str, w: usize) -> String {
+    let n = display_width(s);
+    if n >= w {
+        s.to_string()
+    } else {
+        format!("{}{s}", " ".repeat(w - n))
+    }
+}
+
 pub fn text_compare(base: &Summary, vars: &[Summary]) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "== 对比（{}，基准 {}，每组 {} 局，同一批种子）", base.mode, base.variant, base.runs);
-    let mut head = format!("{:<44} {:>10}", "指标", base.variant);
+    let mut head = format!("{} {}", pad("指标", 44), rpad(&base.variant, 10));
     for v in vars {
-        let _ = write!(head, " {:>22}", v.variant);
+        let _ = write!(head, " {}", rpad(&v.variant, 22));
     }
     let _ = writeln!(o, "{head}");
     let deltas: Vec<Vec<Delta>> = vars.iter().map(|v| compare(base, v)).collect();
@@ -467,7 +504,7 @@ pub fn text_compare(base: &Summary, vars: &[Summary]) -> String {
     }
     for m in rows {
         let Some(b) = base.metrics.get(&m) else { continue };
-        let mut line = format!("{:<44} {:>10}", label(&m), fmt_num(b.mean));
+        let mut line = format!("{} {:>10}", pad(&label(m.as_str()), 44), fmt_num(b.mean));
         for ds in &deltas {
             match ds.iter().find(|d| d.metric == m) {
                 Some(d) => {

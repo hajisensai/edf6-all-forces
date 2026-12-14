@@ -1019,10 +1019,10 @@ impl Scenario {
         let check_goal = |g: &GoalDef, path: String, errs: &mut Vec<String>| {
             let mut e = |m: &str| errs.push(format!("{path}: {m}"));
             match g {
-                GoalDef::Follow { squad: Some(sq) } | GoalDef::Escort { squad: sq, .. } | GoalDef::Support { squad: sq } => {
-                    if !squad_side.contains_key(sq) {
-                        e(&format!("小队 {sq:?} 不存在"));
-                    }
+                GoalDef::Follow { squad: Some(sq) } | GoalDef::Escort { squad: sq, .. } | GoalDef::Support { squad: sq }
+                    if !squad_side.contains_key(sq) =>
+                {
+                    e(&format!("小队 {sq:?} 不存在"));
                 }
                 GoalDef::Hold { point, radius } => {
                     if !self.point_exists(point) {
@@ -1042,10 +1042,8 @@ impl Scenario {
                         e("points 引用了不存在的点位");
                     }
                 }
-                GoalDef::Regroup { point: Some(p) } => {
-                    if !self.point_exists(p) {
-                        e("point 引用了不存在的点位");
-                    }
+                GoalDef::Regroup { point: Some(p) } if !self.point_exists(p) => {
+                    e("point 引用了不存在的点位");
                 }
                 _ => {}
             }

@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "name": "示例：守住山头",
+  "note": "示例场景，数值自拟（不是游戏数据）。友军步兵与援军坦克守住中央高地 120 秒；敌方分三路进攻，带可被打掉的掩体。演示高度区、可破坏障碍、援军载具的界面等级伤害曲线、脚本改派（set_base）与玩家指令（order / cancel_order）。support_damage_curve 也是自拟的，真实曲线用 tools/sim_export.py types 从游戏导出。",
+  "level": {
+    "difficulty": "hard",
+    "progress": 0.4,
+    "support_damage_curve": [[0, 1.0], [25, 2.0], [50, 3.5], [100, 6.0]]
+  },
+  "intent": { "stance": "ally_advantage" },
+  "map": {
+    "bounds": [-300, -300, 300, 300],
+    "heights": [ { "name": "hill", "center": [0, 0], "size": [80, 80], "height": 15 } ],
+    "obstacles": [
+      { "name": "bunker_n", "center": [0, 70], "size": [30, 6], "height": 4, "hp": 4000 },
+      { "name": "rock_w", "center": [-110, 40], "size": [20, 20], "angle_deg": 30, "height": 18 },
+      { "name": "rock_e", "center": [110, 40], "size": [20, 20], "angle_deg": -30, "height": 18 },
+      { "name": "ruin", "center": [0, 160], "size": [60, 10], "height": 10, "hp": 6000 }
+    ],
+    "points": {
+      "hill": [0, 0],
+      "depot": [0, -220],
+      "west_gate": [-250, 250],
+      "east_gate": [250, 250],
+      "north_gate": [0, 280],
+      "west_flank": [-90, -10]
+    },
+    "routes": {
+      "relief_road": ["depot", [0, -120], "hill"]
+    }
+  },
+  "unit_types": {
+    "ranger": {
+      "hp": 220, "speed": 4.0, "radius": 0.5, "sight": 170, "scaling": "mission_ally", "revives": true,
+      "weapons": [ { "name": "步枪", "damage": 4, "magazine": 40, "interval": 0.1, "reload": 4.0, "range": 140, "speed": 300, "spread_deg": 1.5 } ],
+      "down": { "bleedout": 40, "revive_time": 3, "revive_hp": 0.3, "max_downs": 2 }
+    },
+    "support_ranger": {
+      "hp": 220, "speed": 4.0, "radius": 0.5, "sight": 170, "scaling": "support_infantry", "revives": true,
+      "weapons": [ { "name": "玩家同系列前一型号（攻击系数 1）", "damage": 30, "magazine": 30, "interval": 0.15, "reload": 2.5, "range": 160, "speed": 400, "spread_deg": 1.2 } ],
+      "down": { "bleedout": 40, "revive_time": 3, "revive_hp": 0.3, "max_downs": 2 }
+    },
+    "tank": {
+      "hp": 1600, "speed": 6.0, "radius": 3.0, "sight": 220, "scaling": "support_vehicle", "vehicle": true, "behavior": "ranged", "keep_range": 0.7,
+      "weapons": [
+        { "name": "主炮", "damage": 300, "magazine": 1, "interval": 1.0, "reload": 3.0, "range": 250, "speed": 150, "spread_deg": 0.6, "blast_radius": 8, "friendly_fire": true },
+        { "name": "机枪", "damage": 8, "magazine": 100, "interval": 0.1, "reload": 5.0, "range": 150, "speed": 300, "spread_deg": 2.0 }
+      ]
+    },
+    "storm1": {
+      "hp": 1500, "speed": 5.0, "radius": 0.5, "sight": 220, "scaling": "player", "regen": 2.0,
+      "weapons": [
+        { "name": "突击步枪（高一档）", "damage": 60, "magazine": 60, "interval": 0.1, "reload": 2.5, "range": 180, "speed": 450, "spread_deg": 0.8 },
+        { "name": "火箭筒（高一档）", "damage": 900, "magazine": 2, "interval": 1.0, "reload": 4.0, "range": 220, "speed": 120, "spread_deg": 0.8, "blast_radius": 9, "friendly_fire": true }
+      ]
+    },
+    "ant": {
+      "hp": 120, "speed": 9.0, "radius": 1.5, "sight": 300, "scaling": "enemy",
+      "melee": { "damage": 10, "interval": 0.8, "reach": 2.5 }
+    },
+    "martian": {
+      "hp": 400, "speed": 3.0, "radius": 1.0, "sight": 220, "scaling": "enemy", "keep_range": 0.85, "down": null,
+      "weapons": [ { "name": "外星步枪", "damage": 5, "magazine": 30, "interval": 0.2, "reload": 4.0, "range": 150, "speed": 200, "spread_deg": 2.5 } ]
+    },
+    "ufo": {
+      "hp": 200, "speed": 12.0, "radius": 2.0, "flying": true, "altitude": 40, "sight": 300, "scaling": "enemy", "keep_range": 0.6,
+      "weapons": [ { "name": "光束", "damage": 6, "magazine": 10, "interval": 0.3, "reload": 3.0, "range": 120, "spread_deg": 3.0 } ]
+    }
+  },
+  "squads": {
+    "hill_a": { "goal": { "kind": "hold", "point": "hill", "radius": 45 } },
+    "hill_b": { "goal": { "kind": "hold", "point": "hill", "radius": 45 } },
+    "reserve": { "goal": { "kind": "hold", "point": "depot", "radius": 40 }, "allow_support": false },
+    "tanks": { "goal": { "kind": "advance", "route": "relief_road", "hold_radius": 50 } },
+    "aliens": { "goal": { "kind": "advance", "points": ["hill"], "arrive": 20 } }
+  },
+  "placements": [
+    { "name": "hill_a", "side": "friend", "unit": "ranger", "count": 6, "at": [-15, 0], "spread": 8 },
+    { "name": "hill_b", "side": "friend", "unit": "ranger", "count": 6, "at": [15, 0], "spread": 8 },
+    { "name": "reserve", "side": "friend", "unit": "support_ranger", "count": 4, "at": "depot", "spread": 6 },
+    { "name": "tanks", "side": "friend", "unit": "tank", "count": 2, "at": "depot", "spread": 10, "trigger": { "time": 20 } },
+    { "name": "ants_w", "side": "enemy", "unit": "ant", "count": 25, "at": "west_gate", "spread": 25, "squad": "ants", "groups": ["wave1"] },
+    { "name": "ants_e", "side": "enemy", "unit": "ant", "count": 25, "at": "east_gate", "spread": 25, "squad": "ants", "groups": ["wave1"] },
+    { "name": "aliens", "side": "enemy", "unit": "martian", "count": 8, "at": "north_gate", "spread": 20, "trigger": { "time": 30 } },
+    { "name": "ufos", "side": "enemy", "unit": "ufo", "count": 10, "at": "north_gate", "spread": 30, "level": 0.75,
+      "trigger": { "time": 10, "group_below": { "group": "wave1", "count": 25 } } },
+    { "name": "ants_late", "side": "enemy", "unit": "ant", "count": 20, "at": "north_gate", "spread": 25,
+      "trigger": { "time": 60 }, "repeat": { "interval": 30, "times": 2 } }
+  ],
+  "players": [
+    { "name": "storm1", "unit": "storm1", "at": "hill", "policy": "focus_threat", "retreat_hp": 0.3 }
+  ],
+  "commands": [
+    { "time": 90, "squad": "reserve", "set_base": { "kind": "advance", "route": "relief_road", "hold_radius": 40 } },
+    { "time": 100, "squad": "hill_b", "order": { "kind": "hold", "point": "west_flank", "radius": 30 } },
+    { "time": 140, "squad": "hill_b", "cancel_order": true }
+  ],
+  "victory": {
+    "time_limit": 400,
+    "on_timeout": "enemy",
+    "friend": [ { "kind": "annihilate" } ],
+    "enemy": [ { "kind": "annihilate" }, { "kind": "hold", "point": "hill", "radius": 30, "seconds": 20 } ]
+  },
+  "variants": [
+    { "name": "enemy_hp_x1.5", "patch": [ { "op": "add", "path": "/knobs", "value": { "enemy_hp": 1.5 } } ] },
+    { "name": "no_tanks", "patch": [ { "op": "remove", "path": "/placements/3" }, { "op": "remove", "path": "/squads/tanks" } ] },
+    { "name": "npc_weapons_capped", "patch": [ { "op": "add", "path": "/knobs", "value": { "npc_damage": 0.7, "npc_reload": 1.2 } } ] }
+  ]
+}

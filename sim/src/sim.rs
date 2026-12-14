@@ -503,6 +503,9 @@ pub struct Sim<'a> {
     res: RunResult,
     main_squad: Option<usize>,
     player_units: Vec<u32>,
+    /// 测试用：每帧检查不变量，违例记在这里。
+    check: bool,
+    violations: Vec<String>,
 }
 
 impl<'a> Sim<'a> {
@@ -571,10 +574,50 @@ impl<'a> Sim<'a> {
             },
             main_squad: None,
             player_units: Vec::new(),
+            check: false,
+            violations: Vec::new(),
         }
     }
 
-    pub fn run(mut self) -> RunResult {
+    /// 不变量（测试用）：单位在边界内；地面单位不在障碍格里（出生时就在的除外）；血量不超上限；阵亡不复活；
+    /// 计数自洽。
+    fn check_invariants(&mut self, was_dead: &mut Vec<bool>) {
+        let b = self.c.bounds;
+        was_dead.resize(self.units.len(), false);
+        for (i, u) in self.units.iter().enumerate() {
+            let t = &self.c.types[u.ty as usize].def;
+            if u.pos[0] < b[0] || u.pos[0] > b[2] || u.pos[1] < b[1] || u.pos[1] > b[3] {
+                self.violations.push(format!("{:.1}s 单位 {i} 出界 {:?}", self.now, u.pos));
+            }
+            if u.state == UState::Up && !t.flying && u.moved && self.grid.blocked(u.pos) {
+                self.violations.push(format!("{:.1}s 地面单位 {i} 走进障碍 {:?}", self.now, u.pos));
+            }
+            if u.hp > u.max_hp + 1e-3 {
+                self.violations.push(format!("{:.1}s 单位 {i} 血量超上限", self.now));
+            }
+            if was_dead[i] && u.state != UState::Dead {
+                self.violations.push(format!("{:.1}s 单位 {i} 阵亡后复活", self.now));
+            }
+            was_dead[i] = u.state == UState::Dead;
+        }
+        for side in 0..2 {
+            for t in 0..self.c.types.len() {
+                if self.res.lost[side][t] > self.res.spawned[side][t] {
+                    self.violations.push(format!("{:.1}s 阵亡数超过出场数", self.now));
+                }
+            }
+        }
+        if self.res.revives > self.res.downs {
+            self.violations.push(format!("{:.1}s 救起次数超过倒地次数", self.now));
+        }
+    }
+
+    pub fn run(self) -> RunResult {
+        self.run_inner().0
+    }
+
+    fn run_inner(mut self) -> (RunResult, Vec<String>) {
+        let mut was_dead: Vec<bool> = Vec::new();
         let dt = self.c.cfg.dt;
         // 玩家替身在 0 秒出场
         for p in 0..self.c.players.len() {
@@ -606,6 +649,9 @@ impl<'a> Sim<'a> {
                 }
             }
             self.squad_activity(dt);
+            if self.check {
+                self.check_invariants(&mut was_dead);
+            }
             if let Some(o) = self.check_victory(dt) {
                 outcome = Some(o);
                 break;
@@ -623,7 +669,7 @@ impl<'a> Sim<'a> {
             .iter()
             .map(|s| SquadStat { supports: s.goal.support_count, regroups: s.goal.regroup_count, ..s.stat.clone() })
             .collect();
-        self.res
+        (self.res, self.violations)
     }
 
     // -------------------------------------------------------------------------------------------------------------
@@ -1531,4 +1577,11 @@ impl<'a> Sim<'a> {
 /// 跑一局。
 pub fn run_one(c: &Compiled, seed: u64) -> RunResult {
     Sim::new(c, seed).run()
+}
+
+/// 跑一局并每帧检查不变量（测试用，慢）。
+pub fn run_checked(c: &Compiled, seed: u64) -> (RunResult, Vec<String>) {
+    let mut s = Sim::new(c, seed);
+    s.check = true;
+    s.run_inner()
 }
