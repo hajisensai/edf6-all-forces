@@ -16,6 +16,8 @@ unsigned char* image=nullptr;
 Config cfg{};
 const Config& Cfg() noexcept { return cfg; }
 void Log(const char*,...) noexcept {}
+// The inventory fixture has no active mission or level cap.
+bool SupportMissionLevel(std::int32_t&,float&,int&) noexcept { return false; }
 bool armsReady=false;
 bool SupportSoldierArmsReady() noexcept { return armsReady; }
 unsigned char* WeaponRecord(unsigned char*,std::uint32_t) noexcept { return nullptr; }
