@@ -10,7 +10,7 @@ when its value is one of PASS_VALUES below:
   u2 the Preload (0x1169B0) made on a worker thread mid-mission without a fault (or, thread=game, on the game thread);
   u3 Delete -> expiry -> Preload release leaves no Havok body and no ray hit, and the respawn adds no more than the first;
   u4 the hit building took the stock destruction path, no stock map object went with it, the building runtime kept off;
-  u5 no network group and no MapMgr +0xD8 entry: the run reached its end.
+  u5 no network group (the MapMgr +0xD8 entry is made, as the stock pass 2 does: the attach reads it): the run reached its end.
 No verdict line (the game died or the run stopped): every unknown FAILs, with the last SWOBJ line and the stop reason.
 Exit code 0 when every unknown asked passed, 1 otherwise (2: no SWOBJ run in the log).
 """
@@ -35,7 +35,7 @@ TITLES = {
     'u2': 'Preload on a worker',
     'u3': 'despawn / respawn clean',
     'u4': 'record-number couplings',
-    'u5': 'no network group / 0xD8',
+    'u5': 'no network group',
 }
 
 _FIELD = re.compile(r'(\w+)=(\([^)]*\)|\S+)')
