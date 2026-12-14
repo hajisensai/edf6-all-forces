@@ -273,13 +273,47 @@ class Stock(unittest.TestCase):
         self.assertEqual(len(sw.pool_bodies(map_underlay.strip(mad))), sw.POOL)
         self.assertEqual(map_underlay.strip(mad), mad)       # nothing but the pool's fields: unchanged
 
-    def test_the_stock_ground_is_unchanged(self) -> None:
+    def test_the_stock_ground_is_gone(self) -> None:
+        """No stock ground left to collide with or to draw: its bodies are not in the MAD, its records are sunk (the
+        far pieces out of the far camera, the rest inside the physics world), nothing else of a record changed."""
         mb = bigmap.MapB(bigmap.Marc.parse(self.files[sw.MAP_FILE]).get('map.mapb'))
         old = bigmap.MapB(bigmap.Marc.parse(self.mac).get('map.mapb'))
         self.assertEqual(mb.rec_n, old.rec_n + sw.POOL)
+        sunk_far = 0
         for i in range(old.rec_n):
-            self.assertEqual(mb.def_name(mb.def_index(i)), old.def_name(old.def_index(i)))
-            self.assertEqual(mb.pos(i), old.pos(i))
+            name = old.def_name(old.def_index(i)).lower()
+            self.assertEqual(mb.def_name(mb.def_index(i)).lower(), name)
+            self.assertEqual((mb.guid(i), bigmap.children(mb, i)), (old.guid(i), bigmap.children(old, i)))
+            far = name in sw.TERRAIN_DEFS
+            sunk_far += far
+            dy = sw.SINK_FAR if far else sw.SINK_NEAR
+            for a, b, c in zip(mb.pos(i), old.pos(i), (0.0, dy, 0.0)):
+                self.assertAlmostEqual(a, b + c, delta=0.5)
+            if not far:    # the body of every sunk record stays inside the physics world
+                self.assertGreater(mb.pos(i)[1] - 100.0, -sw.WORLD_HALF)
+        self.assertEqual(sunk_far, len(sw.TERRAIN_DEFS))
+        names = [n for n, *_ in map_underlay.Shapes(bigmap.Marc.parse(self.files[sw.COLLISION_FILE]).get('collision.hkt')).bodies]
+        old_names = [n for n, *_ in map_underlay.Shapes(bigmap.Marc.parse(self.mad).get('collision.hkt')).bodies]
+        gone = [n for n in old_names if n.lower().startswith(sw.TERRAIN_BODY_PREFIXES)]
+        self.assertEqual(len(gone), 5)
+        self.assertEqual([n for n in names if n.lower().startswith(sw.TERRAIN_BODY_PREFIXES)], [])
+        self.assertEqual([n for n in names if not sw.is_pool_body(n)], [n for n in old_names if n not in gone])
+
+    def test_underlay_has_nothing_of_the_stock_ground_to_do(self) -> None:
+        import make_map_underlay as mmu
+
+        class Maps(mmu.Maps):
+            def read(inner, name, stock=False):    # noqa: N805
+                return self.files[name] if not stock and name in self.files else super().read(name, stock)
+        base, out, rep = mmu.build_map(Maps(GAME), 'IG_HEIGEN601', clone=False)
+        self.assertEqual(len(sw.pool_bodies(out)), sw.POOL)
+        self.assertEqual(sw.problems({**self.files, sw.COLLISION_FILE: out}), [])
+
+    def test_a_ground_body_back_or_a_record_up_is_found(self) -> None:
+        bad = {**self.files, sw.COLLISION_FILE: self.mad}
+        self.assertTrue(any('stock ground' in p for p in sw.problems(bad)))
+        bad = {**self.files, sw.MAP_FILE: self.mac}
+        self.assertTrue(any('not sunk' in p for p in sw.problems(bad)))
 
 
 if __name__ == '__main__':

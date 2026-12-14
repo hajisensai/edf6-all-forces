@@ -1662,7 +1662,8 @@ def strip(mad: bytes) -> bytes:
     for k, j in enumerate(keep):
         cinfos.copy_element(j, new, k)
     system.value['bodyCinfos'].set_target(new)
-    hkheightfield.remove_types(tf)          # the underlay bodies held the file's only height fields
+    if not any(cinfos[j]['name'].string().lower().startswith(STREAM_PREFIX) for j in keep):
+        hkheightfield.remove_types(tf)      # the underlay bodies held the file's only height fields
     marc.put('collision.hkt', tf.write())
     return marc.build()
 

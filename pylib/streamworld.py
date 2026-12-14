@@ -40,6 +40,14 @@ OWNER = 'streamworld'
 MAP_FILE = 'IG_HEIGEN601.MAC'
 COLLISION_FILE = 'IG_HEIGEN601.MAD'
 STREAM_FILE = 'IG_HEIGEN601.STREAM'
+# The stock ground the pool replaces (docs/streamworld-re.md 11): its records are sunk, its bodies dropped.
+TERRAIN_DEFS = ('ig_heigen507_2.fmep', 'ig_heigen601_enkeiup.fmep', 'ig_heigen601_enkeibottom.fmep',
+                'ig_heigen601_enkeileft.fmep', 'ig_heigen601_enkeiright.fmep',
+                'ig_far_heigen507_2.mdx', 'ig_farmt_heigen507_2_out.mdx')
+TERRAIN_BODY_PREFIXES = ('ig_heigen507_2.', 'ig_heigen601_enkei')
+SINK_FAR = -40000.0     # m: the terrain records and the far pieces, out of the far camera's 20 km (make_bigmap.SINK)
+SINK_NEAR = -2800.0     # m: every other stock record (rocks, stumps: they hug the stock ground, their bodies are
+                        # instanced per record and must stay inside the physics world, +-3000, so not SINK_FAR)
 GROUND_MODEL = 'ig_heigen507_2'          # the test range's ground: the MAD body whose cinfo the new bodies copy
 DONOR_FMB = 'IG_HAIKYOPLANE01.FMB'       # fmb_build's donor (the constant trailing tables)
 
@@ -143,7 +151,8 @@ def field_of_flat(tf: hkfile.Tagfile) -> hkfile.Block:
 
 
 def add_bodies(mad: bytes) -> bytes:
-    """`mad` (a map's collision file) with the pool's POOL bodies after its own, each a copy of the ground's cinfo (its
+    """`mad` (a map's collision file) without the stock ground's bodies (the ground and its four edge pieces) and with
+    the pool's POOL bodies after the rest, each a copy of the ground's cinfo (its
     motion type, material and the rest) with its own flat field, name, filter info 0x11 and no placement."""
     marc = bigmap.Marc.parse(mad)
     tf = hkfile.read(marc.get('collision.hkt'))
@@ -156,10 +165,11 @@ def add_bodies(mad: bytes) -> bytes:
     for k in range(POOL):
         name = body_name(k)
         bodies.append((name, map_underlay.wrap(tf, field_of_flat(tf), 0.0, 0.0, name)))
-    new = tf.new(cinfos.type, cinfos.count + POOL)
-    for j in range(cinfos.count):
-        cinfos.copy_element(j, new, j)
-    for k, (name, shape) in enumerate(bodies, cinfos.count):
+    keep = [j for j, n in enumerate(names) if not n.lower().startswith(TERRAIN_BODY_PREFIXES)]
+    new = tf.new(cinfos.type, len(keep) + POOL)
+    for k, j in enumerate(keep):
+        cinfos.copy_element(j, new, k)
+    for k, (name, shape) in enumerate(bodies, len(keep)):
         cinfos.copy_element(tmpl, new, k)
         e = new[k]
         e['shape'].set_target(shape)
@@ -199,10 +209,26 @@ def add_records(mac: bytes) -> bytes:
     marc = bigmap.Marc.parse(out)
     marc.put('map.mapb', map_clone.clone_mapb(marc.get('map.mapb'), {n + k: model_name(k) + '.fmep' for k in range(POOL)}))
     out = marc.build()
+    out = sink_stock(out, n)
     problems = bigmap.verify(out)
     if problems:
         raise ValueError(f'{MAP_FILE}: ' + '; '.join(problems[:5]))
     return out
+
+
+def sink_stock(mac: bytes, n: int) -> bytes:
+    """`mac` with its first `n` records (the stock ones) moved down: the ground, its edge pieces and the far pieces by
+    SINK_FAR (make_bigmap's way with the far mountain ring; they have no body or none now), every other by SINK_NEAR."""
+    marc = bigmap.Marc.parse(mac)
+    raw = bytearray(marc.get('map.mapb'))
+    mb = bigmap.MapB(bytes(raw))
+    for i in range(n):
+        at = mb.rec_off + i * bigmap.REC + 4
+        x, y, z = struct.unpack_from('<3f', raw, at)
+        far = mb.def_name(mb.def_index(i)).lower() in TERRAIN_DEFS
+        struct.pack_into('<3f', raw, at, x, y + (SINK_FAR if far else SINK_NEAR), z)
+    marc.put('map.mapb', bytes(raw))
+    return marc.build()
 
 
 # ------------------------------------------------------------------------------------------------ STREAM
@@ -310,6 +336,10 @@ def problems(files: dict[str, bytes]) -> list[str]:
             if mb.def_type(mb.def_index(i)) != 3:
                 out.append(f'{name}: def type {mb.def_type(mb.def_index(i))}')
             placed[name] = struct.unpack_from('<3f', mb.raw, mb.rec_off + i * bigmap.REC + 4)
+        elif mb.pos(i)[1] > SINK_NEAR + 200.0:
+            out.append(f'record {i} ({name}) is not sunk: y {mb.pos(i)[1]:.1f}')
+        elif name in TERRAIN_DEFS and mb.pos(i)[1] > SINK_FAR + 200.0:
+            out.append(f'record {i} ({name}) is not sunk far: y {mb.pos(i)[1]:.1f}')
     for sl in s.slots:
         got = placed.get(sl.model + '.fmep')
         if got is None:
@@ -330,6 +360,8 @@ def problems(files: dict[str, bytes]) -> list[str]:
     out += map_underlay.dispatch_problems(tf)
     seen = set()
     for b in hkfile.Physics(tf).bodies():
+        if b.name.lower().startswith(TERRAIN_BODY_PREFIXES):
+            out.append(f'{b.name}: the stock ground\'s body is still in the MAD')
         if not is_pool_body(b.name):
             continue
         seen.add(b.name)
