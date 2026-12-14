@@ -10,6 +10,7 @@
 #include "real_driver_native.h"
 #include "online_authority.h"
 #include "memory.h"
+#include "edf/step_objects.h"
 #include "layout.h"
 #include <cmath>
 #include <cstring>
@@ -33,16 +34,25 @@ Deployment deployments[128]{};
 static_assert(sizeof(deployments)/sizeof(deployments[0])*15==crewradar::kMost,"the radar's hidden set holds every soldier");
 bool teamReady=false;
 std::uint64_t nextOffline=0x8000000000000000ULL;
-using objref::Alive;
-using objref::Exists;
+// The System copy keeps both this object and its own control block
+// allocated. Never infer identity just from a recycled object address.
+// Deletion, death and the rider field are read live at every call.
+bool HeldThisStep(const ObjRef& r) noexcept {
+    return r.ctrl && stepobj::ControlOf(r.obj)==r.ctrl;
+}
+bool Alive(const ObjRef& r) noexcept {
+    if(!HeldThisStep(r))return objref::Alive(r);
+    return objref::ExistsHeld(r) && !At<unsigned char>(r.obj,kDead);
+}
 // Each of the deployment's soldiers: quiet while it sits in the deployment's own vehicle, as it was once off it.
 // `release`: the deployment lets them go (rolled back): every quieted one gets its bit back now.
 void QuietCrew(Deployment& d,bool release) noexcept {
     const bool vehicleLive=!release && d.applied && Cfg().enabled && Alive(d.vehicle);
     for(unsigned i=0;i<d.count;++i) {
-        const bool exists=Exists(d.crew[i]);
+        const bool held=HeldThisStep(d.crew[i]);
+        const bool exists=held ? objref::ExistsHeld(d.crew[i]) : objref::Exists(d.crew[i]);
         auto* h=static_cast<unsigned char*>(const_cast<void*>(d.crew[i].obj));
-        const bool aboard=vehicleLive && exists && !h[kDead] && Readable(h,kRiding+8) &&
+        const bool aboard=vehicleLive && exists && !h[kDead] && (held || Readable(h,kRiding+8)) &&
             At<const void*>(h,kRiding)==d.vehicle.obj;
         const std::uint32_t flags=exists ? At<std::uint32_t>(h,kObjectFlags) : 0;
         const crewquiet::Step step=crewquiet::Next(exists,aboard,flags,d.quiet[i]);

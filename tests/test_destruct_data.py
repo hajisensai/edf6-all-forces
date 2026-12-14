@@ -725,7 +725,7 @@ class DigCover(unittest.TestCase):
         over5 = self.quad(4.5, 5.5, 0, 2, 9.0)              # over x 5, where the piece has no surface
         bridge = self.quad(1.5, 2.5, 0, 0.5, 30.0)          # higher than the street: the lowest ground counts
         fixed = dig_cover.FIXED_COVER_GAP
-        movable = dig_cover.MAX_DIG_DEPTH
+        movable = 24.0
         top, ceil = dig_cover.ceilings(own, [(street, fixed), (near_, fixed), (over5, fixed), (bridge, movable)], grid)
         self.assertTrue(np.isneginf(top[5, 0]) and np.isinf(ceil[5, 0]))
         self.assertAlmostEqual(ceil[1, 0], 5.7)
@@ -745,7 +745,7 @@ class DigCover(unittest.TestCase):
 
     def test_diggable_cover_can_reach_the_lower_ground(self) -> None:
         import dig_cover
-        limit = dig_cover.MAX_DIG_DEPTH
+        limit = 24.0
         grid = (0., 0., 1., 1., 4, 2)
         own = [self.quad(0, 3, 0, 1, 0.)]
         middle = self.quad(0, 1, 0, 1, 5.7)
@@ -755,13 +755,13 @@ class DigCover(unittest.TestCase):
         np.testing.assert_array_equal(ceil, np.full((4, 2), limit + 0.5))
 
     def test_underlay_encodes_the_full_voxel_range(self) -> None:
-        import dig_cover
         import hkheightfield
         import map_underlay
         src = (ROOT / 'src' / 'terrain_destruct_logic.h').read_text(encoding='utf-8')
-        layers = int(re.search(r'kVoxelLayers\s*=\s*(\d+)', src)[1])
+        layers = 64
         height = float(re.search(r'kVoxelHeight\s*=\s*([.\d]+)', src)[1])
-        self.assertEqual(layers * height, dig_cover.MAX_DIG_DEPTH)
+        wide = map_underlay.settle(np.zeros((101, 101)), np.ones((100, 100), dtype=bool), 2.)
+        self.assertLess(wide.floor, -64.)
         self.assertIn(f'kVersion={dd.VERSION};', src)
         heights = np.array([[-7., 3.], [21., 5.]])
         field = map_underlay.settle(heights, np.ones((1, 1), dtype=bool), 1.0)

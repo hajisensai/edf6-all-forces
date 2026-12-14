@@ -1,6 +1,7 @@
 // Offline checks of src/terrain_destruct_logic.h: the DESTRUCT parser, no-dig / hardness, the crater (falloff, the
-// 1 m cap, determinism, order), height field quantisation, the leaf rebuild (subdivision, sinking, normals).
+// local collision floor, determinism, order), height field quantisation, the leaf rebuild (subdivision, sinking, normals).
 #include "terrain_destruct_logic.h"
+#include "ant_surface.h"
 #include "building_ground_index.h"
 #include "building_voxel_motion.h"
 
@@ -229,7 +230,7 @@ static void TestCrater() {
     CHECK(Near(CentreDepth(b,p,3),0.2f));
     CHECK(CentreDepth(b,p,1)<CentreDepth(b,p,0));
     Blast weak=b;weak.damage=500;CHECK(Near(CentreDepth(weak,p,0),0.4f));
-    Blast huge=b;huge.radius=100;CHECK(CentreDepth(huge,p,0)==kMaxDepth);
+    Blast huge=b;huge.radius=200;CHECK(Near(CentreDepth(huge,p,0),16.0f));
     Blast tiny=b;tiny.radius=0.1f;CHECK(CentreDepth(tiny,p,0)==0.0f);
     CHECK(Falloff(0)==1.0f);CHECK(Falloff(1)==0.0f);CHECK(Falloff(2)==0.0f);CHECK(Falloff(0.5f)>0.5f && Falloff(0.5f)<0.6f);
 
@@ -261,12 +262,38 @@ static void TestCrater() {
         deep.centre[0]=g.x0+i*g.sx;deep.centre[2]=g.z0+j*g.sz;deep.centre[1]=-DepthOf(d,i,j);
         Dig(d,g,deep,CentreDepth(deep,p,0),flat,none);
     }
-    CHECK(DepthOf(d,20,20)==kMaxDepth);
+    CHECK(DepthOf(d,20,20)>8.0f);
     CHECK(Dig(d,g,deep,CentreDepth(deep,p,0),flat,none).full>0);
     for(int j=0;j<g.nz;++j)for(int i=0;i+1<g.nx;++i) {
         const float current=DepthOf(d,i,j),east=DepthOf(d,i+1,j);
-        CHECK(current<=kMaxDepth && current-east<=g.sx*kExitGrade+1e-5f);
+        CHECK(current-east<=g.sx*kExitGrade+1e-5f);
     }
+    // An existing depression survives opening, reuse and collapse. Heat
+    // and blasts are distinct, including after a room snapshot.
+    Depths mouths;
+    Blast hole{{0,0,0},5.f,0.f,kBreakBuilding,true};
+    Dig(mouths,g,hole,2.f,flat,none);
+    CHECK(DepthOf(mouths,25,20)<0);
+    Depths track;
+    Blast raised{{0,0,0},3.f,0.f,kBreakBuilding,false,true};
+    Dig(track,g,raised,.75f,flat,none);
+    const auto once=DepthsHash(track);
+    CHECK(DepthOf(track,20,20)==-.75f && DepthOf(track,22,20)<0.f);
+    Dig(track,g,raised,.75f,flat,none);
+    CHECK(DepthsHash(track)==once);
+    raised.ridge=false;raised.damage=100.f;
+    Dig(track,g,raised,.2f,flat,none);
+    CHECK(DepthOf(track,20,20)>=0.f);
+    const auto original=mouths.at(Key(20,20));
+    CHECK(original.loose>0 && original.loose==original.removed);
+    hole.centre[1]=-original.Depth();
+    Dig(mouths,g,hole,2.f,flat,none);
+    CHECK(mouths.at(Key(20,20))==original);
+    hole.opening=false;hole.damage=50.f;
+    const auto digest=DepthsHash(mouths);
+    auto collapsed=Dig(mouths,g,hole,.05f,flat,none);
+    CHECK(DepthOf(mouths,20,20)==0 && !mouths.count(Key(20,20)));
+    CHECK((digest^collapsed.digestDelta)==DepthsHash(mouths));
     // no-dig points never move
     Depths n;
     auto left=[](float x,float){return x<0.0f;};
@@ -285,14 +312,14 @@ static void TestCrater() {
 static void TestVoxelWork() {
     const auto key=Key(20,20);
     VoxelColumn top{};
-    auto partial=Excavate(top,key,0.05f,kVoxelLayers);
+    auto partial=Excavate(top,key,0.05f,kColumnCapacity);
     CHECK(partial.removed==0 && partial.fracture>0 && partial.Depth()==0.0f);
     CHECK(DepthsHash(Depths{{key,partial}})!=DepthsHash(Depths{}));
     int shallowHits=0;
-    while(!top.removed && shallowHits<100){top=Excavate(top,key,0.05f,kVoxelLayers);++shallowHits;}
+    while(!top.removed && shallowHits<100){top=Excavate(top,key,0.05f,kColumnCapacity);++shallowHits;}
     VoxelColumn deep{20,0};
     int deepHits=0;
-    while(deep.removed==20 && deepHits<100){deep=Excavate(deep,key,0.05f,kVoxelLayers);++deepHits;}
+    while(deep.removed==20 && deepHits<100){deep=Excavate(deep,key,0.05f,kColumnCapacity);++deepHits;}
     CHECK(shallowHits>1 && deepHits>shallowHits && deep.removed==21 && top.removed==1);
     CHECK(VoxelCost(Key(0,0),0)!=VoxelCost(Key(20,20),0));  // patch resistance breaks radial symmetry
     // Different ground heights must participate in the exit grade: the forward neighbour starts uphill.
@@ -335,7 +362,8 @@ static void TestVoxelWork() {
 // side (the 4 sides and both diagonals), a cliff the ground had kept as it was.
 static void TestDeepCrater() {
     Params p;
-    Grid g{-45,-45,2.25f,2.25f,41,41};
+    // One pinned row at the low edge and two at the high edge.
+    Grid g{-45,-45,2.25f,2.25f,42,42};
     auto flat=[](float,float,float* y){*y=0;return true;};
     auto none=[](float,float){return false;};
     Depths d;
@@ -344,7 +372,14 @@ static void TestDeepCrater() {
         b.centre[1]=-DepthOf(d,20,20);
         Dig(d,g,b,CentreDepth(b,p,0),flat,none);
     }
-    CHECK(DepthOf(d,20,20)==kMaxDepth);
+    CHECK(DepthOf(d,20,20)>8.0f);
+    CHECK(DepthOf(d,20,20)>20.0f);
+    Depths limited;
+    for(int k=0;k<60;++k) {
+        b.centre[1]=-DepthOf(limited,20,20);
+        DigGrid(limited,g,b,3.0f,[](int,int,float,float,float* y){*y=0;return true;},none,-12.1f);
+    }
+    CHECK(DepthOf(limited,20,20)==12.0f);
     const auto graded=[&](const Depths& dd,auto height) {
         bool ok=true;
         for(int j=0;j<g.nz;++j)for(int i=0;i<g.nx;++i)
@@ -1412,6 +1447,50 @@ int main() {
     TestCrater();
     TestVoxelWork();
     TestDeepCrater();
+    {
+        using namespace crew::burrow;
+        using namespace crew::plume;
+        Route path{};
+        CHECK(!Start(path,{0,0,0},{40,0,0},1,-1,true));
+        CHECK(!Allows(kMetal,true) && !Allows(kWater,true) && !Allows(kRock,true));
+        CHECK(!Allows(kConcrete,false) && Allows(kConcrete,true));
+        for(bool hard:{false,true}) {
+            CHECK(Start(path,{0,0,0},{40,0,0},1,kGrass,hard));
+            int warning=0;
+            bool pitchedDown=false,pitchedUp=false;
+            for(int tick=0;tick<400 && path.phase!=Phase::done;++tick) {
+                const auto prev=path.at;
+                Step(path,[](float x,float,float&){return x<10 ? kSoil : x<16 ? kConcrete : kRock;});
+                CHECK(std::fabs(prev.y-path.at.y)<.21f && std::fabs(prev.x-path.at.x)<.31f);
+                const auto pose=Digging(path,1.f);
+                pitchedDown|=pose.pitch<-.3f;pitchedUp|=pose.pitch>.8f;
+                float mat[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+                PoseBody(mat,pose,1.f);
+                for(int i=0;i<3;++i)for(int j=i;j<3;++j) {
+                    float dot=0;
+                    for(int k=0;k<3;++k)dot+=mat[4*i+k]*mat[4*j+k];
+                    CHECK(std::fabs(dot-(i==j ? 1.f : 0.f))<1e-5f);
+                }
+                if(prev.x!=path.at.x)CHECK(path.at.y<=-3.f);
+                if(path.phase==Phase::warning)++warning;
+            }
+            CHECK(pitchedDown && pitchedUp);
+            CHECK(warning==60 && path.phase==Phase::done && path.at.y==0);
+            const float edge=hard ? 16.f : 10.f;
+            CHECK(path.at.x<edge && path.at.x>=edge-.31f);
+        }
+    }
+    {
+        crew::burrow::Debris burst{};
+        crew::scars::Patch mesh;
+        burst.Spray({0,0,0},3.f,false,17,true);
+        burst.Spray({0,0,0},3.f,true,19,true);
+        burst.Step(mesh);
+        CHECK(mesh.vertices.size()==64*36);
+        CHECK(mesh.vertices.front().depth<crew::scars::kSlab && mesh.vertices.back().depth>crew::scars::kSlab);
+        for(int i=0;i<190;++i){mesh.vertices.clear();burst.Step(mesh);}
+        CHECK(!burst.live && mesh.vertices.empty());
+    }
     TestDeterminism();
     TestQuantize();
     TestRebuild();

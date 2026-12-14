@@ -214,7 +214,7 @@ inline float SteadySkin(const Material& m,float gasK,float h,float heatScale) no
 // The terrain's removal goes out in events of at least one voxel layer (terrain_destruct_logic.h kVoxelHeight: a
 // shallower one changes no column), each patch at most every kCellGapMs, the whole plugin at most kEventsPerSecond.
 constexpr float kMeltLayer=0.25f;
-constexpr float kMeltMaxDepth=8.0f;   // terrain_destruct_logic.h kMaxDepth (32 layers)
+constexpr float kMeltMaxDepth=8.0f;   // work per melt event, independent of pit depth
 constexpr std::uint64_t kCellGapMs=500;
 constexpr float kEventsPerSecond=8.0f;
 constexpr int kTraceFrames=3;         // a nozzle's rays every 3rd frame

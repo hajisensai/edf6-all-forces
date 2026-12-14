@@ -16,6 +16,22 @@ namespace {
 constexpr ULONGLONG kFaultLogMs=10000;
 constexpr std::size_t kTickCount=sizeof(kTicks)/sizeof(kTicks[0]);
 constexpr std::size_t kStepCount=sizeof(kVehicleSteps)/sizeof(kVehicleSteps[0]);
+// The registry is statically checked for phase order. Visit each entry
+// once per vehicle, preserving its original index for diagnostics.
+constexpr std::size_t kVehiclePhaseCount=static_cast<std::size_t>(VehiclePhase::kFrame)+1;
+struct PhaseRanges {
+    std::size_t starts[kVehiclePhaseCount+1]{};
+    constexpr PhaseRanges() {
+        std::size_t index=0;
+        for(std::size_t p=0;p<kVehiclePhaseCount;++p) {
+            starts[p]=index;
+            while(index<kStepCount && static_cast<std::size_t>(kVehicleSteps[index].phase)==p)++index;
+        }
+        starts[kVehiclePhaseCount]=index;
+    }
+};
+constexpr PhaseRanges phases{};
+static_assert(phases.starts[kVehiclePhaseCount]==kStepCount,"unindexed vehicle phase");
 // The last fault's code and where (an EDF.dll RVA when `inGame`): the module's off line names it, the logged one or not.
 struct Faults { unsigned count; ULONGLONG loggedAt; DWORD code; bool inGame; std::uintptr_t at; } faults[kModuleCount]{};
 FaultStreak tickStreaks[kTickCount]{},stepStreaks[kStepCount]{};
@@ -93,10 +109,12 @@ void RunVehicle(VehiclePhase phase,unsigned char* v,int cls,bool enabled) noexce
     const ULONGLONG frame=GameFrame();
     const auto& cfg=Cfg();
     const bool timed=cfg.debug && cfg.perfProbe;
-    for(std::size_t i=0;i<kStepCount;++i) {
+    const auto p=static_cast<std::size_t>(phase);
+    if(p>=kVehiclePhaseCount)return;
+    for(std::size_t i=phases.starts[p];i<phases.starts[p+1];++i) {
         const auto& e=kVehicleSteps[i];
         const auto m=static_cast<std::size_t>(e.id);
-        if(e.phase!=phase || !(enabled || (e.flags & kRunsWhenDisabled)) || off[m])continue;
+        if(!(enabled || (e.flags & kRunsWhenDisabled)) || off[m])continue;
         const LONGLONG start=timed ? perfprobe::work::Now() : 0;
         if(stepStreaks[i].Run(frame,GuardedVehicle(e,v,cls)))Disable(m,"kVehicleSteps",i);
         if(timed)vehicleCosts[i].Add(perfprobe::work::Now()-start);
@@ -116,6 +134,12 @@ void ReportWork(unsigned frames,unsigned steps,double tickMs) noexcept {
     report("hook","DamageNumbers",perfprobe::work::damageNumbers);
     for(std::size_t i=0;i<kTickCount;++i)report("tick",kTicks[i].function,tickCosts[i]);
     for(std::size_t i=0;i<kStepCount;++i)report("vehicle",kVehicleSteps[i].function,vehicleCosts[i]);
+    for(unsigned i=0;i<perfprobe::work::kAirStages;++i) {
+        auto& cost=perfprobe::work::airCosts[i];
+        if(emit && cost.calls)Log("PERF FLIGHT %s samples=%u ms=%.4f steps=%u",perfprobe::work::airNames[i],
+                                   cost.calls,static_cast<double>(cost.ticks)*tickMs,steps);
+        cost={};
+    }
     report("walk","game",perfprobe::work::gameWalks);
     auto others=perfprobe::work::TakeWorkerWalks();
     report("walk","workers",others);

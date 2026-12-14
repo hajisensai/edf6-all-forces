@@ -165,7 +165,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/impact.cpp)
 # The map's real play area: the walls where its ground ends (src/playarea.cpp, src/playarea.h).
 target_sources(EDF6VehicleCrew PRIVATE src/playarea.cpp)
 # The stock split missiles (MissileBullet02) split short of a big target's surface.
-target_sources(EDF6VehicleCrew PRIVATE src/splitmissile.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/splitmissile.cpp src/fortress_aa.cpp src/ant_burrow.cpp)
 # Support units (SupportUnitBullet01) stick to allies instead of passing through them.
 target_sources(EDF6VehicleCrew PRIVATE src/supportunit.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/route_guide.cpp)
@@ -1127,6 +1127,10 @@ add_test(NAME pvp_units COMMAND pvp_units_test)
 add_executable(havok_mt_test tests/havok_mt_test.cpp)
 target_compile_options(havok_mt_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME havok_mt COMMAND havok_mt_test)
+add_executable(havok_cast_test EXCLUDE_FROM_ALL tests/havok_cast_test.cpp)
+target_compile_options(havok_cast_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME havok_cast COMMAND havok_cast_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(havok_cast PROPERTIES SKIP_RETURN_CODE 77)
 # 贴图共享池的调用点、指纹与查找决策（src/texture_pool_logic.h），离线；对真 EDF.dll 的原字节、0x110F110 里两处 find
 # 恰好且都在全局锁里、0x192870 的调用者见 tests/texture_pool_audit.py（缺 EDF.dll 或 capstone 时跳过）。
 add_executable(texture_pool_test tests/texture_pool_test.cpp)
@@ -2919,7 +2923,7 @@ add_test(NAME particle_throttle COMMAND particle_throttle_test)
 add_executable(object_update_mt_test EXCLUDE_FROM_ALL tests/object_update_mt_test.cpp)
 target_include_directories(object_update_mt_test PRIVATE src)
 target_compile_options(object_update_mt_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_dependencies(offline_checks object_update_mt_test)
+add_dependencies(offline_checks object_update_mt_test havok_cast_test)
 add_test(NAME object_update_mt COMMAND object_update_mt_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(object_update_mt PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME object_update_mt_sigs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/object_update_mt_sig_audit.py" "${EDF6_NATIVE_DLL}")

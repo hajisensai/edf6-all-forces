@@ -4,6 +4,7 @@
 #include "jet_internal.h"
 #include "online_authority.h"
 #include "ownround.h"
+#include "edf/hash_index.h"
 #include "collision_group_logic.h"
 #include <atomic>
 #include "config.h"
@@ -93,7 +94,15 @@ bool passOk=false,hooksOk=false;
 // thread publishes once a frame and whenever an entry comes or goes, under a lock it never holds while reading
 // game memory: no torn entries, no read of the table while a frame rewrites it, no game clock off its thread.
 // Each entry carries the jet's own body ids (ownround.h: its round never hits any of them).
-struct Flights { int count; ownround::Craft jet[kMaxJets]; };
+struct Flights {
+    int count;
+    ownround::Craft jet[kMaxJets];
+    edf::PtrSlots<kMaxJets> slots;
+    const ownround::Craft* Find(const void* v) const noexcept {
+        const int index=slots.Find(v,[this,v](int i){return jet[i].vehicle==v;});
+        return index>=0 ? jet+index : nullptr;
+    }
+};
 Flights flights{};
 SRWLOCK flightsLock=SRWLOCK_INIT;
 std::atomic<int> flown{0};   // flights.count as last published: the hook's quick "no jet out" test
@@ -161,11 +170,12 @@ void CountOwn(const ownround::Judged& j,std::uint32_t body) noexcept {
 // body, or a wingman's.
 bool Passes(const void* owner,const void* target,std::uint32_t body) noexcept {
     AcquireSRWLockShared(&flightsLock);
-    const ownround::Judged j=ownround::Judge(flights.jet,flights.count,owner,target,body);
+    const auto* const source=flights.Find(owner);
+    const auto* const dest=flights.Find(target);
+    const ownround::Judged j=ownround::JudgeKnown(flights.jet,flights.count,owner,target,body,source,dest);
     ownround::Craft shooter{};
     if(j.shooter)shooter=*j.shooter;
-    const bool stranger=j.verdict==ownround::Verdict::stock && owner && ownround::Find(flights.jet,flights.count,target) &&
-                        !ownround::Find(flights.jet,flights.count,owner);
+    const bool stranger=j.verdict==ownround::Verdict::stock && owner && dest && !source;
     ReleaseSRWLockShared(&flightsLock);
     if(j.verdict==ownround::Verdict::own) {
         CountOwn(ownround::Judged{j.verdict,&shooter,j.byBody},body);
@@ -267,6 +277,7 @@ void Publish(bool force) noexcept {
     Flights f{};
     for(const auto& j:jets) {
         if(!Flown(j,ms))continue;
+        f.slots.Bind(static_cast<std::size_t>(f.count),j.ref.obj);
         ownround::Craft& c=f.jet[f.count++];
         c=ownround::Craft{j.ref.obj,j.bay.bombOwner,j.flight,j.bay.ifc!=nullptr || ms<j.bay.bombClear,j.role==Role::gunship,0,{}};
         OwnBodies(static_cast<const unsigned char*>(j.ref.obj),c);

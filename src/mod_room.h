@@ -198,7 +198,8 @@ namespace crew {
 // 50: the applied plan hull's loadout determines a sortie's pass and whether a run line is valid.
 // 51: range and PvP placements retain their IDs but use the real aircraft and their collision shapes.
 //     A peer on 50 would also spawn the old gunship and could still equip the retired requests.
-constexpr std::int64_t kAllForcesRoomProtocol=51;
+// 53: TDIG v8, depth depends on the placed collision field.
+constexpr std::int64_t kAllForcesRoomProtocol=53;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

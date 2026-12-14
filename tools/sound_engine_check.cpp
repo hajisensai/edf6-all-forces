@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <random>
 
 namespace {
 using namespace crew::engine;
@@ -262,6 +263,52 @@ void Models() {
     Check(Near(AiRpm(kJetIdle),kJetIdle) && Near(AiRpm(kJetWep),kJetAiTop),"the AI's rpm: the player's range onto its sheet");
 }
 
+inline const Sample* ReferenceArrival(const Trail& t,const float* listener,std::uint64_t now) noexcept {
+    if(!t.count)return nullptr;
+    const Sample* last=nullptr;
+    for(int i=0;i<t.count;++i) {
+        const Sample& x=t.s[(t.head-i+kTrail)%kTrail];
+        const float dx=x.pos[0]-listener[0],dy=x.pos[1]-listener[1],dz=x.pos[2]-listener[2];
+        const float travel=std::sqrt(dx*dx+dy*dy+dz*dz)/kSoundSpeed;
+        const float age=static_cast<float>(now-x.ms)/1000.0f;
+        if(age>=travel)return &x;
+        last=&x;
+    }
+    return last;
+}
+
+void CheckArrival() {
+    static Trail t{};
+    std::mt19937 rng(0x7413u);
+    std::uniform_real_distribution<float> coord(-5000.f,5000.f);
+    bool same=true;
+    std::uint64_t ms=20000;
+    for(int i=0;i<120000;++i) {
+        if(i%3307==0)t.count=0; // a new owner, same ring index
+        Sample x{};
+        ms+=rng()%35;
+        x.ms=i%333==0 ? ms+10000 : i%79==0 ? ms-1000 : ms;
+        float listener[3]{};
+        for(int k=0;k<3;++k) {
+            x.pos[k]=(i/2048)%2 ? coord(rng) : static_cast<float>(i%5000)+k;
+            if(i%3)listener[k]=coord(rng);
+        }
+        if(i%601==0)x.pos[1]=(std::numeric_limits<float>::quiet_NaN)();
+        if(i%997==0)x.pos[2]=(std::numeric_limits<float>::infinity)();
+        Push(t,x);
+        const auto at=i%5==0 ? ms-73 : ms;
+        same&=Retarded(t,listener,at)==ReferenceArrival(t,listener,at);
+    }
+    Check(same,"120000 histories: identical sample across cuts, ring splits, reuse and unordered ages");
+    const float listener[3]{};
+    t.head=kTrail-1;t.count=0;
+    for(int i=0;i<2*kSoundBlock;++i) {
+        Sample x{};x.pos[0]=340.0f;x.ms=i<kSoundBlock ? 0 : 1000;Push(t,x);
+    }
+    Check(Retarded(t,listener,2000)==&t.s[t.head] && Retarded(t,listener,1999)==&t.s[kSoundBlock-1] &&
+          Retarded(t,listener,999)==&t.s[t.head],"strict arrival boundary and unsigned age");
+}
+
 void Late() {
     static Trail t;
     const float listener[3]={0.0f,0.0f,0.0f};
@@ -301,6 +348,7 @@ int main() {
     Shots();
     Models();
     Late();
+    CheckArrival();
     Classes();
     std::printf("%s (%d failures)\n",failures ? "FAILED" : "all ok",failures);
     return failures ? 1 : 0;

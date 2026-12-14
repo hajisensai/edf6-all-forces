@@ -2,11 +2,13 @@
 // Missile) and the fire gate every weapon of a jet goes through (WeaponsFree).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "edf/enemy_points.h"
 #include "lockon.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "mapbounds.h"
 #include "damagestats.h"
+#include <unordered_map>
 
 namespace crew {
 namespace jet {
@@ -83,30 +85,26 @@ constexpr float kDogfightKeep=1.5f;
 // `anchor`, the current one counting nearer (kKeepScale, kKeepTarget).
 struct Pick { Jet* j; const float* pos; const float* anchor; float range; ULONGLONG ms; bool charges;
              const void* best; float score,aim[3]; bool flyer,focus,focusSeen;
-             const void* claimed[kMaxJets]={}; int claims=0; };   // its flight-mates' targets (flight_spread.h Claims)
+             const void* claimed[kMaxJets]={}; int claims=0; airbound::Box box{},held{}; };   // its flight-mates' targets (flight_spread.h Claims)
 // Whether `object` (lock point `p`) flies: its root more than kFlyerClear over the ground, or no ground
 // under it (see kFlyerProbe); one ray per object per kFlyerMemoMs, shared by every jet.
-// The memo: kFlyerSets sets of kFlyerWays, an object's set picked by a multiplicative hash of its address (the
-// game allocates objects at a fixed stride: their low address bits alone put whole waves of targets in one slot,
-// which then evicted each other on every look, re-probed and re-logged each frame); a new object takes its set's
-// least recently looked at way.
-struct FlyerMemo { const void* object; ULONGLONG at; bool flyer; };
-constexpr int kFlyerSets=128,kFlyerWays=4;
-FlyerMemo flyerMemo[kFlyerSets][kFlyerWays]{};
-FlyerMemo& FlyerSlot(const void* object,bool* first) noexcept {
-    const std::uint64_t h=static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(object))*0x9E3779B97F4A7C15ull;
-    FlyerMemo* const set=flyerMemo[h>>57];   // the top 7 bits: kFlyerSets
-    FlyerMemo* oldest=&set[0];
-    for(int i=0;i<kFlyerWays;++i) {
-        if(set[i].object==object){*first=false;return set[i];}
-        if(set[i].at<oldest->at)oldest=&set[i];
-    }
-    *first=true;
-    return *oldest;
-}
+// A set of four slots thrashed on repeated sweeps of the same formation.
+// Keep every observed identity through the entire sampling interval. No
+// retained pointer is dereferenced: only the current lock-list entry is read.
+struct FlyerMemo { const void* control; ULONGLONG at; bool flyer; };
+std::unordered_map<const void*,FlyerMemo> flyerMemo;
+ULONGLONG nextPrune=0;
 const FlyerMemo& Probe(const void* object,const float* p,ULONGLONG ms) noexcept {
-    bool first=false;
-    auto& m=FlyerSlot(object,&first);
+    if(ms>=nextPrune) {
+        for(auto it=flyerMemo.begin();it!=flyerMemo.end();)
+            if(ms-it->second.at>4*kFlyerMemoMs)it=flyerMemo.erase(it);
+            else ++it;
+        nextPrune=ms+2*kFlyerMemoMs;
+    }
+    const auto control=At<const void*>(object,kSelfCtrl);
+    auto [it,inserted]=flyerMemo.try_emplace(object);
+    auto& m=it->second;
+    const bool first=inserted || m.control!=control;
     if(!first && ms-m.at<kFlyerMemoMs)return m;
     const auto o=static_cast<const unsigned char*>(object);
     const float* root=Readable(o+kPosition,12) ? reinterpret_cast<const float*>(o+kPosition) : p;
@@ -115,7 +113,7 @@ const FlyerMemo& Probe(const void* object,const float* p,ULONGLONG ms) noexcept 
     const float top[3]={root[0],root[1]+kFlyerProbe,root[2]},bottom[3]={root[0],root[1]-kFlyerDepth,root[2]};
     float hit[3];
     const bool ground=MapRay(top,bottom,hit)>=0.0f;
-    m={object,ms,!ground || root[1]-hit[1]>kFlyerClear};
+    m={control,ms,!ground || root[1]-hit[1]>kFlyerClear};
     if(first && Cfg().debug)Log("JET target %p: root y=%.0f, lock point y=%.0f, ground %s: %s",object,root[1],p[1],
                               ground ? "under it" : "none seen",m.flyer ? "flies" : "on the ground");
     return m;
@@ -130,24 +128,17 @@ bool Charges(const Jet& j) noexcept {
         (k.weapon==Weapon::drones && KindOf(Row(CarrierDrone(j.carrier.drones,j.carrier.gunDrone)).role).weapon==Weapon::charge);
 }
 
-// A target it lets be for its edge (airbound.h, jet_flight.cpp SoftEdge): flying back in from past its soft edge,
-// anything out past that (the one it chased out there too, the user 2026-10-06: "过了这个小边界会往回走"); else anything out
-// past the play area's walls (mapbounds.h PlayBox: the ground's edge), where it never goes.
-bool PastEdge(const Jet& j,const float* p) noexcept {
-    return !airbound::Inside(j.m.edgeBack ? JetHeldBox(j) : PlayBox(),p);
-}
-
 void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     auto& k=*static_cast<Pick*>(ctx);
     // The map's focus order (Jet::focus): this one, before any other and past its order's range; out past the play
     // area's walls (where no jet goes) it waits for it, the others fought meanwhile.
     if(k.j->focus.Is(object)) {
         k.focusSeen=true;
-        if(!airbound::Inside(PlayBox(),p))return;
+        if(!airbound::Inside(k.box,p))return;
         k.focus=true;k.best=object;k.score=-1e30f;std::memcpy(k.aim,p,12);k.flyer=Flies(object,p,k.ms);
         return;
     }
-    if(k.focus || PastEdge(*k.j,p) || HoldFire(k.j->Vehicle(),object))return;   // no round would hurt it now: no target
+    if(k.focus || !airbound::Inside(k.held,p))return;
     const float d[3]={p[0]-k.anchor[0],p[1]-k.anchor[1],p[2]-k.anchor[2]};
     // An air sweep (jet_sortie.cpp airSweep) takes the flyers about its mark alone (sortie_plan.h SweepTakes), the one it
     // fights as well: it never chases one out of there, never goes for the ground.
@@ -157,8 +148,6 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     // A map order bounds the current target too; an uncommanded jet keeps its ordinary pursuit, but a charge drone (or its
     // carrier) is bound by its range always: it does not chase one it cannot catch out of it.
     if(!sweep && (object!=k.j->t.target || k.j->cmd.order!=Order::none || k.charges) && Dot(d,d)>k.range*k.range)return;
-    const bool flyer=Flies(object,p,k.ms);
-    if(sweep && !sortie::SweepTakes(run.mark,p,flyer))return;
     const float f[3]={p[0]-k.pos[0],p[1]-k.pos[1],p[2]-k.pos[2]};
     float score=Len(f);
     if(object==k.j->t.target)score=score*kKeepScale-kKeepTarget;
@@ -170,6 +159,11 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     // A sortie strikes the ground (jet_sortie.cpp), each missile at another target (SortieStruck); an air sweep its flyers.
     const Prefer prefer=sweep ? Prefer::air : k.j->sortie.pass!=SortiePass::none ? Prefer::ground :
                         k.j->loadSet ? k.j->loadPrefer : KindOf(*k.j).prefer;
+    // Claims, role mismatch and a previous strike can only add cost.
+    // Prune before a terrain ray or a scan of the flight's claim list.
+    if(k.best && score>=k.score)return;
+    const bool flyer=Flies(object,p,k.ms);
+    if(sweep && !sortie::SweepTakes(run.mark,p,flyer))return;
     if(SortieStruck(*k.j,object))score+=4000.0f;
     // One a flight-mate is on counts farther (flight_spread.h): each its own while there are others to go round.
     int mates=0;
@@ -181,7 +175,11 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
         if(k.j->gunless && k.j->sortie.pass==SortiePass::none)return;
         score+=2000.0f;   // the other kind: only with none of its own
     }
-    if(!k.best || score<k.score){k.best=object;k.score=score;std::memcpy(k.aim,p,12);k.flyer=flyer;}
+    // Only a candidate which can win needs a native damage-window
+    // query. A fortress can contribute hundreds of lock points.
+    if(k.best && score>=k.score)return;
+    if(HoldFire(k.j->Vehicle(),object))return;
+    k.best=object;k.score=score;std::memcpy(k.aim,p,12);k.flyer=flyer;
 }
 
 // Whether `at` lies inside the circle the jet turns on toward it (level, at its kind's g, at its speed):
@@ -419,8 +417,9 @@ Arms ReadArms(unsigned char* v) noexcept {
     if(count>8 || !Readable(holders,count*8))return a;
     for(std::uint64_t i=0;i<count;++i) {
         if(!Readable(holders[i],kHolderWeapon+8))continue;
-        const auto w=At<const unsigned char*>(holders[i],kHolderWeapon);
+        const auto w=At<unsigned char*>(holders[i],kHolderWeapon);
         if(!Readable(w,kWeaponLocked+8))continue;
+        if(a.storeCount<kMostStores && ReadCheckedStore(w,a.stores[a.storeCount]))++a.storeCount;
         const std::int32_t ammo=At<std::int32_t>(w,kWeaponAmmo);
         if(At<std::int32_t>(w,kWeaponLockon)==kHoming) {
             a.hasMissile=true;a.missiles+=ammo>0 ? ammo : 0;
@@ -441,7 +440,6 @@ Arms ReadArms(unsigned char* v) noexcept {
             a.gunRange=std::isfinite(reach) && reach>0.0f ? reach : 400.0f;
         }
     }
-    a.storeCount=ReadStores(v,a.stores,kMostStores);
     a.rocket=-1;
     for(int i=0;i<a.storeCount;++i) {
         if(a.stores[i].spec->role==StoreRole::bomb)a.bombs+=a.stores[i].ammo;
@@ -485,11 +483,13 @@ void Lead(const float* from,const float* aim,const float* tv,const Arms& a,float
 
 void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,float range,float dt,ULONGLONG ms) noexcept {
     Pick pick{&j,pos,anchor,range,ms,Charges(j),nullptr,0.0f,{},false,false,false};
-    const bool hostile=HostileJet(v);   // a mission's placed flight holds both sides: only its own side's claims
+    pick.box=PlayBox();pick.held=j.m.edgeBack ? JetHeldBox(j) : pick.box;
+    const bool hostile=j.hostileBody;   // a mission's placed flight holds both sides: only its own side's claims
     for(const Jet& o:jets)
-        if(&o!=&j && o.flight==j.flight && o.t.target && Flown(o,ms) && !jetphase::Leaving(o.phase) && HostileJet(o.Vehicle())==hostile)
+        if(&o!=&j && o.flight==j.flight && o.t.target && Flown(o,ms) && !jetphase::Leaving(o.phase) && o.hostileBody==hostile)
             pick.claimed[pick.claims++]=o.t.target;
-    VisitEnemies(v,&VisitTarget,&pick);
+    const bool sweep=j.sortie.pass==SortiePass::airSweep && !j.sortie.done;
+    VisitFlightEnemies(v,&VisitTarget,&pick,{pos,sweep ? nullptr : anchor,range*range,j.t.target,j.focus.obj,&pick.best,&pick.score});
     if(j.focus && !pick.focusSeen) {
         Log("JET v=%p focus target %p no longer among the enemies: back to its order",j.Vehicle(),j.focus.obj);
         j.focus={};
@@ -719,7 +719,7 @@ bool JetBarrelLog(const unsigned char* v,const float* pos) noexcept {
 
 // A new mission: the flyer memo's objects were the last mission's.
 void ResetTargets() noexcept {
-    for(auto& set:flyerMemo)for(auto& m:set)m=FlyerMemo{};
+    flyerMemo.clear();nextPrune=0;
 }
 }  // namespace jet
 }  // namespace crew

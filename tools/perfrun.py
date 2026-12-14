@@ -229,11 +229,11 @@ def is_range(scenario: str) -> bool:
 
 
 def sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-           presentmon: str | None = None) -> None:
+           presentmon: str | None = None, *, fixed_start: bool = False) -> None:
     """The run's `during`: wait `warm`, then the clean window (rip_sampler interval 0 and typeperf side by side), then
     the stack window. A failure is kept in marks['error'] (and ends the stay, as any return does)."""
     try:
-        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon)
+        _sample(out, warm, cpu_s, stacks_s, interval, marks, presentmon, fixed_start=fixed_start)
     except Exception as e:   # noqa: BLE001 - kept for the run's verdict; the run must still quit and restore
         marks['error'] = f'{type(e).__name__}: {e}'
 
@@ -288,7 +288,7 @@ def contention(run: dict, game_cpu_pct: float | None) -> str | None:
 
 
 def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, marks: dict,
-            presentmon: str | None = None) -> None:
+            presentmon: str | None = None, *, fixed_start: bool = False) -> None:
     import drive
     t0 = time.time()
     pids = drive.game_pids()
@@ -298,7 +298,9 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
     pid = pids[0]
     marks['pid'] = pid
     time.sleep(max(0.0, t0 + warm - time.time()))
-    marks['quiet_wait'] = round(wait_quiet(), 1)   # before typeperf / PresentMon: their windows are the clean one
+    # A scripted battle can move out of its measured phase during a
+    # quiet wait. Those callers wait before launch, then sample on time.
+    marks['quiet_wait'] = 0.0 if fixed_start else round(wait_quiet(), 1)
     # pid_<pid>_ exactly: pid_<pid>* would take in every process whose id starts with the game's
     gpu = subprocess.Popen(['typeperf', rf'\GPU Engine(pid_{pid}_*)\Utilization Percentage', '-si', '1', '-sc',
                             str(cpu_s), '-f', 'CSV', '-o', os.path.join(out, 'gpu.csv'), '-y'],

@@ -70,6 +70,14 @@ public:
         return true;
     }
     bool Built() const noexcept { return built; }
+    // Only Build can put an object into a cell. Later insertions are
+    // scored separately and erase/movement can only remove a cell entry.
+    // Build and the update-loop probe are both on the game thread. Do
+    // not read the mutable hash table here, even for a negative query.
+    bool MayMoveCell(const void* object) const noexcept {
+        const auto bit=CellBit(object);
+        return (cellMask[bit/64] & (1ull<<(bit%64)))!=0;
+    }
     bool Covers(const void* mgr,std::uint64_t key) const noexcept { return built && mgr==manager && key==frame; }
     void Drop() noexcept { built=false; }
 
@@ -79,6 +87,7 @@ public:
         rows=Rd<const unsigned char*>(mgr,kMgrRows);
         const auto count=static_cast<std::size_t>(Rd<std::uint64_t>(mgr,kMgrTeamCount));
         entries.clear();
+        std::memset(cellMask,0,sizeof(cellMask));
         teams.resize(count);
         std::size_t total=0;
         for(std::size_t t=0;t<count;++t)total+=static_cast<std::size_t>(Rd<std::uint64_t>(rows+t*kRowBytes,kRowSize));
@@ -95,6 +104,8 @@ public:
                 const int e=Add(o,static_cast<int>(t));
                 const float w=Rd<float>(o,kObjWeight);
                 if(!(w>=kLeastWeight && w<std::numeric_limits<float>::infinity())){Apart(e);continue;}
+                const auto bit=CellBit(o);
+                cellMask[bit/64]|=1ull<<(bit%64);
                 least=(std::min)(least,w);
                 entries[static_cast<std::size_t>(e)].slot=static_cast<int>(team.points.size());
                 team.points.push_back(e);
@@ -239,6 +250,10 @@ private:
     const unsigned char* rows=nullptr;
     std::uint64_t frame=0;
     bool built=false;
+    std::uint64_t cellMask[256]{};
+    static std::size_t CellBit(const void* o) noexcept {
+        return ((reinterpret_cast<std::uintptr_t>(o)>>4)*0x9E3779B97F4A7C15ull)>>50;
+    }
     std::vector<Entry> entries;
     std::vector<Team> teams;
     std::vector<int> hostile;

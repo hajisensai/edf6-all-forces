@@ -36,7 +36,15 @@ def call(at: int, target: int) -> None:
     assert binary[at] == 0xE8 and at + 5 + struct.unpack_from('<i', binary, at + 1)[0] == target, (hex(at), hex(target))
 
 
-checked = 0
+# Loop back-edge is call rdi, read one function slot, advance, test and repeat.
+site = value('kCommandReadCall')
+call(site, value('kCommandRead'))
+call(site+16, 0x51F00)
+assert binary[site-10:site] == bytes.fromhex('ffd7ba01000000488bcb')
+assert binary[site+5:site+16] == bytes.fromhex('ba01000000488bcb488b38')
+assert binary[site+21:site+26] == bytes.fromhex('4885ff75d6')
+assert binary[0x51EDF:0x51EF0] == bytes.fromhex('48634310488b5c243048c1e00448034128')
+checked = 2
 for site, target in (('kInputCall', 'kInput'), ('kFenceCall', 'kFence'), ('kPresentCall', 'kPresentCmd'),
                      ('kUpdateCall', 'kUpdate'), ('kDrawCall', 'kDraw'), ('kResolveCall', 'kResolve'),
                      ('kQueryCall', 'kQuery'), ('kPaletteCall', 'kPalette'), ('kVisibleCall', 'kDataCount'),
@@ -67,8 +75,60 @@ for end, name in zip(values('kScopeEndCalls'), NAMES):
     checked += 1
 # Both dispatch calls use the same argument setup and secondary queue vtable slot.
 sig = bytes.fromhex('488b06488d5424204533c0488bceff90a8000000')
-for at in values('kCollideDispatchCalls'):
+for at in (*values('kCollideDispatchCalls'), *values('kSolveDispatchCalls')):
     assert binary[at - 14:at + 6] == sig
+    checked += 1
+# The native rejection site can only be used with the same packed vertex
+# and collector contract as the audited SolveFinalize process.
+# Synchronous native terrain query jobs: stride, private fields, custom
+# command offset, dispatch through type 9 and the queue join.
+call(0x4C732D, 0x1100B90)
+assert binary[0x11A7C00:0x11A7C09] == bytes.fromhex('8bc7486bd8704803da')
+assert binary[0x11A7C40:0x11A7C4F] == bytes.fromhex('0f114318f20f104c2478f20f114b28')
+assert binary[0x11A7C4F:0x11A7C53] == bytes.fromhex('4c8d6308')
+assert binary[0x11A7D9F:0x11A7DA5] == bytes.fromhex('ff90a8000000')
+assert binary[0x160820B:0x160821C] == bytes.fromhex('498b45104863cb488b0cc80fb70183f809')
+assert struct.unpack_from('<I',binary,0x1608338+9*4)[0] == 0x16082AD
+assert binary[0x16082AD:0x16082BD] == bytes.fromhex('488b41f8488d5424204883c1f8ff5008')
+assert struct.unpack_from('<Q', binary, 0x18BC9C0+0x1B0)[0] - pe.OPTIONAL_HEADER.ImageBase == 0xE4D160
+terrain_source = (Path(__file__).resolve().parents[1] / 'src' / 'havok_mt.cpp').read_text(encoding='utf-8')
+terrain_ranges = re.findall(r'solvepairs::MatchesBody\(0x([A-F0-9]+),0x([A-F0-9]+),0x([A-F0-9]+)ull\)',terrain_source)
+assert len(terrain_ranges) == 5
+for start, end, expected in terrain_ranges:
+    h = 14695981039346656037
+    for byte in binary[int(start,16):int(end,16)]:
+        h = ((h ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    assert h == int(expected,16), start
+    checked += 1
+cast_source = (Path(__file__).resolve().parents[1] / 'src' / 'havok_cast_probe.inc').read_text(encoding='utf-8')
+assert struct.unpack_from('<Q', binary, 0x18C2008)[0] - pe.OPTIONAL_HEADER.ImageBase == 0xE820A0
+call(0xEB34C6, 0x1484C40)
+# Start collector: RSI retains the cast info. EDX has a zero-extended
+# vertex count, so the adapter can forward [rsi+68] above its low bits.
+assert binary[0xEB2EEF:0xEB2EF2] == bytes.fromhex('488bf2')
+assert binary[0xEB3441:0xEB3444] == bytes.fromhex('418bd5')
+assert binary[0xEB33F1:0xEB340B] == bytes.fromhex('488d85300100000f106120490f44c3458bce0f10314889442430')
+assert binary[0xEB34D0:0xEB34D7] == bytes.fromhex('83bd7001000000')
+assert binary[0x1487D46:0x1487D4F] == bytes.fromhex('410f11451041897d40')
+assert binary[0xEB34F8:0xEB3514] == bytes.fromhex('f30f1046680f28a5400100000f28c80fc6c9000f2ecc0f820f010000')
+assert 0xEB3514 + struct.unpack_from('<i', binary, 0xEB3510)[0] == 0xEB3623
+bridge = re.search(r'unsigned char bridge\[\]=\{([^}]+)\}', cast_source)[1]
+code = bytes(int(b.strip(), 0) for b in bridge.split(','))
+assert code == bytes.fromhex('8b466848c1e020480bd048b8') + bytes(8) + bytes.fromhex('ffe0')
+assert 'std::memcpy(bridge+12,&cast,8)' in cast_source
+assert bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})\b',
+             re.search(r'unsigned char call\[\]=\{([^}]+)\}', cast_source)[1])) == binary[0xEB34C6:0xEB34CB]
+call(0xDE2BC3, 0xE8C400)
+assert binary[0xDE2B6A:0xDE2B71] == bytes.fromhex('4c89a5b8000000')
+assert binary[0xDE2A71:0xDE2A78] == bytes.fromhex('488d9580000000')
+assert binary[0x1484CD1:0x1484CD5] == bytes.fromhex('44897e40')
+assert binary[0xEB3623:0xEB3627] == bytes.fromhex('837d7000')
+assert binary[0x148800E:0x1488012] == bytes.fromhex('837e4000')
+for begin, end in [(0xE820A0, 0xE8215C), (0xEB2EB0, 0xEB390F), (0x1484C40, 0x1488037)]:
+    h = 14695981039346656037
+    for byte in binary[begin:end]:
+        h = ((h ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    assert f'0x{h:x}ull' in cast_source, hex(begin)
     checked += 1
 vt = value('kDefaultQueueInterface')
 assert struct.unpack_from('<Q', binary, vt + 0xA8)[0] - pe.OPTIONAL_HEADER.ImageBase == 0x9EB5D0
@@ -94,10 +154,14 @@ for raw, name in re.findall(r'{(0x[0-9A-Fa-f]+),"([A-Za-z]+)"}', source):
     if not (0x18C0000 <= vtable < 0x18D0000):
         continue
     col = struct.unpack_from('<Q', binary, vtable - 8)[0] - pe.OPTIONAL_HEADER.ImageBase
-    assert struct.unpack_from('<I', binary, col + 4)[0] == 0x20
+    offset = 0 if name == 'SolverScheduler' else 0x20
+    assert struct.unpack_from('<I', binary, col + 4)[0] == offset
+    if name == 'SolverScheduler':
+        assert vtable == 0x18C5AC8 and struct.unpack_from('<Q', binary, vtable + 0x10)[0] - pe.OPTIONAL_HEADER.ImageBase == 0x15D8980
     td = struct.unpack_from('<I', binary, col + 12)[0]
     native_name = binary[td + 16:td + 128].partition(b'\0')[0]
-    assert native_name == f'.?AVhknp{name}Task@@'.encode(), native_name
+    kind = 'U' if name == 'SolverScheduler' else 'V'
+    assert native_name == f'.?A{kind}hknp{name}Task@@'.encode(), native_name
     assert struct.unpack_from('<Q', binary, vtable + 0x10)[0] == struct.unpack_from('<Q', binary, vtable - 0x20 + 0x30)[0]
 checked += 1
 # PostCollide is split at the stock calls. The listener bridge recreates both volatile arguments.

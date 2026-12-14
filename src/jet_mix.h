@@ -71,7 +71,19 @@ inline float Gain(float level) noexcept {
 inline void Rank(const float* loud,const bool* was,const int* need,int n,int most,int budget,float floor,int* order,
                  bool* in) noexcept {
     int m=0;
-    for(int i=0;i<n;++i){in[i]=false;if(loud[i]>floor)order[m++]=i;}
+    long long voices=0;
+    for(int i=0;i<n;++i) {
+        in[i]=false;
+        if(loud[i]>floor) {
+            order[m++]=i;
+            if(need)voices+=need[i];
+        }
+    }
+    // No priority decision is needed when every audible source fits.
+    if((most<=0 || m<=most) && (budget<0 || voices<=budget)) {
+        for(int i=0;i<m;++i)in[order[i]]=true;
+        return;
+    }
     const auto key=[&](int i){return loud[i]*(was[i] ? kKeepMargin : 1.0f);};
     std::sort(order,order+m,[&](int a,int b){const float ka=key(a),kb=key(b);return ka>kb || (ka==kb && a<b);});
     int taken=0;

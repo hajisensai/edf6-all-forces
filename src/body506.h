@@ -8,6 +8,8 @@
 #include "game_message.h"
 
 namespace crew {
+bool HelicopterWebbed(const void* vehicle) noexcept;
+void ClearHelicopterWebs() noexcept;
 // Metres the ground (terrain, buildings: map rays) is under `p`, negative under the ground (the surface over
 // it), kNoGround with none seen (off the map's edge). Water is not seen: the map ray goes through it to the
 // seabed (docs/water-re.md, layer 22).

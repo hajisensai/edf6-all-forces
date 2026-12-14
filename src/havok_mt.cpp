@@ -1,9 +1,15 @@
 // hknp 物理步进多线程（havok_mt_logic.h、docs/havok-mt-re.md）：游戏建好了 15 个 worker 却从不让它们处理任务队列，
 // 这里每帧在步进前把 pool 接到队列上，复位释放它们之前先 close 队列并等 worker 退出。
-// 插件只在游戏线程上跑（步进前的空函数调用点、复位的两个调用点）；worker 上跑的全是游戏与 Havok 自己的代码，
+// 挂接与复位由游戏线程执行。原生查询任务还可计算战舰地面采样，worker 只读物理世界，写独立结果。
 // 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/havok-mt-re.md §1、§3、§11。
 #include "havok_mt.h"
+#include "object_update_mt.h"
+#include "edf/step_prefetch.h"
+#include "edf/patch.h"
 #include "havok_mt_logic.h"
+#include "havok_cast_bounds.h"
+#include "../native/landship_ground.h"
+#include <immintrin.h>
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -28,11 +34,18 @@ const void* lastRefusedPool=nullptr;
 
 // 世界级任务探针（Debug=1）：包装在任意线程上跑，只动下面的原子量；日志由游戏线程在 BeforeStep / 复位时写。
 using TaskProcessFn=std::uintptr_t(*)(void*,void*,void*,void*);
+#include "havok_cast_probe.inc"
 std::atomic<DWORD> gameThread{0};      // BeforeStep 每帧写（游戏线程）
 std::atomic<int> worldRunning{0},worldPeak{0};
 std::atomic<unsigned> worldRuns{0},worldOnWorkers{0},worldOverlaps{0};
 unsigned overlapsLogged=0;
 bool probeOn=false;
+std::atomic<bool> timeWorldTasks{false};
+struct WorldCost {
+    std::atomic<unsigned> samples{0},workers{0};
+    std::atomic<long long> ticks{0};
+};
+WorldCost worldCost[kWorldTaskCount];
 
 template<std::size_t I>
 std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept {
@@ -41,7 +54,18 @@ std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept
     if(now>1)worldOverlaps.fetch_add(1,std::memory_order_relaxed);
     worldRuns.fetch_add(1,std::memory_order_relaxed);
     if(GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))worldOnWorkers.fetch_add(1,std::memory_order_relaxed);
+    const bool timed=timeWorldTasks.load(std::memory_order_relaxed);
+    LARGE_INTEGER start{},end{};
+    if(timed)QueryPerformanceCounter(&start);
     const std::uintptr_t r=reinterpret_cast<TaskProcessFn>(image+kWorldTasks[I].process)(task,input,a3,a4);
+    if(timed) {
+        QueryPerformanceCounter(&end);
+        auto& cost=worldCost[I];
+        cost.ticks.fetch_add(end.QuadPart-start.QuadPart,std::memory_order_relaxed);
+        if(GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))
+            cost.workers.fetch_add(1,std::memory_order_relaxed);
+        cost.samples.fetch_add(1,std::memory_order_relaxed);
+    }
     worldRunning.fetch_sub(1,std::memory_order_acq_rel);
     return r;
 }
@@ -120,9 +144,14 @@ const char* RefusalText(StepAction a) noexcept {
 
 // 步进前（0x119932F，原来调 ret 0 的 0x118F270），游戏线程，rcx = holder。
 void BeforeStep(unsigned char* holder) noexcept {
+    solvepairs::Publish();
     if(!usePool)return;
+    // Snapshot OS page addresses only; no worker may dereference game
+    // objects or modify the active Havok graph during this interval.
+    if(Cfg().objectUpdateMT && ObjectUpdateWorkersReady())edf::StartStepPrefetch();
     if(probeOn) {
         gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
+        timeWorldTasks.store(Cfg().perfProbe!=0,std::memory_order_relaxed);
         // 第一次重叠立刻记一行（之后的累计在每次复位时记），不每帧刷屏
         const unsigned overlaps=worldOverlaps.load(std::memory_order_relaxed);
         if(overlaps && !overlapsLogged){overlapsLogged=overlaps;LogProbe("OVERLAPPED");}
@@ -210,6 +239,144 @@ void Restore(const CallSite& s) noexcept {
 }
 }  // namespace
 
+namespace terrainbatch {
+using namespace landship::terrain;
+constexpr unsigned kSystem=0x20B2958,kBatch=0x11A7AC0,kWorldVt=0x18BC9C0;
+constexpr unsigned kTasks=kPoints/kColumns;
+bool enabled=false,failed=false;
+struct Totals {
+    unsigned batches,workers,checked,diffs,faults;
+    LONGLONG parallel,serial;
+} totals{};
+unsigned sequence=0;
+
+// 0x11A7AC0 fills +18..2F of each 0x70-byte entry, then gives
+// entry+8 to the synchronous graph. Type 9 calls slot 1 on the entry
+// itself (0x16082AD). Nothing here owns a game object or a collector.
+struct alignas(16) Row {
+    const void* table;
+    unsigned short type;
+    unsigned char privateFields[38];
+    Sample* samples;
+    unsigned char* physics;
+    const unsigned char* world;
+    unsigned mxcsr;
+    DWORD thread;
+    unsigned completed;
+    unsigned char tail[28];
+};
+static_assert(sizeof(Row)==0x70 && offsetof(Row,type)==8 && offsetof(Row,samples)==0x30);
+void __fastcall Execute(Row* row,void*) noexcept {
+    const auto saved=_mm_getcsr();
+    _mm_setcsr(row->mxcsr);
+    __try {
+        for(unsigned i=0;i<kColumns;++i) {
+            auto& s=row->samples[i];
+            s.hit=Ground(image,row->physics,row->world,s.x,s.y,s.z,s.height);
+        }
+        row->thread=GetCurrentThreadId();
+        row->completed=1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { row->completed=2; }
+    _mm_setcsr(saved);
+}
+bool Supported() noexcept {
+    return solvepairs::MatchesBody(0x11A7AC0,0x11A7EDE,0xB2536397B71BB889ull) &&
+           solvepairs::MatchesBody(0x16080B0,0x1608360,0x5F58A55EBFF6B16Full) &&
+           solvepairs::MatchesBody(0x11A7EE0,0x11A7F1E,0x2502E1387D6D933Eull) &&
+           solvepairs::MatchesBody(0x11A7F25,0x11A7FF7,0x7F7DC120B5E965D4ull) &&
+           solvepairs::MatchesBody(0xE4D160,0xE4D252,0x8A0E99CB9593221Full) &&
+           At<void*>(image,kWorldVt+0x1B0)==image+0xE4D160 &&
+           At<void*>(image,kCollector+0x10)==image+landship::terrain::kReset && At<void*>(image,kCollector+0x20)==image+0x208850;
+}
+using RunBatch=void(*)(unsigned char*,Row*,unsigned);
+bool Run(const void* system,Sample* samples,unsigned count) noexcept {
+    if(!enabled || failed || !usePool || !samples || count!=kPoints || !system ||
+       !Cfg().enabled || !Cfg().havokMultithread || !Cfg().objectUpdateMT)return false;
+    auto* const physics=At<unsigned char*>(image,kSystem);
+    if(system!=physics)return false;
+    const auto* const owner=At<const unsigned char*>(physics,0x68);
+    if(!owner || At<void*>(owner,0x20)!=image+kWorldVt)return false;
+    const auto* const world=owner+0x20;
+    StepView step{};
+    unsigned char* pool=nullptr;
+    unsigned char* queue=nullptr;
+    if(!ReadStep(At<unsigned char*>(image,kHolderGlobal),step,pool,queue) || !step.vtables || !step.processing ||
+       step.attached!=step.queueAddr || step.closed || step.threads<=0 || !PrepareTerrainQueries())return false;
+    static void* const table[]={nullptr,reinterpret_cast<void*>(&Execute)};
+    Row rows[kTasks]{};
+    const unsigned fp=_mm_getcsr();
+    for(unsigned i=0;i<kTasks;++i) {
+        auto& row=rows[i];
+        row.table=table;row.type=9;row.samples=samples+i*kColumns;
+        row.physics=physics;row.world=world;row.mxcsr=fp;
+    }
+    const bool measure=Cfg().debug && Cfg().perfProbe;
+    const bool compare=Cfg().debug && (Cfg().perfProbe>=2 || (++sequence&63)==1);
+    LARGE_INTEGER t{},u{};
+    if(measure)QueryPerformanceCounter(&t);
+    reinterpret_cast<RunBatch>(image+kBatch)(physics+0x10,rows,kTasks);
+    if(measure)QueryPerformanceCounter(&u);
+    const auto caller=GetCurrentThreadId();
+    for(const auto& row:rows) {
+        if(row.completed!=1) {
+            failed=true;
+            ++totals.faults;
+            Log("HAVOKMT terrain row incomplete, serial fallback (status=%u)",row.completed);
+            return false;
+        }
+        totals.workers+=row.thread!=caller;
+    }
+    ++totals.batches;
+    totals.parallel+=u.QuadPart-t.QuadPart;
+    if(compare) {
+        if(measure)QueryPerformanceCounter(&t);
+        for(unsigned i=0;i<kPoints;++i) {
+            auto& s=samples[i];
+            float h=0;
+            const unsigned ok=Ground(image,physics,world,s.x,s.y,s.z,h);
+            ++totals.checked;
+            if(ok!=s.hit || (ok && std::memcmp(&h,&s.height,4))) {
+                ++totals.diffs;
+                failed=true;
+            }
+            s.hit=ok;s.height=h;
+        }
+        if(measure)QueryPerformanceCounter(&u);
+        totals.serial+=u.QuadPart-t.QuadPart;
+        if(failed)Log("HAVOKMT terrain mismatch: %u differences, using serial samples",totals.diffs);
+    }
+    return true;
+}
+void Report(double tickMs) noexcept {
+    const auto& s=totals;
+    if(s.batches && Cfg().perfProbe)
+        Log("PERF TERRAIN batches=%u rows=%u workers=%u checked=%u diffs=%u faults=%u batch_ms=%.4f serial_ms=%.4f",
+            s.batches,s.batches*kTasks,s.workers,s.checked,s.diffs,s.faults,
+            static_cast<double>(s.parallel)*tickMs,static_cast<double>(s.serial)*tickMs);
+    totals={};
+}
+} // namespace terrainbatch
+
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_LandshipGroundV1(
+    const void* system,landship::terrain::Sample* samples,unsigned count) noexcept {
+    return terrainbatch::Run(system,samples,count);
+}
+
+// Report from the game thread outside the native graph. These totals
+// overlap the queue's sleeps and must not be added to those waits.
+void ReportWorldTasks(double tickMs) noexcept {
+    solvepairs::ReportWindow();
+    terrainbatch::Report(tickMs);
+    for(std::size_t i=0;i<havokmt::kWorldTaskCount;++i) {
+        auto& cost=worldCost[i];
+        const unsigned calls=cost.samples.exchange(0,std::memory_order_relaxed);
+        const unsigned workers=cost.workers.exchange(0,std::memory_order_relaxed);
+        const auto ticks=cost.ticks.exchange(0,std::memory_order_relaxed);
+        if(calls)Log("PERF WORLD %s calls=%u workers=%u ms=%.3f",havokmt::kWorldTasks[i].name,
+                     calls,workers,static_cast<double>(ticks)*tickMs);
+    }
+}
+
 bool InstallHavokMultithread() noexcept {
     usePool=Cfg().havokMultithread;
     if(!usePool && !Cfg().livePerf){Log("HAVOKMT off (ini HavokMultithread=0): the physics step stays on the game thread");return false;}
@@ -238,6 +405,9 @@ bool InstallHavokMultithread() noexcept {
     Log("HAVOKMT installed: requested=%d (step %#x, resets %#x %#x)",usePool ? 1 : 0,
         kStepSite.call,kResetSites[0].call,kResetSites[1].call);
     if(Cfg().debug)InstallProbe();
+    solvepairs::Install();
+    terrainbatch::enabled=terrainbatch::Supported();
+    Log("HAVOKMT terrain query batch supported=%d",terrainbatch::enabled);
     return true;
 }
 }  // namespace crew

@@ -125,6 +125,16 @@ static void TestWire() {
     {Bytes c=b;c[4]=5;CHECK(!Decode(c.data(),c.size(),m));}            // v5 could dig across a protected edge
     {Bytes c=b;std::memset(c.data()+16,0,4);CHECK(!Decode(c.data(),c.size(),m));}   // no run
     {Bytes c=b;c[20]=9;CHECK(!Decode(c.data(),c.size(),m));}           // no such kind
+    {Bytes c=b;c[4]=6;CHECK(!Decode(c.data(),c.size(),m));}
+    Event mouth=e;mouth.damage=0;mouth.opening=true;
+    const auto packet=EncodeEvent(k,mouth);
+    CHECK(Decode(packet.data(),packet.size(),m) && m.event.opening);
+    Event deeper=e;deeper.depth=16;deeper.radius=100;
+    Bytes valid=EncodeEvent(k,deeper);
+    CHECK(Decode(valid.data(),valid.size(),m));
+    deeper.depth=201;
+    Bytes invalid=EncodeEvent(k,deeper);
+    CHECK(!Decode(invalid.data(),invalid.size(),m));
     // hashes: split at kHashRows
     std::vector<HashRow> rows;
     for(std::uint32_t i=0;i<kHashRows+5;++i)rows.push_back({i,i+1,0xABCDull*i});
@@ -143,12 +153,21 @@ static void TestWire() {
     // A sparse snapshot retains damage to the first layer, deep excavations and damage to their next layer.
     Depths d;
     for(std::uint32_t i=0;i<300;++i)
-        d[i]={static_cast<std::uint16_t>(i%kVoxelLayers),static_cast<std::uint16_t>(i%255+1)};
-    d[299]={kVoxelLayers,0};
+        d[i]={static_cast<std::uint16_t>(i%kColumnCapacity),static_cast<std::uint16_t>(i%255+1)};
+    d[299]={kColumnCapacity,0};
+    d[298].loose=12;
+    d[175]={0,0,0,3};
+    Event ridge=mouth;ridge.opening=false;ridge.ridge=true;ridge.depth=.5f;ridge.paving=true;
+    const auto track=EncodeEvent(k,ridge);
+    CHECK(Decode(track.data(),track.size(),m) && m.event.ridge && m.event.paving && !m.event.opening);
+    auto invalidKind=track;invalidKind.back()=3;
+    CHECK(!Decode(invalidKind.data(),invalidKind.size(),m));
+    invalidKind.back()=4;
+    CHECK(!Decode(invalidKind.data(),invalidKind.size(),m));
     const std::vector<Bytes> parts=EncodeSnapshot(k,4,9,d);
     CHECK(parts.size()==(300+kSnapshotRows-1)/kSnapshotRows);
     CHECK(Decode(parts[0].data(),parts[0].size(),m) && m.kind==Kind::snapshot && m.part.total==300 && m.part.rows.size()==kSnapshotRows);
-    for(const VoxelColumn bad:std::vector<VoxelColumn>{{0,0},{kVoxelLayers+1,0},{kVoxelLayers,1},{0,256}}) {
+    for(const VoxelColumn bad:std::vector<VoxelColumn>{{0,0},{kColumnCapacity,1},{0,256}}) {
         Bytes c=parts[0];
         std::memcpy(c.data()+kSnapshotHead+4,&bad.removed,2);
         std::memcpy(c.data()+kSnapshotHead+6,&bad.fracture,2);
@@ -294,7 +313,7 @@ static void TestRepair() {
     // a's grid goes astray (a refused rebuild, a missed write: anything)
     // Even if the visible surface is identical, a disagreement in the next layer's fracture needs repair.
     auto& damaged=a.pieces[2].depths[Key(10,30)];
-    CHECK(damaged.removed<kVoxelLayers);
+    CHECK(damaged.removed<kColumnCapacity);
     damaged.fracture^=1;
     CHECK(a.Hash(2)!=host.Hash(2));
     CHECK(host.node_.HashRound()==1);

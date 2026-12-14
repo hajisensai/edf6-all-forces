@@ -94,9 +94,10 @@ struct Carrier {               // a vehicle's flames (the name from when only th
 Carrier carriers[kMaxCarriers];
 bool sigOk=false,broken=false;
 
-// A booster is a scene object (no death byte): objref.h Exists, and still a booster.
+// Make keeps the weak count until Drop/Reset. The use count and
+// identity must still be current. Keep the class and full span checks.
 bool Live(const Nozzle& z) noexcept {
-    return objref::Exists(ObjRef{z.obj,z.ctrl}) && Readable(z.obj,kSize) && At<const void*>(z.obj,0)==image+kVtable;
+    return objref::ExistsHeld(ObjRef{z.obj,z.ctrl}) && Readable(z.obj,kSize) && At<const void*>(z.obj,0)==image+kVtable;
 }
 
 void DropWeak(void* ctrl) noexcept { objref::Release(ctrl); }
@@ -199,6 +200,7 @@ struct Exhaust {
     const void* ctrl;
     ULONGLONG seen;
     const unsigned char* bones;      // the bone records the set was found in (a new array: found again)
+    int boneCount;
     exhaust::NozzleSet set;
     exhaust::BodyTrack track;
     std::uint64_t frame;             // the game frame `world` is of
@@ -237,9 +239,12 @@ void Recompute(Exhaust& e,int count,std::uint64_t frame) noexcept {
 // v's nozzles this frame (nullptr: none in its model, or no slot free).
 const Exhaust* ExhaustOf(const unsigned char* v,ULONGLONG ms) noexcept {
     const void* const ctrl=At<const void*>(v,kSelfCtrl);
-    Exhaust* e=nullptr;
+    // Flame, heat and smoke request this exact vehicle in succession.
+    // This is an index hint into a fixed table, never an owner.
+    static Exhaust* last=nullptr;
+    Exhaust* e=last && last->v==v && last->ctrl==ctrl ? last : nullptr;
     Exhaust* slot=nullptr;
-    for(auto& x:exhausts) {
+    if(!e)for(auto& x:exhausts) {
         if(x.v==v && x.ctrl==ctrl){e=&x;break;}
         if(!x.v && !slot)slot=&x;
     }
@@ -248,18 +253,24 @@ const Exhaust* ExhaustOf(const unsigned char* v,ULONGLONG ms) noexcept {
         *slot=Exhaust{};slot->v=v;slot->ctrl=ctrl;
         e=slot;
     }
+    last=e;
     e->seen=ms;
+    const std::uint64_t frame=GameFrame();
+    if(frame && e->frame==frame && e->set.count && e->bones) {
+        const auto* inst=v+kModelInst506;
+        if(Readable(inst,kInstBoneCount+4) && At<const unsigned char*>(inst,kInstBones506)==e->bones &&
+           At<std::int32_t>(inst,kInstBoneCount)==e->boneCount)return e; // only the copied nozzle matrices are used
+    }
     const unsigned char* bones=nullptr;
     int count=0;
     if(!BonesOf(v,&bones,&count))return nullptr;
-    if(bones!=e->bones) {   // a model (again): its nozzles found by their names once
+    if(bones!=e->bones || count!=e->boneCount) {   // a model (again): its nozzles found by their names once
         const exhaust::NozzleSet set=exhaust::FindNozzles(bones,count,[](const wchar_t* name){return name && Readable(name,32);});
-        e->bones=bones;e->set=set;e->seenFrame=0;e->frame=0;
+        e->bones=bones;e->boneCount=count;e->set=set;e->seenFrame=0;e->frame=0;
         if(Cfg().debug)Log("FLAME v=%p %d nozzles (%s)",v,set.count,
                            set.count ? (set.stock ? "the stock model's: nozzles_gen.h" : "its model's bones") : "none in its model");
     }
     if(!e->set.count)return nullptr;
-    const std::uint64_t frame=GameFrame();
     exhaust::Observe(e->track,frame,reinterpret_cast<const float*>(v+kMatrix));
     if(e->frame!=frame)Recompute(*e,count,frame);
     return e;
@@ -314,8 +325,9 @@ void JetFrame(const unsigned char* v,float intensity,bool burner,ULONGLONG ms) n
     for(int i=0;i<e->set.count;++i) {
         Nozzle& z=c->n[i];
         std::memcpy(z.m,e->world[i],sizeof z.m);
-        if(Live(z) && lit && settled && z.burner!=burner)Drop(z);
-        if(!Live(z)) {
+        bool live=Live(z);
+        if(live && lit && settled && z.burner!=burner){Drop(z);live=false;}
+        if(!live) {
             if(!lit)continue;   // nothing to light: none made until it burns
             DropWeak(z.ctrl);
             z.obj=nullptr;z.ctrl=nullptr;

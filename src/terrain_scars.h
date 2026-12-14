@@ -10,12 +10,17 @@
 
 namespace crew::scars {
 struct Vertex { float xyz[3],depth; };
+// One streamed triangle list for moving clods. Normal scar patches retain
+// their immutable index and vertex buffers.
+constexpr float kEarth=20000.f,kSlab=20002.f;
+constexpr unsigned kMovingVertices=32768;
 struct Buffer;
 struct Patch {
     using Index=std::uint32_t;
     std::vector<Vertex> vertices; // world space; vertices shared across adjacent scar triangles
     std::vector<Index> indices;
     std::array<float,3> lo,hi;
+    bool moving=false;
     mutable std::shared_ptr<Buffer> gpu; // accessed only by the render thread
     Patch() {
         lo.fill(std::numeric_limits<float>::max());
@@ -52,3 +57,4 @@ struct Frustum {
 };
 void InView(const float* view,const float* proj,Visible& out);
 } // namespace crew::scars
+namespace crew { void VisibleAntDebris(const scars::Frustum& view,scars::Visible& out); }

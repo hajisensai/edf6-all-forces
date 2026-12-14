@@ -16,7 +16,7 @@ map and the event everywhere. So it is measured here, once, from the installed M
     `_placed_around`); never the underlay bodies, nor buildings and props (a building's footprint digs, as hardness 3,
     once it is down; it falls at different moments on each machine);
   * a sample's ceiling is the lowest other ground guaranteed to stay above it. A diggable piece must start more than
-    MAX_DIG_DEPTH above the sample. A fixed bridge or street cannot sink and keeps its original 1 m separation
+    its available height above the sample. A fixed bridge or street cannot sink and keeps its original 1 m separation
     tolerance. This depends only on installed geometry, including when two local fields are excavated in either order.
 
 The run time (Covered) refuses a covered sample when its ceiling lies under the blast's sphere top (model y: centre +
@@ -35,7 +35,6 @@ import numpy as np
 
 import map_underlay
 
-MAX_DIG_DEPTH = 8.0      # m: kVoxelLayers * kVoxelHeight in src/terrain_destruct_logic.h
 FIXED_COVER_GAP = 1.0    # m: retain the installed map's tolerance for coincident ground meshes
 CHUNK = 1_000_000   # (triangle, sample) pairs per step
 
@@ -235,6 +234,7 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Suppor
     if tf.find_root_variant('hknpPhysicsSceneData') is None:
         return {}                     # a classic hkp (2014 / 2015) collision: no underlay, nothing dug
     fields: dict[str, tuple] = {}
+    travel = {}
     decks = set()
     supporting_fields = {}
     models = {model for model, rec, *_ in records if rec in pieces}
@@ -243,6 +243,8 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Suppor
         got = map_underlay.field_of(b.shape) if model in models and map_underlay.TAG in b.name else None
         if got is not None:
             r = hkheightfield.read(got[0])
+            floor = got[0].value['geometry'].target.value['heightOffset'].f32()
+            travel[model] = float(r.h.max()) - floor
             fields[model] = (got[1], got[2], r.sx, r.sz, *r.h.shape)
             if map_underlay.DECK_TAG in b.name:
                 decks.add(model)
@@ -316,7 +318,7 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Suppor
                         continue
                     tri = shapes.body(k)[0]
                     if len(tri):
-                        minimum_gap = MAX_DIG_DEPTH if m in fields else FIXED_COVER_GAP
+                        minimum_gap = travel.get(m, FIXED_COVER_GAP)
                         for triangles in map_underlay._placed_around(tri, box(k), *xforms[m], r_p, pos_p, glo, ghi,
                                                                      skip, cells_of(k)):
                             yield triangles, minimum_gap

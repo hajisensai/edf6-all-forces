@@ -951,7 +951,9 @@ def settle(h: np.ndarray, touched: np.ndarray, d: float) -> hkheightfield.Field:
     for di in (0, 1):
         for dj in (0, 1):
             keep[di:di + nx, dj:dj + nz] |= touched
-    floor = float(h[keep].min()) - DIG
+    # A graded pit cannot extend past a pinned edge. Reserve vertical
+    # range from this field's shorter span, without allocating more samples.
+    floor = float(h[keep].min()) - max(DIG, 0.70 * d * min(h.shape) / 2)
     h = np.where(keep, h, floor)
     return hkheightfield.Field(h, d, d, floor, float(h.max()) + RAISE)
 

@@ -37,6 +37,41 @@ int main() {
     edf::PtrIndex index;
     std::unordered_map<const void*,int> ref;
     std::mt19937 rng(7);
+    // An owner can recycle slots out of order. Even with repeated
+    // addresses the first matching control must win as in a full scan.
+    {
+        edf::PtrSlots<128> slots;
+        struct Ref {const void* p;unsigned ctrl;};
+        Ref state[128]{};
+        std::mt19937 r(31009);
+        unsigned wrong=0;
+        failAllocations=true;
+        for(unsigned turn=0;turn<200000;++turn) {
+            const unsigned at=r()%128;
+            if(turn%2347==0) {
+                slots.Clear();
+                for(auto& entry:state)entry={};
+            }
+            state[at]={r()%9 ? key(r()%55) : nullptr,r()%4};
+            slots.Bind(at,state[at].p);
+            const auto query=turn%2 ? state[r()%128] : Ref{key(r()%60),r()%4};
+            const auto match=[&](int i){return state[i].p==query.p && state[i].ctrl==query.ctrl;};
+            int first=-1;
+            if(query.p)for(int i=0;i<128;++i)if(match(i)){first=i;break;}
+            if(first!=slots.Find(query.p,match))++wrong;
+        }
+        failAllocations=false;
+        Check(!wrong,"200000 fixed table changes, same first identity as a walk",wrong);
+        slots.Clear();
+        for(int i=127;i>=0;--i)slots.Bind(i,key(1));
+        Check(slots.Find(key(1),[](int i){return i>=37;})==37,"all 128 in one bucket, first wins");
+        slots.Bind(37,nullptr);
+        Check(slots.Find(key(1),[](int i){return i>=37;})==38,"unlinked middle slot");
+        slots.Bind(37,key(1));
+        Check(slots.Find(key(1),[](int i){return i>=37;})==37,"reused lower slot returns to original order");
+        slots.Clear();
+        Check(slots.Find(key(1),[](int){return true;})==-1,"empty after mission reset");
+    }
     int mismatches=0;
     for(int step=0;step<400000;++step) {
         const int i=static_cast<int>(rng()%kKeys);

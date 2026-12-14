@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <emmintrin.h>
 #include <vector>
 
 namespace enemypoints {
@@ -27,9 +28,9 @@ struct Point { const void* object; std::int32_t team; float aim[3]; };
 // f(object, team, aim) for each valid, lockable lock point on the circular list at `head` whose object is alive, is not
 // `self`, and whose team is in the table and, with a `relation` (the side's row of the team table), an enemy of the
 // side (null: any team), its aim finite; in list order. At most `nodes` nodes: the registry's own count (its +0x10), so
-// a list that does not close on its head still ends. Returns the nodes walked.
+// a list that does not close on its head still ends. The returned count includes the node where the visitor sets *stop.
 template<class F> inline std::uint64_t WalkTeams(const unsigned char* head,const std::int32_t* relation,const void* self,F&& f,
-                                                 std::uint64_t nodes=~0ull) noexcept {
+                                                 std::uint64_t nodes=~0ull,const bool* stop=nullptr) noexcept {
     using edf::At;
     std::uint64_t n=0;
     for(auto node=At<const unsigned char*>(head,0);node!=head && n<nodes;node=At<const unsigned char*>(node,0),++n) {
@@ -42,13 +43,14 @@ template<class F> inline std::uint64_t WalkTeams(const unsigned char* head,const
         const float* a=reinterpret_cast<const float*>(target+kTargetAim);
         if(!std::isfinite(a[0]) || !std::isfinite(a[1]) || !std::isfinite(a[2]))continue;
         f(static_cast<const void*>(object),other,a);
+        if(stop && *stop)return n+1;
     }
     return n;
 }
 // The walk of a side (`relation` its row): f(object, aim).
 template<class F> inline std::uint64_t Walk(const unsigned char* head,const std::int32_t* relation,const void* self,F&& f,
-                                            std::uint64_t nodes=~0ull) noexcept {
-    return WalkTeams(head,relation,self,[&](const void* object,std::int32_t,const float* aim) noexcept { f(object,aim); },nodes);
+                                            std::uint64_t nodes=~0ull,const bool* stop=nullptr) noexcept {
+    return WalkTeams(head,relation,self,[&](const void* object,std::int32_t,const float* aim) noexcept { f(object,aim); },nodes,stop);
 }
 
 // The walk with no `self`, copied: what every seat of the side starts from this frame (with no `relation`: every
@@ -82,6 +84,100 @@ inline Pick Nearest(const std::vector<Point>& points,const void* self,const floa
         if(!(d<=reach && d<best.dist))continue;
         if(p.object==self || static_cast<const unsigned char*>(p.object)[edf::kDead] || !usable(p.object))continue;
         best={p.object,d};
+    }
+    return best;
+}
+
+// The position copy is shared by all vehicles on one side. Four points
+// at a time, packed once when the list changes. The cheap pass reads
+// neither the live objects nor the damage/physics state.
+struct alignas(16) Four {
+    float x[4],y[4],z[4];
+    int tag[4];
+    static int Tag(const void* object) noexcept {
+        return static_cast<int>(reinterpret_cast<std::uintptr_t>(object)>>4);
+    }
+    __m128 Distance2(const float* from) const noexcept {
+        const auto dx=_mm_sub_ps(_mm_load_ps(x),_mm_set1_ps(from[0]));
+        const auto dy=_mm_sub_ps(_mm_load_ps(y),_mm_set1_ps(from[1]));
+        const auto dz=_mm_sub_ps(_mm_load_ps(z),_mm_set1_ps(from[2]));
+        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(dx,dx),_mm_mul_ps(dy,dy)),_mm_mul_ps(dz,dz));
+    }
+};
+inline void Pack(const std::vector<Point>& points,std::vector<Four>& blocks) {
+    blocks.resize(points.size()/4);
+    for(std::size_t i=0;i<blocks.size();++i) {
+        auto& b=blocks[i];
+        for(unsigned j=0;j<4;++j) {
+            const auto& p=points[i*4+j];
+            b.x[j]=p.aim[0];b.y[j]=p.aim[1];b.z[j]=p.aim[2];b.tag[j]=Four::Tag(p.object);
+        }
+    }
+}
+
+struct FlightFilter {
+    const float* pos;
+    const float* anchor; // null on a sweep, whose acceptance region differs
+    float rangeSquared;
+    const void* current;
+    const void* focus;
+    const void* const* best;
+    const float* score;
+};
+
+// Only the current and focus objects can beat their raw distance. A
+// tag collision merely lets one more point through the scalar visitor.
+// Eligibility, stateful queries and all ties stay in registry order.
+template<class F> inline void Flight(const std::vector<Point>& points,const std::vector<Four>& blocks,
+                                    const void* self,const FlightFilter& q,F&& visit) noexcept {
+    const auto keep=_mm_set1_epi32(Four::Tag(q.current));
+    const auto focus=_mm_set1_epi32(Four::Tag(q.focus));
+    const auto radius=_mm_set1_ps(q.rangeSquared);
+    std::size_t at=0;
+    auto live=[&](const Point& p) {
+        if(p.object!=self && !static_cast<const unsigned char*>(p.object)[edf::kDead])visit(p.object,p.aim);
+    };
+    for(const auto& b:blocks) {
+        const auto tags=_mm_load_si128(reinterpret_cast<const __m128i*>(b.tag));
+        const auto special=_mm_or_si128(_mm_cmpeq_epi32(tags,keep),_mm_cmpeq_epi32(tags,focus));
+        int mask=15;
+        if(q.anchor)mask=_mm_movemask_ps(_mm_cmpngt_ps(b.Distance2(q.anchor),radius));
+        if(mask && *q.best)mask&=_mm_movemask_ps(_mm_cmpnge_ps(_mm_sqrt_ps(b.Distance2(q.pos)),_mm_set1_ps(*q.score)));
+        mask|=_mm_movemask_ps(_mm_castsi128_ps(special));
+        if(mask&1)live(points[at]);
+        if(mask&2)live(points[at+1]);
+        if(mask&4)live(points[at+2]);
+        if(mask&8)live(points[at+3]);
+        at+=4;
+    }
+    for(;at<points.size();++at)live(points[at]);
+}
+
+// Same xyz addition order, rounded sqrt and strict comparison as
+// npc::Dist. A winner in an earlier lane can lower the bound mid-block.
+template<class Usable> inline Pick NearestPacked(const std::vector<Point>& points,const std::vector<Four>& blocks,
+                                               const void* self,const float* from,float reach,Usable&& usable) noexcept {
+    Pick best{nullptr,1e30f};
+    const auto limit=_mm_set1_ps(reach);
+    auto take=[&](const Point& p,float d) {
+        if(d<=reach && d<best.dist && p.object!=self &&
+           !static_cast<const unsigned char*>(p.object)[edf::kDead] && usable(p.object))best={p.object,d};
+    };
+    std::size_t at=0;
+    for(const auto& b:blocks) {
+        const auto d=_mm_sqrt_ps(b.Distance2(from));
+        const int mask=_mm_movemask_ps(_mm_and_ps(_mm_cmple_ps(d,limit),_mm_cmplt_ps(d,_mm_set1_ps(best.dist))));
+        if(mask) {
+            alignas(16) float v[4];
+            _mm_store_ps(v,d);
+            for(unsigned i=0;i<4;++i)if(mask&(1<<i))take(points[at+i],v[i]);
+        }
+        at+=4;
+    }
+    for(;at<points.size();++at) {
+        const auto& p=points[at];
+        const float x=p.aim[0]-from[0],y=p.aim[1]-from[1],z=p.aim[2]-from[2];
+        take(p,std::sqrt(x*x+y*y+z*z));
     }
     return best;
 }

@@ -706,19 +706,19 @@ bool EnemyRegistry(std::int32_t& team,const unsigned char*& head,const std::int3
     relation=edf::Relations(image,team);
     return relation && edf::LockList(image,head,nodes);
 }
-template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f) noexcept {
+template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,const bool* stop=nullptr) noexcept {
     const unsigned char* head=nullptr;
     const std::int32_t* relation=nullptr;
     std::uint64_t nodes=0;
     const auto& cfg=Cfg();
     return perfprobe::work::MeasureWalk(cfg.debug && cfg.perfProbe,[&]() noexcept {
         if(!EnemyRegistry(team,head,relation,nodes))return false;
-        enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes);
+        enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes,stop);
         return true;
     });
 }
-template<class F> bool ForEachEnemy(const unsigned char* v,F&& f) noexcept {
-    return ForEachEnemyOf(At<std::int32_t>(v,kTeam),v,static_cast<F&&>(f));
+template<class F> bool ForEachEnemy(const unsigned char* v,F&& f,const bool* stop=nullptr) noexcept {
+    return ForEachEnemyOf(At<std::int32_t>(v,kTeam),v,static_cast<F&&>(f),stop);
 }
 
 // ---- The medic heli (tools/make_jets.py MEDIC_HELI_FILE; the user, 2026-10-06: 「增加救护直升机，射的子弹射到队友会回血，
@@ -938,9 +938,21 @@ bool EnemyInLine(const unsigned char* v,const unsigned char* weapon,const float*
     const float blast=At<float>(weapon,kWeaponBlast);
     const float clear=kEnemyClear+(std::isfinite(blast) && blast>0.0f && blast<50.0f ? blast : 0.0f);
     bool close=false;
-    ForEachEnemy(v,[&](const void*,const float* p) noexcept { close=close || NearLine(from,to,p,clear); });
+    ForEachEnemy(v,[&](const void*,const float* p) noexcept { close=NearLine(from,to,p,clear); },&close);
     return close;
 }
+
+// One SenseFrame only. Landing uses horizontal distance to every enemy,
+// even a held target or a point visited after a focus order was satisfied.
+struct LandingCheck {
+    bool checked=false,nearby=false;
+    void Visit(const float* p) noexcept {
+        if(nearby)return;
+        const float d[3]={p[0]-player.pos[0],0,p[2]-player.pos[2]};
+        const float range=Cfg().heliRange;
+        nearby=Dot2(d,d)<range*range;
+    }
+};
 
 // The enemy lock point to engage, among the enemies within `range` of `around` (a guard's post, the
 // player it follows). Without a map command, the current target is chased beyond that range.
@@ -948,32 +960,45 @@ bool EnemyInLine(const unsigned char* v,const unsigned char* weapon,const float*
 // one counting kKeepTarget nearer and one too close below to aim at kTooClose farther. Returns false
 // with none.
 constexpr float kStruckCost=4000.0f;
-bool PickTarget(Heli& h,const unsigned char* v,const float* around,const float* from,float range,float* aim) noexcept {
+bool PickTarget(Heli& h,const unsigned char* v,const float* around,const float* from,float range,float* aim,LandingCheck* landing) noexcept {
     const bool circler=h.type->attack==Attack::gunship;
     const float minHoriz=MinAimHoriz();
     const ULONGLONG now=GameMs();
     const float speed=std::sqrt(Dot2(h.vel,h.vel));
     float best=0.0f,bestAim[3]{};const void* bestObject=nullptr;
     bool focusSeen=false;
-    ForEachTarget(h.medic,v,[&](const void* object,const float* a,float extra,auto&& held) noexcept {
+    // The other pilots' assignments cannot change during this one
+    // visitor. Preserve duplicates and order for the additive score.
+    ObjRef claimed[_countof(helis)];
+    unsigned claims=0;
+    for(const auto& o:helis)if(&o!=&h && o.ref && now-o.seen<2000 && o.target)claimed[claims++]=o.target;
+    const bool turning=!circler && speed>3.0f;
+    const float heading=turning ? std::atan2(h.vel[0],h.vel[2]) : 0.0f;
+    const bool walked=ForEachTarget(h.medic,v,[&](const void* object,const float* a,float extra,auto&& held) noexcept {
+        if(landing)landing->Visit(a);
         if(focusSeen)return;
         // The map's focus order (Heli::focus): this one, past its post's range and before any other (a held one dropped).
         if(h.focus.Is(object)){if(held())return;focusSeen=true;bestObject=object;std::memcpy(bestAim,a,12);return;}
         const float d[3]={a[0]-around[0],a[1]-around[1],a[2]-around[2]};
         const bool current=h.target.Is(object);
         if((!current || h.cmd.order!=Order::none) && d[0]*d[0]+d[1]*d[1]+d[2]*d[2]>range*range)return;
-        if(held())return;
         const float f[3]={a[0]-from[0],a[1]-from[1],a[2]-from[2]};
         float score=std::sqrt(f[0]*f[0]+f[1]*f[1]+f[2]*f[2])+extra;
         if(current)score-=circler ? kCircleKeep : kKeepTarget;
+        // All remaining terms are non-negative. Only a candidate
+        // which can still win needs turn, pass and sharing checks.
+        if(bestObject && score>=best)return;
         if(now<h.passedUntil && h.passed.Is(object))score+=kPassed;
         for(int i=0;i<h.struckCount;++i)if(h.struck[i].Is(object))score+=kStruckCost;   // a sortie's missile went at it
-        if(!circler && speed>3.0f && Dot2(f,f)>1.0f)
-            score+=kTurnCost*std::fabs(Wrap(std::atan2(f[0],f[2])-std::atan2(h.vel[0],h.vel[2])));
-        for(const auto& o:helis)if(&o!=&h && o.ref && now-o.seen<2000 && o.target.Is(object))score+=kShareTarget;
+        if(turning && Dot2(f,f)>1.0f)
+            score+=kTurnCost*std::fabs(Wrap(std::atan2(f[0],f[2])-heading));
+        for(unsigned i=0;i<claims;++i)if(claimed[i].Is(object))score+=kShareTarget;
         if(std::sqrt(Dot2(f,f))<minHoriz)score+=kTooClose;
-        if(!bestObject || score<best){best=score;bestObject=object;std::memcpy(bestAim,a,12);}
+        if(bestObject && score>=best)return;
+        if(held())return;
+        best=score;bestObject=object;std::memcpy(bestAim,a,12);
     });
+    if(landing)landing->checked=walked;
     if(h.focus && !focusSeen) {
         Log("HELI v=%p focus target %p no longer among its targets: back to its order",v,h.focus.obj);
         h.focus={};
@@ -1609,11 +1634,18 @@ void DoorGun(Door& g,const ObjRef& share,bool refill,unsigned char* v,int i,bool
             const float d[3]={p[0]-gp[0],p[1]-gp[1],p[2]-gp[2]};
             const float dist=std::sqrt(Dot3(d,d));
             float err[2],axis[2];
-            if(dist>range || dist<kDoorMin || !Reach(v,a,gp,p,err,axis) || held())return;
+            if(dist>range || dist<kDoorMin)return;
+            const bool keep=g.target.Is(object),same=share.Is(object);
+            float lower=dist+extra;
+            if(keep)lower-=kDoorKeep;
+            if(same)lower-=kDoorShare;
+            if((best && lower>=bestScore) || !Reach(v,a,gp,p,err,axis))return;
             float score=dist+extra+(std::fabs(err[0])+std::fabs(err[1]))*kDoorSlew;
-            if(g.target.Is(object))score-=kDoorKeep;
-            if(share.Is(object))score-=kDoorShare;
-            if(!best || score<bestScore){best=object;bestScore=score;std::memcpy(bestAt,p,12);}
+            if(keep)score-=kDoorKeep;
+            if(same)score-=kDoorShare;
+            if(best && score>=bestScore)return;
+            if(held())return;
+            best=object;bestScore=score;std::memcpy(bestAt,p,12);
         });
     float in[2]={0,0},err[2]={0,0},axis[2]={a.angle[0],a.angle[1]},lead[3]{},dist=0.0f;
     bool fire=false;
@@ -2067,7 +2099,9 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     h.medic=medic;
     const bool moving=!h.focus && CommandMoving(h,pos,anchor);   // a focus order: at it first
     s.arms=Arms(h,v,ms);   // before the pick: an unarmed heli (Unarmed) takes on nothing
-    s.engage=!moving && !Ferrying(h) && !s.rescuing && !Leaving(h) && !Unarmed(h,s.arms) && PickTarget(h,v,anchor,pos,pick,s.aim);
+    LandingCheck landing;
+    s.engage=!moving && !Ferrying(h) && !s.rescuing && !Leaving(h) && !Unarmed(h,s.arms) &&
+             PickTarget(h,v,anchor,pos,pick,s.aim,s.follow && !medic ? &landing : nullptr);
     if(s.engage) {
         TrackVelocity(h.tgtPrev,h.tgtVel,s.aim,dt,40.0f,!Same(h.tracked,h.target));
         h.tracked=h.target;
@@ -2106,11 +2140,9 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     // for heliLandMs, not "no target picked this frame": the pick range is narrower while following,
     // and between two kills there is none, which used to set it down mid-fight.
     const ULONGLONG game=GameMs();
-    if(!s.follow)h.enemyAt=game;
-    else ForEachEnemy(v,[&](const void*,const float* p) noexcept {
-        const float d[3]={p[0]-player.pos[0],0,p[2]-player.pos[2]};
-        if(Dot2(d,d)<Cfg().heliRange*Cfg().heliRange)h.enemyAt=game;
-    });
+    if(s.follow && !landing.checked)
+        ForEachEnemy(v,[&](const void*,const float* p) noexcept {landing.Visit(p);},&landing.nearby);
+    if(!s.follow || landing.nearby)h.enemyAt=game;
     const bool quiet=game-h.enemyAt>Cfg().heliLandMs;
     s.land=s.follow && !s.engage && quiet && Cfg().heliLandMs && (game-stillAt>Cfg().heliLandMs || (s.grounded && byPlayer));
     if(Ferrying(h))s.land=FerryLands(h) && Dist2(pos,h.ferryAt)<kFerryLandNear;   // a ferry lands on its point, nowhere else
@@ -2541,8 +2573,11 @@ bool SortieFly(Heli& h,const Sense& s,Want& w) noexcept {
 }
 
 void Fly(Heli& h,unsigned char* v,bool playerAboard) noexcept {
+    using perfprobe::work::Air;
+    perfprobe::work::AirClock timer;
     Sense s{};
     if(!SenseFrame(h,v,playerAboard,s))return;
+    timer.Mark(Air::HeliSense);
     Advance(h,s);
     Mode mode=SelectMode(h,s);
     Want w=FlyMode(h,s,mode);
@@ -2553,6 +2588,7 @@ void Fly(Heli& h,unsigned char* v,bool playerAboard) noexcept {
     const Control c=Steer(h,s,mode,w);
     MirrorStick(v,c);
     const Shot shot=Fire(h,s,mode);
+    timer.Mark(Air::HeliRest);
     FlyLog(h,s,mode,w,c,shot);
 }
 }  // namespace
@@ -2956,9 +2992,11 @@ void __fastcall HeliPhysicsHook(unsigned char* v) {
             float collScale=1.0f;
             const bool hasColl=PlayerCollectiveScale(v,&collScale);
             own=burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)};
-            if((mass>1.0f || hasColl) && std::isfinite(mass+own.lift+own.blend+collScale)) {
+            const bool webbed=HelicopterWebbed(v);
+            if((mass>1.0f || hasColl || webbed) && std::isfinite(mass+own.lift+own.blend+collScale)) {
                 burden::HeliFlight use=mass>1.0f ? burden::Weighed(own,mass) : own;
                 if(hasColl)use.lift*=collScale;
+                if(webbed){use.lift*=.64f;use.blend*=.5f;}
                 Put<float>(v,kLiftPerRotor,use.lift);Put<float>(v,kBlend,use.blend);
                 weighed=true;
                 if(mass>1.0f && weighedSaid.fetch_add(1)<kWeighedSaid)
@@ -3573,7 +3611,7 @@ bool HeliCommand(const void* vehicle,const Command& c,const ObjRef& focus) noexc
         if(c.order==Order::focus) {
             if(!focus || h->medic)return false;
             bool seen=false;
-            ForEachEnemy(static_cast<const unsigned char*>(vehicle),[&](const void* object,const float*) noexcept { seen=seen || focus.Is(object); });
+            ForEachEnemy(static_cast<const unsigned char*>(vehicle),[&](const void* object,const float*) noexcept { seen=focus.Is(object); },&seen);
             if(!seen)return false;
             h->focus=focus;h->target=ObjRef{};h->tracked=ObjRef{};h->circleUntil=0;h->extend=false;
             Log("HELI v=%p map command: focus %p",vehicle,focus.obj);
@@ -4328,7 +4366,7 @@ bool VisitEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx) noe
 // Keyed by the native scene step (SceneStepNow), not GameFrame: that one moves on only after the first vehicle's input,
 // where the gunners run. With the step unreadable: the live walk.
 namespace {
-struct StepPoints { SceneStep step; bool taken,ok; std::vector<enemypoints::Point> points; };
+struct StepPoints { SceneStep step; bool taken,ok; std::vector<enemypoints::Point> points; std::vector<enemypoints::Four> blocks; };
 StepPoints stepPoints[kMaxTeam];
 // The side's copy for this step, or null: the step unreadable or the team out of the table (the live walk then).
 StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
@@ -4344,6 +4382,7 @@ StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
         s.ok=EnemyRegistry(team,head,relation,nodes);
         if(s.ok)enemypoints::Collect(head,relation,s.points,nodes);
         else s.points.clear();
+        enemypoints::Pack(s.points,s.blocks);
         s.step=step;s.taken=true;
         // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
         for(const enemypoints::Point& p:s.points)WatchTarget(p.object);
@@ -4351,6 +4390,13 @@ StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
     return &s;
 }
 }  // namespace
+bool VisitFlightEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx,const enemypoints::FlightFilter& filter) noexcept {
+    const auto* s=PointsThisStep(vehicle);
+    if(!s)return VisitEnemies(vehicle,visit,ctx);
+    if(!s->ok)return false;
+    enemypoints::Flight(s->points,s->blocks,vehicle,filter,[&](const void* obj,const float* aim){visit(ctx,obj,aim);});
+    return true;
+}
 bool NearestEnemyThisStep(const unsigned char* vehicle,const float* from,float reach,EnemyUsable usable,void* ctx,
                           const void*& best,float& bestDist) noexcept {
     best=nullptr;bestDist=1e30f;
@@ -4364,7 +4410,7 @@ bool NearestEnemyThisStep(const unsigned char* vehicle,const float* from,float r
         });
     }
     if(!s->ok)return false;
-    const enemypoints::Pick p=enemypoints::Nearest(s->points,vehicle,from,reach,dist,ok);
+    const enemypoints::Pick p=enemypoints::NearestPacked(s->points,s->blocks,vehicle,from,reach,ok);
     best=p.object;bestDist=p.dist;
     return true;
 }
@@ -4459,6 +4505,7 @@ bool CheckHeliProfile() noexcept {
 // A new mission (mission.cpp MissionStart): the last mission's helis are gone, the player's track with them (a
 // new map), and the rescue (its heli was the last mission's).
 void ResetHelis() noexcept {
+    ClearHelicopterWebs();
     for(auto& h:helis)h=Heli{};
     for(auto& a:assists)a=Assist{};
     for(auto& p:pilots)p=Pilot{};

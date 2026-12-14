@@ -55,6 +55,11 @@ constexpr unsigned kWindowOpen=0x11993CE;    // System::update 里 slot5 循环�
 constexpr unsigned kWindowClose=0x119945B;   // 循环后的 call 0xDB04B0
 constexpr unsigned kRegisterInsect=0x4A985C; // InsectBase：call 0x6ED800（rcx = rdi+0xB10）
 constexpr unsigned kRegisterHuman=0x57584E;  // HumanBase：call 0x6ED800（rcx = rsi+0xD90）
+// MovingFortress_Battery::slot5 and its attached models. Both follow
+// PhysicsToBones -> skeleton propagation -> BonesToProxies.
+constexpr unsigned kRegisterBattery=0x4D1E4E,kRegisterAttachment=0x4D4DD5;
+constexpr unsigned char kCallBattery[]{0xE8,0xAD,0xB9,0x21,0x00};
+constexpr unsigned char kCallAttachment[]{0xE8,0x26,0x8A,0x21,0x00};
 constexpr unsigned char kCallLock[]{0xE8,0xDD,0x31,0xC1,0xFF};
 constexpr unsigned char kCallUnlock[]{0xE8,0x50,0x70,0xC1,0xFF};
 constexpr unsigned char kCallInsect[]{0xE8,0x9F,0x3F,0x24,0x00};
@@ -150,6 +155,122 @@ constexpr std::size_t kMaxParts=1024,kMaxNodes=1024;
 
 template<class T> inline T At(const void* p,std::size_t off) noexcept {T v;std::memcpy(&v,static_cast<const unsigned char*>(p)+off,sizeof(T));return v;}
 
+// System::Update's native scene task pool is distinct from the proxy
+// workers below. Job arrays, worker TLS and callbacks stay game-owned.
+namespace scenejobs {
+constexpr unsigned kDispatch=0x65E90,kJoin=0x65F10,kLoop=0x118FC00,kWorkerVtable=0x1C2C270;
+constexpr CodeRange kProtocol[]{
+    {0x65E90,0x65F0C,0xC0FA4A10D70F7F33ull},
+    {0x65F10,0x65F71,0xF48F2FCCB9A19A9Aull},
+    {0x662E0,0x66366,0xE35630FBE74C1783ull},
+    {0x65F80,0x66044,0x92BEE05485EFE930ull},
+    {0x118FC00,0x118FC3E,0x840E3A12E7492CCCull},
+};
+// Each sequence prepares the arguments, calls Dispatch, reloads
+// the same pool and immediately calls Join. No intervening work.
+constexpr CodeRange kPairs[]{
+    {0x1199162,0x1199182,0x22EFB6728461A22Aull},
+    {0x119928B,0x11992AB,0x359F2F854B8BC441ull},
+    {0x1199487,0x11994A7,0x5949F2430097B1BFull},
+    {0x1199621,0x1199641,0x995FFFAA404F06AFull},
+    {0x11996C1,0x11996E1,0xF0CA6D5983217470ull},
+    {0x11970BB,0x11970DB,0x1753FE366C3CD6D6ull},
+    {0x1193DB1,0x1193DDA,0x2B1B8AE969C76CF8ull},
+};
+using Loop=void(*)(void*,int,int);
+using Dispatch=void(*)(unsigned char*,Loop,void*,int);
+using Join=void(*)(unsigned char*);
+// The stock worker claims one index per locked increment. Give that
+// index a short consecutive range; the native loop already accepts
+// (first,count). No record is copied, reordered within a range, or
+// retained after the paired join.
+inline int GroupWidth(int jobs,unsigned threads) noexcept {
+    return jobs>=static_cast<int>(threads)*16 ? 16 : 1;
+}
+// Only the 15-worker pool was swept in the live benchmark. Small
+// batches never need more workers than records. Keep full concurrency
+// outside the measured density range and on other pool sizes.
+inline unsigned WorkersFor(int jobs,unsigned total) noexcept {
+    if(static_cast<unsigned>(jobs)<total)return static_cast<unsigned>(jobs);
+    if(total==15 && jobs>=240 && jobs<=4096)return jobs<1536 ? 8 : 12;
+    return total;
+}
+struct Ranges {
+    Loop loop;
+    void* records;
+    int count,width;
+    int Groups() const noexcept {return (count-1)/width+1;}
+    static void Run(void* data,int index,int groups) noexcept {
+        const auto& r=*static_cast<const Ranges*>(data);
+        const int first=index*r.width;
+        const int n=groups*r.width;
+        r.loop(r.records,first,(n<r.count-first) ? n : r.count-first);
+    }
+};
+struct Batch {
+    HANDLE done[MAXIMUM_WAIT_OBJECTS];
+    HANDLE start[MAXIMUM_WAIT_OBJECTS];
+    unsigned total,wake;
+    bool Prepare(unsigned char* pool,const void* vtable,int jobs) noexcept {
+        const auto n=At<std::uint64_t>(pool,0x18);
+        const auto* entries=At<const unsigned char*>(pool,8);
+        if(jobs<=0 || !entries || n<2 || n>MAXIMUM_WAIT_OBJECTS ||
+           At<void*>(pool,0x20) || At<int>(pool,0x28) || At<Loop>(pool,0x30))return false;
+        total=static_cast<unsigned>(n);
+        wake=static_cast<unsigned>(jobs)<total ? static_cast<unsigned>(jobs) : total;
+        for(unsigned i=0;i<total;++i) {
+            const auto* w=At<const unsigned char*>(entries,16*i+8);
+            if(!w || At<const void*>(w,0)!=vtable || At<void*>(w,0x18)!=pool+0x20 || w[0x38]!=1)return false;
+            start[i]=At<HANDLE>(w,0x28);
+            done[i]=At<HANDLE>(w,0x30);
+            if(!start[i] || !done[i])return false;
+        }
+        return true;
+    }
+    bool Begin(unsigned char* pool,Loop fn,void* records,int jobs) const noexcept {
+        // +30 is manual-reset. Confirm that even newly-created workers
+        // have finished startup before leaving any of them asleep.
+        if(WaitForMultipleObjects(total,done,TRUE,0)!=WAIT_OBJECT_0)return false;
+        for(unsigned i=0;i<wake;++i) {
+            if(ResetEvent(done[i]))continue;
+            for(unsigned j=0;j<i;++j)SetEvent(done[j]);
+            return false;
+        }
+        // Workers claim individual indices with lock xadd on +2C. Even
+        // the first worker to start can drain the entire batch.
+        std::memcpy(pool+0x30,&fn,8);
+        std::memcpy(pool+0x20,&records,8);
+        std::memcpy(pool+0x28,&jobs,4);
+        std::memset(pool+0x2C,0,4);
+        unsigned running=0;
+        for(unsigned i=0;i<wake;++i) {
+            if(SetEvent(start[i]))++running;
+            else SetEvent(done[i]);
+        }
+        // Once any worker can claim indices, never dispatch them again.
+        // A smaller pool drains the same queue.
+        if(running)return true;
+        Clear(pool);
+        return false;
+    }
+    static void Clear(unsigned char* pool) noexcept {
+        std::memset(pool+0x20,0,12);
+        std::memset(pool+0x30,0,8);
+    }
+    void Finish(unsigned char* pool,Join stock) const noexcept {
+        // +30 on each worker is a manual-reset event. Waiting for the
+        // full set also covers a worker just entering its first wait.
+        // Retain the original teardown and cursor semantics. Never
+        // resubmit work on a failed wait.
+        if(WaitForMultipleObjects(total,done,TRUE,INFINITE)!=WAIT_OBJECT_0) {
+            stock(pool);
+            return;
+        }
+        Clear(pool);
+    }
+};
+}  // namespace scenejobs
+
 // 原版的合成：row_i = ((b[4i]·R0 + b[4i+1]·R1) + b[4i+2]·R2) + b[4i+3]·R3，R = 骨骼 +0xB0..+0xEF。
 // 原版先算 b[4i+1]·R1 再加 b[4i]·R0，加法可交换，逐位相同。
 inline void Compose(const float* bind,const unsigned char* bone,__m128* m) noexcept {
@@ -221,7 +342,7 @@ using SetPose=void(*)(void*,unsigned,const void*,const double*,int);
 
 // ---- 结果 ----
 struct alignas(16) Action { float m[16]; void* target; void* part; unsigned mode; };   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
-struct alignas(16) NodeOut { float box[8]; void* node; };                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
+struct alignas(16) NodeOut { float box[8]; double position[4]; void* node; };                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
 struct alignas(16) Result {
     float aabb[8];        // 并集（已按 0x650E0 换成默认值）
     Action* actions;
@@ -294,6 +415,12 @@ inline unsigned Compute(const Stock& s,unsigned char* c,Result& r,Arena& arena) 
         for(unsigned j=r.actionCount;j-->0;)if(r.actions[j].mode==1 && r.actions[j].target==n){matrix=r.actions[j].m;break;}
         NodeOut& o=r.nodes[r.nodeCount++];
         o.node=n;
+        // Use exactly the matrix the last mode-1 writer will publish,
+        // including the existing node matrix for nodes without a writer.
+        const auto* const row=static_cast<const unsigned char*>(matrix)+(kNodePos-kNodeMatrix);
+        const __m128 t=_mm_loadu_ps(reinterpret_cast<const float*>(row));
+        _mm_store_pd(o.position,_mm_cvtps_pd(t));
+        _mm_store_pd(o.position+2,_mm_cvtps_pd(_mm_movehl_ps(t,t)));
         s.transformAabb(o.box,n+kNodeLocal,matrix);
         Accumulate(r.aabb,r.aabb+4,o.box);
     }
@@ -317,6 +444,7 @@ inline bool SameResult(const Result& a,const Result& b,const char** what) noexce
     for(unsigned i=0;i<a.nodeCount;++i) {
         if(a.nodes[i].node!=b.nodes[i].node)return fail("node order");
         if(std::memcmp(a.nodes[i].box,b.nodes[i].box,sizeof(a.nodes[i].box)))return fail("node box");
+        if(std::memcmp(a.nodes[i].position,b.nodes[i].position,sizeof(a.nodes[i].position)))return fail("node position");
     }
     if(a.compound && std::memcmp(a.aabb,b.aabb,sizeof(a.aabb)))return fail("union");
     return true;
@@ -355,11 +483,7 @@ inline void Commit(const Stock& s,unsigned char* c,const Result& r) noexcept {
                 std::memcpy(n+kNodeBox,r.nodes[i].box,sizeof(r.nodes[i].box));
                 void* const body=At<void*>(n,kNodeBody);
                 auto* const world=Holder(body)+0x18;
-                alignas(16) double pos[4];
-                const __m128 t=_mm_loadu_ps(reinterpret_cast<const float*>(n+kNodePos));
-                _mm_store_pd(pos,_mm_cvtps_pd(t));
-                _mm_store_pd(pos+2,_mm_cvtps_pd(_mm_movehl_ps(t,t)));
-                At<SetPose>(At<void*>(world,0),0x88)(world,At<unsigned>(body,kBodyId),n+kNodeMatrix,pos,1);
+                At<SetPose>(At<void*>(world,0),0x88)(world,At<unsigned>(body,kBodyId),n+kNodeMatrix,r.nodes[i].position,1);
             }
             void* const worldBody=At<void*>(k,kKWorldBody);
             if(r.any) {
@@ -400,11 +524,13 @@ struct PendingSet {
 // ---- 引擎 ----
 struct Stats {
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
+    unsigned batteries=0,attachments=0,preparedNodes=0;
     unsigned flushes[static_cast<unsigned>(Reason::kCount)]{};
     long long commitTicks=0,waitTicks=0;
     std::atomic<long long> computeTicks{0};
     void Reset() noexcept {
         registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
+        batteries=attachments=preparedNodes=0;
         for(auto& f:flushes)f=0;
         commitTicks=waitTicks=0;computeTicks.store(0,std::memory_order_relaxed);
     }
@@ -423,11 +549,10 @@ struct Engine {
     std::atomic<std::uint64_t> queue{0};
     alignas(64) volatile std::uint32_t pending=0;   // 已登记未提交的任务数（cave 的快速路径读）
     std::atomic<bool> active{false},stop{false};
-    HANDLE wake=nullptr;
     // 窗口内没活的工作线程：自旋 kSpin 次后睡在 nap 上（不空转抢核：实机 stress:100 里 8 个线程空转各吃 26% 核，
     // 把 ai::World / Havok / 游戏线程的超线程兄弟拖慢，2026-11-27）。sleepers 是睡着且还没人叫的个数；叫醒方
-    // CAS 减一后 ReleaseSemaphore，线程醒来不再减。登记时积压到 kWakeBatch 才叫一个；Flush 和关窗叫醒全部。
-    static constexpr unsigned kSpin=512,kWakeBatch=16;
+    // CAS 减一后 ReleaseSemaphore，线程醒来不再减。跨窗口沿用同一个等待队列，按未认领任务量唤醒。
+    static constexpr unsigned kSpin=256,kWakeBatch=8;
     HANDLE nap=nullptr;
     alignas(64) std::atomic<int> sleepers{0};
     HANDLE threads[kMaxThreads]{};
@@ -435,6 +560,7 @@ struct Engine {
     DWORD gameThread=0;
     bool open=false,inFlush=false,disabled=false;   // disabled：出过一次异常，此后全交原版
     unsigned shadowEvery=0,shadowTick=0;
+    bool measure=false;   // frozen at Open until every published task has finished
     // 回调（可空）：工作线程异常（在 __except 过滤器里调，写 minidump）；影子比对不一致。
     void(*onFault)(EXCEPTION_POINTERS*,void* container)=nullptr;
     void(*onMismatch)(void* container,const char* what,const char* when)=nullptr;
@@ -453,9 +579,8 @@ struct Engine {
         arena.base=mem+taskBytes;arena.size=kArenaBytes;
         shadowArena.base=arena.base+kArenaBytes;shadowArena.size=kShadowArenaBytes;
         pendingSet=new(shadowArena.base+kShadowArenaBytes) PendingSet();
-        wake=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         nap=CreateSemaphoreW(nullptr,0,kMaxThreads,nullptr);
-        if(!wake || !nap)return false;
+        if(!nap)return false;
         if(workers>kMaxThreads)workers=kMaxThreads;
         for(unsigned i=0;i<workers;++i) {
             threads[threadCount]=CreateThread(nullptr,256*1024,&Worker,this,0,nullptr);
@@ -465,10 +590,10 @@ struct Engine {
     }
     void Shutdown() noexcept {   // 只给测试用：游戏里线程随进程走
         stop.store(true);
-        if(wake)SetEvent(wake);
         WakeAll();
         for(unsigned i=0;i<threadCount;++i){WaitForSingleObject(threads[i],INFINITE);CloseHandle(threads[i]);}
         threadCount=0;
+        if(nap){CloseHandle(nap);nap=nullptr;}
     }
 
     // 跑一个已认领的任务（工作线程或游戏线程）。
@@ -476,12 +601,14 @@ struct Engine {
         Task& t=tasks[index];
         const unsigned saved=_mm_getcsr();
         _mm_setcsr(t.mxcsr);
-        LARGE_INTEGER a,b;
-        QueryPerformanceCounter(&a);
-        t.r.status=Guarded(t.c,t.r,arena);
-        QueryPerformanceCounter(&b);
+        if(measure) {
+            LARGE_INTEGER a,b;
+            QueryPerformanceCounter(&a);
+            t.r.status=Guarded(t.c,t.r,arena);
+            QueryPerformanceCounter(&b);
+            stats.computeTicks.fetch_add(b.QuadPart-a.QuadPart,std::memory_order_relaxed);
+        } else t.r.status=Guarded(t.c,t.r,arena);
         _mm_setcsr(saved);
-        stats.computeTicks.fetch_add(b.QuadPart-a.QuadPart,std::memory_order_relaxed);
         t.done.store(1,std::memory_order_release);
     }
     unsigned Guarded(unsigned char* c,Result& r,Arena& a) noexcept {
@@ -506,22 +633,29 @@ struct Engine {
         const std::uint64_t q=queue.load(std::memory_order_seq_cst);
         return Claimed(q)<Published(q);
     }
-    // 叫醒一个睡着的工作线程（有的话）。
-    void WakeOne() noexcept {
+    // Count both claimants and signalled-but-not-yet-running workers.
+    // An idle thread registering after this check will see Backlog in Nap.
+    void WakeFor(unsigned backlog) noexcept {
+        if(!backlog || !threadCount)return;
+        const unsigned wanted=1+(backlog-1)/kWakeBatch;
+        const int keep=static_cast<int>(wanted>=threadCount ? 0u : threadCount-wanted);
         int s=sleepers.load(std::memory_order_seq_cst);
-        while(s>0) {
-            if(sleepers.compare_exchange_weak(s,s-1,std::memory_order_seq_cst)){ReleaseSemaphore(nap,1,nullptr);return;}
+        while(s>keep) {
+            if(sleepers.compare_exchange_weak(s,keep,std::memory_order_seq_cst)) {
+                ReleaseSemaphore(nap,s-keep,nullptr);
+                return;
+            }
         }
     }
     void WakeAll() noexcept {
         const int s=sleepers.exchange(0,std::memory_order_seq_cst);
         if(s>0 && nap)ReleaseSemaphore(nap,s,nullptr);
     }
-    // 睡在 nap 上，直到被叫醒；登记成睡眠者之后再看一次积压 / 关窗 / 停止，有就撤回（撤回不成说明已有人
+    // 睡在 nap 上，直到被叫醒；登记成睡眠者之后再看一次积压 / 停止，有就撤回（撤回不成说明已有人
     // 替它减过一，吃掉那次 Release）。
     void Nap() noexcept {
         sleepers.fetch_add(1,std::memory_order_seq_cst);
-        if(Backlog() || !active.load(std::memory_order_seq_cst) || stop.load(std::memory_order_seq_cst)) {
+        if(Backlog() || stop.load(std::memory_order_seq_cst)) {
             int s=sleepers.load(std::memory_order_seq_cst);
             while(s>0 && !sleepers.compare_exchange_weak(s,s-1,std::memory_order_seq_cst)) {}
             if(s>0)return;
@@ -534,13 +668,9 @@ struct Engine {
         while(!e->stop.load(std::memory_order_relaxed)) {
             unsigned index;
             if(e->TryClaim(index)){e->Run(index);idle=0;continue;}
-            if(e->active.load(std::memory_order_acquire)) {
-                if(++idle<kSpin){_mm_pause();continue;}
-                idle=0;
-                e->Nap();
-                continue;
-            }
-            WaitForSingleObject(e->wake,INFINITE);
+            if(e->active.load(std::memory_order_acquire) && ++idle<kSpin){_mm_pause();continue;}
+            idle=0;
+            e->Nap();
         }
         return 0;
     }
@@ -550,8 +680,7 @@ struct Engine {
     void Close() noexcept {
         Flush(Reason::kWindowEnd);
         open=false;
-        if(active.exchange(false,std::memory_order_acq_rel))ResetEvent(wake);
-        WakeAll();   // 睡在 nap 上的回到 wake 事件上等下一个窗口
+        active.store(false,std::memory_order_release);
     }
     bool OnGameThread() const noexcept {return GetCurrentThreadId()==gameThread;}
     bool IsPending(const void* c) const noexcept {return pending && pendingSet->Contains(c);}
@@ -572,34 +701,39 @@ struct Engine {
         pending=index+1;
         ++stats.registered;
         const std::uint64_t q=queue.fetch_add(std::uint64_t{1}<<24,std::memory_order_seq_cst)+(std::uint64_t{1}<<24);
-        if(!active.load(std::memory_order_relaxed)){active.store(true,std::memory_order_seq_cst);SetEvent(wake);}
-        else if(Published(q)-Claimed(q)>=kWakeBatch)WakeOne();
+        if(!active.load(std::memory_order_relaxed))active.store(true,std::memory_order_release);
+        WakeFor(Published(q)-Claimed(q));
     }
 
     void Flush(Reason why) noexcept {
         if(!pending || inFlush)return;
         inFlush=true;
         ++stats.flushes[static_cast<unsigned>(why)];
-        LARGE_INTEGER t0,t1,t2;
+        LARGE_INTEGER t0{},t1,t2;
         long long wait=0,commit=0;
         const unsigned n=pending;
-        if(Backlog())WakeAll();   // 没人领的这批：叫上睡着的一起做
+        // The caller helps drain the queue below. Registration has
+        // already woken the workers needed by this batch.
         for(unsigned i=0;i<n;++i) {
             Task& t=tasks[i];
             if(!t.done.load(std::memory_order_acquire)) {
-                QueryPerformanceCounter(&t0);
+                if(measure)QueryPerformanceCounter(&t0);
                 while(!t.done.load(std::memory_order_acquire)) {
                     unsigned index;
                     if(TryClaim(index)){Run(index);++stats.ranByGame;}
                     else _mm_pause();
                 }
-                QueryPerformanceCounter(&t1);
-                wait+=t1.QuadPart-t0.QuadPart;
+                if(measure) {
+                    QueryPerformanceCounter(&t1);
+                    wait+=t1.QuadPart-t0.QuadPart;
+                }
             }
-            QueryPerformanceCounter(&t1);
-            CommitTask(t);
-            QueryPerformanceCounter(&t2);
-            commit+=t2.QuadPart-t1.QuadPart;
+            if(measure) {
+                QueryPerformanceCounter(&t1);
+                CommitTask(t);
+                QueryPerformanceCounter(&t2);
+                commit+=t2.QuadPart-t1.QuadPart;
+            } else CommitTask(t);
         }
         stats.waitTicks+=wait;stats.commitTicks+=commit;
         // 全部认领且完成：换代清零。
@@ -619,6 +753,7 @@ struct Engine {
             return;
         }
         if(t.shadow)CheckShadow(t);
+        stats.preparedNodes+=t.r.nodeCount;
         Commit(stock,t.c,t.r);
         ++stats.committed;
     }

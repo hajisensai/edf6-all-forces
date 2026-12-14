@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import struct
 
+import formations as order
 import rmpa_legacy
 
 FOLDER = 'EDF6TR_COMBINED_ARMS'
@@ -104,6 +105,7 @@ SPAWN_POINTS: dict[str, tuple[tuple[float, float, float], tuple[float, float, fl
     'farp_heli_3': ((230.0, 6.0, -390.0), (230.0, 6.0, 0.0)),
 
     # Friendly NPC infantry squads
+    'patrol_tank': ((-40., 6., -340.), (-40., 6., 100.)),
     'gnd_squad_1': ((-100.0, 5.0, -340.0), (-100.0, 5.0, 100.0)),
     'gnd_squad_2': ((0.0, 5.0, -340.0), (0.0, 5.0, 100.0)),
     'gnd_squad_3': ((80.0, 5.0, -340.0), (80.0, 5.0, 100.0)),
@@ -159,8 +161,12 @@ FRIENDLY_VEHICLES = (
     ('farp_heli_3', 'app:/object/edf6tr_vehicle410_heli_mission.sgo', False),
 )
 
-SOLDIER_LEADER = 'app:/object/AiArmySoldier_S_AF_Leader.sgo'
-SOLDIER_FOLLOWER = 'app:/object/AiArmySoldier_S_Follower1.sgo'
+PATROL, = order.formation('巡逻队')
+
+
+def asset(name):
+    return f'app:/object/{name}.sgo'
+
 
 ENEMY_ANT = 'app:/object/e650_giantant01.sgo'
 ENEMY_RED_ANT = 'app:/object/e650_giantant02b.sgo'
@@ -248,10 +254,20 @@ def mission_script() -> bytes:
     """EDF6 AngelScript for the 4-wave combined-arms plain battle."""
     vehicles, jets = _airfield()
     enemy_pair = '\n'.join(f'    CreateFriend("w1_jet_{i}", "{ENEMY_JET}", 1.0, false);' for i in (1, 2)) if jets else ''
+    weights = (
+        ((ENEMY_ANT, 12), (ENEMY_SPIDER, 8), (ENEMY_FROG, 5), (ENEMY_ANT, 12), (ENEMY_BEE, 8), (ENEMY_UFO, 10)),
+        ((ENEMY_ARMOR_FROG, 5), (ENEMY_MARTIAN, 4), (ENEMY_FROG_LC, 5), (ENEMY_RED_ANT, 12), (ENEMY_UFO, 12), (ENEMY_BEE, 10)),
+        ((ENEMY_ARMOR_FROG, 6), (ENEMY_MARTIAN, 5), (ENEMY_UFO, 10)),
+        ((ENEMY_MARTIAN, 5), (ENEMY_ARMOR_FROG, 6), (ENEMY_UFO, 12), (ENEMY_BEE, 10)),
+    )
+    counts = [order.wave_counts('标准', [(path.split('/')[-1][:-4], w) for path, w in wave]) for wave in weights]
+    squad_lines = '\n'.join(
+        f'    CreateFriendSquad("gnd_squad_{i}", 18, "{asset(team.leader)}", "{asset(team.member)}", '
+        f'{team.size-1}, 1.0, false);' for i, team in enumerate(PATROL.teams, 1))
     preloads = sorted({
         *(sgo for _, sgo, _ in vehicles),
-        SOLDIER_LEADER,
-        SOLDIER_FOLLOWER,
+        asset(PATROL.vehicles[0]),
+        *(asset(k) for team in PATROL.teams for k in (team.leader, team.member)),
         ENEMY_ANT,
         ENEMY_RED_ANT,
         ENEMY_SPIDER,
@@ -275,6 +291,7 @@ def mission_script() -> bytes:
 
     script = f'''#include "app:/Mission/AsCommon.h"
 
+{order.SCRIPT}
 void SpawnGroup(const string& in pt, const string& in sgo, int count, float lv)
 {{
     CreateEnemyGroup_Area(pt, sgo, count, lv, false);
@@ -312,33 +329,32 @@ void Main()
 {vehicle_lines}
 
     // Friendly NPC ground platoons
-    CreateFriendSquad("gnd_squad_1", 18, "{SOLDIER_LEADER}", "{SOLDIER_FOLLOWER}", 6, 1.0, false);
-    CreateFriendSquad("gnd_squad_2", 18, "{SOLDIER_LEADER}", "{SOLDIER_FOLLOWER}", 6, 1.0, false);
-    CreateFriendSquad("gnd_squad_3", 18, "{SOLDIER_LEADER}", "{SOLDIER_FOLLOWER}", 6, 1.0, false);
+{squad_lines}
+    CreateFriend("patrol_tank", "{asset(PATROL.vehicles[0])}", 1.0, false).Vehicle_SetAiAttack(true);
 
     // Brief staging window while players pick roles on the pre-deployment minimap and taxi/take off.
     Wait(8.0);
 
     // === Wave 1: Vanguard Clash & Air Superiority ===
-    SpawnGroup("w1_gnd_1", "{ENEMY_ANT}", 12, 1.0);
-    SpawnGroup("w1_gnd_2", "{ENEMY_SPIDER}", 8, 1.0);
-    SpawnGroup("w1_gnd_3", "{ENEMY_FROG}", 5, 1.0);
-    SpawnGroup("w1_gnd_4", "{ENEMY_ANT}", 12, 1.0);
-    SpawnGroup("w1_air_1", "{ENEMY_BEE}", 8, 1.0);
-    SpawnGroup("w1_air_2", "{ENEMY_UFO}", 10, 1.0);
+    SpawnGroup("w1_gnd_1", "{ENEMY_ANT}", {counts[0][0]}, 1.0);
+    SpawnGroup("w1_gnd_2", "{ENEMY_SPIDER}", {counts[0][1]}, 1.0);
+    SpawnGroup("w1_gnd_3", "{ENEMY_FROG}", {counts[0][2]}, 1.0);
+    SpawnGroup("w1_gnd_4", "{ENEMY_ANT}", {counts[0][3]}, 1.0);
+    SpawnGroup("w1_air_1", "{ENEMY_BEE}", {counts[0][4]}, 1.0);
+    SpawnGroup("w1_air_2", "{ENEMY_UFO}", {counts[0][5]}, 1.0);
 {enemy_pair}
     WaitEnemiesAtMost(8);
 
     // === Wave 2: Armored Assault & Air Defense ===
     Wait(3.0);
-    SpawnGroup("w2_heavy_1", "{ENEMY_ARMOR_FROG}", 5, 1.0);
-    SpawnGroup("w2_heavy_2", "{ENEMY_MARTIAN}", 4, 1.0);
+    SpawnGroup("w2_heavy_1", "{ENEMY_ARMOR_FROG}", {counts[1][0]}, 1.0);
+    SpawnGroup("w2_heavy_2", "{ENEMY_MARTIAN}", {counts[1][1]}, 1.0);
     CreateEnemy("w2_heavy_2", "{ENEMY_SHIELD}", 1.0, false);
-    SpawnGroup("w2_heavy_3", "{ENEMY_FROG_LC}", 5, 1.0);
+    SpawnGroup("w2_heavy_3", "{ENEMY_FROG_LC}", {counts[1][2]}, 1.0);
     CreateEnemy("w2_heavy_3", "{ENEMY_SHIELD}", 1.0, false);
-    SpawnGroup("w2_heavy_4", "{ENEMY_RED_ANT}", 12, 1.0);
-    SpawnGroup("w2_air_1", "{ENEMY_UFO}", 12, 1.0);
-    SpawnGroup("w2_air_2", "{ENEMY_BEE}", 10, 1.0);
+    SpawnGroup("w2_heavy_4", "{ENEMY_RED_ANT}", {counts[1][3]}, 1.0);
+    SpawnGroup("w2_air_1", "{ENEMY_UFO}", {counts[1][4]}, 1.0);
+    SpawnGroup("w2_air_2", "{ENEMY_BEE}", {counts[1][5]}, 1.0);
 {enemy_pair}
     WaitEnemiesAtMost(8);
 
@@ -347,19 +363,19 @@ void Main()
     CreateEnemy("w3_ship_1", "{ENEMY_CARRIER}", 1.0, false).SetEnemyGenerator(0, "{ENEMY_ANT}", 8, 1.0, 12.0, 18.0, true);
     CreateEnemy("w3_ship_2", "{ENEMY_CARRIER}", 1.0, false).SetEnemyGenerator(0, "{ENEMY_SPIDER}", 6, 1.0, 14.0, 20.0, true);
     CreateEnemy("w3_ship_3", "{ENEMY_CARRIER}", 1.0, false).SetEnemyGenerator(0, "{ENEMY_FROG}", 4, 1.0, 16.0, 22.0, true);
-    SpawnGroup("w3_gnd_1", "{ENEMY_ARMOR_FROG}", 6, 1.0);
-    SpawnGroup("w3_gnd_2", "{ENEMY_MARTIAN}", 5, 1.0);
-    SpawnGroup("w2_air_1", "{ENEMY_UFO}", 10, 1.0);
+    SpawnGroup("w3_gnd_1", "{ENEMY_ARMOR_FROG}", {counts[2][0]}, 1.0);
+    SpawnGroup("w3_gnd_2", "{ENEMY_MARTIAN}", {counts[2][1]}, 1.0);
+    SpawnGroup("w2_air_1", "{ENEMY_UFO}", {counts[2][2]}, 1.0);
 {enemy_pair}
     WaitEnemiesAtMost(6);
 
     // === Wave 4: Climax — Giant Erginus & Elite Escort ===
     Wait(4.0);
     CreateEnemy("w4_boss", "{ENEMY_ERGINUS}", 1.0, false);
-    SpawnGroup("w4_escort_1", "{ENEMY_MARTIAN}", 5, 1.0);
-    SpawnGroup("w4_escort_2", "{ENEMY_ARMOR_FROG}", 6, 1.0);
-    SpawnGroup("w4_air_1", "{ENEMY_UFO}", 12, 1.0);
-    SpawnGroup("w4_air_2", "{ENEMY_BEE}", 10, 1.0);
+    SpawnGroup("w4_escort_1", "{ENEMY_MARTIAN}", {counts[3][0]}, 1.0);
+    SpawnGroup("w4_escort_2", "{ENEMY_ARMOR_FROG}", {counts[3][1]}, 1.0);
+    SpawnGroup("w4_air_1", "{ENEMY_UFO}", {counts[3][2]}, 1.0);
+    SpawnGroup("w4_air_2", "{ENEMY_BEE}", {counts[3][3]}, 1.0);
 {enemy_pair}
     WaitEnemiesAtMost(0);
 

@@ -20,6 +20,7 @@
 #include "memory.h"
 #include "scene_object.h"
 #include "airbound.h"
+#include "aircraft_obstacle_logic.h"
 #include "ferry_line.h"
 #include "air_chase.h"
 #include "sortie_plan.h"
@@ -28,6 +29,7 @@
 #include "support_aircraft.h"
 #include "jet_escort.h"
 #include "jet_logic.h"
+#include "flight_plan.h"
 #include <cmath>
 
 namespace crew {
@@ -438,6 +440,7 @@ struct Motion {
     float top;               // m/s it never goes past: its kind's, or a faster bomber's speed
     float prevPos[3];        // where the body was at prevAt (Sense)
     ULONGLONG prevAt,blockedFor;
+    obstacle::Escape escape;
     float real;              // m/s the body really flies (game time, smoothed): against Len(vel), what it is told
     float groundY;           // the surface under it when a ray last found one (groundSeen): off the map's
     bool groundSeen;         // terrain no ray finds any, and that is where it is held over (Guard, HoldOffGround)
@@ -648,6 +651,10 @@ struct Jet {
     const char* why;         // why it withdrew
     ULONGLONG emptyFrame;    // the game frame its rider was put off for the reap (JetReap: the delete waits for it), 0 none
     bool launched;           // made at run time (jet_spawn.cpp: a call's, a drone): anchor is its strike point
+    // Body properties are fixed for this entry's retained vehicle.
+    // Use them for each pair, but read the live position and phase.
+    flightplan::Size trafficSize=flightplan::Size::light;
+    bool hostileBody=false;
     bool crewless=false;     // its body's BodyRow::crewless (NewEntry)
     bool liftFans=false;     // its body is the support's Helicarrier (LiftFanJet, NewEntry): its thrusters reach as
                              // nacelle_reach.h kHelicarrier, not the V508's pods (jet_flight.cpp Thrusters)
@@ -824,7 +831,9 @@ void SetJetTeam(unsigned char* v,std::int32_t team) noexcept;   // jet_spawn.cpp
 inline bool Flown(const Jet& o,ULONGLONG ms) noexcept {
     if(!o.ref || o.supportPending || o.supportMetadata)return false;
     // Registered remote support is updated by native replication, not our flight step's seen clock.
-    return o.supportDrone ? Alive(o.ref) && !o.reap && !o.Vehicle()[kDead] : ms-o.seen<=kStaleMs;
+    // NewEntry holds the weak reference through Release. Check live
+    // use count, identity, removal and death even within a single pass.
+    return o.supportDrone ? !o.reap && objref::ExistsHeld(o.ref) && !o.Vehicle()[kDead] : ms-o.seen<=kStaleMs;
 }
 
 // A called jet's arrival (the user, 2026-10-05: "有些入场情况，可以一开始就进入攻击状态"): launched by a call, kEntryMs

@@ -6,6 +6,9 @@
 #include "../src/hud.h"
 
 namespace crew {
+// body506.cpp is absent from this fixture. No web contacts.
+bool HelicopterWebbed(const void*) noexcept { return false; }
+void ClearHelicopterWebs() noexcept {}
 void SupportAircraftFrame(unsigned char*) noexcept {}   // jet_spawn.cpp: no support aircraft here
 // support_arrival.cpp: a departing heli's reap distance (the player's draw distance; none here: never gone but late).
 bool ArrivalAircraftGone(const float*,const float*,bool late) noexcept { return late; }
@@ -96,6 +99,17 @@ int main() {
     using namespace crew;
     int checks=0;
     auto check=[&](bool ok,const char* what){++checks;if(!ok){std::printf("FAIL %s\n",what);std::exit(1);}};
+    {
+        LandingCheck landing;
+        const float atRange[]={player.pos[0]+commandConfig.heliRange,0.0f,player.pos[2]};
+        const float overhead[]={player.pos[0],player.pos[1]+2.0f*commandConfig.heliRange,player.pos[2]};
+        landing.Visit(atRange);
+        check(!landing.nearby,"landing range is exclusive");
+        landing.Visit(overhead);
+        landing.Visit(atRange);
+        check(landing.nearby,"a high contact prevents landing even when followed by a distant one");
+        check(!LandingCheck{}.nearby,"landing evidence is local to one decision");
+    }
     alignas(16) unsigned char vehicle[0x2100]{},ctrl[16]{},enemy[0x200]{};
     Put<void*>(vehicle,kSelfCtrl,ctrl);Put<int>(ctrl,8,1);Put<void*>(enemy,kSelfCtrl,ctrl);
     Heli& h=helis[0];h=Heli{};h.ref=ObjRef::Of(vehicle);h.seenFrame=GameFrame();h.seen=GameMs();

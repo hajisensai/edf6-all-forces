@@ -39,6 +39,22 @@ inline int SpecOf(const wchar_t* file,std::size_t n) noexcept {
     return -1;
 }
 
+// Negative lookups carry no state. Replacing one only makes the
+// next frame read the resource key again. Positive rows and sequence
+// gates are kept separately and are never evicted by this cache.
+struct NoShieldBucket {
+    struct Key { const void* object; const void* control; };
+    Key recent{},previous{};
+    bool Has(const void* object,const void* control) const noexcept {
+        return object && control && ((recent.object==object && recent.control==control) ||
+                                    (previous.object==object && previous.control==control));
+    }
+    void Remember(const void* object,const void* control) noexcept {
+        previous=recent;
+        recent={object,control};
+    }
+};
+
 struct State {
     float shield=0.0f;              // now
     unsigned long long hitMs=0;     // the game ms of the last hit it took (shield or hull)

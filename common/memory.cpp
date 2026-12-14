@@ -1,7 +1,11 @@
 // Memory primitives shared by EDF6VehicleCrew and EDF6AutoTurret: one copy (the two plugins had drifted
 // apart: only one had the region cache and the E9 tail-jump redirect).
 #include "edf/memory.h"
+#include "edf/step_prefetch.h"
+#include <future>
+#include <atomic>
 #include <psapi.h>
+#include <algorithm>
 #include <cstring>
 namespace edf {
 // The plugin asks this many times per object per frame (WastedFire / PickTarget per gunner per enemy, the jets' and
@@ -43,15 +47,57 @@ unsigned char Allows(DWORD protect) noexcept {
     }
 }
 
-// Per thread, direct-mapped by page number; an entry counts only in the tick it was written. An entry is the page's
-// address with what it allows in the low bits (a page address has 12 zero bits), and its tick: 16 bytes, 128 KB. A
-// battle's game thread looks at ~5,000 pages a frame (300 ants and their gunners): 1024 entries were too few, each
-// frame pushed out what it would ask again (perfrun blast, 2026-11-07: 4,800 working-set calls a frame).
+// Four ways per bucket. Game arenas separated by powers of two used to
+// evict one another before the next vehicle in the same step.
+struct StepPrefetch;
 struct PageCache {
-    static constexpr int kSize=8192;
+    static constexpr int kSize=16384,kWays=4;
+    static_assert(kSize/kWays==(1<<12),"page bucket hash uses the top twelve bits");
     struct Entry { std::uintptr_t pageAllows; ULONGLONG tick; };
     Entry e[kSize];
-    Entry& Slot(std::uintptr_t page) noexcept { return e[(page/kPage)%kSize]; }
+    __forceinline Entry& Slot(std::uintptr_t page) noexcept {
+        const auto first=((page/kPage)*0x9E3779B97F4A7C15ull >> 52)*kWays;
+        auto* set=e+first;
+        auto* oldest=set;
+        for(int i=0;i<kWays;++i) {
+            if((set[i].pageAllows&~(kPage-1))==page)return set[i];
+            if(set[i].tick<oldest->tick)oldest=&set[i];
+        }
+        return *oldest;
+    }
+    // Adjacent queries in last tick's traversal are candidates for a batch
+    // on the next miss. Save addresses only, never access rights. No touching
+    // the pages and no VirtualQuery for speculative addresses.
+    static constexpr unsigned kTrace=8192;
+    PrefetchStats prefetched;
+    StepPrefetch* window;
+    bool renderHistory;
+    // Heavy steps straddle two OS ticks. If the last tick only saw
+    // post-physics pages, the one before it still has the input pages.
+    // Retain addresses from both in traversal order. All permissions
+    // still come from a fresh query on this tick.
+    std::uintptr_t recent[3][kTrace];
+    unsigned writing,count,previous,older,cursor;
+    ULONGLONG traceTick,priorTick;
+    void Rotate(ULONGLONG now) noexcept {
+        if(traceTick==now)return;
+        // At 20 fps one render can be 50 ms after the previous one.
+        // Keep only the addresses longer, never access flags or data.
+        older=now-priorTick<=(renderHistory ? 256u : 48u) ? previous : 0;
+        previous=now-traceTick<=(renderHistory ? 128u : 32u) ? count : 0;
+        priorTick=traceTick;traceTick=now;
+        cursor=count=0;
+        writing=writing==2 ? 0 : writing+1;
+    }
+    unsigned Available() const noexcept {return previous+older;}
+    std::uintptr_t Candidate(unsigned i) const noexcept {
+        return i<previous ? recent[writing==0 ? 2 : writing-1][i]
+                          : recent[writing==2 ? 0 : writing+1][i-previous];
+    }
+    void Observe(std::uintptr_t page,ULONGLONG now) noexcept {
+        Rotate(now);
+        if(count<kTrace)recent[writing][count++]=page;
+    }
 };
 // Made on a thread's first ask, freed when the thread ends (a game or Coop thread that comes and goes leaks nothing).
 struct PageCacheOwner {
@@ -130,6 +176,196 @@ unsigned char Record(PageCache& cache,const PSAPI_WORKING_SET_EX_INFORMATION& as
 }
 }  // namespace
 
+namespace {
+// Private storage, never a reference to the producing thread's TLS. The
+// query only transfers page addresses and OS-reported access bits.
+struct StepPrefetch {
+    std::uintptr_t candidates[2*PageCache::kTrace]{};
+    PSAPI_WORKING_SET_EX_INFORMATION pages[PageCache::kTrace]{};
+    unsigned length=0,count=0;
+    ULONGLONG stamp=0,scheduled=0;
+    std::future<bool> issued;
+    bool Query() noexcept {
+        // Build the OS request on this worker. A collision only omits a
+        // prediction, and the normal demand check will handle that page.
+        std::uint64_t seen[256]{};
+        count=0;
+        for(unsigned i=0;i<length && count<PageCache::kTrace;++i) {
+            const auto page=candidates[i];
+            const auto bit=((page/kPage)*0x9E3779B97F4A7C15ull)>>50;
+            const auto mask=1ull<<(bit&63);
+            if(seen[bit/64]&mask)continue;
+            seen[bit/64]|=mask;
+            pages[count++]={reinterpret_cast<void*>(page),{}};
+        }
+        stamp=GetTickCount64();
+        const DWORD bytes=static_cast<DWORD>(sizeof(pages[0])*count);
+        return K32QueryWorkingSetEx(GetCurrentProcess(),pages,bytes)!=0;
+    }
+} stepPrefetch,renderPrefetch;
+std::atomic_flag renderBusy=ATOMIC_FLAG_INIT;
+
+void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
+    if(q.issued.valid()) {
+        if(q.issued.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        q.issued.get();
+        ++cache->prefetched.dropped;
+    }
+    cache->Rotate(now);
+    if(q.scheduled==now || cache->Available()<512 || cache->cursor+128>cache->Available())return;
+    // Two contiguous copies instead of a random walk through the live
+    // page cache on the calling thread. No pointer into TLS leaves the thread.
+    const unsigned first=(std::min)(cache->cursor,cache->previous);
+    const unsigned second=cache->cursor-first;
+    const unsigned w=cache->writing;
+    q.length=cache->previous-first;
+    std::memcpy(q.candidates,cache->recent[w==0 ? 2 : w-1]+first,q.length*sizeof(std::uintptr_t));
+    std::memcpy(q.candidates+q.length,cache->recent[w==2 ? 0 : w+1]+second,(cache->older-second)*sizeof(std::uintptr_t));
+    q.length+=cache->older-second;
+    try {
+        q.issued=std::async(std::launch::async,&StepPrefetch::Query,&q);
+        q.scheduled=now;
+        ++cache->prefetched.submitted;
+        if(cache->window)++cache->prefetched.during;
+    } catch(...) { /* speculative only; Readable handles all demand misses */ }
+}
+
+void AcceptPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
+    if(!q.issued.valid() || q.issued.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+    const bool success=q.issued.get();
+    if(!success || q.stamp!=now || now!=GetTickCount64()) {++cache->prefetched.dropped;return;}
+    ++cache->prefetched.ready;
+    if(cache->window)++cache->prefetched.accepted;
+    for(unsigned i=0;i<q.count;++i) {
+        const auto& answer=q.pages[i];
+        if(!answer.VirtualAttributes.Valid)continue;
+        const auto page=reinterpret_cast<std::uintptr_t>(answer.VirtualAddress);
+        auto& slot=cache->Slot(page);
+        // Never evict a fresh answer to install a prediction.
+        if(slot.tick==q.stamp)continue;
+        const auto allows=Allows(static_cast<DWORD>(answer.VirtualAttributes.Win32Protection));
+        slot={page|allows|8u,q.stamp};
+        ++cache->prefetched.installed;
+    }
+}
+
+// Each cache belongs to one thread, which also owns its request
+// stream for the duration of the window. Workers never touch the cache.
+void PumpPredictions(PageCache* cache,ULONGLONG now) noexcept {
+    auto& q=*cache->window;
+    if(q.issued.valid())AcceptPrediction(cache,now,q);
+    if(cache->traceTick!=now && q.scheduled!=now)BeginPrediction(cache,now,q);
+}
+}  // namespace
+
+void ObjectPrefetchWindow(bool open) noexcept {
+    if(auto* cache=Pages())cache->window=open ? &stepPrefetch : nullptr;
+}
+bool BeginInputPrefetch() noexcept {
+    auto* cache=Pages();
+    if(!cache || cache->window)return false;
+    cache->window=&stepPrefetch;
+    const auto now=GetTickCount64();
+    AcceptPrediction(cache,now,stepPrefetch);
+    // A miss in AI may already have rotated the trace into this tick.
+    // The unqueried suffix is still useful to the vehicle input loop.
+    BeginPrediction(cache,now,stepPrefetch);
+    return true;
+}
+void EndInputPrefetch() noexcept {
+    if(auto* cache=Pages();cache && cache->window==&stepPrefetch)cache->window=nullptr;
+}
+bool BeginRenderPrefetch() noexcept {
+    auto* cache=Pages();
+    if(!cache || cache->window || renderBusy.test_and_set(std::memory_order_acquire))return false;
+    cache->renderHistory=true;
+    cache->window=&renderPrefetch;
+    PumpPredictions(cache,GetTickCount64());
+    return true;
+}
+void EndRenderPrefetch() noexcept {
+    auto* cache=Pages();
+    if(!cache || cache->window!=&renderPrefetch)return;
+    cache->window=nullptr;
+    renderBusy.clear(std::memory_order_release);
+}
+void StartStepPrefetch() noexcept {
+    if(auto* cache=Pages())BeginPrediction(cache,GetTickCount64(),stepPrefetch);
+}
+void FinishStepPrefetch() noexcept {
+    if(auto* cache=Pages())AcceptPrediction(cache,GetTickCount64(),stepPrefetch);
+}
+
+PrefetchStats TakePrefetchStats() noexcept {
+    auto* const cache=Pages();
+    if(!cache)return {};
+    const auto was=cache->prefetched;
+    cache->prefetched={};
+    return was;
+}
+
+namespace {
+inline void NoteHit(PageCache& cache,PageCache::Entry& hit,std::uintptr_t page,ULONGLONG now) noexcept {
+    if(!(hit.pageAllows&4u)){
+        if(hit.pageAllows&8u)++cache.prefetched.hits;
+        hit.pageAllows|=4u;cache.Observe(page,now);
+    }
+    ++stats.pageHits;
+}
+
+// Keep the request array, security cookie and system-call bookkeeping
+// off the hot path. All pages before first were checked by the caller.
+__declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::uintptr_t last,
+                                      std::uintptr_t at,std::uintptr_t end,unsigned char need,ULONGLONG now) noexcept {
+    // Poll only on the slow path. If the worker has already answered,
+    // recheck the range against those replies before asking the OS.
+    if(cache->window)PumpPredictions(cache,now);
+    PSAPI_WORKING_SET_EX_INFORMATION ask[kPrefetchPages];
+    int asked=0;
+    for(std::uintptr_t page=first;;page+=kPage) {
+        auto& hit=cache->Slot(page);
+        if((hit.pageAllows&~(kPage-1))==page && hit.tick==now) {
+            NoteHit(*cache,hit,page,now);
+            if((hit.pageAllows&need)!=need) return false;
+        } else {
+            cache->Observe(page,now);
+            ask[asked]={};
+            ask[asked].VirtualAddress=reinterpret_cast<void*>(page);
+            ++asked;
+        }
+        if(page==last) break;
+    }
+    if(!asked)return true;
+    const int required=asked;
+    if(cache->Available()>=256 && cache->cursor<cache->Available()) {
+        // The background query already has a copy of the trace. Ask
+        // only a short prefix while it is in flight, always including
+        // every required page. Outside that interval use the full batch.
+        const int maxAsk=cache->window && cache->window->issued.valid() ? kMaxPages : kPrefetchPages;
+        const unsigned stop=(std::min)(cache->Available(),cache->cursor+128);
+        while(cache->cursor<stop && asked<maxAsk) {
+            const auto candidate=cache->Candidate(cache->cursor++);
+            if(candidate>=first && candidate<=last)continue;
+            const auto& slot=cache->Slot(candidate);
+            if(slot.tick==now && (slot.pageAllows&~(kPage-1))==candidate)continue;
+            ask[asked]={};
+            ask[asked++].VirtualAddress=reinterpret_cast<void*>(candidate);
+        }
+    }
+    const std::uint64_t t0=Qpc();
+    const bool got=K32QueryWorkingSetEx(GetCurrentProcess(),ask,static_cast<DWORD>(asked*sizeof(ask[0])))!=0;
+    ++stats.wsCalls;stats.wsPages+=static_cast<unsigned>(asked);stats.wsTicks+=Qpc()-t0;
+    if(!got) return ReadableByRegion(at,end,need,now);
+    for(int i=required;i<asked;++i)
+        if(ask[i].VirtualAttributes.Valid)Record(*cache,ask[i],now);
+    for(int i=0;i<required;++i) {
+        if((Record(*cache,ask[i],now)&need)!=need) return false;
+        cache->Slot(reinterpret_cast<std::uintptr_t>(ask[i].VirtualAddress)).pageAllows|=4u;
+    }
+    return true;
+}
+}  // namespace
+
 bool Readable(const void* ptr,std::size_t size,bool writable) noexcept {
     const auto at=reinterpret_cast<std::uintptr_t>(ptr);
     if (!at || size>UINTPTR_MAX-at) return false;
@@ -142,28 +378,14 @@ bool Readable(const void* ptr,std::size_t size,bool writable) noexcept {
     const std::uintptr_t pages=(last-first)/kPage+1;
     PageCache* cache=Pages();
     if(pages>kMaxPages || !cache) return ReadableByRegion(at,end,need,now);
-    PSAPI_WORKING_SET_EX_INFORMATION ask[kMaxPages];
-    int asked=0;
     for(std::uintptr_t page=first;;page+=kPage) {
-        const auto& hit=cache->Slot(page);
-        if((hit.pageAllows&~(kPage-1))==page && hit.tick==now) {
-            ++stats.pageHits;
-            if((hit.pageAllows&need)!=need) return false;
-        } else {
-            ask[asked]={};
-            ask[asked].VirtualAddress=reinterpret_cast<void*>(page);
-            ++asked;
-        }
-        if(page==last) break;
+        auto& hit=cache->Slot(page);
+        if(hit.tick!=now || (hit.pageAllows&~(kPage-1))!=page)
+            return QueryPages(cache,page,last,at,end,need,now);
+        NoteHit(*cache,hit,page,now);
+        if((hit.pageAllows&need)!=need)return false;
+        if(page==last)return true;
     }
-    if(!asked) return true;
-    const std::uint64_t t0=Qpc();
-    const bool got=K32QueryWorkingSetEx(GetCurrentProcess(),ask,static_cast<DWORD>(asked*sizeof(ask[0])))!=0;
-    ++stats.wsCalls;stats.wsPages+=static_cast<unsigned>(asked);stats.wsTicks+=Qpc()-t0;
-    if(!got) return ReadableByRegion(at,end,need,now);
-    for(int i=0;i<asked;++i)
-        if((Record(*cache,ask[i],now)&need)!=need) return false;
-    return true;
 }
 namespace {
 // The pages of the spans added that the cache has not this tick, asked of the working set kPrefetchPages at a time.

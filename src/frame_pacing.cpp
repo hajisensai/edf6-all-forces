@@ -30,12 +30,17 @@
 // rebuilds (0x111B220) keeps the device's setting.
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
+#include "native_material.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "memory.h"
 #include "edf/patch.h"
+#include "edf/step_prefetch.h"
 #include <dxgi.h>
+#include <d3d11.h>
+#include <atomic>
+#include <cstring>
 #include <cwchar>
 
 namespace crew {
@@ -86,6 +91,99 @@ bool EdfVrInstalled() noexcept {
     if(!slash || wcscpy_s(slash+1,static_cast<std::size_t>(path+MAX_PATH-(slash+1)),L"EDF6VR.dll"))return false;
     return GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
 }
+// Umbra::Camera::processVisibility drives a sequence of Commander
+// callbacks on the native immediate-context thread. The game Flushes
+// repeatedly inside those callbacks as well as at the frame boundary.
+// Never hook the device vtable or change the draw/visibility commands.
+constexpr unsigned kProcessSite=0x11B5AF9,kProcess=0x12D6116;
+constexpr unsigned kCommanderSlot=0x1AE5290,kCommander=0x11E2120,kCommandTable=0x11E435C;
+constexpr unsigned kFlushSites[]={0x11E2225,0x11E23E6,0x11E24EC,0x11E2599,0x11E2A6C,0x11E2E25,0x11E35B8,0x11E3A7C,0x11E4101};
+constexpr unsigned char kFlushCall[]={0x49,0x8B,0x45,0x10,0x48,0x8B,0x48,0x08,0x48,0x8B,0x01,0xFF,0x90,0x78,0x03,0,0};
+constexpr unsigned char kProcessCall[]={0x48,0x8B,0x54,0x24,0x30,0x48,0x8B,0x4C,0x24,0x20,0xE8,0x18,0x06,0x12,0x00};
+constexpr unsigned kCommands[]={0x11E21B8,0x11E2247,0x11E3B42,0x11E3E1C,0x11E3FD1,
+                                0x11E410C,0x11E41F5,0x11E42E6,0x11E42E6,0x11E4270};
+struct WorldView {
+    void* commander;
+    unsigned command;
+    pacing::WorldFlushPolicy policy;
+    unsigned requests,submits,queries;
+};
+thread_local WorldView* activeView=nullptr;
+std::atomic<bool> batchReady{false};
+std::atomic<std::uint64_t> flushViews{},flushRequests{},flushSubmits{},flushQueries{};
+
+// Only bypass confirmed no-op handlers during a verified world view.
+// Rendering outside that scope retains the original material dispatcher.
+void ApplyMaterial(unsigned char* ctx,unsigned char* effect,std::uint64_t technique,std::uint64_t pass) {
+    if(activeView)material::Apply(image,ctx,effect,technique,pass);
+    else reinterpret_cast<material::MaterialFn>(image+material::kMaterials)(ctx,effect,technique,pass);
+}
+unsigned InstallMaterials() noexcept {
+    if(!material::Matches(image))return 0;
+    constexpr unsigned sites[]={0x10FF59C,0x10FF77C,0x10FF8FE,0x10FFA3D,0x1154736,0x1154B46,0x115521E,0x115579F,0x1155A2D};
+    unsigned n=0;
+    for(unsigned site:sites) {
+        bool changed=false;
+        if(edf::RedirectCall(image+site,image+material::kMaterials,reinterpret_cast<void*>(&ApplyMaterial),changed) && changed)++n;
+    }
+    return n;
+}
+void ProcessView(void* camera,void* commander) {
+    WorldView view{commander,~0u,{},0,0,0};
+    auto* const previous=activeView;
+    activeView=batchReady.load(std::memory_order_acquire) && Cfg().enabled && Cfg().frameRateCap ? &view : nullptr;
+    const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
+    __try {
+        reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
+    } __finally {
+        if(predict)edf::EndRenderPrefetch();
+        activeView=previous;
+    }
+    if(view.requests && Cfg().perfProbe) {
+        flushViews.fetch_add(1,std::memory_order_relaxed);
+        flushRequests.fetch_add(view.requests,std::memory_order_relaxed);
+        flushSubmits.fetch_add(view.submits,std::memory_order_relaxed);
+        flushQueries.fetch_add(view.queries,std::memory_order_relaxed);
+    }
+}
+void WorldCommand(void* commander,unsigned command) {
+    auto* const view=activeView;
+    const auto before=view ? view->command : ~0u;
+    if(view)view->command=view->commander==commander ? command : ~0u;
+    __try {
+        reinterpret_cast<void(*)(void*,unsigned)>(image+kCommander)(commander,command);
+    } __finally {
+        if(view)view->command=before;
+    }
+}
+void WorldFlush(ID3D11DeviceContext* context) noexcept {
+    if(auto* const view=activeView) {
+        ++view->requests;
+        if(!view->policy.Submit(view->command))return;
+        ++view->submits;
+        if(view->command==5)++view->queries;
+    }
+    context->Flush();
+}
+bool InstallWorldFlush() noexcept {
+    if(!tickWaitInstalled || EdfVrInstalled() || !edf::Matches(image,kProcessSite-10,kProcessCall,sizeof(kProcessCall)) ||
+       !edf::Matches(image,kCommandTable,reinterpret_cast<const unsigned char*>(kCommands),sizeof(kCommands)))return false;
+    for(auto site:kFlushSites)if(!edf::Matches(image,site-11,kFlushCall,sizeof(kFlushCall)))return false;
+    auto** const slot=reinterpret_cast<void**>(image+kCommanderSlot);
+    if(*slot!=image+kCommander)return false;
+    auto* const thunk=edf::AllocateNearThunk(image+kFlushSites[0],reinterpret_cast<void*>(&WorldFlush));
+    if(!thunk)return false;
+    // Install the scope last. A partial install can only forward Flush.
+    for(auto site:kFlushSites)
+        if(!edf::RedirectToThunk(image+site,kFlushCall+11,6,thunk))return false;
+    if(!edf::PatchVtableSlot(slot,image+kCommander,reinterpret_cast<void*>(&WorldCommand)))return false;
+    bool changed=false;
+    if(!edf::RedirectCall(image+kProcessSite,image+kProcess,reinterpret_cast<void*>(&ProcessView),changed))return false;
+    if(changed)Log("PACING native material sites=%u",InstallMaterials());
+    batchReady.store(changed,std::memory_order_release);
+    return changed;
+}
+
 GateWaitFn gateWait=nullptr;   // set once at load, before the main loop runs
 std::uint64_t qpcFreq=0,tickPeriod=0;
 
@@ -166,6 +264,10 @@ bool DeviceInitHook(void* renderer,void* params) {
 bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
 
+WorldFlushStats TakeWorldFlushStats() noexcept {
+    return {flushViews.exchange(0),flushRequests.exchange(0),flushSubmits.exchange(0),flushQueries.exchange(0)};
+}
+
 bool InstallRenderFence() noexcept {
     if(!image)return false;
     bool changed=false,ok=false;
@@ -173,7 +275,7 @@ bool InstallRenderFence() noexcept {
        !edf::Matches(image,kFencePoll,kFencePollSig,sizeof(kFencePollSig)))
         Log("PACING the render fence loop 0x111CC20 is not as read (another hook?): left as it is");
     else ok=edf::RedirectCall(image+kFenceCall,image+kFencePoll,reinterpret_cast<void*>(&FenceWait),changed);
-    Log("PACING render fence wait=%d",ok);
+    Log("PACING render fence wait=%d world flush batching=%d",ok,ok && InstallWorldFlush());
     return ok;
 }
 

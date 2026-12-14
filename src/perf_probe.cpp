@@ -17,11 +17,14 @@
 #include "ground_navigation.h"
 #include "memory.h"
 #include "edf/patch.h"
+#include "edf/step_prefetch.h"
 #include "net_counters.h"
 #include "object_update_mt.h"
+#include "havok_mt.h"
 #include "bullet_expand_cull.h"
 #include "particle_throttle.h"
 #include "perf_hud.h"
+#include "frame_pacing.h"
 
 namespace crew::perfprobe {
 namespace {
@@ -42,6 +45,7 @@ constexpr unsigned kHavokBuildCall=0x11AD814,kHavokBuild=0xDAF820;
 constexpr unsigned kHavokFinishCall=0x11AD827,kHavokFinish=0xDAFA30;
 constexpr unsigned kCollideConstructCall=0xDAF931,kCollideConstruct=0xDAAD40;
 constexpr unsigned kCollideDispatchCalls[]={0xDAF9BB,0xDAF9E0};
+constexpr unsigned kSolveDispatchCalls[]={0xDAFBF4,0xDAFC19};
 constexpr unsigned kCollideSleepCall=0xA0FC48,kCollideSleep=0x9EAE60;
 constexpr unsigned kDefaultQueueInterface=0x182EC80,kDefaultQueueMode=0x36C;
 constexpr unsigned kModeZeroExecute=0xA0FE74;
@@ -85,6 +89,13 @@ constexpr std::size_t kCommanderView=0xE4;
 // 0x1118AF0 calls [[renderer+0x90]]+0x40 (IDXGISwapChain::Present, slot 8) at 0x1118B45.
 constexpr std::size_t kRenderer=0x2136FF0,kSwapChain=0x90;
 constexpr unsigned kPresentSlot=8;
+// The render loop reads one command function, retires its ring slot,
+// calls it, then comes here again. Argument reads go through other sites.
+constexpr unsigned kCommandReadCall=0x111B963,kCommandRead=0x51E90;
+constexpr unsigned char kCommandLoopSig[]={
+    0xFF,0xD7,0xBA,1,0,0,0,0x48,0x8B,0xCB,0xE8,0x28,0x65,0xF3,0xFE,
+    0xBA,1,0,0,0,0x48,0x8B,0xCB,0x48,0x8B,0x38,0xE8,0x88,0x65,0xF3,0xFE,0x48,0x85,0xFF,0x75,0xD6};
+
 
 constexpr double kLateMs=20.0,kSlowMs=33.4;
 constexpr unsigned kSlowLinesMax=100;   // a period's SLOW FRAME lines at most (a 30 fps machine: every frame is slow)
@@ -151,6 +162,8 @@ struct CollideTimes {
     unsigned modeZero=0;
 };
 CollideTimes collideTimes;
+thread_local bool timingSolve=false;
+HavokPart solveSleep;
 
 struct TaskKind { unsigned vtable;const char* name; };
 constexpr TaskKind kCollisionTasks[]={
@@ -160,9 +173,12 @@ constexpr TaskKind kCollisionTasks[]={
     {0x18C4E98,"ProcessNarrowPhasePairs"},{0x18C5698,"ApplyDrag"},
     {0x18C5718,"PrepareNarrowPhase"},{0x18C57E8,"PrepareNarrowPhasePairs"},
     {0x18C59D8,"BuildConstraintJacobians"},{0x18C5968,"PrepareConstraints"},
-    {0x18C1D28,"PostCollide"},
+    {0x18C5AC8,"SolverScheduler"},
+    {0x18C1D28,"PostCollide"},{0x18C1CC0,"PreSolve"},{0x18C21E0,"PostSolve"},
+    {0x18C1E30,"DeactivationMaintenance"},{0x18C1EE8,"AddActiveBodyPairs"},
+    {0x18C1F78,"SolverFactory"},{0x18C1FF8,"SolveFinalize"},{0x18C20D8,"ProcessFullCasts"},
 };
-constexpr unsigned kGraphNodesMax=128,kGraphEdgesMax=512,kTaskSpansMax=1024,kWaitSpansMax=128,kGraphReportsMax=32;
+constexpr unsigned kGraphNodesMax=128,kGraphEdgesMax=512,kTaskSpansMax=1024,kWaitSpansMax=128,kGraphReportsMax=64;
 struct GraphEdge { std::uint16_t from,to; };
 static_assert(sizeof(GraphEdge)==4);
 struct TaskSpan { LONGLONG begin,end;unsigned node;bool worker; };
@@ -181,12 +197,14 @@ struct ContactTrace {
 thread_local ContactTrace* activeContact=nullptr;
 thread_local bool inContactDispatch=false;
 struct TaskNodeReport {
+    unsigned table=0;
     const char* name=nullptr;
     LONGLONG begin=0,end=0,work=0,duringWait=0;
     unsigned calls=0,workers=0;
     int predecessor=-1;
 };
 struct GraphReport {
+    bool solve=false;
     TaskNodeReport nodes[kGraphNodesMax]{};
     ContactTrace contacts;
     unsigned id=0,count=0,concrete=0,observed=0,dropped=0;
@@ -196,6 +214,7 @@ struct GraphReport {
 struct ActiveTaskGraph {
     const unsigned char* nativeNodes=nullptr;
     ContactTrace contacts;
+    unsigned tables[kGraphNodesMax]{};
     const void* tasks[kGraphNodesMax]{};
     const char* names[kGraphNodesMax]{};
     GraphEdge edges[kGraphEdgesMax]{};
@@ -212,13 +231,13 @@ struct TaskTraceStorage {
     GraphReport reports[kGraphReportsMax];
 };
 TaskTraceStorage* taskTraceStorage=nullptr;
-unsigned traceSteps=0,traceId=0,taskReportCount=0,taskTraceLost=0;
+unsigned traceSteps[2]{},traceId=0,taskReportCount=0,taskTraceLost=0;
 unsigned traceRejected=0;
 int rejectedNodes=0,rejectedEdges=0;
 const char* rejection=nullptr;
 
 bool CaptureTaskGraph(const void* graph) noexcept {
-    if(!taskTrace || (++traceSteps%16)!=0 || graphActive.load(std::memory_order_acquire))return false;
+    if(!taskTrace || (++traceSteps[timingSolve ? 1 : 0]%16)!=0 || graphActive.load(std::memory_order_acquire))return false;
     ++traceRejected;
     rejection="unreadable";
     __try {
@@ -231,12 +250,14 @@ bool CaptureTaskGraph(const void* graph) noexcept {
         if(!nodes || (edgeCount && !edges))return false;
         // The dispatcher has yet to publish these native nodes to workers.
         const void* tasks[kGraphNodesMax]{};
+        unsigned tables[kGraphNodesMax]{};
         const char* names[kGraphNodesMax]{};
         for(int i=0;i<count;++i) {
             const void* task=At<const void*>(nodes,static_cast<unsigned>(i)*kGraphNodeStride);
             tasks[i]=task;
             if(!task)continue;
             const void* table=At<const void*>(task,0);
+            tables[i]=static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(table)-reinterpret_cast<std::uintptr_t>(image));
             names[i]="Unknown";
             for(const auto& kind:kCollisionTasks)if(table==image+kind.vtable){names[i]=kind.name;break;}
         }
@@ -259,6 +280,7 @@ bool CaptureTaskGraph(const void* graph) noexcept {
         taskGraph.owner=GetCurrentThreadId();
         taskGraph.origin=Qpc();
         std::memcpy(taskGraph.tasks,tasks,taskGraph.count*sizeof(tasks[0]));
+        std::memcpy(taskGraph.tables,tables,taskGraph.count*sizeof(tables[0]));
         std::memcpy(taskGraph.names,names,taskGraph.count*sizeof(names[0]));
         std::memcpy(taskGraph.edges,snapshot,taskGraph.edgeCount*sizeof(snapshot[0]));
         graphActive.store(true,std::memory_order_release);
@@ -279,12 +301,14 @@ void FinishTaskGraph(bool completed) noexcept {
     const auto& taskGraph=taskTraceStorage->graph;
     auto& report=taskTraceStorage->reports[taskReportCount++];
     report={};
+    report.solve=timingSolve;
     report.id=taskGraph.id;
     report.count=taskGraph.count;
     report.origin=taskGraph.origin;
     report.contacts=taskGraph.contacts;
     report.dropped=taskGraph.dropped;
     for(unsigned i=0;i<taskGraph.count;++i) {
+        report.nodes[i].table=taskGraph.tables[i];
         report.nodes[i].name=taskGraph.names[i];
         if(taskGraph.tasks[i])++report.concrete;
     }
@@ -381,6 +405,19 @@ std::uintptr_t __fastcall TaskExecuteProbe(void* task,void* context,void* a3,voi
 void ReportTaskGraphs() noexcept {
     for(unsigned i=0;i<taskReportCount;++i) {
         const auto& graph=taskTraceStorage->reports[i];
+        if(graph.solve) {
+            Log("PERF SOLVE GRAPH %u nodes %u/%u dropped %u tail %d wait %.3f ms",
+                graph.id,graph.observed,graph.concrete,graph.dropped,graph.tail,static_cast<double>(graph.wait)*tickMs);
+            for(unsigned j=0;j<graph.count;++j) {
+                const auto& node=graph.nodes[j];
+                if(!node.calls)continue;
+                Log("PERF SOLVE NODE %u index %u %s table=%X calls %u workers %u work %.3f ms withwait %.3f ms "
+                    "first %.3f ms last %.3f ms predecessor %d",graph.id,j,node.name,node.table,node.calls,node.workers,
+                    static_cast<double>(node.work)*tickMs,static_cast<double>(node.duringWait)*tickMs,
+                    static_cast<double>(node.begin-graph.origin)*tickMs,static_cast<double>(node.end-graph.origin)*tickMs,node.predecessor);
+            }
+            continue;
+        }
         Log("PERF COLLIDE GRAPH %u nodes %u/%u dropped %u tail %d wait %.3f ms",
             graph.id,graph.observed,graph.concrete,graph.dropped,graph.tail,static_cast<double>(graph.wait)*tickMs);
         const auto& contact=graph.contacts;
@@ -437,7 +474,13 @@ void __fastcall HavokBuildHook(void* world,void* step,void* queue) {
 
 void __fastcall HavokFinishHook(void* world,void* queue) {
     const LONGLONG start=Qpc();
-    nextHavokFinish(world,queue);
+    const bool previous=timingSolve;
+    timingSolve=collideTiming && havokPhase==0;
+    __try {
+        nextHavokFinish(world,queue);
+    } __finally {
+        timingSolve=previous;
+    }
     havokGraphs[havokPhase].finish.Add(Qpc()-start);
 }
 
@@ -474,7 +517,7 @@ void __fastcall CollideConstructHook(void* world,void* step,void* graph) {
 void __fastcall CollideDispatchHook(void* queue,void* graph,std::uint32_t flags) {
     const auto table=At<const unsigned char*>(static_cast<const unsigned char*>(queue),0);
     const auto original=At<CollideDispatchFn>(table,0xA8);
-    if(!profileCollide) {
+    if(!profileCollide && !timingSolve) {
         original(queue,graph,flags);
         return;
     }
@@ -482,7 +525,7 @@ void __fastcall CollideDispatchHook(void* queue,void* graph,std::uint32_t flags)
     // The audited sleep is specific to the default queue's mode-0 runner.
     profileCollideSleep=table==image+kDefaultQueueInterface &&
                         At<int>(static_cast<const unsigned char*>(queue),kDefaultQueueMode)==0;
-    if(profileCollideSleep)++collideTimes.modeZero;
+    if(profileCollideSleep && !timingSolve)++collideTimes.modeZero;
     const bool wasTracing=profileTaskWaits;
     const bool captured=profileCollideSleep && CaptureTaskGraph(graph);
     profileTaskWaits=captured;
@@ -494,16 +537,17 @@ void __fastcall CollideDispatchHook(void* queue,void* graph,std::uint32_t flags)
         profileTaskWaits=wasTracing;
         if(captured && AbnormalTermination())FinishTaskGraph(false);
     }
-    collideTimes.dispatch.Add(Qpc()-start);
+    if(!timingSolve)collideTimes.dispatch.Add(Qpc()-start);
     if(captured)FinishTaskGraph(true);
 }
 
 DWORD __fastcall CollideSleepHook(void* event) {
-    if(!profileCollideSleep)return nextCollideSleep(event);
+    if(!timingSolve && !profileCollideSleep)return nextCollideSleep(event);
     const auto start=Qpc();
     const DWORD result=nextCollideSleep(event);
     const auto end=Qpc();
-    collideTimes.sleep.Add(end-start);
+    if(timingSolve)solveSleep.Add(end-start);
+    else collideTimes.sleep.Add(end-start);
     if(profileTaskWaits) {
         auto& taskGraph=taskTraceStorage->graph;
         if(taskGraph.waitCount<kWaitSpansMax)taskGraph.waits[taskGraph.waitCount++]={start,end};
@@ -652,7 +696,13 @@ void InstallCollideProbe() noexcept {
             InstallIndirectProbe(kModeZeroExecute,kTaskExecuteSig,reinterpret_cast<void*>(&TaskExecuteProbe));
         if(!taskTrace){delete taskTraceStorage;taskTraceStorage=nullptr;}
         Log("HOOK perf Havok collision tasks=%d (one graph sampled every 16 builds)",taskTrace);
-        if(taskTrace)InstallContactTrace();
+        if(taskTrace) {
+            unsigned solveSites=0;
+            for(const auto call:kSolveDispatchCalls)
+                solveSites+=InstallIndirectProbe(call,kCollideDispatchSig,reinterpret_cast<void*>(&CollideDispatchHook));
+            Log("HOOK perf Havok solver dispatch=%u/%zu",solveSites,std::size(kSolveDispatchCalls));
+            InstallContactTrace();
+        }
     }
 }
 
@@ -681,6 +731,31 @@ unsigned cores=1;   // logical processors (Install)
 
 struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu; };
 Frame cur{};
+// Count exact thresholds before histogram rounding. Separate presentation-only
+// frames from frames that ran simulation, including catch-up and long stalls.
+struct FrameBudget {
+    unsigned bins[1001]{},late=0,frames=0;
+    unsigned late170=0,stepped=0,lateStepped=0,catchUp=0;
+    double worst=0,elapsedMs=0,stepFrameMs=0;
+    void Add(double ms,std::uint32_t steps) noexcept {
+        ++frames;
+        elapsedMs+=ms;
+        if(steps){++stepped;stepFrameMs+=ms;}
+        if(steps>1)++catchUp;
+        if(ms>1000.0/170.0){++late170;if(steps)++lateStepped;}
+        if(ms>worst)worst=ms;
+        if(ms>1000.0/90.0)++late;
+        ++bins[ms>=100.0 ? 1000u : ms>0 ? static_cast<unsigned>(ms*10.0) : 0u];
+    }
+    double Percentile(unsigned count,unsigned p) const noexcept {
+        unsigned total=0;
+        for(unsigned i=0;i<1000;++i) {
+            total+=bins[i];
+            if(total*100>=count*p)return (i+1)*.1;
+        }
+        return 100.;
+    }
+} frameBudget;
 struct Base { unsigned frames,steps,over20,over33,slowLines,slowDropped; double sum,worst; } base{};
 struct Split { unsigned frames,noStep; double input,app,draw,resolve,steps,stepCount,fence,present,tail,without; } parts{};
 // the input samples' QPC of the last three frames (the Present pairs with the one its scene was stepped with)
@@ -720,6 +795,7 @@ void CloseFrame(LONGLONG now) noexcept {
     const double ms=static_cast<double>(now-cur.begin)*tickMs;
     const SceneStep s=SceneStepNow();
     const std::uint32_t steps=s.scene && s.scene==cur.scene ? s.count-cur.step : 0u;
+    frameBudget.Add(ms,steps);
     if(ms<1000.0) {
         ++base.frames;base.steps+=steps;base.sum+=ms;base.over20+=ms>kLateMs;base.over33+=ms>kSlowMs;
         if(ms>base.worst)base.worst=ms;
@@ -819,6 +895,71 @@ void* __fastcall ResolveHook(void* a,void* b,void* c,void* d) {
     cur.resolve+=Qpc()-t;
     return r;
 }
+// One producer (render thread), sampled by the game thread. Keep one
+// atomic sample per command type so a report cannot split time from
+// count. Low 24 bits: reads, high 40: QPC ticks. No resource retained.
+struct CommandSample {
+    std::atomic<std::uintptr_t> fn{0};
+    std::atomic<std::uint64_t> cost{0};
+};
+constexpr unsigned kCommandSlots=128;
+constexpr std::uint64_t kCostUnit=1ull<<24;
+CommandSample commandCosts[kCommandSlots]{};
+std::atomic<LONGLONG> readerTicks{};
+std::atomic<unsigned> readerDrops{};
+using ReadCommandFn=void*(*)(void*,int);
+void* ReadCommand(void* reader,int count) noexcept {
+    thread_local CommandSample* previous=nullptr;
+    thread_local LONGLONG began=0;
+    const auto end=Qpc();
+    if(previous)previous->cost.fetch_add(static_cast<std::uint64_t>(end-began)*kCostUnit+1,std::memory_order_relaxed);
+    previous=nullptr;
+    const auto read=Qpc();
+    auto* slot=reinterpret_cast<ReadCommandFn>(image+kCommandRead)(reader,count);
+    readerTicks.fetch_add(Qpc()-read,std::memory_order_relaxed);
+    // The reader has not advanced yet. The slot belongs to this consumer.
+    std::uintptr_t fn=0;
+    std::memcpy(&fn,slot,sizeof(fn));
+    if(fn) {
+        unsigned at=static_cast<unsigned>((fn>>4)*2654435761u)&(kCommandSlots-1);
+        for(unsigned i=0;i<kCommandSlots;++i,at=(at+1)&(kCommandSlots-1)) {
+            auto& entry=commandCosts[at];
+            const auto saved=entry.fn.load(std::memory_order_relaxed);
+            if(saved && saved!=fn)continue;
+            if(!saved)entry.fn.store(fn,std::memory_order_relaxed);
+            previous=&entry;
+            break;
+        }
+        if(!previous)readerDrops.fetch_add(1,std::memory_order_relaxed);
+        began=Qpc();
+    }
+    return slot;
+}
+void ReportCommands(unsigned frames) noexcept {
+    struct Row { std::uintptr_t fn;std::uint64_t cost; };
+    Row top[8]{};
+    std::uint64_t total=0;
+    for(auto& e:commandCosts) {
+        const auto cost=e.cost.exchange(0,std::memory_order_relaxed);
+        if(!cost)continue;
+        total+=cost;
+        Row row{e.fn.load(std::memory_order_relaxed),cost};
+        for(auto& best:top)if(best.cost<row.cost){const auto old=best;best=row;row=old;}
+    }
+    const auto reads=readerTicks.exchange(0,std::memory_order_relaxed);
+    const auto lost=readerDrops.exchange(0,std::memory_order_relaxed);
+    const auto flush=TakeWorldFlushStats();
+    if(flush.views)Log("PERF FLUSH views=%llu requested=%llu submitted=%llu queries=%llu",
+        flush.views,flush.requests,flush.submits,flush.queries);
+    if(!total && !lost)return;
+    const double scale=tickMs/(frames ? frames : 1u);
+    Log("PERF REPLAY frames=%u commands=%llu active=%.4f read=%.4f dropped=%u",frames,total%kCostUnit,
+        static_cast<double>(total/kCostUnit)*scale,static_cast<double>(reads)*scale,lost);
+    for(const auto& row:top)if(row.cost)
+        Log("PERF COMMAND rva=%llX calls=%llu ms=%.4f",row.fn-reinterpret_cast<std::uintptr_t>(image),
+            row.cost%kCostUnit,static_cast<double>(row.cost/kCostUnit)*scale);
+}
+
 void* __fastcall FenceHook(void* a,void* b,void* c,void* d) {
     const LONGLONG t=Qpc();
     void* const r=nextFence(a,b,c,d);
@@ -972,6 +1113,10 @@ int NetRows(netcount::Row* rows,const char* keyFormat,char* out,std::size_t size
 }
 }  // namespace
 
+// Enable only with both ends of the input phase installed. Multiple
+// steps in one presentation have separate input and physics phases.
+bool inputScopes=false,inputPrefetch=false;
+
 // A profile scope's end (perf_hud.h): the stock end writes +0x18, then the scope (the caller's stack object) is read.
 template<unsigned I> void* __fastcall ScopeEndAt(void* scope) {
     void* const r=nextScopeEnd[I](scope);
@@ -979,6 +1124,17 @@ template<unsigned I> void* __fastcall ScopeEndAt(void* scope) {
     long long begin=0,end=0;
     std::memcpy(&begin,p+0x10,sizeof(begin));std::memcpy(&end,p+0x18,sizeof(end));
     perfhud::ScopeEnded(I,end-begin);
+    // These boundaries are active with and without diagnostic logging.
+    // No frame or step waits for the speculative OS query.
+    if constexpr(I==perfhud::kSafe || I==perfhud::kRender)edf::FinishStepPrefetch();
+    if constexpr(I==perfhud::kAi) {
+        if(inputScopes && !inputPrefetch && Cfg().objectUpdateMT && Cfg().havokMultithread && ObjectUpdateWorkersReady())
+            inputPrefetch=edf::BeginInputPrefetch();
+    }
+    if constexpr(I==perfhud::kPre) {
+        if(inputPrefetch)edf::EndInputPrefetch();
+        inputPrefetch=false;
+    }
     return r;
 }
 // The performance panel's scopes and the frame anchor, whatever Debug says (PerfHud is read live): all of them or the
@@ -994,7 +1150,8 @@ bool InstallScopes() noexcept {
     unsigned n=0;
     for(unsigned i=0;i<std::size(kScopeEndCalls);++i)
         n+=Chain(kScopeEndCalls[i],kScopeEnd,hooks[i],reinterpret_cast<void**>(&nextScopeEnd[i]));
-    perfhud::ScopesChained(anchor && n==std::size(kScopeEndCalls));
+    inputScopes=anchor && n==std::size(kScopeEndCalls);
+    perfhud::ScopesChained(inputScopes);
     Log("HOOK perf frame=%d scopes=%u/%zu (the performance panel, PerfHud: frames at the main loop's input sample, the "
         "step's phases, the render recording's parts)",anchor,n,std::size(kScopeEndCalls));
     return anchor;
@@ -1033,6 +1190,10 @@ void Install() noexcept {
     }
     Log("HOOK perf split=%d submits=%u/%zu meshes=%u/%zu (PerfProbe=1: the frame's parts, the draw counts)",whole,subs,
         std::size(kSubmitCalls),mesh,std::size(kMeshCalls));
+    bool commands=false;
+    if(edf::Matches(image,kCommandReadCall-10,kCommandLoopSig,sizeof(kCommandLoopSig)))
+        edf::RedirectCall(image+kCommandReadCall,image+kCommandRead,reinterpret_cast<void*>(&ReadCommand),commands);
+    Log("HOOK perf render command read=%d",commands);
     const bool query=Chain(kQueryCall,kQuery,reinterpret_cast<void*>(&QueryHook),reinterpret_cast<void**>(&nextQuery));
     const bool palette=Chain(kPaletteCall,kPalette,reinterpret_cast<void*>(&PaletteHook),reinterpret_cast<void**>(&nextPalette));
     const bool found=Chain(kVisibleCall,kDataCount,reinterpret_cast<void*>(&DataCountHook),
@@ -1062,6 +1223,15 @@ bool FrameAnchored() noexcept { return anchored; }
 Frames TakeFrames() noexcept {
     const Frames f{base.frames,base.steps,base.over20,base.over33,base.sum,base.worst};
     if(base.slowDropped)Log("SLOW FRAME %u more not logged (at most %u lines a period)",base.slowDropped,kSlowLinesMax);
+    if(frameBudget.frames && Cfg().debug)
+        Log("PERF90 frames=%u late=%u p50=%.1f p95=%.1f p99=%.1f max=%.2f",frameBudget.frames,frameBudget.late,
+            frameBudget.Percentile(frameBudget.frames,50),frameBudget.Percentile(frameBudget.frames,95),
+            frameBudget.Percentile(frameBudget.frames,99),frameBudget.worst);
+    if(frameBudget.frames && Cfg().debug)
+        Log("PERF170 frames=%u late=%u elapsed_ms=%.6f stepped=%u late_stepped=%u stepped_ms=%.6f catchup=%u max=%.2f",
+            frameBudget.frames,frameBudget.late170,frameBudget.elapsedMs,frameBudget.stepped,frameBudget.lateStepped,
+            frameBudget.stepFrameMs,frameBudget.catchUp,frameBudget.worst);
+    frameBudget={};
     base=Base{};
     return f;
 }
@@ -1075,6 +1245,7 @@ void Report(unsigned frames) noexcept {
             parts.resolve/n,parts.steps/n,parts.stepCount>0 ? parts.steps/parts.stepCount : 0.0,parts.fence/n,
             parts.present/n,parts.tail/n,parts.without/n);
     }
+    if(Cfg().debug && Cfg().perfProbe)ReportCommands(frames);
     parts=Split{};
     if(havokTiming) {
         const auto report=[](const char* phase,const HavokGraphs& graphs) noexcept {
@@ -1105,6 +1276,12 @@ void Report(unsigned frames) noexcept {
             static_cast<double>(c.dispatch.ticks)*tickMs,c.modeZero,c.sleep.calls,static_cast<double>(c.sleep.ticks)*tickMs);
         collideTimes={};
     }
+    if(solveSleep.calls) {
+        Log("PERF SOLVE sleeps=%u ms=%.3f max=%.3f",solveSleep.calls,
+            static_cast<double>(solveSleep.ticks)*tickMs,static_cast<double>(solveSleep.worst)*tickMs);
+        solveSleep={};
+    }
+    ReportWorldTasks(tickMs);
     if(taskTrace)ReportTaskGraphs();
     ReportObjectUpdateMT(frames);
     ReportBulletExpandCull(frames);

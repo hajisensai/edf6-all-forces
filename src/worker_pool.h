@@ -1,8 +1,8 @@
 #pragma once
-// A small fork-join pool for work the game thread hands out and waits for in the same call (the soldiers' parallel
-// Decide, src/npcai.cpp): Run(fn,ctx,n) calls fn(ctx,i) for every i in [0,n) on the pool's threads and the calling
-// thread, and returns only once every call is done. Nothing is left running past Run, so a level's end, a reset or the
-// plugin's teardown has nothing to join.
+// Game-thread fork-join pool for soldier decisions and jet engine sounds.
+// Run(fn,ctx,n) calls fn(ctx,i) for every i in [0,n) on workers and the
+// caller. It returns after every task has completed. A worker may wake
+// later, but must join an open batch before it can access that batch.
 //
 // - Threads: min(hardware threads - 1, 8) workers plus the caller, made on the first Run that needs them. SetLimit
 //   caps the count (1: the caller alone, the fixtures' single-thread reference).

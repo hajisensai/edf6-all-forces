@@ -1525,7 +1525,14 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support",
     "pylib-model",
     "test-data",
@@ -1535,7 +1542,10 @@
     "worldmap"
    ],
    "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/drive.py",
     "tests/test_combined_arms_mission.py",
+    "tests/test_destruct_data.py",
     "tools/terrain_check.py"
    ]
   },
@@ -4416,6 +4426,7 @@
   "frame_rate_sigs": {
    "labels": [
     "plugin-core",
+    "plugin-hud",
     "pylib-model",
     "test-data"
    ],
@@ -4474,7 +4485,8 @@
   "fuze": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },
@@ -4954,6 +4966,13 @@
    "labels": [
     "plugin-native",
     "tools-misc"
+   ],
+   "scripts": []
+  },
+  "havok_cast": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -5747,7 +5766,8 @@
   "landship_flight_test": {
    "labels": [
     "native-codec",
-    "plugin-native"
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -7770,6 +7790,7 @@
   },
   "plugin_image_size_guard": {
    "labels": [
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -7797,6 +7818,7 @@
   },
   "plugin_pair_load_crew-first": {
    "labels": [
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -7812,6 +7834,7 @@
   },
   "plugin_pair_load_turret-first": {
    "labels": [
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -7929,6 +7952,7 @@
   },
   "profile_native_plugin_refusal": {
    "labels": [
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -9398,6 +9422,7 @@
     "edf41",
     "edf5",
     "installer",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -10124,6 +10149,7 @@
     "edf5",
     "installer",
     "misc",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -11145,8 +11171,10 @@
   },
   "worker_pool": {
    "labels": [
+    "plugin-air",
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-sound"
    ],
    "scripts": []
   },
@@ -11267,6 +11295,7 @@
     "edf41",
     "edf5",
     "installer",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -19549,7 +19578,8 @@
    ],
    "scripts": [
     "tools/selftest.py",
-    "tools/terrain_check.py"
+    "tools/terrain_check.py",
+    "tools/test_installer_incremental.py"
    ],
    "uses": [
     "AT_FILES",

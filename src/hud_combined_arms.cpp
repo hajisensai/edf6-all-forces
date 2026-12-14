@@ -60,7 +60,7 @@ void FrameBox(void* drawer, void* ctx, const combined_arms::Rect& r, float t, co
 
 void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float height, float s,
                        const CombinedArmsHudSnapshot& st, Line* lines, int* at) noexcept {
-    const MinimapLayout L = ComputeLayout(width, height, s, st.forwardField);
+    const MinimapLayout L = ComputeLayout(width, height, s, st.forwardField, st.wide);
 
     // Outer tactical modal panel
     Rect(drawer, ctx, L.panel.x0, L.panel.y0, L.panel.x1, L.panel.y1, kBgModal);
@@ -86,16 +86,16 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     // 1. Enemy Frontline zone (north plain)
     float ex0, ey0, ex1, ey1;
-    WorldToMap(L.map, 1500.0f, 1550.0f, &ex0, &ey0);
-    WorldToMap(L.map, -1500.0f, 180.0f, &ex1, &ey1);
+    WorldToMap(L.map, 1500.0f, 1550.0f, &ex0, &ey0, st.wide);
+    WorldToMap(L.map, -1500.0f, 180.0f, &ex1, &ey1, st.wide);
     Rect(drawer, ctx, ex0, ey0, ex1, ey1, kEnemyZone);
     FrameBox(drawer, ctx, {ex0, ey0, ex1, ey1}, 1.5f * s, kDown);
     Label(text, lines, at, (ex0 + ex1) * 0.5f, ey0 + 10.0f * s, 1, kLineScale * 0.95f, kDown, EDF_TR(L"中央平原主战场（敌军推进方向）"));
 
     for (float lane : {-940.0f, 0.0f, 940.0f}) {
         float x, y, tx, ty;
-        WorldToMap(L.map, lane, 340.0f, &x, &y);
-        WorldToMap(L.map, lane, 1130.0f, &tx, &ty);
+        WorldToMap(L.map, lane, 340.0f, &x, &y, st.wide);
+        WorldToMap(L.map, lane, 1130.0f, &tx, &ty, st.wide);
         Seg(drawer, ctx, x, y, tx, ty, 2.0f * s, kCyan);
         for (float side : {-1.0f, 1.0f})
             Seg(drawer, ctx, tx, ty, tx + side * 8.0f * s, ty + 12.0f * s, 2.0f * s, kCyan);
@@ -103,8 +103,8 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     // 2. Forward Staging / FARP zone
     float fx0, fy0, fx1, fy1;
-    WorldToMap(L.map, 320.0f, -300.0f, &fx0, &fy0);
-    WorldToMap(L.map, -260.0f, -480.0f, &fx1, &fy1);
+    WorldToMap(L.map, 320.0f, -300.0f, &fx0, &fy0, st.wide);
+    WorldToMap(L.map, -260.0f, -480.0f, &fx1, &fy1, st.wide);
     Rect(drawer, ctx, fx0, fy0, fx1, fy1, kFarpZone);
     FrameBox(drawer, ctx, {fx0, fy0, fx1, fy1}, 1.5f * s, kGreen);
     Label(text, lines, at, (fx0 + fx1) * 0.5f, fy0 - 16.0f * s, 1, kLineScale * 0.88f, kGreen, EDF_TR(L"前线集结地 / FARP（地面部队 + 直升机）"));
@@ -112,16 +112,16 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     // 3. Rear Airfield & Runway
     float ax0, ay0, ax1, ay1;
     const bool field = st.forwardField;
-    WorldToMap(L.map, field ? kApronMaxX : kAirfieldMaxX, field ? kApronMaxZ : kAirfieldMaxZ, &ax0, &ay0);
-    WorldToMap(L.map, field ? kApronMinX : kAirfieldMinX, field ? kApronMinZ : kAirfieldMinZ, &ax1, &ay1);
+    WorldToMap(L.map, field ? kApronMaxX : kAirfieldMaxX, field ? kApronMaxZ + Shift(st.wide) : kAirfieldMaxZ, &ax0, &ay0, st.wide);
+    WorldToMap(L.map, field ? kApronMinX : kAirfieldMinX, field ? kApronMinZ + Shift(st.wide) : kAirfieldMinZ, &ax1, &ay1, st.wide);
     Rect(drawer, ctx, ax0, ay0, ax1, ay1, kAirZone);
     FrameBox(drawer, ctx, {ax0, ay0, ax1, ay1}, 1.5f * s, kCyan);
     float rx0, ry0, rx1, ry1;
-    const float cx = field ? kStripX : kRunwayCenterX, cz = field ? kStripZ : kRunwayCenterZ;
+    const float cx = field ? kStripX : kRunwayCenterX, cz = field ? kStripZ + Shift(st.wide) : kRunwayCenterZ;
     const float dx = field ? kStripWidth * .5f : kRunwayHalfLen;
     const float dz = field ? kStripLength * .5f : kRunwayHalfWid;
-    WorldToMap(L.map, cx + dx, cz + dz, &rx0, &ry0);
-    WorldToMap(L.map, cx - dx, cz - dz, &rx1, &ry1);
+    WorldToMap(L.map, cx + dx, cz + dz, &rx0, &ry0, st.wide);
+    WorldToMap(L.map, cx - dx, cz - dz, &rx1, &ry1, st.wide);
     Rect(drawer, ctx, rx0, ry0, rx1, ry1, kRunwayFill);
     if (field) {
         const float mx = (rx0 + rx1) * .5f;
@@ -228,9 +228,18 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
     // 1. World markers for Rear Airfield runway & Forward FARP when flying or stranded
     if (st.inAirVehicle || st.inHeli || (st.onFoot && st.alive)) {
         const float runwayPt[3]{st.forwardField ? kStripX : kRunwayCenterX, st.forwardField ? kFieldHeight+6 : 18.0f,
-                                st.forwardField ? kStripZ : kRunwayCenterZ};
+                                st.forwardField ? kStripZ + Shift(st.wide) : kRunwayCenterZ};
         DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, runwayPt, st.playerPos, kCyan,
                           EDF_TR(L"前线机场跑道"), lines, at);
+        if (st.wide && st.inAirVehicle) {
+            const float strip[3]{kStripX, kFieldHeight+6, kForwardZ};
+            DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, strip, st.playerPos, kGreen, L"FUEL", lines, at);
+        }
+        if (st.inAirVehicle) {
+            const auto& guide = st.guidance;
+            Label(text, lines, at, width*.5f, height*.16f, 1, kLineScale, guide.lowFuel ? kAmber : kCyan,
+                  L"%s  %s  %.0f m", guide.lowFuel ? L"RTB !" : L"◇", guide.shortStrip ? L"FUEL" : L"RWY", guide.distance);
+        }
         if (st.inHeli || st.onFoot) {
             const float farpPt[3]{kFarpCenterX, 14.0f, kFarpCenterZ};
             DrawWorldWaypoint(drawer, ctx, text, vp, width, height, s, farpPt, st.playerPos, kGreen,
@@ -251,7 +260,7 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
         Rect(drawer, ctx, bx - 10.0f * s, by - 28.0f * s, bx + bw + 10.0f * s, by + bh + 10.0f * s, kPanel);
         Bar(drawer, ctx, bx, by, bw, bh, st.rearmProgress, st.rearmProgress, kCyan, s);
         Label(text, lines, at, width * 0.5f, by - 22.0f * s, 1, kLineScale, kCyan,
-              st.rearmAtFarp ? EDF_TR(L"前线 FARP 维修与补给中... %.0f%%") : EDF_TR(L"前线机场装填与维修中... %.0f%%"),
+              st.fuelOnly ? L"FUEL %.0f%%" : st.rearmAtFarp ? EDF_TR(L"前线 FARP 维修与补给中... %.0f%%") : EDF_TR(L"前线机场装填与维修中... %.0f%%"),
               st.rearmProgress * 100.0f);
     }
 

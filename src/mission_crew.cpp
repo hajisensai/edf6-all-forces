@@ -26,13 +26,14 @@ struct Entry { ObjRef vehicle; bool requested,dispatched,restored,spawned,prepar
 Entry entries[256]{};
 
 Entry* Observe(unsigned char* v) noexcept {
-    Entry* free=nullptr;
+    // Hits never need a free slot. Probe liveness only on insertion,
+    // after looking for the exact object/control pair in the whole table.
+    for(auto& e:entries)if(e.vehicle.Is(v))return &e;
     for(auto& e:entries) {
-        if(e.vehicle.Is(v))return &e;
-        if(!free && (!e.vehicle || !Readable(e.vehicle.obj,kSelfCtrl+8) || !e.vehicle.Is(e.vehicle.obj)))free=&e;
+        if(e.vehicle && Readable(e.vehicle.obj,kSelfCtrl+8) && e.vehicle.Is(e.vehicle.obj))continue;
+        e=Entry{};e.vehicle=ObjRef::Of(v);return &e;
     }
-    if(!free)return nullptr;
-    *free=Entry{};free->vehicle=ObjRef::Of(v);return free;
+    return nullptr;
 }
 
 bool PrepareIntent(Entry& e,unsigned char* v) noexcept {

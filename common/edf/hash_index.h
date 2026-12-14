@@ -90,6 +90,39 @@ private:
     }
 };
 
+// Secondary index for existing fixed tables (not a capacity limit on
+// HashIndex). Buckets contain one-based slot numbers, never game
+// pointers. The owner still compares the full key and, where needed,
+// the current control block. Maintain ascending slot order even when
+// an earlier slot is recycled. Same synchronization as the owner.
+template<std::size_t N> class PtrSlots {
+    static_assert(N>0 && N<=255);
+    using Link=std::uint8_t;
+    Link head[256]{},next[N]{},bucket[N]{};
+    static Link Bucket(const void* p) noexcept {return static_cast<Link>(HashOf(p));}
+public:
+    void Bind(std::size_t slot,const void* key) noexcept {
+        if(slot>=N)return;
+        const auto id=static_cast<Link>(slot+1);
+        Link* old=head+bucket[slot];
+        while(*old && *old<id)old=next+(*old-1);
+        if(*old==id)*old=next[slot];
+        next[slot]=0;
+        if(!key)return;
+        bucket[slot]=Bucket(key);
+        Link* at=head+bucket[slot];
+        while(*at && *at<id)at=next+(*at-1);
+        next[slot]=*at;
+        *at=id;
+    }
+    template<class Match> int Find(const void* key,Match match) const noexcept {
+        if(key)for(auto id=head[Bucket(key)];id;id=next[id-1])
+            if(match(id-1))return id-1;
+        return -1;
+    }
+    void Clear() noexcept {*this={};}
+};
+
 using PtrIndex=HashIndex<const void*>;
 using PairIndex=HashIndex<PtrPair>;
 

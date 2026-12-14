@@ -82,6 +82,8 @@ constexpr int kMostStores=7;   // the gunship: its four pylons and its shells, c
 
 // The stores aboard `vehicle` (seat 0's holders, in their order: the cockpit's cycle). Their count.
 int ReadStores(unsigned char* vehicle,Store* out,int most) noexcept;
+// The caller has already checked this holder's weapon through kWeaponLocked+8.
+bool ReadCheckedStore(unsigned char* w,Store& out) noexcept;
 // Fires the store's weapon this frame (its trigger latch, weapon +0x139; held, again each frame).
 void TriggerStore(const Store& s) noexcept;
 // Where a round of `s` let go now first meets the map, as the game flies it (rounds.cpp RoundLands: from the store's

@@ -1067,6 +1067,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import make_zw_classes
     import make_zw_vehicles
     import make_air_raider_npc
+    import fortress_aa
     import edf41_maps
     import make_xm_maps
     import map_import
@@ -1265,6 +1266,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
              ' EDF4.1 not needed; under their 4.1 file names)...').format(count41=count41))
     for obj, why in skipped41:
         print(tr('  跳过', '  Skipped'), obj, why)
+    fortress_aa.install(game, objects41)
     edf41_objects.install(game, objects41)
     clock.lap(tr('EDF4.1 敌人与 NPC', 'EDF4.1 enemies and NPCs'))
     outfits41, skipped_outfits = edf41_outfits.build(game, material_compat=material_compat)
@@ -1576,6 +1578,7 @@ def uninstall(game: str) -> None:
     import make_zw_classes
     import make_zw_vehicles
     import make_air_raider_npc
+    import fortress_aa
     import edf41_maps
     import make_xm_maps
     import map_import
@@ -1650,7 +1653,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, fortress_aa.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:
@@ -2331,6 +2334,8 @@ def check_package() -> int:
                for text in cockpit_instruments.LABELS[key] for ch in text)
     assert make_sedan.FIT == cockpit_fits.FITS['EDF6VC_SEDAN']
     assert make_sedan.OWNER in ledger.OWNERS
+    import fortress_aa
+    assert fortress_aa.OWNER in ledger.OWNERS
     import make_aura_vehicles
     assert make_aura_vehicles.OWNER in ledger.OWNERS
     assert all(cockpit_fits.FITS[t.stem] for t in make_aura_vehicles.TRUCKS)

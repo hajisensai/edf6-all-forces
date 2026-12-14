@@ -26,6 +26,7 @@
 #include "stores.h"
 #include "object_net_transport.h"
 #include "edf/patch.h"
+#include "edf/hash_index.h"
 #include <cstring>
 
 namespace crew {
@@ -58,7 +59,10 @@ const unsigned char kStub[]={
 };
 static_assert(sizeof(kStub)==kStubBack+8,"the shim's slots");
 
-// The vehicles seen (a shieldless one too, spec -1: its SGO is read once), bound by ObjRef.
+// Full battles have more than 64 vehicles. Only shielded vehicles
+// need persistent state. A full table used to check 64 live references
+// on every frame of every vehicle that did not get a slot.
+vshield::NoShieldBucket noShield[256];
 constexpr int kMostSeen=64;
 struct Seen {
     ObjRef ref;
@@ -83,24 +87,31 @@ void Recount() noexcept {
 }
 // The row of `v` (lock held), made when new: a slot of a gone object taken when none is free. Null: all live.
 Seen* Take(unsigned char* v) noexcept {
+    auto& bucket=noShield[edf::HashOf(v)%_countof(noShield)];
+    const auto ref=ObjRef::Of(v);
+    if(bucket.Has(v,ref.ctrl))return nullptr;
     Seen* free=nullptr;
     for(auto& s:seen) {
         if(s.ref.obj==v) {
             if(s.ref.Is(v))return &s;
-            gates.Forget(s.ref.obj);s=Seen{};   // another object at a freed one's address
+            gates.Forget(s.ref.obj);s=Seen{};Recount();   // another object at a freed one's address
         }
         if(!free && !s.ref)free=&s;
     }
+    std::size_t n=0;
+    const wchar_t* file=WeaponFile(v,&n);
+    if(!file || !n)return nullptr;   // retry an unavailable resource key
+    const int spec=vshield::SpecOf(file,n);
+    if(spec<0) {
+        bucket.Remember(v,ref.ctrl);
+        return nullptr;
+    }
     if(!free)for(auto& s:seen)if(!objref::Exists(s.ref)){gates.Forget(s.ref.obj);s=Seen{};free=&s;break;}
     if(!free)return nullptr;
-    std::size_t n=0;
-    const wchar_t* file=WeaponFile(v,&n);   // any scene object's resource key at +0x08 (docs/damage-stats-re.md section 4)
-    free->ref=ObjRef::Of(v);
-    free->spec=vshield::SpecOf(file,n);
-    if(free->spec>=0) {
-        free->st=vshield::Full(vshield::kSpecs[free->spec]);
-        Log("VSHIELD v=%p %.*ls: shield %.0f",static_cast<void*>(v),static_cast<int>(n),file,vshield::kSpecs[free->spec].shield);
-    }
+    free->ref=ref;
+    free->spec=spec;
+    free->st=vshield::Full(vshield::kSpecs[spec]);
+    Log("VSHIELD v=%p %.*ls: shield %.0f",static_cast<void*>(v),static_cast<int>(n),file,vshield::kSpecs[spec].shield);
     Recount();
     return free;
 }
@@ -193,6 +204,7 @@ bool VehicleShieldOf(const void* v,float* now,float* full) noexcept {
 void ResetVehicleShield() noexcept {
     AcquireSRWLockExclusive(&lock);
     for(auto& s:seen)s=Seen{};
+    for(auto& b:noShield)b={};
     gates.Reset();
     InterlockedExchange(&shielded,0);
     ReleaseSRWLockExclusive(&lock);

@@ -6,9 +6,10 @@ import re
 from pathlib import Path
 
 import combined_arms_mission as ca
+import formations as order
 import steel_airfield
 import rmpa_legacy
-from land_battleship_mission import PLAIN
+from land_battleship_mission import OBJECT_FILES, PLAIN
 
 TITLE = dict(SC='空地联合：钢铁洪流', CN='空地聯合：鋼鐵洪流', EN='Combined Arms: Steel Tide',
              JA='空地合同：鋼鉄の奔流', KR='공지합동: 강철의 물결')
@@ -33,8 +34,12 @@ JET = 'edf6vc_jet_fighter'
 ENEMY_JET = 'edf6vc_jet_enemy_fighter'
 ANT, RED, SPIDER = 'e650_giantant01', 'e650_giantant02b', 'e651_spider01_light'
 UFO, FROG, MARS = 'e507_goldufo', 'e503_armorfrog_af', 'e601_martian_gs'
-SQUADS = (('aiarmysoldier_s_af_leader', 'aiarmysoldier_s_follower1'),
-          ('aipalewing_lance_leader', 'aipalewing_lance'), ('aiheavyarmor_sc_leader', 'aiheavyarmor_sc'))
+BEE = 'giantbee01charge'
+LEADERS = {FROG: 'e503_armorfrog_lc_leader', MARS: 'e601_martian_ggss'}
+COLUMN = order.formation('撤退纵队')
+ARMOR_CAP, TEAM_CAP = 10, 4
+PAIR = len(order.formation('双机')[0].aircraft)
+FLIGHT = len(order.formation('小队')[0].aircraft)
 
 
 def asset(name):
@@ -56,15 +61,21 @@ class Field:
         self.points[name] = ((x, y, z), (x, y, z + (100 if north else -100)))
         return name
 
-    def route(self, name, x, start, end):
+    def route(self, name, x, start, end, *, patrol=None):
         indices = list(range(len(self.nodes), len(self.nodes) + 5))
         self.routes.append(dict(i0=-1, name=name, namelen=len(name), idx=indices))
         for j, idx in enumerate(indices):
             z = start + (end - start) * j / 4
             label = f'{name}_{j}'
             links = indices[max(0, j - 1):j] + indices[j + 1:j + 2]
+            if patrol is not None:
+                height, width = patrol
+                x_at = x + (-width, width, width, -width, -width)[j]
+                z = (start, start, end, end, start)[j]
+            else:
+                x_at, height = x, self.floor(x, z)
             self.nodes.append(dict(index=idx, links=links, id=10000 + idx, name=label, namelen=len(label),
-                                   pos=ca._vec((x, self.floor(x, z), z)),
+                                   pos=ca._vec((x_at, height, z)),
                                    props={'items': [('rmpa_float_WayPointWidth', '-1')]}))
         return name + '_0'
 
@@ -72,10 +83,23 @@ class Field:
         return ca.mission_rmpa(self.points, self.routes, self.nodes)
 
 
-def compile_battle(floor):
+def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, bee_patrol=True):
     field = Field(floor)
     point, route = field.point, field.route
     events = []
+    reserve_checks, declarations, groups = [], [], []
+
+    def reserve(t, lane, wave, unit_group, capacity, lines):
+        # The whole platoon stays pending until it fits. Never stall the event clock.
+        flag = f'pending{lane}_{wave}_{unit_group}'
+        declarations.append(f'bool {flag} = false;')
+        at(t, f'{flag} = true;')
+        reserve_checks.append(f'if ({flag} && Survivors({unit_group}).Count() <= {capacity-len(lines)}) {{')
+        reserve_checks.extend('    ' + line for line in lines)
+        reserve_checks.append(f'    {flag} = false;')
+        reserve_checks.append(f'    Report("第1营-{lane+1}连-第{wave}排增援抵达！");')
+        reserve_checks.append('}')
+
 
     def at(t, line):
         events.append((round(t * 100), line))
@@ -97,14 +121,24 @@ def compile_battle(floor):
             keep = ''
             if kind in (JET, ENEMY_JET):
                 group = 'raiders' if hostile else 'fighters'
-                limit = 6 if hostile else 8
+                limit = 3 * PAIR if hostile else 2 * FLIGHT
                 keep = f'if (Survivors({group}).Count() < {limit}) {group} += '
             unit(t + .16 * j, f'{name}_{j}', kind, x + side * (65 + 87 * (j // 2)),
                  z + (1 if hostile else -1) * (j // 2) * 75, y + 16 * (j % 3),
                  ally=True, north=not hostile, level='level' if hostile else '1.0f', keep=keep)
 
-    def swarm(t, name, kind, count, x, z, y=None):
+    def swarm(t, name, kind, weight, x, z, y=None):
         point(name, x, z, y, False)
+        count = f'@group{len(groups)}@'
+        groups.append((kind, weight))
+        if heavy_squads and kind in LEADERS:
+            at(t, f'contacts += CreateEnemySquad("{name}", 70.0f, "{asset(LEADERS[kind])}", level, '
+                  f'"{asset(kind)}", {count} - 1, level, true);')
+            return
+        if (drone_screen and kind == UFO) or (bee_patrol and kind == BEE):
+            path = route(name + '_patrol', x, z-120, z+120, patrol=(y, 210))
+            at(t, f'Patrol(CreateEnemyGroup("{name}", 105.0f, "{asset(kind)}", {count}, level, true), "{path}");')
+            return
         at(t, f'contacts += CreateEnemyGroup("{name}", 105.0f, "{asset(kind)}", {count}, level, true);')
 
     def major(t, name, kind, x, z, y=None, cmd=''):
@@ -119,6 +153,8 @@ def compile_battle(floor):
         (x, _, z), _ = ca.SPAWN_POINTS[name]
         if name in steel_airfield.STANDS:
             x, z = steel_airfield.STANDS[name]
+            if wide:
+                z += steel_airfield.REAR_SHIFT
             point(name, x, z, steel_airfield.HEIGHT + 1.5)
         else:
             point(name, x, z)
@@ -127,22 +163,13 @@ def compile_battle(floor):
 
     radio(0, '东部方面军正在撤退。掩护左右两翼，保住撤回来的部队！')
     for i, center in enumerate(LANES):
-        # First echelon and two relief columns. The latter only replace losses
-        # in their own lane. The 54 vehicle budget includes their reserves.
-        at(0, f'ObjectGroup column{i};')
-        at(0, f'ObjectGroup foot{i};')
-        for j in range(18):
+        first, *reserves = COLUMN
+        declarations.append(f'ObjectGroup column{i}, foot{i};')
+        for j, kind in enumerate(first.vehicles):
             side = -1 if j % 2 else 1
             x = center + side * (255 + (j // 2 % 3) * 62)
             z = 120 + 96 * (j // 6) + 22 * (j % 3)
             key = f'armor{i}_{j}'
-            kind = ('vehicle404_bigtank_ai' if j % 9 < 3 else 'v505_tank_ai' if j % 9 < 7 else 'v504_begaruta_ai')
-            if j >= 9:
-                relief = route('relief_' + key, x, -760, 1100)
-                unit((111 if j < 14 else 187) + .25 * j, key, kind, x, -830 - 36 * (j % 3), ally=True,
-                     level='1.0f', cmd=f'.Vehicle_SetAiAttack(true).SetAiRoute("{relief}")',
-                     keep=f'if (Survivors(column{i}).Count() < 10) column{i} += ')
-                continue
             retreat = route('out_' + key, x, z, -515 - 92 * (j // 6))
             advance = route('in_' + key, x, -380, 1200)
             unit(.1 * j, key, kind, x, z, ally=True, north=False, level='1.0f',
@@ -150,29 +177,43 @@ def compile_battle(floor):
                  keep=f'Object {key} = ')
             at(108 + .08 * j, f'Advance({key}, "{advance}");')
             at(.1 * j, f'column{i} += {key};')
-        for j in range(6):
+        for j, team in enumerate(first.teams):
             x = center + (-1 if j % 2 else 1) * (165 + j // 2 * 27)
-            lead, member = SQUADS[j % len(SQUADS)]
-            key = point(f'squad{i}_{j}', x, 40 + j * 50 if j < 3 else -670, north=j >= 3)
-            if j >= 3:
-                relief = route('relief_' + key, x, -670, 1120)
-                at(121 + .5 * j, f'if (Survivors(foot{i}).Count() < 4) foot{i} += CreateFriendSquad('
-                   f'"{key}", 15.0f, "{asset(lead)}", "{asset(member)}", 7, 1.0f, false).SetAiRoute("{relief}");')
-                continue
+            key = point(f'squad{i}_{j}', x, 40 + j * 50, north=False)
             retreat = route('out_' + key, x, 80, -340)
             advance = route('in_' + key, x, -285, 1160)
-            at(.22 * j, f'Object {key} = CreateFriendSquad("{key}", 15.0f, "{asset(lead)}", "{asset(member)}", '
-               f'7, 1.0f, false).SetAiRoute("{retreat}").SetAiEncountRouteCancel(false);')
+            at(.22 * j, f'Object {key} = CreateFriendSquad("{key}", 15.0f, "{asset(team.leader)}", '
+               f'"{asset(team.member)}", {team.size-1}, 1.0f, false).SetAiRoute("{retreat}").SetAiEncountRouteCancel(false);')
             at(109 + .1 * j, f'Advance({key}, "{advance}");')
             at(.22 * j, f'foot{i} += {key};')
+        for wave, echelon in enumerate(reserves, 1):
+            vehicles_in_wave = []
+            for j, kind in enumerate(echelon.vehicles):
+                x = center + (-1 if j % 2 else 1) * (255 + (j // 2) * 62)
+                key = point(f'armor{i}_r{wave}_{j}', x, -830 - 36 * (j % 3))
+                relief = route('relief_' + key, x, -760, 1100)
+                vehicles_in_wave.append(f'column{i} += CreateFriend("{key}", "{asset(kind)}", 1.0f, false)'
+                                        f'.Vehicle_SetAiAttack(true).SetAiRoute("{relief}");')
+            reserve(111 + 76 * (wave-1) + i*6, i, wave+2, f'column{i}', ARMOR_CAP, vehicles_in_wave)
+            if echelon.teams:
+                teams = []
+                for j, team in enumerate(echelon.teams):
+                    x = center + (-1 if j % 2 else 1) * (165 + j // 2 * 38)
+                    key = point(f'squad{i}_r{wave}_{j}', x, -670)
+                    relief = route('relief_' + key, x, -670, 1120)
+                    teams.append(f'foot{i} += CreateFriendSquad("{key}", 15.0f, "{asset(team.leader)}", '
+                                 f'"{asset(team.member)}", {team.size-1}, 1.0f, false).SetAiRoute("{relief}");')
+                reserve(133 + i*6, i, wave+4, f'foot{i}', TEAM_CAP, teams)
         swarm(2 + i, f'pursuit{i}', (SPIDER, ANT, RED)[i], 32, center, 530)
-        swarm(5 + i, f'sky{i}', UFO, 14, center, 760, 225)
+        swarm(5 + i, f'sky{i}', UFO, 14, center + 225, 745, 415 + i*60)
+        if bee_patrol:
+            swarm(20 + i, f'stings{i}', BEE, 8, center, 510, 125)
         major(7 + i, f'carrier{i}', 'e508_carrier', center + 225, 745, 325 + i * 60,
               f'.SetEnemyGenerator(0, "{asset((SPIDER, ANT, RED)[i])}", 10, level, 0.65f, 38.0f, true)')
         swarm(17 + i, f'platoon{i}', FROG, 9, center - 230, 610)
 
-    air(3, 'cover', JET, 8, 0, -1190, 195)
-    air(12, 'raiders', ENEMY_JET, 6, -750, 1290, 325, True)
+    air(3, 'cover', JET, 2 * FLIGHT, 0, -1190, 195)
+    air(12, 'raiders', ENEMY_JET, PAIR, -750, 1290, 325, True)
     radio(24, '空袭警报！巨神船越过中线，战斗机拦截高空编队！')
     # The same actor transforms. Two wing ships get no transform command.
     for i, x in enumerate((0, -1190, 1190, 580)):
@@ -183,8 +224,8 @@ def compile_battle(floor):
     swarm(42, 'east_walkers', 'deiroi401', 6, 1110, 575)
     swarm(45, 'guards', 'e602_berserker_large', 5, 270, 665)
     swarm(47, 'shields', 'e513_shieldbearer', 4, -220, 580)
-    air(53, 'intercept', JET, 8, -640, -1190, 255)
-    air(54, 'raiders2', ENEMY_JET, 6, 810, 1320, 360, True)
+    air(53, 'intercept', JET, 2 * FLIGHT, -640, -1190, 255)
+    air(54, 'raiders2', ENEMY_JET, PAIR, 810, 1320, 360, True)
     radio(60, '联合舰队即将抵达。让出三处着陆区，准备接应！')
 
     for i, x in enumerate(LANES):
@@ -218,9 +259,11 @@ def compile_battle(floor):
         advance = route(key + '_march', x, 1410, 255)
         major(131 + i * 3, key, WALKER if i < 2 else BASE, x, 1410)
         at(131 + i * 3, f'Fortress({key}, "{advance}", {"true" if i < 2 else "false"}, level);')
+        if drone_screen:
+            swarm(135 + i * 3, f'canopy{i}', UFO, 8, x, 1220, 365)
         swarm(144 + i * 2, f'guard{i}', MARS if i % 2 else FROG, 14, x, 1110)
     unit(154, 'birdR', 'edf6vc_jet_arsenal_carrier', 655, -1090, 625, ally=True, level='1.0f')
-    air(158, 'escort', JET, 8, 680, -1130, 335)
+    air(158, 'escort', JET, 2 * FLIGHT, 680, -1130, 335)
     for i, x in enumerate(LANES):
         major(164 + i * 3, f'anchor{i}', 'e505_generator', x, 1320,
               cmd=f'.SetEnemyGenerator(0, "{asset((ANT, SPIDER, RED)[i])}", 12, level, 0.55f, 36.0f, true)')
@@ -244,8 +287,19 @@ def compile_battle(floor):
         body.append(statement)
         last = tick
     source = SCRIPT.replace('@vehicles', '\n    '.join(vehicles)).replace('@events', '\n    '.join(body))
+    source = source.replace('@declarations', '\n'.join(declarations)).replace('@reserves', '\n    '.join(reserve_checks))
+    source = source.replace('@budget', order.SCRIPT)
+    extra = sum(order.THREAT[LEADERS[k]] - order.THREAT[k] for k, _ in groups if k in LEADERS) if heavy_squads else 0
+    for idx, count in enumerate(order.wave_counts('会战', groups, extra)):
+        source = source.replace(f'@group{idx}@', count)
     paths = sorted(set(re.findall(r'"(app:/object/[^"]+\.sgo)"', source, flags=re.I)))
+    # MovingFortress lazily loads the child SGOs and their models on
+    # first activation. Include those dependencies in the loading screen.
+    paths.extend('app:/' + p.lower() for p in OBJECT_FILES if p.endswith('.SGO') and p.lower() != f'object/{HULL}.sgo')
+    paths.extend(asset(WALKER + '_' + part) for part in ('cannon', 'gatling', 'bit'))
     loads = '\n    '.join(f'Preload("{sgo}", -1);' for sgo in paths)
+    if wide:
+        source = '// AF_STEELTIDE_WIDE\n' + source
     ac = source.replace('@preload', loads).replace('@map', PLAIN).encode('utf-8-sig')
     return {ca.SCRIPT: ac, ca.POINTS: field.encode()}
 
@@ -254,6 +308,8 @@ def compile_battle(floor):
 # combined-arms plugin only teleports a player once the host commits the roster.
 SCRIPT = '''#include "app:/Mission/AsCommon.h"
 
+@budget
+@declarations
 ObjectGroup ships, priority, contacts, fighters, raiders;
 float fireClock = 0.0f;
 bool fleetLost = false;
@@ -261,6 +317,14 @@ bool fleetLost = false;
 void Report(const string &in text)
 {
     DebugMessage(text, 6.0f);
+}
+
+void Patrol(ObjectGroup units, const string &in path)
+{
+    for (uint i = 0; i < units.Count(); ++i) {
+        units[i].SetAiRoute(path).SetAiEncountRouteCancel(false);
+    }
+    contacts += units;
 }
 
 void Advance(Object leader, const string &in path)
@@ -315,6 +379,7 @@ void Battery(Object ship, int mask, int slots, ObjectGroup targets, uint offset)
 
 void UpdateFleet()
 {
+    @reserves
     priority = Survivors(priority);
     contacts = Survivors(contacts);
     uint alive = 0;
@@ -413,7 +478,7 @@ def verify_resources(game, mods: Path, script: bytes, bundle):
         raise ValueError('Steel Tide missing required units: ' + ', '.join(missing))
 
 
-def build(game):
+def build(game, wide=False):
     """Sample vertical intersections with the physical terrain. Navigation
     polygons can span hills and leave vehicles metres below collision."""
     import bigmap
@@ -453,10 +518,10 @@ def build(game):
             raise ValueError(f'Outside ground collision at {x},{z}')
         return float((origin[:, 1] + a * u[:, 1] + b * v[:, 1])[inside].max())
 
-    return compile_battle(floor)
+    return compile_battle(floor, wide)
 
 
-def private_map(game, source: Path):
+def private_map(game, source: Path, wide=False):
     """Bake the two AI sizes as one connected section each. Work on the
     installed custom plain without modifying the global map or its routing."""
     import import_navmesh
@@ -488,7 +553,7 @@ def private_map(game, source: Path):
     if not {PLAIN.lower() + suffix for suffix in ('_color.dds', '_normal.dds')} <= layers:
         raise ValueError('Missing colour or normal map for the plain')
     scene[f'MAP/{PLAIN}.RAB'] = mdb.rab_write(rab)
-    steel_airfield.overlay(scene, maps, PLAIN)
+    steel_airfield.overlay(scene, maps, PLAIN, wide)
 
     def read_map(leaf):
         if f'MAP/{leaf}' in scene:
@@ -508,6 +573,9 @@ def private_map(game, source: Path):
     soup = v[t]
     # Discard the far tiles, keeping collision well beyond the movement box.
     within = (abs(soup[:, :, 0]) < 2570) & (soup[:, :, 2] > -3880) & (soup[:, :, 2] < 2570)
+    if wide:
+        # The aviation apron and outer mesh do not belong to the ground AI's one-section navmesh.
+        within = (abs(soup[:, :, 0]) <= 1751) & (abs(soup[:, :, 2]) <= 1751)
     verts = soup[within.all(axis=1)].reshape(-1, 3).copy()
     tris = np.arange(len(verts), dtype=np.int32).reshape(-1, 3)
     for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):

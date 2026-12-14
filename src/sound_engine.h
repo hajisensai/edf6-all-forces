@@ -303,27 +303,70 @@ inline float AiRpm(float rpm) noexcept { return kJetIdle+(rpm-kJetIdle)*(kJetAiT
 constexpr int kTrail=640;   // 10 s at 60 fps: a jet 3 km off
 constexpr float kSoundSpeed=340.0f;
 struct Sample { float pos[3],vel[3],nose[3]; Inputs in; std::uint64_t ms; };
+// Bounds on a contiguous group of samples. A group straddling the
+// ring head is always scanned in its two parts. We can reset its
+// bounds on the first overwrite without losing any old-tail samples.
+constexpr int kSoundBlock=16;
+static_assert(kTrail%kSoundBlock==0);
+struct ArrivalBlock {
+    float low[3],high[3];
+    std::uint64_t earliest,latest;
+    void Add(const Sample& x,bool first) noexcept {
+        if(first)earliest=latest=x.ms;
+        else {
+            if(x.ms<earliest)earliest=x.ms;
+            if(x.ms>latest)latest=x.ms;
+        }
+        for(int k=0;k<3;++k) {
+            if(first || x.pos[k]<low[k])low[k]=x.pos[k];
+            if(first || x.pos[k]>high[k])high[k]=x.pos[k];
+        }
+    }
+    bool TooSoon(const float* listener,std::uint64_t now) const noexcept {
+        if(now<latest)return false; // original unsigned ages can wrap
+        float d[3];
+        for(int k=0;k<3;++k) {
+            const float a=listener[k];
+            d[k]=a<low[k] ? low[k]-a : a>high[k] ? high[k]-a : 0.0f;
+        }
+        // Same operation order, rounding and strict boundary as the
+        // individual test. Do not rearrange to squared age or assume
+        // monotonic travel time (flybys, camera cuts, reused voices).
+        const float travel=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2])/kSoundSpeed;
+        return static_cast<float>(now-earliest)/1000.0f<travel;
+    }
+};
 struct Trail {
     Sample s[kTrail];
     int head=0,count=0;
+    ArrivalBlock blocks[kTrail/kSoundBlock];
 };
 inline void Push(Trail& t,const Sample& x) noexcept {
     t.head=(t.head+1)%kTrail;
     t.s[t.head]=x;
+    t.blocks[t.head/kSoundBlock].Add(x,!t.count || t.head%kSoundBlock==0);
     if(t.count<kTrail)++t.count;
 }
 inline const Sample* Retarded(const Trail& t,const float* listener,std::uint64_t now) noexcept {
     if(!t.count)return nullptr;
-    const Sample* last=nullptr;
-    for(int i=0;i<t.count;++i) {
-        const Sample& x=t.s[(t.head-i+kTrail)%kTrail];
-        const float dx=x.pos[0]-listener[0],dy=x.pos[1]-listener[1],dz=x.pos[2]-listener[2];
-        const float travel=std::sqrt(dx*dx+dy*dy+dz*dz)/kSoundSpeed;
-        const float age=static_cast<float>(now-x.ms)/1000.0f;
-        if(age>=travel)return &x;
-        last=&x;
+    int i=t.head,remaining=t.count;
+    while(remaining>0) {
+        const int span=i%kSoundBlock+1;
+        const int n=remaining<span ? remaining : span;
+        if(n!=kSoundBlock || !t.blocks[i/kSoundBlock].TooSoon(listener,now)) {
+            for(int j=i;j>i-n;--j) {
+                const Sample& x=t.s[j];
+                const float dx=x.pos[0]-listener[0],dy=x.pos[1]-listener[1],dz=x.pos[2]-listener[2];
+                const float travel=std::sqrt(dx*dx+dy*dy+dz*dz)/kSoundSpeed;
+                const float age=static_cast<float>(now-x.ms)/1000.0f;
+                if(age>=travel)return &x;
+            }
+        }
+        remaining-=n;
+        i-=n;
+        if(i<0)i=kTrail-1;
     }
-    return last;
+    return &t.s[(t.head+1+kTrail-t.count)%kTrail];
 }
 
 // --- The events -----------------------------------------------------------------------------------------------------
