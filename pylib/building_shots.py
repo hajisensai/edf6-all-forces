@@ -290,11 +290,45 @@ def overlay(built: np.ndarray, tris: np.ndarray, shot: Shot, best: str, out: str
     Image.fromarray(img).save(out)
 
 
-def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = None) -> dict:
+STAGES = ('empty', 'built')   # every slot, before the placement and once placed
+HIT_STAGE = 'damaged'         # slot 0 alone, once hit
+
+
+def missing(surveys: dict[tuple[str, int], Survey], shots: list[Shot],
+            row: list[tuple[str, float]]) -> list[str]:
+    """What the run owed and did not log: per slot of `row` (stem, yaw) and stage (STAGES; HIT_STAGE for slot 0) its
+    survey, its shot line (the slot's stem and yaw) and its photo file."""
+    by = {(s.label, s.slot): s for s in shots}
+    out = []
+    for slot, (stem, yaw) in enumerate(row):
+        for label in STAGES + ((HIT_STAGE,) if slot == 0 else ()):
+            where = f'{label} slot {slot} ({stem}@{yaw:g})'
+            if (label, slot) not in surveys:
+                out.append(f'{where}: no survey')
+            s = by.get((label, slot))
+            if s is None:
+                out.append(f'{where}: no shot line')
+                continue
+            if s.stem != stem or abs(s.yaw - yaw) > 1e-3:
+                out.append(f'{where}: the shot line is {s.stem}@{s.yaw:g}')
+            if not s.photo:
+                out.append(f'{where}: no photo logged')
+            elif not os.path.isfile(s.photo):
+                out.append(f'{where}: the photo {s.photo} is not there')
+    return out
+
+
+def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = None,
+          row: list[tuple[str, float]] | None = None) -> dict:
     """Everything the run logged, judged: per slot the survey's and the photo's verdicts, and building 0's state after
-    the hit (survey cells and changed pixels left of the built ones)."""
+    the hit (survey cells and changed pixels left of the built ones). With `row` (the slots asked for: stem, yaw) every
+    survey / shot / photo owed (missing) must be there; nothing judged is never ok."""
     surveys, shots = parse(rows)
     report: dict = {'slots': {}, 'ok': True}
+    if row is not None:
+        report['missing'] = missing(surveys, shots, row)
+        if report['missing']:
+            report['ok'] = False
     by = {(s.label, s.slot): s for s in shots}
     for (label, slot), sv in sorted(surveys.items()):
         if label != 'built':
@@ -337,4 +371,7 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             d['changed_px_built'] = int(changed(e, load_rgb(shot_b.photo)).sum())
             d['changed_px_after_hit'] = int(changed(e, load_rgb(shot_d.photo)).sum())
         report['after_hit'] = d
+    if not report['slots']:
+        report['ok'] = False
+        report.setdefault('missing', []).append('no slot judged (no built survey in the log)')
     return report
