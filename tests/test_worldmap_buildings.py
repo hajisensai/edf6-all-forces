@@ -191,6 +191,15 @@ class Geometry(unittest.TestCase):
         self.assertTrue(np.array_equal(a, bg.texture_pixels('old_eu_1')))
         self.assertFalse(np.array_equal(a, bg.texture_pixels('old_eu_2')))
 
+    def test_albedo_in_the_stock_range(self) -> None:
+        # 2026-12-14: the flat roof (127) shot as a solid 255 under the test field's sun; the stock buildings' roofs are
+        # 70..87, their walls 53..147 (NW_DANTI01)
+        for name in bg.ROOFS:
+            self.assertLessEqual(bg.texture_pixels(name).mean(), 90.0, name)
+        for style, tints in bg.TINTS.items():
+            for k in range(len(tints)):
+                self.assertLessEqual(bg.texture_pixels(f'{style}_{k}').mean(axis=(0, 1)).max(), 150.0, (style, k))
+
     def test_mdb_reads_back(self) -> None:
         p = bg.place(bg.sample_footprints()[2], 'eu', None)
         parts = bg.model_parts(p.shape)

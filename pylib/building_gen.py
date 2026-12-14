@@ -76,6 +76,13 @@ TINTS = {
 }
 ROOFS = {'roof_flat': (128, 126, 120), 'roof_red': (150, 70, 50), 'roof_grey': (86, 90, 96)}
 BASE = 'base'
+# The palette above as the eye wants it; the textures carry it times ALBEDO_GAIN, the stock maps' albedo range. The
+# game's sun lifts an upward face about 2.2 times (IG_HEIGEN601: its terrain colour map's mean (32, 30, 19) shows as
+# (70, 67, 43)), so the first live shots (2026-12-14) showed the flat roof's 127 as a solid 255 and the walls' 183 at
+# 250 with half their pixels clipped. The stock buildings' own (NW_DANTI01's building meshes): roofs 70..87 (the
+# danchi roof tiles 87, sk_tile202 70, the far city's roofs 80), walls 53..147 (a white house wall 147). Times 0.62
+# the flat roof is 78 (about 172 lit: unclipped) and the brightest wall 138.
+ALBEDO_GAIN = 0.62
 
 
 # ------------------------------------------------------------------------------------------------ textures
@@ -109,7 +116,7 @@ def texture_pixels(name: str) -> np.ndarray:
         if name == 'roof_flat':
             img[:, :4] *= 0.8
             img[:4, :] *= 0.8
-        return np.clip(img, 0, 255).astype(np.uint8)
+        return np.clip(img * ALBEDO_GAIN, 0, 255).astype(np.uint8)
     style, tint = name.rsplit('_', 1)
     wall = np.array(TINTS[style][int(tint)], np.float64)
     img[:] = wall
@@ -148,7 +155,7 @@ def texture_pixels(name: str) -> np.ndarray:
         _rect(img, 0.07, 0.12, 0.93, 0.22, glass)
     else:
         raise ValueError(f'no texture {name}')
-    return np.clip(img, 0, 255).astype(np.uint8)
+    return np.clip(img * ALBEDO_GAIN, 0, 255).astype(np.uint8)
 
 
 def texture_dds(name: str) -> bytes:
