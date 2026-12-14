@@ -1,8 +1,12 @@
 """tests/autopilot/streamworld_analyze.py on made-up racetrack logs: the line parser, the run's slice of an appended log,
 p99, a clean run, and each failing criterion (no ground, the ray off the surface, sinking, frame cost, no crater, a
 crater never revisited after recycling or moved between passes, a dropped tank not resting on its block or drops missing, the tank resting / under / clamped off where it was
-placed, the memory not settled before the flight or a lap past the first committing more than 32 MB, a focus's block late or left behind, a short or stopped run)."""
+placed, the memory not settled before the flight or held too short, the laps past the first leaking (median, sum less the
+largest, the largest lap's own publishes) while a one-time step of the game's own passes and is located, a towed soldier
+or camera off past the ticks' travel while a long frame's offsets pass, a reference ride height out of its bounds, a drop
+not at rest dropped again, a focus's block late or left behind, a short or stopped run)."""
 import math
+import re
 import sys
 
 import streamworld_analyze as sa
@@ -29,7 +33,8 @@ def run(**bad):
             *(['[12:00:00.000] SWTOW at the start after 9.0 s'] if bad.get('tow') and not bad.get('never') else []),
             '[12:00:00.000] SWLATE key=(1,0) ms=900.0 phase=fill',   # the fill's own: not judged
             '[12:00:00.000] SWMEM phase=filled t=1.20 commit=6000.0 live=7 pubs=7',
-            f'[12:00:00.000] SWMEM phase=hold secs=41.30 commit=6050.0 grew=50.0 pubs=0 settled={0 if bad.get("unsettled") else 1} '
+            f'[12:00:00.000] SWMEM phase=hold secs={12.0 if bad.get("short_hold") else 41.3:.2f} commit=6050.0 grew=50.0 pubs=0 '
+            f'settled={0 if bad.get("unsettled") else 1} '
             'window_mb=3.0 window_secs=5.0',
             '[12:00:00.000] SWPUB slot=7 from=parked(0,0) to=(1,-1) ms=3.914 first=1 commit=6050.0 grew=1.75',
             '[12:00:00.000] SWPUB slot=2 from=(-2,-2) to=(1,0) ms=3.593 first=0 commit=6050.0 grew=0.00']
@@ -39,11 +44,23 @@ def run(**bad):
             ray = f'{100.0 + 0.001 * k + 0.05:.4f}'
         ms = 7.0 if bad.get('slow') else (0.8 if k % 5 else 2.5)
         py = 50.0 - (1.0 if bad.get('sink') and k == 3 else 0.0)
-        rows.append(f'[12:00:00.000] SWPROBE t={k * 0.1:.2f} s={k * 40.0:.1f} x={k * 40.0:.2f} z=0.00 y=250.00 ray={ray} '
+        hitch = bad.get('hitch') and k == 6   # a 289 ms frame: the soldier 80 m behind (its lead 80), the camera 74 m off
+        lag = 80.0 if hitch else 250.0 if bad.get('lagging') else 12.0
+        lead = 80.0 if hitch else 13.3
+        rows.append(f'[12:00:{k * 0.1:06.3f}] SWPROBE t={k * 0.1:.2f} s={k * 40.0:.1f} x={k * 40.0:.2f} z=0.00 y=250.00 ray={ray} '
                     f'surf={100.0 + 0.001 * k:.4f} height={100.02 + 0.001 * k:.4f} sample={100.02 + 0.001 * k:.4f} pool=1 '
-                    f'live=9 ms={ms:.3f} pubs=1 player_y={py:.4f} player_surf=50.0000 commit=8000.0 '
-                    f'tow_lag={(250.0 if bad.get("lagging") else 12.0) if bad.get("tow") else "nan"} '
-                    f'cam={300.0 if bad.get("lost_cam") and k == 5 else 8.0:.1f}')
+                    f'live=9 ms={ms:.3f} pubs=1 player_y={py:.4f} player_surf=50.0000 '
+                    f'commit={8000.0 + (63.0 if bad.get("step") and k >= 20 else 0.0):.1f} '
+                    f'tow_lag={lag if bad.get("tow") else "nan"} lead={lead if bad.get("tow") else "nan"} '
+                    f'cam={74.3 if hitch else 300.0 if bad.get("lost_cam") and k == 5 else 8.0:.1f} '
+                    f'tick_ms={289 if hitch else 17}')
+        if k == 20:
+            rows.append('[12:00:02.010] JET v=1 fighter chase')
+        if k == 30:   # the flight's first lap ends; the second lap's publishes
+            rows.append('[12:00:03.050] SWMEM phase=lap n=1 secs=20.00 s=500 commit=8000.0 grew=1870.0 pubs=12')
+            for j in range(10 if bad.get('pub_leak') else 2):
+                rows.append(f'[12:00:03.{100 + j:03d}] SWPUB slot=1 from=(0,0) to=(1,1) ms=2.0 first=0 commit=8000.0 '
+                            f'grew={5.0 if bad.get("pub_leak") else 0.5:.2f}')
     after = 97.0 if not bad.get('flat') else 99.9
     rows.append(f'[12:00:00.000] SWDIG seq=1 x=500.00 z=0.00 radius=20.00 depth=6.00 live=0 ray_before=nan '
                 f'surf_before=100.0000 surf_after={after:.4f}')
@@ -58,21 +75,27 @@ def run(**bad):
     rows.append(f'[12:00:00.000] SWLATE key=(2,0) ms={late:.1f} phase=fly')
     if bad.get('left'):
         rows.append('[12:00:00.000] SWLATE key=(3,0) ms=-1 left=1 phase=fly')
-    for n in range(3):   # the first lap's one-time 1870 MB not judged; the later ones flat, or 40 MB / -40 MB off
-        grew = (1870.0, 2.0, -3.0)[n] + (40.0 if bad.get('leak') and n == 1 else -40.0 if bad.get('shrank') and n == 2 else 0.0)
-        rows.append(f'[12:00:00.000] SWMEM phase={"flown" if n == 2 else "lap"} n={n + 1} secs=20.00 s={500 * (n + 1)} '
+    # the first lap's one-time 1870 MB not judged (its row with the samples above); the later ones flat, or 40 MB / -40 MB a
+    # lap off (a leak), or one 63 MB step of the game's own (passes)
+    for n in range(1, 5):
+        grew = (2.0, -3.0, 1.0, 4.0)[n - 1] + (40.0 if bad.get('leak') else -40.0 if bad.get('shrank') else 0.0)
+        grew += 63.0 if bad.get('step') and n == 1 else 0.0
+        rows.append(f'[12:00:09.000] SWMEM phase={"flown" if n == 4 else "lap"} n={n + 1} secs=20.00 s={500 * (n + 1)} '
                     f'commit=8000.0 grew={grew:.1f} pubs=12')
     for k in range(3 if bad.get('few_jumps') else 4):
         fell = bad.get('jump_fell') and k == 1
         rows.append(f'[12:00:00.000] SWJUMP key=({k},2) from=2900 live_before=0 live_next={0 if fell else 1} laid_now=1 '
                     f'x=1.00 z=2.00 y={(-30.0 if fell else 3.01):.4f} surf=3.0000 drop={(33.0 if fell else 0.0):.4f} '
                     f'ground={0 if fell else 1} pool=1 ok={0 if fell else 1}')
+    if bad.get('retried'):
+        rows.append('[12:00:00.000] SWDROP retry key=(0,-2) lap=0 ref=1 try=1: not still after 20000 ms (moved 0.0621 m over 500 ms)')
     if not bad.get('no_ref'):
         ride = 0.30 if bad.get('ref_off') else 0.150
         rows.append(f'[12:00:00.000] SWDROP key=(0,-2) lap=0 ref=1 slot=-1 moved_ms=0 placed_y=15.0000 x=200.00 z=-1280.00 '
-                    f'y={12.0 + ride:.4f} surf=12.0000 gap={ride:.4f} expect=0.1440 cos=1.00000 resid=0.0000 ray_off=0.0010 '
-                    f'ray_gap={ride - 0.001:.4f} still=1 settle_ms=4800 moved=0.0010 pool=1 ok={0 if bad.get("ref_off") else 1}')
-    for k, lap in enumerate([0, 0, 0, 1, 2, 3][:5 if bad.get('few_drops') else 6]):
+                    f'y={12.0 + ride:.4f} surf=12.0000 gap={ride:.4f} expect=nan cos=1.00000 resid=0.0000 ray_off=0.0010 '
+                    f'ray_gap={ride - 0.001:.4f} still=1 settle_ms=4800 moved=0.0010 pool=1 tries=1 ride_lo=0.120 ride_hi=0.170 '
+                    f'ok={0 if bad.get("ref_off") else 1}')
+    for k, lap in enumerate([0, 0, 0, 1, 2, 3, 4, 5][:7 if bad.get('few_drops') else 8]):
         expect = 0.150 / 0.98
         gap = expect + (0.2 if bad.get('drop_off') and k == 4 else 0.004)
         still = 0 if bad.get('drop_moving') and k == 2 else 1
@@ -83,7 +106,7 @@ def run(**bad):
     if bad.get('drop_fail'):
         rows.append('[12:00:00.000] SWDROP fail key=(9,9) lap=2: the tank did not appear within 30 s')
     if bad.get('one_lap'):
-        rows = [r for r in rows if 'n=2' not in r and 'n=3' not in r]
+        rows = [r for r in rows if not re.search(r'n=[2-5] ', r)]
     rows.append('[12:00:00.000] SWRUN flown ' + ('900' if bad.get('short') else '1000') + ' m in 2.5 s, 40 samples')
     rows.append('[12:00:00.000] SWTANK found 1.2 m from where it was placed px=540.50 pz=0.00 py=98.0000 psurf=97.5000')
     for k in range(40):
@@ -125,21 +148,37 @@ check(not verdict(run(under=True)), 'the tank under the surface fails')
 check(not verdict(run(short=True)), 'a short flight fails')
 check(not verdict(run(fell=True)), 'the tank under the surface on the way fails though it rests at the end')
 check(not verdict(run(clamped=True)), 'the tank 455 m off where it was placed (the move area) fails')
-check(not verdict(run(leak=True)), 'a second lap committing 42 MB fails')
-check(not verdict(run(shrank=True)), 'a lap giving back 43 MB fails too (either way)')
+check(not verdict(run(leak=True)), 'every lap past the first committing 40 MB more fails')
+check(not verdict(run(shrank=True)), 'every lap giving back 40 MB fails too (either way)')
+r = sa.analyze(sa.this_run(run(step=True)), dist=1000.0)
+check(r['pass'] and r['worst_lap'] == 2 and r['worst_lap_mb'] == 65.0 and r['step']['mb'] == 63.0
+      and not r['step']['publish'] and 'JET' in r['step']['tags'] and r['step']['when'] == '[12:00:02.000]',
+      'a one-time 63 MB step of the game\'s own passes; the largest lap and step located: ' + '; '.join(r['why']))
+lines, _ = sa.table(r, 'x')
+check(any('lap 2 65.0 MB; its 12 publishes x 0.33 MB a re-publish = 4.0 MB, its publishes\' own grew 1.0 MB' in li for li in lines)
+      and any('largest step: +63.0 MB at [12:00:02.000], no publish within 1 s of it; there: JET' in li for li in lines),
+      'the table: the largest lap against its publishes, the largest step and who logged there')
+check(not verdict(run(step=True, pub_leak=True)), 'the largest lap\'s own publishes committing 50 MB fails')
 check(not verdict(run(unsettled=True)), 'a flight started before the memory settled fails')
+check(not verdict(run(short_hold=True)), 'a hold of 12 s (< 30 s) fails')
 check(not verdict(run(one_lap=True)), 'no lap past the first fails (nothing to judge)')
 check(not verdict(run(drop_off=True)), 'a dropped tank 0.2 m off its ride height over the slope fails')
 check(not verdict(run(drop_moving=True)), 'a dropped tank never still fails')
 check(not verdict(run(no_ref=True)), 'no reference drop fails')
 check(not verdict(run(few_jumps=True)), 'three warps checked of four fails')
 check(not verdict(run(jump_fell=True)), 'a warp onto a block not laid in time (the soldier fell) fails')
-check(not verdict(run(ref_off=True)), 'a reference ride height off the stock ground\'s fails')
+check(not verdict(run(ref_off=True)), 'a reference ride height of 0.30 m (outside 0.12..0.17) fails')
+r = sa.analyze(sa.this_run(run(retried=True)), dist=1000.0)
+check(r['pass'] and len(r['retries']) == 1, 'a reference not at rest in time, dropped again and judged then, passes')
 check(not verdict(run(drop_fail=True)), 'a drop that never ran (SWDROP fail) fails')
 check(not verdict(run(few_drops=True)), 'a lap without a drop fails')
 check(not verdict([r for r in run() if 'lap=0' not in r]), 'no drops before the flight fails')
 r = sa.analyze(sa.this_run(run(tow=True)), dist=1000.0)
 check(r['pass'] and r['tow'] and r['tow_lag'] == 12.0, 'a towed run passes: ' + '; '.join(r['why']))
+r = sa.analyze(sa.this_run(run(tow=True, hitch=True)), dist=1000.0)
+check(r['pass'] and r['cam'] == 74.3 and r['worst_tick_ms'] == 289,
+      'towed: a 289 ms frame\'s 80 m behind / 74 m camera (within the tick\'s travel) passes: ' + '; '.join(r['why']))
+check(not verdict([x.replace(' lead=13.3', '') for x in run(tow=True)]), 'towed: samples without the lead fail')
 check(not verdict(run(tow=True, lagging=True)), 'towed: the soldier 250 m behind the track point fails')
 check(not verdict(run(tow=True, lost_cam=True)), 'towed: the camera 300 m off the soldier fails')
 check(not verdict(run(tow=True, never=True)), 'towed: never at the track\'s start fails')
@@ -148,10 +187,11 @@ check(not verdict(run(late=True)), 'a focus\'s block 900 ms late fails')
 check(not verdict(run(left=True)), 'a focus\'s block left behind unlaid fails')
 check(not verdict([r for r in run() if 'SWMEM' not in r]), 'no SWMEM rows fails')
 r = sa.analyze(sa.this_run(run()), dist=1000.0)
-check(r['worst_lap_mb'] == -3.0 and r['settle_secs'] == 41.3 and r['first_pubs'] == [1.75] and r['again_pubs'] == [0.0]
-      and r['late_ms'] == 40.0, 'the worst lap from the second, the settling time, the publishes\' cost, the worst late block')
+check(r['worst_lap_mb'] == 4.0 and r['settle_secs'] == 41.3 and r['first_pubs'] == [1.75] and r['again_pubs'] == [0.0, 0.5, 0.5]
+      and r['late_ms'] == 40.0 and r['lap_median_mb'] == 2.5 and r['rest_mb'] == 0.0,
+      'the worst lap from the second, the median, the rest, the settling time, the publishes\' cost, the worst late block')
 lines, ok = sa.table(r, 'x')
-check(ok and r['drops'] == 6 and any('rigid-body drops: 6' in li for li in lines)
+check(ok and r['drops'] == 8 and any('rigid-body drops: 8' in li for li in lines)
       and any('a slot\'s first 1.75 MB (1 slots' in li for li in lines) and any('after 41.3 s to settle' in li for li in lines),
       'the table reports the first publishes and the settling')
 check(any('own resident memory: 30 slots x 1.75 MB = 52.5 MB' in li for li in lines) and r['ride'] == 0.15

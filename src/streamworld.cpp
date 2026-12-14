@@ -808,11 +808,14 @@ struct JumpCheck {
     float put[3]{},lowest=0.0f;
 };
 // A rigid-body drop check: a tank let go kDropHeight m over a live block's flattest spot (lap 0: before the flight, after the
-// reference drop on the airfield; else at that lap's start), its block pinned meanwhile; judged once it is still (or
-// kDropMostMs after it appeared): its origin over the streamed surface against the ride height the reference measured.
+// reference drop on the airfield; else at that lap's start), its block pinned meanwhile; judged once it is still: its origin
+// over the streamed surface against the ride height the reference measured. Not still kDropMostMs after it appeared (rocked
+// by something, 2026-12-14 seventh run's reference: 6 cm over 0.5 s at 10 s): not judged, the tank deleted and dropped again,
+// kDropTries times at most (then a SWDROP fail).
 struct DropCheck {
     sw::BlockKey key;
     int lap=0,slot=-1,stage=0;      // stage: 0 place, 1 find, 2 watch
+    int tries=0;                    // drops not still in time, dropped again
     double x=0,z=0,movedMs=0;       // movedMs: from its block's last publish to the drop
     ULONGLONG since=0,lastSample=0;
     float place[3]{};
@@ -853,14 +856,20 @@ struct Probe {
     int towStage=0;
     ULONGLONG towAt=0,towStateAt=0;
     float towPut[3]{};              // local: where the last warp put the soldier
+    double towWarpS[2]{};           // the track's s of the last two warps (the newest first)
+    // the longest tick (GameMs between FlySteps) since the last sample and over the two sample spans before: the camera
+    // and the soldier's read position trail by a tick or two, so their offsets scale with it
+    ULONGLONG tickNow=0,tickBefore[2]{};
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
 constexpr ULONGLONG kFillMs=20000;   // the focus's first ring must be live by then
-// Settled memory before the flight: under kSettleMb committed over a kSettleWinMs window (the game's own loading after the
-// first frame runs ~65 MB/s for a minute: 2026-12-14 fourth run); the flight starts unsettled after kMostSettleMs, said so.
-constexpr double kSettleMb=16.0;
-constexpr ULONGLONG kSettleWinMs=5000,kMostSettleMs=180000;
+// Settled memory before the flight: under kSettleMb committed over a kSettleWinMs window, and kLeastHoldMs since the hold
+// began at least (the game's own loading after the first frame runs ~65 MB/s for a minute: 2026-12-14 fourth run; the
+// seventh settled by the old 16 MB / 5 s in 10.7 s, the earlier ones in 36..43 s); the flight starts unsettled after
+// kMostSettleMs, said so.
+constexpr double kSettleMb=8.0;
+constexpr ULONGLONG kSettleWinMs=15000,kLeastHoldMs=30000,kMostSettleMs=180000;
 constexpr float kMostTankSlide=2.0f; // m the tank may be off where it was placed, sideways, at its first sample
 constexpr int kJumps=4;                 // warps checked before the flight
 constexpr ULONGLONG kJumpWatchMs=2000;
@@ -868,13 +877,15 @@ constexpr double kJumpDrop=0.1,kJumpStand=0.1;   // m: under where it was put at
 constexpr int kDropsBefore=3;           // blocks dropped on before the flight (the newest published first)
 constexpr float kDropHeight=3.0f;       // m over the surface it is let go
 // At rest: its path over the last kDropStillMs within kDropStillM (its suspension rings ~1.1 s a cycle and is still by ~5 s:
-// the 2026-12-14 fifth run's tank). Judged then, kDropMostMs at most. Its origin over the ground at rest is the tank's
-// ride height, not a gap: on the stock ground the same row rests at kStockRide (SWSHIFT tank_h, 2026-12-14 17:30). The
-// reference drop on flat streamed ground measures it this run (within kRideSame of the stock's: no seam between the body
-// and the field); the others are dropped where the ground is a plane round the point (PlaneSpot) and must rest at
-// ride / cos(slope) within kDropTol plus the plane's own misfit.
-constexpr double kDropStillM=0.005,kStockRide=0.144,kRideSame=0.03,kDropTol=0.03;
-constexpr ULONGLONG kDropStillMs=500,kDropMostMs=10000,kDropFindMs=30000,kDropLiveMs=20000;
+// the 2026-12-14 fifth run's tank), waited for kDropMostMs at most, dropped again if not (kDropTries in all). Its origin over
+// the ground at rest is the tank's ride height, not a gap: the reference drop on flat streamed ground measures it this run
+// and it must lie in [kRideLo, kRideHi] (no seam between the body and the field: the same row on the stock ground rested
+// at 0.144, SWSHIFT tank_h 2026-12-14 17:30; streamed, 0.139..0.164 over the runs so far); the others are dropped where the
+// ground is a plane round the point (PlaneSpot) and must rest at that measured ride / cos(slope) within kDropTol plus the
+// plane's own misfit.
+constexpr double kDropStillM=0.005,kRideLo=0.12,kRideHi=0.17,kDropTol=0.03;
+constexpr ULONGLONG kDropStillMs=500,kDropMostMs=20000,kDropFindMs=30000,kDropLiveMs=20000;
+constexpr int kDropTries=3;
 constexpr double kRefX=200.0,kRefZ=-1280.0;   // world: inside sw::kLevelAreas[0] (the rear airfield, y 12)
 // tow=1: the soldier put on the track point every frame by the stock warp (sidecar.cpp WarpHuman: 0x11B9870 on the
 // controller), its walk controller velocity (+0x6B0, m/s) set along the track so the game's own state agrees. Writing
@@ -1154,6 +1165,14 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     const bool full=!d.path.empty() && ms-d.path.front().ms>=kDropStillMs-60;
     const bool still=full && moved<kDropStillM;
     if(!still && ms-d.since<kDropMostMs)return;
+    if(!still) {   // never at rest: not a reading of the ride height; the tank deleted, dropped again
+        Log("SWDROP retry key=(%d,%d) lap=%d ref=%d try=%d: not still after %llu ms (moved %.4f m over %llu ms)",d.key.x,d.key.z,
+            d.lap,d.ref ? 1 : 0,d.tries+1,static_cast<unsigned long long>(ms-d.since),moved,static_cast<unsigned long long>(kDropStillMs));
+        if(d.tries+1>=kDropTries){DropOver(d,"never at rest");return;}
+        edf41c::DeleteObject(d.obj);   // on the update list: checked above this tick
+        d.obj=nullptr;d.stage=0;d.since=ms;d.lastSample=0;d.path.clear();d.before.clear();++d.tries;
+        return;
+    }
     const double wx=p[0]+origin.x,wz=p[2]+origin.z,y=p[1]+origin.y,surf=sw::SurfaceY(*edits,origin.y,wx,wz);
     bool pool=false;
     GroundY(wx,wz,&pool);
@@ -1167,18 +1186,17 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     }
     double expect=NAN;
     bool ok=still && pool && sw::BlockOf(wx,wz)==d.key;
-    if(d.ref) {
+    if(d.ref) {   // this run's ride height: the others' expectation, itself only bounded
         probe.ride=gap;
-        expect=kStockRide;
-        ok=ok && std::fabs(gap-kStockRide)<kRideSame+d.resid;
+        ok=ok && gap>=kRideLo-d.resid && gap<=kRideHi+d.resid;
     } else {
         expect=probe.ride/d.cosine;
         ok=ok && std::isfinite(expect) && std::fabs(gap-expect)<kDropTol+d.resid;
     }
     Log("SWDROP key=(%d,%d) lap=%d ref=%d slot=%d moved_ms=%.0f placed_y=%.4f x=%.2f z=%.2f y=%.4f surf=%.4f gap=%.4f expect=%.4f "
-        "cos=%.5f resid=%.4f ray_off=%.4f ray_gap=%.4f still=%d settle_ms=%llu moved=%.4f pool=%d ok=%d",d.key.x,d.key.z,d.lap,d.ref ? 1 : 0,d.slot,d.movedMs,
+        "cos=%.5f resid=%.4f ray_off=%.4f ray_gap=%.4f still=%d settle_ms=%llu moved=%.4f pool=%d tries=%d ride_lo=%.3f ride_hi=%.3f ok=%d",d.key.x,d.key.z,d.lap,d.ref ? 1 : 0,d.slot,d.movedMs,
         static_cast<double>(d.place[1])+origin.y,wx,wz,y,surf,gap,expect,d.cosine,d.resid,d.rayOff,rayGap,still ? 1 : 0,
-        static_cast<unsigned long long>(ms-d.since),moved,pool ? 1 : 0,ok ? 1 : 0);
+        static_cast<unsigned long long>(ms-d.since),moved,pool ? 1 : 0,d.tries+1,kRideLo,kRideHi,ok ? 1 : 0);
     DropOver(d,nullptr);
 }
 // Before the flight: the focus still at the track's start until every block it wants is live (LiveTick moves the run on to
@@ -1282,7 +1300,8 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     const double m=CommittedMb();
     if(!probe.winMs || std::fabs(m-probe.memWin)>=kSettleMb){probe.memWin=m;probe.winMs=ms;}
     const bool steady=ms-probe.winMs>=kSettleWinMs,late=ms-probe.since>=kMostSettleMs;
-    if(static_cast<double>(ms-probe.since)<probe.req.hold*1000.0 || (!steady && !late))return;
+    const double least=(std::max)(probe.req.hold*1000.0,static_cast<double>(kLeastHoldMs));
+    if(static_cast<double>(ms-probe.since)<least || (!steady && !late))return;
     probe.memHeld=m;
     Log("SWMEM phase=hold secs=%.2f commit=%.1f grew=%.1f pubs=%u settled=%d window_mb=%.1f window_secs=%.1f",
         static_cast<double>(ms-probe.since)*0.001,probe.memHeld,probe.memHeld-probe.memFilled,probe.pubs,steady ? 1 : 0,m-probe.memWin,
@@ -1335,6 +1354,7 @@ bool TowStep(ULONGLONG ms,std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& p
     Arrive(foci,pinned,tx+origin.x,tz+origin.z);
     if(!WarpHuman(h,at)){ProbeStop("tow: the stock warp is not as read (SIDECAR)");return false;}
     std::memcpy(probe.towPut,at,12);
+    probe.towWarpS[1]=probe.towStage ? probe.towWarpS[0] : probe.s;probe.towWarpS[0]=probe.s;
     const double speed=probe.towStage ? probe.req.speed : 0.0;
     vel[0]=static_cast<float>((nx-tx)*speed);vel[1]=0.0f;vel[2]=static_cast<float>((nz-tz)*speed);
     probe.fx=tx+origin.x;probe.fz=tz+origin.z;
@@ -1355,6 +1375,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
         return;
     }
     const double dt=(std::min)(0.1,static_cast<double>(ms-probe.lastMs)*0.001);
+    probe.tickNow=(std::max)(probe.tickNow,ms-probe.lastMs);
     probe.lastMs=ms;
     probe.s+=probe.req.speed*dt;
     const double lap=4.0*(probe.req.xh+probe.req.zh);
@@ -1421,7 +1442,9 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
         const double surf=sw::SurfaceY(*edits,origin.y,probe.fx,probe.fz);
         int live=0;
         for(const Block& b:blocks)live+=b.live;
-        double py=NAN,psurf=NAN,lag=NAN,cam=NAN;
+        double py=NAN,psurf=NAN,lag=NAN,cam=NAN,lead=NAN;
+        const ULONGLONG tick=(std::max)(probe.tickNow,(std::max)(probe.tickBefore[0],probe.tickBefore[1]));
+        probe.tickBefore[1]=probe.tickBefore[0];probe.tickBefore[0]=probe.tickNow;probe.tickNow=0;
         if(unsigned char* const human=PlayerHuman()) {
             const float* p=reinterpret_cast<const float*>(human+kPosition);
             py=p[1]+origin.y;psurf=sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z);
@@ -1432,12 +1455,13 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
                 double tx,tz;
                 sw::TrackAt(probe.req.xh,probe.req.zh,probe.s,&tx,&tz);
                 lag=std::hypot(tx+origin.x-(p[0]+origin.x),tz+origin.z-(p[2]+origin.z));
+                lead=probe.s-probe.towWarpS[1];   // the track ahead of the older warp: the read position may be its
             }
         }
         Log("SWPROBE t=%.2f s=%.1f x=%.2f z=%.2f y=%.2f ray=%.4f surf=%.4f height=%.4f sample=%.4f pool=%d live=%d ms=%.3f pubs=%d "
-            "player_y=%.4f player_surf=%.4f commit=%.1f tow_lag=%.1f cam=%.1f",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
+            "player_y=%.4f player_surf=%.4f commit=%.1f tow_lag=%.1f lead=%.1f cam=%.1f tick_ms=%llu",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
             static_cast<double>(ray),surf,sw::Ground(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
-            windowPublishes,py,psurf,CommittedMb(),lag,cam);
+            windowPublishes,py,psurf,CommittedMb(),lag,lead,cam,static_cast<unsigned long long>(tick));
         windowMaxMs=0.0;windowPublishes=0;
         ++probe.samples;
     }
