@@ -80,6 +80,7 @@ struct Item {
     St st=St::kIdle;
     bool none=false;                  // a single whose state builds nothing (destroyed, no `_gr`): never placed so
     bool want=false;                  // this frame's
+    bool expiredSaid=false;           // a placed single's object gone without our Delete (logged once)
     double dist=kFarAway;             // its unit's to the lead segment (the build / attach order)
     std::uint32_t slot=0;             // 0: none (kSlotBase + k)
     unsigned char* frag=nullptr;      // the fragment, then the cinfo after it
@@ -121,7 +122,6 @@ struct Block {
     std::uint32_t statesSeen=0;       // statesGen the marks were worked out at (0: never)
     ULONGLONG watchAt=0;
     double attachUs=0.0;              // since the publish, until ready
-    long bodiesBefore=-1;
 };
 
 struct Job {
@@ -705,7 +705,6 @@ void AttachStep(const ms::Map& map) noexcept {
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         if(b.stage!=Stage::kActive || !b.published)continue;
-        if(b.bodiesBefore<0)b.bodiesBefore=ms::LiveBodies();
         for(Item& it:b.items)if(it.st==St::kReady && it.want)want.push_back({it.dist,{&b,&it}});
     }
     if(want.empty())return;
@@ -737,10 +736,10 @@ void ReadyCheck(Block& b) noexcept {
     }
     b.readySaid=true;
     const double readyMs=NowMs()-b.pubMs;
-    const long bodies=ms::LiveBodies();
-    Log("SWPROP ready block=(%d,%d) props=%u singles=%d fars=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d obstacles=%d bodies_delta=%ld",
-        b.key.x,b.key.z,table->Find(b.key).count,singles,fars,skipped,failed,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,obstacles,
-        bodies>=0 && b.bodiesBefore>=0 ? bodies-b.bodiesBefore : -1);
+    // own_bodies: the placed items' own bodies (a world-wide body count would take in the terrain's and other blocks'
+    // at the same time).
+    Log("SWPROP ready block=(%d,%d) props=%u singles=%d fars=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d obstacles=%d",
+        b.key.x,b.key.z,table->Find(b.key).count,singles,fars,skipped,failed,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,obstacles);
     ++sumReady;
     sumWorstReadyMs=(std::max)(sumWorstReadyMs,readyMs);
 }
@@ -765,7 +764,17 @@ void WatchStep(Block& b) noexcept {
     b.watchAt=GameMs()+kWatchMs;
     const bool records=Records();
     for(Item& it:b.items) {
-        if(it.isFar || it.st!=St::kPlaced || !ms::Alive(it.object.ctrl))continue;
+        if(it.isFar || it.st!=St::kPlaced)continue;
+        if(!ms::Alive(it.object.ctrl)) {
+            // Gone without our Delete (the stock let go of it): no object, so no obstacle; said once.
+            if(!it.expiredSaid) {
+                it.expiredSaid=true;
+                ObstacleGone(it);
+                Log("SWPROP expired id=%llu block=(%d,%d): its object went without our Delete",
+                    static_cast<unsigned long long>(table->PropAt(it.index).id),b.key.x,b.key.z);
+            }
+            continue;
+        }
         auto o=static_cast<unsigned char*>(it.object.ptr);
         if(!Readable(o,ms::kObjSpan))continue;
         const sp::Prop& tp=table->PropAt(it.index);
@@ -832,7 +841,7 @@ void TakeHooks(const ms::Map& map) noexcept {
             if(it==blocks.end()){NewBlock(h.key,true);continue;}
             Block& b=*it->second;
             if(b.stage==Stage::kTearing){b.again=true;continue;}
-            if(!b.published){b.published=true;b.pubMs=NowMs();b.readySaid=false;b.attachUs=0.0;b.bodiesBefore=-1;}
+            if(!b.published){b.published=true;b.pubMs=NowMs();b.readySaid=false;b.attachUs=0.0;}
         } else {
             auto it=blocks.find(h.key);
             if(it==blocks.end())continue;
@@ -1021,6 +1030,7 @@ struct ProbeRun {
     std::vector<float> frames;   // ms
     int nearFrames=0,nearMissFrames=0,nearMissMost=0;
     double speedMost=0.0;
+    std::vector<std::uint64_t> watched;   // the ids the probe destroyed or broke (SWPTEST watch every report)
 } probe;
 
 bool ParseProbe(const char* args,ProbeReq& r) noexcept {
@@ -1117,16 +1127,21 @@ void ProbeAct() noexcept {
             }
             ForceDestroy(o,it.pos);
             ++destroyed;
+            probe.watched.push_back(tp.id);
             used.push_back({&b,it.unit});
             Log("SWPTEST destroyed id=%llu block=(%d,%d) group=%d flag=%d gr=%d hull=%u",static_cast<unsigned long long>(tp.id),b.key.x,
                 b.key.z,tp.group ? static_cast<int>(tp.group-1) : -1,At<unsigned char>(o,ms::kObjDestroyed),t.EntryName(0)[0] ? 1 : 0,t.hull);
             continue;
         }
-        if(ms::PartCount(it.preload.ptr)<2)continue;
-        const std::uint64_t j=ms::PartCount(it.preload.ptr)-1;
+        // The last part drawn (some trailing parts are never drawn: an LOD, a light), not the root.
+        std::uint64_t j=ms::PartCount(it.preload.ptr);
+        while(j>1 && ms::PartDrawn(it.preload.ptr,j-1)!=1)--j;
+        if(j<=1)continue;
+        --j;
         if(!HidePart(it.preload.ptr,j))continue;
         ++broke;
         used.push_back({&b,it.unit});
+        probe.watched.push_back(tp.id);
         const int k=sp::TemplatePart(t.parts,it.build.omit,static_cast<std::uint32_t>(j));
         Log("SWPTEST broke id=%llu block=(%d,%d) group=%d part=%llu tpart=%d",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
             tp.group ? static_cast<int>(tp.group-1) : -1,static_cast<unsigned long long>(j),k);
@@ -1153,6 +1168,23 @@ void ProbeReport() noexcept {
                 if(At<long>(c,8)>=2)++inWorld;   // the world's reference beside ours
             }
     Log("SWPTEST obstacles held=%d in_world=%d",held,inWorld);
+    // What became of each prop the probe hit: its item (none: its block's record gone), its object, its recorded state.
+    for(const std::uint64_t id:probe.watched) {
+        const Item* hit=nullptr;
+        for(const auto& kv:blocks) {
+            for(const Item& it:kv.second->items)
+                if(!it.isFar && table->PropAt(it.index).id==id){hit=&it;break;}
+            if(hit)break;
+        }
+        const sp::State s=states.Of(id);
+        auto o=hit ? static_cast<unsigned char*>(hit->object.ptr) : nullptr;
+        const bool alive=hit && ms::Alive(hit->object.ctrl);
+        const bool read=alive && Readable(o,ms::kObjSpan);
+        Log("SWPTEST watch id=%llu st=%d alive=%d flag=%d hp=%.1f held=%d state_destroyed=%d state_parts=0x%llx records=%d",
+            static_cast<unsigned long long>(id),hit ? static_cast<int>(hit->st) : -1,alive ? 1 : 0,read ? At<unsigned char>(o,ms::kObjDestroyed) : -1,
+            read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,hit && aiobstacle::Held(hit->obstacle) ? 1 : 0,s.destroyed ? 1 : 0,
+            static_cast<unsigned long long>(s.broken),Records() ? 1 : 0);
+    }
     Log("SWPTEST near r=%d speed_max=%.1f frames=%d missing_frames=%d missing_max=%d",Cfg().streamWorldPropsNear,probe.speedMost,
         probe.nearFrames,probe.nearMissFrames,probe.nearMissMost);
     probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
@@ -1168,6 +1200,7 @@ void ProbeTick() noexcept {
         probe.frames.clear();
         probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
         probe.speedMost=0.0;
+        probe.watched.clear();
         QueryPerformanceCounter(&probe.last);
         Log("SWPTEST start destroy=%d break=%d settle=%d",probe.req.destroy,probe.req.breaks,probe.req.settle);
         return;

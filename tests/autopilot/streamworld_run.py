@@ -16,7 +16,7 @@ real object.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
-wait). The game must be closed. Only this launch's rows of the log (from its size when the launch began) are kept, in build/streamworld_run.log;
+wait). The game must be closed. Only this launch's rows of the log (from its mark on, across rotations: launch_log.py) are kept, in build/streamworld_run.log;
 a crash is reported as its CRASH row and the last STREAMWORLD / SWRUN row before it. Exit code: 0 when it passed, else 1.
 """
 from __future__ import annotations
@@ -30,6 +30,7 @@ import allforces_launch  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
+import launch_log  # noqa: E402
 import ledger  # noqa: E402
 import make_bigmap  # noqa: E402
 import make_streamworld  # noqa: E402
@@ -56,7 +57,7 @@ def options(argv: list[str]) -> dict:
 
 def until_ended(log: str, start: int):
     """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way: only the rows this
-    launch appended (from byte `start`), so an earlier launch's `SWRUN done` cannot end it."""
+    launch appended (from its mark on, across the rotated .log.1 / .log.2: launch_log.py), so an earlier launch's `SWRUN done` cannot end it."""
     def watch() -> None:
         while True:
             rows = analyze.this_run(analyze.rows_since(log, start))
@@ -120,7 +121,7 @@ def main(argv: list[str]) -> int:
                                    extra=(probe,), during=until_ended(log, start))
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
-                        f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
+                        f.write('\n'.join(analyze.launch_rows(log, start)) + '\n')
             finally:
                 if drive.game_pids():
                     print('!!! the game is still running: the pool and the ini stay as they are')
@@ -140,6 +141,10 @@ def main(argv: list[str]) -> int:
                 allforces_launch.unmount(game)
     with open(kept, encoding='utf-8', errors='replace') if os.path.isfile(kept) else open(os.devnull) as f:
         launch = f.read().splitlines()
+    lost = [r for r in launch if r.startswith(launch_log.LOST)]
+    if lost:
+        print('\n'.join(lost + ['FAIL (the rows are not all there: no verdict on a part of the run)']))
+        return 1
     rows = analyze.this_run(launch)
     if not rows:
         print('\n'.join([f'no SWRUN run in this launch\'s log ({kept}; drive.py rc {rc})', *(analyze.crash(launch) or [

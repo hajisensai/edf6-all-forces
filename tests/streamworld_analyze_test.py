@@ -238,8 +238,28 @@ with tempfile.TemporaryDirectory() as d:
     with open(log, 'a', encoding='utf-8', newline='\n') as f:
         f.write('18:38:53.834 STREAMWORLD new launch\n')
     check(sa.rows_since(log, start) == ['18:38:53.834 STREAMWORLD new launch'], 'rows_since keeps only this launch')
-    check(sa.rows_since(os.path.join(d, 'none.log'), 0) == [] and sa.log_size(os.path.join(d, 'none.log')) == 0,
-          'no log: nothing')
+    none = os.path.join(d, 'none.log')
+    check(sa.rows_since(none, sa.log_size(none)) == [] and sa.log_size(none) == (0, 0), 'no log: nothing')
+    # Rotation (common/log.cpp: .log -> .log.1 -> .log.2): the marked file followed by its identity.
+    def rotate(text):
+        if os.path.exists(log + '.1'):
+            os.replace(log + '.1', log + '.2')
+        os.replace(log, log + '.1')
+        with open(log, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+    rotate('a\n')
+    check(sa.read_launch(log, start) == (['18:38:53.834 STREAMWORLD new launch', 'a'], None), 'one rotation: .log.1 from the mark, then .log')
+    rotate('b\n')
+    check(sa.read_launch(log, start) == (['18:38:53.834 STREAMWORLD new launch', 'a', 'b'], None), 'two rotations: .log.2 on')
+    rotate('c\n')
+    rows, lost = sa.read_launch(log, start)
+    check(lost is not None and 'rotated past' in lost and rows == ['a', 'b', 'c'], 'three rotations: the start lost, said')
+    check(sa.launch_rows(log, start)[0].startswith('LAUNCHLOG lost:'), 'launch_rows: the lost row first (the run fails on it)')
+    fresh = os.path.join(d, 'fresh.log')
+    m = sa.log_size(fresh)
+    with open(fresh, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('x\n')
+    check(sa.read_launch(fresh, m) == (['x'], None), 'no log at the mark: all of the new one')
 
 print(f'{len(failures)} failed')
 sys.exit(1 if failures else 0)

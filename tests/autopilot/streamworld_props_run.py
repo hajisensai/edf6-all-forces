@@ -29,6 +29,7 @@ import allforces_launch  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
+import launch_log  # noqa: E402
 import ledger  # noqa: E402
 import make_bigmap  # noqa: E402
 import make_streamworld  # noqa: E402
@@ -124,7 +125,7 @@ def main(argv: list[str]) -> int:
                                    extra=(track, props), during=until_ended(log, start))
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
-                        f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
+                        f.write('\n'.join(analyze.launch_rows(log, start)) + '\n')
             finally:
                 if drive.game_pids():
                     print('!!! the game is still running: the pool, the props and the ini stay as they are')
@@ -151,6 +152,10 @@ def main(argv: list[str]) -> int:
                 allforces_launch.unmount(game)
     with open(kept, encoding='utf-8', errors='replace') if os.path.isfile(kept) else open(os.devnull) as f:
         launch = f.read().splitlines()
+    lost = [r for r in launch if r.startswith(launch_log.LOST)]
+    if lost:
+        print('\n'.join(lost + ['FAIL (the rows are not all there: no verdict on a part of the run)']))
+        return 1
     rows = analyze.this_run(launch)
     if not rows:
         print('\n'.join([f'no SWRUN run in this launch\'s log ({kept}; drive.py rc {rc})', *(analyze.crash(launch) or [

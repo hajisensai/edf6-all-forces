@@ -44,6 +44,8 @@ crash = base.crash
 this_run = base.this_run
 rows_since = base.rows_since
 log_size = base.log_size
+read_launch = base.read_launch
+launch_rows = base.launch_rows
 
 
 def _rows(rows: list[str], tag: str, have: str | None = None) -> list[dict]:
@@ -143,7 +145,10 @@ def analyze(rows: list[str]) -> dict:
             pid = d.get('id')
             posted = [j for j, rr in indexed[i + 1:] for e in [parse(rr, 'SWPROP state')] if e and e.get('id') == pid and e.get('kind') == 3]
             if not posted:
-                why.append(f'destroyed id {pid}: no destroyed event posted')
+                seen = [w for w in _rows(rows, 'SWPTEST watch') if w.get('id') == pid]
+                why.append(f'destroyed id {pid}: no destroyed event posted' + (
+                    f' (last seen: st={seen[-1].get("st")} alive={seen[-1].get("alive")} flag={seen[-1].get("flag")} '
+                    f'records={seen[-1].get("records")})' if seen else ''))
             elif d.get('group', -1) >= 0:
                 g = d['group']
                 if any(j > posted[0] and p.get('group') == g for j, p in far_in):

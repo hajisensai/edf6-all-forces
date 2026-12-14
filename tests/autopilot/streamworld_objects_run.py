@@ -23,7 +23,7 @@ models (its index must list <b>.mdb).
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
-wait). The game must be closed. Only this launch's rows of the log (from its size when the launch began) are kept, in
+wait). The game must be closed. Only this launch's rows of the log (from its mark on, across rotations: launch_log.py) are kept, in
 build/streamworld_objects.log, and analysed from there. Exit code: 0 when every unknown passed, else 1.
 """
 from __future__ import annotations
@@ -36,6 +36,7 @@ import time
 import allforces_launch  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
+import launch_log  # noqa: E402
 import map_pack_index  # noqa: E402
 import gamelease  # noqa: E402
 import streamworld_objects_analyze as analyze  # noqa: E402
@@ -82,7 +83,7 @@ def built_pack(folder: str, model: str) -> tuple[str, dict[str, bytes]]:
 
 def until_ended(log: str, start: int):
     """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way: only the rows this
-    launch appended (from byte `start`), so an earlier launch's `SWOBJ done` cannot end it."""
+    launch appended (from its mark on, across the rotated .log.1 / .log.2: launch_log.py), so an earlier launch's `SWOBJ done` cannot end it."""
     def watch() -> None:
         while True:
             rows = analyze.rows_since(log, start)
@@ -137,7 +138,7 @@ def main(argv: list[str]) -> int:
                                ini=('RangePlace=1',), extra=(probe,), during=until_ended(log, start))
             finally:
                 with open(kept, 'w', encoding='utf-8', newline='\n') as f:
-                    f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
+                    f.write('\n'.join(analyze.launch_rows(log, start)) + '\n')
         finally:
             if drive.game_pids():
                 print('!!! the game is still running: the extra pack stays in Mods/MAP too')
@@ -148,7 +149,12 @@ def main(argv: list[str]) -> int:
             else:
                 allforces_launch.unmount(game)
     with open(kept, encoding='utf-8', errors='replace') as f:
-        rows = analyze.this_run(f.read().splitlines())
+        launch = f.read().splitlines()
+    lost = [r for r in launch if r.startswith(launch_log.LOST)]
+    if lost:
+        print('\n'.join(lost + ['FAIL (the rows are not all there: no verdict on a part of the run)']))
+        return 1
+    rows = analyze.this_run(launch)
     lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})', rc)
     if not rows:
         lines.append('no SWOBJ run in this launch\'s log (the probe never got the request: see PROBE swobj in the '

@@ -28,8 +28,8 @@ def good() -> list[str]:
     rows += [
         '[00:01:09] SWPROP far in group=4 block=(1,0) ok=1',
         '[00:01:09] SWPROP far in group=5 block=(1,0) ok=1',
-        '[00:01:10] SWPROP ready block=(1,0) props=20 singles=12 fars=2 skipped=1 failed=0 ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 bodies_delta=40',
-        '[00:01:11] SWPROP ready block=(0,1) props=10 singles=10 fars=0 skipped=0 failed=0 ms=250 attach_us=500 prefetched=1 own_bodies=20 obstacles=9 bodies_delta=20',
+        '[00:01:10] SWPROP ready block=(1,0) props=20 singles=12 fars=2 skipped=1 failed=0 ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12',
+        '[00:01:11] SWPROP ready block=(0,1) props=10 singles=10 fars=0 skipped=0 failed=0 ms=250 attach_us=500 prefetched=1 own_bodies=20 obstacles=9',
         '[00:01:12] SWPTEST frames n=600 p50=16.6 p99=40.0 max=80.0',
         '[00:01:13] SWPTEST obstacles held=10 in_world=0',
         '[00:01:13] SWPTEST near r=500 speed_max=30.0 frames=600 missing_frames=12 missing_max=3',
@@ -54,7 +54,7 @@ def good() -> list[str]:
         '[00:02:10] SWPROP replay id=7 block=(1,0) destroyed=1 none=0 flag=1 hp=0.0 omit=0x0 parts=0 render=1 bodies=2 ok=1',
         '[00:02:10] SWPROP replay id=8 block=(0,1) destroyed=1 none=1',
         '[00:02:10] SWPROP replay id=9 block=(1,0) destroyed=0 none=0 flag=0 hp=-1.0 omit=0x20 parts=11 render=1 bodies=9 ok=1',
-        '[00:02:11] SWPROP ready block=(1,0) props=20 placed=19 skipped=1 failed=0 ms=400 attach_us=900 prefetched=1 own_bodies=38 obstacles=18 bodies_delta=38',
+        '[00:02:11] SWPROP ready block=(1,0) props=20 singles=12 fars=1 skipped=1 failed=0 ms=400 attach_us=900 prefetched=1 own_bodies=38 obstacles=11',
         '[00:02:20] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=12 fars=2 going=0 obstacles_live=11 obstacles_in=32 obstacles_out=21',
         '[00:02:30] SWRUN done']
     return rows

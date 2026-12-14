@@ -59,7 +59,7 @@
 4. **发布 / 回收挂点**：`streamworld.cpp` 的 `Publish` 在块换到新位置时调 `StreamWorldPropsBlockOut(旧 key)` + `StreamWorldPropsBlockIn(新 key, 原点)`（原地重建不调），`Park` 在块在场时调 `StreamWorldPropsBlockOut(key)`。两者只入队（自己的锁），本模块的 tick 排在 StreamWorldTick 之后取。这是唯一改到地形运行时的地方，就是合并点；地图名由 `terrain_destruct.cpp` 的预载钩子在 `StreamWorldMapLoading` 旁边调 `StreamWorldPropsMapLoading` 给（读 `Mods\MAP\<名>.PROPS`）。任务 reset 与地图预载先后不定，表在游戏线程上按「新表到了」取，取前把旧的放掉。
 5. **挂接**（游戏线程，只按时间预算）：已发布块里「想要、已 ready」的项全局按距离排序，近的先挂，每帧用到 `StreamWorldPropsFrameUs` 为止（至少一个）：cinfo `0x125AF0` → 工厂 `0x111C50` → MapMgr+0xD8 登记 → Preload vtable 槽 0 挂接。
    - 低模挂上记 `SWPROP far in group= block=`；单栋按状态重建时记 `SWPROP replay`。
-   - 一块想要的项都挂上时记 `SWPROP ready block= singles= fars= ms=`，ms 是从发布到挂齐，就是玩家能看到的弹出延迟；同一行带 `bodies_delta`（挂前挂后 Havok 活体数差）。
+   - 一块想要的项都挂上时记 `SWPROP ready block= singles= fars= ms=`，ms 是从发布到挂齐，就是玩家能看到的弹出延迟；同一行带 `own_bodies`（挂上项自有的碰撞体数；不再记全世界活体数差 `bodies_delta`：它把同时进出的地形块和别的块也算进去，首次实机里出现过负数）。
    - 造好之后若原点变了（地图平移）或该物件的状态变了（别处来的事件），在游戏线程上用新位置 / 新部件集重建这一项再挂。
 6. **拆除**（块回收，或从未发布的块离开预取范围 + 512 m 滞回）：所有项撤下 → 等 weak_ptr 过期 → 注销 `0x1243D0` → 放 Preload 和碎片 → 放租约，包由 map_packs 在无人持有时关。记 `SWPROP gone ... own_bodies=`（过期后仍在物理世界里的自有碰撞体，应为 0）。拆的过程中块又发布回来：拆完立即重开一条记录；工作线程的批里还有这块的项时记录留到批完成。
    - 任务结束（reset）时场景对象属于旧地图，和探针一样不去释放，只放租约；每 10 s 一行 `SWPROP summary`（各阶段块数、在场单栋 / 低模、最坏弹出延迟 / 单帧耗时、事件数、AI 障碍的累计登记 / 撤销 / 在持、泄漏碰撞体、近处缺栋的帧数）。
