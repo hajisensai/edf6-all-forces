@@ -9623,6 +9623,13 @@
    ],
    "scripts": []
   },
+  "streamworld_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "strike_path": {
    "labels": [
     "plugin-core",

@@ -1896,6 +1896,15 @@ target_compile_options(play_area_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(play_area_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks play_area_check)
 add_test(NAME play_area_check COMMAND play_area_check)
+# The streamed world's pure logic (src/streamworld_logic.h, docs/streamworld-re.md): base ground bit-exactness, edit table
+# hash / bytes, block ring scheduling, impact prediction (tools/streamworld_check.cpp). Not part of the plugin build:
+# cmake --build build --target streamworld_check && build\streamworld_check.exe
+add_executable(streamworld_check EXCLUDE_FROM_ALL tools/streamworld_check.cpp)
+target_include_directories(streamworld_check PRIVATE src)
+target_compile_options(streamworld_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_check)
+add_test(NAME streamworld_check COMMAND streamworld_check)
 add_dependencies(offline_checks pjet_turn_sim)
 add_test(NAME pjet_turn_check COMMAND pjet_turn_sim --check)
 # The hail's approach flown offline: the logged crashes (legacy law) against src/hail_glide.h, and a sweep.

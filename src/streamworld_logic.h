@@ -1,0 +1,390 @@
+// The streamed world's pure logic (docs/streamworld-re.md §2, §7, §9.2): no Windows, no game, standard library only.
+//  - coordinates: world positions are doubles; a block is 1024 m (ix, iz); the physics window's coordinate is the world's
+//    minus the origin;
+//  - Height(wx, wz): the base ground, a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
+//    it is the same bit for bit on every machine (no <random>, no libm, no float rounding mode in the way; the sum of the
+//    octaves is an integer count of 2^-16 m, converted by one exact multiply). It stands in for real elevation data later:
+//    keep the signature;
+//  - the block grid: 257 x 257 samples 4 m apart; neighbours' shared edges are the same world points, so the same bits;
+//    the u16 height-field quantisation (heightOffset -500, heightScale 4000/65535, terraindig::Quantize);
+//  - Edits: the sparse table of digs keyed by world block, the final height (base - digs), a stable hash for the room's
+//    reconciliation, and its bytes (fixed little-endian) for a guest who joins late. A dig's depth at a point is the
+//    event's depth times terraindig::Falloff (the stock crater's profile), rounded to 2^-16 m, summed as integers, so the
+//    order the events arrived in never matters;
+//  - Plan(): which block each of the pool's slots holds this frame (priority, pinning, hysteresis, per-frame cap, budget);
+//  - PredictImpact(): where a ballistic shell meets the ground.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
+
+#include "terrain_destruct_logic.h"
+
+namespace crew::streamworld {
+
+// ---------------------------------------------------------------------------------------------------- coordinates
+constexpr double kBlock=1024.0;                // m, a block's side
+constexpr double kCell=4.0;                    // m, the sample spacing
+constexpr int kCells=256;                      // cells per side
+constexpr int kSamples=kCells+1;               // 257 samples per side
+constexpr int kPoolSlots=30;                   // 5 x 5 ring + 5 spare
+constexpr float kHeightOffset=-500.0f;         // u16 storage: height = q * scale + offset
+constexpr float kHeightScale=4000.0f/65535.0f;
+constexpr double kHeightMin=-500.0,kHeightMax=3500.0;
+
+struct BlockKey {
+    std::int32_t x=0,z=0;
+    bool operator==(const BlockKey& o) const noexcept { return x==o.x && z==o.z; }
+    bool operator!=(const BlockKey& o) const noexcept { return !(*this==o); }
+    bool operator<(const BlockKey& o) const noexcept { return x!=o.x ? x<o.x : z<o.z; }
+};
+inline std::int32_t BlockIndex(double w) noexcept { return static_cast<std::int32_t>(std::floor(w/kBlock)); }
+inline BlockKey BlockOf(double wx,double wz) noexcept { return {BlockIndex(wx),BlockIndex(wz)}; }
+inline double BlockOriginX(const BlockKey& k) noexcept { return static_cast<double>(k.x)*kBlock; }
+inline double BlockOriginZ(const BlockKey& k) noexcept { return static_cast<double>(k.z)*kBlock; }
+inline double BlockCentreX(const BlockKey& k) noexcept { return BlockOriginX(k)+kBlock*0.5; }
+inline double BlockCentreZ(const BlockKey& k) noexcept { return BlockOriginZ(k)+kBlock*0.5; }
+
+// The physics window's origin: local = world - origin.
+struct Origin { double x=0,y=0,z=0; };
+inline void ToLocal(const Origin& o,const double w[3],double out[3]) noexcept { out[0]=w[0]-o.x;out[1]=w[1]-o.y;out[2]=w[2]-o.z; }
+inline void ToWorld(const Origin& o,const double l[3],double out[3]) noexcept { out[0]=l[0]+o.x;out[1]=l[1]+o.y;out[2]=l[2]+o.z; }
+inline Origin Shifted(const Origin& o,double dx,double dy,double dz) noexcept { return {o.x+dx,o.y+dy,o.z+dz}; }
+
+// ---------------------------------------------------------------------------------------------------- the base ground
+namespace detail {
+constexpr std::uint32_t kSeed=0x5EED0EDFu;
+inline std::uint32_t Mix(std::uint32_t h) noexcept {   // murmur3 finalizer
+    h^=h>>16;h*=0x85EBCA6Bu;h^=h>>13;h*=0xC2B2AE35u;h^=h>>16;return h;
+}
+// A lattice value in [-2^23, 2^23).
+inline std::int64_t Lattice(std::int64_t ix,std::int64_t iz,std::uint32_t octave) noexcept {
+    std::uint32_t h=kSeed+octave*0x9E3779B1u;
+    h=Mix(h^static_cast<std::uint32_t>(ix)*0x27D4EB2Fu);
+    h=Mix(h^static_cast<std::uint32_t>(iz)*0x165667B1u);
+    h=Mix(h^static_cast<std::uint32_t>(ix>>32)*0x85EBCA77u^static_cast<std::uint32_t>(iz>>32)*0xC2B2AE3Du);
+    return static_cast<std::int64_t>(h>>8)-(1<<23);
+}
+// Arithmetic shift right that rounds toward zero (so it is defined and symmetric for negative values).
+inline std::int64_t Shr(std::int64_t v,int s) noexcept { return v>=0 ? (v>>s) : -((-v)>>s); }
+// The quintic fade 6t^5 - 15t^4 + 10t^3 in 16.16 fixed point, t in [0, 65536].
+inline std::int64_t Fade(std::int64_t t) noexcept {
+    const std::int64_t t2=(t*t)>>16,t3=(t2*t)>>16;
+    const std::int64_t a=6*t-15*65536;
+    const std::int64_t b=Shr(t*a,16)+10*65536;
+    return (t3*b)>>16;
+}
+inline std::int64_t Lerp(std::int64_t a,std::int64_t b,std::int64_t s) noexcept { return a+Shr((b-a)*s,16); }
+// Value noise in [-2^23, 2^23] at lattice units (u, v); cell is a power of two so u = w * (1/cell) is exact.
+inline std::int64_t Noise(double wx,double wz,double invCell,std::uint32_t octave) noexcept {
+    const double u=wx*invCell,v=wz*invCell;
+    const double fu=std::floor(u),fv=std::floor(v);
+    const std::int64_t iu=static_cast<std::int64_t>(fu),iv=static_cast<std::int64_t>(fv);
+    const std::int64_t su=Fade(static_cast<std::int64_t>((u-fu)*65536.0)),sv=Fade(static_cast<std::int64_t>((v-fv)*65536.0));
+    const std::int64_t a=Lerp(Lattice(iu,iv,octave),Lattice(iu+1,iv,octave),su);
+    const std::int64_t b=Lerp(Lattice(iu,iv+1,octave),Lattice(iu+1,iv+1,octave),su);
+    return Lerp(a,b,sv);
+}
+struct Octave { double invCell; std::int64_t amp16; };   // amp16: amplitude in 2^-16 m
+constexpr Octave kOctaves[]={
+    {1.0/4096.0,100ll*65536},{1.0/1024.0,38ll*65536},{1.0/256.0,12ll*65536},   // hills, within +-150 m
+    {1.0/64.0,2ll*65536},{1.0/16.0,1ll*65536},                                  // small relief, within +-3 m
+};
+}  // namespace detail
+
+constexpr double kHillsAmplitude=150.0,kReliefAmplitude=3.0;
+// The base ground height at a world point (m). Deterministic; |Height| <= kHillsAmplitude + kReliefAmplitude.
+inline double Height(double wx,double wz) noexcept {
+    std::int64_t sum=0;   // 2^-16 m
+    std::uint32_t oct=0;
+    for(const detail::Octave& o:detail::kOctaves) {
+        sum+=detail::Shr(detail::Noise(wx,wz,o.invCell,oct)*o.amp16,23);
+        ++oct;
+    }
+    return static_cast<double>(sum)*(1.0/65536.0);
+}
+
+// ---------------------------------------------------------------------------------------------------- quantisation
+inline std::uint16_t Quantize(double h) noexcept { return terraindig::Quantize(static_cast<float>(h),kHeightScale,kHeightOffset); }
+inline float Dequantize(std::uint16_t q) noexcept { return static_cast<float>(q)*kHeightScale+kHeightOffset; }
+
+// The block's samples, row-major (index = j * kSamples + i, sample (i, j) at world (originX + i*4, originZ + j*4)).
+inline void BaseGrid(const BlockKey& k,std::vector<double>& out) {
+    out.resize(static_cast<std::size_t>(kSamples)*kSamples);
+    const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
+    for(int j=0;j<kSamples;++j)
+        for(int i=0;i<kSamples;++i)out[static_cast<std::size_t>(j)*kSamples+i]=Height(ox+i*kCell,oz+j*kCell);
+}
+inline void QuantizeGrid(const std::vector<double>& h,std::vector<std::uint16_t>& out) {
+    out.resize(h.size());
+    for(std::size_t n=0;n<h.size();++n)out[n]=Quantize(h[n]);
+}
+
+// ---------------------------------------------------------------------------------------------------- the edit table
+constexpr double kMaxEditRadius=1000.0;
+struct Event {
+    std::uint32_t seq=0;     // the host's running number (applied in this order, never twice)
+    std::uint8_t shape=0;    // terraindig opening / ridge / paving bits (carried, not used by the base ground)
+    double x=0,z=0;          // world centre
+    double radius=0,depth=0; // m; depth at the centre
+};
+constexpr std::size_t kEventBytes=4+1+8*4;
+constexpr char kEditMagic[4]={'S','W','E','D'};
+constexpr std::uint32_t kEditVersion=1;
+
+namespace detail {
+inline void PutU32(std::vector<unsigned char>& b,std::uint32_t v) { for(int s=0;s<32;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
+inline void PutF64(std::vector<unsigned char>& b,double d) { std::uint64_t v;std::memcpy(&v,&d,8);for(int s=0;s<64;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
+inline std::uint32_t GetU32(const unsigned char* p) noexcept { return static_cast<std::uint32_t>(p[0])|static_cast<std::uint32_t>(p[1])<<8|static_cast<std::uint32_t>(p[2])<<16|static_cast<std::uint32_t>(p[3])<<24; }
+inline double GetF64(const unsigned char* p) noexcept { std::uint64_t v=0;for(int s=0;s<8;++s)v|=static_cast<std::uint64_t>(p[s])<<(8*s);double d;std::memcpy(&d,&v,8);return d; }
+}  // namespace detail
+
+inline bool ValidEvent(const Event& e) noexcept {
+    return e.seq>0 && std::isfinite(e.x) && std::isfinite(e.z) && std::isfinite(e.radius) && std::isfinite(e.depth) &&
+           e.radius>0.0 && e.radius<=kMaxEditRadius && e.depth>0.0 && e.depth<=std::max(8.0,2.0*e.radius) &&
+           std::fabs(e.x)<1e9 && std::fabs(e.z)<1e9;
+}
+
+class Edits {
+public:
+    // Registers the event in every block its box touches. False (nothing done) when invalid or its seq was applied.
+    bool Apply(const Event& e) {
+        if(!ValidEvent(e) || all_.count(e.seq))return false;
+        all_.emplace(e.seq,e);
+        const std::int32_t x0=BlockIndex(e.x-e.radius),x1=BlockIndex(e.x+e.radius),z0=BlockIndex(e.z-e.radius),z1=BlockIndex(e.z+e.radius);
+        for(std::int32_t bx=x0;bx<=x1;++bx)
+            for(std::int32_t bz=z0;bz<=z1;++bz) {
+                std::vector<Event>& v=byBlock_[BlockKey{bx,bz}];
+                v.insert(std::upper_bound(v.begin(),v.end(),e,[](const Event& a,const Event& b){return a.seq<b.seq;}),e);
+            }
+        return true;
+    }
+    std::size_t Count() const noexcept { return all_.size(); }
+    bool Has(std::uint32_t seq) const { return all_.count(seq)!=0; }
+    void Clear() { all_.clear();byBlock_.clear(); }
+    const std::vector<Event>* EventsIn(const BlockKey& k) const {
+        const auto it=byBlock_.find(k);
+        return it==byBlock_.end() ? nullptr : &it->second;
+    }
+    // The total dig at a world point, m (>= 0).
+    double Dig(double wx,double wz) const {
+        const auto it=byBlock_.find(BlockOf(wx,wz));
+        if(it==byBlock_.end())return 0.0;
+        std::int64_t sum=0;   // 2^-16 m, per event rounded, so the sum does not depend on the order
+        for(const Event& e:it->second) {
+            const double dx=wx-e.x,dz=wz-e.z;
+            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
+            if(!(t<1.0))continue;
+            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+            sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
+        }
+        return static_cast<double>(sum)*(1.0/65536.0);
+    }
+    // The final ground: base - digs.
+    double Sample(double wx,double wz) const { return Height(wx,wz)-Dig(wx,wz); }
+    void FinalGrid(const BlockKey& k,std::vector<double>& out) const {
+        out.resize(static_cast<std::size_t>(kSamples)*kSamples);
+        const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
+        for(int j=0;j<kSamples;++j)
+            for(int i=0;i<kSamples;++i)out[static_cast<std::size_t>(j)*kSamples+i]=Sample(ox+i*kCell,oz+j*kCell);
+    }
+    // Fixed little-endian bytes, events in seq order: "SWED", version, count, then per event seq u32, shape u8, x z radius depth f64.
+    std::vector<unsigned char> Serialize() const {
+        std::vector<unsigned char> b;
+        b.reserve(12+all_.size()*kEventBytes);
+        b.insert(b.end(),kEditMagic,kEditMagic+4);
+        detail::PutU32(b,kEditVersion);detail::PutU32(b,static_cast<std::uint32_t>(all_.size()));
+        for(const auto& kv:all_) {
+            const Event& e=kv.second;
+            detail::PutU32(b,e.seq);b.push_back(e.shape);
+            detail::PutF64(b,e.x);detail::PutF64(b,e.z);detail::PutF64(b,e.radius);detail::PutF64(b,e.depth);
+        }
+        return b;
+    }
+    // Adds the events of a serialised table. False (and nothing added) on a malformed buffer.
+    bool Deserialize(const unsigned char* p,std::size_t n) {
+        if(n<12 || std::memcmp(p,kEditMagic,4)!=0 || detail::GetU32(p+4)!=kEditVersion)return false;
+        const std::uint32_t count=detail::GetU32(p+8);
+        if((n-12)/kEventBytes!=count || (n-12)%kEventBytes!=0)return false;
+        std::vector<Event> evs;
+        for(std::uint32_t i=0;i<count;++i) {
+            const unsigned char* q=p+12+static_cast<std::size_t>(i)*kEventBytes;
+            Event e;e.seq=detail::GetU32(q);e.shape=q[4];e.x=detail::GetF64(q+5);e.z=detail::GetF64(q+13);e.radius=detail::GetF64(q+21);e.depth=detail::GetF64(q+29);
+            if(!ValidEvent(e))return false;
+            evs.push_back(e);
+        }
+        for(const Event& e:evs)Apply(e);
+        return true;
+    }
+    // A stable 64-bit hash of the event set (FNV-1a over the serialised bytes); equal sets hash alike on any machine.
+    std::uint64_t Hash() const {
+        const std::vector<unsigned char> b=Serialize();
+        return terraindig::Fnv1a64(b.data(),b.size());
+    }
+private:
+    std::map<std::uint32_t,Event> all_;
+    std::map<BlockKey,std::vector<Event>> byBlock_;
+};
+
+// ---------------------------------------------------------------------------------------------------- the block ring
+enum Priority : int { kPlayer=0,kLive=1,kShell=2,kCamera=3 };
+struct Focus { double x=0,z=0,radius=0; int priority=kPlayer; };
+struct Slot { bool used=false; BlockKey key; };
+struct PlanParams {
+    int maxOps=2;               // slot changes per frame
+    double hysteresis=512.0;    // m past a focus's radius a block is kept (not recycled for lack of need)
+};
+struct Op { int slot=0; bool hadOld=false; BlockKey from,to; };
+struct PlanResult {
+    std::vector<Op> ops;          // do these now (slot s: from -> to)
+    std::vector<BlockKey> unmet;  // wanted, and no slot can be freed for them (the caller sleeps units)
+    std::vector<BlockKey> deferred;  // wanted, a slot is free for them, held back only by the per-frame cap
+};
+
+namespace detail {
+struct Rank {
+    int priority=0,notUnder=1;
+    double nearest=0,centre=0;
+    BlockKey key;
+    bool operator<(const Rank& o) const noexcept {
+        if(priority!=o.priority)return priority<o.priority;
+        if(notUnder!=o.notUnder)return notUnder<o.notUnder;
+        if(nearest!=o.nearest)return nearest<o.nearest;
+        if(centre!=o.centre)return centre<o.centre;
+        return key<o.key;
+    }
+};
+inline double NearestDistance(const Focus& f,const BlockKey& k) noexcept {
+    const double x0=BlockOriginX(k),z0=BlockOriginZ(k);
+    const double dx=f.x<x0 ? x0-f.x : f.x>x0+kBlock ? f.x-(x0+kBlock) : 0.0;
+    const double dz=f.z<z0 ? z0-f.z : f.z>z0+kBlock ? f.z-(z0+kBlock) : 0.0;
+    return std::sqrt(dx*dx+dz*dz);
+}
+inline double CentreDistance(const Focus& f,const BlockKey& k) noexcept {
+    const double dx=f.x-BlockCentreX(k),dz=f.z-BlockCentreZ(k);
+    return std::sqrt(dx*dx+dz*dz);
+}
+}  // namespace detail
+
+// The blocks a focus's circle touches (nearest point of the block within its radius).
+inline std::vector<BlockKey> BlocksFor(const Focus& f) {
+    std::vector<BlockKey> out;
+    if(!std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>=0.0) || f.radius>1e6)return out;
+    const std::int32_t x0=BlockIndex(f.x-f.radius),x1=BlockIndex(f.x+f.radius),z0=BlockIndex(f.z-f.radius),z1=BlockIndex(f.z+f.radius);
+    for(std::int32_t bx=x0;bx<=x1;++bx)
+        for(std::int32_t bz=z0;bz<=z1;++bz)
+            if(detail::NearestDistance(f,{bx,bz})<=f.radius)out.push_back({bx,bz});
+    return out;
+}
+
+// What to do this frame. `slots`: the pool (its size is the budget). `pinned`: assigned blocks with something alive on
+// them (never recycled). Needed blocks are ranked (priority, the focus's own block first, nearest); each missing one
+// takes a free slot, else the farthest unpinned block outside every focus's keep range, else the farthest in a keep
+// range but not needed, else a needed block of lower rank. Nothing left: it is unmet.
+inline PlanResult Plan(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const std::set<BlockKey>& pinned,const PlanParams& pp) {
+    using detail::Rank;
+    PlanResult res;
+    std::map<BlockKey,Rank> need;
+    for(const Focus& f:foci) {
+        const BlockKey under=BlockOf(f.x,f.z);
+        std::vector<BlockKey> bs=BlocksFor(f);
+        if(std::find(bs.begin(),bs.end(),under)==bs.end() && std::isfinite(f.x) && std::isfinite(f.z))bs.push_back(under);
+        for(const BlockKey& k:bs) {
+            Rank r;r.priority=f.priority;r.notUnder=k==under ? 0 : 1;r.nearest=detail::NearestDistance(f,k);r.centre=detail::CentreDistance(f,k);r.key=k;
+            const auto it=need.find(k);
+            if(it==need.end())need.emplace(k,r);else if(r<it->second)it->second=r;
+        }
+    }
+    std::vector<Rank> order;
+    for(const auto& kv:need)order.push_back(kv.second);
+    std::sort(order.begin(),order.end());
+
+    std::map<BlockKey,int> held;
+    for(std::size_t s=0;s<slots.size();++s)if(slots[s].used)held.emplace(slots[s].key,static_cast<int>(s));
+    // The distance of a held block to the nearest focus, and whether any keep range reaches it.
+    const auto farness=[&](const BlockKey& k,bool* keep) {
+        double best=std::numeric_limits<double>::infinity();
+        bool kept=false;
+        for(const Focus& f:foci) {
+            const double d=detail::NearestDistance(f,k);
+            best=std::min(best,d);
+            if(d<=f.radius+pp.hysteresis)kept=true;
+        }
+        *keep=kept;
+        return best;
+    };
+    std::vector<char> reserved(slots.size(),0);
+    for(const Rank& m:order) {
+        if(held.count(m.key))continue;
+        int pick=-1;
+        for(std::size_t s=0;s<slots.size() && pick<0;++s)if(!slots[s].used && !reserved[s])pick=static_cast<int>(s);
+        if(pick<0) {
+            int bestClass=3;double bestFar=-1.0;Rank bestRank;
+            for(std::size_t s=0;s<slots.size();++s) {
+                if(!slots[s].used || reserved[s] || pinned.count(slots[s].key))continue;
+                const BlockKey& k=slots[s].key;
+                bool keep=false;
+                const double far=farness(k,&keep);
+                const auto nit=need.find(k);
+                int cls=nit!=need.end() ? 2 : keep ? 1 : 0;
+                if(cls==2 && !(m<nit->second))continue;   // only a needed block ranked below the wanted one may go
+                bool better=false;
+                if(pick<0 || cls<bestClass)better=true;
+                else if(cls==bestClass) {
+                    if(cls==2)better=bestRank<nit->second;
+                    else better=far>bestFar;
+                }
+                if(better) {pick=static_cast<int>(s);bestClass=cls;bestFar=far;if(cls==2)bestRank=nit->second;}
+            }
+        }
+        if(pick<0) {res.unmet.push_back(m.key);continue;}
+        reserved[static_cast<std::size_t>(pick)]=1;
+        if(static_cast<int>(res.ops.size())>=pp.maxOps) {res.deferred.push_back(m.key);continue;}
+        Op op;op.slot=pick;op.hadOld=slots[static_cast<std::size_t>(pick)].used;op.from=slots[static_cast<std::size_t>(pick)].key;op.to=m.key;
+        res.ops.push_back(op);
+    }
+    return res;
+}
+inline void ApplyOps(std::vector<Slot>& slots,const std::vector<Op>& ops) {
+    for(const Op& o:ops) {slots[static_cast<std::size_t>(o.slot)].used=true;slots[static_cast<std::size_t>(o.slot)].key=o.to;}
+}
+
+// ---------------------------------------------------------------------------------------------------- impact prediction
+struct Impact { bool hit=false; double t=0,x=0,y=0,z=0; };
+// p + v t + a t^2 / 2 against the final ground (Edits::Sample): marched in steps of at most `step` s and 16 m, then
+// bisected. No hit within tMax: hit=false. Starting at or under the ground: hit at t=0.
+inline Impact PredictImpact(const Edits& ed,const double p[3],const double v[3],const double a[3],double tMax,double step=0.1) {
+    Impact out;
+    if(!(tMax>0.0) || !(step>0.0))return out;
+    const auto pos=[&](double t,double q[3]) { for(int i=0;i<3;++i)q[i]=p[i]+v[i]*t+0.5*a[i]*t*t; };
+    const auto above=[&](double t,double q[3]) { pos(t,q);return q[1]-ed.Sample(q[0],q[2]); };
+    double q[3];
+    if(above(0.0,q)<=0.0) {out.hit=true;out.t=0.0;out.x=q[0];out.y=q[1];out.z=q[2];return out;}
+    const double speed=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+    const double dt=speed>1e-9 ? std::min(step,16.0/speed) : step;
+    double t0=0.0;
+    while(t0<tMax) {
+        const double t1=std::min(tMax,t0+dt);
+        if(above(t1,q)<=0.0) {
+            double lo=t0,hi=t1;
+            for(int it=0;it<60;++it) {
+                const double mid=0.5*(lo+hi);
+                if(above(mid,q)<=0.0)hi=mid;else lo=mid;
+            }
+            above(hi,q);
+            out.hit=true;out.t=hi;out.x=q[0];out.y=q[1];out.z=q[2];
+            return out;
+        }
+        t0=t1;
+    }
+    return out;
+}
+
+}  // namespace crew::streamworld
