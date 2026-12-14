@@ -25,6 +25,19 @@ namespace npcgoal {
 enum class Kind : std::uint8_t { none, follow, hold, advance, escort, hunt, support, regroup };
 inline constexpr Kind kLastKind=Kind::regroup;
 inline constexpr bool Valid(Kind k) noexcept { return static_cast<std::uint8_t>(k)<=static_cast<std::uint8_t>(kLastKind); }
+inline const char* Name(Kind k) noexcept {
+    switch(k) {
+    case Kind::follow: return "follow";
+    case Kind::hold: return "hold";
+    case Kind::advance: return "advance";
+    case Kind::escort: return "escort";
+    case Kind::hunt: return "hunt";
+    case Kind::support: return "support";
+    case Kind::regroup: return "regroup";
+    case Kind::none: break;
+    }
+    return "none";
+}
 
 // The rule table's numbers (docs/feature-2026-12-14-npc-goal.md §2; sim/ uses the same).
 inline constexpr std::uint64_t kThinkMs=1000;   // a Step at most this often

@@ -495,6 +495,8 @@ bool NpcMoveSeat(unsigned char* v,unsigned seat,int to) noexcept {
 }
 int squadOrders=0;mapcmd::Command lastSquadOrder{};
 bool NpcSquadSetOrder(const void*,const mapcmd::Command& c,bool) noexcept {++squadOrders;lastSquadOrder=c;return true;}
+int squadGoals=0;npcgoal::Base lastSquadGoal{};
+bool NpcSquadSetGoal(const void*,const npcgoal::Base& b,const ObjRef&) noexcept {++squadGoals;lastSquadGoal=b;return true;}
 bool SquadCommand(const void*,const Command&) noexcept {++orders;return true;}
 bool NpcPrepareSquadRoute(unsigned char*,const float*,float) noexcept {++routeOrders;return true;}
 bool NpcFinishSquadRoute(unsigned char*,const float*) noexcept {return true;}
@@ -776,13 +778,14 @@ int RunSupportDispatch() {
     // Past kStuckMs without way it is let go with the point as its own guard order (its AI walks / fights on).
     {
         auto& d=deployments[0];
-        routeResult=npc::navigation::Result::blocked;squadOrders=0;
+        routeResult=npc::navigation::Result::blocked;squadOrders=squadGoals=0;
         fixtureMs+=16;SupportDispatchTick();fixtureMs+=kStuckMs/2;SupportDispatchTick();
-        check(!d.delivered && squadOrders==0,"a walk-in briefly without a route keeps its route");
+        check(!d.delivered && squadOrders==0 && squadGoals==0,"a walk-in briefly without a route keeps its route");
         fixtureMs+=kStuckMs;SupportDispatchTick();
-        check(d.infantry[0].released && d.delivered && squadOrders==1 && lastSquadOrder.order==mapcmd::Order::guard &&
-              lastSquadOrder.at[0]==d.plan.target[0] && lastSquadOrder.at[2]==d.plan.target[2],
-              "no way past kStuckMs: the squad let go to guard the point on its own");
+        // Goals on (the default): the point is the squad's own hold goal (npc_goal_logic.h), no order of the player's.
+        check(d.infantry[0].released && d.delivered && squadOrders==0 && squadGoals==1 && lastSquadGoal.kind==npcgoal::Kind::hold &&
+              lastSquadGoal.at[0][0]==d.plan.target[0] && lastSquadGoal.at[0][2]==d.plan.target[2],
+              "no way past kStuckMs: the squad let go to hold the point as its own goal");
         routeResult=npc::navigation::Result::pending;
     }
     // 2026-11-09 review F4 (docs/feature-npc-weapon-tier.md): offline, each soldier carries this player's weapon of its

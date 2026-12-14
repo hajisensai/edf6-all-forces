@@ -513,6 +513,7 @@
     float npcFlankDeg=45.0f;        // ...their combat spot this many degrees off the player's own line to the target
     bool npcWeaponSwitch=true;      // ...they switch weapons for the target's range and kind
     int npcParallelThink=1;         // ...the soldiers' combat queries (target pick, line of sight, friends in the shot) worked out on worker threads, applied on the game thread (npcai.cpp, docs/npc-ai-design.md)
+    bool npcGoals=true;             // ...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: src/npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live
     bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
     bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/npc-backpack-re.md)
     float npcEngageShare=0.85f;     // ...they fight at this share of their longest weapon's true reach (the stock: half, at least 25 m)
@@ -1120,6 +1121,7 @@
     n.npcFlankDeg=ReadFloat(L"NpcFlankDeg",n.npcFlankDeg);
     n.npcWeaponSwitch=ReadBool(L"NpcWeaponSwitch",n.npcWeaponSwitch);
     n.npcParallelThink=ReadInt(L"NpcParallelThink",static_cast<DWORD>(n.npcParallelThink));
+    n.npcGoals=ReadBool(L"NpcGoals",n.npcGoals);
     n.npcAiStagger=ReadBool(L"NpcAiStagger",n.npcAiStagger);
     n.npcBackpack=ReadBool(L"NpcBackpack",n.npcBackpack);
     n.npcEngageShare=ReadFloat(L"NpcEngageShare",n.npcEngageShare);

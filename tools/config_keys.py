@@ -2428,6 +2428,12 @@ K('NpcParallelThink', 'npcParallelThink', INT, '1',
   ini=(
       '; 1 = 士兵 AI 的选目标、视线射线、友军挡枪检查在每帧开头由多个线程一起算好，再在游戏线程按原顺序逐个应用（结果与 0 完全相同，只是更快）',
       '; 0 = 全部在游戏线程上逐个算（排查问题时对照用）')),
+K('NpcGoals', 'npcGoals', BOOL, True,
+  note=("...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: "
+        "src/npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live",),
+  ini=(
+      '; 1 = 友军小队和地面载具有自己的目标（守点、推进、搜剿、支援受压友军、战损后重整），玩家在地图上下的指令优先，按「停止」后回到自己的目标',
+      '; 已招募的小队自己的目标就是跟随玩家（和以前一样）；0 = 关掉，没有指令时照旧（对照用）；运行中改了即生效')),
 K('NpcAiStagger', 'npcAiStagger', BOOL, True,
   note=('...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live',),
   ini=(

@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <cstdint>
 #include "mapcmd_logic.h"
+#include "npc_goal_logic.h"
 
 namespace crew {
 struct ObjRef;
@@ -150,6 +151,19 @@ struct CommandHint { float at[3]; int key; std::uint64_t of=0; };
 void NpcCommandHintFrame(const unsigned char* human,bool mapOpen) noexcept;
 bool NpcCommandHint(CommandHint* out) noexcept;
 bool NpcSquadSetOrder(const void* top,const mapcmd::Command& c,bool keepBoarding) noexcept;
+// The squads' own goals (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md). The interface for the plugin's other
+// modules (a reinforcement call, a mission of the plugin's, the commander): squad `top`'s base goal set (hold a point,
+// advance along points, escort `escort`, hunt, follow, none), on the machine that runs it (IsOnlineAuthority) and not a
+// script's; false: no such squad here now, or a base npcgoal::BaseValid refuses. A map order of the player's still goes
+// first (the base is kept under it); the player's FOLLOW sets the follow base again. Game thread.
+bool NpcSquadSetGoal(const void* top,const npcgoal::Base& base,const ObjRef& escort) noexcept;
+// Its current goal; `drives`: the goal drives it now (goals on, no player order, no support route).
+bool NpcSquadGoalOf(const void* top,npcgoal::Goal* out,bool* drives) noexcept;
+// For the vehicles' goals (npcpost.cpp): the friendly squads' pressure table (made at most every 0.5 s), and the enemy
+// groups within npcgoal::kHuntRange of `at` (`engaged`: one within kEngageRange). This frame's friendly-side lists (made
+// now when this frame has none yet; another side's this frame: none). Game thread.
+int NpcGoalFriends(npcgoal::Friend* out,int most) noexcept;
+int NpcGoalGroups(const float* at,npcgoal::Group* out,int most,bool* engaged) noexcept;
 const void* NpcSquadTopOf(const void* human) noexcept;
 // Its class in npcai.cpp kSoldiers' order (0 Ranger, 1 Wing Diver, 2 Fencer, 3 Air Raider; transport_logic.h DescentOf),
 // -1 for no soldier of these.
