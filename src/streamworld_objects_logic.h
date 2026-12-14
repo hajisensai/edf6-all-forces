@@ -354,6 +354,7 @@ inline const char* VerdictU4(const ModelStats* models,int count) noexcept {
     }
     return any ? "safe" : "no_damage_run";
 }
-// U5: no network group, no MapMgr +0xD8 entry: the run reached its end (a reader on the missing entry would have crashed).
+// U5: no network group (the MapMgr +0xD8 entry is made: the attach reads it, docs/streamworld-objects-re.md §5.2): the run
+// reached its end.
 inline const char* VerdictU5(bool reachedEnd) noexcept { return reachedEnd ? "safe" : "no_end"; }
 }  // namespace swobj

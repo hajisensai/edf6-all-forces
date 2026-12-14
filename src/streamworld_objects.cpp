@@ -52,6 +52,18 @@ constexpr unsigned kMakePreload=0x111020,kCinfoCtor=0x125AF0,kSetSgo=0x52720,kFa
 constexpr unsigned kRouterCtor=0x979C10,kMemorySystem=0x983CB0,kRouterInstall=0x97E510,kRouterClear=0x97E3E0,kRouterDtor=0x979C40;
 constexpr unsigned kHktType=0x176AB48;
 constexpr unsigned kPreloadVtbl=0x176C168,kPreloadAttach=0x159310,kPreloadDetach=0x159370;
+// MapMgr +0xD8: std::unordered_map<Preload*, MapObject*> (list head +8, size +0x10, buckets +0x18, mask +0x30). The stock
+// pass 2 fills it right before Preload slot 0 (0x11B5D0 try_emplace, node +0x18 = the object); slot 0 -> 0x17DD40 a
+// part's havok_Body -> internal_UpdateProperty's lambda 0x17D7D0 reads it back at 0x17D875 (0x11E790 find, key
+// havok_Body +0xC8 = the Preload, set by 0x17EAC0 from 0x1585EC) and dereferences the result unchecked at 0x17D87A.
+// The game only clears it whole (0x124D50 at the map's teardown); this probe erases its own nodes (0x1243D0, a range).
+constexpr std::size_t kMgrPreloadMap=0xD8,kMapNodeNext=0,kMapNodeKey=0x10,kMapNodeValue=0x18;
+constexpr unsigned kMapInsert=0x112ED0,kMapFind=0x11E790,kMapErase=0x1243D0,kPropertyRead=0x17D86E;
+const unsigned char kMapInsertSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
+const unsigned char kMapFindSig[]={0x4C,0x8B,0xD1,0x44,0x0F,0xB6,0xCA,0x49,0xBB,0xB3,0x01,0x00,0x00,0x00,0x01,0x00};
+const unsigned char kMapEraseSig[]={0x40,0x55,0x56,0x41,0x56,0x48,0x83,0xEC,0x40,0x49,0x8B,0xE8,0x4C,0x8B,0xF2,0x48};
+// mov rcx,[MapMgr]; call 0x11E790; mov rdx,[rax+0x30]: the read this probe's attach depends on, as described above
+const unsigned char kPropertyReadSig[]={0x48,0x8B,0x0D,0x1B,0x51,0xF3,0x01,0xE8,0x16,0x0F,0xFA,0xFF,0x48,0x8B,0x50,0x30};
 const unsigned char kMakePreloadSig[]={0x40,0x53,0x48,0x83,0xEC,0x40,0x48,0x8B,0x44,0x24,0x78,0x48,0x8B,0xD9,0x48,0x89};
 const unsigned char kCinfoCtorSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x48};
 const unsigned char kSetSgoSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xDA,0x48,0x8B,0xF9};
@@ -70,6 +82,9 @@ constexpr int kRouterFlags=3;
 constexpr std::size_t kRouterSize=0x100;   // WorkThread_MapPreLoad keeps it in 0x80 of its frame
 // The Preload_Structure (0x157580) and the MapObject (0x125C80).
 constexpr std::size_t kPreloadIndex=0x3C,kPreloadRender[3]={0xC0,0x180,0x240},kRenderUmbra=0x10,kPreloadPartCount=0x320;
+// The parts (slot 0 0x159310 walks them): Preload +0x310 an array of 0x120-byte parts, each a map::havok_Body first
+// (ctor 0x17C9F0): +0xA8 the collision entry list head, +0xB0 its count, +0xC8 the owner (the Preload).
+constexpr std::size_t kPreloadParts=0x310,kPartStride=0x120,kBodyEntries=0xA8,kBodyEntryCount=0xB0,kBodyOwner=0xC8;
 constexpr std::size_t kPreloadSpan=0x340-0x10;
 constexpr std::size_t kObjDestroyed=0x188,kObjHp=0x19C,kObjRecord=0x1A8,kObjSpan=0x200;
 // cinfo (0x125AF0): +0x30 MapMgr, +0x38 SGO, +0x40 record, +0x48 def, +0x60 Preload; at least 0x68 (the stock frame).
@@ -96,6 +111,10 @@ using RouterClearFn=void(__fastcall*)();
 using MemorySystemFn=void*(__fastcall*)();
 using MemorySlotFn=void(__fastcall*)(void*,void*,int);
 using PreloadSlotFn=void(__fastcall*)(void*);
+struct MapPlace { unsigned char* node; bool fresh; };
+using MapInsertFn=MapPlace*(__fastcall*)(void*,MapPlace*,const void* const*);
+using MapFindFn=void*(__fastcall*)(void*,const void*);
+using MapEraseFn=void*(__fastcall*)(void*,void*,void*);
 
 volatile LONG* Uses(unsigned char* c) noexcept { return reinterpret_cast<volatile LONG*>(c+8); }
 volatile LONG* Weaks(unsigned char* c) noexcept { return reinterpret_cast<volatile LONG*>(c+0xC); }
@@ -120,6 +139,8 @@ bool PrintsOk() noexcept {
                     Matches(kRouterClear,kRouterClearSig,sizeof kRouterClearSig) && Matches(kRouterDtor,kRouterDtorSig,sizeof kRouterDtorSig) &&
                     Matches(kPreloadAttach,kAttachSig,sizeof kAttachSig) && Matches(kPreloadDetach,kDetachSig,sizeof kDetachSig) &&
                     Matches(kHktType,kHktTypeBytes,sizeof kHktTypeBytes) &&
+                    Matches(kMapInsert,kMapInsertSig,sizeof kMapInsertSig) && Matches(kMapFind,kMapFindSig,sizeof kMapFindSig) &&
+                    Matches(kMapErase,kMapEraseSig,sizeof kMapEraseSig) && Matches(kPropertyRead,kPropertyReadSig,sizeof kPropertyReadSig) &&
                     Matches(scene::kDeleteObject,scene::kDeleteObjectEntry,sizeof scene::kDeleteObjectEntry);
     state=code && At<const void*>(image,kPreloadVtbl)==image+kPreloadAttach && At<const void*>(image,kPreloadVtbl+8)==image+kPreloadDetach ? 1 : 2;
     if(state==2)Log("SWOBJ refused: EDF.dll's map placement code is not what this was written for");
@@ -306,6 +327,7 @@ struct Slot {
     std::uint32_t local=0,external=0;
     Shared preload{};               // the Preload's shared_ptr (ours)
     Shared object{};                // the object's weak_ptr (the scene's)
+    unsigned char* mapNode=nullptr; // our node in MapMgr +0xD8 (Preload -> object), erased before the Preload goes
     double buildUs=0.0,placeUs=0.0;
     bool rayBefore=false;
 };
@@ -385,16 +407,21 @@ struct Run {
     float forward[2]{0.0f,1.0f};
     float player[3]{};
     bool printsChecked=false;   // PrintsOk passed (once a run: the bytes do not change)
+    const char* inCall=nullptr; // the game call this tick is in (Mark), cleared when the tick returns
+    int inSlot=-1;
     ULONGLONG readySince=0;     // the scene ready since (0: not ready this tick)
 };
 Run run;
 
 const char* ModelName(int m) noexcept { return m==0 ? "a" : "b"; }
 
-// A game call about to run, written out at once: when the game dies in it, this is the log's last SWOBJ line.
-void Mark(const char* what,int m,int slot) noexcept {
+// A game call about to run, written out at once: when the game dies in it, this is the log's last SWOBJ line. A call on
+// this (the game) thread stays `run.inCall` until the tick returns: a fault in it leaves the tick through the module's
+// handler (src/module_table.h), and the next tick finds it still set (FaultStop) instead of running the same call again.
+void Mark(const char* what,int m,int slot,bool here=true) noexcept {
     Log("SWOBJ tag=enter what=%s model=%s round=%d slot=%d",what,ModelName(m),run.round,slot);
     FlushLog();
+    if(here){run.inCall=what;run.inSlot=slot;}
 }
 
 void Stop(const char* why) noexcept {
@@ -490,8 +517,65 @@ bool LayOut() noexcept {
     return true;
 }
 
-// One object made from a slot's Preload (game thread) and its Preload attached. False (logged by the caller) when the
-// factory gave no object (obj +0x18 bit 2 at its creation).
+unsigned char* PreloadMap() noexcept { return run.map.mgr+kMgrPreloadMap; }
+
+// MapMgr +0xD8's entry for a slot, as the stock pass 2 makes it (0x11B5B4..0x11B5D8): try_emplace(&preload), node +0x18
+// = the object. Then read back the way the attach will (0x11E790): the attach goes on only when that gives the object.
+bool MapRegister(Slot& s) noexcept {
+    MapPlace at{};
+    const void* const key=s.preload.ptr;
+    Mark("map_insert",run.m,static_cast<int>(&s-run.slots));
+    reinterpret_cast<MapInsertFn>(image+kMapInsert)(PreloadMap(),&at,&key);
+    if(!at.node || !Readable(at.node,kMapNodeValue+8) || At<const void*>(at.node,kMapNodeKey)!=key)return false;
+    Put<void*>(at.node,kMapNodeValue,s.object.ptr);
+    s.mapNode=at.node;
+    return reinterpret_cast<MapFindFn>(image+kMapFind)(run.map.mgr,key)==s.object.ptr;
+}
+
+// The slot's entry erased (game thread, before its Preload is released: the key is that Preload's address, which the
+// next Preload may reuse). Nothing reads it once the object is gone: only an attach / property update of that Preload's
+// havok_Bodies does.
+void MapUnregister(Slot& s) noexcept {
+    unsigned char* const node=s.mapNode;
+    s.mapNode=nullptr;
+    if(!node)return;
+    if(!Readable(node,kMapNodeValue+8) || At<const void*>(node,kMapNodeKey)!=s.preload.ptr) {
+        Log("SWOBJ tag=map_erase model=%s round=%d slot=%d skipped=node_changed node=%p",ModelName(run.m),run.round,static_cast<int>(&s-run.slots),
+            static_cast<void*>(node));
+        return;
+    }
+    Mark("map_erase",run.m,static_cast<int>(&s-run.slots));
+    reinterpret_cast<MapEraseFn>(image+kMapErase)(PreloadMap(),node,At<void*>(node,kMapNodeNext));
+}
+
+// The pointers the attach reads, each with whether it is readable: written when a game call of this probe faulted.
+void LogPointers(int slot) noexcept {
+    if(slot<0 || slot>=run.req.n) {
+        Log("SWOBJ tag=fault_ptrs slot=%d mgr=%p map=%p",slot,static_cast<void*>(run.map.mgr),run.map.mgr ? static_cast<void*>(PreloadMap()) : nullptr);
+        return;
+    }
+    const Slot& s=run.slots[slot];
+    const auto p=static_cast<const unsigned char*>(s.preload.ptr);
+    const bool pOk=p && Readable(p,kPreloadSpan);
+    const unsigned char* const parts=pOk ? At<const unsigned char*>(p,kPreloadParts) : nullptr;
+    const std::uint64_t partCount=pOk ? At<std::uint64_t>(p,kPreloadPartCount) : 0;
+    const bool bodyOk=parts && Readable(parts,kPartStride);
+    const void* const owner=bodyOk ? At<const void*>(parts,kBodyOwner) : nullptr;
+    const unsigned char* const entries=bodyOk ? At<const unsigned char*>(parts,kBodyEntries) : nullptr;
+    const void* const found=run.map.mgr && owner ? reinterpret_cast<MapFindFn>(image+kMapFind)(run.map.mgr,owner) : nullptr;
+    const auto o=static_cast<const unsigned char*>(s.object.ptr);
+    Log("SWOBJ tag=fault_ptrs slot=%d preload=%p(%d) vtbl=0x%llX parts=%p(%d) part_count=%llu body_owner=%p entries=%p(%d) entry_count=%llu "
+        "map_found=%p(%d) obj=%p(%d) obj_self=%p map_node=%p",slot,s.preload.ptr,pOk ? 1 : 0,
+        pOk ? static_cast<unsigned long long>(At<const unsigned char*>(p,0)-image) : 0ull,static_cast<const void*>(parts),bodyOk ? 1 : 0,
+        static_cast<unsigned long long>(partCount),owner,static_cast<const void*>(entries),entries && Readable(entries,0x18) ? 1 : 0,
+        bodyOk ? static_cast<unsigned long long>(At<std::uint64_t>(parts,kBodyEntryCount)) : 0ull,found,
+        found && Readable(found,0x38) ? 1 : 0,s.object.ptr,o && Readable(o,kObjSpan) ? 1 : 0,
+        o && Readable(o,kObjSpan) ? At<const void*>(o,0x30) : nullptr,static_cast<void*>(s.mapNode));
+}
+
+// One object made from a slot's Preload (game thread), its MapMgr +0xD8 entry made and its Preload attached. False
+// (logged by the caller) when the factory gave no object (obj +0x18 bit 2 at its creation) or the entry did not read
+// back (`map=0` in the place line; not attached: the attach would dereference the missing entry).
 bool Place(Slot& s) noexcept {
     unsigned char* const cinfo=s.frag+swobj::kFragmentMost;
     std::memset(cinfo,0,kCinfoSize);
@@ -510,6 +594,7 @@ bool Place(Slot& s) noexcept {
     reinterpret_cast<FactoryFn>(image+kFactory)(scene::ObjectManager(),&weak,matrix,cinfo);
     s.object=weak;
     if(!weak.ptr){s.placeUs=UsSince(t0);return false;}
+    if(!MapRegister(s)){s.placeUs=UsSince(t0);return false;}
     Mark("attach",run.m,static_cast<int>(&s-run.slots));
     reinterpret_cast<PreloadSlotFn>(At<void**>(s.preload.ptr,0)[0])(s.preload.ptr);
     s.placeUs=UsSince(t0);
@@ -602,7 +687,7 @@ void ProbeBeginStep() noexcept {
         j.map=run.map;
         j.router=false;
         j.done.store(false,std::memory_order_relaxed);
-        Mark("worker",run.m,-1);   // the worker's Preloads: a death before `tag=built` is in 0x1169B0 on the worker
+        Mark("worker",run.m,-1,false);   // the worker's Preloads: a death before `tag=built` is in 0x1169B0 on the worker
         run.worker=CreateThread(nullptr,0,&BuildThread,&j,0,nullptr);
         if(!run.worker){Stop("CreateThread failed");return;}
         run.phase=Phase::kWorker;
@@ -673,8 +758,8 @@ void PlaceStep() noexcept {
         if(s.object.ptr)++st.placed;
         if(ok)++st.attached;
         const auto o=static_cast<const unsigned char*>(s.object.ptr);
-        Log("SWOBJ tag=place model=%s round=%d slot=%d ok=%d obj=%p vtbl=0x%llX record=0x%X hp=%.1f us=%.0f pos=(%.1f,%.1f,%.1f)",ModelName(run.m),
-            run.round,run.next,ok ? 1 : 0,s.object.ptr,
+        Log("SWOBJ tag=place model=%s round=%d slot=%d ok=%d map=%d obj=%p vtbl=0x%llX record=0x%X hp=%.1f us=%.0f pos=(%.1f,%.1f,%.1f)",ModelName(run.m),
+            run.round,run.next,ok ? 1 : 0,s.mapNode ? 1 : 0,s.object.ptr,
             o && Readable(o,kObjSpan) ? static_cast<unsigned long long>(At<const unsigned char*>(o,0)-image) : 0ull,
             o && Readable(o,kObjSpan) ? At<std::uint32_t>(o,kObjRecord) : 0u,o && Readable(o,kObjSpan) ? At<float>(o,kObjHp) : -1.0f,
             s.placeUs,s.pos[0],s.pos[1],s.pos[2]);
@@ -793,6 +878,7 @@ void ExpireStep() noexcept {
         Slot& s=run.slots[i];
         if(s.object.ctrl && Alive(s.object.ctrl)){++kept;continue;}
         if(s.object.ctrl){DropWeak(s.object.ctrl);s.object=Shared{};}
+        MapUnregister(s);
         if(s.preload.ctrl) {
             Mark("release",run.m,i);
             DropStrong(s.preload.ctrl);
@@ -862,6 +948,17 @@ void StreamWorldObjectsTick() noexcept {
     run.frameMs=static_cast<double>(now.QuadPart-run.lastTick.QuadPart)*1000.0/static_cast<double>(freq.QuadPart);
     run.lastTick=now;
     if(run.frameMs>run.frameMax)run.frameMax=run.frameMs;
+    if(run.inCall) {
+        // The last tick left inside a game call (a fault the module's handler caught): that call is not run again.
+        const char* const what=run.inCall;
+        const int slot=run.inSlot;
+        run.inCall=nullptr;
+        LogPointers(slot);
+        char why[160];
+        std::snprintf(why,sizeof why,"%s faulted (model %s round %d slot %d): not run again, the pointers above",what,ModelName(run.m),run.round,slot);
+        Stop(why);
+        return;
+    }
     switch(run.phase) {
     case Phase::kScene: ProbeSceneStep();break;
     case Phase::kBegin: ProbeBeginStep();break;
@@ -875,10 +972,12 @@ void StreamWorldObjectsTick() noexcept {
     case Phase::kRelease: ReleaseStep();break;
     default: break;
     }
+    run.inCall=nullptr;
 }
 
 void ResetStreamWorldObjects() noexcept {
-    if(run.phase!=Phase::kIdle)Log("SWOBJ stop: the mission ended during the run");
+    if(run.phase!=Phase::kIdle)Log("SWOBJ stop: reset during the run (the mission ended, or the module was turned off)%s%s",
+                                   run.inCall ? " in " : "",run.inCall ? run.inCall : "");
     if(run.worker) {
         WaitForSingleObject(run.worker,INFINITE);
         CloseHandle(run.worker);
