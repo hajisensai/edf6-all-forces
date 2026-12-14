@@ -1,0 +1,880 @@
+// The stream world objects probe (docs/streamworld-objects-re.md; streamworld_objects.h). Asked for by the autopilot
+// alone (EDF6VehicleCrew_StreamWorldObjectsV1): nothing of it runs otherwise but one atomic load a frame.
+//
+// The sequence is the map load's own (§1), one building at a time:
+//   1. Preload (worker thread, or the game thread for the comparison): 0x111020(out, local, mapb, mapo, MapResource,
+//      MapMgr) -> 0x1169B0(0, out, local, mapb, mapo, MapResource, MapMgr) on a fragment of the plugin's (a fake mapb /
+//      mapo header, one record, its def, its mapo entry, one part: swobj::BuildFragment). The worker sets up its Havok
+//      memory router the way the map's own WorkThread_MapPreLoad (0x11D820) does: 0x979C10 ctor, [0x20B73C8] slot 3
+//      threadInit(router, 3), 0x97E510 install; after, 0x97E3E0, slot 4 threadQuit(router, 3), 0x979C40 dtor.
+//   2. The object (game thread, TP::kAfterHudPublish: after the frame's physics steps): cinfo 0x125AF0(cinfo, entry,
+//      external id), +0x30 MapMgr, +0x38 0x52720(SGO), +0x40 record, +0x48 def, +0x60 the Preload; 0x111C50(scene,
+//      &weak, matrix, cinfo) gives a weak_ptr (the scene owns the object).
+//   3. Preload_Structure slot 0 (0x159310: attach, the Havok bodies added) on the game thread.
+//   Not done (§2, §3): MapMgr +0xD8 (0x112ED0), MapMgr +0x140 (0x119750), the network group (0x75F920).
+// Removal: scene Delete (0x118A1B0) -> the weak_ptr expires (the object's dtor 0x126640 calls Preload slot 1, detach)
+// -> the Preload's shared_ptr released (its dtor) -> the fragment freed.
+#include "streamworld_objects.h"
+#include "streamworld_objects_logic.h"
+#include "building_structure_runtime.h"
+#include "debug_spawn.h"
+#include "edf41classes.h"
+#include "edf_layout.h"
+#include "heli.h"
+#include "memory.h"
+#include "netprobe.h"
+#include "plugin_log.h"
+#include "scene.h"
+#include "scene_object.h"
+#include <Windows.h>
+#include <psapi.h>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <new>
+
+namespace crew {
+namespace {
+using swobj::ModelStats;
+using swobj::Request;
+using swobj::RoundStats;
+
+// The map (terrain_props.cpp has the same).
+constexpr std::size_t kMapMgr=0x20B2990,kMgrMapb=0x10,kMgrMapo=0x18,kMgrResource=0x28,kMgrObjects=0x140,kMgrObjectCount=0x150;
+constexpr std::size_t kResourceCache=0x60;
+constexpr std::size_t kMostRecords=1u<<20;
+// The calls (entry bytes read off EDF.dll 0x678CCB46).
+constexpr unsigned kMakePreload=0x111020,kCinfoCtor=0x125AF0,kSetSgo=0x52720,kFactory=0x111C50,kLookup=0x18DD30;
+constexpr unsigned kRouterCtor=0x979C10,kMemorySystem=0x983CB0,kRouterInstall=0x97E510,kRouterClear=0x97E3E0,kRouterDtor=0x979C40;
+constexpr unsigned kHktType=0x176AB48;
+constexpr unsigned kPreloadVtbl=0x176C168,kPreloadAttach=0x159310,kPreloadDetach=0x159370;
+const unsigned char kMakePreloadSig[]={0x40,0x53,0x48,0x83,0xEC,0x40,0x48,0x8B,0x44,0x24,0x78,0x48,0x8B,0xD9,0x48,0x89};
+const unsigned char kCinfoCtorSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x48};
+const unsigned char kSetSgoSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xDA,0x48,0x8B,0xF9};
+const unsigned char kFactorySig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x20,0x57};
+const unsigned char kLookupSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C};
+const unsigned char kRouterCtorSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xE8,0x52,0x84,0x01,0x00,0x33,0xC0};
+const unsigned char kMemorySystemSig[]={0x48,0x8B,0x05,0x11,0x37,0x73,0x01,0xC3};
+const unsigned char kRouterInstallSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
+const unsigned char kRouterClearSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x41};
+const unsigned char kRouterDtorSig[]={0xE9,0xEB,0x11,0x00,0x00};
+const unsigned char kAttachSig[]={0x48,0x89,0x5C,0x24,0x10,0x56,0x48,0x83,0xEC,0x20,0x33,0xDB,0x48,0x8B,0xF1,0x48};
+const unsigned char kDetachSig[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x33,0xFF,0x48,0x8B,0xD9,0x48};
+const unsigned char kHktTypeBytes[]={'h',0,'k',0,'t',0,0,0};
+constexpr std::size_t kMemorySystemSlotInit=3,kMemorySystemSlotQuit=4;
+constexpr int kRouterFlags=3;
+constexpr std::size_t kRouterSize=0x100;   // WorkThread_MapPreLoad keeps it in 0x80 of its frame
+// The Preload_Structure (0x157580) and the MapObject (0x125C80).
+constexpr std::size_t kPreloadIndex=0x3C,kPreloadRender[3]={0xC0,0x180,0x240},kRenderUmbra=0x10,kPreloadPartCount=0x320;
+constexpr std::size_t kPreloadSpan=0x340-0x10;
+constexpr std::size_t kObjDestroyed=0x188,kObjHp=0x19C,kObjRecord=0x1A8,kObjSpan=0x200;
+// cinfo (0x125AF0): +0x30 MapMgr, +0x38 SGO, +0x40 record, +0x48 def, +0x60 Preload; at least 0x68 (the stock frame).
+constexpr std::size_t kCinfoSize=0x100,kCinfoMgr=0x30,kCinfoSgo=0x38,kCinfoRecord=0x40,kCinfoDef=0x48,kCinfoPreload=0x60;
+// Havok (streamworld_shift.cpp has the same).
+constexpr std::size_t kHavokGlobal=0x20B2958,kHolders[2]={0x68,0x188};
+constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kBodySize=0xB0,kBodyId=0x50,kBodyFlags=0x54;
+constexpr std::uint32_t kMostBodies=1u<<20;
+constexpr std::size_t kUpdateCount=0x458;
+// The schedule.
+constexpr int kPerFrame=4;                                  // Preloads / objects a frame on the game thread (§4)
+constexpr ULONGLONG kSceneMs=60000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000;
+constexpr float kRayUp=300.0f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
+constexpr std::size_t kSlotStride=(swobj::kFragmentMost+kCinfoSize+63)&~std::size_t{63};
+
+struct Shared { void* ptr; unsigned char* ctrl; };
+using MakePreloadFn=Shared*(__fastcall*)(Shared*,std::uint32_t,const void*,const void*,void*,void*);
+using CinfoCtorFn=void*(__fastcall*)(void*,const void*,std::uint32_t);
+using SetSgoFn=void*(__fastcall*)(void*,const void*);
+using FactoryFn=Shared*(__fastcall*)(void*,Shared*,const float*,void*);
+using LookupFn=Shared*(__fastcall*)(void*,Shared*,const wchar_t*,const wchar_t*,bool);
+using RouterFn=void(__fastcall*)(void*);
+using RouterClearFn=void(__fastcall*)();
+using MemorySystemFn=void*(__fastcall*)();
+using MemorySlotFn=void(__fastcall*)(void*,void*,int);
+using PreloadSlotFn=void(__fastcall*)(void*);
+
+volatile LONG* Uses(unsigned char* c) noexcept { return reinterpret_cast<volatile LONG*>(c+8); }
+volatile LONG* Weaks(unsigned char* c) noexcept { return reinterpret_cast<volatile LONG*>(c+0xC); }
+void DropWeak(unsigned char* c) noexcept {
+    if(c && InterlockedDecrement(Weaks(c))==0)reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(c,0)[1])(c);
+}
+void DropStrong(unsigned char* c) noexcept {
+    if(!c || InterlockedDecrement(Uses(c))!=0)return;
+    reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(c,0)[0])(c);
+    DropWeak(c);
+}
+bool Alive(unsigned char* c) noexcept { return c && *Uses(c)>0; }
+
+bool PrintsOk() noexcept {
+    static int state=0;
+    if(state)return state==1;
+    const bool code=Matches(kMakePreload,kMakePreloadSig,sizeof kMakePreloadSig) && Matches(kCinfoCtor,kCinfoCtorSig,sizeof kCinfoCtorSig) &&
+                    Matches(kSetSgo,kSetSgoSig,sizeof kSetSgoSig) && Matches(kFactory,kFactorySig,sizeof kFactorySig) &&
+                    Matches(kLookup,kLookupSig,sizeof kLookupSig) && Matches(kRouterCtor,kRouterCtorSig,sizeof kRouterCtorSig) &&
+                    Matches(kMemorySystem,kMemorySystemSig,sizeof kMemorySystemSig) &&
+                    Matches(kRouterInstall,kRouterInstallSig,sizeof kRouterInstallSig) &&
+                    Matches(kRouterClear,kRouterClearSig,sizeof kRouterClearSig) && Matches(kRouterDtor,kRouterDtorSig,sizeof kRouterDtorSig) &&
+                    Matches(kPreloadAttach,kAttachSig,sizeof kAttachSig) && Matches(kPreloadDetach,kDetachSig,sizeof kDetachSig) &&
+                    Matches(kHktType,kHktTypeBytes,sizeof kHktTypeBytes) &&
+                    Matches(scene::kDeleteObject,scene::kDeleteObjectEntry,sizeof scene::kDeleteObjectEntry);
+    state=code && At<const void*>(image,kPreloadVtbl)==image+kPreloadAttach && At<const void*>(image,kPreloadVtbl+8)==image+kPreloadDetach ? 1 : 2;
+    if(state==2)Log("SWOBJ refused: EDF.dll's map placement code is not what this was written for");
+    return state==1;
+}
+
+// --- the map ---
+struct Map { unsigned char *mgr=nullptr,*mapb=nullptr,*mapo=nullptr,*resource=nullptr; std::uint32_t records=0; };
+Map MapNow() noexcept {
+    Map m;
+    unsigned char* const mgr=At<unsigned char*>(image,kMapMgr);
+    if(!mgr || !Readable(mgr,kMgrObjectCount+8))return m;
+    unsigned char* const mapb=At<unsigned char*>(mgr,kMgrMapb);
+    unsigned char* const mapo=At<unsigned char*>(mgr,kMgrMapo);
+    unsigned char* const res=At<unsigned char*>(mgr,kMgrResource);
+    if(!mapb || !mapo || !res || !Readable(mapb,0x40) || !Readable(mapo,0x10) || !Readable(res,kResourceCache+8))return m;
+    const std::int32_t n=At<std::int32_t>(mapb,swobj::kMapbRecordCount);
+    if(n<=0 || static_cast<std::size_t>(n)>kMostRecords)return m;
+    m.mgr=mgr;m.mapb=mapb;m.mapo=mapo;m.resource=res;m.records=static_cast<std::uint32_t>(n);
+    return m;
+}
+// A relative field the game's way (0 is null).
+const unsigned char* RelOf(const unsigned char* base,const unsigned char* field) noexcept {
+    const std::int32_t r=At<std::int32_t>(field,0);
+    return r ? base+r : nullptr;
+}
+bool WideCopy(const unsigned char* src,wchar_t* dst) noexcept {
+    dst[0]=0;
+    if(!src)return true;
+    for(int i=0;i<swobj::kNameLen;++i) {
+        if(!Readable(src+2*i,2))return false;
+        std::memcpy(dst+i,src+2*i,2);
+        if(!dst[i])return true;
+    }
+    return false;
+}
+bool EndsWith(const wchar_t* s,const wchar_t* tail) noexcept {
+    const std::size_t n=std::wcslen(s),m=std::wcslen(tail);
+    return n>=m && std::wcscmp(s+n-m,tail)==0;
+}
+
+// The model: a stock record of the open map (the first .mosb with one part), its def and part read into `in`.
+struct Model {
+    swobj::FragmentIn in;
+    std::uint32_t stockRecord=0;
+    bool found=false;
+};
+bool ReadStockModel(const Map& map,Model& out) noexcept {
+    const std::int32_t recRel=At<std::int32_t>(map.mapb,swobj::kMapbRecords);
+    const std::int32_t entRel=At<std::int32_t>(map.mapo,swobj::kMapoEntries);
+    if(!recRel || !entRel)return false;
+    for(std::uint32_t i=0;i<map.records;++i) {
+        const unsigned char* const rec=map.mapb+recRel+std::size_t{i}*swobj::kRecordSize;
+        if(!Readable(rec,swobj::kRecordSize))return false;
+        const unsigned char* const def=RelOf(rec,rec);
+        if(!def || !Readable(def,swobj::kDefSize))continue;
+        wchar_t name[swobj::kNameLen];
+        if(!WideCopy(RelOf(def+swobj::kDefName,def+swobj::kDefName),name) || !EndsWith(name,L".mosb"))continue;
+        const unsigned char* const entry=map.mapo+entRel+std::size_t{i}*swobj::kEntrySize;
+        if(!Readable(entry,swobj::kEntrySize) || At<std::int32_t>(entry,swobj::kEntryPartCount)!=1)continue;
+        const unsigned char* const array=RelOf(entry,entry+swobj::kEntryParts);
+        if(!array || !Readable(array,4))continue;
+        const unsigned char* const part=RelOf(array,array);
+        if(!part || !Readable(part,swobj::kPartSize))continue;
+        swobj::FragmentIn& in=out.in;
+        std::memcpy(in.record,rec,swobj::kRecordSize);
+        std::memcpy(in.def,def,swobj::kDefSize);
+        const unsigned char* const sgo=RelOf(def+swobj::kDefSgo,def+swobj::kDefSgo);
+        in.sgo=reinterpret_cast<std::uintptr_t>(sgo);
+        std::memcpy(in.defName,name,sizeof name);
+        in.part.kind=At<std::int32_t>(part,swobj::kPartKind);
+        bool ok=true;
+        for(int k=0;k<6;++k)ok=ok && WideCopy(RelOf(part,part+swobj::kPartNameOffsets[k]),in.part.names[k]);
+        if(!ok)continue;
+        in.part.f1C=At<float>(part,swobj::kPartF1C);
+        in.part.f24=At<float>(part,swobj::kPartF24);
+        in.part.f2C=At<float>(part,swobj::kPartF2C);
+        const unsigned char* const v3=RelOf(part,part+swobj::kPartVec3);
+        const unsigned char* const v4=RelOf(part,part+swobj::kPartVec4);
+        if(v3 && Readable(v3,12))std::memcpy(in.part.v3,v3,12);
+        if(v4 && Readable(v4,16))std::memcpy(in.part.v4,v4,16);
+        out.stockRecord=i;
+        out.found=true;
+        return true;
+    }
+    return false;
+}
+
+// Memory within +-2 GB of `target` (the fragment's def reaches the stock SGO through an int32), or null.
+unsigned char* NearAlloc(std::uintptr_t target,std::size_t size) noexcept {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const std::uintptr_t gran=si.dwAllocationGranularity,reach=0x7FF00000ull;
+    const std::uintptr_t lo=target>reach+gran ? target-reach : gran,hi=target+reach-size;
+    std::uintptr_t at=(lo+gran-1)&~(gran-1);
+    while(at<hi) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if(!VirtualQuery(reinterpret_cast<void*>(at),&mbi,sizeof mbi))return nullptr;
+        const std::uintptr_t base=reinterpret_cast<std::uintptr_t>(mbi.BaseAddress),end=base+mbi.RegionSize;
+        if(mbi.State==MEM_FREE) {
+            const std::uintptr_t a=(base+gran-1)&~(gran-1);
+            if(a+size<=end && a+size<=hi)
+                if(void* p=VirtualAlloc(reinterpret_cast<void*>(a),size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE))return static_cast<unsigned char*>(p);
+        }
+        if(end<=at)return nullptr;
+        at=end;
+    }
+    return nullptr;
+}
+
+// --- Havok and scene counts ---
+long LiveBodies() noexcept {
+    long n=0;
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!g)return -1;
+    __try {
+        for(const std::size_t holder:kHolders) {
+            const unsigned char* const h=At<const unsigned char*>(g,holder);
+            if(!h)continue;
+            const std::uint32_t count=At<std::uint32_t>(h,kBodyCount);
+            const auto bodies=At<const unsigned char*>(h,kBodies);
+            if(!bodies || count>kMostBodies)continue;
+            for(std::uint32_t i=0;i<count;++i) {
+                const unsigned char* const b=bodies+std::size_t{i}*kBodySize;
+                if((At<std::uint32_t>(b,kBodyFlags)&3u) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==i)++n;
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    return n;
+}
+long SceneObjects() noexcept {
+    const auto sys=static_cast<const unsigned char*>(scene::ObjectManager());
+    return sys && Readable(sys+kUpdateCount,8) ? static_cast<long>(At<std::uint64_t>(sys,kUpdateCount)) : -1;
+}
+// Stock map objects (MapMgr +0x140: {object, control} by record) alive with their destroyed flag set.
+long StockDestroyed(const Map& map) noexcept {
+    const unsigned char* const data=At<const unsigned char*>(map.mgr,kMgrObjects);
+    const std::size_t count=At<std::size_t>(map.mgr,kMgrObjectCount);
+    if(!data || count>kMostRecords || !Readable(data,count*16))return -1;
+    long n=0;
+    for(std::size_t i=0;i<count;++i) {
+        const unsigned char* const o=At<const unsigned char*>(data,i*16);
+        unsigned char* const c=At<unsigned char*>(data,i*16+8);
+        if(o && Alive(c) && Readable(o+kObjDestroyed,1) && At<unsigned char>(o,kObjDestroyed))++n;
+    }
+    return n;
+}
+struct Memory { double ws=0.0,priv=0.0; };
+Memory MemoryNow() noexcept {
+    PROCESS_MEMORY_COUNTERS_EX m{};
+    Memory r;
+    if(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof m)) {
+        r.ws=static_cast<double>(m.WorkingSetSize)/(1024.0*1024.0);
+        r.priv=static_cast<double>(m.PrivateUsage)/(1024.0*1024.0);
+    }
+    return r;
+}
+double UsSince(LARGE_INTEGER from) noexcept {
+    LARGE_INTEGER now,freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    return static_cast<double>(now.QuadPart-from.QuadPart)*1.0e6/static_cast<double>(freq.QuadPart);
+}
+
+// --- the log ---
+struct Line {
+    char text[2048];
+    std::size_t used=0;
+    void Add(const char* format,...) noexcept {
+        if(used>=sizeof text-1)return;
+        va_list args;
+        va_start(args,format);
+        const int n=std::vsnprintf(text+used,sizeof text-used,format,args);
+        va_end(args);
+        if(n>0)used+=static_cast<std::size_t>(n)<sizeof text-used ? static_cast<std::size_t>(n) : sizeof text-used-1;
+    }
+};
+
+// --- the run ---
+struct Slot {
+    unsigned char* frag=nullptr;    // the fragment (swobj::BuildFragment), then the cinfo
+    swobj::FragmentOut layout;
+    float pos[3]{};
+    std::uint32_t local=0,external=0;
+    Shared preload{};               // the Preload's shared_ptr (ours)
+    Shared object{};                // the object's weak_ptr (the scene's)
+    double buildUs=0.0,placeUs=0.0;
+    bool rayBefore=false;
+};
+
+// The worker's job (the slots are the run's; the worker touches only `preload` and `buildUs` of each).
+struct Job {
+    Slot* slots=nullptr;
+    int count=0;
+    Map map;
+    std::atomic<bool> done{false};
+    bool router=false;
+};
+
+// One Preload made (either thread): 0x111020 on the slot's fragment. No fault handler here or around any other game
+// call of this probe: a fault inside the game's code may hold one of its locks (the resource cache's CRITICAL_SECTION,
+// docs/streamworld-objects-re.md), and the crash dump with the last SWOBJ line says more than a game left half-locked.
+bool MakePreload(Slot& s,const Map& map) noexcept {
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    Shared out{};
+    reinterpret_cast<MakePreloadFn>(image+kMakePreload)(&out,s.local,s.frag+s.layout.mapb,s.frag+s.layout.mapo,map.resource,map.mgr);
+    s.preload=out;
+    s.buildUs=UsSince(t0);
+    return out.ptr!=nullptr;
+}
+
+// The thread's Havok memory router, as WorkThread_MapPreLoad (0x11D820) sets it up and takes it down. False (nothing
+// done) when the memory system is not there.
+bool RouterUp(unsigned char* router) noexcept {
+    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
+    if(!sys)return false;
+    reinterpret_cast<RouterFn>(image+kRouterCtor)(router);
+    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotInit])(sys,router,kRouterFlags);
+    reinterpret_cast<RouterFn>(image+kRouterInstall)(router);
+    return true;
+}
+void RouterDown(unsigned char* router) noexcept {
+    reinterpret_cast<RouterClearFn>(image+kRouterClear)();
+    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
+    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotQuit])(sys,router,kRouterFlags);
+    reinterpret_cast<RouterFn>(image+kRouterDtor)(router);
+}
+
+DWORD WINAPI BuildThread(void* arg) {
+    Job* const job=static_cast<Job*>(arg);
+    alignas(16) unsigned char router[kRouterSize]{};
+    job->router=RouterUp(router);
+    if(job->router) {
+        for(int i=0;i<job->count;++i)MakePreload(job->slots[i],job->map);
+        RouterDown(router);
+    }
+    job->done.store(true,std::memory_order_release);
+    return 0;
+}
+
+// The request the export queued (any thread), taken by the tick.
+SRWLOCK requestLock=SRWLOCK_INIT;
+Request queued;
+std::atomic<bool> pending{false};
+
+enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDone };
+struct Run {
+    Phase phase=Phase::kIdle;
+    Request req;
+    ULONGLONG since=0;
+    Map map;
+    Model model[2];             // a, b
+    ModelStats stats[2];
+    int m=0,round=0;            // the model and round on
+    Slot slots[swobj::kMostBuildings];
+    int next=0;                 // the slot the game thread is at (build / place)
+    unsigned char* block=nullptr;
+    Job job;
+    HANDLE worker=nullptr;
+    LARGE_INTEGER lastTick{};
+    double frameMs=0.0,frameMax=0.0;   // this tick's, the step's worst
+    float forward[2]{0.0f,1.0f};
+    float player[3]{};
+};
+Run run;
+
+const char* ModelName(int m) noexcept { return m==0 ? "a" : "b"; }
+
+// A game call about to run, written out at once: when the game dies in it, this is the log's last SWOBJ line.
+void Mark(const char* what,int m,int slot) noexcept {
+    Log("SWOBJ tag=enter what=%s model=%s round=%d slot=%d",what,ModelName(m),run.round,slot);
+    FlushLog();
+}
+
+void Stop(const char* why) noexcept {
+    if(why)Log("SWOBJ stop: %s",why);
+    if(run.worker) {
+        WaitForSingleObject(run.worker,INFINITE);
+        CloseHandle(run.worker);
+    }
+    run.worker=nullptr;
+    // Preloads, objects and fragments still out are left as they are: an object may still read its Preload and its
+    // fragment (MapObject +0x190 / +0x1B8..), and the map's teardown may run before anything here could release them.
+    run.phase=Phase::kIdle;
+}
+
+void AddState(Line& l) noexcept {
+    const Memory mem=MemoryNow();
+    l.Add(" bodies=%ld objects=%ld ws_mb=%.1f priv_mb=%.1f frame_ms_max=%.2f",LiveBodies(),SceneObjects(),mem.ws,mem.priv,run.frameMax);
+    run.frameMax=0.0;
+}
+
+// How many of the round's buildings a downward / across BuildingRay hits.
+struct Rays { int down=0,across=0; };
+Rays RaysNow(int count,bool onlyNew) noexcept {
+    Rays r;
+    for(int i=0;i<count;++i) {
+        const Slot& s=run.slots[i];
+        const float a[3]={s.pos[0],s.pos[1]+kRayUp,s.pos[2]},b[3]={s.pos[0],s.pos[1]-5.0f,s.pos[2]};
+        float hit[3];
+        if(BuildingRay(a,b,hit)>=0.0f && !(onlyNew && s.rayBefore))++r.down;
+        const float c[3]={s.pos[0]-kRayAcross,s.pos[1]+kRayAcrossHeight,s.pos[2]},d[3]={s.pos[0]+kRayAcross,s.pos[1]+kRayAcrossHeight,s.pos[2]};
+        if(BuildingRay(c,d,hit)>=0.0f)++r.across;
+    }
+    return r;
+}
+
+bool Registered(const void* preload) noexcept {
+    const auto p=static_cast<const unsigned char*>(preload);
+    return p && Readable(p+kPreloadRender[0]+kRenderUmbra,8) && At<const void*>(p,kPreloadRender[0]+kRenderUmbra)!=nullptr;
+}
+
+// unknown 1, before anything is built: 0x18DD30 asked for the model's "<part>.hkt" by name (the game thread).
+void Lookup(int m) noexcept {
+    const wchar_t* const name=run.model[m].in.part.names[0];
+    if(!name[0]){Log("SWOBJ tag=lookup model=%s name=none",ModelName(m));return;}
+    Shared out{};
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    Mark("lookup",m,-1);
+    reinterpret_cast<LookupFn>(image+kLookup)(run.map.resource+kResourceCache,&out,name,reinterpret_cast<const wchar_t*>(image+kHktType),false);
+    const double us=UsSince(t0);
+    run.stats[m].lookupHkt=out.ptr!=nullptr;
+    Log("SWOBJ tag=lookup model=%s name=%ls hit=%d us=%.0f",ModelName(m),name,out.ptr ? 1 : 0,us);
+    DropStrong(out.ctrl);
+}
+
+// A round's fragments laid out over the grid. False (logged) when the ground or the memory is not there.
+bool LayOut() noexcept {
+    const int n=run.req.n;
+    Model& mod=run.model[run.m];
+    if(!run.block) {
+        run.block=NearAlloc(mod.in.sgo ? mod.in.sgo : reinterpret_cast<std::uintptr_t>(run.map.mapb),kSlotStride*swobj::kMostBuildings);
+        if(!run.block){Log("SWOBJ stop: no memory within 2 GB of the map's SGO");return false;}
+    }
+    int cols=1;
+    while(cols*cols<n)++cols;
+    const float centre=run.req.d+static_cast<float>(run.m)*(static_cast<float>(cols)+1.0f)*run.req.spacing;
+    const float fx=run.forward[0],fz=run.forward[1];
+    for(int i=0;i<n;++i) {
+        Slot& s=run.slots[i];
+        s=Slot{};
+        s.frag=run.block+kSlotStride*static_cast<std::size_t>(i);
+        float across=0.0f,along=0.0f;
+        swobj::GridPoint(i,n,run.req.spacing,&across,&along);
+        const float x=run.player[0]+fx*(centre+along)+fz*across,z=run.player[2]+fz*(centre+along)-fx*across;
+        const float a[3]={x,run.player[1]+kRayUp,z},b[3]={x,run.player[1]-kRayUp,z};
+        float hit[3];
+        if(MapFixedRay(a,b,hit)<0.0f){Log("SWOBJ stop: no ground under grid point %d (%.0f, %.0f)",i,x,z);return false;}
+        std::memcpy(s.pos,hit,12);
+        s.local=swobj::LocalIndex(run.map.records,run.m*swobj::kMostBuildings+i);
+        s.external=swobj::ExternalId(run.m*swobj::kMostBuildings+i);
+        swobj::FragmentIn in=mod.in;
+        in.type=1;
+        in.durability=run.req.durability;
+        std::memcpy(in.pos,s.pos,12);
+        in.local=s.local;
+        if(!swobj::BuildFragment(s.frag,swobj::kFragmentMost,reinterpret_cast<std::uintptr_t>(s.frag),in,s.layout)) {
+            Log("SWOBJ stop: the fragment for slot %d does not fit (SGO out of reach)",i);
+            return false;
+        }
+        const float up[3]={s.pos[0],s.pos[1]+kRayUp,s.pos[2]},down[3]={s.pos[0],s.pos[1]-5.0f,s.pos[2]};
+        s.rayBefore=BuildingRay(up,down,hit)>=0.0f;
+    }
+    return true;
+}
+
+// One object made from a slot's Preload (game thread) and its Preload attached. False (logged by the caller) when the
+// factory gave no object (obj +0x18 bit 2 at its creation).
+bool Place(Slot& s) noexcept {
+    unsigned char* const cinfo=s.frag+swobj::kFragmentMost;
+    std::memset(cinfo,0,kCinfoSize);
+    const unsigned char* const def=s.frag+s.layout.def;
+    const unsigned char* const sgo=RelOf(def+swobj::kDefSgo,def+swobj::kDefSgo);
+    alignas(16) float matrix[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, s.pos[0],s.pos[1],s.pos[2],1};
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    reinterpret_cast<CinfoCtorFn>(image+kCinfoCtor)(cinfo,s.frag+s.layout.entry,s.external);
+    Put<void*>(cinfo,kCinfoMgr,run.map.mgr);
+    reinterpret_cast<SetSgoFn>(image+kSetSgo)(cinfo+kCinfoSgo,sgo);
+    Put<const void*>(cinfo,kCinfoRecord,s.frag+s.layout.record);
+    Put<const void*>(cinfo,kCinfoDef,def);
+    Put<void*>(cinfo,kCinfoPreload,s.preload.ptr);
+    Shared weak{};
+    reinterpret_cast<FactoryFn>(image+kFactory)(scene::ObjectManager(),&weak,matrix,cinfo);
+    s.object=weak;
+    if(!weak.ptr){s.placeUs=UsSince(t0);return false;}
+    Mark("attach",run.m,static_cast<int>(&s-run.slots));
+    reinterpret_cast<PreloadSlotFn>(At<void**>(s.preload.ptr,0)[0])(s.preload.ptr);
+    s.placeUs=UsSince(t0);
+    return true;
+}
+
+RoundStats& Stats() noexcept { return run.stats[run.m].round[run.round]; }
+
+// --- the steps ---
+void ProbeSceneStep() noexcept {
+    if(InSession()){Stop("a session is on (the probe runs alone)");return;}
+    unsigned char* const human=PlayerHuman();
+    if(!RangePlaceOn() || !human || !MapRayReady()) {
+        if(GameMs()-run.since>kSceneMs)Stop("no test range mission with a player and map rays within 60 s");
+        return;
+    }
+    if(!PrintsOk()){Stop(nullptr);return;}
+    run.map=MapNow();
+    if(!run.map.mgr){Stop("no map (MapMgr, mapb, mapo, MapResource)");return;}
+    float eye[3],fwd[3];
+    if(!edf41c::CameraNow(eye,fwd)){Stop("no camera");return;}
+    const float len=std::sqrt(fwd[0]*fwd[0]+fwd[2]*fwd[2]);
+    if(len<0.1f){Stop("the camera looks straight up or down");return;}
+    run.forward[0]=fwd[0]/len;run.forward[1]=fwd[2]/len;
+    std::memcpy(run.player,human+kPosition,12);
+    Model stock;
+    if(!ReadStockModel(run.map,stock)){Stop("the map has no single-part .mosb record to copy");return;}
+    run.model[0]=stock;
+    run.model[1]=stock;
+    swobj::FragmentIn& b=run.model[1].in;
+    swobj::StemNames(run.req.stemB,b.part);
+    b.part.kind=0;b.part.f1C=0.0f;b.part.f24=-1.0f;
+    std::memset(b.part.v3,0,sizeof b.part.v3);
+    std::swprintf(b.defName,swobj::kNameLen,L"%hs.mosb",run.req.stemB);
+    run.stats[0].asked=run.req.modelA;
+    run.stats[1].asked=run.req.modelB;
+    Log("SWOBJ tag=scene records=%u stock_record=%u a=%ls a_part=%ls b=%ls b_part=%ls sgo=%p",run.map.records,stock.stockRecord,
+        run.model[0].in.defName,run.model[0].in.part.names[0],b.defName,b.part.names[0],reinterpret_cast<void*>(stock.in.sgo));
+    run.m=run.req.modelA ? 0 : 1;
+    run.round=0;
+    run.phase=Phase::kBegin;
+}
+
+void ProbeBeginStep() noexcept {
+    RoundStats& st=Stats();
+    st=RoundStats{};
+    st.ran=true;
+    st.asked=run.req.n;
+    if(run.round==0) {
+        Lookup(run.m);
+    }
+    if(!LayOut()){Stop(nullptr);return;}
+    st.bodies0=LiveBodies();
+    const bool worker=swobj::RoundOnWorker(run.req.thread,run.round);
+    Line l;
+    l.Add("SWOBJ tag=begin model=%s round=%d n=%d thread=%s",ModelName(run.m),run.round,run.req.n,worker ? "worker" : "game");
+    AddState(l);
+    Log("%s",l.text);
+    run.next=0;
+    if(worker) {
+        Job& j=run.job;
+        j.slots=run.slots;
+        j.count=run.req.n;
+        j.map=run.map;
+        j.router=false;
+        j.done.store(false,std::memory_order_relaxed);
+        Mark("worker",run.m,-1);   // the worker's Preloads: a death before `tag=built` is in 0x1169B0 on the worker
+        run.worker=CreateThread(nullptr,0,&BuildThread,&j,0,nullptr);
+        if(!run.worker){Stop("CreateThread failed");return;}
+        run.phase=Phase::kWorker;
+    } else run.phase=Phase::kBuild;
+    run.since=GameMs();
+}
+
+void LogBuilt(const char* where) noexcept {
+    RoundStats& st=Stats();
+    double sum=0.0,most=0.0;
+    st.built=0;
+    for(int i=0;i<run.req.n;++i) {
+        const Slot& s=run.slots[i];
+        if(s.preload.ptr && At<const void*>(s.preload.ptr,0)==image+kPreloadVtbl)++st.built;
+        sum+=s.buildUs;
+        if(s.buildUs>most)most=s.buildUs;
+    }
+    const Slot& s0=run.slots[0];
+    const auto p0=static_cast<const unsigned char*>(s0.preload.ptr);
+    Line l;
+    l.Add("SWOBJ tag=built model=%s round=%d thread=%s built=%d/%d us_sum=%.0f us_max=%.0f",ModelName(run.m),run.round,where,
+          st.built,run.req.n,sum,most);
+    if(p0 && Readable(p0,kPreloadSpan))
+        l.Add(" vtbl=0x%llX index=%u parts=%llu",static_cast<unsigned long long>(At<const unsigned char*>(p0,0)-image),At<std::uint32_t>(p0,kPreloadIndex),
+              static_cast<unsigned long long>(At<std::uint64_t>(p0,kPreloadPartCount)));
+    AddState(l);
+    Log("%s",l.text);
+}
+
+void WorkerStep() noexcept {
+    if(!run.job.done.load(std::memory_order_acquire)) {
+        if(GameMs()-run.since>kWorkerMs) {
+            Log("SWOBJ stop: the worker has not finished within 60 s (still waited for)");
+            Stop(nullptr);
+        }
+        return;
+    }
+    WaitForSingleObject(run.worker,INFINITE);
+    CloseHandle(run.worker);
+    run.worker=nullptr;
+    if(!run.job.router){Stop("the worker's Havok memory router could not be set up");return;}
+    LogBuilt("worker");
+    run.next=0;
+    run.phase=Phase::kPlace;
+}
+
+void BuildStep() noexcept {
+    for(int k=0;k<kPerFrame && run.next<run.req.n;++k,++run.next) {
+        Mark("preload",run.m,run.next);
+        MakePreload(run.slots[run.next],run.map);
+    }
+    if(run.next<run.req.n)return;
+    LogBuilt("game");
+    run.next=0;
+    run.phase=Phase::kPlace;
+}
+
+void PlaceStep() noexcept {
+    RoundStats& st=Stats();
+    for(int k=0;k<kPerFrame && run.next<run.req.n;++k,++run.next) {
+        Slot& s=run.slots[run.next];
+        if(!s.preload.ptr || At<const void*>(s.preload.ptr,0)!=image+kPreloadVtbl) {
+            Log("SWOBJ tag=place model=%s round=%d slot=%d skipped=no_preload",ModelName(run.m),run.round,run.next);
+            continue;
+        }
+        Mark("place",run.m,run.next);
+        const bool ok=Place(s);
+        if(s.object.ptr)++st.placed;
+        if(ok)++st.attached;
+        const auto o=static_cast<const unsigned char*>(s.object.ptr);
+        Log("SWOBJ tag=place model=%s round=%d slot=%d ok=%d obj=%p vtbl=0x%llX record=0x%X hp=%.1f us=%.0f pos=(%.1f,%.1f,%.1f)",ModelName(run.m),
+            run.round,run.next,ok ? 1 : 0,s.object.ptr,
+            o && Readable(o,kObjSpan) ? static_cast<unsigned long long>(At<const unsigned char*>(o,0)-image) : 0ull,
+            o && Readable(o,kObjSpan) ? At<std::uint32_t>(o,kObjRecord) : 0u,o && Readable(o,kObjSpan) ? At<float>(o,kObjHp) : -1.0f,
+            s.placeUs,s.pos[0],s.pos[1],s.pos[2]);
+    }
+    if(run.next<run.req.n)return;
+    run.phase=Phase::kSettle;
+    run.since=GameMs();
+}
+
+void SettleStep() noexcept {
+    if(GameMs()-run.since<kSettleMs)return;
+    RoundStats& st=Stats();
+    const Rays r=RaysNow(run.req.n,true);
+    st.rayDown=r.down;
+    st.rayAcross=r.across;
+    st.umbra=0;
+    int alive=0;
+    for(int i=0;i<run.req.n;++i) {
+        if(Registered(run.slots[i].preload.ptr))++st.umbra;
+        if(Alive(run.slots[i].object.ctrl))++alive;
+    }
+    st.bodiesSpawned=LiveBodies();
+    Line l;
+    l.Add("SWOBJ tag=verify model=%s round=%d placed=%d alive=%d ray_down=%d ray_across=%d umbra=%d bodies0=%ld bodies_delta=%ld",ModelName(run.m),
+          run.round,st.placed,alive,st.rayDown,st.rayAcross,st.umbra,st.bodies0,st.bodiesSpawned-st.bodies0);
+    AddState(l);
+    Log("%s",l.text);
+    if(run.round==0 && run.req.damage>0.0f && Alive(run.slots[0].object.ctrl)) {
+        ModelStats& ms=run.stats[run.m];
+        const Slot& s=run.slots[0];
+        const auto o=static_cast<const unsigned char*>(s.object.ptr);
+        ms.hpBefore=At<float>(o,kObjHp);
+        ms.stockDestroyedBefore=StockDestroyed(run.map);
+        const float at[3]={s.pos[0],s.pos[1]+3.0f,s.pos[2]};
+        Mark("blast",run.m,0);
+        ms.damaged=edf41c::Blast(PlayerHuman(),at,run.req.radius,run.req.damage);
+        Log("SWOBJ tag=damage model=%s blast=%d hp=%.1f r=%.1f dmg=%.0f stock_destroyed=%ld",ModelName(run.m),ms.damaged ? 1 : 0,ms.hpBefore,
+            run.req.radius,run.req.damage,ms.stockDestroyedBefore);
+        run.phase=Phase::kDamage;
+    } else run.phase=Phase::kDelete;
+    run.since=GameMs();
+}
+
+void DamageStep() noexcept {
+    if(GameMs()-run.since<kDamageMs)return;
+    ModelStats& ms=run.stats[run.m];
+    const Slot& s=run.slots[0];
+    const bool alive=Alive(s.object.ctrl);
+    const auto o=static_cast<const unsigned char*>(s.object.ptr);
+    ms.hpAfter=alive ? At<float>(o,kObjHp) : 0.0f;
+    ms.destroyed=!alive || At<unsigned char>(o,kObjDestroyed)!=0;
+    ms.stockDestroyedAfter=StockDestroyed(run.map);
+    ms.runtimeParts=BuildingModelParts(s.local);
+    Line l;
+    l.Add("SWOBJ tag=damaged model=%s alive=%d destroyed=%d hp=%.1f stock_destroyed=%ld runtime_parts=%zu runtime_on=%d",ModelName(run.m),
+          alive ? 1 : 0,ms.destroyed ? 1 : 0,ms.hpAfter,ms.stockDestroyedAfter,ms.runtimeParts,BuildingModeInEffect() ? 1 : 0);
+    AddState(l);
+    Log("%s",l.text);
+    run.phase=Phase::kDelete;
+    run.since=GameMs();
+}
+
+void DeleteStep() noexcept {
+    RoundStats& st=Stats();
+    int asked=0;
+    for(int i=0;i<run.req.n;++i) {
+        Slot& s=run.slots[i];
+        if(!Alive(s.object.ctrl))continue;
+        auto o=static_cast<unsigned char*>(s.object.ptr);
+        if(At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted)continue;
+        Mark("delete",run.m,i);
+        scene::DeleteSceneObject(o);
+        ++asked;
+    }
+    st.bodiesDeleted=LiveBodies();
+    const Rays r=RaysNow(run.req.n,true);
+    Line l;
+    l.Add("SWOBJ tag=delete model=%s round=%d asked=%d ray_down=%d bodies_delta=%ld",ModelName(run.m),run.round,asked,r.down,st.bodiesDeleted-st.bodies0);
+    AddState(l);
+    Log("%s",l.text);
+    run.phase=Phase::kExpire;
+    run.since=GameMs();
+}
+
+void Verdict() noexcept {
+    const ModelStats& b=run.stats[1];
+    Line l;
+    l.Add("SWOBJ verdict u1=%s u2=%s u3=%s u4=%s u5=%s",swobj::VerdictU1(b),swobj::VerdictU2(run.stats,2,run.req.thread),swobj::VerdictU3(run.stats,2),
+          swobj::VerdictU4(run.stats,2),swobj::VerdictU5(true));
+    AddState(l);
+    Log("%s",l.text);
+}
+
+void ExpireStep() noexcept {
+    RoundStats& st=Stats();
+    int expired=0,placed=0;
+    for(int i=0;i<run.req.n;++i) {
+        const Slot& s=run.slots[i];
+        if(!s.object.ctrl)continue;
+        ++placed;
+        if(!Alive(s.object.ctrl))++expired;
+    }
+    if(expired<placed && GameMs()-run.since<kExpireMs)return;
+    st.expired=expired;
+    int umbra=0;
+    for(int i=0;i<run.req.n;++i)if(Registered(run.slots[i].preload.ptr))++umbra;
+    const Rays r=RaysNow(run.req.n,true);
+    Line l;
+    l.Add("SWOBJ tag=expired model=%s round=%d expired=%d/%d ms=%llu umbra=%d ray_down=%d bodies_delta=%ld",ModelName(run.m),run.round,expired,placed,
+          static_cast<unsigned long long>(GameMs()-run.since),umbra,r.down,LiveBodies()-st.bodies0);
+    AddState(l);
+    Log("%s",l.text);
+    // The Preloads released (their objects are gone: nothing reads them any more), then their fragments.
+    int released=0,kept=0;
+    for(int i=0;i<run.req.n;++i) {
+        Slot& s=run.slots[i];
+        if(s.object.ctrl && Alive(s.object.ctrl)){++kept;continue;}
+        if(s.object.ctrl){DropWeak(s.object.ctrl);s.object=Shared{};}
+        if(s.preload.ctrl) {
+            Mark("release",run.m,i);
+            DropStrong(s.preload.ctrl);
+            s.preload=Shared{};
+            ++released;
+        }
+    }
+    Log("SWOBJ tag=release model=%s round=%d released=%d kept=%d",ModelName(run.m),run.round,released,kept);
+    if(kept) {
+        // An object still alive reads its Preload and its fragment: both stay, and no further round may reuse the block.
+        Verdict();
+        Stop("objects still alive 15 s after Delete (their Preloads and fragments left)");
+        return;
+    }
+    VirtualFree(run.block,0,MEM_RELEASE);
+    run.block=nullptr;
+    run.phase=Phase::kRelease;
+    run.since=GameMs();
+}
+
+void ReleaseStep() noexcept {
+    if(GameMs()-run.since<kReleaseMs)return;
+    RoundStats& st=Stats();
+    st.bodiesReleased=LiveBodies();
+    // The slots' positions stay (the fragments are gone): the rays are on the same points.
+    const Rays r=RaysNow(run.req.n,true);
+    st.raysAfterRelease=r.down;
+    Line l;
+    l.Add("SWOBJ tag=released model=%s round=%d ray_down=%d bodies_delta=%ld",ModelName(run.m),run.round,r.down,st.bodiesReleased-st.bodies0);
+    AddState(l);
+    Log("%s",l.text);
+    if(++run.round<swobj::kRounds){run.phase=Phase::kBegin;return;}
+    run.round=0;
+    if(run.m==0 && run.req.modelB){run.m=1;run.phase=Phase::kBegin;return;}
+    Verdict();
+    Log("SWOBJ done");
+    run.phase=Phase::kIdle;
+}
+
+void Begin() noexcept {
+    AcquireSRWLockExclusive(&requestLock);
+    const Request r=queued;
+    pending.store(false,std::memory_order_release);
+    ReleaseSRWLockExclusive(&requestLock);
+    if(run.block || run.worker){Log("SWOBJ request refused: an earlier run's Preloads are still out");return;}
+    run.~Run();
+    new(&run) Run{};
+    run.req=r;
+    run.phase=Phase::kScene;
+    run.since=GameMs();
+    QueryPerformanceCounter(&run.lastTick);
+    Log("SWOBJ start: n=%d d=%.0f spacing=%.0f models=%s%s thread=%s dur=%.0f dmg=%.0f r=%.1f b=%s",r.n,r.d,r.spacing,r.modelA ? "a" : "",r.modelB ? "b" : "",
+        swobj::ThreadName(r.thread),r.durability,r.damage,r.radius,r.stemB);
+}
+}  // namespace
+
+void StreamWorldObjectsTick() noexcept {
+    if(run.phase==Phase::kIdle) {
+        if(!pending.load(std::memory_order_acquire))return;
+        Begin();
+        if(run.phase==Phase::kIdle)return;
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    run.frameMs=static_cast<double>(now.QuadPart-run.lastTick.QuadPart)*1000.0/static_cast<double>(freq.QuadPart);
+    run.lastTick=now;
+    if(run.frameMs>run.frameMax)run.frameMax=run.frameMs;
+    switch(run.phase) {
+    case Phase::kScene: ProbeSceneStep();break;
+    case Phase::kBegin: ProbeBeginStep();break;
+    case Phase::kWorker: WorkerStep();break;
+    case Phase::kBuild: BuildStep();break;
+    case Phase::kPlace: PlaceStep();break;
+    case Phase::kSettle: SettleStep();break;
+    case Phase::kDamage: DamageStep();break;
+    case Phase::kDelete: DeleteStep();break;
+    case Phase::kExpire: ExpireStep();break;
+    case Phase::kRelease: ReleaseStep();break;
+    default: break;
+    }
+}
+
+void ResetStreamWorldObjects() noexcept {
+    if(run.phase!=Phase::kIdle)Log("SWOBJ stop: the mission ended during the run");
+    if(run.worker) {
+        WaitForSingleObject(run.worker,INFINITE);
+        CloseHandle(run.worker);
+        run.worker=nullptr;
+    }
+    // What is still out belongs to the ended map's scene now (Stop's note); a new run starts clean.
+    run.block=nullptr;
+    run.phase=Phase::kIdle;
+}
+}  // namespace crew
+
+// The autopilot's `probe swobj <args>` (tests/autopilot/autopilot.cpp): any thread. False when the arguments do not
+// parse (logged); a request already queued is replaced.
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldObjectsV1(const char* args) {
+    swobj::Request r;
+    const char* why="";
+    if(!swobj::ParseRequest(args,r,&why)) {
+        crew::Log("SWOBJ request refused: %s (\"%s\")",why,args ? args : "");
+        return false;
+    }
+    AcquireSRWLockExclusive(&crew::requestLock);
+    crew::queued=r;
+    crew::pending.store(true,std::memory_order_release);
+    ReleaseSRWLockExclusive(&crew::requestLock);
+    crew::Log("SWOBJ request queued: %s",args ? args : "");
+    return true;
+}

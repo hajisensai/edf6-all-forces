@@ -71,7 +71,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址都是 RVA。H = 汇编逐条核过�
 
 ## 2. 两个按记录号的耦合点（流式件必须避开）
 
-1. **联动破坏 `0x1278F0` → `0x11E880`**（H）：读 mapo 条目 `+0x2C` 的联动表，按记录号直接下标 `MapMgr+0x140[idx]`（`idx·0x10 + base`，**不查边界**），取出对象后调它的 slot 15。流式件的 mapo 条目 **`+0x2C` 必须写 0**（无联动），否则会打到原版对象或越界。
+1. **联动破坏 `0x1278F0` → `0x11E880`**（H）：读 **mapb 记录** `+0x2C` 的联动表（更正：此前写成「mapo 条目 +0x2C」。`0x1278F0` 读的是 `[obj+0x1C0]+0x2C`，`+0x1C0` 取自 Preload+0x20 = mapb 记录；mapo 条目只有 0x1C 字节。`+0x2C` 相对记录指向 `{+0 相对偏移 → 记录号数组, +4 个数}`；例：NW_KOUSOUBLD601 记录 3638 的 `+0x2C` 为 −262416，同一记录 `+0x20` = 3，含义未核），按记录号直接下标 `MapMgr+0x140[idx]`（`idx·0x10 + base`，**不查边界**），取出对象后调它的 slot 15。流式件的 mapb 记录 **`+0x2C` 必须写 0**（无联动；探针把记录 +0..+0x33 全部重写，`+0x20` 也一并为 0），否则会打到原版对象或越界。
 2. **AI 世界「已毁」广播 `0xEC160`**（H）：把 `(+0x1A8, 1)` 排进 `[0x20B2AB8]+0x70` 队列；`0xEB8B0` → `0xF39A0` 用记录号查 hkai 障碍表（`+0x28`，个数 `+8`，查边界，`0xFFFF` 表示无），命中就把导航障碍标成已毁。流式件的 **cinfo+0x58 必须给一个 ≥ 原版记录数的值**，例如 `0x40000000 | slot`，让 `0xF39A0` 落空；不能直接用传给 `0x1169B0` 的局部下标（会和原版的导航障碍撞号）。
 
 cinfo 是插件自己填的，所以 `0x1169B0` 的 idx（对插件 mapb 片段的局部下标）和 cinfo+0x58（对外记录号）可以不同。
@@ -165,8 +165,22 @@ struct StreamObj {
 
 ## 5. 每帧与线程的约束（M）
 
-- `0x1169B0` 原版只在开图阶段的工作线程上跑，当时游戏线程阻塞在 `0x11E1E0`。任务中途在工作线程上跑时，和游戏线程并发访问 MapResource 的资源缓存（`0x18DD30` 的哈希表）。是否带锁没核：函数入口有 `0x50BC0` / `0x50BE0` 调用（疑似加解锁，L）。
+- `0x1169B0` 原版只在开图阶段的工作线程上跑，当时游戏线程阻塞在 `0x11E1E0`。任务中途在工作线程上跑时，和游戏线程并发访问 MapResource 的资源缓存（`0x18DD30` 的哈希表）。**查表本身带锁（H）**：`0x18DD30` 在 `0x18DDD2` 经 `0x50BC0`（EnterCriticalSection，IAT `0x1755870`）锁住缓存对象（rcx = MapResource+0x60 本身），查完由 `0x50BE0` / `0x50C60`（LeaveCriticalSection，IAT `0x17555D0`）放开。ctor 其余部分（Havok 形状、渲染对象）与游戏线程是否冲突仍待实机（探针 u2）。
+- 原版工作线程（`WorkThread_MapPreLoad`，vtable `0x1769EF0`，run = `0x11D820`）在循环前给自己建 Havok 内存路由：`0x979C10(router)` ctor → `[0x20B73C8]`（`0x983CB0` 取）的 slot 3 `(sys, router, 3)` threadInit → `0x97E510(router)` 装进 TLS；退出时 `0x97E3E0()` → slot 4 `(sys, router, 3)` threadQuit → `0x979C40` dtor。路由在栈上占 0x80 字节。插件自己的工作线程照做（`src/streamworld_objects.cpp` RouterUp / RouterDown）。
 - 第二遍的一切（工厂、slot 0、Delete）只在游戏线程、物理步之外调用（`docs/havok-mt-re.md`：body 增删只在游戏线程）。
+
+## 5.1 探针 `probe swobj`（`src/streamworld_objects.cpp`，H 为静态核对，实机结论待跑）
+
+已核对、探针照此调用：
+
+- `0x1169B0` 的 mapb / mapo 头只读 `mapb+0x20`（记录偏移）和 `mapo+8`（条目偏移）两个字段（`0x116A57`、`0x116DA0`），所以插件可以给一个只有一条记录的假 mapb / mapo：`mapb+0x20 = 记录偏移 − idx·0x48`、`mapo+8 = 条目偏移 − idx·0x1C`，idx 取 ≥ 原版记录数（`swobj::BuildFragment`）。`.mosb` 分支只用第 7 个参数（MapMgr），第 6 个（MapResource）在其他分支用。
+- 相对偏移的基准：def+4 / def+0xC 相对**字段本身**；记录 +0 相对记录；mapo 条目 +4 相对条目；部件指针数组每项相对自身；部件里的名字和 vec3 / vec4 相对**部件起点**。def+4 的 SGO 属性串留在原版 mapb 里，所以插件片段要分配在它 ±2 GB 内（`NearAlloc`）。
+- 部件名是宽字符；ctor 在 `0x157D88` 给部件名接 `.hkt`（`0x176A8C0`）后用类型串 `L"hkt"`（`0x176AB48`）调 `0x18DD30(cache, &out, name, type, 0)`，返回 `shared_ptr`（16 字节）；空就跳过碰撞（`0x157E8C`）。
+- cinfo 实测布局：`0x125AF0(cinfo, mapoEntry, 记录号)`；第二遍在 `0x11AB07..0x11AB2F` 填 +0x30 MapMgr、+0x38 属性（`0x52720`）、+0x40 记录、+0x48 def、+0x60 Preload。栈上 cinfo 后面紧接别的变量，大小 ≥ 0x68。
+- 工厂 `0x111C50(objmgr, out, matrix, cinfo)` 的输出是 **weak_ptr**（场景持有对象；第二遍在 `0x11AB58` 起用 `lock cmpxchg` 把它升成强引用）。cinfo+0x20 被工厂指向自己栈上的局部，只在工厂内有效。
+- Preload_Structure 字段：+8 MapMgr、+0x10 属性、+0x18 mapo 条目、+0x20 记录、+0x28 def、+0x3C 记录号（`building_structure_runtime` 按它查 `buildings.Find`；探针给 ≥ 原版记录数，查不到，楼走原版破坏）、+0xC0 / +0x180 / +0x240 渲染对象（umbra 句柄在各自 +0x10，`0x11B2870` 判非零即已注册）、+0x310 部件数组、+0x320 部件数。
+- (b) 模型选 `ksm_ym_parkbridge01`（NW_KOUSOUBLD601 的 `ksm_nw_pbridge01.mosb`，记录 3638；类型 1 建筑、耐久 50、单部件，带 `_lod.mdb` 无 lod2）：测试场地图 ig_Heigen601 的 MAD / RAB 里都没有这个名字（离线扫过），能真正考到「开图后按名查一个本图没引用的模型」；单部件，可以沿用 (a) 的部件结构只换名字。SGO 属性串借用 (a) 的那条（地图属性，非模型专属）。
+- 探针序列：游戏线程 `0x18DD30` 直查 `<part>.hkt`（u1 的旁证）→ 工作线程（或游戏线程，`thread=both` 时第二轮）`0x111020` 建 Preload → 游戏线程 `0x125AF0` + cinfo + `0x111C50` + Preload slot 0 → 射线 / umbra / Havok body 计数 → 对 0 号楼 `edf41c::Blast` → `0x118A1B0` Delete → 等 weak_ptr 过期 → 释放 Preload → 同一位置再来一轮。每次原版调用前写一行 `SWOBJ tag=enter what=...` 并立即落盘：游戏死了看日志最后一行。
 
 ## 6. 仍未解（按严重度）
 
