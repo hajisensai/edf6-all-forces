@@ -21,7 +21,8 @@ import sys
 from pathlib import Path
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
-import rootcpk  # noqa: E402
+import rootcpk
+import sim_enemy_attacks  # noqa: E402
 import sgo  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -151,15 +152,22 @@ class Types:
             notes.append('speed: SGO 没有统一字段，按兵种给的默认值')
         if side == 'enemy':
             t['scaling'] = 'enemy'
+            adjust = d.get('game_object_level_adjust')
+            if isinstance(adjust, (int, float)) and adjust > 0 and adjust != 1:
+                t['level_adjust'] = round(float(adjust), 4)
+                notes.append(f'level_adjust {adjust:g}: SGO game_object_level_adjust，原始等级 × 它（0x54E79C，H）')
             if not weapons:
-                # Class-specific attacks (ant acid, frog guns, UFO beams) live in fields per class; not decoded yet.
-                if re.search(r'ant|spider|bee|insect', cls, re.I) and not flying:
-                    t['melee'] = {'damage': 10.0, 'interval': 1.0, 'reach': 3.0}
-                    notes.append('melee: 占位值（敌人攻击没有从 SGO 解出来，要手工填 / 实机校准）')
-                else:
-                    weapons.append({'name': 'placeholder', 'damage': 8.0, 'magazine': 20, 'interval': 0.3,
-                                    'reload': 3.0, 'range': 120.0, 'speed': 200.0, 'spread_deg': 2.0})
-                    notes.append('weapons: 占位值（敌人攻击没有从 SGO 解出来，要手工填 / 实机校准）')
+                a = sim_enemy_attacks.attack(lambda n: self._load('OBJECT', n), name, cls, d)
+                notes.extend(a['notes'])
+                weapons.extend(a['weapons'])
+                if a['melee']:
+                    t['melee'] = a['melee']
+                if a['placeholder']:
+                    t['placeholder'] = True
+                elif a['estimated']:
+                    notes.insert(0, '攻击：伤害从游戏数据解出，部分时序是估的（estimated）')
+                if a['passive']:
+                    t['passive'] = True
         else:
             t['scaling'] = 'mission_ally'
             if soldier:
