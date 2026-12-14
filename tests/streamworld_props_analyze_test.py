@@ -28,8 +28,8 @@ def good() -> list[str]:
     rows += [
         '[00:01:09] SWPROP far in group=4 block=(1,0) ok=1',
         '[00:01:09] SWPROP far in group=5 block=(1,0) ok=1',
-        '[00:01:10] SWPROP ready block=(1,0) props=20 singles=12 fars=2 skipped=1 failed=0 ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12',
-        '[00:01:11] SWPROP ready block=(0,1) props=10 singles=10 fars=0 skipped=0 failed=0 ms=250 attach_us=500 prefetched=1 own_bodies=20 obstacles=9',
+        '[00:01:10] SWPROP ready block=(1,0) props=20 singles=12 fars=2 skipped=1 failed=0 ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=20 jump=0',
+        '[00:01:11] SWPROP ready block=(0,1) props=10 singles=10 fars=0 skipped=0 failed=0 ms=250 attach_us=500 prefetched=1 own_bodies=20 obstacles=9 ticks=18 jump=1',
         '[00:01:12] SWPTEST frames n=600 p50=16.6 p99=40.0 max=80.0',
         '[00:01:13] SWPTEST obstacles held=10 in_world=0',
         '[00:01:13] SWPTEST near r=500 speed_max=30.0 frames=600 missing_frames=12 missing_max=3',
@@ -77,6 +77,13 @@ slow_other = verdict([x.replace('p99=30.0', 'p99=90.0') for x in good()])
 check(slow_other['ok'] and any('not the props' in n for n in slow_other['notes']),
       'a slow window not in the props\' tick passes with a note: ' + '; '.join(slow_other['why']))
 
+late_stalled = verdict([x.replace('ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=20',
+                                  'ms=2010 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=8') for x in good()])
+check(late_stalled['ok'] and any('frames stalled' in n for n in late_stalled['notes']),
+      'a block late in 8 ticks (stalled frames) is a note: ' + '; '.join(late_stalled['why']))
+jump_ready = verdict([x.replace('ms=250 attach_us=500', 'ms=1900 attach_us=500') for x in good()])
+check(jump_ready['ok'], 'a block after a jump ready in 1900 ms passes: ' + '; '.join(jump_ready['why']))
+
 
 def _grow(row):
     if 'SWMEM phase=lap' not in row:
@@ -99,7 +106,8 @@ def replace(old, new):
 
 broken('no SWRUN done', lambda rows: [x for x in rows if 'SWRUN done' not in x])
 broken('a crash', lambda rows: rows + ['[00:03:00] CRASH 0xC0000005 at EDF.dll+0x1234'])
-broken('a slow pop-in', replace('ms=250 attach_us', 'ms=2500 attach_us'))
+broken('a slow pop-in (no ticks)', replace('ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=20 jump=0',
+                                             'ms=1600 attach_us=900 prefetched=1 own_bodies=40 obstacles=12'))
 broken('a failed place', replace('singles=10 fars=0 skipped=0 failed=0', 'singles=9 fars=0 skipped=0 failed=1'))
 broken('a near single missing', replace('speed_max=120.0 frames=600 missing_frames=0', 'speed_max=120.0 frames=600 missing_frames=2'))
 broken('no near window after the first', lambda rows: [x for x in rows if 'speed_max=120.0' not in x])
@@ -139,6 +147,10 @@ def _replay_early(rows):
 broken('a destroyed prop back only before its block recycled', _replay_early)
 broken('a jump\'s pop-in too long', replace('missing_ms=900', 'missing_ms=3000'))
 broken('a jump\'s pop-in cut but already too long', replace('missing_ms=900 cut=0', 'missing_ms=2600 cut=1'))
+broken('a block ready late in many ticks', replace('ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=20',
+                                                   'ms=1600 attach_us=900 prefetched=1 own_bodies=40 obstacles=12 ticks=120'))
+broken('a block after a jump past its limit', replace('ms=250 attach_us=500 prefetched=1 own_bodies=20 obstacles=9 ticks=18',
+                                                     'ms=2600 attach_us=500 prefetched=1 own_bodies=20 obstacles=9 ticks=200'))
 broken('a broken part back', replace('omit=0x20', 'omit=0x0'))
 broken('memory growing a lap', lambda rows: [_grow(x) for x in rows])
 broken('too few laps', lambda rows: [x for x in rows if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])

@@ -120,6 +120,8 @@ struct Block {
     bool out=false;                   // unpublished, out of the prefetch's keep since outAt
     ULONGLONG outAt=0;
     double pubMs=0.0;                 // NowMs of the publish (the pop-in clock)
+    std::uint64_t pubTick=0;          // tickNo at the publish (how many ticks it had to get ready in)
+    bool pubJump=false;               // published within kJumpWindowMs of the player's jump (or the mission's start)
     std::vector<Item> items;          // the singles (bucket order), then the far models (FarsOf order); never resized
     std::vector<Unit> units;          // the far groups (FarsOf order), then a unit per prop with none
     std::vector<std::uint32_t> members;
@@ -197,6 +199,8 @@ ULONGLONG summaryAt=0;
 sp::Motion motion;                                 // the player's (TrackMotion: eased, jumps cut out)
 ULONGLONG jumpAt=0;                                // GameMs of the player's last jump (or the first sample); 0: none yet
 double jumpD=0.0;
+std::uint64_t tickNo=0;                            // the props' ticks so far
+constexpr ULONGLONG kJumpWindowMs=10000;           // after a jump: its pop-in judged apart (SWPTEST jump, ready jump=1)
 constexpr ULONGLONG kDropMs=2000;                  // an unpublished block out of `keep` this long let go (not at once:
                                                    // a turn's lead swing would drop and lease it again)
 struct Lead { bool have=false; double x=0,z=0,ax=0,az=0; } lead;   // world; the lead segment's end
@@ -211,6 +215,11 @@ double NowMs() noexcept {
     QueryPerformanceCounter(&c);
     QueryPerformanceFrequency(&f);
     return static_cast<double>(c.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
+}
+void Published(Block& b) noexcept {
+    b.pubMs=NowMs();
+    b.pubTick=tickNo;
+    b.pubJump=jumpAt && GameMs()-jumpAt<kJumpWindowMs;
 }
 double UsSince(LARGE_INTEGER from) noexcept {
     LARGE_INTEGER now,freq;
@@ -575,7 +584,7 @@ Block& NewBlock(const sw::BlockKey& key,bool published) {
     b->key=key;
     b->published=published;
     b->prefetched=!published;
-    if(published)b->pubMs=NowMs();
+    if(published)Published(*b);
     b->since=GameMs();
     Block& r=*b;
     blocks[key]=std::move(b);
@@ -783,8 +792,11 @@ void ReadyCheck(Block& b) noexcept {
     const double readyMs=NowMs()-b.pubMs;
     // own_bodies: the placed items' own bodies (a world-wide body count would take in the terrain's and other blocks'
     // at the same time).
-    Log("SWPROP ready block=(%d,%d) props=%u singles=%d fars=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d obstacles=%d",
-        b.key.x,b.key.z,table->Find(b.key).count,singles,fars,skipped,failed,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,obstacles);
+    // ticks: the props' ticks from the publish (a run of stalled frames gives few: the ms then is the game's);
+    // jump=1: published within kJumpWindowMs of a jump (no prefetch saw it coming).
+    Log("SWPROP ready block=(%d,%d) props=%u singles=%d fars=%d skipped=%d failed=%d ms=%.0f attach_us=%.0f prefetched=%d own_bodies=%d obstacles=%d "
+        "ticks=%llu jump=%d",b.key.x,b.key.z,table->Find(b.key).count,singles,fars,skipped,failed,readyMs,b.attachUs,b.prefetched ? 1 : 0,own,
+        obstacles,static_cast<unsigned long long>(tickNo-b.pubTick),b.pubJump ? 1 : 0);
     ++sumReady;
     sumWorstReadyMs=(std::max)(sumWorstReadyMs,readyMs);
 }
@@ -963,7 +975,7 @@ void TakeHooks(const ms::Map& map) noexcept {
             if(it==blocks.end()){NewBlock(h.key,true);continue;}
             Block& b=*it->second;
             if(b.stage==Stage::kTearing){b.again=true;continue;}
-            if(!b.published){b.published=true;b.pubMs=NowMs();b.readySaid=false;b.attachUs=0.0;}
+            if(!b.published){b.published=true;Published(b);b.readySaid=false;b.attachUs=0.0;}
         } else {
             auto it=blocks.find(h.key);
             if(it==blocks.end())continue;
@@ -1144,7 +1156,6 @@ namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
 constexpr double kSlowFrameMs=50.0,kStallMs=200.0,kOwnTickUs=4000.0;
 constexpr int kStallsMost=400;
-constexpr ULONGLONG kJumpWindowMs=10000;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
 constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
 const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
@@ -1452,6 +1463,7 @@ bool StreamWorldPropsProbe(const char* args) noexcept {
 
 void StreamWorldPropsTick() noexcept {
     ClockStart(worker!=nullptr);
+    ++tickNo;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
     if(!table || refused)return;
     try {

@@ -4,7 +4,9 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
 
   - run        SWRUN done, no CRASH, a props table read, the probe armed with every asked destroy (at least one);
   - pop-in     every `SWPROP ready` (each item its block wants in: the near singles, the far models) within
-               MOST_READY_MS of its publish, nothing failed;
+               MOST_READY_MS of its publish (MOST_JUMP_SETTLE_MS for one published within 10 s of a jump, jump=1),
+               or within the ticks a 60 fps game has in that time (READY_FPS: a run of stalled frames gives the props
+               few ticks, the ms then the game's: a note), nothing failed;
   - near       each SWPTEST near window after the first with missing_frames=0: no frame with a buildable single within
                the near radius of the player not standing (the lead segment's prefetch, scaled with the speed, had it
                in before the player got there; frames in the 10 s after a jump are not in it); the fastest speed is
@@ -42,6 +44,7 @@ import sys
 import streamworld_analyze as base
 
 MOST_READY_MS = 1500.0
+READY_FPS = 60
 MOST_FRAME_P99_MS = 50
 MOST_TICK_P99_US = 2000.0
 MOST_JUMP_SETTLE_MS = 2500
@@ -93,12 +96,22 @@ def analyze(rows: list[str]) -> dict:
     if not ready:
         why.append('no block made ready (SWPROP ready)')
     worst = max((p.get('ms', 0.0) for _, p in ready), default=0.0)
+    stalled = []
     for _, p in ready:
-        if p.get('ms', 0.0) > MOST_READY_MS:
-            why.append(f'block {p.get("block")} ready {p.get("ms")} ms after its publish > {MOST_READY_MS:.0f}')
+        most = MOST_JUMP_SETTLE_MS if p.get('jump', 0) else MOST_READY_MS
+        if p.get('ms', 0.0) <= most:
+            pass
+        elif 'ticks' in p and p['ticks'] <= most * READY_FPS / 1000:
+            stalled.append(f'{p.get("block")} {p.get("ms"):.0f} ms in {p["ticks"]} ticks')
+        else:
+            after = ' after a jump' if p.get('jump', 0) else ''
+            why.append(f'block {p.get("block")} ready {p.get("ms")} ms after its publish{after} > {most:.0f}'
+                       + (f' ({p["ticks"]} ticks)' if 'ticks' in p else ''))
         if p.get('failed', 0):
             why.append(f'block {p.get("block")}: {p.get("failed")} items failed to place')
     notes.append(f'{len(ready)} blocks made ready, the worst {worst:.0f} ms after its publish')
+    if stalled:
+        notes.append(f'{len(stalled)} blocks over the ms but within the ticks (frames stalled): ' + '; '.join(stalled))
 
     # --- near ---
     near = _rows(rows, 'SWPTEST near')
