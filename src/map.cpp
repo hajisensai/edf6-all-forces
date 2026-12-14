@@ -64,6 +64,7 @@
 #include "camcorder.h"
 #include "combined_arms.h"
 #include "vecmath.h"
+#include "lazy_rows.h"
 #include <Xinput.h>
 #include <algorithm>
 #include <vector>
@@ -405,12 +406,15 @@ void EnemyVisit(void* ctx,const void* object,const float* aim) {
 constexpr float kCellM=48.0f;
 constexpr int kCells=8192,kCellRays=48;
 struct Cell { std::int32_t x,z; float h; bool used; };
-Cell cells[kCells];
+// On the heap from the first small enemy's dot (lazy_rows.h): 128 KB the DLL's .data does not carry
+// (tests/plugin_image_size_guard.py).
+LazyRows<Cell,kCells> cells;
 int cellsUsed=0;
 // The cached ground at (x, z): true with `h`; false not known yet (a ray is cast when `rays` allows, counting down).
 bool CellGround(float x,float z,float y,int* rays,float* h) noexcept {
     const auto cx=static_cast<std::int32_t>(std::floor(x/kCellM)),cz=static_cast<std::int32_t>(std::floor(z/kCellM));
     std::uint32_t k=(static_cast<std::uint32_t>(cx)*73856093u)^(static_cast<std::uint32_t>(cz)*19349663u);
+    if(!cells.Allocate("map ground cells"))return false;   // refused (logged once): the dots stay "on the ground"
     for(int probe=0;probe<16;++probe,++k) {
         Cell& c=cells[k%kCells];
         if(c.used && c.x==cx && c.z==cz){*h=c.h;return true;}
