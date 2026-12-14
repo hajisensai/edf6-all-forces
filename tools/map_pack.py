@@ -78,15 +78,18 @@ def body_stem(name: str) -> str:
     return name.partition('.')[0].lower()
 
 
-def build_mad(raw: bytes, models: list[str]) -> bytes:
+def build_mad(raw: bytes, models: list[str], bodiless: frozenset[str] = frozenset()) -> bytes:
+    """The donor's collision.hkt cut to the models' bodies. A model without a body is refused (a stem typed wrong) unless
+    it is in `bodiless` (a decoration part that names no collision: a lamp, a number plate)."""
     marc = bigmap.Marc.parse(raw)
     tf = hkfile.read(marc.get('collision.hkt'))
     system, cinfos = map_underlay._cinfos(tf)
     stems = {s for m in models for s in (m, m + '_hk')}
     keep = [j for j in range(cinfos.count) if body_stem(cinfos[j]['name'].string()) in stems]
     have = {body_stem(cinfos[j]['name'].string()) for j in keep}
-    if set(models) - have:
-        raise ValueError(f'no collision bodies in the donor MAD for {sorted(set(models) - have)}')
+    bare = {m for m in models if m not in have and m + '_hk' not in have} - bodiless   # a broken-off piece has _hk only
+    if bare:
+        raise ValueError(f'no collision bodies in the donor MAD for {sorted(bare)}')
     new = tf.new(cinfos.type, len(keep))
     for k, j in enumerate(keep):
         cinfos.copy_element(j, new, k)
@@ -175,8 +178,10 @@ def _empty_mapo(donor_mapo: bytes) -> bytes:
     return struct.pack(f'<{HDR_INTS}i', *hdr)
 
 
-def cut(game: str, donor: str, models: list[str], name: str, members: list[str] = ()) -> dict[str, bytes]:
-    """The pack `name` of the donor map's `models` (stems) and MAC `members`, with its index."""
+def cut(game: str, donor: str, models: list[str], name: str, members: list[str] = (),
+        bodiless: frozenset[str] = frozenset()) -> dict[str, bytes]:
+    """The pack `name` of the donor map's `models` (stems) and MAC `members`, with its index. `bodiless`: models that
+    have no collision body and need none (build_mad)."""
     if not models and not members:
         raise ValueError('an empty pack')
     models = list(dict.fromkeys(m.lower() for m in models))
@@ -185,7 +190,7 @@ def cut(game: str, donor: str, models: list[str], name: str, members: list[str] 
     donor_rab = read(f'{donor}.RAB')
     rab = build_rab(donor_rab, models) if models else _empty_rab(donor_rab)
     donor_mad = read(f'{donor}.MAD')
-    mad = build_mad(donor_mad, models) if models else _empty_mad(donor_mad)
+    mad = build_mad(donor_mad, models, frozenset(m.lower() for m in bodiless)) if models else _empty_mad(donor_mad)
     return {f'{name}.MAC': mac, f'{name}.RAB': rab, f'{name}.MAD': mad,
             f'{name}.IDX': map_pack_index.write(map_pack_index.entries(mac, rab, mad))}
 

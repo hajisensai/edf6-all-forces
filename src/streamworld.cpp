@@ -21,6 +21,7 @@
 #include "streamworld.h"
 #include "streamworld_logic.h"
 #include "streamworld_net.h"
+#include "streamworld_props.h"
 #include "config.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
@@ -571,7 +572,12 @@ bool Publish(int slot,const sw::BlockBuild& build) noexcept {
         l.pub=images[k];
         if(old)retired.push_back(Retired{old,GameFrame()});
     }
-    if(!b.live || b.at!=build.key)++movedCount;else ++rebuiltCount;
+    if(!b.live || b.at!=build.key) {
+        ++movedCount;
+        // streamworld_props.cpp's merge point: the block's props follow it (queued; its tick takes them)
+        if(b.live)StreamWorldPropsBlockOut(b.at.x,b.at.z);
+        StreamWorldPropsBlockIn(build.key.x,build.key.z,origin.x,origin.y,origin.z);
+    } else ++rebuiltCount;
     b.live=true;b.at=build.key;
     return true;
 }
@@ -596,6 +602,7 @@ void Park(int slot) noexcept {
         PlaceUmbra(l.chunk);
         Unpublish(l);
     }
+    if(b.live)StreamWorldPropsBlockOut(b.at.x,b.at.z);   // streamworld_props.cpp's merge point
     b.live=false;
 }
 void FreeRetired(bool all) noexcept {

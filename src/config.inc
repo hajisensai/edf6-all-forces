@@ -421,6 +421,9 @@
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
     bool streamWorld=true;          // a map with Mods/MAP/<name>.STREAM: its pool of terrain blocks moved under the player and shaped (streamworld.cpp)
+    bool streamWorldProps=true;     // a streamed map with Mods/MAP/<name>.PROPS: its buildings brought in with their terrain block and taken out with it, what was destroyed staying so (streamworld_props.cpp)
+    int streamWorldPropsPerFrame=4; // buildings attached a frame at most (streamworld_props.cpp)
+    int streamWorldPropsFrameUs=3000; // microseconds a frame the attaching may take (at least one building a frame goes in)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
     int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
     bool plumeHeat=true;            // exhaust plumes heat what they strike by throttle and nozzle size (plume_heat.cpp): dust, glow, scorch, damage; read live
@@ -1049,6 +1052,9 @@
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
     n.streamWorld=ReadBool(L"StreamWorld",n.streamWorld);
+    n.streamWorldProps=ReadBool(L"StreamWorldProps",n.streamWorldProps);
+    n.streamWorldPropsPerFrame=ReadInt(L"StreamWorldPropsPerFrame",static_cast<DWORD>(n.streamWorldPropsPerFrame));
+    n.streamWorldPropsFrameUs=ReadInt(L"StreamWorldPropsFrameUs",static_cast<DWORD>(n.streamWorldPropsFrameUs));
     n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
     n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
     n.plumeHeat=ReadBool(L"PlumeHeat",n.plumeHeat);
@@ -1504,6 +1510,8 @@
     Fix("TerrainDestructScale",n.terrainDestructScale,0.0f,1.0f);
     Fix("TerrainDestructDamageRef",n.terrainDestructDamageRef,1.0f,1000000.0f);
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
+    n.streamWorldPropsPerFrame=static_cast<int>(FixInt("StreamWorldPropsPerFrame",n.streamWorldPropsPerFrame,1,64));
+    n.streamWorldPropsFrameUs=static_cast<int>(FixInt("StreamWorldPropsFrameUs",n.streamWorldPropsFrameUs,200,50000));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
     n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
     Fix("PlumeHeatScale",n.plumeHeatScale,0.0f,100.0f);

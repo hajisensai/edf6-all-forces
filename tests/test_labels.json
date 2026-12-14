@@ -9914,6 +9914,50 @@
    ],
    "scripts": []
   },
+  "streamworld_props": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-native",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/streamworld_props_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "streamworld_props_analyze": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/streamworld_props_analyze_test.py"
+   ]
+  },
+  "streamworld_props_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "streamworld_shift_analyze": {
    "labels": [
     "misc",

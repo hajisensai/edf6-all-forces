@@ -133,7 +133,12 @@ bool hooked=false;
 // The packs' indexes (<name>.IDX beside each, read once at install): per kind, a name -> the pack answering it.
 struct Known { char name[kNameMost+1]{}; };
 std::vector<Known> known;
+// Keyed by the name ASCII-folded to lower case: the cache lookup 0x18DD30 matches regardless of case (a stock record asks
+// for ktg_yy_tvtower.mdb, the stock RAB's member is ktg_yy_TVTower.mdb), so the index must too.
 std::unordered_map<std::wstring,int> byName[4];
+void FoldCase(std::wstring& s) noexcept {
+    for(wchar_t& c:s)if(c>=L'A' && c<=L'Z')c=static_cast<wchar_t>(c-L'A'+L'a');
+}
 
 // Leases (Ensure): the pack ids one caller's names asked for.
 constexpr int kLeases=64;
@@ -532,6 +537,7 @@ IndexRead ReadIndex(const wchar_t* path,const char* pack) {
             const int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data()+tab+1,len,name.data(),len);
             if(n>0) {
                 name.resize(static_cast<std::size_t>(n));
+                FoldCase(name);
                 auto& map=byName[static_cast<int>(kind)];
                 const auto [it,fresh]=map.emplace(std::move(name),id);
                 if(fresh)++names;
@@ -586,7 +592,9 @@ void ReadIndexes() noexcept {
 int PackIndexOf(Kind kind,const wchar_t* name) noexcept {
     try {
         const auto& map=byName[static_cast<int>(kind)];
-        const auto it=map.find(name);
+        std::wstring key(name ? name : L"");
+        FoldCase(key);
+        const auto it=map.find(key);
         return it==map.end() ? -1 : it->second;
     } catch(...) {
         return -1;

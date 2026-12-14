@@ -3,8 +3,10 @@ by the lookup that finds it, so the plugin opens packs by the names its records 
 caller names a pack.
 
 Format: <pack>.IDX beside <pack>.MAC / .RAB / .MAD in Mods/MAP. UTF-8, LF lines. The first line is MAGIC; every other
-line `<kind>\\t<name>`, unique, sorted by kind then name; names exactly as the game asks for them (the lookups compare the
-UTF-16 text as it is). Kinds:
+line `<kind>\\t<name>`, unique, sorted by kind then name; names as the pack's files spell them. The game's cache lookup
+0x18DD30 matches names regardless of ASCII case (a stock record asks for ktg_yy_tvtower.mdb, the RAB member is
+ktg_yy_TVTower.mdb), so the plugin folds the index's names and the asked ones to lower case (src/map_packs.cpp), and
+`answers(entries, kind, name)` here does the same. Kinds:
   mb    a RAB "MODEL" member (`<x>.mdb`): 0x18DD30 type L"mb" (the cache builds it from the pack's Model group)
   hkt   a collision key of the MAD's collision.hkt (map_resources.collision_key: the body name up to its first '.' and
         '.hkt'): 0x18DD30 type L"hkt"
@@ -30,6 +32,17 @@ def entries_of(models: list[str], textures: list[str], hkt_keys: list[str], memb
         if not name or '\t' in name or '\n' in name or '\r' in name:
             raise ValueError(f'{kind} name {name!r} cannot be indexed')
     return sorted(out, key=lambda e: (KINDS.index(e[0]), e[1]))
+
+
+def fold(name: str) -> str:
+    """A name as the lookups compare it: ASCII letters in lower case."""
+    return ''.join(c.lower() if 'A' <= c <= 'Z' else c for c in name)
+
+
+def answers(items: list[tuple[str, str]], kind: str, name: str) -> bool:
+    """Whether index `items` answers the lookup of `name` (case folded, as the game and the plugin compare)."""
+    want = (kind, fold(name))
+    return any((k, fold(n)) == want for k, n in items)
 
 
 def entries(mac: bytes, rab: bytes, mad: bytes) -> list[tuple[str, str]]:

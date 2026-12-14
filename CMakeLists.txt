@@ -155,6 +155,9 @@ target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
 # The map objects probe, run only on the autopilot's `probe swobj` (src/streamworld_objects.cpp; the pure part
 # src/streamworld_objects_logic.h, tools/streamworld_objects_check.cpp; docs/streamworld-objects-re.md §4).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)
+# The streamed world's site props (src/streamworld_props.cpp; the pure part src/streamworld_props_logic.h, the format
+# pylib/streamworld_props.py, docs/streamworld-props.md).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld_props.cpp)
 # Extra map resource packs mounted mid-mission (src/map_packs.h; docs/streamworld-objects-re.md §5.6).
 target_sources(EDF6VehicleCrew PRIVATE src/map_packs.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
@@ -2423,6 +2426,19 @@ add_test(NAME streamworld_objects_analyze COMMAND "${Python3_EXECUTABLE}" "${CMA
 add_test(NAME swobj_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/swobj_pack_test.py")
 # The extra map pack index (pylib/map_pack_index.py): the names a pack answers, read by src/map_packs.cpp.
 add_test(NAME map_pack_index COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_pack_index_test.py")
+# The streamed world's site props (src/streamworld_props_logic.h): the PROPS table's rules, a prop's fragment, the
+# destruction states, the blocks made ready ahead; and the Python writer (pylib/streamworld_props.py) read back by the
+# same parser (tests/streamworld_props_test.py runs the check in --file mode).
+add_executable(streamworld_props_check EXCLUDE_FROM_ALL tools/streamworld_props_check.cpp)
+target_include_directories(streamworld_props_check PRIVATE src)
+target_compile_options(streamworld_props_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_props_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_props_check)
+add_test(NAME streamworld_props_check COMMAND streamworld_props_check)
+add_test(NAME streamworld_props COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_test.py"
+         "$<TARGET_FILE:streamworld_props_check>")
+# Its live run's analyzer (tests/autopilot/streamworld_props_analyze.py) on made-up logs.
+add_test(NAME streamworld_props_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_analyze_test.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
 # The test launch of the game without Steam's launch flow (pylib/gamelaunch.py: drive.py, perfrun.py, run_test.py).

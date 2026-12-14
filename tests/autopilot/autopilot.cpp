@@ -250,6 +250,23 @@ void StreamWorldObjectsForward() noexcept {
     Log("PROBE swobj handed over accepted=%d (%s)",objects(swobjArgs) ? 1 : 0,swobjArgs);
     swobjWaiting=false;
 }
+// "probe swprops <args>" (docs/streamworld-props.md §7): the same hand-over to EDF6VehicleCrew_StreamWorldPropsV1.
+char swpropsArgs[160]{};
+bool swpropsWaiting=false,swpropsNoExportLogged=false;
+void StreamWorldPropsForward() noexcept {
+    if(!swpropsWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto props=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldPropsV1"));
+    if(!props) {
+        if(!swpropsNoExportLogged)Log("PROBE swprops: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldPropsV1 (an older build)");
+        swpropsNoExportLogged=true;
+        swpropsWaiting=false;
+        return;
+    }
+    Log("PROBE swprops handed over accepted=%d (%s)",props(swpropsArgs) ? 1 : 0,swpropsArgs);
+    swpropsWaiting=false;
+}
 ULONGLONG slotCheckAt=0;
 void PluginInputTick() noexcept {
     const ULONGLONG now=GetTickCount64();
@@ -1197,6 +1214,14 @@ void RunCommand(const char* text) noexcept {
                 StreamWorldObjectsForward();
             }
         }
+        else if(named && !std::strcmp(what,"swprops")) {   // "probe swprops [destroy=6] [break=4] [settle=60]"
+            const char* args=std::strstr(text,"swprops")+7;
+            while(*args==' ')++args;
+            strncpy_s(swpropsArgs,args,_TRUNCATE);
+            swpropsWaiting=true;
+            Log("PROBE swprops queued for EDF6VehicleCrew (%s)",swpropsArgs);
+            StreamWorldPropsForward();
+        }
         else if(named && !std::strcmp(what,"heap")) {   // "probe heap [N]": counting from the Nth cycle left (default 2)
             int from=2;
             sscanf_s(text,"%*s %*s %d",&from);
@@ -1282,6 +1307,7 @@ DWORD WINAPI Loop(void*) {
         StreamWorldShiftForward();
         StreamWorldForward();
         StreamWorldObjectsForward();
+        StreamWorldPropsForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();
