@@ -188,17 +188,20 @@ u6 = u6_of(lines)
 check(not ok and u6.startswith('u6   INVAL') and 'unstable' in u6 and 'not settled in 180 s' in u6,
       'u6: the memory never settled: INVALID, not a pass')
 
-# rows_since: only what the launch appended; the whole file when it is shorter than the start (rolled over)
+# rows_since: only what the launch appended, across a rotation (tests/autopilot/launch_log.py)
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, 'EDF6VehicleCrew.log')
-    check(sa.log_size(path) == 0 and sa.rows_since(path, 0) == [], 'no log: size 0, no rows')
+    check(sa.log_size(path) == (0, 0) and sa.rows_since(path, sa.log_size(path)) == [], 'no log: no mark, no rows')
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         f.write('[a] SWOBJ request queued: old\n[a] SWOBJ done\n')
     start = sa.log_size(path)
     with open(path, 'a', encoding='utf-8', newline='\n') as f:
         f.write(early[0] + '\n' + early[1] + '\n')
     check(sa.rows_since(path, start) == early[:2], 'rows since the launch began: the old run left out')
-    check(len(sa.rows_since(path, start + 10**6)) == 4, 'a log shorter than the start (rolled over): read whole')
+    os.replace(path, path + '.1')   # rotated (common/log.cpp): the launch's rows go on in a new log
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(early[2] + '\n')
+    check(sa.rows_since(path, start) == early[:3], 'rows since the launch began, across the rotation to .log.1')
 
 if failures:
     print(f'{len(failures)} failed')

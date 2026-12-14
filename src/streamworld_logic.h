@@ -12,7 +12,9 @@
 //    event's depth times terraindig::Falloff (the stock crater's profile), rounded to 2^-16 m, summed as integers, so the
 //    order the events arrived in never matters;
 //  - Plan(): which block each of the pool's slots holds this frame (priority, pinning, hysteresis, per-frame cap, budget);
-//  - PredictImpact(): where a ballistic shell meets the ground.
+//  - PredictImpact(): where a ballistic shell meets the ground;
+//  - FarShellCall() / FarShells: a bursting shell landing outside the physics window taken over (deleted before it leaves
+//    the Havok world or lands where there is no ground), its crater dug by the host when it would have landed.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -483,6 +485,55 @@ inline bool WindowRect(const Window& w,double lo[2],double hi[2]) noexcept {
     }
     return true;
 }
+// ---------------------------------------------------------------------------------------------------- shells leaving the window
+// docs/streamworld-re.md §7.4, §11.14. The window's ground is WindowRect; past it there is no collision (no block is laid
+// outside the window), so a shell landing there would fly on through where the ground is until its life ends: no burst, no
+// crater. Such a shell is taken over: deleted, its crater dug when it would have landed. Nothing outside the window is
+// simulated, so no damage is settled there (the burst would find no one).
+enum class FarCall : int { kLeave,kWait,kTake };
+// A bursting shell at local `p` (m) with velocity `v` (m/s), `im` its predicted impact (world, PredictImpact against the
+// final ground), `tick` s the frame's step:
+//  - kLeave: no impact predicted, or it lands on the window's ground (the game bursts it there: the stock damage, the dig
+//    of terrain_destruct's blast);
+//  - kTake: it lands outside, and either within this step (where there is no ground to stop it) or its next position is
+//    past the Havok world's side (|x| or |z| over w.half: before it leaves);
+//  - kWait: it lands outside, later: it flies on in the window (it may hit something on the way, the game's).
+inline FarCall FarShellCall(const Window& w,const double p[3],const double v[3],const Impact& im,double tick) noexcept {
+    if(!im.hit)return FarCall::kLeave;
+    double lo[2],hi[2];
+    if(WindowRect(w,lo,hi)) {
+        const double x=im.x-w.origin.x,z=im.z-w.origin.z;
+        if(x>=lo[0] && x<=hi[0] && z>=lo[1] && z<=hi[1])return FarCall::kLeave;
+    }
+    if(im.t<=tick)return FarCall::kTake;
+    const double nx=p[0]+v[0]*tick,nz=p[2]+v[2]*tick;
+    if(!(std::fabs(nx)<w.half) || !(std::fabs(nz)<w.half))return FarCall::kTake;
+    return FarCall::kWait;
+}
+// A taken shell's crater: world (x, z), the blast's radius and centre depth (terraindig::CentreDepth), when it would have
+// landed (ms, the caller's clock).
+struct FarShell { double x=0,z=0,radius=0,depth=0; std::uint64_t due=0; };
+constexpr std::size_t kMostFarShells=1024;   // a barrage's worth many times over; more: refused (said by the caller)
+class FarShells {
+public:
+    bool Push(const FarShell& f) {
+        if(q_.size()>=kMostFarShells || !std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>0.0) || !(f.depth>0.0))return false;
+        q_.push_back(f);
+        return true;
+    }
+    // The ones due by `now`, in the order they land (then as taken), taken off the queue.
+    std::vector<FarShell> TakeDue(std::uint64_t now) {
+        std::vector<FarShell> due;
+        for(const FarShell& f:q_)if(f.due<=now)due.push_back(f);
+        q_.erase(std::remove_if(q_.begin(),q_.end(),[now](const FarShell& f){ return f.due<=now; }),q_.end());
+        std::stable_sort(due.begin(),due.end(),[](const FarShell& a,const FarShell& b){ return a.due<b.due; });
+        return due;
+    }
+    std::size_t Size() const noexcept { return q_.size(); }
+    void Clear() noexcept { q_.clear(); }
+private:
+    std::vector<FarShell> q_;
+};
 // ---------------------------------------------------------------------------------------------------- the STREAM file
 // pylib/streamworld.py (docs/streamworld-re.md §11): a 40-byte header '<4sIIIffIffHH' and 112 bytes a slot '<32s64s3fI'.
 constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112;
@@ -619,8 +670,10 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
 //                                a focus flown round the rectangle |x| <= xh, |z| <= zh (local) for dist m at speed,
 //                                its radius r, the pool capped at `slots` (so blocks are recycled), `digs` events far
 //                                ahead of it on the track; then a tank parked on the first dig's block for 10 s.
+//   far [DIST]                   a shell lobbed from over the player to DIST m (default 5000) along +x, outside the window:
+//                                taken over, its crater in the edit table when it lands, and in its block's build
 struct ProbeRequest {
-    enum Kind : int { kNone,kStatus,kDig,kTrack } kind=kNone;
+    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar } kind=kNone;
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
@@ -654,6 +707,10 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(number(&r.radius))number(&r.depth);
         Event e;e.seq=1;e.x=r.x;e.z=r.z;e.radius=r.radius;e.depth=r.depth;
         if(!ValidEvent(e))return fail("dig: not a valid event (radius 0..1000, depth 0..max(8, 2 radius))");
+    } else if(word("far")) {
+        r.kind=ProbeRequest::kFar;
+        r.dist=5000.0;
+        if(number(&r.dist) && !(r.dist>=100.0 && r.dist<=100000.0))return fail("far: DIST out of range (100..100000)");
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;
         for(;;) {
@@ -676,7 +733,7 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
            !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||
            !(r.hold>=0 && r.hold<=120))
             return fail("racetrack: a value out of range");
-    } else return fail("expected status, dig or racetrack");
+    } else return fail("expected status, dig, far or racetrack");
     while(*args==' ')++args;
     if(*args)return fail("trailing words");
     out=r;

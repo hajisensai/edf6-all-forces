@@ -1,0 +1,93 @@
+// A dynamic obstacle in the stock AI's navmesh worlds (docs/streamworld-props.md §5; the stock caller is the vehicles'
+// ai_obstacle, 0x62C990 -> 0x62D066):
+//   0xEBCE0(aiMgr [image+0x20B2AB8], std::shared_ptr<Obstacle>* out, int world, const Cinfo*) looks the world up
+//   (0xEC8C0; none: out null), makes the obstacle (0xF2630: 0x70 bytes, ctor 0xEA500 copies the transform and adds every
+//   point to a fresh point-cloud silhouette generator 0xD57EC0, synchronously: the cinfo's points are read before the call
+//   returns) and queues a command at aiMgr+0x70 (0xEB780 -> 0xF27C0) that puts a second reference in the world's list at
+//   +0x2110. The world drops an obstacle whose use count is 1 on its next step (0xF3AA0): the owner unregisters by letting
+//   its own reference go.
+// Cinfo (the stock frame's): +8 vec4 points (x, y, z, w; w unread by the generator: the stock fills it from its SGO
+// record), +0x10 capacity, +0x18 count, +0x20 4x4 row matrix (the object's: rows x, y, z, translation, w 1), +0x60 an
+// optional filter whose u16 +0x40 is the layer (null: 0xFFFF, every layer).
+// Game thread (the Havok allocator's thread-local router; the stock calls it from an object's update). No fault handler.
+#pragma once
+#include "edf_layout.h"
+#include "memory.h"
+#include "plugin_log.h"
+#include <Windows.h>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace crew::aiobstacle {
+constexpr std::size_t kAiMgr=0x20B2AB8;
+constexpr unsigned kRegister=0xEBCE0;
+// Through its call to 0xEC8C0 (the world lookup), rel32 included.
+inline constexpr unsigned char kRegisterSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,
+                                               0x89,0x7C,0x24,0x20,0x41,0x56,0x48,0x83,0xEC,0x50,0x49,0x8B,0xD9,0x48,0x8B,0xFA,
+                                               0x4C,0x8B,0xF1,0x41,0x8B,0xD0,0xE8,0xB5,0x0B,0x00,0x00};
+constexpr int kWorlds=2;            // the stock's two AI worlds (0 and 1: the character sizes)
+constexpr std::uint32_t kMostPoints=16;
+
+struct alignas(16) Cinfo {
+    std::uint64_t head=0;
+    const float* points=nullptr;
+    std::uint64_t capacity=0,count=0;
+    float matrix[16]{};
+    const void* filter=nullptr;
+    std::uint64_t pad=0;
+};
+static_assert(offsetof(Cinfo,points)==8 && offsetof(Cinfo,count)==0x18 && offsetof(Cinfo,matrix)==0x20 && offsetof(Cinfo,filter)==0x60,
+              "the stock cinfo's layout");
+
+// One prop's references, one per world (null: that world has none).
+struct Handle { unsigned char* ptr[kWorlds]{}; unsigned char* ctrl[kWorlds]{}; };
+inline bool Held(const Handle& h) noexcept { for(int w=0;w<kWorlds;++w)if(h.ctrl[w])return true; return false; }
+
+inline bool PrintsOk() noexcept {
+    static int state=0;
+    if(!state) {
+        state=Matches(kRegister,kRegisterSig,sizeof kRegisterSig) ? 1 : 2;
+        if(state==2)Log("AIOBSTACLE refused: EDF.dll's obstacle registration (0xEBCE0) is not what this was written for");
+    }
+    return state==1;
+}
+
+// Registers the hull `pts` (n x xyz, the object's own frame) under `matrix` in every world there is. The worlds it went
+// into (0..kWorlds).
+inline int Register(const float* pts,std::uint32_t n,const float matrix[16],Handle& out) noexcept {
+    out=Handle{};
+    if(n<3 || n>kMostPoints || !PrintsOk())return 0;
+    unsigned char* const mgr=At<unsigned char*>(image,kAiMgr);
+    if(!mgr || !Readable(mgr,0x80))return 0;
+    alignas(16) float v[kMostPoints*4];
+    for(std::uint32_t i=0;i<n;++i){v[i*4]=pts[i*3];v[i*4+1]=pts[i*3+1];v[i*4+2]=pts[i*3+2];v[i*4+3]=0.0f;}
+    Cinfo c;
+    c.points=v;c.capacity=n;c.count=n;
+    std::memcpy(c.matrix,matrix,sizeof c.matrix);
+    using Fn=void*(__fastcall*)(unsigned char*,void*,int,const Cinfo*);
+    const auto fn=reinterpret_cast<Fn>(image+kRegister);
+    int in=0;
+    for(int w=0;w<kWorlds;++w) {
+        alignas(16) unsigned char sp[16]{};
+        fn(mgr,sp,w,&c);
+        std::memcpy(&out.ptr[w],sp,8);
+        std::memcpy(&out.ctrl[w],sp+8,8);
+        if(out.ctrl[w])++in;
+    }
+    return in;
+}
+
+// Our references let go (the world drops the obstacle on its next step). A control block's dispose / free when ours was
+// the last (the world already gone from it).
+inline void Release(Handle& h) noexcept {
+    for(int w=0;w<kWorlds;++w) {
+        unsigned char* const c=h.ctrl[w];
+        h.ptr[w]=h.ctrl[w]=nullptr;
+        if(!c || InterlockedDecrement(reinterpret_cast<volatile long*>(c+8))!=0)continue;
+        reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(c,0)[0])(c);
+        if(InterlockedDecrement(reinterpret_cast<volatile long*>(c+0xC))==0)
+            reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(c,0)[1])(c);
+    }
+}
+}  // namespace crew::aiobstacle

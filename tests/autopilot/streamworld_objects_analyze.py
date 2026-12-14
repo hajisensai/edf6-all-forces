@@ -31,7 +31,7 @@ Exit code 0 when every unknown asked passed, 1 otherwise (2: no SWOBJ run in the
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
-import os
+import launch_log  # noqa: E402
 import re
 import sys
 
@@ -97,24 +97,13 @@ def this_run(rows: list[str]) -> list[str]:
     return rows[starts[-1]:] if starts else []
 
 
-def log_size(path: str) -> int:
-    """The log's size now (0 when there is none): where this launch's rows will start."""
-    try:
-        return os.path.getsize(path)
-    except OSError:
-        return 0
-
-
-def rows_since(path: str, start: int) -> list[str]:
-    """The log's rows from byte `start` on (from its start when it is shorter now: renamed to .log.1 past its limit)."""
-    try:
-        with open(path, 'rb') as f:
-            if os.fstat(f.fileno()).st_size >= start:
-                f.seek(start)
-            data = f.read()
-    except OSError:
-        return []
-    return data.decode('utf-8', errors='replace').splitlines()
+# This launch's rows of the rotating log (tests/autopilot/launch_log.py): log_size marks it before the launch,
+# rows_since / read_launch / launch_rows read from the mark on across .log.1 / .log.2 (the last two also say when
+# rows were lost).
+log_size = launch_log.mark
+rows_since = launch_log.rows_since
+read_launch = launch_log.read
+launch_rows = launch_log.launch_rows
 
 
 def no_verdict_detail(result: dict, rc: int | None = None) -> str:

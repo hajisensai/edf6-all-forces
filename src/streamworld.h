@@ -25,19 +25,44 @@ void StreamWorldSawDevice(void* device) noexcept;
 bool StreamWorldTakesBlasts() noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
 void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept;
-// The room's edit table (streamworld_net.h) on the terrain destruction's channel (TDIG kinds 6..11, terrain_destruct.cpp
+// The bursting shells taken over past the physics window (docs/streamworld-re.md §11.14) whose time to land has come: their
+// craters dug as the host's events (`dig`: terrain_destruct's tick, the room not refusing and this machine the host; else
+// dropped). Game thread.
+void StreamWorldFarShells(bool dig) noexcept;
+// The room's edit table (streamworld_net.h) on the terrain destruction's channel (TDIG kinds 6..13, terrain_destruct.cpp
 // routes them): false when the message is not one of the streamed ground's. Game thread.
 bool StreamWorldNetReceive(std::uint32_t peer,const void* bytes,std::size_t size) noexcept;
 void StreamWorldNetJoined(std::uint32_t peer) noexcept;
 void StreamWorldNetReset() noexcept;
-// Another module's need for ground this frame (enemies, NPCs, the camera: not wired yet), world x / z (= local while the
-// origin is 0), radius m, streamworld::Priority. Game thread, before StreamWorldTick; cleared by it.
+// Block state events (streamworld_net.h, docs/streamworld-re.md §11.12): a module's per-place records every machine of the room
+// must agree on (a building broken, a prop taken), numbered by the host in the digs' own sequence, kept for the mission and
+// handed to a late guest. `channel` is the module's (streamworld_net.h StateChannel). Game thread.
+//  - Register once (at install): `apply` gets every event of the channel in the room's order (the host's own as it posts
+//    them; a guest's as they arrive), `clear` a new run dropping them all. Both called outside the stream's lock (they may
+//    call any of these). False: the channel is taken or 0.
+//  - Post: the host (offline too) numbers it, applies it and broadcasts it, its seq; a guest reports it to the host and gets
+//    it back numbered (0). `size` at most 256 bytes. Nothing (0) when the map is not streamed.
+//  - StatesIn: the channel's events in block (bx, bz) in the room's order, handed to `visit` (a block laid again replays them).
+using StreamStateFn=void(*)(std::uint32_t seq,double x,double z,const unsigned char* data,std::size_t size);
+using StreamStatesClearFn=void(*)();
+bool StreamWorldRegisterState(std::uint16_t channel,StreamStateFn apply,StreamStatesClearFn clear) noexcept;
+std::uint32_t StreamWorldPostState(std::uint16_t channel,double x,double z,const void* data,std::size_t size) noexcept;
+void StreamWorldStatesIn(std::uint16_t channel,std::int32_t bx,std::int32_t bz,StreamStateFn visit) noexcept;
+// Another module's need for ground this frame, world x / z (= local while the origin is 0), radius m,
+// streamworld::Priority. Game thread, before StreamWorldTick; cleared by it. (The living units, the shown view and the
+// bursting rounds are the tick's own foci: streamworld.cpp AddUnits / AddCamera / AddShells.)
 void StreamWorldAddFocus(double x,double z,double radius,int priority) noexcept;
+// A place that will need ground for a while (a support call's target: a barrage's, a strike's, a delivery's), local
+// coordinates, `radius` m, for `ms` of game time; the same place again renews it. Game thread; nothing when not streamed.
+void StreamWorldHoldLocal(const float* local,float radius,unsigned ms) noexcept;
 // playarea.cpp: kNone a map that is not streamed (measure it), kPending streamed but not laid yet (wait), kReady the
 // window's ground (`out`: its blocks' rectangle less the walls' margin).
 enum class StreamArea : int { kNone,kPending,kReady };
 StreamArea StreamWorldPlayArea(PlayArea* out) noexcept;
-bool InstallStreamWorld() noexcept;   // after terrain destruct (its hooks call in here)
+// After terrain destruct (its hooks call in here). Also hooks the two physics steps of System::update (0x1199359 before the
+// objects' update, 0x1199479 after it): before each, the block under the player and its vehicle is laid when it is not
+// live (whatever moved them there: a warp of the game's or the plugin's, a respawn, a ride's end, a script).
+bool InstallStreamWorld() noexcept;
 void ResetStreamWorld() noexcept;     // the mission's start: the blocks parked, the edits cleared, laid again
 void StreamWorldSceneOver() noexcept; // mission.cpp, before group 2's shapes go (and before TerrainDestructSceneOver)
 void StreamWorldTick() noexcept;      // once a game frame, outside the physics step (TP::kAfterHudPublish)

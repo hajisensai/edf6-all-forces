@@ -24,6 +24,7 @@ import allforces_launch  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
+import launch_log  # noqa: E402
 import streamworld_shift_analyze as analyze  # noqa: E402
 
 ENDED = ('SWSHIFT done', 'SWSHIFT stop:', 'SWSHIFT request refused', 'SWSHIFT refused')
@@ -47,7 +48,7 @@ def options(argv: list[str]) -> dict:
 
 def until_ended(log: str, start: int):
     """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way: only the rows this
-    launch appended (from byte `start`), so an earlier launch's `SWSHIFT done` cannot end it."""
+    launch appended (from its mark on, across the rotated .log.1 / .log.2: launch_log.py), so an earlier launch's `SWSHIFT done` cannot end it."""
     def watch() -> None:
         while True:
             rows = analyze.rows_since(log, start)
@@ -94,14 +95,20 @@ def main(argv: list[str]) -> int:
                                    during=until_ended(log, start))
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:
-                        f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
+                        f.write('\n'.join(analyze.launch_rows(log, start)) + '\n')
             finally:
                 if drive.game_pids():
                     print('!!! the game is still running: All Forces stays mounted (allforces_launch.recover)')
                 else:
                     allforces_launch.unmount(game)
             with open(kept, encoding='utf-8', errors='replace') as f:
-                rows = analyze.this_run(f.read().splitlines())
+                launch = f.read().splitlines()
+            lost = [r for r in launch if r.startswith(launch_log.LOST)]
+            if lost:
+                print('\n'.join(lost + [f'BigWorld={world}: FAIL (the rows are not all there: no verdict on a part of the run)']))
+                ok = False
+                continue
+            rows = analyze.this_run(launch)
             lines, passed = analyze.table(analyze.analyze(rows), f'BigWorld={world} (drive.py rc {rc}, {kept})')
             if not rows:
                 lines.append('no SWSHIFT run in this launch\'s log (the probe never got the request: see PROBE swshift '

@@ -201,7 +201,8 @@ namespace crew {
 // 53: TDIG v8, depth depends on the placed collision field.
 // 54 (2026-12-14): the units' own goals (npc_goal_logic.h) and their map marks (command protocol v13 Kind::goal); a build of
 //     53 would neither run them nor decode the host's goals.
-// 55: TDIG v9, the streamed ground's edit table online (streamworld_net.h): a build of 54 digs no streamed crater online.
+// 55: TDIG v9, the streamed ground's edit table and block state events online (streamworld_net.h kinds 6..13): a build of
+//     54 digs no streamed crater online.
 constexpr std::int64_t kAllForcesRoomProtocol=55;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;

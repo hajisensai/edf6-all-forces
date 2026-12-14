@@ -17,22 +17,35 @@ The run passes when:
   - the tank parked by the first crater rests on the surface (SWTANK: its last y within [-MOST_SINK, MOST_TANK_OVER] of
     the surface under it, and still over its last 3 s), never more than MOST_SINK under it, and its first sample within
     MOST_TANK_SLIDE m (sideways) of where it was placed (the move area's clamp put it 35 m under the ground once);
-  - memory, by lap: the hold ended with the memory settled (SWMEM hold settled=1: under 16 MB over 5 s, the game's own
-    loading after the first frame done), and from the second lap on (SWMEM lap / flown n >= 2: every block key and slot
-    seen once) no lap committed more than MOST_LAP_MB either way. The first lap (each slot's first publish, SWPUB
+  - memory, by lap: the hold ended with the memory settled (SWMEM hold settled=1: under 8 MB over 15 s, and at least
+    LEAST_HOLD_SECS held: the game's own loading after the first frame done). From the second lap on (SWMEM lap / flown
+    n >= 2: every block key and slot seen once) the laps' committed memory, robust to a one-time step of the game's own
+    (2026-12-14 seventh run: +63 MB in one 159 ms frame, no publish within a second): their median within
+    MOST_LAP_MEDIAN_MB, their sum less the largest lap within MOST_LAP_MB, and the largest lap's own publishes (the sum of
+    its SWPUB grew) within MOST_LAP_MB, either way. The largest lap is reported against its publishes x the measured
+    re-publish cost, with the largest single step of the committed memory over the flight: when, how much, whether a
+    publish was within a second of it and which modules logged there. The first lap (each slot's first publish, SWPUB
     first=1 grew=: its one-time cost) is reported, not judged; no base rate is subtracted;
   - the blocks' rigid-body collision: a tank dropped 3 m over the flat airfield first (SWDROP ref=1: its ride height, the
     origin over the ground at rest, within 0.03 m of the same row's on the stock ground), then over a live block's
     flattest spot comes to rest (its path over 0.5 s within 5 mm) at that ride height over the streamed plane there
     (SWDROP ok=1: gap within 0.03 m of expect = ride / cos(slope), plus the plane's misfit; a pool block under it, still
-    in that block); the reference and DROPS_BEFORE more before the flight (lap=0, the newest published blocks), one every
-    lap flown (lap>=1), no SWDROP fail;
+    in that block); the reference's ride height is this run's own, only bounded to [RIDE_LO, RIDE_HI]. A tank not at rest
+    in time is not judged but dropped again (SWDROP retry, reported); the reference and DROPS_BEFORE more before the
+    flight (lap=0, the newest published blocks), one every lap flown (lap>=1), no SWDROP fail;
   - warps (SWJUMP, before the flight): the soldier warped JUMPS times onto the window's farthest block not laid stands
     on it: the block live the tick after the warp (laid before the physics step), never more than 0.1 m under where it
     was put, on the ground and within 0.1 m of the streamed surface at the end (ok=1);
+  - a shell past the window (SWFAR, after the warps, before the flight): a shot lobbed 5 km out was taken over and its
+    crater is the host's event in the edit table at its landing point, the ground there lowered, the block's build there
+    too, the block outside the window (SWFAR done ok=1), no SWFAR fail;
   - towed (SWRUN mode tow=1: the player's soldier flown round the track, the foci the game's own): it reached the track's
-    start (SWTOW at the start), kept within MOST_TOW_LAG m of the track point (SWPROBE tow_lag, p99) and the camera's eye
-    within MOST_CAM m of it (cam: the camera follows the real object), every sample under the soldier itself;
+    start (SWTOW at the start) and kept with the track point: its distance behind it (SWPROBE tow_lag) at most the track
+    the probe advanced since the warp before last (lead: the position read may be that warp's) plus MOST_TOW_SLIP (p99),
+    and the camera's eye within MOST_CAM m plus a tick's travel (speed x tick_ms, the longest tick round the sample) of
+    it (cam: the camera follows the real object), every sample under the soldier itself. Both offsets scale with the
+    frame time (a 289 ms frame put the camera 74 m off at 400 m/s), so they are judged against the ticks, the raw p99 /
+    worst reported;
   - a focus's own block live within MOST_LATE_MS of the frame the focus wanted it (SWLATE of the flight and the tank),
     never left behind unlaid (ms=-1).
 The ray against the base ground (Sample, before quantisation and folding) and the MEMORY lines are reported only.
@@ -42,8 +55,8 @@ Exit code 0 when it passed, 1 otherwise (2: no SWRUN run in the log).
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import launch_log  # noqa: E402
 import math
-import os
 import re
 import sys
 
@@ -54,9 +67,13 @@ MOST_TANK_DRIFT = 0.1      # m: its height change over its last 3 s
 MOST_P99_MS = 6.0
 MOST_REVISIT_DRIFT = 0.01  # m
 MOST_TANK_SLIDE = 2.0      # m sideways off where the tank was placed at its first sample
-MOST_LAP_MB = 32.0         # MB a lap from the second on may commit (either way)
-MOST_TOW_LAG = 100.0       # m the towed soldier may trail the track point (p99)
-MOST_CAM = 100.0           # m the camera's eye may be off the towed soldier, horizontally
+MOST_LAP_MB = 32.0         # MB: the laps from the second on less the largest, and the largest's own publishes (either way)
+MOST_LAP_MEDIAN_MB = 8.0   # MB: the median lap from the second on (either way)
+LEAST_HOLD_SECS = 30.0     # s held before the flight at least (src/streamworld.cpp kLeastHoldMs)
+STEP_NEAR_SECS = 1.0       # s round the largest memory step a publish / another module's row counts as there
+RIDE_LO, RIDE_HI = 0.12, 0.17   # m: the reference tank's ride height on flat streamed ground (src/streamworld.cpp)
+MOST_TOW_SLIP = 10.0       # m the towed soldier may trail the track point past the probe's lead (p99)
+MOST_CAM = 30.0            # m the camera's eye may be off the towed soldier, horizontally, past a tick's travel
 JUMPS = 4                  # warps checked before the flight (src/streamworld.cpp kJumps)
 DROPS_BEFORE = 3           # blocks dropped on before the flight (src/streamworld.cpp kDropsBefore)
 MOST_LATE_MS = 500.0       # ms from a focus wanting its block to the block being live
@@ -65,6 +82,7 @@ DEFAULT_DIST = 50000.0
 _FIELD = re.compile(r'(\w+)=(\S+)')
 _POOL = re.compile(r'STREAMWORLD map \S+: .*, (\d+) blocks \(\d+ in the ring\)')   # the pool's slots
 _MEMORY = re.compile(r'MEMORY (.+?): the game (\d+) MB committed \(peak (\d+)\), (\d+) MB in RAM')
+_STAMP = re.compile(r'^\[?(\d+):(\d+):(\d+(?:\.\d+)?)\]?\s+(\S+)')
 
 
 def _value(text: str):
@@ -92,24 +110,13 @@ def this_run(rows: list[str]) -> list[str]:
     return rows[starts[-1]:] if starts else []
 
 
-def log_size(path: str) -> int:
-    """The log's size now (0 when there is none): where this launch's rows will start."""
-    try:
-        return os.path.getsize(path)
-    except OSError:
-        return 0
-
-
-def rows_since(path: str, start: int) -> list[str]:
-    """The log's rows from byte `start` on (from its start when it is shorter now: renamed to .log.1 past its limit)."""
-    try:
-        with open(path, 'rb') as f:
-            if os.fstat(f.fileno()).st_size >= start:
-                f.seek(start)
-            data = f.read()
-    except OSError:
-        return []
-    return data.decode('utf-8', errors='replace').splitlines()
+# This launch's rows of the rotating log (tests/autopilot/launch_log.py): log_size marks it before the launch,
+# rows_since / read_launch / launch_rows read from the mark on across .log.1 / .log.2 (the last two also say when
+# rows were lost).
+log_size = launch_log.mark
+rows_since = launch_log.rows_since
+read_launch = launch_log.read
+launch_rows = launch_log.launch_rows
 
 
 def crash(rows: list[str]) -> list[str]:
@@ -133,6 +140,82 @@ def p99(values: list[float]) -> float:
 
 def _finite(v) -> bool:
     return isinstance(v, (int, float)) and math.isfinite(v)
+
+
+def _stamp(row: str) -> tuple[float, str]:
+    """The row's time of day in s (nan without one) and its first word (the module's tag)."""
+    m = _STAMP.match(row)
+    if not m:
+        return math.nan, ''
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)), m.group(4)
+
+
+def median(values: list[float]) -> float:
+    if not values:
+        return math.nan
+    o = sorted(values)
+    n = len(o)
+    return o[n // 2] if n % 2 else 0.5 * (o[n // 2 - 1] + o[n // 2])
+
+
+def lap_publishes(rows: list[str]) -> dict[int, float]:
+    """The publishes' own committed MB (SWPUB grew) by lap: those after the flight's first sample and before SWMEM lap n
+    are lap n's."""
+    out: dict[int, float] = {}
+    n = 0
+    flying = False
+    for r in rows:
+        if 'SWPROBE ' in r:
+            flying = True
+        elif 'SWMEM ' in r:
+            m = parse(r, 'SWMEM')
+            if m and m.get('phase') in ('lap', 'flown') and isinstance(m.get('n'), int):
+                n = m['n']
+        elif flying and 'SWPUB ' in r:
+            x = parse(r, 'SWPUB')
+            if x and _finite(x.get('grew')):
+                out[n + 1] = out.get(n + 1, 0.0) + x['grew']
+    return out
+
+
+def largest_step(rows: list[str]) -> dict | None:
+    """The largest change of the committed memory between two consecutive SWPROBE / SWPUB rows of the flight: when, how
+    much, whether a publish was within STEP_NEAR_SECS of it, the other modules' tags there."""
+    flying = False
+    prev = None
+    best = None
+    for i, r in enumerate(rows):
+        if 'SWPROBE ' in r:
+            flying = True
+        if flying and ('phase=flown' in r or 'SWRUN flown' in r or 'SWRUN done' in r):
+            break
+        if not flying or ('SWPROBE ' not in r and 'SWPUB ' not in r):
+            continue
+        m = re.search(r'\bcommit=(\d+(?:\.\d+)?)', r)
+        if not m or float(m.group(1)) <= 0.0:
+            continue
+        c = float(m.group(1))
+        if prev is not None and (best is None or abs(c - prev[1]) > abs(best['mb'])):
+            best = {'mb': c - prev[1], 'at': i, 'from': prev[0]}
+        prev = (i, c)
+    if best is None:
+        return None
+    t, _ = _stamp(rows[best['at']])
+    best['when'] = rows[best['at']][:rows[best['at']].find(']') + 1] if rows[best['at']].startswith('[') else ''
+    near_pub = False
+    tags: list[str] = []
+    for r in rows[max(0, best['from'] - 400):best['at'] + 400]:
+        u, tag = _stamp(r)
+        if not (_finite(t) and _finite(u) and abs(u - t) <= STEP_NEAR_SECS):
+            continue
+        if 'SWPUB ' in r:
+            x = parse(r, 'SWPUB')
+            near_pub = near_pub or bool(x and _finite(x.get('grew')) and abs(x['grew']) >= 0.5 * abs(best['mb']))
+        elif tag and not tag.startswith('SW') and tag not in tags:
+            tags.append(tag)
+    best['publish'] = near_pub
+    best['tags'] = tags
+    return best
 
 
 def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
@@ -167,7 +250,10 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     firsts = [x['grew'] for x in pubs if x.get('first') == 1 and _finite(x.get('grew'))]
     again = [x['grew'] for x in pubs if x.get('first') == 0 and _finite(x.get('grew'))]
     fly_mem = [m for m in mem if m.get('phase') in ('lap', 'flown') and _finite(m.get('grew')) and _finite(m.get('secs'))]
-    every_drop = [x for x in (parse(r, 'SWDROP') for r in rows if 'SWDROP fail' not in r) if x]
+    every_drop = [x for x in (parse(r, 'SWDROP') for r in rows if 'SWDROP fail' not in r and 'SWDROP retry' not in r) if x]
+    retries = [r[r.find('SWDROP'):] for r in rows if 'SWDROP retry' in r]
+    far = [x for x in (parse(r, 'SWFAR done') for r in rows) if x]
+    far_fails = [r[r.find('SWFAR'):] for r in rows if 'SWFAR fail' in r or 'SWFAR refused' in r]
     refs = [x for x in every_drop if x.get('ref') == 1]
     drops = [x for x in every_drop if x.get('ref') != 1]
     jumps = [x for x in (parse(r, 'SWJUMP') for r in rows) if x]
@@ -207,7 +293,9 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             why.append(f'dig {seq}: no crater (surf {d.get("surf_before")} -> {d.get("surf_after")}, depth {depth})')
         vs = visits.get(seq, [])
         if not any(v.get('recycled') == 1 for v in vs):
-            why.append(f'dig {seq}: never passed again after its block was recycled ({len(vs)} passes)')
+            # its block kept all run (something stood in it): the run did not cover a crater laid again from the table
+            why.append(f'dig {seq}: never passed again after its block was recycled ({len(vs)} passes; not covered: '
+                       f'its block was {"live" if d.get("live") == 1 else "laid"} at the dig and never recycled after)')
         rays = [v['ray'] for v in vs if _finite(v.get('ray')) and v.get('pool') == 1]
         if len(rays) != len(vs):
             why.append(f'dig {seq}: a pass found no pool block under it')
@@ -242,28 +330,47 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     fly_secs = sum(m['secs'] for m in fly_mem)
     steady = [m for m in fly_mem if isinstance(m.get('n'), int) and m['n'] >= 2]
     worst_lap = max(steady, key=lambda m: abs(m['grew']), default=None)
+    by_lap = lap_publishes(rows)
+    again_mean = sum(again) / len(again) if again else math.nan
+    lap_median = median([abs(m['grew']) for m in steady])
+    rest_mb = sum(m['grew'] for m in steady) - (worst_lap['grew'] if worst_lap else 0.0)
+    worst_pub_mb = by_lap.get(worst_lap['n'], 0.0) if worst_lap else math.nan
+    step = largest_step(rows)
     if not hold or not fly_mem:
         why.append('no SWMEM hold / flight rows')
     else:
         if hold.get('settled') != 1:
             why.append(f'the memory never settled before the flight (the hold ended at {hold.get("secs")} s with '
                        f'{hold.get("window_mb")} MB over its last {hold.get("window_secs")} s)')
+        elif not (_finite(hold.get('secs')) and hold['secs'] >= LEAST_HOLD_SECS):
+            why.append(f'the hold ended after {hold.get("secs")} s < {LEAST_HOLD_SECS:.0f} s')
         if not steady:
             why.append('no lap past the first (nothing to judge the memory by)')
-        elif abs(worst_lap['grew']) > MOST_LAP_MB:
-            why.append(f'lap {worst_lap["n"]} committed {worst_lap["grew"]:.1f} MB ({worst_lap.get("pubs")} publishes) '
-                       f'> {MOST_LAP_MB:.0f} MB either way')
+        else:
+            if lap_median > MOST_LAP_MEDIAN_MB:
+                why.append(f'the laps from the second committed {lap_median:.1f} MB a lap (median) > {MOST_LAP_MEDIAN_MB:.0f} MB')
+            if abs(rest_mb) > MOST_LAP_MB:
+                why.append(f'the laps from the second less the largest committed {rest_mb:.1f} MB > {MOST_LAP_MB:.0f} MB either way')
+            if abs(worst_pub_mb) > MOST_LAP_MB:
+                why.append(f'lap {worst_lap["n"]}\'s publishes themselves committed {worst_pub_mb:.1f} MB > {MOST_LAP_MB:.0f} MB '
+                           f'either way')
     tow = any(re.search(r'SWRUN mode tow=1\b', r) for r in rows)
+    speed = start['speed'] if start and _finite(start.get('speed')) else math.nan
     lags = [p['tow_lag'] for p in probes if _finite(p.get('tow_lag'))]
+    slips = [p['tow_lag'] - p['lead'] for p in probes if _finite(p.get('tow_lag')) and _finite(p.get('lead'))]
     cams = [p['cam'] for p in probes if _finite(p.get('cam'))]
+    # the camera past a tick's travel (the longest tick round the sample)
+    cam_over = [p['cam'] - speed * p['tick_ms'] * 0.001 for p in probes if _finite(p.get('cam')) and _finite(p.get('tick_ms'))]
+    worst_tick = max((p['tick_ms'] for p in probes if _finite(p.get('tick_ms'))), default=math.nan)
     if tow:
         if not any('SWTOW at the start' in r for r in rows):
             why.append('towed: the soldier never reached the track\'s start')
-        if not (p99(lags) <= MOST_TOW_LAG):
-            why.append(f'towed: the soldier {p99(lags):.1f} m behind the track point (p99) > {MOST_TOW_LAG:.0f} m')
-        if len(cams) < len(probes) or max(cams, default=math.inf) > MOST_CAM:
-            why.append(f'towed: the camera {max(cams, default=math.nan):.1f} m off the soldier ({len(cams)} of {len(probes)} '
-                       f'samples with a camera) > {MOST_CAM:.0f} m')
+        if len(slips) < len(probes) or not (p99(slips) <= MOST_TOW_SLIP):
+            why.append(f'towed: the soldier {p99(slips):.1f} m behind the track point past the probe\'s lead (p99; '
+                       f'{len(slips)} of {len(probes)} samples with both) > {MOST_TOW_SLIP:.0f} m')
+        if len(cam_over) < len(probes) or max(cam_over, default=math.inf) > MOST_CAM:
+            why.append(f'towed: the camera {max(cam_over, default=math.nan):.1f} m off the soldier past a tick\'s travel '
+                       f'({len(cam_over)} of {len(probes)} samples with a camera and a tick) > {MOST_CAM:.0f} m')
     before = [x for x in drops if x.get('lap') == 0]
     lap_drops = {x.get('lap') for x in drops if isinstance(x.get('lap'), int) and x['lap'] >= 1}
     laps_flown = len(fly_mem)
@@ -277,16 +384,29 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
                        f'{x.get("y")} against the surface {x.get("surf")}')
     if not refs:
         why.append('no reference drop (SWDROP ref=1: the ride height the others are judged by)')
+    for x in refs:
+        if not (_finite(x.get('gap')) and RIDE_LO - x.get('resid', 0.0) <= x['gap'] <= RIDE_HI + x.get('resid', 0.0)):
+            why.append(f'the reference ride height {x.get("gap")} m outside [{RIDE_LO}, {RIDE_HI}] m')
     for x in refs + drops:
         if x.get('ok') != 1:
             what = 'the reference tank on the airfield' if x in refs else f'a tank dropped on block {x.get("key")} (lap {x.get("lap")})'
-            why.append(f'{what} did not rest as expected: gap {x.get("gap")} m, expected {x.get("expect")} m '
+            expect = f'{RIDE_LO}..{RIDE_HI}' if x in refs else x.get('expect')
+            why.append(f'{what} did not rest as expected: gap {x.get("gap")} m, expected {expect} m '
                        f'(plane misfit {x.get("resid")}), still {x.get("still")} (moved {x.get("moved")} m), '
                        f'collision under it {x.get("ray_gap")} m, pool {x.get("pool")}')
     if len(before) < DROPS_BEFORE:
         why.append(f'{len(before)} drops before the flight < {DROPS_BEFORE}')
     if len(lap_drops) < laps_flown:
         why.append(f'drops in {len(lap_drops)} laps of {laps_flown} flown')
+    why += [f'far shot: {f}' for f in far_fails]
+    if not far:
+        why.append('no shell past the window judged (SWFAR done)')
+    for x in far:
+        if x.get('ok') != 1:
+            why.append(f'the shell past the window: crater seq {x.get("seq")} at ({x.get("x")}, {x.get("z")}) block {x.get("key")} '
+                       f'in the window {x.get("in_window")}, ground {x.get("before")} -> {x.get("after")} (depth {x.get("depth")}), '
+                       f'its build {x.get("q_before")} -> {x.get("q_after")}, dug {x.get("late_ms")} ms late in a '
+                       f'{x.get("frame_ms")} ms frame')
     left = [x for x in late if x.get('left') == 1]
     late_ms = [x['ms'] for x in late if _finite(x.get('ms')) and x['ms'] >= 0]
     worst_late = max(late_ms, default=0.0)
@@ -301,7 +421,11 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             'digs': len(digs), 'passes': sum(len(v) for v in visits.values()), 'sink': worst_sink, 'memory': memory,
             'fly_mb': fly_grew, 'fly_secs': fly_secs, 'late_ms': worst_late,
             'settle_secs': hold.get('secs') if hold else math.nan, 'worst_lap_mb': worst_lap['grew'] if worst_lap else math.nan,
-            'tow': tow, 'tow_lag': p99(lags), 'cam': max(cams, default=math.nan),
+            'worst_lap': worst_lap.get('n') if worst_lap else None, 'worst_lap_pubs': worst_lap.get('pubs') if worst_lap else None,
+            'worst_lap_pub_mb': worst_pub_mb, 'again_mean': again_mean, 'lap_median_mb': lap_median, 'rest_mb': rest_mb,
+            'step': step, 'retries': retries, 'far': far,
+            'tow': tow, 'tow_lag': p99(lags), 'tow_slip': p99(slips), 'cam': max(cams, default=math.nan),
+            'cam_over': max(cam_over, default=math.nan), 'worst_tick_ms': worst_tick,
             'first_pubs': firsts, 'again_pubs': again, 'pool': pool, 'drops': len(drops), 'jumps': len(jumps),
             'jump_drop': max((x['drop'] for x in jumps if _finite(x.get('drop'))), default=math.nan),
             'ride': refs[0].get('gap', math.nan) if refs else math.nan,
@@ -325,8 +449,20 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
         lines.append(f'memory {when}: {committed} MB committed (peak {peak}), {ram} MB in RAM')
     if result.get('laps'):
         lines.append(f'memory the flight: {result["fly_mb"]:.0f} MB in {result["fly_secs"]:.0f} s after {result["settle_secs"]} s '
-                     f'to settle; from the second lap at most {result["worst_lap_mb"]:.1f} MB a lap; by lap (n, MB, publishes): '
+                     f'to settle; from the second lap a median {result["lap_median_mb"]:.1f} MB a lap, '
+                     f'{result["rest_mb"]:.1f} MB less the largest; by lap (n, MB, publishes): '
                      + ' '.join(f'({n},{g:.0f},{p})' for n, g, p in result['laps']))
+        if result.get('worst_lap') is not None:
+            pubs = result.get('worst_lap_pubs')
+            guess = pubs * result['again_mean'] if isinstance(pubs, int) and _finite(result['again_mean']) else math.nan
+            lines.append(f'memory the largest lap: lap {result["worst_lap"]} {result["worst_lap_mb"]:.1f} MB; its {pubs} publishes '
+                         f'x {result["again_mean"]:.2f} MB a re-publish = {guess:.1f} MB, its publishes\' own grew '
+                         f'{result["worst_lap_pub_mb"]:.1f} MB')
+        st = result.get('step')
+        if st:
+            lines.append(f'memory the largest step: {st["mb"]:+.1f} MB at {st["when"] or "row " + str(st["at"])}, '
+                         + ('a publish within 1 s of it' if st['publish'] else 'no publish within 1 s of it')
+                         + (f'; there: {" ".join(st["tags"])}' if st['tags'] else ''))
     if result.get('first_pubs') or result.get('again_pubs'):
         f, a = result['first_pubs'], result['again_pubs']
         lines.append(f'memory a publish: a slot\'s first {sum(f) / len(f) if f else math.nan:.2f} MB ({len(f)} slots, '
@@ -335,12 +471,19 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
         lines.append(f'the streamed blocks\' own resident memory: {result.get("pool", 0)} slots x {mean:.2f} MB = '
                      f'{result.get("pool", 0) * mean:.1f} MB (the mean measured at a slot\'s first publish, {len(f)} measured)')
     if result.get('tow'):
-        lines.append(f'towed: the soldier {result["tow_lag"]:.1f} m behind the track point (p99), the camera at most '
-                     f'{result["cam"]:.1f} m off it')
+        lines.append(f'towed: the soldier {result["tow_lag"]:.1f} m behind the track point (p99; {result["tow_slip"]:.1f} m past '
+                     f'the probe\'s lead), the camera at most {result["cam"]:.1f} m off it ({result["cam_over"]:.1f} m past a '
+                     f'tick\'s travel); the longest tick {result["worst_tick_ms"]} ms')
+    if result.get('retries'):
+        lines.append(f'drops not at rest in time, dropped again: {len(result["retries"])} ({result["retries"][0]})')
     if result.get('drops'):
         lines.append(f'rigid-body drops: {result["drops"]}, the ride height on the airfield {result["ride"]:.4f} m, at rest at most '
                      f'{result["drop_off"]:.4f} m off ride / cos(slope), the origin over the collision at most '
                      f'{result["seam"]:.4f} m off its gap over the height field')
+    for x in result.get('far', []):
+        lines.append(f'a shell past the window: taken at x={x.get("taken_at_x")}, crater seq {x.get("seq")} at ({x.get("x")}, '
+                     f'{x.get("z")}), ground {x.get("before")} -> {x.get("after")}, dug {x.get("late_ms")} ms after it landed, in a '
+                     f'{x.get("frame_ms")} ms frame (same frame {x.get("same_frame")})')
     if result.get('jumps'):
         lines.append(f'warps: {result["jumps"]}, at most {result["jump_drop"]:.4f} m under where the soldier was put')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')

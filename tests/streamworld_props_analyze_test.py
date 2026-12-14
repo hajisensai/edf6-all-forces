@@ -1,0 +1,117 @@
+"""tests/autopilot/streamworld_props_analyze.py on made-up logs: a passing run, then each rule broken on its own.
+Plain asserts: python tests/streamworld_props_analyze_test.py"""
+import sys
+
+import streamworld_props_analyze as pa
+
+failures = []
+checks = 0
+
+
+def check(ok, what):
+    global checks
+    checks += 1
+    print(('ok   ' if ok else 'FAIL ') + what)
+    if not ok:
+        failures.append(what)
+
+
+def good() -> list[str]:
+    rows = ['[00:00:01] old run SWPROP gone block=(9,9) own_bodies=5',
+            '[00:00:02] SWRUN request queued: racetrack',
+            '[00:00:03] SWPROP table IG_HEIGEN601 templates=13 buckets=20 props=360 fars=120 (on=1 near=500 frame_us=3000)',
+            '[00:00:04] SWPTEST start destroy=2 break=1 settle=60']
+    commit = 4000.0
+    for lap in range(1, 10):
+        commit += 62.0 if lap == 3 else 0.2   # the one-time step
+        rows.append(f'[00:01:{lap:02d}] SWMEM phase=lap n={lap} secs=27.0 s=10800 commit={commit:.1f} grew=0.2 pubs=4')
+    rows += [
+        '[00:01:09] SWPROP far in group=4 block=(1,0) ok=1',
+        '[00:01:09] SWPROP far in group=5 block=(1,0) ok=1',
+        '[00:01:10] SWPROP ready block=(1,0) props=20 singles=12 fars=2 skipped=1 failed=0 ms=300 attach_us=900 prefetched=1 own_bodies=40 obstacles=12',
+        '[00:01:11] SWPROP ready block=(0,1) props=10 singles=10 fars=0 skipped=0 failed=0 ms=250 attach_us=500 prefetched=1 own_bodies=20 obstacles=9',
+        '[00:01:12] SWPTEST frames n=600 p50=16.6 p99=40.0 max=80.0',
+        '[00:01:13] SWPTEST obstacles held=10 in_world=0',
+        '[00:01:13] SWPTEST near r=500 speed_max=30.0 frames=600 missing_frames=12 missing_max=3',
+        '[00:01:20] SWPTEST destroyed id=7 block=(1,0) group=4 flag=1 gr=1 hull=8',
+        '[00:01:20] SWPTEST destroyed id=8 block=(0,1) group=-1 flag=1 gr=0 hull=8',
+        '[00:01:20] SWPTEST broke id=9 block=(1,0) group=5 part=3 tpart=5',
+        '[00:01:20] SWPTEST armed destroyed=2 broke=1 asked_destroy=2 asked_break=1 player_block=(0,0)',
+        '[00:01:21] SWPROP state id=7 kind=3 hp=0.0 parts=0x0 seq=4',
+        '[00:01:21] SWPROP state id=8 kind=3 hp=0.0 parts=0x0 seq=5',
+        '[00:01:21] SWPROP state id=9 kind=2 hp=0.0 parts=0x20 seq=6',
+        '[00:01:21] SWPROP obstacle gone id=7 block=(1,0) why=destroyed',
+        '[00:01:21] SWPROP obstacle gone id=8 block=(0,1) why=destroyed',
+        '[00:01:22] SWPTEST frames n=600 p50=16.6 p99=30.0 max=70.0',
+        '[00:01:22] SWPTEST obstacles held=26 in_world=26',
+        '[00:01:22] SWPTEST near r=500 speed_max=120.0 frames=600 missing_frames=0 missing_max=0',
+        '[00:01:25] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=22 fars=2 going=0 obstacles_live=19 obstacles_in=21 obstacles_out=2',
+        '[00:01:26] SWPROP far in group=6 block=(1,0) ok=1',
+        '[00:01:30] SWPROP teardown block=(1,0) from=live deleted=19 obstacles_released=18',
+        '[00:01:30] SWPROP teardown block=(0,1) from=live deleted=10 obstacles_released=8',
+        '[00:01:45] SWPROP gone block=(1,0) props=20 ms=300 own_bodies=0 bodies_freed=40 bodies_vs_before_attach=0',
+        '[00:01:45] SWPROP gone block=(0,1) props=10 ms=300 own_bodies=0 bodies_freed=20 bodies_vs_before_attach=0',
+        '[00:02:10] SWPROP replay id=7 block=(1,0) destroyed=1 none=0 flag=1 hp=0.0 omit=0x0 parts=0 render=1 bodies=2 ok=1',
+        '[00:02:10] SWPROP replay id=8 block=(0,1) destroyed=1 none=1',
+        '[00:02:10] SWPROP replay id=9 block=(1,0) destroyed=0 none=0 flag=0 hp=-1.0 omit=0x20 parts=11 render=1 bodies=9 ok=1',
+        '[00:02:11] SWPROP ready block=(1,0) props=20 singles=12 fars=1 skipped=1 failed=0 ms=400 attach_us=900 prefetched=1 own_bodies=38 obstacles=11',
+        '[00:02:20] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=12 fars=2 going=0 obstacles_live=11 obstacles_in=32 obstacles_out=21',
+        '[00:02:30] SWRUN done']
+    return rows
+
+
+def verdict(rows):
+    return pa.analyze(pa.this_run(rows))
+
+
+r = verdict(good())
+check(r['ok'], 'the made-up run passes: ' + '; '.join(r['why']))
+check(any('largest step +62' in n for n in r['notes']), 'the one-time memory step reported, not judged')
+
+
+def _grow(row):
+    if 'SWMEM phase=lap' not in row:
+        return row
+    n = int(row.split(' n=')[1].split()[0])
+    c = float(row.split('commit=')[1].split()[0])
+    return row.replace(f'commit={c:.1f}', f'commit={c + 3.0 * n:.1f}')
+
+
+def broken(what, change):
+    rows = good()
+    rows = change(rows)
+    res = verdict(rows)
+    check(not res['ok'], f'{what} fails ({"; ".join(res["why"])[:120]})')
+
+
+def replace(old, new):
+    return lambda rows: [x.replace(old, new) for x in rows]
+
+
+broken('no SWRUN done', lambda rows: [x for x in rows if 'SWRUN done' not in x])
+broken('a crash', lambda rows: rows + ['[00:03:00] CRASH 0xC0000005 at EDF.dll+0x1234'])
+broken('a slow pop-in', replace('ms=250 attach_us', 'ms=2500 attach_us'))
+broken('a failed place', replace('singles=10 fars=0 skipped=0 failed=0', 'singles=9 fars=0 skipped=0 failed=1'))
+broken('a near single missing', replace('speed_max=120.0 frames=600 missing_frames=0', 'speed_max=120.0 frames=600 missing_frames=2'))
+broken('no near window after the first', lambda rows: [x for x in rows if 'speed_max=120.0' not in x])
+broken('no far model ever attached', lambda rows: [x for x in rows if 'SWPROP far in' not in x])
+broken('a marked group\'s far model back', lambda rows: rows[:-1] + ['[00:02:25] SWPROP far in group=4 block=(1,0) ok=1'] + rows[-1:])
+broken('a slow frame window', replace('p99=30.0', 'p99=90.0'))
+broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'props=10 ms=300 own_bodies=3'))
+broken('obstacles not released', replace('obstacles_live=11 obstacles_in=32', 'obstacles_live=10 obstacles_in=32'))
+broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))
+broken('no obstacle at all', lambda rows: [x for x in rows if 'SWPROP summary' not in x or 'stuck=0 singles=12' not in x] +
+       ['[00:02:21] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=0 fars=2 going=0 obstacles_live=0 obstacles_in=0 obstacles_out=0'])
+broken('a destroyed prop rebuilt standing', replace('id=7 block=(1,0) destroyed=1 none=0 flag=1', 'id=7 block=(1,0) destroyed=1 none=0 flag=0'))
+broken('a destroyed prop\'s _gr not drawn', replace('parts=0 render=1', 'parts=0 render=0'))
+broken('no destroyed event', lambda rows: [x for x in rows if 'SWPROP state id=7' not in x])
+broken('a destroyed prop never back', lambda rows: [x for x in rows if 'SWPROP replay id=7' not in x])
+broken('a broken part back', replace('omit=0x20', 'omit=0x0'))
+broken('memory growing a lap', lambda rows: [_grow(x) for x in rows])
+broken('too few laps', lambda rows: [x for x in rows if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])
+broken('a stuck block', replace('stuck=0', 'stuck=1'))
+broken('the probe destroyed fewer than asked', replace('armed destroyed=2', 'armed destroyed=1'))
+
+
+print(f'streamworld_props_analyze: {checks} checks, {len(failures)} failed')
+sys.exit(1 if failures else 0)
