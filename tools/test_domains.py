@@ -114,6 +114,8 @@ DOMAINS: list[tuple[str, str, tuple[str, ...]]] = [
     ('cockpit', 'first-person cockpits: their parts, fits, kits and the cut interiors',
      ('pylib/cockpit*', 'models/cockpits/', 'tools/*cockpit*', 'tools/instrument_preview.py')),
     ('worldmap', 'the world map', ('worldmap/', 'tools/*worldmap*', 'pylib/worldmap*')),
+    ('sim', 'the headless balance simulator (Rust, its own cargo tests) and its scenario exporter',
+     ('sim/', 'tools/sim_*')),
     ('testrange', 'the test range launcher and its catalog', ('testrange/', '"testrange/')),
     ('testhub', 'the test site (Cloudflare Worker)', ('testhub/',)),
     ('pylib-model', 'model and asset generation: pylib\'s formats and model builders, the make_* generators',

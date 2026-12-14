@@ -1494,3 +1494,10 @@ HUDTEXT(perfHudDraw,L"a frame: safe update %.1f  render commands %.1f  rest %.1f
 HUDTEXT(perfHudPopulation,L"enemies %d  friends %d  CPU %.1f cores  memory %.1f GB",L"敌人 %d  友军 %d  CPU %.1f 核  内存 %.1f GB",L"敵人 %d  友軍 %d  CPU %.1f 核  記憶體 %.1f GB",L"敵 %d  味方 %d  CPU %.1f コア  メモリ %.1f GB")
 // The black hole call that could not start (airstrike.cpp SupportStrikeAt, blackhole.cpp BlackholeStart).
 HUDTEXT(blackholeRefused,L"The black hole did not open: too many play at once",L"黑洞未能开启：同时进行的已满",L"黑洞未能開啟：同時進行的已滿",L"ブラックホールを開けません：同時実行数が上限です")
+// A unit's own goal on the map with no order of the player's on it (npc_goal_logic.h, hud_map.cpp MapGoalWord).
+HUDTEXT(goalHold,L"AUTO: HOLD",L"自主：守点",L"自主：守點",L"自律：守備")
+HUDTEXT(goalAdvance,L"AUTO: ADVANCE",L"自主：推进",L"自主：推進",L"自律：前進")
+HUDTEXT(goalEscort,L"AUTO: ESCORT",L"自主：护送",L"自主：護送",L"自律：護衛")
+HUDTEXT(goalHunt,L"AUTO: HUNT",L"自主：搜剿",L"自主：搜剿",L"自律：掃討")
+HUDTEXT(goalSupport,L"AUTO: SUPPORT",L"自主：支援",L"自主：支援",L"自律：支援")
+HUDTEXT(goalRegroup,L"AUTO: REGROUP",L"自主：重整",L"自主：重整",L"自律：再編")

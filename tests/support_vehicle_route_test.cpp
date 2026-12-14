@@ -26,6 +26,15 @@ void MechJumpNpcDrive(unsigned char*,const float*,float) noexcept {}   // the ro
 }
 #include "../src/npcpost.cpp"
 
+namespace crew {
+// This route has no nearby groups or friendly units. Leave navigation and driver input real.
+int NpcGoalFriends(npcgoal::Friend*,int) noexcept {return 0;}
+int NpcGoalGroups(const float*,npcgoal::Group*,int,bool* engaged) noexcept {
+    if(engaged)*engaged=false;
+    return 0;
+}
+}
+
 int main() {
     using namespace crew;
     int checks=0;const auto check=[&](bool ok,const char* why){++checks;if(!ok){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}};
