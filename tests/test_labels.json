@@ -9669,11 +9669,39 @@
     "tests/test_streamworld.py"
    ]
   },
-  "streamworld_shift_analyze": {
+  "streamworld_objects_analyze": {
    "labels": [
-    "test-data"
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/streamworld_objects_analyze_test.py"
+   ]
+  },
+  "streamworld_objects_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
+  },
+  "streamworld_shift_analyze": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/streamworld_shift_analyze_test.py"
+   ]
   },
   "streamworld_shift_check": {
    "labels": [
