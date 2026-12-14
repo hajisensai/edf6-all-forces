@@ -1,0 +1,1733 @@
+// The streamed world's terrain blocks at run time (streamworld.h; docs/streamworld-re.md §1.2, §1.3, §9.4, §9.7, §9.8).
+// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+//
+// The pool: 30 Preload_Fmex placed by the installer's records (pylib/streamworld.py) at their STREAM parking places,
+// each a flat 1024 m render piece of 8 x 8 leaves (chunks) and one static body whose shape is a compound of one
+// 257 x 257 height field. A block is moved and re-shaped, never made or freed:
+//  - collision: the field's u16 storage (geom +0x18) written, updateRegion 0xE3C530(shape, 0, 0, 256, 256), the body
+//    moved by SetPosition 0x11B1A00(Body*, float4*) (static bodies may move: the broadphase is updated and the bodies
+//    around woken, §1.2), its caches dropped by RebuildBody 0xE4F1D0 (write interface slot 47);
+//  - render: each leaf's world matrix L+0x100 (the draw's own), its model box L+0x10 / +0x20, the umbra box L+0xB0 by
+//    fieldshare's CopyChunk formula, placed by 0x11B30C0(L+0x30, box) once umbra has it (*(L+0x30+0x10) != 0, the test
+//    of 0x11B2870); the leaf's vertices drawn from a copy G of the chunk with a vertex buffer of its own (VbBuild
+//    0x115F970 on the device FieldRender's build ran with), L+0xF8 -> G, the old G freed kRetireFrames later (the render
+//    thread may hold it); the index buffers are the chunk's own (the grid's triangles never change).
+// A map with the pool has no ground of its own (the installer takes the test range's plain, its rims, its rocks and its far
+// pieces out: pylib/streamworld.py): the pool's blocks are its only ground.
+// The work: a worker thread builds a block's samples and vertices (streamworld::BuildBlock: base ground plus the edits,
+// pure); the game thread (the tick, outside the physics step) plans, publishes at most kPublishPerFrame blocks a frame
+// and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
+// take it too: they may run on the loader's threads).
+#include "streamworld.h"
+#include "streamworld_logic.h"
+#include "config.h"
+#include "debug_spawn.h"
+#include "debug_spawn_api.h"
+#include "edf41classes.h"
+#include "edf_layout.h"
+#include "heli.h"
+#include "sidecar.h"
+#include "hud.h"
+#include "mapbounds.h"
+#include "memory.h"
+#include "netprobe.h"
+#include "object_update_mt.h"
+#include "online_authority.h"
+#include "plugin_log.h"
+#include "scene.h"
+#include "scene_object.h"
+#include "world.h"
+#include <Windows.h>
+#include <malloc.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdarg>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace crew {
+namespace {
+namespace sw=streamworld;
+
+// --- Havok (terrain_destruct.cpp, streamworld_shift.cpp have the same layout) ------------------------------------------
+constexpr std::size_t kHavokGlobal=0x20B2958,kHolder=0x68;
+constexpr std::size_t kWriteIface=0x18,kWorldIface=0x20,kWriteVtbl=0x18BC740,kWorldVtbl=0x18BC9C0,kHolderSpan=0x580;
+constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kBodySize=0xB0,kBodyPos=0x30,kBodyId=0x50,kBodyFlags=0x54,kBodyShape=0x78;
+constexpr std::uint32_t kMostBodies=1u<<20;
+constexpr unsigned kSetPosition=0x11B1A00,kBodyActive=0x17E720,kRebuildBody=0xE4F1D0,kUpdateRegion=0xE3C530;
+const unsigned char kSetPositionSig[]={0x40,0x55,0x48,0x83,0xEC,0x70,0x48,0x8D,0x6C,0x24,0x40,0x48,0x83,0xE5,0xE0,0x48};
+const unsigned char kBodyActiveSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9,0x48,0x8B,0x48,0x58};
+const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
+const unsigned char kUpdateRegionSig[]={0x48,0x8B,0xC4,0x48,0x81,0xEC,0x08,0x01,0x00,0x00};
+// The game's Body (the Preload_Fmex's havok_Body list's entries, +0x80 a shared_ptr<Body>): +0xF0 its Havok id, +0x100
+// its world holder's owner (+0x58 the holder) — SetPosition's own reads.
+constexpr std::size_t kGameBodyId=0xF0,kGameBodyOwner=0x100,kOwnerHolder=0x58;
+// The height field (terrain_destruct.cpp): hknpDefaultHeightFieldGeometry.
+constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x58,kShapeIntToFloat=0x80,
+                      kGeomStorage=0x18,kGeomStorageSize=0x20,kGeomResX=0x3C,kGeomResZ=0x40,kGeomScale=0x44,kGeomOffset=0x48;
+// --- the render pieces -----------------------------------------------------------------------------------------------
+// havok_Body (ctor 0x17C9F0) at Fmex +0x1240: its first body info inline at +0x18 (0x90 bytes: 0x13F400 -> 0x17E6D0 ->
+// 0x17D180 fills it, one per model however many cinfos: two or more make one compound body), any further infos in the
+// std::list at +0xA8 (head; node 0xA0 bytes, the info at +0x10). The attach 0x17DD40 makes the inline info's body
+// (0x17D2A0 on hb+0x18), then each node's; an info's body is at info +0x80 (0x17F3C0 tests hb+0x98 = 0x18 + 0x80).
+constexpr std::size_t kFmexMatrix=0x1200,kHavokBody=0x1240,kFirstInfo=0x18,kBodyList=0xA8,kListNodeEntry=0x10,kEntryBody=0x80,
+                      kFieldRender=0x10D8;
+constexpr std::size_t kChunkSize=0x190,kChunkBox=0x10,kChunkRender=0x30,kRenderLive=0x10,kChunkObb=0xB0,kChunkSelf=0xF8,
+                      kChunkWorld=0x100,kChunkVb=0x140;
+constexpr unsigned kVbBuild=0x115F970,kWrapperFree=0x113F4B0,kUmbraPlace=0x11B30C0,kObbW=0x1765B90;
+const unsigned char kVbBuildSig[]={0x40,0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
+const unsigned char kWrapperFreeSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x83,0x79,0x18,0x00,0x48,0x8B,0xD9,0x74,0x1A,0x48,0x8B,0x01};
+const unsigned char kUmbraPlaceSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
+using SetPositionFn=void(__fastcall*)(void*,const float*);
+using BodyActiveFn=bool(__fastcall*)(void*);
+using RebuildFn=void(__fastcall*)(void*,std::uint32_t,int);
+using UpdateRegionFn=void(__fastcall*)(void*,int,int,int,int);
+using VbBuildFn=void(__fastcall*)(void*,void*,int,int,const void*);
+using WrapperFreeFn=void(__fastcall*)(void*);
+using UmbraPlaceFn=void(__fastcall*)(void*,const float*);
+// --- the shells (blastsound.cpp): the bullet system's list, the explosive classes' vtables ------------------------------
+constexpr unsigned kBulletSystem=0x20B32F0;
+constexpr std::size_t kSystemSentinel=8,kNodeCore=0x10,kBulletCore=0x140,kCorePos=0xB80,kCoreVel=0xB90,kCoreAcc=0xBA0;
+constexpr unsigned kSolidExp=0x17A4498,kGrenade=0x17A17E0,kGrenadeMapSafe=0x17A16E8,kRocket=0x17A38E8,kRocketLowLight=0x17A39A8,
+                   kBomb=0x17A47D0;
+constexpr int kMostWalked=4096,kMostShells=24;
+// --- the scene's objects (streamworld_shift.cpp): the update list, the vehicle cast ------------------------------------
+constexpr unsigned kCast=0x12DA7AA,kSceneObjectType=0x2006450,kVehicleType=0x2006480;
+using CastFn=void*(*)(void*,std::int32_t,void*,void*,std::int32_t);
+constexpr std::size_t kUpdateList=0x448,kUpdateCount=0x458,kHumanVehicle=kHumanVehicleCtrl-sizeof(void*);
+constexpr std::uint64_t kMostObjects=1u<<16;
+
+// --- the runtime's own -----------------------------------------------------------------------------------------------
+constexpr double kWindowMargin=100.0;     // m a live block keeps from the Havok world's side
+constexpr double kAreaRoom=100.0;         // m the move area reaches past the lowest / highest ground
+constexpr double kPlayerRadius=1536.0;    // m: the 5 x 5 ring's reach round the player (§2)
+constexpr double kLookAheadS=3.0;         // s the player / vehicle's motion is looked ahead
+constexpr double kShellRadius=48.0,kShellTime=30.0;
+constexpr int kMaxOpsPerFrame=2,kPublishPerFrame=1;
+constexpr ULONGLONG kRetireFrames=3;
+constexpr ULONGLONG kLayWaitMs=30000;     // the pool's blocks must all be attached by then
+constexpr int kMostLogs=48;
+
+struct Leaf {
+    unsigned char* chunk=nullptr;
+    float box0[8]={},world0[16]={},obb0[16]={};   // as the game made them (parked)
+    unsigned char* pub=nullptr;                   // our G drawn through L+0xF8, null: its own
+};
+struct Block {
+    unsigned char* fmex=nullptr;
+    bool resolved=false;
+    unsigned char* body=nullptr;    // the game's Body
+    std::uint32_t bodyId=0;
+    unsigned char* shape=nullptr;   // the height field shape (updateRegion's this)
+    std::uint16_t* storage=nullptr;
+    std::vector<Leaf> leaves;       // kLeaves once resolved (on the heap: 30 blocks of 64 leaves are no static table)
+    bool live=false;                // shows `at` (else parked)
+    sw::BlockKey at,target;         // where it is / where it is to be
+    std::uint32_t gen=0,pubGen=0;   // build asked / published
+    std::unique_ptr<sw::BlockBuild> ready;
+    std::uint32_t readyGen=0;
+    unsigned assigned=0;            // times moved to a new key (the probe's recycling count)
+    unsigned publishes=0;           // Publish calls that took (Lay's first block counts one): 0 = its first is to come
+    double pubAt=0;                 // NowMs() of the last one (the drop checks pick the newest)
+};
+struct Retired { unsigned char* image; ULONGLONG at; };
+
+enum class Phase : std::uint8_t { kOff,kWaiting,kLive,kRefused };
+
+// Under `lock`: what the hooks see (any thread) and everything the tick does.
+SRWLOCK lock=SRWLOCK_INIT;
+std::shared_ptr<const sw::StreamFile> stream;   // this map's STREAM, null: not streamed
+std::wstring mapName;
+unsigned char* poolFmex[sw::kPoolSlots]={};
+std::vector<Retired> retired;
+Block blocks[sw::kPoolSlots];
+Phase phase=Phase::kOff;
+std::atomic<int> livePhase{0};   // 0 off, 1 waiting, 2 live (StreamWorldPlayArea / TakesBlasts read it lock-free)
+char refusedWhy[512]="";         // the last refusal's reason (the probe's stop line says it)
+
+// Refuses the streamed ground for this mission (under `lock`): one STREAMWORLD refused line, the reason kept.
+void Refuse(const char* format,...) noexcept {
+    va_list a;
+    va_start(a,format);
+    std::vsnprintf(refusedWhy,sizeof refusedWhy,format,a);
+    va_end(a);
+    Log("STREAMWORLD refused: %s",refusedWhy);
+    phase=Phase::kRefused;livePhase=0;
+}
+std::atomic<void*> device{nullptr};
+bool installed=false;
+int logs=0;
+
+// Game thread only.
+sw::Origin origin;
+std::shared_ptr<const sw::Edits> edits=std::make_shared<sw::Edits>();
+std::uint32_t nextSeq=0;
+std::vector<sw::Focus> extraFoci;
+std::vector<int> activeSlots;          // the slots the planner may use (the probe caps it)
+std::vector<sw::Slot> planSlots(sw::kPoolSlots);
+ULONGLONG waitingSince=0;
+double layAt=0.0;                      // NowMs the player's block was laid
+bool filled=false;                     // the first ring all live (logged once)
+std::map<sw::BlockKey,double> entered; // a focus's block not live yet: NowMs it was first wanted under a focus
+bool flushed=false;                    // this frame's object updates flushed before the first Havok write
+double lastFrameMs=0.0,windowMaxMs=0.0;
+int windowPublishes=0;
+bool onlineSaid=false;
+struct Motion { bool have=false; double x=0,z=0; ULONGLONG ms=0; double vx=0,vz=0; };
+Motion playerMotion,vehicleMotion;
+double playerRadius=kPlayerRadius;
+// The minute's summary (outside the probe).
+ULONGLONG summaryAt=0;
+unsigned movedCount=0,rebuiltCount=0;
+double worstMs=0.0;
+
+// --- the worker --------------------------------------------------------------------------------------------------------
+struct Job { int slot; std::uint32_t gen; sw::BlockKey key; double originY; std::shared_ptr<const sw::Edits> edits; };
+struct Done { int slot; std::uint32_t gen; std::unique_ptr<sw::BlockBuild> build; };
+SRWLOCK jobLock=SRWLOCK_INIT;
+CONDITION_VARIABLE jobWake=CONDITION_VARIABLE_INIT;
+std::deque<Job> jobs;
+std::vector<Done> done;
+
+DWORD WINAPI Worker(void*) {
+    for(;;) {
+        AcquireSRWLockExclusive(&jobLock);
+        while(jobs.empty())SleepConditionVariableSRW(&jobWake,&jobLock,INFINITE,0);
+        Job j=std::move(jobs.front());
+        jobs.pop_front();
+        ReleaseSRWLockExclusive(&jobLock);
+        auto b=std::make_unique<sw::BlockBuild>();
+        try { sw::BuildBlock(*j.edits,j.key,j.originY,*b); } catch(...) { b.reset(); }
+        AcquireSRWLockExclusive(&jobLock);
+        done.push_back(Done{j.slot,j.gen,std::move(b)});
+        ReleaseSRWLockExclusive(&jobLock);
+    }
+}
+// `urgent`: a block under a focus now (none live there): built before the queue (the ring's look-ahead can wait).
+void Enqueue(int slot,const sw::BlockKey& key,bool urgent=false) {
+    Block& b=blocks[slot];
+    ++b.gen;
+    AcquireSRWLockExclusive(&jobLock);
+    // an older build of the slot still queued is of no use
+    jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
+    if(urgent)jobs.push_front(Job{slot,b.gen,key,origin.y,edits});
+    else jobs.push_back(Job{slot,b.gen,key,origin.y,edits});
+    ReleaseSRWLockExclusive(&jobLock);
+    WakeConditionVariable(&jobWake);
+}
+void DropJobs() {
+    AcquireSRWLockExclusive(&jobLock);
+    jobs.clear();
+    done.clear();
+    ReleaseSRWLockExclusive(&jobLock);
+}
+
+// --- the game's objects ------------------------------------------------------------------------------------------------
+double NowMs() noexcept {
+    static LARGE_INTEGER f{};
+    if(!f.QuadPart)QueryPerformanceFrequency(&f);
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<double>(c.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
+}
+unsigned char* Holder() noexcept {
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!g || !Readable(g+kHolder,8))return nullptr;
+    unsigned char* const h=At<unsigned char*>(g,kHolder);
+    if(!h || !Readable(h,kHolderSpan))return nullptr;
+    return At<const void*>(h,kWriteIface)==image+kWriteVtbl && At<const void*>(h,kWorldIface)==image+kWorldVtbl ? h : nullptr;
+}
+const unsigned char* HkBody(const unsigned char* h,std::uint32_t id) noexcept {
+    const std::uint32_t i=id&0xFFFFFFu;
+    const auto bodies=At<const unsigned char*>(h,kBodies);
+    const std::uint32_t n=At<std::uint32_t>(h,kBodyCount);
+    if(!bodies || i>=n || n>kMostBodies)return nullptr;
+    const unsigned char* const b=bodies+std::size_t{i}*kBodySize;
+    if(!Readable(b,kBodySize) || !(At<std::uint32_t>(b,kBodyFlags)&3u) || (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)!=i)return nullptr;
+    return b;
+}
+// The Fmex's body infos (see kFirstInfo): the inline one when it holds a body info (its first qword set), then the list's.
+struct FmexBodies {
+    std::size_t infos=0;                  // body infos found (the inline one, the list's)
+    std::vector<unsigned char*> bodies;   // their bodies made (info +0x80, set and readable)
+};
+FmexBodies BodiesOf(unsigned char* fmex) noexcept {
+    FmexBodies out;
+    unsigned char* const hb=fmex+kHavokBody;
+    if(!Readable(hb,kBodyList+16))return out;
+    const auto take=[&](unsigned char* info) {
+        ++out.infos;
+        unsigned char* const body=At<unsigned char*>(info,kEntryBody);
+        if(body && Readable(body,kGameBodyOwner+8))out.bodies.push_back(body);
+    };
+    if(At<const void*>(hb,kFirstInfo))take(hb+kFirstInfo);
+    unsigned char* const head=At<unsigned char*>(hb,kBodyList);
+    const std::size_t n=At<std::size_t>(hb,kBodyList+8);
+    if(!head || n>4096 || !Readable(head,16))return out;
+    unsigned char* node=At<unsigned char*>(head,0);
+    for(std::size_t k=0;node && node!=head && k<n;++k) {
+        if(!Readable(node,kListNodeEntry+kEntryBody+16))break;
+        take(node+kListNodeEntry);
+        node=At<unsigned char*>(node,0);
+    }
+    return out;
+}
+// The body's Havok id when it is in world 0 now (SetPosition writes through its own holder).
+bool BodyLive(unsigned char* body,const unsigned char* h,std::uint32_t* id) noexcept {
+    const auto owner=At<unsigned char*>(body,kGameBodyOwner);
+    if(!owner || !Readable(owner+kOwnerHolder,8) || At<const unsigned char*>(owner,kOwnerHolder)!=h)return false;
+    if(!reinterpret_cast<BodyActiveFn>(image+kBodyActive)(body))return false;
+    *id=At<std::uint32_t>(body,kGameBodyId);
+    return HkBody(h,*id)!=nullptr;
+}
+// One Havok body for a refusal line: its id, place, shape (vtable RVA) and broadphase box (hkAabb16 at +0x40, grid units).
+void LogHkBody(const char* what,int slot,const unsigned char* hk,const float* park) noexcept {
+    const float* p=reinterpret_cast<const float*>(hk+kBodyPos);
+    const auto shape=At<const unsigned char*>(hk,kBodyShape);
+    const auto vt=shape && Readable(shape,8) ? At<const unsigned char*>(shape,0) : nullptr;
+    const auto* q=reinterpret_cast<const std::uint16_t*>(hk+0x40);
+    const double d=std::sqrt(static_cast<double>((p[0]-park[0])*(p[0]-park[0])+(p[1]-park[1])*(p[1]-park[1])+(p[2]-park[2])*(p[2]-park[2])));
+    Log("STREAMWORLD refused block %d %s: Havok body %u at (%.2f, %.2f, %.2f) %.1f m from its parking place, shape %p vtable "
+        "0x%llX, box16 (%u %u %u)..(%u %u %u)",slot,what,At<std::uint32_t>(hk,kBodyId)&0xFFFFFFu,static_cast<double>(p[0]),
+        static_cast<double>(p[1]),static_cast<double>(p[2]),d,static_cast<const void*>(shape),
+        vt ? static_cast<unsigned long long>(vt-image) : 0ull,q[0],q[1],q[2],q[4],q[5],q[6]);
+}
+// What a refused block holds and what world 0 has near its parking place: the Fmex's infos and bodies, then the 3 nearest.
+void ExplainRefusal(int slot,unsigned char* fmex,const float* park) noexcept {
+    unsigned char* const h=Holder();
+    const FmexBodies f=fmex ? BodiesOf(fmex) : FmexBodies{};
+    const float* m=fmex && Readable(fmex+kFmexMatrix,64) ? reinterpret_cast<const float*>(fmex+kFmexMatrix) : nullptr;
+    Log("STREAMWORLD refused block %d: Fmex %p at (%.2f, %.2f, %.2f), %zu body infos, %zu bodies made",slot,static_cast<void*>(fmex),
+        m ? static_cast<double>(m[12]) : 0.0,m ? static_cast<double>(m[13]) : 0.0,m ? static_cast<double>(m[14]) : 0.0,f.infos,f.bodies.size());
+    if(!h)return;
+    for(unsigned char* body:f.bodies) {
+        std::uint32_t id=0;
+        if(BodyLive(body,h,&id))LogHkBody("its body",slot,HkBody(h,id),park);
+        else Log("STREAMWORLD refused block %d its body: game body %p, not in world 0",slot,static_cast<void*>(body));
+    }
+    const auto all=At<const unsigned char*>(h,kBodies);
+    const std::uint32_t n=At<std::uint32_t>(h,kBodyCount);
+    if(!all || n>kMostBodies)return;
+    std::pair<double,const unsigned char*> nearest[3]={{1e30,nullptr},{1e30,nullptr},{1e30,nullptr}};
+    for(std::uint32_t i=0;i<n;++i) {
+        const unsigned char* const b=HkBody(h,i);
+        if(!b)continue;
+        const float* p=reinterpret_cast<const float*>(b+kBodyPos);
+        const double d=static_cast<double>((p[0]-park[0])*(p[0]-park[0])+(p[1]-park[1])*(p[1]-park[1])+(p[2]-park[2])*(p[2]-park[2]));
+        if(!(d<nearest[2].first))continue;
+        nearest[2]={d,b};
+        std::sort(std::begin(nearest),std::end(nearest),[](const auto& a,const auto& c){ return a.first<c.first; });
+    }
+    for(const auto& e:nearest)if(e.second)LogHkBody("near",slot,e.second,park);
+}
+void Flush() noexcept {
+    if(flushed)return;
+    FlushObjectUpdates();   // the workers' queued bone -> proxy writes in before the plugin writes Havok
+    flushed=true;
+}
+void MoveBody(unsigned char* body,unsigned char* h,std::uint32_t id,const float* to) noexcept {
+    Flush();
+    alignas(16) const float p[4]={to[0],to[1],to[2],0.0f};
+    reinterpret_cast<SetPositionFn>(image+kSetPosition)(body,p);
+    reinterpret_cast<RebuildFn>(image+kRebuildBody)(h+kWriteIface,id,0);
+}
+// The chunks of a Preload_Fmex (FieldRender +8 an array of {chunk, control} 16 bytes, count +0x18).
+std::vector<unsigned char*> ChunksOf(unsigned char* fmex) noexcept {
+    std::vector<unsigned char*> out;
+    unsigned char* const fr=fmex+kFieldRender;
+    if(!Readable(fr,0x20))return out;
+    unsigned char* const arr=At<unsigned char*>(fr,8);
+    const std::size_t n=At<std::size_t>(fr,0x18);
+    if(!arr || !n || n>0x100000 || !Readable(arr,n*16))return out;
+    for(std::size_t i=0;i<n;++i) {
+        unsigned char* const c=At<unsigned char*>(arr,i*16);
+        if(!c || !Readable(c,kChunkSize,true))continue;
+        const int type=At<int>(c,0);
+        if(type==1 || type==2)out.push_back(c);
+    }
+    return out;
+}
+const float* ObbW() noexcept { return reinterpret_cast<const float*>(image+kObbW); }
+void PlaceUmbra(unsigned char* chunk) noexcept {
+    unsigned char* const obj=chunk+kChunkRender;
+    if(At<const void*>(obj,kRenderLive))   // 0x11B2870: umbra has it (else its queued registration reads L+0xB0)
+        reinterpret_cast<UmbraPlaceFn>(image+kUmbraPlace)(obj,reinterpret_cast<const float*>(chunk+kChunkObb));
+}
+void ReleaseWrapper(unsigned char* w) noexcept {   // terrain_destruct.cpp's
+    reinterpret_cast<WrapperFreeFn>(image+kWrapperFree)(w);
+    auto* cb=*reinterpret_cast<unsigned char**>(w+0x10);
+    if(!cb)return;
+    *reinterpret_cast<unsigned char**>(w+0x10)=nullptr;
+    *reinterpret_cast<unsigned char**>(w+0x08)=nullptr;
+    void** vt=*reinterpret_cast<void***>(cb);
+    if(InterlockedDecrement(reinterpret_cast<volatile LONG*>(cb+8))==0) {
+        reinterpret_cast<void(__fastcall*)(void*)>(vt[0])(cb);
+        if(InterlockedDecrement(reinterpret_cast<volatile LONG*>(cb+0xC))==0)reinterpret_cast<void(__fastcall*)(void*)>(vt[1])(cb);
+    }
+}
+void FreeImage(unsigned char* g) noexcept {
+    if(!g)return;
+    ReleaseWrapper(g+kChunkVb);
+    _aligned_free(g);
+}
+// L drawn from itself again; our G retired.
+void Unpublish(Leaf& l) noexcept {
+    if(!l.pub)return;
+    InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.chunk);
+    retired.push_back(Retired{l.pub,GameFrame()});
+    l.pub=nullptr;
+}
+// A copy of the chunk drawing `verts` (its index buffers the chunk's own: G's mesh vector still points at L's meshes).
+unsigned char* BuildImage(unsigned char* chunk,const terraindig::Vertex* verts) noexcept {
+    void* const dev=device.load(std::memory_order_acquire);
+    if(!dev)return nullptr;
+    auto* g=static_cast<unsigned char*>(_aligned_malloc(kChunkSize,16));
+    if(!g)return nullptr;
+    std::memcpy(g,chunk,kChunkSize);
+    *reinterpret_cast<unsigned char**>(g+kChunkSelf)=g;
+    std::memset(g+kChunkVb+8,0,0x20);   // our own wrapper (its vtable kept, the rest empty as 0x115F850 leaves it)
+    reinterpret_cast<VbBuildFn>(image+kVbBuild)(g+kChunkVb,dev,sw::kLeafVerts,static_cast<int>(sizeof(terraindig::Vertex)),verts);
+    if(!*reinterpret_cast<void**>(g+kChunkVb+0x20)){_aligned_free(g);return nullptr;}
+    return g;
+}
+
+// --- resolving the pool and the map's own ground ----------------------------------------------------------------------
+bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
+    Block& b=blocks[slot];
+    const auto fail=[&](const char* w){ *why=w;return false; };
+    if(b.resolved)return true;
+    unsigned char* const h=Holder();
+    if(!h)return fail("world 0 is not a live hknpWorld");
+    const FmexBodies found0=BodiesOf(b.fmex);
+    const std::vector<unsigned char*>& bodies=found0.bodies;
+    if(found0.infos!=1 || bodies.size()!=1) {
+        static char text[96];
+        std::snprintf(text,sizeof text,"not exactly one body (%zu body infos, %zu bodies made)",found0.infos,bodies.size());
+        return fail(text);
+    }
+    std::uint32_t id=0;
+    if(!BodyLive(bodies[0],h,&id))return fail("its body is not in world 0");
+    const unsigned char* const hk=HkBody(h,id);
+    const float* pos=reinterpret_cast<const float*>(hk+kBodyPos);
+    for(int k=0;k<3;++k)if(!(std::fabs(pos[k]-s.park[k])<0.05f))return fail("its body is not at its parking place");
+    // The height field: the body's only leaf shape, at the body's own place, 257 x 257 on 4 m, the runtime's quantisation.
+    terraindig::hk::Pose pose;
+    std::memcpy(pose.t,pos,12);
+    int found=0;
+    unsigned char* shape=nullptr;
+    std::uint16_t* storage=nullptr;
+    const auto readable=[](const void* q,std::size_t n){ return Readable(q,n); };
+    terraindig::hk::FindLeaves(At<const unsigned char*>(hk,kBodyShape),pose,readable,[&](const unsigned char* leaf,const terraindig::hk::Pose& at) {
+        auto* sh=const_cast<unsigned char*>(leaf);
+        if(!Readable(sh,0xC0))return;
+        auto* geom=At<unsigned char*>(sh,kShapeGeom);
+        if(!geom || !Readable(geom,0x50) || At<const unsigned char*>(geom,0)!=image+kFieldGeomVtbl)return;
+        const float* sc=reinterpret_cast<const float*>(sh+kShapeIntToFloat);
+        auto* st=At<std::uint16_t*>(geom,kGeomStorage);
+        if(At<std::int32_t>(geom,kGeomResX)!=sw::kSamples || At<std::int32_t>(geom,kGeomResZ)!=sw::kSamples ||
+           At<std::int32_t>(sh,kShapeIntSizeX)+1!=sw::kSamples || At<std::int32_t>(geom,kGeomStorageSize)!=sw::kSamples*sw::kSamples ||
+           sc[0]!=static_cast<float>(sw::kCell) || sc[2]!=static_cast<float>(sw::kCell) || std::fabs(sc[1]-1.0f)>1e-4f ||
+           std::fabs(At<float>(geom,kGeomScale)-sw::kHeightScale)>1e-6f*sw::kHeightScale || std::fabs(At<float>(geom,kGeomOffset)-sw::kHeightOffset)>1e-3f || at.scaled ||
+           std::fabs(at.t[0]-pos[0])>0.05f || std::fabs(at.t[1]-pos[1])>0.05f || std::fabs(at.t[2]-pos[2])>0.05f ||
+           !st || !Readable(st,static_cast<std::size_t>(sw::kSamples)*sw::kSamples*2,true))return;
+        ++found;shape=sh;storage=st;
+    });
+    if(found!=1)return fail("its body has no single 257 x 257 height field of the runtime's quantisation at its place");
+    // The leaves: 64 chunks of 128 m, by their model boxes; each drawn from itself, upright at the parking place, its
+    // umbra box the CopyChunk formula's (else this does not read the chunk right).
+    std::vector<Leaf> leaves(sw::kLeaves);
+    int seen=0;
+    for(unsigned char* c:ChunksOf(b.fmex)) {
+        const float* box=reinterpret_cast<const float*>(c+kChunkBox);
+        const int k=sw::LeafOf(box[0],box[2],box[4],box[6]);
+        if(k<0)continue;
+        if(leaves[k].chunk)return fail("two chunks on one leaf");
+        if(At<const unsigned char*>(c,kChunkSelf)!=c)return fail("a leaf drawn from another's geometry (TerrainShare?)");
+        Leaf& l=leaves[k];
+        l.chunk=c;
+        std::memcpy(l.box0,c+kChunkBox,sizeof l.box0);std::memcpy(l.world0,c+kChunkWorld,sizeof l.world0);
+        std::memcpy(l.obb0,c+kChunkObb,sizeof l.obb0);
+        const float* w=l.world0;
+        const bool upright=std::fabs(w[0]-1.0f)<1e-4f && std::fabs(w[5]-1.0f)<1e-4f && std::fabs(w[10]-1.0f)<1e-4f &&
+                           std::fabs(w[1])+std::fabs(w[2])+std::fabs(w[4])+std::fabs(w[6])+std::fabs(w[8])+std::fabs(w[9])<1e-4f;
+        if(!upright || std::fabs(w[12]-s.park[0])>0.05f || std::fabs(w[13]-s.park[1])>0.05f || std::fabs(w[14]-s.park[2])>0.05f)
+            return fail("a leaf is not upright at the parking place");
+        float obb[16];
+        if(!sw::ObbOf(l.box0,l.box0+4,l.world0,ObbW(),obb))return fail("a leaf's umbra box is not finite");
+        for(int i=0;i<16;++i)
+            if(!(std::fabs(obb[i]-l.obb0[i])<=1e-3f*(1.0f+std::fabs(l.obb0[i]))))return fail("a leaf's umbra box is not CopyChunk's formula");
+        ++seen;
+    }
+    if(seen!=sw::kLeaves)return fail("not 64 leaves of 128 m");
+    b.body=bodies[0];b.bodyId=id;b.shape=shape;b.storage=storage;
+    b.leaves=std::move(leaves);
+    b.resolved=true;
+    return true;
+}
+
+// --- a block's publication ---------------------------------------------------------------------------------------------
+sw::Window CurrentWindow() noexcept {
+    sw::Window w;
+    w.origin=origin;w.half=static_cast<double>(HavokHalf());w.margin=kWindowMargin;
+    return w;
+}
+// The block at `key` with `build`'s ground: the field written and moved, each leaf moved and drawn from its new vertices.
+bool Publish(int slot,const sw::BlockBuild& build) noexcept {
+    Block& b=blocks[slot];
+    unsigned char* const h=Holder();
+    std::uint32_t id=0;
+    if(!b.resolved || !h || !BodyLive(b.body,h,&id) || id!=b.bodyId)return false;
+    if(!sw::InWindow(CurrentWindow(),build.key)) {
+        if(logs++<kMostLogs)Log("STREAMWORLD refused: block (%d,%d) is outside the physics window",build.key.x,build.key.z);
+        return false;
+    }
+    const float x=static_cast<float>(sw::BlockOriginX(build.key)-origin.x),z=static_cast<float>(sw::BlockOriginZ(build.key)-origin.z);
+    const float y=static_cast<float>(sw::kBodyY);
+    // Every leaf's box first: a wild one (NaN, past 1e6) refuses the whole block before anything is written.
+    float boxes[sw::kLeaves][8],worlds[sw::kLeaves][16],obbs[sw::kLeaves][16];
+    for(int k=0;k<sw::kLeaves;++k) {
+        const Leaf& l=b.leaves[k];
+        std::memcpy(boxes[k],l.box0,sizeof boxes[k]);
+        const float lo=build.lo[k],hi=build.hi[k];
+        boxes[k][1]=0.5f*(lo+hi);boxes[k][5]=(std::max)(0.5f*(hi-lo),0.05f);
+        std::memcpy(worlds[k],l.world0,sizeof worlds[k]);
+        worlds[k][12]=x;worlds[k][13]=y;worlds[k][14]=z;
+        if(!sw::ObbOf(boxes[k],boxes[k]+4,worlds[k],ObbW(),obbs[k])) {
+            if(logs++<kMostLogs)Log("STREAMWORLD refused: block (%d,%d) leaf %d's umbra box is not finite or past 1e6",build.key.x,build.key.z,k);
+            return false;
+        }
+    }
+    unsigned char* images[sw::kLeaves]={};
+    for(int k=0;k<sw::kLeaves;++k) {
+        images[k]=BuildImage(b.leaves[k].chunk,build.verts.data()+static_cast<std::size_t>(k)*sw::kLeafVerts);
+        if(!images[k]) {
+            for(int j=0;j<k;++j)FreeImage(images[j]);
+            if(logs++<kMostLogs)Log("STREAMWORLD block (%d,%d): a vertex buffer could not be made (device %p)",build.key.x,build.key.z,device.load());
+            return false;
+        }
+    }
+    // Collision: the samples, the field's tree over them, then the body to its place.
+    Flush();
+    std::memcpy(b.storage,build.q.data(),build.q.size()*sizeof(std::uint16_t));
+    reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(b.shape,0,0,sw::kCells,sw::kCells);
+    const float to[3]={x,y,z};
+    MoveBody(b.body,h,id,to);
+    // Render: each leaf's matrix, boxes, umbra, then its geometry.
+    for(int k=0;k<sw::kLeaves;++k) {
+        Leaf& l=b.leaves[k];
+        std::memcpy(l.chunk+kChunkBox,boxes[k],sizeof boxes[k]);
+        std::memcpy(l.chunk+kChunkWorld,worlds[k],sizeof worlds[k]);
+        std::memcpy(l.chunk+kChunkObb,obbs[k],sizeof obbs[k]);
+        PlaceUmbra(l.chunk);
+        unsigned char* const old=l.pub;
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),images[k]);
+        l.pub=images[k];
+        if(old)retired.push_back(Retired{old,GameFrame()});
+    }
+    if(!b.live || b.at!=build.key)++movedCount;else ++rebuiltCount;
+    b.live=true;b.at=build.key;
+    return true;
+}
+// The block back on its parking place, flat, drawn from its own geometry.
+void Park(int slot) noexcept {
+    Block& b=blocks[slot];
+    if(!b.resolved)return;
+    const auto s=stream;
+    if(!s)return;
+    unsigned char* const h=Holder();
+    std::uint32_t id=0;
+    if(h && BodyLive(b.body,h,&id) && id==b.bodyId) {
+        Flush();
+        std::fill(b.storage,b.storage+static_cast<std::size_t>(sw::kSamples)*sw::kSamples,s->flatQ);
+        reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(b.shape,0,0,sw::kCells,sw::kCells);
+        MoveBody(b.body,h,id,s->slots[static_cast<std::size_t>(slot)].park);
+    }
+    for(Leaf& l:b.leaves) {
+        std::memcpy(l.chunk+kChunkBox,l.box0,sizeof l.box0);
+        std::memcpy(l.chunk+kChunkWorld,l.world0,sizeof l.world0);
+        std::memcpy(l.chunk+kChunkObb,l.obb0,sizeof l.obb0);
+        PlaceUmbra(l.chunk);
+        Unpublish(l);
+    }
+    b.live=false;
+}
+void FreeRetired(bool all) noexcept {
+    const ULONGLONG now=GameFrame();
+    retired.erase(std::remove_if(retired.begin(),retired.end(),[&](const Retired& r) {
+        if(!all && r.at+kRetireFrames>now)return false;
+        FreeImage(r.image);
+        return true;
+    }),retired.end());
+}
+
+// Everything back as the map made it: blocks parked, the plan and the builds dropped.
+void PutBackAll(const char* why) noexcept {
+    int parked=0;
+    for(int s=0;s<sw::kPoolSlots;++s)
+        if(blocks[s].resolved && (blocks[s].live || blocks[s].leaves[0].pub)){Park(s);++parked;}
+    DropJobs();
+    for(Block& b:blocks){b.ready.reset();b.live=false;}
+    for(sw::Slot& s:planSlots)s=sw::Slot{};
+    if(parked || phase==Phase::kLive)Log("STREAMWORLD %s: %d blocks parked",why,parked);
+}
+
+// --- the edits ---------------------------------------------------------------------------------------------------------
+// One event applied (the future room's path too: the host numbers, every machine applies in its order): the table copied
+// on write (the worker builds from the copy it was handed), and every block it reaches rebuilt.
+bool ApplyEvent(const sw::Event& e) noexcept {
+    if(edits->Has(e.seq) || !sw::ValidEvent(e))return false;
+    auto next=std::make_shared<sw::Edits>(*edits);
+    if(!next->Apply(e))return false;
+    edits=std::move(next);
+    for(int s=0;s<sw::kPoolSlots;++s) {
+        const Block& b=blocks[s];
+        if(!planSlots[static_cast<std::size_t>(s)].used)continue;
+        const sw::BlockKey& k=planSlots[static_cast<std::size_t>(s)].key;
+        const double x0=sw::BlockOriginX(k),z0=sw::BlockOriginZ(k);
+        if(e.x+e.radius<x0-sw::kCell || e.x-e.radius>x0+sw::kBlock+sw::kCell || e.z+e.radius<z0-sw::kCell ||
+           e.z-e.radius>z0+sw::kBlock+sw::kCell)continue;   // the normals read one sample past the edge
+        (void)b;
+        Enqueue(s,k);
+    }
+    return true;
+}
+bool KeyLive(const sw::BlockKey& k) noexcept {
+    for(const Block& b:blocks)if(b.live && b.at==k)return true;
+    return false;
+}
+bool LiveAt(double wx,double wz) noexcept { return KeyLive(sw::BlockOf(wx,wz)); }
+
+// --- foci --------------------------------------------------------------------------------------------------------------
+void Track(Motion& m,double x,double z,ULONGLONG ms) noexcept {
+    if(m.have && ms>m.ms) {
+        const double dt=static_cast<double>(ms-m.ms)*0.001;
+        if(dt<1.0){m.vx=(x-m.x)/dt;m.vz=(z-m.z)/dt;}
+    } else if(!m.have){m.vx=m.vz=0.0;}
+    m.have=true;m.x=x;m.z=z;m.ms=ms;
+}
+void AddMover(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,const float* p,Motion& m,double radius,int priority) {
+    const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+    Track(m,wx,wz,GameMs());
+    foci.push_back(sw::Focus{wx,wz,radius,priority});
+    const double ax=wx+m.vx*kLookAheadS,az=wz+m.vz*kLookAheadS;
+    if(std::fabs(ax-wx)+std::fabs(az-wz)>1.0)foci.push_back(sw::Focus{ax,az,(std::min)(radius,512.0),sw::kLive});
+    pinned.insert(sw::BlockOf(wx,wz));
+}
+unsigned char* PlayerVehicle(const unsigned char* human) noexcept {
+    const auto ctrl=At<const unsigned char*>(human,kHumanVehicleCtrl);
+    if(!ctrl || !Readable(ctrl,0x10) || At<std::int32_t>(ctrl,8)==0)return nullptr;
+    unsigned char* const v=At<unsigned char*>(human,kHumanVehicle);
+    return v && Readable(v,kPosition+12) ? v : nullptr;
+}
+bool ExplosiveClass(std::uintptr_t vt) noexcept {
+    return vt==kSolidExp || vt==kGrenade || vt==kGrenadeMapSafe || vt==kRocket || vt==kRocketLowLight || vt==kBomb;
+}
+// The explosive rounds' landing points (their ballistic path against the final ground): the ground is there when they hit.
+void AddShells(std::vector<sw::Focus>& foci) noexcept {
+    const auto sys=At<const unsigned char*>(image,kBulletSystem);
+    if(!sys || !Readable(sys+kSystemSentinel,8))return;
+    const auto sentinel=At<const unsigned char*>(sys,kSystemSentinel);
+    if(!sentinel || !Readable(sentinel,16))return;
+    int walked=0,predicted=0;
+    for(const unsigned char* n=At<const unsigned char*>(sentinel,0);n && n!=sentinel && walked<kMostWalked && predicted<kMostShells;
+        n=At<const unsigned char*>(n,0),++walked) {
+        if(!Readable(n,kNodeCore+8))break;
+        const unsigned char* const core=At<const unsigned char*>(n,kNodeCore);   // the node holds a pointer to the core
+        if(!core || !Readable(core-kBulletCore,8) || !Readable(core+kCorePos,0x30))continue;
+        if(!ExplosiveClass(At<std::uintptr_t>(core-kBulletCore,0)-reinterpret_cast<std::uintptr_t>(image)))continue;
+        const float* p=reinterpret_cast<const float*>(core+kCorePos);
+        const float* v=reinterpret_cast<const float*>(core+kCoreVel);
+        const float* a=reinterpret_cast<const float*>(core+kCoreAcc);
+        if(!std::isfinite(p[0]+p[1]+p[2]+v[0]+v[1]+v[2]+a[0]+a[1]+a[2]))continue;
+        // m/s and m/s^2: the flight step (0x234AA7 / 0x233DC4) adds acc * const to vel, then vel * the same const to pos
+        // (barrage.cpp writes vel as m/s the same way)
+        const double pw[3]={p[0]+origin.x,p[1]+origin.y,p[2]+origin.z};
+        const double vw[3]={v[0],v[1],v[2]},aw[3]={a[0],a[1],a[2]};
+        const sw::Impact im=sw::PredictImpact(*edits,pw,vw,aw,kShellTime,0.25);
+        ++predicted;
+        if(im.hit)foci.push_back(sw::Focus{im.x,im.z,kShellRadius,sw::kShell});
+    }
+}
+
+// --- the probe (the autopilot's `probe streamworld ...`) ----------------------------------------------------------------
+SRWLOCK requestLock=SRWLOCK_INIT;
+sw::ProbeRequest queued;
+std::atomic<bool> pending{false};
+enum class Run : std::uint8_t { kIdle,kFill,kHold,kDrop,kFly,kPlace,kFind,kSettle };
+// A rigid-body drop check: a tank let go kDropHeight m over a live block's flattest spot (lap 0: before the flight, after the
+// reference drop on the airfield; else at that lap's start), its block pinned meanwhile; judged once it is still (or
+// kDropMostMs after it appeared): its origin over the streamed surface against the ride height the reference measured.
+struct DropCheck {
+    sw::BlockKey key;
+    int lap=0,slot=-1,stage=0;      // stage: 0 place, 1 find, 2 watch
+    double x=0,z=0,movedMs=0;       // movedMs: from its block's last publish to the drop
+    ULONGLONG since=0,lastSample=0;
+    float place[3]{};
+    std::vector<const void*> before;
+    unsigned char* obj=nullptr;
+    bool ref=false;                 // the reference: on the rear airfield's level area (flat, y 12)
+    double cosine=1.0,resid=0.0;    // the ground plane fitted round the point: its slope's cosine, the worst sample off it
+    double rayOff=NAN;              // the collision's ground (MapFixedRay) under the drop point less SurfaceY there
+    struct At { ULONGLONG ms; float p[3]; };
+    std::deque<At> path;            // its position over the last kDropStillMs
+};
+struct Dig { std::uint32_t seq=0; double x=0,z=0,s=0; bool said=false; int pubSlot=-1; std::uint32_t pubGen=0; float before=NAN;
+             double lastS=0; bool gone=false; int visits=0; };
+struct Probe {
+    Run run=Run::kIdle;
+    sw::ProbeRequest req;
+    double s=0;                 // m flown
+    ULONGLONG lastMs=0,lastSample=0,since=0;
+    double fx=0,fz=0;           // the focus, world
+    std::vector<Dig> digs;
+    int digsDone=0;
+    float place[3]{};
+    std::vector<const void*> before;
+    unsigned char* tank=nullptr;
+    bool tankSaid=false;        // its first sample checked against where it was placed
+    int samples=0;
+    // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start; the
+    // settling window (its first reading and when)
+    double memFilled=0,memHeld=0,memLap=0,memWin=0;
+    ULONGLONG lapMs=0,winMs=0;
+    int lap=0;
+    unsigned pubs=0,lapPubs=0;
+    std::deque<DropCheck> drops;    // the front one runs
+    double ride=NAN;                // the tank's origin over flat streamed ground at rest (the reference drop)
+    // tow=1: 0 at the track's start, 1 round it, 2 down to the ground; when that stage began, the last state row
+    int towStage=0;
+    ULONGLONG towAt=0,towStateAt=0;
+    float towPut[3]{};              // local: where the last warp put the soldier
+};
+Probe probe;
+const char kTankRow[]="VEHICLE403_TANK_MISSION";
+constexpr ULONGLONG kFillMs=20000;   // the focus's first ring must be live by then
+// Settled memory before the flight: under kSettleMb committed over a kSettleWinMs window (the game's own loading after the
+// first frame runs ~65 MB/s for a minute: 2026-12-14 fourth run); the flight starts unsettled after kMostSettleMs, said so.
+constexpr double kSettleMb=16.0;
+constexpr ULONGLONG kSettleWinMs=5000,kMostSettleMs=180000;
+constexpr float kMostTankSlide=2.0f; // m the tank may be off where it was placed, sideways, at its first sample
+constexpr int kDropsBefore=3;           // blocks dropped on before the flight (the newest published first)
+constexpr float kDropHeight=3.0f;       // m over the surface it is let go
+// At rest: its path over the last kDropStillMs within kDropStillM (its suspension rings ~1.1 s a cycle and is still by ~5 s:
+// the 2026-12-14 fifth run's tank). Judged then, kDropMostMs at most. Its origin over the ground at rest is the tank's
+// ride height, not a gap: on the stock ground the same row rests at kStockRide (SWSHIFT tank_h, 2026-12-14 17:30). The
+// reference drop on flat streamed ground measures it this run (within kRideSame of the stock's: no seam between the body
+// and the field); the others are dropped where the ground is a plane round the point (PlaneSpot) and must rest at
+// ride / cos(slope) within kDropTol plus the plane's own misfit.
+constexpr double kDropStillM=0.005,kStockRide=0.144,kRideSame=0.03,kDropTol=0.03;
+constexpr ULONGLONG kDropStillMs=500,kDropMostMs=10000,kDropFindMs=30000,kDropLiveMs=20000;
+constexpr double kRefX=200.0,kRefZ=-1280.0;   // world: inside sw::kLevelAreas[0] (the rear airfield, y 12)
+// tow=1: the soldier put on the track point every frame by the stock warp (sidecar.cpp WarpHuman: 0x11B9870 on the
+// controller), its walk controller velocity (+0x6B0, m/s) set along the track so the game's own state agrees. Writing
+// the velocity alone does not tow: the 2026-12-14 fifth run's soldier, commanded up to 600 m/s, moved 212 m/s at most
+// (p50 212.06, p90 212.17 over 1118 samples: the body's speed cap; vehicles' shared Havok preset is capped at 200 m/s
+// the same way, jetprops.cpp), and fell 1.7 km behind. The carried push and the damage shove are zeroed. At the end it
+// comes down at kTowSink m/s by the velocity (kTowLandMs at most). SWTOW state rows once a second: where the game left
+// it since the last warp (`drift`, the game's own motion over that frame) and the velocity it read.
+constexpr std::size_t kHumanVel=0x6B0,kHumanSupport=0x711,kHumanFlags=0x380,kWalkPush=0x1210,kDamageShove=0x11F0;
+constexpr std::uint32_t kRiding=0x80;
+constexpr double kTowSink=30.0;
+constexpr ULONGLONG kTowLandMs=20000,kTowStateMs=1000;
+const char* RunName(Run r) noexcept {
+    switch(r) {
+    case Run::kIdle: return "idle";
+    case Run::kFill: return "fill";
+    case Run::kHold: return "hold";
+    case Run::kDrop: return "drop";
+    case Run::kFly: return "fly";
+    case Run::kPlace: case Run::kFind: case Run::kSettle: return "tank";
+    }
+    return "?";
+}
+
+std::uint32_t RayBody(const float* a,const float* b,float* hit) noexcept {
+    std::uint32_t body=0xFFFFFFFFu;
+    if(MapFixedRayBody(a,b,hit,&body)<0.0f)return 0xFFFFFFFFu;
+    return body&0xFFFFFFu;
+}
+// The fixed ground under world (wx, wz): its world y and whether a pool block holds it (else NaN / the map's own).
+float GroundY(double wx,double wz,bool* pool) noexcept {
+    const float lx=static_cast<float>(wx-origin.x),lz=static_cast<float>(wz-origin.z);
+    const float a[3]={lx,1200.0f,lz},b[3]={lx,-2000.0f,lz};
+    float hit[3];
+    const std::uint32_t id=RayBody(a,b,hit);
+    if(pool)*pool=false;
+    if(id==0xFFFFFFFFu)return NAN;
+    if(pool)for(const Block& k:blocks)*pool=*pool || (k.resolved && (k.bodyId&0xFFFFFFu)==id);
+    return static_cast<float>(static_cast<double>(hit[1])+origin.y);
+}
+template<class F> void ForEachVehicle(F&& f) noexcept {
+    const auto sys=static_cast<const unsigned char*>(scene::ObjectManager());
+    if(!sys || !Readable(sys+kUpdateList,0x18))return;
+    const auto list=At<unsigned char* const*>(sys,kUpdateList);
+    const auto count=At<std::uint64_t>(sys,kUpdateCount);
+    if(!count || count>kMostObjects || !list || !Readable(list,static_cast<std::size_t>(count)*8))return;
+    for(std::uint64_t i=0;i<count;++i) {
+        unsigned char* const o=list[i];
+        if(!o || !Readable(o,kPosition+12,true) || (At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted))continue;
+        void* cast=nullptr;
+        __try { cast=reinterpret_cast<CastFn>(image+kCast)(o,0,image+kSceneObjectType,image+kVehicleType,0); }
+        __except(EXCEPTION_EXECUTE_HANDLER) { cast=nullptr; }
+        if(cast==o)f(o);
+    }
+}
+void DropsGone() noexcept;
+void ProbeStop(const char* why) noexcept {
+    if(why)Log("SWRUN stop: %s",why);
+    DropsGone();
+    probe.run=Run::kIdle;
+    activeSlots.clear();
+    for(int s=0;s<sw::kPoolSlots;++s)activeSlots.push_back(s);
+    playerRadius=kPlayerRadius;
+}
+void Status() noexcept {
+    AcquireSRWLockShared(&jobLock);
+    const std::size_t queuedJobs=jobs.size();
+    ReleaseSRWLockShared(&jobLock);
+    Log("STREAMWORLD status: phase %d, origin (%.2f, %.2f, %.2f), %zu edits, last frame %.3f ms, %zu jobs queued, %zu retired images",
+        static_cast<int>(phase),origin.x,origin.y,origin.z,edits->Count(),lastFrameMs,queuedJobs,retired.size());
+    for(int s=0;s<sw::kPoolSlots;++s) {
+        const Block& b=blocks[s];
+        Log("STREAMWORLD slot %2d %s at (%d,%d) target (%d,%d) gen %u published %u moved %u",s,!b.resolved ? "unresolved" :
+            b.live ? "live  " : "parked",b.at.x,b.at.z,planSlots[static_cast<std::size_t>(s)].key.x,
+            planSlots[static_cast<std::size_t>(s)].key.z,b.gen,b.pubGen,b.assigned);
+    }
+    if(unsigned char* const human=PlayerHuman()) {
+        const float* p=reinterpret_cast<const float*>(human+kPosition);
+        const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+        bool pool=false;
+        const float ray=GroundY(wx,wz,&pool);
+        const double sample=edits->Sample(wx,wz),surf=sw::SurfaceY(*edits,origin.y,wx,wz);
+        Log("STREAMWORLD under the player (%.2f, %.2f): ray %.4f (%s) sample %.4f surface %.4f: ray-sample %.4f ray-surface %.4f "
+            "(half a step %.4f); the player's feet %.4f",wx,wz,static_cast<double>(ray),pool ? "a pool block" : "not a pool block",sample,surf,
+            static_cast<double>(ray)-sample,static_cast<double>(ray)-surf,sw::kHalfStep,static_cast<double>(p[1])+origin.y);
+    }
+}
+std::uint32_t DigAt(double x,double z,double radius,double depth) noexcept {
+    sw::Event e;
+    e.seq=++nextSeq;e.x=x;e.z=z;e.radius=radius;e.depth=depth;
+    return ApplyEvent(e) ? e.seq : 0u;
+}
+void Begin(const sw::ProbeRequest& r) noexcept {
+    // The tick hands a request over only once the ground has said (live, refused or off), never while it waits.
+    if(phase==Phase::kRefused){Log("SWRUN refused: the streamed ground refused: %s",refusedWhy);return;}
+    if(phase!=Phase::kLive){Log("SWRUN refused: the streamed ground is off on this map (phase %d)",static_cast<int>(phase));return;}
+    if(r.kind==sw::ProbeRequest::kStatus){Status();return;}
+    if(r.kind==sw::ProbeRequest::kDig) {
+        const double before=sw::SurfaceY(*edits,origin.y,r.x,r.z);
+        const std::uint32_t seq=DigAt(r.x,r.z,r.radius,r.depth);
+        Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d surf_before=%.4f surf_after=%.4f",seq,r.x,r.z,r.radius,r.depth,
+            LiveAt(r.x,r.z) ? 1 : 0,before,sw::SurfaceY(*edits,origin.y,r.x,r.z));
+        return;
+    }
+    if(probe.run!=Run::kIdle){Log("SWRUN refused: a run is going");return;}
+    if(InSession()){Log("SWRUN refused: a session is on (the probe runs alone)");return;}
+    // The track inside the move area (Lay grew it to the window; a script may have set it since): else every vehicle on it
+    // is put back on the area's edge, under the ground there.
+    float areaLo[3],areaHi[3];
+    if(!MoveAreaBox(areaLo,areaHi)){Log("SWRUN refused: the move area cannot be read");return;}
+    if(areaLo[0]>origin.x-r.xh || areaHi[0]<origin.x+r.xh || areaLo[2]>origin.z-r.zh || areaHi[2]<origin.z+r.zh) {
+        Log("SWRUN refused: the track (x +-%.0f z +-%.0f) is not inside the move area (x %.0f..%.0f z %.0f..%.0f)",r.xh,r.zh,areaLo[0],
+            areaHi[0],areaLo[2],areaHi[2]);
+        return;
+    }
+    if(r.tow) {
+        unsigned char* const h=PlayerHuman();
+        if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: tow wants the player on foot");return;}
+    }
+    probe=Probe{};
+    probe.req=r;
+    probe.run=Run::kFill;
+    probe.lastMs=probe.since=GameMs();
+    // The capped pool: the slots that hold the player's block first (it must not go), then the rest in order; the others parked.
+    std::set<sw::BlockKey> keep;
+    if(unsigned char* const human=PlayerHuman()) {
+        const float* p=reinterpret_cast<const float*>(human+kPosition);
+        keep.insert(sw::BlockOf(p[0]+origin.x,p[2]+origin.z));
+    }
+    activeSlots.clear();
+    for(int s=0;s<sw::kPoolSlots;++s)if(blocks[s].live && keep.count(blocks[s].at))activeSlots.push_back(s);
+    for(int s=0;s<sw::kPoolSlots && static_cast<int>(activeSlots.size())<r.slots;++s)
+        if(std::find(activeSlots.begin(),activeSlots.end(),s)==activeSlots.end())activeSlots.push_back(s);
+    for(int s=0;s<sw::kPoolSlots;++s)
+        if(std::find(activeSlots.begin(),activeSlots.end(),s)==activeSlots.end()) {
+            Park(s);
+            planSlots[static_cast<std::size_t>(s)]=sw::Slot{};
+            ++blocks[s].gen;   // a build in flight for it is stale
+        }
+    playerRadius=r.tow ? r.r : 0.0;   // towed: the player's own focus and look-ahead are the run's
+    // The digs: on the track, spread round it, each made when the focus is half a lap away (its block most likely not live).
+    const double lap=4.0*(r.xh+r.zh);
+    for(int i=0;i<r.digs;++i) {
+        Dig d;
+        d.s=lap*(0.3+0.5*static_cast<double>(i)/(std::max)(1,r.digs));
+        double lx,lz;
+        sw::TrackAt(r.xh,r.zh,d.s,&lx,&lz);
+        d.x=lx+origin.x;d.z=lz+origin.z;
+        probe.digs.push_back(d);
+    }
+    LogMemory("streamworld racetrack start");
+    Log("SWRUN start dist=%.0f speed=%.0f alt=%.0f xh=%.0f zh=%.0f r=%.0f slots=%d digs=%d hold=%.0f lap=%.0f origin_y=%.4f half_step=%.5f",
+        r.dist,r.speed,r.alt,r.xh,r.zh,r.r,r.slots,r.digs,r.hold,lap,origin.y,sw::kHalfStep);
+    Log("SWRUN mode tow=%d",r.tow);
+}
+int SlotHolding(const sw::BlockKey& k) noexcept {
+    for(int s=0;s<sw::kPoolSlots;++s)if(blocks[s].live && blocks[s].at==k)return s;
+    return -1;
+}
+// The drop checks. QueueDrops: `n` live blocks of the run's slots, the newest published first, not already queued.
+// The ground round (x, z) as a plane: a least-squares fit of SurfaceY on a 5 x 5 grid 4 m apart (the tank's footprint and
+// more), its slope's cosine and the worst sample off it.
+void FitPlane(double x,double z,double* cosine,double* resid) noexcept {
+    double h[5][5],sum=0,sx=0,sz=0;
+    for(int i=0;i<5;++i)for(int j=0;j<5;++j){h[i][j]=sw::SurfaceY(*edits,origin.y,x+(i-2)*4.0,z+(j-2)*4.0);sum+=h[i][j];}
+    for(int i=0;i<5;++i)for(int j=0;j<5;++j){sx+=h[i][j]*(i-2)*4.0;sz+=h[i][j]*(j-2)*4.0;}
+    const double norm=5.0*(4.0+1.0+0.0+1.0+4.0)*16.0;   // sum over the grid of ((i-2) 4)^2
+    const double a=sx/norm,b=sz/norm,c=sum/25.0;
+    double worst=0;
+    for(int i=0;i<5;++i)for(int j=0;j<5;++j)worst=(std::max)(worst,std::fabs(h[i][j]-(c+a*(i-2)*4.0+b*(j-2)*4.0)));
+    *cosine=1.0/std::sqrt(1.0+a*a+b*b);*resid=worst;
+}
+// The point of block k where the ground is most nearly a plane (a 64 m grid, 64 m in from its edges).
+void PlaneSpot(const sw::BlockKey& k,DropCheck& d) noexcept {
+    double best=1e9;
+    for(double u=64.0;u<=sw::kBlock-64.0;u+=64.0)for(double w=64.0;w<=sw::kBlock-64.0;w+=64.0) {
+        double c,r;
+        const double x=sw::BlockOriginX(k)+u,z=sw::BlockOriginZ(k)+w;
+        FitPlane(x,z,&c,&r);
+        if(r<best){best=r;d.x=x;d.z=z;d.cosine=c;d.resid=r;}
+    }
+}
+void QueueRefDrop() noexcept {
+    DropCheck d;
+    d.ref=true;d.key=sw::BlockOf(kRefX,kRefZ);d.x=kRefX;d.z=kRefZ;
+    FitPlane(d.x,d.z,&d.cosine,&d.resid);
+    probe.drops.push_back(std::move(d));
+}
+void QueueDrops(int n,int lap) noexcept {
+    std::vector<int> order;
+    for(int s:activeSlots)if(blocks[s].live)order.push_back(s);
+    std::sort(order.begin(),order.end(),[](int a,int b){ return blocks[a].pubAt>blocks[b].pubAt; });
+    const double now=NowMs();
+    for(int s:order) {
+        if(n<=0)break;
+        const sw::BlockKey k=blocks[s].at;
+        if(std::any_of(probe.drops.begin(),probe.drops.end(),[&](const DropCheck& d){ return d.key==k && !d.ref; }))continue;
+        DropCheck d;
+        d.key=k;d.lap=lap;d.slot=s;d.movedMs=now-blocks[s].pubAt;
+        PlaneSpot(k,d);
+        probe.drops.push_back(std::move(d));
+        --n;
+    }
+}
+void DropOver(DropCheck& d,const char* fail) noexcept {
+    if(fail)Log("SWDROP fail key=(%d,%d) lap=%d: %s",d.key.x,d.key.z,d.lap,fail);
+    bool alive=false;   // still on the update list (the scene may have gone with it)
+    if(d.obj)ForEachVehicle([&](unsigned char* o){ alive=alive || o==d.obj; });
+    if(alive)edf41c::DeleteObject(d.obj);
+    probe.drops.pop_front();
+}
+void DropsGone() noexcept {
+    while(!probe.drops.empty())DropOver(probe.drops.front(),nullptr);
+}
+// The front drop: its block pinned and wanted (radius 0) till it is over; placed, found, watched kDropRestMs, judged in one
+// SWDROP row and the tank deleted.
+void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    if(probe.drops.empty())return;
+    DropCheck& d=probe.drops.front();
+    foci.push_back(sw::Focus{d.x,d.z,0.0,sw::kPlayer});
+    pinned.insert(d.key);
+    const ULONGLONG ms=GameMs();
+    if(!d.since)d.since=ms;
+    if(d.stage==0) {
+        if(!KeyLive(d.key)) {
+            if(ms-d.since>kDropLiveMs)DropOver(d,"its block is not live");
+            return;
+        }
+        int row=-1;
+        for(int i=0;i<debugspawn::kEntryCount;++i)if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
+        if(row<0 || !RangePlaceOn()){DropOver(d,"no tank row or the range's placing is off (ini RangePlace=1)");return;}
+        const float lx=static_cast<float>(d.x-origin.x),lz=static_cast<float>(d.z-origin.z);
+        const float a[3]={lx,1200.0f,lz},b[3]={lx,-2000.0f,lz};
+        float hit[3];
+        if(MapFixedRay(a,b,hit)<0.0f){DropOver(d,"no ground under its centre");return;}
+        d.rayOff=static_cast<double>(hit[1])+origin.y-sw::SurfaceY(*edits,origin.y,d.x,d.z);
+        hit[1]+=kDropHeight;
+        std::memcpy(d.place,hit,12);
+        d.before.clear();
+        ForEachVehicle([&](unsigned char* o){ d.before.push_back(o); });
+        wchar_t note[96]{};
+        const int st=PlaceRow(row,hit,note,96);
+        if(st!=kDebugSpawnDone && st!=kDebugSpawnLoading){DropOver(d,"the tank could not be placed (see DEBUGSPAWN)");return;}
+        d.stage=1;d.since=ms;
+        return;
+    }
+    if(d.stage==1) {
+        unsigned char* best=nullptr;
+        float bestD=15.0f*15.0f;
+        ForEachVehicle([&](unsigned char* o) {
+            for(const void* k:d.before)if(k==o)return;
+            for(const DropCheck& e:probe.drops)if(e.obj==o)return;
+            if(o==probe.tank)return;
+            const float* p=reinterpret_cast<const float*>(o+kPosition);
+            const float dx=p[0]-d.place[0],dz=p[2]-d.place[2],dd=dx*dx+dz*dz;
+            if(dd<bestD){bestD=dd;best=o;}
+        });
+        if(!best){if(ms-d.since>kDropFindMs)DropOver(d,"the tank did not appear within 30 s");return;}
+        d.obj=best;d.stage=2;d.since=ms;d.lastSample=0;
+        return;
+    }
+    bool alive=false;
+    ForEachVehicle([&](unsigned char* o){ alive=alive || o==d.obj; });
+    if(!alive){d.obj=nullptr;DropOver(d,"the tank is gone");return;}
+    const float* p=reinterpret_cast<const float*>(d.obj+kPosition);
+    if(ms-d.lastSample>=50) {
+        d.lastSample=ms;
+        d.path.push_back(DropCheck::At{ms,{p[0],p[1],p[2]}});
+        while(!d.path.empty() && ms-d.path.front().ms>kDropStillMs)d.path.pop_front();
+    }
+    // still: its path over the last kDropStillMs (a full window) within kDropStillM every way
+    double moved=0;
+    for(const DropCheck::At& q:d.path)
+        moved=(std::max)(moved,static_cast<double>(std::sqrt((q.p[0]-p[0])*(q.p[0]-p[0])+(q.p[1]-p[1])*(q.p[1]-p[1])+(q.p[2]-p[2])*(q.p[2]-p[2]))));
+    const bool full=!d.path.empty() && ms-d.path.front().ms>=kDropStillMs-60;
+    const bool still=full && moved<kDropStillM;
+    if(!still && ms-d.since<kDropMostMs)return;
+    const double wx=p[0]+origin.x,wz=p[2]+origin.z,y=p[1]+origin.y,surf=sw::SurfaceY(*edits,origin.y,wx,wz);
+    bool pool=false;
+    GroundY(wx,wz,&pool);
+    const double gap=y-surf;
+    // the collision's ground right under it at rest: gap less rayGap is a seam between the body and the field
+    double rayGap=NAN;
+    {
+        const float a[3]={p[0],p[1]+50.0f,p[2]},b[3]={p[0],p[1]-50.0f,p[2]};
+        float hit[3];
+        if(MapFixedRay(a,b,hit)>=0.0f)rayGap=static_cast<double>(p[1]-hit[1]);
+    }
+    double expect=NAN;
+    bool ok=still && pool && sw::BlockOf(wx,wz)==d.key;
+    if(d.ref) {
+        probe.ride=gap;
+        expect=kStockRide;
+        ok=ok && std::fabs(gap-kStockRide)<kRideSame+d.resid;
+    } else {
+        expect=probe.ride/d.cosine;
+        ok=ok && std::isfinite(expect) && std::fabs(gap-expect)<kDropTol+d.resid;
+    }
+    Log("SWDROP key=(%d,%d) lap=%d ref=%d slot=%d moved_ms=%.0f placed_y=%.4f x=%.2f z=%.2f y=%.4f surf=%.4f gap=%.4f expect=%.4f "
+        "cos=%.5f resid=%.4f ray_off=%.4f ray_gap=%.4f still=%d settle_ms=%llu moved=%.4f pool=%d ok=%d",d.key.x,d.key.z,d.lap,d.ref ? 1 : 0,d.slot,d.movedMs,
+        static_cast<double>(d.place[1])+origin.y,wx,wz,y,surf,gap,expect,d.cosine,d.resid,d.rayOff,rayGap,still ? 1 : 0,
+        static_cast<unsigned long long>(ms-d.since),moved,pool ? 1 : 0,ok ? 1 : 0);
+    DropOver(d,nullptr);
+}
+// Before the flight: the focus still at the track's start until every block it wants is live (LiveTick moves the run on to
+// kHold then: the flight never starts over ground not laid yet), then `hold` s at least with nothing moving and until the
+// memory has settled (under kSettleMb over kSettleWinMs): the laps' memory is then the streaming's, not the game's loading.
+void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    const ULONGLONG ms=GameMs();
+    if(!probe.req.tow) {   // towed: the soldier stands where it is, its own focus (LiveTick) the ring
+        double lx,lz,ax,az;
+        sw::TrackAt(probe.req.xh,probe.req.zh,0.0,&lx,&lz);
+        sw::TrackAt(probe.req.xh,probe.req.zh,probe.req.speed*kLookAheadS,&ax,&az);
+        probe.fx=lx+origin.x;probe.fz=lz+origin.z;
+        foci.push_back(sw::Focus{probe.fx,probe.fz,probe.req.r,sw::kPlayer});
+        foci.push_back(sw::Focus{ax+origin.x,az+origin.z,(std::min)(probe.req.r,512.0),sw::kLive});
+        pinned.insert(sw::BlockOf(probe.fx,probe.fz));
+    }
+    if(probe.run==Run::kFill) {
+        if(ms-probe.since>kFillMs)ProbeStop("the focus's first ring was not live within 20 s");
+        return;
+    }
+    if(probe.run==Run::kDrop) {
+        DropStep(foci,pinned);
+        if(!probe.drops.empty())return;
+        // the flight: its memory counted from here (the drops' tank loaded by now)
+        probe.run=Run::kFly;
+        probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;
+        probe.memLap=CommittedMb();probe.pubs=probe.lapPubs=0;probe.lap=0;
+        probe.towStage=0;probe.towAt=ms;probe.towStateAt=0;
+        if(!probe.req.tow)QueueDrops(1,1);   // towed: once it is at the start (TowStep)
+        return;
+    }
+    const double m=CommittedMb();
+    if(!probe.winMs || std::fabs(m-probe.memWin)>=kSettleMb){probe.memWin=m;probe.winMs=ms;}
+    const bool steady=ms-probe.winMs>=kSettleWinMs,late=ms-probe.since>=kMostSettleMs;
+    if(static_cast<double>(ms-probe.since)<probe.req.hold*1000.0 || (!steady && !late))return;
+    probe.memHeld=m;
+    Log("SWMEM phase=hold secs=%.2f commit=%.1f grew=%.1f pubs=%u settled=%d window_mb=%.1f window_secs=%.1f",
+        static_cast<double>(ms-probe.since)*0.001,probe.memHeld,probe.memHeld-probe.memFilled,probe.pubs,steady ? 1 : 0,m-probe.memWin,
+        static_cast<double>(ms-probe.winMs)*0.001);
+    probe.run=Run::kDrop;
+    QueueRefDrop();   // first: the ride height the others are judged by
+    QueueDrops(kDropsBefore,0);
+}
+// One SWMEM row: the memory committed since the last (a lap, or what was flown of the last one).
+void LapMemory(const char* what,ULONGLONG ms) noexcept {
+    const double m=CommittedMb();
+    Log("SWMEM phase=%s n=%d secs=%.2f s=%.0f commit=%.1f grew=%.1f pubs=%u",what,probe.lap,static_cast<double>(ms-probe.lapMs)*0.001,
+        probe.s,m,m-probe.memLap,probe.pubs-probe.lapPubs);
+    probe.memLap=m;probe.lapMs=ms;probe.lapPubs=probe.pubs;
+}
+// tow=1: the soldier warped onto the track point `s` (stage 1; the start at stage 0, once), or let down (2). False: the run
+// is over (stopped) or still coming down (no sample, no lap).
+bool TowStep(ULONGLONG ms) noexcept {
+    unsigned char* const h=PlayerHuman();
+    if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("tow: the player is gone or aboard something");return false;}
+    float* const vel=reinterpret_cast<float*>(h+kHumanVel);
+    const float* p=reinterpret_cast<const float*>(h+kPosition);
+    const bool ground=h[kHumanSupport]!=0;
+    float* const push=reinterpret_cast<float*>(h+kWalkPush);
+    float* const shove=reinterpret_cast<float*>(h+kDamageShove);
+    push[0]=push[2]=shove[0]=shove[2]=0.0f;
+    if(probe.towStage==2) {
+        vel[0]=vel[2]=0.0f;vel[1]=static_cast<float>(-kTowSink);
+        if((ground && ms-probe.towAt>500) || ms-probe.towAt>kTowLandMs) {
+            Log("SWTOW down %s after %.1f s",ground ? "on the ground" : "(not yet on the ground)",static_cast<double>(ms-probe.towAt)*0.001);
+            playerRadius=0.0;   // the tank's part as before: its own focus
+            probe.run=Run::kPlace;probe.since=ms;
+        }
+        return false;
+    }
+    double tx,tz,nx,nz;
+    sw::TrackAt(probe.req.xh,probe.req.zh,probe.s,&tx,&tz);
+    sw::TrackAt(probe.req.xh,probe.req.zh,probe.s+1.0,&nx,&nz);
+    const double ty=sw::SurfaceY(*edits,origin.y,tx+origin.x,tz+origin.z)+probe.req.alt;
+    if(probe.towStage && ms-probe.towStateAt>=kTowStateMs) {
+        probe.towStateAt=ms;
+        const double drift=std::sqrt(static_cast<double>((p[0]-probe.towPut[0])*(p[0]-probe.towPut[0])+(p[1]-probe.towPut[1])*(p[1]-probe.towPut[1])+
+                                                         (p[2]-probe.towPut[2])*(p[2]-probe.towPut[2])));
+        const double lag=std::sqrt((p[0]-tx)*(p[0]-tx)+(p[2]-tz)*(p[2]-tz));
+        Log("SWTOW state t=%.2f s=%.1f x=%.2f y=%.2f z=%.2f vel=(%.2f,%.2f,%.2f) speed=%.2f drift=%.3f lag=%.2f ground=%d",
+            static_cast<double>(ms-probe.since)*0.001,probe.s,p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,vel[0],vel[1],vel[2],
+            std::sqrt(static_cast<double>(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2])),drift,lag,ground ? 1 : 0);
+    }
+    const float at[3]={static_cast<float>(tx),static_cast<float>(ty-origin.y),static_cast<float>(tz)};
+    if(!WarpHuman(h,at)){ProbeStop("tow: the stock warp is not as read (SIDECAR)");return false;}
+    std::memcpy(probe.towPut,at,12);
+    const double speed=probe.towStage ? probe.req.speed : 0.0;
+    vel[0]=static_cast<float>((nx-tx)*speed);vel[1]=0.0f;vel[2]=static_cast<float>((nz-tz)*speed);
+    probe.fx=tx+origin.x;probe.fz=tz+origin.z;
+    if(probe.towStage==0) {
+        Log("SWTOW at the start after %.1f s",static_cast<double>(ms-probe.towAt)*0.001);
+        probe.towStage=1;
+        probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;probe.towStateAt=0;
+        probe.memLap=CommittedMb();probe.pubs=probe.lapPubs=0;
+        QueueDrops(1,1);
+        return false;
+    }
+    return true;
+}
+void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    const ULONGLONG ms=GameMs();
+    if(probe.req.tow && !TowStep(ms)) {
+        if(probe.run==Run::kFly)DropStep(foci,pinned);
+        return;
+    }
+    const double dt=(std::min)(0.1,static_cast<double>(ms-probe.lastMs)*0.001);
+    probe.lastMs=ms;
+    probe.s+=probe.req.speed*dt;
+    const double lap=4.0*(probe.req.xh+probe.req.zh);
+    if(static_cast<int>(probe.s/lap)>probe.lap && probe.s<probe.req.dist) {
+        ++probe.lap;
+        LapMemory("lap",ms);
+        QueueDrops(1,probe.lap+1);   // one block a lap: the newest published
+    }
+    DropStep(foci,pinned);
+    double lx,lz;
+    sw::TrackAt(probe.req.xh,probe.req.zh,probe.s,&lx,&lz);
+    probe.fx=lx+origin.x;probe.fz=lz+origin.z;
+    if(!probe.req.tow) {   // the virtual focus and its look-ahead; towed, LiveTick's own of the player
+        double ax,az;
+        sw::TrackAt(probe.req.xh,probe.req.zh,probe.s+probe.req.speed*kLookAheadS,&ax,&az);
+        foci.push_back(sw::Focus{probe.fx,probe.fz,probe.req.r,sw::kPlayer});
+        foci.push_back(sw::Focus{ax+origin.x,az+origin.z,(std::min)(probe.req.r,512.0),sw::kLive});
+        pinned.insert(sw::BlockOf(probe.fx,probe.fz));
+    } else {
+        unsigned char* const h=PlayerHuman();
+        const float* p=reinterpret_cast<const float*>(h+kPosition);
+        probe.fx=p[0]+origin.x;probe.fz=p[2]+origin.z;
+    }
+    // The digs, half a lap ahead of the focus.
+    for(Dig& d:probe.digs) {
+        if(!d.seq && std::fmod(probe.s,lap)>=std::fmod(d.s+0.5*lap,lap)-1.0 && std::fmod(probe.s,lap)<std::fmod(d.s+0.5*lap,lap)+50.0) {
+            bool pool=false;
+            d.before=LiveAt(d.x,d.z) ? GroundY(d.x,d.z,&pool) : NAN;
+            const double surfBefore=sw::SurfaceY(*edits,origin.y,d.x,d.z);
+            d.seq=DigAt(d.x,d.z,probe.req.radius,probe.req.depth);
+            const sw::BlockKey k=sw::BlockOf(d.x,d.z);
+            d.pubSlot=SlotHolding(k);
+            d.pubGen=d.pubSlot>=0 ? blocks[d.pubSlot].gen : 0;
+            d.lastS=probe.s;
+            Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d ray_before=%.4f surf_before=%.4f surf_after=%.4f",d.seq,d.x,d.z,
+                probe.req.radius,probe.req.depth,d.pubSlot>=0 ? 1 : 0,static_cast<double>(d.before),surfBefore,sw::SurfaceY(*edits,origin.y,d.x,d.z));
+            if(d.pubSlot<0)d.said=true;
+        }
+        // The dug block published (it was live when dug): the ray after.
+        if(d.seq && !d.said && d.pubSlot>=0 && blocks[d.pubSlot].pubGen>=d.pubGen) {
+            bool pool=false;
+            Log("SWDIGPUB seq=%u ray_after=%.4f surf=%.4f pool=%d",d.seq,static_cast<double>(GroundY(d.x,d.z,&pool)),
+                sw::SurfaceY(*edits,origin.y,d.x,d.z),pool ? 1 : 0);
+            d.said=true;
+        }
+        // Its block recycled since (no block holds it): the next pass finds it laid again from the table.
+        if(d.seq && !LiveAt(d.x,d.z))d.gone=true;
+        // Passing over it again, half a lap or more since the last time.
+        if(d.seq && probe.s-d.lastS>0.5*lap && std::hypot(probe.fx-d.x,probe.fz-d.z)<probe.req.speed*0.2+5.0) {
+            d.lastS=probe.s;
+            ++d.visits;
+            bool pool=false;
+            const float ray=GroundY(d.x,d.z,&pool);
+            Log("SWREVISIT seq=%u visit=%d x=%.2f z=%.2f ray=%.4f surf=%.4f height=%.4f pool=%d recycled=%d",d.seq,d.visits,d.x,d.z,
+                static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,d.x,d.z),sw::Ground(d.x,d.z),pool ? 1 : 0,d.gone ? 1 : 0);
+            d.gone=false;
+        }
+    }
+    // A sample every 100 ms.
+    if(ms-probe.lastSample>=100) {
+        probe.lastSample=ms;
+        bool pool=false;
+        const float ray=GroundY(probe.fx,probe.fz,&pool);
+        const double surf=sw::SurfaceY(*edits,origin.y,probe.fx,probe.fz);
+        int live=0;
+        for(const Block& b:blocks)live+=b.live;
+        double py=NAN,psurf=NAN,lag=NAN,cam=NAN;
+        if(unsigned char* const human=PlayerHuman()) {
+            const float* p=reinterpret_cast<const float*>(human+kPosition);
+            py=p[1]+origin.y;psurf=sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z);
+            // towed: how far behind the track point the soldier is, and the camera's eye from it (it follows a real object)
+            float eye[3],dir[3];
+            if(CameraRay(eye,dir))cam=std::hypot(static_cast<double>(eye[0]-p[0]),static_cast<double>(eye[2]-p[2]));
+            if(probe.req.tow) {
+                double tx,tz;
+                sw::TrackAt(probe.req.xh,probe.req.zh,probe.s,&tx,&tz);
+                lag=std::hypot(tx+origin.x-(p[0]+origin.x),tz+origin.z-(p[2]+origin.z));
+            }
+        }
+        Log("SWPROBE t=%.2f s=%.1f x=%.2f z=%.2f y=%.2f ray=%.4f surf=%.4f height=%.4f sample=%.4f pool=%d live=%d ms=%.3f pubs=%d "
+            "player_y=%.4f player_surf=%.4f commit=%.1f tow_lag=%.1f cam=%.1f",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
+            static_cast<double>(ray),surf,sw::Ground(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
+            windowPublishes,py,psurf,CommittedMb(),lag,cam);
+        windowMaxMs=0.0;windowPublishes=0;
+        ++probe.samples;
+    }
+    if(probe.s>=probe.req.dist) {
+        ++probe.lap;
+        LapMemory("flown",ms);
+        Log("SWRUN flown %.0f m in %.1f s, %d samples",probe.s,static_cast<double>(ms-probe.since)*0.001,probe.samples);
+        if(probe.req.tow){probe.towStage=2;probe.towAt=ms;}   // down first (TowStep), then the tank
+        else{probe.run=Run::kPlace;probe.since=ms;}
+    }
+}
+// The tank parked by the first dig (its block rebuilt by now), 10 s: it must rest on the streamed surface.
+void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    const double tx=(probe.digs.empty() ? probe.fx : probe.digs[0].x)+40.0,tz=probe.digs.empty() ? probe.fz : probe.digs[0].z;
+    foci.push_back(sw::Focus{tx,tz,probe.req.r,sw::kPlayer});
+    pinned.insert(sw::BlockOf(tx,tz));
+    const ULONGLONG ms=GameMs();
+    DropStep(foci,pinned);
+    if(probe.run==Run::kPlace) {
+        if(!probe.drops.empty()){probe.since=ms;return;}   // the last lap's drop first
+        if(!LiveAt(tx,tz)) {
+            if(ms-probe.since>20000)ProbeStop("the tank's block never came live");
+            return;
+        }
+        int row=-1;
+        for(int i=0;i<debugspawn::kEntryCount;++i)if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
+        if(row<0 || !RangePlaceOn()){ProbeStop("no tank row or the range's 摆放 is off (ini RangePlace=1)");return;}
+        const float lx=static_cast<float>(tx-origin.x),lz=static_cast<float>(tz-origin.z);
+        const float a[3]={lx,1200.0f,lz},b[3]={lx,-2000.0f,lz};
+        float hit[3];
+        if(MapFixedRay(a,b,hit)<0.0f){ProbeStop("no ground where the tank goes");return;}
+        std::memcpy(probe.place,hit,12);
+        probe.before.clear();
+        ForEachVehicle([&](unsigned char* o){ probe.before.push_back(o); });
+        wchar_t note[96]{};
+        const int st=PlaceRow(row,hit,note,96);
+        if(st!=kDebugSpawnDone && st!=kDebugSpawnLoading){ProbeStop("the tank could not be placed (see DEBUGSPAWN)");return;}
+        probe.run=Run::kFind;probe.since=ms;
+        return;
+    }
+    if(probe.run==Run::kFind) {
+        unsigned char* best=nullptr;
+        float bestD=15.0f*15.0f;
+        ForEachVehicle([&](unsigned char* o) {
+            for(const void* k:probe.before)if(k==o)return;
+            const float* p=reinterpret_cast<const float*>(o+kPosition);
+            const float dx=p[0]-probe.place[0],dz=p[2]-probe.place[2],d=dx*dx+dz*dz;
+            if(d<bestD){bestD=d;best=o;}
+        });
+        if(!best){if(ms-probe.since>30000)ProbeStop("the tank did not appear within 30 s");return;}
+        probe.tank=best;probe.run=Run::kSettle;probe.since=ms;probe.lastSample=0;
+        Log("SWTANK found %.1f m from where it was placed px=%.2f pz=%.2f py=%.4f psurf=%.4f",std::sqrt(bestD),
+            static_cast<double>(probe.place[0])+origin.x,static_cast<double>(probe.place[2])+origin.z,static_cast<double>(probe.place[1])+origin.y,
+            sw::SurfaceY(*edits,origin.y,static_cast<double>(probe.place[0])+origin.x,static_cast<double>(probe.place[2])+origin.z));
+        return;
+    }
+    bool alive=false;
+    ForEachVehicle([&](unsigned char* o){ alive=alive || o==probe.tank; });
+    if(!alive){ProbeStop("the tank is gone");return;}
+    if(ms-probe.lastSample>=100) {
+        probe.lastSample=ms;
+        const float* p=reinterpret_cast<const float*>(probe.tank+kPosition);
+        const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+        Log("SWTANK t=%.2f x=%.2f z=%.2f y=%.4f surf=%.4f",static_cast<double>(ms-probe.since)*0.001,wx,wz,p[1]+origin.y,
+            sw::SurfaceY(*edits,origin.y,wx,wz));
+        if(!probe.tankSaid) {
+            probe.tankSaid=true;
+            const float slide=std::hypot(p[0]-probe.place[0],p[2]-probe.place[2]);
+            if(slide>kMostTankSlide)Log("SWTANK moved %.1f m sideways from where it was placed before its first sample (the move area's "
+                                        "clamp?)",static_cast<double>(slide));
+        }
+    }
+    if(ms-probe.since>=12000) {
+        LogMemory("streamworld racetrack end");
+        Log("SWRUN done");
+        ProbeStop(nullptr);
+    }
+}
+
+// --- the tick's parts ------------------------------------------------------------------------------------------------------
+bool Lay() noexcept {
+    const auto s=stream;
+    if(!s)return false;
+    unsigned char* const human=PlayerHuman();
+    if(!human){waitingSince=0;return false;}   // loading: the wait counts from the player's first frame
+    if(!waitingSince)waitingSince=GameMs();
+    int attached=0;
+    for(int k=0;k<sw::kPoolSlots;++k)attached+=poolFmex[k]!=nullptr;
+    if(attached<sw::kPoolSlots || !human || !MapRayReady() || !device.load()) {
+        if(GameMs()-waitingSince>kLayWaitMs) {
+            Refuse("%d of the pool's %d blocks placed, player %s, map rays %s, render device %s within %llu s: the "
+                "streamed ground is not installed whole (reinstall with the test range's streamed terrain)",attached,sw::kPoolSlots,
+                human ? "yes" : "no",MapRayReady() ? "yes" : "no",device.load() ? "seen" : "not seen",kLayWaitMs/1000);
+        }
+        return false;
+    }
+    for(int k=0;k<sw::kPoolSlots;++k) {
+        blocks[k].fmex=poolFmex[k];
+        const char* why="";
+        if(!Resolve(k,s->slots[static_cast<std::size_t>(k)],&why)) {
+            const sw::StreamSlot& slot=s->slots[static_cast<std::size_t>(k)];
+            ExplainRefusal(k,blocks[k].fmex,slot.park);
+            Refuse("pool block %d (%s at %.0f %.0f %.0f): %s",k,slot.model,static_cast<double>(slot.park[0]),
+                   static_cast<double>(slot.park[1]),static_cast<double>(slot.park[2]),why);
+            return false;
+        }
+    }
+    sw::Window w=CurrentWindow();
+    double lo[2],hi[2];
+    if(!sw::WindowRect(w,lo,hi)){Refuse("the physics world (half %.0f m) holds no block",w.half);return false;}
+    // The origin: x / z the world's (no shift yet); y so that the ground under the player is where the player stands.
+    const float* p=reinterpret_cast<const float*>(human+kPosition);
+    origin=sw::Origin{0.0,0.0,0.0};
+    origin.y=edits->Sample(p[0],p[2])-static_cast<double>(p[1]);
+    // The player's block, built and laid here and now (the player must not fall); the rest of the ring follows from the
+    // worker a block a frame (LiveTick), the player's first.
+    const sw::BlockKey under=sw::BlockOf(p[0],p[2]);
+    const double t0=NowMs();
+    {
+        sw::BlockBuild b;
+        sw::BuildBlock(*edits,under,origin.y,b);
+        Block& k=blocks[0];
+        ++k.gen;
+        if(!Publish(0,b)) {
+            PutBackAll("refused");
+            Refuse("the player's block (%d,%d) could not be laid",under.x,under.z);
+            return false;
+        }
+        k.pubGen=k.gen;++k.assigned;++k.publishes;k.pubAt=NowMs();
+        planSlots[0]=sw::Slot{true,under};
+    }
+    // The move area over the whole window: the map's own (the test range +-999 m) clamps every vehicle and NPC back
+    // onto its edge (0x5A9E50), so one placed on a live block past it was put back 35 m under the ground beside it and fell
+    // (third racetrack run, SWTANK at x 995 for a placing at 1580). Its height from the lowest ground to the highest.
+    float areaLo[3],areaHi[3];
+    if(!MoveAreaBox(areaLo,areaHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
+    {
+        const float wantLo[3]={static_cast<float>(lo[0]),static_cast<float>(sw::kHeightMin-origin.y-kAreaRoom),static_cast<float>(lo[1])};
+        const float wantHi[3]={static_cast<float>(hi[0]),(std::max)(areaHi[1],static_cast<float>(sw::kHeightMax-origin.y+kAreaRoom)),
+                               static_cast<float>(hi[1])};
+        if(!CoverMoveArea(wantLo,wantHi)) {
+            Refuse("the move area (x %.0f..%.0f z %.0f..%.0f) could not be grown to the window (x %.0f..%.0f z %.0f..%.0f)",areaLo[0],
+                   areaHi[0],areaLo[2],areaHi[2],lo[0],hi[0],lo[1],hi[1]);
+            PutBackAll("refused");
+            return false;
+        }
+    }
+    float nowLo[3],nowHi[3];
+    if(!MoveAreaBox(nowLo,nowHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
+    activeSlots.clear();
+    for(int k=0;k<sw::kPoolSlots;++k)activeSlots.push_back(k);
+    phase=Phase::kLive;livePhase=2;
+    layAt=NowMs();filled=false;
+    Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
+        "z %.0f..%.0f (physics half %.0f); the move area x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f (was x %.0f..%.0f y %.0f..%.0f "
+        "z %.0f..%.0f); the rest of the ring a block a frame",mapName.c_str(),under.x,under.z,layAt-t0,
+        static_cast<double>(p[0]),static_cast<double>(p[2]),origin.y,lo[0],hi[0],lo[1],hi[1],w.half,nowLo[0],nowHi[0],nowLo[1],
+        nowHi[1],nowLo[2],nowHi[2],areaLo[0],areaHi[0],areaLo[1],areaHi[1],areaLo[2],areaHi[2]);
+    LogMemory("streamworld laid");
+    return true;
+}
+
+void LiveTick() noexcept {
+    std::vector<sw::Focus> foci;
+    std::set<sw::BlockKey> pinned;
+    if(unsigned char* const human=PlayerHuman()) {
+        const float* p=reinterpret_cast<const float*>(human+kPosition);
+        if(std::isfinite(p[0]+p[1]+p[2]))AddMover(foci,pinned,p,playerMotion,playerRadius,sw::kPlayer);
+        if(unsigned char* const v=PlayerVehicle(human)) {
+            const float* q=reinterpret_cast<const float*>(v+kPosition);
+            if(std::isfinite(q[0]+q[1]+q[2]))AddMover(foci,pinned,q,vehicleMotion,(std::max)(playerRadius,512.0),sw::kPlayer);
+        } else vehicleMotion=Motion{};
+    }
+    AddShells(foci);
+    for(const sw::Focus& f:extraFoci)foci.push_back(f);
+    extraFoci.clear();
+    if(probe.run==Run::kFly)FlyStep(foci,pinned);
+    else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop)HoldStep(foci,pinned);
+    else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
+    // The plan over the active slots.
+    std::vector<sw::Slot> slots;
+    for(int s:activeSlots)slots.push_back(planSlots[static_cast<std::size_t>(s)]);
+    const sw::Window w=CurrentWindow();
+    const sw::PlanResult r=sw::Plan(foci,slots,pinned,sw::PlanParams{kMaxOpsPerFrame,512.0},&w);
+    for(const sw::Op& op:r.ops) {
+        const int s=activeSlots[static_cast<std::size_t>(op.slot)];
+        planSlots[static_cast<std::size_t>(s)]=sw::Slot{true,op.to};
+        ++blocks[s].assigned;
+        Enqueue(s,op.to,pinned.count(op.to)>0);
+    }
+    // The worker's builds: the current ones kept for publishing.
+    std::vector<Done> got;
+    AcquireSRWLockExclusive(&jobLock);
+    got.swap(done);
+    ReleaseSRWLockExclusive(&jobLock);
+    for(Done& d:got) {
+        Block& b=blocks[d.slot];
+        if(!d.build || d.gen!=b.gen)continue;
+        b.ready=std::move(d.build);b.readyGen=d.gen;
+    }
+    // Publish: the block under a focus first (the player's, then the rest by the plan's order), kPublishPerFrame a frame.
+    int published=0;
+    for(int pass=0;pass<2 && published<kPublishPerFrame;++pass)
+        for(int s=0;s<sw::kPoolSlots && published<kPublishPerFrame;++s) {
+            Block& b=blocks[s];
+            if(!b.ready || b.readyGen!=b.gen)continue;
+            if(pass==0 && !pinned.count(b.ready->key))continue;
+            const double t0=NowMs();
+            const sw::BlockKey from=b.at;
+            const bool was=b.live,first=b.publishes==0;
+            const double m0=probe.run!=Run::kIdle ? CommittedMb() : 0.0;
+            if(Publish(s,*b.ready)) {
+                b.pubGen=b.readyGen;++b.publishes;b.pubAt=NowMs();
+                ++published;++windowPublishes;
+                if(probe.run!=Run::kIdle)++probe.pubs;
+                const double ms=NowMs()-t0;
+                if(probe.run!=Run::kIdle || logs<kMostLogs) {
+                    if(probe.run==Run::kIdle)++logs;
+                    // commit / grew: the process's committed MB after it and what the publish itself committed (first=1: the
+                    // slot's first publish since the map loaded, its one-time cost)
+                    const double m1=probe.run!=Run::kIdle ? CommittedMb() : 0.0;
+                    Log("SWPUB slot=%d from=%s(%d,%d) to=(%d,%d) ms=%.3f first=%d commit=%.1f grew=%.2f",s,was ? "" : "parked",from.x,from.z,
+                        b.ready->key.x,b.ready->key.z,ms,first ? 1 : 0,m1,m1-m0);
+                }
+            }
+            b.ready.reset();
+        }
+    // A focus's own block: how long from the frame it was first under a focus, not live, to the frame it is (the planner and
+    // the worker put it first; the racetrack's verdict bounds this).
+    const double now=NowMs();
+    for(const sw::BlockKey& k:pinned) {
+        if(!KeyLive(k)){entered.emplace(k,now);continue;}
+        const auto it=entered.find(k);
+        if(it==entered.end())continue;
+        if(probe.run!=Run::kIdle || logs<kMostLogs) {
+            if(probe.run==Run::kIdle)++logs;
+            Log("SWLATE key=(%d,%d) ms=%.1f phase=%s",k.x,k.z,now-it->second,RunName(probe.run));
+        }
+        entered.erase(it);
+    }
+    for(auto it=entered.begin();it!=entered.end();) {
+        if(pinned.count(it->first)){++it;continue;}
+        if(probe.run!=Run::kIdle)Log("SWLATE key=(%d,%d) ms=-1 left=1 phase=%s",it->first.x,it->first.z,RunName(probe.run));
+        it=entered.erase(it);
+    }
+    // Settled: every wanted block live (nothing planned, held back, building or waiting to be published).
+    bool settled=r.ops.empty() && r.deferred.empty();
+    for(int s=0;s<sw::kPoolSlots && settled;++s) {
+        const Block& b=blocks[s];
+        const sw::Slot& want=planSlots[static_cast<std::size_t>(s)];
+        settled=!(want.used && !(b.live && b.at==want.key && b.pubGen==b.gen));
+    }
+    int live=0;
+    for(const Block& b:blocks)live+=b.live;
+    if(!filled && settled) {
+        filled=true;
+        Log("STREAMWORLD the ring filled: %d blocks live %.1f ms after the player's block (the blocks the foci want: the player's "
+            "ring, or a probe's own)",live,now-layAt);
+        LogMemory("streamworld laid");
+    }
+    if(probe.run==Run::kFill && settled) {
+        probe.memFilled=CommittedMb();
+        Log("SWMEM phase=filled t=%.2f commit=%.1f live=%d pubs=%u",static_cast<double>(GameMs()-probe.since)*0.001,probe.memFilled,live,
+            probe.pubs);
+        probe.run=Run::kHold;probe.since=GameMs();probe.pubs=0;
+    }
+}
+}  // namespace
+
+// ------------------------------------------------------------------------------------------------------------ the hooks
+void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
+    if(!dir || !name)return;
+    const std::wstring file=std::wstring(dir)+L"\\Mods\\MAP\\"+name+L".STREAM";
+    std::vector<unsigned char> bytes;
+    if(FILE* f=nullptr;!_wfopen_s(&f,file.c_str(),L"rb") && f) {
+        if(fseek(f,0,SEEK_END)==0) {
+            const long size=ftell(f);
+            if(size>0 && size<(1l<<20) && fseek(f,0,SEEK_SET)==0) {
+                bytes.resize(static_cast<std::size_t>(size));
+                if(fread(bytes.data(),1,bytes.size(),f)!=bytes.size())bytes.clear();
+            }
+        }
+        fclose(f);
+    }
+    std::shared_ptr<const sw::StreamFile> next;
+    const char* why="";
+    if(!bytes.empty()) {
+        auto parsed=std::make_shared<sw::StreamFile>();
+        if(sw::ParseStream(bytes.data(),bytes.size(),*parsed,&why))next=std::move(parsed);
+    }
+    AcquireSRWLockExclusive(&lock);
+    stream=next;
+    mapName=name;
+    for(auto& p:poolFmex)p=nullptr;
+    // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
+    // parked by StreamWorldSceneOver before its pieces went).
+    if(phase!=Phase::kLive) {
+        const bool on=installed && next && Cfg().streamWorld;
+        phase=on ? Phase::kWaiting : Phase::kOff;
+        livePhase=on ? 1 : 0;
+        waitingSince=0;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if(next)Log("STREAMWORLD map %ls: %ls, %u blocks (%u in the ring)%s",name,file.c_str(),next->count,next->ring,
+                Cfg().streamWorld ? "" : "; ini StreamWorld=0: not streamed");
+    else if(!bytes.empty())Log("STREAMWORLD map %ls: %ls unusable (%s): not streamed",name,file.c_str(),why);
+    else Log("STREAMWORLD map %ls: no %ls.STREAM: not streamed",name,name);
+}
+
+bool StreamWorldFmexAttached(unsigned char* fmex) noexcept {
+    if(!fmex || !Readable(fmex+kFmexMatrix,64))return false;
+    float m[16];
+    std::memcpy(m,fmex+kFmexMatrix,sizeof m);
+    AcquireSRWLockExclusive(&lock);
+    bool pool=false;
+    if(stream) {
+        for(std::size_t k=0;k<stream->slots.size() && !pool;++k) {
+            const float* p=stream->slots[k].park;
+            if(std::fabs(m[12]-p[0])<0.05f && std::fabs(m[13]-p[1])<0.05f && std::fabs(m[14]-p[2])<0.05f){poolFmex[k]=fmex;pool=true;}
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return pool;
+}
+
+void StreamWorldFmexGone(unsigned char* fmex) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    for(int k=0;k<sw::kPoolSlots;++k) {
+        if(poolFmex[k]==fmex)poolFmex[k]=nullptr;
+        Block& b=blocks[k];
+        if(b.fmex!=fmex)continue;
+        // its chunks go with it: drawn from themselves (our images retired), the block forgotten
+        if(b.resolved)for(Leaf& l:b.leaves)Unpublish(l);
+        const std::uint32_t gen=b.gen+1;
+        b=Block{};
+        b.gen=gen;
+        planSlots[static_cast<std::size_t>(k)]=sw::Slot{};
+        if(phase==Phase::kLive){phase=Phase::kWaiting;livePhase=1;waitingSince=0;}
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void StreamWorldSawDevice(void* d) noexcept { if(d)device.store(d,std::memory_order_release); }
+
+bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order_acquire)==2; }
+
+void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    if(phase==Phase::kLive) {
+        if(!OnlineHostOnly() || InSession()) {
+            if(!onlineSaid)Log("STREAMWORLD a session is on: the streamed ground is not dug online yet (no room channel)");
+            onlineSaid=true;
+        } else {
+            const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
+            terraindig::Blast b{};
+            b.radius=radius;b.damage=damage;b.demolitionFlags=demolitionFlags;
+            terraindig::Params params;
+            params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
+            const float depth=terraindig::CentreDepth(b,params,0);
+            // on a live block, and the ground within its reach (an air burst digs nothing)
+            if(depth>0.0f && LiveAt(wx,wz) && wy-edits->Sample(wx,wz)<=static_cast<double>(radius)) {
+                const std::uint32_t seq=DigAt(wx,wz,radius,depth);
+                if(seq && (probe.run!=Run::kIdle || logs<kMostLogs)) {
+                    if(probe.run==Run::kIdle)++logs;
+                    Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=1 blast=1",seq,wx,wz,static_cast<double>(radius),
+                        static_cast<double>(depth));
+                }
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    if(phase==Phase::kLive && OnlineHostOnly() && !InSession()) {
+        const double wx=centre[0]+origin.x,wz=centre[2]+origin.z;
+        if(LiveAt(wx,wz))DigAt(wx,wz,radius,depth);
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void StreamWorldAddFocus(double x,double z,double radius,int priority) noexcept {
+    if(std::isfinite(x) && std::isfinite(z) && radius>=0.0 && extraFoci.size()<256)extraFoci.push_back(sw::Focus{x,z,radius,priority});
+}
+
+StreamArea StreamWorldPlayArea(PlayArea* out) noexcept {
+    const int p=livePhase.load(std::memory_order_acquire);
+    if(p==0)return StreamArea::kNone;
+    if(p==1)return StreamArea::kPending;
+    sw::Window w;
+    w.origin=origin;w.half=static_cast<double>(HavokHalf());w.margin=kWindowMargin;
+    double lo[2],hi[2];
+    if(!sw::WindowRect(w,lo,hi))return StreamArea::kNone;
+    if(out) {
+        PlayArea a{};
+        for(int k=0;k<2;++k) {
+            a.lo[k]=static_cast<float>(lo[k])+area::kVoidMargin;
+            a.hi[k]=static_cast<float>(hi[k])-area::kVoidMargin;
+        }
+        a.ground=true;a.hasFloor=false;
+        *out=a;
+    }
+    return StreamArea::kReady;
+}
+
+bool InstallStreamWorld() noexcept {
+    const bool sigs=Matches(kSetPosition,kSetPositionSig,sizeof kSetPositionSig) && Matches(kBodyActive,kBodyActiveSig,sizeof kBodyActiveSig) &&
+                    Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) && Matches(kUpdateRegion,kUpdateRegionSig,sizeof kUpdateRegionSig) &&
+                    Matches(kVbBuild,kVbBuildSig,sizeof kVbBuildSig) && Matches(kWrapperFree,kWrapperFreeSig,sizeof kWrapperFreeSig) &&
+                    Matches(kUmbraPlace,kUmbraPlaceSig,sizeof kUmbraPlaceSig) &&
+                    Readable(image+kWriteVtbl+47*8,8) && At<const void*>(image,kWriteVtbl+47*8)==image+kRebuildBody;
+    if(!sigs){Log("HOOK stream world NOT installed: unexpected EDF.dll code");return false;}
+    const HANDLE t=CreateThread(nullptr,0,&Worker,nullptr,0,nullptr);
+    if(!t){Log("HOOK stream world NOT installed: no worker thread");return false;}
+    SetThreadPriority(t,THREAD_PRIORITY_BELOW_NORMAL);
+    CloseHandle(t);
+    installed=true;
+    for(int s=0;s<sw::kPoolSlots;++s)activeSlots.push_back(s);
+    Log("HOOK stream world=1 (ini StreamWorld=%d)",Cfg().streamWorld ? 1 : 0);
+    return true;
+}
+
+void ResetStreamWorld() noexcept {
+    AcquireSRWLockExclusive(&lock);
+    if(probe.run!=Run::kIdle)Log("SWRUN stop: the mission ended during the run");
+    probe=Probe{};
+    playerRadius=kPlayerRadius;
+    PutBackAll("mission start");
+    FreeRetired(true);
+    entered.clear();
+    for(Block& b:blocks)if(b.resolved){b.resolved=false;b.assigned=0;}
+    edits=std::make_shared<sw::Edits>();
+    nextSeq=0;
+    origin=sw::Origin{};
+    extraFoci.clear();
+    playerMotion=vehicleMotion=Motion{};
+    activeSlots.clear();
+    for(int s=0;s<sw::kPoolSlots;++s)activeSlots.push_back(s);
+    waitingSince=0;onlineSaid=false;logs=0;
+    summaryAt=0;movedCount=rebuiltCount=0;worstMs=0.0;
+    const bool on=installed && stream && Cfg().streamWorld;
+    phase=on ? Phase::kWaiting : Phase::kOff;
+    livePhase=on ? 1 : 0;
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void StreamWorldSceneOver() noexcept {
+    AcquireSRWLockExclusive(&lock);
+    if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
+    probe=Probe{};
+    PutBackAll("scene over");
+    entered.clear();
+    // The scene's pieces leave with group 2: nothing of theirs is touched again (the retired images are ours alone).
+    for(int k=0;k<sw::kPoolSlots;++k) {
+        const std::uint32_t gen=blocks[k].gen+1;
+        blocks[k]=Block{};
+        blocks[k].gen=gen;
+        poolFmex[k]=nullptr;
+    }
+    phase=stream && installed && Cfg().streamWorld ? Phase::kWaiting : Phase::kOff;
+    livePhase=phase==Phase::kWaiting ? 1 : 0;
+    waitingSince=0;
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void StreamWorldTick() noexcept {
+    if(livePhase.load(std::memory_order_acquire)==0 && !pending.load(std::memory_order_acquire))return;
+    const double t0=NowMs();
+    AcquireSRWLockExclusive(&lock);
+    flushed=false;
+    FreeRetired(false);
+    if(phase==Phase::kWaiting)Lay();
+    // A request waits while the ground does (not consumed: the next tick sees it again).
+    if(phase!=Phase::kWaiting && pending.exchange(false,std::memory_order_acq_rel)) {
+        AcquireSRWLockExclusive(&requestLock);
+        const sw::ProbeRequest r=queued;
+        ReleaseSRWLockExclusive(&requestLock);
+        Begin(r);
+    }
+    if(phase==Phase::kLive)LiveTick();
+    ReleaseSRWLockExclusive(&lock);
+    lastFrameMs=NowMs()-t0;
+    windowMaxMs=(std::max)(windowMaxMs,lastFrameMs);
+    worstMs=(std::max)(worstMs,lastFrameMs);
+    const ULONGLONG ms=GameMs();
+    if(!summaryAt)summaryAt=ms;
+    if(phase==Phase::kLive && ms-summaryAt>=60000) {
+        if(movedCount || rebuiltCount)
+            Log("STREAMWORLD the last minute: %u blocks moved, %u rebuilt, %zu edits, the worst frame %.2f ms",movedCount,rebuiltCount,
+                edits->Count(),worstMs);
+        summaryAt=ms;movedCount=rebuiltCount=0;worstMs=0.0;
+    }
+}
+}  // namespace crew
+
+// The autopilot's `probe streamworld <args>` (tests/autopilot/autopilot.cpp; streamworld_logic.h ParseProbe): any thread.
+// False when the arguments do not parse (logged); a request already queued is replaced.
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldV1(const char* args) {
+    crew::streamworld::ProbeRequest r;
+    const char* why="";
+    if(!crew::streamworld::ParseProbe(args,r,&why)) {
+        crew::Log("SWRUN request refused: %s (\"%s\")",why,args ? args : "");
+        return false;
+    }
+    AcquireSRWLockExclusive(&crew::requestLock);
+    crew::queued=r;
+    crew::pending.store(true,std::memory_order_release);
+    ReleaseSRWLockExclusive(&crew::requestLock);
+    crew::Log("SWRUN request queued: %s",args);
+    return true;
+}

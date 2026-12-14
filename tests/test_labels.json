@@ -426,6 +426,14 @@
     "tests/test_as_registration.py"
    ]
   },
+  "atmo_check": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "aura_logic": {
    "labels": [
     "plugin-core",
@@ -6234,6 +6242,17 @@
    ],
    "scripts": []
   },
+  "map_pack_index": {
+   "labels": [
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/map_pack_index_test.py"
+   ]
+  },
   "map_pvp_input": {
    "labels": [
     "plugin-core",
@@ -6243,6 +6262,24 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "map_resources": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_map_resources.py"
+   ]
   },
   "map_scene_keys_guard": {
    "labels": [
@@ -9788,6 +9825,108 @@
    ],
    "scripts": []
   },
+  "streamworld_analyze": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/streamworld_analyze_test.py"
+   ]
+  },
+  "streamworld_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "streamworld_guard": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/streamworld_guard.py"
+   ]
+  },
+  "streamworld_install": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_streamworld.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "streamworld_objects_analyze": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/streamworld_objects_analyze_test.py"
+   ]
+  },
+  "streamworld_objects_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "tools-misc"
+   ],
+   "scripts": []
+  },
+  "streamworld_shift_analyze": {
+   "labels": [
+    "misc",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/streamworld_shift_analyze_test.py"
+   ]
+  },
+  "streamworld_shift_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "strike_path": {
    "labels": [
     "plugin-core",
@@ -10156,6 +10295,26 @@
     "plugin-sound"
    ],
    "scripts": []
+  },
+  "swobj_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/swobj_pack_test.py",
+    "tools/terrain_check.py"
+   ]
   },
   "sync_load_logic": {
    "labels": [
@@ -11415,6 +11574,16 @@
    "scripts": [
     "tests/worldmap_data_test.py",
     "tools/terrain_check.py"
+   ]
+  },
+  "worldmap_hires": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_worldmap_hires.py"
    ]
   },
   "worldmap_pack": {
@@ -17250,6 +17419,8 @@
   },
   "fmex_plants_offline": {
    "labels": [
+    "misc",
+    "native-codec",
     "pylib-model",
     "tools-misc"
    ],

@@ -186,7 +186,10 @@ constexpr float kAttGain=6.0f;         // 1/s: the body closes on its attitude t
 // The least speed in the air: its wing gives next to nothing there (6% of 1 g for the fighter), so a plane
 // slowed this far (pulled up too long) has its path fall through: the nose drops and it dives out, a stall.
 constexpr float kStallFloor=25.0f;
-constexpr float kBodyTop=450.0f;       // m/s: the most any flies (each its own Vne first, aero.h; jetprops.cpp lifts Havok's cap to 600)
+// m/s: the most any flies (each its own Vne first, aero.h; jetprops.cpp lifts Havok's cap to 600). 450 until the air by
+// height (2026-12-14): its Vne's sea level's 411 at most, but high up its true speed passes that (an F-16 levels at 459 m/s
+// at 10 km, its Mach 2.05 limit is 607 m/s at 11 km), so just under Havok's.
+constexpr float kBodyTop=580.0f;
 // The walls where the map's ground ends (playarea.h, WallTurn): a path out through one is turned along it and kWallIn
 // back in, so the plane never stops at the wall and never flies out over the void.
 constexpr float kWallIn=0.3f;   // past a wall, at least this share of the path points back in
@@ -281,6 +284,7 @@ struct PJet {
     bool fresh;                  // ...measured this frame
     float sent[3];               // the velocity it was sent with last frame
     float aoa;                   // the nose above the path (rad, see kAoaPerG)
+    atmo::Air air=atmo::kSeaLevel;   // the air at its height, its last flight step's (Air; aero.h takes it everywhere)
     float savedInset;
     bool insetSaved;
     ULONGLONG lastMs,logAt,crashAt,blockedSince;
@@ -718,6 +722,25 @@ bool Across(float* u,const float* dir) noexcept {
 // bank of a full turn stick.
 float PathRoll(const Kind& k) noexcept { return handling::PathRoll(k.roll,Cfg().playerJetRollScale); }
 float BodyCap(const Kind& k) noexcept { return handling::BodyCap(k.roll,k.maxG,k.corner,Cfg().playerJetRollScale); }
+// Its corner speed (true, m/s) in the air it flies in (PJet::air): the same equivalent airspeed, sea level's (Kind's)
+// over sqrt(sigma).
+float CornerHere(const PJet& j) noexcept { return j.kind ? j.kind->corner/j.air.root : 1.0f; }
+// The sky's hard top for whatever the player flies (world.h FlyerTop: the physics world's top less its margin; how
+// high a wing gets under it is its engine's and wing's in the thin air, aero.h): a path climbing so it would reach
+// it within kSkyLook s has its climb cut to that (it eases up to the top and levels there), its speed kept. Over it
+// (a frame's overshoot) it is held level.
+constexpr float kSkyLook=2.0f;
+void SkyTop(const float* pos,float speed,float* dir) noexcept {
+    if(!(dir[1]>0.0f) || !(speed>0.0f))return;
+    const float room=FlyerTop()-pos[1],most=room>0.0f ? std::fmin(room/(speed*kSkyLook),1.0f) : 0.0f;
+    if(dir[1]<=most)return;
+    const float flat=std::sqrt(dir[0]*dir[0]+dir[2]*dir[2]),keep=std::sqrt(1.0f-most*most);
+    if(flat>1e-4f){dir[0]*=keep/flat;dir[2]*=keep/flat;}
+    else{dir[0]=0.0f;dir[2]=keep;}
+    dir[1]=most;
+}
+// A rotor craft's climb asked (HoverStep) under the same top.
+float SkyClimb(float y,float vz) noexcept { return std::fmin(vz,(FlyerTop()-y)/kSkyLook); }
 float TurnBank(const Kind& k) noexcept { return handling::TurnBank(k.maxG,k.corner,k.cruise); }
 
 // The plane's up for this step (see kLevelPull): the roll stick turns it about the path, let go it returns toward the
@@ -818,7 +841,7 @@ float AimSteer(PJet& j,const unsigned char* v,const Stick& s,const float* dir,co
         else RightOf(dir,toward);
     }
     const float off=std::acos(c),across=Len(gPerp);
-    const float turn=kSteer*Cfg().playerJetAimGain*handling::AimShare(off)*off*handling::AimSpeed(speed,j.kind->corner);
+    const float turn=kSteer*Cfg().playerJetAimGain*handling::AimShare(off)*off*handling::AimSpeed(speed,CornerHere(j));
     float lift[3];
     for(int i=0;i<3;++i)lift[i]=toward[i]*turn-(across>1e-4f ? gPerp[i]/across*hold : 0.0f);
     // The rudder first (handling::RudderShare, after MouseAimFlight): near the aim the turn's part across the wings is
@@ -856,6 +879,7 @@ float Hold(const PJet& j,const Stick& s,const float* level,bool vertical,float a
 // throttle's speed), less the drag and the airbrake, less gravity along the path.
 void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bool water,float dt,ULONGLONG ms) noexcept {
     const Kind& k=*j.kind;
+    j.air=atmo::AtWorld(pos[1]);   // the air it flies in (atmosphere.h): its lift, thrust, drag and Vne all take it
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     float dir[3]={j.vel[0],j.vel[1],j.vel[2]};
     float speed=Len(dir);
@@ -873,10 +897,12 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     else if(std::fabs(s.aimX)+std::fabs(s.aimY)>kMouseMoved)j.mouseFlies=true;
     const bool aiming=j.autopilot || j.steered || (s.keys && Cfg().playerJetMouseFlight && j.mouseFlies && !keyDown);
     if(!aiming)Roll(j,v,s,dir,up,vertical,dt);
-    const float wing=speed<k.corner ? (speed/k.corner)*(speed/k.corner) : 1.0f;
+    // Its wing by its equivalent airspeed (the dynamic pressure): high up the same true speed lifts sigma as much.
+    const float eas=speed*j.air.root,wing=eas<k.corner ? (eas/k.corner)*(eas/k.corner) : 1.0f;
     const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f;   // its mass over clean: the same wing lifts less g
     const float most=k.maxG*kG*wing/mass;   // all the wing gives at this speed
-    const float gPerp[3]={dir[0]*kG*dir[1],-kG+dir[1]*kG*dir[1],dir[2]*kG*dir[1]};   // gravity across the path
+    const float g0=j.air.g;   // gravity at its height
+    const float gPerp[3]={dir[0]*g0*dir[1],-g0+dir[1]*g0*dir[1],dir[2]*g0*dir[1]};   // gravity across the path
     const float across=Len(gPerp);   // g * cos(climb)
     const float hold=Clamp(Hold(j,s,up,vertical,across,-dir[1]*speed),0.0f,most);
     float side[3]={0.0f,0.0f,0.0f};   // AimSteer's rudder: across the wings
@@ -890,6 +916,7 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     for(int i=0;i<3;++i)next[i]=dir[i]+(lift[i]+gPerp[i])*dt/speed;
     if(!Normalize(next))std::memcpy(next,dir,12);
     j.area=WallTurn(pos,next);
+    SkyTop(pos,speed,next);   // the physics world's top (world.h FlyerTop): how high it gets below it is the air's
     Across(j.up,next);   // carried along the new path
     if(!aiming){std::memcpy(j.aim,next,12);j.hasAim=s.keys;}
     FlightWatch(j,v,s,next,!s.keys ? 2 : aiming ? 1 : 0);
@@ -898,11 +925,12 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     j.load=g;
     // On the keys' lever S brakes once the lever is closed (War Thunder's airbrake); else the stick held back does.
     const bool airbrake=s.throttle<0.0f && !(s.lever && j.throttle>0.0f);
-    speed+=aero::Along(*k.air,speed,j.throttle,g,mass,j.burden.drag+GearDragShare(v),airbrake,next[1])*dt;
-    speed=Clamp(speed,kStallFloor,k.air->vne<kBodyTop ? k.air->vne : kBodyTop);   // never past its Vne
+    speed+=aero::Along(*k.air,speed,j.throttle,g,mass,j.burden.drag+GearDragShare(v),airbrake,next[1],j.air)*dt;
+    const float vne=aero::Vne(*k.air,j.air);   // its Vne's equivalent airspeed or its limiting Mach, here
+    speed=Clamp(speed,kStallFloor,vne<kBodyTop ? vne : kBodyTop);   // never past its Vne
     for(int i=0;i<3;++i)j.vel[i]=next[i]*speed;
-    // The nose above the path by what the wing needs, pitched about the body's right only (no sideslip).
-    const float mid=0.5f*(k.minAir+k.top),past=mid/speed;
+    // The nose above the path by what the wing needs (its equivalent airspeed's), pitched about the body's right only.
+    const float easNow=speed*j.air.root,mid=0.5f*(k.minAir+k.top),past=mid/(easNow>1.0f ? easNow : 1.0f);
     const float aoaWant=Clamp(kAoaPerG*g*past*past,kAoaMin,kAoaMax);
     j.aoa+=(aoaWant-j.aoa)*(dt<kAoaTau ? dt/kAoaTau : 1.0f);
     float nose[3]={next[0],next[1],next[2]};
@@ -1677,7 +1705,7 @@ void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
     // CatchAim: straight on while they are inside that turn, banked turns, no loops). Full throttle
     // only on its way straight at them from beyond kCatchHoming; turning, and its pass, at its corner speed (its
     // tightest turn: at full throttle a fighter ran up to 250 m/s, its turn 1 km across, and never came round).
-    const float speed=Len(j.vel),share=j.kind ? std::fmin(1.0f,speed/j.kind->corner) : 1.0f;
+    const float speed=Len(j.vel),share=j.kind ? std::fmin(1.0f,speed/CornerHere(j)) : 1.0f;
     const float radius=j.kind ? speed*speed/std::fmax(j.kind->maxG*kG*share*share,1.0f) : 0.0f;
     const bool onIt=pjet::CatchAim(j.vel,to,radius,&catchFlight.extending,j.aim);j.hasAim=true;
     if(clear!=kNoGround) {   // its floor: its dive eased off over kCatchEase m of run toward kCatchFloor, under it a climb
@@ -1688,7 +1716,8 @@ void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
     // drag there, induced included). The lever that held it level at 1 g (2026-11-30, the first cut of the real
     // airframes) was near idle for a fighter: in the turn its induced drag bled it to half its corner speed, a third of
     // the lift there, and the F-16 left 500 m past its pilot was still coming round after 45 s.
-    const float corner=j.kind && j.kind->air ? aero::HoldLever(*j.kind->air,j.kind->corner,speed,j.load,j.burden.mass,j.burden.drag) : 0.7f;
+    const float corner=j.kind && j.kind->air ? aero::HoldLever(*j.kind->air,CornerHere(j),speed,j.load,j.burden.mass,j.burden.drag,j.air) :
+                                               0.7f;
     j.throttle=onIt && dist>kCatchHoming ? 1.0f : corner;
     Stick s{};
     s.keys=true;
@@ -2232,9 +2261,10 @@ bool InstallPlayerJets() noexcept {
     Log("HOOK player jets fly=%d water=%d die=%d bodyPart=%d chute=%d",flyOk,Body506MessageOk(),Die506Ok(),BodyPartOk(),chuteOk);
     for(int i=0;i<pjet::kBoardableCount && Cfg().debug;++i) {   // what each of the plugin's aircraft flies like under the player
         const Kind& k=kBoardKinds[i];
-        Log("PJET boardable %s (%s%s%s): minAir %.0f rotate %.0f cruise %.0f top %.0f m/s, thrust %.1f, %.1f g, roll %.2f, land %.0f, ram %.0f m",
+        Log("PJET boardable %s (%s%s%s): minAir %.0f rotate %.0f cruise %.0f top %.0f m/s, thrust %.1f, %.1f g, roll %.2f, land %.0f, ram %.0f m, "
+            "ceiling %.0f m (the sky's top %.0f)",
             k.name,pjet::kBoardable[i].frame==pjet::Airframe::rotor ? "rotor" : "wing",k.air ? " as " : "",k.air ? k.air->type : "",k.minAir,
-            k.rotate,k.cruise,k.top,k.thrust,k.maxG,k.roll,k.landMax,k.ram);
+            k.rotate,k.cruise,k.top,k.thrust,k.maxG,k.roll,k.landMax,k.ram,k.air ? aero::Ceiling(*k.air) : -1.0f,FlyerTop());
     }
     return flyOk;
 }

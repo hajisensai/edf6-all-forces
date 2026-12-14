@@ -49,6 +49,7 @@
 #include "enemy_control_pvp_native.h"
 #include "vulcan_rotor.h"
 #include "terrain_destruct.h"
+#include "streamworld.h"
 #include "seat_turret.h"
 #include "barrel_recoil.h"
 #include "support_variants.h"
@@ -134,6 +135,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
         VehicleWeaponsSceneOver();   // the vehicle weapons queued in the group freed with it: queued again next scene (vehicle_weapons.h)
+        StreamWorldSceneOver();      // the streamed blocks parked, the map's own ground put back (streamworld.h)
         TerrainDestructSceneOver();  // the dug ground put back before the map's shapes are freed with the group (terrain_destruct.h)
         MapSceneOver();              // the map / TV / camera / combined arms let the player's keys go (map.h): the HQ reads them next
     }

@@ -1,0 +1,683 @@
+// The streamed world's pure logic (docs/streamworld-re.md §2, §7, §9.2): no Windows, no game, standard library only.
+//  - coordinates: world positions are doubles; a block is 1024 m (ix, iz); the physics window's coordinate is the world's
+//    minus the origin;
+//  - Height(wx, wz): the base ground (Ground: with the level areas, what everything reads), a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
+//    it is the same bit for bit on every machine (no <random>, no libm, no float rounding mode in the way; the sum of the
+//    octaves is an integer count of 2^-16 m, converted by one exact multiply). It stands in for real elevation data later:
+//    keep the signature;
+//  - the block grid: 257 x 257 samples 4 m apart; neighbours' shared edges are the same world points, so the same bits;
+//    the u16 height-field quantisation (heightOffset -500, heightScale 4000/65535, terraindig::Quantize);
+//  - Edits: the sparse table of digs keyed by world block, the final height (base - digs), a stable hash for the room's
+//    reconciliation, and its bytes (fixed little-endian) for a guest who joins late. A dig's depth at a point is the
+//    event's depth times terraindig::Falloff (the stock crater's profile), rounded to 2^-16 m, summed as integers, so the
+//    order the events arrived in never matters;
+//  - Plan(): which block each of the pool's slots holds this frame (priority, pinning, hysteresis, per-frame cap, budget);
+//  - PredictImpact(): where a ballistic shell meets the ground.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "terrain_destruct_logic.h"
+
+namespace crew::streamworld {
+
+// ---------------------------------------------------------------------------------------------------- coordinates
+constexpr double kBlock=1024.0;                // m, a block's side
+constexpr double kCell=4.0;                    // m, the sample spacing
+constexpr int kCells=256;                      // cells per side
+constexpr int kSamples=kCells+1;               // 257 samples per side
+constexpr int kPoolSlots=30;                   // 5 x 5 ring + 5 spare
+constexpr float kHeightOffset=-500.0f;         // u16 storage: height = q * scale + offset
+constexpr float kHeightScale=4000.0f/65535.0f;
+constexpr double kHeightMin=-500.0,kHeightMax=3500.0;
+
+struct BlockKey {
+    std::int32_t x=0,z=0;
+    bool operator==(const BlockKey& o) const noexcept { return x==o.x && z==o.z; }
+    bool operator!=(const BlockKey& o) const noexcept { return !(*this==o); }
+    bool operator<(const BlockKey& o) const noexcept { return x!=o.x ? x<o.x : z<o.z; }
+};
+inline std::int32_t BlockIndex(double w) noexcept { return static_cast<std::int32_t>(std::floor(w/kBlock)); }
+inline BlockKey BlockOf(double wx,double wz) noexcept { return {BlockIndex(wx),BlockIndex(wz)}; }
+inline double BlockOriginX(const BlockKey& k) noexcept { return static_cast<double>(k.x)*kBlock; }
+inline double BlockOriginZ(const BlockKey& k) noexcept { return static_cast<double>(k.z)*kBlock; }
+inline double BlockCentreX(const BlockKey& k) noexcept { return BlockOriginX(k)+kBlock*0.5; }
+inline double BlockCentreZ(const BlockKey& k) noexcept { return BlockOriginZ(k)+kBlock*0.5; }
+
+// The physics window's origin: local = world - origin.
+struct Origin { double x=0,y=0,z=0; };
+inline void ToLocal(const Origin& o,const double w[3],double out[3]) noexcept { out[0]=w[0]-o.x;out[1]=w[1]-o.y;out[2]=w[2]-o.z; }
+inline void ToWorld(const Origin& o,const double l[3],double out[3]) noexcept { out[0]=l[0]+o.x;out[1]=l[1]+o.y;out[2]=l[2]+o.z; }
+inline Origin Shifted(const Origin& o,double dx,double dy,double dz) noexcept { return {o.x+dx,o.y+dy,o.z+dz}; }
+
+// ---------------------------------------------------------------------------------------------------- the base ground
+namespace detail {
+constexpr std::uint32_t kSeed=0x5EED0EDFu;
+inline std::uint32_t Mix(std::uint32_t h) noexcept {   // murmur3 finalizer
+    h^=h>>16;h*=0x85EBCA6Bu;h^=h>>13;h*=0xC2B2AE35u;h^=h>>16;return h;
+}
+// A lattice value in [-2^23, 2^23).
+inline std::int64_t Lattice(std::int64_t ix,std::int64_t iz,std::uint32_t octave) noexcept {
+    std::uint32_t h=kSeed+octave*0x9E3779B1u;
+    h=Mix(h^static_cast<std::uint32_t>(ix)*0x27D4EB2Fu);
+    h=Mix(h^static_cast<std::uint32_t>(iz)*0x165667B1u);
+    h=Mix(h^static_cast<std::uint32_t>(ix>>32)*0x85EBCA77u^static_cast<std::uint32_t>(iz>>32)*0xC2B2AE3Du);
+    return static_cast<std::int64_t>(h>>8)-(1<<23);
+}
+// Arithmetic shift right that rounds toward zero (so it is defined and symmetric for negative values).
+inline std::int64_t Shr(std::int64_t v,int s) noexcept { return v>=0 ? (v>>s) : -((-v)>>s); }
+// The quintic fade 6t^5 - 15t^4 + 10t^3 in 16.16 fixed point, t in [0, 65536].
+inline std::int64_t Fade(std::int64_t t) noexcept {
+    const std::int64_t t2=(t*t)>>16,t3=(t2*t)>>16;
+    const std::int64_t a=6*t-15*65536;
+    const std::int64_t b=Shr(t*a,16)+10*65536;
+    return (t3*b)>>16;
+}
+inline std::int64_t Lerp(std::int64_t a,std::int64_t b,std::int64_t s) noexcept { return a+Shr((b-a)*s,16); }
+// Value noise in [-2^23, 2^23] at lattice units (u, v); cell is a power of two so u = w * (1/cell) is exact.
+inline std::int64_t Noise(double wx,double wz,double invCell,std::uint32_t octave) noexcept {
+    const double u=wx*invCell,v=wz*invCell;
+    const double fu=std::floor(u),fv=std::floor(v);
+    const std::int64_t iu=static_cast<std::int64_t>(fu),iv=static_cast<std::int64_t>(fv);
+    const std::int64_t su=Fade(static_cast<std::int64_t>((u-fu)*65536.0)),sv=Fade(static_cast<std::int64_t>((v-fv)*65536.0));
+    const std::int64_t a=Lerp(Lattice(iu,iv,octave),Lattice(iu+1,iv,octave),su);
+    const std::int64_t b=Lerp(Lattice(iu,iv+1,octave),Lattice(iu+1,iv+1,octave),su);
+    return Lerp(a,b,sv);
+}
+struct Octave { double invCell; std::int64_t amp16; };   // amp16: amplitude in 2^-16 m
+constexpr Octave kOctaves[]={
+    {1.0/4096.0,100ll*65536},{1.0/1024.0,38ll*65536},{1.0/256.0,12ll*65536},   // hills, within +-150 m
+    {1.0/64.0,2ll*65536},{1.0/16.0,1ll*65536},                                  // small relief, within +-3 m
+};
+}  // namespace detail
+
+constexpr double kHillsAmplitude=150.0,kReliefAmplitude=3.0;
+// The base ground height at a world point (m). Deterministic; |Height| <= kHillsAmplitude + kReliefAmplitude.
+inline std::int64_t Height16(double wx,double wz) noexcept {   // the same in 2^-16 m
+    std::int64_t sum=0;
+    std::uint32_t oct=0;
+    for(const detail::Octave& o:detail::kOctaves) {
+        sum+=detail::Shr(detail::Noise(wx,wz,o.invCell,oct)*o.amp16,23);
+        ++oct;
+    }
+    return sum;
+}
+inline double Height(double wx,double wz) noexcept { return static_cast<double>(Height16(wx,wz))*(1.0/65536.0); }
+
+// ---------------------------------------------------------------------------------------------------- level areas
+// A rectangle of the world (x0..x1, z0..z1) levelled to y: inside it the ground is y, over `feather` m outside it the
+// ground eases back to the base (smoothstep on the farther axis's distance, a square feather), past that untouched.
+// Airfields and mission sites stand on them (the test range's are below; real elevation data later keeps the same need).
+// Bit for bit on every machine: the weight is IEEE + - * / on the inputs (no libm), truncated to 2^-16 once, and the
+// blend is integer arithmetic on the 2^-16 m heights; areas apply in table order (a later one over an earlier one).
+struct LevelArea { double x0,z0,x1,z1,feather; std::int64_t y16; };
+// The test range (IG_HEIGEN601, docs/streamworld-re.md §11.2), both at the y the mission's points were made for, so the
+// origin's y (the ground under the spawning player = the player's y) stays near 0 and the game's y near the world's:
+//  - the rear airfield (combined_arms_logic.h: runway centre (0, -1240), ends +-400, the CSAR pad (280, -1320) at a
+//    hard-coded y 12): the field at 12;
+//  - the player's spawn (-252, 225, y 0.7) and the retreat / rally points round it: at 0.7 (45875 / 65536).
+constexpr LevelArea kLevelAreas[]={
+    {-440.0,-1400.0,440.0,-1160.0,200.0,12ll*65536},
+    {-340.0,110.0,-160.0,315.0,120.0,45875},
+};
+// The area's weight at a point in 2^-16 (65536: fully levelled, 0: untouched).
+inline std::int64_t LevelWeight16(const LevelArea& a,double wx,double wz) noexcept {
+    const double dx=std::max(a.x0-wx,wx-a.x1),dz=std::max(a.z0-wz,wz-a.z1),d=std::max(dx,dz);
+    if(d<=0.0)return 65536;
+    if(!(d<a.feather))return 0;
+    const double t=1.0-d/a.feather,s=t*t*(3.0-2.0*t);
+    return static_cast<std::int64_t>(s*65536.0);
+}
+inline std::int64_t Level16(std::int64_t h,double wx,double wz) noexcept {
+    for(const LevelArea& a:kLevelAreas) {
+        const std::int64_t w=LevelWeight16(a,wx,wz);
+        if(w)h+=detail::Shr((a.y16-h)*w,16);
+    }
+    return h;
+}
+// The ground before any edit: the base with the level areas (Sample, FinalGrid, the impact prediction all read this).
+inline double Ground(double wx,double wz) noexcept {
+    return static_cast<double>(Level16(Height16(wx,wz),wx,wz))*(1.0/65536.0);
+}
+
+// ---------------------------------------------------------------------------------------------------- quantisation
+inline std::uint16_t Quantize(double h) noexcept { return terraindig::Quantize(static_cast<float>(h),kHeightScale,kHeightOffset); }
+inline float Dequantize(std::uint16_t q) noexcept { return static_cast<float>(q)*kHeightScale+kHeightOffset; }
+
+// The block's samples, row-major (index = j * kSamples + i, sample (i, j) at world (originX + i*4, originZ + j*4)).
+inline void BaseGrid(const BlockKey& k,std::vector<double>& out) {
+    out.resize(static_cast<std::size_t>(kSamples)*kSamples);
+    const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
+    for(int j=0;j<kSamples;++j)
+        for(int i=0;i<kSamples;++i)out[static_cast<std::size_t>(j)*kSamples+i]=Ground(ox+i*kCell,oz+j*kCell);
+}
+inline void QuantizeGrid(const std::vector<double>& h,std::vector<std::uint16_t>& out) {
+    out.resize(h.size());
+    for(std::size_t n=0;n<h.size();++n)out[n]=Quantize(h[n]);
+}
+
+// ---------------------------------------------------------------------------------------------------- the edit table
+constexpr double kMaxEditRadius=1000.0;
+struct Event {
+    std::uint32_t seq=0;     // the host's running number (applied in this order, never twice)
+    std::uint8_t shape=0;    // terraindig opening / ridge / paving bits (carried, not used by the base ground)
+    double x=0,z=0;          // world centre
+    double radius=0,depth=0; // m; depth at the centre
+};
+constexpr std::size_t kEventBytes=4+1+8*4;
+constexpr char kEditMagic[4]={'S','W','E','D'};
+constexpr std::uint32_t kEditVersion=1;
+
+namespace detail {
+inline void PutU32(std::vector<unsigned char>& b,std::uint32_t v) { for(int s=0;s<32;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
+inline void PutF64(std::vector<unsigned char>& b,double d) { std::uint64_t v;std::memcpy(&v,&d,8);for(int s=0;s<64;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
+inline std::uint32_t GetU32(const unsigned char* p) noexcept { return static_cast<std::uint32_t>(p[0])|static_cast<std::uint32_t>(p[1])<<8|static_cast<std::uint32_t>(p[2])<<16|static_cast<std::uint32_t>(p[3])<<24; }
+inline double GetF64(const unsigned char* p) noexcept { std::uint64_t v=0;for(int s=0;s<8;++s)v|=static_cast<std::uint64_t>(p[s])<<(8*s);double d;std::memcpy(&d,&v,8);return d; }
+}  // namespace detail
+
+inline bool ValidEvent(const Event& e) noexcept {
+    return e.seq>0 && std::isfinite(e.x) && std::isfinite(e.z) && std::isfinite(e.radius) && std::isfinite(e.depth) &&
+           e.radius>0.0 && e.radius<=kMaxEditRadius && e.depth>0.0 && e.depth<=std::max(8.0,2.0*e.radius) &&
+           std::fabs(e.x)<1e9 && std::fabs(e.z)<1e9;
+}
+
+class Edits {
+public:
+    // Registers the event in every block its box touches. False (nothing done) when invalid or its seq was applied.
+    bool Apply(const Event& e) {
+        if(!ValidEvent(e) || all_.count(e.seq))return false;
+        all_.emplace(e.seq,e);
+        const std::int32_t x0=BlockIndex(e.x-e.radius),x1=BlockIndex(e.x+e.radius),z0=BlockIndex(e.z-e.radius),z1=BlockIndex(e.z+e.radius);
+        for(std::int32_t bx=x0;bx<=x1;++bx)
+            for(std::int32_t bz=z0;bz<=z1;++bz) {
+                std::vector<Event>& v=byBlock_[BlockKey{bx,bz}];
+                v.insert(std::upper_bound(v.begin(),v.end(),e,[](const Event& a,const Event& b){return a.seq<b.seq;}),e);
+            }
+        return true;
+    }
+    std::size_t Count() const noexcept { return all_.size(); }
+    bool Has(std::uint32_t seq) const { return all_.count(seq)!=0; }
+    void Clear() { all_.clear();byBlock_.clear(); }
+    const std::vector<Event>* EventsIn(const BlockKey& k) const {
+        const auto it=byBlock_.find(k);
+        return it==byBlock_.end() ? nullptr : &it->second;
+    }
+    // The total dig at a world point, m (>= 0).
+    double Dig(double wx,double wz) const {
+        const auto it=byBlock_.find(BlockOf(wx,wz));
+        if(it==byBlock_.end())return 0.0;
+        std::int64_t sum=0;   // 2^-16 m, per event rounded, so the sum does not depend on the order
+        for(const Event& e:it->second) {
+            const double dx=wx-e.x,dz=wz-e.z;
+            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
+            if(!(t<1.0))continue;
+            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+            sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
+        }
+        return static_cast<double>(sum)*(1.0/65536.0);
+    }
+    // The final ground: base - digs.
+    double Sample(double wx,double wz) const { return Ground(wx,wz)-Dig(wx,wz); }
+    void FinalGrid(const BlockKey& k,std::vector<double>& out) const {
+        out.resize(static_cast<std::size_t>(kSamples)*kSamples);
+        const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
+        for(int j=0;j<kSamples;++j)
+            for(int i=0;i<kSamples;++i)out[static_cast<std::size_t>(j)*kSamples+i]=Sample(ox+i*kCell,oz+j*kCell);
+    }
+    // Fixed little-endian bytes, events in seq order: "SWED", version, count, then per event seq u32, shape u8, x z radius depth f64.
+    std::vector<unsigned char> Serialize() const {
+        std::vector<unsigned char> b;
+        b.reserve(12+all_.size()*kEventBytes);
+        b.insert(b.end(),kEditMagic,kEditMagic+4);
+        detail::PutU32(b,kEditVersion);detail::PutU32(b,static_cast<std::uint32_t>(all_.size()));
+        for(const auto& kv:all_) {
+            const Event& e=kv.second;
+            detail::PutU32(b,e.seq);b.push_back(e.shape);
+            detail::PutF64(b,e.x);detail::PutF64(b,e.z);detail::PutF64(b,e.radius);detail::PutF64(b,e.depth);
+        }
+        return b;
+    }
+    // Adds the events of a serialised table. False (and nothing added) on a malformed buffer.
+    bool Deserialize(const unsigned char* p,std::size_t n) {
+        if(n<12 || std::memcmp(p,kEditMagic,4)!=0 || detail::GetU32(p+4)!=kEditVersion)return false;
+        const std::uint32_t count=detail::GetU32(p+8);
+        if((n-12)/kEventBytes!=count || (n-12)%kEventBytes!=0)return false;
+        std::vector<Event> evs;
+        for(std::uint32_t i=0;i<count;++i) {
+            const unsigned char* q=p+12+static_cast<std::size_t>(i)*kEventBytes;
+            Event e;e.seq=detail::GetU32(q);e.shape=q[4];e.x=detail::GetF64(q+5);e.z=detail::GetF64(q+13);e.radius=detail::GetF64(q+21);e.depth=detail::GetF64(q+29);
+            if(!ValidEvent(e))return false;
+            evs.push_back(e);
+        }
+        for(const Event& e:evs)Apply(e);
+        return true;
+    }
+    // A stable 64-bit hash of the event set (FNV-1a over the serialised bytes); equal sets hash alike on any machine.
+    std::uint64_t Hash() const {
+        const std::vector<unsigned char> b=Serialize();
+        return terraindig::Fnv1a64(b.data(),b.size());
+    }
+private:
+    std::map<std::uint32_t,Event> all_;
+    std::map<BlockKey,std::vector<Event>> byBlock_;
+};
+
+// ---------------------------------------------------------------------------------------------------- the physics window
+// The blocks that may be live: wholly inside the Havok world's square, `margin` m in from its edge, in local terms.
+struct Window { Origin origin; double half=3000.0,margin=100.0; };
+inline bool InWindow(const Window& w,const BlockKey& k) noexcept {
+    const double x0=BlockOriginX(k)-w.origin.x,z0=BlockOriginZ(k)-w.origin.z,in=w.half-w.margin;
+    return x0>=-in && x0+kBlock<=in && z0>=-in && z0+kBlock<=in;
+}
+// ---------------------------------------------------------------------------------------------------- the block ring
+enum Priority : int { kPlayer=0,kLive=1,kShell=2,kCamera=3 };
+struct Focus { double x=0,z=0,radius=0; int priority=kPlayer; };
+struct Slot { bool used=false; BlockKey key; };
+struct PlanParams {
+    int maxOps=2;               // slot changes per frame
+    double hysteresis=512.0;    // m past a focus's radius a block is kept (not recycled for lack of need)
+};
+struct Op { int slot=0; bool hadOld=false; BlockKey from,to; };
+struct PlanResult {
+    std::vector<Op> ops;          // do these now (slot s: from -> to)
+    std::vector<BlockKey> unmet;  // wanted, and no slot can be freed for them (the caller sleeps units)
+    std::vector<BlockKey> deferred;  // wanted, a slot is free for them, held back only by the per-frame cap
+};
+
+namespace detail {
+struct Rank {
+    int priority=0,notUnder=1;
+    double nearest=0,centre=0;
+    BlockKey key;
+    bool operator<(const Rank& o) const noexcept {
+        if(priority!=o.priority)return priority<o.priority;
+        if(notUnder!=o.notUnder)return notUnder<o.notUnder;
+        if(nearest!=o.nearest)return nearest<o.nearest;
+        if(centre!=o.centre)return centre<o.centre;
+        return key<o.key;
+    }
+};
+inline double NearestDistance(const Focus& f,const BlockKey& k) noexcept {
+    const double x0=BlockOriginX(k),z0=BlockOriginZ(k);
+    const double dx=f.x<x0 ? x0-f.x : f.x>x0+kBlock ? f.x-(x0+kBlock) : 0.0;
+    const double dz=f.z<z0 ? z0-f.z : f.z>z0+kBlock ? f.z-(z0+kBlock) : 0.0;
+    return std::sqrt(dx*dx+dz*dz);
+}
+inline double CentreDistance(const Focus& f,const BlockKey& k) noexcept {
+    const double dx=f.x-BlockCentreX(k),dz=f.z-BlockCentreZ(k);
+    return std::sqrt(dx*dx+dz*dz);
+}
+}  // namespace detail
+
+// The blocks a focus's circle touches (nearest point of the block within its radius).
+inline std::vector<BlockKey> BlocksFor(const Focus& f) {
+    std::vector<BlockKey> out;
+    if(!std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>=0.0) || f.radius>1e6)return out;
+    const std::int32_t x0=BlockIndex(f.x-f.radius),x1=BlockIndex(f.x+f.radius),z0=BlockIndex(f.z-f.radius),z1=BlockIndex(f.z+f.radius);
+    for(std::int32_t bx=x0;bx<=x1;++bx)
+        for(std::int32_t bz=z0;bz<=z1;++bz)
+            if(detail::NearestDistance(f,{bx,bz})<=f.radius)out.push_back({bx,bz});
+    return out;
+}
+
+// What to do this frame. `slots`: the pool (its size is the budget). `pinned`: assigned blocks with something alive on
+// them (never recycled). Needed blocks are ranked (priority, the focus's own block first, nearest); each missing one
+// takes a free slot, else the farthest unpinned block outside every focus's keep range, else the farthest in a keep
+// range but not needed, else a needed block of lower rank. Nothing left: it is unmet.
+inline PlanResult Plan(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const std::set<BlockKey>& pinned,const PlanParams& pp,
+                       const Window* window=nullptr) {
+    using detail::Rank;
+    PlanResult res;
+    std::map<BlockKey,Rank> need;
+    for(const Focus& f:foci) {
+        const BlockKey under=BlockOf(f.x,f.z);
+        std::vector<BlockKey> bs=BlocksFor(f);
+        if(std::find(bs.begin(),bs.end(),under)==bs.end() && std::isfinite(f.x) && std::isfinite(f.z))bs.push_back(under);
+        for(const BlockKey& k:bs) {
+            if(window && !InWindow(*window,k))continue;   // nothing can be placed there
+            Rank r;r.priority=f.priority;r.notUnder=k==under ? 0 : 1;r.nearest=detail::NearestDistance(f,k);r.centre=detail::CentreDistance(f,k);r.key=k;
+            const auto it=need.find(k);
+            if(it==need.end())need.emplace(k,r);else if(r<it->second)it->second=r;
+        }
+    }
+    std::vector<Rank> order;
+    for(const auto& kv:need)order.push_back(kv.second);
+    std::sort(order.begin(),order.end());
+
+    std::map<BlockKey,int> held;
+    for(std::size_t s=0;s<slots.size();++s)if(slots[s].used)held.emplace(slots[s].key,static_cast<int>(s));
+    // The distance of a held block to the nearest focus, and whether any keep range reaches it.
+    const auto farness=[&](const BlockKey& k,bool* keep) {
+        double best=std::numeric_limits<double>::infinity();
+        bool kept=false;
+        for(const Focus& f:foci) {
+            const double d=detail::NearestDistance(f,k);
+            best=std::min(best,d);
+            if(d<=f.radius+pp.hysteresis)kept=true;
+        }
+        *keep=kept;
+        return best;
+    };
+    std::vector<char> reserved(slots.size(),0);
+    for(const Rank& m:order) {
+        if(held.count(m.key))continue;
+        int pick=-1;
+        for(std::size_t s=0;s<slots.size() && pick<0;++s)if(!slots[s].used && !reserved[s])pick=static_cast<int>(s);
+        if(pick<0) {
+            int bestClass=3;double bestFar=-1.0;Rank bestRank;
+            for(std::size_t s=0;s<slots.size();++s) {
+                if(!slots[s].used || reserved[s] || pinned.count(slots[s].key))continue;
+                const BlockKey& k=slots[s].key;
+                bool keep=false;
+                const double far=farness(k,&keep);
+                const auto nit=need.find(k);
+                int cls=nit!=need.end() ? 2 : keep ? 1 : 0;
+                if(cls==2 && !(m<nit->second))continue;   // only a needed block ranked below the wanted one may go
+                bool better=false;
+                if(pick<0 || cls<bestClass)better=true;
+                else if(cls==bestClass) {
+                    if(cls==2)better=bestRank<nit->second;
+                    else better=far>bestFar;
+                }
+                if(better) {pick=static_cast<int>(s);bestClass=cls;bestFar=far;if(cls==2)bestRank=nit->second;}
+            }
+        }
+        if(pick<0) {res.unmet.push_back(m.key);continue;}
+        reserved[static_cast<std::size_t>(pick)]=1;
+        if(static_cast<int>(res.ops.size())>=pp.maxOps) {res.deferred.push_back(m.key);continue;}
+        Op op;op.slot=pick;op.hadOld=slots[static_cast<std::size_t>(pick)].used;op.from=slots[static_cast<std::size_t>(pick)].key;op.to=m.key;
+        res.ops.push_back(op);
+    }
+    return res;
+}
+inline void ApplyOps(std::vector<Slot>& slots,const std::vector<Op>& ops) {
+    for(const Op& o:ops) {slots[static_cast<std::size_t>(o.slot)].used=true;slots[static_cast<std::size_t>(o.slot)].key=o.to;}
+}
+
+// ---------------------------------------------------------------------------------------------------- impact prediction
+struct Impact { bool hit=false; double t=0,x=0,y=0,z=0; };
+// p + v t + a t^2 / 2 against the final ground (Edits::Sample): marched in steps of at most `step` s and 16 m, then
+// bisected. No hit within tMax: hit=false. Starting at or under the ground: hit at t=0.
+inline Impact PredictImpact(const Edits& ed,const double p[3],const double v[3],const double a[3],double tMax,double step=0.1) {
+    Impact out;
+    if(!(tMax>0.0) || !(step>0.0))return out;
+    const auto pos=[&](double t,double q[3]) { for(int i=0;i<3;++i)q[i]=p[i]+v[i]*t+0.5*a[i]*t*t; };
+    const auto above=[&](double t,double q[3]) { pos(t,q);return q[1]-ed.Sample(q[0],q[2]); };
+    double q[3];
+    if(above(0.0,q)<=0.0) {out.hit=true;out.t=0.0;out.x=q[0];out.y=q[1];out.z=q[2];return out;}
+    const double speed=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+    const double dt=speed>1e-9 ? std::min(step,16.0/speed) : step;
+    double t0=0.0;
+    while(t0<tMax) {
+        const double t1=std::min(tMax,t0+dt);
+        if(above(t1,q)<=0.0) {
+            double lo=t0,hi=t1;
+            for(int it=0;it<60;++it) {
+                const double mid=0.5*(lo+hi);
+                if(above(mid,q)<=0.0)hi=mid;else lo=mid;
+            }
+            above(hi,q);
+            out.hit=true;out.t=hi;out.x=q[0];out.y=q[1];out.z=q[2];
+            return out;
+        }
+        t0=t1;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------------------- the runtime's ground
+// (src/streamworld.cpp, docs/streamworld-re.md §9.4). Local = world - origin; a live block's body and render piece both
+// sit at (block origin - origin.x, kBodyY, block origin z - origin.z): its box, kBodyY + [-500, 3500], inside the stock
+// +-3000 physics world (y 0 would put its top at 3500, past it). A sample stores the local height less kBodyY, rounded to
+// the nearest step (the dig's terraindig::Quantize floors: up to a whole step under; the streamed ground is judged
+// against half a step), and the render vertex's model y is that sample's own float value, so render and collision are
+// one surface.
+constexpr double kBodyY=-1500.0;
+constexpr double kHalfStep=static_cast<double>(kHeightScale)*0.5;
+inline std::uint16_t QuantizeNear(double local) noexcept {
+    const double s=(local-kBodyY-static_cast<double>(kHeightOffset))/static_cast<double>(kHeightScale);
+    if(!(s>0.0))return 0;
+    if(s>=65535.0)return 65535;
+    return static_cast<std::uint16_t>(std::floor(s+0.5));
+}
+// The sample's local height as the height field computes it (float q * scale + offset, then the body's y).
+inline double StoredLocal(std::uint16_t q) noexcept { return static_cast<double>(Dequantize(q))+kBodyY; }
+
+// One cell's surface (the height field's fold 0, and the render's index order a,b,c,d,c,b): A (c, r), B (c+1, r),
+// C (c, r+1), D (c+1, r+1); fx, fz in [0, 1] across the cell. Triangle ABC where fx + fz <= 1, else DCB.
+inline double FoldHeight(double a,double b,double c,double d,double fx,double fz) noexcept {
+    if(fx+fz<=1.0)return a+fx*(b-a)+fz*(c-a);
+    return d+(1.0-fx)*(c-d)+(1.0-fz)*(b-d);
+}
+// The streamed ground's world height at (wx, wz) as a ray finds it: the four samples around (each the final ground,
+// stored as the block stores it under this origin's y), the cell's fold. The samples are on the world's 4 m grid.
+inline double SurfaceY(const Edits& ed,double originY,double wx,double wz) {
+    const double gx=std::floor(wx/kCell),gz=std::floor(wz/kCell);
+    const double x0=gx*kCell,z0=gz*kCell;
+    const auto at=[&](double x,double z) { return StoredLocal(QuantizeNear(ed.Sample(x,z)-originY))+originY; };
+    return FoldHeight(at(x0,z0),at(x0+kCell,z0),at(x0,z0+kCell),at(x0+kCell,z0+kCell),(wx-x0)/kCell,(wz-z0)/kCell);
+}
+
+// The window's blocks' rectangle in local coordinates (the ground's edge); false when no block fits.
+inline bool WindowRect(const Window& w,double lo[2],double hi[2]) noexcept {
+    const double in=w.half-w.margin;
+    if(!(in>=kBlock*0.5))return false;
+    const double o[2]={w.origin.x,w.origin.z};
+    for(int a=0;a<2;++a) {
+        const double first=std::ceil((-in+o[a])/kBlock),last=std::floor((in+o[a])/kBlock)-1.0;   // block indices
+        if(last<first)return false;
+        lo[a]=first*kBlock-o[a];hi[a]=(last+1.0)*kBlock-o[a];
+    }
+    return true;
+}
+// ---------------------------------------------------------------------------------------------------- the STREAM file
+// pylib/streamworld.py (docs/streamworld-re.md §11): a 40-byte header '<4sIIIffIffHH' and 112 bytes a slot '<32s64s3fI'.
+constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112;
+struct StreamSlot { char model[33]={},body[65]={}; float park[3]={}; };
+struct StreamFile {
+    std::uint32_t version=0,count=0,ring=0,samples=0;
+    float block=0,cell=0,offset=0,scale=0;
+    std::uint16_t flatQ=0;
+    std::vector<StreamSlot> slots;
+};
+namespace detail {
+inline float GetF32(const unsigned char* p) noexcept { const std::uint32_t v=GetU32(p);float f;std::memcpy(&f,&v,4);return f; }
+}
+// False (and `why` says which) when the bytes are not a STREAM file this runtime's blocks match.
+inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,const char** why) {
+    const auto fail=[&](const char* w){ if(why)*why=w;return false; };
+    if(!p || n<kStreamHeader)return fail("shorter than its header");
+    if(std::memcmp(p,"EDSW",4)!=0)return fail("not EDSW");
+    StreamFile f;
+    f.version=detail::GetU32(p+4);f.count=detail::GetU32(p+8);f.ring=detail::GetU32(p+12);
+    f.block=detail::GetF32(p+16);f.cell=detail::GetF32(p+20);f.samples=detail::GetU32(p+24);
+    f.offset=detail::GetF32(p+28);f.scale=detail::GetF32(p+32);
+    f.flatQ=static_cast<std::uint16_t>(p[36]|p[37]<<8);
+    if(f.version!=1)return fail("version is not 1");
+    if(f.count!=static_cast<std::uint32_t>(kPoolSlots) || f.ring>f.count)return fail("slot count is not the runtime's");
+    if(f.block!=static_cast<float>(kBlock) || f.cell!=static_cast<float>(kCell) || f.samples!=static_cast<std::uint32_t>(kSamples))
+        return fail("block / cell / samples are not the runtime's");
+    if(f.offset!=kHeightOffset || f.scale!=kHeightScale)return fail("height quantisation is not the runtime's");
+    if(n!=kStreamHeader+static_cast<std::size_t>(f.count)*kStreamSlotBytes)return fail("size is not header + slots");
+    for(std::uint32_t i=0;i<f.count;++i) {
+        const unsigned char* s=p+kStreamHeader+static_cast<std::size_t>(i)*kStreamSlotBytes;
+        StreamSlot sl;
+        std::memcpy(sl.model,s,32);std::memcpy(sl.body,s+32,64);
+        for(int k=0;k<3;++k)sl.park[k]=detail::GetF32(s+96+4*k);
+        if(!sl.model[0] || !std::isfinite(sl.park[0]) || !std::isfinite(sl.park[1]) || !std::isfinite(sl.park[2]))
+            return fail("a slot without a model or a parking place");
+        for(const StreamSlot& o:f.slots)
+            if(std::fabs(o.park[0]-sl.park[0])<1.0f && std::fabs(o.park[1]-sl.park[1])<1.0f && std::fabs(o.park[2]-sl.park[2])<1.0f)
+                return fail("two slots parked on one place");
+        f.slots.push_back(sl);
+    }
+    out=std::move(f);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------- a block's build
+// The pool's render piece (pylib/fmb_build.py leaf_blob, fold_bc): 8 x 8 leaves of 33 x 33 vertices, leaf (lc, lr)
+// covering samples [lc*32, lc*32+32] x [lr*32, lr*32+32], its vertex r*33 + c at model (x, z) = ((lc*32+c)*4,
+// (lr*32+r)*4). Normals from the final ground's central differences (neighbour blocks' samples at the edges).
+constexpr int kLeafCells=32,kLeafSide=kLeafCells+1,kLeavesPerSide=kCells/kLeafCells,kLeaves=kLeavesPerSide*kLeavesPerSide;
+constexpr int kLeafVerts=kLeafSide*kLeafSide;
+struct BlockBuild {
+    BlockKey key;
+    std::vector<std::uint16_t> q;                 // kSamples^2, row-major (j * kSamples + i): the height field's storage
+    std::vector<terraindig::Vertex> verts;        // kLeaves * kLeafVerts, leaf lr*8+lc first
+    float lo[kLeaves]={},hi[kLeaves]={};          // each leaf's model y range
+};
+inline void BuildBlock(const Edits& ed,const BlockKey& k,double originY,BlockBuild& out) {
+    out.key=k;
+    constexpr int kRing=kSamples+2;   // one sample more on each side for the normals
+    std::vector<double> h(static_cast<std::size_t>(kRing)*kRing);
+    const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
+    for(int j=0;j<kRing;++j)
+        for(int i=0;i<kRing;++i)
+            h[static_cast<std::size_t>(j)*kRing+i]=ed.Sample(ox+(i-1)*kCell,oz+(j-1)*kCell)-originY;
+    out.q.resize(static_cast<std::size_t>(kSamples)*kSamples);
+    for(int j=0;j<kSamples;++j)
+        for(int i=0;i<kSamples;++i)
+            out.q[static_cast<std::size_t>(j)*kSamples+i]=QuantizeNear(h[static_cast<std::size_t>(j+1)*kRing+i+1]);
+    out.verts.resize(static_cast<std::size_t>(kLeaves)*kLeafVerts);
+    for(int lr=0;lr<kLeavesPerSide;++lr)
+        for(int lc=0;lc<kLeavesPerSide;++lc) {
+            const int leaf=lr*kLeavesPerSide+lc;
+            float lo=std::numeric_limits<float>::infinity(),hi=-lo;
+            for(int r=0;r<kLeafSide;++r)
+                for(int c=0;c<kLeafSide;++c) {
+                    const int i=lc*kLeafCells+c,j=lr*kLeafCells+r;
+                    terraindig::Vertex& v=out.verts[static_cast<std::size_t>(leaf)*kLeafVerts+static_cast<std::size_t>(r)*kLeafSide+c];
+                    const float y=Dequantize(out.q[static_cast<std::size_t>(j)*kSamples+i]);
+                    v.p[0]=static_cast<float>(i*kCell);v.p[1]=y;v.p[2]=static_cast<float>(j*kCell);
+                    const double dx=(h[static_cast<std::size_t>(j+1)*kRing+i+2]-h[static_cast<std::size_t>(j+1)*kRing+i])/(2.0*kCell);
+                    const double dz=(h[static_cast<std::size_t>(j+2)*kRing+i+1]-h[static_cast<std::size_t>(j)*kRing+i+1])/(2.0*kCell);
+                    const double len=std::sqrt(dx*dx+1.0+dz*dz);
+                    v.n[0]=static_cast<float>(-dx/len);v.n[1]=static_cast<float>(1.0/len);v.n[2]=static_cast<float>(-dz/len);
+                    lo=std::min(lo,y);hi=std::max(hi,y);
+                }
+            out.lo[leaf]=lo;out.hi[leaf]=hi;
+        }
+}
+// A leaf's place in the block from its model box (the chunk's L+0x10 centre, +0x20 half): -1 when it is not one.
+inline int LeafOf(float cx,float cz,float hx,float hz) noexcept {
+    const float side=static_cast<float>(kLeafCells*kCell);
+    if(!(std::fabs(2.0f*hx-side)<0.5f) || !(std::fabs(2.0f*hz-side)<0.5f))return -1;
+    const float fc=(cx-hx)/side,fr=(cz-hz)/side;
+    const int lc=static_cast<int>(std::floor(fc+0.5f)),lr=static_cast<int>(std::floor(fr+0.5f));
+    if(lc<0 || lr<0 || lc>=kLeavesPerSide || lr>=kLeavesPerSide || std::fabs(fc-lc)>0.01f || std::fabs(fr-lr)>0.01f)return -1;
+    return lr*kLeavesPerSide+lc;
+}
+
+// The umbra object box (fieldshare.cpp CopyChunk, the game's own): rows k = half k * world row k, row 3 = centre over
+// the world matrix + w (the constant at EDF+0x1765B90) * its row 3. False when any value is not finite or past
+// `most` (umbra's space library is ruined by a wild box: docs/feedback-2026-10-25-greymap.md).
+inline bool ObbOf(const float centre[3],const float half[3],const float world[16],const float w[4],float obb[16],float most=1e6f) noexcept {
+    for(int i=0;i<4;++i) {
+        obb[i]=half[0]*world[i];
+        obb[4+i]=half[1]*world[4+i];
+        obb[8+i]=half[2]*world[8+i];
+        obb[12+i]=centre[0]*world[i]+centre[1]*world[4+i]+centre[2]*world[8+i]+w[i]*world[12+i];
+    }
+    for(int i=0;i<16;++i)if(!std::isfinite(obb[i]) || std::fabs(obb[i])>most)return false;
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------- the probe's track
+// The racetrack the probe's focus flies (tests/autopilot/streamworld_run.py): the rectangle x in [-xh, xh], z in
+// [-zh, zh] (local), counter-clockwise from (-xh, -zh); `s` m along it.
+inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
+    const double lap=4.0*(xh+zh);
+    double t=std::fmod(s,lap);
+    if(t<0.0)t+=lap;
+    if(t<2.0*xh){*x=-xh+t;*z=-zh;return;}
+    t-=2.0*xh;
+    if(t<2.0*zh){*x=xh;*z=-zh+t;return;}
+    t-=2.0*zh;
+    if(t<2.0*xh){*x=xh-t;*z=zh;return;}
+    t-=2.0*xh;
+    *x=-xh;*z=zh-t;
+}
+
+// The autopilot's `probe streamworld ...` (src/streamworld.cpp, tests/autopilot/streamworld_run.py):
+//   status                       the slot table, the ground under the player, the last frame's cost
+//   dig X Z [RADIUS] [DEPTH]     one edit event at world (X, Z) (default 20 m, 6 m)
+//   racetrack [dist=M] [speed=M/S] [alt=M] [xh=M] [zh=M] [r=M] [slots=N] [digs=N]
+//                                a focus flown round the rectangle |x| <= xh, |z| <= zh (local) for dist m at speed,
+//                                its radius r, the pool capped at `slots` (so blocks are recycled), `digs` events far
+//                                ahead of it on the track; then a tank parked on the first dig's block for 10 s.
+struct ProbeRequest {
+    enum Kind : int { kNone,kStatus,kDig,kTrack } kind=kNone;
+    double x=0,z=0,radius=20.0,depth=6.0;
+    double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
+    int slots=9,digs=3;
+    double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
+    int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
+                        // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
+                        // follow a real object
+};
+inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
+    const auto fail=[&](const char* w){ if(why)*why=w;return false; };
+    if(!args)return fail("no arguments");
+    while(*args==' ')++args;
+    ProbeRequest r;
+    const auto word=[&](const char* w) {
+        const std::size_t n=std::strlen(w);
+        if(std::strncmp(args,w,n)!=0 || (args[n]!=0 && args[n]!=' '))return false;
+        args+=n;return true;
+    };
+    const auto number=[&](double* v) {
+        while(*args==' ')++args;
+        if(!*args)return false;
+        char* end=nullptr;
+        const double d=std::strtod(args,&end);
+        if(end==args || !std::isfinite(d) || (*end!=0 && *end!=' '))return false;
+        *v=d;args=end;return true;
+    };
+    if(word("status"))r.kind=ProbeRequest::kStatus;
+    else if(word("dig")) {
+        r.kind=ProbeRequest::kDig;
+        if(!number(&r.x) || !number(&r.z))return fail("dig wants X Z [RADIUS] [DEPTH]");
+        if(number(&r.radius))number(&r.depth);
+        Event e;e.seq=1;e.x=r.x;e.z=r.z;e.radius=r.radius;e.depth=r.depth;
+        if(!ValidEvent(e))return fail("dig: not a valid event (radius 0..1000, depth 0..max(8, 2 radius))");
+    } else if(word("racetrack")) {
+        r.kind=ProbeRequest::kTrack;
+        for(;;) {
+            while(*args==' ')++args;
+            if(!*args)break;
+            const char* eq=std::strchr(args,'=');
+            if(!eq)return fail("racetrack options are key=value");
+            const std::string key(args,static_cast<std::size_t>(eq-args));
+            args=eq+1;
+            double v=0;
+            if(!number(&v))return fail("racetrack: a value is not a number");
+            if(key=="dist")r.dist=v;else if(key=="speed")r.speed=v;else if(key=="alt")r.alt=v;
+            else if(key=="xh")r.xh=v;else if(key=="zh")r.zh=v;else if(key=="r")r.r=v;
+            else if(key=="slots")r.slots=static_cast<int>(v);else if(key=="digs")r.digs=static_cast<int>(v);
+            else if(key=="hold")r.hold=v;
+            else if(key=="tow"){if(v!=0.0 && v!=1.0)return fail("racetrack: tow is 0 or 1");r.tow=static_cast<int>(v);}
+            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold tow)");
+        }
+        if(!(r.dist>0 && r.dist<=1e6) || !(r.speed>0 && r.speed<=2000) || !(r.alt>=0 && r.alt<=2000) || !(r.xh>=100) ||
+           !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||
+           !(r.hold>=0 && r.hold<=120))
+            return fail("racetrack: a value out of range");
+    } else return fail("expected status, dig or racetrack");
+    while(*args==' ')++args;
+    if(*args)return fail("trailing words");
+    out=r;
+    return true;
+}
+
+}  // namespace crew::streamworld

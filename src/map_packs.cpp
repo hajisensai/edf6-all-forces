@@ -1,0 +1,839 @@
+// Extra map resource packs (map_packs.h; docs/streamworld-objects-re.md §5.6).
+//
+// Open (worker thread, its Havok memory router up the way WorkThread_MapPreLoad 0x11D820 sets it):
+//   MapResource made the way the map load makes its own (0x117F90 0x1181C1..0x1182B1, make_shared: a 0x6B8 block from
+//   0x12D85B0, control vtable 0x176A178, the object at +0x10: 0x113E60 cache, 0x114340 collision table, 0x1140A0 hasher,
+//   0x190010 cache -> MapResource), then the map load's own open 0x190770(MapResource, L"app:/Map/<name>.mac",
+//   L"app:/Map/<name>.rab", true): the RAB into +0x18 (0x192870: its MODEL / TEXTURE members built, the textures bound
+//   inside the same archive), the MAC's map.mapo (+0x58 / +0x5C: the collision groups), the MAD's collision.hkt into the
+//   collision table +0x238 (0x18C5E0); the navmesh files it then asks for are not in a pack (each load returns false,
+//   0xDA7C0 / 0x11A57D0). Then 0x18F170 (the map load's "map::async::CreateStaticResource"): each model of the RAB
+//   asked of the pack's cache once, so the builds that follow find them made.
+// Find (any thread): the 40 calls of 0x18DD30 come here. The cache asked first; on a miss (out null) each open pack's
+// cache (+0x60) with the same call. Packs published / withdrawn under an SRW lock held only around the list (the close
+// itself runs outside it: the dtor takes the game's own locks).
+// Close (game thread, its own router): the MapResource's shared_ptr let go -> 0x123F30 -> dtor 0x116460 (0x101100 lets
+// the RAB's archive go, the collision table and the cached models freed) -> 0x123D40 frees the block. Only once no user
+// holds the pack and nothing outside it holds any of its resources (Referencers: the cache entries' shared_ptr counts
+// back to what the open left), polled by Tick: out of Find, counted again, then let go. Until then it is still found.
+// Terrain (0x1169B0, any thread): its <stem>.fmb lookup 0x18F720 at 0x117084 comes to TerrainLookup: the map's own answer
+// (the externals table, then its MAC members by 0x1198D0, which the stock path asks next), else an open pack's MAC
+// member, handed back as an entry whose +8 is the member's data (what 0x11708E reads of a 0x18F720 hit).
+#include "map_packs.h"
+#include "edf_layout.h"
+#include "memory.h"
+#include "plugin_log.h"
+#include <new>
+#include <Windows.h>
+#include <psapi.h>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <iterator>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace crew::mappacks {
+namespace {
+// The lookup and its callers (every reference to 0x18DD30 in EDF.dll is one of these calls).
+constexpr unsigned kLookup=0x18DD30;
+constexpr unsigned kLookupSites[]={0x119E89,0x13189A,0x13195A,0x131A2C,0x131D7E,0x13E47C,0x13E61D,0x13EE7C,0x13EF2F,0x13EFFE,
+                                   0x1454D9,0x1455AA,0x14593F,0x149549,0x14A55F,0x14A59B,0x14A756,0x14EF1C,0x14EFDF,0x14F4B5,
+                                   0x14F630,0x152A6F,0x152A9F,0x152E91,0x155934,0x1559F4,0x155E3B,0x155FF8,0x1562C5,0x156375,
+                                   0x157E7C,0x15818B,0x158DA8,0x158E94,0x15B857,0x161428,0x16149F,0x16153F,0x1615D8,0x161650};
+const unsigned char kLookupSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C};
+
+// The MapResource (0x117F90's make_shared) and its open.
+constexpr unsigned kNew=0x12D85B0,kCacheCtor=0x113E60,kCollisionCtor=0x114340,kHasherCtor=0x1140A0,kCacheOwner=0x190010;
+constexpr unsigned kOpen=0x190770,kWarm=0x18F170,kCtrlVtbl=0x176A178,kCtrlDestroy=0x123F30,kCtrlDelete=0x123D40;
+const unsigned char kNewSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xEB,0x0F,0x48,0x8B,0xCB,0xE8,0x47};
+const unsigned char kCacheCtorSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x4C,0x24,0x08,0x55,0x56,0x57,0x41,0x56,0x41};
+const unsigned char kCollisionCtorSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x6C,0x24,0x20,0x48,0x89,0x4C,0x24,0x08,0x56};
+const unsigned char kHasherCtorSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x8B,0xD9,0x45,0x33,0xD2,0x4C,0x8B,0xD9,0x66,0x90};
+const unsigned char kCacheOwnerSig[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x37,0xF0,0xE5};
+const unsigned char kOpenSig[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
+const unsigned char kWarmSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x57};
+const unsigned char kCtrlDestroySig[]={0x48,0x83,0xC1,0x10,0xE9,0x27,0x25,0xFF,0xFF};   // add rcx,0x10; jmp 0x116460
+constexpr std::size_t kBlockSize=0x6B8,kObject=0x10;
+// MapResource fields (from the object, +0x10 of the block)
+constexpr std::size_t kMacData=0x10,kRabOk=0x28,kCache=0x60,kCollision=0x238,kHasher=0x288;
+constexpr std::size_t kZeroQwords[]={0x1E0,0x1E8,0x1F0,0x200,0x208,0x210,0x220,0x228,0x230,0x690,0x698,0x6A0};
+// The RAB archive holder at MapResource +0x18 {node, owner}: the node's reference count at +0x80 (0x101100 lets one go,
+// the node freed at 0; every model the cache builds takes one more, 0x11031E0 from the model ctor 0x185020).
+constexpr std::size_t kArchive=0x18,kArchiveRefs=0x80;
+// The cache (MapResource +0x60): its CRITICAL_SECTION at +0, the two loaded tables (std::unordered_map, list head at
+// +0x70 / +0xB0; a node +0 next, its shared_ptr value at +0x40 / +0x48; 0x18DD30 reads them so).
+constexpr std::size_t kLoadedHeads[]={0x70,0xB0};
+constexpr std::size_t kNodeValue=0x40,kNodeCtrl=0x48;
+// The lookups' type names (0x18DD30's fourth argument as the Preload ctor passes it).
+constexpr unsigned kModelType=0x176AB40,kHktType=0x176AB48;
+const unsigned char kModelTypeBytes[]={'m',0,'b',0,0,0};
+const unsigned char kHktTypeBytes[]={'h',0,'k',0,'t',0,0,0};
+
+// The terrain lookup of 0x1169B0: 0x18F720(MapResource, const std::wstring*) at 0x117084 (the externals table: a hit's
+// +8 is the data), then 0x1198D0(MAC, name) on a miss (MAC member entries 0x18 bytes, +4 the data's offset from the MAC).
+constexpr unsigned kTerrainFind=0x18F720,kMacFind=0x1198D0,kTerrainSite=0x117084;
+const unsigned char kTerrainFindSig[]={0x40,0x53,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x2B,0xF9,0xE5,0x01,0x48,0x33,0xC4};
+const unsigned char kMacFindSig[]={0x40,0x57,0x4C,0x63,0x41,0x14,0x48,0x8D,0x41,0x14,0x48,0x8B,0xFA,0x45,0x85,0xC0};
+// the bytes after the call: a hit's +8 taken (0x11708E), else [r15+0x10] (the MAC) asked by 0x1198D0 at 0x1170B2
+const unsigned char kTerrainAfter[]={0x48,0x85,0xC0,0x74,0x06,0x48,0x8B,0x40,0x08,0xEB,0x3C};
+constexpr std::size_t kMemberData=4;
+
+// The thread's Havok memory router (WorkThread_MapPreLoad 0x11D820): 0x979C10 ctor, [0x20B73C8] slot 3 threadInit(router,
+// 3), 0x97E510 install; after, 0x97E3E0, slot 4 threadQuit(router, 3), 0x979C40 dtor.
+constexpr unsigned kRouterCtor=0x979C10,kMemorySystem=0x983CB0,kRouterInstall=0x97E510,kRouterClear=0x97E3E0,kRouterDtor=0x979C40;
+const unsigned char kRouterCtorSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0xE8,0x52,0x84,0x01,0x00,0x33,0xC0};
+const unsigned char kMemorySystemSig[]={0x48,0x8B,0x05,0x11,0x37,0x73,0x01,0xC3};
+const unsigned char kRouterInstallSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
+const unsigned char kRouterClearSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x41};
+const unsigned char kRouterDtorSig[]={0xE9,0xEB,0x11,0x00,0x00};
+constexpr std::size_t kMemorySystemSlotInit=3,kMemorySystemSlotQuit=4;
+constexpr int kRouterFlags=3;
+
+using LookupFn=Ref*(__fastcall*)(void*,Ref*,const wchar_t*,const wchar_t*,bool);
+using NewFn=void*(__fastcall*)(std::size_t);
+using CtorFn=void(__fastcall*)(void*);
+using CacheOwnerFn=void(__fastcall*)(void*,void*);
+using OpenFn=bool(__fastcall*)(void*,const wchar_t*,const wchar_t*,bool);
+using RouterFn=void(__fastcall*)(void*);
+using RouterClearFn=void(__fastcall*)();
+using MemorySystemFn=void*(__fastcall*)();
+using MemorySlotFn=void(__fastcall*)(void*,void*,int);
+using TerrainFindFn=const void*(__fastcall*)(unsigned char*,const void*);
+using MacFindFn=const int*(__fastcall*)(const unsigned char*,const wchar_t*);
+
+constexpr int kSlots=8;
+constexpr std::size_t kNameMost=40;
+constexpr ULONGLONG kCountEveryMs=250,kNoteEveryMs=10000;
+struct Pack {
+    char name[kNameMost+1]{};
+    State state=State::kNone;
+    int users=0;
+    unsigned char* block=nullptr;   // the make_shared block (control at +0, MapResource at +0x10)
+    HANDLE worker=nullptr;
+    std::atomic<bool> done{false};
+    bool opened=false,router=false; // the worker's
+    bool published=false;
+    ULONGLONG closingSince=0,lastCount=0,lastNote=0;
+    wchar_t mac[64]{},rab[64]{};
+    Cost cost;
+};
+Pack packs[kSlots];
+
+// The packs Find / TerrainLookup fall back on (an open pack's cache, MapResource +0x60, and its MapResource), written
+// only under listLock.
+SRWLOCK listLock=SRWLOCK_INIT;
+void* liveCache[kSlots]{};
+unsigned char* liveResource[kSlots]{};
+std::atomic<int> liveCount{0};
+bool hooked=false;
+
+// The packs' indexes (<name>.IDX beside each, read once at install): per kind, a name -> the pack answering it.
+struct Known { char name[kNameMost+1]{}; };
+std::vector<Known> known;
+std::unordered_map<std::wstring,int> byName[4];
+
+// Leases (Ensure): the pack ids one caller's names asked for.
+constexpr int kLeases=64;
+struct Lease { bool used=false; int n=0; int ids[kSlots]{}; };
+Lease leases[kLeases];
+
+struct Memory { double ws=0.0,priv=0.0,heap=0.0; };
+Memory MemoryNow() noexcept {
+    PROCESS_MEMORY_COUNTERS_EX m{};
+    Memory r;
+    if(K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),sizeof m)) {
+        r.ws=static_cast<double>(m.WorkingSetSize)/(1024.0*1024.0);
+        r.priv=static_cast<double>(m.PrivateUsage)/(1024.0*1024.0);
+    }
+    // The game's allocator (0x12D85B0 -> the CRT's malloc) is the process heap: what is allocated in it now, apart from
+    // what the heap keeps committed (a freed block is not given back at once: private alone does not tell the two apart).
+    HEAP_SUMMARY hs{};
+    hs.cb=sizeof hs;
+    if(HeapSummary(GetProcessHeap(),0,&hs))r.heap=static_cast<double>(hs.cbAllocated)/(1024.0*1024.0);
+    return r;
+}
+
+void DropStrong(unsigned char* c) noexcept {
+    if(!c)return;
+    if(InterlockedDecrement(reinterpret_cast<volatile LONG*>(c+8))==0) {
+        reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(c,0)[0])(c);
+        if(InterlockedDecrement(reinterpret_cast<volatile LONG*>(c+0xC))==0)reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(c,0)[1])(c);
+    }
+}
+
+// The references held on a pack's resources from outside it: over its cache's two loaded tables, per distinct control
+// block, its use count less the table entries holding it. -1 when the cache is busy (asked again next time).
+int Referencers(unsigned char* cache) noexcept {
+    constexpr int kMost=2048;
+    // 24 KB of scratch made on first use, not in the image's .data (tests/plugin_image_size_guard.py)
+    struct Scratch { unsigned char* ctrl[kMost]; int held[kMost]; };
+    static Scratch* const scratch=new(std::nothrow) Scratch;
+    if(!scratch)return -1;
+    unsigned char** const ctrl=scratch->ctrl;
+    int* const held=scratch->held;
+    auto* const cs=reinterpret_cast<CRITICAL_SECTION*>(cache);
+    if(!TryEnterCriticalSection(cs))return -1;
+    int n=0;
+    bool over=false;
+    for(const std::size_t head:kLoadedHeads) {
+        unsigned char* const h=At<unsigned char*>(cache,head);
+        if(!h)continue;
+        for(unsigned char* node=At<unsigned char*>(h,0);node && node!=h;node=At<unsigned char*>(node,0)) {
+            unsigned char* const c=At<unsigned char*>(node,kNodeCtrl);
+            if(!c || !At<void*>(node,kNodeValue))continue;
+            int k=0;
+            while(k<n && ctrl[k]!=c)++k;
+            if(k==n) {
+                if(n==kMost){over=true;break;}
+                ctrl[n]=c;held[n]=0;++n;
+            }
+            ++held[k];
+        }
+    }
+    int refs=0;
+    for(int k=0;k<n;++k) {
+        const LONG uses=*reinterpret_cast<volatile LONG*>(ctrl[k]+8);
+        if(uses>held[k])refs+=uses-held[k];
+    }
+    LeaveCriticalSection(cs);
+    return over ? -1 : refs;
+}
+int ArchiveRefs(const unsigned char* res) noexcept {
+    const unsigned char* const node=At<const unsigned char*>(res,kArchive);
+    return node ? *reinterpret_cast<const volatile int*>(node+kArchiveRefs) : -1;
+}
+double UsSince(LARGE_INTEGER from) noexcept {
+    LARGE_INTEGER now,freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    return static_cast<double>(now.QuadPart-from.QuadPart)*1e6/static_cast<double>(freq.QuadPart);
+}
+
+bool PrintsOk() noexcept {
+    static int state=0;
+    if(state)return state==1;
+    const bool ok=Matches(kLookup,kLookupSig,sizeof kLookupSig) && Matches(kNew,kNewSig,sizeof kNewSig) &&
+                  Matches(kCacheCtor,kCacheCtorSig,sizeof kCacheCtorSig) && Matches(kCollisionCtor,kCollisionCtorSig,sizeof kCollisionCtorSig) &&
+                  Matches(kHasherCtor,kHasherCtorSig,sizeof kHasherCtorSig) && Matches(kCacheOwner,kCacheOwnerSig,sizeof kCacheOwnerSig) &&
+                  Matches(kOpen,kOpenSig,sizeof kOpenSig) && Matches(kWarm,kWarmSig,sizeof kWarmSig) &&
+                  Matches(kCtrlDestroy,kCtrlDestroySig,sizeof kCtrlDestroySig) &&
+                  At<const void*>(image,kCtrlVtbl)==image+kCtrlDestroy && At<const void*>(image,kCtrlVtbl+8)==image+kCtrlDelete &&
+                  Matches(kModelType,kModelTypeBytes,sizeof kModelTypeBytes) && Matches(kHktType,kHktTypeBytes,sizeof kHktTypeBytes) &&
+                  Matches(kTerrainFind,kTerrainFindSig,sizeof kTerrainFindSig) && Matches(kMacFind,kMacFindSig,sizeof kMacFindSig) &&
+                  Matches(kTerrainSite+5,kTerrainAfter,sizeof kTerrainAfter) && RouterPrintsOk();
+    state=ok ? 1 : 2;
+    return ok;
+}
+
+bool NameOk(const char* name) noexcept {
+    if(!name || !*name)return false;
+    std::size_t n=0;
+    for(;name[n];++n) {
+        const char c=name[n];
+        if(n>=kNameMost || !((c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9') || c=='_'))return false;
+    }
+    return true;
+}
+
+// <game>\Mods\MAP (no trailing slash), or false.
+bool PackFolder(wchar_t (&out)[MAX_PATH]) noexcept {
+    wchar_t path[MAX_PATH];
+    const DWORD n=GetModuleFileNameW(nullptr,path,static_cast<DWORD>(std::size(path)));
+    wchar_t* slash=n && n<std::size(path) ? wcsrchr(path,L'\\') : nullptr;
+    if(!slash)return false;
+    *slash=0;
+    return _snwprintf_s(out,_TRUNCATE,L"%ls\\Mods\\MAP",path)>=0;
+}
+
+// <game>\Mods\MAP\<name>.<ext> is there.
+bool FileThere(const char* name,const wchar_t* ext) noexcept {
+    wchar_t folder[MAX_PATH],full[MAX_PATH];
+    if(!PackFolder(folder) || _snwprintf_s(full,_TRUNCATE,L"%ls\\%hs.%ls",folder,name,ext)<0)return false;
+    const DWORD a=GetFileAttributesW(full);
+    return a!=INVALID_FILE_ATTRIBUTES && !(a&FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// A MapResource made as the map load makes its own (0x117F90 0x1181C1..0x1182B1). The block, or null.
+unsigned char* MakeResource() noexcept {
+    auto* const block=static_cast<unsigned char*>(reinterpret_cast<NewFn>(image+kNew)(kBlockSize));
+    if(!block)return nullptr;
+    std::memset(block,0,kBlockSize);
+    *reinterpret_cast<std::uint32_t*>(block+8)=1;      // uses
+    *reinterpret_cast<std::uint32_t*>(block+0xC)=1;    // weaks
+    *reinterpret_cast<const void**>(block)=image+kCtrlVtbl;
+    unsigned char* const res=block+kObject;
+    reinterpret_cast<CtorFn>(image+kCacheCtor)(res+kCache);
+    for(const std::size_t q:kZeroQwords)*reinterpret_cast<std::uint64_t*>(res+q)=0;
+    reinterpret_cast<CtorFn>(image+kCollisionCtor)(res+kCollision);
+    reinterpret_cast<CtorFn>(image+kHasherCtor)(res+kHasher);
+    reinterpret_cast<CacheOwnerFn>(image+kCacheOwner)(res+kCache,res);
+    return block;
+}
+
+// The shared_ptr's last reference let go: 0x123F30 (the dtor 0x116460), then 0x123D40 (the block freed). True when the
+// dtor ran (the use count reached 0 here).
+bool DropResource(unsigned char* block) noexcept {
+    if(!block)return false;
+    if(InterlockedDecrement(reinterpret_cast<volatile LONG*>(block+8))!=0)return false;
+    reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(block,0)[0])(block);
+    if(InterlockedDecrement(reinterpret_cast<volatile LONG*>(block+0xC))==0)
+        reinterpret_cast<void(__fastcall*)(unsigned char*)>(At<void**>(block,0)[1])(block);
+    return true;
+}
+
+// The open, on its own thread. No fault handler (as streamworld_objects.cpp's builds): a fault inside the game's open may
+// hold one of its locks, and the dump says more than a game left half-locked.
+DWORD WINAPI OpenThread(void* arg) {
+    Pack* const p=static_cast<Pack*>(arg);
+    alignas(16) unsigned char router[kRouterSize]{};
+    p->router=RouterUp(router);
+    if(p->router) {
+        LARGE_INTEGER t0;
+        QueryPerformanceCounter(&t0);
+        unsigned char* const res=p->block+kObject;
+        reinterpret_cast<OpenFn>(image+kOpen)(res,p->mac,p->rab,true);
+        p->cost.openUs=UsSince(t0);
+        p->opened=At<const void*>(res,kMacData)!=nullptr && At<std::uint8_t>(res,kRabOk)!=0;
+        if(p->opened) {
+            QueryPerformanceCounter(&t0);
+            reinterpret_cast<CtorFn>(image+kWarm)(res);
+            p->cost.warmUs=UsSince(t0);
+        }
+        RouterDown(router);
+    }
+    p->done.store(true,std::memory_order_release);
+    return 0;
+}
+
+void Publish(Pack& p) noexcept {
+    AcquireSRWLockExclusive(&listLock);
+    const int id=static_cast<int>(&p-packs);
+    if(!liveCache[id]) {
+        liveCache[id]=p.block+kObject+kCache;
+        liveResource[id]=p.block+kObject;
+        liveCount.fetch_add(1,std::memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&listLock);
+    p.published=true;
+}
+// Out of Find: once the exclusive lock is had, no lookup is inside the pack any more and none starts in it.
+void Withdraw(Pack& p) noexcept {
+    AcquireSRWLockExclusive(&listLock);
+    const int id=static_cast<int>(&p-packs);
+    if(liveCache[id]) {
+        liveCache[id]=nullptr;
+        liveResource[id]=nullptr;
+        liveCount.fetch_sub(1,std::memory_order_release);
+    }
+    ReleaseSRWLockExclusive(&listLock);
+    p.published=false;
+}
+
+// The MapResource let go (game thread, the pack out of Find): its dtor and the memory around it logged.
+void Close(Pack& p,int refs) noexcept {
+    unsigned char* const res=p.block+kObject;
+    p.cost.archiveRefs=ArchiveRefs(res);
+    p.cost.refsAtClose=refs;
+    p.cost.drainMs=p.closingSince ? static_cast<double>(GetTickCount64()-p.closingSince) : 0.0;
+    const Memory before=MemoryNow();
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    p.cost.dtor=DropResource(p.block);
+    p.cost.closeUs=UsSince(t0);
+    const Memory after=MemoryNow();
+    Log("MAPPACK close name=%s dtor=%d us=%.0f drain_ms=%.0f referencers=%d base=%d archive_refs=%d ws_mb=%.1f->%.1f priv_mb=%.1f->%.1f heap_mb=%.1f->%.1f",
+        p.name,p.cost.dtor ? 1 : 0,p.cost.closeUs,p.cost.drainMs,refs,p.cost.baseRefs,p.cost.archiveRefs,before.ws,after.ws,before.priv,after.priv,
+        before.heap,after.heap);
+    p.cost.wsBefore=before.ws;p.cost.privBefore=before.priv;p.cost.wsAfter=after.ws;p.cost.privAfter=after.priv;
+    p.cost.heapBefore=before.heap;p.cost.heapAfter=after.heap;
+    p.block=nullptr;
+    p.state=State::kNone;
+    p.users=0;
+    p.closingSince=0;
+}
+
+// A pack no user holds (game thread): closed when nothing outside it holds any of its resources. Counted while it is
+// still found; at the base count it goes out of Find and is counted again (a lookup that took a reference in between
+// puts it back), so no lookup can find it once it is let go.
+void TryClose(Pack& p) noexcept {
+    const ULONGLONG now=GetTickCount64();
+    if(now-p.lastCount<kCountEveryMs)return;
+    p.lastCount=now;
+    unsigned char* const cache=p.block+kObject+kCache;
+    int refs=Referencers(cache);
+    if(refs>=0 && refs<=p.cost.baseRefs) {
+        Withdraw(p);
+        refs=Referencers(cache);
+        if(refs>=0 && refs<=p.cost.baseRefs){Close(p,refs);return;}
+        Publish(p);
+    }
+    if(now-p.lastNote>=kNoteEveryMs) {
+        p.lastNote=now;
+        Log("MAPPACK closing name=%s waiting_ms=%llu referencers=%d base=%d archive_refs=%d (its resources still held: kept open)",p.name,
+            static_cast<unsigned long long>(now-p.closingSince),refs,p.cost.baseRefs,ArchiveRefs(p.block+kObject));
+    }
+}
+
+// The worker's end taken (game thread): published, failed, or closed at once when every user went meanwhile (nothing
+// could have found it).
+void Finish(Pack& p) noexcept {
+    if(p.state!=State::kOpening || !p.done.load(std::memory_order_acquire))return;
+    WaitForSingleObject(p.worker,INFINITE);
+    CloseHandle(p.worker);
+    p.worker=nullptr;
+    const Memory after=MemoryNow();
+    if(p.opened)p.cost.baseRefs=Referencers(p.block+kObject+kCache);
+    Log("MAPPACK open name=%s ok=%d router=%d open_us=%.0f warm_us=%.0f base_referencers=%d archive_refs=%d ws_mb=%.1f->%.1f priv_mb=%.1f->%.1f heap_mb=%.1f->%.1f",
+        p.name,p.opened ? 1 : 0,p.router ? 1 : 0,p.cost.openUs,p.cost.warmUs,p.cost.baseRefs,p.opened ? ArchiveRefs(p.block+kObject) : -1,
+        p.cost.wsBefore,after.ws,p.cost.privBefore,after.priv,p.cost.heapBefore,after.heap);
+    p.cost.wsAfter=after.ws;p.cost.privAfter=after.priv;p.cost.heapAfter=after.heap;
+    if(!p.opened) {
+        // A half-open MapResource is what the map load leaves on its own failure too (0x117F90 lets it go the same way).
+        if(p.router)DropResource(p.block);
+        p.block=nullptr;   // (no router: the open never ran, the bare MapResource is left rather than freed off-router)
+        p.state=State::kFailed;
+        return;
+    }
+    if(p.cost.baseRefs<0) {
+        // The cache was busy right after the open: nothing outside holds the pack yet (it is not found), so none.
+        p.cost.baseRefs=0;
+    }
+    if(p.users<=0){Close(p,0);return;}
+    p.state=State::kOpen;
+    Publish(p);
+}
+
+Ref* Hook(void* cache,Ref* out,const wchar_t* name,const wchar_t* type,bool flag) noexcept { return Find(cache,out,name,type,flag); }
+
+// --- terrain ---
+// An MSVC std::wstring as 0x18F720 reads it (the text inline below 8 units, else at +0; +0x10 size, +0x18 capacity).
+struct WStr { union { wchar_t buf[8]; const wchar_t* ptr; }; std::size_t size; std::size_t cap; };
+const wchar_t* TextOf(const void* s) noexcept {
+    const auto* const w=static_cast<const WStr*>(s);
+    return w->cap>7 ? w->ptr : w->buf;
+}
+WStr WStrOf(const wchar_t* text) noexcept {
+    WStr w{};
+    w.size=std::wcslen(text);
+    if(w.size<8) {
+        std::wmemcpy(w.buf,text,w.size+1);
+        w.cap=7;
+    } else {
+        w.ptr=text;
+        w.cap=w.size;
+    }
+    return w;
+}
+// The MAC member `name` of `mac` (a MARC: 0x1198D0), its data, or null.
+const unsigned char* MemberData(const unsigned char* mac,const wchar_t* name) noexcept {
+    if(!mac)return nullptr;
+    const int* const e=reinterpret_cast<MacFindFn>(image+kMacFind)(mac,name);
+    if(!e || !e[kMemberData/4])return nullptr;
+    return mac+e[kMemberData/4];
+}
+// An open pack's MAC member `name` (listLock held shared), or null.
+const unsigned char* PackMember(const wchar_t* name) noexcept {
+    for(unsigned char* res:liveResource) {
+        if(!res)continue;
+        if(const unsigned char* d=MemberData(At<const unsigned char*>(res,kMacData),name))return d;
+    }
+    return nullptr;
+}
+// The entry handed back for a pack's member: 0x11708E reads its +8 at once on the same thread.
+struct Entry { const void* unused; const unsigned char* data; };
+thread_local Entry packEntry;
+
+const void* __fastcall TerrainLookup(unsigned char* res,const void* name) noexcept {
+    const void* const hit=reinterpret_cast<TerrainFindFn>(image+kTerrainFind)(res,name);
+    if(hit || liveCount.load(std::memory_order_acquire)==0)return hit;
+    const wchar_t* const text=TextOf(name);
+    if(MemberData(At<const unsigned char*>(res,kMacData),text))return nullptr;   // the stock path's 0x1198D0 finds it next
+    AcquireSRWLockShared(&listLock);
+    const unsigned char* const data=PackMember(text);
+    ReleaseSRWLockShared(&listLock);
+    if(!data) {
+        // The caller reads the miss unchecked (0x1170B7): what died is said first. Missing is the gate that keeps it away.
+        Log("MAPPACK terrain miss name=%ls: neither the map nor an open pack has it (0x1170B7 reads it unchecked)",text);
+        FlushLog();
+        return nullptr;
+    }
+    packEntry=Entry{nullptr,data};
+    return &packEntry;
+}
+
+// A redirected call put back on `stock` (its thunk freed).
+void PutBack(unsigned site,unsigned stock) noexcept {
+    unsigned char* const at=image+site;
+    unsigned char now[5],back[5];
+    std::memcpy(now,at,sizeof now);
+    std::int32_t rel=0;
+    std::memcpy(&rel,now+1,sizeof rel);
+    void* const thunk=at+5+rel;
+    back[0]=now[0];
+    const auto to=static_cast<std::int32_t>((image+stock)-(at+5));
+    std::memcpy(back+1,&to,sizeof to);
+    if(edf::PatchCode(at,now,back,sizeof now) && thunk!=image+stock)VirtualFree(thunk,0,MEM_RELEASE);
+}
+
+// --- the indexes ---
+bool KindOf(const char* word,std::size_t n,Kind& out) noexcept {
+    static const struct { const char* word; Kind kind; } kWords[]={{"mb",Kind::kModel},{"hkt",Kind::kCollision},{"tex",Kind::kTexture},
+                                                                    {"mac",Kind::kMember}};
+    for(const auto& w:kWords) {
+        if(std::strlen(w.word)==n && std::strncmp(w.word,word,n)==0){out=w.kind;return true;}
+    }
+    return false;
+}
+constexpr char kIndexMagic[]="EDF6 map pack index 1";
+
+enum class IndexRead { kPack, kOther, kSkipped };
+
+// One <name>.IDX read (docs/streamworld-objects-re.md §5.7): its names filed under its pack. kOther (not logged): the
+// file does not start with kIndexMagic, an .IDX of another format sharing the folder (the texture pool's _SHARED.IDX,
+// src/texture_pool.cpp), not a pack and none of this service's business. kSkipped (logged): a pack index whose pack
+// files are not all there or whose lines are bad. Throws only std::bad_alloc (ReadIndexes catches it).
+IndexRead ReadIndex(const wchar_t* path,const char* pack) {
+    HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(f==INVALID_HANDLE_VALUE){Log("MAPPACK index %s skipped: cannot be opened",pack);return IndexRead::kSkipped;}
+    LARGE_INTEGER size{};
+    std::string text;
+    bool ok=GetFileSizeEx(f,&size) && size.QuadPart>0 && size.QuadPart<(64ll<<20);
+    if(ok) {
+        text.resize(static_cast<std::size_t>(size.QuadPart));
+        DWORD got=0;
+        ok=ReadFile(f,text.data(),static_cast<DWORD>(text.size()),&got,nullptr) && got==text.size();
+    }
+    CloseHandle(f);
+    const std::size_t magic=sizeof kIndexMagic-1;
+    if(!ok){Log("MAPPACK index %s skipped: cannot be read",pack);return IndexRead::kSkipped;}
+    if(text.compare(0,magic,kIndexMagic)!=0 || text.size()<=magic || text[magic]!='\n')return IndexRead::kOther;
+    // Only a pack index is held to the pack-name rule (an .IDX of another format may be named anything).
+    if(!NameOk(pack)){Log("MAPPACK index %s skipped: a pack name is [A-Za-z0-9_], at most 40",pack);return IndexRead::kSkipped;}
+    for(const wchar_t* ext:{L"MAC",L"RAB",L"MAD"}) {
+        if(!FileThere(pack,ext)){Log("MAPPACK index %s skipped: Mods\\MAP\\%s.%ls is not there",pack,pack,ext);return IndexRead::kSkipped;}
+    }
+    const int id=static_cast<int>(known.size());
+    Known k;
+    std::snprintf(k.name,sizeof k.name,"%s",pack);
+    known.push_back(k);
+    int names=0,dups=0;
+    std::size_t at=magic+1;
+    while(at<text.size()) {
+        std::size_t end=text.find('\n',at);
+        if(end==std::string::npos)end=text.size();
+        const std::size_t tab=text.find('\t',at);
+        Kind kind{};
+        if(tab!=std::string::npos && tab<end && tab+1<end && KindOf(text.data()+at,tab-at,kind)) {
+            const int len=static_cast<int>(end-tab-1);
+            std::wstring name(static_cast<std::size_t>(len),L'\0');
+            const int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data()+tab+1,len,name.data(),len);
+            if(n>0) {
+                name.resize(static_cast<std::size_t>(n));
+                auto& map=byName[static_cast<int>(kind)];
+                const auto [it,fresh]=map.emplace(std::move(name),id);
+                if(fresh)++names;
+                else if(it->second!=id) {
+                    if(dups++==0)Log("MAPPACK index %s: %ls is %s's already (the first index read answers it)",pack,it->first.c_str(),known[static_cast<std::size_t>(it->second)].name);
+                }
+            }
+        } else if(end>at) {
+            Log("MAPPACK index %s: a line not \"<mb|hkt|tex|mac>\\t<name>\" at byte %zu: the index skipped",pack,at);
+            for(auto& map:byName) {
+                for(auto it=map.begin();it!=map.end();)it=it->second==id ? map.erase(it) : std::next(it);
+            }
+            known.pop_back();
+            return IndexRead::kSkipped;
+        }
+        at=end+1;
+    }
+    Log("MAPPACK index %s names=%d duplicates=%d",pack,names,dups);
+    return IndexRead::kPack;
+}
+
+void ReadIndexes() noexcept {
+    try {
+        known.clear();
+        for(auto& map:byName)map.clear();
+        wchar_t folder[MAX_PATH],pattern[MAX_PATH];
+        if(!PackFolder(folder) || _snwprintf_s(pattern,_TRUNCATE,L"%ls\\*.IDX",folder)<0)return;
+        WIN32_FIND_DATAW fd;
+        HANDLE h=FindFirstFileW(pattern,&fd);
+        if(h==INVALID_HANDLE_VALUE){Log("MAPPACK indexes=0 (no Mods\\MAP\\*.IDX)");return;}
+        int others=0;
+        do {
+            if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
+            char pack[MAX_PATH];
+            const int n=WideCharToMultiByte(CP_UTF8,0,fd.cFileName,-1,pack,sizeof pack,nullptr,nullptr);
+            char* const dot=n>0 ? std::strrchr(pack,'.') : nullptr;
+            if(!dot)continue;
+            *dot=0;
+            wchar_t path[MAX_PATH];
+            if(_snwprintf_s(path,_TRUNCATE,L"%ls\\%ls",folder,fd.cFileName)<0)continue;
+            if(ReadIndex(path,pack)==IndexRead::kOther)++others;
+        } while(FindNextFileW(h,&fd));
+        FindClose(h);
+        Log("MAPPACK indexes=%zu other_idx=%d (not pack indexes, e.g. the texture pool's _SHARED.IDX)",known.size(),others);
+    } catch(...) {
+        known.clear();
+        for(auto& map:byName)map.clear();
+        Log("MAPPACK indexes dropped: out of memory reading them");
+    }
+}
+
+int PackIndexOf(Kind kind,const wchar_t* name) noexcept {
+    try {
+        const auto& map=byName[static_cast<int>(kind)];
+        const auto it=map.find(name);
+        return it==map.end() ? -1 : it->second;
+    } catch(...) {
+        return -1;
+    }
+}
+}  // namespace
+
+bool RouterPrintsOk() noexcept {
+    return Matches(kRouterCtor,kRouterCtorSig,sizeof kRouterCtorSig) && Matches(kMemorySystem,kMemorySystemSig,sizeof kMemorySystemSig) &&
+           Matches(kRouterInstall,kRouterInstallSig,sizeof kRouterInstallSig) && Matches(kRouterClear,kRouterClearSig,sizeof kRouterClearSig) &&
+           Matches(kRouterDtor,kRouterDtorSig,sizeof kRouterDtorSig);
+}
+bool RouterUp(unsigned char* router) noexcept {
+    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
+    if(!sys)return false;
+    reinterpret_cast<RouterFn>(image+kRouterCtor)(router);
+    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotInit])(sys,router,kRouterFlags);
+    reinterpret_cast<RouterFn>(image+kRouterInstall)(router);
+    return true;
+}
+void RouterDown(unsigned char* router) noexcept {
+    reinterpret_cast<RouterClearFn>(image+kRouterClear)();
+    void* const sys=reinterpret_cast<MemorySystemFn>(image+kMemorySystem)();
+    reinterpret_cast<MemorySlotFn>(At<void**>(sys,0)[kMemorySystemSlotQuit])(sys,router,kRouterFlags);
+    reinterpret_cast<RouterFn>(image+kRouterDtor)(router);
+}
+
+Ref* Find(void* cache,Ref* out,const wchar_t* name,const wchar_t* type,bool flag) noexcept {
+    const auto lookup=reinterpret_cast<LookupFn>(image+kLookup);
+    Ref* const r=lookup(cache,out,name,type,flag);
+    if(out->ptr || liveCount.load(std::memory_order_acquire)==0)return r;
+    AcquireSRWLockShared(&listLock);
+    bool own=false;
+    for(void* c:liveCache)own=own || c==cache;   // a pack's own lookups stay in the pack
+    for(int i=0;i<kSlots && !own && !out->ptr;++i) {
+        if(!liveCache[i])continue;
+        out->ptr=nullptr;out->ctrl=nullptr;
+        lookup(liveCache[i],out,name,type,flag);
+    }
+    ReleaseSRWLockShared(&listLock);
+    return r;
+}
+
+bool InstallMapPacks() noexcept {
+    if(hooked)return true;
+    if(!PrintsOk()){Log("MAPPACK refused: EDF.dll's map resource code is not what this was written for (no extra packs)");return false;}
+    struct Site { unsigned at,stock; void* to; };
+    Site sites[std::size(kLookupSites)+1];
+    std::size_t count=0;
+    for(const unsigned at:kLookupSites)sites[count++]=Site{at,kLookup,reinterpret_cast<void*>(&Hook)};
+    sites[count++]=Site{kTerrainSite,kTerrainFind,reinterpret_cast<void*>(&TerrainLookup)};
+    std::size_t done=0;
+    for(const Site& s:sites) {
+        bool changed=false;
+        const bool ok=RedirectCall(image+s.at,image+s.stock,s.to,changed);
+        if(changed)++done;
+        if(!ok || !changed) {
+            for(std::size_t i=done;i-->0;)PutBack(sites[i].at,sites[i].stock);
+            Log("MAPPACK refused: call %#x could not be redirected (all put back): no extra packs",s.at);
+            return false;
+        }
+    }
+    hooked=true;
+    Log("MAPPACK lookup calls=%zu redirected (the terrain lookup 0x117084 among them)",done);
+    ReadIndexes();
+    return true;
+}
+bool Installed() noexcept { return hooked; }
+
+int Request(const char* name) noexcept {
+    if(!hooked){Log("MAPPACK request %s refused: the lookup calls are not redirected",name ? name : "?");return -1;}
+    if(!NameOk(name)){Log("MAPPACK request refused: a pack name is [A-Za-z0-9_], at most 40");return -1;}
+    for(Pack& p:packs) {
+        if(p.state==State::kNone || p.state==State::kFailed || _stricmp(p.name,name)!=0)continue;
+        Finish(p);
+        if(p.state==State::kOpen || p.state==State::kOpening){++p.users;return static_cast<int>(&p-packs);}
+        if(p.state==State::kClosing) {
+            // Taken back before it closed: still found, its resources as they were.
+            p.users=1;
+            p.state=State::kOpen;
+            p.closingSince=0;
+            Log("MAPPACK request name=%s taken back while closing",name);
+            return static_cast<int>(&p-packs);
+        }
+    }
+    for(const wchar_t* ext:{L"MAC",L"RAB",L"MAD"}) {
+        if(!FileThere(name,ext)){Log("MAPPACK request %s: Mods\\MAP\\%s.%ls is not there (not opened)",name,name,ext);return -1;}
+    }
+    Pack* slot=nullptr;
+    for(Pack& p:packs) {
+        Finish(p);
+        if(!slot && (p.state==State::kNone || p.state==State::kFailed))slot=&p;
+    }
+    if(!slot){Log("MAPPACK request %s: all %d pack slots taken",name,kSlots);return -1;}
+    Pack& p=*slot;
+    std::snprintf(p.name,sizeof p.name,"%s",name);
+    p.cost=Cost{};
+    const Memory before=MemoryNow();
+    p.cost.wsBefore=before.ws;p.cost.privBefore=before.priv;p.cost.heapBefore=before.heap;
+    _snwprintf_s(p.mac,_TRUNCATE,L"app:/Map/%hs.mac",name);
+    _snwprintf_s(p.rab,_TRUNCATE,L"app:/Map/%hs.rab",name);
+    p.block=MakeResource();
+    if(!p.block){Log("MAPPACK request %s: no memory for its MapResource",name);p.state=State::kFailed;return -1;}
+    p.users=1;
+    p.opened=false;p.router=false;p.published=false;
+    p.closingSince=0;p.lastCount=0;p.lastNote=0;
+    p.done.store(false,std::memory_order_relaxed);
+    p.state=State::kOpening;
+    p.worker=CreateThread(nullptr,0,&OpenThread,&p,0,nullptr);
+    if(!p.worker) {
+        Log("MAPPACK request %s: CreateThread failed",name);
+        DropResource(p.block);
+        p.block=nullptr;
+        p.state=State::kFailed;
+        return -1;
+    }
+    Log("MAPPACK request name=%s opening",name);
+    return static_cast<int>(&p-packs);
+}
+
+State Poll(int id) noexcept {
+    if(id<0 || id>=kSlots)return State::kNone;
+    Finish(packs[id]);
+    if(packs[id].state==State::kClosing)TryClose(packs[id]);
+    return packs[id].state;
+}
+
+void Release(int id) noexcept {
+    if(id<0 || id>=kSlots)return;
+    Pack& p=packs[id];
+    if(p.users<=0)return;
+    if(--p.users>0)return;
+    Finish(p);   // still opening: Finish closes it when the worker is done (nothing found it)
+    if(p.state!=State::kOpen)return;
+    p.state=State::kClosing;
+    p.closingSince=GetTickCount64();
+    p.lastCount=0;
+    p.lastNote=p.closingSince;
+    TryClose(p);
+}
+
+void Tick() noexcept {
+    for(Pack& p:packs) {
+        Finish(p);
+        if(p.state==State::kClosing)TryClose(p);
+    }
+}
+
+Cost CostOf(int id) noexcept { return id>=0 && id<kSlots ? packs[id].cost : Cost{}; }
+
+int Ensure(const Name* names,int count) noexcept {
+    int lease=-1;
+    for(int i=0;i<kLeases && lease<0;++i)if(!leases[i].used)lease=i;
+    if(lease<0){Log("MAPPACK ensure refused: all %d leases taken",kLeases);return -1;}
+    Lease& l=leases[lease];
+    l=Lease{};
+    int want[kSlots];   // the known packs asked (an index's position)
+    int wanted=0;
+    for(int k=0;k<count;++k) {
+        const int i=PackIndexOf(names[k].kind,names[k].name);
+        bool have=i<0;
+        for(int j=0;j<wanted && !have;++j)have=want[j]==i;
+        if(have)continue;
+        if(wanted==kSlots){Log("MAPPACK ensure refused: the names are in more than %d packs",kSlots);return -1;}
+        want[wanted++]=i;
+    }
+    for(int j=0;j<wanted;++j) {
+        const char* const pack=known[static_cast<std::size_t>(want[j])].name;
+        const int id=Request(pack);
+        if(id<0) {
+            Log("MAPPACK ensure: pack %s could not be requested (the lease's others let go)",pack);
+            for(int k=0;k<l.n;++k)Release(l.ids[k]);
+            l=Lease{};
+            return -1;
+        }
+        l.ids[l.n++]=id;
+    }
+    l.used=true;
+    Log("MAPPACK ensure lease=%d names=%d packs=%d",lease,count,l.n);
+    return lease;
+}
+
+LeaseState PollLease(int lease) noexcept {
+    if(lease<0 || lease>=kLeases || !leases[lease].used)return LeaseState::kNone;
+    const Lease& l=leases[lease];
+    bool waiting=false;
+    for(int k=0;k<l.n;++k) {
+        const State s=Poll(l.ids[k]);
+        if(s==State::kOpening)waiting=true;
+        else if(s!=State::kOpen)return LeaseState::kFailed;
+    }
+    return waiting ? LeaseState::kWaiting : LeaseState::kReady;
+}
+
+void ReleaseLease(int lease) noexcept {
+    if(lease<0 || lease>=kLeases || !leases[lease].used)return;
+    Lease& l=leases[lease];
+    for(int k=0;k<l.n;++k)Release(l.ids[k]);
+    l=Lease{};
+}
+
+int LeasePacks(int lease,int* ids,int most) noexcept {
+    if(lease<0 || lease>=kLeases || !leases[lease].used)return 0;
+    const Lease& l=leases[lease];
+    int n=0;
+    for(;n<l.n && n<most;++n)ids[n]=l.ids[n];
+    return n;
+}
+
+const wchar_t* Missing(void* cache,unsigned char* resource,const Name* names,int count,Ref* held) noexcept {
+    const wchar_t* missing=nullptr;
+    for(int k=0;k<count;++k) {
+        const Name& n=names[k];
+        bool found=false;
+        switch(n.kind) {
+        case Kind::kModel:
+        case Kind::kCollision: {
+            Ref out{};
+            Find(cache,&out,n.name,reinterpret_cast<const wchar_t*>(image+(n.kind==Kind::kModel ? kModelType : kHktType)),false);
+            found=out.ptr!=nullptr;
+            if(found && held)held[k]=out;
+            else DropStrong(out.ctrl);
+            break;
+        }
+        case Kind::kMember: {
+            const WStr w=WStrOf(n.name);
+            found=reinterpret_cast<TerrainFindFn>(image+kTerrainFind)(resource,&w)!=nullptr ||
+                  MemberData(At<const unsigned char*>(resource,kMacData),n.name)!=nullptr;
+            if(!found && liveCount.load(std::memory_order_acquire)) {
+                AcquireSRWLockShared(&listLock);
+                found=PackMember(n.name)!=nullptr;
+                ReleaseSRWLockShared(&listLock);
+            }
+            break;
+        }
+        case Kind::kTexture:
+            // Not asked by name by a Preload: the RAB's open binds each model's textures inside the same archive.
+            found=true;
+            break;
+        }
+        if(!found && !missing)missing=n.name;
+    }
+    return missing;
+}
+
+const char* PackOf(Kind kind,const wchar_t* name) noexcept {
+    const int i=PackIndexOf(kind,name);
+    return i>=0 ? known[static_cast<std::size_t>(i)].name : nullptr;
+}
+}  // namespace crew::mappacks

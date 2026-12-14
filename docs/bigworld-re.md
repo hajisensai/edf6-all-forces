@@ -23,7 +23,7 @@ EDF.dll TimeDateStamp 0x678CCB46，RVA。置信度：H 读代码确认，M 推�
   - 平原的地面是 `ig_heigen507_2`；另有四块 `ig_heigen601_enkei*`（远景地面），它们也有碰撞（M）。
 - **摆放**：每个 `.fmb` 件生成一个 `Preload_Fmex` 对象（ctor `0x1527d0`，vtable `0x176BF88`）。
   - 世界矩阵在 `+0x1200`，`map::havok_Body` 在 `+0x1240`。
-  - 碰撞体信息是个 std::list，在 `havok_Body+0xA8`；每个节点 `+0x10` 是一个条目，条目里 `+0` 是 cinfo（0xA8 字节），`+0x80` 是 body 句柄（H）。
+  - 第一个碰撞体 info 内嵌在 `havok_Body+0x18`（0x90 字节，body 句柄在 `+0x98`）。只有额外的 info 才进 `+0xA8` 的 std::list，节点 `+0x10` 是条目，条目 `+0x80` 是 body 句柄（H，2026-12-14 更正，见 docs/streamworld-re.md 11.4）。
 - **挂进世界**：vtable 第 0 槽 `0x153eb0`（`add rcx,0x1240; jmp 0x17dd40`）。对每个条目，`0x17d2a0` 执行（H）：
   1. 用 `0x11b0780` 建描述符。
   2. 把 cinfo 复制进描述符。

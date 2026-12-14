@@ -11,6 +11,8 @@
 // at; thrust = its static thrust over its mass; brake = its airbrake at top; maxG = its g limit; corner = where its
 // CLmax gives that. Only the roll (the body keeping up with its attitude: n.roll + 0.2, at least kLeastRoll) and the
 // ram stay the game's. Before, the performance was the NPC row's, stretched (top = attack + 25 ...).
+// These speeds are sea level's (atmosphere.h kSeaLevel). In the air the flight (playerjet.cpp Air) takes the air at its
+// height: the wing's lift and the corner by its equivalent airspeed, the thrust, drag and Vne from aero.h in that air.
 // A rotor craft (the carriers, the blast and doll drones) flies its NPC row as it is (jet_flight.cpp Hover, its
 // lean): top = n.cruise, thrust = n.thrust, brake = n.brake, roll = n.roll; no wing speeds (minAir = rotate = 0);
 // landMax is the fastest it may touch down (any way) without damage.
@@ -105,7 +107,7 @@ constexpr float Most(float a,float b) noexcept { return a>b ? a : b; }
 constexpr Perf AeroWing(const char* name,float mark,const aero::Airframe& a,float roll,float ram) noexcept {
     const float stall=aero::Stall(a),rotate=kRotateStall*stall,top=aero::Level(a,1.0f);
     return Perf{name,static_cast<int>(mark),kMinAirOver*stall,rotate,top,aero::Thrust(a,1.0f,0.0f)/a.mass,
-                0.5f*aero::kRho*top*top*a.brakeArea/a.mass,a.gLimit,aero::Corner(a),Most(roll,kLeastRoll),rotate+kLandOver,ram,
+                0.5f*atmo::kRho0*top*top*a.brakeArea/a.mass,a.gLimit,aero::Corner(a),Most(roll,kLeastRoll),rotate+kLandOver,ram,
                 aero::Level(a,aero::kLever),&a};
 }
 // A wing the NPC row n flies, as the airframe `a`: its roll is the NPC's (+0.2).

@@ -61,6 +61,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Kept on purpose: this file is the frozen installer's entry and also runs from a plain checkout / the tools zip without
 # PYTHONPATH (tests/test_model_workers.py runs it that way), so it names its own module folders; SOURCE_PATH is what a
 # Python child of it (build_release.py below) gets as PYTHONPATH.
+def streamworld_mode() -> bool:
+    """EDF6_STREAMWORLD=1: the test range gets the streamed terrain's block pool (make_streamworld) instead of the big
+    map. Only the test range's installs set it; the release package never does, so it keeps the big map."""
+    return os.environ.get('EDF6_STREAMWORLD') == '1'
+
+
 SOURCE_PATH = [os.path.normpath(os.path.join(HERE, p)) for p in ('.', '../pylib', '../testrange', '../autoturret/tools')]
 for _p in reversed(SOURCE_PATH):
     sys.path.insert(0, _p)
@@ -959,7 +965,8 @@ def asset_groups(planned: str) -> list[Asset]:
         ('dolls', tr('人偶无人机的新人偶（模型包的奶龙与企鹅）', 'The doll drone\'s new dolls (the model pack\'s Nailong and penguins)'), (), None),
         ('proteus', tr('普罗透斯护盾（原版空袭兵电磁碉堡墙；同时撤销旧版生成的模型）',
                        'Proteus shield (the stock Air Raider\'s EM bunker wall; also undoes the model older versions made)'), (), None),
-        ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None),
+        *([] if streamworld_mode() else [
+            ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None)]),
         # the new classes, the Air Raider support soldier and the Vehicler's vehicles: built here with the others (only
         # Root.cpk and the vehicles' model folders read), written after the call weapons (their rows name them)
         ('zwclass', tr('新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色', "The new classes' (Vehicler, Rune Blade) battle and menu SGOs, colour sets"), (), None),
@@ -1143,7 +1150,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     cars = {kind: built[kind] for kind in make_xmorph.CARS}
     xmorph = {kind: built[kind] for kind in xmorph_kinds}
     sidecar, sedan, sazabi, dreadnought, c130, helicarrier, real_jets, proteus, bigmap = (
-        built[g] for g in ('sidecar', 'sedan', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'real_jets', 'proteus', 'bigmap'))
+        built.get(g) for g in ('sidecar', 'sedan', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'real_jets', 'proteus', 'bigmap'))
     aura = built['aura_vehicles']
     dolls = built['dolls']
     emp = built['emp']
@@ -1405,6 +1412,12 @@ def install(game: str, campaign_requested: bool = False) -> None:
             print(tr('  跳过', '  Skipped'), group, path, why)
     if bigmap is not None:
         for path in make_bigmap.install(game, built=bigmap):
+            print(tr('写入', 'Writing'), path)
+    elif streamworld_mode():   # the test range's streamed terrain instead of the big map (docs/streamworld-re.md)
+        import make_streamworld
+        for path in make_bigmap.remove(game)[0]:
+            print(tr('删除', 'Deleting'), path)
+        for path in make_streamworld.install(game):
             print(tr('写入', 'Writing'), path)
     else:
         make_bigmap.set_big_world(game, make_bigmap.world_half(1))
@@ -1683,6 +1696,9 @@ def uninstall(game: str) -> None:
     for path in make_map_underlay.remove(game)[0]:
         print(tr('删除', 'Deleting'), path)
     for path in make_bigmap.remove(game)[0]:
+        print(tr('删除', 'Deleting'), path)
+    import make_streamworld
+    for path in make_streamworld.remove(game)[0]:
         print(tr('删除', 'Deleting'), path)
     import maptexpool   # with 1 and 2: the pooled archives need the plugin's lookup; back to their originals
     for path in maptexpool.remove(game):

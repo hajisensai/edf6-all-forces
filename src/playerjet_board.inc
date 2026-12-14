@@ -404,6 +404,7 @@ void HoverStep(PJet& j,unsigned char* v,const Stick& s,const float* pos,float cl
         }
     }
     j.area=WallTurnVelocity(pos,want);   // the walls where the map's ground ends (playarea.h), as a wing's
+    vz=SkyClimb(pos[1],vz);              // and the sky's top (FlyerTop), as a wing's
     const float fwd[3]={std::sin(j.yaw),0.0f,std::cos(j.yaw)};
     const float asked=Len(want);
     // Coming down near the ground it slows (kSettleShare of its height a second, at least kSettle): set down, not dropped.
@@ -556,7 +557,7 @@ constexpr float kAirbrakeOver=5.0f;
 // The sideways lift its wing holds a level turn with now (hail_glide.h LevelTurnLateral), m/s^2.
 float HailLateralAt(const PJet& j,float speed) noexcept {
     const Kind& k=*j.kind;
-    const float wing=speed<k.corner ? (speed/k.corner)*(speed/k.corner) : 1.0f;
+    const float eas=speed*j.air.root,wing=eas<k.corner ? (eas/k.corner)*(eas/k.corner) : 1.0f;   // Air's wing
     const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f;
     return hail::LevelTurnLateral(k.maxG*kG*wing/mass);
 }
@@ -567,11 +568,11 @@ void SteerAt(PJet& j,unsigned char* v,const float* pos,const float* goal,float w
     float to[3]={goal[0]-pos[0],goal[1]-pos[1],goal[2]-pos[2]};
     hail::LimitAim(to,j.vel,clear,clear!=kNoGround,final);
     // ... and no tighter a turn than the wing holds level (a 2 g gunship banked past 80 deg for a goal behind it).
-    hail::LimitTurn(to,j.vel,HailLateral(j),kSteer*Cfg().playerJetAimGain,k.corner);
+    hail::LimitTurn(to,j.vel,HailLateral(j),kSteer*Cfg().playerJetAimGain,CornerHere(j));
     if(!Normalize(to))std::memcpy(to,j.aim,12);
     std::memcpy(j.aim,to,12);j.hasAim=true;
     const float speed=Len(j.vel);
-    j.throttle=aero::HoldLever(*k.air,want,speed,j.load,j.burden.mass,j.burden.drag+GearDragShare(v));   // Air's drag: its gear too
+    j.throttle=aero::HoldLever(*k.air,want,speed,j.load,j.burden.mass,j.burden.drag+GearDragShare(v),j.air);   // Air's drag: its gear too
     Stick s{};
     s.keys=true;s.throttle=speed>want+kAirbrakeOver ? -1.0f : 0.0f;
     j.climb=j.vel[1];

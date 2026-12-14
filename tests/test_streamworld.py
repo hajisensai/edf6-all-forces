@@ -1,0 +1,370 @@
+"""pylib/streamworld.py and tools/make_streamworld.py (streamed terrain, install side; docs/streamworld-re.md "安装数据格式").
+The first classes need no game files: the STREAM file round trip and its refusals, the parking layout (inside the
+physics world, a gapless 5 x 5 ring), the render lattice's fold against the height field's fold 0 on a rough surface,
+the grid against the plugin's constants (tests/streamworld_guard.py reads the header), and the ledger side (every
+file registered, the big map refused, removal complete). The last needs the player's game (skipped without it): the
+whole pool built from the stock map and read back, tampering found, the underlay's strip leaving the pool alone."""
+from __future__ import annotations
+
+import os
+import struct
+import tempfile
+import unittest
+
+import numpy as np
+
+import bigmap
+import fmb
+import fmb_build
+import gamedir
+import ledger
+import make_bigmap
+import make_streamworld as msw
+import map_underlay
+import sgo
+import streamworld as sw
+
+GAME = gamedir.find()
+
+
+def fake_files() -> dict[str, bytes]:
+    files = {sw.MAP_FILE: b'mac', sw.COLLISION_FILE: b'mad', sw.STREAM_FILE: sw.pack_stream()}
+    for k in range(sw.POOL):
+        files[sw.file_name(k)] = b'fmb%d' % k
+    return files
+
+
+class Stream(unittest.TestCase):
+    def test_round_trip(self) -> None:
+        s = sw.default_stream()
+        data = sw.pack_stream(s)
+        self.assertEqual(len(data), sw.HEAD.size + sw.POOL * sw.ENTRY.size)
+        self.assertEqual(sw.parse_stream(data), s)
+        self.assertEqual(sw.pack_stream(sw.parse_stream(data)), data)
+        self.assertEqual(s.count, 30)
+        self.assertEqual((s.block, s.cell, s.samples, s.offset), (1024.0, 4.0, 257, -500.0))
+        self.assertEqual(s.scale, float(np.float32(4000.0) / np.float32(65535.0)))
+        self.assertEqual(s.flat_q, sw.quantize(0.0))
+
+    def test_fixed_layout(self) -> None:
+        data = sw.pack_stream()
+        self.assertEqual(data[:4], b'EDSW')
+        self.assertEqual(struct.unpack_from('<I', data, 4)[0], 1)
+        self.assertEqual(struct.unpack_from('<2I', data, 8), (30, 25))
+        first = data[sw.HEAD.size:sw.HEAD.size + sw.ENTRY.size]
+        self.assertTrue(first.startswith(b'edf6sw_blk_00\0'))
+        self.assertEqual(first[32:32 + 12], b'edf6sw_blk_0')
+        self.assertEqual(struct.unpack_from('<3f', first, 96), sw.parking(0))
+
+    def test_refusals(self) -> None:
+        data = sw.pack_stream()
+        for bad in (b'XXXX' + data[4:], data[:4] + struct.pack('<I', 2) + data[8:], data[:-1], data + b'\0',
+                    data[:sw.HEAD.size - 1], data[:sw.HEAD.size - 2] + struct.pack('<H', 7) + data[sw.HEAD.size:]):
+            with self.assertRaises(ValueError):
+                sw.parse_stream(bad)
+
+
+class Layout(unittest.TestCase):
+    def test_parking_inside_the_world(self) -> None:
+        seen = set()
+        for k in range(sw.POOL):
+            x, y, z = sw.parking(k)
+            self.assertNotIn((x, y, z), seen)
+            seen.add((x, y, z))
+            self.assertGreaterEqual(x, -sw.WORLD_HALF)
+            self.assertLessEqual(x + sw.BLOCK, sw.WORLD_HALF)
+            self.assertGreaterEqual(z, -sw.WORLD_HALF)
+            self.assertLessEqual(z + sw.BLOCK, sw.WORLD_HALF)
+            self.assertGreaterEqual(y + sw.HEIGHT_MIN, -sw.WORLD_HALF)       # the whole initial box
+            self.assertLessEqual(y + sw.HEIGHT_MAX, sw.WORLD_HALF)
+        with self.assertRaises(IndexError):
+            sw.parking(sw.POOL)
+
+    def test_ring_is_gapless(self) -> None:
+        pos = {divmod(k, 5): sw.parking(k) for k in range(sw.RING)}
+        for (a, b), (x, y, z) in pos.items():
+            if a < 4:   # the neighbour in +x starts where this block ends: one shared edge, no gap, no overlap
+                self.assertEqual(pos[(a + 1, b)][0], x + sw.BLOCK)
+                self.assertEqual((pos[(a + 1, b)][1], pos[(a + 1, b)][2]), (y, z))
+            if b < 4:
+                self.assertEqual(pos[(a, b + 1)][2], z + sw.BLOCK)
+                self.assertEqual((pos[(a, b + 1)][0], pos[(a, b + 1)][1]), (x, y))
+
+    def test_names(self) -> None:
+        for k in range(sw.POOL):
+            self.assertEqual(sw.model_name(k), f'edf6sw_blk_{k:02d}')
+            self.assertEqual(sw.file_name(k), f'EDF6SW_BLK_{k:02d}.FMB')
+            self.assertEqual(sw.body_name(k), f'edf6sw_blk_{k:02d}.edf6sw_blk_{k:02d}{map_underlay.TAG}0')
+            self.assertTrue(sw.is_pool_body(sw.body_name(k)))
+            self.assertLess(len(sw.body_name(k)), sw.NAME_BODY)
+        self.assertFalse(sw.is_pool_body('ig_heigen507_2.ig_Heigen507_2_edf6underlay0'))
+
+    def test_flat_level(self) -> None:
+        self.assertEqual(sw.FLAT_Q, 8191)
+        self.assertLessEqual(sw.FLAT_H, 0.0)
+        self.assertGreater(sw.FLAT_H, -sw.HEIGHT_SCALE)      # floored: under 0 by less than one sample step
+        self.assertEqual(sw.parse_stream(sw.pack_stream()).flat_q, sw.FLAT_Q)
+
+
+class Fold(unittest.TestCase):
+    """The render lattice cuts every quad as the height field's fold 0 (a (00, 10, 01) and a (11, 01, 10) triangle)."""
+
+    @staticmethod
+    def field(h: np.ndarray, x: float, z: float) -> float:
+        i, j = min(int(x // 4), h.shape[1] - 2), min(int(z // 4), h.shape[0] - 2)
+        u, v = x / 4 - i, z / 4 - j
+        h00, h10, h01, h11 = h[j, i], h[j, i + 1], h[j + 1, i], h[j + 1, i + 1]
+        if u + v <= 1.0:
+            return h00 + u * (h10 - h00) + v * (h01 - h00)
+        return h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11)
+
+    def test_surface_equals_the_height_field(self) -> None:
+        rng = np.random.default_rng(7)
+        n = sw.LEAF_CELLS + 1
+        h = rng.uniform(-30, 90, (n, n))
+        normals = fmb_build.lattice_normals(h, sw.CELL)
+        w = np.ones((n, n, 1))
+        blob, _ = fmb_build.leaf_blob(h, normals, w, 0.0, 0.0, sw.CELL, 0, 0, (sw.LEAF_CELLS, sw.LEAF_CELLS),
+                                      [sw.LAYER], [0], fold_bc=True)
+        leaf = fmb._parse_leaf_blob(0, blob)
+        v = np.array(leaf.verts, dtype=np.float64)
+        tris = np.array(leaf.meshes[0].indices).reshape(-1, 3)
+        self.assertEqual(len(tris), 2 * sw.LEAF_CELLS ** 2)
+        for t in tris:   # each triangle's plane, sampled at its centroid, is the field's surface there
+            p = v[t]
+            c = p.mean(0)
+            self.assertAlmostEqual(c[1], self.field(h, c[0], c[2]), places=3)
+        # every point of the leaf, on whichever triangle holds it
+        for _ in range(400):
+            x, z = rng.uniform(0, sw.LEAF_CELLS * sw.CELL - 1e-3, 2)
+            for t in tris:
+                a, b, c = v[t]
+                d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])
+                l1 = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])) / d
+                l2 = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / d
+                if l1 >= -1e-9 and l2 >= -1e-9 and l1 + l2 <= 1 + 1e-9:
+                    y = a[1] + l1 * (b[1] - a[1]) + l2 * (c[1] - a[1])
+                    self.assertAlmostEqual(y, self.field(h, x, z), places=3)
+                    break
+            else:
+                self.fail(f'no triangle holds ({x}, {z})')
+
+    def test_the_other_fold_is_not_it(self) -> None:
+        n = 5
+        h = np.zeros((n, n))
+        h[2, 1] = 10.0
+        blob = fmb_build.leaf_blob(h, fmb_build.lattice_normals(h, 4.0), np.ones((n, n, 1)), 0.0, 0.0, 4.0, 0, 0, (4, 4),
+                                   [sw.LAYER], [0])[0]
+        tris = np.array(fmb._parse_leaf_blob(0, blob).meshes[0].indices).reshape(-1, 6)
+        self.assertEqual(tuple(tris[0]), (0, 1, 6, 0, 6, 5))      # the default (SK maps): A B D, A D C
+        blob = fmb_build.leaf_blob(h, fmb_build.lattice_normals(h, 4.0), np.ones((n, n, 1)), 0.0, 0.0, 4.0, 0, 0, (4, 4),
+                                   [sw.LAYER], [0], fold_bc=True)[0]
+        tris = np.array(fmb._parse_leaf_blob(0, blob).meshes[0].indices).reshape(-1, 6)
+        self.assertEqual(tuple(tris[0]), (0, 1, 5, 6, 5, 1))      # A B C, D C B
+
+
+class Installed(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        os.makedirs(os.path.join(self.root, 'Mods', 'MAP'))
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_register_and_remove(self) -> None:
+        files = fake_files()
+        paths = msw.install(self.root, built=files)
+        self.assertEqual(len(paths), len(files))
+        led = ledger.Ledger(self.root)
+        self.assertEqual(sorted(led.owned_by(msw.OWNER)), sorted(f'MAP/{n}'.upper() if False else ledger.key(f'MAP/{n}') for n in files))
+        for name, data in files.items():
+            with open(os.path.join(self.root, 'Mods', 'MAP', name), 'rb') as f:
+                self.assertEqual(f.read(), data)
+            self.assertEqual(led.owners(f'MAP/{name}'), [msw.OWNER])
+        self.assertEqual(msw.install(self.root, built=files), [])           # unchanged: nothing written again
+        deleted, kept = msw.remove(self.root)
+        self.assertEqual((len(deleted), kept), (len(files), []))
+        self.assertEqual(os.listdir(os.path.join(self.root, 'Mods', 'MAP')), [])
+        self.assertEqual(ledger.Ledger(self.root).owned_by(msw.OWNER), [])
+
+    def test_a_changed_file_is_kept(self) -> None:
+        files = fake_files()
+        msw.install(self.root, built=files)
+        path = os.path.join(self.root, 'Mods', 'MAP', sw.STREAM_FILE)
+        with open(path, 'wb') as f:
+            f.write(b'somebody else')
+        deleted, kept = msw.remove(self.root)
+        self.assertEqual(kept, [path])
+        self.assertEqual(len(deleted), len(files) - 1)
+
+    def test_the_big_map_excludes_it(self) -> None:
+        ledger.Ledger(self.root).put(make_bigmap.OWNER, f'MAP/{make_bigmap.MAP_FILE}', b'big')
+        self.assertIsNotNone(msw.conflict(self.root))
+        with self.assertRaises(SystemExit):
+            msw.install(self.root, built=fake_files())
+        self.assertEqual(os.listdir(os.path.join(self.root, 'Mods', 'MAP')), [make_bigmap.MAP_FILE])
+        make_bigmap.remove(self.root)
+        self.assertIsNone(msw.conflict(self.root))
+        msw.install(self.root, built=fake_files())
+
+    def test_owner_is_known(self) -> None:
+        self.assertIn(msw.OWNER, ledger.OWNERS)
+
+
+@unittest.skipUnless(GAME, 'needs the game (Chunk02.cpk)')
+class Stock(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mac = make_bigmap.stock_file(GAME, sw.MAP_FILE)
+        cls.mad = make_bigmap.stock_file(GAME, sw.COLLISION_FILE)
+        cls.files = msw.build(GAME)
+
+    def test_check_passes(self) -> None:
+        self.assertEqual(sw.problems(self.files), [])
+        self.assertEqual(len(self.files), sw.POOL + 3)
+        self.assertEqual(msw.main([GAME, '--check']), 0)
+
+    def test_every_block_is_one_flat_surface_and_the_ring_has_no_seam(self) -> None:
+        import hkfile
+        first = fmb.parse(self.files[sw.file_name(0)])
+        edge = {}
+        for lf in first.leaves.values():
+            for x, y, z, *_ in lf.verts:
+                edge.setdefault((x, z), set()).add(y)
+        self.assertEqual(len(edge), sw.SAMPLES ** 2)
+        self.assertTrue(all(len(v) == 1 and abs(next(iter(v)) - sw.FLAT_H) < 1e-6 for v in edge.values()))
+        # the fields: the east column of every block is the west column of its neighbour (flat: the same samples)
+        tf = hkfile.read(bigmap.Marc.parse(self.files[sw.COLLISION_FILE]).get('collision.hkt'))
+        cols = {}
+        for b in hkfile.Physics(tf).bodies():
+            if sw.is_pool_body(b.name):
+                sh = map_underlay.field_of(b.shape)[0]
+                st = np.frombuffer(bytes(sh.value['geometry'].target.value['storage'].target.data), dtype='<u2')
+                grid = st.reshape(sw.SAMPLES, sw.SAMPLES)       # [z, x]
+                cols[b.name] = (grid[:, 0].copy(), grid[:, -1].copy(), grid[0].copy(), grid[-1].copy())
+        self.assertEqual(len(cols), sw.POOL)
+        for k in range(sw.RING):
+            a, b = divmod(k, 5)
+            if a < 4:
+                self.assertTrue((cols[sw.body_name(k)][1] == cols[sw.body_name(k + 5)][0]).all())
+            if b < 4:
+                self.assertTrue((cols[sw.body_name(k)][3] == cols[sw.body_name(k + 1)][2]).all())
+
+    def test_tampering_is_found(self) -> None:
+        bad = dict(self.files)
+        bad[sw.file_name(3)] = self.files[sw.file_name(3)] + b'\0\0\0\0'
+        self.assertTrue(any('differs' in p for p in sw.problems(bad)))
+        bad = dict(self.files)
+        bad[sw.STREAM_FILE] = sw.pack_stream(sw.Stream(30, 25, 1024.0, 4.0, 257, -500.0, 1.0, 8191, sw.default_stream().slots))
+        self.assertTrue(sw.problems(bad))
+        bad = dict(self.files)
+        bad[sw.COLLISION_FILE] = self.mad                  # no pool bodies
+        self.assertTrue(any('not in the MAD' in p for p in sw.problems(bad)))
+
+    def test_built_twice_is_refused_and_the_stock_is_untouched(self) -> None:
+        with self.assertRaises(ValueError):
+            sw.build(self.files[sw.MAP_FILE], self.mad, make_bigmap.stock_file(GAME, sw.DONOR_FMB))
+        with self.assertRaises(ValueError):
+            sw.build(self.mac, self.files[sw.COLLISION_FILE], make_bigmap.stock_file(GAME, sw.DONOR_FMB))
+        self.assertEqual(sw.pool_bodies(self.mad), [])
+
+    def test_the_underlay_strip_keeps_the_pool(self) -> None:
+        mad = self.files[sw.COLLISION_FILE]
+        self.assertEqual(len(sw.pool_bodies(map_underlay.strip(mad))), sw.POOL)
+        self.assertEqual(map_underlay.strip(mad), mad)       # nothing but the pool's fields: unchanged
+
+    def test_the_stock_ground_is_gone(self) -> None:
+        """No stock ground left to collide with or to draw: its bodies are not in the MAD, its records are sunk (the
+        far pieces out of the far camera, the rest inside the physics world), nothing else of a record changed."""
+        mb = bigmap.MapB(bigmap.Marc.parse(self.files[sw.MAP_FILE]).get('map.mapb'))
+        old = bigmap.MapB(bigmap.Marc.parse(self.mac).get('map.mapb'))
+        self.assertEqual(mb.rec_n, old.rec_n + sw.POOL)
+        sunk_far = 0
+        for i in range(old.rec_n):
+            name = old.def_name(old.def_index(i)).lower()
+            self.assertEqual(mb.def_name(mb.def_index(i)).lower(), name)
+            self.assertEqual((mb.guid(i), bigmap.children(mb, i)), (old.guid(i), bigmap.children(old, i)))
+            far = name in sw.TERRAIN_DEFS
+            sunk_far += far
+            dy = sw.SINK_FAR if far else sw.SINK_NEAR
+            for a, b, c in zip(mb.pos(i), old.pos(i), (0.0, dy, 0.0)):
+                self.assertAlmostEqual(a, b + c, delta=0.5)
+            if not far:    # the body of every sunk record stays inside the physics world
+                self.assertGreater(mb.pos(i)[1] - 100.0, -sw.WORLD_HALF)
+        self.assertEqual(sunk_far, len(sw.TERRAIN_DEFS))
+        names = [n for n, *_ in map_underlay.Shapes(bigmap.Marc.parse(self.files[sw.COLLISION_FILE]).get('collision.hkt')).bodies]
+        old_names = [n for n, *_ in map_underlay.Shapes(bigmap.Marc.parse(self.mad).get('collision.hkt')).bodies]
+        gone = [n for n in old_names if n.lower().startswith(sw.TERRAIN_BODY_PREFIXES)]
+        self.assertEqual(len(gone), 5)
+        self.assertEqual([n for n in names if n.lower().startswith(sw.TERRAIN_BODY_PREFIXES)], [])
+        self.assertEqual([n for n in names if not sw.is_pool_body(n)], [n for n in old_names if n not in gone])
+
+    def test_underlay_has_nothing_of_the_stock_ground_to_do(self) -> None:
+        import make_map_underlay as mmu
+
+        class Maps(mmu.Maps):
+            def read(inner, name, stock=False):    # noqa: N805
+                return self.files[name] if not stock and name in self.files else super().read(name, stock)
+        base, out, rep = mmu.build_map(Maps(GAME), 'IG_HEIGEN601', clone=False)
+        self.assertEqual(len(sw.pool_bodies(out)), sw.POOL)
+        self.assertEqual(sw.problems({**self.files, sw.COLLISION_FILE: out}), [])
+
+    def test_a_ground_body_back_or_a_record_up_is_found(self) -> None:
+        bad = {**self.files, sw.COLLISION_FILE: self.mad}
+        self.assertTrue(any('stock ground' in p for p in sw.problems(bad)))
+        bad = {**self.files, sw.MAP_FILE: self.mac}
+        self.assertTrue(any('not sunk' in p for p in sw.problems(bad)))
+
+    def test_every_fmep_finds_its_fmb(self) -> None:
+        """The 2026-12-14 load crash (EDF.dll+0x1170B7): 0x1169B0 looks a `.fmep` record's `<stem>.fmb` up among the FMBs
+        externals.sgo names, then among the MAC's members, and reads +4 of what it gets unchecked. No hand list: the
+        built MAC's externals.sgo is completed from its records (bigmap.Marc.build -> map_resources.completed), the stock
+        entries first and as they were, the pool's FMBs after them; nothing it needs is unresolved (the MAD's collision
+        keys too). With the stock externals.sgo put back and written as it is, the pool's 30 defs are found unresolved
+        and problems() says so; built normally the same MAC comes back whole."""
+        import map_resources as mr
+        mac = self.files[sw.MAP_FILE]
+        self.assertEqual(mr.unresolved_resources(mac, mad=self.files[sw.COLLISION_FILE]), [])
+        self.assertEqual(mr.unresolved_resources(self.mac), [])
+        marc = bigmap.Marc.parse(mac)
+        ext = sgo.load(data=marc.get('externals.sgo'))['resource']
+        stock = sgo.load(data=bigmap.Marc.parse(self.mac).get('externals.sgo'))['resource']
+        self.assertEqual(ext[:len(stock)], stock)
+        self.assertEqual(sorted(n.lower() for n in ext[len(stock):]), sorted(sw.file_name(k).lower() for k in range(sw.POOL)))
+        for k in range(sw.POOL):
+            self.assertIn(sw.file_name(k), self.files)
+        marc.put('externals.sgo', bigmap.Marc.parse(self.mac).get('externals.sgo'))
+        bad = marc.build(complete=False)
+        self.assertEqual(sorted(n.def_name for n in mr.unresolved_resources(bad)),
+                         sorted(sw.model_name(k) + '.fmep' for k in range(sw.POOL)))
+        self.assertTrue(any('fmep.fmb' in p for p in sw.problems({**self.files, sw.MAP_FILE: bad})))
+        self.assertEqual(mr.unresolved_resources(marc.build()), [])
+
+    def test_every_fmep_finds_one_body_by_the_games_key(self) -> None:
+        """The 2026-12-14 second run's refusal ("not exactly one body"): a `.fmep` record's collision is the MAD's group
+        under `<def name to its last '.'>.hkt`, a body's group `<name to its first '.'>.hkt` (0x152A14 / 0x18C5E0, case
+        counts). Each stock ground def finds its one body by that rule; each pool def finds exactly its own body; a pool
+        body whose name no longer gives its def's key (another case) leaves its def with none, and problems() says so."""
+        import hkfile
+        groups = sw.collision_groups(self.mad)
+        mb = bigmap.MapB(bigmap.Marc.parse(self.mac).get('map.mapb'))
+        stock = [mb.def_name(k) for k in range(mb.def_n) if mb.def_name(k).endswith('.fmep')]
+        self.assertEqual(len(stock), 5)
+        for d in stock:
+            self.assertEqual(len(groups.get(sw.fmex_key(d), [])), 1, d)
+        groups = sw.collision_groups(self.files[sw.COLLISION_FILE])
+        for k in range(sw.POOL):
+            got = groups.get(sw.fmex_key(sw.model_name(k) + '.fmep'), [])
+            self.assertEqual([b.name for b in got], [sw.body_name(k)])
+        marc = bigmap.Marc.parse(self.files[sw.COLLISION_FILE])
+        tf = hkfile.read(marc.get('collision.hkt'))
+        body = next(b for b in hkfile.Physics(tf).bodies() if b.name == sw.body_name(7))
+        body.value['name'].set_target(tf.string(sw.body_name(7).upper()))
+        marc.put('collision.hkt', tf.write())
+        found = sw.problems({**self.files, sw.COLLISION_FILE: marc.build()})
+        self.assertTrue(any(p.startswith(sw.model_name(7) + '.fmep: its collision key') and 'finds 0 bodies' in p for p in found), found)
+
+
+if __name__ == '__main__':
+    unittest.main()

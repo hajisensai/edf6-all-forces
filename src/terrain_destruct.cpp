@@ -30,6 +30,7 @@
 #define NOMINMAX
 #endif
 #include "terrain_destruct.h"
+#include "streamworld.h"
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
 #include "terrain_destruct_net.h"
@@ -729,6 +730,7 @@ std::wstring MapName(const wchar_t* path) {
 void MapLoading(const wchar_t* path) {
     const std::wstring name=MapName(path);
     if(name.empty())return;
+    StreamWorldMapLoading(GameDir().c_str(),name.c_str());
     navchanges::Reset();
     const std::wstring file=GameDir()+L"\\Mods\\MAP\\"+name+L".DESTRUCT";
     std::vector<unsigned char> bytes;
@@ -843,6 +845,7 @@ void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,
     void* const r=reinterpret_cast<BuildFn>(image+kBuild)(task,device,payload,out);
     unsigned char* chunk=Readable(out,8) ? static_cast<unsigned char*>(out[0]) : nullptr;
     if(!chunk)return r;
+    StreamWorldSawDevice(device);
     std::shared_ptr<LeafCopy> c=Digging() ? CopyLeaf(device,payload) : nullptr;
     AcquireSRWLockExclusive(&dataLock);
     if(c)copies[chunk]=std::move(c);
@@ -953,6 +956,7 @@ void HandOn(Placed& p) noexcept;
 void __fastcall AttachHook(void* self) {
     reinterpret_cast<AttachFn>(nextAttach)(self);
     auto* fmex=static_cast<unsigned char*>(self);
+    if(StreamWorldFmexAttached(fmex))return;   // a streamed block: streamworld.cpp moves and shapes it, never dug here
     const auto d=CurrentDestruct();
     if(!d || !Readable(fmex+kFmexMatrix,64))return;
     float m[16];
@@ -1116,6 +1120,7 @@ void PutBackPending() noexcept {
 }
 
 void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
+    StreamWorldFmexGone(self);
     AcquireSRWLockExclusive(&placeLock);
     const auto it=byFmex.find(self);
     if(it!=byFmex.end()) {
@@ -1992,7 +1997,7 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 // Weapon overrides (0x23B45C, 0x23B550, 0x23B63E) have already set or cleared the native building-damage bits.
 // Use those final flags even for bullets sharing the same radius and damage (docs/drill-re.md, section 3).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
-    if(!Cfg().terrainDestruction || !Readable(gdi,0x64))return;
+    if((!Cfg().terrainDestruction && !StreamWorldTakesBlasts()) || !Readable(gdi,0x64))return;
     Heard h{};
     std::memcpy(h.centre,gdi+0x30,12);
     h.damage=Rd<float>(gdi,0x50);h.radius=Rd<float>(gdi,0x58);
@@ -2617,6 +2622,12 @@ void TerrainDestructTick() noexcept {
     seen.erase(std::remove_if(seen.begin(),seen.end(),[now](const terraindig::Seen& s){ return s.frame+1<now; }),seen.end());
     muted.erase(std::remove_if(muted.begin(),muted.end(),[now](const Muted& m){ return m.frame+kMutedFrames<now; }),muted.end());
     ReleaseSRWLockExclusive(&heardLock);
+    // A streamed map: its ground is the stream's blocks (streamworld.cpp's edit table), the placed pieces' dig is not run.
+    if(StreamWorldTakesBlasts()) {
+        for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
+        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth);
+        blasts.clear();melted.clear();
+    }
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
     // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
     const bool refused=RoomRefuses();
