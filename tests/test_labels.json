@@ -421,6 +421,14 @@
     "tests/test_as_registration.py"
    ]
   },
+  "atmo_check": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "aura_logic": {
    "labels": [
     "plugin-core",
