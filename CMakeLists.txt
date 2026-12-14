@@ -1915,6 +1915,8 @@ target_compile_options(streamworld_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(streamworld_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_check)
 add_test(NAME streamworld_check COMMAND streamworld_check)
+# The streamed blocks' racetrack verdict (tests/autopilot/streamworld_analyze.py, src/streamworld.cpp) on made-up logs.
+add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_analyze_test.py")
 add_dependencies(offline_checks pjet_turn_sim)
 add_test(NAME pjet_turn_check COMMAND pjet_turn_sim --check)
 # The hail's approach flown offline: the logged crashes (legacy law) against src/hail_glide.h, and a sweep.

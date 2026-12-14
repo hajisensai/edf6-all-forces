@@ -1,0 +1,141 @@
+"""One command for the streamed blocks' racetrack (src/streamworld.cpp; docs/streamworld-re.md §9.8): takes the game
+queue, mounts All Forces (tools/allforces_launch.py), installs the test range's block pool as the installer does under
+EDF6_STREAMWORLD=1 (tools/make_streamworld.py: the big map, when installed, taken out first and put back after), puts
+this build's EDF6VehicleCrew.dll in, enters the empty test range in the background (tests/autopilot/drive.py run) and
+asks `probe streamworld racetrack ...`: a focus flies a racetrack inside the physics window (a jet's speed, 9 of the
+pool's slots: blocks are recycled every lap), digs craters half a lap ahead of itself, passes them again after their
+blocks were recycled, then a tank is parked by the first crater and left to settle. Once it logs `SWRUN done` (or stops)
+the game is quit, everything put back, and tests/autopilot/streamworld_analyze.py prints the verdict.
+
+  python tests/autopilot/streamworld_run.py [--dist 50000] [--speed 400] [--slots 9] [--digs 3] [--mission range]
+
+Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
+build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
+wait). The game must be closed. The run's log is copied to build/streamworld_run.log. Exit code: 0 when it passed, else 1.
+"""
+from __future__ import annotations
+
+import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import os
+import shutil
+import sys
+import time
+
+import allforces_launch  # noqa: E402
+import drive  # noqa: E402
+import gamedir  # noqa: E402
+import gamelease  # noqa: E402
+import ledger  # noqa: E402
+import make_bigmap  # noqa: E402
+import make_streamworld  # noqa: E402
+import streamworld_analyze as analyze  # noqa: E402
+
+ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
+
+
+def options(argv: list[str]) -> dict:
+    o = {'dist': 50000, 'speed': 400, 'slots': 9, 'digs': 3, 'mission': 'range'}
+    rest = list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a in ('--dist', '--speed', '--slots', '--digs'):
+            o[a[2:]] = int(rest.pop(0))
+        elif a == '--mission':
+            o['mission'] = rest.pop(0)
+        else:
+            raise SystemExit(f'unknown option {a}\n{__doc__}')
+    return o
+
+
+def until_ended(game: str):
+    """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way."""
+    def watch() -> None:
+        while True:
+            rows = analyze.this_run(drive.crew_rows(game))
+            if any(part in r for r in rows for part in ENDED):
+                return
+            time.sleep(1)
+    return watch
+
+
+def read(path: str) -> bytes | None:
+    try:
+        with open(path, 'rb') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def main(argv: list[str]) -> int:
+    if any(a in ('-h', '--help') for a in argv):
+        print(__doc__)
+        return 0
+    o = options(argv)
+    crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
+    pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
+    for path, how in ((crew, 'build.cmd'), (pilot, 'cmake --build build --target EDF6Autopilot')):
+        if not os.path.isfile(path):
+            print(f'{path} is missing: {how} first')
+            return 1
+    game = gamedir.find_or_dev()
+    if drive.game_pids():
+        print('the game is running: close it first (this run never touches a running game)')
+        return 1
+    probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]}')
+    # the scene, the first ring, the flight, the tank's 30 s to appear and 12 s to settle, with room to spare
+    seconds = 180 + o['dist'] // max(1, o['speed'])
+    rc = 1
+    with gamelease.lease(game, 'streamworld_run.py ' + ' '.join(argv)):
+        allforces_launch.mount(game, for_game=True)
+        try:
+            ini = os.path.join(game, 'Mods', make_bigmap.INI)
+            ini_before = read(ini)
+            led = ledger.Ledger(game)
+            had_bigmap = bool(led.owned_by(make_bigmap.OWNER))
+            had_pool = bool(led.owned_by(make_streamworld.OWNER))
+            try:
+                if had_bigmap:   # as the installer under EDF6_STREAMWORLD=1: the pool takes the big map's MAC / MAD
+                    for path in make_bigmap.remove(game)[0]:
+                        print('删除', path)
+                if not had_pool:
+                    for path in make_streamworld.install(game):
+                        print('写入', path)
+                rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
+                               ini=('BigWorld=0', 'StreamWorld=1', 'RangePlace=1', 'TerrainDestruction=1'),
+                               extra=(probe,), during=until_ended(game))
+                src = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
+                if os.path.isfile(os.path.join(drive.ROOT, 'build', 'streamworld_run.log')):
+                    os.remove(os.path.join(drive.ROOT, 'build', 'streamworld_run.log'))   # never judge an older run
+                if os.path.isfile(src):
+                    shutil.copyfile(src, os.path.join(drive.ROOT, 'build', 'streamworld_run.log'))
+            finally:
+                if drive.game_pids():
+                    print('!!! the game is still running: the pool and the ini stay as they are')
+                else:
+                    if not had_pool:
+                        make_streamworld.remove(game)
+                    if had_bigmap:
+                        for path in make_bigmap.install(game):
+                            print('写入', path)
+                    if ini_before is not None and read(ini) != ini_before:
+                        with open(ini, 'wb') as f:
+                            f.write(ini_before)
+        finally:
+            if drive.game_pids():
+                print('!!! the game is still running: All Forces stays mounted (allforces_launch.recover)')
+            else:
+                allforces_launch.unmount(game)
+    kept = os.path.join(drive.ROOT, 'build', 'streamworld_run.log')   # the game's Mods is unmounted by now
+    with open(kept, encoding='utf-8', errors='replace') if os.path.isfile(kept) else open(os.devnull) as f:
+        rows = analyze.this_run(f.read().splitlines())
+    if not rows:
+        print('no SWRUN run in the log (the probe never got the request: see PROBE streamworld in the autopilot log)')
+        return 1
+    lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist'])), f'racetrack (drive.py rc {rc})')
+    print('\n'.join(lines))
+    print('PASS' if ok else 'FAIL')
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
