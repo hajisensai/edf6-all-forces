@@ -9,6 +9,8 @@ its own pack through the indexes; the MAD bodies read back), and a missing pack 
 from __future__ import annotations
 
 import math
+import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -337,6 +339,37 @@ class Shots(unittest.TestCase):
         self.assertIsNone(shots[0].vp)
         self.assertEqual(shots[1].vp.shape, (4, 4))
         self.assertEqual((shots[1].yaw, shots[1].pos), (30.0, (1.0, 2.0, 3.0)))
+
+    def test_nothing_logged_is_not_a_pass(self) -> None:
+        # 2026-12-14: the request never reached the plugin, no row logged, and the report said ok with no slot
+        bs = self.bs
+        row = [('a_0', 0.0), ('b_1', 30.0)]
+        report = bs.judge([], {}, None, row)
+        self.assertFalse(report['ok'])
+        # per slot: empty and built (survey, shot, photo); slot 0 also damaged
+        self.assertEqual(sum('no survey' in m for m in report['missing']), 5)
+        self.assertEqual(sum('no shot line' in m for m in report['missing']), 5)
+        self.assertFalse(bs.judge([], {})['ok'])
+
+    def test_missing_lists_what_is_short(self) -> None:
+        bs = self.bs
+        with tempfile.TemporaryDirectory() as d:
+            photo = os.path.join(d, 'p.png')
+            with open(photo, 'wb') as f:
+                f.write(b'x')
+            rows = []
+            # the run's order: every slot empty, every slot built, slot 0 damaged (each photo saved before the next)
+            for label, slot, stem, yaw in (('empty', 0, 'a_0', 0), ('empty', 1, 'b_1', 30), ('built', 0, 'a_0', 0),
+                                           ('built', 1, 'b_1', -30), ('damaged', 0, 'a_0', 0)):
+                rows.append(f't SWOBJ tag=survey label={label} slot={slot} row=0 x0=-1.000 z=-1.000 step=1.00 h=000')
+                rows.append(f't SWOBJ tag=shot label={label} slot={slot} stem={stem} yaw={yaw}.000 pos=(0,0,0) '
+                            'eye=(0,70,50) look=(0,6,0) vp=none')
+                if (label, slot) != ('damaged', 0):
+                    rows.append(f't CAMERA photo {photo} (640x360)')
+            surveys, shots = bs.parse(rows)
+            got = bs.missing(surveys, shots, [('a_0', 0.0), ('b_1', 30.0)])
+        self.assertEqual(got, ['damaged slot 0 (a_0@0): no photo logged',
+                               'built slot 1 (b_1@30): the shot line is b_1@-30'])
 
 
 if __name__ == '__main__':

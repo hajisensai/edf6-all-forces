@@ -2,7 +2,9 @@
 // the fragment read back the way 0x1169B0 / the Preload_Structure ctor read a stock map, and the verdicts.
 //   cmake --build build --target streamworld_objects_check && build\streamworld_objects_check.exe
 #include "streamworld_objects_logic.h"
+#include "../tests/autopilot/probe_args.h"
 #include <cstdio>
+#include <string>
 #include <cwchar>
 #include <vector>
 
@@ -76,6 +78,29 @@ int main() {
         Check(!ParseRequest("row=a,b,c,d,e,f,g",q,&why),"a row over six");
         Check(!ParseRequest("models=a row=a",q,&why),"a row without model b");
         Check(!ParseRequest("shot=1",q,&why) && !ParseRequest("row=a shot=2",q,&why),"shot needs a row, and is 0 or 1");
+        // The request chain offline: the runner's command line (tests/autopilot/streamworld_objects_run.py --row sample
+        // --shots, 2026-12-14: 206 bytes of arguments, cut at 159 by the autopilot's old buffers and refused) through the
+        // autopilot's hand-over (probe_args.h) into the plugin's parse.
+        static const char kRowLine[]="probe swobj n=4 d=200 models=ab thread=both b=edf6bldpk_sample_0000 "
+            "row=edf6bldpk_sample_0000@0,edf6bldpk_sample_0001@30,edf6bldpk_sample_0002@0,edf6bldpk_sample_0000@90 "
+            "spacing=70 shot=1 pack=EDF6BLDPK_SAMPLE cycles=0";
+        char args[autopilot::kProbeArgsMax];
+        Check(autopilot::ProbeArgs(kRowLine,"swobj",args,sizeof(args)) && std::strncmp(args,"n=4 ",4)==0 &&
+              std::strlen(args)==std::strlen(kRowLine)-12,"the row line's arguments handed over whole");
+        Request c;
+        Check(ParseRequest(args,c,&why) && c.rowCount==4 && c.shot && c.spacing==70.0f && std::strcmp(c.pack,"EDF6BLDPK_SAMPLE")==0 &&
+              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f,"the row line parsed by the plugin");
+        char small[160];
+        Check(!autopilot::ProbeArgs(kRowLine,"swobj",small,sizeof(small)) && small[0]==0,"too long for the buffer: not handed over cut");
+        Check(!autopilot::ProbeArgs("probe swobjx n=4",  "swobj",args,sizeof(args)) && !autopilot::ProbeArgs("probes swobj",
+              "swobj",args,sizeof(args)),"another probe's name is not this one");
+        Check(autopilot::ProbeArgs("probe  swobj",  "swobj",args,sizeof(args)) && args[0]==0,"no arguments: an empty request");
+        // The longest request a row can make (six stems of the longest, every yaw 4 characters, every other key) fits.
+        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 spacing=100 shot=1 "
+                            "b=" + std::string(39,'s') + " pack=" + std::string(39,'P') + " cycles=50 row=";
+        for(int i=0;i<kMostRow;++i)longest+=(i ? "," : "")+std::string(39,'s')+"@-360";
+        Check(longest.size()<autopilot::kProbeArgsMax && autopilot::ProbeArgs(longest.c_str(),"swobj",args,sizeof(args)),
+              "the longest row request fits the hand-over");
         Check(RowOffset(0,4,70.0f)==-105.0f && RowOffset(3,4,70.0f)==105.0f && RowOffset(0,1,70.0f)==0.0f,"the row along +x, centred");
         float m[16];
         const float pos[3]={1.0f,2.0f,3.0f};

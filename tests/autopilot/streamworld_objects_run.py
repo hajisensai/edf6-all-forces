@@ -39,6 +39,7 @@ from __future__ import annotations
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -92,6 +93,37 @@ def row_stems(row: str) -> list[str]:
     return [item.split('@')[0] for item in row.split(',')]
 
 
+def row_items(row: str) -> list[tuple[str, float]]:
+    """(stem, yaw) per slot of `row` (`STEM[@YAW],...`, the plugin's row=)."""
+    return [(s, float(y) if y else 0.0) for s, _, y in (item.partition('@') for item in row.split(','))]
+
+
+def probe_args_max() -> int:
+    """The autopilot's hand-over limit (tests/autopilot/probe_args.h kProbeArgsMax, its buffers' size)."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'probe_args.h'), encoding='utf-8') as f:
+        m = re.search(r'kProbeArgsMax=(\d+);', f.read())
+    if not m:
+        raise SystemExit('tests/autopilot/probe_args.h: no kProbeArgsMax')
+    return int(m.group(1))
+
+
+def check_probe(probe: str) -> None:
+    """A probe line whose arguments the autopilot cannot hand over whole stops the run before the game is touched."""
+    args = probe.split(' ', 2)[2] if probe.count(' ') >= 2 else ''
+    limit = probe_args_max()
+    if len(args.encode()) >= limit:
+        raise SystemExit(f'the probe arguments are {len(args.encode())} bytes, the autopilot hands over at most {limit - 1}')
+
+
+def pilot_probe_rows(path: str) -> list[str]:
+    """The autopilot log's command and probe rows (CMD probe / PROBE): what became of the request."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return [r for r in f.read().splitlines() if 'PROBE' in r or 'CMD probe' in r]
+    except OSError:
+        return [f'(no autopilot log at {path})']
+
+
 def built_pack(folder: str, models: list[str]) -> tuple[str, dict[str, bytes]]:
     """(name, files) of the one pack in `folder` (its index lists every `model`.mdb)."""
     names = sorted(f[:-4] for f in os.listdir(folder) if f.upper().endswith('.IDX'))
@@ -129,11 +161,15 @@ def collect_shots(rows: list[str], folder: str) -> list[str]:
     return out
 
 
-def judge_shots(rows: list[str], pack_dir: str, folder: str) -> bool:
+def judge_shots(rows: list[str], pack_dir: str, folder: str, row: list[tuple[str, float]]) -> bool:
+    """The shots judged (building_shots.judge): FAIL unless every slot's surveys / shots / photos of every stage are
+    there and every slot is ok; what is missing listed."""
     import building_shots
-    report = building_shots.judge(rows, building_shots.triangles_from_pack(pack_dir), folder)
+    report = building_shots.judge(rows, building_shots.triangles_from_pack(pack_dir), folder, row)
     with open(os.path.join(folder, 'report.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(report, f, indent=1)
+    for what in report.get('missing', []):
+        print(f'shots missing: {what}')
     for slot, e in sorted(report['slots'].items()):
         if 'error' in e:
             print(f'shots slot {slot}: {e["error"]}')
@@ -187,11 +223,16 @@ def main(argv: list[str]) -> int:
         else:
             pack_name, files = swobj_pack.NAME, swobj_pack.build(game, model=o['b'])
         probe += f' pack={pack_name} cycles={o["cycles"]}'
+    check_probe(probe)
     # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
     # rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the memory wait up to 180 s and each cycle's round
     # (the same) and the pack's close (its debris gone)
     seconds = 180 + 2 * 2 * 25 + (180 + o['cycles'] * 45 if o['pack'] else 0) + (90 if o['shots'] else 0)
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_objects.log')
+    # the autopilot's log (drive.run removes it with the autopilot): its PROBE rows say what became of the request
+    pilot_log = os.path.join(drive.ROOT, 'build', 'streamworld_objects_autopilot.log')
+    if os.path.exists(pilot_log):
+        os.remove(pilot_log)
     rc = 1
     with gamelease.lease(game, 'streamworld_objects_run.py ' + ' '.join(argv)):
         allforces_launch.mount(game, for_game=True)
@@ -203,7 +244,7 @@ def main(argv: list[str]) -> int:
             log = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
             start = analyze.log_size(log)
             try:
-                rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
+                rc = drive.run(game, o['mission'], 1, seconds, pilot_log, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
                                ini=('RangePlace=1',), extra=(probe,), during=until_ended(log, start))
             finally:
                 with open(kept, 'w', encoding='utf-8', newline='\n') as f:
@@ -218,20 +259,25 @@ def main(argv: list[str]) -> int:
             else:
                 allforces_launch.unmount(game)
     with open(kept, encoding='utf-8', errors='replace') as f:
-        rows = analyze.this_run(f.read().splitlines())
+        launch = f.read().splitlines()
+    rows = analyze.this_run(launch)
     shots_ok = True
     if o['shots']:
         rows = collect_shots(rows, o['shots'])
         with open(os.path.join(o['shots'], 'swobj.log'), 'w', encoding='utf-8', newline='\n') as f:
             f.write('\n'.join(rows) + '\n')
-        shots_ok = judge_shots(rows, o['pack_dir'], o['shots'])
+        shots_ok = judge_shots(rows, o['pack_dir'], o['shots'], row_items(o['row']))
     lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})', rc)
     if not rows:
-        lines.append('no SWOBJ run in this launch\'s log (the probe never got the request: see PROBE swobj in the '
-                     'autopilot log)')
+        lines.append('no SWOBJ run in this launch\'s log; the plugin\'s SWOBJ refusals and the autopilot\'s probe rows '
+                     f'({pilot_log}):')
+        lines += ['  ' + r for r in launch if 'SWOBJ' in r and 'refused' in r]
         ok = False
-    print('\n'.join(lines))
     ok = ok and shots_ok
+    if not ok:
+        lines.append(f'the autopilot\'s probe rows ({pilot_log}):')
+        lines += ['  ' + r for r in pilot_probe_rows(pilot_log)]
+    print('\n'.join(lines))
     print('PASS' if ok else 'FAIL')
     return 0 if ok else 1
 
