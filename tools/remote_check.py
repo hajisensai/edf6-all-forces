@@ -138,8 +138,6 @@ def main(argv: list[str]) -> int:
         ssh(host, f'{cfg["lease_cmd"]} release {shlex.quote(lease)}')
         print('remote_check: the build machine did not start', file=sys.stderr)
         return 2
-    snap = snapshot()
-    print(f'remote_check: snapshot {snap[:10]} of {name}', flush=True)
     stop = threading.Event()
 
     def renew() -> None:
@@ -148,6 +146,8 @@ def main(argv: list[str]) -> int:
 
     threading.Thread(target=renew, daemon=True).start()
     try:
+        snap = snapshot()
+        print(f'remote_check: snapshot {snap[:10]} of {name}', flush=True)
         repo, wt = cfg['repo'], f'{cfg["worktrees"]}/{name}'
         q = shlex.quote
         if ssh(vm, f'test -d {q(repo)} || git init -q --bare {q(repo)}').returncode:
