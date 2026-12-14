@@ -131,8 +131,9 @@ inline std::uint32_t ExternalId(int slot) noexcept { return kExternalFlag|static
 // --- the fragment ---
 // Layouts (docs/streamworld-objects-re.md §1, offline dumps of IG_HEIGEN601 / NW_KOUSOUBLD601):
 //   mapb header: +0x20 int32 = records' offset from the header (0x1169B0 reads no other header field).
-//   record 0x48: +0 def (relative to the record), +4 position, +0x10 rotation in degrees, +0x20 child count,
-//     +0x2C child list (relative; 0 = none: 0x1278F0 reads it through MapObject +0x1C0 = the record), +0x34 GUID.
+//   record 0x48: +0 def (relative to the record), +4 position, +0x10 rotation in degrees, +0x20 (3 on a linked record,
+//     unread here), +0x2C linked list (relative: {+0 the record numbers, +4 their count}; 0 = none: 0x1278F0 reads it
+//     through MapObject +0x1C0 = the record), +0x34 GUID. Everything before the GUID is rewritten (zero but def / pos).
 //   def 0x3C: +0 type, +4 SGO attributes (relative to the field), +0xC wide name (relative to the field), +0x18 durability.
 //   mapo header: +8 int32 = entries' offset from the header. entry 0x1C: +4 the part pointer array (relative to the
 //     entry), +8 its count; +0x10 / +0x14 / +0x18 relative or 0.
