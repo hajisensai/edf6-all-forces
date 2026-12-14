@@ -499,6 +499,8 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 - 前进 FARP (180, -390) `Height` 2.0，前进集结 (-50, -395) 2.8，(0, 0) 1.1。
 - 前进机场 / 远程机场（`kForwardZ = -3000`、`kFieldPad (120, -3260)`、`kStrip (320, -2380)`，`kRearShift = -6000`）在地图边缘之外，本表未算，运行时用同一函数取。
 
+**平整区（已实现）**：`streamworld_logic.h` 的 `kLevelAreas`（世界坐标矩形 + 羽化宽度 + 目标高度，羽化按两轴里较远一轴的距离做 smoothstep），`Ground(x, z)` = `Height` 叠上平整区，`Edits::Sample` / `FinalGrid` / 落点外推都读它；权重截成 2^-16 后整数混合，跨机器逐位一致（`streamworld_check` 的 Levels 段有金标点）。测试场两块：后方机场 x -440..440、z -1400..-1160 平整到 12 m（CSAR 降落点写死的 y），羽化 200 m；出生区 x -340..-160、z 110..315 平整到 0.7 m（出生点原 y，origin.y 因此约为 0，游戏 y 与世界 y 基本一致），羽化 120 m。下表的 `Height` 是未平整的基础高度，平整区外的点位仍差几米。
+
 M045 的 48 个点位（x、z 取整；原 y、`Height`、差，单位 m）：
 
 | 点位 | x | z | 原 y | Height | 差 |

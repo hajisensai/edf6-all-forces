@@ -26,6 +26,7 @@ void Check(bool ok,const char* what,const char* detail="") {
     if(!ok){std::printf("FAIL  %s: %s\n",what,detail);++failures;}
 }
 bool Same(double a,double b) { return std::memcmp(&a,&b,8)==0; }
+constexpr double kFeatherGold=15.365615844726562;   // Ground(500, -1240)
 
 struct GoldPoint { double x,z,h; };
 constexpr GoldPoint kGold[]={
@@ -33,7 +34,7 @@ constexpr GoldPoint kGold[]={
     {123456.75,98765.5,-39.889785766601562},{4.0,4.0,1.2717742919921875},{1.0e6,-1.0e6,7.8402862548828125},
 };
 
-void Ground(bool print) {
+void BaseGround(bool print) {
     for(const GoldPoint& g:kGold) {
         const double h=Height(g.x,g.z);
         if(print)std::printf("    {%.17g,%.17g,%.17g},\n",g.x,g.z,h);
@@ -56,6 +57,42 @@ void Ground(bool print) {
     Check(rough<3.0,"4 m neighbours do not jump");
     // Local relief is small-scale: over 40 m the height moves by metres, not tens of metres.
     Check(Height(100.5,100.5)!=Height(500.5,500.5),"not flat");
+}
+
+void Levels() {
+    // Inside an area: exactly its height; far outside: the base, bit for bit; the feather between, monotone in the
+    // distance and continuous at both edges.
+    for(const LevelArea& a:kLevelAreas) {
+        const double y=static_cast<double>(a.y16)/65536.0,cx=(a.x0+a.x1)*0.5,cz=(a.z0+a.z1)*0.5;
+        Check(Same(Ground(cx,cz),y) && Same(Ground(a.x0,a.z0),y) && Same(Ground(a.x1,a.z1),y),"level area: flat inside");
+        const double fx=a.x1+a.feather+8.0;
+        Check(Same(Ground(fx,cz),Height(fx,cz)),"level area: base past the feather");
+        double prev=0.0,jump=0.0;
+        bool between=true;
+        for(int i=0;i<=200;++i) {
+            const double x=a.x1+a.feather*i/200.0,g=Ground(x,cz),h=Height(x,cz);
+            between=between && g>=(std::min)(y,h)-1e-4 && g<=(std::max)(y,h)+1e-4;
+            if(i)jump=(std::max)(jump,std::fabs(g-prev));
+            prev=g;
+        }
+        Check(between,"level area: the feather between the level and the base");
+        Check(jump<1.0,"level area: no step in the feather");
+        Check(Same(Ground(a.x1+a.feather,cz),Height(a.x1+a.feather,cz)),"level area: continuous at the feather's edge");
+    }
+    // The runway the test range's jets use: end to end flat.
+    Check(Ground(-400.0,-1240.0)==Ground(400.0,-1240.0) && Ground(0.0,-1240.0)==12.0,"the rear airfield is flat at 12 m");
+    Check(Ground(-252.0,225.0)==45875.0/65536.0,"the spawn is at the player's y");
+    // Gold: a feather point, the same bits on every machine.
+    const double g=Ground(500.0,-1240.0);
+    std::printf("levels     feather point (500, -1240) %.17g (base %.17g)\n",g,Height(500.0,-1240.0));
+    Check(Same(g,kFeatherGold),"level area: gold feather point");
+    Edits ed;
+    Check(Same(ed.Sample(0.0,-1240.0),12.0),"Sample reads the level areas");
+    std::vector<double> grid;
+    ed.FinalGrid(BlockOf(0.0,-1240.0),grid);
+    const BlockKey k=BlockOf(0.0,-1240.0);
+    const int i=static_cast<int>((0.0-BlockOriginX(k))/kCell),j=static_cast<int>((-1240.0-BlockOriginZ(k))/kCell);
+    Check(Same(grid[static_cast<std::size_t>(j)*kSamples+i],12.0),"FinalGrid reads the level areas");
 }
 
 void Edges() {
@@ -433,8 +470,9 @@ void Runtime() {
 
 int main(int argc,char** argv) {
     const bool print=argc>1 && std::strcmp(argv[1],"--print-gold")==0;
-    Ground(print);
+    BaseGround(print);
     if(print)return 0;
+    Levels();
     Edges();
     EditsTests();
     Ring();

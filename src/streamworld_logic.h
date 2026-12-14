@@ -1,7 +1,7 @@
 // The streamed world's pure logic (docs/streamworld-re.md §2, §7, §9.2): no Windows, no game, standard library only.
 //  - coordinates: world positions are doubles; a block is 1024 m (ix, iz); the physics window's coordinate is the world's
 //    minus the origin;
-//  - Height(wx, wz): the base ground, a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
+//  - Height(wx, wz): the base ground (Ground: with the level areas, what everything reads), a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
 //    it is the same bit for bit on every machine (no <random>, no libm, no float rounding mode in the way; the sum of the
 //    octaves is an integer count of 2^-16 m, converted by one exact multiply). It stands in for real elevation data later:
 //    keep the signature;
@@ -103,14 +103,51 @@ constexpr Octave kOctaves[]={
 
 constexpr double kHillsAmplitude=150.0,kReliefAmplitude=3.0;
 // The base ground height at a world point (m). Deterministic; |Height| <= kHillsAmplitude + kReliefAmplitude.
-inline double Height(double wx,double wz) noexcept {
-    std::int64_t sum=0;   // 2^-16 m
+inline std::int64_t Height16(double wx,double wz) noexcept {   // the same in 2^-16 m
+    std::int64_t sum=0;
     std::uint32_t oct=0;
     for(const detail::Octave& o:detail::kOctaves) {
         sum+=detail::Shr(detail::Noise(wx,wz,o.invCell,oct)*o.amp16,23);
         ++oct;
     }
-    return static_cast<double>(sum)*(1.0/65536.0);
+    return sum;
+}
+inline double Height(double wx,double wz) noexcept { return static_cast<double>(Height16(wx,wz))*(1.0/65536.0); }
+
+// ---------------------------------------------------------------------------------------------------- level areas
+// A rectangle of the world (x0..x1, z0..z1) levelled to y: inside it the ground is y, over `feather` m outside it the
+// ground eases back to the base (smoothstep on the farther axis's distance, a square feather), past that untouched.
+// Airfields and mission sites stand on them (the test range's are below; real elevation data later keeps the same need).
+// Bit for bit on every machine: the weight is IEEE + - * / on the inputs (no libm), truncated to 2^-16 once, and the
+// blend is integer arithmetic on the 2^-16 m heights; areas apply in table order (a later one over an earlier one).
+struct LevelArea { double x0,z0,x1,z1,feather; std::int64_t y16; };
+// The test range (IG_HEIGEN601, docs/streamworld-re.md §11.2), both at the y the mission's points were made for, so the
+// origin's y (the ground under the spawning player = the player's y) stays near 0 and the game's y near the world's:
+//  - the rear airfield (combined_arms_logic.h: runway centre (0, -1240), ends +-400, the CSAR pad (280, -1320) at a
+//    hard-coded y 12): the field at 12;
+//  - the player's spawn (-252, 225, y 0.7) and the retreat / rally points round it: at 0.7 (45875 / 65536).
+constexpr LevelArea kLevelAreas[]={
+    {-440.0,-1400.0,440.0,-1160.0,200.0,12ll*65536},
+    {-340.0,110.0,-160.0,315.0,120.0,45875},
+};
+// The area's weight at a point in 2^-16 (65536: fully levelled, 0: untouched).
+inline std::int64_t LevelWeight16(const LevelArea& a,double wx,double wz) noexcept {
+    const double dx=std::max(a.x0-wx,wx-a.x1),dz=std::max(a.z0-wz,wz-a.z1),d=std::max(dx,dz);
+    if(d<=0.0)return 65536;
+    if(!(d<a.feather))return 0;
+    const double t=1.0-d/a.feather,s=t*t*(3.0-2.0*t);
+    return static_cast<std::int64_t>(s*65536.0);
+}
+inline std::int64_t Level16(std::int64_t h,double wx,double wz) noexcept {
+    for(const LevelArea& a:kLevelAreas) {
+        const std::int64_t w=LevelWeight16(a,wx,wz);
+        if(w)h+=detail::Shr((a.y16-h)*w,16);
+    }
+    return h;
+}
+// The ground before any edit: the base with the level areas (Sample, FinalGrid, the impact prediction all read this).
+inline double Ground(double wx,double wz) noexcept {
+    return static_cast<double>(Level16(Height16(wx,wz),wx,wz))*(1.0/65536.0);
 }
 
 // ---------------------------------------------------------------------------------------------------- quantisation
@@ -122,7 +159,7 @@ inline void BaseGrid(const BlockKey& k,std::vector<double>& out) {
     out.resize(static_cast<std::size_t>(kSamples)*kSamples);
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
     for(int j=0;j<kSamples;++j)
-        for(int i=0;i<kSamples;++i)out[static_cast<std::size_t>(j)*kSamples+i]=Height(ox+i*kCell,oz+j*kCell);
+        for(int i=0;i<kSamples;++i)out[static_cast<std::size_t>(j)*kSamples+i]=Ground(ox+i*kCell,oz+j*kCell);
 }
 inline void QuantizeGrid(const std::vector<double>& h,std::vector<std::uint16_t>& out) {
     out.resize(h.size());
@@ -190,7 +227,7 @@ public:
         return static_cast<double>(sum)*(1.0/65536.0);
     }
     // The final ground: base - digs.
-    double Sample(double wx,double wz) const { return Height(wx,wz)-Dig(wx,wz); }
+    double Sample(double wx,double wz) const { return Ground(wx,wz)-Dig(wx,wz); }
     void FinalGrid(const BlockKey& k,std::vector<double>& out) const {
         out.resize(static_cast<std::size_t>(kSamples)*kSamples);
         const double ox=BlockOriginX(k),oz=BlockOriginZ(k);

@@ -761,7 +761,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
             bool pool=false;
             const float ray=GroundY(d.x,d.z,&pool);
             Log("SWREVISIT seq=%u visit=%d x=%.2f z=%.2f ray=%.4f surf=%.4f height=%.4f pool=%d recycled=%d",d.seq,d.visits,d.x,d.z,
-                static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,d.x,d.z),sw::Height(d.x,d.z),pool ? 1 : 0,d.gone ? 1 : 0);
+                static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,d.x,d.z),sw::Ground(d.x,d.z),pool ? 1 : 0,d.gone ? 1 : 0);
             d.gone=false;
         }
     }
@@ -780,7 +780,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
         }
         Log("SWPROBE t=%.2f s=%.1f x=%.2f z=%.2f y=%.2f ray=%.4f surf=%.4f height=%.4f sample=%.4f pool=%d live=%d ms=%.3f pubs=%d "
             "player_y=%.4f player_surf=%.4f",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
-            static_cast<double>(ray),surf,sw::Height(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
+            static_cast<double>(ray),surf,sw::Ground(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
             windowPublishes,py,psurf);
         windowMaxMs=0.0;windowPublishes=0;
         ++probe.samples;
