@@ -318,23 +318,28 @@ class Stock(unittest.TestCase):
 
     def test_every_fmep_finds_its_fmb(self) -> None:
         """The 2026-12-14 load crash (EDF.dll+0x1170B7): 0x1169B0 looks a `.fmep` record's `<stem>.fmb` up among the FMBs
-        externals.sgo names, then among the MAC's members, and reads +4 of what it gets unchecked. Every def of the
-        built MAC resolves; the pool's FMBs are named and written; with the stock externals.sgo put back the pool's 30
-        defs are found unresolved and problems() says so."""
+        externals.sgo names, then among the MAC's members, and reads +4 of what it gets unchecked. No hand list: the
+        built MAC's externals.sgo is completed from its records (bigmap.Marc.build -> map_resources.completed), the stock
+        entries first and as they were, the pool's FMBs after them; nothing it needs is unresolved (the MAD's collision
+        keys too). With the stock externals.sgo put back and written as it is, the pool's 30 defs are found unresolved
+        and problems() says so; built normally the same MAC comes back whole."""
+        import map_resources as mr
         mac = self.files[sw.MAP_FILE]
-        self.assertEqual(sw.unresolved_fmeps(mac), [])
-        self.assertEqual(sw.unresolved_fmeps(self.mac), [])
+        self.assertEqual(mr.unresolved_resources(mac, mad=self.files[sw.COLLISION_FILE]), [])
+        self.assertEqual(mr.unresolved_resources(self.mac), [])
         marc = bigmap.Marc.parse(mac)
         ext = sgo.load(data=marc.get('externals.sgo'))['resource']
         stock = sgo.load(data=bigmap.Marc.parse(self.mac).get('externals.sgo'))['resource']
-        self.assertEqual(ext, stock + [sw.model_name(k) + '.fmb' for k in range(sw.POOL)])
+        self.assertEqual(ext[:len(stock)], stock)
+        self.assertEqual(sorted(n.lower() for n in ext[len(stock):]), sorted(sw.file_name(k).lower() for k in range(sw.POOL)))
         for k in range(sw.POOL):
-            self.assertEqual(sw.file_name(k).lower(), ext[len(stock) + k])
             self.assertIn(sw.file_name(k), self.files)
         marc.put('externals.sgo', bigmap.Marc.parse(self.mac).get('externals.sgo'))
-        bad = marc.build()
-        self.assertEqual(sw.unresolved_fmeps(bad), [sw.model_name(k) + '.fmep' for k in range(sw.POOL)])
-        self.assertTrue(any('externals.sgo' in p for p in sw.problems({**self.files, sw.MAP_FILE: bad})))
+        bad = marc.build(complete=False)
+        self.assertEqual(sorted(n.def_name for n in mr.unresolved_resources(bad)),
+                         sorted(sw.model_name(k) + '.fmep' for k in range(sw.POOL)))
+        self.assertTrue(any('fmep.fmb' in p for p in sw.problems({**self.files, sw.MAP_FILE: bad})))
+        self.assertEqual(mr.unresolved_resources(marc.build()), [])
 
     def test_every_fmep_finds_one_body_by_the_games_key(self) -> None:
         """The 2026-12-14 second run's refusal ("not exactly one body"): a `.fmep` record's collision is the MAD's group
