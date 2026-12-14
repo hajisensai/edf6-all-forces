@@ -99,7 +99,7 @@ def main(argv: list[str]) -> int:
                 allforces_launch.unmount(game)
     with open(kept, encoding='utf-8', errors='replace') as f:
         rows = analyze.this_run(f.read().splitlines())
-    lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})')
+    lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})', rc)
     if not rows:
         lines.append('no SWOBJ run in this launch\'s log (the probe never got the request: see PROBE swobj in the '
                      'autopilot log)')

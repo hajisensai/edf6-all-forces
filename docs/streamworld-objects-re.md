@@ -180,7 +180,7 @@ struct StreamObj {
 - 工厂 `0x111C50(objmgr, out, matrix, cinfo)` 的输出是 **weak_ptr**（场景持有对象；第二遍在 `0x11AB58` 起用 `lock cmpxchg` 把它升成强引用）。cinfo+0x20 被工厂指向自己栈上的局部，只在工厂内有效。
 - Preload_Structure 字段：+8 MapMgr、+0x10 属性、+0x18 mapo 条目、+0x20 记录、+0x28 def、+0x3C 记录号（`building_structure_runtime` 按它查 `buildings.Find`；探针给 ≥ 原版记录数，查不到，楼走原版破坏）、+0xC0 / +0x180 / +0x240 渲染对象（umbra 句柄在各自 +0x10，`0x11B2870` 判非零即已注册）、+0x310 部件数组、+0x320 部件数。
 - (b) 模型选 `ksm_ym_parkbridge01`（NW_KOUSOUBLD601 的 `ksm_nw_pbridge01.mosb`，记录 3638；类型 1 建筑、耐久 50、单部件，带 `_lod.mdb` 无 lod2）：测试场地图 ig_Heigen601 的 MAD / RAB 里都没有这个名字（离线扫过），能真正考到「开图后按名查一个本图没引用的模型」；单部件，可以沿用 (a) 的部件结构只换名字。SGO 属性串借用 (a) 的那条（地图属性，非模型专属）。
-- 探针序列（2026-12-14 第二轮实机后更正：slot 0 之前要先登记 `MapMgr+0xD8`，§5.2）：先等场景就绪——测试场任务（RangePlace）、玩家、地图射线、MapMgr 四件、相机（`edf41c::CameraNow` 有画面且水平朝向长度 ≥ 0.1）全部满足并连续保持 3 s，最多等 60 s，超时 `SWOBJ stop: waited N s for <缺的那项>`；就绪写 `SWOBJ tag=ready waited_ms=`。第一轮实机在开始后 86 ms 因相机还没有画面就停了（2026-12-14），所以这些都是等待而非停止；只有签名核对失败、地图没有单部件 `.mosb`、会话中这类永久条件立即停。随后游戏线程 `0x18DD30` 直查 `<part>.hkt`（u1 的旁证）→ 工作线程（或游戏线程，`thread=both` 时第二轮）`0x111020` 建 Preload → 游戏线程 `0x125AF0` + cinfo + `0x111C50` + `MapMgr+0xD8` 登记（`0x112ED0`，再用 `0x11E790` 读回核对）+ Preload slot 0 → 射线 / umbra / Havok body 计数 → 对 0 号楼 `edf41c::Blast` → `0x118A1B0` Delete → 等 weak_ptr 过期 → 删掉自己的 `MapMgr+0xD8` 节点（`0x1243D0`）→ 释放 Preload → 同一位置再来一轮。每次原版调用前写一行 `SWOBJ tag=enter what=...` 并立即落盘：游戏死了看日志最后一行。
+- 探针序列（2026-12-14 第二轮实机后更正：slot 0 之前要先登记 `MapMgr+0xD8`，§5.2）：先等场景就绪——测试场任务（RangePlace）、玩家、地图射线、MapMgr 四件、相机（`edf41c::CameraNow` 有画面且水平朝向长度 ≥ 0.1）全部满足并连续保持 3 s，最多等 60 s，超时 `SWOBJ stop: waited N s for <缺的那项>`；就绪写 `SWOBJ tag=ready waited_ms=`。第一轮实机在开始后 86 ms 因相机还没有画面就停了（2026-12-14），所以这些都是等待而非停止；只有签名核对失败、地图没有单部件 `.mosb`、会话中这类永久条件立即停。随后游戏线程按 Preload ctor 的顺序用 `0x18DD30` 预查它要的全部资源（`swobj::PreloadNeeds`：`.mdb` 主模型、`_lod.mdb` / lod2 用类型 `L"mb"`，`.hkt` 用 `L"hkt"`；命中即载入并持有到本轮 Preload 建完，任何一项落空就不进工作线程，写 `SWOBJ tag=skip reason=not_in_pack missing=<名字>`，该模型判 u1=`not_in_pack`，§5.3）→ 工作线程（或游戏线程，`thread=both` 时第二轮）`0x111020` 建 Preload → 游戏线程 `0x125AF0` + cinfo + `0x111C50` + `MapMgr+0xD8` 登记（`0x112ED0`，再用 `0x11E790` 读回核对）+ Preload slot 0 → 射线（向下射线止于地面点上方 0.5 m，§5.4）/ umbra / 本轮自己的 body 计数（§5.5）→ 对 0 号楼 `edf41c::Blast` → `0x118A1B0` Delete → 等 weak_ptr 过期 → 删掉自己的 `MapMgr+0xD8` 节点（`0x1243D0`）→ 释放 Preload → 同一位置再来一轮。每次原版调用前写一行 `SWOBJ tag=enter what=...` 并立即落盘：游戏死了看日志最后一行。
 
 ### 5.2 `MapMgr+0xD8`：slot 0 挂 body 时读它（第二轮实机的访问违例）
 
@@ -194,11 +194,30 @@ struct StreamObj {
 - 修法（`src/streamworld_objects.cpp` MapRegister / MapUnregister）：工厂之后、slot 0 之前照原版 try_emplace 并写节点 +0x18，再用 `0x11E790` 读回，必须得到该对象才 attach；释放 Preload 前用 `0x1243D0(map, node, node->next)` 删掉自己的节点（键是 Preload 地址，下一个 Preload 可能复用同一地址）。`0x17D86E` 起的 16 字节也进了签名核对。
 - 探针不再重试出错的调用：每个游戏线程上的原版调用前记下 `run.inCall`，tick 正常返回才清；下一 tick 发现它还在，就写一行 `SWOBJ tag=fault_ptrs`（Preload、部件数组、havok_Body+0xC8、条目表头与个数、`0x11E790` 查到的值、对象及其 +0x30，各带是否可读）后停止。
 
+### 5.3 中途按名载入地图模型：只能从本图资源包取（第三轮实机的崩溃）
+
+第三轮实机（2026-12-14）：模型 a 两轮都跑通，模型 b（`ksm_ym_parkbridge01`）进工作线程后游戏崩溃。插件日志 `CRASH unhandled exception C0000005 at EDF.dll+0x172EDD, reading 0x90`，前一行 `SWOBJ tag=lookup model=b name=ksm_ym_parkbridge01.hkt hit=0`（探针当时查不到也照样建）。dump 栈（工作线程）：`0x111020`（`0x111052`）→ `0x1169B0`（`0x116E28`）→ Preload_Structure ctor（`0x157A11`，给 +0xC0 渲染对象调 `0x16E0B0`）→ `0x16E194` → `0x1729D0`，在 `0x172EDD mov rsi,[rsi+0x90]` 读空指针。
+
+- `rsi` 来自 `[rsp+0x30]`，`0x172C17` 处取 `[[rbx+0x90]]`：网格条目的**模型资源指针**，为空。模型由 `0x158D40`（ctor `0x15797A` 经 `0x156E40` 调）取：`0x18DD30(MapResource+0x60, &out, 部件+0x20 的名字, L"mb" @0x176AB40, 0)`，结果直接交给 `0x1705A0`，**不判空**。LOD（部件 +0x28 / +0x30，`0x158E40..0x158E94`：名字非空且 max(某个渲染设置的浮点, 部件 +0x24 / +0x2C) > 0）同样按 `L"mb"` 取后交 `0x171E10`，也不判空。只有 `.hkt`（`0x157E8C`）和 `<模型>.mab`（`0x15818B`，经 dynamic_cast 判空）查不到能跳过。
+- `0x18DD30` 查不到时做什么：加锁、按名字哈希（`0x18F830`）依次查 cache+0x28（在途表：没有就新建一个 0x38 字节的在途记录 vtable `0x17906a8` 挂进去，同名并发请求在它上面等）、+0x70、+0xB0 两张已载表；都没有就按类型分派：`L"mb"` 取 `[cache+0xE8]`（= MapResource 本身，`0x190010` 在 MapResource ctor `0x112732` / `0x1182AC` 里写入）的 `"Model"` 组（`0x18FDD0`），`0x192560` 判组里有没有这个名字，有就从**内存里的包数据**（`0x195D30`）当场同步建模型对象（0x270 / 0x290 字节，ctor `0x185020`）并进已载表；组里没有就返回空。贴图走 `"Texture"` 组同理。**没有从磁盘或别的包按名加载的分支**：地图模型 / 贴图只能来自开图时载入的本图 MAD / RAB。在途记录看来只是同名请求的锁，函数尾部 `0x188D80(cache+0x30)` 像是把它摘掉（M，没逐条核）；它不进 +0x70 / +0xB0 已载表，重复查同一个缺失名字仍会走到分派、仍返回空。
+- 所以「请求载入 → 等完成 → 建」在原版里就是这一个同步调用：命中即已载入。探针照做：建 Preload 之前在游戏线程把 ctor 要的每个资源按同样的参数查一遍（`Preflight`），命中的 shared_ptr 持有到本轮 Preload 建完（`DropHeld`），任何一项落空就不进工作线程、不建、写明原因，模型 b 判 u1=`not_in_pack`，u2–u4 只按跑过的模型算。
+- 结论（u1）：开图后不能按名取一个本图资源包里没有的模型。流式件用到的楼型必须在安装时写进目标地图的 MAD / RAB（§7 的安装侧产出），或者由插件把别的图的资源条目并进 MapResource 的 `"Model"` / `"Texture"` 组（组条目布局与读另一份 RAB 都没逆，L）。
+
+### 5.4 向下射线为什么是 0（测量方法错）
+
+第三轮模型 a：`ray_across=4` 而 `ray_down=0`，两轮都是。`BuildingRay` 用查询层 27（0x1B），原版建筑件（Preload_Structure，`0x157EA7`）和地面件（Preload_Fmex，`0x152EA7`）的碰撞层都由 `0x106120` 给出（0x11），射线过滤对两者一视同仁。探针原先向下射到地面点下方 5 m：放楼之前就打中地面，`rayBefore` 为真，`onlyNew` 把每个位置都排除了，楼顶有没有碰撞根本没被量到。改为向下射线止于地面点上方 0.5 m（`kRoofClear`，放楼前后同一段），横向射线不变。
+
+### 5.5 body 计数回不到零：是场景的，不是泄漏
+
+第三轮模型 a 的全场 live body：第 0 轮 begin 8530 → verify +4 → 爆破后 Delete +39 → 过期 +36 → 释放 +36；第 1 轮（不爆破）begin 8566 → verify +28 → Delete +28 → 过期 +24 → 释放 +24。每轮对象过期那一步都恰好少了本轮还在的楼数（第 0 轮 0 号楼已被炸毁，少 3；第 1 轮少 4）：自己的 body 随对象析构（dtor `0x126640` → Preload slot 1 `0x159370` → 每个部件 `0x17DF70` havok_Body::Detach，lambda `0x17EE50` 在 `0x17E720` 判在世界里时用 `0x11B1710` 移出）离开了世界。其余的增长来自爆破碎片和场景本身（同期 scene objects 341 → 356 → 362，第 1 轮没爆破 verify 前也涨了 24）。全场计数被战斗与碎片带着走，不能用来判 u3。
+
+- 改为只数本轮自己的 body：各 Preload 的部件（+0x310，+0x320 个）→ havok_Body +0xA8 的条目链表（`std::list<Info>`，Info 内嵌在节点 +0x10，`0x17DF70` 传的就是节点 +0x10）→ Info +0x80 的 body 句柄（`0x17CD80` 写入；Detach 只移出不清空），用 `0x17E720` 判是否在世界里。verify 时记 `own_attached`，过期后、释放 Preload 前记 `own_left`，u3 要求 `own_left = 0`、第二轮 `own_attached` 不多于第一轮；释放前后同一 tick 的全场计数差记为 `release_removed`（Preload dtor 放掉句柄时释放的 body），只写日志。
+
 ## 6. 仍未解（按严重度）
 
-1. **中途查资源（阻断，M/L）**：`0x18DD30` 在开图之后、按名查一个开图时没用到的 RAB 条目，能不能当场加载、加载是不是同步、会不会和渲染线程抢资源，都没核。第一个 PR 必须先做探针：开图后在工作线程上对一个已写进 MAD 却没被 mapb 引用的 `.mosb` 调 `0x1169B0`，看返回和日志。不行就改为「开图时把流式件用到的楼型全部预载一次（每型一份 Preload 模板）」，或者落到备路对象池。
+1. **中途查资源（阻断，静态已答 H，§5.3）**：`0x18DD30` 只从本图 MAD / RAB 已载入的 `"Model"` / `"Texture"` 组同步取，本图包里没有的名字一律为空（Preload ctor 对模型不判空，直接崩）。所以流式件用到的楼型必须在安装时写进地图的 MAD / RAB；探针的第四轮实机要用「写进了 MAD / RAB、但 mapb 没引用」的模型再跑 u1。插件侧合并资源组（逆 `"Model"` 组条目布局、读另一份 RAB）是备选，没做。
 2. **`0x1169B0` 在工作线程上与游戏线程并发（高，L）**：见 §5。探针同时要压测：生成中不停开火、爆炸。
-3. **Delete 之后 Preload slot 1 的调用时机（中，M）**：对象析构由管理器的清理时机决定；在这之前 body 仍在世界里。生成和回收同一位置交替时，可能短暂出现双份碰撞。要在第 4 步的验证里用射线计数核对。
+3. **Delete 之后 Preload slot 1 的调用时机（中，M）**：对象析构由管理器的清理时机决定；在这之前 body 仍在世界里。第三轮实机：Delete 后约 16 ms（一帧）对象就过期，过期时自己的 body 已离开世界（§5.5）。生成和回收同一位置交替时，最多重叠这一帧。
 4. ~~`MapMgr+0xD8` 映射的读者没找到~~（已解，§5.2）：读者是 havok_Body 挂进世界 / 改属性时的 `0x17D7D0`，不登记必崩。流式件必须登记，并在释放 Preload 前删掉。
 5. **原版 NetworkObject 不进网络组时是否安全（中，L）**：MapObject_Structure 的 `0x75F550` 会把它转换成 `net::NetworkObject`；不在组里时，它在破坏时会不会发原版同步消息、会不会因为没注册而空指针，没核。联机双机验收要专门覆盖。
 6. Preload[0xF] → `0x15A360` 注册进 `[0x20B2990]+0x288` 的那个管理器：析构时是否自己注销没核（低，M）。

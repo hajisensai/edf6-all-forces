@@ -121,6 +121,7 @@ int main() {
         for(RoundStats& rs:s.round) {
             rs.ran=true;rs.asked=rs.built=rs.placed=rs.attached=rs.rayDown=rs.rayAcross=rs.umbra=rs.expired=4;
             rs.bodies0=100;rs.bodiesSpawned=104;rs.bodiesDeleted=104;rs.bodiesReleased=100;rs.raysAfterRelease=0;
+            rs.ownAttached=4;rs.ownLeft=0;rs.releaseRemoved=4;
         }
         s.damaged=true;s.hpBefore=50.0f;s.hpAfter=0.0f;s.destroyed=true;s.stockDestroyedBefore=s.stockDestroyedAfter=3;
     }
@@ -136,12 +137,17 @@ int main() {
     Check(std::strcmp(VerdictU2(m,2,Thread::kBoth),"worker_short")==0,"u2 a worker round short");
     m[0].round[0].built=4;
     Check(std::strcmp(VerdictU3(m,2),"clean")==0,"u3 clean");
-    m[0].round[1].bodiesSpawned=108;
-    Check(std::strcmp(VerdictU3(m,2),"doubled")==0,"u3 the respawn adds more");
-    m[0].round[1].bodiesSpawned=104;
-    m[0].round[1].bodiesReleased=101;
-    Check(std::strcmp(VerdictU3(m,2),"bodies_left")==0,"u3 a body left");
-    m[0].round[1].bodiesReleased=100;
+    m[0].round[1].bodiesSpawned=180;m[0].round[1].bodiesReleased=135;   // debris and the battle: not the probe's
+    Check(std::strcmp(VerdictU3(m,2),"clean")==0,"u3 the scene's count moving is not a leak");
+    m[0].round[1].ownAttached=8;
+    Check(std::strcmp(VerdictU3(m,2),"doubled")==0,"u3 the respawn attaches more");
+    m[0].round[1].ownAttached=4;
+    m[0].round[1].ownLeft=1;
+    Check(std::strcmp(VerdictU3(m,2),"bodies_left")==0,"u3 an own body still in the world");
+    m[0].round[1].ownLeft=0;
+    m[0].round[0].ownLeft=-1;
+    Check(std::strcmp(VerdictU3(m,2),"no_run")==0,"u3 the own bodies not counted");
+    m[0].round[0].ownLeft=0;
     m[0].round[0].raysAfterRelease=1;
     Check(std::strcmp(VerdictU3(m,2),"ray_left")==0,"u3 a ray still hits");
     m[0].round[0].raysAfterRelease=0;
@@ -154,6 +160,21 @@ int main() {
     m[1].stockDestroyedAfter=3;
     m[1].runtimeParts=2;
     Check(std::strcmp(VerdictU4(m,2),"runtime_took_it")==0,"u4 the runtime took it");
+    m[1].runtimeParts=0;
+    m[1].notInPack=true;
+    Check(std::strcmp(VerdictU1(m[1]),"not_in_pack")==0 && std::strcmp(VerdictU3(m,2),"clean")==0 &&
+          std::strcmp(VerdictU4(m,2),"safe")==0,"u1 not in the pack; u3 / u4 on model a alone");
+    {
+        Part p;
+        StemNames("ksm_ym_parkbridge01",p);
+        Need need[kMostNeeds];
+        const int k=PreloadNeeds(p,need);
+        Check(k==3 && need[0].name==3 && need[0].type==Res::kModel && need[1].name==4 && need[1].type==Res::kModel &&
+              need[2].name==0 && need[2].type==Res::kCollision && std::wcscmp(p.names[need[1].name],L"ksm_ym_parkbridge01_lod.mdb")==0,
+              "the Preload's lookups: model, LOD, collision");
+        p.names[4][0]=0;
+        Check(PreloadNeeds(p,need)==2,"no LOD name: none asked");
+    }
     Check(std::strcmp(VerdictU5(true),"safe")==0 && std::strcmp(VerdictU5(false),"no_end")==0,"u5");
 
     std::printf("streamworld_objects_check: %d checks, %d failed\n",checks,failures);

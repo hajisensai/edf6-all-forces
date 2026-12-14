@@ -24,7 +24,8 @@ def run(u1='yes', u2='worker', u3='clean', u4='safe', u5='safe', verdict=True, s
             '[12:00:00.000] SWOBJ start: n=4 d=200 spacing=60 models=ab thread=both dur=50 dmg=100000 r=8.0 b=ksm_ym_parkbridge01',
             '[12:00:01.000] SWOBJ tag=scene records=209 stock_record=1 a=sk_rock601a_m.mosb a_part=sk_rock605a_m.hkt '
             'b=ksm_ym_parkbridge01.mosb b_part=ksm_ym_parkbridge01.hkt sgo=0000012345678000',
-            '[12:00:01.000] SWOBJ tag=lookup model=b name=ksm_ym_parkbridge01.hkt hit=1 fault=0 us=850']
+            '[12:00:01.000] SWOBJ tag=lookup model=b round=0 name=ksm_ym_parkbridge01.mdb type=mb hit=1 us=900',
+            '[12:00:01.000] SWOBJ tag=lookup model=b round=0 name=ksm_ym_parkbridge01.hkt type=hkt hit=1 us=850']
     for model in 'ab':
         for rnd in (0, 1):
             thread = 'worker' if rnd == 0 else 'game'
@@ -38,7 +39,8 @@ def run(u1='yes', u2='worker', u3='clean', u4='safe', u5='safe', verdict=True, s
                             f'obj=0000012300000000 vtbl=0x1769000 record=0x4000000{slot} hp=50.0 us=300 pos=(1.0,2.0,3.0)')
             rows.append(f'[12:00:03.700] SWOBJ tag=verify model={model} round={rnd} placed=4 alive=4 ray_down=4 '
                         f'ray_across=4 umbra=4 bodies0=120 bodies_delta=4 ' + STATE.format(priv=2020.0, frame=40.5))
-            rows.append(f'[12:00:05.000] SWOBJ tag=released model={model} round={rnd} ray_down=0 bodies_delta=0 '
+            rows.append(f'[12:00:05.000] SWOBJ tag=released model={model} round={rnd} ray_down=0 own_attached=4 own_left=0 '
+                        f'release_removed=4 bodies_delta=0 '
                         + STATE.format(priv=2005.0, frame=17.0))
     if stop:
         rows.append(f'[12:00:06.000] SWOBJ stop: {stop}')
@@ -66,7 +68,9 @@ lines, ok = sa.table(result, 'test')
 check(ok and result['done'] and all(f' PASS ' in line for line in lines[2:7]), 'a clean run passes every unknown')
 check(result['costs']['build_us_max'] == {'worker': 1500.0, 'game': 2500.0}, 'the build costs by thread')
 check(result['costs']['frame_ms_max'] == 40.5 and result['costs']['place_us_max'] == 300.0, 'the worst frame and place')
-check('lookup ksm_ym_parkbridge01.hkt hit=1' in lines[2], 'u1 shows the lookup')
+check('lookup ksm_ym_parkbridge01.mdb mb hit=1' in lines[2] and 'lookup ksm_ym_parkbridge01.hkt hkt hit=1' in lines[2],
+      'u1 shows the lookups')
+check('a0: own 4 -> 0' in next(line for line in lines if line.startswith('u3')), 'u3 shows the own bodies')
 
 for u, bad in (('u1', 'render_only'), ('u2', 'worker_short'), ('u3', 'doubled'), ('u4', 'stock_hit'), ('u5', 'no_end')):
     lines, ok = sa.table(sa.analyze(run(**{u: bad})))
@@ -95,6 +99,27 @@ check(not ok and result['last'].startswith('[18:13:13.714] SWOBJ start:'), 'earl
 check('stop: waited 60 s for the camera' in lines[2] and 'last SWOBJ line: [18:13:13.714] SWOBJ start: n=4' in lines[2],
       'early stop: the detail has the stop and the raw last line')
 check(sa.no_verdict_detail(sa.analyze([])) == 'no SWOBJ line in the log', 'no rows: said so')
+
+# model b not in the map's resource pack: skipped with the reason, u1 fails on it, the run still ends
+rows = run(u1='not_in_pack')
+rows.insert(4, '[12:00:01.000] SWOBJ tag=skip model=b reason=not_in_pack missing=ksm_ym_parkbridge01.mdb')
+lines, ok = sa.table(sa.analyze(rows))
+check(not ok and ' FAIL ' in lines[2] and 'not_in_pack' in lines[2] and 'skipped: not_in_pack' in lines[2],
+      'u1 not_in_pack: fails with the skip reason')
+
+# the game died mid-run: the plugin's CRASH line named, with the last SWOBJ line
+died = run(verdict=False)[:-2] + [
+    '[18:34:12.523] SWOBJ tag=enter what=worker model=b round=0 slot=-1',
+    'CRASH unhandled exception: exception C0000005 at EDF.dll+0x172EDD, reading 0x90, thread 36952; dump x.dmp']
+lines, ok = sa.table(sa.analyze(died), 'test', 3)
+check(not ok and 'the game process died mid-run: CRASH unhandled exception: exception C0000005 at EDF.dll+0x172EDD' in lines[2]
+      and 'last SWOBJ line: [18:34:12.523] SWOBJ tag=enter what=worker' in lines[2], 'a crash: said so, with the last line')
+check(any(line.startswith('game died: CRASH') for line in lines), 'a crash: its own row')
+# no CRASH line (killed from outside), drive.py's exit code not 0: said so
+lines, ok = sa.table(sa.analyze(died[:-1]), 'test', 3)
+check(not ok and 'the game process ended mid-run (drive.py rc 3)' in lines[2], 'rc not 0 and no verdict: the death said')
+lines, ok = sa.table(sa.analyze(died[:-1]), 'test', 0)
+check('ended mid-run' not in lines[2], 'rc 0: no death claimed')
 
 # rows_since: only what the launch appended; the whole file when it is shorter than the start (rolled over)
 with tempfile.TemporaryDirectory() as d:
