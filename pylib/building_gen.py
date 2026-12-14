@@ -500,7 +500,7 @@ def place(fp: bf.Footprint, region: str, ground) -> Placed:  # noqa: ANN001 - gr
             r2 = bf.clean_ring(r.astype(np.float64) * QUANT)
             if len(r2) < 3 or abs(bf.area(r2)) < 1e-3:
                 if k == 0:
-                    raise ValueError(f'{fp.key}: degenerate after quantising')
+                    raise ValueError('degenerate after quantising')
                 continue
             if (bf.area(r2) > 0) != (k == 0):
                 r2 = r2[::-1]
@@ -508,7 +508,7 @@ def place(fp: bf.Footprint, region: str, ground) -> Placed:  # noqa: ANN001 - gr
         rings, unit = tuple(clean), QUANT
     shape_rings = [np.array(r, np.float64) for r in rings]
     if len(triangulate(shape_rings[0], shape_rings[1:])) == 0:
-        raise ValueError(f'{fp.key}: no roof triangles')
+        raise ValueError('no roof triangles')
     style = style_of(fp, region)
     roof = fp.roof
     rh = fp.roof_height
@@ -665,7 +665,7 @@ class Generator:
             self.placed.append(place(fp, self.region, self.ground))
         except ValueError as e:
             self.rejected += 1
-            self.log(f'  skipped {e}')
+            self.log(f'  skipped {fp.key}: {e}')
 
     def _groups(self) -> list[tuple[str, list[Placed]]]:
         if self.single:

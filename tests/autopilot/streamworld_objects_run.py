@@ -14,9 +14,12 @@ closed, the memory logged after each close (the analyzer checks the raw values d
 tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unknown.
 
   python tests/autopilot/streamworld_objects_run.py [--n 4] [--d 200] [--thread both] [--b ksm_ym_parkbridge01]
-                                                    [--mission range] [--no-pack] [--cycles 20]
+                                                    [--mission range] [--no-pack | --pack-dir DIR] [--cycles 20]
 
 --no-pack: no extra pack (model b then finds only the range map's own pack: u1 not_in_pack).
+--pack-dir DIR: the extra pack is the one already built in DIR (its <name>.MAC / .RAB / .MAD / .IDX; one pack there),
+not a cut of the stock map: generated buildings (tools/worldmap_buildings.py sample --out DIR); --b names one of its
+models (its index must list <b>.mdb).
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -33,6 +36,7 @@ import time
 import allforces_launch  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
+import map_pack_index  # noqa: E402
 import gamelease  # noqa: E402
 import streamworld_objects_analyze as analyze  # noqa: E402
 import swobj_pack  # noqa: E402
@@ -41,7 +45,8 @@ ENDED = ('SWOBJ done', 'SWOBJ stop:', 'SWOBJ request refused', 'SWOBJ refused')
 
 
 def options(argv: list[str]) -> dict:
-    o = {'n': 4, 'd': 200, 'thread': 'both', 'b': 'ksm_ym_parkbridge01', 'mission': 'range', 'pack': True, 'cycles': 20}
+    o = {'n': 4, 'd': 200, 'thread': 'both', 'b': 'ksm_ym_parkbridge01', 'mission': 'range', 'pack': True, 'cycles': 20,
+         'pack_dir': None}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -51,9 +56,28 @@ def options(argv: list[str]) -> dict:
             o[a[2:]] = rest.pop(0)
         elif a == '--no-pack':
             o['pack'] = False
+        elif a == '--pack-dir':
+            o['pack_dir'] = rest.pop(0)
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
+    if o['pack_dir'] and not o['pack']:
+        raise SystemExit('--pack-dir and --no-pack together')
     return o
+
+
+def built_pack(folder: str, model: str) -> tuple[str, dict[str, bytes]]:
+    """(name, files) of the one pack in `folder` (its index lists `model`.mdb)."""
+    names = sorted(f[:-4] for f in os.listdir(folder) if f.upper().endswith('.IDX'))
+    if len(names) != 1:
+        raise SystemExit(f'{folder}: {len(names)} packs (.IDX) there, one wanted')
+    name = names[0]
+    files = {}
+    for ext in ('MAC', 'RAB', 'MAD', 'IDX'):
+        with open(os.path.join(folder, f'{name}.{ext}'), 'rb') as f:
+            files[f'{name}.{ext}'] = f.read()
+    if ('mb', f'{model}.mdb') not in map_pack_index.read(files[f'{name}.IDX']):
+        raise SystemExit(f'{name}.IDX does not list {model}.mdb: --b must name one of its models')
+    return name, files
 
 
 def until_ended(log: str, start: int):
@@ -88,8 +112,11 @@ def main(argv: list[str]) -> int:
     if o['pack']:
         # cut from the stock map before the game is touched (Root.cpk read only): the MAC (map.mapo's collision groups
         # of the model), the RAB (its .mdb files and every texture they name), the MAD (its bodies)
-        files = swobj_pack.build(game, model=o['b'])
-        probe += f' pack={swobj_pack.NAME} cycles={o["cycles"]}'
+        if o['pack_dir']:
+            pack_name, files = built_pack(o['pack_dir'], o['b'])
+        else:
+            pack_name, files = swobj_pack.NAME, swobj_pack.build(game, model=o['b'])
+        probe += f' pack={pack_name} cycles={o["cycles"]}'
     # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
     # rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the memory wait up to 180 s and each cycle's round
     # (the same) and the pack's close (its debris gone)
