@@ -57,12 +57,63 @@ class Types:
         self.types: dict[str, dict] = {}
         self.uncertain: dict[str, list[str]] = {}
         self.missing: list[str] = []
+        self.mod_notes: dict[str, list[str]] = {}
+        self._mod_weapons: dict[str, bytes] | None = None
 
     def _load(self, folder: str, name: str) -> dict | None:
         try:
             return sgo.load(data=self.game.read(folder, name.upper() + '.SGO'))
         except KeyError:
-            return None
+            return self._mod(folder, name.upper())
+
+    def _mod(self, folder: str, name: str) -> dict | None:
+        """The SGO of a model the plugin or a port ships (not in Root.cpk), built the way the installer builds it, in
+        memory: the EDF4.1 ports' committed files (edf41port/objects), the jets' and helicopters' (tools/make_jets.py,
+        pylib/vcobjects.py JETS / jet_guns), the land battleship's (pylib/land_battleship.py). None when not one."""
+        import vcobjects as vc
+        notes = self.mod_notes.setdefault(name.lower(), [])
+        if folder == 'WEAPON':
+            if self._mod_weapons is None:
+                self._mod_weapons = {k.removesuffix('.SGO'): v for k, v in vc.jet_guns(self.game).items()}
+            data = self._mod_weapons.get(name)
+            return sgo.load(data=data) if data else None
+        port = REPO / 'edf41port' / 'objects' / 'OBJECT' / f'{name}.SGO'
+        if port.exists():
+            notes.append(f'{name}: EDF4.1 移植，SGO 取仓库 edf41port/objects（H）')
+            return sgo.load(data=port.read_bytes())
+        import make_jets
+        if name + '.SGO' in make_jets.HELIS:
+            notes.append(f'{name}: 插件把原版 {make_jets.HELIS[name + ".SGO"]} 改成脚本可放（make_jets.HELIS），血量武器沿用原版（H）')
+            return self._load('OBJECT', make_jets.HELIS[name + '.SGO'])
+        if name + '.SGO' == make_jets.MEDIC_HELI_FILE:
+            d = self._load('OBJECT', 'VEHICLE410_HELI')
+            if d is not None:
+                d = {k: v for k, v in d.items() if k not in ('mission_setup', 'vehicle_setup')}
+                d['_sim_passive'] = True
+                notes.append(f'{name}: 原版 410 直升机，门炮换成回血弹（make_jets.medic_heli）；模拟器不模拟回血，只当靶子（H 血量 / 回血未模拟）')
+            return d
+        jets = dict(make_jets.FILES)
+        jets[vc.ARSENAL_CARRIER_OBJECT] = vc.ARSENAL_CARRIER_JET
+        jets[make_jets.GUNSHIP_FILE] = 'edf6tr_jet_strike_mission'
+        key = jets.get(name + '.SGO')
+        if key in vc.JETS:
+            jet = vc.JETS[key]
+            notes.append(f'{name}: 插件战机，血量 / 武器取 vcobjects.JETS[{key!r}]，武器 SGO 由 vcobjects.jet_guns 生成（H）')
+            if name + '.SGO' == make_jets.GUNSHIP_FILE:
+                notes.append(f'{name}: 炮舰的侧炮（make_jets 的 GUNSHIP_CANNON / GATLING）没接，按攻击机的挂载算（占位）')
+            return {'xgs_scene_object_class': 'EDF6VC_Jet', 'game_object_durability': jet.durability,
+                    'mission_setup': [None, None, [[w] for w in jet.weapons]], 'ai_character_radius': 6.0}
+        import land_battleship as lb
+        if name == lb.KEY:
+            d = self._load('OBJECT', lb.STOCK_HULL)
+            if d is not None:
+                d = dict(d)
+                d['game_object_durability'] = 6500.0
+                d['mission_setup'] = [None, None, [['app:/weapon/V_403TANK_CANNON02.sgo']] * 3 + [['app:/weapon/edf6vc_salvo_1024.sgo']]]
+                notes.append(f'{name}: 陆上战舰，船体血量 6500（land_battleship.build），三座主炮按原版 V_403TANK_CANNON02、'
+                             'VLS 按 SALVO 齐射近似（M）')
+            return d
+        return None
 
     @staticmethod
     def _num(v, field: str, notes: list[str]) -> float | None:
@@ -116,7 +167,7 @@ class Types:
         if d is None:
             self.missing.append(name)
             return None
-        notes: list[str] = []
+        notes: list[str] = list(self.mod_notes.get(name.lower(), []))
         cls = str(d.get('xgs_scene_object_class', ''))
         hp = self._num(d.get('game_object_durability'), 'game_object_durability', notes) or 1.0
         t: dict = {'hp': round(hp, 3)}
@@ -129,13 +180,21 @@ class Types:
                 weapons.append(w)
         if vehicle:
             setup = d.get('mission_setup') or d.get('vehicle_setup')
-            try:
-                for entry in setup[2]:
-                    w = self.weapon(str(entry[0]), notes)
-                    if w:
-                        weapons.append(w)
-            except (TypeError, IndexError):
-                notes.append('mission_setup 结构读不出，载具没有武器')
+            # the weapon list: the element whose entries are weapon slots, `[path, ...]` or an empty slot `[0]` (index 2
+            # for ground vehicles, 3 for helicopters, 4 for the Begaruta); a fuel tank (v_fuel*) is not a weapon
+            def is_slot(x) -> bool:
+                return isinstance(x, list) and bool(x) and (
+                    isinstance(x[0], str) and x[0].lower().startswith('app:/weapon') or x == [0])
+            lists = [e for e in (setup if isinstance(setup, list) else [])
+                     if isinstance(e, list) and e and all(is_slot(x) for x in e) and any(x != [0] for x in e)]
+            if not lists:
+                notes.append('mission_setup 里没有武器表（武器可能挂在部件 SGO 上），载具没有武器')
+            for entry in lists[0] if lists else []:
+                if entry == [0] or stem(str(entry[0])).startswith('v_fuel'):
+                    continue
+                w = self.weapon(str(entry[0]), notes)
+                if w:
+                    weapons.append(w)
             t['vehicle'] = True
             t['radius'] = round(float(d.get('ai_character_radius', 2.0)), 2)
         flying = bool(re.search(r'ufo|dragon|fly|bee|drone|squid|ship|jet|heli', cls + name, re.I))
@@ -175,10 +234,13 @@ class Types:
                 t['revives'] = True
                 t['down'] = {'bleedout': 60, 'revive_time': 3, 'revive_hp': 0.3, 'max_downs': 3}
                 notes.append('down: 倒地 / 救援规则是模拟器默认值')
-            if not weapons:
+            if d.get('_sim_passive'):
+                t['passive'] = True
+            elif not weapons:
                 weapons.append({'name': 'placeholder', 'damage': 5.0, 'magazine': 30, 'interval': 0.1,
                                 'reload': 3.0, 'range': 120.0, 'speed': 300.0, 'spread_deg': 2.0})
-                notes.append('weapons: 没读到武器，占位值')
+                t['placeholder'] = True
+                notes.append('weapons: 没读到武器，占位值（占位）')
         if weapons:
             t['weapons'] = weapons
         if cls:
