@@ -1,0 +1,401 @@
+# 流式超大世界：逆向结论与第一步实现方案
+
+EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`vanilla-code` 的汇编和伪代码），没有开游戏。
+置信度：**H** = 读汇编确认；**M** = 由代码结构推出；**L** = 推测。「子代理核」表示由并行的逆向子代理读汇编得出，主笔只抽查了其中一部分，抽查过的另外注明「已抽查」。
+
+## 0. 结论速览
+
+1. **选 (a)**：安装期预放 K 个流式块，运行时只做三件事：改高度、移块、换材质。决定性证据有三条：
+   - 静态 body 可以直接改位置，broadphase 当场更新（§1.2）；
+   - 渲染块挪位置只需要改 `L+0x100`，再调 `0x11B30C0` → `Umbra::Object::setObjectToCellMatrix`（§1.3）；
+   - 改高度的机制 terraindig 已经实机用过（`updateRegion 0xE3C530`、叶块重建和发布）。
+
+   (b) 要从零构造 FieldRender 和 MapResource 侧的 body。这依赖地图工作线程、MapMgr 单例和 MAD 容器（§4），未知项多得多。
+2. **原点搬移**：Havok 自带的 `hknpWorld::shiftWorld` 编进了 EDF.dll，游戏从来没调用过它（H）。但它会把**世界边界一起平移**，玩家相对边界的位置不变；能不能单独靠它「回中」，还卡在 int-space 量化工具（`world+0x540`）有没有跟着更新（L）。游戏侧没有现成接口，需要自己平移的对象清单见 §3。**第一件要做的事是 §9.1 的原地搬移探针。**
+3. **岛不能在运行中追加**：`Map()` 原生调用是替换整张图，不是追加（H）。见 §4。
+4. **最大阻断**：BigWorld=±10000 时，停在地上的载具反复掉穿地面（2026-10-04 实机），根因至今未解。可能与 int-space 16 位量化有关（L）。在它解决之前，物理窗口只能保持在小范围，所以原点搬移是走远路的**必需品**，不是可选项。
+5. **块不只跟玩家**（§7）：地形 = 基础数据 + 世界坐标键的稀疏改动表；块跟「关注点」走，关注点包括飞行中弹体的预测落点。弹体可以用插件已有的子弹链表遍历（`*(0x20B32F0)`，`src/blastsound.cpp`）枚举（H）。原版没有逐对象的「休眠 / 停更」开关（M），远处单位休眠要自己做。
+
+## 1. 地形块从哪来：选 (a)
+
+### 1.1 两条路对比
+
+| | (a) 预放 K 块，运行时移动和改写 | (b) 运行时从零构造 |
+|---|---|---|
+| 碰撞 | 安装期写进 MAD，按名字由原版流程建 body（`0x17D2A0` → `0x11B0780` / `0x11AC750`，H）；运行时只调 setBodyPosition | 要自己拼 `hknpBodyCinfo`、compound、高度场，并挂到 Preload_Fmex 的 havok_Body 上；MAD 容器属于单个 MapResource（§4） |
+| 渲染 | FieldRender、chunk、umbra 注册全由原版完成；运行时只改矩阵、OBB 和几何 | `FieldRender::Initialize 0x10E8B0` 需要 FMB 字节和 D3D 设备，原版在地图工作线程上跑（§4）；umbra 注册要走 `0x10A230` 队列 |
+| 已有实证 | terraindig 实机改高度场和叶块几何；fieldshare 写 chunk 和 OBB | 无 |
+| 结论 | **采用** | 不采用 |
+
+### 1.2 物理侧：移动一个已放好的静态件（子代理核，部分已抽查）
+
+- **调用**：`0x11B1A00 SetPosition(Body*, const float4*)` → world 写槽 18 `0xE51040(world+0x18, bodyId, const double4*, 0)`（H，docs/gravity-re.md §2.1）。要带旋转时用写槽 17 `0xE51570` setBodyTransform。两者都走 `0xDE96C0`（写变换）→ `0xDB0660`（H）。
+- **静态体允许移动，broadphase 当场更新**：`0xDB0660` 在 motionId（`body+0x80`）为 0 时走静态分支（H，已抽查）：
+  - `0xDB0F18` 调 `0xDE9790`，`0xDB0F3C` 经形状函数表重算 AABB；
+  - 把 body 记进脏表 `world+0x128` / `+0x138`；
+  - `0xDB1080` 调 broadphase `[world+0x4E0]` 的 vtbl+0x38 更新树；
+  - `0xDB1124` 查新旧范围内重叠的物体，`0xE60E50` / `0xE70B80` 把其中的动态体唤醒。
+
+  所以不需要额外调 rebuild。旧接触缓存可能残留，搬完顺手调一次 terraindig 用过的 `0xE4F1D0`（RebuildBody）（M）。
+- **body 从哪拿**：Preload_Fmex `+0x1240` havok_Body → `+0xA8` cinfo 链表，节点 `+0x10` 是条目，条目 `+0x80` 是 body 句柄（H，docs/bigworld-re.md）。
+- **世界**：地图 body 只进 `[0x20B2958]+0x10` 这一个世界（`0x17D2A0`，H），射线也查它。`g+0x130` 是第二个世界，用途不明（L）。
+- **托底高度场**：它是游戏合成的 compound 里的一个 instance（`0xDC3CF0` 建的普通 hknpCompoundShape）。整块搬家时**移动 compound body 即可**（H）。没找到 setInstanceTransform（L）；改 instance 变换还要重建 compound 的树，不走这条路。
+- **其他缓存的位置**：
+  - 射线 `0x11A7EE0`（层 22）和地面查询 `0x208860` 都是实时查 hknp，没有缓存（H）；
+  - 没找到离线或栅格化的地面高度表（M）；
+  - `Fmex+0x1200` 只在构造时写一次（`0x152E32..56`），`0x152EAF` 把它交给 `0x13F400` 建 body，之后没人读（H），所以不会把块拉回原位；
+  - 雷达 `0x82B4D0` 只读单位的 `+0x90`（H）；
+  - **导航网格**：hkai 世界每张图一份，不会跟着块走（H，见 §8）。流式地形上没有原版寻路。第一步只有喷气机，不受影响。
+
+### 1.3 渲染侧：移动一个渲染块（子代理核，已抽查 `0x11B30C0` → umbra 导入、`0x1542B0`、`0x153EC0`）
+
+- **draw 用的矩阵就是 `L+0x100`**：`0x10EE90` 的 this 是 `L+0x30`，矩阵指针是 this+0xD0，在 `0x10F605` 拷进 `g_world_matrix`；含阴影在内的各 pass 共用这一份（H）。
+- **贴图不会滑**：shader `MAP_FIELD_RENDER1_1_14_0` 的 splat 下标 = (模型空间 xz − `g_mass_origin`) / `g_mass_size_xz`，贴图 UV 也由模型空间位置算出。mesh 常量 `+0x30` 是 `g_mass_size_xz`，`+0x38` 是 `g_mass_divide_count_xz`，`+0x40` 是 `g_mass_origin`（H）。
+  - 对流式块有两点含义：贴图跟着块走；相邻块的贴图要在接缝处连续，块边长就得是贴图平铺尺寸的整数倍。
+  - **更正**：docs/map-redesign-re-fmbrt.md:54「贴图按世界 xz 算」不对，已在原处就地更正。
+- **Umbra**：没有 setBounds，包围盒编码在 objectToCell 矩阵里。
+  - **移动**：`0x11B30C0(L+0x30, const obb*)` → `Umbra::Object::setObjectToCellMatrix`（IAT `0x17567D0`，已抽查），同时写 `+0x50` / `+0x64` 缓存（H）。
+  - **OBB 怎么算**：用模型盒 `L+0x10` / `L+0x20`、常量 `0x1765B90` 和新矩阵按 fieldshare `CopyChunk` 的公式重算；不能直接传 `L+0x100`。
+  - `0x11B30C0` **不判空、不拦 NaN**：只能对 `0x11B2870` 为真（已注册）的对象调用，中心和 NaN 先由插件自己检查。越界的盒子会像 greymap 事故那样毁掉 Umbra 空间库（docs/feedback-2026-10-25-greymap.md）。
+  - 注册 / 注销：注册 `0x11B27D0(obj, [0x20B2958]+0x260, &obb)`，掩码会被置成 0x12000000；注销 `0x11B2880`；`0x1104E0` 对 type 1/2 的 chunk 同步注销（H）。
+  - 游戏自己的注册是入队：Preload_Fmex lambda `0x1542B0` 依次调 `0x10A230` 和 `0x10A5F0(flags=0x14)`，队列在 `[0x20B2990]+0x1E8`；远景件用 flags `0x1C`（`0x14EC50` / `0x14F358`）。`0x11D9C0` 在游戏线程逐帧 flush（H）。
+- **时机**：在游戏线程、绘制录制（`0x1198FA4` 调 `0x11978D0`）之前，按顺序写：`L+0x100` → 重算 `L+0xB0` → 已注册的才调 `0x11B30C0`（M）。
+- **草**：`grass_init 0x119E20` → `0x13FF70` 在载入时一次性生成，大概率烘成世界坐标（M）。流式块的 FMB 不放草。
+
+### 1.4 块的组织：每块一个独立名字（主笔的设计判断）
+
+- 安装期生成 **K 个名字不同、内容相同** 的平地 FMB（`EDF6SW_BLK_00..K-1.FMB`），MAD 里各有一个同名碰撞系统（只含 compound{高度场}，不含网格碰撞），每个各一条摆放记录。理由：
+  - TerrainShare 按 FMB 共享几何（`L+0xF8` 指向 donor），同一个 FMB 放 K 次会被共享，改一块等于改全部。名字各不相同，就天然各有一份几何；
+  - terraindig 只处理「放一次的件」，独立名字的块也能直接挖坑。
+- 高度场 body 命名沿用 `<model>.<node>_edf6underlay0` 的规则（pylib/map_underlay.py），filter 0x11（层 17），dispatch COMPOSITE（M，沿用托底的实证）。
+- 块的初始位置放在测试场地图外的「停车位」（例如 y −5000 的一排），所有块都待在物理世界范围内。任务开始时由插件摆成环。
+
+## 2. 块的规格（M，按已有数据推算）
+
+**约束**
+- 高度场采样是 u16：`height = storage[z·resX+x]·heightScale + heightOffset`；shape key 位数 = numBitsX + numBitsZ + 2（pylib/hkheightfield.py，H）。
+- FMB 叶块索引是 u16，单叶最多 65535 个顶点；顶点 stride 0x18（H，fmbrt §1.3）。
+- 近景相机只画到 1000 m，远景相机只画 bit26 件，范围 500–20000 m（H 读法，docs/view-distance-re.md）。
+- 原版平原地面每个实例解码后约 699 MB（fieldshare.cpp 头注释）；TerrainShare 之前 3×3 大地图实测 16.7 GB。
+
+**建议（第一步）**
+
+| 项 | 值 | 理由 |
+|---|---|---|
+| 块边长 | 1024 m | 5×5 环里，玩家到环外缘至少 1536 m，大于近景的 1000 m；按 500 m/s 算，跨一块约 2 s |
+| 采样 / 顶点间距 | 4 m（每块 257×257） | 渲染和碰撞**同一网格、同一折向**（高度场 Fold 和 IB 的对角线一致），所以射线高度 = 分段线性的 `SurfaceY`，没有渲染和碰撞的差 |
+| 叶块 | 128 m（33×33 = 1089 顶点），每块 64 叶 | 远低于 65535；搬一块要更新 64 个 umbra 对象 |
+| 环 | 5×5（K = 25），外加备用块（见 §7.3 的预算） | 跨过块边界时整列 5 块回收；备用块给关注点（§7）和「先建好再换上」 |
+| 高度量化 | 全局固定 `heightOffset = −500`、`heightScale = 4000/65535`（约 6.1 cm） | 不用改树的 offset / multiplier，直接复用 terraindig 的「写 storage + updateRegion」。改成每块自己的 offset 留到之后（需要先核树字段的运行时偏移） |
+| 高度场初始 AABB | 安装期就预留全局 y 范围 [−500, 3500] | 不然 compound 缓存的 AABB 盖不住新高度（与托底「预留可挖地板」同理，hkheightfield.py） |
+
+**内存估算（每块）**
+- VB：66049 × 24 B ≈ 1.6 MB；
+- IB：64 × 32 × 32 × 6 × 2 B ≈ 0.8 MB；
+- splat：按 4 m 一格 256² × 0x50 ≈ 5.2 MB（改成 16 m 一格就降到 0.3 MB）；
+- 高度场：257² × 2 B ≈ 0.13 MB，加上树不到 0.05 MB；
+- 插件为重建保留的 CPU 顶点镜像约 1.6 MB。
+
+合计每块约 9 MB，40 块约 360 MB，比一份原版平原地面（约 0.7 GB）还少。
+
+**远处（环外到 20 km）**
+- 用一个 far-only 件（mapb +0x44 远景标志，bit26）：40 km 见方，129×129 顶点（约 312 m 一格），16 叶。
+- 它跟着玩家按 1024 m 对齐挪动；每次挪动按「基础 + 改动」（§7.1）粗采样重建几何（游戏线程外做），然后整体下沉几米，避免在 500–1000 m 的重叠带里顶穿近景地面。
+- 近景和远景两个 pass 的合成顺序、深度是否分开，没有核实（L），需要实机看一次。原版远景地面 `ig_far_heigen507_2` 就是这样摆的，照它的做法。
+
+## 3. 原点搬移
+
+### 3.1 Havok 接口：有，游戏从没调过（已抽查）
+
+- **入口**：hknpWorld 次 vtable `0x18BC740`（subobject +0x18）slot 76 = `0xDAF740`。它先往 `world+0x868` 的记录器写一条命令 0x380200，再 `jmp 0xE84BD0`（H，已抽查）。
+- **`0xE84BD0` = shiftWorld(const hkVector4& offset)**：字符串 `TtShiftWorld 0x18C32C8`；`0xE83B40` 构造 ShiftWorldTask（RTTI `0x18C3120`），同步执行 `0xE84620`（H）。
+  - motion（`world+0x178`）、全部 body（`world+0x38`，static 和 dynamic 都算）的位置和浮点 AABB、`world+0x80` 的 AABB 数组都加 offset；速度不动，没有量化要求（子代理核，H）；
+  - broadphase（`world+0x4E0`，hknpSimdTreeBroadPhase）vfunc+0x20 = `0x16075A0`，平移树（子代理核）；
+  - FinalizeShiftWorldTask（`0xE84210`）：约束枢轴（`world+0x4A8`）平移；**`world+0x4F0` / `+0x500`（世界边界，构造时在 `0xDA2A63` 由 cinfo+0x90 / +0xA0 写入）也加 offset**（`0xE84529..41`，已抽查）；然后调 `world+0x4D0` vfunc+0x10、`0xE4C7C0(world+0x4B8)`，最后发 `world+0x738` 信号（`0xE83E20`）。
+- **游戏从不调用**（`0xDAF740`、`0xE84BD0`、`0xE83ED0` 都没有调用者，H）。
+- **关键后果**：边界跟着一起移，玩家相对边界的位置不变。要真正回中，平移后还得把边界写回 ±B，并让 int-space 工具（`world+0x540`，构造时在 `0xDA2095` 取址初始化；`0xE53330` 和 `0xE51FB8` 用它把 AABB 量化成 16 位写进 `body+0x5A..0x5F`）跟着重设。finalize 里没看到写 `+0x540` 的指令（L）。**这是原点搬移在物理侧最大的未知**，由 §9.1 的探针确认。
+- **时机**：System::update 在 `0x1199359` 步进 `g+0x10`，在 `0x1199479` 步进 `g+0x130`（子代理核）。搬移放在两次步进之外，用 terraindig 那个 tick（`TP::kAfterHudPublish`）。两个世界都要移（M）。
+- **更正**：docs/bigworld-re.md 说 cinfo+0x86 是「越界处理方式」，这是错的。它在 `0xDA2AC6` 被当成 broadphase 工厂表的下标（H，已抽查）。越界的 body 由 `0xE53330` 在 `body+0x58` 置 0x10（子代理核），之后怎么处理未解（L），所以**任何 body 都不能出界**。
+
+### 3.2 游戏侧要一起平移的（只在「高空航行」时搬）
+
+| 对象 | 位置字段 | 置信度 |
+|---|---|---|
+| 场景对象树 | `g+0x448` 根对象数组（个数 `+0x458`），子对象在 `+0x48` / `+0x58`（递归 `0x1199BC0`）；矩阵 `+0x60..+0x9F`，位置 `+0x90`。由物理驱动的对象从 Havok 回读，其余要直接加 offset | H 结构 / M 字段 |
+| 飞行中的弹体 | 子弹链表 `*(0x20B32F0)`（§7.2）：core `+0xB80` 位置（以及扫掠起点等同坐标系字段） | H 链表 / M 字段全集 |
+| 相机 ×4 | `0x1195BE0(g,i)`；矩阵 `+0x220..+0x25F`（眼睛 `+0x250`），缓动目标 `+0x630` / `+0x640`，插值块 `+0x3B0` | M |
+| 声音 | 监听者每帧由相机重算；正在播的单次声 `inst+0x40` | M |
+| MoveAreaManager | `*(0x20B2998)−8`：`+0x10` / `+0x20` | H |
+| 任务点 | `*(0x20B28A8)+0x10` | M |
+| 地图件 | Preload_Fmex 的 chunk `L+0x100` 和 OBB（走 §1.3 的流程）；body 由 shiftWorld 带走 | H |
+| 流式块 / 远景件 | 插件自己管，直接按新原点重摆 | H |
+| 插件自己存的世界坐标 | 各模块的目标点、航线、标记（§8 的清单）：统一存 double 世界坐标，换局部时减原点 | 设计 |
+| 特效、粒子、雾 / 阴影中心 | 没找到字段 | L |
+| 导航网格 | 不能移 | H |
+
+**可行性（M−）**
+- 最小集合：两个世界 + 边界回中 + 对象树 + 弹体 + 4 台相机 + 地图件画面 + MoveArea + 任务点。
+- 特效在搬移那一帧会错位，可以接受；或者在没有特效的那一帧再搬。
+- 原版任务地图的件留在原坐标会离玩家越来越远，所以开始航行（飞出岛）时把它们休眠（§4.3），到达时再处理。
+
+## 4. 运行中增 / 卸原版地图件（岛）（子代理核，已抽查 Map 原生和 `0x117F90` 的替换分支）
+
+1. **`0x1169B0` 签名**（H）：
+   - 参数：rcx 不用；rdx = 输出 `shared_ptr<Preload_*>*`；r8d = 记录号；r9 = mapb。三个栈参数依次是 mapo、`MapResource*`（MapMgr+0x28）、`MapMgr*`（依据 `0x111020` 转参、`0x11E50E`）。
+   - `MapMgr+0x120[idx]` 是 make_shared 的 `shared_ptr<Preload_*>`，控制块 vtable `0x176A240` / `0x176A218`。
+   - 第二遍 `0x11A3F0`：经 `0x111C50` / `0x111A70` / `0x111E30` 建 MapObject_*，再由 `0x1195A20` / `0x1197050` 注册；preload 的裸指针存在 MapObject+0x190（基类 ctor `0x125C80`）。
+2. **loader**（H）：
+   - MapMgr 单例在 `[0x20B2990]`。`0x118A10` 就是脚本原生 `void Map(const string&, const string&)`（`0x1B62A0`，已抽查它读 `[0x20B2990]`）。
+   - `0x117F90`：同名图只交换 `+0x1A0` / `+0x1E8`；**不同名图先 `0x119290` 全清，再建新的 MapResource（0x6B8 字节）**（已抽查 `0x11806E`）。所以是**替换**，不是追加。
+   - MAD 属于单个 MapResource；MapObject_Base 的 ctor 直接读全局 MapMgr+0x288，所以**不能另建第二个 loader**。
+   - `0x114A40` 的每个任务是一条真线程 `MapMgr::WorkThread_MapPreLoad`（`0x3E5A0` CreateThread，优先级 −15），FieldRender 的 VB / IB 在这条线程上建（M）。
+3. **卸载 / 休眠**（H，已抽查 `0x153EC0`）：
+   - Preload_Fmex slot 1 `0x153EC0` = `0x1104E0`（umbra 注销）+ `jmp 0x17DF70`（havok_Body 移出世界）；slot 0 `0x153EB0` 重挂 body；
+   - 渲染重新激活走 `0x10A230` + `0x10A5F0`，flags 近景 0x14 / 远景 0x1C；
+   - MapObject_Base 的 dtor `0x126640` 调 slot 1 并把 `+0x190` 清零；退关时由 `0x119290` 全清；
+   - 只卸一部分在原理上可行，但销毁 MapObject 的正规路径没核，还要防止和第二遍、工作线程竞争（M）。
+   - slot 0 由谁调用没解（L）。
+4. **结论**：「运行中追加一张图」不可行。可行的两条路：
+   - **(I) 安装期合图 + 休眠**：所有岛的记录合进一张大 MAC，远处的岛用 slot 1 休眠、近了再用 slot 0 + 入队唤醒。代价是全部常驻内存，不同的岛各有自己的 FMB，TerrainShare 帮不上；粗估每个岛 1–3 GB（L）；
+   - **(II) 到站切图**：飞到另一个任务点时由房主触发切任务或切图（带载入画面），离开岛时休眠当前岛的件。
+
+   **建议第二步走 (II)，(I) 只做原型。** 「无缝」还是「到站有载入画面」是产品取向，要上拍板台。
+
+## 5. 高度上限
+
+- broadphase 是立方体：`0x17BE0E0` 四个分量都是 3000，插件补丁也写四个同值，所以 **Y 方向同样是 ±BigWorld**（H，子代理核）。
+- MoveAreaManager `+0x40`（Y 硬上限）：构造时写 −1，之后在 `0x5A991D`、`0x5A9FE0`、`0x5AA0C0`、`0x5AA59A` 写成 10000（子代理核）。运行时直接改 `+0x40` 就行，夹紧时取 `min(+0x40, max.y+r)`。天花板 `+0x44`（默认 300）只有直升机族 slot 55 检查，喷气机已经绕开（docs/map-edge-re.md，H）。
+- 物理里没找到高空击杀；唯一的硬限制是出界（§3.1）。所以：
+  - **「到太空」= 竖直方向也要原点搬移**（offset 带 y），要和水平搬移共用同一套机制；
+  - 100 km 高空还要把远景相机的远裁面从 20000 m 往外推（docs/view-distance-re.md §1），否则地面整个不画；
+  - 高于某个高度（例如 12 km）时，所有流式块的 body 先休眠，避免它们被搬到界外。
+
+## 6. 联机
+
+- 地形 = f(种子, 数据版本, 世界坐标, 改动表)，各机各自生成，不传几何。`Height()` 必须逐位确定：只用整数哈希和 double 的加减乘，不用 transcendental，不用 FMA；同一份二进制同样输入，结果逐位相同。纯逻辑头里写一条离线自检，对比固定点上的哈希值。
+- 块的分配规则见 §7.5（房主：并集；客人：自己看得到的 + 房主下发的关注点）。
+- **必须房主发令的**（新通道注册进 `src/plugin_net.h` 的注册表，magic `SWLD`，按 plugin_net 的规则提升房间协议版本；不带此功能的成员由房主拒绝进房）：
+  1. **原点搬移**：`Shift{epoch, dx, dy, dz (double), hostTick}`，可靠消息。各机在收到后的下一个安全点执行。之后所有带世界坐标的插件消息都附带 epoch，epoch 不一致的丢弃。EDF6Coop 自己同步的位姿不带 epoch，搬移那一帧会跳一下（M），要和 Coop 协议一起改。
+  2. **地形改动**：走 TDIG（§7.1）。
+  3. **岛的载入 / 切图**：本来就由房主驱动（`Map()` / 切任务）。
+  4. **加入时的状态**：`joined` 里发 `{seed, dataVersion, epoch, origin}`，再由 TDIG 发整份改动表。
+- **硬约束**：所有玩家共用一个物理窗口，玩家之间的距离不能超过窗口宽度减去余量。房主要强制拴绳（超出就不搬移，并在 HUD 提示）。这属于产品取舍，要上拍板台。
+
+## 7. 块不只跟玩家
+
+用户 2026-12-14：「地形只保留玩家周围一圈 这个不会导致什么问题吧，比如我往远处轰炸不改变地形，这种问题要解决」。下面的规则已经定了，这一节把它写成可以实现的设计，并逐条核可行性。
+
+### 7.1 地形 = 基础数据 + 改动记录
+
+- **基础**：`Height(wx, wz)`（确定性程序噪声，§9.2）。
+- **改动表**：稀疏表，键是世界块坐标 `(bx, bz)`（i32，1024 m 一格），值是这一格的有序事件列表。每个事件存 double 世界坐标的中心、半径、深度和形态位（沿用 `terraindig::Event` 的字段：opening / ridge / paving）。一个坑跨越块边界时，同一个事件登记进它覆盖到的每一格（最多 4 格），事件号全局唯一，不会重复挖。
+- **模型沿用 terrain_destruct**：「坑 = f(地图数据, 事件序列)，房主给事件编号」（`src/terrain_destruct_net.h` 头注释，H）。差别只在键：TDIG v8 的事件按「放置件」（DESTRUCT instance）编号；流式世界改成按世界块坐标编号，坐标改成世界 double。这要求 **TDIG 升版本**（v9），room protocol 同步升。
+- **块回收**：块离开时改动**留在表里**，不随块丢失；块在新位置生成时，先算基础高度，再按序重放这一格的事件，然后才发布。
+- **远景件**：同样从「基础 + 改动」生成，按它的粗网格采样。坑比远景网格小（例如 20 m 坑，远景 312 m 一格）时，用格内的最低改动高度做保守下沉，不然远处轰炸看不出来。精确程度到实机看一次再调。
+- **重放成本**：一格的事件列表要设上限（例如 4096 个）。超出就把这一格「压实」成一张高度差栅格（u16 增量，257²），同时保存「已压实到第几个事件」。压实结果由事件确定性得出，两端算出来逐位相同，所以联机不需要传栅格。
+- **地图块内的体素**：terraindig 对原版地图件有体素柱和「移走的层」，流式块是纯高度场，没有体素，事件只改高度。洞穴、隧道这类开口（opening）在流式块上不支持；遇到时按普通凹坑处理，并在日志里写一行。
+
+### 7.2 块跟「关注点」走
+
+关注点就是「这里接下来可能要有碰撞地面」的世界坐标。每帧收集一次，每个点带一个半径和优先级：
+
+| 关注点 | 来源 | 可行性 |
+|---|---|---|
+| 每个玩家 | 玩家对象位置 | H |
+| 存活的敌人 / NPC | 敌人用 `VisitEnemiesOf(team, …)`（`src/heli.h:82`，H）；NPC 和载具用插件各模块自己的单位表（mapcmd.h 里列了能下令的单位） | H 敌人 / M 其余 |
+| 载具 | 同上 | M |
+| 飞行中的炮弹 / 炸弹 / 导弹的预测落点 | 子弹系统链表（见下） | H 枚举 / M 预测 |
+| 支援呼叫目标点 | 插件自己的呼叫模块（airstrike、barrage、support_dispatch）里本来就存着目标坐标 | H（插件自己的数据） |
+| 轰炸镜头 / M 地图镜头看的位置 | 镜头视线与 `Height` 的交点（插件自己算，不用地图射线） | M |
+
+**弹体枚举（H，已有现成遍历）**
+- 所有飞行中的弹体都挂在子弹系统链表上：`*(EDF+0x20B32F0)`，哨兵节点 `*(sys+8)`，节点是 `{next, prev, core@+0x10}`。批处理 `0x237CF0` 由 `0x704EB0` 在游戏线程上调用，读的就是这张表（本人核 `0x704ECA..0x704ED4`：`rcx = [0x20B32F0]`）。
+- core 字段：位置 `+0xB80`、速度 `+0xB90`、加速度 `+0xBA0`、已存活帧数 `+0xAF8`；弹对象 = core − 0x140，vtable 用来区分弹种：SolidBullet01 `0x17A3F78`、SolidExp `0x17A4498`、Grenade `0x17A17E0` / `0x17A16E8`、Rocket `0x17A38E8` / `0x17A39A8`、Bomb `0x17A47D0`、Missile `0x17A1C10`。
+- **现成代码**：`src/blastsound.cpp:207-235`（`kBulletSystem`、`kSystemSentinel`、`kCorePos/Vel/Acc/Age`、`KindOf`，每帧最多 4096 个）和 `src/gpufx/gpufx.cpp:1968`。blastsound 已经在做「下落弹预计落在耳朵附近」的预测。流式世界把这段遍历抽成共享的 `bullet_list.h`，不再拷第三份。
+
+**落点预测**
+- 非制导弹（实弹 / 榴弹 / 炸弹 / 火箭）：用 `p + v·t + ½·a·t²` 往前推，每步和 `SurfaceY(x, z)`（基础 + 改动）比较，找第一次落到地面以下的 t，二分细化。步长 0.1 s，最多推 30 s。这是纯函数，放进 `streamworld_logic.h`。
+- 制导导弹（MissileBullet01）：轨迹不是抛物线。用「当前位置」和「速度方向往前推 `speed × 剩余寿命` 的线段与地面的交点」两点都作为关注点（M）。目标字段在 core 里的偏移没有核（L）。
+- **`0x542860` 之前拿不到落点**：范围伤害 `0x542860` 的 rcx 是 `core+0x730` 的 GDI，`+0x30` 是爆炸中心（`src/terrain_destruct.cpp:2`、docs/damage-stats-re.md §20，H）。但它被调用时已经在爆炸，落点只能在这里**确认**，不能**预测**。所以预测完全靠上面的链表外推。`0x542860` 继续作为挖坑入口（terrain_destruct 已经钩着它），流式世界在它后面把事件记进 §7.1 的表。
+- **约束：落点下方在爆炸前要有碰撞块。** 子弹对地面的检测是批处理第 1 步里的地图射线（`0x233BD0` 内部，层 22，`0x11A7EE0`，docs/bullet-pass-re.md §2，H）。落点下方没有块，弹就会穿过去，一直掉到寿命结束。调度规则：
+  - 按「预计命中时刻 − 现在」从小到大排进发布队列；
+  - 生成 + 发布一块的耗时（后台生成 + 每帧 2 ms 预算）记为 `Tpub`，按实测定，初值 0.5 s。
+  - 不变量：`ETA ≥ Tpub` 的弹体，命中前它的落点块一定是 Live。离线检查用随机弹道验证。
+  - `ETA < Tpub` 而落点又不在现有块里，意味着弹以超过 2 km/s 的速度在 0.5 s 内飞出了 1.5 km 的环。原版武器做不到这一点。万一出现，就记一行 `STREAMWORLD late round` 并计数，不加特殊分支。E0 测试判这个计数为 0。
+
+### 7.3 回收与休眠
+
+- **有活物的块不回收**：块内有玩家、存活单位，或某个关注点落在块内，就钉住。
+- **预算**：块池 K_total（初值 40）。每帧的需求 = 所有关注点半径覆盖到的块。超出预算时：
+  1. 先收「无人块」：没有被钉住、离所有关注点最远的块；
+  2. 还不够：把**离玩家最远的一群单位**（按块聚成一组）整体休眠，释放它们钉住的块。
+- **原版有没有逐对象的休眠 / 停更开关：没有（M）。** 核过的：
+  - 对象树更新 `0x1199BC0` 跳过 `+0x18` 的 bit 4 置位的节点（连同子树，H）。但写这个位的只有 `0x118A273`，它在删除函数 `0x118A1B0` 里，插件已经把它当 Delete 用（`src/airstrike.cpp:74`）。也没有任何地方清这个位（另一处 `0xDE629E` 属于 Havok 侧的另一种结构），所以它是**「已删除」位，不是停更位**（H 读法）。
+  - `0x1196FC0(system, 位, 开/关)` 是全局暂停（`system+0xCD8`，docs/hud-re.md §10.1），停的是整个场景，不能挑对象。
+  - Havok 有 FROZEN 运动类型（docs/gravity-re.md:231），只冻结物理，不停 AI 和对象更新。
+- **所以休眠要自己做**，建议「存档 + 删除 + 重建」，不做「停更」：
+  - 存：类型（SGO 名）、double 世界位置、朝向、血量、阵营、AI 状态里能读出来的那几项（目标、路线进度），以及插件自己对这个单位的附加状态；
+  - 删：`0x118A1B0`，和原版删除同一条路；
+  - 重建：块回到关注范围时，用插件已有的生成路径（`debug_spawn.cpp` / `support_spawn.cpp` 用的那条），然后写回血量和位置。
+  - 理由：停更要钩每一类单位的 update 槽（vtable slot 5，`+0x28`），而且 Havok body 还挂在世界里（会出界），代价比存档 + 重建大。
+  - 缺点：任务脚本持有的句柄会失效。所以**脚本单位不休眠**，只休眠插件自己生成的单位和流式世界自己的单位。原版任务岛上的敌人留在岛的物理窗口里，不参与流式。
+  - 联机：休眠和唤醒只由房主做，客人只收结果（单位消失 / 出现走原有的同步）。
+
+### 7.4 物理窗口之外的爆炸
+
+物理窗口小（阻断 1），远处轰炸的落点可能在窗口外。规则：
+
+1. **窗口外不允许存在活的物理对象**：单位在越出窗口前休眠（§7.3），流式块的 body 在越界前回停车位。理由：出界的 body 由 `0xE53330` 置 `body+0x58|0x10`，之后怎么处理未知（§3.1）。
+2. **窗口外不建碰撞块**。
+3. **弹体飞出窗口**：在它越出窗口之前（链表遍历里判断），由插件接管：
+   - 按 §7.2 的外推，用 `SurfaceY`（基础 + 改动）算出落点和落地时刻；
+   - 删掉这发弹（和 airstrike 删弹同一条路 `0x118A1B0`），记一条待爆炸 `{世界落点, 落地时刻, 弹种半径 / 爆炸半径（core 里 blastsound 读的那两项）}`；
+   - 到时刻由房主把它变成地形改动事件（TDIG），所有机器记进改动表。窗口外没有活物，所以不结算伤害。
+   - 远景件按改动表重建，玩家能看到远处地形变了。爆炸的视觉（远处的火光和烟）用插件自己的 gpufx 发一次即可，第一步可以不做。
+4. **单人和联机一致**：单人时自己就是房主。
+5. 窗口内的爆炸照旧走原版 `0x542860`，terrain_destruct 记事件。
+
+### 7.5 联机的块分配
+
+- **房主**：保留所有玩家块圈的并集，加上它模拟的单位脚下的块和全部关注点（房主有全部弹体）。
+- **客人**：保留自己的块圈，加上房主通过 `SWLD` 下发的关注点（主要是自己看得到的远处落点）。客人看得到的弹体自己也会外推（链表里有远端玩家弹体的副本，blastsound.cpp:207 注释），但只用来提前建块，不判断落点、不记事件。
+- 改动事件只由房主产生，走 TDIG v9；后进房的客人在 `joined` 时收整份改动表（每格「事件或压实栅格，取字节少的」，和 TDIG v8 的 Joined 规则相同）。
+- 超预算时的休眠只由房主做。
+
+## 8. 依赖全图的功能核对表
+
+| 功能 | 现在怎么取地面 / 位置 | 流式地形下要怎么改 |
+|---|---|---|
+| 寻路（原版） | hkai 导航网格每张图一份，安装期烘好；hkai 对象挂在 `[0x20B2AB8]`（子代理核 M；插件 `src/terrain_props.cpp:46` 也用这个全局和 `0xEC160` 登记被毁物件，说明这是 AI 世界的一部分）；士兵用 `h+0x850` 的 ai::Character，`0xE7C80` 每帧步进（`src/npc_navmesh.cpp`）；没路时直线走 `0xE5B50` | 流式块上没有导航网格。第一步只有飞行器，不受影响。地面单位以后要用插件自己的栅格寻路（`src/ground_navigation.cpp` + `src/nav_changes.h` 已经有稀疏 XZ 覆盖层），在 `SurfaceY` 上算可走性 |
+| 雷达 | `0x82B4D0` 只读单位 `+0x90`（H） | 读的是局部坐标，原点搬移后自然一致；不用改。量程外的休眠单位不会显示，这和原版「看不到就不画」一致 |
+| 炮兵 / 空袭落点的地面高度 | 插件模块用地图射线（见下方清单），落点取射线命中 | 改成先查 `SurfaceY`（基础 + 改动），只有在需要碰到建筑 / 物件时再打地图射线。窗口外的目标只能用 `SurfaceY` |
+| `src/playarea.cpp` 边界测量 | 任务开始 5 s 后从 MoveArea 中心向四个方向打竖直地图射线（±3000），测出「有地面的范围」 | 流式世界没有边界，这个模块在流式任务里不运行（流式任务的 MoveArea 由流式世界按窗口设置） |
+| 支援空投落点 | `support_dispatch.cpp` / `support_arrival.cpp`：地图射线找落地高度；空投时逐帧写车体速度 | 落点改成 `SurfaceY`；落点作为关注点（§7.2）登记，保证落地前那块是 Live |
+| 敌人出生点 | 原版任务脚本按 MAC 里的点 / 路线生成，高度写在数据里 | 只在原版岛上有。流式世界生成的单位由插件按 `SurfaceY` 放 |
+| 小地图 / M 地图 | 原版雷达同上；插件 `map.cpp` / `mapcmd.cpp` 的指针拾取和地图镜头用地图射线；`worldmap.cpp` 是任务选择界面，不涉及实时地形 | 指针拾取改成先与 `SurfaceY` 求交，再在窗口内补一次地图射线；地图镜头看的位置登记为关注点 |
+
+**插件里「向地图射线取地面高度」的调用清单**（`grep` 自 `MapFixedRay / MapGroundNear / MapGroundRay / MapRay / SeaAt` 和直接地址 `0x11A7EE0` / `0x208860`；没有逐个读）：
+
+- 经 `heli.h` 的封装（60 个文件）：airstrike、andryusha、ant_burrow、aura、barga_aim、bigworld、body506、building_motion_runtime、combined_arms、command_net、continuous_laser、crew、debug_spawn、dreadnought(+turrets.inc)、drill、emc、enemy_control、enemy_control_target、firstperson、floatgun、gpufx/gpufx、gpufx/gpufx_air、gravity、ground、ground_navigation、heli、impact、jet、jet_bay、jet_combat、jet_flight、jet_sortie、launcher、map、mapcmd、mushroom_spores、npcai、playarea、playerjet(+board.inc、crew.inc)、plume_heat、proteus(+visual.inc)、rounds、runeblade_melee、runeblade_proj、sazabi_arms.inc、sazabi_camera.inc、seat_turret、sight_contacts、subcarrier、support_arrival、support_dispatch、terrain_destruct、turretaim、turretcam、viewdiag、warn、zw_hover、zw_ringgun。
+- 直接用地址的：edf41_hitlayer.h、edf41classes.cpp/.h、edf41deiroi.cpp、havok_mt.cpp、heli.cpp、object_update_mt_logic.h、splitmissile.cpp。
+
+**规则**：窗口内的块和原版地图一样有碰撞，这些调用在窗口内**不用改**（射线 = `SurfaceY` 是 §9.6 的判定之一）。需要改的只有两类：(1) 目标点可能在窗口外的（炮兵、空袭、支援、地图拾取、远程瞄准）；(2) 在流式任务里没有意义的（playarea）。第一步统一给 `heli.h` 加一个 `GroundAt(double wx, double wz)`：流式任务里返回 `SurfaceY`，其他任务照旧打射线。第 (1) 类的调用点逐个换成它，在第二步做。
+
+## 9. 第一步实现清单（按顺序）
+
+### 9.1 第 0 步：原地反复 shiftWorld 探针（先于一切）
+
+目的：在写块的生成和回收之前，先确定 §0.2 / §3.1 的两个未知（搬移后能不能回中、int-space 有没有跟着更新），以及它和 §0.4 掉穿地面的关系。
+
+- **触发**：`tests/autopilot/drive.py --cmd "probe shiftworld <mode> <D> <N>"`，同时支持 ini `StreamWorldShiftProbe=<mode>,<D>,<N>`。探针只在测试场任务、单人时启用，代码放在 `src/streamworld_probe.cpp`（插件内，ini 开关），autopilot 只负责发命令。
+- **场景**：测试场 `range:N`。插件在出生点旁 20 m 处生成一辆坦克（停着，不加油门），玩家站在原地。等 5 s 让物体落稳。
+- **mode**：
+  - `pingpong`：每 2 s 搬一次，+D 和 −D 交替，共 N 次（净位移 0）。游戏侧对象不动，只看 Havok 能否来回。
+  - `recentre`：搬 +D 后立即把 `+0x4F0` / `+0x500` 写回原来的 ±B，再等 10 s；然后搬 −D，同样写回。重复 N 次。
+  - `recentre-isu`：同 recentre；如果 recentre 失败，就额外按构造路径（`0xDA2095` 附近的初始化调用）重建 `world+0x540`。这一模式要等 recentre 的结果出来才实现。
+  - 每种 mode 在 BigWorld = 默认值（3000）和 10000 下各跑一次，同一局里用 `--cycle` 切换。
+- **每次搬移前后各记一行，之后 1 帧、60 帧、600 帧再各记一行**：
+  ```
+  SWSHIFT <tag> k=<i> world=<0|1> bmin=(x,y,z) bmax=(x,y,z) isu=<world+0x540 起 0x40 字节 hex>
+          tank=(x,y,z) vy=<f> aabbf=(minx..maxz) aabbi=(<body+0x5A..0x5F 六个 u16>) bflags=0x<body+0x58>
+          ground=<坦克正下方地图射线命中 y 或 none> mapbody_flags_or=0x<所有地图 body +0x58 的按位或>
+  ```
+  `<tag>` 取 `pre` / `post0` / `post1` / `post60` / `post600`。另外每次记一行 `SWSHIFT cost us=<两个世界 shiftWorld 的耗时>`。
+- **判定**（`tests/autopilot/streamworld_analyze.py shift`，退出码给结果）：
+  1. 任何时刻 `bflags & 0x10 == 0`，`mapbody_flags_or & 0x10 == 0`（没有 body 出界）。
+  2. `pingpong`：N 次之后，坦克位置与第一次 `pre` 的差 ≤ 1 cm；每次 `post600` 的 `vy` 绝对值 ≤ 0.05 m/s；`tank.y − ground` 与 `pre` 的差 ≤ 5 cm。
+  3. `recentre`：每次 `post600` 满足 `tank.y − ground` 与 `pre` 的差 ≤ 5 cm（没有掉穿、没有浮起来）；`ground` 不为 none（在搬移后的坐标上射线还能打到地面）。
+  4. `isu`：记录它在 `post0` 是否变化。如果边界写回后 `isu` 不变、而 `aabbi` 与「按新边界量化 `aabbf`」不一致，就判 int-space 没跟上，`recentre` 判红，进 `recentre-isu`。量化公式要从 `0xE53330` 读出来，写进分析脚本（这是第 0 步自己的逆向任务）。
+  5. `cost`：p99 ≤ 4 ms。
+  6. 两个 BigWorld 值都要跑：如果 10000 下 `pingpong` 也掉穿，说明 §0.4 和搬移无关，阻断 1 就要独立根因。
+- **产物**：一份结论写回本文件 §3.1，决定原点搬移走 `recentre` 还是 `recentre-isu`，或者放弃 shiftWorld、改成插件自己逐个 body SetPosition（最后这条代价最大，只在前两者都红时考虑）。
+
+### 9.2 第 1 步：纯逻辑 + 离线检查
+
+| 文件 | 内容 |
+|---|---|
+| `src/streamworld_logic.h` | 无 Windows 依赖：`double Height(double wx,double wz)`（种子化的值噪声 / fBm，整数哈希）；`SurfaceY`（与渲染、高度场同折向的分段线性，含改动表重放）；改动表（键 = 块坐标，事件序列，压实）；关注点收集后的块需求和钉住；回收和预算（§7.3 的顺序）；弹道外推求落点（§7.2）；原点搬移判定和 epoch / offset 的累计（double） |
+| `src/bullet_list.h` | 从 blastsound / gpufx 抽出的子弹链表遍历（只读），三处共用 |
+| `tools/streamworld_check.cpp` | ctest 离线检查：`Height` 确定性哈希、`SurfaceY` 与高度场量化一致（误差 ≤ heightScale/2）、事件重放的顺序无关性（同一组事件在不同块回收顺序下结果逐位相同）、压实前后一致、预算和钉住规则、外推落点和逐步积分一致、`ETA ≥ Tpub` 不变量、OBB 不越界 / 无 NaN |
+
+### 9.3 第 2 步：安装侧数据
+
+| 文件 | 内容 |
+|---|---|
+| `pylib/streamworld_data.py` | 块和远景件的生成函数（纯函数，工具和测试共用） |
+| `tools/make_streamworld.py` | 生成 K 个块的 FMB（复用 `fmb_build`）、MAD（复用 `hkheightfield` + `map_underlay` 的写法，只有高度场）、远景件；用 `pylib/bigmap.py` 往测试场 MAC 追加 K+1 条摆放记录；写 ini 开关。接入 `installer.py` 的地图安装步骤 |
+| `tests/streamworld_data_test.py` | 安装数据往返：叶块顶点数、MAD 高度场 `verify` 无问题、摆放记录数 |
+
+### 9.4 第 3 步：运行时（块生成 / 回收，不搬移）
+
+- `src/streamworld.h/.cpp`：
+  - 找块：按名字认 Preload_Fmex，钩 `0x153EB0` attach 和 slot 2 dtor，和 bigworld、fieldshare、terraindig 用同一个链；
+  - 每帧流程（§9.7）；Havok 写入；几何发布；
+  - 地址：`0x11B1A00`（或 `0xE51040(world+0x18, id, const double4*, 0)`）、`0xE4F1D0`、`0xE3C530`；高度场字段照 terraindig（storage `+0x18`、resX `+0x3C`、resZ `+0x40`、scale `+0x44`、offset `+0x48`，vtable `0x18BBB00`）；chunk 数组 FieldRender+8（个数 +0x18）；`L+0x100` / `L+0xB0`（`CopyChunk` 公式，常量 `0x1765B90`）；`0x11B2870` / `0x11B30C0`；VB `0x115F970`、IB `0x115FDC0`；MoveArea `0x5AA5C0`、`+0x40`。
+- `src/module_table.h`：安装排在 terraindig 之后；`RP::kMissionState` → Reset；`TP::kAfterHudPublish` → Tick；场景结束加进 `src/mission.cpp` 的 `ReleaseGroupHook`，排在 `TerrainDestructSceneOver` 之前。
+- 数据结构：
+  ```
+  struct Block { Fmex* piece; u32 bodyId; HfShape* field; Chunk* leaves[64]; i32 bx, bz; u32 gen; u32 editsApplied; State st; };
+  // State: Parked / Building（后台在算几何）/ Ready（待发布）/ Live
+  struct World { double ox, oy, oz; u32 epoch; Block blocks[K_total]; FarPiece far; EditTable edits; FocusSet focus; };
+  ```
+- 验证：§9.6 的 E0。
+
+### 9.5 第 4–7 步
+
+4. **改动表接线**：terrain_destruct 的事件改成世界块坐标键（TDIG v9）；块再生成时重放；远景件按「基础 + 改动」重建。
+5. **关注点**：弹体链表外推、单位、呼叫、镜头；预算和钉住；§7.4 的窗口外弹体接管。
+6. **原点搬移运行时**（依据 §9.1 的结论）+ §3.2 的游戏侧清单 + `SWLD` 通道。验证：E1。
+7. **单位休眠**（§7.3：存档 + 删除 + 重建，只限插件单位）和联机（§7.5）。
+
+### 9.6 全自动实机验证
+
+- **E0（不搬移）**：BigWorld 保持在已知安全的值。`drive.py` 进测试场 `range:N`，加 `--cmd "probe streamworld racetrack 50000"`：插件生成玩家喷气机，用固定高度 150 m、400 m/s 的航线绕一个 8 km × 2 km 的跑道连飞 50 km（不需要原点搬移）。航线中段对 3 km 外的地面投 10 枚炸弹（插件生成，ETA 10 s 左右），检验关注点和改动表。
+- **E1（搬移）**：`--cmd "probe streamworld straight 50000"`，朝 +x 直飞 50 km，每 4 km 搬移一次。只有 E1 能满足「朝一个方向连飞 50 km」的要求。E1 依赖 §9.1 的结论。
+- **采样**：探针每 100 ms 记一行 `SWPROBE t x y z(double世界) ray_y height_y surf_y vy blocks_live pinned late_rounds epoch frame_ms`。
+  - `ray_y`：用地图射线 `0x11A7EE0`（MapFixedRay）从玩家正上方 +500 m 打到 −1000 m；
+  - `height_y = Height(x, z)`，`surf_y = SurfaceY(x, z)`（含改动）。
+  - 炸弹落地时额外记一行 `SWBOMB t x z ray_y_before ray_y_after event_id`；飞回同一位置（跑道下一圈）时记 `SWREVISIT x z ray_y surf_y`。
+- **判定**（`streamworld_analyze.py`，退出码给结果）：
+  1. 脚下一直有地面：每个样点 `ray_y` 都有命中（0 个缺失）。
+  2. 射线高度 = 函数值：`|ray_y − surf_y| ≤ heightScale/2 + 1 cm`；`|surf_y − height_y|` 在没有改动的地方落在网格插值误差界内（逻辑头给出界）。
+  3. 无穿地：最后加一段 30 s 低空掠地（离地 5 m），再落地停 10 s：`y − surf_y ≥ −0.1 m` 全程成立；停机的 10 s 里 y 抖动不超过 5 cm。
+  4. 块环始终完整：玩家所在块和周围 5×5 都是 Live；日志里没有 `STREAMWORLD refused` 或 umbra 越界（同时开 `--cmd "probe umbra"`）。
+  5. 远处轰炸：每枚炸弹都有 `SWBOMB`，`ray_y_after < ray_y_before`；`SWREVISIT` 处 `|ray_y − surf_y|` 满足第 2 条，并且 `surf_y` 低于 `Height`（坑在块回收、重建之后还在）；`late_rounds == 0`。
+  6. 帧时间：发布帧的 p99 ≤ 平时 + 4 ms。
+- 一次启动用多条 `--cmd` 跑完 §9.1 的探针、E0（之后的 E1）。实机由父会话排进 `gamequeue` 统一跑。
+
+### 9.7 每帧（游戏线程，物理步之外）
+
+1. 读玩家的局部位置，加原点得到 double 世界坐标；收集关注点（§7.2）。
+2. 由关注点和预算求目标块集合，和当前块比较：要回收的块标成 Building，交给后台线程按新块坐标算「基础 + 改动」→ 顶点 / 法线 / 高度场 u16。
+3. 发布 Ready 的块，每帧有预算（照 terraindig 的 2 ms），按 ETA 排序。顺序：
+   - 写 u16 storage → `updateRegion` 全块 → `SetPosition` 新位置 → `0xE4F1D0`；
+   - 每叶写 `L+0x100`、重算 OBB、调 `0x11B30C0`；
+   - 换 `L+0xF8` 几何。
+   只把下一帧近景看不到的块拿来发布（关注点块例外：它们按 ETA 发布，与可见性无关）。
+4. 远景件按 1024 m 对齐，或改动表有新事件时，同样发布。
+5. 判断要不要搬移（只在航行模式；联机时只有房主判断并发令）。
+
+### 9.8 生命周期
+
+- **载入**：块随测试场地图建好，停在停车位，什么都不做。
+- **`RP::kMissionState`（任务开始）**：确认是流式世界任务（测试场 + ini 开关）；原点归零；改动表清空（每局重开，和 terraindig 的 run 一致）；按玩家出生点摆环（载入画面期间同步算完）。
+- **Tick**：§9.7。
+- **场景结束**（`ReleaseGroupHook` 里，在 group 2 的形状释放前）：
+  - 等后台线程空闲；
+  - 每块的高度场 storage 写回平地、body 回停车位（retry 会复用同一份 shape，和 terraindig 同理）；
+  - 叶块的 `L+0xF8` 指回自身，释放插件建的缓冲。
+- **块被析构**（slot 2）：只做指针复位，Havok 的收尾交给 tick 或场景结束。
+
+## 10. 仍未解（按严重度）
+
+1. **±10000 时停着的载具掉穿地面**，根因未知，可能与 int-space 16 位量化有关（L）。它决定了物理窗口能开多大，也决定了搬移的频率。§9.1 的探针会给出第一份证据。
+2. **shiftWorld 之后怎么回中**：边界和 `world+0x540` int-space 工具怎么重设（L）。
+3. **出界 body（`body+0x58|0x10`）的处理**（L）；§7.4 的规则就是为了不让它发生。
+4. 制导导弹在 core 里的目标字段（L），影响 §7.2 导弹落点的精度。
+5. 单位休眠的「存档 + 重建」能保存多少 AI 状态（M），以及插件单位以外的单位不能休眠（脚本句柄）。
+6. 游戏侧特效 / 粒子 / 雾的世界坐标字段（L）；`g+0x130` 世界的用途（L）。
+7. 高度场单独作为主地面时的手感：焊接、角色站立（M），E0 掠地段会验证。
+8. 近景和远景两个 pass 在 500–1000 m 重叠带的合成方式（L）；远景件怎么表现小坑。
+9. 岛的方案选 (I) 还是 (II)，以及联机拴绳：要上拍板台。
