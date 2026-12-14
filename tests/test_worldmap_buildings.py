@@ -9,6 +9,8 @@ its own pack through the indexes; the MAD bodies read back), and a missing pack 
 from __future__ import annotations
 
 import math
+import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -248,6 +250,126 @@ class Packs(unittest.TestCase):
         for o in objs:
             self.assertIn(o['model'], t['models'])
             self.assertGreaterEqual(o['durability'], bg.DUR_MIN)
+
+
+def _view_proj(eye: np.ndarray, look: np.ndarray, focal: float = 1.2, aspect: float = 16 / 9) -> np.ndarray:
+    """A row-vector view-projection (clip = [p, 1] @ vp, w = depth) looking from `eye` at `look`, y up."""
+    f = (look - eye) / np.linalg.norm(look - eye)
+    r = np.cross(f, (0.0, 1.0, 0.0))
+    r /= np.linalg.norm(r)
+    u = np.cross(r, f)
+    v = np.eye(4)
+    v[:3, 0], v[:3, 1], v[:3, 2] = r, u, f
+    v[3, :3] = -eye @ np.stack([r, u, f], 1)
+    p = np.zeros((4, 4))
+    p[0, 0], p[1, 1], p[2, 2], p[2, 3] = focal / aspect, focal, 1.0, 1.0
+    return v @ p
+
+
+class Shots(unittest.TestCase):
+    """pylib/building_shots.py: the orientation shots' judge on surveys and photos a known layout would give."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import building_shots as bs
+        cls.bs = bs
+        fps = {fp.key: fp for fp in bg.sample_footprints()}
+        cls.tris = {k: bg.collision_triangles(bg.model_parts(bg.place(fp, 'eu', None).shape)) for k, fp in fps.items()}
+
+    def survey(self, tris: np.ndarray, m2: np.ndarray, pos=(500.0, 3.0, -200.0)):  # noqa: ANN001, ANN201
+        bs = self.bs
+        half, step = 27, 1.0
+        xs = pos[0] + (np.arange(2 * half + 1) - half) * step
+        zs = pos[2] + (np.arange(2 * half + 1) - half) * step
+        gx, gz = np.meshgrid(xs - pos[0], zs - pos[2])
+        local = np.stack([gx.ravel(), gz.ravel()], 1) @ np.linalg.inv(m2).T
+        top = np.nan_to_num(bs.top_heights(tris, local), nan=0.0).reshape(gx.shape)
+        rows = {j: ''.join(bs.DIGITS[min(61, max(0, round(v)))] for v in top[j]) for j in range(len(zs))}
+        return bs.Survey(float(xs[0]), float(zs[0]), step, rows), pos
+
+    def test_survey_expected_layout_passes(self) -> None:
+        bs = self.bs
+        for key, yaw in (('sample:l', 0.0), ('sample:house', 30.0), ('sample:court', 0.0), ('sample:l', 90.0)):
+            sv, pos = self.survey(self.tris[key], bs.yaw_matrix(yaw))
+            v = bs.verdict(bs.survey_scores(self.tris[key], sv, pos, yaw))
+            self.assertEqual(v[0], 'ok', (key, yaw, v))
+
+    def test_survey_catches_a_mirror_and_a_yaw_sign(self) -> None:
+        bs = self.bs
+        tris = self.tris['sample:l']
+        sv, pos = self.survey(tris, np.array([[1.0, 0.0], [0.0, -1.0]]))          # local z not turned to -north
+        v = bs.verdict(bs.survey_scores(tris, sv, pos, 0.0))
+        self.assertEqual((v[0], v[1]), ('wrong', 'flip_z/+yaw'))
+        sv, pos = self.survey(tris, bs.yaw_matrix(-90.0))                          # the yaw the other way
+        v = bs.verdict(bs.survey_scores(tris, sv, pos, 90.0))
+        self.assertEqual(v[0], 'wrong')
+        # yaw 90 the other way is the expected turn and a half (the first name of equal maps is kept)
+        self.assertTrue(np.allclose(bs.hypotheses(90.0)[v[1]], bs.yaw_matrix(-90.0)), v)
+
+    def test_photo(self) -> None:
+        bs = self.bs
+        tris = self.tris['sample:l']
+        pos = (100.0, 0.0, 50.0)
+        eye, look = np.array([100.0, 70.0, 100.0]), np.array([100.0, 6.0, 50.0])
+        shot = bs.Shot('built', 0, 'x', 90.0, pos, _view_proj(eye, look))
+        size = (640, 360)
+        empty = np.full((size[1], size[0], 3), 90, np.uint8)
+        for truth, want in ((bs.yaw_matrix(90.0), 'ok'), (bs.yaw_matrix(-90.0), 'wrong')):
+            built = empty.copy()
+            built[bs.silhouette(tris, truth, pos, shot.vp, size)] = (200, 180, 160)
+            v = bs.verdict(bs.photo_scores(tris, empty, built, shot))
+            self.assertEqual(v[0], want, v)
+
+    def test_parse_pairs_photos(self) -> None:
+        bs = self.bs
+        rows = ['t SWOBJ tag=survey label=built slot=1 row=0 x0=-27.000 z=-27.000 step=1.00 h=00LL0',
+                't SWOBJ tag=survey label=built slot=1 row=1 x0=-27.000 z=-26.000 step=1.00 h=0L.L0',
+                't SWOBJ tag=shot label=empty slot=1 stem=a_0 yaw=30.000 pos=(1.000,2.000,3.000) eye=(1,72,53) look=(1,8,3) vp=none',
+                't CAMERA photo C:\\g\\Captures\\EDF6_1.png (1920x1080)',
+                't SWOBJ tag=shot label=built slot=1 stem=a_0 yaw=30.000 pos=(1.000,2.000,3.000) eye=(1,72,53) look=(1,8,3) vp='
+                + ','.join(['1'] * 16),
+                't CAMERA photo C:\\g\\Captures\\EDF6_2.png (1920x1080)']
+        surveys, shots = bs.parse(rows)
+        h = surveys[('built', 1)].heights()
+        self.assertEqual(h.shape, (2, 5))
+        self.assertEqual(h[0, 2], 21.0)
+        self.assertTrue(math.isnan(h[1, 2]))
+        self.assertEqual([(s.label, s.photo, s.size) for s in shots],
+                         [('empty', 'C:\\g\\Captures\\EDF6_1.png', (1920, 1080)), ('built', 'C:\\g\\Captures\\EDF6_2.png', (1920, 1080))])
+        self.assertIsNone(shots[0].vp)
+        self.assertEqual(shots[1].vp.shape, (4, 4))
+        self.assertEqual((shots[1].yaw, shots[1].pos), (30.0, (1.0, 2.0, 3.0)))
+
+    def test_nothing_logged_is_not_a_pass(self) -> None:
+        # 2026-12-14: the request never reached the plugin, no row logged, and the report said ok with no slot
+        bs = self.bs
+        row = [('a_0', 0.0), ('b_1', 30.0)]
+        report = bs.judge([], {}, None, row)
+        self.assertFalse(report['ok'])
+        # per slot: empty and built (survey, shot, photo); slot 0 also damaged
+        self.assertEqual(sum('no survey' in m for m in report['missing']), 5)
+        self.assertEqual(sum('no shot line' in m for m in report['missing']), 5)
+        self.assertFalse(bs.judge([], {})['ok'])
+
+    def test_missing_lists_what_is_short(self) -> None:
+        bs = self.bs
+        with tempfile.TemporaryDirectory() as d:
+            photo = os.path.join(d, 'p.png')
+            with open(photo, 'wb') as f:
+                f.write(b'x')
+            rows = []
+            # the run's order: every slot empty, every slot built, slot 0 damaged (each photo saved before the next)
+            for label, slot, stem, yaw in (('empty', 0, 'a_0', 0), ('empty', 1, 'b_1', 30), ('built', 0, 'a_0', 0),
+                                           ('built', 1, 'b_1', -30), ('damaged', 0, 'a_0', 0)):
+                rows.append(f't SWOBJ tag=survey label={label} slot={slot} row=0 x0=-1.000 z=-1.000 step=1.00 h=000')
+                rows.append(f't SWOBJ tag=shot label={label} slot={slot} stem={stem} yaw={yaw}.000 pos=(0,0,0) '
+                            'eye=(0,70,50) look=(0,6,0) vp=none')
+                if (label, slot) != ('damaged', 0):
+                    rows.append(f't CAMERA photo {photo} (640x360)')
+            surveys, shots = bs.parse(rows)
+            got = bs.missing(surveys, shots, [('a_0', 0.0), ('b_1', 30.0)])
+        self.assertEqual(got, ['damaged slot 0 (a_0@0): no photo logged',
+                               'built slot 1 (b_1@30): the shot line is b_1@-30'])
 
 
 if __name__ == '__main__':

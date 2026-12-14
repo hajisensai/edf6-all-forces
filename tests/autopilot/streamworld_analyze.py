@@ -293,7 +293,9 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             why.append(f'dig {seq}: no crater (surf {d.get("surf_before")} -> {d.get("surf_after")}, depth {depth})')
         vs = visits.get(seq, [])
         if not any(v.get('recycled') == 1 for v in vs):
-            why.append(f'dig {seq}: never passed again after its block was recycled ({len(vs)} passes)')
+            # its block kept all run (something stood in it): the run did not cover a crater laid again from the table
+            why.append(f'dig {seq}: never passed again after its block was recycled ({len(vs)} passes; not covered: '
+                       f'its block was {"live" if d.get("live") == 1 else "laid"} at the dig and never recycled after)')
         rays = [v['ray'] for v in vs if _finite(v.get('ray')) and v.get('pool') == 1]
         if len(rays) != len(vs):
             why.append(f'dig {seq}: a pass found no pool block under it')
@@ -403,7 +405,8 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
         if x.get('ok') != 1:
             why.append(f'the shell past the window: crater seq {x.get("seq")} at ({x.get("x")}, {x.get("z")}) block {x.get("key")} '
                        f'in the window {x.get("in_window")}, ground {x.get("before")} -> {x.get("after")} (depth {x.get("depth")}), '
-                       f'its build {x.get("q_before")} -> {x.get("q_after")}')
+                       f'its build {x.get("q_before")} -> {x.get("q_after")}, dug {x.get("late_ms")} ms late in a '
+                       f'{x.get("frame_ms")} ms frame')
     left = [x for x in late if x.get('left') == 1]
     late_ms = [x['ms'] for x in late if _finite(x.get('ms')) and x['ms'] >= 0]
     worst_late = max(late_ms, default=0.0)
@@ -479,7 +482,8 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
                      f'{result["seam"]:.4f} m off its gap over the height field')
     for x in result.get('far', []):
         lines.append(f'a shell past the window: taken at x={x.get("taken_at_x")}, crater seq {x.get("seq")} at ({x.get("x")}, '
-                     f'{x.get("z")}), ground {x.get("before")} -> {x.get("after")}, dug {x.get("late_ms")} ms after it landed')
+                     f'{x.get("z")}), ground {x.get("before")} -> {x.get("after")}, dug {x.get("late_ms")} ms after it landed, in a '
+                     f'{x.get("frame_ms")} ms frame (same frame {x.get("same_frame")})')
     if result.get('jumps'):
         lines.append(f'warps: {result["jumps"]}, at most {result["jump_drop"]:.4f} m under where the soldier was put')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')

@@ -2,7 +2,9 @@
 // the fragment read back the way 0x1169B0 / the Preload_Structure ctor read a stock map, and the verdicts.
 //   cmake --build build --target streamworld_objects_check && build\streamworld_objects_check.exe
 #include "streamworld_objects_logic.h"
+#include "../tests/autopilot/probe_args.h"
 #include <cstdio>
+#include <string>
 #include <cwchar>
 #include <vector>
 
@@ -67,6 +69,56 @@ int main() {
     Check(ParseRequest(" n=9 d=150 models=b thread=worker dur=20 dmg=5000 r=4 spacing=30 b=com_kk_largevision01 ",r,&why),"the full request");
     Check(r.n==9 && r.d==150.0f && !r.modelA && r.modelB && r.thread==Thread::kWorker && r.durability==20.0f && r.damage==5000.0f &&
           r.radius==4.0f && r.spacing==30.0f && std::strcmp(r.stemB,"com_kk_largevision01")==0,"every field read");
+    {   // the orientation row
+        Request q;
+        Check(ParseRequest("models=b row=a_0@0,b_1@30,c_2,a_0@-90 shot=1",q,&why) && q.rowCount==4 && q.n==4 && q.shot,"a row of four, shot");
+        Check(std::strcmp(q.rowStem[1],"b_1")==0 && q.rowYaw[1]==30.0f && q.rowYaw[2]==0.0f && q.rowYaw[3]==-90.0f,"the row's stems and yaws");
+        Check(!ParseRequest("row=a,,b",q,&why) && !ParseRequest("row=a,",q,&why) && !ParseRequest("row=A",q,&why),"an empty or bad row stem");
+        Check(!ParseRequest("row=a@",q,&why) && !ParseRequest("row=a@400",q,&why) && !ParseRequest("row=a@x",q,&why),"a bad row yaw");
+        Check(!ParseRequest("row=a,b,c,d,e,f,g",q,&why),"a row over six");
+        Check(!ParseRequest("models=a row=a",q,&why),"a row without model b");
+        Check(!ParseRequest("shot=1",q,&why) && !ParseRequest("row=a shot=2",q,&why),"shot needs a row, and is 0 or 1");
+        // The request chain offline: the runner's command line (tests/autopilot/streamworld_objects_run.py --row sample
+        // --shots, 2026-12-14: 206 bytes of arguments, cut at 159 by the autopilot's old buffers and refused) through the
+        // autopilot's hand-over (probe_args.h) into the plugin's parse.
+        static const char kRowLine[]="probe swobj n=4 d=200 models=ab thread=both b=edf6bldpk_sample_0000 "
+            "row=edf6bldpk_sample_0000@0,edf6bldpk_sample_0001@30,edf6bldpk_sample_0002@0,edf6bldpk_sample_0000@90 "
+            "spacing=70 shot=1 pack=EDF6BLDPK_SAMPLE cycles=0";
+        char args[autopilot::kProbeArgsMax];
+        Check(autopilot::ProbeArgs(kRowLine,"swobj",args,sizeof(args)) && std::strncmp(args,"n=4 ",4)==0 &&
+              std::strlen(args)==std::strlen(kRowLine)-12,"the row line's arguments handed over whole");
+        Request c;
+        Check(ParseRequest(args,c,&why) && c.rowCount==4 && c.shot && c.spacing==70.0f && std::strcmp(c.pack,"EDF6BLDPK_SAMPLE")==0 &&
+              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f,"the row line parsed by the plugin");
+        char small[160];
+        Check(!autopilot::ProbeArgs(kRowLine,"swobj",small,sizeof(small)) && small[0]==0,"too long for the buffer: not handed over cut");
+        Check(!autopilot::ProbeArgs("probe swobjx n=4",  "swobj",args,sizeof(args)) && !autopilot::ProbeArgs("probes swobj",
+              "swobj",args,sizeof(args)),"another probe's name is not this one");
+        Check(autopilot::ProbeArgs("probe  swobj",  "swobj",args,sizeof(args)) && args[0]==0,"no arguments: an empty request");
+        // The longest request a row can make (six stems of the longest, every yaw 4 characters, every other key) fits.
+        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 spacing=100 shot=1 "
+                            "b=" + std::string(39,'s') + " pack=" + std::string(39,'P') + " cycles=50 row=";
+        for(int i=0;i<kMostRow;++i)longest+=(i ? "," : "")+std::string(39,'s')+"@-360";
+        Check(longest.size()<autopilot::kProbeArgsMax && autopilot::ProbeArgs(longest.c_str(),"swobj",args,sizeof(args)),
+              "the longest row request fits the hand-over");
+        Check(RowOffset(0,4,70.0f)==-105.0f && RowOffset(3,4,70.0f)==105.0f && RowOffset(0,1,70.0f)==0.0f,"the row along +x, centred");
+        float m[16];
+        const float pos[3]={1.0f,2.0f,3.0f};
+        PlaceMatrix(90.0f,pos,m);
+        // row vectors: local +x -> world -z (north), local +z -> world +x
+        Check(std::fabs(m[0])<1e-6f && std::fabs(m[2]+1.0f)<1e-6f && std::fabs(m[8]-1.0f)<1e-6f && std::fabs(m[10])<1e-6f && m[5]==1.0f,
+              "yaw 90: +x turns to -z (counter-clockwise from above), +z to +x");
+        Check(m[12]==1.0f && m[13]==2.0f && m[14]==3.0f && m[15]==1.0f,"the translation row");
+        // 0x1169B0's composition with x = z = 0 (its rows written out): the same matrix
+        const float a=0.7f,cb=std::cos(a),sb=std::sin(a);
+        PlaceMatrix(a*180.0f/3.14159265358979f,pos,m);
+        Check(std::fabs(m[0]-cb)<1e-5f && std::fabs(m[2]+sb)<1e-5f && std::fabs(m[8]-sb)<1e-5f && std::fabs(m[10]-cb)<1e-5f,"the stock record's yaw");
+        float eye[3],look[3];
+        ShotView(pos,eye,look);
+        Check(eye[0]==1.0f && eye[2]>pos[2] && eye[1]>look[1] && look[0]==1.0f && look[2]==3.0f,"the shot looks north and down, x level");
+        Check(SurveyChar(false,3.0f)=='.' && SurveyChar(true,-2.0f)=='0' && SurveyChar(true,9.4f)=='9' && SurveyChar(true,21.0f)=='L' &&
+              SurveyChar(true,61.0f)=='z' && SurveyChar(true,300.0f)=='z',"the survey's height characters");
+    }
     Request keep;
     keep.n=7;
     Check(!ParseRequest("n=0",keep,&why) && keep.n==7,"n=0 refused, the request untouched");
@@ -117,7 +169,16 @@ int main() {
     Check(at+out.def+kDefSgo+static_cast<std::uintptr_t>(static_cast<std::intptr_t>(I32(def,kDefSgo)))==in.sgo,"the SGO, relative to its field");
     Check(def[8]==8 && def[0x10]==0x10 && def[0x1C]==0x1C,"the rest of the def copied");
     Check(F32(rec,kRecPos)==10.0f && F32(rec,kRecPos+4)==-2.0f && F32(rec,kRecPos+8)==300.0f,"the position");
-    Check(F32(rec,kRecRot+4)==0.0f && I32(rec,kRecChildCount)==0 && I32(rec,kRecChildren)==0,"no rotation, no child list");
+    Check(F32(rec,kRecRot)==0.0f && F32(rec,kRecRot+4)==0.0f && F32(rec,kRecRot+8)==0.0f && I32(rec,kRecChildCount)==0 &&
+          I32(rec,kRecChildren)==0,"no rotation, no child list");
+    {
+        FragmentIn turned=in;
+        turned.yaw=30.0f;
+        std::vector<unsigned char> b2(kFragmentMost);
+        FragmentOut o2;
+        Check(BuildFragment(b2.data(),b2.size(),at,turned,o2) && F32(b2.data()+o2.record,kRecRot+4)==30.0f &&
+              F32(b2.data()+o2.record,kRecRot)==0.0f && F32(b2.data()+o2.record,kRecRot+8)==0.0f,"the yaw at record +0x14");
+    }
     Check(rec[kRecGuid]==0x5A && rec[kRecordSize-1]==0x5A,"the GUID kept");
     const unsigned char* const mapo=b+out.mapo;
     const unsigned char* const entry=mapo+I32(mapo,kMapoEntries)+static_cast<std::size_t>(in.local)*kEntrySize;

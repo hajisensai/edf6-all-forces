@@ -32,6 +32,7 @@
 //    first mission runs (its loading over), as "NEXT k entered" for the later ones.
 //    All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "key_hold.h"
+#include "probe_args.h"
 
 #include <Windows.h>
 #include <psapi.h>
@@ -106,7 +107,7 @@ KeyboardStateFn realKeyboardState=nullptr;
 KeyStateFn realKeyState=nullptr;
 
 void Log(const char* format,...) noexcept {
-    char line[512];
+    char line[autopilot::kProbeArgsMax+256];   // a whole probe command line echoed ("CMD %s", "PROBE ... (%s)")
     const int head=std::snprintf(line,sizeof(line),"[%8.1f s] ",(GetTickCount64()-started)/1000.0);
     va_list args;va_start(args,format);
     std::vsnprintf(line+head,sizeof(line)-head-2,format,args);
@@ -183,11 +184,22 @@ DWORD WINAPI PadSource(DWORD user,void* state){return FakeXInputGetState(user,st
 struct PluginInput { const wchar_t* module; const char* setter; const char* setterV2; bool handed,patched; };
 PluginInput pluginInputs[]={{L"EDF6VehicleCrew.dll","EDF6VehicleCrew_SetInputSourceV1","EDF6VehicleCrew_SetInputSourceV2",false,false},
                             {L"EDF6AutoTurret.dll","EDF6AutoTurret_SetInputSourceV1",nullptr,false,false}};
+// The arguments of "probe <name> <args>" into `out` whole (probe_args.h), logged "PROBE <name> queued"; a line whose
+// arguments do not fit is logged refused and not forwarded (a cut one reached the plugin as a different request).
+bool QueueProbeArgs(const char* text,const char* name,char* out,std::size_t size) noexcept {
+    if(autopilot::ProbeArgs(text,name,out,size)) {
+        Log("PROBE %s queued for EDF6VehicleCrew (%s)",name,out);
+        return true;
+    }
+    Log("PROBE %s refused: the arguments do not fit (%zu bytes, at most %zu): not forwarded",name,std::strlen(text),size-1);
+    return false;
+}
+
 // "probe swshift <args>" (docs/streamworld-re.md §9.1): handed to EDF6VehicleCrew's EDF6VehicleCrew_StreamWorldShiftV1,
 // which queues it for its own game-thread tick. The command file may be read before that plugin is loaded: the arguments
 // wait here and Loop hands them over once its export is there (Loop's thread only).
 using StreamWorldShiftFn=bool(__cdecl*)(const char*);
-char swshiftArgs[160]{};
+char swshiftArgs[autopilot::kProbeArgsMax]{};
 bool swshiftWaiting=false,swshiftNoExportLogged=false;
 void StreamWorldShiftForward() noexcept {
     if(!swshiftWaiting)return;
@@ -205,7 +217,7 @@ void StreamWorldShiftForward() noexcept {
 }
 // "probe streamworld <args>" (src/streamworld.cpp: status | dig X Z [R] [D] | racetrack key=value...): handed to
 // EDF6VehicleCrew_StreamWorldV1 the same way.
-char streamworldArgs[160]{};
+char streamworldArgs[autopilot::kProbeArgsMax]{};
 bool streamworldWaiting=false,streamworldNoExportLogged=false;
 void StreamWorldForward() noexcept {
     if(!streamworldWaiting)return;
@@ -222,7 +234,7 @@ void StreamWorldForward() noexcept {
     streamworldWaiting=false;
 }
 // "probe swobj <args>" (docs/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
-char swobjArgs[160]{};
+char swobjArgs[autopilot::kProbeArgsMax]{};
 bool swobjWaiting=false,swobjNoExportLogged=false;
 void StreamWorldObjectsForward() noexcept {
     if(!swobjWaiting)return;
@@ -1185,28 +1197,22 @@ void RunCommand(const char* text) noexcept {
                 ticks ? ticks : 6000u);
         }
         else if(named && !std::strcmp(what,"swshift")) {   // "probe swshift mode=ABC d=2000 n=6 [wait=10]"
-            const char* args=std::strstr(text,"swshift")+7;
-            while(*args==' ')++args;
-            strncpy_s(swshiftArgs,args,_TRUNCATE);
-            swshiftWaiting=true;
-            Log("PROBE swshift queued for EDF6VehicleCrew (%s)",swshiftArgs);
-            StreamWorldShiftForward();
+            if(QueueProbeArgs(text,"swshift",swshiftArgs,sizeof(swshiftArgs))) {
+                swshiftWaiting=true;
+                StreamWorldShiftForward();
+            }
         }
         else if(named && !std::strcmp(what,"streamworld")) {   // "probe streamworld status | dig X Z [R] [D] | racetrack ..."
-            const char* args=std::strstr(text,"streamworld")+11;
-            while(*args==' ')++args;
-            strncpy_s(streamworldArgs,args,_TRUNCATE);
-            streamworldWaiting=true;
-            Log("PROBE streamworld queued for EDF6VehicleCrew (%s)",streamworldArgs);
-            StreamWorldForward();
+            if(QueueProbeArgs(text,"streamworld",streamworldArgs,sizeof(streamworldArgs))) {
+                streamworldWaiting=true;
+                StreamWorldForward();
+            }
         }
         else if(named && !std::strcmp(what,"swobj")) {   // "probe swobj [n=4] [d=200] [models=ab] [thread=both] ..."
-            const char* args=std::strstr(text,"swobj")+5;
-            while(*args==' ')++args;
-            strncpy_s(swobjArgs,args,_TRUNCATE);
-            swobjWaiting=true;
-            Log("PROBE swobj queued for EDF6VehicleCrew (%s)",swobjArgs);
-            StreamWorldObjectsForward();
+            if(QueueProbeArgs(text,"swobj",swobjArgs,sizeof(swobjArgs))) {
+                swobjWaiting=true;
+                StreamWorldObjectsForward();
+            }
         }
         else if(named && !std::strcmp(what,"swprops")) {   // "probe swprops [destroy=6] [break=4] [settle=60]"
             const char* args=std::strstr(text,"swprops")+7;

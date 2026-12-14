@@ -9834,6 +9834,7 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/streamworld_analyze_test.py"
    ]
@@ -9902,6 +9903,7 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_objects_analyze.py",
     "tests/streamworld_objects_analyze_test.py"
    ]
@@ -9946,6 +9948,7 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_analyze.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/streamworld_props_analyze_test.py"
@@ -9968,6 +9971,7 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_shift_analyze.py",
     "tests/streamworld_shift_analyze_test.py"
    ]

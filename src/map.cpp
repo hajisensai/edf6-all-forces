@@ -410,11 +410,11 @@ struct Cell { std::int32_t x,z; float h; bool used; };
 // (tests/plugin_image_size_guard.py).
 LazyRows<Cell,kCells> cells;
 int cellsUsed=0;
-// The cached ground at (x, z): true with `h`; false not known yet (a ray is cast when `rays` allows, counting down).
+// The cached ground at (x, z): true with `h`; false not known yet (a ray is cast when `rays` allows, counting down). The
+// cells are made (the caller's cells.Allocate) before.
 bool CellGround(float x,float z,float y,int* rays,float* h) noexcept {
     const auto cx=static_cast<std::int32_t>(std::floor(x/kCellM)),cz=static_cast<std::int32_t>(std::floor(z/kCellM));
     std::uint32_t k=(static_cast<std::uint32_t>(cx)*73856093u)^(static_cast<std::uint32_t>(cz)*19349663u);
-    if(!cells.Allocate("map ground cells"))return false;   // refused (logged once): the dots stay "on the ground"
     for(int probe=0;probe<16;++probe,++k) {
         Cell& c=cells[k%kCells];
         if(c.used && c.x==cx && c.z==cz){*h=c.h;return true;}
@@ -469,7 +469,10 @@ void Enemies(Game& g) noexcept {
         ++g.larges;
     }
     int rays=kCellRays;
-    for(int i=0;i<keepSmall;++i) {
+    // The small ones' dots need the cells: the heap refusing them (LazyRows logs it once) keeps the dots off, as any
+    // first-use table's feature (lazy_rows.h).
+    const int dotsShown=cells.Allocate("MAP small enemies' ground cells") ? keepSmall : 0;
+    for(int i=0;i<dotsShown;++i) {
         const unsigned char* o=split[i].o;
         const float* p=PosOf(o);
         if(!std::isfinite(p[0]+p[1]+p[2]))continue;

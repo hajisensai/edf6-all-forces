@@ -96,7 +96,7 @@ def run(**bad):
         dug = not bad.get('far_kept')
         rows.append(f'[12:00:00.000] SWFAR done ok={1 if dug else 0} seq={4 if dug else 0} x=4998.20 z=0.00 key=(4,0) in_window=0 '
                     f'taken_at_x=2140.1 depth=6.000 before=10.0000 after={4.0 if dug else 10.0:.4f} q_before=8000 '
-                    f'q_after={7900 if dug else 8000} late_ms=1016')
+                    f'q_after={7900 if dug else 8000} late_ms=12 frame_ms=17 same_frame=1')
     if bad.get('far_fail'):
         rows.append('[12:00:00.000] SWFAR fail: the shot lands on the window\'s ground (at x=100.0 z=0.0)')
     if not bad.get('no_ref'):
