@@ -117,6 +117,8 @@ struct Block {
     bool published=false,again=false; // again: published again while tearing
     bool prefetched=false;            // the record began before the publish
     bool readySaid=false;             // `SWPROP ready` logged since the publish
+    bool out=false;                   // unpublished, out of the prefetch's keep since outAt
+    ULONGLONG outAt=0;
     double pubMs=0.0;                 // NowMs of the publish (the pop-in clock)
     std::vector<Item> items;          // the singles (bucket order), then the far models (FarsOf order); never resized
     std::vector<Unit> units;          // the far groups (FarsOf order), then a unit per prop with none
@@ -192,7 +194,11 @@ HANDLE worker=nullptr;
 bool workerSlowSaid=false;
 bool refused=false;
 ULONGLONG summaryAt=0;
-struct Motion { bool have=false; double x=0,z=0,vx=0,vz=0; ULONGLONG ms=0; } motion;
+sp::Motion motion;                                 // the player's (TrackMotion: eased, jumps cut out)
+ULONGLONG jumpAt=0;                                // GameMs of the player's last jump (or the first sample); 0: none yet
+double jumpD=0.0;
+constexpr ULONGLONG kDropMs=2000;                  // an unpublished block out of `keep` this long let go (not at once:
+                                                   // a turn's lead swing would drop and lease it again)
 struct Lead { bool have=false; double x=0,z=0,ax=0,az=0; } lead;   // world; the lead segment's end
 // The summary's counts since the last one; the obstacles' in / out since the map (in - out = the ones held).
 int sumReady=0,sumTorn=0,sumEvents=0,sumAttached=0,sumFarIn=0,sumNearMissFrames=0,sumNearMissMost=0;
@@ -979,13 +985,13 @@ void Prefetch(const ms::Map& map) noexcept {
     const float* const p=reinterpret_cast<const float*>(human+kPosition);
     const double wx=static_cast<double>(p[0])+origin[0],wz=static_cast<double>(p[2])+origin[2];
     const ULONGLONG now=GameMs();
-    if(motion.have && now>motion.ms) {
-        const double dt=static_cast<double>(now-motion.ms)/1000.0;
-        if(dt>0.05) {
-            motion.vx=(wx-motion.x)/dt;motion.vz=(wz-motion.z)/dt;
-            motion.x=wx;motion.z=wz;motion.ms=now;
-        }
-    } else if(!motion.have){motion.have=true;motion.x=wx;motion.z=wz;motion.ms=now;}
+    double jumped=0.0;
+    const sp::Moved moved=sp::TrackMotion(motion,wx,wz,now,sp::MotionParams{},&jumped);
+    if(moved==sp::Moved::kJump || moved==sp::Moved::kStart) {
+        jumpAt=now;
+        jumpD=jumped;
+        Log("SWPROP jump d=%.0f to=(%.0f,%.0f) why=%s",jumped,wx,wz,moved==sp::Moved::kStart ? "start" : "moved");
+    }
     sp::NearParams np;
     np.radius=static_cast<double>(Cfg().streamWorldPropsNear);
     lead.have=true;
@@ -1003,7 +1009,9 @@ void Prefetch(const ms::Map& map) noexcept {
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         if(b.published || b.stage==Stage::kTearing)continue;
-        if(std::find(keep.begin(),keep.end(),kv.first)==keep.end())BeginTeardown(b,map);
+        if(std::find(keep.begin(),keep.end(),kv.first)!=keep.end()){b.out=false;continue;}
+        if(!b.out){b.out=true;b.outAt=now;}
+        if(moved==sp::Moved::kJump || now-b.outAt>=kDropMs)BeginTeardown(b,map);   // a jump left it behind for good
     }
 }
 
@@ -1136,6 +1144,7 @@ namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
 constexpr double kSlowFrameMs=50.0,kStallMs=200.0,kOwnTickUs=4000.0;
 constexpr int kStallsMost=400;
+constexpr ULONGLONG kJumpWindowMs=10000;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
 constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
 const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
@@ -1153,6 +1162,13 @@ struct ProbeRun {
     int slow=0,slowTick=0,slowWorker=0,workerFrames=0,stalls=0;
     double worstTick=0.0,worstUs[kPhases]{};
     int nearFrames=0,nearMissFrames=0,nearMissMost=0;
+    // the window after a jump (kJumpWindowMs): its frames with near singles missing counted apart (no prefetch can see
+    // a warp coming), and how long after the jump the last of them was
+    bool jumpOpen=false;
+    ULONGLONG jumpSeen=0,jumpFrom=0,lastMissAt=0;
+    double jumpD=0.0;
+    int jumpMiss=0,jumpFrames=0;
+    bool missNow=false;
     double speedMost=0.0;
     std::vector<std::uint64_t> watched;   // the ids the probe destroyed or broke (SWPTEST watch every report)
 } probe;
@@ -1340,12 +1356,21 @@ void ProbeReport() noexcept {
             read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,hit && aiobstacle::Held(hit->obstacle) ? 1 : 0,s.destroyed ? 1 : 0,
             static_cast<unsigned long long>(s.broken),Records() ? 1 : 0,hit && hit->fell ? 1 : 0);
     }
-    Log("SWPTEST near r=%d speed_max=%.1f frames=%d missing_frames=%d missing_max=%d",Cfg().streamWorldPropsNear,probe.speedMost,
-        probe.nearFrames,probe.nearMissFrames,probe.nearMissMost);
-    probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
+    Log("SWPTEST near r=%d speed_max=%.1f frames=%d missing_frames=%d missing_max=%d jump_frames=%d",Cfg().streamWorldPropsNear,
+        probe.speedMost,probe.nearFrames,probe.nearMissFrames,probe.nearMissMost,probe.jumpFrames);
+    probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=probe.jumpFrames=0;
     probe.speedMost=0.0;
 }
 
+// `SWPTEST jump`: missing_ms is from the jump to its window's last frame with near singles missing (to now when they
+// still are); cut=1 when the next jump closed it while they still were.
+void JumpClose(bool cut) noexcept {
+    const ULONGLONG now=GameMs();
+    const ULONGLONG lastAt=probe.missNow ? now : probe.lastMissAt;
+    Log("SWPTEST jump d=%.0f missing_frames=%d missing_ms=%llu cut=%d",probe.jumpD,probe.jumpMiss,
+        static_cast<unsigned long long>(lastAt ? lastAt-probe.jumpFrom : 0),cut && probe.missNow ? 1 : 0);
+    probe.jumpOpen=false;
+}
 void ProbeTick() noexcept {
     if(probeAsked.exchange(false,std::memory_order_acq_rel)) {
         AcquireSRWLockShared(&probeLock);
@@ -1358,6 +1383,7 @@ void ProbeTick() noexcept {
         probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
         probe.speedMost=0.0;
         probe.watched.clear();
+        probe.jumpOpen=false;probe.jumpSeen=jumpAt;probe.jumpFrames=0;
         QueryPerformanceCounter(&probe.last);
         Log("SWPTEST start destroy=%d break=%d settle=%d",probe.req.destroy,probe.req.breaks,probe.req.settle);
         return;
@@ -1388,11 +1414,21 @@ void ProbeTick() noexcept {
         for(int i=1;i<kPhases;++i)if(tickClock.us[i]>tickClock.us[top])top=i;
         Log("SWPTEST stall ms=%.0f tick_us=%.0f worker=%d top=%s:%.0f",frameMs,tickUs,tickClock.worker ? 1 : 0,kPhaseName[top],tickClock.us[top]);
     }
+    if(jumpAt!=probe.jumpSeen) {
+        if(probe.jumpOpen)JumpClose(true);
+        probe.jumpOpen=true;probe.jumpSeen=probe.jumpFrom=jumpAt;probe.jumpD=jumpD;
+        probe.jumpMiss=0;probe.lastMissAt=0;probe.missNow=false;
+    }
     if(lead.have) {
         ++probe.nearFrames;
         probe.speedMost=(std::max)(probe.speedMost,std::sqrt(motion.vx*motion.vx+motion.vz*motion.vz));
-        if(nearMissing){++probe.nearMissFrames;probe.nearMissMost=(std::max)(probe.nearMissMost,nearMissing);}
+        if(probe.jumpOpen) {
+            ++probe.jumpFrames;
+            probe.missNow=nearMissing>0;
+            if(nearMissing){++probe.jumpMiss;probe.lastMissAt=GameMs();}
+        } else if(nearMissing){++probe.nearMissFrames;probe.nearMissMost=(std::max)(probe.nearMissMost,nearMissing);}
     }
+    if(probe.jumpOpen && GameMs()-probe.jumpFrom>=kJumpWindowMs)JumpClose(false);
     if(!probe.acted && GameMs()-probe.began>=static_cast<ULONGLONG>(probe.req.settle)*1000 && GameMs()>=probe.tryAt) {
         probe.tryAt=GameMs()+1000;
         probe.acted=ProbeAct();
@@ -1499,8 +1535,9 @@ void ResetStreamWorldProps() noexcept {
     // The states are the room's: a new run clears them through the channel (StreamWorldPropsStatesClear), not the reset.
     originKnown=false;
     refused=false;
-    motion=Motion{};
+    motion=sp::Motion{};
     lead=Lead{};
+    jumpAt=0;jumpD=0.0;
     nearMissing=0;
     summaryAt=0;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();

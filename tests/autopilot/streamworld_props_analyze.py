@@ -7,7 +7,10 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                MOST_READY_MS of its publish, nothing failed;
   - near       each SWPTEST near window after the first with missing_frames=0: no frame with a buildable single within
                the near radius of the player not standing (the lead segment's prefetch, scaled with the speed, had it
-               in before the player got there); the fastest speed is printed;
+               in before the player got there; frames in the 10 s after a jump are not in it); the fastest speed is
+               printed;
+  - jump       each SWPTEST jump (the player warped: SWPROP jump; no prefetch sees one coming): its near singles all
+               standing within MOST_JUMP_SETTLE_MS of it (missing_ms); one cut by the next jump sooner is a note;
   - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
                member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
   - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS, or, when over, not the props':
@@ -41,6 +44,7 @@ import streamworld_analyze as base
 MOST_READY_MS = 1500.0
 MOST_FRAME_P99_MS = 50
 MOST_TICK_P99_US = 2000.0
+MOST_JUMP_SETTLE_MS = 2500
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
 LEAST_LAPS = 6
@@ -112,6 +116,18 @@ def analyze(rows: list[str]) -> dict:
     if tables and tables[-1].get('fars') and not far_in:
         why.append(f'{tables[-1].get("fars")} far groups in the table, no far model attached (SWPROP far in)')
     notes.append(f'{len(far_in)} far models attached')
+
+    # --- jumps ---
+    jumps = _rows(rows, 'SWPTEST jump')
+    cut = 0
+    for j in jumps:
+        if j.get('missing_ms', 0) > MOST_JUMP_SETTLE_MS:
+            why.append(f'after a {j.get("d")} m jump near singles missing for {j.get("missing_ms")} ms > {MOST_JUMP_SETTLE_MS}')
+        elif j.get('cut', 0):
+            cut += 1
+    if jumps:
+        notes.append(f'{len(jumps)} jumps, near singles all in at most {max(j.get("missing_ms", 0) for j in jumps)} ms after one'
+                     + (f' ({cut} cut short by the next jump)' if cut else ''))
 
     # --- frames ---
     frames = _rows(rows, 'SWPTEST frames')

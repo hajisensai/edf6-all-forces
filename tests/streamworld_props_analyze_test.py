@@ -48,6 +48,7 @@ def good() -> list[str]:
         '[00:01:22] SWPTEST frames n=600 p50=16.6 p99=30.0 max=70.0 tick_p99_us=900 tick_max_us=2500 slow=4 slow_tick=0 slow_worker=1 worker_frames=200',
         '[00:01:22] SWPTEST stall ms=260 tick_us=800 worker=0 top=attach:500',
         '[00:01:22] SWPTEST obstacles held=26 in_world=26',
+        '[00:01:22] SWPTEST jump d=2509 missing_frames=40 missing_ms=900 cut=0',
         '[00:01:22] SWPTEST near r=500 speed_max=120.0 frames=600 missing_frames=0 missing_max=0',
         '[00:01:25] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=22 fars=2 going=0 obstacles_live=19 obstacles_in=21 obstacles_out=2',
         '[00:01:26] SWPROP far in group=6 block=(1,0) ok=1',
@@ -136,6 +137,8 @@ def _replay_early(rows):
 
 
 broken('a destroyed prop back only before its block recycled', _replay_early)
+broken('a jump\'s pop-in too long', replace('missing_ms=900', 'missing_ms=3000'))
+broken('a jump\'s pop-in cut but already too long', replace('missing_ms=900 cut=0', 'missing_ms=2600 cut=1'))
 broken('a broken part back', replace('omit=0x20', 'omit=0x0'))
 broken('memory growing a lap', lambda rows: [_grow(x) for x in rows])
 broken('too few laps', lambda rows: [x for x in rows if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])

@@ -289,6 +289,28 @@ void FarChecks() {
     refused([](auto&,auto&,auto& f){f[0].yaw=4.0f;},"refused: a far group's yaw past pi");
 }
 
+void MotionChecks() {
+    sp::MotionParams mp;
+    sp::Motion m;
+    Check(sp::TrackMotion(m,0,0,1000,mp)==sp::Moved::kStart && m.vx==0.0,"motion: the first sample only places it");
+    Check(sp::TrackMotion(m,1,0,1020,mp)==sp::Moved::kWait && m.x==0.0,"motion: a step under 50 ms waits");
+    for(int i=1;i<=100;++i)sp::TrackMotion(m,200.0*0.1*i,0,1000+100*static_cast<std::uint64_t>(i),mp);
+    Check(std::fabs(m.vx-200.0)<1.0 && m.vz==0.0,"motion: 200 m/s held 10 s eases to 200");
+    sp::TrackMotion(m,m.x+200.0*0.8,0,m.ms+800,mp);
+    Check(std::fabs(m.vx-200.0)<1.0,"motion: a 0.8 s frame at the same speed keeps it");
+    const double vBefore=m.vx;
+    sp::TrackMotion(m,m.x+20.0,0,m.ms+800,mp);   // a slow step's noise: 25 m/s for one sample
+    Check(m.vx>vBefore*0.5 && m.vx<vBefore,"motion: one slow step eased in, not taken whole");
+    double jumped=0.0;
+    Check(sp::TrackMotion(m,m.x+2509.0,0,m.ms+50,mp,&jumped)==sp::Moved::kJump && jumped==2509.0 && m.vx==0.0,
+          "motion: 2509 m in 50 ms is a jump, no speed made of it");
+    Check(sp::TrackMotion(m,m.x+10.0,0,m.ms+100,mp)==sp::Moved::kStep && m.vx>0.0 && m.vx<100.0,"motion: on from the jump's spot");
+    sp::Motion n;
+    sp::TrackMotion(n,0,0,0,mp);
+    Check(sp::TrackMotion(n,500.0,0,1000,mp)==sp::Moved::kStep,"motion: 500 m in 1 s is a move (under 300 + 400)");
+    Check(sp::TrackMotion(n,500.0+800.0,0,2000,mp)==sp::Moved::kJump,"motion: 800 m in 1 s is a jump");
+}
+
 void TierChecks() {
     sp::NearParams np;
     double ax=0,az=0;
@@ -540,6 +562,7 @@ int main(int argc,char** argv) {
     BuildForChecks();
     PrefetchChecks();
     FarChecks();
+    MotionChecks();
     TierChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;

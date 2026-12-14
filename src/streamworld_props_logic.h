@@ -677,6 +677,34 @@ inline Build BuildFor(const TemplateView& t,const State& s) noexcept {
     return b;
 }
 
+// ---------------------------------------------------------------------------------------------------- motion
+// The mover's velocity for the look-ahead: each step (at least `minDt` s apart) its raw Δpos/dt eased in with time
+// constant `tauS` (a slow frame's one long step does not swing the lead by its noise). A step farther than `jumpM` m
+// plus what `mostSpeed` covers in it is a jump (a warp, a respawn, a script's teleport: run 2, 2026-12-14, the
+// terrain racetrack's front warp checks put the soldier 2.5–4.3 km off at once, 70072 m/s by Δpos/dt): its position
+// taken, the velocity zeroed, no speed made of it.
+struct MotionParams { double jumpM=300.0,mostSpeed=400.0,tauS=1.0,minDt=0.05; };
+struct Motion { bool have=false; double x=0.0,z=0.0,vx=0.0,vz=0.0; std::uint64_t ms=0; };
+enum class Moved { kWait, kStart, kStep, kJump };
+inline Moved TrackMotion(Motion& m,double x,double z,std::uint64_t ms,const MotionParams& p,double* jumped=nullptr) noexcept {
+    if(!std::isfinite(x) || !std::isfinite(z))return Moved::kWait;
+    if(!m.have){m.have=true;m.x=x;m.z=z;m.vx=m.vz=0.0;m.ms=ms;return Moved::kStart;}
+    if(ms<=m.ms)return Moved::kWait;
+    const double dt=static_cast<double>(ms-m.ms)*0.001;
+    if(dt<p.minDt)return Moved::kWait;
+    const double dx=x-m.x,dz=z-m.z,d=std::sqrt(dx*dx+dz*dz);
+    m.x=x;m.z=z;m.ms=ms;
+    if(d>p.jumpM+p.mostSpeed*dt) {
+        if(jumped)*jumped=d;
+        m.vx=m.vz=0.0;
+        return Moved::kJump;
+    }
+    const double a=1.0-std::exp(-dt/p.tauS);
+    m.vx+=a*(dx/dt-m.vx);
+    m.vz+=a*(dz/dt-m.vz);
+    return Moved::kStep;
+}
+
 // ---------------------------------------------------------------------------------------------------- ahead
 // The blocks whose props are made ready ahead of their terrain: within `reach` m of the mover now or where it will be
 // `leadS` s from now (its speed capped at `mostSpeed`), nearest to that point first. The terrain ring is the player's
