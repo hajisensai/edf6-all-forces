@@ -21,6 +21,7 @@ Everything is built in memory from the stock files (`build`); nothing here write
 """
 from __future__ import annotations
 
+import math
 import os
 import struct
 from dataclasses import dataclass
@@ -246,6 +247,29 @@ def unresolved_fmeps(mac: bytes) -> list[str]:
     return out
 
 
+def collision_key(body_name: str) -> str:
+    """The key the map's collision load files a MAD body under (0x190770 -> 0x18C5E0, per cinfo of every system): the
+    name up to its first '.' (the whole name when it has none) and '.hkt'; a model's bodies share it (its group: one
+    body when the group has one cinfo, one compound body of them all otherwise, 0x13F400)."""
+    return body_name.partition('.')[0] + '.hkt'
+
+
+def fmex_key(def_name: str) -> str:
+    """The key a `.fmep` record's Preload_Fmex asks for its collision (0x1527D0: the def's name, cut at its last '.' by
+    0x444D0, and '.hkt' at 0x152A14; looked up by 0x18DD30 at 0x152E91, a CRC of the UTF-16 text: case counts). No
+    group under it: no body, which the game takes (0x152E9E)."""
+    stem, dot, _ = def_name.rpartition('.')
+    return (stem if dot else def_name) + '.hkt'
+
+
+def collision_groups(mad: bytes) -> dict[str, list[hkfile.Body]]:
+    """The MAD's bodies by `collision_key`, in file order."""
+    out: dict[str, list[hkfile.Body]] = {}
+    for b in hkfile.Physics(hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))).bodies():
+        out.setdefault(collision_key(b.name), []).append(b)
+    return out
+
+
 def sink_stock(mac: bytes, n: int) -> bytes:
     """`mac` with its first `n` records (the stock ones) moved down: the ground, its edge pieces and the far pieces by
     SINK_FAR (make_bigmap's way with the far mountain ring; they have no body or none now), every other by SINK_NEAR."""
@@ -418,6 +442,28 @@ def problems(files: dict[str, bytes]) -> list[str]:
         if lo[1] > HEIGHT_MIN + 1e-3 or hi[1] < HEIGHT_MAX - 1e-3:
             out.append(f'{b.name}: bounds y [{lo[1]}, {hi[1]}]')
     out += [f'{sl.body}: not in the MAD' for sl in s.slots if sl.body not in seen]
+    # each pool def as the game resolves it: its Preload_Fmex's key finds exactly one body, a compound of one 257 x 257
+    # height field on 4 m (intToFloat 4 / 1 / 4) with no offset of its own, the body at the record's place (the parking)
+    groups = collision_groups(mad)
+    for sl in s.slots:
+        key = fmex_key(sl.model + '.fmep')
+        got_bodies = groups.get(key, [])
+        if len(got_bodies) != 1:
+            out.append(f'{sl.model}.fmep: its collision key {key} finds {len(got_bodies)} bodies '
+                       f'({", ".join(b.name for b in got_bodies) or "none"}), not one')
+            continue
+        b = got_bodies[0]
+        field = map_underlay.field_of(b.shape)
+        if field is None:
+            out.append(f'{sl.model}.fmep: its body {b.name} is not a compound of one height field')
+            continue
+        sh, x0, z0 = field
+        i2f = sh.value['intToFloatScale'].vec(3)
+        if tuple(i2f) != (CELL, 1.0, CELL):
+            out.append(f'{sl.model}.fmep: its height field intToFloat {tuple(i2f)}, not ({CELL}, 1.0, {CELL})')
+        at = tuple(p + q for p, q in zip(placed.get(sl.model + '.fmep', (math.nan,) * 3), b.position))
+        if (x0, z0) != (0.0, 0.0) or any(not abs(a - w) <= 1e-3 for a, w in zip(at, (sl.x, sl.y, sl.z))):
+            out.append(f'{sl.model}.fmep: its body {b.name} sits at {at} (instance {x0}, {z0}), parked at {(sl.x, sl.y, sl.z)}')
     # FMBs: all equal, one lattice, the donor's layout read back
     first = files[file_name(0)]
     for k in range(POOL):

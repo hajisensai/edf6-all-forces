@@ -37,7 +37,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   - `0xDB1124` 查新旧范围内重叠的物体，`0xE60E50` / `0xE70B80` 把其中的动态体唤醒。
 
   所以不需要额外调 rebuild。旧接触缓存可能残留，搬完顺手调一次 terraindig 用过的 `0xE4F1D0`（RebuildBody）（M）。
-- **body 从哪拿**：Preload_Fmex `+0x1240` havok_Body → `+0xA8` cinfo 链表，节点 `+0x10` 是条目，条目 `+0x80` 是 body 句柄（H，docs/bigworld-re.md）。
+- **body 从哪拿**：Preload_Fmex `+0x1240` havok_Body。第一个 info 内嵌在 `+0x18`，body 在 `+0x98`；额外的 info 在 `+0xA8` 链表，节点 `+0x10` 是条目，条目 `+0x80` 是 body 句柄（H，11.4 更正）。
 - **世界**：地图 body 只进 `[0x20B2958]+0x10` 这一个世界（`0x17D2A0`，H），射线也查它。`g+0x130` 是第二个世界，用途不明（L）。
 - **托底高度场**：它是游戏合成的 compound 里的一个 instance（`0xDC3CF0` 建的普通 hknpCompoundShape）。整块搬家时**移动 compound body 即可**（H）。没找到 setInstanceTransform（L）；改 instance 变换还要重建 compound 的树，不走这条路。
 - **其他缓存的位置**：
@@ -427,7 +427,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 
 实现时补的结论（地址都是 EDF.dll RVA，汇编核过的标「核」）：
 
-- **Preload_Fmex 的 body**：`Fmex+0x1240` 是内嵌的 havok_Body 对象，`+0xA8` 是 MSVC `std::list` 的哨兵指针，`+0xB0` 是个数；节点 `+0` next、`+8` prev、`+0x10` 起是条目，条目 `+0x80` 是 `Body*`（shared_ptr 的对象指针）。游戏 Body `+0xF0` 是 Havok id，`+0x100` 的 `+0x58` 是它所在 world 的 holder（`0x11B1A00` 自己就这么读）。
+- **Preload_Fmex 的 body**：`Fmex+0x1240` 是内嵌的 havok_Body 对象。第一个 info 内嵌在 `+0x18`，它的 body 在 `+0x98`（11.4 更正）；额外的 info 放在 `+0xA8`，那是 MSVC `std::list` 的哨兵指针，`+0xB0` 是个数；节点 `+0` next、`+8` prev、`+0x10` 起是条目，条目 `+0x80` 是 `Body*`（shared_ptr 的对象指针）。游戏 Body `+0xF0` 是 Havok id，`+0x100` 的 `+0x58` 是它所在 world 的 holder（`0x11B1A00` 自己就这么读）。
 - **`0x11B2870`（umbra 已注册）**＝ `*(L+0x30+0x10) != 0`（核）。未注册时只写 `L+0xB0`，注册时会读它；已注册才调 `0x11B30C0`。
 - **`body+0x60` 不是可靠的 float AABB**：它和 `+0x78` 的 shape 指针重叠，不能拿来判 body 的范围。
 - **只平移时 OBB 的增量**：`ObbOf` 的第 4 行是「中心经矩阵 + w × 平移」，平移 `d` 时 `obb[12+i] += k[i] * d[i]`（`k = *(EDF+0x1765B90)`）。
@@ -496,6 +496,29 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 - **修法**：`streamworld.add_records` 把 `edf6sw_blk_00..29.fmb` 追加到 `externals.sgo` 的 `resource`（`with_resources`，原有条目与顺序不变，SGO 版本 258，往返逐字节一致）。不删也不改任何记录，所以不涉及 MAPO 按下标命名的条目，也无需核对任务脚本是否按下标引用。
 - **离线守卫**：`streamworld.unresolved_fmeps(mac)` 列出 FMB 既不在 `externals.sgo` 也不在 MAC 成员里的 `.fmep` def；`problems()`（即 `make_streamworld.py --check`）对每条报错；`tests/test_streamworld.py::Stock::test_every_fmep_finds_its_fmb` 断言生成的 MAC 为空、换回原版 `externals.sgo` 时正好报出块池的 30 个 def。
 - `tests/autopilot/streamworld_run.py` 同时改为只保存本次启动追加的日志行，崩溃时汇总写出 CRASH 行和崩溃前最后一条 STREAMWORLD / SWRUN 行。
+
+### 11.4 第二次实机：认块拒绝「not exactly one body」（2026-12-14，已修，待实机）
+
+- **现象**：载图不崩了，`STREAMWORLD refused: pool block 0 (edf6sw_blk_00 at -2560 -2400 -2560): not exactly one body`；`SWRUN refused: the streamed ground is not live (phase 1)` 比它早 110 ms。
+- **数量是 0**：`BodiesOf` 读到 0 个条目。但这不说明 body 没建：它读错了容器。
+- **根因（H，汇编）**：havok_Body（ctor `0x17C9F0`，在 Fmex `+0x1240`）的**第一个** body info 是内嵌的，在 `+0x18`（0x90 字节）。`0x13F400` 无论走 1 个 cinfo（`0x142810→0x142830`）还是多个合成 compound（`0x142C40`），都只调一次 `0x17E6D0(hb, …)`，由 `0x17D180` 填进 `hb+0x18`。`+0xA8` 的 `std::list`（节点 0xA0 字节，info 在节点 `+0x10`）只放额外的 info。挂接 `0x17DD40` 先对 `hb+0x18` 调 `0x17D2A0`（`call [0x17901F8]`，rdx = `r15+0x18`），再遍历 `+0xA8` 链表。info 的 body 在 info `+0x80`，所以内嵌那个是 `hb+0x98`（`0x17F3C0` 就判 `hb+0x98 != 0`）。旧代码只读 `+0xA8` 链表，对**任何**地图件都得 0：历次日志里 `BIGWORLD map piece … 0 body infos` 在有碰撞的原版件上也一律是 0（大地图 3399 行全是 0）。9.9 和 docs/bigworld-re.md §2 的「`+0xA8` 是 cinfo 链表」据此更正。`BIGWORLD` 行的「bodies made」（`+0xB8` 链表个数，`0x17DD40` 开头清空）也不是 body 数：原版件是 128 / 129 / 469，不能用来判断块池件建没建 body。
+- **另外三个候选已排除（离线核对，H）**：
+  - (a) body 没建：`0x1527D0` 拿 def 名（`0x1169B0` 把 def `+0x0C` 拷进 cinfo `+0x48`），用 `0x444D0` 在最后一个 `.` 处截断，接 `.hkt`（`0x152A14`），交给 `0x18DD30` 查。MAD 载入时 `0x190770` → `0x18C5E0` 遍历每个系统的每个 cinfo：名字截到第一个 `.`（没有 `.` 就取整个名字），接 `.hkt`，按 UTF-16 的 CRC 归组（`container+0x238`），区分大小写。块池 def `edf6sw_blk_NN.fmep` 得到的键是 `edf6sw_blk_NN.hkt`，body `edf6sw_blk_NN.edf6sw_blk_NN_edf6underlay0` 归到同一组，组里只有 1 个。原版 5 个 `.fmep` 的 def 按同一规则各自找到 1 个 body。
+  - (b) 位置或包围盒越界：body 的 cinfo 位置是 0，实例偏移是 0，世界位置就等于记录位置，也就是停靠位。块盒 y 范围是 停靠位 + [-500, 3500]，在 ±3000 以内。
+  - (d) 一块对应多个 body：每组只有 1 个；即使有多个 cinfo，也会合成一个 compound body。
+- **修法**：`BodiesOf` 先取内嵌 info（`hb+0x18` 首 qword 非空，body 在 `+0x98`），再取链表里的。`Resolve` 要求恰好 1 个 info 且有 1 个 body，拒绝行写上两者的个数。拒绝前，`ExplainRefusal` 多记几行 `STREAMWORLD refused block N …`：
+  - Fmex 的位置、info 数、body 数；
+  - 每个 body 的 Havok id、位置、离停靠位的距离、shape 和它的 vtable RVA、broadphase 盒（`hkAabb16`，`+0x40`，网格单位）；
+  - world 0 里离停靠位最近的 3 个 body。
+- **时序**：tick 在 phase 还是 Waiting 时不取探针请求，留到下一帧。拿到结论后：
+  - Live：照常开跑；
+  - Refused：`SWRUN refused: the streamed ground refused: <STREAMWORLD 的原因>`（`Refuse()` 记下原因）；
+  - Off：`SWRUN refused: the streamed ground is off on this map`。
+- **离线断言**：`streamworld.collision_key` / `fmex_key` / `collision_groups` 按上面的规则解析，`problems()`（即 `make_streamworld.py --check`）对每个块池 def 断言：
+  - 按 `fmex_key` 恰好找到 1 个 body；
+  - 它是只含一个高度场的 compound，intToFloat 为 (4, 1, 4)；
+  - 实例偏移为 0，记录位置加 body 位置等于停靠位。
+- **测试**：`tests/test_streamworld.py::Stock::test_every_fmep_finds_one_body_by_the_games_key` 覆盖三种情况：原版 5 个 def 各找到 1 个 body；块池 30 个 def 各找到自己的 body；把一个块池 body 的名字改成大写后，`problems()` 报「finds 0 bodies」。
 
 ### 11.2 依赖原版地面坐标的测试场物件（供运行时决定怎么贴地）
 

@@ -38,14 +38,17 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdarg>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace crew {
@@ -69,7 +72,12 @@ constexpr std::size_t kGameBodyId=0xF0,kGameBodyOwner=0x100,kOwnerHolder=0x58;
 constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x58,kShapeIntToFloat=0x80,
                       kGeomStorage=0x18,kGeomStorageSize=0x20,kGeomResX=0x3C,kGeomResZ=0x40,kGeomScale=0x44,kGeomOffset=0x48;
 // --- the render pieces -----------------------------------------------------------------------------------------------
-constexpr std::size_t kFmexMatrix=0x1200,kHavokBody=0x1240,kBodyList=0xA8,kListNodeEntry=0x10,kEntryBody=0x80,kFieldRender=0x10D8;
+// havok_Body (ctor 0x17C9F0) at Fmex +0x1240: its first body info inline at +0x18 (0x90 bytes: 0x13F400 -> 0x17E6D0 ->
+// 0x17D180 fills it, one per model however many cinfos: two or more make one compound body), any further infos in the
+// std::list at +0xA8 (head; node 0xA0 bytes, the info at +0x10). The attach 0x17DD40 makes the inline info's body
+// (0x17D2A0 on hb+0x18), then each node's; an info's body is at info +0x80 (0x17F3C0 tests hb+0x98 = 0x18 + 0x80).
+constexpr std::size_t kFmexMatrix=0x1200,kHavokBody=0x1240,kFirstInfo=0x18,kBodyList=0xA8,kListNodeEntry=0x10,kEntryBody=0x80,
+                      kFieldRender=0x10D8;
 constexpr std::size_t kChunkSize=0x190,kChunkBox=0x10,kChunkRender=0x30,kRenderLive=0x10,kChunkObb=0xB0,kChunkSelf=0xF8,
                       kChunkWorld=0x100,kChunkVb=0x140;
 constexpr unsigned kVbBuild=0x115F970,kWrapperFree=0x113F4B0,kUmbraPlace=0x11B30C0,kObbW=0x1765B90;
@@ -138,6 +146,17 @@ std::vector<Retired> retired;
 Block blocks[sw::kPoolSlots];
 Phase phase=Phase::kOff;
 std::atomic<int> livePhase{0};   // 0 off, 1 waiting, 2 live (StreamWorldPlayArea / TakesBlasts read it lock-free)
+char refusedWhy[512]="";         // the last refusal's reason (the probe's stop line says it)
+
+// Refuses the streamed ground for this mission (under `lock`): one STREAMWORLD refused line, the reason kept.
+void Refuse(const char* format,...) noexcept {
+    va_list a;
+    va_start(a,format);
+    std::vsnprintf(refusedWhy,sizeof refusedWhy,format,a);
+    va_end(a);
+    Log("STREAMWORLD refused: %s",refusedWhy);
+    phase=Phase::kRefused;livePhase=0;
+}
 std::atomic<void*> device{nullptr};
 bool installed=false;
 int logs=0;
@@ -227,19 +246,28 @@ const unsigned char* HkBody(const unsigned char* h,std::uint32_t id) noexcept {
     if(!Readable(b,kBodySize) || !(At<std::uint32_t>(b,kBodyFlags)&3u) || (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)!=i)return nullptr;
     return b;
 }
-// The Fmex's bodies (its havok_Body's list: an MSVC std::list, head +0xA8, entries inline at node +0x10).
-std::vector<unsigned char*> BodiesOf(unsigned char* fmex) noexcept {
-    std::vector<unsigned char*> out;
+// The Fmex's body infos (see kFirstInfo): the inline one when it holds a body info (its first qword set), then the list's.
+struct FmexBodies {
+    std::size_t infos=0;                  // body infos found (the inline one, the list's)
+    std::vector<unsigned char*> bodies;   // their bodies made (info +0x80, set and readable)
+};
+FmexBodies BodiesOf(unsigned char* fmex) noexcept {
+    FmexBodies out;
     unsigned char* const hb=fmex+kHavokBody;
-    if(!Readable(hb+kBodyList,16))return out;
+    if(!Readable(hb,kBodyList+16))return out;
+    const auto take=[&](unsigned char* info) {
+        ++out.infos;
+        unsigned char* const body=At<unsigned char*>(info,kEntryBody);
+        if(body && Readable(body,kGameBodyOwner+8))out.bodies.push_back(body);
+    };
+    if(At<const void*>(hb,kFirstInfo))take(hb+kFirstInfo);
     unsigned char* const head=At<unsigned char*>(hb,kBodyList);
     const std::size_t n=At<std::size_t>(hb,kBodyList+8);
     if(!head || n>4096 || !Readable(head,16))return out;
     unsigned char* node=At<unsigned char*>(head,0);
     for(std::size_t k=0;node && node!=head && k<n;++k) {
         if(!Readable(node,kListNodeEntry+kEntryBody+16))break;
-        unsigned char* const body=At<unsigned char*>(node,kListNodeEntry+kEntryBody);
-        if(body && Readable(body,kGameBodyOwner+8))out.push_back(body);
+        take(node+kListNodeEntry);
         node=At<unsigned char*>(node,0);
     }
     return out;
@@ -251,6 +279,46 @@ bool BodyLive(unsigned char* body,const unsigned char* h,std::uint32_t* id) noex
     if(!reinterpret_cast<BodyActiveFn>(image+kBodyActive)(body))return false;
     *id=At<std::uint32_t>(body,kGameBodyId);
     return HkBody(h,*id)!=nullptr;
+}
+// One Havok body for a refusal line: its id, place, shape (vtable RVA) and broadphase box (hkAabb16 at +0x40, grid units).
+void LogHkBody(const char* what,int slot,const unsigned char* hk,const float* park) noexcept {
+    const float* p=reinterpret_cast<const float*>(hk+kBodyPos);
+    const auto shape=At<const unsigned char*>(hk,kBodyShape);
+    const auto vt=shape && Readable(shape,8) ? At<const unsigned char*>(shape,0) : nullptr;
+    const auto* q=reinterpret_cast<const std::uint16_t*>(hk+0x40);
+    const double d=std::sqrt(static_cast<double>((p[0]-park[0])*(p[0]-park[0])+(p[1]-park[1])*(p[1]-park[1])+(p[2]-park[2])*(p[2]-park[2])));
+    Log("STREAMWORLD refused block %d %s: Havok body %u at (%.2f, %.2f, %.2f) %.1f m from its parking place, shape %p vtable "
+        "0x%llX, box16 (%u %u %u)..(%u %u %u)",slot,what,At<std::uint32_t>(hk,kBodyId)&0xFFFFFFu,static_cast<double>(p[0]),
+        static_cast<double>(p[1]),static_cast<double>(p[2]),d,static_cast<const void*>(shape),
+        vt ? static_cast<unsigned long long>(vt-image) : 0ull,q[0],q[1],q[2],q[4],q[5],q[6]);
+}
+// What a refused block holds and what world 0 has near its parking place: the Fmex's infos and bodies, then the 3 nearest.
+void ExplainRefusal(int slot,unsigned char* fmex,const float* park) noexcept {
+    unsigned char* const h=Holder();
+    const FmexBodies f=fmex ? BodiesOf(fmex) : FmexBodies{};
+    const float* m=fmex && Readable(fmex+kFmexMatrix,64) ? reinterpret_cast<const float*>(fmex+kFmexMatrix) : nullptr;
+    Log("STREAMWORLD refused block %d: Fmex %p at (%.2f, %.2f, %.2f), %zu body infos, %zu bodies made",slot,static_cast<void*>(fmex),
+        m ? static_cast<double>(m[12]) : 0.0,m ? static_cast<double>(m[13]) : 0.0,m ? static_cast<double>(m[14]) : 0.0,f.infos,f.bodies.size());
+    if(!h)return;
+    for(unsigned char* body:f.bodies) {
+        std::uint32_t id=0;
+        if(BodyLive(body,h,&id))LogHkBody("its body",slot,HkBody(h,id),park);
+        else Log("STREAMWORLD refused block %d its body: game body %p, not in world 0",slot,static_cast<void*>(body));
+    }
+    const auto all=At<const unsigned char*>(h,kBodies);
+    const std::uint32_t n=At<std::uint32_t>(h,kBodyCount);
+    if(!all || n>kMostBodies)return;
+    std::pair<double,const unsigned char*> nearest[3]={{1e30,nullptr},{1e30,nullptr},{1e30,nullptr}};
+    for(std::uint32_t i=0;i<n;++i) {
+        const unsigned char* const b=HkBody(h,i);
+        if(!b)continue;
+        const float* p=reinterpret_cast<const float*>(b+kBodyPos);
+        const double d=static_cast<double>((p[0]-park[0])*(p[0]-park[0])+(p[1]-park[1])*(p[1]-park[1])+(p[2]-park[2])*(p[2]-park[2]));
+        if(!(d<nearest[2].first))continue;
+        nearest[2]={d,b};
+        std::sort(std::begin(nearest),std::end(nearest),[](const auto& a,const auto& c){ return a.first<c.first; });
+    }
+    for(const auto& e:nearest)if(e.second)LogHkBody("near",slot,e.second,park);
 }
 void Flush() noexcept {
     if(flushed)return;
@@ -330,8 +398,13 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     if(b.resolved)return true;
     unsigned char* const h=Holder();
     if(!h)return fail("world 0 is not a live hknpWorld");
-    const std::vector<unsigned char*> bodies=BodiesOf(b.fmex);
-    if(bodies.size()!=1)return fail("not exactly one body");
+    const FmexBodies found0=BodiesOf(b.fmex);
+    const std::vector<unsigned char*>& bodies=found0.bodies;
+    if(found0.infos!=1 || bodies.size()!=1) {
+        static char text[96];
+        std::snprintf(text,sizeof text,"not exactly one body (%zu body infos, %zu bodies made)",found0.infos,bodies.size());
+        return fail(text);
+    }
     std::uint32_t id=0;
     if(!BodyLive(bodies[0],h,&id))return fail("its body is not in world 0");
     const unsigned char* const hk=HkBody(h,id);
@@ -666,7 +739,9 @@ std::uint32_t DigAt(double x,double z,double radius,double depth) noexcept {
     return ApplyEvent(e) ? e.seq : 0u;
 }
 void Begin(const sw::ProbeRequest& r) noexcept {
-    if(phase!=Phase::kLive){Log("SWRUN refused: the streamed ground is not live (phase %d)",static_cast<int>(phase));return;}
+    // The tick hands a request over only once the ground has said (live, refused or off), never while it waits.
+    if(phase==Phase::kRefused){Log("SWRUN refused: the streamed ground refused: %s",refusedWhy);return;}
+    if(phase!=Phase::kLive){Log("SWRUN refused: the streamed ground is off on this map (phase %d)",static_cast<int>(phase));return;}
     if(r.kind==sw::ProbeRequest::kStatus){Status();return;}
     if(r.kind==sw::ProbeRequest::kDig) {
         const double before=sw::SurfaceY(*edits,origin.y,r.x,r.z);
@@ -860,10 +935,9 @@ bool Lay() noexcept {
     for(int k=0;k<sw::kPoolSlots;++k)attached+=poolFmex[k]!=nullptr;
     if(attached<sw::kPoolSlots || !human || !MapRayReady() || !device.load()) {
         if(GameMs()-waitingSince>kLayWaitMs) {
-            Log("STREAMWORLD refused: %d of the pool's %d blocks placed, player %s, map rays %s, render device %s within %llu s: the "
+            Refuse("%d of the pool's %d blocks placed, player %s, map rays %s, render device %s within %llu s: the "
                 "streamed ground is not installed whole (reinstall with the test range's streamed terrain)",attached,sw::kPoolSlots,
                 human ? "yes" : "no",MapRayReady() ? "yes" : "no",device.load() ? "seen" : "not seen",kLayWaitMs/1000);
-            phase=Phase::kRefused;livePhase=0;
         }
         return false;
     }
@@ -871,16 +945,16 @@ bool Lay() noexcept {
         blocks[k].fmex=poolFmex[k];
         const char* why="";
         if(!Resolve(k,s->slots[static_cast<std::size_t>(k)],&why)) {
-            Log("STREAMWORLD refused: pool block %d (%s at %.0f %.0f %.0f): %s",k,s->slots[static_cast<std::size_t>(k)].model,
-                static_cast<double>(s->slots[static_cast<std::size_t>(k)].park[0]),static_cast<double>(s->slots[static_cast<std::size_t>(k)].park[1]),
-                static_cast<double>(s->slots[static_cast<std::size_t>(k)].park[2]),why);
-            phase=Phase::kRefused;livePhase=0;
+            const sw::StreamSlot& slot=s->slots[static_cast<std::size_t>(k)];
+            ExplainRefusal(k,blocks[k].fmex,slot.park);
+            Refuse("pool block %d (%s at %.0f %.0f %.0f): %s",k,slot.model,static_cast<double>(slot.park[0]),
+                   static_cast<double>(slot.park[1]),static_cast<double>(slot.park[2]),why);
             return false;
         }
     }
     sw::Window w=CurrentWindow();
     double lo[2],hi[2];
-    if(!sw::WindowRect(w,lo,hi)){Log("STREAMWORLD refused: the physics world (half %.0f m) holds no block",w.half);phase=Phase::kRefused;livePhase=0;return false;}
+    if(!sw::WindowRect(w,lo,hi)){Refuse("the physics world (half %.0f m) holds no block",w.half);return false;}
     // The origin: x / z the world's (no shift yet); y so that the ground under the player is where the player stands.
     const float* p=reinterpret_cast<const float*>(human+kPosition);
     origin=sw::Origin{0.0,0.0,0.0};
@@ -895,9 +969,8 @@ bool Lay() noexcept {
         Block& k=blocks[0];
         ++k.gen;
         if(!Publish(0,b)) {
-            Log("STREAMWORLD refused: the player's block (%d,%d) could not be laid",under.x,under.z);
             PutBackAll("refused");
-            phase=Phase::kRefused;livePhase=0;
+            Refuse("the player's block (%d,%d) could not be laid",under.x,under.z);
             return false;
         }
         k.pubGen=k.gen;++k.assigned;
@@ -1193,7 +1266,8 @@ void StreamWorldTick() noexcept {
     flushed=false;
     FreeRetired(false);
     if(phase==Phase::kWaiting)Lay();
-    if(pending.exchange(false,std::memory_order_acq_rel)) {
+    // A request waits while the ground does (not consumed: the next tick sees it again).
+    if(phase!=Phase::kWaiting && pending.exchange(false,std::memory_order_acq_rel)) {
         AcquireSRWLockExclusive(&requestLock);
         const sw::ProbeRequest r=queued;
         ReleaseSRWLockExclusive(&requestLock);

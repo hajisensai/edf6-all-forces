@@ -336,6 +336,30 @@ class Stock(unittest.TestCase):
         self.assertEqual(sw.unresolved_fmeps(bad), [sw.model_name(k) + '.fmep' for k in range(sw.POOL)])
         self.assertTrue(any('externals.sgo' in p for p in sw.problems({**self.files, sw.MAP_FILE: bad})))
 
+    def test_every_fmep_finds_one_body_by_the_games_key(self) -> None:
+        """The 2026-12-14 second run's refusal ("not exactly one body"): a `.fmep` record's collision is the MAD's group
+        under `<def name to its last '.'>.hkt`, a body's group `<name to its first '.'>.hkt` (0x152A14 / 0x18C5E0, case
+        counts). Each stock ground def finds its one body by that rule; each pool def finds exactly its own body; a pool
+        body whose name no longer gives its def's key (another case) leaves its def with none, and problems() says so."""
+        import hkfile
+        groups = sw.collision_groups(self.mad)
+        mb = bigmap.MapB(bigmap.Marc.parse(self.mac).get('map.mapb'))
+        stock = [mb.def_name(k) for k in range(mb.def_n) if mb.def_name(k).endswith('.fmep')]
+        self.assertEqual(len(stock), 5)
+        for d in stock:
+            self.assertEqual(len(groups.get(sw.fmex_key(d), [])), 1, d)
+        groups = sw.collision_groups(self.files[sw.COLLISION_FILE])
+        for k in range(sw.POOL):
+            got = groups.get(sw.fmex_key(sw.model_name(k) + '.fmep'), [])
+            self.assertEqual([b.name for b in got], [sw.body_name(k)])
+        marc = bigmap.Marc.parse(self.files[sw.COLLISION_FILE])
+        tf = hkfile.read(marc.get('collision.hkt'))
+        body = next(b for b in hkfile.Physics(tf).bodies() if b.name == sw.body_name(7))
+        body.value['name'].set_target(tf.string(sw.body_name(7).upper()))
+        marc.put('collision.hkt', tf.write())
+        found = sw.problems({**self.files, sw.COLLISION_FILE: marc.build()})
+        self.assertTrue(any(p.startswith(sw.model_name(7) + '.fmep: its collision key') and 'finds 0 bodies' in p for p in found), found)
+
 
 if __name__ == '__main__':
     unittest.main()
