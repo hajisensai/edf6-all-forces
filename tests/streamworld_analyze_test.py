@@ -62,6 +62,11 @@ def run(**bad):
         grew = (1870.0, 2.0, -3.0)[n] + (40.0 if bad.get('leak') and n == 1 else -40.0 if bad.get('shrank') and n == 2 else 0.0)
         rows.append(f'[12:00:00.000] SWMEM phase={"flown" if n == 2 else "lap"} n={n + 1} secs=20.00 s={500 * (n + 1)} '
                     f'commit=8000.0 grew={grew:.1f} pubs=12')
+    for k in range(3 if bad.get('few_jumps') else 4):
+        fell = bad.get('jump_fell') and k == 1
+        rows.append(f'[12:00:00.000] SWJUMP key=({k},2) from=2900 live_before=0 live_next={0 if fell else 1} laid_now=1 '
+                    f'x=1.00 z=2.00 y={(-30.0 if fell else 3.01):.4f} surf=3.0000 drop={(33.0 if fell else 0.0):.4f} '
+                    f'ground={0 if fell else 1} pool=1 ok={0 if fell else 1}')
     if not bad.get('no_ref'):
         ride = 0.30 if bad.get('ref_off') else 0.150
         rows.append(f'[12:00:00.000] SWDROP key=(0,-2) lap=0 ref=1 slot=-1 moved_ms=0 placed_y=15.0000 x=200.00 z=-1280.00 '
@@ -127,6 +132,8 @@ check(not verdict(run(one_lap=True)), 'no lap past the first fails (nothing to j
 check(not verdict(run(drop_off=True)), 'a dropped tank 0.2 m off its ride height over the slope fails')
 check(not verdict(run(drop_moving=True)), 'a dropped tank never still fails')
 check(not verdict(run(no_ref=True)), 'no reference drop fails')
+check(not verdict(run(few_jumps=True)), 'three warps checked of four fails')
+check(not verdict(run(jump_fell=True)), 'a warp onto a block not laid in time (the soldier fell) fails')
 check(not verdict(run(ref_off=True)), 'a reference ride height off the stock ground\'s fails')
 check(not verdict(run(drop_fail=True)), 'a drop that never ran (SWDROP fail) fails')
 check(not verdict(run(few_drops=True)), 'a lap without a drop fails')

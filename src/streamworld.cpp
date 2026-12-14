@@ -113,6 +113,10 @@ constexpr double kWindowMargin=100.0;     // m a live block keeps from the Havok
 constexpr double kAreaRoom=100.0;         // m the move area reaches past the lowest / highest ground
 constexpr double kPlayerRadius=1536.0;    // m: the 5 x 5 ring's reach round the player (§2)
 constexpr double kLookAheadS=3.0;         // s the player / vehicle's motion is looked ahead
+// m in one tick: past it a mover jumped (a warp, a respawn, a ride's end, a script's teleport), not moved: no velocity is
+// read from it (its look-ahead would be thousands of metres off) and the block under where it is now is laid that tick
+// (LayStanding), as the player's at the map's start. 400 m/s at 4 frames a second is 100 m.
+constexpr double kJumpM=100.0;
 constexpr double kShellRadius=48.0,kShellTime=30.0;
 constexpr int kMaxOpsPerFrame=2,kPublishPerFrame=1;
 constexpr ULONGLONG kRetireFrames=3;
@@ -186,6 +190,10 @@ int windowPublishes=0;
 bool onlineSaid=false;
 struct Motion { bool have=false; double x=0,z=0; ULONGLONG ms=0; double vx=0,vz=0; };
 Motion playerMotion,vehicleMotion;
+// The blocks the player (on foot or in its vehicle) stands on this tick, and the points a warp put it on: laid this tick when
+// they are not live (LayStanding: built here, not by the worker), before the physics step that would let it fall.
+std::vector<sw::BlockKey> standing;
+unsigned syncLays=0;              // the blocks LayStanding laid since the map loaded
 double playerRadius=kPlayerRadius;
 // The minute's summary (outside the probe).
 ULONGLONG summaryAt=0;
@@ -610,7 +618,10 @@ bool LiveAt(double wx,double wz) noexcept { return KeyLive(sw::BlockOf(wx,wz)); 
 
 // --- foci --------------------------------------------------------------------------------------------------------------
 void Track(Motion& m,double x,double z,ULONGLONG ms) noexcept {
-    if(m.have && ms>m.ms) {
+    if(m.have && std::hypot(x-m.x,z-m.z)>kJumpM) {   // a jump: no velocity from it
+        if(logs<kMostLogs){++logs;Log("STREAMWORLD a focus jumped %.0f m to (%.1f, %.1f)",std::hypot(x-m.x,z-m.z),x,z);}
+        m.vx=m.vz=0.0;
+    } else if(m.have && ms>m.ms) {
         const double dt=static_cast<double>(ms-m.ms)*0.001;
         if(dt<1.0){m.vx=(x-m.x)/dt;m.vz=(z-m.z)/dt;}
     } else if(!m.have){m.vx=m.vz=0.0;}
@@ -623,6 +634,14 @@ void AddMover(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,const 
     const double ax=wx+m.vx*kLookAheadS,az=wz+m.vz*kLookAheadS;
     if(std::fabs(ax-wx)+std::fabs(az-wz)>1.0)foci.push_back(sw::Focus{ax,az,(std::min)(radius,512.0),sw::kLive});
     pinned.insert(sw::BlockOf(wx,wz));
+    if(priority==sw::kPlayer)standing.push_back(sw::BlockOf(wx,wz));
+}
+// A warp's destination (world): the player stands there before this tick's physics step, so its block is wanted, pinned and
+// laid this tick (LayStanding).
+void Arrive(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,double wx,double wz) {
+    foci.push_back(sw::Focus{wx,wz,playerRadius,sw::kPlayer});
+    pinned.insert(sw::BlockOf(wx,wz));
+    standing.push_back(sw::BlockOf(wx,wz));
 }
 unsigned char* PlayerVehicle(const unsigned char* human) noexcept {
     const auto ctrl=At<const unsigned char*>(human,kHumanVehicleCtrl);
@@ -664,7 +683,18 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
 SRWLOCK requestLock=SRWLOCK_INIT;
 sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
-enum class Run : std::uint8_t { kIdle,kFill,kHold,kDrop,kFly,kPlace,kFind,kSettle };
+enum class Run : std::uint8_t { kIdle,kFill,kHold,kDrop,kJump,kFly,kPlace,kFind,kSettle };
+// A warp check: the soldier warped onto the window's block not laid nor wanted farthest from it (kJumps in turn), watched kJumpWatchMs:
+// its block live the tick after the warp (laid before the physics step), the soldier standing on the streamed surface and
+// never more than kJumpDrop m under where it was put.
+struct JumpCheck {
+    sw::BlockKey key;
+    double x=0,z=0,from=0;          // world; from: m from where the soldier was
+    int stage=0,liveBefore=0,liveNext=-1;
+    unsigned laysBefore=0;
+    ULONGLONG since=0;
+    float put[3]{},lowest=0.0f;
+};
 // A rigid-body drop check: a tank let go kDropHeight m over a live block's flattest spot (lap 0: before the flight, after the
 // reference drop on the airfield; else at that lap's start), its block pinned meanwhile; judged once it is still (or
 // kDropMostMs after it appeared): its origin over the streamed surface against the ride height the reference measured.
@@ -704,6 +734,8 @@ struct Probe {
     int lap=0;
     unsigned pubs=0,lapPubs=0;
     std::deque<DropCheck> drops;    // the front one runs
+    std::deque<JumpCheck> jumps;    // the front one runs
+    float home[3]{};                // local: where the soldier stood before the jumps (warped back after, not towed)
     double ride=NAN;                // the tank's origin over flat streamed ground at rest (the reference drop)
     // tow=1: 0 at the track's start, 1 round it, 2 down to the ground; when that stage began, the last state row
     int towStage=0;
@@ -718,6 +750,9 @@ constexpr ULONGLONG kFillMs=20000;   // the focus's first ring must be live by t
 constexpr double kSettleMb=16.0;
 constexpr ULONGLONG kSettleWinMs=5000,kMostSettleMs=180000;
 constexpr float kMostTankSlide=2.0f; // m the tank may be off where it was placed, sideways, at its first sample
+constexpr int kJumps=4;                 // warps checked before the flight
+constexpr ULONGLONG kJumpWatchMs=2000;
+constexpr double kJumpDrop=0.1,kJumpStand=0.1;   // m: under where it was put at most; its feet off the surface at the end
 constexpr int kDropsBefore=3;           // blocks dropped on before the flight (the newest published first)
 constexpr float kDropHeight=3.0f;       // m over the surface it is let go
 // At rest: its path over the last kDropStillMs within kDropStillM (its suspension rings ~1.1 s a cycle and is still by ~5 s:
@@ -746,6 +781,7 @@ const char* RunName(Run r) noexcept {
     case Run::kFill: return "fill";
     case Run::kHold: return "hold";
     case Run::kDrop: return "drop";
+    case Run::kJump: return "jump";
     case Run::kFly: return "fly";
     case Run::kPlace: case Run::kFind: case Run::kSettle: return "tank";
     }
@@ -1035,6 +1071,68 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 // Before the flight: the focus still at the track's start until every block it wants is live (LiveTick moves the run on to
 // kHold then: the flight never starts over ground not laid yet), then `hold` s at least with nothing moving and until the
 // memory has settled (under kSettleMb over kSettleWinMs): the laps' memory is then the streaming's, not the game's loading.
+// kJumps warps; each picks its block when it runs (the soldier's ring fills round every arrival).
+void QueueJumps() noexcept {
+    probe.jumps.assign(static_cast<std::size_t>(kJumps),JumpCheck{});
+    if(unsigned char* const h=PlayerHuman())std::memcpy(probe.home,h+kPosition,12);
+}
+// The window's block that is not live and not wanted by the plan, the farthest from (px, pz); false: none.
+bool FarUnlaid(double px,double pz,sw::BlockKey* out) noexcept {
+    double lo[2],hi[2];
+    if(!sw::WindowRect(CurrentWindow(),lo,hi))return false;
+    const sw::BlockKey a=sw::BlockOf(lo[0]+origin.x+1.0,lo[1]+origin.z+1.0),b=sw::BlockOf(hi[0]+origin.x-1.0,hi[1]+origin.z-1.0);
+    double best=-1.0;
+    for(int x=a.x;x<=b.x;++x)for(int z=a.z;z<=b.z;++z) {
+        const sw::BlockKey k{x,z};
+        if(KeyLive(k))continue;
+        bool planned=false;
+        for(int sl:activeSlots)planned=planned || (planSlots[static_cast<std::size_t>(sl)].used && planSlots[static_cast<std::size_t>(sl)].key==k);
+        if(planned)continue;
+        const double d=std::hypot(sw::BlockCentreX(k)-px,sw::BlockCentreZ(k)-pz);
+        if(d>best){best=d;*out=k;}
+    }
+    return best>=0.0;
+}
+// The front warp check; the soldier warped home after the last (not towed: TowStep warps it to the track's start).
+void JumpStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    unsigned char* const h=PlayerHuman();
+    if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("jump: the player is gone or aboard something");return;}
+    const float* p=reinterpret_cast<const float*>(h+kPosition);
+    float* const vel=reinterpret_cast<float*>(h+kHumanVel);
+    const ULONGLONG ms=GameMs();
+    if(probe.jumps.empty())return;
+    JumpCheck& j=probe.jumps.front();
+    if(j.stage==0) {
+        if(!FarUnlaid(p[0]+origin.x,p[2]+origin.z,&j.key)){ProbeStop("jump: every block of the window is live or wanted");return;}
+        j.x=sw::BlockCentreX(j.key);j.z=sw::BlockCentreZ(j.key);
+        j.from=std::hypot(p[0]+origin.x-j.x,p[2]+origin.z-j.z);
+        j.liveBefore=KeyLive(j.key) ? 1 : 0;j.laysBefore=syncLays;
+        j.put[0]=static_cast<float>(j.x-origin.x);j.put[2]=static_cast<float>(j.z-origin.z);
+        j.put[1]=static_cast<float>(sw::SurfaceY(*edits,origin.y,j.x,j.z)-origin.y+0.05);
+        Arrive(foci,pinned,j.x,j.z);
+        if(!WarpHuman(h,j.put)){ProbeStop("jump: the stock warp is not as read (SIDECAR)");return;}
+        vel[0]=vel[1]=vel[2]=0.0f;
+        j.lowest=j.put[1];j.since=ms;j.stage=1;
+        return;
+    }
+    if(j.liveNext<0)j.liveNext=KeyLive(j.key) ? 1 : 0;   // the tick after the warp: a physics step since
+    j.lowest=(std::min)(j.lowest,p[1]);
+    if(ms-j.since<kJumpWatchMs)return;
+    const double wx=p[0]+origin.x,wz=p[2]+origin.z,y=p[1]+origin.y,surf=sw::SurfaceY(*edits,origin.y,wx,wz);
+    bool pool=false;
+    GroundY(wx,wz,&pool);
+    const double drop=static_cast<double>(j.put[1]-j.lowest);
+    const bool ground=h[kHumanSupport]!=0;
+    const bool ok=j.liveNext==1 && drop<kJumpDrop && ground && pool && std::fabs(y-surf)<kJumpStand;
+    Log("SWJUMP key=(%d,%d) from=%.0f live_before=%d live_next=%d laid_now=%u x=%.2f z=%.2f y=%.4f surf=%.4f drop=%.4f ground=%d pool=%d ok=%d",
+        j.key.x,j.key.z,j.from,j.liveBefore,j.liveNext,syncLays-j.laysBefore,wx,wz,y,surf,drop,ground ? 1 : 0,pool ? 1 : 0,ok ? 1 : 0);
+    probe.jumps.pop_front();
+    if(probe.jumps.empty() && !probe.req.tow) {
+        Arrive(foci,pinned,static_cast<double>(probe.home[0])+origin.x,static_cast<double>(probe.home[2])+origin.z);
+        WarpHuman(h,probe.home);
+        vel[0]=vel[1]=vel[2]=0.0f;
+    }
+}
 void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     const ULONGLONG ms=GameMs();
     if(!probe.req.tow) {   // towed: the soldier stands where it is, its own focus (LiveTick) the ring
@@ -1053,6 +1151,13 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     if(probe.run==Run::kDrop) {
         DropStep(foci,pinned);
         if(!probe.drops.empty())return;
+        QueueJumps();
+        probe.run=Run::kJump;
+        return;
+    }
+    if(probe.run==Run::kJump) {
+        JumpStep(foci,pinned);
+        if(probe.run!=Run::kJump || !probe.jumps.empty())return;
         // the flight: its memory counted from here (the drops' tank loaded by now)
         probe.run=Run::kFly;
         probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;
@@ -1082,7 +1187,7 @@ void LapMemory(const char* what,ULONGLONG ms) noexcept {
 }
 // tow=1: the soldier warped onto the track point `s` (stage 1; the start at stage 0, once), or let down (2). False: the run
 // is over (stopped) or still coming down (no sample, no lap).
-bool TowStep(ULONGLONG ms) noexcept {
+bool TowStep(ULONGLONG ms,std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     unsigned char* const h=PlayerHuman();
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("tow: the player is gone or aboard something");return false;}
     float* const vel=reinterpret_cast<float*>(h+kHumanVel);
@@ -1114,6 +1219,7 @@ bool TowStep(ULONGLONG ms) noexcept {
             std::sqrt(static_cast<double>(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2])),drift,lag,ground ? 1 : 0);
     }
     const float at[3]={static_cast<float>(tx),static_cast<float>(ty-origin.y),static_cast<float>(tz)};
+    Arrive(foci,pinned,tx+origin.x,tz+origin.z);
     if(!WarpHuman(h,at)){ProbeStop("tow: the stock warp is not as read (SIDECAR)");return false;}
     std::memcpy(probe.towPut,at,12);
     const double speed=probe.towStage ? probe.req.speed : 0.0;
@@ -1131,7 +1237,7 @@ bool TowStep(ULONGLONG ms) noexcept {
 }
 void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     const ULONGLONG ms=GameMs();
-    if(probe.req.tow && !TowStep(ms)) {
+    if(probe.req.tow && !TowStep(ms,foci,pinned)) {
         if(probe.run==Run::kFly)DropStep(foci,pinned);
         return;
     }
@@ -1381,9 +1487,48 @@ bool Lay() noexcept {
     return true;
 }
 
+// The blocks the player stands on (standing) that are not live: laid now, on the game thread, outside the per-frame cap
+// (the worker's build used when it is done, else built here, ~15 ms), the slot the plan gave the block. A block no slot could
+// be freed for (every slot pinned) is logged.
+void LayStanding() noexcept {
+    for(const sw::BlockKey& k:standing) {
+        if(KeyLive(k))continue;
+        int slot=-1;
+        for(int s:activeSlots)if(planSlots[static_cast<std::size_t>(s)].used && planSlots[static_cast<std::size_t>(s)].key==k){slot=s;break;}
+        if(slot<0) {
+            if(logs<kMostLogs){++logs;Log("STREAMWORLD the block (%d,%d) under the player has no slot this tick (every slot pinned)",k.x,k.z);}
+            continue;
+        }
+        Block& b=blocks[slot];
+        const double t0=NowMs();
+        std::unique_ptr<sw::BlockBuild> own;
+        const sw::BlockBuild* build=nullptr;
+        if(b.ready && b.readyGen==b.gen && b.ready->key==k)build=b.ready.get();
+        else {
+            try { own=std::make_unique<sw::BlockBuild>();sw::BuildBlock(*edits,k,origin.y,*own); } catch(...) { own.reset(); }
+            if(!own){Log("STREAMWORLD the block (%d,%d) under the player could not be built",k.x,k.z);continue;}
+            build=own.get();
+            AcquireSRWLockExclusive(&jobLock);   // the worker's build of it is of no use now
+            jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
+            ReleaseSRWLockExclusive(&jobLock);
+        }
+        const bool built=own!=nullptr,first=b.publishes==0;
+        if(!Publish(slot,*build))continue;
+        b.pubGen=b.gen;++b.publishes;b.pubAt=NowMs();b.ready.reset();
+        ++syncLays;++windowPublishes;
+        if(probe.run!=Run::kIdle)++probe.pubs;
+        if(probe.run!=Run::kIdle || logs<kMostLogs) {
+            if(probe.run==Run::kIdle)++logs;
+            Log("STREAMWORLD laid now: block (%d,%d) under the player in slot %d, %.1f ms (%s)%s",k.x,k.z,slot,NowMs()-t0,
+                built ? "built here" : "the worker's build",first ? ", the slot's first" : "");
+        }
+    }
+}
+
 void LiveTick() noexcept {
     std::vector<sw::Focus> foci;
     std::set<sw::BlockKey> pinned;
+    standing.clear();
     if(unsigned char* const human=PlayerHuman()) {
         const float* p=reinterpret_cast<const float*>(human+kPosition);
         if(std::isfinite(p[0]+p[1]+p[2]))AddMover(foci,pinned,p,playerMotion,playerRadius,sw::kPlayer);
@@ -1396,7 +1541,7 @@ void LiveTick() noexcept {
     for(const sw::Focus& f:extraFoci)foci.push_back(f);
     extraFoci.clear();
     if(probe.run==Run::kFly)FlyStep(foci,pinned);
-    else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop)HoldStep(foci,pinned);
+    else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop || probe.run==Run::kJump)HoldStep(foci,pinned);
     else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
     // The plan over the active slots.
     std::vector<sw::Slot> slots;
@@ -1417,8 +1562,10 @@ void LiveTick() noexcept {
     for(Done& d:got) {
         Block& b=blocks[d.slot];
         if(!d.build || d.gen!=b.gen)continue;
+        if(b.pubGen==d.gen && b.live && b.at==d.build->key)continue;   // laid already (LayStanding)
         b.ready=std::move(d.build);b.readyGen=d.gen;
     }
+    LayStanding();
     // Publish: the block under a focus first (the player's, then the rest by the plan's order), kPublishPerFrame a frame.
     int published=0;
     for(int pass=0;pass<2 && published<kPublishPerFrame;++pass)
