@@ -6126,9 +6126,14 @@
   },
   "map_pack_index": {
    "labels": [
+    "misc",
+    "native-codec",
+    "pylib-model",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/map_pack_index_test.py"
+   ]
   },
   "map_pvp_input": {
    "labels": [
@@ -10121,6 +10126,7 @@
   },
   "swobj_pack": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -10129,10 +10135,13 @@
     "native-codec",
     "pylib-model",
     "test-data",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/swobj_pack_test.py"
+    "tests/swobj_pack_test.py",
+    "tools/terrain_check.py"
    ]
   },
   "sync_load_logic": {
