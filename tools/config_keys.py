@@ -1942,6 +1942,18 @@ K('PortedWeaponsUnlocked', 'portedWeaponsUnlocked', BOOL, False,
       '; 装备界面直接可选。每次读档（主菜单选模式进入）时补给，和原版发放 DLC 武器同一步：第一次拿到带 NEW、0 星，捡箱子照常升星；',
       '; 已经有的不动星级。EDF6 自己的武器不碰。拥有记录跟捡到的武器一样写进存档（武器是所有模式共用的），改回 0 不会收回',
       '; （收回会让装备着它的存档在主菜单闪退）。联机房间的武器等级上限照常生效（测试场任务包的联机模式没有武器等级上限）。1 = 开；0 = 关（默认）')),
+K('OfflineWeaponCap', 'offlineWeaponCap', BOOL, True,
+  note=('offline modes: the player picks weapons up to the previous mission\'s drop level only (weapon_equip.cpp PreviousDropCap), as a room with the weapon limit on; live',),
+  ini=(
+      '; 线下模式的武器等级上限：和联机房间打开「武器等级限制」同一套算法（按任务包、难度、本关在列表里的位置取上一关的掉落上限），',
+      '; 整备界面里高于上限的武器不能再选。已装备的超限武器照联机房间的做法保留，只是不能再换上新的超限武器。可热改（下次打开整备界面生效）。',
+      '; 测试场不受限；护甲不限。为的是「你是暴风一号，但也只是个拿着更好装备的士兵」：前期关卡里别靠满级武器碾压。1 = 开（默认）；0 = 关')),
+K('NpcWeaponLevelCap', 'npcWeaponLevelCap', BOOL, True,
+  note=('a support soldier\'s weapon is held to the mission\'s support level (npc_tier.h CapLevel, npc_arms.cpp ReadPlayer); the requester\'s machine, live',),
+  ini=(
+      '; 援军 / 指挥官步兵的武器等级上限：按本关的「援军等级」（难度和关卡进度决定，和援军载具的火力等级是同一个数）封顶。',
+      '; 玩家带满级武器进前期关卡时，叫来的 NPC 也只拿不高于这个等级的同系列型号（再往前取前一型号，已是系列第一型就降星级）。',
+      '; 由叫援军的玩家那台机器按本机 ini 选好后随请求发出，联机各端一致。1 = 开（默认）；0 = 关（只按「比玩家低一档」）')),
 K('AllWeaponsUnlocked', 'allWeaponsUnlocked', BOOL, False,
   note=('every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back',),
   ini=(

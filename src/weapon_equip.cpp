@@ -5,6 +5,8 @@
 #include "code_signatures.h"
 #include "memory.h"
 #include "weapon_records.h"
+#include "config.h"
+#include "debug_spawn.h"
 #include <cstdint>
 #include <cwchar>
 #include <memory>
@@ -17,6 +19,7 @@ namespace {
 constexpr std::size_t kGameStatus=0x20B2890;      // GS*
 constexpr std::size_t kRowCount=0xE23F0,kGetRow=0xE1CF0,kFindRow=0xE1BA0,kLevelCap=0xD8850;
 constexpr std::size_t kGsTable=0x130,kTableRows=0x188;   // cfg = GS+0x130；[cfg+0x188] 为空：表未载入
+constexpr std::size_t kGsMode=0x148,kModeOnline=0x68;   // GS+0x148：当前模式的 ModeList 节点；成员 8（是否在线）= 节点 + [节点+8] + 0x68
 constexpr std::size_t kGsCapOn=0x14FC8;           // 字节：等级上限生效（0x8BC863）
 constexpr std::size_t kGsClass=0x6E90,kGsEquipped=0x6E98,kGsPlayerStride=0x3E60,kGsClassStride=0x18;
 constexpr std::size_t kRowName=0x00,kRowCategory=0x10,kRowLevel=0x20;
@@ -72,10 +75,33 @@ bool GetRowRaw(int row,unsigned char* buffer) noexcept {
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+// 线下模式（ModeList 成员 8「是否在线」为 0，docs/weapon-level-cap-re.md §6）的玩家武器等级上限：线下原版的两层都不给，
+// 一层是数据（成员 7 的元素 6 是整数 0，0xE2710 返回 -1），一层是生效标志 GS+0x14FC8（只有联机会话变化时 0x786A62 才写）。
+// 数据这层在 PreviousDropCap 里换成与房间规则同一套的「上一关掉落上限」，标志这层由下面写。测试场（线下 / 联机同一内容号）
+// 不限制（用户 2026-10-17：「测试场不限制武器等级」）。
+bool OfflineModeRaw(unsigned char* gs) noexcept {
+    __try {
+        if(!gs || !Readable(gs+kGsMode,8))return false;
+        const unsigned char* node=At<unsigned char*>(gs,kGsMode);
+        if(!node || !Readable(node,0x10))return false;
+        const auto at=At<std::int32_t>(node,8);
+        return Readable(node+at+kModeOnline,4) && At<std::int32_t>(node+at,kModeOnline)==0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+bool OfflineCapActive(unsigned char* gs) noexcept {
+    return Cfg().offlineWeaponCap && OfflineModeRaw(gs) && !TestRangeMode();
+}
+// 标志只在线下上限生效时由这里置 1，离开线下（进联机 / 测试场 / 关开关）时只撤回自己置的那次；联机时的值归原版的会话处理。
+void SyncOfflineCapFlag(unsigned char* gs,bool on) noexcept {
+    static bool ours=false;
+    if(!gs || (!on && !ours) || !Readable(gs+kGsCapOn,1,true))return;
+    Put<unsigned char>(gs,kGsCapOn,on ? 1 : 0);
+    ours=on;
+}
 int LevelCapRaw() noexcept {
     __try {
         unsigned char* gs=Gs();
-        if(!gs || !Readable(gs+kGsCapOn,1) || !At<unsigned char>(gs,kGsCapOn))return -1;
+        if(!gs || !Readable(gs+kGsCapOn,1) || (!At<unsigned char>(gs,kGsCapOn) && !OfflineCapActive(gs)))return -1;
         const int cap=reinterpret_cast<LevelCapFn>(image+kLevelCap)(gs);
         return cap<0 ? -1 : cap;
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
@@ -170,7 +196,7 @@ int ClassCountRaw() noexcept {
 }
 
 constexpr unsigned kCapTail=0xD887B,kStockCap=0xE2710,kMissionRows=0xE0650,kDropCurve=0xE26C0;
-constexpr unsigned kDropCandidates=0xD81E0,kFreeCandidates=0x417B0,kCapPositiveBranch=0x786A59;
+constexpr unsigned kDropCandidates=0xD81E0,kFreeCandidates=0x417B0,kCapPositiveBranch=0x786A59,kPredicateSkip=0x8B43F6;
 using StockCapFn=int(__fastcall*)(void*,int,float);
 struct CandidateRows { void* reserved; const unsigned* rows; std::size_t capacity,count; };
 static_assert(sizeof(CandidateRows)==0x20);
@@ -224,7 +250,12 @@ int MissionDropCap(unsigned char* cfg,int difficulty,int stock) {
 
 int __fastcall PreviousDropCap(unsigned char* cfg,int difficulty,float progress) noexcept {
     const int stock=reinterpret_cast<StockCapFn>(image+kStockCap)(cfg,difficulty,progress);
-    if(stock<0)return stock;  // uncapped offline modes, the test range and uncapped DLC difficulties
+    unsigned char* const gs=Gs();
+    bool offline=false;
+    __try { offline=cfg==gs+kGsTable && OfflineCapActive(gs); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    SyncOfflineCapFlag(gs,offline);
+    // The test range and uncapped DLC difficulties stay uncapped; an offline mode's -1 is the data layer above.
+    if(stock<0 && !offline)return stock;
     __try { return MissionDropCap(cfg,difficulty,stock); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return stock; }
 }
@@ -235,7 +266,13 @@ bool InstallDropCap() noexcept {
     const unsigned char positive[]={0x7E,0x1E},nonnegative[]={0x7C,0x1E};
     if(!edf::PatchCode(image+kCapPositiveBranch,positive,nonnegative,sizeof(positive)))return false;
     bool changed=false;
-    if(RedirectCall(image+kCapTail,image+kStockCap,reinterpret_cast<void*>(&PreviousDropCap),changed) || changed)return true;
+    if(RedirectCall(image+kCapTail,image+kStockCap,reinterpret_cast<void*>(&PreviousDropCap),changed) || changed) {
+        // 选武器界面的构造只在联机模式挂上超限谓词 0x8BC850（0x8B43F6 `je` 跳过它）：线下也挂上；谓词本身看 GS+0x14FC8，
+        // 开关关着时它恒为假。
+        const unsigned char skip[]={0x74,0x4F},attach[]={0x90,0x90};
+        if(!edf::PatchCode(image+kPredicateSkip,skip,attach,sizeof(skip)))Log("WEQUIP offline cap: the weapon page's predicate branch is not the one read");
+        return true;
+    }
     edf::PatchCode(image+kCapPositiveBranch,nonnegative,positive,sizeof(positive));
     return false;
 }

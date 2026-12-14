@@ -11,6 +11,12 @@
 //          stars (a new save);
 //   tier   the base's previous model in its series with the base's stars; none (the first of its series): the base
 //          itself with each star one less, a star already 0 staying 0 (all 0: the base itself, unchanged).
+// level cap (2026-12-14, the maintainer: 「该给线下模式加上等级限制了」「让npc不拿满级武器用了」; "全军出击更注重npc的协同作战
+//   而不是单打独斗"): the weapon the soldier carries is never above the mission's support level (supportlevel::SupportLevel,
+//   the stock online story's weapon level at this difficulty and place in the list; Inventory::levelCap, the UI level, -1
+//   none). Over it, the pick goes back along its series (the previous model, again) until it is not; a series' first
+//   model still over it takes the rule's star step (each star one less, once: already taken by the tier below when the
+//   pick was the first model's). Offline and online alike: the pick is the requester's machine's, as above.
 // The pick (its weapon id and its 8 star bytes) is the requester's and travels in the support transaction
 // (support_net.h Unit::arms, RequesterArms), so every machine builds the same soldier.
 //
@@ -142,6 +148,7 @@ constexpr bool UnpackHand(std::uint64_t v,SupportWeapon kind,Arms* out) noexcept
 struct Inventory {
     int equipped[kWeaponSlots]{-1,-1,-1,-1,-1,-1};   // its current class's slots; -1 empty
     int fencer[kFencerHandSlots]{-1,-1,-1,-1};       // its Fencer class's hand slots 1L, 1R, 2L, 2R; -1 empty
+    int levelCap=-1;                                  // the mission's support level (UI level); -1: no cap
     const void* context=nullptr;
     bool (*owned)(const void* context,int id) noexcept=nullptr;
     // The 8 star bytes of weapon `id`'s record; false: no record (then 0 stars).
@@ -163,6 +170,35 @@ constexpr Arms TierDown(const Arms& base) noexcept {
         break;
     }
     return StarsDown(a);
+}
+// A table row's UI level: TierRow::level is the weapons table's level (column 4, raw) x 1000, the UI level the game's
+// truncation of raw x 0.25 x 100 (EDF.dll GetRow 0xE1CF0 +0x20, the cap compare's side), float steps as there.
+constexpr int UiLevel(std::int32_t level1000) noexcept {
+    float v=static_cast<float>(level1000)/1000.0f;
+    v*=0.25f;v*=100.0f;
+    return v>0.0f ? static_cast<int>(v) : 0;
+}
+constexpr const TierRow* AnyRowOf(int id) noexcept {
+    for(const auto& r:kTierRows)if(r.id==id)return &r;
+    return nullptr;
+}
+// `a` held to UI level `cap` (the rule above); `reduced`: its stars were already taken a step by the caller (TierDown of
+// a series' first model, an off hand's). A weapon in no series (a preset's own pick) or `cap` < 0: unchanged.
+constexpr Arms CapLevel(const Arms& a,int cap,SupportWeapon kind,bool reduced) noexcept {
+    if(!a.on || cap<0)return a;
+    const TierRow* r=RowOf(kind,a.id);
+    if(!r)r=AnyRowOf(a.id);
+    if(!r || UiLevel(r->level)<=cap)return a;
+    Arms b=a;
+    bool walked=false;
+    while(UiLevel(r->level)>cap && r->prev>=0) {
+        const TierRow* p=RowOf(static_cast<SupportWeapon>(r->kind),r->prev);
+        if(!p)break;
+        r=p;walked=true;
+    }
+    b.id=r->id;
+    if(UiLevel(r->level)>cap && (walked || !reduced))b=StarsDown(b);
+    return b;
 }
 // Weapon `id` with the requester's stars for it (its record's, clamped to kStarMost; no record: 0).
 inline Arms ReadArms(const Inventory& inv,int id) noexcept {
@@ -207,10 +243,12 @@ struct Hands { Arms main,off; };
 inline Hands PickHands(SupportWeapon kind,const Inventory& inv) noexcept {
     Hands h;
     int slot=-1;
-    h.main=TierDown(BaseArms(kind,inv,&slot));
+    const Arms base=BaseArms(kind,inv,&slot);
+    h.main=TierDown(base);
+    h.main=CapLevel(h.main,inv.levelCap,kind,h.main.on && h.main.id==base.id);   // the first model: TierDown took the stars
     if(slot>=0 && FencerKind(kind)) {
         const int other=inv.fencer[slot^1];
-        if(other>=0 && HandOf(other))h.off=StarsDown(ReadArms(inv,other));
+        if(other>=0 && HandOf(other))h.off=CapLevel(StarsDown(ReadArms(inv,other)),inv.levelCap,kind,true);
     }
     return h;
 }
@@ -224,7 +262,7 @@ inline Arms PresetHand(const Inventory& inv,int id) noexcept {
 // Commander soldiers use their player's base weapon without lowering its tier.
 inline Arms PickBase(SupportWeapon kind,const Inventory& inv) noexcept {
     int slot=-1;
-    return BaseArms(kind,inv,&slot);
+    return CapLevel(BaseArms(kind,inv,&slot),inv.levelCap,kind,false);
 }
 
 // The CreateObject path of `a`'s weapon (app:/weapon/<WEAPONTABLE name lower case>.sgo, the form the stock soldier

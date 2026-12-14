@@ -407,6 +407,8 @@
     // The ported content unlocked (unlock_ported.h; both off by default: a shared package keeps everyone's progress):
     bool portedMissionsUnlocked=false; // every mission of the EDF5 / EDF4.1 packs selectable (edf5campaign.cpp InstallPortedMissions), live
     bool portedWeaponsUnlocked=false; // every ported weapon owned at the next save load (airstrike.cpp UnlockDlcHook); never taken back
+    bool offlineWeaponCap=true;     // offline modes: the player picks weapons up to the previous mission's drop level only (weapon_equip.cpp PreviousDropCap), as a room with the weapon limit on; live
+    bool npcWeaponLevelCap=true;    // a support soldier's weapon is held to the mission's support level (npc_tier.h CapLevel, npc_arms.cpp ReadPlayer); the requester's machine, live
     bool allWeaponsUnlocked=false;  // every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back
     bool terrainShare=true;         // every placement of one terrain piece drawn from one decode (fieldshare.cpp), from the game's start
     bool terrainDestruction=true;   // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
@@ -1025,6 +1027,8 @@
     n.bigWorld=ReadFloat(L"BigWorld",n.bigWorld);
     n.portedMissionsUnlocked=ReadBool(L"PortedMissionsUnlocked",n.portedMissionsUnlocked);
     n.portedWeaponsUnlocked=ReadBool(L"PortedWeaponsUnlocked",n.portedWeaponsUnlocked);
+    n.offlineWeaponCap=ReadBool(L"OfflineWeaponCap",n.offlineWeaponCap);
+    n.npcWeaponLevelCap=ReadBool(L"NpcWeaponLevelCap",n.npcWeaponLevelCap);
     n.allWeaponsUnlocked=ReadBool(L"AllWeaponsUnlocked",n.allWeaponsUnlocked);
     n.terrainShare=ReadBool(L"TerrainShare",n.terrainShare);
     n.terrainDestruction=ReadBool(L"TerrainDestruction",n.terrainDestruction);

@@ -10,6 +10,7 @@
 #include "soldier_type_logic.h"
 #include "stores.h"
 #include "support_soldier.h"
+#include "support_firepower.h"
 #include "weapon_records.h"
 #include "weapon_load_activity.h"
 #include "memory.h"
@@ -265,6 +266,9 @@ bool ReadLive(const unsigned char* soldier,npctier::Inventory& inv,int* playerCl
 bool ReadPlayer(Records& records,npctier::Inventory& inv,Equipped how,const unsigned char* soldier=nullptr,
                 int* playerClass=nullptr) noexcept {
     if(!ReadInventory(records,inv,how==Equipped::saved))return false;
+    // No level for this mission (not read, or off in the ini): no cap, the tier below alone (npc_tier.h level cap).
+    std::int32_t difficulty=0;float progress=0.0f;int level=-1;
+    inv.levelCap=Cfg().npcWeaponLevelCap && SupportMissionLevel(difficulty,progress,level) ? level : -1;
     return how!=Equipped::live || ReadLive(soldier,inv,playerClass);
 }
 void NoLivePlayer(const char* what) noexcept {
