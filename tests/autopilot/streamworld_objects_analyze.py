@@ -17,6 +17,7 @@ Exit code 0 when every unknown asked passed, 1 otherwise (2: no SWOBJ run in the
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import os
 import re
 import sys
 
@@ -80,12 +81,43 @@ def this_run(rows: list[str]) -> list[str]:
     return rows[starts[-1]:] if starts else []
 
 
+def log_size(path: str) -> int:
+    """The log's size now (0 when there is none): where this launch's rows will start."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def rows_since(path: str, start: int) -> list[str]:
+    """The log's rows from byte `start` on (from its start when it is shorter now: renamed to .log.1 past its limit)."""
+    try:
+        with open(path, 'rb') as f:
+            if os.fstat(f.fileno()).st_size >= start:
+                f.seek(start)
+            data = f.read()
+    except OSError:
+        return []
+    return data.decode('utf-8', errors='replace').splitlines()
+
+
+def no_verdict_detail(result: dict) -> str:
+    """Why there is no verdict: the stop reasons, then the raw last SWOBJ line (the stop line itself not repeated)."""
+    parts = [f'stop: {s}' for s in result['stops']]
+    last = result['last']
+    if not last:
+        parts.append('no SWOBJ line in the log')
+    elif 'SWOBJ stop:' not in last:
+        parts.append(f'last SWOBJ line: {last}')
+    return '; '.join(parts)
+
+
 def analyze(rows: list[str]) -> dict:
     """{'verdict': {u: value} or None, 'done', 'stops', 'last', 'costs', 'lookups', 'verify', 'released'}."""
     lines = [f for f in (parse(r) for r in rows) if f]
     verdict = next((f for f in reversed(lines) if f['tag'] == 'verdict'), None)
     stops = [r[r.find('SWOBJ stop:') + len('SWOBJ stop: '):] for r in rows if 'SWOBJ stop:' in r]
-    swobj_rows = [r for r in rows if 'SWOBJ ' in r]
+    swobj_rows = [r for r in rows if 'SWOBJ ' in r and 'SWOBJ stop:' not in r]
     costs = {'build_us_max': {}, 'place_us_max': 0.0, 'frame_ms_max': 0.0, 'ws_mb': [], 'priv_mb': []}
     lookups = {}
     verify = []
@@ -147,7 +179,7 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     for u in UNKNOWNS:
         if verdict is None:
             lines.append(f'{u:4} {"FAIL":6} {"no_verdict":16} {TITLES[u]:28} '
-                         f'{"; ".join(result["stops"]) or "no verdict line: last " + result["last"]}')
+                         f'{no_verdict_detail(result)}')
             continue
         value = verdict[u]
         state = 'SKIP' if value in SKIP_VALUES else 'PASS' if value in PASS_VALUES[u] else 'FAIL'

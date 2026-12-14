@@ -180,7 +180,7 @@ struct StreamObj {
 - 工厂 `0x111C50(objmgr, out, matrix, cinfo)` 的输出是 **weak_ptr**（场景持有对象；第二遍在 `0x11AB58` 起用 `lock cmpxchg` 把它升成强引用）。cinfo+0x20 被工厂指向自己栈上的局部，只在工厂内有效。
 - Preload_Structure 字段：+8 MapMgr、+0x10 属性、+0x18 mapo 条目、+0x20 记录、+0x28 def、+0x3C 记录号（`building_structure_runtime` 按它查 `buildings.Find`；探针给 ≥ 原版记录数，查不到，楼走原版破坏）、+0xC0 / +0x180 / +0x240 渲染对象（umbra 句柄在各自 +0x10，`0x11B2870` 判非零即已注册）、+0x310 部件数组、+0x320 部件数。
 - (b) 模型选 `ksm_ym_parkbridge01`（NW_KOUSOUBLD601 的 `ksm_nw_pbridge01.mosb`，记录 3638；类型 1 建筑、耐久 50、单部件，带 `_lod.mdb` 无 lod2）：测试场地图 ig_Heigen601 的 MAD / RAB 里都没有这个名字（离线扫过），能真正考到「开图后按名查一个本图没引用的模型」；单部件，可以沿用 (a) 的部件结构只换名字。SGO 属性串借用 (a) 的那条（地图属性，非模型专属）。
-- 探针序列：游戏线程 `0x18DD30` 直查 `<part>.hkt`（u1 的旁证）→ 工作线程（或游戏线程，`thread=both` 时第二轮）`0x111020` 建 Preload → 游戏线程 `0x125AF0` + cinfo + `0x111C50` + Preload slot 0 → 射线 / umbra / Havok body 计数 → 对 0 号楼 `edf41c::Blast` → `0x118A1B0` Delete → 等 weak_ptr 过期 → 释放 Preload → 同一位置再来一轮。每次原版调用前写一行 `SWOBJ tag=enter what=...` 并立即落盘：游戏死了看日志最后一行。
+- 探针序列：先等场景就绪——测试场任务（RangePlace）、玩家、地图射线、MapMgr 四件、相机（`edf41c::CameraNow` 有画面且水平朝向长度 ≥ 0.1）全部满足并连续保持 3 s，最多等 60 s，超时 `SWOBJ stop: waited N s for <缺的那项>`；就绪写 `SWOBJ tag=ready waited_ms=`。第一轮实机在开始后 86 ms 因相机还没有画面就停了（2026-12-14），所以这些都是等待而非停止；只有签名核对失败、地图没有单部件 `.mosb`、会话中这类永久条件立即停。随后游戏线程 `0x18DD30` 直查 `<part>.hkt`（u1 的旁证）→ 工作线程（或游戏线程，`thread=both` 时第二轮）`0x111020` 建 Preload → 游戏线程 `0x125AF0` + cinfo + `0x111C50` + Preload slot 0 → 射线 / umbra / Havok body 计数 → 对 0 号楼 `edf41c::Blast` → `0x118A1B0` Delete → 等 weak_ptr 过期 → 释放 Preload → 同一位置再来一轮。每次原版调用前写一行 `SWOBJ tag=enter what=...` 并立即落盘：游戏死了看日志最后一行。
 
 ## 6. 仍未解（按严重度）
 

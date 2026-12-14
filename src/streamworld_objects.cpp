@@ -81,7 +81,7 @@ constexpr std::uint32_t kMostBodies=1u<<20;
 constexpr std::size_t kUpdateCount=0x458;
 // The schedule.
 constexpr int kPerFrame=4;                                  // Preloads / objects a frame on the game thread (§4)
-constexpr ULONGLONG kSceneMs=60000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000;
+constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000;
 constexpr float kRayUp=300.0f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
 constexpr std::size_t kSlotStride=(swobj::kFragmentMost+kCinfoSize+63)&~std::size_t{63};
 
@@ -384,6 +384,8 @@ struct Run {
     double frameMs=0.0,frameMax=0.0;   // this tick's, the step's worst
     float forward[2]{0.0f,1.0f};
     float player[3]{};
+    bool printsChecked=false;   // PrintsOk passed (once a run: the bytes do not change)
+    ULONGLONG readySince=0;     // the scene ready since (0: not ready this tick)
 };
 Run run;
 
@@ -517,20 +519,46 @@ bool Place(Slot& s) noexcept {
 RoundStats& Stats() noexcept { return run.stats[run.m].round[run.round]; }
 
 // --- the steps ---
+// What the scene still lacks before the probe can start (nullptr: ready). Each of these comes in its own time after
+// the mission starts (the player spawns, the map's rays load, the camera gets its first view), so they are waited for.
+const char* SceneMissing(unsigned char*& human,float* eye,float* fwd) noexcept {
+    if(!RangePlaceOn())return "the test range mission (RangePlace)";
+    human=PlayerHuman();
+    if(!human)return "the player";
+    if(!MapRayReady())return "the map's rays";
+    run.map=MapNow();
+    if(!run.map.mgr)return "the map (MapMgr, mapb, mapo, MapResource)";
+    if(!edf41c::CameraNow(eye,fwd))return "the camera";
+    if(std::sqrt(fwd[0]*fwd[0]+fwd[2]*fwd[2])<0.1f)return "the camera to look level (it looks straight up or down)";
+    return nullptr;
+}
+
 void ProbeSceneStep() noexcept {
     if(InSession()){Stop("a session is on (the probe runs alone)");return;}
-    unsigned char* const human=PlayerHuman();
-    if(!RangePlaceOn() || !human || !MapRayReady()) {
-        if(GameMs()-run.since>kSceneMs)Stop("no test range mission with a player and map rays within 60 s");
+    if(!run.printsChecked) {
+        if(!PrintsOk()){Stop(nullptr);return;}
+        run.printsChecked=true;
+    }
+    unsigned char* human=nullptr;
+    float eye[3],fwd[3];
+    const ULONGLONG now=GameMs();
+    const char* const missing=SceneMissing(human,eye,fwd);
+    if(missing) {
+        run.readySince=0;
+        if(now-run.since>kSceneMs) {
+            char why[160];
+            std::snprintf(why,sizeof why,"waited %llu s for %s",static_cast<unsigned long long>((now-run.since)/1000),missing);
+            Stop(why);
+        }
         return;
     }
-    if(!PrintsOk()){Stop(nullptr);return;}
-    run.map=MapNow();
-    if(!run.map.mgr){Stop("no map (MapMgr, mapb, mapo, MapResource)");return;}
-    float eye[3],fwd[3];
-    if(!edf41c::CameraNow(eye,fwd)){Stop("no camera");return;}
+    if(!run.readySince)run.readySince=now;
+    if(now-run.readySince<kReadyMs) {   // ready this long without a break: the spawn and the first camera moves are over
+        if(now-run.since>kSceneMs)Stop("the scene never stayed ready for 3 s within 60 s");
+        return;
+    }
+    Log("SWOBJ tag=ready waited_ms=%llu",static_cast<unsigned long long>(now-run.since));
     const float len=std::sqrt(fwd[0]*fwd[0]+fwd[2]*fwd[2]);
-    if(len<0.1f){Stop("the camera looks straight up or down");return;}
     run.forward[0]=fwd[0]/len;run.forward[1]=fwd[2]/len;
     std::memcpy(run.player,human+kPosition,12);
     Model stock;

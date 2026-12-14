@@ -1,6 +1,9 @@
 """tests/autopilot/streamworld_objects_analyze.py on made-up SWOBJ logs: the line parser, the run's slice of an appended
-log, a passing run, a failing unknown, a skipped model b, and a run that died before its verdict."""
+log, a passing run, a failing unknown, a skipped model b, a run that died before its verdict, a run stopped before its
+scene, and the launch's own rows read from the byte the log had when the launch began."""
+import os
 import sys
+import tempfile
 
 import streamworld_objects_analyze as sa
 
@@ -80,6 +83,30 @@ check(not ok and all(' FAIL ' in line and 'no_verdict' in line for line in lines
 check('SWOBJ tag=released model=b round=1' in lines[2], 'no verdict: the last SWOBJ line shown')
 lines, ok = sa.table(sa.analyze(run(stop='objects still alive 15 s after Delete', u3='not_expired')))
 check(not ok and any(line.startswith('stopped: objects still alive') for line in lines), 'a stop fails the run')
+
+# a stop before the scene (the first in-game run: 86 ms after start, before the camera): the detail names the stop and
+# shows the last SWOBJ line before it, raw
+early = ['[18:12:35.778] SWOBJ request queued: n=4 d=200 models=ab thread=both b=ksm_ym_parkbridge01',
+         '[18:13:13.714] SWOBJ start: n=4 d=200 spacing=60 models=ab thread=both dur=50 dmg=100000 r=8.0 b=x',
+         '[18:14:13.800] SWOBJ stop: waited 60 s for the camera']
+result = sa.analyze(early)
+lines, ok = sa.table(result)
+check(not ok and result['last'].startswith('[18:13:13.714] SWOBJ start:'), 'early stop: the last non-stop SWOBJ line')
+check('stop: waited 60 s for the camera' in lines[2] and 'last SWOBJ line: [18:13:13.714] SWOBJ start: n=4' in lines[2],
+      'early stop: the detail has the stop and the raw last line')
+check(sa.no_verdict_detail(sa.analyze([])) == 'no SWOBJ line in the log', 'no rows: said so')
+
+# rows_since: only what the launch appended; the whole file when it is shorter than the start (rolled over)
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, 'EDF6VehicleCrew.log')
+    check(sa.log_size(path) == 0 and sa.rows_since(path, 0) == [], 'no log: size 0, no rows')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('[a] SWOBJ request queued: old\n[a] SWOBJ done\n')
+    start = sa.log_size(path)
+    with open(path, 'a', encoding='utf-8', newline='\n') as f:
+        f.write(early[0] + '\n' + early[1] + '\n')
+    check(sa.rows_since(path, start) == early[:2], 'rows since the launch began: the old run left out')
+    check(len(sa.rows_since(path, start + 10**6)) == 4, 'a log shorter than the start (rolled over): read whole')
 
 if failures:
     print(f'{len(failures)} failed')

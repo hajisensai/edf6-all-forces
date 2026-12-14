@@ -13,14 +13,13 @@ tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unkno
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
-wait). The game must be closed. The run's log is copied to build/streamworld_objects.log. Exit code: 0 when every unknown
-passed, else 1.
+wait). The game must be closed. Only this launch's rows of the log (from its size when the launch began) are kept, in
+build/streamworld_objects.log, and analysed from there. Exit code: 0 when every unknown passed, else 1.
 """
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import os
-import shutil
 import sys
 import time
 
@@ -47,11 +46,12 @@ def options(argv: list[str]) -> dict:
     return o
 
 
-def until_ended(game: str):
-    """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way."""
+def until_ended(log: str, start: int):
+    """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way: only the rows this
+    launch appended (from byte `start`), so an earlier launch's `SWOBJ done` cannot end it."""
     def watch() -> None:
         while True:
-            rows = analyze.this_run(drive.crew_rows(game))
+            rows = analyze.rows_since(log, start)
             if any(part in r for r in rows for part in ENDED):
                 return
             time.sleep(1)
@@ -74,26 +74,35 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     probe = f'probe swobj n={o["n"]} d={o["d"]} models=ab thread={o["thread"]} b={o["b"]}'
-    # the scene, then 2 models x 2 rounds of settle 1.5 s, the hit 3 s (round 0), expiry up to 15 s, release 0.5 s
-    seconds = 120 + 2 * 2 * 25
+    # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
+    # rounds of settle 1.5 s, the hit 3 s (round 0), expiry up to 15 s, release 0.5 s
+    seconds = 180 + 2 * 2 * 25
+    kept = os.path.join(drive.ROOT, 'build', 'streamworld_objects.log')
+    rc = 1
     with gamelease.lease(game, 'streamworld_objects_run.py ' + ' '.join(argv)):
         allforces_launch.mount(game, for_game=True)
         try:
-            rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
-                           ini=('RangePlace=1',), extra=(probe,), during=until_ended(game))
-            src = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
-            kept = os.path.join(drive.ROOT, 'build', 'streamworld_objects.log')
-            if os.path.isfile(src):
-                shutil.copyfile(src, kept)
+            # The log of the mounted All Forces: <game>/Mods is the player's own again once unmounted (no SWOBJ row
+            # there). Only this launch's rows are kept.
+            log = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
+            start = analyze.log_size(log)
+            try:
+                rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
+                               ini=('RangePlace=1',), extra=(probe,), during=until_ended(log, start))
+            finally:
+                with open(kept, 'w', encoding='utf-8', newline='\n') as f:
+                    f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
         finally:
             if drive.game_pids():
                 print('!!! the game is still running: All Forces stays mounted (allforces_launch.recover)')
             else:
                 allforces_launch.unmount(game)
-        rows = analyze.this_run(drive.crew_rows(game))
-    lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc})')
+    with open(kept, encoding='utf-8', errors='replace') as f:
+        rows = analyze.this_run(f.read().splitlines())
+    lines, ok = analyze.table(analyze.analyze(rows), f'{probe} (drive.py rc {rc}, {kept})')
     if not rows:
-        lines.append('no SWOBJ run in the log (the probe never got the request: see PROBE swobj in the autopilot log)')
+        lines.append('no SWOBJ run in this launch\'s log (the probe never got the request: see PROBE swobj in the '
+                     'autopilot log)')
         ok = False
     print('\n'.join(lines))
     print('PASS' if ok else 'FAIL')
