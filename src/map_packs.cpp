@@ -23,6 +23,7 @@
 #include "edf_layout.h"
 #include "memory.h"
 #include "plugin_log.h"
+#include <new>
 #include <Windows.h>
 #include <psapi.h>
 #include <atomic>
@@ -166,11 +167,15 @@ void DropStrong(unsigned char* c) noexcept {
 // The references held on a pack's resources from outside it: over its cache's two loaded tables, per distinct control
 // block, its use count less the table entries holding it. -1 when the cache is busy (asked again next time).
 int Referencers(unsigned char* cache) noexcept {
+    constexpr int kMost=2048;
+    // 24 KB of scratch made on first use, not in the image's .data (tests/plugin_image_size_guard.py)
+    struct Scratch { unsigned char* ctrl[kMost]; int held[kMost]; };
+    static Scratch* const scratch=new(std::nothrow) Scratch;
+    if(!scratch)return -1;
+    unsigned char** const ctrl=scratch->ctrl;
+    int* const held=scratch->held;
     auto* const cs=reinterpret_cast<CRITICAL_SECTION*>(cache);
     if(!TryEnterCriticalSection(cs))return -1;
-    constexpr int kMost=2048;
-    static unsigned char* ctrl[kMost];
-    static int held[kMost];
     int n=0;
     bool over=false;
     for(const std::size_t head:kLoadedHeads) {

@@ -9,8 +9,8 @@ the game is quit, everything put back, and tests/autopilot/streamworld_analyze.p
 
   python tests/autopilot/streamworld_run.py [--dist 50000] [--speed 400] [--slots 9] [--digs 3] [--tow] [--mission range]
 
---tow flies the player's own soldier round the track (its velocity written each frame, as the parachute's) instead of a
-virtual focus: the blocks follow the game's own foci (the player and its 3 s look-ahead), the camera and the move area a
+--tow flies the player's own soldier round the track (put on the track point every frame by the stock warp, its velocity
+set along it; the velocity alone tops out at ~212 m/s) instead of a virtual focus: the blocks follow the game's own foci (the player and its 3 s look-ahead), the camera and the move area a
 real object.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
