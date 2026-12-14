@@ -2401,6 +2401,12 @@ target_include_directories(npc_tier_test PRIVATE src common)
 target_compile_options(npc_tier_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks npc_tier_test)
 add_test(NAME npc_tier COMMAND npc_tier_test)
+# The friendly squads' own goals (src/npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md).
+add_executable(npc_goal_logic_test EXCLUDE_FROM_ALL tests/npc_goal_logic_test.cpp)
+target_include_directories(npc_goal_logic_test PRIVATE src common)
+target_compile_options(npc_goal_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks npc_goal_logic_test)
+add_test(NAME npc_goal_logic COMMAND npc_goal_logic_test)
 # The commander mode's decisions (src/commander_logic.h, docs/feature-2026-11-21-commander-mode.md).
 add_executable(commander_logic_test EXCLUDE_FROM_ALL tests/commander_logic_test.cpp)
 target_include_directories(commander_logic_test PRIVATE src common)
