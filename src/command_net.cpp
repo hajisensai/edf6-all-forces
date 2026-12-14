@@ -125,6 +125,31 @@ unsigned ReadMapCommandWays(const ObjRef& unit,mapcmd::Command* current,float (*
     for(unsigned i=0;i<n;++i)for(unsigned c=0;c<3;++c)at[i][c]=ways.at[i][c];
     return n;
 }
+void SyncMapCommandGoals(const MapCommandGoal* list,unsigned count) noexcept {
+    if(!context.ready || !context.host)return;
+    unsigned char ids[command_net::Session::kGoalUnits][32]{};unsigned published=0;
+    for(unsigned i=0;i<count && published<command_net::Session::kGoalUnits;++i) {
+        if(!list[i].kind || list[i].kind>command_net::kGoalKinds)continue;
+        if(!Id(ObjRef{list[i].obj,list[i].ctrl},ids[published],true))continue;   // no native identity: nothing a client can match
+        command_net::Goal g;g.kind=list[i].kind;g.drives=list[i].drives;std::memcpy(g.at,list[i].at,12);
+        commands.PublishGoal(ids[published],g);
+        ++published;
+    }
+    unsigned char out[command_net::Session::kGoalUnits][32];
+    const unsigned n=commands.PublishedGoals(out,command_net::Session::kGoalUnits);
+    for(unsigned i=0;i<n;++i) {
+        bool now=false;
+        for(unsigned k=0;k<published && !now;++k)now=!std::memcmp(out[i],ids[k],32);
+        if(!now)commands.PublishGoal(out[i],command_net::Goal{});   // its goal gone (or its unit): cleared on every map
+    }
+}
+bool ReadMapCommandGoal(const ObjRef& unit,std::uint8_t* kind,bool* drives,float* at) noexcept {
+    if(!context.ready || context.host || !kind || !drives || !at)return false;
+    unsigned char id[32];command_net::Goal goal;
+    if(!Id(unit,id,true) || !commands.GoalOf(id,&goal))return false;
+    *kind=static_cast<std::uint8_t>(goal.kind);*drives=goal.drives;std::memcpy(at,goal.at,12);
+    return true;
+}
 bool SendMapPing(const ObjRef& requester,const float* at,unsigned kind) noexcept {
     SupportNetTick();
     if(!at || !commands.Ready())return false;

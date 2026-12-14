@@ -90,6 +90,8 @@ bool ReadMapCommandNetworkResult(CommandNetworkResult* out) noexcept {*out=netwo
 bool MapCommandNetworkReady() noexcept {return true;}
 void SyncMapCommandWays(const MapCommandWays*,unsigned) noexcept {}
 unsigned ReadMapCommandWays(const ObjRef&,Command*,float (*)[3],unsigned) noexcept {return 0;}
+void SyncMapCommandGoals(const MapCommandGoal*,unsigned) noexcept {}
+bool ReadMapCommandGoal(const ObjRef&,std::uint8_t*,bool*,float*) noexcept {return false;}
 bool SendMapPing(const ObjRef&,const float*,unsigned) noexcept {return false;}
 bool SupportWithdrawVehicle(const void*) noexcept {return false;}
 

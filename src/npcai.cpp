@@ -1667,9 +1667,14 @@ struct Squad {
 std::deque<Squad> squads;
 // The order a squad carries out now (npc_goal_logic.h Effective): the player's (any map order, a transport's, a
 // support call's, a dismissal's guard) while it has one, else its goal's; on a support route neither (the route's).
-// An arrival's change (Pursue: a move become a guard) lands on whichever it is.
-Command& Exec(Squad& q) noexcept { return q.cmd.order!=Order::none || q.routeActive ? q.cmd : q.goalCmd; }
-const Command& Exec(const Squad& q) noexcept { return q.cmd.order!=Order::none || q.routeActive ? q.cmd : q.goalCmd; }
+// An arrival's change (Pursue: a move become a guard) lands on whichever it is. A goal made under another lead (the
+// squad recruited, dismissed or taken by a script since its last goal frame: GoalFrame resets the base on its next) is
+// none of its own now: the squad's order.
+bool GoalRuns(const Squad& q) noexcept {
+    return q.cmd.order==Order::none && !q.routeActive && q.goalLeadSet && q.goalLead==npc::LeadOf(q.control);
+}
+Command& Exec(Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
+const Command& Exec(const Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
 edf::PtrIndex squadIndex;
 npc::Cooldowns<kCooldowns> cooldowns;
 int dismissedCount=0;   // squads cooling down now (their +0x540 to give back)
@@ -4029,6 +4034,17 @@ const char* StatusOf(const Squad& q,ULONGLONG ms,char* buf,std::size_t size) noe
 }
 }  // namespace
 
+namespace {
+// The map's mark of a squad's own goal (mapcmd.h CommandUnit::goal): none for the follow it was always on (its line to
+// the player is drawn as it was) and while a script or a support route has it.
+std::uint8_t GoalMark(const Squad& q,bool* drives,float* at) noexcept {
+    const npcgoal::Goal& g=q.goal.current;
+    *drives=false;
+    if(!Cfg().npcGoals || npc::Scripted(q.control) || q.routeActive || g.kind==npcgoal::Kind::none || g.kind==npcgoal::Kind::follow)return 0;
+    *drives=q.cmd.order==Order::none;std::memcpy(at,g.at,12);
+    return static_cast<std::uint8_t>(g.kind);
+}
+}  // namespace
 int SquadCommandUnits(CommandUnit* out,int most) noexcept {
     if(!ok || !Cfg().customNpcAi)return 0;
     const ULONGLONG ms=GameMs();
@@ -4047,6 +4063,7 @@ int SquadCommandUnits(CommandUnit* out,int most) noexcept {
         out[n].joinOnly=joinOnly;
         out[n].withdraws=TransportWithdrawable(q.top.obj);   // WITHDRAW sends its transport off (else it dismisses a recruited one)
         out[n].sprints=true;   // every class: the dashes unrested, the rollers' walk rolled (Mobility)
+        out[n].goal=GoalMark(q,&out[n].goalDrives,out[n].goalAt);
         std::memcpy(out[n++].pos,static_cast<const unsigned char*>(q.top.obj)+kPosition,12);
     }
     for(int i=0;i<remoteSquadCount && n<most;++i) {
@@ -4088,12 +4105,14 @@ int SquadRows(SquadRow* out,int most,SquadTally* tally) noexcept {
         r.cooldown=q.dismissed ? static_cast<int>((cooldowns.Left(SquadKey(q.top.obj),ms)+999)/1000) : 0;
         r.now=q.cmd;r.locked=npc::Scripted(q.control) && !JoinOnly(q.control,q.top.obj);r.riding=SquadRiding(q);
         r.hp=q.hp;r.hpMax=q.hpMax;
+        {float at[3];r.goal=GoalMark(q,&r.goalDrives,at);}
         r.rank=mapcmd::SquadRank(q.control==npc::Control::recruited,r.locked,r.riding);
     }
     for(int i=0;i<remoteSquadCount;++i) {
         const auto& q=remoteSquads[static_cast<std::size_t>(i)];auto& row=all[static_cast<std::size_t>(n++)];row={};
         row.leader=q.top.obj;row.identity=q.top;row.alive=q.alive;row.hp=q.hp;row.hpMax=q.hpMax;row.locked=npc::Scripted(q.control) && !JoinOnly(q.control,q.top.obj);
         row.riding=!HumanOnFoot(static_cast<const unsigned char*>(q.top.obj));
+        {float at[3];if(!ReadMapCommandGoal(q.top,&row.goal,&row.goalDrives,at))row.goal=0;}   // its host's goal (Kind::goal)
         std::snprintf(row.name,sizeof(row.name),"%s",kClassWords[q.cls]);std::snprintf(row.status,sizeof(row.status),"%s",row.locked ? "SCRIPT" : "REMOTE");
         row.rank=mapcmd::SquadRank(q.control==npc::Control::recruited,row.locked,row.riding);
     }

@@ -125,6 +125,15 @@ unsigned waysSyncs=0,waysShared=0;MapCommandWays waysLast{};
 void SyncMapCommandWays(const MapCommandWays* list,unsigned count) noexcept {
     ++waysSyncs;waysShared=count;if(count)waysLast=list[0];
 }
+// Kind::goal (command_net.cpp): what the host shares, the host's goal of a unit.
+unsigned goalSyncs=0,goalsShared=0;MapCommandGoal goalLast{};
+void SyncMapCommandGoals(const MapCommandGoal* list,unsigned count) noexcept {++goalSyncs;goalsShared=count;if(count)goalLast=list[0];}
+const void* hostGoalUnit=nullptr;std::uint8_t hostGoalKind=0;bool hostGoalDrives=false;float hostGoalAt[3]{};
+bool ReadMapCommandGoal(const ObjRef& unit,std::uint8_t* kind,bool* drives,float* at) noexcept {
+    if(!hostGoalUnit || unit.obj!=hostGoalUnit)return false;
+    *kind=hostGoalKind;*drives=hostGoalDrives;for(unsigned c=0;c<3;++c)at[c]=hostGoalAt[c];
+    return true;
+}
 const void* hostWaysUnit=nullptr;unsigned hostWaysN=0;float hostWaysAt[8][3]{};Command hostWaysNow{};
 unsigned ReadMapCommandWays(const ObjRef& unit,Command* current,float (*at)[3],unsigned most) noexcept {
     if(!hostWaysUnit || unit.obj!=hostWaysUnit)return 0;

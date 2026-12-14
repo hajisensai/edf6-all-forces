@@ -366,6 +366,19 @@ alignas(16) const float kMapPathReverse[4]={0.85f,0.5f,1.0f,1.0f};   // a revers
 // an attack-move amber, a fast move green, a reverse violet, an unload yellow, a guard the map's own cyan.
 const float* MapPathColour(Order o) noexcept;
 constexpr float kMapGuardRing=12.0f;      // m: the ring at a guard order's point (formation slots are 30 m apart)
+// A unit's own goal (npc_goal_logic.h npcgoal::Kind; mapcmd.h CommandUnit::goal) as the map names it: AUTO: ...; null
+// for none (and the follow, named by its order as it always was).
+const wchar_t* MapGoalWord(std::uint8_t kind) noexcept {
+    switch(kind) {
+    case 2: return Tr(Tx::goalHold);
+    case 3: return Tr(Tx::goalAdvance);
+    case 4: return Tr(Tx::goalEscort);
+    case 5: return Tr(Tx::goalHunt);
+    case 6: return Tr(Tx::goalSupport);
+    case 7: return Tr(Tx::goalRegroup);
+    default: return nullptr;
+    }
+}
 // The squad panel (docs/npc-ai-design.md §6.1), the map's right edge under the title band: a row a squad (the number key
 // that picks it, its class, members alive, what it is doing, its order), selected rows white, a script's grey.
 const wchar_t* MapOrderWord(Order o) noexcept {
@@ -460,7 +473,8 @@ void MapRosterHead(const MapCommandReadout& c,const int* cls,int n,int group,wch
 void MapRosterRow(const MapCommandReadout& c,int i,wchar_t* out,std::size_t size) noexcept {
     const SquadRow& r=c.squad[i];
     wchar_t key[16],status[32];MapGroupDigits(c.squadGroups[i],key,_countof(key));MapSquadStatus(r,status,_countof(status));
-    _snwprintf_s(out,size,_TRUNCATE,L"%ls x%d  %ls  %ls",key,r.alive,status,MapOrderWord(r.now.order));
+    const wchar_t* goal=r.now.order==Order::none && r.goalDrives ? MapGoalWord(r.goal) : nullptr;   // no order of the player's: its own goal
+    _snwprintf_s(out,size,_TRUNCATE,L"%ls x%d  %ls  %ls",key,r.alive,status,goal ? goal : MapOrderWord(r.now.order));
 }
 // A health bar from x0 to x1 about y: dark, filled by hp / hpMax green, amber under 60 %, red under 30 %; none unknown.
 alignas(16) const float kRosterBarBack[4]={0.0f,0.0f,0.0f,0.6f};
@@ -981,7 +995,8 @@ void MapSelectionCards(void* drawer,void* ctx,Text* text,float s,const MapComman
             Label(text,lines,at,x,line2,0,chipScale,rgba,L"%ls",word1);
             if(*at>before){FitLine(text,lines[*at-1],x,q.x1-pad);x=lines[*at-1].x+lines[*at-1].w+8.0f*s;}
         };
-        chip(dim ? kMapLocked : MapPathColour(u.now.order),MapOrderWord(u.now.order));
+        if(const wchar_t* goal=u.now.order==Order::none && u.goalDrives ? MapGoalWord(u.goal) : nullptr)chip(dim ? kMapLocked : kMapOrderDim,goal);
+        else chip(dim ? kMapLocked : MapPathColour(u.now.order),MapOrderWord(u.now.order));
         if(u.owner==kCmdOwnerHeli || u.owner==kCmdOwnerJet) {
             const float* rgba=dim || u.high<0 ? kMapLocked : u.high ? kMapOrder : kAmber;
             if(u.high>=0 && x+10.0f*s<q.x1-pad) {
@@ -2016,6 +2031,22 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
                 from=u.way[w];
             }
         }
+        // Its own goal with no order of the player's on it (npc_goal_logic.h): a dashed dim line to the goal's point, a
+        // dashed ring there (none while it stands inside that ring), AUTO: ... under the mark. A player's order draws
+        // instead (above), the goal kept under it.
+        const wchar_t* goalWord=u.now.order==Order::none && u.goalDrives ? MapGoalWord(u.goal) : nullptr;
+        const float goalDx=u.goalAt[0]-u.pos[0],goalDz=u.goalAt[2]-u.pos[2];
+        if(goalWord && goalDx*goalDx+goalDz*goalDz>kMapGuardRing*kMapGuardRing) {
+            float last[3];
+            for(int k=0;k<=16;++k) {
+                const float a=kTurn*static_cast<float>(k)/16.0f;
+                const float q[3]={u.goalAt[0]+std::sin(a)*kMapGuardRing,u.goalAt[1]+1.0f,u.goalAt[2]+std::cos(a)*kMapGuardRing};
+                if(k && (k&1))MapLine(drawer,ctx,vp,width,height,last,q,1.5f*s,kMapOrderDim);
+                std::memcpy(last,q,12);
+            }
+            float gx,gy,depth;
+            if(shown && Project(vp,u.goalAt,width,height,&gx,&gy,&depth))MapPathArrow(drawer,ctx,ux,uy,gx,gy,1.0f*s,s,true,kMapOrderDim);
+        }
         if(!shown)continue;
         Arc(drawer,ctx,ux,uy,13.0f*s,0.0f,kTurn,1.5f*s,20,u.selected ? kWhite : u.locked ? kMapLocked : kMapOrderDim);
         if(u.selected)MapBrackets(drawer,ctx,ux,uy,20.0f*s,2.5f*s,kWhite);
@@ -2025,6 +2056,7 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
         }
         if(u.owner==kCmdOwnerHeli || u.owner==kCmdOwnerJet)MapAltitudeTag(drawer,ctx,text,vp,width,height,s,u,body,ux,uy,lines,at);
         if(u.now.order==Order::follow)WorldLabel(text,lines,at,vp,width,height,body,WorldKey(kWorldMapUnit,u.of),0.0f,22.0f*s,1,kLineScale*0.6f,kMapOrder,L"%ls",Tr(Tx::orderFollow));
+        else if(goalWord)WorldLabel(text,lines,at,vp,width,height,body,WorldKey(kWorldMapUnit,u.of),0.0f,22.0f*s,1,kLineScale*0.6f,kMapOrderDim,L"%ls",goalWord);
         if(u.selected && c.selected==1) {
             wchar_t kind[48];
             MapUnitName(u.name,kind,_countof(kind));
