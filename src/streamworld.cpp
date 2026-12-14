@@ -12,8 +12,8 @@
 //    of 0x11B2870); the leaf's vertices drawn from a copy G of the chunk with a vertex buffer of its own (VbBuild
 //    0x115F970 on the device FieldRender's build ran with), L+0xF8 -> G, the old G freed kRetireFrames later (the render
 //    thread may hold it); the index buffers are the chunk's own (the grid's triangles never change).
-// The map's own ground pieces (every other Preload_Fmex with a body: the test range's plain and its rims) are sunk out of
-// the way the same way (bodies and leaves moved down) while the streamed ground is live, and put back after.
+// A map with the pool has no ground of its own (the installer takes the test range's plain, its rims, its rocks and its far
+// pieces out: pylib/streamworld.py): the pool's blocks are its only ground.
 // The work: a worker thread builds a block's samples and vertices (streamworld::BuildBlock: base ground plus the edits,
 // pure); the game thread (the tick, outside the physics step) plans, publishes at most kPublishPerFrame blocks a frame
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
@@ -97,7 +97,6 @@ constexpr std::uint64_t kMostObjects=1u<<16;
 
 // --- the runtime's own -----------------------------------------------------------------------------------------------
 constexpr double kWindowMargin=100.0;     // m a live block keeps from the Havok world's side
-constexpr float kSinkRoom=600.0f;         // m over the Havok world's floor the map's own ground is sunk to
 constexpr double kPlayerRadius=1536.0;    // m: the 5 x 5 ring's reach round the player (§2)
 constexpr double kLookAheadS=3.0;         // s the player / vehicle's motion is looked ahead
 constexpr double kShellRadius=48.0,kShellTime=30.0;
@@ -126,14 +125,6 @@ struct Block {
     std::uint32_t readyGen=0;
     unsigned assigned=0;            // times moved to a new key (the probe's recycling count)
 };
-struct Moved { unsigned char* body; float pos0[3]; };
-struct Foreign {
-    unsigned char* fmex=nullptr;
-    std::vector<Moved> bodies;
-    std::vector<Leaf> chunks;
-    float dy=0.0f;
-    bool sunk=false;
-};
 struct Retired { unsigned char* image; ULONGLONG at; };
 
 enum class Phase : std::uint8_t { kOff,kWaiting,kLive,kRefused };
@@ -143,10 +134,8 @@ SRWLOCK lock=SRWLOCK_INIT;
 std::shared_ptr<const sw::StreamFile> stream;   // this map's STREAM, null: not streamed
 std::wstring mapName;
 unsigned char* poolFmex[sw::kPoolSlots]={};
-std::vector<unsigned char*> foreignFmex;
 std::vector<Retired> retired;
 Block blocks[sw::kPoolSlots];
-std::vector<Foreign> foreign;
 Phase phase=Phase::kOff;
 std::atomic<int> livePhase{0};   // 0 off, 1 waiting, 2 live (StreamWorldPlayArea / TakesBlasts read it lock-free)
 std::atomic<void*> device{nullptr};
@@ -161,6 +150,8 @@ std::vector<sw::Focus> extraFoci;
 std::vector<int> activeSlots;          // the slots the planner may use (the probe caps it)
 std::vector<sw::Slot> planSlots(sw::kPoolSlots);
 ULONGLONG waitingSince=0;
+double layAt=0.0;                      // NowMs the player's block was laid
+bool filled=false;                     // the first ring all live (logged once)
 bool flushed=false;                    // this frame's object updates flushed before the first Havok write
 double lastFrameMs=0.0,windowMaxMs=0.0;
 int windowPublishes=0;
@@ -401,75 +392,6 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     return true;
 }
 
-// The map's own ground (the Fmex that are not the pool's and have a body), sunk under the streamed ground.
-void SinkForeign() noexcept {
-    unsigned char* const h=Holder();
-    if(!h)return;
-    const float floorY=-static_cast<float>(HavokHalf())+kSinkRoom;
-    int sunk=0,bodies=0;
-    for(unsigned char* fmex:foreignFmex) {
-        Foreign f;
-        f.fmex=fmex;
-        for(unsigned char* body:BodiesOf(fmex)) {
-            std::uint32_t id=0;
-            if(!BodyLive(body,h,&id))continue;
-            Moved m{body,{}};
-            std::memcpy(m.pos0,HkBody(h,id)+kBodyPos,12);
-            f.bodies.push_back(m);
-        }
-        if(f.bodies.empty())continue;   // a far piece, drawn only far away: no ground of the near world
-        float top=-INFINITY;
-        for(const Moved& m:f.bodies)top=(std::max)(top,m.pos0[1]);
-        for(unsigned char* c:ChunksOf(fmex)) {
-            Leaf l;
-            l.chunk=c;
-            std::memcpy(l.box0,c+kChunkBox,sizeof l.box0);std::memcpy(l.world0,c+kChunkWorld,sizeof l.world0);
-            std::memcpy(l.obb0,c+kChunkObb,sizeof l.obb0);
-            top=(std::max)(top,l.world0[13]+l.box0[1]+std::fabs(l.box0[5]));
-            f.chunks.push_back(l);
-        }
-        f.dy=floorY-top;
-        if(!(f.dy<0.0f) || !std::isfinite(f.dy))continue;
-        for(Moved& m:f.bodies) {
-            std::uint32_t id=0;
-            if(!BodyLive(m.body,h,&id))continue;
-            const float to[3]={m.pos0[0],m.pos0[1]+f.dy,m.pos0[2]};
-            MoveBody(m.body,h,id,to);
-            ++bodies;
-        }
-        const float* k=ObbW();
-        for(Leaf& l:f.chunks) {
-            float w[16],obb[16];
-            std::memcpy(w,l.world0,sizeof w);std::memcpy(obb,l.obb0,sizeof obb);
-            w[13]+=f.dy;obb[13]+=k[1]*f.dy;   // the box's row 3 is centre over the matrix + w * its translation
-            std::memcpy(l.chunk+kChunkWorld,w,sizeof w);std::memcpy(l.chunk+kChunkObb,obb,sizeof obb);
-            PlaceUmbra(l.chunk);
-        }
-        f.sunk=true;
-        ++sunk;
-        Log("STREAMWORLD the map's own ground piece %p sunk %.0f m (%zu bodies, %zu chunks)",fmex,static_cast<double>(f.dy),
-            f.bodies.size(),f.chunks.size());
-        foreign.push_back(std::move(f));
-    }
-    if(sunk)Log("STREAMWORLD %d of the map's own ground pieces (%d bodies) sunk under the streamed ground",sunk,bodies);
-}
-void RaiseForeign() noexcept {
-    unsigned char* const h=Holder();
-    for(Foreign& f:foreign) {
-        if(!f.sunk)continue;
-        for(Moved& m:f.bodies) {
-            std::uint32_t id=0;
-            if(h && BodyLive(m.body,h,&id))MoveBody(m.body,h,id,m.pos0);
-        }
-        for(Leaf& l:f.chunks) {
-            std::memcpy(l.chunk+kChunkWorld,l.world0,sizeof l.world0);std::memcpy(l.chunk+kChunkObb,l.obb0,sizeof l.obb0);
-            PlaceUmbra(l.chunk);
-        }
-        f.sunk=false;
-    }
-    foreign.clear();
-}
-
 // --- a block's publication ---------------------------------------------------------------------------------------------
 sw::Window CurrentWindow() noexcept {
     sw::Window w;
@@ -565,16 +487,15 @@ void FreeRetired(bool all) noexcept {
     }),retired.end());
 }
 
-// Everything back as the map made it: blocks parked, the map's own ground raised, the plan and the builds dropped.
+// Everything back as the map made it: blocks parked, the plan and the builds dropped.
 void PutBackAll(const char* why) noexcept {
     int parked=0;
     for(int s=0;s<sw::kPoolSlots;++s)
         if(blocks[s].resolved && (blocks[s].live || blocks[s].leaves[0].pub)){Park(s);++parked;}
-    RaiseForeign();
     DropJobs();
     for(Block& b:blocks){b.ready.reset();b.live=false;}
     for(sw::Slot& s:planSlots)s=sw::Slot{};
-    if(parked || phase==Phase::kLive)Log("STREAMWORLD %s: %d blocks parked, the map's own ground put back",why,parked);
+    if(parked || phase==Phase::kLive)Log("STREAMWORLD %s: %d blocks parked",why,parked);
 }
 
 // --- the edits ---------------------------------------------------------------------------------------------------------
@@ -964,36 +885,31 @@ bool Lay() noexcept {
     const float* p=reinterpret_cast<const float*>(human+kPosition);
     origin=sw::Origin{0.0,0.0,0.0};
     origin.y=edits->Sample(p[0],p[2])-static_cast<double>(p[1]);
-    // The first ring, built here and now (the player must not fall): every wanted block of the window.
-    std::vector<sw::Focus> foci{sw::Focus{static_cast<double>(p[0]),static_cast<double>(p[2]),playerRadius,sw::kPlayer}};
-    std::set<sw::BlockKey> pinned{sw::BlockOf(p[0],p[2])};
-    std::vector<sw::Slot> slots(sw::kPoolSlots);
-    w=CurrentWindow();
-    const sw::PlanResult r=sw::Plan(foci,slots,pinned,sw::PlanParams{sw::kPoolSlots,512.0},&w);
+    // The player's block, built and laid here and now (the player must not fall); the rest of the ring follows from the
+    // worker a block a frame (LiveTick), the player's first.
+    const sw::BlockKey under=sw::BlockOf(p[0],p[2]);
     const double t0=NowMs();
-    int laid=0;
-    for(const sw::Op& op:r.ops) {
+    {
         sw::BlockBuild b;
-        sw::BuildBlock(*edits,op.to,origin.y,b);
-        Block& k=blocks[op.slot];
+        sw::BuildBlock(*edits,under,origin.y,b);
+        Block& k=blocks[0];
         ++k.gen;
-        if(!Publish(op.slot,b)) {
-            Log("STREAMWORLD refused: block (%d,%d) could not be laid",op.to.x,op.to.z);
+        if(!Publish(0,b)) {
+            Log("STREAMWORLD refused: the player's block (%d,%d) could not be laid",under.x,under.z);
             PutBackAll("refused");
             phase=Phase::kRefused;livePhase=0;
             return false;
         }
         k.pubGen=k.gen;++k.assigned;
-        planSlots[static_cast<std::size_t>(op.slot)]=sw::Slot{true,op.to};
-        ++laid;
+        planSlots[0]=sw::Slot{true,under};
     }
-    SinkForeign();
     activeSlots.clear();
     for(int k=0;k<sw::kPoolSlots;++k)activeSlots.push_back(k);
     phase=Phase::kLive;livePhase=2;
-    Log("STREAMWORLD live on %ls: %d blocks laid in %.1f ms round the player (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f z "
-        "%.0f..%.0f (physics half %.0f)",mapName.c_str(),laid,NowMs()-t0,static_cast<double>(p[0]),static_cast<double>(p[2]),origin.y,
-        lo[0],hi[0],lo[1],hi[1],w.half);
+    layAt=NowMs();filled=false;
+    Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
+        "z %.0f..%.0f (physics half %.0f); the rest of the ring a block a frame",mapName.c_str(),under.x,under.z,layAt-t0,
+        static_cast<double>(p[0]),static_cast<double>(p[2]),origin.y,lo[0],hi[0],lo[1],hi[1],w.half);
     LogMemory("streamworld laid");
     return true;
 }
@@ -1056,6 +972,22 @@ void LiveTick() noexcept {
             }
             b.ready.reset();
         }
+    // The first fill: every wanted block live (nothing planned, held back, building or waiting to be published).
+    if(!filled && r.ops.empty() && r.deferred.empty()) {
+        bool busy=false;
+        for(int s=0;s<sw::kPoolSlots;++s) {
+            const Block& b=blocks[s];
+            const sw::Slot& want=planSlots[static_cast<std::size_t>(s)];
+            busy=busy || (want.used && !(b.live && b.at==want.key && b.pubGen==b.gen));
+        }
+        if(!busy) {
+            filled=true;
+            int live=0;
+            for(const Block& b:blocks)live+=b.live;
+            Log("STREAMWORLD the ring filled: %d blocks live %.1f ms after the player's block",live,NowMs()-layAt);
+            LogMemory("streamworld laid");
+        }
+    }
 }
 }  // namespace
 
@@ -1084,7 +1016,6 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
     stream=next;
     mapName=name;
     for(auto& p:poolFmex)p=nullptr;
-    foreignFmex.clear();
     // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
     // parked by StreamWorldSceneOver before its pieces went).
     if(phase!=Phase::kLive) {
@@ -1111,7 +1042,6 @@ bool StreamWorldFmexAttached(unsigned char* fmex) noexcept {
             const float* p=stream->slots[k].park;
             if(std::fabs(m[12]-p[0])<0.05f && std::fabs(m[13]-p[1])<0.05f && std::fabs(m[14]-p[2])<0.05f){poolFmex[k]=fmex;pool=true;}
         }
-        if(!pool && std::find(foreignFmex.begin(),foreignFmex.end(),fmex)==foreignFmex.end())foreignFmex.push_back(fmex);
     }
     ReleaseSRWLockExclusive(&lock);
     return pool;
@@ -1131,8 +1061,6 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
         planSlots[static_cast<std::size_t>(k)]=sw::Slot{};
         if(phase==Phase::kLive){phase=Phase::kWaiting;livePhase=1;waitingSince=0;}
     }
-    foreignFmex.erase(std::remove(foreignFmex.begin(),foreignFmex.end(),fmex),foreignFmex.end());
-    foreign.erase(std::remove_if(foreign.begin(),foreign.end(),[fmex](const Foreign& f){ return f.fmex==fmex; }),foreign.end());
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -1252,8 +1180,6 @@ void StreamWorldSceneOver() noexcept {
         blocks[k].gen=gen;
         poolFmex[k]=nullptr;
     }
-    foreignFmex.clear();
-    foreign.clear();
     phase=stream && installed && Cfg().streamWorld ? Phase::kWaiting : Phase::kOff;
     livePhase=phase==Phase::kWaiting ? 1 : 0;
     waitingSince=0;

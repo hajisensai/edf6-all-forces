@@ -10,14 +10,13 @@ tests/autopilot/streamworld_shift_analyze.py prints a PASS / FAIL row a mode for
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
-wait). The game must be closed. Each run's log is copied to build/streamworld_shift_<world>.log. Exit code: 0 when
-every mode of every world size passed, else 1.
+wait). The game must be closed. Each launch's own rows of the log are kept in build/streamworld_shift_<world>.log
+(analysed from there). Exit code: 0 when every mode of every world size passed, else 1.
 """
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import os
-import shutil
 import sys
 import time
 
@@ -46,11 +45,12 @@ def options(argv: list[str]) -> dict:
     return o
 
 
-def until_ended(game: str):
-    """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way."""
+def until_ended(log: str, start: int):
+    """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way: only the rows this
+    launch appended (from byte `start`), so an earlier launch's `SWSHIFT done` cannot end it."""
     def watch() -> None:
         while True:
-            rows = analyze.this_run(drive.crew_rows(game))
+            rows = analyze.rows_since(log, start)
             if any(part in r for r in rows for part in ENDED):
                 return
             time.sleep(1)
@@ -79,24 +79,33 @@ def main(argv: list[str]) -> int:
     ok = True
     with gamelease.lease(game, 'streamworld_shift_run.py ' + ' '.join(argv)):
         for world in o['worlds']:
+            kept = os.path.join(drive.ROOT, 'build', f'streamworld_shift_{world}.log')
+            rc = 1
             allforces_launch.mount(game, for_game=True)
             try:
-                rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
-                               ini=(f'BigWorld={world}', 'RangePlace=1'), extra=(probe,), during=until_ended(game))
-                src = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
-                kept = os.path.join(drive.ROOT, 'build', f'streamworld_shift_{world}.log')
-                if os.path.isfile(src):
-                    shutil.copyfile(src, kept)
+                # The log of the mounted All Forces: <game>/Mods is the player's own again once unmounted (where
+                # drive.crew_rows read it before: no SWSHIFT row there). Only this launch's rows are kept.
+                log = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
+                start = analyze.log_size(log)
+                try:
+                    rc = drive.run(game, o['mission'], 1, seconds, None,
+                                   place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
+                                   ini=(f'BigWorld={world}', 'RangePlace=1'), extra=(probe,),
+                                   during=until_ended(log, start))
+                finally:
+                    with open(kept, 'w', encoding='utf-8', newline='\n') as f:
+                        f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
             finally:
                 if drive.game_pids():
                     print('!!! the game is still running: All Forces stays mounted (allforces_launch.recover)')
                 else:
                     allforces_launch.unmount(game)
-            rows = analyze.this_run(drive.crew_rows(game))
-            lines, passed = analyze.table(analyze.analyze(rows), f'BigWorld={world} (drive.py rc {rc})')
+            with open(kept, encoding='utf-8', errors='replace') as f:
+                rows = analyze.this_run(f.read().splitlines())
+            lines, passed = analyze.table(analyze.analyze(rows), f'BigWorld={world} (drive.py rc {rc}, {kept})')
             if not rows:
-                lines.append('no SWSHIFT run in the log (the probe never got the request: see PROBE swshift in the '
-                             'autopilot log)')
+                lines.append('no SWSHIFT run in this launch\'s log (the probe never got the request: see PROBE swshift '
+                             'in the autopilot log)')
                 passed = False
             tables += lines + ['']
             ok = ok and passed

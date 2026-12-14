@@ -9629,9 +9629,16 @@
   },
   "streamworld_analyze": {
    "labels": [
-    "test-data"
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/streamworld_analyze_test.py"
+   ]
   },
   "streamworld_check": {
    "labels": [
@@ -9675,8 +9682,30 @@
     "tests/test_streamworld.py"
    ]
   },
+  "streamworld_objects_analyze": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/streamworld_objects_analyze_test.py"
+   ]
+  },
+  "streamworld_objects_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "tools-misc"
+   ],
+   "scripts": []
+  },
   "streamworld_shift_analyze": {
    "labels": [
+    "misc",
     "pylib-model",
     "test-data",
     "testrange",
@@ -11296,6 +11325,16 @@
    "scripts": [
     "tests/worldmap_data_test.py",
     "tools/terrain_check.py"
+   ]
+  },
+  "worldmap_hires": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_worldmap_hires.py"
    ]
   },
   "worldmap_pack": {

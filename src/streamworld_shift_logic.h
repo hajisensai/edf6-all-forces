@@ -134,7 +134,25 @@ constexpr float kMostHeightChange=0.05f;   // the tank's height over the ground 
 constexpr float kMostReturnMiss=0.01f;     // pingpong: the tank's position after an even count against the first pre (m)
 constexpr float kMostRestSpeed=0.05f;      // |vy| at post600 (m/s)
 constexpr double kMostP99Us=4000.0;        // a shift's cost, both worlds and the game side
-constexpr std::uint16_t kOutOfBounds=0x10;  // body +0x58: out of the world's bounds (0xE53330 sets it)
+// body +0x58 bit 0x10 is NOT "out of bounds" (the first probe run, 2026-12-14: set on 400-630 bodies before any shift).
+// 0xE53330 sets it (0xE53ABD) when it rewrites a body's expanded AABB and the new one lies inside the world's bounds,
+// and 0xDB1066 just before the broadphase call (+0x4E0 slot 7): the AABB changed, the broadphase is to take it. Logged
+// as a count only (`w0f10`), never judged.
+constexpr std::uint16_t kAabbRewritten=0x10;
+
+// The body's expanded AABB, as 0xE53330 reads and writes it (0xE53A54..0xE53AD7): six floats from +0x60, the max
+// x, y, z at +0x60 / +0x64 / +0x68, the min z at +0x6C, the min x, y at +0x70 / +0x74 (+0x78 is the shape pointer).
+inline void AabbOf(const float* raw,float* lo,float* hi) noexcept {
+    hi[0]=raw[0];hi[1]=raw[1];hi[2]=raw[2];
+    lo[0]=raw[4];lo[1]=raw[5];lo[2]=raw[3];
+}
+// Out of the world: the AABB not inside the bounds (+0x4F0 / +0x500), the test 0xE53A97 makes before it marks the body
+// for the broadphase (a body that fails it is not marked: its broadphase entry is left as it was).
+inline bool Inside(const float* lo,const float* hi,const float* boundLo,const float* boundHi) noexcept {
+    for(int i=0;i<3;++i)
+        if(!(boundLo[i]<=lo[i]) || !(hi[i]<=boundHi[i]))return false;
+    return true;
+}
 
 inline bool HeightOk(float pre,float now) noexcept {
     return std::isfinite(pre) && std::isfinite(now) && std::fabs(now-pre)<=kMostHeightChange;

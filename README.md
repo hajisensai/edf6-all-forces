@@ -833,7 +833,7 @@ EDF5 任务的引导线改为跟随脚本点名的目标。转角会比原版的
 测试场地图装了块池（安装时设 `EDF6_STREAMWORLD=1`，或 `python tools/make_streamworld.py`；与大地图互斥）后，地图带
 `Mods/MAP/IG_HEIGEN601.STREAM`，插件（`src/streamworld.cpp`）在进关时：
 
-- 把 30 块 1 km 的平地块挪到玩家周围，按程序地形（`src/streamworld_logic.h` 的 `Height`）加弹坑表重建渲染和碰撞，原版地面沉到下面；
+- 把 30 块 1 km 的平地块挪到玩家周围，按程序地形（`src/streamworld_logic.h` 的 `Height`）加弹坑表重建渲染和碰撞（装了块池的图没有原版地面）；先同步铺玩家脚下一块，其余逐帧补满；
 - 之后每帧跟着玩家、玩家载具（前瞻 3 秒）和爆炸类炮弹的预测落点挪块，每帧最多换 2 块、发布 1 块，只在物理窗口内铺；
 - 落在块上的爆炸挖坑（深度同地形破坏 `TerrainDestructScale` / `TerrainDestructDamageRef`），记进弹坑表；块被回收后再铺回来，坑还在；
 - 地图边界墙取物理窗口（减 150 m），不再按地面测量。联机时块照样跟随，但不挖坑（还没有同步通道）。

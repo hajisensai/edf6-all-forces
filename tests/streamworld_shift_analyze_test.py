@@ -1,6 +1,8 @@
-"""tests/autopilot/streamworld_shift_analyze.py on made-up SWSHIFT logs: the line parser, the run's slice of an appended
-log, p99, and each failing criterion (height, ground, bounds, cost, pingpong's return and rest, an incomplete run)."""
+"""tests/autopilot/streamworld_shift_analyze.py on made-up SWSHIFT logs and the first live runs (tests/data/streamworld_shift):
+the line parser, the run's slice of an appended log, p99, and each failing criterion (height, ground, out of the world,
+cost, pingpong's return and rest, an incomplete run)."""
 import math
+import os
 import sys
 
 import streamworld_shift_analyze as sa
@@ -14,13 +16,15 @@ def check(ok, what):
         failures.append(what)
 
 
-def sample(tag, mode, k, tank=(10.0, 5.0, 20.0), h=1.2, vy=0.0, oob=0, bflags=0x0, ground=True):
+def sample(tag, mode, k, tank=(10.0, 5.0, 20.0), h=1.2, vy=0.0, oob=0, bflags=0x0410, ground=True, tank_x=0.0):
+    """The probe's sample line now (w0out, aabb lo..hi); bflags 0x0410 / w0f10 as the live runs had them (not judged)."""
     th = f'{h:.3f}' if ground else 'none'
     return (f'[12:00:00.000] SWSHIFT tag={tag} mode={mode} k={k} d=2000 tank=({tank[0]:.3f},{tank[1]:.3f},{tank[2]:.3f}) '
-            f'tank_h={th} vy={vy:.4f} bflags=0x{bflags:04X} aabbi=(1,2,3) aabbf=(0.00,0.00,0.00,1.00,1.00,1.00) '
+            f'tank_h={th} vy={vy:.4f} bflags=0x{bflags:04X} aabbi=(1,2,3) '
+            f'aabb=({tank_x - 4:.2f},1.70,16.00..{tank_x + 4:.2f},3.26,24.00) '
             f'player=(0.000,0.000,0.000) player_h=1.000 cam=(0.000,2.000,0.000) cam_h=3.000 '
-            f'w0min=(-3000.0,-3000.0,-3000.0) w0max=(3000.0,3000.0,3000.0) w0oob={oob} w0or=0x{0x10 if oob else 0:04X} '
-            f'w1min=(-3000.0,-3000.0,-3000.0) w1max=(3000.0,3000.0,3000.0) w1oob=0 w1or=0x0000 isu=00FF')
+            f'w0min=(-3000.0,-3000.0,-3000.0) w0max=(3000.0,3000.0,3000.0) w0live=900 w0out={oob} w0f10=450 w0or=0x8EBD '
+            f'w1min=(-3000.0,-3000.0,-3000.0) w1max=(3000.0,3000.0,3000.0) w1live=0 w1out=0 w1f10=0 w1or=0x0000 isu=00FF')
 
 
 def shift(mode, k, us=900.0):
@@ -57,8 +61,9 @@ def verdict(rows):
 
 f = sa.parse(sample('post600', 'B', 3, tank=(1.5, -2.25, 3.0), h=0.75, oob=2, bflags=0x10))
 check(f['tag'] == 'post600' and f['mode'] == 'B' and f['k'] == 3, 'the tag, mode and shift index')
-check(f['tank'] == (1.5, -2.25, 3.0) and f['tank_h'] == 0.75 and f['w0oob'] == 2 and f['bflags'] == 0x10,
+check(f['tank'] == (1.5, -2.25, 3.0) and f['tank_h'] == 0.75 and f['w0out'] == 2 and f['bflags'] == 0x10,
       'a point, a height, a count and hex flags')
+check(sa.tank_aabb(f) == ((-4.0, 1.7, 16.0), (4.0, 3.26, 24.0)), 'the tank AABB, lo..hi')
 g = sa.parse(shift('C', 0))
 check(g['w0before'] == (-3000.0, -3000.0, -3000.0, 3000.0, 3000.0, 3000.0) and g['us'] == 900 and g['w1'] is None,
       'a box (lo..hi) is six numbers; none is None')
@@ -74,7 +79,28 @@ check(verdict(run('ABC', n=4)), 'a clean run passes, all three modes')
 check(not verdict(run('A', h=0.06)), 'a 6 cm height change fails')
 check(verdict(run('A', h=0.04)), 'a 4 cm height change passes')
 check(not verdict(run('B', ground=True)), 'no ground under the tank fails')
-check(not verdict(run('C', oob=1)), 'a body out of bounds fails')
+check(not verdict(run('C', oob=1)), 'a body out of the world fails')
+check(verdict(run('B', n=2)) and verdict([r.replace('bflags=0x0410', 'bflags=0x0638') for r in run('C', n=2)]),
+      'body +0x58 bit 0x10 (an AABB rewritten for the broadphase) is not judged')
+spoiled = [r.replace('aabb=(-4.00,', 'aabb=(-3001.00,') if 'tag=post60 ' in r else r for r in run('A', n=2)]
+check(not verdict(spoiled), 'the tank AABB past the bounds fails')
+
+# The first live runs (2026-12-14, BigWorld 3000 / 10000; the SWSHIFT rows only, without isu / player / cam): that
+# probe build logged w0oob (bit 0x10, 381-484 bodies at a pre) and aabbf (raw floats, the last the shape pointer's low half:
+# 99094.88 at 10000). Judged by the tank AABB, every mode of both passed.
+data = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'streamworld_shift')
+for world in ('3000', '10000'):
+    with open(os.path.join(data, f'run{world}.txt'), encoding='utf-8') as fh:
+        real = sa.this_run(fh.read().splitlines())
+    result = sa.analyze(real)
+    names = [m['mode'] for m in result['modes']]
+    check(names == ['A', 'B', 'C'] and result['done'] and all(m['pass'] for m in result['modes'])
+          and all(m['old'] and m['shifts'] == 6 for m in result['modes']), f'the live run at {world}: A, B and C pass')
+    check(max(m['height_diff'] for m in result['modes']) < 0.001 and result['modes'][0]['return_miss'] < 0.001,
+          f'the live run at {world}: no height change, back exactly')
+    check(all(m['p99_us'] < 400 for m in result['modes']), f'the live run at {world}: p99 under 0.4 ms')
+    w0oob = [sa.parse(r).get('w0oob') for r in real if 'SWSHIFT tag=pre ' in r]
+    check(len(w0oob) == 18 and min(w0oob) > 350, f'the live run at {world}: bit 0x10 on 350+ bodies at every pre')
 check(not verdict(run('A', us=4500.0)), 'a 4.5 ms shift fails the p99')
 check(not verdict(run('A', ret=0.02)), 'pingpong: 2 cm off after the round trip fails')
 check(verdict(run('B', ret=0.02)), 'recentre: the round trip is reported, not judged')

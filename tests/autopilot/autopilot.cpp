@@ -221,6 +221,23 @@ void StreamWorldForward() noexcept {
     Log("PROBE streamworld handed over accepted=%d (%s)",fn(streamworldArgs) ? 1 : 0,streamworldArgs);
     streamworldWaiting=false;
 }
+// "probe swobj <args>" (docs/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
+char swobjArgs[160]{};
+bool swobjWaiting=false,swobjNoExportLogged=false;
+void StreamWorldObjectsForward() noexcept {
+    if(!swobjWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto objects=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldObjectsV1"));
+    if(!objects) {
+        if(!swobjNoExportLogged)Log("PROBE swobj: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldObjectsV1 (an older build)");
+        swobjNoExportLogged=true;
+        swobjWaiting=false;
+        return;
+    }
+    Log("PROBE swobj handed over accepted=%d (%s)",objects(swobjArgs) ? 1 : 0,swobjArgs);
+    swobjWaiting=false;
+}
 ULONGLONG slotCheckAt=0;
 void PluginInputTick() noexcept {
     const ULONGLONG now=GetTickCount64();
@@ -1166,6 +1183,14 @@ void RunCommand(const char* text) noexcept {
             Log("PROBE streamworld queued for EDF6VehicleCrew (%s)",streamworldArgs);
             StreamWorldForward();
         }
+        else if(named && !std::strcmp(what,"swobj")) {   // "probe swobj [n=4] [d=200] [models=ab] [thread=both] ..."
+            const char* args=std::strstr(text,"swobj")+5;
+            while(*args==' ')++args;
+            strncpy_s(swobjArgs,args,_TRUNCATE);
+            swobjWaiting=true;
+            Log("PROBE swobj queued for EDF6VehicleCrew (%s)",swobjArgs);
+            StreamWorldObjectsForward();
+        }
         else if(named && !std::strcmp(what,"heap")) {   // "probe heap [N]": counting from the Nth cycle left (default 2)
             int from=2;
             sscanf_s(text,"%*s %*s %d",&from);
@@ -1250,6 +1275,7 @@ DWORD WINAPI Loop(void*) {
         PluginInputTick();
         StreamWorldShiftForward();
         StreamWorldForward();
+        StreamWorldObjectsForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();

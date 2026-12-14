@@ -53,6 +53,18 @@ int main() {
 
     Check(RestoresBounds(Mode::kRecentre) && RestoresBounds(Mode::kRebuild) && !RestoresBounds(Mode::kPingpong),"B and C write the bounds back");
     Check(RebuildsCaches(Mode::kRebuild) && !RebuildsCaches(Mode::kRecentre),"C alone rebuilds");
+    // The tank's body in the first live run (max at +0x60.., min z +0x6C, min x / y +0x70 / +0x74).
+    const float raw[6]={-226.98f,3.26f,226.83f,222.5f,-234.63f,1.70f};
+    float lo[3],hi[3];
+    AabbOf(raw,lo,hi);
+    Check(lo[0]==-234.63f && lo[1]==1.70f && lo[2]==222.5f && hi[0]==-226.98f && hi[1]==3.26f && hi[2]==226.83f,"the AABB's layout");
+    const float b3[3]={-3000.0f,-3000.0f,-3000.0f},B3[3]={3000.0f,3000.0f,3000.0f};
+    const float m1[3]={2000.0f,-3000.0f,2000.0f},M1[3]={8000.0f,3000.0f,8000.0f};
+    Check(Inside(lo,hi,b3,B3) && !Inside(lo,hi,m1,M1),"inside the stock world, outside a world moved +5000 without the tank");
+    const float edge[3]={-234.63f,1.70f,222.5f};
+    Check(Inside(lo,hi,edge,B3),"touching the bounds is inside");
+    const float nanHi[3]={NAN,3.0f,3.0f};
+    Check(!Inside(lo,nanHi,b3,B3),"a NaN AABB is out");
     Check(HeightOk(1.20f,1.24f) && !HeightOk(1.20f,1.26f) && !HeightOk(1.2f,NAN),"the height threshold is 5 cm");
 
     std::printf("streamworld_shift_check: %d checks, %d failed\n",checks,failures);
