@@ -150,6 +150,9 @@ int main() {
     m[0].round[0].ownLeft=-1;
     Check(std::strcmp(VerdictU3(m,2),"no_run")==0,"u3 the own bodies not counted");
     m[0].round[0].ownLeft=0;
+    m[0].round[0].ownAttached=0;
+    Check(std::strcmp(VerdictU3(m,2),"own_uncounted")==0,"u3 an own count below the placed buildings: no verdict");
+    m[0].round[0].ownAttached=4;
     m[0].round[0].raysAfterRelease=1;
     Check(std::strcmp(VerdictU3(m,2),"ray_left")==0,"u3 a ray still hits");
     m[0].round[0].raysAfterRelease=0;

@@ -11,7 +11,8 @@ when its value is one of PASS_VALUES below:
      built; pack_not_open: the extra pack asked for (pack=) did not open);
   u2 the Preload (0x1169B0) made on a worker thread mid-mission without a fault (or, thread=game, on the game thread);
   u3 Delete -> expiry -> Preload release leaves none of the round's own Havok bodies in the world and no ray hit, and
-     the respawn attaches no more than the first (the scene's body count moves with debris and the battle: logged only);
+     the respawn attaches no more than the first (the scene's body count moves with debris and the battle: logged only;
+     own_uncounted: fewer own bodies counted at verify than buildings placed, so the count proves nothing);
   u4 the hit building took the stock destruction path, no stock map object went with it, the building runtime kept off;
   u5 no network group (the MapMgr +0xD8 entry is made, as the stock pass 2 does: the attach reads it): the run reached its end.
 No verdict line (the game died or the run stopped): every unknown FAILs, with the stop reason, whether the game process

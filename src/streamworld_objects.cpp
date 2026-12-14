@@ -462,7 +462,7 @@ Rays RaysNow(int count,bool onlyNew) noexcept {
 }
 
 // The round's own bodies in the world: over each slot's Preload parts (+0x310, +0x320 of them), each part's havok_Body
-// collision entries (list at +0xA8) whose body handle (Info +0x80) 0x17E720 finds in the world. Game thread, the
+// collision entries (the inline first one, body +0x98, then the list at +0xA8, body Info +0x80) whose body handle 0x17E720 finds in the world. Game thread, the
 // Preloads held (ours until the release). The scene's live-body count is no measure of these: blast debris, ragdolls
 // and the battle move it by tens within a round.
 int OwnBodies() noexcept {
@@ -476,7 +476,8 @@ int OwnBodies() noexcept {
         for(std::uint64_t k=0;k<partCount;++k) {
             const unsigned char* const body=parts+k*kPartStride;
             // The first entry is inline (Info at +0x18, so its body handle at +0x98); the list holds the further ones.
-            const void* const first=At<const void*>(body,kFirstEntryBody);
+            // (the inline Info is filled when its first qword is set, as streamworld.cpp BodiesOf reads it: 0x17D180)
+            const void* const first=At<const void*>(body,kFirstEntry) ? At<const void*>(body,kFirstEntryBody) : nullptr;
             if(first && reinterpret_cast<InWorldFn>(image+kInWorld)(first))++n;
             const auto head=At<const unsigned char*>(body,kBodyEntries);
             if(!head)continue;

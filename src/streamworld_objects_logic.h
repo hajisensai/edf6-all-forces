@@ -379,6 +379,10 @@ inline const char* VerdictU3(const ModelStats* models,int count) noexcept {
             if(r[k].expired<r[k].placed)return "not_expired";
             // Its own bodies only (the scene's count moves with debris and the battle): none in the world past expiry.
             if(r[k].ownAttached<0 || r[k].ownLeft<0)return "no_run";
+            // The count must see the bodies it later finds gone: at least one a placed building at verify, else a
+            // later 0 says nothing (the first collision entry is inline in havok_Body +0x18, missed when only the
+            // +0xA8 list was read).
+            if(r[k].ownAttached<r[k].placed)return "own_uncounted";
             if(r[k].ownLeft>0)return "bodies_left";
             if(r[k].raysAfterRelease!=0)return "ray_left";
             any=true;
