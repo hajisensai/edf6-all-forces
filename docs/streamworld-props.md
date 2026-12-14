@@ -155,7 +155,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 80000] [--speed 200] [--
 ```
 
 - 装：地形块池（同 `streamworld_run.py`，大地图先摘）、测试生成器的 `IG_HEIGEN601.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `StreamWorld=1 StreamWorldProps=1`（近处半径用默认 500 m）。
-- 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：只挑**跑道回收过的块**里的单栋（一直在场的中心块不会再回收，被毁的楼就没有重放可看；不够 N + M 个单位时每秒再试，最多等 180 s，`SWPTEST armed ... waited_ms= candidates=`），对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max=`（ms，每帧 tick 间隔）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度）。
+- 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：只挑**跑道回收过的块**里的单栋（一直在场的中心块不会再回收，被毁的楼就没有重放可看；不够 N + M 个单位时每秒再试，最多等 180 s，`SWPTEST armed ... waited_ms= candidates=`），对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max= tick_p99_us= tick_max_us= slow= slow_tick= slow_worker= worker_frames=`（ms，每帧 tick 间隔；插件 tick 按阶段 setup / prefetch / batch / leases / attach / blocks / summary 计时，slow＝> 50 ms 的帧，slow_tick＝其中本插件 tick 超 4 ms 的，slow_worker＝其中构建线程在跑的；tick 超 4 ms 时另记 `SWPTEST tick worst` 各阶段 µs；> 200 ms 的帧逐帧记 `SWPTEST stall ms= tick_us= worker= top=`）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度）。
 - 只保留本次启动的日志段（`build/streamworld_props_run.log`），崩溃报 CRASH 行。
 
 判据（`tests/autopilot/streamworld_props_analyze.py`，离线测试 `tests/streamworld_props_analyze_test.py` 用造的日志逐条破坏）：
@@ -166,7 +166,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 80000] [--speed 200] [--
 | 弹出延迟 | 每个 `SWPROP ready` 的 ms ≤ 1500（发布 → 块想要的项挂齐），failed = 0 |
 | 近处挂齐 | 第一个窗口之后每个 `SWPTEST near` 的 missing_frames = 0：人到之前近处已挂齐（前瞻线段随速度放大）；报告最高速度 |
 | 远景 | 表里有远景组时至少一条 `SWPROP far in`；某组成员的 destroyed 事件之后，该组的低模不再挂上（§8.3） |
-| 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms |
+| 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms；超了而慢帧不是本插件的（tick 超 4 ms 的不过半、tick p99 ≤ 2 ms、慢帧不是集中在构建线程跑的少数帧里）只记 NOTE；插件 tick p99 > 2 ms 一律 FAIL |
 | 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
 | 寻路障碍 | 每条 summary：`obstacles_in − obstacles_out = obstacles_live`（每个登记的恰好撤一次）；最后一条 obstacles_in > 0；`in_world` ≥ 90% `held` |
 | 破坏重放 | 被毁 id 有 destroyed 事件；块回收再来后 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）；有 `_gr` 时 render ≠ 0（地面模型已登记绘制），无 `_gr` 时 none=1 |
@@ -223,3 +223,4 @@ python tests/autopilot/streamworld_props_run.py [--dist 80000] [--speed 200] [--
 - 代价：每有一个被毁的组，它所在块在场期间要多常驻一组单栋。破坏通常集中在玩家打过的地方，在场上限 `kMostLive` 16384 兜底，超出时记一行、不再挂新的。
 - 格式上不用留额外字段：状态按物件 id 记，组的成员关系已在表里。以后真要按栋隐藏，可以出「每栋一部件」的远景模板（部件上限内的小组），不用改表结构。
 
+**跑 2（2026-12-14）的帧时间**：11 个窗口 p99 > 50 ms（74.6–585.9 ms），但 µs 预算没失守：summary 的 `worst_frame_us`（AttachStep 一帧的挂接耗时）全程最高 808 µs；各窗 p99 与 obstacles_in / attached / far_in 都不相关（0 挂接的窗 p99 347 / 173 ms，165 次障碍登记的窗 21 ms）；未分级的跑 1（7068f5a2，无障碍）同样有 7 窗 > 50 ms（61–280 ms）、37 帧 > 200 ms（跑 2 78 帧），游戏当时在后台低优先级运行。预算只管挂接，tick 其余阶段与构建线程当时没计时，所以无从判定；现在逐阶段计时、逐帧记 stall，由分析器按上表判归属。

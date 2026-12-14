@@ -45,7 +45,8 @@ def good() -> list[str]:
         '[00:01:21] SWPROP state id=9 kind=2 hp=0.0 parts=0x20 seq=6',
         '[00:01:21] SWPROP obstacle gone id=7 block=(1,0) why=destroyed',
         '[00:01:21] SWPROP obstacle gone id=8 block=(0,1) why=destroyed',
-        '[00:01:22] SWPTEST frames n=600 p50=16.6 p99=30.0 max=70.0',
+        '[00:01:22] SWPTEST frames n=600 p50=16.6 p99=30.0 max=70.0 tick_p99_us=900 tick_max_us=2500 slow=4 slow_tick=0 slow_worker=1 worker_frames=200',
+        '[00:01:22] SWPTEST stall ms=260 tick_us=800 worker=0 top=attach:500',
         '[00:01:22] SWPTEST obstacles held=26 in_world=26',
         '[00:01:22] SWPTEST near r=500 speed_max=120.0 frames=600 missing_frames=0 missing_max=0',
         '[00:01:25] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=22 fars=2 going=0 obstacles_live=19 obstacles_in=21 obstacles_out=2',
@@ -70,6 +71,10 @@ def verdict(rows):
 r = verdict(good())
 check(r['ok'], 'the made-up run passes: ' + '; '.join(r['why']))
 check(any('largest step +62' in n for n in r['notes']), 'the one-time memory step reported, not judged')
+
+slow_other = verdict([x.replace('p99=30.0', 'p99=90.0') for x in good()])
+check(slow_other['ok'] and any('not the props' in n for n in slow_other['notes']),
+      'a slow window not in the props\' tick passes with a note: ' + '; '.join(slow_other['why']))
 
 
 def _grow(row):
@@ -99,7 +104,13 @@ broken('a near single missing', replace('speed_max=120.0 frames=600 missing_fram
 broken('no near window after the first', lambda rows: [x for x in rows if 'speed_max=120.0' not in x])
 broken('no far model ever attached', lambda rows: [x for x in rows if 'SWPROP far in' not in x])
 broken('a marked group\'s far model back', lambda rows: rows[:-1] + ['[00:02:25] SWPROP far in group=4 block=(1,0) ok=1'] + rows[-1:])
-broken('a slow frame window', replace('p99=30.0', 'p99=90.0'))
+broken('a slow frame window (no split)', replace('p99=30.0 max=70.0 tick_p99_us=900 tick_max_us=2500 slow=4 slow_tick=0 slow_worker=1 worker_frames=200',
+                                                'p99=90.0 max=70.0'))
+broken('slow frames in the props\' tick', lambda rows: [
+    x.replace('p99=30.0', 'p99=90.0').replace('slow_tick=0', 'slow_tick=3') for x in rows])
+broken('slow frames with the worker', lambda rows: [
+    x.replace('p99=30.0', 'p99=90.0').replace('slow_worker=1', 'slow_worker=4').replace('worker_frames=200', 'worker_frames=100') for x in rows])
+broken('the props\' tick p99 over', replace('tick_p99_us=900', 'tick_p99_us=2500'))
 broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'props=10 ms=300 own_bodies=3'))
 broken('obstacles not released', replace('obstacles_live=11 obstacles_in=32', 'obstacles_live=10 obstacles_in=32'))
 broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))

@@ -127,6 +127,34 @@ struct Block {
     double attachUs=0.0;              // since the publish, until ready
 };
 
+// The tick's own time by phase (this frame's; the probe reads it to tell its slow frames from the rest of the game's).
+enum Phase { kPhSetup, kPhPrefetch, kPhBatch, kPhLeases, kPhAttach, kPhBlocks, kPhSummary, kPhases };
+const char* const kPhaseName[kPhases]={"setup","prefetch","batch","leases","attach","blocks","summary"};
+struct TickClock {
+    LARGE_INTEGER start{},at{};
+    double us[kPhases]{};
+    bool worker=false;   // the build worker was running when the frame's tick began (it ran in the frame before)
+} tickClock;
+void ClockStart(bool workerOn) noexcept {
+    QueryPerformanceCounter(&tickClock.start);
+    tickClock.at=tickClock.start;
+    for(double& u:tickClock.us)u=0.0;
+    tickClock.worker=workerOn;
+}
+void Lap(Phase p) noexcept {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    tickClock.us[p]+=static_cast<double>(now.QuadPart-tickClock.at.QuadPart)*1.0e6/static_cast<double>(f.QuadPart);
+    tickClock.at=now;
+}
+double ClockTotal() noexcept {
+    double t=0.0;
+    for(const double u:tickClock.us)t+=u;
+    return t;
+}
+
 struct Job {
     std::vector<Item*> items;
     std::vector<Block*> owners;       // each item's block (inJob)
@@ -1106,6 +1134,8 @@ void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen; }
 // the analyzer then reads what came back (SWPROP replay) and that a marked group's far model stayed away.
 namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
+constexpr double kSlowFrameMs=50.0,kStallMs=200.0,kOwnTickUs=4000.0;
+constexpr int kStallsMost=400;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
 constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
 const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
@@ -1119,6 +1149,9 @@ struct ProbeRun {
     ULONGLONG began=0,reportAt=0,tryAt=0;
     LARGE_INTEGER last{};
     std::vector<float> frames;   // ms
+    std::vector<float> ticks;    // µs: the props' own tick in each of those frames
+    int slow=0,slowTick=0,slowWorker=0,workerFrames=0,stalls=0;
+    double worstTick=0.0,worstUs[kPhases]{};
     int nearFrames=0,nearMissFrames=0,nearMissMost=0;
     double speedMost=0.0;
     std::vector<std::uint64_t> watched;   // the ids the probe destroyed or broke (SWPTEST watch every report)
@@ -1254,14 +1287,32 @@ bool ProbeAct() noexcept {
     return true;
 }
 
+void ProbeWindowClear() noexcept {
+    probe.ticks.clear();
+    probe.slow=probe.slowTick=probe.slowWorker=probe.workerFrames=0;
+    probe.worstTick=0.0;
+    for(double& u:probe.worstUs)u=0.0;
+}
 void ProbeReport() noexcept {
-    std::vector<float> f;
+    std::vector<float> f,t;
     f.swap(probe.frames);
+    t.swap(probe.ticks);
     if(!f.empty()) {
         std::sort(f.begin(),f.end());
-        const auto at=[&](double q){return static_cast<double>(f[(std::min)(f.size()-1,static_cast<std::size_t>(q*static_cast<double>(f.size())))]);};
-        Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f",f.size(),at(0.5),at(0.99),static_cast<double>(f.back()));
+        std::sort(t.begin(),t.end());
+        const auto at=[](const std::vector<float>& v,double q){
+            return static_cast<double>(v[(std::min)(v.size()-1,static_cast<std::size_t>(q*static_cast<double>(v.size())))]);};
+        // slow: frames > kSlowFrameMs; slow_tick: those whose own tick took > kOwnTickUs; slow_worker: those the build
+        // worker ran in; worker_frames: all frames it ran in.
+        Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f tick_p99_us=%.0f tick_max_us=%.0f slow=%d slow_tick=%d slow_worker=%d worker_frames=%d",
+            f.size(),at(f,0.5),at(f,0.99),static_cast<double>(f.back()),at(t,0.99),static_cast<double>(t.back()),probe.slow,probe.slowTick,
+            probe.slowWorker,probe.workerFrames);
+        if(probe.worstTick>kOwnTickUs)
+            Log("SWPTEST tick worst us=%.0f setup=%.0f prefetch=%.0f batch=%.0f leases=%.0f attach=%.0f blocks=%.0f summary=%.0f",probe.worstTick,
+                probe.worstUs[kPhSetup],probe.worstUs[kPhPrefetch],probe.worstUs[kPhBatch],probe.worstUs[kPhLeases],probe.worstUs[kPhAttach],
+                probe.worstUs[kPhBlocks],probe.worstUs[kPhSummary]);
     }
+    ProbeWindowClear();
     int held=0,inWorld=0;
     for(const auto& kv:blocks)
         for(const Item& it:kv.second->items)
@@ -1302,6 +1353,8 @@ void ProbeTick() noexcept {
         ReleaseSRWLockShared(&probeLock);
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
         probe.frames.clear();
+        ProbeWindowClear();
+        probe.stalls=0;
         probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
         probe.speedMost=0.0;
         probe.watched.clear();
@@ -1313,9 +1366,28 @@ void ProbeTick() noexcept {
     LARGE_INTEGER now,f;
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&f);
-    if(probe.frames.size()<100000)
-        probe.frames.push_back(static_cast<float>(static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart)));
+    const double frameMs=static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
+    const double tickUs=ClockTotal();
+    if(probe.frames.size()<100000) {
+        probe.frames.push_back(static_cast<float>(frameMs));
+        probe.ticks.push_back(static_cast<float>(tickUs));
+    }
     probe.last=now;
+    // A frame's interval runs from the last tick's end to this one's: this tick's work is in it. Slow (> kSlowFrameMs):
+    // ours when the tick itself took > kOwnTickUs; the worker's share read from whether it ran then.
+    if(tickClock.worker)++probe.workerFrames;
+    if(frameMs>kSlowFrameMs) {
+        ++probe.slow;
+        if(tickUs>kOwnTickUs)++probe.slowTick;
+        if(tickClock.worker)++probe.slowWorker;
+    }
+    if(tickUs>probe.worstTick){probe.worstTick=tickUs;std::memcpy(probe.worstUs,tickClock.us,sizeof tickClock.us);}
+    if(frameMs>kStallMs && probe.stalls<kStallsMost) {
+        ++probe.stalls;
+        int top=0;
+        for(int i=1;i<kPhases;++i)if(tickClock.us[i]>tickClock.us[top])top=i;
+        Log("SWPTEST stall ms=%.0f tick_us=%.0f worker=%d top=%s:%.0f",frameMs,tickUs,tickClock.worker ? 1 : 0,kPhaseName[top],tickClock.us[top]);
+    }
     if(lead.have) {
         ++probe.nearFrames;
         probe.speedMost=(std::max)(probe.speedMost,std::sqrt(motion.vx*motion.vx+motion.vz*motion.vz));
@@ -1343,6 +1415,7 @@ bool StreamWorldPropsProbe(const char* args) noexcept {
 }
 
 void StreamWorldPropsTick() noexcept {
+    ClockStart(worker!=nullptr);
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
     if(!table || refused)return;
     try {
@@ -1357,12 +1430,15 @@ void StreamWorldPropsTick() noexcept {
         }
         if(!HookCollapse()){refused=true;return;}
         TakeFalls();
+        Lap(kPhSetup);
         Prefetch(map);
+        Lap(kPhPrefetch);
         if(worker && job.done.load(std::memory_order_acquire))BatchDone(map);
         if(worker && !workerSlowSaid && GameMs()-job.since>kWorkerMs) {
             workerSlowSaid=true;
             Log("SWPROP the worker has run past %llu s (still waited for)",kWorkerMs/1000);
         }
+        Lap(kPhBatch);
         // The leases polled; the active blocks' wants (the tiers) worked out and what is no longer wanted taken down.
         sp::NearParams np;
         np.radius=static_cast<double>(Cfg().streamWorldPropsNear);
@@ -1384,8 +1460,11 @@ void StreamWorldPropsTick() noexcept {
             Settle(b,map);
         }
         if(nearMissing){++sumNearMissFrames;sumNearMissMost=(std::max)(sumNearMissMost,nearMissing);}
+        Lap(kPhLeases);
         if(!worker)StartBatch(map);
+        Lap(kPhBatch);
         AttachStep(map);
+        Lap(kPhAttach);
         for(auto it=blocks.begin();it!=blocks.end();) {
             Block& b=*it->second;
             if(b.stage==Stage::kActive && b.published){ReadyCheck(b);WatchStep(b);}
@@ -1402,7 +1481,9 @@ void StreamWorldPropsTick() noexcept {
             }
             ++it;
         }
+        Lap(kPhBlocks);
         Summary();
+        Lap(kPhSummary);
         ProbeTick();
     } catch(...) {
         refused=true;

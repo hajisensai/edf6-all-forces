@@ -10,7 +10,10 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                in before the player got there); the fastest speed is printed;
   - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
                member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
-  - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS;
+  - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS, or, when over, not the props':
+               their own tick's p99 at most MOST_TICK_P99_US, at most half the window's slow frames (> 50 ms) with
+               their tick over 4 ms, and the slow frames not all in the build worker's frames while it runs in few
+               (then a note with the split, from the plugin's per-phase tick clock; a window without those fields fails);
   - teardown   every `SWPROP gone` with own_bodies=0 (the props' bodies all left the world);
   - obstacles  every SWPROP summary with obstacles_in - obstacles_out = obstacles_live (each one registered let go
                exactly once, the held ones counted), some registered (the last obstacles_in > 0); each SWPTEST obstacles
@@ -36,7 +39,8 @@ import sys
 import streamworld_analyze as base
 
 MOST_READY_MS = 1500.0
-MOST_FRAME_P99_MS = 50.0
+MOST_FRAME_P99_MS = 50
+MOST_TICK_P99_US = 2000.0
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
 LEAST_LAPS = 6
@@ -111,9 +115,31 @@ def analyze(rows: list[str]) -> dict:
 
     # --- frames ---
     frames = _rows(rows, 'SWPTEST frames')
+    others = []
     for f in frames[1:]:
-        if f.get('p99', 0.0) > MOST_FRAME_P99_MS:
-            why.append(f'a 10 s window\'s frame p99 {f.get("p99")} ms > {MOST_FRAME_P99_MS:.0f}')
+        p99 = f.get('p99', 0.0)
+        if 'tick_p99_us' in f and f.get('tick_p99_us', 0) > MOST_TICK_P99_US:
+            why.append(f'a 10 s window\'s props tick p99 {f.get("tick_p99_us")} us > {MOST_TICK_P99_US}')
+        if p99 <= MOST_FRAME_P99_MS:
+            continue
+        if 'slow' not in f:
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}')
+            continue
+        slow, own, by_worker = f.get('slow', 0), f.get('slow_tick', 0), f.get('slow_worker', 0)
+        worker_share = f.get('worker_frames', 0) / max(1, f.get('n', 1))
+        if own * 2 > slow:
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {own} of its {slow} slow frames in the props\' tick')
+        elif slow >= 4 and by_worker > 0.8 * slow and worker_share < 0.5:
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {by_worker} of its {slow} slow frames while '
+                       f'the props\' build worker ran (in {worker_share:.0%} of the frames)')
+        else:
+            others.append(f'{p99:.0f} ms ({own}/{slow} slow ours, {by_worker} with the worker)')
+    if others:
+        notes.append(f'{len(others)} windows over {MOST_FRAME_P99_MS:.0f} ms p99 not the props\': ' + '; '.join(others))
+    stalls = _rows(rows, 'SWPTEST stall')
+    if stalls:
+        mine = [x for x in stalls if x.get('tick_us', 0) > 4000]
+        notes.append(f'{len(stalls)} frames over 200 ms, {len(mine)} with the props\' tick over 4 ms')
     if len(frames) < 2:
         why.append('fewer than 2 SWPTEST frames windows')
     else:
