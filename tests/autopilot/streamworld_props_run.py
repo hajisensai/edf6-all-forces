@@ -13,7 +13,7 @@ Once SWRUN done (or a stop) is logged the game is quit, everything put back, and
 tests/autopilot/streamworld_props_analyze.py prints the verdict. Only this launch's rows are kept, in
 build/streamworld_props_run.log; a crash is reported as its CRASH row.
 
-  python tests/autopilot/streamworld_props_run.py [--dist 80000] [--speed 200] [--destroy 6] [--break 4] [--settle 60]
+  python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60]
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and build/tools/EDF6Autopilot.dll. The game must be closed.
 Exit code: 0 when it passed, else 1.
@@ -41,7 +41,8 @@ ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 
 
 def options(argv: list[str]) -> dict:
-    o = {'dist': 80000, 'speed': 200, 'destroy': 6, 'break': 4, 'settle': 60}
+    # dist: a lap is 10.8 km; the memory rule wants 6 lap-to-lap steps from lap 2 on (8 laps: 86.4 km; run 2's 80 km gave 5)
+    o = {'dist': 100000, 'speed': 200, 'destroy': 6, 'break': 4, 'settle': 60}
     rest = list(argv)
     while rest:
         a = rest.pop(0)

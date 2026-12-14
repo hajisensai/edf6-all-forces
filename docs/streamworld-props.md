@@ -151,7 +151,7 @@ python tools/streamworld_props_buildings.py --json DIR/prague.buildings.json --m
 一条命令（父会话排队跑，子代理不排）：
 
 ```
-python tests/autopilot/streamworld_props_run.py [--dist 80000] [--speed 200] [--destroy 6] [--break 4] [--settle 60]
+python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60]
 ```
 
 - 装：地形块池（同 `streamworld_run.py`，大地图先摘）、测试生成器的 `IG_HEIGEN601.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `StreamWorld=1 StreamWorldProps=1`（近处半径用默认 500 m）。
