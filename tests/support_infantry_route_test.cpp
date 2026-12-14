@@ -128,15 +128,12 @@ void ZwVehicleTick() noexcept {}
 void ResetZwVehicles() noexcept {}
 bool PresetHandArms(int,int,std::uint64_t* a,std::uint64_t* b) noexcept{*a=0;*b=0;return false;}
 support_net::PlanResult NpcArmsLoaded(const support_net::Plan&) noexcept{return support_net::PlanResult::ready;}
-bool SupportPeersAcceptAirborne() noexcept{return true;}
 void RescueHeliDeployed(unsigned char*,const float*,bool,const ObjRef&) noexcept{}
 bool SupportTransactionRequester(std::uint64_t,ObjRef*) noexcept{return false;}
 bool SubDeck(const float*,float*) noexcept{return false;}
 int RescueTakeoffPads(float (*)[3],int) noexcept{return 0;}
 support::Refusal PlanTakeoffSupport(const SupportAircraft&,const float*,const float (*)[3],int,support::Route*) noexcept{return support::Refusal::noEntry;}
 void RescueRequestFailed(const wchar_t*) noexcept{}
-bool SupportPeersAcceptTransports() noexcept{return true;}
-bool SupportPeersAcceptLoadout() noexcept{return true;}
 bool SupportAircraftReady(const SupportAircraft&) noexcept{return false;}
 const wchar_t* SupportAircraftFile(const SupportAircraft&) noexcept {return L"EDF6VC_TEST.SGO";}
 bool SupportRunLoad(const SupportAircraft&,const VehicleLoadout*,sortie::RunLoad*,float*) noexcept {return false;}
@@ -172,7 +169,6 @@ void SupportNetTick() noexcept{}
 void ResetSupportNet() noexcept{}
 void ReportSupportFailure(std::uint64_t) noexcept{}
 bool SupportTransactionActive(std::uint64_t) noexcept{return supportSessionActive;}
-bool SupportPeersAcceptVariants() noexcept{return true;}
 const char* SupportPeerPuid(std::uint32_t) noexcept{return nullptr;}
 namespace roomsync { bool RoomMemberConfig(const char*,SupportConfig*) noexcept{return false;} }
 bool ValidateMissionCrewPlan(const SupportPlan&) noexcept{return false;}

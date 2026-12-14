@@ -303,7 +303,7 @@ check(not {'TANK_AIRDROP', 'TRANSPORT_AIRDROP', 'TRUCK_AIRDROP'} & set(sl.VEHICL
 dispatch = read('src/support_dispatch.cpp')
 # The ground vehicles' drivers: a support hull's, and underground the drill transport's (support_dispatch.cpp DrillPlan).
 check(dispatch.count('PlanCfg().vehicleCrew') == 2 and 'crew[i]=i>0 && composed ? SupportLoadoutResource' in dispatch and
-      'driver=UseConfiguredLoadout() ? SupportSoldierResource(PlanCfg().vehicleCrew,false)' in dispatch,
+      'driver=SupportSoldierResource(PlanCfg().vehicleCrew,false)' in dispatch,
       'support hulls and drill transport drivers use the requesting member\'s SupportVehicleCrewWeapon')
 for value, canonical in (('1E3A8A', '1E3A8A'), ('1e3a8a:ffffff', '1E3A8A:FFFFFF'), ('X', 'X'), ('x:X', 'X'), ('X:FFFFFF', 'X:FFFFFF'),
                          (' 101010 ', '101010'), ('', '')):

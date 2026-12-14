@@ -8,7 +8,6 @@
  "%ls 版本过旧：本版全军出击的联机房间需要 EDF6Coop %d.%d.%d 及以上（旧版不认新的房间协议，重新加入、虚拟房间会被拒绝）。请把 EDF6Coop 升级到 %d.%d.%d。": "%ls is too old: online rooms in this build need EDF6Coop %d.%d.%d or newer (older versions do not understand the new room protocol, and rejoining or virtual rooms will be refused). Please upgrade EDF6Coop to %d.%d.%d.",
  "%ls%ls=%ls 无效，改用 %ls": "%ls%ls=%ls is invalid. Using %ls",
  "%ls,%ls,%ls（需正好三个）": "%ls,%ls,%ls (exactly three required)",
- "%ls（%ls）": "%ls (%ls)",
  "(过长的单位名)": "(unit name too long)",
  "/ 搜索任务 / 地点...": "/ Search missions or locations...",
  "/ 搜索武器...": "/ Search weapons...",

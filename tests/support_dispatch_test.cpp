@@ -49,8 +49,6 @@ void PvpForgetSupportObject(const ObjRef& ref) noexcept {
     if(ref.obj){++pvpForgetCalls;pvpForgotten.push_back(ref);}
 }
 bool SupportTransactionActive(std::uint64_t) noexcept {return transactionActive;}
-bool peersNew=true;
-bool SupportPeersAcceptVariants() noexcept {return peersNew;}
 // Room members' loadouts (room_sync.h RoomMemberConfig): peer 2 has published one, every other peer none.
 const char* SupportPeerPuid(std::uint32_t peer) noexcept {return peer==2 ? "member2puid" : peer==3 ? "member3puid" : nullptr;}
 SupportConfig memberConfig;
@@ -252,7 +250,7 @@ unsigned char* PrepareSupportAircraft(const SupportAircraft& spec,const float* m
 // The transports' entry points (transport.cpp, jet.cpp, heli.cpp, airstrike.cpp, jet_spawn.cpp, support_net.cpp).
 int delivered=0,deliveredSquads=0,paradrops=0,ferries=0,jetWithdrawals=0,heliLeaves=0;
 const void* deliveredTops[3]{};const void* deliveredHull=nullptr;
-bool transportReady=true,peersTransports=true,heliHull=false,driverAboard=true;
+bool transportReady=true,heliHull=false,driverAboard=true;
 bool deliveredHere=false;
 bool TransportDeliver(const void* v,const void* const* tops,int n,const float*,bool here) noexcept {
     ++delivered;deliveredHere=here;deliveredSquads=n;deliveredHull=v;for(int i=0;i<n && i<3;++i)deliveredTops[i]=tops[i];return n>0;
@@ -291,16 +289,11 @@ bool SupportRunLoad(const SupportAircraft& spec,const VehicleLoadout* pylons,sor
     }
     return true;
 }
-bool SupportPeersAcceptTransports() noexcept {return peersTransports;}
-bool peersLoadout=true;
-bool SupportPeersAcceptLoadout() noexcept {return peersLoadout;}
 bool lastAirborne=false;
 bool ActivateSupportAircraft(unsigned char*,const SupportAircraft&,const float*,bool airborne,const sortie::RunSpec&,const spread::Place&) noexcept {
     if(!pvpActivateOrder)pvpActivateOrder=++pvpLifecycle;
     ++activated;lastAirborne=airborne;return true;
 }
-bool peersAirborne=true;
-bool SupportPeersAcceptAirborne() noexcept {return peersAirborne;}
 // heli.cpp's half of the sea rescue: what the dispatcher hands it.
 int rescueDeployed=0,rescueFailed=0;unsigned char* rescueHeli=nullptr;float rescueTarget[3]{};bool rescueFlown=false;
 ObjRef rescueRequester{},hostRequester{};
@@ -932,12 +925,6 @@ int RunSupportDispatch() {
     check(held==0 && boardRequests==0 && deployments[0].assigned,"all-peer active barrier releases held crew; nobody walks aboard");
     {const int before=activated;const auto seated=seatNow;
      check(Spawn(11,networkPlan,true) && seatNow==seated+1 && activated==before,"a peer's copy seats its crew identically but never flies it");}
-    // A room with an older peer (no kCapAirborneAir): refused with its reason, never half in the air.
-    peersAirborne=false;made=0;
-    check(Plan(0,target,0,&networkPlan)==support_net::PlanResult::refused && !made,"older peer: air support refused before anything exists");
-    SupportCallStatus(note,128);
-    check(std::wcsstr(note,hudtext::Tr(hudtext::Tx::supportAirNeedsUpdate))!=nullptr,"older peer: the HUD says why");
-    peersAirborne=true;
     // Legacy local runway sequencing is an offline-only compatibility path.
     testOnline=false;
     {SupportPlan legacy;check(Plan(0,target,0,&legacy)==support_net::PlanResult::ready,"plan for the legacy fixture");
@@ -1100,23 +1087,6 @@ int RunSupportDispatch() {
         check(Validate(hostPlan),"the same plan validates once the body is there");
     }
     hostPlan.units[1].resourceId=0x503;check(!Validate(hostPlan),"a non-template soldier resource is refused");
-    // A room with an older All Forces peer (no kCapSoldierVariants): the host plans the protocol v2 plan an older
-    // Validate accepts (rifles, each call's own aircraft count) and says why, instead of a silent mid-transaction refusal.
-    peersNew=false;
-    ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;routeResult=npc::navigation::Result::moving;
-    SupportCallAt(21,target,note,128);SupportDispatchTick();
-    bool rifles=made==4;for(int i=0;i<resourceCount;++i)rifles=rifles && lastResources[i]==(i%4 ? kSupportRangerResource : kSupportLeaderResource);
-    SupportCallStatus(note,128);
-    check(rifles && std::wcsstr(note,hudtext::Tr(hudtext::Tx::supportLegacyPeers))!=nullptr,
-          "older peer: rifle leader/members (ids 2/1) and the HUD says the configured weapons were not synchronised");
-    ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;
-    SupportCallAt(10,target,note,128);SupportDispatchTick();
-    check(plannedAircraft==1 && made==2 && lastResources[0]==kSupportRangerResource,"older peer: the call's own aircraft count, rifle crew");
-    const auto old=deployments[0].plan;bool v2=true;
-    for(unsigned i=0;i<old.count;++i)v2=v2 && (old.units[i].resourceId>=kSupportAircraftResource || old.units[i].resourceId<=2);
-    check(v2,"the whole plan uses only resources a protocol v2 Validate knows");
-    peersNew=true;ResetSupportDispatch();SupportCallStatus(note,128);
-    check(!std::wcsstr(note,hudtext::Tr(hudtext::Tx::supportLegacyPeers)),"the older-peer notice ends with the mission");
     // The transports (transport.cpp; the user, 2026-10-09: "飞机和直升机应该也有运输机", "飞机就空降"): four entries after the
     // ground ones, every older index and key as it was; a hull in the air, its pilot and the soldiers made inside it.
     check(SupportCallCount()==39 && !std::wcscmp(SupportCallKey(28),L"TRUCK_DELIVERY") && !std::wcscmp(SupportCallKey(29),L"SQUAD_HELI") &&
@@ -1124,7 +1094,7 @@ int RunSupportDispatch() {
     check(SupportCallIcon(29)==SupportIcon::heli && SupportCallIcon(31)==SupportIcon::jet && SupportCallVariant(30)==SupportVariant::platoon &&
           SupportCallVariant(31)==SupportVariant::squad,
           "a helicopter row and a plane row, each with a squad and a platoon chip");
-    ResetSupportDispatch();made=deleted=seatNow=activated=delivered=followed=resourceCount=0;fixtureMs+=40000;peersNew=true;
+    ResetSupportDispatch();made=deleted=seatNow=activated=delivered=followed=resourceCount=0;fixtureMs+=40000;
     check(SupportCallAt(30,target,note,128),"a helicopter assault (a platoon) queued");
     SupportDispatchTick();
     const SupportPlan assault=deployments[0].plan;
@@ -1156,10 +1126,7 @@ int RunSupportDispatch() {
     SupportCallAt(29,target,note,128);SupportDispatchTick();
     SupportCallStatus(note,128);
     check(!made && !offlinePending && std::wcsstr(note,L"运输机资源未安装"),"the transport's SGO not installed: refused with why, nothing made");
-    transportReady=true;peersTransports=false;ResetSupportDispatch();made=0;fixtureMs+=40000;
-    SupportCallAt(29,target,note,128);SupportDispatchTick();
-    check(!made && !offlinePending,"a peer without the transports: refused before anything is made");
-    peersTransports=true;
+    transportReady=true;
     // A jet support whose body is not installed (the strike jet / fighter / interceptor / multirole: the model pack's
     // Dreadnought models, jet_internal.h Body::sup*): refused at the plan with why, nothing made, no other body flown.
     transportReady=false;ResetSupportDispatch();made=0;fixtureMs+=40000;
@@ -1321,7 +1288,7 @@ int RunSupportDispatch() {
     {
         SupportLoadout l{};l.count=8;
         for(int i=0;i<4;++i){l.soldier[i]=SupportWeapon::wingLance;l.soldier[4+i]=SupportWeapon::fencerCannon;}
-        ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;routeResult=npc::navigation::Result::moving;peersNew=true;
+        ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;routeResult=npc::navigation::Result::moving;
         check(SupportCallComposedAt(21,target,&l,note,128),"a composed squad call queued");SupportDispatchTick();
         check(made==8 && resourceCount==8 && lastResources[0]==SupportSoldierResource(SupportWeapon::wingLance,true) &&
               lastResources[3]==SupportSoldierResource(SupportWeapon::wingLance,false) &&
@@ -1337,13 +1304,7 @@ int RunSupportDispatch() {
         check(!SupportCallComposedAt(GroundStart()+2,target,&many,note,128) && !offlinePending && !made &&
               std::wcsstr(note,hudtext::Tr(hudtext::Tx::supportLoadoutTooMany))!=nullptr,
               "twelve soldiers for an APC's four seats: refused with the reason, nothing planned");
-        // An older peer (no kCapLoadout): the call's own load, and the HUD says the chosen load was not sent.
-        peersLoadout=false;ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;routeResult=npc::navigation::Result::moving;
-        SupportCallComposedAt(21,target,&l,note,128);SupportDispatchTick();SupportCallStatus(note,128);
-        check(made==4 && lastResources[0]==SupportSoldierResource(SupportWeapon::sniper,true) &&
-              std::wcsstr(note,hudtext::Tr(hudtext::Tx::supportLoadoutLegacyPeers))!=nullptr,
-              "older peer: the squad's own four (the ini's), and the HUD says why");
-        peersLoadout=true;ResetSupportDispatch();
+        ResetSupportDispatch();
         // Online (not the host): the load goes to the host in the request.
         testOnline=true;submitReady=true;lastNetLoadout=0;fixtureMs+=40000;
         check(SupportCallComposedAt(21,target,&l,note,128) && lastNetLoadout==PackSupportLoadout(l),"a guest's request carries its load");
@@ -1380,7 +1341,7 @@ int RunSupportDispatch() {
                            strikeFile=L"EDF6VC_LO_STRIKE_4000000000056562.SGO";
         // Offline, every file there: the soldiers made from their coloured copies, the uncoloured one stock.
         variantFiles={lanceL,lance,rifle,tankFile,strikeFile};missingNoted.clear();
-        peersNew=true;ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;routeResult=npc::navigation::Result::moving;
+        ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;routeResult=npc::navigation::Result::moving;
         check(SupportCallAt(21,target,note,128),"a preset squad call queued");SupportDispatchTick();
         const auto& sq=deployments[0].plan;
         check(made==4 && (sq.units[0].variant&kVariantApplied) && (sq.units[1].variant&kVariantApplied) && !sq.units[2].variant &&
@@ -1558,7 +1519,7 @@ int RunSupportDispatch() {
                            lance=L"EDF6VC_NPC_LANCE_L_C0272D_X.SGO",lance2=L"EDF6VC_NPC_LANCE_C0272D_X.SGO";
         const std::wstring memberPath=L"app:/object/edf6vc_npc_rifle_1e3a8a_x.sgo";
         variantFiles={member,tankCrew,mission,missionLead,lance,lance2};missingNoted.clear();
-        peersNew=true;peersApplyVariants=true;peersHaveFiles=true;testOnline=false;routeResult=npc::navigation::Result::moving;
+        peersApplyVariants=true;peersHaveFiles=true;testOnline=false;routeResult=npc::navigation::Result::moving;
         // An aircraft (the strike jet): its pilot made aboard from the coloured file.
         ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;
         check(SupportCallAt(2,target,note,128),"a strike call queued");SupportDispatchTick();

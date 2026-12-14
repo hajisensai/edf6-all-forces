@@ -6,22 +6,12 @@ namespace crew::support_net {
 // v3 (2026-11-21, docs/feature-npc-weapon-tier.md 2.5): kWireSize 176 -> 200, the tail carrying a Fencer's second hand
 // (support_net.h Unit::offhand, RequesterArms::offhand). Older builds are kept out by the room protocol (mod_room.h 11).
 constexpr std::uint32_t kMagic=0x54525053,kVersion=4;
-// Capabilities a peer announces in its hello's `index` (wire v2 unchanged: an older peer sends 0 there and an older
-// host ignores the field, ValidMessage bounds it below kMaxUnits). kCapSoldierVariants: its Validate accepts the
-// support_call.h soldier weapon resources ((weapon << 8) | role) and a configured number of aircraft. A host plans
-// those only when every peer announced it (Session::PeersHave); otherwise rifles and each call's own number.
-// kCapAirborneAir: it applies support_call.h airborne aircraft (created in the air, crew seated at once). A host
-// plans air support only when every peer has it (an older peer would make the hull empty and its crew mid-air).
-// kCapTransports: it knows the transport catalog entries (support_dispatch.cpp TransportCatalog: the helicopter assault and
-// the paratroop drop) and their hulls; a host plans them only when every peer has it (an older one refuses the plan).
-// kCapLoadout: its Validate takes a composed load (support_call.h SupportLoadout: any count up to the seats, the Wing
-// Diver and Fencer kinds); a request carries the load in `challenge`. A host plans a composed load only when every peer
-// has it, else the call's own load (and says why).
-constexpr std::uint32_t kCapSoldierVariants=1u,kCapAirborneAir=2u,kCapTransports=4u,kCapLoadout=8u,
-    kCapabilities=kCapSoldierVariants|kCapAirborneAir|kCapTransports|kCapLoadout;
-static_assert(kCapabilities<kMaxUnits,"hello.index carries the capability bits");
-// The hello's `index` has no bit left (it must stay below kMaxUnits for an older host's ValidMessage). The extension is
-// the hello's unit, which neither side ever read for a hello (ValidMessage checks a unit only in a unit message):
+// A hello's `index` is 0. Until room protocol 55 (2026-12-15) it carried four capability bits (kCapSoldierVariants,
+// kCapAirborneAir, kCapTransports, kCapLoadout) and a host fell back to rifles / the call's own load / a refusal for a
+// peer without one: every member of a room runs this build (mod_room.h kAllForcesRoomProtocol keeps every other out),
+// so nothing is asked of a peer per build feature and every peer's Validate takes every plan this build makes.
+// The hello's unit carries the runtime extension, which neither side ever read for a hello (ValidMessage checks a unit
+// only in a unit message):
 // unit.resourceId = the extension bits, unit.netId = the Bloom filter (support_loadout.h, 256 bits) of the variant files
 // the peer has preloaded this mission. An older build sends zeros there and ignores ours.
 // kExtVariants: it applies plan unit variants (support_net.h Unit::variant: support_loadout.h looks and vehicle pylons,
@@ -128,9 +118,6 @@ public:
     }
     std::uint64_t Epoch() const noexcept { return epoch_; }
     std::uint32_t ActiveCount() const noexcept;
-    // Host: whether every peer of this session announced all of `caps` in its current hello (no peer: true).
-    // A client is never asked to plan: true.
-    bool PeersHave(std::uint32_t caps) const noexcept;
     // Current authenticated handshake only. Host: all peers; client: its host. Unknown/not ready: false.
     bool PeersHaveDetails(std::uint32_t bits) const noexcept;
     std::uint32_t HostDetails() const noexcept { return running_ && epoch_ ? (host_ ? kDetails : hostDetails_) : 0u; }
@@ -179,7 +166,7 @@ private:
     std::array<std::uint64_t,kMaxPeers+1> challenges_{},lastRequestAt_{};
     std::array<std::uint32_t,kMaxPeers+1> requests_{};
     std::array<std::uint32_t,kMaxPeers+1> peerMissions_{};
-    std::array<std::uint32_t,kMaxPeers+1> peerCaps_{},peerExt_{},peerDetails_{};
+    std::array<std::uint32_t,kMaxPeers+1> peerExt_{},peerDetails_{};
     std::array<std::array<unsigned char,32>,kMaxPeers+1> peerBloom_{};
     std::uint32_t hostDetails_=0;bool hostCapsKnown_=false,hostRoomReady_=false;   // client: the host's current welcome
     std::array<std::uint64_t,kMaxPeers+1> rescueAt_{};   // host: when each requester's last rescue was made (0: none)
