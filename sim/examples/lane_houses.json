@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "name": "示例：防线前的两栋房子",
+  "note": "示例场景，数值自拟（不是游戏数据）。四个步兵班守南侧防线，蚁群和远程怪分波从北边压过来。变体 two_houses 在防线正前方 60 m 处加两栋房子：挡住了步兵的射界，蚁群贴近后才进入视线。",
+  "level": { "difficulty": "normal", "progress": 0.0 },
+  "intent": { "stance": "even" },
+  "map": {
+    "bounds": [-200, -300, 200, 300],
+    "points": {
+      "line": [0, -120],
+      "fallback": [0, -230],
+      "nest_w": [-80, 260],
+      "nest_e": [80, 260],
+      "nest_c": [0, 280],
+      "player_start": [0, -150]
+    }
+  },
+  "unit_types": {
+    "ranger": {
+      "hp": 200, "speed": 4.0, "radius": 0.5, "sight": 160, "scaling": "mission_ally", "revives": true,
+      "weapons": [
+        { "name": "步枪", "damage": 5, "magazine": 40, "interval": 0.1, "reload": 4.0, "range": 140, "speed": 300, "spread_deg": 1.5 }
+      ],
+      "down": { "bleedout": 40, "revive_time": 3, "revive_hp": 0.3, "max_downs": 2 }
+    },
+    "ranger_rocket": {
+      "hp": 200, "speed": 4.0, "radius": 0.5, "sight": 160, "scaling": "mission_ally", "revives": true,
+      "weapons": [
+        { "name": "火箭筒", "damage": 120, "magazine": 1, "interval": 1.0, "reload": 4.0, "range": 160, "speed": 90, "spread_deg": 1.0, "blast_radius": 6, "friendly_fire": true }
+      ],
+      "down": { "bleedout": 40, "revive_time": 3, "revive_hp": 0.3, "max_downs": 2 }
+    },
+    "storm1": {
+      "hp": 600, "speed": 5.0, "radius": 0.5, "sight": 200, "scaling": "player", "regen": 1.0,
+      "weapons": [
+        { "name": "突击步枪（高一档）", "damage": 9, "magazine": 60, "interval": 0.1, "reload": 2.5, "range": 180, "speed": 400, "spread_deg": 0.8 },
+        { "name": "火箭筒（高一档）", "damage": 150, "magazine": 2, "interval": 1.0, "reload": 4.0, "range": 220, "speed": 110, "spread_deg": 0.8, "blast_radius": 9, "friendly_fire": true }
+      ]
+    },
+    "ant": {
+      "hp": 300, "speed": 10.0, "radius": 1.5, "sight": 250, "scaling": "enemy",
+      "melee": { "damage": 12, "interval": 0.8, "reach": 2.5 }
+    },
+    "frog": {
+      "hp": 450, "speed": 3.0, "radius": 1.2, "sight": 200, "scaling": "enemy", "keep_range": 0.9,
+      "weapons": [
+        { "name": "外星步枪", "damage": 7, "magazine": 30, "interval": 0.2, "reload": 4.0, "range": 130, "speed": 200, "spread_deg": 2.5 }
+      ]
+    }
+  },
+  "squads": {
+    "alpha": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" },
+    "bravo": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" },
+    "charlie": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" },
+    "rockets": { "goal": { "kind": "hold", "point": "line", "radius": 60 }, "rally": "fallback" }
+  },
+  "placements": [
+    { "name": "alpha", "side": "friend", "unit": "ranger", "count": 6, "at": [-40, -130], "spread": 8 },
+    { "name": "bravo", "side": "friend", "unit": "ranger", "count": 6, "at": [0, -130], "spread": 8 },
+    { "name": "charlie", "side": "friend", "unit": "ranger", "count": 6, "at": [40, -130], "spread": 8 },
+    { "name": "rockets", "side": "friend", "unit": "ranger_rocket", "count": 4, "at": [0, -145], "spread": 6 },
+    { "name": "ants_w", "side": "enemy", "unit": "ant", "count": 40, "at": "nest_w", "spread": 25, "squad": "swarm", "groups": ["bugs"] },
+    { "name": "ants_e", "side": "enemy", "unit": "ant", "count": 40, "at": "nest_e", "spread": 25, "squad": "swarm", "groups": ["bugs"], "trigger": { "time": 15 } },
+    { "name": "ants_more", "side": "enemy", "unit": "ant", "count": 14, "at": "nest_c", "spread": 25, "squad": "swarm2",
+      "trigger": { "time": 30, "group_below": { "group": "bugs", "count": 20 } }, "repeat": { "interval": 25, "times": 2 } },
+    { "name": "frogs", "side": "enemy", "unit": "frog", "count": 5, "at": "nest_c", "spread": 20, "trigger": { "time": 40 } }
+  ],
+  "players": [
+    { "name": "storm1", "unit": "storm1", "at": "player_start", "policy": "follow_main", "retreat_hp": 0.3 }
+  ],
+  "victory": { "time_limit": 600, "on_timeout": "draw" },
+  "variants": [
+    {
+      "name": "two_houses",
+      "patch": [
+        { "op": "add", "path": "/map/obstacles", "value": [] },
+        { "op": "add", "path": "/map/obstacles/-", "value": { "name": "house_w", "center": [-25, -55], "size": [34, 14], "height": 12 } },
+        { "op": "add", "path": "/map/obstacles/-", "value": { "name": "house_e", "center": [25, -55], "size": [34, 14], "height": 12 } }
+      ]
+    }
+  ]
+}

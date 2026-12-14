@@ -1,0 +1,1534 @@
+//! 模拟内核：固定步长、单线程、确定性（同一场景 + 同一种子 → 逐位相同的结果）。
+//!
+//! - 不用 HashMap 迭代顺序；所有遍历按下标；随机数只来自本局的 [`Rng`]。
+//! - 热路径不分配：空间哈希、待结算弹药、路径缓冲都复用。
+//! - 射击不模拟真实弹道：开火时按散布与目标体型算命中概率，弹速有限时按飞行时间延后结算，并按目标横移量降低命中率；
+//!   没打中的弹落在目标附近，爆炸照样波及（含误伤）。
+
+use crate::goal::{self, Current, FollowTarget, Goal, Kind};
+use crate::level::{self, LevelState, Multipliers};
+use crate::map::{Grid, V2};
+use crate::rng::Rng;
+use crate::scenario::*;
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+pub const NONE: u32 = u32::MAX;
+
+fn dist2(a: V2, b: V2) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+fn dist(a: V2, b: V2) -> f32 {
+    dist2(a, b).sqrt()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 编译：场景 → 下标化的只读数据（所有局共用）
+
+#[derive(Clone, Debug)]
+pub struct TypeInfo {
+    pub name: String,
+    pub def: UnitType,
+    pub melee_behavior: bool,
+    pub max_range: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlacementC {
+    pub side: Side,
+    pub ty: usize,
+    pub count: u32,
+    pub at: V2,
+    pub spread: f32,
+    pub squad: usize,
+    pub groups: Vec<usize>,
+    pub mult: Multipliers,
+    pub time: f32,
+    pub group_below: Option<(usize, u32)>,
+    pub total_waves: u32,
+    pub interval: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlayerC {
+    pub name: String,
+    pub ty: usize,
+    pub at: V2,
+    pub policy: PlayerPolicy,
+    pub retreat_hp: f32,
+    pub squad: usize,
+    pub mult: Multipliers,
+}
+
+#[derive(Clone, Debug)]
+pub struct SquadC {
+    pub name: String,
+    pub side: Side,
+    pub base: Goal,
+    pub allow_support: bool,
+    pub allow_regroup: bool,
+    pub rally: V2,
+    pub player: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum CommandC {
+    SetBase(Goal),
+    Order(Goal),
+    Cancel,
+}
+
+#[derive(Clone, Debug)]
+pub enum CondC {
+    Annihilate,
+    Hold { point: V2, radius: f32, seconds: f32 },
+    PlayersDead,
+}
+
+/// 粗算战力：Σ 血量 × 持续 DPS（含增援全部波次）。
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Power {
+    pub friend_npc: f64,
+    pub enemy: f64,
+    pub player: f64,
+    pub friend_npc_count: u32,
+    pub enemy_count: u32,
+    pub player_count: u32,
+}
+
+impl Power {
+    pub fn ratio(&self) -> f64 {
+        if self.enemy > 0.0 {
+            self.friend_npc / self.enemy
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+
+pub struct Compiled {
+    pub name: String,
+    pub cfg: SimConfig,
+    pub types: Vec<TypeInfo>,
+    pub placements: Vec<PlacementC>,
+    pub players: Vec<PlayerC>,
+    pub squads: Vec<SquadC>,
+    pub commands: Vec<(f32, usize, CommandC)>,
+    pub friend_conds: Vec<CondC>,
+    pub enemy_conds: Vec<CondC>,
+    pub cond_names: Vec<String>,
+    pub time_limit: f32,
+    pub on_timeout: Outcome,
+    pub groups: Vec<String>,
+    pub level: LevelState,
+    pub power: Power,
+    pub with_players: bool,
+    pub grid: Grid,
+    pub heat_w: usize,
+    pub heat_h: usize,
+    pub bounds: [f32; 4],
+    pub rules: goal::Rules,
+    pub intent: Option<Intent>,
+}
+
+fn resolve_point(s: &Scenario, p: &PointRef) -> V2 {
+    match p {
+        PointRef::Xz(v) => *v,
+        PointRef::Name(n) => s.map.points[n],
+    }
+}
+
+fn goal_of(s: &Scenario, g: &GoalDef, squad_ix: &BTreeMap<String, usize>, rally: V2) -> Goal {
+    match g {
+        GoalDef::Follow { squad: Some(q) } => Goal::Follow(FollowTarget::Squad(squad_ix[q])),
+        GoalDef::Follow { squad: None } => Goal::Follow(FollowTarget::Player),
+        GoalDef::Hold { point, radius } => Goal::Hold { point: resolve_point(s, point), radius: *radius },
+        GoalDef::Advance { route, points, arrive, hold_radius } => {
+            let mut pts: Vec<V2> = Vec::new();
+            if let Some(r) = route {
+                pts.extend(s.map.routes[r].iter().map(|p| resolve_point(s, p)));
+            }
+            pts.extend(points.iter().map(|p| resolve_point(s, p)));
+            Goal::Advance { points: pts, arrive: *arrive, hold_radius: *hold_radius }
+        }
+        GoalDef::Escort { squad, radius } => Goal::Escort { squad: squad_ix[squad], radius: *radius },
+        GoalDef::Hunt {} => Goal::Hunt,
+        GoalDef::Support { squad } => Goal::Support { squad: squad_ix[squad] },
+        GoalDef::Regroup { point } => Goal::Regroup { point: point.as_ref().map(|p| resolve_point(s, p)).unwrap_or(rally) },
+    }
+}
+
+pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
+    s.validate()?;
+    let type_ix: BTreeMap<String, usize> = s.unit_types.keys().enumerate().map(|(i, k)| (k.clone(), i)).collect();
+    let types: Vec<TypeInfo> = s
+        .unit_types
+        .iter()
+        .map(|(k, t)| {
+            let melee_behavior = match t.behavior {
+                Behavior::Melee => true,
+                Behavior::Ranged => false,
+                Behavior::Auto => t.weapons.is_empty(),
+            };
+            let max_range = t.weapons.iter().map(|w| w.range).fold(0.0f32, f32::max).max(t.melee.as_ref().map_or(0.0, |m| m.reach));
+            TypeInfo { name: k.clone(), def: t.clone(), melee_behavior, max_range }
+        })
+        .collect();
+    // 小队：按首次出现顺序（摆放顺序，然后玩家）
+    let mut squad_ix: BTreeMap<String, usize> = BTreeMap::new();
+    let mut squads: Vec<SquadC> = Vec::new();
+    for pl in &s.placements {
+        let name = pl.squad.clone().unwrap_or_else(|| pl.name.clone());
+        if !squad_ix.contains_key(&name) {
+            squad_ix.insert(name.clone(), squads.len());
+            let at = resolve_point(s, &pl.at);
+            squads.push(SquadC {
+                name,
+                side: pl.side,
+                base: Goal::Hunt,
+                allow_support: pl.side == Side::Friend,
+                allow_regroup: pl.side == Side::Friend,
+                rally: at,
+                player: false,
+            });
+        }
+    }
+    let players_on = with_players && !s.players.is_empty();
+    if players_on {
+        for pd in &s.players {
+            squad_ix.insert(pd.name.clone(), squads.len());
+            let at = resolve_point(s, &pd.at);
+            squads.push(SquadC {
+                name: format!("player:{}", pd.name),
+                side: Side::Friend,
+                base: Goal::Hold { point: at, radius: 40.0 },
+                allow_support: false,
+                allow_regroup: false,
+                rally: at,
+                player: true,
+            });
+        }
+    }
+    // 默认目标：友军守出生点，敌军搜剿
+    for sq in squads.iter_mut() {
+        if !sq.player {
+            sq.base = match sq.side {
+                Side::Friend => Goal::Hold { point: sq.rally, radius: 40.0 },
+                Side::Enemy => Goal::Hunt,
+            };
+        }
+    }
+    for (k, sd) in &s.squads {
+        let i = squad_ix[k];
+        if let Some(r) = &sd.rally {
+            squads[i].rally = resolve_point(s, r);
+        }
+        let rally = squads[i].rally;
+        squads[i].base = goal_of(s, &sd.goal, &squad_ix, rally);
+        if let Some(v) = sd.allow_support {
+            squads[i].allow_support = v;
+        }
+        if let Some(v) = sd.allow_regroup {
+            squads[i].allow_regroup = v;
+        }
+    }
+    let mut commands: Vec<(f32, usize, CommandC)> = Vec::new();
+    for c in &s.commands {
+        let i = squad_ix[&c.squad];
+        let rally = squads[i].rally;
+        if let Some(g) = &c.set_base {
+            commands.push((c.time, i, CommandC::SetBase(goal_of(s, g, &squad_ix, rally))));
+        }
+        if let Some(g) = &c.order {
+            commands.push((c.time, i, CommandC::Order(goal_of(s, g, &squad_ix, rally))));
+        }
+        if c.cancel_order {
+            commands.push((c.time, i, CommandC::Cancel));
+        }
+    }
+    commands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)); // 稳定排序：同时刻按书写顺序
+    let mut groups: Vec<String> = s.placements.iter().flat_map(|p| p.groups.iter().cloned()).collect();
+    groups.sort();
+    groups.dedup();
+    let group_ix = |g: &str| groups.binary_search_by(|x| x.as_str().cmp(g)).unwrap();
+
+    // 等级与战力：先不带「按友军战力」乘数算一遍友军战力，再定敌方乘数
+    let mut lvl = LevelState::new(&s.level);
+    let mut power = Power::default();
+    for pl in &s.placements {
+        let t = &types[type_ix[&pl.unit]];
+        let m = level::multipliers(&t.def, pl.side, pl.level, &s.level, &lvl, &s.knobs);
+        let n = pl.count * (1 + pl.repeat.as_ref().map_or(0, |r| r.times));
+        let p = (t.def.hp * m.hp) as f64 * level::sustained_dps(&t.def, &m) * n as f64;
+        if pl.side == Side::Friend {
+            power.friend_npc += p;
+            power.friend_npc_count += n;
+        }
+    }
+    if let Some(a) = &s.knobs.enemy_hp_by_ally_power {
+        let r = (power.friend_npc / a.ref_power).max(0.0) as f32;
+        lvl.ally_power_hp = (a.base + a.coef * r.powf(a.exponent)).clamp(a.min, a.max);
+    }
+    let mut placements = Vec::new();
+    for pl in &s.placements {
+        let ty = type_ix[&pl.unit];
+        let t = &types[ty];
+        let m = level::multipliers(&t.def, pl.side, pl.level, &s.level, &lvl, &s.knobs);
+        let waves = 1 + pl.repeat.as_ref().map_or(0, |r| r.times);
+        if pl.side == Side::Enemy {
+            power.enemy += (t.def.hp * m.hp) as f64 * level::sustained_dps(&t.def, &m) * (pl.count * waves) as f64;
+            power.enemy_count += pl.count * waves;
+        }
+        placements.push(PlacementC {
+            side: pl.side,
+            ty,
+            count: pl.count,
+            at: resolve_point(s, &pl.at),
+            spread: pl.spread,
+            squad: squad_ix[pl.squad.as_ref().unwrap_or(&pl.name)],
+            groups: pl.groups.iter().map(|g| group_ix(g)).collect(),
+            mult: m,
+            time: pl.trigger.time,
+            group_below: pl.trigger.group_below.as_ref().map(|g| (group_ix(&g.group), g.count)),
+            total_waves: waves,
+            interval: pl.repeat.as_ref().map_or(0.0, |r| r.interval),
+        });
+    }
+    let mut players = Vec::new();
+    if players_on {
+        for pd in &s.players {
+            let ty = type_ix[&pd.unit];
+            let t = &types[ty];
+            let m = level::multipliers(&t.def, Side::Friend, 1.0, &s.level, &lvl, &s.knobs);
+            power.player += (t.def.hp * m.hp) as f64 * level::sustained_dps(&t.def, &m);
+            power.player_count += 1;
+            players.push(PlayerC {
+                name: pd.name.clone(),
+                ty,
+                at: resolve_point(s, &pd.at),
+                policy: pd.policy,
+                retreat_hp: pd.retreat_hp,
+                squad: squad_ix[&pd.name],
+                mult: m,
+            });
+        }
+    }
+    let conds = |list: &Vec<Cond>| -> Vec<CondC> {
+        list.iter()
+            .map(|c| match c {
+                Cond::Annihilate {} => CondC::Annihilate,
+                Cond::Hold { point, radius, seconds } => CondC::Hold { point: resolve_point(s, point), radius: *radius, seconds: *seconds },
+                Cond::PlayersDead {} => CondC::PlayersDead,
+            })
+            .collect()
+    };
+    let friend_conds = conds(&s.victory.friend);
+    let enemy_conds = conds(&s.victory.enemy);
+    let name_of = |side: &str, i: usize, c: &Cond| match c {
+        Cond::Annihilate {} => format!("{side}[{i}].annihilate"),
+        Cond::Hold { .. } => format!("{side}[{i}].hold"),
+        Cond::PlayersDead {} => format!("{side}[{i}].players_dead"),
+    };
+    let mut cond_names: Vec<String> = s.victory.friend.iter().enumerate().map(|(i, c)| name_of("friend", i, c)).collect();
+    cond_names.extend(s.victory.enemy.iter().enumerate().map(|(i, c)| name_of("enemy", i, c)));
+    let b = s.map.bounds;
+    let grid = Grid::new(b, s.sim.grid_cell, &s.map.obstacles, &s.map.heights);
+    let heat_w = (((b[2] - b[0]) / s.sim.heat_cell).ceil() as usize).max(1);
+    let heat_h = (((b[3] - b[1]) / s.sim.heat_cell).ceil() as usize).max(1);
+    Ok(Compiled {
+        name: s.name.clone(),
+        cfg: s.sim.clone(),
+        types,
+        placements,
+        players,
+        squads,
+        commands,
+        friend_conds,
+        enemy_conds,
+        cond_names,
+        time_limit: s.victory.time_limit,
+        on_timeout: s.victory.on_timeout,
+        groups,
+        level: lvl,
+        power,
+        with_players: players_on,
+        grid,
+        heat_w,
+        heat_h,
+        bounds: b,
+        rules: goal::Rules::default(),
+        intent: s.intent.clone(),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 每局结果
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SquadStat {
+    pub moving: f32,
+    pub engaged: f32,
+    pub idle: f32,
+    pub arrive: Option<f32>,
+    pub supports: u32,
+    pub regroups: u32,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RunResult {
+    pub seed: u64,
+    pub winner: Outcome,
+    pub duration: f32,
+    pub first_contact: Option<f32>,
+    pub firefight: f32,
+    /// [阵营][类型]
+    pub spawned: [Vec<u32>; 2],
+    pub lost: [Vec<u32>; 2],
+    pub survivors: [u32; 2],
+    pub downs: u32,
+    pub revives: u32,
+    pub friendly_fire: f32,
+    pub dmg_dealt: Vec<f32>,
+    pub dmg_taken: Vec<f32>,
+    pub friend_damage: f32,
+    pub player_damage: f32,
+    pub squads: Vec<SquadStat>,
+    pub objectives: Vec<Option<f32>>,
+    /// 阵亡格：(热力格下标, 阵营)
+    pub deaths: Vec<(u32, u8)>,
+    pub obstacles_destroyed: u32,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 运行时
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UState {
+    Up,
+    Down,
+    Dead,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WState {
+    ammo: u32,
+    cd: f32,
+}
+
+struct Unit {
+    ty: u16,
+    side: u8,
+    squad: u16,
+    player: i16,
+    placement: i32,
+    state: UState,
+    down_timer: f32,
+    downs: u32,
+    pos: V2,
+    hp: f32,
+    max_hp: f32,
+    dmg: f32,
+    cycle: f32,
+    threat: f32,
+    eye: f32,
+    wstart: u32,
+    melee_cd: f32,
+    target: u32,
+    target_los: bool,
+    retarget_at: f32,
+    last_attacker: u32,
+    last_hit_at: f32,
+    path: Vec<V2>,
+    path_i: usize,
+    path_goal: V2,
+    path_at: f32,
+    path_ver: u32,
+    slot: u32,
+    revive_prog: f32,
+    revive_of: u32,
+    acted: bool,
+    moved: bool,
+}
+
+struct SquadR {
+    goal: goal::State,
+    members: Vec<u32>,
+    maxhp_sum: f32,
+    view: goal::View,
+    stat: SquadStat,
+    next_slot: u32,
+}
+
+struct PlacementR {
+    waves_left: u32,
+    next_time: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Impact {
+    time: f32,
+    src: u32,
+    src_ty: u16,
+    src_side: u8,
+    src_player: bool,
+    target: u32,
+    point: V2,
+    damage: f32,
+    blast: f32,
+    ff: bool,
+}
+
+pub struct Sim<'a> {
+    c: &'a Compiled,
+    grid: Grid,
+    rng: Rng,
+    now: f32,
+    units: Vec<Unit>,
+    wstate: Vec<WState>,
+    squads: Vec<SquadR>,
+    placements: Vec<PlacementR>,
+    group_alive: Vec<u32>,
+    next_cmd: usize,
+    impacts: Vec<Impact>,
+    impacts_back: Vec<Impact>,
+    // 空间哈希（站着的单位）
+    hb: f32,
+    hw: usize,
+    hh: usize,
+    hstart: Vec<u32>,
+    hitems: Vec<u32>,
+    scratch: Vec<u32>,
+    views: Vec<goal::View>,
+    hold_timers: Vec<f32>,
+    res: RunResult,
+    main_squad: Option<usize>,
+    player_units: Vec<u32>,
+}
+
+impl<'a> Sim<'a> {
+    pub fn new(c: &'a Compiled, seed: u64) -> Self {
+        let b = c.bounds;
+        let extent = (b[2] - b[0]).max(b[3] - b[1]);
+        let hb = (extent / 64.0).max(32.0);
+        let hw = (((b[2] - b[0]) / hb).ceil() as usize).max(1);
+        let hh = (((b[3] - b[1]) / hb).ceil() as usize).max(1);
+        let nt = c.types.len();
+        let squads = c
+            .squads
+            .iter()
+            .map(|sq| SquadR {
+                goal: goal::State::new(sq.base.clone(), sq.allow_support, sq.allow_regroup, sq.rally),
+                members: Vec::new(),
+                maxhp_sum: 0.0,
+                view: goal::View { side: sq.side.index() as u8, pos: sq.rally, ..Default::default() },
+                stat: SquadStat { moving: 0.0, engaged: 0.0, idle: 0.0, arrive: None, supports: 0, regroups: 0 },
+                next_slot: 0,
+            })
+            .collect();
+        let placements = c.placements.iter().map(|p| PlacementR { waves_left: p.total_waves, next_time: p.time }).collect();
+        let ncond = c.friend_conds.len() + c.enemy_conds.len();
+        Sim {
+            c,
+            grid: c.grid.clone_for_run(),
+            rng: Rng::new(seed),
+            now: 0.0,
+            units: Vec::new(),
+            wstate: Vec::new(),
+            squads,
+            placements,
+            group_alive: vec![0; c.groups.len()],
+            next_cmd: 0,
+            impacts: Vec::new(),
+            impacts_back: Vec::new(),
+            hb,
+            hw,
+            hh,
+            hstart: vec![0; hw * hh + 1],
+            hitems: Vec::new(),
+            scratch: Vec::new(),
+            views: Vec::new(),
+            hold_timers: vec![0.0; ncond],
+            res: RunResult {
+                seed,
+                winner: Outcome::Draw,
+                duration: 0.0,
+                first_contact: None,
+                firefight: 0.0,
+                spawned: [vec![0; nt], vec![0; nt]],
+                lost: [vec![0; nt], vec![0; nt]],
+                survivors: [0, 0],
+                downs: 0,
+                revives: 0,
+                friendly_fire: 0.0,
+                dmg_dealt: vec![0.0; nt],
+                dmg_taken: vec![0.0; nt],
+                friend_damage: 0.0,
+                player_damage: 0.0,
+                squads: Vec::new(),
+                objectives: vec![None; ncond],
+                deaths: Vec::new(),
+                obstacles_destroyed: 0,
+            },
+            main_squad: None,
+            player_units: Vec::new(),
+        }
+    }
+
+    pub fn run(mut self) -> RunResult {
+        let dt = self.c.cfg.dt;
+        // 玩家替身在 0 秒出场
+        for p in 0..self.c.players.len() {
+            let pc = &self.c.players[p];
+            let id = self.spawn_unit(pc.ty, Side::Friend, pc.squad, pc.at, pc.mult, -1, p as i16);
+            self.player_units.push(id);
+        }
+        let steps = (self.c.time_limit / dt).ceil() as u64;
+        let mut outcome = None;
+        for step in 1..=steps {
+            self.now = step as f32 * dt;
+            self.commands();
+            self.spawns();
+            self.build_hash();
+            self.update_squads();
+            let mut combat = false;
+            for i in 0..self.units.len() {
+                if self.units[i].state == UState::Up {
+                    self.unit_tick(i, dt);
+                    combat |= self.units[i].acted;
+                }
+            }
+            combat |= self.resolve_impacts();
+            self.down_timers(dt);
+            if combat {
+                self.res.firefight += dt;
+                if self.res.first_contact.is_none() {
+                    self.res.first_contact = Some(self.now);
+                }
+            }
+            self.squad_activity(dt);
+            if let Some(o) = self.check_victory(dt) {
+                outcome = Some(o);
+                break;
+            }
+        }
+        self.res.winner = outcome.unwrap_or(self.c.on_timeout);
+        self.res.duration = self.now;
+        for u in &self.units {
+            if u.state != UState::Dead {
+                self.res.survivors[u.side as usize] += 1;
+            }
+        }
+        self.res.squads = self
+            .squads
+            .iter()
+            .map(|s| SquadStat { supports: s.goal.support_count, regroups: s.goal.regroup_count, ..s.stat.clone() })
+            .collect();
+        self.res
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 指令与出场
+
+    fn commands(&mut self) {
+        while self.next_cmd < self.c.commands.len() && self.c.commands[self.next_cmd].0 <= self.now {
+            let c = self.c;
+            let (_, sq, cmd) = &c.commands[self.next_cmd];
+            let st = &mut self.squads[*sq].goal;
+            match cmd {
+                CommandC::SetBase(g) => st.set_base(g.clone()),
+                CommandC::Order(g) => st.set_order(g.clone()),
+                CommandC::Cancel => st.cancel_order(),
+            }
+            self.next_cmd += 1;
+        }
+    }
+
+    fn spawns(&mut self) {
+        let c = self.c;
+        for pi in 0..self.placements.len() {
+            let p = &c.placements[pi];
+            let r = &self.placements[pi];
+            if r.waves_left == 0 || self.now < r.next_time {
+                continue;
+            }
+            if let Some((g, n)) = p.group_below {
+                if self.group_alive[g] >= n {
+                    continue;
+                }
+            }
+            for k in 0..p.count {
+                let ang = self.rng.range(0.0, std::f32::consts::TAU);
+                let rad = p.spread * self.rng.f32().sqrt();
+                let mut at = self.grid.clamp([p.at[0] + rad * ang.cos(), p.at[1] + rad * ang.sin()]);
+                if !c.types[p.ty].def.flying {
+                    at = self.grid.nearest_free(at);
+                }
+                let _ = k;
+                self.spawn_unit(p.ty, p.side, p.squad, at, p.mult, pi as i32, -1);
+            }
+            let r = &mut self.placements[pi];
+            r.waves_left -= 1;
+            r.next_time = self.now + p.interval;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_unit(&mut self, ty: usize, side: Side, squad: usize, at: V2, m: Multipliers, placement: i32, player: i16) -> u32 {
+        let c = self.c;
+        let t = &c.types[ty].def;
+        let id = self.units.len() as u32;
+        let wstart = self.wstate.len() as u32;
+        for w in &t.weapons {
+            self.wstate.push(WState { ammo: w.magazine, cd: self.rng.range(0.0, w.interval) });
+        }
+        let max_hp = t.hp * m.hp;
+        let eye = if t.flying { t.altitude.max(5.0) } else { 1.5 + t.radius };
+        let sq = &mut self.squads[squad];
+        let slot = sq.next_slot;
+        sq.next_slot += 1;
+        sq.members.push(id);
+        sq.maxhp_sum += max_hp;
+        let threat = level::sustained_dps(t, &m) as f32;
+        self.units.push(Unit {
+            ty: ty as u16,
+            side: side.index() as u8,
+            squad: squad as u16,
+            player,
+            placement,
+            state: UState::Up,
+            down_timer: 0.0,
+            downs: 0,
+            pos: at,
+            hp: max_hp,
+            max_hp,
+            dmg: m.damage,
+            cycle: m.cycle,
+            threat,
+            eye,
+            wstart,
+            melee_cd: 0.0,
+            target: NONE,
+            target_los: false,
+            retarget_at: self.now + self.rng.range(0.0, self.c.cfg.retarget),
+            last_attacker: NONE,
+            last_hit_at: f32::NEG_INFINITY,
+            path: Vec::new(),
+            path_i: 0,
+            path_goal: at,
+            path_at: f32::NEG_INFINITY,
+            path_ver: 0,
+            slot,
+            revive_prog: 0.0,
+            revive_of: NONE,
+            acted: false,
+            moved: false,
+        });
+        self.res.spawned[side.index()][ty] += 1;
+        if placement >= 0 {
+            for &g in &self.c.placements[placement as usize].groups {
+                self.group_alive[g] += 1;
+            }
+        }
+        id
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 空间哈希
+
+    fn bucket(&self, p: V2) -> (usize, usize) {
+        let b = self.c.bounds;
+        let x = (((p[0] - b[0]) / self.hb).floor().max(0.0) as usize).min(self.hw - 1);
+        let z = (((p[1] - b[1]) / self.hb).floor().max(0.0) as usize).min(self.hh - 1);
+        (x, z)
+    }
+
+    fn build_hash(&mut self) {
+        self.hstart.fill(0);
+        let n = self.hw * self.hh;
+        for u in &self.units {
+            if u.state == UState::Up {
+                let (x, z) = self.bucket(u.pos);
+                self.hstart[z * self.hw + x + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            self.hstart[i + 1] += self.hstart[i];
+        }
+        let total = self.hstart[n] as usize;
+        self.hitems.clear();
+        self.hitems.resize(total, 0);
+        // 写指针借用 scratch（长度 n）
+        self.scratch.clear();
+        self.scratch.extend_from_slice(&self.hstart[..n]);
+        for (i, u) in self.units.iter().enumerate() {
+            if u.state == UState::Up {
+                let (x, z) = self.bucket(u.pos);
+                let c = z * self.hw + x;
+                self.hitems[self.scratch[c] as usize] = i as u32;
+                self.scratch[c] += 1;
+            }
+        }
+    }
+
+    /// 对 p 半径 r 内（按桶粗筛）的站立单位调用 f。
+    fn near(&self, p: V2, r: f32, mut f: impl FnMut(u32)) {
+        let (x0, z0) = self.bucket([p[0] - r, p[1] - r]);
+        let (x1, z1) = self.bucket([p[0] + r, p[1] + r]);
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let c = z * self.hw + x;
+                for k in self.hstart[c]..self.hstart[c + 1] {
+                    f(self.hitems[k as usize]);
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 小队
+
+    fn update_squads(&mut self) {
+        self.views.clear();
+        let er = self.c.rules.engage_radius;
+        let mut best_main: Option<(u32, usize)> = None;
+        for si in 0..self.squads.len() {
+            let sq = &self.squads[si];
+            let mut sum = [0.0f32, 0.0];
+            let mut alive = 0u32;
+            let mut hp = 0.0f32;
+            for &m in &sq.members {
+                let u = &self.units[m as usize];
+                if u.state == UState::Up {
+                    sum[0] += u.pos[0];
+                    sum[1] += u.pos[1];
+                    alive += 1;
+                    hp += u.hp;
+                }
+            }
+            let mut v = sq.view;
+            if alive > 0 {
+                v.pos = [sum[0] / alive as f32, sum[1] / alive as f32];
+            }
+            v.alive = alive;
+            v.strength = if sq.maxhp_sum > 0.0 { hp / sq.maxhp_sum } else { 0.0 };
+            let side = v.side;
+            let mut near = 0u32;
+            if alive > 0 {
+                self.near(v.pos, er, |j| {
+                    let u = &self.units[j as usize];
+                    if u.side != side && dist2(u.pos, v.pos) <= er * er {
+                        near += 1;
+                    }
+                });
+            }
+            v.enemies_near = near;
+            v.pressure = near as f32 / alive.max(1) as f32;
+            self.views.push(v);
+            if side == 0 && !self.c.squads[si].player && alive > 0 && best_main.is_none_or(|(a, _)| alive > a) {
+                best_main = Some((alive, si));
+            }
+        }
+        self.main_squad = best_main.map(|(_, i)| i);
+        for si in 0..self.squads.len() {
+            self.squads[si].view = self.views[si];
+            if self.views[si].alive == 0 || self.c.squads[si].player {
+                continue;
+            }
+            if self.now < self.squads[si].goal.next_eval {
+                continue;
+            }
+            let pos = self.views[si].pos;
+            let side = self.views[si].side;
+            let mut nearest_enemy: Option<(f32, V2)> = None;
+            let mut nearest_player: Option<(f32, V2)> = None;
+            for u in &self.units {
+                if u.state != UState::Up {
+                    continue;
+                }
+                let d = dist2(u.pos, pos);
+                if u.side != side && nearest_enemy.is_none_or(|(bd, _)| d < bd) {
+                    nearest_enemy = Some((d, u.pos));
+                }
+                if u.player >= 0 && u.side == side && nearest_player.is_none_or(|(bd, _)| d < bd) {
+                    nearest_player = Some((d, u.pos));
+                }
+            }
+            let ctx = goal::Ctx {
+                now: self.now,
+                squads: &self.views,
+                nearest_enemy: nearest_enemy.map(|x| x.1),
+                nearest_player: nearest_player.map(|x| x.1),
+            };
+            goal::evaluate(&mut self.squads[si].goal, si, &ctx, &self.c.rules);
+            let cur = self.squads[si].goal.current;
+            if cur.arrived && self.squads[si].stat.arrive.is_none() && cur.source == goal::Source::Base {
+                self.squads[si].stat.arrive = Some(self.now);
+            }
+        }
+    }
+
+    fn squad_activity(&mut self, dt: f32) {
+        for sq in &mut self.squads {
+            let mut any = false;
+            let mut acted = false;
+            let mut moved = false;
+            for &m in &sq.members {
+                let u = &self.units[m as usize];
+                if u.state == UState::Up {
+                    any = true;
+                    acted |= u.acted;
+                    moved |= u.moved;
+                }
+            }
+            if !any {
+                continue;
+            }
+            if acted {
+                sq.stat.engaged += dt;
+            } else if moved {
+                sq.stat.moving += dt;
+            } else {
+                sq.stat.idle += dt;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 单位
+
+    fn can_hit(&self, attacker: &Unit, target: &Unit) -> bool {
+        let t = &self.c.types[attacker.ty as usize];
+        let flying = self.c.types[target.ty as usize].def.flying;
+        t.def.weapons.iter().any(|w| match w.targets {
+            TargetFilter::Any => true,
+            TargetFilter::Ground => !flying,
+            TargetFilter::Air => flying,
+        }) || (t.def.melee.is_some() && (!flying || t.def.flying))
+    }
+
+    fn retarget(&mut self, i: usize) {
+        let u = &self.units[i];
+        let t = &self.c.types[u.ty as usize];
+        let sight = t.def.sight;
+        let focus_threat = u.player >= 0 && self.c.players[u.player as usize].policy == PlayerPolicy::FocusThreat;
+        // 最近的若干个候选（按距离），再依次查视线
+        let mut cand: [(f32, u32); 6] = [(f32::INFINITY, NONE); 6];
+        let mut best_threat: (f32, u32) = (f32::NEG_INFINITY, NONE);
+        let pos = u.pos;
+        let side = u.side;
+        self.near(pos, sight, |j| {
+            let v = &self.units[j as usize];
+            if v.side == side {
+                return;
+            }
+            let d = dist2(v.pos, pos);
+            if d > sight * sight || !self.can_hit(u, v) {
+                return;
+            }
+            if focus_threat {
+                let score = v.threat / (1.0 + d.sqrt() / 100.0);
+                if score > best_threat.0 || (score == best_threat.0 && j < best_threat.1) {
+                    best_threat = (score, j);
+                }
+            }
+            if d < cand[5].0 || (d == cand[5].0 && j < cand[5].1) {
+                let mut k = 5;
+                cand[k] = (d, j);
+                while k > 0 && (cand[k].0 < cand[k - 1].0 || (cand[k].0 == cand[k - 1].0 && cand[k].1 < cand[k - 1].1)) {
+                    cand.swap(k, k - 1);
+                    k -= 1;
+                }
+            }
+        });
+        // 仇恨：近期打我的人在视野里，且不比最近的远太多
+        let u = &self.units[i];
+        let mut chosen = NONE;
+        let mut los = false;
+        if focus_threat && best_threat.1 != NONE && self.los_between(i, best_threat.1 as usize) {
+            chosen = best_threat.1;
+            los = true;
+        }
+        if chosen == NONE && u.side == 1 && u.last_attacker != NONE && self.now - u.last_hit_at < 3.0 {
+            let a = &self.units[u.last_attacker as usize];
+            let near_d = cand[0].0;
+            if a.state == UState::Up && dist2(a.pos, u.pos) <= sight * sight && dist2(a.pos, u.pos) <= near_d * 2.25 {
+                chosen = u.last_attacker;
+                los = self.los_between(i, chosen as usize);
+            }
+        }
+        if chosen == NONE {
+            for &(d, j) in &cand {
+                if j == NONE || !d.is_finite() {
+                    break;
+                }
+                if self.los_between(i, j as usize) {
+                    chosen = j;
+                    los = true;
+                    break;
+                }
+            }
+            if chosen == NONE && cand[0].1 != NONE {
+                // 看不见也记住最近的（近战去绕路找，远程往前压）
+                chosen = cand[0].1;
+                los = false;
+            }
+        }
+        let u = &mut self.units[i];
+        u.target = chosen;
+        u.target_los = los;
+        u.retarget_at = self.now + self.c.cfg.retarget;
+    }
+
+    fn los_between(&self, a: usize, b: usize) -> bool {
+        let ua = &self.units[a];
+        let ub = &self.units[b];
+        let ea = ua.eye + if self.c.types[ua.ty as usize].def.flying { 0.0 } else { self.grid.ground_at(ua.pos) };
+        let eb = ub.eye + if self.c.types[ub.ty as usize].def.flying { 0.0 } else { self.grid.ground_at(ub.pos) };
+        self.grid.los(ua.pos, ea, ub.pos, eb)
+    }
+
+    fn formation(&self, i: usize, center: V2) -> V2 {
+        let u = &self.units[i];
+        let r = self.c.types[u.ty as usize].def.radius;
+        let k = u.slot as f32;
+        let spacing = (r * 3.0).max(2.0);
+        let ang = k * 2.399_963; // 黄金角
+        let rad = spacing * k.sqrt();
+        [center[0] + rad * ang.cos(), center[1] + rad * ang.sin()]
+    }
+
+    fn unit_tick(&mut self, i: usize, dt: f32) {
+        {
+            let u = &mut self.units[i];
+            u.acted = false;
+            u.moved = false;
+        }
+        let ty = self.units[i].ty as usize;
+        let c = self.c;
+        let tdef = &c.types[ty].def;
+        let tinfo = &c.types[ty];
+        // 回血、冷却
+        {
+            let u = &mut self.units[i];
+            if tdef.regen > 0.0 {
+                u.hp = (u.hp + tdef.regen * dt).min(u.max_hp);
+            }
+            u.melee_cd -= dt;
+        }
+        let ws = self.units[i].wstart as usize;
+        for k in 0..tdef.weapons.len() {
+            let w = &mut self.wstate[ws + k];
+            w.cd -= dt;
+        }
+        // 目标
+        let tgt = self.units[i].target;
+        if (tgt != NONE && self.units[tgt as usize].state != UState::Up) || self.now >= self.units[i].retarget_at {
+            self.retarget(i);
+        }
+        let u = &self.units[i];
+        let pos = u.pos;
+        let tgt = u.target;
+        let tpos = if tgt != NONE { Some(self.units[tgt as usize].pos) } else { None };
+        let tdist = tpos.map_or(f32::INFINITY, |p| dist(p, pos));
+        let t_radius = if tgt != NONE { self.c.types[self.units[tgt as usize].ty as usize].def.radius } else { 0.0 };
+        let melee_reach = tdef.melee.as_ref().map_or(0.0, |m| m.reach + tdef.radius + t_radius);
+        let engage_r = if tinfo.melee_behavior { melee_reach * 0.9 } else { tinfo.max_range * tdef.keep_range };
+
+        // 去哪
+        let (mut dest, mut stop) = (pos, false);
+        let mut reviving = false;
+        // 救人（友军，会救人的类型）
+        if tdef.revives && u.side == 0 && (tgt == NONE || tdist > 25.0) {
+            let sq = &self.squads[u.squad as usize];
+            let mut best: Option<(f32, u32)> = None;
+            for &m in &sq.members {
+                let v = &self.units[m as usize];
+                if v.state == UState::Down {
+                    let d = dist2(v.pos, pos);
+                    if d <= 60.0 * 60.0 && best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, m));
+                    }
+                }
+            }
+            if let Some((d, m)) = best {
+                reviving = true;
+                if d.sqrt() <= 3.0 {
+                    stop = true;
+                    let rt = self.c.types[self.units[m as usize].ty as usize].def.down.as_ref().map_or(3.0, |d| d.revive_time);
+                    let u = &mut self.units[i];
+                    if u.revive_of != m {
+                        u.revive_of = m;
+                        u.revive_prog = 0.0;
+                    }
+                    u.revive_prog += dt;
+                    if u.revive_prog >= rt {
+                        u.revive_prog = 0.0;
+                        u.revive_of = NONE;
+                        self.revive(m as usize);
+                    }
+                } else {
+                    dest = self.units[m as usize].pos;
+                }
+            }
+        }
+        if !reviving {
+            let u = &self.units[i];
+            if u.player >= 0 {
+                (dest, stop) = self.player_dest(i, tpos, tdist, engage_r);
+            } else {
+                let cur: Current = self.squads[u.squad as usize].goal.current;
+                let gd = self.formation(i, cur.point);
+                dest = gd;
+                if let Some(tp) = tpos {
+                    let chase = match cur.kind {
+                        Kind::Regroup => false,
+                        Kind::Hunt => true,
+                        Kind::Advance if !cur.arrived => tdist <= tinfo.max_range.max(melee_reach) || (tinfo.melee_behavior && tdist < 40.0),
+                        Kind::Support => tdist <= tinfo.max_range.max(melee_reach) * 1.2,
+                        Kind::Follow | Kind::Escort if dist(pos, cur.point) > cur.radius * 1.5 => tdist <= engage_r,
+                        // hold / 到点的 advance / 跟随范围内：敌进半径迎击
+                        _ => dist(tp, cur.point) <= cur.radius + 30.0 || tdist <= engage_r,
+                    };
+                    if chase {
+                        if tdist > engage_r || !self.units[i].target_los {
+                            dest = tp;
+                        } else {
+                            stop = true;
+                        }
+                    }
+                }
+            }
+        }
+        // 开火 / 近战
+        let moving_intent = !stop && dist2(dest, pos) > 0.25;
+        if tgt != NONE && self.units[i].target_los {
+            let target_flying = self.c.types[self.units[tgt as usize].ty as usize].def.flying;
+            let can_fire = tdef.fire_while_moving || !moving_intent;
+            if can_fire {
+                for k in 0..tdef.weapons.len() {
+                    let w = &tdef.weapons[k];
+                    if tdist > w.range || tdist < w.min_range {
+                        continue;
+                    }
+                    let ok = match w.targets {
+                        TargetFilter::Any => true,
+                        TargetFilter::Ground => !target_flying,
+                        TargetFilter::Air => target_flying,
+                    };
+                    if !ok || self.wstate[ws + k].cd > 0.0 {
+                        continue;
+                    }
+                    self.fire(i, k, tgt as usize, tdist);
+                }
+            }
+            if let Some(m) = &tdef.melee {
+                if tdist <= melee_reach && self.units[i].melee_cd <= 0.0 && (!target_flying || tdef.flying) {
+                    let dmg = m.damage * self.units[i].dmg;
+                    self.units[i].melee_cd = m.interval * self.units[i].cycle;
+                    self.units[i].acted = true;
+                    let (src_ty, src_side, src_player) = (ty as u16, self.units[i].side, self.units[i].player >= 0);
+                    self.damage(tgt as usize, dmg, i as u32, src_ty, src_side, src_player);
+                }
+            }
+        }
+        if !stop {
+            self.move_toward(i, dest, dt);
+        }
+    }
+
+    fn player_dest(&self, i: usize, tpos: Option<V2>, tdist: f32, engage_r: f32) -> (V2, bool) {
+        let u = &self.units[i];
+        let pc = &self.c.players[u.player as usize];
+        let main = self.main_squad.map(|s| self.views[s].pos);
+        let anchor = match pc.policy {
+            PlayerPolicy::Hold => pc.at,
+            _ => main.unwrap_or(pc.at),
+        };
+        if u.hp < pc.retreat_hp * u.max_hp {
+            // 后撤到主力身后：从最近的敌人那边退开 30 m
+            let mut dest = anchor;
+            if let Some(tp) = tpos {
+                let d = dist(tp, anchor).max(1.0);
+                dest = [anchor[0] + (anchor[0] - tp[0]) / d * 30.0, anchor[1] + (anchor[1] - tp[1]) / d * 30.0];
+            }
+            return (self.grid.clamp(dest), false);
+        }
+        match tpos {
+            Some(tp) => {
+                let leash_ok = pc.policy != PlayerPolicy::Hold || dist(tp, pc.at) <= 80.0;
+                if leash_ok && (tdist > engage_r || !u.target_los) {
+                    (tp, false)
+                } else if leash_ok {
+                    (u.pos, true)
+                } else {
+                    (anchor, false)
+                }
+            }
+            None => (self.formation(i, anchor), false),
+        }
+    }
+
+    fn move_toward(&mut self, i: usize, dest: V2, dt: f32) {
+        let ty = self.units[i].ty as usize;
+        let c = self.c;
+        let t = &c.types[ty].def;
+        let step = t.speed * dt;
+        if step <= 0.0 {
+            return;
+        }
+        let dest = self.grid.clamp(dest);
+        let pos = self.units[i].pos;
+        if dist2(dest, pos) < 0.04 {
+            return;
+        }
+        let next = if t.flying {
+            dest
+        } else {
+            // 路径缓存：到时间、目的地挪远了、或障碍变了才重算
+            let refresh = self.c.cfg.path_refresh;
+            let cell = self.grid.cell;
+            let u = &self.units[i];
+            let moved_goal = dist(dest, u.path_goal);
+            let stale = u.path.is_empty()
+                || u.path_i >= u.path.len()
+                || u.path_ver != self.grid.version
+                || self.now >= u.path_at + refresh
+                || moved_goal > (4.0 * cell).max(0.1 * dist(pos, dest));
+            if stale {
+                let mut path = std::mem::take(&mut self.units[i].path);
+                path.clear();
+                if self.grid.walkable(pos, dest) {
+                    path.push(dest);
+                } else if !self.grid.find_path(pos, dest, &mut path) {
+                    path.clear();
+                    path.push(dest);
+                }
+                let ver = self.grid.version;
+                let u = &mut self.units[i];
+                u.path = path;
+                u.path_i = 0;
+                u.path_goal = dest;
+                u.path_at = self.now;
+                u.path_ver = ver;
+            } else if u.path.len() == 1 {
+                // 直线路径：目的地小幅移动时直接跟上
+                self.units[i].path[0] = dest;
+                self.units[i].path_goal = dest;
+            }
+            let u = &mut self.units[i];
+            while u.path_i + 1 < u.path.len() && dist2(u.path[u.path_i], pos) < (step * step).max(1.0) {
+                u.path_i += 1;
+            }
+            u.path[u.path_i.min(u.path.len() - 1)]
+        };
+        let d = dist(next, pos);
+        if d < 1e-4 {
+            return;
+        }
+        let k = (step / d).min(1.0);
+        let np = self.grid.clamp([pos[0] + (next[0] - pos[0]) * k, pos[1] + (next[1] - pos[1]) * k]);
+        if !t.flying && self.grid.blocked(np) && !self.grid.blocked(pos) {
+            // 撞墙：作废路径，下帧重算
+            self.units[i].path.clear();
+            return;
+        }
+        let u = &mut self.units[i];
+        u.pos = np;
+        u.moved = true;
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 射击与伤害
+
+    fn fire(&mut self, i: usize, k: usize, tgt: usize, d: f32) {
+        let ty = self.units[i].ty as usize;
+        let c = self.c;
+        let w = &c.types[ty].def.weapons[k];
+        let ws = self.units[i].wstart as usize + k;
+        let cycle = self.units[i].cycle;
+        {
+            let st = &mut self.wstate[ws];
+            st.ammo -= 1;
+            if st.ammo == 0 {
+                st.ammo = w.magazine;
+                st.cd = (w.interval + w.reload) * cycle;
+            } else {
+                st.cd = w.interval * cycle;
+            }
+        }
+        self.units[i].acted = true;
+        let tu = &self.units[tgt];
+        let tt = &c.types[tu.ty as usize].def;
+        let t_radius = tt.radius;
+        let tpos = tu.pos;
+        let cone = (d * w.spread_deg.to_radians().tan()).max(0.01);
+        let (flight, lateral) = match w.speed {
+            Some(v) => {
+                let f = d / v;
+                (f, tt.speed * f * if tu.moved { 1.0 } else { 0.0 })
+            }
+            None => (0.0, 0.0),
+        };
+        let mut p = (t_radius / cone).min(1.0);
+        if lateral > 0.0 {
+            p *= t_radius / (t_radius + lateral * 0.5);
+        }
+        let src = self.units[i].side;
+        let src_player = self.units[i].player >= 0;
+        let dmg = w.damage * self.units[i].dmg;
+        for _ in 0..w.pellets {
+            let hit = self.rng.chance(p);
+            let point = if hit {
+                tpos
+            } else {
+                let a = self.rng.range(0.0, std::f32::consts::TAU);
+                let r = t_radius + self.rng.f32() * (cone + lateral);
+                self.grid.clamp([tpos[0] + r * a.cos(), tpos[1] + r * a.sin()])
+            };
+            let imp = Impact {
+                time: self.now + flight,
+                src: i as u32,
+                src_ty: ty as u16,
+                src_side: src,
+                src_player,
+                target: if hit { tgt as u32 } else { NONE },
+                point,
+                damage: dmg,
+                blast: w.blast_radius,
+                ff: w.friendly_fire,
+            };
+            if flight <= 0.0 {
+                self.apply_impact(imp);
+            } else {
+                self.impacts.push(imp);
+            }
+        }
+    }
+
+    fn resolve_impacts(&mut self) -> bool {
+        if self.impacts.is_empty() {
+            return false;
+        }
+        let mut list = std::mem::take(&mut self.impacts);
+        let mut back = std::mem::take(&mut self.impacts_back);
+        back.clear();
+        let mut any = false;
+        for imp in list.drain(..) {
+            if imp.time <= self.now {
+                self.apply_impact(imp);
+                any = true;
+            } else {
+                back.push(imp);
+            }
+        }
+        self.impacts = back;
+        self.impacts_back = list;
+        any
+    }
+
+    fn apply_impact(&mut self, imp: Impact) {
+        if imp.blast <= 0.0 {
+            if imp.target != NONE {
+                let t = imp.target as usize;
+                // 弹到时目标还站着且没跑出体型太多才算命中
+                let tu = &self.units[t];
+                let r = self.c.types[tu.ty as usize].def.radius;
+                if tu.state == UState::Up && dist(tu.pos, imp.point) <= r + 2.0 + self.c.types[tu.ty as usize].def.speed * 0.5 {
+                    self.damage(t, imp.damage, imp.src, imp.src_ty, imp.src_side, imp.src_player);
+                }
+            }
+            return;
+        }
+        let point = if imp.target != NONE && self.units[imp.target as usize].state == UState::Up {
+            self.units[imp.target as usize].pos
+        } else {
+            imp.point
+        };
+        let r = imp.blast;
+        let mut hits = std::mem::take(&mut self.scratch);
+        hits.clear();
+        self.near(point, r, |j| hits.push(j));
+        for &j in &hits {
+            let u = &self.units[j as usize];
+            if u.side == imp.src_side && !imp.ff {
+                continue;
+            }
+            let ur = self.c.types[u.ty as usize].def.radius;
+            let d = (dist(u.pos, point) - ur).max(0.0);
+            if d > r {
+                continue;
+            }
+            let falloff = 1.0 - 0.5 * d / r;
+            self.damage(j as usize, imp.damage * falloff, imp.src, imp.src_ty, imp.src_side, imp.src_player);
+        }
+        self.scratch = hits;
+        // 可破坏障碍
+        for oi in 0..self.grid.obstacles.len() {
+            let o = &self.grid.obstacles[oi];
+            if o.alive && o.hp.is_some() && o.distance(point) <= r && self.grid.damage_obstacle(oi, imp.damage) {
+                self.res.obstacles_destroyed += 1;
+            }
+        }
+    }
+
+    fn damage(&mut self, t: usize, amount: f32, src: u32, src_ty: u16, src_side: u8, src_player: bool) {
+        let u = &mut self.units[t];
+        if u.state != UState::Up || amount <= 0.0 {
+            return;
+        }
+        let eff = amount.min(u.hp);
+        let tty = u.ty as usize;
+        let tside = u.side;
+        u.hp -= amount;
+        if src_side != tside {
+            u.last_attacker = src;
+            u.last_hit_at = self.now;
+        }
+        let dead = u.hp <= 0.0;
+        self.res.dmg_taken[tty] += eff;
+        if src_side == tside {
+            self.res.friendly_fire += eff;
+        } else {
+            self.res.dmg_dealt[src_ty as usize] += eff;
+            if src_side == 0 {
+                self.res.friend_damage += eff;
+                if src_player {
+                    self.res.player_damage += eff;
+                }
+            }
+        }
+        if dead {
+            let down = self.c.types[tty].def.down.clone();
+            match down {
+                Some(d) if self.units[t].downs < d.max_downs => {
+                    let u = &mut self.units[t];
+                    u.state = UState::Down;
+                    u.hp = 0.0;
+                    u.downs += 1;
+                    u.down_timer = d.bleedout;
+                    u.target = NONE;
+                    self.res.downs += 1;
+                }
+                _ => self.kill(t),
+            }
+        }
+    }
+
+    fn kill(&mut self, t: usize) {
+        let u = &mut self.units[t];
+        u.state = UState::Dead;
+        u.hp = 0.0;
+        u.target = NONE;
+        let (side, ty, pos, pl) = (u.side as usize, u.ty as usize, u.pos, u.placement);
+        self.res.lost[side][ty] += 1;
+        let b = self.c.bounds;
+        let hc = self.c.cfg.heat_cell;
+        let x = (((pos[0] - b[0]) / hc).floor().max(0.0) as usize).min(self.c.heat_w - 1);
+        let z = (((pos[1] - b[1]) / hc).floor().max(0.0) as usize).min(self.c.heat_h - 1);
+        self.res.deaths.push(((z * self.c.heat_w + x) as u32, side as u8));
+        if pl >= 0 {
+            for &g in &self.c.placements[pl as usize].groups {
+                self.group_alive[g] -= 1;
+            }
+        }
+    }
+
+    fn revive(&mut self, t: usize) {
+        let ty = self.units[t].ty as usize;
+        let frac = self.c.types[ty].def.down.as_ref().map_or(0.3, |d| d.revive_hp);
+        let u = &mut self.units[t];
+        if u.state != UState::Down {
+            return;
+        }
+        u.state = UState::Up;
+        u.hp = u.max_hp * frac;
+        u.retarget_at = self.now;
+        self.res.revives += 1;
+    }
+
+    fn down_timers(&mut self, dt: f32) {
+        for t in 0..self.units.len() {
+            if self.units[t].state == UState::Down {
+                self.units[t].down_timer -= dt;
+                if self.units[t].down_timer <= 0.0 {
+                    self.kill(t);
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------------------------
+    // 胜负
+
+    fn side_wiped(&self, side: u8) -> bool {
+        if self.units.iter().any(|u| u.side == side && u.state == UState::Up) {
+            return false;
+        }
+        let s = if side == 0 { Side::Friend } else { Side::Enemy };
+        !self.c.placements.iter().zip(&self.placements).any(|(p, r)| p.side == s && r.waves_left > 0)
+    }
+
+    fn cond_met(&mut self, idx: usize, side: u8, c: &CondC, dt: f32) -> bool {
+        match c {
+            CondC::Annihilate => self.side_wiped(1 - side),
+            CondC::PlayersDead => {
+                !self.player_units.is_empty() && self.player_units.iter().all(|&p| self.units[p as usize].state == UState::Dead)
+            }
+            CondC::Hold { point, radius, seconds } => {
+                let r2 = radius * radius;
+                let mut mine = false;
+                let mut theirs = false;
+                self.near(*point, *radius, |j| {
+                    let u = &self.units[j as usize];
+                    if dist2(u.pos, *point) <= r2 {
+                        if u.side == side {
+                            mine = true;
+                        } else {
+                            theirs = true;
+                        }
+                    }
+                });
+                if mine && !theirs {
+                    self.hold_timers[idx] += dt;
+                } else {
+                    self.hold_timers[idx] = 0.0;
+                }
+                self.hold_timers[idx] >= *seconds
+            }
+        }
+    }
+
+    fn check_victory(&mut self, dt: f32) -> Option<Outcome> {
+        let c = self.c;
+        let nf = c.friend_conds.len();
+        let mut f_win = false;
+        let mut e_win = false;
+        for k in 0..nf {
+            if self.cond_met(k, 0, &c.friend_conds[k], dt) {
+                f_win = true;
+                if self.res.objectives[k].is_none() {
+                    self.res.objectives[k] = Some(self.now);
+                }
+            }
+        }
+        for k in 0..c.enemy_conds.len() {
+            if self.cond_met(nf + k, 1, &c.enemy_conds[k], dt) {
+                e_win = true;
+                if self.res.objectives[nf + k].is_none() {
+                    self.res.objectives[nf + k] = Some(self.now);
+                }
+            }
+        }
+        match (f_win, e_win) {
+            (true, true) => Some(Outcome::Draw),
+            (true, false) => Some(Outcome::Friend),
+            (false, true) => Some(Outcome::Enemy),
+            _ => None,
+        }
+    }
+}
+
+/// 跑一局。
+pub fn run_one(c: &Compiled, seed: u64) -> RunResult {
+    Sim::new(c, seed).run()
+}
