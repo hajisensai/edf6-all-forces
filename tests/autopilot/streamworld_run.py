@@ -83,8 +83,9 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]}')
-    # the scene, the first ring, the flight, the tank's 30 s to appear and 12 s to settle, with room to spare
-    seconds = 180 + o['dist'] // max(1, o['speed'])
+    # the scene, the first ring, the memory's settling (at most 180 s, src/streamworld.cpp kMostSettleMs), the flight, the
+    # tank's 30 s to appear and 12 s to settle, with room to spare
+    seconds = 360 + o['dist'] // max(1, o['speed'])
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_run.log')
     rc = 1
     with gamelease.lease(game, 'streamworld_run.py ' + ' '.join(argv)):

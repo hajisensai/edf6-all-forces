@@ -17,8 +17,10 @@ The run passes when:
   - the tank parked by the first crater rests on the surface (SWTANK: its last y within [-MOST_SINK, MOST_TANK_OVER] of
     the surface under it, and still over its last 3 s), never more than MOST_SINK under it, and its first sample within
     MOST_TANK_SLIDE m (sideways) of where it was placed (the move area's clamp put it 35 m under the ground once);
-  - memory: what the flight committed (SWMEM lap / flown rows) less what the game committed on its own at the hold's rate
-    (SWMEM hold: the focus still on its filled ring, no block moved) at most MOST_FLY_GROWTH_MB;
+  - memory, by lap: the hold ended with the memory settled (SWMEM hold settled=1: under 16 MB over 5 s, the game's own
+    loading after the first frame done), and from the second lap on (SWMEM lap / flown n >= 2: every block key and slot
+    seen once) no lap committed more than MOST_LAP_MB either way. The first lap (each slot's first publish, SWPUB
+    first=1 grew=: its one-time cost) is reported, not judged; no base rate is subtracted;
   - a focus's own block live within MOST_LATE_MS of the frame the focus wanted it (SWLATE of the flight and the tank),
     never left behind unlaid (ms=-1).
 The ray against the base ground (Sample, before quantisation and folding) and the MEMORY lines are reported only.
@@ -40,7 +42,7 @@ MOST_TANK_DRIFT = 0.1      # m: its height change over its last 3 s
 MOST_P99_MS = 6.0
 MOST_REVISIT_DRIFT = 0.01  # m
 MOST_TANK_SLIDE = 2.0      # m sideways off where the tank was placed at its first sample
-MOST_FLY_GROWTH_MB = 256.0 # MB the flight may commit past the game's own rate (the hold's)
+MOST_LAP_MB = 32.0         # MB a lap from the second on may commit (either way)
 MOST_LATE_MS = 500.0       # ms from a focus wanting its block to the block being live
 DEFAULT_DIST = 50000.0
 
@@ -144,6 +146,9 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     placed = next((t for t in (parse(r, 'SWTANK found') for r in rows) if t and _finite(t.get('px'))), None)
     mem = [m for m in (parse(r, 'SWMEM') for r in rows) if m]
     hold = next((m for m in mem if m.get('phase') == 'hold'), None)
+    pubs = [x for x in (parse(r, 'SWPUB') for r in rows) if x]
+    firsts = [x['grew'] for x in pubs if x.get('first') == 1 and _finite(x.get('grew'))]
+    again = [x['grew'] for x in pubs if x.get('first') == 0 and _finite(x.get('grew'))]
     fly_mem = [m for m in mem if m.get('phase') in ('lap', 'flown') and _finite(m.get('grew')) and _finite(m.get('secs'))]
     late = [x for x in (parse(r, 'SWLATE') for r in rows) if x and x.get('phase') in ('fly', 'tank')]
     memory = [m.groups() for m in (_MEMORY.search(r) for r in rows) if m]
@@ -212,14 +217,19 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
                            f'(placed x={placed["px"]} z={placed["pz"]}, first x={first["x"]} z={first["z"]})')
     fly_grew = sum(m['grew'] for m in fly_mem)
     fly_secs = sum(m['secs'] for m in fly_mem)
-    own_rate = (max(0.0, hold['grew'] / hold['secs'])
-                if hold and _finite(hold.get('grew')) and _finite(hold.get('secs')) and hold['secs'] > 0 else math.nan)
-    excess = fly_grew - own_rate * fly_secs if fly_mem and _finite(own_rate) else math.nan
+    steady = [m for m in fly_mem if isinstance(m.get('n'), int) and m['n'] >= 2]
+    worst_lap = max(steady, key=lambda m: abs(m['grew']), default=None)
     if not hold or not fly_mem:
         why.append('no SWMEM hold / flight rows')
-    elif not (excess <= MOST_FLY_GROWTH_MB):
-        why.append(f'the flight committed {fly_grew:.0f} MB in {fly_secs:.0f} s: {excess:.0f} MB past the game\'s own '
-                   f'{own_rate:.2f} MB/s (the hold) > {MOST_FLY_GROWTH_MB:.0f} MB')
+    else:
+        if hold.get('settled') != 1:
+            why.append(f'the memory never settled before the flight (the hold ended at {hold.get("secs")} s with '
+                       f'{hold.get("window_mb")} MB over its last {hold.get("window_secs")} s)')
+        if not steady:
+            why.append('no lap past the first (nothing to judge the memory by)')
+        elif abs(worst_lap['grew']) > MOST_LAP_MB:
+            why.append(f'lap {worst_lap["n"]} committed {worst_lap["grew"]:.1f} MB ({worst_lap.get("pubs")} publishes) '
+                       f'> {MOST_LAP_MB:.0f} MB either way')
     left = [x for x in late if x.get('left') == 1]
     late_ms = [x['ms'] for x in late if _finite(x.get('ms')) and x['ms'] >= 0]
     worst_late = max(late_ms, default=0.0)
@@ -232,7 +242,9 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     return {'why': why, 'pass': not why, 'crash': crashed, 'samples': len(probes), 'flown': flown, 'ray_surface': worst_ray,
             'ray_sample': max(ray_sample, default=math.nan), 'half': half, 'p99_ms': cost, 'max_ms': max(ms, default=math.nan),
             'digs': len(digs), 'passes': sum(len(v) for v in visits.values()), 'sink': worst_sink, 'memory': memory,
-            'fly_mb': fly_grew, 'fly_secs': fly_secs, 'own_mb_s': own_rate, 'excess_mb': excess, 'late_ms': worst_late,
+            'fly_mb': fly_grew, 'fly_secs': fly_secs, 'late_ms': worst_late,
+            'settle_secs': hold.get('secs') if hold else math.nan, 'worst_lap_mb': worst_lap['grew'] if worst_lap else math.nan,
+            'first_pubs': firsts, 'again_pubs': again,
             'laps': [(m.get('n'), m.get('grew'), m.get('pubs')) for m in fly_mem]}
 
 
@@ -248,9 +260,13 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     for when, committed, peak, ram in result['memory']:
         lines.append(f'memory {when}: {committed} MB committed (peak {peak}), {ram} MB in RAM')
     if result.get('laps'):
-        lines.append(f'memory the flight: {result["fly_mb"]:.0f} MB in {result["fly_secs"]:.0f} s, the game\'s own rate '
-                     f'{result["own_mb_s"]:.2f} MB/s (the hold), {result["excess_mb"]:.0f} MB past it; by lap (n, MB, publishes): '
+        lines.append(f'memory the flight: {result["fly_mb"]:.0f} MB in {result["fly_secs"]:.0f} s after {result["settle_secs"]} s '
+                     f'to settle; from the second lap at most {result["worst_lap_mb"]:.1f} MB a lap; by lap (n, MB, publishes): '
                      + ' '.join(f'({n},{g:.0f},{p})' for n, g, p in result['laps']))
+    if result.get('first_pubs') or result.get('again_pubs'):
+        f, a = result['first_pubs'], result['again_pubs']
+        lines.append(f'memory a publish: a slot\'s first {sum(f) / len(f) if f else math.nan:.2f} MB ({len(f)} slots, '
+                     f'{sum(f):.1f} MB), a re-publish {sum(a) / len(a) if a else math.nan:.2f} MB ({len(a)})')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
     lines += result['why']
     return lines, result['pass']

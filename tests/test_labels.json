@@ -6134,6 +6134,24 @@
    ],
    "scripts": []
   },
+  "map_resources": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_map_resources.py"
+   ]
+  },
   "map_scene_keys_guard": {
    "labels": [
     "plugin-core",
@@ -17049,6 +17067,8 @@
   },
   "fmex_plants_offline": {
    "labels": [
+    "misc",
+    "native-codec",
     "pylib-model",
     "tools-misc"
    ],

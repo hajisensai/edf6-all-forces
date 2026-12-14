@@ -1,7 +1,7 @@
 """tests/autopilot/streamworld_analyze.py on made-up racetrack logs: the line parser, the run's slice of an appended log,
 p99, a clean run, and each failing criterion (no ground, the ray off the surface, sinking, frame cost, no crater, a
 crater never revisited after recycling or moved between passes, the tank resting / under / clamped off where it was
-placed, the flight's memory past the hold's rate, a focus's block late or left behind, a short or stopped run)."""
+placed, the memory not settled before the flight or a lap past the first committing more than 32 MB, a focus's block late or left behind, a short or stopped run)."""
 import math
 import sys
 
@@ -26,7 +26,10 @@ def run(**bad):
             f'origin_y=12.5000 half_step={HALF:.5f}',
             '[12:00:00.000] SWLATE key=(1,0) ms=900.0 phase=fill',   # the fill's own: not judged
             '[12:00:00.000] SWMEM phase=filled t=1.20 commit=6000.0 live=7 pubs=7',
-            '[12:00:00.000] SWMEM phase=hold secs=10.00 commit=6050.0 grew=50.0 pubs=0']
+            f'[12:00:00.000] SWMEM phase=hold secs=41.30 commit=6050.0 grew=50.0 pubs=0 settled={0 if bad.get("unsettled") else 1} '
+            'window_mb=3.0 window_secs=5.0',
+            '[12:00:00.000] SWPUB slot=7 from=parked(0,0) to=(1,-1) ms=3.914 first=1 commit=6050.0 grew=1.75',
+            '[12:00:00.000] SWPUB slot=2 from=(-2,-2) to=(1,0) ms=3.593 first=0 commit=6050.0 grew=0.00']
     for k in range(40):
         ray = 'nan' if bad.get('hole') and k == 7 else f'{100.0 + 0.001 * k:.4f}'
         if bad.get('off') and k == 9:
@@ -50,10 +53,12 @@ def run(**bad):
     rows.append(f'[12:00:00.000] SWLATE key=(2,0) ms={late:.1f} phase=fly')
     if bad.get('left'):
         rows.append('[12:00:00.000] SWLATE key=(3,0) ms=-1 left=1 phase=fly')
-    for n in range(2):   # 5 MB/s, the hold's rate, plus 300 MB in the second lap when it leaks
-        grew = 100.0 + (300.0 if bad.get('leak') and n else 0.0)
-        rows.append(f'[12:00:00.000] SWMEM phase={"lap" if n == 0 else "flown"} n={n + 1} secs=20.00 s={500 * (n + 1)} '
-                    f'commit={6050.0 + grew * (n + 1):.1f} grew={grew:.1f} pubs=12')
+    for n in range(3):   # the first lap's one-time 1870 MB not judged; the later ones flat, or 40 MB / -40 MB off
+        grew = (1870.0, 2.0, -3.0)[n] + (40.0 if bad.get('leak') and n == 1 else -40.0 if bad.get('shrank') and n == 2 else 0.0)
+        rows.append(f'[12:00:00.000] SWMEM phase={"flown" if n == 2 else "lap"} n={n + 1} secs=20.00 s={500 * (n + 1)} '
+                    f'commit=8000.0 grew={grew:.1f} pubs=12')
+    if bad.get('one_lap'):
+        rows = [r for r in rows if 'n=2' not in r and 'n=3' not in r]
     rows.append('[12:00:00.000] SWRUN flown ' + ('900' if bad.get('short') else '1000') + ' m in 2.5 s, 40 samples')
     rows.append('[12:00:00.000] SWTANK found 1.2 m from where it was placed px=540.50 pz=0.00 py=98.0000 psurf=97.5000')
     for k in range(40):
@@ -95,13 +100,19 @@ check(not verdict(run(under=True)), 'the tank under the surface fails')
 check(not verdict(run(short=True)), 'a short flight fails')
 check(not verdict(run(fell=True)), 'the tank under the surface on the way fails though it rests at the end')
 check(not verdict(run(clamped=True)), 'the tank 455 m off where it was placed (the move area) fails')
-check(not verdict(run(leak=True)), 'the flight 300 MB past the hold\'s rate fails')
+check(not verdict(run(leak=True)), 'a second lap committing 42 MB fails')
+check(not verdict(run(shrank=True)), 'a lap giving back 43 MB fails too (either way)')
+check(not verdict(run(unsettled=True)), 'a flight started before the memory settled fails')
+check(not verdict(run(one_lap=True)), 'no lap past the first fails (nothing to judge)')
 check(not verdict(run(late=True)), 'a focus\'s block 900 ms late fails')
 check(not verdict(run(left=True)), 'a focus\'s block left behind unlaid fails')
 check(not verdict([r for r in run() if 'SWMEM' not in r]), 'no SWMEM rows fails')
 r = sa.analyze(sa.this_run(run()), dist=1000.0)
-check(abs(r['own_mb_s'] - 5.0) < 1e-9 and abs(r['excess_mb']) < 1e-6 and r['late_ms'] == 40.0,
-      'the hold\'s rate, the excess and the worst late block (the fill\'s not judged)')
+check(r['worst_lap_mb'] == -3.0 and r['settle_secs'] == 41.3 and r['first_pubs'] == [1.75] and r['again_pubs'] == [0.0]
+      and r['late_ms'] == 40.0, 'the worst lap from the second, the settling time, the publishes\' cost, the worst late block')
+lines, ok = sa.table(r, 'x')
+check(ok and any('a slot\'s first 1.75 MB (1 slots' in li for li in lines) and any('after 41.3 s to settle' in li for li in lines),
+      'the table reports the first publishes and the settling')
 check(not verdict(run(stop=True)), 'a stopped run fails')
 check(not verdict([]), 'no run fails')
 lines, ok = sa.table(sa.analyze(sa.this_run(run(off=True)), dist=1000.0), 'x')
@@ -109,7 +120,7 @@ check(not ok and lines[0] == 'STREAMWORLD x' and lines[2].startswith('FAIL') and
       'the table: a result row, memory, why')
 
 # a crash: the CRASH row and the last streamed-world row before it, not a row of nan
-crashed = run()[:6] + ['18:38:54.598 TEXPOOL map APP:\\MAP\\IG_HEIGEN601.rab: groups 0x82009 open',
+crashed = run()[:8] + ['18:38:54.598 TEXPOOL map APP:\\MAP\\IG_HEIGEN601.rab: groups 0x82009 open',
                        '18:38:55.001 CRASH unhandled exception: exception C0000005 at EDF.dll+0x1170B7, reading 0x4']
 lines, ok = sa.table(sa.analyze(sa.this_run(crashed), dist=1000.0), 'x')
 check(not ok and any('EDF.dll+0x1170B7' in li for li in lines) and not any('nan' in li for li in lines),

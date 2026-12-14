@@ -135,6 +135,7 @@ struct Block {
     std::unique_ptr<sw::BlockBuild> ready;
     std::uint32_t readyGen=0;
     unsigned assigned=0;            // times moved to a new key (the probe's recycling count)
+    unsigned publishes=0;           // Publish calls that took (Lay's first block counts one): 0 = its first is to come
 };
 struct Retired { unsigned char* image; ULONGLONG at; };
 
@@ -675,15 +676,20 @@ struct Probe {
     unsigned char* tank=nullptr;
     bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
-    // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start
-    double memFilled=0,memHeld=0,memLap=0;
-    ULONGLONG lapMs=0;
+    // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start; the
+    // settling window (its first reading and when)
+    double memFilled=0,memHeld=0,memLap=0,memWin=0;
+    ULONGLONG lapMs=0,winMs=0;
     int lap=0;
     unsigned pubs=0,lapPubs=0;
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
 constexpr ULONGLONG kFillMs=20000;   // the focus's first ring must be live by then
+// Settled memory before the flight: under kSettleMb committed over a kSettleWinMs window (the game's own loading after the
+// first frame runs ~65 MB/s for a minute: 2026-12-14 fourth run); the flight starts unsettled after kMostSettleMs, said so.
+constexpr double kSettleMb=16.0;
+constexpr ULONGLONG kSettleWinMs=5000,kMostSettleMs=180000;
 constexpr float kMostTankSlide=2.0f; // m the tank may be off where it was placed, sideways, at its first sample
 const char* RunName(Run r) noexcept {
     switch(r) {
@@ -825,8 +831,8 @@ int SlotHolding(const sw::BlockKey& k) noexcept {
     return -1;
 }
 // Before the flight: the focus still at the track's start until every block it wants is live (LiveTick moves the run on to
-// kHold then: the flight never starts over ground not laid yet), then `hold` s more with nothing moving: the memory's
-// control (what the game commits on its own over that time, no block moved).
+// kHold then: the flight never starts over ground not laid yet), then `hold` s at least with nothing moving and until the
+// memory has settled (under kSettleMb over kSettleWinMs): the laps' memory is then the streaming's, not the game's loading.
 void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     const ULONGLONG ms=GameMs();
     double lx,lz,ax,az;
@@ -840,10 +846,14 @@ void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         if(ms-probe.since>kFillMs)ProbeStop("the focus's first ring was not live within 20 s");
         return;
     }
-    if(static_cast<double>(ms-probe.since)<probe.req.hold*1000.0)return;
-    probe.memHeld=CommittedMb();
-    Log("SWMEM phase=hold secs=%.2f commit=%.1f grew=%.1f pubs=%u",static_cast<double>(ms-probe.since)*0.001,probe.memHeld,
-        probe.memHeld-probe.memFilled,probe.pubs);
+    const double m=CommittedMb();
+    if(!probe.winMs || std::fabs(m-probe.memWin)>=kSettleMb){probe.memWin=m;probe.winMs=ms;}
+    const bool steady=ms-probe.winMs>=kSettleWinMs,late=ms-probe.since>=kMostSettleMs;
+    if(static_cast<double>(ms-probe.since)<probe.req.hold*1000.0 || (!steady && !late))return;
+    probe.memHeld=m;
+    Log("SWMEM phase=hold secs=%.2f commit=%.1f grew=%.1f pubs=%u settled=%d window_mb=%.1f window_secs=%.1f",
+        static_cast<double>(ms-probe.since)*0.001,probe.memHeld,probe.memHeld-probe.memFilled,probe.pubs,steady ? 1 : 0,m-probe.memWin,
+        static_cast<double>(ms-probe.winMs)*0.001);
     probe.run=Run::kFly;
     probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;
     probe.memLap=probe.memHeld;probe.pubs=probe.lapPubs=0;probe.lap=0;
@@ -919,9 +929,9 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
             py=p[1]+origin.y;psurf=sw::SurfaceY(*edits,origin.y,p[0]+origin.x,p[2]+origin.z);
         }
         Log("SWPROBE t=%.2f s=%.1f x=%.2f z=%.2f y=%.2f ray=%.4f surf=%.4f height=%.4f sample=%.4f pool=%d live=%d ms=%.3f pubs=%d "
-            "player_y=%.4f player_surf=%.4f",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
+            "player_y=%.4f player_surf=%.4f commit=%.1f",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
             static_cast<double>(ray),surf,sw::Ground(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
-            windowPublishes,py,psurf);
+            windowPublishes,py,psurf,CommittedMb());
         windowMaxMs=0.0;windowPublishes=0;
         ++probe.samples;
     }
@@ -1048,7 +1058,7 @@ bool Lay() noexcept {
             Refuse("the player's block (%d,%d) could not be laid",under.x,under.z);
             return false;
         }
-        k.pubGen=k.gen;++k.assigned;
+        k.pubGen=k.gen;++k.assigned;++k.publishes;
         planSlots[0]=sw::Slot{true,under};
     }
     // The move area over the whole window: the map's own (the test range +-999 m) clamps every vehicle and NPC back
@@ -1129,15 +1139,20 @@ void LiveTick() noexcept {
             if(pass==0 && !pinned.count(b.ready->key))continue;
             const double t0=NowMs();
             const sw::BlockKey from=b.at;
-            const bool was=b.live;
+            const bool was=b.live,first=b.publishes==0;
+            const double m0=probe.run!=Run::kIdle ? CommittedMb() : 0.0;
             if(Publish(s,*b.ready)) {
-                b.pubGen=b.readyGen;
+                b.pubGen=b.readyGen;++b.publishes;
                 ++published;++windowPublishes;
                 if(probe.run!=Run::kIdle)++probe.pubs;
                 const double ms=NowMs()-t0;
                 if(probe.run!=Run::kIdle || logs<kMostLogs) {
                     if(probe.run==Run::kIdle)++logs;
-                    Log("SWPUB slot=%d from=%s(%d,%d) to=(%d,%d) ms=%.3f",s,was ? "" : "parked",from.x,from.z,b.ready->key.x,b.ready->key.z,ms);
+                    // commit / grew: the process's committed MB after it and what the publish itself committed (first=1: the
+                    // slot's first publish since the map loaded, its one-time cost)
+                    const double m1=probe.run!=Run::kIdle ? CommittedMb() : 0.0;
+                    Log("SWPUB slot=%d from=%s(%d,%d) to=(%d,%d) ms=%.3f first=%d commit=%.1f grew=%.2f",s,was ? "" : "parked",from.x,from.z,
+                        b.ready->key.x,b.ready->key.z,ms,first ? 1 : 0,m1,m1-m0);
                 }
             }
             b.ready.reset();
