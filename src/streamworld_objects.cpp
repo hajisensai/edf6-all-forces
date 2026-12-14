@@ -80,8 +80,10 @@ const unsigned char kInWorldSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,
 // The Preload_Structure (0x157580) and the MapObject (0x125C80).
 constexpr std::size_t kPreloadIndex=0x3C,kPreloadRender[3]={0xC0,0x180,0x240},kRenderUmbra=0x10,kPreloadPartCount=0x320;
 // The parts (slot 0 0x159310 walks them): Preload +0x310 an array of 0x120-byte parts, each a map::havok_Body first
-// (ctor 0x17C9F0): +0xA8 the collision entry list head, +0xB0 its count, +0xC8 the owner (the Preload).
-constexpr std::size_t kPreloadParts=0x310,kPartStride=0x120,kBodyEntries=0xA8,kBodyEntryCount=0xB0,kBodyOwner=0xC8;
+// (ctor 0x17C9F0): its first collision entry inline at +0x18 (its body +0x98), further ones in the list at +0xA8
+// (head, +0xB0 their count; docs/streamworld-re.md 11.4), +0xC8 the owner (the Preload).
+constexpr std::size_t kPreloadParts=0x310,kPartStride=0x120,kFirstEntry=0x18,kFirstEntryBody=0x98,kBodyEntries=0xA8,
+                      kBodyEntryCount=0xB0,kBodyOwner=0xC8;
 // The entry list is a std::list<Info> (node +0 next; the Info inline at +0x10: 0x17DF70 passes node +0x10), the Info's
 // body handle at +0x80 (0x17CD80 moves it in; Detach leaves it, the Preload's dtor lets it go).
 constexpr std::size_t kNodeInfo=0x10,kInfoBody=0x80;
@@ -473,6 +475,9 @@ int OwnBodies() noexcept {
         if(!parts || partCount>kMostParts)continue;
         for(std::uint64_t k=0;k<partCount;++k) {
             const unsigned char* const body=parts+k*kPartStride;
+            // The first entry is inline (Info at +0x18, so its body handle at +0x98); the list holds the further ones.
+            const void* const first=At<const void*>(body,kFirstEntryBody);
+            if(first && reinterpret_cast<InWorldFn>(image+kInWorld)(first))++n;
             const auto head=At<const unsigned char*>(body,kBodyEntries);
             if(!head)continue;
             std::uint64_t seen=0;
@@ -615,10 +620,13 @@ void LogPointers(int slot) noexcept {
     const unsigned char* const entries=bodyOk ? At<const unsigned char*>(parts,kBodyEntries) : nullptr;
     const void* const found=run.map.mgr && owner ? reinterpret_cast<MapFindFn>(image+kMapFind)(run.map.mgr,owner) : nullptr;
     const auto o=static_cast<const unsigned char*>(s.object.ptr);
-    Log("SWOBJ tag=fault_ptrs slot=%d preload=%p(%d) vtbl=0x%llX parts=%p(%d) part_count=%llu body_owner=%p entries=%p(%d) entry_count=%llu "
+    const bool firstEntry=bodyOk && At<const void*>(parts,kFirstEntry)!=nullptr;
+    Log("SWOBJ tag=fault_ptrs slot=%d preload=%p(%d) vtbl=0x%llX parts=%p(%d) part_count=%llu body_owner=%p first_entry=%d "
+        "first_body=%p entries=%p(%d) entry_count=%llu "
         "map_found=%p(%d) obj=%p(%d) obj_self=%p map_node=%p",slot,s.preload.ptr,pOk ? 1 : 0,
         pOk ? static_cast<unsigned long long>(At<const unsigned char*>(p,0)-image) : 0ull,static_cast<const void*>(parts),bodyOk ? 1 : 0,
-        static_cast<unsigned long long>(partCount),owner,static_cast<const void*>(entries),entries && Readable(entries,0x18) ? 1 : 0,
+        static_cast<unsigned long long>(partCount),owner,firstEntry ? 1 : 0,firstEntry ? At<const void*>(parts,kFirstEntryBody) : nullptr,
+        static_cast<const void*>(entries),entries && Readable(entries,0x18) ? 1 : 0,
         bodyOk ? static_cast<unsigned long long>(At<std::uint64_t>(parts,kBodyEntryCount)) : 0ull,found,
         found && Readable(found,0x38) ? 1 : 0,s.object.ptr,o && Readable(o,kObjSpan) ? 1 : 0,
         o && Readable(o,kObjSpan) ? At<const void*>(o,0x30) : nullptr,static_cast<void*>(s.mapNode));

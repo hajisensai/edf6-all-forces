@@ -25,6 +25,7 @@
 #include "debug_spawn_api.h"
 #include "edf_layout.h"
 #include "heli.h"
+#include "mapbounds.h"
 #include "memory.h"
 #include "netprobe.h"
 #include "object_update_mt.h"
@@ -45,6 +46,7 @@
 #include <cstring>
 #include <deque>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -105,6 +107,7 @@ constexpr std::uint64_t kMostObjects=1u<<16;
 
 // --- the runtime's own -----------------------------------------------------------------------------------------------
 constexpr double kWindowMargin=100.0;     // m a live block keeps from the Havok world's side
+constexpr double kAreaRoom=100.0;         // m the move area reaches past the lowest / highest ground
 constexpr double kPlayerRadius=1536.0;    // m: the 5 x 5 ring's reach round the player (§2)
 constexpr double kLookAheadS=3.0;         // s the player / vehicle's motion is looked ahead
 constexpr double kShellRadius=48.0,kShellTime=30.0;
@@ -171,6 +174,7 @@ std::vector<sw::Slot> planSlots(sw::kPoolSlots);
 ULONGLONG waitingSince=0;
 double layAt=0.0;                      // NowMs the player's block was laid
 bool filled=false;                     // the first ring all live (logged once)
+std::map<sw::BlockKey,double> entered; // a focus's block not live yet: NowMs it was first wanted under a focus
 bool flushed=false;                    // this frame's object updates flushed before the first Havok write
 double lastFrameMs=0.0,windowMaxMs=0.0;
 int windowPublishes=0;
@@ -205,13 +209,15 @@ DWORD WINAPI Worker(void*) {
         ReleaseSRWLockExclusive(&jobLock);
     }
 }
-void Enqueue(int slot,const sw::BlockKey& key) {
+// `urgent`: a block under a focus now (none live there): built before the queue (the ring's look-ahead can wait).
+void Enqueue(int slot,const sw::BlockKey& key,bool urgent=false) {
     Block& b=blocks[slot];
     ++b.gen;
     AcquireSRWLockExclusive(&jobLock);
     // an older build of the slot still queued is of no use
     jobs.erase(std::remove_if(jobs.begin(),jobs.end(),[slot](const Job& j){ return j.slot==slot; }),jobs.end());
-    jobs.push_back(Job{slot,b.gen,key,origin.y,edits});
+    if(urgent)jobs.push_front(Job{slot,b.gen,key,origin.y,edits});
+    else jobs.push_back(Job{slot,b.gen,key,origin.y,edits});
     ReleaseSRWLockExclusive(&jobLock);
     WakeConditionVariable(&jobWake);
 }
@@ -591,11 +597,11 @@ bool ApplyEvent(const sw::Event& e) noexcept {
     }
     return true;
 }
-bool LiveAt(double wx,double wz) noexcept {
-    const sw::BlockKey k=sw::BlockOf(wx,wz);
+bool KeyLive(const sw::BlockKey& k) noexcept {
     for(const Block& b:blocks)if(b.live && b.at==k)return true;
     return false;
 }
+bool LiveAt(double wx,double wz) noexcept { return KeyLive(sw::BlockOf(wx,wz)); }
 
 // --- foci --------------------------------------------------------------------------------------------------------------
 void Track(Motion& m,double x,double z,ULONGLONG ms) noexcept {
@@ -653,7 +659,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
 SRWLOCK requestLock=SRWLOCK_INIT;
 sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
-enum class Run : std::uint8_t { kIdle,kFly,kPlace,kFind,kSettle };
+enum class Run : std::uint8_t { kIdle,kFill,kHold,kFly,kPlace,kFind,kSettle };
 struct Dig { std::uint32_t seq=0; double x=0,z=0,s=0; bool said=false; int pubSlot=-1; std::uint32_t pubGen=0; float before=NAN;
              double lastS=0; bool gone=false; int visits=0; };
 struct Probe {
@@ -667,10 +673,28 @@ struct Probe {
     float place[3]{};
     std::vector<const void*> before;
     unsigned char* tank=nullptr;
+    bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
+    // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start
+    double memFilled=0,memHeld=0,memLap=0;
+    ULONGLONG lapMs=0;
+    int lap=0;
+    unsigned pubs=0,lapPubs=0;
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
+constexpr ULONGLONG kFillMs=20000;   // the focus's first ring must be live by then
+constexpr float kMostTankSlide=2.0f; // m the tank may be off where it was placed, sideways, at its first sample
+const char* RunName(Run r) noexcept {
+    switch(r) {
+    case Run::kIdle: return "idle";
+    case Run::kFill: return "fill";
+    case Run::kHold: return "hold";
+    case Run::kFly: return "fly";
+    case Run::kPlace: case Run::kFind: case Run::kSettle: return "tank";
+    }
+    return "?";
+}
 
 std::uint32_t RayBody(const float* a,const float* b,float* hit) noexcept {
     std::uint32_t body=0xFFFFFFFFu;
@@ -752,9 +776,18 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     }
     if(probe.run!=Run::kIdle){Log("SWRUN refused: a run is going");return;}
     if(InSession()){Log("SWRUN refused: a session is on (the probe runs alone)");return;}
+    // The track inside the move area (Lay grew it to the window; a script may have set it since): else every vehicle on it
+    // is put back on the area's edge, under the ground there.
+    float areaLo[3],areaHi[3];
+    if(!MoveAreaBox(areaLo,areaHi)){Log("SWRUN refused: the move area cannot be read");return;}
+    if(areaLo[0]>origin.x-r.xh || areaHi[0]<origin.x+r.xh || areaLo[2]>origin.z-r.zh || areaHi[2]<origin.z+r.zh) {
+        Log("SWRUN refused: the track (x +-%.0f z +-%.0f) is not inside the move area (x %.0f..%.0f z %.0f..%.0f)",r.xh,r.zh,areaLo[0],
+            areaHi[0],areaLo[2],areaHi[2]);
+        return;
+    }
     probe=Probe{};
     probe.req=r;
-    probe.run=Run::kFly;
+    probe.run=Run::kFill;
     probe.lastMs=probe.since=GameMs();
     // The capped pool: the slots that hold the player's block first (it must not go), then the rest in order; the others parked.
     std::set<sw::BlockKey> keep;
@@ -784,12 +817,43 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         probe.digs.push_back(d);
     }
     LogMemory("streamworld racetrack start");
-    Log("SWRUN start dist=%.0f speed=%.0f alt=%.0f xh=%.0f zh=%.0f r=%.0f slots=%d digs=%d lap=%.0f origin_y=%.4f half_step=%.5f",
-        r.dist,r.speed,r.alt,r.xh,r.zh,r.r,r.slots,r.digs,lap,origin.y,sw::kHalfStep);
+    Log("SWRUN start dist=%.0f speed=%.0f alt=%.0f xh=%.0f zh=%.0f r=%.0f slots=%d digs=%d hold=%.0f lap=%.0f origin_y=%.4f half_step=%.5f",
+        r.dist,r.speed,r.alt,r.xh,r.zh,r.r,r.slots,r.digs,r.hold,lap,origin.y,sw::kHalfStep);
 }
 int SlotHolding(const sw::BlockKey& k) noexcept {
     for(int s=0;s<sw::kPoolSlots;++s)if(blocks[s].live && blocks[s].at==k)return s;
     return -1;
+}
+// Before the flight: the focus still at the track's start until every block it wants is live (LiveTick moves the run on to
+// kHold then: the flight never starts over ground not laid yet), then `hold` s more with nothing moving: the memory's
+// control (what the game commits on its own over that time, no block moved).
+void HoldStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    const ULONGLONG ms=GameMs();
+    double lx,lz,ax,az;
+    sw::TrackAt(probe.req.xh,probe.req.zh,0.0,&lx,&lz);
+    sw::TrackAt(probe.req.xh,probe.req.zh,probe.req.speed*kLookAheadS,&ax,&az);
+    probe.fx=lx+origin.x;probe.fz=lz+origin.z;
+    foci.push_back(sw::Focus{probe.fx,probe.fz,probe.req.r,sw::kPlayer});
+    foci.push_back(sw::Focus{ax+origin.x,az+origin.z,(std::min)(probe.req.r,512.0),sw::kLive});
+    pinned.insert(sw::BlockOf(probe.fx,probe.fz));
+    if(probe.run==Run::kFill) {
+        if(ms-probe.since>kFillMs)ProbeStop("the focus's first ring was not live within 20 s");
+        return;
+    }
+    if(static_cast<double>(ms-probe.since)<probe.req.hold*1000.0)return;
+    probe.memHeld=CommittedMb();
+    Log("SWMEM phase=hold secs=%.2f commit=%.1f grew=%.1f pubs=%u",static_cast<double>(ms-probe.since)*0.001,probe.memHeld,
+        probe.memHeld-probe.memFilled,probe.pubs);
+    probe.run=Run::kFly;
+    probe.lastMs=probe.since=probe.lapMs=ms;probe.lastSample=0;
+    probe.memLap=probe.memHeld;probe.pubs=probe.lapPubs=0;probe.lap=0;
+}
+// One SWMEM row: the memory committed since the last (a lap, or what was flown of the last one).
+void LapMemory(const char* what,ULONGLONG ms) noexcept {
+    const double m=CommittedMb();
+    Log("SWMEM phase=%s n=%d secs=%.2f s=%.0f commit=%.1f grew=%.1f pubs=%u",what,probe.lap,static_cast<double>(ms-probe.lapMs)*0.001,
+        probe.s,m,m-probe.memLap,probe.pubs-probe.lapPubs);
+    probe.memLap=m;probe.lapMs=ms;probe.lapPubs=probe.pubs;
 }
 void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     const ULONGLONG ms=GameMs();
@@ -797,6 +861,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
     probe.lastMs=ms;
     probe.s+=probe.req.speed*dt;
     const double lap=4.0*(probe.req.xh+probe.req.zh);
+    if(static_cast<int>(probe.s/lap)>probe.lap && probe.s<probe.req.dist){++probe.lap;LapMemory("lap",ms);}
     double lx,lz;
     sw::TrackAt(probe.req.xh,probe.req.zh,probe.s,&lx,&lz);
     probe.fx=lx+origin.x;probe.fz=lz+origin.z;
@@ -861,6 +926,8 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
         ++probe.samples;
     }
     if(probe.s>=probe.req.dist) {
+        ++probe.lap;
+        LapMemory("flown",ms);
         Log("SWRUN flown %.0f m in %.1f s, %d samples",probe.s,static_cast<double>(ms-probe.since)*0.001,probe.samples);
         probe.run=Run::kPlace;
         probe.since=ms;
@@ -904,7 +971,9 @@ void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         });
         if(!best){if(ms-probe.since>30000)ProbeStop("the tank did not appear within 30 s");return;}
         probe.tank=best;probe.run=Run::kSettle;probe.since=ms;probe.lastSample=0;
-        Log("SWTANK found %.1f m from where it was placed",std::sqrt(bestD));
+        Log("SWTANK found %.1f m from where it was placed px=%.2f pz=%.2f py=%.4f psurf=%.4f",std::sqrt(bestD),
+            static_cast<double>(probe.place[0])+origin.x,static_cast<double>(probe.place[2])+origin.z,static_cast<double>(probe.place[1])+origin.y,
+            sw::SurfaceY(*edits,origin.y,static_cast<double>(probe.place[0])+origin.x,static_cast<double>(probe.place[2])+origin.z));
         return;
     }
     bool alive=false;
@@ -916,6 +985,12 @@ void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         const double wx=p[0]+origin.x,wz=p[2]+origin.z;
         Log("SWTANK t=%.2f x=%.2f z=%.2f y=%.4f surf=%.4f",static_cast<double>(ms-probe.since)*0.001,wx,wz,p[1]+origin.y,
             sw::SurfaceY(*edits,origin.y,wx,wz));
+        if(!probe.tankSaid) {
+            probe.tankSaid=true;
+            const float slide=std::hypot(p[0]-probe.place[0],p[2]-probe.place[2]);
+            if(slide>kMostTankSlide)Log("SWTANK moved %.1f m sideways from where it was placed before its first sample (the move area's "
+                                        "clamp?)",static_cast<double>(slide));
+        }
     }
     if(ms-probe.since>=12000) {
         LogMemory("streamworld racetrack end");
@@ -976,13 +1051,33 @@ bool Lay() noexcept {
         k.pubGen=k.gen;++k.assigned;
         planSlots[0]=sw::Slot{true,under};
     }
+    // The move area over the whole window: the map's own (the test range +-999 m) clamps every vehicle and NPC back
+    // onto its edge (0x5A9E50), so one placed on a live block past it was put back 35 m under the ground beside it and fell
+    // (third racetrack run, SWTANK at x 995 for a placing at 1580). Its height from the lowest ground to the highest.
+    float areaLo[3],areaHi[3];
+    if(!MoveAreaBox(areaLo,areaHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
+    {
+        const float wantLo[3]={static_cast<float>(lo[0]),static_cast<float>(sw::kHeightMin-origin.y-kAreaRoom),static_cast<float>(lo[1])};
+        const float wantHi[3]={static_cast<float>(hi[0]),(std::max)(areaHi[1],static_cast<float>(sw::kHeightMax-origin.y+kAreaRoom)),
+                               static_cast<float>(hi[1])};
+        if(!CoverMoveArea(wantLo,wantHi)) {
+            Refuse("the move area (x %.0f..%.0f z %.0f..%.0f) could not be grown to the window (x %.0f..%.0f z %.0f..%.0f)",areaLo[0],
+                   areaHi[0],areaLo[2],areaHi[2],lo[0],hi[0],lo[1],hi[1]);
+            PutBackAll("refused");
+            return false;
+        }
+    }
+    float nowLo[3],nowHi[3];
+    if(!MoveAreaBox(nowLo,nowHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
     activeSlots.clear();
     for(int k=0;k<sw::kPoolSlots;++k)activeSlots.push_back(k);
     phase=Phase::kLive;livePhase=2;
     layAt=NowMs();filled=false;
     Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
-        "z %.0f..%.0f (physics half %.0f); the rest of the ring a block a frame",mapName.c_str(),under.x,under.z,layAt-t0,
-        static_cast<double>(p[0]),static_cast<double>(p[2]),origin.y,lo[0],hi[0],lo[1],hi[1],w.half);
+        "z %.0f..%.0f (physics half %.0f); the move area x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f (was x %.0f..%.0f y %.0f..%.0f "
+        "z %.0f..%.0f); the rest of the ring a block a frame",mapName.c_str(),under.x,under.z,layAt-t0,
+        static_cast<double>(p[0]),static_cast<double>(p[2]),origin.y,lo[0],hi[0],lo[1],hi[1],w.half,nowLo[0],nowHi[0],nowLo[1],
+        nowHi[1],nowLo[2],nowHi[2],areaLo[0],areaHi[0],areaLo[1],areaHi[1],areaLo[2],areaHi[2]);
     LogMemory("streamworld laid");
     return true;
 }
@@ -1002,6 +1097,7 @@ void LiveTick() noexcept {
     for(const sw::Focus& f:extraFoci)foci.push_back(f);
     extraFoci.clear();
     if(probe.run==Run::kFly)FlyStep(foci,pinned);
+    else if(probe.run==Run::kFill || probe.run==Run::kHold)HoldStep(foci,pinned);
     else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
     // The plan over the active slots.
     std::vector<sw::Slot> slots;
@@ -1012,7 +1108,7 @@ void LiveTick() noexcept {
         const int s=activeSlots[static_cast<std::size_t>(op.slot)];
         planSlots[static_cast<std::size_t>(s)]=sw::Slot{true,op.to};
         ++blocks[s].assigned;
-        Enqueue(s,op.to);
+        Enqueue(s,op.to,pinned.count(op.to)>0);
     }
     // The worker's builds: the current ones kept for publishing.
     std::vector<Done> got;
@@ -1037,6 +1133,7 @@ void LiveTick() noexcept {
             if(Publish(s,*b.ready)) {
                 b.pubGen=b.readyGen;
                 ++published;++windowPublishes;
+                if(probe.run!=Run::kIdle)++probe.pubs;
                 const double ms=NowMs()-t0;
                 if(probe.run!=Run::kIdle || logs<kMostLogs) {
                     if(probe.run==Run::kIdle)++logs;
@@ -1045,21 +1142,44 @@ void LiveTick() noexcept {
             }
             b.ready.reset();
         }
-    // The first fill: every wanted block live (nothing planned, held back, building or waiting to be published).
-    if(!filled && r.ops.empty() && r.deferred.empty()) {
-        bool busy=false;
-        for(int s=0;s<sw::kPoolSlots;++s) {
-            const Block& b=blocks[s];
-            const sw::Slot& want=planSlots[static_cast<std::size_t>(s)];
-            busy=busy || (want.used && !(b.live && b.at==want.key && b.pubGen==b.gen));
+    // A focus's own block: how long from the frame it was first under a focus, not live, to the frame it is (the planner and
+    // the worker put it first; the racetrack's verdict bounds this).
+    const double now=NowMs();
+    for(const sw::BlockKey& k:pinned) {
+        if(!KeyLive(k)){entered.emplace(k,now);continue;}
+        const auto it=entered.find(k);
+        if(it==entered.end())continue;
+        if(probe.run!=Run::kIdle || logs<kMostLogs) {
+            if(probe.run==Run::kIdle)++logs;
+            Log("SWLATE key=(%d,%d) ms=%.1f phase=%s",k.x,k.z,now-it->second,RunName(probe.run));
         }
-        if(!busy) {
-            filled=true;
-            int live=0;
-            for(const Block& b:blocks)live+=b.live;
-            Log("STREAMWORLD the ring filled: %d blocks live %.1f ms after the player's block",live,NowMs()-layAt);
-            LogMemory("streamworld laid");
-        }
+        entered.erase(it);
+    }
+    for(auto it=entered.begin();it!=entered.end();) {
+        if(pinned.count(it->first)){++it;continue;}
+        if(probe.run!=Run::kIdle)Log("SWLATE key=(%d,%d) ms=-1 left=1 phase=%s",it->first.x,it->first.z,RunName(probe.run));
+        it=entered.erase(it);
+    }
+    // Settled: every wanted block live (nothing planned, held back, building or waiting to be published).
+    bool settled=r.ops.empty() && r.deferred.empty();
+    for(int s=0;s<sw::kPoolSlots && settled;++s) {
+        const Block& b=blocks[s];
+        const sw::Slot& want=planSlots[static_cast<std::size_t>(s)];
+        settled=!(want.used && !(b.live && b.at==want.key && b.pubGen==b.gen));
+    }
+    int live=0;
+    for(const Block& b:blocks)live+=b.live;
+    if(!filled && settled) {
+        filled=true;
+        Log("STREAMWORLD the ring filled: %d blocks live %.1f ms after the player's block (the blocks the foci want: the player's "
+            "ring, or a probe's own)",live,now-layAt);
+        LogMemory("streamworld laid");
+    }
+    if(probe.run==Run::kFill && settled) {
+        probe.memFilled=CommittedMb();
+        Log("SWMEM phase=filled t=%.2f commit=%.1f live=%d pubs=%u",static_cast<double>(GameMs()-probe.since)*0.001,probe.memFilled,live,
+            probe.pubs);
+        probe.run=Run::kHold;probe.since=GameMs();probe.pubs=0;
     }
 }
 }  // namespace
@@ -1225,6 +1345,7 @@ void ResetStreamWorld() noexcept {
     playerRadius=kPlayerRadius;
     PutBackAll("mission start");
     FreeRetired(true);
+    entered.clear();
     for(Block& b:blocks)if(b.resolved){b.resolved=false;b.assigned=0;}
     edits=std::make_shared<sw::Edits>();
     nextSeq=0;
@@ -1246,6 +1367,7 @@ void StreamWorldSceneOver() noexcept {
     if(probe.run!=Run::kIdle)Log("SWRUN stop: the scene ended during the run");
     probe=Probe{};
     PutBackAll("scene over");
+    entered.clear();
     // The scene's pieces leave with group 2: nothing of theirs is touched again (the retired images are ours alone).
     for(int k=0;k<sw::kPoolSlots;++k) {
         const std::uint32_t gen=blocks[k].gen+1;

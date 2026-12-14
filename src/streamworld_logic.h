@@ -621,6 +621,7 @@ struct ProbeRequest {
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
+    double hold=10.0;   // s the focus holds still on its filled ring before it flies (the memory's control)
 };
 inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
     const auto fail=[&](const char* w){ if(why)*why=w;return false; };
@@ -661,10 +662,12 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             if(key=="dist")r.dist=v;else if(key=="speed")r.speed=v;else if(key=="alt")r.alt=v;
             else if(key=="xh")r.xh=v;else if(key=="zh")r.zh=v;else if(key=="r")r.r=v;
             else if(key=="slots")r.slots=static_cast<int>(v);else if(key=="digs")r.digs=static_cast<int>(v);
-            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs)");
+            else if(key=="hold")r.hold=v;
+            else return fail("racetrack: unknown option (dist speed alt xh zh r slots digs hold)");
         }
         if(!(r.dist>0 && r.dist<=1e6) || !(r.speed>0 && r.speed<=2000) || !(r.alt>=0 && r.alt<=2000) || !(r.xh>=100) ||
-           !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8)
+           !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||
+           !(r.hold>=0 && r.hold<=120))
             return fail("racetrack: a value out of range");
     } else return fail("expected status, dig or racetrack");
     while(*args==' ')++args;
