@@ -250,5 +250,94 @@ class Packs(unittest.TestCase):
             self.assertGreaterEqual(o['durability'], bg.DUR_MIN)
 
 
+def _view_proj(eye: np.ndarray, look: np.ndarray, focal: float = 1.2, aspect: float = 16 / 9) -> np.ndarray:
+    """A row-vector view-projection (clip = [p, 1] @ vp, w = depth) looking from `eye` at `look`, y up."""
+    f = (look - eye) / np.linalg.norm(look - eye)
+    r = np.cross(f, (0.0, 1.0, 0.0))
+    r /= np.linalg.norm(r)
+    u = np.cross(r, f)
+    v = np.eye(4)
+    v[:3, 0], v[:3, 1], v[:3, 2] = r, u, f
+    v[3, :3] = -eye @ np.stack([r, u, f], 1)
+    p = np.zeros((4, 4))
+    p[0, 0], p[1, 1], p[2, 2], p[2, 3] = focal / aspect, focal, 1.0, 1.0
+    return v @ p
+
+
+class Shots(unittest.TestCase):
+    """pylib/building_shots.py: the orientation shots' judge on surveys and photos a known layout would give."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import building_shots as bs
+        cls.bs = bs
+        fps = {fp.key: fp for fp in bg.sample_footprints()}
+        cls.tris = {k: bg.collision_triangles(bg.model_parts(bg.place(fp, 'eu', None).shape)) for k, fp in fps.items()}
+
+    def survey(self, tris: np.ndarray, m2: np.ndarray, pos=(500.0, 3.0, -200.0)):  # noqa: ANN001, ANN201
+        bs = self.bs
+        half, step = 27, 1.0
+        xs = pos[0] + (np.arange(2 * half + 1) - half) * step
+        zs = pos[2] + (np.arange(2 * half + 1) - half) * step
+        gx, gz = np.meshgrid(xs - pos[0], zs - pos[2])
+        local = np.stack([gx.ravel(), gz.ravel()], 1) @ np.linalg.inv(m2).T
+        top = np.nan_to_num(bs.top_heights(tris, local), nan=0.0).reshape(gx.shape)
+        rows = {j: ''.join(bs.DIGITS[min(61, max(0, round(v)))] for v in top[j]) for j in range(len(zs))}
+        return bs.Survey(float(xs[0]), float(zs[0]), step, rows), pos
+
+    def test_survey_expected_layout_passes(self) -> None:
+        bs = self.bs
+        for key, yaw in (('sample:l', 0.0), ('sample:house', 30.0), ('sample:court', 0.0), ('sample:l', 90.0)):
+            sv, pos = self.survey(self.tris[key], bs.yaw_matrix(yaw))
+            v = bs.verdict(bs.survey_scores(self.tris[key], sv, pos, yaw))
+            self.assertEqual(v[0], 'ok', (key, yaw, v))
+
+    def test_survey_catches_a_mirror_and_a_yaw_sign(self) -> None:
+        bs = self.bs
+        tris = self.tris['sample:l']
+        sv, pos = self.survey(tris, np.array([[1.0, 0.0], [0.0, -1.0]]))          # local z not turned to -north
+        v = bs.verdict(bs.survey_scores(tris, sv, pos, 0.0))
+        self.assertEqual((v[0], v[1]), ('wrong', 'flip_z/+yaw'))
+        sv, pos = self.survey(tris, bs.yaw_matrix(-90.0))                          # the yaw the other way
+        v = bs.verdict(bs.survey_scores(tris, sv, pos, 90.0))
+        self.assertEqual(v[0], 'wrong')
+        # yaw 90 the other way is the expected turn and a half (the first name of equal maps is kept)
+        self.assertTrue(np.allclose(bs.hypotheses(90.0)[v[1]], bs.yaw_matrix(-90.0)), v)
+
+    def test_photo(self) -> None:
+        bs = self.bs
+        tris = self.tris['sample:l']
+        pos = (100.0, 0.0, 50.0)
+        eye, look = np.array([100.0, 70.0, 100.0]), np.array([100.0, 6.0, 50.0])
+        shot = bs.Shot('built', 0, 'x', 90.0, pos, _view_proj(eye, look))
+        size = (640, 360)
+        empty = np.full((size[1], size[0], 3), 90, np.uint8)
+        for truth, want in ((bs.yaw_matrix(90.0), 'ok'), (bs.yaw_matrix(-90.0), 'wrong')):
+            built = empty.copy()
+            built[bs.silhouette(tris, truth, pos, shot.vp, size)] = (200, 180, 160)
+            v = bs.verdict(bs.photo_scores(tris, empty, built, shot))
+            self.assertEqual(v[0], want, v)
+
+    def test_parse_pairs_photos(self) -> None:
+        bs = self.bs
+        rows = ['t SWOBJ tag=survey label=built slot=1 row=0 x0=-27.000 z=-27.000 step=1.00 h=00LL0',
+                't SWOBJ tag=survey label=built slot=1 row=1 x0=-27.000 z=-26.000 step=1.00 h=0L.L0',
+                't SWOBJ tag=shot label=empty slot=1 stem=a_0 yaw=30.000 pos=(1.000,2.000,3.000) eye=(1,72,53) look=(1,8,3) vp=none',
+                't CAMERA photo C:\\g\\Captures\\EDF6_1.png (1920x1080)',
+                't SWOBJ tag=shot label=built slot=1 stem=a_0 yaw=30.000 pos=(1.000,2.000,3.000) eye=(1,72,53) look=(1,8,3) vp='
+                + ','.join(['1'] * 16),
+                't CAMERA photo C:\\g\\Captures\\EDF6_2.png (1920x1080)']
+        surveys, shots = bs.parse(rows)
+        h = surveys[('built', 1)].heights()
+        self.assertEqual(h.shape, (2, 5))
+        self.assertEqual(h[0, 2], 21.0)
+        self.assertTrue(math.isnan(h[1, 2]))
+        self.assertEqual([(s.label, s.photo, s.size) for s in shots],
+                         [('empty', 'C:\\g\\Captures\\EDF6_1.png', (1920, 1080)), ('built', 'C:\\g\\Captures\\EDF6_2.png', (1920, 1080))])
+        self.assertIsNone(shots[0].vp)
+        self.assertEqual(shots[1].vp.shape, (4, 4))
+        self.assertEqual((shots[1].yaw, shots[1].pos), (30.0, (1.0, 2.0, 3.0)))
+
+
 if __name__ == '__main__':
     unittest.main()

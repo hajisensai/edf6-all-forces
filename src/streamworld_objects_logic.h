@@ -19,6 +19,7 @@ inline bool RoundOnWorker(Thread t,int round) noexcept { return t==Thread::kWork
 constexpr int kMostBuildings=16;
 constexpr int kStemMax=48;
 constexpr int kRounds=2;          // spawn, despawn, spawn again, despawn (unknown 3)
+constexpr int kMostRow=6;         // models in a row (Request::row)
 struct Request {
     int n=4;                      // buildings a model
     float d=200.0f;               // metres ahead of the player, the grid's centre
@@ -36,6 +37,15 @@ struct Request {
     // memory has settled (Settle; not settled in time: no cycles, logged), then this many cycles of the same pack asked for / model b's round built, hit, deleted, released / the pack let go
     // and closed, the memory logged after each close (0: none).
     int cycles=0;
+    // A row of model b's (docs/streamworld-buildings.md, the orientation shots): slot i is rowStem[i] turned rowYaw[i]
+    // degrees (record +0x14, the same matrix the factory gets: PlaceMatrix), the slots along world +x (RowOffset), not
+    // the grid. n is the row's length. 0: no row (every slot stemB, unturned, on the grid).
+    int rowCount=0;
+    char rowStem[kMostRow][kStemMax]{};
+    float rowYaw[kMostRow]{};
+    // With a row: model b's first round photographed from a fixed view of each slot (ShotView) before the placement,
+    // once placed and once building 0 was hit, the buildings' tops surveyed by rays from above each time (SurveyChar).
+    bool shot=false;
 };
 
 namespace detail {
@@ -50,6 +60,35 @@ inline bool Number(const char* v,std::size_t len,double& out) noexcept {
 }
 inline bool Key(const char* k,std::size_t klen,const char* name) noexcept {
     return std::strlen(name)==klen && std::memcmp(k,name,klen)==0;
+}
+inline bool StemChars(const char* v,std::size_t len) noexcept {
+    for(std::size_t i=0;i<len;++i) {
+        const char c=v[i];
+        if(!((c>='a' && c<='z') || (c>='0' && c<='9') || c=='_'))return false;
+    }
+    return true;
+}
+// "stem@yaw,stem,...": at most kMostRow, the yaw optional (0), -360..360 degrees.
+inline bool Row(const char* v,std::size_t len,Request& r,const char** why) noexcept {
+    r.rowCount=0;
+    std::size_t at=0;
+    while(at<=len) {
+        std::size_t end=at;
+        while(end<len && v[end]!=',')++end;
+        if(r.rowCount==kMostRow){*why="row is at most 6 models";return false;}
+        std::size_t stemEnd=at;
+        while(stemEnd<end && v[stemEnd]!='@')++stemEnd;
+        const std::size_t slen=stemEnd-at;
+        if(!slen || slen>=static_cast<std::size_t>(kStemMax)-8 || !StemChars(v+at,slen)){*why="a row stem is 1..39 of [a-z0-9_]";return false;}
+        double yaw=0.0;
+        if(stemEnd<end && (!Number(v+stemEnd+1,end-stemEnd-1,yaw) || yaw<-360.0 || yaw>360.0)){*why="a row yaw is -360..360";return false;}
+        std::memcpy(r.rowStem[r.rowCount],v+at,slen);
+        r.rowStem[r.rowCount][slen]=0;
+        r.rowYaw[r.rowCount]=static_cast<float>(yaw);
+        ++r.rowCount;
+        at=end+1;
+    }
+    return true;
 }
 }  // namespace detail
 
@@ -106,10 +145,7 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
             else {*why="thread is worker, game or both";return false;}
         } else if(detail::Key(tok,klen,"b")) {
             if(vlen>=static_cast<std::size_t>(kStemMax)-8){*why="the stem is too long";return false;}
-            for(std::size_t i=0;i<vlen;++i) {
-                const char c=v[i];
-                if(!((c>='a' && c<='z') || (c>='0' && c<='9') || c=='_')){*why="the stem is [a-z0-9_]";return false;}
-            }
+            if(!detail::StemChars(v,vlen)){*why="the stem is [a-z0-9_]";return false;}
             std::memcpy(r.stemB,v,vlen);
             r.stemB[vlen]=0;
         } else if(detail::Key(tok,klen,"pack")) {
@@ -123,10 +159,59 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
         } else if(detail::Key(tok,klen,"cycles")) {
             if(!detail::Number(v,vlen,x) || x<0.0 || x>50.0 || x!=static_cast<double>(static_cast<int>(x))){*why="cycles is a whole 0..50";return false;}
             r.cycles=static_cast<int>(x);
+        } else if(detail::Key(tok,klen,"row")) {
+            if(!detail::Row(v,vlen,r,why))return false;
+        } else if(detail::Key(tok,klen,"shot")) {
+            if(detail::Key(v,vlen,"1"))r.shot=true;
+            else if(detail::Key(v,vlen,"0"))r.shot=false;
+            else {*why="shot is 0 or 1";return false;}
         } else {*why="an unknown key";return false;}
     }
+    if(r.rowCount) {
+        if(!r.modelB){*why="a row is model b's: models must have b";return false;}
+        r.n=r.rowCount;
+    }
+    if(r.shot && !r.rowCount){*why="shot needs a row";return false;}
     out=r;
     return true;
+}
+
+// Slot i of a row of n: its offset along world +x from the row's centre (the other axes 0).
+inline float RowOffset(int i,int n,float spacing) noexcept {
+    return (static_cast<float>(i)-static_cast<float>(n-1)*0.5f)*spacing;
+}
+
+// The object's matrix (row vectors, translation in the last row) for a turn of `yawDeg` about +y and a position: what the
+// stock pass makes of a record's rotation (+0x10 / +0x14 / +0x18 floats, degrees: 0x1169B0 at 0x116B63..0x116C4D
+// scales each by pi / 180 and composes them) with x and z 0: rows (cos, 0, -sin), (0, 1, 0), (sin, 0, cos). So a yaw
+// turns +x towards -z (counter-clockwise seen from above with z = -north: pylib/building_gen.py's frame).
+inline void PlaceMatrix(float yawDeg,const float* pos,float* m) noexcept {
+    const float a=yawDeg*3.14159265358979f/180.0f,c=std::cos(a),s=std::sin(a);
+    const float rows[16]={c,0.0f,-s,0.0f, 0.0f,1.0f,0.0f,0.0f, s,0.0f,c,0.0f, pos[0],pos[1],pos[2],1.0f};
+    std::memcpy(m,rows,sizeof rows);
+}
+
+// The orientation shots' fixed view of a slot at `pos`: from the south (+z) and above, looking north and down at a
+// point kShotLookUp over it, so the screen's right is world +x and its up is mostly -z (north).
+constexpr float kShotUp=70.0f,kShotBack=50.0f,kShotLookUp=6.0f;
+inline void ShotView(const float* pos,float* eye,float* look) noexcept {
+    eye[0]=pos[0];eye[1]=pos[1]+kShotUp;eye[2]=pos[2]+kShotBack;
+    look[0]=pos[0];look[1]=pos[1]+kShotLookUp;look[2]=pos[2];
+}
+
+// The survey of a slot: down rays on a (2 kSurveyHalf + 1)^2 grid of kSurveyStep m around its position, x across a
+// line, z down the lines, each hit written as one character (SurveyChar) of its height over the slot's ground point.
+constexpr int kSurveyHalf=27;
+constexpr float kSurveyStep=1.0f;
+constexpr int kSurveySide=2*kSurveyHalf+1;
+// '.' no hit; else the height rounded to a whole metre, 0..61 as 0-9 A-Z a-z (under 0: 0, over 61: z).
+inline char SurveyChar(bool hit,float h) noexcept {
+    static const char kDigits[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    if(!hit || !std::isfinite(h))return '.';
+    long k=std::lround(h);
+    if(k<0)k=0;
+    if(k>61)k=61;
+    return kDigits[k];
 }
 
 // Grid point i of n (row-major, ceil(sqrt n) columns), centred on (0, 0): x across, z along the facing.
@@ -175,9 +260,9 @@ inline std::uint32_t ExternalId(int slot) noexcept { return kExternalFlag|static
 // --- the fragment ---
 // Layouts (docs/streamworld-objects-re.md §1, offline dumps of IG_HEIGEN601 / NW_KOUSOUBLD601):
 //   mapb header: +0x20 int32 = records' offset from the header (0x1169B0 reads no other header field).
-//   record 0x48: +0 def (relative to the record), +4 position, +0x10 rotation in degrees, +0x20 (3 on a linked record,
+//   record 0x48: +0 def (relative to the record), +4 position, +0x10 rotation (3 floats, degrees: PlaceMatrix), +0x20 (3 on a linked record,
 //     unread here), +0x2C linked list (relative: {+0 the record numbers, +4 their count}; 0 = none: 0x1278F0 reads it
-//     through MapObject +0x1C0 = the record), +0x34 GUID. Everything before the GUID is rewritten (zero but def / pos).
+//     through MapObject +0x1C0 = the record), +0x34 GUID. Everything before the GUID is rewritten (zero but def / pos / yaw).
 //   def 0x3C: +0 type, +4 SGO attributes (relative to the field), +0xC wide name (relative to the field), +0x18 durability.
 //   mapo header: +8 int32 = entries' offset from the header. entry 0x1C: +4 the part pointer array (relative to the
 //     entry), +8 its count; +0x10 / +0x14 / +0x18 relative or 0.
@@ -206,6 +291,7 @@ struct FragmentIn {
     std::int32_t type=1;
     float durability=50.0f;
     float pos[3]{};
+    float yaw=0.0f;                        // degrees about +y: record +0x14 (PlaceMatrix)
     std::uint32_t local=0;                 // the index 0x1169B0 is given
     Part part;
 };
@@ -266,6 +352,7 @@ inline bool BuildFragment(unsigned char* buf,std::size_t cap,std::uintptr_t at,c
     std::memset(rec,0,kRecGuid);
     Put32(buf,o.record+kRecDef,static_cast<std::int32_t>(o.def-o.record));
     for(int i=0;i<3;++i)PutF(buf,o.record+kRecPos+4*static_cast<std::size_t>(i),in.pos[i]);
+    PutF(buf,o.record+kRecRot+4,in.yaw);
     // The def.
     std::memcpy(buf+o.def,in.def,kDefSize);
     Put32(buf,o.def+kDefType,in.type);
@@ -343,7 +430,8 @@ inline int PreloadNeeds(const Part& p,Need (&out)[kMostNeeds]) noexcept {
 struct RoundStats {
     int asked=0,built=0,placed=0,attached=0;   // Preloads made, objects made, slot 0 called
     // Buildings hit by a building-layer ray from above (the hit higher than the ground under it: the ground may be on that
-    // layer too) / across (where the same ray hit nothing before the spawn), render registered.
+    // layer too; over the origin or, when that misses, just inside the wall the across ray met: an origin in a courtyard or
+    // an L's notch has no roof over it) / across (where the same ray hit nothing before the spawn), render registered.
     int rayDown=0,rayAcross=0,umbra=0;
     // Live Havok bodies, both worlds: the whole scene's (debris, ragdolls, the battle go in and out), for the log only.
     long bodies0=-1,bodiesSpawned=-1,bodiesDeleted=-1,bodiesReleased=-1;
