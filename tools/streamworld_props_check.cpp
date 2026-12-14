@@ -114,7 +114,7 @@ std::vector<TTemplate> Sample() {
     a.parts.push_back(TPart{{"p1.hkt","p1_hk.mdb","p1_hk.hkt","p1.mdb","p1_lod.mdb",nullptr},true,true});
     a.parts.push_back(TPart{{"p2.hkt",nullptr,nullptr,"p2.mdb",nullptr,nullptr},false,false});
     a.parts.push_back(TPart{{"p1.hkt",nullptr,nullptr,"p1.mdb",nullptr,nullptr},true,false});
-    TTemplate b{"bridge","ksm_nw_pbridge01.mosb",{nullptr,nullptr,nullptr},{},0};
+    TTemplate b{"bridge","ksm_nw_pbridge01.MOSB",{nullptr,nullptr,nullptr},{},0};
     b.parts.push_back(TPart{{"br.hkt","br_hk.mdb","br_hk.hkt","br.mdb","br_lod.mdb",nullptr},true,true});
     return {a,b};
 }
@@ -185,6 +185,9 @@ void TableChecks() {
         ts=Sample();
         ts[1].parts[0].names[3]=nullptr;
         Check(!Parses(TableBytes(ts,SampleProps())),"refused: a part without a model");
+        ts=Sample();
+        ts[1].defName="ktg_yy_tvtower.mdx";
+        Check(!Parses(TableBytes(ts,SampleProps())),"refused: a .mdx def (version 1: .mosb only)");
     }
     // A prop outside its bucket's block: move the first prop of bucket (-1, 0) into block (0, 0) in place.
     {
@@ -294,6 +297,28 @@ void StateChecks() {
     Check(!d.Deserialize(bytes.data(),bytes.size()-1),"refused: a short buffer");
 }
 
+void EventDataChecks() {
+    const sp::StateEvent e{0,0x1234567890ull,sp::EventKind::kBroken,12.5f,0x30};
+    unsigned char d[sp::kEventDataBytes];
+    sp::EncodeEventData(e,d);
+    sp::StateEvent r;
+    Check(sp::DecodeEventData(77,d,sizeof d,r) && r.seq==77 && r.id==e.id && r.kind==e.kind && r.hp==12.5f && r.parts==0x30,
+          "event data: encoded and decoded, the channel's seq taken");
+    Check(!sp::DecodeEventData(77,d,sizeof d-1,r) && !sp::DecodeEventData(0,d,sizeof d,r),"event data refused: short, seq 0");
+    d[0]=2;
+    Check(!sp::DecodeEventData(77,d,sizeof d,r),"event data refused: version 2");
+    sp::StateEvent out[2];
+    sp::State known;
+    Check(sp::NewEvents(known,{false,300.0f},300.0f,0.05f,out)==0,"untouched: no event");
+    Check(sp::NewEvents(known,{false,290.0f},300.0f,0.05f,out)==0,"down 10 of 300 (< 5 %): no event");
+    Check(sp::NewEvents(known,{false,200.0f},300.0f,0.05f,out)==1 && out[0].kind==sp::EventKind::kHp && out[0].hp==200.0f,"down 100: an hp event");
+    known.hp=200.0f;
+    Check(sp::NewEvents(known,{false,200.0f},300.0f,0.05f,out)==0,"the hp known: no event again");
+    Check(sp::NewEvents(known,{true,0.0f},300.0f,0.05f,out)==1 && out[0].kind==sp::EventKind::kDestroyed,"destroyed: one event");
+    known.destroyed=true;
+    Check(sp::NewEvents(known,{true,0.0f},300.0f,0.05f,out)==0,"destroyed known: nothing more");
+}
+
 void BuildForChecks() {
     sp::Table t;
     t.Parse(TableBytes(Sample(),SampleProps()),nullptr);
@@ -376,6 +401,7 @@ int main(int argc,char** argv) {
     NeedsChecks();
     FragmentChecks();
     StateChecks();
+    EventDataChecks();
     BuildForChecks();
     PrefetchChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);

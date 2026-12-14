@@ -26,14 +26,15 @@
 - **模板是记录不是 def**：同一个 def 在不同记录里部件表不同（NW_KITAGUNICITY 的 com_ym_bd7040.mosb 8 部件，别处同名 def 部件数不同），所以按记录取。带链接记录（+0x2C）的拒收。
 - **dy 相对基础地面** `streamworld::Ground(x, z)`：换高程数据时表不用重出。挖坑（Edits）不抬放物件，建筑立在基础地面上。
 - **资源与表分离**：模板点名的 .mdb / .hkt（及模型绑定的贴图）在附加包里，包索引按名开（`src/map_packs.h`，名字按 ASCII 大小写折叠比较，见 §5）。一个模板要的名字最好全在同一个包里，生成器校验这一点。
-- **类型**：表不单设「可破坏 / 静态」字段，模板的 def 类型（1 = `.mosb` 可破坏建筑、其它）和耐久就是原版判据。
+- **类型**：表不单设「可破坏 / 静态」字段，模板的 def 类型和耐久就是原版判据。v1 只收 `.mosb` def（Preload_Structure：工厂 `0x111C50` 走的那条，部件 / `_gr` / 破坏都按它）；`.mdx` 等其它 def 两边都拒收，要用时另起版本。
+- **没有 `_gr` / `_hk` 的模板是合法形态**，不是缺资源：条目名可以全空（没有废墟地面），部件可以只有模型 + 碰撞（没有 `_hk` 碎块）。真实建筑生成器 v1 的楼就是这样。运行时照常建；这类模板「已毁」时不留任何东西（整栋消失），被当场打坏时原版没有碎块可落。
 - 上限：模板 4096、物件 2^20、桶 65536、SGO 1 MB、|dy| ≤ 1000、|x|, |z| < 1e8。超出、乱序、重复 id、物件不在桶的块里，两边都整份拒收。
 
 真实数据生成器（OSM / PLATEAU → 网格）输出同一张表 + 同样格式的包（`tools/map_pack.py` 的 MAC / RAB / MAD / IDX）。
 
 ## 2. 测试生成器 `tools/streamworld_props_gen.py`
 
-- 12 个 NW_KITAGUNICITY 记录作模板（1..35 部件，都有 `_gr`），记录号和 def 名一起写死，原版地图不符就拒绝。
+- 10 个 NW_KITAGUNICITY 的 `.mosb` 记录作模板（4..35 部件，都有 `_gr`），记录号和 def 名一起写死，原版地图不符就拒绝。
 - 共用模型（`_gr` 常被多栋共用）的模板并到一组，组按部件数分进 3 个街区；每个街区切一个包 `EDF6SWP_TR_<n>`，实测各 50–65 MB（RAB 占绝大部分）。
 - 在跑道和出生点周围 4×4 km（x -2048..2048，z -2648..1448）按 120 m 格子撒点，避开两块整平区及其羽化带加余量；种子洗牌后取前 360 个，抖动 ±20 m，yaw 随机，按扇区选所属街区的模板。最终 360 个物件落在 20 个块里，每块 7–31 个。
 - `check` 在内存里构建并校验：表没问题；每个模板要的名字恰好由一个包的索引应答。
@@ -46,16 +47,18 @@
 
 ## 3. 运行时结构（`src/streamworld_props.{h,cpp}`）
 
-按块管理，每块一条记录，状态依次为：预取 → 等地形 → 挂接中 → 在场 → 拆除。
+按块管理，每块一条记录，阶段依次为 leasing（开包）→ building（工作线程造 Preload，同时只一块）→ built（等发布）→ attach（逐帧挂）→ live（盯状态）→ tearing（拆）；failed 的块在发布期间留着不重试（原因记一行），回收或出预取范围时拆。
 
 1. **预取**（每帧）：`PrefetchBlocks(玩家位置, 速度)` 取「现在或 6 s 后（速度封顶 400 m/s）2048 m 内」的块，离前瞻点近的优先。比地形环 kPlayerRadius 1536 m 多出约 500 m，留给开包 0.5–1 s（20–65 MB 包，约 17 ms/MB）和造 Preload。
    - 对表里有物件的块，取这一桶用到的模板的 `TemplateNeeds`，调 `mappacks::Ensure`（按名后台开包），得到一个租约。
    - 租约 Ready 后，在工作线程（带 Havok 路由 `RouterUp`）为每个物件建碎片，跑 `0x111020` 建 Preload。建之前用 `Missing` 做硬门。
-2. **发布 / 回收挂点**：`streamworld.cpp` 的 `Publish(slot)` 之后调 `StreamWorldPropsBlockIn(key)`，`Park(slot)` 之前调 `StreamWorldPropsBlockOut(key)`，各一行。这是唯一改到地形运行时的地方，就是合并点。
+2. **发布 / 回收挂点**：`streamworld.cpp` 的 `Publish` 在块换到新位置时调 `StreamWorldPropsBlockOut(旧 key)` + `StreamWorldPropsBlockIn(新 key, 原点)`（原地重建不调），`Park` 在块在场时调 `StreamWorldPropsBlockOut(key)`。两者只入队（自己的锁），本模块的 tick 排在 StreamWorldTick 之后取。这是唯一改到地形运行时的地方，就是合并点；地图名由 `terrain_destruct.cpp` 的预载钩子在 `StreamWorldMapLoading` 旁边调 `StreamWorldPropsMapLoading` 给（读 `Mods\MAP\<名>.PROPS`）。任务 reset 与地图预载先后不定，表在游戏线程上按「新表到了」取，取前把旧的放掉。
 3. **挂接**（游戏线程，限额）：块已发布且 Preload 都好了，就逐帧最多挂 N 个（ini 可调，同时有 µs 时间预算）：cinfo `0x125AF0` → 工厂 `0x111C50` → MapMgr+0xD8 登记 → Preload vtable 槽 0 挂接。
    - 每帧记一行耗时 `SWPROP attach n= us=`。
-   - 一块挂齐时记 `SWPROP ready block= ms=`，从发布到挂齐的毫秒数，就是玩家能看到的弹出延迟。
-4. **拆除**（块回收，或离开预取范围加滞回）：场景 Delete `0x118A1B0` → 等 weak_ptr 过期 → 注销 `0x1243D0` → 放 Preload → 放租约，包由 map_packs 在无人持有时关。
+   - 一块挂齐时记 `SWPROP ready block= ms=`，从发布到挂齐的毫秒数，就是玩家能看到的弹出延迟；同一行带 `bodies_delta`（挂前挂后 Havok 活体数差）。
+   - 工作线程造好之后若原点变了（地图平移）或该物件的状态变了（别处来的事件），在游戏线程上用新位置 / 新部件集重建这一栋再挂。
+4. **拆除**（块回收，或从未发布的块离开预取范围 + 512 m 滞回）：场景 Delete `0x118A1B0` → 等 weak_ptr 过期 → 注销 `0x1243D0` → 放 Preload 和碎片 → 放租约，包由 map_packs 在无人持有时关。记 `SWPROP gone ... bodies_freed= bodies_vs_before_attach=`（后者应为 0）。15 s 还没过期的对象连同其 Preload / 碎片留着不放（记一行），不冒险释放还被引用的内存。拆的过程中块又发布回来：拆完立即重开一条记录。
+   - 任务结束（reset）时场景对象属于旧地图，和探针一样不去释放，只放租约；每 10 s 一行 `SWPROP summary`（各阶段块数、在场物件、最坏弹出延迟 / 单帧耗时、事件数）。
 5. 位置：游戏坐标 = 世界坐标 − 物理原点；y = Ground + dy − 原点 y。原点平移由地形运行时处理，挂着的物件随地图对象一起平移。
 
 ## 4. 破坏状态
@@ -84,14 +87,17 @@
 - **已毁**：用同一模板，但部件全部去掉，只剩条目的 `_gr` 地面模型和它的碰撞，也就是原版倒塌后留下的样子。工厂之后直接写 obj +0x188 = 1、+0x19C = 0，不调槽 14，所以不出 CrashModel、音效和碎片。模板没有 `_gr` 时整个不建。
 - **部分损坏**：去掉已打掉的部件再建（全被打掉但没塌时保留第一个部件），工厂之后写 +0x19C = 剩余 hp。
 
+**只在重放时用终态**：上面两种只用于「块回收后再回来」和「后进房的客人」——物件是按状态表新建的。物件在场时被炸，走的是原版破坏流程（倒塌动画、碎片、音效），本模块不插手，只在之后读到 +0x188 / hp 变化时把终态记进状态表。
+
 不选「建完再跑原版破坏流程的无特效分支」：这样的分支不存在，槽 14 必出 CrashModel，快照恢复路径也一样。也不选「自放瓦砾模型」：`_gr` 就是原版的废墟地面，不必另做。
 
 实机待核：`_gr` 是否经条目 +0x10 绘制。若不是，已毁物件退化为不建。
 
 ### 4.3 状态采集与联机
 
-- 在场物件定期读 +0x188 / +0x19C 和部件可见性，与上次比较，变化生成事件。
-- 房主给事件编号（`StateEvent.seq`），与地形 Edits 走同一条房间通道：地形子代理正在把 Edits 接进 TDIG，这里留合并点，不另建通道。
+- 在场物件每 500 ms 读一次 +0x188 / +0x19C，与状态表比较（`NewEvents`）：新毁一条 destroyed 事件；hp 比表里低出耐久的 5% 以上一条 hp 事件。事件数据 22 B（`EncodeEventData`：版本、kind、id、hp、部件位）。部件被打掉的检测（槽 13 隐藏部件）留到下一段。
+- 只有房主（或离线）发事件：客人那边的伤害由原版转给房主，房主那栋同样会塌，客人再报一次只是重复。
+- 房主给事件编号（`StateEvent.seq`），与地形挖坑走同一条房间通道：TDIG v9 的块状态事件（`streamworld_net.h` `StreamWorldRegisterState` / `PostState` / `StatesIn`，channel objects = 1，地形侧提交 37919571）。该接口进主分支前，`streamworld_props.cpp` 的 `PostState` 是本机自编号的替身（标了合并点）：接上后改为安装时 `Register(objects, StreamWorldPropsState, StreamWorldPropsStatesClear)`、发事件走 `StreamWorldPostState`，其余不变。
 - 客人只应用房主的事件。在场物件的伤害由原版联机同步（`0x774260` 转发伤害），状态表只在重建时用。
 - 晚进房的客人收到 `Serialize` 的整表（`SWPS` 魔数，seq 序），用 `Hash` 对账。
 

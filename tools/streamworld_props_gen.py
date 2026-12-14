@@ -3,8 +3,8 @@ test range's streamed ground, as the props table (pylib/streamworld_props.py) an
 holding what the buildings are made of. The stand-in for the real-data generator (OSM / PLATEAU): that one writes the
 same two things.
 
-  templates  TEMPLATES: a dozen NW_KITAGUNICITY records (each a whole building: its def, SGO, map.mapo entry and parts),
-             one of a kind, no linked records, 1..35 parts;
+  templates  TEMPLATES: ten NW_KITAGUNICITY .mosb records (each a whole building: its def, SGO, map.mapo entry and
+             parts), one of a kind, no linked records, 4..35 parts;
   packs      the templates grouped so that the ones sharing a model (the `_gr` grounds are shared: yy_bd3020_gr01 ...)
              fall in one pack, the groups dealt into PACKS districts (EDF6SWP_TR_0..), each district one pack cut from
              the donor (map_pack.cut): every name a template's Preload asks for (streamworld_props.resources) is answered
@@ -42,7 +42,6 @@ DONOR = 'NW_KITAGUNICITY'
 # (record, def name it must be, template name): checked, so a different stock map refuses rather than placing the wrong
 # building.
 TEMPLATES = (
-    (3, 'ktg_yy_tvtower.mdx', 'kg_tvtower'),
     (5, 'com_ym_bd7040.mosb', 'kg_bd7040'),
     (43, 'dan_nw_bd1010_1f.mosb', 'kg_bd1010_1f'),
     (46, 'nw_map_bd1515kado_01.mosb', 'kg_bd1515kado'),
@@ -52,7 +51,6 @@ TEMPLATES = (
     (568, 'ym_map_bd3020_02.mosb', 'kg_bd3020'),
     (577, 'sk_map_bd3030_02.mosb', 'kg_bd3030'),
     (811, 'nw_map_bd4030_01.mosb', 'kg_bd4030'),
-    (825, 'ktg_sk_akarenga01.mdx', 'kg_akarenga'),
     (961, 'ktg_nw_olddanti5011.mosb', 'kg_olddanti'),
 )
 PACKS = 3

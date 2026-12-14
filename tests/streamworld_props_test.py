@@ -107,6 +107,9 @@ refused(lambda: swp.write(TEMPLATES, [swp.Prop(1, 0.0, 0.0, 0.0, 4.0, 0)]), 'wri
 refused(lambda: swp.write(TEMPLATES, [swp.Prop(1, 0.0, 0.0, 0.0, 0.0, 0, 2.0)]), 'write refuses scale 2')
 refused(lambda: swp.write([TEMPLATES[0], TEMPLATES[0]], []), 'write refuses two templates with one name')
 refused(lambda: swp.write([template('bad name', ['x'])], []), 'write refuses a name with a space')
+refused(lambda: swp.write([swp.Template(**{**TEMPLATES[0].__dict__, 'def_name': 'x.mdx'})], []), 'write refuses a .mdx def')
+check(swp.problems(swp.write([template('no_gr', ['plain'])], [swp.Prop(1, 0.0, 0.0, 0.0, 0.0, 0)])) == [],
+      'a template without a _gr ground (no entry names) is valid')
 
 broken = bytearray(data)
 broken[len(data) - swp.PROP.size + 8:len(data) - swp.PROP.size + 16] = struct.pack('<d', 5000.0)

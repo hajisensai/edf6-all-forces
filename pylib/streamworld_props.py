@@ -16,7 +16,8 @@ Fixed little-endian; offsets are from the file's start:
   templates  back to back from byte 32, each 16-aligned in size:
              u32 size, u32 parts (1..kMostParts), u32 SGO bytes, i32 def type (the stock def +0), f32 durability (def
              +0x18), f32 entry +0xC, u32 reserved x2 (0); 48 bytes name (the template's key in this table, ASCII
-             [A-Za-z0-9_.-] 1..47, NUL-padded, unique); 64 UTF-16 units def name (<stem>.mosb ...); 0x48 bytes the stock
+             [A-Za-z0-9_.-] 1..47, NUL-padded, unique); 64 UTF-16 units def name (<stem>.mosb: version 1 places
+             stock structures only, the factory 0x111C50 / Preload_Structure path); 0x48 bytes the stock
              record (def / position / linked list / GUID zero: the plugin writes those); 3 x 64 UTF-16 units the
              map.mapo entry's names (+0x10 the `_gr` model, +0x14 its collision, +0x18); then each part, 816 bytes:
              i32 kind, f32 +0x1C, +0x24, +0x2C, u32 vectors (bit 0: +0xC vec3 present, bit 1: +0x10 vec4 present),
@@ -212,6 +213,8 @@ def _template_problems(i: int, t: Template) -> list[str]:
     where = f'template {i} ({t.name!r})'
     if not _name_ok(t.name):
         out.append(f'{where}: name not [A-Za-z0-9_.-], 1..{NAME_BYTES - 1}')
+    if not t.def_name.lower().endswith('.mosb'):
+        out.append(f'{where}: def {t.def_name!r} is not a .mosb (version 1 builds stock structures only: Preload_Structure)')
     if not 0 < len(t.def_name) < WIDE:
         out.append(f'{where}: def name {t.def_name!r}')
     if not 1 <= len(t.parts) <= MOST_PARTS:

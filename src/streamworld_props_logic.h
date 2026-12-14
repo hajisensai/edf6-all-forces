@@ -59,6 +59,18 @@ inline int WideField(const unsigned char* p) noexcept {
     for(std::size_t i=2*static_cast<std::size_t>(n);i<2*static_cast<std::size_t>(kWide);++i)if(p[i])return -1;
     return n;
 }
+// The UTF-16 name ends with ".mosb", any ASCII case.
+inline bool EndsMosb(const unsigned char* p) noexcept {
+    const int n=WideField(p);
+    if(n<5)return false;
+    const char* const tail=".mosb";
+    for(int i=0;i<5;++i) {
+        const unsigned c=static_cast<unsigned>(p[2*(n-5+i)]|(p[2*(n-5+i)+1]<<8));
+        const unsigned lower=c>='A' && c<='Z' ? c-'A'+'a' : c;
+        if(lower!=static_cast<unsigned char>(tail[i]))return false;
+    }
+    return true;
+}
 inline bool NameOk(const unsigned char* p) noexcept {
     std::size_t n=0;
     while(n<kNameBytes && p[n])++n;
@@ -145,6 +157,7 @@ private:
         if(Get<std::uint32_t>(p+24) || Get<std::uint32_t>(p+28))return "a template's reserved fields are not 0";
         if(!detail::NameOk(p+kTName))return "a template's name is not [A-Za-z0-9_.-] 1..47";
         if(detail::WideField(t.DefName())<=0)return "a template's def name is empty or not terminated";
+        if(!detail::EndsMosb(t.DefName()))return "a template's def is not a .mosb (version 1: stock structures only)";
         for(int i=0;i<3;++i)if(detail::WideField(t.EntryName(i))<0)return "a template's entry name is not terminated";
         if(!(std::isfinite(t.durability) && t.durability>0.0f) || !std::isfinite(t.entryC))return "a template's durability is not > 0";
         for(const auto& z:kRecZero)
@@ -504,6 +517,44 @@ private:
     std::map<std::uint32_t,StateEvent> all_;
     std::map<std::uint64_t,State> byId_;
 };
+
+// A state event's data on the room's block state channel (streamworld_net.h StateChannel::objects; the seq and the
+// prop's world x / z are the channel's own fields): u8 version 1, u8 kind, u64 id, f32 hp, u64 parts.
+constexpr std::size_t kEventDataBytes=22;
+constexpr std::uint8_t kEventDataVersion=1;
+inline void EncodeEventData(const StateEvent& e,unsigned char out[kEventDataBytes]) noexcept {
+    out[0]=kEventDataVersion;
+    out[1]=static_cast<unsigned char>(e.kind);
+    std::memcpy(out+2,&e.id,8);
+    std::memcpy(out+10,&e.hp,4);
+    std::memcpy(out+14,&e.parts,8);
+}
+// False when the data is not a version 1 event or the event is not valid (the seq given).
+inline bool DecodeEventData(std::uint32_t seq,const unsigned char* p,std::size_t n,StateEvent& e) noexcept {
+    if(!p || n!=kEventDataBytes || p[0]!=kEventDataVersion)return false;
+    StateEvent r;
+    r.seq=seq;
+    r.kind=static_cast<EventKind>(p[1]);
+    std::memcpy(&r.id,p+2,8);
+    std::memcpy(&r.hp,p+10,4);
+    std::memcpy(&r.parts,p+14,8);
+    if(!ValidStateEvent(r))return false;
+    e=r;
+    return true;
+}
+
+// What a live object's state says against what the table holds (the host posts the difference): destroyed newly, or the
+// hp down by at least `hpStep` of the def's (small hits are not worth an event each; the destroyed one carries hp 0).
+struct Seen { bool destroyed=false; float hp=0.0f; };
+inline int NewEvents(const State& known,const Seen& now,float durability,float hpStep,StateEvent out[2]) noexcept {
+    int n=0;
+    if(now.destroyed && !known.destroyed){out[n]=StateEvent{};out[n].kind=EventKind::kDestroyed;++n;return n;}
+    if(known.destroyed || !std::isfinite(now.hp))return 0;
+    const float was=known.hp<0.0f ? durability : known.hp;
+    const float hp=(std::max)(now.hp,0.0f);
+    if(was-hp>=hpStep*durability && hp<was){out[n]=StateEvent{};out[n].kind=EventKind::kHp;out[n].hp=hp;++n;}
+    return n;
+}
 
 // What a prop is built as from its state: nothing (destroyed and the template has no `_gr` ground: nothing of it is
 // left standing), or the template with the parts in `omit` left out (destroyed: every part, the `_gr` ground alone --
