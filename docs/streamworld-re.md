@@ -400,6 +400,26 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   - 叶块的 `L+0xF8` 指回自身，释放插件建的缓冲。
 - **块被析构**（slot 2）：只做指针复位，Havok 的收尾交给 tick 或场景结束。
 
+### 9.9 第 3 步的实现（`src/streamworld.cpp`，2026-12-14，未实机）
+
+实现时补的结论（地址都是 EDF.dll RVA，汇编核过的标「核」）：
+
+- **Preload_Fmex 的 body**：`Fmex+0x1240` 是内嵌的 havok_Body 对象，`+0xA8` 是 MSVC `std::list` 的哨兵指针，`+0xB0` 是个数；节点 `+0` next、`+8` prev、`+0x10` 起是条目，条目 `+0x80` 是 `Body*`（shared_ptr 的对象指针）。游戏 Body `+0xF0` 是 Havok id，`+0x100` 的 `+0x58` 是它所在 world 的 holder（`0x11B1A00` 自己就这么读）。
+- **`0x11B2870`（umbra 已注册）**＝ `*(L+0x30+0x10) != 0`（核）。未注册时只写 `L+0xB0`，注册时会读它；已注册才调 `0x11B30C0`。
+- **`body+0x60` 不是可靠的 float AABB**：它和 `+0x78` 的 shape 指针重叠，不能拿来判 body 的范围。
+- **只平移时 OBB 的增量**：`ObbOf` 的第 4 行是「中心经矩阵 + w × 平移」，平移 `d` 时 `obb[12+i] += k[i] * d[i]`（`k = *(EDF+0x1765B90)`）。原版地面下沉（只动 y）就是这样改的。
+- **弹体链表节点 `+0x10` 存的是 core 指针**（不是内嵌 core）；`core+0xB90` 速度单位 m/s、`+0xBA0` 加速度 m/s²：飞行步 `0x234AA7` / `0x233DC4` 先 `v += a × c`，再 `p += v × c`，`c` 是同一个常量（核）。
+
+运行时的做法（与 §9.4 的差别）：
+
+- **认块**：不按名字，按 `Fmex+0x1200` 的平移与 STREAM 的停车位相差 < 5 cm。其余有 body 的 Preload_Fmex（测试场原版地面、边缘件）在铺块后整体下沉到 `−HavokHalf + 600 m` 以下（body 用 `0x11B1A00` + `0xE4F1D0`，叶块写 `L+0x100` / `L+0xB0` 并调 umbra），场景结束 / 任务开始时移回。没有 body 的远景件不动。
+- **块的 y**：活块的 body 和渲染件都放在 `(bx×1024 − ox, −1500, bz×1024 − oz)`；storage 存 `QuantizeNear(局部高 + 1500)`（就近取整，误差 ≤ 半级）。原点 `origin.y = Sample(出生点) − 玩家脚下 y`，所以出生处地面正好在玩家脚下。
+- **渲染**：每叶复制一份 chunk（G），只换 VB（`0x115F970`，用 FieldRender 建 chunk 时的 device），IB 共用 L 的 mesh 数组（网格三角不变）；`InterlockedExchangePointer(L+0xF8, G)`，旧 G 3 帧后放。叶的模型盒 `L+0x10/+0x20` 的 y 按该叶顶点高度改写。
+- **每帧**（`TP::kAfterHudPublish`，排在 terrain destruct 之前）：关注点 → `Plan`（每帧最多 2 个换位，带物理窗口）→ 后台线程按「基础 + 改动表」算 u16 + 顶点 + 法线 → 每帧最多发布 1 块，被钉住的块优先。发布前自检所有叶的 OBB（NaN / 超 1e6 拒绝整块）、块在物理窗口内。
+- **挖坑**：`TakesBlasts()` 为真时，terrain destruct 的 tick 把这一帧的爆炸 / 尾焰熔化全交给流式块，原版那套不挖（两套不会同时处理一块）。爆心高出地面不超过半径才挖；深度照 `terraindig::CentreDepth`。事件 `{seq, x, z, radius, depth}` 走 `ApplyEvent`（复制改动表，覆盖到的活块重建），这就是联机将来要走的同一条路；联机中不挖（没有通道），记一行。
+- **探针**：autopilot `probe streamworld status | dig X Z [R] [D] | racetrack key=value...`（导出 `EDF6VehicleCrew_StreamWorldV1`），日志 `STREAMWORLD` / `SWRUN` / `SWPROBE` / `SWDIG` / `SWDIGPUB` / `SWREVISIT` / `SWPUB` / `SWTANK`。racetrack 用虚拟关注点按 `TrackAt` 跑道移动（没有真飞机），9 个槽，挖坑在关注点半圈外，结束时在第一个坑旁放坦克静置。
+- **E0 与 §9.6 的差别**：没有插件生成的喷气机和炸弹；「无穿地」改由玩家（原地站着）和坑旁坦克判。实机：`python tests/autopilot/streamworld_run.py`，判定 `tests/autopilot/streamworld_analyze.py`。
+
 ## 10. 仍未解（按严重度）
 
 1. **±10000 时停着的载具掉穿地面**，根因未知，可能与 int-space 16 位量化有关（L）。它决定了物理窗口能开多大，也决定了搬移的频率。§9.1 的探针会给出第一份证据。
