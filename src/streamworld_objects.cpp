@@ -100,7 +100,7 @@ constexpr std::size_t kUpdateCount=0x458;
 // The schedule.
 constexpr int kPerFrame=4;                                  // Preloads / objects a frame on the game thread (§4)
 constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000,
-                    kDrainMs=120000,kBaselineMs=30000;
+                    kDrainMs=120000;
 // The down ray ends kRoofClear over the slot's ground point: the map's ground pieces carry the buildings' collision layer
 // (Preload_Fmex and Preload_Structure both take filter 0x106120, 0x152EA7 / 0x157EA7), so a ray down to the ground meets
 // it on the building layer too (docs/streamworld-objects-re.md §5.4).
@@ -375,7 +375,7 @@ SRWLOCK requestLock=SRWLOCK_INIT;
 Request queued;
 std::atomic<bool> pending{false};
 
-enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDrain,kBaseline };
+enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDrain,kSettleMemory };
 struct Run {
     Phase phase=Phase::kIdle;
     Request req;
@@ -403,7 +403,9 @@ struct Run {
     bool chosenOk=false;        // the index chose Request::pack, and only it
     int drain=-1;               // the pack let go, waited for until map_packs closes it
     int cycle=0;                // 0: the rounds; k: the k-th open / round / close cycle (Request::cycles)
-    ULONGLONG cyclesT0=0;       // the baseline's start (GetTickCount64): the cycles' t_ms
+    ULONGLONG cyclesT0=0;       // the memory wait's start (GetTickCount64): the cycles' t_ms
+    ULONGLONG settleNext=0;     // the next memory sample due (GetTickCount64)
+    swobj::Settle settle{};     // the memory samples before the cycles
 };
 Run run;
 
@@ -763,17 +765,19 @@ bool ReleasePack() noexcept {
     return true;
 }
 
-// The pack closed or none: the baseline, the next cycle, or the end.
+// The pack closed or none: the memory wait, the next cycle, or the end.
 void AfterClose() noexcept {
     if(run.cycle<run.req.cycles && run.stats[1].packOpen) {
         if(run.cycle==0) {
             run.cyclesT0=GetTickCount64();
+            run.settleNext=run.cyclesT0;
+            run.settle=swobj::Settle{};
             Line l;
-            l.Add("SWOBJ tag=baseline_start t_ms=0");
+            l.Add("SWOBJ tag=settle_start t_ms=0 samples_needed=%d span_mb=%.1f most_ms=%llu",swobj::kSettleSamples,swobj::kSettleSpanMb,
+                  swobj::kSettleMostMs);
             LogMemory(l);
             Log("%s",l.text);
-            run.phase=Phase::kBaseline;
-            run.since=GameMs();
+            run.phase=Phase::kSettleMemory;
             return;
         }
         StartCycle();
@@ -805,13 +809,25 @@ void DrainStep() noexcept {
     AfterClose();
 }
 
-void BaselineStep() noexcept {
-    if(GameMs()-run.since<kBaselineMs)return;
+// Before the cycles: one memory sample a second (wall clock: the scene's load goes on whether the game clock runs or
+// not) until the last swobj::kSettleSamples of them span under swobj::kSettleSpanMb (private and heap), so the cycles'
+// memory carries no load of the scene's own. Not settled in kSettleMostMs: logged stable=0 and no cycles (u6 invalid).
+void MemoryWaitStep() noexcept {
+    const ULONGLONG now=GetTickCount64();
+    if(now<run.settleNext)return;
+    run.settleNext=now+swobj::kSettleEveryMs;
+    const Memory m=MemoryNow();
+    const bool settled=run.settle.Feed(m.priv,m.heap);
+    const ULONGLONG waited=now-run.cyclesT0;
+    if(!settled && waited<swobj::kSettleMostMs)return;
     Line l;
-    l.Add("SWOBJ tag=baseline_end t_ms=%llu",static_cast<unsigned long long>(GetTickCount64()-run.cyclesT0));
+    l.Add("SWOBJ tag=settle stable=%d waited_ms=%llu samples=%d span_priv=%.1f span_heap=%.1f",settled ? 1 : 0,
+          static_cast<unsigned long long>(waited),run.settle.count,swobj::Settle::Span(run.settle.priv),swobj::Settle::Span(run.settle.heap));
     LogMemory(l);
     Log("%s",l.text);
-    StartCycle();
+    if(settled){StartCycle();return;}
+    Log("SWOBJ done");
+    run.phase=Phase::kIdle;
 }
 
 // One more cycle: model b's names asked for again (the pack opened anew), one round, the pack let go.
@@ -1201,7 +1217,7 @@ void StreamWorldObjectsTick() noexcept {
     case Phase::kExpire: ExpireStep();break;
     case Phase::kRelease: ReleaseStep();break;
     case Phase::kDrain: DrainStep();break;
-    case Phase::kBaseline: BaselineStep();break;
+    case Phase::kSettleMemory: MemoryWaitStep();break;
     default: break;
     }
     run.inCall=nullptr;

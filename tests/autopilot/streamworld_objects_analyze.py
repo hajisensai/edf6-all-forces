@@ -16,12 +16,14 @@ when its value is one of PASS_VALUES below:
   u4 the hit building took the stock destruction path, no stock map object went with it, the building runtime kept off;
   u5 no network group (the MapMgr +0xD8 entry is made, as the stock pass 2 does: the attach reads it): the run reached its end.
 And one the analyzer decides itself, from the `cycles=N` part of the run (skipped when N is 0):
-  u6 opening, using and closing the same pack N times leaks nothing: every cycle's pack closed (its dtor ran, after
-     its Preloads, objects and debris let its resources go), and private memory after each close, less the idle
-     baseline's growth over the same time (the test range grows by itself), does not grow with the cycle count (the
-     least-squares slope over cycles 2..N at most LEAK_MB_PER_CYCLE; the first left out: one-off caches). Values:
-     no_growth, grows, not_closed (a close missing, or its dtor did not run), incomplete (fewer cycles than asked, or no
-     baseline).
+  u6 opening, using and closing the same pack N times leaks nothing. The probe first waits for the memory to settle
+     (tag=settle: the last 11 one-second samples of private and heap within 4 MB, at most 180 s), so the cycles carry
+     none of the scene's own load; then every cycle's pack must close (its dtor ran, after its Preloads, objects and
+     debris let its resources go), and the raw private and heap MB after each close must not grow with the cycle count
+     over the second half (cycles ceil(N/2)..N, least-squares slope, |slope| at most LEAK_MB_PER_CYCLE each; the first
+     half left out: one-off caches and the scene's late allocations, its biggest step said in the detail). Values:
+     no_growth, grows, not_closed (a close missing, or its dtor did not run), unstable (the memory never settled: the
+     cycles prove nothing, INVALID, not a pass), incomplete (no memory wait logged, or fewer cycles than asked).
 No verdict line (the game died or the run stopped): every unknown FAILs, with the stop reason, whether the game process
 died mid-run (the plugin's CRASH line, or drive.py's exit code when the caller passes it) and the last SWOBJ line.
 Exit code 0 when every unknown asked passed, 1 otherwise (2: no SWOBJ run in the log).
@@ -34,7 +36,7 @@ import re
 import sys
 
 UNKNOWNS = ('u1', 'u2', 'u3', 'u4', 'u5')
-LEAK_MB_PER_CYCLE = 4.0   # a whole pack left behind is ~9 MB private (EDF6SWPK_PARKBRIDGE's open, the fourth run)
+LEAK_MB_PER_CYCLE = 1.0   # a whole pack left behind is ~9 MB private (EDF6SWPK_PARKBRIDGE's open); idle jitter ~1 MB
 PASS_VALUES = {
     'u1': {'yes', 'yes_after_build'},
     'u2': {'worker', 'game'},
@@ -145,7 +147,7 @@ def analyze(rows: list[str]) -> dict:
     released = []
     packs = []
     cycles = []
-    baseline = {}
+    settle = {}
     start = next((r for r in reversed(rows) if 'SWOBJ start:' in r), '')
     m = re.search(r'\bcycles=(\d+)', start)
     asked = int(m.group(1)) if m else 0
@@ -173,8 +175,8 @@ def analyze(rows: list[str]) -> dict:
             packs.append(f)
         elif tag == 'cycle':
             cycles.append(f)
-        elif tag in ('baseline_start', 'baseline_end'):
-            baseline[tag] = f
+        elif tag in ('settle_start', 'settle'):
+            settle[tag] = f
     return {
         'verdict': {u: str(verdict.get(u)) for u in UNKNOWNS} if verdict else None,
         'done': any(r.rstrip().endswith('SWOBJ done') for r in rows),
@@ -187,7 +189,7 @@ def analyze(rows: list[str]) -> dict:
         'verify': verify,
         'released': released,
         'packs': packs,
-        'cycles': cycles_verdict(asked, baseline, cycles),
+        'cycles': cycles_verdict(asked, settle, cycles),
     }
 
 
@@ -197,30 +199,37 @@ def _slope(xs: list[float], ys: list[float]) -> float:
     return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else 0.0
 
 
-def cycles_verdict(asked: int, baseline: dict, cycles: list[dict]) -> dict:
+def cycles_verdict(asked: int, settle: dict, cycles: list[dict]) -> dict:
     """u6 (the module docstring): {'value', 'detail'}."""
     if not asked:
         return {'value': 'skipped', 'detail': 'no cycles asked'}
-    b0, b1 = baseline.get('baseline_start'), baseline.get('baseline_end')
-    if len(cycles) < asked or not b0 or not b1:
-        return {'value': 'incomplete', 'detail': f'{len(cycles)} of {asked} cycles, baseline {"yes" if b0 and b1 else "no"}'}
+    st = settle.get('settle')
+    if not st:
+        return {'value': 'incomplete', 'detail': f'no memory wait logged ({len(cycles)} of {asked} cycles)'}
+    waited = f'memory settled after {float(st.get("waited_ms", 0)) / 1000:.0f} s'
+    if st.get('stable') != 1:
+        return {'value': 'unstable', 'detail': f'memory not settled in {float(st.get("waited_ms", 0)) / 1000:.0f} s '
+                                               f'(span private {st.get("span_priv")} / heap {st.get("span_heap")} MB '
+                                               f'over the last samples): no cycles run, nothing proved'}
+    if len(cycles) < asked:
+        return {'value': 'incomplete', 'detail': f'{len(cycles)} of {asked} cycles ({waited})'}
     bad = [c.get('i') for c in cycles if c.get('closed') != 1 or c.get('dtor') != 1]
     if bad:
         return {'value': 'not_closed', 'detail': f'cycles {bad} not closed / no dtor'}
-    span = float(b1['t_ms']) - float(b0['t_ms'])
-    rate = {k: (float(b1[k]) - float(b0[k])) / span if span > 0 else 0.0 for k in ('priv', 'heap')}
-    use = cycles[1:] if len(cycles) > 2 else cycles
+    first = (len(cycles) + 1) // 2 if len(cycles) >= 4 else 1
+    use = [c for c in cycles if int(c['i']) >= first]
     xs = [float(c['i']) for c in use]
-    slopes = {}
-    for k in ('priv', 'heap'):
-        ys = [float(c[f'{k}_after']) - float(b0[k]) - rate[k] * float(c['t_ms']) for c in use]
-        slopes[k] = _slope(xs, ys) if len(xs) > 1 else 0.0
+    slopes = {k: _slope(xs, [float(c[f'{k}_after']) for c in use]) if len(xs) > 1 else 0.0 for k in ('priv', 'heap')}
+    steps = [(float(b['priv_after']) - float(a['priv_after']), b['i']) for a, b in zip(cycles, cycles[1:])]
+    step, at = max(steps, key=lambda s: abs(s[0])) if steps else (0.0, '-')
     drain = max(float(c.get('drain_ms', 0)) for c in cycles)
+    close = [float(c.get('close_us', 0)) for c in cycles]
     refs = sorted({c.get('archive_refs') for c in cycles}, key=str)
-    detail = (f'{len(cycles)} cycles: private {slopes["priv"]:+.2f} MB/cycle, heap {slopes["heap"]:+.2f} MB/cycle after the '
-              f'baseline ({rate["priv"] * 1000:+.2f} / {rate["heap"] * 1000:+.2f} MB/s); drain max {drain:.0f} ms, '
-              f'archive refs at close {refs}')
-    return {'value': 'no_growth' if slopes['priv'] <= LEAK_MB_PER_CYCLE else 'grows', 'detail': detail}
+    detail = (f'{waited}; cycles {first}..{cycles[-1]["i"]}: private {slopes["priv"]:+.2f} MB/cycle, heap '
+              f'{slopes["heap"]:+.2f} MB/cycle (raw); biggest private step {step:+.1f} MB at cycle {at}; drain max '
+              f'{drain:.0f} ms, close {min(close):.0f}..{max(close):.0f} us, archive refs at close {refs}')
+    leak = max(abs(slopes['priv']), abs(slopes['heap'])) > LEAK_MB_PER_CYCLE
+    return {'value': 'grows' if leak else 'no_growth', 'detail': detail}
 
 
 def _detail(u: str, result: dict) -> str:
@@ -263,8 +272,9 @@ def table(result: dict, label: str = '', rc: int | None = None) -> tuple[list[st
         ok = ok and state != 'FAIL'
         lines.append(f'{u:4} {state:6} {value:16} {TITLES[u]:28} {_detail(u, result)}')
     cy = result['cycles']
-    state = 'SKIP' if cy['value'] == 'skipped' else 'PASS' if cy['value'] == 'no_growth' else 'FAIL'
-    ok = ok and state != 'FAIL'
+    state = ('SKIP' if cy['value'] == 'skipped' else 'PASS' if cy['value'] == 'no_growth'
+             else 'INVAL' if cy['value'] == 'unstable' else 'FAIL')
+    ok = ok and state not in ('FAIL', 'INVAL')
     lines.append(f'{"u6":4} {state:6} {cy["value"]:16} {TITLES["u6"]:28} {cy["detail"]}')
     c = result['costs']
     mem = ''

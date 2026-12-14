@@ -484,15 +484,15 @@ bool KindOf(const char* word,std::size_t n,Kind& out) noexcept {
 }
 constexpr char kIndexMagic[]="EDF6 map pack index 1";
 
-// One <name>.IDX read (docs/streamworld-objects-re.md §5.7): its names filed under its pack. False (logged): not an
-// index of this format, or its pack's files are not all there (the index skipped: a pack it names cannot be opened).
-// Throws only std::bad_alloc (ReadIndexes catches it).
-bool ReadIndex(const wchar_t* path,const char* pack) {
-    for(const wchar_t* ext:{L"MAC",L"RAB",L"MAD"}) {
-        if(!FileThere(pack,ext)){Log("MAPPACK index %s skipped: Mods\\MAP\\%s.%ls is not there",pack,pack,ext);return false;}
-    }
+enum class IndexRead { kPack, kOther, kSkipped };
+
+// One <name>.IDX read (docs/streamworld-objects-re.md §5.7): its names filed under its pack. kOther (not logged): the
+// file does not start with kIndexMagic, an .IDX of another format sharing the folder (the texture pool's _SHARED.IDX,
+// src/texture_pool.cpp), not a pack and none of this service's business. kSkipped (logged): a pack index whose pack
+// files are not all there or whose lines are bad. Throws only std::bad_alloc (ReadIndexes catches it).
+IndexRead ReadIndex(const wchar_t* path,const char* pack) {
     HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(f==INVALID_HANDLE_VALUE){Log("MAPPACK index %s skipped: cannot be opened",pack);return false;}
+    if(f==INVALID_HANDLE_VALUE){Log("MAPPACK index %s skipped: cannot be opened",pack);return IndexRead::kSkipped;}
     LARGE_INTEGER size{};
     std::string text;
     bool ok=GetFileSizeEx(f,&size) && size.QuadPart>0 && size.QuadPart<(64ll<<20);
@@ -503,9 +503,12 @@ bool ReadIndex(const wchar_t* path,const char* pack) {
     }
     CloseHandle(f);
     const std::size_t magic=sizeof kIndexMagic-1;
-    if(!ok || text.compare(0,magic,kIndexMagic)!=0 || text.size()<=magic || text[magic]!='\n') {
-        Log("MAPPACK index %s skipped: not an \"%s\" file",pack,kIndexMagic);
-        return false;
+    if(!ok){Log("MAPPACK index %s skipped: cannot be read",pack);return IndexRead::kSkipped;}
+    if(text.compare(0,magic,kIndexMagic)!=0 || text.size()<=magic || text[magic]!='\n')return IndexRead::kOther;
+    // Only a pack index is held to the pack-name rule (an .IDX of another format may be named anything).
+    if(!NameOk(pack)){Log("MAPPACK index %s skipped: a pack name is [A-Za-z0-9_], at most 40",pack);return IndexRead::kSkipped;}
+    for(const wchar_t* ext:{L"MAC",L"RAB",L"MAD"}) {
+        if(!FileThere(pack,ext)){Log("MAPPACK index %s skipped: Mods\\MAP\\%s.%ls is not there",pack,pack,ext);return IndexRead::kSkipped;}
     }
     const int id=static_cast<int>(known.size());
     Known k;
@@ -537,12 +540,12 @@ bool ReadIndex(const wchar_t* path,const char* pack) {
                 for(auto it=map.begin();it!=map.end();)it=it->second==id ? map.erase(it) : std::next(it);
             }
             known.pop_back();
-            return false;
+            return IndexRead::kSkipped;
         }
         at=end+1;
     }
     Log("MAPPACK index %s names=%d duplicates=%d",pack,names,dups);
-    return true;
+    return IndexRead::kPack;
 }
 
 void ReadIndexes() noexcept {
@@ -554,6 +557,7 @@ void ReadIndexes() noexcept {
         WIN32_FIND_DATAW fd;
         HANDLE h=FindFirstFileW(pattern,&fd);
         if(h==INVALID_HANDLE_VALUE){Log("MAPPACK indexes=0 (no Mods\\MAP\\*.IDX)");return;}
+        int others=0;
         do {
             if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
             char pack[MAX_PATH];
@@ -561,13 +565,12 @@ void ReadIndexes() noexcept {
             char* const dot=n>0 ? std::strrchr(pack,'.') : nullptr;
             if(!dot)continue;
             *dot=0;
-            if(!NameOk(pack)){Log("MAPPACK index %ls skipped: a pack name is [A-Za-z0-9_], at most 40",fd.cFileName);continue;}
             wchar_t path[MAX_PATH];
             if(_snwprintf_s(path,_TRUNCATE,L"%ls\\%ls",folder,fd.cFileName)<0)continue;
-            ReadIndex(path,pack);
+            if(ReadIndex(path,pack)==IndexRead::kOther)++others;
         } while(FindNextFileW(h,&fd));
         FindClose(h);
-        Log("MAPPACK indexes=%zu",known.size());
+        Log("MAPPACK indexes=%zu other_idx=%d (not pack indexes, e.g. the texture pool's _SHARED.IDX)",known.size(),others);
     } catch(...) {
         known.clear();
         for(auto& map:byName)map.clear();

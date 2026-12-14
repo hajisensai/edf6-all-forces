@@ -8,9 +8,9 @@ src/map_packs.h: the probe asks for b's names, the index opens the pack before b
 closed once nothing holds its resources), each twice: Preload (0x1169B0, a worker
 thread or the game thread) -> object (0x111C50) -> attach (Preload slot 0) -> rays / render / Havok bodies checked ->
 an area hit on building 0 (first round) -> Delete -> expiry -> Preload released -> rays and bodies checked again. Once
-the pack is closed: an idle baseline (30 s), then --cycles times the pack asked for again, one round of b, the pack let
-go and closed, the memory logged after each close (the analyzer takes the baseline's growth off and checks it does not
-grow with the cycles). Once it logs `SWOBJ done` (or stops) the game is quit, everything put back, and
+the pack is closed: a wait until the memory has settled (11 one-second samples within 4 MB, at most 180 s; never
+settled: no cycles, u6 INVALID), then --cycles times the pack asked for again, one round of b, the pack let go and
+closed, the memory logged after each close (the analyzer checks the raw values do not grow over the second half). Once it logs `SWOBJ done` (or stops) the game is quit, everything put back, and
 tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unknown.
 
   python tests/autopilot/streamworld_objects_run.py [--n 4] [--d 200] [--thread both] [--b ksm_ym_parkbridge01]
@@ -91,9 +91,9 @@ def main(argv: list[str]) -> int:
         files = swobj_pack.build(game, model=o['b'])
         probe += f' pack={swobj_pack.NAME} cycles={o["cycles"]}'
     # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
-    # rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the baseline 30 s and each cycle's round
+    # rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the memory wait up to 180 s and each cycle's round
     # (the same) and the pack's close (its debris gone)
-    seconds = 180 + 2 * 2 * 25 + (30 + o['cycles'] * 45 if o['pack'] else 0)
+    seconds = 180 + 2 * 2 * 25 + (180 + o['cycles'] * 45 if o['pack'] else 0)
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_objects.log')
     rc = 1
     with gamelease.lease(game, 'streamworld_objects_run.py ' + ' '.join(argv)):
