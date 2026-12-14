@@ -74,7 +74,7 @@
 
 - 环顶点与矩形边长按 M m 量化，矩形边最少 2 m。
 - 无洞、≤ 8 角、与其外接矩形双向 Hausdorff ≤ 1 m 的轮廓直接装成矩形。
-- 墙高取整层（3.2 m），屋顶高按 1 m，裙边取 1 / 2 / 4 / 8 / 16 / 24 m 档。
+- 墙高取整层（3.2 m），屋顶高按 1 m，裙边取 4 / 12 / 24 m 三档（裙边在地下，加深不多出三角形）。
 - 色调改由环决定，使相同轮廓只出一个模型。
 - 视觉误差由 `placement_error` 逐栋统计：外轮廓 Hausdorff（每 0.5 m 采样）、面积相对差、墙高差。build 会打印这三项。
 
@@ -164,6 +164,29 @@
 | sakae（PLATEAU） | 4777（另有 2 个被拒） | 4768 | 4773 | 4 | 32.6 MB（最大 11.1 MB） | 80 MB（最大包 27 MB） | 13.5 万 |
 
 - 真实轮廓几乎不重复，实例复用只有约 0.2%。把 400 m² 以下的近矩形也装成盒子试过，也只省了约 0.4%，因此没有采用：不为复用牺牲轮廓。
+
+### 5.1 远景组与归并量化（`--far`，地面同上；2026-12-14 实跑）
+
+| 站点 / 量化 | 模型（各包之和） | 包合计 | 常驻 | 外轮廓误差 p50 / p95 / max | 面积差 p95 | 墙高差 p95 / max | 远景组 / 低模 / 远景包 |
+|---|---|---|---|---|---|---|---|
+| prague 默认 | 2726 | 35.8 MB | 94 MB | 0.13 / 0.17 / 0.85 m | 2.9 % | 0 / 0 m | 172 / 172 / 5.4 MB |
+| prague `--merge 0.5` | 2692（−1.2 %） | 34.9 MB | 92 MB | 0.27 / 0.64 / 1.34 m | 7.0 % | 1.2 / 1.6 m | 172 / 172 / 5.3 MB |
+| prague `--merge 1` | 2645（−3.0 %） | 33.2 MB | 88 MB | 0.53 / 0.72 / 4.24 m | 11.2 % | 1.2 / 1.6 m | 173 / 173 / 5.3 MB |
+| sakae 默认 | 4771 | 37.6 MB | 98 MB | 0.12 / 0.17 / 2.67 m | 5.3 % | 0.2 / 0.25 m | 164 / 164 / 5.1 MB |
+| sakae `--merge 0.5` | 4546（−4.7 %） | 36.1 MB | 94 MB | 0.16 / 0.52 / 1.64 m | 7.1 % | 1.5 / 1.6 m | 164 / 164 / 5.0 MB |
+| sakae `--merge 1` | 4167（−12.7 %） | 33.6 MB | 88 MB | 0.28 / 0.66 / 3.30 m | 13.5 % | 1.5 / 1.6 m | 164 / 164 / 5.0 MB |
+
+- 「包合计」含远景包。远景组：最多 61 / 64 栋，对角线最大 299.9 / 274.1 m，没有超过 300 m 的组。
+- 归并的收益小。1 m 档下，按 Shape 字段逐个去掉再数不同模型数：
+  - 布拉格（2730 栋，2624 种）：去掉环只剩 314 种；去掉高度、裙边、色调、屋顶中的任何一项，只少 0–45 种。环单独就有 2469 种（90 %）。复用的瓶颈是轮廓本身。
+  - 荣（4777 栋，4081 种）：去掉环只剩 592 种；去掉高度少 739 种，去掉裙边少 496 种。环单独有 2239 种（47 %，日本小楼多为矩形）。
+  - 所以裙边改成三档（4 / 12 / 24 m）：荣 1 m 档从 4431 降到 4167。高度已经按整层，再粗就会差出一层。
+- 再往上走只能「把轮廓换成原型」，误差会到米级，所以默认不开 `--merge`。远景开销由 far 组解决：每块约 40–50 个低模、约 1.3 MB。
+- 量化后的模型数只在同一个包内共用。按块分包，跨块的相同模型各存一份（荣 1 m 档：不同形状 3649，各包之和 4167）。
+- 转换器（`tools/streamworld_props_buildings.py`，SWPR v3）跑通四份输出，capacity 无超宽组，也没有不属于任何组的楼：
+  - 布拉格默认：2898 个模板（2726 栋楼的 + 172 个远景），2730 个 prop，4 块，172 组，`.PROPS` 10.5 MB；
+  - 荣默认：4935 个模板，4777 个 prop，4 块，164 组，17.8 MB；
+  - `--merge 1`：布拉格 2818 个模板 / 173 组，荣 4331 个模板 / 164 组。
 - 每个流式块（1 km²）约 10 MB、约 25 MB 常驻，按 17 ms/MB 估算开包 ≈ 0.2 s（推）。
 - 常驻量里没有算引擎为每个物件建的 Havok body 和 render 实例（推：每个物件还会再多出一些）。
 
@@ -173,6 +196,8 @@
 python -I tools/worldmap_buildings.py fetch osm prague          # 或 fetch plateau sakae
 python -I tools/worldmap_buildings.py build prague --source osm --hires D:\APP\edf6-models\worldmap\hires\EDF6VehicleCrew.worldhires.bin --out DIR --preview DIR
 python -I tools/worldmap_buildings.py sample --out DIR          # 内置 3 座楼的单包 EDF6BLDPK_SAMPLE
+python -I tools/worldmap_buildings.py build sakae --source plateau --hires ... --far [--merge 1] --out DIR   # 带远景组（§3）、可选归并量化
+python tools/streamworld_props_buildings.py --json DIR/sakae.buildings.json --map BLD_SAKAE --out PROPS_DIR   # 转 SWPR v3 并打印 capacity
 python tests/autopilot/streamworld_objects_run.py --b edf6bldpk_sample_0002 --pack-dir DIR --n 3   # 实机：探针放 3 栋生成楼
 python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --shots OUT --cycles 0   # 实机：定向截图（§4.1）
 ```
