@@ -57,6 +57,8 @@ constexpr double kDropMargin=512.0;                // m past the prefetch reach 
 constexpr std::size_t kMostTableBytes=std::size_t{256}<<20;
 constexpr std::size_t kJobMost=32;                 // items a worker batch builds at most (the nearest first)
 constexpr double kFarAway=1.0e30;
+constexpr std::size_t kObjRecord=0x1A8;              // MapObject +0x1A8: cinfo +0x58, the record (ours 0x40000000 | slot)
+constexpr std::uint32_t kOurRecord=0x40000000u,kRecordTag=0xC0000000u;
 
 enum class Stage : std::uint8_t { kLeasing,kActive,kTearing,kFailed };
 const char* StageName(Stage s) noexcept {
@@ -80,7 +82,8 @@ struct Item {
     St st=St::kIdle;
     bool none=false;                  // a single whose state builds nothing (destroyed, no `_gr`): never placed so
     bool want=false;                  // this frame's
-    bool expiredSaid=false;           // a placed single's object gone without our Delete (logged once)
+    bool fell=false;                  // the stock destroyed it here (CollapseHook): built destroyed again on this machine
+                                      // even before the room's event comes (a guest's), while the block's record lives
     double dist=kFarAway;             // its unit's to the lead segment (the build / attach order)
     std::uint32_t slot=0;             // 0: none (kSlotBase + k)
     unsigned char* frag=nullptr;      // the fragment, then the cinfo after it
@@ -152,6 +155,7 @@ bool registered=false;                             // the objects channel taken 
 bool originKnown=false;
 double origin[3]{};
 std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
+std::map<sw::BlockKey,int> recycles;               // per key: the times a published block of it was recycled (the probe)
 std::vector<std::unique_ptr<Block>> stuck;         // torn down but an object would not expire: kept, never freed
 std::vector<std::uint8_t> slotUsed(kMostLive,0);
 bool slotsOutSaid=false;
@@ -262,10 +266,17 @@ void LocalPos(const Item& it,float pos[3]) noexcept {
     pos[1]=static_cast<float>(sw::Ground(x,z)+dy-origin[1]);
     pos[2]=static_cast<float>(z-origin[2]);
 }
+// A single's state: the room's, destroyed too when it fell here (the stock plays the fall on every machine; a guest's
+// table takes the host's event a little later).
+sp::State StateOf(const Item& it) noexcept {
+    sp::State s=states.Of(table->PropAt(it.index).id);
+    if(it.fell){s.destroyed=true;s.hp=0.0f;}
+    return s;
+}
 // What it is built as now: a single from its state, a far model always whole.
 sp::Build BuildNow(const Item& it) {
     if(it.isFar)return sp::Build{};
-    return sp::BuildFor(ItemTemplate(it),states.Of(table->PropAt(it.index).id));
+    return sp::BuildFor(ItemTemplate(it),StateOf(it));
 }
 
 // The fragment laid out (game thread): its build, its slot, its place.
@@ -348,7 +359,7 @@ bool PlaceOne(Item& it,const ms::Map& map) noexcept {
     float m[16];
     sp::YawMatrix(yaw,it.pos,m);
     const bool ok=ms::Spawn(map,it.preload,it.frag+(it.fragBytes-ms::kCinfoSize),it.frag+it.layout.entry,it.frag+it.layout.record,def,
-                            sgo,0x40000000u|it.slot,m,it.object,it.node);
+                            sgo,kOurRecord|it.slot,m,it.object,it.node);
     if(!it.object.ptr)return false;
     it.st=St::kPlaced;
     if(it.isFar)return ok;
@@ -547,7 +558,7 @@ void Marks(Block& b) {
         u.marked=false;
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             Item& it=b.items[b.members[m]];
-            const sp::State s=states.Of(table->PropAt(it.index).id);
+            const sp::State s=StateOf(it);
             u.marked=u.marked || sp::Marked(s);
             it.none=sp::BuildFor(ItemTemplate(it),s).none;
         }
@@ -757,6 +768,84 @@ std::uint64_t BrokenParts(const Item& it) noexcept {
     return broken;
 }
 
+// --- the stock's destruction, as it happens ---
+// Both stock ways to "destroyed" set MapObject +0x188 and at once call the object's slot 14 (+0x70): slot 15 0x125A30 at
+// 0x125A4F (the forced / linked destruction) and the hp path 0x1267A0 at 0x126951 (+0x19C reached 0); slot 14 is the
+// collapse itself (Structure 0x143530: each part to a CrashModel). Every streamed prop is a MapObject_Structure (the
+// factory 0x111C50 casts to it), so its vtable's slot 14 is wrapped: a call that finds +0x188 set on an object whose
+// record is ours (kOurRecord | slot) is the fall, noted there (any thread: a small ring under a lock) and taken by the
+// tick. The snapshot restore 0x127960 also calls slot 14 but without +0x188 (docs §4.1): not a fall.
+// The stock lets such an object go soon after (run 2, 2026-12-14: all six within one 500 ms watch); the event no longer
+// waits on a watch that may come after it.
+constexpr std::size_t kStructureVtbl=0x176B818,kCollapseSlot=14,kCollapse=0x143530,kFellMost=256;
+using CollapseFn=void(__fastcall*)(unsigned char*,void*);
+void* nextCollapse=nullptr;
+bool collapseHooked=false;
+struct Fell { const void* object; std::uint32_t slot; };
+SRWLOCK fellLock=SRWLOCK_INIT;
+Fell fellRing[kFellMost];
+std::size_t fellCount=0;
+unsigned fellLost=0;
+void __fastcall CollapseHook(unsigned char* o,void* gdi) {
+    if(o && At<unsigned char>(o,ms::kObjDestroyed)) {
+        const std::uint32_t rec=At<std::uint32_t>(o,kObjRecord);
+        if((rec&kRecordTag)==kOurRecord) {
+            AcquireSRWLockExclusive(&fellLock);
+            if(fellCount<kFellMost)fellRing[fellCount++]=Fell{o,rec&~kRecordTag};
+            else ++fellLost;
+            ReleaseSRWLockExclusive(&fellLock);
+        }
+    }
+    reinterpret_cast<CollapseFn>(nextCollapse)(o,gdi);
+}
+// The hook in (once a map with props is up): false (logged) when the slot is not the stock's nor a chain ending in it.
+bool HookCollapse() noexcept {
+    if(collapseHooked)return true;
+    void** const slot=reinterpret_cast<void**>(image+kStructureVtbl)+kCollapseSlot;
+    if(*slot!=image+kCollapse) {
+        Log("SWPROP refused: MapObject_Structure slot 14 is %p, not 0x%zx (the destruction could not be recorded)",*slot,kCollapse);
+        return false;
+    }
+    collapseHooked=edf::ChainVtableSlot(slot,reinterpret_cast<void*>(&CollapseHook),&nextCollapse);
+    if(!collapseHooked)Log("SWPROP refused: MapObject_Structure slot 14 could not be hooked (the destruction could not be recorded)");
+    return collapseHooked;
+}
+// The falls noted since the last tick: each item (its slot, its object) marked fell, its obstacle let go and, recording
+// here, its destroyed event posted.
+void TakeFalls() noexcept {
+    Fell got[kFellMost];
+    std::size_t n=0;
+    unsigned lost=0;
+    AcquireSRWLockExclusive(&fellLock);
+    n=fellCount;
+    std::memcpy(got,fellRing,n*sizeof(Fell));
+    fellCount=0;
+    lost=fellLost;
+    fellLost=0;
+    ReleaseSRWLockExclusive(&fellLock);
+    if(lost)Log("SWPROP %u falls not noted (more than %zu in a frame): read by the watch instead",lost,kFellMost);
+    const bool records=Records();
+    for(std::size_t i=0;i<n;++i) {
+        Item* hit=nullptr;
+        Block* in=nullptr;
+        for(auto& kv:blocks) {
+            for(Item& it:kv.second->items)
+                if(!it.isFar && it.slot==got[i].slot && it.object.ptr==got[i].object){hit=&it;break;}
+            if(hit){in=kv.second.get();break;}
+        }
+        if(!hit || hit->fell)continue;
+        hit->fell=true;
+        const sp::Prop& tp=table->PropAt(hit->index);
+        const bool held=aiobstacle::Held(hit->obstacle);
+        ObstacleGone(*hit);
+        Log("SWPROP fell id=%llu block=(%d,%d) obstacle=%d",static_cast<unsigned long long>(tp.id),in->key.x,in->key.z,held ? 1 : 0);
+        if(!records)continue;
+        sp::StateEvent ev[2];
+        const int k=sp::NewEvents(states.Of(tp.id),sp::Seen{true,0.0f,0},ItemTemplate(*hit).durability,kHpStep,ev);
+        for(int j=0;j<k;++j){ev[j].id=tp.id;Post(tp,ev[j]);}
+    }
+}
+
 // The published block's placed singles read (all of them every kWatchMs) and the changes posted. A prop fallen here
 // (every machine: the stock plays the fall on each) lets its obstacle go.
 void WatchStep(Block& b) noexcept {
@@ -766,13 +855,12 @@ void WatchStep(Block& b) noexcept {
     for(Item& it:b.items) {
         if(it.isFar || it.st!=St::kPlaced)continue;
         if(!ms::Alive(it.object.ctrl)) {
-            // Gone without our Delete (the stock let go of it): no object, so no obstacle; said once.
-            if(!it.expiredSaid) {
-                it.expiredSaid=true;
-                ObstacleGone(it);
-                Log("SWPROP expired id=%llu block=(%d,%d): its object went without our Delete",
-                    static_cast<unsigned long long>(table->PropAt(it.index).id),b.key.x,b.key.z);
-            }
+            // Gone without our Delete. A destroyed one (fell: CollapseHook saw it) is the stock's to let go: its Preload
+            // detached with it (the `_gr` ground gone too), so it is freed and built again in its end state (the ruin).
+            // One that did not fall going is not explained: said (the analyzer fails it).
+            Log("SWPROP let go id=%llu block=(%d,%d) fell=%d (its object went without our Delete)",
+                static_cast<unsigned long long>(table->PropAt(it.index).id),b.key.x,b.key.z,it.fell ? 1 : 0);
+            TakeDown(it);
             continue;
         }
         auto o=static_cast<unsigned char*>(it.object.ptr);
@@ -846,6 +934,7 @@ void TakeHooks(const ms::Map& map) noexcept {
             auto it=blocks.find(h.key);
             if(it==blocks.end())continue;
             Block& b=*it->second;
+            if(b.published)++recycles[h.key];
             b.published=false;
             b.again=false;
             if(b.stage!=Stage::kTearing)BeginTeardown(b,map);
@@ -936,6 +1025,7 @@ void LetGoAll(const char* why) noexcept {
     std::fill(slotUsed.begin(),slotUsed.end(),std::uint8_t{0});
     slotsOutSaid=false;
     obstaclesIn=obstaclesOut=leakedBodies=0;
+    recycles.clear();
 }
 // The map's table (MapLoading's) taken on the game thread: what is out of the last one let go first.
 void TakeTable() noexcept {
@@ -1016,7 +1106,8 @@ void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen; }
 // the analyzer then reads what came back (SWPROP replay) and that a marked group's far model stayed away.
 namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
-constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjRecord=0x1A8,kObjDurability=0x19C;
+constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
+constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
 const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
 struct ProbeReq { int destroy=6,breaks=4,settle=60; };
 SRWLOCK probeLock=SRWLOCK_INIT;
@@ -1025,7 +1116,7 @@ std::atomic<bool> probeAsked{false};
 struct ProbeRun {
     bool on=false,acted=false;
     ProbeReq req;
-    ULONGLONG began=0,reportAt=0;
+    ULONGLONG began=0,reportAt=0,tryAt=0;
     LARGE_INTEGER last{};
     std::vector<float> frames;   // ms
     int nearFrames=0,nearMissFrames=0,nearMissMost=0;
@@ -1093,7 +1184,10 @@ sw::BlockKey PlayerBlock(bool& have) noexcept {
     return sw::BlockOf(static_cast<double>(p[0])+origin[0],static_cast<double>(p[2])+origin[2]);
 }
 
-void ProbeAct() noexcept {
+// Acts once enough placed singles stand in blocks the racetrack has recycled before (so theirs is recycled again
+// later: their replay is what the analyzer reads; the ones that stay live all run long never come back); past
+// kProbeWaitMs it acts on what there is. False: still waiting.
+bool ProbeAct() noexcept {
     bool have=false;
     const sw::BlockKey mine=PlayerBlock(have);
     const bool code=Matches(kForced,kForcedHead,sizeof kForcedHead);
@@ -1102,14 +1196,23 @@ void ProbeAct() noexcept {
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         if(b.stage!=Stage::kActive || !b.published)continue;
+        const auto r=recycles.find(b.key);
+        if(r==recycles.end() || r->second<1)continue;
         for(Item& it:b.items) {
-            if(it.isFar || it.st!=St::kPlaced || !ms::Alive(it.object.ctrl) || it.build.destroyed || it.build.omit)continue;
+            if(it.isFar || it.st!=St::kPlaced || !ms::Alive(it.object.ctrl) || it.build.destroyed || it.build.omit || it.fell)continue;
             auto o=static_cast<unsigned char*>(it.object.ptr);
             if(!Readable(o,ms::kObjSpan) || At<unsigned char>(o,ms::kObjDestroyed))continue;
             picks.push_back({b.units[it.unit].distNow,&b,&it});
         }
     }
     std::sort(picks.begin(),picks.end(),[](const Pick& a,const Pick& c){return a.d>c.d;});
+    std::vector<std::pair<const Block*,std::uint32_t>> units;
+    for(const Pick& pk:picks) {
+        const auto u=std::make_pair(static_cast<const Block*>(pk.b),pk.it->unit);
+        if(std::find(units.begin(),units.end(),u)==units.end())units.push_back(u);
+    }
+    const ULONGLONG waited=GameMs()-probe.began-static_cast<ULONGLONG>(probe.req.settle)*1000;
+    if(units.size()<static_cast<std::size_t>(probe.req.destroy+probe.req.breaks) && waited<kProbeWaitMs)return false;
     std::vector<std::pair<const Block*,std::uint32_t>> used;   // a unit each
     int destroyed=0,broke=0;
     for(const Pick& pk:picks) {
@@ -1146,8 +1249,9 @@ void ProbeAct() noexcept {
         Log("SWPTEST broke id=%llu block=(%d,%d) group=%d part=%llu tpart=%d",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
             tp.group ? static_cast<int>(tp.group-1) : -1,static_cast<unsigned long long>(j),k);
     }
-    Log("SWPTEST armed destroyed=%d broke=%d asked_destroy=%d asked_break=%d player_block=(%d,%d)",destroyed,broke,probe.req.destroy,
-        probe.req.breaks,have ? mine.x : 0,have ? mine.z : 0);
+    Log("SWPTEST armed destroyed=%d broke=%d asked_destroy=%d asked_break=%d player_block=(%d,%d) waited_ms=%llu candidates=%zu",destroyed,
+        broke,probe.req.destroy,probe.req.breaks,have ? mine.x : 0,have ? mine.z : 0,static_cast<unsigned long long>(waited),units.size());
+    return true;
 }
 
 void ProbeReport() noexcept {
@@ -1180,10 +1284,10 @@ void ProbeReport() noexcept {
         auto o=hit ? static_cast<unsigned char*>(hit->object.ptr) : nullptr;
         const bool alive=hit && ms::Alive(hit->object.ctrl);
         const bool read=alive && Readable(o,ms::kObjSpan);
-        Log("SWPTEST watch id=%llu st=%d alive=%d flag=%d hp=%.1f held=%d state_destroyed=%d state_parts=0x%llx records=%d",
+        Log("SWPTEST watch id=%llu st=%d alive=%d flag=%d hp=%.1f held=%d state_destroyed=%d state_parts=0x%llx records=%d fell=%d",
             static_cast<unsigned long long>(id),hit ? static_cast<int>(hit->st) : -1,alive ? 1 : 0,read ? At<unsigned char>(o,ms::kObjDestroyed) : -1,
             read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,hit && aiobstacle::Held(hit->obstacle) ? 1 : 0,s.destroyed ? 1 : 0,
-            static_cast<unsigned long long>(s.broken),Records() ? 1 : 0);
+            static_cast<unsigned long long>(s.broken),Records() ? 1 : 0,hit && hit->fell ? 1 : 0);
     }
     Log("SWPTEST near r=%d speed_max=%.1f frames=%d missing_frames=%d missing_max=%d",Cfg().streamWorldPropsNear,probe.speedMost,
         probe.nearFrames,probe.nearMissFrames,probe.nearMissMost);
@@ -1196,7 +1300,7 @@ void ProbeTick() noexcept {
         AcquireSRWLockShared(&probeLock);
         probe.req=probeQueued;
         ReleaseSRWLockShared(&probeLock);
-        probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;
+        probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
         probe.frames.clear();
         probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
         probe.speedMost=0.0;
@@ -1217,7 +1321,10 @@ void ProbeTick() noexcept {
         probe.speedMost=(std::max)(probe.speedMost,std::sqrt(motion.vx*motion.vx+motion.vz*motion.vz));
         if(nearMissing){++probe.nearMissFrames;probe.nearMissMost=(std::max)(probe.nearMissMost,nearMissing);}
     }
-    if(!probe.acted && GameMs()-probe.began>=static_cast<ULONGLONG>(probe.req.settle)*1000){probe.acted=true;ProbeAct();}
+    if(!probe.acted && GameMs()-probe.began>=static_cast<ULONGLONG>(probe.req.settle)*1000 && GameMs()>=probe.tryAt) {
+        probe.tryAt=GameMs()+1000;
+        probe.acted=ProbeAct();
+    }
     if(GameMs()>=probe.reportAt){probe.reportAt=GameMs()+kProbeEveryMs;ProbeReport();}
 }
 }  // namespace
@@ -1248,6 +1355,8 @@ void StreamWorldPropsTick() noexcept {
             Log("SWPROP refused: %s",mappacks::Installed() ? "the map placement code differs" : "the extra packs' hooks are not in");
             return;
         }
+        if(!HookCollapse()){refused=true;return;}
+        TakeFalls();
         Prefetch(map);
         if(worker && job.done.load(std::memory_order_acquire))BatchDone(map);
         if(worker && !workerSlowSaid && GameMs()-job.since>kWorkerMs) {

@@ -74,7 +74,9 @@
 - 置「已毁」标志 +0x188 的只有两处：
   - 槽 15 的 `0x125A4F`：调槽 14 和联动破坏 `0x1278F0`。
   - 掉血路径 `0x1267A0` 的 `0x126951`：同时写 +0x19C = 0，并调 hkai 障碍更新 `0xEC160`。
-- 槽 14 `0x143530` 对每个部件跑 `0x1432E0`，请求一个 CrashModel（`0x118CD0` → `0x12C2C0`，倒塌动画 / 碎片 / 音效）。下一帧槽 3 `0x143680` 用 `0x171E30` 把部件藏起来。MapObject 和 Preload 不删，地面 `_gr` 留着。
+- 槽 14 `0x143530` 对每个部件跑 `0x1432E0`，请求一个 CrashModel（`0x118CD0` → `0x12C2C0`，倒塌动画 / 碎片 / 音效）。下一帧槽 3 `0x143680` 用 `0x171E30` 把部件藏起来。
+- 两条置 +0x188 的路都是**先置位、紧接着调槽 14（vtable +0x70）**（`0x125A4F` → `0x125A56`；`0x126951` → `0x126957`）；快照恢复 `0x127960` 也调槽 14 但不置 +0x188。所以「槽 14 被调用时 +0x188 已置」就是「这一刻被毁」（H）。
+- **被毁后原版会放掉这个对象**（实机 2026-12-14 跑 2：探针强制破坏的 6 栋，下一次 500 ms 巡检时 weak_ptr 全已过期，没经插件 Delete）。静态没找到显式 Delete：槽 15 / 槽 14 / `0x1432E0` / 槽 3 `0x143680` 都不调 `0x118A1B0`；`0x1432E0` 用 `0x118A4B0` 置、槽 3 用 `0x118A3E0` 清对象 +0x1A 的场景登记位，插件件只有场景一份强引用（工厂 `0x1195A20`，插件持 weak），推测是登记位清空后场景放掉了引用（M，未证）。对象析构时 Preload 槽 1 摘除，`_gr` 地面随之消失。插件不再靠轮询抢在释放之前读 +0x188（见 §4.3）。
 - hp：构造时把 def +0x18 抄到 +0x198（上限 / 无敌标志）和 +0x19C（`0x125E0F` / `0x125E19`）。槽 13 `0x142E70` 按命中把部件一个个打掉，不掉血，所以「打坏但没塌」体现在部件上。
 - **原版没有「以已毁形态构造」的入口。** 快照恢复 `0x11C960`（`is_destroy` → `0x127960`）也是伪造 GDI 标志后走槽 14：会出 CrashModel 和音效，不写 +0x188 / hp，不调 `0xEC160`。脚本 native `MapObjectDestroy*` 走全套特效。
 
@@ -99,7 +101,8 @@
 
 ### 4.3 状态采集与联机
 
-- 在场物件每 500 ms 读一次 +0x188 / +0x19C，与状态表比较（`NewEvents`）：新毁一条 destroyed 事件；hp 比表里低出耐久的 5% 以上一条 hp 事件。事件数据 22 B（`EncodeEventData`：版本、kind、id、hp、部件位）。部件被打掉：读 Preload 每个部件的渲染项可见位（下条），隐藏的按 `TemplatePart`（第 j 个保留部件 → 模板部件号）映射成模板部件位，表里没有的发一条 broken 事件（带已知位的并集）。
+- **被毁当场记**：插件把 `MapObject_Structure` vtable `0x176B818` 的槽 14 链上 `CollapseHook`（`edf::ChainVtableSlot`，换前核对是 `0x143530`）。调用时 +0x188 已置、且记录号 +0x1A8 是插件的（`0x40000000 | slot`）就记下（任意线程，256 项环形表加锁），游戏线程的 tick 取出：该项标 fell、放 AI 障碍、记 `SWPROP fell id=`，房主（或离线）发 destroyed 事件。fell 的项被原版放掉后记 `SWPROP let go ... fell=1`，按终态（已毁＝`_gr` 废墟）当场重建；客人房主事件到达前也按本机 fell 重建。没 fell 却被放掉的记 `fell=0`，分析器判 FAIL。
+- 在场物件每 500 ms 读一次 +0x188 / +0x19C，与状态表比较（`NewEvents`）：hp 与被打掉的部件靠它（destroyed 也会兜到，但已由槽 14 先记）；hp 比表里低出耐久的 5% 以上一条 hp 事件。事件数据 22 B（`EncodeEventData`：版本、kind、id、hp、部件位）。部件被打掉：读 Preload 每个部件的渲染项可见位（下条），隐藏的按 `TemplatePart`（第 j 个保留部件 → 模板部件号）映射成模板部件位，表里没有的发一条 broken 事件（带已知位的并集）。
 - 部件可见位（H）：槽 13 `0x142E70` 对命中的部件调 `0x1432E0`（请求 CrashModel，部件入 obj+0x1E0 队列），下一帧槽 3 `0x143680` 对队列里每个部件调 `0x171E30(渲染对象, 部件+0x118, 0)` 清可见位；`0x171E30` 全 DLL 只有 `0x14371F` 这一处调用，所以「位清了」就是「被打掉了」。渲染对象由 `0x1594E0` 按 `[部件+0x110]` 的字节选（空 / 其它 +0xC0，3 → +0x180，1 → +0x240），项在 `[渲染对象+0x78] + 项号×0x50`，标志 u16 在项 +0x24，bit0 = 绘制（`0x170B50` 读它）。项号 −1 的部件没有渲染项，不判。
 - 只有房主（或离线）发事件：客人那边的伤害由原版转给房主，房主那栋同样会塌，客人再报一次只是重复。
 - 房主给事件编号（`StateEvent.seq`），与地形挖坑走同一条房间通道：块状态事件（`streamworld.h` `StreamWorldRegisterState` / `StreamWorldPostState`，channel objects = 1）。首次读地图时登记 `(1, StreamWorldPropsState, StreamWorldPropsStatesClear)`；房主（离线也是）发事件时由房间编号、本机应用并广播。新一局（新 run）由房间调 clear 清表，任务 reset 不另清。
@@ -152,7 +155,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 80000] [--speed 200] [--
 ```
 
 - 装：地形块池（同 `streamworld_run.py`，大地图先摘）、测试生成器的 `IG_HEIGEN601.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `StreamWorld=1 StreamWorldProps=1`（近处半径用默认 500 m）。
-- 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max=`（ms，每帧 tick 间隔）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度）。
+- 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：只挑**跑道回收过的块**里的单栋（一直在场的中心块不会再回收，被毁的楼就没有重放可看；不够 N + M 个单位时每秒再试，最多等 180 s，`SWPTEST armed ... waited_ms= candidates=`），对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max=`（ms，每帧 tick 间隔）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度）。
 - 只保留本次启动的日志段（`build/streamworld_props_run.log`），崩溃报 CRASH 行。
 
 判据（`tests/autopilot/streamworld_props_analyze.py`，离线测试 `tests/streamworld_props_analyze_test.py` 用造的日志逐条破坏）：

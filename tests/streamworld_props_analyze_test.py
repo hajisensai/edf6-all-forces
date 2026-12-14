@@ -37,7 +37,10 @@ def good() -> list[str]:
         '[00:01:20] SWPTEST destroyed id=8 block=(0,1) group=-1 flag=1 gr=0 hull=8',
         '[00:01:20] SWPTEST broke id=9 block=(1,0) group=5 part=3 tpart=5',
         '[00:01:20] SWPTEST armed destroyed=2 broke=1 asked_destroy=2 asked_break=1 player_block=(0,0)',
+        '[00:01:20] SWPROP fell id=7 block=(1,0) obstacle=1',
+        '[00:01:20] SWPROP fell id=8 block=(0,1) obstacle=1',
         '[00:01:21] SWPROP state id=7 kind=3 hp=0.0 parts=0x0 seq=4',
+        '[00:01:21] SWPROP let go id=7 block=(1,0) fell=1 (its object went without our Delete)',
         '[00:01:21] SWPROP state id=8 kind=3 hp=0.0 parts=0x0 seq=5',
         '[00:01:21] SWPROP state id=9 kind=2 hp=0.0 parts=0x20 seq=6',
         '[00:01:21] SWPROP obstacle gone id=7 block=(1,0) why=destroyed',
@@ -106,6 +109,22 @@ broken('a destroyed prop rebuilt standing', replace('id=7 block=(1,0) destroyed=
 broken('a destroyed prop\'s _gr not drawn', replace('parts=0 render=1', 'parts=0 render=0'))
 broken('no destroyed event', lambda rows: [x for x in rows if 'SWPROP state id=7' not in x])
 broken('a destroyed prop never back', lambda rows: [x for x in rows if 'SWPROP replay id=7' not in x])
+broken('the collapse hook missed a fall', lambda rows: [x for x in rows if 'SWPROP fell id=7' not in x])
+broken('an object let go that never fell', replace('id=7 block=(1,0) fell=1', 'id=7 block=(1,0) fell=0'))
+broken('a destroyed prop\'s block never recycled', lambda rows: [x for x in rows if 'teardown block=(1,0)' not in x])
+def _replay_early(rows):
+    rep = [r for r in rows if 'SWPROP replay id=7' in r][0]
+    out = []
+    for r in rows:
+        if r == rep:
+            continue
+        out.append(r)
+        if 'SWPROP state id=7 ' in r:
+            out.append(rep)
+    return out
+
+
+broken('a destroyed prop back only before its block recycled', _replay_early)
 broken('a broken part back', replace('omit=0x20', 'omit=0x0'))
 broken('memory growing a lap', lambda rows: [_grow(x) for x in rows])
 broken('too few laps', lambda rows: [x for x in rows if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])

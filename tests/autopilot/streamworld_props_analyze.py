@@ -16,9 +16,11 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                exactly once, the held ones counted), some registered (the last obstacles_in > 0); each SWPTEST obstacles
                row (after the first) with in_world >= LEAST_IN_WORLD of held (the AI worlds took them: their own
                reference beside ours);
-  - destroyed  each SWPTEST destroyed id: its destroyed event posted (SWPROP state kind=3), and a later replay (its block
-               recycled and laid again) built destroyed: flag=1 (slot 15 refuses it: no collapse played again), and with a
-               `_gr` its ground drawn (render != 0), without one nothing built (none=1);
+  - destroyed  each SWPTEST destroyed id: the collapse hook saw it fall (SWPROP fell: slot 14 with +0x188 set), its
+               destroyed event posted (SWPROP state kind=3) and, after its block was recycled (a SWPROP teardown of it
+               past the destroy), a replay built destroyed: flag=1 (slot 15 refuses it: no collapse played again), and
+               with a `_gr` its ground drawn (render != 0), without one nothing built (none=1); no object let go by the
+               stock that had not fallen (SWPROP let go fell=0);
   - broken     each SWPTEST broke id: a later replay with its template part in omit;
   - memory     the racetrack's SWMEM lap rows: the median of the lap-to-lap commit changes from the second lap on at most
                MOST_LAP_MEDIAN_MB (robust to a one-time step such as the test range's own ~62 MB: the largest step is
@@ -144,6 +146,8 @@ def analyze(rows: list[str]) -> dict:
         if d:
             pid = d.get('id')
             posted = [j for j, rr in indexed[i + 1:] for e in [parse(rr, 'SWPROP state')] if e and e.get('id') == pid and e.get('kind') == 3]
+            if not any(f.get('id') == pid for _, rr in indexed[i + 1:] for f in [parse(rr, 'SWPROP fell')] if f):
+                why.append(f'destroyed id {pid}: the collapse hook never saw it fall (no SWPROP fell)')
             if not posted:
                 seen = [w for w in _rows(rows, 'SWPTEST watch') if w.get('id') == pid]
                 why.append(f'destroyed id {pid}: no destroyed event posted' + (
@@ -153,9 +157,12 @@ def analyze(rows: list[str]) -> dict:
                 g = d['group']
                 if any(j > posted[0] and p.get('group') == g for j, p in far_in):
                     why.append(f'destroyed id {pid}: its group {g}\'s far model attached again after the event (a whole block shown)')
-            later = [p for _, rr in indexed[i + 1:] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]
-            if not later:
-                why.append(f'destroyed id {pid}: never built again (its block not recycled and laid again)')
+            torn = [j for j, rr in indexed[i + 1:] for t in [parse(rr, 'SWPROP teardown')] if t and t.get('block') == d.get('block')]
+            later = [p for j, rr in indexed[i + 1:] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]
+            if not torn:
+                why.append(f'destroyed id {pid}: its block {d.get("block")} never recycled after the destroy')
+            elif not [p for j, rr in indexed if j > torn[0] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]:
+                why.append(f'destroyed id {pid}: never built again after its block was recycled')
             for p in later:
                 if p.get('none') == 1:
                     if d.get('gr') == 1:
@@ -178,6 +185,10 @@ def analyze(rows: list[str]) -> dict:
                 bits = int(omit, 16) if isinstance(omit, str) else int(omit)
                 if k < 0 or not bits >> k & 1:
                     why.append(f'broken id {pid}: replayed with omit {omit}, part {k} not left out')
+
+    for g in _rows(rows, 'SWPROP let go'):
+        if g.get('fell') == 0:
+            why.append(f'prop {g.get("id")} in block {g.get("block")}: its object let go by the stock though it never fell')
 
     # --- memory ---
     laps = [m for m in _rows(rows, 'SWMEM') if m.get('phase') == 'lap' and base._finite(m.get('commit'))]
