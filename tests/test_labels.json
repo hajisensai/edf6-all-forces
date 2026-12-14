@@ -9630,6 +9630,41 @@
    ],
    "scripts": []
   },
+  "streamworld_guard": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/streamworld_guard.py"
+   ]
+  },
+  "streamworld_install": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_streamworld.py"
+   ]
+  },
   "strike_path": {
    "labels": [
     "plugin-core",
