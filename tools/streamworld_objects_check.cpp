@@ -38,6 +38,10 @@ int main() {
     Check(std::strcmp(r.stemB,"ksm_ym_parkbridge01")==0 && r.pack[0]==0,"the default model b, no extra pack");
     Check(ParseRequest("pack=EDF6SWPK_PARKBRIDGE",r,&why) && std::strcmp(r.pack,"EDF6SWPK_PARKBRIDGE")==0,"the extra pack's name");
     Check(!ParseRequest("pack=../x",r,&why) && !ParseRequest("pack=a.b",r,&why),"a pack name with other characters");
+    Check(ParseRequest("pack=P cycles=20",r,&why) && r.cycles==20,"the pack cycles");
+    Check(ParseRequest("pack=P",r,&why) && r.cycles==0,"no cycles by default");
+    Check(!ParseRequest("cycles=51",r,&why) && !ParseRequest("cycles=-1",r,&why) && !ParseRequest("cycles=2.5",r,&why),
+          "cycles is a whole 0..50");
     Check(ParseRequest(" n=9 d=150 models=b thread=worker dur=20 dmg=5000 r=4 spacing=30 b=com_kk_largevision01 ",r,&why),"the full request");
     Check(r.n==9 && r.d==150.0f && !r.modelA && r.modelB && r.thread==Thread::kWorker && r.durability==20.0f && r.damage==5000.0f &&
           r.radius==4.0f && r.spacing==30.0f && std::strcmp(r.stemB,"com_kk_largevision01")==0,"every field read");
@@ -150,6 +154,9 @@ int main() {
     m[0].round[0].ownLeft=-1;
     Check(std::strcmp(VerdictU3(m,2),"no_run")==0,"u3 the own bodies not counted");
     m[0].round[0].ownLeft=0;
+    m[0].round[0].ownAttached=0;
+    Check(std::strcmp(VerdictU3(m,2),"own_uncounted")==0,"u3 an own count below the placed buildings: no verdict");
+    m[0].round[0].ownAttached=4;
     m[0].round[0].raysAfterRelease=1;
     Check(std::strcmp(VerdictU3(m,2),"ray_left")==0,"u3 a ray still hits");
     m[0].round[0].raysAfterRelease=0;

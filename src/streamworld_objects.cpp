@@ -99,7 +99,8 @@ constexpr std::uint32_t kMostBodies=1u<<20;
 constexpr std::size_t kUpdateCount=0x458;
 // The schedule.
 constexpr int kPerFrame=4;                                  // Preloads / objects a frame on the game thread (§4)
-constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000;
+constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000,
+                    kDrainMs=120000,kBaselineMs=30000;
 // The down ray ends kRoofClear over the slot's ground point: the map's ground pieces carry the buildings' collision layer
 // (Preload_Fmex and Preload_Structure both take filter 0x106120, 0x152EA7 / 0x157EA7), so a ray down to the ground meets
 // it on the building layer too (docs/streamworld-objects-re.md §5.4).
@@ -288,7 +289,7 @@ long StockDestroyed(const Map& map) noexcept {
     }
     return n;
 }
-struct Memory { double ws=0.0,priv=0.0; };
+struct Memory { double ws=0.0,priv=0.0,heap=0.0; };
 Memory MemoryNow() noexcept {
     PROCESS_MEMORY_COUNTERS_EX m{};
     Memory r;
@@ -296,6 +297,9 @@ Memory MemoryNow() noexcept {
         r.ws=static_cast<double>(m.WorkingSetSize)/(1024.0*1024.0);
         r.priv=static_cast<double>(m.PrivateUsage)/(1024.0*1024.0);
     }
+    HEAP_SUMMARY hs{};
+    hs.cb=sizeof hs;
+    if(HeapSummary(GetProcessHeap(),0,&hs))r.heap=static_cast<double>(hs.cbAllocated)/(1024.0*1024.0);   // the game's malloc heap
     return r;
 }
 double UsSince(LARGE_INTEGER from) noexcept {
@@ -371,7 +375,7 @@ SRWLOCK requestLock=SRWLOCK_INIT;
 Request queued;
 std::atomic<bool> pending{false};
 
-enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDone };
+enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDrain,kBaseline };
 struct Run {
     Phase phase=Phase::kIdle;
     Request req;
@@ -394,7 +398,12 @@ struct Run {
     int inSlot=-1;
     ULONGLONG readySince=0;     // the scene ready since (0: not ready this tick)
     Shared held[swobj::kMostNeeds]{};   // the model's resources the preflight loaded, held until its Preloads are built
-    int pack=-1;                // model b's extra pack (mappacks id) while it is held
+    int lease=-1;               // model b's names' lease (mappacks::Ensure) while it is held
+    int packId=-1;              // the pack it holds (mappacks id; the probe expects one, Request::pack)
+    bool chosenOk=false;        // the index chose Request::pack, and only it
+    int drain=-1;               // the pack let go, waited for until map_packs closes it
+    int cycle=0;                // 0: the rounds; k: the k-th open / round / close cycle (Request::cycles)
+    ULONGLONG cyclesT0=0;       // the baseline's start (GetTickCount64): the cycles' t_ms
 };
 Run run;
 
@@ -426,9 +435,15 @@ void Stop(const char* why) noexcept {
     }
     run.worker=nullptr;
     DropHeld();
-    // An extra pack still held stays open (a Preload or object left below may be built from it): logged, never closed.
-    if(run.pack>=0)Log("SWOBJ tag=pack_left model=b name=%s (the run stopped with it held: not closed)",run.req.pack);
-    run.pack=-1;
+    // An extra pack still held is let go: map_packs closes it only once nothing holds its resources (a Preload or object
+    // left below keeps it open).
+    if(run.lease>=0) {
+        Log("SWOBJ tag=pack_left model=b name=%s (the run stopped with it held: let go, closed once nothing holds it)",run.req.pack);
+        mappacks::ReleaseLease(run.lease);
+    }
+    run.lease=-1;
+    run.packId=-1;
+    run.drain=-1;
     // Preloads, objects and fragments still out are left as they are: an object may still read its Preload and its
     // fragment (MapObject +0x190 / +0x1B8..), and the map's teardown may run before anything here could release them.
     run.phase=Phase::kIdle;
@@ -462,7 +477,7 @@ Rays RaysNow(int count,bool onlyNew) noexcept {
 }
 
 // The round's own bodies in the world: over each slot's Preload parts (+0x310, +0x320 of them), each part's havok_Body
-// collision entries (list at +0xA8) whose body handle (Info +0x80) 0x17E720 finds in the world. Game thread, the
+// collision entries (the inline first one, body +0x98, then the list at +0xA8, body Info +0x80) whose body handle 0x17E720 finds in the world. Game thread, the
 // Preloads held (ours until the release). The scene's live-body count is no measure of these: blast debris, ragdolls
 // and the battle move it by tens within a round.
 int OwnBodies() noexcept {
@@ -476,7 +491,8 @@ int OwnBodies() noexcept {
         for(std::uint64_t k=0;k<partCount;++k) {
             const unsigned char* const body=parts+k*kPartStride;
             // The first entry is inline (Info at +0x18, so its body handle at +0x98); the list holds the further ones.
-            const void* const first=At<const void*>(body,kFirstEntryBody);
+            // (the inline Info is filled when its first qword is set, as streamworld.cpp BodiesOf reads it: 0x17D180)
+            const void* const first=At<const void*>(body,kFirstEntry) ? At<const void*>(body,kFirstEntryBody) : nullptr;
             if(first && reinterpret_cast<InWorldFn>(image+kInWorld)(first))++n;
             const auto head=At<const unsigned char*>(body,kBodyEntries);
             if(!head)continue;
@@ -515,12 +531,12 @@ bool Preflight(int m) noexcept {
         LARGE_INTEGER t0;
         QueryPerformanceCounter(&t0);
         mappacks::Ref out{};
-        mappacks::Find(run.map.resource+kResourceCache,&out,name,reinterpret_cast<const wchar_t*>(image+(model ? kModelType : kHktType)),false);
+        const mappacks::Name asked{model ? mappacks::Kind::kModel : mappacks::Kind::kCollision,name};
+        mappacks::Missing(run.map.resource+kResourceCache,run.map.resource,&asked,1,&out);
         Log("SWOBJ tag=lookup model=%s round=%d name=%ls type=%s hit=%d us=%.0f",ModelName(m),run.round,name,model ? "mb" : "hkt",
             out.ptr ? 1 : 0,UsSince(t0));
         if(!model && run.round==0)run.stats[m].lookupHkt=out.ptr!=nullptr;
         if(!out.ptr) {
-            DropStrong(out.ctrl);
             if(!missing)missing=name;
             continue;
         }
@@ -723,66 +739,154 @@ void ProbeSceneStep() noexcept {
     run.phase=Phase::kBegin;
 }
 
-// Model b's extra pack let go (game thread): its rounds are over, their Preloads released (ExpireStep) and the hit's
-// debris long expired, so nothing built from it is referenced any more (map_packs.h Release). The close and its cost
-// logged.
-void ClosePack() noexcept {
-    if(run.pack<0)return;
-    const int id=run.pack;
-    run.pack=-1;
-    Mark("pack_close",1,-1);
-    mappacks::Release(id);
-    const mappacks::Cost c=mappacks::CostOf(id);
-    Line l;
-    l.Add("SWOBJ tag=pack_close model=b name=%s close_us=%.0f ws_before=%.1f ws_after=%.1f priv_before=%.1f priv_after=%.1f",run.req.pack,
-          c.closeUs,c.wsBefore,c.wsAfter,c.privBefore,c.privAfter);
-    AddState(l);
-    Log("%s",l.text);
+void Verdict() noexcept;
+void StartCycle() noexcept;
+Memory LogMemory(Line& l) noexcept {
+    const Memory m=MemoryNow();
+    l.Add(" ws=%.1f priv=%.1f heap=%.1f",m.ws,m.priv,m.heap);
+    return m;
 }
 
-void Verdict() noexcept;
-// The round over the model done: the next model's first round, or the verdict and the end.
-void NextModel() noexcept {
-    run.round=0;
-    if(run.m==1)ClosePack();
-    if(run.m==0 && run.req.modelB){run.m=1;run.phase=Phase::kBegin;return;}
-    Verdict();
+// The lease's pack let go (game thread) after model b's rounds (or a cycle's one): map_packs closes it once nothing holds
+// its resources any more (their Preloads released in ExpireStep, the hit's debris gone), Phase::kDrain waits for that.
+// False when there is none to wait for.
+bool ReleasePack() noexcept {
+    if(run.lease<0)return false;
+    Mark("pack_release",1,-1);
+    mappacks::ReleaseLease(run.lease);
+    run.lease=-1;
+    run.drain=run.packId;
+    run.packId=-1;
+    if(run.drain<0)return false;
+    run.phase=Phase::kDrain;
+    run.since=GameMs();
+    return true;
+}
+
+// The pack closed or none: the baseline, the next cycle, or the end.
+void AfterClose() noexcept {
+    if(run.cycle<run.req.cycles && run.stats[1].packOpen) {
+        if(run.cycle==0) {
+            run.cyclesT0=GetTickCount64();
+            Line l;
+            l.Add("SWOBJ tag=baseline_start t_ms=0");
+            LogMemory(l);
+            Log("%s",l.text);
+            run.phase=Phase::kBaseline;
+            run.since=GameMs();
+            return;
+        }
+        StartCycle();
+        return;
+    }
     Log("SWOBJ done");
     run.phase=Phase::kIdle;
 }
 
-// Model b's extra pack asked for before its first lookups (Request::pack): Mods/MAP/<pack>.MAC / .RAB / .MAD opened on
-// map_packs' worker (0x190770 into a MapResource of its own), the lookups then find what the open map's pack has not.
-// True when the probe waits for it (Phase::kPack); false (logged) when there is none to wait for.
+// Waiting for map_packs to close the pack (its Tick counts what still holds its resources).
+void DrainStep() noexcept {
+    const mappacks::State state=mappacks::Poll(run.drain);
+    if(state==mappacks::State::kClosing) {
+        if(GameMs()-run.since>kDrainMs)Stop("the extra pack is still held 120 s after its lease was let go (map_packs keeps it open)");
+        return;
+    }
+    const mappacks::Cost c=mappacks::CostOf(run.drain);
+    Line l;
+    if(run.cycle==0)l.Add("SWOBJ tag=pack_close model=b name=%s",run.req.pack);
+    else l.Add("SWOBJ tag=cycle i=%d t_ms=%llu built=%d placed=%d expired=%d",run.cycle,static_cast<unsigned long long>(GetTickCount64()-run.cyclesT0),
+               run.stats[1].round[0].built,run.stats[1].round[0].placed,run.stats[1].round[0].expired);
+    l.Add(" closed=%d dtor=%d close_us=%.0f drain_ms=%.0f referencers=%d base=%d archive_refs=%d ws_before=%.1f ws_after=%.1f priv_before=%.1f priv_after=%.1f heap_before=%.1f heap_after=%.1f",
+          state==mappacks::State::kNone ? 1 : 0,c.dtor ? 1 : 0,c.closeUs,c.drainMs,c.refsAtClose,c.baseRefs,c.archiveRefs,c.wsBefore,c.wsAfter,c.privBefore,c.privAfter,
+          c.heapBefore,c.heapAfter);
+    AddState(l);
+    Log("%s",l.text);
+    run.drain=-1;
+    if(state!=mappacks::State::kNone){Stop("the extra pack was taken back by another user instead of closing");return;}
+    AfterClose();
+}
+
+void BaselineStep() noexcept {
+    if(GameMs()-run.since<kBaselineMs)return;
+    Line l;
+    l.Add("SWOBJ tag=baseline_end t_ms=%llu",static_cast<unsigned long long>(GetTickCount64()-run.cyclesT0));
+    LogMemory(l);
+    Log("%s",l.text);
+    StartCycle();
+}
+
+// One more cycle: model b's names asked for again (the pack opened anew), one round, the pack let go.
+void StartCycle() noexcept {
+    ++run.cycle;
+    run.m=1;
+    run.round=0;
+    run.stats[1].packAsked=false;
+    run.phase=Phase::kBegin;
+}
+
+// The round over the model done: the next model's first round, or the verdict, the pack let go and closed, the cycles.
+void NextModel() noexcept {
+    run.round=0;
+    if(run.cycle==0) {
+        if(run.m==0 && run.req.modelB){run.m=1;run.phase=Phase::kBegin;return;}
+        Verdict();
+    }
+    if(ReleasePack())return;
+    AfterClose();
+}
+
+// Model b's names asked of the packs' indexes before its first lookups (Request::pack: the pack expected to answer):
+// mappacks::Ensure opens every pack whose index has one of them (0x190770 into a MapResource of its own, on map_packs'
+// worker), the lookups then find what the open map's pack has not. The names are the Preload ctor's (PreloadNeeds) and
+// the _hk pieces the destruction asks for. True when the probe waits for it (Phase::kPack); false (logged) when there is
+// none to wait for.
 bool AskPack() noexcept {
     ModelStats& ms=run.stats[1];
     if(run.m!=1 || run.round!=0 || !run.req.pack[0] || ms.packAsked)return false;
     ms.packAsked=true;
-    run.pack=mappacks::Request(run.req.pack);
-    Log("SWOBJ tag=pack model=b name=%s state=%s",run.req.pack,run.pack>=0 ? "opening" : "refused");
-    if(run.pack<0)return false;
+    swobj::Need need[swobj::kMostNeeds];
+    const swobj::Part& part=run.model[1].in.part;
+    const int count=swobj::PreloadNeeds(part,need);
+    mappacks::Name names[swobj::kMostNeeds+2];
+    int n=0;
+    for(int k=0;k<count;++k)
+        names[n++]={need[k].type==swobj::Res::kModel ? mappacks::Kind::kModel : mappacks::Kind::kCollision,part.names[need[k].name]};
+    if(part.names[1][0])names[n++]={mappacks::Kind::kModel,part.names[1]};
+    if(part.names[2][0])names[n++]={mappacks::Kind::kCollision,part.names[2]};
+    const char* const chosen=n ? mappacks::PackOf(names[0].kind,names[0].name) : nullptr;
+    run.lease=mappacks::Ensure(names,n);
+    int ids[8];
+    const int packs=run.lease>=0 ? mappacks::LeasePacks(run.lease,ids,8) : 0;
+    run.packId=packs>0 ? ids[0] : -1;
+    run.chosenOk=chosen && _stricmp(chosen,run.req.pack)==0 && packs==1;
+    Log("SWOBJ tag=pack model=b name=%s chosen=%s packs=%d state=%s cycle=%d",run.req.pack,chosen ? chosen : "-",packs,
+        run.lease>=0 ? "opening" : "refused",run.cycle);
+    if(run.lease<0)return false;
     run.phase=Phase::kPack;
     run.since=GameMs();
     return true;
 }
 
-// Waiting for the pack's worker (the game thread goes on: map_packs' Poll only looks at its done flag).
+// Waiting for the lease's packs (the game thread goes on: map_packs' Poll only looks at its worker's done flag).
 void PackStep() noexcept {
-    const mappacks::State state=mappacks::Poll(run.pack);
-    if(state==mappacks::State::kOpening) {
+    const mappacks::LeaseState state=mappacks::PollLease(run.lease);
+    if(state==mappacks::LeaseState::kWaiting) {
         if(GameMs()-run.since>kWorkerMs){Stop("the extra pack has not opened within 60 s (its worker still waited for, the pack left)");}
         return;
     }
-    const mappacks::Cost c=mappacks::CostOf(run.pack);
-    const bool open=state==mappacks::State::kOpen;
-    run.stats[1].packOpen=open;
+    const mappacks::Cost c=mappacks::CostOf(run.packId);
+    const bool open=state==mappacks::LeaseState::kReady && run.chosenOk;
+    if(run.cycle==0)run.stats[1].packOpen=open;
     Line l;
-    l.Add("SWOBJ tag=pack model=b name=%s state=%s open_us=%.0f warm_us=%.0f wait_ms=%llu ws_before=%.1f ws_after=%.1f priv_before=%.1f priv_after=%.1f",
-          run.req.pack,open ? "open" : "failed",c.openUs,c.warmUs,static_cast<unsigned long long>(GameMs()-run.since),c.wsBefore,c.wsAfter,
-          c.privBefore,c.privAfter);
+    l.Add("SWOBJ tag=pack model=b name=%s state=%s cycle=%d open_us=%.0f warm_us=%.0f wait_ms=%llu base=%d ws_before=%.1f ws_after=%.1f priv_before=%.1f priv_after=%.1f heap_before=%.1f heap_after=%.1f",
+          run.req.pack,open ? "open" : (state==mappacks::LeaseState::kReady ? "not_chosen" : "failed"),run.cycle,c.openUs,c.warmUs,
+          static_cast<unsigned long long>(GameMs()-run.since),c.baseRefs,c.wsBefore,c.wsAfter,c.privBefore,c.privAfter,c.heapBefore,c.heapAfter);
     AddState(l);
     Log("%s",l.text);
-    if(!open){mappacks::Release(run.pack);run.pack=-1;}
+    if(!open) {
+        mappacks::ReleaseLease(run.lease);
+        run.lease=-1;
+        run.packId=-1;
+    }
     run.phase=Phase::kBegin;
 }
 
@@ -1017,7 +1121,7 @@ void ExpireStep() noexcept {
     Log("SWOBJ tag=release model=%s round=%d released=%d kept=%d bodies_freed=%ld",ModelName(run.m),run.round,released,kept,st.releaseRemoved);
     if(kept) {
         // An object still alive reads its Preload and its fragment: both stay, and no further round may reuse the block.
-        Verdict();
+        if(run.cycle==0)Verdict();
         Stop("objects still alive 15 s after Delete (their Preloads and fragments left)");
         return;
     }
@@ -1039,7 +1143,7 @@ void ReleaseStep() noexcept {
           run.round,r.down,st.ownAttached,st.ownLeft,st.releaseRemoved,st.bodiesReleased-st.bodies0);
     AddState(l);
     Log("%s",l.text);
-    if(++run.round<swobj::kRounds){run.phase=Phase::kBegin;return;}
+    if(run.cycle==0 && ++run.round<swobj::kRounds){run.phase=Phase::kBegin;return;}
     NextModel();
 }
 
@@ -1055,8 +1159,8 @@ void Begin() noexcept {
     run.phase=Phase::kScene;
     run.since=GameMs();
     QueryPerformanceCounter(&run.lastTick);
-    Log("SWOBJ start: n=%d d=%.0f spacing=%.0f models=%s%s thread=%s dur=%.0f dmg=%.0f r=%.1f b=%s pack=%s",r.n,r.d,r.spacing,r.modelA ? "a" : "",r.modelB ? "b" : "",
-        swobj::ThreadName(r.thread),r.durability,r.damage,r.radius,r.stemB,r.pack[0] ? r.pack : "-");
+    Log("SWOBJ start: n=%d d=%.0f spacing=%.0f models=%s%s thread=%s dur=%.0f dmg=%.0f r=%.1f b=%s pack=%s cycles=%d",r.n,r.d,r.spacing,r.modelA ? "a" : "",
+        r.modelB ? "b" : "",swobj::ThreadName(r.thread),r.durability,r.damage,r.radius,r.stemB,r.pack[0] ? r.pack : "-",r.cycles);
 }
 }  // namespace
 
@@ -1096,6 +1200,8 @@ void StreamWorldObjectsTick() noexcept {
     case Phase::kDelete: DeleteStep();break;
     case Phase::kExpire: ExpireStep();break;
     case Phase::kRelease: ReleaseStep();break;
+    case Phase::kDrain: DrainStep();break;
+    case Phase::kBaseline: BaselineStep();break;
     default: break;
     }
     run.inCall=nullptr;
@@ -1112,8 +1218,13 @@ void ResetStreamWorldObjects() noexcept {
     // What is still out belongs to the ended map's scene now (Stop's note); a new run starts clean. The preflight's held
     // resources too: their cache may be gone with the map, so they are not let go into it.
     for(Shared& h:run.held)h=Shared{};
-    if(run.pack>=0)Log("SWOBJ tag=pack_left model=b name=%s (reset with it held: not closed)",run.req.pack);
-    run.pack=-1;
+    if(run.lease>=0) {
+        Log("SWOBJ tag=pack_left model=b name=%s (reset with it held: let go, closed once nothing holds it)",run.req.pack);
+        mappacks::ReleaseLease(run.lease);
+    }
+    run.lease=-1;
+    run.packId=-1;
+    run.drain=-1;
     run.block=nullptr;
     run.phase=Phase::kIdle;
 }

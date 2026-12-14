@@ -28,9 +28,14 @@ struct Request {
     float durability=50.0f;       // def +0x18 of the spawned buildings
     float damage=100000.0f,radius=8.0f;   // the area hit on building 0 of each model's first round
     char stemB[kStemMax]="ksm_ym_parkbridge01";
-    // An extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD) mounted for model b before its
-    // resources are asked for, closed after its rounds: empty for none (b then finds only the open map's own pack).
+    // The extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD / .IDX) model b's names are expected
+    // to be found in: the probe does not name it to map_packs, it asks for the names (mappacks::Ensure, the packs'
+    // indexes choose) and checks this is the pack chosen. Empty for none (b then finds only the open map's own pack).
     char pack[kStemMax]="";
+    // After the rounds: the pack's lease let go and the pack closed (once nothing holds its resources), an idle baseline,
+    // then this many cycles of the same pack asked for / model b's round built, hit, deleted, released / the pack let go
+    // and closed, the memory logged after each close (0: none).
+    int cycles=0;
 };
 
 namespace detail {
@@ -115,6 +120,9 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
             }
             std::memcpy(r.pack,v,vlen);
             r.pack[vlen]=0;
+        } else if(detail::Key(tok,klen,"cycles")) {
+            if(!detail::Number(v,vlen,x) || x<0.0 || x>50.0 || x!=static_cast<double>(static_cast<int>(x))){*why="cycles is a whole 0..50";return false;}
+            r.cycles=static_cast<int>(x);
         } else {*why="an unknown key";return false;}
     }
     out=r;
@@ -328,7 +336,9 @@ struct ModelStats {
     // A name of the model's part (.mdb as "mb", .hkt as "hkt") the open map's resource cache does not have: nothing built
     // (the Preload would take its null model, docs/streamworld-objects-re.md §5.3), the model's rounds not run.
     bool notInPack=false;
-    bool packAsked=false,packOpen=false;   // an extra pack asked for (Request::pack) / opened before the model's lookups
+    // the model's names asked of the packs' indexes (Request::pack set) / the pack expected chosen and opened before the
+    // model's lookups
+    bool packAsked=false,packOpen=false;
     RoundStats round[kRounds];
     bool damaged=false,destroyed=false;   // building 0 took the area hit / its destroyed flag set
     float hpBefore=NAN,hpAfter=NAN;
@@ -379,6 +389,10 @@ inline const char* VerdictU3(const ModelStats* models,int count) noexcept {
             if(r[k].expired<r[k].placed)return "not_expired";
             // Its own bodies only (the scene's count moves with debris and the battle): none in the world past expiry.
             if(r[k].ownAttached<0 || r[k].ownLeft<0)return "no_run";
+            // The count must see the bodies it later finds gone: at least one a placed building at verify, else a
+            // later 0 says nothing (the first collision entry is inline in havok_Body +0x18, missed when only the
+            // +0xA8 list was read).
+            if(r[k].ownAttached<r[k].placed)return "own_uncounted";
             if(r[k].ownLeft>0)return "bodies_left";
             if(r[k].raysAfterRelease!=0)return "ray_left";
             any=true;
