@@ -939,7 +939,13 @@ constexpr unsigned kUsedPick=1u,kUsedHold=2u,kUsedClose=kUsedHold<<kHolds,kUsedR
 struct Guess {
     ObjRef ref;                 // the soldier it is of (its slot may go to another)
     bool set,pick;              // pick: Drive picked (some weapon has an engage range)
-    const float* anchor;        // where Drive read its anchor (a position an object, a squad, the world or the soldier holds)
+    // Drive's anchor, kept by its owner, never as the raw pointer (read a frame later it may be a freed squad's, a
+    // dead stack frame's or a reused object's): an object's position (anchorOf: the object and the control block the
+    // System held it by, re-read at the fork while the System still holds it by that block, stepobj) or, anything
+    // else (a squad's point, the world's, a local), its value as Drive read it (anchorAt). A guess only: the pick it
+    // makes is used when Drive asks again from within mt::kNear of it (PickTarget), else asked anew.
+    ObjRef anchorOf;
+    float anchorAt[3];
     float scope,reach;
     Arms arms;
     unsigned char hands;        // the hands Veto found pulled last time (bit k)
@@ -2647,14 +2653,22 @@ void Remember(const Soldier& s,const unsigned char* h,const float* anchor,float 
     if(guesses.size()<soldiers.size())guesses.resize(soldiers.size());
     Guess& g=guesses[static_cast<std::size_t>(i)];
     if(g.ref.obj!=s.ref.obj || g.ref.ctrl!=s.ref.ctrl){g=Guess{};g.intentFrame=~0ull;g.intentAt=-1;}
-    g.ref=s.ref;g.set=true;g.pick=pick && anchor;g.anchor=anchor;g.scope=scope;g.reach=reach;g.arms=a;
+    g.ref=s.ref;g.set=true;g.pick=pick && anchor;g.scope=scope;g.reach=reach;g.arms=a;
+    g.anchorOf=ObjRef{};
+    if(!g.pick)return;
+    // Drive's pick just read `anchor` (PickTarget): readable now. An object's position when the address less kPosition
+    // is an object the System holds this period (an address compared, nothing read).
+    const auto* owner=reinterpret_cast<const unsigned char*>(anchor)-kPosition;
+    if(const void* ctrl=stepobj::ControlOf(owner))g.anchorOf=ObjRef{owner,ctrl};
+    else std::memcpy(g.anchorAt,anchor,12);
 }
-bool CopyAnchor(const float* from,float* to) noexcept {
-    __try {
-        if(!edf::Readable(from,12))return false;
-        std::memcpy(to,from,12);
-        return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+// The guess's anchor now (fork, game thread): the object's position while the System holds it by the same block, the
+// value kept otherwise; false: the object is gone (or no period to know it by), the pick made at its Think.
+bool AnchorNow(const Guess& g,float* to) noexcept {
+    if(!g.anchorOf.obj){std::memcpy(to,g.anchorAt,12);return true;}
+    if(stepobj::ControlOf(g.anchorOf.obj)!=g.anchorOf.ctrl)return false;
+    std::memcpy(to,Pos(static_cast<const unsigned char*>(g.anchorOf.obj)),12);
+    return true;
 }
 void AddClear(Intent& in,const void* target,const float* from,const float* to,float blast) noexcept {
     for(int k=0;k<in.clears;++k)
@@ -2780,7 +2794,7 @@ void Fork(ULONGLONG frame,ULONGLONG ms) noexcept {
         const auto h=static_cast<const unsigned char*>(s.ref.obj);
         if(!stepobj::Reads(h,kPosition+12) || !s.ref.Is(h))continue;
         float anchor[3]{};
-        const bool pick=g.pick && CopyAnchor(g.anchor,anchor);
+        const bool pick=g.pick && AnchorNow(g,anchor);
         g.intentFrame=frame;g.intentAt=static_cast<int>(forkSlots.size());
         forkSlots.push_back(static_cast<int>(i));
         intents.emplace_back();

@@ -597,4 +597,4 @@ PerfProbe=1 且 Debug=1 时，每个 PerfTick 周期打一行 `PERF NPCMT on|off
 **剩余风险**：
 
 - **MapRay 在池线程上调用 Havok**：调用链是 0x11A7EE0 → hknpWorld vtable slot 54 → 0xE4D160，读 TLS `gs:[0x58]`，由 0x97E1D0 按线程懒建上下文（docs/havok-mt-re.md §7.3、§8）。Havok 堆在这些线程上是否线程安全，目前只是推断，没有实证。实机要看的是 `NPCMT fault` 和崩溃。
-- **fork 的额外开销**：每个候选的锚点复制要多问一次 Readable；Prime 要把本帧所有敌人过一遍。
+- **fork 的额外开销**：Prime 要把本帧所有敌人过一遍。锚点不再按指针保存、fork 时也不再问 Readable（2026-12-15，base-1214 stress:100 这一处 QueryPages 约 3.4 ms/帧）：Remember 时锚点若是某个 System 持有对象的位置（地址减 kPosition 在 stepobj 表里），存 {对象, 控制块}，fork 时 System 仍按同一控制块持有它才读位置（本周期保活，不问页），否则不猜；其余锚点（小队点、世界点、局部变量）在 Remember 时按值复制。猜错只影响命中率（PickTarget 按 kNear 认答案，不符就当场问），不影响行为。
