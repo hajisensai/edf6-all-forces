@@ -2065,7 +2065,7 @@ bool RoomRefuses() noexcept {
 
 bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
     if(RoomRefuses())return true;
-    if(StreamWorldNetReceive(peer,bytes,size))return true;   // the streamed ground's edit table (kinds 6..11)
+    if(StreamWorldNetReceive(peer,bytes,size))return true;   // the streamed ground's edit table (kinds 6..13)
     const terraindig::net::Stats before=node.Counts();
     node.Receive(peer,bytes,size);
     const terraindig::net::Stats& after=node.Counts();
@@ -2634,6 +2634,7 @@ void TerrainDestructTick() noexcept {
             for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
             for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth);
         }
+        StreamWorldFarShells(!refused);   // the shells taken over past the window: their craters, when they would have landed
         blasts.clear();melted.clear();
     }
     const auto buildingRun=node.Book().Of();
