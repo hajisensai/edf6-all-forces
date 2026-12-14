@@ -11,7 +11,7 @@ cd sim
 cargo run --release -- compare examples\lane_houses.json --runs 1000
 ```
 
-输出基准与变体 `two_houses`（防线前加两栋房子）的对比：每组 1000 局、同一批种子，标出显著变化。本机实测（16 逻辑核、默认 8 线程）：该场景 1000 局约 1.7 s（单线程约 10 ms/局，约 90 个单位、2 分钟对局）；Steel Tide 导出场景（约 1000 个单位、15 分钟上限）单线程约 0.26 s/局。
+输出基准与变体 `two_houses`（防线前加两栋房子）的对比：每组 1000 局、同一批种子，标出显著变化。本机实测（16 逻辑核、默认 8 线程）：该场景 1000 局约 1.7 s（单线程约 10 ms/局，约 90 个单位、2 分钟对局）；Steel Tide 导出场景（累计约 1100 个单位、同时存活约 350→100、15 分钟上限）单线程约 0.1 s/局（提速前 0.22 s，见「性能」）。
 
 子命令：
 
@@ -98,13 +98,19 @@ JSON，未知字段直接报错（报出字段路径）。完整例子见 `sim/e
 公式来自本仓库的逆向笔记（[feature-npc-weapon-tier.md](feature-npc-weapon-tier.md)、[feedback-2026-10-17-eartheater.md](feedback-2026-10-17-eartheater.md) §3、`tools/call_weapons.py`），**没有在实机上逐项验证**。
 
 - 任务等级 `lv = lerp(lvMin, lvMax, progress)`，`progress = 关卡序号 / (关卡数 − 1)`；也可直接写 `level.mission_level`。默认区间：easy [5,15]、normal [10,24]、hard [20,60]、hardest [70,150]、inferno [160,280]（`level.level_range` 可改）。
-- 单位有效等级系数 `s = placement.level × lv / 10`（SetLevel 0x54E740，+0x49C）。
+- 单位有效等级系数 `s = placement.level × level_adjust × lv / 10`（SetLevel 0x54E740，+0x49C）；`level_adjust` 是类型的 SGO `game_object_level_adjust`（原始等级 × 它，0x54E79C；金蚁 5、银蛛 1.5、精英 5），默认 1。
 - 按 `scaling`：
-  - `enemy`：血量 × s × `enemy_durability_factor`（难度耐久系数，默认 1）× `online_factor`（联机人数系数，默认 1）。攻击默认**不**随等级（`enemy_damage_scales_with_level` 打开后 × s；这一项没核实）。
+  - `enemy`：血量 × s × `enemy_durability_factor`（难度耐久系数，默认 1）× `online_factor`（联机人数系数，默认 1）。攻击默认**随等级**（`enemy_damage_scales_with_level`，默认 true）：敌人武器的伤害 / 发数 / 间隔是 s 的曲线（类型里的 `by_level`，见下），没有曲线的按 × s。难度本身不乘敌人伤害（0xD7700 是恒等映射），难度只通过任务等级区间进 s。
   - `mission_ally`（原版脚本里的友军及其载具）：血量 × s × `ally_durability_factor`；攻击 × `ally_attack_factor`（难度行系数，默认 1）× s。
   - `support_infantry`（插件呼叫的步兵，武器 = 玩家同系列前一型号）：血量 × s；攻击系数固定 1。
   - `support_vehicle`（插件呼叫的载具 / 飞机）：血量 × s；伤害按「界面等级」查 `level.support_damage_curve`（[界面等级, 伤害倍率] 折线，用 `tools/sim_export.py types` 从游戏导出）。界面等级按 0xE2710 的算法：CONFIG.SGO 的区间（easy/normal [0.1,1.1]、hard [0.2,2.1]、hardest [1.4,3.1]、inferno [2.4,3.2]）× 25 取整，首关→末关 easy/normal 2→27、hard 5→52、hardest 35→77、inferno 60→99。
   - `player` / `fixed`：不缩放（玩家替身的数值自己写成「比 NPC 高一档」）。
+
+### 随等级的武器曲线（`by_level`）
+
+武器可写 `by_level: {damage, pellets, interval, reload}`、近战可写 `{damage, interval}`，每项是 `{k: [k0,k1,k2,k3], min, max}`，值 = k0 + k1·s + k2·s² + k3/s，再夹到 [min, max]。`tools/sim_export.py` 按 `tools/sim_enemy_attacks.py` 从游戏数据解出（蚂蚁酸液、蜘蛛丝、蜂针、人形武器 SGO 的 `curve(s) = min((s−1)a+1, b)` 等），只对敌人生效。
+
+类型字段：`placeholder: true`（攻击没从游戏解出、是占位值），`passive: true`（不攻击：蛋、巢、运兵船、医疗直升机等），`level_adjust`。`run` 打印「占位单位占比」，超过 20% 打警告；`suite` 总表有「占位%」列（> 20% 带 `!`）。
 
 ## 旋钮（`knobs`，都乘在等级结果上）
 
@@ -169,16 +175,16 @@ python tools\sim_export.py missions --scenarios --difficulty hard
 ```
 
 - `types`：从 Root.cpk 的对象 SGO 读耐久、士兵武器（`soldier_load_weapon`）、载具武器（`mission_setup` / `vehicle_setup`），武器 SGO 读 `AmmoDamage`、`AmmoCount`、`FireInterval`、`ReloadTime`、`AmmoSpeed × AmmoAlive`（射程）、`AmmoExplosion`、`FireCount`；顺带导出援军伤害曲线。
-- `steel-tide`：编译 `tools/steel_tide.py` 的脚本（平地），按 `Run()` 时间轴还原每条 CreateFriend / CreateEnemy / CreateEnemyGroup / CreateFriendSquad、`Survivors(组) < N` 补员、`SetAiRoute` / `Advance` 改派、`SetEnemyGenerator`。插件自带模型（`edf6vc_*`）和移植模型（EDF4.1 / 5）不在 Root.cpk，跳过并列在报告里。
+- `steel-tide`：编译 `tools/steel_tide.py` 的脚本（平地），按 `Run()` 时间轴还原每条 CreateFriend / CreateEnemy / CreateEnemyGroup / CreateFriendSquad、`Survivors(组) < N` 补员、`SetAiRoute` / `Advance` 改派、`SetEnemyGenerator`。插件自带模型和移植模型不在 Root.cpk，按安装器的生成方式在内存里取：EDF4.1 移植取仓库 `edf41port/objects/OBJECT/*.SGO`；战机取 `pylib/vcobjects.py` 的 `JETS`（耐久、挂载）和 `jet_guns`（机炮 / 导弹 / 炸弹武器 SGO）；直升机沿用 `tools/make_jets.py` `HELIS` 对应的原版；医疗直升机当靶子（回血不模拟）；陆上战舰按 `pylib/land_battleship.py` 船体耐久 6500、主炮按原版 V_403TANK_CANNON02、VLS 按 SALVO 近似。4.1 怪物（四足 / 迪罗伊 / 机器人 / 赫克托）的攻击还是占位。
 - `plan`：测试场配置（`testrange/gen.py` 的 Plan）：小队、带驾驶员的友军载具、地面波次（`max_alive` → `group_below`）、开局敌人。用来和实机同配置对照校准。
 - `missions`：读 MISSIONLIST 的 147 关 EDF6 原版 AC 脚本，统计每关友军 / 敌军的类型、数量、脚本等级倍率；`--scenarios` 再为每关写一个骨架场景（友军全在南点、敌军全在北点、全部 t=0），可以直接 `suite build\sim\missions\scenarios` 出总表。
 
 每次导出旁边有 `*.report.json`，列出每个类型的估计字段。**估计的部分**：
 
-- 敌人的攻击（蚂蚁酸液、青蛙枪、UFO 光束都在各类自己的字段里，还没解）：一律是占位值，必须手填或实机校准。
+- 敌人的攻击：`tools/sim_enemy_attacks.py` 按类解（蚂蚁 / 蜘蛛 / 蜂 / 狂战士 / 贝 / 乌贼 / 青蛙等人形 / 火星人 / UFO / 小龙等），每个字段在报告里标来源（RVA / SGO 字段）和置信度 H / M / L。伤害解出但部分时序是估的记为 estimated（不算占位）；解不出的（团子、帝王 UFO、女王、大型狂战士、怪兽等）保留占位值并标 `placeholder`。147 关的占位单位占比：中位 1%、平均 7.5%，18 关超过 20%。
 - 移动速度：只有虫类有 `insectbase_MoveSpeed`（换算系数未核）；其余按兵种默认值。
 - `FireAccuracy` 当弧度近似散布角；耐久是数组时取第 1 个；飞行单位按类名猜。
-- 原版脚本里的数量是**静态出现次数**：循环、条件分支、生成器（按 1 波计）都没展开；固定角色（大佐、军曹小队等，SGO 写死在引擎里）只按名字记、不出现在骨架场景里。
+- 原版脚本里的数量是**静态出现次数**：循环、条件分支、生成器（按 1 波计）都没展开。固定角色（大佐、军曹小队、教授、伍长等）按公共头 `MISSION/ASCOMMON.H` 的函数体展开成真实 SGO（如 CreateSergentSquad → `AiArmySoldier_S_AF_Leader` + 三个 `S_Follower`），多模型组 `"a.sgo;b.sgo;c.sgo"` 轮流分配数量；它们原版都开了自动复活（`SetAutoResurrection(true)`），模拟器没模拟。脚本自己定义的 Create* 函数按每次调用代入参数展开；参数里的算术和 int 强转会算，运行时倍率（`count_adjust` 等）按 1。
 
 ## 简化和哪些结论不能信
 
@@ -191,6 +197,10 @@ python tools\sim_export.py missions --scenarios --difficulty hard
 - 敌人攻击力和大多数速度是占位 / 估计值（导出的场景）：绝对胜率不可信，变体之间的**相对**变化更可信。
 
 可信的用法：同一场景不同变体的相对比较（加障碍、改数量、改等级、改旋钮），找「哪一档明显偏离意图」，找阵亡热点。
+
+## 性能
+
+`sim.rs` 的逐帧循环只走未阵亡单位（`live`）；空间哈希按阵营分开、按行存（每行按 x 排序，查询用二分）；小队汇总并进建哈希的同一遍；倒地救援只在小队有倒地成员时扫；无障碍地图的视线 / 通行直接成立；友军压力表（`GOAL_FRIENDS`）和 C++ `GoalFriends`（src/npcai.cpp）一样每 500 ms 重做、最多 64 队。除压力表的重做周期外，以上改动和提速前逐局结果完全一致（导出 JSON 逐字段比对）。Steel Tide 单线程 0.22 s/局 → 约 0.1 s/局；剩下的大头是建哈希（约 30%）、单位移动（约 17%）和索敌（约 11%）。
 
 ## 和实机校准
 
