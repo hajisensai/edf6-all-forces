@@ -183,6 +183,26 @@ DWORD WINAPI PadSource(DWORD user,void* state){return FakeXInputGetState(user,st
 struct PluginInput { const wchar_t* module; const char* setter; const char* setterV2; bool handed,patched; };
 PluginInput pluginInputs[]={{L"EDF6VehicleCrew.dll","EDF6VehicleCrew_SetInputSourceV1","EDF6VehicleCrew_SetInputSourceV2",false,false},
                             {L"EDF6AutoTurret.dll","EDF6AutoTurret_SetInputSourceV1",nullptr,false,false}};
+// "probe swshift <args>" (docs/streamworld-re.md §9.1): handed to EDF6VehicleCrew's EDF6VehicleCrew_StreamWorldShiftV1,
+// which queues it for its own game-thread tick. The command file may be read before that plugin is loaded: the arguments
+// wait here and Loop hands them over once its export is there (Loop's thread only).
+using StreamWorldShiftFn=bool(__cdecl*)(const char*);
+char swshiftArgs[160]{};
+bool swshiftWaiting=false,swshiftNoExportLogged=false;
+void StreamWorldShiftForward() noexcept {
+    if(!swshiftWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto shift=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldShiftV1"));
+    if(!shift) {
+        if(!swshiftNoExportLogged)Log("PROBE swshift: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldShiftV1 (an older build)");
+        swshiftNoExportLogged=true;
+        swshiftWaiting=false;
+        return;
+    }
+    Log("PROBE swshift handed over accepted=%d (%s)",shift(swshiftArgs) ? 1 : 0,swshiftArgs);
+    swshiftWaiting=false;
+}
 ULONGLONG slotCheckAt=0;
 void PluginInputTick() noexcept {
     const ULONGLONG now=GetTickCount64();
@@ -1112,6 +1132,14 @@ void RunCommand(const char* text) noexcept {
             Log("PROBE physics installed=%d ticks=%u",autopilot::InstallPhysicsProbe(image,&Log,logPath,ticks),
                 ticks ? ticks : 6000u);
         }
+        else if(named && !std::strcmp(what,"swshift")) {   // "probe swshift mode=ABC d=2000 n=6 [wait=10]"
+            const char* args=std::strstr(text,"swshift")+7;
+            while(*args==' ')++args;
+            strncpy_s(swshiftArgs,args,_TRUNCATE);
+            swshiftWaiting=true;
+            Log("PROBE swshift queued for EDF6VehicleCrew (%s)",swshiftArgs);
+            StreamWorldShiftForward();
+        }
         else if(named && !std::strcmp(what,"heap")) {   // "probe heap [N]": counting from the Nth cycle left (default 2)
             int from=2;
             sscanf_s(text,"%*s %*s %d",&from);
@@ -1194,6 +1222,7 @@ DWORD WINAPI Loop(void*) {
         PollCommand();
         if(!padIn)InstallPad();
         PluginInputTick();
+        StreamWorldShiftForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();

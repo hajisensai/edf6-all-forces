@@ -9665,6 +9665,19 @@
     "tests/test_streamworld.py"
    ]
   },
+  "streamworld_shift_analyze": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "streamworld_shift_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "strike_path": {
    "labels": [
     "plugin-core",

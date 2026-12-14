@@ -1,0 +1,544 @@
+// The origin shift probe (docs/streamworld-re.md §3.1, §9.1 step 0; streamworld_shift.h). Asked for by the autopilot
+// alone (EDF6VehicleCrew_StreamWorldShiftV1): nothing of it runs otherwise but one atomic load a frame.
+//
+// shiftWorld (H, docs/streamworld-re.md §3.1): the write interface (holder +0x18, vtable 0x18BC740) slot 76 = 0xDAF740
+// (this, const hkVector4* offset; the offset read with MOVAPS: 16-byte aligned). It records command 0x380200 when a
+// recorder is set (+0x868), then 0xE84BD0(holder, offset): offset.w zeroed, slot 15 (0xDA72A0) flushes the pending adds,
+// ShiftWorldTask (0xE83B40) run at once (0xE84620: motions, bodies' positions and float AABBs), the broadphase's
+// vfunc +0x20 (0x16075A0, a float add over the tree), then the finalize 0xE84210: the bounds +0x4F0 / +0x500 moved
+// (0xE84529..41), the space splitter (+0x4D0, 0x18C19B0) slot 2 0xE7C620, 0xE4C7C0(+0x4B8), the shifted signal +0x738.
+// The holders: world 0 = *(g+0x68), world 1 = *(g+0x188), g = *(EDF+0x20B2958). Called here at TP::kAfterHudPublish:
+// the game thread, after both steps of the frame's System::update (0x1199359, 0x1199479), where terrain_destruct.cpp
+// writes Havok too; FlushObjectUpdates first (the bone -> proxy writes the workers queued).
+//
+// The game side moved with it (§3.2): every GameObject on System's update list (+0x448, count +0x458) its position
+// +0x90 (the matrix's last row; children are not on the list and follow their parent), the four cameras' eye +0x250
+// and, for a CharacterGhostCamera (vtable 0x1768C10), its eased eye / look +0x630 / +0x640, the move area's box
+// (0x5AA5C0 with the centre moved). Not moved, each logged once a run as `SWSHIFT skip`: the mission point, the map
+// pieces' render chunks and umbra boxes, bullets in flight, sounds playing, particles / fog, the navmesh (§3.2: their
+// fields unconfirmed or not movable; none of them is in the pass criteria).
+#include "streamworld_shift.h"
+#include "streamworld_shift_logic.h"
+#include "debug_spawn.h"
+#include "debug_spawn_api.h"
+#include "edf_layout.h"
+#include "heli.h"
+#include "memory.h"
+#include "netprobe.h"
+#include "object_update_mt.h"
+#include "plugin_log.h"
+#include "scene.h"
+#include "scene_object.h"
+#include <Windows.h>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace crew {
+namespace {
+using swshift::Mode;
+using swshift::Request;
+using swshift::Tag;
+
+// Havok (terrain_destruct.cpp, tests/autopilot/physics_probe.cpp have the same layout).
+constexpr std::size_t kHavokGlobal=0x20B2958,kHolders[2]={0x68,0x188};
+constexpr std::size_t kWriteIface=0x18,kWorldIface=0x20,kWriteVtbl=0x18BC740,kWorldVtbl=0x18BC9C0;
+constexpr std::size_t kShiftSlot=76,kRebuildSlot=47;
+constexpr unsigned kShiftWorld=0xDAF740,kShiftWorldBody=0xE84BD0,kRebuildBody=0xE4F1D0;
+constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kMotions=0x178,kBodySize=0xB0,kMotionSize=0x80;
+constexpr std::size_t kBodyPos=0x30,kBodyId=0x50,kBodyFlags=0x54,kBodyFlags2=0x58,kBodyAabbi=0x5A,kBodyAabb=0x60,
+                      kBodyMotion=0x80,kMotionVel=0x60;
+constexpr std::size_t kBoundsMin=0x4F0,kBoundsMax=0x500,kSolverInfo=0x540,kHolderSpan=0x580;
+constexpr std::uint32_t kMostBodies=1u<<20;
+// 0xDAF740's first 0x18 bytes: mov [rsp+8],rbx / push rdi / sub rsp,40h / movaps xmm0,[rdx] / lea rdi,[rcx-18h] /
+// mov rcx,[rcx+868h]; 0xE84BD0's first 0x18: the saves and pushes before its frame.
+const unsigned char kShiftWorldSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x40,0x0F,0x28,0x02,0x48,0x8D,0x79,0xE8,
+                                      0x48,0x8B,0x89,0x68,0x08,0x00,0x00};
+const unsigned char kShiftBodySig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x55,0x41,
+                                     0x54,0x41,0x55,0x41,0x56,0x41,0x57};
+const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
+// The scene side (debug_spawn.cpp, frame_rate_objects.cpp, view.cpp, map.cpp, bigworld.cpp).
+constexpr unsigned kCast=0x12DA7AA,kSceneObjectType=0x2006450,kGameObjectType=0x2006400,kVehicleType=0x2006480;
+using CastFn=void*(*)(void*,std::int32_t,void*,void*,std::int32_t);
+constexpr std::size_t kUpdateList=0x448,kUpdateCount=0x458;
+constexpr std::uint64_t kMostObjects=1u<<16;
+constexpr std::size_t kCameras=0x4D8,kCameraStride=0x188,kCamEye=0x250,kCamEasedEye=0x630,kCamEasedLook=0x640;
+constexpr int kCameraCount=4;
+constexpr unsigned kGhostCameraVtbl=0x1768C10;
+constexpr std::size_t kMoveArea=0x20B2998,kMoveMin=0x10,kMoveMax=0x20;
+constexpr unsigned kSetMoveBox=0x5AA5C0;
+const unsigned char kSetMoveBoxSig[]={0x48,0x83,0xEC,0x18,0x0F,0x10,0x12,0x0F,0x28,0xDA,0x0F,0xC6,0xD2,0xFF};
+// The run's scene.
+const char kTankRow[]="VEHICLE403_TANK_MISSION";
+constexpr float kTankAhead=20.0f,kTankFound=15.0f,kTankBody=6.0f;
+constexpr ULONGLONG kSettleMs=5000,kFindMs=30000,kSceneMs=60000;
+
+// The request the export queued (any thread), taken by the tick.
+SRWLOCK requestLock=SRWLOCK_INIT;
+Request queued;
+std::atomic<bool> pending{false};
+
+enum class Phase : std::uint8_t { kIdle,kScene,kFind,kSettle,kShift,kWait };
+struct Run {
+    Phase phase=Phase::kIdle;
+    Request req;
+    ULONGLONG since=0;            // GameMs the phase began
+    float place[3]{};
+    std::vector<const void*> before;   // GameObjects listed before the tank was placed
+    unsigned char* tank=nullptr;
+    int mode=0,k=0;
+    Tag taken=Tag::kCount;
+    unsigned ticks=0;             // ticks since the shift
+    ULONGLONG shiftAt=0;
+    float firstPre[3]{};
+    bool haveFirst=false;
+    float preHeight=NAN;          // the tank's height over the ground at this mode's first pre
+};
+Run run;
+
+bool PrintsOk() noexcept {
+    static int state=0;
+    if(state)return state==1;
+    state=Matches(kShiftWorld,kShiftWorldSig,sizeof kShiftWorldSig) && Matches(kShiftWorldBody,kShiftBodySig,sizeof kShiftBodySig) &&
+          Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) && Matches(kSetMoveBox,kSetMoveBoxSig,sizeof kSetMoveBoxSig) &&
+          Readable(image+kWriteVtbl+kShiftSlot*8,8) &&
+          At<const void*>(image,kWriteVtbl+kShiftSlot*8)==image+kShiftWorld &&
+          At<const void*>(image,kWriteVtbl+kRebuildSlot*8)==image+kRebuildBody ? 1 : 2;
+    if(state==2)Log("SWSHIFT refused: EDF.dll's shiftWorld / RebuildBody / move area code is not what this was written for");
+    return state==1;
+}
+
+// World i's holder, null when it is not a live hknpWorld (its two interfaces' vtables).
+unsigned char* Holder(int i) noexcept {
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!g || !Readable(g+kHolders[i],8))return nullptr;
+    unsigned char* const h=At<unsigned char*>(g,kHolders[i]);
+    if(!h || !Readable(h,kHolderSpan))return nullptr;
+    return At<const void*>(h,kWriteIface)==image+kWriteVtbl && At<const void*>(h,kWorldIface)==image+kWorldVtbl ? h : nullptr;
+}
+
+// A live body of `h` by index, or null.
+const unsigned char* BodyAt(const unsigned char* h,std::uint32_t i) noexcept {
+    const auto bodies=At<const unsigned char*>(h,kBodies);
+    if(!bodies)return nullptr;
+    const unsigned char* const b=bodies+std::size_t{i}*kBodySize;
+    if(!(At<std::uint32_t>(b,kBodyFlags)&3u) || (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)!=i)return nullptr;
+    return b;
+}
+std::uint32_t BodyCount(const unsigned char* h) noexcept {
+    const std::uint32_t n=At<std::uint32_t>(h,kBodyCount);
+    const auto bodies=At<const unsigned char*>(h,kBodies);
+    return n<=kMostBodies && bodies && Readable(bodies,std::size_t{n}*kBodySize) ? n : 0u;
+}
+
+struct Bounds { float lo[4],hi[4]; };
+Bounds BoundsOf(const unsigned char* h) noexcept {
+    Bounds b{};
+    if(h){std::memcpy(b.lo,h+kBoundsMin,16);std::memcpy(b.hi,h+kBoundsMax,16);}
+    return b;
+}
+
+// Out of bounds bodies (+0x58 & 0x10) and the OR of every live body's +0x58.
+struct Oob { unsigned count=0; std::uint16_t flagsOr=0; };
+Oob OobOf(const unsigned char* h) noexcept {
+    Oob o;
+    if(!h)return o;
+    __try {
+        const std::uint32_t n=BodyCount(h);
+        for(std::uint32_t i=0;i<n;++i) {
+            const unsigned char* const b=BodyAt(h,i);
+            if(!b)continue;
+            const std::uint16_t f=At<std::uint16_t>(b,kBodyFlags2);
+            o.flagsOr=static_cast<std::uint16_t>(o.flagsOr|f);
+            if(f&swshift::kOutOfBounds)++o.count;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { o.count=~0u; }
+    return o;
+}
+
+// The moving body nearest `at` within kTankBody (the tank's own), or null.
+const unsigned char* NearestMoving(const unsigned char* h,const float* at) noexcept {
+    const unsigned char* best=nullptr;
+    float bestD=kTankBody*kTankBody;
+    __try {
+        const std::uint32_t n=BodyCount(h);
+        for(std::uint32_t i=0;i<n;++i) {
+            const unsigned char* const b=BodyAt(h,i);
+            if(!b || (At<std::uint32_t>(b,kBodyFlags)&1u))continue;
+            const float* p=reinterpret_cast<const float*>(b+kBodyPos);
+            const float dx=p[0]-at[0],dy=p[1]-at[1],dz=p[2]-at[2],d=dx*dx+dy*dy+dz*dz;
+            if(d<bestD){bestD=d;best=b;}
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+    return best;
+}
+
+// The update list's GameObjects (the vehicle cast when `vehicles`), each once.
+template<class F> void ForEachGameObject(bool vehicles,F&& f) noexcept {
+    const auto sys=static_cast<const unsigned char*>(scene::ObjectManager());
+    if(!sys || !Readable(sys+kUpdateList,0x18))return;
+    const auto list=At<unsigned char* const*>(sys,kUpdateList);
+    const auto count=At<std::uint64_t>(sys,kUpdateCount);
+    if(!count || count>kMostObjects || !list || !Readable(list,static_cast<std::size_t>(count)*8))return;
+    for(std::uint64_t i=0;i<count;++i) {
+        unsigned char* const o=list[i];
+        if(!o || !Readable(o,kPosition+12,true) || (At<unsigned char>(o,scene::kObjFlags)&scene::kObjDeleted))continue;
+        void* cast=nullptr;
+        __try { cast=reinterpret_cast<CastFn>(image+kCast)(o,0,image+kSceneObjectType,image+(vehicles?kVehicleType:kGameObjectType),0); }
+        __except(EXCEPTION_EXECUTE_HANDLER) { cast=nullptr; }
+        f(o,cast==o);
+    }
+}
+
+bool TankLive() noexcept {
+    bool live=false;
+    if(run.tank)ForEachGameObject(true,[&](unsigned char* o,bool is) noexcept { if(is && o==run.tank)live=true; });
+    return live;
+}
+
+// Height of `p` over the fixed world under it (MapFixedRay: past moving bodies); NAN with no ground.
+float HeightOver(const float* p) noexcept {
+    if(!MapRayReady())return NAN;
+    const float a[3]={p[0],p[1]+30.0f,p[2]},b[3]={p[0],p[1]-3000.0f,p[2]};
+    float hit[3];
+    return MapFixedRay(a,b,hit)>=0.0f ? p[1]-hit[1] : NAN;
+}
+
+unsigned char* Camera(int i) noexcept {
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!g || !Readable(g+kCameras+static_cast<std::size_t>(kCameraCount)*kCameraStride,8))return nullptr;
+    unsigned char* const cam=At<unsigned char*>(g,kCameras+static_cast<std::size_t>(i)*kCameraStride);
+    return cam && Readable(cam,kCamEasedLook+16,true) ? cam : nullptr;
+}
+
+// --- the log ---
+struct Line {
+    char text[2048];
+    std::size_t used=0;
+    void Add(const char* format,...) noexcept {
+        if(used>=sizeof text-1)return;
+        va_list args;
+        va_start(args,format);
+        const int n=std::vsnprintf(text+used,sizeof text-used,format,args);
+        va_end(args);
+        if(n>0)used+=static_cast<std::size_t>(n)<sizeof text-used ? static_cast<std::size_t>(n) : sizeof text-used-1;
+    }
+    void Vec(const char* name,const float* v) noexcept { Add(" %s=(%.3f,%.3f,%.3f)",name,v[0],v[1],v[2]); }
+    void Height(const char* name,float h) noexcept { if(std::isfinite(h))Add(" %s=%.3f",name,h); else Add(" %s=none",name); }
+};
+
+void AddPoint(Line& l,const char* name,const float* p) noexcept {
+    char key[24];
+    l.Vec(name,p);
+    std::snprintf(key,sizeof key,"%s_h",name);
+    l.Height(key,HeightOver(p));
+}
+
+void AddWorlds(Line& l) noexcept {
+    for(int w=0;w<2;++w) {
+        const unsigned char* const h=Holder(w);
+        if(!h){l.Add(" w%d=none",w);continue;}
+        const Bounds b=BoundsOf(h);
+        const Oob o=OobOf(h);
+        l.Add(" w%dmin=(%.1f,%.1f,%.1f) w%dmax=(%.1f,%.1f,%.1f) w%doob=%u w%dor=0x%04X",w,b.lo[0],b.lo[1],b.lo[2],w,b.hi[0],b.hi[1],b.hi[2],w,o.count,w,
+              static_cast<unsigned>(o.flagsOr));
+    }
+    if(const unsigned char* h=Holder(0)) {
+        l.Add(" isu=");
+        for(std::size_t i=0;i<0x40;++i)l.Add("%02X",h[kSolverInfo+i]);
+    }
+}
+
+void Sample(Tag tag) noexcept {
+    const Mode mode=run.req.modes[run.mode];
+    Line l;
+    l.Add("SWSHIFT tag=%s mode=%c k=%d d=%.0f",swshift::TagName(tag),swshift::ModeLetter(mode),run.k,run.req.d);
+    float tank[3]{};
+    std::memcpy(tank,run.tank+kPosition,12);
+    AddPoint(l,"tank",tank);
+    const unsigned char* const h=Holder(0);
+    const unsigned char* const body=h ? NearestMoving(h,tank) : nullptr;
+    if(body && h) {
+        const std::uint32_t motion=At<std::uint32_t>(body,kBodyMotion);
+        const auto motions=At<const unsigned char*>(h,kMotions);
+        const float vy=motions && motion<kMostBodies && Readable(motions+std::size_t{motion}*kMotionSize+kMotionVel,16)
+                       ? At<float>(motions,std::size_t{motion}*kMotionSize+kMotionVel+4) : NAN;
+        const float* a=reinterpret_cast<const float*>(body+kBodyAabb);
+        l.Add(" vy=%.4f bflags=0x%04X aabbi=(%u,%u,%u) aabbf=(%.2f,%.2f,%.2f,%.2f,%.2f,%.2f)",vy,
+              static_cast<unsigned>(At<std::uint16_t>(body,kBodyFlags2)),static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi)),
+              static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi+2)),static_cast<unsigned>(At<std::uint16_t>(body,kBodyAabbi+4)),
+              a[0],a[1],a[2],a[4],a[5],a[6]);
+    } else l.Add(" vy=none bflags=none");
+    if(unsigned char* const human=PlayerHuman()) {
+        float p[3];
+        std::memcpy(p,human+kPosition,12);
+        AddPoint(l,"player",p);
+    } else l.Add(" player=none");
+    if(const unsigned char* cam=Camera(0)) {
+        float p[3];
+        std::memcpy(p,cam+kCamEye,12);
+        AddPoint(l,"cam",p);
+    } else l.Add(" cam=none");
+    AddWorlds(l);
+    Log("%s",l.text);
+    run.taken=tag;
+}
+
+// --- the shift ---
+struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0; bool area=false; };
+
+void MoveGameSide(const float* off,Moved& m) noexcept {
+    ForEachGameObject(false,[&](unsigned char* o,bool isGameObject) noexcept {
+        if(!isGameObject){++m.others;return;}
+        float* const p=reinterpret_cast<float*>(o+kPosition);
+        p[0]+=off[0];p[1]+=off[1];p[2]+=off[2];
+        ++m.roots;
+    });
+    for(int i=0;i<kCameraCount;++i) {
+        unsigned char* const cam=Camera(i);
+        if(!cam)continue;
+        float* const eye=reinterpret_cast<float*>(cam+kCamEye);
+        eye[0]+=off[0];eye[1]+=off[1];eye[2]+=off[2];
+        if(At<const void*>(cam,0)==image+kGhostCameraVtbl) {
+            for(const std::size_t f:{kCamEasedEye,kCamEasedLook}) {
+                float* const q=reinterpret_cast<float*>(cam+f);
+                q[0]+=off[0];q[1]+=off[1];q[2]+=off[2];
+            }
+            ++m.ghostCams;
+        } else ++m.eyeCams;
+    }
+    const auto p=At<unsigned char*>(image,kMoveArea);
+    unsigned char* const area=p ? p-8 : nullptr;
+    if(area && Readable(area,kMoveMax+16,true)) {
+        const float* lo=reinterpret_cast<const float*>(area+kMoveMin);
+        const float* hi=reinterpret_cast<const float*>(area+kMoveMax);
+        alignas(16) float box[8]={(lo[0]+hi[0])*0.5f+off[0],(lo[1]+hi[1])*0.5f+off[1],(lo[2]+hi[2])*0.5f+off[2],1.0f,
+                                  (hi[0]-lo[0])*0.5f,(hi[1]-lo[1])*0.5f,(hi[2]-lo[2])*0.5f,0.0f};
+        reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(area,box);
+        m.area=true;
+    }
+}
+
+unsigned RebuildMoving(unsigned char* h) noexcept {
+    unsigned n=0;
+    const std::uint32_t count=BodyCount(h);
+    const auto rebuild=reinterpret_cast<void(__fastcall*)(void*,std::uint32_t,int)>(image+kRebuildBody);
+    for(std::uint32_t i=0;i<count;++i) {
+        const unsigned char* const b=BodyAt(h,i);
+        if(!b || (At<std::uint32_t>(b,kBodyFlags)&1u))continue;
+        rebuild(h+kWriteIface,At<std::uint32_t>(b,kBodyId),0);
+        ++n;
+    }
+    return n;
+}
+
+double UsSince(LARGE_INTEGER from) noexcept {
+    LARGE_INTEGER now,freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    return static_cast<double>(now.QuadPart-from.QuadPart)*1.0e6/static_cast<double>(freq.QuadPart);
+}
+
+// One shift of both worlds and the game side; false (logged) when a world is not there.
+bool Shift() noexcept {
+    const Mode mode=run.req.modes[run.mode];
+    unsigned char* holders[2]={Holder(0),Holder(1)};
+    if(!holders[0]){Log("SWSHIFT stop: world 0 is not a live hknpWorld");return false;}
+    alignas(16) float off[4];
+    swshift::Offset(run.req.d,run.k,off);
+    Bounds before[2]{},after[2]{},final_[2]{};
+    for(int w=0;w<2;++w)if(holders[w])before[w]=BoundsOf(holders[w]);
+    FlushObjectUpdates();
+    Moved m;
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    double usHavok=0.0,usGame=0.0,usRebuild=0.0;
+    __try {
+        const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
+        for(int w=0;w<2;++w)if(holders[w])shift(holders[w]+kWriteIface,off);
+        usHavok=UsSince(t0);
+        for(int w=0;w<2;++w) {
+            if(!holders[w])continue;
+            after[w]=BoundsOf(holders[w]);
+            if(swshift::RestoresBounds(mode)) {
+                std::memcpy(holders[w]+kBoundsMin,before[w].lo,16);
+                std::memcpy(holders[w]+kBoundsMax,before[w].hi,16);
+            }
+            final_[w]=BoundsOf(holders[w]);
+        }
+        LARGE_INTEGER t1;
+        QueryPerformanceCounter(&t1);
+        MoveGameSide(off,m);
+        usGame=UsSince(t1);
+        if(swshift::RebuildsCaches(mode)) {
+            LARGE_INTEGER t2;
+            QueryPerformanceCounter(&t2);
+            for(unsigned char* h:holders)if(h)m.rebuilt+=RebuildMoving(h);
+            usRebuild=UsSince(t2);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        Log("SWSHIFT stop: the shift faulted (mode %c k=%d)",swshift::ModeLetter(mode),run.k);
+        return false;
+    }
+    const double us=UsSince(t0);
+    Line l;
+    l.Add("SWSHIFT tag=shift mode=%c k=%d d=%.0f off=(%.1f,%.1f,%.1f) us=%.0f us_havok=%.0f us_game=%.0f us_rebuild=%.0f",
+          swshift::ModeLetter(mode),run.k,run.req.d,off[0],off[1],off[2],us,usHavok,usGame,usRebuild);
+    for(int w=0;w<2;++w) {
+        if(!holders[w]){l.Add(" w%d=none",w);continue;}
+        l.Add(" w%dbefore=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) w%dafter=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) w%dfinal=(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f)",
+              w,before[w].lo[0],before[w].lo[1],before[w].lo[2],before[w].hi[0],before[w].hi[1],before[w].hi[2],
+              w,after[w].lo[0],after[w].lo[1],after[w].lo[2],after[w].hi[0],after[w].hi[1],after[w].hi[2],
+              w,final_[w].lo[0],final_[w].lo[1],final_[w].lo[2],final_[w].hi[0],final_[w].hi[1],final_[w].hi[2]);
+    }
+    l.Add(" roots=%u others=%u ghostcams=%u eyecams=%u movearea=%d rebuilt=%u",m.roots,m.others,m.ghostCams,m.eyeCams,m.area?1:0,m.rebuilt);
+    Log("%s",l.text);
+    return true;
+}
+
+void LogSkipped() noexcept {
+    Log("SWSHIFT skip mission point *(0x20B28A8)+0x10: the field is M (unconfirmed), not in the pass criteria");
+    Log("SWSHIFT skip map pieces' render chunks (L+0x100) and umbra boxes: not the physics; a wrong umbra write corrupts the culling");
+    Log("SWSHIFT skip bullets in flight (0x20B32F0 list, core +0xB80): the field set is unconfirmed; the range has none in flight");
+    Log("SWSHIFT skip sounds playing, particles, fog / shadow centres: no field found (L)");
+    Log("SWSHIFT skip navmesh: not movable (H); camera +0x3B0 interpolation block: M, unconfirmed");
+    Log("SWSHIFT skip children of listed objects: not on the update list, they follow their parent's matrix");
+}
+
+void Stop(const char* why) noexcept {
+    if(why)Log("SWSHIFT stop: %s",why);
+    run=Run{};
+}
+
+// The phases (game thread).
+void Begin() noexcept {
+    AcquireSRWLockExclusive(&requestLock);
+    run=Run{};
+    run.req=queued;
+    pending.store(false,std::memory_order_release);
+    ReleaseSRWLockExclusive(&requestLock);
+    run.phase=Phase::kScene;
+    run.since=GameMs();
+    Log("SWSHIFT start: %d mode(s), d=%.0f m, n=%d, wait %d ms",run.req.modeCount,run.req.d,run.req.n,run.req.waitMs);
+}
+
+void PlaceStep() noexcept {
+    if(InSession()){Stop("a session is on (the probe runs alone)");return;}
+    unsigned char* const human=PlayerHuman();
+    if(!RangePlaceOn() || !human || !MapRayReady()) {
+        if(GameMs()-run.since>kSceneMs)Stop("no test range mission with a player and map rays within 60 s");
+        return;
+    }
+    if(!PrintsOk()){Stop(nullptr);return;}
+    if(!Holder(0)){Stop("world 0 is not a live hknpWorld");return;}
+    int row=-1;
+    for(int i=0;i<debugspawn::kEntryCount;++i)
+        if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
+    if(row<0){Stop("the tank row is not in the catalog");return;}
+    float p[3];
+    std::memcpy(p,human+kPosition,12);
+    const float a[3]={p[0]+kTankAhead,p[1]+50.0f,p[2]},b[3]={p[0]+kTankAhead,p[1]-200.0f,p[2]};
+    float hit[3];
+    if(MapFixedRay(a,b,hit)<0.0f){Stop("no ground 20 m beside the player");return;}
+    std::memcpy(run.place,hit,12);
+    run.before.clear();
+    ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept { if(is)run.before.push_back(o); });
+    wchar_t note[96]{};
+    const int status=PlaceRow(row,hit,note,96);
+    if(status!=kDebugSpawnDone && status!=kDebugSpawnLoading){Stop("the tank could not be placed (see DEBUGSPAWN)");return;}
+    LogSkipped();
+    run.phase=Phase::kFind;
+    run.since=GameMs();
+}
+
+void FindStep() noexcept {
+    unsigned char* best=nullptr;
+    float bestD=kTankFound*kTankFound;
+    ForEachGameObject(true,[&](unsigned char* o,bool is) noexcept {
+        if(!is)return;
+        for(const void* known:run.before)if(known==o)return;
+        const float* p=reinterpret_cast<const float*>(o+kPosition);
+        const float dx=p[0]-run.place[0],dz=p[2]-run.place[2],d=dx*dx+dz*dz;
+        if(d<bestD){bestD=d;best=o;}
+    });
+    if(!best) {
+        if(GameMs()-run.since>kFindMs)Stop("the tank did not appear within 30 s");
+        return;
+    }
+    run.tank=best;
+    run.phase=Phase::kSettle;
+    run.since=GameMs();
+    Log("SWSHIFT tank found %.1f m from where it was placed",std::sqrt(bestD));
+}
+
+void ShiftStep() noexcept {
+    if(!run.haveFirst){std::memcpy(run.firstPre,run.tank+kPosition,12);run.haveFirst=true;}
+    if(run.k==0)run.preHeight=HeightOver(reinterpret_cast<const float*>(run.tank+kPosition));
+    Sample(Tag::kPre);
+    if(!Shift()){Stop(nullptr);return;}
+    Sample(Tag::kPost0);
+    run.phase=Phase::kWait;
+    run.ticks=0;
+    run.shiftAt=GameMs();
+}
+
+void WaitStep() noexcept {
+    ++run.ticks;
+    const Tag due=swshift::DueAfter(run.taken,run.ticks,static_cast<unsigned>(GameMs()-run.shiftAt),static_cast<unsigned>(run.req.waitMs));
+    if(due==Tag::kCount)return;
+    Sample(due);
+    if(due!=Tag::kPost600)return;
+    if(++run.k<run.req.n){run.phase=Phase::kShift;return;}
+    const Mode mode=run.req.modes[run.mode];
+    Log("SWSHIFT mode done mode=%c n=%d",swshift::ModeLetter(mode),run.req.n);
+    run.k=0;
+    if(++run.mode<run.req.modeCount){run.phase=Phase::kShift;return;}
+    Log("SWSHIFT done");
+    Stop(nullptr);
+}
+}  // namespace
+
+void StreamWorldShiftTick() noexcept {
+    if(run.phase==Phase::kIdle) {
+        if(!pending.load(std::memory_order_acquire))return;
+        Begin();
+    }
+    if(run.phase>=Phase::kSettle && !TankLive()){Stop("the tank is gone");return;}
+    switch(run.phase) {
+    case Phase::kScene: PlaceStep();break;
+    case Phase::kFind: FindStep();break;
+    case Phase::kSettle:
+        if(GameMs()-run.since>=kSettleMs)run.phase=Phase::kShift;
+        break;
+    case Phase::kShift: ShiftStep();break;
+    case Phase::kWait: WaitStep();break;
+    default: break;
+    }
+}
+
+void ResetStreamWorldShift() noexcept {
+    if(run.phase!=Phase::kIdle)Log("SWSHIFT stop: the mission ended during the run");
+    run=Run{};
+}
+}  // namespace crew
+
+// The autopilot's `probe swshift <args>` (tests/autopilot/autopilot.cpp): any thread. False when the arguments do not
+// parse (logged); a request already queued is replaced.
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldShiftV1(const char* args) {
+    swshift::Request r;
+    const char* why="";
+    if(!swshift::ParseRequest(args,r,&why)) {
+        crew::Log("SWSHIFT request refused: %s (\"%s\")",why,args ? args : "");
+        return false;
+    }
+    AcquireSRWLockExclusive(&crew::requestLock);
+    crew::queued=r;
+    crew::pending.store(true,std::memory_order_release);
+    ReleaseSRWLockExclusive(&crew::requestLock);
+    crew::Log("SWSHIFT request queued: %s",args);
+    return true;
+}

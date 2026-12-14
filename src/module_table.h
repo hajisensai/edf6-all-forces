@@ -32,6 +32,7 @@
 #include "ground.h"
 #include "helisight.h"
 #include "terrain_destruct.h"
+#include "streamworld_shift.h"
 #include "highcam.h"
 #include "hud.h"
 #include "jet.h"
@@ -296,6 +297,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
     M(kTerrainShare,"terrain share",nullptr) \
     M(kTerrainDestruct,"terrain destruct",nullptr) \
+    M(kStreamWorldShift,"stream world shift",nullptr) \
     M(kMission,"mission","the mission's start hook itself: what a mission keeps is the modules' (ResetAll)") \
     M(kLoadout,"loadout",kLoadOnly) \
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
@@ -662,6 +664,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kBigWorld,&Call<&ResetBigWorld>},
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kTerrainDestruct,&Call<&ResetTerrainDestruct>},
+    {RP::kMissionState,Id::kStreamWorldShift,&Call<&ResetStreamWorldShift>},   // a probe run in progress dropped (streamworld_shift.cpp)
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
@@ -716,6 +719,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kBlastSound,PROFILE_WRAPPED(Call,BlastSoundTick)},
     {TP::kAfterHudPublish,Id::kMapQueue,PROFILE_WRAPPED(Call,MapCommandQueueTick)},   // the Shift-queued points of this machine's units (mapcmd.cpp)
     {TP::kAfterHudPublish,Id::kTerrainDestruct,PROFILE_WRAPPED(Call,TerrainDestructTick)},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
+    {TP::kAfterHudPublish,Id::kStreamWorldShift,PROFILE_WRAPPED(Call,StreamWorldShiftTick)},   // the autopilot's origin shift probe, idle unless asked (streamworld_shift.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)
 };

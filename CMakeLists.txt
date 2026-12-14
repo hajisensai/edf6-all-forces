@@ -146,6 +146,9 @@ target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_sync.cpp)
+# The origin shift probe, run only on the autopilot's `probe swshift` (src/streamworld_shift.cpp; the pure part
+# src/streamworld_shift_logic.h, tools/streamworld_shift_check.cpp; docs/streamworld-re.md §9.1).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld_shift.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
 target_sources(EDF6VehicleCrew PRIVATE src/plume_heat.cpp)
 # The Proteus rework (its own line too).
@@ -2373,6 +2376,15 @@ target_include_directories(terrain_destruct_net_test PRIVATE src common)
 target_compile_options(terrain_destruct_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME terrain_destruct_net COMMAND terrain_destruct_net_test)
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
+# The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
+# (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.
+add_executable(streamworld_shift_check EXCLUDE_FROM_ALL tools/streamworld_shift_check.cpp)
+target_include_directories(streamworld_shift_check PRIVATE src)
+target_compile_options(streamworld_shift_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_shift_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_shift_check)
+add_test(NAME streamworld_shift_check COMMAND streamworld_shift_check)
+add_test(NAME streamworld_shift_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_shift_analyze_test.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
 # The test launch of the game without Steam's launch flow (pylib/gamelaunch.py: drive.py, perfrun.py, run_test.py).
