@@ -53,6 +53,10 @@ def samples() -> dict[str, str]:
     placed = mu._placed_around(tri, box, rots, pos, rot, pos[0], [-10., -10.], [10., 10.], -1)
     assert placed
     save('map_underlay', *placed)
+    scene = mu.Scene([(tri, True)], ['block'], {'block': (rots, pos)})
+    gathered = scene.around([(rot, pos[0], -1)], np.array([-10., -10.]), np.array([10., 10.]))
+    assert len(gathered) == sum(map(len, placed))
+    save('map_underlay_scene', gathered)
     xy = np.indices((17, 17)).reshape(2, -1).T
     pts = np.column_stack((xy, rng.normal(0, .003, len(xy))))
     grid = np.arange(len(pts)).reshape(17, 17)
@@ -87,7 +91,7 @@ def main():
     if not features.get('AVX2') or not features.get('FMA3'):
         print('No AVX2/FMA3 pair for the dispatch comparison')
         raise SystemExit(77)
-    kernels = ('Haswell', 'SkylakeX') if features.get('AVX512_SKX') else ('Nehalem', 'Haswell')
+    kernels = ('Nehalem', 'Haswell', 'SkylakeX') if features.get('AVX512_SKX') else ('Nehalem', 'Haswell')
     outputs = []
     for core in kernels:
         env = dict(os.environ, OPENBLAS_CORETYPE=core, OPENBLAS_NUM_THREADS='1', OPENBLAS_VERBOSE='2')
@@ -98,7 +102,8 @@ def main():
             print(f'OpenBLAS kernel {core} not confirmed, skipping')
             raise SystemExit(77)
         outputs.append(json.loads(run.stdout))
-    changed = [k for k in sorted(set(outputs[0]) | set(outputs[1])) if outputs[0].get(k) != outputs[1].get(k)]
+    changed = [k for k in sorted(set().union(*outputs))
+               if any(sample.get(k) != outputs[0].get(k) for sample in outputs[1:])]
     print(kernels, len(outputs[0]), 'geometry samples, changed:', changed)
     if changed:
         raise SystemExit(1)
