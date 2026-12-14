@@ -218,6 +218,7 @@ std::vector<Hold> holds;
 sw::FarShells farShells;
 unsigned farTaken=0,farQueued=0,farDug=0,farFull=0;
 ULONGLONG shellTickMs=0;      // the last AddShells (its step: FarShellCall's tick)
+ULONGLONG farCallMs=0;        // the last StreamWorldFarShells (terrain_destruct's tick): the frame a crater is dug in
 // Over budget (Plan's unmet): how many ticks, the last line's GameMs.
 unsigned unmetTicks=0;
 ULONGLONG unmetSaidAt=0;
@@ -739,6 +740,7 @@ struct FarProbe {
     double p[3]{},v[3]{},a[3]{}; // world
     double target[2]{};
     ULONGLONG lastMs=0,since=0,due=0;
+    ULONGLONG dugMs=0,dugFrameMs=0;   // when StreamWorldFarShells dug its crater; that tick's frame (since its previous call)
     double ix=0,iz=0,radius=20.0,depth=0,before=0,tookAt=0;
     std::uint16_t qBefore=0;
 };
@@ -869,8 +871,9 @@ bool FarStart(double dist,bool racetrack) noexcept {
         f.target[0],f.target[1],dist,t,static_cast<double>(HavokHalf()));
     return true;
 }
-// The probe's far shot judged once it would have landed (and kFarDugMs more for the dig): its crater (a host's event at the
-// landing point) in the edit table, the ground there lowered by half its depth at least, the block's build there lower too
+// The probe's far shot judged once its crater was dug (StreamWorldFarShells: the first terrain tick at or past its landing
+// time, so in the frame it would have burst in: late by at most that frame; not dug kFarDugMs past it fails): its crater (a
+// host's event at the landing point) in the edit table, the ground there lowered by half its depth at least, the block's build there lower too
 // (what it holds when it is laid: the crater is still there when the window comes to it), the block outside the window.
 void FarStep() noexcept {
     if(farProbe.stage==0)return;
@@ -881,7 +884,14 @@ void FarStep() noexcept {
         farProbe.stage=0;farProbe.result=-1;
         return;
     }
-    if(farProbe.stage!=2 || ms<farProbe.due+kFarDugMs)return;
+    if(farProbe.stage!=2)return;
+    if(!farProbe.dugMs) {
+        if(ms<farProbe.due+kFarDugMs)return;
+        Log("SWFAR fail: its crater not dug within %llu ms of its landing (TerrainDestruction on? the far craters are dug by its tick)",
+            static_cast<unsigned long long>(kFarDugMs));
+        farProbe.stage=0;farProbe.result=-1;
+        return;
+    }
     const sw::BlockKey k=sw::BlockOf(farProbe.ix,farProbe.iz);
     std::uint32_t seq=0;
     if(const std::vector<sw::Event>* evs=room.Table().EventsIn(k))
@@ -890,10 +900,13 @@ void FarStep() noexcept {
     std::uint16_t qAfter=0;
     try { qAfter=BuiltAt(k,farProbe.ix,farProbe.iz); } catch(...) { qAfter=0; }
     const bool inside=sw::InWindow(CurrentWindow(),k);
-    const bool ok=seq && after<=farProbe.before-0.5*farProbe.depth && qAfter && qAfter<farProbe.qBefore && !inside;
+    const ULONGLONG late=farProbe.dugMs-farProbe.due;   // dug at or past due (TakeDue)
+    const bool sameFrame=late<=farProbe.dugFrameMs;
+    const bool ok=seq && after<=farProbe.before-0.5*farProbe.depth && qAfter && qAfter<farProbe.qBefore && !inside && sameFrame;
     Log("SWFAR done ok=%d seq=%u x=%.2f z=%.2f key=(%d,%d) in_window=%d taken_at_x=%.1f depth=%.3f before=%.4f after=%.4f q_before=%u q_after=%u "
-        "late_ms=%llu",ok ? 1 : 0,seq,farProbe.ix,farProbe.iz,k.x,k.z,inside ? 1 : 0,farProbe.tookAt,farProbe.depth,farProbe.before,after,
-        static_cast<unsigned>(farProbe.qBefore),static_cast<unsigned>(qAfter),static_cast<unsigned long long>(ms-farProbe.due));
+        "late_ms=%llu frame_ms=%llu same_frame=%d",ok ? 1 : 0,seq,farProbe.ix,farProbe.iz,k.x,k.z,inside ? 1 : 0,farProbe.tookAt,farProbe.depth,
+        farProbe.before,after,static_cast<unsigned>(farProbe.qBefore),static_cast<unsigned>(qAfter),static_cast<unsigned long long>(late),
+        static_cast<unsigned long long>(farProbe.dugFrameMs),sameFrame ? 1 : 0);
     farProbe.stage=0;farProbe.result=ok ? 1 : -1;
 }
 // The living units (every side's: heli.cpp VisitLockPoints walks the lock points of every object not dead, the enemies, the
@@ -976,7 +989,12 @@ struct DropCheck {
     std::deque<At> path;            // its position over the last kDropStillMs
 };
 struct Dig { std::uint32_t seq=0; double x=0,z=0,s=0; bool said=false; int pubSlot=-1; std::uint32_t pubGen=0; float before=NAN;
-             double lastS=0; bool gone=false; int visits=0; };
+             double lastS=0; bool gone=false; int visits=0,moves=0; };
+// A dig whose block is live or held when its time comes (a living unit stands in it, the player, a hold: §11.12) would never
+// see its block recycled, and the run could not tell a crater laid again from the table from one never taken down: it is
+// moved on along the track by kDigMoveM, at most kDigMoves times (8 km of the lap's 10.8), to a block nothing keeps.
+constexpr double kDigMoveM=512.0;
+constexpr int kDigMoves=16;
 struct Probe {
     Run run=Run::kIdle;
     sw::ProbeRequest req;
@@ -1560,6 +1578,17 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
     // The digs, half a lap ahead of the focus.
     for(Dig& d:probe.digs) {
         if(!d.seq && std::fmod(probe.s,lap)>=std::fmod(d.s+0.5*lap,lap)-1.0 && std::fmod(probe.s,lap)<std::fmod(d.s+0.5*lap,lap)+50.0) {
+            const sw::BlockKey dk=sw::BlockOf(d.x,d.z);
+            const bool liveNow=LiveAt(d.x,d.z),heldNow=lastHeld.count(dk)!=0;
+            if((liveNow || heldNow) && d.moves<kDigMoves) {
+                double mx,mz;
+                d.s+=kDigMoveM;++d.moves;
+                sw::TrackAt(probe.req.xh,probe.req.zh,d.s,&mx,&mz);
+                Log("SWDIG moved %d: block (%d,%d) %s; on to x=%.2f z=%.2f",d.moves,dk.x,dk.z,heldNow ? "held (a unit, the player or a hold)" :
+                    "live",mx+origin.x,mz+origin.z);
+                d.x=mx+origin.x;d.z=mz+origin.z;
+                continue;
+            }
             bool pool=false;
             d.before=LiveAt(d.x,d.z) ? GroundY(d.x,d.z,&pool) : NAN;
             const double surfBefore=sw::SurfaceY(*edits,origin.y,d.x,d.z);
@@ -2089,12 +2118,18 @@ bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order
 
 void StreamWorldFarShells(bool dig) noexcept {
     AcquireSRWLockExclusive(&lock);
+    const ULONGLONG now=GameMs();
+    const ULONGLONG frame=farCallMs && now>farCallMs ? now-farCallMs : 0;
+    farCallMs=now;
     if(phase==Phase::kLive) {
         std::vector<sw::FarShell> due;
-        try { due=farShells.TakeDue(GameMs()); } catch(...) { due.clear(); }
+        try { due=farShells.TakeDue(now); } catch(...) { due.clear(); }
         if(dig && OnlineHostOnly())for(const sw::FarShell& f:due) {
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
             if(seq)++farDug;
+            if(seq && farProbe.stage==2 && !farProbe.dugMs && std::fabs(f.x-farProbe.ix)<0.5 && std::fabs(f.z-farProbe.iz)<0.5) {
+                farProbe.dugMs=now;farProbe.dugFrameMs=frame;
+            }
             if(seq && (probe.run!=Run::kIdle || farProbe.stage || logs<kMostLogs)) {
                 if(probe.run==Run::kIdle && !farProbe.stage)++logs;
                 Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d far=1",seq,f.x,f.z,f.radius,f.depth,LiveAt(f.x,f.z) ? 1 : 0);
@@ -2279,7 +2314,7 @@ void ResetStreamWorld() noexcept {
     origin=sw::Origin{};
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();
-    farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;
+    farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;farCallMs=0;
     unmetTicks=0;unmetSaidAt=0;lastUnits=0;
     playerMotion=vehicleMotion=Motion{};
     activeSlots.clear();
