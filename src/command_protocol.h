@@ -30,9 +30,12 @@ namespace crew::command_net {
 // (mapcmd_logic.h Retired: refused; a move judges its own pace, MoveRushes), BOARD names the vehicle in `focus` (the one
 // picked on the map: a selected vehicle with room, the one right clicked). An older build would send the retired orders
 // and refuse a BOARD with a focus: it is not spoken to.
+// Version 13 (2026-12-14, docs/feature-2026-12-14-npc-goal.md): the squads' and the ground vehicles' own goals for the
+// clients' maps (Kind::goal: what a unit does of its own when no order of the player's is on it). An older build would
+// not decode the kind and draw no goal: it is not spoken to.
 // One version, not negotiated (net-6, 2026-11-24: the v6 / v7 negotiation removed): every machine of the room runs
 // this build (mod_room.h kAllForcesRoomProtocol), every message goes out at kVersion and one of another does not decode.
-constexpr std::uint32_t kMagic=0x444D434Eu,kVersion=12,kMaxPeers=1024;
+constexpr std::uint32_t kMagic=0x444D434Eu,kVersion=13,kMaxPeers=1024;
 constexpr std::uint32_t kQueued=1u;   // Request::flags: after the points the unit is on its way to (Shift)
 constexpr std::size_t kWireSize=828;
 // ways (version 7): the host's Shift queue of one unit, for a client's map to draw (the queue itself is the host's:
@@ -44,7 +47,13 @@ constexpr std::size_t kWireSize=828;
 // ping (version 11): a player's ping on the map (F1-F4): request.requester the player's reference, request.command.at
 // the point, request.command.param its kind (0..kPingKinds-1), sequence the sender's count; nothing else. A client sends
 // it to the host, the host shows it and sends it on to every other member (at most one a peer every kPingGapMs).
-enum class Kind : std::uint32_t { hello=1,capability,request,result,ways,ping };
+// goal (version 13): the host's unit's own goal (npc_goal_logic.h), for a client's map: units[0] the unit's native ID,
+// sequence the host's revision (newest wins), request.command.param its kind (npcgoal::Kind 1..7) with kGoalDrives when
+// it drives the unit now (no order of the player's on it), request.command.at its point; order none, nothing else. A
+// clearing: param and point zero. Sent like the ways (each change, all of them again to a peer saying hello).
+enum class Kind : std::uint32_t { hello=1,capability,request,result,ways,ping,goal };
+constexpr std::uint32_t kGoalKinds=7,kGoalDrives=0x100u;
+struct Goal { std::uint32_t kind=0; bool drives=false; float at[3]{}; };
 constexpr std::uint32_t kPingKinds=4;
 constexpr std::uint64_t kPingGapMs=250;
 struct Ping { unsigned char requester[32]{}; float at[3]{}; std::uint32_t kind=0; };
@@ -101,7 +110,20 @@ public:
     // and the ones heard, oldest first (a host's own and its members' alike: every map shows them).
     bool SendPing(const Ping&,std::uint64_t now) noexcept;
     bool TakePing(Ping* out) noexcept;
+    // The units' own goals the host publishes for the clients' maps (Kind::goal), kept as the ways are: host `unit`'s goal
+    // now (kind 0: none), sent to every peer when it differs from the last sent; client: the host's for `unit`.
+    // PublishGoal false: not taken (the table full, or not the host / a bad goal): the caller says so, never silently.
+    // The table holds every unit the map lists (command_net.cpp static_assert); the caller clears the gone first.
+    static constexpr unsigned kGoalUnits=96;
+    bool PublishGoal(const unsigned char* unit,const Goal& goal) noexcept;
+    unsigned PublishedGoals(unsigned char (*out)[32],unsigned most) const noexcept;
+    bool GoalOf(const unsigned char* unit,Goal* out) const noexcept;
 private:
+    struct GoalEntry { bool used=false; unsigned char unit[32]{}; std::uint32_t revision=0; Goal goal{}; };
+    std::array<GoalEntry,kGoalUnits> goals_{};
+    std::uint32_t goalsRevision_=0;
+    GoalEntry* GoalSlot(const unsigned char* unit,bool make) noexcept;
+    void SendGoal(std::uint32_t peer,const GoalEntry& e) noexcept;
     static constexpr unsigned kPingsKept=16;
     std::array<Ping,kPingsKept> pings_{};
     unsigned pingHead_=0,pingCount_=0;

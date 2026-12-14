@@ -23,6 +23,10 @@
 //    0x604400(vehicle, block, point, speed, radius) (its signs its own: turn +0x14 = +-1, forward +8 = speed), into the
 //    block and, mapped as the copy maps them, into seat 0 (forward = -LY, turn = -RX). A mission's own AI Barga
 //    (mission_crew.h MissionAiVehicle) keeps no post until the player gives it one: its stock walk is the script's.
+// Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md; a CarBase's and a mech's, the Barga's walk is the
+// stock AI's): with no order of the player's on it, the post is its goal's point: a hold of its post (the base: the post
+// it had), a friendly squad under pressure helped, a regroup after losses. The map's order goes over it; released, the
+// newest goal is taken up.
 // What the plugin wrote last is remembered: a stick still holding it is the plugin's, not the stock AI driving (a
 // frame without the AI pass clears nothing), and it is taken back when the drive ends.
 #include "edf_layout.h"
@@ -74,12 +78,15 @@ constexpr float kMechTurnOnSpot=0.9424778f;         // 0x17A3C00: the Begaruta f
 constexpr float kGoalNear=30.0f;                    // m: +0x25E0 this near when first seen is its spawn point
 constexpr ULONGLONG kStaleMs=2000,kLogMs=2000;
 constexpr int kMaxPosts=64;
+constexpr float kGoalRouteM=60.0f;                  // m: a hold's point farther than this is driven to by a route
+constexpr int kGoalFriendsMost=64;
 
 enum class Family : std::uint8_t { none, carBase, mech, barga };
 // wrote/last: the plugin's last write to the two channels it drives (steer / throttle, the Barga's turn / forward).
 struct Post {
     ObjRef ref; ULONGLONG seen,loggedAt; float at[3],home[3]; bool commanded; bool active;
     Command cmd; bool wrote; float last[2]; float routeArrival; ObjRef focus{},escort{};
+    npcgoal::State goal{}; bool goalSet=false,goalDriving=false; float goalArrival=0.0f;   // its own goal (PostGoal)
 };
 Post posts[kMaxPosts]{};
 std::unique_ptr<npc::navigation::RouteState> paths[kMaxPosts];
@@ -433,6 +440,45 @@ void NeutralNpcMechInputs(unsigned char* v) noexcept {
 }
 }  // namespace
 
+namespace {
+// The goal's point taken up (a new goal, or the player's order released): the post moved onto it; a route to it but for a
+// hold close by (the post drive as it always was); a hold's arrival the post's (TankPostHold), the others' their radius.
+void ArmGoal(unsigned char* v,Post& p) noexcept {
+    const npcgoal::Goal& g=p.goal.current;
+    const float* pos=reinterpret_cast<const float*>(v+kPosition);
+    std::memcpy(p.at,g.at,12);
+    p.goalArrival=g.kind==npcgoal::Kind::hold ? 0.0f : g.radius;
+    paths[&p-posts].reset();
+    if(g.kind!=npcgoal::Kind::hold || npc::Horiz(pos,g.at)>kGoalRouteM)
+        paths[&p-posts].reset(new(std::nothrow) npc::navigation::RouteState{});
+    p.active=false;
+}
+// Once a frame: a Step every npcgoal::kThinkMs (its power the hull's hp, the enemy groups and the friendly squads'
+// pressure from npcai.cpp), under the player's order too (the goal kept up to date, driving nothing); with none on it
+// (`drive`), the goal taken up when it changes or it starts driving.
+void PostGoal(unsigned char* v,Post& p,ULONGLONG ms,bool drive) noexcept {
+    if(!p.goalSet){npcgoal::SetBase(p.goal,npcgoal::HoldBase(p.home));p.goalSet=true;}
+    bool changed=false;
+    if(npcgoal::Due(p.goal,ms)) {
+        const float* pos=reinterpret_cast<const float*>(v+kPosition);
+        npcgoal::Group groups[npcgoal::kGroupsMost];
+        npcgoal::Friend friends[kGoalFriendsMost];
+        npcgoal::Context c;
+        c.ms=ms;std::memcpy(c.at,pos,12);c.leash=Cfg().npcGoalLeash;
+        const float hp=At<float>(v,kHp);c.power=std::isfinite(hp) && hp>0.0f ? hp : 0.0f;
+        c.groupCount=NpcGoalGroups(pos,groups,static_cast<int>(npcgoal::kGroupsMost),&c.engaged);c.groups=groups;
+        c.friendCount=NpcGoalFriends(friends,kGoalFriendsMost);c.friends=friends;
+        changed=npcgoal::Step(p.goal,c);
+        if(changed && Cfg().debug)Log("NPCPOST v=%p goal %s (%.0f,%.0f,%.0f), strength %.2f",v,npcgoal::Name(p.goal.current.kind),
+                                      p.goal.current.at[0],p.goal.current.at[1],p.goal.current.at[2],npcgoal::Strength(p.goal,c.power));
+    }
+    if(!drive){p.goalDriving=false;return;}
+    if(p.goal.current.kind==npcgoal::Kind::none)return;
+    if(changed || !p.goalDriving)ArmGoal(v,p);
+    p.goalDriving=true;
+}
+}  // namespace
+
 void NpcPostInput(unsigned char* v) noexcept {
     if(!Cfg().customNpcAi || v[kDead])return;
     const Family f=FamilyOf(v);
@@ -485,7 +531,12 @@ void NpcPostInput(unsigned char* v) noexcept {
     // its crew first sat, and walked it back there with its back to the Erginus (the player 2026-10-17). It keeps a post
     // only when the player gives it one on the map.
     if(f==Family::barga && !p->commanded && !p->routeArrival && MissionAiVehicle(v)){p->active=false;TakeBack(v,f,*p);return;}
-    if(!Cfg().tankReturnToPost && !p->commanded && !p->routeArrival){TakeBack(v,f,*p);return;}
+    // Its own goal while no order of the player's (nor a support route) is on it; an order taken: the goal waits under it.
+    if(Cfg().npcGoals && f!=Family::barga && !p->routeArrival)PostGoal(v,*p,ms,!p->commanded && p->cmd.order==Order::none);
+    else p->goalDriving=false;
+    // TankReturnToPost=0: no drive back to a post, its own hold's included; a goal that takes it elsewhere still drives.
+    const bool goalMoves=p->goalDriving && p->goal.current.kind!=npcgoal::Kind::hold;
+    if(!Cfg().tankReturnToPost && !p->commanded && !p->routeArrival && !goalMoves){TakeBack(v,f,*p);return;}
     const bool reads=f!=Family::carBase || (At<std::uint32_t>(v,kDriveMode)&1);   // a CarBase's slot 55 reads the stick
     // The Barga's stock AI walks after its target (the tanks' and the mechs' only turn): an NPC-driven Barga fights where
     // it stands, up to NpcLeash from its post (the soldiers' own leash round their anchor), and past it the plugin takes
@@ -500,7 +551,7 @@ void NpcPostInput(unsigned char* v) noexcept {
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     // A navigation waypoint is not an area guard post. The route planner supplies its arrival
     // contract; using the ordinary 6 m guard radius would swallow a 4 m grid edge without driving.
-    float arrival=p->routeArrival>0 ? p->routeArrival : Cfg().tankPostHold;
+    float arrival=p->routeArrival>0 ? p->routeArrival : p->goalDriving && p->goalArrival>0 ? p->goalArrival : Cfg().tankPostHold;
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
     const float* goal=p->at;
     float waypoint[3];
@@ -590,7 +641,12 @@ int TankCommandUnits(CommandUnit* out,int most) noexcept {
     for(const auto& p:posts)
         if(n<most && Available(p,ms) && ReadCommandUnit(p.ref,FamilyOf(static_cast<const unsigned char*>(p.ref.obj))==Family::carBase ?
                                                           "TANK" : "MECH",p.cmd,false,&out[n])) {
-            out[n].status=!IsOnlineAuthority(p.ref.obj) ? "REMOTE" : p.escort ? "FOLLOW" : p.active ? "RETURNING" : "AT POST";++n;
+            out[n].status=!IsOnlineAuthority(p.ref.obj) ? "REMOTE" : p.escort ? "FOLLOW" : p.active ? "RETURNING" : "AT POST";
+            if(Cfg().npcGoals && p.goalSet && p.goal.current.kind!=npcgoal::Kind::none) {   // its own goal (mapcmd.h CommandUnit::goal)
+                out[n].goal=static_cast<std::uint8_t>(p.goal.current.kind);out[n].goalDrives=p.goalDriving;
+                std::memcpy(out[n].goalAt,p.goal.current.at,12);
+            }
+            ++n;
         }
     return n;
 }

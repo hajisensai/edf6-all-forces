@@ -951,7 +951,12 @@ def read_original(root: str, path: str) -> bytes:
     """The map archive at `path` (in game `root`'s Mods/MAP) as its writer made it: a pooled one restored from the
     groups its state took textures to (only those are read), any other as it is on disk. What a writer that changes an
     archive the pool may have rewritten reads (tools/make_map_underlay.py's clone pass, the blocks' textures)."""
+    # An offline reader may inspect the isolated All Forces tree while the game is unmounted.
+    # Read the manifest and shared textures from the profile containing this archive.
     _mods, mapdir, _index, man_path = _paths(root)
+    isolated_map = os.path.join(root, modfiles.AF_DIR, 'MAP')
+    if os.path.normcase(os.path.dirname(os.path.abspath(path))) == os.path.normcase(os.path.abspath(isolated_map)):
+        mapdir, man_path = isolated_map, os.path.join(root, modfiles.AF_DIR, MANIFEST)
     with open(path, 'rb') as f:
         data = f.read()
     entry = load_manifest(man_path)['archives'].get(os.path.basename(path).upper())

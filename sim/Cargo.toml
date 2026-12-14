@@ -1,0 +1,29 @@
+[package]
+name = "edf6sim"
+version = "0.1.0"
+edition = "2021"
+description = "EDF6 自制地图的无画面批量对局模拟器（怪物与友军 NPC 平衡）"
+publish = false
+
+[lib]
+name = "edf6sim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "edf6sim"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.140"
+serde_path_to_error = "0.1.17"
+rayon = "1.12"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+debug = 1
+
+[profile.test]
+opt-level = 2

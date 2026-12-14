@@ -27,6 +27,9 @@ The run passes when:
     (SWDROP ok=1: gap within 0.03 m of expect = ride / cos(slope), plus the plane's misfit; a pool block under it, still
     in that block); the reference and DROPS_BEFORE more before the flight (lap=0, the newest published blocks), one every
     lap flown (lap>=1), no SWDROP fail;
+  - warps (SWJUMP, before the flight): the soldier warped JUMPS times onto the window's farthest block not laid stands
+    on it: the block live the tick after the warp (laid before the physics step), never more than 0.1 m under where it
+    was put, on the ground and within 0.1 m of the streamed surface at the end (ok=1);
   - towed (SWRUN mode tow=1: the player's soldier flown round the track, the foci the game's own): it reached the track's
     start (SWTOW at the start), kept within MOST_TOW_LAG m of the track point (SWPROBE tow_lag, p99) and the camera's eye
     within MOST_CAM m of it (cam: the camera follows the real object), every sample under the soldier itself;
@@ -54,6 +57,7 @@ MOST_TANK_SLIDE = 2.0      # m sideways off where the tank was placed at its fir
 MOST_LAP_MB = 32.0         # MB a lap from the second on may commit (either way)
 MOST_TOW_LAG = 100.0       # m the towed soldier may trail the track point (p99)
 MOST_CAM = 100.0           # m the camera's eye may be off the towed soldier, horizontally
+JUMPS = 4                  # warps checked before the flight (src/streamworld.cpp kJumps)
 DROPS_BEFORE = 3           # blocks dropped on before the flight (src/streamworld.cpp kDropsBefore)
 MOST_LATE_MS = 500.0       # ms from a focus wanting its block to the block being live
 DEFAULT_DIST = 50000.0
@@ -166,6 +170,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     every_drop = [x for x in (parse(r, 'SWDROP') for r in rows if 'SWDROP fail' not in r) if x]
     refs = [x for x in every_drop if x.get('ref') == 1]
     drops = [x for x in every_drop if x.get('ref') != 1]
+    jumps = [x for x in (parse(r, 'SWJUMP') for r in rows) if x]
     pool = next((int(m.group(1)) for m in (_POOL.search(r) for r in rows) if m), 0)
     drop_fails = [r[r.find('SWDROP'):] for r in rows if 'SWDROP fail' in r]
     late = [x for x in (parse(r, 'SWLATE') for r in rows) if x and x.get('phase') in ('fly', 'tank')]
@@ -263,6 +268,13 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     lap_drops = {x.get('lap') for x in drops if isinstance(x.get('lap'), int) and x['lap'] >= 1}
     laps_flown = len(fly_mem)
     why += [f'drop: {f}' for f in drop_fails]
+    if len(jumps) < JUMPS:
+        why.append(f'{len(jumps)} warps checked < {JUMPS}')
+    for x in jumps:
+        if x.get('ok') != 1:
+            why.append(f'warped onto block {x.get("key")} ({x.get("from")} m): live the next tick {x.get("live_next")}, '
+                       f'{x.get("drop")} m under where it was put, on the ground {x.get("ground")}, '
+                       f'{x.get("y")} against the surface {x.get("surf")}')
     if not refs:
         why.append('no reference drop (SWDROP ref=1: the ride height the others are judged by)')
     for x in refs + drops:
@@ -290,7 +302,8 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
             'fly_mb': fly_grew, 'fly_secs': fly_secs, 'late_ms': worst_late,
             'settle_secs': hold.get('secs') if hold else math.nan, 'worst_lap_mb': worst_lap['grew'] if worst_lap else math.nan,
             'tow': tow, 'tow_lag': p99(lags), 'cam': max(cams, default=math.nan),
-            'first_pubs': firsts, 'again_pubs': again, 'pool': pool, 'drops': len(drops),
+            'first_pubs': firsts, 'again_pubs': again, 'pool': pool, 'drops': len(drops), 'jumps': len(jumps),
+            'jump_drop': max((x['drop'] for x in jumps if _finite(x.get('drop'))), default=math.nan),
             'ride': refs[0].get('gap', math.nan) if refs else math.nan,
             'drop_off': max((abs(x['gap'] - x['expect']) for x in drops if _finite(x.get('gap')) and _finite(x.get('expect'))),
                             default=math.nan),
@@ -328,6 +341,8 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
         lines.append(f'rigid-body drops: {result["drops"]}, the ride height on the airfield {result["ride"]:.4f} m, at rest at most '
                      f'{result["drop_off"]:.4f} m off ride / cos(slope), the origin over the collision at most '
                      f'{result["seam"]:.4f} m off its gap over the height field')
+    if result.get('jumps'):
+        lines.append(f'warps: {result["jumps"]}, at most {result["jump_drop"]:.4f} m under where the soldier was put')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
     lines += result['why']
     return lines, result['pass']

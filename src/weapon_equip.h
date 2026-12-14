@@ -41,7 +41,12 @@ wlist::Badge Badge(int row) noexcept;
 // 求值（与原版界面显示的数一致；格式化见 wlist::FormatSpecLine）。文字表未载入时像原版一样先调 0xD9350 载入。
 // 表里没有这一行 / 读不到：false。
 bool ReadSpec(int row,wlist::WeaponSpec* out);
-int LevelCap() noexcept;                                  // -1：不封顶（GS+0x14FC8 为 0，或 0xD8850 返回 -1）
+int LevelCap() noexcept;                                  // -1：不封顶（上限不生效，或 0xD8850 返回 -1）
+// 当前模式是线下模式（ModeList 成员 8 为 0）。读不到当联机。
+bool OfflineMode() noexcept;
+// 线下等级上限生效：线下模式、开关 OfflineWeaponCap 开、线下钩子全部装上、不是测试场。护甲上限（mission_armor_floor）
+// 也按它。联机时恒 false（联机看原版 GS+0x14FC8，插件不写它）。
+bool OfflineCapInForce() noexcept;
 bool SplitScreen() noexcept;                              // 两位本机玩家（GS+0x14FF4），不计远端成员
 int CurrentClass(int player) noexcept;                    // GS+0x6E90+player*0x3E60；-1 读不到 / 不小于 ClassCount
 // 某兵种 6 个槽当前的行（-1 空；该兵种没有的槽也是 GS 里的原值）。

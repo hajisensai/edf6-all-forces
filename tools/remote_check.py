@@ -8,10 +8,12 @@ What it does, in order:
      index, so the real index and the working tree are untouched). check.py there sees the same changes against
      origin/main as it would here.
   2. Asks the build machine's host for a lease (`<lease_cmd> acquire <id>`): the host starts the build VM when it is
-     off. The host decides when that may happen (on this setup: only while the VM that shares its memory is idle);
-     its `[heartbeat]` lines are passed through while it waits. The lease is renewed every 4 minutes and given back at
-     the end (`release`), also on Ctrl+C; the host turns the VM off when no lease is left and reaps a lease not
-     renewed for 15 minutes (a killed run).
+     off. The host decides when that may happen (on this setup: only while the VM that shares its memory is idle) and
+     probes once, without queueing (2026-12-14: 「构建机改成秒探测一次，然后弄不上就不弄了，自动化」): when it may
+     not, `acquire` exits 3 within seconds and the same job runs on this machine instead (run_here) - check.py here,
+     or for --write-labels the configure / test_domains.py --write / configure here. The lease is renewed every
+     4 minutes and given back at the end (`release`), also on Ctrl+C; the host turns the VM off when no lease is left
+     and reaps a lease not renewed for 15 minutes (a killed run).
   3. Pushes the snapshot and origin/main to the build machine's repository, checks the snapshot out in the worktree
      named after this one (its build/ stays: incremental builds and the compile cache), and runs check.py there with
      the configured environment (the game folders). Its output streams here; its exit code is this one's.
@@ -48,6 +50,7 @@ CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'EDF
 RENEW_S = 240
 SSH_OPTS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30']
 LABELS = ('tests/test_labels.json', 'cmake/test_labels.cmake')
+BUSY = 3   # the host's acquire: the build machine may not start now (it does not queue)
 
 
 def _git(*args: str, env: dict | None = None) -> str:
@@ -79,6 +82,24 @@ def ssh(target: str, command: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(['ssh', *SSH_OPTS, target, command], **kw)
 
 
+def run_here(labels: bool, argv: list[str]) -> int:
+    """The job on this machine: what the build machine would have run, with this machine's game folders."""
+    if not labels:
+        return subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'check.py'), *argv], cwd=ROOT).returncode
+    configure = ['cmd', '/d', '/c', os.path.join(ROOT, 'build.cmd')]
+    env = dict(os.environ, EDF6_CONFIGURE_ONLY='1')
+    os.makedirs(os.path.join(ROOT, 'build'), exist_ok=True)
+    with open(os.path.join(ROOT, 'build', 'labels-configure.log'), 'w', encoding='utf-8') as log:
+        steps = ((configure, log), ([sys.executable, os.path.join(ROOT, 'tools', 'test_domains.py'), '--write'], None),
+                 (configure, log))
+        for cmd, out in steps:
+            rc = subprocess.run(cmd, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT if out else None).returncode
+            if rc:
+                break
+    print(f'remote_check: --write-labels here exited {rc}', flush=True)
+    return rc
+
+
 def check_args(argv: list[str]) -> list[str]:
     """check.py's options, with --base REV resolved here (HEAD here is the snapshot's parent there)."""
     out, i = [], 0
@@ -108,11 +129,13 @@ def main(argv: list[str]) -> int:
     if labels and args:
         print('remote_check: --write-labels takes no other option', file=sys.stderr)
         return 2
-    snap = snapshot()
-    print(f'remote_check: snapshot {snap[:10]} of {name}', flush=True)
-
     host, vm = cfg['host_ssh'], cfg['ssh']
-    if ssh(host, f'{cfg["lease_cmd"]} acquire {shlex.quote(lease)}').returncode != 0:
+    got = ssh(host, f'{cfg["lease_cmd"]} acquire {shlex.quote(lease)}').returncode
+    if got == BUSY:
+        print('remote_check: the build machine is not free; running on this machine', flush=True)
+        return run_here(labels, [a for a in argv if a != '--write-labels'])
+    if got != 0:
+        ssh(host, f'{cfg["lease_cmd"]} release {shlex.quote(lease)}')
         print('remote_check: the build machine did not start', file=sys.stderr)
         return 2
     stop = threading.Event()
@@ -123,6 +146,8 @@ def main(argv: list[str]) -> int:
 
     threading.Thread(target=renew, daemon=True).start()
     try:
+        snap = snapshot()
+        print(f'remote_check: snapshot {snap[:10]} of {name}', flush=True)
         repo, wt = cfg['repo'], f'{cfg["worktrees"]}/{name}'
         q = shlex.quote
         if ssh(vm, f'test -d {q(repo)} || git init -q --bare {q(repo)}').returncode:

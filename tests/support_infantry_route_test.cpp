@@ -322,7 +322,12 @@ int main() {
     for(;frames<18000 && !d.delivered;++frames)Tick();
     Check(d.delivered && std::fabs(At<float>(units[0],kPosition))<=kInfantryArrival+0.1f,
         "ordinary NPC Think inputs carry leader all the way from 900m entrance to final destination");
-    Check(q->cmd.order==Order::guard && !q->routeActive && q->guardShape==npc::formation::Shape::perimeter,
+    // Goals on (the default): the destination is the squad's own hold goal (npc_goal_logic.h), taken up on its next
+    // frame as a guard there with the configured formation; no order of the player's is made for it.
+    Check(q->cmd.order==Order::none && !q->routeActive && q->goal.base.kind==npcgoal::Kind::hold && q->goal.base.at[0][0]==d.plan.target[0],
+        "arrival makes the destination the squad's own hold goal");
+    Tick(false,false);Tick(false,false);
+    Check(Exec(*q).order==Order::guard && Exec(*q).at[0]==d.plan.target[0] && q->goalDriving && q->guardShape==npc::formation::Shape::perimeter,
         "arrival restores final guard and configured formation once");
     Check(follows==3 && At<void*>(units[1],kNpcLeaderOffset)==units[0],"entire ingress never recreates follower relationships");
     q->cmd={};q->routeActive=true;sessionOn=false;

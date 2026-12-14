@@ -1700,9 +1700,12 @@ void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool poi
     // Another machine's units: the points their authority keeps, as it published them (command protocol v7 Kind::ways).
     static float hostWays[kCmdUnits][mapcmd::kWaypointsMost][3];unsigned hostWayCount[kCmdUnits]{};
     static Command hostNow[kCmdUnits];
-    if(InSession())for(int i=0;i<g.count;++i)
-        if(!queues[i] && !IsOnlineAuthority(g.list[i].u.v))
-            hostWayCount[i]=ReadMapCommandWays(g.list[i].id,&hostNow[i],hostWays[i],mapcmd::kWaypointsMost);
+    // ...and their own goals (command protocol v13 Kind::goal): this machine lists another's unit with none.
+    static float hostGoalAt[kCmdUnits][3];std::uint8_t hostGoal[kCmdUnits]{};bool hostGoalDrives[kCmdUnits]{};
+    if(InSession())for(int i=0;i<g.count;++i)if(!IsOnlineAuthority(g.list[i].u.v)) {
+        if(!queues[i])hostWayCount[i]=ReadMapCommandWays(g.list[i].id,&hostNow[i],hostWays[i],mapcmd::kWaypointsMost);
+        if(!ReadMapCommandGoal(g.list[i].id,&hostGoal[i],&hostGoalDrives[i],hostGoalAt[i]))hostGoal[i]=0;
+    }
     // The aircraft's altitude (the map's tags): this machine's high / low and their height over the ground below.
     const mapcue::Altitudes altitudes=ActiveAltitudes(g);
     const mapbtn::CardSelection card=CardOf(g);   // reads the vehicles' seats (BOARD's room): before the lock
@@ -1749,6 +1752,8 @@ void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool poi
         m.of=reinterpret_cast<std::uintptr_t>(e.id.obj);
         m.groups=groups[i];m.ways=0;
         m.high=high[i];m.agl=agl[i];m.altSince=altSince[i];m.holdFire=e.u.holdFire;
+        m.goal=e.u.goal;m.goalDrives=e.u.goalDrives;std::memcpy(m.goalAt,e.u.goalAt,12);
+        if(hostGoal[i]){m.goal=hostGoal[i];m.goalDrives=hostGoalDrives[i] && e.u.now.order==Order::none;std::memcpy(m.goalAt,hostGoalAt[i],12);}
         if(const UnitQueue* q=queues[i])
             for(int w=0;w<q->w.n;++w)std::memcpy(m.way[m.ways++],q->w.next[w].at,12);
         else if(hostWayCount[i]) {   // another machine's: its current order from its host (this machine lists it with none)
@@ -2521,11 +2526,30 @@ void ShareQueues() noexcept {
     }
     SyncMapCommandWays(out,n);
 }
+// Host: this machine's units' own goals out to the clients' maps (command_net.cpp SyncMapCommandGoals), every kGoalShareMs.
+constexpr ULONGLONG kGoalShareMs=500;
+void ShareGoals() noexcept {
+    static ULONGLONG at=0;
+    if(!InSession()){at=0;return;}
+    const ULONGLONG ms=GetTickCount64();
+    if(at && ms-at<kGoalShareMs)return;
+    at=ms;
+    static MapCommandGoal out[kCmdUnits];
+    const int count=ListUnits(authorityList);
+    unsigned n=0;
+    for(int i=0;i<count;++i) {
+        const Entry& e=authorityList[i];
+        if(!e.u.goal || !IsOnlineAuthority(e.u.v))continue;
+        MapCommandGoal& o=out[n++];o.obj=e.id.obj;o.ctrl=e.id.ctrl;o.kind=e.u.goal;o.drives=e.u.goalDrives;std::memcpy(o.at,e.u.goalAt,12);
+    }
+    SyncMapCommandGoals(out,n);
+}
 void MapCommandQueueTick() noexcept {
     static ULONGLONG frame=~0ull;   // once a game frame (every soldier's pre-update and every vehicle's input call it)
     const ULONGLONG f=GameFrame();
     if(f==frame)return;
     frame=f;
+    ShareGoals();
     bool any=false,marching=false;
     for(const auto& q:unitQueues)any=any || q.w.active;
     for(const auto& p:paced)marching=marching || p.m.active;

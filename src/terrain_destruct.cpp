@@ -2065,6 +2065,7 @@ bool RoomRefuses() noexcept {
 
 bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
     if(RoomRefuses())return true;
+    if(StreamWorldNetReceive(peer,bytes,size))return true;   // the streamed ground's edit table (kinds 6..11)
     const terraindig::net::Stats before=node.Counts();
     node.Receive(peer,bytes,size);
     const terraindig::net::Stats& after=node.Counts();
@@ -2081,6 +2082,7 @@ bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,s
 }
 void Joined(std::uint32_t peer) noexcept {
     if(RoomRefuses())return;
+    StreamWorldNetJoined(peer);
     const terraindig::net::Stats before=node.Counts();
     node.Joined(peer);
     const terraindig::net::Stats& after=node.Counts();
@@ -2088,7 +2090,7 @@ void Joined(std::uint32_t peer) noexcept {
         Log("TERRAINDIG peer %u joined: %u events and %u piece grids sent",peer,after.joinEvents-before.joinEvents,
             after.joinSnapshots-before.joinSnapshots);
 }
-void NetReset() noexcept { node.RoomReset(); }
+void NetReset() noexcept { node.RoomReset();StreamWorldNetReset(); }
 
 // Every placement brought to the room's ledger (placeLock held): a guest's the host's events and grids; anything of
 // another map / run put back whole.
@@ -2622,15 +2624,18 @@ void TerrainDestructTick() noexcept {
     seen.erase(std::remove_if(seen.begin(),seen.end(),[now](const terraindig::Seen& s){ return s.frame+1<now; }),seen.end());
     muted.erase(std::remove_if(muted.begin(),muted.end(),[now](const Muted& m){ return m.frame+kMutedFrames<now; }),muted.end());
     ReleaseSRWLockExclusive(&heardLock);
-    // A streamed map: its ground is the stream's blocks (streamworld.cpp's edit table), the placed pieces' dig is not run.
-    if(StreamWorldTakesBlasts()) {
-        for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
-        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth);
-        blasts.clear();melted.clear();
-    }
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
     // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
     const bool refused=RoomRefuses();
+    // A streamed map: its ground is the stream's blocks (streamworld.cpp's edit table, the room's: streamworld_net.h), the
+    // placed pieces' dig is not run; the room refusing, nothing of it digs either.
+    if(StreamWorldTakesBlasts()) {
+        if(!refused) {
+            for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
+            for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth);
+        }
+        blasts.clear();melted.clear();
+    }
     const auto buildingRun=node.Book().Of();
     if(!refused && buildingRun.data==env.Data())buildingnet::Tick(buildingRun.data,buildingRun.run);
     else buildingnet::Suspend();

@@ -5,7 +5,12 @@
 #include "code_signatures.h"
 #include "memory.h"
 #include "weapon_records.h"
+#include "config.h"
+#include "debug_spawn.h"
+#include "level_cap_logic.h"
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <memory>
 #include <tuple>
@@ -17,7 +22,8 @@ namespace {
 constexpr std::size_t kGameStatus=0x20B2890;      // GS*
 constexpr std::size_t kRowCount=0xE23F0,kGetRow=0xE1CF0,kFindRow=0xE1BA0,kLevelCap=0xD8850;
 constexpr std::size_t kGsTable=0x130,kTableRows=0x188;   // cfg = GS+0x130；[cfg+0x188] 为空：表未载入
-constexpr std::size_t kGsCapOn=0x14FC8;           // 字节：等级上限生效（0x8BC863）
+constexpr std::size_t kGsMode=0x148,kModeOnline=0x68;   // GS+0x148：当前模式的 ModeList 节点；成员 8（是否在线）= 节点 + [节点+8] + 0x68
+constexpr std::size_t kGsCapOn=0x14FC8;           // 字节：联机房间的等级上限生效（原版自己写，插件只读，见 OfflineModeRaw 上的说明）
 constexpr std::size_t kGsClass=0x6E90,kGsEquipped=0x6E98,kGsPlayerStride=0x3E60,kGsClassStride=0x18;
 constexpr std::size_t kRowName=0x00,kRowCategory=0x10,kRowLevel=0x20;
 // The class table (SoldierInit, [cfg+0x20]): count, slots of a class, a class's display name (EDF.dll's own text).
@@ -72,14 +78,57 @@ bool GetRowRaw(int row,unsigned char* buffer) noexcept {
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+// 线下模式（ModeList 成员 8「是否在线」为 0，docs/weapon-level-cap-re.md §4b）的玩家武器等级上限。线下原版缺两层：
+// 数据（成员 7 的元素 6 是整数 0，0xE2710 返回 -1）和生效判定。数据这层在 PreviousDropCap 里换成与房间规则同一套的
+// 「上一关掉落上限」。生效判定不借原版标志 GS+0x14FC8：它只由原版的房间 / 会话代码写（0x8F2747 / 0x9016FF / 0x786A62
+// / 0x786A80），插件去写就要和这些写入抢时序（进房时冲掉原版置的值、谓词先读标志后算上限）。改为把读这个标志的两处
+// 界面判定换成插件的同一比较（OverCapPredicate / OverCapLevel）：联机照读原版标志，线下用 OfflineCapActive，无状态、
+// 每次调用现算，所以没有要配对的置位 / 撤回。测试场（线下 / 联机同一内容号）不限制（用户 2026-10-17：「测试场不限制武器等级」）。
+std::atomic<bool> offlineHooks{false};   // 线下的三处挂接（谓词槽、两处 0x95B1E0 调用、0x8B43F6）全部装上
+bool OfflineModeRaw(unsigned char* gs) noexcept {
+    __try {
+        if(!gs || !Readable(gs+kGsMode,8))return false;
+        const unsigned char* node=At<unsigned char*>(gs,kGsMode);
+        if(!node || !Readable(node,0x10))return false;
+        const auto at=At<std::int32_t>(node,8);
+        return Readable(node+at+kModeOnline,4) && At<std::int32_t>(node+at,kModeOnline)==0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+bool OfflineCapActive(unsigned char* gs) noexcept {
+    return offlineHooks.load(std::memory_order_acquire) && Cfg().offlineWeaponCap && OfflineModeRaw(gs) && !TestRangeMode();
+}
+// 上限此刻是否生效（levelcap::InForce）：联机读原版标志，线下看插件开关。
+bool CapInForceRaw(unsigned char* gs) noexcept {
+    __try {
+        if(!gs || !Readable(gs+kGsCapOn,1))return false;
+        const bool offline=OfflineModeRaw(gs);
+        return levelcap::InForce(offline,offline && OfflineCapActive(gs),At<unsigned char>(gs,kGsCapOn)!=0);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 int LevelCapRaw() noexcept {
     __try {
         unsigned char* gs=Gs();
-        if(!gs || !Readable(gs+kGsCapOn,1) || !At<unsigned char>(gs,kGsCapOn))return -1;
+        if(!CapInForceRaw(gs))return -1;
         const int cap=reinterpret_cast<LevelCapFn>(image+kLevelCap)(gs);
         return cap<0 ? -1 : cap;
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
+// 原版两处超限判定的替身，比较与原版相同（levelcap::OverCap，无符号），只是「是否生效」换成 CapInForceRaw，且先定生效、
+// 后取上限（原版先读标志后调 0xD8850；现在 0xD8850 的钩子不写任何东西，先后已无差别）。
+bool OverCapRaw(unsigned level) noexcept {
+    __try {
+        unsigned char* gs=Gs();
+        if(!CapInForceRaw(gs))return false;
+        return levelcap::OverCap(true,static_cast<int>(level),reinterpret_cast<LevelCapFn>(image+kLevelCap)(gs));
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+// HUiHQWeaponSelect 的谓词 std::function<bool(int)>（lambda_1 的 _Func_impl vtable 0x1806918 槽 2 = _Do_call(this, int&&)，
+// 原版 0x8BC850）：武器行等级超限时界面标灰、不让换上。
+bool __fastcall OverCapPredicate(void*,const int* level) noexcept {
+    return level && OverCapRaw(static_cast<unsigned>(*level));
+}
+// 0x95B1E0(level)：本部状态（HUiHQCurrentStatus 0x8ACD20）与 0x884840 的武器名染色，超限时换成 0x1F77730 那个颜色。
+bool __fastcall OverCapLevel(unsigned level) noexcept { return OverCapRaw(level); }
 // ---- 说明栏属性（0xD8A90 的读法）。SEH 里只碰 POD，字符串复制出来再转成 wlist 类型。 ----
 constexpr std::uint32_t kSpecLinesMost=48,kSpecParamsMost=10;   // $0..$9：0xD9B80 只认一位数字
 constexpr std::size_t kSpecTextMost=256;
@@ -170,7 +219,7 @@ int ClassCountRaw() noexcept {
 }
 
 constexpr unsigned kCapTail=0xD887B,kStockCap=0xE2710,kMissionRows=0xE0650,kDropCurve=0xE26C0;
-constexpr unsigned kDropCandidates=0xD81E0,kFreeCandidates=0x417B0,kCapPositiveBranch=0x786A59;
+constexpr unsigned kDropCandidates=0xD81E0,kFreeCandidates=0x417B0,kCapPositiveBranch=0x786A59,kPredicateSkip=0x8B43F6;
 using StockCapFn=int(__fastcall*)(void*,int,float);
 struct CandidateRows { void* reserved; const unsigned* rows; std::size_t capacity,count; };
 static_assert(sizeof(CandidateRows)==0x20);
@@ -224,9 +273,52 @@ int MissionDropCap(unsigned char* cfg,int difficulty,int stock) {
 
 int __fastcall PreviousDropCap(unsigned char* cfg,int difficulty,float progress) noexcept {
     const int stock=reinterpret_cast<StockCapFn>(image+kStockCap)(cfg,difficulty,progress);
-    if(stock<0)return stock;  // uncapped offline modes, the test range and uncapped DLC difficulties
+    unsigned char* const gs=Gs();
+    bool offline=false;
+    __try { offline=cfg==gs+kGsTable && OfflineCapActive(gs); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    // The test range and uncapped DLC difficulties stay uncapped; an offline mode's -1 is the data layer above.
+    if(stock<0 && !offline)return stock;
     __try { return MissionDropCap(cfg,difficulty,stock); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return stock; }
+}
+
+// 线下上限的界面挂接，全有或全无（不留「上限算了、界面没拦」或反过来的半装）：
+//  1. 谓词 vtable 槽 0x1806928：0x8BC850 → OverCapPredicate；
+//  2. 0x95B1E0 的两处调用 0x885603 / 0x8AD203 → OverCapLevel；
+//  3. 选武器界面构造 0x8B43F6 `je 0x8B4447`（成员 8 为 0 就不挂谓词）→ nop nop，线下也挂。
+// 1、2 是原版判定的替身（联机结果与原版相同），3 才让线下生效，所以放最后；任何一步不成就把已做的逐字节还原、
+// offlineHooks 保持 false（OfflineCapActive 为假：0xD8850 线下照原版返回 -1），记一行日志。
+constexpr unsigned kPredicateSlot=0x1806928,kPredicateStock=0x8BC850,kHqOverCap=0x95B1E0;
+constexpr unsigned kHqOverCapCalls[]={0x885603,0x8AD203};
+bool InstallOfflineHooks() noexcept {
+    void** const slot=reinterpret_cast<void**>(image+kPredicateSlot);
+    if(!edf::PatchVtableSlot(slot,image+kPredicateStock,reinterpret_cast<void*>(&OverCapPredicate))) {
+        Log("WEQUIP offline cap off: the weapon page's predicate slot %#x does not hold %#x",kPredicateSlot,kPredicateStock);
+        return false;
+    }
+    unsigned char stock[std::size(kHqOverCapCalls)][5]{};
+    std::size_t done=0;
+    for(;done<std::size(kHqOverCapCalls);++done) {
+        unsigned char* site=image+kHqOverCapCalls[done];
+        bool changed=false;
+        if(!Readable(site,5))break;
+        std::memcpy(stock[done],site,5);
+        if(!RedirectCall(site,image+kHqOverCap,reinterpret_cast<void*>(&OverCapLevel),changed) && !changed)break;
+    }
+    const unsigned char skip[]={0x74,0x4F},attach[]={0x90,0x90};
+    if(done==std::size(kHqOverCapCalls) && edf::PatchCode(image+kPredicateSkip,skip,attach,sizeof(skip))) {
+        offlineHooks.store(true,std::memory_order_release);
+        return true;
+    }
+    Log("WEQUIP offline cap off: %s is not the code read",done<std::size(kHqOverCapCalls) ? "a call of 0x95B1E0" : "0x8B43F6");
+    for(std::size_t i=0;i<done;++i) {
+        unsigned char* site=image+kHqOverCapCalls[i];
+        unsigned char now[5];
+        std::memcpy(now,site,5);
+        edf::PatchCode(site,now,stock[i],5);
+    }
+    edf::PatchVtableSlot(slot,reinterpret_cast<void*>(&OverCapPredicate),image+kPredicateStock);
+    return false;
 }
 
 bool InstallDropCap() noexcept {
@@ -252,10 +344,17 @@ bool InstallWeaponEquip() noexcept {
     ready=CheckSignatures(kSignatures,"WEQUIP");
     const bool cap=ready && InstallDropCap();
     const bool floor=ready && missionarmor::Install();
-    Log("WEQUIP ready=%d previous mission drop cap=%d mission armor floor=%d",ready,cap,floor);
+    // 线下上限要数据层（cap）与护甲那层（floor）都在；缺一层就整项不启用。
+    const bool offline=cap && floor && InstallOfflineHooks();
+    Log("WEQUIP ready=%d previous mission drop cap=%d mission armor floor=%d offline level cap=%d",ready,cap,floor,offline);
     return ready;
 }
 bool Ready() noexcept { return ready; }
+bool OfflineMode() noexcept { return ready && OfflineModeRaw(Gs()); }
+bool OfflineCapInForce() noexcept {
+    if(!ready)return false;
+    __try { return OfflineCapActive(Gs()); } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
+}
 
 int RowCount() noexcept { return ready ? RowCountRaw() : -1; }
 

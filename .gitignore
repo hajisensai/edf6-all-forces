@@ -40,3 +40,6 @@ edf41port_dev/
 
 # EDF4.1 asset packs (tools/export_edf41_assets.py; pylib/edf41src.py looks for edf41/ next to the installer): never committed
 /edf41/
+
+# The balance simulator's cargo build output (sim/, docs/feature-2026-12-14-balance-sim.md)
+sim/target/

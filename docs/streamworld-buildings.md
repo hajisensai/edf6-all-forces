@@ -1,0 +1,142 @@
+# 真实建筑：安装期按地点生成可破坏建筑包
+
+用户原话：「不一定一定要用卫星图吧，可以部分换成真的那种建模？」「真实建筑只能在安装时按地点生成好 我们直接改掉就是，非得限制于原版干什么」。
+
+实现：`pylib/building_footprints.py`（读轮廓）、`pylib/building_gen.py`（生成模型、切包、物件表、校验）、`pylib/building_preview.py`（预览图），入口是 `tools/worldmap_buildings.py`，测试是 `tests/test_worldmap_buildings.py`。运行时怎么挂载附加包见 [streamworld-objects-re.md](streamworld-objects-re.md) §5.6–5.8。
+
+标记：（实）已离线验证；（推）推测，未实机验证。
+
+## 1. 路线结论
+
+一座原版可破坏建筑由下列文件组成（实，读 NW_DANTI01、NW_KOUSOUBLD601、IG_HEIGEN601）。下表同时写出每项在本生成器里是从零生成，还是用了原版模板。
+
+| 组成 | 原版 | 本生成器 |
+|---|---|---|
+| 主模型 `<stem>.mdb`（RAB 的 MODEL 目录） | 根 bone 下每个 object 一根 kind 2 bone；顶点是 half4 坐标，60 字节 | **从零生成**。写法同 `map_build.model_mdb`（X-Morph 地图已在实机跑通）：单根 kind 2 bone、float3 坐标、64 字节顶点、shader `snd_BRDF_Map_Common` |
+| LOD `<stem>_lod.mdb` | 同结构的简化版 | **从零生成**：只取外环并按 1 m 简化，去掉内院和裙边；坡顶压成平顶 |
+| 贴图（RAB 的 TEXTURE / HD-TEXTURE 目录） | 按名在**同一档案**内绑定 | **从零生成**：程序化外立面（office / apartment / house / old_eu / industrial 五种风格 × 3 种色调）、3 种屋顶、混凝土裙边，编码为 BC7；法线贴图与 rmo 用平贴 |
+| 主体碰撞 `<stem>.<stem>`（MAD collision.hkt） | 主体用 hknpCompressedMeshShape | **从零生成**：`hkcms_build` 写 compressed mesh（超过一个 section 时外面包一层 compound）。只有物理系统和库段借用 donor `IG_HEIGEN601.MAD`，与 `map_build.mad` 相同 |
+| MAC | 包里必须有 `map.mapo` | **从零生成**：只写空表的 mapo 头（`'MAPO', 0, 0…`，即 map_pack `_empty_mapo` 的结果） |
+| 碎块 `_hk.mdb` / `_hk.hkt`，以及 mapo +0x58 表 | 可破坏建筑基本都有 | **v1 不生成**，见下节 |
+| IDX | — | `map_pack_index.entries` 生成，与 `tools/map_pack.py` 同一套 |
+
+所以除碰撞 donor 外全部从零生成，不必拿原版建筑当模板替换几何。donor 只是物理系统的外壳，各个 body 都是新写的。
+
+### 破坏：v1 不带碎块（与「预碎裂方案 B」的差异）
+
+- 2026-12-08 定的是预碎裂方案 B：逐层连锁坍塌加粉尘。v1 **没有做到**，被毁时走原版「部件没有碎块数据」的路径。
+  - 原版本身就容忍悬空的 `_hk` 名：DANTI01 有 65 个部件的 `_hk.mdb` / `_hk.hkt` 在 RAB / MAD 里不存在（实）。
+  - 探针的 `StemNames` 也照写这两个名字。
+  - 被毁时的观感（整栋消失，或主模型当一块残骸）**未实机验证**（推）。
+- 为什么不在 v1 生成碎块：
+  - 原版里，有 `_hk.hkt` body 的建筑 100% 都有 mapo +0x58 表项（实，统计），说明这张表很可能必需。
+  - 表项每块的结构是：名字、6 条 8 字节记录（4 个 half）、2 个相同的 float（约等于盒半对角线）。语义没有解完；加载器 `0x18C5E0` 的消费方也没追完。
+  - 照猫画虎写出来，一旦实机出错就无从查起。
+- v2 的预碎裂路线（与方案 B 一致）：
+  - `_hk.mdb`：每块一根 kind 2 bone 加一个 object（原版就是这样，实）。
+  - `_hk.hkt`：每块一个 Box / Convex body，`hkshape.build_hull` 已能写凸包。
+  - 按楼层水平切片，再按开间竖切。
+  - +0x58 表项：先逆向 `0x18C5E0` 和它的消费方，再生成。
+
+## 2. 数据
+
+| 源 | 地点 | 原始数据（仓库外） | 许可与署名 |
+|---|---|---|---|
+| OpenStreetMap（Overpass `out geom`，建筑 way 加 relation） | prague | `D:\APP\edf6-models\worldmap\buildings\osm\prague\overpass.json`，旁边的 `query.txt` 记录查询语句 | ODbL 1.0。必须署名「© OpenStreetMap contributors」。生成的包属于衍生数据库，若公开分发需同样以 ODbL 提供 |
+| PLATEAU 3D Tiles（notexture，LOD1） | sakae（名古屋中区） | `D:\APP\edf6-models\worldmap\buildings\plateau\sakae\`（81 个 b3dm 加 tileset.json，`source.txt`） | 国土交通省 PLATEAU，政府標準利用規約 2.0（与 CC BY 4.0 兼容）。署名「出典：国土交通省 PLATEAU」 |
+
+- 下载只带通用 User-Agent（`worldmap-fetch/1 (python-urllib)`），不带任何个人或项目信息。
+- 下载物按不可信数据处理：
+  - 只按 JSON / b3dm 解析；每个字段都做类型和范围检查，不合格就丢弃并计数（`Stats`）。
+  - 读取时用 `python -I` 运行。
+- 坐标换算到站点帧（`geoproj.geo_to_site`），与 `tools/worldmap_hires.py` 用同一套站点划分。
+
+## 3. 生成规则（`building_gen.py`）
+
+### 轮廓
+
+- 清理：去掉闭合点，去掉 2 cm 内的重复点和共线点，再用 Douglas-Peucker 按 0.25 m 简化。外环统一为逆时针，洞统一为顺时针。
+- 丢弃：面积 < 12 m² 或 > 4 万 m²、自交、顶点数 > 400、高度不在 2–400 m 之间。
+- OSM 的标签处理：
+  - 跳过 `building=roof|carport|ruins…`，也跳过带 `min_height` 的（悬空部分）。
+  - 高度优先取 `height`（它是屋顶顶点高），其次 `building:levels` × 3 m，都没有时按类型取 2 或 3 层。
+  - 屋顶形状取 `roof:shape`。
+- PLATEAU：用朝下三角面的边界环作为轮廓，高度用「計測高さ」。
+
+### 规范化
+
+- 以最小面积外接矩形定朝向（角度落在 ±45° 内），局部坐标量化到 0.25 m。
+- 正矩形的边长量化到 0.5 m。
+- 环从字典序最小的顶点起算。这样，平移、旋转后的同一轮廓得到同一个 Shape（测试里核对过）。
+- 模型键 = (环, 墙高 0.5 m, 屋顶, 屋顶高, 风格, 色调, 裙边)。在包内相同 Shape 共用一个模型。
+
+### 网格
+
+- 墙：每条边出一个 quad。u 方向按开间计（4 m 一格，取整），v 方向按层计（层高 ≈ 3.2 m，取整）。
+- 裙边：从 −skirt 到 0，用混凝土材质。原点放在足迹下**最高**的地面上；skirt = ceil(地面高差 + 0.5)，最少 1 m，最多 24 m，用来盖住坡地缺口。
+- 屋顶：
+  - 平顶用耳切三角化，洞先桥接进外环。
+  - 只有矩形能做双坡（gabled）或四坡（hipped）：日本的小楼默认四坡；欧洲 ≤ 16 m、边长 ≤ 40 m 的 old_eu / house 默认双坡；OSM 写明形状的按标签。
+- 绕序与原版建筑一致：cross(b − a, c − a) 沿法线方向（实，读 ksm_ym_parkbridge01 统计 2740 / 0，测试逐三角形核对）。
+
+### 风格、耐久与命名
+
+- 风格：
+  - 日本：≥ 25 m 为 office，≥ 9.5 m 为 apartment，其余为 house。
+  - 欧洲：按 OSM 类型和高度分到 office / old_eu / house / industrial。
+  - 色调由源 key 的哈希决定。
+- 耐久：clamp(3.5·√面积·层数, 20, 5000)。按原版两个例子粗校：`nw_map_apartments1020_01` 为 70，`com_nw_bd4030_01low` 为 1200（推，手感待实机调）。
+- 分包：
+  - 按 1024 m 流式块切，包名 `EDF6BLD_<地点>_<cx>_<cz>`（负数写成 m）。超过 50 MB 时按中位数四分，后缀 a–d。
+  - 每个包带齐自己用到的贴图（贴图只在同一个 RAB 内绑定），模型名与贴图名都加包前缀（`bd_<地点>_<cx>_<cz>_NNNN`）。原因是同一个名字若出现在两个包的索引里，会归先读到的那个。
+  - stem 长度 < 40，满足探针的 kStemMax − 8。
+
+### 物件表 `<site>.buildings.json`（v1）
+
+- 字段：`format`、`version`、`data_version`、`site`、`frame`、`block_m` = 1024、`packs`、`models`（pack / mdb / lod / hkt / 尺寸 / 屋顶 / 风格）。
+- 物件按块存：`blocks[{cx, cz, objects[{id, model, pack, pos, yaw_deg, durability, source}]}]`。
+- `id` 按 §3.6 计算：FNV-1a64(数据版本, cx, cz, 块内序号)。
+- 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = 东，y = 上，z = −北；yaw 从上方看逆时针，对应右手 R_y。这个**轴向约定是本生成器定的**，运行时要按同一约定映射（推：mapb 的旋转符号还没在实机核对）。
+- 另一个子代理在定义正式的「站点物件表」格式；格式出来后在 `Generator.build` 末尾转换，或改写 `table` 即可。
+
+## 4. 离线验证（`validate`，测试与 build 都会跑）
+
+- 为每个模型造一条 `.mosb` 记录。部件名照探针 `StemNames` 写：mdb、hkt、lod、`_hk` 对。
+- 用 `map_resources.unresolved_resources(MAC, 各包 RAB 名并集, 各包碰撞组并集)` 检查，必须为空。
+- LOD 另查，因为 `needs` 不管 +0x28 字段，而 Preload 会查它，查不到就崩。
+- 每个名字只能出现在一个包的 IDX 里，并且正好是物件表里那个物件所属的包。
+- 回读：每个 mdb 读回（1 bone、1 object），贴图都在本包的 RAB 里；每个 MAD body 读回，形状是 compressed mesh 或其 compound。
+- 测试额外覆盖：
+  - 把包删掉一个，必须报 unresolved。
+  - 耳切面积守恒；内院墙的法线朝向院内。
+  - mdb 写出后读回，再写一次，字节一致。
+
+## 5. 样例统计（2 km × 2 km，地面高度取自 hires 包）
+
+| 站点 | 建筑 | 不同形状 | 模型（各包之和） | 包 | 磁盘 | 常驻（解压后的 mdb + HD 贴图 + MAD） | 三角形 |
+|---|---|---|---|---|---|---|---|
+| prague（OSM） | 2730 | 2725 | 2726 | 4 | 30.5 MB（最大 9.7 MB） | 77 MB（最大包 25 MB） | 17.0 万 |
+| sakae（PLATEAU） | 4777（另有 2 个被拒） | 4768 | 4773 | 4 | 32.6 MB（最大 11.1 MB） | 80 MB（最大包 27 MB） | 13.5 万 |
+
+- 真实轮廓几乎不重复，实例复用只有约 0.2%。把 400 m² 以下的近矩形也装成盒子试过，也只省了约 0.4%，因此没有采用：不为复用牺牲轮廓。
+- 每个流式块（1 km²）约 10 MB、约 25 MB 常驻，按 17 ms/MB 估算开包 ≈ 0.2 s（推）。
+- 常驻量里没有算引擎为每个物件建的 Havok body 和 render 实例（推：每个物件还会再多出一些）。
+
+## 6. 命令
+
+```
+python -I tools/worldmap_buildings.py fetch osm prague          # 或 fetch plateau sakae
+python -I tools/worldmap_buildings.py build prague --source osm --hires D:\APP\edf6-models\worldmap\hires\EDF6VehicleCrew.worldhires.bin --out DIR --preview DIR
+python -I tools/worldmap_buildings.py sample --out DIR          # 内置 3 座楼的单包 EDF6BLDPK_SAMPLE
+python tests/autopilot/streamworld_objects_run.py --b edf6bldpk_sample_0002 --pack-dir DIR --n 3   # 实机：探针放 3 栋生成楼
+```
+
+## 7. 未解决项
+
+1. **实机未验证**：生成的包能否被探针挂载、能否渲染、碰撞是否生效、被毁时的表现，都要用上面的探针命令跑一次。这一步也会验证轴向与 yaw 的符号。
+2. 碎块与 mapo +0x58 表（v2，见 §1）。
+3. 非矩形轮廓一律平顶。布拉格老城多为坡顶，要做直骨架（straight skeleton）屋顶。
+4. 运行时还没有读物件表的代码。现在的探针只能把同一个 stem 放 N 份，还不能按表放置。
+5. 贴图只有一个开间 × 一层的平铺，底层没有店面，屋顶没有设备。
+6. 「耐久」和「风格」的阈值是粗估，要在实机调手感。
+7. 联机（「所有功能都要支持联机」）：物件表与包都是安装期确定性产物，同一版本同一输入应得到逐字节相同的包（实：内置样例两次生成的 MAC / RAB / MAD / IDX / 物件表逐字节相同），所以客户端各自生成即可对齐。被毁状态的同步要走流式物件的 id（§3.6），在运行时那一侧实现，本生成器不涉及。
