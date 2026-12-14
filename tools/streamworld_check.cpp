@@ -10,7 +10,9 @@
 //
 //   cmake --build build --target streamworld_check && build\streamworld_check.exe
 #include "streamworld_logic.h"
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -291,6 +293,129 @@ void Impacts() {
     Check(under.hit && under.t==0.0,"already under: immediate");
     Check(!PredictImpact(ed,high,still,g,0.0).hit,"zero time: none");
 }
+// ----------------------------------------------------------------------------------------------- the runtime's ground
+void PutU32(std::vector<unsigned char>& b,std::uint32_t v) { for(int s=0;s<32;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
+void PutF32(std::vector<unsigned char>& b,float f) { std::uint32_t v;std::memcpy(&v,&f,4);PutU32(b,v); }
+// pylib/streamworld.py pack_stream's layout, written here by hand.
+std::vector<unsigned char> StreamBytes() {
+    std::vector<unsigned char> b={'E','D','S','W'};
+    PutU32(b,1);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
+    PutF32(b,kHeightOffset);PutF32(b,kHeightScale);b.push_back(0xFF);b.push_back(0x1F);b.push_back(0);b.push_back(0);
+    for(int k=0;k<kPoolSlots;++k) {
+        char model[32]={},body[64]={};
+        std::snprintf(model,sizeof model,"edf6sw_blk_%02d",k);
+        std::snprintf(body,sizeof body,"edf6sw_blk_%02d.edf6sw_blk_%02d_edf6underlay0",k,k);
+        b.insert(b.end(),model,model+32);b.insert(b.end(),body,body+64);
+        const bool ring=k<25;
+        PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k/5) : -2560.0f+1024.0f*static_cast<float>(k-25));
+        PutF32(b,ring ? -2400.0f : -1800.0f);
+        PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k%5) : -2560.0f);
+        PutU32(b,0);
+    }
+    return b;
+}
+
+void Runtime() {
+    // The STREAM file: the installer's layout reads, anything else is refused with a reason.
+    std::vector<unsigned char> s=StreamBytes();
+    StreamFile f;const char* why="";
+    Check(s.size()==3400 && ParseStream(s.data(),s.size(),f,&why),"the installer's STREAM file reads",why);
+    Check(f.slots.size()==static_cast<std::size_t>(kPoolSlots) && f.flatQ==8191 && std::strcmp(f.slots[7].model,"edf6sw_blk_07")==0 &&
+          f.slots[7].park[0]==-1536.0f && f.slots[7].park[1]==-2400.0f && f.slots[7].park[2]==-512.0f &&
+          f.slots[27].park[1]==-1800.0f,"its slots: names and parking places");
+    std::vector<unsigned char> bad=s;bad[0]='X';
+    Check(!ParseStream(bad.data(),bad.size(),f,&why),"a wrong magic is refused");
+    bad=s;bad.pop_back();
+    Check(!ParseStream(bad.data(),bad.size(),f,&why),"a short file is refused");
+    bad=s;bad[16+3]^=0x40;   // block size changed
+    Check(!ParseStream(bad.data(),bad.size(),f,&why),"another block size is refused");
+    bad=s;std::memcpy(bad.data()+40+112+96,bad.data()+40+96,12);   // slot 1 parked on slot 0's place
+    Check(!ParseStream(bad.data(),bad.size(),f,&why),"two slots on one place are refused");
+
+    // Nearest-step quantisation: every height within half a step of its stored value (the dig's floor is not).
+    double worst=0.0;
+    for(int i=0;i<20000;++i) {
+        const double h=-300.0+i*0.0317;
+        worst=std::max(worst,std::fabs(StoredLocal(QuantizeNear(h))-h));
+    }
+    char d[128];std::snprintf(d,sizeof d,"worst %.5f m, half a step %.5f m",worst,kHalfStep);
+    Check(worst<=kHalfStep+1e-4,"a stored sample is within half a step of its height",d);
+    Check(kBodyY+static_cast<double>(kHeightOffset)>=-3000.0 && kBodyY+kHeightMax<=3000.0,"a live block's box is inside the stock physics world");
+
+    // The surface: on the grid the stored samples, between them the fold; it never leaves the final ground by more than
+    // half a step plus the cell's own bend.
+    Edits ed;
+    ed.Apply(Ev(1,612.0,-300.0,40.0,9.0));
+    const double oy=-37.25;
+    const double gx=608.0,gz=-304.0;
+    Check(std::fabs(SurfaceY(ed,oy,gx,gz)-(StoredLocal(QuantizeNear(ed.Sample(gx,gz)-oy))+oy))<1e-9,"on a grid point: its stored sample");
+    double bend=0.0;
+    for(int i=0;i<4000;++i) {
+        const double x=500.0+i*0.173,z=-380.0+i*0.091;
+        bend=std::max(bend,std::fabs(SurfaceY(ed,oy,x,z)-ed.Sample(x,z)));
+    }
+    std::snprintf(d,sizeof d,"worst %.3f m",bend);
+    Check(bend<1.5,"the surface follows the dug ground within a cell's bend",d);
+    // The fold: the B-C diagonal splits a cell; both triangles meet on it.
+    Check(std::fabs(FoldHeight(0,1,2,7,0.5,0.5)-1.5)<1e-12 && std::fabs(FoldHeight(0,1,2,7,0.5000001,0.5000001)-1.5)<1e-5,"the fold is continuous on B-C");
+    Check(FoldHeight(0,1,2,7,1,1)==7.0 && FoldHeight(0,1,2,7,0,0)==0.0,"corners A and D");
+
+    // The block build: its samples are the surface's, its leaves' vertices the samples' own heights, neighbours share an edge.
+    BlockBuild a,b;
+    BuildBlock(ed,{0,-1},oy,a);
+    BuildBlock(ed,{1,-1},oy,b);
+    Check(a.q.size()==static_cast<std::size_t>(kSamples*kSamples) && a.verts.size()==static_cast<std::size_t>(kLeaves*kLeafVerts),"a block's sizes");
+    bool edge=true;
+    for(int j=0;j<kSamples;++j)edge=edge && a.q[static_cast<std::size_t>(j)*kSamples+kCells]==b.q[static_cast<std::size_t>(j)*kSamples];
+    Check(edge,"neighbours' shared edge stores the same samples");
+    const int i=152,j=176;   // in the crater (world 608, -848 + 704 = -320)
+    const int lc=i/kLeafCells,lr=j/kLeafCells,c=i%kLeafCells,r=j%kLeafCells;
+    const terraindig::Vertex& v=a.verts[static_cast<std::size_t>(lr*kLeavesPerSide+lc)*kLeafVerts+static_cast<std::size_t>(r)*kLeafSide+c];
+    Check(v.p[0]==static_cast<float>(i*kCell) && v.p[2]==static_cast<float>(j*kCell) &&
+          v.p[1]==Dequantize(a.q[static_cast<std::size_t>(j)*kSamples+i]),"a vertex: its sample's model place and stored height");
+    Check(std::fabs(static_cast<double>(v.p[1])+kBodyY+oy-SurfaceY(ed,oy,i*kCell,-1024.0+j*kCell))<1e-3,"the vertex is the surface there");
+    const double nl=std::sqrt(v.n[0]*v.n[0]+v.n[1]*v.n[1]+v.n[2]*v.n[2]);
+    Check(std::fabs(nl-1.0)<1e-5 && v.n[1]>0.5f,"normals are unit and up");
+    bool boxes=true;
+    for(int k=0;k<kLeaves;++k)boxes=boxes && a.lo[k]<=a.hi[k];
+    Check(boxes,"each leaf's y range");
+    // A dig changes only the blocks it reaches, and a rebuilt block is the same bits.
+    BlockBuild again;
+    BuildBlock(ed,{0,-1},oy,again);
+    Check(again.q==a.q,"a rebuild is the same");
+    // The leaf of a chunk's box.
+    Check(LeafOf(64.0f,64.0f,64.0f,64.0f)==0 && LeafOf(960.0f,192.0f,64.0f,64.0f)==1*kLeavesPerSide+7,"a leaf's box gives its place");
+    Check(LeafOf(64.0f,64.0f,32.0f,64.0f)==-1 && LeafOf(1088.0f,64.0f,64.0f,64.0f)==-1 && LeafOf(70.0f,64.0f,64.0f,64.0f)==-1,"other boxes are none");
+
+    // The window: the stock +-3000 world holds the 4 x 4 blocks of [-2048, 2048] at origin 0.
+    Window w;w.half=3000.0;w.margin=100.0;
+    double lo[2],hi[2];
+    Check(WindowRect(w,lo,hi) && lo[0]==-2048.0 && hi[0]==2048.0 && lo[1]==-2048.0 && hi[1]==2048.0,"the window's blocks at origin 0");
+    Check(InWindow(w,{-2,-2}) && InWindow(w,{1,1}) && !InWindow(w,{2,0}) && !InWindow(w,{-3,0}),"which blocks fit");
+    w.origin.x=300.0;
+    Check(WindowRect(w,lo,hi) && lo[0]==-2348.0 && hi[0]==2772.0,"an origin off the grid shifts the window");
+    w.origin.x=0.0;w.half=500.0;
+    Check(!WindowRect(w,lo,hi),"a world too small for a block: none");
+    // Plan in the window: a focus at the edge asks only for the window's blocks.
+    w.half=3000.0;
+    std::vector<Slot> slots(kPoolSlots);
+    const PlanResult pr=Plan({{1900.0,0.0,1536.0,kPlayer}},slots,{},PlanParams{100,512.0},&w);
+    bool allIn=!pr.ops.empty();
+    for(const Op& o:pr.ops)allIn=allIn && InWindow(w,o.to);
+    Check(allIn && pr.unmet.empty(),"a focus near the edge: only blocks inside the window");
+
+    // The racetrack: continuous, a lap is its perimeter.
+    double x0,z0,x1,z1;
+    TrackAt(1700.0,1000.0,0.0,&x0,&z0);
+    TrackAt(1700.0,1000.0,4.0*2700.0,&x1,&z1);
+    Check(x0==-1700.0 && z0==-1000.0 && x1==x0 && z1==z0,"the track closes after one lap");
+    double jump=0.0,px=x0,pz=z0;
+    for(int k=1;k<=11000;++k) {
+        double x,z;TrackAt(1700.0,1000.0,k*1.0,&x,&z);
+        jump=std::max(jump,std::hypot(x-px,z-pz));px=x;pz=z;
+    }
+    Check(jump<=1.0+1e-9,"the track has no jump");
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -301,6 +426,7 @@ int main(int argc,char** argv) {
     EditsTests();
     Ring();
     Impacts();
+    Runtime();
     std::printf("streamworld_check: %d assertions, %d failures\n",asserts,failures);
     return failures?1:0;
 }
