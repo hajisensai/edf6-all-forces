@@ -253,6 +253,37 @@ def calls(src: str, names: str):
 NUM = re.compile(r'^[-+]?(\d+\.?\d*|\.\d+)f?$', re.I)
 
 
+def script_functions(src: str) -> dict[str, tuple[list[str], str, tuple[int, int]]]:
+    """name -> ([parameter names], body, (start, end) of the whole definition) of every `Type Name(typed params) { ... }`
+    defined in a script / header."""
+    out: dict[str, tuple[list[str], str, tuple[int, int]]] = {}
+    for m in re.finditer(r'\b(?:Object|void|ObjectGroup|int|float|bool|string)\s+([A-Za-z_]\w*)\s*\(([^()]*)\)\s*\{', src):
+        params = split_args(m.group(2)) if m.group(2).strip() else []
+        if params and not is_definition(params):
+            continue
+        i, depth = m.end(), 1
+        while i < len(src) and depth:
+            depth += {'{': 1, '}': -1}.get(src[i], 0)
+            i += 1
+        out.setdefault(m.group(1), ([p.split()[-1] for p in params], src[m.end():i - 1], (m.start(), i)))
+    return out
+
+
+def expand(func: str, args: list[str], helpers: dict[str, tuple[list[str], str, tuple[int, int]]], names: str,
+           depth: int = 0):
+    """A creation call, with calls of the common header's helpers (CreateSergentSquad, CreateColonel...: MISSION/ASCOMMON.H)
+    replaced by the creation calls in their bodies, parameters substituted. Yields (function, args, via helper or None)."""
+    if func not in helpers or depth > 4:
+        yield func, args, None
+        return
+    params, body, _span = helpers[func]
+    bind = dict(zip(params, args))
+    for f, a, _ in calls(body, names):
+        a = [bind.get(x.strip(), x) for x in a]
+        for g, b, via in expand(f, a, helpers, names, depth + 1):
+            yield g, b, via or func
+
+
 def value(arg: str, consts: dict[str, float]) -> float | None:
     """A number, a constant's name, or simple arithmetic of those with C casts (`int (0.9*count_adjust)`)."""
     a = arg.strip()
@@ -316,6 +347,9 @@ ENEMY = re.compile(r'^(Create(Enemy\w*|FlyingEnemy\w*|Rash\w*|Rush\w*|Monster\w*
                    r'Bomber\w*|Transporter\w*|MobTimeShip)|SetEnemyGenerator\w*)$')
 
 
+CREATE = r'Create\w+|SetEnemyGenerator\w*'
+
+
 def is_definition(args: list[str]) -> bool:
     """`CreateRush(float adjust)`: a script-local function's own definition (typed parameters), not a call."""
     return bool(args) and all(re.fullmatch(r'(const\s+)?(string|float|int|uint|bool|Object)\s+[A-Za-z_]\w*', a.strip())
@@ -325,6 +359,7 @@ def is_definition(args: list[str]) -> bool:
 def roster_entry(func: str, args: list[str], consts: dict[str, float], sconsts: dict[str, str] | None = None) -> dict | None:
     """What one creation call adds: side, [(type sgo or named NPC, count)], level, estimated fields."""
     args = [(sconsts or {}).get(a, a) for a in args]
+    multi = [i for i, a in enumerate(args) if re.match(r'^"[^"]*\.sgo(;[^"]*\.sgo)+"$', a, re.I)]
     if SKIP.match(func) or is_definition(args):
         return None   # a definition, not a call; or something that is not a combatant
     side = 'friend' if FRIEND.match(func) else 'enemy' if ENEMY.match(func) else None
@@ -364,6 +399,14 @@ def roster_entry(func: str, args: list[str], consts: dict[str, float], sconsts: 
         level = num(after[1] if len(after) > 1 else None, 'level', 1.0)
         units.append((args[sgos[0]].strip('"'), count))
         est.append('generator: 每波数量；总量取决于发生间隔和存活时间，按 1 波计')
+    elif multi:
+        # CreateFriendGroup(pt, r, "a.sgo;b.sgo;c.sgo", count, level, ...): the models taken in turn
+        after = nums(multi[0])
+        count = num(after[0] if after else None, 'count', 1)
+        level = num(after[1] if len(after) > 1 else None, 'level', 1.0)
+        models = args[multi[0]].strip('"').split(';')
+        for k, m in enumerate(models):
+            units.append((m, float(len(range(k, int(count), len(models))))))
     elif len(sgos) >= 2:
         # leader + members: CreateFriendSquad(pt, r, leader, member, count, level, ...) /
         # CreateEnemySquad(pt, r, leader, leader level, member, count, level, ...)
@@ -415,6 +458,8 @@ def cmd_missions(args) -> None:
     if args.only:
         keys = [k for k in keys if k.upper().startswith(args.only.upper())]
     types = Types(game)
+    helpers = {k: v for k, v in script_functions(strip_comments(game.read('MISSION', 'ASCOMMON.H').decode('utf-8-sig', 'replace'))).items()
+               if re.fullmatch(CREATE, k)}
     total = len(mission_list(game))
     index_of = {k: i for i, k in enumerate(mission_list(game))}
     rows, coverage = [], collections.Counter()
@@ -435,15 +480,21 @@ def cmd_missions(args) -> None:
         levels: dict[str, set] = collections.defaultdict(set)
         est: list[str] = []
         n_calls = 0
-        found = list(calls(src, r'Create\w+|SetEnemyGenerator\w*'))
-        # Functions the script defines itself (CreateRush, CreateDropship...): their bodies' creation calls are read
-        # like the rest of the script (once each); a call of one is not a unit.
-        local = {f for f, a, _ in found if is_definition(a)}
-        for func, a, _pos in found:
-            if func in local:
-                if not is_definition(a):
-                    est.append(f'{func}: 脚本自己定义的函数，函数体里的刷怪按出现一次计，调用次数没展开')
+        # Creation helpers: the common header's (CreateSergentSquad, CreateColonel...: MISSION/ASCOMMON.H) and the
+        # script's own (CreateRush, CreateDropship...): each call is replaced by the creation calls of the body with
+        # the arguments put in; the bodies themselves are not read as calls. Every call statement counts once.
+        own = {k: v for k, v in script_functions(src).items() if re.fullmatch(CREATE, k)}
+        known = {**helpers, **own}
+        spans = [d[2] for d in own.values()]
+        expanded = []
+        for func, a, pos in calls(src, CREATE):
+            if any(b0 <= pos < b1 for b0, b1 in spans):
                 continue
+            expanded.extend(expand(func, a, known, CREATE))
+        for func, a, via in expanded:
+            if via:
+                where = '脚本自己定义的' if via in own else '公共头 MISSION/ASCOMMON.H 的'
+                est.append(f'{via}: {where}函数，按函数体里的创建调用展开')
             e = roster_entry(func, a, consts, sconsts)
             if e is None:
                 if not SKIP.match(func):
