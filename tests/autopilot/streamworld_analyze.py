@@ -17,12 +17,14 @@ The run passes when:
   - the tank parked by the first crater rests on the surface (SWTANK: its last y within [-MOST_SINK, MOST_TANK_OVER] of
     the surface under it, and still over its last 3 s).
 The ray against the base ground (Sample, before quantisation and folding) and the MEMORY lines are reported only.
+A crash (a CRASH row) fails it and is reported as its CRASH row and the last STREAMWORLD / SWRUN row before it.
 Exit code 0 when it passed, 1 otherwise (2: no SWRUN run in the log).
 """
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import math
+import os
 import re
 import sys
 
@@ -61,6 +63,37 @@ def this_run(rows: list[str]) -> list[str]:
     """The rows from the last `SWRUN request queued` on (the log is appended across launches)."""
     starts = [i for i, r in enumerate(rows) if 'SWRUN request queued' in r]
     return rows[starts[-1]:] if starts else []
+
+
+def log_size(path: str) -> int:
+    """The log's size now (0 when there is none): where this launch's rows will start."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def rows_since(path: str, start: int) -> list[str]:
+    """The log's rows from byte `start` on (from its start when it is shorter now: renamed to .log.1 past its limit)."""
+    try:
+        with open(path, 'rb') as f:
+            if os.fstat(f.fileno()).st_size >= start:
+                f.seek(start)
+            data = f.read()
+    except OSError:
+        return []
+    return data.decode('utf-8', errors='replace').splitlines()
+
+
+def crash(rows: list[str]) -> list[str]:
+    """The game's crash in these rows, if it crashed: its CRASH row and the last STREAMWORLD / SWRUN row before it
+    (how far the streamed world got). Empty when there is no CRASH row."""
+    at = next((i for i, r in enumerate(rows) if 'CRASH ' in r), None)
+    if at is None:
+        return []
+    last = next((r for r in reversed(rows[:at]) if 'STREAMWORLD ' in r or 'SWRUN ' in r), None)
+    return [f'crashed: {rows[at].strip()}',
+            f'last streamed-world row before it: {last.strip() if last else "(none)"}']
 
 
 def p99(values: list[float]) -> float:
@@ -152,12 +185,16 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
         tail = [t['y'] for t in tank if _finite(t.get('t')) and t['t'] >= last.get('t', 0.0) - 3.0]
         if tail and max(tail) - min(tail) > MOST_TANK_DRIFT:
             why.append(f'the tank still moving over its last 3 s ({max(tail) - min(tail):.3f} m)')
-    return {'why': why, 'pass': not why, 'samples': len(probes), 'flown': flown, 'ray_surface': worst_ray,
+    crashed = crash(rows)
+    why = crashed + why
+    return {'why': why, 'pass': not why, 'crash': crashed, 'samples': len(probes), 'flown': flown, 'ray_surface': worst_ray,
             'ray_sample': max(ray_sample, default=math.nan), 'half': half, 'p99_ms': cost, 'max_ms': max(ms, default=math.nan),
             'digs': len(digs), 'passes': sum(len(v) for v in visits.values()), 'sink': worst_sink, 'memory': memory}
 
 
 def table(result: dict, label: str = '') -> tuple[list[str], bool]:
+    if result.get('crash'):     # nothing measured to the end: the crash and how far it got, not a row of nan
+        return [f'STREAMWORLD {label}'.rstrip(), 'FAIL   the game crashed', *result['why']], False
     lines = [f'STREAMWORLD {label}'.rstrip(),
              f'{"result":6} {"samples":>7} {"flown_m":>8} {"ray-surf":>9} {"ray-sample":>10} {"half":>7} {"p99_ms":>7} '
              f'{"max_ms":>7} {"digs":>4} {"passes":>6}',
@@ -177,7 +214,9 @@ def main(argv: list[str]) -> int:
     with open(argv[0], encoding='utf-8', errors='replace') as f:
         rows = this_run(f.read().splitlines())
     if not rows:
-        print('no SWRUN run in', argv[0])
+        with open(argv[0], encoding='utf-8', errors='replace') as f:
+            crashed = crash(f.read().splitlines())
+        print('\n'.join(['no SWRUN run in ' + argv[0], *crashed]))
         return 2
     lines, ok = table(analyze(rows))
     print('\n'.join(lines))

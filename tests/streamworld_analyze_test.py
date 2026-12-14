@@ -84,5 +84,28 @@ lines, ok = sa.table(sa.analyze(sa.this_run(run(off=True)), dist=1000.0), 'x')
 check(not ok and lines[0] == 'STREAMWORLD x' and lines[2].startswith('FAIL') and any('ray against' in li for li in lines),
       'the table: a result row, memory, why')
 
+# a crash: the CRASH row and the last streamed-world row before it, not a row of nan
+crashed = run()[:3] + ['18:38:54.598 TEXPOOL map APP:\\MAP\\IG_HEIGEN601.rab: groups 0x82009 open',
+                       '18:38:55.001 CRASH unhandled exception: exception C0000005 at EDF.dll+0x1170B7, reading 0x4']
+lines, ok = sa.table(sa.analyze(sa.this_run(crashed), dist=1000.0), 'x')
+check(not ok and any('EDF.dll+0x1170B7' in li for li in lines) and not any('nan' in li for li in lines),
+      'a crash fails with its CRASH row and no nan')
+before = ['18:38:53.834 STREAMWORLD map IG_HEIGEN601: 30 blocks (25 in the ring)',
+          '18:38:54.598 TEXPOOL map open', '18:38:55.001 CRASH unhandled exception: at EDF.dll+0x1170B7']
+c = sa.crash(before)
+check(len(c) == 2 and 'EDF.dll+0x1170B7' in c[0] and 'STREAMWORLD map IG_HEIGEN601' in c[1] and sa.crash(run()) == [],
+      'crash(): the CRASH row and the last STREAMWORLD / SWRUN row before it; none without a crash')
+import os, tempfile
+with tempfile.TemporaryDirectory() as d:
+    log = os.path.join(d, 'x.log')
+    with open(log, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('18:23:00.000 SWOBJ old launch\n')
+    start = sa.log_size(log)
+    with open(log, 'a', encoding='utf-8', newline='\n') as f:
+        f.write('18:38:53.834 STREAMWORLD new launch\n')
+    check(sa.rows_since(log, start) == ['18:38:53.834 STREAMWORLD new launch'], 'rows_since keeps only this launch')
+    check(sa.rows_since(os.path.join(d, 'none.log'), 0) == [] and sa.log_size(os.path.join(d, 'none.log')) == 0,
+          'no log: nothing')
+
 print(f'{len(failures)} failed')
 sys.exit(1 if failures else 0)

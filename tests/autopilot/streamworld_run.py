@@ -11,13 +11,13 @@ the game is quit, everything put back, and tests/autopilot/streamworld_analyze.p
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
-wait). The game must be closed. The run's log is copied to build/streamworld_run.log. Exit code: 0 when it passed, else 1.
+wait). The game must be closed. Only this launch's rows of the log (from its size when the launch began) are kept, in build/streamworld_run.log;
+a crash is reported as its CRASH row and the last STREAMWORLD / SWRUN row before it. Exit code: 0 when it passed, else 1.
 """
 from __future__ import annotations
 
 import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import os
-import shutil
 import sys
 import time
 
@@ -47,11 +47,12 @@ def options(argv: list[str]) -> dict:
     return o
 
 
-def until_ended(game: str):
-    """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way."""
+def until_ended(log: str, start: int):
+    """drive.run's `during`: returns (so the run quits) once this launch's run ended, either way: only the rows this
+    launch appended (from byte `start`), so an earlier launch's `SWRUN done` cannot end it."""
     def watch() -> None:
         while True:
-            rows = analyze.this_run(drive.crew_rows(game))
+            rows = analyze.this_run(analyze.rows_since(log, start))
             if any(part in r for r in rows for part in ENDED):
                 return
             time.sleep(1)
@@ -84,6 +85,7 @@ def main(argv: list[str]) -> int:
     probe = (f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots={o["slots"]} digs={o["digs"]}')
     # the scene, the first ring, the flight, the tank's 30 s to appear and 12 s to settle, with room to spare
     seconds = 180 + o['dist'] // max(1, o['speed'])
+    kept = os.path.join(drive.ROOT, 'build', 'streamworld_run.log')
     rc = 1
     with gamelease.lease(game, 'streamworld_run.py ' + ' '.join(argv)):
         allforces_launch.mount(game, for_game=True)
@@ -100,14 +102,17 @@ def main(argv: list[str]) -> int:
                 if not had_pool:
                     for path in make_streamworld.install(game):
                         print('写入', path)
-                rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
-                               ini=('BigWorld=0', 'StreamWorld=1', 'RangePlace=1', 'TerrainDestruction=1'),
-                               extra=(probe,), during=until_ended(game))
-                src = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
-                if os.path.isfile(os.path.join(drive.ROOT, 'build', 'streamworld_run.log')):
-                    os.remove(os.path.join(drive.ROOT, 'build', 'streamworld_run.log'))   # never judge an older run
-                if os.path.isfile(src):
-                    shutil.copyfile(src, os.path.join(drive.ROOT, 'build', 'streamworld_run.log'))
+                # The log of the mounted All Forces; only this launch's rows are kept (the log is appended across
+                # launches: an earlier launch's rows must not be judged).
+                log = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
+                start = analyze.log_size(log)
+                try:
+                    rc = drive.run(game, o['mission'], 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
+                                   ini=('BigWorld=0', 'StreamWorld=1', 'RangePlace=1', 'TerrainDestruction=1'),
+                                   extra=(probe,), during=until_ended(log, start))
+                finally:
+                    with open(kept, 'w', encoding='utf-8', newline='\n') as f:
+                        f.write('\n'.join(analyze.rows_since(log, start)) + '\n')
             finally:
                 if drive.game_pids():
                     print('!!! the game is still running: the pool and the ini stay as they are')
@@ -125,11 +130,12 @@ def main(argv: list[str]) -> int:
                 print('!!! the game is still running: All Forces stays mounted (allforces_launch.recover)')
             else:
                 allforces_launch.unmount(game)
-    kept = os.path.join(drive.ROOT, 'build', 'streamworld_run.log')   # the game's Mods is unmounted by now
     with open(kept, encoding='utf-8', errors='replace') if os.path.isfile(kept) else open(os.devnull) as f:
-        rows = analyze.this_run(f.read().splitlines())
+        launch = f.read().splitlines()
+    rows = analyze.this_run(launch)
     if not rows:
-        print('no SWRUN run in the log (the probe never got the request: see PROBE streamworld in the autopilot log)')
+        print('\n'.join([f'no SWRUN run in this launch\'s log ({kept}; drive.py rc {rc})', *(analyze.crash(launch) or [
+            'the probe never got the request: see PROBE streamworld in the autopilot log'])]))
         return 1
     lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist'])), f'racetrack (drive.py rc {rc})')
     print('\n'.join(lines))

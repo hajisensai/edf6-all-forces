@@ -482,11 +482,20 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 
 - **MAD 去掉 5 个 body**：`ig_heigen507_2.*`（平原）和 `ig_heigen601_enkei{up,bottom,left,right}.*`（四块边缘地块），即原版地面的碰撞。原版地面的「托底」（underlay）也随之没有：underlay 找不到地面网格，对这张图什么也不加，只记一行 note。其余 54 个 body（石头、树桩、倒木的原型）原样保留。
 - **MAC 不删记录，改成下沉**：记录的下标就是 MAPO 里的名字（十进制下标）和 +2C 子表的内容，删记录要整体重排，原版任务脚本也可能按下标引用，所以不删；`make_bigmap` 对远山环也是下沉（`SINK = -40000`）。`--remove` 时整个 MAC 换回 Chunk02.cpk 里的原版，记录自然完整还原。
-  - **下沉 -40000 m**（`SINK_FAR`，出了远景相机的 20 km）：`ig_heigen507_2.fmep`、四块 enkei、`ig_far_heigen507_2.mdx`（原版地面的远景件，没有 body）、`ig_farmt_heigen507_2_out.mdx`（远山环：留着会在丘陵之上立出一圈山，所以处理，方式同 bigmap）。这些记录的 body 已从 MAD 去掉，成了「有记录没 body」，和 bigmap 的远山环、远景件一样；但地面记录本身没 body 这一条**未实机核对**。
+  - **下沉 -40000 m**（`SINK_FAR`，出了远景相机的 20 km）：`ig_heigen507_2.fmep`、四块 enkei、`ig_far_heigen507_2.mdx`（原版地面的远景件，没有 body）、`ig_farmt_heigen507_2_out.mdx`（远山环：留着会在丘陵之上立出一圈山，所以处理，方式同 bigmap）。这些记录的 body 已从 MAD 去掉，成了「有记录没 body」，和 bigmap 的远山环、远景件一样。地面记录没 body 是原版支持的形态（汇编核过，H）：Preload_Fmex 在 `0x152E91` 按 `<模型>` 在 MAD 的 collision.hkt 里找碰撞（`0x18DD30`），找不到时 `0x152E9E` 直接跳过建 body，只留渲染。
   - **下沉 -2800 m**（`SINK_NEAR`）：其余全部原版记录（100 个 `sk_rock601a_m`、74 个 `sk_randomrock604a`、15 个 `sk_randomrock605a`、13 个 `sk_toboku1`，共 202 条；任务清单只写了 rock601a，另外几种同样贴原版地面，处理一致）。它们的 body 是按记录实例化的原型（MAD 里位置在原点附近），所以必须留在物理世界 ±3000 内，不能用 -40000；-2800 低于环块的平地（y -2400）也低于备用块，静态体之间不碰撞。运行时若还要石头，自己按 `Height()` 重摆。
   - 块池的 30 条记录不下沉（下标 ≥ 原记录数）。
 - `map_underlay.strip` 修了一处：块池 body 保留时不再调用 `hkheightfield.remove_types`（那会把块池高度场用到的类型一并删掉）。
-- `problems()` / `--check` 新增：MAD 里不得再有原版地面 body；原图每条记录必须已沉（地面一族 < -39000 m，其余 < -2600 m）。
+- `problems()` / `--check` 新增：MAD 里不得再有原版地面 body；原图每条记录必须已沉（地面一族 < -39000 m，其余 < -2600 m）；每个 `.fmep` def 的 FMB 都能解析（见 11.3）。
+
+### 11.3 首次实机载图崩溃（2026-12-14，已修）
+
+- **现象**：`STREAMWORLD map IG_HEIGEN601 ... 30 blocks` 之后、`TEXPOOL ... IG_HEIGEN601.rab` 之后，原版工作线程 `CRASH ... C0000005 at EDF.dll+0x1170B7, reading 0x4`。
+- **解引用的是什么（H，汇编 + dump 寄存器）**：`0x1169B0`（逐条记录建 Preload）的 `.fmep` 分支把 def 名去掉扩展名、接 `.fmb`（字符串 `0x1769F48`），先在 MapResource 已载的资源里找（`0x117084` 调 `0x18F720`），找不到再到 MAC 自己的成员表里找（`0x1170B2` 调 `0x1198D0`，表 = `*(MapResource+0x10)`），对返回值**不判空**读 `+4`（条目的数据偏移）。dump 里 `rax = 0`：两处都没有这个 FMB。名字所在的堆串不在 dump 里，但只有块池的 def 不满足条件，见下。
+- **哪条记录、根因**：块池的 30 条记录（下标 ≥ 原记录数，def `edf6sw_blk_NN.fmep`）。地图要预载的 FMB 由 MAC 成员 `externals.sgo` 的 `resource` 列表决定（原版测试场列了 `ig_heigen507_2.fmb` 与四块 enkei 的 FMB；`sk_map` / `map_import` 新建的地图也是靠它）；安装侧把 30 个 `EDF6SW_BLK_NN.FMB` 写进了 `Mods\MAP`，却没登记进 `externals.sgo`，所以游戏从不加载它们，第一条块池记录就崩。与原版地面去掉 body 无关（那条路径在 Preload_Fmex 里有判空，见 11.1），原版 5 个 `.fmep` 的 FMB 仍在列表里、照常加载。
+- **修法**：`streamworld.add_records` 把 `edf6sw_blk_00..29.fmb` 追加到 `externals.sgo` 的 `resource`（`with_resources`，原有条目与顺序不变，SGO 版本 258，往返逐字节一致）。不删也不改任何记录，所以不涉及 MAPO 按下标命名的条目，也无需核对任务脚本是否按下标引用。
+- **离线守卫**：`streamworld.unresolved_fmeps(mac)` 列出 FMB 既不在 `externals.sgo` 也不在 MAC 成员里的 `.fmep` def；`problems()`（即 `make_streamworld.py --check`）对每条报错；`tests/test_streamworld.py::Stock::test_every_fmep_finds_its_fmb` 断言生成的 MAC 为空、换回原版 `externals.sgo` 时正好报出块池的 30 个 def。
+- `tests/autopilot/streamworld_run.py` 同时改为只保存本次启动追加的日志行，崩溃时汇总写出 CRASH 行和崩溃前最后一条 STREAMWORLD / SWRUN 行。
 
 ### 11.2 依赖原版地面坐标的测试场物件（供运行时决定怎么贴地）
 
