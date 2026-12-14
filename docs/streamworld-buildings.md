@@ -16,27 +16,30 @@
 | LOD `<stem>_lod.mdb` | 同结构的简化版 | **从零生成**：只取外环并按 1 m 简化，去掉内院和裙边；坡顶压成平顶 |
 | 贴图（RAB 的 TEXTURE / HD-TEXTURE 目录） | 按名在**同一档案**内绑定 | **从零生成**：程序化外立面（office / apartment / house / old_eu / industrial 五种风格 × 3 种色调）、3 种屋顶、混凝土裙边，编码为 BC7；法线贴图与 rmo 用平贴 |
 | 主体碰撞 `<stem>.<stem>`（MAD collision.hkt） | 主体用 hknpCompressedMeshShape | **从零生成**：`hkcms_build` 写 compressed mesh（超过一个 section 时外面包一层 compound）。只有物理系统和库段借用 donor `IG_HEIGEN601.MAD`，与 `map_build.mad` 相同 |
-| MAC | 包里必须有 `map.mapo` | **从零生成**：只写空表的 mapo 头（`'MAPO', 0, 0…`，即 map_pack `_empty_mapo` 的结果） |
-| 碎块 `_hk.mdb` / `_hk.hkt`，以及 mapo +0x58 表 | 可破坏建筑基本都有 | **v1 不生成**，见下节 |
+| MAC | 包里必须有 `map.mapo` | **从零生成**：mapo 只有 +0x58 碎块表（`mapo_hk.write`），其余表为空 |
+| 碎块 `_hk.mdb` / `_hk.hkt`，以及 mapo +0x58 表 | 可破坏建筑基本都有 | **v2 从零生成**（`pylib/building_hk.py`），见下节；cinfo 模板借 donor 的第一个 `_hk` body |
 | IDX | — | `map_pack_index.entries` 生成，与 `tools/map_pack.py` 同一套 |
 
 所以除碰撞 donor 外全部从零生成，不必拿原版建筑当模板替换几何。donor 只是物理系统的外壳，各个 body 都是新写的。
 
-### 破坏：v1 不带碎块（与「预碎裂方案 B」的差异）
+### 破坏：v2 预碎裂碎块（方案 B 的数据一半）
 
-- 2026-12-08 定的是预碎裂方案 B：逐层连锁坍塌加粉尘。v1 **没有做到**，被毁时走原版「部件没有碎块数据」的路径。
-  - 原版本身就容忍悬空的 `_hk` 名：DANTI01 有 65 个部件的 `_hk.mdb` / `_hk.hkt` 在 RAB / MAD 里不存在（实）。
-  - 探针的 `StemNames` 也照写这两个名字。
-  - 被毁时的观感（整栋消失，或主模型当一块残骸）**未实机验证**（推）。
-- 为什么不在 v1 生成碎块：
-  - 原版里，有 `_hk.hkt` body 的建筑 100% 都有 mapo +0x58 表项（实，统计），说明这张表很可能必需。
-  - 表项每块的结构是：名字、6 条 8 字节记录（4 个 half）、2 个相同的 float（约等于盒半对角线）。语义没有解完；加载器 `0x18C5E0` 的消费方也没追完。
-  - 照猫画虎写出来，一旦实机出错就无从查起。
-- v2 的预碎裂路线（与方案 B 一致）：
-  - `_hk.mdb`：每块一根 kind 2 bone 加一个 object（原版就是这样，实）。
-  - `_hk.hkt`：每块一个 Box / Convex body，`hkshape.build_hull` 已能写凸包。
-  - 按楼层水平切片，再按开间竖切。
-  - +0x58 表项：先逆向 `0x18C5E0` 和它的消费方，再生成。
+- 2026-12-08 定的是预碎裂方案 B：逐层连锁坍塌加粉尘。v2 生成原版破坏路径要的全部碎块数据；楼被毁时由原版 CrashModel 按这些块散开（docs/building-collapse-re.md §1、§6.5）。v1（没有 `_hk`）在实机上是整栋消失、不留碎块（2026-12-14 拍照局 `runtime_parts=0`）。
+- 切法（`building_hk.pieces`）：
+  - 竖向按楼层切成层板（起步 1 层一板），横向在楼的矩形坐标系里按约 5 m 的网格切；一块 = 一格内的足迹（内院保留）× 一块层板。
+  - 每栋最多 24 块（原版 CrashModel 的负载预算是每档 260–300，见 building-collapse-re §2.2）。超了先把格子放大 1.5 倍，格子数不多于层板数时改为合并楼层。
+  - 足迹先耳切成三角形，再逐个三角形对网格线做 Sutherland–Hodgman 裁剪；交点按端点排序后计算，共享边两侧得到逐位相同的点，块内部的边因此成对抵消，只剩外墙和切面。
+  - 外墙贴立面，切面、层板上下面贴混凝土（`base`），最顶一板的顶面贴屋顶。坡屋顶不进碎块（碎块到檐口为止），未做。
+- 文件（形态照 NW_KOUSOUBLD601 `ksm_ym_parkbridge01_hk` 实读）：
+  - `<stem>_hk.mdb`：根 bone `<stem>_hk`（kind 0、不 bounded），每块一根 kind 2 bounded bone `<stem>_hkNNN`（local / inv_bind 为单位阵）；只有 1 个 object，挂在第 1 块的 bone 上并以它命名，每种材质一个 mesh；顶点在模型空间，用 BLENDINDICES 第 0 列蒙皮到所属块。块 bone 的 half / centre 是该块顶点的包围盒，第 1 块的是整个网格的（原版同样如此）。
+  - `<stem>_hk.hkt`：每块一个 body `<stem>_hk.<stem>_hk_col|<stem>_hkNNN`，位置是该块包围盒中心，无旋转；形状是包围盒 8 角点的 hknpConvexShape（凸半径 0.01 m，`hkshape.write_convex`，带质量属性）。cinfo 从 donor IG_HEIGEN601 的第一个 `_hk` body 复制（motionType 0、mass 0、dragProperties、速度 w 等），没有 palette 命名变体（原版 `_hk` body 也没有）。
+  - mapo +0x58：每个 `<stem>_hk.hkt` 一项，每块一个子项（名字是 `|` 之后的部分小写），点和 float 用 `mapo_hk.support_points` 算，即运行时自己会算出的值；这张表只是缓存。
+- bone 按名字绑到 body：bone 名与 body 名 `|` 之后的部分逐字相同。
+- 物件表 v2 的模型行加 `hk_mdb` / `hk_hkt`，`tools/streamworld_props_buildings.py` 把这对名字写进 props 模板的部件（`P_HK_MDB` / `P_HK_HKT`），旧表（v1）拒收。
+- 体积：样例包 3 栋（47 块）从 0.41 MB 到 0.49 MB（MAD +48 KB、RAB +19 KB、MAC +6 KB）。布拉格 / 荣见 §5.1。
+- 还没做（实机才能定）：
+  - 「逐层连锁坍塌」：现在一栋生成楼是**一个部件**，被毁时原版一次把全部碎块交给 CrashModel。插件的部件 → 连通组 → 逐层倒塌管线（`building_structure_runtime`）按部件工作，要让它接管，就得把每层做成一个部件（mapo 多部件记录 + DSTR 数据），这要改流式物件的模板契约，未做。
+  - 碎块的材质号沿用 donor 岩石碎块的值，落地音效 / 火花是否合适未验证。
 
 ## 2. 数据
 
@@ -99,9 +102,9 @@
   - 每个包带齐自己用到的贴图（贴图只在同一个 RAB 内绑定），模型名与贴图名都加包前缀（`bd_<地点>_<cx>_<cz>_NNNN`）。原因是同一个名字若出现在两个包的索引里，会归先读到的那个。
   - stem 长度 < 40，满足探针的 kStemMax − 8。
 
-### 物件表 `<site>.buildings.json`（v1）
+### 物件表 `<site>.buildings.json`（v2）
 
-- 字段：`format`、`version`、`data_version`、`site`、`frame`、`block_m` = 1024、`packs`、`models`（pack / mdb / lod / hkt / 尺寸 / 屋顶 / 风格）。
+- 字段：`format`、`version`、`data_version`、`site`、`frame`、`block_m` = 1024、`packs`、`models`（pack / mdb / lod / hkt / hk_mdb / hk_hkt / 尺寸 / 屋顶 / 风格）。v2 加了 `hk_mdb` / `hk_hkt`。
 - 物件按块存：`blocks[{cx, cz, objects[{id, model, pack, pos, yaw_deg, durability, source}]}]`。
 - `id` 按 §3.6 计算：FNV-1a64(数据版本, cx, cz, 块内序号)。
 - 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = 东，y = 上，z = −北；yaw 从上方看逆时针，对应右手 R_y。
@@ -136,7 +139,8 @@
 - 用 `map_resources.unresolved_resources(MAC, 各包 RAB 名并集, 各包碰撞组并集)` 检查，必须为空。
 - LOD 另查，因为 `needs` 不管 +0x28 字段，而 Preload 会查它，查不到就崩。
 - 每个名字只能出现在一个包的 IDX 里，并且正好是物件表里那个物件所属的包。
-- 回读：每个 mdb 读回（1 bone、1 object），贴图都在本包的 RAB 里；每个 MAD body 读回，形状是 compressed mesh 或其 compound。
+- 回读：每个 mdb 读回（1 bone、1 object），贴图都在本包的 RAB 里；每个 MAD body 读回，形状是 compressed mesh 或其 compound，`_hk` body 是凸包。
+- 碎块（`building_hk.problems`）：`_hk.mdb` 是 kind 0 根加 kind 2 块、一个 object 挂第 1 块、每块都有顶点；`_hk.hkt` 的 body 与 bone 一一同名同序；mapo +0x58 项的子项就是这些块（小写）。
 - 测试额外覆盖：
   - 把包删掉一个，必须报 unresolved。
   - 耳切面积守恒；内院墙的法线朝向院内。
@@ -158,6 +162,9 @@
   - 期望假设（恒等 / +yaw）得分最高且领先 ≥ 0.05 判 `ok`；对称模型自己的转 / 翻在 0.01 内算并列。否则报出胜出的假设。
   - 样例排法里 L 形楼不对称，yaw 0 时 24 m 长边沿 +x、缺口在东北；第 4 座是同一 L 形转 90°，长边应沿 −z（北）。双坡顶 30° 区分 yaw 的正负号。
 - 被炸后：`tag=damaged` 行加上 0 号楼的射线（`ray_down0` / `ray_across0`）与本轮自有碰撞体数；判定报告给出炸前 / 炸后的占用格数、最高点和变化像素数。
+- 2026-12-14 第一次实跑的另外两处现象（实，读该轮日志与照片）：
+  - 0 号楼炸后原地「红色发亮的团」：探针的爆炸 `edf41c::Blast`（GrenadeBullet01 的火球、震屏、焦痕贴花和光）留下的原版焦痕贴花，刚炸时发红，冷却后变黑（同图别处有黑色旧痕）。不是占位物。楼整栋消失、没有碎块，是因为 v1 的包没有 `_hk`（`runtime_parts=0`），v2 已补（§1）。
+  - 最差帧 1716 ms 出现在 `tag=begin round=0` 行：那一行统计的是任务载入后的头几帧（start → ready 之间，waited 3157 ms），在开包和截图之前。开包那段 `open_us=288950`，帧最差 ≤ 172 ms；截图 / 放置阶段最差 223 ms（verify 行）。现在 `tag=ready` 行单列 `load_frame_ms_max` 并清零，载入期不再算进探针各段的 cost。
 - 输出：照片从游戏的 `Captures` 移到 `--shots` 目录，`judged-<槽>-<stem>.png` 叠画期望轮廓（绿）与最佳其他假设（红），`report.json`，`swobj.log`。
 
 ## 5. 样例统计（2 km × 2 km，地面高度取自 hires 包）
@@ -209,7 +216,7 @@ python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --
 ## 7. 未解决项
 
 1. 实机已跑通挂载、查名、建出、炸毁、拆除、关包（样例包第一次实机）。首轮 `ray_down=0` 是探针只在放置原点打竖直射线，而 L 形与内院楼的原点落在缺口 / 内院里（离线读回 MAD：屋顶三角形在、朝上、绕序同原版），已改探针。轴向与 yaw 的渲染 / 碰撞落地待 §4.1 的定向截图跑一次。
-2. 碎块与 mapo +0x58 表（v2，见 §1）。
+2. 碎块已生成（v2，§1）；逐层连锁坍塌要把每层做成部件，未做（§1「还没做」）。
 3. 非矩形轮廓一律平顶。布拉格老城多为坡顶，要做直骨架（straight skeleton）屋顶。
 4. 运行时还没有读物件表的代码。现在的探针只能把同一个 stem 放 N 份，还不能按表放置。
 5. 贴图只有一个开间 × 一层的平铺，底层没有店面，屋顶没有设备。
