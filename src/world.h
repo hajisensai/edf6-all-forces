@@ -14,6 +14,7 @@ void BigWorldProbe() noexcept;
 // The process's memory and the machine's, one log row (bigworld.cpp): at the mission's start and once its map is in, so
 // a map's cost shows in the log (the 3 x 3 big map ran an 8 GB machine out of memory, testhub report #3).
 void LogMemory(const char* when) noexcept;
+double CommittedMb() noexcept;   // the process's committed memory now, MB (-1: unreadable)
 // m: the physics world's half size (3000 stock, ini BigWorld when raised): the plugin's walls stand inside it.
 // The edge of the play area every flyer keeps inside (the user, 2026-10-05: "don't let them go out there; a buffer
 // before it; past the line, coming back comes first"): the stock world's 2400 (600 m inside its +-3000), or the big
