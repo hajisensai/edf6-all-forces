@@ -1,0 +1,392 @@
+"""Streamed terrain, the install side (docs/streamworld-re.md conclusion 1 option (a), 1.4, section 2, section 9.3, and
+its "安装数据格式" section): a pool of POOL generic terrain blocks pre-placed in the test range's map (ig_Heigen601), so
+the plugin never has to add a model at run time, only to change the blocks' heights and move them.
+
+One block (its model `edf6sw_blk_NN`, NN = 00..POOL-1) is
+  * a flat FMB render piece `EDF6SW_BLK_NN.FMB` (def type 3 `edf6sw_blk_NN.fmep`): a SAMPLES x SAMPLES vertex lattice
+    of CELL metres, model space [0, BLOCK] on both axes (the placement's position is the block's origin), cut in
+    LEAF_CELLS-cell leaves (33 x 33 vertices, 64 per block), every quad cut along B-C as the height field's fold 0
+    cuts it (fmb_build fold_bc), one layer (the test range ground's first: colour slice 0 tiled every 7 m, multiplier
+    slice 1 every 100 m), the texture in model space: the plugin moves the block, so the texture slides with it, and
+    only a block side that both tile sizes divide would keep it still (1024 / 7 does not: not kept);
+  * a height-field collision body `edf6sw_blk_NN.edf6sw_blk_NN_edf6underlay0` (filter info 0x11, a hknpCompoundShape of
+    one instance holding the hknpHeightFieldShape, as map_underlay.wrap writes it): the same lattice, flat, its u16
+    storage quantised as src/streamworld_logic.h (offset HEIGHT_OFFSET, scale HEIGHT_SCALE = 4000 / 65535), the
+    initial bounds [HEIGHT_MIN, HEIGHT_MAX] in y so the loader's compound BVHs never need to grow;
+  * a placement record of the MAC, parked (parking()) where the block draws nothing anybody sees and its whole box
+    [HEIGHT_MIN, HEIGHT_MAX] stays inside the +-3000 m physics world (the plugin sets the ring at mission start).
+IG_HEIGEN601.STREAM lists them for the plugin (pack_stream / parse_stream).
+
+Everything is built in memory from the stock files (`build`); nothing here writes the game folder (tools/make_streamworld.py).
+"""
+from __future__ import annotations
+
+import os
+import struct
+from dataclasses import dataclass
+
+import numpy as np
+
+import bigmap
+import fmb as fmbmod
+import fmb_build
+import hkcms_build  # noqa: F401  (hkfile's builder types come with it)
+import hkfile
+import hkheightfield
+import map_clone
+import map_underlay
+
+OWNER = 'streamworld'
+MAP_FILE = 'IG_HEIGEN601.MAC'
+COLLISION_FILE = 'IG_HEIGEN601.MAD'
+STREAM_FILE = 'IG_HEIGEN601.STREAM'
+GROUND_MODEL = 'ig_heigen507_2'          # the test range's ground: the MAD body whose cinfo the new bodies copy
+DONOR_FMB = 'IG_HAIKYOPLANE01.FMB'       # fmb_build's donor (the constant trailing tables)
+
+# the block's grid: src/streamworld_logic.h (tests/streamworld_guard.py keeps them equal)
+BLOCK = 1024.0
+CELL = 4.0
+CELLS = 256
+SAMPLES = CELLS + 1
+POOL = 30
+RING = 25                                 # the first RING slots are the 5 x 5 ring, the rest spares
+HEIGHT_OFFSET = -500.0
+HEIGHT_SCALE = float(np.float32(4000.0) / np.float32(65535.0))
+HEIGHT_MIN = -500.0
+HEIGHT_MAX = 3500.0
+LEAF_CELLS = 32                           # 128 m leaves: 8 x 8 per block
+LAYER = fmb_build.Layer(color=0, multip=1, tile_color=7.0, tile_multip=100.0, normal=0)
+
+# parking: inside the +-3000 m cube with the block's whole [HEIGHT_MIN, HEIGHT_MAX] box (y in [-2500, -500]);
+# the ring slots on a 5 x 5 grid of the block side at PARK_Y, the spares in a row over its first row at SPARE_Y
+PARK_ORIGIN = -2560.0
+PARK_Y = -2400.0
+SPARE_Y = -1800.0
+WORLD_HALF = 3000.0
+
+MODEL_FMT = 'edf6sw_blk_{:02d}'
+FILE_FMT = 'EDF6SW_BLK_{:02d}.FMB'
+BODY_FMT = '{m}.{m}' + map_underlay.TAG + '0'
+
+# IG_HEIGEN601.STREAM (docs/streamworld-re.md "安装数据格式"), little-endian
+MAGIC = b'EDSW'
+VERSION = 1
+HEAD = struct.Struct('<4sIIIffIffHH')     # magic, version, count, ring, block, cell, samples, offset, scale, flat q, 0
+ENTRY = struct.Struct('<32s64s3fI')       # model, body, park x y z, 0
+NAME_MODEL = 32
+NAME_BODY = 64
+
+
+def model_name(k: int) -> str:
+    return MODEL_FMT.format(k)
+
+
+def body_name(k: int) -> str:
+    return BODY_FMT.format(m=model_name(k))
+
+
+def file_name(k: int) -> str:
+    return FILE_FMT.format(k)
+
+
+def parking(k: int) -> tuple[float, float, float]:
+    """Slot k's parked origin (x, y, z)."""
+    if not 0 <= k < POOL:
+        raise IndexError(k)
+    if k < RING:
+        a, b = divmod(k, 5)
+        return PARK_ORIGIN + a * BLOCK, PARK_Y, PARK_ORIGIN + b * BLOCK
+    return PARK_ORIGIN + (k - RING) * BLOCK, SPARE_Y, PARK_ORIGIN
+
+
+def quantize(h: float) -> int:
+    """terraindig::Quantize (src/terrain_destruct_logic.h) in float32: floor((h - offset) / scale) in [0, 65535], then
+    down while q * scale + offset > h."""
+    f32 = np.float32
+    scale, offset = f32(HEIGHT_SCALE), f32(HEIGHT_OFFSET)
+    hh = f32(h)
+    q = np.floor((hh - offset) / scale)
+    s = int(min(max(float(q), 0.0), 65535.0))
+    while s > 0 and f32(s) * scale + offset > hh:
+        s -= 1
+    return s
+
+
+def dequantize(q: int) -> float:
+    f32 = np.float32
+    return float(f32(q) * f32(HEIGHT_SCALE) + f32(HEIGHT_OFFSET))
+
+
+FLAT_Q = quantize(0.0)
+FLAT_H = dequantize(FLAT_Q)               # what a flat block's samples are (a little under 0: the quantisation floors)
+
+
+# ------------------------------------------------------------------------------------------------ render and collision
+
+
+def flat_fmb(donor: bytes) -> bytes:
+    """The one FMB every block has (they differ by nothing but their file name)."""
+    heights = np.full((SAMPLES, SAMPLES), FLAT_H, dtype=np.float64)
+    weights = np.ones((SAMPLES, SAMPLES, 1), dtype=np.float64)
+    return fmb_build.build(donor, heights, weights, 0.0, 0.0, CELL, [LAYER], LEAF_CELLS, fold_bc=True)
+
+
+def field_of_flat(tf: hkfile.Tagfile) -> hkfile.Block:
+    """A new flat height-field shape in `tf` with the pool's quantisation and initial bounds."""
+    ceiling = HEIGHT_OFFSET + (hkheightfield.Q - 1) * HEIGHT_SCALE   # quantise() divides by Q - 1: scale = 4000 / 65535
+    shape = hkheightfield.write(tf, hkheightfield.Field(np.zeros((SAMPLES, SAMPLES)), CELL, CELL, HEIGHT_OFFSET, ceiling))
+    box = shape.value['aabb']
+    lo, hi = box['min'].vec(3), box['max'].vec(3)
+    box['min'].set_vec((lo[0], HEIGHT_MIN, lo[2], 0.0))
+    box['max'].set_vec((hi[0], HEIGHT_MAX, hi[2], 0.0))
+    return shape
+
+
+def add_bodies(mad: bytes) -> bytes:
+    """`mad` (a map's collision file) with the pool's POOL bodies after its own, each a copy of the ground's cinfo (its
+    motion type, material and the rest) with its own flat field, name, filter info 0x11 and no placement."""
+    marc = bigmap.Marc.parse(mad)
+    tf = hkfile.read(marc.get('collision.hkt'))
+    system, cinfos = map_underlay._cinfos(tf)
+    names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
+    tmpl = next((j for j, n in enumerate(names) if n.lower().startswith(GROUND_MODEL + '.') and map_underlay.TAG not in n), None)
+    if tmpl is None:
+        raise ValueError(f'{COLLISION_FILE}: no body of {GROUND_MODEL}')
+    bodies = []
+    for k in range(POOL):
+        name = body_name(k)
+        bodies.append((name, map_underlay.wrap(tf, field_of_flat(tf), 0.0, 0.0, name)))
+    new = tf.new(cinfos.type, cinfos.count + POOL)
+    for j in range(cinfos.count):
+        cinfos.copy_element(j, new, j)
+    for k, (name, shape) in enumerate(bodies, cinfos.count):
+        cinfos.copy_element(tmpl, new, k)
+        e = new[k]
+        e['shape'].set_target(shape)
+        e['name'].set_target(tf.string(name))
+        e['collisionFilterInfo'].set_int(map_underlay.FILTER_INFO)
+        e['position'].set_vec((0.0, 0.0, 0.0))
+        e['orientation'].set_vec((0.0, 0.0, 0.0, 1.0))
+    system.value['bodyCinfos'].set_target(new)
+    marc.put('collision.hkt', tf.write())
+    return marc.build()
+
+
+def is_pool_body(name: str) -> bool:
+    return name.lower().startswith('edf6sw_blk_')
+
+
+def pool_bodies(mad: bytes) -> list[str]:
+    return [n for n, *_ in map_underlay.Shapes(bigmap.Marc.parse(mad).get('collision.hkt')).bodies if is_pool_body(n)]
+
+
+def add_records(mac: bytes) -> bytes:
+    """`mac` with the pool's POOL placements after its own: copies of the ground's record (its def's other fields and
+    the param block shared), at their parking spots, each by a def of its own `edf6sw_blk_NN.fmep`."""
+    marc = bigmap.Marc.parse(mac)
+    mb = bigmap.MapB(marc.get('map.mapb'))
+    src = next((i for i in range(mb.rec_n)
+                if mb.def_type(mb.def_index(i)) == 3 and mb.def_name(mb.def_index(i)).lower() == GROUND_MODEL + '.fmep'), None)
+    if src is None:
+        raise ValueError(f'{MAP_FILE}: no record of {GROUND_MODEL}.fmep')
+    x0, y0, z0 = struct.unpack_from('<3f', mb.raw, mb.rec_off + src * bigmap.REC + 4)
+    n = mb.rec_n
+    out = bigmap.make_tiled(mac, [(src, px - x0, py - y0, pz - z0) for px, py, pz in map(parking, range(POOL))],
+                            include_children=False)
+    problems = bigmap.verify(out, mac)     # every original record as it was, every copy resolving
+    if problems:
+        raise ValueError(f'{MAP_FILE}: ' + '; '.join(problems[:5]))
+    marc = bigmap.Marc.parse(out)
+    marc.put('map.mapb', map_clone.clone_mapb(marc.get('map.mapb'), {n + k: model_name(k) + '.fmep' for k in range(POOL)}))
+    out = marc.build()
+    problems = bigmap.verify(out)
+    if problems:
+        raise ValueError(f'{MAP_FILE}: ' + '; '.join(problems[:5]))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ STREAM
+
+
+@dataclass(frozen=True)
+class Slot:
+    model: str
+    body: str
+    x: float
+    y: float
+    z: float
+
+
+@dataclass(frozen=True)
+class Stream:
+    count: int
+    ring: int
+    block: float
+    cell: float
+    samples: int
+    offset: float
+    scale: float
+    flat_q: int
+    slots: tuple[Slot, ...]
+
+
+def default_stream() -> Stream:
+    slots = tuple(Slot(model_name(k), body_name(k), *parking(k)) for k in range(POOL))
+    return Stream(POOL, RING, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, slots)
+
+
+def _name(s: str, size: int) -> bytes:
+    raw = s.encode('ascii')
+    if len(raw) >= size:
+        raise ValueError(f'name {s!r} over {size - 1} bytes')
+    return raw + bytes(size - len(raw))
+
+
+def pack_stream(s: Stream | None = None) -> bytes:
+    s = s or default_stream()
+    if s.count != len(s.slots):
+        raise ValueError('count does not match the slots')
+    out = bytearray(HEAD.pack(MAGIC, VERSION, s.count, s.ring, s.block, s.cell, s.samples, s.offset, s.scale, s.flat_q, 0))
+    for sl in s.slots:
+        out += ENTRY.pack(_name(sl.model, NAME_MODEL), _name(sl.body, NAME_BODY), sl.x, sl.y, sl.z, 0)
+    return bytes(out)
+
+
+def parse_stream(data: bytes) -> Stream:
+    if len(data) < HEAD.size:
+        raise ValueError('STREAM: shorter than its header')
+    magic, version, count, ring, block, cell, samples, offset, scale, flat_q, pad = HEAD.unpack_from(data, 0)
+    if magic != MAGIC or version != VERSION or pad:
+        raise ValueError(f'STREAM: magic {magic!r} version {version}')
+    if len(data) != HEAD.size + count * ENTRY.size:
+        raise ValueError(f'STREAM: {len(data)} bytes for {count} slots')
+    slots = []
+    for k in range(count):
+        model, body, x, y, z, pad = ENTRY.unpack_from(data, HEAD.size + k * ENTRY.size)
+        if pad:
+            raise ValueError(f'STREAM: slot {k} reserved word {pad}')
+        slots.append(Slot(model.rstrip(b'\0').decode('ascii'), body.rstrip(b'\0').decode('ascii'), x, y, z))
+    return Stream(count, ring, block, cell, samples, offset, scale, flat_q, tuple(slots))
+
+
+# ------------------------------------------------------------------------------------------------ the whole
+
+
+def build(mac: bytes, mad: bytes, donor: bytes) -> dict[str, bytes]:
+    """Every file of the pool, by name in Mods/MAP: the map's MAC and MAD with the pool added, POOL FMBs, the STREAM.
+    Raises on a map that already has pool models."""
+    if pool_bodies(mad) or any(f'edf6sw_blk_' in n.lower() for n in _def_names(mac)):
+        raise ValueError(f'{MAP_FILE} / {COLLISION_FILE} already hold the stream pool')
+    files = {MAP_FILE: add_records(mac), COLLISION_FILE: add_bodies(mad), STREAM_FILE: pack_stream()}
+    flat = flat_fmb(donor)
+    for k in range(POOL):
+        files[file_name(k)] = flat
+    return files
+
+
+def _def_names(mac: bytes) -> list[str]:
+    mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
+    return [mb.def_name(k) for k in range(mb.def_n)]
+
+
+def problems(files: dict[str, bytes]) -> list[str]:
+    """Everything wrong with a built pool (empty = fine), judged from the bytes alone: the STREAM against the grid
+    constants, the MAC's placements against it, the MAD's bodies (fields flat, quantised as the header, bounds, tree)."""
+    out: list[str] = []
+    try:
+        s = parse_stream(files[STREAM_FILE])
+    except (KeyError, ValueError) as e:
+        return [str(e)]
+    want = default_stream()
+    if s != want:
+        out.append('STREAM differs from the pool as defined here')
+    # MAC: one record per slot at its parking spot, by its own def
+    mac = files[MAP_FILE]
+    mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
+    placed: dict[str, tuple[float, float, float]] = {}
+    for i in range(mb.rec_n):
+        name = mb.def_name(mb.def_index(i)).lower()
+        if name.startswith('edf6sw_blk_'):
+            if mb.def_type(mb.def_index(i)) != 3:
+                out.append(f'{name}: def type {mb.def_type(mb.def_index(i))}')
+            placed[name] = struct.unpack_from('<3f', mb.raw, mb.rec_off + i * bigmap.REC + 4)
+    for sl in s.slots:
+        got = placed.get(sl.model + '.fmep')
+        if got is None:
+            out.append(f'{sl.model}: no placement')
+        elif any(abs(a - b) > 1e-3 for a, b in zip(got, (sl.x, sl.y, sl.z))):
+            out.append(f'{sl.model}: placed at {got}, parked at {(sl.x, sl.y, sl.z)}')
+        if file_name(s.slots.index(sl)) not in files:
+            out.append(f'{sl.model}: no FMB')
+    # the parking spots: whole box inside the physics world
+    for sl in s.slots:
+        for v, lo, hi in ((sl.x, 0.0, s.block), (sl.z, 0.0, s.block), (sl.y, HEIGHT_MIN, HEIGHT_MAX)):
+            if v + lo < -WORLD_HALF or v + hi > WORLD_HALF:
+                out.append(f'{sl.model}: parked outside the +-{WORLD_HALF:.0f} m physics world')
+                break
+    # MAD
+    mad = files[COLLISION_FILE]
+    tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
+    out += map_underlay.dispatch_problems(tf)
+    seen = set()
+    for b in hkfile.Physics(tf).bodies():
+        if not is_pool_body(b.name):
+            continue
+        seen.add(b.name)
+        if b.filter_info != map_underlay.FILTER_INFO or b.motion_type != 0:
+            out.append(f'{b.name}: filter {b.filter_info:#x} motion {b.motion_type}')
+        got = map_underlay.field_of(b.shape)
+        if got is None:
+            out.append(f'{b.name}: not a compound of one height field')
+            continue
+        sh, x0, z0 = got
+        if (x0, z0) != (0.0, 0.0):
+            out.append(f'{b.name}: instance at ({x0}, {z0})')
+        out += [f'{b.name}: {m}' for m in hkheightfield.problems(sh)]
+        gv = sh.value['geometry'].target.value
+        res = (gv['resX'].int(), gv['resZ'].int())
+        scale, offset = gv['heightScale'].f32(), gv['heightOffset'].f32()
+        if res != (SAMPLES, SAMPLES) or scale != float(np.float32(HEIGHT_SCALE)) or offset != HEIGHT_OFFSET:
+            out.append(f'{b.name}: grid {res} scale {scale} offset {offset}')
+        elif not (np.frombuffer(bytes(gv['storage'].target.data), dtype='<u2') == FLAT_Q).all():
+            out.append(f'{b.name}: not flat at the quantised {FLAT_Q}')
+        lo, hi = sh.value['aabb']['min'].vec(3), sh.value['aabb']['max'].vec(3)
+        if lo[1] > HEIGHT_MIN + 1e-3 or hi[1] < HEIGHT_MAX - 1e-3:
+            out.append(f'{b.name}: bounds y [{lo[1]}, {hi[1]}]')
+    out += [f'{sl.body}: not in the MAD' for sl in s.slots if sl.body not in seen]
+    # FMBs: all equal, one lattice, the donor's layout read back
+    first = files[file_name(0)]
+    for k in range(POOL):
+        if files[file_name(k)] != first:
+            out.append(f'{file_name(k)} differs from {file_name(0)}')
+    return out + fmb_problems(first)
+
+
+def fmb_problems(data: bytes) -> list[str]:
+    """The block FMB read back: the leaves cover the lattice exactly (SAMPLES x SAMPLES vertices, CELL apart, model space
+    from 0), every vertex at FLAT_H, every quad cut along B-C."""
+    out: list[str] = []
+    f = fmbmod.parse(data)
+    leaves = [lf for lf in f.leaves.values()]
+    per = LEAF_CELLS + 1
+    if len(leaves) != (CELLS // LEAF_CELLS) ** 2:
+        out.append(f'FMB: {len(leaves)} leaves')
+    xs: set[float] = set()
+    for lf in leaves:
+        v = np.array(lf.verts, dtype=np.float64)
+        if len(v) != per * per:
+            out.append(f'FMB: leaf {lf.index} has {len(v)} vertices')
+            continue
+        xs.update(v[:, 0].tolist())
+        if np.abs(v[:, 1] - FLAT_H).max() > 1e-6:
+            out.append(f'FMB: leaf {lf.index} is not flat at {FLAT_H}')
+        ix = lf.meshes[0].indices
+        tri = np.array(ix, dtype=np.int64).reshape(-1, 6)
+        a = np.arange(LEAF_CELLS * LEAF_CELLS)
+        a = (a // LEAF_CELLS) * per + a % LEAF_CELLS
+        if not (tri[:, 0] == a).all() or not (tri[:, 1] == a + 1).all() or not (tri[:, 2] == a + per).all() \
+                or not (tri[:, 3] == a + per + 1).all() or not (tri[:, 4] == a + per).all() or not (tri[:, 5] == a + 1).all():
+            out.append(f'FMB: leaf {lf.index} is not cut along B-C')
+    if sorted(xs) != [CELL * i for i in range(SAMPLES)]:
+        out.append('FMB: the vertex columns are not the 4 m grid from 0')
+    return out

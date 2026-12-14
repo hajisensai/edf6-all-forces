@@ -98,6 +98,8 @@ MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take (hkhe
                          # spacing is chosen on it, every field's fixed cost included: IG_2000MCITY's 1893 cloned 50 m
                          # blocks cost 2.5 MB of it before a sample, which a sample count alone missed: 6.2 MB)
 FILTER_INFO = 0x11       # layer 17 (bits 0-4), group / subsystem / don't-collide 0 (0xD929F0)
+STREAM_PREFIX = 'edf6sw_blk_'    # the streamed terrain pool's models (pylib/streamworld.py): their bodies are fields of the
+                                 # pool's own, kept by `strip` (no ground mesh stands over them for `build` to solve)
 TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DECK_TAG = TAG + 'Deck'  # field follows continuous street collision; DESTRUCT pins its basement footprints
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
@@ -1643,7 +1645,8 @@ def strip(mad: bytes) -> bytes:
     marc = bigmap.Marc.parse(mad)
     tf = hkfile.read(marc.get('collision.hkt'))
     system, cinfos = _cinfos(tf)
-    keep = [j for j in range(cinfos.count) if TAG not in cinfos[j]['name'].string()]
+    keep = [j for j in range(cinfos.count)
+            if TAG not in (name := cinfos[j]['name'].string()) or name.lower().startswith(STREAM_PREFIX)]
     if len(keep) == cinfos.count:
         return mad
     new = tf.new(cinfos.type, len(keep))

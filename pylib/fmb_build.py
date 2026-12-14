@@ -150,8 +150,10 @@ def shader_index(counts: list[int], n: int) -> int:
 
 
 def leaf_blob(heights: np.ndarray, normals: np.ndarray, weights: np.ndarray, x0: float, z0: float, step: float,
-              r0: int, c0: int, cells: tuple[int, int], layers: list[Layer], list_ids: list[int]) -> tuple[bytes, list[int]]:
-    """One leaf (the lattice cells r0.. , c0.. of the given size) as its decompressed payload, and its layer list."""
+              r0: int, c0: int, cells: tuple[int, int], layers: list[Layer], list_ids: list[int],
+              fold_bc: bool = False) -> tuple[bytes, list[int]]:
+    """One leaf (the lattice cells r0.. , c0.. of the given size) as its decompressed payload, and its layer list.
+    `fold_bc`: cut each quad along B-C (the height field's fold 0: A B C and D C B) instead of A-D."""
     nr, nc = cells
     h = heights[r0:r0 + nr + 1, c0:c0 + nc + 1]
     n = normals[r0:r0 + nr + 1, c0:c0 + nc + 1]
@@ -179,7 +181,7 @@ def leaf_blob(heights: np.ndarray, normals: np.ndarray, weights: np.ndarray, x0:
     b = a + 1
     c = a + cols
     d = c + 1
-    idx = np.stack([a, b, d, a, d, c], axis=1).ravel().astype('<u2')
+    idx = np.stack([a, b, c, d, c, b] if fold_bc else [a, b, d, a, d, c], axis=1).ravel().astype('<u2')
     ntri = len(idx) // 3
     # splat grid: one record per cell (list 0), the four corners
     corner = _corner_weights(w, used)
@@ -270,9 +272,10 @@ def _aligned(n: int) -> int:
 
 
 def build(donor: bytes, heights: np.ndarray, weights: np.ndarray, x0: float, z0: float, step: float,
-          layers: list[Layer], leaf_cells: int = LEAF_CELLS) -> bytes:
+          layers: list[Layer], leaf_cells: int = LEAF_CELLS, fold_bc: bool = False) -> bytes:
     """The FMB of the lattice (see the module doc). `donor` is a stock single-layer piece with the two constant
-    trailing tables (IG_HAIKYOPLANE01.FMB)."""
+    trailing tables (IG_HAIKYOPLANE01.FMB). `fold_bc`: the quads cut along B-C as hkheightfield's fold 0 does
+    (pylib/streamworld.py: render and collision share one surface)."""
     rows, cols = heights.shape
     if (rows - 1) % leaf_cells or (cols - 1) % leaf_cells:
         raise ValueError('the lattice does not divide into leaves')
@@ -283,7 +286,7 @@ def build(donor: bytes, heights: np.ndarray, weights: np.ndarray, x0: float, z0:
     for i in range(ny):
         for j in range(nx):
             blob, used = leaf_blob(heights, normals, weights, x0, z0, step, i * leaf_cells, j * leaf_cells,
-                                   (leaf_cells, leaf_cells), layers, all_layers)
+                                   (leaf_cells, leaf_cells), layers, all_layers, fold_bc)
             lo = (x0 + j * leaf_cells * step, float(heights[i * leaf_cells:(i + 1) * leaf_cells + 1,
                                                               j * leaf_cells:(j + 1) * leaf_cells + 1].min()),
                   z0 + i * leaf_cells * step)
