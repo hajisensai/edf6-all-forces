@@ -15,6 +15,15 @@ use std::collections::BTreeMap;
 
 pub const NONE: u32 = u32::MAX;
 
+/// 队形里第 slot 个位置相对队形中心的偏移：黄金角螺旋，间距按单位半径。
+fn formation_offset(radius: f32, slot: u32) -> V2 {
+    let k = slot as f32;
+    let spacing = (radius * 3.0).max(2.0);
+    let ang = k * 2.399_963; // 黄金角
+    let rad = spacing * k.sqrt();
+    [rad * ang.cos(), rad * ang.sin()]
+}
+
 fn dist2(a: V2, b: V2) -> f32 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
@@ -31,6 +40,8 @@ pub struct TypeInfo {
     pub def: UnitType,
     pub melee_behavior: bool,
     pub max_range: f32,
+    /// 能不能打 [地面目标, 空中目标]（武器的 targets 与近战合起来）。
+    pub hits: [bool; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -192,7 +203,14 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
                 Behavior::Auto => t.weapons.is_empty(),
             };
             let max_range = t.weapons.iter().map(|w| w.range).fold(0.0f32, f32::max).max(t.melee.as_ref().map_or(0.0, |m| m.reach));
-            TypeInfo { name: k.clone(), def: t.clone(), melee_behavior, max_range }
+            let reach = |flying: bool| {
+                t.weapons.iter().any(|w| match w.targets {
+                    TargetFilter::Any => true,
+                    TargetFilter::Ground => !flying,
+                    TargetFilter::Air => flying,
+                }) || (t.melee.is_some() && (!flying || t.flying))
+            };
+            TypeInfo { name: k.clone(), def: t.clone(), melee_behavior, max_range, hits: [reach(false), reach(true)] }
         })
         .collect();
     // 小队：按首次出现顺序（摆放顺序，然后玩家）
@@ -444,7 +462,8 @@ struct Unit {
     path_goal: V2,
     path_at: f32,
     path_ver: u32,
-    slot: u32,
+    /// 队形偏移（由 slot 与半径定，出生时算好）。
+    form: V2,
     revive_prog: f32,
     revive_of: u32,
     acted: bool,
@@ -502,6 +521,9 @@ fn threat_weight(t: &TypeInfo) -> f32 {
 
 /// 一次威胁列表最多几个（C++ kMaxThreats）。
 const MAX_THREATS: usize = 64;
+/// 友军压力表最多隔多久重做一次、最多几支（C++ kGoalFriendsMs / kGoalFriendsMost）。
+const GOAL_FRIENDS_MS: u64 = 500;
+const GOAL_FRIENDS_MOST: usize = 64;
 
 struct PlacementR {
     waves_left: u32,
@@ -522,12 +544,35 @@ struct Impact {
     ff: bool,
 }
 
+/// 空间哈希的一项：列号 + 单位下标。
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct HItem {
+    x: u32,
+    i: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SquadAcc {
+    top: V2,
+    sum: [f32; 2],
+    alive: u32,
+    hp: f32,
+}
+
 pub struct Sim<'a> {
     c: &'a Compiled,
     grid: Grid,
     rng: Rng,
     now: f32,
     units: Vec<Unit>,
+    /// 没阵亡（站着或倒地）的单位下标，升序；每帧开头剔掉阵亡的。逐帧的遍历都走它，不扫整个 units。
+    live: Vec<u32>,
+    /// 每方站着的单位数（spawn / 倒地 / 阵亡 / 救起时增减）。
+    up_count: [u32; 2],
+    /// 每支小队成员最近一次挨敌人打的时刻（成员的 last_hit_at 只增不减，取最大值即可增量维护）。
+    squad_hurt: Vec<f32>,
+    /// 每支小队倒地（等救）的人数；为 0 时救人的不用扫成员。
+    squad_down: Vec<u32>,
     wstate: Vec<WState>,
     squads: Vec<SquadR>,
     placements: Vec<PlacementR>,
@@ -535,14 +580,20 @@ pub struct Sim<'a> {
     next_cmd: usize,
     impacts: Vec<Impact>,
     impacts_back: Vec<Impact>,
-    // 空间哈希（站着的单位）
+    // 空间哈希（站着的单位），两方各一份。按行分桶：rstart[side][行] 是 ritems[side] 里该行的起点，行内按
+    // （列, 下标）升序。每帧重建只碰站着的单位和 hh 个行头，不扫整张格子表。
     hb: f32,
     hw: usize,
     hh: usize,
-    hstart: Vec<u32>,
-    hitems: Vec<u32>,
+    rstart: [Vec<u32>; 2],
+    ritems: [Vec<HItem>; 2],
+    hkeys: Vec<(u32, HItem)>,
     scratch: Vec<u32>,
     friends: Vec<(usize, goal::Friend)>,
+    friends_at: Option<u64>,
+    friend_buf: Vec<goal::Friend>,
+    squad_acc: Vec<SquadAcc>,
+    squad_flags: Vec<u8>,
     threats: Vec<(f32, u32)>,
     tpos: Vec<V2>,
     tweight: Vec<f32>,
@@ -599,16 +650,25 @@ impl<'a> Sim<'a> {
             squads,
             placements,
             group_alive: vec![0; c.groups.len()],
+            live: Vec::new(),
+            up_count: [0, 0],
+            squad_hurt: vec![f32::NEG_INFINITY; c.squads.len()],
+            squad_down: vec![0; c.squads.len()],
             next_cmd: 0,
             impacts: Vec::new(),
             impacts_back: Vec::new(),
             hb,
             hw,
             hh,
-            hstart: vec![0; hw * hh + 1],
-            hitems: Vec::new(),
+            rstart: [vec![0; hh + 1], vec![0; hh + 1]],
+            ritems: [Vec::new(), Vec::new()],
+            hkeys: Vec::new(),
             scratch: Vec::new(),
             friends: Vec::new(),
+            friends_at: None,
+            friend_buf: Vec::new(),
+            squad_acc: Vec::new(),
+            squad_flags: Vec::new(),
             threats: Vec::new(),
             tpos: Vec::new(),
             tweight: Vec::new(),
@@ -697,21 +757,21 @@ impl<'a> Sim<'a> {
             self.build_hash();
             self.update_squads();
             let mut combat = false;
-            for i in 0..self.units.len() {
+            for k in 0..self.live.len() {
+                let i = self.live[k] as usize;
                 if self.units[i].state == UState::Up {
                     self.unit_tick(i, dt);
                     combat |= self.units[i].acted;
                 }
             }
             combat |= self.resolve_impacts();
-            self.down_timers(dt);
+            self.after_units(dt);
             if combat {
                 self.res.firefight += dt;
                 if self.res.first_contact.is_none() {
                     self.res.first_contact = Some(self.now);
                 }
             }
-            self.squad_activity(dt);
             if self.check {
                 self.check_invariants(&mut was_dead);
             }
@@ -800,6 +860,7 @@ impl<'a> Sim<'a> {
         let sq = &mut self.squads[squad];
         let slot = sq.next_slot;
         sq.next_slot += 1;
+        let form = formation_offset(t.radius, slot);
         sq.members.push(id);
         sq.maxhp_sum += max_hp;
         let threat = level::sustained_dps(t, &m) as f32;
@@ -832,13 +893,15 @@ impl<'a> Sim<'a> {
             path_goal: at,
             path_at: f32::NEG_INFINITY,
             path_ver: 0,
-            slot,
+            form,
             revive_prog: 0.0,
             revive_of: NONE,
             acted: false,
             moved: false,
         });
         self.res.spawned[side.index()][ty] += 1;
+        self.live.push(id);
+        self.up_count[side.index()] += 1;
         if placement >= 0 {
             for &g in &self.c.placements[placement as usize].groups {
                 self.group_alive[g] += 1;
@@ -858,42 +921,102 @@ impl<'a> Sim<'a> {
     }
 
     fn build_hash(&mut self) {
-        self.hstart.fill(0);
-        let n = self.hw * self.hh;
-        for u in &self.units {
+        let units = &self.units;
+        self.live.retain(|&i| units[i as usize].state != UState::Dead);
+        let hh = self.hh;
+        let mut keys = std::mem::take(&mut self.hkeys);
+        keys.clear();
+        for side in 0..2 {
+            self.rstart[side].fill(0);
+        }
+        // 小队汇总顺手在这一遍做：live 升序遍历，与逐队按 members（也是升序）累加的顺序相同，结果逐位一致
+        let mut acc = std::mem::take(&mut self.squad_acc);
+        acc.clear();
+        acc.resize(self.squads.len(), SquadAcc::default());
+        // 第一遍：算格子、数每行人数。keys[k] = (side·hh + 行, 列与下标)
+        for &i in &self.live {
+            let u = &self.units[i as usize];
             if u.state == UState::Up {
                 let (x, z) = self.bucket(u.pos);
-                self.hstart[z * self.hw + x + 1] += 1;
+                let side = u.side as usize;
+                self.rstart[side][z + 1] += 1;
+                keys.push(((side * hh + z) as u32, HItem { x: x as u32, i }));
+                let a = &mut acc[u.squad as usize];
+                if a.alive == 0 {
+                    a.top = u.pos;
+                }
+                a.sum[0] += u.pos[0];
+                a.sum[1] += u.pos[1];
+                a.alive += 1;
+                a.hp += u.hp;
             }
         }
-        for i in 0..n {
-            self.hstart[i + 1] += self.hstart[i];
+        self.squad_acc = acc;
+        for side in 0..2 {
+            let rs = &mut self.rstart[side];
+            for z in 0..hh {
+                rs[z + 1] += rs[z];
+            }
+            let total = rs[hh] as usize;
+            self.ritems[side].clear();
+            self.ritems[side].resize(total, HItem::default());
         }
-        let total = self.hstart[n] as usize;
-        self.hitems.clear();
-        self.hitems.resize(total, 0);
-        // 写指针借用 scratch（长度 n）
+        // 第二遍：按行散开（live 升序，所以行内先按下标升序），再把每行按 (列, 下标) 排好
         self.scratch.clear();
-        self.scratch.extend_from_slice(&self.hstart[..n]);
-        for (i, u) in self.units.iter().enumerate() {
-            if u.state == UState::Up {
-                let (x, z) = self.bucket(u.pos);
-                let c = z * self.hw + x;
-                self.hitems[self.scratch[c] as usize] = i as u32;
-                self.scratch[c] += 1;
+        self.scratch.extend_from_slice(&self.rstart[0][..hh]);
+        self.scratch.extend_from_slice(&self.rstart[1][..hh]);
+        for &(row, h) in &keys {
+            let side = row as usize / hh;
+            let w = &mut self.scratch[row as usize];
+            self.ritems[side][*w as usize] = h;
+            *w += 1;
+        }
+        for side in 0..2 {
+            let rs = &self.rstart[side];
+            let it = &mut self.ritems[side];
+            for z in 0..hh {
+                let row = &mut it[rs[z] as usize..rs[z + 1] as usize];
+                if row.len() > 1 {
+                    row.sort_unstable();
+                }
+            }
+        }
+        self.hkeys = keys;
+    }
+
+    /// `side` 方第 z 行里列在 x0..=x1 的项（按列、列内下标升序）。
+    fn row(&self, side: usize, z: usize, x0: usize, x1: usize) -> &[HItem] {
+        let it = &self.ritems[side][self.rstart[side][z] as usize..self.rstart[side][z + 1] as usize];
+        let a = it.partition_point(|h| (h.x as usize) < x0);
+        let b = it.partition_point(|h| (h.x as usize) <= x1);
+        &it[a..b]
+    }
+
+    /// 对 p 半径 r 内（按桶粗筛）`side` 方站着的单位调用 f；顺序 = 按格（行优先）、格内下标升序。
+    fn near_side(&self, p: V2, r: f32, side: u8, mut f: impl FnMut(u32)) {
+        let (x0, z0) = self.bucket([p[0] - r, p[1] - r]);
+        let (x1, z1) = self.bucket([p[0] + r, p[1] + r]);
+        for z in z0..=z1 {
+            for h in self.row(side as usize, z, x0, x1) {
+                f(h.i);
             }
         }
     }
 
-    /// 对 p 半径 r 内（按桶粗筛）的站立单位调用 f。
+    /// 对 p 半径 r 内（按桶粗筛）两方站着的单位调用 f；顺序 = 按格（行优先）、格内两方合起来按下标升序。
     fn near(&self, p: V2, r: f32, mut f: impl FnMut(u32)) {
         let (x0, z0) = self.bucket([p[0] - r, p[1] - r]);
         let (x1, z1) = self.bucket([p[0] + r, p[1] + r]);
         for z in z0..=z1 {
-            for x in x0..=x1 {
-                let c = z * self.hw + x;
-                for k in self.hstart[c]..self.hstart[c + 1] {
-                    f(self.hitems[k as usize]);
+            let (a, b) = (self.row(0, z, x0, x1), self.row(1, z, x0, x1));
+            let (mut ia, mut ib) = (0, 0);
+            while ia < a.len() || ib < b.len() {
+                if ib >= b.len() || (ia < a.len() && a[ia] < b[ib]) {
+                    f(a[ia].i);
+                    ia += 1;
+                } else {
+                    f(b[ib].i);
+                    ib += 1;
                 }
             }
         }
@@ -906,51 +1029,37 @@ impl<'a> Sim<'a> {
         (self.now as f64 * 1000.0).round() as u64
     }
 
+    /// 小队汇总（build_hash 里已按 live 累加好）→ 位置 / 人数 / 血量，再到点的小队想一次目标。
     fn update_squads(&mut self) {
+        let acc = std::mem::take(&mut self.squad_acc);
         let mut best_main: Option<(u32, usize)> = None;
-        for si in 0..self.squads.len() {
-            let sq = &self.squads[si];
-            let mut sum = [0.0f32, 0.0];
-            let mut alive = 0u32;
-            let mut hp = 0.0f32;
-            let mut top = None;
-            let mut hurt = f32::NEG_INFINITY;
-            for &m in &sq.members {
-                let u = &self.units[m as usize];
-                hurt = hurt.max(u.last_hit_at);
-                if u.state == UState::Up {
-                    top.get_or_insert(u.pos);
-                    sum[0] += u.pos[0];
-                    sum[1] += u.pos[1];
-                    alive += 1;
-                    hp += u.hp;
-                }
-            }
+        for (si, &a) in acc.iter().enumerate() {
             let side = self.c.squads[si].side;
             let sq = &mut self.squads[si];
-            if let Some(t) = top {
-                sq.top = t;
-                sq.center = [sum[0] / alive as f32, sum[1] / alive as f32];
+            if a.alive > 0 {
+                sq.top = a.top;
+                sq.center = [a.sum[0] / a.alive as f32, a.sum[1] / a.alive as f32];
             }
-            sq.alive = alive;
-            sq.power = hp;
-            sq.hurt_at = hurt;
-            if side == Side::Friend && !self.c.squads[si].player && alive > 0 && best_main.is_none_or(|(a, _)| alive > a) {
-                best_main = Some((alive, si));
+            sq.alive = a.alive;
+            sq.power = a.hp;
+            sq.hurt_at = self.squad_hurt[si];
+            if side == Side::Friend && !self.c.squads[si].player && a.alive > 0 && best_main.is_none_or(|(b, _)| a.alive > b) {
+                best_main = Some((a.alive, si));
             }
         }
+        self.squad_acc = acc;
         self.main_squad = best_main.map(|(_, i)| i);
         let ms = self.ms();
-        let mut friends_made = false;
         for si in 0..self.squads.len() {
             if self.squads[si].alive == 0 || self.c.squads[si].player {
                 continue;
             }
             if goal::due(&self.squads[si].goal, ms) {
                 if self.c.squads[si].side == Side::Friend {
-                    if !friends_made {
+                    // C++ GoalFriends：表最多每 500 ms 重做一次，各小队想的时候共用
+                    if self.friends_at.is_none_or(|at| ms < at || ms - at >= GOAL_FRIENDS_MS) {
                         self.make_friends();
-                        friends_made = true;
+                        self.friends_at = Some(ms);
                     }
                     self.friend_think(si, ms);
                 } else {
@@ -977,9 +1086,9 @@ impl<'a> Sim<'a> {
             let top = sq.top;
             let r = goal::K_PRESSURE_RANGE;
             let mut w = 0.0f32;
-            self.near(top, r, |j| {
+            self.near_side(top, r, 1, |j| {
                 let u = &self.units[j as usize];
-                if u.side == 1 && dist2(u.pos, top) < r * r {
+                if dist2(u.pos, top) < r * r {
                     w += threat_weight(&self.c.types[u.ty as usize]);
                 }
             });
@@ -990,6 +1099,9 @@ impl<'a> Sim<'a> {
                 follows: sq.goal.base.kind == Kind::Follow,
             };
             out.push((si, f));
+            if out.len() >= GOAL_FRIENDS_MOST {
+                break;
+            }
         }
         self.friends = out;
     }
@@ -1000,10 +1112,10 @@ impl<'a> Sim<'a> {
         let mut th = std::mem::take(&mut self.threats);
         th.clear();
         let r = goal::K_HUNT_RANGE;
-        self.near(top, r, |j| {
+        self.near_side(top, r, 1, |j| {
             let u = &self.units[j as usize];
             let d = dist2(u.pos, top);
-            if u.side == 1 && d < r * r {
+            if d < r * r {
                 th.push((d, j));
             }
         });
@@ -1021,7 +1133,9 @@ impl<'a> Sim<'a> {
         let mut groups = std::mem::take(&mut self.groups);
         goal::groups(&tp, &tw, top, &mut groups, goal::K_GROUPS_MOST);
         let near_engaged = th.first().is_some_and(|&(d, _)| d.sqrt() <= goal::K_ENGAGE_RANGE);
-        let friends: Vec<goal::Friend> = self.friends.iter().filter(|(k, _)| *k != si).map(|(_, f)| *f).collect();
+        let mut friends = std::mem::take(&mut self.friend_buf);
+        friends.clear();
+        friends.extend(self.friends.iter().filter(|(k, _)| *k != si).map(|(_, f)| *f).take(GOAL_FRIENDS_MOST));
         let (escort_alive, escort_at) = match self.squads[si].escort {
             Some(e) if self.squads[e].alive > 0 => (true, self.squads[e].top),
             _ => (false, [0.0, 0.0]),
@@ -1053,6 +1167,7 @@ impl<'a> Sim<'a> {
         self.tpos = tp;
         self.tweight = tw;
         self.groups = groups;
+        self.friend_buf = friends;
     }
 
     /// 敌军小队：不走友军规则，只按基础目标——搜剿（全图最近的友方单位）/ 守点 / 沿点推进 / 护送。
@@ -1096,7 +1211,8 @@ impl<'a> Sim<'a> {
     /// 离 `p` 最近的、`side` 方站着的单位的位置。
     fn nearest_unit(&self, p: V2, side: u8) -> Option<V2> {
         let mut best: Option<(f32, V2)> = None;
-        for u in &self.units {
+        for &i in &self.live {
+            let u = &self.units[i as usize];
             if u.state != UState::Up || u.side != side {
                 continue;
             }
@@ -1145,43 +1261,47 @@ impl<'a> Sim<'a> {
         }
     }
 
-    fn squad_activity(&mut self, dt: f32) {
-        for sq in &mut self.squads {
-            let mut any = false;
-            let mut acted = false;
-            let mut moved = false;
-            for &m in &sq.members {
-                let u = &self.units[m as usize];
-                if u.state == UState::Up {
-                    any = true;
-                    acted |= u.acted;
-                    moved |= u.moved;
+    /// 单位都动完之后的一遍：倒地计时（到点阵亡）与各小队这一帧在打 / 在走 / 闲着的时长。
+    fn after_units(&mut self, dt: f32) {
+        // flags: 1 有人站着，2 有人开火，4 有人移动
+        let mut fl = std::mem::take(&mut self.squad_flags);
+        fl.clear();
+        fl.resize(self.squads.len(), 0);
+        for k in 0..self.live.len() {
+            let t = self.live[k] as usize;
+            let u = &mut self.units[t];
+            match u.state {
+                UState::Up => fl[u.squad as usize] |= 1 | (u.acted as u8) << 1 | (u.moved as u8) << 2,
+                UState::Down => {
+                    u.down_timer -= dt;
+                    if u.down_timer <= 0.0 {
+                        self.kill(t);
+                    }
                 }
+                UState::Dead => {}
             }
-            if !any {
+        }
+        for (sq, &f) in self.squads.iter_mut().zip(&fl) {
+            if f & 1 == 0 {
                 continue;
             }
-            if acted {
+            if f & 2 != 0 {
                 sq.stat.engaged += dt;
-            } else if moved {
+            } else if f & 4 != 0 {
                 sq.stat.moving += dt;
             } else {
                 sq.stat.idle += dt;
             }
         }
+        self.squad_flags = fl;
     }
 
     // -------------------------------------------------------------------------------------------------------------
     // 单位
 
     fn can_hit(&self, attacker: &Unit, target: &Unit) -> bool {
-        let t = &self.c.types[attacker.ty as usize];
         let flying = self.c.types[target.ty as usize].def.flying;
-        t.def.weapons.iter().any(|w| match w.targets {
-            TargetFilter::Any => true,
-            TargetFilter::Ground => !flying,
-            TargetFilter::Air => flying,
-        }) || (t.def.melee.is_some() && (!flying || t.def.flying))
+        self.c.types[attacker.ty as usize].hits[flying as usize]
     }
 
     fn retarget(&mut self, i: usize) {
@@ -1194,11 +1314,8 @@ impl<'a> Sim<'a> {
         let mut best_threat: (f32, u32) = (f32::NEG_INFINITY, NONE);
         let pos = u.pos;
         let side = u.side;
-        self.near(pos, sight, |j| {
+        self.near_side(pos, sight, 1 - side, |j| {
             let v = &self.units[j as usize];
-            if v.side == side {
-                return;
-            }
             let d = dist2(v.pos, pos);
             if d > sight * sight || !self.can_hit(u, v) {
                 return;
@@ -1266,13 +1383,8 @@ impl<'a> Sim<'a> {
     }
 
     fn formation(&self, i: usize, center: V2) -> V2 {
-        let u = &self.units[i];
-        let r = self.c.types[u.ty as usize].def.radius;
-        let k = u.slot as f32;
-        let spacing = (r * 3.0).max(2.0);
-        let ang = k * 2.399_963; // 黄金角
-        let rad = spacing * k.sqrt();
-        [center[0] + rad * ang.cos(), center[1] + rad * ang.sin()]
+        let f = self.units[i].form;
+        [center[0] + f[0], center[1] + f[1]]
     }
 
     fn unit_tick(&mut self, i: usize, dt: f32) {
@@ -1319,7 +1431,7 @@ impl<'a> Sim<'a> {
         let (mut dest, mut stop) = (pos, false);
         let mut reviving = false;
         // 救人（友军，会救人的类型）
-        if tdef.revives && u.side == 0 && (tgt == NONE || tdist > 25.0) {
+        if tdef.revives && u.side == 0 && (tgt == NONE || tdist > 25.0) && self.squad_down[u.squad as usize] > 0 {
             let sq = &self.squads[u.squad as usize];
             let mut best: Option<(f32, u32)> = None;
             for &m in &sq.members {
@@ -1662,6 +1774,8 @@ impl<'a> Sim<'a> {
         if src_side != tside {
             u.last_attacker = src;
             u.last_hit_at = self.now;
+            let sq = u.squad as usize;
+            self.squad_hurt[sq] = self.now;
         }
         let dead = u.hp <= 0.0;
         self.res.dmg_taken[tty] += eff;
@@ -1686,6 +1800,8 @@ impl<'a> Sim<'a> {
                     u.downs += 1;
                     u.down_timer = d.bleedout;
                     u.target = NONE;
+                    self.up_count[tside as usize] -= 1;
+                    self.squad_down[u.squad as usize] += 1;
                     self.res.downs += 1;
                 }
                 _ => self.kill(t),
@@ -1695,6 +1811,11 @@ impl<'a> Sim<'a> {
 
     fn kill(&mut self, t: usize) {
         let u = &mut self.units[t];
+        match u.state {
+            UState::Up => self.up_count[u.side as usize] -= 1,
+            UState::Down => self.squad_down[u.squad as usize] -= 1,
+            UState::Dead => {}
+        }
         u.state = UState::Dead;
         u.hp = 0.0;
         u.target = NONE;
@@ -1720,27 +1841,18 @@ impl<'a> Sim<'a> {
             return;
         }
         u.state = UState::Up;
+        self.up_count[u.side as usize] += 1;
+        self.squad_down[u.squad as usize] -= 1;
         u.hp = u.max_hp * frac;
         u.retarget_at = self.now;
         self.res.revives += 1;
-    }
-
-    fn down_timers(&mut self, dt: f32) {
-        for t in 0..self.units.len() {
-            if self.units[t].state == UState::Down {
-                self.units[t].down_timer -= dt;
-                if self.units[t].down_timer <= 0.0 {
-                    self.kill(t);
-                }
-            }
-        }
     }
 
     // -------------------------------------------------------------------------------------------------------------
     // 胜负
 
     fn side_wiped(&self, side: u8) -> bool {
-        if self.units.iter().any(|u| u.side == side && u.state == UState::Up) {
+        if self.up_count[side as usize] > 0 {
             return false;
         }
         let s = if side == 0 { Side::Friend } else { Side::Enemy };

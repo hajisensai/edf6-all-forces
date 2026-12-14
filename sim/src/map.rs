@@ -80,6 +80,8 @@ pub struct Grid {
     heap: BinaryHeap<Node>,
     /// 网格版本：障碍被打掉时 +1，单位据此作废缓存路径。
     pub version: u32,
+    /// 有没有任何格子被障碍占着；没有时视线 / 直线可走直接成立，不逐格走。
+    any_occ: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,6 +127,7 @@ impl Grid {
             epoch: 0,
             heap: BinaryHeap::new(),
             version: 0,
+            any_occ: false,
         };
         g.rasterize();
         g
@@ -149,6 +152,7 @@ impl Grid {
             epoch: 0,
             heap: BinaryHeap::new(),
             version: self.version,
+            any_occ: self.any_occ,
         }
     }
 
@@ -171,6 +175,7 @@ impl Grid {
                 }
             });
         }
+        self.any_occ = self.occ.iter().any(|&o| o != NO_OBSTACLE);
         self.version = self.version.wrapping_add(1);
     }
 
@@ -208,7 +213,7 @@ impl Grid {
     }
 
     pub fn blocked(&self, p: V2) -> bool {
-        self.occ[self.index(p)] != NO_OBSTACLE
+        self.any_occ && self.occ[self.index(p)] != NO_OBSTACLE
     }
 
     pub fn ground_at(&self, p: V2) -> f32 {
@@ -285,6 +290,9 @@ impl Grid {
 
     /// 视线：a、b 的眼高（绝对高度）。障碍顶高于视线在该格的高度就挡住；起点、终点所在格不算。
     pub fn los(&self, a: V2, a_eye: f32, b: V2, b_eye: f32) -> bool {
+        if !self.any_occ {
+            return true;
+        }
         let ia = self.index(a);
         let ib = self.index(b);
         self.walk(a, b, |i, t| {
@@ -303,6 +311,9 @@ impl Grid {
 
     /// 地面单位沿直线能否走到（途中没有障碍格）。
     pub fn walkable(&self, a: V2, b: V2) -> bool {
+        if !self.any_occ {
+            return true;
+        }
         let ia = self.index(a);
         self.walk(a, b, |i, _| i == ia || self.occ[i] == NO_OBSTACLE)
     }
