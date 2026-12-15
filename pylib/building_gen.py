@@ -46,8 +46,8 @@ import texfile
 import texfile_accel
 
 FORMAT = 'EDF6 building objects'
-VERSION = 2                       # 2: the models' `_hk` debris pair (tools/streamworld_props_buildings.py)
-DATA_VERSION = 1                  # in every stable id: bump when the same input would place different objects
+VERSION = 3                       # 2: the models' `_hk` debris pair; 3: a model is a part a storey slab (+ its structure)
+DATA_VERSION = 2                  # in every stable id: bump when the same input would place different objects
 BLOCK = 1024.0                    # the stream block (pylib/streamworld.py BLOCK)
 QUANT = 0.25                      # m: ring vertices in their rectangle frame
 BOX_QUANT = 0.5                   # m: rectangles' sides (more sharing)
@@ -65,6 +65,7 @@ MERGE_BOX_DIST = 1.0              # m, merge: a hole-free outline this close to 
 MERGE_CORNERS = 8
 MERGE_ROOF = 1.0                  # m: roof heights with merge
 MERGE_SKIRTS = (4.0, 12.0, SKIRT_MAX)  # m: deeper is free (the same quads, under ground)
+ID_MASK = (1 << 63) - 1
 FAR_ID_BASE = 0x40000000           # far group ids: stable_id(cx, cz, FAR_ID_BASE + k), apart from the objects'
 LOD_TOL = 1.0
 DONOR_MAD = map_build.DONOR_MAD
@@ -79,13 +80,19 @@ TINTS = {
 }
 ROOFS = {'roof_flat': (128, 126, 120), 'roof_red': (150, 70, 50), 'roof_grey': (86, 90, 96)}
 BASE = 'base'
-# The palette above as the eye wants it; the textures carry it times ALBEDO_GAIN, the stock maps' albedo range. The
-# game's sun lifts an upward face about 2.2 times (IG_HEIGEN601: its terrain colour map's mean (32, 30, 19) shows as
+# The palette above as the eye wants it; the textures carry it times a gain, the stock maps' albedo range. The game's
+# sun lifts an upward face about 2.2 times (IG_HEIGEN601: its terrain colour map's mean (32, 30, 19) shows as
 # (70, 67, 43)), so the first live shots (2026-12-14) showed the flat roof's 127 as a solid 255 and the walls' 183 at
 # 250 with half their pixels clipped. The stock buildings' own (NW_DANTI01's building meshes): roofs 70..87 (the
-# danchi roof tiles 87, sk_tile202 70, the far city's roofs 80), walls 53..147 (a white house wall 147). Times 0.62
-# the flat roof is 78 (about 172 lit: unclipped) and the brightest wall 138.
+# danchi roof tiles 87, sk_tile202 70, the far city's roofs 80), walls 53..147 (a white house wall 147).
+# ALBEDO_GAIN 0.62 (walls, skirt): the brightest wall 138.
+# ROOF_GAIN (roofs): 0.62 was calibrated on the 2.2 above, but the live shots after it (2026-12-15) measured the roof
+# lifted about 3.35 times (mean (254, 254, 246) with 20.9 % of the pixels clipped; walls (173, 165, 137): 1.5 times,
+# ground (79, 74, 47)): the roof's lit value is 3.35 x its albedo, so 0.40 puts the flat roof at 50 (about 168 lit) and the
+# brightest roof (red tiles) under 235 lit.
 ALBEDO_GAIN = 0.62
+ROOF_GAIN = 0.40
+ROOF_LIT = 3.35                   # the measured lift of an upward face (the test's bound)
 
 
 # ------------------------------------------------------------------------------------------------ textures
@@ -130,7 +137,7 @@ def texture_pixels(name: str) -> np.ndarray:
         if name == 'roof_flat':
             img[:, :4] *= 0.8
             img[:4, :] *= 0.8
-        return np.clip(img * ALBEDO_GAIN, 0, 255).astype(np.uint8)
+        return np.clip(img * (ROOF_GAIN if name in ROOFS else ALBEDO_GAIN), 0, 255).astype(np.uint8)
     style, tint = name.rsplit('_', 1)
     wall = np.array(TINTS[style][int(tint)], np.float64)
     img[:] = wall
@@ -471,6 +478,92 @@ def model_parts(s: Shape, lod: bool = False) -> list[SimpleNamespace]:
     return [p.arrays() for p in (facade, roof, base) if p.tris]
 
 
+def _flat_cap(part: Part, outer: np.ndarray, holes: list[np.ndarray], y: float, up: bool) -> None:
+    """The footprint's polygon at height y, facing up (a slab's ceiling, seen once the slab above is gone) or down (its
+    floor, seen once the slab below is gone)."""
+    n = np.array([0.0, 1.0 if up else -1.0, 0.0])
+    for t in triangulate(outer, holes):
+        t = t if up else t[::-1]
+        part.tri(np.array([_p3(q[0], y, q[1]) for q in t]), n, t / 8.0)
+
+
+def slab_parts(s: Shape, ys: list[float], k: int) -> list[SimpleNamespace]:
+    """The meshes of storey slab k of a Shape (`ys`: the slab boundaries, building_hk.Debris.ys; slab k covers ys[k] ..
+    ys[k + 1]): its walls (the facade, the texture rows of the whole model), the skirt under slab 0, its ceiling (the
+    broken-face texture) unless it is the top, its floor unless it is the bottom, the roof on the top. Vertices stay in
+    the building's frame (the part's offset is 0), so the slabs together are `model_parts`."""
+    storeys = max(1, round(s.height / STOREY_M))
+    sh = s.height / storeys
+    last = len(ys) - 2
+
+    def v_of(y: float) -> float:
+        return (s.height - y) / sh
+    facade, roof, base, cap = Part(facade_tex(s)), Part(s.roof_tex), Part(BASE), Part(cut_tex(s.roof_tex))
+    outer, holes = s.outer(), s.holes()
+    for r in [outer] + holes:
+        _walls(facade, r, ys[k], ys[k + 1], storeys, v_of)
+        if k == 0:
+            _walls(base, r, -s.skirt, 0.0, storeys, lambda y: -y / STOREY_M)
+    if k < last:
+        _flat_cap(cap, outer, holes, ys[k + 1], True)
+    if k > 0:
+        _flat_cap(cap, outer, holes, ys[k], False)
+    if k == last:
+        if s.roof == 'flat':
+            _flat_roof(roof, outer, holes, s.height)
+        else:
+            lo, hi = outer.min(0), outer.max(0)
+            _pitched(roof, facade, float(hi[0] - lo[0]), float(hi[1] - lo[1]), s.height, s.roof_height, s.roof, v_of)
+    return [p.arrays() for p in (facade, roof, base, cap) if p.tris]
+
+
+def _centroid(ring: np.ndarray) -> np.ndarray:
+    """The area centroid of a ring (counter-clockwise or not)."""
+    x, y = ring[:, 0], ring[:, 1]
+    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+    c = x * y1 - x1 * y
+    a = c.sum() / 2
+    if abs(a) < 1e-9:
+        return ring.mean(0)
+    return np.array([((x + x1) * c).sum(), ((y + y1) * c).sum()]) / (6 * a)
+
+
+MASS_PER_M3 = 1.0                 # a slab's mass: footprint area x its height x this (only the ratios matter)
+
+
+def structure_data(s: Shape, ys: list[float]) -> dict:
+    """What the plugin's storey-by-storey collapse needs of a model with more than one slab (pylib/streamworld_props.py
+    storey_structure; template frame: x = a, z = -b, y up from the ground): per slab its box, mass centre and mass, per
+    contact k (slab k carries slab k + 1: the upper slab's whole footprint lies on the lower's) its spot (the footprint's
+    centre at the boundary height), the support polygon (the footprint's convex hull: the runtime hulls the points
+    itself) and the area."""
+    outer = s.outer()
+    lo, hi = outer.min(0), outer.max(0)
+    area = s.area()
+    # the footprint's centroid: the outer ring's, the courtyards' taken out by their areas
+    oa = abs(bf.area(outer))
+    num = _centroid(outer) * oa
+    for h in s.holes():
+        num = num - _centroid(h) * abs(bf.area(h))
+    c = num / max(area, 1e-9)
+    cx, cz = float(np.clip(c[0], lo[0], hi[0])), float(np.clip(-c[1], -hi[1], -lo[1]))
+    n = len(ys) - 1
+    storeys = []
+    for k in range(n):
+        y0, y1 = ys[k], ys[k + 1]
+        top = y1 + (s.roof_height if k == n - 1 and s.roof != 'flat' else 0.0)
+        mid = (y0 + y1) / 2
+        storeys.append({'lo': [round(float(lo[0]), 4), round(y0, 4), round(float(-hi[1]), 4)],
+                        'hi': [round(float(hi[0]), 4), round(top, 4), round(float(-lo[1]), 4)],
+                        'centre': [round(cx, 4), round(mid, 4), round(cz, 4)],
+                        'mass': round(area * (y1 - y0) * MASS_PER_M3, 4)})
+    hull = _hull(outer)
+    poly = [[round(float(q[0]), 4), round(float(-q[1]), 4)] for q in hull]
+    contacts = [{'spot': [round(cx, 4), round(ys[k + 1], 4), round(cz, 4)], 'poly': poly, 'area': round(area, 4)}
+                for k in range(n - 1)]
+    return {'storeys': storeys, 'contacts': contacts}
+
+
 def collision_triangles(parts: list[SimpleNamespace]) -> np.ndarray:
     return np.concatenate([p.pos[p.tris] for p in parts]).astype(np.float32)
 
@@ -617,7 +710,7 @@ def stable_id(cx: int, cz: int, k: int) -> int:
     h = 0xCBF29CE484222325
     for b in struct.pack('<4i', DATA_VERSION, cx, cz, k):
         h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return h
+    return h & ID_MASK                # the top bit is the online mark of a streamed building (pylib/streamworld_props.py ID_TOP)
 
 
 def block_of(p: Placed) -> tuple[int, int]:
@@ -640,6 +733,7 @@ class Pack:
     resident: int                 # bytes: the uncompressed models, the HD textures, the MAD
     objects: int
     triangles: int
+    slabs: dict[str, list[float]] = field(default_factory=dict)    # stem -> its slab boundaries (a part a slab)
 
 
 @dataclass
@@ -691,14 +785,22 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
     meshes: list[tuple[str, list[SimpleNamespace]]] = []       # (mdb name, parts)
     bodies = []
     debris: list[building_hk.Debris] = []
+    slabs: dict[str, list[float]] = {}
     tris = 0
     if far is None:
         for s, stem in stems.items():
-            parts = model_parts(s)
-            tris += sum(len(pt.tris) for pt in parts)
-            meshes += [(stem, parts), (f'{stem}_lod', model_parts(s, lod=True))]
-            bodies.append(hkcms_build.Body(f'{stem}.{stem}', collision_triangles(parts)))
-            debris.append(building_hk.pieces(s, stem))
+            # a model is its storey slabs, a template part each: the slab's walls / floor / ceiling (roof on the top), its
+            # own collision body and its own `_hk` piece. No LOD: far away the far group stands in (the props runtime,
+            # docs/streamworld-buildings.md "部件"); a LOD on one part would draw the whole building again
+            d = building_hk.pieces(s, stem)
+            slabs[stem] = d.ys
+            for k, sd in enumerate(building_hk.slab_debris(d, stem)):
+                ps = building_hk.part_stem(stem, k)
+                parts = slab_parts(s, d.ys, k)
+                tris += sum(len(pt.tris) for pt in parts)
+                meshes.append((ps, parts))
+                bodies.append(hkcms_build.Body(f'{ps}.{ps}', collision_triangles(parts)))
+                debris.append(sd)
     else:                                                      # far low models (building_far): no collision
         for stem, parts in far.items():
             tris += sum(len(pt.tris) for pt in parts)
@@ -726,7 +828,7 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
            f'{name}.IDX': map_pack_index.write(map_pack_index.entries(mac, rab_bytes, mad))}
     what = f'{len(placed)} objects, {len(stems)} models' if far is None else f'{len(far)} far models'
     log(f'  {name}: {what}, {sum(map(len, out.values())) / 1e6:.2f} MB')
-    return Pack(name, prefix, out, {v: k for k, v in stems.items()}, used, resident, len(placed), tris), of
+    return Pack(name, prefix, out, {v: k for k, v in stems.items()}, used, resident, len(placed), tris, slabs), of
 
 
 MAPO_HDR_INTS = 24
@@ -807,8 +909,14 @@ class Generator:
         for pk in packs:
             for stem, s in pk.models.items():
                 o, lo, hi = s.outer(), s.outer().min(0), s.outer().max(0)
-                models[stem] = {'pack': pk.name, 'mdb': f'{stem}.mdb', 'lod': f'{stem}_lod.mdb', 'hkt': f'{stem}.hkt',
-                                'hk_mdb': f'{stem}_hk.mdb', 'hk_hkt': f'{stem}_hk.hkt',
+                ys = pk.slabs[stem]
+                parts = []
+                for k in range(len(ys) - 1):
+                    ps = building_hk.part_stem(stem, k)
+                    parts.append({'mdb': f'{ps}.mdb', 'hkt': f'{ps}.hkt', 'hk_mdb': f'{ps}_hk.mdb',
+                                  'hk_hkt': f'{ps}_hk.hkt', 'y0': round(ys[k], 4), 'y1': round(ys[k + 1], 4)})
+                models[stem] = {'pack': pk.name, 'lod': '', 'parts': parts, 'structure': structure_data(s, ys)
+                                if len(parts) > 1 else None,
                                 'size': [round(float(hi[0] - lo[0]), 2), round(s.height + s.roof_height, 2),
                                          round(float(hi[1] - lo[1]), 2)], 'vertices': len(o), 'roof': s.roof,
                                 'style': s.style}
@@ -880,7 +988,8 @@ def _wstr(s: str) -> bytes:
 
 def check_mac(models: list[str]) -> bigmap.Marc:
     """A MAC asking for `models` as the plugin's stream objects do (src/streamworld_objects_logic.h StemNames): one
-    `.mosb` record each, its one part naming <stem>.mdb, <stem>.hkt, <stem>_lod.mdb and the _hk pair (optional)."""
+    `.mosb` record each, its one part naming <stem>.mdb, <stem>.hkt and the _hk pair (optional); `models` are the
+    template parts' stems (building_hk.part_stem)."""
     def_off = 0x30
     rec_off = def_off + len(models) * bigmap.DEF
     mb = bytearray(rec_off + len(models) * bigmap.REC)
@@ -908,16 +1017,12 @@ def check_mac(models: list[str]) -> bigmap.Marc:
         mo += bytes(0x3C)
         struct.pack_into('<i', mo, refs, part - refs)
         for f, nm in ((map_resources.PART_HKT, f'{m}.hkt'), (map_resources.PART_HK_MDB, f'{m}_hk.mdb'),
-                      (map_resources.PART_HK_HKT, f'{m}_hk.hkt'), (map_resources.PART_MDB, f'{m}.mdb'),
-                      (PART_LOD, f'{m}_lod.mdb')):
+                      (map_resources.PART_HK_HKT, f'{m}_hk.hkt'), (map_resources.PART_MDB, f'{m}.mdb')):
             struct.pack_into('<i', mo, part + f, len(mo) - part)
             mo += _wstr(nm)
     struct.pack_into('<2i', mo, 0x48, len(mo), 0)
     struct.pack_into('<2i', mo, 0x50, len(mo), 0)
     return bigmap.Marc(1, [('map.mapb', bytes(mb)), ('map.mapo', bytes(mo))])
-
-
-PART_LOD = 0x28
 
 
 def validate(res: Result) -> list[str]:
@@ -967,16 +1072,30 @@ def validate(res: Result) -> list[str]:
     stems = [o['model'] for blk in res.table['blocks'] for o in blk['objects']]
     pack_of = {o['model']: o['pack'] for blk in res.table['blocks'] for o in blk['objects']}
     uniq = sorted(set(stems))
-    for n in map_resources.unresolved_resources(check_mac(uniq), rab_names, groups):
+    rows = res.table['models']
+    part_stems = [pt['mdb'][:-4] for s in uniq for pt in rows[s]['parts']]
+    for n in map_resources.unresolved_resources(check_mac(part_stems), rab_names, groups):
         problems.append(f'unresolved {n.rule} {n.name}')
     for s in uniq:
-        for kind, nm in (('mb', f'{s}.mdb'), ('mb', f'{s}_lod.mdb'), ('hkt', f'{s}.hkt'), ('mb', f'{s}_hk.mdb'),
-                         ('hkt', f'{s}_hk.hkt')):
-            got = owner.get((kind, nm))
-            if got != pack_of[s]:
-                problems.append(f'{kind} {nm}: index says {got}, the object table {pack_of[s]}')
-        if len(s) >= 48 - 8:
-            problems.append(f'{s}: stem too long for the probe')
+        m = rows[s]
+        if m['lod']:
+            problems.append(f'{s}: a LOD on a part-per-slab model draws the building twice')
+        n = len(m['parts'])
+        if not 1 <= n <= building_hk.MOST_PIECES or (n > 1) != (m['structure'] is not None):
+            problems.append(f'{s}: {n} parts, structure {m["structure"] is not None}')
+        if m['structure'] is not None and (len(m['structure']['storeys']) != n
+                                           or len(m['structure']['contacts']) != n - 1):
+            problems.append(f'{s}: structure over {len(m["structure"]["storeys"])} storeys / '
+                            f'{len(m["structure"]["contacts"])} contacts for {n} parts')
+        for k, pt in enumerate(m['parts']):
+            if pt['mdb'] != f'{building_hk.part_stem(s, k)}.mdb' or pt['y0'] >= pt['y1'] or (k and pt['y0'] != m['parts'][k - 1]['y1']):
+                problems.append(f'{s}: part {k} {pt}')
+            for kind, nm in (('mb', pt['mdb']), ('hkt', pt['hkt']), ('mb', pt['hk_mdb']), ('hkt', pt['hk_hkt'])):
+                got = owner.get((kind, nm))
+                if got != pack_of[s]:
+                    problems.append(f'{kind} {nm}: index says {got}, the object table {pack_of[s]}')
+            if len(pt['hk_mdb']) >= 48 - 8:
+                problems.append(f'{pt["hk_mdb"]}: name too long for the probe')
     problems += _validate_far(res, owner)
     return problems
 
@@ -993,7 +1112,7 @@ def _validate_far(res: Result, owner: dict[tuple[str, str], str]) -> list[str]:
         if m is None or g['model'] in building_stems:
             problems.append(f'far {g["id"]}: model {g["model"]} missing or a building\'s')
             continue
-        if m['lod'] or m['hkt'] or m.get('hk_mdb') or m.get('hk_hkt') or owner.get(('mb', m['mdb'])) != m['pack']:
+        if m['lod'] or m['hkt'] or m.get('parts') or owner.get(('mb', m['mdb'])) != m['pack']:
             problems.append(f'far {g["id"]}: model row {m}')
         if not 0 < len(g['members']) <= building_far.FAR_MOST:
             problems.append(f'far {g["id"]}: {len(g["members"])} members')

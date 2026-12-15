@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace buildingdata { struct Model; }
 namespace crew {
 // terrain_destruct.cpp's map preload hook (beside StreamWorldMapLoading): `name` the map's upper-case name.
 void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
@@ -24,4 +25,22 @@ void ResetStreamWorldProps() noexcept;
 // The room's block state events of StateChannel::objects (streamworld_net.h): every machine's, in the room's order.
 void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned char* data,std::size_t size) noexcept;
 void StreamWorldPropsStatesClear() noexcept;
+
+// The storey collapse (building_structure_runtime.cpp, docs/streamworld-props.md §9) on a laid-out prop whose template
+// has a structure. Its Preload's record (+0x3C) is this machine's (the map's records + its slot): another machine's
+// differs, so the room names it by its prop id (BuildingId: 2^63 | id).
+struct StreamPropBuilding {
+    const ::buildingdata::Model* model=nullptr;   // the template's storeys (alive while the prop is registered)
+    std::uint32_t built=0;                        // its first `built` storeys are the Preload's parts 0.. (the rest fell)
+    std::uint64_t id=0;                           // the prop id
+};
+// Any thread (the Preload ctor runs on a worker): the prop laid out under `record`, false none (or no structure).
+bool StreamPropBuildingOf(std::uint32_t record,StreamPropBuilding& out) noexcept;
+// Any thread: the record the prop is laid out under here (false: not laid out now).
+bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept;
+// The prop's storey count from the table (0: no such prop, or no structure).
+std::uint32_t StreamPropStoreys(std::uint64_t id) noexcept;
+// Game thread: a strong reference to the prop's object (`control`'s use count taken: the caller drops it), false when
+// it has none alive.
+bool StreamPropObject(std::uint32_t record,unsigned char*& object,unsigned char*& control) noexcept;
 }  // namespace crew

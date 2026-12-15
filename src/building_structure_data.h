@@ -131,6 +131,48 @@ public:
     std::size_t Remaining() const noexcept {return left;}
 };
 
+// One model as DSTR v10 stores it (docs/destruct-format.md): u32 parts, contacts, support points, anchors, then
+// the four arrays. Also the streamed props' structure (streamworld_props_logic.h: a template's own model).
+inline bool ParseModel(Reader& r,Model& m) {
+    std::uint32_t np=0,nc=0,ns=0,na=0;
+    if(!r.Number(np) || !r.Number(nc) || !r.Number(ns) || !r.Number(na) || np<2 || np>4096 ||
+       nc>np*(np-1)/2 || na>81*np || !r.Array(m.parts,np) || !r.Array(m.links,nc) ||
+       !r.Array(m.supports,ns) || !r.Array(m.anchors,na))return false;
+    m.sourceModes.reserve(np);
+    m.visualOnly.reserve(np);
+    for(auto& p:m.parts) {
+        const bool visual=(p.anchored&2u)!=0;
+        if(!std::isfinite(p.mass) || (visual ? p.mass!=0 : p.mass<=0) ||
+           (p.anchored&0xff0000fcu) || (p.anchored&3u)==3u)return false;
+        const auto mode=static_cast<std::uint16_t>(p.anchored>>8);
+        if((mode&255u)>3)return false;
+        m.sourceModes.push_back(mode);
+        m.visualOnly.push_back(static_cast<std::uint8_t>(visual));
+        p.anchored&=1u;
+        for(int k=0;k<3;++k)
+            if(!std::isfinite(p.lo[k]) || !std::isfinite(p.hi[k]) || !std::isfinite(p.centre[k]) ||
+               p.centre[k]<p.lo[k] || p.centre[k]>p.hi[k])return false;
+    }
+    for(const auto& l:m.links) {
+        if(l.a>=l.b || l.b>=np || l.kind>kAttached || !std::isfinite(l.area))return false;
+        for(float v:l.spot)if(!std::isfinite(v))return false;
+        if(l.kind==kAttached) {
+            if(l.first || l.count || l.area!=0 || m.visualOnly[l.a]==m.visualOnly[l.b])return false;
+        } else if(l.count<3 || l.first>ns || l.count>ns-l.first || !(l.area>=0))return false;
+    }
+    for(const Point p:m.supports)if(!std::isfinite(p.x) || !std::isfinite(p.z))return false;
+    std::uint32_t lastAnchorPart=0;
+    for(const auto& anchor:m.anchors){
+        if(anchor.part>=np || !m.parts[anchor.part].anchored || anchor.part<lastAnchorPart)return false;
+        lastAnchorPart=anchor.part;
+        for(int k=0;k<3;++k)
+            if(!std::isfinite(anchor.spot[k]) || anchor.spot[k]<m.parts[anchor.part].lo[k] ||
+               anchor.spot[k]>m.parts[anchor.part].hi[k])return false;
+    }
+    BindMountedFixtures(m);
+    return true;
+}
+
 inline bool Parse(const unsigned char* data,std::size_t bytes,Catalog& out) {
     Reader r(data,bytes);
     Catalog parsed;
@@ -146,44 +188,7 @@ inline bool Parse(const unsigned char* data,std::size_t bytes,Catalog& out) {
         previous=p.record;
     }
     parsed.models.resize(models);
-    for(auto& m:parsed.models) {
-        std::uint32_t np=0,nc=0,ns=0,na=0;
-        if(!r.Number(np) || !r.Number(nc) || !r.Number(ns) || !r.Number(na) || np<2 || np>4096 ||
-           nc>np*(np-1)/2 || na>81*np || !r.Array(m.parts,np) || !r.Array(m.links,nc) ||
-           !r.Array(m.supports,ns) || !r.Array(m.anchors,na))return false;
-        m.sourceModes.reserve(np);
-        m.visualOnly.reserve(np);
-        for(auto& p:m.parts) {
-            const bool visual=(p.anchored&2u)!=0;
-            if(!std::isfinite(p.mass) || (visual ? p.mass!=0 : p.mass<=0) ||
-               (p.anchored&0xff0000fcu) || (p.anchored&3u)==3u)return false;
-            const auto mode=static_cast<std::uint16_t>(p.anchored>>8);
-            if((mode&255u)>3)return false;
-            m.sourceModes.push_back(mode);
-            m.visualOnly.push_back(static_cast<std::uint8_t>(visual));
-            p.anchored&=1u;
-            for(int k=0;k<3;++k)
-                if(!std::isfinite(p.lo[k]) || !std::isfinite(p.hi[k]) || !std::isfinite(p.centre[k]) ||
-                   p.centre[k]<p.lo[k] || p.centre[k]>p.hi[k])return false;
-        }
-        for(const auto& l:m.links) {
-            if(l.a>=l.b || l.b>=np || l.kind>kAttached || !std::isfinite(l.area))return false;
-            for(float v:l.spot)if(!std::isfinite(v))return false;
-            if(l.kind==kAttached) {
-                if(l.first || l.count || l.area!=0 || m.visualOnly[l.a]==m.visualOnly[l.b])return false;
-            } else if(l.count<3 || l.first>ns || l.count>ns-l.first || !(l.area>=0))return false;
-        }
-        for(const Point p:m.supports)if(!std::isfinite(p.x) || !std::isfinite(p.z))return false;
-        std::uint32_t lastAnchorPart=0;
-        for(const auto& anchor:m.anchors){
-            if(anchor.part>=np || !m.parts[anchor.part].anchored || anchor.part<lastAnchorPart)return false;
-            lastAnchorPart=anchor.part;
-            for(int k=0;k<3;++k)
-                if(!std::isfinite(anchor.spot[k]) || anchor.spot[k]<m.parts[anchor.part].lo[k] ||
-                   anchor.spot[k]>m.parts[anchor.part].hi[k])return false;
-        }
-        BindMountedFixtures(m);
-    }
+    for(auto& m:parsed.models)if(!ParseModel(r,m))return false;
     if(r.Remaining())return false;
     out=std::move(parsed);
     return true;

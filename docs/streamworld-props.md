@@ -4,23 +4,23 @@
 
 纯逻辑在 `src/streamworld_props_logic.h`（离线检查 `tools/streamworld_props_check.cpp`），表格式的 Python 侧在 `pylib/streamworld_props.py`（读 / 写 / 校验，规则与 C++ 一致，`tests/streamworld_props_test.py` 让两边读同一份字节对账），测试生成器 `tools/streamworld_props_gen.py`。
 
-## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v3）
+## 1. 物件表 `Mods/MAP/<MAP>.PROPS`（SWPR v4）
 
 安装期生成，运行时整份读入。小端，偏移从文件头算：
 
 | 段 | 内容 |
 |---|---|
-| 头 32 B | `SWPR`、u32 版本 3（v1 / v2 拒收）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
+| 头 32 B | `SWPR`、u32 版本 4（v1..v3 拒收）、u32 模板数、u32 桶数、u32 物件数、u32 模板段字节数、u32 远景组数、u32 保留 0 |
 | 模板段 | 模板首尾相接，每个 16 字节对齐（见下） |
 | 桶 16 B/个 | i32 bx、i32 bz（`floor(世界坐标 / 1024)`，与地形块同一网格）、u32 首个物件、u32 个数；按 (bx, bz) 升序、不重复、不空，物件按桶序首尾相接、覆盖全部 |
-| 物件 48 B/个 | u64 id（稳定、唯一、非 0）、f64 x、f64 dy、f64 z、f32 yaw（弧度，[-π, π]，绕 +y）、f32 scale（只许 1.0：原版尺寸）、u16 模板、u16 flags 0、u32 远景组号 + 1（0＝不属于任何组）；桶内按 id 升序 |
+| 物件 48 B/个 | u64 id（稳定、唯一、非 0、最高位为 0：联机楼标识用 2^63 \| id，§9）、f64 x、f64 dy、f64 z、f32 yaw（弧度，[-π, π]，绕 +y）、f32 scale（只许 1.0：原版尺寸）、u16 模板、u16 flags 0、u32 远景组号 + 1（0＝不属于任何组）；桶内按 id 升序 |
 | 远景组 40 B/个 | f64 x、f64 dy、f64 z（低模原点；所在块＝成员所在块）、f32 yaw、u16 模板（远景模板）、u16 flags 0、u32 成员数（指向它的物件数，≥ 1）、u32 保留 0；按块升序。见 §8 |
 
 **模板**＝一个原版地图记录的完整形状，表里自带，运行时只靠表就能拼出碎片，不读包里的 mapb / mapo：
 
-- 头 856 B：u32 大小、u32 部件数（1..64）、u32 SGO 字节数、i32 def 类型（def +0）、f32 耐久（def +0x18）、f32 条目 +0xC、u32 轮廓点数（0 或 3..16）、u32 保留 0；48 B 名字（ASCII `[A-Za-z0-9_.-]`，表内唯一）；64 个 UTF-16 单元的 def 名；0x48 B 原版记录（def / 位置 / 链表 +0x2C / GUID +0x34 清零，由插件写）；3×64 UTF-16 的 map.mapo 条目名（+0x10 `_gr` 地面模型、+0x14 其碰撞、+0x18）；16×(f32 x, y, z) 轮廓点（模板自身坐标系：物件 yaw 之前、从底面起，|分量| ≤ 1000，未用的槽 0）。
+- 头 856 B：u32 大小、u32 部件数（1..64）、u32 SGO 字节数、i32 def 类型（def +0）、f32 耐久（def +0x18）、f32 条目 +0xC、u32 轮廓点数（0 或 3..16）、u32 结构字节数（0＝无，§9）；48 B 名字（ASCII `[A-Za-z0-9_.-]`，表内唯一）；64 个 UTF-16 单元的 def 名；0x48 B 原版记录（def / 位置 / 链表 +0x2C / GUID +0x34 清零，由插件写）；3×64 UTF-16 的 map.mapo 条目名（+0x10 `_gr` 地面模型、+0x14 其碰撞、+0x18）；16×(f32 x, y, z) 轮廓点（模板自身坐标系：物件 yaw 之前、从底面起，|分量| ≤ 1000，未用的槽 0）。
 - 每个部件 816 B：i32 kind、f32 +0x1C / +0x24 / +0x2C、u32 向量标志（bit0 +0xC vec3、bit1 +0x10 vec4）、vec3、vec4、6×64 UTF-16 名字（+4 碰撞、+0x14 `_hk` 模型、+0x18 `_hk` 碰撞、+0x20 模型、+0x28 / +0x30 LOD）。
-- 然后是整份 SGO（`sgo.read` / `sgo.write` 重排过，自带偏移），最后补 0 到 16 对齐。
+- 然后是整份 SGO（`sgo.read` / `sgo.write` 重排过，自带偏移），再是结构（§9，可无），最后补 0 到 16 对齐。
 
 取舍：
 
@@ -227,3 +227,12 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 - 格式上不用留额外字段：状态按物件 id 记，组的成员关系已在表里。以后真要按栋隐藏，可以出「每栋一部件」的远景模板（部件上限内的小组），不用改表结构。
 
 **跑 2（2026-12-14）的帧时间**：11 个窗口 p99 > 50 ms（74.6–585.9 ms），但 µs 预算没失守：summary 的 `worst_frame_us`（AttachStep 一帧的挂接耗时）全程最高 808 µs；各窗 p99 与 obstacles_in / attached / far_in 都不相关（0 挂接的窗 p99 347 / 173 ms，165 次障碍登记的窗 21 ms）；未分级的跑 1（7068f5a2，无障碍）同样有 7 窗 > 50 ms（61–280 ms）、37 帧 > 200 ms（跑 2 78 帧），游戏当时在后台低优先级运行。预算只管挂接，tick 其余阶段与构建线程当时没计时，所以无从判定；现在逐阶段计时、逐帧记 stall，由分析器按上表判归属。
+
+## 9. 生成楼的逐层坍塌（SWPR v4，2026-12-15，离线验证，未实测）
+
+生成的真实建筑每层（slab，≤ 12 个，层多时并层）一个部件，模板带一份**结构**：一个 DSTR 模型（`building_structure_data.h` `ParseModel` 的布局：u32 部件 / 接触 / 支撑点 / 锚点数，再四个数组），插件已有的逐层坍塌（`building_structure_runtime`：支撑检查 → 裂 → 按高度分批放下 → 粉尘 / 震屏 / 联机）就跑在它上面。
+
+- **格式规则**（`streamworld_props_logic.h` `detail::StoreyStructure`，`pylib/streamworld_props.py` `structure_problems` 同一套）：模型部件 k = 模板部件 k，部件数相等（≥ 2）；只有部件 0 接地；接触恰好 n − 1 条，第 k 条是「k 托 k + 1」（`kACarriesB`），各 ≥ 3 个支撑点；没有视觉部件、没有锚点；每个部件的 MAPO 模式 = 模板部件 kind 的低 16 位且是 type 0 壳（插件拆成独立记录 0x0102）。远景模板不许带结构。上限 64 KB。生成：`swp.storey_structure(storeys, contacts, kinds)`。
+- **楼标识**：Preload 的记录号（+0x3C）是本机的 `map.records + 槽位`，各机不同。插件内按它查：`streamworld_props.h` `StreamPropBuildingOf(记录)` 给 {模型, 已建层数, 物件 id}（任意线程：Preload ctor 在工作线程上），`StreamPropRecordOf(id)` 反查，`StreamPropObject(记录)` 取对象强引用（游戏线程，给 `LockBuilding`；流式物件不在 MapMgr+0x140）。登记从 LayOut / Relay（造 Preload 之前）到 FreeItem；对象换了（PlaceOne 造了新的）或放掉时调 `BuildingRecordGone` 清掉该记录的 collapses / pending / holds。
+- **联机**：BULD v3 的楼标识是 u64：原版记录 + 1，流式楼 2^63 | 物件 id（`BuildingId` / `BuildingRecord`）。房主发、客人收到后映射回本机记录；客人那栋没铺（块不在）时日志行等着，推送的效果 / 碎裂丢掉（日志行随后会到）。房间协议 56，旧版本由房间协议拒之门外。
+- **终态**（`BuildFor`）：带结构的模板从最低一个断掉的层往上全部不建（坍塌的终态，块回收时还在下落的层也算倒了）；断的是第 0 层＝整栋 destroyed。所以重建的 omit 总是顶上几层，Preload 的部件 j 就是模板部件 j；运行时用「已建层数」把上面几层当作不在（无记录、不 present），房主更早发的这些层的日志行在客人那里直接算已完成，不会把楼判成「对不上」而整栋放给原版。断层由已有的 WatchStep（部件绘制位 → 状态事件，房主判定）记下，各机按同一状态重建。

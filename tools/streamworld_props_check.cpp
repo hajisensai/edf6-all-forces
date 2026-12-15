@@ -48,6 +48,7 @@ struct TTemplate {
     std::vector<TPart> parts;
     std::size_t sgo=0;
     std::vector<float> hull={-5,0,-5, 5,0,-5, 5,0,5, -5,0,5, -5,20,-5, 5,20,-5, 5,20,5, -5,20,5};   // x y z each
+    std::vector<unsigned char> structure={};
 };
 std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
     std::vector<unsigned char> body;
@@ -64,11 +65,12 @@ std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
         for(std::size_t i=4;i<s.size();++i)s[i]=static_cast<unsigned char>(i*7);
         Put(body,s.data(),s.size());
     }
+    if(!t.structure.empty())Put(body,t.structure.data(),t.structure.size());
     const std::size_t size=(sp::kTemplateHead+body.size()+15)&~std::size_t{15};
     std::vector<unsigned char> b;
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(size));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.parts.size()));
     PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.sgo));PutV<std::int32_t>(b,1);PutV<float>(b,300.0f);PutV<float>(b,1000.0f);
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.hull.size()/3));PutV<std::uint32_t>(b,0);
+    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.hull.size()/3));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.structure.size()));
     unsigned char name[sp::kNameBytes]{};
     std::memcpy(name,t.name,std::strlen(t.name));
     Put(b,name,sizeof name);
@@ -545,6 +547,89 @@ void BuildForChecks() {
     Check(b.none,"destroyed and no _gr ground: nothing built");
 }
 
+// A stack of `n` storeys (4 m each, 10 x 10 m) as a template's structure: part k carries k + 1. `edit` breaks a rule.
+std::vector<unsigned char> Storeys(std::uint32_t n,int edit=0) {
+    namespace bd=::buildingdata;
+    std::vector<unsigned char> b;
+    PutV<std::uint32_t>(b,n);PutV<std::uint32_t>(b,n-1);PutV<std::uint32_t>(b,4*(n-1));PutV<std::uint32_t>(b,0);
+    for(std::uint32_t k=0;k<n;++k) {
+        const float y=4.0f*static_cast<float>(k);
+        bd::Part p{{-5,y,-5},{5,y+4,5},{0,y+2,0},100.0f,k==0 ? 1u : 0u};
+        if(edit==1 && k==1)p.anchored=1;                  // a second part on the ground
+        if(edit==2 && k==1)p.anchored|=1u<<9;             // mode 2 (a fitting), not the part's kind 0
+        PutV(b,p);
+    }
+    for(std::uint32_t k=0;k+1<n;++k) {
+        bd::Contact c{k,k+1,{0,4.0f*static_cast<float>(k+1),0},4*k,4,bd::kACarriesB,100.0f};
+        if(edit==3 && k==0)c.kind=bd::kBCarriesA;        // upside down
+        PutV(b,c);
+    }
+    for(std::uint32_t k=0;k+1<n;++k)for(float x:{-5.0f,5.0f})for(float z:{-5.0f,5.0f})PutV(b,bd::Point{x,z});
+    return b;
+}
+TTemplate Tower(std::uint32_t n,int edit=0) {
+    TTemplate t{"gen_tower","gen_tower.mosb",{nullptr,nullptr,nullptr},{},32};
+    for(std::uint32_t k=0;k<n;++k)t.parts.push_back(TPart{{"s.hkt","s_hk.mdb","s_hk.hkt","s.mdb",nullptr,nullptr},true,false});
+    t.structure=Storeys(n,edit);
+    return t;
+}
+void StructureChecks() {
+    namespace bd=::buildingdata;
+    sp::Table t;
+    const char* why=nullptr;
+    Check(t.Parse(TableBytes({Tower(5)},{{11,10.0,0.0,10.0,0.0f,0},{4,20.0,0.0,10.0,0.0f,0}}),&why),"a 5-storey structure parses");
+    const bd::Model* m=t.Structure(0);
+    Check(m && m->parts.size()==5 && m->links.size()==4 && t.Template(0).structureBytes==Storeys(5).size(),"its model: 5 parts, 4 contacts");
+    Check(t.PropNamed(11)>=0 && t.PropAt(static_cast<std::size_t>(t.PropNamed(11))).id==11 && t.PropNamed(4)>=0 &&
+          t.PropNamed(5)<0,"a prop by its id (the room's building id names it)");
+    sp::Table plain;
+    plain.Parse(TableBytes(Sample(),SampleProps()),nullptr);
+    Check(!plain.Structure(0) && !plain.Structure(1),"a stock template has none");
+    for(int edit:{1,2,3}) {
+        Check(!Parses(TableBytes({Tower(5,edit)},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"a structure that is not a plain stack is refused");
+    }
+    TTemplate shortOne=Tower(5);shortOne.structure=Storeys(4);
+    Check(!Parses(TableBytes({shortOne},{{11,10.0,0.0,10.0,0.0f,0}})),"a structure of fewer parts than the template is refused");
+    TTemplate one=Tower(1);one.structure=Storeys(2);one.structure.resize(16+44);
+    Check(!Parses(TableBytes({one},{{11,10.0,0.0,10.0,0.0f,0}})),"a 1-part structure is refused");
+    TTemplate trail=Tower(3);trail.structure.push_back(0);
+    Check(!Parses(TableBytes({trail},{{11,10.0,0.0,10.0,0.0f,0}})),"a byte past the model is refused");
+    Check(!Parses(TableBytes({Tower(3)},{{(std::uint64_t{1}<<63)|11,10.0,0.0,10.0,0.0f,0}}),&why) && why && std::strstr(why,"top bit"),
+          "a prop id with its top bit set is refused");
+    TTemplate farTower=Tower(2);farTower.hull.clear();
+    for(auto& p:farTower.parts){p.names[0]=nullptr;p.names[1]=nullptr;p.names[2]=nullptr;}
+    Check(!Parses(TableBytes({farTower},{{11,10.0,0.0,10.0,0.0f,0,1.0f,1}},{{10.0,0.0,10.0,0.0f,0,1}})),"a far template with a structure is refused");
+
+    // The end state a prop is rebuilt as: the storeys still carried, from the lowest broken off up none.
+    const sp::TemplateView& tv=t.Template(0);
+    sp::State s;
+    sp::Build b=sp::BuildFor(tv,s);
+    Check(!b.omit && !b.destroyed,"untouched: every storey");
+    s.broken=1u<<2;
+    b=sp::BuildFor(tv,s);
+    Check(b.omit==0x1c && !b.destroyed,"storey 2 broken off: 2..4 left out (the ones it carried fell)");
+    s.broken=(1u<<3)|(1u<<1);
+    b=sp::BuildFor(tv,s);
+    Check(b.omit==0x1e,"storeys 1 and 3: from 1 up");
+    for(std::uint32_t j=0;j<1;++j)Check(sp::TemplatePart(5,b.omit,j)==static_cast<int>(j),"the kept storeys are the template's parts in order");
+    s.broken=1;
+    b=sp::BuildFor(tv,s);
+    Check(b.destroyed && b.omit==0x1f && b.none && b.hp==0.0f,"the ground storey broken: all of it gone, destroyed (no _gr: nothing built)");
+
+    // The storeys' dependence: the one carrying the others goes, everything above it is unsupported as one group, and
+    // the collapse's bands go bottom first (the plugin's queue releases them in that order).
+    std::vector<std::uint8_t> active(5,1);
+    active[1]=0;
+    const auto lost=bd::Unsupported(*m,active,bd::SupportRules{});
+    Check(lost.size()==1 && lost[0].parts==std::vector<std::uint32_t>({2,3,4}),"storey 1 gone: 2, 3, 4 unsupported together");
+    active.assign(5,1);active[3]=0;
+    const auto top=bd::Unsupported(*m,active,bd::SupportRules{});
+    Check(top.size()==1 && top[0].parts==std::vector<std::uint32_t>({4}),"storey 3 gone: only 4 falls; 0..2 still stand");
+    const auto bands=bd::SplitByHeight(*m,lost[0],4.0f);
+    bool upward=bands.size()>=2;
+    for(std::size_t i=1;i<bands.size();++i)upward=upward && m->parts[bands[i].parts.front()].centre[1]>m->parts[bands[i-1].parts.front()].centre[1];
+    Check(upward,"split by height: the bands go up storey by storey");
+}
 void PrefetchChecks() {
     sp::LeadParams lp;
     std::vector<sw::BlockKey> got;
@@ -641,7 +726,8 @@ int FileMode(const char* path) {
         const bool built=sp::BuildPropFragment(buf.data(),buf.size(),tv,pl,o);
         double hullSum=0.0;
         for(std::uint32_t h=0;h<tv.hull;++h){float v[3];tv.HullPoint(h,v);hullSum+=static_cast<double>(v[0])+v[1]+v[2];}
-        std::printf("template %s parts=%u sgo=%u needs=%zu fragment=%d hull=%u/%.3f\n",tv.Name(),tv.parts,tv.sgoBytes,needs.size(),
+        std::printf("template %s parts=%u sgo=%u structure=%u/%zu needs=%zu fragment=%d hull=%u/%.3f\n",tv.Name(),tv.parts,tv.sgoBytes,
+                    tv.structureBytes,t.Structure(i) ? t.Structure(i)->parts.size() : 0,needs.size(),
                     built ? 1 : 0,tv.hull,hullSum);
     }
     for(const sp::Bucket& k:t.Buckets()) {
@@ -674,6 +760,7 @@ int main(int argc,char** argv) {
     TierChecks();
     CornerChecks();
     RetireChecks();
+    StructureChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

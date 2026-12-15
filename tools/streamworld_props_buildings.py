@@ -1,9 +1,12 @@
 """The real buildings (tools/worldmap_buildings.py: packs + its object table JSON) as a site's props table
 (pylib/streamworld_props.py, docs/streamworld-props.md §6), so the props runtime places them.
 
-  templates  one per (model, durability): def `<stem>.mosb`, one part naming `<stem>.mdb` (model + collision key
-             `<stem>.hkt`), `<stem>_lod.mdb` and the debris pair `<stem>_hk.mdb` / `<stem>_hk.hkt` (pylib/building_hk.py:
-             what the stock destruction breaks the building into), no `_gr` ground (the generator makes none); the def type, SGO, record and the part's other fields are the DONOR's
+  templates  one per (model, durability): def `<stem>.mosb`, one part a storey slab (JSON v3 `parts`: `<stem>_sK.mdb`
+             = the slab's model + collision key `<stem>_sK.hkt`, and its debris pair `<stem>_sK_hk.mdb` / `.hkt`,
+             pylib/building_hk.py: what the stock destruction breaks that slab into; no LOD: the far groups stand in
+             far away), no `_gr` ground (the generator makes none); a model of several slabs carries the
+             SWPR v4 `structure` (the storeys' boxes / masses and the contacts, swp.storey_structure) for the plugin's
+             storey-by-storey collapse; the def type, SGO, record and the part's other fields are the DONOR's
              (the first `.mosb` record of DONOR_MAP with one part and no links: the stream objects' rule,
              src/streamworld_objects.cpp ReadStockModel); the hull the model's `size` box (origin at the footprint's
              centre on the ground: x +-w/2, z +-d/2, y 0..h);
@@ -34,7 +37,7 @@ import map_pack_index  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 
 FORMAT = 'EDF6 building objects'
-VERSION = 2                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair
+VERSION = 3                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair; 3 a part a storey slab + structure
 DONOR_MAP = 'NW_KITAGUNICITY'
 WIDE_GROUP_M = 300.0     # a far group wider than this hands over to its singles late (printed by capacity)
 
@@ -71,6 +74,40 @@ def _hull(size) -> tuple[tuple[float, float, float], ...]:  # noqa: ANN001
     return tuple((x, y, z) for y in (0.0, h) for x, z in ((-w / 2, -d / 2), (w / 2, -d / 2), (w / 2, d / 2), (-w / 2, d / 2)))
 
 
+def _parts(stem: str, m: dict, base: swp.Part) -> tuple[swp.Part, ...]:
+    """A model row's `parts` as template parts: names `<stem>_sK...`, no LOD, the donor's other fields (v3 / v4 too: whole,
+    the geometry is already at its height in the building's frame)."""
+    rows = m.get('parts')
+    if not rows or m.get('lod'):
+        raise ValueError(f'model {stem}: no parts, or a LOD (it would draw the whole building again)')
+    out = []
+    for k, r in enumerate(rows):
+        ps = f'{stem}_s{k}'
+        if (r['mdb'], r['hkt'], r['hk_mdb'], r['hk_hkt']) != (f'{ps}.mdb', f'{ps}.hkt', f'{ps}_hk.mdb', f'{ps}_hk.hkt'):
+            raise ValueError(f'model {stem}: part {k} names {r} are not the slab\'s')
+        names = [''] * 6
+        names[swp.P_HKT], names[swp.P_MDB] = r['hkt'], r['mdb']
+        names[swp.P_HK_MDB], names[swp.P_HK_HKT] = r['hk_mdb'], r['hk_hkt']
+        out.append(swp.Part(**{**base.__dict__, 'names': tuple(names)}))
+    return tuple(out)
+
+
+def _structure(stem: str, m: dict, parts: tuple[swp.Part, ...]) -> bytes:
+    """The storey structure of a model of two or more slabs (none for one: nothing to collapse in turn)."""
+    st = m.get('structure')
+    if len(parts) == 1:
+        if st is not None:
+            raise ValueError(f'model {stem}: one part with a structure')
+        return b''
+    if st is None or len(st['storeys']) != len(parts) or len(st['contacts']) != len(parts) - 1:
+        raise ValueError(f'model {stem}: {len(parts)} parts and a structure of {st and len(st["storeys"])} storeys')
+    if any(p.kind & 0xFF for p in parts):
+        raise ValueError(f'model {stem}: the donor part is not a type-0 shell (kind {parts[0].kind:#x})')
+    storeys = [(tuple(s['lo']), tuple(s['hi']), tuple(s['centre']), float(s['mass'])) for s in st['storeys']]
+    contacts = [(tuple(c['spot']), [tuple(q) for q in c['poly']], float(c['area'])) for c in st['contacts']]
+    return swp.storey_structure(storeys, contacts, [p.kind for p in parts])
+
+
 def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], list[swp.Prop], list[swp.Far]]:
     if table.get('format') != FORMAT:
         raise ValueError(f'not a buildings table: format {table.get("format")!r}')
@@ -87,21 +124,15 @@ def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], lis
         for o in blk['objects']:
             stem, dur = o['model'], float(o['durability'])
             m = models[stem]
-            if (m['mdb'] != f'{stem}.mdb' or m['lod'] != f'{stem}_lod.mdb' or m['hkt'] != f'{stem}.hkt'
-                    or m['hk_mdb'] != f'{stem}_hk.mdb' or m['hk_hkt'] != f'{stem}_hk.hkt'):
-                raise ValueError(f'model {stem}: names {m["mdb"]}, {m["lod"]}, {m["hkt"]}, {m["hk_mdb"]}, {m["hk_hkt"]} '
-                                 'are not the stem\'s')
             key = (stem, dur)
             if key not in index:
-                names = [''] * 6
-                names[swp.P_HKT], names[swp.P_MDB], names[swp.P_LOD1] = m['hkt'], m['mdb'], m['lod']
-                names[swp.P_HK_MDB], names[swp.P_HK_HKT] = m['hk_mdb'], m['hk_hkt']
-                part = swp.Part(**{**base.__dict__, 'names': tuple(names)})
+                parts = _parts(stem, m, base)
                 name = stem if not any(k[0] == stem for k in index) else f'{stem}.d{len(index)}'
                 index[key] = len(templates)
                 templates.append(swp.Template(name=name, def_name=f'{stem}.mosb', def_type=donor_t.def_type, durability=dur,
                                               record=donor_t.record, entry_names=('', '', ''), entry_c=donor_t.entry_c,
-                                              parts=(part,), sgo=donor_t.sgo, hull=_hull(m['size'])))
+                                              parts=parts, sgo=donor_t.sgo, hull=_hull(m['size']),
+                                              structure=_structure(stem, m, parts)))
             x, _, z = (float(v) for v in o['pos'])
             props.append(swp.Prop(id=int(o['id'], 16), x=x, dy=0.0, z=z, yaw=_yaw(float(o['yaw_deg'])), template=index[key]))
     fars = _far_groups(table, base, donor_t, templates, props)

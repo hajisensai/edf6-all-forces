@@ -34,6 +34,10 @@ TIE = 0.01             # hypotheses this close to the best tie with it (a symmet
 EDGE_M = 0.05          # a survey cell this close to the hypothesis's wall (either way) is not counted
 VIEW_EYE_M = 0.5       # the logged view-projection's eye this close to the shot's eye ...
 VIEW_DIR_DEG = 1.0     # ... and its look this close to the shot's: the view is the shot's
+RUBBLE_FRAC = 0.10     # after the hit: this share of the footprint's pixels differs from the empty slot's (debris, rubble)
+BURN_R, BURN_G = 200, 80   # a scorch decal's red (R over, G under): not rubble
+CLIP_LEVEL = 250       # a roof pixel this bright (largest channel) is clipped
+CLIP_FRAC = 0.02       # more than this share of the roof's pixels clipped: overexposed (2026-12-15: 20.9 %)
 DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
 # The dihedral group of the square on local (x, z): name -> 2x2 acting on column vectors (x, z).
@@ -166,9 +170,10 @@ def parse(rows: list[str]) -> tuple[dict[tuple[str, int], Survey], list[Shot]]:
 
 
 # ------------------------------------------------------------------------------------------------ the models
+SLAB_PART = re.compile(r'^(.*)_s\d+(_hk)?$')     # building_hk.part_stem: the template part of one storey slab
 def triangles_from_pack(folder: str) -> dict[str, np.ndarray]:
     """stem -> its collision triangles (model space, (N, 3, 3)) from the one pack's MAD in `folder`: every body whose
-    name's group (before the first '.') is the stem, read by its shape's type (hkcms.body_triangles: a compressed mesh,
+    name's group (before the first '.') is the stem (a slab part `<stem>_sK` / `<stem>_sK_hk` joins its building's), read by its shape's type (hkcms.body_triangles: a compressed mesh,
     a compound of them over 127 primitives, the convex hulls of a `<stem>_hk` group's debris pieces at their cinfo
     positions). A shape this cannot read raises: a judge on half a model would be wrong."""
     import bigmap
@@ -185,7 +190,7 @@ def triangles_from_pack(folder: str) -> dict[str, np.ndarray]:
     parts: dict[str, list[np.ndarray]] = {}
     for name, item in hkcms.bodies(tag).items():
         tri = hkcms.body_triangles(tag, buf, name, item, poses, unknown)
-        parts.setdefault(name.split('.')[0], []).append(np.asarray(tri, np.float64).reshape(-1, 3, 3))
+        parts.setdefault(SLAB_PART.sub(r'\1\2', name.split('.')[0]), []).append(np.asarray(tri, np.float64).reshape(-1, 3, 3))
     if unknown:
         raise ValueError(f'{folder}: collision shapes without triangles here: {unknown}')
     return {stem: np.concatenate(p) for stem, p in parts.items()}
@@ -326,6 +331,42 @@ def photo_scores(tris: np.ndarray, empty: np.ndarray, built: np.ndarray, shot: S
     return {name: iou(s, diff) for name, s in sils.items()}
 
 
+def footprint_mask(tris: np.ndarray, shot: Shot, size: tuple[int, int]) -> np.ndarray:
+    """The pixels the model covers laid out the expected way (the shot's yaw, EXPECTED)."""
+    return silhouette(tris, hypotheses(shot.yaw)[EXPECTED], shot.pos, shot.vp, size)
+
+
+def roof_triangles(tris: np.ndarray) -> np.ndarray:
+    """The roof's triangles of a model's collision: those facing up or down at a slope over 0.3 (walls are vertical)
+    less the flat ones lower than the top by over 1 m (the slabs' ceilings and floors inside)."""
+    n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    ys = tris[..., 1]
+    flat = (ys.max(1) - ys.min(1)) < 1e-4
+    keep = (np.abs(n[:, 1]) > 0.3) & ~(flat & (ys[:, 0] < ys.max() - 1.0))
+    return tris[keep]
+
+
+def roof_clipped(tris: np.ndarray, built: np.ndarray, shot: Shot) -> float:
+    """The share of the roof's pixels in the built photo with a channel at CLIP_LEVEL or over (0 when the roof is out of
+    the picture)."""
+    roof = roof_triangles(tris)
+    if not len(roof):
+        return 0.0
+    m = silhouette(roof, hypotheses(shot.yaw)[EXPECTED], shot.pos, shot.vp, (built.shape[1], built.shape[0]))
+    return float((built[..., :3].max(-1)[m] >= CLIP_LEVEL).mean()) if m.any() else 0.0
+
+
+def rubble_share(tris: np.ndarray, empty: np.ndarray, hit: np.ndarray, shot: Shot) -> float:
+    """After the hit: the share of the footprint's pixels (the building's silhouette) that differ from the empty slot's,
+    the scorch decal's red (R over BURN_R, G under BURN_G) left out: what is left of the building as debris."""
+    m = footprint_mask(tris, shot, (hit.shape[1], hit.shape[0]))
+    if not m.any():
+        return 0.0
+    burn = (hit[..., 0] > BURN_R) & (hit[..., 1] < BURN_G)
+    return float((changed(empty, hit) & ~burn & m).sum() / m.sum())
+
+
 def verdict(scores: dict[str, float]) -> tuple[str, str, float]:
     """('ok' | 'unclear' | 'wrong', the best hypotheses ('|'-joined: a symmetric model ties its own turns, within TIE),
     the lead of those over the rest (ok) or of the best over the expected one (wrong))."""
@@ -450,6 +491,12 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             entry['photo'] = {'verdict': pv[0], 'best': pv[1], 'lead': round(pv[2], 3), 'expected_iou': round(ps.get(EXPECTED, 0.0), 3),
                               'changed_px': int(changed(e, b).sum())}
             report['ok'] &= pv[0] == 'ok'
+            clip = roof_clipped(tris, b, shot)
+            entry['photo']['roof_clipped'] = round(clip, 4)
+            if clip > CLIP_FRAC:
+                report['ok'] = False
+                report.setdefault('missing', []).append(
+                    f'slot {slot} {shot.stem}: roof overexposed ({clip:.1%} of its pixels at {CLIP_LEVEL}+)')
             if out_dir:
                 overlay(b, tris, shot, pv[1].split('|')[0], os.path.join(out_dir, f'judged-{slot}-{shot.stem}.png'))
         else:
@@ -468,6 +515,13 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             e = load_rgb(shot_e.photo)
             d['changed_px_built'] = int(changed(e, load_rgb(shot_b.photo)).sum())
             d['changed_px_after_hit'] = int(changed(e, load_rgb(shot_d.photo)).sum())
+            if shot_b.stem in models and view_error(shot_b) is None:
+                d['rubble_share'] = round(rubble_share(models[shot_b.stem], e, load_rgb(shot_d.photo), shot_b), 4)
+        # a building hit must leave something: debris in the survey and in the photo (a scorch mark alone is not that)
+        if d['cells_after_hit'] <= 0 or d.get('rubble_share', 0.0) <= RUBBLE_FRAC:
+            report['ok'] = False
+            report.setdefault('missing', []).append(
+                f'楼毁后无碎块/瓦砾 (cells_after_hit {d["cells_after_hit"]}, rubble share {d.get("rubble_share")})')
         report['after_hit'] = d
     if not report['slots']:
         report['ok'] = False

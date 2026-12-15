@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -20,6 +21,7 @@ constexpr int kMostBuildings=16;
 constexpr int kStemMax=48;
 constexpr int kRounds=2;          // spawn, despawn, spawn again, despawn (unknown 3)
 constexpr int kMostRow=6;         // models in a row (Request::row)
+constexpr int kMostParts=16;      // parts of one model (a generated building: one per slab, `<stem>_sK`)
 struct Request {
     int n=4;                      // buildings a model
     float d=200.0f;               // metres ahead of the player, the grid's centre
@@ -29,6 +31,7 @@ struct Request {
     float durability=50.0f;       // def +0x18 of the spawned buildings
     float damage=100000.0f,radius=8.0f;   // the area hit on building 0 of each model's first round
     char stemB[kStemMax]="ksm_ym_parkbridge01";
+    int stemBParts=0;             // stemB's part count: 0 = one part named by the stem (a stock model), N = slab parts `<stemB>_s0..`
     // The extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD / .IDX) model b's names are expected
     // to be found in: the probe does not name it to map_packs, it asks for the names (mappacks::Ensure, the packs'
     // indexes choose) and checks this is the pack chosen. Empty for none (b then finds only the open map's own pack).
@@ -43,6 +46,9 @@ struct Request {
     int rowCount=0;
     char rowStem[kMostRow][kStemMax]{};
     float rowYaw[kMostRow]{};
+    // Slot i's part count: 0 = one part named by the stem itself (StemNames, a stock model); N = N slab parts
+    // `<stem>_s0 .. <stem>_s{N-1}` (SlabNames, a generated building: the pack's buildings.json lists them), no LOD.
+    int rowParts[kMostRow]{};
     // With a row: model b's first round photographed from a fixed view of each slot (ShotView) before the placement,
     // once placed and once building 0 was hit, the buildings' tops surveyed by rays from above each time (SurveyChar).
     bool shot=false;
@@ -68,7 +74,7 @@ inline bool StemChars(const char* v,std::size_t len) noexcept {
     }
     return true;
 }
-// "stem@yaw,stem,...": at most kMostRow, the yaw optional (0), -360..360 degrees.
+// "stem@yaw#parts,stem,...": at most kMostRow, the yaw optional (0), -360..360 degrees, the part count optional (0, else 1..kMostParts).
 inline bool Row(const char* v,std::size_t len,Request& r,const char** why) noexcept {
     r.rowCount=0;
     std::size_t at=0;
@@ -76,15 +82,21 @@ inline bool Row(const char* v,std::size_t len,Request& r,const char** why) noexc
         std::size_t end=at;
         while(end<len && v[end]!=',')++end;
         if(r.rowCount==kMostRow){*why="row is at most 6 models";return false;}
+        std::size_t partsAt=at;
+        while(partsAt<end && v[partsAt]!='#')++partsAt;
+        double parts=0.0;
+        if(partsAt<end && (!Number(v+partsAt+1,end-partsAt-1,parts) || parts!=std::floor(parts) || parts<1 || parts>kMostParts)){*why="a row's part count is 1..16";return false;}
+        const std::size_t yawEnd=partsAt;   // the yaw ends where the part count starts
         std::size_t stemEnd=at;
-        while(stemEnd<end && v[stemEnd]!='@')++stemEnd;
+        while(stemEnd<yawEnd && v[stemEnd]!='@')++stemEnd;
         const std::size_t slen=stemEnd-at;
         if(!slen || slen>=static_cast<std::size_t>(kStemMax)-8 || !StemChars(v+at,slen)){*why="a row stem is 1..39 of [a-z0-9_]";return false;}
         double yaw=0.0;
-        if(stemEnd<end && (!Number(v+stemEnd+1,end-stemEnd-1,yaw) || yaw<-360.0 || yaw>360.0)){*why="a row yaw is -360..360";return false;}
+        if(stemEnd<yawEnd && (!Number(v+stemEnd+1,yawEnd-stemEnd-1,yaw) || yaw<-360.0 || yaw>360.0)){*why="a row yaw is -360..360";return false;}
         std::memcpy(r.rowStem[r.rowCount],v+at,slen);
         r.rowStem[r.rowCount][slen]=0;
         r.rowYaw[r.rowCount]=static_cast<float>(yaw);
+        r.rowParts[r.rowCount]=static_cast<int>(parts);
         ++r.rowCount;
         at=end+1;
     }
@@ -148,6 +160,10 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
             if(!detail::StemChars(v,vlen)){*why="the stem is [a-z0-9_]";return false;}
             std::memcpy(r.stemB,v,vlen);
             r.stemB[vlen]=0;
+        } else if(detail::Key(tok,klen,"bparts")) {
+            double bp=0.0;
+            if(!detail::Number(v,vlen,bp) || bp!=std::floor(bp) || bp<1 || bp>kMostParts){*why="bparts is 1..16";return false;}
+            r.stemBParts=static_cast<int>(bp);
         } else if(detail::Key(tok,klen,"pack")) {
             if(vlen>=static_cast<std::size_t>(kStemMax)-8){*why="the pack name is too long";return false;}
             for(std::size_t i=0;i<vlen;++i) {
@@ -293,11 +309,17 @@ struct FragmentIn {
     float pos[3]{};
     float yaw=0.0f;                        // degrees about +y: record +0x14 (PlaceMatrix)
     std::uint32_t local=0;                 // the index 0x1169B0 is given
-    Part part;
+    Part part;                             // the first part
+    int partCount=1;                       // parts of the entry: part, then more[0 .. partCount-2]
+    Part more[kMostParts-1];
+    const Part& PartAt(int k) const noexcept { return k==0 ? part : more[k-1]; }
+    Part& PartAt(int k) noexcept { return k==0 ? part : more[k-1]; }
 };
 struct FragmentOut {
-    std::size_t mapb=0,mapo=0,record=0,def=0,entry=0,part=0,size=0;   // offsets in the buffer
+    std::size_t mapb=0,mapo=0,record=0,def=0,entry=0,part=0,size=0;   // offsets in the buffer (part: the first one's)
 };
+// One part's stride in the fragment: the part, its vec3 and vec4.
+constexpr std::size_t kPartStride=0x60;
 
 namespace detail {
 inline std::size_t Align(std::size_t x,std::size_t a) noexcept { return (x+a-1)&~(a-1); }
@@ -318,7 +340,7 @@ inline bool Rel(std::int64_t to,std::int64_t from,std::int32_t& out) noexcept {
 }  // namespace detail
 
 // What BuildFragment needs at most (FragmentIn's names at their longest).
-constexpr std::size_t kFragmentMost=0x200+7*kNameLen*2+0x40;
+constexpr std::size_t kFragmentMost=0x200+kMostParts*kPartStride+(6*kMostParts+1)*kNameLen*2+0x40;
 
 // Lays the fragment out in `buf` (address `at` in the game's memory, for the SGO's relative offset): zero first, then
 // the fake mapb header, its record, def and name, the fake mapo header, its entry, part pointer array, part, vectors and
@@ -334,9 +356,10 @@ inline bool BuildFragment(unsigned char* buf,std::size_t cap,std::uintptr_t at,c
     o.def=Align(o.record+kRecordSize,16);
     o.entry=Align(o.def+kDefSize,16);
     const std::size_t array=Align(o.entry+kEntrySize,16);
-    o.part=Align(array+4,16);
-    const std::size_t v3=Align(o.part+kPartSize,16),v4=v3+16;
-    std::size_t s=v4+16;
+    const int count=in.partCount;
+    if(count<1 || count>kMostParts)return false;
+    o.part=Align(array+4*static_cast<std::size_t>(count),16);
+    std::size_t s=o.part+kPartStride*static_cast<std::size_t>(count);
     std::int32_t rel=0;
     // mapb: header +0x20 such that header + rel + local * 0x48 = the record.
     const std::int64_t recordsAt=static_cast<std::int64_t>(o.record)-static_cast<std::int64_t>(in.local)*static_cast<std::int64_t>(kRecordSize);
@@ -372,18 +395,23 @@ inline bool BuildFragment(unsigned char* buf,std::size_t cap,std::uintptr_t at,c
     name(in.defName,o.def+kDefName,o.def+kDefName);
     // The mapo entry and its one part.
     Put32(buf,o.entry+kEntryParts,static_cast<std::int32_t>(array-o.entry));
-    Put32(buf,o.entry+kEntryPartCount,1);
+    Put32(buf,o.entry+kEntryPartCount,count);
     PutF(buf,o.entry+0xC,1000.0f);
-    Put32(buf,array,static_cast<std::int32_t>(o.part-array));
-    Put32(buf,o.part+kPartKind,in.part.kind);
-    for(int i=0;i<6;++i)name(in.part.names[i],o.part,o.part+kPartNameOffsets[i]);
-    Put32(buf,o.part+kPartVec3,static_cast<std::int32_t>(v3-o.part));
-    Put32(buf,o.part+kPartVec4,static_cast<std::int32_t>(v4-o.part));
-    for(int i=0;i<3;++i)PutF(buf,v3+4*static_cast<std::size_t>(i),in.part.v3[i]);
-    for(int i=0;i<4;++i)PutF(buf,v4+4*static_cast<std::size_t>(i),in.part.v4[i]);
-    PutF(buf,o.part+kPartF1C,in.part.f1C);
-    PutF(buf,o.part+kPartF24,in.part.f24);
-    PutF(buf,o.part+kPartF2C,in.part.f2C);
+    for(int k=0;k<count;++k) {
+        const Part& pt=in.PartAt(k);
+        const std::size_t at0=o.part+kPartStride*static_cast<std::size_t>(k);
+        const std::size_t v3=at0+0x40,v4=at0+0x50;
+        Put32(buf,array+4*static_cast<std::size_t>(k),static_cast<std::int32_t>(static_cast<std::int64_t>(at0)-static_cast<std::int64_t>(array+4*static_cast<std::size_t>(k))));
+        Put32(buf,at0+kPartKind,pt.kind);
+        for(int i=0;i<6;++i)name(pt.names[i],at0,at0+kPartNameOffsets[i]);
+        Put32(buf,at0+kPartVec3,static_cast<std::int32_t>(v3-at0));
+        Put32(buf,at0+kPartVec4,static_cast<std::int32_t>(v4-at0));
+        for(int i=0;i<3;++i)PutF(buf,v3+4*static_cast<std::size_t>(i),pt.v3[i]);
+        for(int i=0;i<4;++i)PutF(buf,v4+4*static_cast<std::size_t>(i),pt.v4[i]);
+        PutF(buf,at0+kPartF1C,pt.f1C);
+        PutF(buf,at0+kPartF24,pt.f24);
+        PutF(buf,at0+kPartF2C,pt.f2C);
+    }
     o.size=Align(s,16);
     if(o.size>cap)return false;
     out=o;
@@ -392,8 +420,8 @@ inline bool BuildFragment(unsigned char* buf,std::size_t cap,std::uintptr_t at,c
 
 // The part names of a model stem the way the stock maps name them (NW_KOUSOUBLD601's ksm_nw_pbridge01.mosb):
 // <stem>.hkt, <stem>_hk.mdb, <stem>_hk.hkt, <stem>.mdb, <stem>_lod.mdb, no lod2.
-inline void StemNames(const char* stem,Part& p) noexcept {
-    static const char* const kSuffix[6]={".hkt","_hk.mdb","_hk.hkt",".mdb","_lod.mdb",nullptr};
+inline void StemNames(const char* stem,Part& p,bool lod=true) noexcept {
+    const char* const kSuffix[6]={".hkt","_hk.mdb","_hk.hkt",".mdb",lod ? "_lod.mdb" : nullptr,nullptr};
     const std::size_t n=std::strlen(stem);
     for(int i=0;i<6;++i) {
         p.names[i][0]=0;
@@ -405,6 +433,14 @@ inline void StemNames(const char* stem,Part& p) noexcept {
         p.names[i][n+m]=0;
     }
     p.f2C=0.0f;
+}
+
+// The part names of slab k of a generated building (tools/worldmap_buildings.py: one part a storey slab, `<stem>_sK`):
+// the same suffixes, no LOD (the far group draws the building from afar; docs/streamworld-buildings.md).
+inline void SlabNames(const char* stem,int k,Part& p) noexcept {
+    char name[kStemMax+8];
+    std::snprintf(name,sizeof name,"%s_s%d",stem,k);
+    StemNames(name,p,false);
 }
 
 // The resources the Preload ctor (0x157580) asks the map's resource cache (0x18DD30) for by a part's names, in its order:

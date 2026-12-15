@@ -9963,9 +9963,13 @@
   },
   "streamworld_props_frame_order_guard": {
    "labels": [
+    "plugin-core",
+    "pylib-model",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/streamworld_props_frame_order_guard.py"
+   ]
   },
   "streamworld_shift_analyze": {
    "labels": [

@@ -87,6 +87,7 @@ class Debris:
     mapo: tuple[str, list[tuple[str, int, bytes, bytes]]]   # the +0x58 entry (mapo_hk.write)
     cells: tuple[int, int]
     slabs: int
+    ys: list[float] = field(default_factory=list)   # the slab boundaries (slabs + 1 heights, 0 .. the wall height)
 
 
 def clip(poly: np.ndarray, axis: int, value: float, keep_above: bool) -> np.ndarray:
@@ -292,7 +293,42 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
             rec, tail = mapo_hk.child_bytes(pts, value)
             children.append((bname.lower(), len(pts), rec, tail))
     parts = [a.arrays() for a in (facade, roof, cut_wall, cut_slab) if a.tris]
-    return Debris(name, bones, parts, bodies, (f'{name}.hkt', children), (len(xs) - 1, len(zs) - 1), slabs)
+    return Debris(name, bones, parts, bodies, (f'{name}.hkt', children), (len(xs) - 1, len(zs) - 1), slabs, ys)
+
+
+def part_stem(stem: str, k: int) -> str:
+    """The stem of the template part holding slab k (docs/streamworld-buildings.md "部件"): its model `<it>.mdb`, its
+    collision key `<it>.hkt`, its debris `<it>_hk.mdb` / `<it>_hk.hkt`."""
+    return f'{stem}_s{k}'
+
+
+def slab_debris(d: Debris, stem: str) -> list[Debris]:
+    """`d` (one piece a slab: cells (1, 1)) cut into one Debris per slab, named `<stem>_s<k>_hk`: the piece alone as bone
+    `<name>000` (bone 1), its body `<name>.<name>_col|<bone>` and its own map.mapo +0x58 entry, so every template part
+    has its own `_hk` pair and the stock CrashModel breaks that slab only."""
+    if d.cells != (1, 1) or len(d.bones) != d.slabs:
+        raise ValueError(f'{d.name}: {len(d.bones)} pieces over {d.slabs} slabs in {d.cells} cells: not a piece a slab')
+    out: list[Debris] = []
+    for k in range(d.slabs):
+        name = f'{part_stem(stem, k)}_hk'
+        bone = f'{name}000'
+        parts = []
+        for pt in d.parts:
+            mine = pt.bone == k + 1                         # a piece's vertices are its own (no sharing across pieces)
+            keep = mine[pt.tris].all(axis=1)
+            if not keep.any():
+                continue
+            used = np.flatnonzero(mine)
+            remap = np.full(len(mine), -1, np.int64)
+            remap[used] = np.arange(len(used))
+            parts.append(SimpleNamespace(tex=pt.tex, pos=pt.pos[used], nrm=pt.nrm[used], uv=pt.uv[used],
+                                         bone=np.ones(len(used), np.int64), tris=remap[pt.tris[keep]]))
+        b = d.bodies[k]
+        body = hkcms_build.Piece(f'{name}.{name}_col|{bone}', b.points, b.position, b.radius)
+        _, n_pts, rec, tail = d.mapo[1][k]
+        child = (bone.lower(), n_pts, rec, tail)
+        out.append(Debris(name, [bone], parts, [body], (f'{name}.hkt', [child]), (1, 1), 1, [d.ys[k], d.ys[k + 1]]))
+    return out
 
 
 IDENT = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]

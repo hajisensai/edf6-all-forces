@@ -309,7 +309,9 @@ GDI `+0x50` 的伤害值**不拷**。
 
 所以「逐层连锁坍塌」原版没有，要插件实现。插件已有一套：`building_structure_runtime`（DSTR 的部件 / 承压边 / 接地 → `buildingdata::Unsupported` 求失去支撑的连通组 → CRACK / RELEASE / SHATTER 逐层落下，`gpufx::QueueCollapse` 粉尘、`0x2E9B30` 震屏、原版 `CrashSoundType`，`building_sync` 联机），但它**按 mapb 记录号**工作：`map->buildings.Find(preload+0x3C)`、`LockBuilding` 扫 MapMgr `+0x140`、联机消息 `buildingnet::Group / Break / Fx` 的 `record` 是 u32 记录号。流式物件的记录号是 `0x40000000 | 本机槽位`（`streamworld_props.cpp` `TakeSlot`，各机分配顺序不同），也不在 `+0x140`，所以这条管线对它们一个也找不到，原版照常处理（槽 13 / 槽 14 如上）。
 
-### 生成楼接入逐层坍塌要做的（设计，未实现）
+### 生成楼接入逐层坍塌（2026-12-15 已实现，离线验证，未实测；做法见 `streamworld-props.md` §9）
+
+实现与下面设计的差别：结构放进 SWPR v4 模板（不另发旁文件，SWPR 因此升版）；部件不挂 LOD（远景组接管远处，部件 0 挂整栋 LOD 会双画）；原版楼的联机标识是记录 + 1（0 不当标识）。原设计：
 
 1. **模板契约**（`streamworld-props.md` §1，SWPR 不用升版本：部件数本来就是 1..64）：每层一个部件（> 64 层按层并，`ceil(层数 / 64)` 层一个部件），部件 k 的模型 / 碰撞 / `_hk` 模型 / `_hk` 碰撞都只含这一层（模型带本层的顶 / 底封面：下层没了时露出的是底面），部件偏移全为 0（几何已在模型空间的高度上）。LOD 只挂在部件 0、只画整栋（远处看不到层的缺失；近处 LOD 不出现）。
 2. **结构数据**：每个模板一份 `buildingdata::Model`（部件盒 / 质心 / 质量 = 占地面积 × 层高 × 系数，部件 0 接地，k 托 k+1 一条承压边，接触点取上下两层足迹的交），随 PROPS 表或同名旁文件发，按模板号查。
