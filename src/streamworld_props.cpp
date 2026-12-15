@@ -939,6 +939,7 @@ void Succeed(Block& b,Item& it,const ms::Map& map) {
     Log("SWPROP let go id=%llu block=(%d,%d) fell=1 (its object went without our Delete)",
         static_cast<unsigned long long>(table->PropAt(it.index).id),b.key.x,b.key.z);
     ObstacleGone(it);
+    leakedBodies+=ms::OwnBodies(it.preload.ptr);   // as Expire: its own bodies still in the world (the dtor detached them: 0)
     FreeItem(it,map);
     if(!it.want)return;
     if(BuildNow(it).none) {
