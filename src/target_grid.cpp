@@ -125,7 +125,7 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
     if(!index.Fresh(mgr,key)) {
         if(index.Covers(mgr,key))++index.stats.untracked;
         ++index.stats.builds;
-        index.Build(mgr,key);
+        index.Build(mgr,key,static_cast<float>(Cfg().targetGridCell));   // read live: the next step's build takes a new cell
     }
     const bool shadow=Cfg().debug && (index.stats.queries&63)==0;
     alignas(16) unsigned char copy[target_grid::kFnBytes];
@@ -154,7 +154,7 @@ void __fastcall SearchWalk(void* mgr,int team,void* functor) {
     const auto walk=reinterpret_cast<WalkFn>(image+kWalk);
     std::uint64_t key=0;
     const void* const visit=target_grid::VisitOf(functor);
-    if(!mgr || target_grid::Rd<const void*>(functor,0)!=image+kSearchVtable || !FrameKey(key) ||
+    if(!Cfg().soldierSearchFlat || !mgr || target_grid::Rd<const void*>(functor,0)!=image+kSearchVtable || !FrameKey(key) ||
        (visit!=image+kSearchStep && !ProteusSearchTransparent(visit,image+kSearchStep))) {
         ++searchStock;walk(mgr,team,functor);return;
     }

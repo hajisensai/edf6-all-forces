@@ -47,7 +47,7 @@ constexpr unsigned char kObjNoTarget=0x80;
 constexpr std::size_t kFnPos=0x10,kFnBest=0x20,kFnSelf=0x28,kFnResult=0x30,kFnWeighs=0x38,kFnBytes=0x40;
 constexpr double kShrink=1.0-0x1p-18,kSlack=1e-15;
 constexpr float kLeastWeight=1.0f/64.0f;   // lighter (or not finite): kept apart, so one light member does not widen every query
-constexpr float kCell=8.0f;   // the grid doubles it when the members spread (npc_grid.h budget); 32 m scored ~440 members a pick in a stress crowd
+constexpr float kCell=8.0f;   // the default cell (ini TargetGridCell): the grid doubles it when the members spread (npc_grid.h budget); 32 m scored ~440 members a pick in a stress crowd
 
 template<class T> T Rd(const void* p,std::size_t off) noexcept {
     T v;std::memcpy(&v,static_cast<const unsigned char*>(p)+off,sizeof(v));return v;
@@ -93,8 +93,9 @@ public:
     bool Covers(const void* mgr,std::uint64_t key) const noexcept { return built && mgr==manager && key==frame; }
     void Drop() noexcept { built=false; }
 
-    // Every team's set, walked as the stock walk does (in order), into its grid. Under the manager's lock.
-    void Build(const void* mgr,std::uint64_t key) {
+    // Every team's set, walked as the stock walk does (in order), into its grid of `cell` m (any size: the queries'
+    // bounds hold for every cell). Under the manager's lock.
+    void Build(const void* mgr,std::uint64_t key,float cell=kCell) {
         manager=mgr;frame=key;built=true;
         rows=Rd<const unsigned char*>(mgr,kMgrRows);
         const auto count=static_cast<std::size_t>(Rd<std::uint64_t>(mgr,kMgrTeamCount));
@@ -125,7 +126,7 @@ public:
                 team.pos.insert(team.pos.end(),{p[0],p[1],p[2]});
             }
             team.least=team.points.empty() ? 1.0f : least;
-            team.grid.Build(static_cast<int>(team.points.size()),[&](int i){ return team.pos.data()+3*static_cast<std::size_t>(i); },kCell);
+            team.grid.Build(static_cast<int>(team.points.size()),[&](int i){ return team.pos.data()+3*static_cast<std::size_t>(i); },cell);
         }
     }
 
