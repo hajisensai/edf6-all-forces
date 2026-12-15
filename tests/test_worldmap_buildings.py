@@ -186,6 +186,10 @@ class Geometry(unittest.TestCase):
     def test_ids_and_textures(self) -> None:
         self.assertEqual(bg.stable_id(0, 0, 0), bg.stable_id(0, 0, 0))
         self.assertEqual(len({bg.stable_id(cx, cz, k) for cx in (-1, 0, 1) for cz in (-1, 0, 1) for k in range(5)}), 45)
+        # the top bit of an object id marks a streamed building online (pylib/streamworld_props.py ID_TOP): never set
+        ids = [bg.stable_id(cx, cz, k) for cx in range(-20, 20) for cz in range(-20, 20) for k in (0, 1, bg.FAR_ID_BASE)]
+        self.assertTrue(all(i < 1 << 63 for i in ids))
+        self.assertEqual(bg.DATA_VERSION, 2)
         cut = bg.texture_pixels(bg.cut_tex('old_eu_1')).astype(np.float64)
         self.assertAlmostEqual(cut.mean() / bg.texture_pixels('old_eu_1').mean(), bg.CUT_SHADE, delta=0.02)
         a = bg.texture_pixels('old_eu_1')
@@ -198,6 +202,13 @@ class Geometry(unittest.TestCase):
         # 70..87, their walls 53..147 (NW_DANTI01)
         for name in bg.ROOFS:
             self.assertLessEqual(bg.texture_pixels(name).mean(), 90.0, name)
+        # 2026-12-15: lit, the roof showed (254, 254, 246) with 20.9 % clipped: an upward face lifts 3.35 times, not the
+        # 2.2 the wall gain was set on (ROOF_GAIN). Lit, no roof pixel clips and the flat roof's mean stays mid-range
+        for name in bg.ROOFS:
+            a = bg.texture_pixels(name)
+            self.assertLess(a.max() * bg.ROOF_LIT, 240.0, name)
+            self.assertLess(a.mean(axis=(0, 1)).max() * bg.ROOF_LIT, 200.0, name)
+        self.assertLess(bg.ROOF_GAIN, bg.ALBEDO_GAIN)
         for style, tints in bg.TINTS.items():
             for k in range(len(tints)):
                 self.assertLessEqual(bg.texture_pixels(f'{style}_{k}').mean(axis=(0, 1)).max(), 150.0, (style, k))
@@ -327,10 +338,17 @@ class Packs(unittest.TestCase):
         pk = self.res.packs[0]
         idx = map_pack_index.read(pk.files['EDF6BLDPK_TEST.IDX'])
         stems = sorted(pk.models)
+        pk_rows = self.res.table['models']
         self.assertEqual(len(stems), 3)
         for s in stems:
+            row = pk_rows[s]
+            self.assertGreaterEqual(len(row['parts']), 1)
+            for k, pt in enumerate(row['parts']):                      # a part a slab, each its own four files
+                self.assertEqual(pt['mdb'], f'{s}_s{k}.mdb')
+                for item in (('mb', pt['mdb']), ('hkt', pt['hkt']), ('mb', pt['hk_mdb']), ('hkt', pt['hk_hkt'])):
+                    self.assertIn(item, idx)
             for item in (('mb', f'{s}.mdb'), ('mb', f'{s}_lod.mdb'), ('hkt', f'{s}.hkt')):
-                self.assertIn(item, idx)
+                self.assertNotIn(item, idx, 'no whole-building model, LOD or collision any more')
             self.assertTrue(s.startswith(pk.prefix))
             self.assertLess(len(s), 40)
         self.assertTrue(all(n.startswith(pk.prefix) for k, n in idx if k == 'tex'))
@@ -346,8 +364,23 @@ class Packs(unittest.TestCase):
         self.assertEqual((t['format'], t['version']), (bg.FORMAT, bg.VERSION))
         import streamworld_props_buildings as bld
         self.assertEqual((bld.FORMAT, bld.VERSION), (bg.FORMAT, bg.VERSION), 'the props converter reads this table')
-        m = t['models'][t['blocks'][0]['objects'][0]['model']]
-        self.assertEqual(m['hk_mdb'], m['mdb'][:-4] + '_hk.mdb')
+        for m in t['models'].values():
+            self.assertEqual(m['lod'], '')
+            for pt in m['parts']:
+                self.assertEqual(pt['hk_mdb'], pt['mdb'][:-4] + '_hk.mdb')
+                self.assertEqual(pt['hk_hkt'], pt['hkt'][:-4] + '_hk.hkt')
+            self.assertEqual((len(m['parts']) > 1), m['structure'] is not None)
+            self.assertEqual(m['parts'][0]['y0'], 0.0)
+        # the converter turns every row into a template whose structure the runtime's rules accept
+        import streamworld_props as swp
+        tpls, props, _ = bld.convert(t, bld.donor(GAME))
+        self.assertEqual(sorted(len(x.parts) for x in tpls), sorted(len(m['parts']) for m in t['models'].values()))
+        for x in tpls:
+            self.assertTrue(all(pt.v3 == (0.0, 0.0, 0.0) and not pt.names[swp.P_LOD1] for pt in x.parts))
+            self.assertEqual(bool(x.structure), len(x.parts) > 1)
+            if x.structure:
+                self.assertEqual(swp.structure_problems(x.structure, x.parts), [])
+        self.assertTrue(all(p.id < swp.ID_TOP for p in props))
         objs = [o for b in t['blocks'] for o in b['objects']]
         self.assertEqual(len(objs), 3)
         self.assertEqual(len({o['id'] for o in objs}), 3)
@@ -605,6 +638,87 @@ class PackCollision(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             report = bs.judge_pack(rows, os.path.join(d, 'no-pack'), d, [('a', 0.0)])
         self.assertEqual(report, {'slots': {}, 'ok': False, 'missing': [why]})
+
+
+class Slabs(unittest.TestCase):
+    """A model is its storey slabs (pylib/building_gen.py slab_parts, structure_data; docs/streamworld-buildings.md)."""
+
+    @staticmethod
+    def shapes() -> list:
+        out = [bg.place(fp, 'eu', None).shape for fp in bg.sample_footprints()]
+        ring = np.array([[0, 0], [60, 0], [60, 40], [0, 40]], np.float64)
+        tall = bf.normalise(bf.Footprint('osm:w9', ring, [], 120.0, 'flat', 0.0, 38, 'office', None, 'osm'), bf.Stats())
+        return out + [bg.place(tall, 'eu', None).shape]
+
+    def test_a_part_a_slab(self) -> None:
+        import building_hk as bh
+        for s in self.shapes():
+            d = bh.pieces(s, 'x_0000')
+            ys = d.ys
+            self.assertEqual(len(ys), d.slabs + 1)
+            self.assertAlmostEqual(ys[0], 0.0)
+            self.assertAlmostEqual(ys[-1], s.height, places=4)
+            self.assertLessEqual(d.slabs, bh.MOST_PIECES)
+            subs = bh.slab_debris(d, 'x_0000')
+            self.assertEqual(len(subs), d.slabs)
+            storeys = max(1, round(s.height / bg.STOREY_M))
+            if storeys > bh.MOST_PIECES:
+                self.assertLess(d.slabs, storeys, 'storeys merge above the piece budget')
+            for k, sd in enumerate(subs):
+                self.assertEqual(sd.name, f'x_0000_s{k}_hk')
+                self.assertEqual((len(sd.bones), len(sd.bodies), len(sd.mapo[1])), (1, 1, 1))
+                self.assertEqual(sd.mapo[0], f'x_0000_s{k}_hk.hkt')
+                self.assertEqual(sd.bodies[0].name, f'{sd.name}.{sd.name}_col|{sd.bones[0]}')
+                pos = np.concatenate([pt.pos for pt in sd.parts])
+                for pt in sd.parts:
+                    self.assertEqual(set(pt.bone.tolist()), {1})
+                    self.assertTrue(pt.tris.max() < len(pt.pos))
+                # the piece alone: its vertices in this slab's heights
+                self.assertGreaterEqual(pos[:, 1].min(), ys[k] - 1e-4)
+                self.assertLessEqual(pos[:, 1].max(), ys[k + 1] + 1e-4)
+                # the slab's model and collision: its own walls and caps; only the top one has the roof
+                mine = bg.slab_parts(s, ys, k)
+                mp = np.concatenate([pt.pos for pt in mine])
+                lo = ys[k] - (s.skirt if k == 0 else 0.0)
+                hi = ys[k + 1] + (s.roof_height if k == d.slabs - 1 else 0.0)
+                self.assertGreaterEqual(mp[:, 1].min(), lo - 1e-4)
+                self.assertLessEqual(mp[:, 1].max(), hi + 1e-4)
+                texs = {pt.tex for pt in mine}
+                self.assertEqual(s.roof_tex in texs, k == d.slabs - 1, (k, texs))
+                self.assertEqual(bg.cut_tex(s.roof_tex) in texs, d.slabs > 1)
+                col = bg.collision_triangles(mine)
+                self.assertGreaterEqual(col[..., 1].min(), lo - 1e-4)
+                self.assertLessEqual(col[..., 1].max(), hi + 1e-4)
+
+    def test_tall_building_merges_storeys(self) -> None:
+        import building_hk as bh
+        s = self.shapes()[-1]
+        d = bh.pieces(s, 'x_0001')
+        self.assertGreater(round(s.height / bg.STOREY_M), bh.MOST_PIECES)
+        self.assertLessEqual(d.slabs, bh.MOST_PIECES)
+        self.assertGreater(d.slabs, 1)
+
+    def test_structure_is_valid(self) -> None:
+        import building_hk as bh
+        import streamworld_props as swp
+        for s in self.shapes():
+            d = bh.pieces(s, 'x_0000')
+            n = d.slabs
+            st = bg.structure_data(s, d.ys)
+            self.assertEqual((len(st['storeys']), len(st['contacts'])), (n, n - 1))
+            if n < 2:
+                continue
+            part = swp.Part(0, 0.0, -1.0, 0.0, (0.0, 0.0, 0.0), None, tuple(''  for _ in range(6)))
+            blob = swp.storey_structure([(tuple(x['lo']), tuple(x['hi']), tuple(x['centre']), x['mass']) for x in st['storeys']],
+                                        [(tuple(c['spot']), [tuple(q) for q in c['poly']], c['area']) for c in st['contacts']],
+                                        [0] * n)
+            self.assertEqual(swp.structure_problems(blob, (part,) * n), [])
+            ms = [x['mass'] for x in st['storeys']]
+            for k, x in enumerate(st['storeys']):
+                self.assertAlmostEqual(x['mass'], s.area() * (d.ys[k + 1] - d.ys[k]), places=2)
+            self.assertAlmostEqual(st['storeys'][0]['lo'][1], 0.0)
+            self.assertTrue(all(c['area'] > 0 and len(c['poly']) >= 3 for c in st['contacts']))
+            self.assertTrue(ms[0] > 0)
 
 
 class Debris(unittest.TestCase):
