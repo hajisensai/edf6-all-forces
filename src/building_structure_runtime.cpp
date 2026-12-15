@@ -98,7 +98,16 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
         motion=debris.Take(params,matrix);
     }
     ScopedPointer<buildingmotion::DebrisMotion> scope(activeMotion,motion.Moving() ? &motion : nullptr);
-    return reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
+    void* const made=reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
+    // The CrashModel made (0x1112F0 -> ctor 0x12C2C0): its pieces' vector +0x228..+0x230, 16 bytes each
+    // (docs/building-collapse-re.md §2). None means the stock destruction showed nothing of the part.
+    if(Cfg().debug) {
+        const auto* crash=static_cast<const Byte*>(made);
+        const long long pieces=Readable(crash,0x238) ? (At<const Byte*>(crash,0x230)-At<const Byte*>(crash,0x228))/16 : -1;
+        Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
+            matrix ? matrix[14] : 0.f,made,pieces);
+    }
+    return made;
 }
 using SetMotion=void(__fastcall*)(void*,const float*);
 void ApplyDebrisVelocity(void* body,const float* velocity,Vec3 inherited,SetMotion write) {
@@ -118,11 +127,33 @@ void __fastcall DebrisVelocity(void* body,const float* velocity) {
     const float* p=reinterpret_cast<Position>(image+0x11b15b0)(body);
     ApplyDebrisVelocity(body,velocity,activeMotion->VelocityAt({p[0],p[1],p[2]}),write);
 }
+// 0x118CD0 (`list` is the MapMgr: +0x10 mapb, +0x18 mapo) points the request's InitParam +0x68 at the record's entry of
+// the mapo +0x50 table (mapo + [mapo+0x50] + record*0xC, 0x118D91..0x118DAE), never checking the record against the map;
+// the CrashModel ctor keeps it at +0x2B0 (0x12C7D6) and its only reader, 0x13A520 from 0x136A4C, takes the entry's +4 /
+// +8 (a list of 8-byte links and its count, indexed by each piece's +0x28) as the pieces' neighbours. A streamed object's
+// record is past the map's (the map's records + its slot): the entry would be whatever follows the table. Such a request
+// gets an entry with no links instead (count 0: 0x13A674 skips every piece, as for a stock record with none).
+constexpr std::size_t kMgrMapb=0x10,kMapbRecordCount=0x24,kMgrCrashList=0x188,kRequestParams=0x60,kParamsNeighbours=0x68;
+alignas(8) const std::uint32_t kNoNeighbours[3]{};
+void PastMapRecord(Byte* list,std::uint32_t record,std::size_t queuedBefore) {
+    const Byte* mapb=At<Byte*>(list,kMgrMapb);
+    if(!Readable(mapb,kMapbRecordCount+4) || record<At<std::uint32_t>(mapb,kMapbRecordCount))return;
+    // The request is the list's last node (inserted before the head, 0x118F45..0x118F56): node +0x10 the request.
+    if(At<std::size_t>(list,kMgrCrashList+8)!=queuedBefore+1)return;
+    const Byte* head=At<Byte*>(list,kMgrCrashList);
+    const Byte* node=Readable(head,0x10) ? At<Byte*>(head,8) : nullptr;
+    const Byte* request=Readable(node,0x18) ? At<Byte*>(node,0x10) : nullptr;
+    Byte* params=Readable(request,kRequestParams+8) ? At<Byte*>(request,kRequestParams) : nullptr;
+    if(Readable(params,kParamsNeighbours+8))Put<const void*>(params,kParamsNeighbours,kNoNeighbours);
+}
 void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const float* matrix,void* params,unsigned char final) {
     const auto queue=[&](const float* transform) {
         ScopedPointer<void> scope(queuedParams,crashPose && transform==crashPose->moved ? params : nullptr);
+        const std::size_t before=At<std::size_t>(list,kMgrCrashList+8);
         reinterpret_cast<CrashRequestFn>(image+kCrashRequest)(list,record,owner,transform,params,final);
+        PastMapRecord(list,record,before);
     };
+    if(Cfg().debug)Log("BUILDING DEBRIS request record=%u final=%d moved=%d",record,final,crashPose ? 1 : 0);
     if(crashPose)crashPose->Enqueue(matrix,params,queue);
     else queue(matrix);
 }
@@ -720,6 +751,22 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     return !standing;
 }
 
+// Slot 16 (0x1432A0) picks how slot 13 (0x142E70) takes a hit: true, part by part (each struck part through 0x1432E0,
+// here PartHit); false, the root path 0x1267A0 (charge the HP, 0x126EF0, then slot 14 for the whole). The native answer
+// is "the hit missed the root record (Preload +0x300)", and false when there is no root at all. A generated building
+// (tools/streamworld_props_buildings.py: one part a storey, no map.mapo entry name) has no root: left native, every hit
+// takes the root path, nothing goes part by part until the HP is gone, and then slot 14 frees only the parts the blast
+// touched (the rest vanish with the object, no CrashModel: no debris). A managed building without a root is all parts,
+// so every hit goes part by part, as one off a stock building's root does.
+using PartPath=bool(__fastcall*)(Byte*,Byte*);
+constexpr size_t kPartPath=0x1432A0;
+bool __fastcall PartPathHook(Byte* object,Byte* gdi) {
+    const Byte* preload=At<Byte*>(object,0x190);
+    if(Readable(preload,0x308) && !At<Byte*>(preload,0x300) && currentMap &&
+       ModelOf(currentMap(),At<unsigned>(preload,0x3c)).model)return true;
+    return reinterpret_cast<PartPath>(image+kPartPath)(object,gdi);
+}
+
 bool __fastcall FanoutDecision(Byte* object,Byte* gdi) {
     if(finishing==object || (firing && firing->object==object && firing->gdi==gdi && firing->partial))return false;
     return reinterpret_cast<Decision>(image+kDecision)(object,gdi);
@@ -1012,6 +1059,7 @@ bool PlayCollapseFx(std::uint32_t record,int kind,Vec3 pos,float ground,float we
     fx.footprint[0]=footX;fx.footprint[1]=footZ;
     fx.speed=speed;fx.yaw=yaw;
     gpufx::QueueCollapse(fx);
+    if(Cfg().debug)Log("BUILDING FX record=%u kind=%d at=(%.1f,%.1f,%.1f) mass=%.0f speed=%.1f",record,kind,pos.x,pos.y,pos.z,fx.mass,speed);
     // A hard landing shakes the ground near it, every 0.25 s at most for one building.
     if(kind==2 && (!state.quakeMs || now-state.quakeMs>=250) && weight*speed>=200.f) {
         state.quakeMs=now;
@@ -1178,7 +1226,8 @@ bool InstallBuildingStructure(BuildingMap map) noexcept {
     quakeReady=Matches(kQuake,quake,sizeof quake);
     if(!quakeReady)Log("BUILDING Quake 0x%zx does not match: collapses do not shake the screen",kQuake);
     currentMap=map;
-    ready=PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+13,image+kDamage,reinterpret_cast<void*>(&DamageHook));
+    ready=PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+16,image+kPartPath,reinterpret_cast<void*>(&PartPathHook)) &&
+          PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+13,image+kDamage,reinterpret_cast<void*>(&DamageHook));
     return ready.load();
 }
 }

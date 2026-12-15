@@ -30,6 +30,7 @@ struct Request {
     Thread thread=Thread::kBoth;
     float durability=50.0f;       // def +0x18 of the spawned buildings
     float damage=100000.0f,radius=8.0f;   // the area hit on building 0 of each model's first round
+    float hitY=3.0f;              // its centre's height over building 0's ground point (a storey building: its lowest storey)
     char stemB[kStemMax]="ksm_ym_parkbridge01";
     int stemBParts=0;             // stemB's part count: 0 = one part named by the stem (a stock model), N = slab parts `<stemB>_s0..`
     // The extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD / .IDX) model b's names are expected
@@ -142,6 +143,9 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
         } else if(detail::Key(tok,klen,"r")) {
             if(!detail::Number(v,vlen,x) || x<0.5 || x>100.0){*why="r is 0.5..100 m";return false;}
             r.radius=static_cast<float>(x);
+        } else if(detail::Key(tok,klen,"hity")) {
+            if(!detail::Number(v,vlen,x) || x<0.0 || x>200.0){*why="hity is 0..200 m";return false;}
+            r.hitY=static_cast<float>(x);
         } else if(detail::Key(tok,klen,"models")) {
             r.modelA=r.modelB=false;
             for(std::size_t i=0;i<vlen;++i) {
@@ -191,6 +195,39 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
     out=r;
     return true;
 }
+
+// The probe's storeys file, Mods/MAP/<pack>.STOREYS (tools/swobj_pack.py storeys_file): the storey structure of each
+// generated building of the pack, so the storey collapse (building_structure_runtime.cpp) takes the probe's buildings as
+// it takes the laid-out props (streamworld_props.h StreamPropProbeAdd). "SWST", u32 version, u32 count, then per model
+// char stem[kStemMax] (NUL-padded) + u32 bytes + its structure (pylib/streamworld_props.py storey_structure, every part
+// of kind 0: the probe's parts are, Run's model b). Little-endian.
+constexpr std::uint32_t kStoreysVersion=1,kStoreysMost=1u<<20;
+enum class Storeys : std::uint8_t { kFound,kNone,kBad };
+inline Storeys FindStoreys(const unsigned char* data,std::size_t size,const char* stem,std::size_t& at,std::uint32_t& bytes) noexcept {
+    const auto u32=[&](std::size_t o){std::uint32_t v;std::memcpy(&v,data+o,4);return v;};
+    if(!data || size<12 || size>kStoreysMost || std::memcmp(data,"SWST",4)!=0 || u32(4)!=kStoreysVersion)return Storeys::kBad;
+    const std::uint32_t count=u32(8);
+    std::size_t o=12;
+    Storeys found=Storeys::kNone;
+    for(std::uint32_t i=0;i<count;++i) {
+        if(size-o<static_cast<std::size_t>(kStemMax)+4)return Storeys::kBad;
+        const char* name=reinterpret_cast<const char*>(data+o);
+        const void* nul=std::memchr(name,0,kStemMax);
+        if(!nul)return Storeys::kBad;
+        const std::uint32_t n=u32(o+kStemMax);
+        o+=static_cast<std::size_t>(kStemMax)+4;
+        if(size-o<n)return Storeys::kBad;
+        if(found==Storeys::kNone && std::strcmp(name,stem)==0){at=o;bytes=n;found=Storeys::kFound;}
+        o+=n;
+    }
+    return o==size ? found : Storeys::kBad;
+}
+
+// The hit on building 0 photographed as it goes (streamworld_objects.cpp BurstStep, pylib/building_shots.py collapse):
+// a photo this long after it, each logged as a shot of this label.
+constexpr int kBurstShots=3;
+constexpr std::uint64_t kBurstMs[kBurstShots]={500,1000,2000};
+constexpr const char* kBurstLabels[kBurstShots]={"hit05","hit10","hit20"};
 
 // Slot i of a row of n: its offset along world +x from the row's centre (the other axes 0).
 inline float RowOffset(int i,int n,float spacing) noexcept {

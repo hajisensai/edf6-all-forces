@@ -354,10 +354,21 @@ SRWLOCK regLock=SRWLOCK_INIT;
 std::vector<Reg> regs(kMostLive);
 std::unordered_map<std::uint64_t,std::uint32_t> regById;   // prop id -> slot - kSlotBase
 std::uint32_t regBase=0;                                    // the map's records (a record is regBase + its slot)
+Reg probeRegs[kMostProbeBuildings];                         // the stream objects probe's (StreamPropProbeAdd)
+// Under regLock: the probe's registration under `record` / of `id` (null none).
+Reg* ProbeAt(std::uint32_t record) noexcept {
+    for(Reg& r:probeRegs)if(r.model && r.record==record)return &r;
+    return nullptr;
+}
+const Reg* ProbeOf(std::uint64_t id) noexcept {
+    for(const Reg& r:probeRegs)if(r.model && r.id==id)return &r;
+    return nullptr;
+}
 // Under regLock: the registration under `record` (null none).
 const Reg* RegAt(std::uint32_t record) noexcept {
     const std::uint32_t k=record-regBase-kSlotBase;
-    return record>=regBase+kSlotBase && k<kMostLive && regs[k].model && regs[k].record==record ? &regs[k] : nullptr;
+    if(record>=regBase+kSlotBase && k<kMostLive && regs[k].model && regs[k].record==record)return &regs[k];
+    return ProbeAt(record);
 }
 std::uint32_t RegBuilt(const sp::TemplateView& t,std::uint64_t omit) noexcept {
     std::uint32_t n=0;
@@ -418,6 +429,7 @@ void RegClearAll() noexcept {
     std::vector<std::uint32_t> gone;
     AcquireSRWLockExclusive(&regLock);
     for(Reg& r:regs)if(r.model){gone.push_back(r.record);r=Reg{};}
+    for(Reg& r:probeRegs)if(r.model){gone.push_back(r.record);r=Reg{};}
     regById.clear();
     ReleaseSRWLockExclusive(&regLock);
     for(std::uint32_t rec:gone)BuildingRecordGone(rec);
@@ -1769,10 +1781,18 @@ bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept {
     AcquireSRWLockShared(&regLock);
     const auto it=regById.find(id);
     if(it!=regById.end()){record=regs[it->second].record;found=true;}
+    else if(const Reg* r=ProbeOf(id)){record=r->record;found=true;}
     ReleaseSRWLockShared(&regLock);
     return found;
 }
 std::uint32_t StreamPropStoreys(std::uint64_t id) noexcept {
+    {
+        AcquireSRWLockShared(&regLock);
+        const Reg* const r=ProbeOf(id);
+        const std::uint32_t n=r ? static_cast<std::uint32_t>(r->model->parts.size()) : 0;
+        ReleaseSRWLockShared(&regLock);
+        if(n)return n;
+    }
     if(!table)return 0;
     const std::int64_t i=table->PropNamed(id);
     if(i<0)return 0;
@@ -1789,6 +1809,36 @@ bool StreamPropObject(std::uint32_t record,unsigned char*& object,unsigned char*
     for(LONG n=*ms::Uses(o.ctrl);n>0;n=*ms::Uses(o.ctrl))
         if(InterlockedCompareExchange(ms::Uses(o.ctrl),n+1,n)==n){object=static_cast<unsigned char*>(o.ptr);control=o.ctrl;return true;}
     return false;
+}
+
+bool StreamPropProbeAdd(std::uint32_t record,std::uint64_t id,const buildingdata::Model* model) noexcept {
+    if(!model || (id>>63))return false;
+    Reg* slot=nullptr;
+    bool taken=false;
+    AcquireSRWLockExclusive(&regLock);
+    if(RegAt(record) || ProbeOf(id) || regById.count(id))taken=true;
+    else for(Reg& r:probeRegs)if(!r.model){slot=&r;break;}
+    if(slot && !taken) {
+        slot->model=model;slot->id=id;slot->record=record;
+        slot->built=static_cast<std::uint32_t>(model->parts.size());
+        slot->object=ms::Shared{};
+    }
+    ReleaseSRWLockExclusive(&regLock);
+    if(taken || !slot)return false;
+    BuildingRecordGone(record);   // nothing of an earlier building under the record carries over
+    return true;
+}
+void StreamPropProbeObject(std::uint32_t record,void* object,unsigned char* control) noexcept {
+    AcquireSRWLockExclusive(&regLock);
+    if(Reg* r=ProbeAt(record))r->object=ms::Shared{object,control};
+    ReleaseSRWLockExclusive(&regLock);
+}
+void StreamPropProbeDrop(std::uint32_t record) noexcept {
+    bool gone=false;
+    AcquireSRWLockExclusive(&regLock);
+    if(Reg* r=ProbeAt(record)){*r=Reg{};gone=true;}
+    ReleaseSRWLockExclusive(&regLock);
+    if(gone)BuildingRecordGone(record);
 }
 
 void ResetStreamWorldProps() noexcept {

@@ -43,4 +43,14 @@ std::uint32_t StreamPropStoreys(std::uint64_t id) noexcept;
 // Game thread: a strong reference to the prop's object (`control`'s use count taken: the caller drops it), false when
 // it has none alive.
 bool StreamPropObject(std::uint32_t record,unsigned char*& object,unsigned char*& control) noexcept;
+
+// The stream objects probe's generated buildings (streamworld_objects.cpp, tests/autopilot/streamworld_objects_run.py):
+// registered beside the laid-out props, so the storey collapse finds them the same way (StreamPropBuildingOf / RecordOf
+// / Storeys / Object). Game thread. Add before the Preload is made (its ctor asks for the model), Object once it is
+// placed, Drop when the object goes. `id` < 2^63 and not a table prop's; `model` the caller's, alive until Drop. False:
+// no room (kMostProbeBuildings), or the record or id taken.
+constexpr int kMostProbeBuildings=16;
+bool StreamPropProbeAdd(std::uint32_t record,std::uint64_t id,const ::buildingdata::Model* model) noexcept;
+void StreamPropProbeObject(std::uint32_t record,void* object,unsigned char* control) noexcept;
+void StreamPropProbeDrop(std::uint32_t record) noexcept;
 }  // namespace crew
