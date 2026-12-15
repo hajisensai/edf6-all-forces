@@ -55,6 +55,10 @@ constexpr std::size_t kMenuModelCall=0x93AD30,kModelLoad=0x6BF380,kFindMember=0x
 constexpr std::size_t kWorldMatrixCall=0x93D1A1,kSetWorldMatrix=0x1100B90,kViewScene=0x120,kSceneModel=0x88,kModelMatrix=0xA0,
     kViewSelect=0x304;
 constexpr unsigned kMsgWeapon=4;
+// The hand pose (docs/room-3d-preview-re.md section 6.5): the update calls 0x941940(view, ctx) here. It reads the hand
+// objects view +0x130 shares with the Async's slot, which a build (0x9424A0 / 0x942500 under the lock at Async +0)
+// rewrites in 0x940100's tail on the worker.
+constexpr std::size_t kPoseHandsCall=0x93D1AC,kPoseHands=0x941940;
 constexpr std::int32_t kSelectOther=2,kSelectNone=0;
 constexpr int kWeaponSlots=4;
 // The squad's views (section 6.3).
@@ -155,6 +159,7 @@ bool Send(unsigned char* view,unsigned id,void* payload) noexcept {
 
 // --- The placement: the model matrix the update hands SetWorldMatrix (UI thread, inside the view's update) ---
 using WorldMatrixFn=void*(__fastcall*)(void*,const float*);
+using PoseHandsFn=void(__fastcall*)(unsigned char*,void*);
 // 0x1100B90 sets bone zero's world matrix. 0x11005E0 builds the culling box from the
 // instance's bounded bones. Measure these in bone zero's coordinates before replacing
 // its matrix, so the last turntable angle or position does not feed into the framing.
@@ -277,6 +282,19 @@ void* __fastcall WorldMatrix(void* obj,const float* m) {
        (ui.composite.count>0 || ui.composite.hideBone[0]))
         UpdateCompositeBones(obj);
     return res;
+}
+// Every view's hand pose, under the Async lock. A build on the worker (msg 3 / 4 / 6 jobs, under the lock at Async +0)
+// ends in 0x940100's grip loop: for every hand object in the slot (shared with view +0x130 by the last handoff) it writes
+// +0x150 (the grip bone) = 0, the grip matrix +0x110..+0x14F, then +0x150 again. 0x941940 on the UI thread checks +0x150
+// at 0x941B98 and reloads it at 0x941D0A: a build between the two left it null (EDF+0x941D1C reading [0+0xC0]). The game's
+// own handoff (0x93D0DB) only try-locks; the pose does the same, so a frame whose build is running keeps the last pose.
+void __fastcall PoseHands(unsigned char* view,void* ctx) {
+    const auto pose=reinterpret_cast<PoseHandsFn>(image+kPoseHands);
+    const auto async=At<CRITICAL_SECTION*>(view,kViewAsync);
+    if(!async){pose(view,ctx);return;}   // no Async: no build can run
+    if(!TryEnterCriticalSection(async))return;
+    pose(view,ctx);
+    LeaveCriticalSection(async);
 }
 // The screen's aspect: the process's visible top-level window (the swap chain fills its client area; M).
 BOOL CALLBACK FindGameWindow(HWND w,LPARAM out) {
@@ -730,6 +748,7 @@ bool Hook() noexcept {
     bool changed=false;
     if(!edf::RedirectCall(image+kMenuModelCall,image+kModelLoad,reinterpret_cast<void*>(&MenuModelLoad),changed))return false;
     if(!edf::RedirectCall(image+kWorldMatrixCall,image+kSetWorldMatrix,reinterpret_cast<void*>(&WorldMatrix),changed))return false;
+    if(!edf::RedirectCall(image+kPoseHandsCall,image+kPoseHands,reinterpret_cast<void*>(&PoseHands),changed))return false;
     // The build hooks first: armed stays null (no rewrite) until the view's update adopts a view.
     if(!Chain(kBuildVtable1,kSlotDoCall,reinterpret_cast<void*>(&Build1),reinterpret_cast<void**>(&nextBuild1)))return false;
     if(!Chain(kBuildVtable3,kSlotDoCall,reinterpret_cast<void*>(&Build3),reinterpret_cast<void**>(&nextBuild3)))return false;
