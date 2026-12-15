@@ -486,7 +486,7 @@ EDF.dll mapping; no live game or installation is modified. Actual two-machine ga
   - ChooseArm 的「目标旁有友军」（FriendNearNow）；
   - 主手 ShotOk 的视线射线（MapRay，只在缓存的射线到期时算）和挡枪胶囊（ShotClearNow）；
   - Veto 副手的挡枪胶囊。
-  - 网格路线两端的落地点（`RouteStart` 的地图层射线，2026-12-15）：上一帧走过网格路线的士兵（`Soldier::routeAsked`），按它此刻站的位置和上次的目标 `routeTo` 各算一次。Apply 端 `RouteStartKept` 只在问的点**逐位相同**时使用（不用 kNear：路线起点不容偏差），否则当场问；navmesh 的 floor 回调也走它。base-1214 stress:100 的 RouteStart→MapFloorRay 约 2.3 ms/帧，都在 apply。
+  - 网格路线两端的落地点（`RouteStart` 的地图层射线，2026-12-15）：上一帧走过网格路线的士兵（`Soldier::routeAsked`，且 `routeFrame` 正是上一帧；骑乘、上车或 Think 没走到 Drive 的帧不再预算），按它此刻站的位置和上次的目标 `routeTo` 各算一次。答案是 **Fork 时的世界，可能晚半帧**：同一 slot5 循环里建筑塌落、层 17 body 移动、地形破坏可能已改了碰撞，Apply 时当场问可能落在不同的地面上。Apply 端 `RouteStartKept` 只在问的点**逐位相同**时使用（不用 kNear：路线起点不容偏差），否则当场问；navmesh 的 floor 回调也走它。base-1214 stress:100 的 RouteStart→MapFloorRay 约 2.3 ms/帧，都在 apply。
 - **Apply（游戏线程，原顺序）**：Think、Drive 照旧跑。Drive 里每次询问都走一个包装（`PickTarget`、`ShotClearOf`、`FriendNear`、`MapRayQ`、`WastedFireQ`、`HoldFireQ`）。包装按「问的是什么」认答案：同一个目标对象、同一把武器（blast / 半径逐位相同；选目标还要求 scope / reach / 持有目标相同），起点和终点与 Decide 问时相差不超过 `mt::kNear`（0.5 m），就用存的答案；否则当场在游戏线程上问（记一次 miss），并按问题种类和原因计数（见下）。所有写入（扳机、看向、换枪、移动、导航预算、wastedfire 簿、上车、拾取）仍然只在 Apply 里，顺序和以前一样。
 
 **行为等价，不逐位一致（2026-11-27 起）**：用户明确允许根本性优化改变现有行为，只要求与 NpcParallelThink=0 行为等价。所以存的答案可以晚一步、输入可以有小偏差：
@@ -598,4 +598,5 @@ PerfProbe=1 且 Debug=1 时，每个 PerfTick 周期打一行 `PERF NPCMT on|off
 **剩余风险**：
 
 - **MapRay 在池线程上调用 Havok**：调用链是 0x11A7EE0 → hknpWorld vtable slot 54 → 0xE4D160，读 TLS `gs:[0x58]`，由 0x97E1D0 按线程懒建上下文（docs/havok-mt-re.md §7.3、§8）。Havok 堆在这些线程上是否线程安全，目前只是推断，没有实证。实机要看的是 `NPCMT fault` 和崩溃。
+- **落地射线挪到池线程**：每士兵每帧最多多 2×8 次池线程 CastRay（`mt::FloorQ` 两端各一次 `MapFloorRay`，`map_floor.h` 每次最多看 `kMaxHits`=8 个命中），与 MapRay 同一条 Havok 路径，风险同上。
 - **fork 的额外开销**：Prime 要把本帧所有敌人过一遍。锚点不再按指针保存、fork 时也不再问 Readable（2026-12-15，base-1214 stress:100 这一处 QueryPages 约 3.4 ms/帧）：Remember 时锚点若是某个 System 持有对象的位置（地址减 kPosition 在 stepobj 表里），存 {对象, 控制块}，fork 时 System 仍按同一控制块持有它才读位置（本周期保活，不问页），否则不猜；其余锚点（小队点、世界点、局部变量）在 Remember 时按值复制。猜错只影响命中率（PickTarget 按 kNear 认答案，不符就当场问），不影响行为。

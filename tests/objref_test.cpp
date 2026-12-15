@@ -1,7 +1,9 @@
 // src/objref.h 对伪造的控制块与对象：Identity / Exists / Alive / Dead 的每种组合（空引用、控制块不可读、use count 为 0、
 // 地址被新对象复用、已 Delete、存在、已死），以及 WeakRef 的 weak count（复制、移动、覆盖、同值赋值、Reset、析构、Adopt、
-// Give、拿不到的引用不加计数、最后一个 weak 走时按 vtable [1] 删控制块）。不加载游戏。
+// Give、拿不到的引用不加计数、最后一个 weak 走时按 vtable [1] 删控制块），以及本周期 stepobj 表的分支（StepTable）。
+// 不加载游戏。
 #include "objref.h"
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -154,12 +156,61 @@ void Weak() {
     objref::Retain(nullptr);objref::Release(nullptr);
     Expect(deleted==1,"空控制块的 Retain / Release 什么都不做");
 }
+// stepobj 分支：假 System（同 step_objects_test 的夹具：两条 {next, prev, 对象, 控制块} 链表、锁、场景指针），
+// 本线程开一个周期后，对象在表里时 Identity / Alive / Dead 只看表与对象本身，不问 Readable（asks 不增）：
+// 表里挂的是同一控制块 → present / 死亡字节照读；挂的是别的控制块 → gone（即使对象的 self 控制块仍是 r.ctrl、
+// 内存可读，Readable 那条路会判 present）；同一控制块已 Delete → removed。
+struct Node { Node* next; Node* prev; void* object; void* ctrl; };
+static_assert(offsetof(Node,object)==stepobj::kNodeObject && offsetof(Node,ctrl)==stepobj::kNodeCtrl,"node layout");
+struct List {
+    Node head{};
+    std::uint64_t size=0;
+    List() { head.next=head.prev=&head; }
+    void Add(Node* n) { n->prev=head.prev;n->next=&head;head.prev->next=n;head.prev=n;++size; }
+};
+alignas(16) unsigned char sysmem[0x1000];
+List sceneObjects,sceneAdded;
+void* sysPtr=sysmem;
+void BindSystem() {
+    Node* h=&sceneObjects.head;std::memcpy(sysmem+stepobj::kObjects,&h,8);std::memcpy(sysmem+stepobj::kObjects+8,&sceneObjects.size,8);
+    Node* a=&sceneAdded.head;std::memcpy(sysmem+stepobj::kAdded,&a,8);std::memcpy(sysmem+stepobj::kAdded+8,&sceneAdded.size,8);
+    void* scene=reinterpret_cast<void*>(0x5000);std::memcpy(sysmem+stepobj::kScene,&scene,8);
+}
+
+void StepTable() {
+    InitializeCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(sysmem+stepobj::kLock));
+    Obj o,p;Ctrl c,cp,other;
+    Make(o,c);Make(p,cp);
+    Node no{nullptr,nullptr,&o,&c},np{nullptr,nullptr,&p,&other};   // p 在表里挂的是另一个控制块
+    sceneObjects.Add(&no);sceneObjects.Add(&np);BindSystem();
+    stepobj::Install(const_cast<const void* const*>(&sysPtr));
+    stepobj::Released(true);
+    Expect(stepobj::ControlOf(&o)==&c && stepobj::ControlOf(&p)==&other,"夹具：两个对象都在本周期的表里");
+    (void)edf::TakeReadableStats();
+    const ObjRef r=ObjRef::Of(&o);
+    Expect(objref::Identity(r)==Life::present && objref::Alive(r) && !objref::Dead(r),"表里同一控制块：present、活着");
+    o.m[edf::kDead]=1;
+    Expect(objref::Exists(r) && !objref::Alive(r) && objref::Dead(r),"表里同一控制块、死亡字节：死");
+    o.m[edf::kDead]=0;
+    const ObjRef q{&p,&cp};
+    Expect(objref::Identity(q)==Life::gone && !objref::Alive(q) && !objref::Dead(q),"表里挂别的控制块：gone");
+    o.m[objref::kObjectFlags]|=objref::kRemoved;
+    Expect(objref::Identity(r)==Life::removed && !objref::Alive(r),"表里同一控制块已 Delete：removed");
+    o.m[objref::kObjectFlags]=0;
+    Expect(edf::TakeReadableStats().asks==0,"表里的对象：Identity / Alive / Dead 都不问 Readable");
+    // 表外（本周期复制后才出现的对象）照旧问 Readable。
+    Obj n;Ctrl cn;Make(n,cn);
+    Expect(objref::Alive(ObjRef::Of(&n)) && edf::TakeReadableStats().asks>0,"表外的对象：照旧问 Readable");
+    stepobj::Install(nullptr);
+    DeleteCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(sysmem+stepobj::kLock));
+}
 }  // namespace
 
 int main() {
     Identity();
     Unreadable();
     Weak();
+    StepTable();
     if(failures){std::printf("objref_test: %d failure(s)\n",failures);return 1;}
     std::printf("objref_test: ok\n");
     return 0;
