@@ -45,10 +45,12 @@ std::atomic<unsigned> stepStart{1};  // the generation the batch step began with
 std::atomic<unsigned> stepNo{0};     // the batch steps (a sample's step)
 std::atomic<unsigned long long> settleCount{0};   // the settles with entries since the load (a sample's)
 SettleFn settleNext=nullptr;
-// The group lists' write counters (groupStamps), whether every writer call is hooked, whether a copy was ever found
-// changed without a write (the trust ended for the session).
+// The group lists' write counters (groupStamps; also bumped by the on byte caves' lock inc, kOnByteSites), whether every
+// writer call and on byte write is hooked, whether a copy was ever found changed without a write (the trust ended).
 std::atomic<unsigned> groupStamps[kStampSlots];
 std::atomic<unsigned long long> groupWrites{0};
+static_assert(sizeof(groupStamps[0])==4 && std::atomic<unsigned>::is_always_lock_free,"the caves' lock inc dword");
+static_assert(sizeof(groupWrites)==8 && std::atomic<unsigned long long>::is_always_lock_free,"the caves' lock inc qword");
 bool writersHooked=false;
 std::atomic<bool> distrust{false};
 LARGE_INTEGER qpc0{},qpcFreq{};
@@ -95,6 +97,9 @@ struct Thread {
     BoxCache cache;
     Stats stats;
     unsigned tick=0,settleTick=0,nextSample=0;
+    // SweepIndex: this thread's trusted copy uses (all its copies, all generations: never zeroed), each
+    // kVerifyEvery'th checked against the live list; per copy, a copy used fewer times in its generation would never be.
+    unsigned verifyTick=0;
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
     FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
@@ -251,8 +256,8 @@ bool Trusting() noexcept { return writersHooked && Cfg().sweepIndex && !distrust
 
 // The group's flat copy this generation on this thread: the slot's when it is the group's, this generation's, and the
 // live list is still its; else made from the live list now (its active parts' boxes the cache's, counted as lookups).
-// Still its: trusted with SweepIndex (no write through the list's writers since the copy; checked against the live
-// list on every kVerifyEvery'th use, debug or not), else checked (Same) on every use. Null (walk the list) without the
+// Still its: trusted with SweepIndex (no write through the list's writers nor to a part's on byte by the ragdoll since
+// the copy; this thread's every kVerifyEvery'th trusted use checked against the live list, debug or not), else checked (Same) on every use. Null (walk the list) without the
 // table or when the copy could not be allocated.
 const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,unsigned gen) {
     if(!t.flats || !flatCopies)return nullptr;
@@ -265,7 +270,7 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     const auto* const head=Rd<const unsigned char*>(group,kGroupList);
     if(f.group==group && f.gen==gen) {
         if(f.head==head && f.stamp==stamp && Trusting()) {
-            if((++f.verifyTick&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+            if((++t.verifyTick&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
             ++s.verified;
             if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
             ++s.unannounced;
@@ -305,7 +310,7 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
         }
         if(!f.Build(recs,ids,boxes))return nullptr;
         s.lookups+=f.active;
-        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;f.verifyTick=0;
+        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;
     } catch(const std::bad_alloc&) {
         return nullptr;
     }
@@ -776,30 +781,46 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }  // namespace
 
 namespace {
-// SweepIndex's hooks, over an installed ExpandCull: the group lists' writer calls (all or none: without them the
-// copies are checked on every use, as ExpandCull alone).
+// SweepIndex's hooks, over an installed ExpandCull: the group lists' writer calls and the ragdoll's direct writes of a
+// part's on byte (all or none: without them the copies are checked on every use, as ExpandCull alone).
 void InstallSweepIndex() noexcept {
     bool sites=true;
     for(const WriterSite& w:kWriterSites)sites=sites && CallsTo(w.site,w.target) && WriterHook(w.target);
-    if(sites) {
-        Done done[std::size(kWriterSites)]{};
+    for(const OnByteSite& o:kOnByteSites)
+        sites=sites && edf::Matches(image,o.load,o.loadBytes,o.loadSize) && edf::Matches(image,o.Write(),o.write,kOnByteWriteSize);
+    if(!sites) {
+        Log("SWEEPINDEX REFUSED: a group list writer call or on byte write not the stock code: copies checked on every use");
+    } else {
+        constexpr std::size_t kAll=std::size(kWriterSites)+std::size(kOnByteSites);
+        static_assert(kOnByteWriteSize<=sizeof(Done::stock),"an on byte write's stock bytes fit");
+        Done done[kAll]{};
         unsigned n=0;
+        bool ok=true;
         for(const WriterSite& w:kWriterSites) {
             Done& d=done[n];
             d.rva=w.site;d.size=5;std::memcpy(d.stock,image+w.site,5);
             bool changed=false;
-            if(!edf::RedirectCall(image+w.site,image+w.target,WriterHook(w.target),changed) || !changed)break;
+            if(!edf::RedirectCall(image+w.site,image+w.target,WriterHook(w.target),changed) || !changed){ok=false;break;}
             ++n;
         }
-        writersHooked=n==std::size(kWriterSites);
+        for(const OnByteSite& o:kOnByteSites) {
+            if(!ok)break;
+            unsigned char cave[kOnByteCaveMax];
+            const std::size_t size=BuildOnByteCave(cave,sizeof(cave),o,&groupStamps[0],&groupWrites,
+                                                   image+o.Write()+kOnByteWriteSize);
+            Done& d=done[n];
+            d.rva=o.Write();d.size=kOnByteWriteSize;std::memcpy(d.stock,o.write,kOnByteWriteSize);
+            if(!size || !edf::RedirectToCode(image+o.Write(),o.write,kOnByteWriteSize,cave,size,edf::Branch::kJump)){ok=false;break;}
+            ++n;
+        }
+        writersHooked=ok && n==kAll;
         if(!writersHooked)
-            Log("SWEEPINDEX REFUSED: a group list writer call not hooked (%u of %zu), %s: copies checked on every use",n,
-                std::size(kWriterSites),Undo(done,n) ? "all put back" : "NOT all put back");
-    } else {
-        Log("SWEEPINDEX REFUSED: a group list writer call site not the stock call: copies checked on every use");
+            Log("SWEEPINDEX REFUSED: a group list writer call or on byte write not hooked (%u of %zu), %s: copies checked on every use",
+                n,kAll,Undo(done,n) ? "all put back" : "NOT all put back");
     }
-    Log("SWEEPINDEX group copies trusted between list writes (ini SweepIndex, now %d): writers %s, a copy checked every %u uses",
-        Cfg().sweepIndex ? 1 : 0,writersHooked ? "hooked" : "NOT hooked",kVerifyEvery);
+    Log("SWEEPINDEX group copies trusted between list writes (ini SweepIndex, now %d): %zu writer calls and %zu ragdoll on "
+        "byte writes %s, each thread's every %u'th trusted use checked",Cfg().sweepIndex ? 1 : 0,std::size(kWriterSites),
+        std::size(kOnByteSites),writersHooked ? "hooked" : "NOT hooked",kVerifyEvery);
 }
 }  // namespace
 

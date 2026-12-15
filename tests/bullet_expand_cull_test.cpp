@@ -618,6 +618,117 @@ bool Unannounced() {
     return ok;
 }
 
+// A trusted copy used only a few times per generation (made again each one), across generations, its list changed
+// mid-generation without a writer: found by the thread's every kVerifyEvery'th trusted use (counted over all copies and
+// generations, never zeroed; per copy, zeroed with each copy, it never reached kVerifyEvery and was never checked).
+bool FewUsesPerGeneration() {
+    Rng rng(78);
+    Fake f;
+    Build(f,rng,60,1,0,100,100,10.0f);
+    for(unsigned i=0;i<20;++i) {
+        auto* const n=Zeroed(kNodeBytes);
+        Wr<void*>(n,kNodeBody,f.bodies[i]);n[kNodeOn]=i%2==0;f.lists[0].push_back(n);
+    }
+    f.Link(0);
+    for(auto* b:f.bodies)Wr<void*>(b,kBodyGroup,f.groups[0]);
+    invalidId[1]=0;
+    const bool wasShadowing=shadowing;
+    shadowing=true;   // debug, the players' default
+    distrust.store(false);
+    Collector b(1u<<16);
+    const std::vector<unsigned> ids{1};
+    CastArgs args{};
+    args.from[3]=args.to[3]=1.0f;args.to[0]=10.0f;args.extent[0]=args.extent[1]=args.extent[2]=20.0f;args.ids=&ids;
+    unsigned gens=0;
+    for(;gens<8*kVerifyEvery && !distrust.load();++gens) {
+        NewStep();
+        for(unsigned i=0;i<5;++i){b.Reset(nullptr);Cast(b,args);}
+        f.lists[0][3][kNodeOn]^=1;   // a part switched, no writer called
+        for(unsigned i=0;i<5;++i){b.Reset(nullptr);Cast(b,args);}
+    }
+    const bool ok=Check(distrust.load(),"10 uses a generation across generations: an unannounced change found");
+    std::printf("few uses a generation: an unannounced change found after %u generations of 10 uses\n",gens);
+    distrust.store(false);
+    shadowing=wasShadowing;
+    NewStep();
+    return ok;
+}
+
+// Executable bytes for the on byte checks (a page of their own).
+unsigned char* ExecCopy(const unsigned char* code,std::size_t n) {
+    auto* const p=static_cast<unsigned char*>(VirtualAlloc(nullptr,4096,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
+    if(!p)std::abort();
+    std::memcpy(p,code,n);
+    return p;
+}
+using RecordFn=void(*)(unsigned char* record);
+
+// The ragdoll's on byte writes: each site in the hooked image a jump to its cave, the cave the one BuildOnByteCave makes;
+// each cave run (as at its site: the record in rbx / rcx / rdi+r14, the node in rax, r15b 0) writes the byte as stock
+// and bumps the group's counter and the write count. Then the stock code at 0x6EC810's tail run in the hooked image
+// (0x6EC82C: `mov rax,[rbx+0B0h]`, the write, `add rsp,20h; pop rbx; ret`), and the hooked Clear call at 0x6EC7A6 on an
+// empty fake group: each bumps the counters.
+bool OnByteWrites() {
+    bool ok=true;
+    auto* const record=Zeroed(0xC0);
+    auto* const node=Zeroed(kNodeBytes);
+    auto* const group=Zeroed(kGroupBytes);
+    Wr<void*>(record,0xB0,node);Wr<void*>(record,0xB8,group);
+    const auto stamp=[&] { return groupStamps[StampSlot(group)].load(); };
+    // push rbx/rdi/r14/r15; rbx = rdi = rcx (the record), r14 = r15 = 0; rax = [rcx+0B0h]; mov r11,cave; jmp r11.
+    unsigned char post[]{0x41,0x5F,0x41,0x5E,0x5F,0x5B,0xC3};
+    unsigned char* const back=ExecCopy(post,sizeof(post));
+    for(const OnByteSite& o:kOnByteSites) {
+        const unsigned char* const at=image+o.Write();
+        if(at[0]!=0xE9){std::printf("FAIL: the on byte write %X not redirected\n",o.Write());ok=false;continue;}
+        const unsigned char* const placed=at+5+Rd<std::int32_t>(at,1);
+        unsigned char want[kOnByteCaveMax];
+        const std::size_t n=BuildOnByteCave(want,sizeof(want),o,&groupStamps[0],&groupWrites,at+kOnByteWriteSize);
+        ok=Check(n && std::memcmp(placed,want,n)==0,"the installed on byte cave the built one") && ok;
+        const std::size_t m=BuildOnByteCave(want,sizeof(want),o,&groupStamps[0],&groupWrites,back);
+        unsigned char* const cave=ExecCopy(want,m);
+        unsigned char pre[]{0x53,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xD9,0x48,0x8B,0xF9,0x45,0x33,0xF6,0x45,0x33,0xFF,
+                            0x48,0x8B,0x81,0xB0,0x00,0x00,0x00,0x49,0xBB,0,0,0,0,0,0,0,0,0x41,0xFF,0xE3};
+        const auto c=reinterpret_cast<std::uintptr_t>(cave);
+        std::memcpy(pre+27,&c,8);
+        unsigned char* const run=ExecCopy(pre,sizeof(pre));
+        const unsigned char value=o.write[0]==0xC6 ? o.write[6] : 0;
+        node[kNodeOn]=static_cast<unsigned char>(value^1);
+        const unsigned s0=stamp();const unsigned long long w0=groupWrites.load();
+        reinterpret_cast<RecordFn>(run)(record);
+        ok=Check(node[kNodeOn]==value && stamp()==s0+1 && groupWrites.load()==w0+1,
+                 "an on byte cave: the byte as stock writes it, the group's counter and the write count up") && ok;
+        VirtualFree(run,0,MEM_RELEASE);VirtualFree(cave,0,MEM_RELEASE);
+    }
+    {   // the hooked image's own code: push rbx; sub rsp,20h; mov rbx,rcx; mov rax,image+0x6EC82C; jmp rax
+        unsigned char pre[]{0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+        const auto target=reinterpret_cast<std::uintptr_t>(image+0x6EC82C);
+        std::memcpy(pre+10,&target,8);
+        unsigned char* const run=ExecCopy(pre,sizeof(pre));
+        node[kNodeOn]=1;
+        const unsigned s0=stamp();const unsigned long long w0=groupWrites.load();
+        reinterpret_cast<RecordFn>(run)(record);
+        ok=Check(node[kNodeOn]==0 && stamp()==s0+1 && groupWrites.load()==w0+1,
+                 "0x6EC810's on byte write run in the hooked image: the counters up") && ok;
+        VirtualFree(run,0,MEM_RELEASE);
+    }
+    {   // the hooked Clear call (0x6EC7A6) on an empty group: its list's sentinel linked to itself, the rest zero
+        auto* const sentinel=Zeroed(kNodeBytes);
+        Wr<void*>(sentinel,0,sentinel);Wr<void*>(sentinel,8,sentinel);
+        auto* const g=Zeroed(kGroupBytes);
+        Wr<void*>(g,kGroupList,sentinel);
+        const unsigned char* const site=image+0x6EC7A6;
+        const auto clear=reinterpret_cast<RecordFn>(const_cast<unsigned char*>(site+5+Rd<std::int32_t>(site,1)));
+        const unsigned s0=groupStamps[StampSlot(g)].load();const unsigned long long w0=groupWrites.load();
+        clear(g);
+        ok=Check(groupStamps[StampSlot(g)].load()==s0+2 && groupWrites.load()==w0+2 && Rd<void*>(sentinel,0)==sentinel,
+                 "the hooked Clear call run on the image: the group's counter up before and after") && ok;
+    }
+    VirtualFree(back,0,MEM_RELEASE);
+    std::printf("on byte writes: %zu caves run, the image's own write and Clear run\n",std::size(kOnByteSites));
+    return ok;
+}
+
 bool Throws() {
     Rng rng(5);
     Fake f;
@@ -987,6 +1098,8 @@ int main(int argc,char** argv) {
     KeepOne();
     Throws();
     Unannounced();
+    FewUsesPerGeneration();
+    OnByteWrites();
     if(failures){std::printf("FAIL: %d checks\n",failures);return 1;}
     ReportBulletExpandCull(1);
     Timing(400,false);

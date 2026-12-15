@@ -1,6 +1,6 @@
 # 子弹扫掠宽相（SweepIndex）逆向与设计
 
-> 2026-12-15：部件级网格与 broadphase 跳过实测更慢，已撤掉，现行实现只剩写入者闭集 + 写计数（见第 5 节）。第 2.2–2.4 节保留作设计与逆向记录。
+> 现行实现（第三版，2026-12-15）：拍平副本在同一代内按「组写计数」信任，写计数由组链表的写入函数和布娃娃直接改部件开关的 8 处写入共同推进，每线程每 64 次信任使用抽查一次。第一版的部件级网格与 broadphase 跳过实测更慢，已撤掉（第 5 节，附录 A 留设计记录）。
 
 EDF.dll Steam 版（TimeDateStamp `0x678CCB46`）。前置：[bullet-expand-cull-re.md](bullet-expand-cull-re.md)（ExpandCull）、[bullet-pass-re.md](bullet-pass-re.md)。实现：`src/bullet_expand_cull.cpp`、`src/bullet_expand_cull_logic.h`；离线测试 `tests/bullet_expand_cull_test.cpp`。
 
@@ -16,16 +16,23 @@ EDF.dll Steam 版（TimeDateStamp `0x678CCB46`）。前置：[bullet-expand-cull
 
 因此「每发子弹的候选数随敌人数增长」来自：broadphase 只认识代表 body（并集盒），之后的逐组处理（世界过滤器、插件 AddBodyHook、0x232AA0、0x109DA0 的属性查找、ExpandCull 的拍平副本逐节点核对 Same、逐部件剔除）对每个重叠组都要付一遍，且每组的数据散在内存各处。基线栈（origin/main 9546f751，bench:4000）：Expand 82.78 ms/帧（其中 FlatOf 48.35，主要是 Same 的逐节点核对；Cut 28.61），AddBodyHook 37.21 ms/帧。
 
-## 2. 方案：插件维护的部件级网格，在组交给 addBody 之前判定
+## 2. 现行方案：拍平副本按「代 + 组写计数」信任
 
-两部分，叠在 ExpandCull 上（`SweepIndex=1` 默认开，需 `ExpandCull=1`）：
+叠在 ExpandCull 上（`SweepIndex=1` 默认开，需 `ExpandCull=1`）。ExpandCull 的逐组 Cut 不变；只把「每次使用前把拍平副本与活链表逐节点核对（Same）」换成「代 + 写计数 + 抽查」。
 
-1. **组链表写入者闭集 + 写计数**：把「一代之内组链表不变」从推测变成可证明的前提，去掉每次使用的 Same 逐节点核对。
-2. **每线程每代的均匀网格**：组的拍平副本第一次建立时，把它的活动部件盒子插进网格；每次投射开始时按扫掠盒查一次网格，得到本次真正碰到的部件；broadphase 每交来一个 body，在 myBroadphaseAABBHitCollector 的回调里判定：如果该组一个部件都没碰到，就不交给 addBody（原版回调本来就返回 false）；碰到的组由 Expand 直接取查询结果，按链表顺序追加。
+副本有效的论证分三层：
 
-### 2.1 组链表写入者（闭集）
+1. **代**：副本只在建立它的那一代里用（代 = ExpandCull 的盒子缓存代：每个批次步一次、每次有条目的伤害结算一次）。换代后第一次使用必定从活链表重建。这一层不依赖任何钩子。
+2. **组写计数**：同一代之内，组链表或部件开关的每一处写入都给该组的哈希槽计数加一（`groupStamps`，4096 槽，碰撞只会多重建）。副本记下建立时的计数，计数变了就重建（`rewritten`）。写入点见 2.1。
+3. **抽查**：写入点的闭集只对已扫描的写入形式成立（2.1 末尾），所以每个线程每 64 次信任使用（跨所有副本、所有代累计，不清零）用 Same 核对一次，Debug=1 也一样。核对失败记 `SWEEPINDEX CHANGED`，本进程永久退回每次 Same（等同只开 ExpandCull）。
 
-InstanceGroup 的链表头在 group+0xA0（std::list，+0xA8 size），节点 0xB0 字节：+0 next、+8 prev、+0x10 xgs Body*、+0x18 shared_ptr 控制块、+0xA0 on 字节。xgs Body+0xF0 = hknp body id（只在 Body 构造 0x11B0580 里写，调用点 0x11ACA98 / 0x11AEF68；节点持有 shared_ptr，Body 不会被换掉）。
+v2 实机里 `group list writes` 为 0：战斗中改组的是布娃娃的直接写（2.1 的第二张表），当时没被计数，正确性实际靠第 1 层（代）和第 3 层兜底。第三版把这条路径纳入计数。
+
+### 2.1 写入点
+
+InstanceGroup 的链表头在 group+0xA0（std::list 的哨兵指针，+0xA8 size），节点 0xB0 字节：+0 next、+8 prev、+0x10 xgs Body*、+0x18 shared_ptr 控制块、+0x60..+0x9F 部件变换（0x109B50 写）、+0xA0 on 字节。xgs Body+0xF0 = hknp body id（只在 Body 构造 0x11B0580 里写，调用点 0x11ACA98 / 0x11AEF68；节点持有 shared_ptr，Body 不会被换掉）。原版遍历（0x109F6F）只读 next、+0x10、+0xA0 和 Body+0xF0。
+
+**链表的写入函数**（每个都只有表中的调用点，所有调用点 rcx 都是组本身；插件把 6 个调用点改成调包装函数，调用前后各给组计数加一）：
 
 | RVA | 作用 | 调用点（唯一） |
 |---|---|---|
@@ -33,73 +40,97 @@ InstanceGroup 的链表头在 group+0xA0（std::list，+0xA8 size），节点 0x
 | 0x1093E0 | 析构 | 0x6E3EBA |
 | 0x109750 | Init / 重置 | 0x6E8C21（在 0x6E8BE0 内，0x6E8BE0 由 0x6EB933 调） |
 | 0x109900 | Clear | 0x6E3E40（在 0x6E3CF0 内）、0x6EC7A6（在 0x6EC650 内） |
-| 0x109470 | AddInstance：建节点，0x1095B7 写 on 字节 | 0x6E8DCD |
+| 0x109470 | AddInstance：建节点，0x1095B7 写 on 字节，返回节点迭代器 | 0x6E8DCD |
 | 0x109960 | erase | 无引用（死代码） |
 | 0x108D10 | 释放节点区间 | 只被 0x1093E0 / 0x109750 / 0x109900 调 |
 
-0x100000–0x118000 里写节点 +0xA0 字节的只有 0x1095B7，写 +0xA8 的只在上表函数里；vslot 表和指针补扫里没有这些函数的间接引用。所有调用点的 rcx 都是组本身。
+**布娃娃直接写部件开关**：布娃娃（ragdoll）的部件记录数组在 ragdoll+0x78（步长 0xC0，个数 +0x88）。0x6E8BE0 里对每个记录调 AddInstance（0x6E8DCD，组 = ragdoll+0x110，0x6E8DC6 先把组存进记录+0xB8），0x6E8DD5 把返回的节点存进记录+0xB0。这是节点指针在 AddInstance 之外唯一的存放处。之后各模式切换不经写入函数，直接 `mov rax,[记录+0B0h]; mov byte [rax+0A0h],x` 改 on 字节，前面都有 `cmp [记录+0B8h],0`：
 
-插件把 6 个调用点改成调包装函数：调用前后各给「组地址哈希槽」的写计数 +1（`groupStamps`，4096 槽，碰撞只会多建副本）。副本记下建立时的计数；计数不变就直接用（`trusted`），变了就重建（`rewritten`）。
+| 写入指令 | 所在函数 | 写入值 | 说明 |
+|---|---|---|---|
+| 0x6E4A00 | 0x6E49D0 | 1 | 之后尾跳 0x6EC230 |
+| 0x6E4A3A | 0x6E4A20 | 0 | 模式 4（0x6ED480 经 0x6ED5C1 调） |
+| 0x6EC833 | 0x6EC810 | 0 | |
+| 0x6ED4EC | 0x6ED480 | 1 | 模式切换，模式 1 |
+| 0x6ED537 | 0x6ED480 | 0 | 模式 2 / 3 |
+| 0x6ED5E2 | 0x6ED480 | 0 | 模式 0 |
+| 0x6E3E01 | 0x6E3CF0 | 0 | 拆除循环（rdi+r14 = 记录），紧跟 0x6E3E40 Clear |
+| 0x6EC770 | 0x6EC650 | r15b（0） | 拆除循环，紧跟 0x6EC7A6 Clear |
 
-**剩余风险与自愈**：闭集是在 0x100000–0x118000 和 vslot 范围内查的，全二进制对「+0xA0 字节写」的扫描命中太多无法逐个排除。所以信任期间每个副本每用 64 次仍做一次完整 Same 核对（Debug=1 时每次都核对）；一旦发现「没经写入者却变了」，记 `SWEEPINDEX CHANGED`，本次进程内永久退回每次 Same（等同只开 ExpandCull），结果从此与原版一致。基线 19 帧 423 万次组遍历里 `list changed` 为 0，与闭集结论一致。
+0x6ED480（14 个调用点，0x6ECCD4 / 0x6ECCDF 是尾跳）的入口和 0x6ED48A 已被 ObjectUpdateMT 的闸门占用（`src/object_update_mt_logic.h` kGateSites），所以不钩函数，钩写入指令本身：8 条都是 7 字节、无 rip 相对寻址，改成 `jmp rel32` + 2 个 nop 跳到 cave（`BuildOnByteCave`）。cave 先原样执行写入，再 `pushfq; push rax; push rcx`，用该处同一基址读 `[记录+0B8h]`（组），按 `StampSlot` 同一哈希 `lock inc` 组计数和总写数，恢复后跳回下一条。cave 里没有 call；写入放在压栈前，若写入出错，栈仍与原版一致。拆除循环两处也钩上，就不必再论证「紧跟 Clear 所以无妨」。
 
-### 2.2 网格
+**全二进制扫描**（原版汇编全文 `assembly/EDF.dll.asm`）：
 
-- 每线程一个 `SweepGrid`：4 m 立方格（2 的幂，`floor(x/4)` 精确、单调），格坐标钳到 ±2^20；格表 2^17 槽开放寻址（按代打标签，换代不清内存），用到一半就满；条目 40 字节，带盒子副本、副本槽号、副本版本号、部件序号。
-- 部件插入它浮点盒覆盖的每个格；跨格超过 27 个或无界（无 shape / calcAabb 失败）的放进 big 列表，每次查询都扫。
-- 查询：枚举扫掠浮点盒覆盖的格（超过 4096 个拒绝，回退逐组剔除）；超过 8 个格时先用同一个 Sweep::Touches 判格子本身（格盒放大 1 cm 吸收舍入）跳过扫不到的格。正确性：被 Touches 的部件必有一点在扫掠可达范围内，该点所在格同样被 Touches；钳位时不剪枝。
-- 每个条目先核版本号（副本重建过就跳过），再用 Sweep::Touches 精确判定，命中的部件挂到副本的 `hitCast / hitHead` 链上（链存线程的 hits 数组）。
-- 换代（每个批次步一次、每次有条目的伤害结算一次，与 ExpandCull 的盒子缓存同一个代）清空网格。
+- `mov byte ptr [reg + 0xa0], imm8/reg8` 共 129 处。基址来自 `[x+0B0h]` 的只有上表 8 处，加上 AddInstance 内的 0x1095B7；其余基址来自别的对象（构造函数里的 `lea`、`rcx` 参数等）。
+- 记录+0xB0 的读取（ragdoll 模块 0x6D0000–0x6F0000 内全部 `qword [*+0B0h]` 读）：除上表外，0x6E4926（按 body id 查记录，只读）、0x6E85B6（只读），0x6EC3A6 / 0x6ECA2F / 0x6ED64B / 0x6EDBF9 / 0x6EDF29 把节点交给 0x109B50。0x109B50 只写节点 +0x60..+0x9F 的变换，原版遍历不读这些字段。
+- 节点 next / prev 只在 0x109470 / 0x108D10 / 0x109900 / 0x109750（和死代码 0x109960）里写。组+0xA0 哨兵指针只在构造里写；它被换掉时，`FlatOf` 每次使用都比较的 head 会发现。
 
-### 2.3 判定与等价性
+**没排除的**：带索引寻址（`[r+r+0A0h]`）、更宽的写入覆盖到 +0xA0、memset / memcpy，以及节点指针经 ragdoll 模块之外的拷贝被写。所以第 3 层的抽查保留。
 
-原版每个重叠 body 的路径：0x11AA760（slot 6）→ 世界过滤器（+0x28 的 slot 0x30）→ xgs 收集器 slot 0（插件的 AddBodyHook → 0x232AA0 → 0x109DA0）→ 0x109F6F 的组遍历（ExpandCull 的 Expand）。
+### 2.2 特殊路径
 
-- 0x11AA760：先问过滤器，通过才调 addBody，**无论如何返回 false**；它是 addBody 的唯一入口（vtable 0x1AE2B08 的 slot 3/4/5/7 只是返回常量）。
-- 世界过滤器：xgs 世界装的是 hknpGroupCollisionFilterBase<Config<5,5,5,16>>（vtable 0x1761BA8，在 0xBBBAE 装上），slot 6 = 0xD93700 纯函数。
-- AddBodyHook（src/jet_hooks.cpp）的四个判断只会提前 return，不追加以外的副作用。
-- 0x232AA0：0x11AD2E0 取 xgs body、0x108200 取对象、dynamic_cast、属性查找（key 2 / 5 / 9）、0x22E800 阵营表查询、core+0x7C8 贯通命中集合查找，都是只读；core+0x9B0 的 shared_ptr 引用计数先加后减（成对）。最后调 0x109DA0 或直接返回。
-- 0x109DA0 在遍历前：collector+0x29 为 0 时走 0x109FC4 直接追加被撞 id 本身（不走组）；其余提前返回都不追加。
-
-所以对一个组 body，「跳过整条回调链」与原版等价的充要条件是：如果走到遍历，遍历也追加不出任何东西。插件在回调里要求同时满足：
-
-1. 当前线程正在一个被剪的子弹投射里（不是影子抽样、不是爆炸弹、ExpandCull=1、已 armed），且回调的收集器 +0x50 就是这次投射的收集器；
-2. 收集器 +0x80 没有 functor（有 functor 时原版逐节点调它，它有状态）；
-3. 收集器 +0x29 不为 0（会走遍历）；
-4. 收集器当前计数 > 0（ExpandCull 的 keep-one 规则不会触发；回调到 Expand 之间没有别的追加）；
-5. 用与原版完全相同的方式取到组：System+0x10 世界的读接口 isValid(id)、属性 0x8001 → xgs body，再在 xgs body 的世界里取 xgs+0xF0 的属性 key 1；
-6. 该组的副本（本代、写计数未变）在查询之前已建立并完整入网格，且本次查询没有碰到它的任何部件；或者副本是查询之后才建的，它自己按 Sweep::Touches 剔完为空。
-
-Expand 对查询前已入网格的组，直接取查询碰到的部件（按部件序号排序去重 = 链表顺序）追加；其余组照 ExpandCull 的 Cut。两者都只依赖 Sweep::Touches 与同一份盒子缓存，结果与 ExpandCull 的逐组剔除逐个 id 相同；ExpandCull 本身已由影子对照（窄相命中逐字段比较）证明与原版一致。
-
-嵌套投射（投射里再投射）会覆盖副本上的 hitCast，所以内层返回时外层的查询作废，外层剩余的组改走 Cut，不跳过。
-
-### 2.4 特殊路径
+逐组 Cut 与 ExpandCull 相同，特殊路径的处理也相同：
 
 | 路径 | 处理 |
 |---|---|
-| 爆炸弹（core+0xAF4 & 0x1000） | 不剪、不查询、不跳过（它的点查询读 0x8D8 列表），与原版相同 |
-| 带 functor 的收集器 | 不跳过；Expand 照原版逐节点调 functor |
-| 贯通弹 | 已命中集合在 0x232AA0 里查（core+0x7C8）；只有「一个部件都碰不到」的组才跳过，跳过只是省掉一次不会追加的查询 |
-| 护盾层（key 2 body） | 不是组，取不到组，永远不跳过 |
-| 非组 body（地形、建筑等） | 取不到组，照原版回调 |
-| 列表为空（第一个组） | 不跳过，keep-one 规则照 ExpandCull |
-| ExpandCull=0 / SweepIndex=0 | 前者全原版；后者等同只开 ExpandCull（每次使用都 Same 核对） |
+| 爆炸弹（core+0xAF4 & 0x1000） | 不剪（它的点查询读 0x8D8 列表），与原版相同 |
+| 带 functor 的收集器 | 不剪，照原版逐节点调 functor |
+| 贯通弹 | 已命中集合在 0x232AA0 里查（core+0x7C8），在展开之前；展开只少追加扫不到的部件 |
+| 护盾层（key 2 body）、非组 body | 不走组遍历，照原版 |
+| 列表为空（第一个组） | keep-one 规则照 ExpandCull |
+| ExpandCull=0 / SweepIndex=0 | 前者全原版；后者等同只开 ExpandCull（每次使用都 Same） |
 
-### 2.5 联机
+### 2.3 联机
 
-全部计算在投射线程上同步完成，只依赖本步的盒子缓存、组链表和 Sweep 的确定性浮点（double 斜率测试），不依赖线程时序；结果与原版逐 id 相同（顺序保留：broadphase 交来的顺序不变，组内按链表顺序），所以各端判定一致，不引入联机差异。
+副本只是活链表的拷贝，信任与否只决定要不要核对，不改变追加的内容；Cut 只依赖本步的盒子缓存和 Sweep 的确定性浮点。结果与原版逐 id 相同、顺序相同，不依赖线程时序。计数器用 `lock inc` 和 acquire 读，写入点先写字节再加计数：读者先读计数再读链表，所以拷到旧字节的副本必定拿到旧计数，之后会被判为过期。
 
 ## 3. 验证手段
 
-- 离线（`tests/bullet_expand_cull_test.cpp`，加载两份 EDF.dll 映射：一份装钩子，一份原版）：
-  - `Grid`：随机部件（小盒、大盒、无界、9 km 外）与随机扫掠，网格查询 + Touches 的部件集合与暴力逐个 Touches 完全相同；满表拒绝插入和查询、换代清空。
-  - `RandomWorlds`：一半投射经过被钩的 vtable slot 6（真实的 0x11AA760 代码）交给 addBody，与原版 addBody 的列表比较（只少扫不到的部件、空与非空一致）；四分之一世界 SweepIndex=0；含 functor、嵌套投射、ExpandCull=0、爆炸弹、换代。
-  - `InStep`：同一代内改链表（经写入者通知，与钩子做的一样），扁平副本与链表遍历逐 id 一致；SweepIndex=0 时靠 Same 发现。
-  - `KeepOne`：经 broadphase 时第一个组走 keep-one，后两次被跳过。
-  - `Records`：影子样本里用索引的判定，与逐部件 Touches 逐个比较（`idxMismatches` 必须为 0），映射回剪后列表等于剪后投射的列表。
-  - `Unannounced`：不经写入者改链表，64 次使用内被发现，信任结束，之后结果回到原版。
-- 实机（Debug=1）：影子样本的剪枝决定来自索引，ray / step-3 窄相对整表与剪后表逐字段比较命中（`EXPANDCULL MISMATCH`）；索引决定与逐部件盒测试逐个比较（`SWEEPINDEX MISMATCH`）；信任副本每次使用都 Same 核对（`SWEEPINDEX CHANGED`）。
+离线（`tests/bullet_expand_cull_test.cpp`，加载两份 EDF.dll 映射：一份装钩子，一份原版）：
+
+- `RandomWorlds`：随机世界投射与原版 addBody 的列表比较（只少扫不到的部件、空与非空一致）；四分之一世界 SweepIndex=0；含 functor、嵌套投射、ExpandCull=0、爆炸弹、换代。
+- `InStep`：同一代内改链表（经写入者通知），拍平副本与链表遍历逐 id 一致；SweepIndex=0 时靠 Same 发现。
+- `Records`：影子样本映射回剪后列表，等于剪后投射的列表。
+- `Unannounced`：不经写入者改链表，64 次使用内被发现，信任结束，之后结果回到原版；Debug=1 时信任副本只抽查。
+- `FewUsesPerGeneration`：每代只用 10 次（每代重建），代中不经写入者翻转一个部件开关，跨代后必须被发现。改成按副本计数（随重建清零）时，512 代都没发现（先红）；现行按线程累计，36 代内发现。
+- `OnByteWrites`：
+  - 被钩映像里 8 处写入都已改成跳转，跳到的 cave 与 `BuildOnByteCave` 逐字节相同；
+  - 每个 cave 按原站点的寄存器约定运行（记录在 rbx / rcx / rdi+r14，节点在 rax，r15b=0）：on 字节按原版写入，组计数和总写数各加一；
+  - 在被钩映像里直接运行 0x6EC810 的尾部（0x6EC82C 起），计数加一；
+  - 经 0x6EC7A6 被钩的调用点对空组调 Clear，计数前后各加一。
+
+实机（Debug=1）：影子样本 ray / step-3 窄相对整表与剪后表逐字段比较命中（`EXPANDCULL MISMATCH`）；抽查发现副本变了而没有写入（`SWEEPINDEX CHANGED`）；`PERF SWEEPINDEX` 行的 checked / trusted 约 1/64，`group list writes` 应大于 0（布娃娃写入计入）。
+
+## 4. 新逆向结论（供 edf6-vanilla-re）
+
+| RVA | 名字 | 作用 | 置信度 |
+|---|---|---|---|
+| 0x11AA760 | `xgs::havok::internal::myBroadphaseAABBHitCollector::addBroadphaseHit`（vtable 0x1AE2B08 slot 6） | castShape broadphase 每个候选 body 的回调：问 +0x28 世界过滤器 slot 0x30，通过则调 +0x50 收集器 slot 0（addBody(id = body+0x50)），恒返回 false | H |
+| 0x1AE2B08 | vtable `myBroadphaseAABBHitCollector` | 字段 +0x20 hknpWorld、+0x28 filter、+0x30 from、+0x38 &dir、+0x40 length、+0x48 extent、+0x50 xgs 收集器 | H |
+| 0x11A70B0 | `xgs::World::CastShape` | 盒形 shape 沿 from→to 扫掠，长度 = 本步位移，精度 0.001，过滤信息 collector+0x10 | H |
+| 0x11AD2E0 | `xgs::World::bodyFromId` | isValid(id) 后取属性 0x8001 → xgs Body* | H |
+| 0x109220 | `InstanceGroup::InstanceGroup` | 构造，新链表头 | M-H |
+| 0x1093E0 | `InstanceGroup::~InstanceGroup` | 析构 | M-H |
+| 0x109750 | `InstanceGroup::Init` | 重置链表 | M |
+| 0x109900 | `InstanceGroup::Clear` | 清空链表 | M-H |
+| 0x109470 | `InstanceGroup::AddInstance` | 建 0xB0 节点，0x1095B7 写 on 字节，返回节点迭代器 | M-H |
+| 0x109B50 | `InstanceGroup` 节点设置变换 | 把 r8 的 4×4 矩阵写进节点 +0x60..+0x9F；调用点 0x6EC3B8 / 0x6ECA41 / 0x6ED659 / 0x6EDC0C / 0x6EDF3C | M-H |
+| 0x6E8BE0 | ragdoll 建组 | 对 ragdoll+0x78 的每个部件记录调 AddInstance（组 = ragdoll+0x110），0x6E8DC6 存组到记录+0xB8，0x6E8DD5 存节点到记录+0xB0 | M-H |
+| 0x6ED480 | ragdoll 模式切换 | 按模式直接写记录节点的 on 字节：0x6ED4EC = 1（模式 1）、0x6ED537 = 0（模式 2/3）、0x6ED5E2 = 0（模式 0）；模式 4 调 0x6E4A20；14 个调用点 | M-H |
+| 0x6E4A20 | ragdoll 模式 4 进入 | 0x6E4A3A 把记录节点 on 字节写 0，再调 0x17E720 / 0x6EC230 | M |
+| 0x6E49D0 | ragdoll 部件重新启用 | 0x6E4A00 把记录节点 on 字节写 1，尾跳 0x6EC230 | M |
+| 0x6EC810 | ragdoll 部件停用 | 0x6EC833 把记录节点 on 字节写 0 | M |
+| 0x6E3CF0 / 0x6EC650 | ragdoll 拆除 | 逐记录把 on 字节写 0（0x6E3E01 / 0x6EC770），再 Clear 组（0x6E3E40 / 0x6EC7A6） | M |
+| ragdoll 部件记录 | 结构（步长 0xC0，数组 ragdoll+0x78，个数 +0x88） | +0x50 xgs Body*，+0xB0 组链表节点（AddInstance 返回），+0xB8 组（= ragdoll+0x110，非空才有节点） | M-H |
+| 0x109960 | `InstanceGroup::erase` | 无引用 | M |
+| 0x108D10 | `InstanceGroup` 节点区间释放 | 只被上面三者调用 | M |
+| 0x109B80 | `InstanceGroup::UpdateRepresentativeAabb` | 把活动部件盒子并起来更新代表 body（group+0x68），唯一调用点 0x6EDC53 | M |
+| 0x232AA0 | `BulletCollector::addBody` | 子弹的派生 addBody：只读判断（贯通集合 core+0x7C8、爆炸弹阵营、属性 key 2/5/9、0x22E800）后调 0x109DA0 | H |
+| 0x22E800 | 阵营关系表查询（关系 == 2 或任一方 -1 → true） | 纯函数 | M |
+| 0xD93700 | `hknpGroupCollisionFilterBase<Config<5,5,5,16>>::isCollisionEnabled`（slot 6） | 纯函数 | M-H |
+| 0xDAB360 | `hknpWorld` 读接口 slot 0xE8 `getBodyProperty(id, key, size)` | 0xE3E770 开放寻址按 key 找属性表，再按位图取 id 的值 | H |
+| 0xE3E770 | 属性 key → 表的开放寻址查找 | 纯函数 | H |
+| core+0x810 / +0x894 | 子弹的 broadphase / 拆表过滤信息 | 常量层 10 / 11，写入点 0x231F36 / 0x2302D6，与阵营无关 | H |
 
 ## 5. 实测：部件级网格比组路径更慢，已撤掉（2026-12-15）
 
@@ -119,29 +150,11 @@ Expand 对查询前已入网格的组，直接取查询碰到的部件（按部�
 
 结论：Havok 的 broadphase 已经是组级 BVH，只交来约 4.5% 的组；其后按组拍平、连续内存逐部件判定，已经比任何插件维护的部件级索引便宜。剩下可省的只有每组的固定开销，因此第二版改为：
 
-- **撤掉网格、查询，以及 broadphase 回调钩子**（vtable 0x1AE2B08 slot 6 不再改，0x11AA760 / 0x232AA0 / 0x11AD2E0 的指纹也一并删去）。第 2.2–2.3 节的设计只作逆向记录保留。
-- **保留写入者闭集 + 写计数**：信任副本时每 64 次使用抽查一次 Same。Debug=1 也是抽查，不再每次全量。基线里 Same 约占 19–40 ms/帧。
+- **撤掉网格、查询，以及 broadphase 回调钩子**（vtable 0x1AE2B08 slot 6 不再改，0x11AA760 / 0x232AA0 / 0x11AD2E0 的指纹也一并删去）。设计记录见附录 A。
+- **保留写入者闭集 + 写计数**：信任副本时每 64 次使用抽查一次 Same。Debug=1 也是抽查，不再每次全量。基线里 Same 约占 19–40 ms/帧。v2 实测：bench:4000 帧 230.4 vs 270.2 ms（−15%），bench:2000 83.9 vs 88.4 ms（−5%），0 CHANGED / 0 MISMATCH。
+- **第三版（审查后）**：v2 的 `group list writes` 为 0，说明战斗中改组的是布娃娃直接写 on 字节，不经写入函数；抽查计数按副本、随重建清零，一代内用不满 64 次的副本从不核对（实测 148:1）。改为钩住 8 处 on 字节写入、抽查按线程累计（第 2 节）。
 - 等价性：与 ExpandCull 相同，逐组 Cut 不变；只把「每次 Same」换成「写计数 + 抽查」。没经写入者的改动会在 64 次使用内被发现，之后永久退回每次 Same。
 
-## 4. 新逆向结论（供 edf6-vanilla-re）
+## 附录 A：第一版（已撤）的部件级网格与 broadphase 跳过
 
-| RVA | 名字 | 作用 | 置信度 |
-|---|---|---|---|
-| 0x11AA760 | `xgs::havok::internal::myBroadphaseAABBHitCollector::addBroadphaseHit`（vtable 0x1AE2B08 slot 6） | castShape broadphase 每个候选 body 的回调：问 +0x28 世界过滤器 slot 0x30，通过则调 +0x50 收集器 slot 0（addBody(id = body+0x50)），恒返回 false | H |
-| 0x1AE2B08 | vtable `myBroadphaseAABBHitCollector` | 字段 +0x20 hknpWorld、+0x28 filter、+0x30 from、+0x38 &dir、+0x40 length、+0x48 extent、+0x50 xgs 收集器 | H |
-| 0x11A70B0 | `xgs::World::CastShape` | 盒形 shape 沿 from→to 扫掠，长度 = 本步位移，精度 0.001，过滤信息 collector+0x10 | H |
-| 0x11AD2E0 | `xgs::World::bodyFromId` | isValid(id) 后取属性 0x8001 → xgs Body* | H |
-| 0x109220 | `InstanceGroup::InstanceGroup` | 构造，新链表头 | M-H |
-| 0x1093E0 | `InstanceGroup::~InstanceGroup` | 析构 | M-H |
-| 0x109750 | `InstanceGroup::Init` | 重置链表 | M |
-| 0x109900 | `InstanceGroup::Clear` | 清空链表 | M-H |
-| 0x109470 | `InstanceGroup::AddInstance` | 建 0xB0 节点，0x1095B7 写 on 字节 | M-H |
-| 0x109960 | `InstanceGroup::erase` | 无引用 | M |
-| 0x108D10 | `InstanceGroup` 节点区间释放 | 只被上面三者调用 | M |
-| 0x109B80 | `InstanceGroup::UpdateRepresentativeAabb` | 把活动部件盒子并起来更新代表 body（group+0x68），唯一调用点 0x6EDC53 | M |
-| 0x232AA0 | `BulletCollector::addBody` | 子弹的派生 addBody：只读判断（贯通集合 core+0x7C8、爆炸弹阵营、属性 key 2/5/9、0x22E800）后调 0x109DA0 | H |
-| 0x22E800 | 阵营关系表查询（关系 == 2 或任一方 -1 → true） | 纯函数 | M |
-| 0xD93700 | `hknpGroupCollisionFilterBase<Config<5,5,5,16>>::isCollisionEnabled`（slot 6） | 纯函数 | M-H |
-| 0xDAB360 | `hknpWorld` 读接口 slot 0xE8 `getBodyProperty(id, key, size)` | 0xE3E770 开放寻址按 key 找属性表，再按位图取 id 的值 | H |
-| 0xE3E770 | 属性 key → 表的开放寻址查找 | 纯函数 | H |
-| core+0x810 / +0x894 | 子弹的 broadphase / 拆表过滤信息 | 常量层 10 / 11，写入点 0x231F36 / 0x2302D6，与阵营无关 | H |
+只作设计记录。每线程每代一个 4 m 均匀格（开放寻址、按代打标签），组的拍平副本建立时把活动部件盒子插进去；每次投射按扫掠盒查一次，broadphase 回调（vtable 0x1AE2B08 slot 6 = 0x11AA760，原版恒返回 false，是 addBody 的唯一入口）里对「一个部件都没碰到」的组跳过 addBody。跳过的等价条件：在被剪的子弹投射内、收集器无 functor、+0x29 非 0、列表非空、按原版方式（0x11AD2E0、属性 key 1）取到组、组副本在查询前已入网格且没碰到。0x232AA0 与 AddBodyHook 在这条路径上都是只读。实测见第 5 节：查询访问 9000–14000 条、约 23 ns/条，比组路径的连续副本贵。

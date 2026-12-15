@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <vector>
 
@@ -241,8 +242,8 @@ struct FlatGroup {
     unsigned char* buf=nullptr;        // single contiguous owning allocation backing recs, ids, box
     std::size_t bufCap=0;
     // SweepIndex: the group's list write counter when the copy was made (groupStamps: a write through one of the
-    // list's writers since makes it stale), the uses since the last check against the live list.
-    unsigned stamp=0,verifyTick=0;
+    // list's writers, or of a part's on byte by the ragdoll, since makes it stale).
+    unsigned stamp=0;
 
     FlatGroup() noexcept=default;
     ~FlatGroup() { _aligned_free(buf); }
@@ -355,6 +356,67 @@ struct FlatGroup {
 constexpr unsigned kStampBits=12,kStampSlots=1u<<kStampBits;
 inline unsigned StampSlot(const void* group) noexcept {
     return static_cast<unsigned>((static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(group)>>4)*0x9E3779B97F4A7C15ull)>>(64-kStampBits));
+}
+
+// ---- SweepIndex: the parts' on bytes written outside the list's writers ----
+// A ragdoll part record (stride 0xC0, the ragdoll's array at +0x78) keeps the node AddInstance made for it at +0xB0
+// (0x6E8DD5: the only store of the node anywhere) and its group at +0xB8 (the ragdoll's +0x110). The ragdoll's mode
+// switches write the node's on byte (node+0xA0) through it directly, not through the list's writers: each site
+// `mov rax,[base+0B0h]` (the node) then `mov byte [rax+0A0h],x`, guarded by `cmp [base+0B8h],0`. Every such site in
+// EDF.dll (docs/bullet-sweep-index-re.md 2.1: all the loads of a record's +0xB0 and all the byte writes at +0xA0):
+//   0x6E4A00 (0x6E49D0, on = 1), 0x6E4A3A (0x6E4A20, mode 4, on = 0), 0x6EC833 (0x6EC810, on = 0),
+//   0x6ED4EC / 0x6ED537 / 0x6ED5E2 (0x6ED480 the mode switch: 1 / 0 / 0),
+//   0x6E3E01 / 0x6EC770 (the ragdoll's teardown loops over its records, on = 0, the group's Clear right after).
+// Each write instruction (7 bytes) becomes a jump to a cave: the write as it was, then the group's counter and the
+// write count bumped (after the write: a copy made from the list before it has the counter as it was, made stale).
+struct OnByteSite {
+    unsigned load;                 // `mov rax,[base+0B0h]`, the node; the write right after it
+    unsigned char loadSize;        // 7 (rbx / rcx base) or 8 (rdi+r14)
+    unsigned char loadBytes[8];
+    unsigned char write[7];        // `mov byte [rax+0A0h],imm8` / `mov [rax+0A0h],r15b`
+    unsigned Write() const noexcept { return load+loadSize; }
+};
+constexpr OnByteSite kOnByteSites[]{
+    {0x6E49F9,7,{0x48,0x8B,0x83,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x01}},
+    {0x6E4A33,7,{0x48,0x8B,0x81,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x00}},
+    {0x6EC82C,7,{0x48,0x8B,0x83,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x00}},
+    {0x6ED4E5,7,{0x48,0x8B,0x83,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x01}},
+    {0x6ED530,7,{0x48,0x8B,0x83,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x00}},
+    {0x6ED5DB,7,{0x48,0x8B,0x83,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x00}},
+    {0x6E3DF9,8,{0x4A,0x8B,0x84,0x37,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x00}},
+    {0x6EC768,8,{0x4A,0x8B,0x84,0x37,0xB0,0x00,0x00,0x00},{0x44,0x88,0xB8,0xA0,0x00,0x00,0x00}},
+};
+constexpr std::size_t kOnByteWriteSize=7,kOnByteCaveMax=96;
+
+// The cave for `s`: `<the write>; pushfq; push rax; push rcx; mov rax,[base+0B8h] (the group: the site's load with
+// +0xB8); StampSlot (shr 4, imul by the constant, shr 64-kStampBits); lock inc dword [stamps+slot*4]; lock inc qword
+// [writes]; pop rcx; pop rax; popfq; jmp [rip] back`. No call, no rip-relative operand (it runs wherever it is put); the
+// write first, before the pushes (a fault there unwinds as stock's own: the stack is the site's). Its size, 0 when
+// `cap` is short.
+inline std::size_t BuildOnByteCave(unsigned char* out,std::size_t cap,const OnByteSite& s,const void* stamps,
+                                   const void* writes,const void* back) noexcept {
+    unsigned char b[kOnByteCaveMax];
+    std::size_t k=0;
+    const auto put=[&](std::initializer_list<unsigned char> bytes) noexcept {for(const auto x:bytes)b[k++]=x;};
+    const auto put64=[&](std::uint64_t v) noexcept {std::memcpy(b+k,&v,8);k+=8;};
+    std::memcpy(b+k,s.write,kOnByteWriteSize);k+=kOnByteWriteSize;
+    put({0x9C,0x50,0x51});
+    std::memcpy(b+k,s.loadBytes,s.loadSize);
+    b[k+s.loadSize-4]=0xB8;   // disp32 +0xB0 -> +0xB8: the record's group
+    k+=s.loadSize;
+    put({0x48,0xC1,0xE8,0x04});                           // shr rax,4
+    put({0x48,0xB9});put64(0x9E3779B97F4A7C15ull);        // mov rcx,imm64
+    put({0x48,0x0F,0xAF,0xC1});                           // imul rax,rcx
+    put({0x48,0xC1,0xE8,static_cast<unsigned char>(64-kStampBits)});   // shr rax,64-kStampBits
+    put({0x48,0xB9});put64(reinterpret_cast<std::uintptr_t>(stamps));
+    put({0xF0,0xFF,0x04,0x81});                           // lock inc dword [rcx+rax*4]
+    put({0x48,0xB9});put64(reinterpret_cast<std::uintptr_t>(writes));
+    put({0xF0,0x48,0xFF,0x01});                           // lock inc qword [rcx]
+    put({0x59,0x58,0x9D});                                // pop rcx; pop rax; popfq
+    put({0xFF,0x25,0x00,0x00,0x00,0x00});put64(reinterpret_cast<std::uintptr_t>(back));
+    if(k>cap)return 0;
+    std::memcpy(out,b,k);
+    return k;
 }
 
 }  // namespace crew::expand_cull

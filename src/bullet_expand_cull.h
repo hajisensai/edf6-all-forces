@@ -23,10 +23,13 @@
 // recorded at the cast, and its ray build (0x238014) and step-3 build (0x2382B6) run the ray / the narrowphase on the
 // whole list and on the cut one and compare the hit fields the game reads (EXPANDCULL MISMATCH; the whole list
 // used). PerfProbe: the PERF EXPANDCULL row.
-// SweepIndex (docs/bullet-sweep-index-re.md): the group lists' writers (a closed set: the constructor, destructor,
-// Init, Clear, AddInstance; their six call sites hooked) bump a write counter per group, so a copy is trusted until
-// the next write without the per-use walk of the live list (Same): checked against it on every 64th use, debug or
-// not; one changed without a write ends the trust for the session (SWEEPINDEX CHANGED). PerfProbe: the PERF
+// SweepIndex (docs/bullet-sweep-index-re.md): a copy is trusted, without the per-use walk of the live list (Same),
+// while the group's write counter is as it was: within one generation (a copy is never used across one), bumped by
+// the list's writers (the constructor, destructor, Init, Clear, AddInstance; their six call sites hooked) and by the
+// ragdoll's direct writes of a part's on byte through its part record (the mode switch 0x6ED480 and five more sites,
+// eight writes, each a jump to a cave: kOnByteSites). Not proved for the whole binary (a write through some other
+// copy of a node pointer), so each thread's every 64th trusted use is checked against the live list, debug or not;
+// one changed without a write ends the trust for the session (SWEEPINDEX CHANGED). PerfProbe: the PERF
 // SWEEPINDEX row. (A per-part grid queried per cast, skipping groups before addBody, measured slower in the game:
 // the section 5 of the document.)
 #pragma once
