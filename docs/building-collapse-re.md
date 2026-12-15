@@ -315,7 +315,8 @@ GDI `+0x50` 的伤害值**不拷**。
 2. **结构数据**：每个模板一份 `buildingdata::Model`（部件盒 / 质心 / 质量 = 占地面积 × 层高 × 系数，部件 0 接地，k 托 k+1 一条承压边，接触点取上下两层足迹的交），随 PROPS 表或同名旁文件发，按模板号查。
 3. **运行时**：`building_structure_runtime` 的查表从「记录号 → DSTR 模型」改成一个接口：原版记录查 DSTR，`0x40000000 | 槽位` 问 `streamworld_props`（槽位 → 物件 → 模板 → Model）。`LockBuilding` 同样对流式记录问 `streamworld_props` 取对象。槽位回收时清掉该记录的 `collapses` / `pending`。
 4. **联机**：`buildingnet` 消息里的建筑标识从 u32 记录号改成 u64（原版记录号 / 流式物件 id，高位标志区分），收端把物件 id 映射回本机槽位；房间协议号随之升（`src/mod_room.h`，当前 55），房主拒绝旧版本进房。被毁 / 缺部件的终态仍走 `StreamWorldPostState`（channel 1）给重放用。
-5. 整栋被毁（hp 归零 → 槽 14）时，`RootDecision` / `FanoutDecision` 对 DSTR 楼已经把「整栋一起放」改成按部件放 + 支撑检查；流式楼接进同一个查表后自然沿用，不另写一套。
+5. 已做的前置（2026-12-15）：`_hk` 碎块已改成一块一层（`building_hk.CELL_M` 无穷大，每栋 ≤ 12 块），所以第 1 步里「部件 k 的 `_hk`」就是现有碎块的第 k 块，拆部件时按层把 `_hk.mdb` / `_hk.hkt` / mapo 子项分给各部件即可。另注意 CrashModel 的开始延时 `+0x2C4` 是**每个 CrashModel 一份**（§1.4），一次 `0x1432E0` 交出的全部碎块同时开始，所以不拆部件就没法靠原版让各层先后落下。
+6. 整栋被毁（hp 归零 → 槽 14）时，`RootDecision` / `FanoutDecision` 对 DSTR 楼已经把「整栋一起放」改成按部件放 + 支撑检查；流式楼接进同一个查表后自然沿用，不另写一套。
 
 ## 7. 尚未确认
 
