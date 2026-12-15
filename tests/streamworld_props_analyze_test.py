@@ -158,5 +158,28 @@ broken('a stuck block', replace('stuck=0', 'stuck=1'))
 broken('the probe destroyed fewer than asked', replace('armed destroyed=2', 'armed destroyed=1'))
 
 
+
+# A destroyed prop with no far group is built near only (§8.1): after its block is recycled it is judged by whether it
+# came near again (the watch's want= / dist=), not by a replay it never needed (the live run's ids 164 / 260: built
+# destroyed at once, then never on the track's way again).
+def _ungrouped_off_track(watch):
+    def change(rows):
+        out = [r for r in rows if 'SWPROP replay id=8 ' not in r]
+        at = next(i for i, r in enumerate(out) if 'SWPROP gone block=(0,1)' in r)
+        return out[:at + 1] + [f'[00:01:50] SWPTEST watch id=8 st=0 alive=0 flag=-1 hp=-1.0 held=0 state_destroyed=1 state_parts=0x0 '
+                               f'records=1 fell=0 {w}' for w in watch] + out[at + 1:]
+    return change
+
+
+far_off = verdict(_ungrouped_off_track(['want=0 dist=900', 'want=0 dist=1400'])(good()))
+check(far_off['ok'] and any('id 8' in n and 'not near again' in n for n in far_off['notes']),
+      'a destroyed prop with no far group not near again after its block recycled passes with a note: ' + '; '.join(far_off['why']))
+broken('a destroyed prop with no far group wanted again but never built', _ungrouped_off_track(['want=0 dist=900', 'want=1 dist=300']))
+broken('a destroyed prop with no far group near again but not wanted', _ungrouped_off_track(['want=0 dist=400']))
+broken('a destroyed prop with no far group, its watch without want= (not judged as off the way)', _ungrouped_off_track(['']))
+broken('a destroyed prop with a far group never back (built marked, near or not)',
+       lambda rows: [x for x in rows if 'SWPROP replay id=7' not in x] +
+       ['[00:02:21] SWPTEST watch id=7 st=0 alive=0 flag=-1 hp=-1.0 held=0 state_destroyed=1 state_parts=0x0 records=1 fell=0 want=0 dist=900'])
+
 print(f'streamworld_props_analyze: {checks} checks, {len(failures)} failed')
 sys.exit(1 if failures else 0)
