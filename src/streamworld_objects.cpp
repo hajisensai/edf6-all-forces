@@ -102,7 +102,7 @@ constexpr std::uint32_t kMostBodies=1u<<20;
 constexpr std::size_t kUpdateCount=0x458;
 // The schedule.
 constexpr int kPerFrame=4;                                  // Preloads / objects a frame on the game thread (§4)
-constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=3000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000,
+constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=1000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000,
                     kDrainMs=120000;
 // The down ray ends kRoofClear over the slot's ground point: the map's ground pieces carry the buildings' collision layer
 // (Preload_Fmex and Preload_Structure both take filter 0x106120, 0x152EA7 / 0x157EA7), so a ray down to the ground meets

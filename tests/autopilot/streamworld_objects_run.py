@@ -178,9 +178,12 @@ def judge_shots(rows: list[str], pack_dir: str, folder: str, row: list[tuple[str
         sv, ph = e['survey'], e['photo']
         print(f'shots slot {slot} {e["stem"]} yaw {e["yaw"]:g}: collision {sv["verdict"]} (best {sv["best"]}, lead {sv["lead"]}, '
               f'IoU {sv["expected_iou"]}), picture {ph["verdict"]}' +
-              (f' (best {ph["best"]}, lead {ph["lead"]}, IoU {ph["expected_iou"]})' if 'best' in ph else ''))
+              (f' (best {ph["best"]}, lead {ph["lead"]}, IoU {ph["expected_iou"]}, roof clipped {ph.get("roof_clipped")})'
+               if 'best' in ph else ''))
     if 'after_hit' in report:
         print('shots building 0 after the hit:', report['after_hit'])
+    else:
+        print('shots building 0 after the hit: no damaged survey / photo logged')
     print(f'shots: {"PASS" if report["ok"] else "FAIL"} ({folder})')
     return report['ok']
 

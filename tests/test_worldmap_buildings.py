@@ -503,6 +503,36 @@ class Shots(unittest.TestCase):
             v = bs.verdict(bs.photo_scores(tris, empty, built, shot))
             self.assertEqual(v[0], want, v)
 
+    def test_roof_overexposure_and_rubble(self) -> None:
+        bs = self.bs
+        tris = self.tris['sample:l']
+        pos = (100.0, 0.0, 50.0)
+        eye, look = np.array([100.0, 70.0, 100.0]), np.array([100.0, 6.0, 50.0])
+        shot = bs.Shot('built', 0, 'x', 0.0, pos, _view_proj(eye, look))
+        size = (640, 360)
+        empty = np.full((size[1], size[0], 3), 90, np.uint8)
+        roof = bs.silhouette(bs.roof_triangles(tris), bs.yaw_matrix(0.0), pos, shot.vp, size)
+        self.assertTrue(roof.sum() > 200)
+        lit = empty.copy()
+        lit[roof] = (150, 140, 120)                                    # the roof as intended: mid-range
+        self.assertEqual(bs.roof_clipped(tris, lit, shot), 0.0)
+        lit[roof] = (254, 254, 246)                                    # 2026-12-15's live roof
+        self.assertGreater(bs.roof_clipped(tris, lit, shot), 0.9)
+        # after the hit: the footprint left as empty ground + a scorch mark is no rubble; debris is
+        hit = empty.copy()
+        mask = bs.footprint_mask(tris, shot, size)
+        hit[mask] = (230, 40, 20)                                      # all scorch red
+        self.assertEqual(bs.rubble_share(tris, empty, hit, shot), 0.0)
+        hit[mask] = (20, 20, 20)                                       # dark debris over the whole footprint
+        self.assertGreater(bs.rubble_share(tris, empty, hit, shot), 0.9)
+        self.assertEqual(bs.rubble_share(tris, empty, empty, shot), 0.0)
+
+    def test_slab_parts_join_their_building(self) -> None:
+        bs = self.bs
+        for got, want in (('edf6bldpk_a_0003_s11', 'edf6bldpk_a_0003'), ('edf6bldpk_a_0003_s0_hk', 'edf6bldpk_a_0003_hk'),
+                          ('edf6bldpk_a_0003_hk', 'edf6bldpk_a_0003_hk'), ('tower_0007', 'tower_0007')):
+            self.assertEqual(bs.SLAB_PART.sub(r'\1\2', got), want)
+
     def test_parse_pairs_photos(self) -> None:
         bs = self.bs
         rows = ['t SWOBJ tag=survey label=built slot=1 row=0 x0=-27.000 z=-27.000 step=1.00 h=00LL0',
