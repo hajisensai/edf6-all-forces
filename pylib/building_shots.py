@@ -603,8 +603,10 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             d['changed_px_after_hit'] = int(changed(e, load_rgb(shot_d.photo)).sum())
             if shot_b.stem in models and view_error(shot_b) is None:
                 d['rubble_share'] = round(rubble_share(models[shot_b.stem], e, load_rgb(shot_d.photo), shot_b), 4)
-        # a building hit must leave something: debris in the survey and in the photo (a scorch mark alone is not that)
-        if d['cells_after_hit'] <= 0 or d.get('rubble_share', 0.0) <= RUBBLE_FRAC:
+        # a building hit must leave something in the photo (a scorch mark alone is not that). The survey's static cells are
+        # not asked: the storeys that fall are the native debris, dynamic bodies the survey's rays do not count (shots9:
+        # cells 359 -> 0 with the slabs lying in the footprint, rubble share 0.35).
+        if d.get('rubble_share', 0.0) <= RUBBLE_FRAC:
             report['ok'] = False
             report.setdefault('missing', []).append(
                 f'楼毁后无碎块/瓦砾 (cells_after_hit {d["cells_after_hit"]}, rubble share {d.get("rubble_share")})')
