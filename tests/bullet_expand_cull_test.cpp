@@ -572,8 +572,8 @@ bool KeepOne() {
     return Check(a.Count()==6 && cut.size()==1 && cut[0]==2,"keep-one: the first active part, once");
 }
 
-// A list changed with no call to its writers (not one of the closed set): found by the trusted copies' periodic check
-// within kVerifyEvery uses of the copy, the trust ended (every use checked from then on: the list as stock's again).
+// A list changed with no call to its writers (not one of the closed set): found by the trusted copies' random check
+// (each use with chance 1/kVerifyEvery), the trust ended (every use checked from then on: the list as stock's again).
 bool Unannounced() {
     Rng rng(77);
     Fake f;
@@ -603,13 +603,13 @@ bool Unannounced() {
     for(unsigned i=0;i<4*kVerifyEvery;++i){b.Reset(nullptr);Cast(b,args);}
     const unsigned long long trustedN=trustedNow()-trusted0,verifiedN=verifiedNow()-verified0;
     shadowing=false;
-    Check(trustedN>=4*kVerifyEvery-8 && verifiedN<=8,"with debug a trusted copy is checked on every kVerifyEvery'th use only");
+    Check(trustedN>=4*kVerifyEvery-16 && verifiedN>=1 && verifiedN<=16,"with debug a trusted copy is checked on about one use in kVerifyEvery only");
     for(auto* n:f.lists[0])n[kNodeOn]^=1;   // every node switched, no writer called
     unsigned uses=0;
-    while(!distrust.load() && uses<2*kVerifyEvery){b.Reset(nullptr);Cast(b,args);++uses;}
+    while(!distrust.load() && uses<16*kVerifyEvery){b.Reset(nullptr);Cast(b,args);++uses;}
     a.Reset(nullptr);StockRun(a,ids);
     b.Reset(nullptr);Cast(b,args);
-    const bool ok=Check(distrust.load() && uses<=kVerifyEvery,"an unannounced change found within kVerifyEvery uses") &&
+    const bool ok=Check(distrust.load() && uses<=16*kVerifyEvery,"an unannounced change found (each use checked with chance 1/kVerifyEvery)") &&
                   Subset(a,b,args,"after the trust ended",0);
     std::printf("unannounced change: found after %u uses, the trust ended\n",uses);
     distrust.store(false);
@@ -619,8 +619,8 @@ bool Unannounced() {
 }
 
 // A trusted copy used only a few times per generation (made again each one), across generations, its list changed
-// mid-generation without a writer: found by the thread's every kVerifyEvery'th trusted use (counted over all copies and
-// generations, never zeroed; per copy, zeroed with each copy, it never reached kVerifyEvery and was never checked).
+// mid-generation without a writer: found by the thread's random check (its xorshift over all copies and generations,
+// never reset; a per-copy count, zeroed with each copy, never reached kVerifyEvery and was never checked).
 bool FewUsesPerGeneration() {
     Rng rng(78);
     Fake f;
@@ -675,8 +675,13 @@ bool OnByteWrites() {
     auto* const group=Zeroed(kGroupBytes);
     Wr<void*>(record,0xB0,node);Wr<void*>(record,0xB8,group);
     const auto stamp=[&] { return groupStamps[StampSlot(group)].load(); };
-    // push rbx/rdi/r14/r15; rbx = rdi = rcx (the record), r14 = r15 = 0; rax = [rcx+0B0h]; mov r11,cave; jmp r11.
-    unsigned char post[]{0x41,0x5F,0x41,0x5E,0x5F,0x5B,0xC3};
+    // The registers around a cave: rax, rcx, rflags before (0..2) and after (3..5).
+    static std::uint64_t regs[6];
+    const auto regsAt=reinterpret_cast<std::uintptr_t>(regs);
+    // mov r11,regs; mov [r11+18h],rax; mov [r11+20h],rcx; pushfq; pop r10; mov [r11+28h],r10; pop r15/r14/rdi/rbx; ret
+    unsigned char post[]{0x49,0xBB,0,0,0,0,0,0,0,0,0x49,0x89,0x43,0x18,0x49,0x89,0x4B,0x20,0x9C,0x41,0x5A,0x4D,0x89,0x53,0x28,
+                         0x41,0x5F,0x41,0x5E,0x5F,0x5B,0xC3};
+    std::memcpy(post+2,&regsAt,8);
     unsigned char* const back=ExecCopy(post,sizeof(post));
     for(const OnByteSite& o:kOnByteSites) {
         const unsigned char* const at=image+o.Write();
@@ -687,17 +692,27 @@ bool OnByteWrites() {
         ok=Check(n && std::memcmp(placed,want,n)==0,"the installed on byte cave the built one") && ok;
         const std::size_t m=BuildOnByteCave(want,sizeof(want),o,&groupStamps[0],&groupWrites,back);
         unsigned char* const cave=ExecCopy(want,m);
+        // push rbx/rdi/r14/r15; rbx = rdi = rcx (the record), r14 = r15 = 0 (ZF set); rax = [rcx+0B0h]; stc;
+        // mov r11,regs; mov [r11],rax; mov [r11+8],rcx; pushfq; pop r10; mov [r11+10h],r10; mov r11,cave; jmp r11.
         unsigned char pre[]{0x53,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xD9,0x48,0x8B,0xF9,0x45,0x33,0xF6,0x45,0x33,0xFF,
-                            0x48,0x8B,0x81,0xB0,0x00,0x00,0x00,0x49,0xBB,0,0,0,0,0,0,0,0,0x41,0xFF,0xE3};
+                            0x48,0x8B,0x81,0xB0,0x00,0x00,0x00,0xF9,
+                            0x49,0xBB,0,0,0,0,0,0,0,0,0x49,0x89,0x03,0x49,0x89,0x4B,0x08,0x9C,0x41,0x5A,0x4D,0x89,0x53,0x10,
+                            0x49,0xBB,0,0,0,0,0,0,0,0,0x41,0xFF,0xE3};
         const auto c=reinterpret_cast<std::uintptr_t>(cave);
-        std::memcpy(pre+27,&c,8);
+        std::memcpy(pre+28,&regsAt,8);
+        std::memcpy(pre+52,&c,8);
         unsigned char* const run=ExecCopy(pre,sizeof(pre));
         const unsigned char value=o.write[0]==0xC6 ? o.write[6] : 0;
         node[kNodeOn]=static_cast<unsigned char>(value^1);
         const unsigned s0=stamp();const unsigned long long w0=groupWrites.load();
+        std::memset(regs,0,sizeof(regs));
         reinterpret_cast<RecordFn>(run)(record);
-        ok=Check(node[kNodeOn]==value && stamp()==s0+1 && groupWrites.load()==w0+1,
-                 "an on byte cave: the byte as stock writes it, the group's counter and the write count up") && ok;
+        ok=Check(node[kNodeOn]==value && stamp()==s0+2 && groupWrites.load()==w0+2,
+                 "an on byte cave: the byte as stock writes it, the group's counter and the write count up before and after") && ok;
+        constexpr std::uint64_t kFlags=0xCD5;   // CF PF AF ZF SF DF OF
+        ok=Check(regs[0]==reinterpret_cast<std::uintptr_t>(node) && regs[3]==regs[0] && regs[1]==reinterpret_cast<std::uintptr_t>(record) &&
+                 regs[4]==regs[1] && (regs[2]&0x41)==0x41 && (regs[5]&kFlags)==(regs[2]&kFlags),
+                 "an on byte cave: rax, rcx and the flags (CF and ZF set) as they were") && ok;
         VirtualFree(run,0,MEM_RELEASE);VirtualFree(cave,0,MEM_RELEASE);
     }
     {   // the hooked image's own code: push rbx; sub rsp,20h; mov rbx,rcx; mov rax,image+0x6EC82C; jmp rax
@@ -708,7 +723,7 @@ bool OnByteWrites() {
         node[kNodeOn]=1;
         const unsigned s0=stamp();const unsigned long long w0=groupWrites.load();
         reinterpret_cast<RecordFn>(run)(record);
-        ok=Check(node[kNodeOn]==0 && stamp()==s0+1 && groupWrites.load()==w0+1,
+        ok=Check(node[kNodeOn]==0 && stamp()==s0+2 && groupWrites.load()==w0+2,
                  "0x6EC810's on byte write run in the hooked image: the counters up") && ok;
         VirtualFree(run,0,MEM_RELEASE);
     }

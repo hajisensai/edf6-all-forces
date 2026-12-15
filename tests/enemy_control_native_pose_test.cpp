@@ -140,7 +140,7 @@ void __fastcall RagSet(void* object,const float* matrix) {
     if(At<unsigned>(record,0x9C)==2)SetTransform(At<void*>(record,0x50),matrix);
     else {
         auto* node=At<unsigned char*>(record,0xB0);std::memcpy(node+0x40,matrix,64);
-        std::memset(node+0x80,0x62,32);node[0xA0]=1;
+        std::memset(node+0x80,0x62,32);   // stock 0x109B50 never writes the on byte (+0xA0)
     }
 }
 void __fastcall ManagerFlush(void* object) {
@@ -151,7 +151,7 @@ void __fastcall ManagerFlush(void* object) {
         auto* record=records+i*0xC0;
         if(At<unsigned>(record,0x9C)!=1 || !record[0xA4])continue;
         auto* node=At<unsigned char*>(record,0xB0);
-        SetTransform(At<void*>(node,0x10),reinterpret_cast<const float*>(node+0x40));node[0xA0]=0;
+        SetTransform(At<void*>(node,0x10),reinterpret_cast<const float*>(node+0x40));
     }
 }
 struct Allocation {unsigned char* memory=nullptr;std::size_t size=0;};

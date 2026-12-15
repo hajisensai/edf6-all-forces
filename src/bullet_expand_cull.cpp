@@ -97,9 +97,10 @@ struct Thread {
     BoxCache cache;
     Stats stats;
     unsigned tick=0,settleTick=0,nextSample=0;
-    // SweepIndex: this thread's trusted copy uses (all its copies, all generations: never zeroed), each
-    // kVerifyEvery'th checked against the live list; per copy, a copy used fewer times in its generation would never be.
-    unsigned verifyTick=0;
+    // SweepIndex: which trusted copy uses are checked against the live list: each with chance 1/kVerifyEvery, from this
+    // thread's xorshift32 (not a fixed period: a copy used on a period sharing a factor with kVerifyEvery would be
+    // checked always or never; not per copy: a copy used fewer times in its generation would never be).
+    unsigned verifyRng=0x9E3779B9u;
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
     FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
@@ -251,6 +252,11 @@ void NoteGroupWrite(const void* group) noexcept {
     groupStamps[StampSlot(group)].fetch_add(1,std::memory_order_acq_rel);
     groupWrites.fetch_add(1,std::memory_order_relaxed);
 }
+// The thread's next xorshift32 draw (the trusted uses' check: low bits 0).
+unsigned NextVerify(Thread& t) noexcept {
+    unsigned x=t.verifyRng;x^=x<<13;x^=x>>17;x^=x<<5;
+    return t.verifyRng=x;
+}
 // Whether copies are trusted between writes: SweepIndex on, every writer call hooked, none found changed without one.
 bool Trusting() noexcept { return writersHooked && Cfg().sweepIndex && !distrust.load(std::memory_order_relaxed); }
 
@@ -270,13 +276,17 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     const auto* const head=Rd<const unsigned char*>(group,kGroupList);
     if(f.group==group && f.gen==gen) {
         if(f.head==head && f.stamp==stamp && Trusting()) {
-            if((++t.verifyTick&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+            if((NextVerify(t)&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
             ++s.verified;
             if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
+            if(groupStamps[StampSlot(group)].load(std::memory_order_acquire)!=stamp) {
+                ++s.rewritten;   // a counted write ran while it was checked (another thread): stale, not unannounced
+            } else {
             ++s.unannounced;
             distrust.store(true,std::memory_order_relaxed);
             Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
                 "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
+            }
         } else if(f.stamp!=stamp && Trusting()) {
             ++s.rewritten;
         } else if(f.Same(head)) {
@@ -819,7 +829,7 @@ void InstallSweepIndex() noexcept {
                 n,kAll,Undo(done,n) ? "all put back" : "NOT all put back");
     }
     Log("SWEEPINDEX group copies trusted between list writes (ini SweepIndex, now %d): %zu writer calls and %zu ragdoll on "
-        "byte writes %s, each thread's every %u'th trusted use checked",Cfg().sweepIndex ? 1 : 0,std::size(kWriterSites),
+        "byte writes %s, a trusted use checked with chance 1/%u",Cfg().sweepIndex ? 1 : 0,std::size(kWriterSites),
         std::size(kOnByteSites),writersHooked ? "hooked" : "NOT hooked",kVerifyEvery);
 }
 }  // namespace

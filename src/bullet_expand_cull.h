@@ -28,7 +28,7 @@
 // the list's writers (the constructor, destructor, Init, Clear, AddInstance; their six call sites hooked) and by the
 // ragdoll's direct writes of a part's on byte through its part record (the mode switch 0x6ED480 and five more sites,
 // eight writes, each a jump to a cave: kOnByteSites). Not proved for the whole binary (a write through some other
-// copy of a node pointer), so each thread's every 64th trusted use is checked against the live list, debug or not;
+// copy of a node pointer), so a trusted use is checked against the live list with chance 1/64 (a thread's xorshift), debug or not;
 // one changed without a write ends the trust for the session (SWEEPINDEX CHANGED). PerfProbe: the PERF
 // SWEEPINDEX row. (A per-part grid queried per cast, skipping groups before addBody, measured slower in the game:
 // the section 5 of the document.)

@@ -1,6 +1,6 @@
 # 子弹扫掠宽相（SweepIndex）逆向与设计
 
-> 现行实现（第三版，2026-12-15）：拍平副本在同一代内按「组写计数」信任，写计数由组链表的写入函数和布娃娃直接改部件开关的 8 处写入共同推进，每线程每 64 次信任使用抽查一次。第一版的部件级网格与 broadphase 跳过实测更慢，已撤掉（第 5 节，附录 A 留设计记录）。
+> 现行实现（第三版，2026-12-15）：拍平副本在同一代内按「组写计数」信任，写计数由组链表的写入函数和布娃娃直接改部件开关的 8 处写入共同推进；每次信任使用以 1/64 的概率抽查（第四版：每线程 xorshift，替代固定周期）。第一版的部件级网格与 broadphase 跳过实测更慢，已撤掉（第 5 节，附录 A 留设计记录）。
 
 EDF.dll Steam 版（TimeDateStamp `0x678CCB46`）。前置：[bullet-expand-cull-re.md](bullet-expand-cull-re.md)（ExpandCull）、[bullet-pass-re.md](bullet-pass-re.md)。实现：`src/bullet_expand_cull.cpp`、`src/bullet_expand_cull_logic.h`；离线测试 `tests/bullet_expand_cull_test.cpp`。
 
@@ -24,7 +24,7 @@ EDF.dll Steam 版（TimeDateStamp `0x678CCB46`）。前置：[bullet-expand-cull
 
 1. **代**：副本只在建立它的那一代里用（代 = ExpandCull 的盒子缓存代：每个批次步一次、每次有条目的伤害结算一次）。换代后第一次使用必定从活链表重建。这一层不依赖任何钩子。
 2. **组写计数**：同一代之内，组链表或部件开关的每一处写入都给该组的哈希槽计数加一（`groupStamps`，4096 槽，碰撞只会多重建）。副本记下建立时的计数，计数变了就重建（`rewritten`）。写入点见 2.1。
-3. **抽查**：写入点的闭集只对已扫描的写入形式成立（2.1 末尾），所以每个线程每 64 次信任使用（跨所有副本、所有代累计，不清零）用 Same 核对一次，Debug=1 也一样。核对失败记 `SWEEPINDEX CHANGED`，本进程永久退回每次 Same（等同只开 ExpandCull）。
+3. **抽查**：写入点的闭集只对已扫描的写入形式成立（2.1 末尾），所以每次信任使用都以 1/64 的概率用 Same 核对一次（每线程一个 xorshift32，跨副本、跨代不重置；不用固定周期，免得使用周期与 64 有公因数时某些副本总被查或永不被查），Debug=1 也一样。核对失败记 `SWEEPINDEX CHANGED`，本进程永久退回每次 Same（等同只开 ExpandCull）。
 
 v2 实机里 `group list writes` 为 0：战斗中改组的是布娃娃的直接写（2.1 的第二张表），当时没被计数，正确性实际靠第 1 层（代）和第 3 层兜底。第三版把这条路径纳入计数。
 
@@ -57,7 +57,7 @@ InstanceGroup 的链表头在 group+0xA0（std::list 的哨兵指针，+0xA8 siz
 | 0x6E3E01 | 0x6E3CF0 | 0 | 拆除循环（rdi+r14 = 记录），紧跟 0x6E3E40 Clear |
 | 0x6EC770 | 0x6EC650 | r15b（0） | 拆除循环，紧跟 0x6EC7A6 Clear |
 
-0x6ED480（14 个调用点，0x6ECCD4 / 0x6ECCDF 是尾跳）的入口和 0x6ED48A 已被 ObjectUpdateMT 的闸门占用（`src/object_update_mt_logic.h` kGateSites），所以不钩函数，钩写入指令本身：8 条都是 7 字节、无 rip 相对寻址，改成 `jmp rel32` + 2 个 nop 跳到 cave（`BuildOnByteCave`）。cave 先原样执行写入，再 `pushfq; push rax; push rcx`，用该处同一基址读 `[记录+0B8h]`（组），按 `StampSlot` 同一哈希 `lock inc` 组计数和总写数，恢复后跳回下一条。cave 里没有 call；写入放在压栈前，若写入出错，栈仍与原版一致。拆除循环两处也钩上，就不必再论证「紧跟 Clear 所以无妨」。
+0x6ED480（14 个调用点，0x6ECCD4 / 0x6ECCDF 是尾跳）的入口和 0x6ED48A 已被 ObjectUpdateMT 的闸门占用（`src/object_update_mt_logic.h` kGateSites），所以不钩函数，钩写入指令本身：8 条都是 7 字节、无 rip 相对寻址，改成 `jmp rel32` + 2 个 nop 跳到 cave（`BuildOnByteCave`）。cave 依次做：计数、原样写入、再计数，然后跳回下一条。每次计数是 `pushfq; push rax; push rcx`，用该处同一基址读 `[记录+0B8h]`（组），按 `StampSlot` 同一哈希 `lock inc` 组计数和总写数，再恢复全部寄存器和标志位。cave 里没有 call，读组用的是原版紧邻的 `cmp` 刚读过的地址。cave 页**没有登记 unwind 信息**：写入若出错（原版在同一处也会出错，即本来就要崩），或别的线程在 cave 内做栈回溯，回溯会停在 cave（按叶函数处理），崩溃报告里看不到宿主函数以上的调用栈。要登记就得为 8 个宿主函数各复制一份 unwind 信息（链式、各不相同），收益只是崩溃栈更完整，所以没做。拆除循环两处也钩上，就不必再论证「紧跟 Clear 所以无妨」。
 
 **全二进制扫描**（原版汇编全文 `assembly/EDF.dll.asm`）：
 
@@ -82,7 +82,11 @@ InstanceGroup 的链表头在 group+0xA0（std::list 的哨兵指针，+0xA8 siz
 
 ### 2.3 联机
 
-副本只是活链表的拷贝，信任与否只决定要不要核对，不改变追加的内容；Cut 只依赖本步的盒子缓存和 Sweep 的确定性浮点。结果与原版逐 id 相同、顺序相同，不依赖线程时序。计数器用 `lock inc` 和 acquire 读，写入点先写字节再加计数：读者先读计数再读链表，所以拷到旧字节的副本必定拿到旧计数，之后会被判为过期。
+副本只是活链表的拷贝，信任与否只决定要不要核对，不改变追加的内容；Cut 只依赖本步的盒子缓存和 Sweep 的确定性浮点。结果与原版逐 id 相同、顺序相同，不依赖线程时序。计数器用 `lock inc` 和 acquire 读。写入函数和 cave 都在写入前后各计数一次：
+- 写后计数：读者先读计数再读链表，所以拷到旧字节的副本必定拿到旧计数，之后会被判为过期。
+- 写前计数：抽查看到新字节时，写前那次计数（x86 上先于写入可见）也已可见；`FlatOf` 在 Same 失败后重读计数，变了就按过期重建（`rewritten`），不会因为并发写入误判 `SWEEPINDEX CHANGED`、让全进程失去信任。
+
+**插件自身的写入**：`src/enemy_control_native_pose.cpp` 的回滚日志以前也记录节点 +0xA0，`Rollback` 用 memcpy 写回，不推进计数。施加姿态时从不改这个字节（0x6ED630 → 0x109B50 只写 +0x60..+0x9F），所以现在不再记录它，插件里没有别的写入点；对应离线测试里两个 mock 原本会写 +0xA0，原版并不写，已去掉。
 
 ## 3. 验证手段
 
@@ -91,12 +95,12 @@ InstanceGroup 的链表头在 group+0xA0（std::list 的哨兵指针，+0xA8 siz
 - `RandomWorlds`：随机世界投射与原版 addBody 的列表比较（只少扫不到的部件、空与非空一致）；四分之一世界 SweepIndex=0；含 functor、嵌套投射、ExpandCull=0、爆炸弹、换代。
 - `InStep`：同一代内改链表（经写入者通知），拍平副本与链表遍历逐 id 一致；SweepIndex=0 时靠 Same 发现。
 - `Records`：影子样本映射回剪后列表，等于剪后投射的列表。
-- `Unannounced`：不经写入者改链表，64 次使用内被发现，信任结束，之后结果回到原版；Debug=1 时信任副本只抽查。
-- `FewUsesPerGeneration`：每代只用 10 次（每代重建），代中不经写入者翻转一个部件开关，跨代后必须被发现。改成按副本计数（随重建清零）时，512 代都没发现（先红）；现行按线程累计，36 代内发现。
+- `Unannounced`：不经写入者改链表，被随机抽查发现（实测 29 次使用），信任结束，之后结果回到原版；Debug=1 时信任副本只抽查。
+- `FewUsesPerGeneration`：每代只用 10 次（每代重建），代中不经写入者翻转一个部件开关，跨代后必须被发现。改成按副本计数（随重建清零）时，512 代都没发现（先红）；按线程固定周期累计时 36 代内发现；现行每线程 xorshift 随机抽查，6 代内发现。
 - `OnByteWrites`：
   - 被钩映像里 8 处写入都已改成跳转，跳到的 cave 与 `BuildOnByteCave` 逐字节相同；
-  - 每个 cave 按原站点的寄存器约定运行（记录在 rbx / rcx / rdi+r14，节点在 rax，r15b=0）：on 字节按原版写入，组计数和总写数各加一；
-  - 在被钩映像里直接运行 0x6EC810 的尾部（0x6EC82C 起），计数加一；
+  - 每个 cave 按原站点的寄存器约定运行（记录在 rbx / rcx / rdi+r14，节点在 rax，r15b=0）：on 字节按原版写入，组计数和总写数在写入前后各加一；返回后 rax、rcx 和标志位（进入时 CF、ZF 置位）与进入前相同；
+  - 在被钩映像里直接运行 0x6EC810 的尾部（0x6EC82C 起），计数加二；
   - 经 0x6EC7A6 被钩的调用点对空组调 Clear，计数前后各加一。
 
 实机（Debug=1）：影子样本 ray / step-3 窄相对整表与剪后表逐字段比较命中（`EXPANDCULL MISMATCH`）；抽查发现副本变了而没有写入（`SWEEPINDEX CHANGED`）；`PERF SWEEPINDEX` 行的 checked / trusted 约 1/64，`group list writes` 应大于 0（布娃娃写入计入）。

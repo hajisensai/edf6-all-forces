@@ -367,8 +367,9 @@ inline unsigned StampSlot(const void* group) noexcept {
 //   0x6E4A00 (0x6E49D0, on = 1), 0x6E4A3A (0x6E4A20, mode 4, on = 0), 0x6EC833 (0x6EC810, on = 0),
 //   0x6ED4EC / 0x6ED537 / 0x6ED5E2 (0x6ED480 the mode switch: 1 / 0 / 0),
 //   0x6E3E01 / 0x6EC770 (the ragdoll's teardown loops over its records, on = 0, the group's Clear right after).
-// Each write instruction (7 bytes) becomes a jump to a cave: the write as it was, then the group's counter and the
-// write count bumped (after the write: a copy made from the list before it has the counter as it was, made stale).
+// Each write instruction (7 bytes) becomes a jump to a cave: the group's counter and the write count bumped, the write
+// as it was, bumped again (as the writers' hooks: before, a check of a copy that sees the new byte sees the bump too, so
+// it is taken for a counted write, not an unannounced one; after, a copy made from the list before the write is stale).
 struct OnByteSite {
     unsigned load;                 // `mov rax,[base+0B0h]`, the node; the write right after it
     unsigned char loadSize;        // 7 (rbx / rcx base) or 8 (rdi+r14)
@@ -386,33 +387,38 @@ constexpr OnByteSite kOnByteSites[]{
     {0x6E3DF9,8,{0x4A,0x8B,0x84,0x37,0xB0,0x00,0x00,0x00},{0xC6,0x80,0xA0,0x00,0x00,0x00,0x00}},
     {0x6EC768,8,{0x4A,0x8B,0x84,0x37,0xB0,0x00,0x00,0x00},{0x44,0x88,0xB8,0xA0,0x00,0x00,0x00}},
 };
-constexpr std::size_t kOnByteWriteSize=7,kOnByteCaveMax=96;
+constexpr std::size_t kOnByteWriteSize=7,kOnByteCaveMax=160;
 
-// The cave for `s`: `<the write>; pushfq; push rax; push rcx; mov rax,[base+0B8h] (the group: the site's load with
-// +0xB8); StampSlot (shr 4, imul by the constant, shr 64-kStampBits); lock inc dword [stamps+slot*4]; lock inc qword
-// [writes]; pop rcx; pop rax; popfq; jmp [rip] back`. No call, no rip-relative operand (it runs wherever it is put); the
-// write first, before the pushes (a fault there unwinds as stock's own: the stack is the site's). Its size, 0 when
-// `cap` is short.
+// The cave for `s`: bump; `<the write>`; bump; `jmp [rip]` back. A bump: `pushfq; push rax; push rcx; mov rax,
+// [base+0B8h]` (the group: the site's load with +0xB8; the stock `cmp` before the site read it just now); StampSlot
+// (shr 4, imul by the constant, shr 64-kStampBits); `lock inc dword [stamps+slot*4]; lock inc qword [writes]; pop rcx;
+// pop rax; popfq`: every register and flag as it was. No call, no rip-relative operand (it runs wherever it is put).
+// The page has no unwind info: a fault in it (stock faults at the same write) or a stack walk through it stops there
+// (taken as a leaf), the host's frames not shown. Its size, 0 when `cap` is short.
 inline std::size_t BuildOnByteCave(unsigned char* out,std::size_t cap,const OnByteSite& s,const void* stamps,
                                    const void* writes,const void* back) noexcept {
     unsigned char b[kOnByteCaveMax];
     std::size_t k=0;
     const auto put=[&](std::initializer_list<unsigned char> bytes) noexcept {for(const auto x:bytes)b[k++]=x;};
     const auto put64=[&](std::uint64_t v) noexcept {std::memcpy(b+k,&v,8);k+=8;};
+    const auto bump=[&]() noexcept {
+        put({0x9C,0x50,0x51});                                // pushfq; push rax; push rcx
+        std::memcpy(b+k,s.loadBytes,s.loadSize);
+        b[k+s.loadSize-4]=0xB8;                               // disp32 +0xB0 -> +0xB8: the record's group
+        k+=s.loadSize;
+        put({0x48,0xC1,0xE8,0x04});                           // shr rax,4
+        put({0x48,0xB9});put64(0x9E3779B97F4A7C15ull);        // mov rcx,imm64
+        put({0x48,0x0F,0xAF,0xC1});                           // imul rax,rcx
+        put({0x48,0xC1,0xE8,static_cast<unsigned char>(64-kStampBits)});   // shr rax,64-kStampBits
+        put({0x48,0xB9});put64(reinterpret_cast<std::uintptr_t>(stamps));
+        put({0xF0,0xFF,0x04,0x81});                           // lock inc dword [rcx+rax*4]
+        put({0x48,0xB9});put64(reinterpret_cast<std::uintptr_t>(writes));
+        put({0xF0,0x48,0xFF,0x01});                           // lock inc qword [rcx]
+        put({0x59,0x58,0x9D});                                // pop rcx; pop rax; popfq
+    };
+    bump();
     std::memcpy(b+k,s.write,kOnByteWriteSize);k+=kOnByteWriteSize;
-    put({0x9C,0x50,0x51});
-    std::memcpy(b+k,s.loadBytes,s.loadSize);
-    b[k+s.loadSize-4]=0xB8;   // disp32 +0xB0 -> +0xB8: the record's group
-    k+=s.loadSize;
-    put({0x48,0xC1,0xE8,0x04});                           // shr rax,4
-    put({0x48,0xB9});put64(0x9E3779B97F4A7C15ull);        // mov rcx,imm64
-    put({0x48,0x0F,0xAF,0xC1});                           // imul rax,rcx
-    put({0x48,0xC1,0xE8,static_cast<unsigned char>(64-kStampBits)});   // shr rax,64-kStampBits
-    put({0x48,0xB9});put64(reinterpret_cast<std::uintptr_t>(stamps));
-    put({0xF0,0xFF,0x04,0x81});                           // lock inc dword [rcx+rax*4]
-    put({0x48,0xB9});put64(reinterpret_cast<std::uintptr_t>(writes));
-    put({0xF0,0x48,0xFF,0x01});                           // lock inc qword [rcx]
-    put({0x59,0x58,0x9D});                                // pop rcx; pop rax; popfq
+    bump();
     put({0xFF,0x25,0x00,0x00,0x00,0x00});put64(reinterpret_cast<std::uintptr_t>(back));
     if(k>cap)return 0;
     std::memcpy(out,b,k);
