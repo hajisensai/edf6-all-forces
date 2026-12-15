@@ -238,7 +238,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/runeblade_melee.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/weapon_equip.cpp src/mission_armor_floor.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/frame_pacing.cpp)
 # The measurement probes (src/perf_probe.h: frame anchor, SLOW FRAME, the frame split, Present, the online channels).
-target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/nan_watch.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/perf_probe.cpp src/perf_census.cpp src/perf_hud.cpp src/nan_watch.cpp src/cling_hit.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/frame_rate.cpp src/frame_rate_view.cpp src/frame_rate_objects.cpp src/frame_rate_tick_pose.cpp src/render_record.cpp src/swap_flip.cpp)
 set_source_files_properties(src/native_bone_update_avx.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX")
 target_sources(EDF6VehicleCrew PRIVATE src/native_bone_update.cpp src/native_bone_update_avx.cpp)
@@ -3858,6 +3858,13 @@ target_include_directories(nan_watch_test PRIVATE src)
 target_compile_options(nan_watch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks nan_watch_test)
 add_test(NAME nan_watch COMMAND nan_watch_test "${EDF6_NATIVE_DLL}")
+# The Cling ground hits (src/cling_hit_logic.h): a hit with a non-finite point or normal is none; the collector slot and
+# the stock layout it relies on, on the real EDF.dll.
+add_executable(cling_hit_test EXCLUDE_FROM_ALL tests/cling_hit_test.cpp)
+target_include_directories(cling_hit_test PRIVATE src)
+target_compile_options(cling_hit_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks cling_hit_test)
+add_test(NAME cling_hit COMMAND cling_hit_test "${EDF6_NATIVE_DLL}")
 # The exhaust plume's physics (src/plume_logic.h, src/plume_material.h): the free jet, the impact, the materials, the throttles.
 add_executable(plume_logic_test EXCLUDE_FROM_ALL tests/plume_logic_test.cpp)
 target_compile_options(plume_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
