@@ -47,7 +47,8 @@ def expected_lines(data: bytes) -> list[str]:
     for tp in t.templates:
         r = swp.resources(tp)
         hull = sum(struct.unpack('<f', struct.pack('<f', c))[0] for v in tp.hull for c in v)
-        lines.append(f'template {tp.name} parts={len(tp.parts)} sgo={len(tp.sgo)} needs={len(r["mb"]) + len(r["hkt"])} fragment=1 '
+        lines.append(f'template {tp.name} parts={len(tp.parts)} sgo={len(tp.sgo)} '
+                     f'structure={len(tp.structure)}/{len(tp.parts) if tp.structure else 0} needs={len(r["mb"]) + len(r["hkt"])} fragment=1 '
                      f'hull={len(tp.hull)}/{hull:.3f}')
     for k in sorted(t.buckets):
         lines.append(f'bucket {k[0]} {k[1]} ' + ' '.join(str(p.id) for p in t.buckets[k]))
@@ -126,11 +127,44 @@ refused(lambda: swp.write([template('h17', ['x'], hull=BOX * 3)], []), 'write re
 refused(lambda: swp.write([template('hfar', ['x'], hull=((0.0, 0.0, 0.0), (2000.0, 0.0, 0.0), (0.0, 0.0, 1.0)))], []),
         'write refuses a hull point past 1000 m')
 check(swp.read(swp.write([template('h16', ['x'], hull=BOX * 2)], [])).templates[0].hull == BOX * 2, '16 hull points read back')
-check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 3,
-      'version 3; the hull count at the template header +24')
-v2 = bytearray(data)
-v2[4:8] = struct.pack('<I', 2)
-check(swp.problems(bytes(v2)) != [], 'read refuses version 2 (no far groups)')
+check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 4,
+      'version 4; the hull count at the template header +24')
+for old in (2, 3):
+    v2 = bytearray(data)
+    v2[4:8] = struct.pack('<I', old)
+    check(swp.problems(bytes(v2)) != [], f'read refuses version {old} (v3: no structure, v2: no far groups)')
+refused(lambda: swp.write(TEMPLATES, [swp.Prop(1 << 63 | 5, 0.0, 0.0, 0.0, 0.0, 0)]), 'write refuses an id with its top bit set')
+
+# --- a storey structure (§9) ---
+def storeys(n, kind=0, edit=0):
+    sts = [((-5.0, 4.0 * k, -5.0), (5.0, 4.0 * k + 4, 5.0), (0.0, 4.0 * k + 2, 0.0), 100.0) for k in range(n)]
+    cs = [((0.0, 4.0 * k + 4, 0.0), [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)], 100.0) for k in range(n - 1)]
+    blob = bytearray(swp.storey_structure(sts, cs, [kind] * n))
+    if edit == 1:      # contact 0 upside down
+        struct.pack_into('<I', blob, 16 + n * swp.S_PART.size + 24, 2)
+    return bytes(blob)
+
+
+def tower(n, blob=None, kind=0):
+    return swp.Template(name='gen_tower', def_name='gen_tower.mosb', def_type=1, durability=300.0, record=record(),
+                        entry_names=('', '', ''), entry_c=1000.0, sgo=b'SGO\0' + bytes(28),
+                        parts=tuple(swp.Part(kind, ('s.hkt', 's_hk.mdb', 's_hk.hkt', 's.mdb', '', '')) for _ in range(n)),
+                        structure=storeys(n, kind) if blob is None else blob)
+
+
+sdata = swp.write([tower(6)], [swp.Prop(11, 10.0, 0.0, 10.0, 0.0, 0)])
+check(swp.problems(sdata) == [] and swp.read(sdata).templates[0].structure == storeys(6), 'a 6-storey structure reads back')
+check(struct.unpack_from('<I', sdata, swp.HEAD.size + 28)[0] == len(storeys(6)), 'its size at the template header +28')
+refused(lambda: swp.write([tower(6, storeys(5))], []), 'write refuses a structure of other parts than the template')
+refused(lambda: swp.write([tower(4, storeys(4, edit=1))], []), 'write refuses a contact that is not k carrying k + 1')
+refused(lambda: swp.write([tower(4, storeys(4, kind=2), kind=0)], []), 'write refuses a mode not the part kind')
+refused(lambda: swp.write([tower(4, storeys(4, kind=2), kind=2)], []), 'write refuses a type-2 storey (not a shell)')
+refused(lambda: swp.write([tower(4, storeys(4) + b'\0')], []), 'write refuses a byte past the model')
+if CHECKER:
+    rc, out = cpp(sdata)
+    check(rc == 0 and out == expected_lines(sdata), 'C++ reads the structure the same (its size, its 6 parts)')
+    if out != expected_lines(sdata):
+        print('  C++:   ', out, '\n  Python:', expected_lines(sdata))
 
 # --- far groups (§8) ---
 FAR_T = swp.Template(name='far_a', def_name='far_a.mosb', def_type=1, durability=1000.0, record=record(),
@@ -235,7 +269,7 @@ site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs'
                                'hk_mdb': f'bm_{i}_hk.mdb', 'hk_hkt': f'bm_{i}_hk.hkt', 'size': [10.0 + i, 20.0, 8.0]} for i in range(3)},
         'blocks': [{'cx': 0, 'cz': -1, 'objects': [
             {'id': '00000000000000a1', 'model': 'bm_0', 'pos': [10.0, 5.0, -20.0], 'yaw_deg': 90.0, 'durability': 500.0},
-            {'id': 'ffffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'durability': 600.0},
+            {'id': '7fffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'durability': 600.0},
             {'id': '00000000000000a3', 'model': 'bm_0', 'pos': [50.0, 0.0, -60.0], 'yaw_deg': 180.0, 'durability': 500.0},
             {'id': '00000000000000a4', 'model': 'bm_0', 'pos': [70.0, 0.0, -80.0], 'yaw_deg': 0.0, 'durability': 700.0}]},
                    {'cx': -1, 'cz': 0, 'objects': [
@@ -247,7 +281,7 @@ check(all(t.entry_names == ('', '', '') and len(t.parts) == 1 and t.sgo == donor
 check(swp.resources(bts[0]) == {'mb': ['bm_0.mdb', 'bm_0_lod.mdb', 'bm_0_hk.mdb'], 'hkt': ['bm_0.hkt', 'bm_0_hk.hkt']},
       'the part names the model, LOD, key and the _hk debris pair')
 check(bts[1].hull[2] == (5.5, 0.0, 4.0) and bts[1].hull[4][1] == 20.0, 'the hull the size box round the origin')
-check([p.id for p in bps] == [0xa1, 0xffffffff00000002, 0xa3, 0xa4, 0xb1], 'ids the hex')
+check([p.id for p in bps] == [0xa1, 0x7fffffff00000002, 0xa3, 0xa4, 0xb1], 'ids the hex')
 check(abs(bps[0].yaw - math.pi / 2) < 1e-9 and abs(bps[1].yaw - math.pi / 2) < 1e-9 and abs(abs(bps[2].yaw) - math.pi) < 1e-9
       and abs(bps[4].yaw + math.radians(1)) < 1e-9, 'yaw in radians, wrapped into [-pi, pi]')
 check(all(p.dy == 0.0 for p in bps), 'dy 0: on the streamed ground')
@@ -259,7 +293,7 @@ check(cap[1].startswith('  block (0, -1): 4 props, 3 templates, 0 far groups, 4 
 check(bfs == [], 'no far list: no far groups')
 far_site = {**site, 'models': {**site['models'], 'fm_0': {'pack': 'P', 'mdb': 'fm_0.mdb', 'lod': '', 'hkt': ''}},
             'far': [{'id': 'f1', 'model': 'fm_0', 'pos': [40.0, 0.0, -50.0], 'yaw_deg': 0.0,
-                     'members': ['00000000000000a1', 'ffffffff00000002', '00000000000000a3']}]}
+                     'members': ['00000000000000a1', '7fffffff00000002', '00000000000000a3']}]}
 fts, fps, ffs = bld.convert(far_site, donor_t)
 check(len(fts) == len(bts) + 1 and fts[-1].name == 'fm_0' and swp.resources(fts[-1]) == {'mb': ['fm_0.mdb'], 'hkt': []}
       and fts[-1].hull == () and fts[-1].entry_names == ('', '', ''), 'a far model: a template of the model alone')
