@@ -20,8 +20,10 @@ tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unkno
 --no-pack: no extra pack (model b then finds only the range map's own pack: u1 not_in_pack).
 --pack-dir DIR: the extra pack is the one already built in DIR (its <name>.MAC / .RAB / .MAD / .IDX; one pack there),
 not a cut of the stock map: generated buildings (tools/worldmap_buildings.py sample --out DIR); --b names one of its
-models (its index must list <b>.mdb).
---row STEM@YAW,... (with --pack-dir; `sample`: the sample pack's L block at 0, the house at 30, the courtyard block at 0
+models (its index must list <b>.mdb, or for a generated building every part's: <b>_sK.mdb, the part list
+read from the pack's *.buildings.json).
+--row STEM@YAW,... (with --pack-dir; a generated building's slot gets `#N` parts, N from the pack's *.buildings.json;
+`sample`: the sample pack's L block at 0, the house at 30, the courtyard block at 0
 and the L again at 90): model b is that row of the pack's models, each turned its yaw, along world +x 70 m apart.
 --shots DIR (with --row): the orientation shots (docs/streamworld-buildings.md): each slot surveyed by down rays and
 photographed from a fixed view from the south once empty, once built and (building 0) once hit; the photos are moved
@@ -91,12 +93,37 @@ def options(argv: list[str]) -> dict:
 
 
 def row_stems(row: str) -> list[str]:
-    return [item.split('@')[0] for item in row.split(',')]
+    return [re.split('[@#]', item)[0] for item in row.split(',')]
 
 
 def row_items(row: str) -> list[tuple[str, float]]:
-    """(stem, yaw) per slot of `row` (`STEM[@YAW],...`, the plugin's row=)."""
-    return [(s, float(y) if y else 0.0) for s, _, y in (item.partition('@') for item in row.split(','))]
+    """(stem, yaw) per slot of `row` (`STEM[@YAW][#PARTS],...`, the plugin's row=)."""
+    out = []
+    for item in row.split(','):
+        m = re.fullmatch(r'([^@#]+)(?:@([^#]*))?(?:#\d+)?', item)
+        out.append((m.group(1), float(m.group(2)) if m and m.group(2) else 0.0))
+    return out
+
+
+def pack_parts(folder: str) -> dict[str, list[str]]:
+    """stem -> its parts' model names (`<stem>_sK.mdb`...) from the pack's `*.buildings.json` in `folder` (the generator's
+    list: one part a storey slab); {} when there is none (a stock model: the one part named by the stem)."""
+    out: dict[str, list[str]] = {}
+    for f in sorted(os.listdir(folder)):
+        if f.endswith('.buildings.json'):
+            with open(os.path.join(folder, f), encoding='utf-8') as fh:
+                for stem, m in json.load(fh)['models'].items():
+                    out[stem] = [p['mdb'] for p in m['parts']]
+    return out
+
+
+def row_arg(row: str, parts: dict[str, list[str]]) -> str:
+    """The plugin's row= for `row`: each slot of a generated building gets `#N`, N its part count."""
+    items = []
+    for item in row.split(','):
+        stem = re.split('[@#]', item)[0]
+        items.append(item if '#' in item or stem not in parts else f'{item}#{len(parts[stem])}')
+    return ','.join(items)
 
 
 def probe_args_max() -> int:
@@ -126,7 +153,8 @@ def pilot_probe_rows(path: str) -> list[str]:
 
 
 def built_pack(folder: str, models: list[str]) -> tuple[str, dict[str, bytes]]:
-    """(name, files) of the one pack in `folder` (its index lists every `model`.mdb)."""
+    """(name, files) of the one pack in `folder` (its index lists every `model`.mdb, or every part's of a generated
+    building: pack_parts)."""
     names = sorted(f[:-4] for f in os.listdir(folder) if f.upper().endswith('.IDX'))
     if len(names) != 1:
         raise SystemExit(f'{folder}: {len(names)} packs (.IDX) there, one wanted')
@@ -136,9 +164,11 @@ def built_pack(folder: str, models: list[str]) -> tuple[str, dict[str, bytes]]:
         with open(os.path.join(folder, f'{name}.{ext}'), 'rb') as f:
             files[f'{name}.{ext}'] = f.read()
     listed = map_pack_index.read(files[f'{name}.IDX'])
+    parts = pack_parts(folder)
     for model in models:
-        if ('mb', f'{model}.mdb') not in listed:
-            raise SystemExit(f'{name}.IDX does not list {model}.mdb: --b / --row must name its models')
+        for mdb in parts.get(model, [f'{model}.mdb']):
+            if ('mb', mdb) not in listed:
+                raise SystemExit(f'{name}.IDX does not list {mdb}: --b / --row must name its models')
     return name, files
 
 
@@ -216,8 +246,10 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     probe = f'probe swobj n={o["n"]} d={o["d"]} models=ab thread={o["thread"]} b={o["b"]}'
+    if o['pack_dir'] and not o['row'] and o['b'] in pack_parts(o['pack_dir']):
+        probe += f' bparts={len(pack_parts(o["pack_dir"])[o["b"]])}'   # a generated building: its slab parts
     if o['row']:
-        probe += f' row={o["row"]} spacing={ROW_SPACING}' + (' shot=1' if o['shots'] else '')
+        probe += f' row={row_arg(o["row"], pack_parts(o["pack_dir"]))} spacing={ROW_SPACING}' + (' shot=1' if o['shots'] else '')
     files = {}
     if o['pack']:
         # cut from the stock map before the game is touched (Root.cpk read only): the MAC (map.mapo's collision groups

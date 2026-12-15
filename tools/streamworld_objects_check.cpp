@@ -75,6 +75,13 @@ int main() {
         Check(std::strcmp(q.rowStem[1],"b_1")==0 && q.rowYaw[1]==30.0f && q.rowYaw[2]==0.0f && q.rowYaw[3]==-90.0f,"the row's stems and yaws");
         Check(!ParseRequest("row=a,,b",q,&why) && !ParseRequest("row=a,",q,&why) && !ParseRequest("row=A",q,&why),"an empty or bad row stem");
         Check(!ParseRequest("row=a@",q,&why) && !ParseRequest("row=a@400",q,&why) && !ParseRequest("row=a@x",q,&why),"a bad row yaw");
+        Check(ParseRequest("models=b row=a_0@30#6,b_1#2,c_2@-90,d_3#16",q,&why) && q.rowCount==4 && q.rowParts[0]==6 && q.rowYaw[0]==30.0f &&
+              q.rowParts[1]==2 && q.rowYaw[1]==0.0f && q.rowParts[2]==0 && q.rowYaw[2]==-90.0f && q.rowParts[3]==16 &&
+              std::strcmp(q.rowStem[0],"a_0")==0 && std::strcmp(q.rowStem[1],"b_1")==0,"a row's part counts");
+        Check(ParseRequest("b=x_1 bparts=7",q,&why) && q.stemBParts==7 && !ParseRequest("bparts=0",q,&why) && !ParseRequest("bparts=17",q,&why) &&
+              !ParseRequest("bparts=x",q,&why),"model b's part count");
+        Check(!ParseRequest("models=b row=a#0",q,&why) && !ParseRequest("models=b row=a#17",q,&why) && !ParseRequest("models=b row=a#x",q,&why) &&
+              !ParseRequest("models=b row=a#",q,&why) && !ParseRequest("models=b row=a#2.5",q,&why),"a bad part count");
         Check(!ParseRequest("row=a,b,c,d,e,f,g",q,&why),"a row over six");
         Check(!ParseRequest("models=a row=a",q,&why),"a row without model b");
         Check(!ParseRequest("shot=1",q,&why) && !ParseRequest("row=a shot=2",q,&why),"shot needs a row, and is 0 or 1");
@@ -195,6 +202,39 @@ int main() {
     const unsigned char* const v3=Rel(part,part+kPartVec3);
     Check(v3 && v4 && F32(v4,0)==0.5f && F32(v3,0)==0.0f,"the vectors");
     Check(out.size<=buf.size() && reinterpret_cast<std::uintptr_t>(v4)%4==0,"within the buffer");
+    {   // a generated building: one part a slab, `<stem>_sK`, no LOD
+        FragmentIn many=in;
+        many.partCount=7;
+        for(int k=0;k<7;++k) {
+            SlabNames("edf6bldpk_sample_0002",k,many.PartAt(k));
+            many.PartAt(k).kind=k;
+            many.PartAt(k).v3[2]=16.0f;
+            many.PartAt(k).v4[0]=0.25f*static_cast<float>(k);
+        }
+        std::vector<unsigned char> bm(kFragmentMost);
+        FragmentOut om;
+        Check(BuildFragment(bm.data(),bm.size(),at,many,om),"the seven-part fragment builds");
+        const unsigned char* const e=bm.data()+om.mapo+I32(bm.data()+om.mapo,kMapoEntries)+static_cast<std::size_t>(many.local)*kEntrySize;
+        Check(I32(e,kEntryPartCount)==7,"seven parts");
+        const unsigned char* const arr=Rel(e,e+kEntryParts);
+        bool ok=true;
+        for(int k=0;k<7;++k) {
+            const unsigned char* const pk=arr+4*k+I32(arr,4*static_cast<std::size_t>(k));
+            char want[64];
+            std::snprintf(want,sizeof want,"edf6bldpk_sample_0002_s%d.mdb",k);
+            wchar_t wide[64];
+            for(std::size_t i=0;i<=std::strlen(want);++i)wide[i]=static_cast<wchar_t>(want[i]);
+            const unsigned char* const v4k=Rel(pk,pk+kPartVec4);
+            const unsigned char* const v3k=Rel(pk,pk+kPartVec3);
+            ok=ok && I32(pk,kPartKind)==k && WideIs(Rel(pk,pk+0x20),wide) && I32(pk,0x28)==0 && I32(pk,0x30)==0 &&
+               F32(v4k,0)==0.25f*static_cast<float>(k) && F32(v3k,8)==16.0f && v4k<bm.data()+bm.size();
+        }
+        Check(ok,"each part: its kind, its slab names (no LOD), its own vectors");
+        many.partCount=kMostParts+1;
+        Check(!BuildFragment(bm.data(),bm.size(),at,many,om),"more parts than kMostParts refused");
+        many.partCount=kMostParts;
+        Check(BuildFragment(bm.data(),bm.size(),at,many,om) && om.size<=bm.size(),"kMostParts parts fit kFragmentMost");
+    }
     in.sgo=at+0x100000000ull;
     Check(!BuildFragment(buf.data(),buf.size(),at,in,out),"an SGO past +-2 GB refused");
     in.sgo=0;

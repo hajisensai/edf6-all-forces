@@ -26,7 +26,7 @@
 
 - 设计依据 docs/building-collapse-re.md §6.6。一栋楼 = 一个模板、`n` 个部件，`n` 就是 `building_hk.pieces` 的层板数（≤ `MOST_PIECES` = 12，层数多于 12 时并层：`storeys_per = ceil(层数 / 12)`；模板上限 64 用不满）。层板 k 覆盖 `ys[k] .. ys[k+1]`（`Debris.ys`）。
 - 部件 k 的文件（`part_stem(stem, k)` = `<stem>_sK`）：
-  - 模型 `<stem>_sK.mdb`（`building_gen.slab_parts`）：本层的外墙（贴图行与整栋一致）；第 0 层带裙边；非顶层有顶封面、非底层有底封面（朝下），封面用断面贴图 `cut_<屋顶>`（下层 / 上层没了时露出的就是它），封面用精确足迹（含内院）；顶层是屋顶（平顶或坡顶）。顶点仍在整栋的坐标系里（部件偏移 0，`tools/streamworld_props_buildings.py` 把部件的 +0xC vec3 置 0，不继承 donor 的）。
+  - 模型 `<stem>_sK.mdb`（`building_gen.slab_parts`）：本层的外墙（贴图行与整栋一致）；第 0 层带裙边；非顶层有顶封面、非底层有底封面（朝下），封面用断面贴图 `cut_<屋顶>`（下层 / 上层没了时露出的就是它），封面用精确足迹（含内院）；顶层是屋顶（平顶或坡顶）。顶点仍在整栋的坐标系里；转换器让每个部件照旧整份继承 donor 部件的 +0xC vec3 / +0x10 vec4（donor 是 (0,0,16)，原版 1619 个根部件全是它，单部件楼在实机位置正确；这个字段的语义没核实，不改）。
   - 碰撞 `<stem>_sK.<stem>_sK`（hkt 键 `<stem>_sK.hkt`）：同上几何的 compressed mesh，只含本层。
   - 碎块 `<stem>_sK_hk.mdb` / `<stem>_sK_hk.hkt`（`building_hk.slab_debris`）：只含本层那一片碎块，bone `<stem>_sK_hk000`，body `<stem>_sK_hk.<stem>_sK_hk_col|<stem>_sK_hk000`；mapo +0x58 每个部件一项（`<stem>_sK_hk.hkt`）一个子项。
   - 没有 LOD（上表）。
@@ -155,7 +155,7 @@
 ## 4. 离线验证（`validate`，测试与 build 都会跑）
 
 - 为每个部件造一条 `.mosb` 记录（`check_mac`）。部件名：mdb、hkt、`_hk` 对（v3 无 lod）。另查：行的 `parts` 数 1..12、有无 `structure` 与是否多层一致、各层的数量对得上、y 范围首尾相接、行里没有 LOD。
-- 旧的 SWOBJ 探针（`--pack-dir` / `--row`，`src/streamworld_objects_logic.h` `StemNames`）要的是整栋的 `<stem>.mdb` / `.hkt` / `_lod.mdb` / `_hk` 对，v3 的包不再有，探针要改成按部件名（或改走 props 运行时）才能跑新样例包。
+- SWOBJ 探针按部件名工作：一栋楼是 N 个 `<stem>_sK` 部件（`SlabNames`，无 LOD；`StemNames` 仍给不带部件的原版模型用）。`--pack-dir` 时 `streamworld_objects_run.py` 读包旁的 `*.buildings.json` 取每栋的部件数，`--row` 的每个槽带 `#N`（`stem@yaw#N`，探针请求里的 `row=`），`--b` 带 `bparts=N`；`BuildFragment` 一次写出 N 个部件（mapo 条目 part count = N），预检和 `AskPack` 逐部件查 `.mdb` / `.hkt` 与 `_hk` 对。离线检查 `streamworld_objects_check`。
 - 用 `map_resources.unresolved_resources(MAC, 各包 RAB 名并集, 各包碰撞组并集)` 检查，必须为空。
 - v3 无 LOD（`needs` 不管 +0x28 字段而 Preload 会查它：以后有 LOD 时要另查）。
 - 每个名字只能出现在一个包的 IDX 里，并且正好是物件表里那个物件所属的包。
@@ -239,7 +239,7 @@ python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --
 ## 7. 未解决项
 
 1. 实机已跑通挂载、查名、建出、炸毁、拆除、关包（样例包第一次实机）。首轮 `ray_down=0` 是探针只在放置原点打竖直射线，而 L 形与内院楼的原点落在缺口 / 内院里（离线读回 MAD：屋顶三角形在、朝上、绕序同原版），已改探针。轴向与 yaw 的渲染 / 碰撞落地待 §4.1 的定向截图跑一次。
-2. 碎块（v2）和每层一个部件 + 结构数据（v3，§1「部件」）已生成；逐层连锁坍塌的运行时在插件侧（docs/building-collapse-re.md §6.6）。旧 SWOBJ 探针不认部件名，见 §4。
+2. 碎块（v2）和每层一个部件 + 结构数据（v3，§1「部件」）已生成；逐层连锁坍塌的运行时在插件侧（docs/building-collapse-re.md §6.6）。SWOBJ 探针已按部件名工作，见 §4。
 3. 非矩形轮廓一律平顶。布拉格老城多为坡顶，要做直骨架（straight skeleton）屋顶。
 4. 运行时还没有读物件表的代码。现在的探针只能把同一个 stem 放 N 份，还不能按表放置。
 5. 贴图只有一个开间 × 一层的平铺，底层没有店面，屋顶没有设备。

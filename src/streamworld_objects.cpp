@@ -424,8 +424,9 @@ struct Run {
     const char* inCall=nullptr; // the game call this tick is in (Mark), cleared when the tick returns
     int inSlot=-1;
     ULONGLONG readySince=0;     // the scene ready since (0: not ready this tick)
-    Shared held[swobj::kMostNeeds*swobj::kMostRow]{};   // the model's resources the preflight loaded, held until its Preloads are built
-    swobj::Part rowPart[swobj::kMostRow];   // model b's row (Request::row): each slot's part and def name
+    Shared held[swobj::kMostNeeds*swobj::kMostRow*swobj::kMostParts]{};   // the model's resources the preflight loaded, held until its Preloads are built
+    swobj::Part rowPart[swobj::kMostRow][swobj::kMostParts];   // model b's row (Request::row): each slot's parts and def name
+    int rowPartCount[swobj::kMostRow]{};
     wchar_t rowDef[swobj::kMostRow][swobj::kNameLen]{};
     Shots shots;
     int lease=-1;               // model b's names' lease (mappacks::Ensure) while it is held
@@ -452,14 +453,15 @@ void Mark(const char* what,int m,int slot,bool here=true) noexcept {
 
 // Model m's part for a slot: model b's row's (Request::row) or the model's own.
 bool InRow(int m) noexcept { return m==1 && run.req.rowCount>0; }
-const swobj::Part& PartOf(int m,int slot) noexcept { return InRow(m) ? run.rowPart[slot] : run.model[m].in.part; }
+const swobj::Part& PartOf(int m,int slot,int k=0) noexcept { return InRow(m) ? run.rowPart[slot][k] : run.model[m].in.PartAt(k); }
+int PartCountOf(int m,int slot) noexcept { return InRow(m) ? run.rowPartCount[slot] : run.model[m].in.partCount; }
 // The model's distinct parts (a row may name a stem twice): how many, their slots in `out`.
 int DistinctParts(int m,int (&out)[swobj::kMostRow]) noexcept {
     if(!InRow(m)){out[0]=0;return 1;}
     int n=0;
     for(int i=0;i<run.req.rowCount;++i) {
         bool seen=false;
-        for(int k=0;k<n && !seen;++k)seen=std::wcscmp(run.rowPart[out[k]].names[3],run.rowPart[i].names[3])==0;
+        for(int k=0;k<n && !seen;++k)seen=std::wcscmp(run.rowPart[out[k]][0].names[3],run.rowPart[i][0].names[3])==0;
         if(!seen)out[n++]=i;
     }
     return n;
@@ -585,7 +587,8 @@ bool Preflight(int m) noexcept {
     int heldAt=0;
     for(int p=0;p<partCount;++p) {
         swobj::Need need[swobj::kMostNeeds];
-        const swobj::Part& part=PartOf(m,parts[p]);
+      for(int q=0;q<PartCountOf(m,parts[p]);++q) {
+        const swobj::Part& part=PartOf(m,parts[p],q);
         const int count=swobj::PreloadNeeds(part,need);
         for(int k=0;k<count;++k) {
             const bool model=need[k].type==swobj::Res::kModel;
@@ -597,13 +600,14 @@ bool Preflight(int m) noexcept {
             mappacks::Missing(run.map.resource+kResourceCache,run.map.resource,&asked,1,&out);
             Log("SWOBJ tag=lookup model=%s round=%d name=%ls type=%s hit=%d us=%.0f",ModelName(m),run.round,name,model ? "mb" : "hkt",
                 out.ptr ? 1 : 0,UsSince(t0));
-            if(!model && run.round==0)run.stats[m].lookupHkt=out.ptr!=nullptr && (p==0 || run.stats[m].lookupHkt);
+            if(!model && run.round==0)run.stats[m].lookupHkt=out.ptr!=nullptr && ((p==0 && q==0) || run.stats[m].lookupHkt);
             if(!out.ptr) {
                 if(!missing)missing=name;
                 continue;
             }
             run.held[heldAt++]=Shared{out.ptr,out.ctrl};
         }
+      }
     }
     if(!missing)return true;
     DropHeld();
@@ -648,7 +652,8 @@ bool LayOut() noexcept {
         s.external=swobj::ExternalId(run.m*swobj::kMostBuildings+i);
         swobj::FragmentIn in=mod.in;
         if(InRow(run.m)) {
-            in.part=run.rowPart[i];
+            in.partCount=run.rowPartCount[i];
+            for(int k=0;k<in.partCount;++k)in.PartAt(k)=run.rowPart[i][k];
             std::memcpy(in.defName,run.rowDef[i],sizeof in.defName);
             in.yaw=s.yaw;
         }
@@ -808,12 +813,24 @@ void ProbeSceneStep() noexcept {
     swobj::StemNames(run.req.stemB,b.part);
     b.part.kind=0;b.part.f1C=0.0f;b.part.f24=-1.0f;
     std::memset(b.part.v3,0,sizeof b.part.v3);
+    if(run.req.stemBParts>0) {   // a generated building: its slab parts, each the same but for the names
+        b.partCount=run.req.stemBParts;
+        for(int q=0;q<b.partCount;++q) {
+            b.PartAt(q)=b.part;
+            swobj::SlabNames(run.req.stemB,q,b.PartAt(q));
+        }
+    }
     std::swprintf(b.defName,swobj::kNameLen,L"%hs.mosb",run.req.stemB);
     for(int k=0;k<run.req.rowCount;++k) {
-        run.rowPart[k]=b.part;
-        swobj::StemNames(run.req.rowStem[k],run.rowPart[k]);
+        // N slab parts `<stem>_sK` (a generated building) or the one part named by the stem itself.
+        run.rowPartCount[k]=run.req.rowParts[k]>0 ? run.req.rowParts[k] : 1;
+        for(int q=0;q<run.rowPartCount[k];++q) {
+            run.rowPart[k][q]=b.part;
+            if(run.req.rowParts[k]>0)swobj::SlabNames(run.req.rowStem[k],q,run.rowPart[k][q]);
+            else swobj::StemNames(run.req.rowStem[k],run.rowPart[k][q]);
+        }
         std::swprintf(run.rowDef[k],swobj::kNameLen,L"%hs.mosb",run.req.rowStem[k]);
-        Log("SWOBJ tag=row slot=%d stem=%s yaw=%.1f",k,run.req.rowStem[k],run.req.rowYaw[k]);
+        Log("SWOBJ tag=row slot=%d stem=%s yaw=%.1f parts=%d",k,run.req.rowStem[k],run.req.rowYaw[k],run.rowPartCount[k]);
     }
     run.stats[0].asked=run.req.modelA;
     run.stats[1].asked=run.req.modelB;
@@ -942,18 +959,20 @@ bool AskPack() noexcept {
     ModelStats& ms=run.stats[1];
     if(run.m!=1 || run.round!=0 || !run.req.pack[0] || ms.packAsked)return false;
     ms.packAsked=true;
-    mappacks::Name names[(swobj::kMostNeeds+2)*swobj::kMostRow];
+    mappacks::Name names[(swobj::kMostNeeds+2)*swobj::kMostRow*swobj::kMostParts];
     int n=0;
     int parts[swobj::kMostRow];
     const int partCount=DistinctParts(1,parts);
     for(int p=0;p<partCount;++p) {
         swobj::Need need[swobj::kMostNeeds];
-        const swobj::Part& part=PartOf(1,parts[p]);
-        const int count=swobj::PreloadNeeds(part,need);
-        for(int k=0;k<count;++k)
-            names[n++]={need[k].type==swobj::Res::kModel ? mappacks::Kind::kModel : mappacks::Kind::kCollision,part.names[need[k].name]};
-        if(part.names[1][0])names[n++]={mappacks::Kind::kModel,part.names[1]};
-        if(part.names[2][0])names[n++]={mappacks::Kind::kCollision,part.names[2]};
+        for(int q=0;q<PartCountOf(1,parts[p]);++q) {
+            const swobj::Part& part=PartOf(1,parts[p],q);
+            const int count=swobj::PreloadNeeds(part,need);
+            for(int k=0;k<count;++k)
+                names[n++]={need[k].type==swobj::Res::kModel ? mappacks::Kind::kModel : mappacks::Kind::kCollision,part.names[need[k].name]};
+            if(part.names[1][0])names[n++]={mappacks::Kind::kModel,part.names[1]};
+            if(part.names[2][0])names[n++]={mappacks::Kind::kCollision,part.names[2]};
+        }
     }
     const char* const chosen=n ? mappacks::PackOf(names[0].kind,names[0].name) : nullptr;
     run.lease=mappacks::Ensure(names,n);
