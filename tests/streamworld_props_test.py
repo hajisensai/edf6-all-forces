@@ -296,8 +296,8 @@ check(all(t.entry_names == ('', '', '') and t.sgo == donor_t.sgo and t.record ==
 check([len(t.parts) for t in bts] == [3, 1, 3, 2], 'a part a slab')
 check([bool(t.structure) for t in bts] == [True, False, True, True], 'a structure from two slabs, none for one')
 check(all(swp.structure_problems(t.structure, t.parts) == [] for t in bts if t.structure), 'the structures are valid')
-check(all(p.v3 == (0.0, 0.0, 0.0) and not p.names[swp.P_LOD1] and not p.names[swp.P_LOD2] for t in bts for p in t.parts),
-      'part offset 0, no LOD')
+check(all(p.v3 == donor_t.parts[0].v3 and p.v4 == donor_t.parts[0].v4 and not p.names[swp.P_LOD1] and not p.names[swp.P_LOD2] for t in bts for p in t.parts),
+      'the donor\'s v3 / v4 kept, no LOD')
 check(swp.resources(bts[0]) == {'mb': [f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')],
                                 'hkt': [f'bm_0_s{k}{h}.hkt' for k in range(3) for h in ('', '_hk')]}
       or sorted(swp.resources(bts[0])['mb']) == sorted(f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')),
