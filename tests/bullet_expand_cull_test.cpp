@@ -127,8 +127,6 @@ bool __fastcall FunctorCall(void* f,unsigned* id) {
     return ((*id*7u+n)%3u)!=0;
 }
 
-// The collector's vtable as the broadphase hit callback calls it: slot 0 addBody (the hooked mapping's).
-void* collectorVtable[4];
 // A bullet core with its collector at +0x800.
 struct Collector {
     std::vector<unsigned char> core;
@@ -138,7 +136,6 @@ struct Collector {
         Wr<unsigned>(c(),kCollectorCount,0);
         Wr<unsigned>(c(),kCollectorCapacity,capacity);
         c()[kCollectorGroups]=1;
-        Wr<void*>(c(),0,collectorVtable);
     }
     unsigned char* c() noexcept { return core.data()+kCollectorCore; }
     const unsigned char* c() const noexcept { return core.data()+kCollectorCore; }
@@ -315,30 +312,14 @@ struct CastArgs {
     Collector* nested;
     CastArgs* nestedArgs;
     unsigned nestAt;
-    bool broadphase;   // each id through the broadphase hit callback (as the real cast hands them), not addBody
 };
-// The cast's myBroadphaseAABBHitCollector (+0x28 the world filter: none; +0x50 the xgs collector) and an hknpBody
-// (+0x50 its id).
-alignas(16) unsigned char aabbCollector[0x60];
-alignas(16) unsigned char hknpBody[0x60];
-unsigned long long broadphaseCalls=0;
 std::uintptr_t __fastcall FakeCast(void* collector,void* w,void* from,void*,void*) {
     const auto& o=*static_cast<const CastArgs*>(from);
     const auto addBody=reinterpret_cast<void(__fastcall*)(void*,unsigned)>(image+kAddBody);
-    const auto hit=Rd<bool(__fastcall*)(void*,void*,void*,const unsigned char*)>(image,kBroadphaseVtable+kBroadphaseSlot*8);
     for(unsigned i=0;i<o.ids->size();++i) {
         if(o.nested && i==o.nestAt)
             BulletCast(o.nested->c(),w,o.nestedArgs->from,o.nestedArgs->to,o.nestedArgs->extent);
-        if(o.broadphase) {
-            unsigned char frame[0x60];   // the callback's own: the next cast's (nested) must not see this one's
-            std::memcpy(frame,aabbCollector,sizeof(frame));
-            Wr<void*>(frame,kBroadphaseCollector,collector);
-            Wr<unsigned>(hknpBody,kHknpBodyId,(*o.ids)[i]);
-            ++broadphaseCalls;
-            if(hit(frame,nullptr,nullptr,hknpBody))std::abort();   // stock returns false
-        } else {
-            addBody(collector,(*o.ids)[i]);
-        }
+        addBody(collector,(*o.ids)[i]);
     }
     return 0x5A;
 }
@@ -409,7 +390,6 @@ void RandomArgs(Rng& rng,CastArgs& a,float field) {
     RandomExtent(rng,a.extent);
     a.extent[3]=0;
     a.nested=nullptr;a.nestedArgs=nullptr;a.nestAt=0;
-    a.broadphase=rng.N(2)!=0;
 }
 
 bool RandomWorlds() {
@@ -584,101 +564,12 @@ bool KeepOne() {
     const std::vector<unsigned> ids{1,2,1};
     CastArgs args{};
     args.extent[0]=args.extent[1]=args.extent[2]=0.5f;args.to[0]=10.0f;args.ids=&ids;
-    a.Reset(nullptr);
+    a.Reset(nullptr);b.Reset(nullptr);
     StockRun(a,ids);
-    // Stock: (2,1) three times; the cut: the first active part (id 2) once, the later walks add none (the list non-empty);
-    // through the broadphase the later two skipped before addBody.
-    bool ok=true;
-    for(const bool broadphase:{false,true}) {
-        Thread* const me=Self();
-        const unsigned long long skipped0=me->stats.skipped+totals.skipped.load();
-        args.broadphase=broadphase;
-        b.Reset(nullptr);
-        Cast(b,args);
-        const auto cut=b.Ids();
-        const unsigned long long skipped=me->stats.skipped+totals.skipped.load()-skipped0;
-        ok=Check(a.Count()==6 && cut.size()==1 && cut[0]==2 && skipped==(broadphase ? 2u : 0u),
-                 broadphase ? "keep-one through the broadphase: the first active part, once; the other two skipped"
-                            : "keep-one: the first active part, once")&&ok;
-    }
-    return ok;
-}
-
-// ---- the sweep index's grid against a brute-force test of every part ----
-// Random parts (boxes small and large, unbounded, far out) in a grid; random sweeps: the parts Query's entries keep
-// (Touches, one copy of each) are exactly the parts Touches keeps among all. Queries the grid refuses (a sweep over
-// too many cells) are counted; a full grid refuses insertions and queries.
-void Grid() {
-    Rng rng(1214);
-    unsigned queries=0,refused=0;
-    unsigned long long visited=0,touched=0,brute=0;
-    for(unsigned w=0;w<40;++w) {
-        SweepGrid grid;
-        if(!Check(grid.Begin(w+1),"the grid's table"))return;
-        struct Part { float lo[3],hi[3]; };
-        std::vector<Part> parts;
-        const float base=w%5==0 ? 9000.0f : 0.0f,field=w%3==0 ? 20.0f : 120.0f;
-        const unsigned n=200+rng.N(3000);
-        for(unsigned i=0;i<n;++i) {
-            Part p{};
-            const unsigned kind=rng.N(40);
-            for(int k=0;k<3;++k) {
-                const float c=base+rng.U(-field,field);
-                const float h=kind==0 ? rng.U(10.0f,60.0f) : rng.N(10)==0 ? 0.0f : rng.U(0.05f,3.0f);
-                p.lo[k]=c-h;p.hi[k]=c+h;
-            }
-            if(kind==1){BoxEntry u{};BoxCache::Unbounded(u);std::memcpy(p.lo,u.lo,sizeof(p.lo));std::memcpy(p.hi,u.hi,sizeof(p.hi));}
-            parts.push_back(p);
-            if(!Check(grid.Insert(i/16,7,i,p.lo,p.hi),"an insertion"))return;
-        }
-        std::vector<unsigned char> seen(n);
-        for(unsigned q=0;q<400;++q) {
-            float a[3],b[3],e[3];
-            RandomSegment(rng,a,b,field);
-            for(int k=0;k<3;++k){a[k]+=base;b[k]+=base;}
-            if(base==0.0f && rng.N(2)){for(int k=0;k<3;++k){a[k]-=a[k]-rng.U(-field,field);b[k]=a[k]+rng.U(-8.0f,8.0f);}}
-            RandomExtent(rng,e);
-            Sweep sw{};
-            if(!sw.Set(a,b,e))continue;
-            std::fill(seen.begin(),seen.end(),static_cast<unsigned char>(0));
-            std::vector<unsigned> got;
-            bool fromOther=false;
-            const bool ok=grid.Query(sw,[&](const GridEntry& g) {
-                ++visited;
-                if(g.version!=7 || g.slot!=g.part/16)fromOther=true;
-                if(sw.Touches(g.lo,g.hi) && !seen[g.part]){seen[g.part]=1;got.push_back(g.part);}
-            });
-            ++queries;
-            if(!ok){++refused;continue;}
-            std::sort(got.begin(),got.end());
-            std::vector<unsigned> want;
-            for(unsigned i=0;i<n;++i)if(sw.Touches(parts[i].lo,parts[i].hi))want.push_back(i);
-            touched+=got.size();brute+=want.size();
-            if(fromOther || got!=want) {
-                ++failures;
-                std::printf("FAIL grid world %u query %u: %zu parts from the grid, %zu by brute force\n",w,q,got.size(),want.size());
-                return;
-            }
-        }
-    }
-    // Full: kMostCells distinct cells, then insertions and queries refused.
-    SweepGrid grid;
-    grid.Begin(1);
-    bool full=false;
-    for(unsigned i=0;i<SweepGrid::kMostCells+8 && !full;++i) {
-        const float x=static_cast<float>(i%512)*SweepGrid::kCell+0.5f,y=static_cast<float>(i/512)*SweepGrid::kCell+0.5f;
-        const float lo[3]{x,y,0.5f},hi[3]{x+0.1f,y+0.1f,0.6f};
-        full=!grid.Insert(0,1,i,lo,hi);
-    }
-    Sweep sw{};
-    const float z[3]{0,0,0},o[3]{1,1,1};
-    sw.Set(z,o,z);
-    Check(full && grid.Full() && !grid.Query(sw,[](const GridEntry&){}),"a full grid refuses insertions and queries");
-    grid.Begin(2);
-    Check(!grid.Full() && grid.Entries()==0 && grid.Query(sw,[](const GridEntry&){}),"a new generation empties it");
-    std::printf("grid: %u queries (%u refused: over %lld cells), %llu entries visited, %llu parts touched (brute force %llu)\n",
-                queries,refused,SweepGrid::kMostQueryCells,visited,touched,brute);
-    Check(refused<queries/4,"most queries answered");
+    Cast(b,args);
+    // Stock: (2,1) three times; the cut: the first active part (id 2) once, the later walks add none (the list non-empty).
+    const auto cut=b.Ids();
+    return Check(a.Count()==6 && cut.size()==1 && cut[0]==2,"keep-one: the first active part, once");
 }
 
 // A list changed with no call to its writers (not one of the closed set): found by the trusted copies' periodic check
@@ -703,6 +594,16 @@ bool Unannounced() {
     CastArgs args{};
     args.from[3]=args.to[3]=1.0f;args.to[0]=10.0f;args.extent[0]=args.extent[1]=args.extent[2]=20.0f;args.ids=&ids;
     b.Reset(nullptr);Cast(b,args);   // the copy made
+    // With debug too (the players' default) a trusted copy is checked on every kVerifyEvery'th use only.
+    shadowing=true;
+    Thread* const me=Self();
+    const auto trustedNow=[&] { return me->stats.trusted+totals.trusted.load(); };
+    const auto verifiedNow=[&] { return me->stats.verified+totals.verified.load(); };
+    const unsigned long long trusted0=trustedNow(),verified0=verifiedNow();
+    for(unsigned i=0;i<4*kVerifyEvery;++i){b.Reset(nullptr);Cast(b,args);}
+    const unsigned long long trustedN=trustedNow()-trusted0,verifiedN=verifiedNow()-verified0;
+    shadowing=false;
+    Check(trustedN>=4*kVerifyEvery-8 && verifiedN<=8,"with debug a trusted copy is checked on every kVerifyEvery'th use only");
     for(auto* n:f.lists[0])n[kNodeOn]^=1;   // every node switched, no writer called
     unsigned uses=0;
     while(!distrust.load() && uses<2*kVerifyEvery){b.Reset(nullptr);Cast(b,args);++uses;}
@@ -1031,10 +932,8 @@ bool Records() {
         }
     }
     shadowing=wasShadowing;
-    Check(totals.idxChecked.load()>0 && totals.idxMismatches.load()==0,"the records' index decisions checked, none differing");
     std::printf("shadow records: %u samples (%u after a settle, %u whose cut differs, %u filtered lists the cut empties) mapped "
-                "back to the cut casts' lists; the index's decisions checked %llu, differing %llu\n",recorded,afterSettles,differing,
-                emptied,totals.idxChecked.load(),totals.idxMismatches.load());
+                "back to the cut casts' lists\n",recorded,afterSettles,differing,emptied);
     return Check(recorded==1200 && totals.settleSampled.load()==ss0+afterSettles && differing>100,"the records");
 }
 
@@ -1053,7 +952,6 @@ bool LoadStockCopy(const char* dll) {
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     Geometry();
-    Grid();
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES) {
         std::puts(failures ? "FAIL: the geometry" : "SKIP: the expansion comparison requires EDF.dll (the geometry passed)");
         return failures ? 1 : 77;
@@ -1064,7 +962,6 @@ int main(int argc,char** argv) {
     if(nt->FileHeader.TimeDateStamp!=0x678CCB46)return 1;
     if(!LoadStockCopy(argv[1])){std::puts("FAIL: a second (stock) mapping");return 1;}
     functorVtable[2]=reinterpret_cast<void*>(&FunctorCall);
-    collectorVtable[0]=image+kAddBody;
     testConfig.sweepIndex=true;
     if(!SetUpStore(image) || !SetUpStore(stock)){std::puts("FAIL: the reader");return 1;}
     testConfig.expandCull=true;
@@ -1081,8 +978,7 @@ int main(int argc,char** argv) {
     if(!PatchCast()){std::puts("FAIL: the fake cast");return 1;}
     for(const WriterSite& w:kWriterSites)
         if(CallsTo(w.site,w.target)){std::printf("FAIL: the writer call %X not redirected\n",w.site);return 1;}
-    if(!writersHooked || Rd<unsigned char*>(image,kBroadphaseVtable+kBroadphaseSlot*8)!=reinterpret_cast<unsigned char*>(&BroadphaseHit)){
-        std::puts("FAIL: the sweep index's hooks");return 1;}
+    if(!writersHooked){std::puts("FAIL: the group list writers not hooked");return 1;}
     Unarmed();
     if(!SettleChain() || failures){std::printf("FAIL: %d checks\n",failures);return 1;}
     Records();
@@ -1091,8 +987,6 @@ int main(int argc,char** argv) {
     KeepOne();
     Throws();
     Unannounced();
-    if(!Check(broadphaseCalls>0 && totals.skipped.load()+(self ? self->stats.skipped : 0)>0,"casts through the broadphase, groups skipped"))
-        return 1;
     if(failures){std::printf("FAIL: %d checks\n",failures);return 1;}
     ReportBulletExpandCull(1);
     Timing(400,false);

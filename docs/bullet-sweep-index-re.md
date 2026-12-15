@@ -1,5 +1,7 @@
 # 子弹扫掠宽相（SweepIndex）逆向与设计
 
+> 2026-12-15：部件级网格与 broadphase 跳过实测更慢，已撤掉，现行实现只剩写入者闭集 + 写计数（见第 5 节）。第 2.2–2.4 节保留作设计与逆向记录。
+
 EDF.dll Steam 版（TimeDateStamp `0x678CCB46`）。前置：[bullet-expand-cull-re.md](bullet-expand-cull-re.md)（ExpandCull）、[bullet-pass-re.md](bullet-pass-re.md)。实现：`src/bullet_expand_cull.cpp`、`src/bullet_expand_cull_logic.h`；离线测试 `tests/bullet_expand_cull_test.cpp`。
 
 ## 1. 根因：不是扫掠盒、也不是过滤顺序，而是「组」这一层本身
@@ -98,6 +100,28 @@ Expand 对查询前已入网格的组，直接取查询碰到的部件（按部�
   - `Records`：影子样本里用索引的判定，与逐部件 Touches 逐个比较（`idxMismatches` 必须为 0），映射回剪后列表等于剪后投射的列表。
   - `Unannounced`：不经写入者改链表，64 次使用内被发现，信任结束，之后结果回到原版。
 - 实机（Debug=1）：影子样本的剪枝决定来自索引，ray / step-3 窄相对整表与剪后表逐字段比较命中（`EXPANDCULL MISMATCH`）；索引决定与逐部件盒测试逐个比较（`SWEEPINDEX MISMATCH`）；信任副本每次使用都 Same 核对（`SWEEPINDEX CHANGED`）。
+
+## 5. 实测：部件级网格比组路径更慢，已撤掉（2026-12-15）
+
+第一版（PR #574 首个 DLL）在 bench 上同局 ABBA 实测，Debug=1，A = SweepIndex=1，B = SweepIndex=0：
+
+- bench:4000：A 帧 519 ms，并且越跑越慢（A1 320 ms，A2 718 ms）；B 为 287 ms。pre_update 每步 A 142.7 ms，B 38.6 ms。
+- bench:2000：A 103.5 ms，B 85.5 ms。
+- 影子对照：MISMATCH、CHANGED、EXPANDCULL MISMATCH 全部为 0。结果正确，只是慢。
+
+原因（数据来自 A2 的 PERF 行和栈）：
+
+- **扫掠真正碰到的部件本来就多**。每发子弹约 270 个不同部件（B：每次投射 182 组、约 4000 个部件，保留 271 个）。之前「每组约 1.5 个」的估计偏低了。在密集蚁堆里，扫掠盒与大量部件盒真实相交，网格无法把候选数压到 1 附近。
+- **网格的单条目成本远高于组路径**。每次查询访问 9000–14000 个条目（一个部件跨约 2 格，4 m 格里堆了几百个部件），每条约 23 ns：条目按插入顺序成链，访问是随机内存。组路径只走 broadphase 交来的约 182 组、约 4000 个部件，用连续的拍平副本，约 7 ns/部件。`SweepGrid::Query` 自身就占 323 ms/帧，是帧时间的 45%。
+- **越跑越慢**：蚁群向玩家收拢后格内密度上升，访问条目数从 9000 涨到 14000；网格每代清空，不是泄漏。
+- **broadphase 回调跳过不划算**：只跳过 25–27% 的组。判定时还要重做一遍原版的组查找（StockGroupOf，两次属性查找，约 100 ns/次），而省下的 addBody 链平均每组只有约 60 ns。
+- **Debug=1 是玩家默认**。第一版在 Debug=1 下每次使用都做 Same，信任副本省下的那部分也没了。
+
+结论：Havok 的 broadphase 已经是组级 BVH，只交来约 4.5% 的组；其后按组拍平、连续内存逐部件判定，已经比任何插件维护的部件级索引便宜。剩下可省的只有每组的固定开销，因此第二版改为：
+
+- **撤掉网格、查询，以及 broadphase 回调钩子**（vtable 0x1AE2B08 slot 6 不再改，0x11AA760 / 0x232AA0 / 0x11AD2E0 的指纹也一并删去）。第 2.2–2.3 节的设计只作逆向记录保留。
+- **保留写入者闭集 + 写计数**：信任副本时每 64 次使用抽查一次 Same。Debug=1 也是抽查，不再每次全量。基线里 Same 约占 19–40 ms/帧。
+- 等价性：与 ExpandCull 相同，逐组 Cut 不变；只把「每次 Same」换成「写计数 + 抽查」。没经写入者的改动会在 64 次使用内被发现，之后永久退回每次 Same。
 
 ## 4. 新逆向结论（供 edf6-vanilla-re）
 

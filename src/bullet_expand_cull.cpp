@@ -11,7 +11,6 @@
 #include "edf/patch.h"
 #include <Windows.h>
 #include <intrin.h>
-#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -34,8 +33,6 @@ using ValidFn=int(__fastcall*)(void*,unsigned);
 using BodyFn=const unsigned char*(__fastcall*)(void*,unsigned);
 using AabbFn=void(__fastcall*)(const void*,const void*,float*);
 using HitsFn=const unsigned char*(__fastcall*)(void*);
-using PropertyFn=const void* const*(__fastcall*)(void*,unsigned,unsigned,unsigned);
-using BroadphaseFn=bool(__fastcall*)(void*,void*,void*,const unsigned char*);
 using WriterFn=std::uintptr_t(__fastcall*)(unsigned char*,std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t);
 
 bool counting=false,shadowing=false,installed=false;
@@ -48,13 +45,12 @@ std::atomic<unsigned> stepStart{1};  // the generation the batch step began with
 std::atomic<unsigned> stepNo{0};     // the batch steps (a sample's step)
 std::atomic<unsigned long long> settleCount{0};   // the settles with entries since the load (a sample's)
 SettleFn settleNext=nullptr;
-// The sweep index: the group lists' write counters (GroupStamps), whether every writer call is hooked, whether a copy
-// was ever found changed without a write (the trust ended for the session), the broadphase hit callback's stock.
+// The group lists' write counters (groupStamps), whether every writer call is hooked, whether a copy was ever found
+// changed without a write (the trust ended for the session).
 std::atomic<unsigned> groupStamps[kStampSlots];
 std::atomic<unsigned long long> groupWrites{0};
 bool writersHooked=false;
 std::atomic<bool> distrust{false};
-BroadphaseFn broadphaseNext=nullptr;
 LARGE_INTEGER qpc0{},qpcFreq{};
 unsigned long long tsc0=0;
 
@@ -91,10 +87,6 @@ struct Cast {
     bool cut;                 // false: left whole (ExpandCull=0, a blast, no world, not armed, a shadow sample)
     Sample* record;           // a shadow sample's: the cut's decisions recorded, the list left whole
     unsigned dropped;         // the record's positions the cut would have left out so far
-    // The sweep index's query at the cast's start: done (and not spoiled by a cast inside this one), its id (the
-    // copies' hitCast), the thread's copy serial then (copies made later are not in it).
-    bool query;
-    unsigned long long queryId,querySerial;
 };
 
 constexpr unsigned kSamples=16;
@@ -106,12 +98,6 @@ struct Thread {
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
     FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
-    // The sweep index: the copies' parts in a grid (this generation's), the copies made / the queries so far, the
-    // innermost query's touched parts (chained per copy from its hitHead).
-    SweepGrid grid;
-    unsigned long long serial=0,queries=0;
-    struct Hit { unsigned part,next; };
-    std::vector<Hit> hits;
     explicit Thread(BoxEntry* storage) noexcept : cache(storage) {}
 };
 constexpr unsigned kFlatBits=13,kFlatSlots=1u<<kFlatBits;
@@ -132,12 +118,11 @@ struct Totals {
         lookups{0},misses{0},unbounded{0},walkTicks{0},boxTicks{0},outside{0},filtered{0},sampled{0},shadowed{0},mismatches{0},
         unreadDiffs{0},unarmed{0},rechecked{0},stale{0},settleSampled{0},settleShadowed{0},settleMismatches{0},spanShadowed{0},
         spanMismatches{0},rayShadowed{0},rayMismatches{0},unmatched{0},settleCalls{0},settles{0},flatHits{0},flatBuilds{0},
-        flatChanged{0},flatGroupCulled{0},flatChecked{0},flatMismatches{0},idxCasts{0},idxRefused{0},idxVisited{0},
-        idxTouched{0},handed{0},skipped{0},passed{0},viaIndex{0},ownCut{0},trusted{0},verified{0},unannounced{0},
-        rewritten{0},idxChecked{0},idxMismatches{0};
+        flatChanged{0},flatGroupCulled{0},flatChecked{0},flatMismatches{0},trusted{0},verified{0},unannounced{0},
+        rewritten{0};
     std::atomic<unsigned> unreadMask{0};
 } totals;
-std::atomic<unsigned> loggedMismatches{0},loggedUnread{0},loggedStale{0},loggedFlat{0},loggedIndex{0};
+std::atomic<unsigned> loggedMismatches{0},loggedUnread{0},loggedStale{0},loggedFlat{0};
 
 void Flush(Stats& s) noexcept {
     const auto add=[](std::atomic<unsigned long long>& to,unsigned long long v) noexcept { if(v)to.fetch_add(v,std::memory_order_relaxed); };
@@ -153,11 +138,8 @@ void Flush(Stats& s) noexcept {
     add(totals.rayShadowed,s.rayShadowed);add(totals.rayMismatches,s.rayMismatches);add(totals.unmatched,s.unmatched);
     add(totals.flatHits,s.flatHits);add(totals.flatBuilds,s.flatBuilds);add(totals.flatChanged,s.flatChanged);
     add(totals.flatGroupCulled,s.flatGroupCulled);add(totals.flatChecked,s.flatChecked);add(totals.flatMismatches,s.flatMismatches);
-    add(totals.idxCasts,s.idxCasts);add(totals.idxRefused,s.idxRefused);add(totals.idxVisited,s.idxVisited);
-    add(totals.idxTouched,s.idxTouched);add(totals.handed,s.handed);add(totals.skipped,s.skipped);add(totals.passed,s.passed);
-    add(totals.viaIndex,s.viaIndex);add(totals.ownCut,s.ownCut);add(totals.trusted,s.trusted);add(totals.verified,s.verified);
-    add(totals.unannounced,s.unannounced);add(totals.rewritten,s.rewritten);add(totals.idxChecked,s.idxChecked);
-    add(totals.idxMismatches,s.idxMismatches);
+    add(totals.trusted,s.trusted);add(totals.verified,s.verified);add(totals.unannounced,s.unannounced);
+    add(totals.rewritten,s.rewritten);
     if(s.unreadMask)totals.unreadMask.fetch_or(s.unreadMask,std::memory_order_relaxed);
     s=Stats{};
 }
@@ -268,10 +250,10 @@ void NoteGroupWrite(const void* group) noexcept {
 bool Trusting() noexcept { return writersHooked && Cfg().sweepIndex && !distrust.load(std::memory_order_relaxed); }
 
 // The group's flat copy this generation on this thread: the slot's when it is the group's, this generation's, and the
-// live list is still its; else made from the live list now (its active parts' boxes the cache's, counted as lookups;
-// with SweepIndex its parts put in the thread's grid). Still its: trusted (no write through the list's writers since
-// the copy; checked against the live list every kVerifyEvery'th use, every use with debug), else checked (Same) every
-// use. Null (walk the list) without the table or when the copy could not be allocated.
+// live list is still its; else made from the live list now (its active parts' boxes the cache's, counted as lookups).
+// Still its: trusted with SweepIndex (no write through the list's writers since the copy; checked against the live
+// list on every kVerifyEvery'th use, debug or not), else checked (Same) on every use. Null (walk the list) without the
+// table or when the copy could not be allocated.
 const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,unsigned gen) {
     if(!t.flats || !flatCopies)return nullptr;
     Stats& s=t.stats;
@@ -283,7 +265,7 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     const auto* const head=Rd<const unsigned char*>(group,kGroupList);
     if(f.group==group && f.gen==gen) {
         if(f.head==head && f.stamp==stamp && Trusting()) {
-            if(!shadowing && (++f.verifyTick&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+            if((++f.verifyTick&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
             ++s.verified;
             if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
             ++s.unannounced;
@@ -304,9 +286,6 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     }
     ++s.flatBuilds;
     f.group=nullptr;
-    ++f.version;   // the grid's entries of the copy before are not this one's
-    f.hitCast=0;
-    f.indexed=false;
     try {
         thread_local std::vector<FlatNode> recs;
         thread_local std::vector<unsigned> ids;
@@ -326,65 +305,11 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
         }
         if(!f.Build(recs,ids,boxes))return nullptr;
         s.lookups+=f.active;
-        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;f.serial=++t.serial;f.verifyTick=0;
-        if(Cfg().sweepIndex && t.grid.Begin(gen)) {
-            f.indexed=true;
-            for(unsigned i=0;i<f.active && f.indexed;++i) {
-                const float lo[3]{boxes[i*6],boxes[i*6+1],boxes[i*6+2]},hi[3]{boxes[i*6+3],boxes[i*6+4],boxes[i*6+5]};
-                f.indexed=t.grid.Insert(slot,f.version,i,lo,hi);
-            }
-        }
+        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;f.verifyTick=0;
     } catch(const std::bad_alloc&) {
         return nullptr;
     }
     return &f;
-}
-
-// Whether the copy's touched parts are the cast's query's: the query stands, the copy is in the grid and was made
-// before the query.
-inline bool Indexed(const Cast& c,const FlatGroup& f) noexcept { return c.query && f.indexed && f.serial<=c.querySerial; }
-
-// The copy's parts the cast's query touched, in list order, each to `out`; their count.
-template<class Out> unsigned FromIndex(Thread& t,const Cast& c,const FlatGroup& f,Out&& out) {
-    if(f.hitCast!=c.queryId)return 0;
-    thread_local std::vector<unsigned> parts;
-    parts.clear();
-    for(unsigned i=f.hitHead;i!=SweepGrid::kNone;i=t.hits[i].next)parts.push_back(t.hits[i].part);
-    std::sort(parts.begin(),parts.end());   // a part over several cells visited once per cell
-    parts.erase(std::unique(parts.begin(),parts.end()),parts.end());
-    for(const unsigned p:parts)out(f.ids[p]);
-    return static_cast<unsigned>(parts.size());
-}
-
-// The cast's query: every grid entry of a current copy whose box the sweep touches, chained to its copy. False: no
-// query (SweepIndex off, no copies, the grid refused: the cast cuts each group on its own).
-bool Query(Thread& t,Cast& c,unsigned gen) {
-    if(!Cfg().sweepIndex || !t.flats || !flatCopies || !t.grid.Begin(gen))return false;
-    Stats& s=t.stats;
-    c.queryId=++t.queries;
-    c.querySerial=t.serial;
-    t.hits.clear();
-    unsigned long long visited=0;
-    try {
-        const bool ok=t.grid.Query(c.sweep,[&](const GridEntry& e) {
-            ++visited;
-            FlatGroup& f=t.flats[e.slot];
-            if(f.version!=e.version || !c.sweep.Touches(e.lo,e.hi))return;
-            if(f.hitCast!=c.queryId){f.hitCast=c.queryId;f.hitHead=SweepGrid::kNone;}
-            t.hits.push_back({e.part,f.hitHead});
-            f.hitHead=static_cast<unsigned>(t.hits.size()-1);
-        });
-        s.idxVisited+=visited;
-        if(!ok){++s.idxRefused;return false;}
-    } catch(const std::bad_alloc&) {
-        // copies chained so far carry this id: a fresh one for the cast (none carries it)
-        c.queryId=++t.queries;
-        ++s.idxRefused;
-        return false;
-    }
-    s.idxTouched+=t.hits.size();
-    ++s.idxCasts;
-    return true;
 }
 
 // A shadow sample's walk: the whole group appended (as stock), the cut's decision for each position recorded, the
@@ -395,35 +320,12 @@ void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* 
     if(before<0 || static_cast<std::size_t>(before)<m.keep.size())m.bad=true;
     else m.keep.resize(static_cast<std::size_t>(before),1);
     const unsigned gen=boxGen.load(std::memory_order_relaxed);
-    // With the sweep index the decisions are its (the parts of the copy the query touched; the copy checked against
-    // the live list on every use with debug, so its parts are the walk's), each checked against the box test.
-    thread_local std::vector<unsigned char> fromIndex;
-    fromIndex.clear();
-    const FlatGroup* const indexed=[&]() -> const FlatGroup* {
-        const FlatGroup* const f=FlatOf(t,c.bodies,group,gen);
-        if(!f || !Indexed(c,*f))return nullptr;
-        fromIndex.assign(f->active,0);
-        if(f->hitCast==c.queryId)
-            for(unsigned i=f->hitHead;i!=SweepGrid::kNone;i=t.hits[i].next)fromIndex[t.hits[i].part]=1;
-        return f;
-    }();
     Gather out{collector};
     std::size_t first=m.keep.size();
     unsigned parts=0,kept=0;
     Walk(group,[&](unsigned v) {
         const BoxEntry& b=BoxOf(t,c.bodies,v,gen);
-        bool k=c.sweep.Touches(b.lo,b.hi);
-        if(indexed) {
-            ++t.stats.idxChecked;
-            const bool i=parts<fromIndex.size() && indexed->ids[parts]==v && fromIndex[parts];
-            if(i!=k) {
-                ++t.stats.idxMismatches;
-                if(loggedIndex.fetch_add(1,std::memory_order_relaxed)<16)
-                    Log("SWEEPINDEX MISMATCH group %p part %u (body %08X): the index %s it, the box test %s it",
-                        static_cast<const void*>(group),parts,v,i ? "keeps" : "drops",k ? "keeps" : "drops");
-            }
-            k=i;
-        }
+        const bool k=c.sweep.Touches(b.lo,b.hi);
         if(!parts)first=m.keep.size();
         ++parts;kept+=k ? 1u : 0u;
         m.keep.push_back(k ? 1 : 0);
@@ -432,7 +334,7 @@ void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* 
     out.Done();
     t.stats.lookups+=parts;
     // The flat copy's cut against the walk's decisions: the same parts kept, in order.
-    if(const FlatGroup* const f=indexed ? nullptr : FlatOf(t,c.bodies,group,gen)) {
+    if(const FlatGroup* const f=FlatOf(t,c.bodies,group,gen)) {
         ++t.stats.flatChecked;
         std::size_t at=first,i=0;
         bool same=f->active==parts;
@@ -486,15 +388,9 @@ void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsig
     if(const FlatGroup* const f=FlatOf(*t,c->bodies,group,gen)) {
         parts=f->active;
         if(parts)first=f->ids[0];
-        if(Indexed(*c,*f)) {
-            kept=FromIndex(*t,*c,*f,out);
-            ++s.viaIndex;
-        } else {
-            bool groupRejected=false;
-            kept=f->Cut(c->sweep,out,&groupRejected);
-            if(groupRejected)++s.flatGroupCulled;
-            if(c->query)++s.ownCut;
-        }
+        bool groupRejected=false;
+        kept=f->Cut(c->sweep,out,&groupRejected);
+        if(groupRejected)++s.flatGroupCulled;
     } else {
         Walk(group,[&](unsigned v) {
             if(!parts++)first=v;
@@ -559,15 +455,11 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
             c.cut=true;
             ++s.culling;
         }
-        c.query=Query(*t,c,boxGen.load(std::memory_order_relaxed));
     }
-    // A cast inside this one queries the grid again (the copies' hitCast, the thread's hits): this one's query is
-    // spoiled; its groups after it are cut on their own.
-    if(t->cast)t->cast->query=false;
     struct Scope {
         Thread* t;
         Cast* prev;
-        ~Scope() { t->cast=prev;if(prev)prev->query=false;if(counting)Flush(t->stats); }
+        ~Scope() { t->cast=prev;if(counting)Flush(t->stats); }
     } scope{t,t->cast};
     t->cast=&c;
     const std::uintptr_t r=cast(collector,world,from,to,extent);
@@ -605,61 +497,7 @@ std::uintptr_t __fastcall Settle(unsigned char* queue,void* flag,void* hitSet,st
     return settleNext(queue,flag,hitSet,r9);
 }
 
-// ---- the sweep index's hooks ----
-// The group stock's addBody finds for the overlapped id (0x11AD2E0 on the System's world: isValid, the 0x8001
-// property, the xgs body; then the key 1 property of the xgs body's id in its world), or null.
-const unsigned char* StockGroupOf(unsigned id) noexcept {
-    const auto* const system=Rd<const unsigned char*>(image,kSystem);
-    if(!system)return nullptr;
-    const auto* const world=system+0x10;
-    auto* const hknp=Rd<unsigned char*>(world,kWorldHknp);
-    if(!hknp)return nullptr;
-    void* const reader=hknp+kHknpReader;
-    const auto* const vt=Rd<void* const*>(reader,0);
-    if(reinterpret_cast<ValidFn>(vt[kReaderValidSlot])(reader,id)==0)return nullptr;
-    const void* const* const xgsOf=reinterpret_cast<PropertyFn>(vt[kReaderPropertySlot])(reader,id,kPropertyXgsBody,8);
-    const auto* const xgs=xgsOf ? static_cast<const unsigned char*>(*xgsOf) : nullptr;
-    if(!xgs)return nullptr;
-    const auto* const xworld=Rd<const unsigned char*>(xgs,kXgsWorld);
-    auto* const xhknp=xworld ? Rd<unsigned char*>(xworld,kWorldHknp) : nullptr;
-    if(!xhknp)return nullptr;
-    void* const xreader=xhknp+kHknpReader;
-    const auto* const xvt=Rd<void* const*>(xreader,0);
-    const void* const* const group=reinterpret_cast<PropertyFn>(xvt[kReaderPropertySlot])(xreader,Rd<unsigned>(xgs,kBodyId),kPropertyGroup,8);
-    return group ? static_cast<const unsigned char*>(*group) : nullptr;
-}
-
-// Whether the overlapped body's addBody would put nothing in the cut cast's list: no filter functor, the walk
-// reached (+0x29) and the list not empty (the keep-one cannot apply), the body a group's whose parts the sweep touches
-// none of (the query's, or the copy's own cut when the copy is not in it). The chain before the walk (the world
-// filter, the jet hooks' and the bullets' addBody tests) only ever leaves an id out: skipping it changes nothing.
-bool Skippable(Thread& t,Cast& c,const unsigned char* hknpBody) {
-    unsigned char* const collector=c.collector;
-    if(Rd<void*>(collector,kCollectorFilter) || !collector[kCollectorWalks] || Rd<int>(collector,kCollectorCount)<=0)return false;
-    const unsigned char* const group=StockGroupOf(Rd<unsigned>(hknpBody,kHknpBodyId));
-    if(!group)return false;
-    const FlatGroup* const f=FlatOf(t,c.bodies,group,boxGen.load(std::memory_order_relaxed));
-    if(!f)return false;
-    if(Indexed(c,*f))return f->hitCast!=c.queryId;
-    unsigned n=0;
-    f->Cut(c.sweep,[&](unsigned) { ++n; });
-    return n==0;
-}
-
-// myBroadphaseAABBHitCollector slot 6 (0x11AA760): every body the broadphase overlaps, in every cast of the game;
-// in a cut bullet cast with a query, a body Skippable is not handed on (stock returns false too).
-bool __fastcall BroadphaseHit(void* hitCollector,void* a,void* b,const unsigned char* hknpBody) {
-    Thread* const t=self;
-    Cast* const c=t ? t->cast : nullptr;
-    if(c && c->cut && c->query && hknpBody && Rd<unsigned char*>(hitCollector,kBroadphaseCollector)==c->collector) {
-        Stats& s=t->stats;
-        ++s.handed;
-        if(Skippable(*t,*c,hknpBody)){++s.skipped;return false;}
-        ++s.passed;
-    }
-    return broadphaseNext(hitCollector,a,b,hknpBody);
-}
-
+// ---- the group list writers' hooks ----
 // A group list writer's call (rcx the group): the group's copies stale before and after it (an exception too).
 template<unsigned kTarget>
 std::uintptr_t __fastcall Writer(unsigned char* group,std::uintptr_t a,std::uintptr_t b,std::uintptr_t c,std::uintptr_t d,
@@ -938,9 +776,8 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }  // namespace
 
 namespace {
-// The sweep index's hooks, over an installed ExpandCull: the group lists' writer calls (all or none: without them the
-// copies are checked on every use, as ExpandCull alone) and the broadphase hit callback (without it no group is
-// skipped before addBody; the walks still take the query's parts).
+// SweepIndex's hooks, over an installed ExpandCull: the group lists' writer calls (all or none: without them the
+// copies are checked on every use, as ExpandCull alone).
 void InstallSweepIndex() noexcept {
     bool sites=true;
     for(const WriterSite& w:kWriterSites)sites=sites && CallsTo(w.site,w.target) && WriterHook(w.target);
@@ -961,14 +798,8 @@ void InstallSweepIndex() noexcept {
     } else {
         Log("SWEEPINDEX REFUSED: a group list writer call site not the stock call: copies checked on every use");
     }
-    void** const slot=reinterpret_cast<void**>(image+kBroadphaseVtable)+kBroadphaseSlot;
-    broadphaseNext=reinterpret_cast<BroadphaseFn>(image+kBroadphaseHit);
-    const bool hit=edf::Readable(slot,sizeof(void*)) &&
-                   edf::PatchVtableSlot(slot,image+kBroadphaseHit,reinterpret_cast<void*>(&BroadphaseHit));
-    if(!hit)Log("SWEEPINDEX REFUSED: the broadphase hit slot %X not stock's: no group skipped before addBody",
-                kBroadphaseVtable+kBroadphaseSlot*8);
-    Log("SWEEPINDEX bullets' casts query a grid of the parts' boxes (ini SweepIndex, now %d): writers %s, broadphase hit %s",
-        Cfg().sweepIndex ? 1 : 0,writersHooked ? "hooked" : "NOT hooked",hit ? "hooked" : "NOT hooked");
+    Log("SWEEPINDEX group copies trusted between list writes (ini SweepIndex, now %d): writers %s, a copy checked every %u uses",
+        Cfg().sweepIndex ? 1 : 0,writersHooked ? "hooked" : "NOT hooked",kVerifyEvery);
 }
 }  // namespace
 
@@ -1055,11 +886,9 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         rayMismatches=take(totals.rayMismatches),unmatched=take(totals.unmatched),settleCalls=take(totals.settleCalls),
         settles=take(totals.settles),flatHits=take(totals.flatHits),flatBuilds=take(totals.flatBuilds),
         flatChanged=take(totals.flatChanged),flatGroupCulled=take(totals.flatGroupCulled),flatChecked=take(totals.flatChecked),
-        flatMismatches=take(totals.flatMismatches),idxCasts=take(totals.idxCasts),idxRefused=take(totals.idxRefused),
-        idxVisited=take(totals.idxVisited),idxTouched=take(totals.idxTouched),handed=take(totals.handed),
-        skipped=take(totals.skipped),passed=take(totals.passed),viaIndex=take(totals.viaIndex),ownCut=take(totals.ownCut),
+        flatMismatches=take(totals.flatMismatches),
         trusted=take(totals.trusted),verified=take(totals.verified),unannounced=take(totals.unannounced),
-        rewritten=take(totals.rewritten),idxChecked=take(totals.idxChecked),idxMismatches=take(totals.idxMismatches),
+        rewritten=take(totals.rewritten),
         writes=groupWrites.exchange(0,std::memory_order_relaxed);
     const unsigned mask=totals.unreadMask.exchange(0,std::memory_order_relaxed);
     if(!counting || !Cfg().perfProbe || !(casts+outside+filtered))return;
@@ -1086,14 +915,9 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         settleShadowed,settleMismatches,mismatches,unmatched,unreadDiffs,mask,
         flatHits+flatBuilds ? 100.0*static_cast<double>(flatHits)/static_cast<double>(flatHits+flatBuilds) : 0.0,flatHits,
         flatBuilds,flatChanged,flatGroupCulled,flatChecked,flatMismatches);
-    const double q=idxCasts ? static_cast<double>(idxCasts) : 1.0;
-    Log("PERF SWEEPINDEX %u frames: %llu casts queried (%llu refused), %.1f entries visited and %.1f parts touched a query; "
-        "broadphase hits in cut casts %llu: %llu skipped before addBody (%.1f%%), %llu passed on; walks %llu from the query, "
-        "%llu cut on their own; copies %llu trusted (%llu checked against the list, %llu changed with no write: %s), %llu "
-        "made again after a write; group list writes %llu; debug %llu decisions checked, %llu mismatched",
-        frames,idxCasts,idxRefused,static_cast<double>(idxVisited)/q,static_cast<double>(idxTouched)/q,handed,skipped,
-        handed ? 100.0*static_cast<double>(skipped)/static_cast<double>(handed) : 0.0,passed,viaIndex,ownCut,trusted,verified,
-        unannounced,distrust.load(std::memory_order_relaxed) ? "trust ended" : "trusted",rewritten,writes,idxChecked,
-        idxMismatches);
+    Log("PERF SWEEPINDEX %u frames: copies %llu trusted (%llu checked against the list, %llu changed with no write: %s), "
+        "%llu made again after a write; group list writes %llu",
+        frames,trusted,verified,unannounced,distrust.load(std::memory_order_relaxed) ? "trust ended" : "trusted",rewritten,
+        writes);
 }
 }  // namespace crew

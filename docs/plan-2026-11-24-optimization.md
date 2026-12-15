@@ -984,4 +984,5 @@ Cling 和刚体接触伤害监听器的三个调用点改为直接查固定的 0
   - 「原版已在展开前按队伍过滤」对子弹不成立：子弹收集器 `+0x38` 为 0，0x109DA0 的队伍分支（0x109E3F）整段跳过；0x232AA0 只对爆炸类弹查阵营。子弹的碰撞层是常量，与阵营无关，按阵营剔除会改变命中结果。
 - 扫掠盒是本步位移，不是整段射程；「每次投射约 180 组」的根因是 broadphase 只认识组的代表 body（部件并集盒），密集蚁群里并集盒几乎总相交，而每组只有约 1.5 / 22 个部件真被扫到。
 - 做法：每线程每代一张 4 m 均匀网格存部件盒子（拍平副本建立时插入）；每次投射查一次；myBroadphaseAABBHitCollector 的回调（0x11AA760）里，一个部件都碰不到的组不交给 addBody（列表非空时；原版回调本来就返回 false），碰到的组由 Expand 直接取查询结果。ini `SweepIndex`（默认 1）。PerfProbe 行 `PERF SWEEPINDEX`。
-- 实机待测（父会话跑）：`python tools/perfrun.py bench:2000 bench:4000 --flip "SweepIndex=0"`；Debug=1 看 `SWEEPINDEX MISMATCH` / `SWEEPINDEX CHANGED` / `EXPANDCULL MISMATCH`。
+- 实机（12-15 ABBA，Debug=1）：网格版 bench:4000 帧 519 ms（B 287 ms），越跑越慢；正确性对照全为 0。每发子弹真实碰到约 270 个部件，网格每次查询访问 9000–14000 个条目（约 23 ns/条），比组路径（约 4000 部件，约 7 ns/个）贵得多。网格与 broadphase 跳过已撤掉，只保留写入者闭集 + 写计数（Debug=1 也每 64 次抽查一次）。详见 [bullet-sweep-index-re.md](bullet-sweep-index-re.md) 第 5 节。
+- 复测：`python tools/perfrun.py bench:2000 bench:4000 --flip "SweepIndex=0"`，看 `PERF SWEEPINDEX`（trusted / checked）与 `SWEEPINDEX CHANGED`。

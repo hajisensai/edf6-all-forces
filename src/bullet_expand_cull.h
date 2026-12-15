@@ -25,13 +25,10 @@
 // used). PerfProbe: the PERF EXPANDCULL row.
 // SweepIndex (docs/bullet-sweep-index-re.md): the group lists' writers (a closed set: the constructor, destructor,
 // Init, Clear, AddInstance; their six call sites hooked) bump a write counter per group, so a copy is trusted until
-// the next write (checked against the live list every 64th use anyway, every use with debug; one changed without a
-// write ends the trust: SWEEPINDEX CHANGED). A copy's parts go into the thread's grid of the generation (4 m cells);
-// each cut cast queries it once for the parts its sweep touches; the broadphase hit callback (0x11AA760, vtable
-// 0x1AE2B08 slot 6) does not hand addBody a group none of whose parts the sweep touches when the list is not empty
-// (stock's chain up to the walk only ever leaves ids out), and the walk takes a group's touched parts from the query.
-// With debug the samples' decisions come from the index, each checked against the box test (SWEEPINDEX MISMATCH).
-// PerfProbe: the PERF SWEEPINDEX row.
+// the next write without the per-use walk of the live list (Same): checked against it on every 64th use, debug or
+// not; one changed without a write ends the trust for the session (SWEEPINDEX CHANGED). PerfProbe: the PERF
+// SWEEPINDEX row. (A per-part grid queried per cast, skipping groups before addBody, measured slower in the game:
+// the section 5 of the document.)
 #pragma once
 
 namespace crew {
