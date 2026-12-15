@@ -166,6 +166,12 @@ def judge_shots(rows: list[str], pack_dir: str, folder: str, row: list[tuple[str
     """The shots judged (building_shots.judge): FAIL unless every slot's surveys / shots / photos of every stage are
     there and every slot is ok; what is missing listed."""
     import building_shots
+    why = building_shots.no_data(rows)
+    if why is not None:
+        with open(os.path.join(folder, 'report.json'), 'w', encoding='utf-8', newline='\n') as f:
+            json.dump({'ok': False, 'slots': {}, 'missing': [why]}, f, indent=1)
+        print(f'shots: FAIL ({why})')
+        return False
     report = building_shots.judge(rows, building_shots.triangles_from_pack(pack_dir), folder, row)
     with open(os.path.join(folder, 'report.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(report, f, indent=1)

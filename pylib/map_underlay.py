@@ -502,7 +502,7 @@ class Shapes:
     def __init__(self, hkt: bytes) -> None:
         self.tag = t = hktag.Tag(hkt)
         self.buf = bytearray(hkt)
-        self.inst = t.size('hknpShapeInstance')
+        self.inst = t.size('hknpShapeInstance')      # (building_split / make_destruct_data walk instances with them)
         self.io = {m: t.offset('hknpShapeInstance', m) for m in ('rotation', 'translation', 'scale', 'shape')}
         self.unknown: dict[str, int] = {}
         self.cache: dict[int, tuple[np.ndarray, bool]] = {}
@@ -522,36 +522,6 @@ class Shapes:
                 self.bodies.append((t.cstr(t.u32(at + o['name'])), t.u32(at + o['shape']),
                                     struct.unpack_from('<3f', hkt, at + o['position']),
                                     struct.unpack_from('<4f', hkt, at + o['orientation'])))
-
-    def _arr(self, item: int) -> tuple[str, int, int, int]:
-        ty, at, n = self.tag.item(item)
-        return ty, at, n, (self.tag.size(ty) if n else 0)
-
-    def _convex(self, item: int) -> np.ndarray | None:
-        t = self.tag
-        ty, at, _ = t.item(item)
-        if 'hull' not in t.members(t.type_index(ty)):
-            return None
-        hull = at + t.offset(ty, 'hull')
-        H = 'hknpConvexHull'
-        vi, fi, ii = (t.u32(hull + t.offset(H, m)) for m in ('vertices', 'faces', 'indices'))
-        if not vi:
-            return np.zeros((0, 3, 3))
-        vty, vat, nv, vsz = self._arr(vi)
-        verts = np.array([struct.unpack_from('<3f', self.buf, vat + k * vsz) for k in range(nv)])
-        if not fi or not ii:
-            return np.zeros((0, 3, 3))
-        fty, fat, nf, fsz = self._arr(fi)
-        _, iat, ni, _ = self._arr(ii)
-        idx = bytes(self.buf[iat:iat + ni])
-        of, on = t.offset(fty, 'firstIndex'), t.offset(fty, 'numIndices')
-        out = []
-        for k in range(nf):
-            first = struct.unpack_from('<H', self.buf, fat + k * fsz + of)[0]
-            num = self.buf[fat + k * fsz + on]
-            loop = idx[first:first + num]
-            out += [(verts[loop[0]], verts[loop[j]], verts[loop[j + 1]]) for j in range(1, num - 1)]
-        return np.array(out).reshape(-1, 3, 3)
 
     def shape(self, item: int) -> tuple[np.ndarray, bool]:
         """(triangles, is a mesh) of one shape."""
@@ -573,24 +543,16 @@ class Shapes:
                 tri.flags.writeable = False
             return tri, True
         if ty == 'hknpCompoundShape':
-            _, at, _ = t.item(item)
-            _, iat, n = t.item(t.u32(at + t.offset('hknpCompoundShape', 'instances')))
             out, mesh = [], False
-            for k in range(n):
-                ia = iat + k * self.inst
-                sh = t.u32(ia + self.io['shape'])
+            for sh, tr in hkcms.compound_instances(t, self.buf, item):
                 if not sh:
                     continue
                 tri, m = self.shape(sh)
                 mesh |= m
-                if not len(tri):
-                    continue
-                q = struct.unpack_from('<4f', self.buf, ia + self.io['rotation'])
-                tr = np.array(struct.unpack_from('<3f', self.buf, ia + self.io['translation']))
-                sc = np.array(struct.unpack_from('<3f', self.buf, ia + self.io['scale']))
-                out.append((tri * sc) @ _quat_mat(q).T + tr)
+                if len(tri):
+                    out.append(tr.apply(tri))
             return (np.concatenate(out) if out else np.zeros((0, 3, 3))), mesh
-        tri = self._convex(item)
+        tri = hkcms.convex_triangles(t, self.buf, item)
         if tri is None:
             self.unknown[ty] = self.unknown.get(ty, 0) + 1
             return np.zeros((0, 3, 3)), False
