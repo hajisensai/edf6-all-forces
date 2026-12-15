@@ -6882,6 +6882,13 @@
    ],
    "scripts": []
   },
+  "nan_watch": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "native_bc7": {
    "labels": [
     "misc",

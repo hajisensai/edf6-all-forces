@@ -76,6 +76,15 @@ inline bool Refresh(Target& t) noexcept { return Update(t)==Liveness::live; }
 bool IsPlayerOrRidden(const Target& t) noexcept;
 bool Position(const Target& t,float* at) noexcept;      // its centre (a ragdoll's: its read body's), world
 bool Velocity(const Target& t,float* vel) noexcept;     // m/s
+// Diagnostics (nan_watch.cpp, Debug=1): the body of `object` read as it is, NaN included (Position / Velocity give false for a
+// non-finite vector). Its place (the physics body's) and the speed that moves it (a cling controller's ballistic velocity
+// in the air, else the body's). A field not read stays false. Game thread, no lock held. False: nothing readable.
+struct RawState { bool havePos=false,haveVel=false; float pos[3]{},vel[3]{}; };
+bool RawBody(const void* object,RawState* out) noexcept;
+// What the gravity operations hold `object` as (bits): followed (a throw / radial in flight), carried, a launch waiting for
+// its corpse's ragdoll.
+constexpr unsigned kHoldFollowed=1,kHoldCarried=2,kHoldPending=4;
+unsigned Holding(const void* object) noexcept;
 bool Landed(const Target& t) noexcept;                  // a character on the ground (a body: never)
 
 bool SetVelocity(const Target& t,const float* vel) noexcept;

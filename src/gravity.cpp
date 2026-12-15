@@ -494,6 +494,46 @@ bool Velocity(const Target& t,float* vel) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
+static bool RawVec(void* b,std::size_t fn,float* out) noexcept {
+    if(!b)return false;
+    const float* v=reinterpret_cast<BodyVecFn>(image+fn)(b);
+    if(!v || !Readable(v,12))return false;
+    std::memcpy(out,v,12);
+    return true;
+}
+
+bool RawBody(const void* object,RawState* out) noexcept {
+    *out=RawState{};
+    Target t;
+    if(!TargetOf(object,kNoBody,&t))return false;
+    __try {
+        const auto* o=static_cast<const unsigned char*>(t.obj.obj);
+        void* b=nullptr;
+        switch(t.kind) {
+        case Kind::body:case Kind::ragdoll:b=BodyOf(t.body);break;
+        case Kind::cling:b=At<void*>(o,t.ctrl+kClingBody);break;
+        case Kind::walk:b=At<void*>(o,t.ctrl+kWalkBody);break;
+        case Kind::none:return false;
+        }
+        out->havePos=RawVec(b,kGetPos,out->pos);
+        if(t.kind==Kind::cling && !o[t.ctrl+kClingLanded] && At<std::int32_t>(o,t.ctrl+kClingMode)==0) {
+            std::memcpy(out->vel,o+t.ctrl+kClingVel,12);out->haveVel=true;
+        } else {
+            out->haveVel=RawVec(b,kGetVel,out->vel);
+        }
+        return out->havePos || out->haveVel;
+    } __except(EXCEPTION_EXECUTE_HANDLER){*out=RawState{};return false;}
+}
+
+unsigned Holding(const void* object) noexcept {
+    unsigned bits=0;
+    for(const auto& f:followed)
+        if(f.t && f.t.obj.obj==object)bits|=kHoldFollowed|(f.held ? kHoldCarried : 0u);
+    for(const auto& p:pending)
+        if(p.t && p.t.obj.obj==object)bits|=kHoldPending;
+    return bits;
+}
+
 bool Landed(const Target& t) noexcept {
     if(!Live(t))return false;
     __try {

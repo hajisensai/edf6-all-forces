@@ -265,6 +265,46 @@ unsigned Ranked(const Bucket* table,unsigned used,int team,unsigned* order) noex
 }
 }  // namespace
 
+unsigned CollectTeamObjects(int team,const unsigned char** out,unsigned most) noexcept {
+    auto* const manager=At<unsigned char*>(image,kTeamManager);
+    if(!manager || team<0 || team>=kTeams)return 0;
+    auto* const lock=reinterpret_cast<CRITICAL_SECTION*>(manager+kTeamLock);
+    if(!TryEnterCriticalSection(lock))return 0;
+    unsigned n=0;
+    __try {
+        const auto rows=At<const unsigned char*>(manager,kTeamRows);
+        const auto head=rows ? At<const unsigned char*>(rows+static_cast<std::size_t>(team)*kTeamRowStride,0) : nullptr;
+        const unsigned char* node=head ? At<const unsigned char*>(head,kNodeLeft) : nullptr;
+        for(unsigned k=0;node && node!=head && k<kWalkMost && n<most;++k) {
+            const auto o=At<const unsigned char*>(node,kNodeObject);
+            if(o)out[n++]=o;
+            const auto right=At<const unsigned char*>(node,kNodeRight);
+            if(!At<std::uint8_t>(right,kNodeIsNil)) {
+                node=right;
+                for(auto l=At<const unsigned char*>(node,kNodeLeft);!At<std::uint8_t>(l,kNodeIsNil);l=At<const unsigned char*>(node,kNodeLeft))node=l;
+            } else {
+                auto p=At<const unsigned char*>(node,kNodeParent);
+                while(!At<std::uint8_t>(p,kNodeIsNil) && node==At<const unsigned char*>(p,kNodeRight)){node=p;p=At<const unsigned char*>(p,kNodeParent);}
+                node=p;
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){n=0;}
+    LeaveCriticalSection(lock);
+    return n;
+}
+
+void NameObject(const unsigned char* o,char* cls,std::size_t clsSize,char* sgo,std::size_t sgoSize) noexcept {
+    cls[0]=0;sgo[0]=0;
+    __try {
+        if(!ClassName(At<const unsigned char*>(o,0),cls,clsSize))std::snprintf(cls,clsSize,"?");
+        const wchar_t* file=nullptr;std::size_t length=0;
+        if(!SgoHash(o,&file,&length))return;
+        std::size_t i=0;
+        for(;i<length && i+1<sgoSize;++i)sgo[i]=file[i]>32 && file[i]<127 ? static_cast<char>(file[i]) : '_';
+        sgo[i]=0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
+
 void Tick() noexcept {
     if(!Cfg().debug || Cfg().perfProbe<1)return;
     const ULONGLONG t=GetTickCount64();
