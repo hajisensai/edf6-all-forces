@@ -47,7 +47,7 @@ constexpr unsigned char kObjNoTarget=0x80;
 constexpr std::size_t kFnPos=0x10,kFnBest=0x20,kFnSelf=0x28,kFnResult=0x30,kFnWeighs=0x38,kFnBytes=0x40;
 constexpr double kShrink=1.0-0x1p-18,kSlack=1e-15;
 constexpr float kLeastWeight=1.0f/64.0f;   // lighter (or not finite): kept apart, so one light member does not widen every query
-constexpr float kCell=8.0f;   // the default cell (ini TargetGridCell): the grid doubles it when the members spread (npc_grid.h budget); 32 m scored ~440 members a pick in a stress crowd
+constexpr float kCell=32.0f;   // the default cell (ini TargetGridCell): the grid doubles it when the members spread (npc_grid.h budget); 8 m measured no better in stress:100 and 22% slower in bench:2000 (2026-12-15)
 
 template<class T> T Rd(const void* p,std::size_t off) noexcept {
     T v;std::memcpy(&v,static_cast<const unsigned char*>(p)+off,sizeof(v));return v;

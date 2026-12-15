@@ -546,12 +546,12 @@ K('SoldierSearchFlat', 'soldierSearchFlat', BOOL, True,
   ini=(
       '; 原版士兵自己的索敌提速：原版每次把所有敌队的红黑树走一遍、每个敌人两次间接调用；开启后按每队缓存的顺序数组直接扫，结果（最近的敌人、距离、敌人数）与原版完全相同。',
       '; 1 = 开（默认），0 = 原版。运行中改了即生效（同一次启动内对照用）；Debug=1 时日志会抽样核对结果（TARGETGRID SEARCH MISMATCH）。')),
-K('TargetGridCell', 'targetGridCell', INT, '8',
+K('TargetGridCell', 'targetGridCell', INT, '32',
   lo='4', hi='64',
   note=("the cell (m) of the nearest-enemy pick's team grids (target_grid.h; the grid doubles it when the members spread); read at each step's build",),
   ini=(
       '; 士兵/敌人「找最近的敌人」所用网格的格子边长（米，4~64）：敌人扎堆时格子小一些查得快，答案与原版完全相同。',
-      '; 默认 8；运行中改了下一步生效（同一次启动内对照用，例如改成 32 对比旧版本）。')),
+      '; 默认 32（2026-12-15 同局对照：8 在 stress:100 持平、bench:2000 慢 22%）；运行中改了下一步生效（同一次启动内对照用）。')),
 K('ParticleThrottle', 'particleThrottle', BOOL, True,
   note=('high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live',),
   ini=(
