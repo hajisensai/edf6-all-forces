@@ -344,6 +344,10 @@ void TierChecks() {
     Check(show(true,false,true,false,true)==3,"a member destroyed while the far model stands: it stays until the singles are in");
     Check(show(false,false,false,true,false)==0 && show(false,true,false,false,false)==1,"no far group: the single near only");
     Check(show(false,false,true,true,false)==0,"no far group, destroyed, far: nothing (no far model to be wrong)");
+    // Missing from the draw near the player (none, placed, given up).
+    Check(sp::NearMissing(false,false,false),"near, builds something, not placed: missing");
+    Check(!sp::NearMissing(false,true,false) && !sp::NearMissing(true,false,false) && !sp::NearMissing(false,false,true),
+          "placed, building nothing (a ruin without `_gr`) or given up: not missing");
 }
 
 void NeedsChecks() {

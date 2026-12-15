@@ -813,6 +813,10 @@ inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool far
     return s;
 }
 
+// A single within `near` of the player missing from the frame's draw: one that builds something, not placed, not given
+// up on (failed / stuck). Counted after the frame's attaches (streamworld_props.cpp CountNearMissing).
+inline bool NearMissing(bool none,bool placed,bool givenUp) noexcept { return !none && !placed && !givenUp; }
+
 // What a let-go item leaves for the render thread (docs/streamworld-props.md §3.6). The render thread draws the frame
 // the game thread recorded last while the game thread runs the next one's steps (docs/frame-pacing-re.md: the frame's
 // end 0x111CC20 records a signal and waits for it), and that draw walks the Preload's render units (Preload +0xC0 /
