@@ -11617,14 +11617,18 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-native",
+    "plugin-support",
     "pylib-model",
     "sim",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
    ],
    "scripts": [
+    "tests/test_map_retile.py",
     "tests/test_worldmap_buildings.py",
     "tools/terrain_check.py"
    ]

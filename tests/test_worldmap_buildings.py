@@ -186,6 +186,8 @@ class Geometry(unittest.TestCase):
     def test_ids_and_textures(self) -> None:
         self.assertEqual(bg.stable_id(0, 0, 0), bg.stable_id(0, 0, 0))
         self.assertEqual(len({bg.stable_id(cx, cz, k) for cx in (-1, 0, 1) for cz in (-1, 0, 1) for k in range(5)}), 45)
+        cut = bg.texture_pixels(bg.cut_tex('old_eu_1')).astype(np.float64)
+        self.assertAlmostEqual(cut.mean() / bg.texture_pixels('old_eu_1').mean(), bg.CUT_SHADE, delta=0.02)
         a = bg.texture_pixels('old_eu_1')
         self.assertEqual(a.shape, (bg.TEX, bg.TEX, 3))
         self.assertTrue(np.array_equal(a, bg.texture_pixels('old_eu_1')))
@@ -521,6 +523,90 @@ class Shots(unittest.TestCase):
                                'built slot 1 (b_1@30): the shot line is b_1@-30'])
 
 
+class PackCollision(unittest.TestCase):
+    """building_shots.triangles_from_pack / hkcms.shape_triangles on a synthetic collision.hkt (no game): a compound
+    whose instances are rotated, scaled and moved, and convex debris bodies at their cinfo positions sharing one hull
+    (2026-12-15: the judge picked the reader by trying Cms then Compound, and both read a debris hull as garbage)."""
+
+    @staticmethod
+    def collision() -> tuple[bytes, np.ndarray, list]:  # noqa: ANN205
+        import hkcms_build
+        import hkfile
+        from test_map_retile import synthetic_tagfile
+        tf = synthetic_tagfile()
+        b = hkcms_build.Builder(tf)
+        so = b.string_object('tower_0007.tower_0007')
+        tri = np.array([[[0, 0, 0], [2, 0, 0], [0, 1, 0]], [[2, 0, 0], [2, 1, 0], [0, 1, 0]]], np.float64)
+        meshes = [hkcms_build.make_mesh(*p) for p in hkcms_build.soup_tiles(tri)]
+        shapes = [b.mesh(m, so) for m in meshes] * 2                 # the same mesh twice, placed two ways
+        comp = b.compound(shapes, [m.domain for m in meshes] * 2, [(m.max_key + 1).bit_length() for m in meshes] * 2,
+                          so, [(0.0, 0.0, 0.0), (5.0, 1.0, -3.0)])
+        h = math.sqrt(0.5)
+        inst = comp.value['instances']['elements'].target
+        inst[1]['rotation'].set_vec((0.0, h, 0.0, h))                # 90 degrees about +y
+        inst[1]['scale'].set_vec((2.0, 3.0, 1.0))
+        inst[1]['flags'].set_int(0x46)
+        bodies = hkfile.Physics(tf).bodies()
+        bodies[0].value['name'].set_target(tf.string('tower_0007.tower_0007'))
+        bodies[0].set_shape(comp)
+        for k, pos in ((1, (10.0, 2.0, 0.0)), (2, (-4.0, 6.0, 1.0))):    # the probe's cube hull, shared
+            bodies[k].value['name'].set_target(tf.string(f'tower_0007_hk.tower_0007_hk_col|tower_0007_hk00{k}'))
+            bodies[k].value['position'].set_vec((*pos, 0.0))
+        rot = np.array([[0, 0, 1], [0, 1, 0], [-1, 0, 0]], np.float64)      # the quaternion's matrix
+        want = np.concatenate([tri, (tri * (2.0, 3.0, 1.0)) @ rot.T + (5.0, 1.0, -3.0)])
+        return tf.write(), want, [(10.0, 2.0, 0.0), (-4.0, 6.0, 1.0)]
+
+    @staticmethod
+    def canon(t: np.ndarray) -> list:
+        return sorted(tuple(sorted(map(tuple, np.round(x, 3)))) for x in t)
+
+    def test_compound_instances_placed_by_their_transform(self) -> None:
+        import hkcms
+        import hktag
+        hkt, want, _ = self.collision()
+        tag, buf = hktag.Tag(hkt), bytearray(hkt)
+        item = hkcms.bodies(tag)['tower_0007.tower_0007']
+        comp = hkcms.Compound(tag, buf, item)
+        self.assertTrue(comp.transformed)
+        self.assertEqual(self.canon(comp.triangles()), self.canon(want))
+        self.assertEqual(self.canon(hkcms.shape_triangles(tag, buf, item)), self.canon(want))
+        self.assertEqual(comp.transforms[1].flags, 0x46)
+        # the in-place editors still refuse it: its meshes' space is not the compound's
+        self.assertEqual(hkcms.compound_unsupported(tag, buf, item), 'compound instance 1 has a transform')
+        with self.assertRaises(NotImplementedError):
+            comp.set_heights(lambda p: p[:, 1])
+
+    def test_triangles_from_pack_reads_every_body(self) -> None:
+        import bigmap
+        import building_shots as bs
+        hkt, want, at = self.collision()
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'EDF6BLDPK_T.MAD'), 'wb') as f:
+                f.write(bigmap.Marc(5, [('collision.hkt', hkt)]).build())
+            got = bs.triangles_from_pack(d)
+        self.assertEqual(sorted(got), ['tower_0007', 'tower_0007_hk'])
+        self.assertEqual(self.canon(got['tower_0007']), self.canon(want))
+        hk = got['tower_0007_hk']
+        self.assertEqual(hk.shape, (24, 3, 3))                  # two cubes of 6 quad faces, two triangles each
+        for k, pos in enumerate(at):                             # each cube (+-1) around its body's position
+            cube = hk[12 * k:12 * k + 12].reshape(-1, 3)
+            np.testing.assert_allclose(cube.min(0), np.array(pos) - 1, atol=1e-6)
+            np.testing.assert_allclose(cube.max(0), np.array(pos) + 1, atol=1e-6)
+
+    def test_no_probe_data_is_a_fail_not_a_judge(self) -> None:
+        import building_shots as bs
+        rows = ['t SWOBJ refused: not in a mission', 't CMD probe swobj n=4']
+        why = bs.no_data(rows)
+        self.assertIsNotNone(why)
+        self.assertIn('nothing to judge', why)
+        self.assertIn('1 SWOBJ', why)
+        self.assertIsNone(bs.no_data(['t SWOBJ tag=survey label=empty slot=0 row=0 x0=-1.000 z=-1.000 step=1.00 h=000']))
+        # what the run script judges with: FAIL before it reads the pack (a folder without one would raise there)
+        with tempfile.TemporaryDirectory() as d:
+            report = bs.judge_pack(rows, os.path.join(d, 'no-pack'), d, [('a', 0.0)])
+        self.assertEqual(report, {'slots': {}, 'ok': False, 'missing': [why]})
+
+
 class Debris(unittest.TestCase):
     """The prefractured `_hk` pieces (pylib/building_hk.py)."""
 
@@ -553,12 +639,21 @@ class Debris(unittest.TestCase):
             self.assertLessEqual(n, d.cells[0] * d.cells[1] * d.slabs)      # an L leaves cells empty
             self.assertEqual(n % d.slabs, 0)
             self.assertEqual((len(d.bodies), len(d.mapo[1])), (n, n))
+            # the building's own textures; its broken faces the same darkened (no shared placeholder material)
+            own = {bg.facade_tex(s), s.roof_tex}
+            self.assertTrue({pt.tex for pt in d.parts} <= own | {bg.cut_tex(t) for t in own}, {pt.tex for pt in d.parts})
+            if d.slabs > 1:
+                self.assertIn(bg.cut_tex(s.roof_tex), {pt.tex for pt in d.parts})
             up = [pt for pt in d.parts if pt.tex == s.roof_tex][0]
             area = 0.0
             for t in up.tris:
                 a, b, c = up.pos[t].astype(np.float64)
                 area += 0.5 * float(np.cross(b - a, c - a)[1])
-            self.assertAlmostEqual(area, s.area(), delta=1e-3 * s.area())       # the top slab's tops: the footprint
+            o, hs = bh.debris_rings(s)                                           # the top slab's tops: the footprint
+            want = abs(bf.area(o)) - sum(abs(bf.area(h)) for h in hs)           # (simplified by DEBRIS_TOL)
+            self.assertAlmostEqual(area, want, delta=1e-3 * want)
+            self.assertAlmostEqual(want, s.area(), delta=0.05 * s.area())
+            self.assertEqual(d.cells, (1, 1))                                    # a piece is a whole storey
             pos = np.concatenate([pt.pos for pt in d.parts])
             lo, hi = s.outer().min(0), s.outer().max(0)
             self.assertGreaterEqual(pos[:, 1].min(), -1e-4)

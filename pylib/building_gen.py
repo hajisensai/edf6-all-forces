@@ -100,9 +100,20 @@ def _rect(img: np.ndarray, x0: float, y0: float, x1: float, y1: float, rgb) -> N
     img[int(y0 * TEX):int(y1 * TEX), int(x0 * TEX):int(x1 * TEX)] = rgb
 
 
+CUT = 'cut_'                      # `cut_<texture>`: that texture darkened, a debris piece's broken faces (building_hk)
+CUT_SHADE = 0.55
+
+
+def cut_tex(name: str) -> str:
+    """The broken-face texture of the building texture `name`: the same picture darkened (texture_pixels)."""
+    return CUT + name
+
+
 def texture_pixels(name: str) -> np.ndarray:
     """The TEX x TEX RGB uint8 image of a texture `<style>_<tint>` / roof / base (row 0 the top: the storey's ceiling;
-    u across one bay). Deterministic."""
+    u across one bay), or `cut_<one of those>`: it times CUT_SHADE. Deterministic."""
+    if name.startswith(CUT):
+        return (texture_pixels(name[len(CUT):]).astype(np.float64) * CUT_SHADE).astype(np.uint8)
     rng = np.random.default_rng(int(hashlib.sha1(name.encode()).hexdigest()[:8], 16))
     img = np.zeros((TEX, TEX, 3), np.float64)
     if name in ROOFS or name == BASE:

@@ -167,7 +167,10 @@ def parse(rows: list[str]) -> tuple[dict[tuple[str, int], Survey], list[Shot]]:
 
 # ------------------------------------------------------------------------------------------------ the models
 def triangles_from_pack(folder: str) -> dict[str, np.ndarray]:
-    """stem -> its collision triangles (local, (N, 3, 3)) from the one pack's MAD in `folder`."""
+    """stem -> its collision triangles (model space, (N, 3, 3)) from the one pack's MAD in `folder`: every body whose
+    name's group (before the first '.') is the stem, read by its shape's type (hkcms.body_triangles: a compressed mesh,
+    a compound of them over 127 primitives, the convex hulls of a `<stem>_hk` group's debris pieces at their cinfo
+    positions). A shape this cannot read raises: a judge on half a model would be wrong."""
     import bigmap
     import hkcms
     import hktag
@@ -177,14 +180,15 @@ def triangles_from_pack(folder: str) -> dict[str, np.ndarray]:
     with open(os.path.join(folder, mads[0]), 'rb') as f:
         hkt = bigmap.Marc.parse(f.read()).get('collision.hkt')
     tag, buf = hktag.Tag(hkt), bytearray(hkt)
-    out = {}
+    poses = hkcms.body_poses(tag)
+    unknown: dict[str, int] = {}
+    parts: dict[str, list[np.ndarray]] = {}
     for name, item in hkcms.bodies(tag).items():
-        try:
-            shape = hkcms.Cms(tag, buf, item)
-        except Exception:  # noqa: BLE001 - a body over 127 primitives is a compound of compressed meshes
-            shape = hkcms.Compound(tag, buf, item)
-        out[name.split('.')[0]] = np.asarray(shape.triangles(), np.float64)
-    return out
+        tri = hkcms.body_triangles(tag, buf, name, item, poses, unknown)
+        parts.setdefault(name.split('.')[0], []).append(np.asarray(tri, np.float64).reshape(-1, 3, 3))
+    if unknown:
+        raise ValueError(f'{folder}: collision shapes without triangles here: {unknown}')
+    return {stem: np.concatenate(p) for stem, p in parts.items()}
 
 
 # ------------------------------------------------------------------------------------------------ collision: the survey
@@ -382,6 +386,28 @@ def missing(surveys: dict[tuple[str, int], Survey], shots: list[Shot],
             elif not os.path.isfile(s.photo):
                 out.append(f'{where}: the photo {s.photo} is not there')
     return out
+
+
+def no_data(rows: list[str]) -> str | None:
+    """Why the run left nothing to judge (no survey and no shot line in its rows: the game never entered the mission,
+    or the probe never ran), None when there is something. A run without data is a FAIL with this reason, not a judge
+    (which would read the pack and judge nothing)."""
+    surveys, shots = parse(rows)
+    if surveys or shots:
+        return None
+    swobj = sum(1 for r in rows if 'SWOBJ' in r)
+    return (f'no survey and no shot line in the log ({len(rows)} rows, {swobj} SWOBJ): the game did not enter the '
+            'mission or the probe did not run, nothing to judge')
+
+
+def judge_pack(rows: list[str], pack_dir: str, out_dir: str | None = None,
+               row: list[tuple[str, float]] | None = None) -> dict:
+    """judge against the models of the pack in `pack_dir`; a run without data (no_data) is not ok, with the reason in
+    `missing`, and the pack is not read."""
+    why = no_data(rows)
+    if why is not None:
+        return {'slots': {}, 'ok': False, 'missing': [why]}
+    return judge(rows, triangles_from_pack(pack_dir), out_dir, row)
 
 
 def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = None,
