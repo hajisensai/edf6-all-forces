@@ -585,6 +585,58 @@ class Shots(unittest.TestCase):
         self.assertEqual(got, ['damaged slot 0 (a_0@0): no photo logged',
                                'built slot 1 (b_1@30): the shot line is b_1@-30'])
 
+    @staticmethod
+    def collapse_rows(parts: int = 4) -> list[str]:
+        """A storey collapse as the plugin logs it: building 0 registered, hit, two storeys lost in two bands (the
+        lower first), each released, dust, native debris."""
+        return [f'[10:00:00.000] SWOBJ tag=row slot=0 stem=a_0 yaw=0.0 parts={parts}',
+                '[10:00:01.000] SWOBJ tag=storeys slot=0 record=1234 id=1073741840 parts=4',
+                '[10:00:05.000] SWOBJ tag=burst_hit slot=0 stem=a_0',
+                '[10:00:05.010] BUILDING CRACK record=1234 parts=1 band=1/2 tips=0 due=+150ms y=3.10',
+                '[10:00:05.010] BUILDING FX record=1234 kind=0 at=(1.0,3.1,2.0) mass=900 speed=0.0',
+                '[10:00:05.010] BUILDING CRACK record=1234 parts=1 band=2/2 tips=0 due=+300ms y=6.20',
+                '[10:00:05.010] BUILDING CRACK record=99 parts=1 band=1/1 tips=0 due=+150ms y=0.00',
+                '[10:00:05.200] BUILDING DEBRIS request record=1234 final=0 moved=0',
+                '[10:00:05.200] BUILDING RELEASE record=1234 parts=1 tips=0 shatter',
+                '[10:00:05.300] BUILDING DEBRIS spawn at=(1.0,3.1,2.0) crash=0000 pieces=12',
+                '[10:00:05.350] BUILDING RELEASE record=1234 parts=1 tips=0 shatter']
+
+    def test_storey_collapse_judged_from_the_log(self) -> None:
+        bs = self.bs
+        got = bs.collapse(self.collapse_rows())
+        self.assertTrue(got['ok'], got['why'])
+        self.assertEqual((got['cracks'], got['groups'], got['releases'], got['fx_kinds'], got['debris_pieces']), (2, 1, 2, [0], 12))
+        # not a storey building, or nothing hit while shooting: nothing to judge
+        self.assertIsNone(bs.collapse(self.collapse_rows(parts=1)))
+        self.assertIsNone(bs.collapse([r for r in self.collapse_rows() if 'burst_hit' not in r]))
+
+    def test_storey_collapse_failures(self) -> None:
+        bs = self.bs
+        rows = self.collapse_rows()
+
+        def why(drop=(), swap=None) -> list[str]:
+            rs = [r for r in rows if not any(d in r for d in drop)]
+            if swap:
+                rs = [r.replace(*swap) for r in rs]
+            return bs.collapse(rs)['why']
+        self.assertIn('not registered', why(drop=('tag=storeys',))[0])
+        self.assertTrue(any('no storey lost' in w for w in why(drop=('CRACK record=1234',))))
+        self.assertTrue(any('one batch' in w for w in why(drop=('band=2/2',))))
+        self.assertTrue(any('lowest first' in w for w in why(swap=('y=6.20', 'y=1.00'))))
+        self.assertTrue(any('nothing came loose' in w for w in why(drop=('RELEASE',))))
+        self.assertTrue(any('no dust' in w for w in why(drop=('BUILDING FX',))))
+        self.assertTrue(any('no native debris' in w for w in why(drop=('DEBRIS spawn',))))
+        self.assertTrue(any('no native debris' in w for w in why(swap=('pieces=12', 'pieces=0'))))
+        # lines after the window are not the hit's
+        late = rows[:3] + [r.replace('[10:00:05', '[10:00:15') for r in rows[3:]]
+        self.assertFalse(bs.collapse(late)['ok'])
+
+    def test_storey_collapse_needs_its_photos(self) -> None:
+        bs = self.bs
+        report = bs.judge(self.collapse_rows(), {})
+        self.assertFalse(report['ok'])
+        self.assertEqual(sorted(w for w in report['collapse']['why']), ['no hit05 photo', 'no hit10 photo', 'no hit20 photo'])
+
 
 class PackCollision(unittest.TestCase):
     """building_shots.triangles_from_pack / hkcms.shape_triangles on a synthetic collision.hkt (no game): a compound
@@ -749,6 +801,37 @@ class Slabs(unittest.TestCase):
             self.assertAlmostEqual(st['storeys'][0]['lo'][1], 0.0)
             self.assertTrue(all(c['area'] > 0 and len(c['poly']) >= 3 for c in st['contacts']))
             self.assertTrue(ms[0] > 0)
+
+    def test_probe_storeys_file(self) -> None:
+        # tools/swobj_pack.py storeys_file: what src/streamworld_objects_logic.h FindStoreys reads, each structure the
+        # props table's (kind 0 parts: the probe's)
+        import struct
+        import building_hk as bh
+        import streamworld_props as swp
+        import swobj_pack
+        models, want = {}, {}
+        for i, s in enumerate(self.shapes()):
+            d = bh.pieces(s, f'x_{i:04d}')
+            st = bg.structure_data(s, d.ys)
+            models[f'x_{i:04d}'] = {'parts': [{'mdb': f'x_{i:04d}_s{k}.mdb'} for k in range(d.slabs)], 'structure': st if d.slabs > 1 else None}
+            if d.slabs > 1:
+                want[f'x_{i:04d}'] = d.slabs
+        blob = swobj_pack.storeys_file(models)
+        self.assertEqual(blob[:4], b'SWST')
+        version, count = struct.unpack_from('<II', blob, 4)
+        self.assertEqual((version, count), (1, len(want)))
+        at, got = 12, {}
+        part = swp.Part(0, 0.0, -1.0, 0.0, (0.0, 0.0, 0.0), None, tuple('' for _ in range(6)))
+        while at < len(blob):
+            stem = blob[at:at + 48].rstrip(b'\0').decode()
+            n, = struct.unpack_from('<I', blob, at + 48)
+            st = blob[at + 52:at + 52 + n]
+            self.assertEqual(swp.structure_problems(st, (part,) * want[stem]), [])
+            got[stem] = want[stem]
+            at += 52 + n
+        self.assertEqual((at, got), (len(blob), want))
+        with self.assertRaises(ValueError):
+            swobj_pack.storeys_file({'y': {'parts': [{}, {}], 'structure': None}})
 
 
 class Debris(unittest.TestCase):

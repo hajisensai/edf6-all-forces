@@ -488,8 +488,14 @@ struct Event {
             p.dueMs=now+crack+(b ? (std::min)(ULONGLONG{600},ULONGLONG{150}*b) : 0);p.sinceMs=p.dueMs;
             for(auto k:p.fragment.parts)state.reserved[k]=1;
             Fx(0,p.fragment,0);
-            if(Cfg().debug)Log("BUILDING CRACK record=%u parts=%zu band=%zu/%zu tips=%d due=+%llums",Record(),
-                               p.fragment.parts.size(),b+1,bands.size(),p.fragment.tips,p.dueMs-now);
+            if(Cfg().debug) {
+                // y: the band's lowest point in the building's frame (pylib/building_shots.py collapse: the bands of a
+                // group go lowest first)
+                float low=(std::numeric_limits<float>::max)();
+                for(auto k:p.fragment.parts)low=(std::min)(low,model->parts[k].lo[1]);
+                Log("BUILDING CRACK record=%u parts=%zu band=%zu/%zu tips=%d due=+%llums y=%.2f",Record(),
+                    p.fragment.parts.size(),b+1,bands.size(),p.fragment.tips,p.dueMs-now,low);
+            }
             pending.push_back(std::move(p));
         }
     }

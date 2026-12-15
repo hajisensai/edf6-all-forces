@@ -38,6 +38,9 @@ RUBBLE_FRAC = 0.10     # after the hit: this share of the footprint's pixels dif
 BURN_R, BURN_G = 200, 80   # a scorch decal's red (R over, G under): not rubble
 CLIP_LEVEL = 250       # a roof pixel this bright (largest channel) is clipped
 CLIP_FRAC = 0.02       # more than this share of the roof's pixels clipped: overexposed (2026-12-15: 20.9 %)
+BURST = ('hit05', 'hit10', 'hit20')   # src/streamworld_objects_logic.h kBurstLabels: photos 0.5 / 1 / 2 s after the hit
+COLLAPSE_S = 4.0       # the storey collapse's lines counted this long after the hit (its cracks are due within 1 s)
+FALL_FRAC = 0.10       # 2 s after the hit: this share of the footprint's pixels differs from the built photo (it fell)
 DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
 # The dihedral group of the square on local (x, z): name -> 2x2 acting on column vectors (x, z).
@@ -380,6 +383,89 @@ def verdict(scores: dict[str, float]) -> tuple[str, str, float]:
     return ('wrong' if gap >= MARGIN else 'unclear'), '|'.join(tied), gap
 
 
+_CLOCK = re.compile(r'^\[(\d+):(\d+):(\d+)\.(\d+)\]')
+
+
+def _clock(row: str) -> float | None:
+    """The log row's time of day in seconds (`[hh:mm:ss.mmm]`), None without one."""
+    m = _CLOCK.match(row)
+    return None if not m else int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) + int(m.group(4)) / 1000
+
+
+def collapse(rows: list[str]) -> dict | None:
+    """Building 0's storey collapse after the probe's hit (src/streamworld_objects.cpp BurstStep; the storey collapse's
+    Debug lines, src/building_structure_runtime.cpp). None when building 0 is not a generated building of two or more
+    storeys (`SWOBJ tag=row slot=0 ... parts=N`, N < 2) or nothing was hit while shooting (no `SWOBJ tag=burst_hit`).
+    Else `ok` and what failed in `why`: building 0 registered with the storey collapse (`SWOBJ tag=storeys slot=0
+    record=R`); within COLLAPSE_S of the hit, for record R: a storey lost its support (`BUILDING CRACK`); three storeys or
+    more fell in more than one batch; each group's bands lowest first (`band=b/B` due and `y` rising together); a group
+    came loose (`BUILDING RELEASE`) after its crack; dust (`BUILDING FX`); and native debris made
+    (`BUILDING DEBRIS spawn ... pieces=N`, N > 0)."""
+    parts = 0
+    for r in rows:
+        if 'SWOBJ tag=row slot=0 ' in r:
+            parts = int(_fields(r[r.index('SWOBJ'):]).get('parts', 0))
+    hit = next((i for i, r in enumerate(rows) if 'SWOBJ tag=burst_hit' in r), None)
+    if parts < 2 or hit is None:
+        return None
+    why: list[str] = []
+    record = None
+    for r in rows[:hit]:
+        if 'SWOBJ tag=storeys slot=0 record=' in r:
+            record = _fields(r[r.index('SWOBJ'):])['record']
+    out: dict = {'storeys': parts, 'record': record}
+    if record is None:
+        why.append('building 0 is not registered with the storey collapse (no `SWOBJ tag=storeys slot=0 record=`: '
+                   'the pack\'s STOREYS file, or its structure refused)')
+        out.update(ok=False, why=why)
+        return out
+    t0 = _clock(rows[hit])
+    after = []
+    for r in rows[hit + 1:]:
+        t = _clock(r)
+        if t0 is not None and t is not None and (t - t0) % 86400 > COLLAPSE_S:
+            break
+        after.append((t, r))
+    mine = f' record={record} '
+    cracks, releases, fx, pieces = [], [], [], []
+    for t, r in after:
+        if 'BUILDING CRACK' in r and mine in r:
+            f = _fields(r[r.index('BUILDING'):])
+            b, n = (int(x) for x in f['band'].split('/'))
+            cracks.append({'t': t, 'band': b, 'bands': n, 'due': int(f['due'].strip('+ms')), 'y': float(f.get('y', 'nan'))})
+        elif 'BUILDING RELEASE' in r and mine in r:
+            releases.append(t)
+        elif 'BUILDING FX' in r and mine in r:
+            fx.append(int(_fields(r[r.index('BUILDING'):])['kind']))
+        elif 'BUILDING DEBRIS spawn' in r:
+            pieces.append(int(_fields(r[r.index('BUILDING'):])['pieces']))
+    groups: list[list[dict]] = []
+    for c in cracks:
+        if c['band'] == 1 or not groups:
+            groups.append([])
+        groups[-1].append(c)
+    out.update(cracks=len(cracks), groups=len(groups), releases=len(releases), fx_kinds=sorted(set(fx)),
+               debris=len(pieces), debris_pieces=sum(p for p in pieces if p > 0))
+    if not cracks:
+        why.append('no storey lost its support (no BUILDING CRACK for building 0)')
+    elif parts >= 3 and len(cracks) < 2:
+        why.append(f'{parts} storeys and the ones above fell in one batch (one BUILDING CRACK)')
+    for g in groups:
+        dues, ys = [c['due'] for c in g], [c['y'] for c in g]
+        if any(b <= a for a, b in zip(dues, dues[1:])) or any(not b > a for a, b in zip(ys, ys[1:])):
+            why.append(f'a group\'s bands do not go lowest first (due {dues}, y {ys})')
+    if cracks and not releases:
+        why.append('nothing came loose (no BUILDING RELEASE for building 0)')
+    elif cracks and releases[0] is not None and cracks[0]['t'] is not None and releases[0] < cracks[0]['t']:
+        why.append('a group came loose before any cracked')
+    if not fx:
+        why.append('no dust (no BUILDING FX for building 0)')
+    if not any(p > 0 for p in pieces):
+        why.append(f'no native debris (BUILDING DEBRIS spawn with pieces: {pieces or "none"})')
+    out.update(ok=not why, why=why)
+    return out
+
+
 def load_rgb(path: str) -> np.ndarray:
     from PIL import Image
     with Image.open(path) as im:
@@ -523,6 +609,26 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             report.setdefault('missing', []).append(
                 f'楼毁后无碎块/瓦砾 (cells_after_hit {d["cells_after_hit"]}, rubble share {d.get("rubble_share")})')
         report['after_hit'] = d
+    fall = collapse(rows)
+    if fall is not None:
+        # the photos as it fell: each there, and 2 s on the footprint no longer what was built
+        shot_b = by.get(('built', 0))
+        for label in BURST:
+            s = by.get((label, 0))
+            if s is None or not s.photo or not os.path.isfile(s.photo):
+                fall['ok'] = False
+                fall['why'].append(f'no {label} photo')
+            elif shot_b and shot_b.photo and os.path.isfile(shot_b.photo) and shot_b.stem in models and view_error(shot_b) is None:
+                built, now = load_rgb(shot_b.photo), load_rgb(s.photo)
+                m = footprint_mask(models[shot_b.stem], shot_b, (now.shape[1], now.shape[0]))
+                fall[f'{label}_changed'] = round(float((changed(built, now) & m).sum() / m.sum()), 4) if m.any() else 0.0
+        if fall.get('hit20_changed') is not None and fall['hit20_changed'] <= FALL_FRAC:
+            fall['ok'] = False
+            fall['why'].append(f'2 s after the hit the building looks as built ({fall["hit20_changed"]:.1%} of its footprint changed)')
+        report['collapse'] = fall
+        if not fall['ok']:
+            report['ok'] = False
+            report.setdefault('missing', []).extend(f'逐层坍塌: {w}' for w in fall['why'])
     if not report['slots']:
         report['ok'] = False
         report.setdefault('missing', []).append('no slot judged (no built survey in the log)')

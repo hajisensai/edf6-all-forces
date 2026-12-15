@@ -3,7 +3,11 @@
 //   cmake --build build --target streamworld_objects_check && build\streamworld_objects_check.exe
 #include "streamworld_objects_logic.h"
 #include "../tests/autopilot/probe_args.h"
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <utility>
 #include <string>
 #include <cwchar>
 #include <vector>
@@ -85,27 +89,74 @@ int main() {
         Check(!ParseRequest("row=a,b,c,d,e,f,g",q,&why),"a row over six");
         Check(!ParseRequest("models=a row=a",q,&why),"a row without model b");
         Check(!ParseRequest("shot=1",q,&why) && !ParseRequest("row=a shot=2",q,&why),"shot needs a row, and is 0 or 1");
+        Check(ParseRequest("",q,&why) && q.hitY==3.0f && ParseRequest("hity=0",q,&why) && q.hitY==0.0f &&
+              !ParseRequest("hity=-1",q,&why) && !ParseRequest("hity=201",q,&why) && !ParseRequest("hity=x",q,&why),
+              "the hit's height: 3 m by default, 0..200 m");
+        {
+            // The probe's storeys file (tools/swobj_pack.py storeys_file): "SWST", version, count, then stem[48] + bytes + blob.
+            const auto file=[](std::initializer_list<std::pair<const char*,std::string>> models,std::uint32_t version=kStoreysVersion) {
+                std::string b("SWST",4);
+                const auto u32=[&](std::uint32_t v){b.append(reinterpret_cast<const char*>(&v),4);};
+                u32(version);
+                u32(static_cast<std::uint32_t>(models.size()));
+                for(const auto& m:models) {
+                    std::string name(m.first);
+                    name.resize(kStemMax,'\0');
+                    b+=name;
+                    u32(static_cast<std::uint32_t>(m.second.size()));
+                    b+=m.second;
+                }
+                return b;
+            };
+            const auto find=[](const std::string& b,const char* stem,std::string* blob=nullptr) {
+                std::size_t at=0;
+                std::uint32_t bytes=0;
+                const Storeys f=FindStoreys(reinterpret_cast<const unsigned char*>(b.data()),b.size(),stem,at,bytes);
+                if(f==Storeys::kFound && blob)*blob=b.substr(at,bytes);
+                return f;
+            };
+            const std::string two=file({{"a_0","AAAA"},{"b_1",std::string("BB\0B",4)}});
+            std::string blob;
+            Check(find(two,"b_1",&blob)==Storeys::kFound && blob==std::string("BB\0B",4),"storeys: a model's structure found");
+            Check(find(two,"a_0",&blob)==Storeys::kFound && blob=="AAAA" && find(two,"c_2")==Storeys::kNone && find(two,"a")==Storeys::kNone,
+                  "storeys: the stem matched whole, none for another");
+            Check(find(file({}),"a_0")==Storeys::kNone,"storeys: an empty file names none");
+            Check(find(file({{"a_0","AAAA"}},2),"a_0")==Storeys::kBad && find("SWSX"+two.substr(4),"a_0")==Storeys::kBad,
+                  "storeys: another version or magic is malformed");
+            Check(find(two.substr(0,two.size()-1),"a_0")==Storeys::kBad && find(two+"x","a_0")==Storeys::kBad,
+                  "storeys: a short or a long file is malformed (even with the stem found first)");
+            std::string unterminated=two;
+            std::fill_n(unterminated.begin()+12,kStemMax,'s');
+            Check(find(unterminated,"b_1")==Storeys::kBad,"storeys: a stem without its NUL is malformed");
+            std::string huge=file({{"a_0","AAAA"}});
+            const std::uint32_t big=0xFFFFFFF0u;
+            std::memcpy(&huge[12+kStemMax],&big,4);
+            Check(find(huge,"a_0")==Storeys::kBad,"storeys: a size past the file is malformed");
+            Check(kBurstShots==3 && kBurstMs[0]==500 && kBurstMs[1]==1000 && kBurstMs[2]==2000 && std::strcmp(kBurstLabels[2],"hit20")==0,
+                  "the burst: 0.5 / 1 / 2 s after the hit (pylib/building_shots.py BURST)");
+        }
         // The request chain offline: the runner's command line (tests/autopilot/streamworld_objects_run.py --row sample
         // --shots, 2026-12-14: 206 bytes of arguments, cut at 159 by the autopilot's old buffers and refused) through the
         // autopilot's hand-over (probe_args.h) into the plugin's parse.
         static const char kRowLine[]="probe swobj n=4 d=200 models=ab thread=both b=edf6bldpk_sample_0000 "
-            "row=edf6bldpk_sample_0000@0,edf6bldpk_sample_0001@30,edf6bldpk_sample_0002@0,edf6bldpk_sample_0000@90 "
-            "spacing=70 shot=1 pack=EDF6BLDPK_SAMPLE cycles=0";
+            "row=edf6bldpk_sample_0000@0#6,edf6bldpk_sample_0001@30#2,edf6bldpk_sample_0002@0#7,edf6bldpk_sample_0000@90#6 "
+            "spacing=70 shot=1 hity=1.2 r=1.5 pack=EDF6BLDPK_SAMPLE cycles=0";
         char args[autopilot::kProbeArgsMax];
         Check(autopilot::ProbeArgs(kRowLine,"swobj",args,sizeof(args)) && std::strncmp(args,"n=4 ",4)==0 &&
               std::strlen(args)==std::strlen(kRowLine)-12,"the row line's arguments handed over whole");
         Request c;
         Check(ParseRequest(args,c,&why) && c.rowCount==4 && c.shot && c.spacing==70.0f && std::strcmp(c.pack,"EDF6BLDPK_SAMPLE")==0 &&
-              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f,"the row line parsed by the plugin");
+              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f && c.rowParts[2]==7 && c.hitY==1.2f &&
+              c.radius==1.5f,"the row line parsed by the plugin");
         char small[160];
         Check(!autopilot::ProbeArgs(kRowLine,"swobj",small,sizeof(small)) && small[0]==0,"too long for the buffer: not handed over cut");
         Check(!autopilot::ProbeArgs("probe swobjx n=4",  "swobj",args,sizeof(args)) && !autopilot::ProbeArgs("probes swobj",
               "swobj",args,sizeof(args)),"another probe's name is not this one");
         Check(autopilot::ProbeArgs("probe  swobj",  "swobj",args,sizeof(args)) && args[0]==0,"no arguments: an empty request");
         // The longest request a row can make (six stems of the longest, every yaw 4 characters, every other key) fits.
-        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 spacing=100 shot=1 "
-                            "b=" + std::string(39,'s') + " pack=" + std::string(39,'P') + " cycles=50 row=";
-        for(int i=0;i<kMostRow;++i)longest+=(i ? "," : "")+std::string(39,'s')+"@-360";
+        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 hity=10.5 spacing=100 shot=1 "
+                            "b=" + std::string(39,'s') + " bparts=16 pack=" + std::string(39,'P') + " cycles=50 row=";
+        for(int i=0;i<kMostRow;++i)longest+=(i ? "," : "")+std::string(39,'s')+"@-360#16";
         Check(longest.size()<autopilot::kProbeArgsMax && autopilot::ProbeArgs(longest.c_str(),"swobj",args,sizeof(args)),
               "the longest row request fits the hand-over");
         Check(RowOffset(0,4,70.0f)==-105.0f && RowOffset(3,4,70.0f)==105.0f && RowOffset(0,1,70.0f)==0.0f,"the row along +x, centred");
