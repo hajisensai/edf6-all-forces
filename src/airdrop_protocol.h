@@ -114,4 +114,31 @@ inline bool Take(Pending (&rows)[kPending],const unsigned char* carrier,std::uin
     }
     return false;
 }
+
+// The host's release of the container let go under `carrier` (its matrix `box`, airdrop.cpp TellRelease). False: no
+// NetId named, or the container not level.
+inline bool EncodeRelease(const unsigned char* carrier,const float* box,void* bytes,std::size_t size) noexcept {
+    if(!carrier || !box)return false;
+    Msg m{};
+    std::memcpy(m.carrier,carrier,32);
+    std::memcpy(m.pos,box+12,12);
+    return HeadingOf(box,m.heading) && Encode(m,bytes,size);
+}
+// What a guest does with a message of this channel (airdrop.cpp ReceiveRelease; tests/netbus_test.cpp runs it on a room).
+enum class Heard : std::uint8_t { unreadable,notHost,letGo,kept };
+// letGo(msg): this machine's carried drop of msg.carrier that waits for its host let go there (true), or none such made
+// here yet (false: the release kept kPendingMs for the drop that comes, Take).
+template<class LetGo>
+inline Heard Hear(std::uint32_t peer,bool hosting,std::uint32_t hostPeer,const void* bytes,std::size_t size,
+                  Pending (&pending)[kPending],std::uint64_t now,LetGo&& letGo) noexcept {
+    Msg m{};
+    if(!Decode(bytes,size,m))return Heard::unreadable;
+    if(hosting || peer==0 || peer!=hostPeer)return Heard::notHost;
+    if(letGo(m))return Heard::letGo;
+    Keep(pending,m,now);
+    return Heard::kept;
+}
+// A guest's drop not told its host's release lets go on its own once the host's longest carry and a margin are past
+// (airdrop.cpp Frame): its own place, which is not the host's.
+inline bool GuestGivesUp(std::uint64_t since,std::uint64_t now) noexcept { return now>=since && now-since>kGuestWaitMs; }
 }  // namespace crew::airdrop_net

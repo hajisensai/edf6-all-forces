@@ -8,7 +8,10 @@
 //  - The drill transport (underground) bores out of the ground at its entry (EmergeOffset) and back into it to leave.
 //  - Aircraft come in from, and are deleted, beyond what the observer's camera draws (GoneDistance), or in a cloud.
 #pragma once
+#include "net_object_ref.h"
+#include "wire.h"
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace crew::arrival {
@@ -268,3 +271,35 @@ inline float EntryAlong(float least,float most,float journey,float beyond) noexc
     return t>cap ? cap : t;
 }
 }  // namespace crew::arrival
+
+// ARRV (plugin_net.h channel "arrival", version 1): the host to every guest, kSinkWire bytes: magic, version, kind (1: a
+// hull boring down), the hull's reference (net_object_resolve.h: its NetId). A guest draws that hull boring down (its own
+// row; the hull is deleted by the host's native delete after it). The paradrop and the boring out need no message: every
+// machine starts them from the deployment's plan (support_dispatch.cpp BoardGround). support_arrival.cpp sends and reads it;
+// tests/netbus_test.cpp runs it on a room.
+namespace crew::arrival_net {
+constexpr std::uint32_t kMagic=0x56525241u;   // "ARRV"
+constexpr std::uint32_t kVersion=1;
+constexpr std::uint8_t kSinkKind=1;
+constexpr std::size_t kSinkWire=4+4+1+32;
+// False: no NetId named.
+inline bool EncodeSink(const unsigned char* ref,void* bytes,std::size_t size) noexcept {
+    if(!ref || !netref::IsNative(ref) || size!=kSinkWire)return false;
+    wire::Writer w(bytes,size);
+    w.U32(kMagic).U32(kVersion).U8(kSinkKind).Ref(ref,false);
+    return w.Ok();
+}
+enum class Heard : std::uint8_t { notHost,unreadable,sink };
+// A message of this channel on a guest: from its host and naming a hull (sink: `ref` set), else dropped.
+inline Heard DecodeSink(std::uint32_t peer,bool hosting,std::uint32_t hostPeer,const void* bytes,std::size_t size,
+                        unsigned char (&ref)[32]) noexcept {
+    if(hosting || peer==0 || peer!=hostPeer)return Heard::notHost;
+    wire::Reader r(bytes,size);
+    r.Skip(4);
+    const std::uint32_t version=r.U32();
+    const std::uint8_t kind=r.U8();
+    r.Ref(ref,false);
+    if(!r.Ok() || size!=kSinkWire || version!=kVersion || kind!=kSinkKind || !netref::IsNative(ref))return Heard::unreadable;
+    return Heard::sink;
+}
+}  // namespace crew::arrival_net
