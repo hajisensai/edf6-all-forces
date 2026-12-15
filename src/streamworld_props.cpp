@@ -20,6 +20,7 @@
 #include "ai_obstacle.h"
 #include "config.h"
 #include "edf_layout.h"
+#include "frame_pacing.h"
 #include "map_packs.h"
 #include "map_spawn.h"
 #include "nav_changes.h"
@@ -236,6 +237,33 @@ void FreeSlot(std::uint32_t slot) noexcept {
     if(slot>=kSlotBase && slot-kSlotBase<kMostLive)slotUsed[slot-kSlotBase]=0;
 }
 
+// The let-go Preloads the render thread may still be drawing (streamworld_props_logic.h RetireQueue, the 4344 m jump's
+// purecall): each with the fragment it (and its object) was read from and the record slot it names, freed together
+// once the frame end's fence has passed kRetireFences times. Bound: one a live slot (FreeItem) plus one a re-laid
+// ready item (Relay, its slot kept by the item), so 2 * kMostLive.
+struct Retired { ms::Shared preload; unsigned char* frag; std::uint32_t slot; };
+sp::RetireQueue<Retired> retired;
+std::size_t retiredFreed=0;                        // since the map (the summary)
+bool retireFullSaid=false;
+void FreeRetired(Retired& r) noexcept {
+    if(r.preload.ctrl)ms::DropStrong(r.preload.ctrl);
+    if(r.frag)_aligned_free(r.frag);
+    FreeSlot(r.slot);
+}
+void Retire(const ms::Shared& preload,unsigned char* frag,std::uint32_t slot) noexcept {
+    if(!preload.ctrl && !frag && !slot)return;
+    std::uint64_t fences=0;
+    RenderFencesPassed(fences);
+    if(retired.Push(Retired{preload,frag,slot},fences))return;
+    // The bound broken: kept for good (freeing it now is the draw's purecall), its slot with it.
+    if(!retireFullSaid){retireFullSaid=true;Log("SWPROP the retire queue is full (%zu): a Preload kept, never freed",retired.Size());}
+}
+void ReleaseRetired() noexcept {
+    std::uint64_t fences=0;
+    RenderFencesPassed(fences);
+    retiredFreed+=retired.Release(fences,FreeRetired);
+}
+
 // --- the table ---
 std::shared_ptr<sp::Table> ReadTable(const std::wstring& file,bool* there) {
     *there=false;
@@ -355,16 +383,36 @@ Laid LayOut(Item& it,const ms::Map& map) {
     return Laid::kOk;
 }
 
-// Everything of it let go (its object expired or never made). Back to idle.
+// Everything of it let go (its object expired or never made). Back to idle. Its Preload, fragment and slot retired, not
+// freed: its object's dtor (this frame or the last) detached it, but the draw running under these steps may still walk
+// its render units.
 void FreeItem(Item& it,const ms::Map& map) noexcept {
     if(it.object.ctrl){ms::DropWeak(it.object.ctrl);it.object=ms::Shared{};}
     if(!ms::Unregister(map,it.node,it.preload.ptr))Log("SWPROP slot %u: its MapMgr entry changed (left alone)",it.slot);
-    if(it.preload.ctrl){ms::DropStrong(it.preload.ctrl);}
+    Retire(it.preload,it.frag,it.slot);
     it.preload=ms::Shared{};
-    if(it.frag){_aligned_free(it.frag);it.frag=nullptr;}
-    FreeSlot(it.slot);
+    it.frag=nullptr;
     it.slot=0;
     it.st=St::kIdle;
+}
+
+// A ready item laid out again (the origin moved, or other parts omitted): a fresh fragment and Preload in the item's
+// slot, the old pair retired (the object made from the new one reads the fragment as long as it lives). No fragment
+// or no Preload: it.preload empty (PlaceOne fails, the caller frees the item).
+void Relay(Item& it,const ms::Map& map,float yaw,std::uint64_t omit) noexcept {
+    Retire(it.preload,it.frag,0);
+    it.preload=ms::Shared{};
+    it.frag=static_cast<unsigned char*>(_aligned_malloc(it.fragBytes,16));
+    if(!it.frag)return;
+    LocalPos(it,it.pos);
+    std::memcpy(it.laid,origin,sizeof it.laid);
+    sp::Place pl;
+    pl.local=map.records+it.slot;
+    std::memcpy(pl.pos,it.pos,sizeof pl.pos);
+    pl.yaw=yaw;
+    pl.omit=omit;
+    if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))
+        it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
 }
 
 // The single's hull in game coordinates (n points, xyz) and its footprint box; n 0: no hull (the box the position's).
@@ -447,29 +495,10 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
             Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
             return;
         }
-        if(now.omit!=it.build.omit || std::memcmp(it.laid,origin,sizeof origin)!=0) {
-            ms::DropStrong(it.preload.ctrl);it.preload=ms::Shared{};
-            LocalPos(it,it.pos);
-            std::memcpy(it.laid,origin,sizeof it.laid);
-            sp::Place pl;
-            pl.local=map.records+it.slot;
-            std::memcpy(pl.pos,it.pos,sizeof pl.pos);
-            pl.yaw=table->PropAt(it.index).yaw;
-            pl.omit=now.omit;
-            if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))
-                it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
-        }
+        if(now.omit!=it.build.omit || std::memcmp(it.laid,origin,sizeof origin)!=0)Relay(it,map,table->PropAt(it.index).yaw,now.omit);
         it.build=now;
     } else if(std::memcmp(it.laid,origin,sizeof origin)!=0) {
-        ms::DropStrong(it.preload.ctrl);it.preload=ms::Shared{};
-        LocalPos(it,it.pos);
-        std::memcpy(it.laid,origin,sizeof it.laid);
-        sp::Place pl;
-        pl.local=map.records+it.slot;
-        std::memcpy(pl.pos,it.pos,sizeof pl.pos);
-        pl.yaw=table->FarAt(it.index).yaw;
-        if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))
-            it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
+        Relay(it,map,table->FarAt(it.index).yaw,0);
     }
     const bool ok=PlaceOne(it,map);
     ++sumAttached;
@@ -1043,9 +1072,9 @@ void Summary() noexcept {
     }
     Log("SWPROP summary blocks leasing=%d live=%d tearing=%d failed=%d stuck=%zu singles=%zu fars=%zu going=%zu attached=%d far_in=%d "
         "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%lld "
-        "obstacles_out=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d",
+        "obstacles_out=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d retired=%zu retired_freed=%zu",
         counts[0],counts[1],counts[2],counts[3],stuck.size(),singles,fars,going,sumAttached,sumFarIn,sumReady,sumWorstReadyMs,
-        sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,leakedBodies,sumNearMissFrames,sumNearMissMost);
+        sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,leakedBodies,sumNearMissFrames,sumNearMissMost,retired.Size(),retiredFreed);
     sumReady=sumTorn=sumEvents=sumAttached=sumFarIn=sumNearMissFrames=sumNearMissMost=0;
     sumWorstReadyMs=sumWorstFrameUs=0.0;
 }
@@ -1070,6 +1099,12 @@ void LetGoAll(const char* why) noexcept {
     if(!blocks.empty())Log("SWPROP %s: %zu blocks, %zu items left to the ended map",why,blocks.size(),left);
     for(auto& kv:blocks)stuck.push_back(std::move(kv.second));
     blocks.clear();
+    // The retired too: their Preloads are the ended map's (its models let go with its scene), so kept like the stuck
+    // ones, never freed; their slots go with the table below.
+    if(retired.Size())Log("SWPROP %s: %zu retired Preloads left to the ended map",why,retired.Size());
+    retired.Drain([](Retired&) noexcept {});
+    retiredFreed=0;
+    retireFullSaid=false;
     std::fill(slotUsed.begin(),slotUsed.end(),std::uint8_t{0});
     slotsOutSaid=false;
     obstaclesIn=obstaclesOut=leakedBodies=0;
@@ -1465,6 +1500,7 @@ void StreamWorldPropsTick() noexcept {
     ClockStart(worker!=nullptr);
     ++tickNo;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
+    ReleaseRetired();   // first: what was let go is freed even with the props refused or turned off since
     if(!table || refused)return;
     try {
         if(!Cfg().streamWorldProps)return;
@@ -1477,6 +1513,14 @@ void StreamWorldPropsTick() noexcept {
             return;
         }
         if(!HookCollapse()){refused=true;return;}
+        // A let-go Preload waits out the render thread's draw (Retire): without the fence's count it never could.
+        std::uint64_t fences=0;
+        if(!RenderFencesPassed(fences)) {
+            refused=true;
+            Log("SWPROP refused: the render fence wait is not in (frame_pacing.cpp), a let-go Preload could not wait out the draw");
+            return;
+        }
+        if(retired.Capacity()<2*static_cast<std::size_t>(kMostLive))retired.Reserve(2*static_cast<std::size_t>(kMostLive));
         TakeFalls();
         Lap(kPhSetup);
         Prefetch(map);

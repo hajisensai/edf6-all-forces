@@ -6,6 +6,9 @@ namespace crew {
 bool InstallFramePacing() noexcept;
 // The game thread's spin on the render fence 0x111CC20 made a wait on its event.
 bool InstallRenderFence() noexcept;
+// The render fence's waits completed so far (each: the render thread has run every draw the game thread recorded before
+// it), any thread; false when the fence wait is not in (InstallRenderFence refused): the count stands still.
+bool RenderFencesPassed(std::uint64_t& count) noexcept;
 struct WorldFlushStats { std::uint64_t views,requests,submits,queries; };
 WorldFlushStats TakeWorldFlushStats() noexcept;
 // ini MaxFrameLatency set on the DXGI device once the game has made it (before the application's init).
