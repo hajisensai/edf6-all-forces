@@ -541,6 +541,12 @@ K('ExpandCull', 'expandCull', BOOL, True,
       '; 子弹命中检测提速：子弹每步扫到一个敌人时，原版把这个敌人的全部碰撞部件都交给后面逐个取出、建命令、做形状投射（不先看包围盒），敌人越密越慢。',
       '; 开启后在把部件交出去的那一步就只留包围盒碰得到这一步扫掠范围的部件；碰不到的部件本来就不会命中，命中、伤害、特效与原版相同。',
       '; 1 = 开（默认），0 = 原版。运行中改了即生效；Debug=1 时日志会抽样核对结果（EXPANDCULL MISMATCH）。')),
+K('SweepIndex', 'sweepIndex', BOOL, True,
+  note=("the bullets' casts trust a group's flat copy within its generation until the group list's hooked writers or the ragdoll's hooked on byte writes run (bullet_expand_cull.cpp): no walk of the live list on each use, a trusted use checked with chance 1/64; needs ExpandCull; read every use (docs/bullet-sweep-index-re.md)",),
+  ini=(
+      '; 子弹命中检测：在 ExpandCull 之上，同一代（每个子弹批步）内，钩住敌人碰撞组链表的写入函数和布娃娃直接改部件开关的 8 处写入，',
+      '; 组没被改写时直接用拍平副本，不再每次逐节点核对链表（每次信任使用以 1/64 的概率抽查，Debug 也一样）；命中、伤害、特效与原版相同。',
+      '; 1 = 开（默认），0 = 每次核对（只用 ExpandCull）。需 ExpandCull=1。运行中改了即生效；发现未经写入函数的改动会记 SWEEPINDEX CHANGED 并自动退回每次核对。')),
 K('ParticleThrottle', 'particleThrottle', BOOL, True,
   note=('high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live',),
   ini=(

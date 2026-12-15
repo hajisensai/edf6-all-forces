@@ -976,3 +976,14 @@ Cling 和刚体接触伤害监听器的三个调用点改为直接查固定的 0
   - 把副本合成一块连续内存、内联进表槽，少一级间接寻址。预计剔除开销再降 30–40%，约占 4000 敌时帧的 10–15%。
   - 去掉核对，约 10%。
 - 现在 horde / blast 等常规大场面锁 60 帧，只有 bench:4000 这类极限压力还慢。
+
+### 2026-12-14 · 子弹扫掠宽相（SweepIndex，叠在 ExpandCull 上）
+
+- 逆向与设计见 [bullet-sweep-index-re.md](bullet-sweep-index-re.md)。纠正 r9 的两个前提：
+  - 「写链表的代码是内联的」只说对了一半：链表结构（next / prev / 表头）只经 5 个独立函数（构造 / 析构 / Init / Clear / AddInstance）改，它们只有 6 个直接调用点，没有间接引用；但部件的 on 字节（节点 +0xA0）另有 8 处直接写，在布娃娃代码里（模式切换 0x6ED480 的 0x6ED4EC / 0x6ED537 / 0x6ED5E2，0x6E4A20 的 0x6E4A3A，0x6E49D0、0x6EC810，以及两个拆除循环），经 AddInstance 存进部件记录 +0xB0 的节点指针写入。战斗中改组的正是这条路径。所以写计数要同时钩这 6 个调用点和 8 条写入指令（cave）；正确性靠三层：副本不跨代、代内写计数、每线程每 64 次信任使用抽查一次（全二进制没能证完，发现未计数的改动就永久退回逐次核对）。
+  - 「原版已在展开前按队伍过滤」对子弹不成立：子弹收集器 `+0x38` 为 0，0x109DA0 的队伍分支（0x109E3F）整段跳过；0x232AA0 只对爆炸类弹查阵营。子弹的碰撞层是常量，与阵营无关，按阵营剔除会改变命中结果。
+- 扫掠盒是本步位移，不是整段射程；「每次投射约 180 组」的根因是 broadphase 只认识组的代表 body（部件并集盒），密集蚁群里并集盒几乎总相交，而每组只有约 1.5 / 22 个部件真被扫到。
+- 做法：每线程每代一张 4 m 均匀网格存部件盒子（拍平副本建立时插入）；每次投射查一次；myBroadphaseAABBHitCollector 的回调（0x11AA760）里，一个部件都碰不到的组不交给 addBody（列表非空时；原版回调本来就返回 false），碰到的组由 Expand 直接取查询结果。ini `SweepIndex`（默认 1）。PerfProbe 行 `PERF SWEEPINDEX`。
+- 实机（12-15 ABBA，Debug=1）：网格版 bench:4000 帧 519 ms（B 287 ms），越跑越慢；正确性对照全为 0。每发子弹真实碰到约 270 个部件，网格每次查询访问 9000–14000 个条目（约 23 ns/条），比组路径（约 4000 部件，约 7 ns/个）贵得多。网格与 broadphase 跳过已撤掉，只保留写入者闭集 + 写计数（Debug=1 也每 64 次抽查一次）。详见 [bullet-sweep-index-re.md](bullet-sweep-index-re.md) 第 5 节。
+- v2 实机：bench:4000 帧 230.4 vs 270.2 ms（−15%），bench:2000 83.9 vs 88.4 ms（−5%），0 CHANGED / 0 MISMATCH；但 `group list writes` 为 0（布娃娃的 on 字节写没被计数），抽查按副本计、随重建清零（实测 148:1）。第三版钩上 8 条 on 字节写入，抽查改为每线程累计。
+- 复测：`python tools/perfrun.py bench:2000 bench:4000 --flip "SweepIndex=0"`，看 `PERF SWEEPINDEX`（trusted / checked）与 `SWEEPINDEX CHANGED`。

@@ -400,6 +400,7 @@ bool RandomWorlds() {
         Fake f;
         Build(f,rng,1+rng.N(300),rng.N(40),rng.N(3)==0 ? 0 : 1+rng.N(60),rng.N(100),rng.N(101),kField);
         NewStep();
+        testConfig.sweepIndex=w%4!=3;   // a world in 4 with ExpandCull alone
         Collector a(1u<<20),b(1u<<20),na(1u<<20),nb(1u<<20);
         Functor fa{functorVtable,0,0},fb{functorVtable,0,0};
         for(unsigned round=0;round<40;++round) {
@@ -457,6 +458,7 @@ bool RandomWorlds() {
         }
     }
     testConfig.expandCull=true;
+    testConfig.sweepIndex=true;
     std::printf("random worlds: %u casts compared (%u cut, %u nested, %u outside, %u with a functor, %u ExpandCull=0, %u blast); "
                 "cut casts' lists %llu ids, %llu taken out (%.1f%%)\n",casts,cut,nested,outsideRuns,filteredRuns,off,blast,cutParts,cutTaken,
                 cutParts ? 100.0*static_cast<double>(cutTaken)/static_cast<double>(cutParts) : 0.0);
@@ -478,6 +480,7 @@ bool InStep() {
     for(unsigned w=0;w<40;++w) {
         Fake f;
         Build(f,rng,1+rng.N(300),1+rng.N(30),1+rng.N(60),50+rng.N(51),rng.N(101),kField);
+        testConfig.sweepIndex=w%2==0;
         Collector a(1u<<20),b(1u<<20),c(1u<<20);
         for(unsigned step=0;step<4;++step) {
             NewStep();
@@ -494,12 +497,15 @@ bool InStep() {
                 flatCopies=true;
                 if(!Subset(a,b,args,"in step",round) || !Same(c,b,"in step: the flat cut against the list walk's",round)) {
                     counting=wasCounting;
+                    testConfig.sweepIndex=true;
                     return false;
                 }
                 ++casts;
                 if(rng.N(2))continue;
-                // A list change within the step (the boxes as they are: a generation's).
+                // A list change within the step (the boxes as they are: a generation's), through the list's writers
+                // (their hooks note it; with SweepIndex=0 the copies are checked on every use instead).
                 const unsigned g=rng.N(static_cast<unsigned>(f.groups.size()));
+                if(testConfig.sweepIndex)NoteGroupWrite(f.groups[g]);
                 auto& list=f.lists[g];
                 const unsigned n=static_cast<unsigned>(list.size());
                 ++changes;
@@ -523,10 +529,13 @@ bool InStep() {
         }
     }
     const unsigned long long hits=me->stats.flatHits-before.flatHits,builds=me->stats.flatBuilds-before.flatBuilds,
-                             changed=me->stats.flatChanged-before.flatChanged;
+                             changed=me->stats.flatChanged-before.flatChanged,rewritten=me->stats.rewritten-before.rewritten,
+                             unannounced=me->stats.unannounced-before.unannounced;
     counting=wasCounting;
+    testConfig.sweepIndex=true;
     Check(hits>0,"in step: walks off a flat copy");
-    Check(changed>0,"in step: a changed list copied again");
+    Check(changed>0,"in step (ExpandCull alone): a changed list found and copied again");
+    Check(rewritten>0 && unannounced==0,"in step (SweepIndex): a written list copied again, none changed unannounced");
     std::printf("in step: %u casts in %u steps of 30, %u list changes between them; flat copies %llu hits, %llu made, %llu of them "
                 "the list changed\n",casts,40*4,changes,hits,builds,changed);
     return true;
@@ -561,6 +570,178 @@ bool KeepOne() {
     // Stock: (2,1) three times; the cut: the first active part (id 2) once, the later walks add none (the list non-empty).
     const auto cut=b.Ids();
     return Check(a.Count()==6 && cut.size()==1 && cut[0]==2,"keep-one: the first active part, once");
+}
+
+// A list changed with no call to its writers (not one of the closed set): found by the trusted copies' random check
+// (each use with chance 1/kVerifyEvery), the trust ended (every use checked from then on: the list as stock's again).
+bool Unannounced() {
+    Rng rng(77);
+    Fake f;
+    Build(f,rng,60,1,0,100,100,10.0f);
+    for(unsigned i=0;i<20;++i) {   // 20 nodes, every other one on
+        auto* const n=Zeroed(kNodeBytes);
+        Wr<void*>(n,kNodeBody,f.bodies[i]);n[kNodeOn]=i%2==0;f.lists[0].push_back(n);
+    }
+    f.Link(0);
+    for(auto* b:f.bodies)Wr<void*>(b,kBodyGroup,f.groups[0]);
+    invalidId[1]=0;   // the overlapped body: a live one (stock's addBody fetches it)
+    NewStep();
+    const bool wasShadowing=shadowing;
+    shadowing=false;
+    distrust.store(false);
+    Collector a(1u<<16),b(1u<<16);
+    const std::vector<unsigned> ids{1};
+    CastArgs args{};
+    args.from[3]=args.to[3]=1.0f;args.to[0]=10.0f;args.extent[0]=args.extent[1]=args.extent[2]=20.0f;args.ids=&ids;
+    b.Reset(nullptr);Cast(b,args);   // the copy made
+    // With debug too (the players' default) a trusted copy is checked on every kVerifyEvery'th use only.
+    shadowing=true;
+    Thread* const me=Self();
+    const auto trustedNow=[&] { return me->stats.trusted+totals.trusted.load(); };
+    const auto verifiedNow=[&] { return me->stats.verified+totals.verified.load(); };
+    const unsigned long long trusted0=trustedNow(),verified0=verifiedNow();
+    for(unsigned i=0;i<4*kVerifyEvery;++i){b.Reset(nullptr);Cast(b,args);}
+    const unsigned long long trustedN=trustedNow()-trusted0,verifiedN=verifiedNow()-verified0;
+    shadowing=false;
+    Check(trustedN>=4*kVerifyEvery-16 && verifiedN>=1 && verifiedN<=16,"with debug a trusted copy is checked on about one use in kVerifyEvery only");
+    for(auto* n:f.lists[0])n[kNodeOn]^=1;   // every node switched, no writer called
+    unsigned uses=0;
+    while(!distrust.load() && uses<16*kVerifyEvery){b.Reset(nullptr);Cast(b,args);++uses;}
+    a.Reset(nullptr);StockRun(a,ids);
+    b.Reset(nullptr);Cast(b,args);
+    const bool ok=Check(distrust.load() && uses<=16*kVerifyEvery,"an unannounced change found (each use checked with chance 1/kVerifyEvery)") &&
+                  Subset(a,b,args,"after the trust ended",0);
+    std::printf("unannounced change: found after %u uses, the trust ended\n",uses);
+    distrust.store(false);
+    shadowing=wasShadowing;
+    NewStep();
+    return ok;
+}
+
+// A trusted copy used only a few times per generation (made again each one), across generations, its list changed
+// mid-generation without a writer: found by the thread's random check (its xorshift over all copies and generations,
+// never reset; a per-copy count, zeroed with each copy, never reached kVerifyEvery and was never checked).
+bool FewUsesPerGeneration() {
+    Rng rng(78);
+    Fake f;
+    Build(f,rng,60,1,0,100,100,10.0f);
+    for(unsigned i=0;i<20;++i) {
+        auto* const n=Zeroed(kNodeBytes);
+        Wr<void*>(n,kNodeBody,f.bodies[i]);n[kNodeOn]=i%2==0;f.lists[0].push_back(n);
+    }
+    f.Link(0);
+    for(auto* b:f.bodies)Wr<void*>(b,kBodyGroup,f.groups[0]);
+    invalidId[1]=0;
+    const bool wasShadowing=shadowing;
+    shadowing=true;   // debug, the players' default
+    distrust.store(false);
+    Collector b(1u<<16);
+    const std::vector<unsigned> ids{1};
+    CastArgs args{};
+    args.from[3]=args.to[3]=1.0f;args.to[0]=10.0f;args.extent[0]=args.extent[1]=args.extent[2]=20.0f;args.ids=&ids;
+    unsigned gens=0;
+    for(;gens<8*kVerifyEvery && !distrust.load();++gens) {
+        NewStep();
+        for(unsigned i=0;i<5;++i){b.Reset(nullptr);Cast(b,args);}
+        f.lists[0][3][kNodeOn]^=1;   // a part switched, no writer called
+        for(unsigned i=0;i<5;++i){b.Reset(nullptr);Cast(b,args);}
+    }
+    const bool ok=Check(distrust.load(),"10 uses a generation across generations: an unannounced change found");
+    std::printf("few uses a generation: an unannounced change found after %u generations of 10 uses\n",gens);
+    distrust.store(false);
+    shadowing=wasShadowing;
+    NewStep();
+    return ok;
+}
+
+// Executable bytes for the on byte checks (a page of their own).
+unsigned char* ExecCopy(const unsigned char* code,std::size_t n) {
+    auto* const p=static_cast<unsigned char*>(VirtualAlloc(nullptr,4096,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
+    if(!p)std::abort();
+    std::memcpy(p,code,n);
+    return p;
+}
+using RecordFn=void(*)(unsigned char* record);
+
+// The ragdoll's on byte writes: each site in the hooked image a jump to its cave, the cave the one BuildOnByteCave makes;
+// each cave run (as at its site: the record in rbx / rcx / rdi+r14, the node in rax, r15b 0) writes the byte as stock
+// and bumps the group's counter and the write count. Then the stock code at 0x6EC810's tail run in the hooked image
+// (0x6EC82C: `mov rax,[rbx+0B0h]`, the write, `add rsp,20h; pop rbx; ret`), and the hooked Clear call at 0x6EC7A6 on an
+// empty fake group: each bumps the counters.
+bool OnByteWrites() {
+    bool ok=true;
+    auto* const record=Zeroed(0xC0);
+    auto* const node=Zeroed(kNodeBytes);
+    auto* const group=Zeroed(kGroupBytes);
+    Wr<void*>(record,0xB0,node);Wr<void*>(record,0xB8,group);
+    const auto stamp=[&] { return groupStamps[StampSlot(group)].load(); };
+    // The registers around a cave: rax, rcx, rflags before (0..2) and after (3..5).
+    static std::uint64_t regs[6];
+    const auto regsAt=reinterpret_cast<std::uintptr_t>(regs);
+    // mov r11,regs; mov [r11+18h],rax; mov [r11+20h],rcx; pushfq; pop r10; mov [r11+28h],r10; pop r15/r14/rdi/rbx; ret
+    unsigned char post[]{0x49,0xBB,0,0,0,0,0,0,0,0,0x49,0x89,0x43,0x18,0x49,0x89,0x4B,0x20,0x9C,0x41,0x5A,0x4D,0x89,0x53,0x28,
+                         0x41,0x5F,0x41,0x5E,0x5F,0x5B,0xC3};
+    std::memcpy(post+2,&regsAt,8);
+    unsigned char* const back=ExecCopy(post,sizeof(post));
+    for(const OnByteSite& o:kOnByteSites) {
+        const unsigned char* const at=image+o.Write();
+        if(at[0]!=0xE9){std::printf("FAIL: the on byte write %X not redirected\n",o.Write());ok=false;continue;}
+        const unsigned char* const placed=at+5+Rd<std::int32_t>(at,1);
+        unsigned char want[kOnByteCaveMax];
+        const std::size_t n=BuildOnByteCave(want,sizeof(want),o,&groupStamps[0],&groupWrites,at+kOnByteWriteSize);
+        ok=Check(n && std::memcmp(placed,want,n)==0,"the installed on byte cave the built one") && ok;
+        const std::size_t m=BuildOnByteCave(want,sizeof(want),o,&groupStamps[0],&groupWrites,back);
+        unsigned char* const cave=ExecCopy(want,m);
+        // push rbx/rdi/r14/r15; rbx = rdi = rcx (the record), r14 = r15 = 0 (ZF set); rax = [rcx+0B0h]; stc;
+        // mov r11,regs; mov [r11],rax; mov [r11+8],rcx; pushfq; pop r10; mov [r11+10h],r10; mov r11,cave; jmp r11.
+        unsigned char pre[]{0x53,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xD9,0x48,0x8B,0xF9,0x45,0x33,0xF6,0x45,0x33,0xFF,
+                            0x48,0x8B,0x81,0xB0,0x00,0x00,0x00,0xF9,
+                            0x49,0xBB,0,0,0,0,0,0,0,0,0x49,0x89,0x03,0x49,0x89,0x4B,0x08,0x9C,0x41,0x5A,0x4D,0x89,0x53,0x10,
+                            0x49,0xBB,0,0,0,0,0,0,0,0,0x41,0xFF,0xE3};
+        const auto c=reinterpret_cast<std::uintptr_t>(cave);
+        std::memcpy(pre+28,&regsAt,8);
+        std::memcpy(pre+52,&c,8);
+        unsigned char* const run=ExecCopy(pre,sizeof(pre));
+        const unsigned char value=o.write[0]==0xC6 ? o.write[6] : 0;
+        node[kNodeOn]=static_cast<unsigned char>(value^1);
+        const unsigned s0=stamp();const unsigned long long w0=groupWrites.load();
+        std::memset(regs,0,sizeof(regs));
+        reinterpret_cast<RecordFn>(run)(record);
+        ok=Check(node[kNodeOn]==value && stamp()==s0+2 && groupWrites.load()==w0+2,
+                 "an on byte cave: the byte as stock writes it, the group's counter and the write count up before and after") && ok;
+        constexpr std::uint64_t kFlags=0xCD5;   // CF PF AF ZF SF DF OF
+        ok=Check(regs[0]==reinterpret_cast<std::uintptr_t>(node) && regs[3]==regs[0] && regs[1]==reinterpret_cast<std::uintptr_t>(record) &&
+                 regs[4]==regs[1] && (regs[2]&0x41)==0x41 && (regs[5]&kFlags)==(regs[2]&kFlags),
+                 "an on byte cave: rax, rcx and the flags (CF and ZF set) as they were") && ok;
+        VirtualFree(run,0,MEM_RELEASE);VirtualFree(cave,0,MEM_RELEASE);
+    }
+    {   // the hooked image's own code: push rbx; sub rsp,20h; mov rbx,rcx; mov rax,image+0x6EC82C; jmp rax
+        unsigned char pre[]{0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+        const auto target=reinterpret_cast<std::uintptr_t>(image+0x6EC82C);
+        std::memcpy(pre+10,&target,8);
+        unsigned char* const run=ExecCopy(pre,sizeof(pre));
+        node[kNodeOn]=1;
+        const unsigned s0=stamp();const unsigned long long w0=groupWrites.load();
+        reinterpret_cast<RecordFn>(run)(record);
+        ok=Check(node[kNodeOn]==0 && stamp()==s0+2 && groupWrites.load()==w0+2,
+                 "0x6EC810's on byte write run in the hooked image: the counters up") && ok;
+        VirtualFree(run,0,MEM_RELEASE);
+    }
+    {   // the hooked Clear call (0x6EC7A6) on an empty group: its list's sentinel linked to itself, the rest zero
+        auto* const sentinel=Zeroed(kNodeBytes);
+        Wr<void*>(sentinel,0,sentinel);Wr<void*>(sentinel,8,sentinel);
+        auto* const g=Zeroed(kGroupBytes);
+        Wr<void*>(g,kGroupList,sentinel);
+        const unsigned char* const site=image+0x6EC7A6;
+        const auto clear=reinterpret_cast<RecordFn>(const_cast<unsigned char*>(site+5+Rd<std::int32_t>(site,1)));
+        const unsigned s0=groupStamps[StampSlot(g)].load();const unsigned long long w0=groupWrites.load();
+        clear(g);
+        ok=Check(groupStamps[StampSlot(g)].load()==s0+2 && groupWrites.load()==w0+2 && Rd<void*>(sentinel,0)==sentinel,
+                 "the hooked Clear call run on the image: the group's counter up before and after") && ok;
+    }
+    VirtualFree(back,0,MEM_RELEASE);
+    std::printf("on byte writes: %zu caves run, the image's own write and Clear run\n",std::size(kOnByteSites));
+    return ok;
 }
 
 bool Throws() {
@@ -907,6 +1088,7 @@ int main(int argc,char** argv) {
     if(nt->FileHeader.TimeDateStamp!=0x678CCB46)return 1;
     if(!LoadStockCopy(argv[1])){std::puts("FAIL: a second (stock) mapping");return 1;}
     functorVtable[2]=reinterpret_cast<void*>(&FunctorCall);
+    testConfig.sweepIndex=true;
     if(!SetUpStore(image) || !SetUpStore(stock)){std::puts("FAIL: the reader");return 1;}
     testConfig.expandCull=true;
     testConfig.perfProbe=1;
@@ -920,6 +1102,9 @@ int main(int argc,char** argv) {
     if(!CallsTo(kBuildCall,kBuild) || !CallsTo(kRayBuildCall,kRayBuild)){std::puts("FAIL: a build call redirected without debug");return 1;}
     if(!CallsTo(kSettleCall,kSettle)){std::puts("FAIL: the settle call redirected before the load's end");return 1;}
     if(!PatchCast()){std::puts("FAIL: the fake cast");return 1;}
+    for(const WriterSite& w:kWriterSites)
+        if(CallsTo(w.site,w.target)){std::printf("FAIL: the writer call %X not redirected\n",w.site);return 1;}
+    if(!writersHooked){std::puts("FAIL: the group list writers not hooked");return 1;}
     Unarmed();
     if(!SettleChain() || failures){std::printf("FAIL: %d checks\n",failures);return 1;}
     Records();
@@ -927,6 +1112,9 @@ int main(int argc,char** argv) {
     InStep();
     KeepOne();
     Throws();
+    Unannounced();
+    FewUsesPerGeneration();
+    OnByteWrites();
     if(failures){std::printf("FAIL: %d checks\n",failures);return 1;}
     ReportBulletExpandCull(1);
     Timing(400,false);

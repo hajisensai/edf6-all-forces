@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <new>
 #include <vector>
 
@@ -32,6 +33,7 @@ using ValidFn=int(__fastcall*)(void*,unsigned);
 using BodyFn=const unsigned char*(__fastcall*)(void*,unsigned);
 using AabbFn=void(__fastcall*)(const void*,const void*,float*);
 using HitsFn=const unsigned char*(__fastcall*)(void*);
+using WriterFn=std::uintptr_t(__fastcall*)(unsigned char*,std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t);
 
 bool counting=false,shadowing=false,installed=false;
 bool flatCopies=true;   // the cut walks off the groups' flat copies (the test turns it off to time the list walk)
@@ -43,6 +45,14 @@ std::atomic<unsigned> stepStart{1};  // the generation the batch step began with
 std::atomic<unsigned> stepNo{0};     // the batch steps (a sample's step)
 std::atomic<unsigned long long> settleCount{0};   // the settles with entries since the load (a sample's)
 SettleFn settleNext=nullptr;
+// The group lists' write counters (groupStamps; also bumped by the on byte caves' lock inc, kOnByteSites), whether every
+// writer call and on byte write is hooked, whether a copy was ever found changed without a write (the trust ended).
+std::atomic<unsigned> groupStamps[kStampSlots];
+std::atomic<unsigned long long> groupWrites{0};
+static_assert(sizeof(groupStamps[0])==4 && std::atomic<unsigned>::is_always_lock_free,"the caves' lock inc dword");
+static_assert(sizeof(groupWrites)==8 && std::atomic<unsigned long long>::is_always_lock_free,"the caves' lock inc qword");
+bool writersHooked=false;
+std::atomic<bool> distrust{false};
 LARGE_INTEGER qpc0{},qpcFreq{};
 unsigned long long tsc0=0;
 
@@ -87,6 +97,10 @@ struct Thread {
     BoxCache cache;
     Stats stats;
     unsigned tick=0,settleTick=0,nextSample=0;
+    // SweepIndex: which trusted copy uses are checked against the live list: each with chance 1/kVerifyEvery, from this
+    // thread's xorshift32 (not a fixed period: a copy used on a period sharing a factor with kVerifyEvery would be
+    // checked always or never; not per copy: a copy used fewer times in its generation would never be).
+    unsigned verifyRng=0x9E3779B9u;
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
     FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
@@ -110,7 +124,8 @@ struct Totals {
         lookups{0},misses{0},unbounded{0},walkTicks{0},boxTicks{0},outside{0},filtered{0},sampled{0},shadowed{0},mismatches{0},
         unreadDiffs{0},unarmed{0},rechecked{0},stale{0},settleSampled{0},settleShadowed{0},settleMismatches{0},spanShadowed{0},
         spanMismatches{0},rayShadowed{0},rayMismatches{0},unmatched{0},settleCalls{0},settles{0},flatHits{0},flatBuilds{0},
-        flatChanged{0},flatGroupCulled{0},flatChecked{0},flatMismatches{0};
+        flatChanged{0},flatGroupCulled{0},flatChecked{0},flatMismatches{0},trusted{0},verified{0},unannounced{0},
+        rewritten{0};
     std::atomic<unsigned> unreadMask{0};
 } totals;
 std::atomic<unsigned> loggedMismatches{0},loggedUnread{0},loggedStale{0},loggedFlat{0};
@@ -129,6 +144,8 @@ void Flush(Stats& s) noexcept {
     add(totals.rayShadowed,s.rayShadowed);add(totals.rayMismatches,s.rayMismatches);add(totals.unmatched,s.unmatched);
     add(totals.flatHits,s.flatHits);add(totals.flatBuilds,s.flatBuilds);add(totals.flatChanged,s.flatChanged);
     add(totals.flatGroupCulled,s.flatGroupCulled);add(totals.flatChecked,s.flatChecked);add(totals.flatMismatches,s.flatMismatches);
+    add(totals.trusted,s.trusted);add(totals.verified,s.verified);add(totals.unannounced,s.unannounced);
+    add(totals.rewritten,s.rewritten);
     if(s.unreadMask)totals.unreadMask.fetch_or(s.unreadMask,std::memory_order_relaxed);
     s=Stats{};
 }
@@ -230,21 +247,57 @@ template<class Out> void Walk(const unsigned char* group,Out&& out) {
         if(node[kNodeOn])out(Rd<unsigned>(Rd<const unsigned char*>(node,kNodeBody),kBodyId));
 }
 
+// A write to the group's list (its writers' hooks, before and after the write): copies made before it are stale.
+void NoteGroupWrite(const void* group) noexcept {
+    groupStamps[StampSlot(group)].fetch_add(1,std::memory_order_acq_rel);
+    groupWrites.fetch_add(1,std::memory_order_relaxed);
+}
+// The thread's next xorshift32 draw (the trusted uses' check: low bits 0).
+unsigned NextVerify(Thread& t) noexcept {
+    unsigned x=t.verifyRng;x^=x<<13;x^=x>>17;x^=x<<5;
+    return t.verifyRng=x;
+}
+// Whether copies are trusted between writes: SweepIndex on, every writer call hooked, none found changed without one.
+bool Trusting() noexcept { return writersHooked && Cfg().sweepIndex && !distrust.load(std::memory_order_relaxed); }
+
 // The group's flat copy this generation on this thread: the slot's when it is the group's, this generation's, and the
-// live list is still its (Same); else made from the live list now (its active parts' boxes the cache's, counted as
-// lookups). Null (walk the list) without the table or when the copy could not be allocated.
+// live list is still its; else made from the live list now (its active parts' boxes the cache's, counted as lookups).
+// Still its: trusted with SweepIndex (no write through the list's writers nor to a part's on byte by the ragdoll since
+// the copy; this thread's every kVerifyEvery'th trusted use checked against the live list, debug or not), else checked (Same) on every use. Null (walk the list) without the
+// table or when the copy could not be allocated.
 const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,unsigned gen) {
     if(!t.flats || !flatCopies)return nullptr;
     Stats& s=t.stats;
     const std::uintptr_t key=reinterpret_cast<std::uintptr_t>(group);
-    FlatGroup& f=t.flats[static_cast<std::size_t>((static_cast<unsigned long long>(key>>4)*0x9E3779B97F4A7C15ull)>>(64-kFlatBits))];
+    const unsigned slot=static_cast<unsigned>((static_cast<unsigned long long>(key>>4)*0x9E3779B97F4A7C15ull)>>(64-kFlatBits));
+    FlatGroup& f=t.flats[slot];
+    // The counter before the list is read: a write after this read makes the copy stale.
+    const unsigned stamp=groupStamps[StampSlot(group)].load(std::memory_order_acquire);
     const auto* const head=Rd<const unsigned char*>(group,kGroupList);
     if(f.group==group && f.gen==gen) {
-        if(f.Same(head)){++s.flatHits;return &f;}
-        ++s.flatChanged;
-        if(loggedFlat.fetch_add(1,std::memory_order_relaxed)<8)
-            Log("EXPANDCULL FLAT group %p: its list changed in the generation (%u active parts in the copy); copied again",
-                static_cast<const void*>(group),f.active);
+        if(f.head==head && f.stamp==stamp && Trusting()) {
+            if((NextVerify(t)&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+            ++s.verified;
+            if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
+            if(groupStamps[StampSlot(group)].load(std::memory_order_acquire)!=stamp) {
+                ++s.rewritten;   // a counted write ran while it was checked (another thread): stale, not unannounced
+            } else {
+            ++s.unannounced;
+            distrust.store(true,std::memory_order_relaxed);
+            Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
+                "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
+            }
+        } else if(f.stamp!=stamp && Trusting()) {
+            ++s.rewritten;
+        } else if(f.Same(head)) {
+            ++s.flatHits;
+            return &f;
+        } else {
+            ++s.flatChanged;
+            if(loggedFlat.fetch_add(1,std::memory_order_relaxed)<8)
+                Log("EXPANDCULL FLAT group %p: its list changed in the generation (%u active parts in the copy); copied again",
+                    static_cast<const void*>(group),f.active);
+        }
     }
     ++s.flatBuilds;
     f.group=nullptr;
@@ -266,11 +319,11 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
             recs.push_back({node,body,id,on,{}});
         }
         if(!f.Build(recs,ids,boxes))return nullptr;
+        s.lookups+=f.active;
+        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;
     } catch(const std::bad_alloc&) {
         return nullptr;
     }
-    s.lookups+=f.active;
-    f.group=group;f.head=head;f.gen=gen;
     return &f;
 }
 
@@ -457,6 +510,26 @@ std::uintptr_t __fastcall Settle(unsigned char* queue,void* flag,void* hitSet,st
         }
     } after{queue && Rd<std::uint64_t>(queue,kQueueCount)!=0};
     return settleNext(queue,flag,hitSet,r9);
+}
+
+// ---- the group list writers' hooks ----
+// A group list writer's call (rcx the group): the group's copies stale before and after it (an exception too).
+template<unsigned kTarget>
+std::uintptr_t __fastcall Writer(unsigned char* group,std::uintptr_t a,std::uintptr_t b,std::uintptr_t c,std::uintptr_t d,
+                                 std::uintptr_t e) {
+    NoteGroupWrite(group);
+    struct After { const void* g; ~After() { NoteGroupWrite(g); } } after{group};
+    return reinterpret_cast<WriterFn>(image+kTarget)(group,a,b,c,d,e);
+}
+void* WriterHook(unsigned target) noexcept {
+    switch(target) {
+    case 0x109220: return reinterpret_cast<void*>(&Writer<0x109220>);
+    case 0x1093E0: return reinterpret_cast<void*>(&Writer<0x1093E0>);
+    case 0x109750: return reinterpret_cast<void*>(&Writer<0x109750>);
+    case 0x109900: return reinterpret_cast<void*>(&Writer<0x109900>);
+    case 0x109470: return reinterpret_cast<void*>(&Writer<0x109470>);
+    default: return nullptr;
+    }
 }
 
 // ---- the debug shadow checks (the step-3 build's call 0x2382B6, the ray build's 0x238014) ----
@@ -717,6 +790,50 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }
 }  // namespace
 
+namespace {
+// SweepIndex's hooks, over an installed ExpandCull: the group lists' writer calls and the ragdoll's direct writes of a
+// part's on byte (all or none: without them the copies are checked on every use, as ExpandCull alone).
+void InstallSweepIndex() noexcept {
+    bool sites=true;
+    for(const WriterSite& w:kWriterSites)sites=sites && CallsTo(w.site,w.target) && WriterHook(w.target);
+    for(const OnByteSite& o:kOnByteSites)
+        sites=sites && edf::Matches(image,o.load,o.loadBytes,o.loadSize) && edf::Matches(image,o.Write(),o.write,kOnByteWriteSize);
+    if(!sites) {
+        Log("SWEEPINDEX REFUSED: a group list writer call or on byte write not the stock code: copies checked on every use");
+    } else {
+        constexpr std::size_t kAll=std::size(kWriterSites)+std::size(kOnByteSites);
+        static_assert(kOnByteWriteSize<=sizeof(Done::stock),"an on byte write's stock bytes fit");
+        Done done[kAll]{};
+        unsigned n=0;
+        bool ok=true;
+        for(const WriterSite& w:kWriterSites) {
+            Done& d=done[n];
+            d.rva=w.site;d.size=5;std::memcpy(d.stock,image+w.site,5);
+            bool changed=false;
+            if(!edf::RedirectCall(image+w.site,image+w.target,WriterHook(w.target),changed) || !changed){ok=false;break;}
+            ++n;
+        }
+        for(const OnByteSite& o:kOnByteSites) {
+            if(!ok)break;
+            unsigned char cave[kOnByteCaveMax];
+            const std::size_t size=BuildOnByteCave(cave,sizeof(cave),o,&groupStamps[0],&groupWrites,
+                                                   image+o.Write()+kOnByteWriteSize);
+            Done& d=done[n];
+            d.rva=o.Write();d.size=kOnByteWriteSize;std::memcpy(d.stock,o.write,kOnByteWriteSize);
+            if(!size || !edf::RedirectToCode(image+o.Write(),o.write,kOnByteWriteSize,cave,size,edf::Branch::kJump)){ok=false;break;}
+            ++n;
+        }
+        writersHooked=ok && n==kAll;
+        if(!writersHooked)
+            Log("SWEEPINDEX REFUSED: a group list writer call or on byte write not hooked (%u of %zu), %s: copies checked on every use",
+                n,kAll,Undo(done,n) ? "all put back" : "NOT all put back");
+    }
+    Log("SWEEPINDEX group copies trusted between list writes (ini SweepIndex, now %d): %zu writer calls and %zu ragdoll on "
+        "byte writes %s, a trusted use checked with chance 1/%u",Cfg().sweepIndex ? 1 : 0,std::size(kWriterSites),
+        std::size(kOnByteSites),writersHooked ? "hooked" : "NOT hooked",kVerifyEvery);
+}
+}  // namespace
+
 bool InstallBulletExpandCull() noexcept {
     if(!image)return false;
     for(const auto& f:kFingerprints)
@@ -737,7 +854,7 @@ bool InstallBulletExpandCull() noexcept {
     tsc0=__rdtsc();
     unsigned char* const cave=MakeWalkCave();
     if(!cave){Log("EXPANDCULL REFUSED: no cave page, nothing installed");return false;}
-    Done done[8]{};
+    Done done[16]{};
     unsigned n=0;
     const auto redirect=[&](unsigned site,unsigned target,void* to) noexcept {
         Done& d=done[n];
@@ -763,6 +880,7 @@ bool InstallBulletExpandCull() noexcept {
         Log("EXPANDCULL bullets' sweeps put only the parts they can reach in their lists (ini ExpandCull, now %d; cut once the "
             "damage settle is chained)%s",Cfg().expandCull ? 1 : 0,
             shadowing ? " (shadow check: every 256th cast and the first after every 8th settle, its step-3 and ray lists)" : "");
+        InstallSweepIndex();
         return true;
     }
     const bool undone=Undo(done,n);
@@ -799,7 +917,10 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         rayMismatches=take(totals.rayMismatches),unmatched=take(totals.unmatched),settleCalls=take(totals.settleCalls),
         settles=take(totals.settles),flatHits=take(totals.flatHits),flatBuilds=take(totals.flatBuilds),
         flatChanged=take(totals.flatChanged),flatGroupCulled=take(totals.flatGroupCulled),flatChecked=take(totals.flatChecked),
-        flatMismatches=take(totals.flatMismatches);
+        flatMismatches=take(totals.flatMismatches),
+        trusted=take(totals.trusted),verified=take(totals.verified),unannounced=take(totals.unannounced),
+        rewritten=take(totals.rewritten),
+        writes=groupWrites.exchange(0,std::memory_order_relaxed);
     const unsigned mask=totals.unreadMask.exchange(0,std::memory_order_relaxed);
     if(!counting || !Cfg().perfProbe || !(casts+outside+filtered))return;
     // TSC ticks to ms: the counter's rate since the install.
@@ -825,5 +946,9 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         settleShadowed,settleMismatches,mismatches,unmatched,unreadDiffs,mask,
         flatHits+flatBuilds ? 100.0*static_cast<double>(flatHits)/static_cast<double>(flatHits+flatBuilds) : 0.0,flatHits,
         flatBuilds,flatChanged,flatGroupCulled,flatChecked,flatMismatches);
+    Log("PERF SWEEPINDEX %u frames: copies %llu trusted (%llu checked against the list, %llu changed with no write: %s), "
+        "%llu made again after a write; group list writes %llu",
+        frames,trusted,verified,unannounced,distrust.load(std::memory_order_relaxed) ? "trust ended" : "trusted",rewritten,
+        writes);
 }
 }  // namespace crew
