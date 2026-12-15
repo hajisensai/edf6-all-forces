@@ -3535,8 +3535,8 @@ edf6_feedback_fixture(support_source_test support_source tests/support_source_te
 # The online channels on a room of machines in one process (tests/netbus_fixture.h: 1 host + 3 guests over a stand-in for
 # EDF6Coop's extension transport; docs/support-network.md 「离线多端测试总线」): every case `ctest --test-dir build -R ^netbus_`.
 edf6_feedback_fixture(netbus_test netbus_bus tests/netbus_test.cpp bus)
-target_sources(netbus_test PRIVATE src/sub_support_net.cpp src/carrier_drone_net.cpp src/qmark_protocol.cpp)
-foreach(_netbus_case fault late loss baseline list)
+target_sources(netbus_test PRIVATE src/sub_support_net.cpp src/carrier_drone_net.cpp src/qmark_protocol.cpp src/support_protocol.cpp)
+foreach(_netbus_case fault late loss link baseline list)
   add_test(NAME netbus_${_netbus_case} COMMAND netbus_test ${_netbus_case})
 endforeach()
 edf6_feedback_fixture(edf41dragon_control_fixture edf41dragon_control tests/edf41dragon_control_fixture.cpp)

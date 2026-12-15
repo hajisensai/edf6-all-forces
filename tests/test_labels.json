@@ -7011,6 +7011,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -7021,6 +7022,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -7031,6 +7033,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -7041,6 +7044,18 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "netbus_link": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -7051,6 +7066,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -7061,6 +7077,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
     "plugin-native",
     "plugin-net",
     "plugin-support"

@@ -194,65 +194,86 @@ test was performed for this implementation. Native ID creation/registration and
 crew/entry adapters have their own private-image tests; these do not establish a
 live multiplayer acceptance result.
 
+## 扩展传输 ABI 3（EDF6Coop 2.11.0）
+
+`support_net.cpp` 只认 EDF6Coop 扩展 ABI 3（`coop_extension_api.h`，抄自 edf-coop-stable `src/extension_api.h`；
+对接说明是那边的 `docs/extension-abi-v3.md`，协议是 `docs/extension-transport.md`）。没有 ABI 3 的成员由房间本身
+拒绝（`mod_room.cpp CoopDependencyProblem`，房间协议 56、要求 EDF6Coop 2.11.0），不写退回分支。
+
+- **按 peer**：`room()` 给 `rosterVersion`，`peer(rosterVersion, i)` 给每个成员各自的 `generation` 与状态。roster
+  变了（成员、房主、世界）才算房间变了：挂起，再按同一批机器恢复（房主换新 epoch）或等下一局。单个 peer 的
+  generation 变了（DOWN / 重连）只是那个 peer 的事（`RefreshPeers`）：丢掉给它排队的消息，`Session::LinkDown`
+  （房主：只要那个客人重新 hello；客人：房主链路断了就保留 epoch、立刻重新 hello），epoch 不变、其他成员和各
+  通道都不受影响；链路重新 READY 时 `Session::LinkUp` 让客人下一帧就 hello。
+- **每 peer 会话号**：`peerSessions[p] = (generation × 常数) ^ 握手`，交给通道栈 `plugin_net_logic.h Peers`：
+  会话号变了先对各通道 `left(p)`，握手重新完成后 `joined(p)`。需要补发当前状态的通道在 `joined` 里做。
+  - 空投（`airdrop.cpp AirdropJoined`）、到场沉没（`support_arrival.cpp ArrivalJoined`）：房主把有持久效果的
+    一次性消息存进 `plugin_net::Retained`（放箱存 `kGuestWaitMs`，沉没存 `kSinkMs`），新会话的 peer 重发一遍；
+    接收端对同一条消息幂等。
+  - 航母无人机（`carrier_drone_net.h kRetryMs`）：客人保留最后一个请求，房主会话重建且请求不到 15 秒时原样
+    重发（同一 nonce）；房主按 nonce 去重，最多执行一次。同 epoch 内上下文暂时不就绪只是暂停，nonce 两边都保留。
+- **lane**：每个通道注册时带 lane（`support_net.cpp RegisterPluginChannels`）：输入类 `laneInput`、载具
+  `laneVehicle`、支援 `laneSupport`（支援协议自己也在这条）、指挥 `laneCommand`、地形 / 建筑的大流量
+  `laneBulk`、其余 `laneOther`。lane 之间互不排队，地形破坏的突发不会压住驾驶输入。
+- **WOULD_BLOCK**：`send` 说积压满了不算故障：消息进 `net_outbox.h Outbox`，下一帧开头按（peer, lane）原顺序
+  先发；peer 的 generation 结束就丢掉。只要最新值的数据（潜艇快照、战机油门、敌人姿态等）走 `sendState`。
+- 每帧末 `api.flush()`，本帧的发送立刻成包。
+- `worldEpoch` 只在本机有意义，插件不跨机比较它；跨机一致的是房主选的支援 epoch。
+
 ## 离线多端测试总线
 
-`tests/netbus_fixture.h` 把 N 台机器（1 房主 + N-1 客人）放进一个进程：每台跑生产的通道栈
-`plugin_net_logic.h Stack`（Registry / Peers / RoomWatch，`plugin_net.cpp` 现在只是它的单例外壳），
-下面是一个按 EDF6Coop 扩展传输语义建模的进程内总线（依据 `D:/APP/edf6_directnet` 的
-`docs/extension-transport.md`、`coop_extension_api.h`，以及本仓库 `support_net.cpp RunSupportNetTick`）：
+`tests/netbus_fixture.h` 把 N 台机器（1 房主 + N-1 客人）放进一个进程。每台跑的生产代码：通道栈
+`plugin_net_logic.h Stack`（Registry / 按 peer 的 Peers / RoomWatch）、支援会话 `support_protocol.cpp Session`
+（真实的 hello / welcome 握手、`LinkDown` / `LinkUp` / `PeerHandshake`）、`net_outbox.h Outbox`；夹具自己写的只有
+`support_net.cpp RunSupportNetTick` 围着它们的那段顺序（`Bus::Run`，逐行对应）和传输。传输按 EDF6Coop ABI 3 建模
+（edf-coop-stable `docs/extension-transport.md`、`docs/extension-abi-v3.md`）：
 
-- 扩展消息只走房主链路：房主 ↔ 客人直达，客人 → 客人由房主中继（两跳，计入发送者和房主两份上行）。
-- 可靠消息（`send`）按发送者有序到达，除非发出时的 generation 已结束。
+- 按 peer：每个客人有一条到房主的链路、各自的 generation；客人 → 客人由房主中继（两跳，计入房主上行），
+  这一对的 generation 由两条链路共同决定（任一条断了就断：Coop 的 HOST_LOST）。一条链路的故障只属于它。
+- 可靠消息（`send`）按发送者有序到达，除非这一对的 generation 结束（丢掉，不再交付）。发送者对一个 peer 的
+  积压超过 `Config::pendingCap` 返回 WOULD_BLOCK（什么都不排队：背压）。
 - 状态消息（`sendState`）按（发送者，key）带序号：比已排队或已取的旧就丢，新的原地覆盖未读的那条；
-  可配置丢包（`Config::stateLoss`）和抖动乱序（`Config::stateJitterMs`）。
-- generation：房间任何变化（成员、就绪）结束当前 generation，清空所有排队和在途消息，
-  `transportFrames` 帧后传输再就绪。`Config::scope` 决定故障范围：`room`（现在的 EDF6Coop：一个会话一个
-  generation）或 `link`（EDF6Coop 正在做的按成员就绪：只断一个客人的链路，epoch 保留）。
-- 收件箱上限 `inboxCap`（EDF6Coop 4096，超了会话失效 = 一次 generation 故障），每帧最多取
-  `perFrameCap`（`support_net.cpp kMostMessages`）。
-- 每台机器的一帧照 `RunSupportNetTick`：没就绪 → 挂起（通道收到房间消失）；generation 变了 → 本帧挂起；
-  否则（重新）开始、告知上下文、收消息、跑本机世界、再告知上下文。支援握手只取其结果（`Session` 自己由
-  `support_protocol_test` 覆盖）：开始后 `handshakeFrames` 帧 Ready，epoch 是房主本次开始新选的，全员 Ready
-  后 `peersReady`（各通道的 `joined`）。
-- 任务中途有成员离开 / 加入 = 房间形状变了：所有在跑的机器拒绝恢复，等下一局（`Start` 的
-  "the room's machines changed"）。
+  可配置丢包（`Config::stateLoss`，每跳）和抖动乱序（`Config::stateJitterMs`）。
+- 收件箱上限 `inboxCap`：超了线上的消息原地等（背压，不是故障）；每帧最多取 `perFrameCap`
+  （`support_net.cpp kMostMessages`）。
+- 故障：`FaultLink(id)` 按 `Config::scope`：`link` 只断那个客人的链路，`room` 断全部链路（房主卡顿）；
+  `transportFrames` 帧后以新 generation 恢复。`Reroster()`：同一批机器换新 roster（Coop 换世界）：全员挂起再恢复，
+  房主换新 epoch。`Leave` / `Join`：房间的机器变了，在跑的机器拒绝恢复、等下一局。
+- `Endpoint::lateMs`：链路很晚才第一次通的成员（载入慢），房间不等它先玩起来。
 
 `tests/netbus_test.cpp` 在总线上跑生产通道：注册行、编解码和接收逻辑都是生产代码（`sub_support::Protocol`、
-`carrier_drone_net::Protocol`、`qmark_net::Link`、`airdrop_net` Hear / Take / GuestGivesUp、
-`arrival_net` EncodeSink / DecodeSink、`jetlever::Book`）；测试只写 .cpp 里夹在它们和游戏对象之间的几行胶水
-（标了 glue：找哪个对象、谁在跑它）。为此抽出的生产接缝：`airdrop_protocol.h` 的 `EncodeRelease` / `Hear` /
-`GuestGivesUp`、`support_arrival_logic.h` 的 `arrival_net`、`qmark_protocol.h` 的 `Link`（房间、发送节奏、
-收件校验）、`jet_lever_protocol.h` 的 `Book`（槽位、节奏、就绪、加入时重发），`airdrop.cpp` /
-`support_arrival.cpp` / `qmark.cpp` / `jet_lever_net.cpp` 改为调它们。总线每台机器每帧的通道更新次数与
-`RunSupportNetTick` 一致：房间变了才在收包前更新一次，帧末必更新一次（`netbus_bus` 校验稳定房间每帧一次）。
+`carrier_drone_net::Protocol`、`qmark_net::Link`、`airdrop_net` Hear / Take / GuestGivesUp / Told、
+`arrival_net` EncodeSink / DecodeSink / Told、`jetlever::Book`）；测试只写 .cpp 里夹在它们和游戏对象之间的几行胶水
+（标了 glue：找哪个对象、谁在跑它；空投、沉没的 `joined` 胶水与 `AirdropJoined` / `ArrivalJoined` 一致）。
 
 ### 一条命令
 
 ```
+cmake --build build --target netbus_test
 ctest --test-dir build -R ^netbus_ --output-on-failure
 ```
 
-（先 `cmake --build build --target netbus_test`。）五个用例：`netbus_bus`（总线模型自检：中继、顺序、
-latest-wins、收件箱溢出、成员离开、单链路故障）、`netbus_fault`（a：房间 generation 在各通道消息在途时
-结束）、`netbus_late`（b：一个成员的支援握手比别人晚 6 秒，房间已经在玩）、`netbus_loss`（c：一半状态
-消息丢失、其余乱序）、`netbus_baseline`（4 人房带宽基线，打印）、`netbus_list`（打印已知不收敛名单和
-尚未接上总线的通道）。`netbus_test link` 跑单链路故障（`Scope::link`）并打印结果，不判红绿：那种传输还没做。
+七个用例：`netbus_bus`（总线模型自检：中继、顺序、latest-wins、收件箱背压、WOULD_BLOCK 进 outbox、每帧上限、
+成员离开、换 roster、单链路故障只断那一对且 epoch 不变）、`netbus_fault`（a：全部链路在各通道消息在途时断开）、
+`netbus_late`（b：一个成员的链路在事件之后 1.5 秒才第一次通）、`netbus_loss`（c：一半状态消息丢失、其余乱序）、
+`netbus_link`（单个客人的链路断开，ABI 3 的常态）、`netbus_baseline`（4 人房带宽基线，打印）、`netbus_list`
+（打印已知不收敛名单和尚未接上总线的通道）。
 
 ### 已知不收敛
 
 `netbus_test.cpp kKnownRed` 是复制层改造的工作清单：名单里的（通道，场景）必须仍然不收敛（修好了测试会红，
-提醒从名单删掉），名单外的必须收敛。当前名单与尚未接上总线的通道见下表（`netbus_test list` 打印同一份）。
+提醒从名单删掉），名单外的必须收敛。2026-12-15（ABI 3 迁移）起名单为空：
 
-已接上总线的 6 个通道（`fault` / `late` / `loss` 三个场景；`link` 只打印）：
-
-| 通道 | fault (a) | late (b) | loss (c) | link（打印） | 不收敛原因 |
+| 通道 | fault (a) | late (b) | loss (c) | link | 修法 |
 |---|---|---|---|---|---|
-| submarine drones | 绿 | 绿 | 绿 | 红 | link：协议在上下文丢失时退役 epoch，保留 epoch 的单链路恢复对不上（对接按成员就绪时要处理） |
-| carrier drones | **红** | 绿 | 绿 | 红 | 客人的出击请求随 generation 丢失后不重发（设计上不重试：结果不明的请求不能执行两次），玩家按键无效 |
-| airdrop | **红** | **红** | 绿 | 红 | 房主唯一一条放箱消息丢失 / 发在晚加入者握手之前且无 `joined` 补发：客人 270 秒后在自己位置放箱 |
-| arrival | **红** | **红** | 绿 | 红 | 房主唯一一条沉没消息丢失 / 发在晚加入者握手之前且无 `joined` 补发：客人永远看不到下沉 |
+| submarine drones | 绿 | 绿 | 绿 | 绿 | 单链路断开不再让上下文失效，epoch 不退役 |
+| carrier drones | 绿 | 绿 | 绿 | 绿 | 房主会话重建时原样重发最后一个请求（同一 nonce，房主去重） |
+| airdrop | 绿 | 绿 | 绿 | 绿 | 房主保留放箱消息，`joined` 时补发 |
+| arrival | 绿 | 绿 | 绿 | 绿 | 房主保留沉没消息，`joined` 时补发 |
 | qmark | 绿 | 绿 | 绿 | 绿 | |
 | jet lever | 绿 | 绿 | 绿 | 绿 | |
+
+（变异核对：把 `Retained::Each` 和航母重发改成空操作后，fault / late / link 里这三个通道照旧变红。）
 
 尚未接上总线的 20 个通道（`kNotOnBus`，各自的游戏接缝还没抽）：command（mapcmd）、pvp、enemy control、
 gravity、floatgun、ultimate、blackhole、barrage（一次性事件，`barrage.cpp:808` 发送失败只记日志）、
@@ -264,43 +285,42 @@ combined arms、disc、fortress AA。
 
 `netbus_test baseline`：1 房主 + 3 客人，帧 16 ms，单程延迟 40 ms，总线上的全部通道持续活动 60 秒
 （潜艇 2 艘、每人一个 Q 标记、房主的 NPC 战机油门持续变化），每台机器每秒包数 / 字节数。
-只覆盖已接上总线的通道；合包改造前后用同一条命令对比。（2026-12-15 总线改为每帧一次通道更新后重测，数字不变：
-各通道按时间节奏发送，不随更新次数变。）
+只覆盖已接上总线的通道；合包改造前后用同一条命令对比。2026-12-15 ABI 3 后重测：通道数字不变，新增的
+「support session」一行是支援会话的 hello / welcome 保活（客人每秒 1 条 hello，房主回 welcome）；之前的总线
+没跑真实的 `Session`，所以没有这一行。
 
 | machine | channel | sent pkt/s | sent B/s | relayed pkt/s | relayed B/s | received pkt/s | received B/s |
 |---|---|---:|---:|---:|---:|---:|---:|
 | host 0 | submarine drones | 26.8 | 7504 | 0.0 | 0 | 0.0 | 0 |
 | host 0 | qmark | 3.0 | 384 | 6.0 | 768 | 3.0 | 384 |
 | host 0 | jet lever | 21.9 | 961 | 0.0 | 0 | 0.0 | 0 |
-| host 0 | **total** | 51.6 | 8849 | 6.0 | 768 | 3.0 | 384 |
+| host 0 | support session | 3.0 | 636 | 0.0 | 0 | 3.0 | 636 |
+| host 0 | **total** | 54.6 | 9485 | 6.0 | 768 | 6.0 | 1020 |
 | guest 1 | submarine drones | 0.0 | 0 | 0.0 | 0 | 8.9 | 2497 |
 | guest 1 | qmark | 3.0 | 384 | 0.0 | 0 | 3.0 | 384 |
 | guest 1 | jet lever | 0.0 | 0 | 0.0 | 0 | 7.3 | 321 |
-| guest 1 | **total** | 3.0 | 384 | 0.0 | 0 | 19.2 | 3202 |
-| guest 2 | submarine drones | 0.0 | 0 | 0.0 | 0 | 8.9 | 2497 |
-| guest 2 | qmark | 3.0 | 384 | 0.0 | 0 | 3.0 | 384 |
-| guest 2 | jet lever | 0.0 | 0 | 0.0 | 0 | 7.3 | 321 |
-| guest 2 | **total** | 3.0 | 384 | 0.0 | 0 | 19.2 | 3202 |
-| guest 3 | submarine drones | 0.0 | 0 | 0.0 | 0 | 8.9 | 2497 |
-| guest 3 | qmark | 3.0 | 384 | 0.0 | 0 | 3.0 | 384 |
-| guest 3 | jet lever | 0.0 | 0 | 0.0 | 0 | 7.3 | 321 |
-| guest 3 | **total** | 3.0 | 384 | 0.0 | 0 | 19.2 | 3202 |
+| guest 1 | support session | 1.0 | 212 | 0.0 | 0 | 1.0 | 212 |
+| guest 1 | **total** | 4.0 | 596 | 0.0 | 0 | 20.2 | 3414 |
 
-读法：qmark 每台每秒给每个对端发 1 条（客人的 3 条里 2 条经房主中继，房主的 relayed 列即中继量）；sent 按收件人计（房主广播给 3 个客人记 3 条）：潜艇和战机油门是房主的 state，房主发的 26.8 / 21.9 条平分到 3 个客人。房主上行 = sent + relayed（约 9.6 KB/s）。2026-12-15 记录。
+（guest 2、guest 3 与 guest 1 相同。）读法：qmark 每台每秒给每个对端发 1 条（客人的 3 条里 2 条经房主中继，房主的
+relayed 列即中继量）；sent 按收件人计（房主广播给 3 个客人记 3 条）：潜艇和战机油门是房主的 state，房主发的
+26.8 / 21.9 条平分到 3 个客人。房主上行 = sent + relayed（约 10.3 KB/s）。
 
 ## 玩家提示
 
 扩展通道起不来时，HUD 在模块提示下方显示原因和缺的是哪一边（`support_net_notice.h`，`hud.cpp NetBanner`）。
-同一原因持续 4 秒后显示（EDF6Coop 自己的抖动在 2–3 秒内：房间租约 2 秒、链路 3 秒），显示 10 秒，原因不变则每
-60 秒再显示一次；通道就绪、离线或插件关闭时不显示。
+同一原因持续 4 秒后显示（EDF6Coop 自己的抖动在 2–3 秒内），显示 10 秒，原因不变则每 60 秒再显示一次；
+通道就绪、离线或插件关闭时不显示。ABI 3 不需要直连，文案里不再让房主开直连。
 
 | 原因 | 触发 | 文案 |
 |---|---|---|
-| noCoop | 本机没加载 `EDF6Coop.dll` | 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本） |
-| oldCoop | EDF6Coop 没有可用的 af-support 扩展（旧版或准入关闭） | 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本） |
+| noCoop | 本机没加载 `EDF6Coop.dll` | 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.11.0 或更新版本） |
+| oldCoop | EDF6Coop 没有扩展 ABI 3（旧版或准入关闭） | 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本） |
 | gate | EDF6Coop 本局准入未就绪 | 联机通道等待中：本机的 EDF6Coop 尚未准入本局任务 |
-| room（房主） | 扩展房间未就绪（直连、成员标记或世界封存） | 联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成 |
-| room（客人） | 同上 | 联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连） |
+| room（房主） | `room()` 未就绪（成员还在载入、世界未封存） | 联机通道未就绪：正在等所有成员载入本局任务 |
+| room（客人） | 同上 | 联机通道未就绪：正在等房主与全员载入本局任务 |
+| link（房主） | 某个客人的链路不是 READY（EDF6Coop 在重连它） | 与部分成员的联机通道中断，EDF6Coop 正在重连（其他成员不受影响） |
+| link（客人） | 到房主的链路不是 READY | 与房主的联机通道中断，EDF6Coop 正在重连 |
 | rejected | 快照读不通（成员列表 / 房主身份） | 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用 |
 | reshaped | 任务中途有成员离开或加入 | 有成员中途离开或加入：本局联机功能已停用，下一局自动恢复 |
 
