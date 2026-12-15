@@ -50,7 +50,7 @@ def good() -> list[str]:
         '[00:01:22] SWPTEST obstacles held=26 in_world=26',
         '[00:01:22] SWPTEST jump d=2509 missing_frames=40 missing_ms=900 cut=0',
         '[00:01:22] SWPTEST near r=500 speed_max=120.0 frames=600 missing_frames=0 missing_max=0',
-        '[00:01:25] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=22 fars=2 going=0 obstacles_live=19 obstacles_in=21 obstacles_out=2',
+        '[00:01:25] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=22 fars=2 going=0 obstacles_live=19 obstacles_in=21 obstacles_out=2 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2',
         '[00:01:26] SWPROP far in group=6 block=(1,0) ok=1',
         '[00:01:30] SWPROP teardown block=(1,0) from=live deleted=19 obstacles_released=18',
         '[00:01:30] SWPROP teardown block=(0,1) from=live deleted=10 obstacles_released=8',
@@ -60,7 +60,7 @@ def good() -> list[str]:
         '[00:02:10] SWPROP replay id=8 block=(0,1) destroyed=1 none=1',
         '[00:02:10] SWPROP replay id=9 block=(1,0) destroyed=0 none=0 flag=0 hp=-1.0 omit=0x20 parts=11 render=1 bodies=9 ok=1',
         '[00:02:11] SWPROP ready block=(1,0) props=20 singles=12 fars=1 skipped=1 failed=0 ms=400 attach_us=900 prefetched=1 own_bodies=38 obstacles=11',
-        '[00:02:20] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=12 fars=2 going=0 obstacles_live=11 obstacles_in=32 obstacles_out=21',
+        '[00:02:20] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=12 fars=2 going=0 obstacles_live=11 obstacles_in=32 obstacles_out=21 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2',
         '[00:02:30] SWRUN done']
     return rows
 
@@ -91,6 +91,16 @@ def _grow(row):
     n = int(row.split(' n=')[1].split()[0])
     c = float(row.split('commit=')[1].split()[0])
     return row.replace(f'commit={c:.1f}', f'commit={c + 3.0 * n:.1f}')
+
+
+def _swing(row):
+    # swprops8 (2026-12-15): the commit swings lap to lap (+1.7 / -1.3 / +1.3 / -1.2 ...) over a slow drift; its one-lap
+    # median read +1.30 MB a lap though the commit rose 0.44 MB a lap from the fourth lap on
+    if 'SWMEM phase=lap' not in row:
+        return row
+    n = int(row.split(' n=')[1].split()[0])
+    c = float(row.split('commit=')[1].split()[0])
+    return row.replace(f'commit={c:.1f}', f'commit={c + (1.5 if n % 2 else 0.0):.1f}')
 
 
 def broken(what, change):
@@ -124,7 +134,7 @@ broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'pr
 broken('obstacles not released', replace('obstacles_live=11 obstacles_in=32', 'obstacles_live=10 obstacles_in=32'))
 broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))
 broken('no obstacle at all', lambda rows: [x for x in rows if 'SWPROP summary' not in x or 'stuck=0 singles=12' not in x] +
-       ['[00:02:21] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=0 fars=2 going=0 obstacles_live=0 obstacles_in=0 obstacles_out=0'])
+       ['[00:02:21] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=0 fars=2 going=0 obstacles_live=0 obstacles_in=0 obstacles_out=0 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2'])
 broken('a destroyed prop rebuilt standing', replace('id=7 block=(1,0) destroyed=1 none=0 flag=1', 'id=7 block=(1,0) destroyed=1 none=0 flag=0'))
 broken('a destroyed prop\'s _gr not drawn', replace('parts=0 render=1', 'parts=0 render=0'))
 broken('no destroyed event', lambda rows: [x for x in rows if 'SWPROP state id=7' not in x])
@@ -153,6 +163,10 @@ broken('a block after a jump past its limit', replace('ms=250 attach_us=500 pref
                                                      'ms=2600 attach_us=500 prefetched=1 own_bodies=20 obstacles=9 ticks=200'))
 broken('a broken part back', replace('omit=0x20', 'omit=0x0'))
 broken('memory growing a lap', lambda rows: [_grow(x) for x in rows])
+broken('a registration without its item', replace('reg_orphans=0', 'reg_orphans=1'))
+broken('the registrations and the id index apart', replace('reg_ids=12', 'reg_ids=13'))
+broken('collapse states past the registrations', replace('collapse_states=2', 'collapse_states=90'))
+broken('a summary without its registration counts', replace(' regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2', ''))
 broken('too few laps', lambda rows: [x for x in rows if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])
 broken('a stuck block', replace('stuck=0', 'stuck=1'))
 broken('the probe destroyed fewer than asked', replace('armed destroyed=2', 'armed destroyed=1'))
@@ -182,6 +196,11 @@ broken('a destroyed prop with no far group, a watch\'s dist=-1 (no distance give
 broken('a destroyed prop with a far group never back (built marked, near or not)',
        lambda rows: [x for x in rows if 'SWPROP replay id=7' not in x] +
        ['[00:02:21] SWPTEST watch id=7 st=0 alive=0 flag=-1 hp=-1.0 held=0 state_destroyed=1 state_parts=0x0 records=1 fell=0 want=0 dist=900'])
+
+swung = verdict([_swing(x) for x in good()])
+check(swung['ok'], 'a lap-to-lap swing over a flat commit passes: ' + '; '.join(swung['why']))
+ended = verdict(good())
+check(any('registrations at the end 12' in n for n in ended['notes']), 'the registrations at the end reported')
 
 print(f'streamworld_props_analyze: {checks} checks, {len(failures)} failed')
 sys.exit(1 if failures else 0)

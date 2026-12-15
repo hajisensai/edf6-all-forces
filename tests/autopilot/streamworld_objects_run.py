@@ -31,7 +31,7 @@ from the game's Captures folder into DIR and judged (pylib/building_shots.py: wh
 collision and the picture show, against the generator's frame), DIR/judged-*.png with the expected outline in green
 and the best other one in red, DIR/report.json. Exit 1 too when a slot is not judged `ok`. When building 0 is a
 generated building of storeys (the pack's <name>.STOREYS, tools/swobj_pack.py storeys_file, puts them in the storey
-collapse) the hit is an area inside its lowest storey (STOREY_HIT_Y / STOREY_HIT_R), photographed 0.5 / 1 / 2 s after
+collapse) the hit is an area inside its lowest storey (STOREY_HIT_Y / STOREY_HIT_R, the probe's sy / sr), photographed 0.5 / 1 / 2 s after
 (hit05 / hit10 / hit20) and judged from the collapse's lines (pylib/building_shots.py collapse: the storeys above fall
 lowest first in batches, with dust and native debris). DIR/plugin.log: the launch's whole plugin log.
 
@@ -120,10 +120,12 @@ def pack_models(folder: str) -> dict:
 
 
 # The hit on building 0 when it is a generated building with storeys: an area this far over its ground point and this
-# wide, inside its lowest storey (the generator's storeys are 3 m and more), so the storeys above fall for want of it
-# (the storey collapse) rather than being hit themselves.
-STOREY_HIT_Y = 1.2
-STOREY_HIT_R = 1.5
+# wide, inside its lowest storey (the generator's storeys are 3 m and more: top 2.7 m), so the storeys above fall for want
+# of it (the storey collapse) rather than being hit themselves. 3 m wide at least: a smaller blast carries no "break
+# buildings" flag (0x2320FF) and an ordinary building takes no durability from it (2026-12-15 shots8: r=1.5, hp 50/50,
+# HOLD flags=0x2). Applies to the storey-registered building 0 only; model a and the rest keep r / hity's defaults.
+STOREY_HIT_Y = -0.5
+STOREY_HIT_R = 3.2
 
 
 def pack_parts(folder: str) -> dict[str, list[str]]:
@@ -277,7 +279,7 @@ def main(argv: list[str]) -> int:
     if o['row']:
         probe += f' row={row_arg(o["row"], pack_parts(o["pack_dir"]))} spacing={ROW_SPACING}' + (' shot=1' if o['shots'] else '')
         if len(pack_parts(o['pack_dir']).get(o['b'], [])) > 1:
-            probe += f' hity={STOREY_HIT_Y:g} r={STOREY_HIT_R:g}'
+            probe += f' sy={STOREY_HIT_Y:g} sr={STOREY_HIT_R:g}'
     files = {}
     if o['pack']:
         # cut from the stock map before the game is touched (Root.cpk read only): the MAC (map.mapo's collision groups

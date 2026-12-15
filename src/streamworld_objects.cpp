@@ -1339,18 +1339,21 @@ void SettleStep() noexcept {
     AfterVerify();
 }
 
-// Building 0 hit: an area of Request::radius at Request::hitY over its ground point (a storey building: its lowest storey).
+// Building 0 hit: an area of Request::radius at Request::hitY over its ground point; registered with the storey collapse,
+// one of Request::storeyRadius at storeyHitY (its lowest storey alone).
 void Hit() noexcept {
     ModelStats& ms=run.stats[run.m];
     const Slot& s=run.slots[0];
     const auto o=static_cast<const unsigned char*>(s.object.ptr);
     ms.hpBefore=At<float>(o,kObjHp);
     ms.stockDestroyedBefore=StockDestroyed(run.map);
-    const float at[3]={s.pos[0],s.pos[1]+run.req.hitY,s.pos[2]};
+    const bool storey=storeyed.added[0];
+    const float radius=storey ? run.req.storeyRadius : run.req.radius,y=storey ? run.req.storeyHitY : run.req.hitY;
+    const float at[3]={s.pos[0],s.pos[1]+y,s.pos[2]};
     Mark("blast",run.m,0);
-    ms.damaged=edf41c::Blast(PlayerHuman(),at,run.req.radius,run.req.damage);
-    Log("SWOBJ tag=damage model=%s blast=%d hp=%.1f r=%.1f y=%.1f dmg=%.0f stock_destroyed=%ld",ModelName(run.m),ms.damaged ? 1 : 0,ms.hpBefore,
-        run.req.radius,run.req.hitY,run.req.damage,ms.stockDestroyedBefore);
+    ms.damaged=edf41c::Blast(PlayerHuman(),at,radius,run.req.damage);
+    Log("SWOBJ tag=damage model=%s blast=%d hp=%.1f r=%.1f y=%.1f storey=%d dmg=%.0f stock_destroyed=%ld",ModelName(run.m),ms.damaged ? 1 : 0,
+        ms.hpBefore,radius,y,storey ? 1 : 0,run.req.damage,ms.stockDestroyedBefore);
 }
 
 // The verify done: building 0 hit in the first round, else on to the delete. Shooting, the hit is photographed as it

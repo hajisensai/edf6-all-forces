@@ -425,6 +425,21 @@ void RegObject(const Item& it) noexcept {
     ReleaseSRWLockExclusive(&regLock);
     if(gone)BuildingRecordGone(gone);
 }
+// The summary's registration counts (game thread, the only writer): the live ones, the id index's, those whose slot no
+// near item of the same id holds now (0: every registration goes with its item, FreeItem / RegLay), the probe's.
+struct RegCounts { std::size_t live=0,ids=0,orphans=0,probe=0; };
+RegCounts RegCount(const std::vector<std::uint64_t>& held) noexcept {
+    RegCounts c;
+    AcquireSRWLockShared(&regLock);
+    for(std::uint32_t k=0;k<kMostLive;++k)if(regs[k].model) {
+        ++c.live;
+        if(held[k]!=regs[k].id)++c.orphans;
+    }
+    c.ids=regById.size();
+    for(const Reg& r:probeRegs)if(r.model)++c.probe;
+    ReleaseSRWLockShared(&regLock);
+    return c;
+}
 void RegClearAll() noexcept {
     std::vector<std::uint32_t> gone;
     AcquireSRWLockExclusive(&regLock);
@@ -1232,19 +1247,24 @@ void Summary() noexcept {
     summaryAt=now;
     int counts[4]{};
     std::size_t singles=0,fars=0,going=0,obstacles=0;
+    std::vector<std::uint64_t> held;   // per slot: the id of the near item holding it (~0: none)
+    try{held.assign(kMostLive,~std::uint64_t{0});}catch(...){return;}
     for(const auto& kv:blocks) {
         ++counts[static_cast<int>(kv.second->stage)];
         for(const Item& it:kv.second->items) {
+            if(!it.isFar && it.slot>=kSlotBase && it.slot-kSlotBase<kMostLive)held[it.slot-kSlotBase]=ItemId(it);
             if(it.st==St::kPlaced)++(it.isFar ? fars : singles);
             if(it.st==St::kGoing)++going;
             if(aiobstacle::Held(it.obstacle))++obstacles;
         }
     }
+    const RegCounts rc=RegCount(held);
     Log("SWPROP summary blocks leasing=%d live=%d tearing=%d failed=%d stuck=%zu singles=%zu fars=%zu going=%zu attached=%d far_in=%d "
         "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%lld "
-        "obstacles_out=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d retired=%zu retired_freed=%zu",
+        "obstacles_out=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d retired=%zu retired_freed=%zu regs=%zu reg_ids=%zu "
+        "reg_orphans=%zu probe_regs=%zu collapse_states=%zu",
         counts[0],counts[1],counts[2],counts[3],stuck.size(),singles,fars,going,sumAttached,sumFarIn,sumReady,sumWorstReadyMs,
-        sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,leakedBodies,sumNearMissFrames,sumNearMissMost,retired.Size(),retiredFreed);
+        sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,leakedBodies,sumNearMissFrames,sumNearMissMost,retired.Size(),retiredFreed,rc.live,rc.ids,rc.orphans,rc.probe,BuildingCollapseStates());
     sumReady=sumTorn=sumEvents=sumAttached=sumFarIn=sumNearMissFrames=sumNearMissMost=0;
     sumWorstReadyMs=sumWorstFrameUs=0.0;
 }

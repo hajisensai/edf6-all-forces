@@ -30,9 +30,14 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                with a `_gr` its ground drawn (render != 0), without one nothing built (none=1); no object let go by the
                stock that had not fallen (SWPROP let go fell=0);
   - broken     each SWPTEST broke id: a later replay with its template part in omit;
-  - memory     the racetrack's SWMEM lap rows: the median of the lap-to-lap commit changes from the second lap on at most
-               MOST_LAP_MEDIAN_MB (robust to a one-time step such as the test range's own ~62 MB: the largest step is
-               printed, not judged), from at least LEAST_LAPS changes;
+  - memory     the racetrack's SWMEM lap rows: the median of the two-lap commit changes, halved, from the second lap on
+               at most MOST_LAP_MEDIAN_MB, from at least LEAST_LAPS lap-to-lap changes. Robust to a one-time step such
+               as the test range's own ~62 MB (it touches two of them; the largest one-lap step is printed, not judged)
+               and to the heap's lap-to-lap swing (swprops8: +1.7 / -1.3 / +1.3 / -1.2 / +1.7 MB, a median one-lap change
+               of +1.30 MB over a commit that went 9388.7 -> 9390.9 MB in five laps: a two-lap change cancels the swing);
+  - registrations  every SWPROP summary: the structure registrations (regs=) as many as the id index's (reg_ids=), none
+               without its near item (reg_orphans=0), the collapse states (collapse_states=: they go with their
+               registration, BuildingRecordGone) at most regs + probe_regs + STOCK_COLLAPSES (the map's own buildings);
   - stuck      the last SWPROP summary with stuck=0.
 
   python tests/autopilot/streamworld_props_analyze.py LOG     (the run script calls analyze() itself)
@@ -50,6 +55,7 @@ MOST_TICK_P99_US = 2000.0
 MOST_JUMP_SETTLE_MS = 2500
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
+STOCK_COLLAPSES = 64   # the map's own buildings with a collapse state (hit ones; the racetrack hits none of its own)
 LEAST_LAPS = 6
 
 parse = base.parse
@@ -186,6 +192,20 @@ def analyze(rows: list[str]) -> dict:
     for m in summaries:
         if m.get('obstacles_in', 0) - m.get('obstacles_out', 0) != m.get('obstacles_live', 0):
             why.append(f'obstacles in {m.get("obstacles_in")} - out {m.get("obstacles_out")} != held {m.get("obstacles_live")}')
+    # --- registrations ---
+    for m in summaries:
+        if 'regs' not in m:
+            why.append('a SWPROP summary without its registration counts (regs=)')
+            break
+        regs, probe = m.get('regs', 0), m.get('probe_regs', 0)
+        if m.get('reg_ids') != regs:
+            why.append(f'registrations {regs} != the id index\'s {m.get("reg_ids")}')
+        if m.get('reg_orphans') != 0:
+            why.append(f'{m.get("reg_orphans")} registrations without their item (reg_orphans)')
+        if m.get('collapse_states', 0) > regs + probe + STOCK_COLLAPSES:
+            why.append(f'collapse states {m.get("collapse_states")} > registrations {regs} + {probe} + {STOCK_COLLAPSES}')
+    if summaries and 'regs' in summaries[-1]:
+        notes.append(f'registrations at the end {summaries[-1]["regs"]}, collapse states {summaries[-1].get("collapse_states")}')
     registered = summaries[-1].get('obstacles_in', 0) if summaries else 0
     if registered <= 0:
         why.append('no obstacle registered (SWPROP summary obstacles_in=)')
@@ -268,11 +288,12 @@ def analyze(rows: list[str]) -> dict:
     if len(deltas) < LEAST_LAPS:
         why.append(f'{len(deltas)} lap-to-lap memory changes < {LEAST_LAPS} (fly further: --dist)')
     else:
-        med = base.median(deltas)
+        med = base.median([(b - a) / 2 for a, b in zip(commits[1:], commits[3:])])
         if not abs(med) <= MOST_LAP_MEDIAN_MB:
-            why.append(f'memory grows {med:.2f} MB a lap (median from the second lap) > {MOST_LAP_MEDIAN_MB}')
+            why.append(f'memory grows {med:.2f} MB a lap (median two-lap change from the second lap, halved) > {MOST_LAP_MEDIAN_MB}')
         step = max(deltas, key=abs)
-        notes.append(f'memory: median {med:+.2f} MB a lap over {len(deltas)} laps, the largest step {step:+.1f} MB')
+        notes.append(f'memory: median {med:+.2f} MB a lap over {len(deltas)} laps (one-lap median {base.median(deltas):+.2f}), '
+                     f'the largest step {step:+.1f} MB')
 
     # --- stuck ---
     if not summaries:

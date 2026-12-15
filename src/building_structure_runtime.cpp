@@ -908,6 +908,8 @@ bool BuildingRecord(std::uint64_t id,std::uint32_t& record) noexcept {
     record=static_cast<std::uint32_t>(id-1);
     return true;
 }
+std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
+
 void BuildingRecordGone(std::uint32_t record) noexcept {
     collapses.erase(record);
     holds.erase(record);

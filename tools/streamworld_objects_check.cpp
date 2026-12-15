@@ -89,9 +89,13 @@ int main() {
         Check(!ParseRequest("row=a,b,c,d,e,f,g",q,&why),"a row over six");
         Check(!ParseRequest("models=a row=a",q,&why),"a row without model b");
         Check(!ParseRequest("shot=1",q,&why) && !ParseRequest("row=a shot=2",q,&why),"shot needs a row, and is 0 or 1");
-        Check(ParseRequest("",q,&why) && q.hitY==3.0f && ParseRequest("hity=0",q,&why) && q.hitY==0.0f &&
-              !ParseRequest("hity=-1",q,&why) && !ParseRequest("hity=201",q,&why) && !ParseRequest("hity=x",q,&why),
-              "the hit's height: 3 m by default, 0..200 m");
+        Check(ParseRequest("",q,&why) && q.hitY==3.0f && q.radius==8.0f && q.storeyRadius>=3.0f &&
+              q.storeyHitY+q.storeyRadius<3.0f && q.storeyHitY+q.storeyRadius>0.0f,
+              "the storey hit by default: a building-breaking blast (3 m and more) whose top stays in a 3 m storey");
+        Check(ParseRequest("sr=3 sy=-10",q,&why) && q.storeyRadius==3.0f && q.storeyHitY==-10.0f && q.radius==8.0f && q.hitY==3.0f &&
+              !ParseRequest("sr=2.9",q,&why) && !ParseRequest("sr=101",q,&why) && !ParseRequest("sy=-11",q,&why) &&
+              !ParseRequest("sy=201",q,&why) && !ParseRequest("sy=x",q,&why) && !ParseRequest("hity=1",q,&why),
+              "the storey hit's keys: sr 3..100 m, sy -10..200 m, apart from r");
         {
             // The probe's storeys file (tools/swobj_pack.py storeys_file): "SWST", version, count, then stem[48] + bytes + blob.
             const auto file=[](std::initializer_list<std::pair<const char*,std::string>> models,std::uint32_t version=kStoreysVersion) {
@@ -140,21 +144,21 @@ int main() {
         // autopilot's hand-over (probe_args.h) into the plugin's parse.
         static const char kRowLine[]="probe swobj n=4 d=200 models=ab thread=both b=edf6bldpk_sample_0000 "
             "row=edf6bldpk_sample_0000@0#6,edf6bldpk_sample_0001@30#2,edf6bldpk_sample_0002@0#7,edf6bldpk_sample_0000@90#6 "
-            "spacing=70 shot=1 hity=1.2 r=1.5 pack=EDF6BLDPK_SAMPLE cycles=0";
+            "spacing=70 shot=1 sy=-0.5 sr=3.2 pack=EDF6BLDPK_SAMPLE cycles=0";
         char args[autopilot::kProbeArgsMax];
         Check(autopilot::ProbeArgs(kRowLine,"swobj",args,sizeof(args)) && std::strncmp(args,"n=4 ",4)==0 &&
               std::strlen(args)==std::strlen(kRowLine)-12,"the row line's arguments handed over whole");
         Request c;
         Check(ParseRequest(args,c,&why) && c.rowCount==4 && c.shot && c.spacing==70.0f && std::strcmp(c.pack,"EDF6BLDPK_SAMPLE")==0 &&
-              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f && c.rowParts[2]==7 && c.hitY==1.2f &&
-              c.radius==1.5f,"the row line parsed by the plugin");
+              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f && c.rowParts[2]==7 && c.storeyHitY==-0.5f &&
+              c.storeyRadius==3.2f && c.radius==8.0f,"the row line parsed by the plugin");
         char small[160];
         Check(!autopilot::ProbeArgs(kRowLine,"swobj",small,sizeof(small)) && small[0]==0,"too long for the buffer: not handed over cut");
         Check(!autopilot::ProbeArgs("probe swobjx n=4",  "swobj",args,sizeof(args)) && !autopilot::ProbeArgs("probes swobj",
               "swobj",args,sizeof(args)),"another probe's name is not this one");
         Check(autopilot::ProbeArgs("probe  swobj",  "swobj",args,sizeof(args)) && args[0]==0,"no arguments: an empty request");
         // The longest request a row can make (six stems of the longest, every yaw 4 characters, every other key) fits.
-        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 hity=10.5 spacing=100 shot=1 "
+        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 sr=10.5 sy=-10.5 spacing=100 shot=1 "
                             "b=" + std::string(39,'s') + " bparts=16 pack=" + std::string(39,'P') + " cycles=50 row=";
         for(int i=0;i<kMostRow;++i)longest+=(i ? "," : "")+std::string(39,'s')+"@-360#16";
         Check(longest.size()<autopilot::kProbeArgsMax && autopilot::ProbeArgs(longest.c_str(),"swobj",args,sizeof(args)),

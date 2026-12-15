@@ -63,7 +63,7 @@
    - 造好之后若原点变了（地图平移）或该物件的状态变了（别处来的事件），在游戏线程上用新位置 / 新部件集重建这一项再挂。
 6. **拆除**（块回收，或从未发布的块离开预取范围 + 512 m 滞回**持续 2 s**，跳跃时立刻：前瞻随速度摆动不再让块放了又租）：所有项撤下 → 等 weak_ptr 过期 → 注销 `0x1243D0` → Preload、碎片、记录槽位进退役队列 → 放租约，包由 map_packs 在无人持有时关。记 `SWPROP gone ... own_bodies=`（过期后仍在物理世界里的自有碰撞体，应为 0）。拆的过程中块又发布回来：拆完立即重开一条记录；工作线程的批里还有这块的项时记录留到批完成。
    - **退役而不是当场释放**（2026-12-15，瞬移 4344 m 后渲染线程 purecall 崩溃）：渲染线程画上一帧时游戏线程已在跑下一帧的步进（帧末 `0x111CC20` 录一条置位命令再等它），这次绘制沿 `RenderModelGroup` 的单元链表（`0x175C67` 对每个单元调 vtable 槽 1）走 Preload 的 RenderObject 单元（Preload +0xC0 / +0x180 / +0x240）。原版任务中途从不释放 Preload；插件在对象过期的同一帧 / 下一帧就 `DropStrong`，单元析构把 vptr 打回抽象基类 `MapRenderer::ModelRenderer::RenderUnit`（`0x176B9C0`，槽 1 是 purecall）并释放，正在画的那一帧就 abort。现在 `FreeItem` 把 Preload、碎片（对象和 Preload 都从它读）和记录槽位一起压进 `RetireQueue`（`streamworld_props_logic.h`），盖上渲染栅栏的完成计数（`frame_pacing.cpp` `RenderFencesPassed`，每次栅栏等待成功 +1），计数再前进 `kRetireFences`=2 次后才在 tick 开头一起释放；就绪项因原点平移 / 部件变化重排（`Relay`）也是新分配碎片、旧的一对退役，不再原地覆写。渲染栅栏钩子没装上时物件整体拒绝（`SWPROP refused: the render fence wait is not in`）。队列容量预留 2 × kMostLive（每项至多占一个槽位加一次重排），满了只会留着不放并记一行。任务结束时队列里的和 stuck 一样留给旧地图。summary 带 `retired=`（在队列里）和 `retired_freed=`（本图累计释放）。
-   - 任务结束（reset）时场景对象属于旧地图，和探针一样不去释放，只放租约；每 10 s 一行 `SWPROP summary`（各阶段块数、在场单栋 / 低模、最坏弹出延迟 / 单帧耗时、事件数、AI 障碍的累计登记 / 撤销 / 在持、泄漏碰撞体、近处缺栋的帧数）。
+   - 任务结束（reset）时场景对象属于旧地图，和探针一样不去释放，只放租约；每 10 s 一行 `SWPROP summary`（各阶段块数、在场单栋 / 低模、最坏弹出延迟 / 单帧耗时、事件数、AI 障碍的累计登记 / 撤销 / 在持、泄漏碰撞体、近处缺栋的帧数、楼层结构登记数 `regs` / id 索引数 `reg_ids` / 没有对应近处物件的登记 `reg_orphans` / 探针登记 `probe_regs` / 坍塌状态数 `collapse_states`；分析器要求 `regs == reg_ids`、`reg_orphans == 0`、`collapse_states ≤ regs + probe_regs + 64`）。
 7. 位置：游戏坐标 = 世界坐标 − 物理原点；y = Ground + dy − 原点 y。原点平移由地形运行时处理，挂着的物件随地图对象一起平移。
 
 ## 4. 破坏状态

@@ -30,7 +30,12 @@ struct Request {
     Thread thread=Thread::kBoth;
     float durability=50.0f;       // def +0x18 of the spawned buildings
     float damage=100000.0f,radius=8.0f;   // the area hit on building 0 of each model's first round
-    float hitY=3.0f;              // its centre's height over building 0's ground point (a storey building: its lowest storey)
+    float hitY=3.0f;              // its centre's height over building 0's ground point
+    // Building 0 registered with the storey collapse (a generated building of storeys): the hit instead, inside its lowest
+    // storey (the generator's are 3 m and more: the sphere's top at sy + sr stays under the next one). A blast under 3 m
+    // carries no "break buildings" flag (GDI +0x60 bit 0, set at 0x2320FF only from radius 3), and an ordinary building
+    // (class 1, not in 0x1268C1's mask 0x74) takes no durability from it, natively and in the plugin: sr is 3 m and more.
+    float storeyRadius=3.2f,storeyHitY=-0.5f;
     char stemB[kStemMax]="ksm_ym_parkbridge01";
     int stemBParts=0;             // stemB's part count: 0 = one part named by the stem (a stock model), N = slab parts `<stemB>_s0..`
     // The extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD / .IDX) model b's names are expected
@@ -143,9 +148,12 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
         } else if(detail::Key(tok,klen,"r")) {
             if(!detail::Number(v,vlen,x) || x<0.5 || x>100.0){*why="r is 0.5..100 m";return false;}
             r.radius=static_cast<float>(x);
-        } else if(detail::Key(tok,klen,"hity")) {
-            if(!detail::Number(v,vlen,x) || x<0.0 || x>200.0){*why="hity is 0..200 m";return false;}
-            r.hitY=static_cast<float>(x);
+        } else if(detail::Key(tok,klen,"sr")) {
+            if(!detail::Number(v,vlen,x) || x<3.0 || x>100.0){*why="sr is 3..100 m (a smaller blast breaks no building)";return false;}
+            r.storeyRadius=static_cast<float>(x);
+        } else if(detail::Key(tok,klen,"sy")) {
+            if(!detail::Number(v,vlen,x) || x<-10.0 || x>200.0){*why="sy is -10..200 m";return false;}
+            r.storeyHitY=static_cast<float>(x);
         } else if(detail::Key(tok,klen,"models")) {
             r.modelA=r.modelB=false;
             for(std::size_t i=0;i<vlen;++i) {
