@@ -319,6 +319,22 @@ GDI `+0x50` 的伤害值**不拷**。
 4. **联机**：`buildingnet` 消息里的建筑标识从 u32 记录号改成 u64（原版记录号 / 流式物件 id，高位标志区分），收端把物件 id 映射回本机槽位；房间协议号随之升（`src/mod_room.h`，当前 55），房主拒绝旧版本进房。被毁 / 缺部件的终态仍走 `StreamWorldPostState`（channel 1）给重放用。
 5. 已做的前置（2026-12-15）：`_hk` 碎块已改成一块一层（`building_hk.CELL_M` 无穷大，每栋 ≤ 12 块），所以第 1 步里「部件 k 的 `_hk`」就是现有碎块的第 k 块，拆部件时按层把 `_hk.mdb` / `_hk.hkt` / mapo 子项分给各部件即可。另注意 CrashModel 的开始延时 `+0x2C4` 是**每个 CrashModel 一份**（§1.4），一次 `0x1432E0` 交出的全部碎块同时开始，所以不拆部件就没法靠原版让各层先后落下。
 6. 整栋被毁（hp 归零 → 槽 14）时，`RootDecision` / `FanoutDecision` 对 DSTR 楼已经把「整栋一起放」改成按部件放 + 支撑检查；流式楼接进同一个查表后自然沿用，不另写一套。
+   **这一条是错的（2026-12-15 复核，见 §6.7）**：`RootDecision` 要有根记录，生成楼没有根，打它根本走不到按部件放。
+
+## 6.7 生成楼被炸后整栋消失、没有碎块（2026-12-15，H = 汇编）
+
+实机（`scratchpad/bldg/shots7`）：探针用真实伤害打 0 号生成楼（`edf41c::Blast`，原版范围伤害 `0x542860`），1 s 内整栋消失，`cells_after_hit 0`、`rubble share 0.034`，日志没有一行 BUILDING。这一局探针的楼没登记进坍塌管线（`runtime_parts=0`），走的是纯原版。原版对**没有根记录的楼**的处理就是这样：
+
+- 槽 13 `0x142E70` 先问槽 16 `0x1432A0`（`+0x80`）：真 → 逐部件（每个被 GDI 接触到的部件 `0x1432E0`，插件钩成 `PartHit`）；假 → `jmp 0x1267A0`（扣 HP → `0x126EF0` → 槽 14 整栋）。
+- 槽 16 `0x1432A0`：`r8 = [preload+0x300]`（根记录），**为空直接返回 0**（`0x1432B5 je 0x1432D5; xor al,al`）；有根时返回「这一击没打中根」。所以原版楼打墙走逐部件、打根走整栋；**没根的楼每一击都走整栋 HP 路径**。
+- 生成楼模板 `entry_names=('', '', '')`（`tools/streamworld_props_buildings.py`），探针片段 entry `+0x10/14/18 = 0`：都没有根记录。HP 没归零前什么都不发生；归零后槽 14 `0x143530` 只对 GDI 接触数组里找得到 body 的部件 `0x1432E0`（`0x197A20` 返回 −1 就跳过），没被接触到的部件不放，循环后「有根就放根」也没有根可放。物件随后被删，没放的部件跟着消失，不出 CrashModel。
+- 插件的 `RootDecision`（`0x126922` 那次 `0x126EF0`）开头 `root=[preload+0x300]; if(!root) return original;`，所以就算登记了，没根的楼也不会走插件的按部件放 + 支撑检查。
+
+**修法（已做，`building_structure_runtime.cpp` `PartPathHook`）**：钩 Structure vtable 槽 16；坍塌管线管着的楼（`ModelOf` 有模型）且没有根记录时返回真，其余照原版。效果是这种楼每一击都走逐部件：`PartHit` 扣 HP（`Charge`）+ `0x126EF0` 判耐久，过了就 `Event::Remove` 这个部件（原版 `0x1432E0` 出它自己的 CrashModel 碎块），`Settle` 求失去支撑的上层 → CRACK / RELEASE 逐层落下。和原版楼「打到根以外的部件」是同一条路。
+
+**另一处越界（已修，`CrashRequest` → `PastMapRecord`）**：`0x118CD0`（`list` 是 MapMgr）在 `0x118D91..0x118DAE` 把请求 InitParam `+0x68` 设成 `mapo + [mapo+0x50] + record*0xC`，不核记录号是否在图内；CrashModel 构造在 `0x12C7D6` 把它存进 `+0x2B0`，唯一的读者 `0x136A4C → 0x13A520` 用这项的 `+4`（偏移）/ `+8`（个数）当碎块之间的邻接表（按碎块 `+0x28` 下标取 8 字节项；CrashModel `+0x340` 减 1 ≤ 2 的模式不读）。流式物件的记录号 = 图的记录数 + 槽位，读到的是 `+0x50` 表后面的任意字节。现在记录号 ≥ mapb 记录数（`+0x24`）时，请求一入队（链表 MapMgr `+0x188` 的尾节点 `+0x10` → 请求 `+0x60` → InitParam）就把 `+0x68` 换成一项个数 0 的空表：`0x13A674 cmp [rbx+8],edx; jbe` 跳过每块，和原版没有邻接项的记录一样。
+
+**诊断行（Debug=1）**：`BUILDING DEBRIS request record= final= moved=`（每次 `0x118CD0`）、`BUILDING DEBRIS spawn at=(x,y,z) crash= pieces=N`（CrashModel 造好，N = `(+0x230 − +0x228) / 16`）、`BUILDING FX record= kind= ...`（粉尘 / 落地特效真的播了），`BUILDING CRACK` 行加了层底高 `y=`。下一次实机如果仍没有碎块，看这几行停在哪一步。
 
 ## 7. 尚未确认
 
