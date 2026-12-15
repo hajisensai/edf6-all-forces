@@ -12,7 +12,6 @@
 //    on / off, relinked, bodies moved between groups);
 //  - groups expanded again and again in one step (their flat copies used), their lists changed between the casts with
 //    no new generation: as above, and id for id the list walk's cut;
-//    and id for id the cut without the walk memo (a group walked again in one cast), its debug check never differing;
 //  - an exception out of the filter functor through the cave (its unwind info) and the cast's scope;
 //  - the settle: casts left whole until it is chained; chained over a fake damagestats redirect of 0x23426F; one with
 //    entries whose hook moves a body onto the sweep ends the generation (the body kept after it; the control without
@@ -476,12 +475,10 @@ bool InStep() {
     counting=false;   // the thread's counts kept (not flushed per cast)
     const Stats before=me->stats;
     unsigned casts=0,changes=0;
-    const bool wasShadowing=shadowing;
     for(unsigned w=0;w<40;++w) {
         Fake f;
         Build(f,rng,1+rng.N(300),1+rng.N(30),1+rng.N(60),50+rng.N(51),rng.N(101),kField);
-        Collector a(1u<<20),b(1u<<20),c(1u<<20),d(1u<<20);
-        shadowing=(w&1)!=0;   // odd worlds: the debug memo check (1 memo answer in 64 cut again); no shadow sample taken
+        Collector a(1u<<20),b(1u<<20),c(1u<<20);
         for(unsigned step=0;step<4;++step) {
             NewStep();
             for(unsigned round=0;round<30;++round) {
@@ -489,22 +486,14 @@ bool InStep() {
                 CastArgs args{};
                 RandomArgs(rng,args,kField);
                 args.ids=&ids;
-                a.Reset(nullptr);b.Reset(nullptr);c.Reset(nullptr);d.Reset(nullptr);
+                a.Reset(nullptr);b.Reset(nullptr);c.Reset(nullptr);
                 StockRun(a,ids);
-                me->tick=1;
                 Cast(b,args);
                 flatCopies=false;
-                me->tick=1;
                 Cast(c,args);
                 flatCopies=true;
-                castMemo=false;
-                me->tick=1;
-                Cast(d,args);
-                castMemo=true;
-                if(!Subset(a,b,args,"in step",round) || !Same(c,b,"in step: the flat cut against the list walk's",round) ||
-                   !Same(d,b,"in step: the walk memo against the flat cut without it",round)) {
+                if(!Subset(a,b,args,"in step",round) || !Same(c,b,"in step: the flat cut against the list walk's",round)) {
                     counting=wasCounting;
-                    shadowing=wasShadowing;
                     return false;
                 }
                 ++casts;
@@ -533,20 +522,13 @@ bool InStep() {
             }
         }
     }
-    shadowing=wasShadowing;
     const unsigned long long hits=me->stats.flatHits-before.flatHits,builds=me->stats.flatBuilds-before.flatBuilds,
-                             changed=me->stats.flatChanged-before.flatChanged,walks=me->stats.walks-before.walks,
-                             memoHits=me->stats.memoHits-before.memoHits,memoCasts=me->stats.memoCasts-before.memoCasts,
-                             memoChecked=me->stats.memoChecked-before.memoChecked,
-                             memoMismatches=me->stats.memoMismatches-before.memoMismatches;
+                             changed=me->stats.flatChanged-before.flatChanged;
     counting=wasCounting;
     Check(hits>0,"in step: walks off a flat copy");
     Check(changed>0,"in step: a changed list copied again");
-    Check(memoHits>0,"in step: a group walked again in a cast off the walk memo");
-    Check(memoChecked>0 && memoMismatches==0,"in step: the debug memo check ran and never differed");
     std::printf("in step: %u casts in %u steps of 30, %u list changes between them; flat copies %llu hits, %llu made, %llu of them "
-                "the list changed; walk memo in %llu casts: %llu of %llu cut walks, debug %llu checked (%llu mismatched)\n",casts,
-                40*4,changes,hits,builds,changed,memoCasts,memoHits,walks,memoChecked,memoMismatches);
+                "the list changed\n",casts,40*4,changes,hits,builds,changed);
     return true;
 }
 

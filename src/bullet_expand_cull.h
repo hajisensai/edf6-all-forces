@@ -15,8 +15,6 @@
 // bytes; the active parts' ids and boxes, struct of arrays); later walks in the generation check the live list against
 // the copy node for node (every field stock's walk reads, no load waiting on another) and cut off the copy, 4 boxes at
 // a time; a list that differs is copied again (counted, EXPANDCULL FLAT).
-// Within one cut cast a group walked again (another of its parts overlapped) appends the cast's first walk's cut: no
-// code between two walks of a cast writes a list (bullet_expand_cull.cpp WalkMemo).
 // Step 1 settles damage between bullets (0x23426F -> 0x543920): a death there may remove / move / reshape bodies, so
 // a settle with entries ends the boxes' generation too (the casts after it fill their boxes again). That call is
 // chained at the load's end (InstallBulletExpandCullSettle, over damagestats' redirect); until it is in, every cast

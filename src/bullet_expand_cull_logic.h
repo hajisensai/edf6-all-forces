@@ -200,9 +200,6 @@ struct Stats {
     // body or its on byte changed in the generation); walks skipped wholesale by the group's union box; debug:
     // sampled walks checked against the copy's cut, differing.
     unsigned long long flatHits=0,flatBuilds=0,flatChanged=0,flatGroupCulled=0,flatChecked=0,flatMismatches=0;
-    // The walk memo: cut walks answered by the cast's earlier walk of the group (the ids so appended); debug: memo
-    // answers checked against a new cut, differing; the cut casts that took the memo.
-    unsigned long long memoHits=0,memoKept=0,memoChecked=0,memoMismatches=0,memoCasts=0;
 };
 
 // One node of a group's live list as Same() checks it, packed in a single sequential stream.

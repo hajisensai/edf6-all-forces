@@ -109,22 +109,6 @@
 - `Debug=1` 的 shadow 抽样里，`RecordWalk` 还会拿这个组的副本做一次剔除，与逐个遍历的取舍逐位置比较，计入 `flatChecked` / `flatMismatches`；不一致时写 `EXPANDCULL FLAT MISMATCH`。
 - `PERF EXPANDCULL` 行末尾新增：拍平命中率（命中 /（命中 + 重建）），命中、重建、其中链表变了的次数，shadow 核对数和不一致数。每部件 ns 仍在原来的位置。
 
-## 同一次投射内的重复展开（walk memo，2026-12-15）
-
-- base-1214 bench:4000 的栈：`Expand` 82.8 ms/帧，其中 `FlatOf` 自身 40.8（几乎全是 `Same` 逐节点核对活链表：每个部件 3 条游戏内存缓存行）、`FlatGroup::Cut` 28.4。每 5 s 约 2.2 万次投射、380 万次 cut 遍历，即每次投射约 170 次组展开、每次平均 22 个部件、只留 1.5 个。
-- 原因：broadphase 对每个重叠的 body 调一次 addBody，组里每个被扫掠 AABB 盖住的部件都会让整组再展开一次。同一次投射里同一个组的第二次展开，扫掠、盒子、链表都和第一次一样，剔除结果也一样。
-- 做法：每线程一张按组指针开放寻址的表（512 槽、最多探 8 次，`WalkMemo`），属于当时占用它的那一次 cut 投射（`Cast::memo`，按 epoch 作废，不清表）。组在本次投射里第一次走副本时把保留的 id 记进 `memoIds`（容量 16384，投射中不扩容，放不下就不记）；之后同组的展开不再 `Same`、不再 `Cut`，直接把同一串 id 经同一个 `Gather` 追加，保留一个的判断仍按当时 collector 的个数做。
-- 为什么一次投射内不用再核对链表：两次展开之间只跑下面这些代码，都不写组链表、节点、body 的 id 或盒子：
-  - Havok broadphase 查询（`0x11A70B0` 及其下）：读树，按 body 调 collector 的 slot 0。collector vtable `0x179E128` 只有两个槽（addBody、析构）。
-  - slot 0：`jet_hooks` 的 `AddBodyHook`（护盾 / 自家船体 / 自家载具 / 穿透，只读、写日志），再到原版 `0x232AA0`：`0x11AD2E0` / `0x108200` 取对象、`0xDAB360` / `0xDAC070` / `0xE3E770` 读属性、`0x22E800` 查阵营表、dynamic cast；对 owner 的 weak_ptr 加锁再释放，只有别的线程同时放掉最后一个强引用时才会在这里析构，那种情况原版自己的遍历同样活不下来。
-  - `0x109DA0`：同样的读取。collector `+0x28` 为 0 时不调 `MapObject_Base` 的虚函数 `+0x88`；追加 `0x11A9EC0` 只写 collector 的列表。
-  - `Expand` 自身（本线程的盒子缓存）。
-  - collector `+0x28` 在投射开始时检查（为 0 才用 memo），上面这些代码都不写它。子弹 collector 的构造 `0x22FD80` 写 `+0x28 = 0`、`+0x29 = 1`。
-- 盒子是本代的，换代只发生在结算（投射之间）。嵌套投射不拿 memo，外层继续用。
-- `Debug=1`：每 64 次 memo 命中抽 1 次照常 `FlatOf` + `Cut`（用新结果），与 memo 逐 id 比较，计 `memoChecked` / `memoMismatches`，不一致写 `EXPANDCULL MEMO MISMATCH`。
-- `PERF EXPANDCULL MEMO` 一行：用 memo 的投射数、命中数 / cut 遍历数、经 memo 追加的 id 数、debug 核对数与不一致数。
-- 离线：`InStep` 里每次投射再跑一遍 `castMemo=false`，与开 memo 的列表逐 id 相同；奇数世界开 debug 核对。4800 次投射里 1033056 次 cut 遍历有 281582 次走 memo，debug 核对 2163 次、0 次不一致。变异：memo 命中时少追加第一个 id，`InStep` / 随机世界 / shadow 记录全部变红。
-
 ## 等价性论证
 
 1. 剔除后的列表是原版列表的有序子序列。`Expand` 按原版顺序遍历，只少追加一些部件。
