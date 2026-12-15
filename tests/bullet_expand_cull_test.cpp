@@ -640,7 +640,7 @@ void Grid() {
             RandomExtent(rng,e);
             Sweep sw{};
             if(!sw.Set(a,b,e))continue;
-            std::fill(seen.begin(),seen.end(),0);
+            std::fill(seen.begin(),seen.end(),static_cast<unsigned char>(0));
             std::vector<unsigned> got;
             bool fromOther=false;
             const bool ok=grid.Query(sw,[&](const GridEntry& g) {
