@@ -55,16 +55,23 @@
 #include <atomic>
 #include "i18n.h"
 #include "support_net_notice.h"
+#include "net_outbox.h"
 
 namespace crew {
 namespace {
 support_net::Session session;
 support_net::Hooks hooks;
 EDF6CoopExtensionApi api{};
-EDF6CoopTrySendExtensionFn trySendExtension=nullptr;
-EDF6CoopPollExtensionBatchFn pollBatch=nullptr;   // the frame's messages under one transport lock (net-7, 2026-11-24)
-EDF6CoopSnapshot snapshot{};
-EDF6CoopPeer peers[support_net::kMaxPeers+1]{};
+// The room the session runs in (EDF6Coop ABI 3 room(): its rosterVersion names the peer indexes below).
+EDF6CoopRoomStatus roomStatus{};
+EDF6CoopPeer peers[support_net::kMaxPeers+1]{};   // [0] this machine, [1..roomStatus.peerCount] EDF6Coop's peer index + 1
+// Each peer's EDF6Coop generation while it has one (CONNECTING or READY), 0 while not (RefreshPeers): messages of another
+// are dropped. peerReady: READY, sends reach it (a CONNECTING peer's messages may arrive, a send to it waits).
+std::uint64_t peerGeneration[support_net::kMaxPeers+1]{};
+bool peerReady[support_net::kMaxPeers+1]{};
+// Each peer's session for the plugin channels (plugin_net_logic.h Room::peerSessions): its generation with the support
+// handshake with it, 0 while either is not up.
+std::uint64_t peerSessions[support_net::kMaxPeers+1]{};
 HMODULE module=nullptr;
 using AdmissionReadyFn=std::uint32_t(__cdecl*)();
 AdmissionReadyFn transportAdmissionReady=nullptr;
@@ -155,32 +162,60 @@ std::uint64_t Nonce(void*) noexcept {
     unsigned lo=0,hi=0;if(rand_s(&lo) || rand_s(&hi))return 0;
     return (static_cast<std::uint64_t>(hi)<<32 | lo) | 1;
 }
+// What EDF6Coop's backlog holds back (net_outbox.h): sent again at the start of the next frames, in order.
+net_outbox::Outbox outbox;
+std::uint32_t Post(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t count,std::uint32_t byteLimit,
+                   std::uint32_t packetLimit) noexcept {
+    if(!peer || peer>roomStatus.peerCount || !peerReady[peer])return EDF6COOP_EXTENSION_SEND_UNAVAILABLE;
+    return api.send(peerGeneration[peer],&peers[peer],lane,bytes,static_cast<std::uint32_t>(count),byteLimit,packetLimit);
+}
+std::uint32_t PostDefault(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t count) noexcept {
+    return Post(peer,lane,bytes,count,0,0);
+}
+void DropPending(std::uint32_t peer) noexcept { outbox.Drop(peer); }
+void FlushPending() noexcept {
+    outbox.Flush(&PostDefault,[](std::uint32_t peer,std::uint32_t result) noexcept {
+        Log("SUPPORT NET peer %u: a waiting message not sent (result %u): its link ended",peer,result);
+    });
+}
+// A reliable message to `peer` on `lane`: taken (sent now, or kept for the next frame behind EDF6Coop's backlog).
+bool SendOn(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t count) noexcept {
+    if(!running || !peer || peer>roomStatus.peerCount || !peerReady[peer])return false;
+    const std::uint64_t refused=outbox.Refused();
+    const bool taken=outbox.Send(peer,lane,bytes,count,&PostDefault);
+    if(outbox.Refused()!=refused && refused%64==0)
+        Log("SUPPORT NET peer %u: %u messages already wait for EDF6Coop's backlog; one more refused",peer,outbox.Count());
+    return taken;
+}
 bool Send(void*,std::uint32_t peer,const support_net::Message& message) noexcept {
-    if(!running || !peer || peer>snapshot.peerCount || !api.send)return false;
+    if(!running || !peer || peer>roomStatus.peerCount)return false;
     unsigned char bytes[support_net::kWireSize]{};
     const bool encoded=support_net::Encode(message,bytes,sizeof(bytes));
-    const bool sent=encoded && api.send(snapshot.generation,&peers[peer],bytes,static_cast<std::uint32_t>(sizeof(bytes)))!=0;
-    if(!sent)Log("SUPPORT NET send failed: kind=%u peer=%u encoded=%d generation=%llu",
-        static_cast<unsigned>(message.kind),peer,encoded,static_cast<unsigned long long>(snapshot.generation));
+    const bool sent=encoded && SendOn(peer,plugin_net::laneSupport,bytes,sizeof(bytes));
+    // A peer whose link is down (no generation) is not logged: its hello / welcome goes again once it is back.
+    if(!sent && peerReady[peer])Log("SUPPORT NET send failed: kind=%u peer=%u encoded=%d generation=%llu",
+        static_cast<unsigned>(message.kind),peer,encoded,static_cast<unsigned long long>(peerGeneration[peer]));
     return sent;
 }
+// A plugin channel's message (plugin_net.h Send): on its channel's lane.
 bool SendCommand(std::uint32_t peer,const void* bytes,std::size_t count) noexcept {
-    return running && peer && peer<=snapshot.peerCount && bytes && count &&
-        count<=EDF6COOP_EXTENSION_MAX_PAYLOAD && api.send &&
-        api.send(snapshot.generation,&peers[peer],bytes,static_cast<std::uint32_t>(count))!=0;
+    return SendOn(peer,plugin_net::LaneOf(bytes,count),bytes,count);
 }
-// A plugin channel's state message (plugin_net.h SendState): EDF6Coop sendState, never the support protocol's own.
+// A plugin channel's state message (plugin_net.h SendState): EDF6Coop sendState, never the support protocol's own. False
+// when EDF6Coop dropped it (its route's state budget: the next one goes) or the peer's link is down.
 bool SendStateCommand(std::uint32_t peer,std::uint32_t key,const void* bytes,std::size_t count) noexcept {
-    return running && key && peer && peer<=snapshot.peerCount && bytes && count && count<=EDF6COOP_EXTENSION_MAX_PAYLOAD &&
-        api.sendState && api.sendState(snapshot.generation,&peers[peer],key,bytes,static_cast<std::uint32_t>(count))!=0;
+    return running && key && peer && peer<=roomStatus.peerCount && bytes && count && count<=EDF6COOP_EXTENSION_MAX_PAYLOAD &&
+        peerReady[peer] && api.sendState(peerGeneration[peer],&peers[peer],key,bytes,static_cast<std::uint32_t>(count))==
+        EDF6COOP_EXTENSION_STATE_SENT;
 }
+// Enemy control's bounded send (enemy_control_net.cpp): EDF6Coop's own result, WOULD_BLOCK its to handle (it paces).
 std::uint32_t TrySendCommand(std::uint32_t peer,const void* bytes,std::size_t count,std::uint32_t byteLimit,std::uint32_t packetLimit) noexcept {
-    if(!running || !peer || peer>snapshot.peerCount || !bytes || !count ||
-       count>EDF6COOP_EXTENSION_MAX_PAYLOAD || !trySendExtension)return EDF6COOP_EXTENSION_SEND_UNAVAILABLE;
-    return trySendExtension(snapshot.generation,&peers[peer],bytes,static_cast<std::uint32_t>(count),byteLimit,packetLimit);
+    if(!running || !peer || peer>roomStatus.peerCount || !bytes || !count || count>EDF6COOP_EXTENSION_MAX_PAYLOAD)
+        return EDF6COOP_EXTENSION_SEND_UNAVAILABLE;
+    return Post(peer,plugin_net::LaneOf(bytes,count),bytes,count,byteLimit,packetLimit);
 }
 const char* PeerPuid(std::uint32_t peer) noexcept {
-    return peer<=snapshot.peerCount && peer<=support_net::kMaxPeers ? peers[peer].id : nullptr;
+    return peer<=roomStatus.peerCount && peer<=support_net::kMaxPeers ? peers[peer].id : nullptr;
 }
 // Every plugin channel's frame (plugin_net.h: the registry and the joins). The Q marks go peer to peer with no
 // host step: the context's `linked` (the transport alone) is theirs.
@@ -192,25 +227,38 @@ struct NetPerf { double sum,worst; unsigned ticks,messages,contexts; ULONGLONG a
 // since (net-8, 2026-11-24: every frame ran every channel's update twice, before and after the poll).
 struct ContextKey {
     bool ready=false,host=false,linked=false,peersReady=false;std::uint64_t epoch=0;std::uint32_t hostPeer=0,peerCount=0;
-    std::uint64_t generation=0;
+    std::uint64_t sessions=0;   // the peers' sessions (a peer up, down or anew moves it)
     bool operator==(const ContextKey& o) const noexcept {
         return ready==o.ready && host==o.host && linked==o.linked && peersReady==o.peersReady && epoch==o.epoch &&
-            hostPeer==o.hostPeer && peerCount==o.peerCount && generation==o.generation;
+            hostPeer==o.hostPeer && peerCount==o.peerCount && sessions==o.sessions;
     }
 };
 ContextKey toldContext{};bool contextTold=false;
+// Each peer's channel session now (peerSessions): its link READY and the support handshake with it done.
+void UpdatePeerSessions() noexcept {
+    for(std::uint32_t p=1;p<=roomStatus.peerCount && p<=support_net::kMaxPeers;++p) {
+        const std::uint64_t handshake=running ? session.PeerHandshake(p) : 0;
+        peerSessions[p]=peerReady[p] && handshake ? (peerGeneration[p]*0x9E3779B97F4A7C15ull^handshake)|1u : 0;
+    }
+}
 ContextKey CurrentContext() noexcept {
-    return {running && session.Ready(),snapshot.isHost!=0,running,running && session.RoomReady(),session.Epoch(),commandHostPeer,
-        snapshot.peerCount,snapshot.generation};
+    UpdatePeerSessions();
+    std::uint64_t sessions=0;
+    for(std::uint32_t p=1;p<=roomStatus.peerCount && p<=support_net::kMaxPeers;++p)sessions=sessions*1099511628211ull^peerSessions[p];
+    return {running && session.Up(),roomStatus.isHost!=0,running,running && session.RoomReady(),session.Epoch(),commandHostPeer,
+        roomStatus.peerCount,sessions};
 }
 bool ContextMoved() noexcept { return !contextTold || !(CurrentContext()==toldContext); }
 void CommandContext(ULONGLONG now) noexcept {
     ++netPerf.contexts;
     toldContext=CurrentContext();contextTold=true;
     plugin_net::Room room;
-    room.context=CommandNetworkContext{running && session.Ready(),snapshot.isHost!=0,session.Epoch(),commandHostPeer,
-        snapshot.peerCount,snapshot.local.id,&SendCommand,&TrySendCommand,running,&SendStateCommand};
-    room.peersReady=running && session.RoomReady();   // every hello heard: the channels' joins (plugin_net.h)
+    // ready: the session holds the room's epoch (Session::Up), not every peer's handshake (Ready): a guest whose link is
+    // down is that peer's session ending for the channels (left), not the room's (ABI 3, 2026-12-15).
+    room.context=CommandNetworkContext{running && session.Up(),roomStatus.isHost!=0,session.Epoch(),commandHostPeer,
+        roomStatus.peerCount,roomStatus.local.id,&SendCommand,&TrySendCommand,running,&SendStateCommand};
+    room.peerSessions=peerSessions;
+    room.peersReady=running && session.RoomReady();
     plugin_net::Update(room,now);
 }
 void QMarkUpdate(const CommandNetworkContext& c,std::uint64_t now) noexcept { UpdateQMarkNetwork(c.linked,c.peerCount,c.send,now); }
@@ -222,40 +270,44 @@ void RegisterPluginChannels() noexcept {
     if(registered)return;
     registered=true;
     using plugin_net::Channel;
+    // Each on its EDF6Coop lane (plugin_net_logic.h Lane): a lane's messages are ordered among themselves only, so a
+    // terrain burst never holds a pilot's input or a support call back behind it.
+    const auto put=[](Channel c,std::uint8_t lane) noexcept {c.lane=lane;plugin_net::RegisterChannel(c);};
     Channel c;
     c=Channel{};c.name="qmark";c.magic=qmark_net::kMagic;c.receive=&ReceiveQMarkNetwork;c.update=&QMarkUpdate;c.reset=&ResetQMarkNetwork;
-    plugin_net::RegisterChannel(c);
+    put(c,plugin_net::laneCommand);
     c=Channel{};c.name="command";c.magic=command_net::kMagic;c.receive=&ReceiveCommandNetwork;c.update=&UpdateCommandNetwork;
-    c.reset=&ResetCommandNetwork;plugin_net::RegisterChannel(c);
+    c.reset=&ResetCommandNetwork;put(c,plugin_net::laneCommand);
     c=Channel{};c.name="pvp";c.magic=pvp_protocol::kMagic;c.minSize=32;c.maxSize=pvp_protocol::kMaxWireBytes;c.receive=&ReceivePvpNetwork;c.update=&UpdatePvpNetwork;c.reset=&ResetPvpNetwork;
-    plugin_net::RegisterChannel(c);
+    put(c,plugin_net::laneSupport);
     c=Channel{};c.name="enemy control";c.magic=enemy_control_protocol::kMagic;c.receive=&ReceiveEnemyControlNetwork;
     c.takesState=&enemy_control_protocol::PoseState;
-    c.update=&UpdateEnemyControlNetwork;c.reset=&ResetEnemyControlNetwork;plugin_net::RegisterChannel(c);
+    c.update=&UpdateEnemyControlNetwork;c.reset=&ResetEnemyControlNetwork;put(c,plugin_net::laneInput);
     c=Channel{};c.name="submarine drones";c.magic=sub_support::kMagic;c.receive=&ReceiveSubSupportNetwork;
-    c.update=&UpdateSubSupportNetwork;c.reset=&ResetSubSupportNetwork;plugin_net::RegisterChannel(c);
+    c.update=&UpdateSubSupportNetwork;c.reset=&ResetSubSupportNetwork;put(c,plugin_net::laneSupport);
     c=Channel{};c.name="carrier drones";c.magic=carrier_drone_net::kMagic;c.receive=&ReceiveCarrierDroneNetwork;
-    c.update=&UpdateCarrierDroneNetwork;c.reset=&ResetCarrierDroneNetwork;plugin_net::RegisterChannel(c);
-    plugin_net::RegisterChannel(GravityNetChannel());
-    plugin_net::RegisterChannel(FloatGunNetChannel());
-    plugin_net::RegisterChannel(UltimateNetChannel());
-    plugin_net::RegisterChannel(BlackholeNetChannel());
-    plugin_net::RegisterChannel(BarrageNetChannel());
-    plugin_net::RegisterChannel(PlayerVehicleNetChannel());
-    plugin_net::RegisterChannel(SupportPointsNetChannel());
-    plugin_net::RegisterChannel(JetLeverNetChannel());
-    plugin_net::RegisterChannel(AuraNetChannel());
-    plugin_net::RegisterChannel(VehiclerLogisticsNetChannel());
-    plugin_net::RegisterChannel(RuneBladeNetChannel());
-    plugin_net::RegisterChannel(RuneBladeMeleeNetChannel());
-    plugin_net::RegisterChannel(ZwRingGunNetChannel());
-    plugin_net::RegisterChannel(TerrainDestructNetChannel());
-    plugin_net::RegisterChannel(BuildingNetChannel());
-    plugin_net::RegisterChannel(AirdropNetChannel());
-    plugin_net::RegisterChannel(ArrivalNetChannel());
-    plugin_net::RegisterChannel(CombinedArmsNetChannel());
-    plugin_net::RegisterChannel(disc::Channel());
-    plugin_net::RegisterChannel(FortressAAChannel());
+    c.update=&UpdateCarrierDroneNetwork;c.reset=&ResetCarrierDroneNetwork;c.joined=&CarrierDroneNetworkJoined;
+    put(c,plugin_net::laneSupport);
+    put(GravityNetChannel(),plugin_net::laneInput);
+    put(FloatGunNetChannel(),plugin_net::laneOther);
+    put(UltimateNetChannel(),plugin_net::laneOther);
+    put(BlackholeNetChannel(),plugin_net::laneOther);
+    put(BarrageNetChannel(),plugin_net::laneSupport);
+    put(PlayerVehicleNetChannel(),plugin_net::laneVehicle);
+    put(SupportPointsNetChannel(),plugin_net::laneSupport);
+    put(JetLeverNetChannel(),plugin_net::laneVehicle);
+    put(AuraNetChannel(),plugin_net::laneOther);
+    put(VehiclerLogisticsNetChannel(),plugin_net::laneVehicle);
+    put(RuneBladeNetChannel(),plugin_net::laneOther);
+    put(RuneBladeMeleeNetChannel(),plugin_net::laneInput);
+    put(ZwRingGunNetChannel(),plugin_net::laneOther);
+    put(TerrainDestructNetChannel(),plugin_net::laneBulk);
+    put(BuildingNetChannel(),plugin_net::laneBulk);
+    put(AirdropNetChannel(),plugin_net::laneSupport);
+    put(ArrivalNetChannel(),plugin_net::laneSupport);
+    put(CombinedArmsNetChannel(),plugin_net::laneVehicle);
+    put(disc::Channel(),plugin_net::laneOther);
+    put(FortressAAChannel(),plugin_net::laneVehicle);
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.
@@ -272,36 +324,37 @@ bool PeerValid(const EDF6CoopPeer& peer) noexcept {
 }
 bool Resolve(ULONGLONG now) noexcept {
     const HMODULE current=GetModuleHandleW(L"EDF6Coop.dll");
-    if(current && current==module && api.snapshot) {
+    if(current && current==module && api.room) {
         const bool gate=transportAdmissionReady && transportAdmissionReady()!=0;
         if(!gate)NoteTransport("EDF6Coop mission admission gate not ready",net_notice::Down::gate);
         return gate;
     }
-    api={};module=nullptr;transportAdmissionReady=nullptr;trySendExtension=nullptr;pollBatch=nullptr;
+    api={};module=nullptr;transportAdmissionReady=nullptr;
     if(now<nextResolve)return false;nextResolve=now+1000;
     if(!current){NoteTransport("no EDF6Coop.dll loaded (map support online needs the companion EDF6Coop on every player)",net_notice::Down::noCoop);return false;}
     const auto get=reinterpret_cast<EDF6CoopGetExtensionApiFn>(GetProcAddress(current,"EDF6CoopGetExtensionApi"));
     transportAdmissionReady=reinterpret_cast<AdmissionReadyFn>(GetProcAddress(current,"EDF6Coop_MissionAdmissionReady"));
-    pollBatch=reinterpret_cast<EDF6CoopPollExtensionBatchFn>(GetProcAddress(current,"EDF6CoopPollExtensionBatch"));
-    if(!get || !pollBatch || !get(EDF6COOP_EXTENSION_VERSION,sizeof(api),&api) || api.size!=sizeof(api) ||
-       api.version!=EDF6COOP_EXTENSION_VERSION || !api.snapshot || !api.peer || !api.send || !api.poll || !api.sendState ||
+    if(!get || !get(EDF6COOP_EXTENSION_VERSION,sizeof(api),&api) || api.size!=sizeof(api) ||
+       api.version!=EDF6COOP_EXTENSION_VERSION || !api.room || !api.peer || !api.send || !api.broadcast || !api.sendState ||
+       !api.poll || !api.pollEvents || !api.flush ||
        !transportAdmissionReady || !transportAdmissionReady() || !GetProcAddress(current,"EDF6Coop_ResolveMissionPlayerPuid")) {
-        NoteTransport("EDF6Coop present but without a ready af-support extension (older EDF6Coop, or its admission gate is off)",
+        NoteTransport("EDF6Coop present but without extension ABI 3 (EDF6Coop older than 2.11.0, or its admission gate is off)",
                       net_notice::Down::oldCoop);
-        api={};pollBatch=nullptr;return false;
+        api={};return false;
     }
-    trySendExtension=reinterpret_cast<EDF6CoopTrySendExtensionFn>(GetProcAddress(current,"EDF6CoopTrySendExtension"));
     module=current;return true;
 }
-bool Start(const EDF6CoopSnapshot& next,ULONGLONG now) noexcept {
+bool Start(const EDF6CoopRoomStatus& next,ULONGLONG now) noexcept {
     running=false;
     if(!PeerValid(next.local) || !PeerValid(next.host) || next.peerCount>support_net::kMaxPeers ||
-       !next.generation || next.isHost>1 || (next.isHost!=0)!=OnlineHostOnly())return false;
+       !next.rosterVersion || next.isHost>1 || (next.isHost!=0)!=OnlineHostOnly())return false;
     static EDF6CoopPeer staged[support_net::kMaxPeers+1];   // game thread only
     staged[0]=next.local;
     std::uint32_t hostPeer=0;
     for(std::uint32_t i=1;i<=next.peerCount;++i) {
-        if(!api.peer(next.generation,i-1,&staged[i]) || !PeerValid(staged[i]))return false;
+        EDF6CoopPeerStatus peer{};peer.size=sizeof(peer);
+        if(!api.peer(next.rosterVersion,i-1,&peer) || !PeerValid(peer.id))return false;
+        staged[i]=peer.id;
         for(std::uint32_t j=0;j<i;++j)if(!std::strcmp(staged[i].id,staged[j].id))return false;
         if(!std::strcmp(staged[i].id,next.host.id))hostPeer=i;
     }
@@ -309,22 +362,62 @@ bool Start(const EDF6CoopSnapshot& next,ULONGLONG now) noexcept {
     // A suspended session resumes only into the same room: the same machines at the same peer indexes (the mission's
     // sealed participants, EDF6Coop sorts them), which its kept transactions' per-peer marks and requesters refer to.
     const bool resume=session.Suspended();
-    bool same=resume && next.isHost==snapshot.isHost && next.peerCount==snapshot.peerCount;
+    bool same=resume && next.isHost==roomStatus.isHost && next.peerCount==roomStatus.peerCount;
     for(std::uint32_t i=0;same && i<=next.peerCount;++i)same=!std::strcmp(staged[i].id,peers[i].id);
     if(resume && !same) {
         blockedUntilMission=true;blockedCause=net_notice::Down::reshaped;
         Log("SUPPORT NET not resumed: the room's machines changed (host=%u peers=%u, were host=%u peers=%u); the next mission starts it again",
-            next.isHost,next.peerCount,snapshot.isHost,snapshot.peerCount);
+            next.isHost,next.peerCount,roomStatus.isHost,roomStatus.peerCount);
         return false;
     }
-    for(std::uint32_t i=0;i<=next.peerCount;++i)peers[i]=staged[i];
-    snapshot=next;running=true;
+    for(std::uint32_t i=0;i<=next.peerCount;++i){peers[i]=staged[i];peerGeneration[i]=0;peerReady[i]=false;peerSessions[i]=0;}
+    DropPending(0);
+    roomStatus=next;running=true;
     commandHostPeer=hostPeer;
     session.Start(next.isHost!=0,next.peerCount,hostPeer,now);
     if(session.Suspended()){running=false;blockedUntilMission=true;blockedCause=net_notice::Down::rejected;Log("SUPPORT NET not resumed: the session refused the room");return false;}
-    Log("SUPPORT NET application %s: host=%u peers=%u pending=%u",resume ? "resumed" : "started",next.isHost,next.peerCount,
-        session.PendingHandshakes());
+    Log("SUPPORT NET application %s: host=%u peers=%u roster=%llu",resume ? "resumed" : "started",next.isHost,next.peerCount,
+        static_cast<unsigned long long>(next.rosterVersion));
     return true;
+}
+// Each peer's link (EDF6Coop ABI 3: its own generation, READY or not): one that ended is that peer's alone. Its waiting
+// messages dropped; the host wants its hello again (Session::PeerDown), a guest whose host link ended keeps the room's
+// epoch and its channels (the host keeps them too) and says hello again; the channels hear the peer `left` and, once its
+// new session's handshake is done, `joined` (CommandContext). False: the roster moved under us (the caller re-reads).
+const char* const kReasons[]={"none","left","timeout","restarted","stalled","overflow","host lost","room"};
+bool RefreshPeers() noexcept {
+    EDF6CoopPeerEvent events[32];std::uint32_t count=0;   // their reasons, for the log; the status read below decides
+    for(int round=0;round<8;++round) {
+        const std::uint32_t r=api.pollEvents(events,32,&count);
+        if(r==2){Log("SUPPORT NET peer events lost: every peer's link read again");continue;}
+        if(r!=1 || !count)break;
+        for(std::uint32_t i=0;i<count && i<32;++i)
+            if(events[i].kind==EDF6COOP_PEER_EVENT_DOWN)Log("SUPPORT NET link to %.12s down (%s, generation %llu)",events[i].id.id,
+                events[i].reason<8 ? kReasons[events[i].reason] : "?",static_cast<unsigned long long>(events[i].generation));
+        if(count<32)break;
+    }
+    for(std::uint32_t p=1;p<=roomStatus.peerCount;++p) {
+        EDF6CoopPeerStatus peer{};peer.size=sizeof(peer);
+        if(!api.peer(roomStatus.rosterVersion,p-1,&peer) || std::strcmp(peer.id.id,peers[p].id))return false;
+        const std::uint64_t generation=peer.state!=EDF6COOP_PEER_UNAVAILABLE ? peer.generation : 0;
+        if(generation!=peerGeneration[p] && peerGeneration[p]) {
+            DropPending(p);
+            session.LinkDown(p);
+            Log("SUPPORT NET peer %u link ended (generation %llu)%s",p,static_cast<unsigned long long>(peerGeneration[p]),
+                generation ? ", a new one up" : "");
+        }
+        const bool ready=generation && peer.state==EDF6COOP_PEER_READY;
+        peerGeneration[p]=generation;
+        if(ready && !peerReady[p])session.LinkUp(p);
+        peerReady[p]=ready;
+    }
+    return true;
+}
+// A link this machine needs is down: a guest's to its host, the host's to any guest (the notice's `link`).
+bool LinkDown() noexcept {
+    if(!roomStatus.isHost)return commandHostPeer && !peerReady[commandHostPeer];
+    for(std::uint32_t p=1;p<=roomStatus.peerCount;++p)if(!peerReady[p])return true;
+    return false;
 }
 void Note(wchar_t* note,std::size_t size,const wchar_t* text) noexcept {
     if(note && size)_snwprintf_s(note,size,_TRUNCATE,L"%ls",text);
@@ -332,7 +425,7 @@ void Note(wchar_t* note,std::size_t size,const wchar_t* text) noexcept {
 }
 namespace {
 bool PlanRequester(std::uint32_t peer,unsigned char* out,ObjRef* outActor=nullptr) noexcept {
-    if(!out || !running || peer>snapshot.peerCount)return false;
+    if(!out || !running || peer>roomStatus.peerCount)return false;
     const char* authenticated=peers[peer].id;
     AcquireSRWLockShared(&worldLock);const bool sealed=worldFrozen && world.ready;ReleaseSRWLockShared(&worldLock);
     if(!sealed)return false;
@@ -360,22 +453,18 @@ bool PlanRequester(std::uint32_t peer,unsigned char* out,ObjRef* outActor=nullpt
 support_net::PlanResult PlanForRequester(std::uint32_t peer,std::uint32_t catalog,const float* target,
                                          std::uint64_t loadout,support_net::Plan* out) noexcept {
     if(catalog==debugspawn::kNetworkCatalog)return PlanRangeEnemy(catalog,target,loadout,out);
-    if(!out || !running || peer>snapshot.peerCount)return support_net::PlanResult::refused;
+    if(!out || !running || peer>roomStatus.peerCount)return support_net::PlanResult::refused;
     const int team=PvpSupportTeam(peers[peer].id);
     if(team<0)return support_net::PlanResult::refused; // an unconfirmed transition must not silently create stock-team support
-    const bool ownership=session.PeersHaveDetails(support_net::kDetailPvpSupport);
-    if(team && !ownership)return support_net::PlanResult::refused;
     // A PvP member's own unit: only in a committed match, owned by that member, on their faction's team.
     const bool unit=catalog==debugspawn::kPvpUnitCatalog;
-    if(unit && (!team || !ownership))return support_net::PlanResult::refused;
+    if(unit && !team)return support_net::PlanResult::refused;
     const auto result=unit ? PlanPvpUnit(peers[peer].id,target,loadout,out) :
         hooks.planForRequester ? hooks.planForRequester(peer,catalog,target,loadout,out) :
         hooks.plan ? hooks.plan(catalog,target,loadout,out) : support_net::PlanResult::refused;
     if(result!=support_net::PlanResult::ready)return result;
-    if(ownership) {
-        if(!PlanRequester(peer,out->requester))return support_net::PlanResult::refused;
-        out->team=static_cast<std::uint32_t>(team);
-    }
+    if(!PlanRequester(peer,out->requester))return support_net::PlanResult::refused;
+    out->team=static_cast<std::uint32_t>(team);
     return PvpValidateSupportPlan(*out) ? result : support_net::PlanResult::refused;
 }
 }
@@ -421,8 +510,8 @@ void ConfigureSupportNet(const support_net::Hooks& configured) noexcept {
         DestroyRangeEnemy(token);
         if(hooks.destroy)hooks.destroy(token);
     };
-    combined.notice=[](std::uint32_t request,support_net::RequestStatus status) noexcept {
-        if(!RangeEnemyRequestNotice(request,status) && hooks.notice)hooks.notice(request,status);
+    combined.notice=[](std::uint32_t request,support_net::RequestStatus outcome) noexcept {
+        if(!RangeEnemyRequestNotice(request,outcome) && hooks.notice)hooks.notice(request,outcome);
     };
     combined.refused=[](std::uint32_t peer,std::uint32_t catalog,const char* why) noexcept {
         Log("SUPPORT NET host refused request: peer=%u catalog=%u (%s)",peer,catalog,why ? why : "?");
@@ -439,14 +528,17 @@ bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept {
     switch(cause) {
     case net_notice::Down::none: return false;
     case net_notice::Down::noCoop:
-        text=EDF_TR(L"联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）");break;
+        text=EDF_TR(L"联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.11.0 或更新版本）");break;
     case net_notice::Down::oldCoop:
-        text=EDF_TR(L"联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本）");break;
+        text=EDF_TR(L"联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）");break;
     case net_notice::Down::gate:
         text=EDF_TR(L"联机通道等待中：本机的 EDF6Coop 尚未准入本局任务");break;
     case net_notice::Down::room:
-        text=host ? EDF_TR(L"联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成") :
-                    EDF_TR(L"联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）");break;
+        text=host ? EDF_TR(L"联机通道未就绪：正在等所有成员载入本局任务") :
+                    EDF_TR(L"联机通道未就绪：正在等房主与全员载入本局任务");break;
+    case net_notice::Down::link:
+        text=host ? EDF_TR(L"与部分成员的联机通道中断，EDF6Coop 正在重连（其他成员不受影响）") :
+                    EDF_TR(L"与房主的联机通道中断，EDF6Coop 正在重连");break;
     case net_notice::Down::rejected:
         text=EDF_TR(L"联机通道异常：成员列表或房主身份对不上，本局联机功能不可用");break;
     case net_notice::Down::reshaped:
@@ -457,7 +549,8 @@ bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept {
     return true;
 }
 void ResetSupportNet() noexcept {
-    session.Stop();ResetRangeEnemyNetwork();running=false;blockedUntilMission=false;blockedCause=net_notice::Down::none;snapshot={};lastFrame=~0ULL;contextTold=false;ResetWorld();
+    session.Stop();ResetRangeEnemyNetwork();running=false;blockedUntilMission=false;blockedCause=net_notice::Down::none;roomStatus={};lastFrame=~0ULL;contextTold=false;ResetWorld();
+    DropPending(0);std::memset(peerGeneration,0,sizeof(peerGeneration));std::memset(peerReady,0,sizeof(peerReady));std::memset(peerSessions,0,sizeof(peerSessions));
     senderCheckLogs.store(0);
     AcquireSRWLockExclusive(&downLock);downNotice.Reset();ReleaseSRWLockExclusive(&downLock);
     commandHostPeer=0;RegisterPluginChannels();   // their resets: the mission start's plugin net module (modules.cpp)
@@ -467,7 +560,7 @@ void ResetSupportNet() noexcept {
 // room resumes (Start, session.Start). Until 2026-10-30 every such blip shut the map's support for the rest of the
 // mission ("有时候还没办法召唤支援"). Only the return to the lobby, or another room shape, waits for the next mission.
 void SuspendSupportNet(bool untilMission) noexcept {
-    session.Suspend();running=false;blockedUntilMission=blockedUntilMission || untilMission;
+    session.Suspend();running=false;blockedUntilMission=blockedUntilMission || untilMission;DropPending(0);
     CommandContext(GetTickCount64());
     Log("SUPPORT NET suspended: existing actors retained; %s",untilMission ? "the next mission starts it again" :
         "resumes once the room is ready again");
@@ -491,33 +584,39 @@ void RunSupportNetTick() noexcept {
         if(running)SuspendSupportNet(false);
         return;
     }
-    EDF6CoopSnapshot next{};next.size=sizeof(next);
-    if(!api.snapshot(&next) || !next.ready || next.size!=sizeof(next)) {
-        NoteTransport("EDF6Coop extension room not ready (direct link, every participant's af-support/2 marker, or the sealed world)",
-                      net_notice::Down::room);
+    EDF6CoopRoomStatus next{};next.size=sizeof(next);
+    if(!api.room(&next) || !next.ready || next.size!=sizeof(next)) {
+        NoteTransport("EDF6Coop room has no participant list yet (the members loading, or the sealed world)",net_notice::Down::room);
         if(running)SuspendSupportNet(false);
         return;
     }
-    if(running && snapshot.generation!=next.generation){SuspendSupportNet(false);return;}
-    if(!running && !Start(next,now)){NoteTransport("EDF6Coop snapshot rejected (peer list / host identity)",net_notice::Down::rejected);return;}
-    NoteTransport(next.isHost ? "ready (host)" : "ready (client)",net_notice::Down::none);
+    // Another roster (the participants, the host, the room or this machine's world): the peer indexes mean other machines
+    // now. Suspended, then Start resumes the same machines at the same indexes or waits for the next mission.
+    if(running && roomStatus.rosterVersion!=next.rosterVersion)SuspendSupportNet(false);
+    if(!running && !Start(next,now)){if(!blockedUntilMission)NoteTransport("EDF6Coop room rejected (peer list / host identity)",net_notice::Down::rejected);return;}
+    if(!RefreshPeers()){SuspendSupportNet(false);return;}   // the roster moved between room() and peer(): next frame
+    NoteTransport(LinkDown() ? "a member's link down (EDF6Coop reconnecting it)" : next.isHost ? "ready (host)" : "ready (client)",
+                  LinkDown() ? net_notice::Down::link : net_notice::Down::none);
+    FlushPending();   // what waited for EDF6Coop's backlog goes before anything new
     if(ContextMoved())CommandContext(now);   // the channels see a moved room before its messages; else last frame's stands
     // Never spawn on the DirectNet worker. The map/crew game-thread frame owns
     // both deserialization and the native create/register/destroy callbacks.
     for(std::uint32_t received=0;received<kMostMessages;) {
         std::uint32_t taken=0;
         const std::uint32_t most=kMostMessages-received<kBatchMessages ? kMostMessages-received : kBatchMessages;
-        if(!pollBatch(snapshot.generation,batch,most,batchBytes,sizeof(batchBytes),&taken) || !taken || taken>most)break;
+        // 0: the roster moved since room() (nothing lost: the next frame re-reads it).
+        if(!api.poll(roomStatus.rosterVersion,batch,most,batchBytes,sizeof(batchBytes),&taken) || !taken || taken>most)break;
         received+=taken;
         for(std::uint32_t k=0;k<taken;++k) {
             const EDF6CoopExtensionMessage& item=batch[k];
             ++netPerf.messages;
-            // The sender is EDF6Coop's index of its authenticated peer (the order Start enumerated them in): peers[index+1].
-            // A state message (ABI 2 flags bit 0) has its key, a reliable one none; any other flag is not this ABI's.
+            // The sender is EDF6Coop's index of its peer for this rosterVersion (the order Start read them in): peers[index+1],
+            // in the generation this machine holds for it (one that ended, or one not read yet, is dropped: ABI 3).
             const bool state=(item.flags&EDF6COOP_EXTENSION_MESSAGE_STATE)!=0;
-            if(item.peer>=snapshot.peerCount || !item.bytes || item.bytes>EDF6COOP_EXTENSION_MAX_PAYLOAD ||
-               item.offset>sizeof(batchBytes)-item.bytes || (item.flags&~EDF6COOP_EXTENSION_MESSAGE_STATE) ||
-               state!=(item.key!=0))continue;
+            if(item.peer>=roomStatus.peerCount || !item.bytes || item.bytes>EDF6COOP_EXTENSION_MAX_PAYLOAD ||
+               item.offset>sizeof(batchBytes)-item.bytes ||
+               (item.flags&~(EDF6COOP_EXTENSION_MESSAGE_STATE|EDF6COOP_EXTENSION_MESSAGE_BROADCAST)) ||
+               state!=(item.key!=0) || !item.generation || item.generation!=peerGeneration[item.peer+1])continue;
             const std::uint32_t peer=item.peer+1,count=item.bytes;
             const unsigned char* bytes=batchBytes+item.offset;
             // A channel's (plugin_net.h), before the support parser. A state message is a channel's or nothing: the support
@@ -544,6 +643,7 @@ void RunSupportNetTick() noexcept {
     session.Tick(now);
     RangeEnemyNetworkTick();
     CommandContext(now);
+    api.flush();   // the frame's sends leave now, coalesced (ABI 3), not within EDF6COOP_EXTENSION_COALESCE_US
     if(session.Suspended())SuspendSupportNet(false);
 }
 void SupportNetTick() noexcept {
@@ -589,7 +689,7 @@ bool SubmitRequest(int catalogId,const float* target,wchar_t* note,std::size_t s
         Log("SUPPORT NET request not admitted: catalog=%d pending=%u",catalogId,session.PendingHandshakes());
         Note(note,size,EDF_TR(L"支援请求未受理：已有部署、调用过快或本关支援额度已满"));return false;
     }
-    Log("SUPPORT NET request accepted: catalog=%d host=%u",catalogId,snapshot.isHost);
+    Log("SUPPORT NET request accepted: catalog=%d host=%u",catalogId,roomStatus.isHost);
     Note(note,size,EDF_TR(L"支援调度中：规划入场路线并同步部署"));return true;
 }
 }  // namespace
@@ -608,7 +708,6 @@ void ReportSupportFailure(std::uint64_t transaction) noexcept {
 }
 bool SupportTransactionActive(std::uint64_t transaction) noexcept { return session.IsActive(transaction); }
 bool SupportRequestsOpen() noexcept { return !blockedUntilMission && running && session.Ready(); }
-bool SupportPeersHaveDetails(std::uint32_t details) noexcept { return !InSession() || (running && session.PeersHaveDetails(details)); }
 bool SupportPeersHaveVariantFile(std::uint64_t hash) noexcept {
     return !running || session.PeersHaveVariant(support_net::kExtVariants,hash);
 }
@@ -621,7 +720,7 @@ bool SupportTransactionRequester(std::uint64_t token,ObjRef* out) noexcept {
         if(unsigned char* own=PlayerHuman())*out=ObjRef::Of(own);
         return static_cast<bool>(*out);
     }
-    if(peer>snapshot.peerCount)return false;
+    if(peer>roomStatus.peerCount)return false;
     // The requester's stable identity is the transport's authenticated PUID; its player actor is the mission player whose
     // index EDF6Coop resolves to that PUID (the same resolution the admission gate uses).
     const HMODULE coop=GetModuleHandleW(L"EDF6Coop.dll");
@@ -754,7 +853,7 @@ std::uint64_t SubmitPreparedSupportPlan(const SupportPlan& plan) noexcept {
 
 // The transport advertises af-support/2 only when this production protocol is
 // actually loaded, not merely when the older room-isolation marker exists.
-extern "C" __declspec(dllexport) std::uint32_t __cdecl EDF6AF_SupportProtocolVersion() noexcept { return 2; }
+extern "C" __declspec(dllexport) std::uint32_t __cdecl EDF6AF_SupportProtocolVersion() noexcept { return EDF6AF_SUPPORT_PROTOCOL_VERSION; }
 extern "C" __declspec(dllexport) std::uint32_t __cdecl EDF6AF_GetMissionParticipants(
     std::uint32_t version,std::uint32_t size,EDF6AFMissionParticipants* out) noexcept {
     return crew::GetMissionParticipants(version,size,out);

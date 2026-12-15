@@ -102,13 +102,6 @@ constexpr unsigned char kExplicitCancelAck=2;
 constexpr std::uint64_t kQueuedTimeoutMs=300000;   // a queued map request (Phase::queued) waits this long for its turn at most
 std::uint32_t TransactionSlot(std::uint32_t id) noexcept { return (id-1)%kMaxTransactions; }
 bool DynamicDroneResource(std::uint32_t id) noexcept {return id==kSupportSubDroneResource || IsCarrierDroneResource(id);}
-std::uint32_t RequiredDetails(const Plan& plan,std::uint32_t wireId) noexcept {
-    std::uint32_t bits=HasRequester(plan) ? kDetailPvpSupport : 0u;
-    if(wireId>kMaxTransactions)bits|=kDetailTransactionGenerations;
-    for(std::uint32_t i=0;i<plan.count && i<kMaxUnits;++i)
-        if(DynamicDroneResource(plan.units[i].resourceId))bits|=kDetailDynamicDrones|kDetailTransactionGenerations;
-    return bits;
-}
 bool ValidUnit(const Unit& u,bool ids) noexcept {
     if(!u.resourceId || u.role>kMaxUnits || !UnitArms(u))return false;
     for(float x:u.matrix)if(!std::isfinite(x) || std::fabs(x)>1.0e6f)return false;
@@ -241,8 +234,8 @@ void Session::InterruptLocalRequests() noexcept {
 }
 void Session::Stop() noexcept {
     ClearTransactions();nextTransaction_=0;running_=false;suspended_=false;epoch_=0;challenge_=0;challenges_.fill(0);peerMissions_.fill(0);
-    peerExt_.fill(0);peerDetails_.fill(0);for(auto& b:peerBloom_)b.fill(0);
-    hostDetails_=0;hostCapsKnown_=false;hostRoomReady_=false;
+    peerExt_.fill(0);for(auto& b:peerBloom_)b.fill(0);
+    hostRoomReady_=false;
 }
 bool Session::RequesterOf(std::uint64_t token,std::uint32_t* peer) const noexcept {
     if(!token || !peer)return false;
@@ -251,13 +244,6 @@ bool Session::RequesterOf(std::uint64_t token,std::uint32_t* peer) const noexcep
         *peer=t.requester;return true;
     }
     return false;
-}
-bool Session::PeersHaveDetails(std::uint32_t bits) const noexcept {
-    if(!running_ || !epoch_ || (bits&~kDetails))return false;
-    if(!host_)return hostCapsKnown_ && (hostDetails_&bits)==bits;
-    for(std::uint32_t i=1;i<=peers_;++i)
-        if(!challenges_[i] || (peerDetails_[i]&bits)!=bits)return false;
-    return true;
 }
 bool Session::PeersHaveVariant(std::uint32_t ext,std::uint64_t hash) const noexcept {
     if(!host_)return true;
@@ -292,9 +278,9 @@ void Session::Start(bool host,std::uint32_t peers,std::uint32_t hostPeer,std::ui
         // Resume (the transport back after a blip): the same room's shape, or it stays suspended until the mission
         // reset. A new handshake; the transactions, the request ids and the replay guards are kept.
         if(host!=host_ || peers!=peers_ || hostPeer!=hostPeer_)return;
-        epoch_=0;challenge_=0;challenges_.fill(0);peerMissions_.fill(0);peerExt_.fill(0);peerDetails_.fill(0);
+        epoch_=0;challenge_=0;challenges_.fill(0);peerMissions_.fill(0);peerExt_.fill(0);
         for(auto& b:peerBloom_)b.fill(0);
-        hostDetails_=0;hostCapsKnown_=false;hostRoomReady_=false;
+        hostRoomReady_=false;
     } else {
         Stop();host_=host;peers_=peers;hostPeer_=hostPeer;
     }
@@ -304,6 +290,17 @@ void Session::Start(bool host,std::uint32_t peers,std::uint32_t hostPeer,std::ui
     ++missionSerial_;
     running_=challenge_ && (!host || epoch_);lastHello_=now>1000 ? now-1000 : 0;
     if(running_)suspended_=false;
+}
+void Session::LinkDown(std::uint32_t peer) noexcept {
+    if(!running_ || !peer || peer>peers_)return;
+    if(!host_) {
+        if(peer!=hostPeer_)return;
+        Retain();lastHello_=0;
+        return;
+    }
+    if(!challenges_[peer])return;
+    challenges_[peer]=0;peerMissions_[peer]=0;peerExt_[peer]=0;peerBloom_[peer].fill(0);
+    Retain();
 }
 bool Session::Ready() const noexcept {
     if(!running_ || !epoch_)return false;
@@ -321,7 +318,6 @@ void Session::Welcome(std::uint32_t peer) noexcept {
     // `ok`: every peer's hello of this handshake heard (support_protocol.h; the guest's RoomReady).
     bool heard=true;for(std::uint32_t i=1;i<=peers_;++i)if(!challenges_[i])heard=false;
     m.ok=heard ? 1u : 0u;
-    m.unit.role=kDetails;
     Send(peer,m);
 }
 void Session::Cancel(std::uint32_t id,bool broadcast,RequestStatus reason) noexcept {
@@ -421,16 +417,16 @@ void Session::Refuse(std::uint32_t peer,const Message& m,const char* why) noexce
 // Callback tokens, wire transaction identities, and storage positions have separate lifetimes.
 // Never wrap a wire identity or release its slot before every cancellation ACK: a delayed control
 // packet must not affect the replacement. Scan by increasing identity so a long-lived root cannot
-// strand free slots behind it. Mixed old rooms keep their original bounded tombstones.
+// strand free slots behind it. (Every member of a room runs this build: kAllForcesRoomProtocol; the bounded identities an
+// older decoder needed went with the detail bits, 2026-12-15.)
 Session::Transaction* Session::AllocateTransaction() noexcept {
     if(nextToken_==UINT64_MAX)return nullptr;
-    const bool recycle=PeersHaveDetails(kDetailTransactionGenerations);
     auto id=nextTransaction_;
     for(std::uint32_t attempt=0;attempt<kMaxTransactions && id!=UINT32_MAX;++attempt) {
-        ++id;if(!recycle && id>kMaxTransactions)return nullptr;
+        ++id;
         auto& t=transactions_[TransactionSlot(id)];
         if(t.phase!=Phase::empty) {
-            if(!recycle || t.phase!=Phase::cancelled)continue;
+            if(t.phase!=Phase::cancelled)continue;
             bool confirmed=true;
             for(std::uint32_t peer=1;peer<=peers_;++peer)confirmed=confirmed && t.result[peer]==kExplicitCancelAck;
             if(!confirmed)continue;
@@ -481,8 +477,7 @@ std::uint64_t Session::SubmitPrepared(const Plan& plan,std::uint64_t now,Prepare
     if(kind==PreparedKind::troops) {
         if(!ValidPreparedTroopPlan(plan) || !backend_.hooks.validate || !backend_.hooks.validate(plan))return 0;
     } else if(kind==PreparedKind::dynamicDrone) {
-        if(!ValidPreparedDronePlan(plan) || !PeersHaveDetails(kDetailPvpSupport|kDetailDynamicDrones|kDetailTransactionGenerations) ||
-           !backend_.hooks.validate(plan))return 0;
+        if(!ValidPreparedDronePlan(plan) || !backend_.hooks.validate(plan))return 0;
         for(const auto& prior:transactions_) {
             if(!InFlight(prior) || !prior.dynamicDrone || prior.plan.units[0].variant!=plan.units[0].variant)continue;
             const auto a=prior.plan.units[0].resourceId,b=plan.units[0].resourceId;
@@ -533,8 +528,7 @@ void Session::Advance(std::uint32_t id,std::uint64_t now) noexcept {
             t.planned=true;
         }
         if(t.plan.catalogId!=catalog || !ValidPlan(t.plan,false) ||
-           (t.dynamicDrone && !ValidPreparedDronePlan(t.plan)) ||
-           (RequiredDetails(t.plan,t.id) && !PeersHaveDetails(RequiredDetails(t.plan,t.id)))){Cancel(id,true,RequestStatus::refused);return;}
+           (t.dynamicDrone && !ValidPreparedDronePlan(t.plan))){Cancel(id,true,RequestStatus::refused);return;}
         // Its ids once (a BEGIN waiting on a load below keeps them: the ordinals are never spent twice).
         for(std::uint32_t i=0;!t.identified && i<t.plan.count;++i) {
             if(t.plan.units[i].resourceId==kExistingVehicle)continue;
@@ -566,7 +560,6 @@ void Session::Advance(std::uint32_t id,std::uint64_t now) noexcept {
         if(!Broadcast(m)){Cancel(id,true);return;}
     }
     if(t.phase==Phase::prepared) {
-        if(RequiredDetails(t.plan,t.id) && !PeersHaveDetails(RequiredDetails(t.plan,t.id))){Cancel(id,true,RequestStatus::refused);return;}
         for(std::uint32_t i=0;i<=peers_;++i)if(!t.ready[i])return;
         t.phase=Phase::spawning;t.since=now;
         Message m;m.kind=Kind::commit;m.transaction=t.id;
@@ -574,7 +567,6 @@ void Session::Advance(std::uint32_t id,std::uint64_t now) noexcept {
         t.spawned=true;t.result[0]=1;
     }
     if(t.phase==Phase::spawning) {
-        if(RequiredDetails(t.plan,t.id) && !PeersHaveDetails(RequiredDetails(t.plan,t.id))){Cancel(id,true,RequestStatus::refused);return;}
         for(std::uint32_t i=0;i<=peers_;++i)if(!t.result[i])return;
         t.phase=Phase::active;t.activated[0]=1;t.since=now;
         // A rescue made on every machine: its requester's cooldown starts (whichever channel carried it); a cancelled one
@@ -590,20 +582,17 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
         if(m.request<peerMissions_[peer] || (m.request==peerMissions_[peer] && challenges_[peer]!=m.challenge))return;
         peerMissions_[peer]=m.request;
         // The extension word (kExtVariants) and the variant files' filter.
-        peerExt_[peer]=m.unit.resourceId;peerDetails_[peer]=m.unit.role;std::memcpy(peerBloom_[peer].data(),m.unit.netId,32);
+        peerExt_[peer]=m.unit.resourceId;std::memcpy(peerBloom_[peer].data(),m.unit.netId,32);
         if(challenges_[peer] && challenges_[peer]!=m.challenge) {
-            // The peer started over (a transport blip it resumed from, 2026-10-30): a new epoch for everyone. Every end
-            // keeps its transactions (Retain: what was made stays, the rest cancelled, each tombstone re-sent until
-            // acknowledged in the new epoch) and its ids going on, whatever it holds itself: two ends deciding by what
-            // each had made (the host's copy cancelled, the guest's cancellation not heard yet) diverged, the host's ids
-            // starting over at 1 under a guest slot that only takes newer ones (2026-10-30 review: a slot held for good,
-            // an orphan actor). Only Stop (a mission's reset, the session left) starts the ids over.
-            if(epochSerial_==UINT32_MAX){Stop();return;}
+            // The peer started over (its session resumed after its link to this host went down) without this machine
+            // having seen that link end: as PeerDown, then its new hello. Every end keeps its transactions (Retain: what
+            // was made stays, the rest cancelled, each tombstone re-sent until acknowledged) and its ids going on; the
+            // epoch stays, so the other guests and every plugin channel keep their state (EDF6Coop ABI 3: one member's
+            // trouble is that member's alone). Until 2026-12-15 a new epoch for everyone: every channel of every machine
+            // reset for one guest's blip.
             Retain();
-            epoch_=backend_.nonce(backend_.context);++epochSerial_;
-            if(!epoch_){Stop();return;}
             challenges_[peer]=m.challenge;
-            for(std::uint32_t i=1;i<=peers_;++i)if(challenges_[i])Welcome(i);
+            Welcome(peer);
         } else {
             // The last hello of this handshake heard: every peer is welcomed again at once, its `ok` saying the room is
             // ready (a guest's plugin_net channels join then: RoomReady); else only this one.
@@ -617,7 +606,7 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
     }
     if(!host_ && peer==hostPeer_ && m.kind==Kind::welcome && m.challenge==challenge_ && m.request>=seenEpochSerial_) {
         if(m.request==seenEpochSerial_ && epoch_!=m.epoch)return;
-        hostDetails_=m.unit.role;hostRoomReady_=m.ok!=0;hostCapsKnown_=true;   // the room ready: every hello heard
+        hostRoomReady_=m.ok!=0;   // the room ready: every hello heard
         if(epoch_!=m.epoch){Retain();epoch_=m.epoch;}   // as the host's re-handshake: kept, the ids going on
         seenEpochSerial_=m.request;
         return;
@@ -637,13 +626,6 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
             if(t.phase==Phase::cancelled)t.result[peer]=kExplicitCancelAck;
             return;
         }
-        if(m.kind==Kind::result && !m.ok && t.phase==Phase::cancelled) {
-            // Old decoders have no explicit cancellation ACK. Their unmarked response can stop
-            // legacy retries, but can never grant permission to recycle storage, even if details
-            // are later refreshed. A generation-capable guest's local failure is not an ACK.
-            if(!(peerDetails_[peer]&kDetailTransactionGenerations) && t.result[peer]!=kExplicitCancelAck)t.result[peer]=1;
-            return;
-        }
         if(m.kind==Kind::ready && t.phase==Phase::prepared) {
             if(!m.ok){Cancel(TransactionSlot(m.transaction)+1,true,RequestStatus::refused);return;}t.ready[peer]=1;
         } else if(m.kind==Kind::result && (t.phase==Phase::prepared || t.phase==Phase::spawning || t.phase==Phase::active)) {
@@ -659,7 +641,6 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
         // Only an authenticated host can establish a newer identity, and only after this machine has
         // processed the previous cancellation. A cancel before BEGIN also retires a failed host plan.
         if(m.kind!=Kind::begin && m.kind!=Kind::cancel)return;
-        if(m.transaction>kMaxTransactions && !PeersHaveDetails(kDetailTransactionGenerations))return;
         if(t.phase!=Phase::empty && (t.phase!=Phase::cancelled || !t.cancelConfirmed))return;
         t=Transaction{};t.id=m.transaction;
     }
@@ -668,10 +649,6 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
         Message reply;reply.kind=Kind::result;reply.transaction=m.transaction;reply.index=kCancelAckIndex;Send(hostPeer_,reply);return;
     }
     if(m.kind==Kind::begin && t.phase==Phase::empty) {
-        if(m.unit.resourceId && !PeersHaveDetails(kDetailPvpSupport)) {
-            t.phase=Phase::cancelled;t.since=now;t.failure=RequestStatus::refused;
-            Message reply;reply.kind=Kind::ready;reply.transaction=m.transaction;Send(hostPeer_,reply);return;
-        }
         if(nextToken_==UINT64_MAX){Suspend();return;}
         t.token=++nextToken_;
         t.phase=Phase::assembling;t.since=now;t.plan.catalogId=m.catalog;t.plan.count=m.count;
@@ -697,14 +674,12 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
         }
         t.readyPending=false;
         Message reply;reply.kind=Kind::ready;reply.transaction=m.transaction;
-        reply.ok=t.received==((1u<<t.plan.count)-1) && ValidPlan(t.plan) &&
-            (!RequiredDetails(t.plan,t.id) || PeersHaveDetails(RequiredDetails(t.plan,t.id))) && backend_.hooks.validate && backend_.hooks.validate(t.plan);
+        reply.ok=t.received==((1u<<t.plan.count)-1) && ValidPlan(t.plan) && backend_.hooks.validate && backend_.hooks.validate(t.plan);
         t.phase=reply.ok ? Phase::prepared : Phase::cancelled;t.since=now;Send(hostPeer_,reply);
     } else if(m.kind==Kind::commit && (t.phase==Phase::prepared || t.phase==Phase::spawning || t.phase==Phase::active)) {
         Message reply;reply.kind=Kind::result;reply.transaction=m.transaction;
         const bool alreadySpawned=t.spawned;
-        reply.ok=alreadySpawned || ((!RequiredDetails(t.plan,t.id) || PeersHaveDetails(RequiredDetails(t.plan,t.id))) &&
-            backend_.hooks.spawn && backend_.hooks.spawn(t.token,t.plan,true));
+        reply.ok=alreadySpawned || (backend_.hooks.spawn && backend_.hooks.spawn(t.token,t.plan,true));
         t.spawned=reply.ok!=0;
         if(!alreadySpawned)t.since=now;
         if(t.phase!=Phase::active)t.phase=reply.ok ? Phase::spawning : Phase::cancelled;
@@ -723,8 +698,7 @@ void Session::Tick(std::uint64_t now) noexcept {
     if(!host_ && now-lastHello_>=1000) {
         Message m;m.kind=Kind::hello;m.challenge=challenge_;m.request=missionSerial_;
         if(backend_.hooks.variants)backend_.hooks.variants(&m.unit.resourceId,m.unit.netId);
-        m.unit.role=kDetails;
-        Send(hostPeer_,m);lastHello_=now;
+            Send(hostPeer_,m);lastHello_=now;
     }
     if(host_ && Ready() && !MapBusy()) {   // the map's plan free: the oldest queued request is planned next
         Transaction* next=nullptr;
@@ -744,7 +718,6 @@ void Session::Tick(std::uint64_t now) noexcept {
                 t.readyPending=false;
                 Message reply;reply.kind=Kind::ready;reply.transaction=t.id;
                 reply.ok=loaded==PlanResult::ready && ValidPlan(t.plan) &&
-                    (!RequiredDetails(t.plan,t.id) || PeersHaveDetails(RequiredDetails(t.plan,t.id))) &&
                     backend_.hooks.validate && backend_.hooks.validate(t.plan);
                 t.phase=reply.ok ? Phase::prepared : Phase::cancelled;t.since=now;Send(hostPeer_,reply);
                 continue;
@@ -760,8 +733,7 @@ void Session::Tick(std::uint64_t now) noexcept {
                 bool confirmed=t.cancelConfirmed;
                 if(host_) {
                     confirmed=true;for(std::uint32_t peer=1;peer<=peers_;++peer)
-                        confirmed=confirmed && (t.result[peer]==kExplicitCancelAck ||
-                            (!(peerDetails_[peer]&kDetailTransactionGenerations) && t.result[peer]!=0));
+                        confirmed=confirmed && t.result[peer]==kExplicitCancelAck;
                 }
                 if(!confirmed) {
                     Message m;m.kind=host_ ? Kind::cancel : Kind::result;m.transaction=t.id;

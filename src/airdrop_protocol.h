@@ -15,6 +15,7 @@
 // kPendingMs for the drop that comes.
 #pragma once
 #include "airdrop_logic.h"
+#include "plugin_net_logic.h"
 #include "net_object_ref.h"
 #include "wire.h"
 #include <cmath>
@@ -87,6 +88,11 @@ inline bool Decode(const void* bytes,std::size_t size,Msg& out) noexcept {
     out=m;
     return true;
 }
+
+// The host's releases (TellRelease), by carrier, kept kGuestWaitMs: a peer whose session is new is sent them again
+// (airdrop.cpp AirdropJoined). A guest that had its drop let go there already finds none carried (Hear: kept, never
+// taken); one whose release was lost lets it go at the host's place, not its own after kGuestWaitMs.
+using Told=plugin_net::Retained<kPending,kWire>;
 
 // Releases heard before their drop is made here (a guest's), by carrier.
 struct Pending {

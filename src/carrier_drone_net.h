@@ -34,14 +34,23 @@ struct Hooks {
 // The support poll is the only consumer, on the game thread. Successful sends
 // use its reliable ordered channel. This protocol never creates objects and
 // never adds a second spawn/ACK/activate transaction beside support Session.
-// A lost/rebound context retires its shared epoch, including one-sided local
-// backend changes: only a freshly negotiated shared epoch permits resuming.
+// The room's epoch (the support session's) scopes every nonce: another epoch forgets them all (Reset); another room
+// under the same epoch, or an epoch once forgotten, is refused until the next one (a replay of a forgotten nonce). A
+// context not ready a while with the same epoch after (a link down and back, EDF6Coop ABI 3) is a pause: the nonces
+// kept on both sides, so a request is never run twice.
+// A guest's request whose link to the host ended before it was known to arrive (Joined: the host's session anew) is
+// sent again once, with its own nonce, while younger than kRetryMs: the host runs a nonce at most once (Receive), so a
+// copy that did arrive before is dropped there. Until 2026-12-15 a request lost with its generation was never sent
+// again: the player's press did nothing.
+constexpr std::uint64_t kRetryMs=15000;
 class Protocol {
 public:
     explicit Protocol(Hooks hooks={}) noexcept:hooks_(hooks) {}
     void Reset() noexcept;
-    void Update(const CommandNetworkContext&) noexcept;
+    void Update(const CommandNetworkContext&,std::uint64_t now) noexcept;
     bool Submit(const unsigned char parentId[32],unsigned kind,unsigned slot,const float anchor[3]) noexcept;
+    // The channel's joined: `peer`'s session anew. A guest resends its last request to its host (see above).
+    void Joined(std::uint32_t peer) noexcept;
     // true means a valid, fresh request was consumed, even if authorization or
     // the support transaction rejected it. Such a nonce must never run again.
     bool Receive(std::uint32_t peer,const char* authenticatedPuid,const void*,std::size_t) noexcept;
@@ -51,7 +60,11 @@ private:
     struct Peer {std::uint64_t nonce=0;char puid[65]{};};
     Hooks hooks_{};
     bool ready_=false,host_=false;
-    std::uint64_t epoch_=0,retiredEpoch_=0,nextNonce_=0;
+    std::uint64_t epoch_=0,retiredEpoch_=0,nextNonce_=0,now_=0;
+    // A guest's last request: its bytes, when it was made; kept for a resend (Joined) until kRetryMs.
+    unsigned char last_[kWireBytes]{};
+    std::uint64_t lastAt_=0;
+    bool lastHeld_=false;
     std::uint32_t hostPeer_=0,peerCount_=0;
     char localPuid_[65]{};
     bool (*send_)(std::uint32_t,const void*,std::size_t) noexcept=nullptr;
@@ -64,12 +77,14 @@ private:
 bool HandleCarrierDroneNetworkRequest(std::uint32_t peer,const char* authenticatedPuid,
     const unsigned char parentId[32],unsigned kind,unsigned slot,const float anchor[3]) noexcept;
 void UpdateCarrierDroneNetwork(const CommandNetworkContext&,std::uint64_t now) noexcept;
+void CarrierDroneNetworkJoined(std::uint32_t peer) noexcept;
 bool ReceiveCarrierDroneNetwork(std::uint32_t peer,const char* authenticatedPuid,
     const void*,std::size_t,std::uint64_t now) noexcept;
 void ResetCarrierDroneNetwork() noexcept;
 // true only means the request entered the reliable queue. The existing support
 // transaction owns creation, registration, owner binding, ACKs and activation.
-// Only a real next input should retry a rejected/failed request, using a new nonce.
+// A request lost with its link is sent again once the host's session is back (Protocol::Joined); a rejected or failed
+// one only by a real next input, using a new nonce.
 bool SubmitCarrierDroneNetworkRequest(const unsigned char parentId[32],unsigned kind,
     unsigned slot,const float anchor[3]) noexcept;
 } // namespace crew

@@ -68,21 +68,28 @@ bool Decode(const void* data,std::size_t size,Request& result) noexcept {
     result=next;return true;
 }
 void Protocol::Reset() noexcept {
-    if(epoch_)retiredEpoch_=epoch_;
+    if(epoch_)retiredEpoch_=epoch_;   // its nonces forgotten: that epoch never again (a replay could run twice)
     ready_=host_=false;epoch_=nextNonce_=0;hostPeer_=peerCount_=0;localPuid_[0]=0;send_=nullptr;
     for(auto& peer:peers_)peer={};
+    lastHeld_=false;lastAt_=0;
 }
-void Protocol::Update(const CommandNetworkContext& c) noexcept {
+void Protocol::Update(const CommandNetworkContext& c,std::uint64_t now) noexcept {
+    now_=now;
     const bool valid=c.ready && c.epoch && c.send && c.peerCount<=kMaxPeers && ValidPuid(c.localPuid) &&
         (c.host ? c.hostPeer==0 : c.hostPeer && c.hostPeer<=c.peerCount);
-    if(!valid || c.epoch==retiredEpoch_){Reset();return;}
-    const bool changed=!ready_ || host_!=c.host || epoch_!=c.epoch || hostPeer_!=c.hostPeer ||
-        peerCount_!=c.peerCount || send_!=c.send || std::strcmp(localPuid_,c.localPuid);
-    if(changed) {
-        Reset();if(c.epoch==retiredEpoch_)return;
-        ready_=true;host_=c.host;epoch_=c.epoch;hostPeer_=c.hostPeer;peerCount_=c.peerCount;send_=c.send;
+    if(!valid){ready_=false;return;}   // a pause: the epoch's nonces kept (see the class)
+    const bool same=epoch_==c.epoch && host_==c.host && hostPeer_==c.hostPeer && peerCount_==c.peerCount &&
+        !std::strcmp(localPuid_,c.localPuid);
+    if(!same) {
+        // Another room under the same epoch (its shape, roles or this machine's identity moved), or one forgotten: its
+        // nonces are gone here, so it stays shut until the next epoch.
+        const bool reused=(epoch_ && c.epoch==epoch_) || c.epoch==retiredEpoch_;
+        Reset();
+        if(reused)return;
+        host_=c.host;epoch_=c.epoch;hostPeer_=c.hostPeer;peerCount_=c.peerCount;
         std::memcpy(localPuid_,c.localPuid,std::strlen(c.localPuid)+1);
     }
+    ready_=true;send_=c.send;
 }
 bool Protocol::Submit(const unsigned char* parentId,unsigned kind,unsigned slot,const float* anchor) noexcept {
     if(!ready_ || host_ || !parentId || !anchor || kind>kMaxKind || slot>kMaxSlot ||
@@ -91,9 +98,16 @@ bool Protocol::Submit(const unsigned char* parentId,unsigned kind,unsigned slot,
     request.slot=static_cast<std::uint8_t>(slot);std::memcpy(request.parentId,parentId,32);std::memcpy(request.anchor,anchor,12);
     unsigned char bytes[kWireBytes]{};
     if(!Encode(request,bytes,sizeof(bytes)))return false;
-    // A failed queue attempt may have an ambiguous transport outcome. Never
-    // reuse its nonce, retry automatically or spawn a client-only substitute.
-    nextNonce_=request.nonce;return send_(hostPeer_,bytes,sizeof(bytes));
+    // Its nonce is spent whatever the send says: a resend (Joined) carries the same one, never a new one, so the host runs
+    // it at most once; a next input is a new request with a new nonce.
+    nextNonce_=request.nonce;
+    std::memcpy(last_,bytes,sizeof(bytes));lastAt_=now_;lastHeld_=true;
+    return send_(hostPeer_,bytes,sizeof(bytes));
+}
+void Protocol::Joined(std::uint32_t peer) noexcept {
+    if(!ready_ || host_ || peer!=hostPeer_ || !lastHeld_)return;
+    if(now_-lastAt_>kRetryMs){lastHeld_=false;return;}
+    send_(hostPeer_,last_,sizeof(last_));
 }
 bool Protocol::Receive(std::uint32_t peer,const char* puid,const void* data,std::size_t size) noexcept {
     if(!ready_ || !host_ || !peer || peer>peerCount_ || !ValidPuid(puid))return false;
@@ -117,7 +131,8 @@ bool Handle(void*,std::uint32_t peer,const char* puid,const unsigned char* paren
 }
 carrier_drone_net::Protocol protocol({nullptr,&Handle});
 }
-void UpdateCarrierDroneNetwork(const CommandNetworkContext& context,std::uint64_t now) noexcept {(void)now;protocol.Update(context);}
+void UpdateCarrierDroneNetwork(const CommandNetworkContext& context,std::uint64_t now) noexcept {protocol.Update(context,now);}
+void CarrierDroneNetworkJoined(std::uint32_t peer) noexcept {protocol.Joined(peer);}
 bool ReceiveCarrierDroneNetwork(std::uint32_t peer,const char* puid,const void* bytes,std::size_t size,std::uint64_t now) noexcept {
     (void)now;if(!carrier_drone_net::Owned(bytes,size))return false;
     protocol.Receive(peer,puid,bytes,size);return true;

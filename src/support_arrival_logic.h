@@ -9,6 +9,7 @@
 //  - Aircraft come in from, and are deleted, beyond what the observer's camera draws (GoneDistance), or in a cloud.
 #pragma once
 #include "net_object_ref.h"
+#include "plugin_net_logic.h"
 #include "wire.h"
 #include <cmath>
 #include <cstddef>
@@ -283,6 +284,9 @@ constexpr std::uint32_t kVersion=1;
 constexpr std::uint8_t kSinkKind=1;
 constexpr std::size_t kSinkWire=4+4+1+32;
 // False: no NetId named.
+// The host's sinking hulls (support_arrival.cpp SendSink), by hull, kept while one bores down (kSinkMs): a peer whose
+// session is new is told them again (ArrivalJoined); one whose hull is gone already drops it (its delete came).
+using Told=plugin_net::Retained<16,kSinkWire>;
 inline bool EncodeSink(const unsigned char* ref,void* bytes,std::size_t size) noexcept {
     if(!ref || !netref::IsNative(ref) || size!=kSinkWire)return false;
     wire::Writer w(bytes,size);

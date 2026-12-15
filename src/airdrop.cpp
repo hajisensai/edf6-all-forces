@@ -87,6 +87,7 @@ constexpr int kDrops=8;
 static_assert(kDrops==airdrop_net::kPending,"a kept release a drop");
 Drop drops[kDrops]{};
 airdrop_net::Pending pending[airdrop_net::kPending]{};   // a guest's releases heard before their drop was made
+airdrop_net::Told told;   // the host's releases, sent again to a peer whose session is new (airdrop_protocol.h Told)
 unsigned netLogs=0;
 // AirdropTest (tests only): the vehicle delivered last, the player put into it kTestBoardMs after (BoardingRequest, the
 // boarding gun's path: the stock board button), once.
@@ -124,6 +125,7 @@ void TellRelease(const Drop& d) noexcept {
     if(!airdrop_net::EncodeRelease(d.carrierRef,box,bytes,sizeof(bytes))) {
         Log("AIRDROP container %p: its release not told (no message)",d.box.obj);return;
     }
+    told.Keep(d.carrierRef,bytes,sizeof(bytes),GameMs(),airdrop_net::kGuestWaitMs);
     const std::uint32_t sent=plugin_net::Broadcast(bytes,sizeof(bytes));
     Log("AIRDROP container %p: its release told to %u peer(s)",d.box.obj,sent);
 }
@@ -349,7 +351,13 @@ bool ReceiveRelease(std::uint32_t peer,const char*,const void* bytes,std::size_t
 }
 void ResetAirdropNet() noexcept {
     for(auto& p:pending)p=airdrop_net::Pending{};
+    told.Reset();
     netLogs=0;
+}
+// A peer's session anew (it lost what was in flight, or came late): the host's releases still kept, sent again to it.
+void AirdropJoined(std::uint32_t peer) noexcept {
+    if(!plugin_net::Host())return;
+    told.Each(GameMs(),[peer](const void* bytes,std::size_t size) noexcept {plugin_net::Send(peer,bytes,size);});
 }
 }  // namespace
 
@@ -357,7 +365,7 @@ plugin_net::Channel AirdropNetChannel() noexcept {
     plugin_net::Channel c{};
     c.name="airdrop";c.magic=airdrop_net::kMagic;c.version=airdrop_net::kVersion;
     c.minSize=c.maxSize=airdrop_net::kWire;
-    c.receive=&ReceiveRelease;c.reset=&ResetAirdropNet;
+    c.receive=&ReceiveRelease;c.reset=&ResetAirdropNet;c.joined=&AirdropJoined;
     return c;
 }
 

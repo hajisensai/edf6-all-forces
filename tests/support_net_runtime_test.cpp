@@ -17,7 +17,10 @@ bool locationReadable=true;
 unsigned location=4;
 unsigned actors=0,expectedActors=0;
 const char* actorPuids[4]={"host","client","host","lobby-only"};
-std::uint64_t generation=1;
+std::uint64_t generation=1;   // the room's rosterVersion
+std::uint64_t link=7;         // the peer's link generation (EDF6Coop ABI 3: per peer)
+unsigned flushes=0,otherSends=0;
+bool blockChannels=false;      // EDF6Coop's backlog full: a channel's message WOULD_BLOCK
 unsigned spawnCount=0,destroyCount=0,sendCount=0,peerCount=0;
 unsigned boundedSendCalls=0;std::uint32_t boundedSendResult=EDF6COOP_EXTENSION_SEND_ACCEPTED;
 unsigned stateSendCalls=0;std::uint32_t stateSendKey=0;
@@ -33,7 +36,7 @@ unsigned lastSupportTeam=0,lastSupportOwner=0;
 unsigned gravityPackets=0;
 unsigned qmarkPackets=0,qmarkContexts=0,qmarkResets=0;std::uint32_t qmarkPeers=0;bool qmarkReady=false;
 EDF6CoopPeer Peer(const char* id) { EDF6CoopPeer p{};strcpy_s(p.id,id);return p; }
-// flags/key: as EDF6Coop ABI 2 delivers them (EDF6CoopExtensionMessage: bit 0 a state message, and its key).
+// flags/key: as EDF6Coop ABI 3 delivers them (EDF6CoopExtensionMessage: bit 0 a state message, and its key).
 struct Packet { EDF6CoopPeer sender;unsigned char bytes[crew::support_net::kWireSize];std::uint32_t flags=0,key=0; };
 std::deque<Packet> incoming;
 HMODULE WINAPI Module(LPCWSTR name) {
@@ -108,6 +111,7 @@ bool ReceiveCarrierDroneNetwork(std::uint32_t,const char*,const void* bytes,std:
     return true;
 }
 void ResetCarrierDroneNetwork() noexcept {++fixture::carrierResets;}
+void CarrierDroneNetworkJoined(std::uint32_t) noexcept {}
 // The gravity operations' and the float guns' (gravity_net.cpp, floatgun.cpp): not under test here.
 // Their channels (plugin_net.h) as registered: GRVT and FGUN (the gravity one sized to the fixture's frames).
 bool ReceiveGravity(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {++fixture::gravityPackets;return true;}
@@ -292,51 +296,58 @@ using namespace crew::support_net;
 static_assert(sizeof(Packet::bytes)==kWireSize,"a test packet holds one support message");
 int checks=0;
 void Check(bool ok,const char* why) { ++checks;if(!ok){std::fprintf(stderr,"FAIL: %s\n",why);std::exit(1);} }
-std::uint32_t EDF6COOP_CALL Snapshot(EDF6CoopSnapshot* out) {
-    out->size=sizeof(*out);out->ready=ready;out->isHost=host;out->generation=generation;out->peerCount=peerCount;
+std::uint32_t EDF6COOP_CALL Room(EDF6CoopRoomStatus* out) {
+    Check(out && out->size==sizeof(*out),"room() gets its size");
+    out->ready=ready;out->isHost=host;out->rosterVersion=generation;out->worldEpoch=1;out->peerCount=peerCount;
     out->local=Peer(host ? "host" : "client");out->host=Peer("host");return 1;
 }
-std::uint32_t EDF6COOP_CALL Member(std::uint64_t expected,std::uint32_t index,EDF6CoopPeer* out) {
-    if(expected!=generation || index>=peerCount || stale)return 0;*out=Peer(host ? "client" : "host");return 1;
+std::uint32_t EDF6COOP_CALL PeerAt(std::uint64_t roster,std::uint32_t index,EDF6CoopPeerStatus* out) {
+    if(roster!=generation || index>=peerCount || stale)return 0;
+    out->state=EDF6COOP_PEER_READY;out->generation=link;out->id=Peer(host ? "client" : "host");return 1;
 }
-std::uint32_t EDF6COOP_CALL Send(std::uint64_t expected,const EDF6CoopPeer*,const void* bytes,std::uint32_t size) {
-    Check(expected==generation,"send bound to observed transport generation");
-    Message m;Check(Decode(bytes,size,m),"production sends canonical protocol bytes");++sendCount;return 1;
+// Every reliable message: the support protocol's (counted in sendCount), enemy control's bounded one (its limits), a
+// channel's.
+std::uint32_t EDF6COOP_CALL Send(std::uint64_t expected,const EDF6CoopPeer* target,std::uint32_t lane,const void* bytes,
+                                 std::uint32_t size,std::uint32_t byteLimit,std::uint32_t packetLimit) {
+    Check(expected==link && target && !std::strcmp(target->id,host ? "client" : "host"),"send binds the peer and its link generation");
+    Check(lane<EDF6COOP_EXTENSION_LANES,"send names a lane");
+    if(byteLimit || packetLimit) {
+        Check(bytes && size==4 && byteLimit==768*1024 && packetLimit==768,"bounded send forwards the caller's real SDK ceilings exactly");
+        ++boundedSendCalls;return boundedSendResult;
+    }
+    Message m;
+    if(Decode(bytes,size,m)){Check(lane==crew::plugin_net::laneSupport,"the support protocol on its lane");++sendCount;}
+    else if(blockChannels)return EDF6COOP_EXTENSION_SEND_WOULD_BLOCK;
+    else ++otherSends;
+    return EDF6COOP_EXTENSION_SEND_ACCEPTED;
 }
-std::uint32_t EDF6COOP_CALL TrySend(std::uint64_t expected,const EDF6CoopPeer* target,const void* bytes,std::uint32_t size,std::uint32_t byteLimit,std::uint32_t packetLimit) {
-    Check(expected==generation && target && !std::strcmp(target->id,"client"),"bounded send binds the actual roster identity and current SDK generation");
-    Check(bytes && size==4 && byteLimit==768*1024 && packetLimit==768,"bounded send forwards the caller's real SDK ceilings exactly");
-    ++boundedSendCalls;return boundedSendResult;
-}
-unsigned singlePolls=0;
-std::uint32_t EDF6COOP_CALL Poll(std::uint64_t expected,EDF6CoopPeer* sender,void* bytes,std::uint32_t cap,EDF6CoopExtensionMessage* out) {
-    Check(expected==generation,"poll bound to observed transport generation");
-    ++singlePolls;*out={};if(incoming.empty() || cap<kWireSize)return 0;
-    *sender=incoming.front().sender;std::memcpy(bytes,incoming.front().bytes,kWireSize);
-    *out={0,0,kWireSize,incoming.front().flags,incoming.front().key};incoming.pop_front();return 1;
+std::uint32_t EDF6COOP_CALL Broadcast(std::uint64_t,std::uint32_t,const void*,std::uint32_t,std::uint32_t,std::uint32_t) {
+    Check(false,"the plugin sends per peer (its sessions are per peer), never EDF6Coop's broadcast");return 0;
 }
 std::uint32_t EDF6COOP_CALL SendState(std::uint64_t expected,const EDF6CoopPeer* target,std::uint32_t key,const void* bytes,std::uint32_t size) {
-    Check(expected==generation && target && !std::strcmp(target->id,"client"),"a state message binds the roster identity and current generation");
+    Check(expected==link && target && !std::strcmp(target->id,"client"),"a state message binds the peer and its link generation");
     Check(bytes && size && size<=EDF6COOP_EXTENSION_MAX_PAYLOAD && key,"a state message carries its key and payload");
-    ++stateSendCalls;stateSendKey=key;return 1;
+    ++stateSendCalls;stateSendKey=key;return EDF6COOP_EXTENSION_STATE_SENT;
 }
 unsigned batchPolls=0;
-std::uint32_t EDF6COOP_CALL Batch(std::uint64_t expected,EDF6CoopExtensionMessage* items,std::uint32_t most,void* buffer,
-                                  std::uint32_t bytes,std::uint32_t* out) {
-    Check(expected==generation,"batch poll bound to observed transport generation");
+std::uint32_t EDF6COOP_CALL Poll(std::uint64_t roster,EDF6CoopExtensionMessage* items,std::uint32_t most,void* buffer,
+                                 std::uint32_t bytes,std::uint32_t* out) {
+    Check(roster==generation,"poll bound to the observed rosterVersion");
     ++batchPolls;*out=0;
     while(*out<most && !incoming.empty() && (*out+1)*kWireSize<=bytes) {
         // Coop names a sender only by its roster index: one outside the roster never reaches the plugin.
         if(std::strcmp(incoming.front().sender.id,"client") || peerCount!=1){incoming.pop_front();continue;}
-        items[*out]={0,*out*kWireSize,kWireSize,incoming.front().flags,incoming.front().key};
+        items[*out]={0,*out*kWireSize,kWireSize,incoming.front().flags,incoming.front().key,0,link};
         std::memcpy(static_cast<unsigned char*>(buffer)+*out*kWireSize,incoming.front().bytes,kWireSize);
         incoming.pop_front();++*out;
     }
     return 1;
 }
+std::uint32_t EDF6COOP_CALL Events(EDF6CoopPeerEvent*,std::uint32_t,std::uint32_t* count) { *count=0;return 1; }
+std::uint32_t EDF6COOP_CALL Flush() { ++flushes;return 1; }
 std::uint32_t EDF6COOP_CALL Api(std::uint32_t version,std::uint32_t size,EDF6CoopExtensionApi* out) {
-    if(version!=2 || size!=sizeof(*out))return 0;
-    *out={sizeof(*out),2,&Snapshot,&Member,&Send,&Poll,&SendState};return 1;
+    if(version!=EDF6COOP_EXTENSION_VERSION || size!=sizeof(*out))return 0;
+    *out={sizeof(*out),EDF6COOP_EXTENSION_VERSION,&Room,&PeerAt,&Send,&Broadcast,&SendState,&Poll,&Events,&Flush};return 1;
 }
 int __cdecl PuidToString(void* id,char* out,std::int32_t* length) {
     const char* text=static_cast<const char*>(id);const auto needed=static_cast<std::int32_t>(std::strlen(text)+1);
@@ -348,8 +359,6 @@ std::uint32_t __cdecl ResolvePlayer(std::int32_t index,EDF6CoopPeer* out) {
 std::uint32_t __cdecl TransportGateReady() { return 1; }
 FARPROC WINAPI Proc(HMODULE,LPCSTR name) {
     if(!std::strcmp(name,"EDF6CoopGetExtensionApi"))return reinterpret_cast<FARPROC>(&Api);
-    if(!std::strcmp(name,"EDF6CoopTrySendExtension"))return reinterpret_cast<FARPROC>(&TrySend);
-    if(!std::strcmp(name,"EDF6CoopPollExtensionBatch"))return reinterpret_cast<FARPROC>(&Batch);
     if(!std::strcmp(name,"EOS_ProductUserId_ToString"))return reinterpret_cast<FARPROC>(&PuidToString);
     if(!std::strcmp(name,"EDF6Coop_ResolveMissionPlayerPuid"))return reinterpret_cast<FARPROC>(&ResolvePlayer);
     if(!std::strcmp(name,"EDF6Coop_MissionAdmissionReady"))return reinterpret_cast<FARPROC>(&TransportGateReady);
@@ -396,11 +405,11 @@ void Notices() {
     Check(!crew::SupportNetNotice(text,200),"a room not ready a moment (a blip) says nothing");
     for(std::uint64_t t=0;t<kAfterMs;t+=100)Step();
     // Compared through EDF_TR: the fixture runs in the machine's UI language.
-    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成")),
-          "the host's room not ready: the host is told to open its direct link");
+    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机通道未就绪：正在等所有成员载入本局任务")),
+          "the host's room not ready: the host is told it waits for the members");
     MissionReset();host=false;
     for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
-    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）")),"a guest: told it waits for the host's direct link");
+    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机通道未就绪：正在等房主与全员载入本局任务")),"a guest: told it waits for the host and the others");
     ready=true;host=true;Step();
     Check(!crew::SupportNetNotice(text,200),"the room up: no notice");
     crew::SupportMissionReturnedToLobby();   // the mission ended: blocked until the next one, nobody left the room
@@ -408,7 +417,7 @@ void Notices() {
     Check(!crew::SupportNetNotice(text,200),"back in the lobby: no \"a member left or joined\" notice");
     MissionReset();installed=false;
     for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
-    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）")),"no EDF6Coop here: this machine's lack said");
+    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.11.0 或更新版本）")),"no EDF6Coop here: this machine's lack said");
     online=false;Step();
     Check(!crew::SupportNetNotice(text,200),"offline: no notice");
     installed=true;online=true;MissionReset();
@@ -493,16 +502,24 @@ int main() {
     Packet packet{};packet.sender=Peer("intruder");Check(Encode(hello,packet.bytes,sizeof(packet.bytes)),"encode handshake");
     incoming.push_back(packet);Step();Check(sendCount==0,"unknown authenticated sender absent from roster cannot handshake");
     packet.sender=Peer("client");incoming.push_back(packet);Step();Check(sendCount==1,"roster peer receives welcome");
-    static_assert(sizeof(EDF6CoopExtensionApi)==48,"EDF6Coop extension ABI 2: sendState after poll");
-    static_assert(sizeof(EDF6CoopExtensionMessage)==20,"EDF6Coop extension ABI 2: peer, offset, bytes, flags, key");
+    static_assert(sizeof(EDF6CoopExtensionApi)==72,"EDF6Coop extension ABI 3: room, peer, send, broadcast, sendState, poll, pollEvents, flush");
+    static_assert(sizeof(EDF6CoopExtensionMessage)==32,"EDF6Coop extension ABI 3: peer, offset, bytes, flags, key, lane, generation");
     const unsigned char flowPayload[4]={'E','C','T','L'};
     for(auto status:{EDF6COOP_EXTENSION_SEND_ACCEPTED,EDF6COOP_EXTENSION_SEND_WOULD_BLOCK,EDF6COOP_EXTENSION_SEND_UNAVAILABLE}) {
         boundedSendResult=status;Check(crew::TrySendCommand(1,flowPayload,sizeof(flowPayload),768*1024,768)==status,"production wrapper retains all three SDK outcomes");
     }
-    Check(boundedSendCalls==3 && crew::running && crew::snapshot.generation==generation,"wouldBlock never changes the room or consumes the ordinary support sender");
-    const auto optional=crew::trySendExtension;crew::trySendExtension=nullptr;
-    Check(crew::TrySendCommand(1,flowPayload,sizeof(flowPayload),768*1024,768)==EDF6COOP_EXTENSION_SEND_UNAVAILABLE && crew::running,"missing optional flow ABI disables only high-volume sends");
-    crew::trySendExtension=optional;
+    Check(boundedSendCalls==3 && crew::running && crew::roomStatus.rosterVersion==generation,"wouldBlock never changes the room or consumes the ordinary support sender");
+    Check(crew::TrySendCommand(2,flowPayload,sizeof(flowPayload),768*1024,768)==EDF6COOP_EXTENSION_SEND_UNAVAILABLE && boundedSendCalls==3,
+          "a peer outside the roster: unavailable, never sent");
+    // A WOULD_BLOCK of an ordinary channel message: kept, sent again at the next frame's start, in order (net_outbox.h).
+    {const unsigned others=otherSends,flushesBefore=flushes;
+     Check(crew::SendCommand(1,"NCMDxxxx",8) && otherSends==others+1,"a channel message goes out through send");
+     blockChannels=true;
+     Check(crew::SendCommand(1,"NCMDyyyy",8) && otherSends==others+1 && crew::outbox.Count()==1,"WOULD_BLOCK: taken, kept");
+     Check(crew::SendCommand(1,"NCMDzzzz",8) && crew::outbox.Count()==2,"one after it waits behind it");
+     blockChannels=false;
+     Step();Check(otherSends==others+3 && !crew::outbox.Count() && crew::running,"sent at the next frame, no fault");
+     Check(flushes==flushesBefore+1,"one flush a frame, at its end");}
 
     auto commandPacket=packet;std::memcpy(commandPacket.bytes,"NCMD",4);incoming.push_back(commandPacket);Step();
     Check(commandPackets==1 && commandContexts>0 && sendCount==1,"shared extension poll routes command packets once without consuming a support message");
@@ -546,8 +563,8 @@ int main() {
      Check(sendCount==sendsBefore && crew::running,"a state message of no channel: dropped");
      auto noKey=holdState;noKey.key=0;incoming.push_back(noKey);
      auto keyed=gravityPacket;keyed.key=5;incoming.push_back(keyed);
-     auto otherFlag=holdState;otherFlag.flags|=2;incoming.push_back(otherFlag);Step();
-     Check(gravityPackets==2,"a state message without its key, a reliable one with a key, an unknown flag: not ABI 2's, dropped");
+     auto otherFlag=holdState;otherFlag.flags|=4;incoming.push_back(otherFlag);Step();
+     Check(gravityPackets==2,"a state message without its key, a reliable one with a key, an unknown flag: not ABI 3's, dropped");
      incoming.push_back(gravityPacket);Step();
      Check(gravityPackets==3,"a reliable message after them: delivered as before");
      const unsigned char state[4]={'G','R','V','T'};
@@ -562,7 +579,6 @@ int main() {
     {const auto framesBefore=carrierContexts,qmarksBefore=qmarkPackets;const auto batchesBefore=batchPolls;
      for(int i=0;i<64;++i)incoming.push_back(markPacket);
      Step();
-     Check(singlePolls==0,"the receive loop never takes the one-message poll");
      Check(qmarkPackets-qmarksBefore==64 && carrierContexts-framesBefore==1 && batchPolls-batchesBefore==2,
          "64 messages in one tick: every one routed by one full batch (an empty one ends the loop), the channels' frame once");
      const auto batchesNow=batchPolls;for(int i=0;i<5;++i)incoming.push_back(markPacket);Step();
