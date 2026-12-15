@@ -94,12 +94,13 @@ const wchar_t* CoopVersionProblem() noexcept {
 const wchar_t* CoopDependencyProblem() noexcept {
     const auto get=reinterpret_cast<EDF6CoopGetExtensionApiFn>(resolveCoop("EDF6CoopGetExtensionApi"));
     if(!get)return EDF_TR(L"未安装匹配版本的 EDF6Coop，或当前版本过旧。");
-    // Its version first: an EDF6Coop older than kRoomCoop* does not serve this build's extension ABI either (2.9.0's
-    // version 2, net-5), and the player is told which version to upgrade to rather than "incompatible".
+    // Its version first: an EDF6Coop older than kRoomCoop* does not serve this build's extension ABI either (2.11.0's
+    // version 3, 2026-12-15), and the player is told which version to upgrade to rather than "incompatible".
     if(const wchar_t* old=CoopVersionProblem())return old;
     EDF6CoopExtensionApi api{};
     if(get(EDF6COOP_EXTENSION_VERSION,sizeof(api),&api)!=1 || api.size!=sizeof(api) ||
-       api.version!=EDF6COOP_EXTENSION_VERSION || !api.snapshot || !api.peer || !api.send || !api.poll || !api.sendState)
+       api.version!=EDF6COOP_EXTENSION_VERSION || !api.room || !api.peer || !api.send || !api.broadcast || !api.sendState ||
+       !api.poll || !api.pollEvents || !api.flush)
         return EDF_TR(L"EDF6Coop 联机扩展接口不兼容或不完整。");
     using AdmissionReady=std::uint32_t(*)();
     const auto admission=reinterpret_cast<AdmissionReady>(resolveCoop("EDF6Coop_MissionAdmissionReady"));
@@ -110,14 +111,6 @@ const wchar_t* CoopDependencyProblem() noexcept {
     const auto attributes=reinterpret_cast<EDF6CoopGetMemberAttributeApiFn>(resolveCoop("EDF6CoopGetMemberAttributeApi"));
     if(!attributes || !coopattr::Usable(attributes(EDF6COOP_MEMBER_ATTRIBUTE_VERSION)))   // coop_attr.h: what every reader needs
         return EDF_TR(L"EDF6Coop 缺少成员属性接口（各玩家的 4.1 外观等联机同步需要），版本过旧。");
-    // 2026-11-24 (net-2, net-7): support_net.cpp takes a frame's messages with one batch poll, and counts on an overflow
-    // being recovered (a new generation once the links drain) rather than ending the plugins' networking for the mission.
-    const auto capacity=reinterpret_cast<EDF6CoopGetExtensionCapacityFn>(resolveCoop("EDF6CoopGetExtensionCapacity"));
-    EDF6CoopExtensionCapacity limits{};limits.size=sizeof(limits);
-    constexpr std::uint32_t kNeeded=EDF6COOP_EXTENSION_CAPACITY_RECOVERABLE_FAULT|EDF6COOP_EXTENSION_CAPACITY_POLL_BATCH;
-    if(!capacity || capacity(EDF6COOP_EXTENSION_CAPACITY_VERSION,sizeof(limits),&limits)!=1 || limits.size!=sizeof(limits) ||
-       (limits.flags&kNeeded)!=kNeeded || !resolveCoop("EDF6CoopPollExtensionBatch"))
-        return EDF_TR(L"EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。");
     if(admission()!=1)return EDF_TR(L"EDF6Coop 的任务准入保护尚未就绪，已阻止进入联机。");
     return nullptr;
 }

@@ -4,7 +4,7 @@
 // other online feature just did nothing, and the player could not tell which machine lacked what.
 // support_net.cpp RunSupportNetTick says each frame why the channel is down (Down) or that it is up (none); the HUD
 // (hud.cpp NetBanner) shows the cause's text once the same cause has held kAfterMs (the transport's own blips are
-// shorter: EDF6Coop's room lease is 2 s, a link 3 s quiet), for kShowMs, again every kRepeatMs while it holds.
+// shorter), for kShowMs, again every kRepeatMs while it holds.
 #pragma once
 #include <cstdint>
 
@@ -12,9 +12,10 @@ namespace crew::net_notice {
 enum class Down : std::uint8_t {
     none,       // up, offline, or the plugin off
     noCoop,     // this machine has no EDF6Coop.dll loaded
-    oldCoop,    // this machine's EDF6Coop has no ready af-support extension (too old, or its admission gate off)
+    oldCoop,    // this machine's EDF6Coop has no extension ABI 3 (older than 2.11.0, or its admission gate off)
     gate,       // this machine's EDF6Coop has not admitted this mission yet
-    room,       // EDF6Coop's extension room not ready (the host's direct link, every member's marker, the sealed world)
+    room,       // EDF6Coop's room has no participant list yet (the members still loading the mission)
+    link,       // up, but a member's link is down (a guest: its host's; the host: a guest's), EDF6Coop reconnecting it
     rejected,   // the room's snapshot does not read (its peer list or host identity)
     reshaped,   // a member left or joined mid-mission: the online channels wait for the next mission
 };

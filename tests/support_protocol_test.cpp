@@ -80,9 +80,8 @@ struct Room {
     std::deque<Packet> packets;
     std::vector<Packet> history;
     std::uint64_t now=10000;
-    unsigned failTo=999,dropTo=999,legacyNode=999,muteNode=999;   // muteNode: its hellos lost on the way   // legacyNode: its hello carries legacyExt / legacyDetails only
-    std::uint32_t legacyExt=0,legacyDetails=0;
-    bool oldHost=false;   // the host's welcome as a build before it carried its capabilities (index 0)
+    unsigned failTo=999,dropTo=999,legacyNode=999,muteNode=999;   // muteNode: its hellos lost on the way   // legacyNode: its hello carries legacyExt only
+    std::uint32_t legacyExt=0;
     Kind failKind=Kind::cancel,dropKind=Kind::cancel;
     explicit Room(unsigned count);
     unsigned Peer(unsigned node,unsigned global) const { return global<node ? global+1 : global; }
@@ -114,12 +113,8 @@ bool Send(void* ctx,std::uint32_t peer,const Message& message) noexcept {
     unsigned char wire[kWireSize];Message decoded;
     Message sent=message;
     if(node.id==room.muteNode && message.kind==Kind::hello)return true;
-    // An older (or newer) build's hello: its extension word as that build sends them (a build before the extension: 0 and
-    // an empty filter).
-    if(node.id==room.legacyNode && sent.kind==Kind::hello){sent.unit=Unit{};sent.unit.resourceId=room.legacyExt;sent.unit.role=room.legacyDetails;}
-    if(node.id==0 && room.oldHost && sent.kind==Kind::welcome){sent.catalog=0;sent.ok=0;sent.unit.role=0;sent.unit.resourceId=0;}
-    if(node.id==room.legacyNode && !(room.legacyDetails&kDetailTransactionGenerations) &&
-       sent.kind==Kind::result && !sent.ok && sent.index==kCancelAckIndex)sent.index=0;
+    // A hello whose variants hook did not run this mission: its extension word legacyExt (0: none) and an empty filter.
+    if(node.id==room.legacyNode && sent.kind==Kind::hello){sent.unit=Unit{};sent.unit.resourceId=room.legacyExt;}
     if(!Encode(sent,wire,sizeof(wire)) || !Decode(wire,sizeof(wire),decoded))return false;
     Packet p{node.id,dst,decoded};room.packets.push_back(p);room.history.push_back(p);return true;
 }
@@ -554,7 +549,7 @@ void Variants() {
      for(const auto& n:r.nodes)Check(n->spawns==1 && n->last.units[0].variant==0xC000000000000C81ull &&
                                     n->last.units[15].variant==0xC000000000000C81ull,"every peer's plan has the host's unit variants");}
     {Room r(3);r.legacyNode=2;r.With(2);r.nodes[2]->session->Stop();r.nodes[2]->session->Start(false,2,1,r.now);r.Settle();
-     Check(!r.nodes[0]->session->PeersHaveVariant(kExtVariants,0),"an older peer announces no extension: no variants for the room");
+     Check(!r.nodes[0]->session->PeersHaveVariant(kExtVariants,0),"a peer without the variants hook announces no extension: no variants for the room");
      Check(r.nodes[0]->session->Ready(),"and still completes the handshake");}
 }
 // net-6 (2026-11-24): the host's welcome says whether it heard every peer's hello of this handshake (`ok`): the room is
@@ -776,6 +771,25 @@ void TransportResume() {
      for(const auto& n:r.nodes)Check(n->session->ActiveCount()==1 && n->session->IsActive(1),"only the made one, kept");
      r.Step(2100);Check(r.Submit(1,5),"called again");r.Settle();
      Check(LastFor(r,1)==RequestStatus::active,"made");}
+    // EDF6Coop ABI 3: one guest's link ended (that peer's generation alone): the host and that guest drop their handshake
+    // with each other and make it again; the room's epoch, the other guest's handshake and what was made stay.
+    {Room r(3);
+     Check(r.Submit(1,5),"a call");r.Settle();
+     const auto epoch=r.nodes[0]->session->Epoch();
+     const auto other=r.nodes[0]->session->PeerHandshake(r.Peer(0,1));
+     Check(other && r.nodes[0]->session->PeerHandshake(r.Peer(0,2)) && r.nodes[2]->session->PeerHandshake(r.Peer(2,0))==epoch,
+           "each pair's handshake known");
+     r.With(0);r.nodes[0]->session->LinkDown(r.Peer(0,2));
+     r.With(2);r.nodes[2]->session->LinkDown(r.Peer(2,0));
+     Check(!r.nodes[0]->session->PeerHandshake(r.Peer(0,2)) && r.nodes[0]->session->PeerHandshake(r.Peer(0,1))==other,
+           "the host's handshake with that guest gone, the other's kept");
+     Check(r.nodes[0]->session->Up() && r.nodes[1]->session->Up() && r.nodes[2]->session->Up(),"every machine keeps the room's epoch");
+     r.Step(100);r.Settle();
+     Check(r.nodes[0]->session->PeerHandshake(r.Peer(0,2)) && r.nodes[0]->session->PeerHandshake(r.Peer(0,2))!=0,"made again");
+     for(const auto& n:r.nodes)Check(n->session->Epoch()==epoch && n->session->Ready() && n->session->IsActive(1) && !n->destroys,
+                                     "the same epoch everywhere, the support kept");
+     r.Step(2100);Check(r.Submit(2,5),"the next call");r.Settle();
+     for(const auto& n:r.nodes)Check(n->session->ActiveCount()==2,"made everywhere");}
     // Another room shape: no resume (its kept per-peer marks would mean other machines); the mission reset starts it.
     {Room r(3);
      Check(r.Submit(1,5),"a call");r.Settle();
@@ -833,8 +847,6 @@ void PvpSupportCodec() {
 }
 void PvpSupport() {
     {Room r(3);
-     Check(r.nodes[0]->session->PeersHaveDetails(kDetailPvpSupport) && r.nodes[1]->session->HostDetails()==kDetails &&
-        r.nodes[1]->session->PeersHaveDetails(kDetailPvpSupport),"host and clients negotiate independent support details");
      crew::netref::MakePlayer(41,r.nodes[0]->requester);r.nodes[0]->team=2;
      RequesterPlanner(*r.nodes[0],true);
      Check(r.nodes[0]->session->Ready(),"requester-aware hook can be the sole host planner");
@@ -854,43 +866,8 @@ void PvpSupport() {
     {Room r(2);crew::netref::MakePlayer(42,r.nodes[0]->requester);r.nodes[0]->team=0;RequesterPlanner(*r.nodes[0]);r.Submit();r.Settle();
      for(const auto& n:r.nodes)Check(n->spawns==1 && n->last.requester[0]==42 && !n->last.team,
         "stock-side deployment retains ownership on every peer");}
-    {Room r(3);r.legacyNode=2;r.legacyExt=kExtVariants;r.Step(1100);r.Settle();
-     Check(!r.nodes[0]->session->PeersHaveDetails(kDetailPvpSupport),"one legacy peer closes the room metadata gate");
-     crew::netref::MakePlayer(42,r.nodes[0]->requester);r.nodes[0]->team=1;RequesterPlanner(*r.nodes[0]);r.Submit();r.Settle();
-     for(const auto& n:r.nodes)Check(!n->spawns,"no metadata transaction spawns with a legacy third peer");
-     bool began=false;for(const auto& p:r.history)began=began || p.message.kind==Kind::begin;
-     Check(!began,"all-peer capability gate runs before any BEGIN metadata is sent");
-     std::memset(r.nodes[0]->requester,0,32);r.nodes[0]->team=0;r.Step(2100);r.Submit();r.Settle();
-     for(const auto& n:r.nodes)Check(n->spawns==1,"legacy stock support remains usable in a mixed room");
-     const auto legacy=Find(r,Kind::begin,1);unsigned char wire[kWireSize]{};Check(Encode(legacy.message,wire,sizeof(wire)),"legacy mixed-room BEGIN encoded");
-     bool zero=true;for(unsigned i=68;i<kWireSize;++i)zero=zero && wire[i]==0;
-     Check(zero,"mixed-room legacy BEGIN carries no metadata bytes");}
-    {Room r(3);r.dropTo=0;r.dropKind=Kind::ready;crew::netref::MakePlayer(42,r.nodes[0]->requester);RequesterPlanner(*r.nodes[0]);r.Submit();r.Settle();
-     r.legacyNode=2;r.legacyExt=kExtVariants;r.Step(1100);r.Settle();r.dropTo=999;r.Settle();
-     for(const auto& n:r.nodes)Check(!n->spawns,"capability loss before commit cancels a prepared requester transaction");}
-    {Room r(3);const auto old=Find(r,Kind::hello,0);
-     r.legacyNode=old.from;r.legacyExt=kExtVariants;r.With(old.from);
-     r.nodes[old.from]->session->Stop();r.nodes[old.from]->session->Start(false,2,r.Peer(old.from,0),r.now);r.Settle();
-     Check(!r.nodes[0]->session->PeersHaveDetails(kDetailPvpSupport),"new challenge replaces the peer capability word with legacy zero");
-     r.Deliver(old);Check(!r.nodes[0]->session->PeersHaveDetails(kDetailPvpSupport),"stale prior-mission HELLO cannot restore a capability");
-     r.legacyNode=999;r.Step(1100);r.Settle();
-     Check(r.nodes[0]->session->PeersHaveDetails(kDetailPvpSupport),"current challenge HELLO can refresh capabilities");
-     Packet wrong{};for(const auto& p:r.history)if(p.from==old.from && p.message.kind==Kind::hello)wrong=p;
-     wrong.message.challenge+=100;wrong.message.unit.role=0;r.Deliver(wrong);
-     Check(r.nodes[0]->session->PeersHaveDetails(kDetailPvpSupport),"wrong challenge with equal mission serial cannot erase current capability");}
-    for(bool assembled:{false,true}) {
-        Room r(3);crew::netref::MakePlayer(42,r.nodes[0]->requester);RequesterPlanner(*r.nodes[0]);
-        if(assembled){r.dropTo=1;r.dropKind=Kind::prepare;}else{r.dropTo=0;r.dropKind=Kind::ready;}
-        r.Submit();r.Settle();Packet welcome{};
-        for(const auto& p:r.history)if(p.to==1 && p.message.kind==Kind::welcome)welcome=p;
-        welcome.message.unit.role=0;r.Deliver(welcome);
-        Check(!r.nodes[1]->session->PeersHaveDetails(kDetailPvpSupport),"current authenticated welcome can withdraw host support details");
-        Packet step{0,1,{}};step.message.epoch=r.nodes[1]->session->Epoch();step.message.transaction=1;
-        step.message.kind=Kind::prepare;r.Deliver(step);step.message.kind=Kind::commit;r.Deliver(step);
-        Check(!r.nodes[1]->spawns,"client capability loss while assembling or prepared prevents native creation");
-    }
-    for(unsigned mode=0;mode<3;++mode) {
-        Room r(3);if(mode==0){r.oldHost=true;r.Step(1100);r.Settle();Check(!r.nodes[1]->session->HostDetails(),"legacy host has no details");}
+    for(unsigned mode=1;mode<3;++mode) {
+        Room r(3);
         Packet begin{mode==1 ? 2u : 0u,1,{}};begin.message.kind=Kind::begin;begin.message.epoch=r.nodes[1]->session->Epoch();
         begin.message.transaction=1;begin.message.catalog=5;begin.message.count=1;
         begin.message.unit.resourceId=kBeginRequesterMetadata;begin.message.unit.role=2;begin.message.unit.netId[0]=42;
@@ -902,14 +879,8 @@ void PvpSupport() {
         Derive(0x40000001u,unit.message.unit.netId);r.Deliver(unit);
         Packet next=unit;next.message=Message{};next.message.epoch=unit.message.epoch;next.message.transaction=1;
         next.message.kind=Kind::prepare;r.Deliver(next);next.message.kind=Kind::commit;r.Deliver(next);
-        Check(!r.nodes[1]->spawns,"unnegotiated, wrong-host or stale-epoch requester BEGIN cannot create objects");
+        Check(!r.nodes[1]->spawns,"wrong-host or stale-epoch requester BEGIN cannot create objects");
     }
-    {Room r(2);const auto old=Find(r,Kind::welcome,1);r.nodes[1]->session->Stop();
-     Check(!r.nodes[1]->session->PeersHaveDetails(kDetailPvpSupport) && !r.nodes[1]->session->HostDetails(),"stopped client forgets host detail word");
-     r.With(1);r.nodes[1]->session->Start(false,1,1,r.now);r.oldHost=true;r.Settle();
-     r.Deliver(old);Check(!r.nodes[1]->session->HostDetails(),"stale welcome challenge cannot restore old host details");
-     r.With(0);r.nodes[0]->session->Stop();
-     Check(!r.nodes[0]->session->HostDetails(),"stopped host does not advertise usable details");}
 }
 namespace {
 Plan DronePlan(std::uint32_t resource=crew::kSupportSubDroneResource,std::uint64_t parent=901) {
@@ -922,7 +893,6 @@ std::uint64_t SubmitDrone(Room& r,const Plan& p) {
     r.With(0);return r.nodes[0]->session->SubmitPrepared(p,r.now,PreparedKind::dynamicDrone);
 }
 void PreparedDroneAdmission() {
-    static_assert(kDetailPvpSupport==1 && kDetailDynamicDrones==2 && kDetailTransactionGenerations==4 && kDetails==7,"independent legacy-compatible detail bits");
     Room r(3);auto p=DronePlan();
     Check(ValidPreparedDronePlan(p),"exact submarine child shape admitted by explicit prepared-drone contract");
     r.With(1);Check(!r.nodes[1]->session->SubmitPrepared(p,r.now,PreparedKind::dynamicDrone),"guest cannot submit a prepared dynamic plan");
@@ -1152,79 +1122,5 @@ void PreparedDroneCancelledBeforeBegin() {
         for(const auto& node:room.nodes)Check(!node->spawns && !node->session->IsActive(token),"cancel before BEGIN never invents a child on any peer");
     }
 }
-void LegacyTransactionCapacity() {
-    Room room(3);room.legacyNode=2;room.legacyExt=kExtVariants;
-    room.legacyDetails=kDetailPvpSupport|kDetailDynamicDrones;room.Step(1100);room.Settle();
-    Check(!room.nodes[0]->session->PeersHaveDetails(kDetailTransactionGenerations),"dynamic-only legacy peer does not claim generation codec support");
-    Check(!SubmitDrone(room,DronePlan()),"dynamic admission requires recyclable-slot compatibility before consuming the bounded legacy budget");
-    for(unsigned i=0;i<kMaxTransactions;++i) {
-        room.Step(2100);Check(room.Submit(0,5),"legacy ordinary support retains every original transaction slot");room.Settle();
-        room.With(0);room.nodes[0]->session->Failed(room.nodes[0]->lastToken);room.Settle();
-    }
-    room.Step(2100);Check(!room.Submit(0,5),"old peer room refuses at its original tombstone bound instead of sending unsupported generation IDs");
-    for(const auto& packet:room.history)Check(packet.message.transaction<=kMaxTransactions,"mixed old room never emits a transaction an old v2 decoder rejects");
-    Packet currentHello{};for(const auto& packet:room.history)if(packet.from==2 && packet.to==0 && packet.message.kind==Kind::hello)currentHello=packet;
-    room.legacyNode=999;currentHello.message.unit.role=kDetails;Replay(room,currentHello);
-    Check(room.nodes[0]->session->PeersHaveDetails(kDetailTransactionGenerations),"authenticated current capability refresh can enable generation support");
-    Check(!SubmitDrone(room,DronePlan()),"capability refresh cannot retroactively turn an unmarked legacy failure/response into explicit cancellation ACK");
-    room.Step(1100);room.Settle();const auto upgraded=SubmitDrone(room,DronePlan());
-    Check(upgraded!=0,"refreshed peer's newly processed host CANCEL and explicit ACK can safely release its old tombstones");room.Settle();
-    for(const auto& node:room.nodes)Check(node->session->ActiveCount()==1,"all peers converge after legacy tombstones receive real generation ACKs");
-    Room oldHost(2);oldHost.oldHost=true;oldHost.Step(1100);oldHost.Settle();
-    Packet begin{0,1,{}};begin.message.kind=Kind::begin;begin.message.epoch=oldHost.nodes[1]->session->Epoch();
-    begin.message.transaction=kMaxTransactions+1;begin.message.catalog=5;begin.message.count=1;Replay(oldHost,begin);
-    auto commit=begin;commit.message.kind=Kind::commit;Replay(oldHost,commit);
-    Check(!oldHost.nodes[1]->spawns,"client requires negotiated host generations before accepting a high-ID BEGIN");
-}
-void GenerationDetailsWithdrawal() {
-    for(unsigned mode=0;mode<3;++mode) {
-        Room room(3);
-        for(unsigned i=0;i<kMaxTransactions;++i) {
-            const auto token=SubmitDrone(room,DronePlan());Check(token!=0,"generation withdrawal fixture retires one original wire cycle");room.Settle();
-            room.With(0);room.nodes[0]->session->Failed(token);room.Settle();
-        }
-        if(mode==0){room.dropTo=1;room.dropKind=Kind::prepare;}
-        else {room.dropTo=0;room.dropKind=Kind::ready;}
-        room.Step(2100);Check(room.Submit(0,5),"ordinary support can use a recycled wire generation");room.Settle();
-        const auto spawns=room.nodes[1]->spawns;
-        if(mode<2) {
-            Packet welcome{};for(const auto& packet:room.history)if(packet.to==1 && packet.message.kind==Kind::welcome)welcome=packet;
-            welcome.message.unit.role=kDetails&~kDetailTransactionGenerations;Replay(room,welcome);
-            Packet step{0,1,{}};step.message.epoch=room.nodes[1]->session->Epoch();step.message.transaction=kMaxTransactions+1;
-            step.message.kind=Kind::prepare;Replay(room,step);step.message.kind=Kind::commit;Replay(room,step);
-            Check(room.nodes[1]->spawns==spawns,"client rechecks host generation capability before prepare/create of ordinary high-ID support");
-        } else {
-            room.legacyNode=2;room.legacyExt=kExtVariants;
-            room.legacyDetails=kDetails&~kDetailTransactionGenerations;room.Step(1100);room.Settle();
-            for(const auto& node:room.nodes)Check(node->spawns==spawns,"peer generation capability withdrawal prevents ordinary high-ID native creation");
-        }
-    }
-}
-void PreparedDroneDetails() {
-    {Room r(3);r.legacyNode=2;r.legacyExt=kExtVariants;r.legacyDetails=kDetailPvpSupport;r.Step(1100);r.Settle();
-     Check(r.nodes[0]->session->PeersHaveDetails(kDetailPvpSupport) && !r.nodes[0]->session->PeersHaveDetails(kDetailDynamicDrones),
-        "PVP-only old endpoint is distinguished from dynamic-child capable endpoint");
-     Check(!SubmitDrone(r,DronePlan()),"one old detail endpoint rejects dynamic admission before allocating a token");
-     bool began=false;for(const auto& packet:r.history)began=began || packet.message.kind==Kind::begin;
-     Check(!began,"no dynamic BEGIN is sent to an old detail endpoint");
-     Check(r.Submit(1,5),"old endpoint retains ordinary map support");r.Settle();for(const auto& n:r.nodes)Check(n->spawns==1,"legacy stock support behavior preserved");}
-    for(bool assembled:{false,true}) {
-        Room r(3);if(assembled){r.dropTo=0;r.dropKind=Kind::ready;}else{r.dropTo=1;r.dropKind=Kind::prepare;}
-        Check(SubmitDrone(r,DronePlan())==1,"dynamic capability-loss fixture accepted");r.Settle();
-        Packet welcome{};for(const auto& packet:r.history)if(packet.to==1 && packet.message.kind==Kind::welcome)welcome=packet;
-        welcome.message.unit.role=kDetailPvpSupport;r.Deliver(welcome);
-        Packet step{0,1,{}};step.message.epoch=r.nodes[1]->session->Epoch();step.message.transaction=1;
-        step.message.kind=Kind::prepare;r.Deliver(step);step.message.kind=Kind::commit;r.Deliver(step);
-        Check(!r.nodes[1]->spawns,"guest rechecks dynamic capability at prepare and immediately before native create");
-    }
-    for(bool spawned:{false,true}) {
-        Room r(3);r.dropTo=0;r.dropKind=spawned ? Kind::result : Kind::ready;
-        Check(SubmitDrone(r,DronePlan())==1,"host capability-loss fixture accepted");r.Settle();
-        r.legacyNode=2;r.legacyExt=kExtVariants;r.legacyDetails=kDetailPvpSupport;r.Step(1100);r.Settle();
-        for(const auto& n:r.nodes)Check(!n->active[1] && !n->session->IsActive(1),"host capability loss before commit/finalize rolls back dynamic transaction");
-        if(!spawned)for(const auto& n:r.nodes)Check(!n->spawns,"capability withdrawn before commit never creates children");
-        else for(const auto& n:r.nodes)Check(n->spawns==1 && n->destroys>=1,"registered children roll back when capability disappears before activate");
-    }
-}
 } // namespace
-int main() { PlanSpecComparison();PvpSupportCodec();PvpSupport();Codec();Arms();FencerHands();Capabilities();Variants();Loadout();RoomBuilds();RescueChannel();MapQueue();TransportResume();LocalOutcomes();Success();Failure();Epoch();Existing();ExistingArms();PreparedTroops();ActivationAndTransport();RequestOutcomes();PreparedDroneAdmission();PreparedDroneResources();PreparedDroneLifecycle();PreparedDroneFailure();PreparedDroneChannels();PreparedDroneDetails();PreparedDroneRecycling();PreparedDroneCapacity();PreparedDroneFailureIsNotCancellationAck();PreparedDroneCancelledBeforeBegin();LegacyTransactionCapacity();GenerationDetailsWithdrawal();std::printf("support protocol: %d checks passed\n",checks); }
+int main() { PlanSpecComparison();PvpSupportCodec();PvpSupport();Codec();Arms();FencerHands();Capabilities();Variants();Loadout();RoomBuilds();RescueChannel();MapQueue();TransportResume();LocalOutcomes();Success();Failure();Epoch();Existing();ExistingArms();PreparedTroops();ActivationAndTransport();RequestOutcomes();PreparedDroneAdmission();PreparedDroneResources();PreparedDroneLifecycle();PreparedDroneFailure();PreparedDroneChannels();PreparedDroneRecycling();PreparedDroneCapacity();PreparedDroneFailureIsNotCancellationAck();PreparedDroneCancelledBeforeBegin();std::printf("support protocol: %d checks passed\n",checks); }

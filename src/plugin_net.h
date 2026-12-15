@@ -30,6 +30,8 @@ bool Ready() noexcept;                    // the room is up and its peers' index
 bool Host() noexcept;
 std::uint32_t HostPeer() noexcept;        // a guest's host (0: this machine hosts, or offline)
 std::uint32_t PeerCount() noexcept;
+// The EDF6Coop lane a message goes on: its channel's (Channel::lane), the support protocol's (laneSupport) for none.
+std::uint8_t LaneOf(const void* bytes,std::size_t size) noexcept;
 bool Send(std::uint32_t peer,const void* bytes,std::size_t size) noexcept;
 // To every peer; the number sent.
 std::uint32_t Broadcast(const void* bytes,std::size_t size) noexcept;

@@ -49,10 +49,9 @@ Payload Hex(const std::string& value) {
     Payload result;result.reserve(value.size()/2);for(std::size_t i=0;i<value.size();i+=2)result.push_back(static_cast<unsigned char>((Nibble(value[i])<<4)|Nibble(value[i+1])));return result;
 }
 void CapacityAdmission() {
-    EDF6CoopExtensionCapacity current{sizeof(current),EDF6COOP_EXTENSION_CAPACITY_VERSION,EDF6COOP_EXTENSION_MAX_PAYLOAD,static_cast<std::uint32_t>(kMaxPeers),crew::kEnemyControlInboxMessages,crew::kEnemyControlPendingBytes,crew::kEnemyControlPendingBytes,EDF6COOP_EXTENSION_CAPACITY_RELIABLE_ORDERED|EDF6COOP_EXTENSION_CAPACITY_BOUNDED_TRY_SEND};
-    Check(crew::ValidEnemyControlCapacity(current),"new SDK advertises the actual mandatory production capacities");
-    auto old=current;old.inboxMessages=256;old.pendingBytes=old.congestedBacklogBytes=256*1024;Check(!crew::ValidEnemyControlCapacity(old),"old 256-inbox/256KiB SDK is explicitly refused for enemy control");
-    EDF6CoopExtensionCapacity absent{};Check(!crew::ValidEnemyControlCapacity(absent),"SDK without a capacity export cannot admit native enemy control");
+    EDF6CoopExtensionApi current{};current.size=sizeof(current);current.version=EDF6COOP_EXTENSION_VERSION;
+    Check(!crew::ValidEnemyControlApi(current),"an ABI 3 table without its send / sendState / poll is refused");
+    EDF6CoopExtensionApi old{};old.size=sizeof(old);old.version=2;Check(!crew::ValidEnemyControlApi(old),"an extension ABI 2 EDF6Coop is explicitly refused for enemy control");
     Room oldRoom;oldRoom.nodes[2]->context.localCapability=0;oldRoom.Step(1100);oldRoom.Settle();
     for(const auto& node:oldRoom.nodes)Check(!node->protocol.Ready() && !node->begins,"one local SDK without capacity proof prevents every native Begin");Check(!oldRoom.Request(),"legacy capacity refusal has no local-only control fallback");
 }

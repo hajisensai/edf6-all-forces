@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1071
+inline constexpr Entry kPack_en[]={   // en: 1072
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -89,7 +89,6 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0x11AB24250FCF77B2ull,L"Double Stomp"},   // 双脚践踏
     {0x11F1F9B98D583059ull,L"Kick requested"},   // 已发起踢出请求
     {0x11F79B18E5C03452ull,L"Eros 506 Helicopter"},   // 直升机 506 Eros
-    {0x11FC0FF22AAF8A44ull,L"Online features unavailable: this machine has no EDF6Coop loaded (every member needs EDF6Coop 2.10.0 or newer)"},   // 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）
     {0x122FABBB87B65E71ull,L"No new shared preset in this room"},   // 房间里没有新的分享
     {0x1240176518510E5Aull,L"APFSDS Penetrator"},   // APFSDS 穿甲弹
     {0x1341E00CAA13B753ull,L" (Support setup error: %ls)"},   // （支援配置有误：%ls）
@@ -409,11 +408,11 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0x64B443CE0E7FC652ull,L"Dive Attack"},   // 俯冲攻击
     {0x64C850BEB5051648ull,L"Current class"},   // 当前兵种
     {0x6548A0CBF9A08143ull,L"Panel: Stop Attack"},   // 面板停止攻击
+    {0x6573F76E2C78EB81ull,L"The online channel to the host dropped; EDF6Coop is reconnecting"},   // 与房主的联机通道中断，EDF6Coop 正在重连
     {0x65ADEF763434B976ull,L"Support soldier limit reached"},   // 支援兵员已达上限
     {0x65B74D4E43B71023ull,L"Leg %u Gun %u: Resume Auto"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"Motorbike 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"Soldier assets not loaded for this mission"},   // 本关尚未预载支援士兵
-    {0x6751BC8B74A8C224ull,L"Update EDF6Coop for batch reception and congestion recovery."},   // EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。
     {0x6760EAB91CA4836Full,L"Rescue APC 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"Generator missing. Rerun the installer."},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"Another generator is running"},   // 另一个生成器正在运行
@@ -561,6 +560,7 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0x8982DCD054A99015ull,L"Helicarrier·Hold"},   // Helicarrier 空中航母·守点
     {0x8A633E62880686CBull,L"X-Morph Mobile Artillery"},   // X-Morph 移动火炮
     {0x8A8C07ABECD2F9D3ull,L"Roll Back"},   // 后方翻滚
+    {0x8AADCE63519CCE41ull,L"The online channel to some members dropped; EDF6Coop is reconnecting (the other members are not affected)"},   // 与部分成员的联机通道中断，EDF6Coop 正在重连（其他成员不受影响）
     {0x8B24287330E6DABFull,L"X-Morph Tank"},   // X-Morph 坦克
     {0x8B3407C680F9EB14ull,L"Too long"},   // 太长
     {0x8B74FF2FC1BF3636ull,L"Use name:count. Counts: 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40: "},   // 挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：
@@ -579,6 +579,7 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0x8F2F6939E527C098ull,L"Online channel waiting: this machine's EDF6Coop has not admitted this mission yet"},   // 联机通道等待中：本机的 EDF6Coop 尚未准入本局任务
     {0x8F92E14D14782968ull,L"Deployed to the forward helipad."},   // 已部署至前线 FARP 直升机坪
     {0x8F95E298EC6022D4ull,L"Preset (none) ▾"},   // 方案 (无) ▾
+    {0x8F969B68114CBF58ull,L"Online channel not ready: waiting for every member to load this mission"},   // 联机通道未就绪：正在等所有成员载入本局任务
     {0x8FA2C1CB46807558ull,L"Balam 515"},   // 巨型机甲 Balam 515
     {0x8FB4BA68A4498CEFull,L"4.1 Transport Ship UFOCARRIER301"},   // 4.1 运输船（飞） UFOCARRIER301
     {0x8FDD88D3C2D86109ull,L"Target left the scene"},   // 目标已离开当前场景
@@ -607,7 +608,6 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0x93E200EBBF1A08A1ull,L"Medium Cannon: Sustained Attack"},   // 中型炮持续攻击
     {0x9426C0D628E549E9ull,L"Close Shell"},   // 关闭甲壳
     {0x9451110962821403ull,L"A member left or joined mid-mission: online features are off for this mission and come back next mission"},   // 有成员中途离开或加入：本局联机功能已停用，下一局自动恢复
-    {0x94A932FFA6402354ull,L"Online features unavailable: this machine's EDF6Coop is too old or its extension channel is off (EDF6Coop 2.10.0 or newer needed)"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本）
     {0x951E475870FCDDB6ull,L"Red Drone"},   // 红色无人机（飞）
     {0x95C202C5DC8C1B92ull,L"Phase 2: Horizontal Flame"},   // 二阶段水平火焰
     {0x95CCDAF198A3588Full,L"Copy a preset code before importing."},   // 剪贴板里没有文字：先复制好友发来的方案码
@@ -734,7 +734,6 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0xAFAFDA533F69670Eull,L"Sent to teammates. Clipboard busy."},   // 已发给房间里的队友（剪贴板被占用，没复制成）
     {0xAFC21A7CF8ACEAE0ull,L"Right Arm Smash"},   // 右臂重击
     {0xB0154B576D7E3C5Bull,L"Small Dirt Mound"},   // 小型土巢
-    {0xB0722D3C6F40EBFDull,L"Online channel not ready: host, turn on EDF6Coop's direct link and wait for every member to finish loading"},   // 联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成
     {0xB085E5FC4D606450ull,L"Brute 410 Medic·Follow"},   // Brute 410 救护型·跟随
     {0xB0B610A6B7AD5DECull,L"/ Search missions or locations..."},   // / 搜索任务 / 地点...
     {0xB0CEC3784D8A9CE3ull,L"Wild Colonist"},   // 野生殖民者
@@ -747,6 +746,7 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0xB33AFC20C5028C6Dull,L"Support channel connected. Waiting for deployment handshake."},   // 支援自动握手尚未完成：联机通道已连接，但部署协议未就绪
     {0xB34ADED04B06FAFCull,L"4.1 Queen Bee GIANTBEEQUEEN02"},   // 4.1 巨蜂女王（飞） GIANTBEEQUEEN02
     {0xB3560E28AF831270ull,L"Outpost Base"},   // 前哨基地
+    {0xB3727ABCAD7D054Dull,L"Online features unavailable: this machine's EDF6Coop is too old or its extension channel is off (EDF6Coop 2.11.0 or newer needed)"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"Ignore unknown units"},   // 忽略这些未知单位
     {0xB48BF66B80D60601ull,L"Fire Onboard Weapon"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"Unfinished support deployment canceled"},   // 支援部署取消，已撤销未完成的部署
@@ -839,6 +839,7 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0xC65F3159EF232EECull,L"Forward airfield (runway, repairs, rearming and rescue helicopter)"},   // 前线机场（跑道起降 / 降落维修装填 / 搜救直升机）
     {0xC66AEEFBA11E6CDCull,L"Map"},   // 地图
     {0xC697AACCA0A32B78ull,L"Palm Strike"},   // 掌击
+    {0xC6C488DA5834E5BDull,L"Online features unavailable: this machine has no EDF6Coop loaded (every member needs EDF6Coop 2.11.0 or newer)"},   // 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.11.0 或更新版本）
     {0xC701A151B75BA570ull,L"Generator exited with code %lu"},   // 生成器异常退出（退出码 %lu）
     {0xC707F074DBA624A6ull,L"Brute 410 Lift·Light truck"},   // Brute 410 吊运型·民用轻卡
     {0xC712D1EA19305D7Aull,L"Foot Stomp"},   // 足部践踏
@@ -1042,6 +1043,7 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0xF7B6958137FB3E8Dull,L"4.1 Hector HECTOR401LG"},   // 4.1 赫克托 HECTOR401LG
     {0xF7D52B8138153AFEull,L"4.1 Hector HECTOR401LL"},   // 4.1 赫克托 HECTOR401LL
     {0xF7DF5D81381DE479ull,L"4.1 Hector HECTOR401LS"},   // 4.1 赫克托 HECTOR401LS
+    {0xF83A76230301EB03ull,L"Online channel not ready: waiting for the host and every member to load this mission"},   // 联机通道未就绪：正在等房主与全员载入本局任务
     {0xF87FBF071C25CB31ull,L"Wing Diver·Lightning Chain"},   // 飞翼潜行兵·雷链
     {0xF8D7779D1D2E97EDull,L"Punch Combo: Left First"},   // 先左后右连拳
     {0xF917A0DB3EC30638ull,L"Heron 602 Helicopter"},   // 直升机 602 Heron
@@ -1063,7 +1065,6 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0xFD96CE6D109238E1ull,L"4.1 Hector HECTOR301LL"},   // 4.1 赫克托 HECTOR301LL
     {0xFDF309F32BD98E42ull,L"Special 10"},   // 特殊动作十
     {0xFE36FEF32C13485Dull,L"Special 9"},   // 特殊动作九
-    {0xFE3E122F6BB6A0C4ull,L"Online channel not ready: waiting for the host's EDF6Coop direct link and every member's sync (the host must turn on the direct link)"},   // 联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）
     {0xFE53C21C299E7698ull,L"Teleportation Ship"},   // 传送舰（飞）
     {0xFE6DBFF32C421FC0ull,L"Special 6"},   // 特殊动作六
     {0xFE740BF32C470C92ull,L"Special 8"},   // 特殊动作八
@@ -1076,7 +1077,7 @@ inline constexpr Entry kPack_en[]={   // en: 1071
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1072
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1162,7 +1163,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0x11AB24250FCF77B2ull,L"雙腳踐踏"},   // 双脚践踏
     {0x11F1F9B98D583059ull,L"已發起踢出請求"},   // 已发起踢出请求
     {0x11F79B18E5C03452ull,L"直升機 506 Eros"},   // 直升机 506 Eros
-    {0x11FC0FF22AAF8A44ull,L"連線功能無法使用：本機沒有載入 EDF6Coop（每位成員都要安裝 EDF6Coop 2.10.0 或更新版本）"},   // 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）
     {0x122FABBB87B65E71ull,L"房間裡沒有新的分享"},   // 房间里没有新的分享
     {0x1240176518510E5Aull,L"APFSDS 穿甲彈"},   // APFSDS 穿甲弹
     {0x1341E00CAA13B753ull,L"（支援配置有誤：%ls）"},   // （支援配置有误：%ls）
@@ -1482,11 +1482,11 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0x64B443CE0E7FC652ull,L"俯衝攻擊"},   // 俯冲攻击
     {0x64C850BEB5051648ull,L"當前兵種"},   // 当前兵种
     {0x6548A0CBF9A08143ull,L"面板停止攻擊"},   // 面板停止攻击
+    {0x6573F76E2C78EB81ull,L"與房主的連線通道中斷，EDF6Coop 正在重新連線"},   // 与房主的联机通道中断，EDF6Coop 正在重连
     {0x65ADEF763434B976ull,L"支援兵員已達上限"},   // 支援兵员已达上限
     {0x65B74D4E43B71023ull,L"腿 %u 炮位 %u：恢復自動"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"摩托 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"本關尚未預載支援士兵"},   // 本关尚未预载支援士兵
-    {0x6751BC8B74A8C224ull,L"EDF6Coop 缺少批次收包與擁塞後自動恢復的聯機擴充套件介面，版本過舊。"},   // EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。
     {0x6760EAB91CA4836Full,L"救援裝甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"找不到生成器（請用安裝器重新安裝）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"另一個生成器正在執行"},   // 另一个生成器正在运行
@@ -1634,6 +1634,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0x8982DCD054A99015ull,L"Helicarrier 空中航母·守點"},   // Helicarrier 空中航母·守点
     {0x8A633E62880686CBull,L"X-Morph 移動火砲"},   // X-Morph 移动火炮
     {0x8A8C07ABECD2F9D3ull,L"後方翻滾"},   // 后方翻滚
+    {0x8AADCE63519CCE41ull,L"與部分成員的連線通道中斷，EDF6Coop 正在重新連線（其他成員不受影響）"},   // 与部分成员的联机通道中断，EDF6Coop 正在重连（其他成员不受影响）
     {0x8B24287330E6DABFull,L"X-Morph 坦克"},   // X-Morph 坦克
     {0x8B3407C680F9EB14ull,L"太長"},   // 太长
     {0x8B74FF2FC1BF3636ull,L"掛點寫成 名稱:數量，數量可選 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40："},   // 挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：
@@ -1652,6 +1653,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0x8F2F6939E527C098ull,L"連線通道等待中：本機的 EDF6Coop 尚未准許進入本局任務"},   // 联机通道等待中：本机的 EDF6Coop 尚未准入本局任务
     {0x8F92E14D14782968ull,L"已部署至前線 FARP 直升機坪"},   // 已部署至前线 FARP 直升机坪
     {0x8F95E298EC6022D4ull,L"方案 (無) ▾"},   // 方案 (无) ▾
+    {0x8F969B68114CBF58ull,L"連線通道尚未就緒：正在等所有成員載入本局任務"},   // 联机通道未就绪：正在等所有成员载入本局任务
     {0x8FA2C1CB46807558ull,L"巨型機甲 Balam 515"},   // 巨型机甲 Balam 515
     {0x8FB4BA68A4498CEFull,L"4.1 運輸船（飛） UFOCARRIER301"},   // 4.1 运输船（飞） UFOCARRIER301
     {0x8FDD88D3C2D86109ull,L"目標已離開當前場景"},   // 目标已离开当前场景
@@ -1680,7 +1682,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0x93E200EBBF1A08A1ull,L"中型炮持續攻擊"},   // 中型炮持续攻击
     {0x9426C0D628E549E9ull,L"關閉甲殼"},   // 关闭甲壳
     {0x9451110962821403ull,L"有成員中途離開或加入：本局連線功能已停用，下一局自動恢復"},   // 有成员中途离开或加入：本局联机功能已停用，下一局自动恢复
-    {0x94A932FFA6402354ull,L"連線功能無法使用：本機的 EDF6Coop 過舊或擴充通道未開啟（需要 EDF6Coop 2.10.0 或更新版本）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本）
     {0x951E475870FCDDB6ull,L"紅色無人機（飛）"},   // 红色无人机（飞）
     {0x95C202C5DC8C1B92ull,L"二階段水平火焰"},   // 二阶段水平火焰
     {0x95CCDAF198A3588Full,L"剪貼簿裡沒有文字：先複製好友發來的方案碼"},   // 剪贴板里没有文字：先复制好友发来的方案码
@@ -1807,7 +1808,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0xAFAFDA533F69670Eull,L"已發給房間裡的隊友（剪貼簿被佔用，沒複製成）"},   // 已发给房间里的队友（剪贴板被占用，没复制成）
     {0xAFC21A7CF8ACEAE0ull,L"右臂重擊"},   // 右臂重击
     {0xB0154B576D7E3C5Bull,L"小型土巢"},   // 小型土巢
-    {0xB0722D3C6F40EBFDull,L"連線通道未就緒：請房主開啟 EDF6Coop 直連，並等所有成員載入完成"},   // 联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成
     {0xB085E5FC4D606450ull,L"Brute 410 救護型·跟隨"},   // Brute 410 救护型·跟随
     {0xB0B610A6B7AD5DECull,L"/ 搜尋任務 / 地點..."},   // / 搜索任务 / 地点...
     {0xB0CEC3784D8A9CE3ull,L"野生殖民者"},   // 野生殖民者
@@ -1820,6 +1820,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0xB33AFC20C5028C6Dull,L"支援自動握手尚未完成：聯機通道已連線，但部署協議未就緒"},   // 支援自动握手尚未完成：联机通道已连接，但部署协议未就绪
     {0xB34ADED04B06FAFCull,L"4.1 巨蜂女王（飛） GIANTBEEQUEEN02"},   // 4.1 巨蜂女王（飞） GIANTBEEQUEEN02
     {0xB3560E28AF831270ull,L"前哨基地"},   // 前哨基地
+    {0xB3727ABCAD7D054Dull,L"連線功能無法使用：本機的 EDF6Coop 過舊或擴充通道未開啟（需要 EDF6Coop 2.11.0 或更新版本）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"忽略這些未知單位"},   // 忽略这些未知单位
     {0xB48BF66B80D60601ull,L"機載武器開火"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"支援部署取消，已撤銷未完成的部署"},   // 支援部署取消，已撤销未完成的部署
@@ -1912,6 +1913,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0xC65F3159EF232EECull,L"前線機場（跑道起降 / 降落維修裝填 / 搜救直升機）"},   // 前线机场（跑道起降 / 降落维修装填 / 搜救直升机）
     {0xC66AEEFBA11E6CDCull,L"地圖"},   // 地图
     {0xC697AACCA0A32B78ull,L"掌擊"},   // 掌击
+    {0xC6C488DA5834E5BDull,L"連線功能無法使用：本機沒有載入 EDF6Coop（每位成員都要安裝 EDF6Coop 2.11.0 或更新版本）"},   // 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.11.0 或更新版本）
     {0xC701A151B75BA570ull,L"生成器異常退出（退出碼 %lu）"},   // 生成器异常退出（退出码 %lu）
     {0xC707F074DBA624A6ull,L"Brute 410 吊運型·民用輕卡"},   // Brute 410 吊运型·民用轻卡
     {0xC712D1EA19305D7Aull,L"足部踐踏"},   // 足部践踏
@@ -2115,6 +2117,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0xF7B6958137FB3E8Dull,L"4.1 赫克託 HECTOR401LG"},   // 4.1 赫克托 HECTOR401LG
     {0xF7D52B8138153AFEull,L"4.1 赫克託 HECTOR401LL"},   // 4.1 赫克托 HECTOR401LL
     {0xF7DF5D81381DE479ull,L"4.1 赫克託 HECTOR401LS"},   // 4.1 赫克托 HECTOR401LS
+    {0xF83A76230301EB03ull,L"連線通道尚未就緒：正在等房主與全員載入本局任務"},   // 联机通道未就绪：正在等房主与全员载入本局任务
     {0xF87FBF071C25CB31ull,L"飛翼潛行兵·雷鏈"},   // 飞翼潜行兵·雷链
     {0xF8D7779D1D2E97EDull,L"先左後右連拳"},   // 先左后右连拳
     {0xF917A0DB3EC30638ull,L"直升機 602 Heron"},   // 直升机 602 Heron
@@ -2136,7 +2139,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0xFD96CE6D109238E1ull,L"4.1 赫克託 HECTOR301LL"},   // 4.1 赫克托 HECTOR301LL
     {0xFDF309F32BD98E42ull,L"特殊動作十"},   // 特殊动作十
     {0xFE36FEF32C13485Dull,L"特殊動作九"},   // 特殊动作九
-    {0xFE3E122F6BB6A0C4ull,L"連線通道未就緒：正在等房主的 EDF6Coop 直連與全員同步（房主需開啟直連）"},   // 联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）
     {0xFE53C21C299E7698ull,L"傳送艦（飛）"},   // 传送舰（飞）
     {0xFE6DBFF32C421FC0ull,L"特殊動作六"},   // 特殊动作六
     {0xFE740BF32C470C92ull,L"特殊動作八"},   // 特殊动作八
@@ -2149,7 +2151,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1071
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1071
+inline constexpr Entry kPack_ja[]={   // ja: 1072
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2235,7 +2237,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0x11AB24250FCF77B2ull,L"両足踏みつけ"},   // 双脚践踏
     {0x11F1F9B98D583059ull,L"キック要請を送信しました"},   // 已发起踢出请求
     {0x11F79B18E5C03452ull,L"ヘリコプター 506 エロス"},   // 直升机 506 Eros
-    {0x11FC0FF22AAF8A44ull,L"オンライン機能は使えません：この PC で EDF6Coop が読み込まれていません（全メンバーに EDF6Coop 2.10.0 以降が必要です）"},   // 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）
     {0x122FABBB87B65E71ull,L"ルームに新しい共有はありません"},   // 房间里没有新的分享
     {0x1240176518510E5Aull,L"APFSDS 徹甲弾"},   // APFSDS 穿甲弹
     {0x1341E00CAA13B753ull,L"（支援設定エラー：%ls）"},   // （支援配置有误：%ls）
@@ -2555,11 +2556,11 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0x64B443CE0E7FC652ull,L"急降下攻撃"},   // 俯冲攻击
     {0x64C850BEB5051648ull,L"現在の兵科"},   // 当前兵种
     {0x6548A0CBF9A08143ull,L"パネルの攻撃を停止"},   // 面板停止攻击
+    {0x6573F76E2C78EB81ull,L"ホストとのオンライン通信が切れました。EDF6Coop が再接続中です"},   // 与房主的联机通道中断，EDF6Coop 正在重连
     {0x65ADEF763434B976ull,L"支援兵員が上限に達しました"},   // 支援兵员已达上限
     {0x65B74D4E43B71023ull,L"脚 %u 砲位 %u：自動に戻す"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"バイク 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"このステージでは支援兵士がまだ事前読み込みされていません"},   // 本关尚未预载支援士兵
-    {0x6751BC8B74A8C224ull,L"EDF6Coop に、一括受信と輻輳後の自動復旧のオンライン拡張インターフェースがなく、バージョンが古すぎます。"},   // EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。
     {0x6760EAB91CA4836Full,L"救援装甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"ジェネレーターが見つかりません（インストーラーで再インストールしてください）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"別のジェネレーターが実行中です"},   // 另一个生成器正在运行
@@ -2707,6 +2708,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0x8982DCD054A99015ull,L"ヘリキャリア（空中母艦）·防衛"},   // Helicarrier 空中航母·守点
     {0x8A633E62880686CBull,L"X-Morph 移動砲"},   // X-Morph 移动火炮
     {0x8A8C07ABECD2F9D3ull,L"後方ローリング"},   // 后方翻滚
+    {0x8AADCE63519CCE41ull,L"一部のメンバーとのオンライン通信が切れました。EDF6Coop が再接続中です（他のメンバーには影響しません）"},   // 与部分成员的联机通道中断，EDF6Coop 正在重连（其他成员不受影响）
     {0x8B24287330E6DABFull,L"X-Morph 戦車"},   // X-Morph 坦克
     {0x8B3407C680F9EB14ull,L"長すぎます"},   // 太长
     {0x8B74FF2FC1BF3636ull,L"マウント点は 名前:数量 の形式で指定します。数量は 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40 から選べます："},   // 挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：
@@ -2725,6 +2727,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0x8F2F6939E527C098ull,L"オンラインチャネル待機中：この PC の EDF6Coop がまだこのミッションへの参加を許可していません"},   // 联机通道等待中：本机的 EDF6Coop 尚未准入本局任务
     {0x8F92E14D14782968ull,L"前線FARPのヘリポートに配置されました"},   // 已部署至前线 FARP 直升机坪
     {0x8F95E298EC6022D4ull,L"プリセット (なし) ▾"},   // 方案 (无) ▾
+    {0x8F969B68114CBF58ull,L"オンライン通信の準備中：全員がこのミッションを読み込むのを待っています"},   // 联机通道未就绪：正在等所有成员载入本局任务
     {0x8FA2C1CB46807558ull,L"巨大メカ バラム 515"},   // 巨型机甲 Balam 515
     {0x8FB4BA68A4498CEFull,L"4.1 輸送船（飛行） UFOCARRIER301"},   // 4.1 运输船（飞） UFOCARRIER301
     {0x8FDD88D3C2D86109ull,L"目標は現在のシーンを離れました"},   // 目标已离开当前场景
@@ -2753,7 +2756,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0x93E200EBBF1A08A1ull,L"中型砲で継続攻撃"},   // 中型炮持续攻击
     {0x9426C0D628E549E9ull,L"甲殻を閉じる"},   // 关闭甲壳
     {0x9451110962821403ull,L"途中でメンバーが退出または参加しました：このミッションのオンライン機能は停止し、次のミッションで自動的に復帰します"},   // 有成员中途离开或加入：本局联机功能已停用，下一局自动恢复
-    {0x94A932FFA6402354ull,L"オンライン機能は使えません：この PC の EDF6Coop が古いか、拡張チャネルが有効になっていません（EDF6Coop 2.10.0 以降が必要です）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本）
     {0x951E475870FCDDB6ull,L"赤色ドローン（飛行）"},   // 红色无人机（飞）
     {0x95C202C5DC8C1B92ull,L"第2段階：水平火炎"},   // 二阶段水平火焰
     {0x95CCDAF198A3588Full,L"クリップボードにテキストがありません：先にフレンドから届いたプリセットコードをコピーしてください"},   // 剪贴板里没有文字：先复制好友发来的方案码
@@ -2880,7 +2882,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0xAFAFDA533F69670Eull,L"ルームの仲間に送信しました（クリップボードが使用中のためコピーできませんでした）"},   // 已发给房间里的队友（剪贴板被占用，没复制成）
     {0xAFC21A7CF8ACEAE0ull,L"右腕強打"},   // 右臂重击
     {0xB0154B576D7E3C5Bull,L"小型の土の巣"},   // 小型土巢
-    {0xB0722D3C6F40EBFDull,L"オンラインチャネル未準備：ホストは EDF6Coop の直接接続を有効にし、全メンバーの読み込み完了を待ってください"},   // 联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成
     {0xB085E5FC4D606450ull,L"ブルート410 救護型·追従"},   // Brute 410 救护型·跟随
     {0xB0B610A6B7AD5DECull,L"/ ミッション / 場所を検索..."},   // / 搜索任务 / 地点...
     {0xB0CEC3784D8A9CE3ull,L"野生コロニスト"},   // 野生殖民者
@@ -2893,6 +2894,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0xB33AFC20C5028C6Dull,L"支援の自動ハンドシェイクが未完了です：オンラインチャネルは接続済みですが、展開プロトコルの準備ができていません"},   // 支援自动握手尚未完成：联机通道已连接，但部署协议未就绪
     {0xB34ADED04B06FAFCull,L"4.1 巨大蜂クイーン（飛行） GIANTBEEQUEEN02"},   // 4.1 巨蜂女王（飞） GIANTBEEQUEEN02
     {0xB3560E28AF831270ull,L"前哨基地"},   // 前哨基地
+    {0xB3727ABCAD7D054Dull,L"オンライン機能は使えません：この PC の EDF6Coop が古いか、拡張チャンネルが無効です（EDF6Coop 2.11.0 以降が必要です）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"これらの不明なユニットを無視する"},   // 忽略这些未知单位
     {0xB48BF66B80D60601ull,L"機載武器を発射"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"支援展開を取り消し、未完了の展開を撤回しました"},   // 支援部署取消，已撤销未完成的部署
@@ -2985,6 +2987,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0xC65F3159EF232EECull,L"前線飛行場（滑走路離着陸 / 着陸整備・装填 / 救助ヘリ）"},   // 前线机场（跑道起降 / 降落维修装填 / 搜救直升机）
     {0xC66AEEFBA11E6CDCull,L"マップ"},   // 地图
     {0xC697AACCA0A32B78ull,L"掌打"},   // 掌击
+    {0xC6C488DA5834E5BDull,L"オンライン機能は使えません：この PC で EDF6Coop が読み込まれていません（全員に EDF6Coop 2.11.0 以降が必要です）"},   // 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.11.0 或更新版本）
     {0xC701A151B75BA570ull,L"ジェネレーターが異常終了しました（終了コード %lu）"},   // 生成器异常退出（退出码 %lu）
     {0xC707F074DBA624A6ull,L"ブルート410 吊り下げ型·民間軽トラック"},   // Brute 410 吊运型·民用轻卡
     {0xC712D1EA19305D7Aull,L"足踏みつけ"},   // 足部践踏
@@ -3188,6 +3191,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0xF7B6958137FB3E8Dull,L"4.1 ヘクトル HECTOR401LG"},   // 4.1 赫克托 HECTOR401LG
     {0xF7D52B8138153AFEull,L"4.1 ヘクトル HECTOR401LL"},   // 4.1 赫克托 HECTOR401LL
     {0xF7DF5D81381DE479ull,L"4.1 ヘクトル HECTOR401LS"},   // 4.1 赫克托 HECTOR401LS
+    {0xF83A76230301EB03ull,L"オンライン通信の準備中：ホストと全員がこのミッションを読み込むのを待っています"},   // 联机通道未就绪：正在等房主与全员载入本局任务
     {0xF87FBF071C25CB31ull,L"ウイングダイバー·ライトニングチェーン"},   // 飞翼潜行兵·雷链
     {0xF8D7779D1D2E97EDull,L"左→右の連続パンチ"},   // 先左后右连拳
     {0xF917A0DB3EC30638ull,L"ヘリコプター 602 ヘロン"},   // 直升机 602 Heron
@@ -3209,7 +3213,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0xFD96CE6D109238E1ull,L"4.1 ヘクトル HECTOR301LL"},   // 4.1 赫克托 HECTOR301LL
     {0xFDF309F32BD98E42ull,L"特殊アクション10"},   // 特殊动作十
     {0xFE36FEF32C13485Dull,L"特殊アクション9"},   // 特殊动作九
-    {0xFE3E122F6BB6A0C4ull,L"オンラインチャネル未準備：ホストの EDF6Coop 直接接続と全員の同期を待っています（ホストが直接接続を有効にする必要があります）"},   // 联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）
     {0xFE53C21C299E7698ull,L"転送船（飛行）"},   // 传送舰（飞）
     {0xFE6DBFF32C421FC0ull,L"特殊アクション6"},   // 特殊动作六
     {0xFE740BF32C470C92ull,L"特殊アクション8"},   // 特殊动作八
@@ -3222,4 +3225,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1071
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1071},{kPack_zh_TW,1071},{kPack_ja,1071}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1072},{kPack_zh_TW,1072},{kPack_ja,1072}};

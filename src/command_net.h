@@ -49,7 +49,8 @@ struct CommandNetworkContext {
     std::uint32_t hostPeer=0,peerCount=0;
     const char* localPuid=nullptr;
     bool (*send)(std::uint32_t,const void*,std::size_t) noexcept=nullptr;
-    // Optional EDF6CoopTrySendExtension status and real pending-byte/packet ceilings.
+    // A bounded send: EDF6Coop ABI 3 send's own result (EDF6COOP_EXTENSION_SEND_*) under the caller's pending-byte /
+    // packet ceilings (support_net.cpp TrySendCommand; enemy control paces on WOULD_BLOCK).
     std::uint32_t (*trySend)(std::uint32_t,const void*,std::size_t,std::uint32_t,std::uint32_t) noexcept=nullptr;
     // The transport alone is up (the support handshake may still be pending): what the Q marks need, peer to peer
     // with no host step (qmark.cpp). `ready` implies it.

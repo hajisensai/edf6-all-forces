@@ -552,6 +552,12 @@ K('TargetGridCell', 'targetGridCell', INT, '32',
   ini=(
       '; 士兵/敌人「找最近的敌人」所用网格的格子边长（米，4~64）：敌人扎堆时格子小一些查得快，答案与原版完全相同。',
       '; 默认 32（2026-12-15 同局对照：8 在 stress:100 持平、bench:2000 慢 22%）；运行中改了下一步生效（同一次启动内对照用）。')),
+K('SweepIndex', 'sweepIndex', BOOL, True,
+  note=("the bullets' casts trust a group's flat copy within its generation until the group list's hooked writers or the ragdoll's hooked on byte writes run (bullet_expand_cull.cpp): no walk of the live list on each use, a trusted use checked with chance 1/64; needs ExpandCull; read every use (docs/bullet-sweep-index-re.md)",),
+  ini=(
+      '; 子弹命中检测：在 ExpandCull 之上，同一代（每个子弹批步）内，钩住敌人碰撞组链表的写入函数和布娃娃直接改部件开关的 8 处写入，',
+      '; 组没被改写时直接用拍平副本，不再每次逐节点核对链表（每次信任使用以 1/64 的概率抽查，Debug 也一样）；命中、伤害、特效与原版相同。',
+      '; 1 = 开（默认），0 = 每次核对（只用 ExpandCull）。需 ExpandCull=1。运行中改了即生效；发现未经写入函数的改动会记 SWEEPINDEX CHANGED 并自动退回每次核对。')),
 K('ParticleThrottle', 'particleThrottle', BOOL, True,
   note=('high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live',),
   ini=(

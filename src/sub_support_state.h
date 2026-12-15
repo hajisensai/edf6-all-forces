@@ -99,6 +99,7 @@ private:
     std::uint32_t hostPeer_=0,peerCount_=0;
     char localPuid_[65]{},hostPuid_[65]{};
     bool (*send_)(std::uint32_t,const void*,std::size_t) noexcept=nullptr;
+    bool (*sendState_)(std::uint32_t,std::uint32_t,const void*,std::size_t) noexcept=nullptr;
     Snapshot current_{};
     Applied applied_[kMaxHulls]{};
     bool SetContext(const CommandNetworkContext&) noexcept;
