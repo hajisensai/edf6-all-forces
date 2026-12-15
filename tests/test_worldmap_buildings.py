@@ -649,7 +649,11 @@ class Debris(unittest.TestCase):
             for t in up.tris:
                 a, b, c = up.pos[t].astype(np.float64)
                 area += 0.5 * float(np.cross(b - a, c - a)[1])
-            self.assertAlmostEqual(area, s.area(), delta=1e-3 * s.area())       # the top slab's tops: the footprint
+            o, hs = bh.debris_rings(s)                                           # the top slab's tops: the footprint
+            want = abs(bf.area(o)) - sum(abs(bf.area(h)) for h in hs)           # (simplified by DEBRIS_TOL)
+            self.assertAlmostEqual(area, want, delta=1e-3 * want)
+            self.assertAlmostEqual(want, s.area(), delta=0.05 * s.area())
+            self.assertEqual(d.cells, (1, 1))                                    # a piece is a whole storey
             pos = np.concatenate([pt.pos for pt in d.parts])
             lo, hi = s.outer().min(0), s.outer().max(0)
             self.assertGreaterEqual(pos[:, 1].min(), -1e-4)

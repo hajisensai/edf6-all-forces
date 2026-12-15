@@ -3,7 +3,9 @@
 
 The building (building_gen.Shape) is cut into storey slabs (STOREYS_PER_PIECE storeys each) and, across, a grid of
 CELL_M cells in its rectangle frame; a piece is the footprint (holes kept) inside one cell, extruded through one slab.
-Too many pieces (> MOST_PIECES): the cells grow, then the slabs. Every piece is
+Too many pieces (> MOST_PIECES): the cells grow, then the slabs. CELL_M is infinite: a piece is a whole storey (the
+unit the storey-by-storey collapse drops, docs/building-collapse-re.md §6.6), and the pack stays near v1's size
+(a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/streamworld-buildings.md). Every piece is
   * a bone of `<stem>_hk.mdb` (each cell's outline re-chained from the cut triangles and ear-clipped again: one cap and
     one wall quad per straight side, not one per footprint triangle) (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
     `<stem>_hk`, a kind-2 bounded bone per piece with identity local / inverse bind, one object on the first piece's
@@ -34,9 +36,10 @@ import map_build
 import mapo_hk
 import mdb
 
-CELL_M = 5.0                  # m: the cells across (grown until the pieces fit): about a bay or two
+CELL_M = math.inf             # m: the cells across (grown until the pieces fit); infinite: one piece a storey
 STOREYS_PER_PIECE = 1         # grown (after the cells) until the pieces fit
-MOST_PIECES = 24              # per building: the stock CrashModel's load budget is 260-300 per tier (§2.2)
+DEBRIS_TOL = 0.5              # m: the pieces' outline simplified this far (they only show falling; half the vertices)
+MOST_PIECES = 12              # per building (storeys merge above): the pack size, and the stock CrashModel budget 260-300 per tier (§2.2)
 BOX_RADIUS = 0.01             # m: the bodies' convex radius (the hull shrunk by it)
 KEY = 1e-6
 
@@ -204,10 +207,24 @@ def _p3(a: float, y: float, b: float) -> np.ndarray:
     return np.array([a, y, -b])                # building_gen._p3: model local (a, b) -> (x, z) = (a, -b)
 
 
+def debris_rings(shape, tol: float = DEBRIS_TOL) -> tuple[np.ndarray, list[np.ndarray]]:  # noqa: ANN001 - Shape
+    """The outline the pieces are cut from: the shape's rings simplified by `tol` (a ring that would degenerate kept
+    as it is; a hole that would, dropped)."""
+    import building_footprints as bf
+
+    def simple(r: np.ndarray) -> np.ndarray | None:
+        q = bf.clean_ring(bf.simplify(r, tol))
+        return q if len(q) >= 3 and abs(bf.area(q)) > 0 else None
+    outer = shape.outer()
+    o = simple(outer)
+    holes = [h for h in (simple(h) for h in shape.holes()) if h is not None]
+    return (outer if o is None else o), holes
+
+
 def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_PER_PIECE,  # noqa: ANN001 - Shape
            most: int = MOST_PIECES) -> Debris:
     import building_gen as bg
-    outer, holes = shape.outer(), shape.holes()
+    outer, holes = debris_rings(shape)
     tris = bg.triangulate(outer, holes)
     storeys = max(1, round(shape.height / bg.STOREY_M))
     sh = shape.height / storeys
