@@ -312,7 +312,7 @@ bool RandomWorlds() {
 
 // 660 pickers (team 0) and 1500 candidates (team 1, hostile), over 1.5 km: a step's picks through the grid (the build
 // included) against the stock walks.
-bool Timing(float half) {
+bool Timing(float half,double scatter=0.0) {
     std::mt19937 rng(7u);
     MakeManager(2);
     world.rel[0][1]=2;world.rel[1][0]=2;
@@ -322,8 +322,10 @@ bool Timing(float half) {
         std::memset(o,0,kObjBytes);
         const int team=i<660 ? 0 : 1;
         Wr<int>(o,kObjTeam,team);
-        Wr(o,target_grid::kObjPos,std::uniform_real_distribution<float>(-half,half)(rng));
-        Wr(o,target_grid::kObjPos+8,std::uniform_real_distribution<float>(-half,half)(rng));
+        // a share of the candidates scattered over 1.5 km around the crowd (off the grid's main body: kept apart)
+        const float span=team==1 && Chance(rng,scatter) ? 750.0f : half;
+        Wr(o,target_grid::kObjPos,std::uniform_real_distribution<float>(-span,span)(rng));
+        Wr(o,target_grid::kObjPos+8,std::uniform_real_distribution<float>(-span,span)(rng));
         Wr(o,target_grid::kObjWeight,1.0f);
         Wr<unsigned char>(o,kObjWeighs,1);   // the search's +0x4A0: every candidate scored
         Add(o);world.objects.push_back(o);
@@ -370,7 +372,7 @@ bool Timing(float half) {
     }
     std::printf("soldier search timing (660 x 1500, %d steps): stock %.3f ms/step, flat %.3f ms/step (x%.1f)\n",kSteps,searchStockMs/kSteps,
                 searchFlatMs/kSteps,searchStockMs/(searchFlatMs>0 ? searchFlatMs : 1e-9));
-    std::printf("timing (660 x 1500 over %.0f m, %d steps): stock %.3f ms/step, grid %.3f ms/step (x%.1f)%s\n",2.0*half,kSteps,stock/kSteps,grid/kSteps,
+    std::printf("timing (660 x 1500 over %.0f m, %.0f%% scattered over 1.5 km, %d steps): stock %.3f ms/step, grid %.3f ms/step (x%.1f)%s\n",2.0*half,scatter*100.0,kSteps,stock/kSteps,grid/kSteps,
                 stock/(grid>0 ? grid : 1e-9),sink ? "" : " (no pick)");
     FreeManager();
     return true;
@@ -444,6 +446,8 @@ int main(int argc,char** argv) {
     if(!RandomWorlds()){std::puts("FAIL: target grid picks differ from the stock walk");return 1;}
     Timing(750.0f);
     Timing(100.0f);   // a stress crowd: everyone within 200 m
+    Timing(100.0f,0.05);   // the crowd and a few strays around it
+    Timing(100.0f,0.2);
     ColdSearchTiming();
     std::puts("target grid: every pick as the stock walk");
     return 0;

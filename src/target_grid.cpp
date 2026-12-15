@@ -38,6 +38,9 @@ struct Fingerprint { unsigned begin,end; std::uint64_t fnv; };
 constexpr Fingerprint kFingerprints[]{
     {kPick,kPickEnd,0x1023f8ba55e2b94eull},{kScore,kScoreEnd,0xa0d9d4bc5df2accfull},{kWalk,kWalkEnd,0xf4245d2af5d26c84ull},
     {kAdd,kAddEnd,0xa2a9952a95157fd2ull},{kRemove,kRemoveEnd,0x1c44c065d87ff4e4ull},
+};
+// The soldier search's own code (its call site and the functor's step): not as expected, only the search stays stock.
+constexpr Fingerprint kSearchFingerprints[]{
     {kSearchSite,kSearchSiteEnd,0x041d596d87abb781ull},{kSearchStep,kSearchStepEnd,0xc398307f9149d408ull},
 };
 using WalkFn=void(__fastcall*)(void*,int,void*);
@@ -277,8 +280,13 @@ bool InstallTargetGrid() noexcept {
         if(ok)++n;
     }
     ok=ok && redirect(kPickCall,kWalk,reinterpret_cast<void*>(&PickWalk));
-    ok=ok && redirect(kSearchCall,kWalk,reinterpret_cast<void*>(&SearchWalk));
-    if(ok){Log("TARGETGRID nearest-enemy pick on team grids, soldier searches on flat set orders (shadow check with debug)");return true;}
+    bool search=true;
+    for(const auto& f:kSearchFingerprints)
+        if(!NativeCodeMatches(f.begin,f.end,f.fnv)){Log("TARGETGRID soldier search %X..%X not the stock code: its walk stays stock",f.begin,f.end);search=false;}
+    if(ok && search && !redirect(kSearchCall,kWalk,reinterpret_cast<void*>(&SearchWalk))) {
+        Log("TARGETGRID soldier search call not redirected: its walk stays stock");search=false;
+    }
+    if(ok){Log("TARGETGRID nearest-enemy pick on team grids%s (shadow check with debug)",search ? ", soldier searches on flat set orders" : "");return true;}
     const bool undone=Undo(done,n);
     Log("TARGETGRID hooks not all in (%u): off%s",n,undone ? "" : ", NOT all put back");
     return false;

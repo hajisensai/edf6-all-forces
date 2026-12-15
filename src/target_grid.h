@@ -344,8 +344,9 @@ private:
 // result (+0x18) only when s < best (the first of a tie, never a NaN).
 // Every member is read anyway (the count), so the answer is the same scan over a flat copy of each set's order instead of
 // the tree walk and two indirect calls a member: Members keeps, per team, the set's objects in the walk's order, refilled
-// when the set changed (Changed: the hooked insert / erase, under the manager's lock), its head or size is not what it
-// was, the rows moved, or the step is another (FrameKey: no order outlives a step). The objects' own fields (flags,
+// when the set changed (Changed: the hooked insert / erase, under the manager's lock, the only calls of the set's insert
+// and erase: target_grid.cpp) or its head or size is not what it was; every order dropped when the rows move, their
+// count changes or the scene is another (FrameKey's high half). A set unchanged keeps its order across steps. The objects' own fields (flags,
 // position, +0x4A0) are read live at the search, as the step reads them. The square root is skipped for a member whose
 // d^2 exceeds the best's (sqrt is monotonic: its s cannot be lower than the best), which changes no result.
 constexpr std::size_t kSfSelf=0x08,kSfBest=0x10,kSfResult=0x18,kSfCount=0x20,kSfBytes=0x28;
@@ -373,9 +374,10 @@ public:
         const auto relCount=Rd<std::uint64_t>(row,kRowRelationCount);
         const int* const rel=Rd<const int*>(row,kRowRelations);
         if(relCount>count)return false;
-        if(mgr!=manager || now!=rows || count!=teams.size() || key!=step) {
-            manager=mgr;rows=now;step=key;
-            teams.assign(count,Team{});
+        if(mgr!=manager || now!=rows || count!=teams.size() || (key>>32)!=scene) {
+            manager=mgr;rows=now;scene=key>>32;
+            teams.resize(count);
+            for(Team& t:teams)t.stale=true;   // refilled on first use, their capacity kept
         }
         ++searches;
         const auto* const self=Rd<const unsigned char*>(functor,kSfSelf);
@@ -417,7 +419,7 @@ private:
     struct Team { const void* head=nullptr; std::uint64_t size=0; bool stale=true; std::vector<void*> objs; };
     const void* manager=nullptr;
     const unsigned char* rows=nullptr;
-    std::uint64_t step=0;
+    std::uint64_t scene=~0ull;
     std::vector<Team> teams;
 
     const std::vector<void*>& Order(std::size_t j) {
