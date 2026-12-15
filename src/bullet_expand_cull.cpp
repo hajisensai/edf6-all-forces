@@ -11,6 +11,7 @@
 #include "edf/patch.h"
 #include <Windows.h>
 #include <intrin.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +36,7 @@ using HitsFn=const unsigned char*(__fastcall*)(void*);
 
 bool counting=false,shadowing=false,installed=false;
 bool flatCopies=true;   // the cut walks off the groups' flat copies (the test turns it off to time the list walk)
+bool castMemo=true;     // a group walked again in the same cast appends the first walk's cut (the test turns it off)
 // Casts are cut only once the settle is chained (InstallBulletExpandCullSettle): before, a settle would not end the
 // boxes' generation.
 std::atomic<bool> armed{false};
@@ -79,7 +81,30 @@ struct Cast {
     bool cut;                 // false: left whole (ExpandCull=0, a blast, no world, not armed, a shadow sample)
     Sample* record;           // a shadow sample's: the cut's decisions recorded, the list left whole
     unsigned dropped;         // the record's positions the cut would have left out so far
+    bool memo;                // this cast owns the thread's walk memo (WalkMemo)
 };
+
+// A cut cast's walks, by group (docs/bullet-expand-cull-re.md "同一次投射内的重复展开"): the broadphase hands addBody
+// every overlapped body, and each part of a group it overlaps walks the whole group again; within one cast the second
+// walk's cut is the first one's. Why it may be reused without checking the list again: between two walks of one
+// cast only this code runs, none of which writes a group's list, a node, a body's id or a box:
+//  - Havok's broadphase query (0x11A70B0 and below: its tree read, the collector's slot 0 per body; the collector
+//    0x179E128 has two slots, addBody and the destructor);
+//  - the collector's slot 0: jet_hooks AddBodyHook (shield / own hull / own ride / pass-through: reads, logs), then
+//    stock 0x232AA0 (the body's object 0x11AD2E0 / 0x108200, the property reads 0xDAB360 / 0xDAC070 / 0xE3E770,
+//    the team table 0x22E800, a dynamic cast; the owner's weak pointer locked and released again: its destructor runs
+//    only if another thread dropped the last strong reference meanwhile, which stock's own walk could not survive
+//    either), then 0x109DA0 (the same reads; collector+0x28 zero: MapObject_Base's virtual +0x88 not asked; the
+//    append 0x11A9EC0 writes the collector's list only);
+//  - Expand itself (the box cache: this thread's).
+// collector+0x28 is checked at the cast's start: nothing in that set writes it. The boxes are the generation's, which
+// only a settle (between casts) ends. A nested cast takes no memo (the outer one keeps it).
+struct WalkMemo {
+    const unsigned char* group;
+    unsigned epoch,at,kept,parts,first,pad;
+};
+constexpr std::size_t kCollectorMapObjects=0x28;   // addBody's MapObject_Base +0x88 check when non-zero
+constexpr unsigned kMemoBits=9,kMemoSlots=1u<<kMemoBits,kMemoProbes=8,kMemoIds=1u<<14;
 
 constexpr unsigned kSamples=16;
 struct Thread {
@@ -90,6 +115,12 @@ struct Thread {
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
     FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
+    // The walk memo of the cast that owns it (Cast::memo): by group, open addressing, a slot this cast's when its
+    // epoch is; the kept ids in memoIds (capacity kMemoIds, never grown in a cast: a walk that would not fit is not kept).
+    WalkMemo memo[kMemoSlots]{};
+    unsigned memoEpoch=0,memoTick=0;
+    bool memoBusy=false;
+    std::vector<unsigned> memoIds;
     explicit Thread(BoxEntry* storage) noexcept : cache(storage) {}
 };
 constexpr unsigned kFlatBits=13,kFlatSlots=1u<<kFlatBits;
@@ -102,6 +133,7 @@ Thread* Self() noexcept {
     Thread* const t=new(std::nothrow) Thread(static_cast<BoxEntry*>(storage));
     if(!t){VirtualFree(storage,0,MEM_RELEASE);return nullptr;}
     t->flats=new(std::nothrow) FlatGroup[kFlatSlots];
+    try { t->memoIds.reserve(kMemoIds); } catch(const std::bad_alloc&) {}
     return self=t;
 }
 
@@ -110,10 +142,11 @@ struct Totals {
         lookups{0},misses{0},unbounded{0},walkTicks{0},boxTicks{0},outside{0},filtered{0},sampled{0},shadowed{0},mismatches{0},
         unreadDiffs{0},unarmed{0},rechecked{0},stale{0},settleSampled{0},settleShadowed{0},settleMismatches{0},spanShadowed{0},
         spanMismatches{0},rayShadowed{0},rayMismatches{0},unmatched{0},settleCalls{0},settles{0},flatHits{0},flatBuilds{0},
-        flatChanged{0},flatGroupCulled{0},flatChecked{0},flatMismatches{0};
+        flatChanged{0},flatGroupCulled{0},flatChecked{0},flatMismatches{0},memoHits{0},memoKept{0},memoChecked{0},
+        memoMismatches{0},memoCasts{0};
     std::atomic<unsigned> unreadMask{0};
 } totals;
-std::atomic<unsigned> loggedMismatches{0},loggedUnread{0},loggedStale{0},loggedFlat{0};
+std::atomic<unsigned> loggedMismatches{0},loggedUnread{0},loggedStale{0},loggedFlat{0},loggedMemo{0};
 
 void Flush(Stats& s) noexcept {
     const auto add=[](std::atomic<unsigned long long>& to,unsigned long long v) noexcept { if(v)to.fetch_add(v,std::memory_order_relaxed); };
@@ -129,6 +162,8 @@ void Flush(Stats& s) noexcept {
     add(totals.rayShadowed,s.rayShadowed);add(totals.rayMismatches,s.rayMismatches);add(totals.unmatched,s.unmatched);
     add(totals.flatHits,s.flatHits);add(totals.flatBuilds,s.flatBuilds);add(totals.flatChanged,s.flatChanged);
     add(totals.flatGroupCulled,s.flatGroupCulled);add(totals.flatChecked,s.flatChecked);add(totals.flatMismatches,s.flatMismatches);
+    add(totals.memoHits,s.memoHits);add(totals.memoKept,s.memoKept);add(totals.memoChecked,s.memoChecked);
+    add(totals.memoMismatches,s.memoMismatches);add(totals.memoCasts,s.memoCasts);
     if(s.unreadMask)totals.unreadMask.fetch_or(s.unreadMask,std::memory_order_relaxed);
     s=Stats{};
 }
@@ -316,6 +351,19 @@ void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* 
     c.dropped+=parts-kept;
 }
 
+// The group's memo slot in the cast's table: its own (epoch current) or a free one to fill; null when the probes are
+// all other groups' of this cast (the walk not kept).
+WalkMemo* MemoSlot(Thread& t,const unsigned char* group) noexcept {
+    const std::uintptr_t key=reinterpret_cast<std::uintptr_t>(group);
+    unsigned i=static_cast<unsigned>((static_cast<unsigned long long>(key>>4)*0x9E3779B97F4A7C15ull)>>(64-kMemoBits));
+    for(unsigned k=0;k<kMemoProbes;++k,i=(i+1)&(kMemoSlots-1)) {
+        WalkMemo& m=t.memo[i];
+        if(m.epoch!=t.memoEpoch){m.group=nullptr;return &m;}
+        if(m.group==group)return &m;
+    }
+    return nullptr;
+}
+
 // The cave's call, for stock's walk at 0x109F6F: (the collector, the group, the overlapped body's id). Returns to
 // addBody's epilogue. Not noexcept: an exception out of the functor or the append goes on (the cave has unwind info).
 void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsigned id) {
@@ -347,12 +395,39 @@ void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsig
     const unsigned gen=boxGen.load(std::memory_order_relaxed);
     Gather out{collector};
     unsigned first=0,parts=0,kept=0;
-    if(const FlatGroup* const f=FlatOf(*t,c->bodies,group,gen)) {
+    WalkMemo* const m=c->memo ? MemoSlot(*t,group) : nullptr;
+    if(m && m->epoch==t->memoEpoch && !(shadowing && (++t->memoTick&63)==0)) {
+        // This cast walked the group before: its cut again (the same ids, through the same Gather).
+        parts=m->parts;first=m->first;kept=m->kept;
+        for(unsigned i=0;i<kept;++i)out(t->memoIds[m->at+i]);
+        ++s.memoHits;s.memoKept+=kept;
+    } else if(const FlatGroup* const f=FlatOf(*t,c->bodies,group,gen)) {
         parts=f->active;
         if(parts)first=f->ids[0];
         bool groupRejected=false;
-        kept=f->Cut(c->sweep,out,&groupRejected);
+        std::vector<unsigned>& ids=t->memoIds;
+        const std::size_t at=ids.size();
+        const bool keep=m && at+parts<=ids.capacity();
+        if(keep)kept=f->Cut(c->sweep,[&](unsigned v){ids.push_back(v);out(v);},&groupRejected);
+        else kept=f->Cut(c->sweep,out,&groupRejected);
         if(groupRejected)++s.flatGroupCulled;
+        if(m && m->epoch==t->memoEpoch) {
+            // Debug: a sampled walk the memo would have answered; the cut now (used) against the memo's.
+            ++s.memoChecked;
+            const bool same=keep && m->parts==parts && m->first==first && m->kept==kept &&
+                            std::equal(ids.begin()+static_cast<std::ptrdiff_t>(at),ids.end(),ids.begin()+m->at);
+            if(!same) {
+                ++s.memoMismatches;
+                if(loggedMemo.fetch_add(1,std::memory_order_relaxed)<8)
+                    Log("EXPANDCULL MEMO MISMATCH group %p: the cast's first walk kept %u of %u, this one %u of %u",
+                        static_cast<const void*>(group),m->kept,m->parts,kept,parts);
+            }
+            if(keep)ids.resize(at);
+        } else if(keep) {
+            *m=WalkMemo{group,t->memoEpoch,static_cast<unsigned>(at),kept,parts,first,0};
+        } else if(m && ids.size()>at) {
+            ids.resize(at);
+        }
     } else {
         Walk(group,[&](unsigned v) {
             if(!parts++)first=v;
@@ -416,13 +491,23 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
         } else {
             c.cut=true;
             ++s.culling;
+            if(castMemo && !t->memoBusy && t->memoIds.capacity()>=kMemoIds && !collector[kCollectorMapObjects]) {
+                c.memo=t->memoBusy=true;
+                t->memoIds.clear();
+                if(!++t->memoEpoch) {   // the epochs went round: every slot free again
+                    for(WalkMemo& m:t->memo)m=WalkMemo{};
+                    t->memoEpoch=1;
+                }
+                ++s.memoCasts;
+            }
         }
     }
     struct Scope {
         Thread* t;
         Cast* prev;
-        ~Scope() { t->cast=prev;if(counting)Flush(t->stats); }
-    } scope{t,t->cast};
+        bool memo;
+        ~Scope() { t->cast=prev;if(memo)t->memoBusy=false;if(counting)Flush(t->stats); }
+    } scope{t,t->cast,c.memo};
     t->cast=&c;
     const std::uintptr_t r=cast(collector,world,from,to,extent);
     if(Sample* const m=c.record) {
@@ -799,7 +884,8 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         rayMismatches=take(totals.rayMismatches),unmatched=take(totals.unmatched),settleCalls=take(totals.settleCalls),
         settles=take(totals.settles),flatHits=take(totals.flatHits),flatBuilds=take(totals.flatBuilds),
         flatChanged=take(totals.flatChanged),flatGroupCulled=take(totals.flatGroupCulled),flatChecked=take(totals.flatChecked),
-        flatMismatches=take(totals.flatMismatches);
+        flatMismatches=take(totals.flatMismatches),memoHits=take(totals.memoHits),memoKept=take(totals.memoKept),
+        memoChecked=take(totals.memoChecked),memoMismatches=take(totals.memoMismatches),memoCasts=take(totals.memoCasts);
     const unsigned mask=totals.unreadMask.exchange(0,std::memory_order_relaxed);
     if(!counting || !Cfg().perfProbe || !(casts+outside+filtered))return;
     // TSC ticks to ms: the counter's rate since the install.
@@ -825,5 +911,9 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         settleShadowed,settleMismatches,mismatches,unmatched,unreadDiffs,mask,
         flatHits+flatBuilds ? 100.0*static_cast<double>(flatHits)/static_cast<double>(flatHits+flatBuilds) : 0.0,flatHits,
         flatBuilds,flatChanged,flatGroupCulled,flatChecked,flatMismatches);
+    Log("PERF EXPANDCULL MEMO %u frames: %llu casts with the walk memo; %llu of %llu cut walks a group's again in the cast "
+        "(%.1f%%: no list check, no cut; %llu ids appended off the memo); debug %llu checked against a new cut (%llu mismatched)",
+        frames,memoCasts,memoHits,walks,walks ? 100.0*static_cast<double>(memoHits)/static_cast<double>(walks) : 0.0,memoKept,
+        memoChecked,memoMismatches);
 }
 }  // namespace crew
