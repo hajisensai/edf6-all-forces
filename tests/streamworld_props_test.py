@@ -264,9 +264,24 @@ check(map_pack_index.fold('ktg_yy_TVTower.mdb') == 'ktg_yy_tvtower.mdb' and
 
 # --- the real buildings' table (tools/worldmap_buildings.py) as props ---
 donor_t = template('donor', ['dn_main'], 'dn_gr', hull=())
+donor_t = swp.Template(**{**donor_t.__dict__, 'parts': (swp.Part(**{**donor_t.parts[0].__dict__, 'kind': 0}),)})   # the stock donor's kind: a type-0 shell
+
+
+def building_row(stem, slabs, w=10.0, d=8.0, storey=3.0):
+    """A JSON v3 model row: a part a slab (names, y range) and, from two slabs, the storeys / contacts."""
+    parts = [{'mdb': f'{stem}_s{k}.mdb', 'hkt': f'{stem}_s{k}.hkt', 'hk_mdb': f'{stem}_s{k}_hk.mdb',
+              'hk_hkt': f'{stem}_s{k}_hk.hkt', 'y0': k * storey, 'y1': (k + 1) * storey} for k in range(slabs)]
+    st = {'storeys': [{'lo': [-w / 2, k * storey, -d / 2], 'hi': [w / 2, (k + 1) * storey, d / 2],
+                       'centre': [0.0, (k + 0.5) * storey, 0.0], 'mass': w * d * storey} for k in range(slabs)],
+          'contacts': [{'spot': [0.0, (k + 1) * storey, 0.0], 'poly': [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]],
+                        'area': w * d} for k in range(slabs - 1)]}
+    return {'pack': 'P', 'lod': '', 'parts': parts, 'structure': st if slabs > 1 else None,
+            'size': [w, slabs * storey, d]}
+
+
 site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs': ['P'],
-        'models': {f'bm_{i}': {'pack': 'P', 'mdb': f'bm_{i}.mdb', 'lod': f'bm_{i}_lod.mdb', 'hkt': f'bm_{i}.hkt',
-                               'hk_mdb': f'bm_{i}_hk.mdb', 'hk_hkt': f'bm_{i}_hk.hkt', 'size': [10.0 + i, 20.0, 8.0]} for i in range(3)},
+        'models': {'bm_0': building_row('bm_0', 3, 10.0), 'bm_1': building_row('bm_1', 1, 11.0),
+                   'bm_2': building_row('bm_2', 2, 12.0)},
         'blocks': [{'cx': 0, 'cz': -1, 'objects': [
             {'id': '00000000000000a1', 'model': 'bm_0', 'pos': [10.0, 5.0, -20.0], 'yaw_deg': 90.0, 'durability': 500.0},
             {'id': '7fffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'durability': 600.0},
@@ -276,12 +291,25 @@ site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs'
             {'id': '00000000000000b1', 'model': 'bm_2', 'pos': [-5.0, 0.0, 5.0], 'yaw_deg': 359.0, 'durability': 800.0}]}]}
 bts, bps, bfs = bld.convert(site, donor_t)
 check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
-check(all(t.entry_names == ('', '', '') and len(t.parts) == 1 and t.sgo == donor_t.sgo and t.record == donor_t.record
-          for t in bts), 'no _gr, one part, the donor\'s SGO and record')
-check(swp.resources(bts[0]) == {'mb': ['bm_0.mdb', 'bm_0_lod.mdb', 'bm_0_hk.mdb'], 'hkt': ['bm_0.hkt', 'bm_0_hk.hkt']},
-      'the part names the model, LOD, key and the _hk debris pair')
-check(bts[1].hull[2] == (5.5, 0.0, 4.0) and bts[1].hull[4][1] == 20.0, 'the hull the size box round the origin')
-check([p.id for p in bps] == [0xa1, 0x7fffffff00000002, 0xa3, 0xa4, 0xb1], 'ids the hex')
+check(all(t.entry_names == ('', '', '') and t.sgo == donor_t.sgo and t.record == donor_t.record for t in bts),
+      'no _gr, the donor\'s SGO and record')
+check([len(t.parts) for t in bts] == [3, 1, 3, 2], 'a part a slab')
+check([bool(t.structure) for t in bts] == [True, False, True, True], 'a structure from two slabs, none for one')
+check(all(swp.structure_problems(t.structure, t.parts) == [] for t in bts if t.structure), 'the structures are valid')
+check(all(p.v3 == (0.0, 0.0, 0.0) and not p.names[swp.P_LOD1] and not p.names[swp.P_LOD2] for t in bts for p in t.parts),
+      'part offset 0, no LOD')
+check(swp.resources(bts[0]) == {'mb': [f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')],
+                                'hkt': [f'bm_0_s{k}{h}.hkt' for k in range(3) for h in ('', '_hk')]}
+      or sorted(swp.resources(bts[0])['mb']) == sorted(f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')),
+      'each part names its slab\'s model, key and _hk debris pair')
+check(bts[1].hull[2] == (5.5, 0.0, 4.0) and bts[1].hull[4][1] == 3.0, 'the hull the size box round the origin')
+check([p.id for p in bps] == [0xa1, 0x7fffffff00000002, 0xa3, 0xa4, 0xb1] and all(p.id < swp.ID_TOP for p in bps),
+      'ids the hex, the top bit clear')
+refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'lod': 'bm_0_lod.mdb'}}}, donor_t),
+        'convert refuses a LOD on a slab model')
+refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'structure': None}}}, donor_t),
+        'convert refuses a many-slab model without structure')
+refused(lambda: bld.convert({**site, 'version': 2}, donor_t), 'convert refuses an older table')
 check(abs(bps[0].yaw - math.pi / 2) < 1e-9 and abs(bps[1].yaw - math.pi / 2) < 1e-9 and abs(abs(bps[2].yaw) - math.pi) < 1e-9
       and abs(bps[4].yaw + math.radians(1)) < 1e-9, 'yaw in radians, wrapped into [-pi, pi]')
 check(all(p.dy == 0.0 for p in bps), 'dy 0: on the streamed ground')
