@@ -9,4 +9,11 @@
 namespace crew::nanwatch {
 // Once a frame on the game thread (crew.cpp SharedFrameTick, after PerfTick): a pass when the scene step moved and Debug=1.
 void Tick() noexcept;
+// NANWRITE (Debug=1, module table kFeatures): every rel32 call / tail jump of EDF.dll to the body place write 0x11B1A00
+// (14 sites) goes through a check that logs the site, the thread, the stack (EDF RVAs) and, for the Cling controller's
+// own sites (0x6DA000..0x6DC000, argument = controller +0x20), the controller's fields, the first times a non-finite place
+// is written. #148: the dump shows a place-only write (the body's orientation and the motion's speed finite, its centre a
+// double NaN), so the writer is one of these callers; NANWATCH only sees the step after. It changes nothing: the stock
+// write runs with the same argument.
+bool InstallNanWriter() noexcept;
 }  // namespace crew::nanwatch

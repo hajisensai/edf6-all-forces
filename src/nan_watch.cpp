@@ -17,8 +17,13 @@
 #include "perf_census.h"
 #include "edf/host.h"
 #include "edf/step_objects.h"
+#include "edf/memory.h"
+#include <atomic>
+#include <utility>
 #include <cstdio>
 #include <cstring>
+#include <array>
+#include <algorithm>
 
 namespace crew::nanwatch {
 namespace {
@@ -151,5 +156,82 @@ void Tick() noexcept {
     for(unsigned i=0;i<eventCount;++i)Print(events[i]);
     if(dropped){Log("NANWATCH %u more events dropped this pass",dropped);dropped=0;}
     eventCount=0;
+}
+// ---- NANWRITE ----
+namespace {
+using SetPlace=void(__fastcall*)(void*,const float*);
+SetPlace setPlace=nullptr;
+std::size_t imageBytes=0;
+SRWLOCK reportLock=SRWLOCK_INIT;
+unsigned writeReports=0;
+
+// An address as EDF+0x.. (or '?'), appended to `out` (`at`: the length so far).
+void AppendRva(char* out,std::size_t size,std::size_t& at,const void* p) noexcept {
+    const auto a=reinterpret_cast<std::uintptr_t>(p),b=reinterpret_cast<std::uintptr_t>(image);
+    const int n=a>=b && a-b<imageBytes ? std::snprintf(out+at,size-at," %zX",static_cast<std::size_t>(a-b))
+                                       : std::snprintf(out+at,size-at," ?");
+    if(n>0)at=(std::min)(size-1,at+static_cast<std::size_t>(n));
+}
+// The Cling controller around `place` (its +0x20) when its body pointer (+0x10) is `body`; false when not readable.
+bool ReadCling(const float* place,const void* body,unsigned char (&out)[0xC0]) noexcept {
+    __try {
+        const auto* const c=reinterpret_cast<const unsigned char*>(place)-kClingPlace;
+        if(*reinterpret_cast<void* const*>(c+kClingBody)!=body)return false;
+        std::memcpy(out,c,sizeof(out));
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool ReadPlace(const float* p,float (&out)[4]) noexcept {
+    __try { std::memcpy(out,p,sizeof(out)); return true; } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+const float* F(const unsigned char* c,unsigned off) noexcept { return reinterpret_cast<const float*>(c+off); }
+
+void ReportWrite(unsigned site,void* body,const float* place,const float (&p)[4]) noexcept {
+    AcquireSRWLockExclusive(&reportLock);
+    const bool take=TakeWriteReport(writeReports);
+    ReleaseSRWLockExclusive(&reportLock);
+    if(!take)return;
+    void* frames[14]{};
+    const USHORT n=RtlCaptureStackBackTrace(1,14,frames,nullptr);
+    char path[200]{};
+    std::size_t at=0;
+    for(USHORT i=0;i<n;++i)AppendRva(path,sizeof(path),at,frames[i]);
+    Log("NANWRITE body place site=EDF+0x%X thread=%lu body=%p arg=%p place=(%g,%g,%g) path%s",site,GetCurrentThreadId(),body,
+        static_cast<const void*>(place),p[0],p[1],p[2],path);
+    unsigned char c[0xC0];
+    if(!ClingSite(site) || !ReadCling(place,body,c))return;
+    // The insect's controller sits at its +0xE00 (InsectBase): obj = controller - 0xE00, for NANWATCH's obj=.
+    Log("NANWRITE cling ctrl=%p (insect obj=%p) mode=%u quat30=(%g,%g,%g,%g) quat40=(%g,%g,%g,%g) n50=(%g,%g,%g) n60=(%g,%g,%g) "
+        "landed70=%u contact73=%u b71=%u b75=%u v80=(%g,%g,%g) n90=(%g,%g,%g) g=(%g,%g,%g) r=%g+%g",
+        static_cast<const void*>(place-kClingPlace/4),static_cast<const void*>(reinterpret_cast<const unsigned char*>(place)-kClingPlace-0xE00),
+        *reinterpret_cast<const unsigned*>(c),F(c,0x30)[0],F(c,0x30)[1],F(c,0x30)[2],F(c,0x30)[3],F(c,0x40)[0],F(c,0x40)[1],
+        F(c,0x40)[2],F(c,0x40)[3],F(c,0x50)[0],F(c,0x50)[1],F(c,0x50)[2],F(c,0x60)[0],F(c,0x60)[1],F(c,0x60)[2],c[0x70],c[0x73],
+        c[0x71],c[0x75],F(c,0x80)[0],F(c,0x80)[1],F(c,0x80)[2],F(c,0x90)[0],F(c,0x90)[1],F(c,0x90)[2],F(c,0xA0)[0],F(c,0xA0)[1],
+        F(c,0xA0)[2],F(c,0xB0)[0],F(c,0xB0)[1]);
+}
+template<unsigned I> void __fastcall CheckedSetPlace(void* body,const float* place) noexcept {
+    float p[4];
+    if(ReadPlace(place,p) && !Finite3(p))ReportWrite(kBodyPlaceSites[I],body,place,p);
+    setPlace(body,place);
+}
+template<std::size_t... I> constexpr auto MakeHooks(std::index_sequence<I...>) noexcept {
+    return std::array<void*,sizeof...(I)>{reinterpret_cast<void*>(&CheckedSetPlace<static_cast<unsigned>(I)>)...};
+}
+}  // namespace
+
+bool InstallNanWriter() noexcept {
+    if(!Cfg().debug)return false;
+    const auto* const dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    imageBytes=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew)->OptionalHeader.SizeOfImage;
+    setPlace=reinterpret_cast<SetPlace>(image+kSetBodyPlace);
+    static const auto hooks=MakeHooks(std::make_index_sequence<kBodyPlaceSiteCount>{});
+    unsigned watched=0;
+    for(unsigned i=0;i<kBodyPlaceSiteCount;++i) {
+        bool changed=false;
+        if(edf::RedirectCall(image+kBodyPlaceSites[i],image+kSetBodyPlace,hooks[i],changed))++watched;
+        else Log("NANWRITE site EDF+0x%X not watched (no longer reaches 0x11B1A00)",kBodyPlaceSites[i]);
+    }
+    Log("NANWRITE on: %u/%u sites of the body place write 0x11B1A00 checked for a non-finite place",watched,kBodyPlaceSiteCount);
+    return watched!=0;
 }
 }  // namespace crew::nanwatch

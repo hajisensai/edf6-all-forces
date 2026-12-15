@@ -75,4 +75,24 @@ template<unsigned N> struct Table {
         return reuse;
     }
 };
+
+// ---- NANWRITE (nan_watch.h InstallNanWriter) ----
+// The body place write (xgs body wrapper, float4 place: converts to double, world vt+0x90) and every EDF.dll site that
+// reaches it by a rel32 E8 call, or the one E9 tail jump (0x6CE833).
+constexpr unsigned kSetBodyPlace=0x11B1A00;
+constexpr unsigned kTailJumpSite=0x6CE833;
+constexpr unsigned kBodyPlaceSites[]{0x2CA3E4,0x42EED1,0x5715B2,0x654339,0x6544CC,0x66710F,0x6CE833,
+                                     0x6DABF4,0x6DB04B,0x6DB0F0,0x6DB51C,0x6E4ECA,0x6ED7A5,0x6EE1E9};
+constexpr unsigned kBodyPlaceSiteCount=sizeof(kBodyPlaceSites)/sizeof(kBodyPlaceSites[0]);
+// xgs::havok::CharacterControl_Cling's own writers: teleport 0x6DAB90, from a matrix 0x6DAFA0, from a place 0x6DB060 and
+// the landed ground probe of Update 0x6DB200. Their argument is the controller's place cache (+0x20); the body at +0x10.
+inline bool ClingSite(unsigned rva) noexcept { return rva>=0x6DA000 && rva<0x6DC000; }
+constexpr unsigned kClingPlace=0x20,kClingBody=0x10;
+// Reports a run logs at most (a NaN body is written again every step after the first).
+constexpr unsigned kMostWriteReports=12;
+inline bool TakeWriteReport(unsigned& used) noexcept {
+    if(used>=kMostWriteReports)return false;
+    ++used;
+    return true;
+}
 }  // namespace crew::nanwatch

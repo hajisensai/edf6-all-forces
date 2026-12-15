@@ -3850,7 +3850,7 @@ add_executable(nan_watch_test EXCLUDE_FROM_ALL tests/nan_watch_test.cpp)
 target_include_directories(nan_watch_test PRIVATE src)
 target_compile_options(nan_watch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks nan_watch_test)
-add_test(NAME nan_watch COMMAND nan_watch_test)
+add_test(NAME nan_watch COMMAND nan_watch_test "${EDF6_NATIVE_DLL}")
 # The exhaust plume's physics (src/plume_logic.h, src/plume_material.h): the free jet, the impact, the materials, the throttles.
 add_executable(plume_logic_test EXCLUDE_FROM_ALL tests/plume_logic_test.cpp)
 target_compile_options(plume_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
