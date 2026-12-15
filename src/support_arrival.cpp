@@ -407,38 +407,33 @@ void BoreFrame(Row& r,unsigned char* v,ULONGLONG ms) noexcept {
 }  // namespace
 
 namespace {
-// ARRV (plugin_net.h channel "arrival", version 1): the host to every guest, kSinkWire bytes: magic, version, kind (1: a
-// hull boring down), the hull's reference (net_object_resolve.h: its NetId). A guest draws that hull boring down (its own
-// row; the hull is deleted by the host's native delete after it). The paradrop and the boring out need no message: every
-// machine starts them from the deployment's plan (support_dispatch.cpp BoardGround).
-constexpr std::uint32_t kArrivalMagic=0x56525241u;   // "ARRV"
-constexpr std::uint32_t kArrivalVersion=1;
-constexpr std::uint8_t kSinkKind=1;
-constexpr std::size_t kSinkWire=4+4+1+32;
+// ARRV: support_arrival_logic.h arrival_net (its wire and its sender check).
 unsigned netLogs=0;
+arrival_net::Told told;   // the host's sinking hulls, sent again to a peer whose session is new (ArrivalJoined)
 void SendSink(const unsigned char* hull) noexcept {
     unsigned char ref[32]{};
     if(!EncodeNetRef(static_cast<const void*>(hull),ref) || !netref::IsNative(ref)) {
         if(netLogs++<16)Log("ARRIVAL NET hull %p: no NetId: its sink not told to the guests",static_cast<const void*>(hull));
         return;
     }
-    unsigned char bytes[kSinkWire]{};
-    wire::Writer w(bytes,sizeof bytes);
-    w.U32(kArrivalMagic).U32(kArrivalVersion).U8(kSinkKind).Ref(ref,false);
-    if(w.Ok())plugin_net::Broadcast(bytes,sizeof bytes);
+    unsigned char bytes[arrival_net::kSinkWire]{};
+    if(!arrival_net::EncodeSink(ref,bytes,sizeof bytes))return;
+    told.Keep(ref,bytes,sizeof bytes,GameMs(),arrival::kSinkMs);
+    plugin_net::Broadcast(bytes,sizeof bytes);
+}
+// A peer's session anew (it lost what was in flight, or came late): the hulls still boring down, told again.
+void ArrivalJoined(std::uint32_t peer) noexcept {
+    if(!plugin_net::Host())return;
+    told.ResendTo(peer,GameMs(),&plugin_net::Send);
 }
 bool ReceiveArrival(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
-    if(plugin_net::Host() || peer==0 || peer!=plugin_net::HostPeer()) {
+    unsigned char ref[32]{};
+    const auto heard=arrival_net::DecodeSink(peer,plugin_net::Host(),plugin_net::HostPeer(),bytes,size,ref);
+    if(heard==arrival_net::Heard::notHost) {
         if(netLogs++<16)Log("ARRIVAL NET peer %u: a message not from this machine's host: dropped",peer);
         return true;
     }
-    wire::Reader r(bytes,size);
-    r.Skip(4);
-    unsigned char ref[32]{};
-    const std::uint32_t version=r.U32();
-    const std::uint8_t kind=r.U8();
-    r.Ref(ref,false);
-    if(!r.Ok() || version!=kArrivalVersion || kind!=kSinkKind || !netref::IsNative(ref)) {
+    if(heard!=arrival_net::Heard::sink) {
         if(netLogs++<16)Log("ARRIVAL NET peer %u: a message that does not read (%zu bytes): dropped",peer,size);
         return true;
     }
@@ -450,14 +445,14 @@ bool ReceiveArrival(std::uint32_t peer,const char*,const void* bytes,std::size_t
     ArrivalSinkBegin(const_cast<unsigned char*>(static_cast<const unsigned char*>(found.obj.obj)));
     return true;
 }
-void ResetArrivalNet() noexcept { netLogs=0; }
+void ResetArrivalNet() noexcept { netLogs=0;told.Reset(); }
 }  // namespace
 
 plugin_net::Channel ArrivalNetChannel() noexcept {
     plugin_net::Channel c{};
-    c.name="arrival";c.magic=kArrivalMagic;c.version=kArrivalVersion;
-    c.minSize=c.maxSize=kSinkWire;
-    c.receive=&ReceiveArrival;c.reset=&ResetArrivalNet;
+    c.name="arrival";c.magic=arrival_net::kMagic;c.version=arrival_net::kVersion;
+    c.minSize=c.maxSize=arrival_net::kSinkWire;
+    c.receive=&ReceiveArrival;c.reset=&ResetArrivalNet;c.joined=&ArrivalJoined;
     return c;
 }
 bool SupportHeavyChuteReady() noexcept { return heavyChutePreloaded; }
@@ -508,8 +503,9 @@ bool ArrivalSinkBegin(unsigned char* hull) noexcept {
     if(ArrivalSinking(hull))return true;
     if(!NewRow(hull,Kind::sink))return false;
     Log("ARRIVAL hull %p: boring down into the ground",static_cast<void*>(hull));
-    // The host's withdrawal decides it (support_dispatch.cpp WithdrawGround): every guest is told to draw it too.
-    if(plugin_net::Ready() && plugin_net::Host())SendSink(hull);
+    // The host's withdrawal decides it (support_dispatch.cpp WithdrawGround): every guest is told to draw it too, and a
+    // guest whose session is new while it bores down is told again (ArrivalJoined).
+    if(plugin_net::Host())SendSink(hull);
     return true;
 }
 bool ArrivalSinking(const void* hull) noexcept { const Row* r=RowOf(hull);return r && r->kind==Kind::sink; }

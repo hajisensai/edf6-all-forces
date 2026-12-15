@@ -8,6 +8,9 @@
 //  - 0x119940D / 0x1199BE3, the System's two slot-5 update calls (`call [rax+28h]; or byte [rdi+18h],8`): a cave
 //    counts the depth and, after the update, keeps the object apart if it left its cell (an object's own update
 //    moves it; GameObjectBase::Update 0x54BE40 is not the end of it: the derived updates move after).
+//  - 0x59777B, the stock soldier's own enemy search (AssultSoldier slot 7 -> 0x5E0F20 with SearchAttackTarget): the
+//    flat scan of Members (target_grid.h) under the manager's lock, when the functor's step is the stock 0x598C50 (or
+//    Proteus' chain passing every member through): any other functor or chain is the stock walk.
 // With debug, 1 pick in 64 also runs the stock walk on a copy of the functor and compares the pick and its score
 // (TARGETGRID MISMATCH: logged and counted, nothing replaced), a summary every 5 s.
 #include "target_grid.h"
@@ -27,6 +30,8 @@ constexpr unsigned kScore=0x54A3B0,kScoreEnd=0x54A4A4;
 constexpr unsigned kWalk=0x5E0F20,kWalkEnd=0x5E1090;
 constexpr unsigned kAdd=0x5E0B70,kAddEnd=0x5E0C78,kInsertCall=0x5E0C52,kInsert=0x5E2350;
 constexpr unsigned kRemove=0x5E1C60,kRemoveEnd=0x5E1CF2,kEraseCall=0x5E1CD8,kErase=0x5E2A70;
+constexpr unsigned kSearchCall=0x59777B,kSearchSite=0x59773A,kSearchSiteEnd=0x597787,kSearchVtable=0x17D24C0;
+constexpr unsigned kSearchStep=0x598C50,kSearchStepEnd=0x598D07;
 constexpr unsigned kUpdateCalls[]{0x119940D,0x1199BE3};
 constexpr unsigned char kUpdateStock[]{0xFF,0x50,0x28,0x80,0x4F,0x18,0x08};   // call [rax+28h]; or byte [rdi+18h],8
 struct Fingerprint { unsigned begin,end; std::uint64_t fnv; };
@@ -34,11 +39,17 @@ constexpr Fingerprint kFingerprints[]{
     {kPick,kPickEnd,0x1023f8ba55e2b94eull},{kScore,kScoreEnd,0xa0d9d4bc5df2accfull},{kWalk,kWalkEnd,0xf4245d2af5d26c84ull},
     {kAdd,kAddEnd,0xa2a9952a95157fd2ull},{kRemove,kRemoveEnd,0x1c44c065d87ff4e4ull},
 };
+// The soldier search's own code (its call site and the functor's step): not as expected, only the search stays stock.
+constexpr Fingerprint kSearchFingerprints[]{
+    {kSearchSite,kSearchSiteEnd,0x041d596d87abb781ull},{kSearchStep,kSearchStepEnd,0xc398307f9149d408ull},
+};
 using WalkFn=void(__fastcall*)(void*,int,void*);
 using ForwardFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 using UpdateFn=std::uintptr_t(__fastcall*)(void*,void*);
 
 target_grid::Index index;
+target_grid::Members members;
+unsigned long long searchStock=0,searchShadow=0,searchMismatches=0;
 thread_local int updateDepth=0;
 unsigned long long shadowRuns=0,mismatches=0,stockWalks=0,lastMismatches=0;
 ULONGLONG lastSummary=0;
@@ -100,6 +111,8 @@ void Summary() noexcept {
     Log("TARGETGRID %llu picks (%llu on the grid, %llu stock walks), %llu builds (%llu untracked), %llu kept apart; scored %llu+%llu of %llu; shadow %llu, mismatches %llu (+%llu)",
         s.queries,s.answered,stockWalks,s.builds,s.untracked,s.apartMoves,s.first,s.second,s.members,shadowRuns,mismatches,mismatches-lastMismatches);
     lastMismatches=mismatches;
+    Log("TARGETGRID soldier searches %llu flat (%llu stock walks), %llu set refills, %llu members scanned; shadow %llu, mismatches %llu",
+        members.searches,searchStock,members.refills,members.scanned,searchShadow,searchMismatches);
 }
 
 void __fastcall PickWalk(void* mgr,int team,void* functor) {
@@ -112,7 +125,7 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
     if(!index.Fresh(mgr,key)) {
         if(index.Covers(mgr,key))++index.stats.untracked;
         ++index.stats.builds;
-        index.Build(mgr,key);
+        index.Build(mgr,key,static_cast<float>(Cfg().targetGridCell));   // read live: the next step's build takes a new cell
     }
     const bool shadow=Cfg().debug && (index.stats.queries&63)==0;
     alignas(16) unsigned char copy[target_grid::kFnBytes];
@@ -136,15 +149,48 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
     Summary();
 }
 
+// The stock soldier's search walk (0x59777B): the flat scan (target_grid.h, Members) for the stock functor.
+void __fastcall SearchWalk(void* mgr,int team,void* functor) {
+    const auto walk=reinterpret_cast<WalkFn>(image+kWalk);
+    std::uint64_t key=0;
+    const void* const visit=target_grid::VisitOf(functor);
+    if(!Cfg().soldierSearchFlat || !mgr || target_grid::Rd<const void*>(functor,0)!=image+kSearchVtable || !FrameKey(key) ||
+       (visit!=image+kSearchStep && !ProteusSearchTransparent(visit,image+kSearchStep))) {
+        ++searchStock;walk(mgr,team,functor);return;
+    }
+    EnterCriticalSection(LockOf(mgr));
+    const bool shadow=Cfg().debug && (members.searches&63)==0;
+    alignas(16) unsigned char copy[target_grid::kSfBytes];
+    if(shadow)std::memcpy(copy,functor,sizeof(copy));
+    if(!members.Search(mgr,team,functor,key)) {
+        LeaveCriticalSection(LockOf(mgr));
+        ++searchStock;walk(mgr,team,functor);return;
+    }
+    if(shadow) {
+        ++searchShadow;
+        walk(mgr,team,copy);
+        if(std::memcmp(copy+target_grid::kSfBest,static_cast<const unsigned char*>(functor)+target_grid::kSfBest,
+                       target_grid::kSfBytes-target_grid::kSfBest)!=0 && ++searchMismatches<=32)
+            Log("TARGETGRID SEARCH MISMATCH team %d self %p: stock %p %08X %u, flat %p %08X %u",team,target_grid::Rd<const void*>(functor,target_grid::kSfSelf),
+                target_grid::Rd<const void*>(copy,target_grid::kSfResult),target_grid::Rd<std::uint32_t>(copy,target_grid::kSfBest),
+                target_grid::Rd<std::uint32_t>(copy,target_grid::kSfCount),target_grid::Rd<const void*>(functor,target_grid::kSfResult),
+                target_grid::Rd<std::uint32_t>(functor,target_grid::kSfBest),target_grid::Rd<std::uint32_t>(functor,target_grid::kSfCount));
+    }
+    LeaveCriticalSection(LockOf(mgr));
+    Summary();
+}
+
 std::uintptr_t __fastcall InsertHook(void* row,void* hint,void* node,void* r9) {
     const auto r=reinterpret_cast<ForwardFn>(image+kInsert)(row,hint,node,r9);
     index.Inserted(row,target_grid::Rd<void*>(node,target_grid::kNodeValue));
+    members.Changed(row);
     return r;
 }
 std::uintptr_t __fastcall EraseHook(void* row,void* key,void* r8,void* r9) {
     void* const o=target_grid::Rd<void*>(key,0);
     const auto r=reinterpret_cast<ForwardFn>(image+kErase)(row,key,r8,r9);
     index.Erased(row,o);
+    members.Changed(row);
     return r;
 }
 // The cave's call: (object, the update's argument, the update). Not noexcept: an exception out of an update goes on.
@@ -212,7 +258,7 @@ bool InstallTargetGrid() noexcept {
         if(!NativeCodeMatches(f.begin,f.end,f.fnv)){Log("TARGETGRID %X..%X not the stock code: off",f.begin,f.end);return false;}
     for(const unsigned site:kUpdateCalls)
         if(!edf::Matches(image,site,kUpdateStock,sizeof(kUpdateStock))){Log("TARGETGRID update call %X not the stock code: off",site);return false;}
-    Done done[5]{};
+    Done done[6]{};
     unsigned n=0;
     const auto redirect=[&](unsigned site,unsigned target,void* hook) noexcept {
         Done& d=done[n];
@@ -234,7 +280,13 @@ bool InstallTargetGrid() noexcept {
         if(ok)++n;
     }
     ok=ok && redirect(kPickCall,kWalk,reinterpret_cast<void*>(&PickWalk));
-    if(ok){Log("TARGETGRID nearest-enemy pick on team grids (shadow check with debug)");return true;}
+    bool search=true;
+    for(const auto& f:kSearchFingerprints)
+        if(!NativeCodeMatches(f.begin,f.end,f.fnv)){Log("TARGETGRID soldier search %X..%X not the stock code: its walk stays stock",f.begin,f.end);search=false;}
+    if(ok && search && !redirect(kSearchCall,kWalk,reinterpret_cast<void*>(&SearchWalk))) {
+        Log("TARGETGRID soldier search call not redirected: its walk stays stock");search=false;
+    }
+    if(ok){Log("TARGETGRID nearest-enemy pick on team grids%s (shadow check with debug)",search ? ", soldier searches on flat set orders" : "");return true;}
     const bool undone=Undo(done,n);
     Log("TARGETGRID hooks not all in (%u): off%s",n,undone ? "" : ", NOT all put back");
     return false;

@@ -10,6 +10,7 @@
 #include "../memory.h"
 #include "../scene.h"
 #include "../team_walk.h"
+#include "edf/step_objects.h"
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
@@ -55,8 +56,12 @@ const Track* FindLast(const void* object) noexcept {
 
 // Tracked: the objects within the reach (and a margin: one coming in has its velocity when it arrives) of the eye.
 struct Walk { float now;float eye[3]; };
+// The team manager's walk hands over the objects its sides hold: scene objects, each in this period's copy of the
+// System's lists (stepobj: allocated until the frame's release, asked without a page query; stress:100 asked
+// edf::Readable ~5,500 times a tick here, ~9 ms a frame of QueryPages, base-1214). One not in the copy (no period
+// open, an object added since the copy) is asked the page as before.
 void Track1(const Walk& w,const unsigned char* o) noexcept {
-    if(!o || nextCount>=kMostTracks || !Readable(o,kPosition+12) || o[kDead])return;
+    if(!o || nextCount>=kMostTracks || !stepobj::Reads(o,kPosition+12) || o[kDead])return;
     Track& t=next[nextCount];
     std::memcpy(t.pos,o+kPosition,12);
     if(!std::isfinite(t.pos[0]) || !std::isfinite(t.pos[1]) || !std::isfinite(t.pos[2]))return;
@@ -85,7 +90,9 @@ bool WalkAll(const Walk& w) noexcept {
 
 // The body's class and pose, false: not one that moves air we draw (unreadable).
 bool PoseOf(const unsigned char* o,const Track& t,BodyPose& b) noexcept {
-    if(!Readable(o,kMatrix+0x30))return false;
+    // Trusted (stepobj): every member below is the object's own class's (asked by class first), read without a query.
+    const bool trusted=stepobj::Trusted(o);
+    if(!trusted && !Readable(o,kMatrix+0x30))return false;
     std::memcpy(b.pos,t.pos,12);std::memcpy(b.vel,t.vel,12);
     std::memcpy(b.right,o+kMatrix,12);std::memcpy(b.up,o+kMatrix+0x10,12);std::memcpy(b.fwd,o+kMatrix+0x20,12);
     for(int a=0;a<3;++a)if(!std::isfinite(b.right[a]) || !std::isfinite(b.up[a]) || !std::isfinite(b.fwd[a]))return false;
@@ -99,7 +106,7 @@ bool PoseOf(const unsigned char* o,const Track& t,BodyPose& b) noexcept {
         constexpr std::size_t rotorAt=0x1BF8,idleAt=0x1BD4;
         const auto vt=At<const unsigned char*>(o,0);
         b.rotorRadius=vt==image+kVt410 ? 10.0f : vt==image+kVt409 ? 5.0f : 4.8f;
-        if(!Readable(o+idleAt,rotorAt+4-idleAt))return true;
+        if(!trusted && !Readable(o+idleAt,rotorAt+4-idleAt))return true;
         const float rotor=At<float>(o,rotorAt),idle=At<float>(o,idleAt);
         if(!std::isfinite(rotor) || !std::isfinite(idle) || idle<0.0f || idle>=1.0f || rotor<=0.05f || rotor<=idle+0.01f)return true;
         b.rotorWash=12.0f*std::sqrt(std::clamp((rotor-idle)/(1.0f-idle),0.0f,1.0f));
@@ -113,12 +120,12 @@ bool PoseOf(const unsigned char* o,const Track& t,BodyPose& b) noexcept {
     }
     if(gravity::IsA(o,kTdVehicle)) {
         b.body=Body::vehicle;
-        const float kg=Readable(o+kCarMass,4) ? At<float>(o,kCarMass) : 0.0f;
+        const float kg=trusted || Readable(o+kCarMass,4) ? At<float>(o,kCarMass) : 0.0f;
         b.radius=std::isfinite(kg) && kg>=50.0f && kg<=1.0e7f ? 0.5f*std::cbrt(kg/250.0f) : 2.5f;
         return true;
     }
-    auto cling=[o](std::size_t at) noexcept {
-        const float r=Readable(o+at+kClingRadius,4) ? At<float>(o,at+kClingRadius) : 1.5f;
+    auto cling=[o,trusted](std::size_t at) noexcept {
+        const float r=trusted || Readable(o+at+kClingRadius,4) ? At<float>(o,at+kClingRadius) : 1.5f;
         return std::isfinite(r) && r>0.0f ? r : 1.5f;
     };
     if(gravity::IsA(o,kTdInsect)){b.body=Body::creature;b.radius=cling(kInsectCling);return true;}

@@ -228,7 +228,7 @@ int main() {
     Step st=Decide(0,guard,true,point,true);
     Check(!st.issue && st.why==Refusal::noUnit,"guard with nothing selected: refused (no unit)");
     st=Decide(2,guard,false,point,true);
-    Check(!st.issue && st.why==Refusal::online,"online: refused");
+    Check(!st.issue && st.why==Refusal::disabled,"the plugin off: refused");
     st=Decide(2,guard,true,point,false);
     Check(!st.issue && st.why==Refusal::noPoint,"guard with no ground at the pointer: refused");
     st=Decide(1,follow,true,point,false);
@@ -256,7 +256,7 @@ int main() {
     Check(st.issue && st.cmd.order==Order::dismiss,"dismiss before recruit (one order a frame)");
     Press recruit{};recruit.recruit=true;
     st=Decide(1,recruit,false,point,true);
-    Check(!st.issue && st.why==Refusal::online,"recruit online: refused");
+    Check(!st.issue && st.why==Refusal::disabled,"recruit with the plugin off: refused");
     Press board{};board.board=true;
     Check(Decide(1,board,true,point,true).cmd.order==Order::board,"board");
     Press off{};off.dismount=true;

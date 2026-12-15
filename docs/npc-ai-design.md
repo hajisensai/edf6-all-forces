@@ -486,6 +486,7 @@ EDF.dll mapping; no live game or installation is modified. Actual two-machine ga
   - ChooseArm 的「目标旁有友军」（FriendNearNow）；
   - 主手 ShotOk 的视线射线（MapRay，只在缓存的射线到期时算）和挡枪胶囊（ShotClearNow）；
   - Veto 副手的挡枪胶囊。
+  - 网格路线两端的落地点（`RouteStart` 的地图层射线，2026-12-15）：上一帧走过网格路线的士兵（`Soldier::routeAsked`，且 `routeFrame` 正是上一帧；骑乘、上车或 Think 没走到 Drive 的帧不再预算），按它此刻站的位置和上次的目标 `routeTo` 各算一次。答案是 **Fork 时的世界，可能晚半帧**：同一 slot5 循环里建筑塌落、层 17 body 移动、地形破坏可能已改了碰撞，Apply 时当场问可能落在不同的地面上。Apply 端 `RouteStartKept` 只在问的点**逐位相同**时使用（不用 kNear：路线起点不容偏差），否则当场问；navmesh 的 floor 回调也走它。base-1214 stress:100 的 RouteStart→MapFloorRay 约 2.3 ms/帧，都在 apply。
 - **Apply（游戏线程，原顺序）**：Think、Drive 照旧跑。Drive 里每次询问都走一个包装（`PickTarget`、`ShotClearOf`、`FriendNear`、`MapRayQ`、`WastedFireQ`、`HoldFireQ`）。包装按「问的是什么」认答案：同一个目标对象、同一把武器（blast / 半径逐位相同；选目标还要求 scope / reach / 持有目标相同），起点和终点与 Decide 问时相差不超过 `mt::kNear`（0.5 m），就用存的答案；否则当场在游戏线程上问（记一次 miss），并按问题种类和原因计数（见下）。所有写入（扳机、看向、换枪、移动、导航预算、wastedfire 簿、上车、拾取）仍然只在 Apply 里，顺序和以前一样。
 
 **行为等价，不逐位一致（2026-11-27 起）**：用户明确允许根本性优化改变现有行为，只要求与 NpcParallelThink=0 行为等价。所以存的答案可以晚一步、输入可以有小偏差：
@@ -597,4 +598,34 @@ PerfProbe=1 且 Debug=1 时，每个 PerfTick 周期打一行 `PERF NPCMT on|off
 **剩余风险**：
 
 - **MapRay 在池线程上调用 Havok**：调用链是 0x11A7EE0 → hknpWorld vtable slot 54 → 0xE4D160，读 TLS `gs:[0x58]`，由 0x97E1D0 按线程懒建上下文（docs/havok-mt-re.md §7.3、§8）。Havok 堆在这些线程上是否线程安全，目前只是推断，没有实证。实机要看的是 `NPCMT fault` 和崩溃。
-- **fork 的额外开销**：每个候选的锚点复制要多问一次 Readable；Prime 要把本帧所有敌人过一遍。
+- **落地射线挪到池线程**：每士兵每帧最多多 2×8 次池线程 CastRay（`mt::FloorQ` 两端各一次 `MapFloorRay`，`map_floor.h` 每次最多看 `kMaxHits`=8 个命中），与 MapRay 同一条 Havok 路径，风险同上。
+- **fork 的额外开销**：Prime 要把本帧所有敌人过一遍。锚点不再按指针保存、fork 时也不再问 Readable（2026-12-15，base-1214 stress:100 这一处 QueryPages 约 3.4 ms/帧）：Remember 时锚点若是某个 System 持有对象的位置（地址减 kPosition 在 stepobj 表里），存 {对象, 控制块}，fork 时 System 仍按同一控制块持有它才读位置（本周期保活，不问页），否则不猜；其余锚点（小队点、世界点、局部变量）在 Remember 时按值复制。猜错只影响命中率（PickTarget 按 kNear 认答案，不符就当场问），不影响行为。
+
+### 12.5 原版士兵自己的索敌（2026-12-15）
+
+npc-step3 的 stress:100 里，原版 Think 约 7 ms/步，其中约一半是 `AssultSoldier` slot 7 在 `0x59777B` 调敌队遍历 `0x5E0F20`。触发条件是倒计时 `+0x1CE0` 到期（每 60–119 次 Think 一次），每次把所有敌对队伍的红黑树走一遍，每个成员经两次间接调用（遍历器的适配器，再到 SearchAttackTarget `0x17D24C0` 的 slot 1 `0x598C50`，中间还串着 Proteus 的 `SearchHook`）。
+
+slot 1 对每个被访问的成员（成员不带 `+0x2E8`，也不带 `+0x380` bit 7）做这几件事：
+- `++count`（functor `+0x20`，士兵存进 `+0x1D3C`，用来判断敌人是否成群出现）；
+- 若 `+0x4A0` 置位，算 `s = sqrtss((dx² + dy²) + dz²)`，严格小于 best 才替换 best（`+0x10`）和结果（`+0x18`）。
+
+count 要求每个成员都读一遍，空间格子帮不上，所以这里只换掉遍历方式：`target_grid::Members` 按集合顺序给每队缓存一份对象指针数组，然后扁平扫描，并按 8 个提前量预取对象的四条缓存行。
+- 数组在以下情况重建：插入 / 删除钩子（`0x5E0C52` / `0x5E1CD8`，与 target_grid 同一对钩子，集合仅有的两个写入口）标脏，或集合头、大小变化；集合没变就跨步保留。rows 搬家、队伍数变化或换场景（FrameKey 高半）时全部标脏，保留容量。
+- 对象的字段扫描时现读。
+- d² 大于当前 best 的 d² 时跳过开方：sqrt 单调，跳过不会改变结果。
+- Proteus 优先区开着、slot 被别的模块串接、或 functor 不是原版时，一律走原版遍历。
+
+等价性由 `target_grid_test` 验证：在私有映射的 EDF.dll 上用真 walk 和真 slot 1 对照，57,445 次 result、best 位、count 全部相同；把加法顺序改成 `(dx²+dz²)+dy²` 会出 79 次不一致，测试变红。冷缓存计时（2600 敌，对象 0x3000 字节，打散）为 40 us 对 21 us 每次，快约 1.9–2.3 倍；**热缓存下扁平扫描反而慢 10–25%**（660×1500 全在缓存里：原版 5.0–6.0 对扁平 6.3–6.9 ms/步，扁平每成员多四条预取）。游戏里对象大且分散、两次索敌之间缓存已被其他工作冲掉，按冷缓存估算；实际收益以 perfrun 为准。Debug=1 时每 64 次抽 1 次跑原版对照（`TARGETGRID SEARCH MISMATCH`）。
+
+**同次启动实测（2026-12-15，step9，`perfrun --flip`，ABBA 各两窗，ms/步）**：
+
+| 开关 | 场景 | ai_update A / B | 插件 Think A / B |
+|---|---|---|---|
+| SoldierSearchFlat 1 / 0 | stress:100 | 23.88 / 23.30（扁平 +2.5%） | 22.60 / 21.66 |
+| SoldierSearchFlat 1 / 0 | bench:2000 | 1.89 / 2.41（扁平 −22%） | 1.55 / 1.97 |
+| TargetGridCell 8 / 32 | stress:100 | 25.10 / 25.42（持平） | 23.56 / 23.30 |
+| TargetGridCell 8 / 32 | bench:2000 | 2.43 / 2.55 | 1.84 / 1.51（8 m 慢 22%） |
+
+- 扁平扫描在 bench:2000 明显更快，在 stress:100 有 **+2.5% 的小幅回退**（与热缓存离线计时一致：stress 的人群密集、两次索敌间对象行仍在缓存里）。默认保持 `SoldierSearchFlat=1`，可热改为 0 走原版遍历。
+- 取目标网格的 8 m 格子离线计时虽快，实战没有收益、bench 还更慢，默认格子改回 32 m（`TargetGridCell=32`，4~64 可热改，下一步建网格生效；任何格子大小答案都与原版一致）。
+- 这两局 Debug=1 的影子对照：stress:100 862 次、bench:2000 1068 次士兵索敌，不一致 0；取目标影子对照不一致 0。

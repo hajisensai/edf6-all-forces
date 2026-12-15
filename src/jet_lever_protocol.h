@@ -90,4 +90,76 @@ inline bool Decode(const void* bytes,std::size_t size,Msg& out) noexcept {
     out=m;
     return true;
 }
+// A machine's levers (jet_lever_net.cpp; the offline room tests/netbus_test.cpp runs this same table): the jets it runs
+// (each one's state key is its slot) and the ones it hears. `Ref` names a jet across frames (crew::ObjRef: Of / Is /
+// operator bool), `Handle` is what a frame has of it (the object).
+template<class Ref,class Handle,int N> class Book {
+public:
+    struct Out { Ref ref{};Pace pace{};std::uint64_t seen=0; };
+    struct In { Ref ref{};std::uint8_t lever=0,flags=0;std::uint64_t heard=0; };
+    static constexpr std::uint64_t kGoneMs=2000;   // a slot whose jet was not seen this long is free again
+
+    // The room's readiness (context.ready with sendState): a change clears every slot.
+    void Room(bool ready) noexcept { if(ready!=ready_){ready_=ready;Clear();} }
+    void Reset() noexcept { ready_=false;Clear(); }
+    bool Ready() const noexcept { return ready_; }
+    // A peer newly here: every lever goes out again on its jet's next frame.
+    void Joined() noexcept { for(Out& o:outs_)o.pace.sent=false; }
+
+    // A jet this machine runs, at `ms`, flown at lever `q` with `flags`: true with its message (`jet` its reference) and
+    // state key slot when it is due; Sent once it went out.
+    bool Due(Handle v,std::uint64_t ms,std::uint8_t q,std::uint8_t flags,std::uint32_t* slot) noexcept {
+        if(!ready_)return false;
+        Out* const o=OutSlot(v,ms);
+        if(!o)return false;
+        o->seen=ms;
+        if(!jetlever::Due(o->pace,q,flags,ms))return false;
+        *slot=static_cast<std::uint32_t>(o-outs_);
+        return true;
+    }
+    void Sent(std::uint32_t slot,std::uint8_t q,std::uint8_t flags,std::uint64_t ms) noexcept {
+        if(slot<static_cast<std::uint32_t>(N))jetlever::Sent(outs_[slot].pace,q,flags,ms);
+    }
+    // A lever heard for a jet another machine runs (its runner checked by the caller).
+    void Heard(Handle v,const Msg& m,std::uint64_t ms) noexcept {
+        if(!ready_)return;
+        In* const e=InSlot(v,ms,true);
+        if(!e)return;
+        e->lever=m.lever;e->flags=m.flags;e->heard=ms ? ms : 1;
+    }
+    // The lever heard for `v` that still stands at `ms` (none once silent, or off on its machine).
+    bool Lever(Handle v,std::uint64_t ms,std::uint8_t* lever,std::uint8_t* flags) noexcept {
+        if(!ready_)return false;
+        const In* const e=InSlot(v,ms,false);
+        if(!e || !Fresh(e->heard,ms) || (e->flags&kOff))return false;
+        *lever=e->lever;*flags=e->flags;
+        return true;
+    }
+private:
+    void Clear() noexcept { for(Out& o:outs_)o=Out{};for(In& i:ins_)i=In{}; }
+    Out* OutSlot(Handle v,std::uint64_t ms) noexcept {
+        Out* free=nullptr;
+        for(Out& e:outs_) {
+            if(e.ref.Is(v))return &e;
+            if(!free && (!e.ref || ms-e.seen>kGoneMs))free=&e;
+        }
+        if(!free)return nullptr;
+        *free=Out{};free->ref=Ref::Of(v);
+        return free;
+    }
+    In* InSlot(Handle v,std::uint64_t ms,bool make) noexcept {
+        In* free=nullptr;
+        for(In& e:ins_) {
+            if(e.ref.Is(v))return &e;
+            if(!free && (!e.ref || !Fresh(e.heard,ms)))free=&e;
+        }
+        if(!make || !free)return nullptr;
+        *free=In{};free->ref=Ref::Of(v);
+        return free;
+    }
+    Out outs_[N]{};
+    In ins_[N]{};
+    bool ready_=false;
+};
+
 }  // namespace crew::jetlever

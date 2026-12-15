@@ -94,8 +94,8 @@ run = body(sn, r'void RunSupportNetTick\(\) noexcept \{')
 check(run, 'RunSupportNetTick found')
 check(re.match(r'\s*const ULONGLONG frame=GameFrame\(\);\s*if\(lastFrame==frame\)return;\s*lastFrame=frame;', run),
       'RunSupportNetTick returns at once unless the logic frame moved (no GetTickCount64 dedupe)')
-check('pollBatch(' in run, 'the extension poll is in RunSupportNetTick')
-check(sn.count('pollBatch(') == 1, 'the extension poll is nowhere else')
+check('api.poll(' in run, 'the extension poll is in RunSupportNetTick')   # EDF6Coop ABI 3 poll
+check(sn.count('api.poll(') == 1, 'the extension poll is nowhere else')
 check(re.search(r'void SupportNetTick\(\) noexcept \{.*?__try \{RunSupportNetTick\(\);\}', sn, re.S),
       'SupportNetTick runs the pump through RunSupportNetTick')
 check(len(re.findall(r'\bRunSupportNetTick\(\)', sn)) == 2, 'RunSupportNetTick is called from SupportNetTick only')
@@ -190,9 +190,12 @@ check(native <= NATIVE_SENDERS, f'native object senders are the reviewed ones: n
 pn = src['plugin_net.cpp']
 # No roster any more (net-6, #390): joins are told when the room's peers change (peers.Joins), not every call.
 check('rosterSum' not in pn and 'kRosterGapMs' not in pn, 'plugin_net sends no periodic roster (net-6)')
-check(re.search(r'if\(ready && room\.peersReady\)peers\.Joins\(registry,c\.peerCount,', pn), 'joins are told through peers.Joins')
-check(re.search(r'for\(std::size_t i=0;i<registry\.Count\(\);\+\+i\)if\(registry\.At\(i\)\.update\)registry\.At\(i\)\.update\(c,now\);',
-                pn), 'each channel\'s update runs once a plugin_net::Update')
+# The frame itself is plugin_net_logic.h Stack::Update (plugin_net.cpp Update forwards to it, 2026-12-14): the joins per
+# peer session (Peers::Joins), each channel's update once.
+pnl = src['plugin_net_logic.h']
+check(re.search(r'peers_\.Joins\(registry_,up \? c\.peerCount : 0,sessionOf,', pnl), 'joins are told through peers.Joins')
+check(re.search(r'for\(std::size_t i=0;i<registry_\.Count\(\);\+\+i\)if\(registry_\.At\(i\)\.update\)registry_\.At\(i\)\.update\(c,now\);',
+                pnl), 'each channel\'s update runs once a plugin_net::Update')
 ec = src.get('enemy_control_net.cpp', '')
 check(re.search(r'constexpr std::uint64_t kSampleFrames=2;', ec), 'enemy control samples every 2 logic frames')
 check(len(re.findall(r'GameFrame\(\)-sample(->|\.)(lastFrame|sentFrame)>=kSampleFrames', ec)) >= 2,

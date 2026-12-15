@@ -4,7 +4,7 @@
 
 ## 原生与 Coop 边界
 
-敌体操控必须获得本机 `EDF6CoopGetExtensionCapacity` version1 的只读证明：1024 字节负载、至少 32 个远端、4096 条 inbox、1 MiB pending 与扩展拥塞 backlog、可靠有序单路由及原子 bounded TrySend。每个 peer 在 ECTL Hello/Welcome 中独立声明该能力；缺少查询、旧 256 条/256 KiB SDK 或任一成员不符，在线操控明确不可用且不回退为本地敌人。普通支援继续使用原有 ExtensionApi version1，不因新增能力查询而被禁用。配套实现位于独立 Coop 分支，实际限制由导出 API 与 transport 使用同一组常量。
+敌体操控要求本机 EDF6Coop 扩展 ABI 3（EDF6Coop 2.11.0，`enemy_control_capacity.h ValidEnemyControlApi`）：ABI 3 的头文件把 1024 字节负载、至少 32 个远端、8192 条 inbox、1 MiB pending 固定为常量（`static_assert` 校验），带 backlog 上限的 `send` 即原子 bounded 发送（WOULD_BLOCK 不改变连接代际）。2026-12-15 前读取的单独能力导出 `EDF6CoopGetExtensionCapacity`（ABI 2）已删：ABI 3 没有更小的变体，没有 ABI 3 的成员由房间本身拒绝（`mod_room.cpp CoopDependencyProblem`），不写退回分支。下文提到的 `EDF6CoopTrySendExtension` 即现在 ABI 3 的 `send(…, maxPendingBytes, maxPendingMessages)`。
 
 本次只读核对的 EDF6Coop 为 `bbef06cb8c7f8445c1e8edd7eb42a9382649c05f`（本机 `edf6-wt-1018-coop-release-2.6.0`）。以下事实不能由“能广播坐标”替代：
 

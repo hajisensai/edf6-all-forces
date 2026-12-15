@@ -43,6 +43,11 @@ PHASES = ((0x1198F76, 'setup: draw 0x11978D0'), (0x1198FA9, 'setup2'), (0x11990D
           (0x119920A, 'pre_update'), (0x1199334, 'havok_update'), (0x11993BA, 'object_update'),
           (0x119953B, 'camera_update'))
 PLUGIN_MODULES = ('edf6', 'patcher')
+# Plugin code caves the sampler cannot unwind through (allocated near EDF.dll, their unwind info registered in the
+# game's process only, so an outside walk stops at them): a stack that ends at an unknown frame right above the named
+# plugin function is in the phase whose loop calls the cave. target_grid.cpp's slot-5 cave stands in for the System's
+# two update calls 0x119940D (System::update's object_update loop) and 0x1199BE3 (its child recursion 0x1199BC0).
+CAVE_PHASES = {'crew::UpdateObject': 'object_update'}
 # The frame step loop's phases: per step (everything after the draw); the draw and what is outside System::update: per
 # frame.
 STEP_PHASES = ('setup2', 'ai_update', 'pre_update', 'havok_update', 'object_update', 'camera_update')
@@ -473,6 +478,8 @@ NPC_PARALLEL = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF NPCMT (on|off),
                           r'asked at apply: pick (\d+), hold (\d+), close (\d+), ray (\d+), clear (\d+); '
                           r'why: no answer (\d+), other object (\d+), weapon (\d+), held (\d+), drift (\d+), plan (\d+), '
                           r'line (\d+); kept unused: pick (\d+), hold (\d+), close (\d+), ray (\d+), clear (\d+)')
+# The route floors' counts (2026-12-15, after the row above; older logs have none: 0).
+NPC_PARALLEL_FLOOR = re.compile(r'; route floors: asked at apply (\d+), kept unused (\d+)')
 NPC_PARALLEL_TIMES = ('gather', 'decide', 'stock think', 'apply', 'asks at apply')
 NPC_PARALLEL_COUNTS = ('faults', 'kept', 'asked at apply', 'no intent', 'stale', 'differs', 'shadowed')
 NPC_PARALLEL_ASKS = ('pick', 'hold', 'close', 'ray', 'clear')
@@ -495,6 +502,9 @@ def read_npc_parallel(log: str, window: tuple[float, float]) -> dict:
     out['by ask'] = {key: sum(int(m[i]) for m in rows) for i, key in enumerate(NPC_PARALLEL_ASKS, 19)}
     out['by cause'] = {key: sum(int(m[i]) for m in rows) for i, key in enumerate(NPC_PARALLEL_CAUSES, 24)}
     out['unused'] = {key: sum(int(m[i]) for m in rows) for i, key in enumerate(NPC_PARALLEL_ASKS, 31)}
+    floors = [f for f in (NPC_PARALLEL_FLOOR.search(m.string) for m in rows) if f]
+    out['by ask']['floor'] = sum(int(f[1]) for f in floors)
+    out['unused']['floor'] = sum(int(f[2]) for f in floors)
     return out
 
 
@@ -1047,7 +1057,8 @@ def phase_of(img: Image, st: list[str],
     """(phase, the index of the frame that names it, the stack's RVAs, their functions' starts) of a game thread stack:
     a System::update phase (the draw split into its parts, a phase's wait on the xgs pool apart: in 0x65F10, or in the
     plugin's join that replaces it when `plug` names the run's DLL), else the Application::Update call or the main
-    loop's part it is in."""
+    loop's part it is in. With `plug` (names the plugin's frames): a stack the sampler's walk ended at one of
+    CAVE_PHASES's caves is in that cave's phase."""
     rvas = [frame_rva(f) for f in st]
     starts = [img.start(r) if r is not None else None for r in rvas]
     if SYSTEM_UPDATE in starts:
@@ -1068,6 +1079,10 @@ def phase_of(img: Image, st: list[str],
     for i, r in enumerate(rvas):
         if r is not None and MAIN_LOOP[0] <= r < MAIN_LOOP[1]:
             return bucket(MAIN_BUCKETS, r), i, rvas, starts
+    if plug is not None and len(st) >= 2 and st[-1].startswith('?') and is_plugin(st[-2]):
+        cave = CAVE_PHASES.get(plug.func(st[-2], len(st) == 2)[1])
+        if cave:
+            return cave, len(st) - 1, rvas, starts
     return 'outside the frame loop', len(st), rvas, starts
 
 

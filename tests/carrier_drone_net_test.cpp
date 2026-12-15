@@ -88,7 +88,7 @@ void Codec() {
 void GuestQueue() {
     Backend backend;cd::Protocol guest({&backend,&Handle});const auto r=Request();
     Check(!guest.Submit(r.parentId,r.kind,r.slot,r.anchor),"offline guest has no local fallback");
-    guest.Update(Context());packets.clear();attempts.clear();failures=0;
+    guest.Update(Context(),0);packets.clear();attempts.clear();failures=0;
     Check(guest.Submit(r.parentId,0,0,r.anchor) && packets.size()==1 && packets[0].peer==2,"guest sends only to authenticated host peer");
     cd::Request first{};Check(cd::Decode(packets[0].data.data(),packets[0].data.size(),first) && first.nonce==1 && first.epoch==77,
         "guest wire uses shared epoch and first monotonic nonce");
@@ -99,19 +99,24 @@ void GuestQueue() {
     Check(!guest.Submit(invalid.parentId,0,0,invalid.anchor),"guest does not queue nonfinite anchors");
     invalid=r;invalid.parentId[20]=1;Check(!guest.Submit(invalid.parentId,0,0,invalid.anchor),"guest requires canonical full parent identity");
     Check(packets.size()==1 && !backend.calls,"invalid input never dispatches or sends");
-    failures=1;Check(!guest.Submit(r.parentId,1,1,r.anchor),"submit false means reliable queue rejected request");
-    Check(attempts.size()==2 && packets.size()==1,"failed queue does not invent a local drone");
-    for(unsigned i=0;i<10;++i)guest.Update(Context());
+    // A refused send (the host's link down): queued all the same, held for the host's session anew (#577 review: it was
+    // false, the player saw it fail, then the resend made it).
+    failures=1;Check(guest.Submit(r.parentId,1,1,r.anchor),"a refused send is queued (held for the host's session anew)");
+    Check(attempts.size()==2 && packets.size()==1,"a refused send does not invent a local drone");
+    for(unsigned i=0;i<10;++i)guest.Update(Context(),0);
     Check(attempts.size()==2 && !backend.calls,"ticks never retry or create a drone automatically");
-    Check(guest.Submit(r.parentId,2,5,r.anchor),"next real input can submit after queue failure");
-    cd::Request next{};Check(cd::Decode(packets.back().data.data(),80,next) && next.nonce==3,"failed enqueue nonce is not reused");
+    guest.Joined(2);
+    cd::Request held{};Check(attempts.size()==3 && packets.size()==2 && cd::Decode(packets.back().data.data(),80,held) &&
+        held.nonce==2 && held.kind==1 && held.slot==1,"the host's session anew: the held request goes, its own nonce");
+    Check(guest.Submit(r.parentId,2,5,r.anchor),"next real input submits a new request");
+    cd::Request next{};Check(cd::Decode(packets.back().data.data(),80,next) && next.nonce==3,"a spent nonce is not reused");
     Check(!Receive(guest,r) && !backend.calls,"a guest never handles network spawn requests");
-    Backend hostBackend;cd::Protocol host({&hostBackend,&Handle});host.Update(Context(true));
+    Backend hostBackend;cd::Protocol host({&hostBackend,&Handle});host.Update(Context(true),0);
     const auto sends=attempts.size();Check(!host.Submit(r.parentId,0,0,r.anchor) && attempts.size()==sends && !hostBackend.calls,
         "host Submit cannot bypass dispatcher with a second local path");
 }
 void AuthAndFreshness() {
-    Backend backend;cd::Protocol host({&backend,&Handle});host.Update(Context(true));auto r=Request();
+    Backend backend;cd::Protocol host({&backend,&Handle});host.Update(Context(true),0);auto r=Request();
     Check(!Receive(host,r,0) && !Receive(host,r,3),"host accepts only nonzero authenticated current peer indices");
     Check(!Receive(host,r,1,nullptr) && !Receive(host,r,1,"") && !Receive(host,r,1,"bad puid"),"missing or malformed auth identity rejected");
     char text[65];std::memset(text,'x',sizeof(text));Check(!Receive(host,r,1,text),"unterminated auth identity rejected");
@@ -132,16 +137,16 @@ void AuthAndFreshness() {
         "dispatcher gets all 32 identity bytes instead of prefix or hash substitution");
     r.nonce=std::numeric_limits<std::uint64_t>::max();Check(Receive(host,r) && backend.calls==7,"maximum nonce valid without wrap");
     r.nonce=1;Check(!Receive(host,r) && backend.calls==7,"wrapped nonce cannot reopen prior requests");
-    cd::Protocol bare;bare.Update(Context(true));Check(Receive(bare,Request()),"missing optional backend remains fail-closed with request consumed");
+    cd::Protocol bare;bare.Update(Context(true),0);Check(Receive(bare,Request()),"missing optional backend remains fail-closed with request consumed");
 }
 void Reentry() {
-    Backend b;cd::Protocol p({&b,&Handle});p.Update(Context(true));const auto r=Request();const auto bytes=Encode(r);
+    Backend b;cd::Protocol p({&b,&Handle});p.Update(Context(true),0);const auto r=Request();const auto bytes=Encode(r);
     b.recursive=&p;b.replay=&bytes;b.result=false;
     Check(p.Receive(1,"guest-auth-a",bytes.data(),bytes.size()) && b.calls==1 && !b.recursiveResult,
         "nonce is consumed before handler can recursively dispatch the same request");
 }
 void Recall() {
-    Backend b;cd::Protocol host({&b,&Handle}),guest;host.Update(Context(true));guest.Update(Context());
+    Backend b;cd::Protocol host({&b,&Handle}),guest;host.Update(Context(true),0);guest.Update(Context(),0);
     auto recall=Request();recall.kind=cd::kRecall;recall.slot=0;for(float& value:recall.anchor)value=0;
     const auto wire=Encode(recall);cd::Request decoded{};
     Check(cd::Decode(wire.data(),wire.size(),decoded) && decoded.kind==cd::kRecall && decoded.slot==0,
@@ -153,7 +158,7 @@ void Recall() {
     Check(host.Receive(1,"recall-driver",packets[0].data.data(),80) && b.calls==1 && b.kind==cd::kRecall && b.slot==0 &&
         b.anchor[0]==0 && b.anchor[1]==0 && b.anchor[2]==0,"host dispatches authenticated recall exactly once");
     Check(!host.Receive(1,"recall-driver",packets[0].data.data(),80) && b.calls==1,"replayed recall never dispatches twice");
-    const auto sends=attempts.size();guest.Update(Context());
+    const auto sends=attempts.size();guest.Update(Context(),0);
     Check(attempts.size()==sends,"recall has no automatic resend or local mode fallback");
     Check(!guest.Submit(recall.parentId,cd::kRecall,1,recall.anchor) && !guest.Submit(recall.parentId,cd::kRecall,0,Request().anchor),
         "guest rejects malformed recall before queueing");
@@ -162,45 +167,66 @@ void Recall() {
     b.result=true;Check(!Receive(host,recall,1,"recall-driver") && b.calls==2,"denied recall cannot replay after authorization changes");
 }
 void ContextLifetime() {
-    Backend b;cd::Protocol p({&b,&Handle});auto c=Context(true);p.Update(c);auto r=Request();Check(Receive(p,r),"context starts");
-    c.ready=false;p.Update(c);Check(!p.Ready() && p.Epoch()==0 && !Receive(p,r),"lost context clears peer identities and epoch");
-    c.ready=true;p.Update(c);Check(!p.Ready() && !Receive(p,r),"same shared epoch cannot reopen replay after local loss");
-    c.epoch=78;p.Update(c);r.epoch=78;
-    Check(Receive(p,r,1,"new-auth") && b.calls==2,"new shared epoch permits new peer binding and low nonce");
-    c.send=&OtherSend;p.Update(c);Check(!p.Ready(),"host-only backend rebinding retires current shared epoch");
-    c.epoch=79;p.Update(c);r.epoch=79;Check(Receive(p,r,1,"third-auth"),"backend rebound under new epoch");
-    c.peerCount=1;p.Update(c);Check(!p.Ready(),"roster mutation requires new epoch");
-    c=Context(true,80);char local[65]="original-local";c.localPuid=local;p.Update(c);
-    std::memcpy(local,"changed-local",sizeof("changed-local"));p.Update(c);
+    Backend b;cd::Protocol p({&b,&Handle});auto c=Context(true);p.Update(c,0);auto r=Request();Check(Receive(p,r),"context starts");
+    // EDF6Coop ABI 3: a context not ready a while with the same epoch after (a link down and back) is a pause.
+    c.ready=false;p.Update(c,0);Check(!p.Ready() && p.Epoch()==77 && !Receive(p,r),"a context not ready: paused, nothing taken");
+    c.ready=true;p.Update(c,0);Check(p.Ready() && !Receive(p,r) && b.calls==1,"the same epoch back: its nonces kept, the old request never runs again");
+    r.nonce=2;Check(Receive(p,r) && b.calls==2,"and the next one runs");
+    c.epoch=78;p.Update(c,0);r.epoch=78;r.nonce=1;
+    Check(Receive(p,r,1,"new-auth") && b.calls==3,"new shared epoch permits new peer binding and low nonce");
+    c.send=&OtherSend;p.Update(c,0);Check(p.Ready() && !Receive(p,r,1,"new-auth"),"another send function: the same room, its nonces kept");
+    c.epoch=79;p.Update(c,0);r.epoch=79;Check(Receive(p,r,1,"third-auth"),"backend rebound under new epoch");
+    c.peerCount=1;p.Update(c,0);Check(!p.Ready(),"roster mutation requires new epoch");
+    c=Context(true,80);char local[65]="original-local";c.localPuid=local;p.Update(c,0);
+    std::memcpy(local,"changed-local",sizeof("changed-local"));p.Update(c,0);
     Check(!p.Ready(),"in-place identity replacement detected via deep copy");
-    c=Context(true,81);p.Update(c);c.host=false;c.hostPeer=1;p.Update(c);
+    c=Context(true,81);p.Update(c,0);c.host=false;c.hostPeer=1;p.Update(c,0);
     Check(!p.Ready(),"authority role change retires current epoch");
-    c=Context(false,82);p.Update(c);c.hostPeer=1;p.Update(c);Check(!p.Ready(),"host peer change retires current epoch");
+    c=Context(false,82);p.Update(c,0);c.hostPeer=1;p.Update(c,0);Check(!p.Ready(),"host peer change retires current epoch");
     for(unsigned mode=0;mode<5;++mode) {
         c=Context(false,83+mode);
         if(mode==0)c.epoch=0;else if(mode==1)c.send=nullptr;else if(mode==2)c.localPuid="";
         else if(mode==3)c.peerCount=cd::kMaxPeers+1;else c.hostPeer=3;
-        p.Update(c);Check(!p.Ready(),"invalid context fails closed");
+        p.Update(c,0);Check(!p.Ready(),"invalid context fails closed");
     }
-    c=Context(true,90,cd::kMaxPeers);p.Update(c);r.epoch=90;
+    c=Context(true,90,cd::kMaxPeers);p.Update(c,0);r.epoch=90;
     Check(Receive(p,r,cd::kMaxPeers,"last-peer"),"largest allowed peer index remains bounded and usable");
     p.Reset();Check(!p.Ready() && !Receive(p,r),"explicit reset clears all peer watermarks and bindings");
 }
 void MultiEndpoint() {
     Backend b;cd::Protocol host({&b,&Handle}),a,d;auto hc=Context(true),ac=Context(),dc=Context();
-    ac.localPuid="client-a";dc.localPuid="client-b";host.Update(hc);a.Update(ac);d.Update(dc);const auto r=Request();
+    ac.localPuid="client-a";dc.localPuid="client-b";host.Update(hc,0);a.Update(ac,0);d.Update(dc,0);const auto r=Request();
     packets.clear();attempts.clear();failures=0;
     Check(a.Submit(r.parentId,0,0,r.anchor) && d.Submit(r.parentId,2,5,r.anchor),"two guests queue independently");
     Check(packets.size()==2,"two explicit inputs produce exactly two requests");
     Check(host.Receive(1,"auth-a",packets[0].data.data(),80) && host.Receive(2,"auth-b",packets[1].data.data(),80) && b.calls==2,
         "production codec dispatches both nonce-one requests without cross-peer collision");
     Check(!host.Receive(1,"auth-b",packets[1].data.data(),80) && b.calls==2,"peer spoof cannot cross existing PUID binding");
-    const auto old=packets[0].data;ac.ready=false;a.Update(ac);ac.ready=true;a.Update(ac);
-    Check(!a.Submit(r.parentId,0,0,r.anchor),"client-only context reset cannot emit nonce-one into old host epoch");
+    const auto old=packets[0].data;ac.ready=false;a.Update(ac,0);ac.ready=true;a.Update(ac,0);packets.clear();
+    Check(a.Submit(r.parentId,0,0,r.anchor) && packets.size()==1,"a guest's pause keeps its nonces: its next request goes");
+    cd::Request after{};Check(cd::Decode(packets[0].data.data(),80,after) && after.nonce==2,"with the next nonce, never nonce one again");
     Check(!host.Receive(1,"auth-a",old.data(),80) && b.calls==2,"old captured request remains rejected at unchanged host");
-    hc.epoch=ac.epoch=dc.epoch=91;host.Update(hc);a.Update(ac);d.Update(dc);packets.clear();
-    Check(a.Submit(r.parentId,1,3,r.anchor) && host.Receive(1,"new-auth-a",packets[0].data.data(),80) && b.calls==3,
+    Check(host.Receive(1,"auth-a",packets[0].data.data(),80) && b.calls==3,"the new one runs");
+    hc.epoch=ac.epoch=dc.epoch=91;host.Update(hc,0);a.Update(ac,0);d.Update(dc,0);packets.clear();
+    Check(a.Submit(r.parentId,1,3,r.anchor) && host.Receive(1,"new-auth-a",packets[0].data.data(),80) && b.calls==4,
         "newly negotiated shared epoch restores guest-to-host path");
+}
+// A guest's request lost with its link (EDF6Coop ABI 3: a generation's messages dropped): sent again, the same nonce, when
+// its host session is new (Joined) and while younger than kRetryMs; the host runs it once however many copies arrive.
+void Resend() {
+    Backend b;cd::Protocol host({&b,&Handle}),guest;host.Update(Context(true),0);guest.Update(Context(),1000);
+    const auto r=Request();packets.clear();attempts.clear();failures=0;
+    Check(guest.Submit(r.parentId,0,0,r.anchor) && packets.size()==1,"one request");
+    guest.Joined(1);Check(packets.size()==1,"another peer's session: nothing");
+    guest.Update(Context(),3000);guest.Joined(2);
+    Check(packets.size()==2 && packets[1].peer==2 && packets[1].data==packets[0].data,"the host's session anew: the same bytes again");
+    Check(host.Receive(1,"auth-a",packets[1].data.data(),80) && b.calls==1,"the resent one runs (the first was lost)");
+    Check(!host.Receive(1,"auth-a",packets[0].data.data(),80) && b.calls==1,"a copy arriving too never runs twice");
+    guest.Update(Context(),1000+cd::kRetryMs+1);guest.Joined(2);Check(packets.size()==2,"older than kRetryMs: not sent again");
+    Check(guest.Submit(r.parentId,1,1,r.anchor) && packets.size()==3,"a next request");
+    Check(host.Receive(1,"auth-a",packets[2].data.data(),80) && b.calls==2,"runs");
+    guest.Update(Context(true),0);   // another room (it is the host now): what it held is forgotten
+    guest.Update(Context(),0);guest.Joined(2);Check(packets.size()==3,"another epoch or room forgets the last request");
 }
 Backend wrapper;
 void ProductionWrapper() {
@@ -224,6 +250,6 @@ bool HandleCarrierDroneNetworkRequest(std::uint32_t peer,const char* puid,const 
 }
 }
 int main() {
-    Codec();GuestQueue();AuthAndFreshness();Reentry();Recall();ContextLifetime();MultiEndpoint();ProductionWrapper();
+    Codec();GuestQueue();AuthAndFreshness();Reentry();Recall();ContextLifetime();MultiEndpoint();Resend();ProductionWrapper();
     std::printf("carrier_drone_net: %u checks passed (80-byte codec, authenticated guests, dispatcher and context lifecycle)\n",checks);return 0;
 }

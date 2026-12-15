@@ -2107,6 +2107,40 @@ int main() {
             const unsigned before=mt::stats.differs;
             frameOf(true);
             Expect(mt::intents.size()==1 && mt::stats.differs==before+1,"a wrong kept pick: the shadow ask counts it (NPCMT SHADOW)");
+            // The grid route's two floors (mt::FloorQ, RouteStartKept): asked in Decide when its last route was the frame
+            // before (routeFrame), used at Drive only for the same point bit for bit, anything else asked now; a route
+            // older than that (it rode, boarded or its Think stopped short of Drive) asks none.
+            {
+                const float goal[3]={5.0f,3.0f,7.0f};
+                std::memcpy(s0->routeTo,goal,12);s0->routeAsked=true;s0->routeFrame=frame;
+                now+=16;++frame;world.frame=frame;s0->seen=now;
+                mt::Fork(GameFrame(),now);
+                float here[3],there[3];
+                RouteStart(Pos(h),here);RouteStart(goal,there);
+                const bool asked=mt::intents.size()==1 && mt::intents[0].floors==2 &&
+                    std::memcmp(mt::intents[0].floor[0].at,Pos(h),12)==0 && std::memcmp(mt::intents[0].floor[0].floor,here,12)==0 &&
+                    std::memcmp(mt::intents[0].floor[1].at,goal,12)==0 && std::memcmp(mt::intents[0].floor[1].floor,there,12)==0;
+                Expect(asked,"a route the frame before: Decide asks both floors (where it stands, its goal) as RouteStart does");
+                if(asked) {
+                    mt::Intent& in=mt::intents[0];
+                    in.floor[1].floor[1]=-77.0f;   // marked: a kept answer is the one returned, not asked again
+                    routeIntent=&in;
+                    const unsigned hits=mt::stats.hits;
+                    float got[3];
+                    RouteStartKept(goal,got);
+                    const bool kept=got[1]==-77.0f && got[0]==there[0] && mt::stats.hits==hits+1;
+                    float ulp[3]={goal[0],std::nextafter(goal[1],100.0f),goal[2]},offGot[3],offWant[3];
+                    RouteStartKept(ulp,offGot);RouteStart(ulp,offWant);
+                    routeIntent=nullptr;
+                    Expect(kept,"RouteStartKept: the same point bit for bit uses Decide's floor");
+                    Expect(std::memcmp(offGot,offWant,12)==0 && mt::stats.hits==hits+1,"RouteStartKept: a point one ulp off is asked now");
+                }
+                s0->routeFrame=frame-3;
+                now+=16;++frame;world.frame=frame;s0->seen=now;
+                mt::Fork(GameFrame(),now);
+                Expect(mt::intents.size()==1 && mt::intents[0].floors==0,"a route older than the frame before (riding, boarding): no floors asked");
+                s0->routeAsked=false;
+            }
             // A target HoldFire plans for: the first frame's pick asked again (no plan made yet: kPlan), the next one's
             // kept (the pair's plans the game thread's asks made a step before, peeked).
             heldTarget=foes[0];stubPlans.clear();
