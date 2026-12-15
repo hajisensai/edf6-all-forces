@@ -217,7 +217,18 @@ def analyze(rows: list[str]) -> dict:
             if not torn:
                 why.append(f'destroyed id {pid}: its block {d.get("block")} never recycled after the destroy')
             elif not [p for j, rr in indexed if j > torn[0] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]:
-                why.append(f'destroyed id {pid}: never built again after its block was recycled')
+                # One with a far group is built marked near or not (§8.1); one with none only near: after the recycle it
+                # had to be built again only if it came near (the watch's want=1, or dist= within the near radius:
+                # near then, so wanted). A watch without want= cannot tell, so it is not taken as off the way.
+                watch = [w for j, rr in indexed if j > torn[0] for w in [parse(rr, 'SWPTEST watch')] if w and w.get('id') == pid]
+                near_r = next((n.get('r') for n in _rows(rows, 'SWPTEST near') if n.get('r')), 500)
+                came = [w for w in watch if w.get('want') == 1 or (0 <= w.get('dist', -1) <= near_r)]
+                if d.get('group', -1) >= 0 or came or not watch or any('want' not in w for w in watch):
+                    why.append(f'destroyed id {pid}: never built again after its block was recycled' + (
+                        f' (came near: want={came[0].get("want")} dist={came[0].get("dist")})' if came else ''))
+                else:
+                    notes.append(f'destroyed id {pid}: not near again after its block was recycled (no far group: built near '
+                                 f'only; nearest {min(w.get("dist", 0) for w in watch):.0f} m of {len(watch)} watches), not judged')
             for p in later:
                 if p.get('none') == 1:
                     if d.get('gr') == 1:

@@ -637,7 +637,7 @@ void Marks(Block& b) {
     }
 }
 
-// Each unit's distances and near, each item's want (UnitShow); the singles near the player not placed counted.
+// Each unit's distances and near, each item's want (UnitShow).
 void Wants(Block& b,const sp::NearParams& np) {
     Marks(b);
     for(Unit& u:b.units) {
@@ -659,10 +659,20 @@ void Wants(Block& b,const sp::NearParams& np) {
             Item& it=b.items[b.members[m]];
             it.want=s.singles;
             it.dist=u.dist;
-            if(b.published && u.distNow<=np.radius && !it.none && it.st!=St::kPlaced && it.st!=St::kFailed && it.st!=St::kStuck)
-                ++nearMissing;
         }
         if(hasFar){Item& it=b.items[static_cast<std::size_t>(u.farItem)];it.want=s.farModel;it.dist=u.dist;}
+    }
+}
+
+// The published block's singles within `near` of the player not placed, counted after the frame's attaches (what the
+// frame's draw shows: a prefetched block published this tick is attached in it, a ruin replaces its fallen building in it).
+void CountNearMissing(const Block& b,const sp::NearParams& np) noexcept {
+    for(const Unit& u:b.units) {
+        if(u.distNow>np.radius)continue;
+        for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
+            const Item& it=b.items[b.members[m]];
+            if(sp::NearMissing(it.none,it.st==St::kPlaced,it.st==St::kFailed || it.st==St::kStuck))++nearMissing;
+        }
     }
 }
 
@@ -921,20 +931,49 @@ void TakeFalls() noexcept {
     }
 }
 
+// A fallen single the stock let go (its object gone, its Preload detached with it: the `_gr` ground gone too): its old
+// pair retired and, wanted, built again in its end state (the ruin) and attached in this same tick, so the frame's draw
+// has the ruin where the building stood (§3.6: no frames of nothing between the stock's object and ours). Built here on
+// the game thread like Relay (MakePreload runs on any thread; the block's lease keeps its packs open).
+void Succeed(Block& b,Item& it,const ms::Map& map) {
+    Log("SWPROP let go id=%llu block=(%d,%d) fell=1 (its object went without our Delete)",
+        static_cast<unsigned long long>(table->PropAt(it.index).id),b.key.x,b.key.z);
+    ObstacleGone(it);
+    leakedBodies+=ms::OwnBodies(it.preload.ptr);   // as Expire: its own bodies still in the world (the dtor detached them: 0)
+    FreeItem(it,map);
+    if(!it.want)return;
+    if(BuildNow(it).none) {
+        it.none=true;
+        Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
+        return;
+    }
+    const Laid laid=LayOut(it,map);
+    if(laid==Laid::kNoSlot)return;   // idle: the batch takes it once a slot is free
+    if(laid==Laid::kBroken){it.st=St::kFailed;return;}
+    it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,map.records+it.slot,map);
+    it.st=St::kReady;
+    Attach(b,it,map);   // no Preload: not attached, failed (logged)
+}
+// Every tick: the published block's fallen singles the stock let go since the last, replaced (Succeed).
+void FallStep(Block& b,const ms::Map& map) {
+    for(Item& it:b.items)
+        if(!it.isFar && it.fell && it.st==St::kPlaced && !ms::Alive(it.object.ctrl))Succeed(b,it,map);
+}
+
 // The published block's placed singles read (all of them every kWatchMs) and the changes posted. A prop fallen here
 // (every machine: the stock plays the fall on each) lets its obstacle go.
-void WatchStep(Block& b) noexcept {
+void WatchStep(Block& b,const ms::Map& map) {
     if(GameMs()<b.watchAt)return;
     b.watchAt=GameMs()+kWatchMs;
     const bool records=Records();
     for(Item& it:b.items) {
         if(it.isFar || it.st!=St::kPlaced)continue;
         if(!ms::Alive(it.object.ctrl)) {
-            // Gone without our Delete. A destroyed one (fell: CollapseHook saw it) is the stock's to let go: its Preload
-            // detached with it (the `_gr` ground gone too), so it is freed and built again in its end state (the ruin).
-            // One that did not fall going is not explained: said (the analyzer fails it).
-            Log("SWPROP let go id=%llu block=(%d,%d) fell=%d (its object went without our Delete)",
-                static_cast<unsigned long long>(table->PropAt(it.index).id),b.key.x,b.key.z,it.fell ? 1 : 0);
+            // Gone without our Delete. A fallen one is FallStep's (every tick, this one's before here); one that did not
+            // fall going is not explained: said (the analyzer fails it).
+            if(it.fell){Succeed(b,it,map);continue;}
+            Log("SWPROP let go id=%llu block=(%d,%d) fell=0 (its object went without our Delete)",
+                static_cast<unsigned long long>(table->PropAt(it.index).id),b.key.x,b.key.z);
             TakeDown(it);
             continue;
         }
@@ -1397,10 +1436,11 @@ void ProbeReport() noexcept {
         auto o=hit ? static_cast<unsigned char*>(hit->object.ptr) : nullptr;
         const bool alive=hit && ms::Alive(hit->object.ctrl);
         const bool read=alive && Readable(o,ms::kObjSpan);
-        Log("SWPTEST watch id=%llu st=%d alive=%d flag=%d hp=%.1f held=%d state_destroyed=%d state_parts=0x%llx records=%d fell=%d",
+        Log("SWPTEST watch id=%llu st=%d alive=%d flag=%d hp=%.1f held=%d state_destroyed=%d state_parts=0x%llx records=%d fell=%d want=%d dist=%.0f",
             static_cast<unsigned long long>(id),hit ? static_cast<int>(hit->st) : -1,alive ? 1 : 0,read ? At<unsigned char>(o,ms::kObjDestroyed) : -1,
             read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,hit && aiobstacle::Held(hit->obstacle) ? 1 : 0,s.destroyed ? 1 : 0,
-            static_cast<unsigned long long>(s.broken),Records() ? 1 : 0,hit && hit->fell ? 1 : 0);
+            static_cast<unsigned long long>(s.broken),Records() ? 1 : 0,hit && hit->fell ? 1 : 0,
+            hit && hit->want ? 1 : 0,hit ? hit->dist : -1.0);
     }
     Log("SWPTEST near r=%d speed_max=%.1f frames=%d missing_frames=%d missing_max=%d jump_frames=%d",Cfg().streamWorldPropsNear,
         probe.speedMost,probe.nearFrames,probe.nearMissFrames,probe.nearMissMost,probe.jumpFrames);
@@ -1548,18 +1588,20 @@ void StreamWorldPropsTick() noexcept {
                 b.since=GameMs();
             }
             if(b.stage!=Stage::kActive)continue;
+            if(b.published)FallStep(b,map);
             Wants(b,np);
             Settle(b,map);
         }
-        if(nearMissing){++sumNearMissFrames;sumNearMissMost=(std::max)(sumNearMissMost,nearMissing);}
         Lap(kPhLeases);
         if(!worker)StartBatch(map);
         Lap(kPhBatch);
         AttachStep(map);
+        for(auto& kv:blocks)if(kv.second->stage==Stage::kActive && kv.second->published)CountNearMissing(*kv.second,np);
+        if(nearMissing){++sumNearMissFrames;sumNearMissMost=(std::max)(sumNearMissMost,nearMissing);}
         Lap(kPhAttach);
         for(auto it=blocks.begin();it!=blocks.end();) {
             Block& b=*it->second;
-            if(b.stage==Stage::kActive && b.published){ReadyCheck(b);WatchStep(b);}
+            if(b.stage==Stage::kActive && b.published){ReadyCheck(b);WatchStep(b,map);}
             else if(b.stage==Stage::kFailed && !b.published)BeginTeardown(b,map);
             if(b.stage==Stage::kTearing && TeardownStep(b,map)) {
                 bool stuckOnes=false;
