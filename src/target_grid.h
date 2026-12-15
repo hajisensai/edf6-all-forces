@@ -30,6 +30,7 @@
 #include <limits>
 #include <utility>
 #include <vector>
+#include <xmmintrin.h>
 
 namespace crew::target_grid {
 // TeamManager (*(EDF+0x20B2978)): its lock +8, the rows +0x38 (0x38 bytes a team), their count +0x48.
@@ -53,6 +54,17 @@ template<class T> T Rd(const void* p,std::size_t off) noexcept {
 }
 using Visit=void(__fastcall*)(void* functor,void* member);
 inline Visit VisitOf(const void* functor) noexcept { return Rd<Visit*>(functor,0)[1]; }
+// The in-order successor of a set node (the stock walk's order).
+inline const void* NextNode(const void* n) noexcept {
+    const void* r=Rd<const void*>(n,kNodeRight);
+    if(!Rd<unsigned char>(r,kNodeNil)) {
+        for(const void* l=Rd<const void*>(r,kNodeLeft);!Rd<unsigned char>(l,kNodeNil);l=Rd<const void*>(r,kNodeLeft))r=l;
+        return r;
+    }
+    const void* p=Rd<const void*>(n,kNodeParent);
+    while(!Rd<unsigned char>(p,kNodeNil) && n==Rd<const void*>(p,kNodeRight)){n=p;p=Rd<const void*>(p,kNodeParent);}
+    return p;
+}
 inline bool Live(const void* o) noexcept { return !Rd<unsigned char>(o,kObjGone) && !(Rd<unsigned char>(o,kObjFlags)&kObjNoTarget); }
 
 struct Stats {
@@ -263,16 +275,7 @@ private:
     std::vector<int> heads;
     std::size_t used=0;
 
-    static const void* Next(const void* n) noexcept {   // the in-order successor (the stock walk's)
-        const void* r=Rd<const void*>(n,kNodeRight);
-        if(!Rd<unsigned char>(r,kNodeNil)) {
-            for(const void* l=Rd<const void*>(r,kNodeLeft);!Rd<unsigned char>(l,kNodeNil);l=Rd<const void*>(r,kNodeLeft))r=l;
-            return r;
-        }
-        const void* p=Rd<const void*>(n,kNodeParent);
-        while(!Rd<unsigned char>(p,kNodeNil) && n==Rd<const void*>(p,kNodeRight)){n=p;p=Rd<const void*>(p,kNodeParent);}
-        return p;
-    }
+    static const void* Next(const void* n) noexcept { return NextNode(n); }
     int TeamOf(const void* row) const noexcept {
         const auto at=static_cast<const unsigned char*>(row);
         if(at<rows)return -1;
@@ -332,9 +335,111 @@ private:
         }
     }
 };
+
+// The stock soldier's own enemy search (AssultSoldier slot 7: 0x59777B calls the walk 0x5E0F20 with SearchAttackTarget,
+// vtable 0x17D24C0, its step 0x598C50), when its countdown +0x1CE0 runs out (every 60-119 thinks). The step, per member
+// the walk visits (team j with relation 2 in team order, each set in pointer order, not +0x2E8 and not +0x380 bit 7):
+// ++count (+0x20, the soldier keeps it at +0x1D3C to see a crowd arrive); when the member's +0x4A0 is set,
+// s = sqrtss((dx*dx + dy*dy) + dz*dz) (floats, member - soldier +0x90) and the member replaces the best (+0x10) and the
+// result (+0x18) only when s < best (the first of a tie, never a NaN).
+// Every member is read anyway (the count), so the answer is the same scan over a flat copy of each set's order instead of
+// the tree walk and two indirect calls a member: Members keeps, per team, the set's objects in the walk's order, refilled
+// when the set changed (Changed: the hooked insert / erase, under the manager's lock), its head or size is not what it
+// was, the rows moved, or the step is another (FrameKey: no order outlives a step). The objects' own fields (flags,
+// position, +0x4A0) are read live at the search, as the step reads them. The square root is skipped for a member whose
+// d^2 exceeds the best's (sqrt is monotonic: its s cannot be lower than the best), which changes no result.
+constexpr std::size_t kSfSelf=0x08,kSfBest=0x10,kSfResult=0x18,kSfCount=0x20,kSfBytes=0x28;
+constexpr std::size_t kObjSearchable=0x4A0;
+
+class Members {
+public:
+    // A member in or out of the set at `row` (the hooks, under the lock).
+    void Changed(const void* row) noexcept {
+        const auto at=static_cast<const unsigned char*>(row);
+        if(rows && at>=rows) {
+            const auto off=static_cast<std::size_t>(at-rows);
+            if(off%kRowBytes==0 && off/kRowBytes<teams.size()){teams[off/kRowBytes].stale=true;return;}
+        }
+        for(auto& t:teams)t.stale=true;
+    }
+    // The walk of `team`'s hostile teams with the search functor (its step the stock one: the caller checks), at step
+    // `key`, under the manager's lock. False, nothing touched, when it cannot stand in for the walk (the team or its
+    // relations out of the rows): the caller walks.
+    bool Search(const void* mgr,int team,void* functor,std::uint64_t key) {
+        const auto count=static_cast<std::size_t>(Rd<std::uint64_t>(mgr,kMgrTeamCount));
+        const unsigned char* const now=Rd<const unsigned char*>(mgr,kMgrRows);
+        if(team<0 || static_cast<std::size_t>(team)>=count || !now)return false;
+        const unsigned char* const row=now+static_cast<std::size_t>(team)*kRowBytes;
+        const auto relCount=Rd<std::uint64_t>(row,kRowRelationCount);
+        const int* const rel=Rd<const int*>(row,kRowRelations);
+        if(relCount>count)return false;
+        if(mgr!=manager || now!=rows || count!=teams.size() || key!=step) {
+            manager=mgr;rows=now;step=key;
+            teams.assign(count,Team{});
+        }
+        ++searches;
+        const auto* const self=Rd<const unsigned char*>(functor,kSfSelf);
+        const float sx=Rd<float>(self,kObjPos),sy=Rd<float>(self,kObjPos+4),sz=Rd<float>(self,kObjPos+8);
+        float best=Rd<float>(functor,kSfBest);
+        void* result=Rd<void*>(functor,kSfResult);
+        std::uint32_t visited=Rd<std::uint32_t>(functor,kSfCount);
+        float bestD2=std::numeric_limits<float>::infinity();
+        for(std::size_t j=0;j<relCount;++j) {
+            if(rel[j]!=kHostile)continue;
+            const std::vector<void*>& objs=Order(j);
+            const std::size_t n=objs.size();
+            for(std::size_t i=0;i<n;++i) {
+                if(i+8<n) {
+                    const auto* const ahead=static_cast<const char*>(objs[i+8]);
+                    _mm_prefetch(ahead+kObjPos,_MM_HINT_T0);_mm_prefetch(ahead+kObjGone,_MM_HINT_T0);
+                    _mm_prefetch(ahead+kObjFlags,_MM_HINT_T0);_mm_prefetch(ahead+kObjSearchable,_MM_HINT_T0);
+                }
+                void* const o=objs[i];
+                if(!Live(o))continue;
+                ++visited;
+                if(!Rd<unsigned char>(o,kObjSearchable))continue;
+                const float dx=Rd<float>(o,kObjPos)-sx,dy=Rd<float>(o,kObjPos+4)-sy,dz=Rd<float>(o,kObjPos+8)-sz;
+                const float d2=(dx*dx+dy*dy)+dz*dz;
+                if(d2>bestD2)continue;
+                const float s=_mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(d2)));
+                if(s<best){best=s;result=o;bestD2=d2;}
+            }
+            scanned+=n;
+        }
+        std::memcpy(static_cast<unsigned char*>(functor)+kSfBest,&best,sizeof(best));
+        std::memcpy(static_cast<unsigned char*>(functor)+kSfResult,&result,sizeof(result));
+        std::memcpy(static_cast<unsigned char*>(functor)+kSfCount,&visited,sizeof(visited));
+        return true;
+    }
+    unsigned long long searches=0,refills=0,scanned=0;
+
+private:
+    struct Team { const void* head=nullptr; std::uint64_t size=0; bool stale=true; std::vector<void*> objs; };
+    const void* manager=nullptr;
+    const unsigned char* rows=nullptr;
+    std::uint64_t step=0;
+    std::vector<Team> teams;
+
+    const std::vector<void*>& Order(std::size_t j) {
+        Team& t=teams[j];
+        const unsigned char* const row=rows+j*kRowBytes;
+        const void* const head=Rd<const void*>(row,kRowHead);
+        const auto size=Rd<std::uint64_t>(row,kRowSize);
+        if(t.stale || t.head!=head || t.size!=size) {
+            ++refills;
+            t.objs.clear();
+            for(const void* n=Rd<const void*>(head,kNodeLeft);n!=head;n=NextNode(n))t.objs.push_back(Rd<void*>(n,kNodeValue));
+            t.head=head;t.size=size;t.stale=false;
+        }
+        return t.objs;
+    }
+};
 }  // namespace crew::target_grid
 
 namespace crew {
+// Proteus chains the search step's slot (its allies' priority, proteus.cpp): true when `visit` is that chain and it
+// passes every member straight to `stock` now (no priority zone up).
+bool ProteusSearchTransparent(const void* visit,const void* stock) noexcept;
 // The hooks (target_grid.cpp), at load: false (logged) when the stock code is not as expected, nothing left patched.
 bool InstallTargetGrid() noexcept;
 }

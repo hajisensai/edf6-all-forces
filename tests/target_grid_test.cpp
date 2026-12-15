@@ -8,6 +8,7 @@
 //  - the slot-5 cave itself (its argument, return value and the `or byte [rdi+18h],8` it stands in for);
 //  - timing: 660 pickers, 1500 candidates.
 #include "../src/target_grid.cpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -28,6 +29,7 @@ void Log(const char* format,...) noexcept {
     if(std::strstr(line,"MISMATCH"))++loggedMismatches;
     if(std::strstr(line,"MISMATCH") || std::strstr(line,"off"))std::printf("log: %s\n",line);
 }
+bool ProteusSearchTransparent(const void*,const void*) noexcept { return false; }
 Config testConfig;
 const Config& Cfg() noexcept { return testConfig; }
 }  // namespace crew
@@ -161,7 +163,26 @@ void Functor(void* self,unsigned char* f) {
     Wr<unsigned char>(f,target_grid::kFnWeighs,Rd<unsigned char>(self,kObjWeighs));
 }
 
-unsigned long long compared=0,failures=0,onGrid=0,firstFailures=0;
+unsigned long long compared=0,failures=0,onGrid=0,firstFailures=0,searchesCompared=0;
+
+// The stock soldier's search (0x59777B): the functor as AssultSoldier slot 7 fills it, through SearchWalk and through
+// the stock walk at the same moment: the result, the bits of the best and the count all the same.
+void CompareSearch(std::mt19937& rng,void* self) {
+    alignas(16) unsigned char a[target_grid::kSfBytes]{},b[target_grid::kSfBytes]{};
+    Wr<const void*>(a,0,image+kSearchVtable);
+    Wr(a,target_grid::kSfSelf,self);
+    Wr(a,target_grid::kSfBest,Rd<float>(image,kFltMax));
+    Wr<std::uint32_t>(a,target_grid::kSfCount,Chance(rng,0.1) ? 0xFFFFFFF0u : 0u);
+    std::memcpy(b,a,sizeof(a));
+    const int team=Chance(rng,0.02) ? -1 : Rd<int>(self,kObjTeam);
+    SearchWalk(world.mgr,team,a);
+    reinterpret_cast<WalkFn>(image+kWalk)(world.mgr,team,b);
+    ++searchesCompared;
+    if(std::memcmp(a,b,sizeof(a))!=0 && ++failures<=10)
+        std::printf("SEARCH MISMATCH team %d: flat %p %08X %u stock %p %08X %u\n",team,Rd<void*>(a,target_grid::kSfResult),
+            Rd<std::uint32_t>(a,target_grid::kSfBest),Rd<std::uint32_t>(a,target_grid::kSfCount),Rd<void*>(b,target_grid::kSfResult),
+            Rd<std::uint32_t>(b,target_grid::kSfBest),Rd<std::uint32_t>(b,target_grid::kSfCount));
+}
 std::mt19937* updateRng=nullptr;
 float updateSpan=200.0f;
 bool movesInUpdate=true;
@@ -241,8 +262,8 @@ bool RandomWorlds() {
         const float span=Pick(rng,{30.0f,200.0f,1500.0f});
         updateSpan=span;
         for(int i=0;i<teams;++i)for(int j=0;j<teams;++j)world.rel[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]=Chance(rng,0.5) ? 2 : Chance(rng,0.5) ? 1 : 0;
-        const int members=std::uniform_int_distribution<int>(0,Chance(rng,0.2) ? 900 : 160)(rng);
-        for(int i=0;i<members;++i){void* o=NewObject(rng,span);Add(o);world.objects.push_back(o);}
+        const int population=std::uniform_int_distribution<int>(0,Chance(rng,0.2) ? 900 : 160)(rng);
+        for(int i=0;i<population;++i){void* o=NewObject(rng,span);Add(o);world.objects.push_back(o);}
         for(int step=0;step<6;++step) {
             NextStep();
             if(Chance(rng,0.3))  // relations changed between steps
@@ -256,6 +277,7 @@ bool RandomWorlds() {
                 void* const self=world.objects[std::uniform_int_distribution<std::size_t>(0,world.objects.size()-1)(rng)];
                 Hold(rng,self);
                 Update(self,reinterpret_cast<void*>(static_cast<std::uintptr_t>(u)));
+                CompareSearch(rng,world.objects[std::uniform_int_distribution<std::size_t>(0,world.objects.size()-1)(rng)]);
                 // members in and out between picks (a freed one's memory may come back as the next one)
                 if(Chance(rng,0.25) && !world.objects.empty()) {
                     const std::size_t k=std::uniform_int_distribution<std::size_t>(0,world.objects.size()-1)(rng);
@@ -273,15 +295,19 @@ bool RandomWorlds() {
                     }
                 }
                 if(Chance(rng,0.25)){void* o=NewObject(rng,span);Add(o);world.objects.push_back(o);}
+                if(!world.objects.empty())
+                    CompareSearch(rng,world.objects[std::uniform_int_distribution<std::size_t>(0,world.objects.size()-1)(rng)]);
             }
         }
         FreeManager();
     }
     std::printf("random worlds: %llu picks compared (%llu on the grid), %llu failures; shadow %llu, mismatches %llu (logged %llu)\n",
                 compared,onGrid,failures,shadowRuns,mismatches,loggedMismatches);
+    std::printf("soldier searches: %llu compared, %llu flat, %llu stock walks, %llu refills; shadow %llu, mismatches %llu\n",
+                searchesCompared,members.searches,searchStock,members.refills,searchShadow,searchMismatches);
     std::printf("index: %llu builds, %llu untracked, %llu kept apart; scored %llu+%llu of %llu\n",index.stats.builds,index.stats.untracked,
                 index.stats.apartMoves,index.stats.first,index.stats.second,index.stats.members);
-    return failures==0 && mismatches==0 && onGrid*2>compared;
+    return failures==0 && mismatches==0 && searchMismatches==0 && onGrid*2>compared && members.searches*2>searchesCompared;
 }
 
 // 660 pickers (team 0) and 1500 candidates (team 1, hostile), over 1.5 km: a step's picks through the grid (the build
@@ -299,11 +325,12 @@ bool Timing() {
         Wr(o,target_grid::kObjPos,std::uniform_real_distribution<float>(-750.0f,750.0f)(rng));
         Wr(o,target_grid::kObjPos+8,std::uniform_real_distribution<float>(-750.0f,750.0f)(rng));
         Wr(o,target_grid::kObjWeight,1.0f);
+        Wr<unsigned char>(o,kObjWeighs,1);   // the search's +0x4A0: every candidate scored
         Add(o);world.objects.push_back(o);
         if(team==0)pickers.push_back(o);
     }
     using Clock=std::chrono::steady_clock;
-    double stock=0.0,grid=0.0;
+    double stock=0.0,grid=0.0,searchStockMs=0.0,searchFlatMs=0.0;
     constexpr int kSteps=20;
     movesInUpdate=false;
     testConfig.debug=false;   // no shadow walks in the timing
@@ -329,11 +356,72 @@ bool Timing() {
         auto t2=Clock::now();
         stock+=std::chrono::duration<double,std::milli>(t1-t0).count();
         grid+=std::chrono::duration<double,std::milli>(t2-t1).count();
+        for(int pass=0;pass<2;++pass) {
+            auto s0=Clock::now();
+            for(void* self:pickers) {
+                alignas(16) unsigned char f[target_grid::kSfBytes]{};
+                Wr<const void*>(f,0,image+kSearchVtable);Wr(f,target_grid::kSfSelf,self);Wr(f,target_grid::kSfBest,Rd<float>(image,kFltMax));
+                if(pass==0)reinterpret_cast<WalkFn>(image+kWalk)(world.mgr,0,f);
+                else SearchWalk(world.mgr,0,f);
+                sink=Rd<void*>(f,target_grid::kSfResult);
+            }
+            (pass==0 ? searchStockMs : searchFlatMs)+=std::chrono::duration<double,std::milli>(Clock::now()-s0).count();
+        }
     }
+    std::printf("soldier search timing (660 x 1500, %d steps): stock %.3f ms/step, flat %.3f ms/step (x%.1f)\n",kSteps,searchStockMs/kSteps,
+                searchFlatMs/kSteps,searchStockMs/(searchFlatMs>0 ? searchFlatMs : 1e-9));
     std::printf("timing (660 x 1500, %d steps): stock %.3f ms/step, grid %.3f ms/step (x%.1f)%s\n",kSteps,stock/kSteps,grid/kSteps,
                 stock/(grid>0 ? grid : 1e-9),sink ? "" : " (no pick)");
     FreeManager();
     return true;
+}
+// The search as the game sees it: 2600 enemies of soldier size (0x3000 bytes, scattered), each search cold (the caches
+// filled with other work before it, as a frame's thinks between searches do): 40 searches a round, 10 rounds.
+void ColdSearchTiming() {
+    std::mt19937 rng(11u);
+    MakeManager(2);
+    world.rel[0][1]=2;world.rel[1][0]=2;
+    constexpr std::size_t kBig=0x3000,kEnemies=2600,kSearchers=40;
+    std::vector<unsigned char*> slots;
+    auto* block=static_cast<unsigned char*>(_aligned_malloc(kBig*(kEnemies+kSearchers),64));
+    std::memset(block,0,kBig*(kEnemies+kSearchers));
+    for(std::size_t i=0;i<kEnemies+kSearchers;++i)slots.push_back(block+i*kBig);
+    std::shuffle(slots.begin(),slots.end(),rng);
+    std::vector<void*> searchers;
+    for(std::size_t i=0;i<slots.size();++i) {
+        unsigned char* const o=slots[i];
+        const int team=i<kSearchers ? 0 : 1;
+        Wr<int>(o,kObjTeam,team);
+        Wr(o,target_grid::kObjPos,std::uniform_real_distribution<float>(-750.0f,750.0f)(rng));
+        Wr(o,target_grid::kObjPos+8,std::uniform_real_distribution<float>(-750.0f,750.0f)(rng));
+        Wr<unsigned char>(o,kObjWeighs,1);
+        Add(o);
+        if(team==0)searchers.push_back(o);
+    }
+    std::vector<unsigned char> other(48u<<20);
+    unsigned sum=0;
+    using Clock=std::chrono::steady_clock;
+    double ms[2]{};
+    for(int round=0;round<10;++round) {
+        NextStep();
+        for(int pass=0;pass<2;++pass)
+            for(void* self:searchers) {
+                for(std::size_t k=0;k<other.size();k+=64)sum+=++other[k];   // other work
+                alignas(16) unsigned char f[target_grid::kSfBytes]{};
+                Wr<const void*>(f,0,image+kSearchVtable);Wr(f,target_grid::kSfSelf,self);Wr(f,target_grid::kSfBest,Rd<float>(image,kFltMax));
+                const auto t0=Clock::now();
+                if(pass==0)reinterpret_cast<WalkFn>(image+kWalk)(world.mgr,0,f);
+                else SearchWalk(world.mgr,0,f);
+                ms[pass]+=std::chrono::duration<double,std::milli>(Clock::now()-t0).count();
+                sum+=Rd<std::uint32_t>(f,target_grid::kSfCount);
+            }
+    }
+    const double n=10.0*kSearchers;
+    std::printf("cold soldier search (%zu enemies of 0x%zX bytes): stock %.1f us, flat %.1f us a search (x%.1f)%s\n",kEnemies,kBig,
+                ms[0]*1000.0/n,ms[1]*1000.0/n,ms[0]/(ms[1]>0 ? ms[1] : 1e-9),sum ? "" : " ");
+    for(unsigned char* o:slots)Remove(o);
+    FreeManager();
+    _aligned_free(block);
 }
 }  // namespace
 
@@ -355,6 +443,7 @@ int main(int argc,char** argv) {
     if(!InstallTargetGrid()){std::puts("FAIL: target grid hooks not installed");return 1;}
     if(!RandomWorlds()){std::puts("FAIL: target grid picks differ from the stock walk");return 1;}
     Timing();
+    ColdSearchTiming();
     std::puts("target grid: every pick as the stock walk");
     return 0;
 }
