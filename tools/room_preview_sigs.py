@@ -74,6 +74,12 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x93D1D1, 0x10, 'update: only place hand models at +0x130 while +0x150 is nonzero'),
     (0x93D26E, 0x13, 'update: copy the loaded slot +0xE0 to draw slot +0x1A0'),
     (0x93CCBE, 0x15, 'draw: skip hand models when the copied hand count +0x210 is zero'),
+    # The hand pose against the build (docs/room-3d-preview-re.md section 6.5): the worker rewrites the hand objects the
+    # view shares under the Async lock; the pose hook try-locks it as the handoff 0x93D0DB does.
+    (0x942500, 0x71, 'lambda_2 _Do_call (msg 4): 0x940100(Async+0x28, slot) under the lock at Async +0 (0x50BC0 / 0x50BE0), +0x9C = 1'),
+    (0x050C20, 0x34, 'try-lock guard (guard, CRITICAL_SECTION*): TryEnterCriticalSection; the handoff 0x93D0DB takes the Async with it'),
+    (0x941B95, 0x11, 'hand pose 0x941940: a hand whose grip bone +0x150 is 0 skipped'),
+    (0x941D0A, 0x19, 'hand pose: +0x150 read again, its matrix +0xB0 / +0xC0 / +0xD0 (null here was report #150)'),
 )
 
 # A view made as HUiHQ3DModel makes one: the lea of createInfo +0 (its type pointer), the call of the constructor.
@@ -83,6 +89,8 @@ VIEW_NEW = (0x8783EA, 0x12D85B0)
 
 # The model matrix call the placement hook redirects (docs/room-3d-preview-re.md section 6.2): call site, target.
 WORLD_MATRIX_CALL = (0x93D1A1, 0x1100B90)
+# The hand pose call the pose hook redirects (section 6.5): call site, target.
+POSE_HANDS_CALL = (0x93D1AC, 0x941940)
 # OnMessage ids the preview sends besides 3 / 5 / 8 / 9: msg 4 (a player weapon) and msg 7 (the view's selection).
 MSG_WEAPON = (4, 0x93B895)
 MSG_SELECT = (7, 0x93C1C7)
@@ -97,6 +105,8 @@ FIND_MEMBER_ENTRIES = {0: 0x238F90, 1: 0x238DF0, 2: 0x239060}
 SLOTS: tuple[tuple[int, int, int], ...] = (
     (0x180FA60, 1, 0x93CE30), (0x180FA60, 3, 0x93B320), (0x180FA60, 5, 0x93A2C0),
     (0x180FDB0, 2, 0x9424A0), (0x180FE20, 2, 0x942590),
+    # not chained, relied on: msg 4's job (lambda_2) builds under the Async lock the pose hook takes
+    (0x180FDE8, 2, 0x942500),
     # not chained, relied on: Kill's slot 4 (a ret) and the view's control block _Destroy
     (0x180FA60, 4, 0x7CAF80), (0x1AE29F8, 0, 0x11A45F0),
 )
