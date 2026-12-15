@@ -62,14 +62,13 @@ void Native(unsigned n,unsigned char out[32]) {
 Endpoint& Me() { return netbus::bus->Current(); }
 int MeId() { return netbus::current; }
 
-enum class Scenario { fault,late,loss,link,steady };
+enum class Scenario { fault,late,loss,link };
 const char* Name(Scenario s) {
     switch(s) {
     case Scenario::fault: return "fault";
     case Scenario::late: return "late";
     case Scenario::loss: return "loss";
     case Scenario::link: return "link";
-    case Scenario::steady: return "steady";
     }
     return "?";
 }
@@ -269,45 +268,41 @@ bool Converged(Bus& b,std::string& why) {
 }
 }  // namespace arrival
 
-// ---- Q marks (qmark.cpp over qmark_net Outbox / Inbox: every machine's marks to every peer, a keepalive a second) -------
+// ---- Q marks (qmark.cpp over qmark_net::Link: every machine's marks to every peer, a keepalive a second) ------------
 namespace qmark {
-qmark_net::Outbox out[kMax];
-qmark_net::Inbox in[kMax];
-bool netReady[kMax]{};
-std::uint32_t peers[kMax]{};
+qmark_net::Link link[kMax];
+std::uint32_t origin[kMax]{};
 float at[kMax][3]{};
-void MarkOf(int id,float* p) { std::memcpy(p,at[id],12); }
-// glue: qmark.cpp UpdateQMarkNetwork / ReceiveQMarkNetwork / ResetQMarkNetwork, OwnState a point mark per machine.
-void Reset(int me) { in[me].Reset();out[me].Reset(static_cast<std::uint32_t>(me*977+1)|1u);netReady[me]=false;peers[me]=0; }
+// glue: qmark.cpp's own state (OwnState: a point mark per machine) and its ResetQMarkNetwork's origin; the rest is
+// qmark.cpp UpdateQMarkNetwork / ReceiveQMarkNetwork line for line over the production Link.
+void Reset(int me) { origin[me]=origin[me]*977u+static_cast<std::uint32_t>(me)+1u|1u;link[me].Reset(origin[me]); }
 pn::Channel Channel() {
     pn::Channel c{};
     c.name="qmark";c.magic=qmark_net::kMagic;
     c.receive=+[](std::uint32_t peer,const char* puid,const void* b,std::size_t n,std::uint64_t now) noexcept {
         if(!qmark_net::Owned(b,n))return false;
-        const int me=MeId();
-        qmark_net::State s;
-        if(!netReady[me] || !peer || peer>peers[me] || !puid || !qmark_net::Decode(b,n,s))return true;
-        in[me].Receive(peer,s,now);
+        qmark_net::State s;qmark_net::Change change=qmark_net::Change::none;
+        link[MeId()].In(peer,puid,b,n,now,&s,&change);
         return true;
     };
-    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t now) noexcept {
+    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t now) noexcept {   // QMarkUpdate: UpdateQMarkNetwork
         const int me=MeId();
-        if(!ctx.linked || !ctx.send || !ctx.peerCount){if(netReady[me])Reset(me);return;}
-        if(!netReady[me] || ctx.peerCount!=peers[me]){Reset(me);netReady[me]=true;peers[me]=ctx.peerCount;}
+        const std::uint32_t peers=ctx.peerCount;
+        const bool on=ctx.linked && ctx.send && peers && peers<=qmark_net::kMaxPeers;
+        if(link[me].Ready() ? !on || peers!=link[me].Peers() : on)Reset(me);
+        if(!link[me].Room(on,peers,origin[me]))return;
         qmark_net::State s;
         netref::MakePlayer(me,s.marker);
-        s.point=true;MarkOf(me,s.pointAt);s.pointLeftMs=500000;
-        if(!out[me].Due(s,now))return;
-        const qmark_net::State o=out[me].Stamp(s,now);
+        s.point=true;std::memcpy(s.pointAt,at[me],12);s.pointLeftMs=500000;
         unsigned char bytes[qmark_net::kWireSize];
-        if(!qmark_net::Encode(o,bytes,sizeof bytes))return;
-        for(std::uint32_t p=1;p<=ctx.peerCount;++p)ctx.send(p,bytes,sizeof bytes);
+        if(!link[me].Out(s,now,bytes))return;
+        for(std::uint32_t p=1;p<=peers;++p)ctx.send(p,bytes,sizeof bytes);
     };
     c.reset=+[]() noexcept { Reset(MeId()); };
     return c;
 }
 void Begin(Bus& b) {
-    for(int i=0;i<b.Count();++i){Reset(i);at[i][0]=10.0f*static_cast<float>(i);at[i][1]=0;at[i][2]=5;}
+    for(int i=0;i<b.Count();++i){origin[i]=0;Reset(i);at[i][0]=10.0f*static_cast<float>(i);at[i][1]=0;at[i][2]=5;}
 }
 void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
     if(e.id==2 && now>=kEventMs && now<kEventMs+b.Cfg().frameMs)at[2][2]=900;   // guest 2 moves its mark
@@ -318,8 +313,8 @@ bool Converged(Bus& b,std::string& why) {
         for(int j=0;j<b.Count();++j) {
             if(i==j)continue;
             const std::uint32_t p=b.PeerOf(b.At(i),j);
-            const auto& r=in[i].Peer(p);
-            if(!in[i].Point(p,now) || std::memcmp(r.state.pointAt,at[j],12)) {
+            const auto& in=link[i].Received();
+            if(!in.Point(p,now) || std::memcmp(in.Peer(p).state.pointAt,at[j],12)) {
                 why="machine "+std::to_string(i)+" does not show machine "+std::to_string(j)+"'s mark";return false;
             }
         }
@@ -327,55 +322,59 @@ bool Converged(Bus& b,std::string& why) {
 }
 }  // namespace qmark
 
-// ---- jet lever (jet_lever_net.cpp: the running machine's lever as a state message; jet_lever_protocol.h) ---------------
+// ---- jet lever (jet_lever_net.cpp over jetlever::Book: the running machine's lever as a state message) -----------------
 namespace jet {
-jetlever::Pace pace;
-struct In { std::uint8_t lever=0;std::uint64_t heard=0; };
-In in[kMax];
-bool netReady[kMax]{};
+struct Ref {   // a jet across frames (ObjRef in the game): here its id
+    int id=0;
+    static Ref Of(int v) noexcept { return Ref{v}; }
+    bool Is(int v) const noexcept { return id && id==v; }
+    explicit operator bool() const noexcept { return id!=0; }
+};
+constexpr int kJet=7;
+jetlever::Book<Ref,int,4> book[kMax];
 float lever=0.3f;
 unsigned char ref[32];
-pn::Channel Channel() {   // jet_lever_net.cpp JetLeverNetChannel's row; its Update / Receive glue
+// glue: jet_lever_net.cpp's Receive / Update / Reset / Joined over the production Book; what resolves the jet's
+// reference and who runs it (ResolveNetRef, FromItsRunner: the host here) is the game's.
+pn::Channel Channel() {
     pn::Channel c{};
     c.name="jet lever";c.magic=jetlever::kMagic;c.version=jetlever::kVersion;c.minSize=c.maxSize=jetlever::kWire;
     c.takesState=&jetlever::TakesState;
     c.receive=+[](std::uint32_t peer,const char*,const void* b,std::size_t n,std::uint64_t now) noexcept {
         jetlever::Msg m{};
         const int me=MeId();
-        if(!jetlever::Decode(b,n,m) || !netReady[me] || std::memcmp(m.jet,ref,32))return true;
+        if(!jetlever::Decode(b,n,m) || !book[me].Ready() || std::memcmp(m.jet,ref,32))return true;
         if(peer==0 || peer!=Me().stack.HostPeer())return true;   // FromItsRunner: the host runs this NPC jet
-        in[me].lever=m.lever;in[me].heard=now ? now : 1;
+        book[me].Heard(kJet,m,now);
         return true;
     };
-    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t) noexcept {
-        const int me=MeId();
-        const bool ready=ctx.ready && ctx.sendState;
-        if(ready==netReady[me])return;
-        netReady[me]=ready;in[me]=In{};
-        if(me==0)pace=jetlever::Pace{};
-    };
-    c.reset=+[]() noexcept { const int me=MeId();netReady[me]=false;in[me]=In{};if(me==0)pace=jetlever::Pace{}; };
+    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t) noexcept { book[MeId()].Room(ctx.ready && ctx.sendState); };
+    c.reset=+[]() noexcept { book[MeId()].Reset(); };
+    c.joined=+[](std::uint32_t) noexcept { book[MeId()].Joined(); };
     return c;
 }
-void Begin(Bus& b) { Native(90,ref);pace={};lever=0.3f;for(int i=0;i<b.Count();++i){in[i]=In{};netReady[i]=false;} }
+void Begin(Bus& b) { Native(90,ref);lever=0.3f;for(int i=0;i<b.Count();++i)book[i].Reset(); }
 void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
     if(!e.host)return;
     if(now>=kEventMs && now<kEventMs+b.Cfg().frameMs)lever=0.9f;   // the NPC pilot opens the throttle
     if(b.Cfg().frameMs && now>kEventMs+5000 && now<kRunMs-20000)lever=0.5f+0.4f*static_cast<float>(std::sin(static_cast<double>(now)/700.0));
     if(now>=kRunMs-20000)lever=0.9f;
-    if(!netReady[0])return;
+    // jet_lever_net.cpp Send, the host running the jet
     const std::uint8_t q=jetlever::Quantize(lever);
-    if(!jetlever::Due(pace,q,0,now))return;
+    std::uint32_t slot=0;
+    if(!book[0].Due(kJet,now,q,0,&slot))return;
     jetlever::Msg m{};std::memcpy(m.jet,ref,32);m.lever=q;
     unsigned char bytes[jetlever::kWire];
     if(!jetlever::Encode(m,bytes,sizeof bytes))return;
-    e.stack.BroadcastState(pn::StateKey(pn::StateStream::jetLever,0),bytes,sizeof bytes);
-    jetlever::Sent(pace,q,0,now);
+    e.stack.BroadcastState(pn::StateKey(pn::StateStream::jetLever,slot),bytes,sizeof bytes);
+    book[0].Sent(slot,q,0,now);
 }
 bool Converged(Bus& b,std::string& why) {
     const std::uint8_t q=jetlever::Quantize(lever);
-    for(int i=1;i<b.Count();++i)
-        if(!jetlever::Fresh(in[i].heard,b.Now()) || in[i].lever!=q){why="machine "+std::to_string(i)+" hears another lever";return false;}
+    for(int i=1;i<b.Count();++i) {
+        std::uint8_t heard=0,flags=0;
+        if(!book[i].Lever(kJet,b.Now(),&heard,&flags) || heard!=q){why="machine "+std::to_string(i)+" hears another lever";return false;}
+    }
     return true;
 }
 }  // namespace jet
@@ -419,6 +418,20 @@ const char* const kNotOnBus[]={
 bool Listed(const char* channel,Scenario s,const char** why=nullptr) {
     for(const auto& k:kKnownRed)if(!std::strcmp(k.channel,channel) && k.scenario==s){if(why)*why=k.why;return true;}
     return false;
+}
+
+// Every kKnownRed row names a probe on the bus and a scenario Judge decides (fault, late, loss, link), once: a row that
+// names nothing real would never turn green and never leave the list.
+void CheckKnownRed() {
+    for(std::size_t i=0;i<sizeof(kKnownRed)/sizeof(kKnownRed[0]);++i) {
+        const auto& k=kKnownRed[i];
+        bool probe=false;
+        for(const auto& p:kProbes)probe=probe || !std::strcmp(p.name,k.channel);
+        if(!probe)std::printf("FAIL kKnownRed %s / %s: no such probe on the bus\n",k.channel,Name(k.scenario)),++failures;
+        for(std::size_t j=0;j<i;++j)
+            if(!std::strcmp(kKnownRed[j].channel,k.channel) && kKnownRed[j].scenario==k.scenario)
+                std::printf("FAIL kKnownRed %s / %s listed twice\n",k.channel,Name(k.scenario)),++failures;
+    }
 }
 
 void World(Bus& b,Endpoint& e,std::uint64_t now) { for(const auto& p:kProbes)p.frame(b,e,now); }
@@ -504,6 +517,12 @@ void BusModel() {
         for(unsigned i=0;i<heard[2].size();++i)order=order && heard[2][i].second[4]==i && heard[2][i].first==static_cast<int>(b->PeerOf(b->At(2),1));
         Check(order,"in the sender's order, from the sender's peer index");
         Check(b->At(0).relayed[0x52434552u].packets==20,"the host's uplink carries the relay");
+    }
+    {   // a steady room: one channel update a frame (support_net.cpp: the closing CommandContext; the first only if moved)
+        auto b=Bare(config);
+        const unsigned before=b->At(1).updates;
+        for(int i=0;i<10;++i)b->Step();
+        Check(b->At(1).updates==before+10,"a steady room's channels are updated once a frame");
     }
     {   // state: latest-wins, an unread one overwritten in place, an older one dropped
         auto b=Bare(config);
@@ -598,6 +617,7 @@ void Baseline() {
 
 int main(int argc,char** argv) {
     const std::string what=argc>1 ? argv[1] : "";
+    CheckKnownRed();
     if(what=="bus")BusModel();
     else if(what=="fault")Judge(Scenario::fault);
     else if(what=="late")Judge(Scenario::late);

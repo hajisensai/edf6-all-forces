@@ -91,4 +91,48 @@ private:
     std::array<Remote,kMaxPeers+1> peer_{};
 };
 
+// A machine's link to its room (qmark.cpp UpdateQMarkNetwork / ReceiveQMarkNetwork / ResetQMarkNetwork; the offline
+// room tests/netbus_test.cpp runs this same class): its sender, its receiver and the room they hold for.
+class Link {
+public:
+    // The room this frame: false (and every peer forgotten) while it is not one to send to. A new room or roster resets
+    // both sides first (the peer indexes mean other machines now); `origin` is the new run's (Outbox::Reset).
+    bool Room(bool ready,std::uint32_t peers,std::uint32_t origin) noexcept {
+        if(!ready || !peers || peers>kMaxPeers) {
+            if(ready_)Reset(origin);
+            return false;
+        }
+        if(!ready_ || peers!=peers_){Reset(origin);ready_=true;peers_=peers;}
+        return true;
+    }
+    // This machine's state at `now`, encoded into `bytes` when it is due (to go to every peer 1..Peers()).
+    bool Out(const State& own,std::uint64_t now,unsigned char (&bytes)[kWireSize]) noexcept {
+        if(!ready_ || !outbox_.Due(own,now))return false;
+        return Encode(outbox_.Stamp(own,now),bytes,sizeof(bytes));
+    }
+    // A message owned by this channel: its state taken into the inbox (`out`, `change` as Inbox::Receive), false when it
+    // is not one to take now (malformed, newer, the room not up, not one of the room's peers).
+    bool In(std::uint32_t peer,const char* puid,const void* bytes,std::size_t size,std::uint64_t now,State* out,
+            Change* change) noexcept {
+        State s;
+        if(!ready_ || !peer || peer>peers_ || !puid || !Terminated(puid) || !Decode(bytes,size,s))return false;
+        if(!inbox_.Receive(peer,s,now,change))return false;
+        if(out)*out=s;
+        return true;
+    }
+    void Reset(std::uint32_t origin) noexcept { inbox_.Reset();outbox_.Reset(origin);ready_=false;peers_=0; }
+    bool Ready() const noexcept { return ready_; }
+    std::uint32_t Peers() const noexcept { return peers_; }
+    const Inbox& Received() const noexcept { return inbox_; }
+private:
+    static bool Terminated(const char* puid) noexcept {
+        for(int i=0;i<65;++i)if(!puid[i])return true;
+        return false;
+    }
+    Inbox inbox_;
+    Outbox outbox_;
+    std::uint32_t peers_=0;
+    bool ready_=false;
+};
+
 }  // namespace crew::qmark_net

@@ -18,8 +18,8 @@
 //  - An inbox holds at most Config::inboxCap messages (EDF6Coop: 4096; over it the session is invalidated: a generation
 //    fault); a frame takes at most Config::perFrameCap (support_net.cpp kMostMessages).
 //  - Each machine's frame is support_net.cpp RunSupportNetTick's: not ready -> suspended (the channels told the room is
-//    gone); a new generation -> suspended this frame; else (re)started, its context told, its messages taken, its world's
-//    frame (Bus::world), its context told again. The support handshake (support_protocol.h Session, its own test
+//    gone); a new generation -> suspended this frame; else (re)started, its context told if it moved (ContextMoved), its
+//    messages taken, its world's frame (Bus::world), its context told (the frame's one update when nothing moved). The support handshake (support_protocol.h Session, its own test
 //    support_protocol_test) is its outcome only: Ready Config::handshakeFrames after the start (Endpoint::handshakeFrames
 //    per machine), the room's epoch then (the host picks a new one for every start: Start's same-room resume), the room
 //    ready (peersReady: the channels' joins) once every member is.
@@ -90,6 +90,9 @@ struct Endpoint {
     std::uint64_t stateSequence=0;
     std::map<std::uint32_t,Counter> sent,relayed,received;              // by the message's head word
     unsigned resets=0;                         // RoomWatch resets seen (every channel reset)
+    unsigned updates=0;                        // the channels' updates run (Stack::Update)
+    bool told=false;                           // the room as the channels were last told it (support_net.cpp ContextKey)
+    std::uint64_t toldKey[8]{};
 };
 
 class Bus;
@@ -253,7 +256,21 @@ private:
         room.peersReady=e.running && RoomReady(e);
         return room;
     }
-    void Tell(Endpoint& e) { if(e.stack.Update(RoomOf(e),Now()).resetChannels)++e.resets; }
+    // support_net.cpp CommandContext: the channels told the room (every channel's update).
+    void Tell(Endpoint& e) {
+        const pn::Room room=RoomOf(e);
+        const CommandNetworkContext& c=room.context;
+        const std::uint64_t key[8]={c.ready,c.host,c.linked,room.peersReady,c.epoch,c.hostPeer,c.peerCount,e.gen};
+        std::memcpy(e.toldKey,key,sizeof key);e.told=true;++e.updates;
+        if(e.stack.Update(room,Now()).resetChannels)++e.resets;
+    }
+    // support_net.cpp ContextMoved: the frame's first update only when the room moved since it was last told.
+    bool Moved(Endpoint& e) {
+        const pn::Room room=RoomOf(e);
+        const CommandNetworkContext& c=room.context;
+        const std::uint64_t key[8]={c.ready,c.host,c.linked,room.peersReady,c.epoch,c.hostPeer,c.peerCount,e.gen};
+        return !e.told || std::memcmp(key,e.toldKey,sizeof key)!=0;
+    }
 
     void Suspend(Endpoint& e) { e.running=false;e.readyFrame=ULLONG_MAX;Tell(e); }
     bool Start(Endpoint& e) {
@@ -282,7 +299,7 @@ private:
             if(e.host || (h.running && frame_>=h.readyFrame))e.epoch=hostEpoch_;
             else e.readyFrame=frame_+1;
         }
-        Tell(e);
+        if(Moved(e))Tell(e);   // RunSupportNetTick: a moved room before its messages, else last frame's stands
         const std::uint64_t now=Now();
         for(unsigned taken=0;taken<config_.perFrameCap && !e.inbox.empty();++taken) {
             Wire w=std::move(e.inbox.front());e.inbox.pop_front();
@@ -293,7 +310,7 @@ private:
             e.stack.Receive(peer,At(w.from).puid,w.bytes.data(),w.bytes.size(),now,w.state);
         }
         if(world_)world_(*this,e,now);
-        Tell(e);
+        Tell(e);               // RunSupportNetTick's closing CommandContext: every frame
     }
 
     Config config_;

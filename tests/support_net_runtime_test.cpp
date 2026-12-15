@@ -403,6 +403,9 @@ void Notices() {
     Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）")),"a guest: told it waits for the host's direct link");
     ready=true;host=true;Step();
     Check(!crew::SupportNetNotice(text,200),"the room up: no notice");
+    crew::SupportMissionReturnedToLobby();   // the mission ended: blocked until the next one, nobody left the room
+    for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
+    Check(!crew::SupportNetNotice(text,200),"back in the lobby: no \"a member left or joined\" notice");
     MissionReset();installed=false;
     for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
     Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）")),"no EDF6Coop here: this machine's lack said");

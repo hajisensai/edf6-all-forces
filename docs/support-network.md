@@ -218,10 +218,13 @@ live multiplayer acceptance result.
   "the room's machines changed"）。
 
 `tests/netbus_test.cpp` 在总线上跑生产通道：注册行、编解码和接收逻辑都是生产代码（`sub_support::Protocol`、
-`carrier_drone_net::Protocol`、`qmark_net` Outbox / Inbox、`airdrop_net` Hear / Take / GuestGivesUp、
-`arrival_net` EncodeSink / DecodeSink、`jetlever` Due / Encode / Decode）；测试只写 .cpp 里夹在它们和游戏
-对象之间的几行胶水（标了 glue）。为此抽出的生产接缝：`airdrop_protocol.h` 的 `EncodeRelease` / `Hear` /
-`GuestGivesUp`、`support_arrival_logic.h` 的 `arrival_net`，`airdrop.cpp` / `support_arrival.cpp` 改为调它们。
+`carrier_drone_net::Protocol`、`qmark_net::Link`、`airdrop_net` Hear / Take / GuestGivesUp、
+`arrival_net` EncodeSink / DecodeSink、`jetlever::Book`）；测试只写 .cpp 里夹在它们和游戏对象之间的几行胶水
+（标了 glue：找哪个对象、谁在跑它）。为此抽出的生产接缝：`airdrop_protocol.h` 的 `EncodeRelease` / `Hear` /
+`GuestGivesUp`、`support_arrival_logic.h` 的 `arrival_net`、`qmark_protocol.h` 的 `Link`（房间、发送节奏、
+收件校验）、`jet_lever_protocol.h` 的 `Book`（槽位、节奏、就绪、加入时重发），`airdrop.cpp` /
+`support_arrival.cpp` / `qmark.cpp` / `jet_lever_net.cpp` 改为调它们。总线每台机器每帧的通道更新次数与
+`RunSupportNetTick` 一致：房间变了才在收包前更新一次，帧末必更新一次（`netbus_bus` 校验稳定房间每帧一次）。
 
 ### 一条命令
 
@@ -261,7 +264,8 @@ combined arms、disc、fortress AA。
 
 `netbus_test baseline`：1 房主 + 3 客人，帧 16 ms，单程延迟 40 ms，总线上的全部通道持续活动 60 秒
 （潜艇 2 艘、每人一个 Q 标记、房主的 NPC 战机油门持续变化），每台机器每秒包数 / 字节数。
-只覆盖已接上总线的通道；合包改造前后用同一条命令对比。
+只覆盖已接上总线的通道；合包改造前后用同一条命令对比。（2026-12-15 总线改为每帧一次通道更新后重测，数字不变：
+各通道按时间节奏发送，不随更新次数变。）
 
 | machine | channel | sent pkt/s | sent B/s | relayed pkt/s | relayed B/s | received pkt/s | received B/s |
 |---|---|---:|---:|---:|---:|---:|---:|

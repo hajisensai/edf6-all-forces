@@ -69,6 +69,9 @@ HMODULE module=nullptr;
 using AdmissionReadyFn=std::uint32_t(__cdecl*)();
 AdmissionReadyFn transportAdmissionReady=nullptr;
 bool running=false,blockedUntilMission=false;
+// Why blockedUntilMission (the player's notice while it holds): the room's machines changed (reshaped), the session
+// refused the room it would resume into (rejected: another host or peer layout), or the mission ended (none: the lobby).
+net_notice::Down blockedCause=net_notice::Down::none;
 std::uint32_t commandHostPeer=0;
 ULONGLONG nextResolve=0,lastFrame=~0ULL;   // lastFrame: the GameFrame the tick last ran in
 SRWLOCK worldLock=SRWLOCK_INIT;
@@ -309,7 +312,7 @@ bool Start(const EDF6CoopSnapshot& next,ULONGLONG now) noexcept {
     bool same=resume && next.isHost==snapshot.isHost && next.peerCount==snapshot.peerCount;
     for(std::uint32_t i=0;same && i<=next.peerCount;++i)same=!std::strcmp(staged[i].id,peers[i].id);
     if(resume && !same) {
-        blockedUntilMission=true;
+        blockedUntilMission=true;blockedCause=net_notice::Down::reshaped;
         Log("SUPPORT NET not resumed: the room's machines changed (host=%u peers=%u, were host=%u peers=%u); the next mission starts it again",
             next.isHost,next.peerCount,snapshot.isHost,snapshot.peerCount);
         return false;
@@ -318,7 +321,7 @@ bool Start(const EDF6CoopSnapshot& next,ULONGLONG now) noexcept {
     snapshot=next;running=true;
     commandHostPeer=hostPeer;
     session.Start(next.isHost!=0,next.peerCount,hostPeer,now);
-    if(session.Suspended()){running=false;blockedUntilMission=true;Log("SUPPORT NET not resumed: the session refused the room");return false;}
+    if(session.Suspended()){running=false;blockedUntilMission=true;blockedCause=net_notice::Down::rejected;Log("SUPPORT NET not resumed: the session refused the room");return false;}
     Log("SUPPORT NET application %s: host=%u peers=%u pending=%u",resume ? "resumed" : "started",next.isHost,next.peerCount,
         session.PendingHandshakes());
     return true;
@@ -454,7 +457,7 @@ bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept {
     return true;
 }
 void ResetSupportNet() noexcept {
-    session.Stop();ResetRangeEnemyNetwork();running=false;blockedUntilMission=false;snapshot={};lastFrame=~0ULL;contextTold=false;ResetWorld();
+    session.Stop();ResetRangeEnemyNetwork();running=false;blockedUntilMission=false;blockedCause=net_notice::Down::none;snapshot={};lastFrame=~0ULL;contextTold=false;ResetWorld();
     senderCheckLogs.store(0);
     AcquireSRWLockExclusive(&downLock);downNotice.Reset();ReleaseSRWLockExclusive(&downLock);
     commandHostPeer=0;RegisterPluginChannels();   // their resets: the mission start's plugin net module (modules.cpp)
@@ -481,7 +484,7 @@ void RunSupportNetTick() noexcept {
     if(lastFrame==frame)return;lastFrame=frame;
     const ULONGLONG now=GetTickCount64();
     if(InSession())WorldTick(now);
-    if(blockedUntilMission){NoteDown(net_notice::Down::reshaped);return;}
+    if(blockedUntilMission){NoteDown(blockedCause);return;}
     if(!Cfg().enabled || !InSession() || !Resolve(now)) {
         if(!InSession())NoteTransport("offline",net_notice::Down::none);
         else if(!Cfg().enabled)NoteDown(net_notice::Down::none);
@@ -711,6 +714,7 @@ void NoteSupportMissionPlayerCreated(int index,const ObjRef& object) noexcept {
     ReleaseSRWLockExclusive(&worldLock);
 }
 void SupportMissionReturnedToLobby() noexcept {
+    blockedCause=net_notice::Down::none;   // the mission ended: nothing for the player to fix
     SuspendSupportNet(true);
     ResetPvp(); // verified native scene release, unlike a transient transport readiness loss
     AcquireSRWLockExclusive(&worldLock);

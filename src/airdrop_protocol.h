@@ -139,6 +139,7 @@ inline Heard Hear(std::uint32_t peer,bool hosting,std::uint32_t hostPeer,const v
     return Heard::kept;
 }
 // A guest's drop not told its host's release lets go on its own once the host's longest carry and a margin are past
-// (airdrop.cpp Frame): its own place, which is not the host's.
-inline bool GuestGivesUp(std::uint64_t since,std::uint64_t now) noexcept { return now>=since && now-since>kGuestWaitMs; }
+// (airdrop.cpp Frame): its own place, which is not the host's. A clock behind `since` lets go at once, as the unsigned
+// `now-since>kGuestWaitMs` it replaces did (its difference wraps past the wait).
+inline bool GuestGivesUp(std::uint64_t since,std::uint64_t now) noexcept { return now<since || now-since>kGuestWaitMs; }
 }  // namespace crew::airdrop_net

@@ -100,6 +100,7 @@
 ## 附：新旧版本混房（整合审查【中】，另一提交）
 - 问题：配置武器使用新兵员资源号（如大队默认 rocket 0x201、sniper 0x401），旧版客户端的 `Validate` 只认 1/2，而线上协议版本没变：新房主 + 旧客户端呼叫大队时，旧客户端在事务中途拒绝，界面只显示“未受理/取消”，原因不可见；配置的飞机架数同理（旧 `Validate` 要求等于默认架数）。
 - 取舍：不提升 `EDF6AF_SupportProtocolVersion`/线上 `kVersion`。配套 EDF6Coop 只认 `version()==2` 和 `af-support/2`，提升会让整个扩展传输失效、所有联机支援都不可用；提升线上版本则旧新双方互相丢包，只能看到“联机支援尚未就绪”，同样看不到原因。改为**能力协商**：客户端在 hello 的 `index` 字段宣告 `kCapSoldierVariants`（v2 线格式不变，旧房主的同一校验接受、忽略该字段；旧客户端发 0）。房主 `Session::PeersHave` 只有在本局所有对端都宣告该能力时才按配置的武器/架数规划；否则回退为协议 v2 的计划（步枪资源号 1/2、各呼叫默认架数），支援照常出动，并在房主 HUD（`hudtext.inc supportLegacyPeers`）和日志（`SUPPORT plan: a peer runs an older All Forces ...`）说明“房间里有旧版，本次兵员用步枪、默认架数”。同版本房间行为不变。
+  - **已在 #575 删除**：能力位与旧版回退分支不再存在，全员同版本由房间协议号保证（见 `docs/support-network.md`）。
 - 限制：提示显示在规划的房主机器上；若请求者是另一台新版客户端，它只看到受理/出动状态，看不到回退原因（旧客户端也无从显示新文字）。
 - 测试：`support_protocol_test` Capabilities（能力 hello 在 v2 线格式往返、线版本仍为 2；全新房间 PeersHave 为真；含旧客户端的房间握手照常、PeersHave 为假且 v2 计划被所有端接受并生成；对端更新后以最新 hello 为准）；`support_dispatch_test`（旧对端时大队/小队为步枪 2/1、飞机为默认架数和步枪机组、整个计划只含 v2 资源号、HUD 含说明、关卡重置后清除）。
 
@@ -113,6 +114,7 @@
 - 编队（`support_entry.h AirFormationSlot`）：长机在入口，其余左右交替横向排开，间隔 70 m（直升机 ×0.6），同一高度；不排在入口后方（入口距场地边界只有 30 m，后方会落到场外）。
 - 生成（`support_dispatch.cpp BoardAirborne`）：计划中的飞机资源号为 `kSupportAircraftResource+kSupportAirborneOffset+目录`；机组矩阵 = 所在飞机矩阵。各端创建飞机与机组后，机组用 `CreateSupportSoldierUnregistered` 创建（带 ID 但暂不登记），`npcai.cpp NpcSeatCrewNow` 当场用原版 `RideVehicle` 入座（第一名坐驾驶席，仍然是原生士兵坐真实座位、真实机组驾驶），然后才登记飞机与机组的网络身份——这样不会有原生上车事件先于其他玩家知道对象 ID。房主（或离线/单人世界）随即 `ActivateSupportAircraft(...,airborne=true)`：固定翼按 `jet_spawn.cpp Launch` 的做法以机型巡航速度沿机头方向飞（模式 patrol），直升机经 `HeliCalled`（已有“空中生成时旋翼设为 0.5、不先掉高”的处理），插件飞控当帧接管；对端副本只入座不飞，由原生复制驱动。机组 AI 仍保持冻结到全员确认（Active），`Assign` 对空中飞机不再发登车请求。
 - 联机能力：`kCapAirborneAir`（hello 能力位 2，线格式仍 v2）。房主只有在所有对端都具备该能力时才规划空中支援，否则拒绝并在 HUD（`hudtext supportAirNeedsUpdate`）与日志说明“房间里有旧版，需全员更新”，不会出现一端在地上、一端在空中。新版客户端收到旧版房主的跑道计划（旧资源号）时按旧流程（地面空壳、机组走上去、入座后起飞）执行。
+  - **已在 #575 删除**：能力位与旧版回退分支不再存在，全员同版本由房间协议号保证（见 `docs/support-network.md`）。
 - 删除已无用途的 `RunwayLaneLevel` 及其测试。
 
 ### 测试
