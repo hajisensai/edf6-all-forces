@@ -38,6 +38,7 @@
 #include "vehicle_candidates.h"
 #include "weapon_mount.h"
 #include "edf/weapon.h"
+#include "edf/step_objects.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -243,7 +244,7 @@ bool LineBlocked(const unsigned char* v,const Guns& guns,int gun,bool straight,c
 }
 // The HP an object has left (the fire board's cover), unread: none.
 float HpOf(const unsigned char* o) noexcept {
-    const float hp=Readable(o,kHp+4) ? At<float>(o,kHp) : 0.0f;
+    const float hp=stepobj::Reads(o,kHp+4) ? At<float>(o,kHp) : 0.0f;
     return std::isfinite(hp) && hp>0.0f ? hp : 0.0f;
 }
 

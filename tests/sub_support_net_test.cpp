@@ -1,5 +1,6 @@
 #include "sub_support_state.h"
 #include "command_net.h"
+#include "plugin_net_logic.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -78,8 +79,14 @@ bool Apply(void* user,const SubSupportState& state) noexcept {
     return false;
 }
 ss::Hooks Hooks(Native& n) {return {&n,&Enumerate,&Read,&Apply};}
+// The snapshots go as EDF6Coop state messages (sub_support_net.cpp Publish): recorded like a reliable one.
+bool SendState(std::uint32_t peer,std::uint32_t key,const void* bytes,std::size_t count) noexcept {
+    return key==crew::plugin_net::StateKey(crew::plugin_net::StateStream::subSnapshot,0) && Send(peer,bytes,count);
+}
 CommandNetworkContext Context(bool host=false,std::uint64_t epoch=77,unsigned peers=2) {
-    return {true,host,epoch,host ? 0u : 1u,peers,host ? "host-local" : "guest-local",&Send};
+    CommandNetworkContext c{true,host,epoch,host ? 0u : 1u,peers,host ? "host-local" : "guest-local",&Send};
+    c.sendState=&SendState;
+    return c;
 }
 bool Receive(ss::Protocol& p,const ss::Snapshot& m,std::uint32_t peer=1,const char* puid="host-auth") {
     const auto b=BytesOf(m);return p.Receive(peer,puid,b.data(),b.size(),123456);

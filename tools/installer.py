@@ -2402,6 +2402,46 @@ def check_package() -> int:
     return 0
 
 
+def lost_bundle() -> str | None:
+    """The onefile exe's unpacked folder (sys._MEIPASS, under %TEMP%) when it is gone: build_info.json, which
+    build_release.py always bundles, no longer there. Something outside the installer emptied it while the installer
+    ran (a temp-folder cleaner, an antivirus, or the window process that unpacked it ended while its task went on):
+    the DLLs already loaded stay (Windows keeps them locked), every data file read after that is missing. None when
+    not frozen or the folder is whole."""
+    if not getattr(sys, 'frozen', False):
+        return None
+    if os.path.isfile(os.path.join(bundle_dir(), 'build_info.json')):
+        return None
+    return sys._MEIPASS  # type: ignore[attr-defined]
+
+
+def failed() -> int:
+    """run()'s ending of an unexpected error (inside an except block): the trace and the report offer, but for the
+    unpacked folder deleted under the running installer (lost_bundle), which no code change fixes: that is said
+    plainly instead, with what to do, and not reported."""
+    lost = lost_bundle()
+    if lost is not None:
+        print(tr('\n未完成：安装器运行时把自带的文件解包在临时文件夹 {path}，这个文件夹在安装途中被删掉了'
+                 '（{error}）。常见原因：Windows 存储感知 / 磁盘清理、清理软件或杀毒软件清理了临时文件夹，'
+                 '或打开安装器的那个窗口进程被结束。这不是安装包损坏：先关掉这类清理（或把 {path} 所在的 Temp 文件夹'
+                 '加入例外），再重新运行安装器。武器表与已写入的文件要么保持原样要么完整，不会损坏。',
+                 '\nNot finished: the installer unpacks its own files into the temporary folder {path}, and that folder '
+                 'was deleted while the install ran ({error}). Common causes: Windows Storage Sense / Disk Cleanup, a '
+                 'cleaner or an antivirus emptying the temporary folder, or the window process that opened the '
+                 'installer being ended. The download is not damaged: turn such cleaning off (or exclude the Temp '
+                 'folder of {path}), then run the installer again. The weapon table and files are either intact or '
+                 'unchanged.').format(path=lost, error=sys.exc_info()[1]))
+        return 1
+    traceback.print_exc()
+    print(tr('\n出错了，上面是错误信息。武器表和武器说明要么全部写入、要么已恢复原样；'
+             '生成的模型每个文件要么是新的要么是旧的。问题解决后重新运行安装即可。',
+             '\nSomething went wrong; the error is above. The weapon table and its texts are either all written or back '
+             'as they were; each generated model file is either the new one or the old one. Once the problem is solved, '
+             'run the install again.'))
+    offer_error_report(traceback.format_exc())
+    return 1
+
+
 def run() -> int:
     if sys.argv[1:] == ['--check-package']:
         return check_package()
@@ -2443,23 +2483,9 @@ def run() -> int:
                      'and run the installer again (the weapon table and files are either intact or unchanged).'))
             code = 1
         else:
-            traceback.print_exc()
-            print(tr('\n出错了，上面是错误信息。武器表和武器说明要么全部写入、要么已恢复原样；'
-                     '生成的模型每个文件要么是新的要么是旧的。问题解决后重新运行安装即可。',
-                     '\nSomething went wrong; the error is above. The weapon table and its texts are either all written or back '
-                     'as they were; each generated model file is either the new one or the old one. Once the problem is solved, '
-                     'run the install again.'))
-            offer_error_report(traceback.format_exc())
-            code = 1
+            code = failed()
     except Exception:
-        traceback.print_exc()
-        print(tr('\n出错了，上面是错误信息。武器表和武器说明要么全部写入、要么已恢复原样；'
-                 '生成的模型每个文件要么是新的要么是旧的。问题解决后重新运行安装即可。',
-                 '\nSomething went wrong; the error is above. The weapon table and its texts are either all written or back '
-                 'as they were; each generated model file is either the new one or the old one. Once the problem is solved, '
-                 'run the install again.'))
-        offer_error_report(traceback.format_exc())
-        code = 1
+        code = failed()
     if getattr(sys, 'frozen', False) and not child:
         ask(tr('\n按回车关闭窗口……', '\nPress Enter to close this window...'))
     return code

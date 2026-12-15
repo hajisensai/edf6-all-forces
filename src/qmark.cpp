@@ -51,10 +51,9 @@ struct Tracked {
     float enemyAt[3];
 };
 Tracked tracked[kMaxPeers+1]{};
-qmark_net::Inbox inbox;
-qmark_net::Outbox outbox;
-std::uint32_t peerCount=0;
-bool netReady=false;
+qmark_net::Link link;                 // the room's sender and receiver (qmark_protocol.h; tests/netbus_test.cpp runs it too)
+const qmark_net::Inbox& inbox=link.Received();
+std::uint32_t runOrigin=1;             // the next run's (ResetQMarkNetwork)
 
 // The HUD's copy.
 SRWLOCK viewLock=SRWLOCK_INIT;
@@ -128,7 +127,7 @@ void Publish(ULONGLONG now) noexcept {
     if(ownPoint.on && now<ownPoint.until)
         v[n++]=QMarkView{true,false,-1,{ownPoint.at[0],ownPoint.at[1],ownPoint.at[2]},{},ownPoint.until};   // its making's time
     else ownPoint.on=false;
-    for(std::uint32_t p=1;p<=peerCount && n<kQMarkViews;++p) {
+    for(std::uint32_t p=1;p<=link.Peers() && n<kQMarkViews;++p) {
         const Tracked& t=tracked[p];
         const auto& r=inbox.Peer(p);
         if(inbox.Enemy(p,now) && n<kQMarkViews) {
@@ -214,7 +213,7 @@ void QMarkPlay(QMarkCue cue) noexcept {
 int QMarkTeamEnemies(const void** out,int max) noexcept {
     int n=0;
     const ULONGLONG now=GetTickCount64();
-    for(std::uint32_t p=1;p<=peerCount && n<max;++p) {
+    for(std::uint32_t p=1;p<=link.Peers() && n<max;++p) {
         const Tracked& t=tracked[p];
         if(!inbox.Enemy(p,now) || !npcmark::Alive(t.enemy))continue;
         bool seen=false;
@@ -237,7 +236,7 @@ void QMarkFrame() noexcept {
     // The teammates' marks: the marker (its slot and name, for an enemy and a point mark alike) and the enemy found here,
     // looked for again while either is not; dead enemies let go of here (the pin only).
     bool any=false;
-    for(std::uint32_t p=1;p<=peerCount;++p) {
+    for(std::uint32_t p=1;p<=link.Peers();++p) {
         Tracked& t=tracked[p];
         const bool enemy=inbox.Enemy(p,now);
         if(!enemy && t.enemy)npcmark::Assign(t.enemy,{});
@@ -245,7 +244,7 @@ void QMarkFrame() noexcept {
         if(!t.looked || ((t.slot<0 || (enemy && !t.enemy)) && now-t.lookedAt>=kResolveMs))Look(t,now);
         any=any || static_cast<bool>(t.enemy);
     }
-    if(any){SeenAll s{peerCount};VisitLockPoints(&SeeTracked,&s);}
+    if(any){SeenAll s{link.Peers()};VisitLockPoints(&SeeTracked,&s);}
     Publish(now);
     PlayCues();
 }
@@ -258,29 +257,21 @@ void ResetQMarks() noexcept {
 
 void UpdateQMarkNetwork(bool ready,std::uint32_t peers,bool (*send)(std::uint32_t,const void*,std::size_t) noexcept,
                         std::uint64_t now) noexcept {
-    if(!ready || !send || !peers || peers>kMaxPeers || !QMarkOn()) {
-        if(netReady)ResetQMarkNetwork();
-        return;
-    }
-    if(!netReady || peers!=peerCount) {   // a new room or roster: the peer indexes mean other machines now
-        ResetQMarkNetwork();
-        netReady=true;peerCount=peers;
-    }
+    const bool on=ready && send && QMarkOn() && peers && peers<=kMaxPeers;
+    // A room gone, a new one, or a new roster (the peer indexes mean other machines now): the peers' marks go with it.
+    if(link.Ready() ? !on || peers!=link.Peers() : on)ResetQMarkNetwork();
+    if(!link.Room(on,peers,runOrigin))return;
     qmark_net::State s;
-    if(!OwnState(&s,now) || !outbox.Due(s,now))return;
-    const qmark_net::State out=outbox.Stamp(s,now);
     unsigned char bytes[qmark_net::kWireSize];
-    if(!qmark_net::Encode(out,bytes,sizeof(bytes)))return;
+    if(!OwnState(&s,now) || !link.Out(s,now,bytes))return;
     for(std::uint32_t p=1;p<=peers;++p)send(p,bytes,sizeof(bytes));
 }
 
 bool ReceiveQMarkNetwork(std::uint32_t peer,const char* puid,const void* bytes,std::size_t size,std::uint64_t now) noexcept {
     if(!qmark_net::Owned(bytes,size))return false;
     qmark_net::State s;
-    if(!netReady || !peer || peer>peerCount || !puid || !std::memchr(puid,0,65) || !QMarkOn() ||
-       !qmark_net::Decode(bytes,size,s))return true;   // ours, but nothing to take (malformed, newer, not now)
     qmark_net::Change change=qmark_net::Change::none;
-    if(!inbox.Receive(peer,s,now,&change))return true;
+    if(!QMarkOn() || !link.In(peer,puid,bytes,size,now,&s,&change))return true;   // ours, but nothing to take now
     Tracked& t=tracked[peer];
     if(std::strcmp(t.puid,puid) || std::memcmp(t.marker,s.marker,32) || std::memcmp(t.target,s.target,32)) {
         Drop(t);
@@ -297,11 +288,9 @@ bool ReceiveQMarkNetwork(std::uint32_t peer,const char* puid,const void* bytes,s
 
 void ResetQMarkNetwork() noexcept {
     for(auto& t:tracked)if(t.enemy || t.looked)Drop(t);
-    inbox.Reset();
-    std::uint32_t origin=0;
-    if(rand_s(&origin))origin=static_cast<std::uint32_t>(GetTickCount64());
-    outbox.Reset(origin|1u);
-    netReady=false;peerCount=0;
+    if(rand_s(&runOrigin))runOrigin=static_cast<std::uint32_t>(GetTickCount64());
+    runOrigin|=1u;
+    link.Reset(runOrigin);
 }
 
 int QMarkViews(QMarkView* out,int max) noexcept {

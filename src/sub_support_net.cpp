@@ -1,5 +1,6 @@
 #include "sub_support_state.h"
 #include "command_net.h"
+#include "plugin_net_logic.h"
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -94,11 +95,11 @@ bool Decode(const void* data,std::size_t size,Snapshot& result) noexcept {
 void Protocol::Reset() noexcept {
     if(epoch_)retiredEpoch_=epoch_; // retain no world IDs, only the retired replay namespace
     ready_=host_=retry_=sent_=false;epoch_=sequence_=revision_=lastSend_=received_=0;
-    hostPeer_=peerCount_=0;localPuid_[0]=hostPuid_[0]=0;send_=nullptr;current_={};
+    hostPeer_=peerCount_=0;localPuid_[0]=hostPuid_[0]=0;send_=nullptr;sendState_=nullptr;current_={};
     for(auto& applied:applied_)applied={};
 }
 bool Protocol::SetContext(const CommandNetworkContext& c) noexcept {
-    const bool valid=c.ready && c.epoch && c.send && c.peerCount<=1024 && ValidPuid(c.localPuid) &&
+    const bool valid=c.ready && c.epoch && c.send && c.sendState && c.peerCount<=1024 && ValidPuid(c.localPuid) &&
         (c.host ? c.hostPeer==0 : c.hostPeer && c.hostPeer<=c.peerCount);
     if(!valid || c.epoch==retiredEpoch_){Reset();return false;}
     const bool changed=!ready_ || host_!=c.host || epoch_!=c.epoch || hostPeer_!=c.hostPeer ||
@@ -106,7 +107,7 @@ bool Protocol::SetContext(const CommandNetworkContext& c) noexcept {
     if(changed) {
         Reset();
         if(c.epoch==retiredEpoch_)return false;
-        ready_=true;host_=c.host;epoch_=c.epoch;hostPeer_=c.hostPeer;peerCount_=c.peerCount;send_=c.send;
+        ready_=true;host_=c.host;epoch_=c.epoch;hostPeer_=c.hostPeer;peerCount_=c.peerCount;send_=c.send;sendState_=c.sendState;
         std::memcpy(localPuid_,c.localPuid,std::strlen(c.localPuid)+1);
     }
     return true;
@@ -148,7 +149,10 @@ void Protocol::Publish(std::uint64_t now) noexcept {
     // A single failed peer leaves retry_ set so the whole current snapshot is
     // retried next update; successful peers safely ignore unchanged revisions.
     current_=next;revision_=nextRevision;retry_=false;sent_=true;lastSend_=now;
-    for(std::uint32_t peer=1;peer<=peerCount_;++peer)if(!send_(peer,bytes,size))retry_=true;
+    // The whole table every 100 ms, the latest replacing the previous (the receiver drops one not newer: `sequence`): an
+    // EDF6Coop state message, outside the reliable backlog (a lost one is the next one's).
+    const std::uint32_t key=plugin_net::StateKey(plugin_net::StateStream::subSnapshot,0);
+    for(std::uint32_t peer=1;peer<=peerCount_;++peer)if(!sendState_(peer,key,bytes,size))retry_=true;
 }
 bool Protocol::Receive(std::uint32_t peer,const char* puid,const void* data,std::size_t size,std::uint64_t now) noexcept {
     (void)now; // native callbacks translate remaining times using their own game clock

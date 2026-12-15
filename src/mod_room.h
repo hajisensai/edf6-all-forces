@@ -201,7 +201,13 @@ namespace crew {
 // 53: TDIG v8, depth depends on the placed collision field.
 // 54 (2026-12-14): the units' own goals (npc_goal_logic.h) and their map marks (command protocol v13 Kind::goal); a build of
 //     53 would neither run them nor decode the host's goals.
-constexpr std::int64_t kAllForcesRoomProtocol=54;
+// 55 (2026-12-15): the support hello announces no capability bits (support_protocol.h: kCapSoldierVariants, kCapAirborneAir,
+//     kCapTransports and kCapLoadout and every host fallback for a peer without one removed). A build of 54 would read this
+//     build's hellos as an older peer's and plan rifles, the call's own load and no air support for the room.
+// 56 (2026-12-15): EDF6Coop extension ABI 3 (EDF6Coop 2.11.0, af-support/3): per-peer links, a member's own link ending is
+//     that member's alone (support_protocol.h Session::LinkDown, the channels' per-peer left / joined), each channel on its
+//     lane; the support hello carries no detail bits. A build of 55 speaks extension ABI 2 and is refused by its EDF6Coop.
+constexpr std::int64_t kAllForcesRoomProtocol=56;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

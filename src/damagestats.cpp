@@ -26,6 +26,7 @@
 #include "edf/host.h"
 #include "edf/patch.h"
 #include "edf/world_tables.h"
+#include "edf/step_objects.h"
 #include "hudtext.h"
 #include "layout.h"
 #include "memory.h"
@@ -291,13 +292,16 @@ struct After {
 };
 bool ReadAfter(const unsigned char* obj,const unsigned char* gdi,After& a) noexcept {
     __try {
-        if(!Readable(obj,kTeam+4) || !Readable(gdi,kGdiTeam+4))return false;
+        // The damaged object is the game's own scene object (stepobj: no page query); the damage info is not one.
+        if(!stepobj::Reads(obj,kTeam+4) || !Readable(gdi,kGdiTeam+4))return false;
         a.hp=At<float>(obj,kHp);
         a.dead=obj[kDead]!=0;
         a.team=At<std::int32_t>(gdi,kGdiTeam);
         a.objTeam=At<std::int32_t>(obj,kTeam);
         const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
-        a.attacker=ctrl && Readable(ctrl,0x10) && At<std::int32_t>(ctrl,0x8)>0 ? At<unsigned char*>(gdi,kGdiAttacker) : nullptr;
+        // The attacker's block is readable when the System holds the attacker by it this period (stepobj), else asked.
+        const auto attacker=At<unsigned char*>(gdi,kGdiAttacker);
+        a.attacker=ctrl && (stepobj::ControlOf(attacker)==ctrl || Readable(ctrl,0x10)) && At<std::int32_t>(ctrl,0x8)>0 ? attacker : nullptr;
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -393,7 +397,7 @@ AreaFn areaNext=nullptr;
 
 Before Read(const unsigned char* obj) noexcept {
     __try {
-        if(Readable(obj,kHp+4))return Before{At<float>(obj,kHp),obj[kDead]!=0,true};
+        if(stepobj::Reads(obj,kHp+4))return Before{At<float>(obj,kHp),obj[kDead]!=0,true};
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     return Before{0.0f,false,false};
 }
@@ -440,7 +444,7 @@ bool KeyTarget(const void* o) noexcept {
     static Known known[128];
     static int knowns=0;
     __try {
-        if(!o || !Readable(o,8))return false;
+        if(!o || !stepobj::Reads(o,8))return false;   // Gather's enemies: scene objects (stepobj)
         const void* vt=At<const void*>(o,0);
         for(int i=0;i<knowns;++i)if(known[i].vtable==vt)return known[i].key;
         bool key=false;
