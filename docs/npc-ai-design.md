@@ -600,3 +600,19 @@ PerfProbe=1 且 Debug=1 时，每个 PerfTick 周期打一行 `PERF NPCMT on|off
 - **MapRay 在池线程上调用 Havok**：调用链是 0x11A7EE0 → hknpWorld vtable slot 54 → 0xE4D160，读 TLS `gs:[0x58]`，由 0x97E1D0 按线程懒建上下文（docs/havok-mt-re.md §7.3、§8）。Havok 堆在这些线程上是否线程安全，目前只是推断，没有实证。实机要看的是 `NPCMT fault` 和崩溃。
 - **落地射线挪到池线程**：每士兵每帧最多多 2×8 次池线程 CastRay（`mt::FloorQ` 两端各一次 `MapFloorRay`，`map_floor.h` 每次最多看 `kMaxHits`=8 个命中），与 MapRay 同一条 Havok 路径，风险同上。
 - **fork 的额外开销**：Prime 要把本帧所有敌人过一遍。锚点不再按指针保存、fork 时也不再问 Readable（2026-12-15，base-1214 stress:100 这一处 QueryPages 约 3.4 ms/帧）：Remember 时锚点若是某个 System 持有对象的位置（地址减 kPosition 在 stepobj 表里），存 {对象, 控制块}，fork 时 System 仍按同一控制块持有它才读位置（本周期保活，不问页），否则不猜；其余锚点（小队点、世界点、局部变量）在 Remember 时按值复制。猜错只影响命中率（PickTarget 按 kNear 认答案，不符就当场问），不影响行为。
+
+### 12.5 原版士兵自己的索敌（2026-12-15）
+
+npc-step3 的 stress:100 里，原版 Think 约 7 ms/步，其中约一半是 `AssultSoldier` slot 7 在 `0x59777B` 调敌队遍历 `0x5E0F20`。触发条件是倒计时 `+0x1CE0` 到期（每 60–119 次 Think 一次），每次把所有敌对队伍的红黑树走一遍，每个成员经两次间接调用（遍历器的适配器，再到 SearchAttackTarget `0x17D24C0` 的 slot 1 `0x598C50`，中间还串着 Proteus 的 `SearchHook`）。
+
+slot 1 对每个被访问的成员（成员不带 `+0x2E8`，也不带 `+0x380` bit 7）做这几件事：
+- `++count`（functor `+0x20`，士兵存进 `+0x1D3C`，用来判断敌人是否成群出现）；
+- 若 `+0x4A0` 置位，算 `s = sqrtss((dx² + dy²) + dz²)`，严格小于 best 才替换 best（`+0x10`）和结果（`+0x18`）。
+
+count 要求每个成员都读一遍，空间格子帮不上，所以这里只换掉遍历方式：`target_grid::Members` 按集合顺序给每队缓存一份对象指针数组，然后扁平扫描，并按 8 个提前量预取对象的四条缓存行。
+- 数组在以下情况重建：插入 / 删除钩子（`0x5E0C52` / `0x5E1CD8`，与 target_grid 同一对钩子）标脏，集合头或大小变化，rows 搬家，或步号（FrameKey）变化。
+- 对象的字段扫描时现读。
+- d² 大于当前 best 的 d² 时跳过开方：sqrt 单调，跳过不会改变结果。
+- Proteus 优先区开着、slot 被别的模块串接、或 functor 不是原版时，一律走原版遍历。
+
+等价性由 `target_grid_test` 验证：在私有映射的 EDF.dll 上用真 walk 和真 slot 1 对照，57,445 次 result、best 位、count 全部相同；把加法顺序改成 `(dx²+dz²)+dy²` 会出 79 次不一致，测试变红。冷缓存计时（2600 敌，对象 0x3000 字节，打散）为 40 us 对 21 us 每次；热缓存两者持平。Debug=1 时每 64 次抽 1 次跑原版对照（`TARGETGRID SEARCH MISMATCH`）。
