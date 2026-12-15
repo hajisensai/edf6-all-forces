@@ -77,6 +77,7 @@
 #include "havok_mt.h"
 #include "texture_pool.h"
 #include "object_update_mt.h"
+#include "scene_pool.h"
 #include "floatgun.h"
 #include "firstperson.h"
 #include "thermal.h"
@@ -222,6 +223,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kHavokMultithread,"havok multithread",kLoadOnly) \
     M(kTexturePool,"texture pool",kLoadOnly) \
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
+    M(kScenePool,"scene pool",kLoadOnly) \
     M(kGunnerRecoil,"gunner recoil",kLoadOnly) \
     M(kStoreRecoil,"store recoil",kLoadOnly) \
     M(kSidecar,"sidecar",nullptr) \
@@ -478,6 +480,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kPhysics,&Install<&InstallPhysics>},        // vehicle chassis welding and the giants' contact cap (physics.cpp), the sidecar's level hook
     {IP::kFeatures,Id::kHavokMultithread,&Install<&InstallHavokMultithread>},   // the physics step on the game's Havok worker threads (ini HavokMultithread; havok_mt.cpp)
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
+    {IP::kFeatures,Id::kScenePool,&Install<&InstallScenePool>},   // the stock xgs job pool's batches on the plugin's pool (ini ScenePool; scene_pool.cpp)
     {IP::kFeatures,Id::kGunnerRecoil,&Install<&InstallGunnerRecoil>},   // a remote gunner's recoil on the vehicle's authority (gunnerrecoil.cpp)
     {IP::kFeatures,Id::kStoreRecoil,&Install<&InstallStoreRecoil>},     // the 403's store holders past its seats: the hull push, not a seat's jitter (storerecoil.cpp)
     {IP::kFeatures,Id::kSidecar,&Install<&InstallSidecar>},        // the sidecar motorcycle's gunner (sidecar.cpp)

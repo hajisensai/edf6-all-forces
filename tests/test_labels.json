@@ -9263,6 +9263,23 @@
    ],
    "scripts": []
   },
+  "scene_pool": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "scene_pool_sigs": {
+   "labels": [
+    "plugin-core",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/scene_pool_sig_audit.py"
+   ]
+  },
   "scope_crosshair": {
    "labels": [
     "plugin-air",

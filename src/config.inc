@@ -89,8 +89,11 @@
     int chassisQuality=9;           // the hknp quality preset the car chassis is moved to while BodyQualityUpgrade is on (9 VEHICLE)
     bool bodyFlipBackface=false;    // experimental: body flag 0x2000 on the chassis while BodyQualityUpgrade is on; where the engine reads it is not known
     bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); sampled at physics reset; on since the game tests (docs/havok-mt-re.md §13)
+    int havokWorkers=0;             // the Havok worker pool's thread count set through the pool's own setNumThreads 0x130FF70 before a step (havok_mt.cpp); 0 the stock count (physical cores - 1, hkHardwareInfo 0x20B8470+0x18); read every step (docs/havok-mt-re.md §14)
     bool havokCastCull=true;        // ...exact conservative separation at the solve-finalization convex cast site
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/object-update-mt-re.md)
+    bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/scene-pool-re.md)
+    bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/bullet-expand-cull-re.md)
     bool soldierSearchFlat=true;    // the stock soldiers' own enemy search (AssultSoldier slot 7, 0x59777B) scans each hostile set's objects from a flat copy of its order instead of the tree walk, the same answer bit for bit (target_grid.cpp Members); read every search
     int targetGridCell=32;          // the cell (m) of the nearest-enemy pick's team grids (target_grid.h; the grid doubles it when the members spread); read at each step's build
@@ -769,8 +772,11 @@
     n.chassisQuality=ReadInt(L"ChassisQuality",static_cast<DWORD>(n.chassisQuality));
     n.bodyFlipBackface=ReadBool(L"BodyFlipBackface",n.bodyFlipBackface);
     n.havokMultithread=ReadBool(L"HavokMultithread",n.havokMultithread);
+    n.havokWorkers=ReadInt(L"HavokWorkers",static_cast<DWORD>(n.havokWorkers));
     n.havokCastCull=ReadBool(L"HavokCastCull",n.havokCastCull);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
+    n.scenePool=ReadBool(L"ScenePool",n.scenePool);
+    n.scenePoolHelp=ReadBool(L"ScenePoolHelp",n.scenePoolHelp);
     n.expandCull=ReadBool(L"ExpandCull",n.expandCull);
     n.soldierSearchFlat=ReadBool(L"SoldierSearchFlat",n.soldierSearchFlat);
     n.targetGridCell=ReadInt(L"TargetGridCell",static_cast<DWORD>(n.targetGridCell));
@@ -1319,6 +1325,7 @@
     Fix("CarrierLaserBreak",n.carrierLaserBreak,0.0f,1.0f);
     n.ragdollQuality=static_cast<int>(FixInt("RagdollQuality",n.ragdollQuality,1,13));
     n.chassisQuality=static_cast<int>(FixInt("ChassisQuality",n.chassisQuality,1,13));
+    n.havokWorkers=static_cast<int>(FixInt("HavokWorkers",n.havokWorkers,0,31));
     n.objectUpdateMT=static_cast<int>(FixInt("ObjectUpdateMT",n.objectUpdateMT,0,1));
     n.targetGridCell=static_cast<int>(FixInt("TargetGridCell",n.targetGridCell,4,64));
     n.particleSoftCap=static_cast<int>(FixInt("ParticleSoftCap",n.particleSoftCap,0,20000));

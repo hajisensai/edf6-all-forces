@@ -20,6 +20,7 @@
 #include "edf/step_prefetch.h"
 #include "net_counters.h"
 #include "object_update_mt.h"
+#include "scene_pool.h"
 #include "havok_mt.h"
 #include "bullet_expand_cull.h"
 #include "particle_throttle.h"
@@ -1284,6 +1285,7 @@ void Report(unsigned frames) noexcept {
     ReportWorldTasks(tickMs);
     if(taskTrace)ReportTaskGraphs();
     ReportObjectUpdateMT(frames);
+    ReportScenePool(frames);
     ReportBulletExpandCull(frames);
     ReportParticleThrottle(frames);
     for(auto& graphs:havokGraphs)graphs={};

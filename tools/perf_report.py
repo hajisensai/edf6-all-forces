@@ -54,6 +54,10 @@ STEP_PHASES = ('setup2', 'ai_update', 'pre_update', 'havok_update', 'object_upda
 # The draw recording's parts (cpu-1): the camera's projection and Umbra, the xgs pool's flush, the rest.
 DRAW_PARTS = ((0x118DFF0, 'camera / Umbra 0x118DFF0'), (0x1197090, 'pool flush 0x1197090'))
 POOL_WAIT = 0x65F10   # the xgs pool's join: each phase ends waiting on its workers here (docs/reviews cpu-7)
+# With ScenePool on, 0x65F10's entry jumps to the plugin's join (src/scene_pool.cpp, docs/scene-pool-re.md): no frame
+# of 0x65F10 is on the stack then, the plugin's HookJoin is (named from the run's PDB). The time in it (waiting, or with
+# ScenePoolHelp running the batch's chunks) is the same phase's wait on the pool, so it keeps the same key.
+POOL_JOIN_HOOK = 'crew::HookJoin'
 # Thread roles by a function on the stack (docs/frame-pacing-re.md, havok-mt-re.md section 12, aiworld-re.md), the
 # first that matches. 0x3E630 last: every xgs thread starts there (the game thread too, M001 2026-11-24), so it only
 # says "an xgs thread" when nothing more specific is on the stacks.
@@ -1042,11 +1046,19 @@ def bucket(table: tuple, ret: int) -> str:
     return label
 
 
-def phase_of(img: Image, st: list[str], plug=None) -> tuple[str, int, list[int | None], list[int | None]]:
+def in_pool_join(plug: Plugins | None, frames: list[str]) -> bool:
+    """A plugin frame of these is in the plugin's xgs pool join (POOL_JOIN_HOOK)."""
+    return plug is not None and any(is_plugin(f) and plug.func(f, j == 0)[1] == POOL_JOIN_HOOK
+                                    for j, f in enumerate(frames))
+
+
+def phase_of(img: Image, st: list[str],
+             plug: Plugins | None = None) -> tuple[str, int, list[int | None], list[int | None]]:
     """(phase, the index of the frame that names it, the stack's RVAs, their functions' starts) of a game thread stack:
-    a System::update phase (the draw split into its parts, a phase's wait on the xgs pool apart), else the
-    Application::Update call or the main loop's part it is in. With `plug` (names the plugin's frames): a stack the
-    sampler's walk ended at one of CAVE_PHASES's caves is in that cave's phase."""
+    a System::update phase (the draw split into its parts, a phase's wait on the xgs pool apart: in 0x65F10, or in the
+    plugin's join that replaces it when `plug` names the run's DLL), else the Application::Update call or the main
+    loop's part it is in. With `plug` (names the plugin's frames): a stack the sampler's walk ended at one of
+    CAVE_PHASES's caves is in that cave's phase."""
     rvas = [frame_rva(f) for f in st]
     starts = [img.start(r) if r is not None else None for r in rvas]
     if SYSTEM_UPDATE in starts:
@@ -1058,7 +1070,7 @@ def phase_of(img: Image, st: list[str], plug=None) -> tuple[str, int, list[int |
         below = set(starts[:i])
         if key.startswith('setup: draw'):
             key = 'draw: ' + next((n for fn, n in DRAW_PARTS if fn in below), 'the rest')
-        elif POOL_WAIT in below:
+        elif POOL_WAIT in below or in_pool_join(plug, st[:i]):
             key += ' (waiting on the xgs pool 0x65F10)'
         return key, i, rvas, starts
     if APP_FRAME in starts:

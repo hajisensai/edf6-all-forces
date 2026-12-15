@@ -119,89 +119,6 @@ void GateHit(unsigned char* src,unsigned gate) noexcept {
     }
 }
 
-// The System batches are synchronous and adjacent to their join.
-// Join is installed first, so a partially installed pair stays stock.
-namespace sj=scenejobs;
-struct NativeFlight {
-    sj::Batch batch;
-    sj::Ranges ranges;
-    unsigned char* active;
-    LONGLONG began;
-    bool measured;
-    bool customEvents;
-};
-struct JobCounts {
-    unsigned batches,jobs,groups,signalled,available,shortBatches;
-    LONGLONG ticks;
-};
-thread_local NativeFlight flight{};
-thread_local JobCounts jobCounts{};
-
-void DispatchScene(unsigned char* pool,sj::Loop fn,void* records,int jobs) noexcept {
-    auto& f=flight;
-    const auto stock=reinterpret_cast<sj::Dispatch>(image+sj::kDispatch);
-    if(f.active || !Cfg().objectUpdateMT || fn!=reinterpret_cast<sj::Loop>(image+sj::kLoop) || !records) {
-        stock(pool,fn,records,jobs);
-        return;
-    }
-    f.measured=Cfg().perfProbe!=0;
-    LARGE_INTEGER stamp{};
-    if(f.measured)QueryPerformanceCounter(&stamp);
-    f.began=stamp.QuadPart;
-    auto& batch=f.batch;
-    if(!batch.Prepare(pool,image+sj::kWorkerVtable,jobs)) {
-        stock(pool,fn,records,jobs);
-        return;
-    }
-    const int width=sj::GroupWidth(jobs,batch.total);
-    f.ranges={fn,records,jobs,width};
-    const int groups=f.ranges.Groups();
-    batch.wake=sj::WorkersFor(jobs,batch.total);
-    const auto loop=width==1 ? fn : &sj::Ranges::Run;
-    void* const data=width==1 ? records : &f.ranges;
-    f.active=pool;
-    f.customEvents=batch.wake<batch.total && batch.Begin(pool,loop,data,groups);
-    if(!f.customEvents)stock(pool,loop,data,groups);
-    if(f.measured) {
-        ++jobCounts.batches;
-        jobCounts.jobs+=jobs;
-        jobCounts.groups+=groups;
-        jobCounts.available+=batch.total;
-        jobCounts.signalled+=f.customEvents ? batch.wake : batch.total;
-        jobCounts.shortBatches+=f.customEvents;
-    }
-}
-void JoinScene(unsigned char* pool) noexcept {
-    const auto stock=reinterpret_cast<sj::Join>(image+sj::kJoin);
-    auto& f=flight;
-    if(pool!=f.active) {stock(pool);return;}
-    if(f.customEvents)f.batch.Finish(pool,stock);
-    else stock(pool);
-    f.active=nullptr;
-    if(f.measured) {
-        LARGE_INTEGER stamp{};
-        QueryPerformanceCounter(&stamp);
-        jobCounts.ticks+=stamp.QuadPart-f.began;
-    }
-}
-unsigned InstallSceneJobs() noexcept {
-    auto matches=[](const CodeRange& code) {
-        const unsigned n=code.end-code.begin;
-        return edf::Readable(image+code.begin,n) && Fnv1a64(image+code.begin,n)==code.fnv;
-    };
-    for(const auto& code:sj::kProtocol)if(!matches(code))return 0;
-    if(objmt::At<void*>(image,sj::kWorkerVtable)!=image+0x662E0)return 0;
-    unsigned count=0;
-    for(const auto& pair:sj::kPairs) {
-        if(!matches(pair))continue;
-        bool changed=false;
-        if(!edf::RedirectCall(image+pair.end-5,image+sj::kJoin,reinterpret_cast<void*>(&JoinScene),changed))continue;
-        const unsigned dispatch=pair.begin+(pair.end-pair.begin==32 ? 18 : 24);
-        if(edf::RedirectCall(image+dispatch,image+sj::kDispatch,reinterpret_cast<void*>(&DispatchScene),changed))++count;
-    }
-    return count;
-}
-
 bool Verify() noexcept {
     for(const auto& r:kCodeRanges) {
         const auto* const code=image+r.begin;
@@ -263,7 +180,6 @@ bool InstallObjectUpdateMultithread() noexcept {
         edf::RedirectCall(image+kRegisterAttachment,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterFortress<true>),changed);
     Log("OBJMT fortress battery=%d attachment=%d",battery,attachment);
     installed=insect || human || battery;
-    if(installed)Log("OBJMT scene task batches %u/7 installed",InstallSceneJobs());
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;
@@ -283,12 +199,6 @@ bool PrepareTerrainQueries() noexcept {
 
 void ReportObjectUpdateMT(unsigned frames) noexcept {
     if(!installed)return;
-    if(jobCounts.batches) {
-        const auto& j=jobCounts;
-        Log("PERF SCENE batches=%u jobs=%u groups=%u signals=%u available=%u reduced=%u ms=%.4f",
-            j.batches,j.jobs,j.groups,j.signalled,j.available,j.shortBatches,static_cast<double>(j.ticks)*tickMs);
-        jobCounts={};
-    }
     Stats& s=engine.stats;
     const auto warm=edf::TakePrefetchStats();
     if(Cfg().perfProbe && warm.submitted)

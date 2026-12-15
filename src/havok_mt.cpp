@@ -1,4 +1,4 @@
-// hknp 物理步进多线程（havok_mt_logic.h、docs/havok-mt-re.md）：游戏建好了 15 个 worker 却从不让它们处理任务队列，
+// hknp 物理步进多线程（havok_mt_logic.h、docs/havok-mt-re.md）：游戏按物理核数 − 1 建好了 worker（8 核上 7 个）却从不让它们处理任务队列，
 // 这里每帧在步进前把 pool 接到队列上，复位释放它们之前先 close 队列并等 worker 退出。
 // 挂接与复位由游戏线程执行。原生查询任务还可计算战舰地面采样，worker 只读物理世界，写独立结果。
 // 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/havok-mt-re.md §1、§3、§11。
@@ -142,6 +142,48 @@ const char* RefusalText(StepAction a) noexcept {
     }
 }
 
+// ini HavokWorkers（A/B 测量用）：worker 数改成目标值。原版 0x118F1A9 建池时取 [hkHardwareInfo+0x18] − 1 = 物理核数 − 1，
+// 这里的 0 就是同一个式子；N 封顶到逻辑核数 − 1（Havok 的每线程静态表 0x20BEA00 / 0x20C43C0 各 32 项，线程序号 ≤ 31）。
+// 改动走原版 setNumThreads 0x130FF70（pool vt 槽 10）：close → waitForCompletion → 增删线程 → reopen → processTaskQueue，
+// 与原版自己改线程数的顺序相同。只在步进前、pool 正处理本队列时调：此刻队列里没有任务（上一步的图已跑完，
+// 地面采样批次同步完成），worker 都睡在队列信号量上。docs/havok-mt-re.md §14。
+using SetThreadsFn=void(*)(void* pool,int threads);
+int StockHavokWorkers() noexcept {
+    __try {
+        const auto* hw=At<const unsigned char*>(image,kHardwareInfo);
+        return hw ? At<std::int32_t>(hw,kHardwarePhysicalCores)-1 : -1;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
+}
+bool resizeRefused=false;
+// 插件调过 setNumThreads 之后才为真。HavokWorkers=0 且从没改过时不碰线程数：原版建多少就是多少，
+// 不经 WorkerCap（逻辑核数 − 1）截断后再去调 setNumThreads（例如物理核数 − 1 超过逻辑核数 − 1 的亲和受限进程）。
+bool resized=false;
+void ApplyWorkerCount(unsigned char* pool,int current) noexcept {
+    const int want=Cfg().havokWorkers;
+    if(want<=0 && !resized)return;
+    int target=want>0 ? want : StockHavokWorkers();
+    const int logical=static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    const int cap=WorkerCap(logical);
+    if(target>cap)target=cap;
+    if(target<1 || target==current)return;
+    const void* slot=nullptr;
+    __try { slot=At<void* const*>(pool,0)[kPoolSetThreadsSlot]; } __except(EXCEPTION_EXECUTE_HANDLER){slot=nullptr;}
+    if(slot!=image+kSetNumThreads) {
+        if(!resizeRefused)Log("HAVOKMT worker count not changed: pool vt slot 10 is %p, not setNumThreads",slot);
+        resizeRefused=true;
+        return;
+    }
+    LARGE_INTEGER t0{},t1{},f{};
+    QueryPerformanceCounter(&t0);
+    reinterpret_cast<SetThreadsFn>(image+kSetNumThreads)(pool,target);
+    resized=true;
+    QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&f);
+    int now=-1;
+    __try { now=At<std::int32_t>(pool,kPoolThreads); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    Log("HAVOKMT worker threads %d -> %d (ini HavokWorkers=%d, stock %d), %.3f ms",current,now,want,StockHavokWorkers(),
+        static_cast<double>(t1.QuadPart-t0.QuadPart)*1000.0/static_cast<double>(f.QuadPart));
+}
+
 // 步进前（0x119932F，原来调 ret 0 的 0x118F270），游戏线程，rcx = holder。
 void BeforeStep(unsigned char* holder) noexcept {
     solvepairs::Publish();
@@ -159,7 +201,10 @@ void BeforeStep(unsigned char* holder) noexcept {
     StepView v;
     unsigned char* pool=nullptr;unsigned char* queue=nullptr;
     const StepAction action=ReadStep(holder,v,pool,queue) ? DecideStep(v) : StepAction::unreadable;
-    if(action==StepAction::none)return;
+    if(action==StepAction::none) {
+        if(v.attached && v.attached==v.queueAddr && v.processing)ApplyWorkerCount(pool,v.threads);
+        return;
+    }
     if(action!=StepAction::attach) {
         if(action!=lastRefusal || pool!=lastRefusedPool)
             Log("HAVOKMT not attached (pool %p, queue %p): %s; the step stays on the game thread",pool,queue,RefusalText(action));
