@@ -509,6 +509,54 @@ void PrefetchChecks() {
     Check(!past,"the speed capped: 4000 m/s leads no farther than 400 m/s");
 }
 
+// The let-go items' Preloads against the render thread (the 4344 m jump's purecall): a frame's draw, recorded at the
+// frame's start, runs under that frame's steps and is done at its end's fence. Items attached are in every draw
+// recorded while they are; a block torn down in the steps lets its items go and the same tick (and every one after)
+// releases what is due. Nothing may be freed while a draw that holds it runs, and everything is freed in the end.
+void RetireChecks() {
+    constexpr int kItems=40;
+    sp::RetireQueue<int> q;
+    q.Reserve(kItems);
+    Check(q.Capacity()>=kItems,"the retire queue reserved");
+    bool attached[kItems],freed[kItems]{};
+    for(bool& a:attached)a=true;
+    std::uint64_t fences=0;
+    bool underDraw=false,doubleFree=false;
+    for(int frame=0;frame<8;++frame) {
+        bool drawing[kItems];                         // the draw recorded at this frame's start, running under its steps
+        for(int i=0;i<kItems;++i)drawing[i]=attached[i];
+        // The steps: frame 2 jumps (every item let go at once, detached first); frame 3 its expiries ticked again.
+        if(frame==2)
+            for(int i=0;i<kItems;++i){attached[i]=false;Check(q.Push(i,fences),"a let-go item retired");}
+        q.Release(fences,[&](int& i){doubleFree=doubleFree || freed[i];underDraw=underDraw || drawing[i];freed[i]=true;});
+        ++fences;                                     // the frame's end: its draw done
+    }
+    Check(!underDraw,"no Preload freed while a draw that holds it runs (the jump's purecall)");
+    Check(!doubleFree,"each retired item freed once");
+    bool all=true;
+    for(bool f:freed)all=all && f;
+    Check(all && q.Size()==0,"every retired item freed once its fences passed");
+    // Not before kRetireFences ends, freed at it, in the order let go.
+    sp::RetireQueue<int> r;
+    r.Reserve(3);
+    r.Push(7,10);r.Push(8,11);r.Push(9,12);
+    std::vector<int> out;
+    auto take=[&](int& v){out.push_back(v);};
+    Check(r.Release(10,take)==0 && r.Release(11,take)==0,"not freed before two fences");
+    Check(r.Release(12,take)==1 && out.size()==1 && out[0]==7 && r.Size()==2,"freed at the second fence, the rest kept");
+    Check(r.Release(14,take)==2 && out.size()==3 && out[1]==8 && out[2]==9,"the rest freed in order");
+    Check(!sp::RetireDue(5,3),"a stamp past the count is not due");
+    // Full: refused, nothing taken; the map's end drains whatever the count.
+    sp::RetireQueue<int> f;
+    f.Reserve(1);
+    const std::size_t cap=f.Capacity();
+    for(std::size_t i=0;i<cap;++i)f.Push(1,0);
+    Check(!f.Push(2,0) && f.Size()==cap,"a full queue refuses without growing");
+    std::size_t drained=0;
+    f.Drain([&](int&){++drained;});
+    Check(drained==cap && f.Size()==0,"drained at the map's end");
+}
+
 int FileMode(const char* path) {
     std::FILE* f=nullptr;
     if(fopen_s(&f,path,"rb") || !f){std::printf("cannot open %s\n",path);return 2;}
@@ -564,6 +612,7 @@ int main(int argc,char** argv) {
     FarChecks();
     MotionChecks();
     TierChecks();
+    RetireChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

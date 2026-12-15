@@ -19,6 +19,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -811,4 +812,50 @@ inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool far
     s.farModel=wantFar || (hasFar && farIn && !singlesIn);
     return s;
 }
+
+// What a let-go item leaves for the render thread (docs/streamworld-props.md §3.6). The render thread draws the frame
+// the game thread recorded last while the game thread runs the next one's steps (docs/frame-pacing-re.md: the frame's
+// end 0x111CC20 records a signal and waits for it), and that draw walks the Preload's render units (Preload +0xC0 /
+// +0x180 / +0x240, RenderObject +0x30). A Preload released in the steps (its object gone this frame or the last) runs
+// its units' dtors under the draw: a unit's vptr set back to the abstract MapRenderer::ModelRenderer::RenderUnit
+// (0x176B9C0, slot 1 purecall) and its memory freed while 0x175C67 still calls through it (the 4344 m jump's abort).
+// So the Preload, the fragment it was read from and the map record slot it names are kept together until the frame
+// ends have passed `kRetireFences` times after the let-go (each pass: every draw recorded before it done); the first
+// pass ends the draw that may have been running, the second is the margin for the one recorded before the let-go.
+// `fences` counts the frame end's completed waits (frame_pacing.cpp FenceWait).
+constexpr std::uint64_t kRetireFences=2;
+inline bool RetireDue(std::uint64_t at,std::uint64_t now) noexcept { return now>=at && now-at>=kRetireFences; }
+// The retired, in the order let go. Capacity reserved up front (Reserve may throw; Push never does: a let-go runs in
+// noexcept code), the caller's bound being the live slots (each retired keeps its slot until freed).
+template<class T> class RetireQueue {
+    static_assert(std::is_trivially_copyable<T>::value,"a retired entry is copied without throwing");
+public:
+    void Reserve(std::size_t n) { q_.reserve(n); }
+    std::size_t Capacity() const noexcept { return q_.capacity(); }
+    std::size_t Size() const noexcept { return q_.size(); }
+    // false: no room (the caller's bound broken): nothing taken.
+    bool Push(const T& v,std::uint64_t at) noexcept {
+        if(q_.size()>=q_.capacity())return false;
+        q_.push_back(Entry{v,at});   // within capacity: no allocation
+        return true;
+    }
+    // Each one due at `now` handed to free(T&), the rest kept in order; the number freed.
+    template<class F> std::size_t Release(std::uint64_t now,F&& free) noexcept {
+        std::size_t out=0,kept=0;
+        for(std::size_t i=0;i<q_.size();++i) {
+            if(RetireDue(q_[i].at,now)){free(q_[i].v);++out;continue;}
+            q_[kept++]=q_[i];
+        }
+        q_.resize(kept);
+        return out;
+    }
+    // All of them handed to f(T&) whatever the count (the map's end: the caller's rule decides), the queue emptied.
+    template<class F> void Drain(F&& f) noexcept {
+        for(Entry& e:q_)f(e.v);
+        q_.clear();
+    }
+private:
+    struct Entry { T v; std::uint64_t at; };
+    std::vector<Entry> q_;
+};
 }  // namespace crew::swprops
