@@ -85,7 +85,13 @@ struct Item {
     bool want=false;                  // this frame's
     bool fell=false;                  // the stock destroyed it here (CollapseHook): built destroyed again on this machine
                                       // even before the room's event comes (a guest's), while the block's record lives
-    double dist=kFarAway;             // its unit's to the lead segment (the build / attach order)
+    // Its Preload built on the game thread this step (Relay, Succeed): the ctor only queues its render objects' umbra
+    // registration (0x157580 -> 0x173460 -> 0x10A230, queue [0x20B2990]+0x1E8), which the next step's OnWorldStepBegin
+    // flushes (0x705A60 -> 0x11D9C0 -> 0x10ACF0 -> 0x11B27D0). A replay so built is logged next tick (ReplayStep), when
+    // render= reads what was registered, not the queue still waiting.
+    bool builtNow=false;
+    bool replayDue=false,replayOk=false;
+    double dist=kFarAway;            // its unit's to the lead segment (the build / attach order)
     std::uint32_t slot=0;             // 0: none (kSlotBase + k)
     unsigned char* frag=nullptr;      // the fragment, then the cinfo after it
     std::size_t fragBytes=0;
@@ -394,6 +400,7 @@ void FreeItem(Item& it,const ms::Map& map) noexcept {
     it.frag=nullptr;
     it.slot=0;
     it.st=St::kIdle;
+    it.builtNow=it.replayDue=false;
 }
 
 // A ready item laid out again (the origin moved, or other parts omitted): a fresh fragment and Preload in the item's
@@ -411,8 +418,10 @@ void Relay(Item& it,const ms::Map& map,float yaw,std::uint64_t omit) noexcept {
     std::memcpy(pl.pos,it.pos,sizeof pl.pos);
     pl.yaw=yaw;
     pl.omit=omit;
-    if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))
+    if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout)) {
         it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
+        it.builtNow=true;
+    }
 }
 
 // The single's hull in game coordinates (n points, xyz) and its footprint box; n 0: no hull (the box the position's).
@@ -501,6 +510,8 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
         Relay(it,map,table->FarAt(it.index).yaw,0);
     }
     const bool ok=PlaceOne(it,map);
+    const bool builtNow=it.builtNow;
+    it.builtNow=false;
     ++sumAttached;
     if(it.st!=St::kPlaced) {
         FreeItem(it,map);
@@ -510,7 +521,10 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
         return;
     }
     if(it.isFar){++sumFarIn;Log("SWPROP far in group=%u block=(%d,%d) ok=%d",it.index,b.key.x,b.key.z,ok ? 1 : 0);}
-    else if(it.build.destroyed || it.build.omit || it.build.hp>=0.0f)LogReplay(b,it,ok);
+    else if(it.build.destroyed || it.build.omit || it.build.hp>=0.0f) {
+        if(builtNow){it.replayDue=true;it.replayOk=ok;}   // its registration still queued: ReplayStep, next tick
+        else LogReplay(b,it,ok);
+    }
 }
 
 // Delete asked (its obstacle let go first); freed once its object expired.
@@ -951,8 +965,18 @@ void Succeed(Block& b,Item& it,const ms::Map& map) {
     if(laid==Laid::kNoSlot)return;   // idle: the batch takes it once a slot is free
     if(laid==Laid::kBroken){it.st=St::kFailed;return;}
     it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,map.records+it.slot,map);
+    it.builtNow=true;   // its render registration flushed at the next step's start: the replay logged then
     it.st=St::kReady;
     Attach(b,it,map);   // no Preload: not attached, failed (logged)
+}
+// Every tick, before anything else of the block's: the replays built on the game thread last tick logged, their render
+// registration flushed since (Item::builtNow). One taken down / freed meanwhile has nothing to say.
+void ReplayStep(Block& b) noexcept {
+    for(Item& it:b.items) {
+        if(!it.replayDue)continue;
+        it.replayDue=false;
+        if(it.st==St::kPlaced)LogReplay(b,it,it.replayOk);
+    }
 }
 // Every tick: the published block's fallen singles the stock let go since the last, replaced (Succeed).
 void FallStep(Block& b,const ms::Map& map) {
@@ -1255,7 +1279,8 @@ struct ProbeRun {
     int jumpMiss=0,jumpFrames=0;
     bool missNow=false;
     double speedMost=0.0;
-    std::vector<std::uint64_t> watched;   // the ids the probe destroyed or broke (SWPTEST watch every report)
+    struct Watched { std::uint64_t id; std::uint32_t index; };   // the table's prop
+    std::vector<Watched> watched;   // the props the probe destroyed or broke (SWPTEST watch every report)
 } probe;
 
 bool ParseProbe(const char* args,ProbeReq& r) noexcept {
@@ -1364,7 +1389,7 @@ bool ProbeAct() noexcept {
             }
             ForceDestroy(o,it.pos);
             ++destroyed;
-            probe.watched.push_back(tp.id);
+            probe.watched.push_back({tp.id,it.index});
             used.push_back({&b,it.unit});
             Log("SWPTEST destroyed id=%llu block=(%d,%d) group=%d flag=%d gr=%d hull=%u",static_cast<unsigned long long>(tp.id),b.key.x,
                 b.key.z,tp.group ? static_cast<int>(tp.group-1) : -1,At<unsigned char>(o,ms::kObjDestroyed),t.EntryName(0)[0] ? 1 : 0,t.hull);
@@ -1378,7 +1403,7 @@ bool ProbeAct() noexcept {
         if(!HidePart(it.preload.ptr,j))continue;
         ++broke;
         used.push_back({&b,it.unit});
-        probe.watched.push_back(tp.id);
+        probe.watched.push_back({tp.id,it.index});
         const int k=sp::TemplatePart(t.parts,it.build.omit,static_cast<std::uint32_t>(j));
         Log("SWPTEST broke id=%llu block=(%d,%d) group=%d part=%llu tpart=%d",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z,
             tp.group ? static_cast<int>(tp.group-1) : -1,static_cast<unsigned long long>(j),k);
@@ -1425,7 +1450,17 @@ void ProbeReport() noexcept {
             }
     Log("SWPTEST obstacles held=%d in_world=%d",held,inWorld);
     // What became of each prop the probe hit: its item (none: its block's record gone), its object, its recorded state.
-    for(const std::uint64_t id:probe.watched) {
+    // dist: the prop's own footprint (the table's, so measured whether its block's record lives or not) to the lead
+    // segment, as Wants measures a unit (a prop without a far group is its own unit); -1 only with no lead (no player).
+    for(const auto& w:probe.watched) {
+        const std::uint64_t id=w.id;
+        double dist=-1.0;
+        if(lead.have) {
+            const sp::Prop& p=table->PropAt(w.index);
+            double box[4];
+            sp::PropBox(table->Template(p.tpl),p,box);
+            dist=sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,box);
+        }
         const Item* hit=nullptr;
         for(const auto& kv:blocks) {
             for(const Item& it:kv.second->items)
@@ -1440,7 +1475,7 @@ void ProbeReport() noexcept {
             static_cast<unsigned long long>(id),hit ? static_cast<int>(hit->st) : -1,alive ? 1 : 0,read ? At<unsigned char>(o,ms::kObjDestroyed) : -1,
             read ? static_cast<double>(At<float>(o,ms::kObjHp)) : -1.0,hit && aiobstacle::Held(hit->obstacle) ? 1 : 0,s.destroyed ? 1 : 0,
             static_cast<unsigned long long>(s.broken),Records() ? 1 : 0,hit && hit->fell ? 1 : 0,
-            hit && hit->want ? 1 : 0,hit ? hit->dist : -1.0);
+            hit && hit->want ? 1 : 0,dist);
     }
     Log("SWPTEST near r=%d speed_max=%.1f frames=%d missing_frames=%d missing_max=%d jump_frames=%d",Cfg().streamWorldPropsNear,
         probe.speedMost,probe.nearFrames,probe.nearMissFrames,probe.nearMissMost,probe.jumpFrames);
@@ -1588,6 +1623,7 @@ void StreamWorldPropsTick() noexcept {
                 b.since=GameMs();
             }
             if(b.stage!=Stage::kActive)continue;
+            ReplayStep(b);
             if(b.published)FallStep(b,map);
             Wants(b,np);
             Settle(b,map);

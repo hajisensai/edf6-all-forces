@@ -177,6 +177,8 @@ check(far_off['ok'] and any('id 8' in n and 'not near again' in n for n in far_o
 broken('a destroyed prop with no far group wanted again but never built', _ungrouped_off_track(['want=0 dist=900', 'want=1 dist=300']))
 broken('a destroyed prop with no far group near again but not wanted', _ungrouped_off_track(['want=0 dist=400']))
 broken('a destroyed prop with no far group, its watch without want= (not judged as off the way)', _ungrouped_off_track(['']))
+broken('a destroyed prop with no far group, a watch\'s dist=-1 (no distance given, swprops6: its block\'s record gone) '
+       'not taken as off the way', _ungrouped_off_track(['st=-1 want=0 dist=-1', 'want=0 dist=1205']))
 broken('a destroyed prop with a far group never back (built marked, near or not)',
        lambda rows: [x for x in rows if 'SWPROP replay id=7' not in x] +
        ['[00:02:21] SWPTEST watch id=7 st=0 alive=0 flag=-1 hp=-1.0 held=0 state_destroyed=1 state_parts=0x0 records=1 fell=0 want=0 dist=900'])

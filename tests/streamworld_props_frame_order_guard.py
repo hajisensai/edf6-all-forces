@@ -63,4 +63,32 @@ fell_at = re.search(r'if\s*\(\s*it\.fell\s*\)\s*\{\s*Succeed\s*\(', branch)
 check(fell_at, 'WatchStep hands a fallen let-go single to Succeed')
 check(fell_at and branch.find('TakeDown(') > fell_at.start(), 'WatchStep takes down only the unexplained let-go (fell=0)')
 
+# --- a replay built on the game thread: its render= read after the registration queue's flush ---
+# The Preload ctor only queues its render objects' umbra registration; the next step's OnWorldStepBegin flushes it. Read
+# in the tick that built it, render= is 0 whatever is drawn a step later (the six render=0 ruins of swprops6).
+check(srcscan.before(srcscan.code(succeed), 'MakePreload(', 'it.builtNow=true', 'Attach('), 'Succeed marks its Preload built this step before attaching it')
+relay = srcscan.function(src, 'Relay')
+check(relay and srcscan.before(srcscan.code(relay), 'MakePreload(', 'it.builtNow=true'), 'Relay marks its Preload built this step')
+attach = srcscan.function(src, 'Attach')
+am = srcscan.masked(attach or '')
+defer = re.search(r'if\s*\(\s*builtNow\s*\)\s*\{[^}]*replayDue\s*=\s*true', am)
+check(defer and am.find('LogReplay(', defer.end()) > defer.end(),
+      'Attach defers the replay line of a Preload built this step (LogReplay only for one built before)')
+replay_step = srcscan.function(src, 'ReplayStep')
+check(replay_step and srcscan.calls(replay_step, 'LogReplay') and srcscan.mentions(replay_step, 'replayDue'),
+      'ReplayStep logs the deferred replays')
+check(srcscan.order(tick, 'ReplayStep', 'FallStep'), 'ReplayStep runs next tick, before FallStep builds this tick\'s')
+free = srcscan.function(src, 'FreeItem')
+check(free and srcscan.mentions(free, 'replayDue'), 'FreeItem drops a deferred replay (nothing placed to say)')
+
+# --- SWPTEST watch dist=: a measurement whether the prop's block record lives or not ---
+# The analyzer judges a destroyed prop with no far group "not near again" from dist=; it was the item's (-1 with the
+# block's record gone: a sentinel read as a distance, swprops6's "nearest -1 m").
+report = srcscan.code(src)
+watch_at = report.find('SWPTEST watch id=')
+check(watch_at > 0, 'the SWPTEST watch line found')
+loop = report[report.rfind('probe.watched)', 0, watch_at):watch_at]
+check('PropBox(' in loop and 'SegmentBoxDistance(' in loop, 'the watch measures dist= from the table prop\'s footprint to the lead segment')
+check('hit->dist' not in report[watch_at:watch_at + 1200], 'the watch does not print the item\'s dist (none with its block gone)')
+
 print(f'OK {checks} checks')
