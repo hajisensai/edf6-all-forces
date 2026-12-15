@@ -255,7 +255,7 @@ ctest --test-dir build -R ^netbus_ --output-on-failure
 
 七个用例：`netbus_bus`（总线模型自检：中继、顺序、latest-wins、收件箱背压、WOULD_BLOCK 进 outbox、每帧上限、
 成员离开、换 roster、单链路故障只断那一对且 epoch 不变）、`netbus_fault`（a：全部链路在各通道消息在途时断开）、
-`netbus_late`（b：一个成员的链路在事件之后 1.5 秒才第一次通）、`netbus_loss`（c：一半状态消息丢失、其余乱序）、
+`netbus_late`（b：一个成员的链路在事件之后 1.5 秒才第一次通）、`netbus_loss`（c：一半状态消息丢失、其余乱序；最后 10 秒停止丢包后判定：收敛指故障结束后一致，丢包期间战机油门这类心跳通道按设计会短暂「听不到」）、
 `netbus_link`（单个客人的链路断开，ABI 3 的常态）、`netbus_baseline`（4 人房带宽基线，打印）、`netbus_list`
 （打印已知不收敛名单和尚未接上总线的通道）。
 
@@ -273,7 +273,7 @@ ctest --test-dir build -R ^netbus_ --output-on-failure
 | qmark | 绿 | 绿 | 绿 | 绿 | |
 | jet lever | 绿 | 绿 | 绿 | 绿 | |
 
-（变异核对：把 `Retained::Each` 和航母重发改成空操作后，fault / late / link 里这三个通道照旧变红。）
+（变异核对：把 `Retained::Each` 和航母重发改成空操作后，fault / late / link 里这三个通道照旧变红。随机种子 1 / 2 / 7 / 13 下五个判定用例都绿。）
 
 尚未接上总线的 20 个通道（`kNotOnBus`，各自的游戏接缝还没抽）：command（mapcmd）、pvp、enemy control、
 gravity、floatgun、ultimate、blackhole、barrage（一次性事件，`barrage.cpp:808` 发送失败只记日志）、

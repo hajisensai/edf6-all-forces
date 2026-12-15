@@ -55,6 +55,7 @@ constexpr int kMax=8;
 constexpr std::uint64_t kSettleMs=3000;     // every machine ready, every channel joined
 constexpr std::uint64_t kEventMs=kSettleMs; // each channel's event (one frame of the scenario)
 constexpr std::uint64_t kRunMs=310000;      // past airdrop_net::kGuestWaitMs (a guest's own let-go)
+constexpr std::uint64_t kHealMs=10000;      // the scenario's last stretch without state loss (Play)
 
 void Native(unsigned n,unsigned char out[32]) {
     std::memset(out,0,32);
@@ -480,6 +481,11 @@ std::vector<bool> Play(Scenario s,const netbus::Config& base) {
     b->Run(kEventMs-b->Now()+config.frameMs);   // the event frame
     if(s==Scenario::fault)b->FaultRoom();       // its messages in flight (latencyMs > frameMs): every link's
     if(s==Scenario::link)b->FaultLink(1);
+    // Converging is agreeing once the trouble ends: the loss stops for the last kHealMs. While half of every state message
+    // is lost a heartbeat channel is, at any one moment, silent a while by design (jet lever: three heartbeats lost in a
+    // row, about 1 in 16, and the engine is not heard of: kSilentMs); judged then, the result is the seed's.
+    b->Run(kRunMs-kHealMs-b->Now());
+    b->Settings().stateLoss=0;b->Settings().stateJitterMs=0;
     b->Run(kRunMs-b->Now());
     std::vector<bool> ok;
     std::printf("%s: %llu frames, %llu generation faults\n",Name(s),static_cast<unsigned long long>(b->Frame()),
