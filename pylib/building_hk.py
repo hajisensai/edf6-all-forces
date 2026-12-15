@@ -8,7 +8,9 @@ Too many pieces (> MOST_PIECES): the cells grow, then the slabs. Every piece is
     one wall quad per straight side, not one per footprint triangle) (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
     `<stem>_hk`, a kind-2 bounded bone per piece with identity local / inverse bind, one object on the first piece's
     bone and named after it, a mesh per material, vertices in model space skinned to their piece by BLENDINDICES column 0);
-    outside walls carry the facade, cut faces and slab faces the concrete base texture, the top slab's top the roof's;
+    outside walls carry the building's own facade, the top slab's top its roof; the broken faces carry the same
+    textures darkened (building_gen.cut_tex): a cut wall the facade's (laid out as the facade, a storey a texture
+    row), a slab's floor / ceiling the roof's;
     a pitched roof is left out (the pieces stop at the eaves);
   * a body `<stem>_hk.<stem>_hk_col|<bone>` of the `<stem>_hk.hkt` group: a convex hull of the piece's box at the
     piece's centre (hkcms_build.Piece);
@@ -225,7 +227,8 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
 
     def v_of(y: float) -> float:
         return (shape.height - y) / sh
-    facade, base, roof = _Acc(bg.facade_tex(shape)), _Acc(bg.BASE), _Acc(shape.roof_tex)
+    facade, roof = _Acc(bg.facade_tex(shape)), _Acc(shape.roof_tex)
+    cut_wall, cut_slab = _Acc(bg.cut_tex(bg.facade_tex(shape))), _Acc(bg.cut_tex(shape.roof_tex))
     name = f'{stem}_hk'
     bones: list[str] = []
     bodies: list[hkcms_build.Piece] = []
@@ -246,9 +249,9 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
             bone = len(bones) + 1
             bname = f'{name}{len(bones):03d}'
             bones.append(bname)
-            top = roof if s == slabs - 1 else base
+            top = roof if s == slabs - 1 else cut_slab
             top.mesh(np.array([_p3(a, y1, b) for a, b in flat2]), up, flat2 / 8.0, cap_tris, bone)
-            base.mesh(np.array([_p3(a, y0, b) for a, b in flat2]), down, flat2 / 8.0, [t[::-1] for t in cap_tris], bone)
+            cut_slab.mesh(np.array([_p3(a, y0, b) for a, b in flat2]), down, flat2 / 8.0, [t[::-1] for t in cap_tris], bone)
             for p, q in edges:
                 d = q - p
                 ln = math.hypot(*d)
@@ -258,13 +261,9 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
                 quad = np.array([_p3(p[0], y0, p[1]), _p3(q[0], y0, q[1]), _p3(q[0], y1, q[1]), _p3(p[0], y1, p[1])])
                 u = (d / ln)
                 up_, uq = float(np.dot(p, u)), float(np.dot(q, u))
-                if cut:
-                    uv = np.array([[up_, -y0], [uq, -y0], [uq, -y1], [up_, -y1]]) / 4.0
-                    base.poly(quad, n, uv, bone)
-                else:
-                    uv = np.array([[up_ / bg.BAY_M, v_of(y0)], [uq / bg.BAY_M, v_of(y0)], [uq / bg.BAY_M, v_of(y1)],
-                                   [up_ / bg.BAY_M, v_of(y1)]])
-                    facade.poly(quad, n, uv, bone)
+                uv = np.array([[up_ / bg.BAY_M, v_of(y0)], [uq / bg.BAY_M, v_of(y0)], [uq / bg.BAY_M, v_of(y1)],
+                               [up_ / bg.BAY_M, v_of(y1)]])
+                (cut_wall if cut else facade).poly(quad, n, uv, bone)
             flat = np.concatenate(polys)
             plo, phi = flat.min(0), flat.max(0)
             box_lo, box_hi = _p3(plo[0], y0, phi[1]), _p3(phi[0], y1, plo[1])
@@ -275,7 +274,7 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
             pts, value = mapo_hk.support_points(corners, BOX_RADIUS)
             rec, tail = mapo_hk.child_bytes(pts, value)
             children.append((bname.lower(), len(pts), rec, tail))
-    parts = [a.arrays() for a in (facade, roof, base) if a.tris]
+    parts = [a.arrays() for a in (facade, roof, cut_wall, cut_slab) if a.tris]
     return Debris(name, bones, parts, bodies, (f'{name}.hkt', children), (len(xs) - 1, len(zs) - 1), slabs)
 
 

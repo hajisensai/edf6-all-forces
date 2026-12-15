@@ -186,6 +186,8 @@ class Geometry(unittest.TestCase):
     def test_ids_and_textures(self) -> None:
         self.assertEqual(bg.stable_id(0, 0, 0), bg.stable_id(0, 0, 0))
         self.assertEqual(len({bg.stable_id(cx, cz, k) for cx in (-1, 0, 1) for cz in (-1, 0, 1) for k in range(5)}), 45)
+        cut = bg.texture_pixels(bg.cut_tex('old_eu_1')).astype(np.float64)
+        self.assertAlmostEqual(cut.mean() / bg.texture_pixels('old_eu_1').mean(), bg.CUT_SHADE, delta=0.02)
         a = bg.texture_pixels('old_eu_1')
         self.assertEqual(a.shape, (bg.TEX, bg.TEX, 3))
         self.assertTrue(np.array_equal(a, bg.texture_pixels('old_eu_1')))
@@ -637,6 +639,11 @@ class Debris(unittest.TestCase):
             self.assertLessEqual(n, d.cells[0] * d.cells[1] * d.slabs)      # an L leaves cells empty
             self.assertEqual(n % d.slabs, 0)
             self.assertEqual((len(d.bodies), len(d.mapo[1])), (n, n))
+            # the building's own textures; its broken faces the same darkened (no shared placeholder material)
+            own = {bg.facade_tex(s), s.roof_tex}
+            self.assertTrue({pt.tex for pt in d.parts} <= own | {bg.cut_tex(t) for t in own}, {pt.tex for pt in d.parts})
+            if d.slabs > 1:
+                self.assertIn(bg.cut_tex(s.roof_tex), {pt.tex for pt in d.parts})
             up = [pt for pt in d.parts if pt.tex == s.roof_tex][0]
             area = 0.0
             for t in up.tris:
