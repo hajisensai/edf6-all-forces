@@ -4306,6 +4306,7 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []
@@ -4340,6 +4341,7 @@
     "plugin-air",
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []
@@ -7005,6 +7007,66 @@
     "tests/net_session_native_audit.py"
    ]
   },
+  "netbus_baseline": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "netbus_bus": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "netbus_fault": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "netbus_late": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "netbus_list": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "netbus_loss": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "nix_twist_check": {
    "labels": [
     "plugin-core",
@@ -8585,6 +8647,7 @@
     "plugin-air",
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []
@@ -9830,7 +9893,9 @@
   },
   "support_arrival": {
    "labels": [
+    "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []
@@ -9908,6 +9973,7 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []

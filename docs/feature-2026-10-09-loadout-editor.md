@@ -112,7 +112,7 @@
 
 **旧对端会忽略的字段**
 
-- `support_protocol.h` 的 hello `index` 已经没有空位：`kCapabilities` 必须小于 `kMaxUnits` 16，现已用到 15。
+- `support_protocol.h` 的 hello `index` 已经没有空位：`kCapabilities` 必须小于 `kMaxUnits` 16，现已用到 15。（2026-12-15 房间协议 55 起，四个能力位和房主的退回分支已删，hello `index` 恒为 0：房间协议保证全员同版本。）
 - 但 hello 消息自带的 `unit` 部分，收发双方从来不读：`ValidMessage` 只在 unit 消息里校验 unit。
 - unit 消息的 `challenge` 字段（64 位）也从没用过。
 - 旧版发来的这些位置都是 0，收到我们的值也不看。线格式仍是 v2，消息长度不变。

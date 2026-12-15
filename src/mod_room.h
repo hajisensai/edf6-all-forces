@@ -201,7 +201,10 @@ namespace crew {
 // 53: TDIG v8, depth depends on the placed collision field.
 // 54 (2026-12-14): the units' own goals (npc_goal_logic.h) and their map marks (command protocol v13 Kind::goal); a build of
 //     53 would neither run them nor decode the host's goals.
-constexpr std::int64_t kAllForcesRoomProtocol=54;
+// 55 (2026-12-15): the support hello announces no capability bits (support_protocol.h: kCapSoldierVariants, kCapAirborneAir,
+//     kCapTransports and kCapLoadout and every host fallback for a peer without one removed). A build of 54 would read this
+//     build's hellos as an older peer's and plan rifles, the call's own load and no air support for the room.
+constexpr std::int64_t kAllForcesRoomProtocol=55;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

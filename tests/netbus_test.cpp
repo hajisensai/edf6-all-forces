@@ -1,0 +1,639 @@
+// The plugin's online channels on a room of machines in one process (tests/netbus_fixture.h), no game: does every
+// machine end up with the same world after a generation fault, a member's late handshake, lost state messages
+// (docs/support-network.md 「离线多端测试总线」)? One run of this executable = one scenario (its argument):
+//   netbus_test bus          the bus's own model (relay, order, latest-wins, overflow, the room's shape)
+//   netbus_test fault        (a) the room's generation ends while every channel's message is in flight
+//   netbus_test late         (b) a member's support handshake done seconds after the others' (the room already playing)
+//   netbus_test loss         (c) half of every state message lost, the rest reordered
+//   netbus_test link         the same fault as `fault` on one guest's link only (EDF6Coop's coming per-member readiness;
+//                            printed, not judged: that transport is not built yet)
+//   netbus_test baseline     a 4-machine room's packets and bytes a second, by machine and channel (printed)
+// Each channel is the production one: its registration row, its codec and its receive logic (the classes and pure
+// functions its .cpp runs); only the few lines a .cpp has between those and the game (which object, which slot) are this
+// file's, marked "glue". Channels not on the bus yet: kNotOnBus below, each with why.
+//
+// kKnownRed: the (channel, scenario) pairs that do NOT converge today. The replication layer's work list: a pair fixed
+// must leave the list (this test fails while a listed pair converges), and a pair not listed must converge.
+#include "netbus_fixture.h"
+#include "net_object_ref.h"
+#include "sub_support_state.h"
+#include "carrier_drone_net.h"
+#include "airdrop_protocol.h"
+#include "support_arrival_logic.h"
+#include "qmark_protocol.h"
+#include "jet_lever_protocol.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace crew {
+// sub_support_net.cpp's and carrier_drone_net.cpp's own module glue is linked with them; its game hooks are not used here
+// (each machine below has its own Protocol).
+unsigned EnumerateSubSupportStates(SubSupportState*,unsigned) noexcept { return 0; }
+bool ReadSubSupportState(const unsigned char*,SubSupportState*) noexcept { return false; }
+bool ApplySubSupportState(const SubSupportState&) noexcept { return false; }
+bool HandleCarrierDroneNetworkRequest(std::uint32_t,const char*,const unsigned char*,unsigned,unsigned,const float*) noexcept {
+    return false;
+}
+}  // namespace crew
+
+namespace {
+using namespace crew;
+namespace pn=crew::plugin_net;
+using netbus::Bus;
+using netbus::Endpoint;
+
+int failures=0;
+void Check(bool ok,const char* what) {
+    if(!ok){++failures;std::printf("FAIL %s\n",what);}
+}
+
+constexpr int kMax=8;
+constexpr std::uint64_t kSettleMs=3000;     // every machine ready, every channel joined
+constexpr std::uint64_t kEventMs=kSettleMs; // each channel's event (one frame of the scenario)
+constexpr std::uint64_t kRunMs=310000;      // past airdrop_net::kGuestWaitMs (a guest's own let-go)
+
+void Native(unsigned n,unsigned char out[32]) {
+    std::memset(out,0,32);
+    out[0]=static_cast<unsigned char>(n);out[31]=static_cast<unsigned char>(n+100);
+}
+Endpoint& Me() { return netbus::bus->Current(); }
+int MeId() { return netbus::current; }
+
+enum class Scenario { fault,late,loss,link };
+const char* Name(Scenario s) {
+    switch(s) {
+    case Scenario::fault: return "fault";
+    case Scenario::late: return "late";
+    case Scenario::loss: return "loss";
+    case Scenario::link: return "link";
+    }
+    return "?";
+}
+
+// The channels on the bus. Each: its production registration row, its world on every machine, the event the scenario
+// fires at kEventMs, and whether the room agrees at the end.
+struct Probe {
+    const char* name;
+    pn::Channel (*channel)();
+    void (*begin)(Bus&);
+    void (*frame)(Bus&,Endpoint&,std::uint64_t now);   // a machine's world, each frame
+    bool (*converged)(Bus&,std::string& why);
+};
+
+// ---- submarine drones (sub_support_net.cpp: sub_support::Protocol; the host's whole table every 100 ms) ----------------
+namespace sub {
+struct World { unsigned count=0;SubSupportState s[3]{}; };
+World world[kMax];
+sub_support::Protocol* proto[kMax]{};
+SubSupportState State(unsigned id,float wear) {
+    SubSupportState s{};Native(id,s.netId);
+    s.flags=sub_support::kReady|sub_support::kSea;s.droneCount=3;
+    for(unsigned k=0;k<4;++k)s.wear[k]=wear+static_cast<float>(k);
+    return s;
+}
+unsigned Enumerate(void* u,SubSupportState* out,unsigned cap) noexcept {
+    auto& w=*static_cast<World*>(u);
+    unsigned n=0;
+    for(;n<w.count && n<cap;++n)out[n]=w.s[n];
+    return n;
+}
+SubSupportState* Find(World& w,const unsigned char* id) {
+    for(unsigned i=0;i<w.count;++i)if(!std::memcmp(w.s[i].netId,id,32))return &w.s[i];
+    return nullptr;
+}
+bool Read(void* u,const unsigned char* id,SubSupportState* out) noexcept {
+    SubSupportState* s=Find(*static_cast<World*>(u),id);
+    if(!s)return false;
+    *out=*s;return true;
+}
+bool Apply(void* u,const SubSupportState& st) noexcept {
+    SubSupportState* s=Find(*static_cast<World*>(u),st.netId);
+    if(!s)return false;
+    *s=st;return true;
+}
+// glue: sub_support_net.cpp ReceiveSubSupportNetwork / UpdateSubSupportNetwork / ResetSubSupportNetwork, per machine.
+pn::Channel Channel() {
+    pn::Channel c{};
+    c.name="submarine drones";c.magic=sub_support::kMagic;
+    c.receive=+[](std::uint32_t peer,const char* puid,const void* b,std::size_t n,std::uint64_t now) noexcept {
+        if(!sub_support::Owned(b,n))return false;
+        proto[MeId()]->Receive(peer,puid,b,n,now);return true;
+    };
+    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t now) noexcept { proto[MeId()]->Update(ctx,now); };
+    c.reset=+[]() noexcept { proto[MeId()]->Reset(); };
+    return c;
+}
+void Begin(Bus& b) {
+    for(int i=0;i<b.Count();++i) {
+        delete proto[i];
+        proto[i]=new sub_support::Protocol({&world[i],&Enumerate,&Read,&Apply});
+        world[i]=World{};world[i].count=2;world[i].s[0]=State(1,100);world[i].s[1]=State(2,200);   // native replication made them
+    }
+}
+void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
+    if(e.host && now>=kEventMs && now<kEventMs+b.Cfg().frameMs)world[0].s[0].wear[0]=555;   // the host's hull takes damage
+}
+bool Converged(Bus& b,std::string& why) {
+    for(int i=1;i<b.Count();++i)
+        for(unsigned k=0;k<2;++k)
+            if(!sub_support::SameState(world[i].s[k],world[0].s[k])){why="machine "+std::to_string(i)+" hull "+std::to_string(k)+" differs";return false;}
+    return true;
+}
+}  // namespace sub
+
+// ---- carrier drones (carrier_drone_net.cpp: a guest's request to its host; never retried, by design) ------------------
+namespace carrier {
+carrier_drone_net::Protocol* proto[kMax]{};
+int handled[kMax]{};
+bool submitted=false;
+bool Handle(void* u,std::uint32_t,const char*,const unsigned char*,unsigned,unsigned,const float*) noexcept {
+    ++*static_cast<int*>(u);return true;
+}
+pn::Channel Channel() {   // glue: support_net.cpp's row, carrier_drone_net.cpp's wrappers
+    pn::Channel c{};
+    c.name="carrier drones";c.magic=carrier_drone_net::kMagic;
+    c.receive=+[](std::uint32_t peer,const char* puid,const void* b,std::size_t n,std::uint64_t) noexcept {
+        if(!carrier_drone_net::Owned(b,n))return false;
+        proto[MeId()]->Receive(peer,puid,b,n);return true;
+    };
+    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t) noexcept { proto[MeId()]->Update(ctx); };
+    c.reset=+[]() noexcept { proto[MeId()]->Reset(); };
+    return c;
+}
+void Begin(Bus& b) {
+    submitted=false;
+    for(int i=0;i<b.Count();++i){delete proto[i];handled[i]=0;proto[i]=new carrier_drone_net::Protocol({&handled[i],&Handle});}
+}
+void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
+    if(e.id!=1 || submitted || now<kEventMs || now>=kEventMs+b.Cfg().frameMs)return;
+    unsigned char parent[32];Native(40,parent);
+    const float anchor[3]={1,2,3};
+    submitted=proto[1]->Submit(parent,0,1,anchor);   // guest 1's player launches a drone
+}
+bool Converged(Bus&,std::string& why) {
+    if(!submitted){why="the request was not taken";return false;}
+    if(handled[0]!=1){why="the host ran the request "+std::to_string(handled[0])+" times";return false;}
+    return true;
+}
+}  // namespace carrier
+
+// ---- airdrop (airdrop.cpp: the host's release, a guest's pending one; airdrop_protocol.h) ------------------------------
+namespace airdrop {
+struct Drop { bool made=false,carried=false;std::uint64_t since=0;float pos[3]{}; };
+Drop drop[kMax];
+airdrop_net::Pending pending[kMax][airdrop_net::kPending];
+unsigned char heli[32];
+const float kHostAt[3]={100,50,200};
+void LetGoAt(Drop& d,const float* at) { d.carried=false;std::memcpy(d.pos,at,12); }
+pn::Channel Channel() {   // airdrop.cpp AirdropNetChannel's row; its receive's glue around airdrop_net::Hear
+    pn::Channel c{};
+    c.name="airdrop";c.magic=airdrop_net::kMagic;c.version=airdrop_net::kVersion;c.minSize=c.maxSize=airdrop_net::kWire;
+    c.receive=+[](std::uint32_t peer,const char*,const void* b,std::size_t n,std::uint64_t now) noexcept {
+        const int me=MeId();
+        airdrop_net::Hear(peer,Me().stack.Host(),Me().stack.HostPeer(),b,n,pending[me],now,[me](const airdrop_net::Msg& m) noexcept {
+            Drop& d=drop[me];
+            if(!d.made || !d.carried || std::memcmp(m.carrier,heli,32))return false;
+            LetGoAt(d,m.pos);return true;
+        });
+        return true;
+    };
+    c.reset=+[]() noexcept { for(auto& p:pending[MeId()])p=airdrop_net::Pending{}; };
+    return c;
+}
+void Begin(Bus& b) {
+    Native(60,heli);
+    for(int i=0;i<b.Count();++i){drop[i]=Drop{};for(auto& p:pending[i])p=airdrop_net::Pending{};}
+}
+void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
+    Drop& d=drop[e.id];
+    // The support call's drop is made on every machine by the support transaction (its own test): here once the machine's
+    // session is ready, a guest's heard release taken then (airdrop.cpp AirdropCarry's Take).
+    if(!d.made && b.Ready(e) && now>=kSettleMs/2) {
+        d.made=d.carried=true;d.since=now;
+        airdrop_net::Msg heard{};
+        if(!e.host && airdrop_net::Take(pending[e.id],heli,now,&heard))LetGoAt(d,heard.pos);
+    }
+    if(!d.made || !d.carried)return;
+    if(e.host && now>=kEventMs) {   // airdrop.cpp TellRelease
+        float box[16]{};box[0]=box[5]=box[10]=box[15]=1;std::memcpy(box+12,kHostAt,12);
+        unsigned char bytes[airdrop_net::kWire];
+        if(airdrop_net::EncodeRelease(heli,box,bytes,sizeof bytes))e.stack.Broadcast(bytes,sizeof bytes);
+        LetGoAt(d,kHostAt);
+        return;
+    }
+    if(!e.host && airdrop_net::GuestGivesUp(d.since,now)) {   // airdrop.cpp Frame: its own place
+        const float own[3]={kHostAt[0]+7.0f*static_cast<float>(e.id),kHostAt[1],kHostAt[2]};
+        LetGoAt(d,own);
+    }
+}
+bool Converged(Bus& b,std::string& why) {
+    for(int i=0;i<b.Count();++i) {
+        const Drop& d=drop[i];
+        if(!d.made || d.carried){why="machine "+std::to_string(i)+"'s container still carried";return false;}
+        if(std::memcmp(d.pos,kHostAt,12)){why="machine "+std::to_string(i)+" let its container go elsewhere (its own give-up)";return false;}
+    }
+    return true;
+}
+}  // namespace airdrop
+
+// ---- arrival (support_arrival.cpp: the host tells the guests a drill hull bores down; support_arrival_logic.h) ---------
+namespace arrival {
+bool sinking[kMax]{};
+unsigned char hull[32];
+bool told=false;
+pn::Channel Channel() {   // support_arrival.cpp ArrivalNetChannel's row; ReceiveArrival's glue around DecodeSink
+    pn::Channel c{};
+    c.name="arrival";c.magic=arrival_net::kMagic;c.version=arrival_net::kVersion;c.minSize=c.maxSize=arrival_net::kSinkWire;
+    c.receive=+[](std::uint32_t peer,const char*,const void* b,std::size_t n,std::uint64_t) noexcept {
+        unsigned char ref[32]{};
+        if(arrival_net::DecodeSink(peer,Me().stack.Host(),Me().stack.HostPeer(),b,n,ref)==arrival_net::Heard::sink &&
+           !std::memcmp(ref,hull,32))sinking[MeId()]=true;   // the hull found here (native replication): ArrivalSinkBegin
+        return true;
+    };
+    return c;
+}
+void Begin(Bus& b) { Native(80,hull);told=false;for(int i=0;i<b.Count();++i)sinking[i]=false; }
+void Frame(Bus&,Endpoint& e,std::uint64_t now) {
+    if(!e.host || told || now<kEventMs)return;
+    told=true;sinking[0]=true;   // support_arrival.cpp ArrivalSinkBegin on the host: SendSink
+    unsigned char bytes[arrival_net::kSinkWire];
+    if(e.stack.Ready() && arrival_net::EncodeSink(hull,bytes,sizeof bytes))e.stack.Broadcast(bytes,sizeof bytes);
+}
+bool Converged(Bus& b,std::string& why) {
+    for(int i=0;i<b.Count();++i)if(!sinking[i]){why="machine "+std::to_string(i)+" never saw the hull bore down";return false;}
+    return true;
+}
+}  // namespace arrival
+
+// ---- Q marks (qmark.cpp over qmark_net::Link: every machine's marks to every peer, a keepalive a second) ------------
+namespace qmark {
+qmark_net::Link link[kMax];
+std::uint32_t origin[kMax]{};
+float at[kMax][3]{};
+// glue: qmark.cpp's own state (OwnState: a point mark per machine) and its ResetQMarkNetwork's origin; the rest is
+// qmark.cpp UpdateQMarkNetwork / ReceiveQMarkNetwork line for line over the production Link.
+void Reset(int me) { origin[me]=origin[me]*977u+static_cast<std::uint32_t>(me)+1u|1u;link[me].Reset(origin[me]); }
+pn::Channel Channel() {
+    pn::Channel c{};
+    c.name="qmark";c.magic=qmark_net::kMagic;
+    c.receive=+[](std::uint32_t peer,const char* puid,const void* b,std::size_t n,std::uint64_t now) noexcept {
+        if(!qmark_net::Owned(b,n))return false;
+        qmark_net::State s;qmark_net::Change change=qmark_net::Change::none;
+        link[MeId()].In(peer,puid,b,n,now,&s,&change);
+        return true;
+    };
+    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t now) noexcept {   // QMarkUpdate: UpdateQMarkNetwork
+        const int me=MeId();
+        const std::uint32_t peers=ctx.peerCount;
+        const bool on=ctx.linked && ctx.send && peers && peers<=qmark_net::kMaxPeers;
+        if(link[me].Ready() ? !on || peers!=link[me].Peers() : on)Reset(me);
+        if(!link[me].Room(on,peers,origin[me]))return;
+        qmark_net::State s;
+        netref::MakePlayer(me,s.marker);
+        s.point=true;std::memcpy(s.pointAt,at[me],12);s.pointLeftMs=500000;
+        unsigned char bytes[qmark_net::kWireSize];
+        if(!link[me].Out(s,now,bytes))return;
+        for(std::uint32_t p=1;p<=peers;++p)ctx.send(p,bytes,sizeof bytes);
+    };
+    c.reset=+[]() noexcept { Reset(MeId()); };
+    return c;
+}
+void Begin(Bus& b) {
+    for(int i=0;i<b.Count();++i){origin[i]=0;Reset(i);at[i][0]=10.0f*static_cast<float>(i);at[i][1]=0;at[i][2]=5;}
+}
+void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
+    if(e.id==2 && now>=kEventMs && now<kEventMs+b.Cfg().frameMs)at[2][2]=900;   // guest 2 moves its mark
+}
+bool Converged(Bus& b,std::string& why) {
+    const std::uint64_t now=b.Now();
+    for(int i=0;i<b.Count();++i)
+        for(int j=0;j<b.Count();++j) {
+            if(i==j)continue;
+            const std::uint32_t p=b.PeerOf(b.At(i),j);
+            const auto& in=link[i].Received();
+            if(!in.Point(p,now) || std::memcmp(in.Peer(p).state.pointAt,at[j],12)) {
+                why="machine "+std::to_string(i)+" does not show machine "+std::to_string(j)+"'s mark";return false;
+            }
+        }
+    return true;
+}
+}  // namespace qmark
+
+// ---- jet lever (jet_lever_net.cpp over jetlever::Book: the running machine's lever as a state message) -----------------
+namespace jet {
+struct Ref {   // a jet across frames (ObjRef in the game): here its id
+    int id=0;
+    static Ref Of(int v) noexcept { return Ref{v}; }
+    bool Is(int v) const noexcept { return id && id==v; }
+    explicit operator bool() const noexcept { return id!=0; }
+};
+constexpr int kJet=7;
+jetlever::Book<Ref,int,4> book[kMax];
+float lever=0.3f;
+unsigned char ref[32];
+// glue: jet_lever_net.cpp's Receive / Update / Reset / Joined over the production Book; what resolves the jet's
+// reference and who runs it (ResolveNetRef, FromItsRunner: the host here) is the game's.
+pn::Channel Channel() {
+    pn::Channel c{};
+    c.name="jet lever";c.magic=jetlever::kMagic;c.version=jetlever::kVersion;c.minSize=c.maxSize=jetlever::kWire;
+    c.takesState=&jetlever::TakesState;
+    c.receive=+[](std::uint32_t peer,const char*,const void* b,std::size_t n,std::uint64_t now) noexcept {
+        jetlever::Msg m{};
+        const int me=MeId();
+        if(!jetlever::Decode(b,n,m) || !book[me].Ready() || std::memcmp(m.jet,ref,32))return true;
+        if(peer==0 || peer!=Me().stack.HostPeer())return true;   // FromItsRunner: the host runs this NPC jet
+        book[me].Heard(kJet,m,now);
+        return true;
+    };
+    c.update=+[](const CommandNetworkContext& ctx,std::uint64_t) noexcept { book[MeId()].Room(ctx.ready && ctx.sendState); };
+    c.reset=+[]() noexcept { book[MeId()].Reset(); };
+    c.joined=+[](std::uint32_t) noexcept { book[MeId()].Joined(); };
+    return c;
+}
+void Begin(Bus& b) { Native(90,ref);lever=0.3f;for(int i=0;i<b.Count();++i)book[i].Reset(); }
+void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
+    if(!e.host)return;
+    if(now>=kEventMs && now<kEventMs+b.Cfg().frameMs)lever=0.9f;   // the NPC pilot opens the throttle
+    if(b.Cfg().frameMs && now>kEventMs+5000 && now<kRunMs-20000)lever=0.5f+0.4f*static_cast<float>(std::sin(static_cast<double>(now)/700.0));
+    if(now>=kRunMs-20000)lever=0.9f;
+    // jet_lever_net.cpp Send, the host running the jet
+    const std::uint8_t q=jetlever::Quantize(lever);
+    std::uint32_t slot=0;
+    if(!book[0].Due(kJet,now,q,0,&slot))return;
+    jetlever::Msg m{};std::memcpy(m.jet,ref,32);m.lever=q;
+    unsigned char bytes[jetlever::kWire];
+    if(!jetlever::Encode(m,bytes,sizeof bytes))return;
+    e.stack.BroadcastState(pn::StateKey(pn::StateStream::jetLever,slot),bytes,sizeof bytes);
+    book[0].Sent(slot,q,0,now);
+}
+bool Converged(Bus& b,std::string& why) {
+    const std::uint8_t q=jetlever::Quantize(lever);
+    for(int i=1;i<b.Count();++i) {
+        std::uint8_t heard=0,flags=0;
+        if(!book[i].Lever(kJet,b.Now(),&heard,&flags) || heard!=q){why="machine "+std::to_string(i)+" hears another lever";return false;}
+    }
+    return true;
+}
+}  // namespace jet
+
+const Probe kProbes[]={
+    {"submarine drones",&sub::Channel,&sub::Begin,&sub::Frame,&sub::Converged},
+    {"carrier drones",&carrier::Channel,&carrier::Begin,&carrier::Frame,&carrier::Converged},
+    {"airdrop",&airdrop::Channel,&airdrop::Begin,&airdrop::Frame,&airdrop::Converged},
+    {"arrival",&arrival::Channel,&arrival::Begin,&arrival::Frame,&arrival::Converged},
+    {"qmark",&qmark::Channel,&qmark::Begin,&qmark::Frame,&qmark::Converged},
+    {"jet lever",&jet::Channel,&jet::Begin,&jet::Frame,&jet::Converged},
+};
+
+// The pairs that do not converge today (the replication layer's work list; docs/support-network.md 「已知不收敛」).
+struct KnownRed { const char* channel;Scenario scenario;const char* why; };
+const KnownRed kKnownRed[]={
+    {"carrier drones",Scenario::fault,"a guest's launch request lost with its generation is never sent again (no retry, by "
+        "design: an ambiguous send must not run twice); the player's press does nothing"},
+    {"airdrop",Scenario::fault,"the host's one release lost: each guest lets its container go at its own place after "
+        "kGuestWaitMs (270 s), not the host's"},
+    {"arrival",Scenario::fault,"the host's one sink message lost: the guests never draw the hull boring down"},
+    {"airdrop",Scenario::late,"the release went out before the late member's handshake and no joined callback sends the "
+        "live drops again: it lets its container go at its own place"},
+    {"arrival",Scenario::late,"the sink went out before the late member's handshake and no joined callback sends the "
+        "sinking hulls again: it never draws the hull boring down"},
+};
+
+// Channels registered in support_net.cpp RegisterPluginChannels that are not on the bus yet, and why (their receive
+// reads or writes the game's objects with no pure seam yet). Each one put on the bus leaves this list.
+const char* const kNotOnBus[]={
+    "command (mapcmd: the host's ways / goals; command_net Session needs mapcmd's world)",
+    "pvp (pvp_protocol: a lease probe a second; its world is the players' teams)",
+    "enemy control (enemy_control_protocol Protocol: 18 game hooks)",
+    "gravity (gravity_net: holds and flights of game objects)",
+    "floatgun", "ultimate", "blackhole", "barrage (one-shot: barrage.cpp:808 a failed send only logged)",
+    "player vehicle", "support points", "aura", "vehicler logistics", "runeblade", "runeblade melee (events)",
+    "zw ring gun (events: zw_ringgun.cpp:176)", "terrain destruct (its own two-node test: terrain_destruct_net_test)",
+    "building", "combined arms", "disc", "fortress AA",
+};
+
+bool Listed(const char* channel,Scenario s,const char** why=nullptr) {
+    for(const auto& k:kKnownRed)if(!std::strcmp(k.channel,channel) && k.scenario==s){if(why)*why=k.why;return true;}
+    return false;
+}
+
+// Every kKnownRed row names a probe on the bus and a scenario Judge decides (fault, late, loss, link), once: a row that
+// names nothing real would never turn green and never leave the list.
+void CheckKnownRed() {
+    for(std::size_t i=0;i<sizeof(kKnownRed)/sizeof(kKnownRed[0]);++i) {
+        const auto& k=kKnownRed[i];
+        bool probe=false;
+        for(const auto& p:kProbes)probe=probe || !std::strcmp(p.name,k.channel);
+        if(!probe)std::printf("FAIL kKnownRed %s / %s: no such probe on the bus\n",k.channel,Name(k.scenario)),++failures;
+        for(std::size_t j=0;j<i;++j)
+            if(!std::strcmp(kKnownRed[j].channel,k.channel) && kKnownRed[j].scenario==k.scenario)
+                std::printf("FAIL kKnownRed %s / %s listed twice\n",k.channel,Name(k.scenario)),++failures;
+    }
+}
+
+void World(Bus& b,Endpoint& e,std::uint64_t now) { for(const auto& p:kProbes)p.frame(b,e,now); }
+
+std::unique_ptr<Bus> Room(const netbus::Config& config) {
+    auto b=std::make_unique<Bus>(config,&World);
+    for(int i=0;i<b->Count();++i)for(const auto& p:kProbes)Check(b->At(i).stack.Register(p.channel()),"channel registered");
+    for(const auto& p:kProbes)p.begin(*b);
+    return b;
+}
+
+// Runs a scenario; true for each probe that converged.
+std::vector<bool> Play(Scenario s,const netbus::Config& base) {
+    netbus::Config config=base;
+    if(s==Scenario::loss){config.stateLoss=0.5;config.stateJitterMs=120;}
+    if(s==Scenario::link)config.scope=netbus::Scope::link;
+    auto b=Room(config);
+    if(s==Scenario::late)b->At(3).handshakeFrames=static_cast<unsigned>(6000/config.frameMs);   // 6 s behind the others
+    b->Run(kEventMs-b->Now()+config.frameMs);   // the event frame
+    if(s==Scenario::fault)b->FaultRoom();       // its messages in flight (latencyMs > frameMs)
+    if(s==Scenario::link)b->FaultLink(1);
+    b->Run(kRunMs-b->Now());
+    std::vector<bool> ok;
+    std::printf("%s: %llu frames, %llu generation faults\n",Name(s),static_cast<unsigned long long>(b->Frame()),
+                static_cast<unsigned long long>(b->Faults()));
+    for(const auto& p:kProbes) {
+        std::string why;
+        const bool good=p.converged(*b,why);
+        ok.push_back(good);
+        std::printf("  %-18s %s%s%s\n",p.name,good ? "converged" : "DIVERGED",good ? "" : ": ",why.c_str());
+    }
+    return ok;
+}
+
+void Judge(Scenario s) {
+    const auto ok=Play(s,netbus::Config{});
+    std::size_t i=0;
+    for(const auto& p:kProbes) {
+        const char* why=nullptr;
+        const bool red=Listed(p.name,s,&why);
+        if(red && ok[i])std::printf("FAIL %s/%s converges now: take it off kKnownRed\n",p.name,Name(s)),++failures;
+        if(!red && !ok[i])std::printf("FAIL %s/%s does not converge (not in kKnownRed)\n",p.name,Name(s)),++failures;
+        ++i;
+    }
+}
+
+// The bus's own model, on two bare probe channels of its own (not production: they only count what arrives).
+std::vector<std::pair<int,std::vector<unsigned char>>> heard[kMax];
+pn::Channel Recorder() {
+    pn::Channel c{};
+    c.name="recorder";c.magic=0x52434552u;
+    c.takesState=+[](const void*,std::size_t) noexcept { return true; };
+    c.receive=+[](std::uint32_t peer,const char*,const void* b,std::size_t n,std::uint64_t) noexcept {
+        const auto* p=static_cast<const unsigned char*>(b);
+        heard[MeId()].push_back({static_cast<int>(peer),std::vector<unsigned char>(p,p+n)});
+        return true;
+    };
+    return c;
+}
+void Message(unsigned char (&m)[8],unsigned char n) { const std::uint32_t magic=0x52434552u;std::memcpy(m,&magic,4);m[4]=n;m[5]=m[6]=m[7]=0; }
+std::unique_ptr<Bus> Bare(netbus::Config config) {
+    for(auto& h:heard)h.clear();
+    auto b=std::make_unique<Bus>(config);
+    for(int i=0;i<b->Count();++i)b->At(i).stack.Register(Recorder());
+    b->Run(500);
+    return b;
+}
+void Do(Bus& b,int id,void (*f)(Bus&,Endpoint&)) { netbus::current=id;f(b,b.At(id));netbus::current=-1; }
+
+void BusModel() {
+    netbus::Config config;
+    {   // guest 1 -> guest 2: relayed by the host (two hops, the host's uplink counts it); reliable order kept
+        auto b=Bare(config);
+        Check(b->At(1).stack.Ready() && b->At(3).stack.Ready(),"every machine ready after the handshake");
+        Do(*b,1,[](Bus& bb,Endpoint& e) {
+            for(unsigned char n=0;n<20;++n){unsigned char m[8];Message(m,n);e.stack.Send(bb.PeerOf(e,2),m,sizeof m);}
+        });
+        b->Run(config.latencyMs+config.frameMs);
+        Check(heard[2].empty(),"a guest's message to a guest takes two hops");
+        b->Run(config.latencyMs+config.frameMs);
+        Check(heard[2].size()==20,"relayed messages all arrive");
+        bool order=true;
+        for(unsigned i=0;i<heard[2].size();++i)order=order && heard[2][i].second[4]==i && heard[2][i].first==static_cast<int>(b->PeerOf(b->At(2),1));
+        Check(order,"in the sender's order, from the sender's peer index");
+        Check(b->At(0).relayed[0x52434552u].packets==20,"the host's uplink carries the relay");
+    }
+    {   // a steady room: one channel update a frame (support_net.cpp: the closing CommandContext; the first only if moved)
+        auto b=Bare(config);
+        const unsigned before=b->At(1).updates;
+        for(int i=0;i<10;++i)b->Step();
+        Check(b->At(1).updates==before+10,"a steady room's channels are updated once a frame");
+    }
+    {   // state: latest-wins, an unread one overwritten in place, an older one dropped
+        auto b=Bare(config);
+        Do(*b,0,[](Bus& bb,Endpoint& e) {
+            for(unsigned char n=0;n<5;++n){unsigned char m[8];Message(m,n);e.stack.SendState(bb.PeerOf(e,1),7,m,sizeof m);}
+        });
+        b->Settings().perFrameCap=0;   // machine 1 reads nothing for a while
+        b->Run(config.latencyMs+2*config.frameMs);
+        Check(b->At(1).inbox.size()==1 && b->At(1).inbox.front().bytes[4]==4,"five states of one key: the newest queued, once");
+        b->Settings().perFrameCap=512;b->Step();
+        Check(heard[1].size()==1,"the queued state taken");
+    }
+    {   // the inbox's cap: over it the room's generation ends
+        netbus::Config small=config;small.inboxCap=8;
+        auto b=Bare(small);
+        b->Settings().perFrameCap=0;
+        Do(*b,0,[](Bus& bb,Endpoint& e) {
+            for(unsigned char n=0;n<9;++n){unsigned char m[8];Message(m,n);e.stack.Send(bb.PeerOf(e,1),m,sizeof m);}
+        });
+        const auto faults=b->Faults();
+        const unsigned resets=b->At(1).resets;
+        b->Run(config.latencyMs+2*config.frameMs);
+        Check(b->Faults()==faults+1 && b->At(1).inbox.empty(),"an inbox over its cap ends the generation, its messages gone");
+        b->Settings().perFrameCap=512;
+        b->Run(1000);
+        Check(b->At(1).stack.Ready() && b->At(0).stack.Ready(),"the room ready again after it");
+        Check(b->At(1).resets==resets+1,"every channel reset once by the new epoch");
+    }
+    {   // the per-frame cap
+        auto b=Bare(config);
+        b->Settings().perFrameCap=4;
+        Do(*b,0,[](Bus& bb,Endpoint& e) {
+            for(unsigned char n=0;n<10;++n){unsigned char m[8];Message(m,n);e.stack.Send(bb.PeerOf(e,1),m,sizeof m);}
+        });
+        b->Run(config.latencyMs+config.frameMs);   // delivered at the frame after the latency, the next frame takes them
+        Check(heard[1].size()==4,"a frame takes at most perFrameCap");
+        b->Step();
+        Check(heard[1].size()==8,"and the rest waits for the next frames");
+    }
+    {   // a member leaves: the room's shape changed, nobody resumes (support_net.cpp Start)
+        auto b=Bare(config);
+        b->Leave(3);
+        b->Run(1000);
+        Check(b->At(0).blocked && b->At(1).blocked && b->At(2).blocked,"the others refuse to resume until the next mission");
+        Check(!b->At(0).stack.Ready(),"and their channels are not ready");
+    }
+    {   // a guest's link alone (Scope::link): the host and the other guests stay up
+        netbus::Config link=config;link.scope=netbus::Scope::link;
+        auto b=Bare(link);
+        b->FaultLink(2);
+        b->Step();
+        Check(b->At(0).stack.Ready() && b->At(1).stack.Ready() && !b->At(2).stack.Ready(),"only the faulted guest goes down");
+        b->Run(1000);
+        Check(b->At(2).stack.Ready(),"and comes back");
+    }
+}
+
+// Packets and bytes a second, by machine and channel: a 4-machine room playing every channel on the bus for 60 s.
+void Baseline() {
+    netbus::Config config;
+    auto b=Room(config);
+    b->Run(kEventMs+5000-b->Now());
+    b->ClearCounters();
+    const std::uint64_t from=b->Now();
+    b->Run(60000);
+    const double seconds=static_cast<double>(b->Now()-from)/1000.0;
+    std::printf("baseline: %u machines, %.0f s, latency %llu ms, frame %llu ms\n",config.machines,seconds,
+                static_cast<unsigned long long>(config.latencyMs),static_cast<unsigned long long>(config.frameMs));
+    std::printf("| machine | channel | sent pkt/s | sent B/s | relayed pkt/s | relayed B/s | received pkt/s | received B/s |\n");
+    std::printf("|---|---|---:|---:|---:|---:|---:|---:|\n");
+    for(int i=0;i<b->Count();++i) {
+        Endpoint& e=b->At(i);
+        std::map<std::uint32_t,bool> heads;
+        for(auto& kv:e.sent)heads[kv.first]=true;
+        for(auto& kv:e.relayed)heads[kv.first]=true;
+        for(auto& kv:e.received)heads[kv.first]=true;
+        netbus::Counter total[3];
+        for(auto& kv:heads) {
+            const pn::Channel* c=e.stack.Channels().Find(&kv.first,4);
+            const netbus::Counter s=e.sent[kv.first],r=e.relayed[kv.first],in=e.received[kv.first];
+            total[0].packets+=s.packets;total[0].bytes+=s.bytes;total[1].packets+=r.packets;total[1].bytes+=r.bytes;
+            total[2].packets+=in.packets;total[2].bytes+=in.bytes;
+            std::printf("| %s %d | %s | %.1f | %.0f | %.1f | %.0f | %.1f | %.0f |\n",e.host ? "host" : "guest",i,c ? c->name : "?",
+                s.packets/seconds,s.bytes/seconds,r.packets/seconds,r.bytes/seconds,in.packets/seconds,in.bytes/seconds);
+        }
+        std::printf("| %s %d | **total** | %.1f | %.0f | %.1f | %.0f | %.1f | %.0f |\n",e.host ? "host" : "guest",i,
+            total[0].packets/seconds,total[0].bytes/seconds,total[1].packets/seconds,total[1].bytes/seconds,
+            total[2].packets/seconds,total[2].bytes/seconds);
+    }
+}
+}  // namespace
+
+int main(int argc,char** argv) {
+    const std::string what=argc>1 ? argv[1] : "";
+    CheckKnownRed();
+    if(what=="bus")BusModel();
+    else if(what=="fault")Judge(Scenario::fault);
+    else if(what=="late")Judge(Scenario::late);
+    else if(what=="loss")Judge(Scenario::loss);
+    else if(what=="link")Play(Scenario::link,netbus::Config{});
+    else if(what=="baseline")Baseline();
+    else if(what=="list") {
+        std::printf("known red (the replication layer's work list):\n");
+        for(const auto& k:kKnownRed)std::printf("  %s / %s: %s\n",k.channel,Name(k.scenario),k.why);
+        std::printf("not on the bus yet:\n");
+        for(const char* n:kNotOnBus)std::printf("  %s\n",n);
+    } else {
+        std::printf("usage: netbus_test bus|fault|late|loss|link|baseline|list\n");
+        return 2;
+    }
+    if(failures){std::printf("%d failure(s)\n",failures);return 1;}
+    std::printf("ok\n");
+    return 0;
+}

@@ -240,7 +240,7 @@ void Session::InterruptLocalRequests() noexcept {
     for(const auto& reply:open)if(reply.request && reply.status==RequestStatus::accepted)Notice(reply.request,RequestStatus::interrupted);
 }
 void Session::Stop() noexcept {
-    ClearTransactions();nextTransaction_=0;running_=false;suspended_=false;epoch_=0;challenge_=0;challenges_.fill(0);peerMissions_.fill(0);peerCaps_.fill(0);
+    ClearTransactions();nextTransaction_=0;running_=false;suspended_=false;epoch_=0;challenge_=0;challenges_.fill(0);peerMissions_.fill(0);
     peerExt_.fill(0);peerDetails_.fill(0);for(auto& b:peerBloom_)b.fill(0);
     hostDetails_=0;hostCapsKnown_=false;hostRoomReady_=false;
 }
@@ -251,11 +251,6 @@ bool Session::RequesterOf(std::uint64_t token,std::uint32_t* peer) const noexcep
         *peer=t.requester;return true;
     }
     return false;
-}
-bool Session::PeersHave(std::uint32_t caps) const noexcept {
-    if(!host_)return true;
-    for(std::uint32_t i=1;i<=peers_;++i)if((peerCaps_[i]&caps)!=caps)return false;
-    return true;
 }
 bool Session::PeersHaveDetails(std::uint32_t bits) const noexcept {
     if(!running_ || !epoch_ || (bits&~kDetails))return false;
@@ -297,7 +292,7 @@ void Session::Start(bool host,std::uint32_t peers,std::uint32_t hostPeer,std::ui
         // Resume (the transport back after a blip): the same room's shape, or it stays suspended until the mission
         // reset. A new handshake; the transactions, the request ids and the replay guards are kept.
         if(host!=host_ || peers!=peers_ || hostPeer!=hostPeer_)return;
-        epoch_=0;challenge_=0;challenges_.fill(0);peerMissions_.fill(0);peerCaps_.fill(0);peerExt_.fill(0);peerDetails_.fill(0);
+        epoch_=0;challenge_=0;challenges_.fill(0);peerMissions_.fill(0);peerExt_.fill(0);peerDetails_.fill(0);
         for(auto& b:peerBloom_)b.fill(0);
         hostDetails_=0;hostCapsKnown_=false;hostRoomReady_=false;
     } else {
@@ -593,7 +588,7 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
     if(!running_ || !peer || peer>peers_ || !ValidMessage(m))return;
     if(host_ && m.kind==Kind::hello) {
         if(m.request<peerMissions_[peer] || (m.request==peerMissions_[peer] && challenges_[peer]!=m.challenge))return;
-        peerMissions_[peer]=m.request;peerCaps_[peer]=m.index;
+        peerMissions_[peer]=m.request;
         // The extension word (kExtVariants) and the variant files' filter.
         peerExt_[peer]=m.unit.resourceId;peerDetails_[peer]=m.unit.role;std::memcpy(peerBloom_[peer].data(),m.unit.netId,32);
         if(challenges_[peer] && challenges_[peer]!=m.challenge) {
@@ -726,7 +721,7 @@ void Session::Tick(std::uint64_t now) noexcept {
     // Keep the challenge alive after establishment too: a welcome whose local
     // enqueue failed during another member's mission reset must be recoverable.
     if(!host_ && now-lastHello_>=1000) {
-        Message m;m.kind=Kind::hello;m.challenge=challenge_;m.request=missionSerial_;m.index=kCapabilities;
+        Message m;m.kind=Kind::hello;m.challenge=challenge_;m.request=missionSerial_;
         if(backend_.hooks.variants)backend_.hooks.variants(&m.unit.resourceId,m.unit.netId);
         m.unit.role=kDetails;
         Send(hostPeer_,m);lastHello_=now;
