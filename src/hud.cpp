@@ -390,6 +390,13 @@ void ModuleBanner(Text* text,float width,float height,float s,Line* lines,int* a
     if(!modules::ModuleNotice(line,_countof(line)))return;
     Label(text,lines,at,width*0.5f,height*0.5f+410.0f*s,1,kLineScale*0.85f,kAmber,L"%ls",line);
 }
+// The online channel not up, and which machine lacks what (support_net.cpp SupportNetNotice): a moment, under the module
+// notice's line.
+void NetBanner(Text* text,float width,float height,float s,Line* lines,int* at) noexcept {
+    wchar_t line[200];
+    if(!SupportNetNotice(line,_countof(line)))return;
+    Label(text,lines,at,width*0.5f,height*0.5f+440.0f*s,1,kLineScale*0.85f,kAmber,L"%ls",line);
+}
 // The mark key with no enemy near the aim (npcai.cpp SendToPoint): what came of it under the point for a moment (the
 // selected units sent there, how many; none selected; online); the point's own ring is the Q mark's (QMarkHud). An
 // enemy near the aim but not on it: a ring there and the word to aim at it. The key held (kPingCleared): the same ring
@@ -405,7 +412,7 @@ void NpcPingHud(void* drawer,void* ctx,Text* text,const float* vp,float width,fl
     }
     if(p.given>=0)WorldLabel(text,lines,at,vp,width,height,p.at,WorldKey(kWorldPing,p.wall),0.0f,26.0f*s,1,kLineScale*0.7f,tint,Tr(Tx::npcPingSent),p.given);
     else WorldLabel(text,lines,at,vp,width,height,p.at,WorldKey(kWorldPing,p.wall),0.0f,26.0f*s,1,kLineScale*0.7f,tint,L"%ls",
-               Tr(p.given==-2 ? Tx::cmdOfflineOnly : p.given==kPingNearEnemy ? Tx::npcPingNearEnemy :
+               Tr(p.given==-2 ? Tx::cmdDisabled : p.given==kPingNearEnemy ? Tx::npcPingNearEnemy :
                   p.given==kPingCleared ? Tx::npcPingCleared : Tx::npcPingNoUnit));
 }
 
@@ -844,6 +851,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         SweepBanner(t,width,height,s,lines,&at);
         RescueCueBanner(t,width,height,s,lines,&at);
         ModuleBanner(t,width,height,s,lines,&at);
+        NetBanner(t,width,height,s,lines,&at);
         NpcPingHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
         AuraHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
         if(ownPass) {

@@ -119,12 +119,9 @@ void Hold(Drop& d) noexcept {
 // The host's release told to its guests: where the container is let go (its matrix just held under the helicopter).
 void TellRelease(const Drop& d) noexcept {
     if(!netref::IsNative(d.carrierRef) || !plugin_net::Host())return;
-    airdrop_net::Msg m{};
-    std::memcpy(m.carrier,d.carrierRef,32);
     const float* box=reinterpret_cast<const float*>(Raw(d.box)+kMatrix);
-    std::memcpy(m.pos,box+12,12);
     unsigned char bytes[airdrop_net::kWire];
-    if(!airdrop_net::HeadingOf(box,m.heading) || !airdrop_net::Encode(m,bytes,sizeof(bytes))) {
+    if(!airdrop_net::EncodeRelease(d.carrierRef,box,bytes,sizeof(bytes))) {
         Log("AIRDROP container %p: its release not told (no message)",d.box.obj);return;
     }
     const std::uint32_t sent=plugin_net::Broadcast(bytes,sizeof(bytes));
@@ -166,7 +163,7 @@ void Frame(Drop& d,ULONGLONG ms) noexcept {
     if(!objref::Alive(d.carrier)){LetGo(d,"(its helicopter lost)");return;}
     Hold(d);
     if(!d.flown) {   // a guest: where the host says (ReceiveRelease); this machine's own place only if that never comes
-        if(ms-d.since>airdrop_net::kGuestWaitMs)LetGo(d,"(no release from the host)");
+        if(airdrop_net::GuestGivesUp(d.since,ms))LetGo(d,"(no release from the host)");
         return;
     }
     const float dist=Level(reinterpret_cast<const float*>(Raw(d.carrier)+kPosition),d.target);
@@ -337,19 +334,17 @@ namespace {
 // AFAD (airdrop_protocol.h): the host's release of a container, on a guest. From the host alone; this machine's drop of
 // that helicopter let go there, or the release kept for the drop to come.
 bool ReceiveRelease(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
-    airdrop_net::Msg m{};
-    if(!airdrop_net::Decode(bytes,size,m)) {
-        if(netLogs++<16)Log("AIRDROP NET peer %u: a message that does not read (%zu bytes): dropped",peer,size);
-        return true;
-    }
-    if(plugin_net::Host() || peer==0 || peer!=plugin_net::HostPeer()) {
-        if(netLogs++<16)Log("AIRDROP NET peer %u: a release not from this machine's host: dropped",peer);
-        return true;
-    }
-    for(auto& d:drops)
-        if(d.phase==Phase::carried && !d.flown && std::memcmp(d.carrierRef,m.carrier,32)==0){LetGoAt(d,m);return true;}
-    airdrop_net::Keep(pending,m,GameMs());
-    Log("AIRDROP NET a release for a helicopter whose container is not made here yet: kept");
+    const auto heard=airdrop_net::Hear(peer,plugin_net::Host(),plugin_net::HostPeer(),bytes,size,pending,GameMs(),
+        [](const airdrop_net::Msg& m) noexcept {
+            for(auto& d:drops)
+                if(d.phase==Phase::carried && !d.flown && std::memcmp(d.carrierRef,m.carrier,32)==0){LetGoAt(d,m);return true;}
+            return false;
+        });
+    if(heard==airdrop_net::Heard::unreadable && netLogs++<16)
+        Log("AIRDROP NET peer %u: a message that does not read (%zu bytes): dropped",peer,size);
+    else if(heard==airdrop_net::Heard::notHost && netLogs++<16)
+        Log("AIRDROP NET peer %u: a release not from this machine's host: dropped",peer);
+    else if(heard==airdrop_net::Heard::kept)Log("AIRDROP NET a release for a helicopter whose container is not made here yet: kept");
     return true;
 }
 void ResetAirdropNet() noexcept {

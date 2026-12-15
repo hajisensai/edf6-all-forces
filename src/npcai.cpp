@@ -3851,6 +3851,27 @@ void SeeGunnerStep(unsigned char* v,unsigned i,GunnerStep step) noexcept {
     if(step==GunnerStep::trigger)++r->gunnerTriggers[i];
 }
 
+// CustomNpcAi=0 with Debug=2: the stock-run baseline for the plugin AI's NPCAI lines (#154: a script's soldier stopped
+// on its route; the same scene with the plugin AI off says whether the stock stops it too). Read only, every 2 s.
+struct StockTraceSlot { const void* h; ULONGLONG at; };
+StockTraceSlot stockTrace[64];
+void StockTrace(unsigned char* h,int cls) noexcept {
+    if(IsAnyPlayerSelf(h) || h[kDead])return;
+    const std::int32_t team=At<std::int32_t>(h,kTeam);
+    if(team!=0 && team!=kTeamFriend)return;
+    const ULONGLONG ms=GameMs();
+    StockTraceSlot* slot=nullptr;
+    for(auto& e:stockTrace) {
+        if(e.h==h){slot=&e;break;}
+        if(!slot && (!e.h || ms-e.at>10000))slot=&e;
+    }
+    if(!slot || (slot->h==h && ms-slot->at<kLogMs))return;
+    slot->h=h;slot->at=ms;
+    const float* pos=Pos(h);
+    Log("NPCAI stock %s %p %s pos=(%.0f,%.0f,%.0f) route=%p",kSoldiers[cls].name,h,ControlName(ControlOf(h,RootLeader(h))),
+        pos[0],pos[1],pos[2],At<const void*>(h,kRoute));
+}
+
 template<int I> void __fastcall ThinkHook(void* human,const float* dt) {
     if(SupportSoldierHeld(human)) {
         // The actor exists on this peer, but native movement/fire/boarding must wait until every
@@ -3876,7 +3897,11 @@ template<int I> void __fastcall ThinkHook(void* human,const float* dt) {
         auto* h=static_cast<unsigned char*>(human);
         if(!h[kAutoFollow])h[kAutoFollow]=walkUp;   // put back, unless the Think itself set it meanwhile
     }
-    if(!ok || !Cfg().enabled || !Cfg().customNpcAi)return;
+    if(!ok || !Cfg().enabled || !Cfg().customNpcAi) {
+        if(ok && Cfg().enabled && Cfg().verbose)
+            __try { StockTrace(static_cast<unsigned char*>(human),I); } __except(Fault(GetExceptionInformation())) {}
+        return;
+    }
     const LONGLONG t0=timed ? mt::Ticks() : 0;
     __try { Think(static_cast<unsigned char*>(human),I); } __except(Fault(GetExceptionInformation())) {}
     mt::applying=nullptr;   // a fault in its Drive: the next soldier's asks are not this one's

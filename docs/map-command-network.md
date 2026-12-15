@@ -61,13 +61,11 @@ the word after `kind` carries `Request::flags` (`kQueued`: a point after the one
 after the point carries `Command::param` (the formation order's: a guarding squad's defence cycled or set, the
 requester's march set; `mapcmd_logic.h FormationParam`). `mapcmd::Order::formation` is appended (14).
 
-The versions are negotiated, not assumed. Every hello goes out at version 6 with the sender's highest version in its
-`formationTotal` (a field version 6 never reads in a hello); the host answers each peer at the lower of the two and
-the client speaks that version from then on (`Session::HostVersion`). So a version-6 host serves a version-7 client
-every version-6 order; a queued or formation order to it is refused before anything is sent, with the reason on the
-map (`SubmitMapCommand`), never sent as an immediate order instead. A version-6 client of a version-7 host is answered
-at 6; a version-7 request claiming to come from it is not executed. `support_net.cpp NoteForeignVersion` counts both
-versions as this build's (`command_net::Compatible`), so the room's version notice does not flag them.
+Version 7 shipped with a v6 / v7 negotiation (each hello carrying the sender's highest version, the host answering at
+the lower). net-6 (2026-11-24) removed it: every machine of a room runs the same build (`mod_room.h
+kAllForcesRoomProtocol` keeps every other build out of the room), so every message goes out at `command_net::kVersion`
+and one of another version does not decode (`src/command_protocol.h`). There is no per-peer version, no
+`Session::HostVersion` and no fallback to an older order set.
 
 The queue lives where the unit's AI runs. `command_net.cpp Execute` hands every unit to `mapcmd.cpp MapCommandAuthority`,
 the same entry the host's own map uses for its own units: a queued point is kept after the points the unit is on its
@@ -78,9 +76,9 @@ top died goes on under the top of any living member (`mapcmd_logic.h UnitRef`). 
 does not list is refused as stale.
 
 Version 7 also has the host's queues travel the other way, for the clients' maps (`Kind::ways`): the order one unit carries out now and its point, and the points
-after it (the client's line runs unit -> current -> the rest, no gap), sent to every version-7 peer when they change (`Session::PublishWays`, from
+after it (the client's line runs unit -> current -> the rest, no gap), sent to every peer when they change (`Session::PublishWays`, from
 `MapCommandQueueTick` through `SyncMapCommandWays`), a clearing when its queue is gone, every queue again to a peer
-that says hello. Newest revision wins; the epoch forgets them; a version-6 peer is never sent one.
+that says hello. Newest revision wins; the epoch forgets them.
 
 The march formation is per player on the squads' authority (`npcai.cpp PeerMarch`): a guest's formation order for its
 own recruited squads sets the march the host keeps round that guest (anchored on the guest, facing its body), the host
@@ -107,7 +105,7 @@ The orders execute where the unit's AI runs, as every other order: `HOLD FIRE` i
 (`src/unit_hold_fire.cpp`: by identity, firing again for `kReturnFireMs` once hurt) read by every firing module of
 that machine; `ALTITUDE`, `SPRINT` (the jets' afterburner, the soldiers' unrested dashes) and `DECOY` (the jets'
 flares) are the modules' own state on the authority. No version is negotiated: the room's protocol
-(`kAllForcesRoomProtocol`, unchanged at 23) already lets only this build in, and a message of another command
+(`mod_room.h kAllForcesRoomProtocol`) already lets only this build in, and a message of another command
 version does not decode.
 
 `command_protocol_test` (Version11) covers the new orders' params and refusals, the line param's bounds, the ping's
@@ -120,8 +118,7 @@ before the map is opened. `support_net` supplies the current authenticated
 context, routes packets, and resets command state with the mission. The UI passes
 its actual viewport player, selection ObjRefs and explicit focus target.
 
-`command_protocol_test` covers the version-7 words and their refusals at version 6, the negotiation of every pair of
-versions (a version-6 host never sent a queued or formation order, a version-6 client served at 6), encoding bounds, epoch/sender/capability checks,
+`command_protocol_test` covers the version-7 words, a message of another version refused undecoded, encoding bounds, epoch/sender checks,
 at-most-once execution, changed-content replay, partial results, rate limits,
 result loss/retry and deadlines. `command_identity_test` executes the production
 resolver and ID reader against fixture objects and the real EDF.dll private

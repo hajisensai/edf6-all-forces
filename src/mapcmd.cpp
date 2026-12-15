@@ -844,7 +844,7 @@ void PickFormation(Game& g,int entry) noexcept {
     }
     g.formationMenu=false;
     const int shape=mapbtn::MenuShape(entry);
-    if(!Cfg().enabled){Note(g,L"%ls",Tr(Tx::cmdOfflineOnly));return;}
+    if(!Cfg().enabled){Note(g,L"%ls",Tr(Tx::cmdDisabled));return;}
     // The order goes to every selected squad (online their authority's: command protocol v7); a guarding one takes the
     // defence, one following the player the march.
     const Command c{Order::formation,{0.0f,0.0f,0.0f},mapbtn::MenuGuard(entry) ? mapcmd::FormationParam(shape,-1) : mapcmd::FormationParam(-1,shape)};
@@ -862,7 +862,7 @@ void PickFormation(Game& g,int entry) noexcept {
 void PickDismount(Game& g,int entry) noexcept {
     using hudtext::Tr;using hudtext::Tx;
     g.dismountMenu=false;
-    if(!Cfg().enabled){Note(g,L"%ls",Tr(Tx::cmdOfflineOnly));return;}
+    if(!Cfg().enabled){Note(g,L"%ls",Tr(Tx::cmdDisabled));return;}
     const Order order=mapbtn::MenuDismountOrder(entry);
     const mapbtn::Why why=mapbtn::OrderState(order,CardOf(g));
     if(why!=mapbtn::Why::none){Refuse(g,OrderText(order),why);return;}
@@ -2233,7 +2233,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     }
     if(s.issue && s.cmd.order==Order::holdFire)s.cmd.param=holdParam;
     if(s.issue && s.cmd.order==Order::altitude)s.cmd.param=altitudeParam;
-    if(s.why==mapcmd::Refusal::online)Note(g,L"%ls",Tr(Tx::cmdOfflineOnly));
+    if(s.why==mapcmd::Refusal::disabled)Note(g,L"%ls",Tr(Tx::cmdDisabled));
     else if(s.why==mapcmd::Refusal::noUnit && g.count)Note(g,Tr(Tx::cmdSelectFirst),in.usingPad ? L"X" : Tr(Tx::cmdSelectHowMouse));
     else if(s.why==mapcmd::Refusal::noUnit)Note(g,L"%ls",Tr(Tx::cmdNoUnit));
     else if(s.why==mapcmd::Refusal::noPoint)Note(g,L"%ls",Tr(Tx::cmdNoGround));

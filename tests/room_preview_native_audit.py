@@ -75,6 +75,20 @@ def audit_code(img: bytes, base: int) -> None:
         found = re.search(const + r'=0x([0-9A-Fa-f]+)', cpp)
         check(found is not None and int(found.group(1), 16) == value, f'room_preview.cpp {const} = {value:#x}')
     check(f'kMsgWeapon={sigs.MSG_WEAPON[0]};' in cpp, 'room_preview.cpp kMsgWeapon is msg 4')
+    # The hand pose (section 6.5, report #150): the call the pose hook redirects, and the hook taking the Async lock the
+    # worker's build holds while 0x940100 rewrites the shared hand objects (a plain call there raced the build).
+    psite, ptarget = sigs.POSE_HANDS_CALL
+    check(img[psite] == 0xE8 and psite + 5 + struct.unpack_from('<i', img, psite + 1)[0] == ptarget,
+          f'{psite:#x} is call {ptarget:#x} (the hand pose; the pose hook redirects it)')
+    for const, value in (('kPoseHandsCall', psite), ('kPoseHands', ptarget)):
+        found = re.search(const + r'=0x([0-9A-Fa-f]+)', cpp)
+        check(found is not None and int(found.group(1), 16) == value, f'room_preview.cpp {const} = {value:#x}')
+    check(re.search(r'RedirectCall\(image\+kPoseHandsCall,image\+kPoseHands,reinterpret_cast<void\*>\(&PoseHands\)', cpp)
+          is not None, 'room_preview.cpp redirects the hand pose call to PoseHands')
+    body = re.search(r'void __fastcall PoseHands\(.*?\n\}', cpp, re.S)
+    check(body is not None and 'At<CRITICAL_SECTION*>(view,kViewAsync)' in body.group(0) and
+          'TryEnterCriticalSection(async)' in body.group(0) and 'LeaveCriticalSection(async)' in body.group(0),
+          'PoseHands poses only under the Async lock (try-lock, as the handoff 0x93D0DB)')
     # The squad's views (docs/room-3d-preview-re.md section 6.3): HUiHQ3DModel's own view creation, the cpp's copy of it.
     isite, info = sigs.VIEW_CREATE_INFO
     check(img[isite + 1] == 0x8D and img[isite] in (0x48, 0x4C) and

@@ -457,7 +457,8 @@ inline const void* Click(Selection& s,const Mark* m,int n,float x,float y,float 
 struct Press { bool next,prev,guard,follow,release,engage,focus,board,dismount,dismiss,recruit,move,attackMove,dismountAll,withdraw,hold,
                reverseMove,unloadAt,unloadNow,holdFire,altitude,sprint,decoy,back,
                guardAt; };   // guardAt: the card's GUARD button armed and its point clicked (a guard there, not an attack-move)
-enum class Refusal : std::uint8_t { none, noUnit, noPoint, online, noMark };
+// disabled: the plugin is off in its ini (Enabled=0; it was named `online` and shown as "offline only", which it never was).
+enum class Refusal : std::uint8_t { none, noUnit, noPoint, disabled, noMark };
 // What a frame's presses come to: a command to the selection (issue), or why not (why). The cycle (next / prev) has
 // already moved the selection (Cycle).
 struct Step { bool issue; Command cmd; Refusal why; };
@@ -494,7 +495,7 @@ inline Step Decide(int selected,const Press& p,bool allowed,const float* point,b
     Step s{false,Command{Order::none,{0.0f,0.0f,0.0f}},Refusal::none};
     Order want=Order::none;
     if(!Wanted(p,&want))return s;
-    if(!allowed)s.why=Refusal::online;
+    if(!allowed)s.why=Refusal::disabled;
     else if(selected<=0)s.why=Refusal::noUnit;
     else if(PointOrder(want) && !pointOk)s.why=Refusal::noPoint;
     else if(want==Order::focus && !marked)s.why=Refusal::noMark;

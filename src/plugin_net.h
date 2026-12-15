@@ -16,13 +16,7 @@
 namespace crew::plugin_net {
 bool RegisterChannel(const Channel& channel) noexcept;
 
-// The transport's state as support_net.cpp sees it, each frame (Update) and for each message (Receive).
-struct Room {
-    CommandNetworkContext context{};
-    // Every member finished the support handshake (support_protocol.h Session::RoomReady): the channels' `joined` waits
-    // for it, so a peer is sent its state only once it reads its messages.
-    bool peersReady=false;
-};
+// The game's one Stack (plugin_net_logic.h): every call below is its.
 // support_net.cpp's: each frame and before each message (the channels' update, the joins).
 void Update(const Room& room,std::uint64_t now) noexcept;
 // True: a channel's message (delivered or dropped, never the support parser's); false: none of theirs.

@@ -90,22 +90,14 @@ bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::s
 bool SubmitCommanderRequest(const unsigned char* soldier,int kind,const float* target,wchar_t* note,std::size_t noteSize) noexcept;
 void SupportNetTick() noexcept;
 void ResetSupportNet() noexcept;
+// The player's notice of the online channel not up and why (support_net_notice.h; hud.cpp NetBanner, the draw thread):
+// false while there is none to show.
+bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept;
 void ReportSupportFailure(std::uint64_t transaction) noexcept;
 bool SupportTransactionActive(std::uint64_t transaction) noexcept;
 // Whether SubmitSupportRequest would take a request now: the session running, its handshake done, not paused for the
 // mission (the same gate it refuses by). A request made at a mission's start waits on this (vehicler_start.cpp).
 bool SupportRequestsOpen() noexcept;
-// Whether every peer of the running support session accepts configured soldier weapons and aircraft counts
-// (support_protocol.h kCapSoldierVariants); true offline / with no session. The host's planner falls back to the
-// protocol v2 plan (rifles, each call's own number of aircraft) otherwise, and says so.
-bool SupportPeersAcceptVariants() noexcept;
-// Whether every peer applies air support created in the air (kCapAirborneAir); true offline / with no session. Without
-// it the host refuses air support with a reason: no peer may have its hull on the ground while another's flies.
-bool SupportPeersAcceptAirborne() noexcept;
-// Whether every peer knows the transport entries (kCapTransports); true offline / with no session.
-bool SupportPeersAcceptTransports() noexcept;
-// Host: whether every peer takes a composed load (support_protocol.h kCapLoadout); offline / no peer: true.
-bool SupportPeersAcceptLoadout() noexcept;
 // Host: whether every peer applies plan unit variants (support_protocol.h kExtVariants) and has the variant file of
 // hash `hash` (support_loadout.h VariantHash) preloaded, by its last hello; offline / no peer: true.
 bool SupportPeersHaveVariantFile(std::uint64_t hash) noexcept;

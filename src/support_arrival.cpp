@@ -407,14 +407,7 @@ void BoreFrame(Row& r,unsigned char* v,ULONGLONG ms) noexcept {
 }  // namespace
 
 namespace {
-// ARRV (plugin_net.h channel "arrival", version 1): the host to every guest, kSinkWire bytes: magic, version, kind (1: a
-// hull boring down), the hull's reference (net_object_resolve.h: its NetId). A guest draws that hull boring down (its own
-// row; the hull is deleted by the host's native delete after it). The paradrop and the boring out need no message: every
-// machine starts them from the deployment's plan (support_dispatch.cpp BoardGround).
-constexpr std::uint32_t kArrivalMagic=0x56525241u;   // "ARRV"
-constexpr std::uint32_t kArrivalVersion=1;
-constexpr std::uint8_t kSinkKind=1;
-constexpr std::size_t kSinkWire=4+4+1+32;
+// ARRV: support_arrival_logic.h arrival_net (its wire and its sender check).
 unsigned netLogs=0;
 void SendSink(const unsigned char* hull) noexcept {
     unsigned char ref[32]{};
@@ -422,23 +415,17 @@ void SendSink(const unsigned char* hull) noexcept {
         if(netLogs++<16)Log("ARRIVAL NET hull %p: no NetId: its sink not told to the guests",static_cast<const void*>(hull));
         return;
     }
-    unsigned char bytes[kSinkWire]{};
-    wire::Writer w(bytes,sizeof bytes);
-    w.U32(kArrivalMagic).U32(kArrivalVersion).U8(kSinkKind).Ref(ref,false);
-    if(w.Ok())plugin_net::Broadcast(bytes,sizeof bytes);
+    unsigned char bytes[arrival_net::kSinkWire]{};
+    if(arrival_net::EncodeSink(ref,bytes,sizeof bytes))plugin_net::Broadcast(bytes,sizeof bytes);
 }
 bool ReceiveArrival(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
-    if(plugin_net::Host() || peer==0 || peer!=plugin_net::HostPeer()) {
+    unsigned char ref[32]{};
+    const auto heard=arrival_net::DecodeSink(peer,plugin_net::Host(),plugin_net::HostPeer(),bytes,size,ref);
+    if(heard==arrival_net::Heard::notHost) {
         if(netLogs++<16)Log("ARRIVAL NET peer %u: a message not from this machine's host: dropped",peer);
         return true;
     }
-    wire::Reader r(bytes,size);
-    r.Skip(4);
-    unsigned char ref[32]{};
-    const std::uint32_t version=r.U32();
-    const std::uint8_t kind=r.U8();
-    r.Ref(ref,false);
-    if(!r.Ok() || version!=kArrivalVersion || kind!=kSinkKind || !netref::IsNative(ref)) {
+    if(heard!=arrival_net::Heard::sink) {
         if(netLogs++<16)Log("ARRIVAL NET peer %u: a message that does not read (%zu bytes): dropped",peer,size);
         return true;
     }
@@ -455,8 +442,8 @@ void ResetArrivalNet() noexcept { netLogs=0; }
 
 plugin_net::Channel ArrivalNetChannel() noexcept {
     plugin_net::Channel c{};
-    c.name="arrival";c.magic=kArrivalMagic;c.version=kArrivalVersion;
-    c.minSize=c.maxSize=kSinkWire;
+    c.name="arrival";c.magic=arrival_net::kMagic;c.version=arrival_net::kVersion;
+    c.minSize=c.maxSize=arrival_net::kSinkWire;
     c.receive=&ReceiveArrival;c.reset=&ResetArrivalNet;
     return c;
 }

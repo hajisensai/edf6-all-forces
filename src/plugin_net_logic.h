@@ -182,6 +182,101 @@ private:
     char local_[kPuidChars+1]{};
 };
 
+// The transport's state as support_net.cpp sees it, each frame (Stack::Update) and for each message (Stack::Receive).
+struct Room {
+    CommandNetworkContext context{};
+    // Every member finished the support handshake (support_protocol.h Session::RoomReady): the channels' `joined` waits
+    // for it, so a peer is sent its state only once it reads its messages.
+    bool peersReady=false;
+};
+
+// One machine's channel stack: the registry, the joins, the room watch and the gates every send passes (plugin_net.cpp
+// keeps the game's one and its free functions are this one's; tests/netbus_fixture.h runs one for each simulated machine
+// of a room). Game thread only.
+class Stack {
+public:
+    // Each message counted (out: sent and taken by the transport; in: received), by its head word.
+    using Meter=void (*)(bool out,std::uint32_t head,std::size_t size) noexcept;
+    explicit Stack(Meter meter=nullptr) noexcept : meter_(meter) {}
+    bool Register(const Channel& c) noexcept { return registry_.Register(c); }
+    const Registry& Channels() const noexcept { return registry_; }
+    // Each frame and before each message: the room (RoomWatch: a change forgets the joins and resets every channel), every
+    // channel's update, then the joins once the room's handshake is done. The step taken (the caller logs a reset).
+    RoomStep Update(const Room& next,std::uint64_t now) noexcept {
+        room_=next;
+        const CommandNetworkContext& c=room_.context;
+        const bool up=c.ready && c.send && c.peerCount && c.peerCount<=kMaxPeers;
+        const RoomStep step=watch_.See(c,up);
+        if(step.forgetPeers)peers_.Reset();
+        if(step.resetChannels) {
+            ++generation_;
+            ready_=false;              // a reset sends nothing: the indexes are the new room's already
+            registry_.ResetAll();      // before any channel's update of the new room
+        }
+        ready_=up;
+        for(std::size_t i=0;i<registry_.Count();++i)if(registry_.At(i).update)registry_.At(i).update(c,now);
+        if(ready_ && room_.peersReady)
+            peers_.Joins(registry_,c.peerCount,[this](std::size_t i,std::uint32_t p) noexcept {registry_.At(i).joined(p);});
+        return step;
+    }
+    // True: a channel's message (delivered or dropped, never the support parser's); false: none of theirs.
+    // state: an EDF6Coop state message (any of a channel's not in its takesState, and any not a channel's, is dropped: true).
+    bool Receive(std::uint32_t peer,const char* puid,const void* bytes,std::size_t size,std::uint64_t now,bool state=false) noexcept {
+        if(!bytes || size<4)return false;
+        if(meter_)meter_(false,wire::HeadWord(bytes,size,0),size);
+        return registry_.Dispatch(peer,puid,bytes,size,now,state)!=Route::none;
+    }
+    // Every channel's reset (the room gone, a new mission's transport).
+    void Reset() noexcept {
+        ++generation_;
+        ready_=false;
+        registry_.ResetAll();
+        peers_.Reset();
+        watch_.Reset();
+    }
+    bool Ready() const noexcept { return ready_; }
+    bool Host() const noexcept { return ready_ && room_.context.host; }
+    std::uint32_t HostPeer() const noexcept { return ready_ && !room_.context.host ? room_.context.hostPeer : 0u; }
+    std::uint32_t PeerCount() const noexcept { return ready_ ? room_.context.peerCount : 0u; }
+    std::uint32_t RoomGeneration() const noexcept { return generation_; }
+    bool Send(std::uint32_t peer,const void* bytes,std::size_t size) const noexcept {
+        if(!(ready_ && peer && peer<=room_.context.peerCount && bytes && size && size<=kMaxPayload &&
+             room_.context.send(peer,bytes,size)))return false;
+        if(meter_)meter_(true,wire::HeadWord(bytes,size,0),size);
+        return true;
+    }
+    std::uint32_t Broadcast(const void* bytes,std::size_t size) const noexcept {
+        std::uint32_t sent=0;
+        for(std::uint32_t p=1;ready_ && p<=room_.context.peerCount;++p)if(Send(p,bytes,size))++sent;
+        return sent;
+    }
+    bool SendHost(const void* bytes,std::size_t size) const noexcept {
+        const std::uint32_t host=HostPeer();
+        return host && Send(host,bytes,size);
+    }
+    bool SendState(std::uint32_t peer,std::uint32_t key,const void* bytes,std::size_t size) const noexcept {
+        if(!(ready_ && key && peer && peer<=room_.context.peerCount && bytes && size && size<=kMaxPayload &&
+             room_.context.sendState && room_.context.sendState(peer,key,bytes,size)))return false;
+        if(meter_)meter_(true,wire::HeadWord(bytes,size,0),size);
+        return true;
+    }
+    std::uint32_t BroadcastState(std::uint32_t key,const void* bytes,std::size_t size) const noexcept {
+        std::uint32_t sent=0;
+        for(std::uint32_t p=1;ready_ && p<=room_.context.peerCount;++p)if(SendState(p,key,bytes,size))++sent;
+        return sent;
+    }
+private:
+    Registry registry_;
+    Peers peers_;
+    Room room_{};
+    bool ready_=false;
+    // The room the joins and the channels' state are of (RoomWatch): a change (another epoch, host, roster size, this
+    // machine) forgets the joins and resets every channel.
+    RoomWatch watch_;
+    std::uint32_t generation_=0;   // RoomGeneration: each change and each whole reset
+    Meter meter_=nullptr;
+};
+
 // A sender's run (a channel's `origin`: a new one tells receivers its state starts over): random, never zero.
 constexpr std::uint32_t Origin(std::uint32_t random,std::uint64_t fallback) noexcept {
     return (random ? random : static_cast<std::uint32_t>(fallback ^ (fallback>>32)))|1u;

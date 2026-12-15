@@ -399,10 +399,6 @@ unsigned AirCrew(std::uint32_t catalog,const SupportAircraft& spec) noexcept {
 }
 // The aircraft one call brings: the configured number (SupportAircraftCount_<key>) or the call's own, never past the
 // plan's 16 units (each aircraft with its real crew).
-// Whether this plan may use the configuration's weapons and aircraft counts: every peer of the session accepts them
-// (support_net.h SupportPeersAcceptVariants). Otherwise an older peer's Validate refuses the plan mid-transaction
-// with no reason anyone sees, so the host plans its protocol v2 plan and says why (once a request, logged).
-bool legacyNoticed=false;
 // The loadout a plan is made with (2026-11-21, the player: 「要能在房间里面用界面调npc、挂载等」): the requester's own. Offline
 // and for this machine's own requests that is this machine's configuration; the host planning another room member's
 // request plans it with the loadout that member published in the room (room_sync.h RoomMemberConfig, member_config.h),
@@ -412,14 +408,6 @@ bool legacyNoticed=false;
 // SoldierVariant and PresetHands share this configuration. Weapon stars still come from the planner's records.
 const SupportConfig* planConfig=nullptr;
 const SupportConfig& PlanCfg() noexcept { return planConfig ? *planConfig : SupportCfg(); }
-bool UseConfiguredLoadout() noexcept {
-    if(SupportPeersAcceptVariants())return true;
-    if(!legacyNoticed) {
-        legacyNoticed=true;
-        Log("SUPPORT plan: a peer runs an older All Forces (no soldier-weapon capability): rifles and default aircraft counts");
-    }
-    return false;
-}
 // Out-of-game loadouts (support_loadout.h; docs/feature-2026-10-09-loadout-editor.md): a soldier's colours and a vehicle's
 // pylons are generated files (support_variants.h). A plan unit carries what it was meant to be (Unit::variant) and
 // whether it is made so (kVariantApplied): only when this machine has the file and, online, every peer applies variants
@@ -541,7 +529,7 @@ bool IsRun(const SupportAircraft& spec) noexcept {
 }
 std::uint64_t PreviewVariant(std::uint32_t catalog) noexcept {
     VehicleLoadout l;wchar_t file[96];
-    return SupportPeersAcceptVariants() && HullLoadout(catalog,&l,file,_countof(file)) && VariantApplies(file) ?
+    return HullLoadout(catalog,&l,file,_countof(file)) && VariantApplies(file) ?
            LoadoutVariant(l)|kVariantApplied : 0;
 }
 // m: the shortest ground run's line (sortie_plan.h RunLeast) entry `catalog`'s jets let all their ground stores go down,
@@ -572,7 +560,7 @@ bool VariantFile(const SupportPlan& plan,const support_net::Unit& unit,wchar_t* 
 }
 int AircraftCount(std::uint32_t catalog,const SupportAircraft& spec,unsigned group) noexcept {
     if(IsRescue(catalog))return 1;   // one heli for one swimmer, never configured
-    const int chosen=catalog<static_cast<unsigned>(kSupportConfigUnits) && UseConfiguredLoadout() ? PlanCfg().aircraft[catalog] : 0;
+    const int chosen=catalog<static_cast<unsigned>(kSupportConfigUnits) ? PlanCfg().aircraft[catalog] : 0;
     const int most=static_cast<int>(support_net::kMaxUnits/group);
     const int wanted=chosen>0 ? chosen : spec.count;
     return wanted<1 ? 1 : wanted>most ? most : wanted;
@@ -580,14 +568,12 @@ int AircraftCount(std::uint32_t catalog,const SupportAircraft& spec,unsigned gro
 // The infantry's resources (configured weapons, support_config.h): member i of a 4 / 12-person request.
 std::uint32_t InfantryResource(bool platoon,unsigned i) noexcept {
     const auto& c=PlanCfg();
-    if(!UseConfiguredLoadout())return i%4==0 ? kSupportLeaderResource : kSupportRangerResource;
     if(i%4==0)return SupportSoldierResource(c.leader,true);
     return SupportSoldierResource(platoon ? c.platoon[(i/4)%3] : c.squad,false);
 }
 // The composed load the host plans for this request (the bar's composition panel; the user, 2026-10-09: "先点载具，然后选
-// 里面的人并且可以点多次，直到座位满"): none asked, malformed or past the entry's seats, or a peer without kCapLoadout
-// (its Validate would refuse it mid-transaction with no reason anyone sees): the call's own load, said once a request.
-bool loadoutNoticed=false;
+// 里面的人并且可以点多次，直到座位满"): none asked, or malformed or past the entry's seats: the call's own load. Every member
+// of the room runs this build (mod_room.h kAllForcesRoomProtocol), so every peer's Validate takes a composed load.
 void ComposeOnce(std::uint32_t catalog) noexcept {
     if(planning.loadKnown)return;
     planning.loadKnown=true;planning.composed=false;planning.load={};
@@ -596,11 +582,6 @@ void ComposeOnce(std::uint32_t catalog) noexcept {
     if(!UnpackSupportLoadout(planning.loadout,&load) || load.count>SupportCallSeats(static_cast<int>(catalog))) {
         Log("SUPPORT plan catalog=%u: composed load %llX malformed or past the seats: the call's own load",catalog,
             static_cast<unsigned long long>(planning.loadout));
-        return;
-    }
-    if(!SupportPeersAcceptLoadout()) {
-        loadoutNoticed=true;
-        Log("SUPPORT plan catalog=%u: a peer runs an older All Forces (no composed loads): the call's own load",catalog);
         return;
     }
     planning.composed=true;planning.load=load;
@@ -660,7 +641,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
     if(!rescue && (!planning.active || planning.catalog!=catalog || std::memcmp(planning.target,target,12)!=0 ||
         planning.loadout!=loadout || std::memcmp(&planning.run,&run,sizeof(run))!=0)) {
         Renew(planning);planning.active=true;planning.catalog=catalog;std::memcpy(planning.target,target,12);planning.loadout=loadout;planning.run=run;
-        legacyNoticed=false;loadoutNoticed=false;variantNote[0]=0;
+        variantNote[0]=0;
     }
     if(!rescue && !JetRequest(catalog))ComposeOnce(catalog);
     const bool composed=!rescue && planning.composed;const SupportLoadout& load=planning.load;
@@ -693,12 +674,6 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             }
         } else if(!Cfg().jetAirRaider || !Cfg().npcBoarding || (spec.heli>=0 ? !Cfg().heliPilot : !Cfg().jetPilot)) {
             Refuse(catalog,"JetAirRaider/NpcBoarding/HeliPilot/JetPilot off",EDF_TR(L"航空支援或真实机组驾驶功能未启用"));return PlanResult::refused;
-        }
-        // Every peer must create it in the air the same way (support_protocol.h kCapAirborneAir): an older peer would
-        // make the hull empty and its crew falling, so such a room is told why instead.
-        if(!SupportPeersAcceptAirborne()) {
-            Refuse(catalog,"a peer runs an older All Forces without airborne air support",hudtext::Tr(hudtext::Tx::supportAirNeedsUpdate));
-            return PlanResult::refused;
         }
         // Its hull must be installed and preloaded (the strike jet / fighter / interceptor / multirole are the model pack's
         // real aircraft: jet_internal.h Body::sup*): refused before any pt is spent or route planned, never another body.
@@ -765,7 +740,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         }
         // Created in the air at the edge, in formation, flying in (support_entry.h AirFormationSlot); the real crew are
         // made inside their aircraft (the same matrix) and seated at once at spawn.
-        const auto crew=UseConfiguredLoadout() ? SupportSoldierResource(PlanCfg().aircraftCrew,false) : kSupportRangerResource;
+        const auto crew=SupportSoldierResource(PlanCfg().aircraftCrew,false);
         const float spacing=spec.heli>=0 ? 0.6f : 1.0f;
         for(int i=0;i<spec.count;++i) {
             // A run on a line (a jet's gun run): each made where its own lane starts, every other a layer up (flight_plan.h
@@ -795,10 +770,6 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         if(!Cfg().npcBoarding || (plane ? !Cfg().jetPilot : !Cfg().heliPilot)) {
             Refuse(catalog,"NpcBoarding/HeliPilot/JetPilot off",EDF_TR(L"真实机组驾驶或登乘功能未启用，无法空运"));return PlanResult::refused;
         }
-        if(!SupportPeersAcceptAirborne() || !SupportPeersAcceptTransports()) {
-            Refuse(catalog,"a peer runs an older All Forces without the transports",hudtext::Tr(hudtext::Tx::supportAirNeedsUpdate));
-            return PlanResult::refused;
-        }
         if(!SupportAircraftReady(spec)) {
             Refuse(catalog,plane ? "EDF6VC_C130_TRANSPORT.SGO not installed / preloaded" : "EDF6VC_HELI_TRANSPORT.SGO not installed / preloaded",
                    EDF_TR(L"运输机资源未安装：请用安装器重新安装"));
@@ -812,7 +783,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             return PlanResult::refused;
         }
         // The hull in the air at the edge, its pilot and the soldiers made inside it and seated at once (BoardAirborne).
-        const auto crew=UseConfiguredLoadout() ? SupportSoldierResource(PlanCfg().aircraftCrew,false) : kSupportRangerResource;
+        const auto crew=SupportSoldierResource(PlanCfg().aircraftCrew,false);
         if(!AddUnit(plan,kAircraft+kSupportAirborneOffset+catalog,0,route.from,route.heading) ||
            !AddUnit(plan,crew,1,route.from,route.heading)){Refuse(catalog,"plan full",EDF_TR(L"支援单位过多"));return PlanResult::refused;}
         plan.units[1].variant=SupportCrewVariant(catalog,crew);   // its pilot's colours (the riders' are the preset's)
@@ -859,7 +830,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             else Refuse(catalog,"no clear air corridor from any map edge",EDF_TR(L"从地图边缘到目标没有净空的空中航线"));
             return PlanResult::refused;
         }
-        const auto crew=UseConfiguredLoadout() ? SupportSoldierResource(PlanCfg().aircraftCrew,false) : kSupportRangerResource;
+        const auto crew=SupportSoldierResource(PlanCfg().aircraftCrew,false);
         if(!AddUnit(plan,kAircraft+kSupportAirborneOffset+catalog,0,route.from,route.heading) ||
            !AddUnit(plan,crew,1,route.from,route.heading)){Refuse(catalog,"plan full",EDF_TR(L"支援单位过多"));return PlanResult::refused;}
         plan.units[1].variant=SupportCrewVariant(catalog,crew);   // its pilot's colours
@@ -980,7 +951,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         const bool platoon=catalog!=static_cast<unsigned>(AirCount());
         const unsigned riders=composed ? static_cast<unsigned>(load.count) : platoon ? 12u : 4u;
         std::uint32_t crew[support_net::kMaxUnits];
-        crew[0]=UseConfiguredLoadout() ? SupportSoldierResource(PlanCfg().vehicleCrew,false) : kSupportRangerResource;
+        crew[0]=SupportSoldierResource(PlanCfg().vehicleCrew,false);
         for(unsigned i=0;i<riders;++i)crew[1+i]=composed ? SupportLoadoutResource(load,static_cast<int>(i)) : InfantryResource(platoon,i);
         if(!AddUnit(plan,kSupportDrillTransportResource,0,entry,heading) ||
            !AddCrew(plan,1,entry,heading,1+riders,spec->halfWidth,crew,0.55f,true))
@@ -991,7 +962,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
     } else if(vehicle) {
         entry[1]+=0.1f;
         // Its driver (the configured crew weapon), then its passengers: the composed load, or as many more crew.
-        const auto driver=UseConfiguredLoadout() ? SupportSoldierResource(PlanCfg().vehicleCrew,false) : kSupportRangerResource;
+        const auto driver=SupportSoldierResource(PlanCfg().vehicleCrew,false);
         std::uint32_t crew[support_net::kMaxUnits];unsigned count=mode==SupportCrewMode::unmanned ? 1u : spec->seats;
         if(mode==SupportCrewMode::soldiers && composed)count=1+static_cast<unsigned>(load.count);
         if(count>support_net::kMaxUnits-1)count=support_net::kMaxUnits-1;
@@ -2288,11 +2259,7 @@ SupportReadiness SupportCallReadiness() noexcept {
 }
 void SupportCallStatus(wchar_t* out,std::size_t capacity) noexcept {
     if(!out || !capacity)return;
-    // The last plan fell back for an older peer: said beside every later status of it (why the configured weapons and
-    // counts did not come), until the next request or mission.
-    if(legacyNoticed || loadoutNoticed)_snwprintf_s(out,capacity,_TRUNCATE,EDF_TR(L"%ls（%ls）"),localRequest.shown ? localRequest.text : status,
-                                  hudtext::Tr(loadoutNoticed ? hudtext::Tx::supportLoadoutLegacyPeers : hudtext::Tx::supportLegacyPeers));
-    else _snwprintf_s(out,capacity,_TRUNCATE,L"%ls",localRequest.shown ? localRequest.text : status);
+    _snwprintf_s(out,capacity,_TRUNCATE,L"%ls",localRequest.shown ? localRequest.text : status);
     // A preset's colours or pylons that came stock (DecideVariant): said beside it too, until the next request or mission.
     if(variantNote[0]) {
         const std::size_t used=std::wcslen(out);
@@ -2679,7 +2646,7 @@ void ResetSupportDispatch() noexcept {
     ResetArrivals();
     Renew(planning);for(auto& row:deployments)Renew(row);offlinePending=false;offlinePlanned=false;offlineCharge=0;offlineSince=0;nextOffline=1;status[0]=0;configNoticeShown=false;
     rescueNote[0]=0;rescueSubmitting=false;rescueEnded=false;rescueRequest=0;
-    legacyNoticed=false;loadoutNoticed=false;variantNote[0]=0;
+    variantNote[0]=0;
     localRequest={};
     dispatchFrame=~ULONGLONG{0};
     ResetMissionCrewSupport();
