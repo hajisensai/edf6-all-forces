@@ -298,6 +298,25 @@ GDI `+0x50` 的伤害值**不拷**。
 - body 位置等于 `_hk.mdb` 中同名 bone（kind 2）的绑定平移；
 - `_hk.mdb` 只有 1 个 object，靠 BLENDINDICES 蒙皮到各 bone，bone 的 half / centre 就是该块网格的包围盒。
 
+## 6.6 原版有没有「支撑失效 → 连锁破坏」（2026-12-15，H）
+
+结论：**没有部件级的支撑或依赖**。原版只有三种破坏，全部各管各的：
+
+- **槽 13 `0x142E70`（部件被打）**：只对命中的部件调 `0x1432E0(obj, hit, rec, cascade, final)`（请求 CrashModel、部件入 `obj+0x1E0` 队列，下一帧槽 3 `0x143680` 经 `0x171E30` 清它的绘制位，该部件自己的碰撞随之撤掉）。上面的部件不管，所以原版楼会悬空。
+- **槽 14 `0x143530`（整栋倒）**：先问 `0x126EF0`，为真就在**同一次调用里**遍历 preload `+0x310`（个数 `+0x320`，步长 0x120）的每个部件记录，跳过根记录 `+0x300` 和已不绘制的（`0x170B50`），各自 `0x197A20` 取命中后 `0x1432E0(…, 1, 1)`，最后再放根记录。没有先后、没有延时：这就是「整栋一起散」。
+- **槽 15 `0x125A30` → `0x1278F0` → `0x11E880`（连带破坏）**：读摆放记录 `obj+0x1C0` `+0x2C` 的 int 索引数组，把**别的整栋楼**（MapMgr `+0x140` 的对象）各自走槽 15。是楼对楼的联动，不是层对层；流式物件不在 `+0x140`，模板里 `+0x2C` 也清零（`streamworld-props.md` §1）。
+- mapo `+0x58` 表（§6.5）只是 CrashModel 给每个碎块算点集 / 半径的缓存，不表示块之间谁托着谁；CrashModel 的状态机（§2.3）里碎块各自计时、各自下沉，也没有块间依赖。
+
+所以「逐层连锁坍塌」原版没有，要插件实现。插件已有一套：`building_structure_runtime`（DSTR 的部件 / 承压边 / 接地 → `buildingdata::Unsupported` 求失去支撑的连通组 → CRACK / RELEASE / SHATTER 逐层落下，`gpufx::QueueCollapse` 粉尘、`0x2E9B30` 震屏、原版 `CrashSoundType`，`building_sync` 联机），但它**按 mapb 记录号**工作：`map->buildings.Find(preload+0x3C)`、`LockBuilding` 扫 MapMgr `+0x140`、联机消息 `buildingnet::Group / Break / Fx` 的 `record` 是 u32 记录号。流式物件的记录号是 `0x40000000 | 本机槽位`（`streamworld_props.cpp` `TakeSlot`，各机分配顺序不同），也不在 `+0x140`，所以这条管线对它们一个也找不到，原版照常处理（槽 13 / 槽 14 如上）。
+
+### 生成楼接入逐层坍塌要做的（设计，未实现）
+
+1. **模板契约**（`streamworld-props.md` §1，SWPR 不用升版本：部件数本来就是 1..64）：每层一个部件（> 64 层按层并，`ceil(层数 / 64)` 层一个部件），部件 k 的模型 / 碰撞 / `_hk` 模型 / `_hk` 碰撞都只含这一层（模型带本层的顶 / 底封面：下层没了时露出的是底面），部件偏移全为 0（几何已在模型空间的高度上）。LOD 只挂在部件 0、只画整栋（远处看不到层的缺失；近处 LOD 不出现）。
+2. **结构数据**：每个模板一份 `buildingdata::Model`（部件盒 / 质心 / 质量 = 占地面积 × 层高 × 系数，部件 0 接地，k 托 k+1 一条承压边，接触点取上下两层足迹的交），随 PROPS 表或同名旁文件发，按模板号查。
+3. **运行时**：`building_structure_runtime` 的查表从「记录号 → DSTR 模型」改成一个接口：原版记录查 DSTR，`0x40000000 | 槽位` 问 `streamworld_props`（槽位 → 物件 → 模板 → Model）。`LockBuilding` 同样对流式记录问 `streamworld_props` 取对象。槽位回收时清掉该记录的 `collapses` / `pending`。
+4. **联机**：`buildingnet` 消息里的建筑标识从 u32 记录号改成 u64（原版记录号 / 流式物件 id，高位标志区分），收端把物件 id 映射回本机槽位；房间协议号随之升（`src/mod_room.h`，当前 55），房主拒绝旧版本进房。被毁 / 缺部件的终态仍走 `StreamWorldPostState`（channel 1）给重放用。
+5. 整栋被毁（hp 归零 → 槽 14）时，`RootDecision` / `FanoutDecision` 对 DSTR 楼已经把「整栋一起放」改成按部件放 + 支撑检查；流式楼接进同一个查表后自然沿用，不另写一套。
+
 ## 7. 尚未确认
 
 - 负载指标 `0x2139B84` 量的是哪段工作；`0x134DF0` 的触发路径；震屏接收者的确切类型。
