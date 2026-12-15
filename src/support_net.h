@@ -103,8 +103,6 @@ bool SupportRequestsOpen() noexcept;
 bool SupportPeersHaveVariantFile(std::uint64_t hash) noexcept;
 // Host: whether every peer applies unit variants at all (an older build's do not); offline / no peer: true.
 bool SupportPeersApplyVariants() noexcept;
-// Host: every participant supports the independent detail bits (support_protocol.h kDetailPvpSupport).
-bool SupportPeersHaveDetails(std::uint32_t details) noexcept;
 // Host: the player whose request made committed transaction `token`, by its stable identity (the requester's
 // authenticated PUID resolved to its mission player actor; this machine's player for its own). False when unknown.
 bool SupportTransactionRequester(std::uint64_t token,ObjRef* out) noexcept;

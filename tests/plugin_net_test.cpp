@@ -96,20 +96,32 @@ void RegistryChecks() {
           StateKey(static_cast<StateStream>(kStateStreams),0)==0u,"an object or stream out of range: no key");
     Check(StateKey(static_cast<StateStream>(kStateStreams-1),kStateObjects-1)<65536u,"the largest key under 65536");
 
-    // Joins: each channel with a joined callback, once per peer of the room, again after Reset.
+    // Joins: each channel with a joined callback, once per peer session (Room::peerSessions), again after Reset; Downs:
+    // a session ended or replaced is `left` (each channel told joined), then joined again under its new value.
     Peers peers;peers.Reset();
     joins.clear();
+    std::uint64_t session[kMaxPeers+1]{};
+    for(auto& v:session)v=7;
+    const auto sessionOf=[&](std::uint32_t p) noexcept {return p<=kMaxPeers ? session[p] : 0;};
     auto record=[&](std::size_t i,std::uint32_t p) noexcept {joins.emplace_back(i,p);};
-    peers.Joins(reg,2,record);
+    std::vector<std::pair<std::size_t,std::uint32_t>> lefts;
+    auto recordLeft=[&](std::size_t i,std::uint32_t p) noexcept {lefts.emplace_back(i,p);};
+    peers.Joins(reg,2,sessionOf,record);
     Check(joins.size()==2 && joins[0]==std::make_pair(std::size_t{1},1u) && joins[1]==std::make_pair(std::size_t{1},2u),
           "the one channel with joined told of each peer");
-    peers.Joins(reg,2,record);
+    peers.Joins(reg,2,sessionOf,record);
     Check(joins.size()==2,"told once");
-    peers.Joins(reg,3,record);
+    peers.Joins(reg,3,sessionOf,record);
     Check(joins.size()==3 && joins[2].second==3,"a third peer: told of it alone");
-    peers.Reset();peers.Joins(reg,3,record);
-    Check(joins.size()==6,"a new room: told again");
-    peers.Reset();joins.clear();peers.Joins(reg,kMaxPeers+5,record);
+    session[2]=0;peers.Downs(reg,sessionOf,recordLeft);peers.Joins(reg,3,sessionOf,record);
+    Check(lefts.size()==reg.Count() && lefts[0].second==2 && joins.size()==3,"a session ended: left (every channel told), not joined");
+    session[2]=8;peers.Downs(reg,sessionOf,recordLeft);peers.Joins(reg,3,sessionOf,record);
+    Check(lefts.size()==reg.Count() && joins.size()==4 && joins[3].second==2,"its new session: joined again");
+    session[3]=9;peers.Downs(reg,sessionOf,recordLeft);peers.Joins(reg,3,sessionOf,record);
+    Check(lefts.size()==2*reg.Count() && joins.size()==5 && joins[4].second==3,"a session replaced in one step: left, then joined");
+    peers.Reset();peers.Joins(reg,3,sessionOf,record);
+    Check(joins.size()==8,"a new room: told again");
+    peers.Reset();joins.clear();peers.Joins(reg,kMaxPeers+5,sessionOf,record);
     Check(joins.size()==kMaxPeers && joins.back().second==kMaxPeers,"never past kMaxPeers");
 
     Registry full;
@@ -156,9 +168,10 @@ void WireChecks() {
     Check(crew::wire::HeadWord(b,8,1)==2 && crew::wire::HeadWord(b,7,1)==0,"the head words");
 }
 
-// The room watch (2026-10-20 review): a member joining or leaving, another mission, a room left: every channel's reset
-// once; a short drop of the same room: the peers forgotten (told `joined` again) but no channel reset; offline frames
-// and a first room: none.
+// The room watch (2026-10-20 review; ABI 3, 2026-12-15): a member joining or leaving, another mission, another host or
+// this machine another: every channel's reset once. Only a room that is up is compared: offline frames, a short drop of
+// the same room and the room left are none (each peer is `left` by its own session, Peers::Downs; the mission's reset
+// resets the stack whole); a first room: none.
 int resetsA=0,resetsB=0;
 void ResetA() noexcept { ++resetsA; }
 void ResetB() noexcept { ++resetsB; }
@@ -175,7 +188,7 @@ void RoomChecks() {
         return s;
     };
     crew::CommandNetworkContext off{};
-    for(int i=0;i<5;++i){const RoomStep s=see(off,false);Check(s.forgetPeers && !s.resetChannels,"offline: no channel reset, frame after frame");}
+    for(int i=0;i<5;++i){const RoomStep s=see(off,false);Check(!s.forgetPeers && !s.resetChannels,"offline: nothing, frame after frame");}
     crew::CommandNetworkContext room{};room.ready=true;room.epoch=9;room.peerCount=2;room.hostPeer=1;room.localPuid="me";
     RoomStep s=see(room,true);
     Check(s.forgetPeers && !s.resetChannels && !resetsA,"the first room: the peers new, nothing to reset");
@@ -185,7 +198,7 @@ void RoomChecks() {
     Check(s.forgetPeers && s.resetChannels && resetsA==1 && resetsB==1,"a member joined: every channel reset, once");
     s=see(joined,true);Check(!s.resetChannels && resetsA==1,"...and not again the next frame");
     s=see(room,true);Check(s.resetChannels && resetsA==2,"a member left: reset");
-    s=see(room,false);Check(s.forgetPeers && !s.resetChannels && resetsA==2,"a short drop of the same room: peers forgotten, no reset");
+    s=see(room,false);Check(!s.forgetPeers && !s.resetChannels && resetsA==2,"a short drop of the same room: nothing (its peers left by their sessions)");
     s=see(room,true);Check(s.forgetPeers==false && !s.resetChannels && resetsA==2,"back in the same room: no reset");
     crew::CommandNetworkContext host=room;host.host=true;host.hostPeer=0;
     s=see(host,true);Check(s.resetChannels && resetsA==3,"this machine the host now: reset");
@@ -193,10 +206,10 @@ void RoomChecks() {
     s=see(other,true);Check(s.resetChannels && resetsA==4,"another local PUID: reset");
     crew::CommandNetworkContext mission=other;mission.epoch=10;
     s=see(mission,true);Check(s.resetChannels && resetsA==5,"another epoch: reset");
-    s=see(off,false);Check(s.resetChannels && resetsA==6 && resetsB==6,"the room left: reset");
-    for(int i=0;i<3;++i){s=see(off,false);Check(!s.resetChannels,"offline after it: no more");}
-    Check(resetsA==6 && resetsB==6,"each reset reached every channel that has one");
-    w.Reset();s=see(room,true);Check(!s.resetChannels && resetsA==6,"after the transport's whole reset the next room is a first");
+    s=see(off,false);Check(!s.resetChannels && resetsA==5,"the room left: no reset of its own (the mission's reset resets the stack)");
+    for(int i=0;i<3;++i){s=see(off,false);Check(!s.resetChannels,"offline after it: none");}
+    Check(resetsA==5 && resetsB==5,"each reset reached every channel that has one");
+    w.Reset();s=see(room,true);Check(!s.resetChannels && resetsA==5,"after the transport's whole reset the next room is a first");
 }
 }  // namespace
 

@@ -21,24 +21,16 @@ constexpr std::uint32_t kMagic=0x54525053,kVersion=4;
 // kExtVariants is the one extension bit: runtime state (the variants hook runs this mission), not a build's. The bits
 // that said which features a build had (the sea rescue and its own channel, the EDF4.1 outfit, players 5+, backpack
 // weapons, the host's roster, the plugin's channels) and the welcome's features word were removed by net-6 (2026-11-24):
-// every machine of a room runs this build (mod_room.h kAllForcesRoomProtocol 17: an older or newer build neither finds
+// every machine of a room runs this build (mod_room.h kAllForcesRoomProtocol: an older or newer build neither finds
 // nor joins the room), so nothing is asked of a peer per feature.
 constexpr std::uint32_t kExtVariants=1u;
 constexpr std::uint64_t kRescueCooldownMs=30000;   // the default; the host's ini SeaRescueCooldownSec sets it
 // The host's welcome: `ok` = 1 once it heard every peer's hello of this handshake (Session::RoomReady: plugin_net.h's
-// channels tell their peers `joined` only then); `catalog` 0; unit.role its kDetails.
-// Additional capability word in hello/welcome unit.role, outside the full ten-bit features word.
-// A requester-bearing BEGIN uses only the unused unit fields and is sent only to a room where every peer
-// announced kDetailPvpSupport. Older builds ignore BEGIN units, so this all-peer gate is mandatory.
-// kDetailDynamicDrones separately announces exact prepared-child resources and
-// their parent/slot lifecycle. A build that understands only PvP metadata must
-// reject those children before any native object is created.
-// kDetailTransactionGenerations: transaction carries an epoch-unique monotonic wire identity,
-// mapped to one of kMaxTransactions live slots. A slot is reusable only after every peer acknowledges
-// cancellation with kCancelAckIndex (ordinary failure is not an ACK). Older v2 decoders bound
-// transaction to kMaxTransactions, so never reuse with such a peer.
-constexpr std::uint32_t kDetailPvpSupport=1u,kDetailDynamicDrones=2u,kDetailTransactionGenerations=4u,
-    kDetails=kDetailPvpSupport|kDetailDynamicDrones|kDetailTransactionGenerations;
+// channels tell their peers `joined` only then); `catalog` 0. A requester-bearing BEGIN, a prepared drone child and a
+// transaction identity past kMaxTransactions need nothing announced: every member of the room runs this build (the
+// detail bits kDetailPvpSupport / kDetailDynamicDrones / kDetailTransactionGenerations in hello / welcome unit.role, and
+// each fallback for a peer without one, removed 2026-12-15; room protocol 56). A cancelled slot is reused only once
+// every peer acknowledged its cancellation with kCancelAckIndex (ordinary failure is not an ACK).
 // The existing submarine catalog also carries host-prepared children of a
 // registered submarine / gun / blast / doll carrier. This is a separate narrow
 // admission contract, never permission to submit an arbitrary prepared plan.
@@ -110,6 +102,25 @@ public:
     void Failed(std::uint64_t token,RequestStatus reason=RequestStatus::cancelled) noexcept;
     bool IsActive(std::uint64_t token) const noexcept;
     bool Ready() const noexcept;
+    // The session holds the room's epoch (a guest: its host's welcome heard): the plugin channels' context is up
+    // (support_net.cpp CommandContext). Unlike Ready, a host's guest whose link is down does not take it down.
+    bool Up() const noexcept { return running_ && epoch_; }
+    // The link to `peer` ended (EDF6Coop ABI 3 per-peer generation, support_net.cpp): what was in flight with it is gone.
+    // Host: that guest's hello is wanted again (the transactions handled as a re-handshake's: Retain), the other peers
+    // and the epoch untouched. Guest, its host's link: Retain, the epoch kept, its hello again at once. Another guest's:
+    // nothing (the host's transactions speak for it).
+    void LinkDown(std::uint32_t peer) noexcept;
+    // The link to `peer` READY (a new generation, the first or after LinkDown). Guest, its host's: its hello goes at the
+    // next Tick, not up to a second later (the one sent while the link was down went nowhere).
+    void LinkUp(std::uint32_t peer) noexcept { if(running_ && !host_ && peer==hostPeer_)lastHello_=0; }
+    // The handshake with `peer` as this machine knows it, non-zero while done; a new value for each new one (the plugin
+    // channels' per-peer session, plugin_net_logic.h Peers). Host: that guest's hello challenge. Guest: its host's epoch,
+    // and for another guest the room's handshake (every hello heard: RoomReady) under the same epoch.
+    std::uint64_t PeerHandshake(std::uint32_t peer) const noexcept {
+        if(!running_ || !epoch_ || !peer || peer>peers_)return 0;
+        if(host_)return challenges_[peer];
+        return peer==hostPeer_ || hostRoomReady_ ? epoch_ : 0;
+    }
     std::uint32_t PendingHandshakes() const noexcept {
         if(!running_)return peers_+1;
         if(!host_)return epoch_ ? 0u : 1u;
@@ -119,8 +130,6 @@ public:
     std::uint64_t Epoch() const noexcept { return epoch_; }
     std::uint32_t ActiveCount() const noexcept;
     // Current authenticated handshake only. Host: all peers; client: its host. Unknown/not ready: false.
-    bool PeersHaveDetails(std::uint32_t bits) const noexcept;
-    std::uint32_t HostDetails() const noexcept { return running_ && epoch_ ? (host_ ? kDetails : hostDetails_) : 0u; }
     // Host: whether every peer announced all of `ext` (kExtVariants) and, `hash` non-zero, has that variant file by its
     // hello's filter (no peer: true). A client is never asked: true.
     bool PeersHaveVariant(std::uint32_t ext,std::uint64_t hash) const noexcept;
@@ -166,9 +175,9 @@ private:
     std::array<std::uint64_t,kMaxPeers+1> challenges_{},lastRequestAt_{};
     std::array<std::uint32_t,kMaxPeers+1> requests_{};
     std::array<std::uint32_t,kMaxPeers+1> peerMissions_{};
-    std::array<std::uint32_t,kMaxPeers+1> peerExt_{},peerDetails_{};
+    std::array<std::uint32_t,kMaxPeers+1> peerExt_{};
     std::array<std::array<unsigned char,32>,kMaxPeers+1> peerBloom_{};
-    std::uint32_t hostDetails_=0;bool hostCapsKnown_=false,hostRoomReady_=false;   // client: the host's current welcome
+    bool hostRoomReady_=false;   // client: the host's current welcome
     std::array<std::uint64_t,kMaxPeers+1> rescueAt_{};   // host: when each requester's last rescue was made (0: none)
     std::uint64_t rescueCooldown_=kRescueCooldownMs;
     bool InFlight(const Transaction& t) const noexcept;

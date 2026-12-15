@@ -42,7 +42,10 @@ inline const Table* Usable(const Table* t) noexcept {
 // 2.10.0 (room protocol 29, 2026-11-28): six soldier classes (edf-coop-stable feat/soldier-class-6: weaponguard.h
 // kWeaponClasses, armor.h kSoldierTypeCount). 2.9.x guards no loadout record of class 4 / 5 (an unknown weapon id in
 // one is left for the game to read past its table) and copies no armor for them.
-inline constexpr int kRoomCoopMajor=2,kRoomCoopMinor=10,kRoomCoopPatch=0;
+// 2.11.0 (room protocol 56, 2026-12-15, Coop PR #53): extension ABI 3 (coop_extension_api.h: zero configuration over the
+// game's own EOS P2P, per-peer generations, lanes, WOULD_BLOCK backpressure, flush); 2.10.x serves ABI 2 alone, which
+// support_net.cpp no longer reads.
+inline constexpr int kRoomCoopMajor=2,kRoomCoopMinor=11,kRoomCoopPatch=0;
 enum class CoopVersion : std::uint8_t { ok, old, unreadable };
 // EDF6Coop's exported EDF6CoopVersion marker (nullptr: not exported, older than 2.5.0) against kRoomCoop*; the version
 // read back when there is one.

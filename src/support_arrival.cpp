@@ -409,6 +409,7 @@ void BoreFrame(Row& r,unsigned char* v,ULONGLONG ms) noexcept {
 namespace {
 // ARRV: support_arrival_logic.h arrival_net (its wire and its sender check).
 unsigned netLogs=0;
+arrival_net::Told told;   // the host's sinking hulls, sent again to a peer whose session is new (ArrivalJoined)
 void SendSink(const unsigned char* hull) noexcept {
     unsigned char ref[32]{};
     if(!EncodeNetRef(static_cast<const void*>(hull),ref) || !netref::IsNative(ref)) {
@@ -416,7 +417,14 @@ void SendSink(const unsigned char* hull) noexcept {
         return;
     }
     unsigned char bytes[arrival_net::kSinkWire]{};
-    if(arrival_net::EncodeSink(ref,bytes,sizeof bytes))plugin_net::Broadcast(bytes,sizeof bytes);
+    if(!arrival_net::EncodeSink(ref,bytes,sizeof bytes))return;
+    told.Keep(ref,bytes,sizeof bytes,GameMs(),arrival::kSinkMs);
+    plugin_net::Broadcast(bytes,sizeof bytes);
+}
+// A peer's session anew (it lost what was in flight, or came late): the hulls still boring down, told again.
+void ArrivalJoined(std::uint32_t peer) noexcept {
+    if(!plugin_net::Host())return;
+    told.ResendTo(peer,GameMs(),&plugin_net::Send);
 }
 bool ReceiveArrival(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
     unsigned char ref[32]{};
@@ -437,14 +445,14 @@ bool ReceiveArrival(std::uint32_t peer,const char*,const void* bytes,std::size_t
     ArrivalSinkBegin(const_cast<unsigned char*>(static_cast<const unsigned char*>(found.obj.obj)));
     return true;
 }
-void ResetArrivalNet() noexcept { netLogs=0; }
+void ResetArrivalNet() noexcept { netLogs=0;told.Reset(); }
 }  // namespace
 
 plugin_net::Channel ArrivalNetChannel() noexcept {
     plugin_net::Channel c{};
     c.name="arrival";c.magic=arrival_net::kMagic;c.version=arrival_net::kVersion;
     c.minSize=c.maxSize=arrival_net::kSinkWire;
-    c.receive=&ReceiveArrival;c.reset=&ResetArrivalNet;
+    c.receive=&ReceiveArrival;c.reset=&ResetArrivalNet;c.joined=&ArrivalJoined;
     return c;
 }
 bool SupportHeavyChuteReady() noexcept { return heavyChutePreloaded; }
@@ -495,8 +503,9 @@ bool ArrivalSinkBegin(unsigned char* hull) noexcept {
     if(ArrivalSinking(hull))return true;
     if(!NewRow(hull,Kind::sink))return false;
     Log("ARRIVAL hull %p: boring down into the ground",static_cast<void*>(hull));
-    // The host's withdrawal decides it (support_dispatch.cpp WithdrawGround): every guest is told to draw it too.
-    if(plugin_net::Ready() && plugin_net::Host())SendSink(hull);
+    // The host's withdrawal decides it (support_dispatch.cpp WithdrawGround): every guest is told to draw it too, and a
+    // guest whose session is new while it bores down is told again (ArrivalJoined).
+    if(plugin_net::Host())SendSink(hull);
     return true;
 }
 bool ArrivalSinking(const void* hull) noexcept { const Row* r=RowOf(hull);return r && r->kind==Kind::sink; }

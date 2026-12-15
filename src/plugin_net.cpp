@@ -41,6 +41,10 @@ std::uint32_t RoomGeneration() noexcept { return stack.RoomGeneration(); }
 bool Host() noexcept { return stack.Host(); }
 std::uint32_t HostPeer() noexcept { return stack.HostPeer(); }
 std::uint32_t PeerCount() noexcept { return stack.PeerCount(); }
+std::uint8_t LaneOf(const void* bytes,std::size_t size) noexcept {
+    const Channel* c=stack.Of(bytes,size);
+    return c ? c->lane : static_cast<std::uint8_t>(laneSupport);   // the support protocol's own
+}
 bool Send(std::uint32_t peer,const void* bytes,std::size_t size) noexcept { return stack.Send(peer,bytes,size); }
 std::uint32_t Broadcast(const void* bytes,std::size_t size) noexcept { return stack.Broadcast(bytes,size); }
 bool SendHost(const void* bytes,std::size_t size) noexcept { return stack.SendHost(bytes,size); }

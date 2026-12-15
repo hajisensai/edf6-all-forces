@@ -613,18 +613,14 @@ void AuthenticationAndPreparation() {
         CHECK(status.online && !status.ready);CHECK(!current.Request(0,5));CHECK(native.beginCalls==0 && native.prepareCalls==0);}
 }
 void LocalCapacityProofGatesEnemyControl() {
-    // A support endpoint (extension ABI 2) can remain online while the separate capacity
-    // query is missing or proves the older, smaller reliable inbox/backlog.
-    static_assert(EDF6COOP_EXTENSION_VERSION==2,"the support ABI is extension ABI 2 (state messages)");
-    EDF6CoopExtensionCapacity proof{sizeof(EDF6CoopExtensionCapacity),EDF6COOP_EXTENSION_CAPACITY_VERSION,
-        EDF6COOP_EXTENSION_MAX_PAYLOAD,32,crew::kEnemyControlInboxMessages,crew::kEnemyControlPendingBytes,
-        crew::kEnemyControlPendingBytes,EDF6COOP_EXTENSION_CAPACITY_RELIABLE_ORDERED|EDF6COOP_EXTENSION_CAPACITY_BOUNDED_TRY_SEND};
-    CHECK(crew::ValidEnemyControlCapacity(proof));auto oldSdk=proof;
-    oldSdk.inboxMessages=1024;oldSdk.pendingBytes=oldSdk.congestedBacklogBytes=256*1024;
-    CHECK(!crew::ValidEnemyControlCapacity(oldSdk));
+    // A support endpoint can remain online while this machine's EDF6Coop does not serve extension ABI 3 to enemy
+    // control (its export missing or an older ABI): every native Begin stays refused.
+    static_assert(EDF6COOP_EXTENSION_VERSION==3,"the support ABI is extension ABI 3 (per-peer generations, lanes)");
+    EDF6CoopExtensionApi oldSdk{};oldSdk.size=sizeof(oldSdk);oldSdk.version=2;
+    CHECK(!crew::ValidEnemyControlApi(oldSdk));
     unsigned serial=210;
     for(unsigned production=0;production<2;++production)for(bool missingQuery:{false,true}) {
-        const bool ready=missingQuery ? false : crew::ValidEnemyControlCapacity(oldSdk);
+        const bool ready=missingQuery ? false : crew::ValidEnemyControlApi(oldSdk);
         Room current(production,serial++,ready);const unsigned source=production ? 2 : 0;
         CHECK(callbacks.online() && native.capacityQueries);
         CHECK(!current.Request(source,5));current.Pump();
