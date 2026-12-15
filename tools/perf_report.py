@@ -43,6 +43,11 @@ PHASES = ((0x1198F76, 'setup: draw 0x11978D0'), (0x1198FA9, 'setup2'), (0x11990D
           (0x119920A, 'pre_update'), (0x1199334, 'havok_update'), (0x11993BA, 'object_update'),
           (0x119953B, 'camera_update'))
 PLUGIN_MODULES = ('edf6', 'patcher')
+# Plugin code caves the sampler cannot unwind through (allocated near EDF.dll, their unwind info registered in the
+# game's process only, so an outside walk stops at them): a stack that ends at an unknown frame right above the named
+# plugin function is in the phase whose loop calls the cave. target_grid.cpp's slot-5 cave stands in for the System's
+# two update calls 0x119940D (System::update's object_update loop) and 0x1199BE3 (its child recursion 0x1199BC0).
+CAVE_PHASES = {'crew::UpdateObject': 'object_update'}
 # The frame step loop's phases: per step (everything after the draw); the draw and what is outside System::update: per
 # frame.
 STEP_PHASES = ('setup2', 'ai_update', 'pre_update', 'havok_update', 'object_update', 'camera_update')
@@ -1037,10 +1042,11 @@ def bucket(table: tuple, ret: int) -> str:
     return label
 
 
-def phase_of(img: Image, st: list[str]) -> tuple[str, int, list[int | None], list[int | None]]:
+def phase_of(img: Image, st: list[str], plug=None) -> tuple[str, int, list[int | None], list[int | None]]:
     """(phase, the index of the frame that names it, the stack's RVAs, their functions' starts) of a game thread stack:
     a System::update phase (the draw split into its parts, a phase's wait on the xgs pool apart), else the
-    Application::Update call or the main loop's part it is in."""
+    Application::Update call or the main loop's part it is in. With `plug` (names the plugin's frames): a stack the
+    sampler's walk ended at one of CAVE_PHASES's caves is in that cave's phase."""
     rvas = [frame_rva(f) for f in st]
     starts = [img.start(r) if r is not None else None for r in rvas]
     if SYSTEM_UPDATE in starts:
@@ -1061,6 +1067,10 @@ def phase_of(img: Image, st: list[str]) -> tuple[str, int, list[int | None], lis
     for i, r in enumerate(rvas):
         if r is not None and MAIN_LOOP[0] <= r < MAIN_LOOP[1]:
             return bucket(MAIN_BUCKETS, r), i, rvas, starts
+    if plug is not None and len(st) >= 2 and st[-1].startswith('?') and is_plugin(st[-2]):
+        cave = CAVE_PHASES.get(plug.func(st[-2], len(st) == 2)[1])
+        if cave:
+            return cave, len(st) - 1, rvas, starts
     return 'outside the frame loop', len(st), rvas, starts
 
 
@@ -1083,7 +1093,7 @@ def phases(img: Image, stacks: list[list[str]], top: int, plug: Plugins | None =
     ph = collections.Counter()
     below: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     for st in stacks:
-        key, i, rvas, starts = phase_of(img, st)
+        key, i, rvas, starts = phase_of(img, st, plug)
         ph[key] += 1
         # the outermost plugin frame when the phase reached the plugin before any EDF.dll function: the plugin's
         # time, not the phase's own (the measurement probes, perf_probe.cpp, only time and call through)
@@ -1189,7 +1199,7 @@ def phase_metrics(img: Image, stacks: list[list[str]], plug: Plugins, frame_ms: 
     ph: collections.Counter = collections.Counter()
     own = think = 0
     for st in stacks:
-        key = phase_of(img, st)[0]
+        key = phase_of(img, st, plug)[0]
         ph['draw' if key.startswith('draw: ') else key.split(' (')[0]] += 1
         own += plugin_owns(plug, st)
         think += any(is_plugin(f) and 'Think' in (nm := plug.func(f, j == 0)[1]) and 'perfprobe' not in nm

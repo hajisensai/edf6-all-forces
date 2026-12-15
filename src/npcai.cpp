@@ -253,9 +253,12 @@ struct Soldier {
     ULONGLONG moveFrame;
     float moveGoal[3],moveWay[3],moveDir[3],moveStop,moveRun,moveRunDir[3],movePace;
     // The goal its last grid route asked the floor under (MoveTo's RouteStart(to)), routeAsked: it did last time (not
-    // the navmesh walk, not a deferred coast): the next fork's Decide asks the floors it will ask (mt::FloorQ).
+    // the navmesh walk, not a deferred coast), in frame routeFrame: the next fork's Decide asks the floors it will ask
+    // (mt::FloorQ) only when that was the frame before (a soldier riding, boarding or whose Think stopped short of Drive
+    // routes nowhere: its stale routeAsked asks nothing).
     float routeTo[3];
     bool routeAsked;
+    ULONGLONG routeFrame;
     npc::mobility::Combo mob;
     int mobDashBefore,mobBoostBefore,mobMiss,mobHands;
     float mobDir[3];
@@ -1282,8 +1285,9 @@ void RouteStart(const float* pos,float* from) noexcept {
     if(MapFloorRay(above,below,floor)>=0.0f && std::isfinite(floor[1]) && floor[1]<pos[1])from[1]=floor[1];
 }
 // RouteStart for the soldier whose Drive runs now (game thread): its Decide's answer for the same point bit for bit
-// (the map ray of the same ends, nothing stepping the world between: the same floor), else asked now. Debug=1 shadows
-// one in 32 as the other kept answers.
+// (the map ray of the same ends against the world at the Fork, possibly half a frame older: a building collapsing, a
+// layer-17 body moving or the terrain broken in the same slot-5 loop may have changed the collision since; the floor
+// then is the Fork's), else asked now. Debug=1 shadows one in 32 as the other kept answers.
 const mt::Intent* routeIntent=nullptr;   // MoveTo's soldier's intent while it routes (null: none, every floor asked)
 void RouteStartKept(const float* pos,float* from) noexcept {
     if(const mt::Intent* in=routeIntent)for(int k=0;k<in->floors;++k) {
@@ -1366,7 +1370,7 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     if(GroundNavigateDeferred(soldier->navigation)){soldier->routeAsked=false;route=GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull);}
     else {
         RouteStartKept(pos,from);RouteStartKept(to,goal);
-        std::memcpy(soldier->routeTo,to,12);soldier->routeAsked=true;
+        std::memcpy(soldier->routeTo,to,12);soldier->routeAsked=true;soldier->routeFrame=GameFrame();
         route=GroundNavigate(soldier->navigation,from,goal,stop,ms,waypoint,SoldierRoute(),hull);
     }
     if(route!=npc::navigation::Result::moving || !npc::HorizDir(pos,waypoint,dir)){Stand(h);return;}
@@ -2755,8 +2759,8 @@ void Decide(void* ctx,int index) noexcept {
     const float* pos=Pos(in.h);
     const float eye[3]={pos[0],pos[1]+kEye,pos[2]};
     // Its grid route's two floors (MoveTo: RouteStart from where it stands and of its goal), when its last route was
-    // one: the position read once (the kept point is the one the answer is of).
-    if(s.routeAsked) {
+    // one in the frame before (routeFrame): the position read once (the kept point is the one the answer is of).
+    if(s.routeAsked && s.routeFrame+1==frame) {
         FloorQ& f=in.floor[in.floors++];
         std::memcpy(f.at,pos,12);RouteStart(f.at,f.floor);
         FloorQ& g2=in.floor[in.floors++];
