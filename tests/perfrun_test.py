@@ -610,6 +610,15 @@ def probe_parsing() -> None:
         check(ph('EDF.dll+118e000', 'EDF.dll+1198fa0') == 'draw: camera / Umbra 0x118DFF0', 'the draw split by its part')
         check(ph('EDF.dll+65f20', 'EDF.dll+1199100') == 'ai_update (waiting on the xgs pool 0x65F10)',
               "a phase's wait on the xgs pool apart")
+        class Join:
+            def func(self, f: str, leaf: bool) -> tuple[str, str]:
+                return f, {'EDF6VehicleCrew.dll+40': 'crew::HookJoin'}.get(f, 'crew::Other')
+        hooked = ['ntdll.dll+1', 'EDF6VehicleCrew.dll+50', 'EDF6VehicleCrew.dll+40', 'EDF.dll+1199400']
+        check(perf_report.phase_of(img, hooked, Join())[0] == 'object_update (waiting on the xgs pool 0x65F10)',
+              "the plugin's join that replaces 0x65F10 (ScenePool) is the same wait on the pool")
+        check(perf_report.phase_of(img, hooked)[0] == 'object_update' and
+              perf_report.phase_of(img, ['ntdll.dll+1', 'EDF6VehicleCrew.dll+50', 'EDF.dll+1199400'],
+                                   Join())[0] == 'object_update', 'other plugin frames, or no names, are not the wait')
         check(ph('ntdll.dll+1', 'EDF.dll+705627') == 'app: network / Steam / EOS', 'Application::Update by call')
         check(ph('ntdll.dll+1', 'EDF.dll+11a305f') == 'main loop: render fence wait 0x111CC20', 'the main loop by part')
         check(ph('ntdll.dll+1') == 'outside the frame loop', 'nothing of the frame: outside it')

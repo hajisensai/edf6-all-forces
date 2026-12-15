@@ -155,8 +155,12 @@ int StockHavokWorkers() noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
 bool resizeRefused=false;
+// 插件调过 setNumThreads 之后才为真。HavokWorkers=0 且从没改过时不碰线程数：原版建多少就是多少，
+// 不经 WorkerCap（逻辑核数 − 1）截断后再去调 setNumThreads（例如物理核数 − 1 超过逻辑核数 − 1 的亲和受限进程）。
+bool resized=false;
 void ApplyWorkerCount(unsigned char* pool,int current) noexcept {
     const int want=Cfg().havokWorkers;
+    if(want<=0 && !resized)return;
     int target=want>0 ? want : StockHavokWorkers();
     const int logical=static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     const int cap=WorkerCap(logical);
@@ -172,6 +176,7 @@ void ApplyWorkerCount(unsigned char* pool,int current) noexcept {
     LARGE_INTEGER t0{},t1{},f{};
     QueryPerformanceCounter(&t0);
     reinterpret_cast<SetThreadsFn>(image+kSetNumThreads)(pool,target);
+    resized=true;
     QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&f);
     int now=-1;
     __try { now=At<std::int32_t>(pool,kPoolThreads); } __except(EXCEPTION_EXECUTE_HANDLER){}

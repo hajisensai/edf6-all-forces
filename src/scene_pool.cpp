@@ -32,7 +32,7 @@ constexpr CodeRange kProtocol[]{
 DispatchFn stockDispatch=nullptr;
 JoinFn stockJoin=nullptr;
 Pool pool;
-bool ready=false;
+std::atomic<bool> ready{false};   // 置位前派发钩子只走原版；release / acquire 发布 pool 的配置
 double tickMs=0;
 
 // 当前线程上「派发了、还没汇合」的那一批（嵌套在作业里的派发走原版，不覆盖它）。
@@ -55,7 +55,7 @@ void HookDispatch(unsigned char* p,Loop fn,void* records,int jobs) noexcept {
     const auto& c=Cfg();
     const bool measure=c.perfProbe!=0;
     const bool idle=flight.pool==nullptr;
-    if(ready && c.scenePool && idle && RangeLoop(fn) && records) {
+    if(ready.load(std::memory_order_acquire) && c.scenePool && idle && RangeLoop(fn) && records) {
         if(jobs<kInlineBelow) {
             // 0 或 1 个作业：原版也要叫醒 15 个 worker 再等它们；这里调用线程直接跑（0 个就什么都不做）
             const long long t0=measure ? Qpc() : 0;
@@ -134,10 +134,14 @@ bool InstallScenePool() noexcept {
     stockDispatch=reinterpret_cast<DispatchFn>(Trampoline(kDispatch));
     stockJoin=reinterpret_cast<JoinFn>(Trampoline(kJoin));
     if(!stockDispatch || !stockJoin){Log("SCENEPOOL refused: no trampoline page");return false;}
-    pool.workers=workers;
     pool.mxcsr=0x1F80;            // 新线程的默认值：原版 worker 跑作业时的 MXCSR
     pool.SetSpin(20.0,50.0);
     LARGE_INTEGER f;QueryPerformanceFrequency(&f);tickMs=1000.0/static_cast<double>(f.QuadPart);
+    // 先装汇合：只装上汇合时它对每一批都走原版（flight 从不标成插件池的）；ready 置位前派发钩子也只走原版。
+    if(!HookEntry(kJoin,reinterpret_cast<void*>(&HookJoin))){Log("SCENEPOOL refused: join entry not patched");return false;}
+    if(!HookEntry(kDispatch,reinterpret_cast<void*>(&HookDispatch))){Log("SCENEPOOL refused: dispatch entry not patched (join forwards to stock)");return false;}
+    // 两个入口都装上之后、ready 之前才建 worker：装失败时不留下空转的线程。ready 之前没有批次能发布到插件池，
+    // pool.workers 只在这里写，之后由 ready 的 release / acquire 发布给派发线程。
     unsigned started=0;
     for(unsigned i=0;i<workers;++i) {
         HANDLE h=CreateThread(nullptr,0,&WorkerThread,nullptr,0,nullptr);
@@ -146,18 +150,15 @@ bool InstallScenePool() noexcept {
         CloseHandle(h);
         ++started;
     }
-    // 已建的线程睡在票据上，没有批次就永远不醒；少建几个只是少几个帮手（汇合线程自己能跑完全部）。
+    // 已建的线程睡在票据上，没有批次就永远不醒；少建几个只是少几个帮手（汇合线程自己能跑完全部，0 个时强制帮忙）。
     pool.workers=started;
-    // 先装汇合：只装上汇合时它对每一批都走原版（flight 从不标成插件池的）。
-    if(!HookEntry(kJoin,reinterpret_cast<void*>(&HookJoin))){Log("SCENEPOOL refused: join entry not patched");return false;}
-    if(!HookEntry(kDispatch,reinterpret_cast<void*>(&HookDispatch))){Log("SCENEPOOL refused: dispatch entry not patched (join forwards to stock)");return false;}
-    ready=true;
+    ready.store(true,std::memory_order_release);
     Log("SCENEPOOL installed: %u worker threads (of %u wanted), dispatch / join at EDF+0x%X / 0x%X",started,workers,kDispatch,kJoin);
     return true;
 }
 
 void ReportScenePool(unsigned frames) noexcept {
-    if(!ready || !Cfg().perfProbe)return;
+    if(!ready.load(std::memory_order_acquire) || !Cfg().perfProbe)return;
     Stats& s=pool.stats;
     const unsigned batches=s.batches.exchange(0),inlined=s.inlined.exchange(0),jobs=s.jobs.exchange(0);
     const unsigned chunks=s.chunks.exchange(0),caller=s.callerChunks.exchange(0),wakes=s.wakes.exchange(0);
