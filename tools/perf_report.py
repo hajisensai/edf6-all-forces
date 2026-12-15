@@ -469,6 +469,8 @@ NPC_PARALLEL = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF NPCMT (on|off),
                           r'asked at apply: pick (\d+), hold (\d+), close (\d+), ray (\d+), clear (\d+); '
                           r'why: no answer (\d+), other object (\d+), weapon (\d+), held (\d+), drift (\d+), plan (\d+), '
                           r'line (\d+); kept unused: pick (\d+), hold (\d+), close (\d+), ray (\d+), clear (\d+)')
+# The route floors' counts (2026-12-15, after the row above; older logs have none: 0).
+NPC_PARALLEL_FLOOR = re.compile(r'; route floors: asked at apply (\d+), kept unused (\d+)')
 NPC_PARALLEL_TIMES = ('gather', 'decide', 'stock think', 'apply', 'asks at apply')
 NPC_PARALLEL_COUNTS = ('faults', 'kept', 'asked at apply', 'no intent', 'stale', 'differs', 'shadowed')
 NPC_PARALLEL_ASKS = ('pick', 'hold', 'close', 'ray', 'clear')
@@ -491,6 +493,9 @@ def read_npc_parallel(log: str, window: tuple[float, float]) -> dict:
     out['by ask'] = {key: sum(int(m[i]) for m in rows) for i, key in enumerate(NPC_PARALLEL_ASKS, 19)}
     out['by cause'] = {key: sum(int(m[i]) for m in rows) for i, key in enumerate(NPC_PARALLEL_CAUSES, 24)}
     out['unused'] = {key: sum(int(m[i]) for m in rows) for i, key in enumerate(NPC_PARALLEL_ASKS, 31)}
+    floors = [f for f in (NPC_PARALLEL_FLOOR.search(m.string) for m in rows) if f]
+    out['by ask']['floor'] = sum(int(f[1]) for f in floors)
+    out['unused']['floor'] = sum(int(f[2]) for f in floors)
     return out
 
 

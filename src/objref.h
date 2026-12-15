@@ -20,6 +20,7 @@
 #include <intrin.h>
 #include "edf/layout.h"
 #include "edf/memory.h"
+#include "edf/step_objects.h"
 
 namespace crew {
 
@@ -42,8 +43,17 @@ constexpr std::size_t kDeadByte=edf::kDead;    // +0x2E8：ApplyDamage 0x547C30 
 // 复用）；removed 已经 Delete（还在管理器里，但游戏的遍历已经不当它存在）；present 存在（死活另问 Dead）。
 enum class Life : unsigned char { none, gone, removed, present };
 
+// 本周期 System 的表（stepobj，common/edf/step_objects.h）先问：对象在表里、且 System 持有它的控制块正是 r.ctrl 时，
+// 块与对象到本周期结束（下一次帧释放 0x1197680）都由 System 的强引用保活，直接读、不问页；表里这个地址挂的是另一个
+// 控制块时，r 的那个对象已经不在（地址被新对象复用），gone。表里没有（不在游戏线程、没有周期、本周期复制后才加入的
+// 对象、或根本不是 System 的对象）才照旧问 Readable。
 inline Life Identity(const ObjRef& r) noexcept {
     if(!r.obj || !r.ctrl)return Life::none;
+    if(const void* held=stepobj::ControlOf(r.obj)) {
+        if(held!=r.ctrl || edf::At<std::int32_t>(r.ctrl,kCtrlUses)<=0 || edf::At<const void*>(r.obj,edf::kSelfCtrl)!=r.ctrl)
+            return Life::gone;
+        return (edf::At<unsigned char>(r.obj,kObjectFlags)&kRemoved) ? Life::removed : Life::present;
+    }
     if(!edf::Readable(r.ctrl,kCtrlSize) || edf::At<std::int32_t>(r.ctrl,kCtrlUses)<=0)return Life::gone;
     if(!edf::Readable(r.obj,edf::kSelfCtrl+sizeof(void*)) || edf::At<const void*>(r.obj,edf::kSelfCtrl)!=r.ctrl)return Life::gone;
     return (edf::At<unsigned char>(r.obj,kObjectFlags)&kRemoved) ? Life::removed : Life::present;
@@ -58,11 +68,11 @@ inline bool ExistsHeld(const ObjRef& r) noexcept {
 }
 // 存在且没死：只对有耐久的 GameObject（士兵、载具、敌人、建筑）问。
 inline bool Alive(const ObjRef& r) noexcept {
-    return Exists(r) && edf::Readable(r.obj,kDeadByte+1) && !edf::At<unsigned char>(r.obj,kDeadByte);
+    return Exists(r) && stepobj::Reads(r.obj,kDeadByte+1) && !edf::At<unsigned char>(r.obj,kDeadByte);
 }
 // 存在但已经死了（击毁的载具还在播坠毁、尸体还没消失）。
 inline bool Dead(const ObjRef& r) noexcept {
-    return Exists(r) && edf::Readable(r.obj,kDeadByte+1) && edf::At<unsigned char>(r.obj,kDeadByte)!=0;
+    return Exists(r) && stepobj::Reads(r.obj,kDeadByte+1) && edf::At<unsigned char>(r.obj,kDeadByte)!=0;
 }
 
 // 控制块的 weak count：拿 1 个 / 还 1 个（还掉最后一个时按 vtable [1] 删控制块，同 0x118A260..0x118A270）。
