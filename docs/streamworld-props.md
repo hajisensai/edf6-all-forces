@@ -52,7 +52,7 @@
 
 按块一条记录：leasing（开包）→ live（租约好了，按分级逐项造、挂、撤）→ tearing（拆）；租约失败的块记 failed，发布期间留着不重试（原因记一行），回收或出预取范围时拆。块里的**项**是一个物件的单栋或一个远景组的低模；**单位**是一个远景组连同成员，或一个不属于组的物件（§8）。项的生命周期：idle → queued（布局好碎片，在工作线程的批里）→ ready（Preload 造好）→ placed（挂上）→ going（已 Delete，等过期）→ idle；failed 在块存活期间不重试，stuck 是 15 s 还没过期的对象（连同 Preload / 碎片留着不放）。
 
-1. **预取**（每帧）：`PrefetchBlocks(玩家位置, 速度)` 取「现在或 6 s 后（速度封顶 400 m/s）2048 m 内」的块，离前瞻点近的优先。比地形环 kPlayerRadius 1536 m 多出约 500 m，留给开包 0.5–1 s（20–65 MB 包，约 17 ms/MB）和造 Preload。速度由 `TrackMotion` 给：每步（≥ 50 ms）的 Δpos/dt 按 1 s 时间常数缓入（卡顿帧一步的噪声不会把前瞻甩开）；一步超过 300 m + 400 m/s × dt 算**跳跃**（传送 / 复活 / 脚本挪人），不算速度、速度清零，记 `SWPROP jump d= to= why=`（任务开始第一个采样记 `why=start`）。跑 2 的 70072 m/s 就是地形跑道起飞前的「前方传送检查」（`streamworld.cpp` JumpStep：把士兵传到 2.5–4.3 km 外未铺的块中心，每 2 s 一次，之后再传回跑道起点）被当成了速度。
+1. **预取**（每帧）：`PrefetchBlocks(玩家位置, 速度)` 取「现在或 6 s 后（速度封顶 400 m/s）2048 m 内」的块，离前瞻点近的优先。比地形环 kPlayerRadius 1536 m 多出约 500 m，留给开包 0.5–1 s（20–65 MB 包，约 17 ms/MB）和造 Preload。速度由 `TrackMotion` 给：每步（≥ 50 ms）的 Δpos/dt 按 1 s 时间常数缓入（卡顿帧一步的噪声不会把前瞻甩开）；一步超过 300 m + 400 m/s × dt 算**跳跃**（传送 / 复活 / 脚本挪人），不算速度、速度清零，记 `SWPROP jump d= to= why=`（任务开始第一个采样记 `why=start`）。跳跃在出现的那一采样当场判，不等满 50 ms 采样间隔（swprops6：等的那 1–3 步里人已在新地方，缺栋被算成跑动中的、新块的 ready 记成 jump=0）。跑 2 的 70072 m/s 就是地形跑道起飞前的「前方传送检查」（`streamworld.cpp` JumpStep：把士兵传到 2.5–4.3 km 外未铺的块中心，每 2 s 一次，之后再传回跑道起点）被当成了速度。
    - 对表里有物件的块，取这一块的物件和远景组用到的模板的 `TemplateNeeds`，调 `mappacks::Ensure`（按名后台开包），得到一个租约。
 2. **分级**（每帧，对每个 live 块）：玩家前瞻线段（现在 → 4 s 后，速度封顶 400 m/s）到每个单位占地盒的距离，`NearNow` 带 150 m 滞回判近处，`UnitShow` 决定这一帧要单栋还是低模（§8.1，交接不留空）；状态表一变（事件或清空，代数 +1）就重算各组的「已标记」（有成员已毁或缺部件）。不再要的 ready 项直接放掉，placed 项撤下（Delete，单栋先放 AI 障碍并 `navchanges::Changed`）。
 3. **造**（工作线程，同时一批）：所有 live 块里「想要、还 idle」的项按距离取最近的 32 个，在游戏线程布局碎片、用 `Missing` 做硬门并持有命中，工作线程（带 Havok 路由 `RouterUp`）逐个跑 `0x111020` 建 Preload。所以低模在块进入预取范围时就造好，单栋在单位进入近处（含前瞻）时才造。
@@ -156,7 +156,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 ```
 
 - 装：地形块池（同 `streamworld_run.py`，大地图先摘）、测试生成器的 `IG_HEIGEN601.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `StreamWorld=1 StreamWorldProps=1`（近处半径用默认 500 m）。
-- 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：只挑**跑道回收过的块**里的单栋（一直在场的中心块不会再回收，被毁的楼就没有重放可看；不够 N + M 个单位时每秒再试，最多等 180 s，`SWPTEST armed ... waited_ms= candidates=`），对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max= tick_p99_us= tick_max_us= slow= slow_tick= slow_worker= worker_frames=`（ms，每帧 tick 间隔；插件 tick 按阶段 setup / prefetch / batch / leases / attach / blocks / summary 计时，slow＝> 50 ms 的帧，slow_tick＝其中本插件 tick 超 4 ms 的，slow_worker＝其中构建线程在跑的；tick 超 4 ms 时另记 `SWPTEST tick worst` 各阶段 µs；> 200 ms 的帧逐帧记 `SWPTEST stall ms= tick_us= worker= top=`）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max= jump_frames=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度；在这一 tick 的挂接之后数，和这一帧的绘制一致——发布当 tick 就挂齐的预取块不算缺；跳跃后 10 s 内的帧不算在内，另记）、`SWPTEST watch id= st= ... fell= want= dist=`（探针打过的每个 id：所在项的状态、本帧是否想挂、所在单位到前瞻线段的距离；块记录不在时 st=-1）；每次跳跃 10 s 后（或下一次跳跃时）记 `SWPTEST jump d= missing_frames= missing_ms= cut=`（missing_ms：跳跃到最后一帧缺栋的时间；cut＝下一跳时仍缺）。
+- 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：只挑**跑道回收过的块**里的单栋（一直在场的中心块不会再回收，被毁的楼就没有重放可看；不够 N + M 个单位时每秒再试，最多等 180 s，`SWPTEST armed ... waited_ms= candidates=`），对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max= tick_p99_us= tick_max_us= slow= slow_tick= slow_worker= worker_frames=`（ms，每帧 tick 间隔；插件 tick 按阶段 setup / prefetch / batch / leases / attach / blocks / summary 计时，slow＝> 50 ms 的帧，slow_tick＝其中本插件 tick 超 4 ms 的，slow_worker＝其中构建线程在跑的；tick 超 4 ms 时另记 `SWPTEST tick worst` 各阶段 µs；> 200 ms 的帧逐帧记 `SWPTEST stall ms= tick_us= worker= top=`）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max= jump_frames=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度；在这一 tick 的挂接之后数，和这一帧的绘制一致——发布当 tick 就挂齐的预取块不算缺；跳跃后 10 s 内的帧不算在内，另记）、`SWPTEST watch id= st= ... fell= want= dist=`（探针打过的每个 id：所在项的状态、本帧是否想挂、物件自己的占地盒到前瞻线段的距离——按表里的物件量，块记录不在（st=-1）也量；只有没有玩家时 dist=-1）；每次跳跃 10 s 后（或下一次跳跃时）记 `SWPTEST jump d= missing_frames= missing_ms= cut=`（missing_ms：跳跃到最后一帧缺栋的时间；cut＝下一跳时仍缺）。
 - 只保留本次启动的日志段（`build/streamworld_props_run.log`），崩溃报 CRASH 行。
 
 判据（`tests/autopilot/streamworld_props_analyze.py`，离线测试 `tests/streamworld_props_analyze_test.py` 用造的日志逐条破坏）：
@@ -171,7 +171,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 帧耗时 | 第一个窗口之后每个 10 s 窗口 p99 ≤ 50 ms；超了而慢帧不是本插件的（tick 超 4 ms 的不过半、tick p99 ≤ 2 ms、慢帧不是集中在构建线程跑的少数帧里）只记 NOTE；插件 tick p99 > 2 ms 一律 FAIL |
 | 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
 | 寻路障碍 | 每条 summary：`obstacles_in − obstacles_out = obstacles_live`（每个登记的恰好撤一次）；最后一条 obstacles_in > 0；`in_world` ≥ 90% `held` |
-| 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 的旧日志不当作「没再进近处」；有 `_gr` 时 render ≠ 0（地面模型已登记绘制），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
+| 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
 | 卡住 | 最后一条 summary 的 stuck = 0 |
@@ -189,6 +189,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
   - 不在近处、但有成员已毁或缺部件的组，也挂单栋，且按各自终态挂（见 8.3）。
   - 其余有组的单位只挂组的低模（无碰撞、不可破坏）。
   - 没有组的物件只在近处出现。
+- **预建**：单位离玩家现在的位置（不是前瞻线段）≤ near + 150 m 时，单栋先造好（就绪、不挂），过 near + 300 m 才放；离开近处的那一刻不保留（单栋刚撤，留着就会当场再造）。前瞻跟的是缓动后的速度，急转弯（跑道的直角弯、载具甩尾）后还指着旧方向，新方向上的单位要到进了近处那一步才开造，缺一帧（swprops6：每圈同一个弯后各缺 1 帧、1 栋）。
 - **交接不留空**：近 → 远时，单栋留到低模挂上才撤；远 → 近时，低模留到该组所有能建的单栋都挂上才撤。
 - **挂接只按时间预算**（`StreamWorldPropsFrameUs`，每帧至少一个），全局按到玩家的距离近者先挂。工作线程每批也按距离挑：先造近处的 Preload，远景低模在块进入预取范围时就造好。原「每帧个数」项删除。
 - 地形块的进出（发布 / 回收）仍是外层边界：块回收时它的单栋和低模全部撤掉，再来时按状态重建。
