@@ -193,3 +193,110 @@ injection, real-game physics, native movement convergence or two-machine gamepla
 test was performed for this implementation. Native ID creation/registration and
 crew/entry adapters have their own private-image tests; these do not establish a
 live multiplayer acceptance result.
+
+## 离线多端测试总线
+
+`tests/netbus_fixture.h` 把 N 台机器（1 房主 + N-1 客人）放进一个进程：每台跑生产的通道栈
+`plugin_net_logic.h Stack`（Registry / Peers / RoomWatch，`plugin_net.cpp` 现在只是它的单例外壳），
+下面是一个按 EDF6Coop 扩展传输语义建模的进程内总线（依据 `D:/APP/edf6_directnet` 的
+`docs/extension-transport.md`、`coop_extension_api.h`，以及本仓库 `support_net.cpp RunSupportNetTick`）：
+
+- 扩展消息只走房主链路：房主 ↔ 客人直达，客人 → 客人由房主中继（两跳，计入发送者和房主两份上行）。
+- 可靠消息（`send`）按发送者有序到达，除非发出时的 generation 已结束。
+- 状态消息（`sendState`）按（发送者，key）带序号：比已排队或已取的旧就丢，新的原地覆盖未读的那条；
+  可配置丢包（`Config::stateLoss`）和抖动乱序（`Config::stateJitterMs`）。
+- generation：房间任何变化（成员、就绪）结束当前 generation，清空所有排队和在途消息，
+  `transportFrames` 帧后传输再就绪。`Config::scope` 决定故障范围：`room`（现在的 EDF6Coop：一个会话一个
+  generation）或 `link`（EDF6Coop 正在做的按成员就绪：只断一个客人的链路，epoch 保留）。
+- 收件箱上限 `inboxCap`（EDF6Coop 4096，超了会话失效 = 一次 generation 故障），每帧最多取
+  `perFrameCap`（`support_net.cpp kMostMessages`）。
+- 每台机器的一帧照 `RunSupportNetTick`：没就绪 → 挂起（通道收到房间消失）；generation 变了 → 本帧挂起；
+  否则（重新）开始、告知上下文、收消息、跑本机世界、再告知上下文。支援握手只取其结果（`Session` 自己由
+  `support_protocol_test` 覆盖）：开始后 `handshakeFrames` 帧 Ready，epoch 是房主本次开始新选的，全员 Ready
+  后 `peersReady`（各通道的 `joined`）。
+- 任务中途有成员离开 / 加入 = 房间形状变了：所有在跑的机器拒绝恢复，等下一局（`Start` 的
+  "the room's machines changed"）。
+
+`tests/netbus_test.cpp` 在总线上跑生产通道：注册行、编解码和接收逻辑都是生产代码（`sub_support::Protocol`、
+`carrier_drone_net::Protocol`、`qmark_net` Outbox / Inbox、`airdrop_net` Hear / Take / GuestGivesUp、
+`arrival_net` EncodeSink / DecodeSink、`jetlever` Due / Encode / Decode）；测试只写 .cpp 里夹在它们和游戏
+对象之间的几行胶水（标了 glue）。为此抽出的生产接缝：`airdrop_protocol.h` 的 `EncodeRelease` / `Hear` /
+`GuestGivesUp`、`support_arrival_logic.h` 的 `arrival_net`，`airdrop.cpp` / `support_arrival.cpp` 改为调它们。
+
+### 一条命令
+
+```
+ctest --test-dir build -R ^netbus_ --output-on-failure
+```
+
+（先 `cmake --build build --target netbus_test`。）五个用例：`netbus_bus`（总线模型自检：中继、顺序、
+latest-wins、收件箱溢出、成员离开、单链路故障）、`netbus_fault`（a：房间 generation 在各通道消息在途时
+结束）、`netbus_late`（b：一个成员的支援握手比别人晚 6 秒，房间已经在玩）、`netbus_loss`（c：一半状态
+消息丢失、其余乱序）、`netbus_baseline`（4 人房带宽基线，打印）、`netbus_list`（打印已知不收敛名单和
+尚未接上总线的通道）。`netbus_test link` 跑单链路故障（`Scope::link`）并打印结果，不判红绿：那种传输还没做。
+
+### 已知不收敛
+
+`netbus_test.cpp kKnownRed` 是复制层改造的工作清单：名单里的（通道，场景）必须仍然不收敛（修好了测试会红，
+提醒从名单删掉），名单外的必须收敛。当前名单与尚未接上总线的通道见下表（`netbus_test list` 打印同一份）。
+
+已接上总线的 6 个通道（`fault` / `late` / `loss` 三个场景；`link` 只打印）：
+
+| 通道 | fault (a) | late (b) | loss (c) | link（打印） | 不收敛原因 |
+|---|---|---|---|---|---|
+| submarine drones | 绿 | 绿 | 绿 | 红 | link：协议在上下文丢失时退役 epoch，保留 epoch 的单链路恢复对不上（对接按成员就绪时要处理） |
+| carrier drones | **红** | 绿 | 绿 | 红 | 客人的出击请求随 generation 丢失后不重发（设计上不重试：结果不明的请求不能执行两次），玩家按键无效 |
+| airdrop | **红** | **红** | 绿 | 红 | 房主唯一一条放箱消息丢失 / 发在晚加入者握手之前且无 `joined` 补发：客人 270 秒后在自己位置放箱 |
+| arrival | **红** | **红** | 绿 | 红 | 房主唯一一条沉没消息丢失 / 发在晚加入者握手之前且无 `joined` 补发：客人永远看不到下沉 |
+| qmark | 绿 | 绿 | 绿 | 绿 | |
+| jet lever | 绿 | 绿 | 绿 | 绿 | |
+
+尚未接上总线的 20 个通道（`kNotOnBus`，各自的游戏接缝还没抽）：command（mapcmd）、pvp、enemy control、
+gravity、floatgun、ultimate、blackhole、barrage（一次性事件，`barrage.cpp:808` 发送失败只记日志）、
+player vehicle、support points、aura、vehicler logistics、runeblade、runeblade melee（事件）、
+zw ring gun（事件，`zw_ringgun.cpp:176`）、terrain destruct（另有 `terrain_destruct_net_test`）、building、
+combined arms、disc、fortress AA。
+
+### 4 人房带宽基线
+
+`netbus_test baseline`：1 房主 + 3 客人，帧 16 ms，单程延迟 40 ms，总线上的全部通道持续活动 60 秒
+（潜艇 2 艘、每人一个 Q 标记、房主的 NPC 战机油门持续变化），每台机器每秒包数 / 字节数。
+只覆盖已接上总线的通道；合包改造前后用同一条命令对比。
+
+| machine | channel | sent pkt/s | sent B/s | relayed pkt/s | relayed B/s | received pkt/s | received B/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| host 0 | submarine drones | 26.8 | 7504 | 0.0 | 0 | 0.0 | 0 |
+| host 0 | qmark | 3.0 | 384 | 6.0 | 768 | 3.0 | 384 |
+| host 0 | jet lever | 21.9 | 961 | 0.0 | 0 | 0.0 | 0 |
+| host 0 | **total** | 51.6 | 8849 | 6.0 | 768 | 3.0 | 384 |
+| guest 1 | submarine drones | 0.0 | 0 | 0.0 | 0 | 8.9 | 2497 |
+| guest 1 | qmark | 3.0 | 384 | 0.0 | 0 | 3.0 | 384 |
+| guest 1 | jet lever | 0.0 | 0 | 0.0 | 0 | 7.3 | 321 |
+| guest 1 | **total** | 3.0 | 384 | 0.0 | 0 | 19.2 | 3202 |
+| guest 2 | submarine drones | 0.0 | 0 | 0.0 | 0 | 8.9 | 2497 |
+| guest 2 | qmark | 3.0 | 384 | 0.0 | 0 | 3.0 | 384 |
+| guest 2 | jet lever | 0.0 | 0 | 0.0 | 0 | 7.3 | 321 |
+| guest 2 | **total** | 3.0 | 384 | 0.0 | 0 | 19.2 | 3202 |
+| guest 3 | submarine drones | 0.0 | 0 | 0.0 | 0 | 8.9 | 2497 |
+| guest 3 | qmark | 3.0 | 384 | 0.0 | 0 | 3.0 | 384 |
+| guest 3 | jet lever | 0.0 | 0 | 0.0 | 0 | 7.3 | 321 |
+| guest 3 | **total** | 3.0 | 384 | 0.0 | 0 | 19.2 | 3202 |
+
+读法：qmark 每台每秒给每个对端发 1 条（客人的 3 条里 2 条经房主中继，房主的 relayed 列即中继量）；sent 按收件人计（房主广播给 3 个客人记 3 条）：潜艇和战机油门是房主的 state，房主发的 26.8 / 21.9 条平分到 3 个客人。房主上行 = sent + relayed（约 9.6 KB/s）。2026-12-15 记录。
+
+## 玩家提示
+
+扩展通道起不来时，HUD 在模块提示下方显示原因和缺的是哪一边（`support_net_notice.h`，`hud.cpp NetBanner`）。
+同一原因持续 4 秒后显示（EDF6Coop 自己的抖动在 2–3 秒内：房间租约 2 秒、链路 3 秒），显示 10 秒，原因不变则每
+60 秒再显示一次；通道就绪、离线或插件关闭时不显示。
+
+| 原因 | 触发 | 文案 |
+|---|---|---|
+| noCoop | 本机没加载 `EDF6Coop.dll` | 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本） |
+| oldCoop | EDF6Coop 没有可用的 af-support 扩展（旧版或准入关闭） | 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本） |
+| gate | EDF6Coop 本局准入未就绪 | 联机通道等待中：本机的 EDF6Coop 尚未准入本局任务 |
+| room（房主） | 扩展房间未就绪（直连、成员标记或世界封存） | 联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成 |
+| room（客人） | 同上 | 联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连） |
+| rejected | 快照读不通（成员列表 / 房主身份） | 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用 |
+| reshaped | 任务中途有成员离开或加入 | 有成员中途离开或加入：本局联机功能已停用，下一局自动恢复 |
+

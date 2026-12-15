@@ -13,8 +13,7 @@ namespace crew {
 // (class PaleWing, EDF6_wingDiver.cas) and the Fencers N607_AIHEAVYARMOR_<SC|SMC|SP|SSG>[_LEADER] (HeavyArmor,
 // EDF6HeavyArmor.cas), each with its own stock AI weapon; Root.cpk has no Air Raider AI template (airRaider below). Every transport's
 // passenger seat takes all four classes (the APC's mask 143, the truck's 15, the transports' 15). Only the Rangers are
-// ini weapons (kSupportRangerWeaponCount, support_config.cpp); the others come only in a composed load, which a host
-// plans only when every peer announced support_protocol.h kCapLoadout.
+// ini weapons (kSupportRangerWeaponCount, support_config.cpp); the others come only in a composed load.
 enum class SupportWeapon : std::uint8_t { rifle, flame, rocket, shotgun, sniper,
                                           wingLance, wingLaser, wingMonster, wingIzuna, wingThunderBow,
                                           fencerCannon, fencerMiddleCannon, fencerPileBanker, fencerShotgun,

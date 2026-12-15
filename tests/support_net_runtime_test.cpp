@@ -395,16 +395,17 @@ void Notices() {
     for(std::uint64_t t=0;t<kAfterMs/2;t+=100)Step();
     Check(!crew::SupportNetNotice(text,200),"a room not ready a moment (a blip) says nothing");
     for(std::uint64_t t=0;t<kAfterMs;t+=100)Step();
-    Check(crew::SupportNetNotice(text,200) && std::wcsstr(text,L"直连") && std::wcsstr(text,L"请房主"),
+    // Compared through EDF_TR: the fixture runs in the machine's UI language.
+    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成")),
           "the host's room not ready: the host is told to open its direct link");
     MissionReset();host=false;
     for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
-    Check(crew::SupportNetNotice(text,200) && std::wcsstr(text,L"正在等房主"),"a guest: told it waits for the host's direct link");
+    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）")),"a guest: told it waits for the host's direct link");
     ready=true;host=true;Step();
     Check(!crew::SupportNetNotice(text,200),"the room up: no notice");
     MissionReset();installed=false;
     for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
-    Check(crew::SupportNetNotice(text,200) && std::wcsstr(text,L"本机没有加载 EDF6Coop"),"no EDF6Coop here: this machine's lack said");
+    Check(crew::SupportNetNotice(text,200) && !std::wcscmp(text,EDF_TR(L"联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）")),"no EDF6Coop here: this machine's lack said");
     online=false;Step();
     Check(!crew::SupportNetNotice(text,200),"offline: no notice");
     installed=true;online=true;MissionReset();
