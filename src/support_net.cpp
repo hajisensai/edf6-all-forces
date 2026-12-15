@@ -56,6 +56,7 @@
 #include "i18n.h"
 #include "support_net_notice.h"
 #include "net_outbox.h"
+#include "support_net_logic.h"
 
 namespace crew {
 namespace {
@@ -65,10 +66,10 @@ EDF6CoopExtensionApi api{};
 // The room the session runs in (EDF6Coop ABI 3 room(): its rosterVersion names the peer indexes below).
 EDF6CoopRoomStatus roomStatus{};
 EDF6CoopPeer peers[support_net::kMaxPeers+1]{};   // [0] this machine, [1..roomStatus.peerCount] EDF6Coop's peer index + 1
-// Each peer's EDF6Coop generation while it has one (CONNECTING or READY), 0 while not (RefreshPeers): messages of another
-// are dropped. peerReady: READY, sends reach it (a CONNECTING peer's messages may arrive, a send to it waits).
-std::uint64_t peerGeneration[support_net::kMaxPeers+1]{};
-bool peerReady[support_net::kMaxPeers+1]{};
+// Each peer's EDF6Coop link (support_net_logic.h Link, RefreshPeers): its generation while it has one (CONNECTING or
+// READY; messages of another are dropped), READY (sends reach it: a CONNECTING peer's messages may arrive, a send to it
+// waits) and its sessions renewed here (an outbox overflow, SendOn).
+support_net_logic::Link links[support_net::kMaxPeers+1]{};
 // Each peer's session for the plugin channels (plugin_net_logic.h Room::peerSessions): its generation with the support
 // handshake with it, 0 while either is not up.
 std::uint64_t peerSessions[support_net::kMaxPeers+1]{};
@@ -166,8 +167,8 @@ std::uint64_t Nonce(void*) noexcept {
 net_outbox::Outbox outbox;
 std::uint32_t Post(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t count,std::uint32_t byteLimit,
                    std::uint32_t packetLimit) noexcept {
-    if(!peer || peer>roomStatus.peerCount || !peerReady[peer])return EDF6COOP_EXTENSION_SEND_UNAVAILABLE;
-    return api.send(peerGeneration[peer],&peers[peer],lane,bytes,static_cast<std::uint32_t>(count),byteLimit,packetLimit);
+    if(!peer || peer>roomStatus.peerCount || !links[peer].ready)return EDF6COOP_EXTENSION_SEND_UNAVAILABLE;
+    return api.send(links[peer].generation,&peers[peer],lane,bytes,static_cast<std::uint32_t>(count),byteLimit,packetLimit);
 }
 std::uint32_t PostDefault(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t count) noexcept {
     return Post(peer,lane,bytes,count,0,0);
@@ -178,14 +179,18 @@ void FlushPending() noexcept {
         Log("SUPPORT NET peer %u: a waiting message not sent (result %u): its link ended",peer,result);
     });
 }
-// A reliable message to `peer` on `lane`: taken (sent now, or kept for the next frame behind EDF6Coop's backlog).
+// A reliable message to `peer` on `lane`: taken (sent now, or kept for the next frame behind EDF6Coop's backlog). A peer
+// whose waiting messages overflowed (net_outbox.h) has its session ended here (support_net_logic.h Overflowed): every
+// channel resends what it keeps once its handshake is done again; false when this message is one of those dropped.
 bool SendOn(std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t count) noexcept {
-    if(!running || !peer || peer>roomStatus.peerCount || !peerReady[peer])return false;
-    const std::uint64_t refused=outbox.Refused();
-    const bool taken=outbox.Send(peer,lane,bytes,count,&PostDefault);
-    if(outbox.Refused()!=refused && refused%64==0)
-        Log("SUPPORT NET peer %u: %u messages already wait for EDF6Coop's backlog; one more refused",peer,outbox.Count());
-    return taken;
+    if(!running || !peer || peer>roomStatus.peerCount || !links[peer].ready)return false;
+    const net_outbox::Sent sent=outbox.Send(peer,lane,bytes,count,&PostDefault);
+    if(const std::uint32_t over=sent.overflowed; over && over<=roomStatus.peerCount) {
+        Log("SUPPORT NET peer %u: its messages waiting for EDF6Coop's backlog overflowed (%u in all): its session renewed, "
+            "every channel's state sent again",over,outbox.Count());
+        support_net_logic::Overflowed(links[over],over,[](std::uint32_t p) noexcept {session.LinkDown(p);});
+    }
+    return sent.taken;
 }
 bool Send(void*,std::uint32_t peer,const support_net::Message& message) noexcept {
     if(!running || !peer || peer>roomStatus.peerCount)return false;
@@ -193,8 +198,8 @@ bool Send(void*,std::uint32_t peer,const support_net::Message& message) noexcept
     const bool encoded=support_net::Encode(message,bytes,sizeof(bytes));
     const bool sent=encoded && SendOn(peer,plugin_net::laneSupport,bytes,sizeof(bytes));
     // A peer whose link is down (no generation) is not logged: its hello / welcome goes again once it is back.
-    if(!sent && peerReady[peer])Log("SUPPORT NET send failed: kind=%u peer=%u encoded=%d generation=%llu",
-        static_cast<unsigned>(message.kind),peer,encoded,static_cast<unsigned long long>(peerGeneration[peer]));
+    if(!sent && links[peer].ready)Log("SUPPORT NET send failed: kind=%u peer=%u encoded=%d generation=%llu",
+        static_cast<unsigned>(message.kind),peer,encoded,static_cast<unsigned long long>(links[peer].generation));
     return sent;
 }
 // A plugin channel's message (plugin_net.h Send): on its channel's lane.
@@ -205,7 +210,7 @@ bool SendCommand(std::uint32_t peer,const void* bytes,std::size_t count) noexcep
 // when EDF6Coop dropped it (its route's state budget: the next one goes) or the peer's link is down.
 bool SendStateCommand(std::uint32_t peer,std::uint32_t key,const void* bytes,std::size_t count) noexcept {
     return running && key && peer && peer<=roomStatus.peerCount && bytes && count && count<=EDF6COOP_EXTENSION_MAX_PAYLOAD &&
-        peerReady[peer] && api.sendState(peerGeneration[peer],&peers[peer],key,bytes,static_cast<std::uint32_t>(count))==
+        links[peer].ready && api.sendState(links[peer].generation,&peers[peer],key,bytes,static_cast<std::uint32_t>(count))==
         EDF6COOP_EXTENSION_STATE_SENT;
 }
 // Enemy control's bounded send (enemy_control_net.cpp): EDF6Coop's own result, WOULD_BLOCK its to handle (it paces).
@@ -238,7 +243,7 @@ ContextKey toldContext{};bool contextTold=false;
 void UpdatePeerSessions() noexcept {
     for(std::uint32_t p=1;p<=roomStatus.peerCount && p<=support_net::kMaxPeers;++p) {
         const std::uint64_t handshake=running ? session.PeerHandshake(p) : 0;
-        peerSessions[p]=peerReady[p] && handshake ? (peerGeneration[p]*0x9E3779B97F4A7C15ull^handshake)|1u : 0;
+        peerSessions[p]=support_net_logic::PeerSession(links[p],handshake);
     }
 }
 ContextKey CurrentContext() noexcept {
@@ -371,7 +376,7 @@ bool Start(const EDF6CoopRoomStatus& next,ULONGLONG now) noexcept {
             next.isHost,next.peerCount,roomStatus.isHost,roomStatus.peerCount);
         return false;
     }
-    for(std::uint32_t i=0;i<=next.peerCount;++i){peers[i]=staged[i];peerGeneration[i]=0;peerReady[i]=false;peerSessions[i]=0;}
+    for(std::uint32_t i=0;i<=next.peerCount;++i){peers[i]=staged[i];links[i]=support_net_logic::Link{};peerSessions[i]=0;}
     DropPending(0);
     roomStatus=next;running=true;
     commandHostPeer=hostPeer;
@@ -390,7 +395,9 @@ bool RefreshPeers() noexcept {
     EDF6CoopPeerEvent events[32];std::uint32_t count=0;   // their reasons, for the log; the status read below decides
     for(int round=0;round<8;++round) {
         const std::uint32_t r=api.pollEvents(events,32,&count);
-        if(r==2){Log("SUPPORT NET peer events lost: every peer's link read again");continue;}
+        // 2 (once, no events): EDF6Coop dropped events past its 4096: their reasons are gone from the log, the status
+        // read below decides every peer's link all the same.
+        if(r==2){Log("SUPPORT NET peer events lost (EDF6Coop's queue overflowed): every peer's link read again");continue;}
         if(r!=1 || !count)break;
         for(std::uint32_t i=0;i<count && i<32;++i)
             if(events[i].kind==EDF6COOP_PEER_EVENT_DOWN)Log("SUPPORT NET link to %.12s down (%s, generation %llu)",events[i].id.id,
@@ -401,23 +408,21 @@ bool RefreshPeers() noexcept {
         EDF6CoopPeerStatus peer{};peer.size=sizeof(peer);
         if(!api.peer(roomStatus.rosterVersion,p-1,&peer) || std::strcmp(peer.id.id,peers[p].id))return false;
         const std::uint64_t generation=peer.state!=EDF6COOP_PEER_UNAVAILABLE ? peer.generation : 0;
-        if(generation!=peerGeneration[p] && peerGeneration[p]) {
-            DropPending(p);
-            session.LinkDown(p);
-            Log("SUPPORT NET peer %u link ended (generation %llu)%s",p,static_cast<unsigned long long>(peerGeneration[p]),
-                generation ? ", a new one up" : "");
-        }
-        const bool ready=generation && peer.state==EDF6COOP_PEER_READY;
-        peerGeneration[p]=generation;
-        if(ready && !peerReady[p])session.LinkUp(p);
-        peerReady[p]=ready;
+        support_net_logic::RefreshPeer(links[p],p,generation,peer.state==EDF6COOP_PEER_READY,
+            [generation](std::uint32_t q,std::uint64_t ended) noexcept {
+                DropPending(q);
+                session.LinkDown(q);
+                Log("SUPPORT NET peer %u link ended (generation %llu)%s",q,static_cast<unsigned long long>(ended),
+                    generation ? ", a new one up" : "");
+            },
+            [](std::uint32_t q) noexcept {session.LinkUp(q);});
     }
     return true;
 }
 // A link this machine needs is down: a guest's to its host, the host's to any guest (the notice's `link`).
 bool LinkDown() noexcept {
-    if(!roomStatus.isHost)return commandHostPeer && !peerReady[commandHostPeer];
-    for(std::uint32_t p=1;p<=roomStatus.peerCount;++p)if(!peerReady[p])return true;
+    if(!roomStatus.isHost)return commandHostPeer && !links[commandHostPeer].ready;
+    for(std::uint32_t p=1;p<=roomStatus.peerCount;++p)if(!links[p].ready)return true;
     return false;
 }
 void Note(wchar_t* note,std::size_t size,const wchar_t* text) noexcept {
@@ -551,7 +556,7 @@ bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept {
 }
 void ResetSupportNet() noexcept {
     session.Stop();ResetRangeEnemyNetwork();running=false;blockedUntilMission=false;blockedCause=net_notice::Down::none;roomStatus={};lastFrame=~0ULL;contextTold=false;ResetWorld();
-    DropPending(0);std::memset(peerGeneration,0,sizeof(peerGeneration));std::memset(peerReady,0,sizeof(peerReady));std::memset(peerSessions,0,sizeof(peerSessions));
+    DropPending(0);for(auto& l:links)l=support_net_logic::Link{};std::memset(peerSessions,0,sizeof(peerSessions));
     senderCheckLogs.store(0);
     AcquireSRWLockExclusive(&downLock);downNotice.Reset();ReleaseSRWLockExclusive(&downLock);
     commandHostPeer=0;RegisterPluginChannels();   // their resets: the mission start's plugin net module (modules.cpp)
@@ -617,7 +622,7 @@ void RunSupportNetTick() noexcept {
             if(item.peer>=roomStatus.peerCount || !item.bytes || item.bytes>EDF6COOP_EXTENSION_MAX_PAYLOAD ||
                item.offset>sizeof(batchBytes)-item.bytes ||
                (item.flags&~(EDF6COOP_EXTENSION_MESSAGE_STATE|EDF6COOP_EXTENSION_MESSAGE_BROADCAST)) ||
-               state!=(item.key!=0) || !item.generation || item.generation!=peerGeneration[item.peer+1])continue;
+               state!=(item.key!=0) || !item.generation || item.generation!=links[item.peer+1].generation)continue;
             const std::uint32_t peer=item.peer+1,count=item.bytes;
             const unsigned char* bytes=batchBytes+item.offset;
             // A channel's (plugin_net.h), before the support parser. A state message is a channel's or nothing: the support
@@ -852,8 +857,8 @@ std::uint64_t SubmitPreparedSupportPlan(const SupportPlan& plan) noexcept {
 }
 } // namespace crew
 
-// The transport advertises af-support/2 only when this production protocol is
-// actually loaded, not merely when the older room-isolation marker exists.
+// The transport advertises af-support/3 (EDF6AF_SUPPORT_PROTOCOL_VERSION, coop_extension_api.h) only when this production
+// protocol is loaded, not merely when the room-isolation marker exists.
 extern "C" __declspec(dllexport) std::uint32_t __cdecl EDF6AF_SupportProtocolVersion() noexcept { return EDF6AF_SUPPORT_PROTOCOL_VERSION; }
 extern "C" __declspec(dllexport) std::uint32_t __cdecl EDF6AF_GetMissionParticipants(
     std::uint32_t version,std::uint32_t size,EDF6AFMissionParticipants* out) noexcept {

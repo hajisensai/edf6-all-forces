@@ -99,12 +99,17 @@ void GuestQueue() {
     Check(!guest.Submit(invalid.parentId,0,0,invalid.anchor),"guest does not queue nonfinite anchors");
     invalid=r;invalid.parentId[20]=1;Check(!guest.Submit(invalid.parentId,0,0,invalid.anchor),"guest requires canonical full parent identity");
     Check(packets.size()==1 && !backend.calls,"invalid input never dispatches or sends");
-    failures=1;Check(!guest.Submit(r.parentId,1,1,r.anchor),"submit false means reliable queue rejected request");
-    Check(attempts.size()==2 && packets.size()==1,"failed queue does not invent a local drone");
+    // A refused send (the host's link down): queued all the same, held for the host's session anew (#577 review: it was
+    // false, the player saw it fail, then the resend made it).
+    failures=1;Check(guest.Submit(r.parentId,1,1,r.anchor),"a refused send is queued (held for the host's session anew)");
+    Check(attempts.size()==2 && packets.size()==1,"a refused send does not invent a local drone");
     for(unsigned i=0;i<10;++i)guest.Update(Context(),0);
     Check(attempts.size()==2 && !backend.calls,"ticks never retry or create a drone automatically");
-    Check(guest.Submit(r.parentId,2,5,r.anchor),"next real input can submit after queue failure");
-    cd::Request next{};Check(cd::Decode(packets.back().data.data(),80,next) && next.nonce==3,"failed enqueue nonce is not reused");
+    guest.Joined(2);
+    cd::Request held{};Check(attempts.size()==3 && packets.size()==2 && cd::Decode(packets.back().data.data(),80,held) &&
+        held.nonce==2 && held.kind==1 && held.slot==1,"the host's session anew: the held request goes, its own nonce");
+    Check(guest.Submit(r.parentId,2,5,r.anchor),"next real input submits a new request");
+    cd::Request next{};Check(cd::Decode(packets.back().data.data(),80,next) && next.nonce==3,"a spent nonce is not reused");
     Check(!Receive(guest,r) && !backend.calls,"a guest never handles network spawn requests");
     Backend hostBackend;cd::Protocol host({&hostBackend,&Handle});host.Update(Context(true),0);
     const auto sends=attempts.size();Check(!host.Submit(r.parentId,0,0,r.anchor) && attempts.size()==sends && !hostBackend.calls,

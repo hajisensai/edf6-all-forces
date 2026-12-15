@@ -41,13 +41,17 @@ struct Hooks {
 // A guest's request whose link to the host ended before it was known to arrive (Joined: the host's session anew) is
 // sent again once, with its own nonce, while younger than kRetryMs: the host runs a nonce at most once (Receive), so a
 // copy that did arrive before is dropped there. Until 2026-12-15 a request lost with its generation was never sent
-// again: the player's press did nothing.
-constexpr std::uint64_t kRetryMs=15000;
+// again: the player's press did nothing. kRetryMs covers EDF6Coop's longest link end, its TIMEOUT (20 s without a packet,
+// edf-coop-stable docs/extension-abi-v3.md), and the new generation's handshake after it.
+constexpr std::uint64_t kRetryMs=30000;
 class Protocol {
 public:
     explicit Protocol(Hooks hooks={}) noexcept:hooks_(hooks) {}
     void Reset() noexcept;
     void Update(const CommandNetworkContext&,std::uint64_t now) noexcept;
+    // A guest's request: true once queued, sent now or, its host's link down (the send refused), held and sent when the
+    // host's session is back within kRetryMs (Joined). False: not a request this context can make (not ready, the host,
+    // bad arguments): nothing spent.
     bool Submit(const unsigned char parentId[32],unsigned kind,unsigned slot,const float anchor[3]) noexcept;
     // The channel's joined: `peer`'s session anew. A guest resends its last request to its host (see above).
     void Joined(std::uint32_t peer) noexcept;
@@ -81,10 +85,10 @@ void CarrierDroneNetworkJoined(std::uint32_t peer) noexcept;
 bool ReceiveCarrierDroneNetwork(std::uint32_t peer,const char* authenticatedPuid,
     const void*,std::size_t,std::uint64_t now) noexcept;
 void ResetCarrierDroneNetwork() noexcept;
-// true only means the request entered the reliable queue. The existing support
-// transaction owns creation, registration, owner binding, ACKs and activation.
-// A request lost with its link is sent again once the host's session is back (Protocol::Joined); a rejected or failed
-// one only by a real next input, using a new nonce.
+// true only means the request is queued: sent, or held while the host's link is down and sent once its session is back
+// (Protocol::Joined, within kRetryMs); the caller shows it queued (kCarrierDroneRequestQueued), never failed then made.
+// The existing support transaction owns creation, registration, owner binding, ACKs and activation. A rejected or failed
+// one is made again only by a real next input, using a new nonce.
 bool SubmitCarrierDroneNetworkRequest(const unsigned char parentId[32],unsigned kind,
     unsigned slot,const float anchor[3]) noexcept;
 } // namespace crew

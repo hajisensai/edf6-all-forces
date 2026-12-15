@@ -3,9 +3,10 @@
 // checks that the machines converge (docs/support-network.md 「离线多端测试总线」).
 //
 // Production code on every machine: the channel stack (plugin_net_logic.h Stack: Registry, per-peer Peers, RoomWatch),
-// the support session (support_protocol.cpp Session: its hello / welcome handshake, LinkDown, PeerHandshake) and the
-// WOULD_BLOCK outbox (net_outbox.h). What is this file's own is support_net.cpp RunSupportNetTick's sequence around them
-// (Run below, line for line) and the transport.
+// the support session (support_protocol.cpp Session: its hello / welcome handshake, LinkDown, PeerHandshake), the
+// WOULD_BLOCK outbox (net_outbox.h) and each peer's link, its overflow and its channel session (support_net_logic.h
+// RefreshPeer / Overflowed / PeerSession). What is this file's own is support_net.cpp RunSupportNetTick's sequence around
+// them (Run below, line for line) and the transport.
 //
 // The transport, after edf-coop-stable docs/extension-transport.md and docs/extension-abi-v3.md (coop_extension_api.h):
 //  - Per peer. Each guest has one link to the host, with its own generation; a guest -> guest message is relayed by the
@@ -23,11 +24,15 @@
 //    machines (Coop's world change): every machine suspends and resumes, the host picks a new epoch. Leave / Join: the
 //    room's machines changed: every running machine refuses to resume (support_net.cpp Start, blocked until the mission).
 //  - Endpoint::lateMs: a member whose link first comes up that late (loading slowly): the room plays on without it.
+//  - Endpoint::jammedFrom / jammedUntil: every reliable send to that machine answered WOULD_BLOCK between (its backlog not draining:
+//    its acknowledgements not coming, its link still READY), so the senders' outboxes fill (Config::outboxPerPeer) and
+//    overflow (net_outbox.h).
 #pragma once
 #include "plugin_net_logic.h"
 #include "command_net.h"
 #include "support_protocol.h"
 #include "net_outbox.h"
+#include "support_net_logic.h"
 #include "coop_extension_api.h"
 #include <algorithm>
 #include <climits>
@@ -58,7 +63,8 @@ struct Config {
     unsigned perFrameCap=512;         // support_net.cpp kMostMessages
     std::size_t inboxCap=EDF6COOP_EXTENSION_INBOX_MESSAGES;   // over it: the wires wait in flight
     std::size_t pendingCap=EDF6COOP_EXTENSION_MAX_PENDING_MESSAGES;   // a sender's reliable backlog to one peer
-    unsigned transportFrames=3;       // a link's new generation READY after this many frames
+    unsigned transportFrames=3;       // a link's new generation READY after this many frames (0: within the same frame)
+    std::uint32_t outboxPerPeer=crew::net_outbox::kPerPeer;   // net_outbox.h: one peer's waiting messages
     Scope scope=Scope::room;          // FaultLink's reach: room (every link) or link (that guest's alone)
     std::uint32_t seed=1;
 };
@@ -83,12 +89,13 @@ struct Endpoint {
     std::uint32_t linkGen=1;                   // a guest's link to the host: its generation
     std::uint64_t upFrame=0;                   // that link READY from this frame
     std::uint64_t lateMs=0;                    // its link first up at this ms (a member loading slowly)
+    std::uint64_t jammedFrom=0,jammedUntil=0;  // reliable sends to it answered WOULD_BLOCK from / until these ms
     bool running=false,blocked=false;
     std::uint64_t roster=0;                    // the roster it runs in (Bus::roster_)
     std::vector<int> sealed;                   // the room's machines at its first start (Start's same-room check)
-    std::uint64_t peerGeneration[9]{};         // support_net.cpp peerGeneration / peerReady / peerSessions, [1..peers]
-    bool peerReady[9]{};
+    crew::support_net_logic::Link links[9]{};  // support_net.cpp links / peerSessions, [1..peers]
     std::uint64_t peerSessions[9]{};
+    unsigned linkDowns=0,linkUps=0;            // RefreshPeer's down / up seen (Session::LinkDown / LinkUp)
     std::deque<Wire> inbox;
     std::map<std::pair<int,std::uint32_t>,std::uint64_t> stateSeen;   // (sender, key): the newest queued or taken
     std::uint64_t stateSequence=0,nonce=0;
@@ -113,6 +120,7 @@ public:
             e->id=static_cast<int>(i);e->host=i==0;
             std::snprintf(e->puid,sizeof e->puid,"puid-%u",i);
             e->session.Configure({e.get(),&SessionSend,&Nonce,Hooks()});
+            e->outbox=crew::net_outbox::Outbox(config.outboxPerPeer);
             ends_.push_back(std::move(e));
         }
         bus=this;
@@ -221,12 +229,19 @@ private:
         unsigned char bytes[sn::kWireSize]{};
         return bus && sn::Encode(m,bytes,sizeof bytes) && bus->SendOn(e,peer,pn::laneSupport,bytes,sizeof bytes);
     }
+    // support_net.cpp SendOn: an overflowed peer's session renewed (support_net_logic.h Overflowed).
     bool SendOn(Endpoint& e,std::uint32_t peer,std::uint8_t lane,const void* bytes,std::size_t size) {
-        if(!e.running || !peer || peer>=9 || !e.peerReady[peer])return false;
-        return e.outbox.Send(peer,lane,bytes,size,[this,&e](std::uint32_t p,std::uint8_t l,const void* b,std::size_t n) {
-            return Post(e,p,l,b,n,false,0);
-        });
+        if(!e.running || !peer || peer>=9 || !e.links[peer].ready)return false;
+        const crew::net_outbox::Sent sent=e.outbox.Send(peer,lane,bytes,size,
+            [this,&e](std::uint32_t p,std::uint8_t l,const void* b,std::size_t n) {return Post(e,p,l,b,n,false,0);});
+        if(sent.overflowed && sent.overflowed<9 && !ignoreOverflow)
+            crew::support_net_logic::Overflowed(e.links[sent.overflowed],sent.overflowed,
+                [&e](std::uint32_t p) noexcept {e.session.LinkDown(p);});
+        return sent.taken;
     }
+public:
+    bool ignoreOverflow=false;   // a mutation check only: an overflow's messages dropped with the peer's session going on
+private:
 
     void Renew(Endpoint& e) {
         ++e.linkGen;
@@ -252,10 +267,12 @@ private:
         (void)lane;   // one ordered stream a pair here: a lane only orders less (the bus never reorders reliable messages)
         if(!from.running || !bytes || !size || size>EDF6COOP_EXTENSION_MAX_PAYLOAD || !peer || peer>=9)return 0;
         const int to=IdOf(from,peer);
-        if(to<0 || !from.peerReady[peer])return 0;
+        if(to<0 || !from.links[peer].ready)return 0;
         const std::uint64_t gen=PairGeneration(from.id,to);
-        if(!gen || gen!=from.peerGeneration[peer])return state ? EDF6COOP_EXTENSION_STATE_STALE : EDF6COOP_EXTENSION_SEND_STALE;
+        if(!gen || gen!=from.links[peer].generation)return state ? EDF6COOP_EXTENSION_STATE_STALE : EDF6COOP_EXTENSION_SEND_STALE;
         if(!state) {
+            const Endpoint& jam=At(to);
+            if(Now()>=jam.jammedFrom && Now()<jam.jammedUntil){++from.wouldBlock;return EDF6COOP_EXTENSION_SEND_WOULD_BLOCK;}
             std::size_t backlog=0;
             for(const auto& w:wires_)backlog+=!w.state && w.from==from.id && w.to==to;
             if(backlog>=config_.pendingCap){++from.wouldBlock;return EDF6COOP_EXTENSION_SEND_WOULD_BLOCK;}
@@ -317,7 +334,7 @@ private:
         const std::uint32_t peers=e.sealed.empty() ? 0 : static_cast<std::uint32_t>(e.sealed.size()-1);
         for(std::uint32_t p=1;p<=peers && p<9;++p) {
             const std::uint64_t handshake=e.running ? e.session.PeerHandshake(p) : 0;
-            e.peerSessions[p]=e.peerReady[p] && handshake ? (e.peerGeneration[p]*0x9E3779B97F4A7C15ull^handshake)|1u : 0;
+            e.peerSessions[p]=crew::support_net_logic::PeerSession(e.links[p],handshake);
         }
         pn::Room room;
         CommandNetworkContext& c=room.context;
@@ -361,7 +378,7 @@ private:
             return false;
         }
         e.sealed=room;e.roster=roster_;
-        std::memset(e.peerGeneration,0,sizeof e.peerGeneration);std::memset(e.peerReady,0,sizeof e.peerReady);
+        for(auto& l:e.links)l=crew::support_net_logic::Link{};
         std::memset(e.peerSessions,0,sizeof e.peerSessions);e.outbox.Drop(0);
         e.running=true;
         const std::uint32_t peers=static_cast<std::uint32_t>(room.size()-1);
@@ -374,13 +391,9 @@ private:
         const std::uint32_t peers=static_cast<std::uint32_t>(e.sealed.size()-1);
         for(std::uint32_t p=1;p<=peers && p<9;++p) {
             const std::uint64_t generation=PairGeneration(e.id,IdOf(e,p));
-            if(generation!=e.peerGeneration[p] && e.peerGeneration[p]) {
-                e.outbox.Drop(p);
-                e.session.LinkDown(p);
-            }
-            e.peerGeneration[p]=generation;
-            if(generation && !e.peerReady[p])e.session.LinkUp(p);
-            e.peerReady[p]=generation!=0;
+            crew::support_net_logic::RefreshPeer(e.links[p],p,generation,generation!=0,
+                [&e](std::uint32_t q,std::uint64_t) {e.outbox.Drop(q);e.session.LinkDown(q);++e.linkDowns;},
+                [&e](std::uint32_t q) {e.session.LinkUp(q);++e.linkUps;});
         }
     }
 
@@ -399,7 +412,7 @@ private:
         for(unsigned taken=0;taken<config_.perFrameCap && !e.inbox.empty();++taken) {
             Wire w=std::move(e.inbox.front());e.inbox.pop_front();
             const std::uint32_t peer=PeerOf(e,w.from);
-            if(!peer || peer>=9 || w.generation!=e.peerGeneration[peer])continue;   // a generation not held: dropped
+            if(!peer || peer>=9 || w.generation!=e.links[peer].generation)continue;   // a generation not held: dropped
             const std::uint32_t head=crew::wire::HeadWord(w.bytes.data(),w.bytes.size(),0);
             Counter& c=e.received[head];++c.packets;c.bytes+=w.bytes.size();
             if(e.stack.Receive(peer,At(w.from).puid,w.bytes.data(),w.bytes.size(),now,w.state) || w.state)continue;

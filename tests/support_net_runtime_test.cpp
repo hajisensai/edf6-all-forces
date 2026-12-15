@@ -585,6 +585,18 @@ int main() {
      const auto batchesNow=batchPolls;for(int i=0;i<5;++i)incoming.push_back(markPacket);Step();
      Check(qmarkPackets-qmarksBefore==69 && batchPolls-batchesNow==1,"a short batch is the whole queue: one EDF6Coop lock a frame");}
     Check(crew::SubmitSupportRequest(1,at,note,256),"full handshake queues request");
+    // One peer's waiting messages past their bound (net_outbox.h kPerPeer): dropped, that peer's session renewed
+    // (support_net_logic.h Overflowed: its hello wanted again, every channel's state sent again), never a silent refusal.
+    {const std::uint64_t session=crew::peerSessions[1];const std::uint32_t renewals=crew::links[1].renewals;
+     Check(session!=0,"the client's channel session is up");
+     blockChannels=true;
+     bool taken=true;
+     for(std::uint32_t i=0;i<crew::net_outbox::kPerPeer;++i)taken=crew::SendCommand(1,"NCMDwwww",8) && taken;
+     Check(taken && crew::outbox.Count()==crew::net_outbox::kPerPeer,"kept up to the peer's bound");
+     Check(!crew::SendCommand(1,"NCMDvvvv",8) && !crew::outbox.Count() && crew::links[1].renewals==renewals+1 &&
+           crew::links[1].ready,"one more: that peer overflowed, its messages dropped, its session renewed, its link held");
+     blockChannels=false;
+     Step();Check(crew::running && crew::peerSessions[1]!=session,"its channel session is not the old one (left, then joined anew)");}
     installed=false;Step();Check(!crew::SubmitSupportRequest(1,at,note,256),"unloaded bridge disables queued work");
     installed=true;peerCount=0;generation++;tick+=1000;Step();
     online=false;Step();Check(!crew::SubmitSupportRequest(1,at,note,256),"offline never sends multiplayer requests");

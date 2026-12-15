@@ -88,6 +88,7 @@ static_assert(kDrops==airdrop_net::kPending,"a kept release a drop");
 Drop drops[kDrops]{};
 airdrop_net::Pending pending[airdrop_net::kPending]{};   // a guest's releases heard before their drop was made
 airdrop_net::Told told;   // the host's releases, sent again to a peer whose session is new (airdrop_protocol.h Told)
+airdrop_net::Settled settled;   // a guest's drops let go: a release for one of them dropped (airdrop_protocol.h Settled)
 unsigned netLogs=0;
 // AirdropTest (tests only): the vehicle delivered last, the player put into it kTestBoardMs after (BoardingRequest, the
 // boarding gun's path: the stock board button), once.
@@ -117,15 +118,16 @@ void Hold(Drop& d) noexcept {
     std::memcpy(Raw(d.box)+kMatrix,m,sizeof(m));
 }
 
-// The host's release told to its guests: where the container is let go (its matrix just held under the helicopter).
-void TellRelease(const Drop& d) noexcept {
+// The host's release told to its guests: where the container is let go (its matrix just held under the helicopter);
+// kept for a peer whose session is new until no guest of it can be waiting any more (ToldTtl, from the carry's start).
+void TellRelease(const Drop& d,ULONGLONG carriedSince) noexcept {
     if(!netref::IsNative(d.carrierRef) || !plugin_net::Host())return;
     const float* box=reinterpret_cast<const float*>(Raw(d.box)+kMatrix);
     unsigned char bytes[airdrop_net::kWire];
     if(!airdrop_net::EncodeRelease(d.carrierRef,box,bytes,sizeof(bytes))) {
         Log("AIRDROP container %p: its release not told (no message)",d.box.obj);return;
     }
-    told.Keep(d.carrierRef,bytes,sizeof(bytes),GameMs(),airdrop_net::kGuestWaitMs);
+    told.Keep(d.carrierRef,bytes,sizeof(bytes),GameMs(),airdrop_net::ToldTtl(carriedSince,GameMs()));
     const std::uint32_t sent=plugin_net::Broadcast(bytes,sizeof(bytes));
     Log("AIRDROP container %p: its release told to %u peer(s)",d.box.obj,sent);
 }
@@ -133,11 +135,13 @@ void TellRelease(const Drop& d) noexcept {
 void LetGo(Drop& d,const char* why) noexcept {
     __try {
         reinterpret_cast<ReleaseFn>(image+kRelease)(Raw(d.box));
+        const ULONGLONG carriedSince=d.since;
         d.phase=Phase::falling;d.since=GameMs();
         const float* at=reinterpret_cast<const float*>(Raw(d.box)+kPosition);
         Log("AIRDROP container %p let go %s at (%.0f,%.0f,%.0f), %.0f m from its point",d.box.obj,why,at[0],at[1],at[2],
             Level(at,d.target));
-        if(d.flown)TellRelease(d);
+        if(d.flown)TellRelease(d,carriedSince);
+        else if(netref::IsNative(d.carrierRef))settled.Mark(d.carrierRef,GameMs());   // a guest's: a later release dropped
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("AIRDROP container %p: release fault",d.box.obj);Clear(d);return;}
     if(d.flown && objref::Alive(d.carrier))HeliStartLeaving(d.carrier.obj);
 }
@@ -336,7 +340,7 @@ namespace {
 // AFAD (airdrop_protocol.h): the host's release of a container, on a guest. From the host alone; this machine's drop of
 // that helicopter let go there, or the release kept for the drop to come.
 bool ReceiveRelease(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
-    const auto heard=airdrop_net::Hear(peer,plugin_net::Host(),plugin_net::HostPeer(),bytes,size,pending,GameMs(),
+    const auto heard=airdrop_net::Hear(peer,plugin_net::Host(),plugin_net::HostPeer(),bytes,size,pending,settled,GameMs(),
         [](const airdrop_net::Msg& m) noexcept {
             for(auto& d:drops)
                 if(d.phase==Phase::carried && !d.flown && std::memcmp(d.carrierRef,m.carrier,32)==0){LetGoAt(d,m);return true;}
@@ -351,13 +355,13 @@ bool ReceiveRelease(std::uint32_t peer,const char*,const void* bytes,std::size_t
 }
 void ResetAirdropNet() noexcept {
     for(auto& p:pending)p=airdrop_net::Pending{};
-    told.Reset();
+    told.Reset();settled.Reset();
     netLogs=0;
 }
 // A peer's session anew (it lost what was in flight, or came late): the host's releases still kept, sent again to it.
 void AirdropJoined(std::uint32_t peer) noexcept {
     if(!plugin_net::Host())return;
-    told.Each(GameMs(),[peer](const void* bytes,std::size_t size) noexcept {plugin_net::Send(peer,bytes,size);});
+    told.ResendTo(peer,GameMs(),&plugin_net::Send);
 }
 }  // namespace
 

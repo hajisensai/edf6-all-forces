@@ -698,7 +698,7 @@ void Session::Tick(std::uint64_t now) noexcept {
     if(!host_ && now-lastHello_>=1000) {
         Message m;m.kind=Kind::hello;m.challenge=challenge_;m.request=missionSerial_;
         if(backend_.hooks.variants)backend_.hooks.variants(&m.unit.resourceId,m.unit.netId);
-            Send(hostPeer_,m);lastHello_=now;
+        Send(hostPeer_,m);lastHello_=now;
     }
     if(host_ && Ready() && !MapBusy()) {   // the map's plan free: the oldest queued request is planned next
         Transaction* next=nullptr;

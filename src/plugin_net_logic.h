@@ -247,6 +247,14 @@ public:
     void Each(std::uint64_t now,Send&& send) const noexcept {
         for(const auto& r:rows_)if(r.used && now<r.until)send(r.bytes,Size);
     }
+    // A channel's `joined(peer)`: each message still kept sent to that peer, send(peer, bytes, size) (plugin_net::Send in
+    // the game, the bus machine's in tests/netbus_test.cpp). Returns how many went.
+    template<class Send>
+    unsigned ResendTo(std::uint32_t peer,std::uint64_t now,Send&& send) const noexcept {
+        unsigned n=0;
+        if(peer)Each(now,[&](const void* bytes,std::size_t size) noexcept {n+=send(peer,bytes,size) ? 1u : 0u;});
+        return n;
+    }
     unsigned Count(std::uint64_t now) const noexcept {
         unsigned n=0;
         for(const auto& r:rows_)n+=r.used && now<r.until ? 1u : 0u;

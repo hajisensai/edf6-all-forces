@@ -6,6 +6,8 @@
 //   netbus_test late         (b) a member whose link first comes up seconds after the others' (the room already playing)
 //   netbus_test loss         (c) half of every state message lost, the rest reordered
 //   netbus_test link         the same fault as `fault` on one guest's link only (EDF6Coop ABI 3: that guest's alone)
+//   netbus_test overflow     one guest's backlog stuck (its link READY) while the event goes: the host's outbox to it
+//                            overflows (net_outbox.h), its session renewed, every channel's state sent again
 //   netbus_test baseline     a 4-machine room's packets and bytes a second, by machine and channel (printed)
 // Each channel is the production one: its registration row, its codec and its receive logic (the classes and pure
 // functions its .cpp runs); only the few lines a .cpp has between those and the game (which object, which slot) are this
@@ -47,6 +49,7 @@ using netbus::Bus;
 using netbus::Endpoint;
 
 int failures=0;
+bool ignoreOverflow=false;   // argv[2] "ignore-overflow": an overflow drops messages, the peer's session going on (pre-fix)
 void Check(bool ok,const char* what) {
     if(!ok){++failures;std::printf("FAIL %s\n",what);}
 }
@@ -64,13 +67,14 @@ void Native(unsigned n,unsigned char out[32]) {
 Endpoint& Me() { return netbus::bus->Current(); }
 int MeId() { return netbus::current; }
 
-enum class Scenario { fault,late,loss,link };
+enum class Scenario { fault,late,loss,link,overflow };
 const char* Name(Scenario s) {
     switch(s) {
     case Scenario::fault: return "fault";
     case Scenario::late: return "late";
     case Scenario::loss: return "loss";
     case Scenario::link: return "link";
+    case Scenario::overflow: return "overflow";
     }
     return "?";
 }
@@ -191,32 +195,40 @@ struct Drop { bool made=false,carried=false;std::uint64_t since=0;float pos[3]{}
 Drop drop[kMax];
 airdrop_net::Pending pending[kMax][airdrop_net::kPending];
 airdrop_net::Told told[kMax];   // the host's releases (airdrop.cpp told)
+airdrop_net::Settled settled[kMax];   // a guest's drops let go (airdrop.cpp settled)
 unsigned char heli[32];
 const float kHostAt[3]={100,50,200};
-void LetGoAt(Drop& d,const float* at) { d.carried=false;std::memcpy(d.pos,at,12); }
+// airdrop.cpp LetGo: a guest's drop let go remembered (Settled), so a release resent after it is dropped.
+void LetGoAt(int me,const float* at,std::uint64_t now) {
+    Drop& d=drop[me];d.carried=false;std::memcpy(d.pos,at,12);
+    if(me)settled[me].Mark(heli,now);
+}
 pn::Channel Channel() {   // airdrop.cpp AirdropNetChannel's row; its receive's glue around airdrop_net::Hear
     pn::Channel c{};
     c.name="airdrop";c.magic=airdrop_net::kMagic;c.version=airdrop_net::kVersion;c.minSize=c.maxSize=airdrop_net::kWire;
     c.receive=+[](std::uint32_t peer,const char*,const void* b,std::size_t n,std::uint64_t now) noexcept {
         const int me=MeId();
-        airdrop_net::Hear(peer,Me().stack.Host(),Me().stack.HostPeer(),b,n,pending[me],now,[me](const airdrop_net::Msg& m) noexcept {
-            Drop& d=drop[me];
-            if(!d.made || !d.carried || std::memcmp(m.carrier,heli,32))return false;
-            LetGoAt(d,m.pos);return true;
-        });
+        airdrop_net::Hear(peer,Me().stack.Host(),Me().stack.HostPeer(),b,n,pending[me],settled[me],now,
+            [me,now](const airdrop_net::Msg& m) noexcept {
+                const Drop& d=drop[me];
+                if(!d.made || !d.carried || std::memcmp(m.carrier,heli,32))return false;
+                LetGoAt(me,m.pos,now);return true;
+            });
         return true;
     };
-    c.reset=+[]() noexcept { for(auto& p:pending[MeId()])p=airdrop_net::Pending{};told[MeId()].Reset(); };
+    c.reset=+[]() noexcept { for(auto& p:pending[MeId()])p=airdrop_net::Pending{};told[MeId()].Reset();settled[MeId()].Reset(); };
     c.joined=+[](std::uint32_t peer) noexcept {   // airdrop.cpp AirdropJoined
         if(!Me().stack.Host())return;
-        told[MeId()].Each(netbus::bus->Now(),[peer](const void* bytes,std::size_t size) noexcept {Me().stack.Send(peer,bytes,size);});
+        told[MeId()].ResendTo(peer,netbus::bus->Now(),[](std::uint32_t p,const void* bytes,std::size_t size) noexcept {
+            return Me().stack.Send(p,bytes,size);
+        });
     };
     c.lane=pn::laneSupport;
     return c;
 }
 void Begin(Bus& b) {
     Native(60,heli);
-    for(int i=0;i<b.Count();++i){drop[i]=Drop{};told[i].Reset();for(auto& p:pending[i])p=airdrop_net::Pending{};}
+    for(int i=0;i<b.Count();++i){drop[i]=Drop{};told[i].Reset();settled[i].Reset();for(auto& p:pending[i])p=airdrop_net::Pending{};}
 }
 void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
     Drop& d=drop[e.id];
@@ -225,22 +237,22 @@ void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
     if(!d.made && b.Ready(e) && now>=kSettleMs/2) {
         d.made=d.carried=true;d.since=now;
         airdrop_net::Msg heard{};
-        if(!e.host && airdrop_net::Take(pending[e.id],heli,now,&heard))LetGoAt(d,heard.pos);
+        if(!e.host && airdrop_net::Take(pending[e.id],heli,now,&heard))LetGoAt(e.id,heard.pos,now);
     }
     if(!d.made || !d.carried)return;
     if(e.host && now>=kEventMs) {   // airdrop.cpp TellRelease
         float box[16]{};box[0]=box[5]=box[10]=box[15]=1;std::memcpy(box+12,kHostAt,12);
         unsigned char bytes[airdrop_net::kWire];
         if(airdrop_net::EncodeRelease(heli,box,bytes,sizeof bytes)) {
-            told[0].Keep(heli,bytes,sizeof bytes,now,airdrop_net::kGuestWaitMs);
+            told[0].Keep(heli,bytes,sizeof bytes,now,airdrop_net::ToldTtl(d.since,now));
             e.stack.Broadcast(bytes,sizeof bytes);
         }
-        LetGoAt(d,kHostAt);
+        LetGoAt(0,kHostAt,now);
         return;
     }
     if(!e.host && airdrop_net::GuestGivesUp(d.since,now)) {   // airdrop.cpp Frame: its own place
         const float own[3]={kHostAt[0]+7.0f*static_cast<float>(e.id),kHostAt[1],kHostAt[2]};
-        LetGoAt(d,own);
+        LetGoAt(e.id,own,now);
     }
 }
 bool Converged(Bus& b,std::string& why) {
@@ -274,7 +286,9 @@ pn::Channel Channel() {   // support_arrival.cpp ArrivalNetChannel's row; Receiv
     c.joined=+[](std::uint32_t peer) noexcept {   // support_arrival.cpp ArrivalJoined
         if(peer==Me().stack.HostPeer())upAt[MeId()]=netbus::bus->Now();
         if(!Me().stack.Host())return;
-        told[MeId()].Each(netbus::bus->Now(),[peer](const void* bytes,std::size_t size) noexcept {Me().stack.Send(peer,bytes,size);});
+        told[MeId()].ResendTo(peer,netbus::bus->Now(),[](std::uint32_t p,const void* bytes,std::size_t size) noexcept {
+            return Me().stack.Send(p,bytes,size);
+        });
     };
     c.reset=+[]() noexcept { told[MeId()].Reset(); };
     c.lane=pn::laneSupport;
@@ -448,7 +462,7 @@ bool Listed(const char* channel,Scenario s,const char** why=nullptr) {
     return false;
 }
 
-// Every kKnownRed row names a probe on the bus and a scenario Judge decides (fault, late, loss, link), once: a row that
+// Every kKnownRed row names a probe on the bus and a scenario Judge decides (fault, late, loss, link, overflow), once: a row that
 // names nothing real would never turn green and never leave the list.
 void CheckKnownRed() {
     for(std::size_t i=0;i<kKnownRed.size();++i) {
@@ -476,8 +490,13 @@ std::vector<bool> Play(Scenario s,const netbus::Config& base) {
     netbus::Config config=base;
     if(s==Scenario::loss){config.stateLoss=0.5;config.stateJitterMs=120;}
     if(s==Scenario::link)config.scope=netbus::Scope::link;
+    if(s==Scenario::overflow)config.outboxPerPeer=2;   // one guest's few messages over its bound (net_outbox.h)
     auto b=Room(config);
+    b->ignoreOverflow=ignoreOverflow;   // the mutation check (`netbus_test overflow ignore-overflow`: red)
     if(s==Scenario::late)b->At(3).lateMs=kEventMs+1500;   // its link up 1.5 s after the event, the room playing since 0
+    // Guest 1's backlog stuck from before the event to 1.5 s after it (the hull still boring down: arrival::kSinkMs):
+    // every reliable message to it WOULD_BLOCK, the senders' outboxes to it overflow, its link READY throughout.
+    if(s==Scenario::overflow){b->At(1).jammedFrom=kSettleMs-1000;b->At(1).jammedUntil=kEventMs+1500;}
     b->Run(kEventMs-b->Now()+config.frameMs);   // the event frame
     if(s==Scenario::fault)b->FaultRoom();       // its messages in flight (latencyMs > frameMs): every link's
     if(s==Scenario::link)b->FaultLink(1);
@@ -487,6 +506,7 @@ std::vector<bool> Play(Scenario s,const netbus::Config& base) {
     b->Run(kRunMs-kHealMs-b->Now());
     b->Settings().stateLoss=0;b->Settings().stateJitterMs=0;
     b->Run(kRunMs-b->Now());
+    if(s==Scenario::overflow)Check(b->At(0).outbox.Overflows()>0,"overflow: the host's outbox to guest 1 overflowed");
     std::vector<bool> ok;
     std::printf("%s: %llu frames, %llu generation faults\n",Name(s),static_cast<unsigned long long>(b->Frame()),
                 static_cast<unsigned long long>(b->Faults()));
@@ -645,6 +665,59 @@ void BusModel() {
         for(int i=0;i<4;++i)same=same && b->At(i).resets==resets[i] && b->At(i).session.Epoch()==epoch;
         Check(same,"the same epoch, no channel reset anywhere");
     }
+    {   // support_net_logic.h, the link of one peer as RefreshPeers reads it
+        namespace snl=crew::support_net_logic;
+        snl::Link l;unsigned downs=0,ups=0;
+        const auto down=[&](std::uint32_t,std::uint64_t){++downs;};
+        const auto up=[&](std::uint32_t){++ups;};
+        snl::RefreshPeer(l,1,5,false,down,up);Check(!downs && !ups && !l.ready && !snl::PeerSession(l,77),"CONNECTING: neither up nor a session");
+        snl::RefreshPeer(l,1,5,true,down,up);Check(ups==1 && l.ready,"READY: up");
+        snl::RefreshPeer(l,1,5,true,down,up);Check(ups==1 && !downs,"the same READY generation: nothing");
+        const std::uint64_t first=snl::PeerSession(l,77);
+        Check(first && !snl::PeerSession(l,0),"a session only with the handshake done");
+        snl::RefreshPeer(l,1,6,true,down,up);
+        Check(downs==1 && ups==2 && l.ready,"READY G1 -> READY G2 within one read: down, then up (#577 review)");
+        const std::uint64_t second=snl::PeerSession(l,77);
+        Check(second && second!=first,"a new generation: a new session");
+        snl::Overflowed(l,1,[&](std::uint32_t){++downs;});
+        Check(downs==2 && l.ready && snl::PeerSession(l,77) && snl::PeerSession(l,77)!=second,
+              "an overflow: Session::LinkDown, a new session, the link held");
+        snl::RefreshPeer(l,1,0,false,down,up);Check(downs==3 && !l.ready && !snl::PeerSession(l,77),"the link gone: down, no session");
+    }
+    {   // EDF6Coop's new generation READY within the frame the old one ended (transportFrames 0): down and up both seen
+        netbus::Config flip=config;flip.scope=netbus::Scope::link;flip.transportFrames=0;
+        auto b=Bare(flip);
+        const unsigned downs=b->At(0).linkDowns,ups=b->At(0).linkUps,guestUps=b->At(2).linkUps;
+        const std::uint32_t peer=b->PeerOf(b->At(0),2);
+        const std::uint64_t before=b->At(0).peerSessions[peer];
+        b->FaultLink(2);
+        b->Step();
+        // Guest 2: its link to the host and the two pairs relayed over it (each pair's generation is both links').
+        Check(b->At(0).linkDowns==downs+1 && b->At(0).linkUps==ups+1 && b->At(2).linkUps==guestUps+3,
+              "READY G1 -> READY G2 in one frame: the host and the guest see the link down, then up");
+        b->Run(1000);
+        Check(b->At(0).peerSessions[peer] && b->At(0).peerSessions[peer]!=before,"the host's session with guest 2 anew");
+    }
+    {   // one guest's backlog stuck (its link READY): the host's outbox to it overflows (net_outbox.h); that guest's session
+        // renewed (support_net_logic.h Overflowed), the others' untouched, the room's epoch kept
+        netbus::Config jam=config;jam.outboxPerPeer=4;
+        auto b=Bare(jam);
+        const std::uint32_t g1=b->PeerOf(b->At(0),1),g2=b->PeerOf(b->At(0),2);
+        const std::uint64_t s1=b->At(0).peerSessions[g1],s2=b->At(0).peerSessions[g2],epoch=b->At(0).session.Epoch();
+        const unsigned resets=b->At(1).resets;
+        b->At(1).jammedFrom=b->Now();b->At(1).jammedUntil=b->Now()+500;
+        Do(*b,0,[](Bus& bb,Endpoint& e) {
+            unsigned taken=0;
+            for(unsigned char n=0;n<5;++n){unsigned char m[8];Message(m,n);taken+=e.stack.Send(bb.PeerOf(e,1),m,sizeof m) ? 1u : 0u;}
+            Check(taken==4,"four kept, the fifth over the bound not taken");
+        });
+        Check(b->At(0).outbox.Overflows()==1 && !b->At(0).outbox.CountOf(g1),"the overflow drops that guest's waiting messages");
+        b->Step();
+        Check(!b->At(0).peerSessions[g1] && b->At(0).peerSessions[g2]==s2,"its session ended at once (its hello wanted again), the others' stay");
+        b->Run(2000);
+        Check(b->At(0).peerSessions[g1] && b->At(0).peerSessions[g1]!=s1,"its session anew once the backlog drains: every channel joined again");
+        Check(b->At(0).session.Epoch()==epoch && b->At(1).resets==resets && b->At(1).stack.Ready(),"the same epoch, no channel reset");
+    }
 }
 
 // Packets and bytes a second, by machine and channel: a 4-machine room playing every channel on the bus for 60 s.
@@ -685,12 +758,14 @@ void Baseline() {
 
 int main(int argc,char** argv) {
     const std::string what=argc>1 ? argv[1] : "";
+    ignoreOverflow=argc>2 && std::string(argv[2])=="ignore-overflow";
     CheckKnownRed();
     if(what=="bus")BusModel();
     else if(what=="fault")Judge(Scenario::fault);
     else if(what=="late")Judge(Scenario::late);
     else if(what=="loss")Judge(Scenario::loss);
     else if(what=="link")Judge(Scenario::link);
+    else if(what=="overflow")Judge(Scenario::overflow);
     else if(what=="baseline")Baseline();
     else if(what=="list") {
         std::printf("known red (the replication layer's work list):\n");
@@ -698,7 +773,7 @@ int main(int argc,char** argv) {
         std::printf("not on the bus yet:\n");
         for(const char* n:kNotOnBus)std::printf("  %s\n",n);
     } else {
-        std::printf("usage: netbus_test bus|fault|late|loss|link|baseline|list\n");
+        std::printf("usage: netbus_test bus|fault|late|loss|link|overflow|baseline|list\n");
         return 2;
     }
     if(failures){std::printf("%d failure(s)\n",failures);return 1;}

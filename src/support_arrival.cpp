@@ -424,7 +424,7 @@ void SendSink(const unsigned char* hull) noexcept {
 // A peer's session anew (it lost what was in flight, or came late): the hulls still boring down, told again.
 void ArrivalJoined(std::uint32_t peer) noexcept {
     if(!plugin_net::Host())return;
-    told.Each(GameMs(),[peer](const void* bytes,std::size_t size) noexcept {plugin_net::Send(peer,bytes,size);});
+    told.ResendTo(peer,GameMs(),&plugin_net::Send);
 }
 bool ReceiveArrival(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
     unsigned char ref[32]{};

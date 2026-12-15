@@ -102,7 +102,10 @@ bool Protocol::Submit(const unsigned char* parentId,unsigned kind,unsigned slot,
     // it at most once; a next input is a new request with a new nonce.
     nextNonce_=request.nonce;
     std::memcpy(last_,bytes,sizeof(bytes));lastAt_=now_;lastHeld_=true;
-    return send_(hostPeer_,bytes,sizeof(bytes));
+    // Queued either way: a send refused (the host's link down, EDF6Coop reconnecting it) goes again with the same nonce
+    // once the host's session is back (Joined). Until 2026-12-15 false here: the player saw it fail, then it was made.
+    send_(hostPeer_,bytes,sizeof(bytes));
+    return true;
 }
 void Protocol::Joined(std::uint32_t peer) noexcept {
     if(!ready_ || host_ || peer!=hostPeer_ || !lastHeld_)return;

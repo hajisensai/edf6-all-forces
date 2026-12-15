@@ -34,6 +34,20 @@ constexpr std::uint64_t kPendingMs=airdrop::kCarryMs;
 // message to arrive (the guest's drop made at its Assign, not at the host's): the host's release is the one that counts.
 constexpr std::uint64_t kGuestWaitMs=airdrop::kCarryMs+30000;
 constexpr int kPending=8;   // airdrop.cpp kDrops: one a drop
+// A guest's drop is made at its own Assign of the transaction that made the host's (the support session's prepare /
+// commit), each machine's carry starting there (airdrop.cpp AirdropBegin `since`): this far apart at most, a guest late in
+// its frame or its messages behind.
+constexpr std::uint64_t kAssignSkewMs=30000;
+// How long the host keeps a release for a peer whose session is new (ToldTtl), and a guest remembers a drop it let go
+// (Settled): from the host's carry start, past the latest any guest of the same transaction can still be waiting for it
+// (its own carry start, up to kAssignSkewMs after the host's, and kGuestWaitMs after that). Both count from the carry
+// start as the guest's give-up does (GuestGivesUp), not from the release (#577 review, 2026-12-15: the host's TTL ran
+// from its release, the guest's wait from its Assign).
+constexpr std::uint64_t kToldMs=kGuestWaitMs+kAssignSkewMs;
+inline std::uint64_t ToldTtl(std::uint64_t carriedSince,std::uint64_t now) noexcept {
+    const std::uint64_t until=carriedSince+kToldMs;
+    return now<until ? until-now : 0;
+}
 
 struct Msg {
     std::uint8_t kind=kRelease;
@@ -89,10 +103,35 @@ inline bool Decode(const void* bytes,std::size_t size,Msg& out) noexcept {
     return true;
 }
 
-// The host's releases (TellRelease), by carrier, kept kGuestWaitMs: a peer whose session is new is sent them again
-// (airdrop.cpp AirdropJoined). A guest that had its drop let go there already finds none carried (Hear: kept, never
-// taken); one whose release was lost lets it go at the host's place, not its own after kGuestWaitMs.
+// The host's releases (TellRelease), by carrier (one row a release: a resend of the same one replaces it), kept ToldTtl:
+// a peer whose session is new is sent them again (airdrop.cpp AirdropJoined, Retained::ResendTo). A guest whose release
+// was lost lets its drop go at the host's place, not its own after kGuestWaitMs; one that let it go already drops the
+// resend (Settled).
 using Told=plugin_net::Retained<kPending,kWire>;
+
+// The drops a guest let go (at its host's place or its own), by carrier, kToldMs: a release of one of them (the host's
+// resend after a new session, or one that came after this machine gave up waiting) is dropped (Hear: settled), not kept
+// as pending for a drop that never comes (#577 review, 2026-12-15: each such resend took a pending row).
+class Settled {
+public:
+    void Mark(const unsigned char* carrier,std::uint64_t now) noexcept {
+        if(!carrier)return;
+        Row* pick=nullptr;
+        for(auto& r:rows_)if(r.used && !std::memcmp(r.carrier,carrier,32)){pick=&r;break;}
+        if(!pick)for(auto& r:rows_)if(!Live(r,now)){pick=&r;break;}
+        if(!pick){pick=&rows_[0];for(auto& r:rows_)if(r.at<pick->at)pick=&r;}   // the oldest makes room
+        pick->used=true;pick->at=now;std::memcpy(pick->carrier,carrier,32);
+    }
+    bool Has(const unsigned char* carrier,std::uint64_t now) const noexcept {
+        for(const auto& r:rows_)if(Live(r,now) && carrier && !std::memcmp(r.carrier,carrier,32))return true;
+        return false;
+    }
+    void Reset() noexcept { for(auto& r:rows_)r=Row{}; }
+private:
+    struct Row { bool used=false;std::uint64_t at=0;unsigned char carrier[32]{}; };
+    static bool Live(const Row& r,std::uint64_t now) noexcept { return r.used && now>=r.at && now-r.at<kToldMs; }
+    Row rows_[kPending*2]{};
+};
 
 // Releases heard before their drop is made here (a guest's), by carrier.
 struct Pending {
@@ -131,15 +170,17 @@ inline bool EncodeRelease(const unsigned char* carrier,const float* box,void* by
     return HeadingOf(box,m.heading) && Encode(m,bytes,size);
 }
 // What a guest does with a message of this channel (airdrop.cpp ReceiveRelease; tests/netbus_test.cpp runs it on a room).
-enum class Heard : std::uint8_t { unreadable,notHost,letGo,kept };
+enum class Heard : std::uint8_t { unreadable,notHost,letGo,kept,settled };
 // letGo(msg): this machine's carried drop of msg.carrier that waits for its host let go there (true), or none such made
-// here yet (false: the release kept kPendingMs for the drop that comes, Take).
+// here yet (false: the release kept kPendingMs for the drop that comes, Take). A drop this machine let go already
+// (`settled`): dropped.
 template<class LetGo>
 inline Heard Hear(std::uint32_t peer,bool hosting,std::uint32_t hostPeer,const void* bytes,std::size_t size,
-                  Pending (&pending)[kPending],std::uint64_t now,LetGo&& letGo) noexcept {
+                  Pending (&pending)[kPending],const Settled& settled,std::uint64_t now,LetGo&& letGo) noexcept {
     Msg m{};
     if(!Decode(bytes,size,m))return Heard::unreadable;
     if(hosting || peer==0 || peer!=hostPeer)return Heard::notHost;
+    if(settled.Has(m.carrier,now))return Heard::settled;
     if(letGo(m))return Heard::letGo;
     Keep(pending,m,now);
     return Heard::kept;
