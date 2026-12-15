@@ -576,7 +576,7 @@ bool BuildingGroupState(const unsigned char* object,std::uint32_t ordinal,buildi
         for(const auto& p:island.parts)if(p.ordinal==ordinal){out=StateOf(island);return true;}
     return false;
 }
-bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildingdata::Model& model,bool snap) noexcept {
+bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildingdata::Model& model,std::size_t built,bool snap) noexcept {
     if(!installed || state.parts.empty() || !Readable(object,0x1c8))return false;
     std::lock_guard<std::recursive_mutex> lock(stateLock);
     auto* preload=At<Byte*>(object,0x190);
@@ -599,16 +599,16 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
     }
     if(group==islands.end()) {
         auto* entry=At<Byte*>(object,0x1b8);
-        if(!Readable(entry,12) || At<unsigned>(entry,8)!=model.parts.size())return false;
+        if(!Readable(entry,12) || built>model.parts.size() || At<unsigned>(entry,8)!=built)return false;
         auto* descriptors=entry+At<int>(entry,4);
         auto* records=At<Byte*>(preload,0x310);
         const auto count=At<size_t>(preload,0x320);
-        if(!Readable(descriptors,model.parts.size()*4) || count>8192 || !Readable(records,count*0x120))return false;
+        if(!Readable(descriptors,built*4) || count>8192 || !Readable(records,count*0x120))return false;
         Island remote{};remote.owner=ObjRef::Of(object);if(!remote.owner)return false;
         remote.remote=true;remote.record=state.record;remote.preload=preload;remote.origin=state.origin;remote.yaw=state.yaw;
         remote.placement=At<Vec3>(object,0x90);
         for(auto ordinal:state.parts) {
-            if(ordinal>=model.parts.size())return false;
+            if(ordinal>=built)return false;
             // Another hit may have divided a cluster since the previous packet. Reuse the original
             // fixed-body bindings, otherwise a second delta would be applied on top of its first.
             const Part* old=nullptr;

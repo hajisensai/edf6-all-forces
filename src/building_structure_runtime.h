@@ -11,7 +11,15 @@ using BuildingMap = std::shared_ptr<const terraindig::Destruct>(*)() noexcept;
 bool InstallBuildingStructure(BuildingMap map) noexcept;
 bool BuildingHooksReady() noexcept;
 bool BuildingModeInEffect() noexcept;
-std::size_t BuildingModelParts(std::uint32_t record) noexcept;
+// The room's building ids (building_sync.h; never 0): a map record as record + 1, a streamed prop (its Preload's record is this
+// machine's slot, streamworld_props.h) as kStreamedBuilding | its prop id.
+constexpr std::uint64_t kStreamedBuilding=std::uint64_t{1}<<63;
+std::uint64_t BuildingId(std::uint32_t record) noexcept;
+bool BuildingRecord(std::uint64_t id,std::uint32_t& record) noexcept;   // false: not here now
+// The model's part count of the building the id names (0: none known).
+std::size_t BuildingModelParts(std::uint64_t id) noexcept;
+// streamworld_props.cpp: the record's object went (its prop let go, or made again): its collapse state goes with it.
+void BuildingRecordGone(std::uint32_t record) noexcept;
 bool ReplayBuildingGroup(const buildingnet::Group&) noexcept;
 bool ReplayBuildingBreak(const buildingnet::Break&) noexcept;
 // Guest: where its rows of `record` stand when one could not be replayed (building_sync.cpp Tick).

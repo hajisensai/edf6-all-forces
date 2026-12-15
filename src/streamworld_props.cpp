@@ -18,6 +18,7 @@
 #include "streamworld_props.h"
 #include "streamworld_props_logic.h"
 #include "ai_obstacle.h"
+#include "building_structure_runtime.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "frame_pacing.h"
@@ -42,6 +43,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace crew {
@@ -328,6 +330,90 @@ void ItemPlace(const Item& it,double& x,double& dy,double& z,float& yaw) noexcep
     x=p.x;dy=p.dy;z=p.z;yaw=p.yaw;
 }
 std::uint64_t ItemId(const Item& it) noexcept { return it.isFar ? 0 : table->PropAt(it.index).id; }
+
+// ---- the storey collapse's view of the laid-out props with a structure (StreamPropBuildingOf, §9) ----
+// By slot, under regLock: the Preload ctor (a worker's, or Relay's on the game thread) asks for its record's model
+// while it builds, so a prop is registered from its layout on (LayOut, Relay) until it is let go (FreeItem): its record
+// is this machine's for that span only. Its object (PlaceOne) is the game thread's (LockBuilding).
+struct Reg {
+    std::shared_ptr<sp::Table> table;        // keeps the model alive
+    const buildingdata::Model* model=nullptr;
+    std::uint64_t id=0;
+    std::uint32_t record=0,built=0;
+    ms::Shared object{};                     // weak (the item's own weak reference: cleared before the item drops it)
+};
+SRWLOCK regLock=SRWLOCK_INIT;
+std::vector<Reg> regs(kMostLive);
+std::unordered_map<std::uint64_t,std::uint32_t> regById;   // prop id -> slot - kSlotBase
+std::uint32_t regBase=0;                                    // the map's records (a record is regBase + its slot)
+// Under regLock: the registration under `record` (null none).
+const Reg* RegAt(std::uint32_t record) noexcept {
+    const std::uint32_t k=record-regBase-kSlotBase;
+    return record>=regBase+kSlotBase && k<kMostLive && regs[k].model && regs[k].record==record ? &regs[k] : nullptr;
+}
+std::uint32_t RegBuilt(const sp::TemplateView& t,std::uint64_t omit) noexcept {
+    std::uint32_t n=0;
+    for(std::uint32_t k=0;k<t.parts && k<64;++k)if(!(omit>>k&1u))++n;
+    return n;
+}
+// Game thread. A record's state at the collapse goes with its object: the runtime forgets it (BuildingRecordGone).
+void RegDrop(std::uint32_t slot) noexcept {
+    if(slot<kSlotBase || slot-kSlotBase>=kMostLive)return;
+    std::uint32_t gone=0;
+    AcquireSRWLockExclusive(&regLock);
+    Reg& r=regs[slot-kSlotBase];
+    if(r.model){gone=r.record;regById.erase(r.id);r=Reg{};}
+    ReleaseSRWLockExclusive(&regLock);
+    if(gone)BuildingRecordGone(gone);
+}
+// LayOut / Relay (game thread, before the Preload is made): the prop's record, its storeys built.
+void RegLay(const Item& it,const ms::Map& map,std::uint64_t omit) noexcept {
+    if(it.isFar || !it.slot)return;
+    const std::uint32_t tpl=table->PropAt(it.index).tpl;
+    const buildingdata::Model* const model=table->Structure(tpl);
+    const std::uint32_t built=model ? RegBuilt(table->Template(tpl),omit) : 0;
+    if(!built){RegDrop(it.slot);return;}
+    const std::uint32_t record=map.records+it.slot;
+    bool fresh=false;
+    try {
+        AcquireSRWLockExclusive(&regLock);
+        Reg& r=regs[it.slot-kSlotBase];
+        fresh=r.record!=record || r.id!=ItemId(it);
+        if(fresh && r.model)regById.erase(r.id);
+        regBase=map.records;
+        r.table=table;r.model=model;r.id=ItemId(it);r.record=record;r.built=built;
+        if(fresh)r.object=ms::Shared{};
+        regById[r.id]=it.slot-kSlotBase;
+        ReleaseSRWLockExclusive(&regLock);
+    } catch(...) {
+        ReleaseSRWLockExclusive(&regLock);
+        RegDrop(it.slot);
+        Log("SWPROP id=%llu: out of memory registering its structure (it breaks the stock way)",static_cast<unsigned long long>(ItemId(it)));
+        return;
+    }
+    if(fresh)BuildingRecordGone(record);
+}
+// PlaceOne: the object made under the record. Another object than the last: the collapse's state of the last goes.
+void RegObject(const Item& it) noexcept {
+    if(it.isFar || it.slot<kSlotBase || it.slot-kSlotBase>=kMostLive)return;
+    std::uint32_t gone=0;
+    AcquireSRWLockExclusive(&regLock);
+    Reg& r=regs[it.slot-kSlotBase];
+    if(r.model) {
+        if(r.object.ctrl && r.object.ctrl!=it.object.ctrl)gone=r.record;
+        r.object=it.object;
+    }
+    ReleaseSRWLockExclusive(&regLock);
+    if(gone)BuildingRecordGone(gone);
+}
+void RegClearAll() noexcept {
+    std::vector<std::uint32_t> gone;
+    AcquireSRWLockExclusive(&regLock);
+    for(Reg& r:regs)if(r.model){gone.push_back(r.record);r=Reg{};}
+    regById.clear();
+    ReleaseSRWLockExclusive(&regLock);
+    for(std::uint32_t rec:gone)BuildingRecordGone(rec);
+}
 // Its place in the physics world: its world place under the origin, on the base ground.
 void LocalPos(const Item& it,float pos[3]) noexcept {
     double x,dy,z;
@@ -380,6 +466,7 @@ Laid LayOut(Item& it,const ms::Map& map) {
             it.isFar ? static_cast<unsigned long long>(it.index) : static_cast<unsigned long long>(ItemId(it)));
         return Laid::kBroken;
     }
+    RegLay(it,map,it.build.omit);
     return Laid::kOk;
 }
 
@@ -387,6 +474,7 @@ Laid LayOut(Item& it,const ms::Map& map) {
 // freed: its object's dtor (this frame or the last) detached it, but the draw running under these steps may still walk
 // its render units.
 void FreeItem(Item& it,const ms::Map& map) noexcept {
+    RegDrop(it.slot);
     if(it.object.ctrl){ms::DropWeak(it.object.ctrl);it.object=ms::Shared{};}
     if(!ms::Unregister(map,it.node,it.preload.ptr))Log("SWPROP slot %u: its MapMgr entry changed (left alone)",it.slot);
     Retire(it.preload,it.frag,it.slot);
@@ -411,6 +499,7 @@ void Relay(Item& it,const ms::Map& map,float yaw,std::uint64_t omit) noexcept {
     std::memcpy(pl.pos,it.pos,sizeof pl.pos);
     pl.yaw=yaw;
     pl.omit=omit;
+    RegLay(it,map,omit);
     if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))
         it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
 }
@@ -454,6 +543,7 @@ bool PlaceOne(Item& it,const ms::Map& map) noexcept {
     if(!it.object.ptr)return false;
     it.st=St::kPlaced;
     if(it.isFar)return ok;
+    RegObject(it);
     auto o=static_cast<unsigned char*>(it.object.ptr);
     if(ok && Readable(o,ms::kObjSpan,true)) {
         if(it.build.destroyed){Put<unsigned char>(o,ms::kObjDestroyed,1);Put<float>(o,ms::kObjHp,0.0f);}
@@ -1127,6 +1217,7 @@ void LetGoAll(const char* why) noexcept {
         for(mappacks::Ref& h:job.held)h=mappacks::Ref{};
         job.held.clear();
     }
+    RegClearAll();
     // The objects are the ended map's scene's: nothing here is let go into a cache that may be gone with the map (the
     // probe's rule). The leases are map_packs' (across missions): released.
     std::size_t left=0;
@@ -1623,6 +1714,40 @@ void StreamWorldPropsTick() noexcept {
         refused=true;
         Log("SWPROP refused: out of memory (the props left as they are)");
     }
+}
+
+bool StreamPropBuildingOf(std::uint32_t record,StreamPropBuilding& out) noexcept {
+    bool found=false;
+    AcquireSRWLockShared(&regLock);
+    if(const Reg* r=RegAt(record)){out={r->model,r->built,r->id};found=true;}
+    ReleaseSRWLockShared(&regLock);
+    return found;
+}
+bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept {
+    bool found=false;
+    AcquireSRWLockShared(&regLock);
+    const auto it=regById.find(id);
+    if(it!=regById.end()){record=regs[it->second].record;found=true;}
+    ReleaseSRWLockShared(&regLock);
+    return found;
+}
+std::uint32_t StreamPropStoreys(std::uint64_t id) noexcept {
+    if(!table)return 0;
+    const std::int64_t i=table->PropNamed(id);
+    if(i<0)return 0;
+    const buildingdata::Model* const m=table->Structure(table->PropAt(static_cast<std::size_t>(i)).tpl);
+    return m ? static_cast<std::uint32_t>(m->parts.size()) : 0;
+}
+bool StreamPropObject(std::uint32_t record,unsigned char*& object,unsigned char*& control) noexcept {
+    ms::Shared o{};
+    AcquireSRWLockShared(&regLock);
+    if(const Reg* r=RegAt(record))o=r->object;
+    ReleaseSRWLockShared(&regLock);
+    if(!o.ctrl || !o.ptr)return false;
+    // A strong reference only while one is still held (the weak_ptr lock): never from 0.
+    for(LONG n=*ms::Uses(o.ctrl);n>0;n=*ms::Uses(o.ctrl))
+        if(InterlockedCompareExchange(ms::Uses(o.ctrl),n+1,n)==n){object=static_cast<unsigned char*>(o.ptr);control=o.ctrl;return true;}
+    return false;
 }
 
 void ResetStreamWorldProps() noexcept {

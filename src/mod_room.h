@@ -203,7 +203,10 @@ namespace crew {
 //     53 would neither run them nor decode the host's goals.
 // 55: TDIG v9, the streamed ground's edit table and block state events online (streamworld_net.h kinds 6..13): a build of
 //     54 digs no streamed crater online.
-constexpr std::int64_t kAllForcesRoomProtocol=55;
+// 56: BULD v3 (building_sync_logic.h), the building as the room's u64 id (a map record + 1, or 2^63 | a streamed prop's
+//     id): the streamed props' storey collapse online (their records are each machine's own); PROPS v4. A build of 55
+//     names a building by this machine's record.
+constexpr std::int64_t kAllForcesRoomProtocol=56;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -655,7 +655,7 @@ def 自己的 `<stem>.mdb`（`.mdx` / `.mosb`）不需要：原版 480 个 def �
 
 ### 11.11 改动表联机（2026-12-14，`src/streamworld_net.h`，未双机实测）
 
-- 走 TDIG 通道，**v9**，房间协议 55（54 被主线的单位目标占用）。流式地面用 kind 6..13（12、13 是 §11.12 的块状态事件），`terrain_destruct.cpp` 的 Receive 按 `IsStreamKind` 分流到 `StreamWorldNetReceive`；房间检查（`RoomRefuses`）拦下时，两边都不收也不挖。
+- 走 TDIG 通道，**v9**，房间协议 55（54 被主线的单位目标占用）。房间协议现为 56：BULD v3 把楼标识换成房间共用的 u64（原版记录 + 1，或 2^63 | 流式物件 id），流式生成楼的逐层坍塌联机（`docs/streamworld-props.md` §9）；TDIG 仍是 v9。流式地面用 kind 6..13（12、13 是 §11.12 的块状态事件），`terrain_destruct.cpp` 的 Receive 按 `IsStreamKind` 分流到 `StreamWorldNetReceive`；房间检查（`RoomRefuses`）拦下时，两边都不收也不挖。
   - Head.data：STREAM 文件的 FNV-1a。
   - Head.run：房主每次任务开始取的随机 run（`ResetStreamWorld` → `Room::Start(NewOrigin())`）。
   - 事件按世界坐标（x、z、半径、深度、形状），所在块由坐标推导。
