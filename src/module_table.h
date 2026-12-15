@@ -79,6 +79,7 @@
 #include "havok_mt.h"
 #include "texture_pool.h"
 #include "object_update_mt.h"
+#include "scene_pool.h"
 #include "floatgun.h"
 #include "firstperson.h"
 #include "thermal.h"
@@ -226,6 +227,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
     M(kNanWriter,"nan writer",kLoadOnly) \
     M(kClingHitGuard,"cling hit guard",kLoadOnly) \
+    M(kScenePool,"scene pool",kLoadOnly) \
     M(kGunnerRecoil,"gunner recoil",kLoadOnly) \
     M(kStoreRecoil,"store recoil",kLoadOnly) \
     M(kSidecar,"sidecar",nullptr) \
@@ -484,6 +486,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
     {IP::kFeatures,Id::kNanWriter,&Install<&nanwatch::InstallNanWriter>},   // Debug=1: the 14 callers of the body place write checked for NaN (nan_watch.h, #148)
     {IP::kFeatures,Id::kClingHitGuard,&Install<&clinghit::InstallClingHitGuard>},   // the Cling controller takes no ground hit with a NaN point / normal (cling_hit.h, #148)
+    {IP::kFeatures,Id::kScenePool,&Install<&InstallScenePool>},   // the stock xgs job pool's batches on the plugin's pool (ini ScenePool; scene_pool.cpp)
     {IP::kFeatures,Id::kGunnerRecoil,&Install<&InstallGunnerRecoil>},   // a remote gunner's recoil on the vehicle's authority (gunnerrecoil.cpp)
     {IP::kFeatures,Id::kStoreRecoil,&Install<&InstallStoreRecoil>},     // the 403's store holders past its seats: the hull push, not a seat's jitter (storerecoil.cpp)
     {IP::kFeatures,Id::kSidecar,&Install<&InstallSidecar>},        // the sidecar motorcycle's gunner (sidecar.cpp)

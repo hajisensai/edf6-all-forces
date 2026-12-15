@@ -401,7 +401,9 @@ bool Rag(Transaction& t,unsigned char* rag) noexcept {
         if(mode==2){if(!PointerFact(t,r+0x50) || !AddRigid(t,At<void*>(r,0x50)))return false;}
         else {
             auto* node=At<unsigned char*>(r,0xB0);auto* manager=At<unsigned char*>(r,0xB8);
-            if(!Readable(node,0xA8) || manager!=rag+0x110 || !PointerFact(t,r+0xB0) || !PointerFact(t,r+0xB8) || !PointerFact(t,node+0x10) || !Remember(t,node+0x40,96,2,rag,node,At<void*>(node,0x10)) || !Remember(t,node+0xA0,1,2,rag,node,At<void*>(node,0x10)))return false;
+            if(!Readable(node,0xA8) || manager!=rag+0x110 || !PointerFact(t,r+0xB0) || !PointerFact(t,r+0xB8) || !PointerFact(t,node+0x10) || !Remember(t,node+0x40,96,2,rag,node,At<void*>(node,0x10)))return false;
+            // Not the node's on byte (+0xA0): nothing here writes it (0x6ED630 -> 0x109B50 writes +0x60..+0x9F), and a
+            // rollback writing it back would bypass the bullets' group write count (docs/bullet-sweep-index-re.md 2.1).
             if(!AddRigid(t,At<void*>(node,0x10)))return false;
         }
     }

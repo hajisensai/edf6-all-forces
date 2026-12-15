@@ -649,6 +649,13 @@ bool AllMatch(const Sig* s,std::size_t n,const char* what) noexcept {
 
 bool ProteusReady() noexcept { return ok; }
 
+// target_grid.cpp's soldier search scans the members itself when this chain changes no score: SearchHook sends every
+// member straight to the stock step while no priority zone is up (Priority false without one).
+bool ProteusSearchTransparent(const void* visit,const void* stock) noexcept {
+    return searchOk && visit==reinterpret_cast<const void*>(&SearchHook) && reinterpret_cast<const void*>(nextSearch)==stock &&
+           !zoneOn.load(std::memory_order_acquire);
+}
+
 bool IsProteus(const void* vehicle) noexcept {
     __try { return vehicle && Big(vehicle) && StockModel(vehicle); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }

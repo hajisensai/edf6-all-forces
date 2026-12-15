@@ -71,18 +71,9 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 9 + 5 + 7, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 9, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
-
-# Scene job dispatch must be immediately paired with a wait on the same pool.
-for begin, end, _ in ranges[-7:]:
-    begin, end = int(begin, 16), int(end, 16)
-    long_pair = begin == 0x1193DB1
-    check(end-begin == (41 if long_pair else 32) and call_target(begin+(24 if long_pair else 18)) == consts['kDispatch'] and
-          call_target(end-5) == consts['kJoin'], f'scene jobs at {begin:#x}')
-    after_lea = begin + (17 if long_pair else 14)
-    check(after_lea+struct.unpack_from('<i', img, after_lea-4)[0] == consts['kLoop'], f'scene loop at {begin:#x}')
 
 # the window and the registrations
 for site, name, target in (('kWindowOpen', 'kCallLock', 'kProxyLock'), ('kWindowClose', 'kCallUnlock', 'kProxyUnlock'),

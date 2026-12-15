@@ -1,8 +1,8 @@
 // hknp 物理步进多线程（docs/havok-mt-re.md）的站点、期望字节与每帧决策，纯数据，不碰游戏：
 // havok_mt.cpp 安装，tests/havok_mt_test.cpp、tests/havok_mt_audit.py、tests/havok_mt_sim.py 校验。
 //
-// 原版：物理持有者 System@havok@xgs（全局指针 0x20B30A0）建好了 hkCpuThreadPool（[holder+8]，按核数建了 worker，
-// Steam 版 8 核 16 线程上是 15 个）和 hkDefaultTaskQueue（[holder+0x20]），但从来没让 pool 处理这个队列：
+// 原版：物理持有者 System@havok@xgs（全局指针 0x20B30A0）建好了 hkCpuThreadPool（[holder+8]，worker 数 = 物理核数 − 1，
+// 0x118F1A9 读 hkHardwareInfo+0x18；8 核 16 线程上是 7 个）和 hkDefaultTaskQueue（[holder+0x20]），但从来没让 pool 处理这个队列：
 // worker 一直睡着，hknp 的任务图全由游戏线程在 processGraph 0x9EDDB0 里一个个跑完。
 // 打开：System::update 在步进前 0x119932F 调用的 0x118F270 是空函数（ret 0，全 DLL 只此一处调用），
 // 改成调插件的 BeforeStep：每帧在游戏线程、步进前核对 holder / pool / queue 的 vtable，pool 还没接这个队列就照
@@ -39,6 +39,17 @@ constexpr std::uint32_t kPoolProcess=0x130FE20,kPoolWait=0x1310630,kQueueClose=0
 constexpr std::uint32_t kWorkerJob=0x13102A0;       // processTaskQueue 写进 [pool+0x128] 的 worker 函数
 constexpr std::uint32_t kSetNumThreads=0x130FF70;   // pool vt 槽 10：close → wait → reopen → processTaskQueue 的出处
 constexpr std::size_t kPoolSetThreadsSlot=10;
+// hkHardwareInfo 单例（ctor 0xA06030）：+0x18 物理核数（GetLogicalProcessorInformation 的 RelationProcessorCore 条数），
+// 原版建池时 worker 数 = 它 − 1（0x118F1A9）。
+constexpr std::uint32_t kHardwareInfo=0x20B8470;
+constexpr std::size_t kHardwarePhysicalCores=0x18;
+// Havok 的每线程静态表（0x20BEA00 步长 0x180、0x20C43C0 步长 0xFF0）各 32 项，按线程序号（游戏线程 0，worker 1..N）取：
+// worker 数最多 31。再封顶到逻辑核数 − 1（不比原版 xgs 池更多）。
+constexpr int kMostHavokWorkers=31;
+constexpr int WorkerCap(int logical) noexcept {
+    const int c=logical-1;
+    return c<kMostHavokWorkers ? c : kMostHavokWorkers;
+}
 
 // 改写的三个调用点：E8 rel32，前面都是 mov rcx,[rip→0x20B30A0]（rcx = holder）。
 struct CallSite { std::uint32_t context; std::uint32_t call; std::uint32_t target; std::uint8_t stock[12]; };
