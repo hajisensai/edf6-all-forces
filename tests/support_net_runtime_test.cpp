@@ -385,6 +385,30 @@ bool Spawn(std::uint64_t,const Plan& plan,bool remote) noexcept {
 void Destroy(std::uint64_t) noexcept { ++destroyCount; }
 bool Derive(std::uint32_t ordinal,unsigned char* bytes) noexcept { std::memset(bytes,0,32);bytes[12]=5;std::memcpy(bytes+4,&ordinal,4);return true; }
 void Step() { tick+=100;crew::SupportNetTick(); }
+// The player's notice of a channel that does not come up (support_net_notice.h): which machine lacks what, after the
+// transport's own blips (kAfterMs), never while it is up or offline.
+void Notices() {
+    using crew::net_notice::kAfterMs;
+    wchar_t text[200]{};
+    MissionReset();
+    installed=true;online=true;gateReady=true;host=true;ready=false;
+    for(std::uint64_t t=0;t<kAfterMs/2;t+=100)Step();
+    Check(!crew::SupportNetNotice(text,200),"a room not ready a moment (a blip) says nothing");
+    for(std::uint64_t t=0;t<kAfterMs;t+=100)Step();
+    Check(crew::SupportNetNotice(text,200) && std::wcsstr(text,L"直连") && std::wcsstr(text,L"请房主"),
+          "the host's room not ready: the host is told to open its direct link");
+    MissionReset();host=false;
+    for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
+    Check(crew::SupportNetNotice(text,200) && std::wcsstr(text,L"正在等房主"),"a guest: told it waits for the host's direct link");
+    ready=true;host=true;Step();
+    Check(!crew::SupportNetNotice(text,200),"the room up: no notice");
+    MissionReset();installed=false;
+    for(std::uint64_t t=0;t<2*kAfterMs;t+=100)Step();
+    Check(crew::SupportNetNotice(text,200) && std::wcsstr(text,L"本机没有加载 EDF6Coop"),"no EDF6Coop here: this machine's lack said");
+    online=false;Step();
+    Check(!crew::SupportNetNotice(text,200),"offline: no notice");
+    installed=true;online=true;MissionReset();
+}
 void WorldParticipants() {
     installed=true;online=true;ready=false;actors=2;expectedActors=3;gateReady=false;
     crew::ConfigureSupportNet({&PlanCall,&Validate,&Spawn,&Destroy,&Derive,&Participants,&AdmissionReady,&CreationsMatch});
@@ -585,5 +609,6 @@ int main() {
     Check(!crew::SubmitPreparedSupportPlan(rejected),"dynamic wrapper refuses missing canonical owner");
     MissionReset();
     WorldParticipants();
+    Notices();
     std::printf("support runtime bridge: %d checks passed\n",checks);
 }

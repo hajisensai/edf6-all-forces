@@ -90,6 +90,9 @@ bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::s
 bool SubmitCommanderRequest(const unsigned char* soldier,int kind,const float* target,wchar_t* note,std::size_t noteSize) noexcept;
 void SupportNetTick() noexcept;
 void ResetSupportNet() noexcept;
+// The player's notice of the online channel not up and why (support_net_notice.h; hud.cpp NetBanner, the draw thread):
+// false while there is none to show.
+bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept;
 void ReportSupportFailure(std::uint64_t transaction) noexcept;
 bool SupportTransactionActive(std::uint64_t transaction) noexcept;
 // Whether SubmitSupportRequest would take a request now: the session running, its handshake done, not paused for the

@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <atomic>
 #include "i18n.h"
+#include "support_net_notice.h"
 
 namespace crew {
 namespace {
@@ -83,7 +84,18 @@ ULONGLONG nextWorldRead=0;
 // Why the transport is (not) usable, logged once a change: an online request refused as "not ready" has its cause in
 // the log (the 2026-10-09 report had none).
 const char* transportState="";
-void NoteTransport(const char* state) noexcept {
+// The same cause for the player (support_net_notice.h; SupportNetNotice reads it on the draw thread).
+SRWLOCK downLock=SRWLOCK_INIT;
+net_notice::Notice downNotice;
+bool downHost=false;
+void NoteDown(net_notice::Down cause) noexcept {
+    const bool host=OnlineHostOnly();
+    AcquireSRWLockExclusive(&downLock);
+    downNotice.See(cause,GetTickCount64());downHost=host;
+    ReleaseSRWLockExclusive(&downLock);
+}
+void NoteTransport(const char* state,net_notice::Down cause) noexcept {
+    NoteDown(cause);
     if(std::strcmp(state,transportState)==0)return;
     transportState=state;
     Log("SUPPORT NET transport: %s",state);
@@ -259,19 +271,20 @@ bool Resolve(ULONGLONG now) noexcept {
     const HMODULE current=GetModuleHandleW(L"EDF6Coop.dll");
     if(current && current==module && api.snapshot) {
         const bool gate=transportAdmissionReady && transportAdmissionReady()!=0;
-        if(!gate)NoteTransport("EDF6Coop mission admission gate not ready");
+        if(!gate)NoteTransport("EDF6Coop mission admission gate not ready",net_notice::Down::gate);
         return gate;
     }
     api={};module=nullptr;transportAdmissionReady=nullptr;trySendExtension=nullptr;pollBatch=nullptr;
     if(now<nextResolve)return false;nextResolve=now+1000;
-    if(!current){NoteTransport("no EDF6Coop.dll loaded (map support online needs the companion EDF6Coop on every player)");return false;}
+    if(!current){NoteTransport("no EDF6Coop.dll loaded (map support online needs the companion EDF6Coop on every player)",net_notice::Down::noCoop);return false;}
     const auto get=reinterpret_cast<EDF6CoopGetExtensionApiFn>(GetProcAddress(current,"EDF6CoopGetExtensionApi"));
     transportAdmissionReady=reinterpret_cast<AdmissionReadyFn>(GetProcAddress(current,"EDF6Coop_MissionAdmissionReady"));
     pollBatch=reinterpret_cast<EDF6CoopPollExtensionBatchFn>(GetProcAddress(current,"EDF6CoopPollExtensionBatch"));
     if(!get || !pollBatch || !get(EDF6COOP_EXTENSION_VERSION,sizeof(api),&api) || api.size!=sizeof(api) ||
        api.version!=EDF6COOP_EXTENSION_VERSION || !api.snapshot || !api.peer || !api.send || !api.poll || !api.sendState ||
        !transportAdmissionReady || !transportAdmissionReady() || !GetProcAddress(current,"EDF6Coop_ResolveMissionPlayerPuid")) {
-        NoteTransport("EDF6Coop present but without a ready af-support extension (older EDF6Coop, or its admission gate is off)");
+        NoteTransport("EDF6Coop present but without a ready af-support extension (older EDF6Coop, or its admission gate is off)",
+                      net_notice::Down::oldCoop);
         api={};pollBatch=nullptr;return false;
     }
     trySendExtension=reinterpret_cast<EDF6CoopTrySendExtensionFn>(GetProcAddress(current,"EDF6CoopTrySendExtension"));
@@ -413,9 +426,37 @@ void ConfigureSupportNet(const support_net::Hooks& configured) noexcept {
     };
     session.Configure({nullptr,&Send,&Nonce,combined});
 }
+bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept {
+    if(!out || !capacity)return false;
+    AcquireSRWLockShared(&downLock);
+    const net_notice::Down cause=downNotice.Showing(GetTickCount64());
+    const bool host=downHost;
+    ReleaseSRWLockShared(&downLock);
+    const wchar_t* text=nullptr;
+    switch(cause) {
+    case net_notice::Down::none: return false;
+    case net_notice::Down::noCoop:
+        text=EDF_TR(L"联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）");break;
+    case net_notice::Down::oldCoop:
+        text=EDF_TR(L"联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本）");break;
+    case net_notice::Down::gate:
+        text=EDF_TR(L"联机通道等待中：本机的 EDF6Coop 尚未准入本局任务");break;
+    case net_notice::Down::room:
+        text=host ? EDF_TR(L"联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成") :
+                    EDF_TR(L"联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）");break;
+    case net_notice::Down::rejected:
+        text=EDF_TR(L"联机通道异常：成员列表或房主身份对不上，本局联机功能不可用");break;
+    case net_notice::Down::reshaped:
+        text=EDF_TR(L"有成员中途离开或加入：本局联机功能已停用，下一局自动恢复");break;
+    }
+    if(!text)return false;
+    _snwprintf_s(out,capacity,_TRUNCATE,L"%ls",text);
+    return true;
+}
 void ResetSupportNet() noexcept {
     session.Stop();ResetRangeEnemyNetwork();running=false;blockedUntilMission=false;snapshot={};lastFrame=~0ULL;contextTold=false;ResetWorld();
     senderCheckLogs.store(0);
+    AcquireSRWLockExclusive(&downLock);downNotice.Reset();ReleaseSRWLockExclusive(&downLock);
     commandHostPeer=0;RegisterPluginChannels();   // their resets: the mission start's plugin net module (modules.cpp)
 }
 // The transport lost (its generation changed, or the room not ready a moment: EDF6Coop's room lease is 2 s and a link
@@ -440,21 +481,23 @@ void RunSupportNetTick() noexcept {
     if(lastFrame==frame)return;lastFrame=frame;
     const ULONGLONG now=GetTickCount64();
     if(InSession())WorldTick(now);
-    if(blockedUntilMission)return;
+    if(blockedUntilMission){NoteDown(net_notice::Down::reshaped);return;}
     if(!Cfg().enabled || !InSession() || !Resolve(now)) {
-        if(!InSession())NoteTransport("offline");
+        if(!InSession())NoteTransport("offline",net_notice::Down::none);
+        else if(!Cfg().enabled)NoteDown(net_notice::Down::none);
         if(running)SuspendSupportNet(false);
         return;
     }
     EDF6CoopSnapshot next{};next.size=sizeof(next);
     if(!api.snapshot(&next) || !next.ready || next.size!=sizeof(next)) {
-        NoteTransport("EDF6Coop extension room not ready (direct link, every participant's af-support/2 marker, or the sealed world)");
+        NoteTransport("EDF6Coop extension room not ready (direct link, every participant's af-support/2 marker, or the sealed world)",
+                      net_notice::Down::room);
         if(running)SuspendSupportNet(false);
         return;
     }
     if(running && snapshot.generation!=next.generation){SuspendSupportNet(false);return;}
-    if(!running && !Start(next,now)){NoteTransport("EDF6Coop snapshot rejected (peer list / host identity)");return;}
-    NoteTransport(next.isHost ? "ready (host)" : "ready (client)");
+    if(!running && !Start(next,now)){NoteTransport("EDF6Coop snapshot rejected (peer list / host identity)",net_notice::Down::rejected);return;}
+    NoteTransport(next.isHost ? "ready (host)" : "ready (client)",net_notice::Down::none);
     if(ContextMoved())CommandContext(now);   // the channels see a moved room before its messages; else last frame's stands
     // Never spawn on the DirectNet worker. The map/crew game-thread frame owns
     // both deserialization and the native create/register/destroy callbacks.

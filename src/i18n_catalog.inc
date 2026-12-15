@@ -3,9 +3,10 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1065
+inline constexpr Entry kPack_en[]={   // en: 1071
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
+    {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
     {0x00624F7F4776C585ull,L"Undo"},   // 撤回
     {0x006AA22027B159FFull,L"Flying Aggressor 02"},   // 飞天型侵略生物 02（飞）
     {0x008A1CF32E0D3B50ull,L"Special 2"},   // 特殊动作二
@@ -88,6 +89,7 @@ inline constexpr Entry kPack_en[]={   // en: 1065
     {0x11AB24250FCF77B2ull,L"Double Stomp"},   // 双脚践踏
     {0x11F1F9B98D583059ull,L"Kick requested"},   // 已发起踢出请求
     {0x11F79B18E5C03452ull,L"Eros 506 Helicopter"},   // 直升机 506 Eros
+    {0x11FC0FF22AAF8A44ull,L"Online features unavailable: this machine has no EDF6Coop loaded (every member needs EDF6Coop 2.10.0 or newer)"},   // 联机功能不可用：本机没有加载 EDF6Coop（每位成员都要安装 EDF6Coop 2.10.0 或更新版本）
     {0x122FABBB87B65E71ull,L"No new shared preset in this room"},   // 房间里没有新的分享
     {0x1240176518510E5Aull,L"APFSDS Penetrator"},   // APFSDS 穿甲弹
     {0x1341E00CAA13B753ull,L" (Support setup error: %ls)"},   // （支援配置有误：%ls）
@@ -117,7 +119,6 @@ inline constexpr Entry kPack_en[]={   // en: 1065
     {0x184B9B95CAB68771ull,L"Brute 410 Sea Rescue"},   // Brute 410 海上救援型
     {0x18EB5594498D3DFAull,L"Loadout"},   // 装配
     {0x18FA7D3D4A2510C9ull,L"Warp Out / Reappear"},   // 跃迁消失／再现
-    {0x19302FD4EC110940ull,L"%ls (%ls)"},   // %ls（%ls）
     {0x1958A9270B2C746Cull,L"4.1 Shield Bearer ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"This EDF6Coop build (version unreadable)"},   // 这个 EDF6Coop（读不出版本）
     {0x19BC20AB652E5665ull,L"Mission pack"},   // 切换任务包
@@ -575,6 +576,7 @@ inline constexpr Entry kPack_en[]={   // en: 1065
     {0x8EC1CB039F5A6587ull,L"PvP on"},   // 对战：已开启
     {0x8EDB08BDC4C04F41ull,L"Sea rescue disabled in SupportDisabled (installer menu 7)"},   // 海上救援已在配置中停用（EDF6VehicleCrew.ini SupportDisabled / 安装器菜单 7）
     {0x8EF402D6EF7972E5ull,L"Use printable ASCII characters"},   // 只能写 ASCII 可见字符
+    {0x8F2F6939E527C098ull,L"Online channel waiting: this machine's EDF6Coop has not admitted this mission yet"},   // 联机通道等待中：本机的 EDF6Coop 尚未准入本局任务
     {0x8F92E14D14782968ull,L"Deployed to the forward helipad."},   // 已部署至前线 FARP 直升机坪
     {0x8F95E298EC6022D4ull,L"Preset (none) ▾"},   // 方案 (无) ▾
     {0x8FA2C1CB46807558ull,L"Balam 515"},   // 巨型机甲 Balam 515
@@ -604,6 +606,8 @@ inline constexpr Entry kPack_en[]={   // en: 1065
     {0x93AA538C18BA1692ull,L"4.1 Yellow Dragon EDF41_YERROWSMALLDRAGON"},   // 4.1 小龙（黄，飞） EDF41_YERROWSMALLDRAGON
     {0x93E200EBBF1A08A1ull,L"Medium Cannon: Sustained Attack"},   // 中型炮持续攻击
     {0x9426C0D628E549E9ull,L"Close Shell"},   // 关闭甲壳
+    {0x9451110962821403ull,L"A member left or joined mid-mission: online features are off for this mission and come back next mission"},   // 有成员中途离开或加入：本局联机功能已停用，下一局自动恢复
+    {0x94A932FFA6402354ull,L"Online features unavailable: this machine's EDF6Coop is too old or its extension channel is off (EDF6Coop 2.10.0 or newer needed)"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.10.0 或更新版本）
     {0x951E475870FCDDB6ull,L"Red Drone"},   // 红色无人机（飞）
     {0x95C202C5DC8C1B92ull,L"Phase 2: Horizontal Flame"},   // 二阶段水平火焰
     {0x95CCDAF198A3588Full,L"Copy a preset code before importing."},   // 剪贴板里没有文字：先复制好友发来的方案码
@@ -730,6 +734,7 @@ inline constexpr Entry kPack_en[]={   // en: 1065
     {0xAFAFDA533F69670Eull,L"Sent to teammates. Clipboard busy."},   // 已发给房间里的队友（剪贴板被占用，没复制成）
     {0xAFC21A7CF8ACEAE0ull,L"Right Arm Smash"},   // 右臂重击
     {0xB0154B576D7E3C5Bull,L"Small Dirt Mound"},   // 小型土巢
+    {0xB0722D3C6F40EBFDull,L"Online channel not ready: host, turn on EDF6Coop's direct link and wait for every member to finish loading"},   // 联机通道未就绪：请房主开启 EDF6Coop 直连，并等所有成员加载完成
     {0xB085E5FC4D606450ull,L"Brute 410 Medic·Follow"},   // Brute 410 救护型·跟随
     {0xB0B610A6B7AD5DECull,L"/ Search missions or locations..."},   // / 搜索任务 / 地点...
     {0xB0CEC3784D8A9CE3ull,L"Wild Colonist"},   // 野生殖民者
@@ -1058,6 +1063,7 @@ inline constexpr Entry kPack_en[]={   // en: 1065
     {0xFD96CE6D109238E1ull,L"4.1 Hector HECTOR301LL"},   // 4.1 赫克托 HECTOR301LL
     {0xFDF309F32BD98E42ull,L"Special 10"},   // 特殊动作十
     {0xFE36FEF32C13485Dull,L"Special 9"},   // 特殊动作九
+    {0xFE3E122F6BB6A0C4ull,L"Online channel not ready: waiting for the host's EDF6Coop direct link and every member's sync (the host must turn on the direct link)"},   // 联机通道未就绪：正在等房主的 EDF6Coop 直连与全员同步（房主需开启直连）
     {0xFE53C21C299E7698ull,L"Teleportation Ship"},   // 传送舰（飞）
     {0xFE6DBFF32C421FC0ull,L"Special 6"},   // 特殊动作六
     {0xFE740BF32C470C92ull,L"Special 8"},   // 特殊动作八
@@ -1070,7 +1076,7 @@ inline constexpr Entry kPack_en[]={   // en: 1065
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1065
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1064
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"撤回"},   // 撤回
@@ -1184,7 +1190,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1065
     {0x184B9B95CAB68771ull,L"Brute 410 海上救援型"},   // Brute 410 海上救援型
     {0x18EB5594498D3DFAull,L"裝配"},   // 装配
     {0x18FA7D3D4A2510C9ull,L"躍遷消失／再現"},   // 跃迁消失／再现
-    {0x19302FD4EC110940ull,L"%ls（%ls）"},   // %ls（%ls）
     {0x1958A9270B2C746Cull,L"4.1 護盾運載者 ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"這個 EDF6Coop（讀不出版本）"},   // 这个 EDF6Coop（读不出版本）
     {0x19BC20AB652E5665ull,L"切換任務包"},   // 切换任务包
@@ -2137,7 +2142,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1065
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1065
+inline constexpr Entry kPack_ja[]={   // ja: 1064
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x00624F7F4776C585ull,L"元に戻す"},   // 撤回
@@ -2251,7 +2256,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1065
     {0x184B9B95CAB68771ull,L"ブルート410 海上救援型"},   // Brute 410 海上救援型
     {0x18EB5594498D3DFAull,L"装備構成"},   // 装配
     {0x18FA7D3D4A2510C9ull,L"ワープ消失／再出現"},   // 跃迁消失／再现
-    {0x19302FD4EC110940ull,L"%ls（%ls）"},   // %ls（%ls）
     {0x1958A9270B2C746Cull,L"4.1 シールドベアラー ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
     {0x19966ED468FEB129ull,L"この EDF6Coop（バージョンを読み取れません）"},   // 这个 EDF6Coop（读不出版本）
     {0x19BC20AB652E5665ull,L"ミッションパック切替"},   // 切换任务包
@@ -3204,4 +3208,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1065
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1065},{kPack_zh_TW,1065},{kPack_ja,1065}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1071},{kPack_zh_TW,1064},{kPack_ja,1064}};
