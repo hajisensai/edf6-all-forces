@@ -83,6 +83,7 @@ struct Item {
     St st=St::kIdle;
     bool none=false;                  // a single whose state builds nothing (destroyed, no `_gr`): never placed so
     bool want=false;                  // this frame's
+    bool prep=false;                  // this frame's: built ahead though not wanted (its unit's prep), kept ready
     bool fell=false;                  // the stock destroyed it here (CollapseHook): built destroyed again on this machine
                                       // even before the room's event comes (a guest's), while the block's record lives
     // Its Preload built on the game thread this step (Relay, Succeed): the ctor only queues its render objects' umbra
@@ -113,6 +114,7 @@ struct Unit {
     std::int32_t farItem=-1;              // the item of its far model; -1: none
     std::uint32_t first=0,count=0;    // its singles: Block::members[first, first + count)
     bool isNear=false,marked=false;
+    bool prep=false;                  // its singles built ahead (sp::PrepNow): ready, placed once near
     double dist=kFarAway,distNow=kFarAway;   // to the lead segment, to the player
 };
 
@@ -659,7 +661,9 @@ void Wants(Block& b,const sp::NearParams& np) {
             u.dist=sp::SegmentBoxDistance(lead.x,lead.z,lead.ax,lead.az,u.box);
             u.distNow=sp::PointBoxDistance(lead.x,lead.z,u.box);
         } else u.dist=u.distNow=kFarAway;
+        const bool wasNear=u.isNear;
         u.isNear=sp::NearNow(u.isNear,u.dist,np);
+        u.prep=lead.have && sp::PrepNow(u.prep,wasNear && !u.isNear,u.distNow,np);
         bool singlesIn=true;
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             const Item& it=b.items[b.members[m]];
@@ -672,6 +676,7 @@ void Wants(Block& b,const sp::NearParams& np) {
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             Item& it=b.items[b.members[m]];
             it.want=s.singles;
+            it.prep=u.prep;
             it.dist=u.dist;
         }
         if(hasFar){Item& it=b.items[static_cast<std::size_t>(u.farItem)];it.want=s.farModel;it.dist=u.dist;}
@@ -694,7 +699,7 @@ void CountNearMissing(const Block& b,const sp::NearParams& np) noexcept {
 void Settle(Block& b,const ms::Map& map) noexcept {
     for(Item& it:b.items) {
         switch(it.st) {
-        case St::kReady: if(!it.want)FreeItem(it,map);break;
+        case St::kReady: if(!it.want && !it.prep)FreeItem(it,map);break;
         case St::kPlaced: if(!it.want)TakeDown(it);break;
         case St::kGoing: Expire(b,it,map);break;
         default: break;
@@ -751,7 +756,7 @@ void StartBatch(const ms::Map& map) {
         Block& b=*kv.second;
         if(b.stage!=Stage::kActive)continue;
         for(Item& it:b.items)
-            if(it.st==St::kIdle && it.want && !it.none)want.push_back({it.dist,{&b,&it}});
+            if(it.st==St::kIdle && (it.want || it.prep) && !it.none)want.push_back({it.dist,{&b,&it}});
     }
     if(want.empty())return;
     const std::size_t n=(std::min)(want.size(),kJobMost);

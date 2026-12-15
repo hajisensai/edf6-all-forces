@@ -690,16 +690,20 @@ enum class Moved { kWait, kStart, kStep, kJump };
 inline Moved TrackMotion(Motion& m,double x,double z,std::uint64_t ms,const MotionParams& p,double* jumped=nullptr) noexcept {
     if(!std::isfinite(x) || !std::isfinite(z))return Moved::kWait;
     if(!m.have){m.have=true;m.x=x;m.z=z;m.vx=m.vz=0.0;m.ms=ms;return Moved::kStart;}
-    if(ms<=m.ms)return Moved::kWait;
+    if(ms<m.ms)return Moved::kWait;
     const double dt=static_cast<double>(ms-m.ms)*0.001;
-    if(dt<p.minDt)return Moved::kWait;
     const double dx=x-m.x,dz=z-m.z,d=std::sqrt(dx*dx+dz*dz);
-    m.x=x;m.z=z;m.ms=ms;
+    // A jump is taken on the sample it shows in, `minDt` or not: waiting it out (up to 50 ms, 3 steps at 60 /s) left
+    // the frames already at the new spot judged as a run's (swprops6: the near singles missing there counted outside
+    // the jump, `ready jump=0` for the block laid under the player) and the lead at the old spot.
     if(d>p.jumpM+p.mostSpeed*dt) {
+        m.x=x;m.z=z;m.ms=ms;
         if(jumped)*jumped=d;
         m.vx=m.vz=0.0;
         return Moved::kJump;
     }
+    if(dt<p.minDt)return Moved::kWait;
+    m.x=x;m.z=z;m.ms=ms;
     const double a=1.0-std::exp(-dt/p.tauS);
     m.vx+=a*(dx/dt-m.vx);
     m.vz+=a*(dz/dt-m.vz);
@@ -741,7 +745,11 @@ inline void PrefetchBlocks(double px,double pz,double vx,double vz,const LeadPar
 // single props (collision, destruction, the AI's obstacle); otherwise its far group's low model, unless a member is
 // destroyed or broken (then the singles stay, in their state); a prop with no far group is not there at all. A unit
 // leaves near only past `near` + `leave` m (no flicker at the edge).
-struct NearParams { double radius=500.0,leave=150.0,leadS=4.0,mostSpeed=400.0; };
+// The singles are built ahead (made ready, not placed) within `near` + `prep` m of the player, whatever the lead: the
+// lead follows the eased velocity, so after a sharp turn (the racetrack's right-angle corners, a vehicle's) it points
+// the old way and a unit on the new way came within `near` with nothing built (swprops6: a single missing for the frame
+// its batch took, once a lap at the same corner). `prep` covers the build's frames at up to `mostSpeed`.
+struct NearParams { double radius=500.0,leave=150.0,leadS=4.0,mostSpeed=400.0,prep=150.0; };
 inline void LeadPoint(double px,double pz,double vx,double vz,const NearParams& np,double& ax,double& az) noexcept {
     double speed=std::sqrt(vx*vx+vz*vz);
     if(!std::isfinite(speed)){ax=px;az=pz;return;}
@@ -798,6 +806,11 @@ inline void Grow(double box[4],const double other[4]) noexcept {
     box[2]=(std::max)(box[2],other[2]);box[3]=(std::max)(box[3],other[3]);
 }
 inline bool NearNow(bool was,double d,const NearParams& np) noexcept { return was ? d<=np.radius+np.leave : d<=np.radius; }
+// Built ahead: `dNow` the unit's distance to the player (not the lead segment). Let go only past `leave` more, except
+// on leaving near (`leftNear`): its singles are taken down then, and kept built ahead they would be built again at once.
+inline bool PrepNow(bool was,bool leftNear,double dNow,const NearParams& np) noexcept {
+    return was && !leftNear ? dNow<=np.radius+np.prep+np.leave : dNow<=np.radius+np.prep;
+}
 // A member's state that the far model cannot show: destroyed, or a part broken off.
 inline bool Marked(const State& s) noexcept { return s.destroyed || s.broken; }
 // What a unit shows (placed, or being placed): singles its members as props, far its far group's model. Handing over

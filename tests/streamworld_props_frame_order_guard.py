@@ -81,6 +81,19 @@ check(srcscan.order(tick, 'ReplayStep', 'FallStep'), 'ReplayStep runs next tick,
 free = srcscan.function(src, 'FreeItem')
 check(free and srcscan.mentions(free, 'replayDue'), 'FreeItem drops a deferred replay (nothing placed to say)')
 
+# --- built ahead (sp::PrepNow): the singles within near + prep of the player made ready whatever the lead ---
+# swprops6: after the racetrack's corner the eased lead pointed the old way; a unit on the new way was first wanted the
+# step it came near and missed the frame its batch took.
+check(re.search(r'u\.prep\s*=.*PrepNow\(', srcscan.code(wants)), 'Wants works out each unit\'s prep (PrepNow)')
+check('it.prep=u.prep' in srcscan.code(wants), 'Wants hands the unit\'s prep to its singles')
+settle = srcscan.function(src, 'Settle')
+check(re.search(r'kReady\s*:\s*if\s*\(\s*!it\.want\s*&&\s*!it\.prep\s*\)', srcscan.code(settle)),
+      'Settle keeps a ready item built ahead (frees it only neither wanted nor prep)')
+check(re.search(r'it\.want\s*\|\|\s*it\.prep', srcscan.code(srcscan.function(src, 'StartBatch'))),
+      'StartBatch builds the items built ahead, not only the wanted')
+check(re.search(r'kReady\s*&&\s*it\.want\b', srcscan.code(srcscan.function(src, 'AttachStep'))),
+      'AttachStep places only the wanted (a ready item built ahead stays unplaced)')
+
 # --- SWPTEST watch dist=: a measurement whether the prop's block record lives or not ---
 # The analyzer judges a destroyed prop with no far group "not near again" from dist=; it was the item's (-1 with the
 # block's record gone: a sentinel read as a distance, swprops6's "nearest -1 m").

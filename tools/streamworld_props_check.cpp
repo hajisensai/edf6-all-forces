@@ -309,6 +309,62 @@ void MotionChecks() {
     sp::TrackMotion(n,0,0,0,mp);
     Check(sp::TrackMotion(n,500.0,0,1000,mp)==sp::Moved::kStep,"motion: 500 m in 1 s is a move (under 300 + 400)");
     Check(sp::TrackMotion(n,500.0+800.0,0,2000,mp)==sp::Moved::kJump,"motion: 800 m in 1 s is a jump");
+    // swprops6: the warp lands 16 ms after the last sample; waited out to 50 ms its first frames were a run's.
+    sp::Motion w;
+    sp::TrackMotion(w,0,0,0,mp);
+    sp::TrackMotion(w,10.0,0,100,mp);
+    jumped=0.0;
+    Check(sp::TrackMotion(w,10.0+4344.0,0,116,mp,&jumped)==sp::Moved::kJump && jumped==4344.0 && w.x==4354.0 && w.vx==0.0,
+          "motion: a 4344 m warp 16 ms after a sample is a jump on that sample (not waited out to 50 ms)");
+    Check(sp::TrackMotion(w,4354.0+3.0,0,133,mp)==sp::Moved::kWait,"motion: and a step 17 ms on from it still waits");
+}
+
+// The racetrack's right-angle corner (swprops6, SWTOW: 200 m/s north up x=1700 to z=1000, then west): every unit that
+// comes within `near` of the player is built (ready or placed) the step before (its batch: one step on the worker).
+// `prepOn` false is the singles built only once wanted (near the lead segment): the eased lead points north past the
+// corner, a unit on the way west came within `near` the step it was first wanted.
+int CornerLate(bool prepOn) {
+    sp::NearParams np;
+    sp::MotionParams mp;
+    sp::Motion m;
+    struct U { double box[4]; bool isNear=false,prep=false,built=false; };
+    std::vector<U> units;
+    for(double x=-500.0;x<=2400.0;x+=40.0)
+        for(double z=0.0;z<=2200.0;z+=40.0) {
+            U u;
+            u.box[0]=x;u.box[1]=z;u.box[2]=x+10.0;u.box[3]=z+10.0;
+            units.push_back(u);
+        }
+    int late=0;
+    double px=1700.0,pz=-2000.0;
+    for(std::uint64_t step=0;step<1200;++step) {
+        const std::uint64_t ms=step*50/3;
+        const double sp200=200.0/60.0;
+        if(pz<1000.0)pz=(std::min)(1000.0,pz+sp200);else px-=sp200;
+        sp::TrackMotion(m,px,pz,ms,mp);
+        double ax=0,az=0;
+        sp::LeadPoint(px,pz,m.vx,m.vz,np,ax,az);
+        for(U& u:units) {
+            const double dist=sp::SegmentBoxDistance(px,pz,ax,az,u.box),now=sp::PointBoxDistance(px,pz,u.box);
+            if(now<=np.radius && !u.built)++late;
+            const bool wasNear=u.isNear;
+            u.isNear=sp::NearNow(u.isNear,dist,np);
+            u.prep=prepOn && sp::PrepNow(u.prep,wasNear && !u.isNear,now,np);
+            u.built=u.isNear || u.prep;   // what the batch started this step has built by the next
+        }
+    }
+    return late;
+}
+
+void CornerChecks() {
+    Check(CornerLate(false)>0,"corner: wanted only near the eased lead, a unit past the corner came near unbuilt (the bug's shape)");
+    const int late=CornerLate(true);
+    if(late)std::printf("corner: %d unit steps near unbuilt\n",late);
+    Check(late==0,"corner: built ahead within near + prep of the player, every unit near is built a step before");
+    sp::NearParams np;
+    Check(sp::PrepNow(false,false,650.0,np) && !sp::PrepNow(false,false,651.0,np) && sp::PrepNow(true,false,800.0,np) &&
+          !sp::PrepNow(true,false,801.0,np),"prep: built ahead at 650 m, let go past 800 m");
+    Check(!sp::PrepNow(true,true,700.0,np),"prep: a unit leaving near is not kept built ahead (its singles are taken down)");
 }
 
 void TierChecks() {
@@ -616,6 +672,7 @@ int main(int argc,char** argv) {
     FarChecks();
     MotionChecks();
     TierChecks();
+    CornerChecks();
     RetireChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
