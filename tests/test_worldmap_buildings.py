@@ -599,13 +599,10 @@ class PackCollision(unittest.TestCase):
         self.assertIn('nothing to judge', why)
         self.assertIn('1 SWOBJ', why)
         self.assertIsNone(bs.no_data(['t SWOBJ tag=survey label=empty slot=0 row=0 x0=-1.000 z=-1.000 step=1.00 h=000']))
-        # the run script fails on it before it reads the pack (a folder without one would raise there)
-        import streamworld_objects_run as run
+        # what the run script judges with: FAIL before it reads the pack (a folder without one would raise there)
         with tempfile.TemporaryDirectory() as d:
-            self.assertFalse(run.judge_shots(rows, os.path.join(d, 'no-pack'), d, [('a', 0.0)]))
-            import json
-            with open(os.path.join(d, 'report.json'), encoding='utf-8') as f:
-                self.assertEqual(json.load(f)['missing'], [why])
+            report = bs.judge_pack(rows, os.path.join(d, 'no-pack'), d, [('a', 0.0)])
+        self.assertEqual(report, {'slots': {}, 'ok': False, 'missing': [why]})
 
 
 class Debris(unittest.TestCase):

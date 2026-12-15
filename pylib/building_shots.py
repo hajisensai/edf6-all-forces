@@ -400,6 +400,16 @@ def no_data(rows: list[str]) -> str | None:
             'mission or the probe did not run, nothing to judge')
 
 
+def judge_pack(rows: list[str], pack_dir: str, out_dir: str | None = None,
+               row: list[tuple[str, float]] | None = None) -> dict:
+    """judge against the models of the pack in `pack_dir`; a run without data (no_data) is not ok, with the reason in
+    `missing`, and the pack is not read."""
+    why = no_data(rows)
+    if why is not None:
+        return {'slots': {}, 'ok': False, 'missing': [why]}
+    return judge(rows, triangles_from_pack(pack_dir), out_dir, row)
+
+
 def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = None,
           row: list[tuple[str, float]] | None = None) -> dict:
     """Everything the run logged, judged: per slot the survey's and the photo's verdicts, and building 0's state after
