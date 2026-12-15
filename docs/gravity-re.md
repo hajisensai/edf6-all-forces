@@ -306,6 +306,7 @@ fp `c6 41 70 00 44 89 81 b8 00 00 00 0f 10 02 0f 11`。
 | +0xB0 | float | 碰撞球半径 = SGO `insectbase_CollisionSetting[0]`（0x6DA410 创建球形 0x11A66B0） |
 | +0xB4 | float | `insectbase_CollisionSetting[1]`（含义 M：地面探测附加距离，Update 用 +0xB0+0xB4 做探测半径） |
 | +0xB8 | int | Launch 的着地抑制倒计时 |
+| +0xC0 | `Function<bool(Body*, const Vector&)>` | 着地探测的表面过滤（着地探测分支与 NaN 命中见 [nan148-re.md](nan148-re.md)） |
 | +0x120 | vec4 | 单帧附加速度（`0x6DAE50` 累加，Update 末尾清零） |
 
 #### 3.1.3 同族函数（H）

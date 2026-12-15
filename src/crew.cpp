@@ -48,6 +48,7 @@
 #include "perf_probe.h"
 #include "plugin_work_probe.h"
 #include "perf_census.h"
+#include "nan_watch.h"
 #include "perf_hud.h"
 #include "aura.h"
 #include "pvp.h"
@@ -934,6 +935,7 @@ void SharedFrameTick() noexcept {
     tickFrame=GameFrame();
     UseTextLanguage();   // the words follow the language setting / the game's options (docs/i18n.md)
     PerfTick();
+    nanwatch::Tick();   // Debug=1: the first non-finite place / speed of a team object (nan_watch.h)
     const auto& cfg=Cfg();
     const bool timed=cfg.debug && cfg.perfProbe;
     const LONGLONG start=timed ? perfprobe::work::Now() : 0;

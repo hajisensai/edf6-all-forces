@@ -884,6 +884,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "cling_hit": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "coax_fire_motion_native": {
    "labels": [
     "test-data"
@@ -6878,6 +6885,13 @@
    ]
   },
   "mushroom_spores": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "nan_watch": {
    "labels": [
     "plugin-core",
     "plugin-native"
