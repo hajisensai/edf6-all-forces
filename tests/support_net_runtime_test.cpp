@@ -98,6 +98,7 @@ void ResetEnemyControlNetwork() noexcept {++fixture::enemyControlResets;}
 void UpdateSubSupportNetwork(const CommandNetworkContext& context,std::uint64_t) noexcept {
     ++fixture::subContexts;fixture::subReady=context.ready;
 }
+namespace sub_support { bool Owned(const void* bytes,std::size_t size) noexcept { return size>=4 && !std::memcmp(bytes,"AFSB",4); } }
 bool ReceiveSubSupportNetwork(std::uint32_t,const char* sender,const void* bytes,std::size_t size,std::uint64_t) noexcept {
     if(size<4 || std::memcmp(bytes,"AFSB",4))return false;
     ++fixture::subPackets;strcpy_s(fixture::subSender,sender);return true;

@@ -284,6 +284,7 @@ void RegisterPluginChannels() noexcept {
     c.takesState=&enemy_control_protocol::PoseState;
     c.update=&UpdateEnemyControlNetwork;c.reset=&ResetEnemyControlNetwork;put(c,plugin_net::laneInput);
     c=Channel{};c.name="submarine drones";c.magic=sub_support::kMagic;c.receive=&ReceiveSubSupportNetwork;
+    c.takesState=&sub_support::Owned;   // the host's table comes as state (sub_support_net.cpp Publish)
     c.update=&UpdateSubSupportNetwork;c.reset=&ResetSubSupportNetwork;put(c,plugin_net::laneSupport);
     c=Channel{};c.name="carrier drones";c.magic=carrier_drone_net::kMagic;c.receive=&ReceiveCarrierDroneNetwork;
     c.update=&UpdateCarrierDroneNetwork;c.reset=&ResetCarrierDroneNetwork;c.joined=&CarrierDroneNetworkJoined;

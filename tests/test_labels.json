@@ -9892,6 +9892,7 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []

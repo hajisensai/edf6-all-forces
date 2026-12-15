@@ -68,6 +68,7 @@ enum class StateStream : std::uint32_t {
     fortressAA=10,    // latest aircraft samples from the host
     disc=9,            // AFCD: offer, accept and four interleaved audio packet keys
     blackholeKeep=8,   // the black hole call: a playing show's keep (object: its show slot, < blackhole::kMaxShows)
+    subSnapshot=11,    // the submarine drones: the host's whole table (object 0, sub_support_net.cpp)
 };
 constexpr std::uint32_t kStateObjects=1024,kStateStreams=64;
 // 0: no key (an object out of range, a stream not one).

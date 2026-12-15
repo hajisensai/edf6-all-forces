@@ -118,7 +118,7 @@ bool Apply(void* u,const SubSupportState& st) noexcept {
 // glue: sub_support_net.cpp ReceiveSubSupportNetwork / UpdateSubSupportNetwork / ResetSubSupportNetwork, per machine.
 pn::Channel Channel() {
     pn::Channel c{};
-    c.name="submarine drones";c.magic=sub_support::kMagic;
+    c.name="submarine drones";c.magic=sub_support::kMagic;c.takesState=&sub_support::Owned;
     c.receive=+[](std::uint32_t peer,const char* puid,const void* b,std::size_t n,std::uint64_t now) noexcept {
         if(!sub_support::Owned(b,n))return false;
         proto[MeId()]->Receive(peer,puid,b,n,now);return true;
