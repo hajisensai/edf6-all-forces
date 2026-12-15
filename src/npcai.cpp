@@ -252,6 +252,10 @@ struct Soldier {
     float evadeDir[3];
     ULONGLONG moveFrame;
     float moveGoal[3],moveWay[3],moveDir[3],moveStop,moveRun,moveRunDir[3],movePace;
+    // The goal its last grid route asked the floor under (MoveTo's RouteStart(to)), routeAsked: it did last time (not
+    // the navmesh walk, not a deferred coast): the next fork's Decide asks the floors it will ask (mt::FloorQ).
+    float routeTo[3];
+    bool routeAsked;
     npc::mobility::Combo mob;
     int mobDashBefore,mobBoostBefore,mobMiss,mobHands;
     float mobDir[3];
@@ -889,7 +893,7 @@ Arms ArmsOf(const unsigned char* h,ArmsSeen& seen) noexcept {
 // now: the frame comes out the same as with every ask made on the game thread (NpcParallelThink=0), for any pool size.
 namespace mt {
 // The asks Drive makes, and why one was made at Apply (the PERF NPCMT row's counts).
-enum Ask : int { kAskPick,kAskHold,kAskClose,kAskRay,kAskClear,kAsks };
+enum Ask : int { kAskPick,kAskHold,kAskClose,kAskRay,kAskClear,kAskFloor,kAsks };
 enum Cause : int {
     kNoAnswer,   // the Decide made no answer of the kind (not guessed: a new target, a ray not due, the hand not firing)
     kOther,      // answers of the kind, for other objects (the stock Think turned the target, a mark, the stock target)
@@ -915,7 +919,10 @@ struct CloseQ { const void* target; float at[3],r; bool yes; };
 // wasted / hold: WastedFire's and HoldFire's answers (-1 not known: a plan's verdict with none made yet); aim: the
 // point HoldFire aims at (the plan's lock point) when aimSet.
 struct HoldQ { const void* target; float speed,gravity; signed char wasted,hold; bool aimSet; float aim[3]; };
-constexpr int kClears=4,kRays=1,kCloses=1,kHolds=3;
+// RouteStart's answer (the floor under `at`, MoveTo's grid route ends): kept for the same point bit for bit only, so
+// the route searched from it is the one the game thread's ask gives (no kNear: a route's start is not a tolerance).
+struct FloorQ { float at[3],floor[3]; };
+constexpr int kClears=4,kRays=1,kCloses=1,kHolds=3,kFloors=2;
 struct Intent {
     const unsigned char* h;
     ObjRef ref;
@@ -932,14 +939,23 @@ struct Intent {
     RayQ ray[kRays];
     CloseQ close[kCloses];
     HoldQ hold[kHolds];
+    int floors;
+    FloorQ floor[kFloors];
 };
 // The kept answers its Drive used (bit per answer: kUsedPick, then each kind's entries from its base).
-constexpr unsigned kUsedPick=1u,kUsedHold=2u,kUsedClose=kUsedHold<<kHolds,kUsedRay=kUsedClose<<kCloses,kUsedClear=kUsedRay<<kRays;
+constexpr unsigned kUsedPick=1u,kUsedHold=2u,kUsedClose=kUsedHold<<kHolds,kUsedRay=kUsedClose<<kCloses,kUsedClear=kUsedRay<<kRays,
+                   kUsedFloor=kUsedClear<<kClears;
 // What Drive last asked with (Remember): the Decide's guess at this frame's questions.
 struct Guess {
     ObjRef ref;                 // the soldier it is of (its slot may go to another)
     bool set,pick;              // pick: Drive picked (some weapon has an engage range)
-    const float* anchor;        // where Drive read its anchor (a position an object, a squad, the world or the soldier holds)
+    // Drive's anchor, kept by its owner, never as the raw pointer (read a frame later it may be a freed squad's, a
+    // dead stack frame's or a reused object's): an object's position (anchorOf: the object and the control block the
+    // System held it by, re-read at the fork while the System still holds it by that block, stepobj) or, anything
+    // else (a squad's point, the world's, a local), its value as Drive read it (anchorAt). A guess only: the pick it
+    // makes is used when Drive asks again from within mt::kNear of it (PickTarget), else asked anew.
+    ObjRef anchorOf;
+    float anchorAt[3];
     float scope,reach;
     Arms arms;
     unsigned char hands;        // the hands Veto found pulled last time (bit k)
@@ -1265,6 +1281,26 @@ void RouteStart(const float* pos,float* from) noexcept {
     float floor[3];
     if(MapFloorRay(above,below,floor)>=0.0f && std::isfinite(floor[1]) && floor[1]<pos[1])from[1]=floor[1];
 }
+// RouteStart for the soldier whose Drive runs now (game thread): its Decide's answer for the same point bit for bit
+// (the map ray of the same ends, nothing stepping the world between: the same floor), else asked now. Debug=1 shadows
+// one in 32 as the other kept answers.
+const mt::Intent* routeIntent=nullptr;   // MoveTo's soldier's intent while it routes (null: none, every floor asked)
+void RouteStartKept(const float* pos,float* from) noexcept {
+    if(const mt::Intent* in=routeIntent)for(int k=0;k<in->floors;++k) {
+        const mt::FloorQ& q=in->floor[k];
+        if(std::memcmp(q.at,pos,12)!=0)continue;
+        mt::Kept(mt::kUsedFloor<<k);
+        if(mt::Shadow()) {
+            float now[3];
+            RouteStart(pos,now);
+            if(std::memcmp(now,q.floor,12)!=0)mt::Differs("route floor",in->h);
+        }
+        std::memcpy(from,q.floor,12);
+        return;
+    }
+    const mt::Sync sync(routeIntent,mt::kAskFloor,mt::kNoAnswer);
+    RouteStart(pos,from);
+}
 // Both ends on the floor under them (RouteStart): a route is the ground's. A goal left in the air (a flying top followed,
 // a Wing Diver held where she hovers) is never reached from the floor: every search ran out its nodes, failed, and
 // began again a second later, for each such soldier, out of the budget all of them share.
@@ -1287,6 +1323,7 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     Soldier* const soldier=Entry(h,ms);
     if(!soldier){Stand(h);return;}
     hull=RouteHull(hull);
+    routeIntent=mt::For(h);
     float waypoint[3],dir[3],from[3],goal[3];
     const float floorEase=least>kEaseLeast ? (least<1.0f ? least : 1.0f) : kEaseLeast;
     // The stock navmesh first (npc_navmesh.h, docs/npc-navmesh-re.md; testhub #61): the soldier's own navigation agent
@@ -1296,7 +1333,8 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     if(pace>0.0f) {
         navmesh::Step step{};
         npc::navmesh::Track& walk=soldier->navmeshWalk;
-        const navmesh::Outcome walked=navmesh::Walk(h,walk,pos,to,stop,ms,hull,&RouteStart,step);
+        const navmesh::Outcome walked=navmesh::Walk(h,walk,pos,to,stop,ms,hull,&RouteStartKept,step);
+        if(walked!=navmesh::Outcome::grid)soldier->routeAsked=false;
         if(walked==navmesh::Outcome::stand){walk.usedLast=true;Stand(h);return;}
         if(walked==navmesh::Outcome::walk) {
             walk.usedLast=true;
@@ -1325,9 +1363,10 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     // however good its path: the soldiers ahead of the denied one in the update order, every frame the budget ran out.
     // It walks on only for the route the last call was for (the same hull, stop, goal): a soldier just sent to board,
     // an attack-move's stand or a new order waits its turn standing.
-    if(GroundNavigateDeferred(soldier->navigation))route=GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull);
+    if(GroundNavigateDeferred(soldier->navigation)){soldier->routeAsked=false;route=GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull);}
     else {
-        RouteStart(pos,from);RouteStart(to,goal);
+        RouteStartKept(pos,from);RouteStartKept(to,goal);
+        std::memcpy(soldier->routeTo,to,12);soldier->routeAsked=true;
         route=GroundNavigate(soldier->navigation,from,goal,stop,ms,waypoint,SoldierRoute(),hull);
     }
     if(route!=npc::navigation::Result::moving || !npc::HorizDir(pos,waypoint,dir)){Stand(h);return;}
@@ -2647,14 +2686,22 @@ void Remember(const Soldier& s,const unsigned char* h,const float* anchor,float 
     if(guesses.size()<soldiers.size())guesses.resize(soldiers.size());
     Guess& g=guesses[static_cast<std::size_t>(i)];
     if(g.ref.obj!=s.ref.obj || g.ref.ctrl!=s.ref.ctrl){g=Guess{};g.intentFrame=~0ull;g.intentAt=-1;}
-    g.ref=s.ref;g.set=true;g.pick=pick && anchor;g.anchor=anchor;g.scope=scope;g.reach=reach;g.arms=a;
+    g.ref=s.ref;g.set=true;g.pick=pick && anchor;g.scope=scope;g.reach=reach;g.arms=a;
+    g.anchorOf=ObjRef{};
+    if(!g.pick)return;
+    // Drive's pick just read `anchor` (PickTarget): readable now. An object's position when the address less kPosition
+    // is an object the System holds this period (an address compared, nothing read).
+    const auto* owner=reinterpret_cast<const unsigned char*>(anchor)-kPosition;
+    if(const void* ctrl=stepobj::ControlOf(owner))g.anchorOf=ObjRef{owner,ctrl};
+    else std::memcpy(g.anchorAt,anchor,12);
 }
-bool CopyAnchor(const float* from,float* to) noexcept {
-    __try {
-        if(!edf::Readable(from,12))return false;
-        std::memcpy(to,from,12);
-        return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+// The guess's anchor now (fork, game thread): the object's position while the System holds it by the same block, the
+// value kept otherwise; false: the object is gone (or no period to know it by), the pick made at its Think.
+bool AnchorNow(const Guess& g,float* to) noexcept {
+    if(!g.anchorOf.obj){std::memcpy(to,g.anchorAt,12);return true;}
+    if(stepobj::ControlOf(g.anchorOf.obj)!=g.anchorOf.ctrl)return false;
+    std::memcpy(to,Pos(static_cast<const unsigned char*>(g.anchorOf.obj)),12);
+    return true;
 }
 void AddClear(Intent& in,const void* target,const float* from,const float* to,float blast) noexcept {
     for(int k=0;k<in.clears;++k)
@@ -2707,6 +2754,14 @@ void Decide(void* ctx,int index) noexcept {
     const Arms& a=g.arms;
     const float* pos=Pos(in.h);
     const float eye[3]={pos[0],pos[1]+kEye,pos[2]};
+    // Its grid route's two floors (MoveTo: RouteStart from where it stands and of its goal), when its last route was
+    // one: the position read once (the kept point is the one the answer is of).
+    if(s.routeAsked) {
+        FloorQ& f=in.floor[in.floors++];
+        std::memcpy(f.at,pos,12);RouteStart(f.at,f.floor);
+        FloorQ& g2=in.floor[in.floors++];
+        std::memcpy(g2.at,s.routeTo,12);RouteStart(g2.at,g2.floor);
+    }
     if(a.held[0]<0) {   // the held weapon not known: Drive's Veto at the stock target, every hand pulled
         if(in.stockRow>=0)VetoAsks(in,world.enemy[static_cast<std::size_t>(in.stockRow)],eye,a,in.hands);
         in.done=true;
@@ -2780,7 +2835,7 @@ void Fork(ULONGLONG frame,ULONGLONG ms) noexcept {
         const auto h=static_cast<const unsigned char*>(s.ref.obj);
         if(!stepobj::Reads(h,kPosition+12) || !s.ref.Is(h))continue;
         float anchor[3]{};
-        const bool pick=g.pick && CopyAnchor(g.anchor,anchor);
+        const bool pick=g.pick && AnchorNow(g,anchor);
         g.intentFrame=frame;g.intentAt=static_cast<int>(forkSlots.size());
         forkSlots.push_back(static_cast<int>(i));
         intents.emplace_back();
@@ -2836,6 +2891,7 @@ void End() noexcept {
         for(int k=0;k<in->closes;++k)if(!(used&(kUsedClose<<k)))++stats.unused[kAskClose];
         for(int k=0;k<in->rays;++k)if(!(used&(kUsedRay<<k)))++stats.unused[kAskRay];
         for(int k=0;k<in->clears;++k)if(!(used&(kUsedClear<<k)))++stats.unused[kAskClear];
+        for(int k=0;k<in->floors;++k)if(!(used&(kUsedFloor<<k)))++stats.unused[kAskFloor];
     }
     applying=nullptr;remembered=-1;
 }
@@ -3948,14 +4004,16 @@ void NpcParallelReport(unsigned steps) noexcept {
         "stock think %.3f ms, apply %.3f ms (asks made at apply %.3f ms); kept answers %u, asked at apply %u, "
         "no intent %u, stale %u, shadow differs %u of %u; asked at apply: pick %u, hold %u, close %u, ray %u, clear %u; "
         "why: no answer %u, other object %u, weapon %u, held %u, drift %u, plan %u, line %u; "
-        "kept unused: pick %u, hold %u, close %u, ray %u, clear %u",Cfg().npcParallelThink ? "on" : "off",workers::Threads(),
+        "kept unused: pick %u, hold %u, close %u, ray %u, clear %u; route floors: asked at apply %u, kept unused %u",
+        Cfg().npcParallelThink ? "on" : "off",workers::Threads(),
         static_cast<double>(st.decided)/f,st.faults,static_cast<double>(st.gather)*ms,static_cast<double>(st.decide)*ms,
         static_cast<double>(st.stock)*ms,static_cast<double>(apply>0 ? apply : 0)*ms,static_cast<double>(st.sync)*ms,
         st.hits,st.misses,st.noIntent,st.stale,st.differs,st.shadowed,
         st.asked[mt::kAskPick],st.asked[mt::kAskHold],st.asked[mt::kAskClose],st.asked[mt::kAskRay],st.asked[mt::kAskClear],
         st.cause[mt::kNoAnswer],st.cause[mt::kOther],st.cause[mt::kWeapon],st.cause[mt::kHeld],st.cause[mt::kDrift],
         st.cause[mt::kPlan],st.cause[mt::kLine],
-        st.unused[mt::kAskPick],st.unused[mt::kAskHold],st.unused[mt::kAskClose],st.unused[mt::kAskRay],st.unused[mt::kAskClear]);
+        st.unused[mt::kAskPick],st.unused[mt::kAskHold],st.unused[mt::kAskClose],st.unused[mt::kAskRay],st.unused[mt::kAskClear],
+        st.asked[mt::kAskFloor],st.unused[mt::kAskFloor]);
 }
 
 namespace {
