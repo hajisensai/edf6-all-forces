@@ -271,4 +271,42 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-enospc-') as temp:
     check(rc == 1 and not reported and '磁盘空间不足' in out.getvalue(),
           'installer handles ENOSPC with a clear disk-full message and skips error reporting')
 
+# ---------------------------------------------------------------- the onefile exe's unpacked folder deleted mid-install (feedback #149)
+# A worker read data/terrain_hardness.json from sys._MEIPASS and found it gone, and the report's build was '' (its
+# build_info.json gone too): the folder under %TEMP% was emptied while the install ran. That is said plainly, not
+# shown as a trace and reported; an error with the folder whole still is.
+with tempfile.TemporaryDirectory(prefix='edf6vc-meipass-') as meipass:
+    gone = os.path.join(meipass, 'data', 'terrain_hardness.json')
+
+    def run_frozen() -> tuple[int, list[str], str]:
+        reported: list[str] = []
+        saved = installer.main, installer.offer_error_report, installer.ask, sys.argv
+        had_frozen, had_meipass = hasattr(sys, 'frozen'), hasattr(sys, '_MEIPASS')
+        try:
+            installer.main = lambda _a: (_ for _ in ()).throw(FileNotFoundError(errno.ENOENT, 'No such file', gone))
+            installer.offer_error_report = lambda text: reported.append(text)
+            installer.ask = lambda _p: ''   # the frozen console's closing "press Enter"
+            sys.argv = ['installer.py', '--console', 'install']
+            sys.frozen = True   # type: ignore[attr-defined]
+            sys._MEIPASS = meipass   # type: ignore[attr-defined]
+            with quiet() as out, contextlib.redirect_stderr(out):
+                rc = installer.run()
+        finally:
+            installer.main, installer.offer_error_report, installer.ask, sys.argv = saved
+            if not had_frozen:
+                del sys.frozen   # type: ignore[attr-defined]
+            if not had_meipass:
+                del sys._MEIPASS   # type: ignore[attr-defined]
+        return rc, reported, out.getvalue()
+
+    rc, reported, text = run_frozen()
+    check(rc == 1 and not reported and '临时文件夹' in text and meipass in text and 'Traceback' not in text,
+          'unpacked folder gone: a plain message naming the folder, no trace, no error report')
+    os.makedirs(os.path.join(meipass, 'plugin'))
+    with open(os.path.join(meipass, 'plugin', 'build_info.json'), 'w', encoding='utf-8') as f:
+        json.dump({'name': 'EDF6VehicleCrew-test'}, f)
+    rc, reported, text = run_frozen()
+    check(rc == 1 and len(reported) == 1 and '临时文件夹' not in text,
+          'unpacked folder whole: the same missing file is an error to report (a packaging bug)')
+
 print(f'installer_lock_test: {checks} checks passed')
