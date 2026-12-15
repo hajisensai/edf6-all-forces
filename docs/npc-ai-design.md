@@ -486,6 +486,7 @@ EDF.dll mapping; no live game or installation is modified. Actual two-machine ga
   - ChooseArm 的「目标旁有友军」（FriendNearNow）；
   - 主手 ShotOk 的视线射线（MapRay，只在缓存的射线到期时算）和挡枪胶囊（ShotClearNow）；
   - Veto 副手的挡枪胶囊。
+  - 网格路线两端的落地点（`RouteStart` 的地图层射线，2026-12-15）：上一帧走过网格路线的士兵（`Soldier::routeAsked`），按它此刻站的位置和上次的目标 `routeTo` 各算一次。Apply 端 `RouteStartKept` 只在问的点**逐位相同**时使用（不用 kNear：路线起点不容偏差），否则当场问；navmesh 的 floor 回调也走它。base-1214 stress:100 的 RouteStart→MapFloorRay 约 2.3 ms/帧，都在 apply。
 - **Apply（游戏线程，原顺序）**：Think、Drive 照旧跑。Drive 里每次询问都走一个包装（`PickTarget`、`ShotClearOf`、`FriendNear`、`MapRayQ`、`WastedFireQ`、`HoldFireQ`）。包装按「问的是什么」认答案：同一个目标对象、同一把武器（blast / 半径逐位相同；选目标还要求 scope / reach / 持有目标相同），起点和终点与 Decide 问时相差不超过 `mt::kNear`（0.5 m），就用存的答案；否则当场在游戏线程上问（记一次 miss），并按问题种类和原因计数（见下）。所有写入（扳机、看向、换枪、移动、导航预算、wastedfire 簿、上车、拾取）仍然只在 Apply 里，顺序和以前一样。
 
 **行为等价，不逐位一致（2026-11-27 起）**：用户明确允许根本性优化改变现有行为，只要求与 NpcParallelThink=0 行为等价。所以存的答案可以晚一步、输入可以有小偏差：

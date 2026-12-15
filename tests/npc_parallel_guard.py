@@ -45,6 +45,8 @@ KNOWN = {
     'WastedFirePeek',   # wastedfire.cpp's read-only side (checked below: no plan made, no exclusive lock)
     'WastedFirePeekFor',
     'MapRay',           # the Havok ray query (see above)
+    'MapFloorRay',      # the same query of the map layer under a point (RouteStart: heli.cpp mapfloor::Floor over
+                        # CastRay; its normals mode is written by LearnMapNormals on the game thread, never during Run)
 }
 FORBIDDEN_CALLS = ('WastedFire', 'HoldFire', 'WastedFireHit', 'WatchTarget', 'WastedFirePrime', 'GameMs', 'GameFrame',
                    'GetTickCount64', 'QueryPerformanceCounter', 'Cfg', 'Log', 'rand', 'srand', 'Look', 'Walk', 'Stand',
