@@ -209,6 +209,12 @@ V Vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float s, co;
     sincos(p.rot, s, co);
     float2 r = float2(c.x * co - c.y * s, c.x * s + c.y * co) * (p.size * CornerScale);
+    bool cloud = Kind == 0u && p.emissive < 0.0;
+    // Project a flattened sphere. The short axis follows gravity through camera roll
+    // and vanishes smoothly looking straight up (no unstable normalized up vector).
+    float2 up = View._21_22;
+    float aspect = clamp(63.0 / max(p.size,1.0),0.22,0.72);
+    if (cloud) r = (c - up * ((1.0-aspect) * dot(c, up))) * p.size;
     float4 vp = mul(float4(p.pos, 1.0), View);
     float centre = length(vp.xyz);
     if (Kind == 11u && centre > 1e-3) vp.xyz *= (centre - min(0.5 * p.size, 0.5 * centre)) / centre;
@@ -234,6 +240,11 @@ V Vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.vpos = float4(vp.xyz, centre);
     o.nrm = float3(0.0, 1.0, 0.0);
     o.vlight = 0.0;
+    if (cloud) {
+        o.uv = float4(c, aspect, 0.0);
+        // Local coordinates in world axes keep detail stable through camera roll.
+        o.nrm = mul((float3x3)View, float3(c, 0.0));
+    }
     if (Kind >= 3u && Kind <= 4u) {
         // The stock lit VS (0x196F5C0): normalize(normal * w.x + the corner's world direction * w.y + w.z times the
         // direction from the view-space corner to the camera's world position: the stock mixes the two spaces).
@@ -466,8 +477,52 @@ float HazeAlpha(float3 vp) {
     float tau = Haze.x * len * exp(-(eyeY - Haze.z) * Haze.y) * shape;
     return 1.0 - exp(-max(tau, 0.0));
 }
+float CloudSlice(float index, float2 f) {
+    float4 h = frac((index + float4(0,1,113,114))*0.1031);
+    h *= h + 33.33;
+    h = frac(h*(h+h));
+    return lerp(lerp(h.x,h.y,f.x),lerp(h.z,h.w,f.x),f.y) - 0.5;
+}
+float CloudNoise(float3 q) {
+    float3 cell = floor(q), f = frac(q);
+    f = f*f*(3.0-2.0*f);
+    float index = dot(cell,float3(1,113,47));
+    return lerp(CloudSlice(index,f.xy),CloudSlice(index+47.0,f.xy),f.z);
+}
+float4 CloudLight(V i) {
+    float2 p = i.uv.xy;
+    float r2 = dot(p,p);
+    if (r2 >= 1.0) discard;
+    float y = i.nrm.y;
+    float3 q = i.nrm * float3(4.2,2.4,4.2) + float3(i.basis.xy * 37.0,0.0);
+    float detail = CloudNoise(q) + 0.5*CloudNoise(q*2.13) +
+                   0.25*CloudNoise(q*4.41) + 0.125*CloudNoise(q*9.17);
+    // Smooth condensation floor, eroded crowns. Fade the outer contour even at noise maxima.
+    float floorFade = smoothstep(-0.82,-0.38,y + 0.09*detail);
+    float density = smoothstep(0.0,0.66,0.76-r2 + 0.43*detail) * floorFade
+                    * (1.0-smoothstep(0.76,1.0,r2));
+    float fade = saturate((SceneDistance(i.pos.xy)-i.misc.y)/max(i.misc.z,0.001))
+                 * saturate((i.misc.y-0.3)/max(Ambient.w,0.001));
+    float a = i.color.a * fade * (1.0-exp(-2.2*density));
+    if (a <= 0.0) discard;
+    float3 sun = SunView.xyz, direct = SunColor.rgb*SunColor.w, sky = Ambient.rgb*SunColor.w;
+    if (LitSet == 1u) {
+        sun = -mul(Sys[21].xyz,float3x3(Sys[4].xyz,Sys[5].xyz,Sys[6].xyz));
+        direct = Sys[22].rgb;
+        sky = Sys[33].rgb;
+    }
+    // Broad diffuse fill from multiple scattering, with transmission on sunward edges.
+    float3 ray = normalize(i.vpos.xyz);
+    float elevation = dot(ray, View._21_22_23);
+    float lit = saturate(0.26 + 0.56*i.uv.z + 0.38*y - 0.28*elevation + 0.23*dot(p,sun.xy) + 0.27*detail);
+    float rim = pow(saturate(dot(ray,sun)),8.0)*(1.0-density);
+    float3 light = sky*float3(0.94,0.98,1.06) + direct*(0.26 + 0.57*lit + 0.35*rim);
+    return float4(i.color.rgb*light*a,a);
+}
 float4 PsOurs(V i) : SV_Target0 {
-    float4 c = PsGroup(i, 0u);
+    float4 c;
+    [branch] if (i.basis.z < 0.0) c = CloudLight(i);
+    else c = PsGroup(i, 0u);
     // Our smoke and the world's clouds behind the same air as the scene (PsHaze): a far bank fades into the haze.
     [branch] if (Haze.w > 0.0) {
         float h = HazeAlpha(i.vpos.xyz);
