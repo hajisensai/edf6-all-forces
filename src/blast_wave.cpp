@@ -37,6 +37,7 @@
 // is dropped, its copies freed. A new mission drops every wave. The model switched off settles what is travelling at
 // once (stock damage rules then: the GDI as captured).
 #include "blast_wave.h"
+#include "blast_effects.h"
 #include "blast_physics_logic.h"
 #include "edf_layout.h"
 #include "memory.h"
@@ -349,7 +350,7 @@ blast::PropagationSample Propagate(const Wave& w,const Group& g) noexcept {
         float hit[3];
         blocked=MapFixedRay(a,b,hit)>=0.0f;
     }
-    return blocked ? blast::ShadowSample(len,w.radius,dir) : blast::FreeSample(len,w.radius,dir);
+    return BlastGroundCoupled(w.centre,w.radius,len,blocked ? blast::ShadowSample(len,w.radius,dir) : blast::FreeSample(len,w.radius,dir));
 }
 
 // Whether the push is this machine's: the stock knock-back's rule (docs/explosion-re.md §4).
@@ -532,6 +533,11 @@ void BlastWaveTick() noexcept {
                 waves.end());
     ReleaseSRWLockExclusive(&lock);
 }
+
+bool BlastWaveCaptures(const unsigned char* gdi) noexcept {
+    __try { return gdi && Captures(gdi,At<float>(gdi,kGdiRadius)); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+blast::Body BlastWaveShape(const gravity::Target& t) noexcept { return ShapeFor(t); }
 
 void ResetBlastWave() noexcept {
     AcquireSRWLockExclusive(&lock);

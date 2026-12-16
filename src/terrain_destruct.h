@@ -13,6 +13,9 @@ void QueueGroundScorch(const float* world,float radius) noexcept; // native visu
 int SurveyedSurfaceAt(float x,float z,float y) noexcept;
 int BurrowSurfaceAt(float x,float z,float& originalY) noexcept;
 int TerrainSurfaceAt(float x,float z,float y) noexcept;
+// The explosion model (blast_effects.cpp): the dug ground at world (x, z) of the piece whose surface is nearest height y
+// (its height now, the craters in it, world) and its plume_material.h kind. False: no dig data there. Game thread.
+bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexcept;
 // A crater `depth` m deep at its centre (falling off to `radius`), dug as a blast's is: offline / the host apply it
 // with the next tick and send it to the room as one TDIG event per placed piece (guests dig on the host's events and
 // drop their own); ini TerrainDestruction off or the room's dig check failing: nothing. Any thread.

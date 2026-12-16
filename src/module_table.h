@@ -129,6 +129,7 @@
 #include "pvp_controlled_spawn.h"
 #include "scope_spread.h"
 #include "blast_wave.h"
+#include "blast_effects.h"
 #include "vulcan_rotor.h"
 #include "seat_turret.h"
 #include "barrel_recoil.h"
@@ -304,6 +305,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kTerrainShare,"terrain share",nullptr) \
     M(kTerrainDestruct,"terrain destruct",nullptr) \
     M(kBlastWave,"blast wave",nullptr) \
+    M(kBlastEffects,"blast effects",nullptr) \
     M(kMission,"mission","the mission's start hook itself: what a mission keeps is the modules' (ResetAll)") \
     M(kLoadout,"loadout",kLoadOnly) \
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
@@ -675,6 +677,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kTerrainDestruct,&Call<&ResetTerrainDestruct>},
     {RP::kMissionState,Id::kBlastWave,&Call<&ResetBlastWave>},
+    {RP::kMissionState,Id::kBlastEffects,&Call<&ResetBlastEffects>},
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
@@ -730,6 +733,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kMapQueue,PROFILE_WRAPPED(Call,MapCommandQueueTick)},   // the Shift-queued points of this machine's units (mapcmd.cpp)
     {TP::kAfterHudPublish,Id::kTerrainDestruct,PROFILE_WRAPPED(Call,TerrainDestructTick)},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
     {TP::kAfterHudPublish,Id::kBlastWave,PROFILE_WRAPPED(Call,BlastWaveTick)},   // the shock waves' arrivals settled, their pushes given (blast_wave.cpp)
+    {TP::kAfterHudPublish,Id::kBlastEffects,PROFILE_WRAPPED(Call,BlastEffectsTick)},   // the ejecta, the blocks landing, the thermals (blast_effects.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)
 };
