@@ -25,9 +25,12 @@ import model_view  # noqa: E402
 SIM = os.path.join(ROOT, 'build', 'primer_pose_sim.exe')
 # creature -> (model archive in build/, member, builder module, the bones its pose table moves, default times)
 CREATURES = {
-    'dragonfly': ('EDF6VC_DRAGONFLY.MRAB', 'e507_goldufo.mdb', 'dragonfly_model',
+    **{kind: ('EDF6VC_'+kind.upper()+'.MRAB', kind+'.mdb', kind+'_model',
+              ('wing_fl','wing_fr','wing_bl','wing_br','abd','dust_l','dust_r'), '0,.15,2.1,2.5')
+       for kind in ('hawkmoth','emperor')},
+    'dragonfly': ('EDF6VC_DRAGONFLY.MRAB', 'dragonfly.mdb', 'dragonfly_model',
                   ('wing_fl', 'wing_fr', 'wing_bl', 'wing_br', 'abd1', 'abd2', 'abd3', 'abd4'), '0,0.04,0.08,2.3,2.9'),
-    'centipede': ('EDF6VC_CENTIPEDE.MRAB', 'e514_dango.mdb', 'centipede_model',
+    'centipede': ('EDF6VC_CENTIPEDE.MRAB', 'centipede.mdb', 'centipede_model',
                   ('leg_l', 'leg_r', 'head', 'tail', 'gun', 'sting'), '0,0.15,4.5,5.3,6.0,9.1,9.4,10.5'),
 }
 

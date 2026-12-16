@@ -8,7 +8,7 @@ mod "Arsenal Bird (AIAS)" (its unpacked OBJ export: SOURCE.txt) into the model f
                                                     one rigid bone), one material (`arsb`)
     <models>/arsenal_bird/m101.obj / .mtl           the M101 carrier drone the same way, scaled to DRONE_LENGTH m long;
                                                     one object (`m101`), one material (`m101`)
-    <models>/arsenal_bird/<material>_df.png         its colour (paint PAINT, at most TEX / DRONE_TEX px)
+    <models>/arsenal_bird/<material>_df.png         its colour (paint PAINT, original resolution)
     <models>/arsenal_bird/<material>_nm.png         its normal map (DirectX green as measured, Z rebuilt: the source's
                                                     is BC5, R and G only)
     <models>/arsenal_bird/<material>_rml.png        R roughness, G metal, B 0 (the source's MREC: R metal, G roughness,
@@ -30,8 +30,7 @@ What is changed:
 - vertex normals made (mesh_normals.auto_smooth, 45 degrees: the source has none; its own viewer computes them);
 - the 5 521 airframe triangles whose V lies in the tile below (-1 .. 0: Unreal samples with wrap) moved up one tile, so
   that nothing depends on the game's sampler wrapping;
-- the airframe's 4096 x 2048 colour map halved to TEX wide (one support aircraft: 4096 would be 22 MB of video memory
-  for its colour alone); the M101's maps to DRONE_TEX (a 5.7 m drone, many in the air at once, sharing them);
+- all maps keep their source dimensions;
 - MREC repacked into the plugin's R roughness / G metal (its B, the M101's lamps' emission, has no slot: dropped);
 - the M101 scaled up DRONE_SCALE times: the source's 1.33 m drone is a missile-sized toy next to the 5.7 m drone every
   other carrier launches (EDF6VC_DRONE.MRAB, pd607 x 3: jet_models.RECIPES); the plugin's drone AI, collision and
@@ -56,8 +55,6 @@ MANIFEST = 'arsenal_bird.json'
 TITLE = 'Arsenal Bird (AIAS) - ACE COMBAT 7 mod'
 ARCHIVE_NAME = 'Arsenal Bird-3317-1-1-1757441192.7z'
 PAINT = '14'
-TEX = 2048
-DRONE_TEX = 1024
 DRONE_LENGTH = 5.7          # m: EDF6VC_DRONE.MRAB's length (pd607_Drone_airstrike x 3, jet_models.RECIPES)
 NORMAL_GREEN_MIN = 0.1      # texfile_accel.green_down_score: DirectX (+G down); measured 0.54 (airframe), 0.78 (M101)
 
@@ -72,13 +69,12 @@ def _req(ok: bool, msg: str) -> None:
 
 
 # name: (source OBJ, its group and material, triangles, vertices, size in game axes (m, source scale), the textures'
-# folder and stems, the maps' cap)
+# folder and stems)
 SOURCES = {
     'arsenal_bird': {'obj': 'Arsenal-Bird.obj', 'group': 'body', 'material': 'arsb', 'triangles': 111267,
-                     'vertices': 93568, 'size': (106.56, 14.88, 22.83), 'tex': '贴图', 'stem': 'arsb', 'cap': TEX},
+                     'vertices': 93568, 'size': (106.56, 14.88, 22.83), 'tex': '贴图', 'stem': 'arsb'},
     'm101': {'obj': os.path.join('武器-M101', 'M101.obj'), 'group': 'm101', 'material': 'm101', 'triangles': 4384,
-             'vertices': 4991, 'size': (0.755, 0.357, 1.329), 'tex': os.path.join('武器-M101', '贴图'), 'stem': 'm101',
-             'cap': DRONE_TEX},
+             'vertices': 4991, 'size': (0.755, 0.357, 1.329), 'tex': os.path.join('武器-M101', '贴图'), 'stem': 'm101'},
 }
 
 
@@ -152,14 +148,6 @@ def build(root: str, name: str) -> dict:
             'retiled': int((tile != 0).sum()), 'size': [round(float(v), 3) for v in np.ptp(pos, axis=0)]}
 
 
-def _capped(im, cap: int):  # noqa: ANN001, ANN202 - PIL image
-    from PIL import Image
-    if im.width > cap:
-        f = cap / im.width
-        im = im.resize((cap, max(1, round(im.height * f))), Image.LANCZOS)
-    return im
-
-
 def write_textures(root: str, folder: str, name: str) -> dict:
     """The material's three maps; {'size', 'normal_green'}."""
     from PIL import Image
@@ -168,9 +156,9 @@ def write_textures(root: str, folder: str, name: str) -> dict:
     s = SOURCES[name]
     src = os.path.join(root, s['tex'])
     mat = s['material']
-    df = _capped(Image.open(os.path.join(src, f'{s["stem"]}_{PAINT}_D.png')).convert('RGB'), s['cap'])
+    df = Image.open(os.path.join(src, f'{s["stem"]}_{PAINT}_D.png')).convert('RGB')
     df.save(os.path.join(folder, f'{mat}_df.png'))
-    nm = _capped(Image.open(os.path.join(src, f'{s["stem"]}_N.png')).convert('RGB'), s['cap'])
+    nm = Image.open(os.path.join(src, f'{s["stem"]}_N.png')).convert('RGB')
     rgb = np.asarray(nm)
     score = texfile_accel.green_down_score(rgb)
     _req(score >= NORMAL_GREEN_MIN, f'{name}: normal map green score {score:+.3f}: not DirectX')
@@ -179,7 +167,7 @@ def write_textures(root: str, folder: str, name: str) -> dict:
     out = np.array(rgb, dtype=np.uint8, copy=True)
     out[..., 2] = np.clip(np.round((z + 1.0) * 127.5), 0, 255).astype(np.uint8)
     Image.fromarray(out, 'RGB').save(os.path.join(folder, f'{mat}_nm.png'))
-    mrec = np.asarray(_capped(Image.open(os.path.join(src, f'{s["stem"]}_{PAINT}_MREC.png')).convert('RGB'), s['cap']))
+    mrec = np.asarray(Image.open(os.path.join(src, f'{s["stem"]}_{PAINT}_MREC.png')).convert('RGB'))
     rml = np.zeros_like(mrec)
     rml[..., 0] = mrec[..., 1]          # roughness
     rml[..., 1] = mrec[..., 0]          # metal
@@ -221,7 +209,7 @@ Source: "{TITLE}", the community mod archive {ARCHIVE_NAME} (its ~AIAS_Base_P.pa
 Changes: turned into the game's axes (+Y up, +Z the nose) and metres; the airframe at its real size
 ({a['size'][0]:.1f} m across, {a['size'][2]:.1f} m long, {a['polygons']} triangles), the M101 scaled x{m['scale']:.3f} to
 {m['size'][2]:.1f} m long ({m['polygons']} triangles); both stood on their lowest point and centred; vertex normals made
-(45 degree auto-smooth); the airframe's colour map halved to {TEX} px, the M101's maps to {DRONE_TEX} px; the MREC maps
+(45 degree auto-smooth); original texture dimensions; the MREC maps
 repacked to roughness / metal; converted to the game's model format by the mod's installer, which adds its bones,
 weapon hardpoints and collision.
 Made by tools/prep_arsenal_bird.py.

@@ -6,7 +6,7 @@
 // player on a script. The plugin's own trace (PrimerTrace) writes what happened to
 // build/Mods/Plugins/EDF6VehicleCrew.primer.csv; tools/primer_trace_view.py draws it.
 //
-//   primer_flight_sim [--centipedes 6] [--dragonflies 2] [--seconds 90] [--player stand|walk|fly|land]
+//   primer_flight_sim [--centipedes 6] [--dragonflies 2] [--moths] [--seconds 90] [--player stand|walk|fly|land]
 //                     [--kill SECONDS:ID ...] [--kill-middle SECONDS] [--jets N] [--shoot DPS] [--shoot-from SECONDS]
 //                     [--binds FILE --frames FILE [--every 6]]
 //
@@ -24,6 +24,7 @@
 // stand (at the origin), walk (a 60 m circle at 5 m/s), fly (a 300 m circle 80 m up at 40 m/s: flying prey), land
 // (flies until half time, then stands on the ground).
 #include "../src/jet_internal.h"
+#include "../src/primer_pose.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -133,7 +134,7 @@ unsigned char* Make(SimBody& b,Role role,const float* at,float hp,float heading)
     Put<long>(b.ctrl.data(),8,1);   // a live control block (use count)
     // Its model instance's bone records (veh+0xEE0: the array at +0x10, the count at +0x20), as many as --binds
     // gave its kind: name at +0, local at +0x70, what BoneRecord506 and Pose read and write.
-    const char* const kind=role==Role::centipede ? "centipede" : role==Role::dragonfly ? "dragonfly" : "";
+    const char* const kind=IsPrimerRole(role) ? KindOf(role).name : "";
     std::vector<const SimBone*> mine;
     for(const auto& sb:simBones)if(sb.kind==kind)mine.push_back(&sb);
     b.bones=static_cast<int>(mine.size());
@@ -189,6 +190,20 @@ void Player(const char* how,float t,float total) {
 }  // namespace
 
 int LifecycleTest() {
+    using namespace primer;
+    // Check actual foot travel, since mirrored hip offsets reverse the rotation.
+    CentipedeInput walk{0,15,false,1,1,0,-1};
+    float a[kCentipedeBoneCount],b[kCentipedeBoneCount],scale[kCentipedeBoneCount];
+    CentipedeAngles(walk,0,a,b,scale);
+    if(!(b[kLegL]<0 && b[kLegR]==0))return 1;
+    CentipedeAngles(walk,primer::kPi,a,b,scale);
+    if(!(b[kLegR]>0 && b[kLegL]==0))return 1;
+    CentipedeAngles(walk,primer::kPi*.5f,a,b,scale);
+    if(!(2.8f*std::sin(a[kLegL])>0 && -2.8f*std::sin(a[kLegR])<0))return 1;
+    float cruise[kDragonflyBoneCount],armed[kDragonflyBoneCount];
+    DragonflyAngles({.37f,false},0,1.4f,cruise);
+    DragonflyAngles({.37f,true},0,1.4f,armed);
+    for(int i=0;i<kDragonflyBoneCount;++i)if(cruise[i]!=armed[i])return 1;
     nowMs=100;player.at=nowMs;
     unsigned char ctrl[kCtrlSize]{};   // expired strong ownership, retained weak control block
     void* const expired=VirtualAlloc(nullptr,kBodySize,MEM_RESERVE|MEM_COMMIT,PAGE_NOACCESS);
@@ -211,13 +226,45 @@ int LifecycleTest() {
     PrimerFrame(*live,v,at,kDt,nowMs);
     if(v[kFireGun] || v[kFireMissile])return 1;
     for(float x:live->m.vel)if(!std::isfinite(x))return 1;
+    // Feed both variants complete bone records, then interrupt a pass.
+    // All names must exist before Make stores pointers to the strings.
+    for(Role role:{Role::hawkmoth,Role::emperor})for(const auto& bone:kMothBones) {
+        SimBone sb{};
+        sb.kind=KindOf(role).name;
+        sb.wide=bone.name;
+        sb.bind[0]=sb.bind[5]=sb.bind[10]=sb.bind[15]=1.0f;
+        simBones.push_back(sb);
+    }
+    SimBody moths[2]{};
+    config.primer=true;config.primerFire=true;
+    for(int i=0;i<2;++i) {
+        const float start[3]={-180.0f,i ? 54.0f : 17.0f,0.0f};
+        auto* m=Make(moths[i],i ? Role::emperor : Role::hawkmoth,start,600.0f,0.0f);
+        auto* insect=FindJet(m);
+        if(!insect)return 2;
+        bool shed=false;
+        for(int step=0;step<600;++step) {
+            nowMs+=17;player.at=nowMs;
+            PrimerFrame(*insect,m,reinterpret_cast<const float*>(m+kPosition),kDt,nowMs);
+            if(m[kFireGun]) {
+                if(!insect->primer.posed || insect->primer.hunt!=1)return 1;
+                shed=true;
+                player.at=0;
+                PrimerFrame(*insect,m,reinterpret_cast<const float*>(m+kPosition),kDt,nowMs+1);
+                if(m[kFireGun] || m[kFireMissile] || insect->primer.hunt!=0)return 1;
+                break;
+            }
+            Move(*insect,m);
+        }
+        if(!shed)return 1;
+    }
     std::puts("primer lifecycle: expired weak reference, living split and missing player passed");
     return 0;
 }
 
 int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--selftest")==0)return LifecycleTest();
-    int centipedes=6,dragonflies=2,friendly=0;
+    int centipedes=6,dragonflies=2,moths=0,friendly=0;
     float seconds=90.0f;
     const char* how="stand";
     std::vector<std::pair<float,int>> kills;
@@ -227,6 +274,7 @@ int main(int argc,char** argv) {
     for(int a=1;a<argc;++a) {
         if(!std::strcmp(argv[a],"--centipedes") && a+1<argc)centipedes=std::atoi(argv[++a]);
         else if(!std::strcmp(argv[a],"--dragonflies") && a+1<argc)dragonflies=std::atoi(argv[++a]);
+        else if(!std::strcmp(argv[a],"--moths"))moths=2;
         else if(!std::strcmp(argv[a],"--jets") && a+1<argc)friendly=std::atoi(argv[++a]);
         else if(!std::strcmp(argv[a],"--seconds") && a+1<argc)seconds=static_cast<float>(std::atof(argv[++a]));
         else if(!std::strcmp(argv[a],"--player") && a+1<argc)how=argv[++a];
@@ -258,7 +306,7 @@ int main(int argc,char** argv) {
     logFile=std::fopen("Mods/Plugins/primer_flight_sim.log","w");
     nowMs=1000;
     Player(how,0.0f,seconds);
-    std::vector<SimBody> bodies(static_cast<std::size_t>(centipedes+dragonflies+friendly));
+    std::vector<SimBody> bodies(static_cast<std::size_t>(centipedes+dragonflies+moths+friendly));
     std::vector<unsigned char*> vs;
     int k=0;
     for(int i=0;i<centipedes;++i,++k) {   // on a ring 120-260 m out, on the ground
@@ -270,6 +318,10 @@ int main(int argc,char** argv) {
         const float a=1.0f+static_cast<float>(i)*3.1f;
         const float at[3]={500.0f*std::cos(a),90.0f,500.0f*std::sin(a)};
         vs.push_back(Make(bodies[k],Role::dragonfly,at,600.0f,a+3.14f));
+    }
+    for(int i=0;i<moths;++i,++k) {
+        const float at[3]={i ? 410.0f : -410.0f,85.0f,60.0f};
+        vs.push_back(Make(bodies[k],i ? Role::emperor : Role::hawkmoth,at,i ? 3200.0f : 750.0f,0.0f));
     }
     for(int i=0;i<friendly;++i,++k) {     // friendly jets: flown here on a circle, only their position and velocity matter
         const float at[3]={200.0f,120.0f,0.0f};
@@ -346,7 +398,7 @@ int main(int argc,char** argv) {
             for(int i=0;i<static_cast<int>(vs.size());++i) {
                 if(bodies[i].dead)continue;
                 const float* m=reinterpret_cast<const float*>(vs[i]+kMatrix);
-                std::fprintf(out,"body %d %s",i,jets[i].role==Role::centipede ? "centipede" : jets[i].role==Role::dragonfly ? "dragonfly" : "jet");
+                std::fprintf(out,"body %d %s",i,IsPrimer(jets[i]) ? KindOf(jets[i]).name : "jet");
                 for(int c=0;c<16;++c)std::fprintf(out," %.4f",m[c]);
                 std::fprintf(out,"\n");
                 for(int b=0;b<bodies[i].bones;++b) {
@@ -361,6 +413,6 @@ int main(int argc,char** argv) {
     }
     if(out)std::fclose(out);
     if(logFile)std::fclose(logFile);
-    std::printf("simulated %.0f s: %d centipedes, %d dragonflies, %d friendly jets, player %s\n",seconds,centipedes,dragonflies,friendly,how);
+    std::printf("simulated %.0f s: %d centipedes, %d dragonflies, %d moths, %d friendly jets, player %s\n",seconds,centipedes,dragonflies,moths,friendly,how);
     return 0;
 }

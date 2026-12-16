@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1072
+inline constexpr Entry kPack_en[]={   // en: 1076
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -113,6 +113,7 @@ inline constexpr Entry kPack_en[]={   // en: 1072
     {0x1670A83B81F1AC9Full,L"Enable crew piloting and boarding for air transport"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"Your \"%ls\" mission pack has %d missions with missing assets (mission %d and others), and the host can pick those missions.\n\nPlease complete the assets and rerun the installer (EDF4.1 packs need EDF4.1 or the EDF4.1 asset pack)."},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
     {0x174D4E5B4F7C6D3Dull,L"Default"},   // 原版
+    {0x1786DB03C1A5FB70ull,L"Emperor moth - heavy scales"},   // 皇蛾 · 重型撒粉
     {0x179D88D1B9CDF1B1ull,L"Aircraft assets missing. Install the model pack and rerun the installer."},   // 这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装
     {0x17AF338B5EED4D18ull,L"Support sync paused. Restart the mission to request more."},   // 联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫
     {0x184B9B95CAB68771ull,L"Brute 410 Sea Rescue"},   // Brute 410 海上救援型
@@ -330,6 +331,7 @@ inline constexpr Entry kPack_en[]={   // en: 1072
     {0x4FBC7E48455F7348ull,L"Fighter"},   // 战机
     {0x4FD042716158E389ull,L"Brute 410 Medic·Hold"},   // Brute 410 救护型·守点
     {0x51326970028031E0ull,L"Wing Diver·Lance"},   // 飞翼潜行兵·长矛
+    {0x5138FCF962C8A665ull,L"Dragonfly - pursuit"},   // 蜻蜓 · 空中追击
     {0x5142A0AE8BF8CF1Dull,L"Rescue helicopter assets unavailable. Rerun the installer."},   // 救援直升机资源未安装或本关未预载：请用安装器重新安装
     {0x51B4DFC061803F7Eull,L"Armored Kraken GGGG"},   // 装甲克拉肯 GGGG（飞）
     {0x521AC96F76900F1Cull,L"4.1 Vegalta VEHICLE406_BEGARUTA_RED"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_RED
@@ -367,6 +369,7 @@ inline constexpr Entry kPack_en[]={   // en: 1072
     {0x5AB681050DB03C0Cull,L"4.1 Quadruped Fortress ALIEN4LEGTANK301"},   // 4.1 四足步行要塞 ALIEN4LEGTANK301
     {0x5B534BF12CE2E86Dull,L"Aggressor Alpha (Red)"},   // 侵略生物α（红）
     {0x5B56A5D355FA3C5Aull,L"All Forces: Weapon Tracking Recovery Failed"},   // 全军出击：武器记录补丁回滚失败
+    {0x5B864BB82301E137ull,L"Centipede - place several to link"},   // 百足龙虫 · 连放合体
     {0x5C0D830A3BC2DBB5ull,L"Update EDF6Coop for player attributes and outfit sync."},   // EDF6Coop 缺少成员属性接口（各玩家的 4.1 外观等联机同步需要），版本过旧。
     {0x5C36B095D8A6C01Aull,L"All Support Crews (Default)"},   // 所有支援乘员（默认）
     {0x5C39F734DC65A045ull,L"Jormungandr"},   // 耶梦加得
@@ -419,6 +422,7 @@ inline constexpr Entry kPack_en[]={   // en: 1072
     {0x67DE8DA530020588ull,L"Golden UFO"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC Yellow Dragon YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"Wing Diver (Sniper)"},   // 飞翼潜行兵（狙击）
+    {0x68B81F058D507354ull,L"Hawk moth - low pass"},   // 天蛾 · 低空掠飞
     {0x68CEA47F6A6FD819ull,L"Blacker Tank 505"},   // 布莱克战车 505
     {0x69C1D4EAD0A14122ull,L"Medium Elite Naker"},   // 中型高阶涅加
     {0x69EE6DEBE8F25057ull,L"Transport helicopter assets missing. Rerun the installer."},   // 运输直升机资源未安装：请用安装器重新安装
@@ -1077,7 +1081,7 @@ inline constexpr Entry kPack_en[]={   // en: 1072
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1072
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1076
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1187,6 +1191,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1072
     {0x1670A83B81F1AC9Full,L"真實機組駕駛或登乘功能未啟用，無法空運"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"本機的「%ls」任務包有 %d 關缺資源（第 %d 關等），開房者可以選這些關。\n\n請補齊資源後重新執行安裝器（EDF4.1 的任務包需要 EDF4.1 或 EDF4.1 素材包）。"},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
     {0x174D4E5B4F7C6D3Dull,L"原版"},   // 原版
+    {0x1786DB03C1A5FB70ull,L"皇蛾 · 重型撒粉"},   // 皇蛾 · 重型撒粉
     {0x179D88D1B9CDF1B1ull,L"這架支援飛機的資源未安裝（模型包缺失？）：請裝好模型包後用安裝器重新安裝"},   // 这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装
     {0x17AF338B5EED4D18ull,L"聯機參與者同步已暫停，現有支援保留；重新開始關卡後可再呼叫"},   // 联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫
     {0x184B9B95CAB68771ull,L"Brute 410 海上救援型"},   // Brute 410 海上救援型
@@ -1404,6 +1409,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1072
     {0x4FBC7E48455F7348ull,L"戰機"},   // 战机
     {0x4FD042716158E389ull,L"Brute 410 救護型·守點"},   // Brute 410 救护型·守点
     {0x51326970028031E0ull,L"飛翼潛行兵·長矛"},   // 飞翼潜行兵·长矛
+    {0x5138FCF962C8A665ull,L"蜻蜓 · 空中追擊"},   // 蜻蜓 · 空中追击
     {0x5142A0AE8BF8CF1Dull,L"救援直升機資源未安裝或本關未預載：請用安裝器重新安裝"},   // 救援直升机资源未安装或本关未预载：请用安装器重新安装
     {0x51B4DFC061803F7Eull,L"裝甲克拉肯 GGGG（飛）"},   // 装甲克拉肯 GGGG（飞）
     {0x521AC96F76900F1Cull,L"4.1 步行機 Begaruta VEHICLE406_BEGARUTA_RED"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_RED
@@ -1441,6 +1447,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1072
     {0x5AB681050DB03C0Cull,L"4.1 四足步行要塞 ALIEN4LEGTANK301"},   // 4.1 四足步行要塞 ALIEN4LEGTANK301
     {0x5B534BF12CE2E86Dull,L"侵略生物α（紅）"},   // 侵略生物α（红）
     {0x5B56A5D355FA3C5Aull,L"全軍出擊：武器記錄補丁回滾失敗"},   // 全军出击：武器记录补丁回滚失败
+    {0x5B864BB82301E137ull,L"百足龍蟲 · 連放合體"},   // 百足龙虫 · 连放合体
     {0x5C0D830A3BC2DBB5ull,L"EDF6Coop 缺少成員屬性介面（各玩家的 4.1 外觀等聯機同步需要），版本過舊。"},   // EDF6Coop 缺少成员属性接口（各玩家的 4.1 外观等联机同步需要），版本过旧。
     {0x5C36B095D8A6C01Aull,L"所有支援乘員（預設）"},   // 所有支援乘员（默认）
     {0x5C39F734DC65A045ull,L"耶夢加得"},   // 耶梦加得
@@ -1493,6 +1500,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1072
     {0x67DE8DA530020588ull,L"金色 UFO（飛）"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC 小龍（黃，飛） YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"飛翼潛行兵（狙擊）"},   // 飞翼潜行兵（狙击）
+    {0x68B81F058D507354ull,L"天蛾 · 低空掠飛"},   // 天蛾 · 低空掠飞
     {0x68CEA47F6A6FD819ull,L"布萊克戰車 505"},   // 布莱克战车 505
     {0x69C1D4EAD0A14122ull,L"中型高階涅加"},   // 中型高阶涅加
     {0x69EE6DEBE8F25057ull,L"運輸直升機資源未安裝：請用安裝器重新安裝"},   // 运输直升机资源未安装：请用安装器重新安装
@@ -2151,7 +2159,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1072
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1072
+inline constexpr Entry kPack_ja[]={   // ja: 1076
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2261,6 +2269,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1072
     {0x1670A83B81F1AC9Full,L"実クルーの操縦または搭乗の機能が有効でないため、空輸できません"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"このPCの「%ls」ミッションパックには、リソースが不足しているステージが %d 個あります（第 %d ステージなど）。ホストはそれらのステージを選べます。\n\nリソースを補ってからインストーラーを再実行してください（EDF4.1 のミッションパックには EDF4.1 または EDF4.1 素材パックが必要です）。"},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
     {0x174D4E5B4F7C6D3Dull,L"原作"},   // 原版
+    {0x1786DB03C1A5FB70ull,L"ヤママユ・鱗粉散布"},   // 皇蛾 · 重型撒粉
     {0x179D88D1B9CDF1B1ull,L"この支援機のリソースが未インストールです（モデルパックがない？）：モデルパックを入れてからインストーラーで再インストールしてください"},   // 这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装
     {0x17AF338B5EED4D18ull,L"オンライン参加者の同期が一時停止されました。既存の支援は維持されます。ステージをやり直すと再び要請できます"},   // 联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫
     {0x184B9B95CAB68771ull,L"ブルート410 海上救援型"},   // Brute 410 海上救援型
@@ -2478,6 +2487,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1072
     {0x4FBC7E48455F7348ull,L"戦闘機"},   // 战机
     {0x4FD042716158E389ull,L"ブルート410 救護型·防衛"},   // Brute 410 救护型·守点
     {0x51326970028031E0ull,L"ウイングダイバー·ランス"},   // 飞翼潜行兵·长矛
+    {0x5138FCF962C8A665ull,L"トンボ・空中追跡"},   // 蜻蜓 · 空中追击
     {0x5142A0AE8BF8CF1Dull,L"救援ヘリのリソースが未インストール、またはこのステージで事前読み込みされていません：インストーラーで再インストールしてください"},   // 救援直升机资源未安装或本关未预载：请用安装器重新安装
     {0x51B4DFC061803F7Eull,L"装甲クラーケン GGGG（飛行）"},   // 装甲克拉肯 GGGG（飞）
     {0x521AC96F76900F1Cull,L"4.1 歩行メカ ベガルタ VEHICLE406_BEGARUTA_RED"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_RED
@@ -2515,6 +2525,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1072
     {0x5AB681050DB03C0Cull,L"4.1 四脚歩行要塞 ALIEN4LEGTANK301"},   // 4.1 四足步行要塞 ALIEN4LEGTANK301
     {0x5B534BF12CE2E86Dull,L"巨大生物α（赤）"},   // 侵略生物α（红）
     {0x5B56A5D355FA3C5Aull,L"全軍出撃：武器記録パッチのロールバックに失敗しました"},   // 全军出击：武器记录补丁回滚失败
+    {0x5B864BB82301E137ull,L"ムカデ・複数配置で合体"},   // 百足龙虫 · 连放合体
     {0x5C0D830A3BC2DBB5ull,L"EDF6Coop にメンバー属性インターフェース（各プレイヤーの4.1外観などのオンライン同期に必要）がなく、バージョンが古すぎます。"},   // EDF6Coop 缺少成员属性接口（各玩家的 4.1 外观等联机同步需要），版本过旧。
     {0x5C36B095D8A6C01Aull,L"すべての支援クルー（既定）"},   // 所有支援乘员（默认）
     {0x5C39F734DC65A045ull,L"ヨルムンガンド"},   // 耶梦加得
@@ -2567,6 +2578,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1072
     {0x67DE8DA530020588ull,L"金色UFO（飛行）"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC 小型ドラゴン（黄、飛行） YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"ウイングダイバー（スナイパー）"},   // 飞翼潜行兵（狙击）
+    {0x68B81F058D507354ull,L"スズメガ・低空飛行"},   // 天蛾 · 低空掠飞
     {0x68CEA47F6A6FD819ull,L"ブラッカー戦車 505"},   // 布莱克战车 505
     {0x69C1D4EAD0A14122ull,L"中型上位ネイカー"},   // 中型高阶涅加
     {0x69EE6DEBE8F25057ull,L"輸送ヘリのリソースが未インストールです：インストーラーで再インストールしてください"},   // 运输直升机资源未安装：请用安装器重新安装
@@ -3225,4 +3237,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1072
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1072},{kPack_zh_TW,1072},{kPack_ja,1072}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1076},{kPack_zh_TW,1076},{kPack_ja,1076}};

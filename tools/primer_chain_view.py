@@ -70,11 +70,17 @@ def main(argv: list[str]) -> int:
     spacing = link_spacing()
     vs, ts, cs, base = [], [], [], 0
     links = curve(a.links, spacing, a.flying)
+    with open(os.path.join(ROOT, 'src', 'primer_pose.h'), encoding='utf-8') as h:
+        pose = h.read()
+    lag = float(re.search(r'kChainLag=([\d.]+)f', pose).group(1))
+    # At 15 m/s the ground step reaches its frequency cap.
+    rate = 'kAirStepHz' if a.flying else 'kStepMax'
+    hz = float(re.search(rate + r'=([\d.]+)f', pose).group(1))
     for i, (p, f) in enumerate(links):
         m = frame(p, f)
         head, tail = ('0' if i > 0 else '1'), ('0' if i + 1 < a.links else '1')   # how much shows: hidden inside it
         # each a little later in its step: run its legs a step's share less far (the chain's wave)
-        until = max(0.02, 0.4 - i * 0.18 / 1.3)
+        until = (.4 - i*lag/hz) % (1/hz)
         rows = primer_pose_view.run(['centipede-state', '15', '1' if a.flying else '0', head, tail, '0', '-1',
                                      f'{until:.3f}'], binds)
         v, t, c = model_view.geometry(md, {}, ['@tex'], rows[0][1])

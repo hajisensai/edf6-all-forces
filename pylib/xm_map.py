@@ -50,7 +50,6 @@ import xm_pack as xp
 
 BAKE_RES = 0.125           # metres a texel of the baked ground
 BAKE_MAX = 2048            # texels a side at most
-PROP_TEX_MAX = 1024        # a prop texture's longest side after conversion
 WATER_ALPHA = 0.55
 WATER_CELL = 2.0           # metres: the water plane redrawn as runs of cells this size
 # A placement's tilt under SNAP_TILT degrees is dropped and its scales rounded to SNAP_SCALE steps (1 within one
@@ -270,15 +269,6 @@ def alpha_mode(material_mode: str, threshold: int, rgba: np.ndarray) -> str:
     return 'clip' if np.any(rgba[..., 3] < threshold) else 'opaque'
 
 
-def _fit(img, limit: int):  # noqa: ANN001, ANN202 - PIL image
-    from PIL import Image
-    w, h = img.size
-    k = max(w, h) / limit
-    if k > 1:
-        img = img.resize((max(4, round(w / k)), max(4, round(h / k))), Image.LANCZOS)
-    return img
-
-
 # ------------------------------------------------------------------------------------------ meshes
 
 @dataclass
@@ -372,7 +362,7 @@ class Reader:
         def make():  # noqa: ANN202
             from PIL import Image
             rgba = self.images.get(path)
-            return _fit(Image.fromarray(rgba, 'RGBA'), PROP_TEX_MAX), alpha_mode(material_mode, threshold, rgba)
+            return Image.fromarray(rgba, 'RGBA'), alpha_mode(material_mode, threshold, rgba)
         # one image drawn by an opaque and by an alpha-tested material is two scene textures (their modes differ)
         return self.texture(('mat', path, material_mode, threshold), make)
 
@@ -471,7 +461,7 @@ class Reader:
                                                                                           Image.BILINEAR), dtype=np.float64)
                 cliff = cliff * mask + ground * (1 - mask)
             img = Image.fromarray(np.clip(cliff + 0.5, 0, 255).astype(np.uint8), 'RGB').convert('RGBA')
-            return _fit(img, PROP_TEX_MAX), 'opaque'
+            return img, 'opaque'
         return self.texture(('cliff', diffuse, variant, layer), make)
 
     def ground(self, chunk_path: str) -> None:

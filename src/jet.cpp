@@ -622,7 +622,9 @@ int JetCommandUnits(CommandUnit* out,int most) noexcept {
 
 bool JetFliesItself(const void* vehicle) noexcept {
     const Jet* const j=FindJet(static_cast<const unsigned char*>(vehicle));
-    return j && FliesItself(*j);
+    // The range can create these AI creatures without a seated rider. The
+    // first frame creates the jet record, so the mark must work before FindJet.
+    return (j && FliesItself(*j)) || (Cfg().primer && IsPrimerVehicle(vehicle));
 }
 
 namespace {
@@ -1120,7 +1122,7 @@ void JetPropellers(unsigned char* vehicle) noexcept {
 
 bool IsPrimerVehicle(const void* vehicle) noexcept {
     Role role=Role::fighter;
-    return IsJetVehicle(static_cast<const unsigned char*>(vehicle),&role,nullptr) && (role==Role::centipede || role==Role::dragonfly);
+    return IsJetVehicle(static_cast<const unsigned char*>(vehicle),&role,nullptr) && IsPrimerRole(role);
 }
 
 bool JetFlying(const void* vehicle,const void* ctrl) noexcept {

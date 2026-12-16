@@ -18,7 +18,7 @@ license.json; <assets>/sketchfab/<uid>/model.glb): the cab round the driver's ey
 
 What is written to models/cockpits/parts/<asset>/ (the repository's, tracked): cab.npz (positions, normals, UVs, triangles, each triangle's
 material; per material its sRGB colour and texture file) and each textured material's base colour texture, times its
-colour factor, as a PNG of at most 1024 px (m<k>.png), and LICENSE.txt.
+colour factor, as a native-resolution PNG (m<k>.png), and LICENSE.txt.
 CREDITS_ground.txt lists every source with its author, licence and page. The sources are read as data only (pylib/
 gltf.py parses them); nothing in them is run.
 
@@ -48,7 +48,6 @@ import gltf  # noqa: E402
 import obj_model as om  # noqa: E402
 
 Vec3 = tuple[float, float, float]
-TEX_LIMIT = 1024
 JITTER = 0.08            # m: the other eyes of the visibility pass, this far off the eye along each axis
 CUBE_PX = 512            # each cube face's pixels a side in the visibility pass
 GLASS = re.compile(r'glass|window|transp|windshield|windscreen', re.I)
@@ -182,9 +181,8 @@ def materials(path: str, scene: gltf.Scene) -> list[tuple[str, tuple[float, ...]
 
 
 def texture_png(data: bytes, factor: tuple[float, ...]) -> bytes:
-    """A base colour texture times its colour factor, at most TEX_LIMIT px, as PNG."""
+    """A base colour texture times its colour factor, native resolution, as PNG."""
     img = Image.open(io.BytesIO(data)).convert('RGB')
-    img.thumbnail((TEX_LIMIT, TEX_LIMIT), Image.LANCZOS)
     if any(abs(c - 1.0) > 1e-3 for c in factor[:3]):
         a = np.asarray(img, dtype=np.float64) / 255.0
         a = (a ** 2.2 * np.array(factor[:3])) ** (1 / 2.2)
@@ -391,8 +389,7 @@ Source: {page} (downloaded through the Sketchfab API; its API page saved as lice
 folder)
 Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
 Changes: only the cab round the driver's seat is kept (cropped), turned into the seat's eye frame and scaled to metres;
-glass and every part the seated driver cannot see are removed; faces are turned toward the driver; textures are resized
-to at most 1024 px. The EDF6 plugin's cockpit builder (pylib/cockpit_kits_ground.py) places it in the vehicle.
+glass and every part the seated driver cannot see are removed; faces are turned toward the driver; textures retain their source dimensions. The EDF6 plugin's cockpit builder (pylib/cockpit_kits_ground.py) places it in the vehicle.
 """
 
 

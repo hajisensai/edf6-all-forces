@@ -361,6 +361,8 @@ HUDTEXT(kindDoll,L"doll",L"人偶无人机",L"人偶無人機",L"人形ドロー
 HUDTEXT(kindGunship,L"gunship",L"炮舰机",L"砲艦機",L"ガンシップ")
 HUDTEXT(kindPrimer,L"primer",L"星导者",L"星導者",L"プライマー")
 HUDTEXT(kindCentipede,L"centipede",L"百足龙虫",L"百足龍蟲",L"百足竜虫")
+HUDTEXT(kindHawkmoth,L"Hawk moth",L"天蛾",L"天蛾",L"スズメガ")
+HUDTEXT(kindEmperor,L"Emperor moth",L"皇蛾",L"皇蛾",L"ヤママユ")
 HUDTEXT(kindDragonfly,L"dragonfly",L"蜻蜓空优机",L"蜻蜓空優機",L"トンボ制空機")
 HUDTEXT(kindArsenal,L"Arsenal Bird",L"武库鸟",L"武庫鳥",L"アーセナルバード")
 HUDTEXT(kindJet,L"jet",L"喷气机",L"噴射機",L"ジェット機")
@@ -737,6 +739,8 @@ HUDTEXT(debugSpawnTitle,L"DEBUG SPAWN - %ls (%d/%d)",L"调试召唤 - %ls（%d/%
 HUDTEXT(debugSpawnVehicles,L"VEHICLES",L"载具",L"載具",L"ビークル")
 HUDTEXT(debugSpawnAircraft,L"AIRCRAFT",L"飞机",L"飛機",L"航空機")
 HUDTEXT(debugSpawnEnemies,L"ENEMIES",L"敌人",L"敵人",L"敵")
+HUDTEXT(debugSpawnLab,L"NEW UNITS",L"新品测试",L"新品測試",L"新ユニット")
+HUDTEXT(debugSpawnHintLab,L"Place several centipedes close together to link them.",L"在附近连续放置百足龙虫可观察合体。",L"在附近連續放置百足龍蟲可觀察合體。",L"近くに複数のムカデを配置すると合体します。")
 HUDTEXT(debugSpawnSoldiers,L"FRIENDLY SOLDIERS",L"友军士兵",L"友軍士兵",L"友軍兵士")
 HUDTEXT(debugSpawnUnavailable,L" (unavailable now)",L"（现在不可用）",L"（現在不可用）",L"（現在使用不可）")
 HUDTEXT(debugSpawnKeys,L"%ls / %ls PICK   %ls CATEGORY   %ls SPAWN   %ls CLOSE",L"%ls / %ls 选择   %ls 换分类   %ls 召唤   %ls 关闭",

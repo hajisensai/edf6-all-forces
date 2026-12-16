@@ -1,7 +1,4 @@
-"""The Primer centipede (src/primer.cpp: an enemy, one segment a creature, that fights alone and links head to tail
-with others into one long centipede, docs/primer-plan.md): made from primitives (pylib/procmesh.py) and written
-into the stock E514_DANGO.MRAB (the giant pill bug: its chitin) in place of its e514_dango.mdb, in that bug's one
-material, each part the patch of its texture nearest its tint.
+"""Segmented giant centipede on the native insect shader.
 
     python pylib/centipede_model.py [OUT.MRAB]        build it (default build/EDF6VC_CENTIPEDE.MRAB)
 
@@ -19,13 +16,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from procmesh import Part, build_archive, ellipsoid, tube  # noqa: E402
+import insect_skin as skin
+from procmesh import Part, ellipsoid, tube  # noqa: E402
 
-TEMPLATE = ('E514_DANGO.MRAB', 'e514_dango.mdb')
-CHITIN = 0   # the template's one material (dango_mat): every part is a patch of its texture (Part.tint)
-# The tints (the texture's colours they take): dark chitin plates, the lighter brown of legs, fangs and spines,
-# the soft between the plates, the eyes the darkest.
-PLATE, LIMB, SOFT, EYE = (30, 28, 24), (95, 85, 65), (60, 52, 40), (8, 8, 8)
 SIZE = 1.0
 HALF = 1.45   # m: half a segment's plate along it (the chain's 3 m spacing leaves a little soft between plates)
 
@@ -51,27 +44,44 @@ def leg(part: Part, side: float) -> None:
     sk = [(BONE['leg_r' if side > 0 else 'leg_l'], 1.0)]
     hip, knee = (side * 1.25, -0.1, 0.0), (side * 2.7, 1.0, -0.25)
     ankle, foot = (side * 3.7, -0.4, -0.5), (side * 4.1, -1.5, -0.7)
+    ellipsoid(part, knee, (.29,.29,.32), sk, rings=5, segs=8)
+    tube(part, [knee,(side*2.97,1.24,-.59),(side*3.1,1.26,-1.04)],
+         [.21,.12,.012], [sk]*3, segs=6)
     tube(part, [hip, knee], [0.3, 0.22], [sk] * 2, segs=7)
     tube(part, [knee, ankle], [0.2, 0.13], [sk] * 2, segs=7)
     tube(part, [ankle, foot], [0.12, 0.04], [sk] * 2, segs=6)
 
 
 def parts() -> list[Part]:
-    plate, limb, soft, eye = Part(CHITIN, PLATE), Part(CHITIN, LIMB), Part(CHITIN, SOFT), Part(CHITIN, EYE)
+    plate, limb, soft, eye = Part(skin.SHELL), Part(skin.RIM), Part(skin.BELLY), Part(skin.EYE)
     body = [(BONE['body'], 1.0)]
-    ellipsoid(plate, (0.0, 0.25, 0.0), (1.5, 0.7, HALF), body, rings=10, segs=20)          # the dorsal plate
-    ellipsoid(plate, (0.0, 0.7, -0.1), (0.85, 0.25, 1.15), body, rings=6, segs=12)        # its ridge
+    # Overlapping tergites. A squared shoulder and swept skirt carry the silhouette
+    # across the connector, while the dark flexible belly stays inside the shell.
+    tube(plate, [(0., y, z) for y,z in ((.13,1.4),(.25,.96),(.29,.22),(.24,-.82),(.15,-1.39))],
+         [1.,1.41,1.57,1.63,1.26], [body]*5, segs=20, squash=.46)
+    for side in (-1, 1):
+        for z in (.82,-.27):
+            tube(limb, [(side*.06,.97,z),(side*.79,.86,z-.24),(side*1.37,.53,z-.52),
+                        (side*1.59,.29,z-.73)], [.074,.103,.086,.028], [body]*4, segs=7)
+        tube(plate, [(side*1.07,.35,.36),(side*1.55,.41,-.45),(side*1.85,.49,-1.21),
+                     (side*1.98,.56,-1.7)], [.47,.39,.2,.014], [body]*4, segs=9, squash=.64)
+        tube(soft, [(side*.76,-.16,.07),(side*1.32,-.1,0.)], [.44,.34], [body]*2, segs=10)
     ellipsoid(soft, (0.0, -0.15, 0.0), (1.25, 0.55, 1.3), body, rings=8, segs=16)         # the belly
     tube(soft, [(0.0, 0.05, -HALF - 0.05), (0.0, 0.05, -HALF + 0.25)], [0.95, 1.05], [body] * 2, segs=14)   # between plates
+    feet = Part(skin.CLAW)
     for side in (-1.0, 1.0):
-        leg(limb, side)
+        leg(feet, side)
+        for z in (-.89,-.32,.25,.82):
+            ellipsoid(soft,(side*1.38,.13,z),(.21,.12,.14),body,rings=6,segs=9)
     gun = [(BONE['gun'], 1.0)]
     for x, lean in ((-0.35, -0.15), (0.0, 0.0), (0.35, 0.15)):   # the barbs: spines along the mount's +z
         tube(limb, [(x, 0.0, -0.3), (x + lean, 0.12, 0.45), (x + lean * 1.4, 0.1, 1.1)], [0.14, 0.09, 0.02], [gun] * 3, segs=6)
     head = [(BONE['head'], 1.0)]
     ellipsoid(plate, (0.0, 0.15, HALF + 0.75), (1.15, 0.55, 0.85), head, rings=8, segs=16)   # the head capsule
     for side in (-1.0, 1.0):
-        ellipsoid(eye, (side * 0.62, 0.4, HALF + 1.3), (0.2, 0.16, 0.18), head, rings=6, segs=8)
+        tube(limb, [(side*.09,.64,HALF+.57),(side*.58,.67,HALF+.98),
+                    (side*.98,.42,HALF+1.22)], [.11,.16,.055], [head]*3, segs=8)
+        ellipsoid(eye, (side * 0.62, 0.4, HALF + 1.3), (.27, .215, .26), head, rings=6, segs=8)
         # the fangs (forcipules): out, forward and curving in
         tube(limb, [(side * 0.6, -0.25, HALF + 1.1), (side * 1.15, -0.35, HALF + 1.8), (side * 0.4, -0.4, HALF + 2.4)],
              [0.2, 0.13, 0.03], [head] * 3, segs=7)
@@ -85,12 +95,12 @@ def parts() -> list[Part]:
              [0.18, 0.12, 0.03], [tail] * 3, segs=6)
     sting = [(BONE['sting'], 1.0)]
     tube(limb, [(0.0, -0.1, -0.3), (0.0, 0.25, 0.4), (0.0, 0.2, 1.3)], [0.28, 0.15, 0.02], [sting] * 3, segs=8)   # along +z
-    return [plate, soft, limb, eye]
+    return [plate, soft, limb, eye, feet]
 
 
 def build(game) -> bytes:  # noqa: ANN001 - rootcpk.Game
-    """The archive: the pill bug's MRAB with its model replaced by the centipede segment (same member name)."""
-    return build_archive(game, TEMPLATE[0], TEMPLATE[1], JOINTS, 'centipede', parts(), SIZE)
+    """Bind the centipede segment to the game's insect material."""
+    return skin.build(game, 'centipede', JOINTS, parts(), SIZE)
 
 
 def main(argv: list[str]) -> int:

@@ -16,6 +16,9 @@
 #include "ground_snap.h"
 #include "hud.h"
 #include "jet.h"
+#include "body506.h"
+#include "real_driver_native.h"
+#include "worldmap.h"
 #include "map.h"
 #include "netprobe.h"
 #include "npcai.h"
@@ -169,7 +172,7 @@ ULONGLONG loadAskedAt=0;           // wall ms of the last load queued (the log's
 ULONGLONG loadTickFrame=0;
 // This mission is the test range pack's (edf5campaign.cpp TestRangeMode at its start): the M map's 「摆放」 is on
 // (ini RangePlace), whatever DebugSpawn says.
-bool rangeMission=false;
+bool rangeMission=false,unitLab=false;
 // The objects made by a network transaction (NetSpawn), each by its kind (debug_spawn_net.h KindByte): held weakly
 // until the transaction ends, activated when every peer has made and registered it.
 // pvp: a PvP member's own unit (kPvpUnitCatalog); local: that member is this machine's player, whose control of it is
@@ -246,6 +249,7 @@ int SupportCatalogOf(int call) noexcept {
 RowState StateOf(int row) noexcept {
     if(row<0 || row>=kEntryCount)return RowState::unavailable;
     const Entry& e=kEntries[row];
+    if(e.category==Category::lab && (!Cfg().primer || !Cfg().jetPilot || !jet::SpawnReady()))return RowState::unavailable;
     switch(e.how) {
     case How::vehicle:
     case How::enemy:
@@ -291,7 +295,7 @@ void Publish() noexcept {
     cue.open=menu.open;cue.category=menu.category;cue.row=row;
     cue.pick=menu.category>=0 && menu.category<kCategoryCount ? menu.pick[menu.category] : 0;
     cue.count=CountIn(static_cast<Category>(menu.category));
-    cue.ready=RowReady(row);
+    cue.ready=RowReady(row) || StateOf(row)==RowState::notPreloaded;
     const Config& c=Cfg();
     cue.keys[0]=c.debugSpawnKey;cue.keys[1]=c.debugSpawnPrevKey;cue.keys[2]=c.debugSpawnNextKey;
     cue.keys[3]=c.debugSpawnCategoryKey;cue.keys[4]=c.debugSpawnSpawnKey;
@@ -354,6 +358,18 @@ unsigned char* SpawnVehicle(int row,const float* matrix,const char** why) noexce
             reinterpret_cast<DeleteFn>(image+kDelete)(v);
             return nullptr;
         }
+        if(kEntries[row].category==Category::lab) {
+            // 506 creatures use the NPC setup, never an empty player vehicle.
+            FixBodyPart506(v,"LAB");
+            reinterpret_cast<SetTeamFn>(image+kSetTeam)(v,kTeamEnemy,true);
+            if(!LevelVehicle(v) || !PrepareNpcVehicle(v,true) || !IsPrimerVehicle(v)) {
+                *why="invalid creature or missing NPC setup";
+                reinterpret_cast<DeleteFn>(image+kDelete)(v);
+                return nullptr;
+            }
+            NoteLocalCopy(v,nullptr);
+            return v;
+        }
         reinterpret_cast<SetTeamFn>(image+kSetTeam)(v,kTeamVehicle,true);
         const float scaled=reinterpret_cast<LevelScaleFn>(image+kLevelScale)(status,kVehicleLevel)/10.0f;
         reinterpret_cast<VehicleLevelSetupFn>(image+kVehicleLevelSetup)(v,scaled>1.0f ? scaled : 1.0f);
@@ -384,7 +400,7 @@ bool GroundUnder(float* p) noexcept { return groundsnap::Over(p,0.0f,groundsnap:
 // The way a row made at `at` faces: a vehicle away from the player (`me`: its door side to them), an enemy or a soldier
 // at them; `look` when they are on one spot.
 void FaceOf(const Entry& e,const float* me,const float* at,const float* look,float* heading) noexcept {
-    const bool facePlayer=e.how==How::enemy || e.how==How::soldier;
+    const bool facePlayer=e.category==Category::lab || e.how==How::enemy || e.how==How::soldier;
     if(facePlayer)HeadingTo(at,me,look,heading);
     else HeadingTo(me,at,look,heading);
 }
@@ -449,6 +465,7 @@ int MakeRow(int row,const float* at,const float* heading,const float* look,wchar
     if(row<0 || row>=kEntryCount)return kDebugSpawnFailed;
     const Entry& e=kEntries[row];
     if(noteOut && noteSize)noteOut[0]=0;
+    if(e.category==Category::lab && StateOf(row)==RowState::unavailable)return kDebugSpawnFailed;
     if(InSession() && e.how!=How::supportCall)return NetSpawn(row,at,noteOut,noteSize);
     alignas(16) float m[16];
     FacingMatrix(heading,at,m);
@@ -501,7 +518,7 @@ int MakeRow(int row,const float* at,const float* heading,const float* look,wchar
     }
     if(made) {
         Say(kDebugSpawnDone,row,nullptr,"%s: spawned %p at (%.1f,%.1f,%.1f) heading (%.2f,%.2f)%s",e.id,made,at[0],at[1],at[2],heading[0],heading[2],
-            e.how==How::enemy ? " team enemy" : e.how==How::vehicle ? " team friend, empty" : "");
+            (e.how==How::enemy || e.category==Category::lab) ? " team enemy" : e.how==How::vehicle ? " team friend, empty" : "");
         return kDebugSpawnDone;
     }
     Say(kDebugSpawnFailed,row,nullptr,"%s: failed at (%.1f,%.1f,%.1f): %s",e.id,at[0],at[1],at[2],why);
@@ -845,6 +862,9 @@ void PreloadDebugSpawn() noexcept {
     ReleaseSRWLockExclusive(&cueLock);
     const Config& c=Cfg();
     rangeMission=c.enabled && TestRangeMode();
+    unitLab=rangeMission && worldmapui::InUnitLab();
+    menu=Menu{};
+    if(unitLab)menu.category=static_cast<int>(Category::lab);
     // Preload on every peer before the mission's native WaitPreload. An online enemy is created only after every
     // participant validates this same descriptor/resource and ACKs the host's plan.
     const bool range=rangeMission && c.rangePlace;
@@ -919,7 +939,7 @@ void DebugSpawnFrame(unsigned char* human) noexcept {
     LoadTick();   // a load queued on demand (the M map's 「摆放」 too): made once complete, whatever the tool's keys
     if(!human)return;
     const Config& c=Cfg();
-    if(!c.enabled || !c.debugSpawn) {   // off (or turned off in the ini): no key read; a menu left open goes
+    if(!c.enabled || (!c.debugSpawn && !(unitLab && c.rangePlace))) {   // off (or turned off in the ini): no key read; a menu left open goes
         if(menu.open){menu.open=false;Publish();}
         return;
     }

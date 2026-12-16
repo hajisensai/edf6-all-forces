@@ -57,7 +57,6 @@ DEFAULT_STEP = 2.0        # metres between ground lattice vertices
 DEFAULT_TILE = 10.0       # metres a ground texture repeats over
 DEFAULT_HARDNESS = 1
 COLOR_SIZE = 512          # the ground colour array's slice size (stock arrays: 512 / 1024)
-MAX_TEXTURE = 2048
 GROUND_TOL = 0.05         # metres: FMB vertices vs the ground collision read back (both the one lattice: quantisation)
 OBJECT_TOL = 0.05         # metres: a model's render vertices vs its own collision read back
 MOVE_LIMIT_Y = 500.0      # the template's move_limit half height (IG_TEST_BLUEFLD, docs/map-edge-re.md)
@@ -368,7 +367,7 @@ def resize(px, h: int, w: int):  # noqa: ANN001, ANN201
 
 
 def _pow2(n: int) -> int:
-    return min(MAX_TEXTURE, max(4, 1 << max(0, round(math.log2(max(n, 1))))))
+    return max(4, 1 << max(0, round(math.log2(max(n, 1)))))
 
 
 def material_rgba(mat, size: int | None = None):  # noqa: ANN001, ANN201

@@ -11,7 +11,7 @@ where a gunner's head is when he lifts it from the sight, so the eyepieces sit l
 interior in the box BOX round the eye that faces the eye (the game culls the others; a triangle seen from its back at
 full size is seen from its back at any scale about the eye). Written to parts/<slug>/station.npz (float32 positions,
 normals, texture coordinates, int32 triangles, int16 each triangle's material) with its materials' base colour
-textures (at most 1024 px, PNG) and LICENSE.txt. The kit scales it about the eye and cuts it to each turret's room.
+textures (native resolution, PNG) and LICENSE.txt. The kit scales it about the eye and cuts it to each turret's room.
 
     python tools/prep_cockpit_tank.py [--src D:/APP/edf6-cockpit-assets] [--out <model dir>/cockpits]
 """
@@ -41,7 +41,6 @@ PAGE = f'https://sketchfab.com/3d-models/t-62a-main-battle-tank-{UID}'
 # eyepieces and their pads stand at the bottom of the view (the user's "前方视野必须开阔").
 EYE = (-0.30, 1.45, -0.55)
 BOX = {'left': 1.1, 'right': 1.1, 'up': 0.35, 'down': 1.4, 'ahead': 1.7, 'back': 0.7}
-MAX_TEX = 1024
 LICENSE = """{title} by {author}, CC BY 4.0
 Source: {page} (via Sketchfab)
 Licence: Creative Commons Attribution 4.0 (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
@@ -101,7 +100,6 @@ def main() -> int:
         name = f'tex{k}.png'
         if (data['mat'] == k).any() and mat.texture:
             img = Image.open(io.BytesIO(mat.texture)).convert('RGB')
-            img.thumbnail((MAX_TEX, MAX_TEX), Image.LANCZOS)
             img.save(os.path.join(dest, name))
         names.append(name if (data['mat'] == k).any() and mat.texture else '')
     colours = np.array([[255 * min(1.0, max(0.0, c)) ** (1 / 2.2) for c in m.base[:3]] for m in scene.materials])

@@ -463,7 +463,7 @@ void AuraHud(void* drawer,void* ctx,Text* text,const float* vp,float width,float
 // test range's 「摆放」 panel.
 const Tx* DebugSpawnCategoryWords() noexcept {
     static const Tx kNames[debugspawn::kCategoryCount]={Tx::debugSpawnVehicles,Tx::debugSpawnOurs,Tx::debugSpawnAircraft,
-                                                        Tx::debugSpawnEnemies,Tx::debugSpawnEnemies41,Tx::debugSpawnSoldiers};
+                                                        Tx::debugSpawnEnemies,Tx::debugSpawnEnemies41,Tx::debugSpawnSoldiers,Tx::debugSpawnLab};
     return kNames;
 }
 // The result line (a spawn's, for a moment): its words, the row's name.
@@ -486,7 +486,9 @@ void DebugSpawnStatusLine(Text* text,Line* lines,int* at,float x,float y,int ali
 void DebugSpawnHud(void* drawer,void* ctx,Text* text,float width,float height,float s,Line* lines,int* at) noexcept {
     DebugSpawnCue c{};
     if(!DebugSpawnReadout(&c))return;
-    const float x=40.0f*s,top=height*0.22f,row=28.0f*s;
+    // PerfPanel occupies five rows under the armour bar. Reserve its whole
+    // footprint, including padding, before computing the menu's background.
+    const float x=40.0f*s,top=height*.24f+(Cfg().perfHud ? 162.0f*s : 0.0f),row=28.0f*s;
     constexpr int kWindow=10;
     if(!c.open){DebugSpawnStatusLine(text,lines,at,width*0.5f,height*0.5f+254.0f*s,1,kLineScale,c);return;}
     if(!LineSink{lines,at}.Room(kWindow+5,__func__))return;
@@ -494,7 +496,7 @@ void DebugSpawnHud(void* drawer,void* ctx,Text* text,float width,float height,fl
     const Category cat=static_cast<Category>(c.category>=0 && c.category<debugspawn::kCategoryCount ? c.category : 0);
     const Tx* const kNames=DebugSpawnCategoryWords();
     static const Tx kHints[debugspawn::kCategoryCount]={Tx::debugSpawnHintVehicle,Tx::debugSpawnHintVehicle,Tx::debugSpawnHintAircraft,
-                                                        Tx::debugSpawnHintEnemy,Tx::debugSpawnHintEnemy,Tx::debugSpawnHintSoldier};
+                                                        Tx::debugSpawnHintEnemy,Tx::debugSpawnHintEnemy,Tx::debugSpawnHintSoldier,Tx::debugSpawnHintLab};
     const int first=c.count<=kWindow ? 0 : (c.pick-kWindow/2<0 ? 0 : (c.pick-kWindow/2+kWindow>c.count ? c.count-kWindow : c.pick-kWindow/2));
     const int shown=c.count<kWindow ? c.count : kWindow;
     const int firstLine=*at;

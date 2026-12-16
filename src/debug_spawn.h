@@ -27,7 +27,7 @@ namespace debugspawn {
 // vehicle: EDF6's stock vehicles and EDF4.1's; ours: the range's and the installer's vehicles (Mods files); aircraft: the
 // plugin's crewed aircraft (support calls) and the drone; enemy: EDF6's stock enemies and EDF5's DLC fortress; enemy41:
 // EDF4.1's ported enemies; soldier: the support soldiers.
-enum class Category : std::uint8_t { vehicle, ours, aircraft, enemy, enemy41, soldier, count };
+enum class Category : std::uint8_t { vehicle, ours, aircraft, enemy, enemy41, soldier, lab, count };
 constexpr int kCategoryCount=static_cast<int>(Category::count);
 // The categories' names are the HUD's words (src/hudtext.inc debugSpawnVehicles ...), in this order.
 

@@ -243,15 +243,37 @@ def hydrate(spec, repo: Path, output: Path, local=None, local_overlay=None):
 
 def check_zip(spec, archive: Path):
     validate(spec)
+    remaining = {r['path']: r for r in spec['files']}
+
+    def verify(name, z, info):
+        row = remaining.pop(name, None)
+        if row is None:
+            raise ValueError(f'unexpected or duplicate release model: {name}')
+        with z.open(info) as src:
+            check_file(src, row['size_bytes'], row['sha256'])
+
     with zipfile.ZipFile(archive) as z:
-        rows = {r['path']: r for r in spec['files']}
-        entries = [i for i in z.infolist() if i.filename.startswith('models/') and not i.is_dir()]
-        if len(entries) != len(rows) or {i.filename for i in entries} != rows.keys():
-            raise ValueError('installer ZIP models differ from the release model manifest')
-        for info in entries:
-            row = rows[info.filename]
-            with z.open(info) as src:
-                check_file(src, row['size_bytes'], row['sha256'])
+        seen = set()
+        for info in z.infolist():
+            if not info.filename.startswith('models/') or info.is_dir():
+                continue
+            if info.filename in seen:
+                raise ValueError(f'duplicate release entry: {info.filename}')
+            seen.add(info.filename)
+            if info.filename.endswith('.afmodels'):
+                folder = info.filename.removesuffix('.afmodels')
+                if len(safe_path(folder)) != 2 or info.compress_type != zipfile.ZIP_STORED:
+                    raise ValueError(f'invalid model bundle: {info.filename}')
+                with z.open(info) as source, zipfile.ZipFile(source) as bundle:
+                    if not bundle.infolist():
+                        raise ValueError(f'empty model bundle: {info.filename}')
+                    for inner in bundle.infolist():
+                        safe_path(inner.filename)
+                        verify(folder + '/' + inner.filename, bundle, inner)
+            else:
+                verify(info.filename, z, info)
+    if remaining:
+        raise ValueError('installer ZIP models differ from the release model manifest')
 
 
 if __name__ == '__main__':

@@ -439,7 +439,8 @@ def replace_member(raw: bytes, model: str, data: bytes, donor=None, textures: li
 
 # Models made from primitives rather than scaled (file -> builder module): the Primer creatures (src/primer.cpp),
 # written into stock archives so they use those models' materials and textures.
-GENERATED: dict[str, str] = {'EDF6VC_DRAGONFLY.MRAB': 'dragonfly_model', 'EDF6VC_CENTIPEDE.MRAB': 'centipede_model'}
+GENERATED: dict[str, str] = {'EDF6VC_HAWKMOTH.MRAB': 'hawkmoth_model', 'EDF6VC_EMPEROR.MRAB': 'emperor_model',
+                             'EDF6VC_DRAGONFLY.MRAB': 'dragonfly_model', 'EDF6VC_CENTIPEDE.MRAB': 'centipede_model'}
 GENERATED_FILES = tuple(GENERATED)
 
 

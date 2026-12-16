@@ -401,3 +401,48 @@ def row() -> dict:
             'MISSION.RMPA': hashlib.sha256(rmpa_bytes).hexdigest(),
         },
     }
+
+
+# Independent empty range. Keep this appended after optional scenarios so their save slots stay put.
+LAB_KEY = 'EDF6/EDF6TR_UNIT_LAB'
+LAB_SCRIPT = f'MISSION/{LAB_KEY}/MISSION.AC'
+LAB_POINTS = f'MISSION/{LAB_KEY}/MISSION.RMPA'
+
+
+def lab_files() -> dict[str, bytes]:
+    script = f"""#include "app:/Mission/AsCommon.h"
+
+void Main()
+{{
+    internal_Initialize(1);
+    internal_GetEventState(0).SetName("Unit Lab");
+    internal_InitEventThread(0, 1, "Main", "Unit Lab");
+    const string map = "{MAP}";
+    BeginLoading();
+    PreloadMap(map, "{WEATHER}", -1);
+    Preload("app:/ui/UiResourceGroup_InMission.sgo", -1);
+    Preload("app:/ui/UiResourceGroup_MissionCleared.sgo", -1);
+    Preload("app:/ui/UiResourceGroup_MissionFailed.sgo", -1);
+    PreloadPlayerResource();
+    WaitPreload();
+    Online_WaitStart();
+    EndLoading();
+    Map(map, "{WEATHER}");
+    CreatePlayer("player");
+    while (true) {{ Wait(1.0); }}
+}}
+"""
+    return {LAB_SCRIPT: script.encode('utf-8'), LAB_POINTS: mission_rmpa({'player': SPAWN_POINTS['player']})}
+
+
+def lab_row() -> dict:
+    titles = {'SC': '新品测试场', 'CN': '新品測試場', 'EN': 'Unit Lab', 'JA': '新ユニット試験場', 'KR': '신규 유닛 시험장'}
+    brief = {
+        'SC': '空白平原，不会自动刷怪。F8 打开面板，F5 / F6 切换，F9 放置，F7 切换类别。也可按 M 选择摆放 → 新品测试。测试结束后从暂停菜单撤退。',
+        'CN': '空白平原。F8 開啟面板，F5 / F6 選擇，F9 放置，F7 切換類別。也可按 M 開啟擺放。結束時請撤退。',
+        'EN': 'Empty plain. F8 opens the panel, F5 / F6 select a unit, F7 changes category and F9 places it. Or use Place on the M map. Withdraw when done.',
+        'JA': '空の平原。F8 でパネル、F5 / F6 で選択、F7 で分類変更、F9 で配置。M のマップでも配置できます。終了時は撤退してください。',
+        'KR': '빈 평원입니다. F8 패널, F5 / F6 선택, F7 분류, F9 배치. M 지도에서도 배치할 수 있습니다. 완료 후 철수하세요.',
+    }
+    return {'group': 'range', 'key': LAB_KEY, 'map': None, 'thumb': THUMB, 'title': titles, 'brief': brief,
+            'sha': {path.rsplit('/', 1)[1]: hashlib.sha256(data).hexdigest() for path, data in lab_files().items()}}

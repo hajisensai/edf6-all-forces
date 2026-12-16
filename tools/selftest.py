@@ -2221,7 +2221,9 @@ def barrage_copies_agree() -> None:
     barrage_cpp = src('src/barrage.cpp')
     # This machine's player's barrage told (tell = IsPlayer(caller)); a peer's played here is never told again.
     assert srcscan.has(barrage_cpp, 'WarnBarrage(kind,setup.target,heading,s.end);') and srcscan.has(barrage_cpp, 'if(tell)Tell(') and         srcscan.has(barrage_cpp, 'IsPlayer(caller));')
-    assert srcscan.has(src('src/support_net.cpp'), 'plugin_net::RegisterChannel(BarrageNetChannel());')
+    channels = src('src/support_net.cpp')
+    assert srcscan.has(channels, 'put(BarrageNetChannel(),plugin_net::laneSupport);')
+    assert srcscan.has(channels, 'c.lane=lane;plugin_net::RegisterChannel(c);')
     assert ticks('BarrageTick') and resets('ResetBarrages')
     assert installs('InstallBarrages')
     import ledger
@@ -7648,7 +7650,7 @@ def npc_ai_wired() -> None:
     assert 'npc::navigation::FinalLeft(soldier->navigation,' in move_to
     assert 'npc::Horiz(pos,waypoint)' not in move_to and 'npc::Horiz(pos,to)' not in move_to
     assert 'GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull)' in move_to
-    assert move_to.index('GroundNavigateDeferred(soldier->navigation)') < move_to.index('GroundCoast(') < move_to.index('RouteStart(pos,from);')
+    assert move_to.index('GroundNavigateDeferred(soldier->navigation)') < move_to.index('GroundCoast(') < move_to.index('RouteStartKept(pos,from);')
     assert 'p.ahead=true;' in code.split('npc::navigation::Profile SoldierRoute()', 1)[1].split('\n', 1)[0]
     # 2026-11-21 (「npc 寻路好像不会绕开载具」): every route goes round the vehicles' bodies (RouteHull: HullClear).
     assert move_to.index('hull=RouteHull(hull);') < move_to.index('GroundCoast(') < move_to.index('GroundNavigate(')
@@ -7663,8 +7665,8 @@ def npc_ai_wired() -> None:
     assert 'ObjectRay(from,b,at,&body)' in hull and 'if(owner && VehicleClassOf(owner)>=0)return false;' in hull, \
         'HullClear: the object layer, the owner of the body hit is a vehicle (any: 2026-11-21)'
     assert 'hullOk=Matches(kBodyObject,kBodyObjectSig,' in code
-    assert move_to.index('RouteStart(pos,from);') < move_to.index('GroundNavigate('), 'the route starts from the floor'
-    assert move_to.index('RouteStart(to,goal);') < move_to.index('GroundNavigate('), '...and ends on the floor under its goal'
+    assert move_to.index('RouteStartKept(pos,from);') < move_to.index('GroundNavigate('), 'the route starts from the floor'
+    assert move_to.index('RouteStartKept(to,goal);') < move_to.index('GroundNavigate('), '...and ends on the floor under its goal'
     assert 'p.horizon=kRouteHorizon;' in code.split('npc::navigation::Profile SoldierRoute()', 1)[1].split('\n', 1)[0]
     assert move_to.index('{Stand(h);return;}') < move_to.index('Move(h,dir,'), 'blocked/pending routes wait instead of walking through walls'
     # Every family (2026-10-07): the mechs' turn-on-spot constant, the Barga by its stock walk, and the plugin's own
@@ -7799,7 +7801,7 @@ def npc_ai_asks_less() -> None:
     of = body(code, 'Arms ArmsOf(const unsigned char* h,ArmsSeen& seen) noexcept {')
     assert of.index('SameArms(') < of.index('AskArms('), 'ArmsOf: asks only when the fingerprint changed'
     move = body(code, 'void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLONG ms,float pace=1.0f,Hull hull={},\n            float least=kEaseLeast) noexcept {')
-    assert move.index('GroundNavigateDeferred(soldier->navigation)') < move.index('RouteStart(pos,from);RouteStart(to,goal);'),         'MoveTo: a caller waiting its route turn casts no floor ray'
+    assert move.index('GroundNavigateDeferred(soldier->navigation)') < move.index('RouteStartKept(pos,from);RouteStartKept(to,goal);'),         'MoveTo: a caller waiting its route turn casts no floor ray'
     navigate = nav.split('npc::navigation::Result Navigate(State& state,', 1)[1]
     assert navigate.index('if(Deferred(&state))') < navigate.index('auto edge='), 'the call and the ask share one turn'
     assert srcscan.has(nav, 'bool GroundNavigateDeferred(const npc::navigation::State& state) noexcept { return Deferred(&state); }')
@@ -8270,7 +8272,8 @@ def edf5_campaign_build() -> None:
     # the successor chains, which skip a placeholder and would only say the chain is off
     assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
-    assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS}
+    assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS,
+                          *e5c.combined_arms_mission.lab_files()}
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
     modes = sgo.plain(sgo.read(files[e5c.CONFIG])[1]['ModeList'])
     assert modes[:len(stock)] == stock and len(modes) == len(stock) + 3 * 2 + 2, 'the stock modes changed'
@@ -8520,7 +8523,7 @@ def edf5_campaign_install_remove() -> None:
         assert not {e5c.rel_path(root, rel) for rel in again[0]} & set(written), 'files already in place written again'
         assert stamps == {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}, 'rewritten in place'
         done, kept = e5c.remove(root)
-        assert not kept and len(done) == len(e5c.FILES) + 2   # + the combined-arms row's script and points
+        assert not kept and len(done) == len(e5c.FILES) + 2 + len(e5c.combined_arms_mission.lab_files())
         assert modfiles.read(e5c.rel_path(root, e5c.CONFIG)) == other, "the other mod's mode table not put back"
         assert all(modfiles.read(e5c.rel_path(root, rel)) is None for rel in e5c.FILES if rel != e5c.CONFIG)
         assert 'EDF5CampaignContent=0' in open(ini, encoding='utf-8').read()

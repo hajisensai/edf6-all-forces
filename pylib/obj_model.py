@@ -139,7 +139,14 @@ def model_roots() -> list[str]:
 def model_dir(name: str) -> str | None:
     """The first `<root>/<name>` folder of model_roots() that exists, None when none does (the model is not installed:
     callers skip what needs it, with a message)."""
-    return next((os.path.join(r, name) for r in model_roots() if os.path.isdir(os.path.join(r, name))), None)
+    import model_bundle
+    for root in model_roots():
+        folder = os.path.join(root, name)
+        if os.path.isfile(folder + model_bundle.SUFFIX):
+            return model_bundle.unpack(folder + model_bundle.SUFFIX)
+        if os.path.isdir(folder):
+            return folder
+    return None
 
 
 # ------------------------------------------------------------------------------------------ OBJ / MTL
@@ -214,7 +221,9 @@ def read_obj(path: str) -> ObjFile:
     mats: dict[str, ObjMaterial] = {}
     cur: ObjObject | None = None
     mat = ''
-    with open(path, encoding='utf-8', errors='replace') as h:
+    import gzip
+    opener = gzip.open if os.fspath(path).endswith('.obj.gz') else open
+    with opener(path, 'rt', encoding='utf-8', errors='replace') as h:
         for line in h:
             t = line.split()
             if not t or t[0].startswith('#'):

@@ -18,7 +18,7 @@
 //  - The dragonfly (EDF6VC_DRAGONFLY, mark 7013): an air superiority fighter that hunts as a dragonfly does. It
 //    goes for flying targets first (the plugin's friendly jets, the player off the ground) and the player on the
 //    ground otherwise: it flies an interception (where the target will be), comes up from below and behind,
-//    holds there kStandoff off with its abdomen curled at it (src/primer_pose.h: it fires only once curled: the
+//    sweeps laterally inside kStandoff with its abdomen curled at it (src/primer_pose.h: it fires only once curled: the
 //    warning) and fires its needles, then darts off sideways and up and comes round again.
 // Both die as any 506 (the stock crash). Only the local player is aimed at. Game thread, under the input hook's
 // guard. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
@@ -51,7 +51,7 @@ constexpr ULONGLONG kDiveEveryMs=22000,kDiveMaxMs=12000;
 constexpr float kDiveLow=12.0f,kDiveDone=30.0f;
 constexpr float kFollowGain=3.0f,kFollowCatch=40.0f,kFollowTop=80.0f;
 // m from its link point it links; m/s at least on its way there; m from it on it rides along with the tail.
-constexpr float kJoinAt=1.5f,kJoinSpeed=28.0f,kJoinRide=40.0f;
+constexpr float kJoinAt=0.65f,kJoinSpeed=28.0f,kJoinRide=40.0f;
 constexpr ULONGLONG kLookMs=1000;
 constexpr float kSpitReach=400.0f,kSpitCone=0.12f;
 // Its other weapons (pylib/vcobjects.py PRIMER_GUN_FILES): the barbs on its back (a middle one's), aimed at the target
@@ -285,6 +285,7 @@ void Init(Jet& j,unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
     std::memcpy(s.last,pos,12);
     s.trailCount=0;s.trailHead=0;
     s.seed=static_cast<float>((reinterpret_cast<std::uintptr_t>(v)>>4)%1000)*0.01f;
+    s.phase=s.seed;
     float at[3];
     s.orbit=PlayerAim(at,ms) ? std::atan2(pos[2]-at[2],pos[0]-at[0]) : s.seed;
     s.diveAt=ms;s.huntAt=ms;
@@ -328,12 +329,20 @@ void Trail(Jet& j,const float* pos) noexcept {
     std::memcpy(s.last,pos,12);
 }
 
+// A previous segment may already have integrated its velocity this frame.
+// Follow adds that velocity itself, so measure spacing before either body moves.
+const float* SegmentStart(const Jet& lead) noexcept {
+    const auto& s=lead.primer;
+    return s.trailCount && s.trailFrame==GameFrame() ? s.frameStart :
+        reinterpret_cast<const float*>(lead.Vehicle()+kPosition);
+}
+
 // The point `back` m behind `lead` along the trail it left (from where it is now, newest sample first); past the
 // trail's end, on along its last stretch.
 void TrailPoint(const Jet& lead,float back,float* out) noexcept {
     const PrimerState& s=lead.primer;
     float prev[3];
-    std::memcpy(prev,lead.Vehicle()+kPosition,12);
+    std::memcpy(prev,SegmentStart(lead),12);
     float dir[3]={0.0f,0.0f,0.0f};
     for(int k=0;k<s.trailCount;++k) {
         const float* p=s.trail[(s.trailHead-1-k+kPrimerTrail*2)%kPrimerTrail];
@@ -392,8 +401,24 @@ Jet* TailToJoin(Jet& j,const float* pos,int len,ULONGLONG ms) noexcept {
 }
 
 // Velocity onto `goal` riding along `with` (a follower's: the one ahead's velocity plus the pull onto its point).
-void Follow(Jet& j,const float* pos,const float* goal,const float* with) noexcept {
+void Follow(Jet& j,const float* pos,const float* goal,const float* with,
+            const float* joint=nullptr,float dt=0.0f) noexcept {
     float pull[3]={(goal[0]-pos[0])*kFollowGain,(goal[1]-pos[1])*kFollowGain,(goal[2]-pos[2])*kFollowGain};
+    if(joint && dt>0.0f) {
+        // Once linked, turn on a sphere around the preceding joint. Straight
+        // pursuit cuts through its centre on sharp turns. Relax distance faster
+        // than direction, without teleporting a newly attached segment.
+        constexpr float radialGain=9.0f;
+        float link[3],next[3];
+        for(int i=0;i<3;++i) {
+            link[i]=pos[i]-joint[i];
+            next[i]=link[i]+pull[i]*dt;
+        }
+        const float length=Len(link);
+        const float radius=length+(kLinkSpacing-length)*Clamp(radialGain*dt,0.0f,1.0f);
+        if(Normalize(next))
+            for(int i=0;i<3;++i)pull[i]=(next[i]*radius-link[i])/dt;
+    }
     const float p=Len(pull);
     if(p>kFollowCatch)for(int i=0;i<3;++i)pull[i]*=kFollowCatch/p;
     for(int i=0;i<3;++i)j.m.vel[i]=with[i]+pull[i];
@@ -459,8 +484,12 @@ void Wind(Jet& j,const Kind& k,unsigned char* v,const float* pos,bool hasAim,flo
     if(s.dive){std::memcpy(goal,s.diveTo,12);speed=kAirSpeed*1.5f;}
     else {
         s.orbit+=kAirSpeed/kAirRange*dt;
-        goal[0]=centre[0]+std::cos(s.orbit)*kAirRange;goal[2]=centre[2]+std::sin(s.orbit)*kAirRange;
-        goal[1]=centre[1]+kAirHeight+kAirSwell*std::sin(static_cast<float>(ms)*0.0005f+s.seed);
+        // Wind inward and rise before diving. The rest of the chain follows the head's trail.
+        const float wave=static_cast<float>(ms%60000)*(2.0f*kPi/6000.0f)+s.seed;
+        const float windup=hasAim ? Clamp((static_cast<float>(ms-s.diveAt)-static_cast<float>(kDiveEveryMs)+2200.0f)/2200.0f,0.0f,1.0f) : 0.0f;
+        const float radius=kAirRange+13.0f*std::sin(wave)-27.0f*windup;
+        goal[0]=centre[0]+std::cos(s.orbit)*radius;goal[2]=centre[2]+std::sin(s.orbit)*radius;
+        goal[1]=centre[1]+kAirHeight+kAirSwell*std::cos(wave)+22.0f*windup;
     }
     OverGround(goal,kDiveLow);
     Hover(j,k,v,pos,goal,goal,speed,kHoverClimb*1.5f,dt);
@@ -505,6 +534,8 @@ int CentipedeFire(Jet& j,unsigned char* v,const float* pos,const float* aim,bool
 void CentipedeFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) noexcept {
     PrimerState& s=j.primer;
     const Kind& k=KindOf(j);
+    s.trailFrame=GameFrame();
+    std::memcpy(s.frameStart,pos,12);
     Trail(j,pos);
     float aim[3];
     const bool hasAim=PlayerAim(aim,ms);
@@ -532,8 +563,8 @@ void CentipedeFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
     } else if(ahead) {                                  // linked: on the trail of the one ahead
         float goal[3];
         TrailPoint(*ahead,kLinkSpacing,goal);
-        Follow(j,pos,goal,ahead->m.vel);
-        const float* ap=reinterpret_cast<const float*>(ahead->Vehicle()+kPosition);
+        const float* ap=SegmentStart(*ahead);
+        Follow(j,pos,goal,ahead->m.vel,ap,dt);
         for(int i=0;i<3;++i)face[i]=ap[i]-pos[i];
         s.flying=ahead->primer.flying;
         what="linked";
@@ -556,7 +587,11 @@ void CentipedeFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
                 const float speed=Len(tail->m.vel)*1.3f>kJoinSpeed ? Len(tail->m.vel)*1.3f : kJoinSpeed;
                 Hover(j,k,v,pos,goal,goal,speed,kHoverClimb*2.0f,dt);
             }
-            for(int i=0;i<3;++i)face[i]=to[i];
+            // Align to the tail before contact, instead of facing a vanishing
+            // position error that reverses sign whenever we overshoot.
+            const float align=Clamp(1.0f-Len(to)/12.0f,0.0f,1.0f);
+            const float* end=SegmentStart(*tail);
+            for(int i=0;i<3;++i)face[i]=to[i]*(1.0f-align)+(end[i]-goal[i])*align;
             what="joining";
         } else if(s.flying){Wind(j,k,v,pos,hasAim,dt,ms,face);what="front (flying)";}
         else{Crawl(j,k,v,pos,aim,hasAim,dt,ms,face);what="crawling";}
@@ -575,6 +610,58 @@ void CentipedeFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
     s.what=what;
     s.fired=CentipedeFire(j,v,pos,aim,hasAim && !regrowing && Cfg().primerFire,headShows>=1.0f,tailShows>=1.0f);
     Debug(j,v,what,s.fired!=0,ms);
+}
+
+// The moth commits to a fixed corridor. The player can step out from under
+// the scales once the wings rise. No retargeting until the climb is complete.
+void MothFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) noexcept {
+    auto& s=j.primer;
+    const bool heavy=j.role==Role::emperor;
+    const float speed=heavy ? 46.0f : 105.0f,clear=heavy ? 54.0f : 17.0f;
+    const float reach=heavy ? 80.0f : 52.0f;
+    float aim[3],goal[3];
+    const bool active=PlayerAim(aim,ms);
+    if(!active) {
+        s.hunt=0;
+        std::memcpy(goal,j.anchor,12);
+        goal[1]+=65.0f;
+    } else {
+        if(s.hunt==2 && ms-s.huntAt>(heavy ? 5500ull : 3800ull))s.hunt=0;
+        if(!s.hunt && HorizDist(pos,aim)<210.0f) {
+            float dir[3]={aim[0]-pos[0],0.0f,aim[2]-pos[2]};
+            if(!Normalize(dir)){dir[0]=std::cos(s.seed);dir[2]=std::sin(s.seed);}
+            std::memcpy(s.dartTo,dir,12);
+            std::memcpy(s.diveTo,aim,12);
+            s.hunt=1;s.huntAt=ms;
+        }
+        std::memcpy(goal,s.hunt ? s.diveTo : aim,12);
+        if(s.hunt) {
+            const float along=(pos[0]-s.diveTo[0])*s.dartTo[0]+(pos[2]-s.diveTo[2])*s.dartTo[2];
+            if(s.hunt==1 && (along>reach || ms-s.huntAt>12000)) {s.hunt=2;s.huntAt=ms;}
+            const float turn=s.hunt==2 ? (s.seed<5.0f ? 150.0f : -150.0f) : 0.0f;
+            goal[0]+=320.0f*s.dartTo[0]-turn*s.dartTo[2];
+            goal[2]+=320.0f*s.dartTo[2]+turn*s.dartTo[0];
+        }
+        // Start descending on the outbound leg. At hawk speed the approach
+        // alone is too short for Hover to settle from the top of the climb.
+        const float crest=heavy ? 78.0f : 48.0f;
+        const float climb=s.hunt==2 ? Clamp(1.0f-static_cast<float>(ms-s.huntAt)/(heavy ? 5500.0f : 3800.0f),0.0f,1.0f) : 0.0f;
+        OnGround(goal,clear+crest*climb);
+    }
+    Hover(j,KindOf(j),v,pos,goal,goal,speed,kHoverClimb*3.0f,dt);
+    HoldOffGround(j,pos,GroundClearance(pos),dt,ms);
+    Face(j,v,j.m.vel);
+    const bool passing=s.hunt==1 && HorizDist(pos,s.diveTo)<reach;
+    s.curl=Clamp(s.curl+(s.hunt==1 ? 1.8f : -1.3f)*dt,0.0f,1.0f);
+    s.phase=std::fmod(s.phase+2.0f*kPi*primer::MothRate(heavy)*dt,2.0f*kPi);
+    float a[primer::kMothCount],b[primer::kMothCount];
+    primer::MothAngles(heavy,s.phase,s.curl,a,b);
+    Pose(j,v,primer::kMothBones,primer::kMothCount,a,b,nullptr);
+    const bool shed=Cfg().primerFire && passing && s.posed && s.curl>.65f;
+    v[kFireGun]=shed ? 1 : 0;v[kFireMissile]=0;
+    s.fired=shed ? 1 : 0;
+    s.what=!active ? "patrol" : s.hunt==2 ? "climb" : passing ? "scales" : s.hunt ? "pass" : "approach";
+    Debug(j,v,s.what,shed,ms);
 }
 
 // --- The dragonfly ---
@@ -646,11 +733,17 @@ void DragonflyFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
             for(int i=0;i<3;++i)face[i]=pos[i]+way[i]*50.0f;
             what="dart";
         } else if(s.hunt==1) {
-            // Held kStandoff off on its own side, under (a flyer) or over (on the ground); its nose on the target.
-            float from[3]={-to[0],-to[1],-to[2]};
+            // Strafe across the line of sight, closing in before the breakaway.
+            // Keep the horizontal radius even directly above a ground target.
+            const float progress=static_cast<float>(ms-s.huntAt)/static_cast<float>(kStrikeMs);
+            const float pass=std::sin(kPi*progress);
+            const float lateral=(s.seed<5.0f ? -1.0f : 1.0f)*58.0f*pass;
+            float from[3]={-to[0],0.0f,-to[2]};
             if(!Normalize(from))std::memcpy(from,back,12);
-            for(int i=0;i<3;++i)goal[i]=prey.pos[i]+prey.vel[i]*0.3f+from[i]*kStandoff;
-            goal[1]=prey.pos[1]+under;
+            for(int i=0;i<3;++i)goal[i]=prey.pos[i]+prey.vel[i]*0.3f+from[i]*(kStandoff-35.0f*pass);
+            goal[0]-=from[2]*lateral;
+            goal[2]+=from[0]*lateral;
+            goal[1]=prey.pos[1]+under*(1.0f-.35f*pass);
             std::memcpy(face,prey.pos,12);
             arm=true;
             what="strike";
@@ -671,7 +764,8 @@ void DragonflyFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
     const primer::DragonflyInput in{static_cast<float>(ms%600000)*0.001f,arm};
     s.curl=primer::CurlStep(s.curl,in,dt);
     float angle[primer::kDragonflyBoneCount];
-    primer::DragonflyAngles(in,s.curl,angle);
+    s.phase=primer::BeatStep(s.phase,s.curl,dt);
+    primer::DragonflyAngles(in,s.curl,s.phase,angle);
     Pose(j,v,primer::kDragonflyBones,primer::kDragonflyBoneCount,angle,nullptr,nullptr);
     const bool fire=Cfg().primerFire && arm && (!s.posed || s.curl>=primer::kCurlFire) &&
                     OnTarget(v,pos,prey.pos,kNeedleReach,kNeedleCone);
@@ -788,6 +882,7 @@ void PrimerFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms)
     j.m.ready=true;
     BleedHits(j,v,pos);
     if(IsCentipede(j))CentipedeFrame(j,v,pos,dt,ms);
+    else if(IsMoth(j.role))MothFrame(j,v,pos,dt,ms);
     else DragonflyFrame(j,v,pos,dt,ms);
     Trace(j,pos,v,ms);
 }

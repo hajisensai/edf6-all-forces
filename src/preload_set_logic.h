@@ -48,7 +48,7 @@ enum class Item : std::uint8_t {
     zwVehicle0=96,           // .. zwVehicle0+9: zw_vehicle_catalog.h kZwVehicles[k], the Vehicler's vehicle (support_spawn.cpp)
     end=128,
 };
-inline constexpr int kBodyItems=40,kCatchItems=7,kSoldierItems=18,kLowBodies=40;
+inline constexpr int kBodyItems=42,kCatchItems=7,kSoldierItems=18,kLowBodies=40;
 // jet_internal.h Body's indexes this file names (static_assert against Body in preload_set.cpp).
 namespace body {
 enum : int { strike=0, fighter=1, bomber401=2, bomber501_2=3, interceptor=4, multirole=5, carrier=6, drone=7, blast=8,

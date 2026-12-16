@@ -21,7 +21,7 @@ The downloads folder holds one folder per model (SOURCES' folder), each with the
 model_gltf.zip, the download API's gltf flavour (scene.gltf, its buffers and images: the textures at their full
 resolution; the glb flavour caps them at 1024 x 1024, which made the models look blurred). It is read as data only:
 glb_from_zip repacks the zip's members, by the names scene.gltf gives, into one glTF binary that pylib/gltf.py reads;
-nothing is extracted and nothing in it runs. Textures are held to MAX_SIDE on their longer side.
+nothing is extracted and nothing in it runs. Textures retain their source dimensions.
 
 Flying, not parked: the landing gear is left out. The A-10 (bohmerang's series) has it twice, down ("landingOn") and
 stowed with its doors shut ("landingOff"): the stowed one is kept, by node (Source.keep). mgg8's J-20 and MiG-31 have it
@@ -59,7 +59,6 @@ import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import outside_views  # noqa: E402
 
 GLTF_ZIP = 'model_gltf.zip'
-MAX_SIDE = 2048       # px: a texture's longer side at most (the sources' 4096 maps halved: 1.2 cm a texel on the A-10)
 
 DEV_MODELS = r'D:\APP\edf6-models'
 OUT_SUBDIR = 'real_jets'
@@ -402,18 +401,6 @@ def glb_from_zip(path: str) -> bytes:
             + struct.pack('<II', len(blob), 0x004E4942) + bytes(blob))
 
 
-def _fit(rgb):  # noqa: ANN001, ANN202 - numpy array in and out
-    """`rgb` scaled down (Lanczos) to MAX_SIDE on its longer side, if longer."""
-    import numpy as np
-    from PIL import Image
-    h, w = rgb.shape[:2]
-    if max(h, w) <= MAX_SIDE:
-        return rgb
-    k = MAX_SIDE / max(h, w)
-    im = Image.fromarray(rgb, 'RGB').resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
-    return np.asarray(im)
-
-
 def _png(rgb, path: str) -> None:  # noqa: ANN001 - numpy array
     """`rgb` as a PNG; a palette strip (mgg8's 128 x 4 / 256 x 4 colour tables, one colour per texel) blown up PALETTE
     times, nearest, so that each of the game's 4 x 4 compression blocks holds one colour (pylib/real_jet_model.py
@@ -422,8 +409,6 @@ def _png(rgb, path: str) -> None:  # noqa: ANN001 - numpy array
     from PIL import Image
     if min(rgb.shape[:2]) < PALETTE_BELOW:
         rgb = np.repeat(np.repeat(rgb, PALETTE, 0), PALETTE, 1)
-    else:
-        rgb = _fit(rgb)
     Image.fromarray(rgb, 'RGB').save(path)
 
 
@@ -457,8 +442,7 @@ def write_material(folder: str, name: str, mat, glass: bool, green: str) -> list
         Image.new('RGB', (FLAT, FLAT), (128, 128, 255)).save(os.path.join(folder, f'{name}_nm.png'))
     _png(pbr_maps.roughness_metal(mat), os.path.join(folder, f'{name}_rml.png'))
     h, w = df.shape[:2]
-    k = min(1.0, MAX_SIDE / max(h, w)) if min(h, w) >= PALETTE_BELOW else 1.0
-    return [max(1, round(w * k)), max(1, round(h * k))]
+    return [w, h]
 
 
 def write(folder: str, model: str, made: dict) -> dict:
@@ -533,7 +517,7 @@ Changes: the landing gear down, the HUD glass and the navigation lights left out
 source has it too, and its cockpit interior left out); canopies drawn as opaque dark glass, the floor of a canopy closed
 into a solid left out; maps on the second UV set dropped; scaled to
 metres, turned nose-forward, stood on the lowest point and centred; normal maps flipped to DirectX green where needed;
-textures at most 2048 px a side; triangles seen from their back from outside given a back face (the sources draw
+textures at native resolution; triangles seen from their back from outside given a back face (the sources draw
 both sides); converted to the game's model format by the mod's installer, which adds its bones, exhaust points and collision.
 Made by tools/prep_real_jets.py.
 """)

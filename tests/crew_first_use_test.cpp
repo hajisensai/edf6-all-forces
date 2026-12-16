@@ -179,6 +179,11 @@ unsigned int GunshipBoardSeat(void) noexcept{unexpectedHook();return {};}
 void BoardingTick(void) noexcept{unexpectedHook();return;}
 void DebugSpawnFrame(unsigned char *) noexcept{}
 void Edf41Mother401DevTick() noexcept{}   // crew.cpp's DebugSpawnTick calls it (edf41mother401.cpp, not linked here)
+// SharedFrameTick dependencies outside this first-use fixture.
+namespace nanwatch { void Tick() noexcept{} }
+void BlastWaveTick() noexcept{}
+void BlastEffectsTick() noexcept{}
+void BlastPresentTick() noexcept{}
 void UltimateTick() noexcept{}   // crew.cpp's SharedFrameTick plays the ultimate's show (ultimate.cpp, not linked here)
 void BlackholeTick() noexcept{}   // ...and the black hole's (blackhole.cpp, not linked here)
 void BarrageTick() noexcept{}   // ...and the barrages' rounds (barrage.cpp, not linked here)

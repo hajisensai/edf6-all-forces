@@ -1,6 +1,7 @@
 """Prepare a local .blend for the Arsenal Bird model builder before packaging."""
 from __future__ import annotations
 
+import gzip
 import os
 import re
 import shutil
@@ -25,19 +26,19 @@ def _blender_command() -> list[str]:
     return []
 
 
-def _maps(folder: Path, name: str, material: str) -> None:
+def _maps(folder: Path, material: str) -> None:
     from PIL import Image
-    cap = 1024 if name == 'm101' else 2048
 
     def read(channel):
         path = folder / f'{material}_{channel}.raw'
         with Image.open(path) as image:
             rgb = image.convert('RGB')
-            rgb.thumbnail((cap, cap), Image.Resampling.LANCZOS)
         path.unlink()
         return rgb
 
-    read('d').save(folder / f'{material}_df.png')
+    # Preserve native texel density. Keep sharp markings in 4:4:4 and avoid
+    # JPEG chroma loss on the normals and independent material channels.
+    read('d').save(folder / f'{material}_df.jpg', quality=94, subsampling=0, optimize=True)
     read('n').save(folder / f'{material}_nm.png')   # the project's source maps are DirectX normals
     metal, roughness, _ = read('mrec').split()
     Image.merge('RGB', (roughness, metal, Image.new('L', metal.size))).save(folder / f'{material}_rml.png')
@@ -63,5 +64,12 @@ def prepare(source: Path, folder: Path) -> None:
         raise SystemExit(f'Blender 导入失败 / Blender import failed: {source.name}\n{detail}')
     manifest = salvo_model.read_manifest(str(folder))
     for name, entry in manifest['models'].items():
+        # Release ZIP entries are stored verbatim for differential updates.
+        # Compress each OBJ separately without rounding vertices or UVs.
+        obj = folder / f'{name}.obj'
+        with obj.open('rb') as source_obj, (folder / f'{name}.obj.gz').open('wb') as packed:
+            with gzip.GzipFile(filename='', mode='wb', fileobj=packed, compresslevel=6, mtime=0) as stream:
+                shutil.copyfileobj(source_obj, stream)
+        obj.unlink()
         for material in entry['materials']:
-            _maps(folder, name, material)
+            _maps(folder, material)

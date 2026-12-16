@@ -44,7 +44,7 @@ EDF5_DLC_REGISTRY = os.path.join(ROOT, 'edf5port', 'dlc', 'registry.json')
 
 # The panel's tabs, in order (src/debug_spawn.h Category; aircraft and soldiers are the plugin's own rows, written in
 # src/debug_spawn.h: the support calls and the support soldiers).
-CATEGORIES = ('vehicle', 'ours', 'aircraft', 'enemy', 'enemy41', 'soldier')
+CATEGORIES = ('vehicle', 'ours', 'aircraft', 'enemy', 'enemy41', 'soldier', 'lab')
 # Where a row's file is: Root.cpk ('stock'), Mods/OBJECT written by the range's install ('range'), by the installer
 # ('installer', 'edf41', 'edf5dlc').
 SOURCES = ('stock', 'range', 'installer', 'edf41', 'edf5dlc')
@@ -428,6 +428,14 @@ def short(label: str) -> str:
     return label.split('（')[0].strip()
 
 
+LAB_LABELS = {
+    'edf6vc_dragonfly': '蜻蜓 · 空中追击',
+    'edf6vc_centipede': '百足龙虫 · 连放合体',
+    'edf6vc_hawkmoth': '天蛾 · 低空掠飞',
+    'edf6vc_emperor': '皇蛾 · 重型撒粉',
+}
+
+
 def rows() -> list[Row]:
     """Every row, in the panel's order (category, then the registries' order). Imports the range's own module for its
     vehicles (gen.VEHICLES, gen.PLACEABLE_DERIVED)."""
@@ -440,6 +448,9 @@ def rows() -> list[Row]:
     out += [Row(s, label, 'enemy', 'stock', lift, flying, preload) for s, label, flying, lift, preload in STOCK_ENEMIES]
     out += list(edf5dlc_rows())
     out += [r for r in edf41_rows() if r.category == 'enemy41']
+    for sgo, label in LAB_LABELS.items():
+        lift = gen.PRIMER_KINDS[sgo][2]
+        out.append(Row(sgo, label, 'lab', 'installer', lift, sgo != 'edf6vc_centipede', preload=False))
     return out
 
 
@@ -449,6 +460,10 @@ def files_of(row: Row) -> list[str]:
         return edf41_files(row.sgo)
     if row.source == 'edf5dlc':
         return edf5dlc_files(row.sgo)
+    if row.category == 'lab':
+        import vcobjects
+        jet = vcobjects.JETS[row.sgo.replace('edf6vc_', 'edf6tr_') + '_mission']
+        return [row.rel, 'OBJECT/' + jet.file, *dict.fromkeys(path[5:].upper() for path in jet.weapons)]
     if row.source == 'installer':
         return list(next(f for s, _, f in INSTALLER_VEHICLES if s == row.sgo))
     if row.source == 'range':

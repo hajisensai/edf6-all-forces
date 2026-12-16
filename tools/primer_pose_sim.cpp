@@ -59,14 +59,18 @@ int Dragonfly(int argc,char** argv) {
     Bind binds[kDragonflyBoneCount]{};
     for(int i=0;i<kDragonflyBoneCount;++i)std::snprintf(binds[i].name,sizeof(binds[i].name),"%ls",kDragonflyBones[i].name);
     if(!ReadBinds(binds,kDragonflyBoneCount))return 2;
-    float curl=0.0f,t=0.0f;
+    float curl=0.0f,t=0.0f,phase=0.0f;
     const float dt=1.0f/60.0f;
     for(int a=0;a<argc;++a) {
         const float until=std::strtof(argv[a],nullptr);
-        while(t+dt*0.5f<until){t+=dt;curl=CurlStep(curl,DragonflyInput{t,t>=2.0f},dt);}
+        while(t+dt*0.5f<until) {
+            t+=dt;
+            curl=CurlStep(curl,DragonflyInput{t,t>=2.0f},dt);
+            phase=BeatStep(phase,curl,dt);
+        }
         const DragonflyInput in{t,t>=2.0f};
         float angles[kDragonflyBoneCount];
-        DragonflyAngles(in,curl,angles);
+        DragonflyAngles(in,curl,phase,angles);
         std::printf("frame %.2f %s curl=%.2f fire=%d\n",t,in.arm ? "armed" : "cruise",curl,in.arm && curl>=kCurlFire);
         for(int i=0;i<kDragonflyBoneCount;++i)Print(binds[i],kDragonflyBones[i].axis,angles[i],1.0f);
     }
@@ -129,7 +133,24 @@ int CentipedeState(int argc,char** argv) {
     return 0;
 }
 
+int Moth(bool heavy,int argc,char** argv) {
+    using namespace primer;
+    Bind binds[kMothCount]{};
+    for(int i=0;i<kMothCount;++i)std::snprintf(binds[i].name,sizeof(binds[i].name),"%ls",kMothBones[i].name);
+    if(!ReadBinds(binds,kMothCount))return 2;
+    for(int f=0;f<argc;++f) {
+        const float t=std::strtof(argv[f],nullptr);
+        float a[kMothCount],b[kMothCount];
+        MothAngles(heavy,2.0f*kPi*MothRate(heavy)*t,t>=2.0f ? 1.0f : 0.0f,a,b);
+        std::printf("frame %.2f %s\n",t,t>=2.0f ? "pass" : "cruise");
+        for(int i=0;i<kMothCount;++i)Print(binds[i],kMothBones[i].axis,a[i],1.0f,kMothBones[i].axis2,b[i]);
+    }
+    return 0;
+}
+
 int main(int argc,char** argv) {
+    if(argc>=2 && std::strcmp(argv[1],"hawkmoth")==0)return Moth(false,argc-2,argv+2);
+    if(argc>=2 && std::strcmp(argv[1],"emperor")==0)return Moth(true,argc-2,argv+2);
     if(argc>=2 && std::strcmp(argv[1],"dragonfly")==0)return Dragonfly(argc-2,argv+2);
     if(argc>=2 && std::strcmp(argv[1],"centipede")==0)return Centipede(argc-2,argv+2);
     if(argc>=2 && std::strcmp(argv[1],"centipede-state")==0)return CentipedeState(argc-2,argv+2);
