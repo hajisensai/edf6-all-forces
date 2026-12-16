@@ -38,6 +38,7 @@
 // once (stock damage rules then: the GDI as captured).
 #include "blast_wave.h"
 #include "blast_physics_logic.h"
+#include "blast_propagation.h"
 #include "edf_layout.h"
 #include "memory.h"
 #include "gravity.h"
@@ -92,9 +93,6 @@ constexpr std::size_t kQueueSize=0x20+sizeof(CRITICAL_SECTION),kQueueLock=0x20;
 
 // A blast smaller than this (m) is left stock: a spark's, not a charge's.
 constexpr float kLeastRadius=0.5f;
-// The ray of the cover test is lifted off the ground at both ends and stops short of the target (m): the centre is on
-// the ground it hit, the target's point is on its own body.
-constexpr float kRayLift=0.5f,kRayShort=1.0f;
 // The frame a capture was made in: its wave is that old at the first tick that sees it (s).
 constexpr double kFirstAge=1.0/60.0;
 // Waves kept at most (a frame of rockets on a horde: each holds its targets' GDI copies): past it the oldest settles now.
@@ -150,6 +148,7 @@ struct Group {
     blast::Wave wave{};
     blast::Body shape{};
     blast::Vec3 dir{};
+    blast::LaterWaves later{};   // the echoes parted from the first wave (blast_propagation.h)
     gravity::Target mover{};
     double pushedTo=0.0;   // the push given up to this age (s)
     float pending[3]{};    // a dying target's push waiting for its ragdoll (gravity::Launch)
@@ -162,6 +161,7 @@ struct Wave {
     float centre[3]{};
     float radius=0.0f;
     std::vector<Group> groups;
+    blastprop::TraceRef trace;   // the propagation over the real ground, begun when it closes
 };
 
 SRWLOCK lock=SRWLOCK_INIT;
@@ -336,22 +336,6 @@ blast::Body ShapeFor(const gravity::Target& t) noexcept {
     return blast::MassBody(t.kg,vehicle);
 }
 
-// The propagation, phase 1: the free field, or the shadow when the straight line from the centre is blocked by the
-// fixed world (terrain, buildings, cave rock). Phase 2 replaces this with rays and diffraction; the sample is the seam.
-blast::PropagationSample Propagate(const Wave& w,const Group& g) noexcept {
-    blast::Vec3 dir{g.point[0]-w.centre[0],g.point[1]-w.centre[1],g.point[2]-w.centre[2]};
-    const float len=std::sqrt(dir.x*dir.x+dir.y*dir.y+dir.z*dir.z);
-    if(len>1e-3f){dir.x/=len;dir.y/=len;dir.z/=len;} else dir=blast::Vec3{0.0f,1.0f,0.0f};
-    bool blocked=false;
-    if(len>kRayShort+0.5f && MapRayReady()) {
-        const float a[3]={w.centre[0],w.centre[1]+kRayLift,w.centre[2]};
-        const float b[3]={g.point[0]-dir.x*kRayShort,g.point[1]+kRayLift-dir.y*kRayShort,g.point[2]-dir.z*kRayShort};
-        float hit[3];
-        blocked=MapFixedRay(a,b,hit)>=0.0f;
-    }
-    return blocked ? blast::ShadowSample(len,w.radius,dir) : blast::FreeSample(len,w.radius,dir);
-}
-
 // Whether the push is this machine's: the stock knock-back's rule (docs/explosion-re.md §4).
 bool PushesHere(const Group& g,const gravity::Target& t,const unsigned char* gdi) noexcept {
     if(!InSession())return true;
@@ -400,13 +384,15 @@ void FlushAll() noexcept {
 }
 
 void Push(Group& g,double age) noexcept {
-    const double from=g.pushedTo,to=(std::min)(age,blast::TailEnd(g.wave));
-    if(!(to>from)){if(age>=blast::TailEnd(g.wave))g.pushing=false;return;}
+    const double tail=blast::TrainTail(g.wave,g.later);   // every wave that reaches it, each along its own wind
+    const double from=g.pushedTo,to=(std::min)(age,tail);
+    if(!(to>from)){if(age>=tail)g.pushing=false;return;}
     g.pushedTo=to;
-    const double dv=blast::PushDv(g.wave,g.shape,from,to);
-    if(age>=blast::TailEnd(g.wave))g.pushing=false;
-    if(!(std::fabs(dv)>1e-4) || !std::isfinite(dv))return;
-    const float v[3]={static_cast<float>(dv*g.dir.x),static_cast<float>(dv*g.dir.y),static_cast<float>(dv*g.dir.z)};
+    const blast::Vec3 dv=blast::TrainPushDv(g.wave,g.dir,g.later,g.shape,from,to);
+    if(age>=tail)g.pushing=false;
+    const float v[3]={dv.x,dv.y,dv.z};
+    const float speed=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+    if(!(speed>1e-4f) || !std::isfinite(speed))return;
     const gravity::Liveness l=gravity::Update(g.mover);
     if(l==gravity::Liveness::gone){g.pushing=false;return;}
     if(l==gravity::Liveness::live) {
@@ -468,6 +454,7 @@ void BlastWaveTick() noexcept {
     for(auto& w:waves)if(w->open && w->gen!=generation)w->open=false;   // its close never came: closed now, untested
     const bool any=!waves.empty();
     ReleaseSRWLockExclusive(&lock);
+    blastprop::Step();   // the traces' casts (game thread), within the frame's share
     if(!any)return;
     if(!on){FlushAll();return;}
 
@@ -485,12 +472,20 @@ void BlastWaveTick() noexcept {
         if(w.open)continue;
         if(!w.born)w.born=now>static_cast<ULONGLONG>(kFirstAge*1000.0) ? now-static_cast<ULONGLONG>(kFirstAge*1000.0) : 1;
         const double age=static_cast<double>(now-w.born)*0.001;
+        if(!w.trace) {
+            std::vector<const float*> points;
+            for(const auto& g:w.groups)if(!g.dropped)points.push_back(g.point);
+            w.trace=blastprop::Begin(w.centre,w.radius,points.data(),points.size());
+        }
         for(auto& g:w.groups) {
             if(g.settled || g.dropped)continue;
             if(!g.sampled) {
-                const blast::PropagationSample s=Propagate(w,g);
-                g.wave=blast::Apply(blast::FreeField(g.range,w.radius),s);
-                g.dir=s.wind_dir;
+                blast::Arrivals a;
+                if(!blastprop::SampleAt(w.trace,g.point,&a))continue;   // still traced: the front is still near the centre
+                if(!a.n){g.dropped=true;g.gdis.clear();continue;}       // no path reaches it (a bullet's burst, both blocked)
+                g.wave=blast::Apply(blast::FreeField(g.range,w.radius),a.s[0]);
+                g.dir=a.s[0].wind_dir;
+                g.later=blast::Later(g.range,w.radius,a);
                 g.sampled=true;
             }
             if(age<g.wave.ta)continue;
@@ -506,7 +501,7 @@ void BlastWaveTick() noexcept {
             }
             for(auto& c:g.gdis) {
                 if(!c.p)continue;
-                const blast::DamageParts d=blast::BlastDamage(At<float>(c.p,kGdiDamage),g.wave,w.radius);
+                const blast::DamageParts d=blast::TrainBlastDamage(At<float>(c.p,kGdiDamage),g.wave,g.later,w.radius);
                 Put<float>(c.p,kGdiDamage,static_cast<float>(blast::TotalDamage(d)));
                 if(movable) {   // the model pushes it: the stock knock-back off (a building keeps its GDI)
                     Put<float>(c.p,kGdiRadius,0.0f);
@@ -539,5 +534,6 @@ void ResetBlastWave() noexcept {
     waves.clear();   // every target's weak count and every GDI copy released
     ReleaseSRWLockExclusive(&lock);
     openHere.clear();
+    blastprop::Reset();
 }
 }  // namespace crew
