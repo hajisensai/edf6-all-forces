@@ -1656,6 +1656,26 @@ EDF4.1 任务和移植载具呼叫共用的车模由安装器登记归属；从�
 
 4.1 海岸缺失的材质乘算层改用白色恒等层，保留原有沙滩贴图与细节，旧地图缓存会重新生成。4.1 友军使用原武器模型和动作绑定；修复 NPC 原生动作期间被额外瞄准覆盖，以及字幕后缀误裁。战斗机甲第一人称从真实瞄准轴取方向，头部装饰动画和第一人称输出不再反馈成自动转向。
 
+## 开源声明
+
+本项目的源代码以 [MIT 许可证](LICENSE) 开源（Copyright (c) 2026 hajisensai），`autoturret/` 同为 MIT（[autoturret/LICENSE](autoturret/LICENSE)）。MIT 授权只覆盖本项目作者自己写的代码与文档；下列第三方内容按各自的许可证使用，版权归原作者：
+
+| 内容 | 位置 | 许可 |
+|---|---|---|
+| EDFModLoader 插件接口 `PluginAPI.h` | `third_party/EDFModLoader/` | MIT |
+| Recast（导航网格） | `third_party/recastnavigation/` | zlib |
+| EDF6 WeaponLimit v1.0（AnonymousHello，武器记录扩容的做法，已改写移植，不含原代码） | `third_party/EDF6WeaponLimit/LICENSE` | MIT |
+| edf6-cpk（Root.cpk 读取） | `pylib/LICENSE.edf6-cpk` | Unlicense（公有领域） |
+| EDF6 SHKT Editor（Ktaro，移植为 Python） | `pylib/LICENSE.edf6-shkt-editor` | MIT |
+| EfsBufferPool（Ktaro） | `pylib/LICENSE.EfsBufferPool` | MIT |
+| 空袭兵载具 / 炮台模型（Sketchfab） | 各 `models/<文件夹>/LICENSE.txt` | CC BY 4.0 等，作者与链接见各文件 |
+| 座舱模型与照片贴图（Sketchfab、Poly Pizza、Wikimedia Commons） | `models/cockpits/CREDITS_*.txt` | CC BY / CC BY-SA / CC0 / 公有领域，逐项见各文件 |
+| 安装器打包的 Python 库 | 发布包内 `THIRD-PARTY-NOTICES.txt`（`tools/build_release.py` 生成） | 各库自带许可 |
+
+安装时现场生成、不在仓库里的模型包素材（如 FlightGear 的 C-130，GPL v2）按其原许可使用，来源写在对应的说明与生成脚本里。
+
+《地球防卫军》（EARTH DEFENSE FORCE）系列的名称、游戏程序与游戏资源的权利属于 D3 PUBLISHER 与 SANDLOT。本项目是非官方的玩家自制 mod，与上述公司无关，也未获其认可；仓库不分发游戏本体文件，运行需要自行购买的正版游戏（Steam 版）。`edf5port/`、`edf41port/` 等移植目录里来自原作的内容不在 MIT 授权范围内，版权归原权利人。
+
 ## 致谢
 
 - inbeida：通关 EDF4.1 全部离线任务并整理了详细的英文问题报告（2026-11-07）。
