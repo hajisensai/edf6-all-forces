@@ -44,7 +44,7 @@ EDF5_DLC_REGISTRY = os.path.join(ROOT, 'edf5port', 'dlc', 'registry.json')
 
 # The panel's tabs, in order (src/debug_spawn.h Category; aircraft and soldiers are the plugin's own rows, written in
 # src/debug_spawn.h: the support calls and the support soldiers).
-CATEGORIES = ('vehicle', 'ours', 'aircraft', 'enemy', 'enemy41', 'soldier')
+CATEGORIES = ('vehicle', 'ours', 'aircraft', 'enemy', 'enemy41', 'soldier', 'lab')
 # Where a row's file is: Root.cpk ('stock'), Mods/OBJECT written by the range's install ('range'), by the installer
 # ('installer', 'edf41', 'edf5dlc').
 SOURCES = ('stock', 'range', 'installer', 'edf41', 'edf5dlc')
