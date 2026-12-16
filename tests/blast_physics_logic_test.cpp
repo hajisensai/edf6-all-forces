@@ -143,6 +143,33 @@ int main() {
         Check(ant.area<3.15f*1.5f*1.5f && ant.area>1.0f,"the ant's silhouette");
         Check(MassBody(0.0f,false).kg==0.0f && PushDv(FreeField(5.0,10.0),Body{},0.0,1.0)==0.0,"no mass: no push");
     }
+    // The cap on one burst's push, by kind, of the stock throw's order (docs/explosion-re.md §2.3).
+    {
+        Check(HumanBody(100.0f).push==PushClass::human && InsectBody(Shape::ant,1.5f).push==PushClass::insect &&
+              MassBody(40000.0f,true).push==PushClass::vehicle && MassBody(80.0f,false).push==PushClass::body,"the kinds");
+        Check(Within(kMostDvHuman,8.0*std::log(30.0),0.01),"a man: 8 ln R at R 30 m (HumanBase slot 18)");
+        Check(Within(kMostDvInsect,2.0*15.0,1e-9),"an insect: 2 R at R 15 m (slot 47)");
+        Check(kMostDvVehicle<kMostDvHuman && kMostDvBody>=kMostDvHuman,"a hull least, a loose body as an insect");
+        Check(MostPushDv(PushClass::human)==kMostDvHuman && MostPushDv(PushClass::vehicle)==kMostDvVehicle,"by kind");
+        // A man 1 m from a 30 m blast is pushed at about 62 m/s, twice the cap; capped, every step together stays within it.
+        const Wave w=FreeField(1.0,30.0);
+        const Body man=HumanBody(100.0f);
+        Check(PushDv(w,man,0.0,1.0)>kMostDvHuman,"uncapped, a man at 1 m of a 30 m blast flies off");
+        double given=0.0;
+        float sum=0.0f;
+        for(int i=0;i<200;++i) {
+            const double t0=i*0.005,t1=t0+0.005;
+            const Vec3 v=CapPushDv(Vec3{static_cast<float>(PushDv(w,man,t0,t1)),0.0f,0.0f},MostPushDv(man.push),&given);
+            sum+=v.x;
+        }
+        Check(Within(sum,kMostDvHuman,1e-3) && Within(given,kMostDvHuman,1e-9),"capped: the burst's whole push is the cap");
+        double g2=0.0;
+        const Vec3 small=CapPushDv(Vec3{3.0f,4.0f,0.0f},kMostDvHuman,&g2);
+        Check(small.x==3.0f && small.y==4.0f && Within(g2,5.0,1e-9),"under the cap: as it is");
+        double g3=kMostDvHuman;
+        const Vec3 none=CapPushDv(Vec3{3.0f,4.0f,0.0f},kMostDvHuman,&g3);
+        Check(none.x==0.0f && none.y==0.0f,"the cap spent: nothing more");
+    }
     std::printf("blast_physics_logic: %d checks passed\n",checks);
     return 0;
 }

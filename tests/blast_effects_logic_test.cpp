@@ -166,6 +166,15 @@ int main() {
         const double dv=InflowDv(10.0,soldier,1.0);
         Check(dv>0.0 && dv<1.0,"a soldier leans in a 10 m/s wind, he is not thrown");
         Check(InflowDv(10.0,blast::MassBody(30000.0f,true),1.0)<0.1*dv,"a tank barely moves");
+        Check(Within(InflowDvRelative(10.0,0.0,soldier,1.0),dv,1e-9),"at rest: the drag of the whole wind");
+        Check(InflowDvRelative(10.0,5.0,soldier,1.0)<dv,"moving with it: less");
+        Check(InflowDvRelative(10.0,10.0,soldier,1.0)==0.0 && InflowDvRelative(10.0,12.0,soldier,1.0)==0.0,
+              "at the wind's speed or past it: no more");
+        const blast::Body feather=blast::HumanBody(0.5f);
+        Check(InflowDvRelative(10.0,2.0,feather,1.0)<=8.0+1e-9,"never past the wind, however light");
+        double v=0.0;
+        for(int i=0;i<200;++i)v+=InflowDvRelative(10.0,v,soldier,0.2);
+        Check(v<=10.0+1e-9 && v>5.0,"twenty seconds of it: drawn in at the wind's speed at most");
     }
 
     // ---- a building part

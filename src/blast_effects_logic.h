@@ -316,6 +316,14 @@ inline double InflowDv(double u,const blast::Body& b,double dt) noexcept {
     if(!(b.kg>0.0f) || !(u>0.0) || !(dt>0.0))return 0.0;
     return 0.5*blast::kRho0*b.cd*b.area*u*u*dt/b.kg;
 }
+// The same on a body already moving `toward` m/s toward the centre: the drag is on its speed through the air (u less
+// that), and never takes it past the wind itself (nor, in a step, past its kind's cap, blast_physics_logic.h
+// MostPushDv): a thermal of 20 s draws a soldier in at the wind's speed, not ever faster.
+inline double InflowDvRelative(double u,double toward,const blast::Body& b,double dt) noexcept {
+    const double rel=u-toward;
+    if(!(rel>0.0) || !std::isfinite(rel))return 0.0;
+    return (std::min)((std::min)(InflowDv(rel,b,dt),rel),blast::MostPushDv(b.push));
+}
 
 // --------------------------------------------------------------------------------------------------- a building part
 // A building part (DSTR, building_structure_data.h Part: its box in the building's frame, `mass` the occupied voxel

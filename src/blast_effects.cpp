@@ -302,7 +302,9 @@ void ThermalPush(const Thermal& th,const blastfx::Thermal& s,double dt) noexcept
         if(!gravity::Position(t,at))continue;
         const float dx=th.foot[0]-at[0],dz=th.foot[2]-at[2],r=std::sqrt(dx*dx+dz*dz);
         if(!(r>0.5f))continue;
-        const double dv=blastfx::InflowDv(blastfx::InflowSpeed(s,r),BlastWaveShape(t),dt);
+        float vel[3]={0.0f,0.0f,0.0f};
+        const double toward=gravity::Velocity(t,vel) ? (vel[0]*dx+vel[2]*dz)/r : 0.0;   // its speed toward the foot already
+        const double dv=blastfx::InflowDvRelative(blastfx::InflowSpeed(s,r),toward,BlastWaveShape(t),dt);
         if(!(dv>1e-3) || !std::isfinite(dv))continue;
         const float v[3]={static_cast<float>(dv*dx/r),0.0f,static_cast<float>(dv*dz/r)};
         if(gravity::Update(t)==gravity::Liveness::live)gravity::AddVelocity(t,v);

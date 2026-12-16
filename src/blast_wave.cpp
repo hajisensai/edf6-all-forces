@@ -155,6 +155,7 @@ struct Group {
     blast::LaterWaves later{};   // the echoes parted from the first wave (blast_propagation.h)
     gravity::Target mover{};
     double pushedTo=0.0;   // the push given up to this age (s)
+    double dvGiven=0.0;    // m/s given so far (blast_physics_logic.h CapPushDv: at most MostPushDv for its kind)
     float pending[3]{};    // a dying target's push waiting for its ragdoll (gravity::Launch)
     blastfrag::Hit frag{}; // its armour and the pieces that reach it (blast_fragments.h), sampled with the wave
 };
@@ -400,11 +401,15 @@ void Push(Group& g,double age) noexcept {
     const double from=g.pushedTo,to=(std::min)(age,tail);
     if(!(to>from)){if(age>=tail)g.pushing=false;return;}
     g.pushedTo=to;
-    const blast::Vec3 dv=blast::TrainPushDv(g.wave,g.dir,g.later,g.shape,from,to);
+    const blast::Vec3 raw=blast::TrainPushDv(g.wave,g.dir,g.later,g.shape,from,to);
     if(age>=tail)g.pushing=false;
+    const float rawSpeed=std::sqrt(raw.x*raw.x+raw.y*raw.y+raw.z*raw.z);
+    if(!(rawSpeed>1e-4f) || !std::isfinite(rawSpeed))return;
+    // The burst's whole push on it within its kind's cap (the stock throw's order: blast_physics_logic.h MostPushDv).
+    const blast::Vec3 dv=blast::CapPushDv(raw,blast::MostPushDv(g.shape.push),&g.dvGiven);
     const float v[3]={dv.x,dv.y,dv.z};
     const float speed=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
-    if(!(speed>1e-4f) || !std::isfinite(speed))return;
+    if(!(speed>1e-4f)){g.pushing=false;return;}   // the cap reached: nothing more from this burst
     const gravity::Liveness l=gravity::Update(g.mover);
     if(l==gravity::Liveness::gone){g.pushing=false;return;}
     if(l==gravity::Liveness::live) {

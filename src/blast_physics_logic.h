@@ -263,7 +263,36 @@ inline double ReflectedPressure(double ps) noexcept {
 
 // What a body is to the wind: its mass (kg), the area it shows the blast (m^2), its drag coefficient and its size across
 // the wind (m: the reflection on its front face clears in 3 size / U, Glasstone & Dolan 1977 §4.06).
-struct Body { float kg=0,area=0,cd=1,depth=0; };
+// `push`: the kind of target it is, for the cap on what one burst may give it (MostPushDv).
+enum class PushClass : std::uint8_t { human, insect, vehicle, body };
+struct Body { float kg=0,area=0,cd=1,depth=0; PushClass push=PushClass::body; };
+// The most velocity one burst may give a body (m/s, every wave and every frame of it together), by its kind: the
+// order of the stock throw (docs/explosion-re.md §2.3), so a bad sample (a reflection piled up in a corner, a body read
+// far too light) never flings a target off the map. Tuning constants, not physics (as kDamageMostRatio):
+//  - a man: the stock HumanBase slot 18 throws the downed body at 8 ln(R) whatever its distance: 27 m/s for a common
+//    large blast (R 30 m; 18 at R 10, 31 at R 50).
+//  - a giant insect: the stock slot 47 launches it at about 2 R: 30 m/s for R 15.
+//  - a vehicle: the stock gives none; a hull of tonnes takes little from the wave anyway: 10 m/s.
+//  - anything else (a corpse's ragdoll, a crate, debris): as an insect, 30 m/s.
+constexpr double kMostDvHuman=27.0,kMostDvInsect=30.0,kMostDvVehicle=10.0,kMostDvBody=30.0;
+inline double MostPushDv(PushClass c) noexcept {
+    switch(c) {
+    case PushClass::human:return kMostDvHuman;
+    case PushClass::insect:return kMostDvInsect;
+    case PushClass::vehicle:return kMostDvVehicle;
+    default:return kMostDvBody;
+    }
+}
+// `dv` cut so the burst's total (`given` m/s so far, its pieces' lengths added) stays within `most`; `given` grows by
+// what is let through.
+inline Vec3 CapPushDv(Vec3 dv,double most,double* given) noexcept {
+    const double len=std::sqrt(static_cast<double>(dv.x)*dv.x+static_cast<double>(dv.y)*dv.y+static_cast<double>(dv.z)*dv.z);
+    const double room=(std::max)(0.0,most-(given ? *given : 0.0));
+    if(!(len>0.0) || !std::isfinite(len))return Vec3{};
+    const double k=len>room ? room/len : 1.0;
+    if(given)*given+=len*k;
+    return Vec3{static_cast<float>(dv.x*k),static_cast<float>(dv.y*k),static_cast<float>(dv.z*k)};
+}
 // The impulse (N s) the wave gives the body between t0 and t1 (s after the burst), along the wind (negative: back
 // toward the centre). Two loads (§2), integrated over the window within [ta, ta + 4 td]:
 //  - the diffraction load: while the front is engulfed, its face holds the reflected pressure and the back face none of
@@ -332,6 +361,7 @@ inline Body InsectBody(Shape s,float r) noexcept {
     b.area=static_cast<float>(row.silhouette*kPi*rr*rr);
     b.cd=row.cd;
     b.depth=static_cast<float>(rr);
+    b.push=PushClass::insect;
     return b;
 }
 // A man (the human soldiers, the NPCs): `kg` its SGO mass (100 when it has none), 0.8 m^2 standing, 1.2, 0.3 m deep.
@@ -340,7 +370,7 @@ inline Body InsectBody(Shape s,float r) noexcept {
 inline Body HumanBody(float kg) noexcept {
     const float m=kg>0.0f ? kg : 100.0f;
     const float scale=std::cbrt(m/100.0f);
-    return Body{m,0.8f*scale*scale,1.2f,0.3f*scale};
+    return Body{m,0.8f*scale*scale,1.2f,0.3f*scale,PushClass::human};
 }
 // Anything else of a known mass: a vehicle (its total mass), a corpse's ragdoll, a container, a debris piece. Its
 // envelope from a bulk density (a vehicle's hull is mostly air: a 40 t tank's 7 x 3.5 x 2.5 m envelope is about 300
@@ -350,7 +380,7 @@ inline Body MassBody(float kg,bool vehicle) noexcept {
     if(!(kg>0.0f))return Body{};
     const double rho=vehicle ? 300.0 : 600.0;
     const double side=std::cbrt(kg/rho);
-    return Body{kg,static_cast<float>(side*side),1.05f,static_cast<float>(side)};
+    return Body{kg,static_cast<float>(side*side),1.05f,static_cast<float>(side),vehicle ? PushClass::vehicle : PushClass::body};
 }
 // The velocity change of a body from the wave between t0 and t1 (m/s along the wind; negative: toward the centre).
 inline double PushDv(const Wave& w,const Body& b,double t0,double t1) noexcept {
