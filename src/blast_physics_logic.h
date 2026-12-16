@@ -42,7 +42,10 @@ constexpr double kTailTd=4.0;
 // The P-I asymptotes (Baker et al. 1983 ch. 9, above).
 constexpr double kDamagePc=70.0e3;    // Pa
 constexpr double kDamageIc=260.0;     // Pa s
-// A target nearer the centre than half the stock radius takes more than the stock damage, never past this many times it.
+// The cap near the centre (the user, 2026-12-16: the bare P-I curve gave about 26 times the stock damage within 1 m of
+// the burst, far too much): a target nearer than half the stock radius takes more than the stock damage, never past
+// this many times it. A tuning constant, not physics: raise it for deadlier point-blank hits, 1 keeps the stock damage
+// as the most any blast deals.
 constexpr double kDamageMostRatio=2.0;
 
 // The charge a stock radius is: W^(1/3) (kg^(1/3)) and W (kg TNT).
@@ -238,6 +241,18 @@ inline double DamageRatio(const Wave& w,double stockRadius) noexcept {
     if(!(e0>0.0) || !w)return 0.0;
     return std::min(kDamageMostRatio,Load(w.ps,w.impulse)/e0);
 }
+
+// The damage one target takes from one burst: the blast's (the stock damage times DamageRatio, capped above) plus the
+// other sources the burst has, each computed on its own and added here. Phase 1 has the blast alone (fragments 0);
+// phase 2's fragments (a cased round's side spray by its body's axis, each piece against a penetration threshold)
+// come in as `fragments`, their own damage, never through the blast's cap.
+struct DamageParts { double blast=0,fragments=0; };
+inline DamageParts BlastDamage(double stockDamage,const Wave& w,double stockRadius) noexcept {
+    DamageParts d;
+    d.blast=stockDamage>0.0 ? stockDamage*DamageRatio(w,stockRadius) : 0.0;
+    return d;
+}
+inline double TotalDamage(const DamageParts& d) noexcept { return std::max(0.0,d.blast)+std::max(0.0,d.fragments); }
 
 // The normally reflected overpressure of an incident Ps (Rankine-Hugoniot, gamma 1.4; Kinney & Graham ch. 5, Glasstone
 // & Dolan, "The Effects of Nuclear Weapons" 1977 §3.78): Pr = 2 Ps (7 P0 + 4 Ps) / (7 P0 + Ps), from 2 Ps (weak) to 8 Ps.

@@ -158,7 +158,7 @@ void WordAndRoom() {
     hostcfg::Word w;
     strcpy_s(w.version,"0.8.0");w.features=kFeatures;w.vanillaRecruit=true;w.npcFreeSquadCover=false;
     char text[kWordMost];
-    Expect(FormatWord(w,text,sizeof(text)) && !std::strcmp(text,"7;v=0.8.0;f=77FF;r=1;c=0;m=0;s=1,40000,150,12500,8000;d=0;t=3F800000;n=00000000000000000000000000000000;p=00000000000000000000000000000000;k=;g=0000000000000000"),"the word");
+    Expect(FormatWord(w,text,sizeof(text)) && !std::strcmp(text,"7;v=0.8.0;f=F7FF;r=1;c=0;m=0;s=1,40000,150,12500,8000;d=0;t=3F800000;n=00000000000000000000000000000000;p=00000000000000000000000000000000;k=;g=0000000000000000"),"the word");
     hostcfg::Word back;
     Expect(ParseWord(text,back) && !std::strcmp(back.version,"0.8.0") && back.features==kFeatures && back.vanillaRecruit &&
            !back.npcFreeSquadCover && !back.commander,"parsed back");
@@ -328,6 +328,25 @@ void Commander() {
     Expect(!CommanderAtSync(true,false,true,true,false,true,0,kFeatures),"a guest whose host has it off: off");
     Expect(!CommanderAtSync(true,false,true,false,false,true,0,kFeatures),"a guest whose host published no word: off");
 }
+// The explosion model (blast_wave.cpp): the host's switch (its word's kStateExplosionModel), every member's build.
+void ExplosionModel() {
+    using namespace crew::hostcfg;
+    Expect(ExplosionModelAtSync(false,false,true,false,false,false,5,0) && !ExplosionModelAtSync(false,false,false,true,true,true,0,kFeatures),
+           "offline: this machine's ini alone");
+    Expect(ExplosionModelAtSync(true,true,true,false,false,true,0,kFeatures),"the host by its own ini, every member has it");
+    Expect(!ExplosionModelAtSync(true,true,true,false,false,true,1,kFeatures),"a member without a word: off for all");
+    Expect(!ExplosionModelAtSync(true,true,true,false,false,true,0,kFeatures&~kFeatExplosionModel),"a member's build without it: off for all");
+    Expect(!ExplosionModelAtSync(true,true,true,false,false,false,0,kFeatures),"the room not read: off");
+    Expect(ExplosionModelAtSync(true,false,false,true,true,true,0,kFeatures),"a guest by the host's word, whatever its own ini");
+    Expect(!ExplosionModelAtSync(true,false,true,true,false,true,0,kFeatures),"a guest whose host has it off: off");
+    Expect(!ExplosionModelAtSync(true,false,true,false,false,true,0,kFeatures),"a guest whose host published no word: off");
+    Word w;
+    w.features=kFeatures|kStateExplosionModel;
+    char text[kWordMost];
+    Word back;
+    Expect(FormatWord(w,text,sizeof(text)) && ParseWord(text,back) && (back.features&kStateExplosionModel) &&
+           (back.features&kFeatures)==kFeatures,"the host's switch rides in f= beside the features");
+}
 }  // namespace
 
 // The room protocol's EDF6Coop: 2.11.0 and later (coop_attr.h kRoomCoop*).
@@ -356,6 +375,7 @@ int main() {
     WordAndRoom();
     GunnerSeat();
     Commander();
+    ExplosionModel();
     std::printf("coop_attr_test: %d/%d checks passed\n",checks-failures,checks);
     return failures ? 1 : 0;
 }

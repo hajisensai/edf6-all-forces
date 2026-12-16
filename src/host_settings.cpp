@@ -26,6 +26,7 @@ std::atomic<bool> hostSilent{false};              // a guest whose host publishe
 std::atomic<bool> bikeGunner{true};               // this mission's 408 gunner seat (Edf41BikeGunnerAllowed)
 std::atomic<bool> commander{false};               // this mission's commander mode (CommanderModeInEffect)
 std::atomic<bool> hostBuildingPhysics{false};
+std::atomic<int> explosionModel{-1};              // this mission's explosion model as decided online; -1: offline, the ini
 // The host's ScopeSpread values as a guest (hostScopeSet), under scopeLock: read by every player round (scope_spread.cpp).
 bool hostScopeSet=false;
 scopespread::Params hostScope{};
@@ -53,6 +54,7 @@ Word Mine() noexcept {
     strncpy_s(w.version,EDF6VC_VERSION,_TRUNCATE);
     w.features=kFeatures|(roompack::ChecksRoomTerrain() ? kStateRoomDig : 0u);   // the dig state: room_pack.h
     if(Cfg().terrainDestruction && BuildingHooksReady())w.features|=kStateBuildingPhysics;
+    if(Cfg().explosionModel)w.features|=kStateExplosionModel;
     w.vanillaRecruit=Cfg().vanillaRecruit;
     w.npcFreeSquadCover=Cfg().npcFreeSquadCover;
     w.commander=Cfg().commanderMode;
@@ -160,6 +162,17 @@ void Read(bool mission) noexcept {
         const bool command=CommanderAtSync(room.inRoom!=0,room.isHost!=0,Cfg().commanderMode,hostWord,host.commander,surveyed,
                                            survey.builds.silent,survey.common);
         commander.store(command);
+        if(room.inRoom) {
+            const bool blast=ExplosionModelAtSync(true,room.isHost!=0,Cfg().explosionModel,hostWord,
+                                                  hostWord && (host.features&kStateExplosionModel)!=0,surveyed,
+                                                  survey.builds.silent,survey.common);
+            const int now=blast ? 1 : 0;
+            if(explosionModel.exchange(now)!=now || blast!=Cfg().explosionModel)
+                Log("HOSTCFG this mission's explosion model: %s",blast ? "on" :
+                    "off (the host's setting, a member's All Forces without it, or the room not read)");
+        } else {
+            explosionModel.store(-1);
+        }
         const bool wanted=room.isHost ? Cfg().commanderMode : hostWord && host.commander;
         if(command || wanted || Cfg().commanderMode)
             Log("HOSTCFG this mission's commander mode: %s",command ? "on" : wanted ?
@@ -193,6 +206,7 @@ void HostSettingsMissionSync() noexcept { Read(true); }
 void HostSettingsOfflineMission() noexcept {
     hostBuildingPhysics.store(false);
     preload::DecideOffline();
+    explosionModel.store(-1);   // offline: the ini, live (ExplosionModelInEffect)
     const bool command=CommanderAtSync(false,false,Cfg().commanderMode,false,false,false,0,0);
     if(commander.exchange(command)!=command || command)Log("HOSTCFG an offline mission: commander mode %s (this machine's ini)",command ? "on" : "off");
     const bool open=BikeGunnerOffline();
@@ -210,6 +224,10 @@ bool NpcFreeSquadCoverInEffect() noexcept {
 }
 bool Edf41BikeGunnerAllowed() noexcept { return bikeGunner.load(std::memory_order_relaxed); }
 bool CommanderModeInEffect() noexcept { return commander.load(std::memory_order_relaxed); }
+bool ExplosionModelInEffect() noexcept {
+    const int m=explosionModel.load(std::memory_order_relaxed);
+    return m>=0 ? m!=0 : Cfg().explosionModel;
+}
 SupportRules SupportRulesInEffect() noexcept {
     AcquireSRWLockShared(&scopeLock);
     const SupportRules r=supportRules;

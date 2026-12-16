@@ -92,6 +92,23 @@ int main() {
         Check(DamageRatio(Apply(FreeField(0.5*r0,r0),ShadowSample(0.5*r0,r0,Vec3{1,0,0})),r0)<0.6,"less behind cover");
     }
 
+    // The cap near the centre: never past kDamageMostRatio times the stock damage, however close (the bare curve gives
+    // about 26 times within 1 m); a small charge's centre, impulse-bound, may stay under it. Fragments add on their own.
+    for(double r0:{2.0,10.0,40.0}) {
+        for(double d=0.0;d<=0.5*r0;d+=0.01*r0) {
+            const DamageParts p=BlastDamage(100.0,FreeField(d,r0),r0);
+            Check(p.blast<=100.0*kDamageMostRatio+1e-9 && p.blast>0.0,"the blast damage near the centre stays under the cap");
+        }
+        const double centre=BlastDamage(100.0,FreeField(0.0,r0),r0).blast;
+        Check(centre>100.0 && centre<=100.0*kDamageMostRatio+1e-9,"at the centre: more than stock, at most the cap");
+    }
+    {
+        DamageParts p=BlastDamage(100.0,FreeField(5.0,10.0),10.0);
+        Check(Within(TotalDamage(p),100.0,1e-6),"phase 1: the blast alone");
+        p.fragments=40.0;
+        Check(Within(TotalDamage(p),140.0,1e-6),"a fragment source adds on its own");
+    }
+
     // The propagation sample: the free one keeps the wave, the shadow weakens and delays it; Apply keeps both scales.
     {
         const Wave free=FreeField(5.0,10.0);
