@@ -169,6 +169,8 @@ std::vector<std::unique_ptr<Wave>> waves;   // under lock
 std::uint32_t generation=1;                 // under lock: the tick's count
 
 // The waves this thread has open (nested invocations: a kill in one settle sets off another), by the stock queue.
+// An entry is followed only while its generation is the current one: a wave is freed only once closed (its entry gone,
+// or its generation past) or at a reset (which moves the generation on).
 struct Open { void* stockQueue; Wave* wave; std::uint32_t gen; };
 thread_local std::vector<Open> openHere;
 thread_local int notBlast=0;   // inside a direct hit or a burning area's tick
@@ -472,9 +474,11 @@ void BlastWaveTick() noexcept {
     const ULONGLONG now=GameMs();
     std::vector<Due> due;
     AcquireSRWLockExclusive(&lock);
-    while(waves.size()>kMostWaves) {   // the oldest settles now, stock
-        for(auto& g:waves.front()->groups)if(!g.settled && !g.dropped)due.push_back(Due{std::move(g.target),std::move(g.gdis)});
-        waves.erase(waves.begin());
+    // Too many travelling: the oldest closed ones settle now, stock (an open one is a pass still running: never taken).
+    for(auto it=waves.begin();waves.size()>kMostWaves && it!=waves.end();) {
+        if((*it)->open){++it;continue;}
+        for(auto& g:(*it)->groups)if(!g.settled && !g.dropped)due.push_back(Due{std::move(g.target),std::move(g.gdis)});
+        it=waves.erase(it);
     }
     for(auto& wp:waves) {
         Wave& w=*wp;
@@ -531,6 +535,7 @@ void BlastWaveTick() noexcept {
 
 void ResetBlastWave() noexcept {
     AcquireSRWLockExclusive(&lock);
+    ++generation;    // any thread's open entry is stale now: never followed to a wave freed here
     waves.clear();   // every target's weak count and every GDI copy released
     ReleaseSRWLockExclusive(&lock);
     openHere.clear();
