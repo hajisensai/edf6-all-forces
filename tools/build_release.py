@@ -137,6 +137,9 @@ README = """EDF6VehicleCrew {version}（空中支援 / 载具乘员插件）
   安装器输入 3 = 下载最新测试版；输入 4 = 回传日志（插件日志、设置、版本、最近的崩溃转储，游戏开着也能传）。
 
 杀毒软件可能误报 PyInstaller 打包的 exe，这是打包方式本身的常见误报。
+
+许可：GPL-3.0-or-later（全文见 LICENSE.txt），源代码 https://github.com/hajisensai/edf6-all-forces
+  第三方组件的许可见 THIRD-PARTY-NOTICES.txt。非官方 mod，与 D3 PUBLISHER / SANDLOT 无关。
 """
 
 # The same for English players (README.txt in the zip beside 说明.txt; the installer itself follows Windows' display
@@ -225,6 +228,9 @@ Testing (with the developer):
   dumps; works with the game open).
 
 Antivirus software may flag an exe packed by PyInstaller; that is a common false positive of the packing itself.
+
+Licence: GPL-3.0-or-later (full text in LICENSE.txt); source code: https://github.com/hajisensai/edf6-all-forces
+  Third-party components' licences: THIRD-PARTY-NOTICES.txt. An unofficial mod, not affiliated with D3 PUBLISHER / SANDLOT.
 """
 
 
@@ -556,6 +562,8 @@ def main(argv: list[str]) -> int:
             z.writestr('说明.txt', README.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
             z.writestr('README.txt', README_EN.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
             z.writestr('THIRD-PARTY-NOTICES.txt', notices().replace('\n', '\r\n').encode('utf-8'))
+            with open(os.path.join(ROOT, 'LICENSE'), encoding='utf-8') as h:   # GPL: the binaries ship with its text
+                z.writestr('LICENSE.txt', h.read().replace('\n', '\r\n').encode('utf-8'))
             for src, arc in release_models(arsenal_folder):
                 z.write(src, arc)
     release_index.append(Path(zpath))
