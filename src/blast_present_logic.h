@@ -108,4 +108,21 @@ inline Muffle MuffleOf(float pressureScale) noexcept {
     return m;
 }
 
+// ---- the bursts kept (blast_present.cpp's slots) ----
+// Bursts of one moment at one place (a salvo, a cluster's bomblets, the stock effect called twice for one blast) are
+// kept as one, the stronger: within kMergeMs of each other, their centres within kMergeReachRadii of the larger stock
+// radius (at least kMergeLeast m).
+constexpr double kMergeMs=100.0,kMergeReachRadii=0.5,kMergeLeast=2.0;
+inline bool SameBurst(double apartM,double apartMs,double radiusA,double radiusB) noexcept {
+    if(!(apartM>=0.0) || !(apartMs>=0.0))return false;
+    return apartMs<=kMergeMs && apartM<=(std::max)(kMergeLeast,kMergeReachRadii*(std::max)(radiusA,radiusB));
+}
+// What a kept burst is worth to the camera when every slot is taken: one still to shake over one whose shake is done (a
+// ring left to draw), then the one felt more (its stock radius over its distance, the scaled distance's inverse: a
+// grenade at 10 m over a bomb at 2 km). The least worth is let go; a new burst worth less than every kept one is not kept.
+inline double KeepPriority(double stockRadius,double range,bool shaken) noexcept {
+    const double felt=(std::max)(0.0,stockRadius)/(std::max)(1.0,range);
+    return shaken ? felt*1.0e-6 : felt;
+}
+
 }  // namespace crew::blast::present

@@ -13,6 +13,9 @@
 //   - each frame, a charge big enough (RingWanted) has its ring of puffs moved out to the front's real radius
 //     (FrontRadius, the same table): gpufx::QueueShockRing, a dust ring too while the burst is low.
 // Model off: the call is made as it was. Only this machine's own effects call these sites: no message.
+// Threads: both sites are reached only from the game thread (the burst effects' callers are bullets' slot 5, slot 18 / 48
+// from the damage settles of objects' slot 4 / 5, the mission script; Havok's contact callbacks only queue damage:
+// docs/explosion-re.md §10). Keep still casts nothing: the ground under a burst is looked for by the tick.
 #include "blast_present.h"
 #include "blast_present_logic.h"
 #include "blast_propagation.h"
@@ -63,33 +66,60 @@ struct Burst {
     blast::PropagationSample way{};
     double lastRing=0.0;     // the radius of the last ring made (m)
     float ground=0.0f;       // the ground under the centre; NaN: the burst is not low
+    bool probed=false;       // the ground looked for (the tick's: no ray from the hook)
 };
 Burst bursts[kMostBursts];
-int nextSlot=0;
-SRWLOCK lock=SRWLOCK_INIT;   // the hook may be called from another thread than the tick's
+float lastEye[3]{};          // the camera at the last tick (the slots' worth)
+bool haveEye=false;
+SRWLOCK lock=SRWLOCK_INIT;   // the hook is called from the game thread (docs/explosion-re.md §10); the lock all the same
 
+float Distance(const float* a,const float* b) noexcept {
+    const float x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];
+    return std::sqrt(x*x+y*y+z*z);
+}
+
+// The burst kept (no game call, no ray: only the record; its ground is the tick's to find). One moment at one place
+// is one burst, the stronger (blast_present_logic.h SameBurst); every slot taken, the least felt one gives way, and a
+// new burst felt less than every kept one is not kept (KeepPriority): never a near burst for a far one.
 bool Keep(const float* pos,float strength,bool big) noexcept {
+    namespace pr=blast::present;
     if(!pos || !ExplosionModelInEffect())return false;
-    const double r=blast::present::StockRadiusOfShake(strength,big);
+    const double r=pr::StockRadiusOfShake(strength,big);
     if(!(r>=kLeastRadius) || !std::isfinite(r))return false;
     const float c[3]{pos[0],pos[1],pos[2]};
     if(!std::isfinite(c[0]+c[1]+c[2]))return false;
-    float ground=std::nanf("");
-    if(blast::present::RingWanted(r)) {   // low enough for dust: the ground within the stock radius's half under it
-        float y=0.0f;
-        const float depth=static_cast<float>((std::max)(4.0,0.5*r));
-        if(ScorchGroundAt(c[0],c[1]+0.5f,c[2],c[1]-depth,&y) && std::isfinite(y))ground=y;
-    }
+    const ULONGLONG now=GameMs();
     AcquireSRWLockExclusive(&lock);
+    for(Burst& b:bursts) {
+        if(!b.live || b.born>now || !pr::SameBurst(Distance(b.centre,c),static_cast<double>(now-b.born),b.radius,r))continue;
+        if(r>b.radius) {   // the stronger's place and size; its ring and shake as the kept one's so far
+            std::memcpy(b.centre,c,sizeof(c));
+            b.radius=static_cast<float>(r);
+            b.probed=false;b.ground=0.0f;
+            b.seen=false;b.frames=0;
+        }
+        ReleaseSRWLockExclusive(&lock);
+        return true;
+    }
     Burst* slot=nullptr;
     for(Burst& b:bursts)if(!b.live){slot=&b;break;}
-    if(!slot){slot=&bursts[nextSlot];nextSlot=(nextSlot+1)%kMostBursts;}   // all busy: the oldest's place
+    if(!slot) {
+        const auto worth=[](const float* at,double radius,bool shaken) noexcept {
+            return pr::KeepPriority(radius,haveEye ? Distance(lastEye,at) : 1.0,shaken);
+        };
+        double least=worth(bursts[0].centre,bursts[0].radius,bursts[0].shaken);
+        slot=&bursts[0];
+        for(Burst& b:bursts) {
+            const double v=worth(b.centre,b.radius,b.shaken);
+            if(v<least){least=v;slot=&b;}
+        }
+        if(worth(c,r,false)<=least){ReleaseSRWLockExclusive(&lock);return true;}   // felt less than every kept one
+    }
     *slot=Burst{};
     slot->live=true;
     std::memcpy(slot->centre,c,sizeof(c));
     slot->radius=static_cast<float>(r);
-    slot->born=GameMs();
-    slot->ground=ground;
+    slot->born=now;
     ReleaseSRWLockExclusive(&lock);
     return true;
 }
@@ -125,10 +155,6 @@ void ShakeCamera(const float* at,float strength) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
-float Distance(const float* a,const float* b) noexcept {
-    const float x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];
-    return std::sqrt(x*x+y*y+z*z);
-}
 }  // namespace
 
 bool InstallBlastPresent() noexcept {
@@ -160,12 +186,22 @@ void BlastPresentTick() noexcept {
         return;
     }
     float eye[3]{};
-    const bool haveEye=ListenerAt(eye);
+    haveEye=ListenerAt(eye);
+    if(haveEye)std::memcpy(lastEye,eye,sizeof(eye));
     const ULONGLONG now=GameMs();
     for(Burst& b:bursts) {
         if(!b.live)continue;
         const double age=static_cast<double>(now-b.born)*0.001;
         if(age>kMostAge){b=Burst{};continue;}
+        if(!b.probed) {   // low enough for dust: the ground within the stock radius's half under it (here: the game thread)
+            b.probed=true;
+            b.ground=std::nanf("");
+            if(pr::RingWanted(b.radius)) {
+                float y=0.0f;
+                const float depth=static_cast<float>((std::max)(4.0,0.5*b.radius));
+                if(ScorchGroundAt(b.centre[0],b.centre[1]+0.5f,b.centre[2],b.centre[1]-depth,&y) && std::isfinite(y))b.ground=y;
+            }
+        }
         const double front=pr::FrontRadius(age,b.radius);
         const double reach=pr::RingReach(b.radius);
         // The ring: the radii the front has gone past since the last.
@@ -224,7 +260,7 @@ void BlastPresentTick() noexcept {
 void ResetBlastPresent() noexcept {
     AcquireSRWLockExclusive(&lock);
     for(Burst& b:bursts)b=Burst{};
-    nextSlot=0;
+    haveEye=false;
     ReleaseSRWLockExclusive(&lock);
 }
 }  // namespace crew

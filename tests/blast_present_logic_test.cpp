@@ -95,6 +95,16 @@ int main() {
         Check(none.gain==0.0f && none.cutoffHz==kMuffledLeastHz,"none gets through: the floor");
         Check(MuffleOf(std::nanf("")).gain==1.0f,"a bad scale leaves it");
     }
+    // The slots: one moment at one place is one burst; when full the least felt goes, never a near one for a far one.
+    {
+        Check(SameBurst(0.0,0.0,5.0,5.0) && SameBurst(1.5,16.0,1.0,1.0),"the same frame, the same place: one");
+        Check(SameBurst(9.0,50.0,20.0,4.0) && !SameBurst(11.0,50.0,20.0,4.0),"within half the larger radius");
+        Check(!SameBurst(0.0,150.0,5.0,5.0),"a moment apart: two");
+        Check(!SameBurst(std::nan(""),0.0,5.0,5.0),"a bad distance: not merged");
+        Check(KeepPriority(3.0,10.0,false)>KeepPriority(30.0,2000.0,false),"a grenade at 10 m over a bomb at 2 km");
+        Check(KeepPriority(3.0,2000.0,false)>KeepPriority(30.0,10.0,true),"still to shake over a ring left");
+        Check(KeepPriority(5.0,0.0,false)==KeepPriority(5.0,1.0,false),"at the camera: as at 1 m");
+    }
     std::printf("blast_present_logic: %d checks passed\n",checks);
     return 0;
 }
