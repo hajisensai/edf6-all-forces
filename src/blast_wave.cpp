@@ -158,6 +158,7 @@ struct Group {
     double dvGiven=0.0;    // m/s given so far (blast_physics_logic.h CapPushDv: at most MostPushDv for its kind)
     float pending[3]{};    // a dying target's push waiting for its ragdoll (gravity::Launch)
     blastfrag::Hit frag{}; // its armour and the pieces that reach it (blast_fragments.h), sampled with the wave
+    double fragDealt=0.0;  // the pieces' damage settled ahead of the shock (against the burst's whole cap: TotalWithin)
 };
 struct Wave {
     void* stockQueue=nullptr;   // the invocation it came from (open while that one runs)
@@ -520,7 +521,9 @@ void BlastWaveTick() noexcept {
                 g.frag.due=false;
                 unsigned char* c=objref::ExistsHeld(g.target) && !g.gdis.empty() && g.gdis.front().p ? MakeCopy(g.gdis.front().p) : nullptr;
                 if(c) {
-                    Put<float>(c,kGdiDamage,static_cast<float>(blast::TotalDamage(blast::DamageParts{0.0,g.frag.strike.damage})));
+                    const blast::DamageParts d=blast::TotalWithin(blast::DamageParts{0.0,g.frag.strike.damage},At<float>(c,kGdiDamage),0.0);
+                    g.fragDealt=d.fragments;
+                    Put<float>(c,kGdiDamage,static_cast<float>(blast::TotalDamage(d)));
                     Put<float>(c,kGdiRadius,0.0f);
                     Put<float>(c,kGdiImpulse,0.0f);Put<float>(c,kGdiImpulse+4,0.0f);Put<float>(c,kGdiImpulse+8,0.0f);
                     std::vector<GdiCopy> pieces;
@@ -542,9 +545,12 @@ void BlastWaveTick() noexcept {
             for(auto& c:g.gdis) {
                 if(!c.p)continue;
                 // Every wave's load, capped for the burst as a whole; a hull's P-I threshold on the same summed load.
-                blast::DamageParts d=blast::TrainBlastDamage(At<float>(c.p,kGdiDamage),g.wave,g.later,w.radius);
+                const double stock=At<float>(c.p,kGdiDamage);
+                blast::DamageParts d=blast::TrainBlastDamage(stock,g.wave,g.later,w.radius);
                 d.blast*=blastfrag::ShareFactor(g.frag.armour,blast::TrainLoadShare(g.wave,g.later,w.radius));
                 if(g.frag.due){d.fragments=g.frag.strike.damage;g.frag.due=false;}  // pieces slower than the shock: with it
+                // Pieces and blast together within kTotalMostRatio of the stock damage, less what the pieces ahead dealt.
+                d=blast::TotalWithin(d,stock,g.fragDealt);
                 Put<float>(c.p,kGdiDamage,static_cast<float>(blast::TotalDamage(d)));
                 if(movable) {   // the model pushes it: the stock knock-back off (a building keeps its GDI)
                     Put<float>(c.p,kGdiRadius,0.0f);

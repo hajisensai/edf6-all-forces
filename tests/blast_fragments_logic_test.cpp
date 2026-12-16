@@ -169,6 +169,10 @@ int main() {
         const Strike s=Draw(a,Motion{},Side(0.3,kReferenceArea,Armour::human),1000.0,ReferenceEnergy(a,9.0),r);
         Check(s.damage<=1000.0*kFragMost+1e-6,"the burst's pieces at most kFragMost of the stock damage");
         Check(s.pierced>0,"point-blank the pieces hole");
+        Check(kPieceMost==0.5,"a piece at most half the stock damage (unchanged)");
+        // With the blast, the burst's whole damage on the target: at most twice the stock damage (2026-12-16).
+        const crew::blast::DamageParts d=crew::blast::TotalWithin(crew::blast::DamageParts{2000.0,s.damage},1000.0,0.0);
+        Check(crew::blast::TotalDamage(d)<=1000.0*crew::blast::kTotalMostRatio+1e-6,"pieces and blast within twice the stock");
     }
 
     // The armour: a soft target is holed where a hard one only takes hits; nearer, faster pieces hole the medium hull

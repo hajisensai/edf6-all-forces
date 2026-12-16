@@ -47,6 +47,10 @@ constexpr double kDamageIc=260.0;     // Pa s
 // this many times it. A tuning constant, not physics: raise it for deadlier point-blank hits, 1 keeps the stock damage
 // as the most any blast deals.
 constexpr double kDamageMostRatio=2.0;
+// The cap on everything one explosion deals one target (the main session's decision, 2026-12-16): its blast (every wave)
+// and its fragments (every piece, those settled ahead of the shock included) together at most this many times the
+// stock damage. A piece alone stays within blast_fragments_logic.h kPieceMost (0.5). TotalWithin applies it.
+constexpr double kTotalMostRatio=2.0;
 
 // The charge a stock radius is: W^(1/3) (kg^(1/3)) and W (kg TNT).
 inline double CubeRootYield(double stockRadius) noexcept { return stockRadius>0.0 ? stockRadius/kStockZ : 0.0; }
@@ -245,7 +249,8 @@ inline double DamageRatio(const Wave& w,double stockRadius) noexcept {
 // The damage one target takes from one burst: the blast's (the stock damage times DamageRatio, capped above) plus the
 // other sources the burst has, each computed on its own and added here. Phase 1 has the blast alone (fragments 0);
 // phase 2's fragments (a cased round's side spray by its body's axis, each piece against a penetration threshold)
-// come in as `fragments`, their own damage, never through the blast's cap.
+// come in as `fragments`, their own damage, not through the blast's cap; the two together within kTotalMostRatio
+// (TotalWithin).
 struct DamageParts { double blast=0,fragments=0; };
 inline DamageParts BlastDamage(double stockDamage,const Wave& w,double stockRadius) noexcept {
     DamageParts d;
@@ -253,6 +258,16 @@ inline DamageParts BlastDamage(double stockDamage,const Wave& w,double stockRadi
     return d;
 }
 inline double TotalDamage(const DamageParts& d) noexcept { return (std::max)(0.0,d.blast)+(std::max)(0.0,d.fragments); }
+// The parts cut to what is left of the burst's whole cap on this target (kTotalMostRatio x `stockDamage`), `dealt` already
+// gone to it (the pieces settled ahead of the shock). The pieces take the room first (they arrive first), the blast
+// what is left after them.
+inline DamageParts TotalWithin(DamageParts d,double stockDamage,double dealt) noexcept {
+    double room=stockDamage>0.0 ? (std::max)(0.0,kTotalMostRatio*stockDamage-(std::max)(0.0,dealt)) : 0.0;
+    d.fragments=(std::min)((std::max)(0.0,d.fragments),room);
+    room-=d.fragments;
+    d.blast=(std::min)((std::max)(0.0,d.blast),room);
+    return d;
+}
 
 // The normally reflected overpressure of an incident Ps (Rankine-Hugoniot, gamma 1.4; Kinney & Graham ch. 5, Glasstone
 // & Dolan, "The Effects of Nuclear Weapons" 1977 §3.78): Pr = 2 Ps (7 P0 + 4 Ps) / (7 P0 + Ps), from 2 Ps (weak) to 8 Ps.

@@ -108,6 +108,26 @@ int main() {
         p.fragments=40.0;
         Check(Within(TotalDamage(p),140.0,1e-6),"a fragment source adds on its own");
     }
+    // The burst's whole damage on one target: blast and pieces together within kTotalMostRatio of the stock damage.
+    {
+        Check(kTotalMostRatio==2.0,"the whole cap: twice the stock damage (2026-12-16)");
+        const DamageParts both=TotalWithin(DamageParts{180.0,150.0},100.0,0.0);
+        Check(Within(TotalDamage(both),200.0,1e-9) && Within(both.fragments,150.0,1e-9) && Within(both.blast,50.0,1e-9),
+              "together over the cap: the pieces first, the blast the rest");
+        const DamageParts under=TotalWithin(DamageParts{80.0,40.0},100.0,0.0);
+        Check(Within(under.blast,80.0,1e-9) && Within(under.fragments,40.0,1e-9),"under the cap: as they are");
+        // The pieces settled ahead of the shock (120 of them dealt): the shock later takes only the 80 left.
+        const DamageParts ahead=TotalWithin(DamageParts{0.0,120.0},100.0,0.0);
+        const DamageParts later=TotalWithin(DamageParts{200.0,0.0},100.0,ahead.fragments);
+        Check(Within(ahead.fragments+TotalDamage(later),200.0,1e-9) && Within(later.blast,80.0,1e-9),
+              "the pieces ahead count against the cap: the shock takes what is left");
+        Check(TotalDamage(TotalWithin(DamageParts{200.0,0.0},100.0,250.0))==0.0,"the cap spent: nothing more");
+        Check(TotalDamage(TotalWithin(DamageParts{50.0,50.0},0.0,0.0))==0.0,"no stock damage: none");
+        // The blast alone at the centre (kDamageMostRatio) already reaches the whole cap: pieces with it add nothing.
+        const DamageParts point=BlastDamage(100.0,FreeField(0.0,10.0),10.0);
+        const DamageParts all=TotalWithin(DamageParts{point.blast,100.0},100.0,0.0);
+        Check(TotalDamage(all)<=200.0+1e-9,"point-blank, blast and pieces: at most twice the stock damage");
+    }
 
     // The propagation sample: the free one keeps the wave, the shadow weakens and delays it; Apply keeps both scales.
     {

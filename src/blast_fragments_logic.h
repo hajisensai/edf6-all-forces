@@ -385,7 +385,9 @@ inline double BlastFactor(Armour a,const blast::Wave& w,double stockRadius) noex
 // to a round at rest at half the stock radius takes, on average, kFragShare of the stock damage from the pieces (on top
 // of the blast's); one piece at most kPieceMost of it; all of one burst's at most kFragMost. Tuning constants, not
 // physics (as blast_physics_logic.h kDamageMostRatio): kFragShare 0 turns the pieces' damage off, their hits still
-// interrupting.
+// interrupting. Over them all, the burst's whole damage on one target, pieces and blast together, is at most
+// blast_physics_logic.h kTotalMostRatio (2) times the stock damage (TotalWithin, in blast_wave.cpp: the pieces settled
+// ahead of the shock count against it, the shock takes only what is left).
 constexpr double kFragShare=0.5;
 constexpr double kPieceMost=0.5;
 constexpr double kFragMost=2.0;
