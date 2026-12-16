@@ -604,6 +604,13 @@
    ],
    "scripts": []
   },
+  "blast_present_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "blast_propagation_logic": {
    "labels": [
     "plugin-core",

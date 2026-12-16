@@ -445,7 +445,7 @@ void RequestBlastTrace(const float centre[3],float stockRadius) noexcept {
     bool have=false;
     AcquireSRWLockShared(&blastprop::stateLock);
     for(const auto& t:blastprop::recent)
-        if(now-t->made<=200 && blastprop::Dist(t->centre,centre)<=0.1 && std::fabs(t->radius-stockRadius)<1e-3){have=true;break;}
+        if(now-t->made<=200 && blastprop::Dist(t->centre,centre)<=1.0){have=true;break;}   // as BlastArrivalAt finds it: by the centre
     ReleaseSRWLockShared(&blastprop::stateLock);
     if(have)return;
     try { blastprop::Begin(centre,stockRadius,nullptr,0); } catch(...) {}

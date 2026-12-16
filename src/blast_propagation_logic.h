@@ -328,8 +328,8 @@ inline void Reflections(const Segment* segs,std::size_t count,int rays,const flo
         const double t=Dot(p-from,dir);
         if(!(t>=0.0 && t<=s.length))continue;
         const D3 q=from+dir*t;
-        const D3 image=Of(s.image);
-        const double l=Len(q-image);
+        const D3 mirror=Of(s.image);
+        const double l=Len(q-mirror);
         const double radius=alpha*(std::max)(l,kLeastCaptureRange);
         if(Len(p-q)>radius)continue;
         Contribution c;
@@ -348,8 +348,8 @@ inline void Reflections(const Segment* segs,std::size_t count,int rays,const flo
                 continue;
             }
         }
-        c.d=Len(p-image);
-        c.dir=Unit(p-image,dir);
+        c.d=Len(p-mirror);
+        c.dir=Unit(p-mirror,dir);
         out.push_back(c);
     }
 }
@@ -370,10 +370,10 @@ inline bool FootReflection(const float* centre,const float* point,const float* g
     const D3 c=Of(centre),p=Of(point),g=Of(ground);
     if(Dot(p-g,n)<0.0)n=n*-1.0;
     if(Dot(c-g,n)<-0.05)return false;   // the burst under the face: no reflection off it here
-    const D3 image=c-n*(2.0*Dot(c-g,n));
-    out->d=Len(p-image);
+    const D3 mirror=c-n*(2.0*Dot(c-g,n));
+    out->d=Len(p-mirror);
     out->e=ReflectedShare(surface,n.y);
-    out->dir=Unit(p-image,n);
+    out->dir=Unit(p-mirror,n);
     return true;
 }
 

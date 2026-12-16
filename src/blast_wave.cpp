@@ -46,6 +46,7 @@
 #include "gravity.h"
 #include "heli.h"
 #include "scene.h"
+#include "sound.h"
 #include "host_settings.h"
 #include "online_authority.h"
 #include "netprobe.h"
@@ -461,6 +462,8 @@ void BlastWaveTick() noexcept {
     for(auto& w:waves)if(w->open && w->gen!=generation)w->open=false;   // its close never came: closed now, untested
     const bool any=!waves.empty();
     ReleaseSRWLockExclusive(&lock);
+    float ear[3];
+    if(on && ListenerAt(ear))SetBlastListener(ear);   // every trace begun takes the listener as a point (the sound, the shake)
     blastprop::Step();   // the traces' casts (game thread), within the frame's share
     if(!any)return;
     if(!on){FlushAll();return;}

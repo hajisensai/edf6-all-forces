@@ -15,6 +15,7 @@
 #include "gpufx_layers.h"
 #include "gpufx_blastmodel.h"
 #include "gpufx_shapes.h"
+#include "gpufx_shockring.h"
 #include "gpufx_sim.h"
 #include "gpufx_world.h"
 #include "../heli.h"
@@ -1329,6 +1330,8 @@ constexpr std::size_t kQueueMost=256;
 ShotEvent shotQueue[kQueueMost];std::size_t shotQueued=0,shotReserved=0;
 unsigned shotEpoch=0;   // eventLock: a reservation never crosses a mission reset
 BlastEvent blastQueue[kQueueMost];std::size_t blastQueued=0;
+constexpr std::size_t kRingQueueMost=64;
+ShockRingEvent ringQueue[kRingQueueMost];std::size_t ringQueued=0;   // the explosion model's travelling rings (QueueShockRing)
 contact::Queue strikeQueue{};
 Rng contactRng{0xA52EDC1u};
 constexpr std::size_t kCollapseQueueMost=64;
@@ -1617,8 +1620,11 @@ void SpawnLayers() noexcept {
     std::memcpy(shots,shotQueue,ns*sizeof(ShotEvent));std::memcpy(blasts,blastQueue,nb*sizeof(BlastEvent));
     shotQueued=blastQueued=0;
     const std::size_t nc=collapseQueue.Take(collapses);
+    ShockRingEvent rings[kRingQueueMost];
+    const std::size_t nr=ringQueued;
+    std::memcpy(rings,ringQueue,nr*sizeof(ShockRingEvent));ringQueued=0;
     ReleaseSRWLockExclusive(&eventLock);
-    if(ns==0 && nb==0 && nc==0 && !strikes.count)return;
+    if(ns==0 && nb==0 && nc==0 && nr==0 && !strikes.count)return;
     if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     float eye[3]{};
     const bool haveEye=ListenerPosition(eye);
@@ -1688,6 +1694,7 @@ void SpawnLayers() noexcept {
             GpuFxQueueHeatHaze(e.pos,e.dir,0.58f*size,3.8f*size,560.f+425.f*size);
         }
     }
+    for(std::size_t i=0;i<nr;++i)made+=static_cast<unsigned>(SpawnShockRing(*pool,layerDescs,layerRng,rings[i],lodAt(rings[i].pos)));
     layerShots.fetch_add(static_cast<unsigned>(ns),std::memory_order_relaxed);
     layerBlasts.fetch_add(static_cast<unsigned>(nb),std::memory_order_relaxed);
     layerParticles.fetch_add(made,std::memory_order_relaxed);
@@ -2488,6 +2495,16 @@ void QueueCollapse(const CollapseEvent& e) noexcept {
     if(!kept)layerQueueFull.fetch_add(1,std::memory_order_relaxed);
 }
 
+void QueueShockRing(const ShockRingEvent& e) noexcept {
+    if(!optLayers.load(std::memory_order_relaxed))return;
+    if(!std::isfinite(e.pos[0]) || !std::isfinite(e.pos[1]) || !std::isfinite(e.pos[2]) || !std::isfinite(e.radius))return;
+    AcquireSRWLockExclusive(&eventLock);
+    const bool kept=ringQueued<kRingQueueMost;
+    if(kept)ringQueue[ringQueued++]=e;
+    ReleaseSRWLockExclusive(&eventLock);
+    if(!kept)layerQueueFull.fetch_add(1,std::memory_order_relaxed);
+}
+
 bool InstallWorld() noexcept {
     const bool script=ChainSite(kMapScriptSite,reinterpret_cast<void*>(&MapPreloadHook<0>),&mapNext[0]);
     const bool bvm=ChainSite(kMapBvmSite,reinterpret_cast<void*>(&MapPreloadHook<1>),&mapNext[1]);
@@ -2546,7 +2563,7 @@ void Reset() noexcept {
     nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
-    shotQueued=blastQueued=0;collapseQueue.count=0;strikeQueue.count=0;modelPuffCount=0;
+    shotQueued=blastQueued=ringQueued=0;collapseQueue.count=0;strikeQueue.count=0;modelPuffCount=0;
     for(auto& r:recentShots)r=RecentShot{};
     for(JetImpact& i:impacts)i=JetImpact{};
     ReleaseSRWLockExclusive(&eventLock);

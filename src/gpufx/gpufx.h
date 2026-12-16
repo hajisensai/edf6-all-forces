@@ -18,6 +18,7 @@ namespace crew::gpufx {
 
 struct CollapseEvent;   // gpufx_layers.h: a caller of QueueCollapse includes that header
 struct ModelPuffEvent;  // gpufx_blastmodel.h: a caller of QueueModelPuff includes that header
+struct ShockRingEvent;   // gpufx_shockring.h: a caller of QueueShockRing includes that header
 
 // Plugin setup, once: the stock particle draw slot (fingerprinted) and the flipbook's generation (a worker thread).
 bool Install() noexcept;
@@ -75,6 +76,10 @@ void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[
 
 // Plugin setup, the mission phase (after terrain_destruct.cpp's redirects of the same calls): the map preload's two
 // call sites chained, so the world's clouds (gpufx_world.h) know the map's preset.
+// Game thread (blast_present.cpp, the explosion model's front): one ring of the shock layers at the front's radius, queued
+// and spawned with the shot and blast layers; dropped when the queue is full or GpuFx is off. Visual only.
+void QueueShockRing(const ShockRingEvent& e) noexcept;
+
 bool InstallWorld() noexcept;
 // Any thread: whether `pos` is inside a cloud bank of the world's clouds (gpufx_world.h CloudCover: the map preset's
 // deterministic field, the same on every machine; the holes jets blow in the drawn puffs are not counted). False with

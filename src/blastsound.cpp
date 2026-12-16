@@ -16,6 +16,9 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf_layout.h"
 #include "config.h"
+#include "blast_present_logic.h"
+#include "blast_propagation.h"
+#include "host_settings.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "sound.h"
@@ -47,6 +50,14 @@ constexpr ULONGLONG kArmedMs=250;   // wall ms the tick's say-so holds (a frame 
 constexpr int kQueued=64,kPending=384;   // explosions a frame from the hooks to the tick; layers on their way (a bomb's 3 km: 9 s)
 
 struct Burst { float pos[3]; float radius; bool armour; };
+// The explosion model: a burst heard when its traced front reaches the ear (blast_propagation.h BlastArrivalAt), kept
+// here (game thread) until its trace answers. The second tick asks for a trace (RequestBlastTrace: the burst's wave, if
+// it hit anything, has begun its own by then, and the request is that one); past kTraceWaitMs unanswered (the trace
+// dropped, or the rays' budget far behind) it is heard by the straight line at the speed of sound.
+struct Waiting { Burst b; ULONGLONG born; int frames; };
+constexpr ULONGLONG kTraceWaitMs=1500;
+Waiting waiting[kQueued]{};
+int waits=0;
 SRWLOCK queueLock=SRWLOCK_INIT;
 Burst queue[kQueued]{};
 int queued=0;
@@ -134,18 +145,22 @@ bool Queue(int clip,const audio::Heard& h,ULONGLONG due) noexcept {
 }
 
 // An event heard from `at` (standing still): its layers loud enough at the distance, each after the sound's travel time
-// and its own start. `heardAt`: the distance its curves are read at (an incoming round's: where it lands).
-void PlayEvent(const wtevent::Event& e,const SoundPlace& p,float heardAt,float vol,ULONGLONG now,bool travel) noexcept {
+// and its own start. `heardAt`: the distance its curves are read at (an incoming round's: where it lands). `arrival` >= 0
+// (the explosion model: blast_propagation.h BlastArrivalAt, less the time already waited for it) is the travel time instead of distance over the speed of sound, and
+// `pressure` (its BlastArrival's pressure_scale) under 1 is a wave that came round cover: quieter and duller.
+void PlayEvent(const wtevent::Event& e,const SoundPlace& p,float heardAt,float vol,ULONGLONG now,bool travel,
+               float arrival=-1.0f,float pressure=1.0f) noexcept {
+    const blast::present::Muffle muffle=blast::present::MuffleOf(pressure);
     wtevent::Heard h[wtevent::kMostLayers];
     const int n=wtevent::Hear(e,heardAt,h);
     const float spread=surround::SpreadAt(p.distance,e.size,e.least);
     int layers=0;
     audio::Heard first{};
     for(int i=0;i<n;++i) {
-        const float gain=vol*h[i].gain;
+        const float gain=vol*h[i].gain*muffle.gain;
         if(gain<0.001f)continue;
-        const float late=(travel ? p.distance/vmix::kSoundSpeed : 0.0f)+h[i].after;
-        const audio::Heard heard{gain,p.side,p.front,spread,h[i].ratio,h[i].cutoff,h[i].sub};
+        const float late=(arrival>=0.0f ? arrival : travel ? p.distance/vmix::kSoundSpeed : 0.0f)+h[i].after;
+        const audio::Heard heard{gain,p.side,p.front,spread,h[i].ratio,(std::min)(h[i].cutoff,muffle.cutoffHz),h[i].sub};
         if(Queue(h[i].clip,heard,now+static_cast<ULONGLONG>(late*1000.0f)) && !layers++)first=heard;
     }
     if(layers)audio::Note(e.name,layers,p.distance,first);
@@ -176,18 +191,46 @@ void Drain(bool play) noexcept {
     ++frameNo;
     for(Mark& k:marks)if(k.core && frameNo-k.frame>1u)k.core=nullptr;   // its round's stock sound not played: none to take
     ReleaseSRWLockExclusive(&queueLock);
-    if(!play)return;
+    if(!play){waits=0;return;}
     const float vol=Volume(Cfg().explosionVolume);
     const ULONGLONG now=GameMs();
     static const float still[3]={0.0f,0.0f,0.0f};
-    for(int i=0;i<n;++i) {
+    const bool model=ExplosionModelInEffect();
+    // A burst heard now: `arrival` s from now (< 0: the straight line's travel), `pressure` its wave's share.
+    const auto hear=[&](const Burst& b,float arrival,float pressure) noexcept {
         SoundPlace p{};
-        if(!SoundAt(got[i].pos,still,&p))continue;
-        const wtevent::Blast tier=wtevent::BlastTier(got[i].radius);
+        if(!SoundAt(b.pos,still,&p))return;
+        const wtevent::Blast tier=wtevent::BlastTier(b.radius);
         const int t=static_cast<int>(tier);
-        if(!Budgeted(started[t],wtevent::kBlastBudget[t],p.distance,now))continue;
-        PlayEvent(wtevent::BlastEvent(tier),p,p.distance,vol,now,true);
-        if(got[i].armour)PlayEvent(wtevent::ArmourEvent(tier),p,p.distance,vol,now,true);
+        if(!Budgeted(started[t],wtevent::kBlastBudget[t],p.distance,now))return;
+        PlayEvent(wtevent::BlastEvent(tier),p,p.distance,vol,now,true,arrival,pressure);
+        if(b.armour)PlayEvent(wtevent::ArmourEvent(tier),p,p.distance,vol,now,true,arrival,pressure);
+    };
+    for(int i=0;i<n;++i) {
+        // The explosion model: when the front really gets to the ear (round cover: later and duller), not distance / 340.
+        if(model && got[i].radius>0.0f && waits<kQueued){waiting[waits++]=Waiting{got[i],now,0};continue;}
+        hear(got[i],-1.0f,1.0f);
+    }
+    float ear[3];
+    const bool haveEar=model && ListenerAt(ear);
+    for(int i=0;i<waits;) {
+        Waiting& w=waiting[i];
+        const float waited=static_cast<float>(now-w.born)*0.001f;
+        BlastArrival a;
+        bool done=true;
+        if(haveEar && BlastArrivalAt(w.b.pos,ear,&a)) {
+            // Beyond the traced field (pressure 0): not silent, the shadow's share (blast_physics_logic.h kShadowScale).
+            const float pressure=a.pressure_scale>0.0f ? a.pressure_scale : blast::kShadowScale;
+            hear(w.b,(std::max)(0.0f,a.seconds-waited),pressure);
+        } else if(!haveEar || now-w.born>=kTraceWaitMs) {
+            SoundPlace p{};
+            if(SoundAt(w.b.pos,still,&p))hear(w.b,(std::max)(0.0f,p.distance/vmix::kSoundSpeed-waited),1.0f);
+        } else {
+            done=false;
+            if(++w.frames==2)RequestBlastTrace(w.b.pos,w.b.radius);
+        }
+        if(done)waiting[i]=waiting[--waits];
+        else ++i;
     }
     for(int i=0;i<m;++i) {
         SoundPlace p{};
@@ -540,6 +583,7 @@ void ResetBlastSound() noexcept {
     AcquireSRWLockExclusive(&queueLock);
     queued=0;
     ReleaseSRWLockExclusive(&queueLock);
+    waits=0;
     for(auto& q:pending)q.clip=-1;
     std::memset(started,0,sizeof(started));
     std::memset(passStarted,0,sizeof(passStarted));
