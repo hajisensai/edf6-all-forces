@@ -52,6 +52,14 @@ PLAIN_FILES = tuple(f'MAP/{PLAIN}.{ext}' for ext in (
     'MAC', 'MAD', 'RAB', 'DESTRUCT', 'NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD',
 )) + (f'MAP/{PLAIN}_CLOUDY.MAE', f'MAP/{PLAIN}_CLOUDY.RAB')
 WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES)
+# The extended Steel Tide installation owns the terrain layers and fleet variants too.
+# Refreshing an unrelated range row must preserve the entire verified scenario.
+EXTENDED_FLEET = WITH_FLEET.union(
+    (f'MAP/IG_HEIGEN507_2_EDF6DIG{i}.FMB' for i in (1, 2, 3)),
+    (f'MAP/IG_HEIGEN601_ENKEI{side}_EDF6DIG1.FMB' for side in ('BOTTOM', 'LEFT', 'RIGHT', 'UP')),
+    (f'OBJECT/EDF6VC_STEEL_{unit}.SGO' for unit in ('A10', 'ARSENAL', 'J20', 'OUTPOST')),
+    (f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(12)),
+)
 
 
 def mission_script(airlift=True) -> bytes:
@@ -223,10 +231,10 @@ def row(root: str) -> dict | None:
         return None
     raw = record.read_bytes()
     hashes = json.loads(raw)['files']
-    if set(hashes) not in (EXPECTED, WITH_FLEET):
+    if set(hashes) not in (EXPECTED, WITH_FLEET, EXTENDED_FLEET):
         raise ValueError(f'{record}: unexpected resource manifest')
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
-        if set(hashes) == WITH_FLEET:
+        if set(hashes) in (WITH_FLEET, EXTENDED_FLEET):
             raise ValueError(f'{record}: Steel Tide installation damaged')
         return None
     return {'group': 'range', 'key': KEY, 'map': MAP, 'thumb': 'EDF6/M045',
@@ -240,6 +248,6 @@ def fleet_files(root, battleship):
         return None
     import combined_arms_mission as ca
     mods = Path(root) / 'Mods'
-    if set(json.loads((mods / MANIFEST).read_bytes())['files']) != WITH_FLEET:
+    if set(json.loads((mods / MANIFEST).read_bytes())['files']) not in (WITH_FLEET, EXTENDED_FLEET):
         return None
     return {dst: (mods / src).read_bytes() for src, dst in zip(FLEET, (ca.SCRIPT, ca.POINTS))}

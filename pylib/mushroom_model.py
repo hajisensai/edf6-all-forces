@@ -26,8 +26,8 @@ LEG_PAIRS = (('nakaasi', 'l'), ('usiroasi', 'l'), ('usiroasi', 'r'),
 
 
 def _source_path() -> Path:
-    for root in obj_model.model_roots():
-        path = Path(root) / 'mushroom_district' / 'mushroom.glb'
+    if folder := obj_model.model_dir('mushroom_district'):
+        path = Path(folder) / 'mushroom.glb'
         if path.is_file():
             return path
     raise FileNotFoundError('models/mushroom_district/mushroom.glb')

@@ -3016,6 +3016,10 @@ int Column7(int row) noexcept {
 namespace worldmapui {
 uiskin::Theme MissionTheme(int row) noexcept { return uiskin::ThemeOf(Column7(row)); }
 int CurrentMission() noexcept { return CurrentRow(); }
+bool InUnitLab() noexcept {
+    const wchar_t* key=RowKey(CurrentRow());
+    return key && !_wcsicmp(key,L"EDF6/EDF6TR_UNIT_LAB");
+}
 void ShowMissionLook(int row) noexcept {
     if(!lookOk || row<0 || row>=RowCount())return;
     __try {

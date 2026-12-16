@@ -50,3 +50,31 @@ class ModelInputs(unittest.TestCase):
         self.assertEqual((info.width, info.height, info.mips), (4096, 32, 13))
         end = 128 + texfile.level_size(info, info.width, info.height)
         self.assertEqual(encoded[128:end], source[128:end])
+
+    def test_release_bundle_round_trip_and_path_guard(self):
+        import zipfile
+        import model_bundle
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = b'v 1.0 2.0 3.0\n' * 8192
+            (root / 'mesh.obj').write_bytes(data)
+            with zipfile.ZipFile(root / 'outer.zip', 'w') as z:
+                model_bundle.write(z, [(root / 'mesh.obj', 'models/fixture/mesh.obj')])
+            with zipfile.ZipFile(root / 'outer.zip') as z:
+                packed = z.extract('models/fixture.afmodels', root)
+            decoded = Path(model_bundle.unpack(packed))
+            self.assertEqual((decoded / 'mesh.obj').read_bytes(), data)
+            with zipfile.ZipFile(root / 'bad.afmodels', 'w') as z:
+                z.writestr('../outside', data)
+            with self.assertRaises(ValueError):
+                model_bundle.unpack(root / 'bad.afmodels')
+
+    def test_lab_is_empty_and_resource_hashes_match(self):
+        import combined_arms_mission as lab
+        import hashlib
+        row = lab.lab_row()
+        files = lab.lab_files()
+        self.assertNotIn(b'CreateEnemy', files[lab.LAB_SCRIPT])
+        self.assertIn(b'CreatePlayer("player")', files[lab.LAB_SCRIPT])
+        for rel, data in files.items():
+            self.assertEqual(row['sha'][Path(rel).name], hashlib.sha256(data).hexdigest())

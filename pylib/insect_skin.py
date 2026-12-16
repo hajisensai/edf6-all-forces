@@ -10,10 +10,10 @@ import texfile_accel
 # of the donor material IDs, which all become the native giant pillbug skin.
 FORE, HIND, SHELL, BELLY, RIM, EYE, CLAW, FUR, MARK, DUST = range(10)
 PALETTE = {
-    'dragonfly': ('88bcc2','639ca2','296263','b99b5a','1b2430','b6341f','443028','48532c','d8aa51','ffc971'),
-    'centipede': ('783326','4b2119','51232a','843926','cc5a22','ffbd42','8b341c','2c1720','df8b49','fff189'),
-    'hawkmoth': ('716d43','b55439','5a5738','c99d69','332b28','822214','634529','94804c','ede2b0','ffe991'),
-    'emperor': ('a1512b','c1672b','65312b','9f5934','35202a','251827','662423','cb8f50','f3cc84','ffb550'),
+    'dragonfly': ('566568','4b5e61','283739','69563b','181c1d','792b20','372b22','3f4530','968064','bc9244'),
+    'centipede': ('492c24','301d1b','332626','523124','84412c','ba6f2a','4d3025','251e20','98734c','cdab69'),
+    'hawkmoth': ('595745','714438','403e30','776448','292522','56251e','473325','716344','ad9b78','c59c5b'),
+    'emperor': ('704936','805337','482d29','6e4832','2f2322','21191b','522b21','866743','b18c59','ca8138'),
 }
 
 
@@ -34,7 +34,7 @@ def paint(kind):
         rgb = np.empty((*u.shape,3),np.float32)
         rgb[:] = list(bytes.fromhex(colour))
         relief = grain*.22+noise*.16
-        rough = 112
+        rough = 154
         if slot in (FORE,HIND):
             if kind=='dragonfly':
                 cells = np.minimum(abs(np.sin(53*u+4*v)),abs(np.sin(24*v+2*np.sin(15*u))))
@@ -48,19 +48,19 @@ def paint(kind):
                 stripes = abs(np.sin(32*v+1.9*u))
                 rgb *= (.84+.18*np.sin(34*band)+.08*np.sin(77*band))[...,None]
                 rgb[band>1.] = (57,31,30)
-                rgb[(band>.95)&(band<.98)] = (235,188,113)
+                rgb[(band>.95)&(band<.98)] = (154,121,79)
                 rgb[stripes<.1] *= .46
                 relief += .45*(stripes<.1)
                 if kind=='emperor':
-                    r = np.hypot((u-.58)*1.26, v-.5)
-                    for radius,c in ((.226,(50,21,22)),(.204,(247,185,92)),(.172,(111,35,19)),
-                                     (.146,(19,17,28)),(.091,(54,113,125)),(.052,(14,15,24))):
+                    r = np.hypot((u-.58)*1.26, v-.5) + .005*grain + .003*noise
+                    for radius,c in ((.226,(50,21,22)),(.204,(158,115,65)),(.172,(111,35,19)),
+                                     (.146,(19,17,28)),(.091,(44,71,69)),(.052,(14,15,24))):
                         rgb[r<radius]=c
-                    rgb[(u-.55)**2+(v-.438)**2<.0012]=(252,232,181)
+                    rgb[(u-.55)**2+(v-.438)**2<.0012]=(167,145,105)
                 else:
                     slash = v-.81+.71*u+.055*np.sin(9*u)
                     rgb[abs(slash)<.108]=(47,38,34)
-                    rgb[abs(slash-.07)<.033]=(231,217,165)
+                    rgb[abs(slash-.07)<.033]=(154,146,117)
                 rough = 190
         elif slot==EYE:
             # Staggered ommatidia with a broad dark lower hemisphere.
@@ -69,7 +69,7 @@ def paint(kind):
             rgb *= (1.05-.43*facets+.35*np.sin(6.28*u))[...,None]
             rgb[facets>.51] *= .56
             relief = -facets
-            rough = 42
+            rough = 78
         elif slot==FUR:
             relief = np.sin(250*u+5*np.sin(9*v))*.4+noise*.32
             rgb *= (1+relief*.46)[...,None]
@@ -81,6 +81,12 @@ def paint(kind):
                 rgb[(rim>.7)&(rim<.79)] *= (1.65,1.41,1.06)
                 rgb[rim>.86] *= .54
                 relief += .5*(rim>.8)
+        # Broken pigment and pits follow the cuticle, leaving the compound eyes glossy.
+        if slot != EYE:
+            mottling = np.sin(43*u+3*grain)*np.sin(64*v+5*u) + .43*np.sin(137*v+noise)
+            pores = (noise > 1.74) & (mottling < .2)
+            relief += .16*mottling - .42*pores
+            rgb *= (1+.105*mottling-.3*pores)[...,None]
         rgb *= (1+.05*noise+.044*grain)[...,None]
         dy,dx = np.gradient(relief)
         block = np.s_[y:y+n,x:x+n,:3]

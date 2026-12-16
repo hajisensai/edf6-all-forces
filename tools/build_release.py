@@ -564,8 +564,8 @@ def main(argv: list[str]) -> int:
             z.writestr('THIRD-PARTY-NOTICES.txt', notices().replace('\n', '\r\n').encode('utf-8'))
             with open(os.path.join(ROOT, 'LICENSE'), encoding='utf-8') as h:   # GPL: the binaries ship with its text
                 z.writestr('LICENSE.txt', h.read().replace('\n', '\r\n').encode('utf-8'))
-            for src, arc in release_models(arsenal_folder):
-                z.write(src, arc)
+            import model_bundle
+            model_bundle.write(z, release_models(arsenal_folder))
     release_index.append(Path(zpath))
     shutil.copy2(exe, os.path.join(OUT, EXE_NAME + '.exe'))
     print(f'wrote {os.path.getsize(zpath)} bytes')

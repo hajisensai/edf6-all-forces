@@ -161,10 +161,8 @@ def model_digest(game, stem: str) -> str:  # noqa: ANN001 - rootcpk.Game
 
 def asset_root() -> str:
     """The cockpits' asset directory (the first model root that has one)."""
-    for root in om.model_roots():
-        path = os.path.join(root, ASSET_DIR)
-        if os.path.isdir(path):
-            return path
+    if path := om.model_dir(ASSET_DIR):
+        return path
     raise CockpitAssetsMissing(f'no {ASSET_DIR}/ in the model directories {om.model_roots()}')
 
 

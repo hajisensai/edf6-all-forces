@@ -12,7 +12,7 @@ glass, a windscreen's posts: what would stand in the view ahead), and of those o
 game culls the others; the eye never moves inside the cockpit; a double-sided material's back faces are turned to
 the eye instead). Written to parts/<slug>/cockpit.npz
 (float32 positions, normals, texture coordinates, int32 triangles, int16 each triangle's material, the materials'
-texture files and sRGB base colours) with the base colour textures (at most 1024 px, PNG, the material's colour
+texture files and sRGB base colours) with the base colour textures (native resolution, PNG, the material's colour
 factor multiplied in) and LICENSE.txt. The kit cuts it to each vehicle's room and scales it down where that is small.
 
     python tools/prep_cockpit_plugin.py [--src D:/APP/edf6-cockpit-assets] [--out <model dir>/cockpits] [--only slug]
@@ -37,7 +37,6 @@ import obj_model as om  # noqa: E402
 
 Vec3 = tuple[float, float, float]
 Box = tuple[Vec3, Vec3]   # eye frame: (lowest x, y, z), (highest x, y, z): x left, y up, z ahead
-MAX_TEX = 4096
 AXES = {'+x': (1, 0, 0), '-x': (-1, 0, 0), '+y': (0, 1, 0), '-y': (0, -1, 0), '+z': (0, 0, 1), '-z': (0, 0, -1)}
 
 
@@ -241,7 +240,6 @@ def textures(scene: gltf.Scene, used: set[int], dest: str) -> tuple[list[str], n
         key = hashlib.sha256(mat.texture + repr(mat.base[:3]).encode()).hexdigest()
         if key not in saved:
             img = Image.open(io.BytesIO(mat.texture)).convert('RGB')
-            img.thumbnail((MAX_TEX, MAX_TEX), Image.LANCZOS)
             if any(abs(c - 1.0) > 1e-3 for c in mat.base[:3]):
                 f = np.array([min(1.0, max(0.0, c)) ** (1 / 2.2) for c in mat.base[:3]])
                 img = Image.fromarray((np.asarray(img, dtype=np.float32) * f).clip(0, 255).astype(np.uint8))

@@ -218,6 +218,19 @@ class Models(unittest.TestCase):
         with self.assertRaises(ValueError):
             hydrate.validate(bad)
 
+    def test_packed_folders_use_the_original_pinned_hashes(self):
+        release = self.root / 'packed.zip'
+        rows = dict(self.rows)
+        data = rows.pop('models/a/repo')
+        rows['models/a.afmodels'] = archive({'repo': data})
+        release.write_bytes(archive(rows))
+        hydrate.check_zip(self.spec, release)
+        for bad in ({'repo': b'changed'}, {'../repo': data}, {'repo': data, 'extra': b''}):
+            rows['models/a.afmodels'] = archive(bad)
+            release.write_bytes(archive(rows))
+            with self.assertRaises(ValueError):
+                hydrate.check_zip(self.spec, release)
+
     def test_final_package_requires_exact_names_and_bytes(self):
         release = self.root / 'release.zip'
         release.write_bytes(archive({'setup.exe': b'exe', **self.rows}))

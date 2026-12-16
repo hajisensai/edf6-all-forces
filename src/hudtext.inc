@@ -739,6 +739,8 @@ HUDTEXT(debugSpawnTitle,L"DEBUG SPAWN - %ls (%d/%d)",L"调试召唤 - %ls（%d/%
 HUDTEXT(debugSpawnVehicles,L"VEHICLES",L"载具",L"載具",L"ビークル")
 HUDTEXT(debugSpawnAircraft,L"AIRCRAFT",L"飞机",L"飛機",L"航空機")
 HUDTEXT(debugSpawnEnemies,L"ENEMIES",L"敌人",L"敵人",L"敵")
+HUDTEXT(debugSpawnLab,L"NEW UNITS",L"新品测试",L"新品測試",L"新ユニット")
+HUDTEXT(debugSpawnHintLab,L"Place several centipedes close together to link them.",L"在附近连续放置百足龙虫可观察合体。",L"在附近連續放置百足龍蟲可觀察合體。",L"近くに複数のムカデを配置すると合体します。")
 HUDTEXT(debugSpawnSoldiers,L"FRIENDLY SOLDIERS",L"友军士兵",L"友軍士兵",L"友軍兵士")
 HUDTEXT(debugSpawnUnavailable,L" (unavailable now)",L"（现在不可用）",L"（現在不可用）",L"（現在使用不可）")
 HUDTEXT(debugSpawnKeys,L"%ls / %ls PICK   %ls CATEGORY   %ls SPAWN   %ls CLOSE",L"%ls / %ls 选择   %ls 换分类   %ls 召唤   %ls 关闭",

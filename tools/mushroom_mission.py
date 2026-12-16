@@ -69,8 +69,8 @@ void Main()
 
 def thumbnail() -> bytes:
     # Authored map and creature rendered together in the plaza, 440 x 220 DXT1 like the stock menu.
-    for root in obj_model.model_roots():
-        path = os.path.join(root, 'mushroom_district', 'mission.dds')
+    if folder := obj_model.model_dir('mushroom_district'):
+        path = os.path.join(folder, 'mission.dds')
         if os.path.isfile(path):
             with open(path, 'rb') as file:
                 return file.read()

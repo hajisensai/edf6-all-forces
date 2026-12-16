@@ -17,7 +17,7 @@ For each asset (ASSETS) the whole aircraft is cut down to the one crew station t
     one point; each is rasterised from the eye into a cube map (both sides: Sketchfab exports are double-sided) and
     kept if it covers a pixel or lies on the nearest surface where it would (a sliver), then turned to face the eye
     (the game draws one side) -- what is behind panels, under the floor and on the far side of the seat goes;
-  - the base colour images are resized to at most 1024 px into PNGs beside it.
+  - the base colour images are saved at native resolution as PNGs beside it.
 The result is parts/<asset>/cockpit.glb (positions, normals, UVs, one primitive per material; its images the PNGs
 beside it, by file name) with LICENSE.txt. The kit (cockpit_kits_air.py) scales it to the room the vehicle has round
 the eye and draws it; the screens' places are measured on it there (SCREENS).
@@ -41,7 +41,6 @@ import gltf  # noqa: E402
 import obj_model as om  # noqa: E402
 
 SRC = r'D:\APP\edf6-cockpit-assets\sketchfab'
-MAX_TEX = 4096
 CUBE = 2048            # pixels a cube face's side has in the visibility pass (0.044 degrees a pixel)
 SLIVER = 0.01          # a triangle covering no pixel is kept if its centre is this close (share of depth) to the front
 
@@ -254,9 +253,6 @@ def prepare(slug: str, spec: Spec, src: str, out: str) -> str:
         entry = {'name': f'm{k}', 'pbrMetallicRoughness': {'baseColorFactor': list(m.base[:3]) + [1.0]}}
         if m.texture:
             img = Image.open(io.BytesIO(m.texture)).convert('RGB')
-            if max(img.size) > MAX_TEX:
-                f = MAX_TEX / max(img.size)
-                img = img.resize((max(1, round(img.width * f)), max(1, round(img.height * f))), Image.LANCZOS)
             file = f'tex_m{k}.png'
             img.save(os.path.join(dest, file))
             entry['pbrMetallicRoughness']['baseColorTexture'] = {'index': len(images)}
@@ -271,8 +267,8 @@ def prepare(slug: str, spec: Spec, src: str, out: str) -> str:
     with open(os.path.join(dest, 'LICENSE.txt'), 'w', encoding='utf-8', newline='\n') as h:
         h.write(f'{credit}\nSource: {page} (via Sketchfab)\nLicence: {label}, {url}\n'
                 f'Changes: cut down to {spec.what} (crew figures, glass and everything the seated eye cannot see left '
-                f'out), turned, scaled to metres and re-exported with its base colour textures resized to at most '
-                f'{MAX_TEX} px (tools/prep_cockpit_air.py); the EDF6 plugin\'s cockpit builder '
+                f'out), turned, scaled to metres and re-exported with its base colour textures at native resolution '
+                f'(tools/prep_cockpit_air.py); the EDF6 plugin\'s cockpit builder '
                 f'(pylib/cockpit_kits_air.py) scales it to the vehicle and places it there.\n')
     print(f'{slug}: {len(tris)} triangles, {len(prims)} materials, {len(images)} images -> {dest}')
     return (f'{credit} ({url}), via Sketchfab: {page} (cropped/scaled)  ->  parts/{slug}/cockpit.glb, '

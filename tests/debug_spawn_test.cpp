@@ -43,6 +43,7 @@ void Catalog() {
         }
         Expect(RowOf(static_cast<Category>(c),n)==-1,"RowOf past the category: none");
     }
+    Expect(CountIn(Category::lab)==4,"four new creatures in the lab");
     Expect(total==kEntryCount,"every row in one category");
     const wchar_t* unsafe[]={nullptr,L"",L"../X.SGO",L"OBJECT/../X.SGO",L"WEAPON/../../X.SGO",
         L"C:\\X.SGO",L"/X.SGO",L"\\server\\X.SGO",L"OBJECT/A//B.SGO",L"WEAPON/A:stream",
@@ -57,7 +58,7 @@ void Catalog() {
         // A ship is made at its height (the EDF6 mothership 900 m up, as the grand battle raises its point).
         Expect(std::isfinite(e.lift) && e.lift>=0.0f && e.lift<=1000.0f,"a sane lift");
         // The category says which kind of spawn it is (the faction and placement follow it).
-        if(e.how==How::vehicle)Expect(e.category==Category::vehicle || e.category==Category::ours,"vehicles are vehicles");
+        if(e.how==How::vehicle)Expect(e.category==Category::vehicle || e.category==Category::ours || e.category==Category::lab,"vehicles are vehicles");
         if(e.how==How::enemy)Expect(e.category==Category::enemy || e.category==Category::enemy41,"enemies are enemies");
         // Where its file is (testrange/catalog.py source): our vehicles and EDF4.1's enemies are Mods files, made only when
         // there; only those may be left out of the preload by default (a heavy model of their own).

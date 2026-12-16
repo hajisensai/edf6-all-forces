@@ -27,7 +27,7 @@ namespace debugspawn {
 // vehicle: EDF6's stock vehicles and EDF4.1's; ours: the range's and the installer's vehicles (Mods files); aircraft: the
 // plugin's crewed aircraft (support calls) and the drone; enemy: EDF6's stock enemies and EDF5's DLC fortress; enemy41:
 // EDF4.1's ported enemies; soldier: the support soldiers.
-enum class Category : std::uint8_t { vehicle, ours, aircraft, enemy, enemy41, soldier, count };
+enum class Category : std::uint8_t { vehicle, ours, aircraft, enemy, enemy41, soldier, lab, count };
 constexpr int kCategoryCount=static_cast<int>(Category::count);
 // The categories' names are the HUD's words (src/hudtext.inc debugSpawnVehicles ...), in this order.
 
@@ -98,6 +98,14 @@ inline constexpr Entry kEntries[]={
     {Category::soldier,How::soldier,"xm_infantry",N_(L"X-Morph 步兵"),nullptr,14,0.2f},
     {Category::soldier,How::soldier,"zw_vehicler",N_(L"载具手（自带车）"),nullptr,15,0.2f},
     {Category::soldier,How::soldier,"zw_runeblade",N_(L"刻印剑士"),nullptr,16,0.2f},
+    {Category::lab,How::vehicle,"edf6vc_dragonfly",N_(L"蜻蜓 · 空中追击"),L"app:/object/EDF6VC_DRAGONFLY.SGO",0,40.0f,true,false,
+     L"EDF6VC_DRAGONFLY.SGO\0EDF6VC_DRAGONFLY.MRAB\0WEAPON/EDF6VC_PRIMER_NEEDLE.SGO\0"},
+    {Category::lab,How::vehicle,"edf6vc_centipede",N_(L"百足龙虫 · 连放合体"),L"app:/object/EDF6VC_CENTIPEDE.SGO",0,4.0f,true,false,
+     L"EDF6VC_CENTIPEDE.SGO\0EDF6VC_CENTIPEDE.MRAB\0WEAPON/EDF6VC_PRIMER_SPIT.SGO\0WEAPON/EDF6VC_PRIMER_STING.SGO\0WEAPON/EDF6VC_PRIMER_BARB.SGO\0"},
+    {Category::lab,How::vehicle,"edf6vc_hawkmoth",N_(L"天蛾 · 低空掠飞"),L"app:/object/EDF6VC_HAWKMOTH.SGO",0,45.0f,true,false,
+     L"EDF6VC_HAWKMOTH.SGO\0EDF6VC_HAWKMOTH.MRAB\0WEAPON/EDF6VC_HAWK_SCALE.SGO\0"},
+    {Category::lab,How::vehicle,"edf6vc_emperor",N_(L"皇蛾 · 重型撒粉"),L"app:/object/EDF6VC_EMPEROR.SGO",0,85.0f,true,false,
+     L"EDF6VC_EMPEROR.SGO\0EDF6VC_EMPEROR.MRAB\0WEAPON/EDF6VC_ROYAL_SCALE.SGO\0"},
 };
 constexpr int kEntryCount=static_cast<int>(sizeof(kEntries)/sizeof(kEntries[0]));
 // Every Mods row lists its files and nothing else does; a list is not empty.

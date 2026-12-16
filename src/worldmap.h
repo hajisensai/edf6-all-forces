@@ -54,6 +54,7 @@ bool NextMission(wchar_t* title,std::size_t titleCap,wchar_t* place,std::size_t 
 uiskin::Theme MissionTheme(int row) noexcept;
 // The current mission row (GameStatus +0x48; -1 not readable). UI thread.
 int CurrentMission() noexcept;
+bool InUnitLab() noexcept;
 // UI thread: the stock HQ's own switch to `row` (0x840A30 its HUiBG layer, 0x8406E0 its BGM faded in), as the HQ menu
 // does on open (0x89F2DF). The mission select needs none: its OnUpdate does it for its cursor row (0x8A5A79 / 0x8A5AA7).
 void ShowMissionLook(int row) noexcept;

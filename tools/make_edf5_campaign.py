@@ -374,7 +374,8 @@ class Contents(NamedTuple):
 def managed(rel: str) -> bool:
     """A file this tool writes: FILES, or one of the EDF4.1 story's (only with EDF4.1: its pack's lists and texts,
     its missions' scripts)."""
-    return (rel in FILES or rel in (mushroom_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
+    return (rel in FILES or rel in (combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
+                                   mushroom_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
             or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41))
 
 
@@ -736,7 +737,7 @@ def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dic
         combined = steel_tide.row(fleet)
     else:
         combined = combined_arms_mission.row()
-    extra = tuple(row for row in (district, battleship) if row)
+    extra = tuple(row for row in (district, battleship, combined_arms_mission.lab_row()) if row)
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
              'stable': row not in (combined, *extra)}
             for row in (RANGE_ROW, *PVP_ROWS, combined, *extra)]
@@ -905,6 +906,8 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     elif test_range:
         out[combined_arms_mission.SCRIPT] = combined_arms_mission.mission_script()
         out[combined_arms_mission.POINTS] = combined_arms_mission.mission_rmpa()
+    if test_range:
+        out.update(combined_arms_mission.lab_files())
     if district:
         out[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     p['legacy'] = legacy_layouts(root, manifest, packs, by_pack)
@@ -1224,6 +1227,7 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
     rows = range_rows(game, district, battleship, fleet)
     scenario_files = fleet or {combined_arms_mission.SCRIPT: combined_arms_mission.mission_script(),
                       combined_arms_mission.POINTS: combined_arms_mission.mission_rmpa()}
+    scenario_files.update(combined_arms_mission.lab_files())
     if district:
         scenario_files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     if preserve_scenarios:
@@ -1257,7 +1261,7 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
     content = Contents(manifest.get('content', 0), manifest['range'], manifest.get('edf41', 0))
     return install(root, (files, content, {'legacy': legacy}),
                    scope={*RANGE.files(), PACKS_FILE, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS,
-                          mushroom_mission.SCRIPT})
+                          mushroom_mission.SCRIPT, combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS})
 
 
 def remove(root: str, *, remember_disabled: bool = False) -> tuple[list[str], list[str]]:
@@ -1385,6 +1389,8 @@ def check(root: str) -> bool:
                *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f != mushroom_mission.SCRIPT)}
     if range_installed(root):   # the combined-arms row is the range's own (range_rows): its files come with it
         current |= {combined_arms_mission.SCRIPT, combined_arms_mission.POINTS}
+    if range_installed(root) and combined_arms_mission.LAB_KEY in (installed_keys(root, RANGE.list, manifest) or []):
+        current.update((combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS))
     if range_installed(root) and mushroom_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
         current.add(mushroom_mission.SCRIPT)
 
