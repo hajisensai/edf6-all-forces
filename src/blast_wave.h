@@ -17,4 +17,8 @@ void ResetBlastWave() noexcept;
 // own thread) is one the model takes as a blast, and the body the wave and the wind push a target as.
 bool BlastWaveCaptures(const unsigned char* gdi) noexcept;
 blast::Body BlastWaveShape(const gravity::Target& t) noexcept;
+// blast_effects.cpp's own block hits (a rock's blow through 0x542670, on the game thread): between these the area hits
+// on this thread are not a blast (as the direct hit's and a burning area's tick): no wave, no model crater, no ejecta.
+void BlastWaveNotBlastBegin() noexcept;
+void BlastWaveNotBlastEnd() noexcept;
 }  // namespace crew

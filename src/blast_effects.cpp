@@ -57,6 +57,7 @@ constexpr ULONGLONG kProbeMs=4000;               // a probe kept this long (the 
 constexpr float kProbeLift=0.3f;                 // m: the ray down starts this far over the centre (a contact burst)
 constexpr float kBuriedLeast=0.3f;               // m under the surface before a charge counts as buried
 constexpr float kBlockRadius=0.45f;              // m: a block's hit (under kLeastRadius)
+static_assert(kBlockRadius<kLeastRadius,"a block's hit is never a blast's size (blast_wave.cpp Captures as well)");
 constexpr ULONGLONG kThermalStepMs=200;          // its puffs and its inflow's pushes this often
 constexpr double kThermalLeastRise=3.0;          // m/s: a thermal slower than this has spread into the cap
 constexpr float kInflowLeastKg=1.0f,kInflowMostKg=1500.0f;   // what the inflow moves (never a vehicle)
@@ -69,7 +70,8 @@ std::vector<Heard> heard;              // under heardLock
 thread_local int ownHit=0;             // inside this module's own block hit
 
 struct Probe { float centre[3]; float radius; ULONGLONG ms; BlastGround g; };
-std::vector<Probe> probes;             // game thread
+SRWLOCK probeLock=SRWLOCK_INIT;        // every caller is on the game thread (docs/explosion-re.md §7); held all the same
+std::vector<Probe> probes;             // under probeLock
 struct Block { ULONGLONG due; float at[3]; float damage; std::int32_t team; WeakRef attacker; };
 std::vector<Block> blocks;             // game thread
 struct Thermal {
@@ -139,16 +141,34 @@ BlastGround ProbeGround(const float* c,float radius) noexcept {
     g.airFraction=static_cast<float>(blastfx::AirYieldFraction(s,g.offset));
     return g;
 }
-// The probe of this blast (made now when `make`; else only one already made).
-const BlastGround* Find(const float* c,float radius,bool make) noexcept {
+// The probe of this blast (made now when `make`; else only one already made), copied out. The ray is cast outside the
+// lock; two finding none at once both cast, the first kept.
+bool Find(const float* c,float radius,bool make,BlastGround* out) noexcept {
     const ULONGLONG now=GameMs();
-    for(const Probe& p:probes)if(SameBlast(p.centre,p.radius,c,radius) && now-p.ms<=kProbeMs)return &p.g;
-    if(!make)return nullptr;
-    probes.erase(std::remove_if(probes.begin(),probes.end(),[now](const Probe& p){return now-p.ms>kProbeMs;}),probes.end());
-    if(probes.size()>=kMostProbes)probes.erase(probes.begin());
-    Probe p{{c[0],c[1],c[2]},radius,now,ProbeGround(c,radius)};
-    probes.push_back(p);
-    return &probes.back().g;
+    const auto look=[&]() noexcept {
+        for(const Probe& p:probes)if(SameBlast(p.centre,p.radius,c,radius) && now-p.ms<=kProbeMs){*out=p.g;return true;}
+        return false;
+    };
+    AcquireSRWLockShared(&probeLock);
+    bool found=look();
+    ReleaseSRWLockShared(&probeLock);
+    if(found || !make)return found;
+    const Probe p{{c[0],c[1],c[2]},radius,now,ProbeGround(c,radius)};
+    AcquireSRWLockExclusive(&probeLock);
+    found=look();
+    if(!found) {
+        probes.erase(std::remove_if(probes.begin(),probes.end(),[now](const Probe& q){return now-q.ms>kProbeMs;}),probes.end());
+        if(probes.size()>=kMostProbes)probes.erase(probes.begin());
+        try { probes.push_back(p); } catch(...) {}
+        *out=p.g;
+    }
+    ReleaseSRWLockExclusive(&probeLock);
+    return true;
+}
+void ClearProbes() noexcept {
+    AcquireSRWLockExclusive(&probeLock);
+    probes.clear();
+    ReleaseSRWLockExclusive(&probeLock);
 }
 
 // ---- the blocks ---------------------------------------------------------------------------------------------------
@@ -171,8 +191,12 @@ void BlockHit(Block& b) noexcept {
     std::memcpy(gdi+0x64,&half,4);
     std::memcpy(gdi+0x68,&one,4);
     bool any=false;
+    // Not a blast, by mark (not only by its size under the wave's least radius): the wave does not take it, terrain
+    // OnArea neither keeps it here nor digs the model's crater, and its flags 0 dig no stock one (DemolitionStrength 0).
     ++ownHit;
+    BlastWaveNotBlastBegin();
     __try { reinterpret_cast<AreaFn>(image+kAreaDamage)(gdi,&any,nullptr,nullptr); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    BlastWaveNotBlastEnd();
     --ownHit;
 }
 
@@ -312,8 +336,9 @@ void ThermalPush(const Thermal& th,const blastfx::Thermal& s,double dt) noexcept
 }
 
 void Start(const Heard& h) noexcept {
-    const BlastGround* g=Find(h.centre,h.radius,true);
-    if(!g || !g->known)return;
+    BlastGround found;
+    if(!Find(h.centre,h.radius,true,&found) || !found.known)return;
+    const BlastGround* g=&found;
     EjectaPuffs(h,*g);
     const double s=blast::CubeRootYield(h.radius);
     if(!blastfx::HasThermal(s*s*s) || g->offset<-0.5f*static_cast<float>(s))return;   // a deep charge makes no fireball
@@ -346,23 +371,23 @@ bool BlastModelOwnsCrater(const unsigned char* gdi) noexcept {
 
 bool BlastModelCrater(const float centre[3],float stockRadius,BlastGround* out) noexcept {
     if(!centre || !out || !(stockRadius>0.0f))return false;
-    const BlastGround* g=Find(centre,stockRadius,true);
-    if(!g || !g->known)return false;
-    *out=*g;
+    BlastGround g;
+    if(!Find(centre,stockRadius,true,&g) || !g.known)return false;
+    *out=g;
     return true;
 }
 
 blast::PropagationSample BlastGroundCoupled(const float centre[3],float stockRadius,float range,blast::PropagationSample s) noexcept {
-    const BlastGround* g=Find(centre,stockRadius,true);
-    if(!g || !g->known || !(g->airFraction<1.0f))return s;
-    return blastfx::CoupledSample(s,range,stockRadius,g->airFraction);
+    BlastGround g;
+    if(!Find(centre,stockRadius,true,&g) || !g.known || !(g.airFraction<1.0f))return s;
+    return blastfx::CoupledSample(s,range,stockRadius,g.airFraction);
 }
 
 bool BlastModelJudgesParts(const unsigned char* gdi) noexcept { return BlastModelOwnsCrater(gdi); }
 
 bool BlastModelBreaksPart(const float centre[3],float stockRadius,float range,const float lo[3],const float hi[3],float mass) noexcept {
-    const BlastGround* g=Find(centre,stockRadius,false);   // the settle's: the wave's probe (none: the whole air blast)
-    const double fraction=g && g->known ? g->airFraction : 1.0;
+    BlastGround g;   // the settle's: the wave's probe (none: the whole air blast)
+    const double fraction=Find(centre,stockRadius,false,&g) && g.known ? g.airFraction : 1.0;
     return blastfx::PartBreaksAt(range,stockRadius,fraction,blastfx::PartThickness(lo,hi,mass));
 }
 
@@ -373,7 +398,7 @@ void BlastEffectsTick() noexcept {
     AcquireSRWLockExclusive(&heardLock);
     now.swap(heard);
     ReleaseSRWLockExclusive(&heardLock);
-    if(!gravity::Ready()){blocks.clear();thermals.clear();probes.clear();return;}
+    if(!gravity::Ready()){blocks.clear();thermals.clear();ClearProbes();return;}
     for(const Heard& h:now)Start(h);
 
     const ULONGLONG ms=GameMs();
@@ -411,6 +436,6 @@ void ResetBlastEffects() noexcept {
     ReleaseSRWLockExclusive(&heardLock);
     blocks.clear();
     thermals.clear();
-    probes.clear();
+    ClearProbes();
 }
 }  // namespace crew

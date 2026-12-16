@@ -144,3 +144,46 @@ GDI（GameDamageInfo）里和爆炸有关的字段：+0x10/+0x18 攻击者 weak_
 4. **护盾遮挡**：原版只在爆炸那一帧检查遮挡。波前模型若要在到达时再检查，需要自己用 `0x11A77C0` 重新投射，或者走 6.1 的备选方案，让原版在延迟时刻重新完整运行一遍。
 5. **地形破坏**：terrain_destruct 的 OnArea 在函数头运行。如果走备选方案（延迟调用整个 0x542860），地形坑也会跟着延迟并重复触发，要给 OnArea 加一个「已处理」标记，或者把延迟调用改成直接跳到 0x542860+15 之后的原始代码。
 6. 0x429DD7 / 0x543326 两个入口没有被 damagestats 覆盖，只在函数头或函数内部挂钩时才能拦到。
+
+## 7. 审查补充（2026-12-16）：flag 的读法、线程归属、插件自造 GDI
+
+### 7.1 `0x543920` 写的 flag 没有调用方读（H）
+
+- `0x543920` 先 `mov byte [rdx],0`，再对每个结算的条目 `or byte [r13], byte [entry+0x13]`（GDI+3，`0x543AF1` / `0x543AF5`）。
+- `0x542860`：flag 存在 `[rbp-0x80]`（`0x5428AB`），只在 `0x543012` / `0x54301D` 传给 `0x543920`，之后不再读。
+- `0x542670` / `0x542490`：调用方的 rdx 原样透传（rbx）。两者共 24 个调用点逐个看过，调用后都没有读自己的 flag 局部变量。
+  - 唯一的再用是 `0x2321B0`：它在 `0x232702` 把 `[rbp+0x6f]` 再传给 `0x543920`，而 `0x543920` 会先把它清零。
+- `0x5432E0`：传的是 home slot `[rsp+0x50]`，调用后丢弃。`0x429DD7` 用局部 `[rsp+0x40]`，从不读。`0x32DBED` 是尾调用。
+  `0x23250E` 是直击，模型不截获。
+- 结论：没有调用方依赖「命中了任何目标」，所以被波前模型延迟的目标不必提前置 flag。blast_wave 结算时用自己的局部 flag。
+
+### 7.2 线程（结构路径 H；虚调用没有闭合，所以整体 M）
+
+- `0x543920` 的调用方都是对象的 slot4 / slot5 更新，都在游戏线程：
+  - `0x6F15B0`（多个 slot5 共用）
+  - `0x4A8FD0`（InsectBase slot4）
+  - `0x3A5A80`（Merman slot5）
+  - `0x368490`（GiantDangoLarge slot5）
+  - `0x543340`（BigGreyBoss_Meteor slot5）
+- Havok 工作线程的接触回调（docs/havok-mt-re.md §3）只在锁内经 `0x541FF0` 入队。
+  从这些回调前向搜到深度 8，都到不了 `0x542860` / `0x542670` / `0x542490` / `0x5432E0`，也到不了 `0x2E5ED0` / `0x2E7A30`
+  （唯一的命中是 `0x6EC450 → 0x104C00` 直接调用，不是我们挂的点）。
+- 原版爆炸特效到震屏的两个点 `0x2E6262` / `0x2E7AB1`（`0x2E5ED0` / `0x2E7A30`）的调用方：
+  - 子弹 slot5
+  - slot18 / 48 OnDamaged（来自上面的结算）
+  - MissionScriptBVMImplement slot0
+  - 动画事件函数指针
+- building_structure_runtime 的 RootDecision：`0x126922` 在 `0x1267A0`（slot13）里，后者从 slot9 `0x127160` 到达，
+  而 slot9 又由 `0x543920` 调用，所以在游戏线程。
+- 插件侧仍按「可能被别的线程调用」加固：
+  - blast_present 的 Keep 不再投射线，地面探测挪到 tick。
+  - blast_effects 的 probes 加 SRW 锁，并改为拷出。
+  - blocks / thermals 只有 tick 读写。
+
+### 7.3 blast_effects 自造的落块 GDI（H）
+
+- 落块 GDI：flags 0，半径 0.45，经 `0x542670` 进 `0x542860`，函数头的 terrain OnArea 先跑。
+- 原版挖坑由 `terraindig::DemolitionStrength(flags)` 决定，flags 为 0 时强度 0，直接返回，不挖。
+- 插件给它显式打标记，不靠「0.45 < 0.5 最小半径」这个隐含条件：BlockHit 期间 `ownHit` 与 `BlastWaveNotBlastBegin/End` 都置位。
+  于是冲击波模型不截获它，`BlastEffectsArea` 不收它，`BlastModelOwnsCrater` 返回 false。
+- `static_assert(kBlockRadius<kLeastRadius)` 作为第二道保险。

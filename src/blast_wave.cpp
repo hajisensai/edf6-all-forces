@@ -26,6 +26,11 @@
 //    human's ragdoll push 0x57231D reads its length), go through `next` into this module's own queue and 0x543920
 //    (its flag a local; no hitSet: the wave's close did that test). ApplyDamage's online refusal applies as for any
 //    damage (docs/explosion-re.md §4).
+//  - The flag 0x543920 writes (0 first, then OR of each settled entry's GDI+0x13) for a wave's targets is the local one
+//    here, not the caller's: no caller of 0x542670 / 0x542490 / 0x5432E0 / 0x542860 reads its flag after the call
+//    (docs/explosion-re.md §7), so the targets the wave holds back need not set it.
+//  - Threads: every caller of 0x542860's entries is an object's slot 4 / 5 update or a settle from one (game thread);
+//    Havok's contact callbacks only queue damage (0x541FF0) for those settles (docs/explosion-re.md §7).
 //  - The push (gravity.h): only on the machine that settles the damage, as the stock knock-back (§4): a player, a
 //    vehicle (and a player's ride) on its own machine, anything else on its attacker's. The bodies' mass, area and
 //    drag: blast_physics_logic.h (vehicles their total mass, ragdolls and props the physics', characters by family).
@@ -581,6 +586,8 @@ bool BlastWaveCaptures(const unsigned char* gdi) noexcept {
     __try { return gdi && Captures(gdi,At<float>(gdi,kGdiRadius)); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 blast::Body BlastWaveShape(const gravity::Target& t) noexcept { return ShapeFor(t); }
+void BlastWaveNotBlastBegin() noexcept { ++notBlast; }
+void BlastWaveNotBlastEnd() noexcept { --notBlast; }
 
 void ResetBlastWave() noexcept {
     AcquireSRWLockExclusive(&lock);
