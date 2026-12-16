@@ -851,6 +851,22 @@
   "edf6vc_aura_rep": [
    "OBJECT/EDF6VC_AURA_REP.MRAB"
   ],
+  "edf6vc_centipede": [
+   "OBJECT/EDF6VC_CENTIPEDE.MRAB",
+   "WEAPON/V_NULL.RAB"
+  ],
+  "edf6vc_dragonfly": [
+   "OBJECT/EDF6VC_DRAGONFLY.MRAB",
+   "WEAPON/V_NULL.RAB"
+  ],
+  "edf6vc_emperor": [
+   "OBJECT/EDF6VC_EMPEROR.MRAB",
+   "WEAPON/V_NULL.RAB"
+  ],
+  "edf6vc_hawkmoth": [
+   "OBJECT/EDF6VC_HAWKMOTH.MRAB",
+   "WEAPON/V_NULL.RAB"
+  ],
   "edf6vc_sedan": [
    "OBJECT/EDF6VC_SEDAN.MRAB"
   ],

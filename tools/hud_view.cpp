@@ -408,6 +408,7 @@ bool sceneVehiclerOn=false;VehiclerHudView sceneVehicler{};
 bool VehiclerHudNow(VehiclerHudView* o) noexcept { if(sceneVehiclerOn)*o=sceneVehicler;return sceneVehiclerOn; }
 // The Rune Blade's ether gauge (runeblade.cpp RuneBladeHudNow): off in every scene here.
 bool RuneBladeHudNow(RuneBladeHudView*) noexcept { return false; }
+bool SupportNetNotice(wchar_t*,std::size_t) noexcept { return false; }  // Offline viewer has no network session.
 namespace modules { bool ModuleNotice(wchar_t*,std::size_t) noexcept { return false; } }   // modules.cpp: a module taken off
 bool NpcPingReadout(NpcPing* p) noexcept { *p=NpcPing{};return false; }
 // The performance panel (perf_hud.cpp Latest): live numbers only, not drawn in any scene.

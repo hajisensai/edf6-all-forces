@@ -38,7 +38,7 @@ ARCHIVES = os.path.normpath(os.path.join(HERE, '..', 'testrange', 'catalog_archi
 # so the rows that build a generated vehicle do not pile up in one shard. Only the balance depends on it: a stale or
 # missing row costs a little balance, never a check.
 SECONDS = os.path.normpath(os.path.join(HERE, '..', 'testrange', 'catalog_row_seconds.json'))
-HOW = {'vehicle': 'How::vehicle', 'ours': 'How::vehicle', 'enemy': 'How::enemy', 'enemy41': 'How::enemy'}
+HOW = {'lab': 'How::vehicle', 'vehicle': 'How::vehicle', 'ours': 'How::vehicle', 'enemy': 'How::enemy', 'enemy41': 'How::enemy'}
 # The archives a model keeps open while its HD textures may stream (RandomAccessArchive::Open, docs/cri-fs-loaders-re.md):
 # one CriFsLoader each for as long as the object's resources stay loaded.
 MODEL_ARCHIVES = ('.MRAB', '.RAB')
@@ -251,6 +251,9 @@ def game_reader(root: str) -> Callable[[str], bytes | None]:
     # The range's jets carry the jets' guns and stores, and the Sazabi its weapons and rounds: written by the range's
     # install beside them (gen.install, the same functions as tools/make_jets.py / make_sazabi.py).
     beside = {f'WEAPON/{n}': d for n, d in vcobjects.jet_guns(game).items()}
+    for name in catalog.LAB_LABELS:
+        jet = name.replace('edf6vc_', 'edf6tr_') + '_mission'
+        beside[f'OBJECT/{name.upper()}.SGO'] = vcobjects.jet_sgo(game, jet, gen.JET_ELEVON_MODEL)
     if gen.makeable(gen.SAZABI_JET):
         beside.update({f'WEAPON/{n}': d for n, d in vcobjects.sazabi_weapons(game).items()})
         beside.update({f'OBJECT/{n}': d for n, d in vcobjects.sazabi_rounds(game).items()})

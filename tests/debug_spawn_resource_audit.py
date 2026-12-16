@@ -129,7 +129,7 @@ def main() -> int:
         members = sgo.load(data=data)
         cls = members.get('xgs_scene_object_class')
         if how == 'vehicle':
-            assert category in ('vehicle', 'ours'), (name, category)
+            assert category in ('vehicle', 'ours', 'lab'), (name, category)
             assert cls in VEHICLE_CLASSES if mod == 'false' else str(cls).startswith('Vehicle'), (name, cls)
             assert members.get('mission_setup'), f'{name}: no mission_setup'
         else:
