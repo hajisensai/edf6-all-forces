@@ -93,6 +93,8 @@ FILES: dict[str, str] = {
     **{request_file(k): vc.request_name(k) for k in vc.REQUEST_KINDS},
     # The Primer creatures (src/primer.cpp, docs/primer-plan.md): enemies a mission places.
     'EDF6VC_CENTIPEDE.SGO': 'edf6tr_centipede_mission',
+    'EDF6VC_HAWKMOTH.SGO': 'edf6tr_hawkmoth_mission',
+    'EDF6VC_EMPEROR.SGO': 'edf6tr_emperor_mission',
     'EDF6VC_DRAGONFLY.SGO': 'edf6tr_dragonfly_mission',
 }
 # Their own models (pylib/jet_models.py).

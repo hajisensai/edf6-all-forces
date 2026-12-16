@@ -47,6 +47,28 @@ inline void TurnLocal2(const float* bind,Axis axis,float angle,Axis axis2,float 
     TurnLocal(once,axis2,angle2,out,scale);
 }
 
+// The wing stroke comes from the thorax. Hind wings trail and the abdomen
+// lifts to expose the two scale pouches during a pass.
+inline constexpr PoseBone kMothBones[]={
+    {L"wing_fl",kAxisZ,kAxisX},{L"wing_fr",kAxisZ,kAxisX},
+    {L"wing_bl",kAxisZ,kAxisX},{L"wing_br",kAxisZ,kAxisX},
+    {L"abd",kAxisX,kAxisX},{L"dust_l",kAxisX,kAxisZ},{L"dust_r",kAxisX,kAxisZ},
+};
+constexpr int kMothCount=static_cast<int>(sizeof(kMothBones)/sizeof(kMothBones[0]));
+inline float MothRate(bool heavy) { return heavy ? 1.55f : 5.2f; }
+inline void MothAngles(bool heavy,float phase,float open,float* a,float* b) {
+    for(int i=0;i<4;++i) {
+        const float t=phase-(i>=2 ? .53f : 0.0f);
+        const float stroke=std::sin(t)*(heavy ? 34.0f : 27.0f)*(1.0f-.45f*open);
+        a[i]=(i%2 ? 1.0f : -1.0f)*(10.0f+stroke+open*12.0f)*kDeg;
+        b[i]=std::cos(t)*8.0f*kDeg;
+    }
+    a[4]=(open*14.0f-6.0f+3.0f*std::sin(phase-.8f))*kDeg;
+    b[4]=0.0f;
+    a[5]=a[6]=.5f*kPi;
+    b[5]=b[6]=0.0f;
+}
+
 // --- The dragonfly ---
 inline constexpr PoseBone kDragonflyBones[]={
     {L"wing_fl",kAxisZ,kAxisZ},{L"wing_fr",kAxisZ,kAxisZ},{L"wing_bl",kAxisZ,kAxisZ},{L"wing_br",kAxisZ,kAxisZ},

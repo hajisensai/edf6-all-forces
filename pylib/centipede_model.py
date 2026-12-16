@@ -1,7 +1,4 @@
-"""The Primer centipede (src/primer.cpp: an enemy, one segment a creature, that fights alone and links head to tail
-with others into one long centipede, docs/primer-plan.md): made from primitives (pylib/procmesh.py) and written
-into the stock E514_DANGO.MRAB (the giant pill bug: its chitin) in place of its e514_dango.mdb, in that bug's one
-material, each part the patch of its texture nearest its tint.
+"""Segmented giant centipede on the native insect shader.
 
     python pylib/centipede_model.py [OUT.MRAB]        build it (default build/EDF6VC_CENTIPEDE.MRAB)
 
@@ -19,13 +16,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from procmesh import Part, build_archive, ellipsoid, tube  # noqa: E402
+import insect_skin as skin
+from procmesh import Part, ellipsoid, tube  # noqa: E402
 
-TEMPLATE = ('E514_DANGO.MRAB', 'e514_dango.mdb')
-CHITIN = 0   # the template's one material (dango_mat): every part is a patch of its texture (Part.tint)
-# The tints (the texture's colours they take): dark chitin plates, the lighter brown of legs, fangs and spines,
-# the soft between the plates, the eyes the darkest.
-PLATE, LIMB, SOFT, EYE = (30, 28, 24), (95, 85, 65), (60, 52, 40), (8, 8, 8)
 SIZE = 1.0
 HALF = 1.45   # m: half a segment's plate along it (the chain's 3 m spacing leaves a little soft between plates)
 
@@ -60,7 +53,7 @@ def leg(part: Part, side: float) -> None:
 
 
 def parts() -> list[Part]:
-    plate, limb, soft, eye = Part(CHITIN, PLATE), Part(CHITIN, LIMB), Part(CHITIN, SOFT), Part(CHITIN, EYE)
+    plate, limb, soft, eye = Part(skin.SHELL), Part(skin.RIM), Part(skin.BELLY), Part(skin.EYE)
     body = [(BONE['body'], 1.0)]
     # Overlapping tergites. A squared shoulder and swept skirt carry the silhouette
     # across the connector, while the dark flexible belly stays inside the shell.
@@ -75,8 +68,11 @@ def parts() -> list[Part]:
         tube(soft, [(side*.76,-.16,.07),(side*1.32,-.1,0.)], [.44,.34], [body]*2, segs=10)
     ellipsoid(soft, (0.0, -0.15, 0.0), (1.25, 0.55, 1.3), body, rings=8, segs=16)         # the belly
     tube(soft, [(0.0, 0.05, -HALF - 0.05), (0.0, 0.05, -HALF + 0.25)], [0.95, 1.05], [body] * 2, segs=14)   # between plates
+    feet = Part(skin.CLAW)
     for side in (-1.0, 1.0):
-        leg(limb, side)
+        leg(feet, side)
+        for z in (-.89,-.32,.25,.82):
+            ellipsoid(soft,(side*1.38,.13,z),(.21,.12,.14),body,rings=6,segs=9)
     gun = [(BONE['gun'], 1.0)]
     for x, lean in ((-0.35, -0.15), (0.0, 0.0), (0.35, 0.15)):   # the barbs: spines along the mount's +z
         tube(limb, [(x, 0.0, -0.3), (x + lean, 0.12, 0.45), (x + lean * 1.4, 0.1, 1.1)], [0.14, 0.09, 0.02], [gun] * 3, segs=6)
@@ -99,12 +95,12 @@ def parts() -> list[Part]:
              [0.18, 0.12, 0.03], [tail] * 3, segs=6)
     sting = [(BONE['sting'], 1.0)]
     tube(limb, [(0.0, -0.1, -0.3), (0.0, 0.25, 0.4), (0.0, 0.2, 1.3)], [0.28, 0.15, 0.02], [sting] * 3, segs=8)   # along +z
-    return [plate, soft, limb, eye]
+    return [plate, soft, limb, eye, feet]
 
 
 def build(game) -> bytes:  # noqa: ANN001 - rootcpk.Game
-    """The archive: the pill bug's MRAB with its model replaced by the centipede segment (same member name)."""
-    return build_archive(game, TEMPLATE[0], TEMPLATE[1], JOINTS, 'centipede', parts(), SIZE)
+    """Bind the centipede segment to the game's insect material."""
+    return skin.build(game, 'centipede', JOINTS, parts(), SIZE)
 
 
 def main(argv: list[str]) -> int:

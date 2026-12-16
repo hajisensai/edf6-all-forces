@@ -361,6 +361,8 @@ HUDTEXT(kindDoll,L"doll",L"人偶无人机",L"人偶無人機",L"人形ドロー
 HUDTEXT(kindGunship,L"gunship",L"炮舰机",L"砲艦機",L"ガンシップ")
 HUDTEXT(kindPrimer,L"primer",L"星导者",L"星導者",L"プライマー")
 HUDTEXT(kindCentipede,L"centipede",L"百足龙虫",L"百足龍蟲",L"百足竜虫")
+HUDTEXT(kindHawkmoth,L"Hawk moth",L"天蛾",L"天蛾",L"スズメガ")
+HUDTEXT(kindEmperor,L"Emperor moth",L"皇蛾",L"皇蛾",L"ヤママユ")
 HUDTEXT(kindDragonfly,L"dragonfly",L"蜻蜓空优机",L"蜻蜓空優機",L"トンボ制空機")
 HUDTEXT(kindArsenal,L"Arsenal Bird",L"武库鸟",L"武庫鳥",L"アーセナルバード")
 HUDTEXT(kindJet,L"jet",L"喷气机",L"噴射機",L"ジェット機")

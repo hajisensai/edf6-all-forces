@@ -74,8 +74,8 @@ constexpr unsigned kPlacedFlight=1;    // the jets a mission places (see jet_hoo
 // it first flew). The stock bombers fly 3 m a frame (180 m/s): the strike jet attacks at that, the fighter
 // is faster and pulls harder. Every distance of an attack scales with the turn radius v^2/(n g).
 enum class Role { strike, fighter, interceptor, multirole, carrier, drone, blast, doll, gunship, primer, centipede,
-                  dragonfly, arsenal };
-constexpr int kRoleCount=13;
+                  dragonfly, arsenal, hawkmoth, emperor };
+constexpr int kRoleCount=15;
 // What a role goes for first: ground or flying targets (the other only with none of its own), or either.
 enum class Prefer { ground, air, any };
 // How it flies: a wing (JetSteer: lift along its up, it banks to turn) or a rotor craft (Hover: it goes
@@ -114,8 +114,8 @@ enum class Body { strike, fighter, bomber401, bomber501_2, interceptor, multirol
                   gunship, blastCarrier, dollCarrier, enemyFighter, primerFighter, centipede, dragonfly, heliMedic,
                   heliTransport, transportPlane, dnFighter, dnDefender, dnBomber, dnInterceptor, xmFighter, xmAttack,
                   xmHeavyAttack, xmBomber, supStrike, supFighter, supInterceptor, supMultirole, c130Gunship, supCarrier,
-                  supBlastCarrier, supDollCarrier, arsenalCarrier, m101Drone };
-constexpr int kBodyCount=40;
+                  supBlastCarrier, supDollCarrier, arsenalCarrier, m101Drone, hawkmoth, emperor };
+constexpr int kBodyCount=42;
 struct BodyRow {
     Body body;
     const wchar_t* sgo;
@@ -226,6 +226,8 @@ inline constexpr BodyRow kBodies[kBodyCount]={
     {Body::arsenalCarrier,L"app:/object/edf6vc_jet_arsenal_carrier.sgo",L"EDF6VC_JET_ARSENAL_CARRIER.SGO",7071.0f,
      Role::arsenal,Role::drone,"arsenalCarrier",false,false,Body::m101Drone},
     {Body::m101Drone,L"app:/object/edf6vc_jet_m101.sgo",L"EDF6VC_JET_M101.SGO",7072.0f,Role::drone,Role::drone,"m101Drone"},
+    {Body::hawkmoth,L"app:/object/edf6vc_hawkmoth.sgo",L"EDF6VC_HAWKMOTH.SGO",7031.0f,Role::hawkmoth,Role::drone,"hawkmoth",true},
+    {Body::emperor,L"app:/object/edf6vc_emperor.sgo",L"EDF6VC_EMPEROR.SGO",7032.0f,Role::emperor,Role::drone,"emperor",true},
 };
 constexpr bool BodiesInOrder() noexcept {
     for(int i=0;i<kBodyCount;++i)if(static_cast<int>(kBodies[i].body)!=i)return false;
@@ -331,6 +333,10 @@ inline constexpr Kind kKinds[kRoleCount]={
     // the rest (range).
     {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::props,&kCarrierLean, 45.0f,45.0f,25.0f, 4.0f,4.0f,
      1.0f,0.25f, 300.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 450.0f,80.0f, 0.0f,0.0f, 2200.0f, 3000.0f,15.0f, 0.0f,false,Body::arsenalCarrier},
+    {Role::hawkmoth,"hawkmoth",Prefer::ground,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 105.0f,105.0f,0.0f, 64.0f,64.0f,
+     3.0f,2.0f, 60.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::hawkmoth},
+    {Role::emperor,"emperor",Prefer::ground,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 46.0f,46.0f,0.0f, 26.0f,26.0f,
+     3.0f,2.0f, 60.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::emperor},
 };
 constexpr bool KindsInOrder() noexcept {
     for(int i=0;i<kRoleCount;++i) {
@@ -1099,7 +1105,9 @@ bool InstallFarRender() noexcept;
 void ResetFlights() noexcept;
 
 // --- primer.cpp ---
-inline bool IsPrimer(const Jet& j) noexcept { return j.role==Role::centipede || j.role==Role::dragonfly; }
+inline bool IsMoth(Role r) noexcept { return r==Role::hawkmoth || r==Role::emperor; }
+inline bool IsPrimerRole(Role r) noexcept { return r==Role::centipede || r==Role::dragonfly || IsMoth(r); }
+inline bool IsPrimer(const Jet& j) noexcept { return IsPrimerRole(j.role); }
 // Its dummy pilot and then itself on the enemy's team (a vehicle's team is its riders': primer.cpp's head).
 void PrimerTeam(unsigned char* v) noexcept;
 // A centipede lost the one ahead of it (`front`: it is a front again) or the one behind it, shot down: its head (or

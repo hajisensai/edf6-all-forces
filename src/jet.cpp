@@ -1120,7 +1120,7 @@ void JetPropellers(unsigned char* vehicle) noexcept {
 
 bool IsPrimerVehicle(const void* vehicle) noexcept {
     Role role=Role::fighter;
-    return IsJetVehicle(static_cast<const unsigned char*>(vehicle),&role,nullptr) && (role==Role::centipede || role==Role::dragonfly);
+    return IsJetVehicle(static_cast<const unsigned char*>(vehicle),&role,nullptr) && IsPrimerRole(role);
 }
 
 bool JetFlying(const void* vehicle,const void* ctrl) noexcept {

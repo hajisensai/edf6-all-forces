@@ -386,13 +386,13 @@ def bones(joints: list[Joint], object_bone: str, meshes_pos: list[tuple[np.ndarr
 
 
 def build_mdb(src: Mdb, joints: list[Joint], object_bone: str, parts: list[Part], scale: float,
-              albedos: dict | None = None) -> Mdb:
+              albedos: dict | None = None, *, atlas=False) -> Mdb:
     boxes: dict = {}
     meshes, posed = [], []
     for k, p in enumerate(q for q in parts if q.pos):
         tmpl = next(me for ob in src.objects for me in ob.meshes if me.material == p.material)
         if p.tint not in boxes:
-            boxes[p.tint] = uv_boxes(src, albedos, p.tint)
+            boxes[p.tint] = {(0, 0): (0., 0., 1., 1.)} if atlas else uv_boxes(src, albedos, p.tint)
         vdata, idx = pack(p, tmpl, boxes[p.tint], scale)
         meshes.append(Mesh(tmpl.flags, p.material, tmpl.unk08, tmpl.vsize, tmpl.elems, k, vdata, idx))
         posed.append((np.array(p.pos) * scale, p.skin))

@@ -1116,8 +1116,10 @@ PRIMER_GUN_FILES: dict[str, tuple[float, float, float, float, float, float, tupl
     # the tail's stinger: a heavy round lobbed on a high arc (90 m/s, falling at the world's 14.7 m/s^2: up to
     # 550 m, 12 s up and down), a blast where it comes down, one every 2 s
     'EDF6VC_PRIMER_STING.SGO': (60.0, 120.0, 1.5, 720.0, 1.0, 6.0, (2.6, 0.8, 0.3, 1.0), 0.02, 1.0),
+    'EDF6VC_HAWK_SCALE.SGO': (8., 9., .31, 216., .44, 4., (2.4, 1.8, .65, 1.), .22, 1.),
+    'EDF6VC_ROYAL_SCALE.SGO': (13., 14., .28, 300., .72, 6., (2.9, .72, .32, 1.), .38, 1.),
 }
-_PRIMER_NEEDLE, _PRIMER_SPIT, _PRIMER_BARB, _PRIMER_STING = ('app:/weapon/' + f.lower() for f in PRIMER_GUN_FILES)
+_PRIMER_NEEDLE, _PRIMER_SPIT, _PRIMER_BARB, _PRIMER_STING, _HAWK_SCALE, _ROYAL_SCALE = ('app:/weapon/' + f.lower() for f in PRIMER_GUN_FILES)
 # What a creature sounds like (a Jet's `creature`): the sound bank its cues are in (added to game_sound), the 506's
 # heli_se_table rows (index -> SEPRESET cue: 3 hit, 4 crash, 6-8 the explosions: which of those its death plays is not
 # known, so all three; 5, the rotor crash, is JET_HELI_SE_ROWS' silence as for every jet), and ragdoll_contact's cue.
@@ -1543,15 +1545,23 @@ JETS: dict[str, Jet] = {
     # the centipede, one segment a creature (pylib/centipede_model.py: 3 m of plate, in the giant pill bug's archive
     # and chitin; its box the plate's middle 2.2 m, so that linked ones 3 m apart do not touch), its weapons by its
     # place in a chain: [0, 1] the spit on its head (veh+0x2020), [2] the stinger on its tail (+0x2021), [3] the barbs
-    # on its back (their own trigger); and the dragonfly (pylib/dragonfly_model.py: 14 m long, 13.5 m across the
+    # on its back (their own trigger); and the dragonfly (pylib/dragonfly_model.py: 14 m long, 16.2 m across the
     # wings, in the gold drone's; its box the body, not the wings), three needle guns (src/stores.cpp: four holders
     # at least; primer.cpp fires the gun pair only).
     'edf6tr_centipede_mission': Jet(7012.0, 150.0, (_PRIMER_SPIT, _PRIMER_SPIT, _PRIMER_STING, _PRIMER_BARB),
-                                    ('app:/object/edf6vc_centipede.mrab', 'e514_dango.mdb'), 'EDF6VC_CENTIPEDE.MRAB',
+                                    ('app:/object/edf6vc_centipede.mrab', 'centipede.mdb'), 'EDF6VC_CENTIPEDE.MRAB',
                                     'body', 'body', rigid=((0.0, 0.2, 0.0), (1.2, 0.6, 1.1)),
                                     weapon_bones=('head', 'head', 'sting', 'gun'), creature='centipede'),
+    'edf6tr_hawkmoth_mission': Jet(7031., 750., (_HAWK_SCALE,) * 3,
+        ('app:/object/edf6vc_hawkmoth.mrab', 'hawkmoth.mdb'), 'EDF6VC_HAWKMOTH.MRAB',
+        'body', 'body', rigid=((0., 0., -.6), (1.38, 1.22, 5.6)),
+        weapon_bones=('dust_l','dust_r','body'), creature='dragonfly'),
+    'edf6tr_emperor_mission': Jet(7032., 3200., (_ROYAL_SCALE,) * 3,
+        ('app:/object/edf6vc_emperor.mrab', 'emperor.mdb'), 'EDF6VC_EMPEROR.MRAB',
+        'body', 'body', rigid=((0., 0., -1.), (3.65, 2.97, 10.5)),
+        weapon_bones=('dust_l','dust_r','body'), creature='dragonfly'),
     'edf6tr_dragonfly_mission': Jet(7013.0, 600.0, (_PRIMER_NEEDLE,) * 3,
-                                    ('app:/object/edf6vc_dragonfly.mrab', 'e507_goldufo.mdb'), 'EDF6VC_DRAGONFLY.MRAB',
+                                    ('app:/object/edf6vc_dragonfly.mrab', 'dragonfly.mdb'), 'EDF6VC_DRAGONFLY.MRAB',
                                     'body', 'body', rigid=((0.0, -0.134, -1.32), (1.529, 1.454, 7.04)), creature='dragonfly'),
     # the submarine carrier (src/subcarrier.cpp, tools/make_sub.py, docs/subcarrier-re.md): the mission
     # object EV603_MARINE's model at its own size, 1664 m long; the box is the 30 m of hull under its main
@@ -2442,6 +2452,10 @@ def jet_guns(game: Game) -> dict[str, bytes]:
                            ('AmmoAlive', alive), ('AmmoSize', size), ('AmmoExplosion', blast), ('FireAccuracy', spread),
                            ('AmmoGravityFactor', gravity)):
             r.set(key, value)
+        if name in ('EDF6VC_HAWK_SCALE.SGO', 'EDF6VC_ROYAL_SCALE.SGO'):
+            # Each brush sheds a small cloud. Scales detach and fall behind the insect.
+            r.set('FireCount', 3. if name=='EDF6VC_HAWK_SCALE.SGO' else 5.)
+            r.set('AmmoOwnerMove', 0.)
         r.get('AmmoColor').items[:] = list(colour)
         if len(flash.items) == 10 and isinstance(flash.items[8], dsgo.Node) and len(flash.items[8].items) == 4:
             flash.items[8].items[:] = list(colour)   # the muzzle flash in the round's colour

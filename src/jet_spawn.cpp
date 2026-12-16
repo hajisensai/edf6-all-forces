@@ -634,7 +634,7 @@ void PreloadJets() noexcept {
             // creatures, and the enemy and Primer fighters (no launch of the plugin's flies them; the Primer fighter alone
             // was 14 MB a mission, 2026-10-07 memory audit).
             const Body body=kBodies[k].body;
-            const bool missionOnly=body==Body::centipede || body==Body::dragonfly || body==Body::enemyFighter ||
+            const bool missionOnly=IsPrimerRole(Row(body).role) || body==Body::enemyFighter ||
                                    body==Body::primerFighter;
             // Not in this mission's set (preload_set.h: nothing the room can call or launch flies it): not loaded.
             preloaded[k]=!broken[k] && !missionOnly && preload::Want(preload::Body(k)) && ModFileThere(kBodies[k].file);

@@ -39,7 +39,7 @@ def write_binds(path: str) -> dict:
     """The posed bones' bind locals of both models into `path` (the simulator's --binds); the models."""
     models = {}
     with open(path, 'w') as h:
-        for kind in ('centipede', 'dragonfly'):
+        for kind in primer_pose_view.CREATURES:
             md, binds = primer_pose_view.model(kind)
             models[kind] = md
             for name, m in binds.items():

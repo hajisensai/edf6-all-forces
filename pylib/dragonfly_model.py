@@ -1,7 +1,4 @@
-"""The Primer dragonfly (src/primer.cpp: the Primers' air superiority fighter, docs/primer-plan.md): a bio-mechanical
-dragonfly made from primitives (pylib/procmesh.py) and written into the stock E507_GOLDUFO.MRAB in place of its
-e507_goldufo.mdb, so it uses that drone's materials and textures (gold, copper, metal, matte black, and the blue
-light-scrolling translucent one for the wings and eyes).
+"""Primer dragonfly with a textured chitin shell, compound eyes and independently beating wings.
 
     python pylib/dragonfly_model.py [OUT.MRAB]        build it (default build/EDF6VC_DRAGONFLY.MRAB)
 
@@ -19,10 +16,10 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from procmesh import Part, build_archive, ellipsoid, grid, tube  # noqa: E402
+import insect_skin as skin
+from procmesh import Part, ellipsoid, grid, tube  # noqa: E402
 
-TEMPLATE = ('E507_GOLDUFO.MRAB', 'e507_goldufo.mdb')
-COPPER, METAL, GLOW, BLACK, GOLD = 0, 1, 2, 3, 4   # the template's materials
+COPPER, METAL, GLOW, BLACK, GOLD = skin.BELLY, skin.CLAW, skin.EYE, skin.RIM, skin.SHELL
 BONES = [
     ('mdl', -1, (0.0, 0.0, 0.0)),
     ('dragonfly', 0, (0.0, 0.0, 0.0)),     # the skinned object's bone
@@ -39,7 +36,7 @@ BONES = [
     ('abd4', 11, (0.0, 0.1, -5.2)),
 ]
 BONE = {n: i for i, (n, _, _) in enumerate(BONES)}
-SIZE = 1.1   # the whole model, times: 14 m nose to tail tip, 13.5 m across the wings
+SIZE = 1.1   # the whole model, times: 14 m nose to tail tip, 16.2 m across the wings
 
 
 def wing(membrane: Part, spar: Part, root, side: float, length: float, chord: float, sweep: float, bone: str) -> None:
@@ -98,7 +95,11 @@ def parts() -> list[Part]:
     ellipsoid(gold, (0.0, 0.15, 4.05), (0.75, 0.7, 0.65), head, rings=10, segs=14)   # head
     for side in (-1, 1):                                                              # compound eyes (glowing)
         ellipsoid(glow, (side * 0.62, 0.3, 4.3), (0.62, 0.66, 0.6), head, rings=10, segs=14)
-    tube(metal, [(0.0, -0.45, 4.2), (0.0, -0.5, 5.2)], [0.22, 0.16], [head] * 2, segs=8)   # mandible cannon
+    for side in (-1,1):
+        tube(metal, [(side*.41,-.24,4.35),(side*.47,-.48,4.77),(side*.12,-.4,5.0)],
+             [.24,.17,.02], [head]*3, segs=9)
+        tube(black, [(side*.29,.63,4.22),(side*.37,.85,4.58),(side*.45,.92,4.92)],
+             [.055,.036,.006], [head]*3, segs=5)
     zs = list(np.linspace(0.8, -6.9, 22))                                             # abdomen, segmented
     radii = [0.62 * (1 - 0.55 * (k / 21)) * (1.0 if k % 3 else 1.12) for k in range(22)]
     tube(copper, [(0.0, 0.1 + 0.02 * k, z) for k, z in enumerate(zs)], radii, [abdomen_skin(z) for z in zs], segs=12, squash=0.9)
@@ -119,20 +120,20 @@ def parts() -> list[Part]:
                          (side*.94,-.14,z-.35)], [.11,.155,.135,.06], [body]*4, segs=8)
         tube(gold, [(side*.15,.52,-6.57),(side*.41,.53,-7.12),(side*.23,.33,-7.67)],
              [.14,.105,.012], [abdomen_skin(-6.6)]*3, segs=8)
+    fore, hind = Part(skin.FORE), Part(skin.HIND)
     for side, name in ((-1, 'wing_fl'), (1, 'wing_fr')):                              # fore wings: longer
-        wing(glow, black, BONES[BONE[name]][2], side, 5.6, 1.15, 0.7, name)
+        wing(fore, black, BONES[BONE[name]][2], side, 6.8, 1.15, 0.7, name)
     for side, name in ((-1, 'wing_bl'), (1, 'wing_br')):                              # hind wings: broader
-        wing(glow, black, BONES[BONE[name]][2], side, 5.0, 1.45, 0.4, name)
+        wing(hind, black, BONES[BONE[name]][2], side, 6.2, 1.45, 0.4, name)
     for side in (-1, 1):                                                              # legs, folded under
         for z in (2.9, 2.2, 1.5):
             tube(black, [(side * 0.5, -0.5, z), (side * 1.3, -0.6, z + 0.2), (side * 1.1, -1.4, z - 0.3)],
                  [0.11, 0.09, 0.05], [body] * 3, segs=6)
-    return [gold, copper, glow, black, metal]
+    return [gold, copper, glow, black, metal, fore, hind]
 
 
 def build(game) -> bytes:  # noqa: ANN001 - rootcpk.Game
-    """The archive: the stock drone's MRAB with its model replaced by the dragonfly (same member name)."""
-    return build_archive(game, TEMPLATE[0], TEMPLATE[1], BONES, 'dragonfly', parts(), SIZE)
+    return skin.build(game, 'dragonfly', BONES, parts(), SIZE)
 
 
 def main(argv: list[str]) -> int:

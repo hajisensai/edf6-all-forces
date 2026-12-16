@@ -612,6 +612,58 @@ void CentipedeFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
     Debug(j,v,what,s.fired!=0,ms);
 }
 
+// The moth commits to a fixed corridor. The player can step out from under
+// the scales once the wings rise. No retargeting until the climb is complete.
+void MothFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) noexcept {
+    auto& s=j.primer;
+    const bool heavy=j.role==Role::emperor;
+    const float speed=heavy ? 46.0f : 105.0f,clear=heavy ? 54.0f : 17.0f;
+    const float reach=heavy ? 80.0f : 52.0f;
+    float aim[3],goal[3];
+    const bool active=PlayerAim(aim,ms);
+    if(!active) {
+        s.hunt=0;
+        std::memcpy(goal,j.anchor,12);
+        goal[1]+=65.0f;
+    } else {
+        if(s.hunt==2 && ms-s.huntAt>(heavy ? 5500ull : 3800ull))s.hunt=0;
+        if(!s.hunt && HorizDist(pos,aim)<210.0f) {
+            float dir[3]={aim[0]-pos[0],0.0f,aim[2]-pos[2]};
+            if(!Normalize(dir)){dir[0]=std::cos(s.seed);dir[2]=std::sin(s.seed);}
+            std::memcpy(s.dartTo,dir,12);
+            std::memcpy(s.diveTo,aim,12);
+            s.hunt=1;s.huntAt=ms;
+        }
+        std::memcpy(goal,s.hunt ? s.diveTo : aim,12);
+        if(s.hunt) {
+            const float along=(pos[0]-s.diveTo[0])*s.dartTo[0]+(pos[2]-s.diveTo[2])*s.dartTo[2];
+            if(s.hunt==1 && (along>reach || ms-s.huntAt>12000)) {s.hunt=2;s.huntAt=ms;}
+            const float turn=s.hunt==2 ? (s.seed<5.0f ? 150.0f : -150.0f) : 0.0f;
+            goal[0]+=320.0f*s.dartTo[0]-turn*s.dartTo[2];
+            goal[2]+=320.0f*s.dartTo[2]+turn*s.dartTo[0];
+        }
+        // Start descending on the outbound leg. At hawk speed the approach
+        // alone is too short for Hover to settle from the top of the climb.
+        const float crest=heavy ? 78.0f : 48.0f;
+        const float climb=s.hunt==2 ? Clamp(1.0f-static_cast<float>(ms-s.huntAt)/(heavy ? 5500.0f : 3800.0f),0.0f,1.0f) : 0.0f;
+        OnGround(goal,clear+crest*climb);
+    }
+    Hover(j,KindOf(j),v,pos,goal,goal,speed,kHoverClimb*3.0f,dt);
+    HoldOffGround(j,pos,GroundClearance(pos),dt,ms);
+    Face(j,v,j.m.vel);
+    const bool passing=s.hunt==1 && HorizDist(pos,s.diveTo)<reach;
+    s.curl=Clamp(s.curl+(s.hunt==1 ? 1.8f : -1.3f)*dt,0.0f,1.0f);
+    s.phase=std::fmod(s.phase+2.0f*kPi*primer::MothRate(heavy)*dt,2.0f*kPi);
+    float a[primer::kMothCount],b[primer::kMothCount];
+    primer::MothAngles(heavy,s.phase,s.curl,a,b);
+    Pose(j,v,primer::kMothBones,primer::kMothCount,a,b,nullptr);
+    const bool shed=Cfg().primerFire && passing && s.posed && s.curl>.65f;
+    v[kFireGun]=shed ? 1 : 0;v[kFireMissile]=0;
+    s.fired=shed ? 1 : 0;
+    s.what=!active ? "patrol" : s.hunt==2 ? "climb" : passing ? "scales" : s.hunt ? "pass" : "approach";
+    Debug(j,v,s.what,shed,ms);
+}
+
 // --- The dragonfly ---
 
 // What it hunts: a flying target first (the plugin's friendly jets, the player off the ground) within kPreyRange,
@@ -830,6 +882,7 @@ void PrimerFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms)
     j.m.ready=true;
     BleedHits(j,v,pos);
     if(IsCentipede(j))CentipedeFrame(j,v,pos,dt,ms);
+    else if(IsMoth(j.role))MothFrame(j,v,pos,dt,ms);
     else DragonflyFrame(j,v,pos,dt,ms);
     Trace(j,pos,v,ms);
 }

@@ -235,7 +235,8 @@ def placeable_derived() -> set[str]:
 
 # The Primer creatures (see PRIMER_FILES): what the range places, at most how many a wave, in all, and how far
 # over the ground spot it comes out (the centipede crawls: just over it; the dragonfly flies).
-PRIMER_KINDS: dict[str, tuple[int, int, float]] = {'edf6vc_centipede': (16, 64, 4.0), 'edf6vc_dragonfly': (4, 16, 40.0)}
+PRIMER_KINDS: dict[str, tuple[int, int, float]] = {'edf6vc_centipede': (16, 64, 4.0), 'edf6vc_dragonfly': (4, 16, 40.0),
+    'edf6vc_hawkmoth': (4, 16, 45.), 'edf6vc_emperor': (2, 8, 85.)}
 # The waves' enemies (sgo, label, flying): the stock ones, EDF5's DLC fortress and EDF4.1's (testrange/catalog.py; install
 # refuses one whose files are not in Mods: catalog.available), and the Primer creatures (placed like a jet, below). The
 # ships (made hundreds of metres up: catalog lift WAVE_LIFT_MOST and more) are no wave, whose groups come out on the
@@ -245,6 +246,8 @@ ENEMIES: list[tuple[str, str, bool]] = (
     [(s, label if s != 'shootingtarget' else '训练靶子（地面 + 空中，不动）', flying)
      for s, label, flying, lift, _ in catalog.STOCK_ENEMIES if lift < WAVE_LIFT_MOST]
     + [('edf6vc_centipede', '星导者·百足龙虫（插件；会合体成长龙）', False),
+       ('edf6vc_hawkmoth', '星导者·天蛾（快速轰炸）', True),
+       ('edf6vc_emperor', '星导者·皇蛾（重型轰炸）', True),
        ('edf6vc_dragonfly', '星导者·蜻蜓空优机（插件，飞）', True)]
     + [(r.sgo, r.label + '（安装器装的）', r.flying) for r in (*catalog.edf5dlc_rows(), *catalog.edf41_rows())
        if r.category in ('enemy', 'enemy41') and r.lift < WAVE_LIFT_MOST]
@@ -259,7 +262,10 @@ def enemy_row(sgo_name: str) -> catalog.Row | None:
 # them to the enemy's side). Their SGOs are the installer's (tools/make_jets.py), which the range only uses
 # (PRIMER_FILES). per_wave of them (at most PRIMER_KINDS' first) come once no enemy is left, at most its second
 # in all: without the plugin they stay friends and would pile up.
-PRIMER_FILES = ('OBJECT/EDF6VC_CENTIPEDE.SGO', 'OBJECT/EDF6VC_DRAGONFLY.SGO', 'OBJECT/EDF6VC_CENTIPEDE.MRAB',
+PRIMER_FILES = ('OBJECT/EDF6VC_HAWKMOTH.SGO', 'OBJECT/EDF6VC_EMPEROR.SGO',
+                'OBJECT/EDF6VC_HAWKMOTH.MRAB', 'OBJECT/EDF6VC_EMPEROR.MRAB',
+                'WEAPON/EDF6VC_HAWK_SCALE.SGO', 'WEAPON/EDF6VC_ROYAL_SCALE.SGO',
+                'OBJECT/EDF6VC_CENTIPEDE.SGO', 'OBJECT/EDF6VC_DRAGONFLY.SGO', 'OBJECT/EDF6VC_CENTIPEDE.MRAB',
                 'OBJECT/EDF6VC_DRAGONFLY.MRAB', 'WEAPON/EDF6VC_PRIMER_SPIT.SGO', 'WEAPON/EDF6VC_PRIMER_NEEDLE.SGO',
                 'WEAPON/EDF6VC_PRIMER_BARB.SGO', 'WEAPON/EDF6VC_PRIMER_STING.SGO')
 # The targets (enemy TARGET): groups of per_wave on the target spots (target_spots), every other spot raised
@@ -1747,7 +1753,7 @@ def _range_files(game_root: str, game: Game, plan: Plan) -> tuple[str, bytes, li
         points_file = rmpa.raised(points_file, {p.name for p in lay.enemy_points}, PRIMER_KINDS[plan.waves.enemy][2])
     primer = plan.waves.enabled and plan.waves.enemy in PRIMER_KINDS
     if primer and not all(os.path.isfile(os.path.join(game_root, 'Mods', *rel.split('/'))) for rel in PRIMER_FILES):
-        raise RuntimeError('没有星导者生物的机体（Mods/OBJECT/EDF6VC_CENTIPEDE / _DRAGONFLY.SGO）：先运行 EDF6VehicleCrew 安装器选「安装」')
+        raise RuntimeError('没有星导者生物的机体（Mods/OBJECT/EDF6VC_CENTIPEDE / _DRAGONFLY / _HAWKMOTH / _EMPEROR.SGO）：先运行 EDF6VehicleCrew 安装器选「安装」')
     return text, points_file, placed, primer
 
 
