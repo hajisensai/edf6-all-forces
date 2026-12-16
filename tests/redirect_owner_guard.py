@@ -35,6 +35,7 @@ LAYERED_OK = {
     "src/perf_probe.cpp",           # Chain: on top of whatever a site calls now, by design (perf_probe.h)
     "src/bullet_expand_cull.cpp",   # the damage settle 0x23426F chained at kLast over damagestats' redirect (its own Chain)
     "src/gpufx/gpufx.cpp",          # the map preload's two calls chained over terrain_destruct.cpp's redirect (ChainSite)
+    "src/blast_wave.cpp",           # the blast's enqueue 0x542FD4 over sidecar.cpp's, the direct hit 0x23250E over damagestats.cpp's (Chain)
 }
 # (file, the swapped field as written in the call's first argument) -> why it is data, not code
 DATA_SWAPS = {

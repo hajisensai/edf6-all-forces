@@ -423,6 +423,9 @@
     bool antBurrow=true;            // host-driven underground movement on surveyed map surfaces
     bool antBurrowGround=true;      // surface traces of burrowing, independent of the movement switch
     bool terrainDestruction=true;   // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
+    bool explosionModel=true;       // explosions as a real blast wave (blast_wave.cpp, docs/plan-2026-12-16-explosion-model.md): the shock reaches each target
+                                    // at its own time, its damage by pressure and impulse (the stock damage kept at half the stock radius), its push by
+                                    // its mass, area and drag; off: every explosion is the stock one. Online the host's word decides, for every member
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
@@ -1056,6 +1059,7 @@
     n.antBurrow=ReadBool(L"AntBurrow",n.antBurrow);
     n.antBurrowGround=ReadBool(L"AntBurrowGround",n.antBurrowGround);
     n.terrainDestruction=ReadBool(L"TerrainDestruction",n.terrainDestruction);
+    n.explosionModel=ReadBool(L"ExplosionModel",n.explosionModel);
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
