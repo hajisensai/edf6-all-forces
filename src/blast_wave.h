@@ -2,6 +2,8 @@
 // the reverse engineering docs/explosion-re.md). ini ExplosionModel (default on; online the host's word, every member's
 // build: host_settings.h ExplosionModelInEffect). Off: every explosion is the stock one.
 #pragma once
+#include "blast_physics_logic.h"
+#include "gravity.h"
 
 namespace crew {
 // At load (IP::kLast: after sidecar.cpp's and damagestats.cpp's redirects, which it chains). False: the code is not as
@@ -11,4 +13,8 @@ bool InstallBlastWave() noexcept;
 void BlastWaveTick() noexcept;
 // A new mission: every wave still travelling is dropped unsettled (its targets are another mission's).
 void ResetBlastWave() noexcept;
+// For blast_effects.cpp (the crater, ejecta, thermal and building parts): whether this area hit (0x542860's GDI, on its
+// own thread) is one the model takes as a blast, and the body the wave and the wind push a target as.
+bool BlastWaveCaptures(const unsigned char* gdi) noexcept;
+blast::Body BlastWaveShape(const gravity::Target& t) noexcept;
 }  // namespace crew

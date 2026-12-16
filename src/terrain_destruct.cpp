@@ -30,6 +30,7 @@
 #define NOMINMAX
 #endif
 #include "terrain_destruct.h"
+#include "blast_effects.h"
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
 #include "terrain_destruct_net.h"
@@ -668,7 +669,7 @@ void Forget(Placed& p) noexcept {
 std::deque<Redrawn> ready;   // built, not yet published (placeLock)
 
 // ------------------------------------------------------------------------------------------- the blasts and the room
-struct Heard { float centre[3]; float radius,damage; std::uint16_t demolitionFlags; };
+struct Heard { float centre[3]; float radius,damage; std::uint16_t demolitionFlags; bool model; };   // model: blast_effects.h decides its crater
 SRWLOCK heardLock=SRWLOCK_INIT;
 std::vector<Heard> heard;
 std::vector<terraindig::Seen> seen;
@@ -1992,8 +1993,10 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 // Weapon overrides (0x23B45C, 0x23B550, 0x23B63E) have already set or cleared the native building-damage bits.
 // Use those final flags even for bullets sharing the same radius and damage (docs/drill-re.md, section 3).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
+    BlastEffectsArea(gdi);   // the explosion model's ejecta and thermal (blast_effects.cpp), whatever the dig does
     if(!Cfg().terrainDestruction || !Readable(gdi,0x64))return;
     Heard h{};
+    h.model=BlastModelOwnsCrater(gdi);
     std::memcpy(h.centre,gdi+0x30,12);
     h.damage=Rd<float>(gdi,0x50);h.radius=Rd<float>(gdi,0x58);
     if(!(h.radius>1e-6f && h.radius<1000.f) || !(h.damage>0.0f) || !std::isfinite(h.centre[0]+h.centre[1]+h.centre[2]+h.radius+h.damage))return;
@@ -2158,12 +2161,71 @@ void DesyncKey() noexcept {
 }
 
 // The host's side: each blast heard becomes one event per placed piece it reaches, numbered, applied, sent.
+// The explosion model's crater (blast_effects.h BlastModelCrater: by the charge's scaled height or burial and the
+// ground's kind): its bowl (a blast's event: the ant mouths in it refill), its lip (a ridge round the rim), a deeper
+// charge's mound (a ridge), and the collapse of the ant tunnels round a buried one (a blast's event of no work: only the
+// ant-dug columns in its reach change). Each event as HostBlasts' (one per placed piece it reaches, numbered, sent).
+void HostModelBlast(const Heard& h) noexcept {
+    BlastGround g;
+    if(!BlastModelCrater(h.centre,h.radius,&g))return;
+    const auto d=CurrentDestruct();
+    if(!d)return;
+    auto dig=[&](const terraindig::Event& t) {
+        if(!(t.radius>0.0f) || !(t.depth>0.0f))return;
+        AcquireSRWLockExclusive(&placeLock);
+        for(auto& entry:placed) {
+            Placed& p=entry.second;
+            if(p.d!=d || p.instance>=d->instances.size())continue;
+            const terraindig::Instance& in=d->instances[p.instance];
+            bool inside=true;
+            for(int k=0;k<3;++k) {
+                const float lo=k==1 && !p.depths.empty() ? -INFINITY : in.wlo[k];
+                inside=inside && t.centre[k]>=lo-t.radius && t.centre[k]<=in.whi[k]+t.radius;
+            }
+            if(!inside || !Resolve(p))continue;
+            terraindig::Event e=t;
+            e.seq=node.NextSeq(p.instance);e.instance=p.instance;
+            if(Apply(e))node.Dug(e,p.applied);
+        }
+        ReleaseSRWLockExclusive(&placeLock);
+    };
+    const blastfx::Crater& c=g.crater;
+    terraindig::Event e{};
+    std::memcpy(e.centre,g.ground,sizeof(e.centre));
+    if(c.kind==blastfx::CraterKind::bowl) {
+        e.radius=c.radius;e.damage=h.damage;
+        e.depth=static_cast<float>((std::min)(blastfx::WorkForDepth(c.depth),0.999*(std::max)(8.0,2.0*c.radius)));
+        dig(e);
+        const double lip=blastfx::RidgeDepth(c.lipHeight,c.radius,c.lipRadius);
+        if(lip>=0.5*terraindig::kVoxelHeight) {   // a lip of at least half a voxel at the rim
+            terraindig::Event r{};
+            std::memcpy(r.centre,g.ground,sizeof(r.centre));
+            r.radius=c.lipRadius;r.depth=static_cast<float>(lip);r.ridge=true;
+            dig(r);
+        }
+    } else if(c.kind==blastfx::CraterKind::mound) {
+        e.radius=c.radius;e.depth=(std::min)(c.depth,static_cast<float>(blastfx::kRidgeMost));e.ridge=true;
+        if(e.depth>=0.5f*terraindig::kVoxelHeight)dig(e);
+    }
+    if(c.collapse>0.0f) {
+        terraindig::Event k{};
+        std::memcpy(k.centre,g.ground,sizeof(k.centre));
+        k.radius=c.collapse;k.damage=h.damage;k.depth=1e-4f;   // no work: Excavate's budget rounds to nothing
+        dig(k);
+    }
+    if(Cfg().debug)
+        Log("TERRAINDIG model blast radius %.2f m: kind %d offset %.2f m, crater %.2f m deep %.2f m, lip %.2f m, collapse %.2f m",
+            static_cast<double>(h.radius),static_cast<int>(c.kind),static_cast<double>(g.offset),static_cast<double>(c.radius),
+            static_cast<double>(c.depth),static_cast<double>(c.lipHeight),static_cast<double>(c.collapse));
+}
+
 void HostBlasts(std::vector<Heard>& blasts) noexcept {
     const auto d=CurrentDestruct();
     if(!d)return;
     terraindig::Params params;
     params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
     for(const Heard& h:blasts) {
+        if(h.model){HostModelBlast(h);continue;}
         AcquireSRWLockExclusive(&placeLock);
         for(auto& entry:placed) {
             Placed& p=entry.second;
@@ -2354,6 +2416,32 @@ int TerrainSurfaceAt(float x,float z,float y) noexcept {
 }
 int SurveyedSurfaceAt(float x,float z,float y) noexcept {
     return QuerySurface(x,z,y,true);
+}
+bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexcept {
+    const auto d=CurrentDestruct();
+    if(!d || !installed || !groundY || !surface)return false;
+    const bool footprint=terraindig::HardFootprint(*d,x,z);
+    float bestGap=INFINITY;
+    AcquireSRWLockExclusive(&placeLock);
+    for(auto& entry:placed) {
+        Placed& p=entry.second;
+        if(p.d!=d || p.instance>=d->instances.size())continue;
+        const terraindig::Instance& in=d->instances[p.instance];
+        if(x<in.wlo[0] || x>in.whi[0] || z<in.wlo[2] || z>in.whi[2] || !Resolve(p))continue;
+        const float w[3]={x,y,z};
+        float m[3];
+        ToModel(p.m,w,m);
+        float top=0.0f;
+        if(!Surface(p,m[0],m[2],&top))continue;
+        const float now=top-terraindig::grass::RootDepth(p.grid,p.depths,m[0],m[2]);   // the craters in it (a bank raises it)
+        const float gap=std::fabs(now-m[1]);
+        if(gap>=bestGap)continue;
+        bestGap=gap;
+        *groundY=y+now-m[1];
+        *surface=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,footprint);
+    }
+    ReleaseSRWLockExclusive(&placeLock);
+    return bestGap<INFINITY;
 }
 
 void TerrainMeltAt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool paving) noexcept {

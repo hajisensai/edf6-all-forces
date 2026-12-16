@@ -10,6 +10,7 @@
 //    in ini BuildingCollapseMode=shatter, breaks into the native pre-broken pieces where it is then (docs/building-collapse-re.md);
 //  - a group that cannot move (no movable collision binding) breaks in place instead.
 #include "building_structure_runtime.h"
+#include "blast_effects.h"
 #include "building_motion_runtime.h"
 #include "building_sync.h"
 #include "host_settings.h"
@@ -680,6 +681,9 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     if(!std::isfinite(local[0]+local[1]+local[2]+radius))return original;
     std::vector<std::size_t> struck;
     const float reach2=(std::max)(0.25f,radius*radius);
+    // The explosion model: a part breaks by the reflected overpressure and impulse at it against its thickness
+    // (blast_effects.h), not by lying within the stock radius.
+    const bool model=BlastModelJudgesParts(gdi);
     for(std::size_t k=0;k<e.present.size();++k)if(e.present[k] && !e.model->VisualOnly(k) &&
                                                     !BuildingPartMoving(object,static_cast<unsigned>(k))) {
         const auto& p=e.model->parts[k];
@@ -688,7 +692,7 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
             const float gap=local[a]-std::clamp(local[a],p.lo[a],p.hi[a]);
             dist+=gap*gap;
         }
-        if(dist<=reach2)struck.push_back(k);
+        if(model ? BlastModelBreaksPart(blast,radius,std::sqrt(dist),p.lo,p.hi,p.mass) : dist<=reach2)struck.push_back(k);
     }
     // Remove the whole footprint of this one blast before assessing the surviving support.
     // A direct foundation hit may leave all upper pieces intact.

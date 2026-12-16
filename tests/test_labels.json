@@ -582,6 +582,14 @@
    ],
    "scripts": []
   },
+  "blast_effects_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "blast_fragments_logic": {
    "labels": [
     "plugin-core",

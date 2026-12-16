@@ -37,6 +37,7 @@
 // is dropped, its copies freed. A new mission drops every wave. The model switched off settles what is travelling at
 // once (stock damage rules then: the GDI as captured).
 #include "blast_wave.h"
+#include "blast_effects.h"
 #include "blast_physics_logic.h"
 #include "blast_propagation.h"
 #include "blast_fragments.h"
@@ -489,6 +490,8 @@ void BlastWaveTick() noexcept {
                 blast::Arrivals a;
                 if(!blastprop::SampleAt(w.trace,g.point,&a))continue;   // still traced: the front is still near the centre
                 if(!a.n){g.dropped=true;g.gdis.clear();continue;}       // no path reaches it (a bullet's burst, both blocked)
+                // A buried charge: every path's wave is its air blast's, the part of the yield the ground let out.
+                for(int i=0;i<a.n;++i)a.s[i]=BlastGroundCoupled(w.centre,w.radius,g.range,a.s[i]);
                 g.wave=blast::Apply(blast::FreeField(g.range,w.radius),a.s[0]);
                 g.dir=a.s[0].wind_dir;
                 g.later=blast::Later(g.range,w.radius,a);
@@ -552,6 +555,11 @@ void BlastWaveTick() noexcept {
                 waves.end());
     ReleaseSRWLockExclusive(&lock);
 }
+
+bool BlastWaveCaptures(const unsigned char* gdi) noexcept {
+    __try { return gdi && Captures(gdi,At<float>(gdi,kGdiRadius)); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+blast::Body BlastWaveShape(const gravity::Target& t) noexcept { return ShapeFor(t); }
 
 void ResetBlastWave() noexcept {
     AcquireSRWLockExclusive(&lock);

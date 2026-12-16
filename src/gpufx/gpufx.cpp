@@ -13,6 +13,7 @@
 #include "gpufx_heat.h"
 #include "gpufx_jetwash.h"
 #include "gpufx_layers.h"
+#include "gpufx_blastmodel.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
 #include "gpufx_world.h"
@@ -1692,6 +1693,30 @@ void SpawnLayers() noexcept {
     layerParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
+// The explosion model's puffs (QueueModelPuff, blast_effects.cpp): a bounded queue under eventLock, spawned each tick.
+constexpr std::size_t kModelPuffMost=256;
+ModelPuffEvent modelPuffs[kModelPuffMost];std::size_t modelPuffCount=0;
+void SpawnModelPuffs() noexcept {
+    if(!layerDescs.Ready())return;
+    ModelPuffEvent taken[kModelPuffMost];
+    AcquireSRWLockExclusive(&eventLock);
+    const std::size_t n=modelPuffCount;
+    std::memcpy(taken,modelPuffs,n*sizeof(ModelPuffEvent));
+    modelPuffCount=0;
+    ReleaseSRWLockExclusive(&eventLock);
+    if(!n)return;
+    float eye[3]{};
+    const bool haveEye=ListenerPosition(eye);
+    unsigned made=0;
+    for(std::size_t i=0;i<n;++i) {
+        const ModelPuffEvent& e=taken[i];
+        float d=0.0f;
+        if(haveEye){const float x=e.pos[0]-eye[0],y=e.pos[1]-eye[1],z=e.pos[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
+        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget)));
+    }
+    layerParticles.fetch_add(made,std::memory_order_relaxed);
+}
+
 void SpawnJetWashes(float dt) noexcept {
     if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     if(!jetDescs.Ready() || !(dt>0.0f))return;
@@ -2255,7 +2280,7 @@ void TickNative() noexcept {
     }
     // A light steady breeze: the stock has no wind field the smoke could follow.
     pool->SetWind(1.5f,0.0f,0.5f);
-    if(optLayers.load(std::memory_order_relaxed))SpawnLayers();
+    if(optLayers.load(std::memory_order_relaxed)){SpawnLayers();SpawnModelPuffs();}
     SpawnJetWashes(dt);
     WorldTick(dt);
     if(dt>0.0f)pool->Advance(dt);
@@ -2445,6 +2470,15 @@ void DirectCannon(const void* source,const float* from,const float* to,float siz
     QueueShot(e,source,static_cast<unsigned>(size));
 }
 
+void QueueModelPuff(const ModelPuffEvent& e) noexcept {
+    if(!optLayers.load(std::memory_order_relaxed))return;
+    AcquireSRWLockExclusive(&eventLock);
+    const bool kept=modelPuffCount<kModelPuffMost;
+    if(kept)modelPuffs[modelPuffCount++]=e;
+    ReleaseSRWLockExclusive(&eventLock);
+    if(!kept)layerQueueFull.fetch_add(1,std::memory_order_relaxed);
+}
+
 void QueueCollapse(const CollapseEvent& e) noexcept {
     if(!optLayers.load(std::memory_order_relaxed))return;
     if(!std::isfinite(e.pos[0]) || !std::isfinite(e.pos[1]) || !std::isfinite(e.pos[2]))return;
@@ -2512,7 +2546,7 @@ void Reset() noexcept {
     nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
-    shotQueued=blastQueued=0;collapseQueue.count=0;strikeQueue.count=0;
+    shotQueued=blastQueued=0;collapseQueue.count=0;strikeQueue.count=0;modelPuffCount=0;
     for(auto& r:recentShots)r=RecentShot{};
     for(JetImpact& i:impacts)i=JetImpact{};
     ReleaseSRWLockExclusive(&eventLock);

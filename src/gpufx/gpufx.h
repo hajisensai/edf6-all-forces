@@ -17,6 +17,7 @@ struct ID3D11DeviceContext;
 namespace crew::gpufx {
 
 struct CollapseEvent;   // gpufx_layers.h: a caller of QueueCollapse includes that header
+struct ModelPuffEvent;  // gpufx_blastmodel.h: a caller of QueueModelPuff includes that header
 
 // Plugin setup, once: the stock particle draw slot (fingerprinted) and the flipbook's generation (a worker thread).
 bool Install() noexcept;
@@ -33,6 +34,9 @@ bool ExplosionBigHooked() noexcept;
 // on its own bounded queue and spawned with the shot and blast layers; dropped when the queue is full or GpuFx is off.
 // The per-building rate limit is the caller's.
 void QueueCollapse(const CollapseEvent& e) noexcept;
+// Any thread (blast_effects.cpp): the explosion model's puffs (gpufx_blastmodel.h), queued (bounded; dropped when full or
+// GpuFx's layers are off) and spawned with the layers. Visual only, this machine's.
+void QueueModelPuff(const ModelPuffEvent& e) noexcept;
 // Non-explosive solid rounds only, from the shared HitSeen recorder. Copy vectors
 // before taking any lock. Only the game thread looks up the map's surface.
 bool StrikeLayersEnabled() noexcept;
