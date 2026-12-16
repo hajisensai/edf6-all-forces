@@ -3886,6 +3886,11 @@ add_executable(blast_physics_logic_test EXCLUDE_FROM_ALL tests/blast_physics_log
 target_compile_options(blast_physics_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks blast_physics_logic_test)
 add_test(NAME blast_physics_logic COMMAND blast_physics_logic_test)
+# The explosion model's crater, ejecta, fireball, thermal and building parts (src/blast_effects_logic.h).
+add_executable(blast_effects_logic_test EXCLUDE_FROM_ALL tests/blast_effects_logic_test.cpp)
+target_compile_options(blast_effects_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks blast_effects_logic_test)
+add_test(NAME blast_effects_logic COMMAND blast_effects_logic_test)
 # The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
 add_executable(vehicle_shield_logic_test EXCLUDE_FROM_ALL tests/vehicle_shield_logic_test.cpp)
 target_compile_options(vehicle_shield_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
