@@ -25,6 +25,18 @@
 // (flies until half time, then stands on the ground).
 #include "../src/jet_internal.h"
 #include "../src/primer_pose.h"
+#include "../src/edf41classes.h"
+namespace crew {
+bool IsOnlineAuthority(const void*) noexcept { return true; }
+namespace edf41c {
+bool Ready() noexcept {return true;}
+void AimMatrix(const float* from,const float* dir,float* m) noexcept {
+    for(int i=0;i<3;++i){m[8+i]=dir[i];m[12+i]=from[i];}
+}
+bool FireMade(void* owner,const float*,const Bullet&,void** made) noexcept {*made=owner;return true;}
+bool Particle(const float*,int,float,const float*,const wchar_t*) noexcept {return true;}
+}
+}
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -226,6 +238,26 @@ int LifecycleTest() {
     PrimerFrame(*live,v,at,kDt,nowMs);
     if(v[kFireGun] || v[kFireMissile])return 1;
     for(float x:live->m.vel)if(!std::isfinite(x))return 1;
+    // A linked pair must stay on the simulated floor even past the old dive timer.
+    SimBody rear{};
+    const float startRear[3]={10.0f,3.0f,14.55f};
+    unsigned char* rearBody=Make(rear,Role::centipede,startRear,150.0f,0.0f);
+    Jet* follower=FindJet(rearBody);
+    if(!follower)return 2;
+    live->primer.regrowAt=0;
+    live->primer.behind=follower->ref.ctrl;
+    follower->primer.ahead=live->ref.ctrl;
+    for(int frame=0;frame<1500;++frame) {
+        nowMs+=17;player.at=nowMs;
+        for(auto* segment:{live,follower}) {
+            auto* bodyPtr=segment->Vehicle();
+            const auto* pos=reinterpret_cast<const float*>(bodyPtr+kPosition);
+            PrimerFrame(*segment,bodyPtr,pos,kDt,nowMs);
+            Move(*segment,bodyPtr);
+            if(!std::isfinite(pos[1]) || std::fabs(pos[1]-3.0f)>.05f)return 1;
+        }
+    }
+    if(follower->primer.ahead!=live->ref.ctrl)return 1;
     // Feed both variants complete bone records, then interrupt a pass.
     // All names must exist before Make stores pointers to the strings.
     for(Role role:{Role::hawkmoth,Role::emperor})for(const auto& bone:kMothBones) {
@@ -246,12 +278,12 @@ int LifecycleTest() {
         for(int step=0;step<600;++step) {
             nowMs+=17;player.at=nowMs;
             PrimerFrame(*insect,m,reinterpret_cast<const float*>(m+kPosition),kDt,nowMs);
-            if(m[kFireGun]) {
+            if(insect->primer.fired) {
                 if(!insect->primer.posed || insect->primer.hunt!=1)return 1;
                 shed=true;
                 player.at=0;
                 PrimerFrame(*insect,m,reinterpret_cast<const float*>(m+kPosition),kDt,nowMs+1);
-                if(m[kFireGun] || m[kFireMissile] || insect->primer.hunt!=0)return 1;
+                if(insect->primer.fired || m[kFireGun] || m[kFireMissile] || insect->primer.hunt!=0)return 1;
                 break;
             }
             Move(*insect,m);

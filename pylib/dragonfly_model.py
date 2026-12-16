@@ -36,7 +36,7 @@ BONES = [
     ('abd4', 11, (0.0, 0.1, -5.2)),
 ]
 BONE = {n: i for i, (n, _, _) in enumerate(BONES)}
-SIZE = 1.1   # the whole model, times: 14 m nose to tail tip, 16.2 m across the wings
+SIZE = 1.98   # 29 m wingspan
 
 
 def wing(membrane: Part, spar: Part, root, side: float, length: float, chord: float, sweep: float, bone: str) -> None:

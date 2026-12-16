@@ -1,12 +1,12 @@
 """Renders a Primer centipede linked into one long creature, without the game: N segments (one creature each) one link
 spacing apart (src/primer.cpp kLinkSpacing, read from the source) along a curve, each facing the one ahead of it (as
-primer.cpp flies a linked one), posed by tools/primer_pose_sim (src/primer_pose.h: the front one's tail hidden, the
+primer.cpp guides a linked one), posed by tools/primer_pose_sim (src/primer_pose.h: the front one's tail hidden, the
 last one's head, both on the ones between; each a little later in its step than the one ahead, as primer.cpp steps
 a chain: kChainLag), in the model's textures.
 
-    python tools/primer_chain_view.py [--links 16] [--flying] [--out build/centipede_chain.png]
+    python tools/primer_chain_view.py [--links 16] [--out build/centipede_chain.png]
 
-On the ground the curve is a lazy S on the plain; in the air it also climbs and dips (the long form flying).
+The curve is a lazy S on the plain.
 """
 from __future__ import annotations
 
@@ -62,26 +62,25 @@ def frame(p: np.ndarray, f: np.ndarray) -> np.ndarray:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--links', type=int, default=16)
-    ap.add_argument('--flying', action='store_true')
     ap.add_argument('--out')
     ap.add_argument('--px', type=int, default=560)
     a = ap.parse_args(argv)
     md, binds = primer_pose_view.model('centipede')
     spacing = link_spacing()
     vs, ts, cs, base = [], [], [], 0
-    links = curve(a.links, spacing, a.flying)
+    links = curve(a.links, spacing, False)
     with open(os.path.join(ROOT, 'src', 'primer_pose.h'), encoding='utf-8') as h:
         pose = h.read()
     lag = float(re.search(r'kChainLag=([\d.]+)f', pose).group(1))
     # At 15 m/s the ground step reaches its frequency cap.
-    rate = 'kAirStepHz' if a.flying else 'kStepMax'
+    rate = 'kStepMax'
     hz = float(re.search(rate + r'=([\d.]+)f', pose).group(1))
     for i, (p, f) in enumerate(links):
         m = frame(p, f)
         head, tail = ('0' if i > 0 else '1'), ('0' if i + 1 < a.links else '1')   # how much shows: hidden inside it
         # each a little later in its step: run its legs a step's share less far (the chain's wave)
         until = (.4 - i*lag/hz) % (1/hz)
-        rows = primer_pose_view.run(['centipede-state', '15', '1' if a.flying else '0', head, tail, '0', '-1',
+        rows = primer_pose_view.run(['centipede-state', '15', '0', head, tail, '0', '-1',
                                      f'{until:.3f}'], binds)
         v, t, c = model_view.geometry(md, {}, ['@tex'], rows[0][1])
         v4 = np.hstack([v, np.ones((len(v), 1))]) @ m
@@ -93,12 +92,12 @@ def main(argv: list[str]) -> int:
     centre = (v.min(axis=0) + v.max(axis=0)) / 2
     v = v - centre
     extent = float(np.abs(v).max())
-    title = f'{a.links} linked, {spacing:g} m apart, {"flying" if a.flying else "on the ground"}'
+    title = f'{a.links} linked, {spacing:g} m apart, on the ground'
     views = [model_view.render(v, t, c, view, a.px, extent, title) for view in ('top', 'iso')]
     img = Image.new('RGB', (a.px * 2, a.px))
     for k, im in enumerate(views):
         img.paste(im, (k * a.px, 0))
-    out = a.out or os.path.join(ROOT, 'build', f'centipede_chain{"_air" if a.flying else ""}.png')
+    out = a.out or os.path.join(ROOT, 'build', 'centipede_chain.png')
     img.save(out)
     print(f'wrote {out}')
     return 0

@@ -1262,7 +1262,10 @@ def vehicle_sgo(game: Game, sgo_name: str, jet_model: list[str] | None = None) -
         build = partial(_vehicle_sgo, game, sgo_name, jet_model)
         if sgo_name in JETS:
             jet = JETS[sgo_name]
-            _BUILDS.vehicles[key] = _BUILDS.fetch(jet.file or jet.box_model, sgo_name, build, model=jet_model)
+            # A mission may override the default airframe without changing its mark.
+            # Include the resolved archive and member in the derived SGO identity.
+            _BUILDS.vehicles[key] = _BUILDS.fetch(jet.file or jet.box_model, sgo_name, build,
+                                                   model=jet_model, airframe=jet.model)
         else:
             _BUILDS.vehicles[key] = build()
     return _BUILDS.vehicles[key]
@@ -1531,6 +1534,10 @@ def _write_derived(game_root: str, game: Game, wanted: set[str], uses: tuple[str
         else:
             # on the archive each model is in on disk: the merged one when installed (pylib/texshare.py)
             data = texshare.redirect(vehicle_sgo(game, name, JET_ELEVON_MODEL if elevons else None), texshare.moved(on_disk))
+        if name in RANGE_AIRFRAMES:
+            import make_jets
+            if tuple(make_jets.model_ref(data)[:2]) != JETS[name].model:
+                raise ValueError(f'{name}: incorrect installed airframe, expected {JETS[name].model}')
         if name in PROTEUS_MISSION.values():
             import make_proteus
             held.add(ledger.key(make_proteus.range_shield(led, game, OWNER)))

@@ -81,6 +81,28 @@ inline Wave ArsenalEngine(bool carrier) {
     return Normalized(Steady(in,[low=Lp(carrier ? 680.0f : 2200.0f)](float x) mutable {return low.Run(x);}),1.0f);
 }
 
+// Two pressure fronts, then a filtered low-frequency rumble.
+inline Wave SonicBoom() {
+    Wave samples(static_cast<std::size_t>(Samples(1.65f)));
+    Rng noise(0x5B007u);
+    auto air=Lp(188.0f);
+    auto snap=Bp(860.0f,.8f);
+    for(std::size_t i=0;i<samples.size();++i) {
+        const float t=static_cast<float>(i)/kRate;
+        const float x=noise.Next(),low=air.Run(x),hi=snap.Run(x);
+        for(float delay:{0.0f,.112f}) {
+            const float u=t-delay;
+            if(u<0.0f)continue;
+            const float attack=(1.0f-std::exp(-3500.0f*u));
+            const float thump=std::sin(kTau*(64.0f-16.0f*u)*u)*std::exp(-15.0f*u);
+            samples[i]+=(delay==0.0f ? 1.0f : .71f)*attack*
+                (thump+1.75f*hi*std::exp(-68.0f*u)+4.4f*low*std::exp(-4.8f*u));
+        }
+        samples[i]*=1.0f-std::exp(-40.0f*(1.65f-t));
+    }
+    return Normalized(samples,1.0f);
+}
+
 inline Wave ArsenalLatch(bool capture) {
     Wave samples(static_cast<std::size_t>(Samples(0.52f)),0.0f);
     auto metal=Bp(capture ? 410.0f : 690.0f,1.3f);

@@ -36,6 +36,7 @@
 #include "layout.h"
 #include "memory.h"
 #include "sound_place.h"
+#include "aero.h"
 #include "sound_engine.h"
 #include <new>
 #include "surround.h"
@@ -78,6 +79,8 @@ struct Sound {
     unsigned turn=0;                         // the one-shots' variants in turn
     float last[3]{},vel[3]{},speed=0.0f;
     ULONGLONG lastFrame=0,seen=0,logAt=0;
+    bool supersonic=false,insideCone=false;
+    ULONGLONG lastBoom=0;
     // The mix (Mix, jet_mix.h): what it is heard at, and whether at all.
     float level=0.0f;                        // JetSoundVolume times its engine's gain (jetsound::For), set by Step
     bool own=false;                          // the local player's (the player's event)
@@ -386,6 +389,37 @@ constexpr auto kArsenalProps=ArsenalEngine(audio::kClipArsenalProps,90.0f,1800.0
 constexpr auto kM101Fan=ArsenalEngine(audio::kClipM101Fan,22.0f,650.0f,-6.0f);
 
 // The jet's frame: its engine, its velocity and its sample pushed on its trail. What is heard of it is Mix's.
+// The listener crosses a moving Mach cone after the jet passes. In the
+// player's own aircraft give a quieter pressure cue at the transonic crossing.
+void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms) noexcept {
+    if(!wing || !hasListener || dt>.25f || !std::isfinite(s.speed) || s.speed>650.0f) {
+        s.supersonic=s.insideCone=false;
+        return;
+    }
+    if(s.speed<aero::kSound-8.0f)s.supersonic=s.insideCone=false;
+    if(s.speed<aero::kSound)return;
+    const float delta[3]={pos[0]-listener[0],pos[1]-listener[1],pos[2]-listener[2]};
+    const float along=Dot(delta,s.vel)/s.speed;
+    const float lateral2=std::fmax(0.0f,Dot(delta,delta)-along*along);
+    const float mach=s.speed/aero::kSound;
+    const bool inside=along>0.0f && along*along>=lateral2*(mach*mach-1.0f);
+    const bool crossing=s.own ? !s.supersonic : (inside && !s.insideCone);
+    s.supersonic=true;
+    s.insideCone=inside;
+    if(!crossing || (s.lastBoom && ms-s.lastBoom<3500))return;
+    SoundPlace p{};
+    constexpr float still[3]{};
+    if(!Place(pos,still,&p) || p.distance>=1800.0f)return;
+    const float gain=Cfg().jetSoundVolume*(s.own ? .52f : 1.0f-p.distance/1800.0f);
+    const audio::Heard h{gain,s.own ? 0.0f : p.side,p.front,.6f,1.0f,
+                         audio::AirCutoff(p.distance/1800.0f),false};
+    inAudio=true;
+    audio::PlayOnce(audio::kClipSonicBoom,h);
+    inAudio=false;
+    s.lastBoom=ms;
+    if(Cfg().debug)Log("SOUND sonic boom mach=%.2f own=%d distance=%.1f",mach,s.own,p.distance);
+}
+
 void Step(unsigned char* v) noexcept {
     const ULONGLONG ms=GameMs(),frame=GameFrame();
     jetsound::State state{};
@@ -448,6 +482,7 @@ void Step(unsigned char* v) noexcept {
     if(s->gone && Cfg().debug)Log("SOUND jet v=%p heard from again",v);
     s->gone=s->dead=s->caught=false;
     s->own=flown && Own(v);
+    SonicPass(*s,pos,state.commanded && !state.rotor && !state.parked,dt,ms);
     const float mark=BodyMark(v);
     const engine::Event& e=mark==jet::Row(jet::Body::arsenalCarrier).mark ? kArsenalProps :
         mark==jet::Row(jet::Body::m101Drone).mark ? kM101Fan : s->own ? engine::kJetPlayer : engine::kJetAi;

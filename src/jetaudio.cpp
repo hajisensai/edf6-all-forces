@@ -442,17 +442,17 @@ const wchar_t* const kClipName[kClipCount]={L"turret",L"turret_stop",L"gun_near"
                                             L"rocket_rail_load",L"case_medium",L"case_stub",L"case_grenade",L"reload_breech_open",L"reload_shell_ram",
                                             L"reload_charge",L"reload_primer",L"mark_own",L"mark_team",L"mark_off",L"sazabi_shield_block",
                                             L"map_ack",L"map_up",L"map_down",L"map_refuse",
-                                            L"arsenal_props",L"m101_fan",L"arsenal_release",L"arsenal_capture"};
+                                            L"arsenal_props",L"m101_fan",L"arsenal_release",L"arsenal_capture",L"sonic_boom"};
 constexpr bool kClipLoops[kClipCount]={true,false,false,false,false,false,false,true,true,false,false,true,false,false,false,false,false,false,false,
                                        false,false,false,false,false,false,false,false,true,true,true,false,false,false,false,false,false,false,
                                        false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,
-                                       true,true,false,false};
+                                       true,true,false,false,false};
 static_assert(kClipLoops[kClipArsenalProps] && kClipLoops[kClipM101Fan] && !kClipLoops[kClipArsenalCapture]);
 // Peak of each clip as made, of full scale: the loops a little under (several play at once), the gun's report at the top.
 constexpr float kClipPeak[kClipCount]={0.6f,0.7f,0.98f,0.95f,0.8f,0.8f,0.85f,0.85f,0.85f,0.8f,0.95f,0.6f,0.8f,0.9f,0.95f,0.9f,0.8f,0.8f,0.8f,0.95f,
                                        0.98f,0.8f,0.85f,0.8f,0.95f,0.98f,0.9f,0.8f,0.7f,0.7f,0.98f,0.95f,0.98f,0.95f,0.98f,0.95f,0.95f,0.9f,0.75f,
                                        0.7f,0.9f,0.9f,0.8f,0.8f,0.85f,0.8f,0.8f,0.85f,0.75f,0.7f,0.7f,0.6f,0.6f,0.9f,0.6f,0.6f,0.6f,0.6f,
-                                       0.75f,0.58f,0.77f,0.81f};
+                                       0.75f,0.58f,0.77f,0.81f,0.94f};
 // The ultimate's (jetaudio.h UltClip): <dll name>_ult_<name>.wav, the player's recordings only.
 const wchar_t* const kUltClipName[kUltClipCount]={L"charge",L"circle",L"thunder",L"gather",L"beam",L"blast",L"shock"};
 constexpr int kLoops=kLoopPool,kShots=160;   // the Sazabi's funnels fire six at once, a Katyusha ripples its rockets, a cannon's
@@ -559,6 +559,7 @@ std::vector<float> MadeClip(int c) {
     case kClipM101Fan: return s::ArsenalEngine(false);
     case kClipArsenalRelease: return s::ArsenalLatch(false);
     case kClipArsenalCapture: return s::ArsenalLatch(true);
+    case kClipSonicBoom: return s::SonicBoom();
     default: return s::MissileLaunch();
     }
 }

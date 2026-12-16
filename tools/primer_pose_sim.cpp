@@ -77,13 +77,13 @@ int Dragonfly(int argc,char** argv) {
     return 0;
 }
 
-// Crawling alone until 3, linked into a longer one from 3 (head and tail hidden), flying from 4; at 5 the one ahead
+// Crawling alone until 3, linked into a longer one from 3 (head and tail hidden), still grounded; at 5 the one ahead
 // of it is shot down: its head grows back over kRegrowSec while it writhes, its tail stays hidden (one behind it).
 primer::CentipedeInput CentipedeScene(float t) {
     const float split=5.0f;
     const float head=t<3.0f ? 1.0f : t<split ? 0.0f : (t-split)/primer::kRegrowSec;
     const bool regrowing=t>=split && head<1.0f;
-    return primer::CentipedeInput{t,15.0f,t>=4.0f,head>1.0f ? 1.0f : head,t<3.0f ? 1.0f : 0.0f,regrowing ? 1.0f-head : 0.0f,
+    return primer::CentipedeInput{t,15.0f,false,head>1.0f ? 1.0f : head,t<3.0f ? 1.0f : 0.0f,regrowing ? 1.0f-head : 0.0f,
                                   t>=9.0f ? t-9.0f : -1.0f};
 }
 const char* StateName(const primer::CentipedeInput& in) {

@@ -89,4 +89,4 @@ def parts(kind):
 
 
 def build(game,kind):
-    return skin.build(game,kind,joints(kind),parts(kind),2.36 if kind=='emperor' else 1.1)
+    return skin.build(game,kind,joints(kind),parts(kind),3.54 if kind=='emperor' else 1.87)

@@ -325,7 +325,7 @@ inline constexpr Kind kKinds[kRoleCount]={
     // craft, the centipede steady, the dragonfly quick to dart.
     {Role::centipede,"centipede",Prefer::any,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 35.0f,35.0f,0.0f, 18.0f,18.0f,
      2.0f,1.6f, 45.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::centipede},
-    {Role::dragonfly,"dragonfly",Prefer::air,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 85.0f,95.0f,0.0f, 45.0f,45.0f,
+    {Role::dragonfly,"dragonfly",Prefer::air,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 145.0f,175.0f,0.0f, 115.0f,110.0f,
      6.0f,4.0f, 60.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::dragonfly},
     // The Arsenal Bird (Body::arsenalCarrier, 200 m across): AC7's flies slow and high on its beat and never hovers (its
     // CarrierSpec flies it on round its circle, nose first), powered from the ground (microwaves): 15 times the fuel, the
@@ -529,7 +529,7 @@ struct DroneState {
 };
 // The Primer creatures' (primer.cpp). A centipede: the ones ahead of it and behind it in a long one (their
 // entries' control blocks, nullptr: none), the tail it makes for to join, the trail it leaves (kPrimerTrail samples
-// kTrailStep apart, newest at trailHead-1), its orbit and dives. A dragonfly: its hunt (0 hunting, 1 striking,
+// kTrailStep apart, newest at trailHead-1), its ground orbit. A dragonfly: its hunt (0 hunting, 1 striking,
 // 2 darting off) and where it darts to. Both: their moving parts' bone records and bind locals (Pose), the
 // legs' phase, the abdomen's curl.
 constexpr int kPrimerTrail=24,kPrimerParts=16;
@@ -543,11 +543,9 @@ struct PrimerState {
     int trailCount,trailHead;
     ULONGLONG trailFrame;
     float frameStart[3];
-    bool flying;
     float orbit,seed;
-    bool dive;
     float diveTo[3];
-    ULONGLONG diveAt;
+    ULONGLONG nextCast[2];
     int hunt;
     ULONGLONG huntAt;
     float dartTo[3];

@@ -121,6 +121,27 @@ int main() {
     body(v,0.0f);
     sigOk=true;hasListener=true;
     listener[4]=listener[9]=listener[14]=listener[19]=1.0f;
+    {
+        Sound pass{};
+        const float before[3]={-30,100,0},after[3]={140,100,0};
+        pass.speed=pass.vel[0]=390;
+        const int start=shots;
+        SonicPass(pass,before,true,.016f,1000);
+        SonicPass(pass,after,false,.016f,1100);
+        Check(shots==start,"no boom ahead of the cone or for a rotor");
+        SonicPass(pass,before,true,.016f,1200);
+        SonicPass(pass,after,true,.016f,1600);
+        SonicPass(pass,after,true,.016f,8000);
+        Check(shots==start+1 && lastCue==audio::kClipSonicBoom,"single observer boom");
+        pass.own=true;
+        pass.speed=pass.vel[0]=300;
+        SonicPass(pass,before,true,.016f,8500);
+        pass.speed=pass.vel[0]=350;
+        SonicPass(pass,before,true,.016f,9000);
+        SonicPass(pass,before,true,.016f,15000);
+        Check(shots==start+2,"only one cockpit cue per crossing");
+        shots=start;lastCue=-1;
+    }
     JetSound(v);
     Check(opens==0,"empty parked display does not allocate or play a voice");
     // Merely sliding or falling while empty is not an engine command.
