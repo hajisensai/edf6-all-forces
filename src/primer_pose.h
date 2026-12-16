@@ -5,7 +5,7 @@
 // jets' elevons: docs/mdb-format.md §3); the engine makes world = local x parent's world each frame.
 // Dragonfly:
 //   wings wing_fl / wing_fr / wing_bl / wing_br: about local z (their roots), + lifts a right wing's tip, so a left
-//     one takes the opposite sign; the fore and hind pairs beat in opposition, as a dragonfly's do;
+//     one takes the opposite sign; the hind pair changes phase smoothly as the abdomen curls;
 //   abdomen abd1 -> abd4 (a chain): about local x, - bends the tail down; armed it curls down under the body (each
 //     segment kCurl), a stinger brought to bear: the warning before it fires.
 // Centipede (one segment a creature, a chain of them one long centipede):
@@ -68,11 +68,16 @@ inline float CurlStep(float curl,const DragonflyInput& in,float dt) {
     return curl+(want-curl>step ? step : want-curl<-step ? -step : want-curl);
 }
 
-// Each part's angle (rad, kDragonflyBones order) with the abdomen curled `curl`.
-inline void DragonflyAngles(const DragonflyInput& in,float curl,float* out) {
+// Integrate the wingbeat so changing speed cannot jump to another point in the stroke.
+inline float BeatStep(float phase,float curl,float dt) {
+    return std::fmod(phase+2.0f*kPi*(kBeatHz+(kArmHz-kBeatHz)*curl)*dt,2.0f*kPi);
+}
+
+inline void DragonflyAngles(const DragonflyInput& in,float curl,float phase,float* out) {
     const float two=2.0f*kPi;
-    const float hz=in.arm ? kArmHz : kBeatHz,amp=in.arm ? kArmAmp : kBeatAmp;
-    const float fore=kWingRest+amp*std::sin(two*hz*in.t),hind=kWingRest+amp*std::sin(two*hz*in.t+kPi);
+    const float amp=kBeatAmp+(kArmAmp-kBeatAmp)*curl;
+    const float fore=kWingRest+amp*std::sin(phase);
+    const float hind=kWingRest+amp*std::sin(phase+kPi*(.82f-.24f*curl));
     out[kWingFR]=fore*kDeg;out[kWingFL]=-fore*kDeg;
     out[kWingBR]=hind*kDeg;out[kWingBL]=-hind*kDeg;
     for(int s=0;s<4;++s)out[kAbd1+s]=(kSway*std::sin(two*kSwayHz*in.t-0.6f*static_cast<float>(s))+kCurl*curl)*kDeg;
@@ -132,8 +137,17 @@ inline void CentipedeAngles(const CentipedeInput& in,float phase,float* angle,fl
         return;
     }
     const float swing=(in.flying ? kLegAir : kLegSwing)*(1.0f+kWritheLegs*in.writhe);
-    angle[kLegL]=swing*std::sin(phase)*kDeg;
-    angle[kLegR]=swing*std::sin(phase+kPi)*kDeg;   // the other half of the step
+    // Opposite hip offsets already reverse the fore/aft motion of the same Y rotation.
+    // Lift only the foot returning forward. In flight both legs sweep back.
+    const float stride=in.flying || in.writhe>0.0f || in.speed>=3.0f ? 1.0f : in.speed/3.0f;
+    const float sweep=swing*stride*std::sin(phase)*kDeg;
+    const float trail=in.flying ? 23.0f*kDeg : 0.0f;
+    angle[kLegL]=sweep-trail;
+    angle[kLegR]=sweep+trail;
+    const float lift=std::cos(phase)*stride;
+    const float raise=(in.flying ? 4.0f : 11.0f)*kDeg*lift*lift;
+    angle2[kLegL]=lift>0.0f ? -raise : 0.0f;
+    angle2[kLegR]=lift<0.0f ? raise : 0.0f;
     if(in.writhe>0.0f) {
         const float jerk=kWritheJerk*in.writhe;
         angle[kHead]=jerk*std::sin(two*3.1f*in.t)*kDeg;

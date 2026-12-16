@@ -43,22 +43,37 @@ SIZE = 1.1   # the whole model, times: 14 m nose to tail tip, 13.5 m across the 
 
 
 def wing(membrane: Part, spar: Part, root, side: float, length: float, chord: float, sweep: float, bone: str) -> None:
-    """A wing from `root` out along +x (side +1) or -x (-1): a thin membrane (both faces) round an ellipse-ish
-    outline, swept back `sweep` m at the tip, with a spar along its leading edge."""
-    steps, half = 14, 0.04
-    top, bot = [], []
+    """Cambered wing with a nodus, radial veins and a weighted leading edge."""
     sk = [(BONE[bone], 1.0)]
-    for k in range(steps + 1):
-        u = k / steps
-        x = root[0] + side * length * u
-        w = chord * math.sqrt(max(0.0, 1.0 - (2 * u - 1) ** 2 * 0.85)) * (0.55 + 0.45 * (1 - u))
-        lead = root[2] - sweep * u * u
-        for face, rows in ((half, top), (-half, bot)):
-            rows.append([membrane.add((x, root[1] + face, z), sk, (u, j / 2)) for j, z in enumerate((lead, lead - w / 2, lead - w))])
-    grid(membrane, top, False)
-    grid(membrane, [r[::-1] for r in bot], False)   # the underside faces down
-    path = [(root[0] + side * length * u, root[1] + 0.05, root[2] - sweep * u * u + 0.05) for u in np.linspace(0, 0.98, 10)]
-    tube(spar, path, [0.12 * (1 - 0.7 * k / 9) for k in range(10)], [sk] * 10, segs=6, cap=False)
+    hind = bone.startswith('wing_b')
+
+    def at(u, v, offset=0.):
+        # A broad hind fan clears the forewing at the wrist. Both taper to a rounded tip.
+        width = chord * math.sqrt(1 - u**4) * (.22 + .78 * math.sin(math.pi*u**(.62 if hind else 1.))**.66)
+        lead = root[2] + (.06 if hind else .36)*math.sin(math.pi*u) - sweep*u*u
+        camber = .13*math.sin(math.pi*v)*width + .15*u*u
+        return (root[0]+side*length*u, root[1]+camber+offset, lead-width*v)
+
+    for face in (-1, 1):
+        rows = []
+        for i in range(32):
+            u = i/32
+            row = [membrane.add(at(u, j/8, face*.018*(1-u)), sk, (u, j/8)) for j in range(9)]
+            rows.append(row if side == face else row[::-1])
+        grid(membrane, rows, False)
+        tip = membrane.add(at(1., .5), sk, (1., .5))
+        for a,b in zip(rows[-1], rows[-1][1:]):
+            membrane.tris.append((a, tip, b))
+
+    def vein(points, radius):
+        tube(spar, [at(u, v, .018) for u,v in points], [radius*(1-.53*u) for u,v in points],
+             [sk]*len(points), segs=5)
+
+    for v, radius in [(0., .074), (.36, .036), (1., .03)]:
+        vein([(i/32,v) for i in range(33)], radius)
+    for i in range(4, 29, 3):
+        vein([((i+2*v)/32, v) for v in (.36,.5,.75,1.)], .022)
+    vein([(i/32,.085) for i in range(24,29)], .107)
 
 
 def abdomen_skin(z: float):
@@ -88,6 +103,22 @@ def parts() -> list[Part]:
     radii = [0.62 * (1 - 0.55 * (k / 21)) * (1.0 if k % 3 else 1.12) for k in range(22)]
     tube(copper, [(0.0, 0.1 + 0.02 * k, z) for k, z in enumerate(zs)], radii, [abdomen_skin(z) for z in zs], segs=12, squash=0.9)
     tube(gold, [(0.0, 0.55, -6.6), (0.0, 0.2, -7.6)], [0.18, 0.02], [abdomen_skin(-6.6)] * 2, segs=6)   # tip
+    # Tapered collars share the abdomen weights, including across bend zones.
+    for k in range(3, 22, 3):
+        rings = [k-.56, k-.36, k, k+.12]
+        line = [(0., .1+.02*t, .8-7.7*t/21) for t in rings]
+        tube(black, line, [radii[k]*r for r in (.94,1.025,1.045,.92)],
+             [abdomen_skin(z) for _,_,z in line], segs=16, squash=.91, cap=False)
+    for side in (-1, 1):
+        # Armoured eye sockets and swept thoracic sutures.
+        ellipsoid(black, (side*.61,.31,4.09), (.65,.69,.59), head)
+        tube(gold, [(side*.14,.75,4.48),(side*.54,.96,4.28),(side*1.04,.75,4.)],
+             [.095,.125,.045], [head]*3, segs=8)
+        for z in (1.67,2.38):
+            tube(black, [(side*.05,1.13,z+.23),(side*.59,1.,z),(side*.99,.47,z-.22),
+                         (side*.94,-.14,z-.35)], [.11,.155,.135,.06], [body]*4, segs=8)
+        tube(gold, [(side*.15,.52,-6.57),(side*.41,.53,-7.12),(side*.23,.33,-7.67)],
+             [.14,.105,.012], [abdomen_skin(-6.6)]*3, segs=8)
     for side, name in ((-1, 'wing_fl'), (1, 'wing_fr')):                              # fore wings: longer
         wing(glow, black, BONES[BONE[name]][2], side, 5.6, 1.15, 0.7, name)
     for side, name in ((-1, 'wing_bl'), (1, 'wing_br')):                              # hind wings: broader

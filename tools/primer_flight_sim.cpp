@@ -24,6 +24,7 @@
 // stand (at the origin), walk (a 60 m circle at 5 m/s), fly (a 300 m circle 80 m up at 40 m/s: flying prey), land
 // (flies until half time, then stands on the ground).
 #include "../src/jet_internal.h"
+#include "../src/primer_pose.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -189,6 +190,20 @@ void Player(const char* how,float t,float total) {
 }  // namespace
 
 int LifecycleTest() {
+    using namespace primer;
+    // Check actual foot travel, since mirrored hip offsets reverse the rotation.
+    CentipedeInput walk{0,15,false,1,1,0,-1};
+    float a[kCentipedeBoneCount],b[kCentipedeBoneCount],scale[kCentipedeBoneCount];
+    CentipedeAngles(walk,0,a,b,scale);
+    if(!(b[kLegL]<0 && b[kLegR]==0))return 1;
+    CentipedeAngles(walk,primer::kPi,a,b,scale);
+    if(!(b[kLegR]>0 && b[kLegL]==0))return 1;
+    CentipedeAngles(walk,primer::kPi*.5f,a,b,scale);
+    if(!(2.8f*std::sin(a[kLegL])>0 && -2.8f*std::sin(a[kLegR])<0))return 1;
+    float cruise[kDragonflyBoneCount],armed[kDragonflyBoneCount];
+    DragonflyAngles({.37f,false},0,1.4f,cruise);
+    DragonflyAngles({.37f,true},0,1.4f,armed);
+    for(int i=0;i<kDragonflyBoneCount;++i)if(cruise[i]!=armed[i])return 1;
     nowMs=100;player.at=nowMs;
     unsigned char ctrl[kCtrlSize]{};   // expired strong ownership, retained weak control block
     void* const expired=VirtualAlloc(nullptr,kBodySize,MEM_RESERVE|MEM_COMMIT,PAGE_NOACCESS);

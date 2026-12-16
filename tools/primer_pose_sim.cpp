@@ -59,14 +59,18 @@ int Dragonfly(int argc,char** argv) {
     Bind binds[kDragonflyBoneCount]{};
     for(int i=0;i<kDragonflyBoneCount;++i)std::snprintf(binds[i].name,sizeof(binds[i].name),"%ls",kDragonflyBones[i].name);
     if(!ReadBinds(binds,kDragonflyBoneCount))return 2;
-    float curl=0.0f,t=0.0f;
+    float curl=0.0f,t=0.0f,phase=0.0f;
     const float dt=1.0f/60.0f;
     for(int a=0;a<argc;++a) {
         const float until=std::strtof(argv[a],nullptr);
-        while(t+dt*0.5f<until){t+=dt;curl=CurlStep(curl,DragonflyInput{t,t>=2.0f},dt);}
+        while(t+dt*0.5f<until) {
+            t+=dt;
+            curl=CurlStep(curl,DragonflyInput{t,t>=2.0f},dt);
+            phase=BeatStep(phase,curl,dt);
+        }
         const DragonflyInput in{t,t>=2.0f};
         float angles[kDragonflyBoneCount];
-        DragonflyAngles(in,curl,angles);
+        DragonflyAngles(in,curl,phase,angles);
         std::printf("frame %.2f %s curl=%.2f fire=%d\n",t,in.arm ? "armed" : "cruise",curl,in.arm && curl>=kCurlFire);
         for(int i=0;i<kDragonflyBoneCount;++i)Print(binds[i],kDragonflyBones[i].axis,angles[i],1.0f);
     }

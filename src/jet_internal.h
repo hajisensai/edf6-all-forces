@@ -535,6 +535,8 @@ struct PrimerState {
     ULONGLONG lookAt;        // its last look for a tail to join
     float trail[kPrimerTrail][3],last[3];
     int trailCount,trailHead;
+    ULONGLONG trailFrame;
+    float frameStart[3];
     bool flying;
     float orbit,seed;
     bool dive;
