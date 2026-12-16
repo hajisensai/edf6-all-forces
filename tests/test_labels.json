@@ -589,6 +589,13 @@
    ],
    "scripts": []
   },
+  "blast_propagation_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "boarding_hit": {
    "labels": [
     "plugin-air",
