@@ -5,6 +5,7 @@
 // and their damage threshold, the fireball sizes, the thermal's rise and its inflow, a building part's P-I break.
 #include "../src/blast_effects_logic.h"
 #include "../src/terrain_destruct_logic.h"
+#include "../src/gpufx/gpufx_blastmodel.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -184,6 +185,24 @@ int main() {
         for(double r=1.0;r<200.0;r+=0.5)if(PartBreaksAt(r,40.0,1.0,0.2))bigBreak=r;
         Check(bigBreak>3.0*lastBreak,"a big charge's reach scales up");
         Check(!PartBreaks(0.0,1.0,0.2) && !PartBreaks(1.0e5,0.0,0.2),"no load, no break");
+    }
+
+    // ---- the model's puffs (gpufx_blastmodel.h): the layer each kind is, its size the physics', LOD fewer and bigger
+    {
+        using namespace crew::gpufx;
+        static Pool<512> pool;
+        const LayerDescs l=RegisterLayers(pool);
+        Check(l.Ready(),"the layers registered");
+        Rng rng(7);
+        ModelPuffEvent e;
+        e.vel[0]=3.0f;e.vel[1]=12.0f;e.size=0.6f;e.count=4;e.kind=ModelPuff::clod;
+        Check(ModelPuffLayer(l,ModelPuff::chunk)==l.debris && ModelPuffLayer(l,ModelPuff::cap)==l.black &&
+              ModelPuffLayer(l,ModelPuff::inflow)==l.groundDust,"each kind its layer");
+        Check(SpawnModelPuff(pool,l,rng,e,1.0f)==4,"every puff at full LOD");
+        Check(pool.Live()==4,"live");
+        Check(CountModelPuff(e,0.25f)==1 && CountModelPuff(e,0.0f)==0,"fewer at a low LOD, none at none");
+        e.size=NAN;
+        Check(SpawnModelPuff(pool,l,rng,e,1.0f)==0,"a bad size: nothing");
     }
 
     std::printf("blast_effects_logic: %d checks passed\n",checks);
