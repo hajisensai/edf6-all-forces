@@ -148,6 +148,8 @@ class Maps:
         out = {n[:-4] for n in self.stock if n.endswith('.MAD')}
         if os.path.isdir(self.mods):
             out |= {n.upper()[:-4] for n in os.listdir(self.mods) if n.upper().endswith('.MAD')}
+        # This private map supplies its own movable collision bodies.
+        out.discard('AF_STREAM_RANGE')
         return sorted(out)
 
 

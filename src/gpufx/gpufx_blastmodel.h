@@ -12,7 +12,7 @@
 
 namespace crew::gpufx {
 
-enum class ModelPuff : int { chunk, clod, fireball, flash, stem, cap, inflow };
+enum class ModelPuff : int { chunk, clod, fireball, flash, stem, cap, inflow, pollen, amber, fleck };
 struct ModelPuffEvent {
     float pos[3]{};
     float vel[3]{};
@@ -31,6 +31,9 @@ inline int ModelPuffLayer(const LayerDescs& l,ModelPuff k) noexcept {
     case ModelPuff::stem:return l.bigDust;
     case ModelPuff::cap:return l.black;
     case ModelPuff::inflow:return l.groundDust;
+    case ModelPuff::pollen:return l.pollen;
+    case ModelPuff::amber:return l.amber;
+    case ModelPuff::fleck:return l.fleck;
     }
     return -1;
 }

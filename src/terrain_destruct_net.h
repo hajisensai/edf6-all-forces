@@ -4,7 +4,8 @@
 // The host alone turns blasts into dig events; a guest never digs from a blast of its own (each machine would dig its own
 // craters, twice where both heard one), it applies the host's. An event is numbered per placed piece (its DESTRUCT
 // instance): a piece's ground is f(the map's data, its events in their order), and the pieces do not touch each other.
-// Everything rides one channel, magic TDIG version 8 (every message the 24-byte Head first):
+// Everything rides one channel, magic TDIG version 9 (every message the 24-byte Head first); kinds 6..13 are the streamed
+// ground's edit table (streamworld_net.h, routed there by sw::net::IsStreamKind):
 //  - event (host -> all): one dig, as terraindig::Event (seq: the piece's running number);
 //  - hashes (host -> all, right after its mission's start and then every ini TerrainDestructHashSeconds; to one guest
 //    that says hello): the run (a round of no row when nothing is dug: a guest still learns the run is new) and each
@@ -37,7 +38,7 @@
 
 namespace terraindig::net {
 constexpr std::uint32_t kMagic=0x47494454;   // 'TDIG'
-constexpr std::uint32_t kVersion=8;   // signed surface relief and collapsible mouths
+constexpr std::uint32_t kVersion=9;   // 9: the streamed ground's edit table (kinds 6..13); 8: signed surface relief and collapsible mouths
 constexpr std::size_t kMaxPayload=1024;      // plugin_net::kMaxPayload (EDF6COOP_EXTENSION_MAX_PAYLOAD)
 enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4, hello=5 };
 constexpr std::size_t kHead=24;              // magic, version, u64 data, u32 run, u32 kind
@@ -155,7 +156,7 @@ inline std::size_t SnapshotBytes(std::size_t points) noexcept {
     return parts*kSnapshotHead+points*kSnapshotRow;
 }
 
-// Only complete TDIG v8 messages with valid fields are accepted.
+// Only complete TDIG messages of this version with valid fields are accepted (the streamed ground's kinds are not).
 inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     const auto* p=static_cast<const unsigned char*>(bytes);
     if(!p || size<kHead || size>kMaxPayload || detail::Get32(p,0)!=kMagic || detail::Get32(p,4)!=kVersion)return false;

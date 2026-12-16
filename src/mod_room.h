@@ -207,7 +207,8 @@ namespace crew {
 // 56 (2026-12-15): EDF6Coop extension ABI 3 (EDF6Coop 2.11.0, af-support/3): per-peer links, a member's own link ending is
 //     that member's alone (support_protocol.h Session::LinkDown, the channels' per-peer left / joined), each channel on its
 //     lane; the support hello carries no detail bits. A build of 55 speaks extension ABI 2 and is refused by its EDF6Coop.
-constexpr std::int64_t kAllForcesRoomProtocol=56;
+// 57: TDIG v9 transmits streamed terrain edits and block state events.
+constexpr std::int64_t kAllForcesRoomProtocol=57;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

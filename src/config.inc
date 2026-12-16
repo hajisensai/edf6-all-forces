@@ -512,7 +512,7 @@
     float flybyVolume=1.0f;         // the rounds going by and coming down (their whiz, crack, incoming whistle; blastsound.cpp); 0: none
     float dollVoiceVolume=1.0f;     // the plugin's dolls' voices (the doll drones' Nailong and penguin: doll_voice.cpp), times the game's; 0: none
     bool primer=true;               // the Primer creatures (enemies: EDF6VC_CENTIPEDE / _DRAGONFLY a mission places) are flown (primer.cpp)
-    float primerHpScale=1.0f;       // ...their HP, times the SGO's (centipede 400, dragonfly 600)
+    float primerHpScale=1.0f;       // ...their HP, times the SGO's (centipede 150, dragonfly 600, hawkmoth 750, emperor 3200)
     bool primerFire=true;           // ...their guns fire
     bool primerTrace=false;         // ...a line each 0.1 s per creature into EDF6VehicleCrew.primer.csv (tools/primer_trace_view.py)
     int centipedeLinkMax=24;        // ...the most centipedes (one segment each) linked into one (2-48)

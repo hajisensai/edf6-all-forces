@@ -81,6 +81,86 @@ inline Wave ArsenalEngine(bool carrier) {
     return Normalized(Steady(in,[low=Lp(carrier ? 680.0f : 2200.0f)](float x) mutable {return low.Run(x);}),1.0f);
 }
 
+// Two pressure fronts, then a filtered low-frequency rumble.
+inline Wave SonicBoom() {
+    Wave samples(static_cast<std::size_t>(Samples(1.65f)));
+    Rng noise(0x5B007u);
+    auto air=Lp(188.0f);
+    auto snap=Bp(860.0f,.8f);
+    for(std::size_t i=0;i<samples.size();++i) {
+        const float t=static_cast<float>(i)/kRate;
+        const float x=noise.Next(),low=air.Run(x),hi=snap.Run(x);
+        for(float delay:{0.0f,.112f}) {
+            const float u=t-delay;
+            if(u<0.0f)continue;
+            const float attack=(1.0f-std::exp(-3500.0f*u));
+            const float thump=std::sin(kTau*(64.0f-16.0f*u)*u)*std::exp(-15.0f*u);
+            samples[i]+=(delay==0.0f ? 1.0f : .71f)*attack*
+                (thump+1.75f*hi*std::exp(-68.0f*u)+4.4f*low*std::exp(-4.8f*u));
+        }
+        samples[i]*=1.0f-std::exp(-40.0f*(1.65f-t));
+    }
+    return Normalized(samples,1.0f);
+}
+
+// Air pressure pulses through two bands of noise. The two wing pairs
+// arrive at different phases. All modulation frequencies close over four seconds.
+inline Wave InsectLoop(int kind) {
+    const auto noise=NoiseTable(kRate*4,0xAA71u+static_cast<unsigned>(kind));
+    const float rates[]={6.0f,4.0f,5.25f,1.5f};
+    const float lows[]={155,104,87,51},highs[]={1360,2400,560,320};
+    const auto body=Steady(noise,[f=Bp(lows[kind],1.4f)](float x) mutable {return f.Run(x);});
+    const auto air=Steady(noise,[f=Bp(highs[kind],.92f)](float x) mutable {return f.Run(x);});
+    Wave out(noise.size());
+    for(std::size_t i=0;i<out.size();++i) {
+        const float t=static_cast<float>(i)/kRate;
+        const float cycle=kTau*rates[kind]*t+.20f*std::sin(kTau*.75f*t)+.085f*std::sin(kTau*1.25f*t);
+        const float a=.5f+.5f*std::cos(cycle),b=.5f+.5f*std::cos(cycle+2.65f);
+        const float mod=1.0f+.19f*std::sin(kTau*.5f*t)+.09f*std::cos(kTau*1.75f*t);
+        if(kind==1) {
+            const float contact=std::pow(a,32.f)+.68f*std::pow(b,18.f);
+            out[i]=mod*((.025f+contact)*air[i]+1.9f*body[i]*(a*a*a+.7f*b*b*b));
+        } else {
+            const float beat=a*a*a+(kind==0 ? .78f : .27f)*b*b;
+            const float shell=kind==0 ? .035f*(std::sin(14*cycle)+.44f*std::sin(21*cycle)) : 0.f;
+            out[i]=mod*((.14f+beat)*(.40f*air[i]+2.6f*body[i]+shell)+.14f*body[i]*b);
+        }
+    }
+    return Normalized(out,1.0f);
+}
+
+// Propeller blade passage, a geared fan, twin turbine cores and a distant
+// low exhaust bed. Whole cycles and periodic noise avoid a click on looping.
+inline Wave AircraftBed(int kind) {
+    const auto noise=NoiseTable(kRate*3,0xC130u+static_cast<unsigned>(kind));
+    const float blade[]={68,106,79,57,90,37};
+    const float fan[]={360,1320,710,460,570,168};
+    const auto bass=Steady(noise,[f=Lp(155.0f+23.0f*kind)](float x) mutable {return f.Run(x);});
+    const auto hiss=Steady(noise,[f=Bp(fan[kind],.65f)](float x) mutable {return f.Run(x);});
+    Wave out(noise.size());
+    for(std::size_t i=0;i<out.size();++i) {
+        const float w=kTau*static_cast<float>(i)/kRate;
+        const float a=w*blade[kind],wave=std::sin(a)+.57f*std::sin(a+w*1.33333333f);
+        const float blades=(kind==0 || kind==5) ? .13f : .032f;
+        const float tone=std::sin(w*fan[kind]+.23f*std::sin(w*2.f));
+        out[i]=(2.15f*bass[i]+.28f*hiss[i])*(1.0f+.14f*wave)+blades*wave+
+               (kind==1 ? .047f : .017f)*tone+.021f*std::sin(a*2.0f);
+    }
+    return Normalized(out,1.0f);
+}
+
+inline Wave WingRelease(bool snap) {
+    Wave out=NoiseTable(Samples(snap ? .46f : .87f),snap ? 391u : 392u);
+    auto high=Bp(snap ? 1250.f : 3200.f,.71f);
+    auto low=Lp(snap ? 460.f : 970.f);
+    for(std::size_t i=0;i<out.size();++i) {
+        const float t=static_cast<float>(i)/kRate;
+        const float pulse=(1-std::exp(-(snap ? 420.f : 26.f)*t))*std::exp(-(snap ? 19.f : 6.f)*t);
+        out[i]=pulse*(high.Run(out[i])+.81f*low.Run(out[i])+(snap ? .24f*std::sin(kTau*(310.f-260.f*t)*t) : 0.f));
+    }
+    return Normalized(out,1.f);
+}
+
 inline Wave ArsenalLatch(bool capture) {
     Wave samples(static_cast<std::size_t>(Samples(0.52f)),0.0f);
     auto metal=Bp(capture ? 410.0f : 690.0f,1.3f);

@@ -8,7 +8,7 @@
 // RefreshPeer / Overflowed / PeerSession). What is this file's own is support_net.cpp RunSupportNetTick's sequence around
 // them (Run below, line for line) and the transport.
 //
-// The transport, after edf-coop-stable docs/extension-transport.md and docs/extension-abi-v3.md (coop_extension_api.h):
+// The transport, after edf-coop-stable edf-coop-stable:docs/extension-transport.md and edf-coop-stable:docs/extension-abi-v3.md (coop_extension_api.h):
 //  - Per peer. Each guest has one link to the host, with its own generation; a guest -> guest message is relayed by the
 //    host (two hops, counted on the host's uplink too), its pair's generation both links' (either ending ends it: Coop's
 //    HOST_LOST). A link's trouble is that link's alone: the room (rosterVersion) changes only with its members.

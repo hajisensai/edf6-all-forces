@@ -78,7 +78,7 @@ constexpr std::uint32_t StateKey(StateStream stream,std::uint32_t object) noexce
 }
 static_assert(kStateStreams*kStateObjects<=65536u,"every key under EDF6COOP_EXTENSION_MAX_STATE_KEYS");
 
-// EDF6Coop ABI 3 lanes (EDF6COOP_EXTENSION_LANES 8; edf-coop-stable docs/extension-abi-v3.md suggests the split): a lost
+// EDF6Coop ABI 3 lanes (EDF6COOP_EXTENSION_LANES 8; edf-coop-stable edf-coop-stable:docs/extension-abi-v3.md suggests the split): a lost
 // message waits for its repair only behind the ones of its own lane.
 enum Lane : std::uint8_t {
     laneInput=0,      // a player's held input and its quick events (enemy control, gravity, runeblade melee)

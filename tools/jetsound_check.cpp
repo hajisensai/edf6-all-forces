@@ -121,6 +121,27 @@ int main() {
     body(v,0.0f);
     sigOk=true;hasListener=true;
     listener[4]=listener[9]=listener[14]=listener[19]=1.0f;
+    {
+        Sound pass{};
+        const float before[3]={-30,100,0},after[3]={140,100,0};
+        pass.speed=pass.vel[0]=390;
+        const int start=shots;
+        SonicPass(pass,before,true,.016f,1000);
+        SonicPass(pass,after,false,.016f,1100);
+        Check(shots==start,"no boom ahead of the cone or for a rotor");
+        SonicPass(pass,before,true,.016f,1200);
+        SonicPass(pass,after,true,.016f,1600);
+        SonicPass(pass,after,true,.016f,8000);
+        Check(shots==start+1 && lastCue==audio::kClipSonicBoom,"single observer boom");
+        pass.own=true;
+        pass.speed=pass.vel[0]=300;
+        SonicPass(pass,before,true,.016f,8500);
+        pass.speed=pass.vel[0]=350;
+        SonicPass(pass,before,true,.016f,9000);
+        SonicPass(pass,before,true,.016f,15000);
+        Check(shots==start+2,"only one cockpit cue per crossing");
+        shots=start;lastCue=-1;
+    }
     JetSound(v);
     Check(opens==0,"empty parked display does not allocate or play a voice");
     // Merely sliding or falling while empty is not an engine command.
@@ -397,6 +418,15 @@ int main() {
     vehicleMark=jet::Row(jet::Body::m101Drone).mark;
     for(int i=0;i<120;++i)frameOn();
     Check(OpenOf(-audio::kClipM101Fan-1)==1 && OpenOf(-audio::kClipArsenalProps-1)==0,"MQ-101 uses its fan");
+    for(const auto [type,clip]:{std::pair{jet::Body::dragonfly,audio::kClipDragonWings},
+                               std::pair{jet::Body::centipede,audio::kClipCentipedeFeet},
+                               std::pair{jet::Body::hawkmoth,audio::kClipHawkWings},
+                               std::pair{jet::Body::emperor,audio::kClipEmperorWings},
+                               std::pair{jet::Body::transportPlane,audio::kClipTransportProp}}) {
+        const auto& event=VoiceFor(jet::Row(type).mark,false);
+        Check(event.g[0].layer[0].clip==-clip-1 && event.shots==0,"dedicated loop without turbine ignition");
+    }
+    Check(&VoiceFor(7201.0f,true)==&kFighters[1][1] && &VoiceFor(7202.0f,true)==&kFighters[0][1],"player jets keep their airframe");
     const float docking[3]{};
     jet::ArsenalDockSound(docking,false);
     Check(lastCue==audio::kClipArsenalRelease,"the bay release plays its cue");

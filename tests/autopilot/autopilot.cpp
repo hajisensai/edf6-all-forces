@@ -140,6 +140,24 @@ HWND WINAPI Foreground() {
 
 void* PatchImport(HMODULE module,const char* dll,const char* function,void* hook) noexcept;
 
+using StreamWorldFn=bool(__cdecl*)(const char*);
+char streamworldArgs[160]{};
+bool streamworldWaiting=false,streamworldNoExportLogged=false;
+void StreamWorldForward() noexcept {
+    if(!streamworldWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    const auto fn=reinterpret_cast<StreamWorldFn>(GetProcAddress(m,"EDF6VehicleCrew_StreamWorldV1"));
+    if(!fn) {
+        if(!streamworldNoExportLogged)Log("PROBE streamworld: EDF6VehicleCrew.dll has no EDF6VehicleCrew_StreamWorldV1 (an older build)");
+        streamworldNoExportLogged=true;
+        streamworldWaiting=false;
+        return;
+    }
+    Log("PROBE streamworld handed over accepted=%d (%s)",fn(streamworldArgs) ? 1 : 0,streamworldArgs);
+    streamworldWaiting=false;
+}
+
 // The keyboard (and mouse buttons) the game sees: only the autopilot's held keys, never the desktop's. The game believes
 // it is the foreground window (Foreground), so with the real state the user's typing and clicks elsewhere would play it.
 volatile LONG crashOnGameThread=0;   // "crash av game": the next keyboard read (the game thread's, every frame) faults
@@ -1071,6 +1089,14 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"streamworld")) {   // "probe streamworld status | dig X Z [R] [D] | racetrack ..."
+            const char* args=std::strstr(text,"streamworld")+11;
+            while(*args==' ')++args;
+            strncpy_s(streamworldArgs,args,_TRUNCATE);
+            streamworldWaiting=true;
+            Log("PROBE streamworld queued for EDF6VehicleCrew (%s)",streamworldArgs);
+            StreamWorldForward();
+        }
         else if(named && !std::strcmp(what,"building")) {
             char stage[12]{};
             bool ok=sscanf_s(text,"%*s %*s %11s",stage,static_cast<unsigned>(sizeof(stage)))==1 &&
@@ -1194,6 +1220,7 @@ DWORD WINAPI Loop(void*) {
         PollCommand();
         if(!padIn)InstallPad();
         PluginInputTick();
+        StreamWorldForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();

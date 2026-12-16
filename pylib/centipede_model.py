@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import insect_skin as skin
 from procmesh import Part, ellipsoid, tube  # noqa: E402
 
-SIZE = 1.0
+SIZE = 2.0
 HALF = 1.45   # m: half a segment's plate along it (the chain's 3 m spacing leaves a little soft between plates)
 
 # bone -> (parent, position): depth-first preorder (every stock model's order, which the engine's depth_delta walk
@@ -57,7 +57,7 @@ def parts() -> list[Part]:
     body = [(BONE['body'], 1.0)]
     # Overlapping tergites. A squared shoulder and swept skirt carry the silhouette
     # across the connector, while the dark flexible belly stays inside the shell.
-    tube(plate, [(0., y, z) for y,z in ((.13,1.4),(.25,.96),(.29,.22),(.24,-.82),(.15,-1.39))],
+    tube(plate, [(0., y, z) for y,z in ((.13,1.56),(.25,.96),(.29,.22),(.24,-.82),(.15,-1.58))],
          [1.,1.41,1.57,1.63,1.26], [body]*5, segs=20, squash=.46)
     for side in (-1, 1):
         for z in (.82,-.27):
@@ -67,7 +67,7 @@ def parts() -> list[Part]:
                      (side*1.98,.56,-1.7)], [.47,.39,.2,.014], [body]*4, segs=9, squash=.64)
         tube(soft, [(side*.76,-.16,.07),(side*1.32,-.1,0.)], [.44,.34], [body]*2, segs=10)
     ellipsoid(soft, (0.0, -0.15, 0.0), (1.25, 0.55, 1.3), body, rings=8, segs=16)         # the belly
-    tube(soft, [(0.0, 0.05, -HALF - 0.05), (0.0, 0.05, -HALF + 0.25)], [0.95, 1.05], [body] * 2, segs=14)   # between plates
+    tube(soft, [(0.0, 0.05, -HALF - 0.28), (0.0, 0.05, -HALF + 0.25)], [0.95, 1.05], [body] * 2, segs=14)   # between plates
     feet = Part(skin.CLAW)
     for side in (-1.0, 1.0):
         leg(feet, side)

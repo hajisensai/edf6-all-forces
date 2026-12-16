@@ -1111,6 +1111,8 @@ def maps_of(game: str, only: str | None = None) -> tuple[list[tuple[str, int, Ma
         names = [only] if mac in local or mac in read.archives.at else []
     out, bad = [], []
     for n in names:
+        if n == 'AF_STREAM_RANGE':
+            continue  # edited by the live block pool, never by static map baking
         info = None
         if f'{n}.MAPINFO.JSON' in local:
             try:

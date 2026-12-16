@@ -11,7 +11,7 @@
 // binds.txt: one line per bone of the creature's pose table, "name m0 .. m15" (its bind local, row-major, as the
 // model has it). Output: per time asked, "frame <t> <state>", then "bone <name> m0 .. m15" lines. Stepped at 60
 // frames a second, as the game steps. The sorties (game time s):
-//   dragonfly: cruising until 2, its target in reach from 2 (it arms: the abdomen curls, then it may fire);
+//   dragonfly: cruising until 2, its target in reach from 2 (the abdomen curls and the forelegs spread);
 //   centipede: crawling alone at 15 m/s until 3, linked into the middle of a longer one from 3 (head and tail
 //     hidden), taking off with it at 4 (flying), the one ahead shot down at 5 (headless: it writhes while its head
 //     grows back over kRegrowSec), shot down itself at 9 (dead: legs folding in, head drooping, tail curling).
@@ -71,19 +71,19 @@ int Dragonfly(int argc,char** argv) {
         const DragonflyInput in{t,t>=2.0f};
         float angles[kDragonflyBoneCount];
         DragonflyAngles(in,curl,phase,angles);
-        std::printf("frame %.2f %s curl=%.2f fire=%d\n",t,in.arm ? "armed" : "cruise",curl,in.arm && curl>=kCurlFire);
+        std::printf("frame %.2f %s curl=%.2f open=%d\n",t,in.arm ? "armed" : "cruise",curl,in.arm && curl>=kCurlFire);
         for(int i=0;i<kDragonflyBoneCount;++i)Print(binds[i],kDragonflyBones[i].axis,angles[i],1.0f);
     }
     return 0;
 }
 
-// Crawling alone until 3, linked into a longer one from 3 (head and tail hidden), flying from 4; at 5 the one ahead
+// Crawling alone until 3, linked into a longer one from 3 (head and tail hidden), still grounded; at 5 the one ahead
 // of it is shot down: its head grows back over kRegrowSec while it writhes, its tail stays hidden (one behind it).
 primer::CentipedeInput CentipedeScene(float t) {
     const float split=5.0f;
     const float head=t<3.0f ? 1.0f : t<split ? 0.0f : (t-split)/primer::kRegrowSec;
     const bool regrowing=t>=split && head<1.0f;
-    return primer::CentipedeInput{t,15.0f,t>=4.0f,head>1.0f ? 1.0f : head,t<3.0f ? 1.0f : 0.0f,regrowing ? 1.0f-head : 0.0f,
+    return primer::CentipedeInput{t,15.0f,false,head>1.0f ? 1.0f : head,t<3.0f ? 1.0f : 0.0f,regrowing ? 1.0f-head : 0.0f,
                                   t>=9.0f ? t-9.0f : -1.0f};
 }
 const char* StateName(const primer::CentipedeInput& in) {

@@ -34,9 +34,11 @@ BONES = [
     ('abd2', 9, (0.0, 0.1, -1.4)),
     ('abd3', 10, (0.0, 0.1, -3.4)),
     ('abd4', 11, (0.0, 0.1, -5.2)),
+    ('grip_l', 3, (-.5, -.5, 2.9)),
+    ('grip_r', 3, (.5, -.5, 2.9)),
 ]
 BONE = {n: i for i, (n, _, _) in enumerate(BONES)}
-SIZE = 1.1   # the whole model, times: 14 m nose to tail tip, 16.2 m across the wings
+SIZE = 1.98   # 29 m wingspan
 
 
 def wing(membrane: Part, spar: Part, root, side: float, length: float, chord: float, sweep: float, bone: str) -> None:
@@ -93,7 +95,7 @@ def parts() -> list[Part]:
     body, head = [(BONE['body'], 1.0)], [(BONE['head'], 1.0)]
     ellipsoid(gold, (0.0, 0.2, 2.15), (1.05, 1.0, 1.55), body)                       # thorax
     ellipsoid(gold, (0.0, 0.15, 4.05), (0.75, 0.7, 0.65), head, rings=10, segs=14)   # head
-    for side in (-1, 1):                                                              # compound eyes (glowing)
+    for side in (-1, 1):                                                              # compound eyes
         ellipsoid(glow, (side * 0.62, 0.3, 4.3), (0.62, 0.66, 0.6), head, rings=10, segs=14)
     for side in (-1,1):
         tube(metal, [(side*.41,-.24,4.35),(side*.47,-.48,4.77),(side*.12,-.4,5.0)],
@@ -126,7 +128,11 @@ def parts() -> list[Part]:
     for side, name in ((-1, 'wing_bl'), (1, 'wing_br')):                              # hind wings: broader
         wing(hind, black, BONES[BONE[name]][2], side, 6.2, 1.45, 0.4, name)
     for side in (-1, 1):                                                              # legs, folded under
-        for z in (2.9, 2.2, 1.5):
+        claw = [(BONE['grip_l' if side<0 else 'grip_r'],1.)]
+        tube(black,[(side*.5,-.5,2.9),(side*1.44,-.93,3.35),(side*1.57,-2.0,3.58),
+                    (side*.88,-2.68,4.04),(side*.38,-2.61,4.31)],
+             [.19,.18,.13,.075,.01],[claw]*5,segs=9)
+        for z in (2.2, 1.5):
             tube(black, [(side * 0.5, -0.5, z), (side * 1.3, -0.6, z + 0.2), (side * 1.1, -1.4, z - 0.3)],
                  [0.11, 0.09, 0.05], [body] * 3, segs=6)
     return [gold, copper, glow, black, metal, fore, hind]

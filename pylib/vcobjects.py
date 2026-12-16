@@ -1550,19 +1550,19 @@ JETS: dict[str, Jet] = {
     # at least; primer.cpp fires the gun pair only).
     'edf6tr_centipede_mission': Jet(7012.0, 150.0, (_PRIMER_SPIT, _PRIMER_SPIT, _PRIMER_STING, _PRIMER_BARB),
                                     ('app:/object/edf6vc_centipede.mrab', 'centipede.mdb'), 'EDF6VC_CENTIPEDE.MRAB',
-                                    'body', 'body', rigid=((0.0, 0.2, 0.0), (1.2, 0.6, 1.1)),
+                                    'body', 'body', rigid=((0.0, 0.4, 0.0), (2.4, 1.2, 2.2)),
                                     weapon_bones=('head', 'head', 'sting', 'gun'), creature='centipede'),
     'edf6tr_hawkmoth_mission': Jet(7031., 750., (_HAWK_SCALE,) * 3,
         ('app:/object/edf6vc_hawkmoth.mrab', 'hawkmoth.mdb'), 'EDF6VC_HAWKMOTH.MRAB',
-        'body', 'body', rigid=((0., 0., -.6), (1.38, 1.22, 5.6)),
+        'body', 'body', rigid=((0., 0., -1.02), (2.346, 2.074, 9.52)),
         weapon_bones=('dust_l','dust_r','body'), creature='dragonfly'),
     'edf6tr_emperor_mission': Jet(7032., 3200., (_ROYAL_SCALE,) * 3,
         ('app:/object/edf6vc_emperor.mrab', 'emperor.mdb'), 'EDF6VC_EMPEROR.MRAB',
-        'body', 'body', rigid=((0., 0., -1.), (3.65, 2.97, 10.5)),
+        'body', 'body', rigid=((0., 0., -1.5), (5.475, 4.455, 15.75)),
         weapon_bones=('dust_l','dust_r','body'), creature='dragonfly'),
     'edf6tr_dragonfly_mission': Jet(7013.0, 600.0, (_PRIMER_NEEDLE,) * 3,
                                     ('app:/object/edf6vc_dragonfly.mrab', 'dragonfly.mdb'), 'EDF6VC_DRAGONFLY.MRAB',
-                                    'body', 'body', rigid=((0.0, -0.134, -1.32), (1.529, 1.454, 7.04)), creature='dragonfly'),
+                                    'body', 'body', rigid=((0.0, -0.241, -2.376), (2.752, 2.617, 12.672)), creature='dragonfly'),
     # the submarine carrier (src/subcarrier.cpp, tools/make_sub.py, docs/subcarrier-re.md): the mission
     # object EV603_MARINE's model at its own size, 1664 m long; the box is the 30 m of hull under its main
     # deck (y 163.08..193.08 over the origin; the tower above is not solid). Not the whole hull: afloat its

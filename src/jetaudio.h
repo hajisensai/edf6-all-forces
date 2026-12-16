@@ -48,7 +48,9 @@ enum Clip : int { kClipTurret, kClipTurretStop,
                   kClipGrenadeShot, kClipRocketRail, kClipRocketLoad, kClipCaseMedium, kClipCaseStub, kClipCaseGrenade,
                   kClipBreechOpen, kClipShellRam, kClipCharge, kClipPrimer, kClipMarkOwn, kClipMarkTeam, kClipMarkOff,
                   kClipSzShieldBlock, kClipCmdAck, kClipCmdUp, kClipCmdDown, kClipCmdRefuse,
-                  kClipArsenalProps,kClipM101Fan,kClipArsenalRelease,kClipArsenalCapture,kClipCount };
+                  kClipArsenalProps,kClipM101Fan,kClipArsenalRelease,kClipArsenalCapture,kClipSonicBoom,
+                  kClipDragonWings,kClipCentipedeFeet,kClipHawkWings,kClipEmperorWings,kClipTransportProp,kClipAttackFan,
+                  kClipFighterCore,kClipInterceptorCore,kClipStrikeCore,kClipCarrierLift,kClipMandible,kClipScaleShed,kClipCount };
 // The Sazabi's one-shots' clips in sazabi_sound.h SzSfx's order (its missiles the vehicles' launch), its loops' in SzLoop's.
 constexpr int kSazabiSfxClip[]={kClipSzBeamShot,kClipSzBeamHit,kClipSzSaberOn,kClipSzSaberOff,kClipSzWhoosh,kClipSzSaberHit,
                                 kClipSzCannonShot,kClipSzFunnelLaunch,kClipSzFunnelShot,kClipSzFunnelDock,kClipMissile,kClipSzFootstep,

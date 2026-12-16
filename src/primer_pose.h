@@ -53,6 +53,8 @@ inline constexpr PoseBone kMothBones[]={
     {L"wing_fl",kAxisZ,kAxisX},{L"wing_fr",kAxisZ,kAxisX},
     {L"wing_bl",kAxisZ,kAxisX},{L"wing_br",kAxisZ,kAxisX},
     {L"abd",kAxisX,kAxisX},{L"dust_l",kAxisX,kAxisZ},{L"dust_r",kAxisX,kAxisZ},
+    {L"tip_fl",kAxisZ,kAxisX},{L"tip_fr",kAxisZ,kAxisX},
+    {L"tip_bl",kAxisZ,kAxisX},{L"tip_br",kAxisZ,kAxisX},
 };
 constexpr int kMothCount=static_cast<int>(sizeof(kMothBones)/sizeof(kMothBones[0]));
 inline float MothRate(bool heavy) { return heavy ? 1.55f : 5.2f; }
@@ -62,6 +64,9 @@ inline void MothAngles(bool heavy,float phase,float open,float* a,float* b) {
         const float stroke=std::sin(t)*(heavy ? 34.0f : 27.0f)*(1.0f-.45f*open);
         a[i]=(i%2 ? 1.0f : -1.0f)*(10.0f+stroke+open*12.0f)*kDeg;
         b[i]=std::cos(t)*8.0f*kDeg;
+        // Inertial bend opposes the root's angular velocity and relaxes at reversal.
+        a[7+i]=(i%2 ? -1.f : 1.f)*std::cos(t-.22f)*(heavy ? 15.f : 11.f)*kDeg;
+        b[7+i]=-std::sin(t)*5.f*kDeg;
     }
     a[4]=(open*14.0f-6.0f+3.0f*std::sin(phase-.8f))*kDeg;
     b[4]=0.0f;
@@ -72,18 +77,21 @@ inline void MothAngles(bool heavy,float phase,float open,float* a,float* b) {
 // --- The dragonfly ---
 inline constexpr PoseBone kDragonflyBones[]={
     {L"wing_fl",kAxisZ,kAxisZ},{L"wing_fr",kAxisZ,kAxisZ},{L"wing_bl",kAxisZ,kAxisZ},{L"wing_br",kAxisZ,kAxisZ},
+    {L"grip_l",kAxisZ,kAxisX},{L"grip_r",kAxisZ,kAxisX},
     {L"abd1",kAxisX,kAxisX},{L"abd2",kAxisX,kAxisX},{L"abd3",kAxisX,kAxisX},{L"abd4",kAxisX,kAxisX},
+    {L"tip_fl",kAxisZ,kAxisX},{L"tip_fr",kAxisZ,kAxisX},
+    {L"tip_bl",kAxisZ,kAxisX},{L"tip_br",kAxisZ,kAxisX},
 };
 constexpr int kDragonflyBoneCount=static_cast<int>(sizeof(kDragonflyBones)/sizeof(kDragonflyBones[0]));
-enum DragonflyBone { kWingFL, kWingFR, kWingBL, kWingBR, kAbd1 };
+enum DragonflyBone { kWingFL, kWingFR, kWingBL, kWingBR, kGripL, kGripR, kAbd1 };
 // Wings: kBeatHz a second (a real one's 30 would alias at 60 frames), kBeatAmp deg each way about kWingRest up;
 // armed (hovering at its target) kArmHz, kArmAmp.
 constexpr float kWingRest=4.0f,kBeatHz=6.0f,kBeatAmp=30.0f,kArmHz=9.0f,kArmAmp=22.0f;
 // Abdomen: a sway of kSway deg per segment at kSwayHz (a wave down the tail), plus the curl (0..1) kCurl deg per
-// segment. The curl moves at kCurlRate a second; the guns fire only curled kCurlFire or more: the warning.
+// segment. The curl and the spreading forelegs telegraph the dive.
 constexpr float kSway=3.0f,kSwayHz=0.7f,kCurl=-18.0f,kCurlRate=1.6f,kCurlFire=0.85f;
 
-struct DragonflyInput { float t; bool arm; };   // seconds of game time; whether it wants its sting out
+struct DragonflyInput { float t; bool arm; };   // seconds of game time; whether it is preparing a grab
 
 inline float CurlStep(float curl,const DragonflyInput& in,float dt) {
     const float want=in.arm ? 1.0f : 0.0f,step=kCurlRate*dt;
@@ -102,6 +110,12 @@ inline void DragonflyAngles(const DragonflyInput& in,float curl,float phase,floa
     const float hind=kWingRest+amp*std::sin(phase+kPi*(.82f-.24f*curl));
     out[kWingFR]=fore*kDeg;out[kWingFL]=-fore*kDeg;
     out[kWingBR]=hind*kDeg;out[kWingBL]=-hind*kDeg;
+    for(int i=0;i<4;++i) {
+        const float delay=i<2 ? 0.f : kPi*(.82f-.24f*curl);
+        out[kAbd1+4+i]=(i%2 ? -1.f : 1.f)*std::cos(phase+delay-.2f)*amp*.33f*kDeg;
+    }
+    out[kGripL]=(.34f-.78f*curl);
+    out[kGripR]=-out[kGripL];
     for(int s=0;s<4;++s)out[kAbd1+s]=(kSway*std::sin(two*kSwayHz*in.t-0.6f*static_cast<float>(s))+kCurl*curl)*kDeg;
 }
 

@@ -35,10 +35,13 @@ LAYERED_OK = {
     "src/perf_probe.cpp",           # Chain: on top of whatever a site calls now, by design (perf_probe.h)
     "src/bullet_expand_cull.cpp",   # the damage settle 0x23426F chained at kLast over damagestats' redirect (its own Chain)
     "src/gpufx/gpufx.cpp",          # the map preload's two calls chained over terrain_destruct.cpp's redirect (ChainSite)
+    "src/blast_present.cpp",        # ExplosionShake and BigShake chain over the two existing presentation hooks.
     "src/blast_wave.cpp",           # the blast's enqueue 0x542FD4 over sidecar.cpp's, the direct hit 0x23250E over damagestats.cpp's (Chain)
 }
 # (file, the swapped field as written in the call's first argument) -> why it is data, not code
 DATA_SWAPS = {
+    ("src/streamworld.cpp", "+kChunkSelf)"):
+        "the streamed terrain leaf publishes or restores its render geometry in the heap chunk",
     ("src/terrain_destruct.cpp", "+kChunkSelf)"):   # the terrain render chunk's (heap, 0x190 bytes) pointer at +0xF8
         "the dug terrain's chunk published / restored: the renderer reads which copy to draw from the chunk's +0xF8",
     ("src/terrain_destruct.cpp", "+kRecGeom)"):     # a model block's MDB mesh record (heap, 0x70 bytes) geometry at +0x58

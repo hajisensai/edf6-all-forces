@@ -54,6 +54,7 @@ bool MapRayReady() noexcept;
 float MapFixedRay(const float* a,const float* b,float* hit) noexcept;
 // The same with the hit's normal (collector +0x40: either side, docs/raycast-re.md §2.2): the blast's reflections
 // (blast_propagation.cpp).
+float MapFixedRayBody(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept;
 float MapFixedRayNormal(const float* a,const float* b,float* hit,float* normal) noexcept;
 // The map's ground in caves and indoors (map_floor.h): the first floor along a->b (a cave roof seen from above skipped;
 // metres, -1 with none), and of the floors over / under (x, z) the height nearest `y` (`standable`: only those with

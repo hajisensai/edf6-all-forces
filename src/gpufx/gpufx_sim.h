@@ -71,7 +71,7 @@ struct Instance {
     float rot;
     float frame;       // flipbook frame, fractional (the two neighbours are blended)
     float soft;        // metres
-    float emissive;    // 0..1, or -1 for the cloud material
+    float emissive;    // 0..1 glow, -1 cloud, 2 wing scale, 3 powder mist
 };
 static_assert(sizeof(Instance)==48,"the HLSL struct is 48 bytes");
 

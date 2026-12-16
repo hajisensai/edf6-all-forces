@@ -42,7 +42,7 @@ struct Hooks {
 // sent again once, with its own nonce, while younger than kRetryMs: the host runs a nonce at most once (Receive), so a
 // copy that did arrive before is dropped there. Until 2026-12-15 a request lost with its generation was never sent
 // again: the player's press did nothing. kRetryMs covers EDF6Coop's longest link end, its TIMEOUT (20 s without a packet,
-// edf-coop-stable docs/extension-abi-v3.md), and the new generation's handshake after it.
+// edf-coop-stable edf-coop-stable:docs/extension-abi-v3.md), and the new generation's handshake after it.
 constexpr std::uint64_t kRetryMs=30000;
 class Protocol {
 public:

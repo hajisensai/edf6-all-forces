@@ -64,6 +64,7 @@
 #include "camcorder.h"
 #include "combined_arms.h"
 #include "vecmath.h"
+#include "lazy_rows.h"
 #include <Xinput.h>
 #include <algorithm>
 #include <vector>
@@ -405,9 +406,12 @@ void EnemyVisit(void* ctx,const void* object,const float* aim) {
 constexpr float kCellM=48.0f;
 constexpr int kCells=8192,kCellRays=48;
 struct Cell { std::int32_t x,z; float h; bool used; };
-Cell cells[kCells];
+// On the heap from the first small enemy's dot (lazy_rows.h): 128 KB the DLL's .data does not carry
+// (tests/plugin_image_size_guard.py).
+LazyRows<Cell,kCells> cells;
 int cellsUsed=0;
-// The cached ground at (x, z): true with `h`; false not known yet (a ray is cast when `rays` allows, counting down).
+// The cached ground at (x, z): true with `h`; false not known yet (a ray is cast when `rays` allows, counting down). The
+// cells are made (the caller's cells.Allocate) before.
 bool CellGround(float x,float z,float y,int* rays,float* h) noexcept {
     const auto cx=static_cast<std::int32_t>(std::floor(x/kCellM)),cz=static_cast<std::int32_t>(std::floor(z/kCellM));
     std::uint32_t k=(static_cast<std::uint32_t>(cx)*73856093u)^(static_cast<std::uint32_t>(cz)*19349663u);
@@ -465,7 +469,10 @@ void Enemies(Game& g) noexcept {
         ++g.larges;
     }
     int rays=kCellRays;
-    for(int i=0;i<keepSmall;++i) {
+    // The small ones' dots need the cells: the heap refusing them (LazyRows logs it once) keeps the dots off, as any
+    // first-use table's feature (lazy_rows.h).
+    const int dotsShown=cells.Allocate("MAP small enemies' ground cells") ? keepSmall : 0;
+    for(int i=0;i<dotsShown;++i) {
         const unsigned char* o=split[i].o;
         const float* p=PosOf(o);
         if(!std::isfinite(p[0]+p[1]+p[2]))continue;
@@ -840,6 +847,9 @@ void Ease(float* at,const float* to,float k) noexcept { for(int i=0;i<3;++i)at[i
 // The stock view of the camera step last seen (the camcorder starts its free camera there: MapStockView), under stockLock.
 struct StockView { const void* targetRef; const void* target; float eye[3],fwd[3]; stepfresh::Step at; };
 StockView stockView{};
+// The view this hook last put on a camera in place of the stock one (its eye and the point it looks at), under stockLock.
+struct ShownView { float eye[3],look[3]; stepfresh::Step at; };
+ShownView shownView{};
 SRWLOCK stockLock=SRWLOCK_INIT;
 
 void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
@@ -896,7 +906,10 @@ void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
         const float k=1.0f/static_cast<float>(camSide.blend--);
         Ease(camSide.eye,stockEye,k);Ease(camSide.look,stockLook,k);
     }
-    if(!PutView(cam,camSide.eye,camSide.look)){camSide=CamSide{};cameraSession.Publish(generation,false);FrameRateCameraCut(cam);}
+    if(!PutView(cam,camSide.eye,camSide.look)){camSide=CamSide{};cameraSession.Publish(generation,false);FrameRateCameraCut(cam);return;}
+    AcquireSRWLockExclusive(&stockLock);
+    std::memcpy(shownView.eye,camSide.eye,12);std::memcpy(shownView.look,camSide.look,12);shownView.at=stepfresh::Now();
+    ReleaseSRWLockExclusive(&stockLock);
 }
 
 // The stock HUD held off while the map's view is on this camera (easing in, open, easing back), or while this camera is
@@ -1114,6 +1127,14 @@ bool MapStockView(const void* human,float* eye,float* forward) noexcept {
     ReleaseSRWLockShared(&stockLock);
     if(!human || !stepfresh::Fresh(v.at) || (v.targetRef!=human && v.target!=human))return false;
     std::memcpy(eye,v.eye,12);std::memcpy(forward,v.fwd,12);
+    return true;
+}
+bool MapShownView(float* eye,float* look) noexcept {
+    AcquireSRWLockShared(&stockLock);
+    const ShownView v=shownView;
+    ReleaseSRWLockShared(&stockLock);
+    if(!stepfresh::Fresh(v.at) || !cameraSession.Owns())return false;
+    std::memcpy(eye,v.eye,12);std::memcpy(look,v.look,12);
     return true;
 }
 bool MapLookMatrix(const float* eye,const float* look,float* m) noexcept {

@@ -187,8 +187,8 @@ live multiplayer acceptance result.
 
 ## 扩展传输 ABI 3（EDF6Coop 2.11.0）
 
-`support_net.cpp` 只认 EDF6Coop 扩展 ABI 3（`coop_extension_api.h`，抄自 edf-coop-stable `src/extension_api.h`；
-对接说明是那边的 `docs/extension-abi-v3.md`，协议是 `docs/extension-transport.md`）。没有 ABI 3 的成员由房间本身
+`support_net.cpp` 只认 EDF6Coop 扩展 ABI 3（`coop_extension_api.h`，抄自 edf-coop-stable `edf-coop-stable:src/extension_api.h`；
+对接说明是那边的 `edf-coop-stable:docs/extension-abi-v3.md`，协议是 `edf-coop-stable:docs/extension-transport.md`）。没有 ABI 3 的成员由房间本身
 拒绝（`mod_room.cpp CoopDependencyProblem`，房间协议 56、要求 EDF6Coop 2.11.0），不写退回分支。
 
 - **按 peer**：`room()` 给 `rosterVersion`，`peer(rosterVersion, i)` 给每个成员各自的 `generation` 与状态。roster
@@ -239,7 +239,7 @@ live multiplayer acceptance result.
 （真实的 hello / welcome 握手、`LinkDown` / `LinkUp` / `PeerHandshake`）、`net_outbox.h Outbox`；夹具自己写的只有
 `support_net.cpp RunSupportNetTick` 围着它们的那段顺序（`Bus::Run`，逐行对应）和传输；每个 peer 的链路刷新、
 溢出续期和会话号用的是和生产同一份 `support_net_logic.h`。传输按 EDF6Coop ABI 3 建模
-（edf-coop-stable `docs/extension-transport.md`、`docs/extension-abi-v3.md`）：
+（edf-coop-stable `edf-coop-stable:docs/extension-transport.md`、`edf-coop-stable:docs/extension-abi-v3.md`）：
 
 - 按 peer：每个客人有一条到房主的链路、各自的 generation；客人 → 客人由房主中继（两跳，计入房主上行），
   这一对的 generation 由两条链路共同决定（任一条断了就断：Coop 的 HOST_LOST）。一条链路的故障只属于它。

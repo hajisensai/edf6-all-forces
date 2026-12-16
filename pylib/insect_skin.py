@@ -97,7 +97,36 @@ def paint(kind):
         yield texfile.texture_pair(encode(texfile.Image(1024,1024,bytearray(pixels.tobytes()))))
 
 
+def wing_skin(joints, parts):
+    """Insert flexible outer spans in preorder. Veins share the membrane's weights."""
+    bones, remap, tips = [], {}, {}
+    for i, (name, parent, pivot) in enumerate(joints):
+        remap[i] = len(bones)
+        bones.append((name, remap.get(parent, -1), pivot))
+        if not name.startswith('wing_'):
+            continue
+        x, y, z = pivot
+        extent = max(abs(p[0]-x) for part in parts for p, sk in zip(part.pos, part.skin)
+                     if sk[0][0] == i)
+        tips[i] = (len(bones), x, extent)
+        bones.append((name.replace('wing_', 'tip_'), remap[i],
+                      (x+np.copysign(.5*extent,x), y, z)))
+    for part in parts:
+        for j, (p, weights) in enumerate(zip(part.pos, part.skin)):
+            i = weights[0][0]
+            if i not in tips:
+                part.skin[j] = [(remap[b],w) for b,w in weights]
+                continue
+            tip,x,width = tips[i]
+            t = min(1.,max(0.,(abs(p[0]-x)/width-.37)/.49))
+            t = t*t*(3.-2.*t)
+            part.skin[j] = [(b,w) for b,w in ((remap[i],1.-t),(tip,t)) if w>0]
+    return bones
+
+
 def build(game,kind,joints,parts,scale):
+    if kind != 'centipede':
+        joints = wing_skin(joints, parts)
     rab = pm.rab_read(game.read('OBJECT','E514_DANGO.MRAB'))
     member = next(f for f in rab.files if f.name.lower()=='e514_dango.mdb')
     src = pm.mdb_read(member.data)

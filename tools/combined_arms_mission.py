@@ -410,6 +410,7 @@ LAB_POINTS = f'MISSION/{LAB_KEY}/MISSION.RMPA'
 
 
 def lab_files() -> dict[str, bytes]:
+    from streamworld import RANGE_PATH
     script = f"""#include "app:/Mission/AsCommon.h"
 
 void Main()
@@ -417,7 +418,7 @@ void Main()
     internal_Initialize(1);
     internal_GetEventState(0).SetName("Unit Lab");
     internal_InitEventThread(0, 1, "Main", "Unit Lab");
-    const string map = "{MAP}";
+    const string map = "{RANGE_PATH}";
     BeginLoading();
     PreloadMap(map, "{WEATHER}", -1);
     Preload("app:/ui/UiResourceGroup_InMission.sgo", -1);
@@ -432,7 +433,7 @@ void Main()
     while (true) {{ Wait(1.0); }}
 }}
 """
-    return {LAB_SCRIPT: script.encode('utf-8'), LAB_POINTS: mission_rmpa({'player': SPAWN_POINTS['player']})}
+    return {LAB_SCRIPT: script.encode('utf-8'), LAB_POINTS: mission_rmpa({'player': ((-252., 1., 225.), (-252., 1., 325.))})}
 
 
 def lab_row() -> dict:
