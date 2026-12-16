@@ -1658,7 +1658,7 @@ EDF4.1 任务和移植载具呼叫共用的车模由安装器登记归属；从�
 
 ## 开源声明
 
-本项目的源代码以 [MIT 许可证](LICENSE) 开源（Copyright (c) 2026 hajisensai），`autoturret/` 同为 MIT（[autoturret/LICENSE](autoturret/LICENSE)）。MIT 授权只覆盖本项目作者自己写的代码与文档；下列第三方内容按各自的许可证使用，版权归原作者：
+本项目的源代码以 [GNU 通用公共许可证第 3 版或任意更新版本（GPL-3.0-or-later）](LICENSE) 开源（Copyright (C) 2026 hajisensai），`autoturret/` 相同（[autoturret/LICENSE](autoturret/LICENSE)）：可以自由使用、修改和再分发，但分发修改版或编译产物时必须同样以 GPL 公开完整源代码。本项目不提供任何担保。2026-12-16 之前发布的版本曾以 MIT 授权，已发布的副本仍按 MIT。GPL 只覆盖本项目作者自己写的代码与文档；下列第三方内容按各自的许可证使用，版权归原作者：
 
 | 内容 | 位置 | 许可 |
 |---|---|---|
@@ -1674,7 +1674,7 @@ EDF4.1 任务和移植载具呼叫共用的车模由安装器登记归属；从�
 
 安装时现场生成、不在仓库里的模型包素材（如 FlightGear 的 C-130，GPL v2）按其原许可使用，来源写在对应的说明与生成脚本里。
 
-《地球防卫军》（EARTH DEFENSE FORCE）系列的名称、游戏程序与游戏资源的权利属于 D3 PUBLISHER 与 SANDLOT。本项目是非官方的玩家自制 mod，与上述公司无关，也未获其认可；仓库不分发游戏本体文件，运行需要自行购买的正版游戏（Steam 版）。`edf5port/`、`edf41port/` 等移植目录里来自原作的内容不在 MIT 授权范围内，版权归原权利人。
+《地球防卫军》（EARTH DEFENSE FORCE）系列的名称、游戏程序与游戏资源的权利属于 D3 PUBLISHER 与 SANDLOT。本项目是非官方的玩家自制 mod，与上述公司无关，也未获其认可；仓库不分发游戏本体文件，运行需要自行购买的正版游戏（Steam 版）。`edf5port/`、`edf41port/` 等移植目录里来自原作的内容不在 GPL 授权范围内，版权归原权利人。
 
 ## 致谢
 

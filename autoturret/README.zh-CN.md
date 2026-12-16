@@ -95,7 +95,7 @@ DLL 输出到 `build\Mods\Plugins\`（构建产物，不进仓库）。每次 pu
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。随附：仓库根目录的 `third_party/EDFModLoader/PluginAPI.h`（MIT），以及仓库根目录 `pylib/` 里的 `cpk.py` / `crilayla.py`（来自 momotori01 的 EDF6MultiSlot 的 CPK / CRILAYLA 读取器，公有领域，见 `pylib/LICENSE.edf6-cpk`）。
+GPL-3.0-or-later，见 [LICENSE](LICENSE)（2026-12-16 之前发布的版本为 MIT）。随附：仓库根目录的 `third_party/EDFModLoader/PluginAPI.h`（MIT），以及仓库根目录 `pylib/` 里的 `cpk.py` / `crilayla.py`（来自 momotori01 的 EDF6MultiSlot 的 CPK / CRILAYLA 读取器，公有领域，见 `pylib/LICENSE.edf6-cpk`）。
 
 
 Z 是 VehicleCrew 的实体瞄具键（自瞄模式键已随预瞄圈删除，不再和它抢键）。俯瞰观察、返回过渡以及实体瞄具开启期间，自动瞄准不转动玩家炮位（已锁定或未锁定都一样）。NPC 炮手行为不变。
