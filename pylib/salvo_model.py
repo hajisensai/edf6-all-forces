@@ -1,12 +1,13 @@
 """The Arsenal Bird's models (武库鸟, docs/feature-support-jet-models.md §6.6): the airframe and its M101 drone out of the ACE
 COMBAT 7 mod "Arsenal Bird (AIAS)" (never in the repository), two archives built at install from the model folder
-tools/prep_arsenal_bird.py makes and the player's own Root.cpk:
+tools/arsenal_blend.py or tools/prep_arsenal_bird.py makes and the player's own Root.cpk:
 
   EDF6VC_SALVO_INTERCEPTOR.MRAB   the airframe (MODELS['arsenal_bird']): the carrier launching M101s
                                   (vcobjects.ARSENAL_CARRIER_JET)
   EDF6VC_M101.MRAB                the M101 the drone mode launches (MODELS['m101']: vcobjects.M101_JET)
 
-The folder holds <model>.obj / .mtl in game space and metres (+Y up, +Z the nose, +X its left, standing on its lowest
+The Blender pack stores gzip-compressed OBJ geometry, 4:4:4 JPEG colour, lossless PNG normals and surface parameters
+at their native resolutions. The separate OBJ export folder holds <model>.obj / .mtl in game space and metres (+Y up, +Z the nose, +X its left, standing on its lowest
 point, centred; one OBJ object, the hull, one material), each material's colour (<material>_df.png), normal map (_nm)
 and R roughness / G metal / B 0 map (_rml), and arsenal_bird.json (each model's bone, material and size).
 
@@ -135,10 +136,12 @@ def model_files(folder: str) -> list[str]:
     models = manifest['models']
     names = [MANIFEST]
     for name in MODELS:
-        names.append(f'{name}.obj')
+        names.append(_geometry_file(name, manifest.get('format') == 'blender'))
         if manifest.get('format') != 'blender':
             names.append(f'{name}.mtl')
-        names += [f'{m}_{x}.png' for m in models[name]['materials'] for x in ('df', 'nm', 'rml')]
+        for material in models[name]['materials']:
+            names.extend((_colour_file(material, manifest.get('format') == 'blender'),
+                          f'{material}_nm.png', f'{material}_rml.png'))
     return [os.path.join(folder, n) for n in names]
 
 
@@ -294,7 +297,21 @@ def skeleton_bones(name: str) -> int:
     return len(skeleton(name)) + 2
 
 
-def _textures(folder: str, name: str, material: str, made: bool = True) -> tuple[dict[str, bytes], dict[str, str]]:
+def _geometry_file(name: str, blender: bool) -> str:
+    return name + ('.obj.gz' if blender else '.obj')
+
+
+def _colour_file(material: str, blender: bool) -> str:
+    return material + ('_df.jpg' if blender else '_df.png')
+
+
+def _image(folder: str, filename: str) -> texfile.Image:
+    from PIL import Image
+    with Image.open(os.path.join(folder, filename)) as image:
+        return texfile.Image(*image.size, bytearray(image.convert('RGBA').tobytes()))
+
+
+def _textures(folder: str, name: str, material: str, made: bool = True, *, blender=False) -> tuple[dict[str, bytes], dict[str, str]]:
     """({archive file: DDS}, {slot: file}) of one material: its colour (BC7), normal map (BC5), roughness / metal (DXT1, B
     255: no occlusion). Not `made`: the files named, empty (the model only measured: jet_models._model_of)."""
     stem = f'edf6vc_{name}_{material}'
@@ -308,11 +325,11 @@ def _textures(folder: str, name: str, material: str, made: bool = True) -> tuple
                   texfile_accel.bc5_normal_dds(solid((128, 128, 255, 255))),
                   texfile_accel.dxt1_dds(solid((132, 98, 255, 255))))
         return dict(zip(names, layers)), dict(zip(c130_model.BODY_SLOTS, names))
-    rml = texfile.load_image(os.path.join(folder, f'{material}_rml.png'))
+    rml = _image(folder, f'{material}_rml.png')
     px = bytearray(rml.rgba)
     px[2::4] = b'\xff' * (len(px) // 4)
     rml = texfile.Image(rml.width, rml.height, px)
-    files = dict(zip(names, (texfile_accel.bc7_dds(texfile.load_image(os.path.join(folder, f'{material}_df.png'))),
+    files = dict(zip(names, (texfile_accel.bc7_dds(_image(folder, _colour_file(material, blender))),
                              texfile_accel.bc5_normal_file(os.path.join(folder, f'{material}_nm.png')),
                              texfile_accel.dxt1_dds(rml))))
     return files, dict(zip(c130_model.BODY_SLOTS, names))
@@ -332,7 +349,7 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     blender = manifest.get('format') == 'blender'
     bones = skeleton(name)
     names = [n for n, _ in bones]
-    obj = om.read_obj(os.path.join(folder, f'{name}.obj'))
+    obj = om.read_obj(os.path.join(folder, _geometry_file(name, blender)))
     parts = om.obj_parts(obj, om.Conversion(flip_v=True))
     hinges = entry.get('wing_pivots', {}) if blender else {}
     if blender:
@@ -402,7 +419,7 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     for material in materials:
         group = [(p, b) for p, b in pieces if p.material == material]
         _req(bool(group), f'{name}.obj: no faces in material {material}')
-        files, slots = _textures(folder, name, material, textures)
+        files, slots = _textures(folder, name, material, textures, blender=blender)
         tex.update(files)
         md, mi = om.add_material(md, host_md, c130_model.BODY_HOST[2], f'{name}_{material}', slots)
         meshes += om.build_meshes(host_mesh, [(p, om.rigid(p, b)) for p, b in group], mi, extent=extent)

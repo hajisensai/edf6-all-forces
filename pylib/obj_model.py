@@ -214,7 +214,9 @@ def read_obj(path: str) -> ObjFile:
     mats: dict[str, ObjMaterial] = {}
     cur: ObjObject | None = None
     mat = ''
-    with open(path, encoding='utf-8', errors='replace') as h:
+    import gzip
+    opener = gzip.open if os.fspath(path).endswith('.obj.gz') else open
+    with opener(path, 'rt', encoding='utf-8', errors='replace') as h:
         for line in h:
             t = line.split()
             if not t or t[0].startswith('#'):

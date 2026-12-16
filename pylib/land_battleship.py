@@ -126,7 +126,16 @@ def _encoded_albedo(material, source_dds):
         source = material.texture
     with Image.open(BytesIO(source)) as image:
         image = image.convert('RGB')
-        image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+        # Preserve an authored BC1 base level byte for byte. Only generate
+        # the smaller mip levels required by the game's texture streamer.
+        if source[:4] == b'DDS ' and source[84:88] == b'DXT1':
+            w, h = image.size
+            top = texfile.level_size(texfile.dds_info(source), w, h)
+            if w >= 8 and h >= 8 and not (w % 2 or h % 2) and len(source) >= 128 + top:
+                half = image.reduce(2).convert('RGBA')
+                tail = texfile_accel.dxt1_dds(texfile.Image(*half.size, bytearray(half.tobytes())))
+                header = texfile._header(w, h, texfile.dds_info(tail).mips + 1, b'DXT1', 0, (0, 0, 0, 0), top)
+                return header + source[128:128+top] + tail[128:]
         rgba = image.convert('RGBA')
         return texfile_accel.dxt1_dds(texfile.Image(*rgba.size, bytearray(rgba.tobytes())))
 
@@ -135,7 +144,7 @@ def _flat(red, green, blue):
     return texfile.Image(16, 16, bytearray(bytes((red, green, blue, 255)) * 256))
 
 
-def _surface_maps(scene, folder):
+def _surface_maps(scene, folder, source_dds=None):
     path = folder / 'static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/SM_GR036_ldb1_Body_All.glb'
     source = {mat.name: mat for mat in gltf.read(str(path)).materials}
     textures, slots = {}, {}
@@ -144,15 +153,15 @@ def _surface_maps(scene, folder):
         stem = f'edf6vc_landship_{i:02d}'
         names = [stem + suffix for suffix in ('_df.dds', '_nm.dds', '_rm.dds')]
         slots[i] = dict(zip(c130_model.BODY_SLOTS, names))
-        textures[names[0]] = _encoded_albedo(mat, None)
+        textures[names[0]] = _encoded_albedo(mat, source_dds)
         with Image.open(BytesIO(mat.normal)) as normal:
-            normal = normal.convert('RGBA').resize((2048, 2048), Image.Resampling.LANCZOS)
+            normal = normal.convert('RGBA')
             # Embedded glTF normals are Y-up. EDF samples the DirectX green channel.
             pixels = bytearray(normal.tobytes())
             pixels[1::4] = pixels[1::4].translate(bytes(range(255, -1, -1)))
             textures[names[1]] = texfile_accel.bc5_normal_dds(texfile.Image(*normal.size, pixels))
         with Image.open(BytesIO(mat.metal_rough)) as orm:
-            orm = orm.convert('RGB').resize((2048, 2048), Image.Resampling.LANCZOS)
+            orm = orm.convert('RGB')
             occlusion, roughness, metallic = orm.split()
             occlusion = Image.fromarray(pbr_maps.occlusion_floor(np.asarray(occlusion)))
             rgba = Image.merge('RGB', (roughness, metallic, occlusion)).convert('RGBA')
@@ -440,7 +449,7 @@ def build(game, path, source_dds=None, ac8=None):
     if ac8:
         from landship_motion import Rig
         rig = Rig(ac8, shift)
-        textures, slots = _surface_maps(scene, ac8)
+        textures, slots = _surface_maps(scene, ac8, source_dds)
     else:
         textures, slots = _textures(scene, source_dds)
     print('Packing hull meshes', flush=True)

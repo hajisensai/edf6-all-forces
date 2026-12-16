@@ -128,9 +128,9 @@ def model(out, name, parts, articulated=()):
 def main(source, output):
     bpy.ops.wm.open_mainfile(filepath=str(source), use_scripts=False, load_ui=False)
     carrier = bpy.data.scenes.get('Arsenal Bird')
-    drone = bpy.data.scenes.get('MQ-101 - gameplay')
+    drone = bpy.data.scenes.get('MQ-101 - cinematic')
     if carrier is None or drone is None:
-        raise ValueError('expected the Arsenal Bird and MQ-101 - gameplay scenes')
+        raise ValueError('expected the Arsenal Bird and MQ-101 - cinematic scenes')
     bpy.context.window.scene = carrier
     carrier.frame_set(carrier.frame_start)
     hull = [require_mesh(carrier, name) for name in ('Airframe', 'Wing flaps', 'Docking module')]
@@ -138,12 +138,17 @@ def main(source, output):
     carrier_entry = model(output, 'arsenal_bird', hull, propeller_parts(props))
     bpy.context.window.scene = drone
     drone.frame_set(drone.frame_start)
-    aircraft = require_mesh(drone, 'MQ-101 - gameplay')
+    aircraft = require_mesh(drone, 'MQ-101 - cinematic')
     rig = next(m.object for m in aircraft.modifiers if m.type == 'ARMATURE')
     wings = {}
-    for side, main, trim in (('neg', 'Wing_Fold_02', 'Wing_Fold_04'), ('pos', 'Wing_Fold_01', 'Wing_Fold_03')):
-        pivot = game_axes(rig.matrix_world @ rig.data.bones[main].head_local)
-        wings[main] = wings[trim] = (f'm101_wing_{side}', pivot)
+    # The cinematic rig has a separate hinge, nested spar segments and
+    # aileron on each side. Move the entire subtree with the in-game wing.
+    for root in ('L_Wing_Fold', 'R_Wing_Fold'):
+        hinge = rig.data.bones[root]
+        pivot = game_axes(rig.matrix_world @ hinge.head_local)
+        side = 'neg' if pivot[0] < 0 else 'pos'
+        for bone in (hinge, *hinge.children_recursive):
+            wings[bone.name] = (f'm101_wing_{side}', pivot)
     drone_entry = model(output, 'm101', [], [(aircraft, wings)])
     manifest = {'source': source.name, 'format': 'blender', 'models': {'arsenal_bird': carrier_entry, 'm101': drone_entry}}
     (output / 'arsenal_bird.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
