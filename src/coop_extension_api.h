@@ -2,15 +2,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// (Copied from edf-coop-stable src/extension_api.h at 1870ce7, EDF6Coop 2.11.0, Coop PR #53; edf-coop-stable docs/extension-abi-v3.md
-// is the migration guide, docs/extension-transport.md the protocol. support_net.cpp is this plugin's one consumer.)
+// (Copied from edf-coop-stable edf-coop-stable:src/extension_api.h at 1870ce7, EDF6Coop 2.11.0, Coop PR #53; edf-coop-stable edf-coop-stable:docs/extension-abi-v3.md
+// is the migration guide, edf-coop-stable:docs/extension-transport.md the protocol. support_net.cpp is this plugin's one consumer.)
 
 // EDF6Coop extension transport, ABI version 3 (EDF6Coop 2.11.0, extension wire protocol 3, direct-link protocol 9).
 // Versioned Windows x64 C ABI. Copy this header into consumers; never link C++ types. No callback throws across
 // the ABI. Version 2 (and 1) are no longer served: EDF6CoopGetExtensionApi(2, ...) returns 0, and a room member
-// whose EDF6Coop or All Forces speaks another version is refused by the room's host (docs/extension-transport.md).
+// whose EDF6Coop or All Forces speaks another version is refused by the room's host (edf-coop-stable:docs/extension-transport.md).
 //
-// What changed from version 2 (docs/extension-abi-v3.md is the consumer's migration guide):
+// What changed from version 2 (edf-coop-stable:docs/extension-abi-v3.md is the consumer's migration guide):
 //   - Zero configuration. Messages travel over the game's own EOS P2P (always there) and, when a direct UDP link to
 //     the room's host is up, over that instead; switching between the two never changes a generation.
 //   - Per peer. Readiness, generation and inbox belong to each peer. A peer's trouble (timeout, restart, stall) ends

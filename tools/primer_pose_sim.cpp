@@ -11,7 +11,7 @@
 // binds.txt: one line per bone of the creature's pose table, "name m0 .. m15" (its bind local, row-major, as the
 // model has it). Output: per time asked, "frame <t> <state>", then "bone <name> m0 .. m15" lines. Stepped at 60
 // frames a second, as the game steps. The sorties (game time s):
-//   dragonfly: cruising until 2, its target in reach from 2 (it arms: the abdomen curls, then it may fire);
+//   dragonfly: cruising until 2, its target in reach from 2 (the abdomen curls and the forelegs spread);
 //   centipede: crawling alone at 15 m/s until 3, linked into the middle of a longer one from 3 (head and tail
 //     hidden), taking off with it at 4 (flying), the one ahead shot down at 5 (headless: it writhes while its head
 //     grows back over kRegrowSec), shot down itself at 9 (dead: legs folding in, head drooping, tail curling).
@@ -71,7 +71,7 @@ int Dragonfly(int argc,char** argv) {
         const DragonflyInput in{t,t>=2.0f};
         float angles[kDragonflyBoneCount];
         DragonflyAngles(in,curl,phase,angles);
-        std::printf("frame %.2f %s curl=%.2f fire=%d\n",t,in.arm ? "armed" : "cruise",curl,in.arm && curl>=kCurlFire);
+        std::printf("frame %.2f %s curl=%.2f open=%d\n",t,in.arm ? "armed" : "cruise",curl,in.arm && curl>=kCurlFire);
         for(int i=0;i<kDragonflyBoneCount;++i)Print(binds[i],kDragonflyBones[i].axis,angles[i],1.0f);
     }
     return 0;

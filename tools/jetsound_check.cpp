@@ -418,6 +418,15 @@ int main() {
     vehicleMark=jet::Row(jet::Body::m101Drone).mark;
     for(int i=0;i<120;++i)frameOn();
     Check(OpenOf(-audio::kClipM101Fan-1)==1 && OpenOf(-audio::kClipArsenalProps-1)==0,"MQ-101 uses its fan");
+    for(const auto [type,clip]:{std::pair{jet::Body::dragonfly,audio::kClipDragonWings},
+                               std::pair{jet::Body::centipede,audio::kClipCentipedeFeet},
+                               std::pair{jet::Body::hawkmoth,audio::kClipHawkWings},
+                               std::pair{jet::Body::emperor,audio::kClipEmperorWings},
+                               std::pair{jet::Body::transportPlane,audio::kClipTransportProp}}) {
+        const auto& event=VoiceFor(jet::Row(type).mark,false);
+        Check(event.g[0].layer[0].clip==-clip-1 && event.shots==0,"dedicated loop without turbine ignition");
+    }
+    Check(&VoiceFor(7201.0f,true)==&kFighters[1][1] && &VoiceFor(7202.0f,true)==&kFighters[0][1],"player jets keep their airframe");
     const float docking[3]{};
     jet::ArsenalDockSound(docking,false);
     Check(lastCue==audio::kClipArsenalRelease,"the bay release plays its cue");

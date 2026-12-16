@@ -28,6 +28,7 @@
 #include <dxgi.h>
 #include <wincodec.h>
 
+#include "lazy_rows.h"
 namespace crew::smokecap {
 namespace {
 // The steps, in order: SmokeProbeHide's bits and TrailShrinkScale for the probe's round of each. With the smoke drawn
@@ -79,7 +80,7 @@ struct Rocket {
     int head=-1;                       // its newest Hist
     Hist h[kHist];
 };
-Rocket rockets[kRockets];
+LazyRows<Rocket,kRockets> rockets;
 
 enum class State : unsigned char { off,armed,post,done };
 struct Slot {
@@ -281,6 +282,7 @@ void CropAt(const Hist& h,const float* vp,UINT w,UINT hgt) noexcept {
 }
 
 void StartRun() noexcept {
+    if(!rockets.Allocate("smoke capture history")){state=State::done;return;}
     wchar_t dir[MAX_PATH];
     const DWORD n=GetModuleFileNameW(nullptr,dir,MAX_PATH);
     wchar_t* slash=n && n<MAX_PATH ? wcsrchr(dir,L'\\') : nullptr;
@@ -595,7 +597,7 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
     CropAt(h,vp,screenW,screenH);
     int held=0;
     for(const Slot& s:pool)held+=s.held ? 1 : 0;
-    chosen=static_cast<int>(r-rockets);
+    chosen=static_cast<int>(r-&rockets[0]);
     deathPresent=at;deathFrame=h.frame;lastSparse=~0ULL;
     state=State::post;
     Log("SMOKECAP step %d: round %p died at game frame %llu (Present %u), %d smoke points on the screen over %.0f px, %d held before it; "

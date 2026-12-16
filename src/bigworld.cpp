@@ -140,6 +140,29 @@ bool EnsureMoveArea(float minHalf) noexcept {
     return true;
 }
 
+bool CoverMoveArea(const float* wantLo,const float* wantHi) noexcept {
+    float lo[3],hi[3];
+    if(!MoveAreaBox(lo,hi) || !std::isfinite(lo[1]) || !std::isfinite(hi[1]) || lo[1]>=hi[1])return false;
+    float nlo[3],nhi[3];
+    bool same=true;
+    for(int k=0;k<3;++k) {
+        if(!std::isfinite(wantLo[k]) || !std::isfinite(wantHi[k]) || wantLo[k]>=wantHi[k])return false;
+        nlo[k]=lo[k]<wantLo[k] ? lo[k] : wantLo[k];
+        nhi[k]=hi[k]>wantHi[k] ? hi[k] : wantHi[k];
+        same=same && nlo[k]==lo[k] && nhi[k]==hi[k];
+    }
+    if(same)return true;
+    if(!Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return false;
+    auto* const p=At<unsigned char*>(image,kMoveArea);
+    if(!p || !Readable(p-8,kMoveMax+16,true))return false;
+    alignas(16) float box[8]={(nlo[0]+nhi[0])*0.5f,(nlo[1]+nhi[1])*0.5f,(nlo[2]+nhi[2])*0.5f,1.0f,
+                              (nhi[0]-nlo[0])*0.5f,(nhi[1]-nlo[1])*0.5f,(nhi[2]-nlo[2])*0.5f,0.0f};
+    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(p-8,box);
+    if(!MoveAreaBox(lo,hi))return false;
+    for(int k=0;k<3;++k)if(lo[k]>wantLo[k]+0.5f || hi[k]<wantHi[k]-0.5f)return false;
+    return true;
+}
+
 void WidenMoveArea() noexcept {
     const float want=Cfg().bigWorld-kMoveMargin;
     if(!(want>1000.0f) || !Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return;
@@ -233,6 +256,12 @@ void LogMemory(const char* when) noexcept {
         "%.0f of %.0f MB commit free",when,process.PrivateUsage/kMb,process.PeakPagefileUsage/kMb,
         process.WorkingSetSize/kMb,machine.ullAvailPhys/kMb,machine.ullTotalPhys/kMb,machine.ullAvailPageFile/kMb,
         machine.ullTotalPageFile/kMb);
+}
+
+double CommittedMb() noexcept {
+    PROCESS_MEMORY_COUNTERS_EX process{};
+    if(!GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process),sizeof(process)))return -1.0;
+    return static_cast<double>(process.PrivateUsage)/(1024.0*1024.0);
 }
 
 void ResetBigWorld() noexcept {

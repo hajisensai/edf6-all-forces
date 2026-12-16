@@ -6,6 +6,7 @@
 #include <cstdint>
 
 namespace crew {
+void InsectCue(const float* pos,bool snap) noexcept;
 void ResetJets() noexcept;        // jet.cpp (and the dolls, the walls learned)
 // An aircraft the plugin spawns for the player's side (jet_spawn.cpp): its durability scaled to the mission's difficulty
 // as a script's CreateFriend scales it, its firepower marked to go by the support level (support_firepower.h). False:

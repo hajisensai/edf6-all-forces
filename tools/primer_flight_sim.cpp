@@ -28,8 +28,13 @@
 #include "../src/edf41classes.h"
 namespace crew {
 bool IsOnlineAuthority(const void*) noexcept { return true; }
+void InsectCue(const float*,bool) noexcept {}
+namespace insects {
+bool Shed(unsigned char*,const float*,const float*,const float*,bool,float) noexcept { return true; }
+}
 namespace edf41c {
 bool Ready() noexcept {return true;}
+bool QuietBlast(void*,const float*,float,float) noexcept {return true;}
 void AimMatrix(const float* from,const float* dir,float* m) noexcept {
     for(int i=0;i<3;++i){m[8+i]=dir[i];m[12+i]=from[i];}
 }

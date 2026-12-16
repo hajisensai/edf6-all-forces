@@ -48,7 +48,8 @@ def audit_source() -> None:
           "the container's vehicle step asks for the path before its CreateObject; the airdrops still match the original")
     check(mission.index('PreloadSupportVariants();') < mission.index('PreloadPlayerVehicles();'),
           'the mission preloads the loaded jets after the support variants')
-    check('plugin_net::RegisterChannel(PlayerVehicleNetChannel());' in net, 'the PVEH channel is registered')
+    check('put(PlayerVehicleNetChannel(),plugin_net::laneVehicle);' in net and
+          'c.lane=lane;plugin_net::RegisterChannel(c);' in net, 'PVEH is registered on the vehicle lane')
     hook = body(pv, 'void ConfigureHook(')
     check(hook.index('reinterpret_cast<ConfigureFn>(image+kConfigure)') < hook.index('TwinOfPath'),
           'the stock configure runs first, whatever follows')

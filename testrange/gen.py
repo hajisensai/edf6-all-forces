@@ -1726,6 +1726,8 @@ def _install(game_root: str, plan: Plan) -> list[str]:
         preset_files[mission] = (p.site, script(p, layout(rmpa.points(points), small_count(p), far_reserved(p))), points)
     for mission in LEGACY_SLOTS:   # the story's missions back first, whether or not the pack can be registered
         _remove(game_root, mission)
+    import streamworld
+    streamworld.install_range(game_root)
     # Every vehicle of ours the M map's 「摆放」 makes (PLACEABLE_DERIVED), whether this plan places it or not.
     _write_derived(game_root, game, {x for p in every for x in spawned(p) if x in DERIVED} | own,
                    (PRIMER_FILES if primer else ()) + tuple(uses))
@@ -1748,7 +1750,17 @@ def _range_files(game_root: str, game: Game, plan: Plan) -> tuple[str, bytes, li
     are the Primer creatures (their files then must be in Mods)."""
     points_file = game.read(f'MISSION/EDF6/{plan.site}', 'MISSION.RMPA')
     lay = layout(rmpa.points(points_file), small_count(plan), far_reserved(plan))
-    text = script(plan, lay)
+    if plan.site == DEFAULT_SITE:
+        from streamworld import RANGE_PATH
+        # M045's points were sampled on uneven stock ground. Preserve their
+        # facing vectors but seat them on the authored, level test apron.
+        points_file = rmpa.moved(points_file, {
+            p.name: ((p.pos[0], .8, p.pos[2]), (p.face[0], p.face[1]+.8-p.pos[1], p.face[2]))
+            for p in rmpa.points(points_file)
+        })
+        text = script(plan, lay, arena=replace(site_of(plan.site), map=RANGE_PATH))
+    else:
+        text = script(plan, lay)
     placed = [(s, npc, p) for s, npc, p in
               spots_for(plan, layout(rmpa.points(points_file), small_count(plan), far_reserved(plan)))]
     if plan.scenario == GRAND:   # the ships' points up in the air
@@ -1924,6 +1936,9 @@ def uninstall(game_root: str, unregister: bool = True) -> bool:
         _set_pack(game_root, False)
     led = ledger.Ledger(game_root)
     deleted, _ = _release_derived(led, set(led.owned_by(OWNER)))
+    import streamworld
+    removed, _ = led.release(streamworld.OWNER, sorted(led.owned_by(streamworld.OWNER)), writer=True)
+    deleted.extend(removed)
     return any([_remove(game_root, x) for x in (RANGE_MISSION, *PVP_MISSIONS, *LEGACY_SLOTS)]
                + [_remove_legacy(game_root), bool(deleted)])
 

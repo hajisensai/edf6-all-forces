@@ -38,6 +38,7 @@ inline float ShotPower(float blast,float damage,float speed,bool vehicle,bool& l
 }
 
 struct LayerDescs {
+    int pollen=-1,amber=-1,fleck=-1;
     int flash=-1,ring=-1,groundDust=-1,muzzleSmoke=-1,hot=-1,ion=-1,wisp=-1;
     int fireball=-1,dirt=-1,black=-1,debris=-1,residual=-1,bigDust=-1;
     int collapseDust=-1,collapsePlume=-1,chips=-1,crackPuff=-1;   // a building's collapse (CollapseEvent)
@@ -174,6 +175,27 @@ LayerDescs RegisterLayers(P& pool) noexcept {
         Rgb(d.color0,0.45f,0.44f,0.42f);Rgb(d.color1,0.65f,0.66f,0.65f);
         d.colorMix=Keys({{0.f,0.f},{1.f,1.f}});d.drag=0.97f;d.buoyancy=0.7f;d.soft=0.45f;
         l.wisp=pool.Register(d);
+    }
+    // Dust is lit by the scene. Do not run it through the bright tracer/muzzle shader.
+    {
+        Desc d{};
+        d.lifeMin=.85f;d.lifeMax=1.55f;d.sizeMin=.8f;d.sizeMax=1.35f;
+        d.size=Keys({{0,.5f},{.35f,1.3f},{1,2.35f}});
+        d.alpha=Keys({{0,0},{.12f,.53f},{.5f,.36f},{1,0}});
+        d.colorMix=Keys({{0,0},{1,1}});
+        d.drag=.65f;d.buoyancy=-1.6f;d.windFollow=1.f;d.spin=1.7f;d.soft=1.f;
+        Rgb(d.color0,.76f,.62f,.23f);Rgb(d.color1,.51f,.45f,.24f);
+        d.emissive=3.0f;  // lit, noise-eroded powder mist in PsOurs
+        l.pollen=pool.Register(d);
+        Rgb(d.color0,.78f,.38f,.075f);Rgb(d.color1,.5f,.28f,.105f);
+        l.amber=pool.Register(d);
+        d.lifeMin=.55f;d.lifeMax=1.25f;d.sizeMin=.45f;d.sizeMax=1.6f;
+        d.size=Keys({{0,.72f},{.36f,1.f},{1,.27f}});
+        d.alpha=Keys({{0,.83f},{.72f,.9f},{1,0}});
+        d.spin=5.5f;d.drag=.35f;d.soft=.11f;d.buoyancy=-3.5f;
+        Rgb(d.color0,.97f,.79f,.32f);Rgb(d.color1,.78f,.55f,.18f);
+        d.emissive=2.0f;  // turning wing scales in PsOurs
+        l.fleck=pool.Register(d);
     }
     return l;
 }

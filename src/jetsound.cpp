@@ -81,6 +81,7 @@ struct Sound {
     ULONGLONG lastFrame=0,seen=0,logAt=0;
     bool supersonic=false,insideCone=false;
     ULONGLONG lastBoom=0;
+    bool jetPass=false;
     // The mix (Mix, jet_mix.h): what it is heard at, and whether at all.
     float level=0.0f;                        // JetSoundVolume times its engine's gain (jetsound::For), set by Step
     bool own=false;                          // the local player's (the player's event)
@@ -388,6 +389,48 @@ constexpr engine::Event ArsenalEngine(int clip,float minDistance,float maxDistan
 constexpr auto kArsenalProps=ArsenalEngine(audio::kClipArsenalProps,90.0f,1800.0f,-1.5f);
 constexpr auto kM101Fan=ArsenalEngine(audio::kClipM101Fan,22.0f,650.0f,-6.0f);
 
+// Keep the jet's recorded turbine and distance layers. Add one airframe-specific
+// core at the same propagation delay, rather than pitching the entire engine.
+constexpr engine::Event Turbine(bool own,int clip,float trim,float pitch) noexcept {
+    auto event=own ? engine::kJetPlayer : engine::kJetAi;
+    event.db-=2.5f;
+    for(int i=0;i<event.groups;++i)for(int k=0;k<event.g[i].n;++k)
+        event.g[i].layer[k].st+=pitch;
+    auto& g=event.g[0];
+    g.layer[g.n++]={-clip-1,engine::kRpm,{0.0f,0.0f,3500.0f,4000.0f},trim,0.0f,{2250.0f,.58f},800.0f};
+    return event;
+}
+constexpr engine::Event kFighters[4][2]={
+    {Turbine(false,audio::kClipAttackFan,-6,1.8f),Turbine(true,audio::kClipAttackFan,-4,1.8f)},
+    {Turbine(false,audio::kClipFighterCore,-7,.4f),Turbine(true,audio::kClipFighterCore,-5,.4f)},
+    {Turbine(false,audio::kClipInterceptorCore,-5,-2.3f),Turbine(true,audio::kClipInterceptorCore,-4,-2.3f)},
+    {Turbine(false,audio::kClipStrikeCore,-6,-1.1f),Turbine(true,audio::kClipStrikeCore,-5,-1.1f)}
+};
+constexpr auto kTransport=ArsenalEngine(audio::kClipTransportProp,65,1800,-3);
+constexpr auto kLift=ArsenalEngine(audio::kClipCarrierLift,80,1700,-3);
+constexpr auto kDragon=ArsenalEngine(audio::kClipDragonWings,54,650,-2);
+constexpr auto kFeet=ArsenalEngine(audio::kClipCentipedeFeet,20,245,-6);
+constexpr auto kHawk=ArsenalEngine(audio::kClipHawkWings,65,790,-2);
+constexpr auto kRoyal=ArsenalEngine(audio::kClipEmperorWings,90,1100,-1);
+const engine::Event& VoiceFor(float mark,bool own) noexcept {
+    using B=jet::Body;
+    const auto is=[mark](B b){return mark==jet::Row(b).mark;};
+    if(is(B::dragonfly))return kDragon;
+    if(is(B::centipede))return kFeet;
+    if(is(B::hawkmoth))return kHawk;
+    if(is(B::emperor))return kRoyal;
+    if(is(B::arsenalCarrier))return kArsenalProps;
+    if(is(B::m101Drone) || is(B::drone) || is(B::blast) || is(B::doll))return kM101Fan;
+    if(is(B::c130Gunship) || is(B::transportPlane))return kTransport;
+    if(is(B::supCarrier) || is(B::supBlastCarrier) || is(B::supDollCarrier) ||
+       is(B::carrier) || is(B::blastCarrier) || is(B::dollCarrier))return kLift;
+    if(is(B::supStrike) || is(B::strike) || mark==7202.0f)return kFighters[0][own];
+    if(is(B::supFighter) || is(B::fighter) || mark==7201.0f)return kFighters[1][own];
+    if(is(B::supInterceptor) || is(B::interceptor))return kFighters[2][own];
+    if(is(B::supMultirole) || is(B::multirole))return kFighters[3][own];
+    return own ? engine::kJetPlayer : engine::kJetAi;
+}
+
 // The jet's frame: its engine, its velocity and its sample pushed on its trail. What is heard of it is Mix's.
 // The listener crosses a moving Mach cone after the jet passes. In the
 // player's own aircraft give a quieter pressure cue at the transonic crossing.
@@ -482,18 +525,29 @@ void Step(unsigned char* v) noexcept {
     if(s->gone && Cfg().debug)Log("SOUND jet v=%p heard from again",v);
     s->gone=s->dead=s->caught=false;
     s->own=flown && Own(v);
-    SonicPass(*s,pos,state.commanded && !state.rotor && !state.parked,dt,ms);
-    const float mark=BodyMark(v);
-    const engine::Event& e=mark==jet::Row(jet::Body::arsenalCarrier).mark ? kArsenalProps :
-        mark==jet::Row(jet::Body::m101Drone).mark ? kM101Fan : s->own ? engine::kJetPlayer : engine::kJetAi;
-    if(s->event!=&e){CloseVoices(*s);s->event=&e;s->hasHeard=false;}   // got in / out: the other event's voices
+    const engine::Event& e=VoiceFor(BodyMark(v),s->own);
+    const bool creature=&e==&kDragon || &e==&kFeet || &e==&kHawk || &e==&kRoyal;
+    s->jetPass=!creature && &e!=&kArsenalProps && &e!=&kM101Fan && &e!=&kTransport && &e!=&kLift;
+    SonicPass(*s,pos,s->jetPass && state.commanded && !state.rotor && !state.parked,dt,ms);
+    if(s->event!=&e) {
+        CloseVoices(*s);s->event=&e;s->hasHeard=false;s->armed=true;
+        if(Cfg().debug)Log("SOUND airframe %.0f clip=%d turbine=%d",BodyMark(v),e.g[0].layer[0].clip,s->jetPass);
+    }
     // JetSoundVolume here, not on the master voice: the cockpit's warnings share that at their own WarnVolume.
     s->level=Cfg().jetSoundVolume*engine.gain;
-    engine::Step(s->spool,engine.power,burner && &e!=&kArsenalProps && &e!=&kM101Fan,dt);
+    engine::Step(s->spool,engine.power,burner && s->jetPass,dt);
     engine::Sample x{};
     std::memcpy(x.pos,pos,12);std::memcpy(x.vel,s->vel,12);std::memcpy(x.nose,v+kMatrix+32,12);
     const float kmh=s->speed*3.6f;
     x.in.v[engine::kRpm]=s->own ? s->spool.rpm : engine::AiRpm(s->spool.rpm);
+    if(creature) {
+        const auto* insect=jet::FindJet(v);
+        const float curl=insect ? insect->primer.curl : 0.0f;
+        const float ratio=&e==&kDragon ? 1.0f+.5f*curl :
+                          &e==&kFeet ? .55f+.45f*Clamp01(s->speed/12.0f) : 1.0f-.11f*curl;
+        x.in.v[engine::kRpm]=800.0f+(ratio-.66f)*(1200.0f/.34f);
+        if(&e==&kFeet)s->level*=Clamp01(s->speed/4.0f);
+    }
     x.in.v[engine::kLoad]=s->spool.load;x.in.v[engine::kWep]=s->spool.wep;
     x.in.v[engine::kSpeed]=kmh;x.in.v[engine::kTurn]=0.0f;
     x.in.v[engine::kSpeedShare]=100.0f*s->speed/top;
@@ -575,7 +629,7 @@ void Mix() noexcept {
         const float gain=s.level*h.farGain*jetmix::Gain(s.presence)*(s.own ? 1.0f : duck);
         Voices(s,h.h,h.n,h.p,gain,h.doppler);
         if(s.own && !s.gone){own=&s;ownNow=&rows[i]->trail.s[rows[i]->trail.head];}
-        if(!s.own && !s.gone && s.presence>0.0f && Cfg().jetSoundPassby) {
+        if(s.jetPass && !s.own && !s.gone && s.presence>0.0f && Cfg().jetSoundPassby) {
             float r[3];
             for(int k=0;k<3;++k)r[k]=h.r->pos[k]-listener[k];
             const jetair::Approach a=jetair::Closest(r,h.rel);
@@ -644,6 +698,17 @@ float GameEffectVolume() noexcept {
 
 bool SoundAt(const float* pos,const float* vel,SoundPlace* out) noexcept { return sigOk && !broken && Place(pos,vel,out); }
 bool SoundListening() noexcept { return sigOk && !broken && hasListener; }
+void InsectCue(const float* pos,bool snap) noexcept {
+    if(!Cfg().enabled || !Cfg().jetSound || !SoundListening())return;
+    constexpr float still[3]{};
+    SoundPlace p{};
+    if(!Place(pos,still,&p) || p.distance>410.0f)return;
+    const float gain=Cfg().jetSoundVolume*(snap ? .78f : .45f)/(1.0f+p.distance/75.0f);
+    inAudio=true;
+    audio::PlayOnce(snap ? audio::kClipMandible : audio::kClipScaleShed,
+                    {gain,p.side,p.front,.24f,1.0f,audio::AirCutoff(p.distance/420.0f),false});
+    inAudio=false;
+}
 void jet::ArsenalDockSound(const float* pos,bool capture) noexcept {
     if(!Cfg().enabled || !Cfg().jetSound || !SoundListening())return;
     __try {

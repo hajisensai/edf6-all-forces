@@ -17,6 +17,8 @@ namespace crew {
 bool MoveAreaBox(float* lo,float* hi) noexcept;
 // Widen horizontal axes only. Leave wider maps and the current sky limit alone.
 bool EnsureMoveArea(float minHalf) noexcept;
+// The move area grown (never shrunk) to hold the box lo..hi (x, y, z) as well; true when it holds it afterwards.
+bool CoverMoveArea(const float* lo,const float* hi) noexcept;
 
 inline airbound::Box PlayBox() noexcept {
     const PlayArea a=MapPlayArea();

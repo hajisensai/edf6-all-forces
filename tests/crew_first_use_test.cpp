@@ -181,6 +181,8 @@ void DebugSpawnFrame(unsigned char *) noexcept{}
 void Edf41Mother401DevTick() noexcept{}   // crew.cpp's DebugSpawnTick calls it (edf41mother401.cpp, not linked here)
 // SharedFrameTick dependencies outside this first-use fixture.
 namespace nanwatch { void Tick() noexcept{} }
+void StreamWorldTick() noexcept{}
+namespace insects { void Tick() noexcept{} }
 void BlastWaveTick() noexcept{}
 void BlastEffectsTick() noexcept{}
 void BlastPresentTick() noexcept{}

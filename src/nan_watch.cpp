@@ -19,6 +19,7 @@
 #include "edf/step_objects.h"
 #include "edf/memory.h"
 #include <atomic>
+#include "lazy_rows.h"
 #include <utility>
 #include <cstdio>
 #include <cstring>
@@ -31,7 +32,7 @@ constexpr std::size_t kHp=0x2F8;
 constexpr unsigned kMostObjects=4096,kMostEvents=64;
 constexpr int kTeams[]={1,2,0};   // enemies, friends, the player's team: PERF OBJECTS' three counts
 
-Table<8192> table;
+LazyRows<Table<8192>,1> table;
 const unsigned char* objects[kMostObjects];
 std::uint64_t passNo=0;
 std::uint32_t lastStep=0;
@@ -119,7 +120,7 @@ void Add(const unsigned char* o,const char* what,const Track& t,const float* pos
 void Watch(const unsigned char* o,std::uint32_t step) noexcept {
     if(!stepobj::Reads(o,kHp+4))return;
     const auto ctrl=At<std::uintptr_t>(o,kSelfCtrl);
-    Track* t=table.Touch(reinterpret_cast<std::uintptr_t>(o),ctrl,passNo,step);
+    Track* t=table[0].Touch(reinterpret_cast<std::uintptr_t>(o),ctrl,passNo,step);
     if(!t)return;
     float pos[3];
     std::memcpy(pos,o+kPosition,12);
@@ -139,7 +140,7 @@ void Watch(const unsigned char* o,std::uint32_t step) noexcept {
 }  // namespace
 
 void Tick() noexcept {
-    if(!Cfg().debug)return;
+    if(!Cfg().debug || !table.Allocate("NaN watch history"))return;
     const SceneStep s=SceneStepNow();
     if(!s.scene || s.count==lastStep)return;   // no scene, or paused / no new step since the last pass
     lastStep=s.count;

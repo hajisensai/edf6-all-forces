@@ -240,6 +240,7 @@ V Vs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.vpos = float4(vp.xyz, centre);
     o.nrm = float3(0.0, 1.0, 0.0);
     o.vlight = 0.0;
+    if (Kind == 0u && p.emissive > 1.5) o.uv = float4(c, 0.0, 0.0);
     if (cloud) {
         o.uv = float4(c, aspect, 0.0);
         // Local coordinates in world axes keep detail stable through camera roll.
@@ -519,9 +520,33 @@ float4 CloudLight(V i) {
     float3 light = sky*float3(0.94,0.98,1.06) + direct*(0.26 + 0.57*lit + 0.35*rim);
     return float4(i.color.rgb*light*a,a);
 }
+// Moth scales are non-additive, narrow at the stalk and scalloped at the tip.
+// Several tiny vanes per rotating card keep the shower legible at a distance.
+float4 PollenLight(V i) {
+    float2 p = i.uv.xy;
+    float fade = saturate((SceneDistance(i.pos.xy)-i.misc.y)/max(i.misc.z,.001));
+    float a, light;
+    if (i.basis.z < 2.5) {
+        float turn = abs(i.basis.y);
+        float width = (.14+.27*turn)*(.79+.28*p.y);
+        float2 q = float2(p.x/width,p.y*1.13);
+        float rib = cos(q.x*14.0);
+        float edge = max(abs(q.x),abs(q.y)+.18*q.x*q.x+.052*rib);
+        a = (1.0-smoothstep(.70,1.0,edge))*(.6+.4*turn);
+        light = .59+.22*rib+.85*pow(abs(i.basis.x),8);
+    } else {
+        float3 q = float3(p*3.8,i.basis.x*4+i.basis.y);
+        float turbulence = CloudNoise(q)+.48*CloudNoise(2.3*q)+.26*CloudNoise(5.1*q);
+        a = .52*pow(saturate(1.0-dot(p,p)),1.8)*saturate(.55+.82*turbulence);
+        light = .71+.23*turbulence;
+    }
+    a *= fade*i.color.a;
+    return float4(i.color.rgb*light*a,a);
+}
 float4 PsOurs(V i) : SV_Target0 {
     float4 c;
-    [branch] if (i.basis.z < 0.0) c = CloudLight(i);
+    [branch] if (i.basis.z > 1.5) c = PollenLight(i);
+    else if (i.basis.z < 0.0) c = CloudLight(i);
     else c = PsGroup(i, 0u);
     // Our smoke and the world's clouds behind the same air as the scene (PsHaze): a far bank fades into the haze.
     [branch] if (Haze.w > 0.0) {

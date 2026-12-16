@@ -8234,6 +8234,7 @@
     "plugin-enemy",
     "plugin-native",
     "plugin-net",
+    "plugin-ports",
     "plugin-support",
     "tools-misc"
    ],
@@ -9940,6 +9941,20 @@
    "scripts": []
   },
   "store_recoil": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "streamworld_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "streamworld_net": {
    "labels": [
     "plugin-core",
     "plugin-native"
@@ -17412,6 +17427,8 @@
   },
   "fmex_plants_offline": {
    "labels": [
+    "misc",
+    "native-codec",
     "pylib-model",
     "tools-misc"
    ],

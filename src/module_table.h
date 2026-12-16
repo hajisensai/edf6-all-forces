@@ -32,6 +32,8 @@
 #include "ground.h"
 #include "helisight.h"
 #include "terrain_destruct.h"
+#include "streamworld.h"
+#include "insect_effects.h"
 #include "highcam.h"
 #include "hud.h"
 #include "jet.h"
@@ -185,6 +187,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kBodyBox,"body box",kLoadOnly) \
     M(kBulletPass,"bullet pass",kLoadOnly) \
     M(kDoorGuns,"door guns",kLoadOnly) \
+    M(kInsectEffects,"insect effects",nullptr) \
     M(kJets,"jets",nullptr) \
     M(kCarrier,"carrier",nullptr) \
     M(kBoarding,"boarding",nullptr) \
@@ -305,6 +308,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
     M(kTerrainShare,"terrain share",nullptr) \
     M(kTerrainDestruct,"terrain destruct",nullptr) \
+    M(kStreamWorld,"stream world",nullptr) \
     M(kBlastWave,"blast wave",nullptr) \
     M(kBlastEffects,"blast effects",nullptr) \
     M(kBlastPresent,"blast presentation",nullptr) \
@@ -563,6 +567,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEnemyControlWeaponAim,[](const LoadContext&) noexcept {Log("ENEMY CONTROL weapon aiming=%d",InstallEnemyControlWeaponAim());}},
     {IP::kFeatures,Id::kTerrainShare,&Install<&InstallTerrainShare>},   // before any map loads: the pieces of one terrain decoded once
     {IP::kFeatures,Id::kTerrainDestruct,&Install<&InstallTerrainDestruct>},   // after the terrain share: blasts dig the FMB ground (terrain_destruct.cpp)
+    {IP::kFeatures,Id::kStreamWorld,&Install<&InstallStreamWorld>},   // after terrain destruct: its preload / attach / destructor hooks hand the pool on (streamworld.cpp)
     // before any mission: the online code that names players knows All Forces' classes 4 / 5 (soldier_identity.h)
     {IP::kFeatures,Id::kSoldierIdentity,&Install<&InstallSoldierIdentity>},
     {IP::kFeatures,Id::kCombinedArms,&Install<&InstallCombinedArms>},
@@ -621,6 +626,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kTransports,&Call<&ResetTransports>},
     {RP::kMissionState,Id::kAirdrop,&Call<&ResetAirdrops>},
     {RP::kMissionState,Id::kJets,&Call<&ResetJets>},
+    {RP::kMissionState,Id::kInsectEffects,&Call<&insects::Reset>},
     {RP::kMissionState,Id::kBoosters,&Call<&ResetBoosters>},
     {RP::kMissionState,Id::kShield,&Call<&ResetShields>},
     {RP::kMissionState,Id::kPlayerJet,&Call<&ResetPlayerJets>},
@@ -679,6 +685,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kBigWorld,&Call<&ResetBigWorld>},
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kTerrainDestruct,&Call<&ResetTerrainDestruct>},
+    {RP::kMissionState,Id::kStreamWorld,&Call<&ResetStreamWorld>},   // the blocks parked, the edits cleared, laid again (streamworld.cpp)
     {RP::kMissionState,Id::kBlastWave,&Call<&ResetBlastWave>},
     {RP::kMissionState,Id::kBlastEffects,&Call<&ResetBlastEffects>},
     {RP::kMissionState,Id::kBlastPresent,&Call<&ResetBlastPresent>},
@@ -728,6 +735,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kAndryusha,PROFILE_WRAPPED(Call,AndryushaTick)},     // the Andryusha's airburst fuses and bomblets (andryusha.cpp)
     {TP::kAfterHudPublish,Id::kSupportPoints,PROFILE_WRAPPED(Call,SupportPointsTick)},   // the map's support pt from the team score (support_points.cpp)
     {TP::kAfterHudPublish,Id::kSupportWarnings,PROFILE_WRAPPED(Call,SupportWarningTick)},   // the supports' warnings on the ground (support_warning.cpp)
+    {TP::kAfterHudPublish,Id::kInsectEffects,PROFILE_WRAPPED(Call,insects::Tick)},
     {TP::kAfterHudPublish,Id::kMushroomDistrict,PROFILE_WRAPPED(Call,mushroom::TickSpores)},
     {TP::kAfterHudPublish,Id::kGravity,PROFILE_WRAPPED(Call,GravityTick)},         // what is thrown: its impacts and contacts (gravity.cpp)
     // The listener (once a frame: a vehicle's input may have placed it already), then the explosions heard from it: on
@@ -735,6 +743,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kJetSound,PROFILE_WRAPPED(Call,JetSoundTick)},
     {TP::kAfterHudPublish,Id::kBlastSound,PROFILE_WRAPPED(Call,BlastSoundTick)},
     {TP::kAfterHudPublish,Id::kMapQueue,PROFILE_WRAPPED(Call,MapCommandQueueTick)},   // the Shift-queued points of this machine's units (mapcmd.cpp)
+    {TP::kAfterHudPublish,Id::kStreamWorld,PROFILE_WRAPPED(Call,StreamWorldTick)},   // the blocks moved and rebuilt; before terrain destruct (it hands the frame's blasts here) (streamworld.cpp)
     {TP::kAfterHudPublish,Id::kTerrainDestruct,PROFILE_WRAPPED(Call,TerrainDestructTick)},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
     {TP::kAfterHudPublish,Id::kBlastPresent,PROFILE_WRAPPED(Call,BlastPresentTick)},   // the shake due and the ring out to the front (blast_present.cpp)
     {TP::kAfterHudPublish,Id::kBlastWave,PROFILE_WRAPPED(Call,BlastWaveTick)},   // the shock waves' arrivals settled, their pushes given (blast_wave.cpp)

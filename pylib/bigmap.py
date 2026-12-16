@@ -83,7 +83,15 @@ class Marc:
         dir_off = _align(str_off + len(table))
         return offs, str_off, bytes(table), name_at, dir_off
 
-    def build(self) -> bytes:
+    def build(self, complete: bool = True) -> bytes:
+        """The archive's bytes. A MAC (it has map.mapb) is written completed first (map_resources.completed: every FMB
+        its .fmep records need named in externals.sgo, else the map load crashes at 0x1170B7), whichever tool made it;
+        `complete=False` writes it as it is (a test's broken MAC)."""
+        if complete and any(n == 'map.mapb' for n, _ in self.files):
+            import map_resources
+            done = map_resources.completed(self)
+            if done is not self:
+                return done.build()
         offs, str_off, table, name_at, dir_off = self._layout()
         out = bytearray(dir_off + 0x18 * len(self.files))
         struct.pack_into('<4s8i', out, 0, b'MARC', self.version, MARC_HDR,

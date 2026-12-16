@@ -31,6 +31,7 @@
 #endif
 #include "terrain_destruct.h"
 #include "blast_effects.h"
+#include "streamworld.h"
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
 #include "terrain_destruct_net.h"
@@ -730,6 +731,7 @@ std::wstring MapName(const wchar_t* path) {
 void MapLoading(const wchar_t* path) {
     const std::wstring name=MapName(path);
     if(name.empty())return;
+    StreamWorldMapLoading(GameDir().c_str(),name.c_str());
     navchanges::Reset();
     const std::wstring file=GameDir()+L"\\Mods\\MAP\\"+name+L".DESTRUCT";
     std::vector<unsigned char> bytes;
@@ -773,6 +775,8 @@ void MapLoading(const wchar_t* path) {
     if(load==terraindig::Load::ok)
         Log("TERRAINDIG map %ls: %zu FMB pieces (%zu placed once, dug), %zu model blocks (%zu placed once, dug), %zu placements, "
             "hash %016llx",name.c_str(),fmb,fmbOnce,blocks,blocksOnce,d->instances.size(),static_cast<unsigned long long>(d->hash));
+    else if(StreamWorldPlayArea(nullptr)!=StreamArea::kNone)
+        Log("TERRAINDIG map %ls: streaming terrain owns the edit table",name.c_str());
     else Log("TERRAINDIG map %ls: %ls %s (%s): nothing dug on this map",name.c_str(),file.c_str(),
              bytes.empty() ? "missing or unreadable" : "unusable",terraindig::LoadName(load));
 }
@@ -844,6 +848,7 @@ void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,
     void* const r=reinterpret_cast<BuildFn>(image+kBuild)(task,device,payload,out);
     unsigned char* chunk=Readable(out,8) ? static_cast<unsigned char*>(out[0]) : nullptr;
     if(!chunk)return r;
+    StreamWorldSawDevice(device);
     std::shared_ptr<LeafCopy> c=Digging() ? CopyLeaf(device,payload) : nullptr;
     AcquireSRWLockExclusive(&dataLock);
     if(c)copies[chunk]=std::move(c);
@@ -954,6 +959,7 @@ void HandOn(Placed& p) noexcept;
 void __fastcall AttachHook(void* self) {
     reinterpret_cast<AttachFn>(nextAttach)(self);
     auto* fmex=static_cast<unsigned char*>(self);
+    if(StreamWorldFmexAttached(fmex))return;   // a streamed block: streamworld.cpp moves and shapes it, never dug here
     const auto d=CurrentDestruct();
     if(!d || !Readable(fmex+kFmexMatrix,64))return;
     float m[16];
@@ -1117,6 +1123,7 @@ void PutBackPending() noexcept {
 }
 
 void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
+    StreamWorldFmexGone(self);
     AcquireSRWLockExclusive(&placeLock);
     const auto it=byFmex.find(self);
     if(it!=byFmex.end()) {
@@ -1994,7 +2001,7 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 // Use those final flags even for bullets sharing the same radius and damage (docs/drill-re.md, section 3).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
     BlastEffectsArea(gdi);   // the explosion model's ejecta and thermal (blast_effects.cpp), whatever the dig does
-    if(!Cfg().terrainDestruction || !Readable(gdi,0x64))return;
+    if((!Cfg().terrainDestruction && !StreamWorldTakesBlasts()) || !Readable(gdi,0x64))return;
     Heard h{};
     h.model=BlastModelOwnsCrater(gdi);
     std::memcpy(h.centre,gdi+0x30,12);
@@ -2063,6 +2070,7 @@ bool RoomRefuses() noexcept {
 
 bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
     if(RoomRefuses())return true;
+    if(StreamWorldNetReceive(peer,bytes,size))return true;   // the streamed ground's edit table (kinds 6..13)
     const terraindig::net::Stats before=node.Counts();
     node.Receive(peer,bytes,size);
     const terraindig::net::Stats& after=node.Counts();
@@ -2079,6 +2087,7 @@ bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,s
 }
 void Joined(std::uint32_t peer) noexcept {
     if(RoomRefuses())return;
+    StreamWorldNetJoined(peer);
     const terraindig::net::Stats before=node.Counts();
     node.Joined(peer);
     const terraindig::net::Stats& after=node.Counts();
@@ -2086,7 +2095,7 @@ void Joined(std::uint32_t peer) noexcept {
         Log("TERRAINDIG peer %u joined: %u events and %u piece grids sent",peer,after.joinEvents-before.joinEvents,
             after.joinSnapshots-before.joinSnapshots);
 }
-void NetReset() noexcept { node.RoomReset(); }
+void NetReset() noexcept { node.RoomReset();StreamWorldNetReset(); }
 
 // Every placement brought to the room's ledger (placeLock held): a guest's the host's events and grids; anything of
 // another map / run put back whole.
@@ -2708,6 +2717,16 @@ void TerrainDestructTick() noexcept {
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
     // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
     const bool refused=RoomRefuses();
+    // A streamed map: its ground is the stream's blocks (streamworld.cpp's edit table, the room's: streamworld_net.h), the
+    // placed pieces' dig is not run; the room refusing, nothing of it digs either.
+    if(StreamWorldTakesBlasts()) {
+        if(!refused) {
+            for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
+            for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth);
+        }
+        StreamWorldFarShells(!refused);   // the shells taken over past the window: their craters, when they would have landed
+        blasts.clear();melted.clear();
+    }
     const auto buildingRun=node.Book().Of();
     if(!refused && buildingRun.data==env.Data())buildingnet::Tick(buildingRun.data,buildingRun.run);
     else buildingnet::Suspend();
