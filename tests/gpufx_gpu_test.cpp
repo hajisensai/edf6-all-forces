@@ -5,6 +5,7 @@
 #include "gpufx/gpufx_efs.h"
 #include "gpufx/gpufx_efs_pool.h"
 #include "gpufx/gpufx_gpu.h"
+#include "gpufx/gpufx_world.h"
 #include <windows.h>
 #include <d3d11.h>
 #include "gpufx/gpufx_efs_d3d.h"
@@ -286,6 +287,28 @@ int main() {
     const float soft=centre(px)[0];
     std::printf("soft %.4f of %.4f\n",soft,lit);
     CHECK(soft>0.0f && soft<lit*0.5f);
+    // World clouds form a horizontal shelf regardless of the smoke flipbook frame.
+    {
+        const auto desc=world::CloudDesc();
+        Instance cloud=card;
+        cloud.size=150.0f;cloud.pos[2]=-300.0f;
+        cloud.emissive=desc.emissive;cloud.soft=desc.soft;
+        Batch b=batch;b.instances=&cloud;
+        auto drawCloud=[&](float depth){
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
+            rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,depth,0);
+            bindNative();
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,&b,1,&st));
+            return rig.Read();
+        };
+        const auto bank=drawCloud(1.0f);
+        CHECK(centre(bank)[0]>0.05f && centre(bank,12)[0]>0.0f);
+        CHECK(centre(bank,kSize*12)[0]==0.0f);
+        CHECK(std::fabs(centre(bank)[3]-0.25f)<1e-3f);
+        cloud.frame=0.0f;
+        CHECK(drawCloud(1.0f)==bank);
+        CHECK(centre(drawCloud(z5))[0]==0.0f);
+    }
     // 4. A stock-texture batch (blend 2, ONE/ONE): a white 1x1 texture adds texel * colour (alpha not applied to it) and
     // adds its alpha to the target's.
     {

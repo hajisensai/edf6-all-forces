@@ -52,7 +52,7 @@ struct Desc {
     float windFollow=1.0f;                 // how much of the global wind is added to the velocity's target
     float spin=0.4f;                       // the largest angular speed (random sign)
     float frameRate=0.0f;                  // flipbook frames a second; 0: the whole flipbook over the life
-    float emissive=0.0f;                   // 0 = lit alpha smoke, 1 = pure additive glow (premultiplied: one draw)
+    float emissive=0.0f;                   // -1 cloud, 0 lit alpha smoke, 1 pure additive glow (premultiplied: one draw)
     float soft=1.5f;                       // soft-particle depth fade (metres)
     // The GPU simulation's (gpufx_gpusim.h, gpufx_disturb.h): how much moving air pushes and stirs it (0: a flash, a
     // spark, a chunk: untouched), how fast its stir settles back (1/s; a cloud refills its hole), the spring pulling it
@@ -71,7 +71,7 @@ struct Instance {
     float rot;
     float frame;       // flipbook frame, fractional (the two neighbours are blended)
     float soft;        // metres
-    float emissive;    // 0..1
+    float emissive;    // 0..1, or -1 for the cloud material
 };
 static_assert(sizeof(Instance)==48,"the HLSL struct is 48 bytes");
 
@@ -239,7 +239,11 @@ inline float Coverage(const Instance& in,const float view[16],const float proj[1
     if(centre<=0.25f*s)return 0.0f;
     const float d=lookNegZ ? -v[2] : v[2];
     if(d<=s)return d<=-s ? 0.0f : 1.0f;
-    return (std::min)(1.0f,s*s*std::fabs(proj[0]*proj[5])/(d*d));
+    // Match the projected cloud card in Vs and the GPU's CoverOf.
+    float area=1.0f;
+    if(in.emissive<0.0f)
+        area-=(1.0f-std::clamp(63.0f/s,0.22f,0.72f))*(std::min)(1.0f,view[4]*view[4]+view[5]*view[5]);
+    return (std::min)(1.0f,area*s*s*std::fabs(proj[0]*proj[5])/(d*d));
 }
 // A stable pseudo-random [0, 1) from a spawn serial (the subset kept must not flicker from frame to frame).
 inline float SerialUnit(std::uint32_t id) noexcept {

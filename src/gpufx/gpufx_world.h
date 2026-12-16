@@ -146,7 +146,7 @@ static_assert(static_cast<float>(kCloudSpec.window)>=2.0f*kCloudSpec.reach/kClou
 static_assert(static_cast<float>(kFogSpec.window)>=2.0f*kFogSpec.reach/kFogSpec.cell+3.0f,"fog window");
 
 // One puff a cell makes: where and how wide (the spawn's scale over the desc's size 1).
-struct Puff { float pos[3];float size; };
+struct Puff { float pos[3];float size;std::uint32_t seed; };
 
 // The cloud puffs of cell (i, j) in band `band` (0 near, 1 far: half of them, 1.4x wider); returns the count. The same
 // cell always makes the same puffs (its hash), so a cell streamed out and back in looks the same.
@@ -163,9 +163,15 @@ inline int CloudPuffs(const Preset& p,const Scales& s,std::int32_t i,std::int32_
         if(!(a>HashUnit(i,j,salt+3u)*0.8f+0.2f))continue;   // denser where the bank is thick
         Puff& o=out[n++];
         const float h=HashUnit(i,j,salt+4u);
-        o.size=(70.0f+90.0f*a*HashUnit(i,j,salt+5u))*(band ? 1.4f : 1.0f);
+        o.seed=Hash(i,j,salt+97u);  // stable noise phase when distant cells skip odd indices
+        // Broad overlapping shelves at condensation level, smaller turrets above them.
+        // Keep the height independent of LOD so a band switch cannot lift the base.
+        const float radius=100.0f+66.0f*a*HashUnit(i,j,salt+61u);
+        o.size=radius*(1.65f-0.95f*h)*(band ? 1.4f : 1.0f);
         o.pos[0]=x;o.pos[2]=z;
-        o.pos[1]=p.cloudBase+o.size*0.45f+(p.cloudThick*(0.35f+0.65f*a)-o.size*0.9f)*h*h;   // flat bottoms, puffy tops
+        const float depth=p.cloudThick*(0.35f+0.65f*a);
+        const float base=(std::min)(radius*0.32f,depth*0.45f);
+        o.pos[1]=p.cloudBase+base+(depth-2.0f*base)*h*h*h;
     }
     return n;
 }
@@ -185,6 +191,7 @@ inline int FogPuffs(const Preset& p,std::int32_t i,std::int32_t j,int band,float
         if(!(amount>HashUnit(i,j,salt)))continue;
         Puff& o=out[n++];
         o.size=(22.0f+18.0f*HashUnit(i,j,salt+1u))*(band ? 1.4f : 1.0f);
+        o.seed=Hash(i,j,static_cast<std::uint32_t>(n-1)+0x52u);
         o.pos[0]=(static_cast<float>(i)+HashUnit(i,j,salt+2u))*c;
         o.pos[2]=(static_cast<float>(j)+HashUnit(i,j,salt+3u))*c;
         o.pos[1]=ground+o.size*0.3f+p.fogDepth*0.5f*HashUnit(i,j,salt+5u);
@@ -319,7 +326,7 @@ private:
             }
             e.used=true;e.i=q.i;e.j=q.j;e.band=q.band;e.count=0;
             for(int k=0;k<n && live<most;++k) {
-                Rng rng(Hash(q.i,q.j,static_cast<std::uint32_t>(k)+(layer==Layer::cloud ? 0x51u : 0x52u)));
+                Rng rng(puffs[k].seed);
                 const float still[3]{0.0f,0.0f,0.0f};
                 const int slot=slots.Spawn(desc,puffs[k].pos,still,rng,puffs[k].size);
                 if(slot<0)break;
@@ -339,9 +346,10 @@ private:
 inline Desc CloudDesc() noexcept {
     Desc d{};
     d.lifeMin=d.lifeMax=1.0e6f;d.sizeMin=d.sizeMax=1.0f;
-    d.alpha=Curve::Constant(0.55f);
+    d.alpha=Curve::Constant(0.72f);
+    d.emissive=-1.0f;  // PsOurs cloud material, preserved through CPU and GPU compaction
     d.color0[0]=d.color0[1]=d.color0[2]=0.92f;d.color1[0]=d.color1[1]=d.color1[2]=0.92f;
-    d.drag=0.5f;d.buoyancy=0.0f;d.windFollow=0.25f;d.spin=0.01f;d.soft=40.0f;
+    d.drag=0.5f;d.buoyancy=0.0f;d.windFollow=0.25f;d.spin=0.0f;d.soft=40.0f;
     d.stir=1.0f;d.recover=0.04f;d.home=0.02f;d.fadeIn=kFadeIn;
     return d;
 }

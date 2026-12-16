@@ -657,6 +657,8 @@ static void FillBudget() {
     float proj[16];Perspective(proj,1.0f,1.0f,0.1f,1000.0f,false);
     Instance far{};far.pos[2]=-100.0f;far.size=1.0f;far.color[3]=0.5f;
     CHECK(Near(Coverage(far,view,proj,true),1.0e-4f,1e-6f));           // 1 / 100^2 of the screen
+    Instance shelf=far;shelf.size=150.0f;shelf.pos[2]=-300.0f;shelf.emissive=-1.0f;
+    CHECK(Near(Coverage(shelf,view,proj,true),0.25f*0.42f,1e-6f));
     Instance inside=far;inside.pos[2]=-0.8f;
     CHECK(Near(Coverage(inside,view,proj,true),1.0f));                // the camera within its size: all of it
     Instance faded=far;faded.pos[2]=-0.2f;

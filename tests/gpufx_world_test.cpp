@@ -178,6 +178,13 @@ void Streaming() {
     CHECK(na==nb && std::memcmp(a,b,sizeof(world::Puff)*static_cast<std::size_t>(na))==0);
     const int sparse=world::CloudPuffs(p,s,3,-7,1,b);
     CHECK(sparse<=na);
+    CHECK(world::CloudDesc().spin==0.0f && world::FogDesc().emissive==0.0f);
+    for(int k=0;k<sparse;++k) {
+        bool same=false;
+        for(int l=0;l<na;++l)
+            if(std::memcmp(a[l].pos,b[k].pos,sizeof(b[k].pos))==0)same=true;
+        CHECK(same);
+    }
 
     // Clear: every puff faded
     stream->Clear(*pool);

@@ -264,7 +264,11 @@ float CoverOf(Instance o) {
     if (centre <= 0.25 * s) return 0.0;
     float d = LookNegZ != 0u ? -v.z : v.z;
     if (d <= s) return d <= -s ? 0.0 : 1.0;
-    return min(1.0, s * s * ProjScale / (d * d));
+    // Determinant of the projected cloud card in Vs. Match CPU Coverage.
+    float area = 1.0;
+    if (o.emissive < 0.0)
+        area -= (1.0-clamp(63.0/s,0.22,0.72))*saturate(dot(View._21_22,View._21_22));
+    return min(1.0, area * s * s * ProjScale / (d * d));
 }
 int CoverBucket(float c) {
     float b = (log2(min(c, 1.0)) + 32.0) * 4.0;
