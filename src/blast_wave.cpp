@@ -500,9 +500,10 @@ void BlastWaveTick() noexcept {
             if(g.settled || g.dropped)continue;
             if(!g.sampled) {
                 blast::Arrivals a;
+                int sight=-1;   // the straight line from the burst, as the trace tested it (the pieces' line of sight)
                 // Still traced (the front still near the centre): asked again next frame, for at most
                 // blast::prop::kMostWaitSeconds, then the stand-in (the free field, the shadow's past cover).
-                if(!blastprop::SampleAt(w.trace,g.point,&a))continue;
+                if(!blastprop::SampleAt(w.trace,g.point,&a,&sight))continue;
                 if(!a.n){g.dropped=true;g.gdis.clear();continue;}       // no path reaches it (a bullet's burst, both blocked)
                 // A buried charge: every path's wave is its air blast's, the part of the yield the ground let out.
                 for(int i=0;i<a.n;++i)a.s[i]=BlastGroundCoupled(w.centre,w.radius,g.range,a.s[i]);
@@ -512,7 +513,7 @@ void BlastWaveTick() noexcept {
                 g.sampled=true;
                 const bool held=objref::ExistsHeld(g.target) && !g.gdis.empty() && g.gdis.front().p;
                 g.frag=blastfrag::Sample(w.frag,w.centre,w.radius,held ? g.target.ObjPtr() : nullptr,g.body,g.point,g.range,
-                                         held ? At<float>(g.gdis.front().p,kGdiDamage) : 0.0);
+                                         held ? At<float>(g.gdis.front().p,kGdiDamage) : 0.0,sight);
             }
             // The pieces outrun the shock: they land on their own, as a hit of their damage that knocks nothing back.
             if(g.frag.due && g.frag.strike.at<g.wave.ta && age>=g.frag.strike.at) {

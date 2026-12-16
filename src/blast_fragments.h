@@ -40,8 +40,11 @@ struct Hit {
 };
 // Sampled once, at the first tick that sees the closed wave (game thread; the target held: objref::ExistsHeld). `body`,
 // `point`, `range`: the target's nearest hit record (blast_wave.cpp Group); stockDamage: its GDI's damage (the scale).
+// `sight`: the straight line from the burst as the propagation tested it (blast_propagation.h SampleAt: 1 clear, 0
+// blocked; the same line, lifted and short of the target, as the pieces fly): no cast of its own. -1 (not tested): one
+// cast here, at most a few a frame (past them: clear, the stock's way).
 Hit Sample(const Burst& b,const float* centre,float radius,const void* target,std::uint32_t body,const float* point,
-           float range,double stockDamage) noexcept;
+           float range,double stockDamage,int sight) noexcept;
 
 // The weapon's ammunition (the user, 2026-12-16: the switching key and its UI come later; this is their entry): the
 // rounds `weapon` (a Weapon* object) fires from now on burst as `kind`. Kept for the mission (ResetFragments). Game thread.

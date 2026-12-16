@@ -18,6 +18,7 @@
 #include "memory.h"
 #include "gravity.h"
 #include "heli.h"
+#include "scene.h"
 #include <Windows.h>
 #include <cmath>
 #include <cstdint>
@@ -66,8 +67,11 @@ constexpr std::uint32_t kTdHard[]={0x2029A90,0x2029CD0,0x2044D00,0x2043428,0x204
 // The area (m^2) a part the physics does not move shows the burst: a Deroy's foot, a gun turret, a hull panel (the order
 // of a car's side; the hit record is the one part's).
 constexpr double kPartArea=4.0;
-// The line-of-sight ray (as blast_wave.cpp's cover test): lifted off the ground at both ends, short of the target.
+// The line-of-sight ray (as blast_propagation.cpp's straight line): lifted off the ground at both ends, short of the
+// target. Cast here only when the propagation has not tested that line (SampleAt's `sight` -1), at most this many a
+// frame; past them the line is taken as clear (the stock's way: no cover).
 constexpr float kRayLift=0.5f,kRayShort=1.0f;
+constexpr int kMostSightCastsPerFrame=8;
 // A target nearer than this is taken at it (the pieces' fan does not resolve closer).
 constexpr double kLeastRange=0.2;
 
@@ -118,8 +122,16 @@ double AreaOf(const void* o,std::uint32_t body) noexcept {
 }
 
 // Whether the straight line from the burst reaches the target past the fixed world (pieces do not bend round cover).
-bool InSight(const float* centre,const float* point,float range,const blast::Vec3& dir) noexcept {
+// `sight`: the propagation's test of the same line (1 clear, 0 blocked), -1 not made: cast here within the frame's share.
+ULONGLONG sightFrame=0;
+int sightCasts=0;
+bool InSight(const float* centre,const float* point,float range,const blast::Vec3& dir,int sight) noexcept {
+    if(sight>=0)return sight>0;
     if(!(range>kRayShort+0.5f) || !MapRayReady())return true;
+    const ULONGLONG frame=GameFrame();
+    if(frame!=sightFrame){sightFrame=frame;sightCasts=0;}
+    if(sightCasts>=kMostSightCastsPerFrame)return true;
+    ++sightCasts;
     const float a[3]={centre[0],centre[1]+kRayLift,centre[2]};
     const float b[3]={point[0]-dir.x*kRayShort,point[1]+kRayLift-dir.y*kRayShort,point[2]-dir.z*kRayShort};
     float hit[3];
@@ -171,7 +183,7 @@ Burst ReadBurst(const unsigned char* sourceGdi,float radius) noexcept {
 }
 
 Hit Sample(const Burst& b,const float* centre,float radius,const void* target,std::uint32_t body,const float* point,
-           float range,double stockDamage) noexcept {
+           float range,double stockDamage,int sight) noexcept {
     Hit h;
     if(!target)return h;
     h.armour=Classify(target);
@@ -187,7 +199,7 @@ Hit Sample(const Burst& b,const float* centre,float radius,const void* target,st
     t.range=(std::max)(kLeastRange,static_cast<double>(range));
     t.area=AreaOf(target,body);
     t.armour=h.armour;
-    if(!InSight(centre,point,len,t.dir))return h;
+    if(!InSight(centre,point,len,t.dir,sight))return h;
     Rng r(Seed(centre,point,body));
     h.strike=Draw(a,b.motion,t,stockDamage,ReferenceEnergy(a,radius),r);
     h.due=static_cast<bool>(h.strike);
