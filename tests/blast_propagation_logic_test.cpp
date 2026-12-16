@@ -259,6 +259,25 @@ int main() {
         const Vec3 v=TrainPushDv(first,Vec3{1,0,0},echo,man,0.0,1.0);
         Check(v.x>0.0f && v.x<static_cast<float>(PushDv(first,man,0.0,1.0)),"the echo pushes back a little");
     }
+    // The runtime's bounds: the stand-in, the wait, the listener's traces.
+    {
+        const Arrivals open=StandIn(20.0,10.0,Vec3{1,0,0},true),shut=StandIn(20.0,10.0,Vec3{1,0,0},false);
+        Check(open.n==1 && open.s[0].pressure_scale==1.0f && Within(open.s[0].arrival_s,FreeField(20.0,10.0).ta,1e-5),
+              "the stand-in in the open: the free field");
+        Check(shut.n==1 && shut.s[0].pressure_scale==kShadowScale && shut.s[0].arrival_s>open.s[0].arrival_s,
+              "the stand-in behind cover: the shadow's, later");
+        Check(StandIn(20.0,0.0,Vec3{},true).n==0,"no charge: nothing");
+        Check(!prop::WaitedOut(0.0) && !prop::WaitedOut(0.49) && prop::WaitedOut(0.5) && prop::WaitedOut(1e9),
+              "a target waits half a second at most");
+        Check(prop::kMostPending>0 && prop::kMostJobs>=prop::kMostPending,"the queues are bounded");
+        Check(prop::ListenerTraced(399.0) && !prop::ListenerTraced(401.0),"the listener traced within 400 m");
+        Check(prop::ListenerRays(512,50.0)==512 && prop::ListenerRays(512,100.0)==512,"near: every ray");
+        Check(prop::ListenerRays(512,400.0)==128,"at the reach: a quarter");
+        const int mid=prop::ListenerRays(512,250.0);
+        Check(mid<512 && mid>128,"between: fewer the farther");
+        Check(prop::ListenerRays(64,400.0)==64,"never under the least count");
+        Check(prop::ListenerRays(0,50.0)==0,"a bullet's: none");
+    }
     std::printf("blast_propagation_logic: %d checks passed\n",checks);
     return 0;
 }

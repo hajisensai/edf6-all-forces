@@ -218,7 +218,7 @@ void Drain(bool play) noexcept {
         const float waited=static_cast<float>(now-w.born)*0.001f;
         BlastArrival a;
         bool done=true;
-        if(haveEar && BlastArrivalAt(w.b.pos,ear,&a)) {
+        if(haveEar && BlastArrivalAt(w.b.pos,w.b.radius,ear,&a)) {
             // Beyond the traced field (pressure 0): not silent, the shadow's share (blast_physics_logic.h kShadowScale).
             const float pressure=a.pressure_scale>0.0f ? a.pressure_scale : blast::kShadowScale;
             hear(w.b,(std::max)(0.0f,a.seconds-waited),pressure);

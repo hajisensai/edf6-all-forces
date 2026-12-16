@@ -108,8 +108,34 @@ inline Vec3 TrainPushDv(const Wave& first,Vec3 dir,const LaterWaves& l,const Bod
     for(int i=0;i<l.n;++i)add(l.w[i],l.dir[i]);
     return v;
 }
+// The stand-in for a trace that cannot answer in time (dropped from a full queue, its wave gone, or past the wait
+// below) or is not made (a listener too far for one): the free field when the straight line is clear, the shadow's
+// (phase 1's kShadowScale) when it is not. One wave, along the straight line's wind.
+inline Arrivals StandIn(double range,double stockRadius,Vec3 dir,bool clear) noexcept {
+    Arrivals a;
+    if(!(stockRadius>0.0) || !(range>=0.0))return a;
+    a.s[0]=clear ? FreeSample(range,stockRadius,dir) : ShadowSample(range,stockRadius,dir);
+    a.n=1;
+    return a;
+}
 
 namespace prop {
+
+// ---- The runtime's bounds (blast_propagation.cpp) -----------------------------------------------------------------
+// Traces waiting for the game thread's casts, and handed to the worker, at most: past it the oldest is dropped (its
+// targets take the stand-in). A frame of rockets on a horde makes a few dozen.
+constexpr std::size_t kMostPending=48,kMostJobs=64;
+// A target waits this long (s after the trace was begun) for its trace, then takes the stand-in: the front has gone
+// past by then (170 m at sound speed) and the target is late as it is.
+constexpr double kMostWaitSeconds=0.5;
+inline bool WaitedOut(double waited) noexcept { return !(waited<kMostWaitSeconds); }
+// Straight-line casts a frame the stand-ins may make between them (the rest go as clear, the stock's way).
+constexpr int kStandInCastsPerFrame=16;
+// A burst traced for the listener alone (the sound, the shake: RequestBlastTrace) only within this range of it (m);
+// its rays fall off with the distance from the full count at kListenerFullRays to kListenerLeastRayShare of it at the
+// reach. Farther: the stand-in (one straight line).
+constexpr double kListenerFullRays=100.0,kListenerTraceReach=400.0,kListenerLeastRayShare=0.25;
+inline bool ListenerTraced(double distance) noexcept { return distance<=kListenerTraceReach; }
 
 // ---- Small vector helpers (double inside, float at the edges) ------------------------------------------------------
 struct D3 { double x=0,y=0,z=0; };
@@ -128,6 +154,13 @@ inline Vec3 ToVec(D3 a) noexcept { return Vec3{static_cast<float>(a.x),static_ca
 constexpr double kLeastTraceKg=0.05;
 // Rays by yield: 64 up to 1 kg, then doubling every 0.75 decade, 1024 from 1 t on (§3.1).
 constexpr int kLeastRays=64,kMostRays=1024;
+// A listener-only trace's rays at `distance` m from the burst (`full` the burst's own count; 0: a bullet's, none).
+inline int ListenerRays(int full,double distance) noexcept {
+    if(full<=0 || distance<=kListenerFullRays)return full;
+    const double over=(std::min)(distance,kListenerTraceReach)-kListenerFullRays;
+    const double f=1.0-(1.0-kListenerLeastRayShare)*over/(kListenerTraceReach-kListenerFullRays);
+    return (std::max)((std::min)(full,kLeastRays),static_cast<int>(full*f));
+}
 constexpr int kMostBounces=3;
 // The rays run this far unfolded (m): three stock radii (Z 10.8, under 10 kPa: no damage left past it), and at least
 // far enough for the sound's listener (blast_propagation.h ArrivalTimeAt) a long way off. A cast costs one query

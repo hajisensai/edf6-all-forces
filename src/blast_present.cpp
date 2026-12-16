@@ -193,7 +193,7 @@ void BlastPresentTick() noexcept {
                 const double range=Distance(eye,b.centre);
                 BlastArrival a;
                 if(range>kShakeRange)b.shaken=true;   // too far
-                else if(BlastArrivalAt(b.centre,eye,&a)) {
+                else if(BlastArrivalAt(b.centre,b.radius,eye,&a)) {
                     b.seen=true;
                     b.arrival=a.seconds;
                     // Beyond the traced field (pressure 0): the shadow's share (blast_physics_logic.h kShadowScale), not none.

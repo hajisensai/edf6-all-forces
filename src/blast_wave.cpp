@@ -168,6 +168,10 @@ struct Wave {
     std::vector<Group> groups;
     blastprop::TraceRef trace;   // the propagation over the real ground, begun when it closes
     blastfrag::Burst frag{};    // the round that burst (blast_fragments.h): its case, axis and ammunition
+    Wave() noexcept=default;
+    Wave(const Wave&)=delete;
+    Wave& operator=(const Wave&)=delete;
+    ~Wave() { blastprop::Drop(trace); }   // settled, flushed or evicted: its trace, if still unanswered, goes with it
 };
 
 SRWLOCK lock=SRWLOCK_INIT;
@@ -491,7 +495,9 @@ void BlastWaveTick() noexcept {
             if(g.settled || g.dropped)continue;
             if(!g.sampled) {
                 blast::Arrivals a;
-                if(!blastprop::SampleAt(w.trace,g.point,&a))continue;   // still traced: the front is still near the centre
+                // Still traced (the front still near the centre): asked again next frame, for at most
+                // blast::prop::kMostWaitSeconds, then the stand-in (the free field, the shadow's past cover).
+                if(!blastprop::SampleAt(w.trace,g.point,&a))continue;
                 if(!a.n){g.dropped=true;g.gdis.clear();continue;}       // no path reaches it (a bullet's burst, both blocked)
                 // A buried charge: every path's wave is its air blast's, the part of the yield the ground let out.
                 for(int i=0;i<a.n;++i)a.s[i]=BlastGroundCoupled(w.centre,w.radius,g.range,a.s[i]);

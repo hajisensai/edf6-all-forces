@@ -11,6 +11,13 @@
 //     points: one cast down for the floor (MapGroundRay: a cave's roof seen from above is no floor), and, when the burst
 //     itself is under something (a roof, a cave), one cast up for the ceiling. Shared like the rays when it covers.
 //  4. solve (worker): the diffraction field, then the waves at every point.
+//
+// Bounds (blast_propagation_logic.h prop::kMostPending & co.): at most kMostPending traces wait for casts and kMostJobs
+// for the worker, the oldest dropped past that; a trace whose wave is gone (Drop) or that a reset left is dropped too
+// (its casts and its solve skipped). A target whose trace is dropped or has not answered within kMostWaitSeconds takes
+// the stand-in (StandIn: the free field, or the shadow's when its straight line is blocked), so nothing waits for ever.
+// A listener-only trace (RequestBlastTrace) is made only within kListenerTraceReach of the listener, with fewer rays
+// the farther it is; past it the listener's answer is the stand-in.
 #include "blast_propagation.h"
 #include "heli.h"
 #include "plugin_log.h"
@@ -92,6 +99,7 @@ struct Trace {
     Stage stage=Stage::sight;
     std::vector<Arrivals> out;   // the worker's, before `ready`
     std::atomic<bool> ready{false};
+    std::atomic<bool> abandoned{false};   // dropped before its answer: no more casts nor solve; its targets the stand-in
 };
 
 namespace {
@@ -103,15 +111,21 @@ ULONGLONG listenerAt=0;           // under stateLock
 // The game thread's alone (Step, Reset).
 std::vector<std::shared_ptr<RaySet>> raySets;
 std::vector<std::shared_ptr<GridSet>> gridSets;
+// The stand-ins' straight-line casts this frame (game thread).
+ULONGLONG standInFrame=0;
+int standInCasts=0;
 
 SRWLOCK jobLock=SRWLOCK_INIT;
 std::deque<TraceRef> jobs;        // under jobLock
-HANDLE wake=nullptr;
+HANDLE wake=nullptr,stop=nullptr;
 std::atomic<int> worker{0};       // 0 not started, 1 running, -1 failed to start (the solve then runs on the game thread)
 
 double Dist(const float* a,const float* b) noexcept {
     const double x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];
     return std::sqrt(x*x+y*y+z*z);
+}
+void Abandon(const TraceRef& t) noexcept {
+    if(t && !t->ready.load(std::memory_order_acquire))t->abandoned.store(true,std::memory_order_release);
 }
 
 // The frame's casting time.
@@ -142,16 +156,16 @@ int Material(std::unordered_map<std::uint64_t,int>* cache,const float* p,const f
 }
 
 // The straight line from the lifted burst to the point (lifted, stopping short of it): clear or not.
-bool Clear(const Trace& t,const float* p,bool rays) noexcept {
-    if(!rays)return true;
-    const double len=Dist(t.centre,p);
+bool ClearLine(const float* centre,const float* lifted,const float* p) noexcept {
+    const double len=Dist(centre,p);
     if(!(len>kShort+0.5f))return true;
-    const float d[3]={static_cast<float>((p[0]-t.centre[0])/len),static_cast<float>((p[1]-t.centre[1])/len),
-                      static_cast<float>((p[2]-t.centre[2])/len)};
+    const float d[3]={static_cast<float>((p[0]-centre[0])/len),static_cast<float>((p[1]-centre[1])/len),
+                      static_cast<float>((p[2]-centre[2])/len)};
     const float b[3]={p[0]-d[0]*kShort,p[1]+kLift-d[1]*kShort,p[2]-d[2]*kShort};
     float hit[3];
-    return MapFixedRay(t.lifted,b,hit)<0.0f;
+    return MapFixedRay(lifted,b,hit)<0.0f;
 }
+bool Clear(const Trace& t,const float* p,bool rays) noexcept { return !rays || ClearLine(t.centre,t.lifted,p); }
 // A bullet's charge: the ground under the point.
 void Foot(Receiver& r,bool rays,Budget* b) {
     r.foot=false;
@@ -194,16 +208,19 @@ void Solve(Trace& t) noexcept {
     t.ready.store(true,std::memory_order_release);
 }
 
+// The worker: a job at a time until the stop event (StopBlastPropagation); a dropped trace's job is skipped.
 DWORD WINAPI Worker(void*) {
+    const HANDLE both[2]={stop,wake};
     for(;;) {
-        WaitForSingleObject(wake,INFINITE);
+        if(WaitForMultipleObjects(2,both,FALSE,INFINITE)!=WAIT_OBJECT_0+1)return 0;   // stopped (or the handles gone)
         for(;;) {
+            if(WaitForSingleObject(stop,0)==WAIT_OBJECT_0)return 0;
             TraceRef t;
             AcquireSRWLockExclusive(&jobLock);
             if(!jobs.empty()){t=std::move(jobs.front());jobs.pop_front();}
             ReleaseSRWLockExclusive(&jobLock);
             if(!t)break;
-            Solve(*t);
+            if(!t->abandoned.load(std::memory_order_acquire))Solve(*t);
         }
     }
 }
@@ -212,7 +229,8 @@ void Submit(const TraceRef& t) noexcept {
     t->stage=Stage::solving;
     if(worker.load(std::memory_order_acquire)==0) {
         wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-        const HANDLE h=wake ? CreateThread(nullptr,0,&Worker,nullptr,0,nullptr) : nullptr;
+        stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        const HANDLE h=wake && stop ? CreateThread(nullptr,0,&Worker,nullptr,0,nullptr) : nullptr;
         if(h) {
             SetThreadPriority(h,THREAD_PRIORITY_BELOW_NORMAL);
             CloseHandle(h);
@@ -225,6 +243,7 @@ void Submit(const TraceRef& t) noexcept {
     if(worker.load(std::memory_order_acquire)<0){Solve(*t);return;}
     try {
         AcquireSRWLockExclusive(&jobLock);
+        while(jobs.size()>=kMostJobs){Abandon(jobs.front());jobs.pop_front();}   // the worker far behind: the oldest go
         jobs.push_back(t);
         ReleaseSRWLockExclusive(&jobLock);
     } catch(...) {
@@ -235,14 +254,16 @@ void Submit(const TraceRef& t) noexcept {
     SetEvent(wake);
 }
 
+// A set of rays already cast at the same place lately (at least as many: a listener-only trace has fewer), else a new one.
 std::shared_ptr<RaySet> RaysFor(const Trace& t,ULONGLONG now) {
     for(const auto& s:raySets)
-        if(s->spec.rays==t.rays && now-s->made<=kShareMs && Dist(s->centre,t.centre)<=kShareDistance &&
+        if(s->spec.rays>=t.rays && now-s->made<=kShareMs && Dist(s->centre,t.centre)<=kShareDistance &&
            std::fabs(s->spec.radius/t.radius-1.0)<=kShareRadius)return s;
     raySets.erase(std::remove_if(raySets.begin(),raySets.end(),[now](const std::shared_ptr<RaySet>& s){ return now-s->made>kShareMs; }),
                   raySets.end());
     auto s=std::make_shared<RaySet>();
     s->spec=SpecFor(t.lifted,t.radius);
+    s->spec.rays=t.rays;
     std::memcpy(s->centre,t.centre,12);
     s->made=now;
     s->rays.reserve(static_cast<std::size_t>(s->spec.rays));
@@ -365,21 +386,51 @@ Arrivals OnDemand(const Trace& t,const float* p,bool* clear) {
     if(clear)*clear=r.clear;
     return Compute(t,r);
 }
+
+// The straight line a stand-in goes by (game thread): the trace's own sight of the point when its first stage has
+// tested it, else one cast while the frame's share lasts (kStandInCastsPerFrame), else clear (the stock's way: no
+// cover). `sight`: 1 clear, 0 blocked, -1 not known (taken as clear).
+bool StandInClear(const Trace* t,const float* centre,const float* p,int* sight) noexcept {
+    if(sight)*sight=-1;
+    if(t) {
+        for(std::size_t i=0;i<t->rx.size();++i) {
+            const Receiver& r=t->rx[i];
+            if(r.listener || std::memcmp(r.p,p,12)!=0)continue;
+            if(t->stage!=Stage::sight || i<t->next) {
+                if(sight)*sight=r.clear ? 1 : 0;
+                return r.clear;
+            }
+            break;
+        }
+    }
+    const ULONGLONG frame=GameFrame();
+    if(frame!=standInFrame){standInFrame=frame;standInCasts=0;}
+    if(standInCasts>=kStandInCastsPerFrame || !MapRayReady())return true;
+    ++standInCasts;
+    float lifted[3]={centre[0],centre[1]+kLift,centre[2]};
+    const bool clear=ClearLine(centre,lifted,p);
+    if(sight)*sight=clear ? 1 : 0;
+    return clear;
+}
+Vec3 WindDir(const float* centre,const float* p) noexcept { return ToVec(Direct(centre,p).dir); }
 }  // namespace
 
-TraceRef Begin(const float centre[3],float stockRadius,const float* const* points,std::size_t count) {
+TraceRef Begin(const float centre[3],float stockRadius,const float* const* points,std::size_t count,int rays) {
     auto t=std::make_shared<Trace>();
     std::memcpy(t->centre,centre,12);
     std::memcpy(t->lifted,centre,12);
     t->lifted[1]+=kLift;
     t->radius=stockRadius;
-    t->rays=RayCount(YieldKg(stockRadius));
+    t->rays=rays>=0 ? rays : RayCount(YieldKg(stockRadius));
     const ULONGLONG now=GameMs();
     t->made=now;
     t->rx.reserve(count+1);
     for(std::size_t i=0;i<count;++i){Receiver r;std::memcpy(r.p,points[i],12);t->rx.push_back(r);}
     AcquireSRWLockExclusive(&stateLock);
-    if(listenerAt && now-listenerAt<=kListenerMs){Receiver r;std::memcpy(r.p,listener,12);r.listener=true;t->rx.push_back(r);}
+    if(listenerAt && now-listenerAt<=kListenerMs && ListenerTraced(Dist(listener,centre))) {
+        Receiver r;std::memcpy(r.p,listener,12);r.listener=true;t->rx.push_back(r);
+    }
+    while(pending.size()>=kMostPending){Abandon(pending.front());pending.erase(pending.begin());}   // the oldest go
     pending.push_back(t);
     while(!recent.empty() && (recent.size()>=kMostRecent || now-recent.front()->made>kRecentMs))recent.pop_front();
     recent.push_back(t);
@@ -387,15 +438,36 @@ TraceRef Begin(const float centre[3],float stockRadius,const float* const* point
     return t;
 }
 
-bool SampleAt(const TraceRef& trace,const float point[3],Arrivals* out) {
-    if(!trace || !trace->ready.load(std::memory_order_acquire))return false;
+bool SampleAt(const TraceRef& trace,const float point[3],Arrivals* out,int* sight) {
+    if(sight)*sight=-1;
+    if(!trace)return false;
     const Trace& t=*trace;
+    if(!t.ready.load(std::memory_order_acquire)) {
+        if(!t.abandoned.load(std::memory_order_acquire) && !WaitedOut(static_cast<double>(GameMs()-t.made)*0.001))return false;
+        const bool clear=StandInClear(&t,t.centre,point,sight);
+        *out=StandIn(Dist(t.centre,point),t.radius,WindDir(t.centre,point),clear);
+        return true;
+    }
     if(t.out.size()==t.rx.size()) {
         for(std::size_t i=0;i<t.rx.size();++i)
-            if(!t.rx[i].listener && std::memcmp(t.rx[i].p,point,12)==0){*out=t.out[i];return true;}
+            if(!t.rx[i].listener && std::memcmp(t.rx[i].p,point,12)==0) {
+                *out=t.out[i];
+                if(sight)*sight=t.rx[i].clear ? 1 : 0;
+                return true;
+            }
     }
-    *out=OnDemand(t,point,nullptr);
+    bool clear=true;
+    *out=OnDemand(t,point,&clear);
+    if(sight)*sight=clear ? 1 : 0;
     return true;
+}
+
+void Drop(const TraceRef& trace) noexcept {
+    if(!trace || trace->ready.load(std::memory_order_acquire))return;   // answered: kept for the sound's questions
+    Abandon(trace);
+    AcquireSRWLockExclusive(&stateLock);
+    pending.erase(std::remove(pending.begin(),pending.end(),trace),pending.end());
+    ReleaseSRWLockExclusive(&stateLock);
 }
 
 void Step() noexcept {
@@ -410,21 +482,28 @@ void Step() noexcept {
     std::size_t handed=0;
     try {
         for(const TraceRef& t:work) {
+            if(t->abandoned.load(std::memory_order_acquire)){++handed;continue;}   // dropped since: its casts not made
             if(!Advance(t,b,rays,now))break;   // FIFO: the first unfinished one takes the rest of the frame
             ++handed;
         }
     } catch(...) {}   // no memory: the trace stays where it was, tried again next frame
     if(!handed)return;
     AcquireSRWLockExclusive(&stateLock);
-    pending.erase(std::remove_if(pending.begin(),pending.end(),[](const TraceRef& t){ return t->stage==Stage::solving; }),pending.end());
+    pending.erase(std::remove_if(pending.begin(),pending.end(),[](const TraceRef& t){
+                      return t->stage==Stage::solving || t->abandoned.load(std::memory_order_acquire); }),pending.end());
     ReleaseSRWLockExclusive(&stateLock);
 }
 
 void Reset() noexcept {
     AcquireSRWLockExclusive(&stateLock);
+    for(const TraceRef& t:pending)Abandon(t);
     pending.clear();
     recent.clear();
     ReleaseSRWLockExclusive(&stateLock);
+    AcquireSRWLockExclusive(&jobLock);
+    for(const TraceRef& t:jobs)Abandon(t);   // a job the worker runs now finishes on its own copy; the rest never start
+    jobs.clear();
+    ReleaseSRWLockExclusive(&jobLock);
     raySets.clear();
     gridSets.clear();
 }
@@ -442,18 +521,36 @@ void SetBlastListener(const float pos[3]) noexcept {
 void RequestBlastTrace(const float centre[3],float stockRadius) noexcept {
     if(!centre || !std::isfinite(centre[0]+centre[1]+centre[2]) || !(stockRadius>0.0f))return;
     const ULONGLONG now=GameMs();
-    bool have=false;
+    bool have=false,inReach=false;
+    double range=0.0;
     AcquireSRWLockShared(&blastprop::stateLock);
-    for(const auto& t:blastprop::recent)
-        if(now-t->made<=200 && blastprop::Dist(t->centre,centre)<=1.0){have=true;break;}   // as BlastArrivalAt finds it: by the centre
+    if(blastprop::listenerAt && now-blastprop::listenerAt<=blastprop::kListenerMs) {
+        range=blastprop::Dist(blastprop::listener,centre);
+        inReach=blast::prop::ListenerTraced(range);
+    }
+    if(inReach)
+        for(const auto& t:blastprop::recent)   // a string of shells at one place: the one trace there (as BlastArrivalAt finds it)
+            if(now-t->made<=blastprop::kShareMs && blastprop::Dist(t->centre,centre)<=1.0 &&
+               !t->abandoned.load(std::memory_order_acquire)){have=true;break;}
     ReleaseSRWLockShared(&blastprop::stateLock);
-    if(have)return;
-    try { blastprop::Begin(centre,stockRadius,nullptr,0); } catch(...) {}
+    if(!inReach || have)return;   // too far: BlastArrivalAt answers with the stand-in
+    const int rays=blast::prop::ListenerRays(blast::prop::RayCount(blast::YieldKg(stockRadius)),range);
+    try { blastprop::Begin(centre,stockRadius,nullptr,0,rays); } catch(...) {}
 }
 
-bool BlastArrivalAt(const float centre[3],const float pos[3],BlastArrival* out) noexcept {
+bool BlastArrivalAt(const float centre[3],float stockRadius,const float pos[3],BlastArrival* out) noexcept {
     if(!centre || !pos || !out)return false;
     try {
+        const double range=blastprop::Dist(centre,pos);
+        if(!blast::prop::ListenerTraced(range)) {   // too far for a trace: the free field, or the shadow's past cover
+            if(!(stockRadius>0.0f))return false;
+            const bool clear=blastprop::StandInClear(nullptr,centre,pos,nullptr);
+            const blast::Arrivals a=blast::StandIn(range,stockRadius,blastprop::WindDir(centre,pos),clear);
+            out->direct=clear;
+            out->seconds=a.s[0].arrival_s;
+            out->pressure_scale=a.s[0].pressure_scale;
+            return true;
+        }
         const blastprop::TraceRef t=blastprop::Latest(centre,GameMs());
         if(!t)return false;
         blast::Arrivals a;
@@ -477,8 +574,7 @@ bool BlastArrivalAt(const float centre[3],const float pos[3],BlastArrival* out) 
     }
 }
 
-float ArrivalTimeAt(const float centre[3],const float pos[3]) noexcept {
-    BlastArrival a;
-    return BlastArrivalAt(centre,pos,&a) ? a.seconds : -1.0f;
+void StopBlastPropagation() noexcept {
+    if(blastprop::stop)SetEvent(blastprop::stop);
 }
 }  // namespace crew
