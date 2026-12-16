@@ -30,3 +30,24 @@ class PrimerModels(unittest.TestCase):
                         for frame in procmesh.frames(vertices, np.asarray(part.tris)):
                             self.assertTrue(np.isfinite(frame).all())
                             np.testing.assert_allclose(np.linalg.norm(frame, axis=1), 1., atol=1e-5)
+
+    def test_wing_tips_keep_veins_and_membrane_on_the_same_skeleton(self):
+        for kind in ('dragonfly', 'hawkmoth', 'emperor'):
+            if kind == 'dragonfly':
+                parts, original = dragonfly_model.parts(), dragonfly_model.BONES
+            else:
+                parts, original = moth_model.parts(kind), moth_model.joints(kind)
+            bones = insect_skin.wing_skin(original, parts)
+            tips = {i for i,(name,_,_) in enumerate(bones) if name.startswith('tip_')}
+            self.assertEqual(len(tips), 4)
+            for tip in tips:
+                name, parent, _ = bones[tip]
+                self.assertEqual(bones[parent][0], name.replace('tip_', 'wing_'))
+                materials = {part.material for part in parts for weights in part.skin
+                             if len(weights) == 2 and weights[-1][0] == tip}
+                self.assertIn(insect_skin.RIM, materials)
+                self.assertTrue(materials.intersection({insect_skin.FORE, insect_skin.HIND}))
+            for part in parts:
+                for weights in part.skin:
+                    self.assertAlmostEqual(sum(w for _,w in weights), 1.)
+                    self.assertTrue(all(0 <= i < len(bones) for i,_ in weights))

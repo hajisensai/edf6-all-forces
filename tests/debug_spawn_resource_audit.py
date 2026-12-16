@@ -108,7 +108,9 @@ def main() -> int:
     import gen  # noqa: E402
     import catalog as spawn_catalog  # noqa: E402
     row_definitions = {row.ident: row for row in spawn_catalog.rows()}
-    mods = args.game / 'Mods'
+    import allforces_launch
+    # Inspect the same profile LaunchGame will mount, including a closed game.
+    mods = Path(allforces_launch.plugins_dir(str(args.game))).parent
     skipped = 0
     for category, how, ident, name, mod, _preload in rows:
         rel = f'OBJECT/{name.split(".")[0].upper()}.SGO'
