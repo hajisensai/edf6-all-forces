@@ -16,6 +16,9 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf_layout.h"
 #include "config.h"
+#include "blast_present_logic.h"
+#include "blast_wave.h"
+#include "host_settings.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "sound.h"
@@ -134,18 +137,22 @@ bool Queue(int clip,const audio::Heard& h,ULONGLONG due) noexcept {
 }
 
 // An event heard from `at` (standing still): its layers loud enough at the distance, each after the sound's travel time
-// and its own start. `heardAt`: the distance its curves are read at (an incoming round's: where it lands).
-void PlayEvent(const wtevent::Event& e,const SoundPlace& p,float heardAt,float vol,ULONGLONG now,bool travel) noexcept {
+// and its own start. `heardAt`: the distance its curves are read at (an incoming round's: where it lands). `arrival` >= 0
+// (the explosion model: blast_wave.h ArrivalTimeAt) is the travel time instead of distance over the speed of sound, and
+// `pressure` (its PropagationSample's pressure_scale) under 1 is a wave that came round cover: quieter and duller.
+void PlayEvent(const wtevent::Event& e,const SoundPlace& p,float heardAt,float vol,ULONGLONG now,bool travel,
+               float arrival=-1.0f,float pressure=1.0f) noexcept {
+    const blast::present::Muffle muffle=blast::present::MuffleOf(pressure);
     wtevent::Heard h[wtevent::kMostLayers];
     const int n=wtevent::Hear(e,heardAt,h);
     const float spread=surround::SpreadAt(p.distance,e.size,e.least);
     int layers=0;
     audio::Heard first{};
     for(int i=0;i<n;++i) {
-        const float gain=vol*h[i].gain;
+        const float gain=vol*h[i].gain*muffle.gain;
         if(gain<0.001f)continue;
-        const float late=(travel ? p.distance/vmix::kSoundSpeed : 0.0f)+h[i].after;
-        const audio::Heard heard{gain,p.side,p.front,spread,h[i].ratio,h[i].cutoff,h[i].sub};
+        const float late=(arrival>=0.0f ? arrival : travel ? p.distance/vmix::kSoundSpeed : 0.0f)+h[i].after;
+        const audio::Heard heard{gain,p.side,p.front,spread,h[i].ratio,(std::min)(h[i].cutoff,muffle.cutoffHz),h[i].sub};
         if(Queue(h[i].clip,heard,now+static_cast<ULONGLONG>(late*1000.0f)) && !layers++)first=heard;
     }
     if(layers)audio::Note(e.name,layers,p.distance,first);
@@ -186,8 +193,16 @@ void Drain(bool play) noexcept {
         const wtevent::Blast tier=wtevent::BlastTier(got[i].radius);
         const int t=static_cast<int>(tier);
         if(!Budgeted(started[t],wtevent::kBlastBudget[t],p.distance,now))continue;
-        PlayEvent(wtevent::BlastEvent(tier),p,p.distance,vol,now,true);
-        if(got[i].armour)PlayEvent(wtevent::ArmourEvent(tier),p,p.distance,vol,now,true);
+        // The explosion model: when the front really gets to the ear (round cover: later and duller), not distance / 340.
+        float arrival=-1.0f,pressure=1.0f;
+        float ear[3];
+        if(got[i].radius>0.0f && ExplosionModelInEffect() && ListenerAt(ear)) {
+            blast::PropagationSample way;
+            const float took=ArrivalTimeAt(got[i].pos,got[i].radius,ear,&way);
+            if(took>=0.0f){arrival=took;pressure=way.pressure_scale;}
+        }
+        PlayEvent(wtevent::BlastEvent(tier),p,p.distance,vol,now,true,arrival,pressure);
+        if(got[i].armour)PlayEvent(wtevent::ArmourEvent(tier),p,p.distance,vol,now,true,arrival,pressure);
     }
     for(int i=0;i<m;++i) {
         SoundPlace p{};

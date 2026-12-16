@@ -540,4 +540,16 @@ void ResetBlastWave() noexcept {
     ReleaseSRWLockExclusive(&lock);
     openHere.clear();
 }
+float ArrivalTimeAt(const float* centre,float stockRadius,const float* pos,blast::PropagationSample* sample) noexcept {
+    if(!centre || !pos || !(stockRadius>0.0f) || !std::isfinite(stockRadius))return -1.0f;
+    for(int i=0;i<3;++i)if(!std::isfinite(centre[i]) || !std::isfinite(pos[i]))return -1.0f;
+    Wave w;
+    Group g;
+    w.radius=stockRadius;
+    std::memcpy(w.centre,centre,sizeof(w.centre));
+    std::memcpy(g.point,pos,sizeof(g.point));
+    const blast::PropagationSample s=Propagate(w,g);
+    if(sample)*sample=s;
+    return s.arrival_s;
+}
 }  // namespace crew

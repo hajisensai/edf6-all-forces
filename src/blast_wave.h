@@ -2,6 +2,7 @@
 // the reverse engineering docs/explosion-re.md). ini ExplosionModel (default on; online the host's word, every member's
 // build: host_settings.h ExplosionModelInEffect). Off: every explosion is the stock one.
 #pragma once
+#include "blast_physics_logic.h"
 
 namespace crew {
 // At load (IP::kLast: after sidecar.cpp's and damagestats.cpp's redirects, which it chains). False: the code is not as
@@ -11,4 +12,9 @@ bool InstallBlastWave() noexcept;
 void BlastWaveTick() noexcept;
 // A new mission: every wave still travelling is dropped unsettled (its targets are another mission's).
 void ResetBlastWave() noexcept;
+// Game thread. When a burst of stock radius `stockRadius` at `centre` (world metres) reaches `pos`: seconds after the burst
+// (the propagation's first arrival: the free field's table, later by the way round cover). `sample` (optional) gets the
+// whole PropagationSample (its pressure_scale: under 1 the wave lost to cover). Negative: no burst to follow (a radius
+// of nothing, a bad point). Uses the same propagation as the waves' targets (Propagate, below).
+float ArrivalTimeAt(const float* centre,float stockRadius,const float* pos,blast::PropagationSample* sample=nullptr) noexcept;
 }  // namespace crew
