@@ -166,8 +166,8 @@ void Read(bool mission) noexcept {
             const bool blast=ExplosionModelAtSync(true,room.isHost!=0,Cfg().explosionModel,hostWord,
                                                   hostWord && (host.features&kStateExplosionModel)!=0,surveyed,
                                                   survey.builds.silent,survey.common);
-            const int now=blast ? 1 : 0;
-            if(explosionModel.exchange(now)!=now || blast!=Cfg().explosionModel)
+            const int decided=blast ? 1 : 0;
+            if(explosionModel.exchange(decided)!=decided || blast!=Cfg().explosionModel)
                 Log("HOSTCFG this mission's explosion model: %s",blast ? "on" :
                     "off (the host's setting, a member's All Forces without it, or the room not read)");
         } else {

@@ -341,7 +341,7 @@ void ExplosionModel() {
     Expect(!ExplosionModelAtSync(true,false,true,true,false,true,0,kFeatures),"a guest whose host has it off: off");
     Expect(!ExplosionModelAtSync(true,false,true,false,false,true,0,kFeatures),"a guest whose host published no word: off");
     Word w;
-    w.features=kFeatures|kStateExplosionModel;
+    strcpy_s(w.version,"0.8.0");w.features=kFeatures|kStateExplosionModel;
     char text[kWordMost];
     Word back;
     Expect(FormatWord(w,text,sizeof(text)) && ParseWord(text,back) && (back.features&kStateExplosionModel) &&

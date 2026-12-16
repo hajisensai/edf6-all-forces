@@ -70,7 +70,7 @@ inline double KgDuration(double z) noexcept {   // 980 (1 + (Z/0.54)^10) / ((1 +
 
 // Rankine-Hugoniot (gamma 1.4). P: the overpressure (Pa). A negative P (the suction phase) is far weaker than P0: there
 // the acoustic relations hold (u = P / (rho0 c0), q = P^2 / (2 gamma P0), the strong-shock forms' small-P limit).
-inline double ShockSpeed(double p) noexcept { return kC0*std::sqrt(1.0+6.0*std::max(p,0.0)/(7.0*kP0)); }
+inline double ShockSpeed(double p) noexcept { return kC0*std::sqrt(1.0+6.0*(std::max)(p,0.0)/(7.0*kP0)); }
 inline double WindSpeed(double p) noexcept {
     if(p<=0.0)return p/(kRho0*kC0);
     return 5.0*p/(7.0*kP0)*kC0/std::sqrt(1.0+6.0*p/(7.0*kP0));
@@ -197,8 +197,8 @@ inline Wave FreeField(double range,double stockRadius) noexcept {
     return w;
 }
 inline Wave Apply(Wave w,const PropagationSample& p) noexcept {
-    const double ps=std::max(0.0,static_cast<double>(p.pressure_scale));
-    const double is=std::max(0.0,static_cast<double>(p.impulse_scale));
+    const double ps=(std::max)(0.0,static_cast<double>(p.pressure_scale));
+    const double is=(std::max)(0.0,static_cast<double>(p.impulse_scale));
     if(!(ps>0.0) || !(is>0.0))return Wave{};
     w.td*=is/ps;w.ps*=ps;w.impulse*=is;w.ta=p.arrival_s;
     return w;
@@ -239,7 +239,7 @@ inline double DamageRatio(const Wave& w,double stockRadius) noexcept {
     const Wave ref=FreeField(kCalibZ*CubeRootYield(stockRadius),stockRadius);
     const double e0=Load(ref.ps,ref.impulse);
     if(!(e0>0.0) || !w)return 0.0;
-    return std::min(kDamageMostRatio,Load(w.ps,w.impulse)/e0);
+    return (std::min)(kDamageMostRatio,Load(w.ps,w.impulse)/e0);
 }
 
 // The damage one target takes from one burst: the blast's (the stock damage times DamageRatio, capped above) plus the
@@ -252,7 +252,7 @@ inline DamageParts BlastDamage(double stockDamage,const Wave& w,double stockRadi
     d.blast=stockDamage>0.0 ? stockDamage*DamageRatio(w,stockRadius) : 0.0;
     return d;
 }
-inline double TotalDamage(const DamageParts& d) noexcept { return std::max(0.0,d.blast)+std::max(0.0,d.fragments); }
+inline double TotalDamage(const DamageParts& d) noexcept { return (std::max)(0.0,d.blast)+(std::max)(0.0,d.fragments); }
 
 // The normally reflected overpressure of an incident Ps (Rankine-Hugoniot, gamma 1.4; Kinney & Graham ch. 5, Glasstone
 // & Dolan, "The Effects of Nuclear Weapons" 1977 §3.78): Pr = 2 Ps (7 P0 + 4 Ps) / (7 P0 + Ps), from 2 Ps (weak) to 8 Ps.
@@ -273,9 +273,9 @@ struct Body { float kg=0,area=0,cd=1,depth=0; };
 //  - the drag: Cd A q(t), q signed with the wind (the suction phase blows back).
 inline double PushImpulse(const Wave& w,const Body& b,double t0,double t1) noexcept {
     if(!w || !(b.area>0.0f) || !(t1>t0))return 0.0;
-    const double a=std::max(t0,w.ta),e=std::min(t1,TailEnd(w));
+    const double a=(std::max)(t0,w.ta),e=(std::min)(t1,TailEnd(w));
     if(!(e>a))return 0.0;
-    const double clearing=3.0*std::max(0.0,static_cast<double>(b.depth))/ShockSpeed(w.ps);
+    const double clearing=3.0*(std::max)(0.0,static_cast<double>(b.depth))/ShockSpeed(w.ps);
     const double excess=ReflectedPressure(w.ps)-w.ps;
     const auto load=[&](double t) noexcept {
         const double p=Pressure(w,t);
