@@ -87,6 +87,9 @@ constexpr std::uint64_t kMostRagdollBodies=128;
 constexpr int kDynamic=2;               // GetMotionType: 0 static, 1 keyframed, 2 dynamic
 constexpr std::uint32_t kGrabLayer=0x0F;// layer 15's filter: ragdolls, vehicles, containers, debris (docs/gravity-re.md §4.1)
 constexpr std::uint32_t kNoBody=0xFFFFFFu;
+// A live HumanBase knocked down: its ragdoll drives it (+0x1180 byte; the blow handler 0x5717D0 adds its push to the
+// ragdoll 0x6E6110(obj+0xD90) while it is set, 0x57231D).
+constexpr std::size_t kHumanDowned=0x1180;
 constexpr float kSameMass=0.01f;        // an ownerless body's mass within this share of its own: still the same body
 constexpr float kMostJump=5.0f;         // m an ownerless body may be off its last place beyond its speed...
 constexpr float kMostBodySpeed=300.0f;  // ...m/s at most (a throw is at most 90 m/s, a blast's debris less)
@@ -395,6 +398,16 @@ bool TargetOf(const void* object,std::uint32_t body,Target* out) noexcept {
         t.radius=SizeOf(t.kg);
         *out=t;
         return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){*out=Target{};return false;}
+}
+
+bool DownedTarget(const void* object,Target* out) noexcept {
+    *out=Target{};
+    if(!Ready())return false;
+    __try {
+        const auto* o=static_cast<const unsigned char*>(object);
+        if(!o || !Readable(o,kHumanDowned+1) || o[kDead] || !IsA(o,kTdHuman) || !o[kHumanDowned])return false;
+        return RagdollTarget(o,0xD90,false,kNoBody,0.0f,out);
     } __except(EXCEPTION_EXECUTE_HANDLER){*out=Target{};return false;}
 }
 

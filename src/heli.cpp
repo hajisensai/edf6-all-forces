@@ -4214,6 +4214,11 @@ float MapFixedRay(const float* a,const float* b,float* hit) noexcept {
             return kind;
         },hit);
 }
+float MapFixedRayNormal(const float* a,const float* b,float* hit,float* normal) noexcept {
+    return mapfloor::FixedHit(a,b,
+        [](const float* from,const float* to,float* p,float* n,std::uint32_t* body){ return CastRay(from,to,p,false,nullptr,kMapLayer,n,body); },
+        &BodyKind,hit,normal,8);
+}
 // The nearest object body along a->b: layer 11, the one the bullets' object query filters with (docs/bullet-pass-re.md
 // §2 step 1b), with the plain nearest-hit collector (kHitVtbl: every hit, not the ground filter's). Metres to it, -1 with
 // none; `hit` the point, `body` its id (collector +0x78, 24 bits; docs/raycast-re.md §2.2).

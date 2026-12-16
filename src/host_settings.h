@@ -33,6 +33,10 @@ bool Edf41BikeGunnerAllowed() noexcept;
 // ini CommanderMode at the mission's start; online decided at the mission's sync by the host's word, and only when every
 // member's build has it (host_settings_logic.h CommanderAtSync). Any thread.
 bool CommanderModeInEffect() noexcept;
+// The explosion model (blast_wave.cpp, ini ExplosionModel): offline this machine's ini, read live; online decided at the
+// mission's sync by the host's word, only when every member's build has it (host_settings_logic.h ExplosionModelAtSync),
+// and kept for that mission. Any thread.
+bool ExplosionModelInEffect() noexcept;
 // The room menu's status lines (UI thread): the host's settings when they are not this machine's, the builds that
 // differ. Returns how many (at most `capacity`).
 int HostSettingsLines(roomsync::SyncLine* out,int capacity) noexcept;

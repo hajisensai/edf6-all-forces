@@ -28,6 +28,7 @@
 #include "objref.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include "blast_propagation.h"
 #include "scene.h"
 #include "ground.h"
 #include "heli.h"
@@ -635,6 +636,9 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
 
 BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID) {
     if(reason==DLL_PROCESS_ATTACH){crew::module=instance;DisableThreadLibraryCalls(instance);}
-    else if(reason==DLL_PROCESS_DETACH)edf::logfile::Flush();   // process exit: the last kFlushMs of lines (log.h)
+    else if(reason==DLL_PROCESS_DETACH) {
+        crew::StopBlastPropagation();   // its worker out of its loop (an event set: nothing waited for under the loader lock)
+        edf::logfile::Flush();          // process exit: the last kFlushMs of lines (log.h)
+    }
     return TRUE;
 }

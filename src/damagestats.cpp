@@ -532,6 +532,11 @@ dmgstat::Side AttackerSide(unsigned char* attacker) noexcept {
     return SideOf(attacker,nullptr);
 }
 
+const void* RoundWeapon(const unsigned char* roundGdi) noexcept {
+    Tag t;
+    return roundGdi && TagOf(roundGdi,nullptr,&t) ? t.weapon : nullptr;
+}
+
 bool WeakPartObject(const unsigned char* victim) noexcept {
     // Repeated hits on the same class need no further RTTI walk. Only ClassOf's
     // successful stock-image lookups qualify, never object addresses or clones.

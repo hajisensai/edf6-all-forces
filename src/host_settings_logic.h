@@ -75,11 +75,13 @@ enum : std::uint32_t {
     kFeatHostRules=4096u,     // word v5: host support policy for the armory
     kFeatRoomPacks=8192u,     // word v6: k=, the member's installed mission packs (room_pack_logic.h)
     kFeatTerrainData=16384u,  // word v7: g=, the member's installed terrain dig data (terrain_destruct.h)
+    kFeatExplosionModel=32768u,   // the blast wave (blast_wave.cpp): explosions settle late, by P-I, pushed by mass; its
+                                  // switch is the host's (kStateExplosionModel, ExplosionModelAtSync)
 };
 inline constexpr std::uint32_t kFeatures=kFeatHostSettings|kFeatCreditReload41|kFeatBikeCarDrive|kFeatBikeGunner|
                                          kFeatOutfit41Colours|kFeatNoClimb41|kFeatBikeGrounded|kFeatBikeGunMount|
                                          kFeatBikeRide|kFeatCommander|kFeatScopeSpread|kFeatHostRules|
-                                         kFeatRoomPacks|kFeatTerrainData;
+                                         kFeatRoomPacks|kFeatTerrainData|kFeatExplosionModel;
 // Not a build feature: this machine's state, in its word's f= beside its build's features (outside kFeatures, so Count
 // never names it as a missing feature). Set while its room pack hooks are in place (room_pack.h ChecksRoomTerrain): it
 // checks its host's terrain dig data and digs by the host's events. Without it a guest digs nothing with its room
@@ -87,6 +89,10 @@ inline constexpr std::uint32_t kFeatures=kFeatHostSettings|kFeatCreditReload41|k
 // dug: the host's gate (TerrainMemberRefusal) closes terrain destruction for the whole room instead (room protocol 38).
 inline constexpr std::uint32_t kStateRoomDig=0x80000000u;
 inline constexpr std::uint32_t kStateBuildingPhysics=0x40000000u;
+// The host's ExplosionModel (blast_wave.h): set in a word whose ini has it on. A guest plays by its host's bit
+// (ExplosionModelAtSync), so a damage settled late on one machine and at once on another never mixes in one room.
+inline constexpr std::uint32_t kStateExplosionModel=0x20000000u;
+static_assert((kFeatures&kStateExplosionModel)==0,"the explosion model's switch is no build feature");
 static_assert((kFeatures&kStateRoomDig)==0,"the dig state is no build feature");
 inline constexpr std::size_t kVersionMost=24;
 
@@ -304,5 +310,15 @@ constexpr bool CommanderAtSync(bool inRoom,bool isHost,bool local,bool hostWord,
     if(!inRoom)return local;
     const bool wanted=isHost ? local : hostWord && hostCommander;
     return wanted && surveyed && silent==0 && EveryoneHas(common,kFeatCommander);
+}
+// The explosion model for a mission (blast_wave.cpp; decided at its sync, kept for it). Offline this machine's ini, read
+// live (ExplosionModelInEffect). Online the host's word decides (the host: its own ini), and only when every member's
+// build has it and the room was read: the damage of one blast is delayed and reweighted on the machine that settles it,
+// so every machine must play by the same rule. A guest whose host published no word: off (the stock explosion).
+constexpr bool ExplosionModelAtSync(bool inRoom,bool isHost,bool local,bool hostWord,bool hostOn,bool surveyed,
+                                    std::uint32_t silent,std::uint32_t common) noexcept {
+    if(!inRoom)return local;
+    const bool wanted=isHost ? local : hostWord && hostOn;
+    return wanted && surveyed && silent==0 && EveryoneHas(common,kFeatExplosionModel);
 }
 }  // namespace crew::hostcfg

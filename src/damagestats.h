@@ -18,6 +18,9 @@ bool KeyTarget(const void* o) noexcept;
 // number. Unguarded: a fault is the caller's (npcai.cpp Gather's caller's handler), and never under the tactical lock
 // (tactical.h: a fault there would leave the lock held). Game thread.
 float TargetHp(const void* o) noexcept;
+// The weapon that fired the round whose GDI (round + 0x870) is `roundGdi`, by its fire's tag (null: none tagged, or the
+// tag not this round's: a derived round, an enemy's). The round must be alive (its burst). Game thread.
+const void* RoundWeapon(const unsigned char* roundGdi) noexcept;
 // Whether `victim` is a weak spot as a whole (its class is one of dmgnum::kWeakPartClasses). Game thread.
 bool WeakPartObject(const unsigned char* victim) noexcept;
 // dmgnum.cpp (README 伤害数字, docs/damage-numbers-re.md): the damage notice's colours (a weak spot, friendly fire) and the
