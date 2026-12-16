@@ -582,6 +582,13 @@
    ],
    "scripts": []
   },
+  "blast_fragments_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "blast_physics_logic": {
    "labels": [
     "plugin-core",

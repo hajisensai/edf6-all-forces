@@ -39,6 +39,7 @@
 #include "blast_wave.h"
 #include "blast_physics_logic.h"
 #include "blast_propagation.h"
+#include "blast_fragments.h"
 #include "edf_layout.h"
 #include "memory.h"
 #include "gravity.h"
@@ -50,6 +51,7 @@
 #include "objref.h"
 #include "plugin_log.h"
 #include <Windows.h>
+#include <intrin.h>
 #include <malloc.h>
 #include <algorithm>
 #include <atomic>
@@ -152,6 +154,7 @@ struct Group {
     gravity::Target mover{};
     double pushedTo=0.0;   // the push given up to this age (s)
     float pending[3]{};    // a dying target's push waiting for its ragdoll (gravity::Launch)
+    blastfrag::Hit frag{}; // its armour and the pieces that reach it (blast_fragments.h), sampled with the wave
 };
 struct Wave {
     void* stockQueue=nullptr;   // the invocation it came from (open while that one runs)
@@ -162,6 +165,7 @@ struct Wave {
     float radius=0.0f;
     std::vector<Group> groups;
     blastprop::TraceRef trace;   // the propagation over the real ground, begun when it closes
+    blastfrag::Burst frag{};    // the round that burst (blast_fragments.h): its case, axis and ammunition
 };
 
 SRWLOCK lock=SRWLOCK_INIT;
@@ -227,11 +231,12 @@ unsigned char* MakeCopy(const unsigned char* gdi) noexcept {
 }
 
 // Adds the target to its wave (the copy made outside the lock: nothing under it reads game memory).
-void Add(void* stockQueue,const Seen& seen,float radius,GdiCopy&& copy) {
+void Add(void* stockQueue,const Seen& seen,float radius,GdiCopy&& copy,const blastfrag::Burst& burst) {
     const float d[3]={seen.point[0]-seen.centre[0],seen.point[1]-seen.centre[1],seen.point[2]-seen.centre[2]};
     const float range=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
     AcquireSRWLockExclusive(&lock);
     Wave* w=OpenWave(stockQueue,seen.centre,radius);
+    if(!w->frag.read)w->frag=burst;
     Group* g=nullptr;
     for(auto& each:w->groups)if(each.target.ObjPtr()==seen.obj){g=&each;break;}
     if(!g) {
@@ -248,7 +253,8 @@ void Add(void* stockQueue,const Seen& seen,float radius,GdiCopy&& copy) {
 void __fastcall Enqueue(void* stockQueue,const void* target,const unsigned char* gdi,float radius) {
     Seen seen;
     if(ReadGuarded(target,gdi,radius,&seen)) {
-        if(unsigned char* made=MakeCopy(gdi)){Add(stockQueue,seen,radius,GdiCopy(made));return;}
+        const blastfrag::Burst burst=blastfrag::ReadBurst(blastfrag::SourceGdi(_AddressOfReturnAddress()),radius);
+        if(unsigned char* made=MakeCopy(gdi)){Add(stockQueue,seen,radius,GdiCopy(made),burst);return;}
     }
     enqueueNext(stockQueue,target,gdi);
 }
@@ -487,6 +493,22 @@ void BlastWaveTick() noexcept {
                 g.dir=a.s[0].wind_dir;
                 g.later=blast::Later(g.range,w.radius,a);
                 g.sampled=true;
+                const bool held=objref::ExistsHeld(g.target) && !g.gdis.empty() && g.gdis.front().p;
+                g.frag=blastfrag::Sample(w.frag,w.centre,w.radius,held ? g.target.ObjPtr() : nullptr,g.body,g.point,g.range,
+                                         held ? At<float>(g.gdis.front().p,kGdiDamage) : 0.0);
+            }
+            // The pieces outrun the shock: they land on their own, as a hit of their damage that knocks nothing back.
+            if(g.frag.due && g.frag.strike.at<g.wave.ta && age>=g.frag.strike.at) {
+                g.frag.due=false;
+                unsigned char* c=objref::ExistsHeld(g.target) && !g.gdis.empty() && g.gdis.front().p ? MakeCopy(g.gdis.front().p) : nullptr;
+                if(c) {
+                    Put<float>(c,kGdiDamage,static_cast<float>(blast::TotalDamage(blast::DamageParts{0.0,g.frag.strike.damage})));
+                    Put<float>(c,kGdiRadius,0.0f);
+                    Put<float>(c,kGdiImpulse,0.0f);Put<float>(c,kGdiImpulse+4,0.0f);Put<float>(c,kGdiImpulse+8,0.0f);
+                    std::vector<GdiCopy> pieces;
+                    pieces.push_back(GdiCopy(c));
+                    due.push_back(Due{g.target,std::move(pieces)});
+                }
             }
             if(age<g.wave.ta)continue;
             g.settled=true;
@@ -501,7 +523,10 @@ void BlastWaveTick() noexcept {
             }
             for(auto& c:g.gdis) {
                 if(!c.p)continue;
-                const blast::DamageParts d=blast::TrainBlastDamage(At<float>(c.p,kGdiDamage),g.wave,g.later,w.radius);
+                // Every wave's load, capped for the burst as a whole; a hull's P-I threshold on the same summed load.
+                blast::DamageParts d=blast::TrainBlastDamage(At<float>(c.p,kGdiDamage),g.wave,g.later,w.radius);
+                d.blast*=blastfrag::ShareFactor(g.frag.armour,blast::TrainLoadShare(g.wave,g.later,w.radius));
+                if(g.frag.due){d.fragments=g.frag.strike.damage;g.frag.due=false;}  // pieces slower than the shock: with it
                 Put<float>(c.p,kGdiDamage,static_cast<float>(blast::TotalDamage(d)));
                 if(movable) {   // the model pushes it: the stock knock-back off (a building keeps its GDI)
                     Put<float>(c.p,kGdiRadius,0.0f);
@@ -535,5 +560,6 @@ void ResetBlastWave() noexcept {
     ReleaseSRWLockExclusive(&lock);
     openHere.clear();
     blastprop::Reset();
+    blastfrag::ResetFragments();
 }
 }  // namespace crew

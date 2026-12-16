@@ -78,17 +78,22 @@ inline double TrainTail(const Wave& first,const LaterWaves& l) noexcept {
     for(int i=0;i<l.n;++i)t=(std::max)(t,TailEnd(l.w[i]));
     return t;
 }
+// Every wave's P-I load on the target, added, as a share of the calibration load (1 at half the stock radius in the
+// open; uncapped). The measure both the damage below and a hull's threshold (blast_fragments_logic.h ShareFactor) take.
+inline double TrainLoadShare(const Wave& first,const LaterWaves& l,double stockRadius) noexcept {
+    const Wave ref=FreeField(kCalibZ*CubeRootYield(stockRadius),stockRadius);
+    const double e0=Load(ref.ps,ref.impulse);
+    if(!(e0>0.0))return 0.0;
+    double sum=first ? Load(first.ps,first.impulse)/e0 : 0.0;
+    for(int i=0;i<l.n;++i)sum+=Load(l.w[i].ps,l.w[i].impulse)/e0;
+    return sum;
+}
 // The damage of every wave: each loads the target on its own (P-I per wave), the loads add, the cap (kDamageMostRatio)
 // holds for the burst as a whole (one target, one explosion: §7).
 inline DamageParts TrainBlastDamage(double stockDamage,const Wave& first,const LaterWaves& l,double stockRadius) noexcept {
     DamageParts d;
     if(!(stockDamage>0.0))return d;
-    const Wave ref=FreeField(kCalibZ*CubeRootYield(stockRadius),stockRadius);
-    const double e0=Load(ref.ps,ref.impulse);
-    if(!(e0>0.0))return d;
-    double sum=first ? Load(first.ps,first.impulse)/e0 : 0.0;
-    for(int i=0;i<l.n;++i)sum+=Load(l.w[i].ps,l.w[i].impulse)/e0;
-    d.blast=stockDamage*(std::min)(kDamageMostRatio,sum);
+    d.blast=stockDamage*(std::min)(kDamageMostRatio,TrainLoadShare(first,l,stockRadius));
     return d;
 }
 // The velocity change all the waves give a body between t0 and t1, each along its own wind.

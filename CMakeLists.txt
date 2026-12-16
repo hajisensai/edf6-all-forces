@@ -51,6 +51,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/gravity.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/blast_wave.cpp)
 # Its propagation over the real ground (src/blast_propagation.cpp; the model src/blast_propagation_logic.h, tests/blast_propagation_logic_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/blast_propagation.cpp)
+# Its fragments (src/blast_fragments.cpp; the physics src/blast_fragments_logic.h, tests/blast_fragments_logic_test.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/blast_fragments.cpp)
 # The gravity gun (src/gravitygun.cpp: tools/calls.py EDF6VC_CALL_GRAVITY_GUN, the Laser Guide Kit that grabs and throws).
 target_sources(EDF6VehicleCrew PRIVATE src/gravitygun.cpp)
 # Their online sharing (src/gravity_net.cpp, the float guns' too: the wire src/gravity_net_protocol.cpp, tests/gravity_net_test.cpp).
@@ -3893,6 +3895,11 @@ add_executable(blast_propagation_logic_test EXCLUDE_FROM_ALL tests/blast_propaga
 target_compile_options(blast_propagation_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks blast_propagation_logic_test)
 add_test(NAME blast_propagation_logic COMMAND blast_propagation_logic_test)
+# The blast's fragments (src/blast_fragments_logic.h): zone tables, Gurney, Mott, the moving round, v50, the draw.
+add_executable(blast_fragments_logic_test EXCLUDE_FROM_ALL tests/blast_fragments_logic_test.cpp)
+target_compile_options(blast_fragments_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks blast_fragments_logic_test)
+add_test(NAME blast_fragments_logic COMMAND blast_fragments_logic_test)
 # The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
 add_executable(vehicle_shield_logic_test EXCLUDE_FROM_ALL tests/vehicle_shield_logic_test.cpp)
 target_compile_options(vehicle_shield_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
