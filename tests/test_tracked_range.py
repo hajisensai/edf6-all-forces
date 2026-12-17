@@ -26,6 +26,7 @@ import model_workers
 import rmpa
 import rootcpk
 import sgo
+import streamworld
 
 BUILDERS = {'edf6tr_vulcan_mission': make_vulcan, 'edf6tr_bmpt_mission': make_bmpt}
 
@@ -176,6 +177,7 @@ class UndeployedXMorphTests(unittest.TestCase):
                  patch.object(gen, '_range_files', return_value=('script', b'points', [], False)), \
                  patch.object(gen, '_write_derived', side_effect=lambda r, g, wanted, uses=(): written.extend(wanted)), \
                  patch.object(gen, '_write_mission'), \
+                 patch.object(streamworld, 'install_range', return_value=[]), \
                  patch.object(gen, 'register_pack', return_value=[]):
                 said = gen.install(root, plan)
         self.assertFalse(set(asked) & self.xm)
