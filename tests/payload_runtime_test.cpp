@@ -62,6 +62,13 @@ bool ReadRound(const unsigned char* w,RoundModel* m) noexcept {
     *m={};m->kind=w[0x101]==1 || w[0x101]==2 || w[0x101]==10 || w[0x101]==13 || w[0x101]==21 ? RoundKind::homing : RoundKind::arc;m->lobbed=w[0x101]==3 || w[0x101]==4;m->speed=2;m->alive=300;return true;
 }
 namespace audio { void LockTone(int,float,const void*,const void*) noexcept {} }
+namespace blastfrag { Armour ClassifyTarget(const void*) noexcept { return Armour::none; } }
+bool AmmoBallisticsActive() noexcept { return false; }
+ammo::Profile AmmoProfileOfWeapon(const unsigned char*) noexcept { return {}; }
+bool AmmoWeaponFuzeTag(const void*,bool,wchar_t*,std::size_t) noexcept { return false; }
+bool AmmoCycleWeaponFuze(unsigned char*,unsigned,unsigned char*) noexcept { return false; }
+void AmmoVehicleNetTick(unsigned char*,unsigned,bool,unsigned char* const*,int) noexcept {}
+int AmmoCountNearbyEnemies(const float[3],std::int32_t,float) noexcept { return 0; }
 }
 namespace crew { bool friendInLine=false; bool FriendInLine(const float*,const float*,const void*) noexcept { return friendInLine; } }
 // The game's lock (lockon.cpp), the target's height over the ground (npcai.cpp) and the enemy list (heli.cpp), as the

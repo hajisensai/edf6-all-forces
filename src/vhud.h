@@ -93,6 +93,7 @@ struct StockArm {
     gunsight::Ladder ladder;     // a direct-fire arc gun's range ladder (gunsight.h; no ticks: none), hud.cpp GunReticle
     reticle::Style reticle=reticle::Style::none;   // its sight's style (reticle.h Classify, from the weapon's own data)
     reticle::Shell shell=reticle::Shell::none;     // its round as the sight names it (AP / HE / BEAM)
+    wchar_t fuze[8]{};                             // active fuze tag (GND / AIR / PD / FRAG / VT / DLY)
     float roundSpeed=0.0f;       // m/s: AmmoSpeed x 60 (the flak sight's lead rings)
     fcs::System fcs=fcs::System::computer;   // its fire-control system (firecontrol.h): what the sight shows beyond its reticle
     float leadFlight=0.0f;       // s: the round's flight to the ranged target's lead point (`ranged`)

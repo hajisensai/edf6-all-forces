@@ -285,6 +285,13 @@
     "tests/allclass_native_audit.py"
    ]
   },
+  "ammo_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "andryusha_check": {
    "labels": [
     "plugin-air",
@@ -742,9 +749,12 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
     "plugin-hud",
     "plugin-native",
     "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support",
     "test-data"
    ],

@@ -42,15 +42,13 @@ constexpr double kTailTd=4.0;
 // The P-I asymptotes (Baker et al. 1983 ch. 9, above).
 constexpr double kDamagePc=70.0e3;    // Pa
 constexpr double kDamageIc=260.0;     // Pa s
-// The cap near the centre (the user, 2026-12-16: the bare P-I curve gave about 26 times the stock damage within 1 m of
-// the burst, far too much): a target nearer than half the stock radius takes more than the stock damage, never past
-// this many times it. A tuning constant, not physics: raise it for deadlier point-blank hits, 1 keeps the stock damage
-// as the most any blast deals.
-constexpr double kDamageMostRatio=2.0;
-// The cap on everything one explosion deals one target (the main session's decision, 2026-12-16): its blast (every wave)
-// and its fragments (every piece, those settled ahead of the shock included) together at most this many times the
-// stock damage. A piece alone stays within blast_fragments_logic.h kPieceMost (0.5). TotalWithin applies it.
-constexpr double kTotalMostRatio=2.0;
+// The cap near the centre (2026-12-16 capped at 2.0 from bare ~26x; 2026-12-17 lowered to 1.4 so close-in HE bursts
+// never eclipse AP kinetic rounds on single targets): a target nearer than half the stock radius takes more than the
+// stock damage, never past this many times it.
+constexpr double kDamageMostRatio=1.4;
+// The cap on everything one explosion deals one target (blast waves and fragments together, including fragments settled
+// ahead of the shock). A piece alone stays within blast_fragments_logic.h kPieceMost (0.5). TotalWithin applies it.
+constexpr double kTotalMostRatio=1.4;
 
 // The charge a stock radius is: W^(1/3) (kg^(1/3)) and W (kg TNT).
 inline double CubeRootYield(double stockRadius) noexcept { return stockRadius>0.0 ? stockRadius/kStockZ : 0.0; }

@@ -172,6 +172,7 @@ struct Mark { float x,y,range; };
 struct Aim {
     Style style=Style::none;
     Shell shell=Shell::none;
+    wchar_t fuze[8]{};             // active fuze tag (GND / AIR / PD / FRAG / VT / DLY), empty if none
     float speed=0.0f;              // the round's speed, m/s (the flak rings)
     float step=0.0f;               // the ladder's step, m
     Mark tick[gunsight::kMostTicks]{};
@@ -278,8 +279,9 @@ inline void Cannon(Sketch& k,const View& v,const Aim& a) noexcept {
     Chevron(k,v.cx,v.cy,c,t);
     Stadia(k,v,kStadiaIn*v.s,kStadiaOut*v.s,SpecOf(Style::cannon).leadMils,t);
     if(a.shell!=Shell::beam)Ladder(k,v,a,v.cx,v.cy+c*0.85f,kLadderTick);
-    // The loaded round under the left stadia: its ladder is the one drawn.
-    k.Text(v.cx-kStadiaOut*v.s,v.cy+14.0f*v.s,0,v.note*0.8f,Ink::hot,L"%ls",ShellTag(a.shell));
+    // The loaded round under the left stadia: its ladder is the one drawn (plus fuze mode if switchable).
+    if(a.fuze[0])k.Text(v.cx-kStadiaOut*v.s,v.cy+14.0f*v.s,0,v.note*0.8f,Ink::hot,L"%ls [%ls]",ShellTag(a.shell),a.fuze);
+    else k.Text(v.cx-kStadiaOut*v.s,v.cy+14.0f*v.s,0,v.note*0.8f,Ink::hot,L"%ls",ShellTag(a.shell));
 }
 inline void Precision(Sketch& k,const View& v,const Aim& a) noexcept {
     const float thin=1.2f*v.s,thick=5.0f*v.s,reach=kDuplex*v.s,inner=reach*kDuplexThin,gap=3.0f*v.s;
@@ -297,7 +299,8 @@ inline void Autocannon(Sketch& k,const View& v,const Aim& a) noexcept {
     k.Line(v.cx-r-12.0f*v.s,v.cy,v.cx-r-3.0f*v.s,v.cy,t);k.Line(v.cx+r+3.0f*v.s,v.cy,v.cx+r+12.0f*v.s,v.cy,t);
     k.Line(v.cx,v.cy-r-12.0f*v.s,v.cx,v.cy-r-3.0f*v.s,t);
     Ladder(k,v,a,v.cx,v.cy+r,kLadderTick*0.7f);
-    k.Text(v.cx+r+16.0f*v.s,v.cy+14.0f*v.s,0,v.note*0.8f,Ink::hot,L"%ls",ShellTag(a.shell));
+    if(a.fuze[0])k.Text(v.cx+r+16.0f*v.s,v.cy+14.0f*v.s,0,v.note*0.8f,Ink::hot,L"%ls [%ls]",ShellTag(a.shell),a.fuze);
+    else k.Text(v.cx+r+16.0f*v.s,v.cy+14.0f*v.s,0,v.note*0.8f,Ink::hot,L"%ls",ShellTag(a.shell));
 }
 // Returns the rings drawn.
 inline int Flak(Sketch& k,const View& v,const Aim& a) noexcept {

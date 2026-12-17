@@ -2,7 +2,9 @@
 // vehicles' readouts and the carriers' panel, the payload and seat cues, the loadout strip, the drill, the Sazabi, the
 // Dreadnought, the Balam's marks, the turret's aim, and the stock vehicles' HUD and ammo (vhud.cpp gathers it).
 #include "hud_internal.h"
+#include "ammo_ballistics.h"
 #include "config.h"
+#include "i18n.h"
 #include "disc.h"
 #include "plugin_log.h"
 
@@ -165,6 +167,11 @@ void PayloadControls(Line& line,const PayloadReadout& p) noexcept {
         if(p.keys)KeyName(Cfg().vehicleAutoTurretKey,key,32);else PadBitsName(Cfg().vehicleAutoTurretButton,key,32);
         if(line.text[0])Append(line,L"   ");
         Append(line,Tr(p.autoOn ? Tx::controlAutoTurretsOn : Tx::controlAutoTurretsOff),key);
+    }
+    if(p.fuzeTag[0]) {
+        if(p.keys)KeyName(Cfg().ammoFuzeKey,key,32);else PadBitsName(Cfg().ammoFuzeButton,key,32);
+        if(line.text[0])Append(line,L"   ");
+        Append(line,EDF_TR(L"[%ls] 引信 %ls"),key,p.fuzeTag);
     }
 }
 
@@ -1309,6 +1316,7 @@ void GunReticle(void* drawer,void* ctx,Text* text,const float* vp,float width,fl
     const reticle::View v{cx,cy,FocalAt(vp,a.bore,width,height,cx,cy),s,kLineScale};
     reticle::Aim aim{};
     aim.style=a.reticle;aim.shell=a.shell;aim.speed=a.roundSpeed;
+    std::memcpy(aim.fuze,a.fuze,sizeof(aim.fuze));
     LadderMarks(vp,width,height,a.ladder,&aim);
     reticle::Sketch k{};
     reticle::Draw(aim,v,&k);
@@ -1361,6 +1369,7 @@ void ScopeArm(void* drawer,void* ctx,Text* text,const float* vp,float width,floa
     const reticle::View v{cx,cy,focal,s,kLineScale};
     reticle::Aim aim{};
     aim.style=a.reticle;aim.shell=a.shell;aim.speed=a.roundSpeed;
+    std::memcpy(aim.fuze,a.fuze,sizeof(aim.fuze));
     LadderMarks(vp,width,height,a.ladder,&aim);
     const scope::Look look=a.kind==RoundKind::homing ? scope::Look::seeker : a.kind==RoundKind::rocket ? scope::Look::rocket :
                            scope::LookOf(a.reticle);

@@ -137,6 +137,8 @@
     bool autoTurrets=true;
     int vehicleAutoTurretKey=0x59;
     int vehicleAutoTurretButton=0;
+    int ammoFuzeKey=0x4A;           // key that cycles the weapon's fuze / ammo mode (M830A1 GND/AIR on 505, PD/FRAG/VT/DLY on HE; 0x4A = J, 0 = none)
+    int ammoFuzeButton=0;
     int playerJetTargetKey=81;      // ...and the key that locks the next target in the cone ('Q'; on a pad X)
     bool playerJetCatch=true;       // ...and after ejecting, another of the same jet catches the player in the air
     bool playerJetMouseFlight=true; // ...the mouse's aim steers the plane once the mouse moves, the keys once pressed (off: the keys alone)
@@ -812,6 +814,8 @@
     n.autoTurrets=ReadBool(L"AutoTurrets",n.autoTurrets);
     n.vehicleAutoTurretKey=ReadInt(L"VehicleAutoTurretKey",static_cast<DWORD>(n.vehicleAutoTurretKey));
     n.vehicleAutoTurretButton=ReadInt(L"VehicleAutoTurretButton",static_cast<DWORD>(n.vehicleAutoTurretButton));
+    n.ammoFuzeKey=ReadInt(L"AmmoFuzeKey",static_cast<DWORD>(n.ammoFuzeKey));
+    n.ammoFuzeButton=ReadInt(L"AmmoFuzeButton",static_cast<DWORD>(n.ammoFuzeButton));
     n.playerJetTargetKey=ReadInt(L"PlayerJetTargetKey",static_cast<DWORD>(n.playerJetTargetKey));
     n.playerJetCatch=ReadBool(L"PlayerJetCatch",n.playerJetCatch);
     n.playerJetMouseFlight=ReadBool(L"PlayerJetMouseFlight",n.playerJetMouseFlight);
@@ -1351,6 +1355,8 @@
     n.vehicleFire6Button=static_cast<int>(FixInt("VehicleFire6Button",n.vehicleFire6Button,0,0xFFFF));
     n.vehicleAutoTurretKey=static_cast<int>(FixInt("VehicleAutoTurretKey",n.vehicleAutoTurretKey,0,254));
     n.vehicleAutoTurretButton=static_cast<int>(FixInt("VehicleAutoTurretButton",n.vehicleAutoTurretButton,0,0xFFFF));
+    n.ammoFuzeKey=static_cast<int>(FixInt("AmmoFuzeKey",n.ammoFuzeKey,0,254));
+    n.ammoFuzeButton=static_cast<int>(FixInt("AmmoFuzeButton",n.ammoFuzeButton,0,0xFFFF));
     n.playerJetTargetKey=static_cast<int>(FixInt("PlayerJetTargetKey",n.playerJetTargetKey,0,254));
     Fix("PlayerJetMouseSpeed",n.playerJetMouseSpeed,0.1f,10.0f);
     Fix("PlayerJetRollScale",n.playerJetRollScale,0.5f,2.0f);

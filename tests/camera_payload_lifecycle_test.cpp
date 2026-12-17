@@ -1,5 +1,6 @@
 // Real turret-camera acquisition + payload classification + stores.cpp resource-node/catalog parsing.
 // Link payload.cpp, stores.cpp, rounds.cpp, launcher.cpp, edf6common and user32 (/Gy /OPT:REF).
+#include "../src/ammo_ballistics.h"
 #include "../src/turretcam.cpp"
 #include "../src/stores.h"
 #include "../src/store_table.h"
@@ -77,6 +78,13 @@ PlayArea MapPlayArea() noexcept { return PlayArea{{-2400.0f,-2400.0f},{2400.0f,2
 void SetLauncherLoft(const void* vehicle,bool aim,float) noexcept { ++loftCalls;loftOwner=vehicle;loftAim=aim; }
 bool LauncherLoft(const void*,LoftReadout*) noexcept { return false; }
 int AndryushaSeat(const unsigned char*,const unsigned char*,unsigned char*) noexcept { return 0; }   // andryusha.cpp: not an Andryusha
+namespace blastfrag { Armour ClassifyTarget(const void*) noexcept { return Armour::none; } }
+bool AmmoBallisticsActive() noexcept { return false; }
+ammo::Profile AmmoProfileOfWeapon(const unsigned char*) noexcept { return {}; }
+bool AmmoWeaponFuzeTag(const void*,bool,wchar_t*,std::size_t) noexcept { return false; }
+bool AmmoCycleWeaponFuze(unsigned char*,unsigned,unsigned char*) noexcept { return false; }
+void AmmoVehicleNetTick(unsigned char*,unsigned,bool,unsigned char* const*,int) noexcept {}
+int AmmoCountNearbyEnemies(const float[3],std::int32_t,float) noexcept { return 0; }
 bool SazabiCamera(const unsigned char*,const float*,const float*,float*,float*) noexcept { UnexpectedBoundary();return false; }
 bool IndirectFireSeat(const unsigned char*) noexcept { return true; }
 void StabStep(void*,const float*,AimStepFn) noexcept { UnexpectedBoundary(); }

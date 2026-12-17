@@ -48,6 +48,7 @@ struct PayloadReadout {
     int ownPicked,ownChoices,ownSwitchButton;
     int autoTurrets;           // the auto turrets on the seat (VehicleAutoTurretKey switches them all)
     bool autoOn;               // ...on now
+    wchar_t fuzeTag[8]{};      // short active fuze / ammo mode tag (GND / AIR / PD / FRAG / VT / DLY), empty if fixed
     bool keys;                 // the player is on the keyboard and mouse (else a pad): which switch to name
     PayloadEntry entry[kMostPayload];
 };
@@ -98,7 +99,7 @@ bool NativePayloadControl(const void* vehicle,unsigned seat) noexcept;
 // `targetAt`: where the round would land (null: not judged): a weapon whose blast hurts friends is passed over while a
 // friend stands near it (tactical.h BlastAmongFriendsAt: another weapon fires instead; the user, 2026-11-29).
 unsigned char* NpcPayloadSelect(unsigned char* vehicle,unsigned seat,float distance,bool airborne,PayloadFire* fire=nullptr,
-                                const float* targetAt=nullptr) noexcept;
+                                const float* targetAt=nullptr,const void* target=nullptr) noexcept;
 // locked: whether a burst from -> to would pass a friend (heli.h FriendInLine); nullptr none checked.
 using LineBlocked=bool(*)(const float* from,const float* to,const void* self) noexcept;
 // An NPC crew's own weapons, fired alongside the main gun / store NpcPayloadSelect chose (payload.cpp FireSeat, the same
@@ -119,7 +120,7 @@ bool VehicleAutoTurretsOn(const unsigned char* vehicle) noexcept;
 // Whether the HUD's control row has anything to say for this seat: the own secondary's cycle, an extra fire key, an auto
 // turret (hud.cpp PayloadControls).
 inline bool PayloadControlsShown(const PayloadReadout& p) noexcept {
-    if(p.ownChoices>1 || p.autoTurrets>0)return true;
+    if(p.ownChoices>1 || p.autoTurrets>0 || p.fuzeTag[0])return true;
     for(int i=0;i<p.count && i<kMostPayload;++i)if(p.entry[i].key>2 || p.entry[i].key==kSeatTriggerKey)return true;
     return false;
 }
@@ -141,6 +142,7 @@ struct SeatPrompt {
     int seats,at;              // the vehicle's seats, the one the player sits in
     SeatHolder holder[kMostSeatsShown];
     bool gun[kMostSeatsShown]; // the seat has a weapon of its own (a gunner's seat)
+    wchar_t fuzeTag[8]{};      // short active fuze / ammo mode tag (GND / AIR / PD / FRAG / VT / DLY), empty if fixed
     bool keys;                 // on the keyboard (name the keys), else a pad (name the button)
     bool aircraft;             // a helicopter or one of the plugin's aircraft: seat 0 is the pilot's
     bool locked;               // no move now: online, with SeatSwitchOnline off

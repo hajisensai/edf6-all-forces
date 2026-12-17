@@ -42,6 +42,7 @@
 // is dropped, its copies freed. A new mission drops every wave. The model switched off settles what is travelling at
 // once (stock damage rules then: the GDI as captured).
 #include "blast_wave.h"
+#include "ammo_ballistics.h"
 #include "blast_effects.h"
 #include "blast_physics_logic.h"
 #include "blast_propagation.h"
@@ -92,7 +93,7 @@ constexpr unsigned char kEffectSig[]={0xF3,0x0F,0x10,0x9F,0xB0,0x00,0x00,0x00,0x
 constexpr unsigned char kRadiusSig[]={0x44,0x0F,0x28,0xC3};                                                   // 0x5428A3
 
 // The GDI (GameDamageInfo, 0x90 bytes; docs/explosion-re.md §1).
-constexpr std::size_t kGdiSize=0x90,kGdiAttacker=0x10,kGdiAttackerCtrl=0x18,kGdiCentre=0x30,kGdiImpulse=0x40,
+constexpr std::size_t kGdiSize=0x90,kGdiAttacker=0x10,kGdiAttackerCtrl=0x18,kGdiTeam=0x24,kGdiCentre=0x30,kGdiImpulse=0x40,
                       kGdiDamage=0x50,kGdiRadius=0x58,kGdiFlags=0x60,kGdiHits=0x70,kGdiHitData=0x78,kGdiHitCount=0x88;
 constexpr std::size_t kHitBody=0x20;
 constexpr std::uint16_t kFlagExplosive=0x02;
@@ -249,7 +250,11 @@ void Add(void* stockQueue,const Seen& seen,float radius,GdiCopy&& copy,const bla
     const float range=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
     AcquireSRWLockExclusive(&lock);
     Wave* w=OpenWave(stockQueue,seen.centre,radius);
-    if(!w->frag.read)w->frag=burst;
+    if(!w->frag.read && burst.read) {
+        w->frag=burst;
+        if(burst.charge!=blastfx::Charge::tnt || burst.isDelay)
+            BlastEffectsSetMeta(seen.centre,radius,burst.charge,burst.isDelay,burst.delayBurialRatio,burst.delayBuildingScale);
+    }
     Group* g=nullptr;
     for(auto& each:w->groups)if(each.target.ObjPtr()==seen.obj){g=&each;break;}
     if(!g) {
@@ -495,8 +500,19 @@ void BlastWaveTick() noexcept {
     for(auto& wp:waves) {
         Wave& w=*wp;
         if(w.open)continue;
-        if(!w.born)w.born=now>static_cast<ULONGLONG>(kFirstAge*1000.0) ? now-static_cast<ULONGLONG>(kFirstAge*1000.0) : 1;
+        if(!w.born) {
+            const ULONGLONG base=now>static_cast<ULONGLONG>(kFirstAge*1000.0) ? now-static_cast<ULONGLONG>(kFirstAge*1000.0) : 1;
+            const ULONGLONG delayMs=w.frag.isDelay && w.frag.delaySeconds>0.0 ? static_cast<ULONGLONG>(w.frag.delaySeconds*1000.0) : 0;
+            w.born=base+delayMs;
+        }
+        if(now<w.born)continue;
         const double age=static_cast<double>(now-w.born)*0.001;
+        const bool shaped=w.frag.isShapedCharge && w.frag.fuze!=static_cast<std::uint8_t>(ammo::Fuze::airburst);
+        const void* primary=shaped ? w.frag.primaryTarget : nullptr;
+        if(shaped && !primary) {
+            float bestR=0.8f;
+            for(const auto& each:w.groups)if(!each.dropped && each.range<bestR){bestR=each.range;primary=each.target.ObjPtr();}
+        }
         if(!w.trace) {
             std::vector<const float*> points;
             for(const auto& g:w.groups)if(!g.dropped)points.push_back(g.point);
@@ -516,17 +532,26 @@ void BlastWaveTick() noexcept {
                 g.wave=blast::Apply(blast::FreeField(g.range,w.radius),a.s[0]);
                 g.dir=a.s[0].wind_dir;
                 g.later=blast::Later(g.range,w.radius,a);
+                if(w.frag.charge==blastfx::Charge::thermobaric) {
+                    const blastfx::Fireball fb=blastfx::FireballOf(blast::CubeRootYield(w.radius),blastfx::Charge::thermobaric);
+                    const double scale=blastfx::ThermobaricImpulseScale(g.range,fb.radius);
+                    g.wave.impulse*=scale;g.wave.td*=scale;
+                    for(int i=0;i<g.later.n;++i){g.later.w[i].impulse*=scale;g.later.w[i].td*=scale;}
+                }
                 g.sampled=true;
                 const bool held=objref::ExistsHeld(g.target) && !g.gdis.empty() && g.gdis.front().p;
                 g.frag=blastfrag::Sample(w.frag,w.centre,w.radius,held ? g.target.ObjPtr() : nullptr,g.body,g.point,g.range,
                                          held ? At<float>(g.gdis.front().p,kGdiDamage) : 0.0,sight);
             }
             // The pieces outrun the shock: they land on their own, as a hit of their damage that knocks nothing back.
-            if(g.frag.due && g.frag.strike.at<g.wave.ta && age>=g.frag.strike.at) {
+            const bool isPrimary=shaped && primary && g.target.ObjPtr()==primary;
+            const double splashMult=(shaped && !isPrimary) ? w.frag.splashShare : 1.0;
+            if(!isPrimary && g.frag.due && g.frag.strike.at<g.wave.ta && age>=g.frag.strike.at) {
                 g.frag.due=false;
                 unsigned char* c=objref::ExistsHeld(g.target) && !g.gdis.empty() && g.gdis.front().p ? MakeCopy(g.gdis.front().p) : nullptr;
                 if(c) {
-                    const blast::DamageParts d=blast::TotalWithin(blast::DamageParts{0.0,g.frag.strike.damage},At<float>(c,kGdiDamage),0.0);
+                    const double effStock=At<float>(c,kGdiDamage)*splashMult;
+                    const blast::DamageParts d=blast::TotalWithin(blast::DamageParts{0.0,g.frag.strike.damage*splashMult},effStock,0.0);
                     g.fragDealt=d.fragments;
                     Put<float>(c,kGdiDamage,static_cast<float>(blast::TotalDamage(d)));
                     Put<float>(c,kGdiRadius,0.0f);
@@ -547,16 +572,46 @@ void BlastWaveTick() noexcept {
             if(movable && first && PushesHere(g,t,first)) {
                 g.mover=t;g.shape=ShapeFor(t);g.pushing=g.shape.kg>0.0f;g.pushedTo=0.0;
             }
+            bool spallQueued=false;
             for(auto& c:g.gdis) {
                 if(!c.p)continue;
-                // Every wave's load, capped for the burst as a whole; a hull's P-I threshold on the same summed load.
                 const double stock=At<float>(c.p,kGdiDamage);
-                blast::DamageParts d=blast::TrainBlastDamage(stock,g.wave,g.later,w.radius);
-                d.blast*=blastfrag::ShareFactor(g.frag.armour,blast::TrainLoadShare(g.wave,g.later,w.radius));
-                if(g.frag.due){d.fragments=g.frag.strike.damage;g.frag.due=false;}  // pieces slower than the shock: with it
-                // Pieces and blast together within kTotalMostRatio of the stock damage, less what the pieces ahead dealt.
-                d=blast::TotalWithin(d,stock,g.fragDealt);
-                Put<float>(c.p,kGdiDamage,static_cast<float>(blast::TotalDamage(d)));
+                double total=0.0;
+                if(isPrimary) {
+                    // Shaped-charge jet / hit-to-kill primary strike: bypasses the blast 1.4x multiplier, checks RHA.
+                    ammo::Profile prof;
+                    prof.isShapedCharge=true;prof.penMm=w.frag.penMm;prof.heatJetShare=w.frag.jetShare;
+                    prof.weakMultiplier=w.frag.weakMultiplier;prof.noPenFloor=w.frag.noPenFloor;
+                    prof.spallShare=w.frag.spallShare;prof.spallRadius=w.frag.spallRadius;prof.spallCos=w.frag.spallCos;
+                    const double cosA=std::fabs(w.frag.motion.axis.x*w.frag.primaryNormal[0]+
+                                                w.frag.motion.axis.y*w.frag.primaryNormal[1]+
+                                                w.frag.motion.axis.z*w.frag.primaryNormal[2]);
+                    const ammo::StrikeResult res=ammo::ResolveHeatJet(prof,g.frag.armour,cosA>1e-3 ? cosA : 1.0);
+                    total=stock*res.damageScale;
+                    g.frag.due=false;
+                    if(res.outcome==ammo::Outcome::noPen)AmmoNoteNoPenHit(obj);
+                    if(res.spawnSpall && !spallQueued && total>0.0) {
+                        spallQueued=true;
+                        const float dir[3]={w.frag.motion.axis.x,w.frag.motion.axis.y,w.frag.motion.axis.z};
+                        AmmoQueueSpall(g.point,dir,static_cast<float>(total*w.frag.spallShare),
+                                       static_cast<float>(w.frag.spallRadius),static_cast<float>(w.frag.spallCos),
+                                       At<std::int32_t>(c.p,kGdiTeam),At<const void*>(c.p,kGdiAttacker),
+                                       At<const void*>(c.p,kGdiAttackerCtrl),obj);
+                    }
+                } else {
+                    const double effStock=stock*splashMult;
+                    double peakPs=g.wave.ps,totalImp=g.wave.impulse;
+                    for(int i=0;i<g.later.n;++i){peakPs=(std::max)(peakPs,g.later.w[i].ps);totalImp+=g.later.w[i].impulse;}
+                    blast::DamageParts d=blast::TrainBlastDamage(effStock,g.wave,g.later,w.radius);
+                    const double af=blastfrag::AbsoluteBlastFactor(g.frag.armour,peakPs,totalImp);
+                    d.blast*=af;
+                    if(g.frag.due){d.fragments=g.frag.strike.damage*splashMult;g.frag.due=false;}
+                    d=blast::TotalWithin(d,effStock,g.fragDealt);
+                    total=blast::TotalDamage(d);
+                    if(af<=blastfrag::kBlastNoPenFloor+1e-6 && blastfrag::ArmourOf(g.frag.armour).blastPc>0.0 &&
+                       d.fragments<=0.0 && total>0.0)AmmoNoteNoPenHit(obj);
+                }
+                Put<float>(c.p,kGdiDamage,static_cast<float>(total));
                 if(movable) {   // the model pushes it: the stock knock-back off (a building keeps its GDI)
                     Put<float>(c.p,kGdiRadius,0.0f);
                     Put<float>(c.p,kGdiImpulse,0.0f);Put<float>(c.p,kGdiImpulse+4,0.0f);Put<float>(c.p,kGdiImpulse+8,0.0f);

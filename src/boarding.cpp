@@ -38,6 +38,7 @@
 #include "transport.h"
 #include "layout.h"
 #include "memory.h"
+#include "ammo_ballistics.h"
 #include <atomic>
 #include <cmath>
 
@@ -204,10 +205,29 @@ bool BoardingHit(const unsigned char* core,const void* object) noexcept {
 // code just took from the hit object. Keep the surrounding hit bookkeeping, effects and bullet stop/penetration.
 void __fastcall HitDamageHook(void* damage,const void* target,void* info) {
     bool board=false;
+    const unsigned char* core=damage ? static_cast<const unsigned char*>(damage)-kDamageBlock : nullptr;
+    const void* targetObj=nullptr;
     __try {
-        board=BoardingHit(static_cast<const unsigned char*>(damage)-kDamageBlock,At<const void*>(target,0));
+        targetObj=target ? At<const void*>(target,0) : nullptr;
+        board=core && targetObj && BoardingHit(core,targetObj);
     } __except(EXCEPTION_EXECUTE_HANDLER) { Log("BOARDING hit: fault (stock damage retained)");board=false; }
-    if(!board)nextHitDamage(damage,target,info);
+    if(board)return;
+    float origDmg=0.0f;
+    bool scaled=false;
+    if(core && targetObj && info) {
+        const float scale=AmmoDirectDamageScale(core,targetObj);
+        if(scale!=1.0f) {
+            __try {
+                origDmg=At<float>(info,0x50);
+                Put<float>(info,0x50,origDmg*scale);
+                scaled=true;
+            } __except(EXCEPTION_EXECUTE_HANDLER){scaled=false;}
+        }
+    }
+    nextHitDamage(damage,target,info);
+    if(scaled) {
+        __try { Put<float>(info,0x50,origDmg); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    }
 }
 }  // namespace
 

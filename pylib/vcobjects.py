@@ -251,7 +251,7 @@ def wt_tracer(r: dsgo.Node, where: str) -> None:
 # 'ap' AP_TRACER, 'he' wt_tracer, None the stock's)}. The stock files are written over in Mods/WEAPON (stock_gun_sgo,
 # tools/make_stock_stores.py), so every one of these vehicles fires them, a mission's own and a call's; the stores of the
 # same gun take the same speed (_shell_sgo). EDF6AutoTurret's flak guns are its own (autoturret/tools/build.py).
-_TANK_HE = (1140.0, '120 mm M830 HEAT-MP-T (M256)', 'he')
+_TANK_HE = (900.0, '120 mm DM11 / M1147 HE-MP-T (L/44)', 'he')
 _TANK_AP = (1575.0, '120 mm M829A1 APFSDS-T (M256)', 'ap')
 _M134 = (853.0, '7.62 mm M80 ball (M240 / M134)', None)
 MUZZLE_VELOCITY: dict[str, tuple[float, str, str | None]] = {
@@ -583,7 +583,11 @@ STORES: dict[str, Store] = {
     # A main battle tank's armour-piercing round: the Blacker A's smooth-bore round (V_505TANK_CANNON01S:
     # SolidBullet01Rail, a tenth of gravity, penetrating, no blast, 350): the stock A series; at the M829A1's 1575 m/s
     # (MUZZLE_VELOCITY: the stock's 18 m a frame was 1080).
-    'AP': Store('APFSDS', 'gun', 0.0, 0.0, Shell('V_505TANK_CANNON01S.SGO', 'SolidBullet01Rail', 'ap', colour=AP_TRACER),
+    # A main battle tank's armour-piercing round: 560 base (1.6x E1 350, 1.4x E2-E9/601 400) so APFSDS beats HE on
+    # heavy armour instead of trailing it behind the request's shared multiplier (2026-12-17 ammo redesign).
+    'AP': Store('APFSDS', 'gun', 0.0, 0.0,
+                Shell('V_505TANK_CANNON01S.SGO', 'SolidBullet01Rail', 'ap',
+                      (('AmmoDamage', 560.0),), colour=AP_TRACER),
                 _local('APFSDS', 'APFSDS（徹甲弾）', 'APFSDS（穿甲彈）', 'APFSDS（穿甲弹）', 'APFSDS（철갑탄）')),
     # Its high-explosive round: the Blacker E's round (V_505TANK_CANNON01: RocketBullet01, no motor (CP[0] 1), full
     # gravity, an 8 m blast, 350): the stock E series; at the M830's 1140 m/s (MUZZLE_VELOCITY: the stock's 3 m a frame
@@ -602,7 +606,7 @@ STORES: dict[str, Store] = {
     # as before (96 frames: 1824 m); a contact sphere of 0.8 m (the HE's 1.6); orange-red.
     'HEAT': Store('HEAT-MP', 'gun', 0.0, 0.0,
                   Shell('V_505TANK_CANNON01.SGO', 'RocketBullet01', 'heat',
-                        (('AmmoSpeed', 19.0), ('AmmoGravityFactor', 0.15), ('AmmoAlive', 96.0), ('AmmoDamage', 450.0),
+                        (('AmmoSpeed', 19.0), ('AmmoGravityFactor', 0.15), ('AmmoAlive', 96.0), ('AmmoDamage', 500.0),
                          ('AmmoExplosion', 3.0), ('AmmoIsPenetration', 0.0), ('AmmoHitSizeAdjust', 0.5)),
                         colour=(3.2, 1.3, 0.5, 1.0)),
                   _local('HEAT-MP', 'HEAT-MP（多目的対戦車榴弾）', 'HEAT-MP（多用途破甲彈）', 'HEAT-MP（多用途破甲弹）',
@@ -614,8 +618,8 @@ STORES: dict[str, Store] = {
     # Only the Blacker's: the Type 10 (the 601's prototype) has no canister round.
     'CANISTER': Store('Canister', 'gun', 0.0, 0.0,
                       Shell('V_505TANK_CANNON01S.SGO', 'SolidBullet01Rail', 'canister',
-                            (('FireCount', 12.0), ('FireAccuracy', 0.07), ('AmmoSpeed', 23.5), ('AmmoAlive', 22.0),
-                             ('AmmoDamage', 40.0), ('AmmoGravityFactor', 0.5), ('AmmoSize', 0.5),
+                            (('FireCount', 18.0), ('FireAccuracy', 0.075), ('AmmoSpeed', 23.5), ('AmmoAlive', 22.0),
+                             ('AmmoDamage', 32.0), ('AmmoGravityFactor', 0.5), ('AmmoSize', 0.5),
                              ('AmmoHitSizeAdjust', 0.6)),
                             colour=(2.6, 2.2, 1.4, 1.0)),
                       _local('Canister (M1028)', 'キャニスター弾（M1028）', '霰彈（M1028）', '霰弹（M1028）',
@@ -632,7 +636,9 @@ STORES: dict[str, Store] = {
     # An infantry fighting vehicle's autocannon belts (the Grape): its AP the Grape's own smooth-bore round
     # (V_401STRIKER_CANNONS01: SolidBullet01, penetrating, 40), its HE the Grape's own bursting round
     # (V_401STRIKER_CANNON: RocketBullet01, a 5 m blast, 32); at the M242's M791 / M792 speeds (MUZZLE_VELOCITY).
-    'AC_AP': Store('AP belt', 'gun', 0.0, 0.0, Shell('V_401STRIKER_CANNONS01.SGO', 'SolidBullet01', 'ap', colour=AP_TRACER),
+    'AC_AP': Store('AP belt', 'gun', 0.0, 0.0,
+                   Shell('V_401STRIKER_CANNONS01.SGO', 'SolidBullet01', 'ap',
+                         (('AmmoDamage', 52.0),), colour=AP_TRACER),
                    _local('AP belt', 'AP弾帯（徹甲）', 'AP彈鏈（穿甲）', 'AP弹链（穿甲）', 'AP 탄띠（철갑）')),
     'AC_HE': Store('HE belt', 'gun', 0.0, 0.0, Shell('V_401STRIKER_CANNON.SGO', 'RocketBullet01', 'he'),
                    _local('HE belt', 'HE弾帯（榴弾）', 'HE彈鏈（高爆）', 'HE弹链（高爆）', 'HE 탄띠（고폭）')),
@@ -640,14 +646,18 @@ STORES: dict[str, Store] = {
     # (V603_FLAK_GLGUN01_DLC_L: GrenadeBullet01_MapNoDamage, 300 m/s, a 4 m blast, 9). Its contact sphere is 4 m
     # (AmmoSize 4 x AmmoHitSizeAdjust 1, docs/carrier-laser-re.md §3): passing within 4 m of an aircraft sets it off, a
     # proximity fuse in effect; it does not harm the map.
-    'FLAK_AP': Store('AP', 'gun', 0.0, 0.0, Shell('V603_FLAK_GUNH01_DLC_L.SGO', 'SolidBullet01', 'ap'),
+    'FLAK_AP': Store('AP', 'gun', 0.0, 0.0,
+                     Shell('V603_FLAK_GUNH01_DLC_L.SGO', 'SolidBullet01', 'ap', (('AmmoDamage', 6.0),)),
                      _local('AP belt', '徹甲弾帯', '穿甲彈鏈', '穿甲弹链', '철갑 탄띠'), group=1, barrel=0),
-    'FLAK_AP_R': Store('AP', 'gun', 0.0, 0.0, Shell('V603_FLAK_GUNH01_DLC_R.SGO', 'SolidBullet01', 'ap'),
-                     _local('AP belt', '徹甲弾帯', '穿甲彈鏈', '穿甲弹链', '철갑 탄띠'), group=1, barrel=1),
-    'FLAK_HE': Store('HE-PROX', 'gun', 0.0, 0.0, Shell('V603_FLAK_GLGUN01_DLC_L.SGO', 'GrenadeBullet01_MapNoDamage', 'he'),
+    'FLAK_AP_R': Store('AP', 'gun', 0.0, 0.0,
+                       Shell('V603_FLAK_GUNH01_DLC_R.SGO', 'SolidBullet01', 'ap', (('AmmoDamage', 6.0),)),
+                       _local('AP belt', '徹甲弾帯', '穿甲彈鏈', '穿甲弹链', '철갑 탄띠'), group=1, barrel=1),
+    'FLAK_HE': Store('HE-PROX', 'gun', 0.0, 0.0,
+                     Shell('V603_FLAK_GLGUN01_DLC_L.SGO', 'GrenadeBullet01_MapNoDamage', 'he', (('AmmoDamage', 7.0),)),
                      _local('HE proximity', '近接信管榴弾', '近炸引信高爆彈', '近炸引信高爆弹', '근접신관 고폭탄'), group=2, barrel=0),
-    'FLAK_HE_R': Store('HE-PROX', 'gun', 0.0, 0.0, Shell('V603_FLAK_GLGUN01_DLC_R.SGO', 'GrenadeBullet01_MapNoDamage', 'he'),
-                     _local('HE proximity', '近接信管榴弾', '近炸引信高爆彈', '近炸引信高爆弹', '근접신관 고폭탄'), group=2, barrel=1),
+    'FLAK_HE_R': Store('HE-PROX', 'gun', 0.0, 0.0,
+                       Shell('V603_FLAK_GLGUN01_DLC_R.SGO', 'GrenadeBullet01_MapNoDamage', 'he', (('AmmoDamage', 7.0),)),
+                       _local('HE proximity', '近接信管榴弾', '近炸引信高爆彈', '近炸引信高爆弹', '근접신관 고폭탄'), group=2, barrel=1),
     # Two native 603 holders represent alternate ammunition for the same M61 barrel cluster.
     'VULCAN_HE': Store('20 mm M61 HE', 'gun', 0.0, 0.0,
                        Shell('V603_FLAK_GLGUN01_DLC_L.SGO', 'GrenadeBullet01_MapNoDamage', 'he'),
@@ -676,7 +686,7 @@ STORES: dict[str, Store] = {
     # four tubes, on the V603's otherwise unread secondary as the BMPT's Ataka.
     'PATRIOT_SAM': Store('PAC-3', 'air', 0.0, 0.0,
                          Missile('PAC-3', Look('bullet_mediummissile01', 5.2), burn=4.0, top=1400.0, accel=450.0,
-                                 max_g=50.0, nav=4.5, life=16.0, damage=2500.0, blast=14.0, lock_range=3500.0,
+                                 max_g=50.0, nav=4.5, life=16.0, damage=2800.0, blast=1.5, lock_range=3500.0,
                                  lock_cone=0.6, lock_time=20.0),
                          _local('PAC-3', 'PAC-3', 'PAC-3', 'PAC-3', 'PAC-3'), key=FIRE_SECONDARY),
     # The PzH 2000's roof MG3 (the tester, 2026-10-28, #29: 「Pzh2000自行榴弹炮可以加个机枪或机枪位」; models/wt_pzh2000's

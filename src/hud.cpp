@@ -22,6 +22,7 @@
 // load make every one stale, as the count stands still in the menus; nothing is drawn while the game is paused (GamePaused).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "hud_internal.h"
+#include "ammo_ballistics.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -852,6 +853,11 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         FormationBanner(t,width,height,s,lines,&at);
         SweepBanner(t,width,height,s,lines,&at);
         RescueCueBanner(t,width,height,s,lines,&at);
+        {
+            wchar_t fuzeMsg[64]{};
+            if(AmmoFuzeBanner(fuzeMsg,_countof(fuzeMsg)))
+                Label(t,lines,&at,width*0.5f,height*0.5f+286.0f*s,1,kLineScale,kCyan,L"%ls",fuzeMsg);
+        }
         ModuleBanner(t,width,height,s,lines,&at);
         NetBanner(t,width,height,s,lines,&at);
         NpcPingHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);

@@ -18,6 +18,7 @@
 // Every machine makes its own effects from its own blasts (the visual and the pushes it owns); the crater is the host's
 // (terrain_destruct.cpp HostBlasts, the room's TDIG events), the building parts the host's (buildingnet).
 #include "blast_effects.h"
+#include "ammo_ballistics.h"
 #include "blast_wave.h"
 #include "terrain_destruct.h"
 #include "gpufx/gpufx.h"
@@ -63,21 +64,42 @@ constexpr double kThermalLeastRise=3.0;          // m/s: a thermal slower than t
 constexpr float kInflowLeastKg=1.0f,kInflowMostKg=1500.0f;   // what the inflow moves (never a vehicle)
 constexpr float kInflowLow=12.0f;                // m over the ground: the inflow is the surface layer's
 
-struct Read { float centre[3]; float radius,damage; std::int32_t team; ObjRef attacker; };
-struct Heard { float centre[3]; float radius,damage; std::int32_t team; WeakRef attacker; ULONGLONG frame; };
+struct Read {
+    float centre[3]; float radius,damage; std::int32_t team; ObjRef attacker;
+    blastfx::Charge charge=blastfx::Charge::tnt;
+    bool isDelay=false; double burialRatio=0.7,buildingScale=1.6;
+};
+struct Heard {
+    float centre[3]; float radius,damage; std::int32_t team; WeakRef attacker; ULONGLONG frame;
+    blastfx::Charge charge=blastfx::Charge::tnt;
+    bool isDelay=false; double burialRatio=0.7,buildingScale=1.6;
+};
+struct Meta {
+    float centre[3]{}; float radius=0.0f; ULONGLONG ms=0;
+    blastfx::Charge charge=blastfx::Charge::tnt;
+    bool isDelay=false; double burialRatio=0.7,buildingScale=1.6;
+};
+struct BurnZone {
+    float pos[3]{}; float radius=0.0f,tickDamage=0.0f; std::int32_t team=0;
+    WeakRef attacker; ULONGLONG endMs=0,nextMs=0;
+};
+constexpr std::size_t kMostBurnZones=32;
+constexpr ULONGLONG kBurnStepMs=500;
 SRWLOCK heardLock=SRWLOCK_INIT;
 std::vector<Heard> heard;              // under heardLock
 thread_local int ownHit=0;             // inside this module's own block hit
 
-struct Probe { float centre[3]; float radius; ULONGLONG ms; BlastGround g; };
+struct Probe { float centre[3]; float radius; ULONGLONG ms; BlastGround g; int surface=0; };
 SRWLOCK probeLock=SRWLOCK_INIT;        // every caller is on the game thread (docs/explosion-re.md §7); held all the same
 std::vector<Probe> probes;             // under probeLock
+std::vector<Meta> metas;               // under probeLock
 struct Block { ULONGLONG due; float at[3]; float damage; std::int32_t team; WeakRef attacker; };
 std::vector<Block> blocks;             // game thread
 struct Thermal {
     float foot[3]; blastfx::Fireball fire; ULONGLONG born,next; std::int32_t team; WeakRef attacker;
 };
 std::vector<Thermal> thermals;         // game thread
+std::vector<BurnZone> burnZones;       // game thread
 bool areaOk=false,areaChecked=false;
 
 bool SameBlast(const float* a,float ra,const float* b,float rb) noexcept {
@@ -106,8 +128,19 @@ bool IsVehicle(const void* o) noexcept {
 }
 
 // ---- the ground ---------------------------------------------------------------------------------------------------
-BlastGround ProbeGround(const float* c,float radius) noexcept {
+bool FindMeta(const float* c,float radius,Meta* out) noexcept {
+    const ULONGLONG now=GameMs();
+    AcquireSRWLockShared(&probeLock);
+    bool ok=false;
+    for(auto it=metas.rbegin();it!=metas.rend();++it) {
+        if(SameBlast(it->centre,it->radius,c,radius) && now-it->ms<=kProbeMs){*out=*it;ok=true;break;}
+    }
+    ReleaseSRWLockShared(&probeLock);
+    return ok;
+}
+BlastGround ProbeGround(const float* c,float radius,int* outSurface) noexcept {
     BlastGround g;
+    if(outSurface)*outSurface=0;
     if(!MapRayReady())return g;
     const double s=blast::CubeRootYield(radius);
     if(!(s>0.0))return g;
@@ -120,7 +153,7 @@ BlastGround ProbeGround(const float* c,float radius) noexcept {
         const float a[3]={c[0],c[1]+0.05f,c[2]},b[3]={c[0],gy-0.5f,c[2]};
         float hit[3];
         if(!(b[1]>a[1]) || MapFixedRay(a,b,hit)<0.0f) {   // soil all the way up: buried
-            g.offset=c[1]-gy;g.ground[1]=gy;soil=blastfx::SoilOf(kind);placed=true;
+            g.offset=c[1]-gy;g.ground[1]=gy;soil=blastfx::SoilOf(kind);if(outSurface)*outSurface=kind;placed=true;
         }
     }
     if(!placed) {
@@ -131,10 +164,22 @@ BlastGround ProbeGround(const float* c,float radius) noexcept {
             g.offset=(std::max)(0.0f,c[1]-hit[1]);
             std::memcpy(g.ground,hit,12);
             float ty=0.0f;int tk=0;
-            if(TerrainGroundAt(hit[0],hit[2],hit[1],&ty,&tk))soil=std::fabs(ty-hit[1])<=0.5f ? blastfx::SoilOf(tk) : blastfx::Soil::none;
-            else soil=blastfx::SoilOf(TerrainSurfaceAt(hit[0],hit[2],hit[1]));   // no dig data on this map: the plume's reading
+            if(TerrainGroundAt(hit[0],hit[2],hit[1],&ty,&tk)) {
+                if(std::fabs(ty-hit[1])<=0.5f){soil=blastfx::SoilOf(tk);if(outSurface)*outSurface=tk;}
+            } else {
+                const int surf=TerrainSurfaceAt(hit[0],hit[2],hit[1]);
+                soil=blastfx::SoilOf(surf);if(outSurface)*outSurface=surf;
+            }
         } else {
             g.offset=reach;   // nothing under it within the cratering height: an airburst
+        }
+    }
+    Meta meta{};
+    if(FindMeta(c,radius,&meta) && meta.isDelay) {
+        const float buried=-static_cast<float>(meta.burialRatio*s);
+        if(g.offset<static_cast<float>(blastfx::kNoCraterHeight*s)) {
+            g.offset=(std::min)(g.offset,buried);
+            if(soil==blastfx::Soil::none)soil=blastfx::Soil::soil;
         }
     }
     g.crater=blastfx::CraterOf(s,g.offset,soil);
@@ -143,24 +188,25 @@ BlastGround ProbeGround(const float* c,float radius) noexcept {
 }
 // The probe of this blast (made now when `make`; else only one already made), copied out. The ray is cast outside the
 // lock; two finding none at once both cast, the first kept.
-bool Find(const float* c,float radius,bool make,BlastGround* out) noexcept {
+bool Find(const float* c,float radius,bool make,BlastGround* out,int* outSurface=nullptr) noexcept {
     const ULONGLONG now=GameMs();
     const auto look=[&]() noexcept {
-        for(const Probe& p:probes)if(SameBlast(p.centre,p.radius,c,radius) && now-p.ms<=kProbeMs){*out=p.g;return true;}
+        for(const Probe& p:probes)if(SameBlast(p.centre,p.radius,c,radius) && now-p.ms<=kProbeMs){*out=p.g;if(outSurface)*outSurface=p.surface;return true;}
         return false;
     };
     AcquireSRWLockShared(&probeLock);
     bool found=look();
     ReleaseSRWLockShared(&probeLock);
     if(found || !make)return found;
-    const Probe p{{c[0],c[1],c[2]},radius,now,ProbeGround(c,radius)};
+    int surf=0;
+    const Probe p{{c[0],c[1],c[2]},radius,now,ProbeGround(c,radius,&surf),surf};
     AcquireSRWLockExclusive(&probeLock);
     found=look();
     if(!found) {
         probes.erase(std::remove_if(probes.begin(),probes.end(),[now](const Probe& q){return now-q.ms>kProbeMs;}),probes.end());
         if(probes.size()>=kMostProbes)probes.erase(probes.begin());
         try { probes.push_back(p); } catch(...) {}
-        *out=p.g;
+        *out=p.g;if(outSurface)*outSurface=p.surface;
     }
     ReleaseSRWLockExclusive(&probeLock);
     return true;
@@ -168,6 +214,7 @@ bool Find(const float* c,float radius,bool make,BlastGround* out) noexcept {
 void ClearProbes() noexcept {
     AcquireSRWLockExclusive(&probeLock);
     probes.clear();
+    metas.clear();
     ReleaseSRWLockExclusive(&probeLock);
 }
 
@@ -193,6 +240,15 @@ void BlockHit(Block& b) noexcept {
     bool any=false;
     // Not a blast, by mark (not only by its size under the wave's least radius): the wave does not take it, terrain
     // OnArea neither keeps it here nor digs the model's crater, and its flags 0 dig no stock one (DemolitionStrength 0).
+    ++ownHit;
+    BlastWaveNotBlastBegin();
+    __try { reinterpret_cast<AreaFn>(image+kAreaDamage)(gdi,&any,nullptr,nullptr); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    BlastWaveNotBlastEnd();
+    --ownHit;
+}
+
+void CallAreaDamage(unsigned char* gdi) noexcept {
+    bool any=false;
     ++ownHit;
     BlastWaveNotBlastBegin();
     __try { reinterpret_cast<AreaFn>(image+kAreaDamage)(gdi,&any,nullptr,nullptr); } __except(EXCEPTION_EXECUTE_HANDLER){}
@@ -337,26 +393,71 @@ void ThermalPush(const Thermal& th,const blastfx::Thermal& s,double dt) noexcept
 
 void Start(const Heard& h) noexcept {
     BlastGround found;
-    if(!Find(h.centre,h.radius,true,&found) || !found.known)return;
+    int surf=0;
+    if(!Find(h.centre,h.radius,true,&found,&surf) || !found.known)return;
     const BlastGround* g=&found;
     EjectaPuffs(h,*g);
     const double s=blast::CubeRootYield(h.radius);
+    Meta meta{};
+    const bool hasMeta=FindMeta(h.centre,h.radius,&meta);
+    const blastfx::Charge charge=hasMeta ? meta.charge : h.charge;
+    const blastfx::Fireball fb=blastfx::FireballOf(s,charge);
+    if(charge==blastfx::Charge::thermobaric && fb.radius>0.0) {
+        gpufx::ModelPuffEvent e;
+        std::memcpy(e.pos,h.centre,12);
+        e.vel[1]=2.0f;
+        e.size=std::clamp(static_cast<float>(fb.radius),1.0f,40.0f);
+        e.spread=e.size*0.35f;e.count=8;e.kind=gpufx::ModelPuff::fireball;
+        gpufx::QueueModelPuff(e);
+        e.kind=gpufx::ModelPuff::flash;e.count=3;e.size*=0.65f;
+        gpufx::QueueModelPuff(e);
+    } else if(charge==blastfx::Charge::incendiary && h.attacker) {
+        const double dur=blastfx::BurnSeconds(surf);
+        if(dur>0.0) {
+            if(burnZones.size()>=kMostBurnZones)burnZones.erase(burnZones.begin());
+            const ULONGLONG now=GameMs();
+            const float rad=std::clamp(h.radius*0.65f,1.5f,18.0f);
+            const float tickDmg=(std::max)(1.0f,h.damage*0.04f);   // gentle DOT per 0.5 s tick
+            try { burnZones.push_back(BurnZone{{g->ground[0],g->ground[1]+0.3f,g->ground[2]},rad,tickDmg,h.team,h.attacker,
+                                               now+static_cast<ULONGLONG>(dur*1000.0),now+kBurnStepMs}); } catch(...) {}
+        }
+    }
     if(!blastfx::HasThermal(s*s*s) || g->offset<-0.5f*static_cast<float>(s))return;   // a deep charge makes no fireball
     if(thermals.size()>=kMostThermals)thermals.erase(thermals.begin());
-    Thermal th{{g->ground[0],g->ground[1],g->ground[2]},blastfx::FireballOf(s,blastfx::Charge::tnt),GameMs(),0,h.team,WeakRef(h.attacker)};
+    Thermal th{{g->ground[0],g->ground[1],g->ground[2]},fb,GameMs(),0,h.team,WeakRef(h.attacker)};
     thermals.push_back(std::move(th));
-    Log("BLASTFX thermal: %.0f kg TNT, fireball %.1f m, rising at %.1f m/s",s*s*s,thermals.back().fire.radius,
-        blastfx::ThermalAt(thermals.back().fire,0.0).rise);
+    Log("BLASTFX thermal: %.0f kg TNT (charge %u), fireball %.1f m, rising at %.1f m/s",s*s*s,
+        static_cast<unsigned>(charge),thermals.back().fire.radius,blastfx::ThermalAt(thermals.back().fire,0.0).rise);
 }
 }  // namespace
+
+void BlastEffectsSetMeta(const float centre[3],float radius,blastfx::Charge charge,bool isDelay,
+                         double burialRatio,double buildingScale) noexcept {
+    if(!centre || !(radius>=kLeastRadius))return;
+    const ULONGLONG now=GameMs();
+    Meta m{{centre[0],centre[1],centre[2]},radius,now,charge,isDelay,burialRatio,buildingScale};
+    AcquireSRWLockExclusive(&probeLock);
+    metas.erase(std::remove_if(metas.begin(),metas.end(),[now](const Meta& q){return now-q.ms>kProbeMs;}),metas.end());
+    bool updated=false;
+    for(Meta& q:metas)if(SameBlast(q.centre,q.radius,centre,radius)){q=m;updated=true;break;}
+    if(!updated) {
+        if(metas.size()>=kMostProbes)metas.erase(metas.begin());
+        try { metas.push_back(m); } catch(...) {}
+    }
+    ReleaseSRWLockExclusive(&probeLock);
+}
 
 void BlastEffectsArea(const unsigned char* gdi) noexcept {
     if(ownHit>0 || !BlastWaveCaptures(gdi))return;
     Read r{};
     if(!ReadGdi(gdi,&r))return;
     if(!(r.radius>=kLeastRadius) || !std::isfinite(r.centre[0]+r.centre[1]+r.centre[2]+r.radius+r.damage))return;
+    r.charge=AmmoChargeOfGdi(gdi,r.radius,&r.isDelay,&r.burialRatio,&r.buildingScale);
+    if(r.charge!=blastfx::Charge::tnt || r.isDelay)
+        BlastEffectsSetMeta(r.centre,r.radius,r.charge,r.isDelay,r.burialRatio,r.buildingScale);
     // The attacker's weak count taken now, while the GDI's own reference holds its control block.
-    Heard h{{r.centre[0],r.centre[1],r.centre[2]},r.radius,r.damage,r.team,WeakRef(r.attacker),GameFrame()};
+    Heard h{{r.centre[0],r.centre[1],r.centre[2]},r.radius,r.damage,r.team,WeakRef(r.attacker),GameFrame(),
+            r.charge,r.isDelay,r.burialRatio,r.buildingScale};
     AcquireSRWLockExclusive(&heardLock);
     bool twice=false;
     for(const Heard& o:heard)twice=twice || (o.frame==h.frame && SameBlast(o.centre,o.radius,h.centre,h.radius));
@@ -386,6 +487,9 @@ blast::PropagationSample BlastGroundCoupled(const float centre[3],float stockRad
 bool BlastModelJudgesParts(const unsigned char* gdi) noexcept { return BlastModelOwnsCrater(gdi); }
 
 bool BlastModelBreaksPart(const float centre[3],float stockRadius,float range,const float lo[3],const float hi[3],float mass) noexcept {
+    Meta meta{};
+    if(FindMeta(centre,stockRadius,&meta) && meta.isDelay && meta.buildingScale>1.0)
+        return blastfx::PartBreaksAt(range,stockRadius*std::cbrt(meta.buildingScale),1.0,blastfx::PartThickness(lo,hi,mass));
     BlastGround g;   // the settle's: the wave's probe (none: the whole air blast)
     const double fraction=Find(centre,stockRadius,false,&g) && g.known ? g.airFraction : 1.0;
     return blastfx::PartBreaksAt(range,stockRadius,fraction,blastfx::PartThickness(lo,hi,mass));
@@ -412,6 +516,35 @@ void BlastEffectsTick() noexcept {
         if(MapFixedRay(a,z,hit)>=0.0f)b.at[1]=hit[1]+0.3f;
         BlockHit(b);
     }
+    for(std::size_t i=0;i<burnZones.size();) {
+        BurnZone& z=burnZones[i];
+        if(ms>=z.endMs || !objref::ExistsHeld(z.attacker)){burnZones.erase(burnZones.begin()+static_cast<std::ptrdiff_t>(i));continue;}
+        if(ms>=z.nextMs) {
+            z.nextMs=ms+kBurnStepMs;
+            gpufx::ModelPuffEvent e;
+            std::memcpy(e.pos,z.pos,12);
+            e.vel[1]=1.2f;e.size=std::clamp(z.radius*0.25f,0.4f,2.5f);e.spread=z.radius*0.65f;e.count=3;e.kind=gpufx::ModelPuff::fireball;
+            gpufx::QueueModelPuff(e);
+            if(areaOk) {
+                alignas(16) unsigned char gdi[kGdiSize]={};
+                const ObjRef who=z.attacker.Ref();
+                std::memcpy(gdi+kGdiAttacker,&who.obj,8);
+                std::memcpy(gdi+kGdiAttackerCtrl,&who.ctrl,8);
+                std::memcpy(gdi+kGdiTeam,&z.team,4);
+                const float c[4]={z.pos[0],z.pos[1],z.pos[2],1.0f},imp[4]={0.0f,0.0f,0.0f,1.0f};
+                std::memcpy(gdi+kGdiCentre,c,16);
+                std::memcpy(gdi+kGdiImpulse,imp,16);
+                std::memcpy(gdi+kGdiDamage,&z.tickDamage,4);
+                std::memcpy(gdi+kGdiRadius,&z.radius,4);
+                const std::uint16_t flags=0;
+                std::memcpy(gdi+kGdiFlags,&flags,2);
+                const float half=0.5f,one=1.0f;
+                std::memcpy(gdi+0x64,&half,4);std::memcpy(gdi+0x68,&one,4);
+                CallAreaDamage(gdi);
+            }
+        }
+        ++i;
+    }
     for(std::size_t i=0;i<thermals.size();) {
         Thermal& th=thermals[i];
         const double age=static_cast<double>(ms-th.born)*0.001;
@@ -435,6 +568,7 @@ void ResetBlastEffects() noexcept {
     heard.clear();
     ReleaseSRWLockExclusive(&heardLock);
     blocks.clear();
+    burnZones.clear();
     thermals.clear();
     ClearProbes();
 }

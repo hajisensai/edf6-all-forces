@@ -13,6 +13,7 @@ unsigned char* PlayerHuman() noexcept { return nullptr; }
 int VehicleClassOf(const void* object) noexcept { return At<std::uintptr_t>(object,0)==1 ? 0 : -1; }
 bool testJet=false,testSub=false,testFlightSupported=false;
 bool IsJet(const void*) noexcept { return testJet; }
+float AmmoDirectDamageScale(const unsigned char*,const void*) noexcept { return 1.0f; }
 bool PlayerJetBoardingSupported(const void*) noexcept { return testFlightSupported; }
 bool IsSub(const void*) noexcept { return testSub; }
 bool HumanOnFoot(const unsigned char*) noexcept { return true; }

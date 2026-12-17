@@ -17,6 +17,9 @@ void BlastEffectsTick() noexcept;
 // A new mission: every block in flight and every thermal dropped.
 void ResetBlastEffects() noexcept;
 
+// Any thread: records charge kind and delay-fuse metadata for a blast before ProbeGround / Start runs.
+void BlastEffectsSetMeta(const float centre[3],float radius,blastfx::Charge charge,bool isDelay,
+                         double burialRatio,double buildingScale) noexcept;
 // Any thread: 0x542860's head (terrain_destruct.cpp OnArea) hands every area hit here first. Kept when the model
 // captures it as a blast (blast_wave.h BlastWaveArmed, not a direct hit nor a burning area's tick, not this module's own
 // block hits).

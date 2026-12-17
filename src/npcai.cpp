@@ -5785,7 +5785,7 @@ void AimIndependentSecondary(unsigned char* v,unsigned index,const void* target,
 unsigned char* CrewMainGun(unsigned char* v,unsigned index,const void* target,float distance,bool airborne) {
     PayloadFire fire=PayloadFire::other;
     if(!target){NpcPayloadSelect(v,index,0.0f,false,&fire);return nullptr;}   // the old pick's redirect cleared
-    unsigned char* w=NpcPayloadSelect(v,index,distance,airborne,&fire,AimOf(target));
+    unsigned char* w=NpcPayloadSelect(v,index,distance,airborne,&fire,AimOf(target),target);
     if(w && WeaponHoldsFire(v,target,w))w=nullptr;
     if(w)AimSelectedGunner(v,index,target,w,fire);
     return w;

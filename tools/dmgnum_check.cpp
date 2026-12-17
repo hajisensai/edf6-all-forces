@@ -58,12 +58,15 @@ void Colours() {
     Check(Same(Fill(c,Kind::normal,true),FromRgb(0x80C0FF)),"an ally's normal: the ally colour");
     Check(Same(Fill(c,Kind::weak,true),FromRgb(0xFFC800)),"an ally's weak spot: the weak colour");
     Check(Same(Fill(c,Kind::friendly,true),FromRgb(0xFF4040)),"an ally's friendly fire: the friendly colour");
+    Check(Same(Fill(c,Kind::noPen,false),FromRgb(0x9098A0)),"mine, no-pen: steel-grey");
+    Check(Same(Fill(c,Kind::noPen,true),FromRgb(0x9098A0)),"ally, no-pen: steel-grey");
     c.tint=false;
     Check(Same(Fill(c,Kind::weak,false),kStockFill),"tint off: mine stock white");
     Check(Same(Fill(c,Kind::friendly,false),kStockFill),"tint off: mine friendly stock white");
+    Check(Same(Fill(c,Kind::noPen,false),kStockFill),"tint off: mine no-pen stock white");
     Check(Same(Fill(c,Kind::friendly,true),FromRgb(0x80C0FF)),"tint off: an ally's in the ally colour");
     const Colors d;
-    Check(d.tint && d.weak==0xFFC800 && d.friendly==0xFF4040 && d.ally==0xFFFFFF,"the defaults (the ini's)");
+    Check(d.tint && d.weak==0xFFC800 && d.friendly==0xFF4040 && d.ally==0xFFFFFF && d.noPen==0x9098A0,"the defaults (the ini's)");
     Check(Same(kStockSecond,Rgba{0.0f,0.0f,0.0f,1.0f}),"the stock second colour");
 }
 

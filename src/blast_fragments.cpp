@@ -13,8 +13,10 @@
 // their mass, vehicles and the rest by their mass's envelope), kPartArea for a part the physics does not move (a Deroy's
 // foot, a mothership's gun).
 #include "blast_fragments.h"
+#include "ammo_ballistics.h"
 #include "damagestats.h"
 #include "edf_layout.h"
+#include "edf/host.h"
 #include "memory.h"
 #include "gravity.h"
 #include "heli.h"
@@ -64,6 +66,13 @@ constexpr std::uint32_t kTdHuman=0x2016A98,kTdVehicle=0x2006480,kTdInsect=0x202A
 // The hard ones: the Deroy and its feet, the drones, the ships, the fortress and its parts, the time ship.
 constexpr std::uint32_t kTdHard[]={0x2029A90,0x2029CD0,0x2044D00,0x2043428,0x2043648,0x2040A38,0x2041560,0x2041170,
                                    0x203EA08,0x203EA30,0x2016A70};
+constexpr std::size_t kColHierarchy=0x10,kHierBases=0x8,kHierArray=0xC,kTypeName=0x10,kVehMass=0x1710;
+constexpr const char* kLightHardNames[]={
+    ".?AVSoldierDroneBase@@",".?AVUfoSmall507@@",".?AVUfoSmall515@@",".?AVEDF6_SpinnerUfo@@",
+    ".?AVEDF6_BerserkerBase@@",".?AVDropBoat512@@"};
+constexpr const char* kHeavyVehicleNames[]={
+    ".?AVVehicle505_Tank@@",".?AVVehicle601_Tank@@",".?AVVehicle404_Tank@@",".?AVVehicle403_Tank@@"};
+constexpr float kHeavyFlakMassKg=55000.0f;   // Apocalypse (60 t), Sturmtiger / PzH 2000 on V603 hull (Kepler 47.5 t stays light)
 // The area (m^2) a part the physics does not move shows the burst: a Deroy's foot, a gun turret, a hull panel (the order
 // of a car's side; the hit record is the one part's).
 constexpr double kPartArea=4.0;
@@ -80,9 +89,48 @@ bool IsGuarded(const void* o,std::uint32_t td) noexcept {
     __try { return Is(o,td); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
+enum class RttiHint : std::uint8_t { none, lightHard, heavyVehicle };
+RttiHint InspectRtti(const unsigned char* vt) noexcept {
+    if(vt<image+8 || vt>=image+edf::kImageSize || !Readable(vt-8,8))return RttiHint::none;
+    const auto col=*reinterpret_cast<const unsigned char* const*>(vt-8);
+    if(!Readable(col,kColHierarchy+4))return RttiHint::none;
+    const std::uint32_t hd=At<std::uint32_t>(col,kColHierarchy);
+    if(!hd || hd+kHierArray+4>=edf::kImageSize)return RttiHint::none;
+    const std::uint32_t bases=At<std::uint32_t>(image+hd,kHierBases),array=At<std::uint32_t>(image+hd,kHierArray);
+    if(bases>64 || array+bases*4>=edf::kImageSize)return RttiHint::none;
+    for(std::uint32_t i=0;i<bases;++i) {
+        const std::uint32_t bcd=At<std::uint32_t>(image+array,4*i);
+        if(!bcd || bcd+4>=edf::kImageSize)continue;
+        const std::uint32_t td=At<std::uint32_t>(image+bcd,0);
+        if(!td || td+kTypeName+48>=edf::kImageSize)continue;
+        const char* name=reinterpret_cast<const char*>(image+td+kTypeName);
+        for(const char* n:kHeavyVehicleNames)if(std::strcmp(name,n)==0)return RttiHint::heavyVehicle;
+        for(const char* n:kLightHardNames)if(std::strcmp(name,n)==0)return RttiHint::lightHard;
+    }
+    return RttiHint::none;
+}
+RttiHint HintOf(const void* o) noexcept {
+    struct Slot { const unsigned char* vt; RttiHint hint; };
+    static thread_local Slot cache[64]{};
+    const auto vt=At<const unsigned char*>(o,0);
+    if(!vt)return RttiHint::none;
+    const std::size_t h=(reinterpret_cast<std::uintptr_t>(vt)>>4)&63u;
+    for(std::size_t i=0;i<64;++i) {
+        Slot& s=cache[(h+i)&63u];
+        if(s.vt==vt)return s.hint;
+        if(!s.vt){s=Slot{vt,InspectRtti(vt)};return s.hint;}
+    }
+    return InspectRtti(vt);
+}
+
 Armour ClassifyRaw(const void* o) noexcept {
     if(Is(o,kTdHuman))return Armour::human;
-    if(Is(o,kTdVehicle))return Armour::vehicle;
+    if(Is(o,kTdVehicle)) {
+        if(HintOf(o)==RttiHint::heavyVehicle)return Armour::vehicleHeavy;
+        if(Readable(o,kVehMass+4) && At<float>(o,kVehMass)>=kHeavyFlakMassKg)return Armour::vehicleHeavy;
+        return Armour::vehicle;
+    }
+    if(HintOf(o)==RttiHint::lightHard)return Armour::hardLight;
     if(Is(o,kTdSpider) || Is(o,kTdNephila))return Armour::medium;
     if(Is(o,kTdInsect) || Is(o,kTdMerman) || Is(o,kTdSquid))return Armour::soft;
     if(Is(o,kTdHumanoid))return Armour::medium;
@@ -94,7 +142,8 @@ Armour Classify(const void* o) noexcept {
     Armour a=Armour::none;
     __try { a=ClassifyRaw(o); } __except(EXCEPTION_EXECUTE_HANDLER){return Armour::none;}
     // A weak part of a hull (dmgnum's weak-part classes: a joint, a hatch, a core) is open to the pieces.
-    if((a==Armour::hard || a==Armour::vehicle || a==Armour::kaiju) && WeakPartObject(static_cast<const unsigned char*>(o)))
+    if((a==Armour::hard || a==Armour::hardLight || a==Armour::vehicle || a==Armour::vehicleHeavy || a==Armour::kaiju) &&
+       WeakPartObject(static_cast<const unsigned char*>(o)))
         a=Armour::exposed;
     return a;
 }
@@ -175,10 +224,15 @@ const unsigned char* SourceGdi(void* returnSlot) noexcept {
 
 Burst ReadBurst(const unsigned char* sourceGdi,float radius) noexcept {
     Burst b;
-    if(!sourceGdi || !ReadRound(sourceGdi-kRoundGdi,radius,&b))return Burst{};
-    AmmoKind k=AmmoKind::he;
-    if(const void* w=RoundWeapon(sourceGdi); w && WeaponAmmo(w,&k))b.kind=k;
-    b.read=true;
+    if(!sourceGdi)return b;
+    const bool roundOk=ReadRound(sourceGdi-kRoundGdi,radius,&b);
+    if(AmmoFillBurst(sourceGdi,radius,&b)) {
+        b.read=true;
+    } else if(roundOk) {
+        AmmoKind k=AmmoKind::he;
+        if(const void* w=RoundWeapon(sourceGdi); w && WeaponAmmo(w,&k))b.kind=k;
+        b.read=true;
+    }
     return b;
 }
 
@@ -223,6 +277,9 @@ bool WeaponAmmo(const void* weapon,AmmoKind* out) noexcept {
         return true;
     }
     return false;
+}
+Armour ClassifyTarget(const void* target) noexcept {
+    return target && Readable(target,8) ? Classify(target) : Armour::none;
 }
 void ResetFragments() noexcept { settings.clear(); }
 
