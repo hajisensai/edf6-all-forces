@@ -54,6 +54,13 @@ bool FriendInLine(const float*,const float*,const void*) noexcept { return false
 bool GunnerAirTarget(const void*) noexcept { return false; }
 bool ReadRound(const unsigned char*,RoundModel* out) noexcept { *out={};return false; }
 namespace audio { void LockTone(int,float,const void*,const void*) noexcept {} }
+namespace blastfrag { Armour ClassifyTarget(const void*) noexcept { return Armour::none; } }
+bool AmmoBallisticsActive() noexcept { return false; }
+ammo::Profile AmmoProfileOfWeapon(const unsigned char*) noexcept { return {}; }
+bool AmmoWeaponFuzeTag(const void*,bool,wchar_t*,std::size_t) noexcept { return false; }
+bool AmmoCycleWeaponFuze(unsigned char*,unsigned,unsigned char*) noexcept { return false; }
+void AmmoVehicleNetTick(unsigned char*,unsigned,bool,unsigned char* const*,int) noexcept {}
+int AmmoCountNearbyEnemies(const float[3],std::int32_t,float) noexcept { return 0; }
 }
 namespace edf { bool MeanMuzzle(const unsigned char*,std::uint64_t,float*,float*) noexcept { return false; } }
 namespace {

@@ -13,6 +13,7 @@
 #include "scene.h"
 #include "payload.h"
 #include "damagestats.h"
+#include "ammo_ballistics.h"
 #include "dmgnum.h"
 #include "memory.h"
 #include <cstddef>
@@ -74,6 +75,7 @@ void ShowNumber(unsigned char* notice,unsigned char* victim,unsigned char* gdi,c
             // Friendly fire takes precedence; a multiplier alone may already identify a weak hit.
             kind=dmgnum::Classify(frame[kFrameFriendly]!=0,At<float>(frame,kFramePart),false);
             if(kind==dmgnum::Kind::normal && WeakPartObject(victim))kind=dmgnum::Kind::weak;
+            if(kind==dmgnum::Kind::normal && AmmoWasNoPenHit(victim))kind=dmgnum::Kind::noPen;
             if(kind!=dmgnum::Kind::normal) {
                 Store(notice,dmgnum::Fill(colors,kind,false));
                 ++tinted;

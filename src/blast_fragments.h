@@ -13,6 +13,7 @@
 // do not settle the target: docs/explosion-re.md §4); the pieces push nothing. Every machine draws the same pieces for
 // the same burst (the seed), only the settling machine's count.
 #pragma once
+#include "blast_effects_logic.h"
 #include "blast_fragments_logic.h"
 #include <cstdint>
 
@@ -24,6 +25,24 @@ struct Burst {
     Casing casing=Casing::none;
     AmmoKind kind=AmmoKind::he;
     Motion motion{};
+    blastfx::Charge charge=blastfx::Charge::tnt;
+    std::uint8_t warhead=0;     // ammo::Warhead
+    std::uint8_t fuze=0;        // ammo::Fuze
+    bool isShapedCharge=false;
+    bool isDelay=false;
+    const void* primaryTarget=nullptr;
+    float primaryNormal[3]{0.0f,1.0f,0.0f};
+    double penMm=0.0;
+    double jetShare=0.0;
+    double splashShare=1.0;
+    double spallShare=0.0;
+    double spallRadius=0.0;
+    double spallCos=0.8;
+    double weakMultiplier=1.0;
+    double noPenFloor=0.15;
+    double delayBurialRatio=0.7;
+    double delaySeconds=0.0;
+    double delayBuildingScale=1.6;
 };
 // The source GDI of the explosion whose target 0x542FD4 is enqueuing: `returnSlot` the enqueue hook's
 // _AddressOfReturnAddress() (the stub jumps to the hook: its return is 0x542FD9, the caller's frame right above it,
@@ -52,6 +71,8 @@ void SetWeaponAmmo(const void* weapon,AmmoKind kind) noexcept;
 void ClearWeaponAmmo(const void* weapon) noexcept;
 // The kind `weapon` is set to (false: none set: HE).
 bool WeaponAmmo(const void* weapon,AmmoKind* out) noexcept;
+// The shared RTTI armour classifier (used by blast_fragments, ammo_ballistics, and NPC ammo selection).
+Armour ClassifyTarget(const void* target) noexcept;
 // A new mission (blast_wave.cpp ResetBlastWave): every setting dropped (the weapons are new objects).
 void ResetFragments() noexcept;
 

@@ -37,6 +37,7 @@
 #include "subcarrier.h"
 #include "turretcam_api.h"
 #include "vhud.h"
+#include "ammo_ballistics.h"
 #include "payload.h"
 #include "proteus.h"
 #include "npcai.h"
@@ -438,6 +439,10 @@ void StockHudFrame(unsigned char* v) noexcept {
             // OtherTriggerSight: the Titan's Requiem cannon while its machine gun is picked).
             // V605's cannon while the Balam's marker draws its sweep (barga_aim.cpp): not one more point for the live muzzle.
             Arm(w,!r.heli && (a.coFired || a.armed) && !BargaOwnsCannon(w),a,(w==sight || a.armed) && !(HighCamOn(v) || TurretCamHighTransition(v)),antiAir);
+            a.fuze[0]=0;
+            const char* clsName=VehicleClassName(v);
+            const bool is505=clsName && std::strcmp(clsName,"505_Tank")==0;
+            AmmoWeaponFuzeTag(w,is505,a.fuze,_countof(a.fuze));
             a.side=SideOf(v,seat,holders[i]);
             if(!r.aimOk && a.aimed){std::memcpy(r.aim,a.bore,12);r.aimOk=true;}
         }

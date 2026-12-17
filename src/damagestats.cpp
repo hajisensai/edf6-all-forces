@@ -21,6 +21,7 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "ammo_ballistics.h"
 #include "jet.h"
 #include "dmgnum.h"
 #include "edf/host.h"
@@ -484,14 +485,22 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
     unsigned char* const round=spawnNext(mgr,matrix,factory,param);
-    if(round && param && (On() || VehiclerLogisticsWanted())) {
-        __try { TagRound(round,param); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    const bool ammoOn=AmmoBallisticsActive();
+    if(round && param && (On() || VehiclerLogisticsWanted() || ammoOn)) {
+        const unsigned char* weapon=nullptr;
+        __try {
+            TagRound(round,param);
+            if(ammoOn)weapon=WeaponOfParam(param);
+        } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        if(weapon)AmmoOnSpawn(round,weapon);
     }
     return round;
 }
 std::uintptr_t __fastcall SettleHook(unsigned char* queue,void* flag,void* hitSet,std::uintptr_t r9) noexcept {
     const Settling s(queue+kQueueGdi);
-    return settleNext(queue,flag,hitSet,r9);
+    const std::uintptr_t r=settleNext(queue,flag,hitSet,r9);
+    if(queue && AmmoBallisticsActive())AmmoAfterSettle(queue-0x6E0);
+    return r;
 }
 void* __fastcall AreaHook(unsigned char* gdi,void* flag,void* hitSet,float radius,std::uint32_t frame,void* ignore,void* list) noexcept {
     const Settling s(gdi);

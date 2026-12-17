@@ -221,6 +221,30 @@ int main() {
         Check(BlastFactor(Armour::medium,calib,r0)>BlastFactor(Armour::hard,calib,r0),"the harder the hull, the less");
     }
 
+    // Absolute P-I overpressure (2026-12-17): separates small-calibre HE from heavy artillery, keeping kBlastNoPenFloor
+    // on close high-pressure hits and 0 further out.
+    {
+        Check(kFragMost==1.4,"fragment cap lowered to 1.4x stock");
+        Check(IsSoftArmour(Armour::soft) && IsSoftArmour(Armour::human) && !IsSoftArmour(Armour::medium),"soft helper");
+        Check(CanRicochetArmour(Armour::hard) && CanRicochetArmour(Armour::vehicle) && CanRicochetArmour(Armour::vehicleHeavy) &&
+              !CanRicochetArmour(Armour::soft) && !CanRicochetArmour(Armour::hardLight),"ricochet helper");
+        const auto w20=crew::blast::FreeField(0.0,0.6);
+        const auto w30=crew::blast::FreeField(0.0,1.2);
+        const auto w120=crew::blast::FreeField(0.0,8.0);
+        const auto w155=crew::blast::FreeField(0.0,28.0);
+        const auto w380=crew::blast::FreeField(0.0,40.0);
+        const auto wFar=crew::blast::FreeField(8.0,8.0);
+        Check(AbsoluteBlastFactor(Armour::soft,w20.ps,w20.impulse)==1.0,"20 mm HE hits soft for full blast");
+        Check(Within(AbsoluteBlastFactor(Armour::hard,w20.ps,w20.impulse),kBlastNoPenFloor,1e-9),"20 mm HE direct hits hard at floor");
+        Check(Within(AbsoluteBlastFactor(Armour::vehicleHeavy,w30.ps,w30.impulse),kBlastNoPenFloor,1e-9),"30 mm HE direct hits MBT at floor");
+        Check(AbsoluteBlastFactor(Armour::hard,w120.ps,w120.impulse)>kBlastNoPenFloor &&
+              AbsoluteBlastFactor(Armour::hard,w120.ps,w120.impulse)<0.6,"120 mm HE is reduced against heavy armour");
+        Check(AbsoluteBlastFactor(Armour::vehicleHeavy,w155.ps,w155.impulse)>0.4,"155 mm overpressures heavy armour");
+        Check(AbsoluteBlastFactor(Armour::vehicleHeavy,w380.ps,w380.impulse)>AbsoluteBlastFactor(Armour::vehicleHeavy,w155.ps,w155.impulse),
+              "380 mm overpressures heavy armour more than 155 mm");
+        Check(AbsoluteBlastFactor(Armour::vehicleHeavy,wFar.ps,wFar.impulse)==0.0,"distant low-pressure wave has no floor on MBT");
+    }
+
     std::printf("blast_fragments_logic: %d checks passed\n",checks);
     return 0;
 }

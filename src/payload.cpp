@@ -48,6 +48,7 @@
 #include "netprobe.h"
 #include "vhud.h"
 #include "payload.h"
+#include "ammo_ballistics.h"
 #include <algorithm>
 #include "npcai.h"
 #include "support_call.h"
@@ -705,7 +706,8 @@ bool PlayerKeyHeld(const unsigned char* seat,int vk,int mask) noexcept {
 // muzzle's line and no friend in that line: `target`, or with none (an auto turret) any enemy of the vehicle's. A coax's
 // reach is its own, at most kCoaxNpcM (a 7.62 mm's point-target reach), any target; another gun's is NpcWeaponCandidate's.
 // It aims nothing: it fires along its holder's bone, which the seat's turret turns.
-bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank) noexcept;
+bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank,
+                        blastfrag::Armour targetArmour=blastfrag::Armour::none,int crowdCount=0) noexcept;
 struct LaidOn { const unsigned char* v; const unsigned char* w; float muzzle[3],dir[3]; LineBlocked blocked; float cone,reach; bool hit; };
 bool Laid(LaidOn& l,const void* object,const float* aim) noexcept {
     const float to[3]={aim[0]-l.muzzle[0],aim[1]-l.muzzle[1],aim[2]-l.muzzle[2]};
@@ -972,7 +974,7 @@ void PayloadFrame(unsigned char* v) noexcept {
         ApplyRemotePicks(v);
     }
     const int seat=PlayerSeatOf(v);
-    if(seat<0){if(sightPick.vehicle.Is(v))sightPick=SightPick{};ClearChoiceContext(v);return;}
+    if(seat<0){if(sightPick.vehicle.Is(v))sightPick=SightPick{};ClearChoiceContext(v);AmmoVehicleNetTick(v,0,false,nullptr,0);return;}
     const stepfresh::Step step=stepfresh::Now();
     Pick* const p=PickFor(v,static_cast<unsigned>(seat),step);
     if(!p)return;
@@ -1026,6 +1028,17 @@ void PayloadFrame(unsigned char* v) noexcept {
     }
     autoTurretHeld=autoDown;
     r.autoOn=AutoTurretsOn();
+    {
+        static bool fuzeKeyHeld=false;
+        unsigned char* const sightW=PayloadSightPicked(v,static_cast<unsigned>(seat));
+        const bool is505=c==Class::tank505;
+        const bool fuzeDown=sightW && PlayerKeyHeld(s,Cfg().ammoFuzeKey,Cfg().ammoFuzeButton);
+        if(fuzeDown && !fuzeKeyHeld && !fresh)AmmoCycleWeaponFuze(v,static_cast<unsigned>(seat),sightW);
+        fuzeKeyHeld=fuzeDown || fresh;
+        r.fuzeTag[0]=0;
+        if(sightW)AmmoWeaponFuzeTag(sightW,is505,r.fuzeTag,_countof(r.fuzeTag));
+        AmmoVehicleNetTick(v,static_cast<unsigned>(seat),true,ws,r.count);
+    }
     SeatIntent in{};
     in.second=in.coax=secondary && !MapHoldsKeys();
     in.keys[kSeatTriggerKey]=primary && !MapHoldsKeys();   // a gunner seat's own weapons (ControlOf)
@@ -1038,7 +1051,8 @@ void PayloadFrame(unsigned char* v) noexcept {
 }
 
 namespace {
-bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank) noexcept {
+bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank,
+                        blastfrag::Armour targetArmour,int crowdCount) noexcept {
     if(!(At<float>(w,0x89C)>0.0f))return false; // healers never target enemies
     float muzzle[3],dir[3];RoundModel m{};
     if(!edf::MeanMuzzle(w,64,muzzle,dir) || !ReadRound(w,&m) || m.kind==RoundKind::none)return false;
@@ -1068,6 +1082,13 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
     // flak's proximity HE flies the stock grenade class (rounds.cpp calls it lobbed) and is meant for aircraft.
     const bool lobbed=m.lobbed && !(spec && spec->role==StoreRole::gun);
     if(airborne && lobbed)return false;   // a lobbed round cannot meet an aircraft
+    // Score using ammo ballistics when active and target armour is known; fallback to the legacy blast-bias rank.
+    if(AmmoBallisticsActive()) {
+        const ammo::Profile prof=AmmoProfileOfWeapon(w);
+        const int pref=role.prefer==edf::Prefer::ground ? 1 : (role.prefer==edf::Prefer::air ? -1 : 0);
+        *rank=ammo::NpcAmmoScore(prof,targetArmour,distance,airborne,crowdCount,m.kind==RoundKind::homing,blast,pref);
+        return true;
+    }
     // Guided fire at long range, direct fire close up, splash against ground targets.
     *rank=m.kind==RoundKind::homing ? (distance>150.0f ? 4.0f : 2.0f) : airborne ? 3.0f : blast>0.0f ? 3.5f : 2.5f;
     // A gun's preferred side (EDF6AutoTurret's role table) ranks it, never forbids it: the Kepler's flak guns are its
@@ -1080,7 +1101,8 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
 // Select only loaded weapons already attached to this seat. The native caller owns
 // aiming/firing; no shot or weapon object is fabricated here.
 namespace {
-unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,const float* targetAt) noexcept {
+unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,
+                              const float* targetAt,const void* target) noexcept {
     if(fire)*fire=PayloadFire::other;
     if(!pullOk || !Cfg().enabled || !Cfg().npcGunners || !v || v[kDead] ||
        BodyOf(v)!=PluginBody::none || seat>=SeatCount(v))return nullptr;
@@ -1102,11 +1124,17 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
     for(int i=0;i<r.count;++i)if(r.entry[i].coax || OwnKey(ClassOf(v),ws[i]))r.entry[i].fire=PayloadFire::other;
     PayloadFire ride=PayloadFire::primary;
     for(int i=0;i<r.count;++i)if(r.entry[i].fire==PayloadFire::secondary)ride=PayloadFire::secondary;
+    const blastfrag::Armour targetArmour=(target && AmmoBallisticsActive()) ? blastfrag::ClassifyTarget(target) : blastfrag::Armour::none;
+    int usableChoices=0;
+    for(int i=0;i<r.count;++i)
+        if(r.entry[i].fire!=PayloadFire::other && r.entry[i].rounds>0 && (Cfg().stockStores || r.entry[i].fire!=PayloadFire::store))++usableChoices;
+    const int crowd=(usableChoices>=2 && targetAt && !airborne && AmmoBallisticsActive()) ?
+        AmmoCountNearbyEnemies(targetAt,At<std::int32_t>(v,kTeam),10.0f) : 0;
     int best=-1;float score=-1.0f;
     for(int i=0;i<r.count;++i) {
         if(r.entry[i].fire==PayloadFire::other || r.entry[i].rounds<=0 || (!Cfg().stockStores && r.entry[i].fire==PayloadFire::store))continue;
         float rank=0.0f;
-        if(!NpcWeaponCandidate(ws[i],distance,airborne,&rank))continue;
+        if(!NpcWeaponCandidate(ws[i],distance,airborne,&rank,targetArmour,crowd))continue;
         if(targetAt && tactical::BlastAmongFriendsAt(v,At<std::int32_t>(v,kTeam),ws[i],targetAt))continue;
         if(ws[i]==previous)rank+=0.1f;
         if(rank>score){score=rank;best=i;}
@@ -1128,8 +1156,8 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
 // The NPC gunner's pick runs on the machine that runs the gunner (AiGunner: the host's NPC, IsOnlineAuthority); that
 // machine sends it to the vehicle's copies (SendPick), so their pulls land on the same weapon.
 unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,
-                                const float* targetAt) noexcept {
-    unsigned char* const picked=NpcPayloadPick(v,seat,distance,airborne,fire,targetAt);
+                                const float* targetAt,const void* target) noexcept {
+    unsigned char* const picked=NpcPayloadPick(v,seat,distance,airborne,fire,targetAt,target);
     __try {
         if(pickNetOk && v && !v[kDead] && seat<SeatCount(v) && AiGunner(v,SeatAt(v,seat)))SendPick(v,seat,picked,true);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}

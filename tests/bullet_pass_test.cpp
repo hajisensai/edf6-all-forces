@@ -68,6 +68,8 @@ bool InstallDolls() noexcept { MissingDependency();return false; }
 bool InstallFarRender() noexcept { MissingDependency();return false; }
 void PrimerCorpseStep(unsigned char*) noexcept { MissingDependency(); }
 }  // namespace jet
+bool AmmoHasTandemSkips() noexcept { return false; }
+bool AmmoShouldSkipBody(const void*,std::uint32_t) noexcept { return false; }
 }  // namespace crew
 
 int main() {

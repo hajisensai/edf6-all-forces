@@ -540,6 +540,7 @@ bool PlayerStockArmor(armorhud::Readout* o) noexcept {
     return gaugeCovered && config.hideStockGauges && config.enabled && armorReads &&
            armorhud::Publish(true,sceneArmor,sceneArmorMost,sceneHull,sceneHullMost,o);
 }
+bool AmmoFuzeBanner(wchar_t*,std::size_t) noexcept { return false; }
 }  // namespace crew
 
 using namespace crew;

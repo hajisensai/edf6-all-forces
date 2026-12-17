@@ -23,6 +23,7 @@
 #include "scene.h"
 #include "sound.h"
 #include "jetaudio.h"
+#include "ammo_ballistics.h"
 #include "sound_event.h"
 #include "surround.h"
 #include "vehmix.h"
@@ -494,7 +495,10 @@ void Strike(const unsigned char* core,const float* vel,std::uint32_t body,const 
     const float nl=std::sqrt(normal[0]*normal[0]+normal[1]*normal[1]+normal[2]*normal[2]);
     if(v>1e-3f && nl>1e-3f && std::isfinite(v*nl))
         facing=std::fabs(vel[0]*normal[0]+vel[1]*normal[1]+vel[2]*normal[2])/(v*nl);
-    const wtevent::Hit kind=wtevent::HitKind(!solid,(flags&kPierce)!=0,facing);
+    wtevent::Hit kind=wtevent::HitKind(!solid,(flags&kPierce)!=0,facing);
+    const int hint=AmmoHitSoundHint(core);
+    if(hint==0)kind=!solid ? wtevent::Hit::ricoHeavy : wtevent::Hit::ricoBullet;
+    else if(hint==1 && !solid)kind=wtevent::Hit::pierce;
     AcquireSRWLockExclusive(&queueLock);
     if(strucks<kQueued)struck[strucks++]=Struck{{point[0],point[1],point[2]},kind};
     if(stockSe)MarkRound(core,true);
@@ -503,6 +507,9 @@ void Strike(const unsigned char* core,const float* vel,std::uint32_t body,const 
 
 template<bool kStepped>
 void __fastcall HitSeen(void* core,void* from,void* vel,const std::uint32_t* body,const float* point,const float* normal,std::uint64_t material) {
+    if(core && vel && body && point && normal) {
+        if(AmmoBeforeHit(core,static_cast<const float*>(vel),*body,point,normal)==AmmoHitAction::skip)return;
+    }
     reinterpret_cast<HitRecordFn>(image+kHitRecord)(core,from,vel,body,point,normal,material);
     const bool audible=!broken && GetTickCount64()<armedUntil.load(std::memory_order_relaxed);
     if((!audible && !gpufx::StrikeLayersEnabled()) || !core || !vel || !body || !point || !normal)return;

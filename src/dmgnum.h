@@ -29,7 +29,7 @@ inline Rgba FromRgb(std::uint32_t rgb) noexcept {
                 static_cast<float>(rgb&0xFFu)/255.0f,1.0f};
 }
 
-enum class Kind : std::uint8_t { normal, weak, friendly };
+enum class Kind : std::uint8_t { normal, weak, friendly, noPen };
 // A part multiplier above this is a weak spot (a float written by the game: 1 exactly for no part; armour below 1).
 inline constexpr float kWeakAbove=1.001f;
 // The victims that are a weak spot as a whole: a separate part object the boss takes its weak-spot damage through,
@@ -57,11 +57,13 @@ struct Colors {
     std::uint32_t weak=0xFFC800;    // ini DamageNumberWeakColor
     std::uint32_t friendly=0xFF4040;   // ini DamageNumberFriendlyColor
     std::uint32_t ally=0xFFFFFF;    // ini DamageNumberAllyColor: an NPC's / support unit's normal hit (0xFFFFFF: stock white)
+    std::uint32_t noPen=0x9098A0;   // muted steel-grey: non-penetrating / ricochet / floor-damage hit (2026-12-17)
 };
 // The fill colour of a hit of kind `k`; `allyHit` when it is an NPC's (shown by the plugin, not the stock).
 inline Rgba Fill(const Colors& c,Kind k,bool allyHit) noexcept {
     if(c.tint && k==Kind::friendly)return FromRgb(c.friendly);
     if(c.tint && k==Kind::weak)return FromRgb(c.weak);
+    if(c.tint && k==Kind::noPen)return FromRgb(c.noPen);
     return allyHit ? FromRgb(c.ally) : kStockFill;
 }
 

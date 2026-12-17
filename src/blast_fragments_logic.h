@@ -320,28 +320,35 @@ inline double FlightTime(double v0,double range,double lambda) noexcept {
 //    helmet's order: about 1 mm of steel stopping gram fragments up to some hundreds of m/s).
 //  - exposed: a weak part of a hard target: 1 mm.
 //  - kaiju: a monster's hide: 3 mm.
-//  - hard: robots and drones, the Deroy, the ships (UFOs, motherships, fortress parts): 6 mm.
-//  - vehicle: the EDF's vehicles and walkers: 10 mm (light armour's order; a main battle tank's front is far more,
-//    its sides and top about this).
-enum class Armour : std::uint8_t { none, soft, human, medium, exposed, kaiju, hard, vehicle };
-struct ArmourRow { double steel; double blastShare; };
-// blastShare (BlastFactor): soft and human 0 (the stock calibration is theirs), the rest rising with the hull. The
-// shock's damage criteria for structures and vehicles sit well above a man's (Baker et al. 1983 ch. 9: the lung
-// threshold about 70 kPa / 260 Pa s; Glasstone & Dolan 1977, the damage criteria of vehicles: light armour and trucks
-// are hurt at some hundreds of kPa of a long-duration wave, tanks at more): on the game's scale (the stock radius's
-// yield) those are thresholds at a part of the calibration load, these shares (estimates of the order, tuning).
+//  - hardLight: small drones, light scout UFOs, Berserkers: 3 mm fragment steel, 30 mm RHA.
+//  - hard: heavy robots, Deroy, ships (motherships, carriers, fortress parts, time ship): 6 mm fragment steel, 150 mm RHA.
+//  - vehicle: light / medium EDF vehicles and walkers: 10 mm fragment steel, 120 mm RHA.
+//  - vehicleHeavy: main battle tanks and superheavy armour (Blacker, Varius, Titan, Epsilon, Apocalypse, Sturmtiger):
+//    18 mm fragment steel, 350 mm RHA.
+enum class Armour : std::uint8_t { none, soft, human, medium, exposed, kaiju, hardLight, hard, vehicle, vehicleHeavy };
+struct ArmourRow {
+    double steel;       // m: thin-cover / exoskeleton mild steel for gram-sized fragment ballistic limit (de Marre)
+    double blastShare;  // legacy relative share kept for ShareFactor callers
+    double rhaMm;       // mm: structural equivalent RHA for direct-fire AP / HEAT / railgun penetration
+    double blastPc;     // Pa: absolute P-I overpressure asymptote (0 = soft/human, unattenuated stock calibration)
+    double blastIc;     // Pa s: absolute P-I impulse asymptote (separates 20/30 mm HE from 120/155/380 mm overpressure)
+};
 inline ArmourRow ArmourOf(Armour a) noexcept {
     switch(a) {
-    case Armour::soft:return {0.08e-3,0.0};
-    case Armour::human:return {0.15e-3,0.0};
-    case Armour::medium:return {1.0e-3,0.35};
-    case Armour::exposed:return {1.0e-3,0.35};
-    case Armour::kaiju:return {3.0e-3,0.5};
-    case Armour::hard:return {6.0e-3,0.7};
-    case Armour::vehicle:return {10.0e-3,0.8};
-    default:return {0.0,0.0};
+    case Armour::soft:         return {0.08e-3, 0.00,   1.0,      0.0,    0.0};
+    case Armour::human:        return {0.15e-3, 0.00,   3.0,      0.0,    0.0};
+    case Armour::medium:       return {1.00e-3, 0.35,  20.0, 120.0e3,   40.0};
+    case Armour::exposed:      return {1.00e-3, 0.35,  15.0, 120.0e3,   40.0};
+    case Armour::kaiju:        return {3.00e-3, 0.50,  70.0, 220.0e3,  180.0};
+    case Armour::hardLight:    return {3.00e-3, 0.55,  30.0, 180.0e3,   80.0};
+    case Armour::hard:         return {6.00e-3, 0.70, 150.0, 280.0e3,  300.0};
+    case Armour::vehicle:      return {10.0e-3, 0.80, 120.0, 320.0e3,  420.0};
+    case Armour::vehicleHeavy: return {18.0e-3, 0.90, 350.0, 450.0e3,  700.0};
+    default:                   return {0.0,     0.0,    0.0,      0.0,    0.0};
     }
 }
+constexpr bool IsSoftArmour(Armour a) noexcept { return a==Armour::soft || a==Armour::human; }
+constexpr bool CanRicochetArmour(Armour a) noexcept { return a==Armour::hard || a==Armour::vehicle || a==Armour::vehicleHeavy; }
 
 // The ballistic limit (m/s) of a piece of mass m against e of mild steel, de Marre's form m v50^2 = K^2 d^1.5 e^1.4
 // (d the piece's presented-area diameter; the THOR equations' power-law shape), K fitted so a 1.1 g steel piece (the
@@ -378,6 +385,21 @@ inline double ShareFactor(Armour a,double rho) noexcept {
 inline double BlastFactor(Armour a,const blast::Wave& w,double stockRadius) noexcept {
     return ShareFactor(a,LoadShare(w,stockRadius));
 }
+// Absolute P-I overpressure factor against an armoured hull (2026-12-17 ammo redesign): replaces the weapon-relative
+// ShareFactor in blast_wave.cpp so small-calibre HE (20/30 mm, tiny impulse) cannot hit heavy armour for full damage,
+// while 155/380 mm artillery and bombs still overpressure it. Keeps a small floor (kBlastNoPenFloor) on close high-
+// overpressure hits so players still see chip damage + stagger (user, 2026-12-17: 「保底伤害 + 硬直」), 0 further out.
+constexpr double kBlastNoPenFloor=0.12;
+constexpr double kBlastKneeLow=0.30,kBlastKneeSpan=2.20;
+inline double AbsoluteBlastFactor(Armour a,double ps,double impulse) noexcept {
+    const ArmourRow r=ArmourOf(a);
+    if(!(r.blastPc>0.0) || !(r.blastIc>0.0))return 1.0;
+    if(!(ps>0.0) || !(impulse>0.0))return 0.0;
+    const double e=1.0/(r.blastPc/ps+r.blastIc/impulse);
+    const double floor=(ps>=2.0*r.blastPc && e>=0.02) ? kBlastNoPenFloor : 0.0;
+    if(e<=kBlastKneeLow)return floor;
+    return std::clamp((e-kBlastKneeLow)/kBlastKneeSpan,floor,1.0);
+}
 
 // ---- the hits ----------------------------------------------------------------------------------------------------
 
@@ -390,7 +412,7 @@ inline double BlastFactor(Armour a,const blast::Wave& w,double stockRadius) noex
 // ahead of the shock count against it, the shock takes only what is left).
 constexpr double kFragShare=0.5;
 constexpr double kPieceMost=0.5;
-constexpr double kFragMost=2.0;
+constexpr double kFragMost=1.4;
 constexpr double kReferenceArea=0.8;   // m^2: the man of blast_physics_logic.h HumanBody
 
 // The burst as the pieces see it: the axis (unit: the round's velocity at the burst; up for a round at rest) and the

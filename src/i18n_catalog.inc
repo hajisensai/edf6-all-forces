@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1076
+inline constexpr Entry kPack_en[]={   // en: 1078
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -82,6 +82,7 @@ inline constexpr Entry kPack_en[]={   // en: 1076
     {0x1089695589C4C990ull,L"King Spider"},   // 国王
     {0x10A3167632B91669ull,L"Circular Two-Hand Beam Sweep"},   // 双手环形光束扫射
     {0x10EFF3792FFC9F88ull,L"Kraken LLSS"},   // 海怪克拉肯 LLSS（飞）
+    {0x11035BC85F72A9F9ull,L"FUZE: %ls"},   // 引信: %ls
     {0x11201A9D9977844Cull,L"Could not kick this player"},   // 无法踢出该成员
     {0x112E5904D3009418ull,L"Teammate shared a preset: %ls"},   // 队友分享了方案：%ls
     {0x1158CC9A6AA43D06ull,L"Copy room code"},   // 复制邀请/直连码
@@ -729,6 +730,7 @@ inline constexpr Entry kPack_en[]={   // en: 1076
     {0xACFC40F6B5DAAB71ull,L"Giant Ant"},   // 巨蚁
     {0xAD091691FFB98ED0ull,L"Vegalta 504 (DLC High-Speed)"},   // 机甲 Begaruta 504（DLC 高速型）
     {0xAD35284FE2B351B1ull,L"Online support needs verified soldier synchronization"},   // 联机支援需要已验证的兵员生成同步
+    {0xAD8255544B4DF497ull,L"[%ls] FUZE %ls"},   // [%ls] 引信 %ls
     {0xADE6FE68207786A9ull,L"Rescue helicopter has landed. Board it to return to the forward airfield."},   // 搜救直升机已降落，请登机返回前线机场！
     {0xAE05FD536FB42346ull,L"Forward base repairs and resupply complete."},   // 前线 FARP 补给与维修完成！
     {0xAE2A31D0EF1CAFCDull,L"Spiked Roll 2"},   // 刺弹翻滚二
@@ -3237,4 +3239,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1076
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1076},{kPack_zh_TW,1076},{kPack_ja,1076}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1078},{kPack_zh_TW,1076},{kPack_ja,1076}};

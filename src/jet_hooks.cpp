@@ -4,6 +4,7 @@
 #include "jet_internal.h"
 #include "online_authority.h"
 #include "ownround.h"
+#include "ammo_ballistics.h"
 #include "edf/hash_index.h"
 #include "collision_group_logic.h"
 #include <atomic>
@@ -244,6 +245,12 @@ void __fastcall AddBodyHook(void* collector,std::uint32_t body) {
     bool through=false;
     __try { through=ShieldLetsThrough(collector,body); } __except(FaultLog("SHIELD round",GetExceptionInformation())) { through=false; }
     if(through)return;
+    // A tandem HEAT round skipping the soft blocker its precursor already cleared.
+    if(AmmoHasTandemSkips()) {
+        bool skip=false;
+        __try { skip=AmmoShouldSkipBody(collector,body); } __except(EXCEPTION_EXECUTE_HANDLER){skip=false;}
+        if(skip)return;
+    }
     // A Dreadnought's round at its own hull (hulls).
     bool spare=false;
     __try { spare=SparesHull(collector,body); } __except(FaultLog("BULLET own hull",GetExceptionInformation())) { spare=false; }
