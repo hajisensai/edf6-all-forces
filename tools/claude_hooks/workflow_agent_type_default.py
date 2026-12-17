@@ -22,7 +22,7 @@ DEFAULT_TYPE = "general"
 MARKER = "/*wf-agent-default*/"
 # Mirror subagent_model_router.py: the model is pinned by agent type (workflow agent() calls do not
 # pass through the Agent-tool router, and agent .md `model:` is not applied to workflow agents).
-TYPE_MODEL: dict[str, str] = {"scout": "sonnet", "worker": "sonnet", "general": "sonnet", "reviewer": "opus"}
+TYPE_MODEL: dict[str, str] = {"scout": "sonnet", "worker": "sonnet", "general": "opus", "reviewer": "opus"}
 HELPER = (
     f"{MARKER} const __wfAgent = (p, o) => {{ const q = Object.assign({{agentType: '{DEFAULT_TYPE}'}}, o || {{}}); "
     f"const m = {json.dumps(TYPE_MODEL)}[q.agentType]; if (m) q.model = m; return agent(p, q); }};\n"

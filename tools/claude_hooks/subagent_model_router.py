@@ -9,8 +9,9 @@ import json
 import sys
 from typing import Any
 
-SONNET_TYPES: frozenset[str] = frozenset({"scout", "worker", "general"})
-OPUS_TYPES: frozenset[str] = frozenset({"reviewer", "general-purpose", "claude", "Plan"})
+# 2026-12-17: code implementation (general) runs on Opus; Sonnet keeps only scout / worker.
+SONNET_TYPES: frozenset[str] = frozenset({"scout", "worker"})
+OPUS_TYPES: frozenset[str] = frozenset({"reviewer", "general", "general-purpose", "claude", "Plan"})
 # Built-in general-purpose carries every tool schema, the skills list and MCP/session prompt
 # sections (~54k baseline tokens re-read on every turn). .claude/agents/general.md is the same
 # role with only the tools subagents actually use (2026-11-05 audit), so redirect to it.
