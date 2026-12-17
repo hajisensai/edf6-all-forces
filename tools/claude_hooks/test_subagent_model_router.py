@@ -26,7 +26,7 @@ def test_routing() -> None:
     assert run({"subagent_type": "general-purpose"}) == {"subagent_type": "general", "model": "opus"}
     assert run({"subagent_type": "general", "model": "sonnet"}) == {"subagent_type": "general", "model": "opus"}
     assert run({"subagent_type": "worker", "model": "opus"}) == {"subagent_type": "worker", "model": "sonnet"}
-    assert run({"subagent_type": "scout"}) == {"subagent_type": "scout", "model": "sonnet"}
+    assert run({"subagent_type": "scout"}) == {"subagent_type": "scout", "model": "opus"}
     assert run({"subagent_type": "reviewer", "model": "opus"}) is None
     assert run({"subagent_type": "fork"}) is None
     assert run({"subagent_type": "general-purpose", "name": "a"}) == {
