@@ -47,6 +47,7 @@
 #include "blast_physics_logic.h"
 #include "blast_propagation.h"
 #include "blast_fragments.h"
+#include "config.h"
 #include "edf_layout.h"
 #include "memory.h"
 #include "gravity.h"
@@ -589,6 +590,9 @@ void BlastWaveTick() noexcept {
                     const ammo::StrikeResult res=ammo::ResolveHeatJet(prof,g.frag.armour,cosA>1e-3 ? cosA : 1.0);
                     total=stock*res.damageScale;
                     g.frag.due=false;
+                    if(Cfg().debug)Log("AMMO heat primary arm=%u cos=%.2f out=%u stock=%.1f dealt=%.1f",
+                                       static_cast<unsigned>(g.frag.armour),cosA>1e-3 ? cosA : 1.0,
+                                       static_cast<unsigned>(res.outcome),stock,total);
                     if(res.outcome==ammo::Outcome::noPen)AmmoNoteNoPenHit(obj);
                     if(res.spawnSpall && !spallQueued && total>0.0) {
                         spallQueued=true;
@@ -608,6 +612,10 @@ void BlastWaveTick() noexcept {
                     if(g.frag.due){d.fragments=g.frag.strike.damage*splashMult;g.frag.due=false;}
                     d=blast::TotalWithin(d,effStock,g.fragDealt);
                     total=blast::TotalDamage(d);
+                    if(Cfg().debug && (af<0.99 || w.frag.isDelay || w.frag.charge!=blastfx::Charge::tnt))
+                        Log("AMMO blast arm=%u r=%.1f af=%.2f stock=%.1f dealt=%.1f delay=%d chg=%u",
+                            static_cast<unsigned>(g.frag.armour),w.radius,af,effStock,total,
+                            w.frag.isDelay?1:0,static_cast<unsigned>(w.frag.charge));
                     if(af<=blastfrag::kBlastNoPenFloor+1e-6 && blastfrag::ArmourOf(g.frag.armour).blastPc>0.0 &&
                        d.fragments<=0.0 && total>0.0)AmmoNoteNoPenHit(obj);
                 }

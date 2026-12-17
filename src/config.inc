@@ -137,7 +137,7 @@
     bool autoTurrets=true;
     int vehicleAutoTurretKey=0x59;
     int vehicleAutoTurretButton=0;
-    int ammoFuzeKey=0x4A;           // key that cycles the weapon's fuze / ammo mode (M830A1 GND/AIR on 505, PD/FRAG/VT/DLY on HE; 0x4A = J, 0 = none)
+    int ammoFuzeKey=0x50;           // key that cycles the weapon's fuze / ammo mode (M830A1 GND/AIR on 505, PD/FRAG/VT/DLY on HE; 0x50 = P, 0 = none)
     int ammoFuzeButton=0;
     int playerJetTargetKey=81;      // ...and the key that locks the next target in the cone ('Q'; on a pad X)
     bool playerJetCatch=true;       // ...and after ejecting, another of the same jet catches the player in the air

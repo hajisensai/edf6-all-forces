@@ -92,6 +92,7 @@ void Catalog(const char* crewIni,const char* turretIni) {
         "MapAttackMoveKey","MapStopKey","MapReverseMoveKey","MapFireMissionKey","MapUnloadKey",
         "MapHoldFireKey","MapSprintKey","MapDecoyKey","MapAltitudeKey","MapBackKey","MapSubgroupKey",
         "MapPing1Key","MapPing2Key","MapPing3Key","MapPing4Key",
+        "AmmoFuzeKey",   // the key config's general / ground pages are full (12/12); ini-only for now
         "MechJumpKey"};   // the stock combat page now owns this binding
     for(const auto* ini:{&crew,&turret})
         for(const auto& [key,value]:*ini) {

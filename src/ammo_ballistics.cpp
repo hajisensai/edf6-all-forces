@@ -519,7 +519,11 @@ void StepProxRounds() noexcept {
                 return true;
             });
         }
-        if(trigger){TriggerProxDetonate(tr.round,life);continue;}
+        if(trigger) {
+            if(Cfg().debug)Log("AMMO prox trigger round=%p r=%.1f",tr.round,tr.radius);
+            TriggerProxDetonate(tr.round,life);
+            continue;
+        }
         keep.push_back(tr);
     }
     if(!keep.empty()) {
@@ -785,6 +789,7 @@ AmmoHitAction AmmoBeforeHit(void* corePtr,const float* vel,std::uint32_t bodyId,
                 e->restoreFlags=true;
                 tandemSkipActive.fetch_add(1,std::memory_order_relaxed);
                 ReleaseSRWLockExclusive(&roundLock);
+                if(Cfg().debug)Log("AMMO tandem skip round=%p target=%p chip=%.1f",core,target,dmg*0.20f);
                 QueueChip(point,dmg*0.20f,team,aObj,aCtrl);
                 return AmmoHitAction::skip;
             }
@@ -811,11 +816,16 @@ AmmoHitAction AmmoBeforeHit(void* corePtr,const float* vel,std::uint32_t bodyId,
     e->pendingScale=static_cast<float>(res.damageScale);
     e->pendingSoundHint=(res.outcome==Outcome::noPen || res.outcome==Outcome::ricochet) ? 0 :
                         (res.outcome==Outcome::penetrated || res.outcome==Outcome::weak) ? 1 : -1;
+    const int hitNum=e->priorHits;
     const bool stop=res.stopRound;
     const bool spall=res.spawnSpall;
     const Profile profCopy=e->profile;
     if(stop)e->stopped=true;
     ReleaseSRWLockExclusive(&roundLock);
+
+    if(Cfg().debug)Log("AMMO hit wh=%u arm=%u dist=%.0f cos=%.2f out=%u scale=%.2f pen=%.0f/%.0f hit=%d stop=%d spall=%d",
+                       static_cast<unsigned>(profCopy.warhead),static_cast<unsigned>(armour),dist,cosA,
+                       static_cast<unsigned>(res.outcome),res.damageScale,penNow,res.penLeft,hitNum,stop?1:0,spall?1:0);
 
     if(stop)ClearCorePierce(core);
     if(res.outcome==Outcome::noPen || res.outcome==Outcome::ricochet)AmmoNoteNoPenHit(target);
