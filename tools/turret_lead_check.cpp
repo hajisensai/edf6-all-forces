@@ -90,6 +90,16 @@ int main() {
     // A still target: the direction is the plain arc's.
     const float still[3]={0.0f,0.0f,300.0f},none[3]={0.0f,0.0f,0.0f};
     Lead("flak, still target",0.0f,0.0f,0.0f,8.0f,1.0f,still,none);
+    // Moving shooter (AmmoOwnerMove velocity inheritance): round carries ownerVel each frame.
+    {
+        float m[16];Rows(0.0f,0.0f,0.0f,m);
+        const float muzzle[3]={0.0f,2.5f,0.0f},ownerVel[3]={0.4f,0.0f,0.1f};
+        float aimAt[3],dir[3],frames;
+        const bool ok=aim::LeadSolve(m,muzzle,crossing,crossVel,8.0f,kGravity,aimAt,dir,&frames,ownerVel);
+        const float relVel[3]={crossVel[0]-ownerVel[0],crossVel[1]-ownerVel[1],crossVel[2]-ownerVel[2]};
+        const float miss=ok ? Miss(m,muzzle,dir,8.0f,kGravity,crossing,relVel,frames) : 1e9f;
+        Check(ok && miss<kHit,"flak, moving shooter (AmmoOwnerMove) lead");
+    }
     {
         float m[16];Rows(0.0f,0.0f,0.0f,m);
         const float muzzle[3]={0.0f,0.0f,0.0f},distant[3]={0.0f,0.0f,5000.0f};

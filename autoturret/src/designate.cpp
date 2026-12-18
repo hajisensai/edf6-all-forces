@@ -472,8 +472,17 @@ bool PlayerAim(const unsigned char* v,unsigned s,const unsigned char* gun,edf::a
     if(!rule.steer || !barrel || ObservesTurret(v,s))return true;
     float dir[3],frames=0.0f;
     if(!(shot.speed>0.0f)){std::memcpy(out->point,world,12);out->steer=true;return true;}   // no round speed read: at the lock
+    float ownerVel[3]{};
+    const float share=Readable(gun,edf::kWeaponAmmoOwnerMove+4) ? At<float>(gun,edf::kWeaponAmmoOwnerMove) : 0.0f;
+    if(std::isfinite(share) && share!=0.0f && Readable(gun,edf::kWeaponOwnerVel+12)) {
+        for(int i=0;i<3;++i) {
+            const float vi=At<float>(gun,edf::kWeaponOwnerVel+i*4);
+            ownerVel[i]=std::isfinite(vi) ? vi*share/60.0f : 0.0f;
+        }
+    }
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
-    out->steer=aim::LeadSolve(m,muzzle,world,pilot.lockVel,shot.speed,shot.drop,out->point,dir,&frames) && (life<=0.0f || frames<=life);
+    out->steer=aim::LeadSolve(m,muzzle,world,pilot.lockVel,shot.speed,shot.drop,out->point,dir,&frames,ownerVel) &&
+               (life<=0.0f || frames<=life);
     return true;
 }
 }  // namespace

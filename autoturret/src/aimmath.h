@@ -41,7 +41,10 @@ inline int LockPick(int count,int current,bool sameSpot) noexcept {
 constexpr int kLeadPasses=8;
 constexpr float kLeadSettle=0.01f;   // m
 inline bool LeadSolve(const float* m,const float* muzzle,const float* target,const float* vel,float speed,float drop,float* aim,
-                      float* dir,float* frames) noexcept {
+                      float* dir,float* frames,const float* ownerVel=nullptr) noexcept {
+    const float rv[3]={vel[0]-(ownerVel ? ownerVel[0] : 0.0f),
+                       vel[1]-(ownerVel ? ownerVel[1] : 0.0f),
+                       vel[2]-(ownerVel ? ownerVel[2] : 0.0f)};
     float a[3]={target[0],target[1],target[2]};
     float elevation=0.0f,n=0.0f,local[3]={};
     for(int pass=0;;++pass) {
@@ -50,7 +53,7 @@ inline bool LeadSolve(const float* m,const float* muzzle,const float* target,con
         if(!edf::BallisticArc(std::sqrt(local[0]*local[0]+local[2]*local[2]),local[1],speed,drop,false,elevation,n))return false;
         if(pass==kLeadPasses)break;
         float moved=0.0f;
-        for(int i=0;i<3;++i){const float was=a[i];a[i]=target[i]+vel[i]*n;moved+=(a[i]-was)*(a[i]-was);}
+        for(int i=0;i<3;++i){const float was=a[i];a[i]=target[i]+rv[i]*n;moved+=(a[i]-was)*(a[i]-was);}
         if(moved<kLeadSettle*kLeadSettle)break;
     }
     const float yaw=std::atan2(local[0],local[2]),ce=std::cos(elevation);

@@ -34,6 +34,7 @@
 #include <atomic>
 #include <climits>
 #include <limits>
+#include "aimmath.h"
 #include "turret.h"
 
 namespace autoturret {
@@ -48,65 +49,8 @@ edf::IniWatch ini{};
 
 VehicleInputFn nextInput[2]{};   // the flak's (0) and the rocket launcher's (1) input slots, as found
 
-// GrenadeBullet01 (the flak round): slot 1 deleting dtor, slot 5 per-frame update.
-constexpr unsigned kGrenadeVtable=0x17A17E0,kGrenadeDtor=0x265B10,kGrenadeUpdate=0x264AB0;
-constexpr std::size_t kGrenadeDtorSlot=1,kGrenadeUpdateSlot=5;
-// Weapon slot 17 = "round spawned" (weapon, bullet), called once per round by fire 0x696FD0.
-constexpr std::size_t kSpawnSlot=17;
-// Bullet: weak-this control block, and the flight control block C at +0x140 with its flags,
-// age/lifetime in frames (expires when age >= lifetime, 0x236899), position, velocity (m/s)
-// and the stuck-to-something byte.
-constexpr std::size_t kBulletWeakCtrl=0x30,kCtl=0x140;
-constexpr std::size_t kCtlFlags=0xAF4,kCtlAge=0xAF8,kCtlAlive=0xA08,kCtlPos=0xB80,kCtlVel=0xB90,kCtlStuck=0xC00;
-// Blast radius: the damage sphere uses C+0x788 (copied from AmmoExplosion at C+0xA20 at spawn,
-// 0x2320A9), while the burst effect is drawn with size C+0xA20/5 (0x264B92). Scaling only C+0xA20
-// right before the burst enlarges the fireball without touching the damage.
-constexpr std::size_t kCtlBlast=0x788,kCtlBlastVisual=0xA20;
-constexpr std::uint32_t kRoundDead=0x1,kRoundBurstOnExpiry=0x20;
-constexpr float kStoppedSpeed=60.0f;     // m/s; the flak leaves the barrel at ~480
-constexpr ULONGLONG kEnemyMs=150;        // the world snapshot the proximity fuse trusts is at most this old
-
-using SpawnFn=void(__fastcall*)(void*,void*);
-using UpdateFn=void(__fastcall*)(void*,void*);
-using DtorFn=void*(__fastcall*)(void*,unsigned);
-// What the hooks call through: the stock update / dtor, or another plugin's hook ending in it (EDF6VehicleCrew wraps
-// the same update for the Andryusha's rockets, src/andryusha.cpp): both chain (edf::ChainVtableSlot), so the load order
-// does not matter. Set before the slot is written.
-void* originalUpdate=nullptr;
-void* originalDtor=nullptr;
-// The weapon classes whose spawn slot is routed through SpawnHook (one per class of flak-round gun: the
-// mod's flak guns are all one class, so this is a margin, not a limit anyone should meet).
-struct SpawnPatch { const void* vtable; SpawnFn original; };
-constexpr int kMaxSpawnPatches=4;
-SpawnPatch spawnPatches[kMaxSpawnPatches]{};
-bool spawnFullLogged=false;
-bool proximityReady=false;
-
-// Rounds fired by our flak guns, keyed by address and the bullet's own weak-this control block (a new
-// round at a freed one's address is another round): the fuse its gun had when it was fired (frames, applied
-// on its first update, kNoFuse: none or already applied), the team of the vehicle that fired it, and when.
-// Bullet updates may run on several threads, hence the lock.
-constexpr std::int32_t kNoFuse=-1,kNoTeam=-1;
-struct Round { const void* bullet; const void* ctrl; std::int32_t fuse; std::int32_t team; ULONGLONG at; };
-constexpr int kMaxRounds=128;
-Round rounds[kMaxRounds]{};
-SRWLOCK roundLock=SRWLOCK_INIT;
-
-// The time fuse and the team each flak gun's rounds get, as the gun's vehicle stamped them on its input this
-// frame (NoteGuns): read by SpawnHook for the round the gun fires. An entry counts only when stamped this
-// game frame or the last (GunStamp), so a gun no longer stamped (its vehicle gone, the weapon freed and its
-// address reused) is never matched: nothing is kept past its frame, and no weapon field is ever written.
-// The frame is the scene step (Frame): a stamp of step N holds through step N+1 (a round its gun spawns before the next
-// stamp, in N's update or N+1's before N+1's input) and no later, however many vehicles' inputs ran in a step.
-struct GunFuse { const void* weapon; std::int32_t fuse; std::int32_t team; ULONGLONG frame; };
-constexpr int kMaxGunFuses=64;
-GunFuse gunFuses[kMaxGunFuses]{};
-SRWLOCK gunLock=SRWLOCK_INIT;
-bool gunsFullLogged=false;
-
 // The frame counter (SeeFrame): the scene steps that really ran, as gameframe::RunClock counts them (game thread; a
-// paused step is no frame, so a lock and a stamp outlast the pause menu), and its value as last seen there, for Frame()
-// on any thread.
+// paused step is no frame, so a lock outlasts the pause menu), and its value as last seen there, for Frame() on any thread.
 gameframe::RunClock frameClock;
 std::atomic<ULONGLONG> frameNow{1};
 
@@ -119,7 +63,7 @@ bool worldGridBuilt=false;
 float worldLo[2]{},worldHi[2]{};
 constexpr float kWorldCell=64.0f;   // m: the grid's cell side (a gun's range covers a few)
 int worldCount=0;
-ULONGLONG worldFrame=0,worldAt=0;
+ULONGLONG worldFrame=0;
 
 // Tracks by (vehicle, seat): a slot is free when unused, its vehicle is gone (another weak-this control
 // block at the address, or none) or it has not been steered for kTrackIdleMs.
@@ -128,25 +72,17 @@ constexpr ULONGLONG kTrackIdleMs=10000;
 Track tracks[kMaxTracks]{};
 bool tracksFullLogged=false;
 
+// GameObjectBase's current combat target pointer (EDF6VehicleCrew writes tactical / squad targets here).
+constexpr std::size_t kVehicleTarget=0x518;
+
 // Once-a-second snapshot of where Steer stopped, for Debug=1.
 struct Diag {
     ULONGLONG at;
     unsigned calls,ridden;
     unsigned weapons,enemies,registry;
-    unsigned tagged,proximity,contact,evicted;
-    float nearest;         // closest any tagged round came to an enemy aim point, metres
     const char* stop;
 };
 Diag diag{};
-
-// Data built before 0.3.0 (turret.h kLegacyLockonType): fire-start (0x690BB0) refuses a lock-on weapon with
-// an empty lock list unless LockonType is 0 or 5, and those guns are type 4 with LockonRange 0, so they only
-// fire with "cmp eax,5 / je" turned into "cmp eax,4 / jae". Patched only once such a gun is seen, so an
-// install with current data never has the game's fire gate changed. Remove with kLegacyLockonType.
-constexpr std::size_t kFireGate=0x690C2E;
-constexpr unsigned char kFireGateStock[]={0x83,0xF8,0x05,0x74,0x23};
-constexpr unsigned char kFireGateFree[]={0x83,0xF8,0x04,0x73,0x23};
-bool legacySeen=false;
 
 // The log: common/log.h (buffered on the caller's thread, written by its own thread, rotated to .log.1 past 32 MB).
 void Log(const char* format,...) noexcept {
@@ -206,7 +142,7 @@ void ToLocal(const unsigned char* vehicle,const float* world,float* local) noexc
 void RefreshWorld() noexcept {
     const ULONGLONG now=Frame();
     if(worldFrame==now)return;
-    worldFrame=now;worldAt=GetTickCount64();worldCount=0;
+    worldFrame=now;worldCount=0;
     worldGrid.Clear();worldGridBuilt=false;
     const unsigned char* head=nullptr;
     std::uint64_t nodes=0;
@@ -284,205 +220,13 @@ void ScanEnemies(const unsigned char* vehicle,float range,Nearby& out) noexcept 
     diag.enemies+=static_cast<unsigned>(out.count);
 }
 
-Mark GunMark(const unsigned char* weapon,bool* legacy) noexcept {
-    if(legacy)*legacy=false;
+Mark GunMark(const unsigned char* weapon) noexcept {
     const auto target=At<std::int32_t>(weapon,kLockonTargetType);
     if(target==kMarkAir)return Mark::air;
     if(target==kMarkGround)return Mark::ground;
     if(target==kMarkLofted)return Mark::lofted;
     if(target==kMarkKatyusha)return Mark::katyusha;
-    if(At<std::int32_t>(weapon,kLockonType)!=kLegacyLockonType)return Mark::none;
-    if(legacy)*legacy=true;
-    return target==kLegacyGroundTargetType ? Mark::ground : Mark::air;
-}
-
-// One of our anti-air guns firing GrenadeBullet01, the only round the fuses can burst early. The
-// Bohr fires the same class (so its blast hits buildings) but keeps its stock impact fuse.
-bool FlakRounds(const unsigned char* weapon) noexcept {
-    if(GunMark(weapon)!=Mark::air)return false;
-    const auto factory=At<const unsigned char*>(weapon,kAmmoFactory);
-    return Readable(factory,8) && At<const unsigned char*>(factory,0)==image+kGrenadeFactoryVtable;
-}
-
-void LegacyFireGate() noexcept {
-    if(legacySeen)return;
-    legacySeen=true;
-    const bool ok=edf::PatchCode(image+kFireGate,kFireGateStock,kFireGateFree,sizeof(kFireGateFree));
-    Log("LEGACY weapon data (LockonType 4, built before 0.3.0): fire gate patched=%d. Rerun "
-        "autoturret/tools/build.py install: the rebuilt guns fire without any patch, with or without this plugin",ok);
-}
-
-void Tag(const void* bullet,std::int32_t fuse,std::int32_t team) noexcept {
-    const Round round{bullet,At<const void*>(bullet,kBulletWeakCtrl),fuse,team,GetTickCount64()};
-    AcquireSRWLockExclusive(&roundLock);
-    // A free slot, else the round tagged longest ago: rounds live a few seconds at most, so a full table
-    // means rounds that died untagged (their update never saw the dead flag); the eviction is counted.
-    Round* slot=&rounds[0];
-    for(auto& r:rounds) {
-        if(!r.bullet){slot=&r;break;}
-        if(r.at<slot->at)slot=&r;
-    }
-    if(slot->bullet)++diag.evicted;
-    *slot=round;
-    ReleaseSRWLockExclusive(&roundLock);
-    ++diag.tagged;
-}
-
-void Untag(const void* bullet,const void* ctrl) noexcept {
-    AcquireSRWLockExclusive(&roundLock);
-    for(auto& r:rounds)if(r.bullet==bullet && r.ctrl==ctrl)r=Round{};
-    ReleaseSRWLockExclusive(&roundLock);
-}
-
-// The round's tag (a copy); its fuse is handed out once, on the round's first update.
-bool TakeRound(const void* bullet,Round& out) noexcept {
-    const void* ctrl=At<const void*>(bullet,kBulletWeakCtrl);
-    int at=-1;
-    AcquireSRWLockShared(&roundLock);
-    for(int i=0;i<kMaxRounds;++i)if(rounds[i].bullet==bullet && rounds[i].ctrl==ctrl){out=rounds[i];at=i;break;}
-    ReleaseSRWLockShared(&roundLock);
-    if(at<0)return false;
-    if(out.fuse!=kNoFuse) {   // only this round's own update reaches here, so no other thread takes it
-        AcquireSRWLockExclusive(&roundLock);
-        if(rounds[at].bullet==bullet && rounds[at].ctrl==ctrl)rounds[at].fuse=kNoFuse;
-        ReleaseSRWLockExclusive(&roundLock);
-    }
-    return true;
-}
-
-// Stamps `weapon` with the fuse and team its next rounds get (game thread).
-void StampGun(const void* weapon,std::int32_t fuse,std::int32_t team) noexcept {
-    const ULONGLONG now=Frame();
-    AcquireSRWLockExclusive(&gunLock);
-    GunFuse* slot=nullptr;
-    for(auto& g:gunFuses) {
-        if(g.weapon==weapon){slot=&g;break;}
-        if(!slot && (!g.weapon || g.frame+1<now))slot=&g;
-    }
-    if(slot)*slot=GunFuse{weapon,fuse,team,now};
-    ReleaseSRWLockExclusive(&gunLock);
-    if(!slot && !gunsFullLogged){gunsFullLogged=true;Log("FUSE more than %d flak guns this frame: the rest fire unfused",kMaxGunFuses);}
-}
-
-// The stamp of `weapon` from this frame or the last, else {kNoFuse, kNoTeam}.
-GunFuse GunStamp(const void* weapon) noexcept {
-    GunFuse out{weapon,kNoFuse,kNoTeam,0};
-    const ULONGLONG now=Frame();
-    AcquireSRWLockShared(&gunLock);
-    for(const auto& g:gunFuses)if(g.weapon==weapon && g.frame+1>=now){out=g;break;}
-    ReleaseSRWLockShared(&gunLock);
-    return out;
-}
-
-void __fastcall SpawnHook(void* weapon,void* bullet) {
-    const void* vtable=*static_cast<void**>(weapon);
-    for(auto& p:spawnPatches)if(p.vtable==vtable){if(p.original)p.original(weapon,bullet);break;}
-    __try {
-        if(bullet && *static_cast<void**>(bullet)==image+kGrenadeVtable && FlakRounds(static_cast<const unsigned char*>(weapon))) {
-            const GunFuse g=GunStamp(weapon);
-            Tag(bullet,g.fuse,g.team);
-        }
-    } __except(EXCEPTION_EXECUTE_HANDLER) {}
-}
-
-// Route the gun class's "round spawned" slot through SpawnHook, once per vtable.
-void HookSpawn(const unsigned char* weapon) noexcept {
-    if(!proximityReady)return;
-    const auto vtable=At<void**>(weapon,0);
-    SpawnPatch* free=nullptr;
-    for(auto& p:spawnPatches) {
-        if(p.vtable==vtable)return;
-        if(!p.vtable && !free)free=&p;
-    }
-    if(!free) {
-        if(!spawnFullLogged){spawnFullLogged=true;Log("HOOK spawn: %d gun classes already hooked, vtable=+0x%llX left unfused",kMaxSpawnPatches,
-            static_cast<unsigned long long>(reinterpret_cast<const unsigned char*>(vtable)-image));}
-        return;
-    }
-    if(!Readable(vtable+kSpawnSlot,8))return;
-    void* original=vtable[kSpawnSlot];
-    free->original=reinterpret_cast<SpawnFn>(original);free->vtable=vtable;
-    const bool ok=edf::PatchVtableSlot(vtable+kSpawnSlot,original,reinterpret_cast<void*>(&SpawnHook));
-    Log("HOOK spawn vtable=+0x%llX original=+0x%llX ok=%d",
-        static_cast<unsigned long long>(reinterpret_cast<const unsigned char*>(vtable)-image),
-        static_cast<unsigned long long>(static_cast<unsigned char*>(original)-image),ok);
-}
-
-// Closest approach of this frame's flight segment to the enemies of `team` seen this frame.
-const Enemy* NearTarget(const float* pos,const float* step,std::int32_t team,float* burst) noexcept {
-    if(GetTickCount64()-worldAt>kEnemyMs)return nullptr;
-    const auto relation=edf::Relations(image,team);
-    if(!relation)return nullptr;
-    const float stepLength=Dot(step,step);
-    float best=1.0e18f;const Enemy* hit=nullptr;
-    for(int i=0;i<worldCount;++i) {
-        const Enemy& m=worldEnemies[i];
-        if(relation[m.team]!=kEnemyRelation)continue;
-        const float d[3]={m.pos[0]-pos[0],m.pos[1]-pos[1],m.pos[2]-pos[2]};
-        const float t=stepLength>1e-6f ? Clamp(Dot(d,step)/stepLength,0.0f,1.0f) : 0.0f;
-        const float q[3]={pos[0]+step[0]*t,pos[1]+step[1]*t,pos[2]+step[2]*t};
-        const float e[3]={m.pos[0]-q[0],m.pos[1]-q[1],m.pos[2]-q[2]};
-        if(Dot(e,e)<best){best=Dot(e,e);hit=&m;std::memcpy(burst,q,sizeof(q));}
-    }
-    if(std::sqrt(best)<diag.nearest)diag.nearest=std::sqrt(best);
-    return best<cfg.proximity*cfg.proximity ? hit : nullptr;
-}
-
-// Runs before the round's own update. On the first one the round's lifetime becomes its gun's time fuse
-// (never past the lifetime the data gave it). A fused round gets its age set to its lifetime, so the stock
-// expiry check in the same update bursts it at its (moved) position.
-void Fuze(unsigned char* bullet,const Round& round) noexcept {
-    unsigned char* c=bullet+kCtl;
-    const auto flags=At<std::uint32_t>(c,kCtlFlags);
-    if(flags&kRoundDead)return;
-    std::int32_t alive=At<std::int32_t>(c,kCtlAlive);
-    if(round.fuse!=kNoFuse && round.fuse<alive) {
-        alive=round.fuse>cfg.fuseMin ? round.fuse : (cfg.fuseMin<alive ? cfg.fuseMin : alive);
-        Put<std::int32_t>(c,kCtlAlive,alive);
-    }
-    const auto age=At<std::int32_t>(c,kCtlAge);
-    if(age<cfg.fuseMin || age>=alive)return;
-    float pos[3],vel[3];
-    for(int i=0;i<3;++i){pos[i]=At<float>(c,kCtlPos+i*4);vel[i]=At<float>(c,kCtlVel+i*4);}
-    bool burst=false;
-    if(cfg.contact && (c[kCtlStuck] || Dot(vel,vel)<kStoppedSpeed*kStoppedSpeed)){burst=true;++diag.contact;}
-    if(!burst && cfg.proximity>0.0f && round.team!=kNoTeam) {
-        const float step[3]={vel[0]/60.0f,vel[1]/60.0f,vel[2]/60.0f};
-        float at[3];
-        if(const Enemy* m=NearTarget(pos,step,round.team,at)) {
-            burst=true;++diag.proximity;
-            if(cfg.debug && diag.proximity<=4) {
-                const float a[3]={m->pos[0]-at[0],m->pos[1]-at[1],m->pos[2]-at[2]};
-                const float o[3]={m->origin[0]-at[0],m->origin[1]-at[1],m->origin[2]-at[2]};
-                Log("BURST age=%d/%d aim=%.1fm origin=%.1fm blast=%.1fm",age,alive,std::sqrt(Dot(a,a)),std::sqrt(Dot(o,o)),At<float>(c,kCtlBlast));
-            }
-            for(int i=0;i<3;++i)Put<float>(c,kCtlPos+i*4,at[i]);
-        }
-    }
-    if(burst || age+1>=alive)Put<float>(c,kCtlBlastVisual,At<float>(c,kCtlBlast)*cfg.burstVisual);   // bursting this update
-    if(!burst)return;
-    Put<std::uint32_t>(c,kCtlFlags,flags|kRoundBurstOnExpiry);
-    Put<std::int32_t>(c,kCtlAge,alive);
-}
-
-void __fastcall UpdateHook(void* bullet,void* ctx) {
-    bool ours=false;
-    const void* ctrl=nullptr;
-    __try {
-        Round round{};
-        ours=cfg.enabled && TakeRound(bullet,round);
-        if(ours){ctrl=round.ctrl;Fuze(static_cast<unsigned char*>(bullet),round);}
-    } __except(EXCEPTION_EXECUTE_HANDLER) {}
-    reinterpret_cast<UpdateFn>(originalUpdate)(bullet,ctx);
-    if(!ours)return;
-    __try { if(At<std::uint32_t>(bullet,kCtl+kCtlFlags)&kRoundDead)Untag(bullet,ctrl); }
-    __except(EXCEPTION_EXECUTE_HANDLER) {}
-}
-
-void* __fastcall DtorHook(void* bullet,unsigned flags) {
-    __try { Untag(bullet,At<const void*>(bullet,kBulletWeakCtrl)); }
-    __except(EXCEPTION_EXECUTE_HANDLER) {}
-    return reinterpret_cast<DtorFn>(originalDtor)(bullet,flags);
+    return Mark::none;
 }
 
 // Gravity along the vehicle's down axis, m/s^2: the world gravity vector rotated into the vehicle
@@ -564,6 +308,10 @@ bool ReadShot(const unsigned char* vehicle,const unsigned char* seat,Shot& shot,
         if(!actual)return false;
         armed=true; // Crew's verified managed controller also owns mark-0 native ammunition and add-on weapons.
         shot.speed=At<float>(actual,kAmmoSpeed);gravity=At<float>(actual,kAmmoGravity);
+        const edf::GunRole role=edf::RoleOf(At<std::int32_t>(actual,kLockonTargetType));
+        shot.ground=role.prefer==edf::Prefer::ground;
+        shot.lofted=role.lofted;
+        shot.cab=role.cab;
         range=shot.speed*static_cast<float>(At<std::int32_t>(actual,kAmmoAlive));
     }
     if(armed && std::isfinite(gravity) && gravity>0.0f)shot.drop=gravity*Down(vehicle)/kFramesPerSecondSq;
@@ -628,9 +376,11 @@ const void* PickTarget(const unsigned char* vehicle,const unsigned char* seat,co
     return best->object;
 }
 
-// Steer runs once per game frame, so the target's velocity is its per-call displacement
-// (smoothed against bone jitter). Lead with the flight time to the lead point itself.
-void Lead(const unsigned char* vehicle,Track& track,const void* target,const float* world,float* local,const Shot& shot) noexcept {
+// Tracks the NPC target's per-frame velocity and solves the aim angles using aim::LeadSolve (shared with the
+// player's V4 aim, including AmmoOwnerMove velocity inheritance) for direct-fire guns, or iterative Ballistic
+// (with Katyusha CabFloor) for lofted launchers.
+bool SolveNpcAim(const unsigned char* vehicle,Track& track,const void* target,const float* world,const Shot& shot,
+                 const float* muzzle,const float* ownerVel,float& wantYaw,float& wantPitch,float& flight,float* localOut) noexcept {
     const bool same=track.target==target && GetTickCount64()-track.at<200;
     if(!same){track.frames=0;std::memset(track.vel,0,sizeof(track.vel));}
     else {
@@ -641,16 +391,33 @@ void Lead(const unsigned char* vehicle,Track& track,const void* target,const flo
         ++track.frames;
     }
     track.target=target;std::memcpy(track.last,world,sizeof(track.last));
-    float aim[3];std::memcpy(aim,world,sizeof(aim));
+    const float zeroVel[3]{0.0f,0.0f,0.0f};
+    const float* tvel=(cfg.lead && track.frames>=2) ? track.vel : zeroVel;
+    const float* m=reinterpret_cast<const float*>(vehicle+kMatrix);
+    if(!shot.lofted && !shot.cab && muzzle) {
+        float aimPt[3]{},dir[3]{};
+        if(!aim::LeadSolve(m,muzzle,world,tvel,shot.speed,shot.drop,aimPt,dir,&flight,ownerVel))return false;
+        const float ldir[3]={Dot(dir,m),Dot(dir,m+4),Dot(dir,m+8)};
+        const float elev=std::asin(Clamp(ldir[1],-1.0f,1.0f));
+        wantYaw=cfg.yawSign*std::atan2(ldir[0],ldir[2])+cfg.yawOffset;
+        wantPitch=cfg.pitchSign*elev+cfg.pitchOffset;
+        ToLocal(vehicle,aimPt,localOut);
+        return std::isfinite(wantYaw) && std::isfinite(wantPitch);
+    }
+    float aim[3]={world[0],world[1],world[2]};
     if(cfg.lead && track.frames>=2) {
-        for(int pass=0;pass<2;++pass) {
-            ToLocal(vehicle,aim,local);
+        const float rv[3]={tvel[0]-(ownerVel ? ownerVel[0] : 0.0f),
+                           tvel[1]-(ownerVel ? ownerVel[1] : 0.0f),
+                           tvel[2]-(ownerVel ? ownerVel[2] : 0.0f)};
+        for(int pass=0;pass<4;++pass) {
+            ToLocal(vehicle,aim,localOut);
             float elevation,t;
-            if(!Ballistic(local,shot,elevation,t))break;
-            for(int i=0;i<3;++i)aim[i]=world[i]+track.vel[i]*t;
+            if(!Ballistic(localOut,shot,elevation,t))break;
+            for(int i=0;i<3;++i)aim[i]=world[i]+rv[i]*t;
         }
     }
-    ToLocal(vehicle,aim,local);
+    ToLocal(vehicle,aim,localOut);
+    return AimAngles(localOut,shot,wantYaw,wantPitch,flight);
 }
 
 // Turret input for one axis: feed-forward at the wanted angle's own rate plus a correction on the
@@ -673,20 +440,8 @@ float AxisInput(Track& track,int a,float want,float angle,float error,bool wrap,
     return in;
 }
 
-// A lofted launcher (the Katyusha) the player on this machine rides: they aim it with the camera, which follows the
-// seat's aim axes (the vehicle's turn input, +0x2AA0, is what Steer writes; docs/re-notes.md "The Katyusha's camera
-// and pose": inferred, EDF6VehicleCrew's LOFT debug line checks it), so any steering here turns the player's view
-// (2026-10-05: lofted to 75..79 deg it stared at the sky). EDF6VehicleCrew lifts the launcher alone onto
-// the high arc to the ground point the camera looks at (src/katyusha.cpp); NPC crews keep this plugin's aim.
-bool PlayerLofted(const unsigned char* seat) noexcept {
-    if(edf::SeatRider(image,seat)!=edf::Rider::player)return false;
-    bool lofted=false;
-    ForEachGun(seat,[&](const unsigned char* weapon) noexcept { const Mark m=GunMark(weapon);lofted=lofted || m==Mark::lofted || m==Mark::katyusha; });
-    return lofted;
-}
-
-// The seat's gun's barrel (its first holder's muzzles, rebuilt from the bones) and its round's life in frames.
-struct Barrel { bool ok; float pos[3],dir[3]; float life; const unsigned char* weapon; };
+// The seat's gun's barrel (its first holder's muzzles, rebuilt from the bones) and inherited vehicle velocity.
+struct Barrel { bool ok; float pos[3],dir[3],ownerVel[3]; const unsigned char* weapon; };
 Barrel SeatBarrel(const unsigned char* vehicle,const unsigned char* seat) noexcept {
     Barrel b{};
     const unsigned char* gun=SeatGun(seat);
@@ -695,61 +450,44 @@ Barrel SeatBarrel(const unsigned char* vehicle,const unsigned char* seat) noexce
     b.weapon=gun;
     if(!gun || !Readable(gun,kAmmoGravity+4) || !Readable(gun+edf::kWeaponMatrix,0x40))return b;
     b.ok=edf::MeanMuzzle(gun,8,b.pos,b.dir);
-    b.life=static_cast<float>(At<std::int32_t>(gun,kAmmoAlive));
+    const float share=Readable(gun,edf::kWeaponAmmoOwnerMove+4) ? At<float>(gun,edf::kWeaponAmmoOwnerMove) : 0.0f;
+    if(std::isfinite(share) && share!=0.0f && Readable(gun,edf::kWeaponOwnerVel+12)) {
+        for(int i=0;i<3;++i) {
+            const float vi=At<float>(gun,edf::kWeaponOwnerVel+i*4);
+            b.ownerVel[i]=std::isfinite(vi) ? vi*share/60.0f : 0.0f;
+        }
+    }
     return b;
 }
 
-// Aims the ridden flak's turret (seat 0); returns the flight time (frames) to the aim point, the time fuse
-// its rounds get, or -1 (no target, aimed by hand, out of reach: the rounds burst at max range). For this machine's
-// player it keeps their lock binding and lock (designate.cpp) and publishes the HUD's readout; with EDF6VehicleCrew's
-// turret camera it tracks and fuses as ever but turns the turret only onto their lock (aimlink.h PlayerGunRule).
-float Steer(unsigned char* vehicle,const unsigned char* seat) noexcept {
-    if(PlayerLofted(seat)){diag.stop="player-lofted";return -1.0f;}
-    Track* track=TrackFor(vehicle,0,true);   // the flak is aimed only for its rider (hasInput)
-    if(!track){diag.stop="no-track";return -1.0f;}
+// Aims an NPC-ridden flak / rocket launcher's turret (seat 0). Player turrets are unified onto PlayerAimV4 +
+// EDF6VehicleCrew's turretcam.cpp and never steered here.
+void Steer(unsigned char* vehicle,const unsigned char* seat) noexcept {
+    if(edf::SeatRider(image,seat)==edf::Rider::player){diag.stop="player-v4";return;}
+    Track* track=TrackFor(vehicle,0,false);
+    if(!track){diag.stop="no-track";return;}
     const auto now=GetTickCount64();
     float world[3]{},local[3]{},range=0.0f;Shot shot{};
-    if(!ReadShot(vehicle,seat,shot,range)){diag.stop="unarmed";return -1.0f;}   // a stock flak: leave it alone
-    const bool pilot=edf::SeatRider(image,seat)==edf::Rider::player;
-    const Barrel barrel=pilot ? SeatBarrel(vehicle,seat) : Barrel{};
-    const float* muzzle=barrel.ok ? barrel.pos : nullptr;
-    const float* bore=barrel.ok ? barrel.dir : nullptr;
-    if(pilot)PilotFrame(vehicle,0,seat,muzzle,bore,range);
-    const void* only=pilot ? Designated(vehicle,nullptr) : nullptr;
-    // Who turns the gun (common/edf/aimlink.h PlayerGunRule): an NPC's always this plugin; the player's, while their own
-    // view turns it (EDF6VehicleCrew's turret camera, or its first person in this seat), only onto their lock, the stick
-    // never a drag; otherwise as ever (the auto-aim). Holding the aim stick then aims by hand (the stock input already
-    // turned it); letting go hands the turret back at once, to a target near where it was dragged, never the one
-    // dragged away from.
-    edf::aimlink::PlayerGun rule=pilot ? PlayerControlRule(vehicle,0,only!=nullptr)
-                                             : edf::aimlink::PlayerGun{true,true};
-    // EDF6VehicleCrew's turret camera is the one hand on the player's flak (aimlink.h V4): it steers onto the lead
-    // PlayerAimV4 gives, the same as every other ground vehicle's; here the turret is only tracked (the fuse, the readout).
-    if(pilot && CrewAims(vehicle,0))rule=edf::aimlink::PlayerGun{false,false};
-    if(pilot && !rule.steer)track->steered=0; // observation camera cannot drive this gun
-    const float stick[2]={At<float>(seat,kStick),At<float>(seat,kStick+4)};
-    const bool drag=rule.drag && cfg.dragDeadzone>0.0f && (std::fabs(stick[0])>cfg.dragDeadzone || std::fabs(stick[1])>cfg.dragDeadzone);
-    if(drag && !track->dragging && track->target){track->dropped=track->target;track->droppedUntil=now+cfg.dragDropMs;}
-    track->dragging=drag;
-    if(drag)track->target=nullptr;
-    const void* dropped=now<track->droppedUntil ? track->dropped : nullptr;
-    const auto target=drag ? nullptr : PickTarget(vehicle,seat,track->target,dropped,only,!pilot,shot,range,world);
-    TeamStake(seat,rule.steer ? target : nullptr);   // what it turns onto is on the side's board
+    if(!ReadShot(vehicle,seat,shot,range)){diag.stop="unarmed";return;}   // a stock vehicle: leave it alone
+    const void* assigned=Readable(vehicle,kVehicleTarget+8) ? At<const void*>(vehicle,kVehicleTarget) : nullptr;
+    const void* keep=assigned ? assigned : track->target;
+    const auto target=PickTarget(vehicle,seat,keep,nullptr,nullptr,true,shot,range,world);
+    TeamStake(seat,target);   // what it turns onto is on the side's board
     if(!target) {
-        diag.stop=drag ? "manual" : "no-target";track->at=now;track->target=nullptr;
-        if(pilot)PublishAim(vehicle,true,nullptr,nullptr,barrel.weapon);
-        return -1.0f;
+        diag.stop="no-target";track->at=now;track->target=nullptr;
+        return;
     }
-    diag.stop=rule.steer ? "aiming" : "tracking";
-    Lead(vehicle,*track,target,world,local,shot);
+    const Barrel barrel=SeatBarrel(vehicle,seat);
+    float wantYaw=0.0f,wantPitch=0.0f,flight=0.0f;
+    if(!SolveNpcAim(vehicle,*track,target,world,shot,barrel.ok ? barrel.pos : nullptr,barrel.ownerVel,wantYaw,wantPitch,flight,local)) {
+        diag.stop="out-of-reach";track->at=now;
+        return;
+    }
     track->at=now;
-    if(pilot)PublishAim(vehicle,true,rule.steer ? target : nullptr,world,barrel.weapon);   // a fuse-only track rings nothing
-    float wantYaw,wantPitch,flight;
-    if(!AimAngles(local,shot,wantYaw,wantPitch,flight)){diag.stop="out-of-reach";return -1.0f;}
-    if(!rule.steer)return flight;   // the time fuse still bursts the flak at the target's range
+    diag.stop="aiming";
     const auto axes=seat+kSeatAim+kAimAxes;
     const float stock[2]={At<float>(axes,kAxisAngle),At<float>(axes+kAxisStride,kAxisAngle)};
-    if(!std::isfinite(stock[0]) || !std::isfinite(stock[1])){diag.stop="bad-axis";return flight;}
+    if(!std::isfinite(stock[0]) || !std::isfinite(stock[1])){diag.stop="bad-axis";return;}
     // A gun EDF6VehicleCrew's stabilizer holds is steered from where it holds it, the hull's turn not counted twice.
     float held[2],hull[2];
     Stabilized(vehicle,0,stock,held,hull);
@@ -759,7 +497,7 @@ float Steer(unsigned char* vehicle,const unsigned char* seat) noexcept {
     const float yawError=fullCircle ? Wrap(wantYaw-yaw) : wantYaw-yaw;
     const float in[2]={AxisInput(*track,0,wantYaw,yaw,yawError,fullCircle,cfg.gain,hull[0]),
                        AxisInput(*track,1,wantPitch,pitch,wantPitch-pitch,false,cfg.gain,hull[1])};
-    if(!std::isfinite(in[0]) || !std::isfinite(in[1])){diag.stop="bad-input";return flight;}
+    if(!std::isfinite(in[0]) || !std::isfinite(in[1])){diag.stop="bad-input";return;}
     Put<float>(vehicle,kTurn,in[0]);Put<float>(vehicle,kTurn+4,in[1]);
     track->steered=Frame();
     if(cfg.debug && now-track->loggedAt>500) {
@@ -768,45 +506,22 @@ float Steer(unsigned char* vehicle,const unsigned char* seat) noexcept {
             shot.lofted?"lofted":shot.ground?"ground":"air",flight,shot.drop,vehicle,target,local[0],local[1],local[2],yaw,wantYaw,pitch,wantPitch,in[0],in[1],
             track->rate[0]*60.0f,track->rate[1]*60.0f,track->k[0]*60.0f,track->k[1]*60.0f,std::sqrt(Dot(track->vel,track->vel))*60.0f);
     }
-    return flight;
-}
-
-// Every flak's guns, ridden or not (NPC Keplers fire flak too), once a frame: a gun with pre-0.3.0 data
-// gets the legacy fire gate; a flak-round gun has its class's spawn slot hooked and is stamped with the
-// fuse its rounds get (`flight` frames to the target, < 0: none, they burst at the data's max range) and
-// its vehicle's team (the side whose enemies its rounds burst near).
-void NoteGuns(const unsigned char* vehicle,const unsigned char* seat,float flight) noexcept {
-    std::int32_t fuse=kNoFuse;
-    if(cfg.fuse && flight>=0.0f) {
-        const float frames=std::ceil(flight+cfg.fuseBias);
-        fuse=frames>static_cast<float>(cfg.fuseMin) ? (frames<1.0e6f ? static_cast<std::int32_t>(frames) : 1000000) : cfg.fuseMin;
-    }
-    const auto team=At<std::int32_t>(vehicle,kTeam);
-    ForEachGun(seat,[&](const unsigned char* weapon) noexcept {
-        bool legacy=false;
-        if(GunMark(weapon,&legacy)!=Mark::none && legacy)LegacyFireGate();
-        if(!FlakRounds(weapon))return;
-        HookSpawn(weapon);
-        StampGun(weapon,fuse,team);
-    });
 }
 
 void Flak(unsigned char* vehicle,bool ridden) noexcept {
     diag.stop="vehicle";
     if(!Readable(vehicle,kTurn+kTurnStride,true) || vehicle[kDead] || edf::SeatCount(vehicle)==0)return;
     const auto seat=edf::SeatAt(vehicle,0);
-    float flight=-1.0f;
-    if(ridden && cfg.enabled){++diag.ridden;flight=Steer(vehicle,seat);}
-    NoteGuns(vehicle,seat,flight);
+    if(ridden && cfg.enabled){++diag.ridden;Steer(vehicle,seat);}
 }
 
 void FlushDiag(const void* vehicle) noexcept {
     const auto now=GetTickCount64();
     if(!cfg.debug || now-diag.at<1000)return;
-    if(diag.at)Log("DIAG v=%p calls=%u ridden=%u weapons=%u registry=%u enemies=%u world=%d rounds=%u evicted=%u prox=%u contact=%u nearest=%.1fm last=%s",
+    if(diag.at)Log("DIAG v=%p calls=%u ridden=%u weapons=%u registry=%u enemies=%u world=%d last=%s",
         vehicle,diag.calls,diag.ridden,diag.weapons,diag.registry,diag.enemies,worldCount,
-        diag.tagged,diag.evicted,diag.proximity,diag.contact,diag.nearest,diag.stop?diag.stop:"-");
-    diag=Diag{};diag.at=now;diag.nearest=1.0e9f;
+        diag.stop?diag.stop:"-");
+    diag=Diag{};diag.at=now;
 }
 
 // Slot 55 of the flak, chained (edf::VehicleInputFn: all four register arguments forwarded, as
@@ -835,25 +550,6 @@ bool CheckProfile() noexcept {
             && edf::Matches(image,0x6214E7,turn,sizeof(turn)) && edf::Matches(image,0x621872,apply,sizeof(apply))
             && edf::Matches(image,0x68D124,lockType,sizeof(lockType));
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
-}
-
-// The proximity and time fuses ride on GrenadeBullet01's update; they stay off if the layout differs.
-// Returns the number of slots patched.
-int HookGrenade() noexcept {
-    const auto vtable=reinterpret_cast<void**>(image+kGrenadeVtable);
-    const unsigned char age[]={0x8B,0x8D,0xF8,0x0A,0x00,0x00,0xFF,0xC1};   // mov ecx,[rbp+AF8] / inc ecx
-    const unsigned char expire[]={0x3B,0x8D,0x08,0x0A,0x00,0x00};          // cmp ecx,[rbp+A08]
-    // The slots may hold another plugin's hook already (chained, see originalUpdate): the code they end in is checked.
-    const bool layout=vtable[kGrenadeUpdateSlot] && vtable[kGrenadeDtorSlot]
-        && edf::Matches(image,0x236888,age,sizeof(age)) && edf::Matches(image,0x236899,expire,sizeof(expire));
-    if(!layout){Log("HOOK grenade: unexpected layout, fuses off");return 0;}
-    if(vtable[kGrenadeUpdateSlot]!=image+kGrenadeUpdate || vtable[kGrenadeDtorSlot]!=image+kGrenadeDtor)
-        Log("HOOK grenade: chaining onto update=%p dtor=%p (another plugin's)",vtable[kGrenadeUpdateSlot],vtable[kGrenadeDtorSlot]);
-    const bool update=edf::ChainVtableSlot(vtable+kGrenadeUpdateSlot,reinterpret_cast<void*>(&UpdateHook),&originalUpdate);
-    const bool dtor=edf::ChainVtableSlot(vtable+kGrenadeDtorSlot,reinterpret_cast<void*>(&DtorHook),&originalDtor);
-    proximityReady=update && dtor;
-    Log("HOOK grenade update=%d dtor=%d",update,dtor);
-    return static_cast<int>(update)+static_cast<int>(dtor);
 }
 
 float ReadFloat(const wchar_t* key,float fallback) noexcept {
@@ -888,12 +584,6 @@ void LoadConfig() noexcept {
     next.slewWeight=Clamp(ReadFloat(L"SlewWeight",next.slewWeight),0.0f,5000.0f);
     next.dragDeadzone=Clamp(ReadFloat(L"DragDeadzone",next.dragDeadzone),0.0f,1.0f);
     next.dragDropMs=GetPrivateProfileIntW(L"AutoTurret",L"DragDropMs",next.dragDropMs,iniPath);
-    next.fuse=GetPrivateProfileIntW(L"AutoTurret",L"FuseToTarget",1,iniPath)!=0;
-    next.fuseBias=ReadFloat(L"FuseBiasFrames",next.fuseBias);
-    next.fuseMin=GetPrivateProfileIntW(L"AutoTurret",L"FuseMinFrames",next.fuseMin,iniPath);
-    next.proximity=ReadFloat(L"ProximityRadius",next.proximity);
-    next.contact=GetPrivateProfileIntW(L"AutoTurret",L"ContactFuse",1,iniPath)!=0;
-    next.burstVisual=Clamp(ReadFloat(L"BurstVisualScale",next.burstVisual),0.2f,10.0f);
     next.gunnerAi=GetPrivateProfileIntW(L"AutoTurret",L"GunnerAI",1,iniPath)!=0;
     next.gunnerAssist=GetPrivateProfileIntW(L"AutoTurret",L"GunnerAssist",1,iniPath)!=0;
     next.gunnerRange=Clamp(ReadFloat(L"GunnerRange",next.gunnerRange),10.0f,3000.0f);
@@ -912,9 +602,9 @@ void LoadConfig() noexcept {
     cfg=next;
     lockWanted=cfg.lockKey!=0;   // the ini's LockKey: 0 none, else the stock spot's key (ApplyStockKeys)
     iniAutoAimKey=cfg.autoAimKey;
-    Log("CONFIG enabled=%d debug=%d gain=%.2f yaw=%.0f%+.3f pitch=%.0f%+.3f pivot=%.1f air=%.1f lead=%d track=%.2f ff=%d slew=%.0f drag=%.2f/%lums fuse=%d%+.1f min=%d proximity=%.1f contact=%d",
+    Log("CONFIG enabled=%d debug=%d gain=%.2f yaw=%.0f%+.3f pitch=%.0f%+.3f pivot=%.1f air=%.1f lead=%d track=%.2f ff=%d slew=%.0f drag=%.2f/%lums",
         cfg.enabled,cfg.debug,cfg.gain,cfg.yawSign,cfg.yawOffset,cfg.pitchSign,cfg.pitchOffset,cfg.pivotHeight,
-        cfg.airHeight,cfg.lead,cfg.trackRange,cfg.feedForward,cfg.slewWeight,cfg.dragDeadzone,cfg.dragDropMs,cfg.fuse,cfg.fuseBias,cfg.fuseMin,cfg.proximity,cfg.contact);
+        cfg.airHeight,cfg.lead,cfg.trackRange,cfg.feedForward,cfg.slewWeight,cfg.dragDeadzone,cfg.dragDropMs);
     Log("CONFIG gunners ai=%d assist=%d range=%.0f cone=%.3f min=%.0f sign=(%+.0f,%+.0f)",
         cfg.gunnerAi,cfg.gunnerAssist,cfg.gunnerRange,cfg.gunnerCone,cfg.gunnerMinDistance,cfg.gunnerYawSign,cfg.gunnerPitchSign);
     Log("CONFIG player auto-aim=%d key=0x%X button=0x%X, lock key=0x%X button=0x%X cone=%.0fdeg range=%.0fm clear=%lums",
@@ -1026,7 +716,7 @@ int HookFlak() noexcept {
     }
     if(current!=image+kFlakInput)Log("HOOK flak input: chaining onto %p (another plugin)",current);
     Log("HOOK flak input slot=1");
-    return 1+HookGrenade()+HookRocket();
+    return 1+HookRocket();
 }
 // Two source files patching one code byte (edf/code_owner.h): the second's patch is refused or undoes the first's.
 void LogClaimConflict(const edf::ClaimConflict& c) noexcept {
@@ -1095,10 +785,6 @@ extern "C" __declspec(dllexport) bool __cdecl EDF6AutoTurret_SteersV2(const void
     } __except(EXCEPTION_EXECUTE_HANDLER){}
     return false;
 }
-
-// EDF6VehicleCrew's gun stabilizer asks whether this plugin steers its guns from the held axes (aimlink.h V3): an older
-// one would count the hull's turn twice, and gets no stabilizer on the seats it steers.
-extern "C" __declspec(dllexport) bool __cdecl EDF6AutoTurret_StabilizerAwareV3() { return autoturret::image!=nullptr; }
 
 // A crash anywhere in the game: EDF6VehicleCrew's crash dump calls this after its dump (common/log.h kCrashFlush), so
 // the lines still buffered here reach EDF6AutoTurret.log. Never waits (the crashed thread may own a log lock), neither

@@ -108,7 +108,6 @@ constexpr std::size_t kObjCamLook=0x170,kObjCamEye=0x180;
 // The seat's input (docs/stores-re.md §4): 1 = a pad, its button bits; the rider's aim stick (0x572DF0 writes it, the
 // game's inversion options applied), which the classes hand to the aim as (-x, y) (0x5FD948, 0x6214D8, 0x61AD38, ...).
 constexpr std::size_t kSeatPad=0x2B0,kSeatButtons=0x2E8,kSeatStick=0x2D0;
-constexpr float kForeign=0.02f;                // the aim's input this far off the rider's stick: another hand steers it
 constexpr float kMinTraverse=0.17f;            // rad of yaw stops: less is no turret
 constexpr float kAimFar=800.0f,kSightFar=3000.0f;
 constexpr float kGroundProbe=1000.0f;          // m above and below the hull the high view's ground point is looked for
@@ -189,6 +188,7 @@ struct GameSide {
     float holdAt[3];           // the point the turret holds while looking round
     float backYaw,backPitch;   // the view to swing back to (decoupled)
     float aim[3];bool hasAim;  // the point under the screen's centre this frame
+    float lockLead[3];bool hasLockLead;   // PlayerAimV4's lead point when auto-aim lock is active
     bool aimHit,holdHit;       // ... a real map hit (else kAimFar along an empty view) / the held point's
     tcam::SteerState steer;    // the turret command's last wants and their drift (turretcam.h SteerAxes)
     tcam::LoftRange loft;      // the high view's range for a lofted gun (HighLoft) and its pitch command's state
@@ -446,8 +446,8 @@ float LoftedElevation(const unsigned char* seat,const RoundModel& model,double d
 // `ballistic` the low arc for a gun whose rounds drop, the high arc for a lofted launcher (LoftedElevation; the user,
 // 2026-11-21: 「重型导弹这种开启俯瞰视角应该高抛弹道」: the V603's lofted guns are laid by their axes; the Katyusha's arc
 // is katyusha.cpp's, PosedLauncher: it gets the line), else the bore line (turretcam.h BallisticAim).
-bool Wants(const unsigned char* seat,const float* frame,const float* p,bool ballistic,float* want) noexcept {
-    const unsigned char* gun=TurretGun(shared.v,seat);
+bool Wants(const unsigned char* v,const unsigned char* seat,const float* frame,const float* p,bool ballistic,float* want) noexcept {
+    const unsigned char* gun=TurretGun(v,seat);
     float muzzle[3],dir[3];
     if(!gun || !edf::MeanMuzzle(gun,16,muzzle,dir))return false;
     float pivot[3],origin[3];
@@ -460,7 +460,7 @@ bool Wants(const unsigned char* seat,const float* frame,const float* p,bool ball
     const bool arc=ReadRound(gun,&model) && model.kind==RoundKind::arc;
     const bool lofted=edf::Lofted(At<std::int32_t>(gun,edf::kWeaponMark));
     // Guided rounds and motor-driven rockets do not follow the fixed-gravity arc solved here.
-    if(ballistic && arc && !(lofted && PosedLauncher(shared.v)) && model.speed>0.0f && model.factor>0.0f && edf::WorldGravity(image,g)) {
+    if(ballistic && arc && !(lofted && PosedLauncher(v)) && model.speed>0.0f && model.factor>0.0f && edf::WorldGravity(image,g)) {
         const double drop=model.factor*-(g[0]*frame[3]+g[1]*frame[4]+g[2]*frame[5])/3600.0;
         float e=elevation;
         if(drop>0.0 && lofted && model.alive>0)e=LoftedElevation(seat,model,drop,x,l[1]);
@@ -580,9 +580,16 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
     s.aimStep=stepfresh::Now();
     const float stockBase=rigInfo.v==s.v ? rigInfo.stockBase : 0.0f;
     if(ExternalView(s.v,s.high)) {
-        // Native input (and StabStep after us) keeps its exact ownership. A cockpit/optic is attached to the
-        // controlled mount; its view must never be reinterpreted as a new world target for that mount.
-        cmd[0]=in[0];cmd[1]=in[1];SuspendView(s.v,seat);
+        // Native input (and StabStep after us) keeps its exact ownership for free camera; when the player explicitly
+        // locks a target in first-person driving (not map / mounted optic), the unified V4 aim still steers the gun.
+        const bool fpLock=!MapHoldsKeys() && !MapOwnsView() && !SightZoomMounted(s.v) && !s.physicalOnly && game.hasLockLead;
+        SuspendView(s.v,seat);
+        if(fpLock) {
+            Steering st{};SteeringOf(s.v,seat,&st);
+            float want[2];
+            if(Wants(s.v,seat,st.frame,game.lockLead,true,want)){Steer(seat,st,want,cmd);return;}
+        }
+        cmd[0]=in[0];cmd[1]=in[1];
         return;
     }
     const bool held=FreeHeld(s.v,seat);
@@ -594,7 +601,7 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
         s.highView=true;s.view=true;s.steering=false;s.free=held;s.returning=false;
         game.steer.hasWant=false;
         const float stick[2]={-At<float>(seat,kSeatStick),At<float>(seat,kSeatStick+4)};
-        const bool foreign=tcam::Foreign(AutoTurretSteers(s.v,0),in,stick,kForeign);
+        const bool foreign=tcam::Foreign(AutoTurretSteers(s.v,0));
         if(held) {
             const float rate=c.turretCamRate*kPi/180.0f/60.0f;
             s.orbitYaw=tcam::Wrap(s.orbitYaw-stick[0]*rate);
@@ -624,8 +631,7 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
         game.hasAim=false;game.aimHit=false;game.steer.hasWant=false;
         // Re-arm free look after the blend: its normal entry must capture a fresh, normal-camera aim point.
         game.held=false;
-        const float stick[2]={-At<float>(seat,kSeatStick),At<float>(seat,kSeatStick+4)};
-        const bool foreign=tcam::Foreign(AutoTurretSteers(s.v,0),in,stick,kForeign);
+        const bool foreign=tcam::Foreign(AutoTurretSteers(s.v,0));
         cmd[0]=held && !foreign ? 0.0f : in[0];cmd[1]=held && !foreign ? 0.0f : in[1];
         AcquireSRWLockExclusive(&lock);
         if(shared.seat==seat) {
@@ -642,10 +648,16 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
         s.yaw=tcam::YawOf(dir);s.pitch=tcam::PitchOf(dir)+(s.resume ? stockBase : 0.0f);
         s.view=true;s.highView=false;
         if(s.resume) {
-            game.hasAim=false;game.aimHit=false;game.steer.hasWant=false;game.held=held;
-            cmd[0]=in[0];cmd[1]=in[1];
+            game.hasAim=false;game.aimHit=false;game.held=held;
+            bool lockSteered=false;
+            if(!s.physicalOnly && game.hasLockLead) {
+                Steering st{};SteeringOf(s.v,seat,&st);
+                float want[2];
+                if(Wants(s.v,seat,st.frame,game.lockLead,true,want)){Steer(seat,st,want,cmd);lockSteered=true;}
+            }
+            if(!lockSteered){game.steer.hasWant=false;cmd[0]=in[0];cmd[1]=in[1];}
             AcquireSRWLockExclusive(&lock);
-            if(shared.seat==seat){shared.aimStep=s.aimStep;shared.view=true;shared.yaw=s.yaw;shared.pitch=s.pitch;shared.steering=false;}
+            if(shared.seat==seat){shared.aimStep=s.aimStep;shared.view=true;shared.yaw=s.yaw;shared.pitch=s.pitch;shared.steering=lockSteered;}
             ReleaseSRWLockExclusive(&lock);
             return;
         }
@@ -665,7 +677,7 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
     // its left, so the heading falls; a positive pitch input lowers the gun). The aim's own input may be another
     // plugin's (EDF6AutoTurret on the player's lock): then the turret is theirs this frame, the view the rider's.
     const float stick[2]={-At<float>(seat,kSeatStick),At<float>(seat,kSeatStick+4)};
-    const bool foreign=tcam::Foreign(AutoTurretSteers(s.v,0),in,stick,kForeign);
+    const bool foreign=tcam::Foreign(AutoTurretSteers(s.v,0));
     // Magnified (sightzoom.cpp) the view turns slower by as much: the same sweep across the screen at any zoom.
     const float rate=sightzoom::Rate(std::fmax(c.turretCamRate*kPi/180.0f/60.0f,At<float>(seat,kSeatAim+kAimParams+8)),
                                      SightZoomNow(s.v));
@@ -687,16 +699,17 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
     }
     float want[2];
     bool on=false;
-    // The free look's held point, otherwise the current normal camera's screen centre.
+    // The free look's held point, otherwise the current normal camera's screen centre (or V4 lock lead even when coupled).
     const bool hold=s.free || s.returning;
-    const float* target=hold ? game.holdAt : game.aim;
-    const bool ballistic=tcam::BallisticAim(hold ? game.holdHit : game.aimHit);
-    const bool steer=s.decoupled && !foreign && (game.hasAim || hold);
+    const bool coupledLock=!s.decoupled && !hold && !s.physicalOnly && game.hasLockLead;
+    const float* target=coupledLock ? game.lockLead : (hold ? game.holdAt : game.aim);
+    const bool ballistic=coupledLock || tcam::BallisticAim(hold ? game.holdHit : game.aimHit);
+    const bool steer=!foreign && ((s.decoupled && (game.hasAim || hold)) || coupledLock);
     s.steering=false;
     Steering st{};
     if(steer)SteeringOf(s.v,seat,&st);
     if(foreign){cmd[0]=in[0];cmd[1]=in[1];game.steer.hasWant=false;}
-    else if(steer && Wants(seat,st.frame,target,ballistic,want)){on=Steer(seat,st,want,cmd);s.steering=true;}
+    else if(steer && Wants(s.v,seat,st.frame,target,ballistic,want)){on=Steer(seat,st,want,cmd);s.steering=true;}
     else if(s.free || s.returning){cmd[0]=0.0f;cmd[1]=0.0f;}   // coupled: the turret stands while the view looks round
     else{cmd[0]=in[0];cmd[1]=in[1];game.steer.hasWant=false;}
     AcquireSRWLockExclusive(&lock);
@@ -1155,10 +1168,10 @@ void TurretCamFrame(unsigned char* v) noexcept {
     }
     game.hasAim=!high && !observing && !external && AimPoint(normalSource,pivotOk ? pivot : nullptr,game.aim,&game.aimHit);
     // The one player turret aim (aimlink.h V4, turretaim.cpp): asked every frame so its bindings and lock stay current
-    // through the high view and the optic too; in AUTO with a lock the turret goes to where the round meets the target,
-    // through the same arc solve (Wants) as the screen's centre, the view staying the player's.
-    float lead[3];
-    if(PlayerTurretLead(v,0,TurretGun(v,seat),lead) && game.hasAim){std::memcpy(game.aim,lead,12);game.aimHit=true;}
+    // through the high view, first person, coupled mode and optic too; in AUTO with a lock the turret goes to where
+    // the round meets the target, through the same arc solve (Wants) as the screen's centre, the view staying the player's.
+    game.hasLockLead=PlayerTurretLead(v,0,TurretGun(v,seat),game.lockLead);
+    if(game.hasLockLead && game.hasAim){std::memcpy(game.aim,game.lockLead,12);game.aimHit=true;}
     const auto freedom=weaponmount::OfWeapon(v,seat,TurretGun(shared.v,seat));
     AcquireSRWLockExclusive(&lock);
     shared.seat=seat;shared.seenStep=stepfresh::Now();

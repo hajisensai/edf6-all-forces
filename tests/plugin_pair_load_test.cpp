@@ -48,7 +48,7 @@ const char* const kCrewExports[]={
     "EDF6VehicleCrew_StreamWorldV1",                                            // src/streamworld.cpp: the autopilot's stream probe
 };
 const char* const kTurretExports[]={
-    "EML6_Load","EDF6AutoTurret_SetInputSourceV1","EDF6AutoTurret_SteersV2","EDF6AutoTurret_StabilizerAwareV3",   // plugin.cpp
+    "EML6_Load","EDF6AutoTurret_SetInputSourceV1","EDF6AutoTurret_SteersV2",   // plugin.cpp
     "EDF6AutoTurret_CrashFlushLogV1",                                           // plugin.cpp: common/log.h kCrashFlush
     "EDF6AutoTurret_TurretReadoutV1","EDF6AutoTurret_PlayerAimV4","EDF6AutoTurret_TurretLockV1","EDF6AutoTurret_MissionResetV1",   // designate.cpp
 };
@@ -59,7 +59,7 @@ const Link kLinks[]={
     {aimlink::kViewRay,true},{aimlink::kMapRay,true},{aimlink::kCameraTurret,true},
     {aimlink::kTurretObserver,true},{aimlink::kStabilizer,true},{aimlink::kPriorityZone,true},{aimlink::kInputHeld,true},
     {aimlink::kAimsTurret,true},{aimlink::kPayloadAim,true},{aimlink::kTeamPull,true},{aimlink::kTeamStake,true},
-    {aimlink::kTurretReadout,false},{aimlink::kSteers,false},{aimlink::kStabilizerAware,false},
+    {aimlink::kTurretReadout,false},{aimlink::kSteers,false},
     {aimlink::kPlayerAim,false},
     {edf::logfile::kCrashFlush,false},   // EDF6VehicleCrew's crash dump flushes EDF6AutoTurret's log through it (crash_dump.cpp)
 };

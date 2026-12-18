@@ -54,6 +54,8 @@ ammo::Fuze AmmoWeaponFuze(const void* weapon) noexcept;
 bool AmmoWeaponFuzeTag(const void* weapon,bool isBlacker505,wchar_t* outTag,std::size_t cap) noexcept;
 // Cycles `weapon`'s fuze mode (player press in payload.cpp or on foot) and broadcasts 'AMFZ' if on a vehicle.
 bool AmmoCycleWeaponFuze(unsigned char* vehicle,unsigned seat,unsigned char* weapon) noexcept;
+// Cycles a co-fired weapon group (e.g. KG6 L+R flak guns) to one shared fuze mode with a single HUD banner.
+bool AmmoCycleWeaponGroupFuze(unsigned char* vehicle,unsigned seat,unsigned char* const* weapons,int count) noexcept;
 // Called from payload.cpp PayloadFrame: refreshes 'AMFZ' sync for any modified weapon holder on `vehicle`.
 void AmmoVehicleNetTick(unsigned char* vehicle,unsigned seat,bool localRider,unsigned char* const* weapons,int count) noexcept;
 // Brief HUD toast (e.g. "FUZE: AIR") for 2 s after switching (returns true while active, draw-thread safe).
