@@ -56,6 +56,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <vector>
 
 namespace crew {
@@ -316,7 +317,7 @@ bool areaOk=false,areaChecked=false;
 bool footFuzeHeld=false;
 struct SentFuze { WeakRef ref; std::uint8_t seat=0; std::int32_t holder=-1; std::uint8_t fuze=0; bool hasSent=false; ULONGLONG at=0; };
 std::vector<SentFuze> sentFuzes;
-object_net::StreamGates<64,64> fuzeGates;
+std::unique_ptr<object_net::StreamGates<64,64>> fuzeGates;
 std::uint32_t fuzeGatesRoom=0;
 
 void FuzeReceived(unsigned char* v,const void* block,std::size_t size) noexcept {
@@ -327,9 +328,13 @@ void FuzeReceived(unsigned char* v,const void* block,std::size_t size) noexcept 
         const unsigned char* const seat=SeatAt(v,s.seat);
         const bool here=SeatRider(seat)==Rider::player || AiGunner(v,seat);
         const std::uint32_t room=plugin_net::RoomGeneration();
-        if(room!=fuzeGatesRoom){fuzeGates.Reset();fuzeGatesRoom=room;}
+        if(!fuzeGates) {
+            fuzeGates.reset(new(std::nothrow) object_net::StreamGates<64,64>());
+            if(!fuzeGates)return;
+        }
+        if(room!=fuzeGatesRoom){fuzeGates->Reset();fuzeGatesRoom=room;}
         const ObjRef ref=ObjRef::Of(v);
-        auto* const gate=fuzeGates.For({ref.obj,ref.ctrl,static_cast<std::uint32_t>(s.holder)},
+        auto* const gate=fuzeGates->For({ref.obj,ref.ctrl,static_cast<std::uint32_t>(s.holder)},
             [](const void* obj,const void* ctrl) noexcept { return Readable(obj,kObjCtrl+8) && ObjRef{obj,ctrl}.Is(obj); });
         if(!gate || !gate->Admit(s.head,InSession(),here,object_net::SeatController(v,s.seat)))return;
         const auto holders=At<unsigned char*>(v,kHolders);
@@ -686,7 +691,7 @@ void ResetAmmoBallistics() noexcept {
     bannerText[0]=0;bannerUntil=0;
     ReleaseSRWLockExclusive(&bannerLock);
     sentFuzes.clear();
-    fuzeGates.Reset();
+    if(fuzeGates)fuzeGates->Reset();
     footFuzeHeld=false;
 }
 

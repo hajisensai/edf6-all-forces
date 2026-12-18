@@ -24,6 +24,8 @@
 #include <atomic>
 #include <cstring>
 #include <iterator>
+#include <memory>
+#include <new>
 
 namespace crew {
 namespace {
@@ -45,7 +47,7 @@ constexpr Family families[]={
 using CreateFn=void(__fastcall*)(void*,const unsigned char*);
 using DrawFn=void(__fastcall*)(unsigned char*,void*,int,const void*);
 SRWLOCK streamLock=SRWLOCK_INIT;
-cl::Tracks tracks;
+std::unique_ptr<cl::Tracks> tracks;   // heap from first pulse (plugin_image_size_guard: ~0.28 MB)
 thread_local cl::Step publishedRevision=0;
 struct Visible { cl::Stream stream;cl::Clip clip; };
 struct Batch {
@@ -118,7 +120,8 @@ void __fastcall Create(void* factory,const unsigned char* info) {
     cl::Pulse p{};
     if(!ReadPulse(f,info,p))return;
     AcquireSRWLockExclusive(&streamLock);
-    tracks.Add(p);
+    if(!tracks)tracks.reset(new(std::nothrow) cl::Tracks());
+    if(tracks)tracks->Add(p);
     ReleaseSRWLockExclusive(&streamLock);
 }
 
@@ -131,7 +134,7 @@ void __fastcall Draw(unsigned char* self,void* ctx,int pass,const void* view) {
         const auto object=reinterpret_cast<std::uintptr_t>(bullet);
         const auto ctrl=At<std::uintptr_t>(bullet,kSelfCtrl);
         AcquireSRWLockShared(&streamLock);
-        const bool hide=tracks.Hidden(object,ctrl,viewStep,publishedRevision);
+        const bool hide=tracks && tracks->Hidden(object,ctrl,viewStep,publishedRevision);
         ReleaseSRWLockShared(&streamLock);
         if(hide)return;
     }
@@ -210,9 +213,11 @@ bool InstallContinuousLaser() noexcept {
 }
 void ResetContinuousLaser() noexcept {
     AcquireSRWLockExclusive(&streamLock);
-    for(auto& s:tracks.streams)s=cl::Stream{};
-    for(auto& t:tracks.tags)t=cl::Tag{};
-    tracks.sequence=0;
+    if(tracks) {
+        for(auto& s:tracks->streams)s=cl::Stream{};
+        for(auto& t:tracks->tags)t=cl::Tag{};
+        tracks->sequence=0;
+    }
     ReleaseSRWLockExclusive(&streamLock);
     AcquireSRWLockExclusive(&batchLock);
     shown.count=0;shown.step=0;
@@ -227,9 +232,13 @@ void TickContinuousLaser() noexcept {
     const auto step=stepfresh::Now();
     pending.step=step;pending.count=0;
     AcquireSRWLockShared(&streamLock);
-    pending.revision=tracks.revision;
-    for(const auto& s:tracks.streams)
-        if(cl::Current(s,step))pending.beams[pending.count++].stream=s;
+    if(tracks) {
+        pending.revision=tracks->revision;
+        for(const auto& s:tracks->streams)
+            if(cl::Current(s,step))pending.beams[pending.count++].stream=s;
+    } else {
+        pending.revision=0;
+    }
     ReleaseSRWLockShared(&streamLock);
     for(unsigned i=0;i<pending.count;++i) {
         auto& b=pending.beams[i];

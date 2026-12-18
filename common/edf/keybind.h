@@ -117,7 +117,7 @@ inline constexpr Slot kSlots[]={
     // Permanent save IDs, followed by the current menu page and display row.
     {0x4F,11,4,Owner::crew,L"NpcFormationCycleKey",0x55},
     {0x50,11,5,Owner::crew,L"NpcPickupKey",0x59},
-    {0x51,11,7,Owner::crew,L"PlayerJetHailKey",0x48},
+    {0x51,11,7,Owner::crew,L"PlayerJetHailKey",0},
     {0x52,11,3,Owner::crew,L"FirstPersonKey",0x56},
     {0x53,11,0,Owner::crew,L"MapKey",0x4D},
     {0x54,11,1,Owner::crew,L"DamageStatsKey",0x49},
@@ -205,8 +205,10 @@ struct Step { const Move* moves; int count; };
 // stock row that sounds the Grape's horn (docs/keyconfig-re.md §8), onto C; the high view off C onto L.
 inline constexpr Move kMoves1110[]={{0x59,0x43,0x4C},{0x58,0x04,0x43}};
 inline constexpr Move kMoves1126[]={{0x80,0x24,0x48}};
+// 2026-12-17: h呼叫降落默认关闭 (PlayerJetHailKey 0x48 -> 0).
+inline constexpr Move kMoves1217[]={{0x51,0x48,0}};
 // Keep the third step's number in saved markers. Its old target (0x82) is no longer an input.
-inline constexpr Step kCrewSteps[]={{kMoves1110,2},{kMoves1126,1},{nullptr,0}};
+inline constexpr Step kCrewSteps[]={{kMoves1110,2},{kMoves1126,1},{nullptr,0},{kMoves1217,1}};
 constexpr int StepsOf(Owner owner) noexcept {
     return owner==Owner::crew ? static_cast<int>(sizeof(kCrewSteps)/sizeof(kCrewSteps[0])) : 0;
 }
@@ -298,6 +300,7 @@ inline bool Seeded(unsigned char* store,Owner owner) noexcept {
 // H is also the default for calling an aircraft on foot, the Dreadnought hangar, and the ground vehicle's sixth weapon.
 // Those actions are unavailable at the rotorcraft controls. A different binding on H still blocks the migration.
 inline bool CodeHeld(unsigned char* store,std::int32_t code,int except) noexcept {
+    if(code==kNoAssign)return false;
     for(const Slot& s:kSlots) {
         const bool sharedHoverKey=except==0x80 && code==CodeOfVk('H') &&
                                   (s.action==0x51 || s.action==0x70 || s.action==0x7C);

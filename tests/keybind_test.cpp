@@ -72,8 +72,12 @@ void Catalog(const char* crewIni,const char* turretIni) {
     std::set<int> codes[kb::kPages];
     for(const kb::Slot& s:kb::kSlots) {
         const int code=kb::CodeOfVk(s.defaultVk);
-        Check(code!=kb::kNoAssign,Narrow(s.ini) + ": its default has a game code");
-        Check(codes[s.page-kb::kFirstPage].insert(code).second,Narrow(s.ini) + ": its default is the only one on its page");
+        if(s.defaultVk!=0) {
+            Check(code!=kb::kNoAssign,Narrow(s.ini) + ": its default has a game code");
+            Check(codes[s.page-kb::kFirstPage].insert(code).second,Narrow(s.ini) + ": its default is the only one on its page");
+        } else {
+            Check(code==kb::kNoAssign,Narrow(s.ini) + ": unassigned default maps to kNoAssign");
+        }
         Check(s.action>kb::kListEnd && s.action<kb::kMarkerAction[1],Narrow(s.ini) + ": a spare slot");
     }
     for(int p=0;p<kb::kPages;++p)Check(kb::RowsOf(kb::kFirstPage+p)>0 && kb::RowsOf(kb::kFirstPage+p)<=kb::kMaxRows,"page rows fit");
@@ -346,7 +350,7 @@ void Store() {
     // The default steps (kCrewSteps): the marker keeps the steps taken beside the end; one written before them has none.
     Check(kb::MarkerEnd(kb::MarkerOf(0x80,1))==0x80 && kb::MarkerSteps(kb::MarkerOf(0x80,1))==1 &&
           kb::MarkerSteps(kb::MarkerOf(0x80))==0 && kb::MarkerSteps(0)==0,"the marker: the end and the steps apart");
-    Check(kb::StepsOf(kb::Owner::crew)==3 && kb::StepsOf(kb::Owner::turret)==0,"the crew's three default steps, none of the turret's");
+    Check(kb::StepsOf(kb::Owner::crew)==4 && kb::StepsOf(kb::Owner::turret)==0,"the crew's four default steps, none of the turret's");
     Check(kb::SeededSteps(store.data(),kb::Owner::crew)==kb::StepsOf(kb::Owner::crew),
           "a store seeded now takes no step (its ini has the new defaults): marked as taken");
     const auto seededBefore=[](int freeLook,int highCam) {
@@ -413,7 +417,7 @@ void Store() {
         const auto homeBindings=st;
         int moved=-1;
         seed(st,&moved);
-        Check(moved==1 && kb::SlotVk(st.data(),0x80)=='H' && kb::SlotVk(st.data(),0x51)=='H' &&
+        Check(moved==1 && kb::SlotVk(st.data(),0x80)=='H' && kb::SlotVk(st.data(),0x51)==0 &&
               kb::SlotVk(st.data(),0x70)=='H' && kb::SlotVk(st.data(),0x7C)=='H',
               "Home migrates to H, shared with the context-specific defaults");
         kb::WriteSynced(st.data(),0,0x80,kb::CodeOfVk(0x24));
@@ -427,6 +431,17 @@ void Store() {
         kb::WriteSynced(st.data(),0,0x80,kb::CodeOfVk('B'));
         seed(st,&moved);
         Check(moved==0 && kb::SlotVk(st.data(),0x80)=='B',"a custom hover binding survives the migration");
+        // 2026-12-17: PlayerJetHailKey (0x51) old default H -> 0 (off); custom binding kept.
+        st=seededBefore('C','L');
+        *kb::SlotPtr(st.data(),0,0,kb::kMarkerAction[0])=kb::MarkerOf(kb::OwnerEnd(kb::Owner::crew),3);
+        kb::WriteSynced(st.data(),0,0x51,kb::CodeOfVk('H'));
+        seed(st,&moved);
+        Check(moved==1 && kb::SlotVk(st.data(),0x51)==0,"PlayerJetHailKey old default H clears to unassigned");
+        st=seededBefore('C','L');
+        *kb::SlotPtr(st.data(),0,0,kb::kMarkerAction[0])=kb::MarkerOf(kb::OwnerEnd(kb::Owner::crew),3);
+        kb::WriteSynced(st.data(),0,0x51,kb::CodeOfVk('B'));
+        seed(st,&moved);
+        Check(moved==0 && kb::SlotVk(st.data(),0x51)=='B',"custom PlayerJetHailKey binding survives");
     }
 }
 // The jets' gear on the d-pad down, held (plan §3.3 D): a tap is nothing, a hold one toggle's edge.

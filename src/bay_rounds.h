@@ -10,7 +10,11 @@ namespace crew {
 // to the enemies of its side within about `radius` metres (the charge nearest that size: vehicleram.h NearestCharge; a
 // charge of the vehicle's own, as the blast drones' is: its team, its kills, friends untouched). False when it could not
 // be dealt (no charge preloaded this mission).
-bool ImpactDamage(const unsigned char* by,const float* at,float damage,float radius) noexcept;
+// `credit`: when `by` is an uncrewed vehicle (team kTeamVehicle = 5, neutral in TeamManager), optional friendly owner
+// (e.g. its last driver) used for kIfcOwner so the blast still hurts enemies; falls back to PlayerHuman(). Online
+// authority (OnlineShotCounts) is still judged on `by`.
+bool ImpactDamage(const unsigned char* by,const float* at,float damage,float radius,
+                  const unsigned char* credit=nullptr) noexcept;
 // jet_bay.cpp: a bite of the drill tank's drill: its charge fired by `by` straight from `from` at `at` with `damage`
 // (its side's enemies, its kills, the map's buildings and rocks). False when not fired (not preloaded this mission).
 bool DrillCharge(const unsigned char* by,const float* from,const float* at,float damage) noexcept;
