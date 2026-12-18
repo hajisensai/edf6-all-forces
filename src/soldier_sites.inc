@@ -48,3 +48,6 @@ SOLDIER_PRINT(0x8D6806,"e8f5ccecff 48898568010000","result screen: 4th stock cla
 SOLDIER_PRINT(0x8D6917,"488b94c550010000","result screen: weapon class name rdx = [rbp + rax*8 + 0x150]")
 SOLDIER_PRINT(0x8D6960,"0f1084c5d0030000","result screen: weapon class colour xmm0 = [rbp + rax*8 + 0x3D0] (rax = class*2)")
 SOLDIER_PRINT(0x8D72B3,"488b94c550010000","result screen: armor class name rdx = [rbp + rax*8 + 0x150]")
+SOLDIER_PRINT(0x8D7D4C,"e8afb7ecff 48898528040000","result notify: class name table lookup call 0x7A3500; mov [rbp+0x428],rax")
+SOLDIER_PRINT(0x8D7D5E,"488b94c510040000","result notify: unlock class name rdx = [rbp + rax*8 + 0x410]")
+SOLDIER_PRINT(0x8D7ECB,"0f1084c5f0070000","result notify: unlock class colour xmm0 = [rbp + rax*8 + 0x7F0]")

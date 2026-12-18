@@ -360,6 +360,17 @@ void MigrateMissionPackSave(unsigned char* gs) noexcept {
     std::memcpy(&marker,save+packs::kMarker,4);
     const int high=packs::HighestUsedRow(save);
     const packs::Migration m=packs::MigrateModeSave(save,*pack);
+    if(Readable(gs+packs::kCurrentRow,4,true)) {
+        std::uint32_t cachedRow=0,saveRow=0;
+        std::memcpy(&cachedRow,gs+packs::kCurrentRow,4);
+        std::memcpy(&saveRow,save,4);
+        const std::uint32_t synced=packs::SyncCurrentRow(cachedRow,saveRow,m,pack->rows);
+        if(synced!=cachedRow) {
+            std::memcpy(gs+packs::kCurrentRow,&synced,4);
+            Log("PACK save: content %d (%s) synced cached current row %u -> %u (pack rows %d)",
+                content,pack->tag,cachedRow,synced,pack->rows);
+        }
+    }
     if(m!=packs::Migration::kAlready && (static_cast<int>(m)!=lastMigration || content!=lastMigrationContent || m==packs::Migration::kRemapped))
         Log("PACK save: content %d (%s) %s (marker %08x -> layout %08x, highest row %d, stable rows %d, older layouts %d)",
             content,pack->tag,packs::MigrationName(m),marker,pack->layout,high,pack->stableRows,pack->fromCount);

@@ -190,6 +190,11 @@ int main(int argc,char** argv) {
     std::memcpy(save,&row,4);
     postLoad(gs);
     Check(*reinterpret_cast<std::uint32_t*>(gs+0x48)==17 && Marker(save)==kMarkerValue,"0xDBCE0 touches the row only");
+    // #156: SyncCurrentRow keeps GS+0x48 aligned with remapped ModeSave+0 and clamps out-of-range rows.
+    Check(crew::packs::SyncCurrentRow(9,0,crew::packs::Migration::kRemapped,9)==0,"remapped removed row syncs GS+0x48 to 0");
+    Check(crew::packs::SyncCurrentRow(3,5,crew::packs::Migration::kRemapped,9)==5,"remapped moved row syncs GS+0x48 to new row");
+    Check(crew::packs::SyncCurrentRow(9,9,crew::packs::Migration::kAlready,9)==0,"out-of-range cached row clamped to 0");
+    Check(crew::packs::SyncCurrentRow(4,0,crew::packs::Migration::kAlready,9)==4,"in-range cached row kept when not remapped");
 
     // Second round: more play, written, reset, read: still there.
     for(unsigned r=0;r<300;++r)seenSet(save,r,0);

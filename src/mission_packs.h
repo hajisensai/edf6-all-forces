@@ -214,6 +214,16 @@ inline void MoveRows(unsigned char* save,const LayoutMap& m) noexcept {
 //    layout had its rows), marked as it is; else moved by this machine's record of its older list (Legacy, from 0)
 //    when the save fits it (nothing past its rows), else kUndetermined.
 // kNone: no layout, or a pack the marker does not fit (more rows than kMarkerRow).
+// The save's current mission row (GS+0x48, refreshed from ModeSave+0 by 0xDBCE0; docs/mission-list-re.md):
+// after MigrateModeSave moves ModeSave+0 (kRemapped), GS+0x48 must follow so HQ does not index a removed row
+// (#156: EDF.dll+0x52F78 in 0xE0AF0). Even without a remap, an out-of-range cached row is clamped back to 0.
+constexpr std::size_t kCurrentRow=0x48;
+inline std::uint32_t SyncCurrentRow(std::uint32_t cachedRow,std::uint32_t saveRow,Migration m,int packRows) noexcept {
+    if(packRows<=0)return 0;
+    const auto limit=static_cast<std::uint32_t>(packRows);
+    const std::uint32_t target=m==Migration::kRemapped ? saveRow : cachedRow;
+    return target<limit ? target : 0;
+}
 inline Migration MigrateModeSave(unsigned char* save,const Pack& p) noexcept {
     if(!save || !p.layout || p.rows<1 || p.rows>static_cast<int>(kMarkerRow))return Migration::kNone;
     std::uint32_t marker=0;

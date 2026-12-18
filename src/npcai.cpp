@@ -3091,6 +3091,9 @@ void Think(unsigned char* h,int cls) noexcept {
         if(Cfg().debug && !s->unarmedSaid && ms-s->loggedAt>kLogMs) {
             s->loggedAt=ms;s->unarmedSaid=true;
             Log("NPCAI %s %p: weapons unreadable, left stock",kSoldiers[cls].name,h);
+        } else if(Cfg().verbose && ms-s->loggedAt>kLogMs) {
+            s->loggedAt=ms;
+            Log("NPCAI %s %p %s pos=(%.0f,%.0f,%.0f) arms=0 move=stock",kSoldiers[cls].name,h,ControlName(control),pos[0],pos[1],pos[2]);
         }
         return;
     }
