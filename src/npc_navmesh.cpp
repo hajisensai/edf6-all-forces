@@ -27,19 +27,24 @@ constexpr std::uint32_t kKeepCorners=0x80;
 constexpr std::size_t kSteer=0x150;        // agent: the velocity the navigator wants (E7C80 from hkaiCharacter+0x90)
 constexpr std::size_t kCornerData=0x290,kCornerCapacity=0x298,kCornerCount=0x2A0;   // agent: the corners' vector
 constexpr std::size_t kSlideOut=0x20;      // 0x58F7E0's out: int state, byte jump at +4, the heading at +0x10
+constexpr std::size_t kCreateParamGoalRadius=0x84;   // 0xEBA20 param: m_goalReachedRadius (2.0f in 0x56E0A0 -> 0xE7170 -> 0xB7EF80)
 
 constexpr unsigned kSetGoal=0xE65A0;       // ai::Character::SetGoal(agent, float4* goal)
 constexpr unsigned kWallSlide=0x58F7E0;    // human wall slide / jump (h, out, float4* heading)
+constexpr unsigned kCreateAgent=0xEBA20;   // ai::World::CreateCharacter(world, &out, navIdx, &param)
 struct Site { unsigned at,target; };
 constexpr Site kSites[]={
     {0x5A2C6E,kSetGoal},      // MoveAndLook: the stock soldier's goal
     {0x584F6D,kSetGoal},      // the route state 0x584D30: the script route's goal
     {0x5A2DDB,kWallSlide},    // MoveAndLook: the wall slide on the stock heading
+    {0x56E1A6,kCreateAgent},  // SoldierBase agent init: clamp 2.0 m goal-reached radius so scripted routes do not stall short
 };
 struct Signature { std::size_t rva; unsigned char bytes[16]; std::size_t size; };
 const Signature kSignatures[]={
     {kSetGoal,{0xF3,0x0F,0x10,0x41,0x50,0x0F,0x2E,0x02},8},                     // movss xmm0,[rcx+0x50]; ucomiss xmm0,[rdx]
     {kWallSlide,{0x48,0x8B,0xC4,0x55,0x53,0x56},6},                             // mov rax,rsp; push rbp/rbx/rsi
+    {kCreateAgent,{0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57},11}, // push rbp/rbx/rsi/rdi/r12/r14/r15
+    {0x56E198,{0xF3,0x0F,0x10,0x05,0x18,0x88,0x6C,0x01,0xF3,0x41,0x0F,0x11,0x43,0xCC},14}, // movss [r11-0x34], 2.0f
     {0x5A2C13,{0x48,0x8B,0x89,0x50,0x08,0x00,0x00},7},                          // MoveAndLook: mov rcx,[rcx+0x850]
     {0x5A2CC0,{0x80,0xBB,0x54,0x1D,0x00,0x00,0x00},7},                          // cmp byte [rbx+0x1D54],0
     {0x5A2D35,{0x0F,0x10,0xB0,0x50,0x01,0x00,0x00},7},                          // movups xmm6,[rax+0x150]: the steering
@@ -54,8 +59,10 @@ const Signature kSignatures[]={
 
 using SetGoalFn=void(__fastcall*)(void* agent,const float* goal);
 using WallSlideFn=void(__fastcall*)(void* h,void* out,const float* heading);
+using CreateAgentFn=void*(__fastcall*)(void* aiWorld,void* out,unsigned navIdx,void* param);
 SetGoalFn setGoal=nullptr;
 WallSlideFn wallSlide=nullptr;
+CreateAgentFn createAgent=nullptr;
 bool ready=false;
 
 // The agents the plugin walks: open addressing on the agent's address, the frame (+1) it was last walked. A slot is never
@@ -97,6 +104,16 @@ void Hold(const void* agent) noexcept {
 void __fastcall SetGoalHook(void* agent,const float* goal) {
     if(ready && agent && Claimed(agent))return;   // the plugin's goal stands (it gives it every frame it walks)
     setGoal(agent,goal);
+}
+void* __fastcall CreateSoldierAgentHook(void* aiWorld,void* out,unsigned navIdx,void* param) {
+    if(ready && param) {
+        __try {
+            auto* p=static_cast<unsigned char*>(param);
+            const float clamped=npc::navmesh::SoldierGoalRadius(At<float>(p,kCreateParamGoalRadius));
+            std::memcpy(p+kCreateParamGoalRadius,&clamped,sizeof(clamped));
+        } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    return createAgent(aiWorld,out,navIdx,param);
 }
 void __fastcall WallSlideHook(void* h,void* out,const float* heading) {
     if(ready && h) {
@@ -187,8 +204,11 @@ bool Install() noexcept {
     if(profile) {
         setGoal=reinterpret_cast<SetGoalFn>(image+kSetGoal);
         wallSlide=reinterpret_cast<WallSlideFn>(image+kWallSlide);
+        createAgent=reinterpret_cast<CreateAgentFn>(image+kCreateAgent);
         for(const auto& s:kSites) {
-            void* hook=s.target==kSetGoal ? reinterpret_cast<void*>(&SetGoalHook) : reinterpret_cast<void*>(&WallSlideHook);
+            void* hook=s.target==kSetGoal ? reinterpret_cast<void*>(&SetGoalHook)
+                     : s.target==kWallSlide ? reinterpret_cast<void*>(&WallSlideHook)
+                     : reinterpret_cast<void*>(&CreateSoldierAgentHook);
             bool changed=false;
             if(RedirectCall(image+s.at,image+s.target,hook,changed))++done;
             else Log("NAVMESH call %#x %s",s.at,changed ? "half patched" : "not patched");

@@ -8,6 +8,7 @@
 ## 1. 代理的创建（H）
 
 - 人型（士兵和玩家）构造函数在 0x56AFE1 调用 0x56E0A0。它调用 0xEBA20(aiWorld=[0x20B2AB8], &out, navmesh 0, &param)，从 Havok AI 世界创建 `ai::Character`。这个对象包着 hkaiCharacter（+0x250）和 navigator（+0x1E0）。
+- `0x56E0A0` 在 `0x56E198` 把 `param+0x84`（到达半径 `m_goalReachedRadius`）设成 `DAT_181C369B8 = 2.0f`，经 `0xEBA20` 入队后由 `0xE7170`（`0xE7244`）传给 `0xB7EF80(*nav, r, r)`。只要导航网格覆盖到航点，Havok 就会在离目标 2.0 m 处触发 `ReachedGoal`（`+0x242=1`）并把转向速度 `+0x150` 归零；任务脚本要求更近（如 M000B 地下室走廊航点 `(-60.1,0,-29.9)`）时士兵会卡死在 2 m 外。插件改道 `0x56E1A6 -> 0xEBA20`，将人类代理的 `param+0x84` 夹紧到 `0.35 m`（`npc::navmesh::SoldierGoalRadius`），不改动怪物代理。
 - 代理存在 `h+0x850`，控制块在 `h+0x858`（shared_ptr）。创建后：调用 0xE6660(agent,0) 写 +0x74，设 +0x80=1.1f，flags `+0x68 |= 0x100|0x200|0x400`。
 - 人型代理**不设 0x80**，所以原版不记录拐点（§3）。RouteGuide（0x5C7126）的做法是设 |=4，调用 E6660(0)，再设 |=0x80。
 

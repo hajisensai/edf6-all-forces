@@ -98,7 +98,9 @@ class BakeConfig:
             cell_size=cs,
             cell_height=self.cell_height,
             agent_height=(5.0 if self.large else 2.0) if self.agent_height is None else self.agent_height,
-            agent_radius=(2.5 if self.large else 0.5) if self.agent_radius is None else self.agent_radius,
+            # 0.30 m human radius keeps Recast walkableRadius = ceil(0.30 / 0.35) = 1 cell (0.35 m/side),
+            # preserving EDF6's 1.68 m indoor bulkhead doorways (IG_EDFBASEMENT01, IG_BASE502) that 0.5 m sealed shut.
+            agent_radius=(2.5 if self.large else 0.30) if self.agent_radius is None else self.agent_radius,
             agent_max_climb=(1.0 if self.large else 0.6) if self.agent_max_climb is None else self.agent_max_climb,
             agent_max_slope=self.agent_max_slope,
             tile_size_m=tile_m,

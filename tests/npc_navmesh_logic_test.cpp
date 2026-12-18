@@ -309,6 +309,15 @@ void Routers() {
     Check(!GoalMoved(t.hasSent,t.asked,air,pos),"a goal in the air asked again: not given again (its floor is 7 m under it)");
     Check(t.gridUntil==500,"a new goal does not end the grid spell (a followed player is given again every few metres)");
 }
+
+void SoldierGoalRadii() {
+    Check(Close(SoldierGoalRadius(2.0f),kSoldierGoalRadius),
+          "stock 2.0 m goal-reached radius is clamped so scripted waypoints advance");
+    Check(Close(SoldierGoalRadius(0.2f),0.2f),"smaller radius is preserved");
+    Check(Close(SoldierGoalRadius(0.0f),kSoldierGoalRadius),"non-positive radius falls back to kSoldierGoalRadius");
+    Check(Close(SoldierGoalRadius(std::numeric_limits<float>::quiet_NaN()),kSoldierGoalRadius),
+          "non-finite radius falls back to kSoldierGoalRadius");
+}
 }  // namespace
 
 int main() {
@@ -324,6 +333,7 @@ int main() {
     ChangedCorridors();
     BlockedLegs();
     Routers();
+    SoldierGoalRadii();
     std::printf("npc_navmesh_logic: %d checks passed\n",checks);
     return 0;
 }

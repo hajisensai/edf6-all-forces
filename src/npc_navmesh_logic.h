@@ -306,4 +306,16 @@ inline std::uint64_t GridUntil(const Track& t) noexcept {
     const std::uint64_t detour=t.blockedAt ? t.blockedAt+kDetourHold : 0;
     return detour>t.gridUntil ? detour : t.gridUntil;
 }
+
+// Stock SoldierBase creates its ai::Character with m_goalReachedRadius = 2.0 m (0x56E0A0 -> 0xEBA20 -> 0xE7170 ->
+// 0xB7EF80), so Havok's hkaiSingleCharacterBehavior fires ReachedGoal (+0x242 = 1) and zeroes steering (+0x150) 2.0 m
+// short of a waypoint. Whenever a map has a navmesh at the waypoint and a mission script requires closer arrival than
+// 2.0 m (e.g. EDF6 M000B corridor waypoint (-60.1, 0, -29.9) once IG_EDFBASEMENT01's basement has a navmesh), the
+// soldier stalls forever waiting for the route to advance. Clamp SoldierBase's goal-reached radius to kSoldierGoalRadius
+// (larger than one ~0.1 m walking tick so Havok settles cleanly, smaller than script arrival tolerances).
+constexpr float kSoldierGoalRadius=0.35f;
+inline float SoldierGoalRadius(float stockRadius) noexcept {
+    if(!std::isfinite(stockRadius) || stockRadius<=0.0f)return kSoldierGoalRadius;
+    return stockRadius>kSoldierGoalRadius ? kSoldierGoalRadius : stockRadius;
+}
 }  // namespace npc::navmesh
