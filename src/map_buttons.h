@@ -448,34 +448,49 @@ inline float ComposeWidth(float s) noexcept {
 inline float ComposeHeight(float s) noexcept {
     return (2*kComposePad+kComposeTitleH+kComposeSquadH+kComposeGap+kComposeClasses*(kComposeKindH+kComposeGap)+kComposeHintH)*s;
 }
+struct ComposeMetrics {
+    float pad,titleH,squadH,gap,labelW,kindW,kindH,hintH;
+};
+inline ComposeMetrics DefaultComposeMetrics(float s) noexcept {
+    return {kComposePad*s,kComposeTitleH*s,kComposeSquadH*s,kComposeGap*s,
+            kComposeLabelW*s,kComposeKindW*s,kComposeKindH*s,kComposeHintH*s};
+}
 // The panel with its left edge at `x0`, its top at `top` but moved up to end above `bottom` (never above `ceiling`).
-inline ComposeLayout ComposePanel(float x0,float top,float ceiling,float bottom,int seats,float s) noexcept {
+inline ComposeLayout ComposePanel(float x0,float top,float ceiling,float bottom,int seats,float s,
+                                  const ComposeMetrics* custom=nullptr,float maxW=0.0f) noexcept {
     ComposeLayout L;
     if(seats>crew::kSupportLoadoutMost)seats=crew::kSupportLoadoutMost;
     const int slots=seats>0 ? (seats+kSquad-1)/kSquad : 0;
-    const float w=ComposeWidth(s),h=ComposeHeight(s);
+    ComposeMetrics M=custom ? *custom : DefaultComposeMetrics(s);
+    float w=2.0f*M.pad+M.labelW+static_cast<float>(kComposeKindsMost)*M.kindW+static_cast<float>(kComposeKindsMost-1)*M.gap;
+    if(maxW>0.0f && w>maxW) {
+        const float shrink=maxW/w;
+        M.labelW*=shrink;M.kindW*=shrink;M.gap*=shrink;M.pad*=shrink;
+        w=maxW;
+    }
+    const float h=2.0f*M.pad+M.titleH+M.squadH+M.gap+kComposeClasses*(M.kindH+M.gap)+M.hintH;
     if(top+h>bottom)top=bottom-h;
     if(top<ceiling)top=ceiling;
     L.box=Rect{x0,top,x0+w,top+h};
-    const float in=kComposePad*s,gap=kComposeGap*s;
+    const float in=M.pad,gap=M.gap;
     float y=top+in;
-    L.title=Rect{x0+in,y,x0+w-in,y+kComposeTitleH*s};y+=kComposeTitleH*s;
+    L.title=Rect{x0+in,y,x0+w-in,y+M.titleH};y+=M.titleH;
     L.slots=slots;
     if(slots>0) {
-        const float sw=(w-2*in-static_cast<float>(kComposeSquadsMost-1)*gap)/static_cast<float>(kComposeSquadsMost);
-        for(int j=0;j<slots;++j){const float sx=x0+in+static_cast<float>(j)*(sw+gap);L.slot[j]=Rect{sx,y,sx+sw,y+kComposeSquadH*s};}
+        const float sw=(w-2.0f*in-static_cast<float>(kComposeSquadsMost-1)*gap)/static_cast<float>(kComposeSquadsMost);
+        for(int j=0;j<slots;++j){const float sx=x0+in+static_cast<float>(j)*(sw+gap);L.slot[j]=Rect{sx,y,sx+sw,y+M.squadH};}
     }
-    y+=kComposeSquadH*s+gap;
+    y+=M.squadH+gap;
     for(int c=0;c<kComposeClasses;++c) {
-        L.classLabel[c]=Rect{x0+in,y,x0+in+kComposeLabelW*s,y+kComposeKindH*s};
+        L.classLabel[c]=Rect{x0+in,y,x0+in+M.labelW,y+M.kindH};
         int kinds[crew::kSupportWeaponCount];const int n=ComposeKinds(c,kinds,crew::kSupportWeaponCount);
         for(int k=0;k<n && L.kinds<crew::kSupportWeaponCount;++k) {
-            const float kx=x0+in+kComposeLabelW*s+static_cast<float>(k)*(kComposeKindW*s+gap);
-            L.kind[L.kinds]=Rect{kx,y,kx+kComposeKindW*s,y+kComposeKindH*s};L.kindCode[L.kinds++]=kinds[k];
+            const float kx=x0+in+M.labelW+static_cast<float>(k)*(M.kindW+gap);
+            L.kind[L.kinds]=Rect{kx,y,kx+M.kindW,y+M.kindH};L.kindCode[L.kinds++]=kinds[k];
         }
-        y+=kComposeKindH*s+gap;
+        y+=M.kindH+gap;
     }
-    L.hint=Rect{x0+in,y,x0+w-in,y+kComposeHintH*s};
+    L.hint=Rect{x0+in,y,x0+w-in,y+M.hintH};
     return L;
 }
 }  // namespace mapbtn

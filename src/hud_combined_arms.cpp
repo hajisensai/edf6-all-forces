@@ -60,6 +60,10 @@ void FrameBox(void* drawer, void* ctx, const combined_arms::Rect& r, float t, co
 
 void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float height, float s,
                        const CombinedArmsHudSnapshot& st, Line* lines, int* at) noexcept {
+    const float z = hudscale::FitMap(s, width, height);
+    HudRegionText region(text, s, z, lines, at);
+    text = region.text;
+    s = z;
     const MinimapLayout L = ComputeLayout(width, height, s, st.forwardField, st.wide);
 
     // Outer tactical modal panel
@@ -172,11 +176,13 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
              picked ? kCardSelected : (hover ? kCardHover : kCardNormal));
         FrameBox(drawer, ctx, L.roleBtn[i], picked ? 2.0f * s : 1.0f * s,
                  picked ? kAmber : (IsAirRole(r) ? kCyan : kGreen));
-        Label(text, lines, at, L.roleBtn[i].x0 + 10.0f * s, L.roleBtn[i].y0 + 8.0f * s, 0, kLineScale * 0.88f,
+        Label(text, lines, at, L.roleBtn[i].x0 + 10.0f * s, L.roleBtn[i].y0 + 12.0f * s, 0, kLineScale * 0.88f,
               picked ? kAmber : kCaWhite, L"%s", RoleTitle(r));
+        if (*at > 0) FitLine(text, lines[*at - 1], L.roleBtn[i].x0 + 10.0f * s, L.roleBtn[i].x1 - 10.0f * s);
         if (roleCounts[i] > 0) {
-            Label(text, lines, at, L.roleBtn[i].x1 - 10.0f * s, L.roleBtn[i].y0 + 28.0f * s, 2, kLineScale * 0.80f,
+            Label(text, lines, at, L.roleBtn[i].x1 - 10.0f * s, L.roleBtn[i].y1 - 12.0f * s, 2, kLineScale * 0.80f,
                   kGreen, EDF_TR(L"%d 人已选"), roleCounts[i]);
+            if (*at > 0) FitLine(text, lines[*at - 1], L.roleBtn[i].x0 + 10.0f * s, L.roleBtn[i].x1 - 10.0f * s);
         }
     }
 
@@ -216,7 +222,8 @@ void DrawWorldWaypoint(void* drawer, void* ctx, Text* text, const float* vp, flo
 
 void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float width, float height, float s,
                      Line* lines, int* at) noexcept {
-    combined_arms::PublishHudGeometry(width, height, s);
+    const float uiScale = hudscale::FitMap(s, width, height);
+    combined_arms::PublishHudGeometry(width, height, uiScale);
     CombinedArmsHudSnapshot st{};
     if (!CombinedArmsHudState(&st)) return;
 
@@ -255,23 +262,41 @@ void CombinedArmsHud(void* drawer, void* ctx, Text* text, const float* vp, float
 
     // 3. Rearm & Repair progress bar (center-lower screen)
     if (st.rearmStatus == RearmStatus::working) {
-        const float bw = 320.0f * s, bh = 16.0f * s;
-        const float bx = (width - bw) * 0.5f, by = height * 0.72f;
-        Rect(drawer, ctx, bx - 10.0f * s, by - 28.0f * s, bx + bw + 10.0f * s, by + bh + 10.0f * s, kPanel);
-        Bar(drawer, ctx, bx, by, bw, bh, st.rearmProgress, st.rearmProgress, kCyan, s);
-        Label(text, lines, at, width * 0.5f, by - 22.0f * s, 1, kLineScale, kCyan,
+        HudRegionText region(text, s, uiScale, lines, at);
+        Text* rt = region.text;
+        const float z = uiScale;
+        const int first = *at;
+        const float bh = 16.0f * z, pad = 10.0f * z;
+        const float by = height * 0.72f;
+        Label(rt, lines, at, width * 0.5f, by - 14.0f * z, 1, kLineScale, kCyan,
               st.fuelOnly ? L"FUEL %.0f%%" : st.rearmAtFarp ? EDF_TR(L"前线 FARP 维修与补给中... %.0f%%") : EDF_TR(L"前线机场装填与维修中... %.0f%%"),
               st.rearmProgress * 100.0f);
+        if (*at > first) FitLine(rt, lines[first], 24.0f * z, width - 24.0f * z);
+        const float tw = *at > first ? lines[first].w : 0.0f, th = *at > first ? lines[first].h : 20.0f * z;
+        const float bw = std::fmin(width - 48.0f * z, std::fmax(320.0f * z, tw));
+        const float bx = (width - bw) * 0.5f;
+        if (*at > first) { lines[first].x = (width - lines[first].w) * 0.5f; lines[first].y = by - 6.0f * z - th; }
+        Rect(drawer, ctx, bx - pad, by - 6.0f * z - th - pad, bx + bw + pad, by + bh + pad, kPanel);
+        Bar(drawer, ctx, bx, by, bw, bh, st.rearmProgress, st.rearmProgress, kCyan, z);
     }
 
     // 4. FARP shuttle transfer progress bar / on-foot prompts
     if (st.farpTransferActive) {
-        const float bw = 300.0f * s, bh = 14.0f * s;
-        const float bx = (width - bw) * 0.5f, by = height * 0.78f;
-        Rect(drawer, ctx, bx - 10.0f * s, by - 26.0f * s, bx + bw + 10.0f * s, by + bh + 8.0f * s, kPanel);
-        Bar(drawer, ctx, bx, by, bw, bh, st.farpTransferProgress, st.farpTransferProgress, kGreen, s);
-        Label(text, lines, at, width * 0.5f, by - 20.0f * s, 1, kLineScale, kGreen,
+        HudRegionText region(text, s, uiScale, lines, at);
+        Text* rt = region.text;
+        const float z = uiScale;
+        const int first = *at;
+        const float bh = 14.0f * z, pad = 10.0f * z;
+        const float by = height * 0.78f;
+        Label(rt, lines, at, width * 0.5f, by - 14.0f * z, 1, kLineScale, kGreen,
               EDF_TR(L"前线 FARP 转运回前线机场... %.0f%%"), st.farpTransferProgress * 100.0f);
+        if (*at > first) FitLine(rt, lines[first], 24.0f * z, width - 24.0f * z);
+        const float tw = *at > first ? lines[first].w : 0.0f, th = *at > first ? lines[first].h : 20.0f * z;
+        const float bw = std::fmin(width - 48.0f * z, std::fmax(300.0f * z, tw));
+        const float bx = (width - bw) * 0.5f;
+        if (*at > first) { lines[first].x = (width - lines[first].w) * 0.5f; lines[first].y = by - 6.0f * z - th; }
+        Rect(drawer, ctx, bx - pad, by - 6.0f * z - th - pad, bx + bw + pad, by + bh + pad, kPanel);
+        Bar(drawer, ctx, bx, by, bw, bh, st.farpTransferProgress, st.farpTransferProgress, kGreen, z);
     } else if (st.alive && st.onFoot && !st.inAirfield) {
         const float py = height * 0.84f;
         if (st.inFarp) {

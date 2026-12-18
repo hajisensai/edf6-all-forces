@@ -4836,6 +4836,14 @@
    ],
    "scripts": []
   },
+  "gpufx_lights": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_shapes": {
    "labels": [
     "plugin-hud",

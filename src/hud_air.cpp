@@ -1051,9 +1051,11 @@ void HeliStrip(void* drawer,void* ctx,Text* text,float width,float height,float 
 void GearPanel(void* drawer,void* ctx,Text* text,float width,float height,float s,bool annunciated,Line* lines,int* at,ULONGLONG now) noexcept {
     GearHud g{};
     if(!GearHudLatest(&g) || !stepfresh::Fresh(g.step) || !LineSink{lines,at}.Room(2,__func__))return;
+    const float z=hudscale::FitMap(s,width,height);
+    HudRegionText region(text,s,z,lines,at);text=region.text;s=z;
     bool down=true,up=true;
     for(int i=0;i<kGearLegs;++i){down=down && g.at[i]<=0.0f;up=up && g.at[i]>=1.0f;}
-    // The lines first: the panel is as wide as they need (WEIGHT ON WHEELS, or a language's longer words, ran past it).
+    // The lines first: the panel is as wide and tall as they need.
     Line& state=lines[(*at)++];
     wchar_t key[32]{};
     if(g.keys)KeyName(Cfg().playerJetGearKey,key,32);
@@ -1073,9 +1075,12 @@ void GearPanel(void* drawer,void* ctx,Text* text,float width,float height,float 
         warn->w=warn->h=0.0f;
         if(text)MeasureAll(*text,warn,1);
     }
-    const float box=24.0f*s,gap=10.0f*s,pad=10.0f*s,h=2.0f*box+gap+2.0f*pad+60.0f*s;
+    const float box=24.0f*s,gap=10.0f*s,pad=10.0f*s;
+    const float stateH=state.h>0.0f ? state.h : 20.0f*s;
+    const float warnH=warn ? (warn->h>0.0f ? warn->h : 22.0f*s)+4.0f*s : 0.0f;
+    const float h=2.0f*box+gap+2.0f*pad+8.0f*s+stateH+warnH;
     const float w=std::fmax(3.0f*box+4.0f*gap+2.0f*pad,std::fmax(state.w,warn ? warn->w : 0.0f)+2.0f*pad);
-    const float x0=width-w-40.0f*s,y0=height*0.80f-h;
+    const float x0=std::fmax(12.0f*s,width-w-40.0f*s),y0=std::fmax(12.0f*s,height*0.80f-h);
     Rect(drawer,ctx,x0,y0,x0+w,y0+h,kPanel);
     Rect(drawer,ctx,x0,y0,x0+w,y0+2.0f*s,kCyan);
     const float cx=x0+w*0.5f,top=y0+pad;

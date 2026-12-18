@@ -487,9 +487,13 @@ void DebugSpawnStatusLine(Text* text,Line* lines,int* at,float x,float y,int ali
 void DebugSpawnHud(void* drawer,void* ctx,Text* text,float width,float height,float s,Line* lines,int* at) noexcept {
     DebugSpawnCue c{};
     if(!DebugSpawnReadout(&c))return;
-    // PerfPanel occupies five rows under the armour bar. Reserve its whole
-    // footprint, including padding, before computing the menu's background.
-    const float x=40.0f*s,top=height*.24f+(Cfg().perfHud ? 162.0f*s : 0.0f),row=28.0f*s;
+    const float z=hudscale::FitMap(s,width,height);
+    HudRegionText region(text,s,z,lines,at);text=region.text;s=z;
+    const float pad=12.0f*s,x=40.0f*s,perfH=Cfg().perfHud ? 6.0f*AdaptiveRowH(text,kLineScale*0.8f,s,6.0f,22.0f)+24.0f*s : 0.0f;
+    const float top=height*0.24f+perfH;
+    const float titleRow=AdaptiveRowH(text,kTitleScale,s,8.0f,26.0f);
+    const float row=AdaptiveRowH(text,kLineScale,s,6.0f,24.0f);
+    const float hintRow=AdaptiveRowH(text,kLineScale*0.8f,s,6.0f,20.0f);
     constexpr int kWindow=10;
     if(!c.open){DebugSpawnStatusLine(text,lines,at,width*0.5f,height*0.5f+254.0f*s,1,kLineScale,c);return;}
     if(!LineSink{lines,at}.Room(kWindow+5,__func__))return;
@@ -501,53 +505,72 @@ void DebugSpawnHud(void* drawer,void* ctx,Text* text,float width,float height,fl
     const int first=c.count<=kWindow ? 0 : (c.pick-kWindow/2<0 ? 0 : (c.pick-kWindow/2+kWindow>c.count ? c.count-kWindow : c.pick-kWindow/2));
     const int shown=c.count<kWindow ? c.count : kWindow;
     const int firstLine=*at;
-    Label(text,lines,at,x,top,0,kTitleScale,kTitle,Tr(Tx::debugSpawnTitle),Tr(kNames[static_cast<int>(cat)]),c.pick+1,c.count);
+    float y=top;
+    Label(text,lines,at,x,y+titleRow*0.5f,0,kTitleScale,kTitle,Tr(Tx::debugSpawnTitle),Tr(kNames[static_cast<int>(cat)]),c.pick+1,c.count);
+    y+=titleRow+4.0f*s;
     for(int i=0;i<shown;++i) {
         const int index=first+i,entry=debugspawn::RowOf(cat,index);
         if(entry<0)break;
         const bool picked=index==c.pick;
         const float* tint=!picked ? kWhite : c.ready ? kYellow : kAmber;
-        Label(text,lines,at,x,top+row*(i+1.2f),0,kLineScale,tint,L"%ls %ls%ls",picked ? L">" : L"  ",i18n::Tr(debugspawn::kEntries[entry].name),
+        Label(text,lines,at,x,y+row*0.5f,0,kLineScale,tint,L"%ls %ls%ls",picked ? L">" : L"  ",i18n::Tr(debugspawn::kEntries[entry].name),
               picked && !c.ready ? Tr(Tx::debugSpawnUnavailable) : L"");
+        y+=row;
     }
+    y+=4.0f*s;
     wchar_t k[5][24];
     for(int i=0;i<5;++i)KeyName(c.keys[i],k[i],_countof(k[i]));
-    Label(text,lines,at,x,top+row*(shown+1.6f),0,kLineScale*0.8f,kTeal,Tr(Tx::debugSpawnKeys),k[1],k[2],k[3],k[4],k[0]);
-    Label(text,lines,at,x,top+row*(shown+2.5f),0,kLineScale*0.8f,kTeal,L"%ls",Tr(kHints[static_cast<int>(cat)]));
-    DebugSpawnStatusLine(text,lines,at,x,top+row*(shown+3.4f),0,kLineScale*0.8f,c);
-    // The panel behind them, as wide as the widest line (the quads go down now, the text over them at DrawAll).
-    float right=x+460.0f*s;
-    for(int i=firstLine;i<*at;++i)if(lines[i].x+lines[i].w+12.0f*s>right)right=lines[i].x+lines[i].w+12.0f*s;
-    const float y0=top-24.0f*s,y1=top+row*(shown+4)+8.0f*s;
-    HideLinesUnder(lines,firstLine,x-12.0f*s,y0,right,y1);   // a Q mark's name tag, a squad's label: not over the menu
-    Rect(drawer,ctx,x-12.0f*s,y0,right,y1,kPanel);
+    Label(text,lines,at,x,y+hintRow*0.5f,0,kLineScale*0.8f,kTeal,Tr(Tx::debugSpawnKeys),k[1],k[2],k[3],k[4],k[0]);y+=hintRow;
+    Label(text,lines,at,x,y+hintRow*0.5f,0,kLineScale*0.8f,kTeal,L"%ls",Tr(kHints[static_cast<int>(cat)]));y+=hintRow;
+    DebugSpawnStatusLine(text,lines,at,x,y+hintRow*0.5f,0,kLineScale*0.8f,c);y+=hintRow;
+    const float maxRight=width-24.0f*s;
+    float right=x+320.0f*s,y0=top-pad*0.5f,y1=y+pad*0.5f;
+    for(int i=firstLine;i<*at;++i) {
+        FitLine(text,lines[i],x,maxRight-pad);
+        if(lines[i].x+lines[i].w+pad>right)right=lines[i].x+lines[i].w+pad;
+        if(lines[i].y-4.0f*s<y0)y0=lines[i].y-4.0f*s;
+        if(lines[i].y+lines[i].h+4.0f*s>y1)y1=lines[i].y+lines[i].h+4.0f*s;
+    }
+    right=std::fmin(right,maxRight);
+    HideLinesUnder(lines,firstLine,x-pad,y0,right,y1);   // a Q mark's name tag, a squad's label: not over the menu
+    Rect(drawer,ctx,x-pad,y0,right,y1,kPanel);
 }
 // The performance panel (perf_hud.h; ini PerfHud, read live): left, under the armor gauge (top right is the radar and
 // its boxes, the vehicles' panels; the 2026-11-28 shot had it over them). The frame line in green at 55 fps and over,
 // yellow at 30, red under; nothing without a fresh readout (no frames: a menu, a load).
 void PerfPanel(void* drawer,void* ctx,Text* text,float width,float height,float s,Line* lines,int* at) noexcept {
-    (void)width;
     perfhud::Readout r{};
     if(!Cfg().perfHud || !perfhud::Latest(&r))return;
     if(!LineSink{lines,at}.Room(5,__func__))return;
+    const float z=hudscale::FitMap(s,width,height);
+    HudRegionText region(text,s,z,lines,at);text=region.text;s=z;
     using perfhud::Scope;
-    const float x=40.0f*s,top=height*0.24f,row=24.0f*s,scale=kLineScale*0.8f;
+    const float pad=12.0f*s,x=40.0f*s,top=height*0.24f,scale=kLineScale*0.8f;
+    const float titleRow=AdaptiveRowH(text,kLineScale*0.9f,s,6.0f,22.0f);
+    const float row=AdaptiveRowH(text,scale,s,6.0f,20.0f);
     const int firstLine=*at;
     const float* const tint=r.fps>=55.0 ? kGreen : r.fps>=30.0 ? kYellow : kRed;
-    Label(text,lines,at,x,top,0,kLineScale*0.9f,kTitle,L"%ls",Tr(Tx::perfHudTitle));
-    Label(text,lines,at,x,top+row,0,scale,tint,Tr(Tx::perfHudFrame),r.fps,r.frameMs,r.worstMs,r.stepsPerFrame);
-    Label(text,lines,at,x,top+row*2,0,scale,kWhite,Tr(Tx::perfHudStep),r.stepMs,r.scopeMs[Scope::kAi],
-          r.scopeMs[Scope::kPre],r.scopeMs[Scope::kHavok],r.scopeMs[Scope::kObject],r.scopeMs[Scope::kCamera]);
-    Label(text,lines,at,x,top+row*3,0,scale,kWhite,Tr(Tx::perfHudDraw),r.scopeMs[Scope::kSafe],
-          r.scopeMs[Scope::kRender],r.restMs);
-    Label(text,lines,at,x,top+row*4,0,scale,kTeal,Tr(Tx::perfHudPopulation),r.enemies,r.friends,r.cpuCores,
-          r.commitMb/1024.0);
-    // the panel behind them, as wide as the widest line
-    float right=x+300.0f*s;
-    for(int i=firstLine;i<*at;++i)if(lines[i].x+lines[i].w+12.0f*s>right)right=lines[i].x+lines[i].w+12.0f*s;
-    const float y0=top-row*0.7f,y1=top+row*4.7f;
-    HideLinesUnder(lines,firstLine,x-12.0f*s,y0,right,y1);
-    Rect(drawer,ctx,x-12.0f*s,y0,right,y1,kPanel);
+    float y=top;
+    Label(text,lines,at,x,y+titleRow*0.5f,0,kLineScale*0.9f,kTitle,L"%ls",Tr(Tx::perfHudTitle));y+=titleRow;
+    Label(text,lines,at,x,y+row*0.5f,0,scale,tint,Tr(Tx::perfHudFrame),r.fps,r.frameMs,r.worstMs,r.stepsPerFrame);y+=row;
+    Label(text,lines,at,x,y+row*0.5f,0,scale,kWhite,Tr(Tx::perfHudStep),r.stepMs,r.scopeMs[Scope::kAi],
+          r.scopeMs[Scope::kPre],r.scopeMs[Scope::kHavok],r.scopeMs[Scope::kObject],r.scopeMs[Scope::kCamera]);y+=row;
+    Label(text,lines,at,x,y+row*0.5f,0,scale,kWhite,Tr(Tx::perfHudDraw),r.scopeMs[Scope::kSafe],
+          r.scopeMs[Scope::kRender],r.restMs);y+=row;
+    Label(text,lines,at,x,y+row*0.5f,0,scale,kTeal,Tr(Tx::perfHudPopulation),r.enemies,r.friends,r.cpuCores,
+          r.commitMb/1024.0);y+=row;
+    // the panel behind them, sized to the measured lines' bounding box
+    const float maxRight=width-24.0f*s;
+    float right=x+260.0f*s,y0=top-pad*0.5f,y1=y+pad*0.5f;
+    for(int i=firstLine;i<*at;++i) {
+        FitLine(text,lines[i],x,maxRight-pad);
+        if(lines[i].x+lines[i].w+pad>right)right=lines[i].x+lines[i].w+pad;
+        if(lines[i].y-4.0f*s<y0)y0=lines[i].y-4.0f*s;
+        if(lines[i].y+lines[i].h+4.0f*s>y1)y1=lines[i].y+lines[i].h+4.0f*s;
+    }
+    right=std::fmin(right,maxRight);
+    HideLinesUnder(lines,firstLine,x-pad,y0,right,y1);
+    Rect(drawer,ctx,x-pad,y0,right,y1,kPanel);
 }
 }  // namespace hudi
 
@@ -569,99 +592,113 @@ void EnemyControlHud(void* drawer,void* ctx,Text* text,float width,float height,
     if(snapshot.phase!=Phase::active && snapshot.phase!=Phase::pending && snapshot.phase!=Phase::restoring)return;
     const bool active=snapshot.phase==Phase::active;
     if(!LineSink{lines,at}.Room(6,__func__))return;
-    // --- Top left: who, its HP, its side ---
+    const float z=hudscale::FitMap(s,width,height);
+    HudRegionText region(text,s,z,lines,at);text=region.text;s=z;
+    // --- Top left: who, its HP, its side (heights derived from measured text) ---
     const float x=kArmorPanelX*s,top=kArmorPanelY*s,right=x+std::fmin(380.0f*s,width*0.38f),barW=right-x-16.0f*s;
     const bool hp=active && enemyui::HealthAvailable(snapshot.healthKnown,snapshot.health,snapshot.maxHealth);
-    const float statusH=active ? (snapshot.sourceProtected ? 104.0f : 84.0f)+(hp ? 12.0f : 0.0f) : 52.0f;
-    Rect(drawer,ctx,x-8.0f*s,top-8.0f*s,right,top+statusH*s,kMapBand);
-    Rect(drawer,ctx,x-8.0f*s,top-8.0f*s,x-5.0f*s,top+statusH*s,kCyan);
-    Label(text,lines,at,x,top+8.0f*s,0,kLineScale*0.72f,kCyan,Tr(Tx::enemyControlActive),i18n::Tr(snapshot.name));
-    if(*at>0)FitLine(text,lines[*at-1],x,right-8.0f*s);
-    float y=top+24.0f*s;
+    const float titleH=AdaptiveRowH(text,kLineScale*0.72f,s,6.0f,22.0f);
+    const float hpRowH=AdaptiveRowH(text,kLineScale*0.6f,s,6.0f,20.0f);
+    const float subH=AdaptiveRowH(text,kLineScale*0.52f,s,6.0f,18.0f);
+    const float pad=8.0f*s;
+    float statusH=pad+titleH;
+    if(!active)statusH+=AdaptiveRowH(text,kLineScale*0.58f,s,6.0f,20.0f)+pad;
+    else {
+        if(hp)statusH+=14.0f*s;
+        statusH+=hpRowH+subH+(snapshot.sourceProtected ? subH : 0.0f)+pad;
+    }
+    const float statusBottom=top-pad+statusH;
+    Rect(drawer,ctx,x-pad,top-pad,right,statusBottom,kMapBand);
+    Rect(drawer,ctx,x-pad,top-pad,x-5.0f*s,statusBottom,kCyan);
+    float y=top;
+    Label(text,lines,at,x,y+titleH*0.5f,0,kLineScale*0.72f,kCyan,Tr(Tx::enemyControlActive),i18n::Tr(snapshot.name));
+    if(*at>0)FitLine(text,lines[*at-1],x,right-pad);
+    y+=titleH;
     if(!active) {
-        Label(text,lines,at,x,y+12.0f*s,0,kLineScale*0.58f,kAmber,L"%ls",
+        const float pendH=AdaptiveRowH(text,kLineScale*0.58f,s,6.0f,20.0f);
+        Label(text,lines,at,x,y+pendH*0.5f,0,kLineScale*0.58f,kAmber,L"%ls",
             Tr(snapshot.phase==Phase::restoring ? Tx::enemyControlRestoring : Tx::enemyControlPending));
-        if(*at>0)FitLine(text,lines[*at-1],x,right-8.0f*s);
+        if(*at>0)FitLine(text,lines[*at-1],x,right-pad);
         return;
     }
     if(hp) {
         const float share=snapshot.health/snapshot.maxHealth;
-        Bar(drawer,ctx,x,y,barW,10.0f*s,share,share,HpColour(share>1.0f ? 1.0f : share),s);
-        y+=12.0f*s;
+        Bar(drawer,ctx,x,y+2.0f*s,barW,10.0f*s,share,share,HpColour(share>1.0f ? 1.0f : share),s);
+        y+=14.0f*s;
     }
     wchar_t health[128]{};
-    Label(text,lines,at,x,y+10.0f*s,0,kLineScale*0.6f,kWhite,L"%ls",EnemyHealthText(snapshot,health,_countof(health)));
-    if(*at>0)FitLine(text,lines[*at-1],x,right-8.0f*s);
-    y+=22.0f*s;
-    Label(text,lines,at,x,y+10.0f*s,0,kLineScale*0.52f,kAmber,
+    Label(text,lines,at,x,y+hpRowH*0.5f,0,kLineScale*0.6f,kWhite,L"%ls",EnemyHealthText(snapshot,health,_countof(health)));
+    if(*at>0)FitLine(text,lines[*at-1],x,right-pad);
+    y+=hpRowH;
+    Label(text,lines,at,x,y+subH*0.5f,0,kLineScale*0.52f,kAmber,
         Tr(snapshot.followsOwnerTeam ? Tx::enemyControlTeamOwner : Tx::enemyControlTeamOriginal),snapshot.controlledTeam);
-    if(*at>0)FitLine(text,lines[*at-1],x,right-8.0f*s);
-    y+=20.0f*s;
+    if(*at>0)FitLine(text,lines[*at-1],x,right-pad);
+    y+=subH;
     if(snapshot.sourceProtected) {
-        Label(text,lines,at,x,y+10.0f*s,0,kLineScale*0.52f,kTeal,L"%ls",Tr(Tx::enemyControlSourceSafe));
-        if(*at>0)FitLine(text,lines[*at-1],x,right-8.0f*s);
+        Label(text,lines,at,x,y+subH*0.5f,0,kLineScale*0.52f,kTeal,L"%ls",Tr(Tx::enemyControlSourceSafe));
+        if(*at>0)FitLine(text,lines[*at-1],x,right-pad);
     }
-    const float statusBottom=top+statusH*s;
     // --- Bottom right: key -> attack ---
     enemy_control::Ability list[kEnemyHudRows]{};
     const unsigned keyed=(std::min)(static_cast<unsigned>(kEnemyHudRows),enemy_control::kBindingCount);
     unsigned shown=EnemyControlAbilities(snapshot,0,list,keyed);
-    const float rowH=26.0f*s,x1=width-kArmorPanelX*s,x0=x1-std::fmin(470.0f*s,width*0.44f),bottom=height-kArmorPanelY*s;
-    // Rows that fit (a short split view): up to the status block when the two share columns, else the top margin;
-    // the title, the rest's line and the hint always kept.
-    const float ceiling=x0-8.0f*s<right ? statusBottom+8.0f*s : top-8.0f*s;
-    const float room=bottom-ceiling-(26.0f+22.0f+22.0f+8.0f)*s;
+    const float headH=AdaptiveRowH(text,kLineScale*0.6f,s,8.0f,24.0f);
+    const float rowH=AdaptiveRowH(text,kLineScale*0.6f,s,8.0f,24.0f);
+    const float footH=AdaptiveRowH(text,kLineScale*0.5f,s,6.0f,20.0f);
+    const float x1=width-kArmorPanelX*s,x0=x1-std::fmin(470.0f*s,width*0.44f),bottom=height-kArmorPanelY*s;
+    const float ceiling=x0-pad<right ? statusBottom+pad : top-pad;
+    const float room=bottom-ceiling-(headH+2.0f*footH+pad);
     const unsigned fit=room>0.0f ? static_cast<unsigned>(room/rowH) : 0u;
     if(shown>fit)shown=fit;
     if(!LineSink{lines,at}.Room(3*static_cast<int>(shown)+4,__func__))shown=static_cast<unsigned>((std::max)(0,(LineSink{lines,at}.Free()-4)/3));
     const bool more=snapshot.abilityCount>shown;
-    const float blockH=(26.0f+static_cast<float>(shown)*26.0f+(more || !shown ? 22.0f : 0.0f)+22.0f+8.0f)*s;
+    const float blockH=headH+static_cast<float>(shown)*rowH+(more || !shown ? footH : 0.0f)+footH+pad;
     float ry=bottom-blockH;
-    Rect(drawer,ctx,x0-8.0f*s,ry,x1+8.0f*s,bottom,kMapBand);
-    Rect(drawer,ctx,x1+5.0f*s,ry,x1+8.0f*s,bottom,kCyan);
-    Label(text,lines,at,x0,ry+13.0f*s,0,kLineScale*0.6f,kCyan,L"%ls",Tr(Tx::enemyControlAttacks));
+    Rect(drawer,ctx,x0-pad,ry,x1+pad,bottom,kMapBand);
+    Rect(drawer,ctx,x1+5.0f*s,ry,x1+pad,bottom,kCyan);
+    Label(text,lines,at,x0,ry+headH*0.5f,0,kLineScale*0.6f,kCyan,L"%ls",Tr(Tx::enemyControlAttacks));
     if(*at>0)FitLine(text,lines[*at-1],x0,x1);
-    ry+=26.0f*s;
+    ry+=headH;
     const float chip=std::fmin(130.0f*s,(x1-x0)*0.34f);
     for(unsigned i=0;i<shown;++i) {
         const auto& ability=list[i];
-        wchar_t key[32]{},pad[32]{},chipText[64]{},state[96]{};
+        wchar_t key[32]{},padKey[32]{},chipText[64]{},state[96]{};
         const auto* binding=enemy_control::BindingOf(i);
         const wchar_t* keyName=EnemyKeyLabel(i,false,key,_countof(key));
-        if(binding && binding->pad)_snwprintf_s(chipText,_countof(chipText),_TRUNCATE,L"%ls / %ls",keyName,EnemyKeyLabel(i,true,pad,_countof(pad)));
+        if(binding && binding->pad)_snwprintf_s(chipText,_countof(chipText),_TRUNCATE,L"%ls / %ls",keyName,EnemyKeyLabel(i,true,padKey,_countof(padKey)));
         else _snwprintf_s(chipText,_countof(chipText),_TRUNCATE,L"%ls",keyName);
         const bool unavailable=ability.state==enemy_control::AbilityState::unavailable;
         const bool cooling=ability.state==enemy_control::AbilityState::cooldown;
         const bool running=ability.state==enemy_control::AbilityState::active;
         Rect(drawer,ctx,x0,ry+2.0f*s,x0+chip,ry+rowH-3.0f*s,running ? kBtnLit : kBtnFill);
-        Label(text,lines,at,x0+chip*0.5f,ry+rowH*0.47f,1,kLineScale*0.52f,unavailable ? kMapOrderDim : kWhite,L"%ls",chipText);
+        Label(text,lines,at,x0+chip*0.5f,ry+rowH*0.5f,1,kLineScale*0.52f,unavailable ? kMapOrderDim : kWhite,L"%ls",chipText);
         if(*at>0) {
             Line& l=lines[*at-1];FitLine(text,l,x0+3.0f*s,x0+chip-3.0f*s);l.x=x0+(chip-l.w)*0.5f;
         }
         const float nameLeft=x0+chip+8.0f*s;
         float nameRight=x1;
         if(cooling || unavailable || running) {
-            Label(text,lines,at,x1,ry+rowH*0.47f,2,kLineScale*0.48f,cooling ? kAmber : running ? kCyan : kMapOrderDim,L"%ls",
+            Label(text,lines,at,x1,ry+rowH*0.5f,2,kLineScale*0.48f,cooling ? kAmber : running ? kCyan : kMapOrderDim,L"%ls",
                 EnemyAbilityState(ability,state,_countof(state)));
             if(*at>0) {
                 Line& l=lines[*at-1];FitLine(text,l,nameLeft+(x1-nameLeft)*0.5f,x1);nameRight=l.x-6.0f*s;
             }
         }
-        Label(text,lines,at,nameLeft,ry+rowH*0.47f,0,kLineScale*0.6f,unavailable ? kMapOrderDim : kWhite,L"%ls",ability.name);
+        Label(text,lines,at,nameLeft,ry+rowH*0.5f,0,kLineScale*0.6f,unavailable ? kMapOrderDim : kWhite,L"%ls",ability.name);
         if(*at>0)FitLine(text,lines[*at-1],nameLeft,nameRight);
         ry+=rowH;
     }
     if(more) {
-        Label(text,lines,at,x0,ry+11.0f*s,0,kLineScale*0.5f,kTeal,Tr(shown ? Tx::enemyControlMoreOnCard : Tx::enemyControlAllOnCard),
+        Label(text,lines,at,x0,ry+footH*0.5f,0,kLineScale*0.5f,kTeal,Tr(shown ? Tx::enemyControlMoreOnCard : Tx::enemyControlAllOnCard),
             static_cast<unsigned>(snapshot.abilityCount-shown));
         if(*at>0)FitLine(text,lines[*at-1],x0,x1);
-        ry+=22.0f*s;
+        ry+=footH;
     } else if(!shown) {
-        Label(text,lines,at,x0,ry+11.0f*s,0,kLineScale*0.5f,kAmber,L"%ls",Tr(Tx::enemyControlNoKeys));
+        Label(text,lines,at,x0,ry+footH*0.5f,0,kLineScale*0.5f,kAmber,L"%ls",Tr(Tx::enemyControlNoKeys));
         if(*at>0)FitLine(text,lines[*at-1],x0,x1);
-        ry+=22.0f*s;
+        ry+=footH;
     }
-    Label(text,lines,at,x0,ry+11.0f*s,0,kLineScale*0.5f,kTeal,L"%ls",Tr(Tx::enemyControlPlayHint));
+    Label(text,lines,at,x0,ry+footH*0.5f,0,kLineScale*0.5f,kTeal,L"%ls",Tr(Tx::enemyControlPlayHint));
     if(*at>0)FitLine(text,lines[*at-1],x0,x1);
 }
 }  // namespace hudi

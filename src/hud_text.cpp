@@ -128,7 +128,8 @@ void Font(Text& t,float scale,const float* outline=kOutline,float wide=1.7f,std:
     std::memcpy(t.font,t.mgr+kFontDefaults,0x18);
     Put<std::int32_t>(t.font,0x18,1);
     std::memcpy(t.font+0x1C,outline,16);
-    Put<float>(t.font,0x2C,wide);   // the plain text's 1.7 as the name tags (0x804FB3)
+    const float w=(wide==1.7f) ? 1.7f*vec::Clamp(t.s,0.5f,2.0f) : wide;
+    Put<float>(t.font,0x2C,w);   // scaled with HUD scale so small rows never clip and large text stays crisp
     Put<std::int32_t>(t.font,kFontOwnFlags,At<std::int32_t>(t.mgr,kFontFlags)&~clear);
     Put<std::int32_t>(t.font,0x34,At<std::int32_t>(t.mgr,kFontFlags+4));
     Put<float>(t.font,4,scale);Put<float>(t.font,8,scale);   // 0x113A3F0
@@ -286,6 +287,27 @@ void MeasureAll(Text& t,Line* lines,int n) noexcept {
     __try { for(int i=0;i<n && textOk;++i)Measure(t,lines[i]); }
     __except(TextFault(GetExceptionInformation())) {}
     EndOwed(t);
+}
+float MeasureLineH(Text* text,float scale,float s) noexcept {
+    const float fallback=34.0f*scale*s;
+    if(!text || !textOk || !text->mgr)return fallback;
+    Line probe{};
+    Format(probe,L"Ag\u4E2D");
+    probe.scale=scale;probe.w=probe.h=0.0f;
+    MeasureAll(*text,&probe,1);
+    return probe.h>0.0f ? probe.h : fallback;
+}
+float AdaptiveRowH(Text* text,float scale,float s,float padY,float minDesignH) noexcept {
+    return std::fmax(minDesignH*s,MeasureLineH(text,scale,s)+padY*s);
+}
+float MeasureTextW(Text* text,float scale,float s,const wchar_t* str) noexcept {
+    if(!str || !str[0])return 0.0f;
+    if(!text || !textOk || !text->mgr)return static_cast<float>(std::wcslen(str))*16.0f*scale*s;
+    Line probe{};
+    Format(probe,L"%ls",str);
+    probe.scale=scale;probe.w=probe.h=0.0f;
+    MeasureAll(*text,&probe,1);
+    return probe.w>0.0f ? probe.w : static_cast<float>(std::wcslen(str))*16.0f*scale*s;
 }
 void FitLine(Text* text,Line& row,float left,float right,bool shrink) noexcept {
     const float room=right-left;

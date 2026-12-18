@@ -596,6 +596,8 @@ float LoadoutStrip(void* drawer,void* ctx,Text* text,float width,float y,float s
 // The panel is as wide as its text needs (a weapon's word is up to twice as wide in Chinese or Japanese: the text ran out
 // of a fixed 300 px), and it covers the HUD's text drawn under it so far (a pitch ladder's degrees showed through it).
 void LoadoutBanner(void* drawer,void* ctx,Text* text,float width,float bottom,float s,const LoadCell& c,Line* lines,int* at) noexcept {
+    const float z=std::fmin(s,width/960.0f);
+    HudRegionText region(text,s,z,lines,at);text=region.text;s=z;
     const int first=*at;
     Label(text,lines,at,0.0f,0.0f,0,kTitleScale,kCyan,L"%ls",c.text);
     const float textX=116.0f*s,right=24.0f*s;
@@ -603,7 +605,8 @@ void LoadoutBanner(void* drawer,void* ctx,Text* text,float width,float bottom,fl
         Line& l=lines[first];l.scale*=std::fmax(1.0f,width-32.0f*s-textX-right)/l.w*0.97f;MeasureAll(*text,&l,1);
     }
     const float textW=*at>first ? lines[first].w : 0.0f;
-    const float w=std::fmax(300.0f*s,textX+textW+right),h=64.0f*s,x0=(width-w)*0.5f,y0=bottom-h;
+    const float textH=*at>first ? lines[first].h : 26.0f*s;
+    const float w=std::fmax(300.0f*s,textX+textW+right),h=std::fmax(64.0f*s,textH+16.0f*s),x0=(width-w)*0.5f,y0=bottom-h;
     Rect(drawer,ctx,x0,y0,x0+w,y0+h,kPanel);
     Rect(drawer,ctx,x0,y0,x0+w,y0+2.0f*s,kCyan);
     StoreGlyph(drawer,ctx,x0+58.0f*s,y0+h*0.5f,2.6f*s,c.icon,kCyan);
@@ -986,39 +989,57 @@ void DnThrottle(void* drawer,void* ctx,float x,float y,float w,float h,float thr
 }
 void DreadnoughtHud(void* drawer,void* ctx,Text* text,float width,float height,float s,const DreadnoughtCue& c,Line* lines,
                     int* at) noexcept {
-    const float pad=12.0f*s,row=kDnRow*s,barW=kDnBar*s,barH=kDnBarH*s;
-    const int rows=8;
-    const float w=kDnWidth*s,h=2.0f*pad+row*(rows+0.4f);
-    const float x0=kDnLeft*s,y0=height*0.80f-h;
-    Rect(drawer,ctx,x0,y0,x0+w,y0+h,kPanel);
-    Rect(drawer,ctx,x0,y0,x0+w,y0+2.0f*s,kDnGold);
-    Rect(drawer,ctx,x0,y0,x0+3.0f*s,y0+h,kDnGold);
-    const float tx=x0+pad,bx=x0+w-pad-barW;
-    float y=y0+pad+row*0.5f;
+    const float z=hudscale::FitMap(s,width,height);
+    HudRegionText region(text,s,z,lines,at);text=region.text;s=z;
+    const float pad=12.0f*s,barW=kDnBar*s,barH=kDnBarH*s;
+    const float titleRow=AdaptiveRowH(text,kTitleScale,s,8.0f,28.0f);
+    const float row=AdaptiveRowH(text,kLineScale,s,6.0f,24.0f);
+    const float legRow=AdaptiveRowH(text,kLineScale*0.75f,s,4.0f,18.0f);
     wchar_t seat[32];
     if(c.seat==0)wcscpy_s(seat,Tr(Tx::dnSeatBridge));
     else std::swprintf(seat,32,Tr(Tx::dnSeatTurret),c.seat);
+    wchar_t hangar[96];
+    std::swprintf(hangar,96,Tr(Tx::dnHangar),c.stowed,c.out);
+    if(c.lifting>0)wcscat_s(hangar,Tr(Tx::dnHangarLift));
+    else if(c.flightWait>0.5f){const std::size_t k=wcslen(hangar);std::swprintf(hangar+k,96-k,Tr(Tx::dnHangarWait),c.flightWait);}
+    float needW=kDnWidth*s;
+    needW=std::fmax(needW,MeasureTextW(text,kTitleScale,s,Tr(Tx::dnTitle))+MeasureTextW(text,kLineScale,s,seat)+3.0f*pad);
+    needW=std::fmax(needW,MeasureTextW(text,kLineScale*0.9f,s,hangar)+2.0f*pad);
+    needW=std::fmax(needW,MeasureTextW(text,kLineScale*0.75f,s,Tr(Tx::dnLegend))+2.0f*pad);
+    const float w=std::fmin(needW,width*0.46f);
+    const float h=2.0f*pad+titleRow+4.0f*s+row*7.0f+legRow;
+    const float x0=kDnLeft*s,y0=std::fmax(16.0f*s,height*0.80f-h);
+    Rect(drawer,ctx,x0,y0,x0+w,y0+h,kPanel);
+    Rect(drawer,ctx,x0,y0,x0+w,y0+2.0f*s,kDnGold);
+    Rect(drawer,ctx,x0,y0,x0+3.0f*s,y0+h,kDnGold);
+    const float tx=x0+pad,rx=x0+w-pad,bx=rx-barW;
+    float y=y0+pad+titleRow*0.5f;
     Label(text,lines,at,tx,y,0,kTitleScale,kDnGold,L"%ls",Tr(Tx::dnTitle));
-    Label(text,lines,at,x0+w-pad,y,2,kLineScale,kWhite,L"%ls",seat);
-    y+=row*1.2f;
+    Label(text,lines,at,rx,y,2,kLineScale,kWhite,L"%ls",seat);
+    y+=titleRow*0.5f+4.0f*s+row*0.5f;
     Label(text,lines,at,tx,y,0,kLineScale,kWhite,Tr(Tx::dnSpeed),static_cast<int>(std::lround(c.speed*3.6f)));
+    if(*at>0)FitLine(text,lines[*at-1],tx,bx-8.0f*s);
     DnThrottle(drawer,ctx,bx,y-barH*0.5f,barW,barH,c.throttle,c.boosting,s);
     y+=row;
     const int pct=static_cast<int>(std::lround(std::fabs(c.throttle)*(c.throttle<0.0f ? 100.0f/0.35f : 100.0f)));
     Label(text,lines,at,tx,y,0,kLineScale*0.9f,c.throttle<0.0f ? kAmber : kWhite,Tr(c.throttle<0.0f ? Tx::dnAstern : Tx::dnThrottle),pct);
-    Label(text,lines,at,x0+w-pad,y,2,kLineScale*0.9f,kWhite,Tr(Tx::dnHeading),static_cast<int>(std::lround(c.heading))%360);
+    Label(text,lines,at,rx,y,2,kLineScale*0.9f,kWhite,Tr(Tx::dnHeading),static_cast<int>(std::lround(c.heading))%360);
     y+=row;
     Label(text,lines,at,tx,y,0,kLineScale*0.9f,kWhite,Tr(Tx::dnAltitude),c.keel>=0.0f ? static_cast<int>(std::lround(c.keel)) : 0,c.climb);
+    if(*at>0)FitLine(text,lines[*at-1],tx,rx);
     y+=row;
     const float hull=c.hpMax>0.0f ? Unit(c.hp/c.hpMax) : 0.0f;
     Label(text,lines,at,tx,y,0,kLineScale*0.9f,kWhite,Tr(Tx::dnHull),static_cast<int>(std::lround(hull*100.0f)));
+    if(*at>0)FitLine(text,lines[*at-1],tx,bx-8.0f*s);
     Bar(drawer,ctx,bx,y-barH*0.5f,barW,barH,hull,hull,HullColour(hull),s);
     y+=row;
     Label(text,lines,at,tx,y,0,kLineScale*0.9f,c.boosting ? kCyan : kWhite,L"%ls",Tr(Tx::dnBoost));
+    if(*at>0)FitLine(text,lines[*at-1],tx,bx-8.0f*s);
     Bar(drawer,ctx,bx,y-barH*0.5f,barW,barH,c.boost,c.boost,c.boost>0.25f ? kCyan : kAmber,s);
     y+=row;
     // the turrets: a box each, filled by who trains it, outlined bright when on its aim
     Label(text,lines,at,tx,y,0,kLineScale*0.9f,kWhite,L"%ls",Tr(Tx::dnTurrets));
+    if(*at>0)FitLine(text,lines[*at-1],tx,bx-8.0f*s);
     const int n=c.turrets>0 && c.turrets<=8 ? c.turrets : 8;
     const float box=16.0f*s,gap=(barW-box*static_cast<float>(n))/static_cast<float>(n>1 ? n-1 : 1);
     for(int i=0;i<n;++i) {
@@ -1030,13 +1051,11 @@ void DreadnoughtHud(void* drawer,void* ctx,Text* text,float width,float height,f
         if(c.seat==1+i)Rect(drawer,ctx,bx0,by0+box+2.0f*s,bx0+box,by0+box+4.0f*s,kGreen);
     }
     y+=row;
-    wchar_t hangar[96];
-    std::swprintf(hangar,96,Tr(Tx::dnHangar),c.stowed,c.out);
-    if(c.lifting>0)wcscat_s(hangar,Tr(Tx::dnHangarLift));
-    else if(c.flightWait>0.5f){const std::size_t k=wcslen(hangar);std::swprintf(hangar+k,96-k,Tr(Tx::dnHangarWait),c.flightWait);}
     Label(text,lines,at,tx,y,0,kLineScale*0.9f,kWhite,L"%ls",hangar);
-    y+=row;
+    if(*at>0)FitLine(text,lines[*at-1],tx,rx);
+    y+=row*0.5f+legRow*0.5f;
     Label(text,lines,at,tx,y,0,kLineScale*0.75f,kDnIdle,L"%ls",Tr(Tx::dnLegend));
+    if(*at>0)FitLine(text,lines[*at-1],tx,rx);
     // the keys, low in the middle
     const Config& k=Cfg();
     wchar_t seats[32],view[32],hangarKey[32],descend[32],boost[32],ahead[32];
@@ -1240,10 +1259,16 @@ void TurretAimMarks(void* drawer,void* ctx,Text* text,const float* vp,float widt
 // turret's readout is there, with the line above or without it (the optic, the overhead view, the gunner's sight, first
 // person: the flip's key works there too, and its only answer must not be hidden).
 void AutoAimBanner(void* drawer,void* ctx,Text* text,float width,float height,float s,bool on,Line* lines,int* at) noexcept {
+    const float z=hudscale::FitMap(s,width,height);
+    HudRegionText region(text,s,z,lines,at);text=region.text;s=z;
     const float by=height*0.30f;
     const float* const banner=on ? kGreen : kWhite;
+    const int first=*at;
     Label(text,lines,at,width*0.5f,by,1,kTitleScale,banner,L"%ls",Tr(on ? Tx::autoAimBannerOn : Tx::autoAimBannerOff));
-    const float w=(*at>0 && lines[*at-1].w>0.0f ? lines[*at-1].w : 420.0f*s)+40.0f*s,h=48.0f*s;
+    if(*at>first){FitLine(text,lines[first],24.0f*s,width-24.0f*s);lines[first].x=(width-lines[first].w)*0.5f;}
+    const float lw=*at>first && lines[first].w>0.0f ? lines[first].w : 420.0f*s;
+    const float lh=*at>first && lines[first].h>0.0f ? lines[first].h : 26.0f*s;
+    const float w=lw+40.0f*s,h=std::fmax(48.0f*s,lh+16.0f*s);
     Rect(drawer,ctx,(width-w)*0.5f,by-h*0.5f,(width+w)*0.5f,by+h*0.5f,kPanel);
     Rect(drawer,ctx,(width-w)*0.5f,by-h*0.5f,(width+w)*0.5f,by-h*0.5f+3.0f*s,banner);
 }

@@ -156,7 +156,7 @@ void __fastcall QuadRec(void*,void*,const float* m,const float* rgba,std::int32_
         float x=0,y=0;for(int i=0;i<4;++i){x+=p[i][0]*0.25f;y+=p[i][1]*0.25f;}
         if(std::fabs(x-intentX)<17.0f && std::fabs(y-intentY)<17.0f)++intentQuads;
     }
-    if(recording && n==4 && std::memcmp(rgba,kPanel,16)==0 && p[0][1]==p[1][1] && p[0][0]==p[2][0])
+    if(recording && n==4 && (std::memcmp(rgba,kPanel,16)==0 || std::memcmp(rgba,kMapBand,16)==0) && p[0][1]==p[1][1] && p[0][0]==p[2][0])
         panels.push_back(PanelBox{p[0][0],p[0][1],p[3][0],p[3][1]});
     if(boxing){++drawn;for(int i=0;i<n && i<4;++i)Grow(p[i][0],p[i][1]);}
     if(keepHud && n==4 && rgba==kHud)hudQuads.push_back({p[0][0],p[0][1],p[1][0],p[1][1],p[2][0],p[2][1],p[3][0],p[3][1]});
@@ -3022,6 +3022,8 @@ int Scenes(const std::wstring& dir) {
     sceneLegendOpen=true;
     MapScene(dir,L"map_place_legend",700.0f,60.0f,20.0f,false,4,1920,1.0f,false,false,false,2);
     MapScene(dir,L"map_place_legend_narrow",700.0f,60.0f,20.0f,false,9,1280,1.0f,true,false,false,2);
+    MapScene(dir,L"map_place_legend_scale3",700.0f,60.0f,20.0f,false,9,1920,3.0f,true,false,false,2);
+    MapScene(dir,L"map_place_legend_scale05",700.0f,60.0f,20.0f,false,9,1920,0.5f,true,false,false,2);
     sceneLegendOpen=false;
     StatsScenes(dir);
     StockTank(ground);
