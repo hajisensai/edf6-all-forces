@@ -162,6 +162,10 @@ NEW_DEFAULTS_1206: dict[str, dict[str, tuple[str, str]]] = {
     SECTION: {'MechJumpKey': ('0x20', '0x04')},
 }
 DEFAULTS_MARK_1206 = '; edf6vc-defaults-2026-12-06：步行机甲跳跃键仍为旧出厂值 0x20（空格）时恢复为 0x04（鼠标中键，与原版一致），之后安装保留玩家选择'
+NEW_DEFAULTS_1217: dict[str, dict[str, tuple[str, str]]] = {
+    SECTION: {'PlayerJetHailKey': ('0x48', '0')},
+}
+DEFAULTS_MARK_1217 = '; edf6vc-defaults-2026-12-17：呼叫飞机降落键仍为旧出厂值 0x48（H）时改为 0（默认关闭），之后安装保留玩家选择'
 # Every step in order: (its mark, its flips). A step whose mark the ini has is done.
 DEFAULTS_STEPS: tuple[tuple[str, dict[str, dict[str, tuple[str, str]]]], ...] = (
     (DEFAULTS_MARK, NEW_DEFAULTS),
@@ -173,6 +177,7 @@ DEFAULTS_STEPS: tuple[tuple[str, dict[str, dict[str, tuple[str, str]]]], ...] = 
     (DEFAULTS_MARK_1126, NEW_DEFAULTS_1126),
     (DEFAULTS_MARK_1127, NEW_DEFAULTS_1127),
     (DEFAULTS_MARK_1206, NEW_DEFAULTS_1206),
+    (DEFAULTS_MARK_1217, NEW_DEFAULTS_1217),
 )
 
 

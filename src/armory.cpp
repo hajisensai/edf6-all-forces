@@ -105,7 +105,7 @@ bool installed=false;
 
 // --- What the render thread paints (published by the UI thread) ---
 std::mutex viewLock;
-ar::View published;                          // under viewLock
+std::unique_ptr<ar::View> published;         // under viewLock; heap from first Publish (plugin_image_size_guard)
 std::atomic<unsigned char*> drawOn{nullptr}; // the screen object it is open on (nullptr: closed)
 // 整备 closed for the world map, still drawn (armory_logic.h Handoff): `holding` for the render thread; `mapDrawn`:
 // the select drew since the UI thread last looked, `mapShown`: it is in place (worldmap.cpp's Draw, MapDrawn / MapShown).
@@ -449,7 +449,7 @@ ar::roomview::Words roomWords;
 ar::roomview::Panel roomPanel;   // the room's member column, start conditions and host's rules (FillRoom)
 ar::Presets presets;
 ar::Words words;
-ar::View building;            // big: not on the stack
+std::unique_ptr<ar::View> building;          // heap from first Publish (plugin_image_size_guard)
 unsigned char* openOn=nullptr;
 bool latched=false;           // closed with one of its keys still held: the screen's input stays taken until they are up
 bool pvpAsked=false;
@@ -883,22 +883,27 @@ void FillMission() noexcept {
 int lookRow=-2;
 void FillLook() noexcept {
     const int row=worldmapui::CurrentMission();
-    building.theme=worldmapui::MissionTheme(row);
-    uiskin::Current()=building.theme;
+    building->theme=worldmapui::MissionTheme(row);
+    uiskin::Current()=building->theme;
     if(row!=lookRow){lookRow=row;worldmapui::ShowMissionLook(row);}
 }
 
 void Publish(bool open) noexcept {
+    if(!building) {
+        building.reset(new(std::nothrow) ar::View());
+        if(!building)return;
+    }
     if(open) {
         FillLook();
         FillRoom();FillMission();FillStatus(&statusLines);
-        ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);
+        ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,building.get());
     }
-    else building.Clear();
-    building.open=open;
+    else building->Clear();
+    building->open=open;
     {
         std::lock_guard<std::mutex> hold(viewLock);
-        std::memcpy(static_cast<void*>(&published),&building,sizeof(ar::View));
+        if(!published)published.reset(new(std::nothrow) ar::View());
+        if(published)std::memcpy(static_cast<void*>(published.get()),building.get(),sizeof(ar::View));
     }
     drawOn.store(open ? openOn : nullptr);
 }
@@ -985,7 +990,7 @@ bool ReadDrawCtx(const unsigned char* ctx,ID3D11DeviceContext** device,int* vp) 
         return *device!=nullptr;
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
-ar::View painting;   // the render thread's copy (under gpuLock)
+std::unique_ptr<ar::View> painting;   // the render thread's copy (under gpuLock; plugin_image_size_guard)
 // `opaque`: on a base covering the whole viewport first (painted over the select: armory_logic.h Arrival). False:
 // nothing painted this frame (not open, no device, the GPU not ready).
 bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
@@ -995,8 +1000,10 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
     std::lock_guard<std::mutex> hold(gpuLock);
     {
         std::lock_guard<std::mutex> view(viewLock);
-        if(!published.open)return false;
-        std::memcpy(static_cast<void*>(&painting),&published,sizeof(ar::View));
+        if(!published || !published->open)return false;
+        if(!painting)painting.reset(new(std::nothrow) ar::View());
+        if(!painting)return false;
+        std::memcpy(static_cast<void*>(painting.get()),published.get(),sizeof(ar::View));
     }
     if(!renderer)renderer=new(std::nothrow) uigpu::Renderer();
     if(!labels)labels=new(std::nothrow) uitext::Labels();
@@ -1012,7 +1019,7 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
     }
     if(begun!=uigpu::Renderer::Begun::ok)return false;
     struct Ender { uigpu::Renderer* r; ~Ender() { r->End(); } } ender{renderer};
-    if(opaque)renderer->Rect(0.f,0.f,ar::skin::kWidth,ar::skin::kHeight,uiskin::ScreenBase(painting.theme.bg));
+    if(opaque)renderer->Rect(0.f,0.f,ar::skin::kWidth,ar::skin::kHeight,uiskin::ScreenBase(painting->theme.bg));
     {
         AcquireSRWLockExclusive(&geometryLock);
         for(int i=0;i<4;++i)geometry.vp[i]=static_cast<float>(vp[i]);
@@ -1020,7 +1027,7 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
         geometry.targetH=static_cast<float>(renderer->TargetHeight());
         ReleaseSRWLockExclusive(&geometryLock);
     }
-    ar::Paint(*renderer,*labels,painting,hudtext::InUse(),++drawFrame);
+    ar::Paint(*renderer,*labels,*painting,hudtext::InUse(),++drawFrame);
     uichrome::CoverStockFrame();   // the whole screen is ours: the stock frame not over it (ui_chrome.h)
     return true;
 }

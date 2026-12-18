@@ -1083,7 +1083,7 @@ inline constexpr Entry kPack_en[]={   // en: 1078
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1076
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1078
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1162,6 +1162,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1076
     {0x1089695589C4C990ull,L"國王"},   // 国王
     {0x10A3167632B91669ull,L"雙手環形光束掃射"},   // 双手环形光束扫射
     {0x10EFF3792FFC9F88ull,L"海怪克拉肯 LLSS（飛）"},   // 海怪克拉肯 LLSS（飞）
+    {0x11035BC85F72A9F9ull,L"引信: %ls"},   // 引信: %ls
     {0x11201A9D9977844Cull,L"無法踢出該成員"},   // 无法踢出该成员
     {0x112E5904D3009418ull,L"隊友分享了方案：%ls"},   // 队友分享了方案：%ls
     {0x1158CC9A6AA43D06ull,L"複製邀請/直連碼"},   // 复制邀请/直连码
@@ -1809,6 +1810,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1076
     {0xACFC40F6B5DAAB71ull,L"巨蟻"},   // 巨蚁
     {0xAD091691FFB98ED0ull,L"機甲 Begaruta 504（DLC 高速型）"},   // 机甲 Begaruta 504（DLC 高速型）
     {0xAD35284FE2B351B1ull,L"聯機支援需要已驗證的兵員生成同步"},   // 联机支援需要已验证的兵员生成同步
+    {0xAD8255544B4DF497ull,L"[%ls] 引信 %ls"},   // [%ls] 引信 %ls
     {0xADE6FE68207786A9ull,L"搜救直升機已降落，請登機返回前線機場！"},   // 搜救直升机已降落，请登机返回前线机场！
     {0xAE05FD536FB42346ull,L"前線 FARP 補給與維修完成！"},   // 前线 FARP 补给与维修完成！
     {0xAE2A31D0EF1CAFCDull,L"刺彈翻滾二"},   // 刺弹翻滚二
@@ -2161,7 +2163,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1076
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1076
+inline constexpr Entry kPack_ja[]={   // ja: 1078
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2240,6 +2242,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1076
     {0x1089695589C4C990ull,L"キング"},   // 国王
     {0x10A3167632B91669ull,L"両手の円形ビーム掃射"},   // 双手环形光束扫射
     {0x10EFF3792FFC9F88ull,L"クラーケン LLSS（飛行）"},   // 海怪克拉肯 LLSS（飞）
+    {0x11035BC85F72A9F9ull,L"信管: %ls"},   // 引信: %ls
     {0x11201A9D9977844Cull,L"このメンバーはキックできません"},   // 无法踢出该成员
     {0x112E5904D3009418ull,L"仲間がプリセットを共有しました：%ls"},   // 队友分享了方案：%ls
     {0x1158CC9A6AA43D06ull,L"招待/ダイレクトコードをコピー"},   // 复制邀请/直连码
@@ -2887,6 +2890,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1076
     {0xACFC40F6B5DAAB71ull,L"巨大アリ"},   // 巨蚁
     {0xAD091691FFB98ED0ull,L"メカ ベガルタ 504（DLC 高速型）"},   // 机甲 Begaruta 504（DLC 高速型）
     {0xAD35284FE2B351B1ull,L"オンライン支援には、検証済みの兵員生成同期が必要です"},   // 联机支援需要已验证的兵员生成同步
+    {0xAD8255544B4DF497ull,L"[%ls] 信管 %ls"},   // [%ls] 引信 %ls
     {0xADE6FE68207786A9ull,L"救助ヘリが着陸しました。搭乗して前線飛行場へ帰還してください！"},   // 搜救直升机已降落，请登机返回前线机场！
     {0xAE05FD536FB42346ull,L"前線FARPの補給と整備が完了しました！"},   // 前线 FARP 补给与维修完成！
     {0xAE2A31D0EF1CAFCDull,L"棘弾ローリング2"},   // 刺弹翻滚二
@@ -3239,4 +3243,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1076
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1078},{kPack_zh_TW,1076},{kPack_ja,1076}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1078},{kPack_zh_TW,1078},{kPack_ja,1078}};

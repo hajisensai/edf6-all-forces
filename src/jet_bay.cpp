@@ -285,7 +285,8 @@ unsigned char* ShellCreate(const wchar_t* sgo,const float* m,bool& ok) noexcept 
 // solves by default.
 // The object (nullptr: not made), for a caller that keeps steering it (the EMC's beams: EmcFire).
 unsigned char* ShellMake(const wchar_t* sgo,bool& ok,const unsigned char* owner,const float* from,const float* aim,float damage,
-                         bool straight,const char* what,online::Shooter by=online::Shooter::vehicle) noexcept {
+                         bool straight,const char* what,online::Shooter by=online::Shooter::vehicle,
+                         const unsigned char* credit=nullptr) noexcept {
     if(!ok || !shellsOk || !At<void*>(image,kObjectMgr))return nullptr;
     // Online, the damage is dealt on the one machine where this round counts (online_authority.h ShotCounts: a player of
     // this machine at a registered vehicle's gun; else the vehicle's authority, its driver's machine or the host for an
@@ -308,7 +309,11 @@ unsigned char* ShellMake(const wchar_t* sgo,bool& ok,const unsigned char* owner,
         // the trigger of a registered vehicle's gun (online_authority.h ShooterIsAttacker). Only with the bullets' collector
         // hook in (PassThrough: jet_hooks.cpp keeps such a round off the vehicle the player rides, SparesRide); without
         // it the vehicle stays the attacker (no self-hit; the coop hit authority may then drop the round).
-        const unsigned char* const attacker=PassThrough() ? OnlineAttacker(owner,by) : owner;
+        const unsigned char* attacker=PassThrough() ? OnlineAttacker(owner,by) : owner;
+        if(At<std::int32_t>(attacker,kTeam)==kTeamVehicle) {
+            if(credit && Readable(credit,kTeam+4) && At<std::int32_t>(credit,kTeam)!=kTeamVehicle)attacker=credit;
+            else if(const auto* human=PlayerHuman(); human && Readable(human,kTeam+4) && At<std::int32_t>(human,kTeam)!=kTeamVehicle)attacker=human;
+        }
         const void* const weak[2]={At<const void*>(attacker,kSelf),At<const void*>(attacker,kSelfCtrl)};
         reinterpret_cast<void(*)(void*,const void*)>(image+kIfcOwner)(ifc,weak);
         reinterpret_cast<void(*)(void*,float)>(image+kIfcDamage)(ifc,damage);
@@ -331,8 +336,8 @@ unsigned char* ShellMake(const wchar_t* sgo,bool& ok,const unsigned char* owner,
 }
 
 bool Shell(const wchar_t* sgo,bool& ok,const unsigned char* owner,const float* from,const float* aim,float damage,bool straight,
-           const char* what,online::Shooter by=online::Shooter::vehicle) noexcept {
-    return ShellMake(sgo,ok,owner,from,aim,damage,straight,what,by)!=nullptr;
+           const char* what,online::Shooter by=online::Shooter::vehicle,const unsigned char* credit=nullptr) noexcept {
+    return ShellMake(sgo,ok,owner,from,aim,damage,straight,what,by,credit)!=nullptr;
 }
 
 // The charge for `radius` (a part's size: the blast follows it, never the damage): the preloaded one nearest it in ratio
@@ -804,7 +809,7 @@ bool JetLaunchBomber(const float* from,const float* heading,const float* target,
 // An impact of `by` (a crash: jet.cpp, playerjet.cpp) at `at`: the impact charge for `radius` (see kCharges),
 // fired by `by` with `damage`: its team's enemies hurt, its kills, friends spared as the game's team filter
 // spares them for every shell of a side (the IFC's team is its owner's).
-bool ImpactDamage(const unsigned char* by,const float* at,float damage,float radius) noexcept {
+bool ImpactDamage(const unsigned char* by,const float* at,float damage,float radius,const unsigned char* credit) noexcept {
     if(!by || !at || !std::isfinite(at[0]+at[1]+at[2]) || !std::isfinite(damage) || damage<=0.0f)return false;
     const int c=ChargeFor(radius);
     if(c<0) {
@@ -814,7 +819,7 @@ bool ImpactDamage(const unsigned char* by,const float* at,float damage,float rad
         return false;
     }
     const float from[3]={at[0],at[1]+kImpactDrop,at[2]};
-    const bool fired=Shell(kCharges[c].sgo,chargeReady[c],by,from,at,damage,true,"impact charge");
+    const bool fired=Shell(kCharges[c].sgo,chargeReady[c],by,from,at,damage,true,"impact charge",online::Shooter::vehicle,credit);
     if(fired && Cfg().debug)Log("JET impact by %p at (%.0f,%.0f,%.0f): %.0f damage, %.0f m charge (asked %.0f m)",by,at[0],at[1],at[2],damage,
                               kCharges[c].radius,radius);
     return fired;

@@ -18,7 +18,9 @@
 //    walkers' are estimates (vehicleram.h). Tier: max HP over the class's SGO durability. At least kLeastClosing and
 //    kLeastDamage, at most one a kHitGapMs per enemy and vehicle.
 //  - The blast: the impact charge nearest the part's size (vehicleram.h BlastRadius), on the body's point nearest it.
-//  - Who: a vehicle with a driver in seat 0 (the player or an NPC); an empty one rolling on is nobody's ram.
+//  - Who: any ground vehicle (with or without a driver). An empty vehicle (team kTeamVehicle) still deals its kinetic
+//    energy to enemies (jet_bay.cpp credits its last known driver or PlayerHuman() for IFC team filtering so team 5's
+//    neutral relation does not swallow the hit; online authority stays on the vehicle).
 //  - Where it runs: every hooked class's input (crew.cpp InputHook). The Barga (501_FortressRobo, slot 4 0x60AEC0) had
 //    an update hook of its own here while crew.cpp left it alone; crew.cpp chains it since 2026-10-07 (an NPC drives it),
 //    so it runs from there too, once.
@@ -36,6 +38,7 @@
 #include "transport.h"
 #include "body506.h"
 #include "layout.h"
+#include "lazy_rows.h"
 #include "memory.h"
 #include "vehicleram.h"
 #include <cmath>
@@ -67,7 +70,7 @@ constexpr ULONGLONG kStaleMs=2000;    // a vehicle not seen this long is gone: i
 constexpr ULONGLONG kMissLogMs=2000;  // Debug: a moving vehicle's near miss at most this often
 constexpr float kMissLogWithin=15.0f; // ...when an enemy's body came within this of a part's centre
 constexpr ULONGLONG kResyncMs=250;    // a step longer than this (a pause, a new ride): the parts' motion starts over
-constexpr int kMaxRammers=48,kMostContacts=16,kHits=kMostContacts*4;
+constexpr int kMaxRammers=256,kMostContacts=16,kHits=kMostContacts*4;
 
 struct PartState {
     unsigned char* rec;   // the part's bone record (nullptr: the hull, or the bone not in this model)
@@ -77,6 +80,7 @@ struct PartState {
 struct Hit { ObjRef target; ULONGLONG at; };
 struct Rammer {
     ObjRef ref;
+    ObjRef lastDriver;    // last live driver in seat 0 (used to credit uncrewed team-5 vehicle rams)
     const Profile* p;
     const void* bones;    // the model's bone array the records are in (looked up again when it changes)
     ULONGLONG seen,lastMs,frame,missLogAt;
@@ -85,7 +89,7 @@ struct Rammer {
     PartState parts[kMostParts];
     Hit hits[kHits];
 };
-Rammer rammers[kMaxRammers]{};
+LazyRows<Rammer,kMaxRammers> rammers;   // heap from first vehicle (plugin_image_size_guard)
 bool carMassOk=false;
 
 const Profile* ProfileOf(const unsigned char* v) noexcept {
@@ -113,6 +117,7 @@ float TierOf(const unsigned char* v,const Profile& p) noexcept {
 
 // The vehicle's slot: its own, a new one in a free slot (or a gone vehicle's at the same address, or a stale one's).
 Rammer* RammerOf(const unsigned char* v,const Profile& p,ULONGLONG ms) noexcept {
+    if(!rammers.Allocate("RAM vehicles"))return nullptr;
     Rammer* slot=nullptr;
     for(auto& r:rammers) {
         if(r.ref.Is(v))return &r;
@@ -226,7 +231,12 @@ void Strike(unsigned char* v,Rammer& r,const Contact& c,ULONGLONG ms) noexcept {
     const float damage=ram::Damage(r.kg*part.share,c.closing,tier,Cfg().vehicleRamDamage);
     if(damage<kLeastDamage || !Due(r,c.object,ms))return;
     const float radius=ram::BlastRadius(part.box);
-    const bool dealt=ImpactDamage(v,c.at,damage,radius);
+    const unsigned char* credit=nullptr;
+    if(r.lastDriver) {
+        const auto* d=static_cast<const unsigned char*>(r.lastDriver.obj);
+        if(d && Readable(d,kDead+1) && r.lastDriver.Is(d) && !d[kDead])credit=d;
+    }
+    const bool dealt=ImpactDamage(v,c.at,damage,radius,credit);
     if(Cfg().debug)Log("RAM v=%p %s %s hit %p at (%.0f,%.0f,%.0f): closing %.1f m/s, %.1f t x %.2f, tier %.2f: %.0f damage, %.1f m part%s",
                        v,r.p->name,part.name,c.object,c.at[0],c.at[1],c.at[2],c.closing,r.kg*0.001f,part.share,tier,damage,radius,
                        dealt ? "" : " (not dealt: no impact charge this mission)");
@@ -245,10 +255,23 @@ void LogMiss(const unsigned char* v,Rammer& r,const Scan& sc,ULONGLONG ms) noexc
         v,r.p->name,r.p->parts[sc.nearestPart].name,speed,sc.nearest,h[0],h[1],h[2],kBodyPad);
 }
 
-bool Driven(unsigned char* v) noexcept {
-    if(SeatCount(v)==0)return false;
-    const Rider rider=SeatRider(SeatAt(v,0));
-    return rider==Rider::player || rider==Rider::dummy;
+void RememberDriver(Rammer& r,unsigned char* v) noexcept {
+    if(SeatCount(v)==0)return;
+    const unsigned char* const seat=SeatAt(v,0);
+    const Rider rider=SeatRider(seat);
+    if(rider!=Rider::player && rider!=Rider::dummy)return;
+    const auto* const who=At<const unsigned char*>(seat,kSeatRider);
+    if(who && Readable(who,kSelfCtrl+8))r.lastDriver=ObjRef::Of(who);
+}
+
+bool AnyPartFast(const Rammer& r) noexcept {
+    constexpr float kMinSq=kLeastClosing*kLeastClosing;
+    for(int i=0;i<r.p->count;++i) {
+        const PartState& s=r.parts[i];
+        if(!s.moving)continue;
+        if(ram::Dot(s.vel,s.vel)>=kMinSq || ram::Dot(s.velPrev,s.velPrev)>=kMinSq)return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -265,15 +288,17 @@ void VehicleRamFrame(unsigned char* v) noexcept {
     const auto& cfg=Cfg();
     if(!cfg.vehicleRam || !(cfg.vehicleRamDamage>0.0f) || v[kDead])return;
     const Profile* const p=ProfileOf(v);
-    if(!p || !Driven(v))return;
+    if(!p)return;
     const ULONGLONG ms=GameMs();
     Rammer* const r=RammerOf(v,*p,ms);
     if(!r || (r->frame==GameFrame() && r->lastMs==ms))return;   // once a frame (the extra hooks and the input never both)
     const bool fresh=r->lastMs && ms-r->lastMs<=kResyncMs;
     const float dt=GameStep(r->lastMs ? ms-r->lastMs : 0);
     r->frame=GameFrame();r->lastMs=r->seen=ms;
+    RememberDriver(*r,v);
     Bones(*r,v);
     Move(*r,v,dt,fresh);
+    if(!AnyPartFast(*r))return;
     Scan sc{v,r,{},0,0.0f,-1};
     VisitEnemies(v,&SeeEnemy,&sc);
     for(int i=0;i<sc.count;++i)Strike(v,*r,sc.found[i],ms);
