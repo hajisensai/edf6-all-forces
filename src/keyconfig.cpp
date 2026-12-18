@@ -380,6 +380,38 @@ bool PatchDefaults(bool ours) noexcept {
     }
     return ok;
 }
+// ---- CTsfManager offscreen init deadlock fix (pr590-94638839) ----
+// 0x7D0910 posts WM_USER+0xC00 (0x1000) and waits forever on mgr+0x80 via 0x50DF0. The window proc 0x7D2C40 calls
+// 0x7D0B50 at 0x7D2CC7; when TSF initialization fails (offscreen/background window), 0x7D0B50 returns 0 and skips
+// 0x50DD0(mgr+0x80, 1), permanently deadlocking the game thread. Wake mgr+0x80 on failure so 0x7D0910 continues
+// safely (0x7D16D0 touches only string history on param_1, never mgr+8/+0x10).
+constexpr unsigned kTsfInitCall=0x7D2CC7,kTsfInitFn=0x7D0B50,kEventSignalFn=0x50DD0;
+constexpr std::size_t kTsfEventOffset=0x80;
+const unsigned char kTsfInitCallSig[]={0x48,0x8B,0x0D,0xF1,0x0C,0x8E,0x01,0xE8,0x84,0xDE,0xFF,0xFF};
+const unsigned char kEventSignalSig[]={0x48,0x8B,0x09,0x84,0xD2,0x74,0x07,0x48,0xFF,0x25,0xE2,0x49,0x70,0x01,0x48,0xFF};
+using TsfInitFn=std::uint64_t(__fastcall*)(unsigned char*);
+using EventSignalFn=void(__fastcall*)(void*,unsigned char);
+std::atomic<bool> tsfFailLogged{false};
+
+std::uint64_t __fastcall TsfInitHook(unsigned char* mgr) noexcept {
+    const std::uint64_t r=reinterpret_cast<TsfInitFn>(image+kTsfInitFn)(mgr);
+    if(static_cast<unsigned char>(r)==0 && mgr && Readable(mgr+kTsfEventOffset,8)) {
+        reinterpret_cast<EventSignalFn>(image+kEventSignalFn)(mgr+kTsfEventOffset,1);
+        if(!tsfFailLogged.exchange(true))
+            Log("KEYCONFIG CTsfManager init (0x7D0B50) failed: signalled event +0x80 to prevent deadlock");
+    }
+    return r;
+}
+
+void InstallTsfDeadlockFix() noexcept {
+    bool ok=false;
+    if(Matches(kTsfInitCall-7,kTsfInitCallSig,sizeof(kTsfInitCallSig)) &&
+       Matches(kEventSignalFn,kEventSignalSig,sizeof(kEventSignalSig))) {
+        bool changed=false;
+        ok=RedirectCall(image+kTsfInitCall,image+kTsfInitFn,reinterpret_cast<void*>(&TsfInitHook),changed);
+    }
+    Log("HOOK CTsfManager offscreen deadlock fix=%d",ok);
+}
 }  // namespace
 
 bool OverlayStockKeys(Config& c,bool fromIni) noexcept {
@@ -432,6 +464,7 @@ void KeyConfigTick() noexcept {
 
 bool InstallKeyConfig() noexcept {
     if(installed.load())return true;
+    InstallTsfDeadlockFix();
     Log("INPUT native keyboard/gamepad switching=%d",InstallInputSwitch());
     if(Cfg().enabled)Log("CHAT local word filter bypass=%d",InstallUnfilteredChat());
     if(!CheckCode())return false;

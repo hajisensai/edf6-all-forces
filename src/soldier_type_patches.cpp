@@ -148,36 +148,49 @@ const wchar_t* __fastcall ResultNameLookupHook(void* table,const wchar_t* key) n
 bool InstallResultScreen() noexcept {
     constexpr const char* tag="the mission result screen for types 4 / 5";
     if(!Print(st::kResultNameCall,tag) || !Print(st::kResultWeaponNameSite,tag)
-       || !Print(st::kResultColourSite,tag) || !Print(st::kResultArmorNameSite,tag))return false;
+       || !Print(st::kResultColourSite,tag) || !Print(st::kResultArmorNameSite,tag)
+       || !Print(st::kResultNotifyNameCall,tag) || !Print(st::kResultNotifyNameSite,tag)
+       || !Print(st::kResultNotifyColourSite,tag))return false;
     bool changed=false;
-    if(!RedirectCall(image+st::kResultNameCall,image+st::kResultTextLookup,reinterpret_cast<void*>(&ResultNameLookupHook),changed)) {
-        Log("ZWTYPE the result screen class name lookup at EDF.dll+0x%zX was not redirected: %s off",st::kResultNameCall,tag);
-        return false;
+    for(const std::size_t callSite:{st::kResultNameCall,st::kResultNotifyNameCall}) {
+        if(!RedirectCall(image+callSite,image+st::kResultTextLookup,reinterpret_cast<void*>(&ResultNameLookupHook),changed)) {
+            Log("ZWTYPE the result screen class name lookup at EDF.dll+0x%zX was not redirected: %s off",callSite,tag);
+            return false;
+        }
     }
     unsigned char stock[st::kMostSiteBytes];
-    for(const std::size_t site:{st::kResultWeaponNameSite,st::kResultArmorNameSite}) {
-        if(st::Decode(st::FindPrint(site)->hex,stock,sizeof(stock))!=st::kResultSiteSize)return false;
+    struct NamePatch { std::size_t site; std::int32_t fallbackDisp; };
+    for(const NamePatch p:{NamePatch{st::kResultWeaponNameSite,st::kResultNameFallbackDisp},
+                           NamePatch{st::kResultArmorNameSite,st::kResultNameFallbackDisp},
+                           NamePatch{st::kResultNotifyNameSite,st::kResultNotifyNameFallbackDisp}}) {
+        if(st::Decode(st::FindPrint(p.site)->hex,stock,sizeof(stock))!=st::kResultSiteSize)return false;
         unsigned char code[st::kResultNameStubSize];
         const std::size_t n=st::BuildResultNameStub(code,sizeof(code),stock,
                                                     reinterpret_cast<std::uint64_t>(&resultNames[0]),
                                                     reinterpret_cast<std::uint64_t>(&resultNames[1]),
-                                                    reinterpret_cast<std::uint64_t>(image+site+st::kResultSiteSize));
+                                                    reinterpret_cast<std::uint64_t>(image+p.site+st::kResultSiteSize),
+                                                    p.fallbackDisp);
         if(n!=st::kResultNameStubSize)return false;
-        if(!edf::RedirectToCode(image+site,stock,st::kResultSiteSize,code,n,edf::Branch::kJump)) {
-            Log("ZWTYPE the result screen name site at EDF.dll+0x%zX was not redirected: %s off",site,tag);
+        if(!edf::RedirectToCode(image+p.site,stock,st::kResultSiteSize,code,n,edf::Branch::kJump)) {
+            Log("ZWTYPE the result screen name site at EDF.dll+0x%zX was not redirected: %s off",p.site,tag);
             return false;
         }
     }
-    if(st::Decode(st::FindPrint(st::kResultColourSite)->hex,stock,sizeof(stock))!=st::kResultSiteSize)return false;
-    unsigned char colCode[st::kResultColStubSize];
-    const std::size_t cn=st::BuildResultColourStub(colCode,sizeof(colCode),stock,
-                                                   reinterpret_cast<std::uint64_t>(kResultColours.rgba[0]),
-                                                   reinterpret_cast<std::uint64_t>(kResultColours.rgba[1]),
-                                                   reinterpret_cast<std::uint64_t>(image+st::kResultColourSite+st::kResultSiteSize));
-    if(cn!=st::kResultColStubSize)return false;
-    if(!edf::RedirectToCode(image+st::kResultColourSite,stock,st::kResultSiteSize,colCode,cn,edf::Branch::kJump)) {
-        Log("ZWTYPE the result screen colour site at EDF.dll+0x%zX was not redirected: %s off",st::kResultColourSite,tag);
-        return false;
+    struct ColourPatch { std::size_t site; std::int32_t fallbackDisp; };
+    for(const ColourPatch p:{ColourPatch{st::kResultColourSite,st::kResultColourFallbackDisp},
+                             ColourPatch{st::kResultNotifyColourSite,st::kResultNotifyColourFallbackDisp}}) {
+        if(st::Decode(st::FindPrint(p.site)->hex,stock,sizeof(stock))!=st::kResultSiteSize)return false;
+        unsigned char colCode[st::kResultColStubSize];
+        const std::size_t cn=st::BuildResultColourStub(colCode,sizeof(colCode),stock,
+                                                       reinterpret_cast<std::uint64_t>(kResultColours.rgba[0]),
+                                                       reinterpret_cast<std::uint64_t>(kResultColours.rgba[1]),
+                                                       reinterpret_cast<std::uint64_t>(image+p.site+st::kResultSiteSize),
+                                                       p.fallbackDisp);
+        if(cn!=st::kResultColStubSize)return false;
+        if(!edf::RedirectToCode(image+p.site,stock,st::kResultSiteSize,colCode,cn,edf::Branch::kJump)) {
+            Log("ZWTYPE the result screen colour site at EDF.dll+0x%zX was not redirected: %s off",p.site,tag);
+            return false;
+        }
     }
     return true;
 }

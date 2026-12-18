@@ -363,6 +363,48 @@ void AirdropJoined(std::uint32_t peer) noexcept {
     if(!plugin_net::Host())return;
     told.ResendTo(peer,GameMs(),&plugin_net::Send);
 }
+// ---- Transporter_Formation (vtable 0x17D8080, 0x890 B) uninitialized m_hang_object (+0x7F0) fix (#157 / #163) ----
+// Factory 0x5E9540 allocates 0x890 via operator new 0x12D85B0 (unzeroed) and calls ctor 0x5E9850, which clears
+// +0x7F8..+0x817 but forgets +0x7F0 (m_hang_object). When spawned without vslot 50 immediately attaching a cargo
+// (e.g. test range TRANSPORTER401_FORMATION), first Update 0x5EB210 dereferences heap garbage at +0x7F0 (0x5EB447).
+// Zeroing the allocation at 0x5E954E prevents the crash (and any other uninitialized field). Additionally, vslot 9
+// (0x5EAB60, msg 0x10000017) reads [this+0x7F0] without a null check at 0x5EAB75; we guard it via vtable slot 9.
+constexpr unsigned kFormationAllocCall=0x5E954E,kOperatorNew=0x12D85B0;
+constexpr unsigned kFormationVtable=0x17D8080,kFormationMsg=0x5EAB60;
+constexpr std::size_t kFormationMsgSlot=9,kFormationHangObject=0x7F0;
+const unsigned char kFormationAllocSig[]={0xB9,0x90,0x08,0x00,0x00,0xE8,0x5D,0xF0,0xCE,0x00};
+const unsigned char kFormationMsgSig[]={0x48,0x83,0xEC,0x28,0x81,0xFA,0x17,0x00,0x00,0x10,0x74,0x09,0x48,0x83,0xC4,0x28};
+using OpNewFn=void*(__fastcall*)(std::size_t);
+using FormationMsgFn=bool(__fastcall*)(unsigned char*,std::uint32_t,unsigned char*);
+FormationMsgFn nextFormationMsg=nullptr;
+
+void* __fastcall FormationAllocZero(std::size_t size) noexcept {
+    void* const p=reinterpret_cast<OpNewFn>(image+kOperatorNew)(size);
+    if(p && size)std::memset(p,0,size);
+    return p;
+}
+
+bool __fastcall FormationMsgHook(unsigned char* self,std::uint32_t msg,unsigned char* out) noexcept {
+    if(msg==0x10000017u && self && !At<const void*>(self,kFormationHangObject))return false;
+    return nextFormationMsg ? nextFormationMsg(self,msg,out) : false;
+}
+
+void InstallFormationFix() noexcept {
+    bool allocOk=false,msgOk=false;
+    if(Matches(kFormationAllocCall-5,kFormationAllocSig,sizeof(kFormationAllocSig))) {
+        bool changed=false;
+        allocOk=RedirectCall(image+kFormationAllocCall,image+kOperatorNew,reinterpret_cast<void*>(&FormationAllocZero),changed);
+    }
+    if(Matches(kFormationMsg,kFormationMsgSig,sizeof(kFormationMsgSig))) {
+        void** const slot=reinterpret_cast<void**>(image+kFormationVtable)+kFormationMsgSlot;
+        void* const cur=*slot;
+        if(cur==image+kFormationMsg) {
+            nextFormationMsg=reinterpret_cast<FormationMsgFn>(cur);
+            msgOk=PatchVtableSlot(slot,cur,reinterpret_cast<void*>(&FormationMsgHook));
+        }
+    }
+    Log("HOOK transporter formation fix: zero-alloc=%d msg-guard=%d",allocOk,msgOk);
+}
 }  // namespace
 
 plugin_net::Channel AirdropNetChannel() noexcept {
@@ -374,6 +416,7 @@ plugin_net::Channel AirdropNetChannel() noexcept {
 }
 
 bool InstallAirdrop() noexcept {
+    InstallFormationFix();
     profile=Matches(kCreateObject,kCreateSig,sizeof(kCreateSig)) && Matches(kConfigure,kConfigureSig,sizeof(kConfigureSig)) &&
             Matches(kRelease,kReleaseSig,sizeof(kReleaseSig)) && Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) &&
             Readable(image+kContainerParamVtable,8) && Readable(image+kContainerVtable,8);
