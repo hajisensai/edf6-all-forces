@@ -695,6 +695,7 @@
     int vehiclerLogisticsKey=0x4F;  // vehicler_logistics.cpp: the Vehicler's resupply key ('K'; N is the thermal sight's): a short press picks the next
                                     // unlocked vehicle, held half a second it calls the picked one when the logistics points cover its price
     int vehiclerLogisticsButton=0;
+    bool pumpShotgunShellReload=true; // pump-action tube shotguns (non-magazine) reload one shell per cycle and allow firing to interrupt reload (pump_reload.cpp)
 #elif defined(EDF6_CONFIG_LOAD)
 #undef EDF6_CONFIG_LOAD
     n.enabled=ReadBool(L"Enabled",n.enabled);
@@ -1293,6 +1294,7 @@
     n.auraParkSpeed=ReadFloat(L"AuraParkSpeed",n.auraParkSpeed);
     n.vehiclerLogisticsKey=ReadInt(L"VehiclerLogisticsKey",static_cast<DWORD>(n.vehiclerLogisticsKey));
     n.vehiclerLogisticsButton=ReadInt(L"VehiclerLogisticsButton",static_cast<DWORD>(n.vehiclerLogisticsButton));
+    n.pumpShotgunShellReload=ReadBool(L"PumpShotgunShellReload",n.pumpShotgunShellReload);
 #elif defined(EDF6_CONFIG_VALIDATE)
 #undef EDF6_CONFIG_VALIDATE
     n.perfProbe=static_cast<int>(FixInt("PerfProbe",n.perfProbe,0,2));

@@ -134,6 +134,7 @@
 #include "blast_effects.h"
 #include "blast_present.h"
 #include "ammo_ballistics.h"
+#include "pump_reload.h"
 #include "vulcan_rotor.h"
 #include "seat_turret.h"
 #include "barrel_recoil.h"
@@ -314,6 +315,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kBlastEffects,"blast effects",nullptr) \
     M(kBlastPresent,"blast presentation",nullptr) \
     M(kAmmoBallistics,"ammo ballistics",nullptr) \
+    M(kPumpReload,"pump reload",nullptr) \
     M(kMission,"mission","the mission's start hook itself: what a mission keeps is the modules' (ResetAll)") \
     M(kLoadout,"loadout",kLoadOnly) \
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
@@ -542,6 +544,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kSeatTurrets,&Install<&InstallSeatTurrets>},   // the gunner seats' own turrets, posed at the same world build
     {IP::kFeatures,Id::kPayload,&Install<&InstallPayload>},        // the stock vehicles' stores: the holder pull lands on the one picked
     {IP::kFeatures,Id::kAmmoBallistics,&Install<&InstallAmmoBallistics>},   // ammo types, penetration, spall and 'AMFZ' fuze sync (ammo_ballistics.cpp)
+    {IP::kFeatures,Id::kPumpReload,&Install<&InstallPumpReload>},           // pump-action shotgun shell-by-shell reload (pump_reload.cpp)
     {IP::kFeatures,Id::kPvp,[](const LoadContext&) noexcept {Log("PVP native hooks=%d",InstallPvp());}},
     {IP::kFeatures,Id::kMushroomDistrict,&Install<&mushroom::InstallEnemy>},
     {IP::kFeatures,Id::kRoomPvp,&Install<&InstallRoomPvp>},        // the room's start held until every member acknowledged the PvP lock (room_pvp.cpp)
@@ -693,6 +696,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kBlastEffects,&Call<&ResetBlastEffects>},
     {RP::kMissionState,Id::kBlastPresent,&Call<&ResetBlastPresent>},
     {RP::kMissionState,Id::kAmmoBallistics,&Call<&ResetAmmoBallistics>},
+    {RP::kMissionState,Id::kPumpReload,&Call<&ResetPumpReload>},
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)

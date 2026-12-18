@@ -258,6 +258,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/native_bone_update.cpp src/native_bon
 target_sources(EDF6VehicleCrew PRIVATE src/native_body_math.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/target_grid.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/bullet_expand_cull.cpp)
+# Pump-action tube shotguns: shell-by-shell interruptible reload (src/pump_reload.cpp, src/pump_reload_logic.h).
+target_sources(EDF6VehicleCrew PRIVATE src/pump_reload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/particle_throttle.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp src/scene_pool.cpp)
 target_link_libraries(EDF6VehicleCrew PRIVATE Synchronization)
@@ -3932,6 +3934,12 @@ target_include_directories(ammo_logic_test PRIVATE src)
 target_compile_options(ammo_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks ammo_logic_test)
 add_test(NAME ammo_logic COMMAND ammo_logic_test)
+# Pump-action tube shotgun shell-by-shell interruptible reload (src/pump_reload_logic.h).
+add_executable(pump_reload_test EXCLUDE_FROM_ALL tests/pump_reload_test.cpp)
+target_include_directories(pump_reload_test PRIVATE src)
+target_compile_options(pump_reload_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks pump_reload_test)
+add_test(NAME pump_reload COMMAND pump_reload_test)
 # The explosion model's crater, ejecta, fireball, thermal and building parts (src/blast_effects_logic.h).
 add_executable(blast_effects_logic_test EXCLUDE_FROM_ALL tests/blast_effects_logic_test.cpp)
 target_include_directories(blast_effects_logic_test PRIVATE src)

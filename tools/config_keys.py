@@ -3324,6 +3324,14 @@ K('VehiclerLogisticsKey', 'vehiclerLogisticsKey', INT, '0x4F',
 K('VehiclerLogisticsButton', 'vehiclerLogisticsButton', INT, '0',
   lo='0', hi='0xFFFF',
   ini=()),
+K('PumpShotgunShellReload', 'pumpShotgunShellReload', BOOL, True,
+  note=('pump-action tube shotguns (non-magazine) reload one shell per cycle and allow firing to interrupt reload (pump_reload.cpp)',),
+  ini=(
+      '',
+      '; ---- 泵动霰弹枪逐发装填 ----',
+      '; 1 = 泵动管式霰弹枪（不含弹匣供弹的霰弹枪）改为逐发装填：弹匣数字随开火下降、随装填每轮读条 +1，',
+      ';     单发读条速度参照现实大幅加快，且装填过程中开火 / 翻滚 / 切枪可立刻打断（装一发打一发）；',
+      '; 0 = 保持原版整匣装填。默认 1')),
 )
 TAIL = ('',)
 
