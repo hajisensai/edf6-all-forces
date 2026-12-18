@@ -413,6 +413,27 @@ class NavMesh3DBakeTest(unittest.TestCase):
         nvmd_blob = nvmd.sections(len(nav.sections))
         self.assertEqual(nvmd.validate(nvmd_blob, expected_sections=len(nav.sections)), len(nav.sections))
 
+    def test_narrow_indoor_doorway_passable_by_default_human(self) -> None:
+        """Default human BakeConfig must keep EDF6's 1.68 m indoor doorways (e.g. IG_EDFBASEMENT01 hdoor5) connected."""
+        # Two rooms on y=0 connected through a wall at x=10 with a 1.68 m opening in Z (z in [9.16, 10.84], height 2.43 m).
+        tris = [
+            _quad([0, 0, 0], [0, 0, 20], [20, 0, 20], [20, 0, 0]),
+            # Left wall jamb (z: 0..9.16, y: 0..4)
+            _quad([9.8, 0, 0], [9.8, 4, 0], [9.8, 4, 9.16], [9.8, 0, 9.16]),
+            _quad([10.2, 0, 9.16], [10.2, 4, 9.16], [10.2, 4, 0], [10.2, 0, 0]),
+            # Right wall jamb (z: 10.84..20, y: 0..4)
+            _quad([9.8, 0, 10.84], [9.8, 4, 10.84], [9.8, 4, 20], [9.8, 0, 20]),
+            _quad([10.2, 0, 20], [10.2, 4, 20], [10.2, 4, 10.84], [10.2, 0, 10.84]),
+            # Lintel above doorway (y: 2.43..4.0)
+            _quad([9.8, 2.43, 9.16], [9.8, 4, 9.16], [9.8, 4, 10.84], [9.8, 2.43, 10.84]),
+        ]
+        verts, idx = _tris_to_indexed(tris)
+        nav = import_navmesh.bake_triangles(verts, idx, large=False)
+        adj, centres = _build_global_face_graph(nav)
+        room_a = _nearest_face(centres, (5.0, 0.0, 10.0))
+        room_b = _nearest_face(centres, (15.0, 0.0, 10.0))
+        self.assertTrue(_reachable(adj, room_a, room_b), '1.68 m indoor doorway must stay connected with default human config')
+
 
 if __name__ == '__main__':
     unittest.main()
