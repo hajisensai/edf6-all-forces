@@ -2,6 +2,7 @@
 #include "pvp_controlled_npc.h"
 #include "memory.h"
 #include "npc_native_hooks.h"
+#include "pump_reload.h"
 #include <array>
 #include <cstring>
 #include "edf_layout.h"
@@ -328,7 +329,9 @@ bool TypeReady(const Type& type) noexcept {
     if(!image || !Readable(image+type.table-8,(static_cast<std::size_t>(type.count)+1)*8))return false;
     for(unsigned i=0;i<type.count;++i) {
         const void* actual=At<const void*>(image+type.table,i*8);
-        if(actual!=image+type.slots[i] && (!type.actor || i!=7 || !NpcOwnsNativeThink(image+type.table,actual)))return false;
+        if(actual!=image+type.slots[i] &&
+           (!type.actor || i!=7 || !NpcOwnsNativeThink(image+type.table,actual)) &&
+           !PumpReloadOwnsVtableSlot(image+type.table,i,actual))return false;
     }
     const auto* col=At<const unsigned char*>(image+type.table-8,0);
     if(!Readable(col,24) || At<unsigned>(col,0)!=1 || At<unsigned>(col,4)!=0 || At<unsigned>(col,8)!=0 || image+At<unsigned>(col,20)!=col)return false;
