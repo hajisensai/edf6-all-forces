@@ -15,6 +15,7 @@
 #include "edf/patch.h"
 #include "edf/weapon.h"
 #include <utility>
+#include "gpufx/gpufx.h"
 #include "gpufx/gpufx_shapes.h"
 #include "heli.h"
 #include "memory.h"
@@ -249,6 +250,14 @@ void TickContinuousLaser() noexcept {
             std::memcpy(b.clip.end,hit,12);
             b.clip.contact=true;
         }
+        const float peak=(std::max)({p.rgb[0],p.rgb[1],p.rgb[2],0.01f});
+        const float col[3]={std::clamp(p.rgb[0]/peak,0.f,1.f)*2.4f,
+                            std::clamp(p.rgb[1]/peak,0.f,1.f)*2.4f,
+                            std::clamp(p.rgb[2]/peak,0.f,1.f)*2.4f};
+        const float baseRad=std::clamp(p.size*4.0f,6.0f,24.0f);
+        const std::uint64_t baseTag=0x4C53000000000000ull|(static_cast<std::uint64_t>(b.stream.seed)<<1);
+        gpufx::QueueLight(p.pos,baseRad,col,0.065f,3,baseTag);
+        if(b.clip.contact)gpufx::QueueLight(b.clip.end,std::clamp(baseRad*1.4f,8.0f,34.0f),col,0.065f,3,baseTag|1ull);
     }
     AcquireSRWLockExclusive(&batchLock);
     shown.count=pending.count;shown.step=step;shown.revision=pending.revision;

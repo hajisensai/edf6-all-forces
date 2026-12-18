@@ -13,6 +13,7 @@
 #include "gpufx_heat.h"
 #include "gpufx_jetwash.h"
 #include "gpufx_layers.h"
+#include "gpufx_lights.h"
 #include "gpufx_blastmodel.h"
 #include "gpufx_shapes.h"
 #include "gpufx_shockring.h"
@@ -29,6 +30,7 @@
 #include "../support_call.h"
 #include "../memory.h"
 #include "../vhud.h"
+#include "../view.h"
 #include "../cannon_fx.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
@@ -125,7 +127,7 @@ constexpr float kFillPixels=50.0e6f;
 std::vector<Instance> publishedGlow;
 std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
-std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false};
+std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false};
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
 bool trailsInstalled=false;   // Install: the trail draws redirected and their slots hooked
@@ -1306,6 +1308,7 @@ void PublishOptions() noexcept {
     const Config& c=Cfg();
     optEnabled.store(c.enabled && c.gpuFx,std::memory_order_relaxed);
     optLayers.store(c.enabled && c.gpuFx && c.gpuFxLayers && layersInstalled,std::memory_order_relaxed);
+    optLights.store(c.enabled && c.gpuFx && c.gpuFxLights,std::memory_order_relaxed);
     optNative.store(c.gpuFxNative,std::memory_order_relaxed);
     optLitA.store(c.gpuFxLitA,std::memory_order_relaxed);
     nativepool::enabled.store(c.enabled && c.gpuFx && c.gpuFxEfsPool,std::memory_order_relaxed);
@@ -1333,6 +1336,53 @@ BlastEvent blastQueue[kQueueMost];std::size_t blastQueued=0;
 constexpr std::size_t kRingQueueMost=64;
 ShockRingEvent ringQueue[kRingQueueMost];std::size_t ringQueued=0;   // the explosion model's travelling rings (QueueShockRing)
 contact::Queue strikeQueue{};
+lights::Pool lightPool{};
+std::vector<lights::Packed> publishedLights;   // under publishLock
+std::vector<lights::Packed> renderLights;      // render thread scratch (heap, zero .data)
+bool lightsHooked=false;
+
+// ---- Clustered point light injection (0x11E2589 -> 0x11B6250, then 0x112C860 -> 0x112E020) ----
+// 0x11E2589 runs pass 1 (G-buffer & native point light submissions) right before 0x11E25B7 (0x112C910) clusters and
+// uploads the light pool at EDF+0x2139A90 (cap 0x800 = 2048). Injecting right after 0x11B6250 on the main world
+// view (view+4 == 0) illuminates G-buffer geometry, lit stock particles, our smoke and high-altitude cloud bases.
+constexpr unsigned kWorldPass1Call=0x11E2589,kWorldPass1Fn=0x11B6250;
+constexpr unsigned kDrsLightPush=0x112C860,kDrsLightPushImpl=0x112E020,kDeferredRenderSys=0x2139A90;
+constexpr std::size_t kDrsImplOffset=0x8,kDrsLightCountOffset=0x950,kDrsLightCap=0x800;
+const unsigned char kWorldPass1Sig[]={0xE8,0xC2,0x3C,0xFD,0xFF};
+const unsigned char kDrsLightPushSig[]={0x48,0x8B,0x49,0x08,0xE9,0xB7,0x17,0x00,0x00};
+const unsigned char kDrsLightPushImplSig[]={0x48,0x8B,0xC4,0x48,0x83,0xEC,0x68,0x48,0x81,0xB9,0x50,0x09,0x00,0x00,0x00,0x08};
+using WorldPass1Fn=void(__fastcall*)(void*,void*,const void*);
+using DrsLightPushFn=void(__fastcall*)(void*,void*,const float*,float,const float*,float,float);
+
+void __fastcall WorldPass1LightsHook(void* sys,void* ctx,const void* view) noexcept {
+    reinterpret_cast<WorldPass1Fn>(image+kWorldPass1Fn)(sys,ctx,view);
+    if(!optLights.load(std::memory_order_relaxed) || !view)return;
+    __try {
+        if(!Readable(view,8) || At<std::int32_t>(view,4)!=0)return;
+        AcquireSRWLockShared(&publishLock);
+        renderLights=publishedLights;
+        ReleaseSRWLockShared(&publishLock);
+        if(renderLights.empty())return;
+        unsigned char* const drs=image+kDeferredRenderSys;
+        if(!Readable(drs+kDrsImplOffset,8))return;
+        const unsigned char* const impl=At<const unsigned char*>(drs,kDrsImplOffset);
+        if(!impl || !Readable(impl+kDrsLightCountOffset,8))return;
+        auto* const push=reinterpret_cast<DrsLightPushFn>(image+kDrsLightPush);
+        for(const lights::Packed& l:renderLights) {
+            if(At<std::uint64_t>(impl,kDrsLightCountOffset)>=kDrsLightCap)break;
+            if(!(l.radius>lights::kMinRadius))continue;
+            push(drs,ctx,l.pos,l.radius,l.color,l.wrap,l.falloff);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+bool InstallLights() noexcept {
+    if(!Matches(kWorldPass1Call,kWorldPass1Sig,sizeof(kWorldPass1Sig)) ||
+       !Matches(kDrsLightPush,kDrsLightPushSig,sizeof(kDrsLightPushSig)) ||
+       !Matches(kDrsLightPushImpl,kDrsLightPushImplSig,sizeof(kDrsLightPushImplSig)))return false;
+    bool changed=false;
+    return RedirectCall(image+kWorldPass1Call,image+kWorldPass1Fn,reinterpret_cast<void*>(&WorldPass1LightsHook),changed);
+}
 Rng contactRng{0xA52EDC1u};
 constexpr std::size_t kCollapseQueueMost=64;
 CollapseQueue<kCollapseQueueMost> collapseQueue;   // a building's collapse stages (QueueCollapse)
@@ -1667,6 +1717,10 @@ void SpawnLayers() noexcept {
             --hitBudget;
         }
         made+=static_cast<unsigned>(contact::Emit(*pool,layerDescs,jetDescs,contactRng,hit,lodAt(hit.pos),StrikeSurface(hit)));
+        if(hit.heavy && optLights.load(std::memory_order_relaxed)) {
+            const float sparkCol[3]={2.4f,1.35f,0.55f};
+            QueueLight(hit.pos,5.5f,sparkCol,0.055f,static_cast<int>(lights::Curve::flash));
+        }
     }
     // Collapse stages: the queue's cap bounds a frame; past the first 16 each one thinner, like a barrage of blasts.
     for(std::size_t i=0;i<nc;++i) {
@@ -1692,6 +1746,15 @@ void SpawnLayers() noexcept {
         if(i<32 && !e.launch && e.vehicle && lod>0.f) {
             const float size=ShotScale(e);
             GpuFxQueueHeatHaze(e.pos,e.dir,0.58f*size,3.8f*size,560.f+425.f*size);
+            if(optLights.load(std::memory_order_relaxed)) {
+                const float col[3]={e.rail ? 1.4f : 3.6f, e.rail ? 2.4f : 1.75f, e.rail ? 4.4f : 0.65f};
+                const float rad=std::clamp(4.0f+4.2f*size,6.0f,28.0f);
+                const float ttl=e.rapid ? 0.065f : 0.115f;
+                const auto qx=static_cast<std::uint64_t>(static_cast<std::int64_t>(e.pos[0]*0.5f))&0xFFFFFull;
+                const auto qz=static_cast<std::uint64_t>(static_cast<std::int64_t>(e.pos[2]*0.5f))&0xFFFFFull;
+                const std::uint64_t tag=e.rapid ? (0x4D5A000000000000ull|(qx<<20)|qz) : 0ull;
+                QueueLight(e.pos,rad,col,ttl,static_cast<int>(lights::Curve::flash),tag);
+            }
         }
     }
     for(std::size_t i=0;i<nr;++i)made+=static_cast<unsigned>(SpawnShockRing(*pool,layerDescs,layerRng,rings[i],lodAt(rings[i].pos)));
@@ -2313,6 +2376,14 @@ void TickNative() noexcept {
         heatCount+=written;
     }
     wakeHeat.store(written,std::memory_order_relaxed);
+    std::vector<lights::Packed> nextLights;
+    if(optLights.load(std::memory_order_relaxed)) {
+        const float* camAt=haveListener ? wakeEye : (player.at ? player.pos : nullptr);
+        AcquireSRWLockExclusive(&eventLock);
+        lightPool.Step(dt);
+        lightPool.BuildSnapshot(camAt,NearDrawDistance(),lights::kDefaultMaxOut,nextLights);
+        ReleaseSRWLockExclusive(&eventLock);
+    }
     std::vector<Instance> nextGlow(glowStaging.begin(),glowStaging.begin()+glows);
     std::vector<std::uint32_t> nextGlowIds(glowStagingIds.begin(),glowStagingIds.begin()+glows);
     AcquireSRWLockExclusive(&publishLock);
@@ -2327,6 +2398,7 @@ void TickNative() noexcept {
     publishedAir.assign(airStaging,airStaging+airCount);
     std::memcpy(publishedHeat,heatStaging,sizeof(heat::Prim)*static_cast<std::size_t>(heatCount));publishedHeatCount=heatCount;
     publishedGlow.swap(nextGlow);publishedGlowIds.swap(nextGlowIds);
+    publishedLights.swap(nextLights);
     ReleaseSRWLockExclusive(&publishLock);
 }
 
@@ -2391,6 +2463,9 @@ bool Install() noexcept {
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
                 kTrailLocusSite,kTrailEmitSite,trailsInstalled ? "hooked" : "not as expected; trails stay stock");
+            lightsHooked=InstallLights();
+            Log("GPUFX dynamic clustered point lights EDF+%X -> EDF+%X: %s",kWorldPass1Call,kDrsLightPush,
+                lightsHooked ? "hooked" : "not as expected; lights stay stock");
         }
         PublishOptions();
     } __except(EXCEPTION_EXECUTE_HANDLER) {Log("GPUFX profile fault; stock particles untouched");ok=false;}
@@ -2573,6 +2648,7 @@ void Reset() noexcept {
     AcquireSRWLockExclusive(&eventLock);
     airBlastQueued=0;
     heatTable.Clear();
+    lightPool.Clear();
     ReleaseSRWLockExclusive(&eventLock);
     air::Reset();
     poolDropped.store(0,std::memory_order_relaxed);
@@ -2583,11 +2659,21 @@ void Reset() noexcept {
     publishedAir.clear();
     publishedHeatCount=0;
     publishedGlow.clear();publishedGlowIds.clear();
+    publishedLights.clear();
     ReleaseSRWLockExclusive(&publishLock);
     glowCache.Clear();
     wakePuffs.store(0,std::memory_order_relaxed);wakeHeat.store(0,std::memory_order_relaxed);
     shapes::Clear();
     probeReset.store(true,std::memory_order_release);
+}
+
+void QueueLight(const float pos[3],float radius,const float color[3],float ttl,int curve,
+                std::uint64_t tag,float wrap,float falloff) noexcept {
+    if(!optLights.load(std::memory_order_relaxed) || !lightsHooked)return;
+    const auto c=curve>=0 && curve<=3 ? static_cast<lights::Curve>(curve) : lights::Curve::flash;
+    AcquireSRWLockExclusive(&eventLock);
+    lightPool.Push(pos,radius,color,ttl,c,tag,wrap,falloff);
+    ReleaseSRWLockExclusive(&eventLock);
 }
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {

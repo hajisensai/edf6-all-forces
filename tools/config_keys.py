@@ -1324,6 +1324,9 @@ K('GpuFxLayers', 'gpuFxLayers', BOOL, True,
   ini=(
       '; 1 = 战雷式分层烟：载具大炮开火（炮口闪光、冲击环、地面扬尘环、浓烟团 8–20 s）与爆炸（火球、土柱、黑烟柱、碎片、残留烟，重炮加大尘云 20–30 s）',
       ';     由 GPU 粒子画，原版爆炸粒子与车炮炮口效果关掉不叠画。远处与粒子多时自动降级。运行中改 ini 即时生效')),
+K('GpuFxLights', 'gpuFxLights', BOOL, True,
+  note=("...inject dynamic point lights into EDF6's clustered DeferredRenderSystem for muzzle flashes, thermobaric/incendiary/thermal blasts, lasers, afterburners and sparks",),
+  ini=('; 1 = 为被接管的载具大炮炮口焰、温压/燃烧/热团爆炸、持续激光、加力尾焰和重击火花向原版分簇点光池注入动态光源（同时照亮场景与云层）；0 = 关闭。运行中改 ini 即时生效',)),
 K('GpuFxEfs', 'gpuFxEfs', BOOL, True,
   note=(
       "...the efs renderer's Texture quads (muzzle flashes, efs bullets...) drawn by the GPU renderer",

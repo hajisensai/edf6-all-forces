@@ -12,6 +12,7 @@
 // GpuFxNative (the stock cards' takeover), GpuFxProbe (render state, matrices, the light block, stock particle state
 // to the log).
 #pragma once
+#include <cstdint>
 struct ID3D11DeviceContext;
 
 namespace crew::gpufx {
@@ -96,5 +97,10 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept;
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept;
 void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept;
+
+// Dynamic clustered point light injection (0x112C860 at 0x11E2589; ini GpuFxLights).
+// curve: 0 flash, 1 linear, 2 flicker, 3 instant. Non-zero tag refreshes/replaces in place.
+void QueueLight(const float pos[3],float radius,const float color[3],float ttl,int curve=0,
+                std::uint64_t tag=0,float wrap=0.25f,float falloff=2.0f) noexcept;
 
 } // namespace crew::gpufx
