@@ -112,12 +112,8 @@ constexpr char kTurretObserver[]="EDF6VehicleCrew_TurretObserverV1";
 //    with no input: the angle to steer from; `hull` how much of that is the hull's turn since the last step: taken out of
 //    the want's change (the target's own motion is what is left) and of the held angle's change (the input's own turn,
 //    what a learned turn per input reads). False: `held` the axes as they are, `hull` 0 (steer as ever).
-//  - StabilizerAware (EDF6AutoTurret): it does the above. EDF6VehicleCrew holds no seat EDF6AutoTurret may steer while
-//    that plugin is loaded without this export (an older one).
 using StabilizerFn=bool(__cdecl*)(const void* vehicle,unsigned seat,float* held,float* hull);
-using AwareFn=bool(__cdecl*)();
 constexpr char kStabilizer[]="EDF6VehicleCrew_StabilizerV3";
-constexpr char kStabilizerAware[]="EDF6AutoTurret_StabilizerAwareV3";
 
 // V1, where the allies look first (EDF6VehicleCrew's Proteus, its front shield up; the user, 2026-10-06: "己方 NPC 和自动炮塔
 // 会优先攻击"): an enemy within `radius` m of `centre`, or whose own target is `vehicle` (compared, never read through), weighs

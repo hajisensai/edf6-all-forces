@@ -24,6 +24,7 @@
 #include "edf_layout.h"
 #include "edf/host.h"
 #include "edf/input_source.h"
+#include "edf/enemy_points.h"
 #include "edf/world_tables.h"
 #include "fuze.h"
 #include "gpufx/gpufx.h"
@@ -174,11 +175,12 @@ struct WeaponSetting { const void* weapon; const void* vtable; Fuze fuze; };
 std::vector<WeaponSetting> weaponSettings;
 SRWLOCK settingsLock=SRWLOCK_INIT;
 
-Fuze GetWeaponFuze(const void* w) noexcept {
-    if(!w)return Fuze::impact;
+Fuze GetWeaponFuze(const void* w,const Profile* prof=nullptr) noexcept {
+    const Fuze fallback=prof ? ammo::DefaultFuze(*prof) : Fuze::impact;
+    if(!w)return fallback;
     const void* vt=VtableOf(w);
     AcquireSRWLockShared(&settingsLock);
-    Fuze out=Fuze::impact;
+    Fuze out=fallback;
     for(const auto& s:weaponSettings)if(s.weapon==w && s.vtable==vt){out=s.fuze;break;}
     ReleaseSRWLockShared(&settingsLock);
     return out;
@@ -264,11 +266,12 @@ struct TrackedProx {
     const void* vtable=nullptr;
     const void* owner=nullptr;
     float spawnPos[3]{};
+    float prevPos[3]{};
     float radius=6.0f,armDist=15.0f;
     std::int32_t team=0,lastAge=-1;
     ULONGLONG bornMs=0;
 };
-constexpr std::size_t kMostProx=128;
+constexpr std::size_t kMostProx=512;
 std::vector<TrackedProx> proxRounds;
 SRWLOCK proxLock=SRWLOCK_INIT;
 
@@ -491,12 +494,38 @@ bool ReadProxState(const TrackedProx& tr,float pos[3],std::int32_t* outAge,std::
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     return false;
 }
-void TriggerProxDetonate(unsigned char* round,std::int32_t life) noexcept {
+void TriggerProxDetonate(unsigned char* round,std::int32_t life,const float* burstPos) noexcept {
     __try {
         unsigned char* c=round+kRoundCore;
+        if(burstPos && std::isfinite(burstPos[0]+burstPos[1]+burstPos[2]))std::memcpy(c+kCorePos,burstPos,12);
         Put<std::uint32_t>(c,kCoreFlags,At<std::uint32_t>(c,kCoreFlags)|kFlagBlastOnExpiry);
         Put<std::int32_t>(c,kCoreAge,life);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+float SegmentPointDistSq(const float a[3],const float b[3],const float p[3],float q[3]) noexcept {
+    const float ab[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+    const float ab2=ab[0]*ab[0]+ab[1]*ab[1]+ab[2]*ab[2];
+    float t=1.0f;
+    if(ab2>1e-6f) {
+        const float ap[3]={p[0]-a[0],p[1]-a[1],p[2]-a[2]};
+        t=(ap[0]*ab[0]+ap[1]*ab[1]+ap[2]*ab[2])/ab2;
+        if(t<0.0f)t=0.0f;
+        else if(t>1.0f)t=1.0f;
+    }
+    q[0]=a[0]+ab[0]*t;q[1]=a[1]+ab[1]*t;q[2]=a[2]+ab[2]*t;
+    const float dx=p[0]-q[0],dy=p[1]-q[1],dz=p[2]-q[2];
+    return dx*dx+dy*dy+dz*dz;
+}
+
+void CollectLockPointsGuarded(std::vector<enemypoints::Point>& out) noexcept {
+    out.clear();
+    if(!image)return;
+    __try {
+        const unsigned char* head=nullptr;
+        std::uint64_t nodes=0;
+        if(edf::LockList(image,head,nodes))enemypoints::Collect(head,nullptr,out,nodes);
+    } __except(EXCEPTION_EXECUTE_HANDLER) { out.clear(); }
 }
 
 void StepProxRounds() noexcept {
@@ -505,6 +534,8 @@ void StepProxRounds() noexcept {
     std::vector<TrackedProx> list;
     list.swap(proxRounds);
     ReleaseSRWLockExclusive(&proxLock);
+    static std::vector<enemypoints::Point> lockPts;
+    CollectLockPointsGuarded(lockPts);
     const ULONGLONG now=GameMs();
     std::vector<TrackedProx> keep;
     keep.reserve(list.size());
@@ -516,19 +547,33 @@ void StepProxRounds() noexcept {
         tr.lastAge=age;
         const float dx=pos[0]-tr.spawnPos[0],dy=pos[1]-tr.spawnPos[1],dz=pos[2]-tr.spawnPos[2];
         bool trigger=false;
+        float bestD2=tr.radius*tr.radius;
+        float bestQ[3]={pos[0],pos[1],pos[2]};
         if(dx*dx+dy*dy+dz*dz>=tr.armDist*tr.armDist) {
-            const float r2=tr.radius*tr.radius;
-            VisitHostiles(tr.team,[&](const unsigned char*,const float* p) noexcept {
-                const float ex=p[0]-pos[0],ey=p[1]-pos[1],ez=p[2]-pos[2];
-                if(ex*ex+ey*ey+ez*ez<=r2){trigger=true;return false;}
-                return true;
-            });
+            const auto* rel=image ? edf::Relations(image,tr.team) : nullptr;
+            if(rel) {
+                for(const auto& pt:lockPts) {
+                    if(pt.team<0 || pt.team>=enemypoints::kMaxTeam || rel[pt.team]!=enemypoints::kEnemyRelation)continue;
+                    float q[3];
+                    const float d2=SegmentPointDistSq(tr.prevPos,pos,pt.aim,q);
+                    if(d2<=bestD2){bestD2=d2;std::memcpy(bestQ,q,12);trigger=true;}
+                }
+            }
+            if(!trigger) {
+                VisitHostiles(tr.team,[&](const unsigned char*,const float* p) noexcept {
+                    float q[3];
+                    const float d2=SegmentPointDistSq(tr.prevPos,pos,p,q);
+                    if(d2<=bestD2){bestD2=d2;std::memcpy(bestQ,q,12);trigger=true;}
+                    return true;
+                });
+            }
         }
         if(trigger) {
-            if(Cfg().debug)Log("AMMO prox trigger round=%p r=%.1f",tr.round,tr.radius);
-            TriggerProxDetonate(tr.round,life);
+            if(Cfg().debug)Log("AMMO prox trigger round=%p r=%.1f d=%.1f",tr.round,tr.radius,std::sqrt(bestD2));
+            TriggerProxDetonate(tr.round,life,bestQ);
             continue;
         }
+        std::memcpy(tr.prevPos,pos,12);
         keep.push_back(tr);
     }
     if(!keep.empty()) {
@@ -705,7 +750,7 @@ void AmmoOnSpawn(unsigned char* round,const unsigned char* weapon) noexcept {
     if(!ReadSpawnInfo(round,weapon,&vt,&owner,&team,pos,&prof,&bomb))return;
     if(bomb && prof.warhead!=ammo::Warhead::stock){prof.casing=blastfrag::Casing::bomb;prof.hasFuzeDelay=true;}
     if(prof.warhead==ammo::Warhead::stock)return;
-    const Fuze fuze=GetWeaponFuze(weapon);
+    const Fuze fuze=GetWeaponFuze(weapon,&prof);
     if(prof.isShapedCharge && fuze==Fuze::airburst && prof.proxRadius>0.0)
         WidenAirburstBlast(round,static_cast<float>(prof.proxRadius));
 
@@ -726,8 +771,8 @@ void AmmoOnSpawn(unsigned char* round,const unsigned char* weapon) noexcept {
     ReleaseSRWLockExclusive(&roundLock);
 
     if(fuze==Fuze::airburst && prof.proxRadius>0.0) {
-        TrackedProx tr{round,vt,owner,{pos[0],pos[1],pos[2]},static_cast<float>(prof.proxRadius),
-                       static_cast<float>(prof.proxArmDist),team,-1,GameMs()};
+        TrackedProx tr{round,vt,owner,{pos[0],pos[1],pos[2]},{pos[0],pos[1],pos[2]},
+                       static_cast<float>(prof.proxRadius),static_cast<float>(prof.proxArmDist),team,-1,GameMs()};
         AcquireSRWLockExclusive(&proxLock);
         if(proxRounds.size()<kMostProx) {
             try { proxRounds.push_back(tr); } catch(...) {}
@@ -917,7 +962,7 @@ bool AmmoFillBurst(const unsigned char* sourceGdi,float,blastfrag::Burst* out) n
     if(!haveEntry) {
         if(const void* w=RoundWeapon(sourceGdi)) {
             prof=AmmoProfileOfWeapon(static_cast<const unsigned char*>(w));
-            fuze=GetWeaponFuze(w);
+            fuze=GetWeaponFuze(w,&prof);
         }
     }
     if(prof.warhead==ammo::Warhead::stock)return false;
@@ -969,7 +1014,7 @@ blastfx::Charge AmmoChargeOfGdi(const unsigned char* sourceGdi,float,bool* isDel
     }
     if(const void* w=RoundWeapon(sourceGdi)) {
         const Profile p=AmmoProfileOfWeapon(static_cast<const unsigned char*>(w));
-        const Fuze f=GetWeaponFuze(w);
+        const Fuze f=GetWeaponFuze(w,&p);
         if(isDelay)*isDelay=(f==Fuze::delay && p.hasFuzeDelay);
         if(burialRatio)*burialRatio=p.delayBurialRatio;
         if(buildingScale)*buildingScale=p.delayBuildingScale;
@@ -997,29 +1042,49 @@ Profile AmmoProfileOfWeapon(const unsigned char* weapon) noexcept {
     if(!weapon)return Profile{};
     __try { return ReadWeaponProfileRaw(weapon); } __except(EXCEPTION_EXECUTE_HANDLER){return Profile{};}
 }
-Fuze AmmoWeaponFuze(const void* weapon) noexcept { return GetWeaponFuze(weapon); }
+Fuze AmmoWeaponFuze(const void* weapon) noexcept {
+    if(!weapon)return Fuze::impact;
+    const Profile p=AmmoProfileOfWeapon(static_cast<const unsigned char*>(weapon));
+    return GetWeaponFuze(weapon,&p);
+}
 bool AmmoWeaponFuzeTag(const void* weapon,bool isBlacker505,wchar_t* outTag,std::size_t cap) noexcept {
     if(!weapon || !AmmoBallisticsActive())return false;
     const Profile p=AmmoProfileOfWeapon(static_cast<const unsigned char*>(weapon));
     if(!ammo::SupportsFuze(p,isBlacker505))return false;
-    if(outTag && cap>0)CopyWide(outTag,cap,ammo::FuzeTag(p,GetWeaponFuze(weapon),isBlacker505));
+    if(outTag && cap>0)CopyWide(outTag,cap,ammo::FuzeTag(p,GetWeaponFuze(weapon,&p),isBlacker505));
     return true;
 }
 
 bool AmmoCycleWeaponFuze(unsigned char* vehicle,unsigned seat,unsigned char* weapon) noexcept {
-    if(!weapon || !AmmoBallisticsActive())return false;
+    return AmmoCycleWeaponGroupFuze(vehicle,seat,&weapon,weapon ? 1 : 0);
+}
+
+bool AmmoCycleWeaponGroupFuze(unsigned char* vehicle,unsigned seat,unsigned char* const* weapons,int count) noexcept {
+    if(!weapons || count<=0 || !AmmoBallisticsActive())return false;
     const bool allowGndAir=IsBlacker505(vehicle);
-    const Profile p=AmmoProfileOfWeapon(weapon);
-    if(!ammo::SupportsFuze(p,allowGndAir))return false;
-    const Fuze next=ammo::NextFuze(p,GetWeaponFuze(weapon),allowGndAir);
-    PutWeaponFuze(weapon,next,p);
-    const wchar_t* tag=ammo::FuzeTag(p,next,allowGndAir);
-    PostBanner(tag);
-    if(vehicle) {
-        const int holder=HolderIndexOf(vehicle,weapon);
-        if(holder>=0)SendVehicleFuze(vehicle,seat,holder,next,true);
+    unsigned char* lead=nullptr;
+    Profile leadProf{};
+    for(int i=0;i<count;++i) {
+        if(!weapons[i])continue;
+        const Profile p=AmmoProfileOfWeapon(weapons[i]);
+        if(ammo::SupportsFuze(p,allowGndAir)){lead=weapons[i];leadProf=p;break;}
     }
-    if(Cfg().debug)Log("AMMO v=%p seat=%u weapon=%p fuze -> %ls",vehicle,seat,weapon,tag);
+    if(!lead)return false;
+    const Fuze next=ammo::NextFuze(leadProf,GetWeaponFuze(lead,&leadProf),allowGndAir);
+    for(int i=0;i<count;++i) {
+        unsigned char* const w=weapons[i];
+        if(!w)continue;
+        const Profile p=AmmoProfileOfWeapon(w);
+        if(!ammo::SupportsFuze(p,allowGndAir) || !ammo::FuzeAllowed(p,next,allowGndAir))continue;
+        PutWeaponFuze(w,next,p);
+        if(vehicle) {
+            const int holder=HolderIndexOf(vehicle,w);
+            if(holder>=0)SendVehicleFuze(vehicle,seat,holder,next,true);
+        }
+    }
+    const wchar_t* tag=ammo::FuzeTag(leadProf,next,allowGndAir);
+    PostBanner(tag);
+    if(Cfg().debug)Log("AMMO v=%p seat=%u group=%d weapon=%p fuze -> %ls",vehicle,seat,count,lead,tag);
     return true;
 }
 
@@ -1031,8 +1096,9 @@ void AmmoVehicleNetTick(unsigned char* vehicle,unsigned seat,bool localRider,uns
         if(!weapons[i])continue;
         const int holder=HolderIndexOf(vehicle,weapons[i]);
         if(holder<0)continue;
-        const Fuze f=GetWeaponFuze(weapons[i]);
-        if(f==Fuze::impact) {
+        const Profile p=AmmoProfileOfWeapon(weapons[i]);
+        const Fuze f=GetWeaponFuze(weapons[i],&p);
+        if(f==ammo::DefaultFuze(p)) {
             bool tracked=false;
             for(const auto& x:sentFuzes)if(x.hasSent && x.ref.Is(vehicle) && x.holder==holder){tracked=true;break;}
             if(!tracked)continue;

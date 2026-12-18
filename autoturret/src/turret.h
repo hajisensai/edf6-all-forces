@@ -48,12 +48,6 @@ struct Config {
     float slewWeight=250.0f;   // metres a new target may be farther per radian it saves the turret turning
     float dragDeadzone=0.3f;   // aim stick past this aims by hand while held (0 = never)
     DWORD dragDropMs=3000;     // the target dragged away from is not picked again for this long
-    bool fuse=true;            // set each round's lifetime (its burst point) to the target's range
-    float fuseBias=0.0f;       // frames added to the computed fuse
-    int fuseMin=4;             // never burst closer than this many frames
-    float proximity=5.0f;      // burst when a round passes this close to a target (0 = off); keep below AmmoExplosion
-    bool contact=true;         // burst the moment a round sticks to something or stops
-    float burstVisual=2.5f;    // burst effect size as a multiple of the stock one (AmmoExplosion/5)
     // Tank gunners (gunner.cpp): the side guns of the Titan and the Ranger's gunner-seat tanks
     bool gunnerAi=true;        // a real living NPC gunner aims and fires its own weapon
     bool gunnerAssist=true;    // a player in a gunner seat gets the auto-aim while it is on (keeps the trigger)
@@ -100,20 +94,11 @@ using edf::kMarkAir;
 using edf::kMarkGround;
 using edf::kMarkLofted;
 using edf::kMarkKatyusha;
-// Data built before 0.3.0 marked our guns with LockonType 4 (LockonTargetType 1: ground) and needed the fire
-// gate patched (LegacyFireGate in plugin.cpp). Still recognized so an old install keeps working with this
-// DLL; tools/build.py install rewrites the data with the mark above. Drop with the next data break.
-constexpr std::int32_t kLegacyLockonType=4,kLegacyGroundTargetType=1;
 enum class Mark { none, air, ground, lofted, katyusha };
-// Which of our guns `weapon` is; `legacy` (optional) says it carries the pre-0.3.0 mark.
-Mark GunMark(const unsigned char* weapon,bool* legacy=nullptr) noexcept;
+// Which of our guns `weapon` is.
+Mark GunMark(const unsigned char* weapon) noexcept;
 // Weapon ammo parameters, copied into each round when it is fired; speed is metres per frame.
-// Never written by the plugin (a round's own lifetime is set on the round, plugin.cpp Fuze).
 constexpr std::size_t kAmmoSpeed=0x894,kAmmoAlive=0x898,kAmmoDamage=0x89C,kAmmoExplosion=0x8B0,kAmmoGravity=0x8E0;
-// The round factory AmmoClass resolved to (0x68D53A); fire (0x6970A5) spawns rounds through it.
-// Only GrenadeBullet01 rounds can be fused, so only guns with its factory get a time fuse.
-constexpr std::size_t kAmmoFactory=0x7F8;
-constexpr unsigned kGrenadeFactoryVtable=0x17A1688;
 // World gravity (edf::WorldGravity, common/edf/weapon.h): the game's own vehicle aim (0x622706) reads it and
 // drops a round by AmmoGravityFactor x gravity / 3600 metres per frame^2 (0x622B65).
 constexpr float kFramesPerSecondSq=3600.0f;

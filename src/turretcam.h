@@ -250,12 +250,9 @@ inline void AimAt(const Rig& r,const float* origin,const float* p,float* yaw,flo
 }
 
 // Who turns the player's turret this frame (common/edf/aimlink.h V2): `steers` EDF6AutoTurret's answer (1: it wrote the
-// seat's input this frame, 0: it did not, -1: no answer, an older peer or none), `in` the aim's input, `stick` the
-// rider's as the aim gets it. Another hand's: the camera leaves the turret to it for the frame. With no answer, V1's
-// guess: an input more than `tol` off the stick.
-inline bool Foreign(int steers,const float* in,const float* stick,float tol) noexcept {
-    if(steers>=0)return steers!=0;
-    return std::fabs(in[0]-stick[0])>tol || std::fabs(in[1]-stick[1])>tol;
+// seat's input this frame, 0 / -1: it did not). Another hand's: the camera leaves the turret to it for the frame.
+inline bool Foreign(int steers) noexcept {
+    return steers>0;
 }
 // Where along the screen centre's line (from `eye`, unit `dir`) the turret's aim point is looked for (the user,
 // 2026-10-25: "坦克的炮管会360度动"). The line starts at the camera's requested eye, which sits `reach` m behind the rig's

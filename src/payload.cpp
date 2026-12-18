@@ -1030,10 +1030,15 @@ void PayloadFrame(unsigned char* v) noexcept {
     r.autoOn=AutoTurretsOn();
     {
         static bool fuzeKeyHeld=false;
-        unsigned char* const sightW=PayloadSightPicked(v,static_cast<unsigned>(seat));
+        unsigned char* sightGroup[8]{};
+        const int sightCount=PayloadSightWeapons(v,static_cast<unsigned>(seat),sightGroup,8);
+        unsigned char* const sightW=sightCount>0 ? sightGroup[0] : PayloadSightPicked(v,static_cast<unsigned>(seat));
         const bool is505=c==Class::tank505;
         const bool fuzeDown=sightW && PlayerKeyHeld(s,Cfg().ammoFuzeKey,Cfg().ammoFuzeButton);
-        if(fuzeDown && !fuzeKeyHeld && !fresh)AmmoCycleWeaponFuze(v,static_cast<unsigned>(seat),sightW);
+        if(fuzeDown && !fuzeKeyHeld && !fresh) {
+            if(sightCount>0)AmmoCycleWeaponGroupFuze(v,static_cast<unsigned>(seat),sightGroup,sightCount);
+            else AmmoCycleWeaponFuze(v,static_cast<unsigned>(seat),sightW);
+        }
         fuzeKeyHeld=fuzeDown || fresh;
         r.fuzeTag[0]=0;
         if(sightW)AmmoWeaponFuzeTag(sightW,is505,r.fuzeTag,_countof(r.fuzeTag));

@@ -2891,8 +2891,8 @@ def katyusha_pose_agrees() -> None:
     assert all(b == f'{prefix}{k + 1:02d}' for k, b in enumerate(km.ROCKET_BONES))
     assert f'kRocketBone[]=L"{prefix}";' in src('src/katyusha.cpp') and 'L"%ls%02d"' in src('src/katyusha.cpp')
     at = src('autoturret/src/plugin.cpp')
-    steer = at.split('float Steer(', 1)[1].split('\n}\n', 1)[0]
-    assert steer.split('\n')[1].strip().startswith('if(PlayerLofted(seat))'), 'autoturret Steer: PlayerLofted first'
+    steer = at.split('void Steer(', 1)[1].split('\n}\n', 1)[0]
+    assert 'edf::SeatRider(image,seat)==edf::Rider::player' in steer.split('\n')[1], 'autoturret Steer: player leaves immediately to V4'
     assert not srcscan.has(at, 'bool Root(') and srcscan.has(src('common/weapon.cpp'), 'bool BallisticArc(')
     # EDF6VehicleCrew's lofted laying (launcher.cpp, turretcam.cpp) goes through the one solver (LoftElevation's two roots)
     loft_solver = src('common/weapon.cpp').split('LoftArc LoftElevation(', 1)[1].split('\n}\n', 1)[0]
@@ -2984,10 +2984,9 @@ def turret_aim_wired() -> None:
         assert f'L"{key}"' not in at and not re.search(rf'^{key}=', ini, re.M), key
     unread = [k for k in re.findall(r'^([A-Za-z]\w*)=', ini, re.M) if f'L"{k}"' not in at]
     assert not unread, f'EDF6AutoTurret.ini keys autoturret/src/plugin.cpp never reads: {unread}'
-    steer = at.split('float Steer(', 1)[1].split('\n}\n', 1)[0]
-    put = steer.find('Put<float>(vehicle,kTurn')
-    assert 0 <= steer.find('if(!rule.steer)return flight;') < put < steer.find('track->steered=Frame();'), 'Steer: the rule gates the turn'
-    assert 'PlayerControlRule(vehicle,0,only!=nullptr)' in steer
+    steer = at.split('void Steer(', 1)[1].split('\n}\n', 1)[0]
+    assert 'edf::SeatRider(image,seat)==edf::Rider::player' in steer, 'Steer: player unified on V4, NPC only here'
+    assert 'TrackFor(vehicle,0,false)' in steer, 'Steer: NPC track flag is false'
     gunner = src('autoturret/src/gunner.cpp')
     seat = gunner.split('void SteerSeat(', 1)[1].split('\n}\n', 1)[0]
     put = seat.find('Put<float>(vehicle,kTurn')
@@ -2995,7 +2994,7 @@ def turret_aim_wired() -> None:
     assert 'PlayerControlRule(vehicle,s,only!=nullptr)' in seat
     link = src('common/edf/aimlink.h')
     names = dict(re.findall(r'constexpr char (k\w+)\[\]="(\w+)";', link))
-    assert set(names) == {'kViewRay', 'kMapRay', 'kTurretReadout', 'kCameraTurret', 'kSteers', 'kStabilizer', 'kStabilizerAware', 'kPriorityZone',
+    assert set(names) == {'kViewRay', 'kMapRay', 'kTurretReadout', 'kCameraTurret', 'kSteers', 'kStabilizer', 'kPriorityZone',
                           'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset',
                           'kTeamPull', 'kTeamStake'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
     # The side's tactical layer (src/tactical.h): EDF6VehicleCrew exports it, EDF6AutoTurret's AI guns pick in it.
@@ -3022,11 +3021,10 @@ def turret_aim_wired() -> None:
     assert f'bool __cdecl {names["kPayloadAim"]}(' in src('src/turretaim.cpp'), 'optional actual-weapon export must match its shared ABI name'
     assert f'bool __cdecl {names["kPlayerAim"]}(' in src('autoturret/src/designate.cpp')
     assert f'bool __cdecl {names["kAimsTurret"]}(' in src('src/turretaim.cpp')
-    assert srcscan.has(src('src/turretcam.cpp'), 'PlayerTurretLead(v,0,TurretGun(v,seat),lead)'), 'turretcam.cpp: the camera asks V4'
-    assert 'if(pilot && CrewAims(vehicle,0))rule=edf::aimlink::PlayerGun{false,false};' in steer, 'Steer: the camera is the hand'
+    assert srcscan.has(src('src/turretcam.cpp'), 'PlayerTurretLead(v,0,TurretGun(v,seat),game.lockLead)'), 'turretcam.cpp: the camera asks V4'
     assert 'if(CrewAims(vehicle,0))return;' in gunner.split('void DriverFrame(', 1)[1].split('\n}\n', 1)[0], 'DriverFrame: V4 publishes'
-    assert names['kStabilizer'].endswith('V3') and names['kStabilizerAware'].endswith('V3'), names
-    assert f'bool __cdecl {names["kStabilizer"]}(' in src('src/stab.cpp') and f'bool __cdecl {names["kStabilizerAware"]}(' in at
+    assert names['kStabilizer'].endswith('V3'), names
+    assert f'bool __cdecl {names["kStabilizer"]}(' in src('src/stab.cpp')
     # The rule itself: with the camera, only a lock steers and the stick never drags; without, V1.
     rule = link.split('inline PlayerGun PlayerGunRule(', 1)[1].split('\n}', 1)[0]
     assert 'if(!cameraTurret)return PlayerGun{true,true};' in rule and 'return PlayerGun{locked,false};' in rule
@@ -3036,7 +3034,7 @@ def turret_aim_wired() -> None:
     assert f'bool __cdecl {names["kViewRay"]}(' in crew and f'float __cdecl {names["kMapRay"]}(' in crew
     assert f'bool __cdecl {names["kCameraTurret"]}(' in crew
     cam = src('src/turretcam.cpp')
-    assert srcscan.has(cam, 'tcam::Foreign(AutoTurretSteers(s.v,0),in,stick,kForeign)') and srcscan.has(cam, 'tcam::BallisticAim(')
+    assert srcscan.has(cam, 'tcam::Foreign(AutoTurretSteers(s.v,0))') and srcscan.has(cam, 'tcam::BallisticAim(')
     assert srcscan.has(src('src/nix.cpp'), '!TurretCamSteers(v)'), 'nix.cpp: the hold stands aside for the turret camera'
     plugin, vini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
     for key in ('PlayerJetLockByView', 'PlayerLockByView', 'TurretAimHud'):
@@ -5775,8 +5773,8 @@ def pack_install_upgrade_uninstall() -> None:
         at_ini = _cmake_plugins()['EDF6AutoTurret']
         with open(at_ini, encoding='utf-8') as f:
             shipped_at = f.read()
-        assert 'Gain=3.0\n' in shipped_at and 'BurstVisualScale=' in shipped_at
-        old_ini = shipped_at.replace('Gain=3.0\n', 'Gain=7.5\n').replace('BurstVisualScale=2.5\n', '')
+        assert 'Gain=3.0\n' in shipped_at and 'SlewWeight=' in shipped_at
+        old_ini = shipped_at.replace('Gain=3.0\n', 'Gain=7.5\n').replace('SlewWeight=250\n', '')
         plugins = os.path.join(game, 'Mods', 'Plugins')
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.dll'), b'old autoturret, EML6_Load only')
         modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret.ini'), old_ini.encode())
@@ -5793,7 +5791,7 @@ def pack_install_upgrade_uninstall() -> None:
         answers: list[str] = []
         with contextlib.ExitStack() as stack:
             enter = stack.enter_context
-            enter(patched(at_build, build_files=lambda legacy=False: old_data, _refuse_while_running=lambda mods: None,
+            enter(patched(at_build, build_files=lambda: old_data, _refuse_while_running=lambda mods: None,
                           build_texts=build_texts_stub))
             with contextlib.redirect_stdout(io.StringIO()):
                 at_build.install(mods, text=True, force=False)   # the player's earlier build.py install
@@ -5876,7 +5874,7 @@ def pack_install_upgrade_uninstall() -> None:
                     assert _read(os.path.join(mods, *rel.split('/'))) == data, f'AutoTurret data {rel} not installed'
                 at_text = _read(os.path.join(plugins, 'EDF6AutoTurret.ini')).decode()
                 assert 'Gain=7.5' in at_text and 'Gain=3.0' not in at_text, 'the player\'s AutoTurret setting lost'
-                assert 'BurstVisualScale=2.5' in at_text and at_text.count('[AutoTurret]') == 1, 'missing key not added'
+                assert 'SlewWeight=250' in at_text and at_text.count('[AutoTurret]') == 1, 'missing key not added'
                 assert installer.check(game), 'check fails right after install'
                 for rel, data in stores.items():
                     assert _read(os.path.join(mods, *rel.split('/'))) == data, f'stores file {rel} not installed'
@@ -5897,7 +5895,7 @@ def pack_install_upgrade_uninstall() -> None:
                 assert _read(os.path.join(plugins, 'EDF6AutoTurret.dll')) == b'v2 EDF6AutoTurret'
                 at_text = _read(os.path.join(plugins, 'EDF6AutoTurret.ini')).decode()
                 assert 'Gain=7.5' in at_text and 'NewTurretKey=5' in at_text and installer.ADDED_HEADER in at_text
-                assert at_text.count('BurstVisualScale=') == 1 and at_text.count('[AutoTurret]') == 1
+                assert at_text.count('SlewWeight=') == 1 and at_text.count('[AutoTurret]') == 1
                 assert installer.check(game)
                 for name in ('.log', '.log.1', '.log.2'):
                     modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret' + name), b'log')

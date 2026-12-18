@@ -16,7 +16,6 @@ bool IsSub(const void*) noexcept { return false; }
 bool IsDrillTank(const void*) noexcept { return false; }
 bool IndirectFireSeat(const unsigned char*) noexcept { return false; }
 int AutoTurretSteers(const void*,unsigned) noexcept { return 0; }
-int AutoTurretStabAware() noexcept { return 1; }
 void Log(const char*,...) noexcept {}
 int layCalls=0;float layBefore=0.0f;   // sightzoom.cpp's lay, called after every step (StepHook)
 void SightLayStep(unsigned char*,float before) noexcept { ++layCalls;layBefore=before; }

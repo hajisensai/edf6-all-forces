@@ -159,14 +159,10 @@ void Rigs() {
 }  // namespace
 
 void Owners() {
-    const float stick[2]={0.3f,-0.1f},close[2]={0.31f,-0.1f},off[2]={0.0f,0.0f};
-    // EDF6AutoTurret answers: its word is taken whatever the inputs look like (a small correction near its lock is
-    // still its; an input that happens to equal the stick while it steers too).
-    Expect(tcam::Foreign(1,close,stick,0.02f),"V2: it steers, its small correction near the target is its");
-    Expect(tcam::Foreign(1,stick,stick,0.02f),"V2: it steers, an input equal to the stick is still its");
-    Expect(!tcam::Foreign(0,off,stick,0.02f),"V2: it does not steer, an input off the stick is not taken as its");
-    // No answer (an older EDF6AutoTurret, or none): V1's guess.
-    Expect(!tcam::Foreign(-1,close,stick,0.02f) && tcam::Foreign(-1,off,stick,0.02f),"V1: the input off the stick by more than the tolerance");
+    // EDF6AutoTurret answers explicitly via SteersV2: no legacy stick-guess fallback.
+    Expect(tcam::Foreign(1),"V2: it steers -> foreign");
+    Expect(!tcam::Foreign(0),"V2: it does not steer -> ours");
+    Expect(!tcam::Foreign(-1),"no peer -> ours");
     Expect(tcam::BallisticAim(true),"a real hit: the round's arc");
     Expect(!tcam::BallisticAim(false),"no hit (the made-up far point): the bore line");
 }

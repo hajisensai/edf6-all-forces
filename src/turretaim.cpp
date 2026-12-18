@@ -26,11 +26,10 @@ namespace crew {
 namespace {
 edf::aimlink::TurretReadoutFn turretReadout=nullptr;
 edf::aimlink::SeatQueryFn turretSteers=nullptr;
-edf::aimlink::AwareFn turretAware=nullptr;
 edf::aimlink::PlayerAimFn playerAim=nullptr;
 edf::aimlink::TurretLockFn turretLock=nullptr;
 edf::aimlink::MissionResetFn turretMissionReset=nullptr;
-ULONGLONG turretTried=0,steersTried=0,awareTried=0,playerAimTried=0,lockTried=0,resetTried=0;
+ULONGLONG turretTried=0,steersTried=0,playerAimTried=0,lockTried=0,resetTried=0;
 }  // namespace
 
 // --- The stock spot (原版 Q 标记): off for the local players (VanillaSpot=0), else cast along the camera drawn (spot_ray.h) ---
@@ -144,21 +143,6 @@ int AutoTurretSteers(const void* vehicle,unsigned seat) noexcept {
     const auto fn=link::Resolve(link::kTurretDll,link::kSteers,turretSteers,steersTried);
     return fn ? (fn(vehicle,seat) ? 1 : 0) : -1;
 }
-
-// Asked per aim step of every held seat: the module looked up at most once a second (plugins are never unloaded, so
-// once found it stays; once aware, always aware).
-int AutoTurretStabAware() noexcept {
-    namespace link=edf::aimlink;
-    static int known=-1;
-    static ULONGLONG checkedAt=0;
-    if(known==1)return 1;
-    const ULONGLONG now=GetTickCount64();
-    if(checkedAt && now-checkedAt<1000)return known;
-    checkedAt=now;
-    if(!GetModuleHandleW(link::kTurretDll))return known=-1;
-    const auto fn=link::Resolve(link::kTurretDll,link::kStabilizerAware,turretAware,awareTried);
-    return known=fn && fn() ? 1 : 0;
-}
 }  // namespace crew
 
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_ViewRayV1(float* eye,float* dir) {
@@ -181,9 +165,9 @@ extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_CameraTurretV2(con
 }
 
 // EDF6AutoTurret asks whether the turret camera steers `vehicle`'s seat `seat` onto its PlayerAimV4 point (aimlink.h V4):
-// the camera's decoupled seat is the one hand on the player's turret.
+// any turret seat served by turretcam.cpp (third person, first person or coupled) is unified on the V4 path.
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_AimsTurretV4(const void* vehicle,unsigned seat) {
-    __try { return crew::TurretCamTurret(vehicle,seat); }
+    __try { return seat==0 && crew::TurretCamServes(vehicle); }
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 

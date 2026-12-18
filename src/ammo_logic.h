@@ -263,10 +263,10 @@ inline Profile ProfileOfWeapon(const wchar_t* file,std::size_t len,const WeaponT
                 return MakeExplosive(Warhead::heFrag,blastfrag::Casing::smallCalibre,blastfrag::AmmoKind::heFrag,blastfx::Charge::tnt,t.blastRadius,true,false);
         }
         if(StartsWithI(file,len,L"V603_FLAK_GLGUN"))
-            return MakeExplosive(Warhead::proximity,blastfrag::Casing::smallCalibre,blastfrag::AmmoKind::proximity,blastfx::Charge::tnt,t.blastRadius,true,false);
+            return MakeExplosive(Warhead::heFrag,blastfrag::Casing::smallCalibre,blastfrag::AmmoKind::heFrag,blastfx::Charge::tnt,t.blastRadius,true,false);
         if(StartsWithI(file,len,L"V603_FLAK_GUN")) {
             if(t.blastRadius<=0.0f)return MakeAp(t.piercing ? 80.0 : 40.0,t.piercing ? 3 : 1);
-            return MakeExplosive(Warhead::heFrag,blastfrag::Casing::smallCalibre,blastfrag::AmmoKind::heFrag,blastfx::Charge::tnt,t.blastRadius,true,false);
+            return MakeExplosive(Warhead::proximity,blastfrag::Casing::smallCalibre,blastfrag::AmmoKind::proximity,blastfx::Charge::tnt,t.blastRadius,true,false);
         }
         if(ContainsI(file,len,L"MACHINEGUN") || ContainsI(file,len,L"GATLING") || ContainsI(file,len,L"BIKE_GUN")) {
             if(t.blastRadius<=0.0f)return MakeMg();
@@ -298,6 +298,9 @@ inline Profile ProfileOfWeapon(const wchar_t* file,std::size_t len,const WeaponT
 }
 
 // ---- Fuze modes ----
+constexpr Fuze DefaultFuze(const Profile& p) noexcept {
+    return p.warhead==Warhead::proximity ? Fuze::airburst : Fuze::impact;
+}
 constexpr bool SupportsFuze(const Profile& p,bool allowGndAir) noexcept {
     return (allowGndAir && p.hasFuzeGndAir) || p.hasFuzeAmmo;
 }

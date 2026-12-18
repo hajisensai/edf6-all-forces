@@ -46,6 +46,7 @@ bool HighCamOn(const void*) noexcept{return observer;}
 bool TurretCamHighTransition(const void*) noexcept{return transition;}
 bool camTurret=true,firstPerson=false;
 bool TurretCamTurret(const void*,unsigned) noexcept{return camTurret;}
+bool TurretCamServes(const void*) noexcept{return camTurret;}
 bool FirstPersonVehicleView(const void*,unsigned) noexcept{return firstPerson;}
 bool CameraRay(float*,float*) noexcept{return false;}
 bool MapOwnsView() noexcept{return false;}

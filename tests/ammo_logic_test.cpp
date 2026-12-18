@@ -55,7 +55,10 @@ void TestProfiles() {
     WeaponTraits v601{};v601.blastRadius=12.0f;v601.isEnergy=true;v601.isEffectShell=true;
     Check(Of(L"V601_TANK_CANNON01.SGO",v601).warhead==Warhead::he,"601 EfsBullet cannon -> he");
     Check(Of(L"V_403TANK_CANNON01.SGO").warhead==Warhead::railgun,"403 -> railgun");
-    Check(Of(L"V603_FLAK_GLGUN01_DLC_L.SGO",{4.0f}).warhead==Warhead::proximity,"603 flak glgun -> proximity");
+    Check(Of(L"V603_FLAK_GLGUN01_DLC_L.SGO",{4.0f}).warhead==Warhead::heFrag,"603 flak glgun -> heFrag");
+    Check(Of(L"V603_FLAK_GUN01_L.SGO",{8.0f}).warhead==Warhead::proximity,"603 flak gun HE -> proximity");
+    Check(DefaultFuze(Of(L"V603_FLAK_GUN01_L.SGO",{8.0f}))==Fuze::airburst,"603 flak gun default fuze -> VT airburst");
+    Check(DefaultFuze(Of(L"V603_FLAK_GLGUN01_DLC_L.SGO",{4.0f}))==Fuze::impact,"603 flak glgun default fuze -> impact");
     Check(Of(L"V603_FLAK_GUNH01_DLC_L.SGO",smooth).warhead==Warhead::ap,"603 flak gun -> ap");
 
     // Generic fallback

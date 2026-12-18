@@ -138,16 +138,6 @@ def gun_lockon(mark: float) -> dict[str, float]:
     return {'LockonType': 0.0, 'LockonTargetType': mark, 'LockonRange': 0.0, 'Lockon_DistributionType': 0.0}
 
 
-# What build.py wrote before 0.3.0 (LockonType 4, needing the plugin's fire-gate patch to fire), field for
-# field and in the same order: only so an install made then is recognized as this mod's (byte for byte) by
-# install and uninstall. Drop once no such install is left.
-LEGACY_LOCKON = {
-    'LockonType': 4.0, 'LockonTargetType': 0.0, 'Lockon_DistributionType': 0.0,
-    'Lockon_FireEndToClear': 0.0, 'Lockon_AutoTimeOut': 1.0,
-    'LockonAngle': [3.14, 1.57], 'LockonTime': 0.0, 'LockonFailedTime': 0.0, 'LockonHoldTime': 30.0,
-}
-
-
 MANIFEST = '.edf6at_data.json'
 BACKUP = '.edf6at_backup'
 MANIFEST_VERSION = 1
@@ -165,19 +155,12 @@ def load(d: str, n: str) -> dsgo.Document:
     return dsgo.parse(rootcpk.default().read(d, n))
 
 
-def set_lockon(r: Node, mark: float, legacy: bool) -> None:
-    if not legacy:
-        for k, v in gun_lockon(mark).items():
-            r.set(k, py(v))
-        return
-    for k, v in LEGACY_LOCKON.items():
+def set_lockon(r: Node, mark: float) -> None:
+    for k, v in gun_lockon(mark).items():
         r.set(k, py(v))
-    if mark == MARK_GROUND:
-        r.set('LockonTargetType', 1.0)
-    r.set('LockonRange', 0.0)
 
 
-def build_gun(tier: str, side: str, legacy: bool = False) -> bytes:
+def build_gun(tier: str, side: str) -> bytes:
     doc = load('WEAPON', f'V603_FLAK_GUN{tier}_{side}.SGO')
     src = load('WEAPON', SOURCE_GUN).root
     r = doc.root
@@ -192,20 +175,20 @@ def build_gun(tier: str, side: str, legacy: bool = False) -> bytes:
     r.set('FireInterval', interval * FIRE_SLOWDOWN)
     res = r.get('resource')
     res.items += [x for x in GUN_AMMO['resource'] if x not in res.items]
-    set_lockon(r, MARK_AIR, legacy)
+    set_lockon(r, MARK_AIR)
     return dsgo.write(doc)
 
 
-def build_hv_gun(side: str, legacy: bool = False) -> bytes:
+def build_hv_gun(side: str) -> bytes:
     doc = load('WEAPON', HV_GUN.format(side=side))
-    set_lockon(doc.root, MARK_AIR, legacy)
+    set_lockon(doc.root, MARK_AIR)
     return dsgo.write(doc)
 
 
-def build_bohr_gun(side: str, legacy: bool = False) -> bytes:
+def build_bohr_gun(side: str) -> bytes:
     doc = load('WEAPON', BOHR_GUN.format(side=side))
     r = doc.root
-    set_lockon(r, MARK_GROUND, legacy)
+    set_lockon(r, MARK_GROUND)
     r.set('AmmoExplosion', BOHR_EXPLOSION)
     r.set('AmmoClass', BOHR_AMMO_CLASS)
     return dsgo.write(doc)
@@ -242,17 +225,16 @@ def build_object(name: str) -> bytes:
     return dsgo.write(doc)
 
 
-def build_files(legacy: bool = False) -> dict[str, bytes]:
-    """Every whole file this mod writes, Mods-relative path -> bytes; each read back once. `legacy`: the
-    guns as build.py wrote them before 0.3.0 (to recognize such an install)."""
+def build_files() -> dict[str, bytes]:
+    """Every whole file this mod writes, Mods-relative path -> bytes; each read back once."""
     files: dict[str, bytes] = {}
     for name in CALLS:
         files[f'WEAPON/{name}'] = build_call(name, TURRET, GUN_AMMO['resource'])
     for tier in sorted(set(CALLS.values())):
         for side in SIDES:
-            files[f'WEAPON/V603_FLAK_GUN{tier}_{side}.SGO'] = build_gun(tier, side, legacy)
+            files[f'WEAPON/V603_FLAK_GUN{tier}_{side}.SGO'] = build_gun(tier, side)
     for side in SIDES:
-        files[f'WEAPON/{HV_GUN.format(side=side)}'] = build_hv_gun(side, legacy)
+        files[f'WEAPON/{HV_GUN.format(side=side)}'] = build_hv_gun(side)
     for name in FLAK_OBJECTS:
         files[f'OBJECT/{name}'] = build_object(name)
     # The missions' NPC / boardable tanks get the player's body recoil (npc_recoil.py); the NPC Titan after
@@ -262,7 +244,7 @@ def build_files(legacy: bool = False) -> dict[str, bytes]:
     for name in BOHR_CALLS:
         files[f'WEAPON/{name}'] = build_call(name, None, [])   # its turret is already the fast DLC one
     for side in SIDES:
-        files[f'WEAPON/{BOHR_GUN.format(side=side)}'] = build_bohr_gun(side, legacy)
+        files[f'WEAPON/{BOHR_GUN.format(side=side)}'] = build_bohr_gun(side)
     for data in files.values():
         # the stock NPC Titan is a classic SGO, everything else DSGO; each must read back
         (sgo.read if data[:4] == b'SGO\0' else dsgo.parse)(data)
@@ -303,41 +285,34 @@ def _stock_row(rel: str, row_id: str):
 
 
 class Built:
-    """What this build and the old build.py (before 0.3.0) write, each built only when a Mods file has to be
-    told apart from another mod's (the same game data gives the same bytes)."""
+    """What this build writes, built only when a Mods file has to be told apart from another mod's."""
 
     def __init__(self, files: dict[str, bytes] | None = None) -> None:
-        self._built: dict[bool, dict[str, bytes] | None] = {False: files, True: None}
+        self._files_cache: dict[str, bytes] | None = files
 
-    def _files(self, legacy: bool) -> dict[str, bytes]:
-        if self._built[legacy] is None:
-            self._built[legacy] = build_files(legacy=legacy)
-        return self._built[legacy]
-
-    def legacy_owns(self, mods: str, rel: str) -> bool:
-        """The Mods file reads as the old build.py wrote it."""
-        data = modfiles.read(_path(mods, rel))
-        return data is not None and data == self._files(True).get(rel)
+    def _files(self) -> dict[str, bytes]:
+        if self._files_cache is None:
+            self._files_cache = build_files()
+        return self._files_cache
 
     def owns_unsaved(self, mods: str, rel: str, entry: dict) -> bool:
-        """Compatibility with manifests predating pending_sha: an entry without a sha is one an install
-        recorded and then died before saving the sha of the file it wrote. The file is still ours if it is absent, reads as
-        this build or the old build.py writes it, or is still the Mods file the entry backed up (not written
-        yet)."""
+        """An entry without a sha is one an install recorded and then died before saving the sha of the file
+        it wrote. The file is still ours if it is absent, reads as this build writes it, or is still the Mods
+        file the entry backed up (not written yet)."""
         data = modfiles.read(_path(mods, rel))
-        if data is None or data == self._files(False).get(rel) or self.legacy_owns(mods, rel):
+        if data is None or data == self._files().get(rel):
             return True
         return bool(entry['backup']) and data == modfiles.read(_path(mods, f'{BACKUP}/{entry["backup"]}'))
 
 
 def _foreign(mods: str, rel: str, manifest: dict, built: Built) -> str | None:
-    """Why the Mods file at `rel` is not ours to overwrite, or None (absent, ours, or the old build.py's)."""
+    """Why the Mods file at `rel` is not ours to overwrite, or None (absent or ours)."""
     sha = modfiles.sha256_file(_path(mods, rel))
     if sha is None:
         return None
     entry = manifest['files'].get(rel)
     if entry is None:
-        return None if built.legacy_owns(mods, rel) else f'{rel}: already in Mods and not written by this tool (another mod?)'
+        return f'{rel}: already in Mods and not written by this tool (another mod?)'
     if sha == entry.get('pending_sha'):
         return None   # the file landed before its final manifest update
     if 'pending_sha' in entry:
@@ -400,7 +375,7 @@ def install(mods: str, text: bool, force: bool, files: dict[str, bytes] | None =
                 manifest['files'][rel]['backup'] = backup
             continue
         backup = None
-        if os.path.isfile(_path(mods, rel)) and not built.legacy_owns(mods, rel):
+        if os.path.isfile(_path(mods, rel)):
             backup = rel
             dst = _path(mods, f'{BACKUP}/{rel}')
             os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -519,15 +494,13 @@ def uninstall(mods: str, force: bool) -> None:
 
 
 def uninstall_unrecorded(mods: str) -> None:
-    """An install without a manifest (the old build.py): ours is what is byte-identical to its output or
-    this build's (the same game data gives the same bytes); its text rows that read exactly as this build
-    writes them get the stock text back. Anything else is left alone."""
+    """An install without a manifest: ours is what is byte-identical to this build's output; its text rows
+    that read exactly as this build writes them get the stock text back. Anything else is left alone."""
     print(f'no {MANIFEST}: removing only what matches the build output byte for byte')
     files = build_files()
-    legacy = build_files(legacy=True)
     for rel, data in files.items():
         current = modfiles.read(_path(mods, rel))
-        if current is not None and current in (data, legacy[rel]):
+        if current is not None and current == data:
             os.remove(_path(mods, rel))
             print(f'removed {rel}')
         elif current is not None:

@@ -189,11 +189,6 @@ float* AxisOf(const unsigned char* aim,int i) noexcept {
     return reinterpret_cast<float*>(const_cast<unsigned char*>(aim)+kAimAxes+static_cast<std::size_t>(i)*kAxisStride);
 }
 
-// EDF6AutoTurret may turn this seat but predates the V3 link (its feed-forward would count the hull's turn twice).
-bool LeftToOldAutoTurret(const unsigned char* v,unsigned seat) noexcept {
-    return AutoTurretStabAware()==0 && AutoTurretSteers(v,seat)!=0;
-}
-
 // Whether the stabilizer holds this seat's gun this frame (see the top).
 bool Wanted(const Entry& e,const unsigned char* seat) noexcept {
     const Config& c=Cfg();
@@ -207,9 +202,9 @@ bool Wanted(const Entry& e,const unsigned char* seat) noexcept {
     // seat aim 0x65F6F0, a closed loop that measures its error against the world target every frame: the hull's turn is
     // already in its command. Holding the gun on top of it counts that turn twice, the command saturates and hunts
     // (measured 2026-10-10, the Titan's NPC driver: stick +-1 flipping, "on target" never once in 768 aims, no round in
-    // a minute; with GunStabilizer=0 the same seat fired). Such a seat is left stock, as the old EDF6AutoTurret's are.
+    // a minute; with GunStabilizer=0 the same seat fired).
     if(r!=Rider::none && !AnyPlayerIn(seat) && AutoTurretSteers(e.v,e.seat)!=1)return false;
-    return !LeftToOldAutoTurret(e.v,e.seat);
+    return true;
 }
 
 void Off(Entry& e) noexcept { e.active=false;e.hold.live=false;e.hold.shift[0]=e.hold.shift[1]=0.0f;e.hold.error=0.0f;e.hold.slipping=false; }

@@ -38,7 +38,7 @@ for _name, _pair in {'SniperHip': (1, 20), 'SniperHipMin': (0, .2), 'Hip': (1, 5
         BOUNDS[f'scopespread::k{_name}Range.{_end}'] = _value
 
 TURRET_BOUNDS = {'TrackRange': (0, 1), 'SlewWeight': (0, 5000), 'DragDeadzone': (0, 1),
-                 'BurstVisualScale': (.2, 10), 'GunnerRange': (10, 3000), 'GunnerCone': (.001, .5),
+                 'GunnerRange': (10, 3000), 'GunnerCone': (.001, .5),
                  'GunnerMinDistance': (0, 500), 'LockCone': (1, 90), 'LockRange': (0, 5000),
                  'LockClearMs': (200, 5000), 'AutoAimKey': (0, 254), 'LockKey': (0, 254),
                  'AutoAimButton': (0, 65535), 'LockButton': (0, 65535)}
@@ -75,9 +75,9 @@ def schema(plugin: str) -> list[ck.Key]:
         elif '=' in line:
             name, default = line.split('=', 1)
             kind = ck.FLOAT
-            if name in 'Enabled Debug Lead FeedForward FuseToTarget ContactFuse GunnerAI GunnerAssist AutoAim'.split():
+            if name in 'Enabled Debug Lead FeedForward GunnerAI GunnerAssist AutoAim'.split():
                 kind = ck.BOOL
-            elif name.endswith(('Ms', 'Key', 'Button')) or name == 'FuseMinFrames':
+            elif name.endswith(('Ms', 'Key', 'Button')):
                 kind = ck.DWORD
             lo, hi = TURRET_BOUNDS.get(name, (None, None))
             keys.append(ck.Key(name, None, kind, default, str(lo) if lo is not None else None,

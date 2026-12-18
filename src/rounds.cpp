@@ -215,7 +215,13 @@ bool ReadRound(const unsigned char* w,RoundModel* out) noexcept {
     if(maserOk && At<const unsigned char*>(w,0)==image+kMaserWeaponVtable){m.style=WeaponStyle::maser;m.label="MASER";}
     m.kind=At<std::int32_t>(w,kWeaponLockon)==kHoming ? RoundKind::homing : RoundKind::arc;
     if(c && c->cls==Cls::homing)m.kind=RoundKind::homing;
-    m.lobbed=c && c->cls==Cls::lobbed;
+    const edf::GunRole role=edf::RoleOf(At<std::int32_t>(w,edf::kWeaponMark));
+    const bool grenadeCarrier=c && (c->vtable==0x17A1688 || c->vtable==0x17A16C8);
+    const bool flatFlak=grenadeCarrier &&
+                        (role.prefer==edf::Prefer::air ||
+                         (!role.lofted && role.prefer!=edf::Prefer::ground && m.speed>=6.0f && m.factor<=0.5f));
+    m.lobbed=c && c->cls==Cls::lobbed && !flatFlak;
+    if(flatFlak)m.label="FLAK";
     if(c && c->cls==Cls::missile && customOk) {
         // The guidance type (CP[0]): 0 flies straight on its motor (the rockets), 1 / 2 steer at the lock.
         const Variant& custom=*reinterpret_cast<const Variant*>(w+kWeaponCustom);
