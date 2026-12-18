@@ -209,6 +209,9 @@ struct Text {
 void Draw(Text& t,const Line& l) noexcept;
 bool MakeText(Text& t) noexcept;
 void MeasureAll(Text& t,Line* lines,int n) noexcept;
+float MeasureLineH(Text* text,float scale,float s) noexcept;
+float AdaptiveRowH(Text* text,float scale,float s,float padY=6.0f,float minDesignH=0.0f) noexcept;
+float MeasureTextW(Text* text,float scale,float s,const wchar_t* str) noexcept;
 // A measured line into [left, right] (text_fit.h's order, by the game's own measure): `shrink` smaller as far as
 // textfit::kMinScale of its scale (the font's quantized sizes remeasured), then cut with "..." at the longest start
 // that fits (a binary search, a measure a step; never a surrogate pair split, no space before the dots). A HUD line is

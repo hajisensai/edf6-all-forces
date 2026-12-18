@@ -467,18 +467,23 @@ void StatsPage(void* drawer,void* ctx,Text* text,float width,float height,float 
     if(p.on)Tri(drawer,ctx,p.x+9.0f*s,p.y+13.0f*s,p.x,p.y,5.0f*s,kWhite);   // the pointer, over it all
 }
 
-// The map's STATS tab (the page shut): left of the legend's tab, the stats key in its tooltip.
-void StatsMapTab(void* drawer,void* ctx,Text* text,float width,float height,float s,Line* lines,int* at) noexcept {
+// The map's STATS tab (the page shut): left of the legend's tab, sized to its measured text and aligned to the legend tab.
+void StatsMapTab(void* drawer,void* ctx,Text* text,float rightX,float bottomY,float s,Line* lines,int* at) noexcept {
     MapCommandReadout c{};
     const bool pointer=PlayerMapCommands(&c) && c.pointer;
-    const float x1=width-12.0f*s-110.0f*s-8.0f*s,x0=x1-100.0f*s,y1=height-110.0f*s,y0=y1-24.0f*s;
+    const float scale=kLineScale*0.7f;
+    const float tabH=AdaptiveRowH(text,scale,s,8.0f,24.0f);
+    const float textW=MeasureTextW(text,scale,s,Tr(Tx::statsMapTab));
+    const float tabW=std::fmax(88.0f*s,34.0f*s+textW+12.0f*s);
+    const float x1=rightX,x0=x1-tabW,y1=bottomY,y0=y1-tabH;
     const bool over=pointer && c.px>=x0 && c.px<x1 && c.py>=y0 && c.py<y1;
     MapUiBox(drawer,ctx,x0,y0,x1,y1,lines,*at);
     if(over)Rect(drawer,ctx,x0,y0,x1,y1,kStatsHover);
     Rect(drawer,ctx,x0+8.0f*s,y1-8.0f*s,x0+12.0f*s,y1-4.0f*s,kStatsSide[0]);   // a small bar chart for its icon
     Rect(drawer,ctx,x0+14.0f*s,y1-14.0f*s,x0+18.0f*s,y1-4.0f*s,kStatsSide[2]);
     Rect(drawer,ctx,x0+20.0f*s,y1-19.0f*s,x0+24.0f*s,y1-4.0f*s,kAmber);
-    Label(text,lines,at,(x0+x1)*0.5f+10.0f*s,(y0+y1)*0.5f,1,kLineScale*0.7f,over ? kWhite : kMapOrder,L"%ls",Tr(Tx::statsMapTab));
+    Label(text,lines,at,x0+30.0f*s,(y0+y1)*0.5f,0,scale,over ? kWhite : kMapOrder,L"%ls",Tr(Tx::statsMapTab));
+    if(*at>0)FitLine(text,lines[*at-1],x0+30.0f*s,x1-6.0f*s);
     wchar_t key[32];
     KeyName(Cfg().damageStatsKey,key,32);
     MapTipSet(c,x0,y0,x1,y1,Tr(Tx::statsMapTabTip),key);
