@@ -218,12 +218,89 @@ void ViewBeforeRecord() noexcept {
     // Render recording is also reached on frames with no human update and after the native camera settings.
     __try { ViewTick(); } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
+
+// ---- MapRenderer building cull distance & wide-angle FOV protection ----
+// 0x173460 registers non-far MapRenderer::ModelRenderer::RenderObject instances via 0x10A370(list, obj, 0.0f, farDist)
+// at 0x1735EE (no explicit cull dist: axisX+axisZ+1000m) and 0x173684 (explicit cull dist). Each unit in obj+0x78
+// (count at +0x88, stride 0x50) also keeps its own squared cull distance at unit+0x00 checked by 0x1711D0.
+// 0x11E3EFA calls 0x11B28C0(renderObj, relPos, fovScale) where wide-angle cameras (fovScale > 1) inflate distances.
+constexpr unsigned kCullNoDistCall=0x1735EE,kCullWithDistCall=0x173684,kSetCullDistFn=0x10A370;
+constexpr unsigned kFovScaleCall=0x11E3EFA,kFovScaleFn=0x11B28C0;
+constexpr std::size_t kRenderUnits=0x78,kRenderUnitCount=0x88,kRenderUnitStride=0x50,kMaxRenderUnits=4096;
+const unsigned char kCullNoDistSig[]={0xE8,0x7D,0x6D,0xF9,0xFF};
+const unsigned char kCullWithDistSig[]={0xE8,0xE7,0x6C,0xF9,0xFF};
+const unsigned char kFovScaleSig[]={0xE8,0xC1,0xE9,0xFC,0xFF};
+using SetCullDistFn=void(__fastcall*)(void*,unsigned char*,float,float);
+using FovScaleFn=void(__fastcall*)(void*,const float*,float);
+
+float BuildingWantDistance() noexcept {
+    if(!Cfg().enabled)return 0.0f;
+    float want=ViewDistanceWanted();
+    if(Cfg().viewDistance<0.0f) {
+        if(auto env=EnvNow()) {
+            const float df=At<float>(env,kDistantFar);
+            if(df>want && std::isfinite(df))want=df;
+        }
+    }
+    return want;
+}
+
+void ExtendBuildingCull(void* list,unsigned char* renderObj,float minDist,float maxDist,bool hasExplicit) noexcept {
+    float effMax=maxDist;
+    __try {
+        const float want=BuildingWantDistance();
+        effMax=viewclip::BuildingCullFar(maxDist,want,hasExplicit);
+        if(effMax>maxDist && renderObj && Readable(renderObj+kRenderUnits,0x18)) {
+            auto* const units=At<unsigned char*>(renderObj,kRenderUnits);
+            const std::uint64_t count=At<std::uint64_t>(renderObj,kRenderUnitCount);
+            if(units && count>0 && count<=kMaxRenderUnits &&
+               Readable(units,static_cast<std::size_t>(count)*kRenderUnitStride,true)) {
+                for(std::uint64_t i=0;i<count;++i) {
+                    auto* const cell=reinterpret_cast<float*>(units+static_cast<std::size_t>(i)*kRenderUnitStride);
+                    *cell=viewclip::UnitCullSq(*cell,effMax);
+                }
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { effMax=maxDist; }
+    reinterpret_cast<SetCullDistFn>(image+kSetCullDistFn)(list,renderObj,minDist,effMax);
+}
+
+void __fastcall BuildingCullNoDistHook(void* list,unsigned char* renderObj,float minDist,float maxDist) noexcept {
+    ExtendBuildingCull(list,renderObj,minDist,maxDist,false);
+}
+
+void __fastcall BuildingCullWithDistHook(void* list,unsigned char* renderObj,float minDist,float maxDist) noexcept {
+    ExtendBuildingCull(list,renderObj,minDist,maxDist,true);
+}
+
+void __fastcall FovScaleHook(void* renderObj,const float* relPos,float fovScale) noexcept {
+    const float adjusted=Cfg().enabled ? viewclip::FovCullScale(fovScale,ViewDistanceWanted()) : fovScale;
+    reinterpret_cast<FovScaleFn>(image+kFovScaleFn)(renderObj,relPos,adjusted);
+}
+
+void InstallBuildingCullHooks() noexcept {
+    bool noDistOk=false,withDistOk=false,fovOk=false;
+    if(Matches(kCullNoDistCall,kCullNoDistSig,sizeof(kCullNoDistSig))) {
+        bool changed=false;
+        noDistOk=RedirectCall(image+kCullNoDistCall,image+kSetCullDistFn,reinterpret_cast<void*>(&BuildingCullNoDistHook),changed);
+    }
+    if(Matches(kCullWithDistCall,kCullWithDistSig,sizeof(kCullWithDistSig))) {
+        bool changed=false;
+        withDistOk=RedirectCall(image+kCullWithDistCall,image+kSetCullDistFn,reinterpret_cast<void*>(&BuildingCullWithDistHook),changed);
+    }
+    if(Matches(kFovScaleCall,kFovScaleSig,sizeof(kFovScaleSig))) {
+        bool changed=false;
+        fovOk=RedirectCall(image+kFovScaleCall,image+kFovScaleFn,reinterpret_cast<void*>(&FovScaleHook),changed);
+    }
+    Log("HOOK building cull extend: noDist=%d withDist=%d fovClamp=%d",noDistOk,withDistOk,fovOk);
+}
 } // namespace
 
 bool ViewDepthReady() noexcept { return decalDepthReady.load(std::memory_order_acquire); }
 
 bool InstallViewDepth() noexcept {
     if(decalDepthInstalled)return true;
+    InstallBuildingCullHooks();
     if(!NativeDepthContract() || !Readable(image+kDecalShaderBlob,decaldepth::kNativeSize) ||
        !decaldepth::Rewrite(image+kDecalShaderBlob,decaldepth::kNativeSize,&decalShader)) {
         DepthFailed("native shader/CPU contract mismatch");return false;

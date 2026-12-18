@@ -352,7 +352,13 @@ void ThermalPuffs(const Thermal& th,const blastfx::Thermal& s,double age) noexce
     gpufx::ModelPuffEvent e;
     std::memcpy(e.pos,top,12);
     e.vel[1]=w;e.spread=0.35f*r;
-    if(age<3.0){e.size=0.45f*r;e.count=4;e.kind=gpufx::ModelPuff::fireball;gpufx::QueueModelPuff(e);}   // still glowing
+    if(age<3.0) {
+        e.size=0.45f*r;e.count=4;e.kind=gpufx::ModelPuff::fireball;gpufx::QueueModelPuff(e);   // still glowing
+        const float cool=static_cast<float>(std::clamp(age/3.0,0.0,1.0));
+        const float col[3]={4.5f-3.1f*cool,2.1f-1.75f*cool,0.65f-0.59f*cool};
+        const float lightR=std::clamp(r*3.5f,18.0f,180.0f);
+        gpufx::QueueLight(top,lightR,col,0.28f,3,0x5448000000000000ull^(static_cast<std::uint64_t>(th.born)&0xFFFFFFFFull));
+    }
     e.size=0.5f*r;e.count=3;e.kind=gpufx::ModelPuff::cap;gpufx::QueueModelPuff(e);
     // the stem: dust drawn up under it
     gpufx::ModelPuffEvent st;
@@ -411,6 +417,10 @@ void Start(const Heard& h) noexcept {
         gpufx::QueueModelPuff(e);
         e.kind=gpufx::ModelPuff::flash;e.count=3;e.size*=0.65f;
         gpufx::QueueModelPuff(e);
+        const float tbCol[3]={4.0f,1.55f,0.42f};
+        const float tbRad=std::clamp(static_cast<float>(fb.radius)*3.2f,15.0f,140.0f);
+        const float tbTtl=std::clamp(static_cast<float>(fb.duration)*0.7f,0.5f,2.5f);
+        gpufx::QueueLight(h.centre,tbRad,tbCol,tbTtl,1);
     } else if(charge==blastfx::Charge::incendiary && h.attacker) {
         const double dur=blastfx::BurnSeconds(surf);
         if(dur>0.0) {
@@ -525,6 +535,9 @@ void BlastEffectsTick() noexcept {
             std::memcpy(e.pos,z.pos,12);
             e.vel[1]=1.2f;e.size=std::clamp(z.radius*0.25f,0.4f,2.5f);e.spread=z.radius*0.65f;e.count=3;e.kind=gpufx::ModelPuff::fireball;
             gpufx::QueueModelPuff(e);
+            const float burnCol[3]={2.2f,0.82f,0.18f};
+            const float burnRad=std::clamp(z.radius*2.5f,10.0f,55.0f);
+            gpufx::QueueLight(z.pos,burnRad,burnCol,0.65f,2,0x425A000000000000ull^(static_cast<std::uint64_t>(z.endMs)&0xFFFFFFFFull));
             if(areaOk) {
                 alignas(16) unsigned char gdi[kGdiSize]={};
                 const ObjRef who=z.attacker.Ref();

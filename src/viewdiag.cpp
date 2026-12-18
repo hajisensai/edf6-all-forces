@@ -22,6 +22,7 @@
 #include "plugin_log.h"
 #include "hud.h"
 #include "view.h"
+#include "view_clip.h"
 #include "heli.h"
 #include "memory.h"
 #include "playarea.h"
@@ -51,27 +52,30 @@ Diag was=Diag::none;
 ULONGLONG at=0;
 
 // Umbra's input (see the top). Each object's box at a vehicle's or soldier's model node: node+0x10 the Umbra object;
-// a vehicle's model at +0xE40, a soldier's at +0x860 / +0x8A0.
+// a vehicle's model at +0xE40, a soldier's at +0x860 / +0x8A0, bullets at +0xE90, PointLight at +0x120.
 constexpr unsigned kUmbraObjectMatrix=0x17567D0;   // EDF.dll's import of Object::setObjectToCellMatrix
-constexpr float kUmbraReach=1.0e6f;                 // no map reaches a million metres; 0x11B30C0 clamps the axes to it
-constexpr int kUmbraLogs=8;                         // a session's rows (one wreck is enough to name its source)
+constexpr unsigned kUmbraCameraMatrix=0x1756898;   // EDF.dll's import of Camera::setCameraToCellMatrix
+constexpr int kUmbraLogs=32;                       // bounded detailed log lines; blocking stays active forever
 using UmbraMatrixFn=void(__fastcall*)(void*,const float*);
 UmbraMatrixFn umbraNext=nullptr;
+UmbraMatrixFn umbraCamNext=nullptr;
 std::atomic<int> umbraBad{0};
+std::atomic<int> umbraCamBad{0};
 
-bool OutOfReach(const float* m) noexcept {
-    for(int i=0;i<16;++i)if(!std::isfinite(m[i]) || std::fabs(m[i])>kUmbraReach)return true;
-    return false;
+unsigned NonFiniteMask(const float* m) noexcept {
+    unsigned mask=0;
+    for(int i=0;i<16;++i)if(!std::isfinite(m[i]))mask|=(1u<<i);
+    return mask;
 }
 
-// The owner whose model node holds `object`: a pointer on the stack above the call to a vehicle / soldier (its node's
-// +0x10 is the object). Its class from the RTTI next to its vtable. Empty when none is found.
+// The owner whose model node holds `object`: a pointer on the stack above the call to a vehicle / soldier / bullet /
+// light (its node's +0x10 is the object). Its class from the RTTI next to its vtable. Empty when none is found.
 void UmbraOwner(const void* object,char* out,std::size_t cap) noexcept {
     out[0]='\0';
     CONTEXT c{};
     RtlCaptureContext(&c);
     const auto* sp=reinterpret_cast<const std::uintptr_t*>(c.Rsp);
-    constexpr std::size_t kNodes[]={0xE40,0x860,0x8A0,0};
+    constexpr std::size_t kNodes[]={0xE40,0x860,0x8A0,0xE90,0x120,0};
     for(const std::size_t node:kNodes)
         for(int i=0;i<0x200;++i) {
             __try {
@@ -91,21 +95,41 @@ void UmbraOwner(const void* object,char* out,std::size_t cap) noexcept {
 }
 
 void __fastcall UmbraObjectMatrix(void* object,const float* m) noexcept {
-    if(m && OutOfReach(m) && umbraBad.fetch_add(1)<kUmbraLogs) {
-        void* frames[6]{};
-        const USHORT n=RtlCaptureStackBackTrace(1,6,frames,nullptr);
-        char path[96]{},owner[160]{};
-        std::size_t used=0;
-        for(USHORT i=0;i<n && used+12<sizeof(path);++i) {
-            const auto p=static_cast<unsigned char*>(frames[i]);
-            used+=static_cast<std::size_t>(std::snprintf(path+used,sizeof(path)-used,p>image && p<image+0x2400000 ? " %zX" : " ?",
-                                                         static_cast<std::size_t>(p-image)));
+    const float maxCentre=std::fmax(viewclip::kUmbraMinCentre,4.0f*WorldHalf());
+    if(!m || viewclip::UmbraMatrixBad(m,viewclip::kUmbraMaxAxis,maxCentre)) {
+        const int hit=umbraBad.fetch_add(1,std::memory_order_relaxed);
+        if(hit<kUmbraLogs) {
+            void* frames[6]{};
+            const USHORT n=RtlCaptureStackBackTrace(1,6,frames,nullptr);
+            char path[96]{},owner[160]{};
+            std::size_t used=0;
+            for(USHORT i=0;i<n && used+12<sizeof(path);++i) {
+                const auto p=static_cast<unsigned char*>(frames[i]);
+                used+=static_cast<std::size_t>(std::snprintf(path+used,sizeof(path)-used,p>image && p<image+0x2400000 ? " %zX" : " ?",
+                                                             static_cast<std::size_t>(p-image)));
+            }
+            UmbraOwner(object,owner,sizeof(owner));
+            if(m) {
+                Log("VIEWDIAG umbra BLOCKED #%d: object %p bad matrix (mask 0x%04X): axes (%g,%g,%g) (%g,%g,%g) (%g,%g,%g) "
+                    "centre (%g,%g,%g); path%s%s",hit+1,object,NonFiniteMask(m),
+                    m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10],m[12],m[13],m[14],path,owner);
+            } else {
+                Log("VIEWDIAG umbra BLOCKED #%d: object %p null matrix; path%s%s",hit+1,object,path,owner);
+            }
         }
-        UmbraOwner(object,owner,sizeof(owner));
-        Log("VIEWDIAG umbra: object %p placed out of reach (the near view's culling breaks: the grey map): axes %g %g %g, "
-            "centre %g %g %g; path%s%s",object,m[0],m[5],m[10],m[12],m[13],m[14],path,owner);
+        return;   // preserve the object's previous valid Umbra matrix instead of corrupting the spatial DB
     }
     umbraNext(object,m);
+}
+
+void __fastcall UmbraCameraMatrix(void* camera,const float* m) noexcept {
+    if(!m || NonFiniteMask(m)!=0u) {
+        const int hit=umbraCamBad.fetch_add(1,std::memory_order_relaxed);
+        if(hit<kUmbraLogs)
+            Log("VIEWDIAG umbra camera BLOCKED #%d: camera %p non-finite matrix (mask 0x%04X)",hit+1,camera,m ? NonFiniteMask(m) : 0xFFFFu);
+        return;
+    }
+    umbraCamNext(camera,m);
 }
 
 const unsigned char* EnvNow() noexcept {
@@ -129,7 +153,18 @@ bool InstallUmbraWatch() noexcept {
     if(!now || (static_cast<unsigned char*>(now)>=image && static_cast<unsigned char*>(now)<image+0x2400000))return false;
     umbraNext=reinterpret_cast<UmbraMatrixFn>(now);
     // EDF.dll's import table entry swapped as a vtable slot is (claimed, compare-exchanged while it still holds `now`).
-    return edf::PatchVtableSlot(entry,now,reinterpret_cast<void*>(&UmbraObjectMatrix));
+    const bool objOk=edf::PatchVtableSlot(entry,now,reinterpret_cast<void*>(&UmbraObjectMatrix));
+    bool camOk=false;
+    if(Readable(image+kUmbraCameraMatrix,8)) {
+        auto** const camEntry=reinterpret_cast<void**>(image+kUmbraCameraMatrix);
+        void* const camNow=*camEntry;
+        if(camNow && (static_cast<unsigned char*>(camNow)<image || static_cast<unsigned char*>(camNow)>=image+0x2400000)) {
+            umbraCamNext=reinterpret_cast<UmbraMatrixFn>(camNow);
+            camOk=edf::PatchVtableSlot(camEntry,camNow,reinterpret_cast<void*>(&UmbraCameraMatrix));
+        }
+    }
+    Log("HOOK umbra firewall: object=%d camera=%d",objOk,camOk);
+    return objOk;
 }
 
 void ViewDiagTick() noexcept {

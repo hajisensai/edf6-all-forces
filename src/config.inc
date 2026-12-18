@@ -267,6 +267,7 @@
                                     // (docs/gpufx-re.md: under the ultimate strike ours about half the stock's GPU time)
     bool gpuFxLayers=true;          // ...War Thunder style layered smoke for big guns' shots and blasts (gpufx_layers.h); the stock
                                     // blast particles and vehicle guns' muzzle effects off
+    bool gpuFxLights=true;          // ...inject dynamic point lights into EDF6's clustered DeferredRenderSystem for muzzle flashes, thermobaric/incendiary/thermal blasts, lasers, afterburners and sparks
     bool gpuFxEfs=true;             // ...the efs renderer's Texture quads (muzzle flashes, efs bullets...) drawn by the GPU renderer
                                     // (with GpuFxNative 1 / 3)
     bool gpuFxEfsPool=true;         // ...reuse native EFS and compute input buffers on the immediate context
@@ -931,6 +932,7 @@
     n.gpuFxNative=ReadInt(L"GpuFxNative",static_cast<DWORD>(n.gpuFxNative));
     n.gpuFxLitA=ReadBool(L"GpuFxLitA",n.gpuFxLitA);
     n.gpuFxLayers=ReadBool(L"GpuFxLayers",n.gpuFxLayers);
+    n.gpuFxLights=ReadBool(L"GpuFxLights",n.gpuFxLights);
     n.gpuFxEfs=ReadBool(L"GpuFxEfs",n.gpuFxEfs);
     n.gpuFxEfsPool=ReadBool(L"GpuFxEfsPool",n.gpuFxEfsPool);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);

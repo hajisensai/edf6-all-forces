@@ -518,6 +518,10 @@ float4 CloudLight(V i) {
     float lit = saturate(0.26 + 0.56*i.uv.z + 0.38*y - 0.28*elevation + 0.23*dot(p,sun.xy) + 0.27*detail);
     float rim = pow(saturate(dot(ray,sun)),8.0)*(1.0-density);
     float3 light = sky*float3(0.94,0.98,1.06) + direct*(0.26 + 0.57*lit + 0.35*rim);
+    if (LitSet == 1u) {
+        // Dynamic point lights (explosions, thermobarics, beams) illuminate the cloud base from below.
+        light += PointLights(i.vpos.xyz, float3(0.0, -1.0, 0.0), i.pos.xy) * 0.7;
+    }
     return float4(i.color.rgb*light*a,a);
 }
 // Moth scales are non-additive, narrow at the stalk and scalloped at the tip.

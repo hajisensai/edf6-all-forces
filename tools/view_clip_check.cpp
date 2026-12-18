@@ -8,6 +8,7 @@
 //   cmake --build build --target view_clip_check && build\view_clip_check.exe      (exit code 1 on a failure)
 #include "../src/view_clip.h"
 #include <cstdio>
+#include <limits>
 
 namespace {
 int failures=0;
@@ -53,6 +54,34 @@ int main() {
         Clip z{0.0f,0.0f,0.0f};
         Check(!viewclip::Raise(z,3000.0f) && z.farClip==0.0f,"zero left alone",z.farClip);
         cases+=2;
+    }
+    // Umbra matrix firewall: valid world matrix passes, NaN/Inf/huge axis/huge centre blocked.
+    {
+        float good[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 1200.0f,50.0f,-800.0f,1};
+        Check(!viewclip::UmbraMatrixBad(good),"valid Umbra matrix accepted");
+        float nanM[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, std::numeric_limits<float>::quiet_NaN(),0,0,1};
+        Check(viewclip::UmbraMatrixBad(nanM),"NaN centre blocked");
+        float bigAxis[16]={2.0e5f,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        Check(viewclip::UmbraMatrixBad(bigAxis),"huge axis blocked");
+        float bigCentre[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,2.0e5f,0,1};
+        Check(viewclip::UmbraMatrixBad(bigCentre),"huge centre blocked");
+        Check(!viewclip::UmbraMatrixBad(bigCentre,viewclip::kUmbraMaxAxis,3.0e5f),"centre within widened world bound accepted");
+        Check(viewclip::UmbraMatrixBad(nullptr),"null matrix blocked");
+        cases+=6;
+    }
+    // Building cull extension & wide-angle FOV protection.
+    {
+        Check(viewclip::BuildingCullFar(1050.0f,20000.0f,false)==20000.0f,"no-dist building extends to want");
+        Check(viewclip::BuildingCullFar(1050.0f,50000.0f,false)==30000.0f,"capped at kBuildingCullCap");
+        Check(viewclip::BuildingCullFar(600.0f,20000.0f,true)==20000.0f,"major structure extends");
+        Check(viewclip::BuildingCullFar(120.0f,20000.0f,true)==120.0f,"small prop keeps stock cull");
+        Check(viewclip::BuildingCullFar(1050.0f,0.0f,false)==1050.0f,"ViewDistance off keeps stock cull");
+        Check(viewclip::UnitCullSq(400.0f*400.0f,20000.0f)==20000.0f*20000.0f,"positive unit cull sq raised");
+        Check(viewclip::UnitCullSq(-1.0f,20000.0f)==-1.0f,"far-only sentinel -1 untouched");
+        Check(viewclip::FovCullScale(1.35f,20000.0f)==1.0f,"wide-angle fovScale clamped to 1");
+        Check(viewclip::FovCullScale(0.4f,20000.0f)==0.4f,"zoom-in fovScale kept");
+        Check(viewclip::FovCullScale(1.35f,0.0f)==1.35f,"fovScale untouched when ViewDistance off");
+        cases+=10;
     }
     std::printf("view_clip_check: %d cases, %d failures\n",cases,failures);
     return failures ? 1 : 0;
