@@ -13,6 +13,7 @@ import gen
 import ledger
 import make_proteus as mp
 import rootcpk
+import streamworld
 
 
 class RangeIdentity(unittest.TestCase):
@@ -70,7 +71,8 @@ class RealRange(unittest.TestCase):
             # Nor every other vehicle of ours the range writes besides (gen.placeable_derived: the tracked vehicles
             # with their cockpits, ~13 min of builds; tests/test_tracked_range.py and their own tests): this plan's.
             with patch.object(gen, 'Game', return_value=self.game), patch.object(gen, 'register_pack', return_value=[]), \
-                    patch.object(gen, 'placeable_derived', return_value=set()):
+                    patch.object(gen, 'placeable_derived', return_value=set()), \
+                    patch.object(streamworld, 'install_range', return_value=[]):   # the streamed map reads root's own archives
                 gen.install(root, plan)
             text = Path(gen.mission_dir(root, gen.RANGE_MISSION), 'MISSION.AC').read_text(encoding='utf-8-sig')
             self.assertIn(f'Preload("app:/object/{private}.sgo"', text)

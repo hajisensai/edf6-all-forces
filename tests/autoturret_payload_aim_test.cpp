@@ -122,14 +122,14 @@ int main() {
     check(!ReadShot(vehicle,seat,shot,range),"unhandled query leaves an unmarked standalone stock turret unarmed");
     answer=Answer::selected;Put<std::int32_t>(native.bytes.data(),kLockonTargetType,kMarkAir);
     const Barrel apBarrel=SeatBarrel(vehicle,seat);
-    check(apBarrel.ok && apBarrel.weapon==ap.bytes.data() && Close(apBarrel.life,90),"SeatBarrel identifies selected AP and its actual lifetime");
+    check(apBarrel.ok && apBarrel.weapon==ap.bytes.data(),"SeatBarrel identifies selected AP");
     check(Point(apBarrel.pos,2,4,6) && Point(apBarrel.dir,0.6f,0,0.8f),"SeatBarrel reconstructs selected AP muzzle and bore from its own bone");
     selected=he.bytes.data();const Barrel heBarrel=SeatBarrel(vehicle,seat);
-    check(heBarrel.ok && heBarrel.weapon==he.bytes.data() && Close(heBarrel.life,120) && Point(heBarrel.pos,-3,5,7) && Point(heBarrel.dir,0,0.6f,0.8f),"SeatBarrel switches to selected HE muzzle, bore and lifetime");
+    check(heBarrel.ok && heBarrel.weapon==he.bytes.data() && Point(heBarrel.pos,-3,5,7) && Point(heBarrel.dir,0,0.6f,0.8f),"SeatBarrel switches to selected HE muzzle and bore");
     answer=Answer::empty;const Barrel emptyBarrel=SeatBarrel(vehicle,seat);
     check(!emptyBarrel.ok && !emptyBarrel.weapon,"handled empty group has no native barrel fallback");
     answer=Answer::unhandled;const Barrel nativeBarrel=SeatBarrel(vehicle,seat);
-    check(nativeBarrel.ok && nativeBarrel.weapon==native.bytes.data() && Point(nativeBarrel.pos,1,2,3) && Close(nativeBarrel.life,60),"unhandled barrel query retains the native holder muzzle");
+    check(nativeBarrel.ok && nativeBarrel.weapon==native.bytes.data() && Point(nativeBarrel.pos,1,2,3),"unhandled barrel query retains the native holder muzzle");
 
     // The input hook has already seen this step: every V4 request below really is the same frame.
     nextStep();

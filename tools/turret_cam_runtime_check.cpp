@@ -369,26 +369,26 @@ void Run() {
     selectedGun=primary.data;shared.high=false;
     const float frame[9]={1,0,0,0,1,0,0,0,1},target[3]={-4,8,210};
     float boreWant[2],shellWant[2],guidedWant[2],motorWant[2];
-    Check(Wants(seat,frame,target,false,boreWant),"normal sight has a bore-line control");
-    Check(Wants(seat,frame,target,true,shellWant) && shellWant[1]<boreWant[1]-0.01f,
+    Check(Wants(vehicle,seat,frame,target,false,boreWant),"normal sight has a bore-line control");
+    Check(Wants(vehicle,seat,frame,target,true,shellWant) && shellWant[1]<boreWant[1]-0.01f,
           "ordinary cannon keeps its low-arc elevation compensation");
     Readout(seat,shared,true,target,false);const TurretCamReadout boreReadout=out.r;
     Readout(seat,shared,true,target,true);
     Check(out.r.gun[1]<boreReadout.gun[1]-1,"ordinary cannon readout retains gravity drop");
     Put<int>(primary.data,kWeaponLockon,kHoming);
-    Check(Wants(seat,frame,target,true,guidedWant) && std::fabs(guidedWant[1]-boreWant[1])<1e-6f,
+    Check(Wants(vehicle,seat,frame,target,true,guidedWant) && std::fabs(guidedWant[1]-boreWant[1])<1e-6f,
           "guided missile cannot acquire a free-fall low-arc command");
     Readout(seat,shared,true,target,true);
     Check(vec::Dist(out.r.gun,boreReadout.gun)<1e-5f,"guided missile reticle remains on its bore line");
     Put<int>(primary.data,kWeaponLockon,0);motorWeapon=primary.data;
-    Check(Wants(seat,frame,target,true,motorWant) && std::fabs(motorWant[1]-boreWant[1])<1e-6f,
+    Check(Wants(vehicle,seat,frame,target,true,motorWant) && std::fabs(motorWant[1]-boreWant[1])<1e-6f,
           "propelled rocket cannot acquire a free-fall low-arc command");
     Readout(seat,shared,true,target,true);
     Check(vec::Dist(out.r.gun,boreReadout.gun)<1e-5f,"propelled rocket reticle remains on its bore line");
     motorWeapon=nullptr;Put<int>(primary.data,edf::kWeaponMark,edf::kMarkLofted);
     // The Katyusha's rack is katyusha.cpp's to pose (its Rack): its axes get the bore line.
     rackPosed=true;
-    Check(Wants(seat,frame,target,true,shellWant) && std::fabs(shellWant[1]-boreWant[1])<1e-6f,
+    Check(Wants(vehicle,seat,frame,target,true,shellWant) && std::fabs(shellWant[1]-boreWant[1])<1e-6f,
           "a posed lofted launcher (the Katyusha's rack) retains its independent elevation controller");
     Readout(seat,shared,true,target,true);
     Check(vec::Dist(out.r.gun,boreReadout.gun)<1e-5f,"a posed lofted launcher's readout matches its independent bore-line command");
@@ -403,14 +403,14 @@ void Run() {
         edf::BallisticArc(800.0,0.0,2.0,drop,true,high,n);edf::BallisticArc(800.0,0.0,2.0,drop,false,low,n);
         edf::BallisticArc(200.0,0.0,2.0,drop,false,nearLow,n);edf::BallisticArc(200.0,0.0,2.0,drop,true,nearHigh,n);
         Put<int>(primary.data,edf::kWeaponAmmoAlive,1200);
-        Check(Wants(seat,frame,farPoint,true,want) && std::fabs(want[1]+low)<1e-4f && low<0.5f,
+        Check(Wants(vehicle,seat,frame,farPoint,true,want) && std::fabs(want[1]+low)<1e-4f && low<0.5f,
               "unposed lofted gun: a high arc past the round's life falls back to the low arc");
         Put<int>(primary.data,edf::kWeaponAmmoAlive,1500);
-        Check(Wants(seat,frame,farPoint,true,want) && std::fabs(want[1]+high)<1e-4f && high>1.0f && high<1.5f,
+        Check(Wants(vehicle,seat,frame,farPoint,true,want) && std::fabs(want[1]+high)<1e-4f && high>1.0f && high<1.5f,
               "unposed lofted gun: its axes lay the high arc while the round lives to land");
-        Check(nearHigh>1.5f && Wants(seat,frame,nearPoint,true,want) && std::fabs(want[1]+nearLow)<1e-4f,
+        Check(nearHigh>1.5f && Wants(vehicle,seat,frame,nearPoint,true,want) && std::fabs(want[1]+nearLow)<1e-4f,
               "unposed lofted gun: a high arc over the pitch stop falls back to the low arc");
-        Check(Wants(seat,frame,farPoint,false,want) && std::fabs(want[1]-boreWant[1])<1e-6f,
+        Check(Wants(vehicle,seat,frame,farPoint,false,want) && std::fabs(want[1]-boreWant[1])<1e-6f,
               "unposed lofted gun: a view with no real hit keeps the bore line (no made-up range)");
         // The readout: the round on the bore's arc where it has come the point's distance across (a high arc's flight
         // is far longer than the straight range over its speed): laid on the high arc, the mark is on the point.
@@ -735,7 +735,7 @@ void Run() {
             Check(game.hasAim && game.aimHit && game.aim[2]>0.0f && std::fabs(game.aim[1]-floorY)<1e-3f,
                   "a wall between the requested eye and the turret is never the turret's aim point");
             float yawWant[2];const float level[9]={1,0,0,0,1,0,0,0,1};
-            Check(Wants(seat,level,game.aim,false,yawWant) && std::fabs(yawWant[0])<0.1f,
+            Check(Wants(vehicle,seat,level,game.aim,false,yawWant) && std::fabs(yawWant[0])<0.1f,
                   "with a wall behind the vehicle the turret's yaw want stays on the view's heading (no 180 deg turn)");
             wallZ=50.0f;PublishNormalRay(seat,shared.take,wallEye,wallLook);TurretCamFrame(vehicle);
             Check(game.hasAim && game.aimHit && std::fabs(game.aim[2]-50.0f)<1e-3f,"a wall ahead of the turret is still a real target");

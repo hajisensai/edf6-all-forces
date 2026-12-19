@@ -236,6 +236,7 @@ void SpawnBudgetAndModeOff() {
 }
 }
 namespace crew {bool NpcOwnsNativeThink(const void* table,const void* function) noexcept{return npc_fixture::originalChain && table==npc_fixture::certifiedTable && function==npc_fixture::certifiedThink;}unsigned char* image=nullptr;void Log(const char*,...) noexcept{}int PvpSupportTeam(const char*) noexcept{return npc_fixture::ownerTeam;}}
+namespace crew {bool PumpReloadOwnsVtableSlot(const void*,std::size_t,const void*) noexcept{return false;}}   // no pump reload hooks here
 namespace edf {
 bool Readable(const void* p,std::size_t size,bool write) noexcept {
     if(p==npc_fixture::watched)++npc_fixture::watchedReads;

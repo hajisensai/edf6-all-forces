@@ -322,7 +322,8 @@ class NativeRangeTests(unittest.TestCase):
                  patch.object(gen, 'register_pack', return_value=[]), \
                  patch.object(gen, 'placeable_derived', return_value=wanted), \
                  patch.object(make_vulcan, 'build', return_value=self.files.get('edf6tr_vulcan_mission')), \
-                 patch.object(make_bmpt, 'build', return_value=self.files.get('edf6tr_bmpt_mission')):
+                 patch.object(make_bmpt, 'build', return_value=self.files.get('edf6tr_bmpt_mission')), \
+                 patch.object(streamworld, 'install_range', return_value=[]):   # the range's streamed map reads root's own archives
                 gen.install(root, plan)
             rows = {row.sgo: row for row in catalog.rows()}
             text = Path(gen.mission_dir(root, gen.RANGE_MISSION), 'MISSION.AC').read_text(encoding='utf-8-sig')

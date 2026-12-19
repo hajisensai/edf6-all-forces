@@ -79,13 +79,16 @@ void CardCase(int width,int height,enemy_control::Phase phase,bool health,bool p
 void InspectCase(int width,int height) {
     const float w=static_cast<float>(width),h=static_cast<float>(height),s=hudscale::FitMap(1.5f,w,h),top=206*s,bottom=h-180*s;
     SetEnemy(enemy_control::Phase::idle);sceneEnemy.focused=false;sceneEnemy.padRow=-1;
-    MapTargetsNone();MapCommandReadout command{};float end=0;
-    RecordBegin();Measured([&](Text* text,Line* lines,int* at){end=MapEnemyPanel(image,nullptr,text,w,s,top,bottom,false,command,lines,at);},s);recording=false;
-    CheckDrawing(w,h);Check(sceneEnemyVisible && sceneEnemyCount==1 && sceneEnemyCodes[0]==enemyui::kFold && std::fabs(end-top-28*s)<0.2f,
+    MapTargetsNone();MapCommandReadout command{};float end=0,foldedH=0;
+    // Folded, the card is its measured title row plus a 2px rule (MapEnemyPanel sizes rows by AdaptiveRowH).
+    RecordBegin();Measured([&](Text* text,Line* lines,int* at){
+        foldedH=AdaptiveRowH(text,kLineScale*0.68f,s,8.0f,24.0f)+2.0f*s;
+        end=MapEnemyPanel(image,nullptr,text,w,s,top,bottom,false,command,lines,at);},s);recording=false;
+    CheckDrawing(w,h);Check(sceneEnemyVisible && sceneEnemyCount==1 && sceneEnemyCodes[0]==enemyui::kFold && std::fabs(end-top-foldedH)<0.2f,
         "folded idle card is one clickable title without permanently consuming source loadout space");
     command.pointer=true;command.px=w-30*s;command.py=top+12*s;
     RecordBegin();Measured([&](Text* text,Line* lines,int* at){end=MapEnemyPanel(image,nullptr,text,w,s,top,bottom,false,command,lines,at);},s);recording=false;
-    CheckDrawing(w,h);Check(sceneEnemyCount==1 && std::fabs(end-top-28*s)<0.2f,"hovering the title never unfolds the card by itself");
+    CheckDrawing(w,h);Check(sceneEnemyCount==1 && std::fabs(end-top-foldedH)<0.2f,"hovering the title never unfolds the card by itself");
     sceneEnemy.expanded=true;
     RecordBegin();Measured([&](Text* text,Line* lines,int* at){end=MapEnemyPanel(image,nullptr,text,w,s,top,bottom,false,command,lines,at);},s);recording=false;
     CheckDrawing(w,h);
@@ -140,14 +143,14 @@ void StackCase(int width,int height,bool active) {
     hasMapPayload=true;sceneMapPayload={};sceneMapPayload.count=kMostPayload;sceneMapPayload.selectionToken=1;
     for(auto& entry:sceneMapPayload.entry){entry.selectable=true;wcscpy_s(entry.name,L"Native payload long name");}
     float vp[16]{};vp[0]=vp[5]=vp[10]=vp[15]=1;
-    scenePvpOpen=false;RecordBegin();Measured([&](Text* text,Line* lines,int* at){MapCommands(image,nullptr,text,vp,w,h,s,map,lines,at);},s);recording=false;
+    scenePvpOpen=false;RecordBegin();Measured([&](Text* text,Line* lines,int* at){const float topBandH=MapTopBandH(text,s),botBandH=MapBotBandH(text,s);MapCommands(image,nullptr,text,vp,w,h,s,topBandH,botBandH,topBandH+128.0f*s,false,map,lines,at);},s);recording=false;
     bool found=false;
     for(const auto& line:drew)if(line.text==Tr(Tx::pvpExpand)) {
         sceneCmd.px=(line.x0+line.x1)*0.5f;sceneCmd.py=(line.y0+line.y1)*0.5f;found=true;break;
     }
     Check(found,"real PVP tab remains discoverable below the enemy card");
     scenePvpOpen=found;   // its title clicked (kPvpFold): the panel opens by a click, never by the pointer passing
-    RecordBegin();Measured([&](Text* text,Line* lines,int* at){MapCommands(image,nullptr,text,vp,w,h,s,map,lines,at);},s);recording=false;
+    RecordBegin();Measured([&](Text* text,Line* lines,int* at){const float topBandH=MapTopBandH(text,s),botBandH=MapBotBandH(text,s);MapCommands(image,nullptr,text,vp,w,h,s,topBandH,botBandH,topBandH+128.0f*s,false,map,lines,at);},s);recording=false;
     CheckDrawing(w,h);
     if(!(sceneEnemyVisible && (active ? sceneEnemyCount>0 : sceneEnemyCount==1) && scenePvpCount==kMapPvpItems && scenePlaceHitCount>0))std::printf("stack %dx%d active=%d enemy=%d pvp=%d place=%d payload=%d lang=%d pointer=%.1f/%.1f\n",width,height,active,sceneEnemyCount,scenePvpCount,scenePlaceHitCount,scenePayloadButtonCount,static_cast<int>(hudtext::InUse()),sceneCmd.px,sceneCmd.py);
     Check(sceneEnemyVisible && (active ? sceneEnemyCount>0 : sceneEnemyCount==1) && scenePvpCount==kMapPvpItems && scenePlaceHitCount>0,"enemy/PVP/placement actions remain reachable in the production stack");

@@ -59,6 +59,7 @@ bool AmmoBallisticsActive() noexcept { return false; }
 ammo::Profile AmmoProfileOfWeapon(const unsigned char*) noexcept { return {}; }
 bool AmmoWeaponFuzeTag(const void*,bool,wchar_t*,std::size_t) noexcept { return false; }
 bool AmmoCycleWeaponFuze(unsigned char*,unsigned,unsigned char*) noexcept { return false; }
+bool AmmoCycleWeaponGroupFuze(unsigned char*,unsigned,unsigned char* const*,int) noexcept { return false; }
 void AmmoVehicleNetTick(unsigned char*,unsigned,bool,unsigned char* const*,int) noexcept {}
 int AmmoCountNearbyEnemies(const float[3],std::int32_t,float) noexcept { return 0; }
 }

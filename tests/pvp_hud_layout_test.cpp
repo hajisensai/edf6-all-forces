@@ -36,10 +36,14 @@ void PvpCase(int width,int height,bool payload,int kind) {
     hasMapPayload=payload;sceneMapPayload=PayloadReadout{};
     if(payload){sceneMapPayload.count=kMostPayload;sceneMapPayload.selectionToken=111;
         for(auto& entry:sceneMapPayload.entry){entry.selectable=true;wcscpy_s(entry.name,L"Payload");}}
-    float pvpTop=206.0f*scale,pvpBottom=0;
+    float pvpTop=206.0f*scale,pvpBottom=0,titleH=0,rowH=0,footH=0;
     const float bottom=h-180.0f*scale;
     Measured([&](Text* text,Line* lines,int* at){
-        const float payloadBottom=MapPayloadPanel(image,nullptr,text,w,scale,pad,command,lines,at);
+        // The panel's rows are sized by the measured text (MapPvpPanel, AdaptiveRowH), not fixed boxes.
+        titleH=AdaptiveRowH(text,kLineScale*0.7f,scale,8.0f,24.0f);
+        rowH=AdaptiveRowH(text,kLineScale*0.64f,scale,8.0f,22.0f);
+        footH=AdaptiveRowH(text,kLineScale*0.56f,scale,4.0f,16.0f);
+        const float payloadBottom=MapPayloadPanel(image,nullptr,text,w,scale,216.0f*scale,pad,command,lines,at);
         pvpTop=std::fmax(pvpTop,payloadBottom+10.0f*scale);
         command.px=w-200.0f*scale;command.py=pvpTop+12.0f*scale;
         pvpBottom=MapPvpPanel(image,nullptr,text,w,scale,pvpTop,bottom,pad,command,lines,at);
@@ -58,7 +62,7 @@ void PvpCase(int width,int height,bool payload,int kind) {
     // The expanded panel: the host's two rows, then the factions two to a row (a guest's buttons are the factions' only);
     // it fits only when the dock has the room, else it stays a title (MapPvpPanel).
     constexpr int kRows=pvpmenu::kFaction0+(crew::pvp_match::kFactionCount+1)/2;
-    const float expandedH=(28.0f+static_cast<float>(kRows)*24.0f+2.0f*19.0f+8.0f)*scale;
+    const float expandedH=titleH+static_cast<float>(kRows)*rowH+2.0f*footH+8.0f*scale;
     const bool open=kind!=0 && pvpTop+expandedH<=bottom;
     openPanels+=open ? 1 : 0;
     const int rowsExpected=!open || kind==2 || kind==4 ? 0 : kind==3 || kind==6 ? crew::pvp_match::kFactionCount : pvpmenu::kItems;
@@ -68,7 +72,7 @@ void PvpCase(int width,int height,bool payload,int kind) {
     TaskCheck(folds==(command.pointer ? 1 : 0),"the title row (and only it) folds the panel, and only with the pointer");
     TaskCheck(scenePvpSnapshot.epoch==scenePvp.epoch && scenePvpSnapshot.revision==scenePvp.revision &&
               !std::strcmp(scenePvpSnapshot.localPuid,scenePvp.localPuid),"hit ledger keeps the displayed world, revision and member");
-    TaskCheck(std::fabs(pvpBottom-pvpTop-(open ? expandedH/scale : 28.0f)*scale)<0.1f,"a click or pad focus expands the tab without changing its anchor");
+    TaskCheck(std::fabs(pvpBottom-pvpTop-(open ? expandedH : titleH))<0.1f,"a click or pad focus expands the tab without changing its anchor");
     for(int i=0;i<scenePvpCount;++i) {
         const auto* rect=scenePvpRects[i];
         TaskCheck(rect[1]>=pvpTop && rect[3]<=pvpBottom,"PVP hit lies inside its captured background");

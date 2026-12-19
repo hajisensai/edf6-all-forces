@@ -103,7 +103,7 @@ PluginBody BodyOf(const void*) noexcept {if(rescueChoiceScenario)return PluginBo
 float BodyMark(const void*) noexcept {if(rescueChoiceScenario)return pjet::MarkOf(jet::Body::fighter);if(!ramScenario)MissingRecoveryDependency();return ramMass.mark;}
 bool Body506Ok() noexcept { MissingRecoveryDependency();return false; }
 bool Body506ReadsSolver() noexcept { MissingRecoveryDependency();return false; }
-bool ImpactDamage(const unsigned char*,const float*,float damage,float) noexcept {
+bool ImpactDamage(const unsigned char*,const float*,float damage,float,const unsigned char*) noexcept {
     if(!ramScenario)MissingRecoveryDependency();
     ++ramBlasts;ramDamage=damage;return true;
 }
