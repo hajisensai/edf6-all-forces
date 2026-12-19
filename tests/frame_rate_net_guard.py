@@ -182,7 +182,9 @@ NATIVE_SENDERS = {'andryusha.cpp', 'dreadnought_turrets.inc', 'drill_net.cpp', '
                   'proteus_net.cpp', 'sazabi_net.cpp', 'seat_turret.cpp',
                   'mech_jump.cpp',        # MechJumpFrame (vehicle stage kAfterStockInput): one MCJP on a press's rising edge
                   'aura.cpp',             # DomeFrame (the Tortuga's dome total, from AuraVehicleFrame): paced by vshield::DomeSendDue
-                  'vehicle_shield.cpp'}   # VehicleShieldFrame (vehicle stage kFrame): paced by vshield::SendDue (kSendMinMs, kHeartbeatMs)
+                  'vehicle_shield.cpp',   # VehicleShieldFrame (vehicle stage kFrame): paced by vshield::SendDue (kSendMinMs, kHeartbeatMs)
+                  'ammo_ballistics.cpp'}  # SendVehicleFuze, only from payload.cpp PayloadFrame (vehicle stage kFrame): one AMFZ
+                                          # a fuze key press (AmmoCycleWeapon*Fuze), else paced by ammo_net::Due (kRefreshMs)
 # the rest: vehicle input / object update hooks
 # edf41net.cpp is the EDF4.1 kind itself (its Send over object_net::Send): its senders are the classes listed above
 native = {n for n, t in src.items() if n != 'edf41net.cpp' and re.search(r'(object_net|edf41net)::Send\(', t)}

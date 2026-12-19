@@ -66,9 +66,17 @@ try:
     check(cc_launcher.server_env(r'D:\wt\a')['SCCACHE_SERVER_PORT'] != str(port), 'a job of its own: a server of its own')
     os.environ['SCCACHE_DIR'] = r'E:\cache'
     check(cc_launcher.server_env(r'D:\wt\a')['SCCACHE_DIR'] == r'E:\cache', 'a variable already set wins')
+    check(env['SCCACHE_DIRECT'] == '0', 'no preprocessor cache mode: its header list mixes up the worktrees')
+    os.environ['SCCACHE_DIRECT'] = '1'
+    check(cc_launcher.server_env(r'D:\wt\a')['SCCACHE_DIRECT'] == '0', 'preprocessor cache mode stays off even when asked for')
 finally:
     for k in [k for k in os.environ if k.startswith('SCCACHE_') or k == '_MSPDBSRV_ENDPOINT_']:
         del os.environ[k]
     os.environ.update(saved)
+
+check(cc_launcher.main([r'D:\wt\a', 'sccache', 'Note:', 'cl']) == 2, 'no epoch: the usage, nothing run')
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'cmake', 'compiler_cache.cmake'), encoding='utf-8') as f:
+    cmake = f.read()
+check('cc_launcher.py;epoch=${_edf6_cache_epoch};' in cmake, 'the epoch is the launcher\'s first argument')
 
 print(f'cc_launcher: {checks} checks')

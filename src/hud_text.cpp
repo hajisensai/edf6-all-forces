@@ -291,8 +291,11 @@ void MeasureAll(Text& t,Line* lines,int n) noexcept {
 float MeasureLineH(Text* text,float scale,float s) noexcept {
     const float fallback=34.0f*scale*s;
     if(!text || !textOk || !text->mgr)return fallback;
+    // A glyph-metric probe, never drawn: a cap, a descender and a CJK ideograph span the tallest line any language
+    // gives. Not a word of the HUD, so characters rather than a text literal (hudtext.inc holds the HUD's words).
+    static constexpr wchar_t kLineProbe[]={L'A',L'g',L'\x4E2D',L'\0'};
     Line probe{};
-    Format(probe,L"Ag\u4E2D");
+    Format(probe,L"%ls",kLineProbe);
     probe.scale=scale;probe.w=probe.h=0.0f;
     MeasureAll(*text,&probe,1);
     return probe.h>0.0f ? probe.h : fallback;

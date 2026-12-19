@@ -22,6 +22,7 @@ bool Readable(const void* pointer,std::size_t size,bool writable) noexcept {
     }
     return true;
 }
+bool Matches(const unsigned char*,std::size_t,const unsigned char*,std::size_t) noexcept { return false; }   // no building-cull hooks here
 bool RedirectCall(unsigned char*,void*,void*,bool&,edf::Claim,const char*) noexcept { return false; }
 }
 namespace crew {

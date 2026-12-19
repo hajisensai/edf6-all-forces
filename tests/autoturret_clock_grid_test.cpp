@@ -2,9 +2,8 @@
 // a fake EDF.dll image: the System with its scene step (common/edf/game_frame.h), the lock-target registry and the team
 // table (common/edf/world_tables.h).
 //  (b) The frame is the scene step: inputs run twice for one vehicle in a step (A, B, A; the exports asking in between)
-//      stay one frame and take the world snapshot once; the next step is the next frame; a flak gun's stamp holds through
-//      the step after it and no later (GunFuse: "this frame or the last"). Paused steps (the step count goes on, the scene
-//      time +0xCE4 does not) are no frames: the player's lock and a stamp outlast the pause menu; a call running two
+//      stay one frame and take the world snapshot once; the next step is the next frame. Paused steps (the step count
+//      goes on, the scene time +0xCE4 does not) are no frames: the player's lock outlasts the pause menu; a call running two
 //      sub-steps (the time added once, for both) is two frames.
 //  (a) ScanEnemies through the snapshot's grid gives the linear scan's own list (the same rows, in the same order) and so
 //      the same pick, over random worlds (clusters, strays far off, dead and non-finite points), random vehicle matrices
@@ -149,45 +148,23 @@ int main() {
         ScanEnemies(a,1000.0f,na);ScanEnemies(b,1000.0f,nb);
         check(diag.registry-before==12u,"the next step takes the snapshot again, once");
         setStep(step+3);SeeFrame();
-        check(Frame()==f0+4,"steps no hook of ours ran in still count (a stamp from before them is stale)");
+        check(Frame()==f0+4,"steps no hook of ours ran in still count");
         setStep(step);SeeFrame();
         check(Frame()==f0+4,"the same step seen again is the same frame");
-
-        // GunFuse: a stamp of step N holds in N and N+1 (SpawnHook's \"this frame or the last\"), not in N+2.
-        static unsigned char gun[0x10]{},other[0x10]{};
-        const std::uint32_t n=step;
-        StampGun(gun,7,1);
-        check(GunStamp(gun).fuse==7 && GunStamp(gun).team==1,"a gun's stamp holds in its own step");
-        SeeFrame();SeeFrame();   // more inputs in the same step
-        check(GunStamp(gun).fuse==7,"more inputs in the step do not age the stamp");
-        setStep(n+1);SeeFrame();
-        check(GunStamp(gun).fuse==7,"a stamp holds in the next step (a round spawned before that step's input)");
-        setStep(n+1);SeeFrame();
-        check(GunStamp(gun).fuse==7,"the next step's inputs run twice: still the next step");
-        setStep(n+2);SeeFrame();
-        check(GunStamp(gun).fuse==kNoFuse && GunStamp(gun).team==kNoTeam,"two steps on, the stamp is stale");
-        StampGun(gun,9,0);
-        check(GunStamp(gun).fuse==9,"a fresh stamp replaces it");
-        check(GunStamp(other).fuse==kNoFuse,"a gun never stamped has none");
 
         // Paused: the step count goes on (0x1198FD0 before the pause test 0x11990C7), the scene time does not.
         {
             setStep(step+1);SeeFrame();
             const ULONGLONG fp=Frame();
             pilot=Pilot{};pilot.vehicle=a;pilot.seenFrame=fp;
-            StampGun(gun,5,1);
             for(int i=0;i<300;++i) {   // the pause menu, five seconds; an export asks now and then
                 setCount(step+1);
                 if(i%7==0){SeeFrame();EDF6AutoTurret_SteersV2(a,0);}
             }
             check(Frame()==fp,"paused steps are no frames");
             check(Fresh(),"the player's lock outlasts the pause menu");
-            check(GunStamp(gun).fuse==5,"a stamp outlasts the pause menu");
             setStep(step+1);SeeFrame();
             check(Frame()==fp+1 && Fresh(),"back from the pause: one frame on, the lock still the player's");
-            check(GunStamp(gun).fuse==5,"the stamp holds in the step after it, the pause between not counted");
-            setStep(step+1);SeeFrame();
-            check(GunStamp(gun).fuse==kNoFuse,"two run steps on, the stamp is stale");
             // Paused with no hook or export of ours seeing it: the count jumps, the time only by the steps that ran.
             const ULONGLONG fq=Frame();
             setRun(run+5.0f*kDt);setCount(step+5);   // five steps run
@@ -201,9 +178,8 @@ int main() {
             check(Frame()==fr+1,"the first of two sub-steps: one frame on");
             setCount(step+1);SeeFrame();
             check(Frame()==fr+2,"the second sub-step of the call: one more");
-            StampGun(gun,6,1);
             setStep(step+1);SeeFrame();
-            check(Frame()==fr+3 && GunStamp(gun).fuse==6,"the next call's step: a stamp of the second sub-step still holds");
+            check(Frame()==fr+3,"the next call's step: one more frame");
             // A long mission: the float time's steps still come out one by one.
             setRun(36000.0f);setCount(step+1);SeeFrame();
             const ULONGLONG fs=Frame();

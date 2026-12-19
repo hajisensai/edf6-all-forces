@@ -52,7 +52,11 @@ if(MSVC AND NOT EDF6_SCCACHE STREQUAL "0")
   string(REGEX MATCH "[^ -~]" _edf6_wide "${CMAKE_SOURCE_DIR}${CMAKE_CL_SHOWINCLUDES_PREFIX}")
   if(_edf6_sccache AND EXISTS "${_edf6_sccache}" AND CMAKE_CL_SHOWINCLUDES_PREFIX AND NOT _edf6_wide)
     file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}" _edf6_root)
-    set(EDF6_COMPILER_LAUNCHER "${Python3_EXECUTABLE};-I;-S;${CMAKE_SOURCE_DIR}/tools/cc_launcher.py;${_edf6_root};${_edf6_sccache};${CMAKE_CL_SHOWINCLUDES_PREFIX}")
+    # The cache's generation, in every compile's command line (tools/cc_launcher.py EPOCH): raise it when the cache
+    # may have handed out a wrong object, and every build folder compiles all again. 2: preprocessor cache mode off
+    # (its header list mixed up the worktrees: a playerjet.obj from before a4c2060d, LNK2019 ImpactDamage).
+    set(_edf6_cache_epoch 2)
+    set(EDF6_COMPILER_LAUNCHER "${Python3_EXECUTABLE};-I;-S;${CMAKE_SOURCE_DIR}/tools/cc_launcher.py;epoch=${_edf6_cache_epoch};${_edf6_root};${_edf6_sccache};${CMAKE_CL_SHOWINCLUDES_PREFIX}")
     message(STATUS "Compile cache: ${_edf6_sccache} (tools/cc_launcher.py)")
   else()
     message(STATUS "Compile cache: none (sccache not found, or a non-ASCII path / include prefix)")

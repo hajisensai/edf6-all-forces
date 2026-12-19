@@ -1158,7 +1158,11 @@ def boarding_only_after_collision() -> None:
     assert 'BoardingHit' not in src('src/jet_hooks.cpp')
     assert 'kHitDamageCall=0x230EA6,kHitDamage=0x541FF0' in board
     assert srcscan.has(board, 'RedirectCall(image+kHitDamageCall,image+kHitDamage')
-    assert srcscan.has(board, 'if(!board)nextHitDamage(damage,target,info);')
+    # A boarding hit returns before the native damage call; every other path still makes it (the ammo direct-damage
+    # scale, src/ammo_ballistics.cpp, only scales the info's damage around that call and puts it back).
+    hook = board.split('void __fastcall HitDamageHook(', 1)[1].split('\n}\n', 1)[0]
+    assert srcscan.before(hook, 'if(board)return;', 'nextHitDamage(damage,target,info);', 'if(scaled)'), hook
+    assert srcscan.code(hook).count('nextHitDamage(') == 1, 'one native damage call, after the boarding return'
     assert srcscan.has(board, 'At<const float*>(core,kHitRecords)')
     assert 'add_test(NAME boarding_hit COMMAND boarding_hit_test)' in src('CMakeLists.txt')
     assert 'ctest --test-dir build --output-on-failure' in src('.github/workflows/build.yml')
@@ -2630,7 +2634,7 @@ def gun_stabilizer_wired() -> None:
     # The wants are seen in the frame the held axes are (stab.h HeldIn), from the bore's point at the turret's pivot
     # (turretcam.h AimOrigin): the Grape's barrel twitched left and right without either (tools/grape_turret_check.cpp).
     wants = tc.split('bool Wants(', 1)[1].split('\n}\n', 1)[0]
-    assert 'Wants(seat,st.frame,target,ballistic,want)' in tc and 'tcam::AimOrigin(' in wants and 'tcam::LocalTo(frame,' in wants
+    assert 'Wants(s.v,seat,st.frame,target,ballistic,want)' in tc and 'tcam::AimOrigin(' in wants and 'tcam::LocalTo(frame,' in wants
     assert 'stab::HeldIn(' in code and 'EXCLUDE_FROM_ALL tools/grape_turret_check.cpp' in cmake
     assert 'grape_turret_check' in cmake.split('set(EDF6_OFFLINE_CHECKS', 1)[1].split(')', 1)[0]
     gtc = src('tools/grape_turret_check.cpp')
@@ -6680,7 +6684,8 @@ def edf41_mother_parts_default_migrates() -> None:
                                                          installer.DEFAULTS_MARK_1024, installer.DEFAULTS_MARK_1108,
                                                          installer.DEFAULTS_MARK_1110, installer.DEFAULTS_MARK_1124,
                                                          installer.DEFAULTS_MARK_1126, installer.DEFAULTS_MARK_1127,
-                                                         installer.DEFAULTS_MARK_1206]
+                                                         installer.DEFAULTS_MARK_1206,
+                                                         installer.DEFAULTS_MARK_1217]
     assert installer.DEFAULTS_MARK.split('：', 1)[0] != installer.DEFAULTS_MARK_1017.split('：', 1)[0]
     old = f'[VehicleCrew]\n{installer.DEFAULTS_MARK}\nEnabled=1\nHeliLandMs=0\nEdf41MotherParts=15\n'
     text, flipped = installer.apply_new_defaults(old)
@@ -7207,7 +7212,7 @@ def map_wired() -> None:
     assert 'if(game.draining){game.draining=false;holds.store(false);}' in code.split('void Close(const char* why)', 1)[1].split('\n}', 1)[0]
     # Every key the plugin reads gives way to the map.
     for rel in ('src/heli.cpp', 'src/highcam.cpp', 'src/payload.cpp', 'src/playerjet.cpp', 'src/seatswitch.cpp', 'src/turretcam.cpp',
-                'src/proteus.cpp', 'src/drill.cpp', 'src/sazabi.cpp', 'src/mech_jump.cpp'):
+                'src/proteus.cpp', 'src/drill.cpp', 'src/sazabi.cpp', 'src/mech_jump.cpp', 'src/ammo_ballistics.cpp'):
         assert 'if(vk<=0 || MapHoldsKeys())return false;' in src(rel), rel
     # NPC marking moved from a soldier's KeyHeld/MarkTick into the local player's frame. Track the held key while
     # hidden, but dispatch neither behind the map nor while its close/TV input hold is active.
@@ -7233,7 +7238,7 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp']), f'a new key reader: make it give way to the map ({readers})'
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert re.search(r'if\(!InFront\(\) \|\| MapHoldsKeys\(\)\)\{[^;]*;(?:[^;]*;){0,4}?\s*in\.ntyped=0;\s*return in;', src('src/armory.cpp')), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'

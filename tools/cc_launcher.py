@@ -1,9 +1,12 @@
 """The C++ compiler launcher (cmake/compiler_cache.cmake sets it when sccache is installed): runs each compile through
 sccache, the compile cache every worktree on this machine shares, and puts the headers back in this worktree.
 
-  python -I -S tools/cc_launcher.py ROOT SCCACHE PREFIX COMPILER [ARG ...]
+  python -I -S tools/cc_launcher.py EPOCH ROOT SCCACHE PREFIX COMPILER [ARG ...]
 
-ROOT: this checkout. SCCACHE: sccache.exe. PREFIX: cl's /showIncludes line prefix (ninja's msvc_deps_prefix).
+EPOCH: the cache's generation (EPOCH in cmake/compiler_cache.cmake, read here only to be dropped): it is in every
+compile's command line, so raising it has ninja compile every object again in every build folder, objects a broken
+cache handed out included. ROOT: this checkout. SCCACHE: sccache.exe. PREFIX: cl's /showIncludes line prefix (ninja's
+msvc_deps_prefix).
 
 The cache: sccache with SCCACHE_BASEDIRS=ROOT hashes the paths under ROOT relative to it, so a header-identical compile
 in another worktree is a hit. On a hit sccache replays the compile's stdout as it was, and cl's /showIncludes lines in it
@@ -12,6 +15,14 @@ keep them as B's dependencies and miss B's own edits. So each such line naming a
 relative path is put back under ROOT; a line already under ROOT, or a header outside any checkout (the SDK's, MSVC's),
 is passed as it is. (__FILE__ in a hit is the other worktree's too: no test locates files by it, CMakeLists.txt passes
 paths.)
+
+No preprocessor cache mode (SCCACHE_DIRECT=0, whatever the environment says): sccache 0.18 has it on by default, and
+it takes a hit from the source and the header list a compile recorded without preprocessing again. With basedirs
+shared across checkouts that list cannot tell one worktree's headers from another's (sccache:docs/Local.md: the second
+checkout "can be handed the first one's object"): the build machine linked an EDF6VehicleCrew.dll whose playerjet.obj
+still called the ImpactDamage of before a4c2060d (LNK2019). Off, the key is the preprocessed source itself (-EP, the
+basedir stripped): a stale object would need the same preprocessed text. The entries the mode left are never read;
+the objects it already put in build folders are compiled again by the epoch 2 that came with it.
 
 The server: one per job (pylib/checklock.py children_die_with_me: every build runs in a kill-on-close job, and a server
 started in another session's job would end with it under this one's compiles, as mspdbsrv did), on a port from ROOT and
@@ -27,13 +38,13 @@ import zlib
 
 
 def server_env(root: str) -> dict[str, str]:
-    """The SCCACHE_* defaults for a compile under ROOT (the ones already set win)."""
+    """The SCCACHE_* defaults for a compile under ROOT (the ones already set win, but for SCCACHE_DIRECT: always off)."""
     endpoint = os.environ.get('_MSPDBSRV_ENDPOINT_', '')   # checklock: one per job, unset outside one
     port = 40000 + zlib.crc32(f'{os.path.normcase(root)}|{endpoint}'.encode()) % 10000   # no excluded / dynamic port
     local = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
     env = {'SCCACHE_BASEDIRS': root, 'SCCACHE_DIR': os.path.join(local, 'edf6-sccache'), 'SCCACHE_CACHE_SIZE': '10G',
            'SCCACHE_SERVER_PORT': str(port), 'SCCACHE_IDLE_TIMEOUT': '600'}
-    return {**env, **{k: v for k, v in os.environ.items() if k.startswith('SCCACHE_')}}
+    return {**env, **{k: v for k, v in os.environ.items() if k.startswith('SCCACHE_')}, 'SCCACHE_DIRECT': '0'}
 
 
 def rebase(path: str, root: str, tops: set[str]) -> str:
@@ -74,10 +85,10 @@ def fix_includes(out: bytes, root: str, prefix: str) -> bytes:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 4:
+    if len(argv) < 5 or not argv[0].startswith('epoch='):
         print(__doc__, file=sys.stderr)
         return 2
-    root, sccache, prefix, command = os.path.normpath(argv[0]), argv[1], argv[2], argv[3:]
+    root, sccache, prefix, command = os.path.normpath(argv[1]), argv[2], argv[3], argv[4:]
     env = {**os.environ, **server_env(root)}
     done = subprocess.run([sccache, *command], stdout=subprocess.PIPE, env=env)
     sys.stdout.buffer.write(fix_includes(done.stdout, root, prefix))
