@@ -18,7 +18,9 @@ FINISH = (
     ('moon','d1f5ff',.72,.27), ('oxblood','480e26',1.,.38),
     ('vermilion','a31629',1.,.37), ('solar','ec2841',1.,.33),
     ('pollen','ffc571',1.,.39), ('smoke','2b1a39',.82,.32),
-    ('veil','effaff',.65,.48), ('wake','cdcaff',.24,.53),
+    ('veil','f2feff',.94,.38), ('wake','c6caff',.39,.49),
+    ('aether','8ecdfb',.54,.33), ('opal','bdfbff',.78,.26),
+    ('haze','9388eb',.27,.5),
 )
 
 # The anterior and posterior wings have separate hinges. Coordinates
@@ -89,8 +91,8 @@ def gossamer():
     edge = np.clip((1-r+.025*cloud)/.22,0,1)**1.4
     fade = np.clip(np.minimum(u,1-u)*15,0,1)*edge
     colour = np.zeros((*r.shape,3),np.float32)
-    colour[:] = [46,54,157]
-    opacity = .085+.09*(1+np.sin(24*drift+2*r))
+    colour[:] = [73,101,179]
+    opacity = .32+.12*(1+np.sin(24*drift+2*r))
     for lane,width,tint in (
             (.10+.09*np.sin(5*r),.068,(129,192,255)),
             (.30+.14*np.sin(5.2*r-1),.082,(39,243,246)),
@@ -304,28 +306,16 @@ def wing(parts,rig,index,side,k):
             continue
         if i%3!=1:
             scale(FIRE,.91,f,.047+.026*sin(pi*f/end),.106,.027,-.24)
-    if back:
-        # Concentric eyespots taper into the underlying vein network.
-        f = 4.79 if dark else 4.5
-        for j,(mat,radius) in enumerate(((BLACK,1.),(YELLOW if dark else WHITE,.92),
-                                         (FIRE if dark else BLUE,.8),(WINE if dark else TEAL,.64),
-                                         (BLACK,.52))):
-            scale(mat,.621,f,.127*radius,(1.34 if dark else 1.26)*radius,.048+.018*j)
-        scale(WHITE,.65,f-.21,.012,.117,.15)
-        if dark:
-            scale(YELLOW,.618,f,.091,.112,.15)
-    if k in (2,4):
-        for n in range(2 if k==2 else 1):
-            f = (3.75 if k==2 else 3.1)+n*3.6+.34*side
-            for j,(mat,dr,df) in enumerate(((BLACK,.135,1.51),(FIRE,.106,1.27),
-                                           (YELLOW,.079,1.04),(BLACK,.088,.165))):
-                scale(mat,.56+.05*n,f,dr,df,.052+.025*j,.18)
-    elif k!=4:
-        for i in range(2,7):
-            scale(WHITE if not dark else YELLOW,.733-.021*i,i+.52,.061,.23,.037,.3)
+    # Tapered striations run with the membrane instead of stacked discs.
+    for i in range(2,end-1,2):
+        ridge = [surface(t,i+.23*sin(t*pi),.035) for t in np.linspace(.22,.88,21)]
+        line(parts[FIRE if i%4 else RED],ridge,[.008+.041*sin(pi*j/20) for j in range(21)],skin)
 
 
 def anatomy(parts):
+    materials = parts
+    parts = list(materials)
+    parts[BLACK],parts[NIGHT],parts[TEAL],parts[BLUE] = (materials[i] for i in (14,16,15,15))
     def attach(i):
         return lambda pt: [(i,1.)]
     thorax,tail,crest = attach(3),attach(4),attach(7)
@@ -369,6 +359,13 @@ def anatomy(parts):
     ts = np.linspace(0,1,39)
     spiral = [(0,-.44+(.355-.28*t)*cos(t*11),2.29+(.355-.28*t)*sin(t*11)) for t in ts]
     line(parts[BLACK],spiral,[.047-.03*t for t in ts],thorax)
+    # A luminous spindle under a translucent thorax. The outer film and
+    # inner light follow the same joints through the wing fold.
+    orb(TEAL,(0,0,.59),(.21,.24,1.48))
+    for sign in (-1,1):
+        path = [(sign*.38*sin(pi*t),.41*sin(pi*t),1.87-2.56*t) for t in ts]
+        line(parts[TEAL],path,[.016+.045*sin(pi*t) for t in ts],thorax)
+    parts = materials
     # Folded back spines close the visual gap between the three sets of wings.
     orb(WINE,(0,.33,.64),(.86,.59,.91),crest)
     for i in range(16):
@@ -376,13 +373,17 @@ def anatomy(parts):
         path = [((.48+t*.97)*cos(a+.42*t),.67+.73*t-.37*t*t,
                  .62+(.48+t*.97)*sin(a+.42*t)) for t in np.linspace(0,1,9)]
         line(parts[BLACK if i%2 else RED],path,[.16,.16,.15,.13,.104,.08,.06,.039,.008],crest,7)
-    orb(FIRE,(0,.82,.63),(.63,.25,.63),crest)
-    orb(BLACK,(0,.99,.63),(.402,.188,.402),crest)
-    # The warning eye must read from beneath a diving adult as well.
-    orb(WINE,(0,-.64,.63),(1.13,.52,1.72),crest)
-    orb(FIRE,(0,-1.03,.63),(.91,.22,1.41),crest)
-    orb(YELLOW,(0,-1.16,.63),(.71,.18,1.03),crest)
-    orb(BLACK,(0,-1.29,.63),(.137,.14,.91),crest)
+    # A recessed throat between two sets of curved chitin ribs.
+    orb(RED,(0,-.53,.63),(.5,.46,1.26),crest)
+    for side in (-1,1):
+        for j in range(5):
+            z = 1.89-.56*j
+            radius = .64+.35*sin(pi*j/4)
+            path = [(side*radius*(1-.82*t*t),-.18-1.02*t,z-.61*t*t)
+                    for t in np.linspace(0,1,13)]
+            line(parts[WINE],path,[.23*(1-t)+.018 for t in np.linspace(0,1,13)],crest,8)
+            line(parts[FIRE],[(x,y-.09,z+.075) for x,y,z in path],
+                 [.038*(1-t)+.007 for t in np.linspace(0,1,13)],crest,6)
 
 
 def geometry():

@@ -42,6 +42,9 @@ void ScopeSpreadShot(unsigned char* weapon,bool replay,ScopeShot* out) noexcept 
     ++scopeShots;shotCallsAtScope=shotCalls;scopeReplay=replay;scopeWeapon=weapon;*out=ScopeShot{};
 }
 void ScopeSpreadRestore(const ScopeShot&) noexcept { ++scopeRestores;shotCallsAtScopeRestore=shotCalls; }
+namespace insects {
+bool FlameShot(unsigned char*,unsigned,bool,const float*) noexcept { return false; }
+}
 namespace gpufx {   // gpufx.cpp: the War Thunder layers (gpufx_sim_test); no stock muzzle effect to hold back here
 int shotAborts=0;
 void ShotBegin(unsigned char*,unsigned muzzle,PendingShot& shot) noexcept { shot.reserved=true;shot.emitter=muzzle; }

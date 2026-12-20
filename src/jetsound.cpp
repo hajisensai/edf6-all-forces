@@ -410,6 +410,8 @@ constexpr auto kTransport=ArsenalEngine(audio::kClipTransportProp,65,1800,-3);
 constexpr auto kLift=ArsenalEngine(audio::kClipCarrierLift,80,1700,-3);
 constexpr auto kDragon=ArsenalEngine(audio::kClipDragonWings,54,650,-2);
 constexpr auto kFeet=ArsenalEngine(audio::kClipCentipedeFeet,20,245,-6);
+constexpr auto kVeil=ArsenalEngine(audio::kClipVeil,43,440,-4);
+constexpr auto kFrenzy=ArsenalEngine(audio::kClipFrenzy,86,960,-1);
 constexpr auto kHawk=ArsenalEngine(audio::kClipHawkWings,65,790,-2);
 constexpr auto kRoyal=ArsenalEngine(audio::kClipEmperorWings,90,1100,-1);
 const engine::Event& VoiceFor(float mark,bool own) noexcept {
@@ -417,7 +419,8 @@ const engine::Event& VoiceFor(float mark,bool own) noexcept {
     const auto is=[mark](B b){return mark==jet::Row(b).mark;};
     if(is(B::dragonfly))return kDragon;
     if(is(B::centipede))return kFeet;
-    if(is(B::hawkmoth) || is(B::butterfly))return kHawk;
+    if(is(B::butterfly))return kVeil;
+    if(is(B::hawkmoth))return kHawk;
     if(is(B::emperor))return kRoyal;
     if(is(B::arsenalCarrier))return kArsenalProps;
     if(is(B::m101Drone) || is(B::drone) || is(B::blast) || is(B::doll))return kM101Fan;
@@ -525,8 +528,10 @@ void Step(unsigned char* v) noexcept {
     if(s->gone && Cfg().debug)Log("SOUND jet v=%p heard from again",v);
     s->gone=s->dead=s->caught=false;
     s->own=flown && Own(v);
-    const engine::Event& e=VoiceFor(BodyMark(v),s->own);
-    const bool creature=&e==&kDragon || &e==&kFeet || &e==&kHawk || &e==&kRoyal;
+    const auto& voice=VoiceFor(BodyMark(v),s->own);
+    const auto* prism=&voice==&kVeil ? jet::FindJet(v) : nullptr;
+    const engine::Event& e=prism && prism->primer.provoked ? kFrenzy : voice;
+    const bool creature=&e==&kVeil || &e==&kFrenzy || &e==&kDragon || &e==&kFeet || &e==&kHawk || &e==&kRoyal;
     s->jetPass=!creature && &e!=&kArsenalProps && &e!=&kM101Fan && &e!=&kTransport && &e!=&kLift;
     SonicPass(*s,pos,s->jetPass && state.commanded && !state.rotor && !state.parked,dt,ms);
     if(s->event!=&e) {
@@ -698,6 +703,16 @@ float GameEffectVolume() noexcept {
 
 bool SoundAt(const float* pos,const float* vel,SoundPlace* out) noexcept { return sigOk && !broken && Place(pos,vel,out); }
 bool SoundListening() noexcept { return sigOk && !broken && hasListener; }
+void PrismCry(const float* pos) noexcept {
+    if(!Cfg().enabled || !Cfg().jetSound || !SoundListening())return;
+    constexpr float still[3]{};
+    SoundPlace p{};
+    if(!Place(pos,still,&p) || p.distance>650.f)return;
+    inAudio=true;
+    audio::PlayOnce(audio::kClipRupture,{Cfg().jetSoundVolume/(1.f+p.distance/115.f),
+                    p.side,p.front,.32f,1.f,audio::AirCutoff(p.distance/650.f),false});
+    inAudio=false;
+}
 void InsectCue(const float* pos,bool snap) noexcept {
     if(!Cfg().enabled || !Cfg().jetSound || !SoundListening())return;
     constexpr float still[3]{};

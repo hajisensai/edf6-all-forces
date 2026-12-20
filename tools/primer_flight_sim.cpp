@@ -28,11 +28,16 @@
 #include "../src/edf41classes.h"
 namespace crew {
 bool IsOnlineAuthority(const void*) noexcept { return true; }
+void PrismCry(const float*) noexcept {}
 void InsectCue(const float*,bool) noexcept {}
 namespace insects {
-void Glimmer(const float*,const float*,float,float) noexcept {}
+void Glimmer(const float*,const float*,float,float,bool) noexcept {}
 void Unfurl(const float*,const float*) noexcept {}
-bool Shed(unsigned char*,const float*,const float*,const float*,bool,float) noexcept { return true; }
+float targetHeight=0.f;
+bool Shed(unsigned char*,const float*,const float*,const float* target,bool,bool,float) noexcept {
+    targetHeight=target[1];
+    return true;
+}
 }
 namespace edf41c {
 bool Ready() noexcept {return true;}
@@ -310,6 +315,24 @@ int LifecycleTest() {
         Move(*prism,butterfly);
     }
     if(!prism->primer.unfurled)return 1;
+    // Climb from ground level, then hold altitude, measuring the actual
+    // launch point passed to the effect and the longest emission gap.
+    int clouds=0,last=-1,longest=0;
+    for(int tick=0;tick<720;++tick) {
+        nowMs+=17;player.at=nowMs;
+        player.pos[1]=std::fmin(140.f,tick*.4f);
+        PrimerFrame(*prism,butterfly,reinterpret_cast<const float*>(butterfly+kPosition),kDt,nowMs);
+        if(prism->primer.fired) {
+            if(insects::targetHeight<player.pos[1]-.1f)return 1;
+            if(last>=0 && tick-last>longest)longest=tick-last;
+            ++clouds;last=tick;
+        }
+        Move(*prism,butterfly);
+    }
+    const float height=At<float>(butterfly,kPosition+4);
+    std::printf("high pursuit: player=140 insect=%.1f aim=%.1f clouds=%d maxGap=%d ticks\n",
+                height,insects::targetHeight,clouds,longest);
+    if(!(height>118.f && height<171.f && clouds>=95 && longest<=8 && last>=712))return 1;
     std::puts("primer lifecycle: expired weak reference, living split and missing player passed");
     return 0;
 }
