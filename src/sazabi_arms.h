@@ -74,6 +74,10 @@ struct Arms {
     float assist[3]{};
     // the lock-on (sazabi_camera.inc LockInput): the enemy held while it lives, its key's state, the flick toward the
     // next one, how long it has been out of sight
+    ObjRef axeTarget{}; // one weak for the whole combo
+    float hitStop=0.0f,axePoint[3]{};
+    bool axeFocus=false,bladeReady=false;
+    float lastBlade[3]{};
     ObjRef lockOnTarget{}; // owns one weak via AssignLockTarget; clear before overwriting Arms/Mech
     bool lockOn=false,lockKeyHeld=false;
     float flick=0.0f,flickCool=0.0f,lockHidden=0.0f;

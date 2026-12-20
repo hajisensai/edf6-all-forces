@@ -177,6 +177,22 @@ int main(int argc,char** argv) {
     GroundBoost();
     AirBoost();
     Overheat();
+    {
+        State st{};Params p{};p.unlimited=true;
+        st.overheat=true;st.gauge=0;
+        Input in{};in.ascend=1;in.boost=true;
+        for(int i=0;i<36000;++i) {
+            if(i==18000)in.ascend=0;
+            if(Step(st,in,0,kNoGround,kDt,p).overheated || st.gauge!=1 || !st.boosting ||
+               (i==17999 && st.vel[1]<0.99f*p.climb)) {
+                Fail("unlimited","sustained climb and dash",st.gauge);break;
+            }
+        }
+        if(std::fabs(st.vel[1])>0.01f)Fail("unlimited","dash holds altitude",st.vel[1]);
+        in.boost=false;in.descend=true;
+        Step(st,in,0,kNoGround,kDt,p);
+        if(st.vel[1]>=0)Fail("unlimited","can still descend",st.vel[1]);
+    }
     LedgeAndNoGround();
     Flames();
     std::printf(failures ? "sazabi_flight_check: %d failures\n" : "sazabi_flight_check: all scenarios pass\n",failures);

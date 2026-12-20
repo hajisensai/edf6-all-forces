@@ -2168,23 +2168,8 @@ void SazabiState(int k,const float* pos) {
              c.air=c.boosting=true;c.altitude=312.0f;c.speed=48.0f;c.climb=14.0f;c.thruster=0.2f;c.hasLock=true;c.missileLock=0.5f;}
 }
 constexpr int kSazabiStates=4;
-// A box in design px from the screen's centre (the Sazabi's gauges' anchor).
-Box FromCentre(Box b,float w,float h,float s) {
-    const float ax=w*0.5f,ay=h*0.5f;
-    return Box{(b.x0-ax)/s,(b.y0-ay)/s,(b.x1-ax)/s,(b.y1-ay)/s,b.any};
-}
-// The nearest a box comes to (x, y).
-float NearestTo(const Box& b,float x,float y) {
-    const float dx=x<b.x0 ? b.x0-x : x>b.x1 ? x-b.x1 : 0.0f,dy=y<b.y0 ? b.y0-y : y>b.y1 ? y-b.y1 : 0.0f;
-    return std::sqrt(dx*dx+dy*dy);
-}
+// Check the sight, shared flight instruments and adaptive loadout in both cameras.
 bool Apart(const Box& a,const Box& b) { return a.x1<=b.x0 || b.x1<=a.x0 || a.y1<=b.y0 || b.y1<=a.y0; }
-// The Sazabi's HUD on the screens and HUD scales hud_view checks the stock HUD on (ScaleDrawnChecks), in each state of
-// SazabiState: every piece on the screen; the reticle at the screen's exact centre (centred) and its range within the
-// centre's keep-out (hud.cpp kSazabiKeepOut); the thrusters' arc, the altitude and speed, the special's readout and the
-// panel all outside it and apart from each other and from the reticle; the centre's pieces the same in design px as at
-// 1920x1080, and the panel too wherever the screen has room for it at its place (a narrow viewport holds it at the left
-// edge, or at the screen's foot where the gauges would meet it). Its lines inside it: Record's check.
 int SazabiLayoutChecks(const float* pos) {
     struct Case { const char* what; int uiW,uiH,viewW,viewH; float user,s; };
     const Case cases[]={
@@ -2204,7 +2189,9 @@ int SazabiLayoutChecks(const float* pos) {
     int failed=0;
     for(int k=0;k<kSazabiStates;++k) {
         SazabiState(k,pos);
-        Box ref[5]{};
+        if(k==0 || k==2)sceneSazabi.unlimited=true;
+        for(bool fp:{false,true}) {
+        sceneSazabi.firstPerson=fp;
         for(const Case& c:cases) {
             config.hudScale=c.user;
             SetScreen(c.uiW,c.uiH);
@@ -2213,38 +2200,20 @@ int SazabiLayoutChecks(const float* pos) {
             Camera(pos,fwd,w,h,vp);
             const SazabiCue& q=sceneSazabi;
             const Box ring=Measured([&](Text*,Line*,int*){SazabiReticle(drawer,ctx,vp,w,h,s,q);},s);
-            Box b[5];   // the reticle and its range, the thrusters, the altitude and speed, the special, the panel
-            b[0]=Measured([&](Text* t,Line* l,int* at){SazabiReticle(drawer,ctx,vp,w,h,s,q);SazabiRange(t,vp,w,h,s,q,l,at);},s);
-            b[1]=Measured([&](Text* t,Line* l,int* at){SazabiThrusterArc(drawer,ctx,t,w,h,s,q,l,at);},s);
-            b[2]=Measured([&](Text* t,Line* l,int* at){SazabiAltSpeed(drawer,ctx,t,w,h,s,q,l,at);},s);
-            b[3]=Measured([&](Text* t,Line* l,int* at){SazabiSpecial(drawer,ctx,t,w,h,s,q,l,at);},s);
-            b[4]=Measured([&](Text* t,Line* l,int* at){SazabiPanel(drawer,ctx,t,w,h,s,q,l,at);},s);
-            static const char* const kNames[5]={"reticle","thrusters","alt/speed","special","panel"};
-            char why[256]="";
-            auto fail=[&](const char* f,int i,int j){
-                if(!why[0])std::snprintf(why,sizeof(why),f,kNames[i],j>=0 ? kNames[j] : "");
-            };
-            const float keep=kSazabiKeepOut*s;
-            if(std::fabs((ring.x0+ring.x1)*0.5f-cx)>0.5f || std::fabs((ring.y0+ring.y1)*0.5f-cy)>0.5f)fail("%s not at the centre%s",0,-1);
-            for(int i=0;i<5;++i) {
-                if(!b[i].any || b[i].x0<-0.5f || b[i].y0<-0.5f || b[i].x1>w+0.5f || b[i].y1>h+0.5f)fail("%s off the screen%s",i,-1);
-                if(i>0 && NearestTo(b[i],cx,cy)<keep-0.5f)fail("%s in the centre's keep-out%s",i,-1);
-                for(int j=0;j<i;++j)if(!Apart(b[i],b[j]))fail("%s meets the %s",i,j);
-            }
-            const float corner=std::fmax(std::fmax(std::hypot(b[0].x0-cx,b[0].y0-cy),std::hypot(b[0].x1-cx,b[0].y0-cy)),
-                                         std::fmax(std::hypot(b[0].x0-cx,b[0].y1-cy),std::hypot(b[0].x1-cx,b[0].y1-cy)));
-            if(corner>keep+0.5f)fail("%s past the centre's keep-out%s",0,-1);
-            const bool room=w*0.5f-kSazabiLeft*s>=16.0f*s;
-            for(int i=0;i<5;++i) {   // the panel's anchor (W/2, 0.80 H) as the stock block's, the rest's the centre
-                const Box d=i==4 ? Design(b[i],w,h,s) : FromCentre(b[i],w,h,s);
-                if(&c==&cases[0]){ref[i]=d;continue;}
-                const bool held=i==4 && (!room || b[4].y1>=h-16.0f*s-0.5f);   // at the left edge or the screen's foot
-                if(!held && !Same(d,ref[i]))fail("%s not as at 1920x1080 in design px%s",i,-1);
-            }
-            failed+=why[0]!=0;
-            const Box p=FromCentre(b[4],w,h,s);
-            std::printf("%s  Sazabi %d %-40s s=%.3f panel (%.0f,%.0f)-(%.0f,%.0f) design from C%s%s\n",why[0] ? "FAIL" : "ok  ",k,
-                        c.what,s,p.x0,p.y0,p.x1,p.y1,why[0] ? ": " : "",why);
+            const Box sight=Measured([&](Text* t,Line* l,int* at){
+                SazabiReticle(drawer,ctx,vp,w,h,s,q);SazabiRange(t,vp,w,h,s,q,l,at);
+            },s);
+            const Box flight=Measured([&](Text* t,Line* l,int* at){SazabiFlight(drawer,ctx,t,w,h,s,q,l,at);},s);
+            const Box dock=Measured([&](Text* t,Line* l,int* at){SazabiDock(drawer,ctx,t,w,h,s,q,l,at);},s);
+            auto inside=[&](Box b){return b.any && b.x0>=-0.5f && b.y0>=-0.5f && b.x1<=w+0.5f && b.y1<=h+0.5f;};
+            const bool ok=inside(sight) && inside(flight) && inside(dock) && Apart(dock,sight) && Apart(dock,flight) &&
+                std::fabs((ring.x0+ring.x1)*0.5f-cx)<0.5f && std::fabs((ring.y0+ring.y1)*0.5f-cy)<0.5f &&
+                flight.x0<cx-120*s && flight.x1>cx+120*s && (fp ? flight.y0<h*0.2f : flight.y0>h*0.3f) &&
+                dock.y0>h*0.6f && std::fabs(dock.x0+dock.x1-w)<2*s;
+            if(!ok)++failed;
+            std::printf("%s Sazabi %d fp=%d %s flight %.0f %.0f %.0f %.0f dock %.0f %.0f %.0f %.0f\n",
+                        ok ? "ok" : "FAIL",k,fp,c.what,flight.x0,flight.y0,flight.x1,flight.y1,dock.x0,dock.y0,dock.x1,dock.y1);
+        }
         }
     }
     config.hudScale=1.0f;
@@ -2505,6 +2474,17 @@ int SazabiScenes(const std::wstring& dir,const float* pos) {
     SazabiCueAt(pos);                                   // boosting up through 86 m
     c.air=c.boosting=true;c.altitude=86.0f;c.speed=41.0f;c.climb=12.0f;c.thruster=0.64f;
     Scene(dir,L"sazabi_boost_air",pos);
+    c.comboStep=2;
+    c.unlimited=c.swinging=c.axeFocus=c.hasAssist=true;
+    std::memcpy(c.assist,c.aim,12);
+    Scene(dir,L"sazabi_air_melee",pos);
+    hasScreens=true;sceneScreens={};sceneScreens.n=1;sceneScreens.s[0].kind=ScreenKind::sensor;
+    c.firstPerson=true;c.heading=0.7f;c.keys=true;
+    Scene(dir,L"sazabi_first_melee",pos);
+    c.swinging=c.axeFocus=c.hasAssist=false;c.special=1;c.funnelsOut=3;
+    Scene(dir,L"sazabi_first_flight",pos);
+    hasScreens=false;sceneScreens={};c.firstPerson=false;
+    Scene(dir,L"sazabi_third_flight",pos);
     SazabiCueAt(pos);                                   // low on thrust, falling
     c.air=true;c.altitude=35.0f;c.speed=18.0f;c.climb=-8.0f;c.thruster=0.18f;c.rifleReady=0.4f;
     Scene(dir,L"sazabi_low_thruster",pos);

@@ -607,6 +607,7 @@
     float sazabiGravity=20.0f;      // m/s^2 falling with the thrusters off
     float sazabiTurn=110.0f;        // deg/s at the full right stick
     float sazabiMouseTurn=0.6f;     // deg of turn / aim per unit of the mouse's frame movement
+    bool sazabiUnlimitedFlight=true; // unlimited player boost and climb
     float sazabiThrusterSec=8.0f;   // s of boost or climb a full gauge holds
     float sazabiThrusterRegen=0.4f; // of a full gauge a second, on its feet (three times that just after landing)
     bool sazabiInvertAim=false;     // the aim's up and down the other way
@@ -1223,6 +1224,7 @@
     n.sazabiGravity=ReadFloat(L"SazabiGravity",n.sazabiGravity);
     n.sazabiTurn=ReadFloat(L"SazabiTurn",n.sazabiTurn);
     n.sazabiMouseTurn=ReadFloat(L"SazabiMouseTurn",n.sazabiMouseTurn);
+    n.sazabiUnlimitedFlight=ReadBool(L"SazabiUnlimitedFlight",n.sazabiUnlimitedFlight);
     n.sazabiThrusterSec=ReadFloat(L"SazabiThrusterSec",n.sazabiThrusterSec);
     n.sazabiThrusterRegen=ReadFloat(L"SazabiThrusterRegen",n.sazabiThrusterRegen);
     n.sazabiInvertAim=ReadBool(L"SazabiInvertAim",n.sazabiInvertAim);
