@@ -6,6 +6,7 @@
 #include <cstdint>
 
 namespace crew {
+void PrismCry(const float* pos) noexcept;
 void InsectCue(const float* pos,bool snap) noexcept;
 void ResetJets() noexcept;        // jet.cpp (and the dolls, the walls learned)
 // An aircraft the plugin spawns for the player's side (jet_spawn.cpp): its durability scaled to the mission's difficulty

@@ -38,7 +38,7 @@ inline float ShotPower(float blast,float damage,float speed,bool vehicle,bool& l
 }
 
 struct LayerDescs {
-    int pollen=-1,amber=-1,fleck=-1,flame=-1;
+    int pollen=-1,amber=-1,fleck=-1,flame=-1,mist=-1,crimson=-1;
     int flash=-1,ring=-1,groundDust=-1,muzzleSmoke=-1,hot=-1,ion=-1,wisp=-1;
     int fireball=-1,dirt=-1,black=-1,debris=-1,residual=-1,bigDust=-1;
     int collapseDust=-1,collapsePlume=-1,chips=-1,crackPuff=-1;   // a building's collapse (CollapseEvent)
@@ -205,6 +205,14 @@ LayerDescs RegisterLayers(P& pool) noexcept {
         Rgb(d.color0,1.f,.67f,.19f);Rgb(d.color1,.83f,.095f,.02f);
         d.emissive=3.f;
         l.flame=pool.Register(d);
+        d.lifeMin=.38f;d.lifeMax=.71f;d.drag=2.3f;d.buoyancy=.6f;
+        d.alpha=Keys({{0,.12f},{.15f,.48f},{1,0}});
+        Rgb(d.color0,1.f,.08f,.19f);Rgb(d.color1,.38f,.015f,.14f);
+        l.crimson=pool.Register(d);
+        d.lifeMin=.76f;d.lifeMax=1.43f;d.buoyancy=1.2f;
+        d.alpha=Keys({{0,0},{.21f,.23f},{1,0}});
+        Rgb(d.color0,.32f,.91f,1.f);Rgb(d.color1,.54f,.29f,.94f);
+        l.mist=pool.Register(d);
     }
     return l;
 }

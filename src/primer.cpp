@@ -78,8 +78,8 @@ constexpr float kBloodHitMax=4.0f,kBloodHitPerDamage=0.1f,kBloodHitMin=0.01f,kBl
 constexpr float kWritheYaw=0.45f,kWritheYawHz=1.7f;
 constexpr float kWritheDrag=1.2f;   // headless front: horizontal drag per second
 // The dragonfly.
-constexpr float kHuntSpeed=145.f,kDartSpeed=175.f;
-constexpr ULONGLONG kDartMs=2250;
+constexpr float kHuntSpeed=64.f,kDartSpeed=47.f;
+constexpr ULONGLONG kDartMs=1350;
 constexpr float kPreyRange=1500.0f,kAirborne=6.0f;  // m: prey taken from this far; the player flies this far up
 
 bool IsCentipede(const Jet& j) noexcept { return j.role==Role::centipede; }
@@ -659,11 +659,17 @@ void WingDrive(Jet& j,unsigned char* v,const float* pos,const float* goal,float 
     HoldOffGround(j,pos,GroundClearance(pos),dt,ms,royal ? 56.f : dragon ? (pounce ? 3.2f : 8.f) : j.role==Role::butterfly ? 14.f : 29.f);
     const float* basis=reinterpret_cast<const float*>(v+kMatrix);
     float forward[3]={m.vel[0],m.vel[1]*.64f,m.vel[2]};
+    // Insects can backpedal and sidestep without turning their back on prey.
+    if(IsMoth(j.role) && j.primer.hunt) {
+        for(int i=0;i<3;++i)forward[i]=j.primer.diveTo[i]-pos[i];
+        const float horizontalLook=std::hypot(forward[0],forward[2]);
+        forward[1]=Clamp(forward[1],-.48f*horizontalLook,.48f*horizontalLook);
+    }
     if(Len(forward)<4.f)for(int i=0;i<3;++i)forward[i]=basis[i+8];
     if(!Normalize(forward))return;
     float right[3]={forward[2],0,-forward[0]};
     if(!Normalize(right))return;
-    const float roll=Clamp(Dot(right,m.acc)/(limit*.84f),-.88f,.88f);
+    const float roll=Clamp(Dot(right,m.acc)/(limit*2.2f),-.32f,.32f);
     const float trim=.06f*std::sin(j.primer.phase-.55f);
     float up[3]={right[0]*roll,1.f,right[2]*roll};
     const float d=Dot(up,forward);
@@ -672,17 +678,17 @@ void WingDrive(Jet& j,unsigned char* v,const float* pos,const float* goal,float 
     BodyAttitude(v,forward,up,dragon ? 5.f : 2.7f,KindOf(j).roll,m.omega);
 }
 
-// The moth commits to a fixed corridor. The player can step out from under
-// the scales once the wings rise. No retargeting until the climb is complete.
+// Hover about the prey at its actual height. Each wingbeat sends a
+// fan toward a fixed point; the cloud never corrects for a later dodge.
 void MothFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) noexcept {
     auto& s=j.primer;
     const bool heavy=j.role==Role::emperor;
     const bool butterfly=j.role==Role::butterfly;
     const float change=s.provoked ? Clamp(static_cast<float>(ms-s.angerAt)/1250.f,0.f,1.f) : 0.f;
-    const float speed=heavy ? 46.f : butterfly ? (change<1.f ? 12.f : 92.f) : 105.f;
+    float speed=heavy ? 39.f : butterfly ? (change<1.f ? 12.f : 76.f) : 68.f;
     const float clear=heavy ? 91.f : butterfly ? 52.f : 48.f;
-    const float reach=heavy ? 80.0f : 52.0f;
-    float aim[3],goal[3];
+
+    float aim[3]{},goal[3];
     const bool active=(!butterfly || change>=1.f) && PlayerAim(aim,ms);
     if(!active) {
         s.hunt=0;
@@ -694,33 +700,27 @@ void MothFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) n
             OnGround(goal,27.f+6.f*std::sin(2.f*t)+change*25.f);
         } else goal[1]+=clear+20.f;
     } else {
-        if(s.hunt==2 && ms-s.huntAt>(heavy ? 5500ull : 3800ull))s.hunt=0;
-        if(!s.hunt && HorizDist(pos,aim)<210.0f) {
-            float dir[3]={aim[0]-pos[0],0.0f,aim[2]-pos[2]};
-            if(!Normalize(dir)){dir[0]=std::cos(s.seed);dir[2]=std::sin(s.seed);}
-            std::memcpy(s.dartTo,dir,12);
-            std::memcpy(s.diveTo,aim,12);
-            s.hunt=1;s.huntAt=ms;
-        }
-        std::memcpy(goal,s.hunt ? s.diveTo : aim,12);
-        if(s.hunt) {
-            const float along=(pos[0]-s.diveTo[0])*s.dartTo[0]+(pos[2]-s.diveTo[2])*s.dartTo[2];
-            if(s.hunt==1 && (along>reach || ms-s.huntAt>12000)) {s.hunt=2;s.huntAt=ms;}
-            const float turn=s.hunt==2 ? (s.seed<5.0f ? 150.0f : -150.0f) : 0.0f;
-            goal[0]+=320.0f*s.dartTo[0]-turn*s.dartTo[2];
-            goal[2]+=320.0f*s.dartTo[2]+turn*s.dartTo[0];
-        }
-        // Start descending on the outbound leg. At hawk speed the approach
-        // alone is too short for Hover to settle from the top of the climb.
-        const float crest=heavy ? 78.0f : 48.0f;
-        const float climb=s.hunt==2 ? Clamp(1.0f-static_cast<float>(ms-s.huntAt)/(heavy ? 5500.0f : 3800.0f),0.0f,1.0f) : 0.0f;
-        // Sample the release point, not a rooftop 320 m beyond it.
-        float ground[3]={s.hunt==1 ? s.diveTo[0] : pos[0],pos[1],s.hunt==1 ? s.diveTo[2] : pos[2]};
-        OnGround(ground,clear+crest*climb);
-        goal[1]=ground[1];
+        const float dist=HorizDist(pos,aim);
+        const float t=static_cast<float>(ms%600000)*.001f;
+        const float pulse=.5f+.5f*std::sin(t*(butterfly ? 2.6f : 1.3f)+s.seed);
+        const float surge=pulse*pulse*pulse;
+        const float radius=butterfly ? 49.f-32.f*surge : heavy ? 36.f : 43.f-21.f*surge;
+        if(!s.hunt)s.orbit=std::atan2(pos[2]-aim[2],pos[0]-aim[0]);
+        s.hunt=1;
+        s.orbit+=dt*(s.seed<5.f ? 1.f : -1.f)*(butterfly ? .92f+surge : heavy ? .26f : .67f);
+        goal[0]=aim[0]+radius*std::cos(s.orbit);
+        goal[2]=aim[2]+radius*std::sin(s.orbit);
+        const float floor=GroundClearance(player.pos);
+        const bool airborne=floor!=kNoGround && floor>kAirborne;
+        goal[1]=aim[1]+(airborne ? 7.f+10.f*std::sin(t*1.8f+s.seed) :
+                       butterfly ? 36.f-17.f*surge : clear+9.f*pulse);
+        OverGround(goal,butterfly ? 16.f : heavy ? 56.f : 29.f);
+        if(dist<85.f)speed*=.58f+.42f*surge;
+        float velocity[3];
+        PlayerVelocity(velocity);
+        for(int i=0;i<3;++i)s.diveTo[i]=aim[i]+Clamp(.32f*velocity[i],-9.f,9.f);
     }
     WingDrive(j,v,pos,goal,speed,dt,ms);
-    const bool passing=s.hunt==1 && HorizDist(pos,s.diveTo)<reach;
     s.curl=Clamp(s.curl+(s.hunt==1 ? 1.8f : -1.3f)*dt,0.0f,1.0f);
     s.phase=std::fmod(s.phase+2.0f*kPi*(butterfly ? .82f+1.43f*change : primer::MothRate(heavy))*(1.f-.11f*s.curl)*dt,2.0f*kPi);
     float a[kPrimerParts]{},b[kPrimerParts]{};
@@ -733,21 +733,22 @@ void MothFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) n
         float scale[kPrimerParts];
         for(float& size:scale)size=1.f;
         primer::ButterflyPose(s.phase,change,a,b,scale);
-        if(!s.provoked && ms>=s.nextCast[1]) {
-            s.nextCast[1]=ms+95;
-            insects::Glimmer(pos,reinterpret_cast<const float*>(v+kMatrix),a[1],s.phase/(2.f*kPi));
+        if(ms>=s.nextCast[1] && (!s.provoked || change>=1.f)) {
+            s.nextCast[1]=ms+(s.provoked ? 60 : 95);
+            insects::Glimmer(pos,reinterpret_cast<const float*>(v+kMatrix),a[s.provoked ? primer::kMothCount+1 : 1],s.phase/(2.f*kPi),s.provoked);
         }
         Pose(j,v,primer::kMothBones,primer::kButterflyCount,a,b,scale);
     } else Pose(j,v,primer::kMothBones,primer::kMothCount,a,b,nullptr);
-    const bool shed=Cfg().primerFire && passing && s.posed && s.curl>.65f;
+    const float offset[3]={aim[0]-pos[0],aim[1]-pos[1],aim[2]-pos[2]};
+    const bool shed=Cfg().primerFire && active && s.posed && Len(offset)<210.f;
     v[kFireGun]=v[kFireMissile]=0;
     s.fired=0;
     if(shed && ms>=s.nextCast[0]) {
-        s.nextCast[0]=ms+(heavy ? 500 : butterfly ? 190 : 260);
-        s.fired=insects::Shed(v,pos,reinterpret_cast<const float*>(v+kMatrix),j.m.vel,heavy || butterfly,s.phase) ? 1 : 0;
+        s.nextCast[0]=ms+(heavy ? 420 : butterfly ? 112 : 255);
+        s.fired=insects::Shed(v,pos,reinterpret_cast<const float*>(v+kMatrix),s.diveTo,heavy,butterfly,s.phase) ? 1 : 0;
         if(Cfg().primerTrace)Log("PRIMER pollen %s shed=%d",KindOf(j).name,s.fired);
     }
-    s.what=!active ? "patrol" : s.hunt==2 ? "climb" : passing ? "scales" : s.hunt ? "pass" : "approach";
+    s.what=!active ? "patrol" : shed ? "scales" : "stalk";
     Debug(j,v,s.what,s.fired!=0,ms);
 }
 
@@ -825,14 +826,14 @@ void DragonflyFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
                 }
                 if(Cfg().primerTrace)Log("PRIMER grip gap=%.1f contact=%d damage=%d",miss,catchable,s.fired);
                 const float x=s.dartTo[0],z=s.dartTo[2];
-                s.dartTo[0]=pos[0]+235.f*x-105.f*side*z;
-                s.dartTo[2]=pos[2]+235.f*z+105.f*side*x;
-                s.dartTo[1]=pos[1]+64.f;
+                s.dartTo[0]=pos[0]+14.f*x-36.f*side*z;
+                s.dartTo[2]=pos[2]+14.f*z+36.f*side*x;
+                s.dartTo[1]=pos[1]+22.f;
                 s.hunt=2;s.huntAt=ms;
             }
         }
         if(s.hunt==3) {
-            for(int i=0;i<3;++i)goal[i]=s.diveTo[i]+s.dartTo[i]*72.f;
+            for(int i=0;i<3;++i)goal[i]=s.diveTo[i]+s.dartTo[i]*8.f;
             if(!prey.air) {
                 const float remaining=HorizDist(pos,s.diveTo);
                 goal[1]+=Clamp((remaining-13.f)*.19f,0.f,20.f);
@@ -846,13 +847,13 @@ void DragonflyFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG 
             for(int i=0;i<3;++i)goal[i]=prey.pos[i]+lead*prey.vel[i];
             goal[1]+=prey.air ? 10.f : Clamp(dist*.12f,8.f,35.f);
             if(!prey.air && !s.hunt && HorizDist(pos,prey.pos)<=48.f) {
-                // Too close for a dive. Fly through and set up another run.
-                s.dartTo[0]=pos[0]+175.f*basis[8];
-                s.dartTo[1]=pos[1]+42.f;
-                s.dartTo[2]=pos[2]+175.f*basis[10];
+                // Back away diagonally and climb before the next lunge.
+                s.dartTo[0]=pos[0]-53.f*basis[8]+22.f*side*basis[0];
+                s.dartTo[1]=pos[1]+18.f;
+                s.dartTo[2]=pos[2]-53.f*basis[10]+22.f*side*basis[2];
                 s.hunt=2;s.huntAt=ms;
             }
-            if(s.hunt==1)speed=prey.air ? 52.f : 35.f;
+            if(s.hunt==1)speed=prey.air ? 21.f : 8.f;
             s.what=s.hunt==1 ? "flare" : "hunt";
         }
     }
@@ -980,7 +981,7 @@ void PrimerFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms)
         state.provoked=true;
         state.angerAt=ms;
         state.hunt=0;
-        InsectCue(pos,true);
+        PrismCry(pos);
     }
     PrimerTeam(v,j.role==Role::butterfly && !state.provoked ? kTeamNeutral : kTeamEnemy);
     j.m.ready=true;

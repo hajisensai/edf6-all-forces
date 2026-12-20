@@ -22,7 +22,8 @@ struct Cloud {
     WeakRef owner;
     float p[3],v[3],phase;
     unsigned age=0;
-    bool heavy;
+    bool heavy,frenzy;
+    unsigned arrival;
 };
 std::list<Cloud> clouds;
 
@@ -69,11 +70,11 @@ void Burn() noexcept {
         else ++it;
     }
 }
-unsigned serial=0;
+
 void Scatter(const Cloud& c,bool landed) noexcept {
     const float radius=(c.heavy ? 2.6f : 1.65f)+.012f*c.age;
     gpufx::ModelPuffEvent e{};
-    e.kind=c.heavy ? gpufx::ModelPuff::amber : gpufx::ModelPuff::pollen;
+    e.kind=c.frenzy ? gpufx::ModelPuff::crimson : c.heavy ? gpufx::ModelPuff::amber : gpufx::ModelPuff::pollen;
     e.count=landed ? 11 : 3;
     e.spread=radius*(landed ? 1.45f : .77f);
     e.size=radius*(landed ? .87f : .54f);
@@ -83,8 +84,8 @@ void Scatter(const Cloud& c,bool landed) noexcept {
     }
     if(landed) { e.pos[1]+=1.45f;e.vel[1]=1.8f; }
     gpufx::QueueModelPuff(e);
-    e.kind=gpufx::ModelPuff::fleck;
-    e.count=landed ? 29 : 17;
+    e.kind=c.frenzy ? gpufx::ModelPuff::crimson : gpufx::ModelPuff::fleck;
+    e.count=landed ? 14 : 5;
     e.size=c.heavy ? .23f : .16f;
     e.spread*=1.3f;
     e.vel[0]+=2.f*std::sin(c.phase+c.age*.14f);
@@ -93,9 +94,9 @@ void Scatter(const Cloud& c,bool landed) noexcept {
 }
 }
 
-void Glimmer(const float* pos,const float* basis,float beat,float progress) noexcept {
+void Glimmer(const float* pos,const float* basis,float beat,float progress,bool frenzy) noexcept {
     // A sweep of reflected light from the hinge to the leading edge.
-    const float span=2.f+15.f*progress;
+    const float span=2.f+(frenzy ? 26.f : 15.f)*progress;
     for(int sign=-1;sign<=1;sign+=2) {
         gpufx::ModelPuffEvent e{};
         for(int i=0;i<3;++i) {
@@ -103,8 +104,12 @@ void Glimmer(const float* pos,const float* basis,float beat,float progress) noex
             e.pos[i]=pos[i]+outward*span+basis[i+8]*(1.7f+span*.45f);
             e.vel[i]=outward*2.4f-basis[i+8]*1.3f;
         }
-        e.kind=gpufx::ModelPuff::fleck;
-        e.count=3;e.spread=.62f;e.size=.15f+.12f*progress;
+        e.kind=frenzy ? gpufx::ModelPuff::crimson : gpufx::ModelPuff::mist;
+        e.count=2;e.spread=1.25f;e.size=1.8f;
+        gpufx::QueueModelPuff(e);
+        if(frenzy)continue;
+        for(int i=0;i<3;++i)e.pos[i]=pos[i]+basis[i]*sign*1.1f-basis[i+8]*(1.f+6.f*progress);
+        e.count=2;e.spread=.58f;e.size=1.35f;
         gpufx::QueueModelPuff(e);
     }
 }
@@ -117,32 +122,32 @@ void Unfurl(const float* pos,const float* basis) noexcept {
             e.pos[k]=pos[k]+basis[k]*static_cast<float>(i)*1.75f;
             e.vel[k]=basis[k]*static_cast<float>(i)*3.2f+basis[k+4]*5.f;
         }
-        e.spread=1.55f;e.size=2.6f;e.count=3;e.kind=gpufx::ModelPuff::amber;
+        e.spread=1.55f;e.size=2.6f;e.count=3;e.kind=gpufx::ModelPuff::crimson;
         gpufx::QueueModelPuff(e);
         e.size=.19f;e.count=14;e.kind=gpufx::ModelPuff::fleck;
         gpufx::QueueModelPuff(e);
     }
 }
 
-bool Shed(unsigned char* owner,const float* pos,const float* right,const float* velocity,bool heavy,float phase) noexcept {
-    if(clouds.size()+3>144 || !edf41c::Ready())return false;
-    const float width=heavy ? 8.f : 4.f;
-    for(int side=-1;side<=1;++side) {
-        try { clouds.emplace_back(); } catch(const std::bad_alloc&) { return false; }
-        auto& c=clouds.back();
-        c.owner=ObjRef::Of(owner);
-        c.phase=phase+side*1.83f;
-        c.heavy=heavy;
-        for(int i=0;i<3;++i) {
-            c.p[i]=pos[i]+right[i]*width*side;
-            c.v[i]=velocity[i]*.16f+right[i]*side*3.f;
-        }
-        c.p[1]-=heavy ? 4.f : 2.7f;
-        c.v[1]=-4.f;
-        c.age=serial++%3;
-        Scatter(c,false);
+bool Shed(unsigned char* owner,const float* pos,const float* right,const float* target,bool heavy,bool frenzy,float phase) noexcept {
+    if(clouds.size()>=256 || !edf41c::Ready())return false;
+    try { clouds.emplace_back(); } catch(const std::bad_alloc&) { return false; }
+    auto& c=clouds.back();
+    c.owner=ObjRef::Of(owner);
+    c.phase=phase;
+    c.heavy=heavy;c.frenzy=frenzy;
+    const float side=std::sin(phase)>=0.f ? 1.f : -1.f;
+    const float width=frenzy ? 14.f : heavy ? 8.f : 5.f;
+    float distance2=0.f;
+    for(int i=0;i<3;++i) {
+        c.p[i]=pos[i]+right[i]*width*side;
+        c.v[i]=target[i]-c.p[i]+right[i]*3.f*std::sin(2.f*phase);
+        distance2+=c.v[i]*c.v[i];
     }
-    InsectCue(pos,false);
+    c.arrival=static_cast<unsigned>(std::fmax(18.f,std::sqrt(distance2)*(frenzy ? .84f : 1.16f)));
+    for(float& speed:c.v)speed*=60.f/static_cast<float>(c.arrival);
+    Scatter(c,false);
+    if(!frenzy)InsectCue(pos,false);
     return true;
 }
 
@@ -195,26 +200,22 @@ void Tick() noexcept {
             it=clouds.erase(it);
             continue;
         }
-        const float angle=c.phase+.047f*c.age;
-        c.v[0]+=(2.8f*std::sin(angle)-c.v[0])*.033f;
-        c.v[2]+=(2.8f*std::cos(angle)-c.v[2])*.033f;
-        c.v[1]+=((c.heavy ? -22.f : -15.f)-c.v[1])*.042f;
         const float next[3]={c.p[0]+c.v[0]/60.f,c.p[1]+c.v[1]/60.f,c.p[2]+c.v[2]/60.f};
         float hit[3];
-        if(MapFixedRay(c.p,next,hit)>=0.f) {
-            for(int i=0;i<3;++i)c.p[i]=hit[i];
-            c.p[1]+=.45f;
+        const bool blocked=MapFixedRay(c.p,next,hit)>=0.f;
+        if(blocked || c.age>=c.arrival) {
+            for(int i=0;i<3;++i)c.p[i]=blocked ? hit[i] : next[i];
             Scatter(c,true);
             const bool applied=IsOnlineAuthority(c.owner.Obj()) &&
-                edf41c::QuietBlast(c.owner.Obj(),c.p,c.heavy ? 8.f : 6.f,c.heavy ? 24.f : 15.f);
+                edf41c::QuietBlast(c.owner.Obj(),c.p,c.heavy ? 8.f : 6.f,c.frenzy ? 6.f : c.heavy ? 24.f : 15.f);
             if(Cfg().primerTrace)Log("POLLEN landed heavy=%d ticks=%u applied=%d",c.heavy,c.age,applied);
             it=clouds.erase(it);
             continue;
         }
         for(int i=0;i<3;++i)c.p[i]=next[i];
-        if(c.age%6==0)Scatter(c,false);
+        if(c.age%(c.frenzy ? 3 : 5)==0)Scatter(c,false);
         ++it;
     }
 }
-void Reset() noexcept { flames.clear();clouds.clear();serial=0; }
+void Reset() noexcept { flames.clear();clouds.clear(); }
 } // namespace crew::insects
