@@ -22,7 +22,7 @@
 // it, a building, or the aim pitched up (the eye swung 20 m under the soles) put the camera in the ground.)
 
 constexpr float kViewUp=14.8f,kViewBack=45.0f,kViewSide=11.0f,kViewRise=1.0f,kViewFloor=3.0f;
-constexpr float kViewMargin=2.0f,kViewLeast=8.0f,kViewOut=3.0f;
+constexpr float kViewMargin=2.0f,kViewOut=3.0f;
 constexpr ULONGLONG kViewFresh=250;   // ms: a published view older than this is no longer the Sazabi's (the stock camera)
 constexpr ULONGLONG kCentredMs=200;   // ms: the hook placed the camera this recently: the HUD's reticle is the centre
 
@@ -107,7 +107,7 @@ void ViewRay(const View& w,const float* origin,float* eye,float* dir) noexcept {
 // The boom for this frame (the game thread: the map's rays are its own), kept in the mech for ViewOf.
 void Boom(Mech& m,float dt) noexcept {
     if(!m.rootOk)return;
-    if(!(m.viewBack>0.0f)){m.viewBack=kViewBack;m.viewSide=kViewSide;}
+    if(m.viewBack<0.0f){m.viewBack=kViewBack;m.viewSide=kViewSide;}
     const float* o=m.root+12;
     const float cp=std::cos(m.aimPitch);
     const float dir[3]={std::sin(m.heading)*cp,std::sin(m.aimPitch),std::cos(m.heading)*cp};
@@ -117,12 +117,12 @@ void Boom(Mech& m,float dt) noexcept {
     for(int k=0;k<3;++k)to[k]=pivot[k]+right[k]*kViewSide;
     float d=MapRay(pivot,to,hit);
     const float side=d>=0.0f ? std::fmax(0.0f,d-kViewMargin) : kViewSide;
-    float from[3];
-    for(int k=0;k<3;++k){from[k]=pivot[k]+right[k]*side;to[k]=from[k]-dir[k]*kViewBack;}
-    d=MapRay(from,to,hit);
-    const float back=d>=0.0f ? std::fmax(kViewLeast,d-kViewMargin) : kViewBack;
-    // in at once (never through the wall), out again eased (no pumping on rough ground)
     m.viewSide=side<m.viewSide ? side : m.viewSide+(side-m.viewSide)*std::fmin(1.0f,kViewOut*dt);
+    float from[3];
+    for(int k=0;k<3;++k){from[k]=pivot[k]+right[k]*m.viewSide;to[k]=from[k]-dir[k]*kViewBack;}
+    d=MapRay(from,to,hit);
+    const float back=d>=0.0f ? std::fmax(0.0f,d-kViewMargin) : kViewBack;
+    // in at once (never through the wall), out again eased (no pumping on rough ground)
     m.viewBack=back<m.viewBack ? back : m.viewBack+(back-m.viewBack)*std::fmin(1.0f,kViewOut*dt);
     float eye[3];
     for(int k=0;k<3;++k)eye[k]=pivot[k]+right[k]*m.viewSide-dir[k]*m.viewBack;
@@ -145,7 +145,7 @@ View ViewOf(const Mech& m) noexcept {
             return w;
         }
     }
-    if(m.viewBack>0.0f){w.back=m.viewBack;w.side=m.viewSide;w.floor=m.viewFloor;}
+    if(m.viewBack>=0.0f){w.back=m.viewBack;w.side=m.viewSide;w.floor=m.viewFloor;}
     else w.floor=m.root[13]-(m.fl.air && m.feetClear!=kNoGround ? m.feetClear : 0.0f)+kViewFloor;
     return w;
 }

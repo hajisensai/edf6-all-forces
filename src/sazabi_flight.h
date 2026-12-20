@@ -34,6 +34,7 @@ constexpr float kCoolSec=0.6f,kLandRegen=3.0f,kLandRegenSec=1.0f;
 constexpr float kMostFall=60.0f;
 
 struct Params {
+    bool unlimited=false;
     float walk=12.0f,run=26.0f,fly=48.0f,boost=60.0f,climb=24.0f,gravity=20.0f,thrusterSec=8.0f,regen=0.4f;
 };
 struct Input {
@@ -85,6 +86,7 @@ inline void Toward(State& st,const float* want,float accel,float dt) {
 // One step of `dt` s.
 inline Events Step(State& st,const Input& in,float heading,float feet,float dt,const Params& p) {
     Events ev{};
+    if(p.unlimited){st.gauge=1.0f;st.overheat=false;}
     float dir[3];
     const float mag=StickDir(in,heading,dir);
     const float fwd[3]={std::sin(heading),0.0f,std::cos(heading)};
@@ -97,7 +99,7 @@ inline Events Step(State& st,const Input& in,float heading,float feet,float dt,c
         const float b=p.boost*kBurst;
         const float along=st.vel[0]*st.boostDir[0]+st.vel[2]*st.boostDir[2];
         if(along<b){st.vel[0]=st.boostDir[0]*b;st.vel[2]=st.boostDir[2]*b;}
-        Burn(st,kBurstCost);
+        if(!p.unlimited)Burn(st,kBurstCost);
         ev.burst=true;
     }
     st.boosting=in.boost && !st.overheat && st.gauge>0.0f;
@@ -106,7 +108,7 @@ inline Events Step(State& st,const Input& in,float heading,float feet,float dt,c
         if(ascendPress && canBurn) {   // a jump
             st.air=true;
             st.vel[1]=p.climb*kJump;
-            Burn(st,kJumpCost);
+            if(!p.unlimited)Burn(st,kJumpCost);
             ev.jumped=true;
         } else if(feet==kNoGround || feet>kOffGround) {
             st.air=true;   // walked off a ledge
@@ -124,7 +126,7 @@ inline Events Step(State& st,const Input& in,float heading,float feet,float dt,c
         if(st.climbing) {
             const float want=p.climb*in.ascend;
             st.vel[1]+=(want-st.vel[1])*std::fmin(1.0f,kClimbTake*dt);
-            Burn(st,in.ascend*dt/p.thrusterSec);
+            if(!p.unlimited)Burn(st,in.ascend*dt/p.thrusterSec);
         } else if(st.boosting) {   // a boost in the air holds its height
             st.vel[1]+=(0.0f-st.vel[1])*std::fmin(1.0f,kHoldTake*dt);
         } else {
@@ -136,7 +138,7 @@ inline Events Step(State& st,const Input& in,float heading,float feet,float dt,c
     if(st.boosting) {
         const float want[3]={st.boostDir[0]*p.boost,0.0f,st.boostDir[2]*p.boost};
         Toward(st,want,kBoostAccel,dt);
-        Burn(st,dt/p.thrusterSec);
+        if(!p.unlimited)Burn(st,dt/p.thrusterSec);
     } else {
         const float top=st.air ? p.fly : mag<=kWalkShare ? p.walk*mag/kWalkShare :
                         p.walk+(mag-kWalkShare)/(1.0f-kWalkShare)*(p.run-p.walk);

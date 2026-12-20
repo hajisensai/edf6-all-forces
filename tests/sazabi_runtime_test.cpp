@@ -57,7 +57,8 @@ void FlareFlames(const unsigned char*,const float (*)[3],const float (*)[3],int,
 PluginBody BodyOf(const void*) noexcept { return PluginBody::sazabi; }
 bool Body506Ok() noexcept { return true; }
 bool BoardingRequest(unsigned char*) noexcept { return false; }
-bool DrillCharge(const unsigned char*,const float*,const float*,float) noexcept { return false; }
+int axeHits=0;
+bool DrillCharge(const unsigned char*,const float*,const float*,float) noexcept { ++axeHits;return true; }
 bool EmcRoundReady(EmcRound) noexcept { return false; }
 RoundObj EmcFire(EmcRound,const unsigned char*,const float*,const float*,float damage) noexcept {
     ++emcCalls;if(damage>0)++damageCalls;return {};
@@ -133,6 +134,44 @@ int main() {
     Put<void*>(assistVehicle,kSeats,assistSeat);
     Mech assisted{};assisted.rootOk=true;
     for(int i=0;i<16;++i)assisted.root[i]=assisted.rootInv[i]=i%5==0 ? 1.0f : 0.0f;
+    {
+        Mech m=assisted;
+        testMapHit=1;Boom(m,0.016f);
+        Check(ViewOf(m).back==0 && ViewOf(m).side==0,"tight wall retracts to pivot");
+        testMapHit=-1;Boom(m,0.016f);
+        Check(m.viewBack>0 && m.viewBack<5 && std::fabs(lastRayFrom[0]+m.viewSide)<0.001f,"ease at actual shoulder");
+        m.fl.air=true;m.fl.vel[2]=-40;Animate(m,0.1f,true);
+        Check(m.pose.lean<0,"reverse flight leans back");
+        m.fl.vel[2]=0;m.fl.vel[0]=40;Animate(m,0.1f,true);
+        Check(m.pose.bank>0,"strafe banks with motion");
+        visibleCount=2;
+        for(int i=0;i<2;++i) {
+            visibleObjects[i]=objects[i];visiblePositions[i][1]=9;visiblePositions[i][2]=24.0f+i;
+        }
+        ArmsInput axe{};axe.melee=true;
+        Tomahawk(m,assistVehicle,axe,0.016f);
+        Check(m.arms.axeTarget.obj==objects[0] && m.fl.vel[2]>0,"start lunge");
+        visiblePositions[1][2]=8;visiblePositions[0][2]=12;
+        axe.melee=false;
+        m.rigOk=true;
+        auto& edge=m.posed.modelPos[sazabi::kAxeBlade];
+        edge[0]=-12;edge[1]=9;edge[2]=12;
+        for(int i=0;i<30 && !m.arms.struck;++i) {
+            Tomahawk(m,assistVehicle,axe,0.016f);
+            if(m.arms.whooshed)edge[0]=12;
+            SweepAxe(m,assistVehicle);
+        }
+        Check(axeHits==1 && m.arms.axePoint[2]==12 && m.arms.hitStop>0,"one cut stays on first target");
+        const float frozen=m.arms.swing;
+        axe.melee=true;Tomahawk(m,assistVehicle,axe,0.016f);
+        Check(m.arms.swing==frozen && m.arms.queued,"buffer combo during impact");
+        axe.melee=false;visibleObjects[0]=objects[1];
+        for(int i=0;i<80;++i){Tomahawk(m,assistVehicle,axe,0.016f);SweepAxe(m,assistVehicle);}
+        Check(axeHits==1 && !m.arms.axeTarget.obj && At<LONG>(targetControls[0],0xC)==1,"no transfer or leaked weak");
+        testMapHit=1;axe.melee=true;Tomahawk(m,assistVehicle,axe,0.016f);
+        Check(!m.arms.axeTarget.obj,"wall blocks lunge");
+        testMapHit=-1;
+    }
     config.sazabiAimAssist=true;config.sazabiAssistPull=0;
     float eye[3],dir[3];ViewRay(ViewOf(assisted),assisted.root+12,eye,dir);
     visibleCount=kMostTargets+1;
@@ -294,7 +333,9 @@ int main() {
     Check(Near(lastRayFrom,eye) && Near(lastRayEnd,aimedPoint) && Near(c0.arms.aim,aimedPoint),"production FP Aim fires its ray from the physical monoeye");
     AssistSeen seen{};Gather(c0,cameraVehicles[0],0.4f,800.0f,&seen);
     Check(Near(seen.eye,eye) && Near(seen.dir,dir),"production FP assist gathers from the same eye and direction as Aim");
-    fpRequests[0]=false;PublishView(c0,cameraVehicles[0]);const View third=ViewOf(c0);float thirdEye[3],thirdDir[3];
+    PublishCue(c0);Check(cue.firstPerson && cue.heading==c0.heading,"monoeye publishes heading to the flight display");
+    fpRequests[0]=false;PublishCue(c0);Check(!cue.firstPerson,"third person removes visor tape");
+    PublishView(c0,cameraVehicles[0]);const View third=ViewOf(c0);float thirdEye[3],thirdDir[3];
     ViewRay(third,c0.root+12,thirdEye,thirdDir);
     Check(!third.cockpit && !Near(thirdEye,eye) && Near(thirdDir,dir),"third person restores the original shoulder boom while keeping the same aim direction");
     Check(!SazabiFirstPersonFrame(cameraVehicles[0],0,cameraFrame),"third-person request does not rewrite a cockpit frame");

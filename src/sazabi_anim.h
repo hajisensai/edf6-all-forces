@@ -450,7 +450,7 @@ inline void Legs(const PoseInput& in,const Anim& a,Pose* p) {
         const Stance& k=kStance[side];
         const float thigh=kCrouchThigh*cr,knee=kCrouchKnee*cr,foot=-kFootFlat*(thigh+knee);
         const int t=side==0 ? kThighL : kThighR;
-        p->rot[t]=Mul(Mul(RotX(k.thighX*feet*kDeg),RotZ(k.thighZ*feet*kDeg)),RotX((thigh+kBoostThigh*a.boost*in.air)*kDeg));
+        p->rot[t]=Mul(Mul(RotX(k.thighX*feet*kDeg),RotZ(k.thighZ*(feet+in.air*(0.45f+0.35f*a.boost))*kDeg)),RotX((thigh+kBoostThigh*a.boost*in.air)*kDeg));
         p->kneeStand[side]=(k.knee*feet+knee+kBoostKnee*a.boost*in.air)*kDeg;
         p->rot[t+1]=RotX(p->kneeStand[side]);
         p->rot[t+2]=Mul(RotX(foot*kDeg),Mul(RotX(k.footX*feet*kDeg),RotZ(k.footZ*feet*kDeg)));
@@ -585,7 +585,9 @@ inline void Torso(const PoseInput& in,float dt,Anim& a,Pose* p) {
     const float aimYaw=Clamp(in.aimYaw,-kMostAimYaw*kDeg,kMostAimYaw*kDeg)*kChestShare*a.ready*(1.0f-a.melee);
     const float breathe=0.6f*std::sin(a.clock*1.3f)*kDeg;
     const float b=a.boost;
-    const float leanF=(a.leanF+in.lean+a.lean*kDeg*a.melee)*(1.0f-b)+kBoostLean*kDeg*b;
+    const float horizontal=std::hypot(in.move[0],in.move[1]);
+    const float forward=Clamp(in.move[1]/std::fmax(horizontal,5.0f),-0.4f,1.0f);
+    const float leanF=(a.leanF+in.lean)*(1.0f-b)+kBoostLean*kDeg*b*forward+a.lean*kDeg*a.melee;
     p->rot[kPelvis]=Mul(RotY(hip),Mul(RotZ(-in.bank-a.leanS),RotX(leanF)));
     const float chestYaw=aimYaw+(kGuardTurn*a.guard+a.twist*a.melee)*kDeg;   // where the chest faces, from the facing
     p->rot[kWaist]=RotY(-hip*0.6f+twist+chestYaw*0.4f);

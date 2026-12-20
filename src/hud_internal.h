@@ -332,6 +332,8 @@ void Ladder(void* drawer,void* ctx,Text* text,const float* vp,float width,float 
 // The heading tape at the top: a tick every 5 degrees within kTapeHalf of the heading (sight::HeadingOf: a compass's,
 // 0 along the world's +Z), the tens numbered, a caret under the middle and the heading under it.
 constexpr float kTapeHalf=30.0f,kTapePx=6.0f;   // degrees either side; pixels a degree (at 1080 lines)
+void HeadingTape(void*,void*,Text*,float,float,float,const PlayerJetSymbols&,Line*,int*) noexcept;
+void Boxes(void*,void*,Text*,float,float,float,float,const wchar_t*,const float*,float,bool,float,Line*,int*,bool) noexcept;
 void Boresight(void* drawer,void* ctx,const float* vp,float width,float height,float s,const float* dir) noexcept;
 void FcsLead(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,const StockArm& a,const float* rgba,
              Line* lines,int* at) noexcept;

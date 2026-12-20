@@ -12,6 +12,10 @@ bool IsSazabi(const void* vehicle) noexcept;
 // The local player's Sazabi as the HUD shows it (sazabi.cpp publishes it each frame on the game thread; hud.cpp reads it,
 // fresh while published in the last steps, step_fresh.h). False with none (not riding one).
 struct SazabiCue {
+    bool firstPerson;
+    float heading;
+    int comboStep;
+    bool unlimited,axeFocus,impact;
     float thruster;          // 0..1 the thrusters' charge
     float rifleReady;        // 0..1 to the beam rifle's next shot (1 ready)
     int missiles;            // shield missiles left
