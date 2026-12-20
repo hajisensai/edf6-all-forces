@@ -395,6 +395,9 @@ pub struct RunResult {
     pub seed: u64,
     pub winner: Outcome,
     pub duration: f32,
+    pub over_window: bool,
+    pub unresolved: bool,
+    pub last_damage: f32,
     pub first_contact: Option<f32>,
     pub firefight: f32,
     /// [阵营][类型]
@@ -678,6 +681,9 @@ impl<'a> Sim<'a> {
                 seed,
                 winner: Outcome::Draw,
                 duration: 0.0,
+                over_window: false,
+                unresolved: false,
+                last_damage: 0.0,
                 first_contact: None,
                 firefight: 0.0,
                 spawned: [vec![0; nt], vec![0; nt]],
@@ -745,12 +751,15 @@ impl<'a> Sim<'a> {
         // 玩家替身在 0 秒出场
         for p in 0..self.c.players.len() {
             let pc = &self.c.players[p];
-            let id = self.spawn_unit(pc.ty, Side::Friend, pc.squad, pc.at, pc.mult, -1, p as i16);
+            let at = if self.c.types[pc.ty].def.flying { pc.at } else { self.grid.spawn_site(pc.at, self.c.cfg.spawn_snap) };
+            let id = self.spawn_unit(pc.ty, Side::Friend, pc.squad, at, pc.mult, -1, p as i16);
             self.player_units.push(id);
         }
-        let steps = (self.c.time_limit / dt).ceil() as u64;
+        let window = (self.c.time_limit / dt).ceil() as u64;
+        let steps = window + (self.c.cfg.followup_seconds / dt).ceil() as u64;
         let mut outcome = None;
         for step in 1..=steps {
+            if step > window { self.res.over_window = true; }
             self.now = step as f32 * dt;
             self.commands();
             self.spawns();
@@ -780,8 +789,18 @@ impl<'a> Sim<'a> {
                 break;
             }
         }
+        self.res.unresolved = outcome.is_none();
+        self.res.over_window |= self.res.unresolved;
         self.res.winner = outcome.unwrap_or(self.c.on_timeout);
         self.res.duration = self.now;
+        if outcome.is_none() && std::env::var_os("EDF6SIM_TRACE").is_some() {
+            eprintln!("pending {}s {}", self.now, self.placements.iter().filter(|p| p.waves_left>0).count());
+            for (i,u) in self.units.iter().enumerate().filter(|(_,u)| u.state==UState::Up).take(60) {
+                eprintln!("{} {} {} hp {:.0}/{:.0} pos {:.1?} target {} los {} goal {:.1?} next {:.1?} speed {}",
+                    i,u.side,self.c.types[u.ty as usize].name,u.hp,u.max_hp,u.pos,u.target,u.target_los,u.path_goal,
+                    u.path.get(u.path_i),self.c.types[u.ty as usize].def.speed);
+            }
+        }
         for u in &self.units {
             if u.state != UState::Dead {
                 self.res.survivors[u.side as usize] += 1;
@@ -832,8 +851,12 @@ impl<'a> Sim<'a> {
                 let ang = self.rng.range(0.0, std::f32::consts::TAU);
                 let rad = p.spread * self.rng.f32().sqrt();
                 let mut at = self.grid.clamp([p.at[0] + rad * ang.cos(), p.at[1] + rad * ang.sin()]);
-                if !c.types[p.ty].def.flying {
-                    at = self.grid.nearest_free(at);
+                let def = &c.types[p.ty].def;
+                let embedded = c.cfg.campaign_clearance && def.flying && def.passive
+                    && self.grid.blocked(at)
+                    && self.grid.obstacles[self.grid.occ[self.grid.index(at)] as usize].height >= def.altitude;
+                if !def.flying || embedded {
+                    at = self.grid.spawn_site(at, c.cfg.spawn_snap);
                 }
                 let _ = k;
                 self.spawn_unit(p.ty, p.side, p.squad, at, p.mult, pi as i32, -1);
@@ -1235,6 +1258,14 @@ impl<'a> Sim<'a> {
             };
             return Drive { mode, at: sq.order.at, radius: goal::K_HOLD_RADIUS };
         }
+        // In the campaign experiment an unassigned squad gets a clearance
+        // objective after combat dies down. Never override a route or a player order.
+        if self.c.cfg.campaign_clearance && !self.c.with_players && self.c.squads[si].side == Side::Friend
+            && sq.goal.base.kind == Kind::None && self.now - self.res.last_damage >= 30.0 {
+            if let Some(at) = self.nearest_unit(sq.top, 1) {
+                return Drive { mode: Mode::Hunt, at, radius: goal::K_GROUP_RADIUS };
+            }
+        }
         let g = sq.goal.current;
         let d = |mode| Drive { mode, at: g.at, radius: g.radius.max(1.0) };
         match g.kind {
@@ -1308,7 +1339,7 @@ impl<'a> Sim<'a> {
         let u = &self.units[i];
         let t = &self.c.types[u.ty as usize];
         let sight = t.def.sight;
-        let focus_threat = u.player >= 0 && self.c.players[u.player as usize].policy == PlayerPolicy::FocusThreat;
+        let focus_threat = u.player >= 0 && matches!(self.c.players[u.player as usize].policy, PlayerPolicy::FocusThreat | PlayerPolicy::Sweep);
         // 最近的若干个候选（按距离），再依次查视线
         let mut cand: [(f32, u32); 6] = [(f32::INFINITY, NONE); 6];
         let mut best_threat: (f32, u32) = (f32::NEG_INFINITY, NONE);
@@ -1431,10 +1462,12 @@ impl<'a> Sim<'a> {
         let (mut dest, mut stop) = (pos, false);
         let mut reviving = false;
         // 救人（友军，会救人的类型）
-        if tdef.revives && u.side == 0 && (tgt == NONE || tdist > 25.0) && self.squad_down[u.squad as usize] > 0 {
+        if tdef.revives && u.side == 0 && (tgt == NONE || tdist > 25.0) && (u.player >= 0 || self.squad_down[u.squad as usize] > 0) {
             let sq = &self.squads[u.squad as usize];
             let mut best: Option<(f32, u32)> = None;
-            for &m in &sq.members {
+            // Player proxies occupy separate command squads but can rescue one another.
+            let candidates = if u.player >= 0 { &self.player_units } else { &sq.members };
+            for &m in candidates {
                 let v = &self.units[m as usize];
                 if v.state == UState::Down {
                     let d = dist2(v.pos, pos);
@@ -1530,11 +1563,19 @@ impl<'a> Sim<'a> {
         let u = &self.units[i];
         let pc = &self.c.players[u.player as usize];
         let main = self.main_squad.map(|s| self.squads[s].center);
+        // If every scout is down, a surviving support player takes over the sweep.
+        let sweep = pc.policy == PlayerPolicy::Sweep || (pc.policy != PlayerPolicy::Hold
+            && self.c.players.iter().any(|p| p.policy == PlayerPolicy::Sweep)
+            && !self.player_units.iter().any(|&j| {
+                let member = &self.units[j as usize];
+                member.state == UState::Up && self.c.players[member.player as usize].policy == PlayerPolicy::Sweep
+            }));
         let anchor = match pc.policy {
             PlayerPolicy::Hold => pc.at,
             _ => main.unwrap_or(pc.at),
         };
-        if u.hp < pc.retreat_hp * u.max_hp {
+        if u.hp < pc.retreat_hp * u.max_hp
+            && (!sweep || (u.target_los && tdist < engage_r * 0.65)) {
             // 后撤到主力身后：从最近的敌人那边退开 30 m
             let mut dest = anchor;
             if let Some(tp) = tpos {
@@ -1553,6 +1594,14 @@ impl<'a> Sim<'a> {
                 } else {
                     (anchor, false)
                 }
+            }
+            None if sweep => {
+                // Radar steers the surrogate only. Firing still requires normal target acquisition and LOS.
+                let nearest = self.squads.iter().zip(&self.c.squads)
+                    .filter(|(sq, def)| sq.alive > 0 && def.side == Side::Enemy)
+                    .map(|(sq, _)| sq.center)
+                    .min_by(|a, b| dist2(u.pos, *a).total_cmp(&dist2(u.pos, *b)));
+                (nearest.unwrap_or(anchor), false)
             }
             None => (self.formation(i, anchor), false),
         }
@@ -1587,7 +1636,31 @@ impl<'a> Sim<'a> {
             if stale {
                 let mut path = std::mem::take(&mut self.units[i].path);
                 path.clear();
-                if self.grid.walkable(pos, dest) {
+                // A flying target above a building is not itself a ground waypoint.
+                // Find a walkable firing position with clear LOS, retaining normal shot checks.
+                let mut approach = None;
+                if u32::MAX != self.units[i].target && !self.units[i].target_los
+                    && !t.weapons.is_empty() && self.grid.blocked(dest) {
+                    let target = &self.units[self.units[i].target as usize];
+                    let height = target.eye + if c.types[target.ty as usize].def.flying { 0.0 } else { self.grid.ground_at(target.pos) };
+                    let range = c.types[ty].max_range.min(t.sight);
+                    let angle = (pos[1]-dest[1]).atan2(pos[0]-dest[0]);
+                    'rings: for fraction in [0.45,0.75,0.95,0.2] {
+                        for k in 0..16 {
+                            let offset = ((k+1)/2) as f32 * if k%2==0 { -1.0 } else { 1.0 };
+                            let (sin,cos) = (angle+offset*std::f32::consts::PI/8.0).sin_cos();
+                            let q = self.grid.clamp([dest[0]+cos*range*fraction,dest[1]+sin*range*fraction]);
+                            if !self.grid.blocked(q) && self.grid.los(q,self.units[i].eye+self.grid.ground_at(q),target.pos,height)
+                                && self.grid.find_path(pos,q,&mut path) {
+                                approach = Some(q);
+                                break 'rings;
+                            }
+                        }
+                    }
+                }
+                if approach.is_some() {
+                    // find_path already supplied the route.
+                } else if self.grid.walkable(pos, dest) {
                     path.push(dest);
                 } else if !self.grid.find_path(pos, dest, &mut path) {
                     path.clear();
@@ -1600,13 +1673,14 @@ impl<'a> Sim<'a> {
                 u.path_goal = dest;
                 u.path_at = self.now;
                 u.path_ver = ver;
-            } else if u.path.len() == 1 {
+            } else if u.path.len() == 1 && !self.grid.blocked(dest) && self.grid.walkable(pos, dest) {
                 // 直线路径：目的地小幅移动时直接跟上
                 self.units[i].path[0] = dest;
                 self.units[i].path_goal = dest;
             }
             let u = &mut self.units[i];
-            while u.path_i + 1 < u.path.len() && dist2(u.path[u.path_i], pos) < (step * step).max(1.0) {
+            while u.path_i + 1 < u.path.len() && dist2(u.path[u.path_i], pos) < (step * step).max(1.0)
+                && self.grid.walkable(pos, u.path[u.path_i+1]) {
                 u.path_i += 1;
             }
             u.path[u.path_i.min(u.path.len() - 1)]
@@ -1772,6 +1846,7 @@ impl<'a> Sim<'a> {
         let tside = u.side;
         u.hp -= amount;
         if src_side != tside {
+            if eff > 0.0 { self.res.last_damage = self.now; }
             u.last_attacker = src;
             u.last_hit_at = self.now;
             let sq = u.squad as usize;
@@ -1856,7 +1931,14 @@ impl<'a> Sim<'a> {
             return false;
         }
         let s = if side == 0 { Side::Friend } else { Side::Enemy };
-        !self.c.placements.iter().zip(&self.placements).any(|(p, r)| p.side == s && r.waves_left > 0)
+        // A reinforcement conditional on killing surviving enemies cannot
+        // rescue a wiped team. Preserve timed waves and already fired shots.
+        let sealed = self.c.cfg.campaign_clearance && side == 0 && self.impacts.is_empty()
+            && self.squad_down.iter().all(|&n| n == 0);
+        !self.c.placements.iter().zip(&self.placements).any(|(p, r)| {
+            p.side == s && r.waves_left > 0 && !(sealed &&
+                p.group_below.is_some_and(|(g,n)| self.group_alive[g] >= n))
+        })
     }
 
     fn cond_met(&mut self, idx: usize, side: u8, c: &CondC, dt: f32) -> bool {
