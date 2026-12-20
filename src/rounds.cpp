@@ -199,6 +199,11 @@ int CustomTail(const void* custom,int from,double* out,int most,int* got) noexce
     } __except(EXCEPTION_EXECUTE_HANDLER){*got=0;return -1;}
 }
 
+bool IsFlameRound(const unsigned char* weapon) noexcept {
+    const auto* c=ClassOf(weapon);
+    return c && std::strcmp(c->label,"FLAME")==0;
+}
+
 bool ReadRound(const unsigned char* w,RoundModel* out) noexcept {
     if(!Readable(w,kWeaponCustom+0x18) || !Readable(w+edf::kWeaponMatrix,0x40))return false;
     RoundModel m{};

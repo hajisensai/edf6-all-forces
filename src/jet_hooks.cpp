@@ -378,7 +378,7 @@ bool JetHeldStep(unsigned char* v,float* lin,float* ang) noexcept {
 }
 
 bool JetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
-    if(v[kDead]){PrimerCorpseStep(v);return false;}   // a shot-down centipede's body curls as it falls
+    if(v[kDead])return PrimerCorpseStep(v,lin,ang);
     const ULONGLONG ms=GameMs();
     Jet* j=FindJet(v);
     if(!j || !j->m.ready || ms-j->seen>200)return false;

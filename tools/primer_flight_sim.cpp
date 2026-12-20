@@ -30,6 +30,8 @@ namespace crew {
 bool IsOnlineAuthority(const void*) noexcept { return true; }
 void InsectCue(const float*,bool) noexcept {}
 namespace insects {
+void Glimmer(const float*,const float*,float,float) noexcept {}
+void Unfurl(const float*,const float*) noexcept {}
 bool Shed(unsigned char*,const float*,const float*,const float*,bool,float) noexcept { return true; }
 }
 namespace edf41c {
@@ -265,14 +267,14 @@ int LifecycleTest() {
     if(follower->primer.ahead!=live->ref.ctrl)return 1;
     // Feed both variants complete bone records, then interrupt a pass.
     // All names must exist before Make stores pointers to the strings.
-    for(Role role:{Role::hawkmoth,Role::emperor})for(const auto& bone:kMothBones) {
+    for(Role role:{Role::hawkmoth,Role::emperor,Role::butterfly})for(const auto& bone:kMothBones) {
         SimBone sb{};
         sb.kind=KindOf(role).name;
         sb.wide=bone.name;
         sb.bind[0]=sb.bind[5]=sb.bind[10]=sb.bind[15]=1.0f;
         simBones.push_back(sb);
     }
-    SimBody moths[2]{};
+    SimBody moths[3]{};
     config.primer=true;config.primerFire=true;
     for(int i=0;i<2;++i) {
         const float start[3]={-180.0f,i ? 54.0f : 17.0f,0.0f};
@@ -295,6 +297,19 @@ int LifecycleTest() {
         }
         if(!shed)return 1;
     }
+    const float perch[3]={-110.f,32.f,0.f};
+    auto* butterfly=Make(moths[2],Role::butterfly,perch,1450.f,0.f);
+    auto* prism=FindJet(butterfly);
+    if(!prism)return 2;
+    for(int tick=0;tick<150;++tick) {
+        nowMs+=17;player.at=nowMs;
+        if(tick==45)Put<float>(butterfly,kHp,At<float>(butterfly,kHp)-1.f);
+        PrimerFrame(*prism,butterfly,reinterpret_cast<const float*>(butterfly+kPosition),kDt,nowMs);
+        if(At<int>(butterfly,kTeam)!=(tick<45 ? kTeamNeutral : kTeamEnemy))return 1;
+        if(!prism->primer.posed || (tick<119 && prism->primer.fired))return 1;
+        Move(*prism,butterfly);
+    }
+    if(!prism->primer.unfurled)return 1;
     std::puts("primer lifecycle: expired weak reference, living split and missing player passed");
     return 0;
 }
