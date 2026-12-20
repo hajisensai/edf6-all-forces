@@ -493,10 +493,11 @@ def install(root6: str, root41: str | None, say: Callable[[str], None] = print, 
             skipped.append((group, f'转换失败：{e}'))
             wanted.difference_update(ledger.key(rel) for rel in rels)
             continue
-        for rel, data in files.items():
-            if ledger.key(rel) in set(led.owned_by(OWNER)) and sha256_file(led.disk(rel)) == sha256(data):
-                continue
-            led.put(OWNER, rel, data, written=written)
+        owned = set(led.owned_by(OWNER))
+        written.extend(led.put_files(OWNER, {
+            rel: data for rel, data in files.items()
+            if ledger.key(rel) not in owned or sha256_file(led.disk(rel)) != sha256(data)
+        }))
         del files
         stamp[group] = {'version': VERSIONS[group], 'source': source}
         with open(stamp_path, 'w', encoding='utf-8') as f:

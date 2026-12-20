@@ -85,7 +85,7 @@ def native_digest(root: str) -> str:
     h = hashlib.sha256()
     folder = Path(root, 'native')
     for path in sorted(folder.glob('*')) if folder.is_dir() else ():
-        if path.suffix.lower() in ('.cpp', '.h', '.hpp', '.inc') and path.is_file():
+        if path.suffix.lower() in ('.cpp', '.h', '.hpp', '.inc', '.rs') and path.is_file():
             h.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
     return h.hexdigest()
 

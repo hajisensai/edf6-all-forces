@@ -327,8 +327,15 @@ class Ledger:
                 files, gen, history = data.get('files', {}), data.get('gen', 0), data.get('history', {})
             snap = _SNAPSHOTS[self.path] = _Snapshot(stamp, gen, files, history)
         journal = self._journal(snap.gen)
-        if os.path.isfile(journal):
-            if os.path.getsize(journal) < snap.offset:   # replaced under us (a reset): start over from the snapshot
+        try:
+            size = os.stat(journal).st_size
+        except FileNotFoundError:
+            size = None
+        if size is not None:
+            if size == snap.offset:
+                snap.torn = False
+                return snap
+            if size < snap.offset:   # replaced under us (a reset): start over from the snapshot
                 del _SNAPSHOTS[self.path]
                 return self._snapshot()
             with open(journal, 'rb') as f:
@@ -534,6 +541,20 @@ class Ledger:
     def put_files(self, owner: str, files: dict[str, bytes]) -> list[str]:
         """Install every file for its writer and return the paths physically written this time."""
         written: list[str] = []
+        if len(files) >= 4:
+            import install_files
+            assert owner in OWNERS, owner
+            rels = list(files)
+            paths = [self.disk(rel) for rel in rels]
+
+            def record(index: int, changed: bool) -> None:
+                rel = rels[index]
+                self._record_writer(owner, rel, sha256(files[rel]))
+                if changed:
+                    written.append(paths[index])
+
+            if install_files.deploy(paths, list(files.values()), record):
+                return written
         for rel, data in files.items():
             self.put(owner, rel, data, written=written)
         return written

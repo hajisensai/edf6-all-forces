@@ -128,6 +128,8 @@ class ReleaseTrackedTests(unittest.TestCase):
                 patch.object(build_release.subprocess, 'run') as run:
             build_release.build_exe('test-tracked', generator='stand-in-generator.exe')
             freeze = run.call_args_list[0].args[0]
+            self.assertTrue(freeze[freeze.index('--resource') + 1].endswith('installer-assets.zip,10,601,0'))
+            self.assertTrue(any('edf_tiles.dll' in str(arg) for arg in freeze))
             hidden = {freeze[i + 1] for i, value in enumerate(freeze[:-1]) if value == '--hidden-import'}
             self.assertTrue({'make_vulcan', 'make_bmpt', 'make_tracked_combat', 'tracked_combat_model',
                              'vulcan_model', 'bmpt_model', 'edf41_materials', 'edf41materials'} <= hidden)

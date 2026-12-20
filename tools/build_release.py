@@ -402,6 +402,19 @@ def build_generator(work: str | None = None) -> str:
     return os.path.join(work or WORK, 'gen-dist', installer.GENERATOR)
 
 
+def pack_assets() -> None:
+    """Deterministic per-member compression. Keep registries loose for discovery."""
+    root = Path(ROOT)
+    groups = ('edf41port/objects', 'edf41port/outfits', 'edf5port/dlc')
+    files = [(file.relative_to(root).as_posix(), file) for folder in groups
+             for file in (root / folder).rglob('*') if file.is_file()]
+    files.extend(('sounds/' + name, Path(PLUGINS) / installer.WT_DIR / name) for name in wt_sound.out_names())
+    with zipfile.ZipFile(Path(WORK) / 'installer-assets.zip', 'w') as z:
+        for name, path in sorted(files):
+            if name != 'edf5port/dlc/registry.json':
+                z.writestr(zipfile.ZipInfo(name), path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+
+
 def build_exe(name: str, generator: str | None = None) -> str:
     """name: the zip's name without .zip, bundled as plugin/build_info.json (the installer shows it, and its
     menu 3 compares it with the test site's newest build)."""
@@ -441,10 +454,12 @@ def build_exe(name: str, generator: str | None = None) -> str:
         cmd += ['--exclude-module', mod]
     for name in plugin_data():
         cmd += ['--add-data', f'{os.path.join(PLUGINS, name)}{seps}plugin']
-    cmd += ['--add-data', f'{os.path.join(PLUGINS, installer.WT_DIR)}{seps}plugin/{installer.WT_DIR}']
+    cmd += ['--resource', f'{os.path.join(WORK, "installer-assets.zip")},10,601,0']
     cmd += ['--add-data', f'{info}{seps}plugin']
     cmd += ['--add-data', f'{asset_index}{seps}plugin']
     cmd += cmpl_binary()
+    tiles = Path(CMPL_DLL).with_name('edf_tiles.dll')
+    cmd += ['--add-binary', f'{tiles}{seps}.']
     cmd += i18n_data()
     cmd += ['--add-data', f'{recipes}{seps}plugin']
     if generator:   # beside the plugin files: installer.generator_source finds it there
@@ -460,12 +475,10 @@ def build_exe(name: str, generator: str | None = None) -> str:
     # the converted models the EDF5 weapons need (ported_weapons.bundled), so the frozen installer needs no EDF5
     cmd += ['--add-data', f'{os.path.join(ROOT, "edf5port", "assets")}{seps}edf5port/assets']
     # EDF5 Mission Pack 1's maps and fortress pre-generated (tools/edf5_dlc.py), so the installer needs no EDF5
-    cmd += ['--add-data', f'{os.path.join(ROOT, "edf5port", "dlc")}{seps}edf5port/dlc']
+    cmd += ['--add-data', f'{os.path.join(ROOT, "edf5port", "dlc", "registry.json")}{seps}edf5port/dlc']
     # EDF4.1's objects converted ahead of time (tools/edf41_objects.py), so the installer needs no EDF4.1
-    cmd += ['--add-data', f'{os.path.join(ROOT, "edf41port", "objects")}{seps}edf41port/objects']
     cmd += ['--add-data', f'{os.path.join(ROOT, "edf41port", "objects.json")}{seps}edf41port']
     # EDF4.1's player soldiers as extra outfits, converted ahead of time (tools/edf41_outfits.py)
-    cmd += ['--add-data', f'{os.path.join(ROOT, "edf41port", "outfits")}{seps}edf41port/outfits']
     cmd += ['--add-data', f'{os.path.join(ROOT, "edf41port", "outfits.json")}{seps}edf41port']
     # EDF4.1's story pack (tools/make_edf5_campaign.py PACK41): its scripts, titles and pictures
     cmd += ['--add-data', f'{os.path.join(ROOT, "edf41port", "missions")}{seps}edf41port/missions']
@@ -545,6 +558,7 @@ def main(argv: list[str]) -> int:
         if not os.path.isfile(os.path.join(PLUGINS, installer.WT_DIR, name)):
             raise SystemExit(f'missing {installer.WT_DIR}/{name} in build/Mods/Plugins: run build.cmd first')
     generator = build_generator()
+    pack_assets()
     print(f'generator {installer.GENERATOR}: {os.path.getsize(generator)} bytes')
     exe = build_exe(f'EDF6VehicleCrew-{version}{a.suffix}', generator)
     os.makedirs(OUT, exist_ok=True)
