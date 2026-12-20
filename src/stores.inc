@@ -219,6 +219,7 @@ inline constexpr JetWeaponRow kJetWeapons[]={
     {7030.0f,L"app:/weapon/edf6vc_jet_gun_r.sgo"},
     {7031.0f,L"app:/weapon/edf6vc_hawk_scale.sgo"},
     {7032.0f,L"app:/weapon/edf6vc_royal_scale.sgo"},
+    {7033.0f,L"app:/weapon/edf6vc_royal_scale.sgo"},
     {7041.0f,L"app:/weapon/edf6vc_aam_m_4.sgo"},
     {7041.0f,L"app:/weapon/edf6vc_aam_s_2.sgo"},
     {7041.0f,L"app:/weapon/edf6vc_jet_gun_l.sgo"},

@@ -179,11 +179,24 @@ int main() {
     Check(!Get(wm,&tank),"another not there");
     Begin(wm);
     Check(!Get(wm,&ant),"a new epoch clears it");
-    static int targets[3000];int put=0;
-    for(int& t:targets)put+=Put(wm,&t,1.5f,false) ? 1 : 0;
+    // Opaque keys are never dereferenced. Fixed spacing keeps ASLR from changing
+    // which probe windows fill up in this bulk round trip.
+    const auto targetKey=[](std::uintptr_t n){return reinterpret_cast<const void*>(n*64);};
+    int put=0;
+    for(int i=1;i<=3000;++i)put+=Put(wm,targetKey(i),1.5f,false) ? 1 : 0;
     int got=0;
-    for(int& t:targets)got+=Get(wm,&t) ? 1 : 0;
+    for(int i=1;i<=3000;++i)got+=Get(wm,targetKey(i)) ? 1 : 0;
     Check(put==3000 && got==3000,"3000 targets in the map");
+    Begin(wm);
+    const auto bucket=Hash(targetKey(1),kWeights-1);
+    int collisions=0;
+    for(int i=1;i<=kWeights*kWeightProbe*4 && collisions<=kWeightProbe;++i) {
+        const auto key=targetKey(i);
+        if(Hash(key,kWeights-1)!=bucket)continue;
+        const bool fits=collisions++<kWeightProbe;
+        Check(Put(wm,key,1.5f,false)==fits && (Get(wm,key)!=nullptr)==fits,"bounded weight probe");
+    }
+    Check(collisions==kWeightProbe+1 && Get(wm,targetKey(1)),"full window preserves its first entry");
 
     // --- Backing off: a tank whose gun depresses 10 degrees, its muzzle 2.5 m up, a 5 m barrel ---
     const float so=StandOff(2.5f,-10.0f*kDeg,5.0f);

@@ -2393,8 +2393,7 @@
     "plugin-net",
     "plugin-ports",
     "plugin-support",
-    "test-data",
-    "tools-misc"
+    "test-data"
    ],
    "scripts": []
   },
@@ -4389,8 +4388,7 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support",
-    "tools-misc"
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -5501,8 +5499,7 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support",
-    "tools-misc"
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -8588,8 +8585,7 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support",
-    "tools-misc"
+    "plugin-support"
    ],
    "scripts": []
   },
