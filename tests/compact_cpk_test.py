@@ -21,6 +21,24 @@ class SharedTests(unittest.TestCase):
             hd = {h: n for i in batch for h, n in items[i][1].items()}
             self.assertLess(sum(items[i][0] for i in batch) + sum(hd.values()), pack.LIMIT)
 
+    def test_failed_verification_never_replaces_original(self):
+        import tempfile
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        import gamelease
+        with tempfile.TemporaryDirectory() as game:
+            source = Path(game) / 'Root.cpk'
+            source.write_bytes(b'original')
+            with patch.object(pack, 'ARCHIVES', (source.name,)), \
+                    patch.object(gamelease, 'lease', return_value=nullcontext()), \
+                    patch.object(pack, 'layout', return_value=(False, 0)), \
+                    patch.object(pack, 'build', return_value=b'record'), \
+                    patch.object(pack, 'restore', side_effect=ValueError('mismatch')):
+                with self.assertRaisesRegex(ValueError, 'mismatch'):
+                    pack.optimize(game, True, lambda: None, lambda *args: None)
+            self.assertEqual(list(Path(game).iterdir()), [source])
+            self.assertEqual(source.read_bytes(), b'original')
+
     def test_spans(self):
         header = bytearray(104)
         struct.pack_into('<4s9I', header, 0, b'SSA\0', 1, 104, 4, 4, 2, 40, 0, 0, 0)

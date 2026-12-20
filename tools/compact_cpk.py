@@ -263,6 +263,106 @@ def restore(path, record, output=None):
     print(path.name, 'verified', len(entries), digest.hexdigest(), flush=True)
 
 
+ARCHIVES = ('Chunk01.cpk', 'Chunk02.cpk', 'Root.cpk')
+
+
+def layout(path):
+    """Only inspect the header. Steam can replace a CPK but leave its recovery file."""
+    with path.open('rb') as f:
+        block = f.read(2048)
+    if block[:4] != b'CPK ':
+        raise ValueError(f'{path.name}: invalid CPK')
+    header = next(cpk.parse_utf(block[16:])[3]())
+    if header['EnableFileCrc'] and header['EnableTocCrc']:
+        return False, 0
+    recovery = path.with_suffix('.cpk.recovery')
+    record = recovery.read_bytes()
+    if not record.startswith(MAGIC):
+        raise ValueError(f'{recovery.name}: invalid recovery file')
+    original = zlib.decompress(record[40:])
+    stock = next(cpk.parse_utf(original[16:2048])[3]())
+    if header['Files'] != stock['Files'] or header['EtocOffset'] >= stock['EtocOffset']:
+        raise ValueError(f'{path.name}: recovery file does not match')
+    return True, stock['EtocOffset'] - header['EtocOffset'] - len(record)
+
+
+def status(game):
+    if not game:
+        return {}
+    try:
+        rows = [layout(Path(game) / name) for name in ARCHIVES]
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, struct.error, zlib.error) as exc:
+        return {'error': str(exc) or 'CPK'}
+    return {'count': sum(flag for flag, _ in rows), 'total': len(rows), 'saved': sum(n for _, n in rows)}
+
+
+def stamp(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def sync(out):
+    out.flush()
+    os.fsync(out.fileno())
+
+
+def optimize(game, enabled, idle, progress):
+    """Publish one verified archive at a time. A stopped batch can resume from either direction."""
+    import tempfile
+    import gamelease
+
+    with gamelease.lease(game, 'All Forces CPK', wait_max=1, say=lambda _: None):
+        idle()
+        paths = [Path(game) / name for name in ARCHIVES]
+        todo = [p for p in paths if layout(p)[0] != enabled]
+        for i, path in enumerate(todo, 1):
+            idle()
+            before = stamp(path)
+            side = path.with_suffix('.cpk.recovery')
+            old_side = stamp(side) if side.exists() else None
+            if path.is_symlink() or side.is_symlink():
+                raise ValueError(f'{path.name}: unexpected link')
+            with tempfile.TemporaryDirectory(prefix='.af-cpk-', dir=game) as work:
+                temp = Path(work) / path.name
+                progress(i, len(todo), path.name, False)
+                with temp.open('xb') as out:
+                    if enabled:
+                        record = build(path, out)
+                    else:
+                        record = side.read_bytes()
+                        restore(path, record, out)
+                    sync(out)
+                progress(i, len(todo), path.name, True)
+                if enabled:
+                    restore(temp, record)
+                    if temp.stat().st_size + len(record) >= before[1]:
+                        raise ValueError(f'{path.name}: no savings')
+                    backup = Path(work) / side.name
+                    with backup.open('xb') as out:
+                        out.write(record)
+                        sync(out)
+                    if backup.read_bytes() != record:
+                        raise OSError(side.name)
+                else:
+                    digest = hashlib.sha256()
+                    with temp.open('rb') as f:
+                        for chunk in iter(lambda: f.read(4 << 20), b''):
+                            digest.update(chunk)
+                    if digest.digest() != record[8:40]:
+                        raise ValueError(f'{path.name}: SHA-256 mismatch')
+                idle()
+                if before != stamp(path) or old_side != (stamp(side) if side.exists() else None):
+                    raise ValueError(f'{path.name}: changed during processing')
+                if enabled:
+                    if old_side and not side.read_bytes().startswith(MAGIC):
+                        raise ValueError(f'{side.name}: unknown file')
+                    # If interrupted between renames, the original CPK still works and layout() ignores the sidecar.
+                    os.replace(backup, side)
+                os.replace(temp, path)
+                if not enabled:
+                    side.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['pack', 'verify', 'restore'])
