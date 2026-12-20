@@ -13,13 +13,16 @@ void Expect(bool ok,const char* what) {
     if(!ok){std::printf("FAIL %s\n",what);++failures;}
 }
 
-struct Count { std::vector<std::atomic<int>>* hits; std::atomic<DWORD>* other; DWORD caller; };
+struct Count { std::vector<std::atomic<int>>* hits; std::atomic<DWORD>* other; DWORD caller; bool expectWorker; };
 void Hit(void* ctx,int i) noexcept {
     auto* c=static_cast<Count*>(ctx);
     (*c->hits)[static_cast<std::size_t>(i)].fetch_add(1);
     if(GetCurrentThreadId()!=c->caller)c->other->store(GetCurrentThreadId());
-    volatile double x=0;   // a little work so the workers get a share
-    for(int k=0;k<2000;++k)x=x+k*0.5;
+    else if(i==0 && c->expectWorker && !c->other->load()) {
+        // Leave work for a worker even on a busy runner. A broken pool must still fail, not hang.
+        const auto start=GetTickCount64();
+        while(!c->other->load() && GetTickCount64()-start<5000)Sleep(1);
+    }
 }
 
 void Faulty(void* ctx,int i) noexcept {
@@ -131,18 +134,20 @@ void Counts(int limit,int count) {
     crew::workers::SetLimit(limit);
     std::vector<std::atomic<int>> hits(static_cast<std::size_t>(count));
     std::atomic<DWORD> other{0};
-    Count c{&hits,&other,GetCurrentThreadId()};
+    const bool expectWorker=crew::workers::Threads()>1 && count>8;
+    Count c{&hits,&other,GetCurrentThreadId(),expectWorker};
     for(int round=0;round<50;++round) {
         for(auto& h:hits)h.store(0);
         crew::workers::Fault f;
         const int faults=crew::workers::Run(&Hit,&c,count,&f);
+        c.expectWorker=false;   // only the first round waits for participation
         Expect(faults==0 && f.count==0,"no faults");
         bool once=true;
         for(auto& h:hits)once=once && h.load()==1;
         Expect(once,"every index exactly once");
     }
     if(limit==1)Expect(other.load()==0,"limit 1 runs on the caller alone");
-    else if(crew::workers::Threads()>1 && count>8)Expect(other.load()!=0,"a worker took a share");
+    else if(expectWorker)Expect(other.load()!=0,"a worker took a share");
 }
 }  // namespace
 
