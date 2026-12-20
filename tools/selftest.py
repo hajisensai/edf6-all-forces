@@ -12259,7 +12259,22 @@ def edf41_outfits_install() -> None:
     inst, rel = src('tools/installer.py'), src('tools/build_release.py')
     assert inst.index('edf41_objects.install(game, objects41)') < inst.index('edf41_outfits.install(game, outfits41)')
     assert 'edf41_outfits.remove' in inst.split('def uninstall(game: str)', 1)[1]
-    assert '"edf41port", "outfits")}{seps}edf41port/outfits' in rel and '"edf41port", "outfits.json")}{seps}edf41port' in rel
+    # The registry stays loose. Outfit files travel in the EXE's RCDATA archive.
+    assert '"edf41port", "outfits.json")}{seps}edf41port' in rel
+    assert '"installer-assets.zip")},10,601,0' in rel
+    import build_release
+    import zipfile
+    from pathlib import Path
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as root, patch.object(build_release, 'ROOT', root), \
+            patch.object(build_release, 'WORK', root), patch.object(build_release.wt_sound, 'out_names', return_value=[]):
+        member = 'edf41port/outfits/fixture/example.sgo'
+        asset = Path(root) / member
+        asset.parent.mkdir(parents=True)
+        asset.write_bytes(b'outfit')
+        build_release.pack_assets()
+        with zipfile.ZipFile(Path(root) / 'installer-assets.zip') as archive:
+            assert archive.read(member) == b'outfit'
     plugin, mission = src('src/plugin.cpp'), src('src/mission.cpp')
     assert installs('InstallOutfit41') and srcscan.has(mission, 'Outfit41SessionPreload(sessionOrig,')
 
