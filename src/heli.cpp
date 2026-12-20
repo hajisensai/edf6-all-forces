@@ -42,6 +42,7 @@
 #include "plugin_body.h"
 #include "dreadnought.h"
 #include "heli.h"
+#include "insect_effects.h"
 #include "continuous_laser.h"
 #include "jet.h"
 #include "map.h"
@@ -877,8 +878,25 @@ void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overri
     gpufx::PendingShot shot{};
     gpufx::ShotBegin(weapon,muzzle,shot);
     const auto previous=BeginLaserShot(weapon,muzzle);
-    __try { medicShotNext(weapon,muzzle,overrideParam,counter,replay); }
+    // 0x696FD0 guards projectile creation with weapon+7F8. The common
+    // tail still owns ammo consumption, recoil and shot state.
+    constexpr std::size_t factoryAt=0x7F8,muzzleFxAt=0x480;
+    void* factory=nullptr;
+    void* muzzleFx=nullptr;
+    __try {
+        if(insects::FlameShot(weapon,muzzle,replay,static_cast<const float*>(overrideParam))) {
+            factory=At<void*>(weapon,factoryAt);
+            muzzleFx=At<void*>(weapon,muzzleFxAt);
+            Put<void*>(weapon,factoryAt,nullptr);
+            Put<void*>(weapon,muzzleFxAt,nullptr);
+        }
+        medicShotNext(weapon,muzzle,overrideParam,counter,replay);
+    }
     __finally {
+        if(factory) {
+            Put<void*>(weapon,factoryAt,factory);
+            Put<void*>(weapon,muzzleFxAt,muzzleFx);
+        }
         EndLaserShot(previous);
         gpufx::ShotEnd(weapon,shot,!AbnormalTermination());
         ScopeSpreadRestore(scope);

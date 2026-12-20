@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1078
+inline constexpr Entry kPack_en[]={   // en: 1079
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -754,6 +754,7 @@ inline constexpr Entry kPack_en[]={   // en: 1078
     {0xB3560E28AF831270ull,L"Outpost Base"},   // 前哨基地
     {0xB3727ABCAD7D054Dull,L"Online features unavailable: this machine's EDF6Coop is too old or its extension channel is off (EDF6Coop 2.11.0 or newer needed)"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"Ignore unknown units"},   // 忽略这些未知单位
+    {0xB45C9DDD11A33720ull,L"Prism butterfly - enrages when hurt"},   // 幻蝶 · 受伤激怒
     {0xB48BF66B80D60601ull,L"Fire Onboard Weapon"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"Unfinished support deployment canceled"},   // 支援部署取消，已撤销未完成的部署
     {0xB504D19939204362ull,L"EDF4.1 Main Story"},   // EDF4.1 本篇
@@ -1083,7 +1084,7 @@ inline constexpr Entry kPack_en[]={   // en: 1078
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1078
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1079
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1834,6 +1835,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1078
     {0xB3560E28AF831270ull,L"前哨基地"},   // 前哨基地
     {0xB3727ABCAD7D054Dull,L"連線功能無法使用：本機的 EDF6Coop 過舊或擴充通道未開啟（需要 EDF6Coop 2.11.0 或更新版本）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"忽略這些未知單位"},   // 忽略这些未知单位
+    {0xB45C9DDD11A33720ull,L"幻蝶 · 受傷激怒"},   // 幻蝶 · 受伤激怒
     {0xB48BF66B80D60601ull,L"機載武器開火"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"支援部署取消，已撤銷未完成的部署"},   // 支援部署取消，已撤销未完成的部署
     {0xB504D19939204362ull,L"EDF4.1 本篇"},   // EDF4.1 本篇
@@ -2163,7 +2165,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1078
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1078
+inline constexpr Entry kPack_ja[]={   // ja: 1079
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2914,6 +2916,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1078
     {0xB3560E28AF831270ull,L"前哨基地"},   // 前哨基地
     {0xB3727ABCAD7D054Dull,L"オンライン機能は使えません：この PC の EDF6Coop が古いか、拡張チャンネルが無効です（EDF6Coop 2.11.0 以降が必要です）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"これらの不明なユニットを無視する"},   // 忽略这些未知单位
+    {0xB45C9DDD11A33720ull,L"幻蝶 · 被弾で激怒"},   // 幻蝶 · 受伤激怒
     {0xB48BF66B80D60601ull,L"機載武器を発射"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"支援展開を取り消し、未完了の展開を撤回しました"},   // 支援部署取消，已撤销未完成的部署
     {0xB504D19939204362ull,L"EDF4.1 本編"},   // EDF4.1 本篇
@@ -3243,4 +3246,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1078
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1078},{kPack_zh_TW,1078},{kPack_ja,1078}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1079},{kPack_zh_TW,1079},{kPack_ja,1079}};

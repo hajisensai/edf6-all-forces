@@ -55,8 +55,12 @@ inline constexpr PoseBone kMothBones[]={
     {L"abd",kAxisX,kAxisX},{L"dust_l",kAxisX,kAxisZ},{L"dust_r",kAxisX,kAxisZ},
     {L"tip_fl",kAxisZ,kAxisX},{L"tip_fr",kAxisZ,kAxisX},
     {L"tip_bl",kAxisZ,kAxisX},{L"tip_br",kAxisZ,kAxisX},
+    {L"rage_fl",kAxisZ,kAxisX},{L"rage_fr",kAxisZ,kAxisX},
+    {L"rage_bl",kAxisZ,kAxisX},{L"rage_br",kAxisZ,kAxisX},
+    {L"crown_l",kAxisZ,kAxisX},{L"crown_r",kAxisZ,kAxisX},{L"eclipse",kAxisY,kAxisX},
 };
-constexpr int kMothCount=static_cast<int>(sizeof(kMothBones)/sizeof(kMothBones[0]));
+constexpr int kButterflyCount=static_cast<int>(sizeof(kMothBones)/sizeof(kMothBones[0]));
+constexpr int kMothCount=kButterflyCount-7;
 inline float MothRate(bool heavy) { return heavy ? 1.55f : 5.2f; }
 inline void MothAngles(bool heavy,float phase,float open,float* a,float* b) {
     for(int i=0;i<4;++i) {
@@ -72,6 +76,42 @@ inline void MothAngles(bool heavy,float phase,float open,float* a,float* b) {
     b[4]=0.0f;
     a[5]=a[6]=.5f*kPi;
     b[5]=b[6]=0.0f;
+}
+
+// The eclipse has its own slower beat. Integrate that frequency in
+// MothFrame, so phase wrapping cannot introduce a partial-cycle jump.
+inline float Bloom(float begin,float end,float t) {
+    const float x=std::fmin(1.f,std::fmax(0.f,(t-begin)/(end-begin)));
+    return x*x*(3.f-2.f*x);
+}
+inline void ButterflyPose(float phase,float t,float* a,float* b,float* scale) {
+    const float fold=Bloom(0.f,.48f,t);
+    for(int i=0;i<4;++i) {
+        const float w=phase-(i>=2 ? .55f : 0.f);
+        const float beat=(i>=2 ? .08f : .21f)+(i>=2 ? .48f : .62f)*std::sin(w);
+        a[i]=(i%2 ? 1.f : -1.f)*(beat*(1.f-fold)+1.47f*fold);
+        b[i]=.16f*std::cos(w);
+        scale[i]=1.f-.996f*Bloom(.28f,.57f,t);
+    }
+    constexpr float start[]={.18f,.30f,.45f},end[]={.82f,.92f,1.f};
+    constexpr float lag[]={0.f,.72f,1.38f},amp[]={.32f,.26f,.18f};
+    constexpr float lift[]={.26f,.06f,.57f},twist[]={.24f,.20f,.14f};
+    for(int layer=0;layer<3;++layer) {
+        const float u=Bloom(start[layer],end[layer],t),w=phase-lag[layer];
+        // Compress the downstroke into a short snap and hold the crest.
+        const float snap=w+.72f*std::sin(w)+.12f*std::sin(3.f*w);
+        const float wave=std::sin(snap)+.29f*std::sin(3.f*snap);
+        const float kick=.24f*u*std::sin(5.f*w+.4f)*std::pow(.5f+.5f*std::cos(w),4.f);
+        const int i=kMothCount+2*layer;
+        a[i+1]=1.44f*(1.f-u)+u*(lift[layer]+amp[layer]*wave);
+        a[i]=-a[i+1]+kick+.12f*u*std::sin(2.f*w);
+        a[i+1]+=kick;
+        b[i]=twist[layer]*u*std::cos(snap)-kick;
+        b[i+1]=twist[layer]*u*std::cos(snap+.36f)+kick;
+        scale[i]=scale[i+1]=.004f+.996f*u*(1.12f-.12f*u);
+    }
+    scale[kButterflyCount-1]=.004f+.996f*Bloom(.14f,.67f,t);
+    a[kButterflyCount-1]=phase;
 }
 
 // --- The dragonfly ---

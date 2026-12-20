@@ -37,6 +37,7 @@ bool InstallRounds() noexcept;   // at load: the reads below (their EDF.dll code
 // Whether the weapon status fields (rounds, magazine, reload: 0x692100) are where vhud.cpp reads them.
 bool WeaponStatusOk() noexcept;
 // The round of weapon `w` (under the caller's __try); false when it cannot be read.
+bool IsFlameRound(const unsigned char* weapon) noexcept;
 bool ReadRound(const unsigned char* w,RoundModel* out) noexcept;
 // A round's Ammo_CustomParameter (`custom`: a variant as the game keeps one, e.g. the bullet core's copy at core+0xA58):
 // its entry count, and the numbers of its last entry (taken as a list; only when that entry's index is `from` or more) into

@@ -1114,6 +1114,7 @@ void __fastcall GrenadeExplosion(void* egu,const float* pos,const float* dir,flo
 }
 }  // namespace
 
+bool QuietBlastsReady() noexcept { return quietIn.load() && Prims(); }
 bool InstallQuietBlasts() noexcept {
     if(quietIn.load())return true;
     bool changed=false;

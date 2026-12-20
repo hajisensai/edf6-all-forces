@@ -432,6 +432,7 @@ LAB_LABELS = {
     'edf6vc_dragonfly': '蜻蜓 · 空中追击',
     'edf6vc_centipede': '百足龙虫 · 连放合体',
     'edf6vc_hawkmoth': '天蛾 · 低空掠飞',
+    'edf6vc_butterfly': '幻蝶 · 受伤激怒',
     'edf6vc_emperor': '皇蛾 · 重型撒粉',
 }
 

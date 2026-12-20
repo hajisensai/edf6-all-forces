@@ -417,7 +417,7 @@ const engine::Event& VoiceFor(float mark,bool own) noexcept {
     const auto is=[mark](B b){return mark==jet::Row(b).mark;};
     if(is(B::dragonfly))return kDragon;
     if(is(B::centipede))return kFeet;
-    if(is(B::hawkmoth))return kHawk;
+    if(is(B::hawkmoth) || is(B::butterfly))return kHawk;
     if(is(B::emperor))return kRoyal;
     if(is(B::arsenalCarrier))return kArsenalProps;
     if(is(B::m101Drone) || is(B::drone) || is(B::blast) || is(B::doll))return kM101Fan;
