@@ -65,9 +65,7 @@ def stock_file(root: str, name: str) -> bytes:
     """A stock MAP file, from the game's Chunk02.cpk (only read)."""
     c = cpk.Cpk(os.path.join(root, ARCHIVE))
     e = c.index[('MAP', name)]
-    with open(c.path, 'rb') as h:
-        h.seek(c.base + int(e['FileOffset']))
-        data = h.read(int(e['FileSize']))
+    data = c.stored(e)
     return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
 
 
