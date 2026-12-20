@@ -620,6 +620,11 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float4 cc = mul(float4(cv, 1.0), Proj);
     if (cc.w > 1e-4) o.extra.xy = ViewRect.xy + (cc.xy / cc.w * float2(0.5, -0.5) + 0.5) * ViewRect.zw;
     float3 vp = cv;
+    if (s.type == 10u) {
+        o.pos=float4(c,0.5,1.0);
+        o.vpos=cv;
+        return o;
+    }
     if (s.type == 8u) {
         // Bound the sphere by the projections of its view-space box; a sphere crossing the camera plane can
         // fill the view even when its centre is behind the camera. The pixel shader tests the actual shell.
@@ -635,9 +640,9 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.vpos=cv;
         return o;
     }
-    if (s.type == 1u || s.type == 5u || s.type == 6u) {
+    if (s.type == 1u || s.type == 5u || s.type == 6u || s.type == 9u) {
         // In the shape's own plane; the rune's and the arc's glow reach a little past their radius.
-        float g = s.type == 5u ? 1.0 : 1.12;
+        float g = (s.type == 5u || s.type == 9u) ? 1.0 : 1.12;
         vp = ShapeView(s.pos + (c.x * s.u + c.y * s.v) * g);
         o.local = float4(c * g, 0.0, 0.0);
     } else if (s.type == 2u) {
@@ -946,10 +951,105 @@ float4 ShapeShield(Shape s, SV i) {
     return float4(tint*alpha,alpha);
 }
 
+float2 ImpactWave(float2 xz, float4 wave) {
+    if(wave.w<=0) return 0;
+    float2 offset=xz-wave.xy;
+    float r=length(offset);
+    float front=r-wave.z*3.4;
+    float height=wave.w*exp(-abs(front)*3.5-wave.z*1.6)*sin(front*17.0);
+    return offset*(height/max(0.01,r));
+}
+float3 Liquid(float2 worldXZ, float seconds, float rain, float3 ray, Shape s) {
+    float p1 = seconds*1.8 + dot(worldXZ, float2(0.7, 0.5));
+    float p2 = seconds*(-2.3) + dot(worldXZ, float2(-0.6, 0.85));
+    float2 w = cos(p2)*float2(-0.022,0.03) + cos(p1)*float2(0.03,0.02);
+    float2 uv = worldXZ*1.6;
+    float2 cell = floor(uv);
+    float2 h = frac(sin(float2(dot(cell,float2(127.1,311.7)),dot(cell,float2(269.5,183.3))))*43758.5453);
+    float t = frac(seconds*1.35+h.x);
+    float2 d = frac(uv)-(h*0.35+0.325);
+    float r = length(d);
+    float dr = r-(t*0.29+0.02);
+    float envelope = rain*(1.0-t)*exp(-abs(dr)*21.0);
+    float ring = sin(dr*58.0)*envelope*0.31;
+    float2 n2 = w + d*(ring/(r+1e-4)) + ImpactWave(worldXZ,s.color) + ImpactWave(worldXZ,s.core);
+    float3 n = normalize(float3(n2.x,1.0,n2.y));
+    float3 reflected = reflect(ray,n);
+    float f = 0.035 + 0.965*pow(saturate(1.0+dot(ray,n)),4.0);
+    float3 baseCol = float3(0.015,0.038,0.049);
+    float3 skyCol = lerp(float3(0.36,0.49,0.63),float3(0.18,0.22,0.27),rain)*Ambient.rgb;
+    float spec = pow(saturate(dot(mul(float4(reflected,0),View).xyz,SunView.xyz)),96.0);
+    float edge = envelope*envelope*0.36 + 0.018*abs(sin(p1*3.1+p2)*cos(p2*2.3));
+    return (spec*SunColor.rgb+lerp(baseCol,skyCol,f)+skyCol*edge)*max(0.25,SunColor.w);
+}
+float4 ShapeWater(Shape s, SV i) {
+    float3 world = s.pos + s.u*i.local.x + s.v*i.local.y;
+    float3 ray = world - InvView[3].xyz;
+    float dist = length(ray);
+    float depth = abs(i.vpos.z);
+    float delta = SceneDistance(i.pos.xy)-depth;
+    float wet = saturate(delta*30.0) * (1.0-smoothstep(11.0,15.0,dist));
+    if (wet<=0 || ray.y>=0) discard;
+    float3 col=Liquid(world.xz,s.p.y,s.p.z,ray/max(dist,0.01),s);
+    float a=wet*lerp(0.39,0.72,s.p.x);
+    return float4(col*a,a);
+}
+
+// Light spreading from the fractured time ring. The wave crosses the scene;
+// the original UI still owns the final white background and story text.
+float4 HistoryPs(Shape s, SV i) {
+    float2 uv=(i.pos.xy-ViewRect.xy)/ViewRect.zw;
+    float2 aspect=float2(ViewRect.z/ViewRect.w,1.0);
+    float2 centre=(i.extra.xy-ViewRect.xy)/ViewRect.zw;
+    bool ahead=i.centre.z*Proj._34>0.01;
+    if(!ahead) centre=0.5+normalize(i.centre.xy*float2(1,-1)+float2(0.0001,0))*1.6;
+    float2 offset=(uv-centre)*aspect;
+    float dist=length(offset);
+    float2 dir=offset/max(dist,0.0001);
+    float seconds=s.p.x;
+    float t=saturate(s.p.y/5.0);
+    float end=smoothstep(0,0.55,max(0,s.p.z));
+    float visibility=1.0-smoothstep(1.9,2.0,s.p.z);
+    float light=smoothstep(0,0.55,seconds)*visibility;
+    float phase=atan2(offset.y,offset.x+0.000001);
+    float filaments=sin(phase*7+seconds*0.24)+sin(phase*19-seconds*0.53)*0.5;
+    float spokes=0.36+0.2*filaments+0.13*sin(phase*53+filaments*3);
+    float pulse=0.82+0.18*sin(seconds*4);
+    float source=exp(-dist*19)*spokes + 1.45*exp(-dist*70)
+                + 0.48*exp(-abs(offset.y)*250-abs(offset.x)*11);
+    source*=pulse*(ahead ? ShapeVisible(i.pos.xy,abs(i.centre.z)-12,10) : 0);
+    float wave=max(0,s.p.y);
+    float radius=0.025+0.19*wave+0.055*wave*wave;
+    float d=dist-radius+0.007*sin(phase*9+wave*2)*smoothstep(0,0.2,dist);
+    float band=exp(-abs(d)*29.0)+0.36*exp(-abs(d+0.08)*49.0)+0.12*exp(-abs(d+0.15)*80.0);
+    float wake=exp(-abs(d)*6.0)*sin(48*d+spokes*1.75);
+    float rise=smoothstep(0,0.6,wave);
+    float wash=lerp(0.78*smoothstep(0.12,1.0,t),1.0,end);
+    float3 pearl=float3(0.68,0.88,1.0);
+    float3 flare=source*lerp(0.7,2.2,rise)*float3(0.86,0.95,1);
+    flare+=rise*(0.72*band+0.025*abs(wake))*lerp(pearl,float3(0.44,0.69,1),saturate(-d*12));
+    float2 fringe=(uv-0.5)*2.0;
+    flare+=pearl*dot(fringe,fringe)*0.095*rise;
+    float3 rgb=lerp(flare,float3(1,1,1),wash);
+    float a=wash;
+    if(ShapeFlags.x>0.5 && rise>0) {
+        float2 delta=dir*ViewRect.w*0.015*(wake+band)*rise;
+        float2 lo=ViewRect.xy,hi=lo+ViewRect.zw-1;
+        float3 echo=SceneColor.Load(int3(int2(clamp(i.pos.xy-delta,lo,hi)),0)).rgb;
+        echo.b=SceneColor.Load(int3(int2(clamp(i.pos.xy-delta*1.55,lo,hi)),0)).b;
+        float mixAmount=saturate(band+0.45*abs(wake))*rise*(1.0-wash);
+        rgb+=echo*mixAmount;
+        a+=mixAmount;
+    }
+    return float4(rgb,a)*light;
+}
+
 float4 ShapePs(SV i) : SV_Target0 {
     Shape s = Shapes[i.id];
     float aa = length(fwidth(i.local.xy));   // outside the branches (one gradient for all kinds)
     float4 o = 0.0;
+    if(s.type==10u)return HistoryPs(s,i);
+    if(s.type==9u)return ShapeWater(s,i);
     if(s.type==8u)return ShapeShield(s,i);
     [branch] if (s.type == 0u) o = ShapeGlow(s, i);
     else if (s.type == 1u) o = ShapeRune(s, i, aa);
@@ -1729,7 +1829,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     for(int i=0;i<n;++i) {
                         const float* q=batch.shapes[i].pos;
                         const float z=q[0]*view.view[2]+q[1]*view.view[6]+q[2]*view.view[10]+view.view[14];
-                        s.shapeKeys[static_cast<std::size_t>(i)]=st.lookNegZ ? -z : z;   // the distance ahead
+                        // The rewind is the final world overlay, even when the weak point is far away.
+                        s.shapeKeys[static_cast<std::size_t>(i)]=batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::history)
+                            ? -1.e30f : (st.lookNegZ ? -z : z);   // the distance ahead
                         s.shapeOrder[static_cast<std::size_t>(i)]=static_cast<std::uint32_t>(i);
                     }
                     const float* keys=s.shapeKeys.data();
@@ -1739,7 +1841,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 } else {
                     std::memcpy(prims+used,batch.shapes,sizeof(ShapePrim)*static_cast<std::size_t>(n));
                 }
-                for(int i=0;i<n && !lensWanted;++i)lensWanted=batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::darkLens);
+                for(int i=0;i<n && !lensWanted;++i)lensWanted=batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::darkLens) ||
+                    (batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::history) && batch.shapes[i].p[1]>=0);
                 used+=n;
             }
             context->Unmap(s.shapeBuffer.Get(),0);
