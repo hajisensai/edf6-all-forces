@@ -745,7 +745,8 @@ impl<'a> Sim<'a> {
         // 玩家替身在 0 秒出场
         for p in 0..self.c.players.len() {
             let pc = &self.c.players[p];
-            let id = self.spawn_unit(pc.ty, Side::Friend, pc.squad, pc.at, pc.mult, -1, p as i16);
+            let at = if self.c.types[pc.ty].def.flying { pc.at } else { self.grid.nearest_free(pc.at) };
+            let id = self.spawn_unit(pc.ty, Side::Friend, pc.squad, at, pc.mult, -1, p as i16);
             self.player_units.push(id);
         }
         let steps = (self.c.time_limit / dt).ceil() as u64;
@@ -1308,7 +1309,7 @@ impl<'a> Sim<'a> {
         let u = &self.units[i];
         let t = &self.c.types[u.ty as usize];
         let sight = t.def.sight;
-        let focus_threat = u.player >= 0 && self.c.players[u.player as usize].policy == PlayerPolicy::FocusThreat;
+        let focus_threat = u.player >= 0 && matches!(self.c.players[u.player as usize].policy, PlayerPolicy::FocusThreat | PlayerPolicy::Sweep);
         // 最近的若干个候选（按距离），再依次查视线
         let mut cand: [(f32, u32); 6] = [(f32::INFINITY, NONE); 6];
         let mut best_threat: (f32, u32) = (f32::NEG_INFINITY, NONE);
@@ -1553,6 +1554,14 @@ impl<'a> Sim<'a> {
                 } else {
                     (anchor, false)
                 }
+            }
+            None if pc.policy == PlayerPolicy::Sweep => {
+                // Radar steers the surrogate only. Firing still requires normal target acquisition and LOS.
+                let nearest = self.squads.iter().zip(&self.c.squads)
+                    .filter(|(sq, def)| sq.alive > 0 && def.side == Side::Enemy)
+                    .map(|(sq, _)| sq.center)
+                    .min_by(|a, b| dist2(u.pos, *a).total_cmp(&dist2(u.pos, *b)));
+                (nearest.unwrap_or(anchor), false)
             }
             None => (self.formation(i, anchor), false),
         }

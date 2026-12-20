@@ -589,6 +589,8 @@ pub enum PlayerPolicy {
     FollowMain,
     /// 优先集火威胁最高者（血量 × DPS 最大的可见敌人）。
     FocusThreat,
+    /// 按雷达追最近的存活敌群，进入视野后按威胁选目标。雷达只参与移动。
+    Sweep,
     /// 守在出生点。
     Hold,
 }

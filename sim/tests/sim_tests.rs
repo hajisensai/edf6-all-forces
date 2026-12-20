@@ -312,3 +312,18 @@ fn by_level_errors_name_the_field() {
     assert!(e.contains("unit_types.bug.melee.by_level.pellets"), "{e}");
     assert!(e.contains("unit_types.bug.melee.by_level.damage.k"), "{e}");
 }
+
+#[test]
+fn sweep_closes_on_distant_contacts_without_shooting_beyond_sight() {
+    let mut v = tiny();
+    v["placements"].as_array_mut().unwrap().remove(0);
+    v["placements"][0]["count"] = json!(1);
+    v["placements"][0]["spread"] = json!(0);
+    v["unit_types"]["bug"]["speed"] = json!(0);
+    v["unit_types"]["soldier"]["scaling"] = json!("player");
+    v["unit_types"]["soldier"]["sight"] = json!(40);
+    v["players"] = json!([{"name":"p","unit":"soldier","at":"a","policy":"hold"}]);
+    assert!(run(&v, 1).first_contact.is_none());
+    v["players"][0]["policy"] = json!("sweep");
+    assert!(run(&v, 1).first_contact.unwrap() >= 19.9);
+}
