@@ -65,6 +65,15 @@ class CampaignTests(unittest.TestCase):
         self.assertIn('b.SetEnemyGenerator(0, "b.sgo", 4)',expanded)
         self.assertEqual(expanded.count('SetEnemyGenerator'),2)
 
+    def test_reserve_tuning_preserves_story(self):
+        script = 'WaitPreload(); CreatePlayer("p"); CreateEnemy("a","app:/object/bug.sgo",1,false); MissionClear();'
+        points = {'p':[0,0],'a':[100,20]}
+        for action,extra in [('reinforce',4),('relief',12)]:
+            base, info = cr.remake('test',script,points,0)
+            tuned, changes = cr.remake('test',script,points,0,action)
+            self.assertEqual(changes['ally_delta']-info['ally_delta'],extra)
+            self.assertEqual(list(cr.story_calls(base)), list(cr.story_calls(tuned)))
+
     def test_overlay(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, root = Path(tmp)/'src', Path(tmp)/'profile'

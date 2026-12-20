@@ -98,14 +98,15 @@ def scale_count(n, players):
     return n if players<=4 else (n*(players+1)+2)//5
 
 
-def preset(index, key, mode, diff, skill, roles):
+def preset(index, key, mode, diff, skill, roles, source_dir=None):
     meta = index['missions'][key]
     source = 'hard'
     if key in ('EDF6/M203','EDF6/M204') and diff in ('hardest','inferno'):
         source = 'hardest'
     if key=='EDF6/M052' and diff=='inferno':
         source = 'inferno'
-    scene = read(OUT/'rework'/(meta['name']+'_'+source+'.json'))
+    scene = read((source_dir or OUT/'rework')/(meta['name']+'_'+source+'.json'))
+    scene['sim']['spawn_snap'] = 20.0
     online = mode.startswith('net')
     n = int(mode[3:]) if online else int(mode=='solo')
     row = index['modes'][2*meta['pack']+int(online)][DIFF.index(diff)]
@@ -115,6 +116,15 @@ def preset(index, key, mode, diff, skill, roles):
     if isinstance(row[6],list):
         scene['level']['support_ui_table'] = row[6]
     scene['knobs'] = dict(enemy_damage=row[3][1]*factor)
+    # Use a conservative exposed target radius rather than a human-sized hitbox
+    # for structures and giant enemies without an explicit SGO radius.
+    for unit, spec in scene['unit_types'].items():
+        if spec.get('scaling') != 'enemy' or 'radius' in spec:
+            continue
+        if re.search('carrier|timeship|transport|grandmother|monster[a0-9]|radon|mothership',unit):
+            spec['radius'] = 5.
+        elif re.search('nest|generator|anchor|anthill|capsule|spidernet',unit):
+            spec['radius'] = 2.
     sites = set(scene.pop('sites'))
     for pl in scene['placements']:
         if index['extra'] and pl['name'] in sites:
@@ -259,6 +269,17 @@ def analyze(args):
         tasks = [(k,m,d,s) for k in keys for m in (args.mode or ['solo'])
                  for d in (args.difficulty or ['hard']) for s in (args.skill or ['regular'])
                  if m!='npc' or s=='regular']
+    replay = {}
+    if args.replay:
+        with args.replay.open(encoding='utf-8-sig') as f:
+            for r in csv.DictReader(f):
+                task = tuple(r[k] for k in ('mission','mode','difficulty','skill'))
+                if int(r['seed']) != args.seed or r['roles'] != args.roles:
+                    raise ValueError('Replay requires matching seed and roles')
+                replay[task] = int(r['runs'])
+        if sum(replay.values()) > args.budget:
+            raise ValueError('Increase budget to cover the replay')
+        tasks = [t for t,n in replay.items() if n]
     tasks = list(dict.fromkeys(tasks))
     if not tasks:
         raise ValueError('No applicable scenarios')
@@ -291,7 +312,7 @@ def analyze(args):
             available = args.budget-spent
             for task in queue:
                 n = results.get(task,{}).get('runs',0)
-                chunk = min(max(args.pilot,n),args.max_runs-n,available)
+                chunk = min(max(args.pilot,n),replay.get(task,args.max_runs)-n,available)
                 if chunk:
                     batch.append((task,n,chunk))
                     available -= chunk
@@ -315,7 +336,7 @@ def analyze(args):
                 lo,hi = target(task)
                 rate = v['rework']['friend']/v['runs']
                 return (v['runs'], -max(lo-rate,rate-hi))
-            queue = sorted([t for t,v in results.items() if v['status']=='uncertain' and v['runs']<args.max_runs],
+            queue = sorted([t for t,v in results.items() if (replay or v['status']=='uncertain') and v['runs']<replay.get(t,args.max_runs)],
                            key=priority)
             print('simulations',spent,'cases',len(results),flush=True)
     rows = []
@@ -342,6 +363,7 @@ def analyze(args):
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--replay',type=Path)
     parser.add_argument('--prepare',action='store_true')
     parser.add_argument('--mission',action='append')
     parser.add_argument('--full',action='store_true')

@@ -67,7 +67,23 @@ def story_calls(text):
         yield m[1], tuple(src[a:b].strip() for a,b in arguments(src, m.start()))
 
 
-def remake(key, text, points, repeat):
+# Only overrides that passed a second simulation with the corrected navigation.
+TUNING = {
+    'EDF6/M004': 'relief',
+    'EDF6/M022_5': 'reinforce',
+    'EDF6/M049_5': 'relief',
+    'EDF6/M095B': 'reinforce',
+    'EDF6/M097': 'reinforce',
+    'EDF6/M049_8': 'reinforce',
+    'EDF6/M081B': 'reinforce',
+    'EDF6_DLC/RM013B': 'relief',
+    'EDF6_DLC/M314': 'relief',
+    'EDF6_DLC/M315': 'relief',
+}
+
+
+def remake(key, text, points, repeat, tuning=None):
+    tuning = TUNING.get(key) if tuning is None else tuning
     if MARK in text:
         raise ValueError('expected stock script')
     if key in PROTECTED:
@@ -121,6 +137,8 @@ def remake(key, text, points, repeat):
         if repeat:
             ratio *= (1.5 if (i + repeat) % 3 == 0 else .85)
         extra = min(12, max(1, round(count * ratio)))
+        if tuning == 'pressure':
+            extra += min(10, max(1, round(count * .2)))
         edits.append((*list(arguments(src, pos))[idx], f' {count + extra}'))
         added += extra
 
@@ -149,6 +167,10 @@ def remake(key, text, points, repeat):
                 continue
             if 20 <= math.dist(points[pt],points[at]) <= 95:
                 nearby.append(at)
+        if tuning == 'relief':
+            reserve.extend(order.SQUAD)
+        if tuning == 'reinforce':
+            reserve.append(order.WING)
         for index, team in enumerate(reserve):
             start = nearby[(repeat+index)%len(nearby)] if nearby and repeat and index%2==0 else pt
             assets.update((team.leader, team.member))
@@ -186,11 +208,12 @@ def coords(v):
 
 def geography(raw):
     tree, _ = rmpa_legacy.decode6(raw)
-    points, areas = {}, {}
+    points, areas, routes, elevations = {}, {}, {}, {}
     for section in tree['points']['list']:
         for group in section['items']:
             for p in group['items']:
                 points.setdefault(p['name'], coords(p['pos']))
+                elevations.setdefault(p['name'],struct.unpack('>f',p['pos'][1])[0])
     for sec in tree['shapes']['list']:
         for group in sec['items']:
             for shape in group['items']:
@@ -204,10 +227,25 @@ def geography(raw):
         for wp in sec['wps']:
             if wp['name']:
                 areas.setdefault(wp['name'], [(coords(wp['pos']),0)])
+        # Script SetAiRoute references a named entry waypoint, not necessarily
+        # the name of the container shared by several disjoint paths.
+        for i, wp in enumerate(sec['wps']):
+            if not wp['name'] or wp['name']=='名無し':
+                continue
+            path, seen = [], set()
+            while i not in seen and 0 <= i < len(sec['wps']):
+                seen.add(i)
+                node = sec['wps'][i]
+                path.append(coords(node['pos']))
+                if not node['links']:
+                    break
+                i = node['links'][0]
+            routes.setdefault(wp['name'],path)
         for route in sec['routes']:
             if route['idx']:
+                routes.setdefault(route['name'],[coords(sec['wps'][i]['pos']) for i in route['idx']])
                 areas.setdefault(route['name'], [(coords(sec['wps'][route['idx'][0]]['pos']), 0)])
-    return points, areas
+    return points, areas, routes, elevations
 
 
 def phases(src):
@@ -264,7 +302,7 @@ def inline_spawns(src):
 
 def scenario(key, text, geo, progress, types, helpers, args):
     src = inline_spawns(clean(text))
-    points, areas = geo
+    points, areas, routes, elevations = geo
     starts, times, issues = phases(src)
     own = {k: v for k, v in sim.script_functions(src).items() if re.fullmatch(sim.CREATE, k)}
     known = {**helpers, **own}
@@ -274,6 +312,24 @@ def scenario(key, text, geo, progress, types, helpers, args):
         issues['later_generator_updates_omitted'] += 1
     player = None
     places, units, used = [], {}, {}
+    # These carriers enter from outside the combat area. Without a moving
+    # transport model, use their closest authored waypoint to the player.
+    if key in ('EDF6/M013_5','EDF6/M070'):
+        points = points.copy()
+        start = re.search(r'CreatePlayer\s*\(\s*"([^"]+)"',src)
+        paths = dict(re.findall(r'(\w+)\.SetAiRoute\s*\(\s*"([^"]+)"',src))
+        for var,pt in re.findall(r'(\w+)\s*=\s*CreateEnemy\s*\(\s*"([^"]+)"\s*,\s*"[^"]*carrier[^"]*"',src,re.I):
+            path = routes.get(paths.get(var))
+            if path and pt in points and start and start[1] in points:
+                anchor = points[start[1]]
+                candidates = list(path)
+                for a,b in zip(path,path[1:]):
+                    dx,dz = b[0]-a[0], b[1]-a[1]
+                    t = ((anchor[0]-a[0])*dx+(anchor[1]-a[1])*dz)/max(dx*dx+dz*dz,1e-9)
+                    t = max(0.,min(1.,t))
+                    candidates.append([a[0]+t*dx,a[1]+t*dz])
+                points[pt] = min(candidates,key=lambda xy: math.dist(xy,anchor))
+                issues['carrier_route_projection'] += 1
     positions = {}
     for m in re.finditer(r'(\w+)\s*=\s*Create(?:Enemy2?|Neutral)\s*\(\s*"([^"]+)"', src):
         if m[2] in points:
@@ -301,6 +357,11 @@ def scenario(key, text, geo, progress, types, helpers, args):
     previous = None
     generator_site = None
     for fn, a, pos in sim.calls(src, sim.CREATE+'|EDF6_TimeShip_CreatePodCrue|DropBoat_SetCrew'):
+        if fn == 'CreateEnemy' and any('e611_timeship_light.sgo' in arg.lower() for arg in a):
+            statement = re.sub(r'\s+', '', src[pos:src.index(';',pos)]).lower()
+            if all(t in statement for t in ('.setinvincible(true)','.setacceptencount(false)')):
+                issues['cinematic_flyby'] += 1
+                continue
         if fn == 'CreateDropship' and len(a)>1:
             drop = a[1]
         if fn == 'DropBoat_SetCrew' and drop:
@@ -391,7 +452,17 @@ def scenario(key, text, geo, progress, types, helpers, args):
                 if not t:
                     issues['missing_unit:' + sim.stem(path)] += 1
                     continue
-                units[t] = types.types[t]
+                spec = types.types[t]
+                # An airborne carrier's eye was previously embedded inside taller buildings.
+                # Keep actual placement height above the player's starting ground plane.
+                if (spec.get('flying') and spec.get('passive') and name in elevations and player in elevations
+                        and re.search('carrier|timeship|transport', t)):
+                    height = round(elevations[name]-elevations[player],1)
+                    if height > spec.get('altitude',0):
+                        t = f'{t}_alt{height:g}'
+                        spec = dict(spec,altitude=height)
+                        issues['airborne_height'] += 1
+                units[t] = spec
                 for j, (xy, spread) in enumerate(refs):
                     count = (int(n) + len(refs)-1-j)//len(refs)
                     if not count:

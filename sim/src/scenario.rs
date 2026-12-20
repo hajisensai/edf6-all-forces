@@ -47,6 +47,7 @@ pub struct SimConfig {
     pub dt: f32,
     /// 寻路 / 遮挡网格的格边长（米）。
     pub grid_cell: f32,
+    pub spawn_snap: f32,
     /// 阵亡热力的格边长（米）。
     pub heat_cell: f32,
     /// 单位重新选目标的间隔（秒）。
@@ -59,7 +60,7 @@ pub struct SimConfig {
 
 impl Default for SimConfig {
     fn default() -> Self {
-        SimConfig { dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0, leash: crate::goal::K_LEASH_EXTRA }
+        SimConfig { spawn_snap: 0.0, dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0, leash: crate::goal::K_LEASH_EXTRA }
     }
 }
 
@@ -930,6 +931,7 @@ impl Scenario {
         if !(b[2] > b[0] && b[3] > b[1]) {
             err("map.bounds".into(), "要写成 [xmin, zmin, xmax, zmax] 且 max > min");
         }
+        if !(0.0..=30.0).contains(&s.spawn_snap) { err("sim.spawn_snap".into(), "expected 0..30 m"); }
         let cells = ((b[2] - b[0]) / s.grid_cell.max(0.5)) as f64 * ((b[3] - b[1]) / s.grid_cell.max(0.5)) as f64;
         if cells > 16.0e6 {
             err("sim.grid_cell".into(), &format!("网格 {cells:.0} 格太多（上限 1600 万），加大格边长"));

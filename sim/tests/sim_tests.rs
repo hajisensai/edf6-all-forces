@@ -342,3 +342,22 @@ fn player_can_rescue_another_command_squad() {
     v["unit_types"]["medic"]["revives"] = json!(false);
     assert_eq!(run(&v, 1).revives,0);
 }
+
+#[test]
+fn sweep_reengages_after_disengaging_and_support_takes_over() {
+    let mut v = tiny();
+    v["placements"] = json!([{"name":"nest","unit":"bug","side":"enemy","at":"b","spread":0}]);
+    v["unit_types"]["bug"] = json!({"hp":5,"speed":0,"scaling":"enemy","passive":true});
+    v["unit_types"]["soldier"]["scaling"] = json!("player");
+    v["unit_types"]["soldier"]["sight"] = json!(35);
+    v["players"] = json!([{"name":"scout","unit":"soldier","at":"a","policy":"sweep","retreat_hp":1.0}]);
+    assert!(run(&v,1).first_contact.is_some());
+    v["unit_types"]["ambush"] = json!({"hp":1,"speed":0,"scaling":"enemy","sight":10,
+        "weapons":[{"damage":5000,"magazine":1,"interval":0.1,"reload":60,"range":10,"speed":500}]});
+    v["placements"].as_array_mut().unwrap().push(json!({"name":"ambush","unit":"ambush","side":"enemy","at":[0,-55],"spread":0}));
+    v["unit_types"]["soldier"]["sight"] = json!(15);
+    v["unit_types"]["scout"] = json!({"hp":1,"speed":0,"scaling":"player","passive":true});
+    v["players"][0]["unit"] = json!("scout");
+    v["players"].as_array_mut().unwrap().push(json!({"name":"rear","unit":"soldier","at":[0,-75],"policy":"follow_main"}));
+    assert_eq!(run(&v,1).winner,scenario::Outcome::Friend);
+}
