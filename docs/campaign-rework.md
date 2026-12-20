@@ -9,7 +9,8 @@
 ```powershell
 cargo build --release --manifest-path sim/Cargo.toml
 python -B tools/campaign_rework.py --difficulty hard --armor 2000 --dps 600 --range 220 --spread 0.8 --policy sweep
-python -B tools/campaign_balance.py --runs 3 --jobs 6 --seed 1
+python -B tools/campaign_matrix.py --prepare
+python -B tools/campaign_matrix.py --budget 2400 --jobs 6
 python -B tools/campaign_overlay.py install
 python -B tools/campaign_overlay.py verify
 ```
@@ -23,15 +24,25 @@ python -B tools/campaign_overlay.py verify
 - 敌方按原事件增大编组，低兵力关增幅更高。仅有单体敌人的战斗可增加护卫。重复地图调整重点波次、预备队兵种，并在有近邻友军部署点时分兵。属于按规则改编，未逐关重写剧情。
 - M000B、M031D、M031E 只提高受限步行速度，保持射击教学、无武器桥段和对话，不用这些关卡估算战斗胜率。
 
-## 如何看平衡结果
+## 独立难度筛查
 
-`build/sim/campaign/balance.csv` 按任务列出原版 stock 和重制 rework。with_player 是含玩家的结果，no_player 是友军单打，原本无友军时该栏留空。draw 包含 900 秒未分胜负的场次。先用三局排查异常，再对重点关卡用相同种子增加样本。
+打开 build/sim/campaign/matrix/independent.html 或同名 CSV。分析只读取重制版出兵，原版胜率不参与评分。只做分析时无需重新安装。更新任务覆盖或修改配置后重新执行 --prepare。
 
-```powershell
-sim/target/release/edf6sim.exe sweep build/sim/campaign/rework/EDF6_M003.json --sweep /knobs/player_damage=0.5,1,2 --players on --runs 12
-sim/target/release/edf6sim.exe compare build/sim/campaign/stock/EDF6_M003.json build/sim/campaign/rework/EDF6_M003.json --runs 100 --seed 1
+默认 203 个战斗关各测离线 HARD 和一组轮换的联机人数、难度及水平，每五关增加纯 NPC 诊断。纯 NPC 无友军时跳过。每组先跑 2 局，按 2、2、4、8、16 分批追加，累计最多 32 局。预算包含缓存命中。平局达到四成单列排查。其余至少 6 局后，Wilson 95% 区间整体越过目标带才标偏难或偏易。区间作为自适应筛查提示，不能当作独立验收结论。待定优先补低样本数，同样本数优先偏离更大的组合。相同场景、程序、种子、批量复用缓存。更改意图可以复评已缓存的批次。
+
+普通玩家 HARD 胜率目标暂定轻松 85–100%、常规 55–85%、困难 30–60%、攻坚 10–40%。按任务包顺序安排十关一段的节奏，末两关提高强度，游戏难度和操作水平分别修正目标。此处只改变评估标准，不改游戏关卡。可用 --intents 文件逐关覆盖，按模式/难度/水平、模式/难度、模式、难度、default 的顺序匹配。例子如下。
+
+```json
+{"EDF6/M003":{"solo/hard/regular":[0.85,1],"net8/inferno":[0.15,0.4]}}
 ```
 
-玩家使用步枪替身。armor 为耐久，dps 为连续射击秒伤，60 发弹匣每秒 10 发，换弹 2 秒。range 为米，spread 为散布角度。sweep 根据雷达向最近敌群推进，接敌后优先高威胁目标。也可选 follow_main、hold、focus_threat。替身未模拟具体职业装备和人类操作。
+```powershell
+python -B tools/campaign_matrix.py --mission EDF6_DLC/M006 --full --budget 480 --output full_demo
+python -B tools/campaign_matrix.py --mission EDF6/M003 --mode net4 --mode net8 --difficulty inferno --skill veteran --budget 64 --output review
+```
+
+--full 每关 185 组，涵盖 5 档难度、纯 NPC、离线一人和联机 1–8 人，玩家有四档水平。指定 --mode、--difficulty 或 --skill 时按显式组合执行。--roles 以逗号分隔 ranger、wing、raider、fencer、medic，按槽位循环。职业以步枪、飞行、范围火力、重装和救援参数近似。使用任务包等级进度估算装备强度，未复刻实际配装、职业技能、武器限制或真人协作。玩家独立行动并可救援队友。
+
+任务包和联机系数从本机 CONFIG.SGO 读取。按 MultiSlot 源码，5–8 人沿用四人耐久与伤害系数。ExtraEnemies 开启时，生成器及适用移动敌群每多一人增加 20%，按导出的分组取整。敌军攻击统一用对玩家的倍率近似，未区分全部受击类型。未模拟幽灵人数。不同难度的脚本分支只解析了一部分。
 
 RMPA 使用水平投影，区域用中心与散布近似，路线出兵从路点开始。MAC/MAD 读取可破坏建筑的碰撞轮廓，用旋转矩形近似，耐久暂取 5000。地形高度、多层洞穴、开场脚本拆楼、全部移动路线和触发逻辑未完整还原。事件等待和前波敌军存活阈值做近似处理，未知事件使用估算延时，分支可能重复计数，生成器按一波统计。模拟按消灭对方结算，无法验证实机剧情通关。具体估算与未解析项见 report.json 的 missions 和 estimates。

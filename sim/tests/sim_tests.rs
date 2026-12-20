@@ -327,3 +327,18 @@ fn sweep_closes_on_distant_contacts_without_shooting_beyond_sight() {
     v["players"][0]["policy"] = json!("sweep");
     assert!(run(&v, 1).first_contact.unwrap() >= 19.9);
 }
+
+#[test]
+fn player_can_rescue_another_command_squad() {
+    let mut v = tiny();
+    v["victory"]["time_limit"] = json!(8);
+    v["unit_types"]["fragile"] = json!({"hp":1,"speed":0,"scaling":"player","passive":true,"down":{"bleedout":15}});
+    v["unit_types"]["medic"] = json!({"hp":5000,"speed":6,"scaling":"player","melee":{"damage":1,"interval":1,"reach":1},"revives":true});
+    v["unit_types"]["bug"] = json!({"hp":200,"speed":0,"scaling":"enemy","sight":300,
+        "weapons":[{"damage":50,"magazine":5,"interval":0.2,"reload":10,"range":200,"spread_deg":0,"speed":900}]});
+    v["players"] = json!([{"name":"a1","unit":"fragile","at":[0,0]},{"name":"a2","unit":"medic","at":[0,-2]}]);
+    v["placements"] = json!([{"name":"gun","unit":"bug","side":"enemy","at":"b","spread":0}]);
+    assert!(run(&v, 1).revives > 0);
+    v["unit_types"]["medic"]["revives"] = json!(false);
+    assert_eq!(run(&v, 1).revives,0);
+}

@@ -404,6 +404,12 @@ def scenario(key, text, geo, progress, types, helpers, args):
                         for p in places:
                             if p['side']=='enemy' and p['trigger']['time'] < tm and trigger['group_below']['group'] not in p['groups']:
                                 p['groups'].append(trigger['group_below']['group'])
+                    if hasattr(args, 'scale_sites') and row['side'] == 'enemy':
+                        # Preserve native spawn category for MultiSlot before dropping AC details.
+                        if f.startswith('SetEnemyGenerator'):
+                            args.scale_sites[label] = 'generator'
+                        elif ('Group' in f or 'Squad' in f) and not (len(row['units']) > 1 and path == row['units'][0][0]):
+                            args.scale_sites[label] = 'group'
                     places.append(dict(name=label, at=label, side=row['side'], unit=t, count=count,
                                        level=max(.01,row['level']), spread=spread, trigger=trigger,
                                        squad=f's{pos}_{j}', groups=[]))

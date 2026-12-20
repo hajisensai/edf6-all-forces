@@ -1432,10 +1432,12 @@ impl<'a> Sim<'a> {
         let (mut dest, mut stop) = (pos, false);
         let mut reviving = false;
         // 救人（友军，会救人的类型）
-        if tdef.revives && u.side == 0 && (tgt == NONE || tdist > 25.0) && self.squad_down[u.squad as usize] > 0 {
+        if tdef.revives && u.side == 0 && (tgt == NONE || tdist > 25.0) && (u.player >= 0 || self.squad_down[u.squad as usize] > 0) {
             let sq = &self.squads[u.squad as usize];
             let mut best: Option<(f32, u32)> = None;
-            for &m in &sq.members {
+            // Player proxies occupy separate command squads but can rescue one another.
+            let candidates = if u.player >= 0 { &self.player_units } else { &sq.members };
+            for &m in candidates {
                 let v = &self.units[m as usize];
                 if v.state == UState::Down {
                     let d = dist2(v.pos, pos);
