@@ -395,6 +395,9 @@ pub struct RunResult {
     pub seed: u64,
     pub winner: Outcome,
     pub duration: f32,
+    pub over_window: bool,
+    pub unresolved: bool,
+    pub last_damage: f32,
     pub first_contact: Option<f32>,
     pub firefight: f32,
     /// [阵营][类型]
@@ -678,6 +681,9 @@ impl<'a> Sim<'a> {
                 seed,
                 winner: Outcome::Draw,
                 duration: 0.0,
+                over_window: false,
+                unresolved: false,
+                last_damage: 0.0,
                 first_contact: None,
                 firefight: 0.0,
                 spawned: [vec![0; nt], vec![0; nt]],
@@ -749,9 +755,11 @@ impl<'a> Sim<'a> {
             let id = self.spawn_unit(pc.ty, Side::Friend, pc.squad, at, pc.mult, -1, p as i16);
             self.player_units.push(id);
         }
-        let steps = (self.c.time_limit / dt).ceil() as u64;
+        let window = (self.c.time_limit / dt).ceil() as u64;
+        let steps = window + (self.c.cfg.followup_seconds / dt).ceil() as u64;
         let mut outcome = None;
         for step in 1..=steps {
+            if step > window { self.res.over_window = true; }
             self.now = step as f32 * dt;
             self.commands();
             self.spawns();
@@ -781,6 +789,8 @@ impl<'a> Sim<'a> {
                 break;
             }
         }
+        self.res.unresolved = outcome.is_none();
+        self.res.over_window |= self.res.unresolved;
         self.res.winner = outcome.unwrap_or(self.c.on_timeout);
         self.res.duration = self.now;
         if outcome.is_none() && std::env::var_os("EDF6SIM_TRACE").is_some() {
@@ -841,7 +851,11 @@ impl<'a> Sim<'a> {
                 let ang = self.rng.range(0.0, std::f32::consts::TAU);
                 let rad = p.spread * self.rng.f32().sqrt();
                 let mut at = self.grid.clamp([p.at[0] + rad * ang.cos(), p.at[1] + rad * ang.sin()]);
-                if !c.types[p.ty].def.flying {
+                let def = &c.types[p.ty].def;
+                let embedded = c.cfg.campaign_clearance && def.flying && def.passive
+                    && self.grid.blocked(at)
+                    && self.grid.obstacles[self.grid.occ[self.grid.index(at)] as usize].height >= def.altitude;
+                if !def.flying || embedded {
                     at = self.grid.spawn_site(at, c.cfg.spawn_snap);
                 }
                 let _ = k;
@@ -1243,6 +1257,14 @@ impl<'a> Sim<'a> {
                 _ => Mode::AttackMove,
             };
             return Drive { mode, at: sq.order.at, radius: goal::K_HOLD_RADIUS };
+        }
+        // In the campaign experiment an unassigned squad gets a clearance
+        // objective after combat dies down. Never override a route or a player order.
+        if self.c.cfg.campaign_clearance && !self.c.with_players && self.c.squads[si].side == Side::Friend
+            && sq.goal.base.kind == Kind::None && self.now - self.res.last_damage >= 30.0 {
+            if let Some(at) = self.nearest_unit(sq.top, 1) {
+                return Drive { mode: Mode::Hunt, at, radius: goal::K_GROUP_RADIUS };
+            }
         }
         let g = sq.goal.current;
         let d = |mode| Drive { mode, at: g.at, radius: g.radius.max(1.0) };
@@ -1824,6 +1846,7 @@ impl<'a> Sim<'a> {
         let tside = u.side;
         u.hp -= amount;
         if src_side != tside {
+            if eff > 0.0 { self.res.last_damage = self.now; }
             u.last_attacker = src;
             u.last_hit_at = self.now;
             let sq = u.squad as usize;
@@ -1908,7 +1931,14 @@ impl<'a> Sim<'a> {
             return false;
         }
         let s = if side == 0 { Side::Friend } else { Side::Enemy };
-        !self.c.placements.iter().zip(&self.placements).any(|(p, r)| p.side == s && r.waves_left > 0)
+        // A reinforcement conditional on killing surviving enemies cannot
+        // rescue a wiped team. Preserve timed waves and already fired shots.
+        let sealed = self.c.cfg.campaign_clearance && side == 0 && self.impacts.is_empty()
+            && self.squad_down.iter().all(|&n| n == 0);
+        !self.c.placements.iter().zip(&self.placements).any(|(p, r)| {
+            p.side == s && r.waves_left > 0 && !(sealed &&
+                p.group_below.is_some_and(|(g,n)| self.group_alive[g] >= n))
+        })
     }
 
     fn cond_met(&mut self, idx: usize, side: u8, c: &CondC, dt: f32) -> bool {

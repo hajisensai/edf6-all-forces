@@ -167,6 +167,8 @@ pub fn summarize(c: &Compiled, variant: &str, runs: &[RunResult], seed: u64, ela
     let wins = runs.iter().filter(|r| r.winner == Outcome::Friend).count();
     let losses = runs.iter().filter(|r| r.winner == Outcome::Enemy).count();
     put("win.friend".into(), col(&|r| Some(if r.winner == Outcome::Friend { 1.0 } else { 0.0 })));
+    put("over_window".into(), col(&|r| Some(if r.over_window { 1.0 } else { 0.0 })));
+    put("unresolved".into(), col(&|r| Some(if r.unresolved { 1.0 } else { 0.0 })));
     put("duration".into(), col(&|r| Some(r.duration as f64)));
     put("first_contact".into(), col(&|r| r.first_contact.map(|v| v as f64)));
     put("firefight".into(), col(&|r| Some(r.firefight as f64)));

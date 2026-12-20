@@ -106,7 +106,7 @@ def preset(index, key, mode, diff, skill, roles, source_dir=None):
     if key=='EDF6/M052' and diff=='inferno':
         source = 'inferno'
     scene = read((source_dir or OUT/'rework')/(meta['name']+'_'+source+'.json'))
-    scene['sim']['spawn_snap'] = 20.0
+    scene['sim'].update(spawn_snap=20.0, campaign_clearance=True, followup_seconds=2700)
     online = mode.startswith('net')
     n = int(mode[3:]) if online else int(mode=='solo')
     row = index['modes'][2*meta['pack']+int(online)][DIFF.index(diff)]
@@ -190,7 +190,7 @@ def band(meta, mode, diff, skill):
 
 
 def judge(mod,n,target):
-    if mod['draw']/n >= .4:
+    if mod.get('unresolved', mod['draw'])/n >= .4:
         return 'timeout'
     if target==(0.,1.):
         return 'diagnostic'
@@ -224,7 +224,7 @@ def run(scene, seed, runs, exe, digest):
             raise ValueError(scene['name']+proc.stderr.decode(errors='replace'))
         result = read(dest)['summaries'][0]
         values = {k:round(result['win'][k]*runs) for k in ['friend','enemy','draw']}
-        for k in ('duration','player_damage_share','lost.friend.total','survivors.friend','first_contact'):
+        for k in ('over_window','unresolved','duration','player_damage_share','lost.friend.total','survivors.friend','first_contact'):
             v = result['metrics'].get(k,{}).get('mean')
             if v is not None:
                 values[k] = v*runs

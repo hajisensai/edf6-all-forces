@@ -29,6 +29,12 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(m.judge(dict(friend=0,draw=80),100,a),'timeout')
         self.assertEqual(m.judge(dict(friend=0,draw=0),2,a),'uncertain')
 
+    def test_simultaneous_outcome_is_not_timeout(self):
+        result = dict(friend=0,draw=1,unresolved=0)
+        self.assertEqual(m.judge(result,2,(.55,.85)),'uncertain')
+        result['unresolved'] = 1
+        self.assertEqual(m.judge(result,2,(.55,.85)),'timeout')
+
     def test_bounds(self):
         for pack,(_,size) in enumerate(m.cr.PACKS):
             for i in range(1,size+1):

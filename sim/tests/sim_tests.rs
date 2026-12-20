@@ -361,3 +361,34 @@ fn sweep_reengages_after_disengaging_and_support_takes_over() {
     v["players"].as_array_mut().unwrap().push(json!({"name":"rear","unit":"soldier","at":[0,-75],"policy":"follow_main"}));
     assert_eq!(run(&v,1).winner,scenario::Outcome::Friend);
 }
+
+#[test]
+fn campaign_clearance_respects_hold_and_original_window() {
+    let mut v = tiny();
+    v["map"]["bounds"] = json!([-500,-500,500,500]);
+    v["map"]["points"]["b"] = json!([0,300]);
+    v["unit_types"]["bug"] = json!({"hp":5,"speed":0,"scaling":"enemy","passive":true});
+    v["placements"][1]["count"] = json!(1);
+    v["victory"]["time_limit"] = json!(40);
+    v["sim"] = json!({"campaign_clearance":true});
+    let short = run(&v,1);
+    assert!(short.over_window && short.unresolved);
+    v["sim"]["followup_seconds"] = json!(150);
+    let long = run(&v,1);
+    assert!(long.over_window && !long.unresolved && long.duration > 40.);
+    assert_eq!(long.winner,scenario::Outcome::Friend);
+    v["squads"] = json!({"squad":{"goal":{"kind":"hold","point":"a","radius":20}}});
+    assert!(run(&v,1).unresolved);
+}
+
+#[test]
+fn campaign_does_not_wait_for_impossible_reinforcement() {
+    let mut v = tiny();
+    v["sim"] = json!({"campaign_clearance":true});
+    v["placements"][1]["groups"] = json!(["alive"]);
+    v["placements"][0]["trigger"] = json!({"time":10,"group_below":{"group":"alive","count":1}});
+    let blocked = run(&v,1);
+    assert!(!blocked.unresolved && blocked.winner == scenario::Outcome::Enemy);
+    v["placements"][0]["trigger"] = json!({"time":10});
+    assert!(run(&v,1).duration >= 10.);
+}

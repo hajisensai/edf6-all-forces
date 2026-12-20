@@ -48,6 +48,10 @@ pub struct SimConfig {
     /// 寻路 / 遮挡网格的格边长（米）。
     pub grid_cell: f32,
     pub spawn_snap: f32,
+    /// Campaign elimination scenarios only. Allow a free NPC team to seek distant objectives.
+    pub campaign_clearance: bool,
+    /// Optional additional time to follow unfinished fights. Always record the original deadline.
+    pub followup_seconds: f32,
     /// 阵亡热力的格边长（米）。
     pub heat_cell: f32,
     /// 单位重新选目标的间隔（秒）。
@@ -60,7 +64,7 @@ pub struct SimConfig {
 
 impl Default for SimConfig {
     fn default() -> Self {
-        SimConfig { spawn_snap: 0.0, dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0, leash: crate::goal::K_LEASH_EXTRA }
+        SimConfig { campaign_clearance: false, followup_seconds: 0.0, spawn_snap: 0.0, dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0, leash: crate::goal::K_LEASH_EXTRA }
     }
 }
 
@@ -1180,6 +1184,9 @@ impl Scenario {
                     errs.push(format!("{p}.order.at: 引用了不存在的点位"));
                 }
             }
+        }
+        if !(0.0..=7200.0).contains(&s.followup_seconds) {
+            errs.push("sim.followup_seconds: expected 0..7200".into());
         }
         if self.victory.time_limit <= 0.0 {
             errs.push("victory.time_limit: 要 > 0".into());
