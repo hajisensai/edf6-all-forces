@@ -7,9 +7,11 @@ import math
 from pathlib import Path
 import re
 import struct
+import sys
 
 import sim_export as sim
 import campaign_geometry
+import campaign_levels
 import formations as order
 import rmpa_legacy
 import rootcpk
@@ -80,6 +82,23 @@ TUNING = {
     'EDF6_DLC/M314': 'relief',
     'EDF6_DLC/M315': 'relief',
 }
+
+
+# Native overload signature -> level argument(s), after the original spawn edits.
+LEVEL_SLOTS = {
+    ('CreateEnemy',4):(2,), ('CreateEnemy2',4):(2,),
+    ('CreateEnemyGroup',6):(4,), ('CreateEnemyGroupUG',6):(4,),
+    ('CreateEnemyGroup_Area',5):(3,), ('CreateFlyingEnemyGroup_Area',5):(3,),
+    ('CreateEnemyGroup_Area_Spawn',6):(3,), ('CreateEnemyGroup_Spawn',7):(4,),
+    ('CreateFlyingEnemyGroup_OnRoute',6):(4,), ('CreateFlyingEnemyGroup_Area_Route',6):(4,),
+    ('CreateEnemy_FollowerGroup',7):(5,), ('CreateEnemySquad',8):(3,6),
+    ('CreateFlyingEnemySquad_Area',7):(2,5), ('DropBoat_SetCrew',6):(1,4),
+    ('EDF6_TimeShip_CreatePodCrue',5):(3,), ('SetEnemyGenerator',7):(3,), ('SetEnemyGenerator',8):(4,),
+}
+
+
+def reserve(fn,a):
+    return fn == 'CreateFriendSquad' and len(a)==7 and a[1]=='12.0f' and a[4:]==['3','1.0f','false']
 
 
 def remake(key, text, points, repeat, tuning=None):
@@ -357,11 +376,17 @@ def scenario(key, text, geo, progress, types, helpers, args):
     previous = None
     generator_site = None
     for fn, a, pos in sim.calls(src, sim.CREATE+'|EDF6_TimeShip_CreatePodCrue|DropBoat_SetCrew'):
+        # Transporter and its cargo are mission props, not hostile combatants.
+        # The surrogate remains on foot; vehicle possession is script-controlled.
+        if fn == 'CreateTransporter':
+            issues['player_transport_not_piloted'] += 1
+            continue
         if fn == 'CreateEnemy' and any('e611_timeship_light.sgo' in arg.lower() for arg in a):
             statement = re.sub(r'\s+', '', src[pos:src.index(';',pos)]).lower()
             if all(t in statement for t in ('.setinvincible(true)','.setacceptencount(false)')):
                 issues['cinematic_flyby'] += 1
                 continue
+        adj = -1 if reserve(fn,a) else int((fn,len(a)) in LEVEL_SLOTS)
         if fn == 'CreateDropship' and len(a)>1:
             drop = a[1]
         if fn == 'DropBoat_SetCrew' and drop:
@@ -469,6 +494,10 @@ def scenario(key, text, geo, progress, types, helpers, args):
                         continue
                     label = 'u' + str(len(places))
                     used[label] = xy
+                    if hasattr(args,'adjust'):
+                        args.adjust.append(adj)
+                        if campaign_levels.wave_slot(fn,a,LEVEL_SLOTS) is not None:
+                            args.waves.append(label)
                     trigger = {'time': tm}
                     if limit and any(p['side']=='enemy' and p['trigger']['time'] < tm for p in places):
                         trigger['group_below'] = {'group': 'prior' + str(tm), 'count': limit}
@@ -557,6 +586,11 @@ def main():
             for side in ('friend','enemy'):
                 if info['rework']['forces'][side] <= info['stock']['forces'][side]:
                     raise ValueError(f'{key}: no increase for {side}')
+        rules = campaign_levels.LEVELS.get(key,{})
+        changed = campaign_levels.apply(changed,rules,sys.modules[__name__],geo[0])
+        if list(story_calls(stock)) != list(story_calls(changed)):
+            raise ValueError(f'{key}: protected story calls changed during calibration')
+        info['level_rules'] = rules
         dest = out/'Mods'/folder/'MISSION.AC'
         dest.parent.mkdir(parents=True,exist_ok=True)
         dest.write_bytes(changed.encode('utf-8-sig'))

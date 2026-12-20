@@ -1475,6 +1475,8 @@ endforeach()
 # Every generated ground vehicle's seats have their first-person eye: fitted, grafted, rebuilt on a fit change.
 add_test(NAME cockpit_coverage_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cockpit_coverage_guard.py")
 # The compile cache's launcher keeps ninja's header dependencies in this worktree (cmake/compiler_cache.cmake).
+add_test(NAME campaign_rework COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_campaign_rework.py")
+add_test(NAME campaign_matrix COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_campaign_matrix.py")
 add_test(NAME cc_launcher COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cc_launcher_test.py")
 # tools/check.py builds only what the chosen tests run and configures only when build/ is not set up as build.cmd would.
 add_test(NAME check_build_targets COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/check_build_targets_test.py")

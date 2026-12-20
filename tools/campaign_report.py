@@ -18,7 +18,7 @@ div{overflow:auto;max-height:67vh}table{border-collapse:collapse;white-space:now
 th{position:sticky;top:0;background:#243648}tr:hover{background:#243648}td:first-child{text-align:left}
 .harder,.easier{color:#ffb975}.timeout{color:#e4a6cb}.in_band{color:#60dcbd}strong{color:#6be7cc}
 </style><small>EDF6 / ALL FORCES</small><h1>重制战役 · 关卡分析</h1>
-<p>目标由关卡定位、游戏难度和玩家水平决定。胜率色条只表示样本值。筛查区间较宽时保留待定，超过 900 秒继续模拟至分出胜负或达到 3600 秒。未决场次保留在平局中。</p>
+<p>目标由关卡定位、游戏难度和玩家水平决定。待定表示样本区间跨过目标边界。胜率色条只表示样本值。筛查区间较宽时保留待定，超过 900 秒继续模拟至分出胜负或达到 3600 秒。未决场次保留在平局中。</p>
 <section id="filters"><input id="query" placeholder="搜索任务编号"></section><p id="summary"></p>
 <div><table><thead><tr><th>任务包 · 顺序 / 脚本</th><th>定位</th><th>模式</th><th>难度</th><th>水平</th><th>局数</th><th>胜率</th><th>目标</th><th>超过 900 秒</th><th>未决</th><th>平局</th><th>用时</th><th>玩家伤害占比</th><th>末批阵亡热点 X/Z</th><th>判断</th></tr></thead><tbody id="body"></tbody></table></div>
 <p>鼠标悬停胜率查看 Wilson 区间。纯 NPC 仅作诊断。地图碰撞、事件与职业装备为近似模拟，样本少时请勿据此直接改兵力。</p>
@@ -35,7 +35,7 @@ for(const [k,title] of Object.entries({pack:'任务包',intent:'定位',mode:'�
 }
 function draw(){
  const filtered=rows.filter(r=>list.every(([k,s])=>!s.value||r[k]===s.value)&&r.mission.toLowerCase().includes(q.value.toLowerCase()));
- document.querySelector('#summary').textContent=new Set(filtered.map(r=>r.mission)).size+' 关 · '+filtered.length+' 个组合 · '+filtered.reduce((a,r)=>a+Number(r.runs),0)+' 局';
+ document.querySelector('#summary').textContent=new Set(filtered.map(r=>r.mission)).size+' 关 · '+filtered.length+' 个组合 · '+filtered.reduce((a,r)=>a+Number(r.runs),0)+' 局 · 样本胜率在目标内 '+filtered.filter(r=>r.mode!=='npc'&&r.runs!=='0'&&r.target.slice(1,-1).split(',').every((n,i)=>i?+r.rework_friend<=+n:+r.rework_friend>=+n)).length+' 组';
  const body=document.querySelector('#body');body.replaceChildren();
  for(const r of filtered){
  let tr=body.insertRow(), w=r.rework_friend;

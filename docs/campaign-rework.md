@@ -64,3 +64,27 @@ EDF6SIM_TRACE=1 时直接调用 Rust run 可在标准错误查看未触发的摆
 战役矩阵在建筑投影上允许初始地面出生点调整至 20 米内的主连通区，默认通用场景不开启。运输船按出场点相对玩家起点的高度近似；M013_5、M070 采用指定航线距玩家起点最近处，未模拟完整飞行。仅供演出的无敌且不遇敌的轻型时间船不参与清场。部分大型目标缺少碰撞半径时按 2 米或 5 米估算可命中部位。以上均为离线分析规则。
 
 本地脚本的 TUNING 仅收录通过独立种子复测的任务。reinforce 补一个飞翼组，relief 补一个步兵班，不更改胜负判定。入选代表这批样本表现改善，仍需实机验证。
+
+## 按关卡与房间调参
+
+`tools/campaign_levels.json` 保存任务键、模式、难度和出生配置。按游戏模式和难度精确匹配，未列出的分支保持扩编基线。net1 和单机分别处理。游戏里没有模拟器的技能标签，脚本不判断或记录玩家水平。适配只涉及敌方创建等级、预备队和增援，不替换任务表、保存进度或切换剧情结算。
+
+数字为敌军创建等级乘数，生成的预备队乘其倒数，最高 4 倍。两项数组的第二项为额外编制。-1 增加小型敌群的数量；1、2 将首批最多三个预备组分别重复一、两次；3 让增派的两批跟随首位玩家；4、5、7 提供常速十二人、快速十二人、快速三十六人的随队支援；6、8、9 分别部署十六架拦截机、十八个重装敌人、四个重装敌人。模拟时按 MultiSlot 设置计算增兵。补给运输机和货箱不作为消灭目标，玩家替身仍按徒步战斗估算，没有模拟玩家登机、特殊武器操作或完整职业技能。部分强度差异可能来自这些简化。
+
+`tools/campaign_fit.py` 以矩阵的 extended.csv 为输入，调用 `cargo build --manifest-path sim/Cargo.toml --release --example calibrate` 生成的程序。每次修改出生等级后复用已编译地图，以固定种子对照、分段追加和最多六轮搜索减少模拟开销。使用 `tools/campaign_validate.py` 换种子复查候选，--refine 模式属于 campaign_fit.py。搜索结果只写入本机 build，发布表还包含逐关筛选的增援分支。候选评分和独立复测分开报告。区间跨界的待定样本不能当成达标。
+
+更新之前备份上一版 build/sim/campaign 里的 Mods 和 report.json 到同一个目录。生成后用 `python -B tools/campaign_overlay.py install --previous 备份目录` 更新，逐个核对已安装脚本和备份的摘要，若任何文件不一致则拒绝覆盖。更新失败会尝试还原本次写入的文件。使用 `verify` 核对。游戏、启动器挂载期间不执行。
+
+使用安装表调试某个房间时，先运行 campaign_rework.py 和 campaign_matrix.py --prepare，再按上面的 --mission、--mode、--difficulty 参数复测。只使用 campaign_rework.py 的基础 JSON 不会应用运行时房间配置。
+
+## 如何复核两组样本
+
+先准备重制场景，再使用两个不同起始种子，保持难度、角色和人数计划一致。每组 12 局，默认计划中 41 组纯 NPC 在第一批后即停止。若要完全复现本次 9908 局，把纯 NPC 每批改为两局，使用 --replay 传入相应种子和局数的 CSV。campaign_pool.py 要求行顺序和关卡条件一致，汇总同一版本、同一配置的胜负计数并重新计算区间。两批数据均用于配置选择时，只能据此报告复测表现。
+
+```powershell
+python -B tools/campaign_matrix.py --seed 51021 --pilot 12 --max-runs 12 --budget 5364 --output run_a
+python -B tools/campaign_matrix.py --seed 73183 --pilot 12 --max-runs 12 --budget 5364 --output run_b
+python -B tools/campaign_pool.py build/sim/campaign/matrix/run_a.csv build/sim/campaign/matrix/run_b.csv build/sim/campaign/matrix/combined.csv
+```
+
+本次覆盖每个战斗关的离线 HARD 和一个联机抽样分支，另含 41 组纯 NPC 诊断。不是所有难度和玩家人数的笛卡尔积。规则表只记录有调整的分支。判定维持原有标准，胜率点估计落在目标内并不保证整个区间落在目标内。

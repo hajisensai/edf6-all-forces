@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import campaign_rework as cr
 import campaign_report
+import campaign_levels
 
 ROOT = cr.sim.OUT / 'campaign'
 OUT = ROOT / 'matrix'
@@ -51,6 +52,12 @@ def prepare():
     report = read(ROOT/'report.json')
     helpers = cr.sim.script_functions(cr.clean(game.read('MISSION','ASCOMMON.H').decode('utf-8-sig')))
     types = cr.sim.Types(game)
+    types.get(campaign_levels.INTERCEPT,'enemy')
+    types.get(campaign_levels.HEAVY,'enemy')
+    for unit in campaign_levels.COVER:
+        if not types.get(unit,'friend'):
+            raise ValueError(unit)
+    cr.write_json(OUT/'specialists.json',{unit:types.types[unit] for unit in (*campaign_levels.COVER,campaign_levels.INTERCEPT,campaign_levels.HEAVY)})
     classes = {}
     index = {}
     for i,(key,progress) in enumerate(cr.catalog(game)):
@@ -65,6 +72,13 @@ def prepare():
         data = (ROOT/'Mods'/folder/'MISSION.AC').read_bytes()
         if hashlib.sha256(data).hexdigest()!=meta['sha256']:
             raise ValueError(key)
+        # Rebuild unscaled calls for parsing; reject any drift between the actual
+        # game script, difficulty table and generated scenario.
+        base,_ = cr.remake(key,game.read(folder,'MISSION.AC').decode('utf-8-sig'),geo[0],meta['map_visit']-1)
+        script = campaign_levels.apply(base,campaign_levels.LEVELS.get(key,{}),cr,geo[0])
+        if data != script.encode('utf-8-sig'):
+            raise ValueError(f'{key}: regenerate the campaign before preparing the matrix')
+        data = base.encode('utf-8-sig')
         # Only these branches currently have difficulty-specific placement decoding.
         levels = ['hard']
         if key in ('EDF6/M203','EDF6/M204'):
@@ -72,7 +86,7 @@ def prepare():
         if key=='EDF6/M052':
             levels.append('inferno')
         for diff in levels:
-            args = SimpleNamespace(**{**report['player'],'difficulty':diff,'scale_sites':{}})
+            args = SimpleNamespace(**{**report['player'],'difficulty':diff,'scale_sites':{},'adjust':[],'waves':[]})
             scene,_ = cr.scenario(key,data.decode('utf-8-sig'),geo,progress,types,helpers,args)
             scale = []
             for pl in scene['placements']:
@@ -85,7 +99,10 @@ def prepare():
                 if kind=='generator' or classes[unit] in MOBILE:
                     scale.append(pl['name'])
             scene['map']['obstacles'] = read(ROOT/'rework'/(name+'.json'))['map']['obstacles']
+            index[key]['intercept'] = geo[0][campaign_levels.intercept_point(geo[0],scene['map']['points']['start'])]
             scene['sites'] = scale
+            scene['adjust'] = args.adjust
+            scene['waves'] = args.waves
             cr.write_json(OUT/'rework'/(name+'_'+diff+'.json'),scene)
     cr.write_json(OUT/'index.json',dict(missions=index, modes=[m[7] for m in modes[:6]], extra=extra))
     print('prepared',len(index),'ExtraEnemies',extra,flush=True)
@@ -98,7 +115,7 @@ def scale_count(n, players):
     return n if players<=4 else (n*(players+1)+2)//5
 
 
-def preset(index, key, mode, diff, skill, roles, source_dir=None):
+def preset(index, key, mode, diff, skill, roles, source_dir=None, calibrate=False, override=None):
     meta = index['missions'][key]
     source = 'hard'
     if key in ('EDF6/M203','EDF6/M204') and diff in ('hardest','inferno'):
@@ -106,7 +123,34 @@ def preset(index, key, mode, diff, skill, roles, source_dir=None):
     if key=='EDF6/M052' and diff=='inferno':
         source = 'inferno'
     scene = read((source_dir or OUT/'rework')/(meta['name']+'_'+source+'.json'))
+    double = False
+    if not calibrate:
+        # NPC-only simulations share the offline branch, without a player proxy.
+        branch = ('solo' if mode=='npc' else mode)+'/'+diff
+        rate = campaign_levels.LEVELS.get(key,{}).get(branch,1.) if override is None else override
+        double = campaign_levels.unpack(rate)[1] == -1
+        if campaign_levels.unpack(rate)[1] in (6,8,9):
+            scene['point']=meta['intercept']
+            unit=campaign_levels.INTERCEPT if campaign_levels.unpack(rate)[1]==6 else campaign_levels.HEAVY
+            scene['unit_types'][unit]=read(OUT/'specialists.json')[unit]
+            scene['sites'].append('intercept')
+        if campaign_levels.unpack(rate)[1] in (4,5,7):
+            types = read(OUT/'specialists.json')
+            scene['unit_types'].update({unit:types[unit] for unit in campaign_levels.COVER})
+        campaign_levels.adjust(scene,rate)
+        if mode=='npc':
+            for name, squad in list(scene.get('squads',{}).items()):
+                if squad['goal']['kind']=='follow' and (name.startswith('cover') or '_relief' in name):
+                    del scene['squads'][name]
+    waves = set(scene.pop('waves',[]))
+    if double:
+        for pl in scene['placements']:
+            if pl['name'] in waves:
+                pl['count'] *= 2
     scene['sim'].update(spawn_snap=20.0, campaign_clearance=True, followup_seconds=2700)
+    if key in ('EDF6/RM090B','EDF6_DLC/M503'):
+        # Resolve narrow passages at the street entrances in these dense layouts.
+        scene['sim']['grid_cell'] = 3
     online = mode.startswith('net')
     n = int(mode[3:]) if online else int(mode=='solo')
     row = index['modes'][2*meta['pack']+int(online)][DIFF.index(diff)]

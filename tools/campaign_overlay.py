@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 from pathlib import Path
 
 import campaign_rework as campaign
@@ -45,9 +47,49 @@ def deploy(root, source, entries, action):
     return len(plan)
 
 
+def upgrade(root, build, previous):
+    """Only replace files byte-identical to a verified earlier generation."""
+    old = json.loads((previous/'report.json').read_text(encoding='utf8'))['missions']
+    new = json.loads((build/'report.json').read_text(encoding='utf8'))['missions']
+    if old.keys()!=new.keys():
+        raise ValueError('incompatible campaign lists')
+    deploy(root, previous/'Mods', old, 'verify')
+    deploy(build/'Mods', build/'Mods', new, 'verify')
+
+    def replace(path,data):
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+            f.write(data)
+        try:
+            os.replace(f.name,path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+    updated = []
+    try:
+        for key in old:
+            if old[key]['sha256']==new[key]['sha256']:
+                continue
+            rel = Path('MISSION') / key / 'MISSION.AC'
+            path = root/rel
+            before = (previous/'Mods'/rel).read_bytes()
+            after = (build/'Mods'/rel).read_bytes()
+            if path.read_bytes()!=before:
+                raise FileExistsError(path)
+            replace(path,after)
+            updated.append((path,before,after))
+        deploy(root,build/'Mods',new,'verify')
+    except Exception:
+        for path,before,after in updated:
+            if path.is_file() and path.read_bytes()==after:
+                replace(path,before)
+        raise
+    return len(updated)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['install', 'verify', 'remove'])
+    parser.add_argument('--previous',type=Path,help='Earlier verified build for an in-place install')
     parser.add_argument('--game', default=campaign.rootcpk.DEFAULT_GAME)
     args = parser.parse_args()
     game = args.game
@@ -60,6 +102,11 @@ def main():
     entries = json.loads((build / 'report.json').read_text(encoding='utf8'))['missions']
     if set(entries) != {key for key, _ in campaign.catalog(campaign.rootcpk.Game(game))}:
         raise SystemExit('Mission list mismatch.')
+    if args.previous:
+        if args.action!='install':
+            parser.error('--previous only applies to install')
+        print('updated',upgrade(root,build,args.previous))
+        return
     print(args.action, deploy(root, build / 'Mods', entries, args.action), root)
 
 
