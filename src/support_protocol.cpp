@@ -131,12 +131,13 @@ std::uint32_t Read32(const unsigned char*& p) noexcept {
 void Float(unsigned char*& p,float f) noexcept { std::uint32_t v;std::memcpy(&v,&f,4);Store32(p,v); }
 float Float(const unsigned char*& p) noexcept { const auto v=Read32(p);float f;std::memcpy(&f,&v,4);return f; }
 bool ValidMessage(const Message& m) noexcept {
-    if(m.kind<Kind::hello || m.kind>Kind::requestStatus || m.catalog>=1024 ||
+    if(m.kind<Kind::hello || m.kind>Kind::variants || m.catalog>=1024 ||
        m.count>kMaxUnits || m.index>=kMaxUnits || m.ok>1 || !Point(m.target) || !sortie::RunValid(m.run) ||
        ((m.run.half!=0.0f || sortie::HasHeading(m.run)) && m.kind!=Kind::request && m.kind!=Kind::begin))return false;
     if(m.kind==Kind::hello)return m.challenge!=0 && m.request!=0;
     if(!m.epoch)return false;
-    if(m.kind==Kind::welcome)return m.challenge!=0 && m.request!=0;
+    if(m.kind==Kind::needHello)return m.request!=0;
+    if(m.kind==Kind::variants || m.kind==Kind::welcome)return m.challenge!=0 && m.request!=0;
     if(m.kind==Kind::request)return m.request!=0 && ValidArms(m.arms);
     if(m.kind==Kind::requestStatus)return m.request!=0 && m.index<=static_cast<std::uint32_t>(RequestStatus::interrupted);
     if(!m.transaction)return false;
@@ -288,14 +289,14 @@ void Session::Start(bool host,std::uint32_t peers,std::uint32_t hostPeer,std::ui
     epoch_=host ? backend_.nonce(backend_.context) : 0;
     if(host)++epochSerial_;seenEpochSerial_=0;
     ++missionSerial_;
-    running_=challenge_ && (!host || epoch_);lastHello_=now>1000 ? now-1000 : 0;
+    running_=challenge_ && (!host || epoch_);needHello_=true;lastHello_=host ? now : (now>1000 ? now-1000 : 0);
     if(running_)suspended_=false;
 }
 void Session::LinkDown(std::uint32_t peer) noexcept {
     if(!running_ || !peer || peer>peers_)return;
     if(!host_) {
         if(peer!=hostPeer_)return;
-        Retain();lastHello_=0;
+        Retain();needHello_=true;lastHello_=0;
         return;
     }
     if(!challenges_[peer])return;
@@ -578,6 +579,12 @@ void Session::Advance(std::uint32_t id,std::uint64_t now) noexcept {
 }
 void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noexcept {
     if(!running_ || !peer || peer>peers_ || !ValidMessage(m))return;
+    if(!host_ && peer==hostPeer_ && m.kind==Kind::needHello && m.request>=seenEpochSerial_) {
+        needHello_=true;lastHello_=0;return;
+    }
+    if(host_ && m.kind==Kind::variants && m.epoch==epoch_ && m.request==peerMissions_[peer] && m.challenge==challenges_[peer]) {
+        peerExt_[peer]=m.unit.resourceId;std::memcpy(peerBloom_[peer].data(),m.unit.netId,32);return;
+    }
     if(host_ && m.kind==Kind::hello) {
         if(m.request<peerMissions_[peer] || (m.request==peerMissions_[peer] && challenges_[peer]!=m.challenge))return;
         peerMissions_[peer]=m.request;
@@ -606,7 +613,7 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
     }
     if(!host_ && peer==hostPeer_ && m.kind==Kind::welcome && m.challenge==challenge_ && m.request>=seenEpochSerial_) {
         if(m.request==seenEpochSerial_ && epoch_!=m.epoch)return;
-        hostRoomReady_=m.ok!=0;   // the room ready: every hello heard
+        needHello_=false;hostRoomReady_=m.ok!=0;   // the room ready: every hello heard
         if(epoch_!=m.epoch){Retain();epoch_=m.epoch;}   // as the host's re-handshake: kept, the ids going on
         seenEpochSerial_=m.request;
         return;
@@ -693,12 +700,26 @@ void Session::Receive(std::uint32_t peer,const Message& m,std::uint64_t now) noe
 void Session::Tick(std::uint64_t now) noexcept {
     if(!running_)return;
     if(host_)for(std::uint32_t peer=1;peer<=peers_;++peer)ReplyTo(peer);   // the dirty ones
-    // Keep the challenge alive after establishment too: a welcome whose local
-    // enqueue failed during another member's mission reset must be recoverable.
+    // Only a missing peer needs discovery. A one-sided host restart or an outbox
+    // reset cannot rely on a healthy guest still sending periodic handshakes.
+    if(host_ && now-lastHello_>=1000) {
+        lastHello_=now;
+        Message ask;ask.kind=Kind::needHello;ask.request=epochSerial_;
+        for(std::uint32_t p=1;p<=peers_;++p)if(!challenges_[p])Send(p,ask);
+    }
     if(!host_ && now-lastHello_>=1000) {
-        Message m;m.kind=Kind::hello;m.challenge=challenge_;m.request=missionSerial_;
+        lastHello_=now;
+        Message m;m.challenge=challenge_;m.request=missionSerial_;
         if(backend_.hooks.variants)backend_.hooks.variants(&m.unit.resourceId,m.unit.netId);
-        Send(hostPeer_,m);lastHello_=now;
+        const bool handshake=needHello_ || !epoch_ || !hostRoomReady_;
+        const bool changed=advertisedExt_!=m.unit.resourceId || std::memcmp(advertisedBloom_.data(),m.unit.netId,32);
+        if(handshake || changed) {
+            m.kind=handshake ? Kind::hello : Kind::variants;
+            if(Send(hostPeer_,m)){
+                advertisedExt_=m.unit.resourceId;
+                std::memcpy(advertisedBloom_.data(),m.unit.netId,32);
+            }
+        }
     }
     if(host_ && Ready() && !MapBusy()) {   // the map's plan free: the oldest queued request is planned next
         Transaction* next=nullptr;

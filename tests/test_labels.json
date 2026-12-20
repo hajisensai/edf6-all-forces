@@ -433,6 +433,13 @@
     "tests/test_as_registration.py"
    ]
   },
+  "atmosphere": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "aura_logic": {
    "labels": [
     "plugin-core",
@@ -3927,6 +3934,7 @@
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -3938,6 +3946,7 @@
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
     "plugin-net",
     "plugin-support"
@@ -11555,6 +11564,16 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net"
+   ],
+   "scripts": []
+  },
+  "weather_sync": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
    ],
    "scripts": []
   },
