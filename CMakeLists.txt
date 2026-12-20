@@ -347,6 +347,13 @@ add_library(edf6cmpl MODULE native/cmpl.cpp native/crilayla.cpp native/lzss_gree
 target_link_libraries(edf6cmpl PRIVATE recast)
 target_compile_options(edf6cmpl PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(edf6cmpl PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pylib")
+set(INSTALL_TILES_DLL "${CMAKE_BINARY_DIR}/pylib/edf_tiles.dll")
+add_custom_command(OUTPUT "${INSTALL_TILES_DLL}"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/pylib"
+  COMMAND rustc --edition=2021 --crate-type=cdylib -O
+          "${CMAKE_CURRENT_SOURCE_DIR}/native/install_tiles.rs" -o "${INSTALL_TILES_DLL}"
+  DEPENDS native/install_tiles.rs native/install_files.rs native/install_assets.rs VERBATIM)
+add_custom_target(install_tiles ALL DEPENDS "${INSTALL_TILES_DLL}")
 
 # EDF6AutoTurret: the flak / Bohr auto-aim and the tank side guns (autoturret/README.md)
 add_subdirectory(autoturret)

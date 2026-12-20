@@ -418,10 +418,10 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print, *
                 continue
         material_shaders = sorted(rel for rel in files if rel.startswith('SHADER/'))
         wanted.update(ledger.key(rel) for rel in material_shaders)
-        for rel, data in files.items():
-            if OWNER in led.owners(rel) and ledger.disk_sha(led.mods, led.disk(rel)) == sha256(data):
-                continue
-            led.put(OWNER, rel, data, written=written)
+        written.extend(led.put_files(OWNER, {
+            rel: data for rel, data in files.items()
+            if OWNER not in led.owners(rel) or ledger.disk_sha(led.mods, led.disk(rel)) != sha256(data)
+        }))
         del files
         stamp[name] = {'version': VERSION, 'source': source, 'material_compat': material_compat,
                        'material_shaders': material_shaders}

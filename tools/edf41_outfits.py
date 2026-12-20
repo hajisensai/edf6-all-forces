@@ -45,6 +45,9 @@ def _read_file(path: str) -> bytes:
 
 def read(rel: str) -> bytes:
     """The bytes of Mods path `rel` as shipped (an archive rebuilt from its manifest and the shared members)."""
+    if getattr(sys, 'frozen', False):
+        import install_assets
+        return rabpool.unpack(rel, lambda s: install_assets.read('edf41port/outfits/' + s))
     return rabpool.unpack(rel, lambda s: _read_file(os.path.join(FILES, *s.split('/'))))
 
 

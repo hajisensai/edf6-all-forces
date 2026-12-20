@@ -60,6 +60,9 @@ def read(rel: str, source: Callable[[list], bytes] | None = None) -> bytes:
     if rel in reg.get('shared', {}):
         return _read_file(bundled(rel))
     base = os.path.join(DATA, 'edf41port', 'objects')
+    if getattr(sys, 'frozen', False):
+        import install_assets
+        return rabpool.unpack(rel, lambda s: install_assets.read('edf41port/objects/' + s), source)
     return rabpool.unpack(rel, lambda s: _read_file(os.path.join(base, *s.split('/'))), source)
 
 

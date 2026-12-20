@@ -591,6 +591,10 @@ EDF6AutoTurret 时，键仍按 ini。
 同样并行生成。实测耗时见 `docs/feedback-2026-11-10-installer-en.md`（16 核：首次安装约 39 分钟 → 11 分钟，更新约 13 分钟 → 3.5 分钟）。
 
 **开发者**：`build.cmd` 构建到 `build/Mods/Plugins/`（DLL 和 ini 都在那里，ini 由 CMake 自动复制）。
+安装器将旧作模型、地图数据和炮声音效作为只读 ZIP 嵌入 EXE，按需解压。启动界面和生成进程时无需将这些文件全部写入临时目录。
+完整构建还需 Rust stable（x64 MSVC，`rustc` 在 PATH 中）。地图碰撞网格由 `native/install_tiles.rs` 切分，安装器内置 `edf_tiles.dll`，玩家无需安装 Rust。
+构建后可运行 `python tests/test_install_tiles.py`，对照 Python 实现逐字节检查顶点、图元和材质。
+`native/install_files.rs` 负责批量比对、暂存和原子替换。每批最多 16 项、4 个写入线程，按输入顺序逐个提交和登记。运行 `python tests/test_install_files.py` 可验证中断恢复、共享文件卸载和未改文件跳过。
 `python tools/build_release.py` 用 PyInstaller 打出 `release/EDF6VehicleCrew-<版本>.zip`（安装器 exe 内含 `tools/installer.py` `PLUGINS` 列出的每个插件的 DLL 与 ini，
 即 `EDF6VehicleCrew` 和 `EDF6AutoTurret`；`tools/selftest.py` 的 `pack_ships_every_plugin` 检查 CMake 构建的每个插件都在这个清单里）；
 版本号只有一处：`CMakeLists.txt` 的 `project(VERSION)`（DLL 自报的版本也来自它）。CI 每次推送都打同样的安装器包，

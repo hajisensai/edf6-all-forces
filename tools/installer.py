@@ -214,6 +214,9 @@ def wt_sound_files() -> dict[str, bytes]:
     every one of them (a missing one is a broken package)."""
     src = os.path.join(bundle_dir(), WT_DIR)
     names = wt_sound.out_names()
+    if getattr(sys, 'frozen', False):
+        import install_assets
+        return {n: install_assets.read('sounds/' + n) for n in names}
     missing = [n for n in names if not os.path.isfile(os.path.join(src, n))]
     if missing:
         raise SystemExit(tr('找不到 {WT_DIR} 里的 {join_missing}：先运行 build.cmd 构建插件',
@@ -427,10 +430,12 @@ def install_plugin(game: str, dll: bytes, shipped_ini: bytes, name: str = PLUGIN
 def install_wt_sounds(game: str, files: dict[str, bytes]) -> None:
     """The plugin's WT_DIR: only this pack's own WAVs (the folder's other files are not ours)."""
     dst = os.path.join(game, 'Mods', 'Plugins', WT_DIR)
-    for name, data in files.items():
-        path = os.path.join(dst, name)
-        if modfiles.read(path) != data:
-            modfiles.atomic_write(path, data)
+    import install_files
+    paths = [os.path.join(dst, name) for name in files]
+    if not install_files.deploy(paths, list(files.values()), None):
+        for path, data in zip(paths, files.values()):
+            if modfiles.read(path) != data:
+                modfiles.atomic_write(path, data)
     print(tr('写入', 'Writing'), dst, tr('（{len_files} 个文件）',
                                        '({len_files} files)').format(len_files=len(files)))
 
@@ -2316,6 +2321,15 @@ def check_package() -> int:
     so modules accidentally available only in a developer checkout cannot help.
     """
     import importlib
+    if getattr(sys, 'frozen', False):
+        import install_assets
+        for prefix in ('edf41port/objects/', 'edf41port/outfits/', 'edf5port/dlc/', 'sounds/'):
+            sample = next(n for n in install_assets.archive().namelist() if n.startswith(prefix))
+            install_assets.read(sample)
+        import install_tiles
+        import install_files
+        if install_tiles.kernel() is None or install_files.kernel() is None:
+            raise RuntimeError('Missing edf_tiles.dll')
     import make_optics
     cockpit_fits = make_optics.optics.cockpit_fits
     cockpit_kits = make_optics.optics.cockpit_kits

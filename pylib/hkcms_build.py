@@ -548,8 +548,17 @@ def soup_tiles(tris: np.ndarray, values: np.ndarray | None = None, quads: bool =
     distinct vertices: (vertices, primitives, values) each. `values` (n,): each triangle's material value (default 0),
     carried to its primitive. A triangle is a primitive of its own (c repeated as d); with `quads`, triangles of the same
     value sharing an edge are joined into quads (pair_triangles), so a part holds up to 2 * MAX_PRIMS triangles."""
-    out = []
     vals = np.zeros(len(tris), dtype=np.uint16) if values is None else np.asarray(values, dtype=np.uint16)
+    if len(tris) >= 64 and isinstance(tris, np.ndarray):
+        import install_tiles
+        native = install_tiles.tiles(tris, vals, quads)
+        if native is not None:
+            return native
+    return _soup_tiles_py(tris, vals, quads)
+
+
+def _soup_tiles_py(tris, vals, quads):
+    out = []
 
     def rec(ids: np.ndarray) -> None:
         if len(ids) > (2 if quads else 1) * MAX_PRIMS:

@@ -134,6 +134,9 @@ def pack(groups: dict[str, dict], made: Mapping[str, bytes], whole: Mapping[str,
 
 
 def _read_data(rel: str) -> bytes:
+    if getattr(sys, 'frozen', False):
+        import install_assets
+        return install_assets.read('edf5port/dlc/' + rel)
     with open(os.path.join(DLC, *rel.split('/')), 'rb') as f:
         return f.read()
 
