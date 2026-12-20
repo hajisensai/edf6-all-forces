@@ -2,6 +2,7 @@
 // multiplayer roster & wire protocol 'AFCA', airfield / FARP rearm rules, CSAR rescue helicopter,
 // and Forward FARP shuttle transfer).
 #include "combined_arms_logic.h"
+#include "steel_tide_support.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -207,6 +208,40 @@ void TestWireProtocol() {
 }  // namespace
 
 int main() {
+    using Timer = crew::combined_arms::SteelSupport;
+    Timer schedule;
+    unsigned calls = 0;
+    auto fire = [&](Timer::Kind kind, float x, float z) {
+        CHECK(x == (calls % 3 == 0 ? 0 : calls % 3 == 1 ? -940 : 940));
+        CHECK(z == (calls < 3 ? 980 : calls < 6 ? 1250 : 1500));
+        CHECK(kind == (calls < 3 ? Timer::Kind::katyusha : calls < 6 ? Timer::Kind::creeping : Timer::Kind::cluster));
+        crew::barrage::Setup setup;
+        setup.steel = true;
+        setup.target[0] = x;
+        setup.target[2] = z;
+        crew::barrage::Round rounds[crew::barrage::kMaxRounds];
+        const auto flat = [](float, float, float) { return 0.f; };
+        const int n = crew::barrage::Plan(kind, setup, flat, rounds, crew::barrage::kMaxRounds);
+        CHECK(n == (calls < 3 ? 96 : calls < 6 ? 144 : 208));
+        int split = 0;
+        for (int j=0; j<n; ++j) {
+            CHECK(rounds[j].launch >= 0);
+            CHECK(rounds[j].blast == (calls < 3 ? 19.f : calls < 6 ? 22.f : 13.f));
+            if (rounds[j].splitAt >= 0) ++split;
+        }
+        CHECK(split == (calls < 6 ? 0 : 16));
+        ++calls;
+        return true;
+    };
+    for (unsigned t = 500; t < 250000; t += 17) schedule.Step(t, true, fire);
+    CHECK(calls == 9);
+    schedule = {};
+    schedule.Step(0, true, fire);
+    schedule.Step(96000, false, fire);
+    schedule.Step(99000, true, [](auto, float, float) { return false; });
+    schedule.Step(99499, true, fire);
+    schedule.Step(105000, true, fire);
+    CHECK(calls == 9 && schedule.next == 3);
     TestGeometryAndDeployPoints();
     TestForwardAirfield();
     TestMinimapHitTesting();

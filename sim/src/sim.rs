@@ -46,6 +46,10 @@ pub struct TypeInfo {
 
 #[derive(Clone, Debug)]
 pub struct PlacementC {
+    pub parent: Option<usize>,
+    pub mounted: bool,
+    pub platform: bool,
+    pub prefer_group: Option<usize>,
     pub side: Side,
     pub ty: usize,
     pub count: u32,
@@ -56,6 +60,7 @@ pub struct PlacementC {
     pub mult: Multipliers,
     pub time: f32,
     pub group_below: Option<(usize, u32)>,
+    pub skip_if_full: bool,
     pub total_waves: u32,
     pub interval: f32,
 }
@@ -133,6 +138,7 @@ impl Power {
 }
 
 pub struct Compiled {
+    pub strikes: Vec<(Strike, usize, Option<usize>)>,
     pub name: String,
     pub cfg: SimConfig,
     pub types: Vec<TypeInfo>,
@@ -296,7 +302,14 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
         if t.def.placeholder {
             power.placeholder_units += pl.count * waves;
         }
+        let parent = pl.parent.as_ref().map(|name| {
+            s.placements[..placements.len()].iter().position(|p| p.name == *name && p.count == 1 && p.side == pl.side)
+                .ok_or_else(|| format!("{}: missing earlier single parent {}", pl.name, name))
+        }).transpose()?;
+        if pl.mounted && parent.is_none() { return Err(format!("{}: mount requires parent", pl.name)); }
         placements.push(PlacementC {
+            parent, mounted: pl.mounted, platform: s.placements.iter().any(|v| v.mounted && v.parent.as_ref()==Some(&pl.name)),
+            prefer_group: pl.prefer_group.as_ref().map(|n| group_ix(n)),
             side: pl.side,
             ty,
             count: pl.count,
@@ -307,6 +320,7 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
             mult: m,
             time: pl.trigger.time,
             group_below: pl.trigger.group_below.as_ref().map(|g| (group_ix(&g.group), g.count)),
+            skip_if_full: pl.trigger.skip_if_full,
             total_waves: waves,
             interval: pl.repeat.as_ref().map_or(0.0, |r| r.interval),
         });
@@ -352,7 +366,26 @@ pub fn compile(s: &Scenario, with_players: bool) -> Result<Compiled, String> {
     let grid = Grid::new(b, s.sim.grid_cell, &s.map.obstacles, &s.map.heights);
     let heat_w = (((b[2] - b[0]) / s.sim.heat_cell).ceil() as usize).max(1);
     let heat_h = (((b[3] - b[1]) / s.sim.heat_cell).ceil() as usize).max(1);
+    let mut strikes = Vec::new();
+    for st in &s.strikes {
+        let ty = *type_ix.get(&st.source).ok_or_else(|| format!("unknown strike {}", st.source))?;
+        let target = st.target.as_ref().map(|name| s.placements.iter().position(|p| p.name == *name)
+            .ok_or_else(|| format!("unknown strike target {name}"))).transpose()?;
+        if st.time < 0. || st.damage < 0. || st.blast <= 0. { return Err("invalid strike".into()); }
+        strikes.push((st.clone(), ty, target));
+    }
+    strikes.sort_by(|a,b| a.0.time.total_cmp(&b.0.time));
+    for t in &types {
+        for w in &t.def.weapons {
+            if let Some(salvo) = &w.salvo {
+                if !(1..=32).contains(&salvo.children) || salvo.delay < 0. || salvo.burst == 0 || salvo.gap < 0. {
+                    return Err(format!("invalid salvo {}", w.name));
+                }
+            }
+        }
+    }
     Ok(Compiled {
+        strikes,
         name: s.name.clone(),
         cfg: s.sim.clone(),
         types,
@@ -392,6 +425,13 @@ pub struct SquadStat {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct RunResult {
+    pub launches: u32,
+    pub children: u32,
+    pub screen_locks: u32,
+    pub batteries: [u32; 2],
+    pub support_hits: u32,
+    pub healed: f32,
+    pub bombs: u32,
     pub seed: u64,
     pub winner: Outcome,
     pub duration: f32,
@@ -437,6 +477,7 @@ struct WState {
 }
 
 struct Unit {
+    medical_ammo: u32,
     ty: u16,
     side: u8,
     squad: u16,
@@ -529,12 +570,14 @@ const GOAL_FRIENDS_MS: u64 = 500;
 const GOAL_FRIENDS_MOST: usize = 64;
 
 struct PlacementR {
+    first: u32,
     waves_left: u32,
     next_time: f32,
 }
 
 #[derive(Clone, Copy)]
 struct Impact {
+    ground: bool,
     time: f32,
     src: u32,
     src_ty: u16,
@@ -581,6 +624,8 @@ pub struct Sim<'a> {
     placements: Vec<PlacementR>,
     group_alive: Vec<u32>,
     next_cmd: usize,
+    next_strike: usize,
+    splits: Vec<(f32, u32, Impact)>,
     impacts: Vec<Impact>,
     impacts_back: Vec<Impact>,
     // 空间哈希（站着的单位），两方各一份。按行分桶：rstart[side][行] 是 ritems[side] 里该行的起点，行内按
@@ -641,7 +686,7 @@ impl<'a> Sim<'a> {
                 }
             })
             .collect();
-        let placements = c.placements.iter().map(|p| PlacementR { waves_left: p.total_waves, next_time: p.time }).collect();
+        let placements = c.placements.iter().map(|p| PlacementR { first: NONE, waves_left: p.total_waves, next_time: p.time }).collect();
         let ncond = c.friend_conds.len() + c.enemy_conds.len();
         Sim {
             c,
@@ -658,6 +703,8 @@ impl<'a> Sim<'a> {
             squad_hurt: vec![f32::NEG_INFINITY; c.squads.len()],
             squad_down: vec![0; c.squads.len()],
             next_cmd: 0,
+            next_strike: 0,
+            splits: Vec::new(),
             impacts: Vec::new(),
             impacts_back: Vec::new(),
             hb,
@@ -678,6 +725,7 @@ impl<'a> Sim<'a> {
             groups: Vec::new(),
             hold_timers: vec![0.0; ncond],
             res: RunResult {
+                launches: 0, children: 0, screen_locks: 0, batteries: [0;2], support_hits: 0, healed: 0., bombs: 0,
                 seed,
                 winner: Outcome::Draw,
                 duration: 0.0,
@@ -773,7 +821,9 @@ impl<'a> Sim<'a> {
                     combat |= self.units[i].acted;
                 }
             }
+            self.support();
             combat |= self.resolve_impacts();
+            self.update_mounts();
             self.after_units(dt);
             if combat {
                 self.res.firefight += dt;
@@ -803,7 +853,11 @@ impl<'a> Sim<'a> {
         }
         for u in &self.units {
             if u.state != UState::Dead {
-                self.res.survivors[u.side as usize] += 1;
+                if u.placement >= 0 && self.c.placements[u.placement as usize].mounted {
+                    self.res.batteries[u.side as usize] += 1;
+                } else {
+                    self.res.survivors[u.side as usize] += 1;
+                }
             }
         }
         self.res.squads = self
@@ -842,15 +896,31 @@ impl<'a> Sim<'a> {
             if r.waves_left == 0 || self.now < r.next_time {
                 continue;
             }
+            let mut origin = p.at;
+            if let Some(parent) = p.parent {
+                let id = self.placements[parent].first;
+                if id == NONE { continue; }
+                if self.units[id as usize].state != UState::Up {
+                    self.placements[pi].waves_left = 0;
+                    continue;
+                }
+                if !p.mounted { origin = self.units[id as usize].pos; }
+            }
             if let Some((g, n)) = p.group_below {
                 if self.group_alive[g] >= n {
+                    if p.skip_if_full {
+                        let r = &mut self.placements[pi];
+                        r.waves_left -= 1;
+                        r.next_time = self.now + p.interval;
+                    }
                     continue;
                 }
             }
+            self.placements[pi].first = self.units.len() as u32;
             for k in 0..p.count {
                 let ang = self.rng.range(0.0, std::f32::consts::TAU);
                 let rad = p.spread * self.rng.f32().sqrt();
-                let mut at = self.grid.clamp([p.at[0] + rad * ang.cos(), p.at[1] + rad * ang.sin()]);
+                let mut at = self.grid.clamp([origin[0] + rad * ang.cos(), origin[1] + rad * ang.sin()]);
                 let def = &c.types[p.ty].def;
                 let embedded = c.cfg.campaign_clearance && def.flying && def.passive
                     && self.grid.blocked(at)
@@ -888,6 +958,7 @@ impl<'a> Sim<'a> {
         sq.maxhp_sum += max_hp;
         let threat = level::sustained_dps(t, &m) as f32;
         self.units.push(Unit {
+            medical_ammo: t.medic.as_ref().map_or(0, |m| m.ammo),
             ty: ty as u16,
             side: side.index() as u8,
             squad: squad as u16,
@@ -1441,7 +1512,37 @@ impl<'a> Sim<'a> {
             let w = &mut self.wstate[ws + k];
             w.cd -= dt;
         }
-        if tdef.passive {
+        if let Some(m) = &tdef.medic {
+            let pos = self.units[i].pos;
+            let side = self.units[i].side;
+            if self.units[i].medical_ammo > 0 && self.units[i].melee_cd <= 0. {
+                let mut best = (0.0, pos);
+                self.near_side(pos, m.range, side, |id| {
+                    let u = &self.units[id as usize];
+                    if id as usize != i && u.state == UState::Up && u.max_hp-u.hp > best.0
+                        && dist2(pos, u.pos) <= m.range*m.range {
+                        best = (u.max_hp-u.hp, u.pos);
+                    }
+                });
+                if best.0 > 0. {
+                    let mut hits = std::mem::take(&mut self.scratch);
+                    hits.clear();
+                    self.near_side(best.1, m.radius, side, |id| hits.push(id));
+                    for &id in &hits {
+                        let u = &mut self.units[id as usize];
+                        if u.state == UState::Up && dist2(best.1, u.pos) <= m.radius*m.radius {
+                            let amount = m.heal.min(u.max_hp-u.hp);
+                            u.hp += amount;
+                            self.res.healed += amount;
+                        }
+                    }
+                    self.scratch = hits;
+                    self.units[i].medical_ammo -= 1;
+                    self.units[i].melee_cd = m.interval;
+                }
+            }
+        }
+        if tdef.passive && tdef.medic.is_none() && !(self.units[i].placement >= 0 && c.placements[self.units[i].placement as usize].platform) {
             return;
         }
         // 目标
@@ -1528,11 +1629,11 @@ impl<'a> Sim<'a> {
         let moving_intent = !stop && dist2(dest, pos) > 0.25;
         if tgt != NONE && self.units[i].target_los {
             let target_flying = self.c.types[self.units[tgt as usize].ty as usize].def.flying;
-            let can_fire = tdef.fire_while_moving || !moving_intent;
+            let can_fire = tdef.speed == 0.0 || tdef.fire_while_moving || !moving_intent;
             if can_fire {
                 for k in 0..tdef.weapons.len() {
                     let w = &tdef.weapons[k];
-                    if tdist > w.range || tdist < w.min_range {
+                    if w.free_fall || tdist > w.range || tdist < w.min_range {
                         continue;
                     }
                     let ok = match w.targets {
@@ -1543,7 +1644,16 @@ impl<'a> Sim<'a> {
                     if !ok || self.wstate[ws + k].cd > 0.0 {
                         continue;
                     }
+                    let debt = self.wstate[ws+k].cd.max(-dt);
                     self.fire(i, k, tgt as usize, tdist);
+                    if w.salvo.is_some() {
+                        self.wstate[ws+k].cd += debt;
+                        while self.wstate[ws+k].cd < -0.00001 {
+                            let left = self.wstate[ws+k].cd;
+                            self.fire(i, k, tgt as usize, tdist);
+                            self.wstate[ws+k].cd += left;
+                        }
+                    }
                 }
             }
             if tdef.melee.is_some() && tdist <= melee_reach && self.units[i].melee_cd <= 0.0 && (!target_flying || tdef.flying) {
@@ -1554,8 +1664,38 @@ impl<'a> Sim<'a> {
                 self.damage(tgt as usize, dmg, i as u32, src_ty, src_side, src_player);
             }
         }
-        if !stop {
+        if !stop && tdef.speed > 0.0 {
             self.move_toward(i, dest, dt);
+            if tdef.flying && tdef.altitude >= 100.0 {
+                for (k, w) in tdef.weapons.iter().enumerate() {
+                    if !w.free_fall || self.wstate[ws+k].cd > 0.0 { continue; }
+                    // Bombs inherit horizontal velocity. Test the projected impact
+                    // point, never steer a released bomb onto a moving target.
+                    let now = self.units[i].pos;
+                    let flight = (2.0*tdef.altitude/14.7).sqrt();
+                    let travel = dist(pos, now);
+                    if travel < 0.01 { continue; }
+                    let factor = flight * (1.0/dt + w.speed.unwrap_or(0.)/travel);
+                    let aim = [now[0]+(now[0]-pos[0])*factor, now[1]+(now[1]-pos[1])*factor];
+                    let mut found = false;
+                    let side = self.units[i].side;
+                    self.near_side(aim, w.blast_radius, 1-side, |id| {
+                        let u = &self.units[id as usize];
+                        if u.state == UState::Up && !c.types[u.ty as usize].def.flying
+                            && dist2(aim, u.pos) <= w.blast_radius*w.blast_radius { found = true; }
+                    });
+                    if !found { continue; }
+                    let st = &mut self.wstate[ws+k];
+                    st.ammo -= 1;
+                    st.cd = st.at.interval;
+                    if st.ammo == 0 { st.ammo = w.magazine; st.cd += st.at.reload; }
+                    self.impacts.push(Impact { ground: true, time: self.now+flight, src:i as u32, src_ty:ty as u16,
+                        src_side:side, src_player:false, target:NONE, point:aim, damage:st.at.damage,
+                        blast:w.blast_radius, ff:w.friendly_fire });
+                    self.res.bombs += 1;
+                    self.units[i].acted = true;
+                }
+            }
         }
     }
 
@@ -1722,6 +1862,48 @@ impl<'a> Sim<'a> {
             st.at
         };
         self.units[i].acted = true;
+        if let Some(s) = &w.salvo {
+            let st = &mut self.wstate[ws];
+            if st.ammo != w.magazine && (w.magazine - st.ammo) % s.burst == 0 {
+                st.cd += (s.gap - at.interval * s.burst as f32).max(0.0);
+            }
+            let ammo = st.ammo;
+            let pos = self.units[i].pos;
+            let side = self.units[i].side;
+            let preferred = if self.units[i].placement >= 0 {
+                c.placements[self.units[i].placement as usize].prefer_group
+            } else { None };
+            let mut ids = std::mem::take(&mut self.scratch);
+            ids.clear();
+            self.near_side(pos, w.range, 1-side, |j| {
+                let u = &self.units[j as usize];
+                if u.state == UState::Up && dist2(u.pos,pos) <= w.range*w.range && self.los_between(i,j as usize) {
+                    ids.push(j);
+                }
+            });
+            let screen = |id: u32| {
+                let pi = self.units[id as usize].placement;
+                pi >= 0 && preferred.is_some_and(|g| c.placements[pi as usize].groups.contains(&g))
+            };
+            if preferred.is_some() && ids.iter().any(|&id| screen(id)) { ids.retain(|&id| screen(id)); }
+            if ids.is_empty() { ids.push(tgt as u32); }
+            let start = i + (w.magazine - ammo) as usize * at.pellets as usize;
+            for j in 0..at.pellets as usize {
+                let id = ids[(start + j) % ids.len()];
+                let point = self.units[id as usize].pos;
+                let delay = s.delay;
+                let flight = dist(pos,point) / w.speed.unwrap_or(660.0);
+                let imp = Impact { ground: false, time: self.now + delay + flight, src: i as u32, src_ty: ty as u16,
+                    src_side: side, src_player: false, target: id, point, damage: at.damage,
+                    blast: w.blast_radius, ff: w.friendly_fire };
+                self.res.launches += 1;
+                if screen(id) { self.res.screen_locks += 1; }
+                if s.children == 1 { self.impacts.push(imp); }
+                else { self.splits.push((self.now + delay, s.children, imp)); }
+            }
+            self.scratch = ids;
+            return;
+        }
         let tu = &self.units[tgt];
         let tt = &c.types[tu.ty as usize].def;
         let t_radius = tt.radius;
@@ -1751,6 +1933,7 @@ impl<'a> Sim<'a> {
                 self.grid.clamp([tpos[0] + r * a.cos(), tpos[1] + r * a.sin()])
             };
             let imp = Impact {
+                ground: false,
                 time: self.now + flight,
                 src: i as u32,
                 src_ty: ty as u16,
@@ -1766,6 +1949,46 @@ impl<'a> Sim<'a> {
                 self.apply_impact(imp);
             } else {
                 self.impacts.push(imp);
+            }
+        }
+    }
+
+    fn update_mounts(&mut self) {
+        for (pi, p) in self.c.placements.iter().enumerate() {
+            if !p.mounted || self.placements[pi].first == NONE { continue; }
+            let parent = p.parent.unwrap();
+            let hull = self.placements[parent].first as usize;
+            let base = self.c.placements[parent].at;
+            let pos = self.units[hull].pos;
+            let start = self.placements[pi].first as usize;
+            for j in start..start+p.count as usize {
+                if self.units[j].state != UState::Up { continue; }
+                if self.units[hull].state != UState::Up { self.kill(j); }
+                else { self.units[j].pos = self.grid.clamp([pos[0]+p.at[0]-base[0], pos[1]+p.at[1]-base[1]]); }
+            }
+        }
+    }
+
+    fn support(&mut self) {
+        while let Some((s, ty, to)) = self.c.strikes.get(self.next_strike) {
+            if s.time > self.now { break; }
+            self.next_strike += 1;
+            let target = to.map_or(NONE, |p| self.placements[p].first);
+            if to.is_some() && (target == NONE || self.units[target as usize].state != UState::Up) { continue; }
+            self.res.support_hits += 1;
+            self.apply_impact(Impact { ground: target==NONE, time: self.now, src: NONE, src_ty: *ty as u16, src_side: 0,
+                src_player: false, target, point: s.point, damage: s.damage, blast: s.blast, ff: true });
+        }
+        let mut j = 0;
+        while j < self.splits.len() {
+            if self.splits[j].0 > self.now { j += 1; continue; }
+            let (_, n, imp) = self.splits.swap_remove(j);
+            self.res.children += n;
+            // A destroyed lock leaves the last aim point. No free new lock.
+            for _ in 0..n {
+                let mut child = imp;
+                child.time += self.rng.range(0.0, 0.1);
+                self.impacts.push(child);
             }
         }
     }
@@ -1818,8 +2041,9 @@ impl<'a> Sim<'a> {
             if u.side == imp.src_side && !imp.ff {
                 continue;
             }
-            let ur = self.c.types[u.ty as usize].def.radius;
-            let d = (dist(u.pos, point) - ur).max(0.0);
+            let def = &self.c.types[u.ty as usize].def;
+            let dy = if imp.ground && def.flying { def.altitude } else { 0.0 };
+            let d = ((dist2(u.pos, point) + dy*dy).sqrt() - def.radius).max(0.0);
             if d > r {
                 continue;
             }

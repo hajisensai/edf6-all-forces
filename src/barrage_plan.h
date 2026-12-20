@@ -30,7 +30,7 @@ constexpr bool HasOrientedFootprint(int kind) noexcept {
 }
 enum class Path : std::uint8_t { arc, lobDive, cruise };
 
-constexpr int kMaxRounds=160;          // a barrage's rounds at most (the cluster's 12 carriers and 144 bomblets)
+constexpr int kMaxRounds=208;          // Steel Tide: 16 carriers and 192 bomblets
 constexpr float kEdgeRoom=200.0f;      // m: a launcher this far inside the physics world's edge at least
 constexpr float kLaunchLift=4.0f;      // m: a launcher's round leaves this far over its ground
 
@@ -60,6 +60,7 @@ struct Setup {
     float worldHalf=3000.0f;
     int aims=0;
     const float (*aim)[3]=nullptr;
+    bool steel=false;
 };
 
 // The seed every machine works out alike from what the call itself carries (its point and heading, as sent).
@@ -252,7 +253,12 @@ int Plan(Kind kind,const Setup& s,Ground ground,Round* out,int cap) noexcept {
     using detail::Flat;
     const int k=static_cast<int>(kind);
     if(k<0 || k>=kKinds || cap<=0)return 0;
-    const KindSpec& spec=kSpecs[k];
+    KindSpec spec=kSpecs[k];
+    if(s.steel) {
+        if(kind==Kind::katyusha) spec={3200,400,7,19};
+        if(kind==Kind::creeping) spec={4200,490,6,22};
+        if(kind==Kind::cluster) spec={3750,480,10,13};
+    }
     Rng rng{s.seed^(0xB4A77A9Eull*static_cast<std::uint64_t>(k+1))};
     float fwd[3];Flat(s.heading,fwd);
     const float side[3]={fwd[2],0.0f,-fwd[0]};
@@ -280,9 +286,9 @@ int Plan(Kind kind,const Setup& s,Ground ground,Round* out,int cap) noexcept {
     };
     switch(kind) {
         case Kind::katyusha:
-            for(int i=0;i<kKatyushaRounds;++i) {
-                float x,z,p[3];rng.Disc(kKatyushaSpread,&x,&z);onGround(s.target[0]+x,s.target[2]+z,p);
-                Round* r=add(i*kKatyushaGap+static_cast<int>(rng.Range(0.0f,3.0f)),p,(static_cast<float>(i%4)-1.5f)*25.0f,4.0f,Path::arc);
+            for(int i=0;i<(s.steel?96:kKatyushaRounds);++i) {
+                float x,z,p[3];rng.Disc(s.steel?210.0f:kKatyushaSpread,&x,&z);onGround(s.target[0]+x,s.target[2]+z,p);
+                Round* r=add(i*(s.steel?3:kKatyushaGap)+static_cast<int>(rng.Range(0.0f,3.0f)),p,(static_cast<float>(i%4)-1.5f)*25.0f,4.0f,Path::arc);
                 arc(r,0.22f,spec.speed*rng.Range(0.95f,1.05f));
             }
             break;
@@ -308,16 +314,16 @@ int Plan(Kind kind,const Setup& s,Ground ground,Round* out,int cap) noexcept {
             }
             break;
         case Kind::cluster:
-            for(int i=0;i<kClusterCarriers;++i) {
-                float x,z,p[3];rng.Disc(kClusterSpread,&x,&z);onGround(s.target[0]+x,s.target[2]+z,p);
-                Round* r=add(i*kClusterGap,p,(static_cast<float>(i%3)-1.0f)*20.0f,4.0f,Path::arc);
+            for(int i=0;i<(s.steel?16:kClusterCarriers);++i) {
+                float x,z,p[3];rng.Disc(s.steel?155.0f:kClusterSpread,&x,&z);onGround(s.target[0]+x,s.target[2]+z,p);
+                Round* r=add(i*(s.steel?18:kClusterGap),p,(static_cast<float>(i%3)-1.0f)*20.0f,4.0f,Path::arc);
                 if(!r)break;
                 arc(r,0.25f,spec.speed);
                 // Its split: on the way down, kClusterSplitHeight over its point.
                 int split=r->flight;
                 for(int f=r->flight/2;f<r->flight;++f) {
                     float q[3];PathAt(*r,static_cast<float>(f),q);
-                    if(q[1]<=r->to[1]+kClusterSplitHeight){split=f;break;}
+                    if(q[1]<=r->to[1]+(s.steel?350.0f:kClusterSplitHeight)){split=f;break;}
                 }
                 r->splitAt=split;
                 const Round carrier=*r;
@@ -325,28 +331,29 @@ int Plan(Kind kind,const Setup& s,Ground ground,Round* out,int cap) noexcept {
                 for(int b=0;b<kBomblets && n<cap;++b) {
                     Round& m=out[n++];
                     m=Round{};
-                    float bx,bz;rng.Disc(kBombletSpread,&bx,&bz);
+                    float bx,bz;rng.Disc(s.steel?165.0f:kBombletSpread,&bx,&bz);
                     onGround(carrier.to[0]+bx,carrier.to[2]+bz,m.to);
                     m.from[0]=at[0];m.from[1]=at[1];m.from[2]=at[2];
                     m.launch=carrier.launch+split;m.path=Path::arc;m.rise=0.0f;
                     const float dx=m.to[0]-at[0],dy=m.to[1]-at[1],dz=m.to[2]-at[2];
                     m.flight=detail::Frames(std::sqrt(dx*dx+dy*dy+dz*dz),kBombletSpeed*rng.Range(0.85f,1.15f));
-                    m.size=kBombletSize;m.blast=spec.blast;m.share=kBombletShare;m.burst=b==0;
+                    m.size=s.steel?4.0f:kBombletSize;m.blast=spec.blast;m.share=kBombletShare;m.burst=b==0;
                 }
             }
             break;
         case Kind::creeping: {
             const int flight=detail::Frames(spec.range,spec.speed);
             const int first=flight+30;
-            for(int line=0;line<kCreepLines;++line)for(int j=0;j<kCreepPer;++j) {
-                const float across=(static_cast<float>(j)-(kCreepPer-1)*0.5f)*kCreepWidth+rng.Range(-4.0f,4.0f);
-                const float along=static_cast<float>(line)*kCreepStep+rng.Range(-6.0f,6.0f);
+            const int per=s.steel?12:kCreepPer;
+            for(int line=0;line<(s.steel?12:kCreepLines);++line)for(int j=0;j<per;++j) {
+                const float across=(static_cast<float>(j)-(per-1)*0.5f)*(s.steel?31.0f:kCreepWidth)+rng.Range(-4.0f,4.0f);
+                const float along=static_cast<float>(line)*(s.steel?36.0f:kCreepStep)+rng.Range(-6.0f,6.0f);
                 float p[3];
                 onGround(s.target[0]+fwd[0]*along+side[0]*across,s.target[2]+fwd[2]*along+side[2]*across,p);
                 Round* r=add(0,p,(static_cast<float>(j%4)-1.5f)*20.0f,15.0f,Path::arc);
                 if(!r)break;
                 arc(r,0.3f,spec.speed);
-                r->launch=first+line*kCreepGap+static_cast<int>(rng.Range(0.0f,8.0f))-r->flight;
+                r->launch=first+line*(s.steel?54:kCreepGap)+static_cast<int>(rng.Range(0.0f,8.0f))-r->flight;
                 if(r->launch<0)r->launch=0;
             }
             break;

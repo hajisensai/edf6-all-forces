@@ -25,6 +25,10 @@ int main() {
     Check(Decode(b,sizeof(b),d),"and decodes");
     Check(d.kind==m.kind && d.origin==m.origin && d.serial==m.serial && d.damage==m.damage &&
           !std::memcmp(d.at,m.at,12) && !std::memcmp(d.heading,m.heading,12) && !std::memcmp(d.caller,m.caller,32),"as it was");
+    Check(!d.steel,"ordinary strike by default");
+    {Msg x=m;x.steel=true;unsigned char c[kWire];
+     Check(Encode(x,c,kWire) && Decode(c,kWire,d) && d.steel,"Steel Tide round trip");
+     c[9]=2;Check(!Decode(c,kWire,d),"invalid strike profile");}
     Check(Owned(b,sizeof(b)),"the channel's");
     for(std::size_t i=crew::barrage_net::detail::kUsed;i<kWire;++i)Check(b[i]==0,"zero past what is used");
     Check(!Decode(b,sizeof(b)-1,d),"the wrong size");

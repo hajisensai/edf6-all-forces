@@ -99,9 +99,9 @@ bool SetBand(WarningView& v,const float* a,const float* b,float halfWidth) noexc
     return true;
 }
 
-bool SetBarrage(WarningView& v,int kind,const float* target,const float* heading) noexcept {
+bool SetBarrage(WarningView& v,int kind,const float* target,const float* heading,bool steel=false) noexcept {
     warning::BarrageFootprint footprint;
-    if(!warning::BarrageArea(kind,target,heading,&footprint))return false;
+    if(!warning::BarrageArea(kind,target,heading,&footprint,steel))return false;
     if(footprint.rectangular)SetPolygon(v,footprint.corners,4,Look::strike);
     else SetRing(v,footprint.circle,Look::strike,true);
     return true;
@@ -149,11 +149,11 @@ bool FlownOutline(const SupportAircraft& spec,const float* from,const float* mar
 void Name(Kept& k,const wchar_t* name) noexcept { _snwprintf_s(k.name,_countof(k.name),_TRUNCATE,L"%ls",name ? name : L""); }
 }  // namespace
 
-void WarnBarrage(int kind,const float* target,const float* heading,int endFrame) noexcept {
+void WarnBarrage(int kind,const float* target,const float* heading,int endFrame,bool steel) noexcept {
     if(!target || !heading)return;
     Kept made;
     made.on=true;
-    if(!SetBarrage(made.view,kind,target,heading))return;
+    if(!SetBarrage(made.view,kind,target,heading,steel))return;
     int strike=-1;
     for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeBarrage(i)==kind){strike=i;break;}
     Name(made,SupportStrikeName(strike));

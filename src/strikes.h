@@ -13,7 +13,7 @@ void ResetAirstrikes() noexcept;  // airstrike.cpp
 // BarrageTick fires its rounds (SharedFrameTick); the rounds' flight is RocketBullet01's update wrapped (InstallBarrages, at
 // load). Anything but started: not started, and why (said on the bar's line; its pt are not taken).
 enum class BarrageResult : int { started, noTarget, noHook, full, noCaller, noRounds };
-BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,const float* heading,float damage) noexcept;
+BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,const float* heading,float damage,bool steel=false) noexcept;
 void BarrageTick() noexcept;
 void ResetBarrages() noexcept;
 bool InstallBarrages() noexcept;
