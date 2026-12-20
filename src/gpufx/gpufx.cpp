@@ -1,4 +1,8 @@
 #include "gpufx.h"
+#include "atmosphere.h"
+#include "history_transition.h"
+#include "../damagestats.h"
+#include "weather_sync.h"
 #include "gpufx_contacts.h"
 #include "../continuous_laser.h"
 #include "../continuous_laser_logic.h"
@@ -1566,26 +1570,32 @@ void __fastcall ExplosionBigHook(void* egu,const float* pos,const float* dir,flo
 
 // A head hook over the 15-byte prologue kExplosionSig (no relative instructions in it): the trampoline runs those bytes
 // and jumps back; nullptr when the bytes differ or the patch fails.
-void* HeadHook(unsigned rva,const void* hook) noexcept {
-    if(!Matches(rva,kExplosionSig,sizeof(kExplosionSig)))return nullptr;
-    unsigned char trampoline[sizeof(kExplosionSig)+14];
-    std::memcpy(trampoline,kExplosionSig,sizeof(kExplosionSig));
+template<std::size_t N> void* HookPrefix(unsigned rva,const void* hook,const unsigned char (&signature)[N]) noexcept {
+    static_assert(N>=14);
+    if(!Matches(rva,signature,sizeof(signature)))return nullptr;
+    unsigned char trampoline[sizeof(signature)+14];
+    std::memcpy(trampoline,signature,sizeof(signature));
     const unsigned char jump[6]={0xFF,0x25,0,0,0,0};
-    std::memcpy(trampoline+sizeof(kExplosionSig),jump,6);
-    const auto back=reinterpret_cast<std::uintptr_t>(image+rva+sizeof(kExplosionSig));
-    std::memcpy(trampoline+sizeof(kExplosionSig)+6,&back,8);
+    std::memcpy(trampoline+sizeof(signature),jump,6);
+    const auto back=reinterpret_cast<std::uintptr_t>(image+rva+sizeof(signature));
+    std::memcpy(trampoline+sizeof(signature)+6,&back,8);
     void* const code=edf::AllocateNearCode(image+rva,trampoline,sizeof(trampoline));
     if(!code)return nullptr;
-    unsigned char patch[sizeof(kExplosionSig)];std::memset(patch,0x90,sizeof(patch));
+    unsigned char patch[sizeof(signature)];std::memset(patch,0x90,sizeof(patch));
     std::memcpy(patch,jump,6);
     const auto target=reinterpret_cast<std::uintptr_t>(hook);
     std::memcpy(patch+6,&target,8);
-    if(!edf::PatchCode(image+rva,kExplosionSig,patch,sizeof(patch))) {
+    if(!edf::PatchCode(image+rva,signature,patch,sizeof(patch))) {
         VirtualFree(code,0,MEM_RELEASE);
         return nullptr;
     }
     return code;
 }
+
+void* HeadHook(unsigned rva,const void* hook) noexcept {
+    return HookPrefix(rva,hook,kExplosionSig);
+}
+
 
 // Install the observers even when the replacement particle layers are disabled. Their stock-particle patches
 // are applied separately by Tick. A mismatched Explosion_Big stays stock.
@@ -1631,6 +1641,8 @@ bool ListenerPosition(float* out) noexcept {
     return true;
 }
 
+#include "atmosphere_runtime.inc"
+
 // Keep native scene queries off the event hooks. At most one short vertical
 // contact query per burst, only on the game thread and only for close events.
 // Distant, air and over-budget events still have their own smoke and shock wave.
@@ -1639,9 +1651,10 @@ int BlastSurface(const BlastEvent& e,float& y) noexcept {
     const float x=e.pos[0],z=e.pos[2];
     float floorY=0.0f,seaY=0.0f;
     const bool floorHit=ScorchGroundAt(x,e.pos[1]+0.35f,z,e.pos[1]-band,&floorY);
-    const bool water=SeaAt(x,z,&seaY)==Sea::water;
+    const bool water=(waterGrid && waterGrid->PondAt(x,z,seaY)) || SeaAt(x,z,&seaY)==Sea::water;
     if(contact::Wet(e.pos[1],band,floorHit,floorY,water,seaY)) {
         y=seaY;
+        if(waterGrid)waterGrid->Disturb(e.pos,std::clamp(e.radius*0.17f,0.3f,1.0f));
         return kSurfWater;
     }
     if(!floorHit || !std::isfinite(floorY))return contact::kAir;
@@ -1655,7 +1668,11 @@ int StrikeSurface(const contact::Strike& hit) noexcept {
     // recorded face, even on a wall high above the water.
     if(std::fabs(hit.normal[1])<0.45f)return kSurfConcrete;
     float seaY=0.0f;
-    if(SeaAt(hit.pos[0],hit.pos[2],&seaY)==Sea::water && std::fabs(hit.pos[1]-seaY)<0.18f)return kSurfWater;
+    if(((waterGrid && waterGrid->PondAt(hit.pos[0],hit.pos[2],seaY)) ||
+        SeaAt(hit.pos[0],hit.pos[2],&seaY)==Sea::water) && std::fabs(hit.pos[1]-seaY)<0.18f){
+        if(waterGrid)waterGrid->Disturb(hit.pos,hit.heavy ? 0.55f : 0.2f);
+        return kSurfWater;
+    }
     return TerrainSurfaceAt(hit.pos[0],hit.pos[2],hit.pos[1]);
 }
 
@@ -2354,6 +2371,7 @@ void TickNative() noexcept {
     SpawnJetWashes(dt);
     WorldTick(dt);
     if(dt>0.0f)pool->Advance(dt);
+    TickAtmosphere(dt);
     shapes::Step(dt);   // also at dt 0: a shape spawned this frame is published (drawn) at its age 0
     const bool heatOn=optHeat.load(std::memory_order_relaxed),vapourOn=optLayers.load(std::memory_order_relaxed);
     float wakeEye[3]{};
@@ -2399,6 +2417,9 @@ void TickNative() noexcept {
     std::memcpy(publishedHeat,heatStaging,sizeof(heat::Prim)*static_cast<std::size_t>(heatCount));publishedHeatCount=heatCount;
     publishedGlow.swap(nextGlow);publishedGlowIds.swap(nextGlowIds);
     publishedLights.swap(nextLights);
+    publishedSky=sky;
+    if(WeatherSync::remoteShower.load())publishedSky.shower=(std::max)(1.f,sky.shower);
+    publishedWater=waterGrid->tiles;
     ReleaseSRWLockExclusive(&publishLock);
 }
 
@@ -2457,6 +2478,7 @@ bool Install() noexcept {
             if(!layersInstalled)Log("GPUFX Explosion EDF+%X not as expected; ground scorch and layered blast observers unavailable",kExplosion);
         }
         if(c.enabled && c.gpuFx) {
+            InstallAtmosphere();
             const bool efs=InstallEfs();
             nativepool::InstallPool();
             Log("GPUFX efs quad draw EDF+%X (slot EDF+%X): %s",kEfsQuadDraw,kEfsQuadSlot,efs ? "hooked" : "not as expected; stays stock");
@@ -2660,6 +2682,10 @@ void Reset() noexcept {
     publishedHeatCount=0;
     publishedGlow.clear();publishedGlowIds.clear();
     publishedLights.clear();
+    publishedWater.clear();publishedSky={};sky={};waterGrid.reset();
+    WeatherSync::Clear();WeatherSync::rain=0;WeatherSync::shower=0;
+    meteorPublished=false;
+    {SequenceLock guard;sequence={};}
     ReleaseSRWLockExclusive(&publishLock);
     glowCache.Clear();
     wakePuffs.store(0,std::memory_order_relaxed);wakeHeat.store(0,std::memory_order_relaxed);
@@ -2781,6 +2807,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         AcquireSRWLockExclusive(&publishLock);
         if(publishedRecords)renderRecords->Take(*publishedRecords);
         if(renderDescVersion!=publishedDescVersion){renderDescs.assign(publishedDescs.begin(),publishedDescs.end());renderDescVersion=publishedDescVersion;}
+        const SkyFrame frame=publishedSky;renderWater=publishedWater;
         renderAir.assign(publishedAir.begin(),publishedAir.end());
         renderSim.now=publishedNow;std::memcpy(renderSim.wind,publishedWind,sizeof(renderSim.wind));
         renderSim.highWater=publishedHighWater;renderLive=publishedLive;
@@ -2852,6 +2879,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         // Prepare shapes and beams in parallel with the stock batches; submit them last.
         shapes::Take(renderShapes);
+        renderShapes.insert(renderShapes.end(),renderWater.begin(),renderWater.end());
+        frame.Draw(vp.view,renderShapes);
         const auto beforeLasers=renderShapes.size();
         AppendContinuousLasers(view,renderShapes);
         // Join before resolving texture pointers or reading any packed span.

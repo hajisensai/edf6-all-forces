@@ -46,7 +46,7 @@ constexpr std::uint32_t kBeginRequesterMetadata=0x52565050u;
 // sea rescue are separate requests, each told its own outcome even when the other came later. This machine never has
 // more than this many requests waiting at once (Session::Submit refuses another): each is told its outcome.
 constexpr std::uint32_t kRecentRequests=4;
-enum class Kind : std::uint32_t { hello=1,welcome,request,begin,unit,prepare,ready,commit,result,cancel,activate,activated,requestStatus };
+enum class Kind : std::uint32_t { hello=1,welcome,request,begin,unit,prepare,ready,commit,result,cancel,activate,activated,requestStatus,needHello,variants };
 // RESULT !ok with this reserved index acknowledges processing the host's CANCEL. A guest-local
 // failure uses RequestStatus instead, and must keep reporting failure until it actually hears CANCEL.
 // The unchanged old v2 decoder accepts this index; new generation-capable hosts require the marker
@@ -112,7 +112,7 @@ public:
     void LinkDown(std::uint32_t peer) noexcept;
     // The link to `peer` READY (a new generation, the first or after LinkDown). Guest, its host's: its hello goes at the
     // next Tick, not up to a second later (the one sent while the link was down went nowhere).
-    void LinkUp(std::uint32_t peer) noexcept { if(running_ && !host_ && peer==hostPeer_)lastHello_=0; }
+    void LinkUp(std::uint32_t peer) noexcept { if(running_ && !host_ && peer==hostPeer_){lastHello_=0;needHello_=true;} }
     // The handshake with `peer` as this machine knows it, non-zero while done; a new value for each new one (the plugin
     // channels' per-peer session, plugin_net_logic.h Peers). Host: that guest's hello challenge. Guest: its host's epoch,
     // and for another guest the room's handshake (every hello heard: RoomReady) under the same epoch.
@@ -171,6 +171,9 @@ private:
     // Never reset when mission/roster changes: a still-live anchor must never
     // reuse an ordinal. Exhaustion fails closed instead of wrapping.
     std::uint32_t ordinal_=0x40000000u;
+    bool needHello_=true;
+    std::uint32_t advertisedExt_=0;
+    std::array<unsigned char,32> advertisedBloom_{};
     std::uint64_t epoch_=0,challenge_=0,lastHello_=0;
     std::array<std::uint64_t,kMaxPeers+1> challenges_{},lastRequestAt_{};
     std::array<std::uint32_t,kMaxPeers+1> requests_{};
