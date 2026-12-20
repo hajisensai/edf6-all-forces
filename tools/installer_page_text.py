@@ -72,6 +72,7 @@ def page_texts() -> dict[str, Any]:
         'archiveStart': tr('勾选后立即重写游戏资源包，保留原画质。可能影响原版和其他 Mod，取消勾选可还原。',
                            'Checking this immediately rewrites game archives at full quality. Vanilla and other mods may be affected. Uncheck to restore.'),
         'archiveDone': tr('已节省 {0} GiB。取消勾选可还原，启动原版或其他 Mod 前请先还原。', 'Saved {0} GiB. Uncheck to restore before playing vanilla.'),
+        'archiveUpgrade': tr('继续无损压缩（NTFS）', 'Compress further on NTFS'),
         'archiveUndo': tr('还原已优化的资源包', 'Restore optimized archives'),
         'archivePartial': tr('已优化 {0}/{1} 个包。勾选可继续，也可直接还原。', 'Optimized {0}/{1} archives. Check to continue or restore now.'),
         'archivePacking': tr('正在优化资源包…', 'Optimizing archives…'),

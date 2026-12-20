@@ -266,6 +266,32 @@ def restore(path, record, output=None):
 ARCHIVES = ('Chunk01.cpk', 'Chunk02.cpk', 'Root.cpk')
 
 
+def allocated(path):
+    """Physical bytes including WOF, whose ordinary file length stays unchanged."""
+    if os.name != 'nt':
+        return path.stat().st_size
+    import ctypes
+    from ctypes import wintypes
+    size = ctypes.WinDLL('kernel32', use_last_error=True).GetCompressedFileSizeW
+    size.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD))
+    size.restype = wintypes.DWORD
+    high = wintypes.DWORD()
+    ctypes.set_last_error(0)
+    low = size(str(path), ctypes.byref(high))
+    if low == 0xffffffff and ctypes.get_last_error():
+        raise ctypes.WinError(ctypes.get_last_error())
+    return low + (high.value << 32)
+
+
+def lzx(path):
+    import subprocess
+    exe = Path(os.environ['SystemRoot']) / 'System32' / 'compact.exe'
+    result = subprocess.run([str(exe), '/C', '/EXE:LZX', str(path.resolve())],
+                            creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode or allocated(path) >= path.stat().st_size:
+        raise OSError(f'{path.name}: Windows LZX / NTFS: {result.stdout.decode("mbcs", "replace")[-300:]}')
+
+
 def layout(path):
     """Only inspect the header. Steam can replace a CPK but leave its recovery file."""
     with path.open('rb') as f:
@@ -283,17 +309,21 @@ def layout(path):
     stock = next(cpk.parse_utf(original[16:2048])[3]())
     if header['Files'] != stock['Files'] or header['EtocOffset'] >= stock['EtocOffset']:
         raise ValueError(f'{path.name}: recovery file does not match')
-    return True, stock['EtocOffset'] - header['EtocOffset'] - len(record)
+    extra = max(0, path.stat().st_size - allocated(path))
+    return True, stock['EtocOffset'] - header['EtocOffset'] - len(record) + extra
 
 
 def status(game):
     if not game:
         return {}
     try:
-        rows = [layout(Path(game) / name) for name in ARCHIVES]
+        paths = [Path(game) / name for name in ARCHIVES]
+        rows = [layout(path) for path in paths]
+        pending = os.name == 'nt' and any(flag and allocated(p) >= p.stat().st_size
+                                          for p, (flag, _) in zip(paths, rows))
     except (OSError, ValueError, KeyError, IndexError, StopIteration, struct.error, zlib.error) as exc:
         return {'error': str(exc) or 'CPK'}
-    return {'count': sum(flag for flag, _ in rows), 'total': len(rows), 'saved': sum(n for _, n in rows)}
+    return {'pending': pending, 'count': sum(flag for flag, _ in rows), 'total': len(rows), 'saved': sum(n for _, n in rows)}
 
 
 def stamp(path):
@@ -308,14 +338,19 @@ def sync(out):
 
 def optimize(game, enabled, idle, progress):
     """Publish one verified archive at a time. A stopped batch can resume from either direction."""
+    import shutil
     import tempfile
     import gamelease
 
     with gamelease.lease(game, 'All Forces CPK', wait_max=1, say=lambda _: None):
         idle()
         paths = [Path(game) / name for name in ARCHIVES]
-        todo = [p for p in paths if layout(p)[0] != enabled]
-        for i, path in enumerate(todo, 1):
+        todo = []
+        for p in paths:
+            shared, _ = layout(p)
+            if shared != enabled or (enabled and os.name == 'nt' and allocated(p) >= p.stat().st_size):
+                todo.append((p, shared))
+        for i, (path, shared) in enumerate(todo, 1):
             idle()
             before = stamp(path)
             side = path.with_suffix('.cpk.recovery')
@@ -326,16 +361,23 @@ def optimize(game, enabled, idle, progress):
                 temp = Path(work) / path.name
                 progress(i, len(todo), path.name, False)
                 with temp.open('xb') as out:
-                    if enabled:
+                    if enabled and shared:
+                        record = side.read_bytes()
+                        with path.open('rb') as original:
+                            shutil.copyfileobj(original, out, 4 << 20)
+                    elif enabled:
                         record = build(path, out)
                     else:
                         record = side.read_bytes()
                         restore(path, record, out)
                     sync(out)
+                if enabled and os.name == 'nt':
+                    progress(i, len(todo), path.name + ' · LZX', False)
+                    lzx(temp)
                 progress(i, len(todo), path.name, True)
                 if enabled:
                     restore(temp, record)
-                    if temp.stat().st_size + len(record) >= before[1]:
+                    if allocated(temp) + (0 if shared else len(record)) >= before[1]:
                         raise ValueError(f'{path.name}: no savings')
                     backup = Path(work) / side.name
                     with backup.open('xb') as out:
@@ -353,7 +395,7 @@ def optimize(game, enabled, idle, progress):
                 idle()
                 if before != stamp(path) or old_side != (stamp(side) if side.exists() else None):
                     raise ValueError(f'{path.name}: changed during processing')
-                if enabled:
+                if enabled and not shared:
                     if old_side and not side.read_bytes().startswith(MAGIC):
                         raise ValueError(f'{side.name}: unknown file')
                     # If interrupted between renames, the original CPK still works and layout() ignores the sidecar.

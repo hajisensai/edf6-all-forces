@@ -85,6 +85,8 @@ function syncArchives(busy) {
   box.disabled = busy || Boolean(a.error) || !a.total;
   box.checked = working ? launchState === 'packing' : !!a.total && a.count === a.total;
   box.indeterminate = !working && !!a.count && a.count < a.total;
+  show('archive-upgrade', !working && box.checked && !!a.pending && !!info.af_installed);
+  $('archive-upgrade').disabled = busy;
   show('archive-restore', box.indeterminate);
   $('archive-restore').disabled = busy;
   $('archive-note').textContent = working ? [archiveProgress, L.archiveWait].filter(Boolean).join(' · ')
@@ -93,6 +95,7 @@ function syncArchives(busy) {
 }
 
 $('archive-toggle').addEventListener('change', () => changeArchives($('archive-toggle').checked));
+$('archive-upgrade').addEventListener('click', () => changeArchives(true));
 $('archive-restore').addEventListener('click', () => changeArchives(false));
 
 async function changeArchives(enabled) {

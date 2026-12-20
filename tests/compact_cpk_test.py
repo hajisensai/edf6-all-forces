@@ -32,6 +32,7 @@ class SharedTests(unittest.TestCase):
             with patch.object(pack, 'ARCHIVES', (source.name,)), \
                     patch.object(gamelease, 'lease', return_value=nullcontext()), \
                     patch.object(pack, 'layout', return_value=(False, 0)), \
+                    patch.object(pack, 'lzx'), \
                     patch.object(pack, 'build', return_value=b'record'), \
                     patch.object(pack, 'restore', side_effect=ValueError('mismatch')):
                 with self.assertRaisesRegex(ValueError, 'mismatch'):
