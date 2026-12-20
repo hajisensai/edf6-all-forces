@@ -35,6 +35,7 @@ ENEMY_JET = 'edf6vc_jet_enemy_fighter'
 ANT, RED, SPIDER = 'e650_giantant01', 'e650_giantant02b', 'e651_spider01_light'
 UFO, FROG, MARS = 'e507_goldufo', 'e503_armorfrog_af', 'e601_martian_gs'
 BEE = 'giantbee01charge'
+PRIMERS = {'edf6vc_' + name for name in ('dragonfly', 'hawkmoth', 'butterfly', 'emperor', 'centipede')}
 LEADERS = {FROG: 'e503_armorfrog_lc_leader', MARS: 'e601_martian_ggss'}
 COLUMN = order.formation('撤退纵队')
 ARMOR_CAP, TEAM_CAP = 10, 4
@@ -253,15 +254,17 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
     air(113, 'rescue', 'edf6vc_heli_medic', 2, 0, -950, 75)
     air(118, 'gunships', 'edf6vc_jet_gunship', 2, 0, -1060, 350)
     at(123, 'if (argo3.IsAlive()) argo3.Action(0);')
-    radio(130, '两座移动基地正在展开。两翼发现四足步行要塞，注意它们腹部的舱门！')
+    radio(130, '移动基地正在展开。两翼发现四足步行要塞，注意它们腹部的舱门！')
+    radio(178, '第二座移动基地越过东侧防线！')
     for i, x in enumerate((-1330, 1330, -470, 470)):
         key = f'citadel{i}'
         advance = route(key + '_march', x, 1410, 255)
-        major(131 + i * 3, key, WALKER if i < 2 else BASE, x, 1410)
-        at(131 + i * 3, f'Fortress({key}, "{advance}", {"true" if i < 2 else "false"}, level);')
+        arrival = 181 if i == 3 else 131 + i * 3
+        major(arrival, key, WALKER if i < 2 else BASE, x, 1410)
+        at(arrival, f'Fortress({key}, "{advance}", {"true" if i < 2 else "false"}, level);')
         if drone_screen:
-            swarm(135 + i * 3, f'canopy{i}', UFO, 8, x, 1220, 365)
-        swarm(144 + i * 2, f'guard{i}', MARS if i % 2 else FROG, 14, x, 1110)
+            swarm(arrival + 4, f'canopy{i}', UFO, 8, x, 1220, 365)
+        swarm(arrival + 13 - i, f'guard{i}', MARS if i % 2 else FROG, 14, x, 1110)
     unit(154, 'birdR', 'edf6vc_jet_arsenal_carrier', 655, -1090, 625, ally=True, level='1.0f')
     air(158, 'escort', JET, 2 * FLIGHT, 680, -1130, 335)
     for i, x in enumerate(LANES):
@@ -274,12 +277,90 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
              level='1.0f', cmd=f'.Vehicle_SetAiAttack(true).SetAiRoute("{route(f"barga_road{j}", x, -780, 930)}")')
     point('giant2', 0, 1470, north=False)
     at(200, 'if (PlayerCount() >= 3) priority += CreateEnemy("giant2", "app:/object/monster501.sgo", level, true);')
-    radio(215, '各机注意，掩护轰炸编队。先拔掉增援源头，别让敌人重新集结！')
-    air(216, 'strike', 'edf6vc_jet_strike', 8, 0, -1180, 440)
+    # Keep the 4.1 port IDs separate from EDF6 tadpoles, which use the
+    # same native class. Their formations cross the incoming missile lanes.
+    radio(56, '低空出现蝌蚪群！两翼发现飞龙，战斗机掩护舰队降落！')
+    for wave, (t, kind, count, z, height) in enumerate((
+            (57, 'dragonsmall401', 10, 810, 160),
+            (89, 'edf41_dragonsmall401', 8, 960, 245),
+            (119, 'yerrowsmalldragon', 6, 1080, 190),
+            (149, 'edf41_redsmalldragon', 3, 1190, 255),
+            (188, 'redsmalldragon', 4, 1300, 170),
+            (213, 'edf41_yerrowsmalldragon', 7, 1420, 290))):
+        for i, x in enumerate(LANES):
+            key = point(f'dragon{wave}_{i}', x + (270 if wave % 2 else -270), z, height + 35*i, False)
+            at(t + 2*i, f'if (Survivors(screen{i}).Count() < {25-count}) screen{i} += '
+               f'CreateEnemyGroup("{key}", 120.0f, "{asset(kind)}", {count}, level, true);')
+    major(115, 'dragonWest', 'dragonbig401', -1180, 1220, 350)
+    major(162, 'dragonEast', 'dragonbig401', 1180, 1320, 380)
+    radio(172, '格劳克斯正从正面突破！防空部队集中火力！')
+    major(174, 'glaukos', 'e604_radon', 0, 1540, 410)
+
+    # Counterattacks are independent of the missile screens. A full screen
+    # must not cancel the assault, and the finale only targets objectives.
+    radio(58, '三路发现红龙和重装步兵！注意远程炮火！')
+    radio(116, '巨兽从两翼切入！装甲部队掩护舰队侧面！')
+    radio(146, '后方高空发现第二批巨神船，防空部队回防！')
     for i, x in enumerate(LANES):
-        target = point(f'bomb{i}', x, 1050)
-        at(228 + i * 4, f'PointAirStrike("{target}", 210.0f, "{asset("demoindirectfiree50")}", 1.0f, 12, 0.25f);')
-    at(245, 'Finale();')
+        for wave, t in enumerate((60, 124, 175, 218)):
+            z = 800 + (t - 60)*3
+            for tag, kind, dx, dz, y, delay in (
+                    ('redwing', 'edf41_redsmalldragon', 0, 0, 230 + 40*i, 0),
+                    ('lancer', LEADERS[FROG], -170, -60, None, 2)):
+                key = point(f'{tag}{wave}_{i}', x + dx, z + dz, y, False)
+                at(t + i + delay, f'contacts += CreateEnemyGroup("{key}", 90.0f, "{asset(kind)}", 6, level, true);')
+        for wave, dx in enumerate((320, -320)):
+            unit(120 + wave*40 + i*2, f'flank{wave}_{i}', 'monster501', x + dx, 200 + wave*60,
+                 keep='contacts += ')
+        unit(150 + i*2, f'rearguard{i}', ARGO, x, -250, 560 + 95*i, keep='contacts += ', north=True)
+
+    radio(212, '后方出现移动基地！突击编队沿中线进场，两翼警戒飞龙！')
+    major(219, 'citadel4', BASE, 0, 1570)
+    rear = route('citadel4_march', 0, 1570, 815)
+    at(219, f'Fortress(citadel4, "{rear}", false, level);')
+    # Additional targets have their own budget. Sharing wave_counts would
+    # shrink the original pursuit and guards. Skip a full lane, never queue it.
+    for i, x in enumerate(LANES):
+        lane = f'screen{i}'
+        declarations.append(f'ObjectGroup {lane};')
+        reserve_checks.append(f'{lane} = Survivors({lane});')
+        for w, (t, z) in enumerate(((68, 690), (97, 840), (124, 990), (151, 1060),
+                                    (169, 1140), (184, 1190), (198, 1240), (210, 1300),
+                                    (220, 1350), (230, 1410), (237, 1490))):
+            for j, kind in enumerate((UFO if w % 2 == 0 else BEE, RED)):
+                name = f'veil{w}_{i}_{j}'
+                point(name, x + (175 if j else -175), z + j * 115, None if j else 185 + 35*i, False)
+                size = 12 if t >= 169 else 8
+                at(t + i*2 + j*(3 if t>=230 else 5), f'if (Survivors({lane}).Count() < {25-size}) {lane} += '
+                   f'CreateEnemyGroup("{name}", 105.0f, "{asset(kind)}", {size}, level, true);')
+
+    # Like the test range, spawn the plugin bodies crewed. Their markers
+    # switch teams on the plugin tick. Keep them out of friendly formations.
+    for t, kind, n, x, z, lift in (
+            (51, 'dragonfly', 4, -740, 850, 90), (79, 'hawkmoth', 4, 840, 970, 65),
+            (117, 'butterfly', 2, 0, 1080, 85), (147, 'emperor', 2, -850, 1310, 145),
+            (194, 'butterfly', 2, 890, 1400, 95), (211, 'hawkmoth', 4, 0, 1500, 110)):
+        air(t, f'{kind}{t}', 'edf6vc_' + kind, n, x, z, floor(x, z) + lift, True)
+    for i, x in enumerate(LANES):
+        for j in range(12):
+            z = 950 + 9*j
+            unit(109 + 31*i + .12*j, f'chain{i}_{j}', 'edf6vc_centipede', x+100, z,
+                 floor(x+100, z)+4, ally=True, north=False)
+
+    for wave, (t, z, message) in enumerate((
+            (84, 980, '舰队着陆！第一攻击队低空突入，火箭炮覆盖三路前沿！'),
+            (143, 1250, '要塞前方出现虫群！第二攻击队跟进，炮火向纵深延伸！'),
+            (215, 1500, '各机掩护轰炸编队，三路集中火力切断增援！'))):
+        radio(t, message)
+        air(t+1, f'strike{wave}', 'edf6vc_jet_strike', (4, 6, 8)[wave], 0, -1180, 360 + 40*wave)
+        air(t+3, f'support{wave}', 'edf6vc_jet_multirole', 2, (-720, 720, -720)[wave], -1140, 290)
+        for i, x in enumerate(LANES):
+            target = point(f'bomb{wave}_{i}', x, z)
+            # The native count loop yields the event thread. Schedule single
+            # shells on the mission clock so it keeps updating the fleet.
+            for shot in range(24):
+                at(t + 12 + i*3 + shot*.2, f'PointAirStrike("{target}", 210.0f, "{asset("demoindirectfiree50")}", 1.0f, 1, 0.20f);')
+    at(255, 'Finale();')
     body, last = [], 0
     for tick, statement in sorted(events, key=lambda e: e[0]):
         if tick > last:
@@ -312,6 +393,7 @@ SCRIPT = '''#include "app:/Mission/AsCommon.h"
 @declarations
 ObjectGroup ships, priority, contacts, fighters, raiders;
 float fireClock = 0.0f;
+uint salvoOffset = 0;
 bool fleetLost = false;
 
 void Report(const string &in text)
@@ -389,9 +471,13 @@ void UpdateFleet()
         ++alive;
         if (priority.Count() > 0) Battery(hull, 1, 3, priority, i * 3);
         else Battery(hull, 1, 3, contacts, i * 3);
-        if (contacts.Count() > 0) Battery(hull, 2, 8, contacts, i * 8);
+        if (i == 0 && screen0.Count() > 0) Battery(hull, 2, 8, screen0, salvoOffset);
+        else if (i == 1 && screen1.Count() > 0) Battery(hull, 2, 8, screen1, salvoOffset);
+        else if (i == 2 && screen2.Count() > 0) Battery(hull, 2, 8, screen2, salvoOffset);
+        else if (contacts.Count() > 0) Battery(hull, 2, 8, contacts, i * 8);
         else Battery(hull, 2, 8, priority, i * 8);
     }
+    salvoOffset += 8;
     if (!fleetLost && ships.Count() > 0 && alive == 0) {
         fleetLost = true;
         Report("舰队失去联系。各部队独立作战，继续摧毁敌方核心！");

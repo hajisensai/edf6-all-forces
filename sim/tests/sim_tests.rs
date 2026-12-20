@@ -43,6 +43,57 @@ fn run(v: &Value, seed: u64) -> RunResult {
 }
 
 #[test]
+fn timed_strike_destroys_parent_and_stops_reinforcements() {
+    let mut v = tiny();
+    v["unit_types"]["soldier"]["weapons"][0]["range"] = json!(1);
+    v["placements"][1]["count"] = json!(1);
+    v["placements"][1]["spread"] = json!(0);
+    v["placements"].as_array_mut().unwrap().extend([
+        json!({"name":"mount","unit":"bug","side":"enemy","parent":"bugs","mounted":true,"at":[40,60]}),
+        json!({"name":"gen","unit":"bug","side":"enemy","parent":"bugs","at":"b","trigger":{"time":2}})
+    ]);
+    v["strikes"] = json!([{"source":"soldier","time":0.2,"point":[0,60],"target":"bugs",
+                           "blast":2,"damage":9999}]);
+    let r = run(&v, 1);
+    assert_eq!(r.support_hits, 1);
+    assert_eq!(r.spawned[1].iter().sum::<u32>(), 2);
+    assert_eq!(r.lost[1].iter().sum::<u32>(), 2);
+    assert_eq!(r.batteries[1], 0);
+}
+
+#[test]
+fn salvo_splits_after_delay_and_honors_lane() {
+    let mut v = tiny();
+    v["placements"][0]["count"] = json!(1);
+    v["placements"][0]["prefer_group"] = json!("screen");
+    v["placements"][1]["groups"] = json!(["screen"]);
+    v["unit_types"]["soldier"]["weapons"] = json!([{
+        "damage":1,"magazine":1,"pellets":8,"interval":0.05,"reload":100,"range":300,
+        "speed":660,"blast_radius":4,"salvo":{"children":4,"delay":1.0667,"burst":32,"gap":12}
+    }]);
+    v["victory"]["time_limit"] = json!(0.8);
+    let r = run(&v, 1);
+    assert_eq!((r.launches, r.children, r.screen_locks), (8, 0, 8));
+    v["victory"]["time_limit"] = json!(2);
+    let r = run(&v, 1);
+    assert_eq!((r.launches, r.children, r.screen_locks), (8, 32, 8));
+}
+
+#[test]
+fn full_screen_skips_a_wave_instead_of_delaying_it() {
+    let mut v = tiny();
+    v["placements"][1]["count"] = json!(1);
+    v["placements"][1]["groups"] = json!(["screen"]);
+    v["placements"].as_array_mut().unwrap().push(json!({
+        "name":"reinforcement","side":"enemy","unit":"bug",
+        "count":8,"at":"b","trigger":{"group_below":{"group":"screen","count":1}}
+    }));
+    assert_eq!(run(&v, 42).spawned[1].iter().sum::<u32>(), 9);
+    v["placements"][2]["trigger"]["skip_if_full"] = json!(true);
+    assert_eq!(run(&v, 42).spawned[1].iter().sum::<u32>(), 1);
+}
+
+#[test]
 fn same_seed_same_result() {
     for v in [tiny(), example("lane_houses.json")] {
         let a = run(&v, 42);

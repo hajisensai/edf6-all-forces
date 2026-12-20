@@ -117,6 +117,9 @@ add_executable(combined_arms_test tests/combined_arms_test.cpp)
 target_include_directories(combined_arms_test PRIVATE src)
 target_compile_options(combined_arms_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME combined_arms COMMAND combined_arms_test)
+add_executable(steel_fire_plan tools/steel_fire_plan.cpp)
+target_include_directories(steel_fire_plan PRIVATE src)
+target_compile_options(steel_fire_plan PRIVATE /W4 /WX /utf-8 /permissive-)
 # The X-Morph APC's troops let off at its rear door (src/apc_troops.cpp; where they stand in src/apc_troops_logic.h,
 # tests/apc_troops_logic_test.cpp; docs/feature-apc-troops.md).
 target_sources(EDF6VehicleCrew PRIVATE src/apc_troops.cpp)

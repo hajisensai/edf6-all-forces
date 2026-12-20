@@ -22,11 +22,14 @@ struct BarrageFootprint {
 };
 
 // Bound the planned impacts and their blast radii. Creeping and simultaneous impact use a box in the call's heading.
-inline bool BarrageArea(int kind,const float* target,const float* heading,BarrageFootprint* out) noexcept {
+inline bool BarrageArea(int kind,const float* target,const float* heading,BarrageFootprint* out,bool steel=false) noexcept {
     if(!out || kind<0 || kind>=barrage::kKinds)return false;
     barrage::Setup s;
     for(int i=0;i<3;++i){s.target[i]=target[i];s.heading[i]=heading[i];}
-    s.seed=barrage::Seed(target,heading,kind);
+    s.steel=steel;
+    // Steel Tide sends ground XZ with y=0, before snapping to terrain.
+    const float mark[3]={target[0],steel ? 0.0f : target[1],target[2]};
+    s.seed=barrage::Seed(mark,heading,kind);
     s.worldHalf=1.0e6f;   // the launchers' site does not move the points
     static thread_local barrage::Round rounds[barrage::kMaxRounds];
     const float y=target[1];

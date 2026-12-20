@@ -1660,6 +1660,7 @@
   },
   "combined_arms": {
    "labels": [
+    "plugin-air",
     "plugin-core",
     "plugin-native",
     "plugin-net"

@@ -178,6 +178,20 @@ pub fn summarize(c: &Compiled, variant: &str, runs: &[RunResult], seed: u64, ela
     put("friendly_fire".into(), col(&|r| Some(r.friendly_fire as f64)));
     put("obstacles_destroyed".into(), col(&|r| Some(r.obstacles_destroyed as f64)));
     put("survivors.friend".into(), col(&|r| Some(r.survivors[0] as f64)));
+    if c.types.iter().any(|t| t.def.weapons.iter().any(|w| w.free_fall)) {
+        put("air.bombs".into(), col(&|r| Some(r.bombs as f64)));
+    }
+    if c.types.iter().any(|t| t.def.medic.is_some()) {
+        put("medic.healed".into(), col(&|r| Some(r.healed as f64)));
+    }
+    if !c.strikes.is_empty() || c.placements.iter().any(|p| p.mounted) || c.types.iter().any(|t| t.def.weapons.iter().any(|w| w.salvo.is_some())) {
+        put("battery.enemy".into(), col(&|r| Some(r.batteries[1] as f64)));
+        put("battery.friend".into(), col(&|r| Some(r.batteries[0] as f64)));
+        put("missile.launched".into(), col(&|r| Some(r.launches as f64)));
+        put("missile.children".into(), col(&|r| Some(r.children as f64)));
+        put("missile.screen_locks".into(), col(&|r| Some(r.screen_locks as f64)));
+        put("support.impacts".into(), col(&|r| Some(r.support_hits as f64)));
+    }
     put("survivors.enemy".into(), col(&|r| Some(r.survivors[1] as f64)));
     if c.with_players {
         put(
@@ -194,7 +208,7 @@ pub fn summarize(c: &Compiled, variant: &str, runs: &[RunResult], seed: u64, ela
         }
     }
     for (ti, t) in c.types.iter().enumerate() {
-        if runs.iter().any(|r| r.spawned[0][ti] + r.spawned[1][ti] > 0) {
+        if runs.iter().any(|r| r.spawned[0][ti] + r.spawned[1][ti] > 0 || r.dmg_dealt[ti] > 0.0) {
             put(format!("dmg_dealt.{}", t.name), col(&|r| Some(r.dmg_dealt[ti] as f64)));
             put(format!("dmg_taken.{}", t.name), col(&|r| Some(r.dmg_taken[ti] as f64)));
         }

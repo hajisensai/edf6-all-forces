@@ -14,7 +14,7 @@ struct ObjRef;
 namespace warning { enum class Look : unsigned char { strike, route, orbit }; }
 
 // Game thread.
-void WarnBarrage(int kind,const float* target,const float* heading,int endFrame) noexcept;   // barrage.cpp, at its start
+void WarnBarrage(int kind,const float* target,const float* heading,int endFrame,bool steel=false) noexcept;   // barrage.cpp, at its start
 void WarnUltimate(const float* at,unsigned long long ms) noexcept;                           // ultimate.cpp, at its start
 void WarnBlackhole(const float* at,unsigned long long ms) noexcept;                          // blackhole.cpp, at its start
 // support_dispatch.cpp, applied: `lead` its first unit made (its route drawn on from it, the warning gone with it).

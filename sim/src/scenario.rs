@@ -12,6 +12,8 @@ pub const VERSION: u32 = 1;
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
+    #[serde(default)]
+    pub strikes: Vec<Strike>,
     pub version: u32,
     pub name: String,
     /// 说明（示例场景在这里注明「数值自拟」）。
@@ -284,6 +286,8 @@ pub enum Behavior {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct UnitType {
+    #[serde(default)]
+    pub medic: Option<Medic>,
     /// 基础血量（等级 1 / s = 1 时）。
     pub hp: f32,
     /// 移速（米 / 秒）。
@@ -355,7 +359,42 @@ pub enum TargetFilter {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
+pub struct Medic {
+    pub heal: f32,
+    pub ammo: u32,
+    pub range: f32,
+    pub radius: f32,
+    pub interval: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Salvo {
+    pub children: u32,
+    pub delay: f32,
+    pub burst: u32,
+    pub gap: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Strike {
+    pub time: f32,
+    pub source: String,
+    pub point: [f32; 2],
+    pub damage: f32,
+    pub blast: f32,
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Weapon {
+    #[serde(default)]
+    pub free_fall: bool,
+    #[serde(default)]
+    pub salvo: Option<Salvo>,
     #[serde(default)]
     pub name: String,
     /// 每发伤害（等级 1）。
@@ -533,6 +572,12 @@ impl Side {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub mounted: bool,
+    #[serde(default)]
+    pub prefer_group: Option<String>,
     pub name: String,
     pub side: Side,
     pub unit: String,
@@ -571,6 +616,9 @@ pub struct Trigger {
     /// 并且某组存活数低于 count 时才出现。
     #[serde(default)]
     pub group_below: Option<GroupBelow>,
+    /// Evaluate the gate once at the scheduled time instead of waiting for losses.
+    #[serde(default)]
+    pub skip_if_full: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
