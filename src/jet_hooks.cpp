@@ -386,6 +386,9 @@ bool JetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     if(!body)return false;
     JetMotionProps(body);
     ShieldBlock(v,j->m.vel);   // its own velocity: the next frame's flight starts from the glance
+#if defined(EDF6VehicleCrew_EXPORTS)
+    fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,true,lin,ang,j->m.vel,j->m.omega);
+#endif
     for(int i=0;i<3;++i){lin[i]=j->m.vel[i];ang[i]=j->m.omega[i];}
     return true;
 }

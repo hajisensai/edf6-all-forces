@@ -6,6 +6,10 @@
 namespace crew::fortaa {
 constexpr std::uint32_t kMagic=0x41414641u, kVersion=1;
 constexpr unsigned kSlots=40;
+constexpr unsigned kSendSteps=6,kFreshSteps=12,kActiveSteps=300;
+constexpr bool Due(std::uint64_t now,std::uint64_t last) noexcept {
+    return !last || (now>=last && now-last>=kSendSteps);
+}
 struct Plane { float pos[3]{}, delta[3]{}; }; // EDF coordinates per simulation step
 struct Sky { Plane planes[kSlots]{}; unsigned count=0; };
 

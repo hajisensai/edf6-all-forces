@@ -108,15 +108,17 @@ bool HumanOnFoot(const unsigned char*) noexcept { return onFoot; }
 bool MapHoldsKeys() noexcept { return mapOwnsKeys; }
 bool VehiclePowered(const void*) noexcept { return true; }   // crew.cpp: a ride here never boots
 void PowerVehicle(const void*) noexcept {}
-ULONGLONG GameMs() noexcept { return 1; }
+ULONGLONG rideTime=1;
+ULONGLONG GameMs() noexcept { return rideTime; }
 bool MapHoldsHumanKeys(const unsigned char* human) noexcept { return mapOwnsKeys && (!mapKeyHuman || mapKeyHuman==human); }
 bool haveEye=true;
 unsigned char rideVehicle[0x1200]{};
+const char* rideName=nullptr;
 fpview::M4 rideFrame=fpview::Identity();
 bool gazeMarker=false;   // the seat's model has its vc_gaze_<seat> marker (an open seat laid with its gun: open_rider)
 bool VehicleEye(unsigned char*,float* eye,RideView* out) noexcept {
     if(!haveEye)return false;
-    *out=RideView{};out->vehicle=rideVehicle;out->gaze=gazeMarker;
+    *out=RideView{};out->vehicle=rideVehicle;out->gaze=gazeMarker;out->name=rideName;
     std::memcpy(out->frame,rideFrame.m,64);std::memcpy(eye,rideFrame.m+12,12);return true;
 }
 bool sensorScreen=false,flownCraft=false;   // the seat has a weapon station's monitor; the vehicle is a craft the player flies
@@ -374,6 +376,20 @@ int main() {
           "boarding retires pending on-foot shots, recoil and reload state");
     check(At<void*>(model,kBatch)==&batch,"boarding returns the surviving weapon's original batch");
     check(!Current().unbatched[0].model && Current().weaponCount==0 && Current().inHandCount==0,"boarding retires the batch record and viewmodel lists");
+    {
+        rideName="502_GroundRobo";
+        auto root=fpview::Identity();std::memcpy(rideVehicle+kMatrix,root.m,64);
+        rideFrame=fpview::Identity();rideFrame.m[13]=2.45f;
+        check(Ride(cam,human),"crawler cockpit mounted");
+        rideTime+=16;root.m[13]=.3f;rideFrame.m[13]+=.3f;
+        std::memcpy(rideVehicle+kMatrix,root.m,64);
+        check(Ride(cam,human) && std::fabs(At<float>(cam,kCamMatrix+52)-2.57f)<.001f &&
+              std::memcmp(cam+kCamMatrix,rideFrame.m,48)==0 &&
+              std::memcmp(Current().ride.frame,rideFrame.m,64)==0,"only the camera heave is filtered");
+        rideTime+=16;rideName=nullptr;
+        check(Ride(cam,human) && std::memcmp(cam+kCamMatrix,rideFrame.m,64)==0 &&
+              !Current().seatMotion.ready,"leaving the suspension profile discards its history");
+    }
     for(float roll:{0.0f,1.5707963f,3.14159265f,-1.5707963f}) {
         const float axis[3]={0,0,1};rideFrame=fpview::Rotation(axis,std::cos(roll),std::sin(roll));
         rideFrame.m[12]=5;rideFrame.m[13]=2;rideFrame.m[14]=7;
