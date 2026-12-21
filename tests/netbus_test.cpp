@@ -25,6 +25,7 @@
 #include "qmark_protocol.h"
 #include "jet_lever_protocol.h"
 #include "ammo_net.h"
+#include "support_points_net.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -473,7 +474,91 @@ bool Converged(Bus& b,std::string& why) {
 }
 }  // namespace infantry
 
+namespace points {
+using namespace crew::support_points;
+constexpr Settings settings{};
+constexpr int price=275;
+Pools pool;
+Peer ledger[kMax];
+Mirror clients[kMax];
+bool dirty=false,spent=false,ignoreDedup=false;
+unsigned applied=0,attempts=0,acksLost=0;
+std::uint64_t last=0;
+void Publish(std::uint32_t peer) noexcept {
+    auto& e=Me();
+    const int guest=netbus::bus->IdOf(e,peer);
+    if(!e.host || guest<=0 || guest>=kMax)return;
+    const Msg m=StateFor(pool,settings,&ledger[guest]);
+    // SPTS is reliable, so stateLoss alone would never exercise a lost
+    // acknowledgment. Withhold the receipt past the first retry on this leg.
+    if(guest==1 && m.serial && netbus::bus->Cfg().stateLoss>0 &&
+       netbus::bus->Now()<kEventMs+kChangeAgainMs+500){++acksLost;return;}
+    unsigned char bytes[kWire];
+    if(Encode(m,bytes,sizeof bytes))e.stack.Send(peer,bytes,sizeof bytes);
+}
+void ChangeHost(const Msg& m) noexcept {
+    ++attempts;
+    unsigned char bytes[kWire];
+    if(Encode(m,bytes,sizeof bytes))Me().stack.SendHost(bytes,sizeof bytes);
+}
+pn::Channel Channel() {
+    pn::Channel c{};
+    c.name="support pt";c.magic=kMagic;c.version=kVersion;c.minSize=c.maxSize=kWire;c.lane=pn::laneSupport;
+    c.joined=&Publish;
+    c.reset=+[]() noexcept {if(Me().host)dirty=true;};
+    c.receive=+[](std::uint32_t peer,const char*,const void* bytes,std::size_t n,std::uint64_t) noexcept {
+        Msg m;
+        if(!Decode(bytes,n,m))return false;
+        auto& e=Me();
+        if(m.kind==Kind::state) {
+            if(!e.host && peer && peer==e.stack.HostPeer())clients[e.id].Hear(m);
+        } else if(e.host) {
+            const int guest=netbus::bus->IdOf(e,peer);
+            if(guest<=0 || guest>=kMax)return false;
+            if((ledger[guest].Next(m) || ignoreDedup) && m.team==0){pool.Apply(0,m.pt,settings);++applied;}
+            dirty=true;
+        }
+        return true;
+    };
+    return c;
+}
+void Begin(Bus& b) {
+    pool.Start(settings);dirty=true;spent=false;applied=attempts=acksLost=0;last=0;
+    for(int i=0;i<b.Count();++i){ledger[i]={};clients[i].Start(settings,101u+static_cast<unsigned>(i));}
+}
+void Frame(Bus&,Endpoint& e,std::uint64_t now) {
+    if(e.host) {
+        if(e.stack.PeerCount() && StateDue(dirty,now-last)) {
+            for(std::uint32_t p=1;p<=e.stack.PeerCount();++p)Publish(p);
+            dirty=false;last=now;
+        }
+        return;
+    }
+    auto& m=clients[e.id];
+    if(e.id==1 && !spent && now>=kEventMs) {
+        Msg change;
+        spent=m.Hold(0,price) && m.Commit(now,&change);
+        if(spent){ChangeHost(change);ChangeHost(change);} // even an identical retry charges once
+    }
+    Retry(m,now,&ChangeHost);
+}
+bool Converged(Bus& b,std::string& why) {
+    if(acksLost && attempts<3){why="missing acknowledgment did not trigger retry";return false;}
+    if(!spent || applied!=1 || pool.team[0].points!=settings.start-price || pool.team[1].points!=settings.start) {
+        why="charge missing, duplicated, or applied to the wrong team";return false;
+    }
+    for(int i=1;i<b.Count();++i) {
+        const auto& m=clients[i];
+        if(!m.heard || m.count || m.heldPt || m.Shown(0)!=settings.start-price || m.Shown(1)!=settings.start) {
+            why="stale balance or unconfirmed change on machine "+std::to_string(i);return false;
+        }
+    }
+    return true;
+}
+}  // namespace points
+
 const Probe kProbes[]={
+    {"support pt",&points::Channel,&points::Begin,&points::Frame,&points::Converged},
     {"infantry fuze",&infantry::Channel,&infantry::Begin,&infantry::Frame,&infantry::Converged},
     {"submarine drones",&sub::Channel,&sub::Begin,&sub::Frame,&sub::Converged},
     {"carrier drones",&carrier::Channel,&carrier::Begin,&carrier::Frame,&carrier::Converged},
@@ -498,7 +583,7 @@ const char* const kNotOnBus[]={
     "enemy control (enemy_control_protocol Protocol: 18 game hooks)",
     "gravity (gravity_net: holds and flights of game objects)",
     "floatgun", "ultimate", "blackhole", "barrage (one-shot: barrage.cpp:808 a failed send only logged)",
-    "player vehicle", "support points", "aura", "vehicler logistics", "runeblade", "runeblade melee (events)",
+    "player vehicle", "aura", "vehicler logistics", "runeblade", "runeblade melee (events)",
     "zw ring gun (events: zw_ringgun.cpp:176)", "terrain destruct (its own two-node test: terrain_destruct_net_test)",
     "building", "combined arms", "disc", "fortress AA",
 };
@@ -550,6 +635,7 @@ std::vector<bool> Play(Scenario s,const netbus::Config& base) {
     // is lost a heartbeat channel is, at any one moment, silent a while by design (jet lever: three heartbeats lost in a
     // row, about 1 in 16, and the engine is not heard of: kSilentMs); judged then, the result is the seed's.
     b->Run(kRunMs-kHealMs-b->Now());
+    if(s==Scenario::loss)Check(points::acksLost>0,"SPTS: actually lost a host receipt before the retry");
     b->Settings().stateLoss=0;b->Settings().stateJitterMs=0;
     b->Run(kRunMs-b->Now());
     if(s==Scenario::overflow)Check(b->At(0).outbox.Overflows()>0,"overflow: the host's outbox to guest 1 overflowed");
@@ -805,6 +891,7 @@ void Baseline() {
 int main(int argc,char** argv) {
     const std::string what=argc>1 ? argv[1] : "";
     ignoreOverflow=argc>2 && std::string(argv[2])=="ignore-overflow";
+    points::ignoreDedup=argc>2 && std::string(argv[2])=="ignore-dedup";
     CheckKnownRed();
     if(what=="bus")BusModel();
     else if(what=="fault")Judge(Scenario::fault);
@@ -819,7 +906,7 @@ int main(int argc,char** argv) {
         std::printf("not on the bus yet:\n");
         for(const char* n:kNotOnBus)std::printf("  %s\n",n);
     } else {
-        std::printf("usage: netbus_test bus|fault|late|loss|link|overflow|baseline|list\n");
+        std::printf("usage: netbus_test bus|fault|late|loss|link|overflow|baseline|list [ignore-overflow|ignore-dedup]\n");
         return 2;
     }
     if(failures){std::printf("%d failure(s)\n",failures);return 1;}
