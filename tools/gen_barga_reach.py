@@ -210,7 +210,8 @@ def measure_variant(game, stem: str) -> dict:  # noqa: ANN001 - rootcpk.Game
                 c, radius, f = far[limb]
                 row.update(limb=limb, reach=[_f(x) for x in c], radius=_f(radius), frame=f, frames=frames)
         out.append(row)
-    hashes = {k: hashlib.sha256(v).hexdigest() for k, v in (('sgo', sgo), ('cas', cas), ('mrab', mrab))}
+    # Hash the same compact member layout across CPK editions with different HD padding.
+    hashes = {k: hashlib.sha256(v).hexdigest() for k, v in (('sgo', sgo), ('cas', cas), ('mrab', mdb.rab_write(rab)))}
     return {'file': stem, 'attacks': out, 'hashes': hashes,
             'groups': [{'name': g, 'limb': limb_of[g]} for g in groups]}
 
