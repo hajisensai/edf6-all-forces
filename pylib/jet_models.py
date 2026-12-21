@@ -425,7 +425,7 @@ def replace_member(raw: bytes, model: str, data: bytes, donor=None, textures: li
     interceptor's archive carried the stock bomber501.mdb, the elevon jet's bomber501_2.mdb, each with its own
     diffuse texture, 0.5 MB that nothing loaded)."""
     rab = rab_read(raw)
-    assert rab_write(rab) == raw, 'stock archive does not round-trip'
+    assert rab_write(rab, layout=raw) == raw, 'stock archive does not round-trip'
     hits = [f for f in rab.files if f.name.lower() == model.lower()]
     assert len(hits) == 1, f'{model}: {len(hits)} members'
     stored = cmpl_compress(data)
