@@ -26,6 +26,7 @@
 #include "jet_lever_protocol.h"
 #include "ammo_net.h"
 #include "support_points_net.h"
+#include "fortress_aa_logic.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -557,7 +558,58 @@ bool Converged(Bus& b,std::string& why) {
 }
 }  // namespace points
 
+namespace fortress {
+// An active battery keeps observing aircraft. Each endpoint owns the decoded
+// sky, including the observation age used by its airburst check.
+struct Sample { fortaa::Sky sky{};std::uint64_t frame=0; };
+Sample sky[kMax];
+std::uint64_t sent=0;
+void Begin(Bus& b) {
+    sent=0;
+    for(int i=0;i<b.Count();++i)sky[i]={};
+}
+pn::Channel Channel() {
+    pn::Channel c{};
+    c.name="fortress AA";c.magic=fortaa::kMagic;c.version=fortaa::kVersion;
+    c.minSize=12;c.lane=pn::laneVehicle;
+    c.takesState=+[](const void*,std::size_t) noexcept {return true;};
+    c.reset=+[]() noexcept {sky[MeId()]={};if(Me().host)sent=0;};
+    c.receive=+[](std::uint32_t peer,const char*,const void* data,std::size_t size,std::uint64_t) noexcept {
+        auto& local=sky[MeId()];
+        if(!Me().host && peer && peer==Me().stack.HostPeer() && fortaa::Decode(local.sky,data,size))
+            local.frame=netbus::bus->Frame();
+        return true;
+    };
+    return c;
+}
+void Frame(Bus& b,Endpoint& e,std::uint64_t now) {
+    if(!e.host || !fortaa::Due(b.Frame(),sent))return;
+    auto& current=sky[0];
+    current.frame=b.Frame();
+    current.sky.count=now<kEventMs ? 2u : 1u;
+    current.sky.planes[0].pos[0]=now<kEventMs ? 500.f : 120.f;
+    current.sky.planes[0].pos[1]=200.f;
+    current.sky.planes[1].pos[0]=-300.f;
+    unsigned char bytes[pn::kMaxPayload];
+    const auto n=fortaa::Encode(current.sky,bytes,sizeof bytes);
+    if(n)e.stack.BroadcastState(pn::StateKey(pn::StateStream::fortressAA,0),bytes,n);
+    sent=b.Frame();
+}
+bool Converged(Bus& b,std::string& why) {
+    const float target[]={120,200,0},gone[]={-300,0,0};
+    for(int i=0;i<b.Count();++i) {
+        const auto& s=sky[i];
+        if(!s.frame || b.Frame()-s.frame>fortaa::kFreshSteps || s.sky.count!=1 ||
+           !fortaa::Airburst(s.sky,target,6.6f) || fortaa::Airburst(s.sky,gone,6.6f)) {
+            why="stale or incorrect anti-aircraft target on machine "+std::to_string(i);return false;
+        }
+    }
+    return true;
+}
+}  // namespace fortress
+
 const Probe kProbes[]={
+    {"fortress AA",&fortress::Channel,&fortress::Begin,&fortress::Frame,&fortress::Converged},
     {"support pt",&points::Channel,&points::Begin,&points::Frame,&points::Converged},
     {"infantry fuze",&infantry::Channel,&infantry::Begin,&infantry::Frame,&infantry::Converged},
     {"submarine drones",&sub::Channel,&sub::Begin,&sub::Frame,&sub::Converged},
@@ -585,7 +637,7 @@ const char* const kNotOnBus[]={
     "floatgun", "ultimate", "blackhole", "barrage (one-shot: barrage.cpp:808 a failed send only logged)",
     "player vehicle", "aura", "vehicler logistics", "runeblade", "runeblade melee (events)",
     "zw ring gun (events: zw_ringgun.cpp:176)", "terrain destruct (its own two-node test: terrain_destruct_net_test)",
-    "building", "combined arms", "disc", "fortress AA",
+    "building", "combined arms", "disc",
 };
 
 bool Listed(const char* channel,Scenario s,const char** why=nullptr) {

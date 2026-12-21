@@ -290,6 +290,7 @@ ctest --test-dir build -R ^netbus_ --output-on-failure
 | arrival | 绿 | 绿 | 绿 | 绿 | 绿 | 房主保留沉没消息，`joined` 时补发 |
 | qmark | 绿 | 绿 | 绿 | 绿 | 绿 | |
 | jet lever | 绿 | 绿 | 绿 | 绿 | 绿 | |
+| fortress AA | 绿 | 绿 | 绿 | 绿 | 绿 | 防空目标更新、旧目标消失和近炸判定 |
 | infantry fuze | 绿 | 绿 | 绿 | 绿 | 绿 | 按玩家和槽位刷新引信状态 |
 | support pt | 绿 | 绿 | 绿 | 绿 | 绿 | 双发同一笔扣款，丢确认后重发，检查只扣一次及另一队不受影响 |
 
@@ -299,11 +300,11 @@ ctest --test-dir build -R ^netbus_ --output-on-failure
 
 `netbus_test loss ignore-dedup` 是支援点数负控。故意让主机重复记账后，测试应报余额不一致并以非零退出。
 
-尚未接上总线的 19 个通道（`kNotOnBus`，各自的游戏接缝还没抽）：command（mapcmd）、pvp、enemy control、
+尚未接上总线的 18 个通道（`kNotOnBus`，各自的游戏接缝还没抽）：command（mapcmd）、pvp、enemy control、
 gravity、floatgun、ultimate、blackhole、barrage（一次性事件，`barrage.cpp:808` 发送失败只记日志）、
 player vehicle、aura、vehicler logistics、runeblade、runeblade melee（事件）、
 zw ring gun（事件，`zw_ringgun.cpp:176`）、terrain destruct（另有 `terrain_destruct_net_test`）、building、
-combined arms、disc、fortress AA。
+combined arms、disc。
 
 ### 4 人房带宽基线
 
