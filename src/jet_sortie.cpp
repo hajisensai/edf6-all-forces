@@ -472,25 +472,29 @@ void SortieFire(Jet& j,const unsigned char* v,const float* pos,const Arms& arms,
     // x the bomb's factor, its eject and the share of the jet's velocity it takes; the ground or a building under it). It
     // reckoned 9.8 m/s^2 onto the mark's height before (the user, 2026-11-27: 「炸弹也很难投中」): every bomb fell ~22%
     // sooner than it planned, ~300 m short from a 260 m level run at its speed, wide of a 150 m window.
-    const Store* bomb=nullptr;
     int bombs=0;
     for(int i=0;i<arms.storeCount;++i) {
         const Store& st=arms.stores[i];
         if(st.spec->role!=StoreRole::bomb || st.ammo<=0)continue;
         bombs+=st.ammo;
-        if(!bomb)bomb=&st;
     }
-    if(!bomb)return;   // out of bombs
-    float at[3],fall=0.0f;
-    if(!StoreLands(*bomb,kBombReach,at,&fall))return;   // none lands within reach yet: held
+    if(!bombs)return;
     const float half=s.runHalf;
-    if(std::fabs(sortie::Along(s.line,at))>half)return;
-    const float offset[3]={at[0]-s.line.at[0],0.0f,at[2]-s.line.at[2]};
-    if(std::fabs(sortie::Dot2(offset,s.line.side))>spread::kLaneHalfGun)return;   // on its lane's share of the band shown
     const ULONGLONG gap=sortie::LineBombGapMs(bombs+s.fired,Len(j.m.vel),half);
     if(s.fired && ms-s.bombAt<gap)return;
-    TriggerStore(*bomb);
-    s.bombWeapon=bomb->weapon;s.bombAmmo=bomb->ammo;
+    // Racks can have different eject velocities. Only the first solution inside this lane fires.
+    for(int i=0;i<arms.storeCount;++i) {
+        const Store& bomb=arms.stores[i];
+        if(bomb.spec->role!=StoreRole::bomb || bomb.ammo<=0)continue;
+        float at[3],fall=0.0f;
+        if(!StoreLands(bomb,kBombReach,at,&fall))continue;
+        if(std::fabs(sortie::Along(s.line,at))>half)continue;
+        const float offset[3]={at[0]-s.line.at[0],0.0f,at[2]-s.line.at[2]};
+        if(std::fabs(sortie::Dot2(offset,s.line.side))>spread::kLaneHalfGun)continue;
+        TriggerStore(bomb);
+        s.bombWeapon=bomb.weapon;s.bombAmmo=bomb.ammo;
+        return;
+    }
 }
 }  // namespace jet
 }  // namespace crew

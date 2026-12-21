@@ -834,19 +834,7 @@ void JetFrame(unsigned char* v) noexcept {
     timer.Mark(Air::JetStart);
     Arms arms=ReadArms(v);
     j->burden=BurdenOf(BodyMark(v),arms.stores,arms.storeCount);
-    {
-        // By the stores it carries, not by what is left in them: a mixed load with one side spent (a strike jet's bombs
-        // gone, its AIM-9X left) keeps its kind's; every store empty, its kind's too.
-        int air=0,ground=0,left=0;
-        for(int i=0;i<arms.storeCount;++i) {
-            const auto r=arms.stores[i].spec->role;
-            left+=arms.stores[i].ammo>0 ? arms.stores[i].ammo : 0;
-            if(r==StoreRole::air)++air;
-            else if(r==StoreRole::ground || r==StoreRole::bomb || r==StoreRole::rocket)++ground;
-        }
-        j->loadPrefer=LoadoutPrefer(kind.prefer,left>0 ? air : 0,left>0 ? ground : 0);j->loadSet=true;
-        j->gunless=!arms.hasGun && air+ground>0;   // its stores its only arms (a charge or a drone bay is none: no kind)
-    }
+    SetLoadPreference(*j,kind,arms);
     timer.Mark(Air::Stores);
     const bool follow=player.at && ms-player.at<10000;
     // A drone works round its launch assignment, a launched jet round its strike point, a placed one guards the
@@ -934,7 +922,7 @@ void JetFrame(unsigned char* v) noexcept {
     // HOLD FIRE (the map's H; mapcmd.h UnitHoldsFire): it flies and aims as ever, and nothing of its own leaves it until
     // it is hurt -- guns, missiles, rockets, bombs, shells, drones, a sortie's stores.
     const bool holding=!gunner && UnitHoldsFire(v);
-    if(gunner || holding){v[kFireGun]=0;v[kFireMissile]=0;}   // the gun is the player's (playerjet_crew.inc GunnerFire)
+    if(gunner || holding){j->t.lockAt=0;v[kFireGun]=0;v[kFireMissile]=0;}   // the gun is the player's (playerjet_crew.inc GunnerFire)
     else Arm(*j,kind,v,pos,nose,j->sortie.strafing ? j->sortie.shotPoint : lead,gunsOk,missileOk,arms,ms);
     if(!gunner && !holding && j->phase!=jetphase::Phase::withdraw)SortieFire(*j,v,pos,arms,ms);   // a sortie's bombs (jet_sortie.cpp)
     NpcFlares(*j,v,pos,nose,ms);

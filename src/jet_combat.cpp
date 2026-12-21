@@ -46,6 +46,7 @@ constexpr float kGunCone=0.035f,kHitRadius=4.0f;   // rad (2 deg), or what puts 
 // The guns fire only flying where the nose points (cos 10 deg off): never flank first. And never with the
 // player along the rounds' path, or a wingman when its rounds cannot pass through (FriendInLine); other
 // friends are hit as the stock game hits them.
+constexpr float kBombSafe=100.0f;
 constexpr float kGunSlip=0.985f;
 // Missiles (Missile, Fire): fired with the nose within kMissileCone of the target (its lock point, not
 // the guns' lead) for kLockMs (the weapon's LockonTime, 30 frames, and a margin), from kMissileMin out to
@@ -54,6 +55,9 @@ constexpr float kGunSlip=0.985f;
 // (Until 2026-10-03 the fighter fired only inside 500 m, the nose on the guns' lead point, while flying a
 // gun pass at the target: the missiles went at 430 m and it closed in to 120 m all the same.)
 constexpr float kMissileCone=0.15f,kMissileMin=150.0f,kStandoffIn=0.45f,kCrankAngle=1.2f,kTurnAwayAngle=2.6f;
+// A crossing fighter at 200 m/s needs ~12 degrees of gun lead at 960 m/s.
+// Stay inside even the long AAM's 0.30 rad cone while tracking that lead.
+constexpr float kAirCone=0.26f;
 // kLockMs: the nose held on the target this long before a missile goes (the user, 2026-10-05: the lock should take
 // longer; it was 0.7 s): the player hears the lock warning (playerjet.cpp ThreatTone) that long first.
 constexpr ULONGLONG kMissileMs=2500,kLockMs=2500,kSalvoMs=900,kCrankMs=4500,kPullMs=7000,kExtendMs=12000;
@@ -139,6 +143,7 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
         return;
     }
     if(k.focus || !airbound::Inside(k.held,p))return;
+    if(k.j->spentStores && k.j->sortie.pass==SortiePass::none)return;
     const float d[3]={p[0]-k.anchor[0],p[1]-k.anchor[1],p[2]-k.anchor[2]};
     // An air sweep (jet_sortie.cpp airSweep) takes the flyers about its mark alone (sortie_plan.h SweepTakes), the one it
     // fights as well: it never chases one out of there, never goes for the ground.
@@ -291,6 +296,17 @@ void GunToward(const Jet& j,const float* pos,const float* nose,const float* lead
     float aimed[3];
     for(int i=0;i<3;++i)aimed[i]=want[i]-(nose[i]-path[i]);
     if(Normalize(aimed))std::memcpy(want,aimed,12);
+    if(!j.t.flyer && Dot(j.t.tgtVel,j.t.tgtVel)<1.0f)return;
+    const float d[3]={lead[0]-pos[0],lead[1]-pos[1],lead[2]-pos[2]};
+    const float dist=Len(d);
+    // Feed forward the sight line's angular motion over the roll/steer response time.
+    // Fire still tests the actual bore against the unmodified ballistic solution.
+    if(Dot(nose,d)>dist*std::cos(kCornerFrom) && dist>1.0f) {
+        const float rel[3]={j.t.tgtVel[0]-j.m.vel[0],j.t.tgtVel[1]-j.m.vel[1],j.t.tgtVel[2]-j.m.vel[2]};
+        const float radial=Dot(rel,d)/(dist*dist);
+        for(int i=0;i<3;++i)want[i]+=Clamp(0.65f*(rel[i]-d[i]*radial)/dist,-0.10f,0.10f);
+        Normalize(want);
+    }
 }
 
 // The lead point seen from `pos`: nothing standing between (a building's face, a ridge) more than kSightSlack short
@@ -304,7 +320,7 @@ bool InSight(const float* pos,const float* lead) noexcept {
 }
 
 // Strike attack (see kDiveCone). Returns whether the guns may fire (diving at the lead point).
-bool Strike(Jet& j,const float* pos,const float* nose,const float* lead,float height,ULONGLONG ms,float* want,float* speed) noexcept {
+bool Strike(Jet& j,const Arms& arms,const float* pos,const float* nose,const float* lead,float height,ULONGLONG ms,float* want,float* speed) noexcept {
     const Kind& k=KindOf(j);
     const float dh=HorizDist(pos,lead),over=pos[1]-lead[1];
     const float to[3]={lead[0]-pos[0],0,lead[2]-pos[2]};
@@ -348,7 +364,29 @@ bool Strike(Jet& j,const float* pos,const float* nose,const float* lead,float he
     if(entering && ((off>kDiveCone && InsideTurn(j,pos,lead)) || over<=k.pullAlt+30.0f || over>k.diveStart*kDiveSlope)) {
         j.entered=true;entering=false;
     }
-    if(dh<=k.diveStart && dh>k.gunClose*2.0f && off<kDiveCone && over>k.pullAlt+30.0f && InSight(pos,lead)) {
+    // A bomb retains the aircraft's velocity. On the inbound leg aim the flight
+    // path at the target's position when we overfly it, not the much shorter
+    // cannon lead. StoreLands remains authoritative for release (terrain, rack).
+    const bool bombsOnly=arms.bombs>0 && arms.guns<=0 && arms.rocket<0 && arms.missiles<=0;
+    if(arms.bombs>0 && over>=kBombSafe && off<0.6f && dh>k.gunClose) {
+        const float speedNow=std::fmax(k.minSpeed,std::hypot(j.m.vel[0],j.m.vel[2]));
+        const float fall=std::sqrt(2*over/kGravity);
+        const float travel=Clamp(dh/speedNow,0.0f,15.0f);
+        const float track[3]={j.t.aim[0]+j.t.tgtVel[0]*travel-pos[0],0,
+                              j.t.aim[2]+j.t.tgtVel[2]*travel-pos[2]};
+        // A missed release must not carry a mixed load past its gun window.
+        if(bombsOnly || (dh>speedNow*fall*0.94f && (!j.t.bombAt || j.t.bombAt<j.modeAt))) {
+            Level(pos,track,entering && !j.heightOrdered ? pos[1] : height,want);
+            *speed=entering ? k.attack : k.cruise;
+            return false;
+        }
+    }
+    if(bombsOnly && (dh<=k.gunClose || over<kBombSafe)) {
+        SetMode(j,Mode::pull,ms);
+        Level(pos,vdir,height,want);
+        return false;
+    }
+    if(!bombsOnly && dh<=k.diveStart && dh>k.gunClose*2.0f && off<kDiveCone && over>k.pullAlt+30.0f && InSight(pos,lead)) {
         j.entered=true;SetMode(j,Mode::dive,ms);GunToward(j,pos,nose,lead,want);return true;
     }
     if(!entering && off>kDiveCone && InsideTurn(j,pos,lead)) {
@@ -376,23 +414,42 @@ bool Chase(Jet& j,const float* pos,const float* nose,const float* lead,ULONGLONG
     }
     GunToward(j,pos,nose,lead,want);
     const float dist=Len(d),off=dist>1.0f ? std::acos(Clamp(Dot(d,nose)/dist,-1.0f,1.0f)) : 0.0f;
+    // Against a slow flyer we must first fit the turn. Pulling straight at a low
+    // target drives the ground guard into a climb just as the target passes under us.
+    const float targetSpeed=Len(j.t.tgtVel);
+    if(targetSpeed<k.minSpeed && off>kCornerFrom) {
+        *speed=k.minSpeed;
+        // If already past the merge, make space for the nose to settle before turning back.
+        const float ahead=Dot(nose,d);
+        if(ahead<0 && Len(d)<k.gunOpen && ms-j.modeAt<8000)
+            Level(pos,j.m.vel,lead[1],want);
+        else Level(pos,d,lead[1],want);
+        want[1]=Clamp(want[1],-0.25f,0.25f);
+        Normalize(want);
+        return true;
+    }
+
     const float corner=k.minSpeed+(k.attack-k.minSpeed)*kCornerShare;
     *speed=off>kCornerFrom ? corner : Clamp(Len(j.t.tgtVel)+k.chaseOver,k.minSpeed+20.0f,k.attack);
     return true;
 }
 
 // Missiles from standoff at a flying target (see kMissileCone; a ground target is Strike's: Attack): the nose on it,
-// which Fire locks and fires on; once its salvo is away (kSalvoMs), or nearer than kStandoffIn of the range, it
+// which Fire locks and fires on; once its salvo is away (kSalvoMs), or inside the break distance, it
 // cranks: level at its height, kCrankAngle (kTurnAwayAngle) off the line to the target on the side it flies, for
 // kCrankMs, and comes round again.
-void Missile(Jet& j,const float* pos,float range,ULONGLONG ms,float* want,float* speed) noexcept {
+void Missile(Jet& j,const float* pos,float range,bool guns,ULONGLONG ms,float* want,float* speed) noexcept {
     const Kind& k=KindOf(j);
     const float d[3]={j.t.aim[0]-pos[0],j.t.aim[1]-pos[1],j.t.aim[2]-pos[2]};
     const float dist=Len(d),level=j.t.aim[1];
     *speed=k.attack;
     if(j.mode==Mode::crank && ms-j.modeAt<kCrankMs){Level(pos,j.t.out,level,want);return;}
     if(j.mode!=Mode::missile)SetMode(j,Mode::missile,ms);
-    const bool fired=j.t.missileAt>=j.modeAt && ms-j.t.missileAt>kSalvoMs,close=dist<range*kStandoffIn;
+    const bool fired=j.t.missileAt>=j.modeAt && ms-j.t.missileAt>kSalvoMs;
+    // A missile-only fighter would otherwise turn away every time a flyer entered the inner
+    // 45% of its range, even with a native lock. Leave room to break off before overrunning.
+    const float turnAt=range*kStandoffIn;
+    const bool close=dist<(guns || fired ? turnAt : std::fmin(turnAt,std::fmax(kMissileMin,k.overrun)));
     if(fired || close) {
         float to[3]={d[0],0.0f,d[2]};
         if(!Normalize(to)){to[0]=0;to[2]=1;}
@@ -458,8 +515,12 @@ void PickStore(Arms& a,bool flyer,float dist) noexcept {
         if(s.spec->role!=want || s.ammo<=0 || s.lockRange<=0.0f)continue;
         if(best<0){best=i;continue;}
         const Store& b=a.stores[best];
-        const bool reaches=s.lockRange>=dist,bestReaches=b.lockRange>=dist;
-        if(reaches!=bestReaches ? reaches : reaches ? s.lockRange<b.lockRange : s.lockRange>b.lockRange)best=i;
+        const bool reaches=s.lockRange>dist,bestReaches=b.lockRange>dist;
+        if(reaches!=bestReaches) {
+            if(reaches)best=i;
+        } else if(reaches && (s.locked>0)!=(b.locked>0)) {
+            if(s.locked>0)best=i;
+        } else if(reaches ? s.lockRange<b.lockRange : s.lockRange>b.lockRange)best=i;
     }
     a.pick=best;
     a.missiles=best<0 ? 0 : a.stores[best].ammo;
@@ -473,7 +534,8 @@ void PickStore(Arms& a,bool flyer,float dist) noexcept {
 // target's speed (as noisy as its lock point bobs) swung the jet's heading from side to side.
 void Lead(const float* from,const float* aim,const float* tv,const Arms& a,float* out) noexcept {
     std::memcpy(out,aim,12);
-    for(int pass=0;pass<2;++pass) {
+    const int passes=Dot(tv,tv)>80.0f*80.0f ? 4 : 2;
+    for(int pass=0;pass<passes;++pass) {
         const float d[3]={out[0]-from[0],out[1]-from[1],out[2]-from[2]};
         const float l=Len(d),t=(l<a.gunRange ? l : a.gunRange)/a.gunSpeed;
         for(int i=0;i<3;++i)out[i]=aim[i]+tv[i]*t;
@@ -495,16 +557,18 @@ void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,flo
         j.focus={};
     }
     Aim& t=j.t;
-    if(!pick.best){t.target=nullptr;return;}
+    if(!pick.best){t.target=nullptr;t.lockAt=t.lockSeen=0;return;}
     // The velocity from the target's move over one frame (`dt`, this frame's game step) only: a call after skipped frames
     // (a gun's gate, a phase its caller sits out) divided several frames' move by one (CrewShell's half second: 30 times
     // too fast), a second call in a frame a move of 0. Either keeps the velocity it had; a new target starts it at 0.
     const bool same=pick.best==t.target;
+    if(!same || t.flyer!=pick.flyer)t.lockAt=t.lockSeen=0;
     const ULONGLONG frame=GameFrame();
     const bool step=same && t.trackFrame+1==frame;
     for(int i=0;i<3;++i) {
         const float raw=(pick.aim[i]-t.tgtPrev[i])/dt;
-        if(step)t.tgtVel[i]=std::fabs(raw)<80.0f ? t.tgtVel[i]+(raw-t.tgtVel[i])*0.2f : 0.0f;
+        // A crossing fighter cruises at 200-245 m/s. Keep the tighter jitter filter on ground lock points.
+        if(step)t.tgtVel[i]=std::fabs(raw)<(pick.flyer ? 400.0f : 80.0f) ? t.tgtVel[i]+(raw-t.tgtVel[i])*0.2f : 0.0f;
         else if(!same)t.tgtVel[i]=0.0f;
     }
     if(!same || t.trackFrame!=frame){std::memcpy(t.tgtPrev,pick.aim,12);t.trackFrame=frame;}   // a frame's first sample
@@ -528,7 +592,7 @@ void Attack(Jet& j,const Arms& arms,const float* pos,const float* nose,const flo
     const float reach=MissileReach(kind,arms);
     if(t.target && !t.flyer) {
         t.lockSeen=0;
-        *gunsOk=Strike(j,pos,nose,lead,height,ms,want,speed);
+        *gunsOk=Strike(j,arms,pos,nose,lead,height,ms,want,speed);
         *speed=std::fmin(*speed,StrikeSpeed(kind));
         *missileOk=*gunsOk && arms.missiles>0 && reach>0.0f;
         return;
@@ -541,18 +605,21 @@ void Attack(Jet& j,const Arms& arms,const float* pos,const float* nose,const flo
     // dogfight it stays in it out to kDogfightKeep times that reach, so it does not flip between the two at the edge.
     const float d[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
     const bool fighting=j.mode==Mode::chase || j.mode==Mode::runOut;
-    const bool dogfight=arms.guns>0 && Len(d)<GunReach(kind,arms)*(fighting ? kDogfightKeep : 1.0f);
+    // Do not accelerate into a standoff run while still turning back from a missed pass.
+    const float distance=Len(d);
+    const bool turning=fighting && Len(t.tgtVel)<kind.minSpeed && Dot(nose,d)<distance*std::cos(kCornerFrom);
+    const bool dogfight=arms.guns>0 && (turning || distance<GunReach(kind,arms)*(fighting ? kDogfightKeep : 1.0f));
     if(arms.missiles>0 && reach>0.0f && ms>=t.gunsUntil && !dogfight) {
         if(!t.lockSeen || arms.locked>0)t.lockSeen=ms;
         // A jet with no gun (Jet::gunless) has no guns to turn to: it keeps on its standoff run.
-        if(ms-t.lockSeen>kNoLockMs && !arms.hasGun)t.lockSeen=ms;
+        if(ms-t.lockSeen>kNoLockMs && arms.guns<=0)t.lockSeen=ms;
         if(ms-t.lockSeen>kNoLockMs) {
             Log("JET v=%p no missile lock in %.0f s: guns for %.0f s",j.Vehicle(),static_cast<float>(kNoLockMs)*0.001f,
                 static_cast<float>(kGunSpellMs)*0.001f);
             t.gunsUntil=ms+kGunSpellMs;t.lockSeen=0;
             if(j.mode==Mode::missile || j.mode==Mode::crank)SetMode(j,Mode::patrol,ms);
         }
-        Missile(j,pos,reach,ms,want,speed);
+        Missile(j,pos,reach,arms.guns>0,ms,want,speed);
         *missileOk=j.mode==Mode::missile;
         return;
     }
@@ -595,10 +662,11 @@ void VlsFire(Jet& j,const Kind& k,const float* pos,const Arms& a,ULONGLONG ms) n
 // within kRocketCone of the nose, from kRocketOpen in to kRocketClose times the guns' closest; then the guns go on.
 constexpr float kRocketOpen=1400.0f,kRocketClose=2.5f,kRocketCone=0.026f;   // m, x gunClose, rad (1.5 deg)
 constexpr ULONGLONG kRocketMs=sortie::kRocketGapMs;
-constexpr float kBombHit=1.0f,kBombSafe=100.0f;
+constexpr float kBombHit=1.0f;
 constexpr ULONGLONG kBombMs=400;
 void Bomb(Jet& j,unsigned char* v,const float* pos,const Arms& a,ULONGLONG ms) noexcept {
     const Aim& t=j.t;
+    if(j.sortie.pass==SortiePass::gunRun)return;   // SortieFire owns the line and its release spacing
     if(!t.target || t.flyer || a.bombs<=0 || ms-t.bombAt<kBombMs)return;
     const float over=pos[1]-t.aim[1];
     if(over<kBombSafe)return;
@@ -606,11 +674,11 @@ void Bomb(Jet& j,unsigned char* v,const float* pos,const Arms& a,ULONGLONG ms) n
         const Store& s=a.stores[i];
         if(s.spec->role!=StoreRole::bomb || s.ammo<=0)continue;
         float at[3],fall=0.0f;
-        if(!StoreLands(s,kBombReach,at,&fall))return;
+        if(!StoreLands(s,kBombReach,at,&fall))continue;
         const float dx=at[0]-(t.aim[0]+t.tgtVel[0]*fall),dz=at[2]-(t.aim[2]+t.tgtVel[2]*fall);
         const float miss=std::sqrt(dx*dx+dz*dz),hit=At<float>(s.weapon,kWeaponBlast)*kBombHit;
-        if(!(miss<hit))return;
-        if(HoldFire(v,t.target,pos,At<float>(s.weapon,kWeaponSpeed)*60.0f,At<float>(s.weapon,kWeaponGravity)*kGravity))return;
+        if(!(miss<hit))continue;
+        if(HoldFire(v,t.target,pos,At<float>(s.weapon,kWeaponSpeed)*60.0f,At<float>(s.weapon,kWeaponGravity)*kGravity))continue;
         TriggerStore(s);
         j.t.bombAt=ms;
         if(Cfg().debug)Log("JET v=%p bomb: %s, %.0f m over the target, falls %.1f s, %.0f m off (%d left)",v,s.spec->name,over,fall,miss,
@@ -661,7 +729,8 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
         const float tdist=Len(to),off=tdist>1.0f ? std::acos(Clamp(Dot(to,nose)/tdist,-1.0f,1.0f)) : 0.0f;
         const float missileReach=MissileReach(k,a);
-        if(!missileOk || off>kMissileCone)t.lockAt=0;
+        const float cone=t.flyer && a.pick>=0 ? kAirCone : kMissileCone;
+        if(!missileOk || off>cone)t.lockAt=0;
         else if(!t.lockAt)t.lockAt=ms;
         missile=missileOk && a.missiles>0 && a.locked>0 && t.lockAt && ms-t.lockAt>=SortieLockMs(j,kLockMs) && tdist>kMissileMin &&
                 tdist<missileReach && ms-t.missileAt>SortieMissileGapMs(j,kMissileMs) && !FriendInLine(pos,t.aim,v);

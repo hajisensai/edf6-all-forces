@@ -604,10 +604,7 @@ struct ShellState {
 
 // The targets a jet goes for by what its stores can strike (the user, 2026-10-09: loads made before the battle, "飞机可以
 // 全带炸弹，或者全带导弹"): carrying only air-to-air stores, flying targets first; only ground ones (air-to-ground
-// missiles, bombs, rockets), ground targets first; mixed, none, or all spent: its kind's own (Kind::prefer). The stores
-// carried, not their rounds left (jet.cpp): a mixed load with one side spent stays mixed. Every
-// stock load keeps its kind's (the fighter's and the interceptor's are air-to-air, the strike jet's and the multirole's
-// mixed), so this changes only a load the player chose (a fighter loaded with bombs now goes for the ground).
+// missiles, bombs, rockets), ground targets first; mixed or empty: its kind's own.
 constexpr Prefer LoadoutPrefer(Prefer kind,int airRounds,int groundRounds) noexcept {
     return airRounds>0 && groundRounds<=0 ? Prefer::air : groundRounds>0 && airRounds<=0 ? Prefer::ground : kind;
 }
@@ -657,8 +654,8 @@ struct Jet {
     bool reap;               // withdrawn: delete from another object's update (JetReap)
     bool loadSet;            // loadPrefer read this frame from its stores (jet.cpp; else its kind's preference)
     Prefer loadPrefer;       // LoadoutPrefer of its stores
-    bool gunless;            // loadSet and no gun on its gun holders (the gunless X-Morph jets, pylib/vcobjects.py
-                             // XM_NO_GUN): the other kind of target than loadPrefer's it cannot hit at all
+    bool gunless;            // known stores, no gun rounds to fall back on
+    bool spentStores;        // autonomous gun jet with no usable rounds
     const char* why;         // why it withdrew
     ULONGLONG emptyFrame;    // the game frame its rider was put off for the reap (JetReap: the delete waits for it), 0 none
     bool launched;           // made at run time (jet_spawn.cpp: a call's, a drone): anchor is its strike point
@@ -966,9 +963,23 @@ struct Arms {
     int rocket;              // the rocket store with rounds left (StoreRole::rocket), or -1
 };
 Arms ReadArms(unsigned char* v) noexcept;
+inline void SetLoadPreference(Jet& j,const Kind& kind,const Arms& arms) noexcept {
+    int air=0,ground=0;
+    for(int i=0;i<arms.storeCount;++i) {
+        const Store& s=arms.stores[i];
+        if(s.ammo<=0)continue;
+        const auto role=s.spec->role;
+        if(role==StoreRole::air)++air;
+        else if(role==StoreRole::ground || role==StoreRole::bomb || role==StoreRole::rocket)++ground;
+    }
+    j.loadSet=true;
+    j.loadPrefer=LoadoutPrefer(kind.prefer,air,ground);
+    j.gunless=arms.guns<=0 && air+ground>0;
+    j.spentStores=kind.weapon==Weapon::guns && arms.storeCount>0 && arms.guns<=0 && air+ground==0;
+}
 inline float GunReach(const Kind& k,const Arms& a) noexcept { return a.gunRange<k.gunOpen ? a.gunRange : k.gunOpen; }
 // The missile for the target: of the stores of its kind (air-to-air at a flyer, else air-to-ground) with rounds,
-// the one whose lock reaches `dist` with the least to spare (a long-range one far out, a short-range one close in),
+// prefer a native lock in range, then the shortest store reaching beyond `dist`,
 // else the longest. The arms' missile counts become that store's.
 void PickStore(Arms& a,bool flyer,float dist) noexcept;
 // The distance a jet fires its missiles from: its role's standoff, within what its missile locks (0: never).
