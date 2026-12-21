@@ -223,6 +223,35 @@ int main() {
               static_cast<long long>(cut.size()));
         Check(all.size()==static_cast<std::size_t>(kLonger),"no count given: the whole list",static_cast<long long>(all.size()));
     }
+    {
+        Registry r;
+        Make(r,rng,20,400);
+        StepPoints a,b;
+        int reads=0;
+        bool readable=true;
+        auto collect=[&](auto& out) {
+            ++reads;
+            Collect(r.head,r.relation,out);
+            return readable;
+        };
+        a.Refresh(&r,7,1,collect);
+        a.packed=true;
+        a.Refresh(&r,7,1,collect);
+        Check(reads==1 && a.packed && Same(Live(r,nullptr),FromCopy(a.points,nullptr)),"shared within a step");
+        b.Refresh(&r,7,1,collect);
+        Check(reads==2,"another side reads independently");
+        a.Refresh(&r,8,1,collect);
+        Check(reads==3 && !a.packed,"new simulation step invalidates packed blocks");
+        a.Refresh(&r,8,2,collect);
+        a.Refresh(&b,8,2,collect);
+        Check(reads==5,"mission and scene each invalidate a repeated step number");
+        readable=false;
+        a.Refresh(&b,9,2,collect);
+        Check(!a.ok && a.points.empty(),"partial read is never published");
+        readable=true;
+        a.Refresh(&b,9,2,collect);
+        Check(a.ok && reads==7,"same step retries after failed read");
+    }
     // The negative control: a copy that does not leave the asking vehicle out differs from the walk.
     {
         Registry r;

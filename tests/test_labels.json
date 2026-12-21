@@ -288,7 +288,8 @@
   "ammo_logic": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },
@@ -773,7 +774,14 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support",
     "pylib-model",
     "sim",

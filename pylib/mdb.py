@@ -330,9 +330,11 @@ def _raw_size(stored: bytes) -> int:
     return struct.unpack_from('>I', stored, 4)[0] if stored[:4] == b'CMPL' else len(stored)
 
 
-def rab_write(rab: Rab) -> bytes:
+def rab_write(rab: Rab, *, layout: bytes | None = None) -> bytes:
     """Header 0x28, file table (0x20 each, archive order), name-sorted index (8 each), folder table (4 each),
-    one sorted de-duplicated UTF-16 string pool, then the stored data back to back (no alignment)."""
+    one sorted de-duplicated UTF-16 string pool, then the stored data back to back (no alignment).
+    For stock round-trip checks only, layout supplies the original member offsets and opaque gaps.
+    Some HD payloads are sector-aligned or physically out of table order. Edited archives stay compact."""
     n = len(rab.files)
     tab = 0x28
     srt = tab + n * 0x20
@@ -350,8 +352,14 @@ def rab_write(rab: Rab) -> bytes:
                      max((len(f.stored) for f in rab.files), default=0),
                      max((_raw_size(f.stored) for f in rab.files), default=0), n, tab, srt, len(rab.folders), ftab)
     off = data0
+    spans = []
     for i, f in enumerate(rab.files):
         e = tab + i * 0x20
+        if layout is not None:
+            off = struct.unpack_from('<Q', layout, e + 24)[0]
+            if off < data0 or off + len(f.stored) > len(layout):
+                raise ValueError(f'out-of-bounds stock member {f.name}')
+            spans.append((off, i))
         struct.pack_into('<iIIIIIQ', out, e, pos[f.name] - e, len(f.stored), f.folder, f.flag, f.unk[0], f.unk[1], off)
         off += len(f.stored)
     order = sorted(range(n), key=lambda i: rab.files[i].name)
@@ -362,8 +370,15 @@ def rab_write(rab: Rab) -> bytes:
         p = ftab + i * 4
         struct.pack_into('<i', out, p, pos[name] - p)
     out[pool_at:data0] = pool
-    for f in rab.files:
-        out += f.stored
+    if layout is not None:
+        for start, i in sorted(spans):
+            if start < len(out):
+                raise ValueError(f'overlapping stock member {rab.files[i].name}')
+            out += layout[len(out):start]
+            out += rab.files[i].stored
+    else:
+        for f in rab.files:
+            out += f.stored
     return bytes(out)
 
 

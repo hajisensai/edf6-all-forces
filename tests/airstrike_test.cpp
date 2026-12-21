@@ -5,6 +5,7 @@
 #include "../src/airstrike.cpp"
 #include "../src/barrage_plan.h"
 #include <cstdio>
+#include <type_traits>
 #include <cstdlib>
 #include "../src/netprobe.h"
 
@@ -66,9 +67,13 @@ int barrageAsked=-1,ultimateAsked=0;float barrageHeading[3]{},barrageDamage=0,ul
 const unsigned char* strikeCaller=nullptr;
 BarrageResult barrageResult=BarrageResult::started;
 bool ultimateResult=true;
-BarrageResult BarrageStart(int kind,const unsigned char* caller,const float*,const float* heading,float damage) noexcept {
+using BarrageSignature=decltype(BarrageStart);
+bool barrageSteel=true;
+BarrageResult BarrageStart(int kind,const unsigned char* caller,const float*,const float* heading,float damage,bool steel) noexcept {
+    barrageSteel=steel;
     barrageAsked=kind;strikeCaller=caller;std::memcpy(barrageHeading,heading,12);barrageDamage=damage;return barrageResult;
 }
+static_assert(std::is_same_v<decltype(BarrageStart),BarrageSignature>);
 bool UltimateStart(const unsigned char* caller,const float*,float damage,std::uint64_t) noexcept {
     ++ultimateAsked;strikeCaller=caller;ultimateDamage=damage;return ultimateResult;
 }
@@ -277,7 +282,7 @@ int main() {
      playerHuman=nullptr;
      Check(!SupportStrikeAt(0,at,note,_countof(note)) && barrageAsked<0,"no player of this machine: no strike");
      playerHuman=caller;
-     Check(SupportStrikeAt(2,at,note,_countof(note)) && barrageAsked==2 && strikeCaller==caller &&
+     Check(SupportStrikeAt(2,at,note,_countof(note)) && barrageAsked==2 && !barrageSteel && strikeCaller==caller &&
            barrageDamage==kStrikes[2].damage && std::fabs(barrageHeading[2]-0.8f)<1e-5f,"a barrage starts by this machine's player with its round's damage");
      barrageResult=BarrageResult::full;
      Check(!SupportStrikeAt(1,at,note,_countof(note)) && note[0],"a barrage that cannot start says why");

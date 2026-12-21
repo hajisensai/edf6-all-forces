@@ -150,7 +150,8 @@ check(sum(n in src for n in PER_FRAME_FILES) >= 15, 'the per-frame files are whe
 # runeblade.cpp / runeblade_melee.cpp: from AssultSoldier's frame slot 5 (chained, an object stage: per tick only);
 # vehicler_logistics.cpp: from VehiclerLogisticsTick (the module tick, a logic frame), state paced by kStateGapMs / kStateKeepMs,
 # and from the plugin_net pump (Receive, Joined) and zw_vehicle_dispatch's transaction (the support tick)
-PLUGIN_SENDERS = {'barrage.cpp', 'floatgun.cpp', 'gravity_net.cpp', 'player_vehicle.cpp', 'support_points.cpp', 'ultimate.cpp',
+PLUGIN_SENDERS = {'ammo_ballistics.cpp',  # IFFZ: on a press or after kRefreshMs from AmmoBallisticsTick
+                  'barrage.cpp', 'floatgun.cpp', 'gravity_net.cpp', 'player_vehicle.cpp', 'support_points.cpp', 'ultimate.cpp',
                   'runeblade.cpp', 'runeblade_melee.cpp', 'vehicler_logistics.cpp',
                   'airdrop.cpp',   # AirdropTick from the player's pre-update (map.cpp, a logic frame): one AFAD a drop,
                                    # when the host's helicopter lets its container go

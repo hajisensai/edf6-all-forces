@@ -2224,7 +2224,10 @@ def barrage_copies_agree() -> None:
     assert srcscan.has(src('src/airstrike.cpp'), 'BarrageStart(k.barrage,caller,target,heading,k.damage)')
     barrage_cpp = src('src/barrage.cpp')
     # This machine's player's barrage told (tell = IsPlayer(caller)); a peer's played here is never told again.
-    assert srcscan.has(barrage_cpp, 'WarnBarrage(kind,setup.target,heading,s.end);') and srcscan.has(barrage_cpp, 'if(tell)Tell(') and         srcscan.has(barrage_cpp, 'IsPlayer(caller));')
+    assert srcscan.has(barrage_cpp, 'WarnBarrage(kind,setup.target,heading,s.end,steel);')
+    assert srcscan.has(barrage_cpp, 'if(tell)Tell(kind,caller,at,heading,s.damage,steel);')
+    assert srcscan.has(barrage_cpp, 'return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);')
+    assert srcscan.has(barrage_cpp, 'Start(m.kind,by,m.team,m.at,m.heading,damage,false,m.steel);')
     channels = src('src/support_net.cpp')
     assert srcscan.has(channels, 'put(BarrageNetChannel(),plugin_net::laneSupport);')
     assert srcscan.has(channels, 'c.lane=lane;plugin_net::RegisterChannel(c);')
@@ -15995,6 +15998,31 @@ def edf5_dlc_edf6_changed() -> None:
     installed with its final bytes needs no source any more."""
     import edf5_dlc
     import mdb
+    import struct
+    # The same two members in a sector-padded source must assemble to the compact registry bytes.
+    with _edf5dlc_game() as (game, made, edf6):
+        source = edf6['Chunk01.cpk']
+        rel = 'MAP/DONOR.RAB'
+        compact = source[rel]
+        entry = dict(kind='edf6', archive='Chunk01.cpk', path=rel, sha=edf5_dlc.sha256(compact))
+        padded = bytearray(compact)
+        count, table = struct.unpack_from('<II', padded, 20)
+        last = table + (count - 1) * 32 + 24
+        offset = struct.unpack_from('<Q', padded, last)[0]
+        padded[offset:offset] = bytes(17)
+        struct.pack_into('<Q', padded, last, offset + 17)
+        source[rel] = bytes(padded)
+        reader = edf5_dlc.Edf6(game)
+        assert not edf5_dlc.source_problems(reader, rel, entry)
+        assert edf5_dlc.assemble(rel, entry, reader, {}) == compact
+        padded[-1] ^= 1
+        source[rel] = bytes(padded)
+        try:
+            edf5_dlc.assemble(rel, entry, reader, {})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('a changed RAB member passed the registry digest')
     with _edf5dlc_game() as (game, made, edf6):
         donor = mdb.rab_read(edf6['Chunk01.cpk']['MAP/DONOR.RAB'])
         donor.files[1].stored = b'patched by an update'

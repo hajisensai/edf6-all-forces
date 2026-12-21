@@ -31,5 +31,7 @@ bool CommanderRequestNotice(std::uint32_t request,support_net::RequestStatus sta
 void CommanderFrame(unsigned char* human) noexcept;
 const unsigned char* CommanderAvatar(const unsigned char* requester) noexcept;
 // mission.cpp MissionStart: the last mission's state dropped (its objects are the teardown's), the map's lock let go.
+// Remember a validated guard / hold order as the squad's fallback after a temporary order.
+bool CommanderGuardGoal(const unsigned char* requester,const void* top,const float* point) noexcept;
 void ResetCommander() noexcept;
 }  // namespace crew

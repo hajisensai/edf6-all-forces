@@ -27,6 +27,8 @@ ULONGLONG WallMs() noexcept;
 // the last frame's until the first vehicle's input is done. scene null: unreadable.
 struct SceneStep { const void* scene; std::uint32_t count,mission; };
 SceneStep SceneStepNow() noexcept;
+// Set by the shared simulation tick. Workers must not touch the game thread's lock-point vectors.
+inline thread_local bool sceneStepOwner=false;
 void SeeFrame(const void* vehicle) noexcept;
 
 // --- Mission lifecycle (mission.cpp) ---

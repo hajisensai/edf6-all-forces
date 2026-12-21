@@ -209,7 +209,8 @@ namespace crew {
 //     lane; the support hello carries no detail bits. A build of 55 speaks extension ABI 2 and is refused by its EDF6Coop.
 // 57: TDIG v9 transmits streamed terrain edits and block state events.
 // 59: Host weather and meteor phase snapshots.
-constexpr std::int64_t kAllForcesRoomProtocol=59;
+// 60: Infantry weapon fuze snapshots (IFFZ).
+constexpr std::int64_t kAllForcesRoomProtocol=60;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
