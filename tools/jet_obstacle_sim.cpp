@@ -178,8 +178,22 @@ bool WastedFire(const void*,const void* target) noexcept { return target && targ
 bool HoldFire(const void*,const void* target,const float*,float,float,float*) noexcept { return target && target==simWasted; }
 bool GunBarrel(const unsigned char*,const unsigned char*,float*,float*) noexcept { return false; }
 bool ReadCheckedStore(unsigned char*,Store&) noexcept { return false; }
-void TriggerStore(const Store&) noexcept {}
-bool StoreLands(const Store&,float,float*,float*) noexcept { return false; }   // no bomb round flown here
+unsigned char *simReleased=nullptr,*simBomb=nullptr;
+const float *bombPos=nullptr,*bombVel=nullptr;
+void TriggerStore(const Store& s) noexcept { simReleased=s.weapon; }
+bool StoreLands(const Store& s,float,float* at,float* sec) noexcept {
+    if(!simBomb || s.weapon!=simBomb)return false;
+    if(bombPos) {
+        // Flat range, impact fuse, inherited velocity and 3 m/s forward ejection.
+        const float scale=1+3.0f/jet::Len(bombVel),vy=bombVel[1]*scale;
+        *sec=(vy+std::sqrt(vy*vy+2*jet::kGravity*bombPos[1]))/jet::kGravity;
+        for(int i=0;i<3;++i)at[i]=bombPos[i]+bombVel[i]*scale*(*sec);
+        at[1]=0;
+        return true;
+    }
+    at[0]=at[1]=0.0f;at[2]=500.0f;*sec=2.0f;
+    return true;
+}
 void NpcGear(unsigned char*,float,float) noexcept {}
 void JetFlames(const unsigned char*,float,bool,ULONGLONG) noexcept {}
 void JetSmoke(const unsigned char*,bool,ULONGLONG) noexcept {}
@@ -569,7 +583,7 @@ M101Result M101Case(float out,float over,float headingDeg,float seconds) {
 // game has locked, `range` m from a flyer `up` m over the ground circling at `circle` m/s (a bee, a drone). Over `seconds`:
 // when its guns first fire (-1: never), how many frames they fire, when its first missile goes (-1: never).
 struct AirResult { float gunAt,missileAt; int gunFrames; };
-AirResult AirCase(Role role,float range,float up,float circle,float seconds) {
+AirResult AirCase(Role role,float range,float up,float circle,float seconds,bool racks=false) {
     boxes.clear();
     const Kind& k=KindOf(role);
     const float at[3]={0.0f,k.alt,-range},dir[3]={0.0f,0.0f,1.0f};
@@ -583,6 +597,12 @@ AirResult AirCase(Role role,float range,float up,float circle,float seconds) {
     Arms arms{};arms.gunSpeed=960.0f;arms.gunRange=960.0f;arms.pick=-1;arms.rocket=-1;arms.guns=3600;arms.hasGun=true;
     arms.hasMissile=true;arms.missiles=2;arms.locked=1;arms.missileRange=1800.0f;
     const ULONGLONG born=nowMs;
+    StoreSpec air{};air.role=StoreRole::air;air.name="range";
+    if(racks) {
+        arms.storeCount=2;
+        arms.stores[0]={v,&air,2,1,1500};
+        arms.stores[1]={v,&air,4,1,2500};
+    }
     AirResult r{-1.0f,-1.0f,0};
     const float radius=60.0f;
     for(int f=0;f<static_cast<int>(seconds*60.0f);++f) {
@@ -599,6 +619,10 @@ AirResult AirCase(Role role,float range,float up,float circle,float seconds) {
         j.seen=nowMs;
         Sense(j,pos,nowMs);
         const float clear=GroundClearance(pos);
+        if(racks) {
+            const float to[3]={aim[0]-pos[0],aim[1]-pos[1],aim[2]-pos[2]};
+            PickStore(arms,true,Len(to));
+        }
         float lead[3];Lead(pos,aim,j.t.tgtVel,arms,lead);
         float want[3]={nose[0],0.0f,nose[2]},speed=k.cruise;
         bool gunsOk=false,missileOk=false;
@@ -608,11 +632,53 @@ AirResult AirCase(Role role,float range,float up,float circle,float seconds) {
         j.m.ready=true;
         Fire(j,v,pos,nose,lead,gunsOk,missileOk,arms,nowMs);
         if(v[kFireGun]){++r.gunFrames;if(r.gunAt<0.0f)r.gunAt=t;}
-        if(v[kFireMissile] && r.missileAt<0.0f)r.missileAt=t;
+        if(j.t.missileAt && r.missileAt<0.0f)r.missileAt=t;
         Move(j,v);
     }
     jets[0]=Jet{};
     return r;
+}
+
+bool BombCase(float crossing,bool mixed) {
+    boxes.clear();
+    std::vector<unsigned char> mem(kBodySize),ctrl(kCtrlSize),rack(kBodySize);
+    Jet& j=jets[0];
+    const float start[3]={0,450,-2800},dir[3]={0,0,1};
+    const Kind& k=KindOf(Role::strike);
+    Place(j,mem.data(),ctrl.data(),Role::strike,start,dir,k.cruise,0);
+    j.t.target=ctrl.data();j.t.tgtVel[0]=crossing;
+    StoreSpec spec{};spec.role=StoreRole::bomb;spec.name="range";
+    Arms a{};a.gunSpeed=960;a.gunRange=960;a.pick=a.rocket=-1;a.guns=mixed ? 100 : 0;a.hasGun=mixed;
+    a.storeCount=1;a.bombs=2;a.stores[0]={rack.data(),&spec,2,0,0};
+    simBomb=rack.data();Put<float>(simBomb,0x8B0,25.0f);simReleased=nullptr;
+    int drop=-1,gun=-1;
+    for(int f=0;f<60*20;++f) {
+        nowMs+=16;j.seen=nowMs;
+        const auto pos=reinterpret_cast<const float*>(mem.data()+kPosition);
+        const auto nose=reinterpret_cast<const float*>(mem.data()+kMatrix)+8;
+        j.t.aim[0]=crossing*f*kDt;
+        Sense(j,pos,nowMs);
+        float lead[3],want[3]{},speed=k.cruise;
+        Lead(pos,j.t.aim,j.t.tgtVel,a,lead);
+        bool guns=false,missile=false;
+        Attack(j,a,pos,nose,lead,k.alt,nowMs,want,&speed,&guns,&missile);
+        const float clear=GroundClearance(pos);
+        Wing(j,k,mem.data(),pos,clear,nose,want,speed,kDt,nowMs);
+        HoldOffGround(j,pos,clear,kDt,nowMs);
+        j.m.ready=true;
+        bombPos=pos;bombVel=j.m.vel;
+        Fire(j,mem.data(),pos,nose,lead,guns,missile,a,nowMs);
+        if(simReleased) {
+            if(drop<0)drop=f;
+            --a.bombs;--a.stores[0].ammo;simReleased=nullptr;
+        }
+        if(mem[kFireGun] && gun<0)gun=f;
+        Move(j,mem.data());
+    }
+    bombPos=bombVel=nullptr;simBomb=simReleased=nullptr;
+    const bool ok=drop>=0 && (!mixed || gun>drop);
+    std::printf("bombard crossing %.0f m/s mixed=%d drop=%d gun=%d %s\n",crossing,mixed,drop,gun,ok?"ok":"FAIL");
+    return ok;
 }
 
 int SelfTest(const char* outDir) {
@@ -623,6 +689,103 @@ int SelfTest(const char* outDir) {
     // entry 2600 m out, a dive's pull-out run out to 4 km.
     config.bigWorld=20000.0f;
     int bad=0,cases=0;
+    for(bool mixed:{false,true})for(float crossing:{0.0f,15.0f})if(!BombCase(crossing,mixed))++bad;
+    {
+        auto check=[&](const char* name,bool ok) {
+            std::printf("ordnance %s: %s\n",name,ok ? "ok" : "FAIL");
+            if(!ok)++bad;
+        };
+        std::vector<unsigned char> mem(kBodySize),ctrl(kCtrlSize),first(kBodySize),second(kBodySize);
+        Jet j{};
+        const float pos[3]={0,200,0},nose[3]={0,0,1};
+        Place(j,mem.data(),ctrl.data(),Role::fighter,pos,nose,180,0);
+        j.t.target=first.data();j.t.flyer=true;j.t.aim[1]=200;j.t.aim[2]=500;
+        StoreSpec air{},bomb{};
+        air.role=StoreRole::air;bomb.role=StoreRole::bomb;air.name=bomb.name="range";
+        Arms a{};a.rocket=-1;a.gunRange=960;a.gunSpeed=960;a.guns=10;a.storeCount=2;
+        a.stores[0]={first.data(),&air,2,0,1500};
+        a.stores[1]={second.data(),&air,2,1,2500};
+        PickStore(a,true,500);
+        check("locked medium over unlocked short",a.pick==1);
+        a.stores[0].locked=1;PickStore(a,true,500);
+        check("save medium when both locked",a.pick==0);
+        PickStore(a,true,1500);
+        check("strict range matches fire gate",a.pick==1);
+        PickStore(a,true,500);
+        auto fire=[&](ULONGLONG ms){Fire(j,mem.data(),pos,nose,j.t.aim,true,j.t.flyer,a,ms);};
+        simReleased=nullptr;
+        fire(5000);
+        check("guns during lock warning",mem[kFireGun] && !simReleased);
+        fire(7500);
+        check("locked missile after warning",simReleased==first.data());
+        simReleased=nullptr;
+        simEnemies={{second.data(),{-200*kDt*30,200,500}}};
+        nowMs=7520;
+        PickTarget(j,mem.data(),pos,pos,1800,kDt,nowMs);
+        check("new target needs fresh warning",j.t.target==second.data() && !j.t.lockAt);
+        for(int frame=1;frame<=30;++frame) {
+            nowMs+=16;
+            simEnemies[0].aim[0]=200*kDt*(frame-30);
+            PickTarget(j,mem.data(),pos,pos,1800,kDt,nowMs);
+        }
+        simEnemies.clear();
+        float lead[3];Lead(pos,j.t.aim,j.t.tgtVel,a,lead);
+        check("200 m/s crossing intercept",std::fabs(lead[0]-106.5f)<1.0f);
+        float track[3]={lead[0],0,500};Normalize(track);
+        for(int i=0;i<3;++i)j.m.vel[i]=track[i]*180;
+        Fire(j,mem.data(),pos,track,lead,true,true,a,nowMs);
+        check("crossing gun lead keeps AAM warning",mem[kFireGun] && j.t.lockAt && !simReleased);
+        a.locked=0;
+        Fire(j,mem.data(),pos,track,lead,true,true,a,nowMs+2500);
+        check("native lock required",!simReleased);
+        a.locked=1;
+        Fire(j,mem.data(),pos,track,lead,true,true,a,nowMs+2516);
+        check("AAM while tracking crossing lead",simReleased==first.data());
+        a.guns=0;j.t.aim[2]=400;
+        float want[3]{},speed=0;
+        bool gunsOk=false,missileOk=false;
+        Attack(j,a,pos,nose,lead,200,11000,want,&speed,&gunsOk,&missileOk);
+        check("missile-only jet stays on target at 400 m",missileOk && !gunsOk);
+        j.t.aim[2]=130;
+        Attack(j,a,pos,nose,lead,200,11100,want,&speed,&gunsOk,&missileOk);
+        check("missile-only jet breaks off inside minimum",!missileOk && j.mode==Mode::crank);
+        nowMs=0;
+        Place(j,mem.data(),ctrl.data(),Role::strike,pos,nose,180,0);
+        j.t.target=first.data();j.t.aim[2]=500;
+        j.t.tgtVel[0]=10;j.t.aim[0]=-20;   // reaches the bomb's impact point in two seconds
+        a.stores[0].spec=&bomb;a.stores[0].ammo=0;
+        SetLoadPreference(j,KindOf(j),a);
+        check("spent bomb rack leaves air targets",j.gunless && j.loadPrefer==Prefer::air);
+        a.stores[1].ammo=0;
+        SetLoadPreference(j,KindOf(j),a);
+        check("empty racks end autonomous pursuit",j.spentStores);
+        a.stores[0].ammo=a.stores[1].ammo=2;
+        a.stores[1].spec=&bomb;a.bombs=4;
+        SetLoadPreference(j,KindOf(j),a);
+        PickStore(a,false,500);
+        simBomb=second.data();Put<float>(simBomb,0x8B0,20.0f);
+        simReleased=nullptr;
+        j.sortie.pass=SortiePass::gunRun;j.sortie.runHalf=100;
+        j.sortie.line.dir[2]=1;j.sortie.line.side[0]=1;j.sortie.line.at[2]=500;
+        fire(8000);
+        check("line owns bomb release",!simReleased);
+        SortieFire(j,mem.data(),pos,a,8000);
+        check("line second rack",simReleased==simBomb);
+        --a.stores[1].ammo;simReleased=nullptr;
+        SortieFire(j,mem.data(),pos,a,8016);
+        fire(8100);
+        check("no autonomous drop between line releases",j.sortie.fired==1 && !simReleased);
+        j.sortie={};simReleased=nullptr;
+        j.t.aim[0]=-60;
+        fire(8500);
+        check("reject predicted miss",!simReleased);
+        j.t.aim[0]=-20;
+        fire(9000);
+        check("autonomous second rack",simReleased==simBomb);
+        simReleased=nullptr;fire(9100);
+        check("bomb cooldown",!simReleased);
+        simBomb=nullptr;
+    }
     {
         std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0);
         Jet aircraft{};
@@ -908,10 +1071,8 @@ int SelfTest(const char* outDir) {
     {
         // From its patrol circle (1400 m out and more, at its height): low flyers (a bee, a drone over the player) and high
         // ones; it must have its guns on them within 15 s, for 1 s of the 40 at least. One past its guns' reach still gets
-        // the missiles from standoff. Started right over a low one (600 m out) or under a high one close by, its first
-        // pass cannot bring the nose on and it comes round: printed (info), not held to the 15 s. So is a fighter 1400 m out
-        // from one 40 m up: 21 deg under it, steeper than its ground guard lets it dive (Guard: its pull-out from there),
-        // its first pass 10-14 deg high; a strike run at the ground from there misses the same (from 1700 m it does not).
+        // the missiles from standoff. The close/steep starts need room to turn back.
+        // Exercise actual rack selection on those passes and require both weapons.
         const struct { Role role; float range,up,circle; bool missile,held; } runs[]={
             {Role::multirole,1400.0f,120.0f,8.0f,false,true},
             {Role::interceptor,1400.0f,350.0f,15.0f,false,true},{Role::fighter,2200.0f,40.0f,10.0f,false,true},
@@ -920,12 +1081,13 @@ int SelfTest(const char* outDir) {
             {Role::interceptor,600.0f,80.0f,15.0f,false,false},{Role::fighter,400.0f,300.0f,25.0f,false,false},
             {Role::multirole,300.0f,450.0f,8.0f,false,false},{Role::fighter,1400.0f,40.0f,10.0f,false,false}};
         for(const auto& r:runs) {
-            const AirResult a=AirCase(r.role,r.range,r.up,r.circle,40.0f);
+            const AirResult a=AirCase(r.role,r.range,r.up,r.circle,40.0f,!r.held);
             const bool ok=r.missile ? a.missileAt>=0.0f && a.missileAt<20.0f : a.gunAt>=0.0f && a.gunAt<15.0f && a.gunFrames>=60;
-            if(r.held && !ok)++bad;
+            const bool pass=r.held ? ok : a.gunAt>=0 && a.gunAt<30 && a.gunFrames>=30 && a.missileAt>=0 && a.missileAt<30;
+            if(!pass)++bad;
             std::printf("air %-11s %4.0f m out, %3.0f m up, %2.0f m/s: guns at %.1f s (%d frames), missile at %.1f s %s\n",
                         KindOf(r.role).name,static_cast<double>(r.range),static_cast<double>(r.up),static_cast<double>(r.circle),
-                        static_cast<double>(a.gunAt),a.gunFrames,static_cast<double>(a.missileAt),!r.held ? "info" : ok ? "ok" : "FAIL");
+                        static_cast<double>(a.gunAt),a.gunFrames,static_cast<double>(a.missileAt),pass ? "ok" : "FAIL");
         }
     }
     // The marked strafe (src/strike_path.h): in straight on its line (no lap: its heading never swings through more than a
