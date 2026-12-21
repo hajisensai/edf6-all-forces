@@ -181,4 +181,21 @@ template<class Usable> inline Pick NearestPacked(const std::vector<Point>& point
     }
     return best;
 }
+// One instance per side, used on the simulation thread. A failed registry read
+// must never publish the last step's points or suppress the next attempt.
+struct StepPoints {
+    const void* scene=nullptr;
+    std::uint32_t count=0,mission=0;
+    bool ok=false,packed=false;
+    std::vector<Point> points;
+    std::vector<Four> blocks;
+
+    template<class Read> void Refresh(const void* world,std::uint32_t step,std::uint32_t epoch,Read&& read) noexcept {
+        if(ok && scene==world && count==step && mission==epoch)return;
+        ok=packed=false;
+        points.clear();
+        if(!world || !read(points)){points.clear();return;}
+        scene=world;count=step;mission=epoch;ok=true;
+    }
+};
 }  // namespace enemypoints

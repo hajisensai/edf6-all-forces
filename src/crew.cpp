@@ -931,6 +931,7 @@ void PerfTick() noexcept {
 }
 
 void SharedFrameTick() noexcept {
+    sceneStepOwner=true;
     if(tickFrame==GameFrame())return;
     tickFrame=GameFrame();
     UseTextLanguage();   // the words follow the language setting / the game's options (docs/i18n.md)

@@ -707,12 +707,39 @@ bool EnemyRegistry(std::int32_t& team,const unsigned char*& head,const std::int3
     relation=edf::Relations(image,team);
     return relation && edf::LockList(image,head,nodes);
 }
+using enemypoints::StepPoints;
+StepPoints stepPoints[kMaxTeam];
+// The side's copy for this step, or null: the step unreadable or the team out of the table (the live walk then).
+StepPoints* SidePoints(std::int32_t team) noexcept {
+    const SceneStep step=SceneStepNow();
+    if(team==kTeamVehicle)team=player.team;
+    if(!step.scene || team<0 || team>=kMaxTeam)return nullptr;
+    StepPoints& s=stepPoints[team];
+    s.Refresh(step.scene,step.count,step.mission,[&](auto& points) noexcept {
+        const unsigned char* head=nullptr;
+        const std::int32_t* relation=nullptr;
+        std::uint64_t nodes=0;
+        if(!EnemyRegistry(team,head,relation,nodes))return false;
+        enemypoints::Collect(head,relation,points,nodes);
+        return true;
+    });
+    return &s;
+}
 template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,const bool* stop=nullptr) noexcept {
     const unsigned char* head=nullptr;
     const std::int32_t* relation=nullptr;
     std::uint64_t nodes=0;
     const auto& cfg=Cfg();
     return perfprobe::work::MeasureWalk(cfg.debug && cfg.perfProbe,[&]() noexcept {
+        // Workers and early-out queries retain the live walk. A short probe should not
+        // force a complete collection. Full scans share the gunners' native-step key.
+        if(sceneStepOwner && !stop) {
+            if(const auto* s=SidePoints(team)) {
+                if(!s->ok)return false;
+                enemypoints::Visit(s->points,v,static_cast<F&&>(f));
+                return true;
+            }
+        }
         if(!EnemyRegistry(team,head,relation,nodes))return false;
         enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes,stop);
         return true;
@@ -4397,24 +4424,13 @@ bool VisitEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx) noe
 // Keyed by the native scene step (SceneStepNow), not GameFrame: that one moves on only after the first vehicle's input,
 // where the gunners run. With the step unreadable: the live walk.
 namespace {
-struct StepPoints { SceneStep step; bool taken,ok; std::vector<enemypoints::Point> points; std::vector<enemypoints::Four> blocks; };
-StepPoints stepPoints[kMaxTeam];
-// The side's copy for this step, or null: the step unreadable or the team out of the table (the live walk then).
 StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
-    const SceneStep step=SceneStepNow();
-    std::int32_t team=At<std::int32_t>(vehicle,kTeam);
-    if(team==kTeamVehicle)team=player.team;
-    if(!step.scene || team<0 || team>=kMaxTeam)return nullptr;
-    StepPoints& s=stepPoints[team];
-    if(!s.taken || s.step.scene!=step.scene || s.step.count!=step.count || s.step.mission!=step.mission) {
-        const unsigned char* head=nullptr;
-        const std::int32_t* relation=nullptr;
-        std::uint64_t nodes=0;
-        s.ok=EnemyRegistry(team,head,relation,nodes);
-        if(s.ok)enemypoints::Collect(head,relation,s.points,nodes);
-        else s.points.clear();
+    auto* const side=SidePoints(At<std::int32_t>(vehicle,kTeam));
+    if(!side)return nullptr;
+    auto& s=*side;
+    if(s.ok && !s.packed) {
         enemypoints::Pack(s.points,s.blocks);
-        s.step=step;s.taken=true;
+        s.packed=true;
         // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
         for(const enemypoints::Point& p:s.points)WatchTarget(p.object);
     }
