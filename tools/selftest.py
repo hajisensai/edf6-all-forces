@@ -2224,7 +2224,10 @@ def barrage_copies_agree() -> None:
     assert srcscan.has(src('src/airstrike.cpp'), 'BarrageStart(k.barrage,caller,target,heading,k.damage)')
     barrage_cpp = src('src/barrage.cpp')
     # This machine's player's barrage told (tell = IsPlayer(caller)); a peer's played here is never told again.
-    assert srcscan.has(barrage_cpp, 'WarnBarrage(kind,setup.target,heading,s.end);') and srcscan.has(barrage_cpp, 'if(tell)Tell(') and         srcscan.has(barrage_cpp, 'IsPlayer(caller));')
+    assert srcscan.has(barrage_cpp, 'WarnBarrage(kind,setup.target,heading,s.end,steel);')
+    assert srcscan.has(barrage_cpp, 'if(tell)Tell(kind,caller,at,heading,s.damage,steel);')
+    assert srcscan.has(barrage_cpp, 'return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);')
+    assert srcscan.has(barrage_cpp, 'Start(m.kind,by,m.team,m.at,m.heading,damage,false,m.steel);')
     channels = src('src/support_net.cpp')
     assert srcscan.has(channels, 'put(BarrageNetChannel(),plugin_net::laneSupport);')
     assert srcscan.has(channels, 'c.lane=lane;plugin_net::RegisterChannel(c);')
