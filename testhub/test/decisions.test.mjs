@@ -238,3 +238,35 @@ test('decision board page: text only (no HTML parsing), no inline code, uses the
     assert.match(html, /href="\/decisions">拍板<\/a>|aria-current="page">拍板</, f);
   }
 });
+
+test('board migration preserves existing rows and makes each unchanged poll one primary key lookup', async () => {
+  const db = new DatabaseSync(':memory:');
+  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+  const migration = readFileSync(new URL('../migrations/0015-read-budget.sql', import.meta.url), 'utf8');
+  assert.ok(schema.endsWith(migration));
+  db.exec(schema.slice(0, -migration.length));
+  db.exec("INSERT INTO decisions (id,kind,title,created_at,updated_at) VALUES ('a','pr','old',1,1)");
+  db.exec(migration);
+  const revision = () => db.prepare('SELECT revision FROM decision_revision WHERE id=1').get().revision;
+  assert.equal(revision(), 0);
+  db.exec("UPDATE decisions SET title='new' WHERE id='a'");
+  db.exec("INSERT INTO decision_notes (decision_id,author,body,created_at) VALUES ('a','dev','hello',1)");
+  db.exec("UPDATE decision_notes SET body='edited' WHERE decision_id='a'");
+  db.exec(migration);
+  assert.equal(revision(), 3);
+  db.exec("BEGIN; DELETE FROM decisions; ROLLBACK;");
+  assert.equal(revision(), 3);
+  assert.equal(db.prepare('SELECT title FROM decisions').get().title, 'new');
+  db.exec('DELETE FROM decision_notes; DELETE FROM decisions');
+  assert.equal(revision(), 5);
+  db.close();
+
+  const e = env();
+  const first = await list(e);
+  const prepare = e.DB.prepare;
+  const queries = [];
+  e.DB.prepare = sql => { queries.push(sql); return prepare(sql); };
+  assert.equal((await list(e, first.sig)).same, true);
+  assert.equal(queries.length, 1);
+  assert.match(e.DB.raw.prepare('EXPLAIN QUERY PLAN ' + queries[0]).get().detail, /INTEGER PRIMARY KEY/);
+});

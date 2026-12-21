@@ -48,12 +48,21 @@ const SESSION_DAYS = 60;
 const DEV_PAGES = new Map([['/decisions', '/decisions.html'], ['/decisions.html', '/decisions.html'], ['/decisions.js', '/decisions.js'],
   ['/dev', '/dev.html'], ['/dev.html', '/dev.html'], ['/dev.js', '/dev.js']]);
 
+function readLimit(error) {
+  return /D1_ERROR:.*daily row read limit/i.test(String(error?.message ?? error));
+}
+
 export default {
   async fetch(request, env) {
     try {
       return secured(await route(request, env));
     } catch (e) {
       if (e instanceof HttpError) return secured(json({ error: e.message }, e.status));
+      if (readLimit(e)) {
+        const seconds = 86400 - Math.floor((Date.now() % 86400000) / 1000);
+        return secured(json({ error: 'D1 daily read limit reached. Retry after 00:00 UTC.' },
+          503, { 'retry-after': String(seconds) }));
+      }
       console.error(e && e.stack || e);
       return secured(json({ error: 'internal error' }, 500));
     }
@@ -251,7 +260,7 @@ async function state(env, me) {
   const reportsQuery = 'SELECT * FROM reports WHERE (?1 OR author <> ?2) ORDER BY id DESC LIMIT 200';
   const canReadPublic = me.role === 'dev' ? 1 : 0;
   const [builds, cases, reports, files] = await Promise.all([
-    env.DB.prepare('SELECT * FROM builds ORDER BY at DESC LIMIT 20').all(),
+    env.DB.prepare('SELECT * FROM builds ORDER BY at DESC, id DESC LIMIT 20').all(),
     env.DB.prepare('SELECT * FROM cases ORDER BY sort, id').all(),
     env.DB.prepare(reportsQuery).bind(canReadPublic, PLAYER_REPORTER).all(),
     env.DB.prepare(`SELECT id, report_id, name, size FROM files WHERE report_id IN (SELECT id FROM (${reportsQuery}))`)
@@ -274,8 +283,8 @@ async function reportsSince(env, since) {
 
 async function latest(env, channel) {
   const row = channel
-    ? await env.DB.prepare('SELECT * FROM builds WHERE channel = ?1 ORDER BY at DESC LIMIT 1').bind(channel).first()
-    : await env.DB.prepare('SELECT * FROM builds ORDER BY at DESC LIMIT 1').first();
+    ? await env.DB.prepare('SELECT * FROM builds WHERE channel = ?1 ORDER BY at DESC, id DESC LIMIT 1').bind(channel).first()
+    : await env.DB.prepare('SELECT * FROM builds ORDER BY at DESC, id DESC LIMIT 1').first();
   if (!row) throw new HttpError(404, 'no build yet');
   return row;
 }
@@ -578,8 +587,17 @@ async function recordBuild(env, b) {
     `INSERT INTO builds (name, version, channel, commit_sha, notes, size, sha256, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
      ON CONFLICT(name) DO UPDATE SET version = ?2, channel = ?3, commit_sha = ?4, notes = ?5, size = ?6, sha256 = ?7, at = ?8`,
   ).bind(b.name, b.version, b.channel, b.commit, b.notes, b.size, b.sha, Date.now()).run();
-  await pruneBuilds(env, Number(env.KEEP_BUILDS) || 15);
-  return { name: b.name, sha256: b.sha, size: b.size };
+  // At this point both the object and its metadata have committed. Reporting
+  // a failed publish would only trigger a conflicting re-upload. The next
+  // publish scans the entire surplus, including anything left this time.
+  const result = { name: b.name, sha256: b.sha, size: b.size };
+  try {
+    await pruneBuilds(env, Number(env.KEEP_BUILDS) || 15);
+  } catch (error) {
+    console.warn('Published build, retention pending', error?.message);
+    result.warning = 'Build recorded. Retention cleanup deferred until next publication.';
+  }
+  return result;
 }
 
 // ---- a build bigger than one request (the installer zip passed 100 MB on 2026-10-10, every mirror got 413):
@@ -659,7 +677,7 @@ async function abortBuild(env, url) {
 }
 
 async function pruneBuilds(env, keep) {
-  const old = await env.DB.prepare('SELECT id, name FROM builds ORDER BY at DESC LIMIT -1 OFFSET ?1').bind(keep).all();
+  const old = await env.DB.prepare('SELECT id, name FROM builds ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?1').bind(keep).all();
   for (const b of old.results) {
     await env.FILES.delete('builds/' + b.name);
     await env.DB.prepare('DELETE FROM builds WHERE id = ?1').bind(b.id).run();
