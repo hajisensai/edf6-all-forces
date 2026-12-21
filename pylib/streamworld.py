@@ -59,7 +59,7 @@ BLOCK = 1024.0
 CELL = 4.0
 CELLS = 256
 SAMPLES = CELLS + 1
-POOL = 30
+POOL = 100  # one slot per complete 1024 m block in the 6000 m half-window
 RING = 25                                 # the first RING slots are the 5 x 5 ring, the rest spares
 HEIGHT_OFFSET = -500.0
 HEIGHT_SCALE = float(np.float32(4000.0) / np.float32(65535.0))
@@ -69,7 +69,7 @@ LEAF_CELLS = 32                           # 128 m leaves: 8 x 8 per block
 LAYER = fmb_build.Layer(color=0, multip=1, tile_color=7.0, tile_multip=100.0, normal=0)
 
 # parking: inside the +-3000 m cube with the block's whole [HEIGHT_MIN, HEIGHT_MAX] box (y in [-2500, -500]);
-# the ring slots on a 5 x 5 grid of the block side at PARK_Y, the spares in a row over its first row at SPARE_Y
+# the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers starting at SPARE_Y
 PARK_ORIGIN = -2560.0
 PARK_Y = -2400.0
 SPARE_Y = -1800.0
@@ -107,7 +107,9 @@ def parking(k: int) -> tuple[float, float, float]:
     if k < RING:
         a, b = divmod(k, 5)
         return PARK_ORIGIN + a * BLOCK, PARK_Y, PARK_ORIGIN + b * BLOCK
-    return PARK_ORIGIN + (k - RING) * BLOCK, SPARE_Y, PARK_ORIGIN
+    layer, cell = divmod(k - RING, RING)
+    row, col = divmod(cell, 5)
+    return PARK_ORIGIN + col * BLOCK, SPARE_Y + layer * 600.0, PARK_ORIGIN + row * BLOCK
 
 
 def quantize(h: float) -> int:

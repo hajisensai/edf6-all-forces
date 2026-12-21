@@ -135,6 +135,29 @@ int main() {
     host.room.Dig(0,-40.0,-40.0,9.0,3.0);
     Deliver();
     CHECK(Agree(host,g1) && Agree(host,g2));
+    // Different cameras, the same replicated actors. Nobody is near the fight.
+    // A late guest lays the cratered terrain at the same height, independent of
+    // where their own soldier happened to be when the map became live.
+    {
+        Window window;window.half=6000;window.origin.y=kRangeOriginY;
+        Occupancy occupied;
+        occupied.Add(window,-4310,4200,true);
+        occupied.Add(window,4190,-4150,true);
+        occupied.Add(window,100,-50,false);
+        const double expected=SurfaceY(host.game,kRangeOriginY,100,-50);
+        for(auto* m:all) {
+            std::vector<Focus> f{{m==&host ? -4310.0 : 4190.0,m==&host ? 4200.0 : -4150.0,1536.0,kPlayer}};
+            std::set<BlockKey> keep;
+            std::vector<BlockKey> urgent;
+            occupied.Append(f,keep,urgent);
+            std::vector<Slot> slots(kPoolSlots);
+            const auto plan=Plan(f,slots,keep,PlanParams{3,512.0},&window);
+            ApplyOps(slots,plan.ops);
+            CHECK(urgent.size()==3 && plan.ops.size()==3);
+            for(const auto& key:urgent)CHECK(std::any_of(slots.begin(),slots.end(),[&](const Slot& s){return s.used && s.key==key;}));
+            CHECK(SurfaceY(m->game,kRangeOriginY,100,-50)==expected);
+        }
+    }
     // a lost event: the guest behind until the hash round asks for the table
     lose=true;   // the broadcast to g1 is the first wire
     host.room.Dig(0,600.0,-600.0,20.0,5.0);
