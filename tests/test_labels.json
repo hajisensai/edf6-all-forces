@@ -5074,6 +5074,7 @@
   },
   "gunner_recoil": {
    "labels": [
+    "plugin-air",
     "plugin-core",
     "plugin-native",
     "plugin-net",

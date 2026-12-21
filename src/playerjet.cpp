@@ -56,6 +56,7 @@
 #include "turretcam.h"
 #include "pjet_catch.h"
 #include "pjet_handling.h"
+#include "fixed_wing.h"
 #include "hail_glide.h"
 #include "vecmath.h"
 #include "warn.h"
@@ -232,6 +233,7 @@ enum class Phase { parked, rolling, air };
 const char* const kPhaseNames[]={"parked","rolling","air"};
 
 struct PJet {
+    fixedwing::Solver flightSolver{};
     ObjRef ref;                  // the object (a new one at the address is not this one)
     unsigned char* vehicle;
     const Kind* kind;
@@ -559,6 +561,7 @@ struct RamHit { float at[3]; float closing; };
 // the kind's size (Kind::ram, half its model's width), never the damage's: the damage already carries mass and speed.
 // The aircraft's mass now (kg; 0: its kind has none).
 float RamMass(const PJet& j,const unsigned char* v) noexcept {
+    if(j.flightSolver.kilograms>0)return j.flightSolver.kilograms;
     const JetMass* const kind=JetMassOf(BodyMark(v));
     return kind ? kind->mass*(j.burden.mass>1.0f ? j.burden.mass : 1.0f) : 0.0f;
 }
@@ -633,7 +636,7 @@ void Ground(PJet& j,const unsigned char* v,const Stick& s,float clear,float dt) 
     const float want=j.throttle*k.top;
     const bool belly=!GearDown(v);   // on its belly (gear.cpp): it slides to a stop, no thrust, no steering, no takeoff
     if(j.throttle<0.02f || belly)speed-=(belly ? kBellyBrake : kGroundBrake)*dt;
-    else speed+=Clamp(want-speed,-k.brake*dt,k.thrust*dt/(j.burden.mass>1.0f ? j.burden.mass : 1.0f));
+    else speed+=Clamp(want-speed,-k.brake*dt,k.thrust*dt/j.flightSolver.Load(j.burden.mass));
     if(speed<0.0f)speed=0.0f;
     // The nose wheel: kTaxiTurn at taxi speeds, less from kTaxiFull on.
     const float rate=belly ? 0.0f : kTaxiTurn*(speed>kTaxiFull ? kTaxiFull/speed : 1.0f)*(speed>0.5f || s.throttle>0.0f ? 1.0f : 0.0f);
@@ -874,7 +877,7 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     const bool aiming=j.autopilot || j.steered || (s.keys && Cfg().playerJetMouseFlight && j.mouseFlies && !keyDown);
     if(!aiming)Roll(j,v,s,dir,up,vertical,dt);
     const float wing=speed<k.corner ? (speed/k.corner)*(speed/k.corner) : 1.0f;
-    const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f;   // its mass over clean: the same wing lifts less g
+    const float mass=j.flightSolver.Load(j.burden.mass);   // its mass over clean: the same wing lifts less g
     const float most=k.maxG*kG*wing/mass;   // all the wing gives at this speed
     const float gPerp[3]={dir[0]*kG*dir[1],-kG+dir[1]*kG*dir[1],dir[2]*kG*dir[1]};   // gravity across the path
     const float across=Len(gPerp);   // g * cos(climb)
@@ -898,7 +901,9 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     j.load=g;
     // On the keys' lever S brakes once the lever is closed (War Thunder's airbrake); else the stick held back does.
     const bool airbrake=s.throttle<0.0f && !(s.lever && j.throttle>0.0f);
-    speed+=aero::Along(*k.air,speed,j.throttle,g,mass,j.burden.drag+GearDragShare(v),airbrake,next[1])*dt;
+    auto air=*k.air;
+    if(j.flightSolver.clean>0)air.mass=j.flightSolver.clean;
+    speed+=aero::Along(air,speed,j.throttle,g,mass,j.burden.drag+GearDragShare(v),airbrake,next[1])*dt;
     speed=Clamp(speed,kStallFloor,k.air->vne<kBodyTop ? k.air->vne : kBodyTop);   // never past its Vne
     for(int i=0;i<3;++i)j.vel[i]=next[i]*speed;
     // The nose above the path by what the wing needs, pitched about the body's right only (no sideslip).
@@ -1688,7 +1693,12 @@ void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
     // drag there, induced included). The lever that held it level at 1 g (2026-11-30, the first cut of the real
     // airframes) was near idle for a fighter: in the turn its induced drag bled it to half its corner speed, a third of
     // the lift there, and the F-16 left 500 m past its pilot was still coming round after 45 s.
-    const float corner=j.kind && j.kind->air ? aero::HoldLever(*j.kind->air,j.kind->corner,speed,j.load,j.burden.mass,j.burden.drag) : 0.7f;
+    float corner=0.7f;
+    if(j.kind && j.kind->air) {
+        auto air=*j.kind->air;
+        if(j.flightSolver.clean>0)air.mass=j.flightSolver.clean;
+        corner=aero::HoldLever(air,j.kind->corner,speed,j.load,j.flightSolver.Load(j.burden.mass),j.burden.drag);
+    }
     j.throttle=onIt && dist>kCatchHoming ? 1.0f : corner;
     Stick s{};
     s.keys=true;
@@ -1864,6 +1874,11 @@ void RopeFree(const ObjRef& rope) noexcept {
 }
 
 // The 506 physics step (body506.cpp), after the stock one: the player jet's velocity and spin.
+bool fixedwing::Wing(const unsigned char* v) noexcept {
+    const auto* kind=KindOf(v);
+    return kind && kind->air;
+}
+
 bool PlayerJetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     PJet* j=Find(v);
     // Only what this frame's (or the last one's) flight step sent: a jet the step no longer runs for (the plugin
@@ -1876,6 +1891,9 @@ bool PlayerJetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     // A shield hit as a building's (shield.cpp): its speed across the face gone, and the crash Blocked would give.
     if(const float lost=ShieldBlock(v,j->vel);lost>0.0f && j->phase==Phase::air)
         Crash(*j,v,0.0f,lost,lost,false,GameMs(),nullptr);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,j->phase==Phase::air,lin,ang,j->vel,j->omega);
+#endif
     // On the ground its contacts keep the solver's motion across it and its pitch and roll (`lin` / `ang` come in as the
     // solver left them: body506.cpp PhysicsHook); in the air the flight's is the whole of it.
     if(j->phase!=Phase::air) {

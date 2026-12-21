@@ -73,7 +73,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/floatgun.cpp)
 # The gun stabilizer (its own line, as the Nix's).
 target_sources(EDF6VehicleCrew PRIVATE src/stab.cpp)
 # A remote gunner's recoil on the vehicle's authority (src/gunnerrecoil.cpp, docs/online-re.md §10).
-target_sources(EDF6VehicleCrew PRIVATE src/gunnerrecoil.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/gunnerrecoil.cpp src/physical_recoil.cpp src/fixed_wing.cpp)
 # The Epsilon 403's store holders past its seats on its slot 48 (src/storerecoil.cpp, docs/recoil-re.md §3.1).
 target_sources(EDF6VehicleCrew PRIVATE src/storerecoil.cpp)
 # The map view (src/map.cpp: the overhead camera, the input hold, the marks it gathers).

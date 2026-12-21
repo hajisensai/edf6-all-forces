@@ -86,6 +86,7 @@
 #include "fp_view.h"
 #include "vehicle_look.h"
 #include "fp_motion.h"
+#include "ride_motion.h"
 #include "fp_flash.h"
 #include "fp_aim.h"
 #include "heli.h"
@@ -339,6 +340,7 @@ struct State {
     M4 bounds[2];
     bool riding;                // in a vehicle: the eye at the seat's cockpit, the rider not drawn (Ride)
     RideView ride;
+    ride_motion::Suspension seatMotion;
     CockpitScreens screens;     // ...and its screens round the eye (VehicleScreens), for the HUD
     instruments::Readings instruments;
     bool instrumentsReady;
@@ -1715,6 +1717,7 @@ bool Ride(unsigned char* cam,unsigned char* h) noexcept {
     if(!Current().riding || Current().ride.vehicle!=ride.vehicle || Current().ride.seat!=ride.seat ||
        Current().rideCtrl!=At<const void*>(ride.vehicle,kSelfCtrl)) {
         Current().instrumentsReady=false;
+        Current().seatMotion={};
         // A panoramic cockpit boots on the vehicle's first start only: nobody (no NPC, no other machine's player, not
         // this one before) has been aboard it this mission (crew.cpp VehiclePowered).
         Current().bootAt=0;
@@ -1757,6 +1760,20 @@ bool Ride(unsigned char* cam,unsigned char* h) noexcept {
     const bool gunCamera=along!=fpview::GunWay::cockpit && fpview::GunCameraFrame(way,eye,&gunCam);
     if(gunCamera!=Current().gunCamera){Current().gunCamera=gunCamera;Log("FP seat %d: %s",ride.seat,gunCamera ? "a gun camera, laid with the aim" : "its cockpit's frame");}
     std::memcpy(cam+kCamMatrix,gunCamera ? gunCam.m : ride.frame,64);
+    // Move only the eye. The turret sight, free-look axes and actual seat stay
+    // authoritative. Rebase the instruments so their projected corners remain
+    // attached to the physical dashboard rather than sliding with the eye.
+    auto& suspension=Current().seatMotion;
+    const float travel=ride.seat==0 && !flies && !gunCamera && !sensor && !ride.gaze ?
+        ride_motion::Travel(ride.name) : 0.0f;
+    if(travel>0) {
+        suspension.Step(reinterpret_cast<const float*>(ride.vehicle+kMatrix),eye,GameMs(),travel);
+        auto* position=reinterpret_cast<float*>(cam+kCamMatrix)+12;
+        for(int k=0;k<3;++k) {
+            position[k]+=suspension.correction[k];
+            for(int i=0;i<Current().screens.n;++i)Current().screens.s[i].off[k]-=suspension.correction[k];
+        }
+    } else suspension={};
     VehicleLookCamera(h,reinterpret_cast<float*>(cam+kCamMatrix));
     std::memcpy(Current().screens.frame,Current().ride.frame,64);
     std::memcpy(Current().screens.camera,cam+kCamMatrix,64);

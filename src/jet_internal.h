@@ -9,6 +9,7 @@
 //   jet_hooks.cpp   the 506 physics step (body506.cpp hands it here), the bullets' pass-through, install
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #pragma once
+#include "fixed_wing.h"
 #include "edf_layout.h"
 #include "scene.h"
 #include "heli.h"
@@ -643,6 +644,7 @@ struct Sortie {
     sortie::Sweep sweep{};
 };
 struct Jet {
+    fixedwing::Solver flightSolver{};
     ObjRef ref;              // the vehicle: address and weak-this control block, on which a weak reference is
                              // held while the entry is (HoldRef): the block outlives the object, so a destroyed
                              // jet is told by its use count and no other object can take its block's address

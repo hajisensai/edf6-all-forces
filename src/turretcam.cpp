@@ -70,6 +70,7 @@
 #include "layout.h"
 #include "memory.h"
 #include "turretcam.h"
+#include "ride_motion.h"
 #include "playarea.h"
 #include "weapon_mount.h"
 #include "stab.h"
@@ -113,7 +114,7 @@ constexpr float kAimFar=800.0f,kSightFar=3000.0f;
 constexpr float kGroundProbe=1000.0f;          // m above and below the hull the high view's ground point is looked for
 constexpr float kFocusSearch=2.0f*kSightFar;   // m (3D): how far the high view's landing is looked for (ShotFocus)
 using tcam::kViewMost;
-constexpr float kReturnRate=0.25f,kReturnDone=0.005f;   // the free look's swing back: share a frame, done within (rad)
+constexpr float kReturnSeconds=.267f,kReturnDone=0.005f;
 constexpr float kRigEase=0.12f;                // a frame, the rig's move between its shapes (normal / high)
 constexpr int kBlendFrames=15;                 // frames the view eases in when the plugin takes the camera over
 constexpr float kOnTarget=0.0087f;             // rad (0.5 deg): the turret is on the point
@@ -186,6 +187,7 @@ RigInfo rigInfo{};
 struct GameSide {
     bool held;                 // the free-look input as last read
     float holdAt[3];           // the point the turret holds while looking round
+    ULONGLONG returnFrame;
     float backYaw,backPitch;   // the view to swing back to (decoupled)
     float aim[3];bool hasAim;  // the point under the screen's centre this frame
     float lockLead[3];bool hasLockLead;   // PlayerAimV4's lead point when auto-aim lock is active
@@ -672,7 +674,7 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
         s.free=true;s.returning=false;
         if(c.debug)Log("TURRETCAM free look on (%s)",s.decoupled ? "decoupled" : "coupled");
     }
-    if(release){s.free=false;s.returning=true;}
+    if(release){s.free=false;s.returning=true;game.returnFrame=GameFrame()-1;}
     // The view turns by the rider's own stick (as the aim gets it: a positive yaw input turns the axis to the hull's +x,
     // its left, so the heading falls; a positive pitch input lowers the gun). The aim's own input may be another
     // plugin's (EDF6AutoTurret on the player's lock): then the turret is theirs this frame, the view the rider's.
@@ -690,7 +692,10 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
         float to[2]={game.backYaw,game.backPitch};
         if(!s.decoupled){float d[3];AxesDir(s.v,seat,d);to[0]=tcam::YawOf(d);to[1]=tcam::PitchOf(d)+stockBase;}
         const float dy=tcam::Wrap(to[0]-s.yaw),dp=to[1]-s.pitch;
-        s.yaw=tcam::Wrap(s.yaw+dy*kReturnRate);s.pitch+=dp*kReturnRate;
+        const auto frame=GameFrame();
+        const float share=1.0f-ride_motion::Remaining(static_cast<float>(frame-game.returnFrame)/60,kReturnSeconds);
+        game.returnFrame=frame;
+        s.yaw=tcam::Wrap(s.yaw+dy*share);s.pitch+=dp*share;
         if(std::fabs(dy)<kReturnDone && std::fabs(dp)<kReturnDone) {
             s.returning=false;s.yaw=to[0];
             s.pitch=to[1];
