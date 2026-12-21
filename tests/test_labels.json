@@ -288,7 +288,8 @@
   "ammo_logic": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },

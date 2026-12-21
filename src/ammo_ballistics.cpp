@@ -15,9 +15,12 @@
 //    0x20, age = life) when passing within proxRadius of a hostile past proxArmDist.
 //  - On AmmoFuzeKey press (vehicle seat or on foot): cycles the weapon's fuze / ammo mode (GND/AIR on M830A1 HEAT-MP,
 //    PD/FRAG/VT/DLY on explosive weapons), syncs blast_fragments::SetWeaponAmmo, displays a brief HUD banner, and
-//    broadcasts 'AMFZ' over object_net (room protocol 58) for vehicles.
+//    broadcasts 'AMFZ' over object_net (room protocol 58) for vehicles. Infantry send a player-owned IFFZ snapshot on the input lane.
 #include "ammo_ballistics.h"
 #include "ammo_net.h"
+#include "foot_fuze_net.h"
+#include "command_identity.h"
+#include "edf/seat.h"
 #include "blast_wave.h"
 #include "config.h"
 #include "damagestats.h"
@@ -35,6 +38,7 @@
 #include "layout.h"
 #include "lazy_rows.h"
 #include "map.h"
+#include "seat_switch_logic.h"
 #include "memory.h"
 #include "mod_room.h"
 #include "netprobe.h"
@@ -663,36 +667,99 @@ int ReadFootWeapons(const unsigned char* h,unsigned char* out[4]) noexcept {
         const auto sets=At<const unsigned char*>(h,kHumanSets);
         const auto count=At<std::uint64_t>(h,kHumanSetCount);
         if(count && count<=4 && Readable(sets,count*kHumanSetStride)) {
+            nw=static_cast<int>(count);
             for(std::uint64_t k=0;k<count;++k) {
                 const auto entry=At<unsigned char* const*>(sets+k*kHumanSetStride,kHumanSetWeapon);
-                if(Readable(entry,8) && *entry && Readable(*entry,kWeaponPierce+4))out[nw++]=*entry;
+                if(Readable(entry,8) && *entry && Readable(*entry,kWeaponPierce+4))out[k]=*entry;
             }
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){nw=0;}
     return nw;
 }
 
+object_net::BasicGate<4> footReceived[netref::kPlayerSlots]{};
+std::uint32_t footOrigin=0,footSequence=0;
+ULONGLONG footAt=0;
+void ResetFootNetwork() noexcept {
+    for(auto& gate:footReceived)gate={};
+    footOrigin=footSequence=0;footAt=0;
+}
+std::uint32_t FootWeaponKey(const unsigned char* w) noexcept {
+    std::size_t length=0;
+    const auto* file=WeaponFile(w,&length);
+    return ammo_net::WeaponKey(file,length);
+}
+bool ReceiveFoot(std::uint32_t,const char* puid,const void* bytes,std::size_t size,std::uint64_t) noexcept {
+    ammo_net::Foot m;
+    if(!InSession() || !AmmoBallisticsActive() || !ammo_net::DecodeFoot(bytes,size,m))return false;
+    __try {
+        MarkIdentities ids{};
+        if(!SenderIsPlayer(m.player,puid,&ids))return false;
+        const auto* h=static_cast<const unsigned char*>(ids.player.obj);
+        if(!Readable(h,kHumanSetCount+8) || edf::IsPlayer(h) || At<void*>(h,kHumanVehicle))return false;
+        if(ids.slot<0 || ids.slot>=netref::kPlayerSlots || !footReceived[ids.slot].AdmitSequence(m.origin,m.sequence))return false;
+        unsigned char* weapons[4]{};
+        const int count=ReadFootWeapons(h,weapons);
+        for(int i=0;i<count;++i) {
+            if(!weapons[i] || !m.weapon[i] || m.weapon[i]!=FootWeaponKey(weapons[i]))continue;
+            const auto p=AmmoProfileOfWeapon(weapons[i]);
+            const auto mode=static_cast<Fuze>(m.mode[i]);
+            if(ammo::SupportsFuze(p,false) && ammo::FuzeAllowed(p,mode,false))PutWeaponFuze(weapons[i],mode,p);
+        }
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
 void StepFootFuzeKey() noexcept {
     unsigned char* const h=PlayerHuman();
     if(!h || !Readable(h,kHumanSetCount+8) || At<void*>(h,kHumanVehicle)!=nullptr){footFuzeHeld=false;return;}
-    const bool down=KeyDown(Cfg().ammoFuzeKey);
+    std::uint16_t buttons=0;
+    const auto mask=static_cast<unsigned>(Cfg().ammoFuzeButton);
+    const bool down=KeyDown(Cfg().ammoFuzeKey) ||
+        (mask && MapPadButtons(&buttons) && seatsw::ChordHeld(buttons,mask));
     const bool press=down && !footFuzeHeld;
     footFuzeHeld=down;
-    if(!press)return;
+    const auto now=GameMs();
+    const bool send=InSession() && plugin_net::Ready() && (press || !footAt || now-footAt>=ammo_net::kRefreshMs);
+    if(!press && !send)return;
+    if(send)footAt=now;
+    ammo_net::Foot m;
+    bool changed=false,any=false;
     unsigned char* weapons[4]{};
     const int nw=ReadFootWeapons(h,weapons);
     for(int i=0;i<nw;++i) {
+        if(!weapons[i])continue;
         const Profile p=AmmoProfileOfWeapon(weapons[i]);
         if(!ammo::SupportsFuze(p,false))continue;
-        const Fuze next=ammo::NextFuze(p,GetWeaponFuze(weapons[i]),false);
-        PutWeaponFuze(weapons[i],next,p);
-        const wchar_t* tag=ammo::FuzeTag(p,next,false);
-        PostBanner(tag);
-        if(Cfg().debug)Log("AMMO foot weapon=%p fuze -> %ls",weapons[i],tag);
-        break;
+        Fuze mode=GetWeaponFuze(weapons[i],&p);
+        if(press && !changed) {
+            mode=ammo::NextFuze(p,mode,false);
+            PutWeaponFuze(weapons[i],mode,p);
+            const wchar_t* tag=ammo::FuzeTag(p,mode,false);
+            PostBanner(tag);
+            if(Cfg().debug)Log("AMMO foot weapon=%p fuze -> %ls",weapons[i],tag);
+            changed=true;
+        }
+        if(send && (m.weapon[i]=FootWeaponKey(weapons[i]))!=0) {
+            m.mode[i]=static_cast<std::uint8_t>(mode);
+            any=true;
+        }
     }
+    if(!any || !EncodeNetRef(h,m.player) || !netref::IsPlayer(m.player))return;
+    if(!footOrigin)footOrigin=plugin_net::NewOrigin();
+    if(!++footSequence)++footSequence;
+    m.origin=footOrigin;m.sequence=footSequence;
+    plugin_net::Broadcast(&m,sizeof(m));
 }
 }  // namespace
+
+plugin_net::Channel FootFuzeNetChannel() noexcept {
+    plugin_net::Channel c;
+    c.name="infantry fuze";c.magic=ammo_net::kFootMagic;c.version=1;
+    c.minSize=c.maxSize=sizeof(ammo_net::Foot);
+    c.receive=&ReceiveFoot;c.reset=&ResetFootNetwork;
+    return c;
+}
 
 bool InstallAmmoBallistics() noexcept {
     netReady=object_net::Install() && object_net::Register(ammo_net::kMagic,&FuzeReceived);

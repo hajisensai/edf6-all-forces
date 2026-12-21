@@ -163,6 +163,10 @@ plugin_net::Channel disc::Channel() noexcept {
 }
 // The barrages' (barrage.cpp): BRGS, not under test here.
 bool ReceiveBarrage(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel FootFuzeNetChannel() noexcept {
+    plugin_net::Channel c;c.name="infantry fuze";c.magic=0x5A464649u;c.version=1;
+    c.minSize=c.maxSize=68;c.receive=&ReceiveBarrage;return c;
+}
 plugin_net::Channel BarrageNetChannel() noexcept {
     plugin_net::Channel c;c.name="barrage";c.magic=0x53475242u;c.version=1;
     c.minSize=c.maxSize=80;c.receive=&ReceiveBarrage;return c;

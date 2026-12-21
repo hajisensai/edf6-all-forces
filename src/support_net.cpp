@@ -23,6 +23,7 @@
 #include "ultimate_net.h"
 #include "blackhole_net.h"
 #include "barrage_net.h"
+#include "foot_fuze_net.h"
 #include "player_vehicle.h"
 #include "jet_lever_net.h"
 #include "aura.h"
@@ -317,6 +318,7 @@ void RegisterPluginChannels() noexcept {
     put(CombinedArmsNetChannel(),plugin_net::laneVehicle);
     put(disc::Channel(),plugin_net::laneOther);
     put(FortressAAChannel(),plugin_net::laneVehicle);
+    put(FootFuzeNetChannel(),plugin_net::laneInput);
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.

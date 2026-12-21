@@ -24,6 +24,7 @@
 #include "support_arrival_logic.h"
 #include "qmark_protocol.h"
 #include "jet_lever_protocol.h"
+#include "ammo_net.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -428,7 +429,52 @@ bool Converged(Bus& b,std::string& why) {
 }
 }  // namespace jet
 
+namespace infantry {
+object_net::BasicGate<4> heard[kMax];
+std::uint8_t mode[kMax];
+std::uint32_t sequence=0;
+std::uint64_t sentAt=0;
+pn::Channel Channel() {
+    pn::Channel c{};
+    c.name="infantry fuze";c.magic=ammo_net::kFootMagic;c.version=1;
+    c.minSize=c.maxSize=sizeof(ammo_net::Foot);
+    c.lane=pn::laneInput;
+    c.receive=+[](std::uint32_t peer,const char*,const void* bytes,std::size_t n,std::uint64_t) noexcept {
+        ammo_net::Foot m;
+        int slot=-1;
+        if(!ammo_net::DecodeFoot(bytes,n,m) || !netref::IsPlayer(m.player,&slot) || slot!=0 ||
+           !peer || peer!=Me().stack.HostPeer() || m.weapon[2]!=ammo_net::WeaponKey(L"launcher",8))return false;
+        const int me=MeId();
+        if(heard[me].AdmitSequence(m.origin,m.sequence))mode[me]=m.mode[2];
+        return true;
+    };
+    c.reset=+[]() noexcept {heard[MeId()]={};};
+    return c;
+}
+void Begin(Bus& b) {
+    sequence=0;sentAt=0;
+    for(int i=0;i<b.Count();++i){heard[i]={};mode[i]=0;}
+}
+void Frame(Bus&,Endpoint& e,std::uint64_t now) {
+    if(!e.host)return;
+    const std::uint8_t next=now<kEventMs ? 0 : 2;
+    if(!ammo_net::Due(next,sequence!=0,mode[0],now,sentAt))return;
+    mode[0]=next;sentAt=now;
+    ammo_net::Foot m;
+    netref::MakePlayer(0,m.player);
+    m.origin=1;m.sequence=++sequence;m.weapon[2]=ammo_net::WeaponKey(L"launcher",8);m.mode[2]=next;
+    e.stack.Broadcast(&m,sizeof(m));
+}
+bool Converged(Bus& b,std::string& why) {
+    for(int i=0;i<b.Count();++i)if(mode[i]!=2) {
+        why="machine "+std::to_string(i)+" missed the launcher mode";return false;
+    }
+    return true;
+}
+}  // namespace infantry
+
 const Probe kProbes[]={
+    {"infantry fuze",&infantry::Channel,&infantry::Begin,&infantry::Frame,&infantry::Converged},
     {"submarine drones",&sub::Channel,&sub::Begin,&sub::Frame,&sub::Converged},
     {"carrier drones",&carrier::Channel,&carrier::Begin,&carrier::Frame,&carrier::Converged},
     {"airdrop",&airdrop::Channel,&airdrop::Begin,&airdrop::Frame,&airdrop::Converged},
