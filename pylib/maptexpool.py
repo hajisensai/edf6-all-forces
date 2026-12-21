@@ -561,6 +561,20 @@ def transform(data: bytes, units: list[Unit], codec: Codec | None = None) -> tup
     _req(folder_order_ok(out) or not folder_order_ok(rab), 'the members left out of folder order')
     rows = [[i, f.name, f.folder, f.flag, f.unk[0], f.unk[1], removed[i]] for i, f in enumerate(rab.files) if i in removed]
     recipe = {'removed': rows, 'models': models}
+    # Some stock weather archives start HD textures at a 2 KiB sector.
+    # Remember the gaps by original member index, including removed members.
+    # The pooled file itself stays compact. The round-trip check below still
+    # rejects any nonzero gap or other unrepresented layout difference.
+    end = struct.unpack_from('<I', data, 8)[0]
+    padding = []
+    for i, f in enumerate(rab.files):
+        offset = struct.unpack_from('<Q', data, 40 + 32 * i + 24)[0]
+        if offset != end:
+            _req(0 < offset - end < 2048 and not any(data[end:offset]), 'unsupported RAB member gap')
+            padding.append([i, offset - end])
+        end = offset + len(f.stored)
+    if padding:
+        recipe['padding'] = padding
     if MODEL not in rab.folders:
         recipe['weather'] = True                    # looked up by name: the index's aliases (state_aliases)
     return rab_write(out), recipe
@@ -585,7 +599,18 @@ def restore(pooled: bytes, recipe: dict, pool: Mapping[str, bytes], codec: Codec
         pending.append((i, _encoded(codec or _Inline, f, raw, hint)))
     for i, f in pending:
         files[i] = f.result()
-    return rab_write(Rab(rab.version, rab.folders, files))
+    data = rab_write(Rab(rab.version, rab.folders, files))
+    if not recipe.get('padding'):
+        return data
+    gaps = dict(recipe['padding'])
+    _req(all(type(i) is int and 0 <= i < len(files) and type(n) is int and 0 < n < 2048
+             for i, n in gaps.items()), 'invalid RAB padding recipe')
+    out = bytearray(data[:struct.unpack_from('<I', data, 8)[0]])
+    for i, f in enumerate(files):
+        out.extend(bytes(gaps.get(i, 0)))
+        struct.pack_into('<Q', out, 40 + 32 * i + 24, len(out))
+        out.extend(f.stored)
+    return bytes(out)
 
 
 def _stored_at(data: bytes, indices: list[int]) -> dict[int, bytes]:
