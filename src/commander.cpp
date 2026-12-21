@@ -260,11 +260,6 @@ const unsigned char* CommanderAvatar(const unsigned char* requester) noexcept {
     return nullptr;
 }
 
-bool CommanderGuardGoal(const unsigned char* requester,const void* top,const float* point) noexcept {
-    if(!Cfg().npcGoals || !CommanderAvatar(requester))return false;
-    return NpcSquadSetGoal(top,npcgoal::HoldBase(point),ObjRef{});
-}
-
 support_net::PlanResult PlanCommander(std::uint32_t peer,const float* target,std::uint64_t loadout,SupportPlan* out) noexcept {
     using support_net::PlanResult;
     (void)target;

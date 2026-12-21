@@ -117,6 +117,17 @@ int main() {
     for(int tick=0;tick<100 && At<float>(human,kMoveX)==0;++tick) {now+=16;++frame;world.frame=frame;Drive(*soldier,human,kSoldiers[0],arms,nullptr,eye,Pos(human),q,now);}
     Check(reply.results[0].reason==0 && q->cmd.order==Order::guard && At<float>(human,kMoveX)>0,
         "serialized guard reaches real NPC navigation and movement intent");
+    Setup();fixtureCommander=other;config.npcGoals=true;
+    reply=Dispatch(Request(Order::guard));q=FindSquad(human);
+    Check(reply.results[0].reason==0 && q->cmd.order==Order::none && q->goal.base.kind==npcgoal::Kind::hold &&
+          q->goal.base.at[0][0]==40,"a commander's verified guard goes into the real base slot");
+    rpc_fixture::wall+=1000;reply=Dispatch(Request(Order::move,2));
+    Check(reply.results[0].reason==0 && q->cmd.order==Order::move && q->goal.base.kind==npcgoal::Kind::hold,
+          "temporary movement leaves the guard base intact");
+    rpc_fixture::wall+=1000;auto stop=Request(Order::none,3);stop.request.command.at[0]=0;reply=Dispatch(stop);
+    Check(reply.results[0].reason==0 && q->cmd.order==Order::none && q->goal.base.kind==npcgoal::Kind::hold,
+          "STOP releases the temporary order to the commander's base");
+    fixtureCommander=nullptr;
     Setup();auto pair=Request(Order::guard);pair.request.count=2;std::memcpy(pair.request.units[1],ids[4],32);
     pair.request.formationTotal=4;pair.request.formationSlots[0]=1;pair.request.formationSlots[1]=3;
     reply=Dispatch(pair);float first[3],second[3];
