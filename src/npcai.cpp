@@ -5335,6 +5335,11 @@ bool GoalSide(std::int32_t team) noexcept {
     return team==player.team || (friendly(team) && friendly(player.team));
 }
 }  // namespace
+bool CommanderGuardGoal(const unsigned char* requester,const void* top,const float* point) noexcept {
+    if(!Cfg().npcGoals || !CommanderAvatar(requester))return false;
+    return NpcSquadSetGoal(top,npcgoal::HoldBase(point),ObjRef{});
+}
+
 bool NpcSquadSetGoal(const void* top,const npcgoal::Base& base,const ObjRef& escort,const char** why) noexcept {
     const char* unused=nullptr;
     const char*& reason=why ? *why : unused;
