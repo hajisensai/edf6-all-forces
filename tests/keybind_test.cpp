@@ -96,7 +96,6 @@ void Catalog(const char* crewIni,const char* turretIni) {
         "MapAttackMoveKey","MapStopKey","MapReverseMoveKey","MapFireMissionKey","MapUnloadKey",
         "MapHoldFireKey","MapSprintKey","MapDecoyKey","MapAltitudeKey","MapBackKey","MapSubgroupKey",
         "MapPing1Key","MapPing2Key","MapPing3Key","MapPing4Key",
-        "AmmoFuzeKey",   // the key config's general / ground pages are full (12/12); ini-only for now
         "MechJumpKey"};   // the stock combat page now owns this binding
     for(const auto* ini:{&crew,&turret})
         for(const auto& [key,value]:*ini) {
@@ -140,7 +139,7 @@ std::vector<Bind> Binds() {
         kDread,kDread,kDread,kDread,kDread,kDread,
         kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,
         kGround,kGround,kGround,kGround,kGround,kGround,kGround,kHeli,0,
-        kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles};
+        kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles};
     for(int i=0;i<kb::kSlotCount;++i)b.push_back({Narrow(kb::kSlots[i].ini),kb::CodeOfVk(kb::kSlots[i].defaultVk),ctx[i],kb::kSlots[i].page});
     return b;
 }
@@ -338,8 +337,9 @@ void Store() {
         kb::WriteSynced(st,0,0x72,kb::kMouseM);
         kb::WriteSynced(st,0,0x3E,kb::kMouseM);
         kb::WriteSynced(st,0,0x5E,kb::CodeOfVk('P'));
-        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot& s){return s.defaultVk;})==6 &&
-              kb::SlotVk(st,0x83)==0x2D && kb::SlotVk(st,0x5E)=='P',"seed only the six camera keys; keep the moved seat binding");
+        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot& s){return s.defaultVk;})==7 &&
+              kb::SlotVk(st,0x83)==0x2D && kb::SlotVk(st,0x89)=='P' && kb::SlotVk(st,0x5E)=='P',
+              "seed camera and fuze keys; keep the moved seat binding");
         Check(!kb::SlotOf(0x82) && kb::SlotVk(st,0x82)==0x20 && kb::SlotVk(st,kb::kMechJumpAction)==0x04,
               "retired Space cannot override the stock middle mouse jump");
         kb::WriteSynced(st,0,0x3E,kb::CodeOfVk('J'));
