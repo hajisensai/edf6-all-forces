@@ -1,5 +1,5 @@
 // The streamed world's terrain blocks at run time (streamworld.cpp; the pure part streamworld_logic.h; docs/streamworld-re.md
-// §9.4, §9.7, §9.8). A map with Mods\MAP\<NAME>.STREAM (the installer's pool, pylib/streamworld.py) has 30 flat blocks
+// §9.4, §9.7, §9.8). A map with Mods\MAP\<NAME>.STREAM (the installer's pool, pylib/streamworld.py) has a pool of flat blocks
 // parked under it; this moves them under whatever needs ground (the player, the player's vehicle, the shells' landing
 // points, other modules' foci), gives each the base ground plus the edit table's craters (render and collision one
 // surface), and takes the map's blasts that land on them. No STREAM file: the map is not streamed (one log line), the

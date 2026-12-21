@@ -210,7 +210,8 @@ namespace crew {
 // 57: TDIG v9 transmits streamed terrain edits and block state events.
 // 59: Host weather and meteor phase snapshots.
 // 60: Infantry weapon fuze snapshots (IFFZ).
-constexpr std::int64_t kAllForcesRoomProtocol=60;
+// 61: Streamed battlefields use a common vertical origin and keep every occupied block.
+constexpr std::int64_t kAllForcesRoomProtocol=61;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
