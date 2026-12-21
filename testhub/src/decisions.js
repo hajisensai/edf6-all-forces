@@ -233,11 +233,11 @@ export async function getDecision(env, id) {
   return item(row, notes.results, reports.get(reportIdOf(row)));
 }
 
-/** 整个拍板台的变化签名：条数 + 最晚 updated_at + 最大留言 id。任何写入都会改变它；页面轮询时没变就不回列表。 */
+// The revision changes in the same transaction as each row, including
+// same-millisecond changes. Polls no longer scan the board and its replies.
 export async function decisionsSig(env) {
-  const r = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM decisions) AS n,
-    (SELECT COALESCE(MAX(updated_at), 0) FROM decisions) AS u, (SELECT COALESCE(MAX(id), 0) FROM decision_notes) AS m`).first();
-  return `${r.n}.${r.u}.${r.m}`;
+  const r = await env.DB.prepare('SELECT revision FROM decision_revision WHERE id = 1').first();
+  return 'r' + r.revision;
 }
 
 async function row(env, id) {
