@@ -194,6 +194,12 @@ def weather_case() -> None:
             padded[offset:offset] = bytes(429)
             struct.pack_into('<Q', padded, field, offset + 429)
             orig[name] = bytes(padded)
+            padded[offset] = 1
+            expect(not mp.analyse(name, bytes(padded), set()).units, 'opaque gap stays unpooled')
+            padded[offset] = 0
+            padded[offset:offset] = bytes(2048)
+            struct.pack_into('<Q', padded, field, offset + 429 + 2048)
+            expect(not mp.analyse(name, bytes(padded), set()).units, 'oversized gap stays unpooled')
         for name, data in orig.items():
             led.put('edf41maps', f'MAP/{name}', data)
             led.put('edf41maps', f'MAP/{name[:-4]}.MAE', b'MAE\0 cube_sky_sun01_BC7.dds')   # names the texture: still pooled

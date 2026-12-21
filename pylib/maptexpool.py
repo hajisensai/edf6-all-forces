@@ -468,6 +468,23 @@ def build_archive(name: str, sha: str, version: int, weather: bool, cands: list[
     return arch
 
 
+def _padding(data: bytes, rab: Rab) -> list[list[int]] | None:
+    """Zero-filled sector gaps by member. Opaque payloads outside the table
+    cannot be restored by this recipe and must stay in the original archive."""
+    end, table = struct.unpack_from('<I12xI', data, 8)
+    if table != 40:
+        return None
+    padding = []
+    for i, f in enumerate(rab.files):
+        offset = struct.unpack_from('<Q', data, table + 32 * i + 24)[0]
+        if offset != end:
+            if not 0 < offset - end < 2048 or any(data[end:offset]):
+                return None
+            padding.append([i, offset - end])
+        end = offset + len(f.stored)
+    return padding if end == len(data) else None
+
+
 def candidates(name: str, data: bytes) -> tuple[Rab, bool, list[list]]:
     """(the archive, a weather archive, its candidate units' entries before the containers' exclusion: [key, member
     indices, kind, ext, digest, the unit's stored bytes]) of archive `name`'s original bytes `data`: everything of
@@ -475,7 +492,7 @@ def candidates(name: str, data: bytes) -> tuple[Rab, bool, list[list]]:
     rab = rab_read(data)
     weather = TEXTURE in rab.folders and MODEL not in rab.folders
     out: list[list] = []
-    if TEXTURE not in rab.folders or (MODEL not in rab.folders and not weather):
+    if TEXTURE not in rab.folders or (MODEL not in rab.folders and not weather) or _padding(data, rab) is None:
         return rab, weather, out
     ti = rab.folders.index(TEXTURE)
     hi = rab.folders.index(HD) if HD in rab.folders else -1
@@ -561,18 +578,8 @@ def transform(data: bytes, units: list[Unit], codec: Codec | None = None) -> tup
     _req(folder_order_ok(out) or not folder_order_ok(rab), 'the members left out of folder order')
     rows = [[i, f.name, f.folder, f.flag, f.unk[0], f.unk[1], removed[i]] for i, f in enumerate(rab.files) if i in removed]
     recipe = {'removed': rows, 'models': models}
-    # Some stock weather archives start HD textures at a 2 KiB sector.
-    # Remember the gaps by original member index, including removed members.
-    # The pooled file itself stays compact. The round-trip check below still
-    # rejects any nonzero gap or other unrepresented layout difference.
-    end = struct.unpack_from('<I', data, 8)[0]
-    padding = []
-    for i, f in enumerate(rab.files):
-        offset = struct.unpack_from('<Q', data, 40 + 32 * i + 24)[0]
-        if offset != end:
-            _req(0 < offset - end < 2048 and not any(data[end:offset]), 'unsupported RAB member gap')
-            padding.append([i, offset - end])
-        end = offset + len(f.stored)
+    padding = _padding(data, rab)
+    _req(padding is not None, 'unsupported RAB layout')
     if padding:
         recipe['padding'] = padding
     if MODEL not in rab.folders:
