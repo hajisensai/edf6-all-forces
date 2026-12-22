@@ -47,7 +47,7 @@ public:
     }
 
     void Open(int,int cls) noexcept override {
-        cls_=cls;row_=0;item_=0;at_=ui::Pointer{};
+        cls_=cls;row_=0;item_=0;at_=ui::Pointer{};picker_.Close();
         if(edit_)edit_->Refresh();
         Place();
     }
@@ -61,7 +61,13 @@ public:
         at_.See(in);
         const int looked=view_.Look(in,Hole(nullptr),0.f);
         const int rows=edit_->Rows(cls_);
-        if(rows<=0)return false;
+        if(rows<=0){picker_.Close();return false;}
+        if(picker_.Up()){   // 共享唱片的来源列表：盖在左列上，返回键先关它
+            if(!edit_->DiscSources())picker_.Close();
+            else picker_.Frame(in,k.press,geo::kList);
+            edit_->Refresh();
+            return true;
+        }
         if(row_>=rows){row_=rows-1;Place();}
         // up / down along the tiles of a row's lines, then to the next row; the column kept
         const int dy=(press[kDown] || press[kKeyS] ? 1 : 0)-(press[kUp] || press[kKeyW] ? 1 : 0);
@@ -92,6 +98,7 @@ public:
         using uichrome::Caps;
         const look::Texts* t=Texts();
         if(!t)return 0;
+        if(picker_.Up())return picker_.Hints(t->hintPick,t->hintUse,t->hintBack,out,most);
         const bool live=edit_->Rows(cls_)>0;
         int n=0;
         if(live && n<most)out[n++]=Caps(t->hintUse,L"A",nullptr,L"Enter",nullptr);
@@ -108,6 +115,7 @@ public:
         edit_->RowLine(cls_,look::kRowOutfit,&worn);
         ui::StageTitle(b,geo::kView,edit_->ClassName(cls_),worn.value);
         if(shown)view_.DrawCameras(b,at_);
+        if(picker_.Up()){picker_.Build(b,geo::kList);return;}
         for(int r=0;r<edit_->Rows(cls_);++r)DrawSection(b,r);
     }
 
@@ -117,13 +125,14 @@ private:
     int cls_=-1,row_=0,item_=0;
     ui::Pointer at_;
     ui::Viewport view_;
+    look::SourcePicker picker_;
 
     const look::Texts* Texts() const noexcept { return edit_ ? edit_->Words() : nullptr; }
     // What a row has to say under its tiles: the outfits locked, what the shared accessory does.
     const wchar_t* NoteOf(int r) const noexcept {
         const look::Texts* t=Texts();
         if(!t)return nullptr;
-        if(edit_->Section(cls_,r)==look::kRowAccessory && edit_->Current(cls_,r)==1)return t->shareRange;
+        if(edit_->Section(cls_,r)==look::kRowAccessory)return edit_->Current(cls_,r)==1 ? t->shareRange : t->shareSource;
         return r==look::kRowOutfit && edit_->Locked() ? t->locked : nullptr;
     }
     void Place() noexcept {
@@ -149,7 +158,10 @@ private:
         item_=detail::Clamp(line*c+col,0,m>0 ? m-1 : 0);
     }
     void Use() noexcept {
-        if(item_>=0 && item_<edit_->Items(cls_,row_))edit_->Activate(cls_,row_,item_);
+        if(item_<0 || item_>=edit_->Items(cls_,row_))return;
+        look::Sources* const sources=edit_->DiscSources();
+        if(sources && item_==1 && edit_->Section(cls_,row_)==look::kRowAccessory)picker_.Open(sources);
+        else edit_->Activate(cls_,row_,item_);
     }
     bool TileAt(float x,float y,int* row,int* item) const noexcept {
         for(int r=0;r<edit_->Rows(cls_);++r)
@@ -163,6 +175,12 @@ private:
         Line l;
         edit_->RowLine(cls_,r,&l);
         const float y=SectionY(r);
+        const look::Sources* const sources=edit_->DiscSources();
+        if(section==look::kRowAccessory && edit_->Current(cls_,r)==1 && sources){   // whose sound it is
+            wchar_t name[disc_source::kNameChars];
+            sources->Name(name);
+            _snwprintf_s(l.value,_TRUNCATE,hudtext::Tr(hudtext::Tx::discSourceNow),name);
+        }
         ui::Section(b,p.x0,p.x1,y,l.label,l.value,r==row_);
         const int n=edit_->Items(cls_,r),current=edit_->Current(cls_,r);
         for(int i=0;i<n;++i){

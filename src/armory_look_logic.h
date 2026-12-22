@@ -11,6 +11,7 @@
 //   立即写（像原版一样没有「保存」一步），写完 3D 预览重建（只能显示当前兵种：CanPreview）。
 // 外观是每个玩家一格（不分兵种）；配色改的是本兵种「现在穿的外观」（随任务时按任务解析，0xD8700）那一块。
 #include "armory_logic.h"
+#include "look_source.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -104,6 +105,7 @@ public:
     virtual bool Listening() const noexcept=0;
     virtual void Equip(int item) noexcept=0;
     virtual void Listen(bool on) noexcept=0;
+    virtual Sources* DiscSources() noexcept { return nullptr; }   // 共享唱片的来源（look_source.h）
 protected:
     ~Game()=default;
 };
@@ -116,10 +118,10 @@ struct Texts {
     const wchar_t* primary=L"Primary colour";
     const wchar_t* secondary=L"Secondary colour";
     const wchar_t* accessory=L"Accessory";
-    const wchar_t* accessories[3]{L"None",L"Share Fushi CD",L"HUD badge"};
+    const wchar_t* accessories[3]{L"None",L"Shared disc",L"HUD badge"};
     const wchar_t* shareSource=L"";
     const wchar_t* shareRange=L"";
-    const wchar_t* receive=L"Nearby CDs";
+    const wchar_t* receive=L"Nearby discs";
     const wchar_t* reception[2]{L"Off",L"On"};
     const wchar_t* mission=L"By mission";
     const wchar_t* numbered=L"Outfit %d";      // 一个 %d：外观号（1 起）
@@ -166,6 +168,7 @@ public:
     }
     bool Ready() const noexcept { return ready_; }
     const Texts* Words() const noexcept { return texts_; }
+    Sources* DiscSources() const noexcept { return ready_ ? game_->DiscSources() : nullptr; }
     int Classes() const noexcept { return shown_; }
     const wchar_t* ClassName(int cls) const noexcept {
         return texts_ && cls>=0 && cls<shown_ ? texts_->cls[cls] : L"";

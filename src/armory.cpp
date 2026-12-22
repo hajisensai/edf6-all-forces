@@ -12,7 +12,7 @@
 #include "armory_draw.h"
 #include "armory_edit.h"
 #include "armory_look.h"
-#include "disc.h"
+#include "disc_ui.h"
 #include "armory_logic.h"
 #include "armory_nav.h"
 #include "armory_presets.h"
@@ -371,6 +371,8 @@ public:
         if(editingPlayer==0 && item>=0 && item<=2)disc::Equip(static_cast<disc::Item>(item));
     }
     void Listen(bool on) noexcept override { if(editingPlayer==0)disc::Listen(on); }
+    ar::look::Sources* DiscSources() noexcept override { return editingPlayer==0 ? &discSources : nullptr; }
+    disc::LookSources discSources;
     bool Ready() const noexcept override { return armorylook::Ready() && wequip::Ready(); }
     int CurrentClass() const noexcept override { return wequip::CurrentClass(editingPlayer); }
     int Classes() const noexcept override { return wequip::ClassCount(); }

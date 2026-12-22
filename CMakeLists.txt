@@ -66,8 +66,11 @@ target_sources(EDF6VehicleCrew PRIVATE src/gravitygun.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/gravity_net.cpp src/gravity_net_protocol.cpp)
 # The plugin's online message channels (src/plugin_net.cpp: the registry every plugin-to-plugin message goes through, the
 # host's roster of the peers' features; the pure part src/plugin_net_logic.h and src/wire.h, tests/plugin_net_test.cpp).
-target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp src/disc.cpp src/disc_capture.cpp src/disc_output.cpp)
-target_link_libraries(EDF6VehicleCrew PRIVATE mmdevapi)
+target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp)
+# The shared disc (src/disc.cpp): a sounding app the player picks (disc_source.cpp), its process loopback (disc_capture.cpp),
+# AAC on the wire (disc_codec.cpp), what the others in range share played back (disc_output.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/disc.cpp src/disc_source.cpp src/disc_capture.cpp src/disc_codec.cpp src/disc_output.cpp)
+target_link_libraries(EDF6VehicleCrew PRIVATE mmdevapi wmcodecdspuuid version)
 # The float guns (src/floatgun.cpp: EDF5's last mission's dropped colonist guns and vehicle guns that float round the player).
 target_sources(EDF6VehicleCrew PRIVATE src/floatgun.cpp)
 # The gun stabilizer (its own line, as the Nix's).
@@ -723,6 +726,25 @@ target_include_directories(vsound_check PRIVATE src common third_party/EDFModLoa
 target_link_libraries(vsound_check PRIVATE edf6common xaudio2 sapi ole32)
 target_compile_options(vsound_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(vsound_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# The shared disc: its codec (budget, loss, damaged packets; 77 without Windows' AAC transforms) and which process tree a
+# source is (the game and its launcher never).
+add_executable(disc_codec_test tests/disc_codec_test.cpp src/disc_codec.cpp)
+target_link_libraries(disc_codec_test PRIVATE ole32 mfplat mfuuid wmcodecdspuuid)
+add_executable(disc_source_test tests/disc_source_test.cpp)
+foreach(disc_test disc_codec disc_source)
+    target_compile_options(${disc_test}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+    add_test(NAME ${disc_test} COMMAND ${disc_test}_test)
+endforeach()
+set_tests_properties(disc_codec PROPERTIES SKIP_RETURN_CODE 77)
+# The same against this machine's sound (tools/disc_live_check.cpp): starts itself as a quiet tone player, finds it among
+# the sounding apps, captures it through a restart, and nothing of its own. Needs an audio output, no ctest:
+# cmake --build build --target disc_live_check && build\disc_live_check.exe --audible   (plays tones aloud: ask first)
+add_executable(disc_live_check EXCLUDE_FROM_ALL tools/disc_live_check.cpp src/disc_source.cpp src/disc_capture.cpp src/disc_codec.cpp
+    src/disc_output.cpp)
+target_include_directories(disc_live_check PRIVATE src common)
+target_link_libraries(disc_live_check PRIVATE edf6common ole32 xaudio2 mmdevapi mfplat mfuuid wmcodecdspuuid version)
+target_compile_options(disc_live_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(disc_live_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # How many engine voices XAudio2 carries and at what CPU (tools/jet_voice_bench.cpp): needs an audio output, no ctest.
 # cmake --build build --target jet_voice_bench && build\jet_voice_bench.exe
 add_executable(jet_voice_bench EXCLUDE_FROM_ALL tools/jet_voice_bench.cpp)
@@ -1332,6 +1354,10 @@ add_test(NAME room_workspace_logic COMMAND room_workspace_logic_test)
 add_executable(armory_look_logic_test tests/armory_look_logic_test.cpp)
 target_compile_options(armory_look_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME armory_look_logic COMMAND armory_look_logic_test)
+# Its shared disc's source list (src/look_source.h).
+add_executable(look_source_test tests/look_source_test.cpp)
+target_compile_options(look_source_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME look_source COMMAND look_source_test)
 # It waits for its stand-in children however long a busy machine takes (they run at normal priority; only the
 # plugin's own generator is below normal, VariantGenerator): the hang guard is here.
 set_tests_properties(loadout_writer PROPERTIES TIMEOUT 900)

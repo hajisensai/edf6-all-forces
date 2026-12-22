@@ -7,6 +7,7 @@
 #include "config.h"
 #include "i18n.h"
 #include "disc.h"
+#include "disc_source.h"
 #include "plugin_log.h"
 
 namespace crew {
@@ -287,7 +288,9 @@ void CameraStrip(void* drawer,void* ctx,Text* text,float width,float height,floa
         Line& l=lines[(*at)++];
         if(accessory==disc::Item::CD) {
             const bool live=disc::Broadcasting();
-            Format(l,L"%ls",Tr(live ? Tx::discLive : Tx::discIdle));
+            wchar_t source[disc_source::kNameChars];
+            disc_source::Name(source);
+            Format(l,Tr(live ? Tx::discLive : Tx::discIdle),source);
             l.rgba=live ? kAmber : kTeal;
         } else {
             Format(l,L"\x25C6  E D F  \x25C6");
