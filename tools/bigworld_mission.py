@@ -184,19 +184,19 @@ void Main()
     Fight({LEFT});
 
     // Sites b and c at once.
-    Bgm("{MUSIC[1]}", 5.0f);
+    CrossFadeBgm("{MUSIC[1]}", 5.0);
 {wave('标准', [('b1', g[1], 10, False), ('b2', g[2], 6, False), ('c1', g[0], 12, False), ('c2', g[1], 8, False), ('b_air', air[1], 8, True)])}
     Fight({LEFT});
 
     // The transports over c, and what holds it meanwhile.
-    Bgm("{MUSIC[2]}", 5.0f);
+    CrossFadeBgm("{MUSIC[2]}", 5.0);
     CreateEnemy("c_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(theme.brood)}", 6, 1.0, 12.0, 18.0, true);
     CreateEnemy("b_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(g[0])}", 6, 1.0, 14.0, 20.0, true);
 {wave('标准', [('c1', g[2], 6, False), ('c3', g[1], 8, False), ('a_air', air[0], 8, True)], 2 * order.THREAT['e508_carrier'])}
     Fight(0);
 
     // Site d: the leaders and their escort.
-    Bgm("{MUSIC[3]}", 5.0f);
+    CrossFadeBgm("{MUSIC[3]}", 5.0);
 {boss}
 {wave('标准', [('d2', g[2], 6, False), ('d3', g[1], 8, False), ('d_air', air[1], 8, True)], boss_cost)}
     Fight(0);

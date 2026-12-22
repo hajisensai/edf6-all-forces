@@ -102,6 +102,102 @@ class Rows(unittest.TestCase):
             self.assertAlmostEqual(at[i][1], p.lon, places=3)
 
 
+# The functions the scripts call, as EDF.dll declares them to its AngelScript (test_the_declarations_are_the_games) and as
+# AsCommon.h defines MissionClear. One call that fits none and the whole script does not compile: no Main, no map, an empty
+# mission that never ends (all of these rows until 2026-12-23, by a Bgm with a fade time).
+DECLARED = """
+void internal_Initialize(uint32 )
+::EventState@ internal_GetEventState(uint32 )
+void internal_InitEventThread(uint32 , uint32 , const string & in, const string & in)
+void SetName(const string & in)
+void BeginLoading()
+void EndLoading()
+void PreloadMap(const string & in, const string & in, int )
+void Preload(const string & in, int )
+void PreloadPlayerResource()
+void WaitPreload()
+void Online_WaitStart()
+void Map(const string & in, const string & in)
+void CreatePlayer(const string & in)
+::Object CreateVehicle2(const string & in, const string & in, float )
+::Object CreateFriendSquad(const string & in, float , const string & in, const string & in, int , float , bool )
+::Object CreateFriend(const string & in, const string & in, float , bool )
+::ObjectGroup CreateEnemyGroup(const string & in, float , const string & in, int , float , bool )
+::Object CreateEnemy(const string & in, const string & in, float , bool )
+void Bgm(const string & in)
+void CrossFadeBgm(const string & in, float )
+void Wait(float )
+int GetTeamObjectCount(::TeamID )
+void SendTeamEncount(::TeamID )
+uint32 PlayerCount()
+::Difficulty GetDifficulty()
+::Object& SetEnemyGenerator(int , const string & in, int , float , float , float , bool )
+::Object& Vehicle_SetAiAttack(bool )
+""".strip().splitlines()
+COMMON = {'MissionClear': [[]]}
+
+
+def signatures(declared) -> dict[str, list[list[str]]]:  # noqa: ANN001 - declarations
+    """name -> the parameter types of each of its overloads."""
+    out: dict[str, list[list[str]]] = {}
+    for d in declared:
+        m = re.search(r'(\w+)\((.*)\)$', d)
+        assert m, d
+        out.setdefault(m.group(1), []).append([re.sub(r'const|&|\bin\b|\s', '', a) for a in m.group(2).split(',')] if m.group(2).strip() else [])
+    return out
+
+
+def bad_calls(text: str, known: dict[str, list[list[str]]]) -> list[str]:
+    """The calls of a script that fit no function known or its own: by name, number of arguments and the kind of each literal."""
+    text = re.sub(r'//[^\n]*', '', re.sub(r'^\s*#[^\n]*', '', text, flags=re.M))
+    known = dict(known)
+    for name, args in re.findall(r'^(?:void|int|float|bool|string)\s+(\w+)\(([^)]*)\)\s*\{', text, re.M):
+        known[name] = [[a.split()[-2] for a in args.split(',')] if args.strip() else []]
+    out = []
+    for m in re.finditer(r'(?<![\w])(\w+)\s*\(', text):
+        name, line = m.group(1), text[text.rfind('\n', 0, m.start()) + 1:].split('\n', 1)[0].strip()
+        if name in ('if', 'while', 'for', 'return', 'switch', 'int', 'float', 'uint'):
+            continue
+        args, depth, quoted, i = [''], 1, False, m.end()
+        while depth:
+            c = text[i]
+            quoted ^= c == '"'
+            depth += 0 if quoted else (c == '(') - (c == ')')
+            if c == ',' and depth == 1 and not quoted:
+                args.append('')
+            elif depth:
+                args[-1] += c
+            i += 1
+        args = [a.strip() for a in args] if args != [''] else []
+
+        def fits(arg: str, kind: str) -> bool:
+            if arg.startswith('"'):
+                return kind == 'string'
+            if arg in ('true', 'false'):
+                return kind == 'bool'
+            return kind not in ('string', 'bool') if re.fullmatch(r'-?[\d.]+f?', arg) else True
+        if not any(len(o) == len(args) and all(map(fits, args, o)) for o in known.get(name, [])):
+            out.append(line)
+    return out
+
+
+class Compiles(unittest.TestCase):
+    def test_every_call_fits_a_function_of_the_game(self) -> None:
+        known = signatures(DECLARED) | COMMON
+        self.assertEqual(bad_calls('void Main()\n{\n    Bgm("x", 5.0f);\n    Wait(1.0);\n    Nothing();\n    Preload(1, -1);\n}\n', known),
+                         ['Bgm("x", 5.0f);', 'Nothing();', 'Preload(1, -1);'])
+        for place, p in PLANS.items():
+            self.assertEqual(bad_calls(bm.script(place, p).decode('utf-8-sig'), known), [], place)
+
+    @unittest.skipUnless(gamedir.find() is not None, 'needs the game')
+    def test_the_declarations_are_the_games(self) -> None:
+        import rootcpk
+        with open(os.path.join(gamedir.find(), 'EDF.dll'), 'rb') as f:
+            game = {m.group().decode() for m in re.finditer(rb'[ -~]*\w\([ -~]*\)(?=\0)', f.read())}
+        self.assertEqual([d for d in DECLARED if d not in game], [])
+        self.assertIn('\nvoid MissionClear()', rootcpk.Game(gamedir.find()).read('MISSION', 'ASCOMMON.H').decode('utf-8', 'replace').replace('\r', ''))
+
+
 class Battles(unittest.TestCase):
     def test_script_and_points_agree(self) -> None:
         for place, p in PLANS.items():
