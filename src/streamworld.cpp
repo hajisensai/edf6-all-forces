@@ -1495,6 +1495,60 @@ float GroundY(double wx,double wz,bool* pool) noexcept {
     if(pool)for(const Block& k:blocks)*pool=*pool || (k.resolved && (k.bodyId&0xFFFFFFu)==id);
     return static_cast<float>(static_cast<double>(hit[1])+origin.y);
 }
+// What stands over the streamed ground at (wx, wz), a ray from the sky having met a body that is no pool block: the body, its box (the
+// expanded one, local), the object nearest its middle (its vtable names its class), and what the ray meets under it, the bodies that are
+// no pool block passed one after another: the ground itself is still to be there.
+constexpr std::size_t kWorldBodies=0x38,kWorldBodyCount=0x40,kBodyStride=0xB0,kBodyBox=0x60,kBodyFlagsAt=0x54;
+constexpr int kMostOver=8;
+void SayOver(double wx,double wz) noexcept {
+    const float lx=static_cast<float>(wx-origin.x),lz=static_cast<float>(wz-origin.z);
+    float a[3]={lx,1200.0f,lz},hit[3]{};
+    const float b[3]={lx,-2000.0f,lz};
+    std::uint32_t first=0xFFFFFFFFu,id=0xFFFFFFFFu;
+    float top=NAN;
+    int over=0;
+    bool pool=false;
+    for(;over<=kMostOver;++over) {
+        id=RayBody(a,b,hit);
+        if(id==0xFFFFFFFFu)break;
+        for(const Block& k:blocks)pool=pool || (k.resolved && (k.bodyId&0xFFFFFFu)==id);
+        if(pool)break;
+        if(!over){first=id;top=hit[1];}
+        a[1]=hit[1]-0.05f;   // from inside it: a convex body, and a mesh's back, are not met again
+    }
+    float lo[3]={NAN,NAN,NAN},hi[3]={NAN,NAN,NAN};
+    std::uint32_t flags=0;
+    std::uintptr_t vt=0;
+    float away=INFINITY;
+    __try {
+        const auto* const g=At<const unsigned char*>(image,0x20B2958);
+        const auto* const h=g && Readable(g,0x70) ? At<const unsigned char*>(g,0x68) : nullptr;
+        if(h && Readable(h,kWorldBodyCount+8) && first<At<std::uint32_t>(h,kWorldBodyCount)) {
+            const auto* const body=At<const unsigned char*>(h,kWorldBodies)+static_cast<std::size_t>(first)*kBodyStride;
+            if(Readable(body,kBodyStride)) {
+                flags=At<std::uint32_t>(body,kBodyFlagsAt);
+                std::memcpy(hi,body+kBodyBox,12);std::memcpy(lo,body+kBodyBox+0x10,12);
+            }
+        }
+        const auto* const sys=static_cast<const unsigned char*>(scene::ObjectManager());
+        if(sys && Readable(sys+kUpdateList,0x18)) {
+            const auto list=At<unsigned char* const*>(sys,kUpdateList);
+            const auto count=At<std::uint64_t>(sys,kUpdateCount);
+            if(list && count<=kMostObjects && Readable(list,static_cast<std::size_t>(count)*8))for(std::uint64_t i=0;i<count;++i) {
+                const unsigned char* const o=list[i];
+                if(!o || !Readable(o,kPosition+12))continue;
+                const float* const p=reinterpret_cast<const float*>(o+kPosition);
+                const float d=std::hypot(p[0]-lx,std::hypot(p[1]-top,p[2]-lz));
+                if(d<away){away=d;vt=At<std::uintptr_t>(o,0)-reinterpret_cast<std::uintptr_t>(image);}
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    int slot=-1;   // a pool block after all, its body not (or no longer) held as resolved
+    for(std::size_t k=0;k<std::size(blocks);++k)if(first!=0xFFFFFFFFu && (blocks[k].bodyId&0xFFFFFFu)==first)slot=static_cast<int>(k);
+    Log("SWOVER x=%.2f z=%.2f slot=%d body=%u flags=0x%X top=%.4f box=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f) object=0x%llX object_off=%.2f bodies=%d under=%.4f under_pool=%d",
+        wx,wz,slot,first,flags,static_cast<double>(top)+origin.y,lo[0],lo[1],lo[2],hi[0],hi[1],hi[2],static_cast<unsigned long long>(vt),away,over,
+        id==0xFFFFFFFFu ? NAN : static_cast<double>(hit[1])+origin.y,pool ? 1 : 0);
+}
 template<class F> void ForEachVehicle(F&& f) noexcept {
     const auto sys=static_cast<const unsigned char*>(scene::ObjectManager());
     if(!sys || !Readable(sys+kUpdateList,0x18))return;
@@ -2081,6 +2135,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
             "player_y=%.4f player_surf=%.4f commit=%.1f tow_lag=%.1f lead=%.1f cam=%.1f tick_ms=%llu",static_cast<double>(ms-probe.since)*0.001,probe.s,probe.fx,probe.fz,surf+probe.req.alt,
             static_cast<double>(ray),surf,edits->Base(probe.fx,probe.fz),edits->Sample(probe.fx,probe.fz),pool ? 1 : 0,live,windowMaxMs,
             windowPublishes,py,psurf,CommittedMb(),lag,lead,cam,static_cast<unsigned long long>(tick));
+        if(!pool && std::isfinite(ray))SayOver(probe.fx,probe.fz);
         windowMaxMs=0.0;windowPublishes=0;
         ++probe.samples;
     }
