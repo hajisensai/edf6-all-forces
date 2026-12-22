@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+import dxbc  # noqa: E402
 import edf41materials as materials  # noqa: E402
 import edf41_materials as planner  # noqa: E402
 import gamedir  # noqa: E402
@@ -88,7 +89,7 @@ class ModelContract(unittest.TestCase):
             padded += struct.pack('<Q', length * 8)
             state = (0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476)
             for offset in range(0, len(padded), 64):
-                state = materials._compress(state, padded[offset:offset + 64])
+                state = dxbc._compress(state, padded[offset:offset + 64])
             self.assertEqual(struct.pack('<4I', *state), hashlib.md5(payload).digest())
 
 

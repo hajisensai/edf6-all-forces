@@ -32,6 +32,7 @@ import traceback
 from typing import Any, Callable
 
 import allforces_launch
+import compact_cpk
 import gamedir
 import installer_update
 import testhub
@@ -246,6 +247,7 @@ class Api:
         self._updating = False
         self._launch_state = 'idle'
         self._launch_error = ''
+        self._archive_progress = ''
         self._shot_tmp: str | None = None
         self._lock = threading.Lock()
 
@@ -310,11 +312,55 @@ class Api:
         return {'lang': lang(), 'texts': page_texts(), 'languages': languages(), 'build': self._build, 'channel': self._channel(), 'game': game,
                 'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game),
                 'af_installed': allforces_launch.is_installed(game), 'af_stale': self._stale(game),
-                'launch_state': lstate}
+                'launch_state': lstate, 'archives': compact_cpk.status(game)}
 
     def launch_status(self) -> dict[str, Any]:
         with self._lock:
-            return {'state': self._launch_state, 'error': self._launch_error}
+            return {'state': self._launch_state, 'error': self._launch_error, 'progress': self._archive_progress}
+
+    def optimize_archives(self, enabled: bool, game: str) -> dict[str, Any]:
+        def go():
+            if type(enabled) is not bool or not game or game != self._game_dir():
+                raise ValueError(tr('游戏目录变化，请重新载入', 'Game directory changed. Please reload.'))
+            state = 'packing' if enabled else 'unpacking'
+
+            def idle():
+                self._require_idle_game()
+                if allforces_launch.is_mounted(game):
+                    raise ValueError(tr('请先退出游戏', 'Close EDF6 first.'))
+
+            def progress(i, total, name, checking):
+                label = tr('校验', 'Verifying') if checking else tr('处理', 'Processing')
+                with self._lock:
+                    self._archive_progress = f'{i}/{total} · {label} {name}'
+
+            def worker():
+                try:
+                    compact_cpk.optimize(game, enabled, idle, progress)
+                except Exception as exc:
+                    with self._lock:
+                        self._launch_error = str(exc) or type(exc).__name__
+                finally:
+                    with self._lock:
+                        self._archive_progress = ''
+                        self._launch_state = 'idle'
+
+            with self._lock:
+                if self._launch_state != 'idle' or self._updating or (self._task and self._task.running):
+                    raise testhub.HubError(tr('请先结束游戏或安装任务', 'Close EDF6 or wait for installation.'))
+                if game != self._game_dir():
+                    raise testhub.HubError(tr('游戏目录变化，请重新载入', 'Game directory changed. Please reload.'))
+                if not allforces_launch.is_installed(game) and enabled:
+                    raise ValueError(tr('请先安装全军出击', 'Install All Forces first.'))
+                self._launch_state = state
+                self._launch_error = ''
+                try:
+                    threading.Thread(target=worker, daemon=False).start()
+                except Exception:
+                    self._launch_state = 'idle'
+                    raise
+            return {'state': state}
+        return self._guard(go)
 
     def launch_allforces(self) -> dict[str, Any]:
         def go():
@@ -405,7 +451,7 @@ class Api:
         def go():
             with self._lock:
                 release = self._release
-                if not release or self._updating or (self._task and self._task.running):
+                if not release or self._launch_state != 'idle' or self._updating or (self._task and self._task.running):
                     raise testhub.HubError(tr('当前无法开始更新，请稍后再试', 'An update cannot start now. Try again later.'))
                 self._updating = True
             try:

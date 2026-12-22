@@ -1799,7 +1799,7 @@ void SpawnModelPuffs() noexcept {
         const ModelPuffEvent& e=taken[i];
         float d=0.0f;
         if(haveEye){const float x=e.pos[0]-eye[0],y=e.pos[1]-eye[1],z=e.pos[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
-        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget)));
+        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),haveEye ? eye : nullptr));
     }
     layerParticles.fetch_add(made,std::memory_order_relaxed);
 }

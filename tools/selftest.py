@@ -8561,7 +8561,8 @@ def pvp_presets_agree() -> None:
     import gen
     assert list(gen.PVP_PLANS) == list(e5c.PVP_MISSIONS) == list(gen.PVP_MISSIONS)
     assert e5c.definition_keys(e5c.RANGE) == [*(f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)),
-                                             'EDF6/EDF6TR_COMBINED_ARMS', e5c.mushroom_mission.KEY]
+                                             'EDF6/EDF6TR_COMBINED_ARMS', e5c.mushroom_mission.KEY,
+                                             e5c.combined_arms_mission.LAB_KEY, e5c.tide_mission.KEY]
     assert e5c.released_layouts(e5c.RANGE.tag)[-1] == e5c.definition_keys(e5c.RANGE)
     sites = {x.source for x in gen.SITES}
     for row, (mission, plan) in zip(e5c.PVP_ROWS, gen.PVP_PLANS.items()):

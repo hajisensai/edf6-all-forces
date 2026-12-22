@@ -22,7 +22,7 @@ import modfiles
 import nav_geometry
 
 OWNER = 'navigation'
-WRITERS = {OWNER, 'bigmap', 'edf41maps', 'edf5dlc', 'xmmaps', 'importmaps', 'mushroom_district'}
+WRITERS = {OWNER, 'bigmap', 'edf41maps', 'edf5dlc', 'xmmaps', 'importmaps', 'mushroom_district', 'tide_reef'}
 FILES = edf41_maps.NAVMESH
 
 

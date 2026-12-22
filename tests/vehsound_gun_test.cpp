@@ -12,6 +12,7 @@
 #include <string>
 
 namespace fixture {
+bool primer=false;
 crew::Config config{};
 ULONGLONG now=1000,frame=1;
 float listener[3]{};
@@ -80,6 +81,7 @@ const char* VehicleClassName(const void*) noexcept{return "403_Tank";}
 PluginBody BodyOf(const void*) noexcept{return PluginBody::none;}
 bool ZwRingGunWeapon(const unsigned char*,const unsigned char*) noexcept{return false;}   // no V9 here
 bool IsHelicopter(const void*) noexcept{return false;}
+bool IsPrimerVehicle(const void*) noexcept{return fixture::primer;}
 bool IsPlayerJet(const void*) noexcept{return false;}
 bool IsSub(const void*) noexcept{return false;}
 bool ReadRound(const unsigned char*,RoundModel* out) noexcept{
@@ -110,6 +112,11 @@ void Note(const char* event,int layers,float,const Heard&) noexcept{fixture::not
 int main(){
     using namespace fixture;
     namespace vmix=crew::vmix;namespace audio=crew::audio;
+    primer=true;
+    Reset(100.0f);Step();Fire(weapon[0]);Run(30);
+    Check(crew::vehicles[0].guns==0 && !Held(weapon[0]) && Note("report_rail")==0,
+          "a creature holder draining fuel must not emit a gun report or suppress stock cues");
+    primer=false;
     // The profile the fixture's gun is read as: the rail gun's (vehmix.h ProfileOf), a report with no War Thunder event.
     Reset(100.0f);Step();
     Check(crew::vehicles[0].guns==1 && crew::vehicles[0].gun[0].bore==vmix::Bore::rail,"the 403's gun is told a rail gun");

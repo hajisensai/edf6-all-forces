@@ -385,6 +385,21 @@ code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; col
   height: 6px;
   background: var(--accent);
 }
+#archive-option {
+  margin: 0 0 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.archive-label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+#archive-toggle { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+#archive-note { margin: 6px 0 0 26px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .hero-actions {
   margin-top: auto;
   display: flex;

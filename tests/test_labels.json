@@ -7020,28 +7020,53 @@
     "tests/module_registry_guard.py"
    ]
   },
-  "mushroom_rig": {
+  "mushroom_enemy": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
     "installer",
     "misc",
     "native-codec",
+    "plugin-native",
+    "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/test_mushroom_rig.py"
+    "tests/test_mushroom_enemy.py",
+    "tools/terrain_check.py"
    ]
   },
-  "mushroom_spores": {
+  "mushroom_rig": {
    "labels": [
-    "plugin-core",
-    "plugin-native"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_mushroom_rig.py",
+    "tools/terrain_check.py"
+   ]
   },
   "nan_watch": {
    "labels": [
@@ -9620,6 +9645,15 @@
     "tools/terrain_check.py"
    ]
   },
+  "shader_sgo": {
+   "labels": [
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_shader_sgo.py"
+   ]
+  },
   "shkt_check": {
    "labels": [
     "autoturret-tools",
@@ -10068,6 +10102,30 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "stream_range_grass": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_stream_range_grass.py",
+    "tools/terrain_check.py"
+   ]
   },
   "streamworld_check": {
    "labels": [
@@ -10569,7 +10627,6 @@
     "worldmap"
    ],
    "scripts": [
-    "tests/edf41_material_shader_contract_audit.py",
     "tests/terrain_shader_native_audit.py",
     "tools/terrain_check.py"
    ]
@@ -10798,6 +10855,37 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "tide_reef": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_tide_reef.py",
+    "tools/terrain_check.py"
+   ]
   },
   "tracked_collision": {
    "labels": [

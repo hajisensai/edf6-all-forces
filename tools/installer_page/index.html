@@ -96,6 +96,15 @@
           <li data-t="heroItem2"></li>
           <li data-t="heroItem3"></li>
         </ul>
+        <div id="archive-option" hidden>
+          <label class="archive-label">
+            <input type="checkbox" id="archive-toggle" autocomplete="off" aria-describedby="archive-note">
+            <span data-t="archiveTitle"></span>
+          </label>
+          <div id="archive-note" role="status" aria-live="polite"></div>
+          <button type="button" class="ghost" id="archive-upgrade" hidden data-t="archiveUpgrade"></button>
+          <button type="button" class="ghost" id="archive-restore" hidden data-t="archiveUndo"></button>
+        </div>
         <div class="hero-actions">
           <button id="act-launch" type="button" class="primary launch-cta" hidden data-t="launchCta"></button>
           <button id="act-install" type="button" class="primary hero-cta" data-mode="install" data-t="heroCta"></button>
