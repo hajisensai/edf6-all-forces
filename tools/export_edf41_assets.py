@@ -15,6 +15,9 @@ Usage:
   python tools/export_edf41_assets.py OUT [--edf41 DIR]     export (DIR: an EDF4.1 install; default: the one found)
   python tools/export_edf41_assets.py --check OUT [--full]  all sources this installer needs (--full: SHA-256 too);
                                                          exit 1 on any fault, subtitle text optional
+  python tools/export_edf41_assets.py OUT --zip ZIP         the ZIP players without EDF4.1 download, and its index
+                                                         data/edf41-asset-pack.json; prints the two pins
+                                                         tools/installer_edf41.py needs and the upload command
 """
 from __future__ import annotations
 
@@ -22,7 +25,9 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import sys
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
@@ -33,6 +38,7 @@ import edf41online  # noqa: E402
 import edf41src  # noqa: E402
 import gamedir  # noqa: E402
 
+INDEX = os.path.join(os.path.dirname(HERE), 'data', 'edf41-asset-pack.json')   # the published ZIP (pack_zip)
 README = '说明.txt'
 README_TEXT = """EDF4.1 素材包（EDF6 全军出击安装器用）
 
@@ -55,28 +61,17 @@ def optional_subtitles() -> set[str]:
 
 
 def check(out: str, full: bool = False) -> list[str]:
-    """A pack this installer installs from: internally consistent, listing every source of the maps, sounds and HQ
-    background. The online missions' files are a group of their own (without_online): a pack exported before them still
-    installs, those nine missions as placeholder rows. Unlisted subtitle text is optional."""
+    """A pack this installer installs from: internally consistent, listing every source of the maps, sounds, HQ
+    background and online missions. Unlisted subtitle text is optional."""
     faults = edf41src.check(out, full=full)
     try:
         pack = edf41src.pack(out)
     except ValueError:
         return faults
-    optional = {edf41src.key(rel) for rel in (*optional_subtitles(), *edf41online.SOURCES)}
+    optional = {edf41src.key(rel) for rel in optional_subtitles()}
     faults += [f'素材包清单里没有当前安装器必需的 {rel}，请重新导出素材包'
                for rel in wanted() if edf41src.key(rel) not in optional and edf41src.key(rel) not in pack.files]
     return faults
-
-
-def without_online(out: str) -> list[str]:
-    """The online missions' files the pack at `out` does not list: a new export must have them all (--check)."""
-    try:
-        pack = edf41src.pack(out)
-    except ValueError:
-        return []   # check says why
-    return [f'素材包清单里没有联机任务用的 {rel}，请重新导出素材包' for rel in edf41online.SOURCES
-            if edf41src.key(rel) not in pack.files]
 
 
 def _sha_file(path: str) -> str:
@@ -181,19 +176,69 @@ def export(root41: str, out: str, say=print) -> dict:  # noqa: ANN001 - say(str)
     return manifest
 
 
+PART = 4 << 20      # the parts the installer fetches (tools/testhub.py share --part-mb 4); at most 999 per file
+
+
+def pack_zip(out: str, dest: str) -> tuple[dict, str]:
+    """The complete pack at `out` as the ZIP that players without EDF4.1 download (tools/installer_edf41.py), its members
+    under edf41/. The same pack gives the same bytes. Returns the index of its parts (INDEX) and the manifest's
+    SHA-256, whose start is the version that names the public path."""
+    faults = check(out)
+    if faults:
+        raise SystemExit(faults[0])
+    with open(os.path.join(out, edf41src.MANIFEST), 'rb') as f:
+        manifest = f.read()
+    digest = hashlib.sha256(manifest).hexdigest()
+    tmp = dest + '.tmp-export'
+    with zipfile.ZipFile(tmp, 'w') as z:
+        for name in (edf41src.MANIFEST, README, *json.loads(manifest)['files']):
+            info = zipfile.ZipInfo(f'{edf41src.FOLDER}/{name}', (1980, 1, 1, 0, 0, 0))
+            info.create_system, info.external_attr = 0, 0
+            info.compress_type = zipfile.ZIP_STORED if name.lower().endswith('.awb') else zipfile.ZIP_DEFLATED   # HCA audio
+            path = os.path.join(out, *name.split('/'))
+            info.file_size = os.path.getsize(path)
+            with open(path, 'rb') as src, z.open(info, 'w') as dst:
+                shutil.copyfileobj(src, dst, 1 << 22)
+    os.replace(tmp, dest)
+    whole, parts, at = hashlib.sha256(), [], 0
+    with open(dest, 'rb') as f:
+        while block := f.read(PART):
+            whole.update(block)
+            parts.append({'name': f'part-{len(parts):03d}', 'offset': at, 'length': len(block),
+                          'sha256': hashlib.sha256(block).hexdigest()})
+            at += len(block)
+    return {'name': os.path.basename(dest), 'size_bytes': at, 'sha256': whole.hexdigest(),
+            'part_base_urls': [f'/share/models/{version(digest)}/0'], 'parts': parts}, digest
+
+
+def version(manifest_sha256: str) -> str:
+    return 'edf41-' + manifest_sha256[:12]
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('out')
     ap.add_argument('--edf41', help='an EDF4.1 install (default: $EDF41_DIR, next to EDF6, the Steam libraries)')
     ap.add_argument('--check', action='store_true', help='check all sources this installer requires (subtitle text optional)')
     ap.add_argument('--full', action='store_true', help='with --check: every SHA-256 too')
+    ap.add_argument('--zip', metavar='ZIP', help='pack the exported OUT into ZIP and write its index data/edf41-asset-pack.json')
     args = ap.parse_args(argv)
     if args.check:
-        faults = check(args.out, full=args.full) + without_online(args.out)
+        faults = check(args.out, full=args.full)
         for why in faults:
             print(why)
         print(f'{len(faults)} 个问题' if faults else '素材包完整' + ('（含 SHA-256）' if args.full else '（大小）'))
         return 1 if faults else 0
+    if args.zip:
+        archive, digest = pack_zip(args.out, args.zip)
+        parts = ',\n'.join(json.dumps(p) for p in archive.pop('parts'))
+        with open(INDEX, 'w', encoding='utf-8', newline='\n') as f:   # a part a line
+            f.write(json.dumps(archive)[:-1] + ', "parts": [\n' + parts + '\n]}\n')
+        print(f"{args.zip}: {archive['size_bytes']} bytes, parts of {PART >> 20} MiB")
+        print(f"tools/installer_edf41.py: MANIFEST_SHA = '{digest}'  ARCHIVE_SHA = '{archive['sha256']}'")
+        print(f"upload: python tools/testhub.py share \"{args.zip}\" --slot models --version {version(digest)} "
+              f"--part-mb {PART >> 20}")
+        return 0
     root41 = args.edf41 or gamedir.find_other(gamedir.EDF41, near=gamedir.find())
     if not root41:
         print('没有找到 EDF4.1：用 --edf41 指定')

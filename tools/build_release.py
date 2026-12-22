@@ -429,8 +429,7 @@ def build_exe(name: str, generator: str | None = None) -> str:
     # Bundle only the public multipart index, never the CI overlay or the game files.
     import installer_edf41
     asset_index = Path(WORK) / installer_edf41.INDEX
-    inputs = json.loads((Path(ROOT) / 'data/release-model-inputs.json').read_bytes())
-    asset_index.write_text(json.dumps(inputs['archives'][0]), encoding='utf-8')
+    asset_index.write_bytes((Path(ROOT) / 'data/edf41-asset-pack.json').read_bytes())
     installer_edf41.source(WORK)
     import buildcache
     recipes = os.path.join(WORK, buildcache.RECIPES)

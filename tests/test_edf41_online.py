@@ -47,8 +47,8 @@ class Committed(unittest.TestCase):
         self.assertNotIn(-1, moved)
         self.assertEqual(moved, sorted(set(moved)))
 
-    def test_an_asset_pack_from_before_them_still_installs(self) -> None:
-        """The installer's check takes a pack without the group; the developer's --check does not."""
+    def test_an_asset_pack_without_them_is_incomplete(self) -> None:
+        """The installer refuses it for the pinned download, and nothing is made from it."""
         with tempfile.TemporaryDirectory(prefix='edf41-online-') as out:
             files = {}
             for rel in exporter.wanted():
@@ -62,8 +62,7 @@ class Committed(unittest.TestCase):
                               'source': [1, 1]}
             with open(os.path.join(out, 'EDF41ASSETS.json'), 'w', encoding='utf-8') as f:
                 json.dump({'kind': 'edf41-assets', 'format': 1, 'files': files}, f)
-            self.assertEqual(exporter.check(out, full=True), [])
-            self.assertEqual(len(exporter.without_online(out)), len(online.SOURCES))
+            self.assertEqual(len(exporter.check(out, full=True)), len(online.SOURCES))
             made, why = online.load(out, MISSIONS)
         self.assertEqual((made, set(why)), ({}, set(online.IDS)))
 

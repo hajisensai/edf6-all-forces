@@ -178,6 +178,8 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 正式 tag 的 CI 从同一次构建生成这两份资源与清单。镜像工作流从 GitHub 下载、核对每项资产和清单内容，再按 64 MiB 分片传到 R2；全部校验通过后，Worker 切换公开版本。手动重新运行 Mirror stable installer 工作流可续传 GitHub 最新正式版。首次启用时部署 Worker 并配置 GitHub Actions secret `EDF6_TESTHUB_AUTH`（本站开发者账号）。
 
 正式构建从 `data/release-model-inputs.json` 固定的内容恢复模型。仓库提供一部分文件，已有公开模型包提供按哈希选取的文件，余下文件从私有 R2 对象 `ci/release-models/<sha256>.zip` 读取。`ci/release-models/pins/<模型包版本>` 标志保留该公开版本的分片供以后重新构建，玩家下载页仍显示最新版本。
+没装 EDF4.1 的玩家用的素材包也在 `models` 槽位，版本名 `edf41-<清单哈希前 12 位>`（索引 `data/edf41-asset-pack.json`，由 `tools/export_edf41_assets.py --zip` 生成）。
+这个槽位每次发布都会删掉没有 pins 标志的其他版本：发布前先给还要用的版本（模型包 `base_version`、已发布安装器用的素材包）各放一个标志，发布后给新版本也放一个。
 
 将同一个随机只读凭据配置为 Worker secret 和 GitHub Actions secret `EDF6_MODEL_INPUT_TOKEN`。它只允许对 `/api/ci/release-models/<sha256>.zip` 发起 GET 或 HEAD。tag 与默认分支验证通过后，CI 恢复模型并校验每个文件。完整安装器封包后，CI 再从 ZIP 核对清单中的全部模型。
 
