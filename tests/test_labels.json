@@ -2643,6 +2643,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "edf41_leaf_native": {
+   "labels": [
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
   "edf41_maps_parallel": {
    "labels": [
     "autoturret-tools",
@@ -2827,9 +2834,27 @@
   },
   "edf41_online": {
    "labels": [
-    "test-data"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_edf41_online.py",
+    "tools/terrain_check.py"
+   ]
   },
   "edf41_sound_bank": {
    "labels": [
@@ -3058,6 +3083,7 @@
     "plugin-core",
     "plugin-enemy",
     "plugin-native",
+    "plugin-net",
     "plugin-ports",
     "plugin-support",
     "test-data"
@@ -5319,8 +5345,15 @@
   },
   "hector_ai_check": {
    "labels": [
+    "plugin-air",
     "plugin-core",
-    "plugin-native"
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -7675,8 +7708,13 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
-    "plugin-ports"
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -14982,7 +15020,14 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support",
     "pylib-model",
     "sim",
@@ -14997,6 +15042,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
+    "ROOT",
     "edf41_maps_cover_the_scripts",
     "os"
    ]
