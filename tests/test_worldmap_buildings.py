@@ -576,6 +576,16 @@ class Shots(unittest.TestCase):
         self.assertEqual(bs.verdict(sc)[0], 'ok')
         self.assertFalse((bs.raised(ground, ground) > bs.OCCUPIED_M).any())   # the slope alone: nothing left standing
 
+    def test_a_storey_thrown_up_is_no_collapse(self) -> None:
+        bs = self.bs
+        sv, _ = self.survey(self.tris['sample:l'], bs.yaw_matrix(0.0))
+        built = bs.raised(sv, None)
+        after = np.zeros_like(built)
+        self.assertFalse(bs.thrown(built, after))
+        self.assertFalse(bs.thrown(built, built))
+        after.flat[3] = 50.0                                            # 2026-12-22's run: a storey 50 m up, 18 m built
+        self.assertTrue(bs.thrown(built, after))
+
     def test_survey_leaves_out_the_walls_planes(self) -> None:
         # the rays on a wall's plane hit or miss by the convex radius: either way the expected layout scores 1
         bs = self.bs

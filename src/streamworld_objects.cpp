@@ -565,6 +565,7 @@ void DropHeld() noexcept {
 
 void Stop(const char* why) noexcept {
     if(why)Log("SWOBJ stop: %s",why);
+    TraceBuildingCollapse(false);
     if(run.worker) {
         WaitForSingleObject(run.worker,INFINITE);
         CloseHandle(run.worker);
@@ -1350,6 +1351,8 @@ void Hit() noexcept {
     const bool storey=storeyed.added[0];
     const float radius=storey ? run.req.storeyRadius : run.req.radius,y=storey ? run.req.storeyHitY : run.req.hitY;
     const float at[3]={s.pos[0],s.pos[1]+y,s.pos[2]};
+    // The collapse's own lines (BUILDING CRACK / RELEASE / FX / DEBRIS) whatever ini Debug says, until the round's delete.
+    TraceBuildingCollapse(true);
     Mark("blast",run.m,0);
     ms.damaged=edf41c::Blast(PlayerHuman(),at,radius,run.req.damage);
     Log("SWOBJ tag=damage model=%s blast=%d hp=%.1f r=%.1f y=%.1f storey=%d dmg=%.0f stock_destroyed=%ld",ModelName(run.m),ms.damaged ? 1 : 0,
@@ -1435,7 +1438,7 @@ void DamageStep() noexcept {
     ms.hpAfter=alive ? At<float>(o,kObjHp) : 0.0f;
     ms.destroyed=!alive || At<unsigned char>(o,kObjDestroyed)!=0;
     ms.stockDestroyedAfter=StockDestroyed(run.map);
-    ms.runtimeParts=BuildingModelParts(s.local);
+    ms.runtimeParts=BuildingModelParts(BuildingId(s.local));
     // What is left of building 0 after the hit: its rays (down / across, as at the verify) and the round's own bodies.
     const Rays r0=RaysNow(1,false);
     Line l;
@@ -1449,6 +1452,7 @@ void DamageStep() noexcept {
 }
 
 void DeleteStep() noexcept {
+    TraceBuildingCollapse(false);
     RoundStats& st=Stats();
     int asked=0;
     for(int i=0;i<run.req.n;++i) {
@@ -1613,6 +1617,7 @@ void StreamWorldObjectsTick() noexcept {
 void ResetStreamWorldObjects() noexcept {
     if(run.phase!=Phase::kIdle)Log("SWOBJ stop: reset during the run (the mission ended, or the module was turned off)%s%s",
                                    run.inCall ? " in " : "",run.inCall ? run.inCall : "");
+    TraceBuildingCollapse(false);
     if(run.worker) {
         WaitForSingleObject(run.worker,INFINITE);
         CloseHandle(run.worker);

@@ -235,6 +235,12 @@ def raised(sv: Survey, ground: Survey | None) -> np.ndarray:
     return h.ravel()
 
 
+def thrown(built: np.ndarray, after: np.ndarray) -> bool:
+    """Whether the hit left anything over what stood (both `raised`): a building comes down, no part of it goes up
+    (2026-12-22: 18 m built, storeys found at 50 m)."""
+    return float(after.max()) > float(built.max()) + OCCUPIED_M
+
+
 def survey_scores(tris: np.ndarray, sv: Survey, pos: tuple[float, float, float], yaw: float,
                   ground: Survey | None = None) -> dict[str, float]:
     """Hypothesis -> IoU of the cells it covers (over OCCUPIED_M) with the cells the rays found over OCCUPIED_M above
@@ -619,6 +625,10 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
             report['ok'] = False
             report.setdefault('missing', []).append(
                 f'楼毁后无碎块/瓦砾 (cells_after_hit {d["cells_after_hit"]}, rubble share {d.get("rubble_share")})')
+        if thrown(hb, hd):
+            report['ok'] = False
+            report.setdefault('missing', []).append(
+                f'楼体被抛起 (最高点 {d["top_after_hit_m"]:.0f} m，炸前 {d["top_built_m"]:.0f} m)')
         report['after_hit'] = d
     fall = collapse(rows)
     if fall is not None:
