@@ -31,6 +31,7 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf_layout.h"
 #include "config.h"
+#include "creep_probe.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "plugin_body.h"
@@ -248,6 +249,7 @@ void __fastcall ReadbackHook(void* aim,int axis,int bone,float measuredJoint) no
     const bool knownAxis=axis>=0 && axis<2;
     const float commanded=knownAxis ? AxisOf(a,axis)[2] : 0.0f;
     nextReadback(aim,axis,bone,measuredJoint);
+    if(creep::Off(creep::kStab))return;   // the probe's (creep_probe.h)
     __try {
         Entry* e=hooked && knownAxis ? Find(aim) : nullptr;
         if(e && e->active && e->hold.live && GameFrame()-e->stepFrame<=1 && Wanted(*e,a-kSeatAim))
@@ -314,6 +316,7 @@ void Hold(Entry& e,unsigned char* aim,const float* before,const float* in) noexc
 // sight's lay (sightzoom.cpp SightLayStep: the range drum's superelevation on the pitch axis, after the hold so the
 // stabilizer's correction and the lay are one mapped turn).
 void StepHook(void* aim,const float* in,AimStepFn next) noexcept {
+    if(creep::Off(creep::kStab)){next(aim,in);return;}   // the probe's (creep_probe.h)
     auto* a=static_cast<unsigned char*>(aim);
     const float before[2]={AxisOf(a,0)[2],AxisOf(a,1)[2]};
     Entry* e=hooked ? Find(aim) : nullptr;

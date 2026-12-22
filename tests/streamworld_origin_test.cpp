@@ -62,6 +62,42 @@ void Plans() {
     CHECK(!ShiftWanted(F{NAN,0,0,false},kShiftFrom));
 }
 
+// The game's ticks round a shift that leaves the player outside the new box (2026-12-22, the live run's epochs 9 to 97): it is put
+// at the new origin, its own place is written by the next step, and the host decides in between. One shift, then quiet.
+void PutBack() {
+    OriginEpoch at{8,50176,-9216},asked{9,-27648,-27648};
+    double shown[2]={50306.6,999.5},real[2]={shown[0],shown[1]};     // world: what the object says, where the character is
+    int shifts=0;
+    bool due=true;
+    for(int tick=0;tick<200;++tick) {
+        shown[0]=real[0];shown[1]=real[1];                           // the step before wrote it
+        bool put=false;
+        if(due) {
+            due=false;at=asked;++shifts;
+            Extent me;me.Add(real[0],real[1]);
+            if(!KeepsIn(me,at.x,at.z,kHalf)){real[0]=at.x;real[1]=at.z;put=true;}
+        }
+        Reading r;r.players.Add(shown[0],shown[1]);r.complete=true;r.put=put;
+        Extent all;
+        if(r.players.Reach(at.x,at.z)<=kHalf)all=r.players;
+        const crew::streamworld::Field f{r.players.Reach(at.x,at.z),0,0,false};
+        if(Decide(r,f,all,at,kHalf,kShiftFrom,&asked)==Shift::kMove)due=true;
+    }
+    CHECK(shifts==1 && at==(OriginEpoch{9,-27648,-27648}) && shown[0]==-27648.0);
+    // it is only that one reading that is passed over
+    Reading r;r.players.Add(40000,0);r.complete=true;
+    OriginEpoch next;
+    const crew::streamworld::Field f{40000,0,0,false};
+    CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kMove && next.x==39936.0);
+    r.put=true;
+    CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kStay);
+    r.put=false;r.complete=false;
+    CHECK(Decide(r,f,r.players,{},kHalf,kShiftFrom,&next)==Shift::kStay);
+    // what the probe may ask for: the live run's two moves from its own start keep the player in, the one it asked for did not
+    Extent me;me.Add(50306.6,999.5);
+    CHECK(KeepsIn(me,49152.0-9216,-9216,kHalf) && KeepsIn(me,49152.0-27648,-27648,kHalf) && !KeepsIn(me,-27648,-27648,kHalf));
+}
+
 // The game's side of one flight: a flyer stepping in float, blocks laid by key, a tank parked where the flight began.
 void Flight(double begin,double length,unsigned* shifts) {
     Edits edits;
@@ -270,6 +306,7 @@ void Gate() {
 
 int main() {
     Plans();
+    PutBack();
     unsigned a=0,b=0;
     Flight(kShiftFrom,500000,&a);
     Flight(8192.0,60000,&b);

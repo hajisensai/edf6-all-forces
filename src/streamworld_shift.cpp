@@ -677,7 +677,15 @@ bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept { return Mo
 // 0x210: a turret under way keeps it from being put to rest.
 namespace {
 constexpr std::size_t kCarBody=0x1698,kWrapperId=0xF0,kWrapperWorld=0x100,kWrapperHolder=0x58,kCarWheels=0x1720,kCarWheelCount=0x1730,kWheelSize=0xE0,
-                      kWheelHit=0x80,kCarTraction=0x182C,kCarGear=0x1B24,kCarSpin=0x1BD0,kCarStick=0x1BE0,kCarTurretSlot=0x210;
+                      kWheelHit=0x80,kCarTraction=0x182C,kCarGear=0x1B24,kCarLin=0x1BC0,kCarSpin=0x1BD0,kCarStick=0x1BE0,kCarTurretSlot=0x210;
+// Its hinges (0x669630, 0x5EC9C0): the constraints 0x70 apart, two a seat, yaw then pitch; +0 the constraint data's kind, +8 the data, two
+// limited axes at +0x10 / +0x20 (+4 the motor's type, +8 the motor, +0x10 the angle measured), +0x30 whether it is off its target. The
+// target: a speed motor's +0x30 is 60 x what is left, a place motor's stands in the data.
+constexpr std::size_t kCarHinges=0x1880,kCarHingeCount=0x1890,kHingeSize=0x70,kHingeConstraint=0x20,kHingeAxes=0x10,kHingeMoving=0x30,
+                      kAxisRate=0xC;
+using TurretFn=bool(__fastcall*)(void*);
+TurretFn nextTurret=nullptr;             // the tank's own slot 0x210 once the probe is on it
+void* const* turretOn=nullptr;           // the vtable that is on
 constexpr unsigned kSetLinVel=0x11B18F0;
 constexpr std::uint32_t kBodyActive=8u;
 constexpr int kCreepTanks=2;
@@ -727,6 +735,59 @@ void CreepSpots(const float* p) noexcept {
     for(int i=-30;i<=30;++i)for(int j=-30;j<=30;++j)look(p[0]+static_cast<float>(i)*30.0f,p[2]+static_cast<float>(j)*30.0f);
 }
 
+// The turret's say in the car's test for rest, for the probe's own tanks alone: "still" while a condition asks (creep::kRest).
+bool __fastcall TurretHook(void* car) noexcept {
+    if(creep::Off(creep::kRest))for(const unsigned char* t:creepRun.tanks)if(t==car)return false;
+    return nextTurret(car);
+}
+bool CreepHook(const unsigned char* tank) noexcept {
+    void** const table=At<void**>(tank,0);
+    if(turretOn)return turretOn==table;
+    void* next=nullptr;
+    if(!edf::ChainVtableSlot(table+kCarTurretSlot/sizeof(void*),reinterpret_cast<void*>(&TurretHook),&next))return false;
+    nextTurret=reinterpret_cast<TurretFn>(next);turretOn=table;
+    return true;
+}
+
+int CreepHinges(unsigned char* tank,creep::Hinge* out,bool say,const char* name) noexcept {
+    const auto* const list=At<const unsigned char*>(tank,kCarHinges);
+    const std::uint64_t n=At<std::uint64_t>(tank,kCarHingeCount);
+    if(!list || n>64 || !Readable(list,static_cast<std::size_t>(n)*kHingeSize))return 0;
+    const int count=static_cast<int>((std::min)(n,std::uint64_t{creep::kHinges}));
+    for(int i=0;i<count;++i) {
+        creep::Hinge& h=out[i];
+        h=creep::Hinge{};
+        const auto* const c=At<const unsigned char*>(list,static_cast<std::size_t>(i)*kHingeSize+kHingeConstraint);
+        if(!c || !Readable(c,kHingeMoving+1))continue;
+        h.moving=c[kHingeMoving]!=0;
+        const std::size_t seat=static_cast<std::size_t>(i)/2;
+        if(seat<At<std::uint64_t>(tank,kSeatCount))h.rate=At<float>(edf::SeatAt(tank,static_cast<unsigned>(seat)),kSeatAim+kAimAxes+static_cast<std::size_t>(i%2)*kAxisStride+kAxisRate);
+        const unsigned char* motor=nullptr;
+        for(std::size_t k=0;k<2;++k) {
+            const auto* const a=At<const unsigned char*>(c,kHingeAxes+k*0x10);
+            if(!a || !Readable(a,0x14))continue;
+            const int type=At<std::int32_t>(a,4);
+            if(type!=1 && type!=2)continue;
+            h.type=type;h.measured=At<float>(a,0x10);motor=At<const unsigned char*>(a,8);
+            if(type==1 && motor && Readable(motor,0x34)){h.off=At<float>(motor,0x30)/60.0f;h.target=h.measured+h.off;}
+            if(type==2) {
+                const int kind=At<std::int32_t>(c,0);
+                const auto* const data=At<const unsigned char*>(c,8);
+                const std::size_t at=kind==2 ? 0xE0 : kind==1 ? 0xD0 : 0;
+                if(at && data && Readable(data,at+4)){h.target=At<float>(data,at);h.off=std::remainder(h.target-h.measured,6.2831853f);}
+            }
+            break;
+        }
+        if(say) {
+            float m[12]{};
+            if(motor && Readable(motor+0x10,sizeof(m)))std::memcpy(m,motor+0x10,sizeof(m));
+            Log("SWCREEP motor tank=%s hinge=%d type=%d kind=%d target=%.5f measured=%.5f motor+0x10=(%g %g %g %g | %g %g %g %g | %g %g %g %g)",name,i,h.type,
+                At<std::int32_t>(c,0),h.target,h.measured,m[0],m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[8],m[9],m[10],m[11]);
+        }
+    }
+    return count;
+}
+
 void CreepPut() noexcept {
     const int k=creepRun.tank;
     creepRun.before.clear();
@@ -761,9 +822,10 @@ bool CreepRead(unsigned char* tank,creep::Tick& t) noexcept {
         std::memcpy(t.lin,reinterpret_cast<const float*(__fastcall*)(void*)>(image+0x11B1300)(wrapper),12);
         alignas(16) float ang[4]{};
         std::memcpy(t.ang,reinterpret_cast<const float*(__fastcall*)(void*,float*)>(image+0x11B1060)(wrapper,ang),12);
-        std::memcpy(t.set,tank+kCarSpin,12);
+        std::memcpy(t.set,tank+kCarSpin,12);std::memcpy(t.setLin,tank+kCarLin,12);
         t.awake=(At<std::uint32_t>(body,kBodyFlags)&kBodyActive)!=0;
-        t.turret=reinterpret_cast<bool(__fastcall*)(void*)>(At<void*>(At<const unsigned char*>(tank,0),kCarTurretSlot))(tank);
+        t.turret=nextTurret(tank);   // the game's own answer, whatever the car was told
+        t.hinges=CreepHinges(tank,t.hinge,false,"");
         for(std::size_t i=0;i<3;++i)t.input=t.input || At<float>(tank,kCarStick+4*i)!=0.0f;
         const auto* const wheels=At<const unsigned char*>(tank,kCarWheels);
         const std::uint64_t n=At<std::uint64_t>(tank,kCarWheelCount);
@@ -785,7 +847,7 @@ void CreepNudge(unsigned char* tank) noexcept {
 
 // The worlds moved so that the tanks stand `to` m along x and z from where they were put, `from` m now.
 bool CreepMove(double from,double to) noexcept {
-    if(creepRun.streamed)return StreamWorldProbeOrigin(-to,-to,true);
+    if(creepRun.streamed)return StreamWorldProbeOrigin(from-to,from-to,true);
     const float d=static_cast<float>(to-from);
     const float by[4]={d,0.0f,d,0.0f};
     ShiftDone done;
@@ -839,7 +901,18 @@ void CreepFind() noexcept {
     }
     creepRun.tanks[creepRun.tank]=t;
     if(creepRun.tank==0 && creepRun.have[1]){creepRun.tank=1;CreepPut();return;}
+    for(int k=0;k<kCreepTanks;++k)if(creepRun.tanks[k]) {
+        if(!CreepHook(creepRun.tanks[k])){CreepStop("the tank's turret test (slot 0x210) could not be chained");return;}
+        __try { creep::Hinge h[creep::kHinges];CreepHinges(creepRun.tanks[k],h,true,kCreepName[k]); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    }
     CreepBegin();
+}
+
+void CreepTrace(int k,const creep::Tick& t) noexcept {
+    const auto len=[](const float* v) noexcept { return std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); };
+    Log("SWCREEP trace tank=%s tick=%d x=%.5f y=%.5f z=%.5f yaw=%.6f set_lin=%.5f set_ang=%.5f lin=%.5f ang=%.5f awake=%d turret=%d off=(%.6f %.6f %.6f %.6f)",
+        kCreepName[k],creepRun.sum[k].n,t.pos[0],t.pos[1],t.pos[2],t.yaw,len(t.setLin),len(t.set),len(t.lin),len(t.ang),t.awake,t.turret,t.hinge[0].off,
+        t.hinge[1].off,t.hinge[2].off,t.hinge[3].off);
 }
 
 void CreepRow(int k) noexcept {
@@ -848,9 +921,12 @@ void CreepRow(int k) noexcept {
     if(s.n<2){Log("SWCREEP n=%d cond=%s tank=%s unread",creepRun.condition,c.name,kCreepName[k]);return;}
     const double n=s.n;
     Log("SWCREEP n=%d cond=%s tank=%s off=0x%X away=%.0f ticks=%d ms=%u x=%.4f y=%.4f z=%.4f moved=%.5f rose=%.5f path=%.5f turned=%.4f lin=%.5f ang=%.5f "
-        "physics=%.6f step=%.6f awake=%d turret=%d input=%d wheels=%d..%d gear=%d traction=%.3f",creepRun.condition,c.name,kCreepName[k],c.off,c.away,s.n,
+        "physics=%.6f step=%.6f awake=%d turret=%d fast=%d spinning=%d blocked=%d input=%d wheels=%d..%d gear=%d traction=%.3f",creepRun.condition,c.name,kCreepName[k],c.off,c.away,s.n,
         creep::kMeasureMs,s.first.pos[0],s.first.pos[1],s.first.pos[2],s.Moved(),s.Rose(),s.path,s.turned*57.295779513,s.lin,s.ang,s.physics/n,
-        s.step/(n-1),s.awake,s.turret,s.input,s.leastWheels,s.mostWheels,s.gear,s.traction/n);
+        s.step/(n-1),s.awake,s.turret,s.fast,s.spinning,s.blocked,s.input,s.leastWheels,s.mostWheels,s.gear,s.traction/n);
+    for(int i=0;i<creep::kHinges;++i)if(const creep::HingeSum& h=s.hinge[i];h.n)
+        Log("SWCREEP hinge cond=%s of=%s hinge=%d type=%d moving=%d/%d off_mean=%.6f off_most=%.6f rate_most=%.6f target=%.5f measured=%.5f",c.name,kCreepName[k],i,
+            s.last.hinge[i].type,h.moving,h.n,h.off/h.n,h.most,h.rate,s.last.hinge[i].target,s.last.hinge[i].measured);
 }
 
 void CreepTick() noexcept {
@@ -867,7 +943,10 @@ void CreepTick() noexcept {
     case CreepPhase::kMeasure:
         for(int k=0;k<kCreepTanks;++k) {
             creep::Tick t;
-            if(creepRun.tanks[k] && CreepRead(creepRun.tanks[k],t))creepRun.sum[k].Add(t);
+            if(creepRun.tanks[k] && CreepRead(creepRun.tanks[k],t)) {
+                if(!creepRun.condition && creepRun.sum[k].n<static_cast<int>(creep::kTraceTicks))CreepTrace(k,t);
+                creepRun.sum[k].Add(t);
+            }
         }
         if(GameMs()-creepRun.since<creep::kMeasureMs)break;
         for(int k=0;k<kCreepTanks;++k)if(creepRun.tanks[k])CreepRow(k);
@@ -919,6 +998,8 @@ void ResetStreamWorldShift() noexcept {
 
 // The autopilot's `probe swshift <args>` (tests/autopilot/autopilot.cpp): any thread. False when the arguments do not
 // parse (logged); a request already queued is replaced.
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_ProbeGunnersOffV1() { return creep::Off(creep::kAutoTurret); }   // aimlink.h kGunnersOff
+
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldShiftV1(const char* args) {
     if(args && !std::strcmp(args,"creep")) {   // the creeping tank probe
         crew::creepPending.store(true,std::memory_order_release);

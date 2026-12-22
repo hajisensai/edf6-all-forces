@@ -168,6 +168,11 @@ using PlayerAimFn=bool(__cdecl*)(const void* vehicle,unsigned seat,const void* g
 constexpr char kPlayerAim[]="EDF6AutoTurret_PlayerAimV4";
 constexpr char kAimsTurret[]="EDF6VehicleCrew_AimsTurretV4";
 
+// The creeping tank probe (EDF6VehicleCrew creep_probe.h, tests only): true while it wants EDF6AutoTurret's frame of the 403 / 404 tanks
+// left out. Never outside a probe run.
+using GunnersOffFn=bool(__cdecl*)();
+constexpr char kGunnersOff[]="EDF6VehicleCrew_ProbeGunnersOffV1";
+
 // Optional actual fire-control weapon, additive to V4. `source` must be a live mounted weapon and identifies
 // the native trigger group to resolve (a tank turret must not follow an independent hull-gun optic).
 // true: Crew validated and owns this answer; weapon==nullptr means no usable weapon in that group, never a request

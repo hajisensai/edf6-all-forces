@@ -147,6 +147,28 @@ check(r['pass'], 'a clean run passes: ' + '; '.join(r['why']))
 check(r['digs'] == 1 and r['passes'] == 3 and abs(r['ray_sample'] - 0.02) < 1e-6 and r['memory'][0][1] == '5300',
       'the blast dig is not judged; ray against the base ground and memory reported')
 check(not verdict(run(hole=True)), 'a sample without ground fails')
+
+
+def over(**f):
+    """The clean run, its eighth sample's ray stopped 16 m up, and the row that says by what."""
+    rows = run()
+    i = [k for k, r in enumerate(rows) if 'SWPROBE' in r][7]
+    rows[i] = rows[i].replace('ray=100.0070', 'ray=116.1900').replace('pool=1', 'pool=0')
+    x = {'slot': -1, 'under': 100.007, 'under_pool': 1, **f}
+    if f.get('said', True):
+        rows.insert(i + 1, f'[12:00:00.700] SWOVER x=280.00 z=0.00 slot={x["slot"]} body=77 flags=0x1 top=116.1900 '
+                           f'box=(270.00,99.00,-9.00..290.00,116.19,9.00) object=0x1799220 object_off=3.10 bodies=1 '
+                           f'under={x["under"]:.4f} under_pool={x["under_pool"]}')
+    return sa.analyze(sa.this_run(rows), dist=1000.0)
+
+
+r = over()
+check(r['pass'] and len(r['over']) == 1 and r['over'][0]['body'] == 77 and any('body 77' in li for li in sa.table(r)[0]),
+      'something standing over the ground is listed, the block under it judged')
+check(not over(said=False)['pass'], 'a ray off the ground with nothing said fails')
+check(not over(under=100.057)['pass'], 'the block under it 5 cm off fails as anywhere')
+check(not over(under_pool=0)['pass'] and not over(under=math.nan)['pass'], 'no block under it fails')
+check(not over(slot=5)['pass'], 'a pool block at the wrong height is no other thing')
 check(not verdict(run(off=True)), 'the ray 5 cm off the surface fails')
 check(not verdict(run(sink=True)), 'the player 1 m under the surface fails')
 check(not verdict(run(slow=True)), 'a 7 ms p99 fails')

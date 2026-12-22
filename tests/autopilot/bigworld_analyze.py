@@ -46,10 +46,9 @@ MOST_FEET = 0.3             # m the landed soldier's feet are off the ground
 MOST_TANK_OFF = 0.1         # m the tank left at the start moved meanwhile
 CREEP_S = 240               # one ground's creep probe: the player put down, two tanks, src/creep_probe_logic.h Milliseconds()
 CREEP_MPS, CREEP_DPS = 0.001, 0.1   # a tank faster than either creeps (the shift stage's: 0.009 m/s; one put to rest: 0)
-CREEP_SWITCHES = {'drive': 'ground_drive.cpp 的履带档位 k', 'steps': 'modules.cpp RunVehicle 的各模块逐车步骤', 'heavy': 'physics.cpp 的车体 HEAVY 材质',
-                  'quality': 'body_quality.cpp 的车体碰撞质量', 'workers': 'havok_mt.cpp 的多线程物理', 'pose': 'frame_rate_objects.cpp 的插帧摆位'}
-CREEP_ORDER = ('home', 'home_all', 'base', 'drive', 'steps', 'heavy', 'quality', 'base', 'workers', 'pose', 'all', 'base', 'further', 'home')
-CREEP_AWAY = {'home': 0.0, 'home_all': 0.0, 'further': 27648.0}   # m; every other: 9216
+CREEP_SWITCHES = {'stab': 'stab.cpp / turretcam.cpp 的炮塔稳定与镜头瞄准', 'autoturret': 'EDF6AutoTurret 对 403 / 404 的逐帧接管'}
+CREEP_ORDER = ('home', 'stab', 'autoturret', 'all', 'home', 'rest', 'all_rest', 'home', 'away', 'further', 'home')
+CREEP_AWAY = {'away': 9216.0, 'further': 27648.0}   # m; every other where the tanks were put
 LEAST_WAVES = 4             # tools/bigworld_mission.py: a, b and c, the transports, d
 FIRST = {'objects': 'SWOBJ request queued', 'track': 'SWRUN request queued', 'straight': 'SWRUN request queued',
          'shift': 'SWSHIFT request queued', 'place': 'SWRUN request queued', 'landing': 'SWRUN request queued',
@@ -179,18 +178,23 @@ def _creep_verdict(tank: list[dict]) -> str:
         of.setdefault(p['cond'], []).append(creeps(p))
     if not any(any(v) for v in of.values()):
         return 'still under every condition: no creep here'
-    home = 'also where it was put' if all(of['home']) else 'at rest where it was put' if not any(of['home']) else 'where it was put only once of twice'
-    if not any(of['base']):
-        return f'at rest 9 km off, {home}; ' + ('creeps 27 km off: the distance' if of['further'][0] else 'no switch can be judged')
-    if not all(of['base']):
-        return f'comes and goes 9 km off with nothing off ({"/".join("creeps" if b else "rests" for b in of["base"])}), {home}: no switch can be judged'
+    if not any(of['home']):
+        far = [n for n in ('away', 'further') if of[n][0]]
+        return 'at rest where it was put; ' + (f'creeps {" and ".join(far)}: the distance' if far else 'no switch can be judged')
+    if not all(of['home']):
+        return f'comes and goes with nothing off ({"/".join("creeps" if b else "rests" for b in of["home"])}): no switch can be judged'
     stops = [n for n in CREEP_SWITCHES if not of[n][0]]
     if stops:
-        return f'creeps, {home}; STOPPED BY switching off ' + ', '.join(f'{n} ({CREEP_SWITCHES[n]})' for n in stops)
+        return 'creeps; STOPPED BY switching off ' + ', '.join(f'{n} ({CREEP_SWITCHES[n]})' for n in stops)
     if not of['all'][0]:
-        return f'creeps, {home}; no switch stops it by itself, all of them together do'
-    return f'creeps with everything of ours off, {home}: ' + ('the distance from the origin (float32), not a switch' if not any(of['home']) else
-                                                              'none of the switches')
+        return 'creeps; no switch stops it by itself, all of ours together do'
+    bare = next(p for p in tank if p['cond'] == 'all')
+    if not of['all_rest'][0]:
+        return (f'STOCK: creeps with everything of ours off, and rests once the turret\'s say is left out of the game\'s own test: the turret\'s hinges '
+                f'off their targets keep it awake (nothing else did in {bare["blocked"]} of {bare["ticks"]} ticks)')
+    kept = {'speed over 0.01 m/s': bare['fast'], 'spin over 0.0075 rad/s': bare['spinning'], 'turret alone': bare['blocked']}
+    return ('STOCK: creeps with everything of ours off, the turret\'s say left out too: the car\'s own step keeps the hull moving ('
+            + ', '.join(f'{k} {v}' for k, v in kept.items()) + f' of {bare["ticks"]} ticks)')
 
 
 def creep(rows: list[str]) -> tuple[list[str], list[str]]:
@@ -218,20 +222,24 @@ def creep(rows: list[str]) -> tuple[list[str], list[str]]:
             slope = next((p.get('slope') for p in (sa.parse(r, 'SWCREEP') for r in part if f'SWCREEP spot={name} at=' in r) if p), None)
             tank = [p for p in (sa.parse(r, 'SWCREEP') for r in part if 'SWCREEP n=' in r and f' tank={name} ' in r) if p]
             if [p.get('cond') for p in tank] != list(CREEP_ORDER) or not all(
-                    _finite(p.get(k)) for p in tank for k in ('moved', 'turned', 'ms', 'x', 'path', 'lin', 'ang', 'ticks', 'awake', 'physics', 'step')):
+                    _finite(p.get(k)) for p in tank for k in ('moved', 'turned', 'ms', 'x', 'path', 'lin', 'ang', 'ticks', 'awake', 'physics', 'step', 'fast', 'spinning', 'blocked')):
                 why.append(f'{ground} {name}: {len(tank)} readable conditions, not the {len(CREEP_ORDER)} of the run in their order')
                 continue
-            lost = [p['cond'] for p in tank[1:] if abs(p['x'] - tank[0]['x'] - CREEP_AWAY.get(p['cond'], 9216.0)) > 50.0]
+            lost = [p['cond'] for p in tank[1:] if abs(p['x'] - tank[0]['x'] - CREEP_AWAY.get(p['cond'], 0.0)) > 50.0]
             if lost:
                 why.append(f'{ground} {name}: the tank did not stand where {", ".join(lost)} wants it (the worlds were not moved)')
                 continue
             lines.append(f'{ground} {name} (slope {slope} deg)')
             for p in tank:
                 p['mps'], p['dps'] = p['moved'] * 1000.0 / p['ms'], abs(p['turned']) * 1000.0 / p['ms']
-                lines.append(f'  {p["cond"]:9}{CREEP_AWAY.get(p["cond"], 9216.0) / 1000:5.1f} km {p["mps"] * 1000:9.3f} mm/s {p["dps"]:8.3f} deg/s  '
+                lines.append(f'  {p["cond"]:9}{CREEP_AWAY.get(p["cond"], 0.0) / 1000:5.1f} km {p["mps"] * 1000:9.3f} mm/s {p["dps"]:8.3f} deg/s  '
                              f'path {p["path"] * 1000:8.2f} mm  max {p["lin"]:.4f} m/s {p["ang"]:.4f} rad/s  awake {p["awake"]}/{p["ticks"]} '
-                             f'turret {p.get("turret")} stick {p.get("input")} wheels {p.get("wheels")} traction {p.get("traction")} '
+                             f'turret {p.get("turret")} kept up by speed {p["fast"]} spin {p["spinning"]} turret alone {p["blocked"]} stick {p.get("input")} wheels {p.get("wheels")} traction {p.get("traction")} '
                              f'spin/tick physics {p["physics"]:+.5f} step {p["step"]:+.5f}')
+            for h in (sa.parse(r, 'SWCREEP hinge') for r in part if f' of={name} ' in r):
+                if h and h.get('cond') in ('home', 'all') and h.get('type'):
+                    lines.append(f'    {h["cond"]:5} hinge {h.get("hinge")} type {h.get("type")}: off its target {h.get("moving")} ticks, mean '
+                                 f'{h.get("off_mean")} most {h.get("off_most")} rad, axis rate at most {h.get("rate_most")}')
             said[ground, name] = _creep_verdict(tank)
     lines += [f'=> {g} {n}: {v}' for (g, n), v in said.items()]
     return why, lines

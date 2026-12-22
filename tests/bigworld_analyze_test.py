@@ -204,11 +204,12 @@ def creep(stock=True, slope=True, cut=0, unmoved=False, **moving):
                 if tank == 'slope' and not slope:
                     continue
                 on = moving.get(f'{ground}_{tank}', lambda c, n: False)(cond, ba.CREEP_ORDER[:i].count(cond))
-                away = 0.0 if unmoved else ba.CREEP_AWAY.get(cond, 9216.0)
+                away = 0.0 if unmoved else ba.CREEP_AWAY.get(cond, 0.0)
                 rows.append(f'3 SWCREEP n={i} cond={cond} tank={tank} off=0x0 away={away:.0f} ticks=360 ms=6000 x={x + away:.4f} y=1.0000 z=1.0000 '
                             f'moved={0.054 if on else 0.0:.5f} rose=0.00000 path={0.3 if on else 0.0:.5f} turned={-2.0 if on else 0.0:.4f} '
-                            f'lin=0.04000 ang=0.01000 physics=0.000100 step=-0.000100 awake={360 if on else 5} turret=0 input=0 wheels=8..8 gear=0 traction=1.000')
-        rows.append('4 SWCREEP done conditions=14')
+                            f'lin=0.04000 ang=0.01000 physics=0.000100 step=-0.000100 awake={360 if on else 5} turret=0 fast=40 spinning=20 blocked=300 input=0 wheels=8..8 gear=0 traction=1.000')
+                rows.append(f'3 SWCREEP hinge cond={cond} of={tank} hinge=1 type=2 moving=360/360 off_mean=0.002 off_most=0.003 rate_most=0.0 target=0.1 measured=0.1')
+        rows.append('4 SWCREEP done conditions=11')
     return rows[:len(rows) - cut]
 
 
@@ -217,22 +218,22 @@ def said(ground, **k):
     return why, next((x for x in lines if x.startswith(f'=> {ground}')), '')
 
 
-AWAY = lambda c, n: not c.startswith('home')   # noqa: E731
+AWAY = lambda c, n: c in ('away', 'further')   # noqa: E731
 why, got = said('streamed level')
 check(why == [] and 'no creep here' in got, f'nothing creeps: {got}')
 why, got = said('streamed level', streamed_level=AWAY)
-check(why == [] and 'at rest where it was put' in got and 'float32' in got, f'the distance alone: {got}')
+check(why == [] and 'at rest where it was put' in got and 'the distance' in got, f'the distance alone: {got}')
 for switch in ba.CREEP_SWITCHES:
-    why, got = said('stock slope', stock_slope=lambda c, n, s=switch: c not in (s, 'all', 'home_all'))
+    why, got = said('stock slope', stock_slope=lambda c, n, s=switch: c not in (s, 'all', 'all_rest'))
     check(why == [] and f'STOPPED BY switching off {switch} (' in got and got.count('(') == 1, f'{switch}: {got}')
-why, got = said('streamed slope', streamed_slope=lambda c, n: not c.endswith('all'))
-check(why == [] and 'all of them together' in got, f'only all together: {got}')
+why, got = said('streamed slope', streamed_slope=lambda c, n: not c.startswith('all'))
+check(why == [] and 'all of ours together' in got and 'STOCK' not in got, f'only all together: {got}')
+why, got = said('streamed slope', streamed_slope=lambda c, n: not c.endswith('rest'))
+check(why == [] and 'STOCK' in got and 'hinges off their targets' in got and '300 of 360' in got, f'the game\'s own, the turret alone: {got}')
 why, got = said('streamed slope', streamed_slope=lambda c, n: True)
-check(why == [] and 'none of the switches' in got and 'float32' not in got, f'everywhere, everything off: {got}')
-why, got = said('streamed slope', streamed_slope=lambda c, n: c == 'base' and n == 1)
-check(why == [] and 'comes and goes' in got and 'STOPPED' not in got, f'one base of three: {got}')
-why, got = said('streamed level', streamed_level=lambda c, n: c == 'further')
-check(why == [] and 'creeps 27 km off' in got, f'only further off: {got}')
+check(why == [] and 'STOCK' in got and 'speed over 0.01 m/s 40' in got, f'the game\'s own, the hull: {got}')
+why, got = said('streamed slope', streamed_slope=lambda c, n: c == 'home' and n == 1)
+check(why == [] and 'comes and goes' in got and 'STOPPED' not in got and 'STOCK' not in got, f'one home of four: {got}')
 check(said('streamed level', slope=False)[0] == [], 'no slope round the player is no failure')
 for what, k in (('no stock ground', {'stock': False}), ('cut short', {'cut': 3}), ('the worlds never moved', {'unmoved': True})):
     check(bool(ba.creep(creep(**k))[0]), f'creep: {what}')
@@ -242,9 +243,9 @@ lines, ok = ba.judge(rows, {'creep': {'rows': [0, len(rows)], 'why': None}}, ('c
 check(ok and lines[0] == 'PASS creep' and any(x.lstrip().startswith('=> streamed level') for x in lines), 'the creep stage judged')
 with open(os.path.join(HERE, '..', 'src', 'creep_probe_logic.h'), encoding='utf-8') as f:
     header = f.read()
-table = re.findall(r'\{"(\w+)",\w+,(\w+)\}', header)
+table = re.findall(r'\{"(\w+)",[\w|]+,(\w+)\}', header)
 metres = {'0': 0.0, **{k: float(v) for k, v in re.findall(r'(kAway|kFurther)=([\d.]+)', header)}}
-check([n for n, _ in table] == list(ba.CREEP_ORDER) and all(metres[a] == ba.CREEP_AWAY.get(n, 9216.0) for n, a in table), 'the conditions are the plugin\'s')
+check([n for n, _ in table] == list(ba.CREEP_ORDER) and all(metres[a] == ba.CREEP_AWAY.get(n, 0.0) for n, a in table), 'the conditions are the plugin\'s')
 
 # --- the run script, no game ---
 import bigworld_mission

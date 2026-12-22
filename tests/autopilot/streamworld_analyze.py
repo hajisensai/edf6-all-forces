@@ -239,6 +239,18 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         if m:
             flown = float(m.group(1))
     probes = [p for p in (parse(r, 'SWPROBE') for r in rows) if p]
+    # A sample whose ray met something else first (its SWOVER row, right after it: the body, and the rays' next hits under it): what the
+    # ray met is listed, and the ground is judged by the hit under it, by the same rule. No row, or no block under it: no ground.
+    standing = []
+    for i, r in enumerate(rows):
+        p = parse(r, 'SWPROBE')
+        x = parse(rows[i + 1], 'SWOVER') if p and p.get('pool') == 0 and i + 1 < len(rows) else None
+        if x and x.get('slot') == -1 and x.get('under_pool') == 1 and _finite(x.get('under')) and (x.get('x'), x.get('z')) == (p.get('x'), p.get('z')):
+            standing.append((p, x))
+    for p, x in standing:
+        for q in probes:
+            if (q.get('t'), q.get('s')) == (p.get('t'), p.get('s')):
+                q['ray'], q['pool'] = x['under'], 1
     roofs = [p for p in probes if place and p.get('pool') == 0 and standing_on(p)]
     ground = [p for p in probes if p not in roofs]
     no_ground = [p for p in ground if p.get('pool') != 1 or not _finite(p.get('ray'))]
@@ -427,7 +439,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         why.append(f'a focus\'s block live {worst_late:.0f} ms after the focus wanted it > {MOST_LATE_MS:.0f} ms')
     crashed = crash(rows)
     why = crashed + why
-    return {'why': why, 'pass': not why, 'roofs': len(roofs), 'crash': crashed, 'samples': len(probes), 'flown': flown, 'ray_surface': worst_ray,
+    return {'why': why, 'pass': not why, 'over': [x for _, x in standing], 'roofs': len(roofs), 'crash': crashed, 'samples': len(probes), 'flown': flown, 'ray_surface': worst_ray,
             'ray_sample': max(ray_sample, default=math.nan), 'half': half, 'p99_ms': cost, 'max_ms': max(ms, default=math.nan),
             'digs': len(digs), 'passes': sum(len(v) for v in visits.values()), 'sink': worst_sink, 'memory': memory,
             'fly_mb': fly_grew, 'fly_secs': fly_secs, 'late_ms': worst_late,
@@ -540,6 +552,9 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
                      f'{x.get("frame_ms")} ms frame (same frame {x.get("same_frame")})')
     if result.get('jumps'):
         lines.append(f'warps: {result["jumps"]}, at most {result["jump_drop"]:.4f} m under where the soldier was put')
+    for x in result.get('over', []):
+        lines.append(f'over the ground, not it: body {x.get("body")} flags {x.get("flags")} at ({x.get("x")}, {x.get("z")}), top {x.get("top")}, '
+                     f'box {x.get("box")}, nearest object {x.get("object")} {x.get("object_off")} m off; the block under it at {x.get("under")}')
     if result.get('roofs'):
         lines.append(f'{result["roofs"]} samples over a roof or a tree')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
