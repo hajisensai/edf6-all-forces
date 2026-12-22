@@ -1179,7 +1179,7 @@
     {"name":"part-306","offset":1283457024,"length":2493276,"sha256":"dab8da0bfa552835677fdbb3d9cb7c40900e2f9ac2b14a7a2ba39ab63a096d1c"}
   ]}
   ],
-  "overlay": {"sha256":"728dc7eb1d7936100cc4ca7e9d196441cf45463a9ce5ba157de04e2e9b7d56b9","size_bytes":39610174,"url":"/api/ci/release-models/728dc7eb1d7936100cc4ca7e9d196441cf45463a9ce5ba157de04e2e9b7d56b9.zip"},
+  "overlay": {"sha256":"45faa821322c9201b2b335f93534df9c63b5771f28f200add22db24dec9f5643","size_bytes":48602707,"url":"/api/ci/release-models/45faa821322c9201b2b335f93534df9c63b5771f28f200add22db24dec9f5643.zip"},
   "files": [
     {"path":"models/arsenal_bird/SOURCE.txt","size_bytes":1069,"sha256":"d7b2a3d22c71457df9604ef865a5821112b21530357c3be0000f6e213b41886e","source":"overlay"},
     {"path":"models/arsenal_bird/arsb_df.png","size_bytes":1532289,"sha256":"3d324a597dfa50be5c895d8322da98166133a707cf703c1951912d593fb3afc4","source":"overlay"},
@@ -1485,7 +1485,7 @@
     {"path":"models/mushroom_district/district.glb","size_bytes":2936884,"sha256":"011d4b3feccf7793c32515986a8861990bdac9655db7afdf4ed61daa1a3cb454","source":"repo"},
     {"path":"models/mushroom_district/map.json","size_bytes":882,"sha256":"3018294011d4ccf18a840f8b415696f5d57d98819d33fd14058b93e519295ce2","source":"repo"},
     {"path":"models/mushroom_district/mission.dds","size_bytes":48528,"sha256":"381ea22c2f660bf9c731828c5f0ae694288581a34f3b5229d7c92a53e977ac68","source":"repo"},
-    {"path":"models/mushroom_district/mushroom.glb","size_bytes":9894208,"sha256":"dd14e79b32bcfba377894c21c53bf935176d12e7a920332be753d5c4aea680e2","source":"repo"},
+    {"path":"models/mushroom_giant/mushroom.glb","size_bytes":10417308,"sha256":"59c82a1c06b8803273e0f67b710f0add00c152626a124fb9001e2c49d02a64ea","source":"overlay"},
     {"path":"models/real_jets/SOURCE.txt","size_bytes":2441,"sha256":"3b0cc3b4b8fd0ab0637592d3084be961d4f7153f9fff9af987190870e8173466","source":"overlay"},
     {"path":"models/real_jets/a10.mtl","size_bytes":78,"sha256":"ccc2c66e9c355853352c52ab2fa9d130dd891708e56f6eff4e57ecbb2aecb5b1","source":"overlay"},
     {"path":"models/real_jets/a10.obj","size_bytes":4362112,"sha256":"03bc88a003356ebb1c11536479605890e83c3e3954121883123d06cd831dd870","source":"overlay"},

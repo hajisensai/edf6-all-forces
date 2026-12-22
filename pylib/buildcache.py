@@ -42,7 +42,7 @@ MODEL_INPUTS.update({key: xm_units.folder(key) for key in XMORPH})
 # every install before (the vehicles' collision fitting and textures: 99 to 175 s of an unchanged reinstall, 2026-12-02).
 ZW_GROUPS = ('zwclass', 'airraider', 'zwvehicle')
 GROUPS += ('mushroom_district',)
-MODEL_INPUTS['mushroom_district'] = 'mushroom_district'
+MODEL_INPUTS['mushroom_district'] = ('mushroom_district', 'mushroom_giant')
 GROUPS += ZW_GROUPS
 COCKPIT_GROUPS += ('zwvehicle',)
 MODEL_INPUTS['zwvehicle'] = ('wt_hstvl', 'wt_m247', 'wt_mbt70')
