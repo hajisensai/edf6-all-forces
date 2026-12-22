@@ -102,6 +102,13 @@ void OnlineRoomAndPvpAndChat() {
     Check(ClickAt(v,rw::geo::Kick(1)).kind==rw::ActionKind::none,"踢出 asks first");
     const rw::Action kick=ClickAt(v,rw::geo::Kick(1));
     Check(kick.kind==rw::ActionKind::kickMember && kick.memberIndex==1,"host kick targets member 1");
+    // asked about member 1, who leaves before the second press: the next member moved into his row is asked about anew
+    ClickAt(v,rw::geo::Kick(1));
+    const rv::Row left=panel.row[1];
+    panel.row[1]=panel.row[2];
+    Check(ClickAt(v,rw::geo::Kick(1)).kind==rw::ActionKind::none,"another member in the row asked about: not put out by the second press");
+    panel.row[1]=left;
+    ClickAt(v,rw::geo::kCopy);
 
     // Inline PvP 7x7 custom relation matrix click flips ally -> enemy
     const rw::Action rel=ClickAt(v,rw::geo::Relation(0,1));

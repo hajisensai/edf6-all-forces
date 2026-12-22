@@ -158,6 +158,8 @@ public:
         const Input& in=*k.in;
         const bool* press=k.press;
         at_.See(in);
+        // someone left or joined since the first press: the row is another member's now
+        if(kickAsk_>=0 && (kickAsk_>=Members() || std::wcscmp(data_->panel->row[kickAsk_].name,kickName_)))kickAsk_=-1;
         if(typing_)return TypingFrame(in,press);
         Spot all[kSpotsMost];
         const int n=Spots(all);
@@ -219,6 +221,7 @@ private:
     const Data* data_=nullptr;
     int memTop_=0,chatBack_=0;   // chatBack_: how many of the newest lines are scrolled away
     int kickAsk_=-1;             // the member asked about once: a second press puts him out
+    wchar_t kickName_[kTextMost]{};   // his row's name then
     bool typing_=false,keys_=false;   // keys_: the cursor was moved by the keys (drawn)
     Spot cursor_{};
     ui::Pointer at_;
@@ -289,7 +292,7 @@ private:
         case Do::join:
         case Do::paste:pending_.kind=ActionKind::pasteInvite;break;
         case Do::kick:
-            if(asked!=s.arg){kickAsk_=s.arg;break;}
+            if(asked!=s.arg){kickAsk_=s.arg;CopyText(kickName_,kTextMost,d.panel->row[s.arg].name);break;}
             pending_.kind=ActionKind::kickMember;pending_.memberIndex=s.arg;
             break;
         case Do::leave:pending_.kind=ActionKind::leaveRoom;break;
