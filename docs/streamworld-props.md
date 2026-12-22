@@ -157,7 +157,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 
 `--place sakae` 在那个真实地点上跑同一套（`tests/autopilot/streamworld_place.py` 现场生成它的楼和树，跑完还原），不用测试生成器的物件；另外判地点自己的那些行。
 
-- 装：测试场（`testrange/gen.py`，地图 `AF_STREAM_RANGE`）须先装好；测试生成器的 `AF_STREAM_RANGE.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `BigWorld=6000 StreamWorldProps=1`（近处半径用默认 500 m）。
+- 装：测试场（`testrange/gen.py`，地图 `AF_STREAM_RANGE`）须先装好；测试生成器的 `AF_STREAM_RANGE.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `StreamWorldProps=1`（物理世界由地图自动定）（近处半径用默认 500 m）。
 - 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：只挑**跑道回收过的块**里的单栋（一直在场的中心块不会再回收，被毁的楼就没有重放可看；不够 N + M 个单位时每秒再试，最多等 180 s，`SWPTEST armed ... waited_ms= candidates=`），对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max= tick_p99_us= tick_max_us= slow= slow_tick= slow_worker= worker_frames=`（ms，每帧 tick 间隔；插件 tick 按阶段 setup / prefetch / batch / leases / attach / blocks / summary 计时，slow＝> 50 ms 的帧，slow_tick＝其中本插件 tick 超 4 ms 的，slow_worker＝其中构建线程在跑的；tick 超 4 ms 时另记 `SWPTEST tick worst` 各阶段 µs；> 200 ms 的帧逐帧记 `SWPTEST stall ms= tick_us= worker= top=`）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max= jump_frames=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度；在这一 tick 的挂接之后数，和这一帧的绘制一致——发布当 tick 就挂齐的预取块不算缺；跳跃后 10 s 内的帧不算在内，另记）、`SWPTEST watch id= st= ... fell= want= dist=`（探针打过的每个 id：所在项的状态、本帧是否想挂、物件自己的占地盒到前瞻线段的距离——按表里的物件量，块记录不在（st=-1）也量；只有没有玩家时 dist=-1）；每次跳跃 10 s 后（或下一次跳跃时）记 `SWPTEST jump d= missing_frames= missing_ms= cut=`（missing_ms：跳跃到最后一帧缺栋的时间；cut＝下一跳时仍缺）。
 - 只保留本次启动的日志段（`build/streamworld_props_run.log`），崩溃报 CRASH 行。
 
@@ -176,6 +176,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
+| 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state` |
 | 走位 | `SWPTEST path` 的 walkers > 0、arrived = walkers、inside = 0（下文） |
 | 卡住 | 最后一条 summary 的 stuck = 0 |
 
@@ -231,11 +232,13 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 
 **跑 2（2026-12-14）的帧时间**：11 个窗口 p99 > 50 ms（74.6–585.9 ms），但 µs 预算没失守：summary 的 `worst_frame_us`（AttachStep 一帧的挂接耗时）全程最高 808 µs；各窗 p99 与 obstacles_in / attached / far_in 都不相关（0 挂接的窗 p99 347 / 173 ms，165 次障碍登记的窗 21 ms）；未分级的跑 1（7068f5a2，无障碍）同样有 7 窗 > 50 ms（61–280 ms）、37 帧 > 200 ms（跑 2 78 帧），游戏当时在后台低优先级运行。预算只管挂接，tick 其余阶段与构建线程当时没计时，所以无从判定；现在逐阶段计时、逐帧记 stall，由分析器按上表判归属。
 
-## 9. 生成楼的逐层坍塌（SWPR v4，2026-12-15，离线验证，未实测）
+## 9. 生成楼的逐层坍塌（SWPR v4，2026-12-15，离线验证，未实机）
+
+实机判据已自动化：`probe swprops storeys=1` 和 `probe swobj row=sample shot=1`，都在 `tests/autopilot/bigworld_run.py` 里（`docs/streamworld-re.md` §14.7），还没跑过。跑 2 有 11 个窗口 p99 74.6–585.9 ms，当时插件自己最慢一帧 0.8 ms，没有分阶段计时所以归因不了；之后加了计时和归因规则，同一条命令复验。
 
 生成的真实建筑每层（slab，≤ 12 个，层多时并层）一个部件，模板带一份**结构**：一个 DSTR 模型（`building_structure_data.h` `ParseModel` 的布局：u32 部件 / 接触 / 支撑点 / 锚点数，再四个数组），插件已有的逐层坍塌（`building_structure_runtime`：支撑检查 → 裂 → 按高度分批放下 → 粉尘 / 震屏 / 联机）就跑在它上面。
 
 - **格式规则**（`streamworld_props_logic.h` `detail::StoreyStructure`，`pylib/streamworld_props.py` `structure_problems` 同一套）：模型部件 k = 模板部件 k，部件数相等（≥ 2）；只有部件 0 接地；接触恰好 n − 1 条，第 k 条是「k 托 k + 1」（`kACarriesB`），各 ≥ 3 个支撑点；没有视觉部件、没有锚点；每个部件的 MAPO 模式 = 模板部件 kind 的低 16 位且是 type 0 壳（插件拆成独立记录 0x0102）。远景模板不许带结构。上限 64 KB。生成：`swp.storey_structure(storeys, contacts, kinds)`。
 - **楼标识**：Preload 的记录号（+0x3C）是本机的 `map.records + 槽位`，各机不同。插件内按它查：`streamworld_props.h` `StreamPropBuildingOf(记录)` 给 {模型, 已建层数, 物件 id}（任意线程：Preload ctor 在工作线程上），`StreamPropRecordOf(id)` 反查，`StreamPropObject(记录)` 取对象强引用（游戏线程，给 `LockBuilding`；流式物件不在 MapMgr+0x140）。登记从 LayOut / Relay（造 Preload 之前）到 FreeItem；对象换了（PlaceOne 造了新的）或放掉时调 `BuildingRecordGone` 清掉该记录的 collapses / pending / holds。
-- **联机**：BULD v3 的楼标识是 u64：原版记录 + 1，流式楼 2^63 | 物件 id（`BuildingId` / `BuildingRecord`）。房主发、客人收到后映射回本机记录；客人那栋没铺（块不在）时日志行等着，推送的效果 / 碎裂丢掉（日志行随后会到）。房间协议 62，旧版本由房间协议拒之门外。
+- **联机**：BULD v3 的楼标识是 u64：原版记录 + 1，流式楼 2^63 | 物件 id（`BuildingId` / `BuildingRecord`）。房主发、客人收到后映射回本机记录；客人那栋没铺（块不在）时日志行等着，推送的效果 / 碎裂丢掉（日志行随后会到）。房间协议 62 起（现为 64），旧版本由房间协议拒之门外。
 - **终态**（`BuildFor`）：带结构的模板从最低一个断掉的层往上全部不建（坍塌的终态，块回收时还在下落的层也算倒了）；断的是第 0 层＝整栋 destroyed。所以重建的 omit 总是顶上几层，Preload 的部件 j 就是模板部件 j；运行时用「已建层数」把上面几层当作不在（无记录、不 present），房主更早发的这些层的日志行在客人那里直接算已完成，不会把楼判成「对不上」而整栋放给原版。断层由已有的 WatchStep（部件绘制位 → 状态事件，房主判定）记下，各机按同一状态重建。
