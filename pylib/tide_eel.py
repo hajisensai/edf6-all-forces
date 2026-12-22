@@ -192,7 +192,8 @@ def texture(mat):
         return texfile.solid_dxt1(tuple(rgb.tolist()))
     x,y = np.indices((256,256))/256
     # Small overlapping skin folds, with a wet highlight at the rim of each scale.
-    ridge = np.cos(2*math.pi*(10*x+.18*np.cos(2*math.pi*20*y)))
+    cos = np.vectorize(math.cos)   # numpy's own is dispatched by CPU: every machine must build the same file
+    ridge = cos(2*math.pi*(10*x+.18*cos(2*math.pi*20*y)))
     noise = np.random.default_rng(84).normal(0,.045,x.shape)
     gain = 1+noise+.14*ridge+.18*np.maximum(0,ridge)**10
     pixels = np.empty((256,256,4),np.uint8)
