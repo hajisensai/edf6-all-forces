@@ -19,6 +19,7 @@
 #include "streamworld_objects.h"
 #include "streamworld_objects_logic.h"
 #include "building_structure_runtime.h"
+#include "cull_queue.h"
 #include "camcorder.h"
 #include "camcorder_capture.h"
 #include "debug_spawn.h"
@@ -378,8 +379,12 @@ bool MakePreload(Slot& s,const Map& map) noexcept {
     return out.ptr!=nullptr;
 }
 
+// What the worker's Preloads register with umbra (cull_queue.h): run once the worker is done, dropped when the run is stopped.
+cullqueue::Queue workerCulling;
+
 DWORD WINAPI BuildThread(void* arg) {
     Job* const job=static_cast<Job*>(arg);
+    const cullqueue::Take own(workerCulling);
     alignas(16) unsigned char router[mappacks::kRouterSize]{};
     job->router=mappacks::RouterUp(router);
     if(job->router) {
@@ -572,6 +577,7 @@ void Stop(const char* why) noexcept {
     if(run.worker) {
         WaitForSingleObject(run.worker,INFINITE);
         CloseHandle(run.worker);
+        cullqueue::Drop(workerCulling);
     }
     run.worker=nullptr;
     DropHeld();
@@ -1278,6 +1284,7 @@ void WorkerStep() noexcept {
     WaitForSingleObject(run.worker,INFINITE);
     CloseHandle(run.worker);
     run.worker=nullptr;
+    cullqueue::Run(workerCulling);
     if(!run.job.router){Stop("the worker's Havok memory router could not be set up");return;}
     DropHeld();
     LogBuilt("worker");
@@ -1644,6 +1651,7 @@ void ResetStreamWorldObjects() noexcept {
         WaitForSingleObject(run.worker,INFINITE);
         CloseHandle(run.worker);
         run.worker=nullptr;
+        cullqueue::Drop(workerCulling);
     }
     // What is still out belongs to the ended map's scene now (Stop's note); a new run starts clean. The preflight's held
     // resources too: their cache may be gone with the map, so they are not let go into it.

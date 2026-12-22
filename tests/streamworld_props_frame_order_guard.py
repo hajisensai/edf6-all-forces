@@ -118,6 +118,16 @@ check('TryClose(' not in srcscan.code(srcscan.function(packs, 'Release') or 'Try
 # A name's first hit loads its model or collision: the build worker's, not StartBatch's.
 check(srcscan.order(srcscan.function(src, 'BuildThread') or '', 'RouterUp', 'Gate', 'MakePreload', 'RouterDown'),
       'the build worker finds the batch\'s names (Gate) under its router, before the Preloads')
+# What the worker's Preloads register with umbra goes into a queue of its own, run once the batch is over: the steps' run of the
+# game's queue reads a command before its writer has filled it, or drops it (src/cull_queue.h, tests/cull_queue_test.cpp).
+for file in ('streamworld_props.cpp', 'streamworld_objects.cpp'):
+    code = srcscan.code(open(os.path.join(ROOT, 'src', file), encoding='utf-8').read())
+    check(srcscan.before(srcscan.code(srcscan.function(code, 'BuildThread') or ''), 'cullqueue::Take own(', 'MakePreload('),
+          f'{file}: the worker queues its culling registrations apart')
+check(srcscan.before(srcscan.code(srcscan.function(src, 'BatchDone') or ''), 'WaitForSingleObject(', 'cullqueue::Run(', 'FreeItem('),
+      'BatchDone registers the batch once the worker is over, before any of it is let go')
+check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
+      'nothing is built on the worker without its own queue')
 check(not srcscan.calls(srcscan.function(src, 'StartBatch'), 'Gate'), 'StartBatch loads nothing on the game thread')
 check(srcscan.calls(watch, 'WatchShare'), 'WatchStep reads a share of the block a tick, not all of it in one')
 # The packs of the start are asked as the mission loads, and let go only once the blocks hold their own.

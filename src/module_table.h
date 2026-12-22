@@ -36,6 +36,7 @@
 #include "streamworld.h"
 #include "streamworld_objects.h"
 #include "streamworld_props.h"
+#include "cull_queue.h"
 #include "map_packs.h"
 #include "insect_effects.h"
 #include "highcam.h"
@@ -319,6 +320,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStreamWorld,"stream world",nullptr) \
     M(kStreamWorldObjects,"stream world objects",nullptr) \
     M(kStreamWorldProps,"stream world props",nullptr) \
+    M(kCullQueue,"cull queue",kLoadOnly) \
     M(kMapPacks,"map packs","its hooks set once at load; an open pack is its user's (Request / Release), across missions") \
     M(kBlastWave,"blast wave",nullptr) \
     M(kBlastEffects,"blast effects",nullptr) \
@@ -592,6 +594,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kMission,Id::kMission,&Install<&InstallMission>},         // the mission's start (ResetAll, the preloads) and a trigger of the per-frame hooks
     // after the mission's: its scene-end hook lets the groups go (refused without it)
     {IP::kMission,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_<KK>_ textures from the per-map pool groups Mods/MAP/_SHARED_<KK>.RAB (ini TexturePool; texture_pool.cpp)
+    {IP::kMission,Id::kCullQueue,&Install<&cullqueue::Install>},   // a build worker's culling registrations kept apart from the steps' (cull_queue.h)
     {IP::kMission,Id::kMapPacks,&Install<&mappacks::InstallMapPacks>},   // the map resource lookup's 40 calls: extra packs found on a miss (map_packs.h)
     {IP::kMission,Id::kLoadout,[](const LoadContext& c) noexcept {InstallLoadout(c.iniPath);}},
     {IP::kMission,Id::kAirstrikes,[](const LoadContext&) noexcept {Log("AIRSTRIKE takeovers=%d",InstallAirstrikes());}},

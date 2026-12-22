@@ -21,6 +21,7 @@
 #include "ai_obstacle.h"
 #include "building_structure_runtime.h"
 #include "config.h"
+#include "cull_queue.h"
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "frame_pacing.h"
@@ -179,6 +180,7 @@ struct Job {
     std::vector<Item*> items;
     std::vector<Block*> owners;       // each item's block (inJob)
     std::vector<mappacks::Ref> held;  // the names' cache hits (Gate, the worker's), held until the Preloads are built
+    cullqueue::Queue culling;         // what its Preloads register with umbra: the worker's until done, then run (BatchDone)
     ms::Map map;
     std::atomic<bool> done{false};
     bool router=false;
@@ -931,6 +933,7 @@ bool Gate(const std::vector<Item*>& items,const ms::Map& map) {
 
 DWORD WINAPI BuildThread(void* arg) {
     Job* const j=static_cast<Job*>(arg);
+    const cullqueue::Take own(j->culling);
     alignas(16) unsigned char router[mappacks::kRouterSize]{};
     j->router=mappacks::RouterUp(router);
     if(j->router) {
@@ -989,6 +992,7 @@ void BatchDone(const ms::Map& map) noexcept {
     WaitForSingleObject(worker,INFINITE);
     CloseHandle(worker);
     worker=nullptr;
+    cullqueue::Run(job.culling);   // before any of them is attached or let go: a Preload retired is one registered
     for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
     job.held.clear();
     for(std::size_t i=0;i<job.items.size();++i) {
@@ -1406,6 +1410,7 @@ void LetGoAll(const char* why) noexcept {
         WaitForSingleObject(worker,INFINITE);
         CloseHandle(worker);
         worker=nullptr;
+        cullqueue::Drop(job.culling);
         job.items.clear();job.owners.clear();
         for(mappacks::Ref& h:job.held)h=mappacks::Ref{};
         job.held.clear();
@@ -1959,6 +1964,11 @@ void StreamWorldPropsTick() noexcept {
         if(!ms::PrintsOk("SWPROP") || !mappacks::Installed()) {
             refused=true;
             Log("SWPROP refused: %s",mappacks::Installed() ? "the map placement code differs" : "the extra packs' hooks are not in");
+            return;
+        }
+        if(!cullqueue::Installed()) {
+            refused=true;
+            Log("SWPROP refused: the culling queue is not taken (cull_queue.h), a Preload built on the worker would race the steps' run of it");
             return;
         }
         if(!HookCollapse()){refused=true;return;}
