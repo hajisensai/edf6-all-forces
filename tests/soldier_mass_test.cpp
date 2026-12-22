@@ -29,14 +29,15 @@ struct World {
         Put<void*>(context,0x58,world);
         Put<const void*>(world,0x18,image+0x18BC740);
         Put<void*>(world,0x38,bodies);Put<unsigned>(world,0x40,kBodies);
-        Put<void*>(world,0x90,masses);Put<void*>(world,0x178,motions);
+        Put<void*>(world,0x90,masses);Put<void*>(world,0x178,motions);Put<unsigned>(world,0x180,kBodies);
     }
     float Mass(unsigned id) const { return At<float>(masses[id&0xFFFFFF],0); }
     float MotionMass(unsigned id) const { return At<float>(motions[id&0xFFFFFF],0x44); }   // the stand-in's: what the solver has
 };
 World* world=nullptr;
 unsigned nextId=0;          // the id the next body made gets
-bool nextStill=false;       // ...without a motion
+constexpr unsigned kOwnMotion=~1u;
+unsigned nextMotion=kOwnMotion;   // ...and its motion's number (kOwnMotion: one of its own)
 int writes=0,lastMode=-1;
 unsigned lastId=0;
 // 0xE4FF50 as the game's: the table, and for a dynamic body its motion.
@@ -57,14 +58,29 @@ void* __fastcall StockMakeBody(void* walk,void* where,const void* cinfo) {
     const float mass=At<float>(cinfo,0x34);
     Check(where==world->context,"the body's creation gets the game's own arguments");
     Put<unsigned>(world->bodies[i],0x50,id);Put<unsigned>(world->bodies[i],0x54,2);
-    Put<unsigned>(world->bodies[i],0x80,nextStill ? 0x7FFFFFFFu : i);
+    Put<unsigned char>(world->bodies[i],0x88,1);
+    const bool own=nextMotion==kOwnMotion;
+    Put<unsigned>(world->bodies[i],0x80,own ? i : nextMotion);
     Put<float>(world->masses[i],0,mass);
-    Put<unsigned>(world->motions[i],0x48,nextStill ? 0xFFFFFFu : id);Put<float>(world->motions[i],0x44,mass);
+    Put<unsigned>(world->motions[i],0x48,own ? id : 0xFFFFFFu);Put<unsigned>(world->motions[i],0x4C,0);Put<float>(world->motions[i],0x44,mass);
     madeBodies.push_back(std::make_unique<Body>());
     auto* b=madeBodies.back()->bytes;
     Put<void*>(b,0x100,world->context);Put<unsigned>(b,0xF0,id);
     Put<void*>(walk,0x08,b);
     return walk;
+}
+
+// 0xDAE1B0 as the game's (boarding): out of the world, its motion out of the solver, all else as it was.
+void Remove(unsigned id) {
+    const unsigned i=id&0xFFFFFF;
+    Put<unsigned char>(world->bodies[i],0x88,0);
+    Put<unsigned>(world->motions[i],0x4C,0x7FFFFFFF);
+}
+// 0xE41C90 as the game's: the index in the id broken, the serial kept.
+void Destroy(unsigned id) {
+    const unsigned i=id&0xFFFFFF;
+    Remove(id);
+    Put<unsigned>(world->bodies[i],0x50,id|0xFFFFFF);Put<unsigned>(world->bodies[i],0x54,0);
 }
 
 // ---- the soldiers ----
@@ -117,14 +133,31 @@ void MakeBody(Soldier& s,unsigned id,float stock) {
     nextId=id;s.id=id;
     reinterpret_cast<void*(__fastcall*)(void*,void*,void*)>(image+kMakeBodyCtx-16)(s.bytes+0x680,world->context,cinfo);
 }
-// As 0x5A3F90: the lists emptied, the backpack records, then each weapon loaded.
+// The kit's kilograms by the formula alone.
+float Kit(std::initializer_list<Weapon> kit,float stock) {
+    float sum=0.0f;
+    for(const Weapon& w:kit)sum+=crewmass::KitKg(crewmass::RowOf(stock),w.rounds,w.damage,w.backpack);
+    return sum;
+}
+// 0x5A3F90's branch with weapons, on a person just made (its lists are empty): the backpack records, then each weapon
+// appended. Nothing is emptied.
 void Equip(Soldier& s,std::initializer_list<Weapon> kit) {
-    Put<void*>(s.bytes,0x1950,s.list);Put<std::uint64_t>(s.bytes,0x1960,0);
+    Put<void*>(s.bytes,0x1950,s.list);
     unsigned packs=0,i=0;
     for(const Weapon& w:kit){if(w.backpack)Put<unsigned>(s.records[packs++],0,i);++i;}
     Put<void*>(s.bytes,0x1A00,s.records);Put<std::uint64_t>(s.bytes,0x1A10,packs);
     for(const Weapon& w:kit)
         reinterpret_cast<AddWeaponFn>(image+kAddWeapon)(s.bytes,&w,nullptr);
+}
+// ...and its branch without: the lists emptied, no weapon made.
+void Unarmed(Soldier& s) {
+    Put<void*>(s.bytes,0x1950,s.list);
+    Put<std::uint64_t>(s.bytes,0x1960,0);Put<std::uint64_t>(s.bytes,0x1A10,0);
+}
+// The mass of a new person with the kit.
+float Made(unsigned id,float stock,std::initializer_list<Weapon> kit) {
+    Soldier s;MakeBody(s,id,stock);Equip(s,kit);
+    return world->Mass(id);
 }
 
 const Weapon kPa11{"PA-11 SLS",120,25.0f},kRaven{"M9 Raven",1000,250.0f},kEmerald{"ME4 Emerald",4,300.0f},kThermite{"M9 Thermite Round",4,15000.0f,true},
@@ -174,6 +207,7 @@ void Run() {
         Equip(s,c.kit);
         const float mass=w.Mass(c.id),kg=SoldierKg(s.bytes),coefficient=c.person/c.stock;
         std::printf("%-22s %11.0f -> %11.0f   %6.1f kg\n",c.name,c.stock,mass,kg);
+        Check(mass==crewmass::EffectiveMass(c.stock,Kit(c.kit,c.stock)),"every weapon counted once, from the stock mass");
         Check(mass>c.stock && kg>=c.least && kg<=c.most,"the weapons are in the collision mass");
         Check(Close(kg,coefficient*mass),"the kilograms are the class's share of that one mass");
         Check(w.MotionMass(c.id)==mass && lastMode==0,"the motion the solver uses goes with the table");
@@ -182,38 +216,43 @@ void Run() {
         Check(w.Mass(other.id)==mass,"every machine works out the same mass");
     }
 
-    Soldier s;
-    MakeBody(s,0x04000009,5000.0f);
-    Equip(s,{kPa11,kEmerald});
-    const float light=w.Mass(s.id);
-    Equip(s,{kRaven,kEmerald});
-    Check(w.Mass(s.id)>light,"a heavier rifle, a heavier soldier");
-    Equip(s,{kPa11,kEmerald});
-    Check(w.Mass(s.id)==light,"the first kit again: exactly the first mass");
-    const int before=writes;
-    for(int i=0;i<100;++i)Refresh(s.bytes);
-    Check(w.Mass(s.id)==light && writes==before,"worked out again and again: nothing adds up, nothing is written twice");
-    Put<float>(w.masses[9],0,1.0f);Refresh(s.bytes);
-    Check(w.Mass(s.id)==light,"a mass the game set back gets the kit again, from the stock mass");
-    Put<int>(s.guns[s.guns.size()-2]->bytes,0xBE8,1);Refresh(s.bytes);
-    Check(w.Mass(s.id)==light,"rounds fired change nothing: the full magazine counts");
+    // A changed kit is a new person: the one before does not count, the same kit gives exactly the same mass.
+    const float light=Made(0x04000009,5000.0f,{kPa11,kEmerald});
+    Check(Made(0x05000009,5000.0f,{kRaven,kEmerald})>light,"a heavier rifle, a heavier soldier");
+    Check(Made(0x06000009,5000.0f,{kPa11,kEmerald})==light,"the first kit again: exactly the first mass");
+    const float alone=Made(0x07000009,5000.0f,{kPa11});
+    Check(alone>5000.0f && alone<light,"every weapon counts");
 
     // A backpack weapon weighs less than the same thing in the hands; a healing one as a harmful one.
-    Equip(s,{kPa11,kThermite});
-    const float packed=w.Mass(s.id);
     Weapon inHand=kThermite;inHand.backpack=false;
-    Equip(s,{kPa11,inHand});
-    Check(packed<w.Mass(s.id) && packed>5000.0f,"a backpack item is lighter than a gun of the same numbers");
-    Equip(s,{kPa11});
-    const float alone=w.Mass(s.id);
-    Equip(s,{kPa11,kHealer});
-    Check(w.Mass(s.id)>alone,"a healing item weighs too");
-    Equip(s,{kPa11,kDash});
-    Check(w.Mass(s.id)==alone,"an accessory weighs nothing");
+    const float packed=Made(0x08000009,5000.0f,{kPa11,kThermite});
+    Check(packed>alone && packed<Made(0x09000009,5000.0f,{kPa11,inHand}),"a backpack item is lighter than a gun of the same numbers");
+    Check(Made(0x0A000009,5000.0f,{kPa11,kHealer})>alone,"a healing item weighs too");
+    Check(Made(0x0B000009,5000.0f,{kPa11,kDash})==alone,"an accessory weighs nothing");
 
-    // The body made again (another id), its index taken by another class's.
+    // 0x5A3F90's branch without weapons: the lists emptied, nothing made.
+    {
+        const int before=writes;
+        Soldier bare;MakeBody(bare,0x0C000009,5000.0f);Unarmed(bare);
+        Check(w.Mass(bare.id)==5000.0f && writes==before && Close(SoldierKg(bare.bytes),80.0f),"no weapons: the stock mass, the person alone");
+    }
+
+    // Boarding takes the body out of the world and leaving puts it back; its destruction ends it.
+    {
+        Soldier rider;MakeBody(rider,0x0D000009,500000.0f);Equip(rider,{kHammer,kShield});
+        const float standing=SoldierKg(rider.bytes);
+        Remove(rider.id);
+        Check(standing>250.0f && SoldierKg(rider.bytes)==standing,"seated: the weight it had standing");
+        Put<unsigned char>(w.bodies[9],0x88,1);
+        Check(SoldierKg(rider.bytes)==standing,"standing again: the same");
+        Destroy(rider.id);
+        Check(SoldierKg(rider.bytes)==0.0f,"a destroyed body weighs nothing");
+    }
+
+    // The index taken over by another class's body: with another serial, and with the very same id (the serial come round).
+    Soldier s;
     MakeBody(s,0x0500000A,5000.0f);Equip(s,{kPa11});
-    Check(w.Mass(s.id)==alone,"a new body starts from its own stock mass");
+    Destroy(s.id);
     Soldier fencer;
     MakeBody(fencer,0x0600000A,500000.0f);Equip(fencer,{kHammer});
     Check(w.Mass(fencer.id)>500000.0f && w.Mass(fencer.id)<600000.0f,"an index taken over: the new body's class and stock mass");
@@ -221,20 +260,28 @@ void Run() {
     const int now=writes;
     Refresh(s.bytes);
     Check(writes==now,"nor written");
+    Destroy(fencer.id);
+    Soldier again;
+    MakeBody(again,0x0500000A,1000.0f);
+    Check(Close(SoldierKg(again.bytes),70.0f),"the same id once more: the new body's stock mass");
+    Equip(again,{kRapier});
+    Check(w.Mass(again.id)==crewmass::EffectiveMass(1000.0f,Kit({kRapier},1000.0f)),"...and its weapons on that");
 
-    // Without a motion of its own: the table only (the motion's lookup has no bound check).
-    nextStill=true;
-    MakeBody(s,0x0700000B,5000.0f);
-    nextStill=false;
-    Equip(s,{kPa11});
-    Check(lastMode==2 && w.Mass(s.id)==alone,"no motion: the table alone");
+    // Without a motion of its own, or with a number past the world's motions: the table only (the game looks it up unchecked).
+    for(const unsigned motion:{0x7FFFFFFFu,kBodies,0x00400000u,0xFFFFFFFFu}) {
+        nextMotion=motion;
+        Soldier still;MakeBody(still,0x0700000B,5000.0f);
+        nextMotion=kOwnMotion;
+        lastMode=-1;
+        Equip(still,{kPa11});
+        Check(lastMode==2 && w.Mass(still.id)==alone,"no motion of its own: the table alone");
+    }
 
     const int lines=logged;
     unreadable=true;
-    MakeBody(s,0x0800000C,5000.0f);Equip(s,{kPa11});
-    MakeBody(s,0x0900000C,5000.0f);Equip(s,{kPa11});
+    const float first=Made(0x0800000C,5000.0f,{kPa11}),second=Made(0x0900000C,5000.0f,{kPa11});
     unreadable=false;
-    Check(w.Mass(s.id)==5000.0f && logged==lines+1,"a weapon not to be read counts nothing and is told once");
+    Check(first==5000.0f && second==5000.0f && logged==lines+1,"a weapon not to be read counts nothing and is told once");
 
     Soldier civilian;
     MakeBody(civilian,0x0A00000D,100.0f);

@@ -2,14 +2,21 @@
 // RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //  - The body: HumanBase's constructor (0x56A5C0) reads human_character_control_mass into its cinfo's +0x34 and makes the
 //    walk controller at human+0x680 (0x56AEEC call 0x11B8E10; rcx the controller, rdx the world, r8 the cinfo), the only
-//    place a human's body is made. The controller's +0x08 is the Body: +0x100 its context (+0x58 the hknp world), +0xF0 its
+//    place a HumanBase's body is made (the function's five other callers make enemies'). The controller's +0x08 is the Body: +0x100 its context (+0x58 the hknp world), +0xF0 its
 //    id. The world: +0x18 its write interface, +0x38 the bodies (0xB0 each), +0x90 the masses (8 bytes each), +0x178 the motions.
 //  - The weapons: every one a soldier ever carries is made and appended to human+0x1950 by 0x58F360 (the NPCs' in the
-//    soldier's constructor 0x5944A9, the players' by 0x5A3F90, which empties the lists first). After each, the mass is
-//    worked out anew from the body's own stock mass, so nothing adds up twice and a changed kit gives exactly its own.
+//    soldier's constructor 0x5944A9, the players' in 0x5A3F90). 0x5A3F90 makes a new person every time, so a changed kit is a
+//    new body: it appends the weapons one by one to that person's lists and empties nothing; only its branch without
+//    weapons empties the lists, and that one makes no weapon after (the mass stays the stock one). After each weapon the
+//    mass is worked out anew from the body's own stock mass, so nothing adds up twice.
+//  - Refresh only while the person is being made: a charged weapon rewrites its +0x89C as it fires (0x696899), so later the
+//    round's damage is no longer the weapon's.
+//  - A seated soldier: boarding (0x57AE3D) takes the body out of the world, not apart. The removal (0xDAE1B0) clears the
+//    body's in-world byte and leaves its id, its mass and its motion's number, so SoldierKg reads the same. Only the
+//    destruction (0xE41C90) breaks the id.
 //  - The write is the game's own SetMass (the wrapper 0x11B1930's slot 31, 0xE4FF50): the mass table, and for a dynamic body its
 //    motion's inverse mass and inertia (0xDADAB0) from the same shape distribution as at the body's creation. A body
-//    without a motion of its own gets the table only (mode 2; the motion's lookup has no bound check). It runs where the
+//    without a motion of its own gets the table only (mode 2; the game's lookup of the motion has no bound check, HasMotion has). It runs where the
 //    game makes the body and the weapons: the game thread, outside the physics step.
 //  - Nothing else reads this mass: the walk step (0x11B9890), the jump, the flight and the dashes set velocities. It decides
 //    who gives way in a contact.
@@ -40,9 +47,10 @@ const unsigned char kSetMassCode[]={0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x45,0x33
 constexpr std::size_t kCinfoMass=0x34;
 constexpr std::size_t kHumanBody=0x688,kWalkBody=0x08;   // the controller at human+0x680
 constexpr std::size_t kBodyContext=0x100,kContextWorld=0x58,kBodyId=0xF0;
-constexpr std::size_t kWorldWrite=0x18,kWorldBodies=0x38,kWorldBodyCount=0x40,kWorldMasses=0x90,kWorldMotions=0x178;
+constexpr std::size_t kWorldWrite=0x18,kWorldBodies=0x38,kWorldBodyCount=0x40,kWorldMasses=0x90;
+constexpr std::size_t kWorldMotions=0x178,kWorldMotionCount=0x180;   // the motion manager (world+0x168): +0x10 the array, +0x18 its size
 constexpr std::size_t kNativeSize=0xB0,kNativeId=0x50,kNativeMotion=0x80,kMassSize=8,kMotionSize=0x80,kMotionBody=0x48;
-constexpr unsigned kIndexMask=0x00FFFFFF,kNoMotion=0x7FFFFFFF;
+constexpr unsigned kIndexMask=0x00FFFFFF;
 constexpr std::size_t kWeapons=0x1950,kWeaponCount=0x1960,kBackpacks=0x1A00,kBackpackCount=0x1A10,kBackpackSize=0x20;
 constexpr std::size_t kWeaponRounds=0x248,kWeaponRoundDamage=0x89C;
 constexpr std::uint64_t kMostWeapons=16;
@@ -55,7 +63,9 @@ AddWeaponFn addWeaponNext=nullptr;
 int told=0;   // the first soldiers' lines
 
 // The mass the game gave each human's body, by the body's index; an entry is this body's only with its whole id (the
-// serial in the high byte). A new body overwrites the entry of the one whose index it took.
+// serial in the high byte). A new body overwrites the entry of the one whose index it took. The serial comes round again
+// after 256 bodies on one index, but only a human's body is ever looked up, and its own creation wrote its entry last: the
+// index is taken for as long as it lives.
 struct Stock { unsigned id=~0u; float mass=0.0f; };
 std::vector<Stock> stocks;
 SRWLOCK stocksLock=SRWLOCK_INIT;
@@ -102,7 +112,8 @@ bool Read(const unsigned char* body,Physical* out) noexcept {
 bool HasMotion(const Physical& p) noexcept {
     const unsigned motion=At<unsigned>(p.native,kNativeMotion);
     const auto* const motions=At<const unsigned char*>(p.world,kWorldMotions);
-    return motion!=kNoMotion && motions && At<unsigned>(motions+motion*kMotionSize,kMotionBody)==p.id;
+    // Past the end: none (the game's mark for that is 0x7FFFFFFF).
+    return motions && motion<At<unsigned>(p.world,kWorldMotionCount) && At<unsigned>(motions+motion*kMotionSize,kMotionBody)==p.id;
 }
 
 // One weapon's kilograms; false when its data is not to be read.
@@ -141,7 +152,7 @@ float CarriedKg(const unsigned char* human,const crewmass::Row& row) noexcept {
     return sum;
 }
 
-// The soldier's mass worked out from its body's stock one and what it carries now.
+// The soldier's mass worked out from its body's stock one and what it carries now. Only while it is being made (above).
 void Refresh(const unsigned char* human) noexcept {
     __try {
         Physical p;
