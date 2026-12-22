@@ -2,6 +2,7 @@
 // offsets, the samples' schedule and the height threshold.
 //   cmake --build build --target streamworld_shift_check && build\streamworld_shift_check.exe
 #include "streamworld_shift_logic.h"
+#include "creep_probe_logic.h"
 #include <cstdio>
 
 namespace {
@@ -91,6 +92,36 @@ int main() {
         const float made[8]{},by[4]={100.0f,0.0f,100.0f,0.0f};
         float out[8];
         Check(!ShiftWorldBox(made,by,out) && out[0]==0.0f && out[4]==0.0f,"a box never written stays where it is made");
+    }
+
+    {   // the creeping tank probe (creep_probe_logic.h)
+        using namespace creep;
+        unsigned alone=0;
+        bool ends=kConditions[0].away==0.0 && kConditions[kConditionCount-1].away==0.0 && kConditions[kConditionCount-1].off==0;
+        for(int i=0;i<kConditionCount;++i) {
+            const Condition& c=kConditions[i];
+            if(c.off && !(c.off&(c.off-1)) && c.away==kAway)alone|=c.off;
+            Check(std::fmod(c.away,1024.0)==0.0,"the origin moves by whole blocks");
+            Check(AwayBefore(i)==(i ? kConditions[i-1].away : 0.0),"a move is from where the last condition stood");
+        }
+        Check(alone==kAll,"every switch is thrown by itself, away from the origin");
+        Check(ends,"it begins and ends where the tanks were put, nothing off");
+        Check(Milliseconds()<=150000,"one ground within two and a half minutes");
+        const float slope=std::tan(8.0f/57.29578f)*kArm;
+        Check(Level(SpotOf(1,1,1,1,1)) && !Slope(SpotOf(1,1,1,1,1)),"level ground");
+        Check(Slope(SpotOf(1,1+slope,1-slope,1,1)) && !Level(SpotOf(1,1+slope,1-slope,1,1)),"an 8 degree slope");
+        Check(!Slope(SpotOf(0,1,1,0,0)) && !Level(SpotOf(0,1,1,0,0)),"a dip is neither");
+        Check(!Level(SpotOf(NAN,1,1,1,1)) && !Slope(SpotOf(1,NAN,1,1,1)),"no ground under an arm");
+        Sum s;
+        Tick t;
+        for(int i=0;i<=100;++i) {   // one turn across +-pi, 1 mm a tick, the spin all from the physics
+            t.pos[0]=i*0.001;t.yaw=std::remainder(3.0f+static_cast<float>(i)*0.01f,6.2831853f);
+            t.ang[1]=0.6f;t.set[1]=0.5f;t.awake=i%2!=0;t.wheels=i==50 ? 7 : 8;
+            s.Add(t);
+        }
+        Check(s.n==101 && std::fabs(s.turned-1.0)<1e-4 && std::fabs(s.Moved()-0.1)<1e-9 && std::fabs(s.path-0.1)<1e-9,"turned through pi, moved, path");
+        Check(std::fabs(s.physics/s.n-0.1)<1e-6 && std::fabs(s.step/(s.n-1)+0.1)<1e-6,"the physics' and the step's share of the spin");
+        Check(s.awake==50 && s.leastWheels==7 && s.mostWheels==8,"awake ticks, wheels on the ground");
     }
 
     std::printf("streamworld_shift_check: %d checks, %d failed\n",checks,failures);

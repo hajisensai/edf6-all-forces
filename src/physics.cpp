@@ -3,6 +3,7 @@
 // pushed by a dynamic body was limited to maxForce. EDF6 moved to hknp with game-side wheels; the vehicle
 // chassis lost the motion welding and the character's vertical contacts lost the force limit on the way.
 #include "edf_layout.h"
+#include "creep_probe.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -298,6 +299,17 @@ void MarkHeavy(const ChassisWorld& w) noexcept {
     Put<std::uint8_t>(material,kMatCategory,kCategoryHeavy);
 }
 
+// The probe's (creep_probe.h kHeavy): the hull and its material as the game made them (every stock material: ctor 0xDD0270).
+void UnmarkHeavy(const ChassisWorld& w) noexcept {
+    const std::uint32_t flags=At<std::uint32_t>(w.body,kBodyFlags);
+    if(flags&kFlagMassChanger)Put<std::uint32_t>(w.body,kBodyFlags,flags&~kFlagMassChanger);
+    unsigned char* const material=MaterialOf(w,w.body);
+    if(!material || At<std::uint8_t>(material,kMatCategory)!=kCategoryHeavy)return;
+    Put<std::uint16_t>(material,kMatHeavyFactor,0x3F80);   // 1.0f
+    Put<std::uint32_t>(material,kMatFlags,At<std::uint32_t>(material,kMatFlags)&~kFlagMassChanger);
+    Put<std::uint8_t>(material,kMatCategory,0);
+}
+
 // The debris-preset bodies around the chassis noted since the last pass (rubble_pass.h): their materials become
 // DEBRIS, once per material; a chassis' own material is never touched by its own test. `w`: the chassis stepping now,
 // whose world was read this step.
@@ -335,6 +347,7 @@ void HeavyChassis(void* wrapper) noexcept {
     __try {
         ChassisWorld w{};
         if(!wrapper || !ChassisOf(wrapper,w))return;
+        if(creep::Off(creep::kHeavy)){UnmarkHeavy(w);return;}
         MarkHeavy(w);
         NoteRubble(wrapper,w);
     } __except(EXCEPTION_EXECUTE_HANDLER){}

@@ -3,7 +3,7 @@
   python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--dry]
 
 It waits for the game queue (pylib/gamelease.py), mounts All Forces (tools/allforces_launch.py), puts this build's two plugins, this
-build's test range ground, the place's ground, buildings and woods (made here as the installer makes them) and three missions in, and
+build's test range ground, the place's ground, buildings and woods (made here as the installer makes them) and four missions in, and
 starts the game in the background (tests/autopilot/drive.py). What the scenes hold is made by the plugin: the first two missions are
 empty ground with the player on it, no stock mission's map is used. Then, one after another (tests/autopilot/bigworld_analyze.py
 judges each):
@@ -12,6 +12,9 @@ judges each):
                          track      the player towed 50 km round the track: digs, the far shot, tanks, memory
                          straight   50 km in one line, the room's origin moving with the player (docs §9.6 E1)
                          shift      the worlds moved under a tank at rest, three ways
+                         creep      only when named: why an empty tank does not come to rest. A tank on the level and one on a slope,
+                                    here and then on the stock plain (a fourth mission), the worlds moved 9 and 27 km off, each
+                                    thing of ours that could move them switched off by itself (src/creep_probe_logic.h)
   PLACE's own ground     place      soldiers round real buildings, one building's fall storey by storey, then 8 laps of the track over
                                     ground, buildings and woods: what was destroyed comes back destroyed; frames, memory
                          landing    3 km in one line and down onto the ground
@@ -20,13 +23,13 @@ judges each):
 
 Every file it puts in is recorded on disk with its original first (drive.place_file) and put back byte for byte once the game is closed;
 one already there with the same bytes is left alone. Anything not put back fails the run; `python tests/autopilot/drive.py restore` puts
-back what a killed run left. The three missions stand in rows of the test range's pack for the run (the range, and its first two PvP
-presets), so the installed test range must have been put in once; nothing else of it is relied on.
+back what a killed run left. The four missions stand in rows of the test range's pack for the run (the range, and its first three
+PvP presets), so the installed test range must have been put in once; nothing else of it is relied on.
 
 --stages: only these (in the order above). --dry: everything made and checked, nothing of the game touched.
 Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/: bigworld_run.log
 (this launch's plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py) and bigworld_shots/.
-About 50 minutes. Exit code: 0 when every stage passed and everything is put back, else 1.
+About 50 minutes; `--stages creep` alone about 6. Exit code: 0 when every stage passed and everything is put back, else 1.
 """
 from __future__ import annotations
 
@@ -62,10 +65,10 @@ PILOT = os.path.join(BUILD, 'bigworld_run_autopilot.log')
 SAVED = os.path.join(BUILD, 'bigworld_run.json')
 PLUGINS = ('EDF6VehicleCrew', 'EDF6AutoTurret')
 INI = ('RangePlace=1', 'TerrainDestruction=1', 'StreamWorldProps=1', 'Debug=0')
-ROWS = packs.definition_keys(packs.RANGE)[:3]        # open ground, the place's ground, the place's mission
+ROWS = packs.definition_keys(packs.RANGE)[:4]        # open ground, the place's ground, the place's mission, the stock plain
 TRACK_M, PLACE_M, PLACE_SPEED = 50000, 100000, 200   # the props' memory rule wants 8 laps of 10.8 km
 RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
-MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift'), 0), **dict.fromkeys(('place', 'landing'), 1),
+MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing'), 1),
               **dict.fromkeys(('battle', 'win'), 2)}
 LOAD_S = 600
 
@@ -79,9 +82,9 @@ def options(argv: list[str]) -> dict:
             o['place'] = rest.pop(0).lower()
         elif a == '--stages' and rest:
             named = rest.pop(0).split(',')
-            o['stages'] = tuple(s for s in analyze.STAGES if s in named)
-            if set(named) - set(analyze.STAGES):
-                raise SystemExit(f'unknown stage in {",".join(named)}: {",".join(analyze.STAGES)}')
+            o['stages'] = tuple(s for s in analyze.ALL if s in named)
+            if set(named) - set(analyze.ALL):
+                raise SystemExit(f'unknown stage in {",".join(named)}: {",".join(analyze.ALL)}')
         elif a == '--dry':
             o['dry'] = True
         else:
@@ -101,12 +104,13 @@ def empty(map_path: str, player: tuple) -> dict[str, bytes]:
 
 
 def missions(place: str) -> dict[str, bytes]:
-    """dest under Mods -> bytes of the run's three missions, in the folders of ROWS."""
+    """dest under Mods -> bytes of the run's four missions, in the folders of ROWS."""
     plan = bigworld_mission.plans()[place]
     spots = bigworld_mission.spots(plan)
     own = {rel.rsplit('/', 1)[1]: data for rel, data in bigworld_mission.files(place, plan).items()}
-    three = (empty(streamworld.RANGE_PATH, ((-252., 1., 225.), (-252., 1., 325.))), empty(streamworld.place_path(place), spots['player']), own)
-    return {f'MISSION/{key}/{name}': data for key, files in zip(ROWS, three) for name, data in files.items()}
+    here = ((-252., 1., 225.), (-252., 1., 325.))
+    four = (empty(streamworld.RANGE_PATH, here), empty(streamworld.place_path(place), spots['player']), own, empty(combined_arms_mission.MAP, here))
+    return {f'MISSION/{key}/{name}': data for key, files in zip(ROWS, four) for name, data in files.items()}
 
 
 def written(folder: str, files: dict[str, bytes]) -> list[str]:
@@ -227,6 +231,17 @@ class Stages:
         if name == 'shift':
             send('probe swshift mode=ABC d=2000 n=6 wait=10')
             return self.ended(first, ('SWSHIFT done', 'SWSHIFT stop:', 'SWSHIFT request refused', 'SWSHIFT refused'), 340)
+        if name == 'creep':
+            for mission in (0, 3):   # the streamed ground, the stock plain
+                why = self.enter(mission)
+                if why:
+                    return why
+                here = len(self.rows()) if mission else first
+                send('probe swshift creep')
+                why = self.ended(here, ('SWCREEP done', 'SWCREEP stop:', 'SWSHIFT request refused'), analyze.CREEP_S)
+                if why:
+                    return why
+            return None
         if name == 'place':
             send('probe swprops destroy=6 break=4 settle=60 walk=3 storeys=1',
                  f'probe streamworld racetrack dist={PLACE_M} speed={PLACE_SPEED} slots=9 digs=3 tow=1')
@@ -276,7 +291,7 @@ def read(path: str) -> bytes | None:
 
 def longest(o: dict, asked: dict) -> int:
     """Seconds the whole launch may take: every stage's own limit and the loads."""
-    each = {'objects': objects_run.longest(asked) if asked else 0, 'track': 525, 'straight': 305, 'shift': 340, 'place': 1200, 'landing': 210,
+    each = {'objects': objects_run.longest(asked) if asked else 0, 'track': 525, 'straight': 305, 'shift': 340, 'creep': 2 * analyze.CREEP_S, 'place': 1200, 'landing': 210,
             'battle': 410, 'win': 1200}
     return sum(each[s] for s in o['stages']) + 2 * LOAD_S + 60
 
