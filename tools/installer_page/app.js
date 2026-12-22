@@ -75,6 +75,44 @@ function renderTaskHeader() {
 
 let launchState = 'idle';
 let launchPollTimer = null;
+let archiveProgress = '';
+
+function syncArchives(busy) {
+  const a = info.archives || {};
+  const box = $('archive-toggle');
+  const working = ['packing', 'unpacking'].includes(launchState);
+  show('archive-option', Boolean(info.game && (info.af_installed || a.count || a.error)));
+  box.disabled = busy || Boolean(a.error) || !a.total;
+  box.checked = working ? launchState === 'packing' : !!a.total && a.count === a.total;
+  box.indeterminate = !working && !!a.count && a.count < a.total;
+  show('archive-upgrade', !working && box.checked && !!a.pending && !!info.af_installed);
+  $('archive-upgrade').disabled = busy;
+  show('archive-restore', box.indeterminate);
+  $('archive-restore').disabled = busy;
+  $('archive-note').textContent = working ? [archiveProgress, L.archiveWait].filter(Boolean).join(' · ')
+    : a.error || (box.indeterminate ? fmt(L.archivePartial, a.count, a.total)
+      : box.checked ? fmt(L.archiveDone, (a.saved / 1073741824).toFixed(2)) : L.archiveStart);
+}
+
+$('archive-toggle').addEventListener('change', () => changeArchives($('archive-toggle').checked));
+$('archive-upgrade').addEventListener('click', () => changeArchives(true));
+$('archive-restore').addEventListener('click', () => changeArchives(false));
+
+async function changeArchives(enabled) {
+  if (running || downloadingUpdate || launchState !== 'idle') { syncHeroActions(); return; }
+  launchState = enabled ? 'packing' : 'unpacking';
+  archiveProgress = '';
+  syncHeroActions();
+  banner('');
+  try {
+    const r = await api().optimize_archives(enabled, info.game);
+    if (r.error) { banner(r.error); await refreshInfo(); return; }
+    await pollLaunch();
+  } catch (err) {
+    banner(String(err));
+    await refreshInfo();
+  }
+}
 
 function syncHeroActions() {
   const installed = Boolean(info.af_installed);
@@ -85,6 +123,8 @@ function syncHeroActions() {
   const installBtn = $('act-install');
   const labels = {
     idle: L.launchCta,
+    packing: L.archivePacking,
+    unpacking: L.archiveRestoring,
     mounting: L.launchMounting,
     starting: L.launchStarting,
     running: L.launchRunning,
@@ -96,6 +136,8 @@ function syncHeroActions() {
   installBtn.textContent = installed ? L.heroUpdateCta : L.heroCta;
   installBtn.className = installed ? 'ghost hero-cta' : 'primary hero-cta';
   $('hero-hint').textContent = stale ? L.heroHintStale : installed ? L.heroHintInstalled : L.heroHintNew;
+  if (info.archives && info.archives.count && !stale) $('hero-hint').textContent = L.archiveHint;
+  syncArchives(busy);
   setActionButtonsDisabled(busy);
   $('pick-game').disabled = busy;
 }
@@ -161,6 +203,7 @@ let updateStatusKey = '';
 let closeBlockedShown = false;
 
 function setActionButtonsDisabled(disabled) {
+  $('archive-toggle').disabled = disabled || launchState !== 'idle' || !info.archives || !info.archives.total;
   for (const b of document.querySelectorAll('[data-mode]')) b.disabled = disabled;
 }
 
@@ -358,10 +401,11 @@ async function refreshInfo() {
 async function pollLaunch() {
   clearTimeout(launchPollTimer);
   const r = await api().launch_status();
+  archiveProgress = (r && r.progress) || '';
   launchState = (r && r.state) || 'idle';
   if (r && r.error) banner(r.error);
-  syncHeroActions();
   if (launchState !== 'idle') {
+    syncHeroActions();
     launchPollTimer = setTimeout(pollLaunch, 800);
   } else {
     closeBlockedShown = false;

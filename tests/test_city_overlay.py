@@ -71,6 +71,27 @@ class CityOverlay(unittest.TestCase):
         with self.assertRaises(ValueError):
             city_overlay.rab(archive(stock), archive([mdb.RabFile('STOCK.MDB', 1, 0, b'other')]))
 
+    def test_ground_model_is_registered_as_terrain(self):
+        stock = map_build.mapb(scene('building'), {})
+        added = scene('reef', 'tower')
+        added.models['reef'].ground = True
+        raw = city_overlay.mapb(stock, added, {})
+        after = bigmap.MapB(raw)
+        kinds = [struct.unpack_from('<i', raw, after.def_off + k * bigmap.DEF)[0] for k in range(after.def_n)]
+        self.assertEqual(kinds, [map_build.OBJECT_TYPE, map_build.GROUND_TYPE, map_build.OBJECT_TYPE])
+
+    def test_rab_with_hd_numbered_before_models(self):
+        """IG_KAIGAN502's folder table: TEXTURE, HD-TEXTURE, MODEL, its members still models before HD textures."""
+        stock = mdb.rab_write(mdb.Rab(0x120, ['TEXTURE', 'HD-TEXTURE', 'MODEL'], [
+            mdb.RabFile('sea.lod.dds', 0, 0, b'LOD'), mdb.RabFile('sea.mdb', 2, 0, b'sea'), mdb.RabFile('sea.dds', 1, 1, b'HD')]))
+        overlay = [mdb.RabFile('reef.lod.dds', 0, 0, b'LOD'), mdb.RabFile('reef.mdb', 1, 0, b'reef'),
+                   mdb.RabFile('reef.dds', 2, 1, b'HD')]
+        merged = mdb.rab_read(city_overlay.rab(stock, archive(overlay)))
+        self.assertTrue(mdb.folder_order_ok(merged))
+        self.assertEqual([(merged.folders[f.folder], f.name) for f in merged.files], [
+            ('TEXTURE', 'sea.lod.dds'), ('TEXTURE', 'reef.lod.dds'), ('MODEL', 'sea.mdb'), ('MODEL', 'reef.mdb'),
+            ('HD-TEXTURE', 'sea.dds'), ('HD-TEXTURE', 'reef.dds')])
+
 
 if __name__ == '__main__':
     unittest.main()

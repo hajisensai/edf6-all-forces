@@ -209,6 +209,13 @@ int main() {
               ModelPuffLayer(l,ModelPuff::inflow)==l.groundDust,"each kind its layer");
         Check(SpawnModelPuff(pool,l,rng,e,1.0f)==4,"every puff at full LOD");
         Check(pool.Live()==4,"live");
+        const float viewer[3]={0.f,0.f,0.f};
+        for(const auto kind:{ModelPuff::pollen,ModelPuff::amber,ModelPuff::crimson,ModelPuff::mist,ModelPuff::fleck}) {
+            e.kind=kind;e.pos[0]=0.f;
+            Check(SpawnModelPuff(pool,l,rng,e,1.f,viewer)==0,"no insect cards over the player");
+            e.pos[0]=24.f;
+            Check(SpawnModelPuff(pool,l,rng,e,1.f,viewer)==4,"the rest of the trail stays visible");
+        }
         Check(CountModelPuff(e,0.25f)==1 && CountModelPuff(e,0.0f)==0,"fewer at a low LOD, none at none");
         e.size=NAN;
         Check(SpawnModelPuff(pool,l,rng,e,1.0f)==0,"a bad size: nothing");
