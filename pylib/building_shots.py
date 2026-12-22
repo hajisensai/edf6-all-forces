@@ -104,6 +104,7 @@ class Survey:
     z0: float
     step: float
     rows: dict[int, str] = field(default_factory=dict)
+    top: float = 0.0    # the highest hit over the slot as measured (a character stops at 61 m)
 
     def heights(self) -> np.ndarray:
         """(rows, cols) metres over the slot's ground; NaN no hit."""
@@ -157,6 +158,7 @@ def parse(rows: list[str]) -> tuple[dict[tuple[str, int], Survey], list[Shot]]:
             if j == 0:
                 sv.z0 = float(f['z'])
             sv.rows[j] = f['h']
+            sv.top = max(sv.top, float(f.get('top', 0.0)))
         elif 'SWOBJ tag=shot ' in row:
             f = _fields(row[row.index('SWOBJ'):])
             vp = None if f['vp'] == 'none' else np.array([float(x) for x in f['vp'].split(',')], np.float64).reshape(4, 4)
@@ -610,7 +612,7 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
         ground = surveys.get(('empty', 0))   # over the empty slot's ground: a slope is not what the hit left
         hb, hd = raised(built0, ground), raised(hit, ground)
         d = {'cells_built': int((hb > OCCUPIED_M).sum()), 'cells_after_hit': int((hd > OCCUPIED_M).sum()),
-             'top_built_m': float(hb.max()), 'top_after_hit_m': float(hd.max())}
+             'top_built_m': float(hb.max()), 'top_after_hit_m': float(hd.max()), 'top_ray_after_hit_m': hit.top}
         shot_d, shot_e, shot_b = by.get(('damaged', 0)), by.get(('empty', 0)), by.get(('built', 0))
         if all(s and s.photo and os.path.isfile(s.photo) for s in (shot_d, shot_e, shot_b)):
             e = load_rgb(shot_e.photo)

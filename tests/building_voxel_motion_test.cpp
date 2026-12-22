@@ -57,13 +57,13 @@ void FragmentMotion() {
     DebrisQueue queue;
     queue.Copy(&first,pose,&m);queue.Copy(&second,other,&spin);
     Check(Near(queue.Take(&second,other).omega,spin.omega),"out-of-order spawn gets its own rotation");
-    Check(Near(queue.Take(&first,pose).velocity,fall) && !queue.Take(&first,pose).Moving(),"one-shot delivery");
+    Check(Near(queue.Take(&first,pose).velocity,fall) && !queue.Take(&first,pose).owned,"one-shot delivery");
     queue.Copy(&first,pose,&m);queue.Copy(&first,pose,nullptr);
-    Check(!queue.Take(&first,pose).Moving(),"reused init does not inherit a cancelled release");
+    Check(!queue.Take(&first,pose).owned,"reused init does not inherit a cancelled release");
     queue.Copy(&first,pose,&m);
-    Check(!queue.Take(&first,other).Moving(),"other transform refused");
+    Check(!queue.Take(&first,other).owned,"other transform refused");
     queue.Copy(&first,pose,&m);queue.Clear();
-    Check(!queue.Take(&first,pose).Moving(),"mission end forgets pending motion");
+    Check(!queue.Take(&first,pose).owned,"mission end forgets pending motion");
 }
 
 void CrashSound() {

@@ -521,7 +521,7 @@ struct RoundStats {
     // live-body count the Preloads' release took off within the tick (the dtor freeing them).
     int ownAttached=-1,ownLeft=-1;
     long releaseRemoved=-1;
-    int raysAfterRelease=-1;                    // buildings still hit after the Preloads were released
+    int raysAfterRelease=-1;                    // RaysLeft: buildings still hit after the Preloads were released
     int expired=0;                              // objects whose weak_ptr expired after Delete
     bool ran=false;
 };
@@ -538,7 +538,11 @@ struct ModelStats {
     float hpBefore=NAN,hpAfter=NAN;
     long stockDestroyedBefore=-1,stockDestroyedAfter=-1;   // stock map objects (MapMgr +0x140) with +0x188 set
     std::size_t runtimeParts=0;          // building_structure_runtime's BuildingModelParts(local): 0 = native path
+    std::size_t storeys=0;               // building 0's parts registered with the storey collapse (0: none asked for)
 };
+// The rays that say something of the round's was left in after its release: not building 0's once it was hit. What it
+// broke into are the native's CrashModel pieces, no part of the Preload, on the building layer for their own lifetime.
+inline int RaysLeft(int down,bool slot0,bool slot0Hit) noexcept { return down-(slot0 && slot0Hit ? 1 : 0); }
 
 // U1: a model the map never referenced loads by name mid-mission (model b's lookup, collision and render).
 inline const char* VerdictU1(const ModelStats& b) noexcept {
@@ -595,14 +599,16 @@ inline const char* VerdictU3(const ModelStats* models,int count) noexcept {
     }
     return any ? "clean" : "no_run";
 }
-// U4: the hit building went the stock destruction way, no stock map object went with it, the runtime kept off it.
+// U4: the hit building took it, no stock map object went with it, and it went the way it was registered: by the storey
+// collapse with every one of its parts, or (no storeys) the stock way with the runtime kept off it.
 inline const char* VerdictU4(const ModelStats* models,int count) noexcept {
     bool any=false;
     for(int m=0;m<count;++m) {
         const ModelStats& s=models[m];
         if(!s.asked || s.notInPack || !s.damaged)continue;
         if(s.stockDestroyedAfter!=s.stockDestroyedBefore)return "stock_hit";
-        if(s.runtimeParts!=0)return "runtime_took_it";
+        if(s.storeys==0 && s.runtimeParts!=0)return "runtime_took_it";
+        if(s.runtimeParts!=s.storeys)return "runtime_missed_it";
         if(!(s.hpAfter<s.hpBefore) && !s.destroyed)return "no_damage";
         any=true;
     }

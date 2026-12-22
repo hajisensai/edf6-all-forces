@@ -505,6 +505,15 @@ bool BlastModelBreaksPart(const float centre[3],float stockRadius,float range,co
     return blastfx::PartBreaksAt(range,stockRadius,fraction,blastfx::PartThickness(lo,hi,mass));
 }
 
+float BlastModelAirRadius(const float centre[3],float stockRadius) noexcept {
+    Meta meta{};
+    if(FindMeta(centre,stockRadius,&meta) && meta.isDelay && meta.buildingScale>1.0)
+        return static_cast<float>(stockRadius*std::cbrt(meta.buildingScale));
+    BlastGround g;
+    if(!(stockRadius>=kLeastRadius) || !Find(centre,stockRadius,true,&g) || !g.known)return stockRadius;
+    return static_cast<float>(stockRadius*std::cbrt(std::clamp(static_cast<double>(g.airFraction),0.0,1.0)));
+}
+
 void BlastEffectsTick() noexcept {
     if(!areaChecked){areaChecked=true;areaOk=Matches(kAreaDamage,kAreaDamagePrint,sizeof(kAreaDamagePrint));
         if(!areaOk)Log("BLASTFX the area damage 0x%X is not as read: ejecta blocks hit nothing",kAreaDamage);}

@@ -76,6 +76,13 @@ void Collapse() {
         const auto native=collisiongroup::Compose(kPiece,group,1,dont);
         Check(!Meet(pieces[0],native) && !Meet(native,falling[0]),"nor the pieces the native links and cuts loose");
     }
+    // Two storeys' pieces the native both cut loose would meet each other; ours are kept the family whatever it asks.
+    const auto loose=collisiongroup::Compose(kPiece,group,1,2);
+    Check(Meet(loose,loose),"as the native regroups them two storeys' pieces meet");
+    const auto kept=wreckgroup::Regrouped(w.wrecks,pieces[0],loose);
+    Check(!Meet(kept,kept) && !Meet(kept,falling[0]) && kept==pieces[0],"a building's pieces cut loose stay out of each other");
+    const auto foreign=collisiongroup::Compose(kPiece,group+500,1,1);
+    Check(wreckgroup::Regrouped(w.wrecks,foreign,loose)==loose,"a stock model's are regrouped as stock");
     // Everything else as stock: the ground and what still stands, another building's wreck.
     int other=0;
     w.wrecks.Queue(&other,w.Of(326));

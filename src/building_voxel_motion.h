@@ -92,29 +92,36 @@ inline void MoveMatrix(const float (&in)[16],const RigidMove& m,float (&out)[16]
     const Vec3 p=m.Point({in[12],in[13],in[14]});
     out[12]=p.x;out[13]=p.y;out[14]=p.z;out[15]=in[15];
 }
-// R = Ry(yaw) Rz(roll) Rx(pitch). Convert the integrator's Euler rates to angular velocity in world space.
+// The rigid motion the native's pieces of a part start with. `owned`: it is ours, whole, in place of the native's own
+// start speeds (building_blast_push.h), even when it is rest; not owned, the native's stand.
+// R = Ry(yaw) Rz(roll) Rx(pitch): Of converts the integrator's Euler rates to angular velocity in world space.
 struct DebrisMotion {
     Vec3 centre{},velocity{},omega{};
+    bool owned=false;
     static DebrisMotion Of(Vec3 centre,Vec3 velocity,Vec3 angles,Vec3 spin) noexcept {
         const auto axes=Orientation(angles);
         const Vec3 roll{std::sin(angles.y),0,std::cos(angles.y)};
-        return {centre,velocity,axes.x*spin.x+Vec3{0,spin.y,0}+roll*spin.z};
+        return {centre,velocity,axes.x*spin.x+Vec3{0,spin.y,0}+roll*spin.z,true};
     }
-    bool Moving() const noexcept {
-        return Finite(centre) && Finite(velocity) && Finite(omega) && (Dot(velocity,velocity)>0 || Dot(omega,omega)>0);
-    }
+    bool Ours() const noexcept { return owned && Finite(centre) && Finite(velocity) && Finite(omega); }
     Vec3 VelocityAt(Vec3 point) const noexcept {return velocity+Cross(omega,point-centre);}
+    // What a piece's body at `point` gets where the native writes it `stock`.
+    Vec3 Linear(Vec3 stock,Vec3 point) const noexcept {
+        const Vec3 v=VelocityAt(point);
+        return Ours() && Finite(v) ? v : stock;
+    }
+    Vec3 Angular(Vec3 stock) const noexcept {return Ours() ? omega : stock;}
 };
 
 // The native init lives through the delayed build, while the stack parameters live only through the copy.
-// Never dereference an old key. Every copy (including a stationary release) supersedes a reused address.
+// Never dereference an old key. Every copy (including one that is not ours) supersedes a reused address.
 class DebrisQueue {
     struct Entry { DebrisMotion motion;float matrix[16]; };
     std::unordered_map<const void*,Entry> entries;
 public:
     void Copy(const void* key,const float* matrix,const DebrisMotion* motion) {
         entries.erase(key);
-        if(!key || !matrix || !motion || !motion->Moving())return;
+        if(!key || !matrix || !motion || !motion->Ours())return;
         auto& e=entries[key];
         e.motion=*motion;
         std::memcpy(e.matrix,matrix,sizeof e.matrix);
@@ -140,7 +147,8 @@ struct CrashPose {
     static constexpr std::size_t kSound=0x180;
     template<class Copy>
     void Enqueue(const float* matrix,void* params,Copy copy) const {
-        if(!moved || matrix!=placed || !params){copy(matrix);return;}
+        // Not moved: only the motion goes with the request, its sound origin (the part placed) stands.
+        if(!moved || moved==placed || matrix!=placed || !params){copy(matrix);return;}
         float xyz[3];
         for(int i=0;i<3;++i)
             xyz[i]=moved[12+i]+local.x*moved[i]+local.y*moved[4+i]+local.z*moved[8+i];
@@ -297,6 +305,16 @@ struct Body {
 };
 inline Vec3 BoxCentre(const Body& b) noexcept { return b.centre+Rotate(b.offset,b.angles); }
 constexpr float kQuarterTurn=1.570796327f;
+
+// A falling group against another one: a box of the other's world bounds. Two groups of ONE building are storeys parted
+// a moment ago, one still inside the other's place, and their world bounds grow as they tip: solid to each other, every
+// step lifted the upper one out of the lower, a storey let go at 13.5 m to 21 m in a third of a second. So in the air
+// they pass, as their pieces do (building_wreck_group_logic.h); one that has come to rest carries what falls on it from
+// outside, and never pushes out what is in it already.
+inline bool SweepGroup(const Body& other,bool sameBuilding,const Query& q,Contact& out) noexcept {
+    if(sameBuilding && !other.sleeping)return false;
+    return SweepBox(BoxCentre(other),Extent(other.half,other.angles),q,out,0,{},!sameBuilding);
+}
 
 // localSupportOffset points FROM the mass centre TO its former support; boxOffset FROM the mass centre TO
 // the middle of the collision box, both in the building frame. An off-centre piece starts tipping towards its

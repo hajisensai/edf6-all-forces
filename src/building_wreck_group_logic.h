@@ -62,6 +62,13 @@ inline std::uint32_t PieceInfo(const Wrecks& wrecks,std::uint32_t stock) {
     const std::uint32_t family=wrecks.Owns(group) ? collisiongroup::FamilyInfo(stock,group) : 0u;
     return family ? family : stock;
 }
+// The native regroups a model's own pieces later: 0x13A520 links neighbours (sub 1, "don't" 1), 0x137360 cuts one loose
+// again as (1, 2) (0x13763E), which meets every other (1, 2) of the group. In a model's own group those are its own few
+// neighbours; in a building's they are every storey's pieces, one inside the other: a building's stay the family.
+inline std::uint32_t Regrouped(const Wrecks& wrecks,std::uint32_t now,std::uint32_t stock) {
+    return wrecks.Owns(collisiongroup::Group(now)) ?
+        collisiongroup::Compose(collisiongroup::Layer(now),collisiongroup::Group(now),collisiongroup::kFamilySub,collisiongroup::kFamilyDont) : stock;
+}
 // A building's own fixed body as it was placed (0x1060C0 and its like: a layer, no group), from its info now.
 inline std::uint32_t PlacedInfo(const Wrecks& wrecks,std::uint32_t now) {
     return wrecks.Owns(collisiongroup::Group(now)) ? collisiongroup::Compose(collisiongroup::Layer(now),0,0,0) : now;

@@ -337,6 +337,9 @@ int main() {
     m[0].round[0].ownAttached=4;
     m[0].round[0].raysAfterRelease=1;
     Check(std::strcmp(VerdictU3(m,2),"ray_left")==0,"u3 a ray still hits");
+    m[0].round[0].raysAfterRelease=RaysLeft(1,true,true);
+    Check(std::strcmp(VerdictU3(m,2),"clean")==0,"u3 the ray on what the hit building 0 broke into is no leak");
+    Check(RaysLeft(1,false,true)==1 && RaysLeft(1,true,false)==1 && RaysLeft(2,true,true)==1,"u3 any other building's ray is");
     m[0].round[0].raysAfterRelease=0;
     m[0].round[0].expired=3;
     Check(std::strcmp(VerdictU3(m,2),"not_expired")==0,"u3 an object not gone");
@@ -347,7 +350,11 @@ int main() {
     m[1].stockDestroyedAfter=3;
     m[1].runtimeParts=2;
     Check(std::strcmp(VerdictU4(m,2),"runtime_took_it")==0,"u4 the runtime took it");
+    m[1].storeys=6;m[1].runtimeParts=6;
+    Check(std::strcmp(VerdictU4(m,2),"safe")==0,"u4 registered with the storey collapse: the runtime's to take");
     m[1].runtimeParts=0;
+    Check(std::strcmp(VerdictU4(m,2),"runtime_missed_it")==0,"u4 registered, the runtime does not have it");
+    m[1].storeys=0;
     m[1].notInPack=true;
     Check(std::strcmp(VerdictU1(m[1]),"not_in_pack")==0 && std::strcmp(VerdictU3(m,2),"clean")==0 &&
           std::strcmp(VerdictU4(m,2),"safe")==0,"u1 not in the pack; u3 / u4 on model a alone");
