@@ -18,7 +18,9 @@ run's stages, each judged by its own analyzer and, where there is none, by the r
   battle     the place's own mission, probe streamworld away (streamworld_analyze.battle_problems);
   win        probe streamworld win there: every wave came, and the mission itself said it is won.
 
-A stage the run could not begin, or that was not over in its time, fails: it says so in the stages file.
+A stage the run could not begin, or that was not over in its time, fails: it says so in the stages file. One given up because what it
+needs was already known to be missing is `NOT RUN` with that reason, and fails the run as well. A stage red for its times (LATENCY) has
+what the machine did besides printed with it, as has one that was given up: whether something else took the processor or the memory is then read, not guessed.
 
   python tests/autopilot/bigworld_analyze.py LOG STAGES.json      (the run script writes both into build/, and calls judge() itself)
 """
@@ -30,6 +32,7 @@ import re
 import sys
 
 import launch_log
+import machine_load
 import streamworld_analyze as sa
 import streamworld_objects_analyze as oa
 import streamworld_props_analyze as pa
@@ -58,6 +61,10 @@ LEAST_WAVES = 4             # tools/bigworld_mission.py: a, b and c, the transpo
 FIRST = {'objects': 'SWOBJ request queued', 'track': 'SWRUN request queued', 'straight': 'SWRUN request queued',
          'shift': 'SWSHIFT request queued', 'place': 'SWRUN request queued', 'landing': 'SWRUN request queued',
          'creep': 'SWCREEP request queued', 'battle': 'SWRUN request queued', 'win': 'SWRUN request queued'}
+
+
+# a time over its limit, in what an analyzer says is wrong: `p99 9.1 ms > 4.0`, `ready 1720 ms after its publish > 1500`, `p99 5210 us`
+LATENCY = re.compile(r'\d (?:ms|us)\b[^>;]*> ?\d|\bp99 \d+ us\b')
 
 
 def _vec(row: str, name: str) -> tuple[float, ...] | None:
@@ -356,14 +363,23 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
         plan = stages.get(name)
         if plan is None:
             why, more = ['never begun'], []
+        elif plan.get('skipped'):
+            ok = False
+            lines.append(f'NOT RUN（未跑） {name}: {plan["skipped"]}')
+            continue
         else:
             rows = launch[plan['rows'][0]:plan['rows'][1]]
             why, more = _judge(name, rows, plan)
             if plan.get('why'):
                 why.insert(0, plan['why'])
             why = [*dict.fromkeys([*(c for c in sa.crash(rows)), *why])]
+            if why and plan.get('machine') and (plan.get('why') or any(LATENCY.search(x) for x in (*why, *more))):
+                more += [f'the machine {when} the stage: {machine_load.text(m)}' for when, m in plan['machine'].items()]
         ok = ok and not why
         lines += [f'{"FAIL" if why else "PASS"} {name}', *('  FAIL ' + w for w in why), *('  ' + m for m in more)]
+    took = {n: stages[n]['secs'] for n in asked if stages.get(n, {}).get('secs') is not None}
+    if took:
+        lines.append(f'seconds each stage took ({sum(took.values()):.0f} in all): ' + ', '.join(f'{n} {s:.0f}' for n, s in took.items()))
     crashed = [c for c in sa.crash(launch)]
     if crashed:
         ok = False

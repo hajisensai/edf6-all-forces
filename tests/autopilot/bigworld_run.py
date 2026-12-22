@@ -11,7 +11,8 @@ judges each):
   the open test ground   objects    generated buildings from an extra pack laid, hit, photographed, let go; 20 pack cycles
                          track      the player towed 50 km round the track: digs, the far shot, tanks, memory
                          straight   50 km in one line, the room's origin moving with the player (docs §9.6 E1)
-                         shift      the worlds moved under a tank at rest, three ways
+                         shift      the worlds moved under a tank at rest, two ways: along with their boxes and
+                                    back, and the game's way, the boxes staying
                          creep      only when named: why an empty tank does not come to rest. A tank on the level and one on a slope,
                                     here and then on the stock plain (a fourth mission): what of ours writes the turret switched off,
                                     then everything of ours, then the turret's say in the game's own test for rest; the worlds
@@ -22,6 +23,12 @@ judges each):
   PLACE's own mission    battle     the player leaves the fight and comes back
                          win        each wave stands 20 s and is killed, until the mission itself is won
 
+A stage that can no longer come to its end is given up at once, not at its limit, with the reason (tests/autopilot/bigworld_watch.py):
+its mission's map never came or did not go live, the plugin never got the probe, the probe or the whole game stands still. The stages
+that need what is missing are not begun and said so; none of it passes. What the machine did besides (free memory, the processes that
+took the processor: tests/autopilot/machine_load.py) is kept as each stage begins and over it, and printed with a stage that is red
+for its times.
+
 Every file it puts in is recorded on disk with its original first (drive.place_file) and put back byte for byte once the game is closed;
 one already there with the same bytes is left alone. Anything not put back fails the run; `python tests/autopilot/drive.py restore` puts
 back what a killed run left. The four missions stand in rows of the test range's pack for the run (the range, and its first three
@@ -30,7 +37,8 @@ PvP presets), so the installed test range must have been put in once; nothing el
 --stages: only these (in the order above). --dry: everything made and checked, nothing of the game touched.
 Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/: bigworld_run.log
 (this launch's plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py) and bigworld_shots/.
-About 50 minutes; `--stages creep` alone about 6. Exit code: 0 when every stage passed and everything is put back, else 1.
+About 35 minutes (2026-12-22, with what battle and win take, not run to their end yet: some 5); `--stages creep` alone about 6. Each
+stage's time is printed at the end. Exit code: 0 when every stage passed and everything is put back, else 1.
 """
 from __future__ import annotations
 
@@ -46,11 +54,13 @@ import time
 import allforces_launch  # noqa: E402
 import bigworld_analyze as analyze  # noqa: E402
 import bigworld_mission  # noqa: E402
+import bigworld_watch  # noqa: E402
 import combined_arms_mission  # noqa: E402
 import drive  # noqa: E402
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
 import launch_log  # noqa: E402
+import machine_load  # noqa: E402
 import make_bigmap  # noqa: E402
 import make_edf5_campaign as packs  # noqa: E402
 import streamworld  # noqa: E402
@@ -67,11 +77,25 @@ SAVED = os.path.join(BUILD, 'bigworld_run.json')
 PLUGINS = ('EDF6VehicleCrew', 'EDF6AutoTurret')
 INI = ('RangePlace=1', 'TerrainDestruction=1', 'StreamWorldProps=1', 'Debug=0')
 ROWS = packs.definition_keys(packs.RANGE)[:4]        # open ground, the place's ground, the place's mission, the stock plain
-TRACK_M, PLACE_M, PLACE_SPEED = 50000, 100000, 200   # the props' memory rule wants 8 laps of 10.8 km
+TRACK_M, PLACE_M, PLACE_SPEED = 50000, 88000, 200    # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 8 laps of 10.8 km
 RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing'), 1),
               **dict.fromkeys(('battle', 'win'), 2)}
 LOAD_S = 600
+
+
+def limits(asked: dict) -> dict[str, float]:
+    """The longest each stage's probe may take, its map's load along with it (creep: on each of its two grounds)."""
+    return {'objects': objects_run.longest(asked) if asked else 0, 'track': 400 + TRACK_M / 400, 'straight': 180 + analyze.STRAIGHT_M / 400,
+            'shift': 260, 'creep': analyze.CREEP_S, 'place': 700 + PLACE_M / PLACE_SPEED, 'landing': 180 + analyze.LANDING_M / 100,
+            'battle': bigworld_watch.LIVE_S + 14 + 30 + 26,     # src/streamworld.cpp AwayStep: 14 s there, 30 s away
+            'win': 1200}
+
+
+def map_names(place: str) -> tuple[str, ...]:
+    """The map of each of the run's missions, as the plugin's rows name it."""
+    paths = streamworld.RANGE_PATH, streamworld.place_path(place), streamworld.place_path(place), combined_arms_mission.MAP
+    return tuple(os.path.splitext(os.path.basename(p))[0].upper() for p in paths)
 
 
 def options(argv: list[str]) -> dict:
@@ -177,23 +201,41 @@ class Stages:
         self.game, self.o, self.probe, self.asked, self.log, self.start, self.gate = game, o, probe, asked, log, start, gate
         self.done: dict[str, dict] = {}
         self.mission, self.entries = 0, 0
+        self.since = 0                      # the plugin's rows when the mission was asked for
+        self.dead: dict[int, str] = {}      # a mission nothing more can be run in: why
+        self.over: str | None = None        # nothing at all can: why
 
     def rows(self) -> list[str]:
         return launch_log.rows_since(self.log, self.start)
 
-    def wait(self, over, seconds: float) -> str | None:  # noqa: ANN001 - over() -> bool
-        """None once over(), else why it never was."""
-        end = time.time() + seconds
-        while time.time() < end:
-            if over():
+    def wait(self, done, seconds: float, stuck) -> str | None:  # noqa: ANN001 - done() -> bool, stuck() -> bigworld_watch.Stuck | None
+        """None once done(), else why it never was; what else cannot be run now is kept (dead, over)."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if done():
                 return None
             if not drive.game_pids():
-                return 'the game exited'
+                self.over = 'the game exited'
+                return self.over
+            got = stuck()
+            if got:
+                if got.rest == 'game':
+                    self.over = got.why
+                elif got.rest == 'mission':
+                    self.dead[self.mission] = got.why
+                return got.why
             time.sleep(1)
         return f'not over in {seconds:.0f} s'
 
-    def ended(self, first: int, texts: tuple[str, ...], seconds: float) -> str | None:
-        return self.wait(lambda: any(t in r for r in self.rows()[first:] for t in texts), seconds)
+    def ended(self, name: str, first: int, texts: tuple[str, ...], pilot=lambda: False) -> str | None:  # noqa: ANN001
+        """The stage's probe waited for: one of `texts` in the plugin's rows from `first` on, or pilot()."""
+        watch = bigworld_watch.Watch(name, map_names(self.o['place'])[self.mission], self.mission != 3, analyze.FIRST[name])
+        rows: list[str] = []
+
+        def done() -> bool:
+            rows[:] = self.rows()
+            return any(t in r for r in rows[first:] for t in texts) or pilot()
+        return self.wait(done, limits(self.asked)[name], lambda: watch.look(rows[self.since:], rows[first:], time.monotonic()))
 
     def enter(self, mission: int) -> str | None:
         """The run's mission `mission` entered (None), or why not."""
@@ -204,17 +246,22 @@ class Stages:
             with self.gate.writing():
                 drive.replace_placed(self.game, 'Plugins/EDF6VehicleCrew.ini', drive.ini_with(self.game, ('Debug=1',)))
         name = f'range:{mission}'
-        seen, self.entries = len(drive.rows(self.game)), self.entries + 1
+        seen, self.entries, self.since = len(drive.rows(self.game)), self.entries + 1, len(self.rows())
         drive.command(self.game, drive.next_command(name, 1), self.gate)
-        why = self.wait(lambda: drive.entry_outcome(drive.rows(self.game)[seen:], self.entries) is not None, LOAD_S)
-        if why:
-            return f'mission {name}: {why}'
-        how, got = drive.entry_outcome(drive.rows(self.game)[seen:], self.entries)
-        if how != 'entered':
-            return f'mission {name}: {got}'
-        self.mission = mission
-        bad = drive.entry_mismatch(got, *((drive.mission_target(self.game, name)[0]), 1, drive.mission_target(self.game, name)[1]))
-        return f'mission {name}: {bad}' if bad else None
+        loading = bigworld_watch.Still()
+        why = self.wait(lambda: drive.entry_outcome(drive.rows(self.game)[seen:], self.entries) is not None, LOAD_S,
+                        lambda: loading.look(self.rows()[self.since:], time.monotonic()))
+        if not why:
+            how, got = drive.entry_outcome(drive.rows(self.game)[seen:], self.entries)
+            if how != 'entered':
+                why = got
+            else:
+                self.mission = mission
+                why = drive.entry_mismatch(got, *((drive.mission_target(self.game, name)[0]), 1, drive.mission_target(self.game, name)[1]))
+        if not why:
+            return None
+        self.dead[mission] = f'mission {name}: {why}'
+        return self.dead[mission]
 
     def ask(self, name: str, first: int) -> str | None:
         """The stage's probe handed over and waited for: None, or why it is not over."""
@@ -222,16 +269,18 @@ class Stages:
             drive.command(self.game, '\n'.join(lines), self.gate)
         if name == 'objects':
             send(self.probe)
-            return self.ended(first, objects_run.ENDED, objects_run.longest(self.asked))
+            return self.ended(name, first, objects_run.ENDED)
         if name == 'track':
             send(f'probe streamworld racetrack dist={TRACK_M} speed=400 slots=9 digs=3 tow=1')
-            return self.ended(first, RUN_ENDED, 400 + TRACK_M / 400)
+            return self.ended(name, first, RUN_ENDED)
         if name == 'straight':
             send(f'probe streamworld straight dist={analyze.STRAIGHT_M:.0f} speed=400')
-            return self.ended(first, ('SWRUN straight done', *RUN_ENDED[1:]), 180 + analyze.STRAIGHT_M / 400)
+            return self.ended(name, first, ('SWRUN straight done', *RUN_ENDED[1:]))
         if name == 'shift':
-            send('probe swshift mode=ABC d=2000 n=6 wait=10')
-            return self.ended(first, ('SWSHIFT done', 'SWSHIFT stop:', 'SWSHIFT request refused', 'SWSHIFT refused'), 340)
+            # A for the way there and back, B what the game does (StreamWorldMoveLocal keeps the boxes). C is B with every body's
+            # caches thrown away, which nothing but the probe does: ask for it by hand if B is ever red
+            send('probe swshift mode=AB d=2000 n=6 wait=10')
+            return self.ended(name, first, ('SWSHIFT done', 'SWSHIFT stop:', 'SWSHIFT request refused', 'SWSHIFT refused'))
         if name == 'creep':
             for mission in (0, 3):   # the streamed ground, the stock plain
                 why = self.enter(mission)
@@ -239,47 +288,58 @@ class Stages:
                     return why
                 here = len(self.rows()) if mission else first
                 send('probe swshift creep')
-                why = self.ended(here, ('SWCREEP done', 'SWCREEP stop:', 'SWSHIFT request refused'), analyze.CREEP_S)
+                why = self.ended(name, here, ('SWCREEP done', 'SWCREEP stop:', 'SWSHIFT request refused', 'SWSHIFT refused'))
                 if why:
                     return why
             return None
         if name == 'place':
             send('probe swprops destroy=6 break=4 settle=60 walk=3 storeys=1',
                  f'probe streamworld racetrack dist={PLACE_M} speed={PLACE_SPEED} slots=9 digs=3 tow=1')
-            return self.ended(first, RUN_ENDED, 700 + PLACE_M / PLACE_SPEED)
+            return self.ended(name, first, RUN_ENDED)
         if name == 'landing':
             send(f'probe streamworld straight dist={analyze.LANDING_M:.0f} speed=100 alt=200')
-            return self.ended(first, ('SWRUN straight done', *RUN_ENDED[1:]), 180 + analyze.LANDING_M / 100)
+            return self.ended(name, first, ('SWRUN straight done', *RUN_ENDED[1:]))
         if name == 'battle':
             send('probe streamworld away')
-            why = self.ended(first, ('SWBATTLE return', *RUN_ENDED[1:]), 400)
-            time.sleep(10)   # some of the fight after it
+            why = self.ended(name, first, ('SWBATTLE return', *RUN_ENDED[1:]))
+            if not why:
+                time.sleep(10)   # some of the fight after it
             return why
         seen = len(drive.rows(self.game))
         send(drive.cycle_command(1, 3600, False), 'probe streamworld win')
-        why = self.wait(lambda: any('CYCLE result=' in r for r in drive.rows(self.game)[seen:]) or
-                        any('SWRUN stop: win' in r or 'SWRUN re' in r and 'refused' in r for r in self.rows()[first:]), 1200)
+        why = self.ended(name, first, ('SWRUN stop: win', 'SWRUN refused', 'SWRUN request refused'),
+                         lambda: any('CYCLE result=' in r for r in drive.rows(self.game)[seen:]))
         self.done[name]['pilot'] = [r for r in drive.rows(self.game)[seen:] if 'CYCLE' in r]
         return why
 
-    def __call__(self) -> None:
+    def stage(self, name: str) -> None:
+        first = len(self.rows()) if self.done else 0   # the first stage's own load too
+        print(f'--- {name}', flush=True)
+        stage = self.done[name] = {'rows': [first, first], 'why': None, 'place': self.o['place'],
+                                   'dist': {'track': TRACK_M, 'place': PLACE_M, 'straight': analyze.STRAIGHT_M,
+                                            'landing': analyze.LANDING_M}.get(name)}
+        before = machine_load.look()
+        time.sleep(1)
+        began = machine_load.look()
+        stage['machine'] = {'before': machine_load.between(before, began)}
+        print(f'    {machine_load.text(stage["machine"]["before"])}', flush=True)
         try:
-            for name in self.o['stages']:
-                first = len(self.rows()) if self.done else 0   # the first stage's own load too
-                print(f'--- {name}', flush=True)
-                stage = self.done[name] = {'rows': [first, first], 'why': None, 'place': self.o['place'],
-                                           'dist': {'track': TRACK_M, 'place': PLACE_M, 'straight': analyze.STRAIGHT_M,
-                                                    'landing': analyze.LANDING_M}.get(name)}
-                stage['why'] = self.enter(MISSION_OF[name]) or self.ask(name, first)
-                stage['rows'][1] = len(self.rows())
-                print(f'    {stage["why"] or "over"} ({stage["rows"][1] - first} rows)', flush=True)
-                if not drive.game_pids():
-                    return
+            stage['why'] = self.enter(MISSION_OF[name]) or self.ask(name, first)
         except drive.RunEnded as e:
-            if self.done:
-                last = self.done[list(self.done)[-1]]
-                last['why'] = str(e)
-                last['rows'][1] = max(last['rows'][1], len(self.rows()))
+            stage['why'] = self.over = str(e)
+        stage['rows'][1] = len(self.rows())
+        stage['machine']['over'] = machine_load.between(began, machine_load.look())
+        stage['secs'] = stage['machine']['over']['secs']
+        print(f'    {stage["why"] or "over"} ({stage["rows"][1] - first} rows, {stage["secs"]:.0f} s)', flush=True)
+
+    def __call__(self) -> None:
+        for name in self.o['stages']:
+            why = self.over or self.dead.get(MISSION_OF[name])
+            if why:
+                self.done[name] = {'rows': [0, 0], 'skipped': why}
+                print(f'--- {name}: not run: {why}', flush=True)
+            else:
+                self.stage(name)
 
 
 def read(path: str) -> bytes | None:
@@ -292,9 +352,8 @@ def read(path: str) -> bytes | None:
 
 def longest(o: dict, asked: dict) -> int:
     """Seconds the whole launch may take: every stage's own limit and the loads."""
-    each = {'objects': objects_run.longest(asked) if asked else 0, 'track': 525, 'straight': 305, 'shift': 340, 'creep': 2 * analyze.CREEP_S, 'place': 1200, 'landing': 210,
-            'battle': 410, 'win': 1200}
-    return sum(each[s] for s in o['stages']) + 2 * LOAD_S + 60
+    each = limits(asked)
+    return round(sum(each[s] * (2 if s == 'creep' else 1) + 15 for s in o['stages'])) + 2 * LOAD_S + 60
 
 
 def launch(game: str, o: dict, items: list[str], probe: str, asked: dict) -> tuple[int, dict[str, dict], list[str]]:

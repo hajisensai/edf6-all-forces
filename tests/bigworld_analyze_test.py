@@ -283,5 +283,105 @@ for bad in (['--stages', 'nope'], ['--place', 'nowhere'], ['--what']):
 check(run.options([])['stages'] == ba.STAGES and run.options(['--stages', 'creep'])['stages'] == ('creep',), 'creep only when named')
 check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and list(run.MISSION_OF.values()) == sorted(run.MISSION_OF.values()), 'every stage has its mission, in order')
 
+# --- a stage that can no longer come to its end ---
+import machine_load
+import bigworld_watch as bw
+
+NAMES = run.map_names('sakae')
+check(NAMES == ('AF_STREAM_RANGE', 'AF_PLACE_SAKAE', 'AF_PLACE_SAKAE', 'IG_HEIGEN601'), f'the missions\' maps {NAMES}')
+QUEUED = '[23:42:20.618] SWRUN request queued: away'
+HUD = '[23:42:20.834] PERFHUD frames=54 steps=25 calls 25/25/25/25/25/54/0'
+MAP = '[23:27:32.285] STREAMWORLD map AF_PLACE_SAKAE: x.STREAM, 100 blocks (25 in the ring), a real place on site sakae'
+LIVE = '[23:28:13.153] STREAMWORLD live on AF_PLACE_SAKAE: the player\'s block (-1,0) laid in 29.8 ms'
+
+
+def given_up(stage: str, at, seconds: int, name: str = 'AF_PLACE_SAKAE', streamed: bool = True):  # noqa: ANN001, ANN201
+    """(when, Stuck) of a stage whose rows t s in are at(t), else None after `seconds`; the log itself grows by a row a second."""
+    watch, noise = bw.Watch(stage, name, streamed, ba.FIRST[stage]), []
+    for t in range(seconds):
+        noise.append(HUD)
+        rows = at(t)
+        got = watch.look([*rows, *noise], rows, float(t))
+        if got:
+            return t, got
+    return None
+
+
+got = given_up('battle', lambda t: [QUEUED], 400)     # 2026-12-22: the mission's script did not compile
+check(got is not None and got[0] == 31 and got[1].rest == 'mission' and 'its map never came' in got[1].why, f'no map after 30 s: {got}')
+got = given_up('battle', lambda t: [QUEUED, MAP], 400)
+check(got is not None and got[0] == 181 and got[1].rest == 'mission' and 'did not go live' in got[1].why, f'a map that does not go live: {got}')
+got = given_up('battle', lambda t: [QUEUED, MAP, '[23:28:00.000] STREAMWORLD refused: AF_PLACE_SAKAE: its heights were not read within 30 s'], 400)
+check(got is not None and got[0] == 0 and got[1].rest == 'mission' and 'heights were not read' in got[1].why, f'a refused ground: {got}')
+got = given_up('win', lambda t: [MAP, LIVE], 400)
+check(got is not None and got[0] == 31 and got[1].rest == '' and 'never got the probe' in got[1].why, f'a probe that never came: {got}')
+swwin = '[00:00:01.000] SWWIN wave=1 foes=30 hp=100 allies=20'
+got = given_up('win', lambda t: [MAP, LIVE, QUEUED, *[swwin] * min(t, 100)], 1200)
+check(got is not None and got[0] == 221 and 'wrote nothing for 120 s' in got[1].why and swwin in got[1].why, f'a fight that stands still: {got}')
+check(given_up('win', lambda t: [MAP, LIVE, QUEUED, *[swwin] * (t // 45)], 1200) is None, 'a fight with a wave every 45 s goes on')
+props = '[23:30:00.000] SWPROP ready block=(1,0) ms=900'
+got = given_up('place', lambda t: [MAP, LIVE, QUEUED, *[props] * t], 1200)
+check(got is not None and got[0] == 241, f'the props\' own rows are not the probe\'s: {got}')
+# the longest there was in a good run: live 45 s after the start, then 181 s until the memory has settled
+settle = '[23:32:00.000] SWMEM phase=hold secs=180.00 commit=8692.0 settled=0'
+check(given_up('place', lambda t: [QUEUED, MAP, *([LIVE] if t >= 45 else []), *[settle] * (t // 181)], 900) is None, 'slow, but going on')
+STOCK = '[23:25:28.185] STREAMWORLD map IG_HEIGEN601: no IG_HEIGEN601.STREAM: not streamed'
+CREEP = '[23:25:29.000] SWCREEP request queued'
+check(given_up('creep', lambda t: [STOCK, CREEP], 100, 'IG_HEIGEN601', False) is None, 'the stock plain does not go live')
+got = given_up('creep', lambda t: [MAP, CREEP], 100, 'IG_HEIGEN601', False)
+check(got is not None and got[1].rest == 'mission' and 'AF_PLACE_SAKAE' in got[1].why, f'another map than the mission\'s: {got}')
+watch = bw.Watch('win', NAMES[2], True, ba.FIRST['win'])
+stood = [watch.look([MAP, LIVE, QUEUED, swwin], [QUEUED, swwin], float(t)) for t in (0, 119, 121)]
+check(stood[:2] == [None, None] and stood[2] is not None and stood[2].rest == 'game', f'a log that stands still: {stood}')
+
+
+class Played(run.Stages):
+    """The stages against a game that is not there: `ends` stage -> how its probe goes ('' well)."""
+
+    def __init__(self, stages: tuple[str, ...], ends: dict[str, bw.Stuck]) -> None:
+        super().__init__('', {'stages': stages, 'place': 'sakae'}, '', {}, '', None, None)
+        self.ends, self.asked_for = ends, []
+
+    def rows(self) -> list[str]:
+        return []
+
+    def enter(self, mission: int) -> str | None:
+        self.mission = mission
+        return self.dead.get(mission)
+
+    def ask(self, name: str, first: int) -> str | None:
+        self.asked_for.append(name)
+        got = self.ends.get(name)
+        return self.wait(lambda: got is None, 5.0, lambda: got)
+
+
+keep = run.drive.game_pids
+run.drive.game_pids = lambda: [1]
+try:
+    late = Played(('track', 'battle', 'win'), {'battle': bw.Stuck('its map never came', 'mission')})
+    late()
+    check(late.asked_for == ['track', 'battle'] and late.done['win'] == {'rows': [0, 0], 'skipped': 'its map never came'}, f'win needs the battle\'s map: {late.done}')
+    check(late.done['track']['why'] is None and late.done['battle']['why'] == 'its map never came', 'each with its own reason')
+    late = Played(('place', 'battle', 'win'), {'place': bw.Stuck('the probe wrote nothing', '')})
+    late()
+    check(late.asked_for == ['place', 'battle', 'win'], 'a probe that hangs costs its own stage alone')
+    late = Played(('place', 'landing', 'win'), {'place': bw.Stuck('stands still', 'game')})
+    late()
+    check(late.asked_for == ['place'] and all('skipped' in late.done[n] for n in ('landing', 'win')), 'a game that hangs costs the rest')
+finally:
+    run.drive.game_pids = keep
+machine = late.done['place']['machine']
+check(set(machine) == {'before', 'over'} and machine['before']['ram_gb'] > 0 and machine['before']['commit_free_gb'] <= machine['before']['commit_gb'] and machine['before']['top'], f'the machine {machine}')
+a = {'at': 0.0, 'ram': (1 << 30, 4 << 30), 'commit': (0, 8 << 30), 'processes': {(0, 0): ('idle', 0.0), (4, 1): ('game', 5.0), (5, 1): ('cl.exe', 1.0), (6, 1): ('gone', 9.0)}}
+b = {**a, 'at': 10.0, 'processes': {(0, 0): ('idle', 9.0), (4, 1): ('game', 15.0), (5, 2): ('cl.exe', 3.0), (7, 1): ('cl.exe', 5.0)}}
+check(machine_load.between(a, b, 2)['top'] == [['game', 1, 50.0], ['cl.exe', 2, 40.0]], f'who took the processor: {machine_load.between(a, b, 2)}')
+lines, ok = ba.judge([], {'win': {'rows': [0, 0], 'skipped': 'its map never came'}}, ('win',))
+check(not ok and lines == ['NOT RUN（未跑） win: its map never came'], f'a stage not run is no pass: {lines}')
+OWN = {'before': machine_load.between(a, b, 2), 'over': machine_load.between(a, b, 2)}
+for text, says in (('SWRUN stop: a tick p99 9.1 ms > 4.0', True), ('SWRUN stop: the player is gone', False)):
+    lines, ok = ba.judge([QUEUED, 'x ' + text], {'straight': {'rows': [0, 2], 'why': None, 'machine': OWN, 'secs': 12.0}}, ('straight',))
+    check(not ok and any('the machine over the stage' in x and 'cl.exe x2 40.0%' in x for x in lines) == says, f'{text}: the machine {"said" if says else "not said"}: {lines}')
+    check('seconds each stage took (12 in all): straight 12' in lines, 'the times')
+
 print(f'bigworld_analyze: {checks} checks, {len(failures)} failed')
 sys.exit(1 if failures else 0)
