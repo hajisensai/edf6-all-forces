@@ -29,6 +29,8 @@
 - 已经属于别的组的刚体不动。
 - 每台机器各自处理自己的副本（`crew::JetPropellers`，由 HeliFrame 调用），不需要联机消息。
 
+`src/building_wreck_group_logic.h` 用同一条家族规则：一栋楼塌下来的所有碎块和下落中的部件共用一个组（docs/building-collapse-re.md §6.8）。游戏函数的调用在 `src/collision_group_native.h`。
+
 ## 2. 被射线命中的刚体有多大
 
 `heli.cpp AircraftObstacleRay` 要判断「命中的是不是巨大敌人」。各家族之间**没有**统一的尺寸字段（见 `docs/gravity-re.md`：Humanoid 的胶囊是写死的，Insect 用 SGO 的 CollisionSetting，Monster 也是写死的）。所以直接量命中的那个刚体本身：

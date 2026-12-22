@@ -796,6 +796,20 @@
    ],
    "scripts": []
   },
+  "building_wreck_group": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
+  "building_wreck_group_guard": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "bullet_expand_cull": {
    "labels": [
     "plugin-core",

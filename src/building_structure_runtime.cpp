@@ -14,6 +14,7 @@
 #include "building_index.h"
 #include "building_motion_runtime.h"
 #include "building_sync.h"
+#include "building_wreck_group.h"
 #include "host_settings.h"
 #include "online_authority.h"
 #include "room_pack.h"
@@ -73,6 +74,7 @@ bool quakeReady=false;
 // Set only around one 0x1432E0 call (Event::Remove); nothing shared is written: the request takes its own copy.
 thread_local const buildingmotion::CrashPose* crashPose=nullptr;
 thread_local const void* queuedParams=nullptr;
+thread_local std::uint32_t queuedGroup=0;   // the wreck group of the building the request in hand is for (building_wreck_group.h)
 thread_local const buildingmotion::DebrisMotion* activeMotion=nullptr;
 template<class T> struct ScopedPointer {
     const T*& slot;
@@ -92,6 +94,7 @@ void* __fastcall CopyDebrisInit(void* dst,const void* src) {
     const auto* pose=queuedParams==src ? crashPose : nullptr;
     std::lock_guard<std::mutex> lock(debrisLock);
     debris.Copy(dst,pose ? pose->moved : nullptr,pose ? &pose->motion : nullptr);
+    BuildingWreckQueue(dst,queuedGroup);
     return result;
 }
 void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
@@ -102,14 +105,16 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
         motion=debris.Take(params,matrix);
     }
     ScopedPointer<buildingmotion::DebrisMotion> scope(activeMotion,motion.Moving() ? &motion : nullptr);
+    const std::uint32_t group=BuildingWreckTake(params);
+    const BuildingWreckScope wreck(group);
     void* const made=reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
     // The CrashModel made (0x1112F0 -> ctor 0x12C2C0): its pieces' vector +0x228..+0x230, 16 bytes each
     // (docs/building-collapse-re.md §2). None means the stock destruction showed nothing of the part.
     if(Traced()) {
         const auto* crash=static_cast<const Byte*>(made);
         const long long pieces=Readable(crash,0x238) ? (At<const Byte*>(crash,0x230)-At<const Byte*>(crash,0x228))/16 : -1;
-        Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
-            matrix ? matrix[14] : 0.f,made,pieces);
+        Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld group=%u",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
+            matrix ? matrix[14] : 0.f,made,pieces,group);
     }
     return made;
 }
@@ -150,7 +155,10 @@ void PastMapRecord(Byte* list,std::uint32_t record,std::size_t queuedBefore) {
     Byte* params=Readable(request,kRequestParams+8) ? At<Byte*>(request,kRequestParams) : nullptr;
     if(Readable(params,kParamsNeighbours+8))Put<const void*>(params,kParamsNeighbours,kNoNeighbours);
 }
+std::uint32_t WreckGroupOf(std::uint32_t record) noexcept;
 void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const float* matrix,void* params,unsigned char final) {
+    const std::uint32_t outer=queuedGroup;
+    queuedGroup=WreckGroupOf(record);
     const auto queue=[&](const float* transform) {
         ScopedPointer<void> scope(queuedParams,crashPose && transform==crashPose->moved ? params : nullptr);
         const std::size_t before=At<std::size_t>(list,kMgrCrashList+8);
@@ -160,6 +168,7 @@ void __fastcall CrashRequest(Byte* list,std::uint32_t record,void* owner,const f
     if(Cfg().debug)Log("BUILDING DEBRIS request record=%u final=%d moved=%d",record,final,crashPose ? 1 : 0);
     if(crashPose)crashPose->Enqueue(matrix,params,queue);
     else queue(matrix);
+    queuedGroup=outer;
 }
 
 // A model whose installed parts do not match the loaded placement (Event::Attach). Its placements loaded from then on
@@ -189,6 +198,10 @@ Found ModelOf(const std::shared_ptr<const terraindig::Destruct>& map,unsigned re
     StreamPropBuilding b;
     if(StreamPropBuildingOf(record,b) && b.model && b.built<=b.model->parts.size())return {b.model,b.built};
     return {};
+}
+// The group of a building whose parts we let go one by one; any other keeps the native's group per CrashModel (0).
+std::uint32_t WreckGroupOf(std::uint32_t record) noexcept {
+    return ready.load() && ModelOf(currentMap ? currentMap() : nullptr,record).model ? BuildingWreckGroup(record) : 0u;
 }
 
 // The shared MAPO descriptors of one placement's model through its Preload_Structure ctor (0x157580), see
@@ -967,6 +980,7 @@ std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
 void BuildingRecordGone(std::uint32_t record) noexcept {
     collapses.erase(record);
     holds.erase(record);
+    BuildingWreckGone(record);
     pending.erase(std::remove_if(pending.begin(),pending.end(),[&](const Pending& p){return p.record==record;}),pending.end());
 }
 
@@ -1271,7 +1285,7 @@ bool ApplyBuildingGroundChange(std::uint32_t record,const std::vector<std::uint8
 
 bool InstallBuildingStructure(BuildingMap map) noexcept {
     static constexpr unsigned char positionHead[]={0x48,0x83,0xec,0x28,0x48,0x8b,0x81,0x00,0x01,0x00,0x00,0x8b,0x91,0xf0,0,0,0};
-    if(!Matches(0x11b15b0,positionHead,sizeof positionHead) || !InstallBuildingMotion())return false;
+    if(!Matches(0x11b15b0,positionHead,sizeof positionHead) || !InstallBuildingWreckGroups() || !InstallBuildingMotion())return false;
     bool changed=false;
     if(!edf::RedirectCall(image+0x157686,image+0x151460,reinterpret_cast<void*>(&PreloadBodyModes),changed) ||
        !edf::RedirectCall(image+0x15797A,image+0x156e40,reinterpret_cast<void*>(&PreloadBuildRecords),changed) ||

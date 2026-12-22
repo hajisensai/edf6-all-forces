@@ -6,6 +6,7 @@
 #include "building_sync_logic.h"
 #include "building_voxel_motion.h"
 #include "building_visual_contacts.h"
+#include "building_wreck_group.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "heli.h"
@@ -196,6 +197,11 @@ void WriteBody(const Binding& b,const Delta& d) {
     alignas(16) const double pos[4]={p.x,p.y,p.z,1};
     using Write=void(__fastcall*)(Byte*,unsigned,const void*,const double*,unsigned);
     reinterpret_cast<Write>(image+0xe51570)(b.world+0x18,b.id,axes,pos,0);
+}
+// A part that came loose is wreck of its building from here: its bodies meet none of the building's pieces, nor they it
+// (building_wreck_group_logic.h). We put them where they are each step, so against a piece they are a wall that moves.
+void JoinWreck(const Part& p,unsigned record) {
+    for(const auto& b:p.bodies)if(Raw(b))BuildingWreckJoin(b.wrapper,record);
 }
 bool Valid(const Island& island) {
     if(!objref::ExistsHeld(island.owner.Ref()) || At<Byte*>(island.owner.Obj(),0x190)!=island.preload)return false;
@@ -464,6 +470,7 @@ bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const bui
                        island.parts.size(),island.origin.x,island.origin.y,island.origin.z,fragment.tips);
     for(unsigned k:fragment.parts)ForgetBuildingPart(object,k);
     std::sort(island.parts.begin(),island.parts.end(),[](const Part& a,const Part& b){return a.ordinal<b.ordinal;});
+    for(const auto& p:island.parts)JoinWreck(p,island.record);
     MarkGroup(island,true);
     PublishGroup(island);
     islands.push_back(std::move(island));return true;
@@ -639,6 +646,7 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
                 MarkGroup(previous);
             parts.erase(std::remove_if(parts.begin(),parts.end(),transferred),parts.end());
         }
+        for(const auto& p:remote.parts)JoinWreck(p,remote.record);
         islands.push_back(std::move(remote));group=std::prev(islands.end());
     }
     if(!Valid(*group) || group->parts.size()!=state.parts.size())return false;
@@ -942,11 +950,12 @@ void ResetBuildingMotion(bool restore) noexcept {
         // A partly released group can contain a missing wrapper. Retire
         // visual overrides only after restoring its remaining live bodies.
         if(restore && objref::ExistsHeld(group.owner.Ref()) && At<Byte*>(group.owner.Obj(),0x190)==group.preload)
-            for(const auto& p:group.parts)for(const auto& b:p.bodies)if(Raw(b))WriteBody(b,Delta{});
+            for(const auto& p:group.parts)for(const auto& b:p.bodies)if(Raw(b)){WriteBody(b,Delta{});BuildingWreckLeave(b.wrapper);}
         for(const auto& p:group.parts)RemoveVisual(p);
         for(const auto& p:group.attachments)RemoveVisual(p);
     }
     islands.clear();
+    ResetBuildingWrecks();
     std::lock_guard<std::mutex> drawing(drawLock);
     draws.clear();hasDraws.store(false,std::memory_order_release);
 }

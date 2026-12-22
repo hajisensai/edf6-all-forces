@@ -166,7 +166,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
 # The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
 target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
-target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_sync.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_wreck_group.cpp src/building_sync.cpp)
 # The origin shift probe, run only on the autopilot's `probe swshift` (src/streamworld_shift.cpp; the pure part
 # src/streamworld_shift_logic.h, tools/streamworld_shift_check.cpp; docs/streamworld-re.md §9.1).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_shift.cpp)
@@ -2495,6 +2495,12 @@ add_executable(building_voxel_motion_test tests/building_voxel_motion_test.cpp)
 target_compile_options(building_voxel_motion_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks building_voxel_motion_test)
 add_test(NAME building_voxel_motion COMMAND building_voxel_motion_test)
+# One building's wreck in one collision group (src/building_wreck_group_logic.h, docs/building-collapse-re.md §6.8).
+add_executable(building_wreck_group_test tests/building_wreck_group_test.cpp)
+target_compile_options(building_wreck_group_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks building_wreck_group_test)
+add_test(NAME building_wreck_group COMMAND building_wreck_group_test)
+add_test(NAME building_wreck_group_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/building_wreck_group_guard.py")
 add_executable(building_sync_test tests/building_sync_test.cpp src/building_sync.cpp)
 target_include_directories(building_sync_test PRIVATE src common)
 target_compile_options(building_sync_test PRIVATE /W4 /WX /utf-8 /permissive-)
