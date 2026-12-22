@@ -5,16 +5,23 @@ whole square is conforming by construction (no cracks, no T junctions). An edge 
 within TOLERANCE of it, and at every middle below; what the levels add up to stays under twice that (tests/test_placenav.py). It covers +-HALF of the place, in sections of TILE_CELLS cells a side. Not in it:
   steep     a cell with a grade over 1 (45 degrees), and for the big agents the cells beside it;
   islands   ground no bigger than ISLAND_CELLS nothing leads to.
-Water is walked in: every bed is at most 1.2 m down (pylib/worldsurface.py MAX_DEPTH_CM). Buildings and trees are not cut out here:
-they are the runtime's obstacles (src/ai_obstacle.h), gone from the mesh when they fall.
+Water is walked in: every bed is at most 1.2 m down (pylib/worldsurface.py MAX_DEPTH_CM).
 
-    bake(cells' corner heights, donor hkt of each agent size) -> {'NAVMESH.HKT': bytes, ...}
+The buildings and trees of the place's PROPS are in it the way the stock's are in a stock map's: the ground under each is cut along
+its outline (the hull its runtime obstacle has, grown by the agent's radius) and marked with a group of its own, and a path pays the
+group's toll to enter it (docs/aiworld-re.md). The group's record is the object's place in PROPS (src/streamworld_props.cpp); the
+runtime opens it when the object falls (src/ai_obstacle.h Open). The stock's toll is the building's height; here it is never less
+than the way round the row the building stands in, or a path would go through a low house that is long.
+
+    bake(cells' corner heights, the place's PROPS table, donor hkt of each agent size) -> {'NAVMESH.HKT': bytes, ...}
 """
 from __future__ import annotations
 
 import numpy as np
 
 import import_navmesh as nm
+import nav_buildings
+import nav_obstacles
 import nvmd
 
 CELL = 4.0
@@ -132,7 +139,54 @@ def tiles(h: np.ndarray, t: np.ndarray, lo: float = -HALF) -> list[dict]:
     return out
 
 
-def bake(h: np.ndarray, donors: dict[str, bytes]) -> dict[str, bytes]:
+def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF) -> list[nav_buildings.Building]:
+    """The objects of a PROPS table over the network's square as nav_obstacles.partition's buildings: `record` the object's place in
+    the file, `hulls` its outline from above, `height` its toll for an agent of `radius`."""
+    import shapely
+    side = (h.shape[0] - 1) * CELL
+    out = []
+    for i, p in enumerate(table.props()):
+        pts = np.asarray(table.templates[p.template].hull, np.float64).reshape(-1, 3)
+        if len(pts) < 3 or not (lo <= p.x <= lo + side and lo <= p.z <= lo + side):
+            continue
+        # src/streamworld_props.cpp HullOf.
+        c, s = np.cos(p.yaw), np.sin(p.yaw)
+        xz = np.stack([pts[:, 0] * c + pts[:, 2] * s + p.x, -pts[:, 0] * s + pts[:, 2] * c + p.z], 1)
+        hull = shapely.MultiPoint(xz).convex_hull
+        if hull.geom_type != 'Polygon' or hull.area < 0.05:
+            continue
+        ring = np.asarray(shapely.orient_polygons(hull).exterior.coords)[:-1]
+        base = float(h[int((p.z - lo) / CELL + 0.5), int((p.x - lo) / CELL + 0.5)]) + p.dy
+        top = float(pts[:, 1].max())
+        out.append(nav_buildings.Building(i, base, max(top, 1.0), np.array([*xz.min(0), 0.0]), np.array([*xz.max(0), top]), (ring,), (),
+                                          np.eye(3), np.zeros(3)))
+    if out:
+        # A row: buildings no agent of this size gets between. The way round one is at most half the length of the string round it.
+        grown = shapely.buffer(shapely.polygons([shapely.linearrings(b.hulls[0]) for b in out]), radius, join_style='mitre')
+        a, b = shapely.STRtree(grown).query(grown, predicate='intersects')
+        count, row = nm.components(len(out), a, b)
+        order = np.argsort(row, kind='stable')
+        for part in np.split(order, np.searchsorted(row[order], np.arange(1, count))):
+            around = float(shapely.convex_hull(shapely.union_all(grown[part])).length) / 2.0
+            for k in part:
+                out[k].height = max(out[k].height, around)
+    return out
+
+
+def block(cut: list[dict], standing: list[nav_buildings.Building], radius: float) -> bytes:
+    """The tiles cut and marked under the buildings; the NVMD of the groups."""
+    nav_obstacles.partition(cut, standing, radius, reach=np.inf)          # one ground, on however steep a slope the building stands
+    tolls = {b.record: b.height for b in standing}
+    used = sorted({int(v) for t in cut if 'records' in t for v in np.unique(t['records']) if v >= 0})
+    meta, states = nvmd.obstacles(len(cut), {i: tolls[i] for i in used})
+    for t in cut:
+        records = t.pop('records', None)
+        if records is not None:
+            t['face_data'] = np.array([states.get(int(v), 1) for v in records], dtype='<i4')
+    return meta
+
+
+def bake(h: np.ndarray, table, donors: dict[str, bytes]) -> dict[str, bytes]:
     """The four files of both agent sizes over the corner heights h[z][x] (CELLS + 1 a side), scene metres."""
     if h.shape != (CELLS + 1, CELLS + 1) or not np.isfinite(h).all():
         raise ValueError(f'a place\'s navigation takes {CELLS + 1} x {CELLS + 1} heights')
@@ -140,9 +194,12 @@ def bake(h: np.ndarray, donors: dict[str, bytes]) -> dict[str, bytes]:
     files = {}
     for kind, large in KINDS:
         blocked = _grown(steep(h)) if large else steep(h)
-        mesh = nm.assemble_tiles(tiles(h, network(h, blocked, TOLERANCE[large])), nm.BakeConfig(large=large).resolved())
+        cfg = nm.BakeConfig(large=large).resolved()
+        cut = tiles(h, network(h, blocked, TOLERANCE[large]))
+        meta = block(cut, buildings(table, h, cfg.agent_radius), cfg.agent_radius)
+        mesh = nm.assemble_tiles(cut, cfg)
         hkt = nm.hkt(donors[kind], mesh)
-        meta = nvmd.sections(len(mesh.sections))
+        nvmd.validate(meta, expected_sections=len(mesh.sections))
         if nm.verify(hkt) != mesh.total_faces or nvmd.verify_pair(hkt, meta) != mesh.total_faces:
             raise ValueError(f'{kind}: faces were lost on the way into the file')
         files[f'{kind}.HKT'], files[f'{kind}.NVMD'] = hkt, meta

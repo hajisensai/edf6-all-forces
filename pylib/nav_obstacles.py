@@ -194,7 +194,9 @@ def _weld(verts, loops, owners):
         loops, owners = after, records
 
 
-def partition(tiles, buildings, radius):
+def partition(tiles, buildings, radius, reach=2.):
+    """Cut the tiles at the buildings' footprints grown by `radius`; tile['records'] names the building each face lies under
+    (-1: none). Only faces within `reach` m of a building's base are its floor (a bridge's deck and the street under it)."""
     boxes, shapes = [], []
     if not math.isfinite(radius) or radius < 0:
         raise ValueError('invalid navigation clearance')
@@ -231,7 +233,7 @@ def partition(tiles, buildings, radius):
             record, y, planes = shapes[i]
             hits = np.flatnonzero((hi[:, 0] > x0[i]) & (lo[:, 0] < x1[i]) &
                                   (hi[:, 2] > z0[i]) & (lo[:, 2] < z1[i]) &
-                                  (lo[:, 1] <= y + 2.) & (hi[:, 1] >= y - 2.))
+                                  (lo[:, 1] <= y + reach) & (hi[:, 1] >= y - reach))
             for face in hits:
                 split = []
                 for loop, owner in parts.get(face, [(loops[face], -1)]):
