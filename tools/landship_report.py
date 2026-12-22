@@ -14,7 +14,6 @@ from pathlib import Path
 
 import _paths  # noqa: F401
 import gltf
-import land_battleship  # noqa: F401
 import landship_airlift
 import landship_layout
 import landship_motion

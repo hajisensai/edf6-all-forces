@@ -800,7 +800,7 @@ def cmd_steel_tide(args) -> None:
                     w.update(free_fall=True, targets='ground', interval=.4, reload=3600)
             types.uncertain.setdefault(name, []).append('固定翼按 100 m/s、视野 4200 m 估算，友机按直线突入近似')
     import steel_sim
-    strikes = steel_sim.expand(types, placements, points, notes, src, field.route_lines, routes, commands)
+    strikes = steel_sim.expand(types, placements, points, notes, src, field.route_lines, routes, commands, args.fleet)
     for x, z in points.values():
         bounds = [min(bounds[0], x-10), min(bounds[1], z-10), max(bounds[2], x+10), max(bounds[3], z+10)]
     level = level_block(args)
@@ -919,6 +919,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('names', nargs='+')
     p.add_argument('--friend', action='store_true', help='treat every name as a friend')
     p = sub.add_parser('steel-tide')
+    p.add_argument('--fleet', help='a built land battleship bundle, instead of the installed one')
     common(p)
     p = sub.add_parser('plan')
     common(p)

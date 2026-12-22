@@ -2319,7 +2319,7 @@ target_link_libraries(rip_sampler PRIVATE dbghelp psapi winmm)
 target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
 
 # Optional companion of the locally built land battleship mission.
-add_library(EDF6LandBattleship MODULE EXCLUDE_FROM_ALL native/land_battleship.cpp)
+add_library(EDF6LandBattleship MODULE native/land_battleship.cpp)
 target_include_directories(EDF6LandBattleship PRIVATE third_party/EDFModLoader)
 target_link_libraries(EDF6LandBattleship PRIVATE edf6common psapi)
 target_compile_options(EDF6LandBattleship PRIVATE /W4 /WX /utf-8 /permissive-)

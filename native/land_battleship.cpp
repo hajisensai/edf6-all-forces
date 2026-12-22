@@ -59,10 +59,9 @@ bool LandShip(unsigned char* owner) noexcept {
     if(revision==landship::layout::revision)return true;
     static bool told=false;
     if(revision>=0 && !told) {
-        char line[320];
-        std::snprintf(line,sizeof(line),"REFUSED land battleship pack revision %d, this plugin needs %d. Rebuild and install it: "
-            "python tools/make_land_battleship.py build <land-battleship.glb> --ac8 <pack>/ac8 --out <empty dir>, "
-            "then python tools/make_land_battleship.py install <that dir>",revision,landship::layout::revision);
+        char line[640];
+        std::snprintf(line,sizeof(line),"REFUSED land battleship pack revision %d, this plugin needs %d. " LANDSHIP_REBUILD,
+            revision,landship::layout::revision);
         told=Log(line);
     }
     return false;

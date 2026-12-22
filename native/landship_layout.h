@@ -4,6 +4,7 @@
 namespace landship::layout {
 constexpr int revision=1222;
 #define LANDSHIP_REVISION 1222
+#define LANDSHIP_REBUILD "Rebuild and install it: build.cmd; python tools/hydrate_steel_tide.py <new dir> --motion-only; python tools/make_land_battleship.py build <land-battleship.glb> --ac8 <new dir>/ac8 --maps <old bundle> --out <empty dir>; python tools/make_land_battleship.py install <empty dir>"
 constexpr float bodyPivot=152.965f;
 struct Nozzle { float x,y,z,row; };
 inline constexpr Nozzle nozzles[]={

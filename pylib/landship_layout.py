@@ -514,6 +514,7 @@ def header(layout) -> str:
              'namespace landship::layout {',
              f'constexpr int revision={landship_revision.REVISION};',
              f'#define LANDSHIP_REVISION {landship_revision.REVISION}',
+             f'#define LANDSHIP_REBUILD "{landship_revision.REBUILD}"',
              f'constexpr float bodyPivot={number(BODY_PIVOT)};',
              'struct Nozzle { float x,y,z,row; };',
              'inline constexpr Nozzle nozzles[]={']

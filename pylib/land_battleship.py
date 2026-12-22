@@ -269,7 +269,7 @@ def _locator(name, node, point, yaw=0.0, pitch=0.0):
 
 def _physics(game, stock, shapes):
     """The stock ragdoll with fitted shapes: {body name: (its place, or None to keep the stock one, [point sets])}.
-    A body that is not named shrinks to a speck inside the hull."""
+    A body without points shrinks to a speck. A hinge follows the bodies it joins."""
     stock_name = stock[0].rsplit('/', 1)[1]
     physical = hkfile.Physics.read(game.read('OBJECT', stock_name))
     tiny = hkshape.write_convex(physical.tf, hkshape.convex_data(
@@ -284,9 +284,20 @@ def _physics(game, stock, shapes):
         position, pieces = shapes[body.name]
         if position is not None:
             body.set_position(position)
+        if not pieces:
+            body.set_shape(tiny)
+            continue
         local = [np.asarray(points) - body.position for points in pieces]
         body.set_shape(landship_collision.convex(physical.tf, [list(map(tuple, p.tolist())) for p in local]))
         body.value['massDistribution'].set_target(None)
+    moved = {name for name, (position, _) in shapes.items() if position is not None}
+    for system in physical.systems:
+        for joint in system.joints:
+            child, parent = system.bodies[joint.body_a], system.bodies[joint.body_b]
+            if {child.name, parent.name} & moved:
+                if joint.pivot('A') != (0., 0., 0.):
+                    raise ValueError(f'{stock_name}: {child.name} no longer hinges on its own origin')
+                joint.set_pivot('B', np.subtract(child.position, parent.position).tolist())
     result = physical.write()
     if len(list(hkfile.Physics.read(result).bodies())) != len(bodies):
         raise ValueError(f'{stock_name}: fitted SHKT failed its body-count round trip')
@@ -406,8 +417,8 @@ class Battery:
     damage: float
 
 
-# The secondary guns are for what gets past the main turrets, so they are quick, short and light. The fleet as a whole
-# stays inside the balance tools/steel_sim.py measures.
+# The secondary guns are for what gets past the main turrets, so they are quick, short and light. In the
+# balance simulation (docs/steel-tide.md) they do not decide the battle.
 BATTERIES = {
     'main': Battery(1400., (35, 1850), (20, 90), 120, 1, 4, 3, .004, 60.),
     'twin': Battery(700., (22, 1100), (70, 160), 60, 2, 20, 1, .003, 7.),
@@ -482,6 +493,7 @@ def _guns(game, scene, layout, version, battery, archive_version, skeleton, bone
         files[_object(name, 'SHKT')] = _physics(game, ragdoll, {
             'RagDollProxys.body': ((0., 0., 0.), _gun_pieces(scene, gun, gun.house, .25)),
             'RagDollProxys.missile_l': (tuple(gun.trunnion), _gun_pieces(scene, gun, gun.barrels, .12)),
+            'RagDollProxys.missile_r': (tuple(gun.trunnion), []),
         })
         # The barrels climb about their trunnions, not about the turret's floor, and the muzzle climbs with them.
         mab = battery['animation_model'][2]

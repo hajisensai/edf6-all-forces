@@ -244,9 +244,7 @@ void* kFindCsarVtable[] = {reinterpret_cast<void*>(&FindCsarHeli::Destroy),
 // parks it elsewhere: deploying anyway left the player on an empty battlefield for good (2026-12-21 log). Refused here.
 void RefusePack(const unsigned char* heli) noexcept {
     const float* p = reinterpret_cast<const float*>(heli + kPosition);
-    Log("COMBINED_ARMS REFUSED: the mission pack is another build's (rescue pad at %.0f, %.0f, land battleship revision %d needed). Rebuild it with "
-        "python tools/make_land_battleship.py build <land-battleship.glb> --ac8 <pack>/ac8 --out <empty dir>, then "
-        "python tools/make_land_battleship.py install <that dir>", p[0], p[2], landship::layout::revision);
+    Log("COMBINED_ARMS REFUSED: the mission pack is another build's (rescue pad at %.0f, %.0f, land battleship revision %d needed). " LANDSHIP_REBUILD, p[0], p[2], landship::layout::revision);
     deployOpen = false;
     holdsKeys.store(false, std::memory_order_relaxed);
     SetBanner(EDF_TR(L"陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装"), 24ull * 3600 * 1000);

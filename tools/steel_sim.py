@@ -8,6 +8,7 @@ import subprocess
 import allforces_launch
 import dsgo
 import land_battleship as ship
+import land_battleship_mission as mission
 import landship_layout
 import make_jets as jets
 import sgo
@@ -123,16 +124,20 @@ def equipment(types, read):
             types.uncertain[key] = ['估算攻击循环。巨神船按炮组，赫克托按重型脉冲炮，巨兽按近战，盾兵只计本体']
 
 
-def expand(types, placements, points, notes, src, lines, routes, commands):
+def expand(types, placements, points, notes, src, lines, routes, commands, fleet=None):
+    """`fleet`: a land battleship bundle that is not installed. The ship and its guns are read from it."""
     game = types.game
     mods = Path(allforces_launch.plugins_dir(game.root)).parent
-    overlay = {**launchers(mods), **st.mission_units(game)}   # this source tree, not the installed pack
+    fleet = Path(fleet) if fleet else mods
+    mission.require_current(fleet)   # an old pack has no secondary guns
+    overlay = {**launchers(fleet), **st.mission_units(game)}   # this source tree, not the installed pack
     cache = {}
 
     def read(name):
         path = 'OBJECT/' + name.upper() + '.SGO'
         if name not in cache:
             cache[name] = (sgo.load(data=overlay[path]) if path in overlay else
+                           sgo.load(data=(fleet/path).read_bytes()) if (fleet/path).is_file() else
                            sgo.load(data=(mods/path).read_bytes()) if (mods/path).is_file() else
                            types._load('OBJECT', name))
         return cache[name]
