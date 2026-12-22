@@ -222,6 +222,8 @@ enum class Phase : std::uint8_t { kOff,kWaiting,kLive,kRefused };
 SRWLOCK lock=SRWLOCK_INIT;
 std::shared_ptr<const sw::StreamFile> stream;   // this map's STREAM, null: not streamed
 std::wstring mapName;
+std::wstring placeBase;                   // a place's base map (its STREAM's), empty on every other map
+bool coreDue=false;                       // a place's core blocks are still to be laid (the first live tick)
 int poolCount=0;   // installed STREAM count, protected by lock
 // A real place's ground (streamworld_site.h), read by a thread of its own from the map's preload on; Lay waits for it.
 enum class PlaceData : std::uint8_t { kNone,kReading,kReady,kFailed };
@@ -2178,6 +2180,7 @@ bool Lay() noexcept {
     activeSlots.clear();
     for(int k=0;k<GroundSlots();++k)activeSlots.push_back(k);
     phase=Phase::kLive;livePhase=2;
+    coreDue=!placeBase.empty();
     layAt=NowMs();filled=false;
     Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
         "z %.0f..%.0f (physics half %.0f); the move area x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f (was x %.0f..%.0f y %.0f..%.0f "
@@ -2271,6 +2274,10 @@ void LiveTick() noexcept {
     AddUnits(foci,held);
     AddCamera(foci);
     AddHolds(foci);
+    if(!placeBase.empty()) {
+        sw::AppendCore(foci,held,coreDue ? &standing : nullptr);
+        coreDue=false;
+    }
     for(const sw::Focus& f:extraFoci)foci.push_back(f);
     extraFoci.clear();
     if(probe.run==Run::kAway)AwayStep(foci,pinned);
@@ -2417,9 +2424,9 @@ void BeforeStep() noexcept {
             stand(reinterpret_cast<const float*>(human+kPosition));
             if(unsigned char* const v=PlayerVehicle(human))stand(reinterpret_cast<const float*>(v+kPosition));
         }
-        // Online teleports and seat transitions can occur after the shared tick.
-        // The current actors outrank stale prefetch requests from that tick.
-        if(InSession()) {
+        // What was created, moved or seated since the shared tick (a script's wave, a support drop, a teleport) stands on its
+        // block before its first step. The current actors outrank stale prefetch requests from that tick.
+        {
             BattleScan scan{};
             scan.window=CurrentWindow();
             ScanBattle(scan);
@@ -2614,6 +2621,37 @@ void CallWithMap(AsMapFn stock,void* self,const void* map,const void* weather,in
 void __fastcall PreloadMapHook(void* self,const void* map,const void* weather,int arg) { CallWithMap(stockPreloadMap,self,map,weather,arg,true); }
 void __fastcall MapHook(void* self,const void* map,const void* weather,int arg) { CallWithMap(stockMap,self,map,weather,arg,false); }
 
+// --- a place's navigation mesh --------------------------------------------------------------------------------------------
+// 0x18F9A0(const std::wstring* map path, std::wstring* hkt, std::wstring* nvmd, bool small) makes the names of a map's navigation
+// files (".navmesh.hkt" / ".navmesh_h.hkt" and their .nvmd). Its only callers: the preload worker (0x190770) and the map's
+// placement (0x121470), for the two agent sizes each. On a place they get the place's path (pylib/placenav.py makes the files).
+constexpr unsigned kNavNames=0x18F9A0,kNavNameCalls[4]={0x190DFC,0x190EB3,0x122A3D,0x122A90};
+const unsigned char kNavNamesSig[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x48,0x8D,0x6C,0x24,0xB9};
+using NavNamesFn=void*(__fastcall*)(const void*,void*,void*,bool);
+void* __fastcall NavNames(const void* path,void* hkt,void* nvmd,bool small_) {
+    const auto stock=reinterpret_cast<NavNamesFn>(image+kNavNames);
+    std::wstring own;
+    if(Readable(path,edf::wstr::kBytes)) {
+        const auto s=static_cast<const unsigned char*>(path);
+        const std::uint64_t n=edf::wstr::Size(s);
+        if(n && n<1024) {
+            std::wstring base,place;
+            AcquireSRWLockShared(&lock);
+            if(!placeBase.empty()){base=placeBase;place=mapName;}
+            ReleaseSRWLockShared(&lock);
+            sw::PlaceNavigationPath(std::wstring(edf::wstr::Data(s),static_cast<std::size_t>(n)),base,place,own);
+        }
+    }
+    if(own.empty())return stock(path,hkt,nvmd,small_);
+    alignas(8) unsigned char mine[edf::wstr::kBytes];
+    edf::wstr::Init(mine);
+    const wchar_t* const text=own.c_str();
+    const std::uint64_t n=own.size();   // always past the 7 in place: "app:/Map/..."
+    std::memcpy(mine,&text,sizeof text);std::memcpy(mine+edf::wstr::kSize,&n,sizeof n);std::memcpy(mine+edf::wstr::kCapacity,&n,sizeof n);
+    Log("STREAMWORLD navigation (%s agents): %ls",small_ ? "small" : "big",own.c_str());
+    return stock(mine,hkt,nvmd,small_);
+}
+
 // `rva`'s first kStolen bytes run in a page of ours that jumps back past them (*stock), the head jumps to `hook`.
 bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,AsMapFn* stock) noexcept {
     if(!Matches(rva,sig,size))return false;
@@ -2729,6 +2767,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         poolCount=next ? static_cast<int>(next->count) : 0;
         streamHash=next ? hash : 0;
         mapName=name;
+        placeBase=next && isPlace ? std::wstring(place.base,place.base+std::strlen(place.base)) : std::wstring{};
         mapOriginY=next && isPlace ? place.originY : sw::kRangeOriginY;
         placeGround.reset();placeSurface.reset();placeWhy.clear();
         placeData=job ? PlaceData::kReading : PlaceData::kNone;
@@ -2975,6 +3014,15 @@ bool InstallStreamWorld() noexcept {
     if(!HookHead(kAsPreloadMap,kAsPreloadMapSig,sizeof kAsPreloadMapSig,reinterpret_cast<void*>(&PreloadMapHook),&stockPreloadMap) ||
        !HookHead(kAsMap,kAsMapSig,sizeof kAsMapSig,reinterpret_cast<void*>(&MapHook),&stockMap)) {
         Log("HOOK stream world NOT installed: the scripts' PreloadMap / Map are not the supported build's");
+        return false;
+    }
+    bool nav=Matches(kNavNames,kNavNamesSig,sizeof kNavNamesSig);
+    for(int i=0;i<4 && nav;++i) {
+        bool changed=false;
+        nav=RedirectCall(image+kNavNameCalls[i],image+kNavNames,reinterpret_cast<void*>(&NavNames),changed);
+    }
+    if(!nav) {
+        Log("HOOK stream world NOT installed: the navigation files' names (%#x) are not the supported build's",kNavNames);
         return false;
     }
     const HANDLE t=CreateThread(nullptr,0,&Worker,nullptr,0,nullptr);

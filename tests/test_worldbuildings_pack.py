@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 import building_gen as bg  # noqa: E402
 import building_plan  # noqa: E402
 import ledger  # noqa: E402
+import placenav  # noqa: E402
 import streamworld as sw  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 import test_worldmap_buildings as shared  # noqa: E402
@@ -34,6 +35,12 @@ def stand_in(place: str, plan: bytes, woods: bytes, mad: bytes, mac: bytes) -> d
         raise ValueError('a plan that does not build')
     return {f'AF_PLACE_{place}.PROPS': plan + woods + mad + mac,
             **{f'EDF6BLD_{place}_P00_P00.{k}': place.encode() + plan + k.encode() for k in ('MAC', 'RAB', 'MAD', 'IDX')}}
+
+
+def stand_in_navigation(place: str, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
+    with open(stream, 'rb') as f:
+        ground = f.read()
+    return {f'AF_PLACE_{place}.{k}': ground + donors[k.split('.')[0]] + k.encode() for k in placenav.SUFFIXES}
 
 
 class Install(unittest.TestCase):
@@ -53,7 +60,8 @@ class Install(unittest.TestCase):
         wb.write_index(self.plans)
         for m in (mock.patch.object(wb.obj_model, 'model_dir', side_effect=lambda n: {wp.MODEL_DIR: self.ground, wb.MODEL_DIR: self.plans}[n]),
                   mock.patch.object(wp.streamworld, 'range_assets', return_value=BASE), mock.patch.object(wb, 'make', stand_in),
-                  mock.patch.object(wb, '_donors', return_value=(b'mad', b'mac'))):
+                  mock.patch.object(wb, 'navigation', stand_in_navigation),
+                  mock.patch.object(wb, '_donors', return_value=(b'mad', b'mac', {'NAVMESH': b'n', 'NAVMESH_H': b'h'}))):
             m.start()
             self.addCleanup(m.stop)
         wp.install(self.game, say=lambda _s: None)
@@ -84,7 +92,7 @@ class Install(unittest.TestCase):
 
     def test_installs_again_without_a_write_and_removes(self) -> None:
         written, skipped = self.install()
-        self.assertEqual((skipped, len(written)), ([], 13))                   # 2 x (4 + PROPS + PACKS) and the memo
+        self.assertEqual((skipped, len(written)), ([], 21))                   # 2 x (4 + PROPS + PACKS + 4 of navigation) and the memo
         now = self.tree()
         listed = now['MAP/AF_PLACE_SAKAE.PACKS'].decode().splitlines()
         self.assertEqual((listed[0], len(listed)), (wb.LIST_MAGIC, 1 + 1 + 4 + 8))
@@ -92,6 +100,8 @@ class Install(unittest.TestCase):
         for name, size, crc in (r.split('\t') for r in listed[1:]):
             data = now['MAP/' + name.upper()]
             self.assertEqual((int(size), int(crc, 16)), (len(data), zlib.crc32(data)), name)
+        self.assertNotIn('NAVMESH', now['MAP/AF_PLACE_SAKAE.PACKS'].decode())     # the host's alone: no reason to refuse a guest
+        self.assertEqual(now['MAP/AF_PLACE_SAKAE.NAVMESH_H.NVMD'], b'SAKAEhNAVMESH_H.NVMD')
         self.assertNotIn('EDF6WOOD_SAKAE', now['MAP/AF_PLACE_PRAGUE.PACKS'].decode())
         with mock.patch.object(wb, 'make', side_effect=AssertionError('made again')):
             self.assertEqual(self.install(), ([], []))
@@ -186,11 +196,11 @@ class Plan(unittest.TestCase):
         none = building_plan.dump(building_plan.Plan('sakae', '', 1000.0, 'nothing there', [], []))
         woods = building_plan.dump_woods({'format': bg.FORMAT, 'version': bg.VERSION, 'data_version': bg.DATA_VERSION, 'site': 'sakae',
                                           'block_m': bg.BLOCK, 'packs': [], 'models': {}, 'blocks': [], 'far': []})
-        files = wb.make('SAKAE', plan, woods, *wb._donors(shared.GAME))
+        files = wb.make('SAKAE', plan, woods, *wb._donors(shared.GAME)[:2])
         table = swp.read(files['AF_PLACE_SAKAE.PROPS'])
         self.assertEqual((len(list(table.props())), len(table.fars) > 0), (len(gen.placed), True))
         self.assertTrue([n for n in files if n.startswith('EDF6BLD_SAKAE_') and n.endswith('.MAC')])
-        empty = wb.make('SAKAE', none, woods, *wb._donors(shared.GAME))
+        empty = wb.make('SAKAE', none, woods, *wb._donors(shared.GAME)[:2])
         self.assertEqual(list(empty), ['AF_PLACE_SAKAE.PROPS'])
 
 

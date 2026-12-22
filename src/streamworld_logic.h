@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <limits>
 #include <map>
 #include <memory>
@@ -329,6 +330,29 @@ struct Occupancy {
         }
     }
 };
+// A real place's core: the 4 x 4 blocks round its origin (+-2048 m), where a mission's points and its navigation mesh are
+// (pylib/placenav.py HALF, pylib/bigworld_mission.py). Laid with the player's block and never recycled, so what a script
+// creates there has ground under it from its first physics step, whoever's machine it is and wherever the players are.
+constexpr std::int32_t kCoreLo=-2,kCoreHi=1;
+inline void AppendCore(std::vector<Focus>& foci,std::set<BlockKey>& held,std::vector<BlockKey>* standing) {
+    for(std::int32_t x=kCoreLo;x<=kCoreHi;++x)
+        for(std::int32_t z=kCoreLo;z<=kCoreHi;++z) {
+            const BlockKey k{x,z};
+            foci.push_back({BlockCentreX(k),BlockCentreZ(k),0.0,kLive});
+            held.insert(k);
+            if(standing && std::find(standing->begin(),standing->end(),k)==standing->end())standing->push_back(k);
+        }
+}
+// The navigation files' names come from the map's path. A place runs on its base map, so `path` of that map becomes the
+// place's own ("app:/Map/AF_PLACE_X.mac"); any other map's (a map pack's) stays: false.
+inline bool PlaceNavigationPath(const std::wstring& path,const std::wstring& base,const std::wstring& place,std::wstring& out) {
+    const std::size_t cut=path.find_last_of(L"\\/:"),at=cut==std::wstring::npos ? 0 : cut+1,dot=path.find_last_of(L'.');
+    if(place.empty() || base.empty() || dot==std::wstring::npos || dot<at || dot-at!=base.size())return false;
+    for(std::size_t i=0;i<base.size();++i)
+        if(std::towupper(path[at+i])!=std::towupper(base[i]))return false;
+    out=path.substr(0,at)+place+path.substr(dot);
+    return true;
+}
 struct Slot { bool used=false; BlockKey key; };
 struct PlanParams {
     int maxOps=2;               // slot changes per frame

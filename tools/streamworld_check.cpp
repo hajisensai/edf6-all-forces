@@ -529,6 +529,37 @@ void Runtime() {
         Check(Assigned(small,{-5,3}) && Assigned(small,{4,-5}) && Assigned(small,{0,0}),
               "live combat ground beats remote view prefetch on a tight budget");
     }
+    // A real place's core: laid with the player's block, kept while the players and their fights are elsewhere.
+    {
+        Window world;world.half=6000;
+        std::vector<Focus> foci{{0,0,0.0,kFooting}};
+        std::set<BlockKey> held;
+        std::vector<BlockKey> first{{0,0}};
+        AppendCore(foci,held,&first);
+        Check(held.size()==16 && first.size()==16 && held.count({-2,-2}) && held.count({1,1}),"the core is the 4 x 4 blocks round the origin, once each");
+        std::vector<Slot> ground(95);
+        ApplyOps(ground,Plan(foci,ground,held,PlanParams{2+static_cast<int>(first.size()),512},&world).ops);
+        Check(Assigned(ground,{-2,-2}) && Assigned(ground,{1,1}) && CountUsed(ground)==16,"the core has its slots on the first live tick");
+        // three players in three corners, a fight round each: every other slot is wanted, the core stays
+        for(int step=0;step<60;++step) {
+            foci={{-4600,4600,1536,kPlayer},{4600,4600,1536,kPlayer},{4600,-4600,1536,kPlayer}};
+            held.clear();
+            AppendCore(foci,held,nullptr);
+            ApplyOps(ground,Plan(foci,ground,held,PlanParams{2,512},&world).ops);
+        }
+        bool core=true;
+        for(int x=-2;x<=1;++x)for(int z=-2;z<=1;++z)core=core && Assigned(ground,{x,z});
+        Check(core && Assigned(ground,{-5,4}) && Assigned(ground,{4,4}) && Assigned(ground,{4,-5}),"dispersed players: their ground and the core");
+    }
+    // The navigation files' names on a place: the base map's path becomes the place's, another map's stays.
+    {
+        std::wstring to;
+        Check(PlaceNavigationPath(L"app:/Map/af_stream_range.mac",L"AF_STREAM_RANGE",L"AF_PLACE_SAKAE",to) && to==L"app:/Map/AF_PLACE_SAKAE.mac",
+              "a place's navigation is its own");
+        Check(!PlaceNavigationPath(L"app:/Map/EDF6BLD_SAKAE_P00_P00.mac",L"AF_STREAM_RANGE",L"AF_PLACE_SAKAE",to) &&
+              !PlaceNavigationPath(L"app:/Map/AF_STREAM_RANGE.mac",L"",L"",to) && !PlaceNavigationPath(L"AF_STREAM_RANGE",L"AF_STREAM_RANGE",L"X",to),
+              "no other map's name is touched");
+    }
     // The racetrack: continuous, a lap is its perimeter.
     double x0,z0,x1,z1;
     TrackAt(1700.0,1000.0,0.0,&x0,&z0);

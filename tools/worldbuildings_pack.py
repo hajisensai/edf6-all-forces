@@ -9,9 +9,10 @@ that has its terrain the installer makes, into Mods/MAP as this tool's (ledger o
   AF_PLACE_<ID>.PROPS     the table of both kinds of objects (pylib/streamworld_props.py)
   AF_PLACE_<ID>.PACKS     the names, sizes and CRC-32s of all of these and of the woods' packs (src/streamworld_packs.h): the
                           room's fingerprint, and what a place's load checks the files against
+  AF_PLACE_<ID>.NAVMESH*  the navigation mesh of its ground for both agent sizes (pylib/placenav.py): the host's alone, so in no list
   MEMO_FILE               what each place was made from: an unchanged place whose files are as written is not made again
-The collision's shell and the objects' record come from the player's own Root.cpk (DONOR_MAD, DONOR_MAP), so neither is in the
-model pack. The same inputs give the same bytes on every machine (pylib/detmath.py).
+The collision's shell, the objects' record and the navigation files' templates come from the player's own Root.cpk (DONOR_MAD,
+DONOR_MAP, NAV_DONOR), so none is in the model pack. The same inputs give the same bytes on every machine (pylib/detmath.py).
 
 Nothing is substituted: a place whose data is missing or damaged, or one of whose files another mod has, is not installed (its
 line says why) and what this tool installed of it before is released.
@@ -19,6 +20,7 @@ line says why) and what this tool installed of it before is released.
     python -B tools/worldbuildings_pack.py install GAME [PLACE...] | remove GAME
 
     make(place, plan bytes, woods bytes, donor MAD, donor MAC) -> {file name: bytes}       PROPS and EDF6BLD_* packs
+    navigation(place, STREAM, hi-res pack, surface pack, donors) -> {file name: bytes}       NAVMESH / NAVMESH_H
     install(root, say, places=None, workers=None) -> (written, skipped: [(what, why)])
     remove(root) -> (deleted, kept)
 """
@@ -39,6 +41,8 @@ import coderecipe  # noqa: E402
 import ledger  # noqa: E402
 import model_workers  # noqa: E402
 import obj_model  # noqa: E402
+import placeground  # noqa: E402
+import placenav  # noqa: E402
 import streamworld  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 import streamworld_props_buildings as spb  # noqa: E402
@@ -54,11 +58,12 @@ VERSION = 1
 MEMO_FILE = 'EDF6VehicleCrew.worldbuildings.json'
 LIST_MAGIC = 'EDF6 place packs 1'
 RECIPE = 'worldbuildings'         # pylib/buildcache.py RECIPE_ONLY
+NAV_DONOR = streamworld.MAP_FILE.removesuffix('.MAC')
 WORKER_MEMORY = 1024**3           # a place's packs held twice, and numpy
 
 
 def label() -> str:
-    return tr('真实地点的建筑和树林', 'Real places\' buildings and woods')
+    return tr('真实地点的建筑、树林和导航', 'Real places\' buildings, woods and navigation')
 
 
 def place_of(name: str) -> str:
@@ -119,15 +124,35 @@ def make(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: byt
     return files
 
 
+def navigation(place: str, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
+    """A place's navigation files from its installed ground."""
+    ground = placeground.PlaceGround(_read(stream), hires, surface, placenav.CELLS)
+    return {f'{streamworld.place_map(place)}.{kind}': data for kind, data in placenav.bake(ground.y, donors).items()}
+
+
+def _whole(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: bytes, nav: tuple) -> dict[str, bytes]:
+    return {**make(place, plan, woods, donor_mad, donor_mac), **navigation(place, *nav)}
+
+
+def _is_nav(name: str) -> bool:
+    return name.endswith(placenav.SUFFIXES)
+
+
 def pack_list(files: dict[str, tuple[int, int]]) -> bytes:
     """The PACKS file of {name: (size, CRC-32)} (src/streamworld_packs.h)."""
     return ''.join([LIST_MAGIC + '\n', *(f'{n}\t{files[n][0]}\t{files[n][1]:08x}\n' for n in sorted(files))]).encode('ascii')
 
 
-def _donors(game: str) -> tuple[bytes, bytes]:
+def _donors(game: str) -> tuple[bytes, bytes, dict[str, bytes]]:
     import edf41_maps
     archives = edf41_maps.Archives(game)
-    return archives.read(bg.DONOR_MAD), archives.read(f'{spb.DONOR_MAP}.MAC')
+    return (archives.read(bg.DONOR_MAD), archives.read(f'{spb.DONOR_MAP}.MAC'),
+            {kind: archives.read(f'{NAV_DONOR}.{kind}.HKT') for kind, _ in placenav.KINDS})
+
+
+def _ground(files: dict[str, str], place: str) -> tuple[str, str, str]:
+    """The files a place's ground is read from, of the model pack's (they are what tools/worldhires_pack.py installs)."""
+    return files[f'{streamworld.place_map(place)}.STREAM'], files[worldhires_pack.PACK_FILE], files[worldhires_pack.SURFACE_FILE]
 
 
 def _crc(data: bytes) -> tuple[int, int]:
@@ -157,11 +182,13 @@ def _read(path: str) -> bytes:
 
 
 def place_files(game: str, place: str, plan: str, woods: str, folder: str) -> dict[str, bytes]:
-    """One place's PROPS, PACKS and buildings' packs from the files `plan`, `woods` and the woods' packs in `folder` (the
+    """One place's PROPS, PACKS, navigation and buildings' packs from the files `plan`, `woods` and the woods' packs in `folder` (the
     real-place run of tests/autopilot/streamworld_place.py puts them in for one run)."""
     p = place.upper()
-    files = make(p, _read(plan), _read(woods), *_donors(game))
-    listed = {n: _crc(data) for n, data in files.items()}
+    mad, mac, nav = _donors(game)
+    ground = _ground({n: os.path.join(folder, n) for n in os.listdir(folder)}, p)
+    files = _whole(p, _read(plan), _read(woods), mad, mac, (*ground, nav))
+    listed = {n: _crc(data) for n, data in files.items() if not _is_nav(n)}
     listed.update({n: _crc(_read(os.path.join(folder, n))) for n in _wood_packs(os.listdir(folder), p)})
     return {**files, f'{streamworld.place_map(p)}.PACKS': pack_list(listed)}
 
@@ -181,8 +208,10 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
         return written, [(label(), why)]
     skipped: list[tuple[str, str]] = []
     wanted = sorted(plans) if places is None else sorted(p.upper() for p in places)
-    donor_mad, donor_mac = _donors(root)
-    made_by = [coderecipe.recipe(RECIPE, buildcache.generator(RECIPE)), sha256(donor_mad), sha256(donor_mac)]
+    donor_mad, donor_mac, nav = _donors(root)
+    made_by = [coderecipe.recipe(RECIPE, buildcache.generator(RECIPE)), sha256(donor_mad), sha256(donor_mac), *(sha256(nav[k]) for k in sorted(nav))]
+    if wanted:
+        made_by += [sha256_file(ground[n]) for n in (worldhires_pack.PACK_FILE, worldhires_pack.SURFACE_FILE)]
     crc = {n: None for n in ground if n.startswith(worldhires_pack.WOOD_PREFIX)}
     memo = _memo(led)
     done: dict[str, dict] = {}
@@ -200,13 +229,13 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
             if crc[n] is None:
                 crc[n] = _crc(_read(ground[n]))
         plan, table = _read(plans[p]), _read(woods)
-        keys[p] = sha256(json.dumps([*made_by, sha256(plan), sha256(table), [[n, *crc[n]] for n in _wood_packs(crc, p)]]).encode())
+        keys[p] = sha256(json.dumps([*made_by, sha256(plan), sha256(table), sha256_file(ground[f'{streamworld.place_map(p)}.STREAM']), [[n, *crc[n]] for n in _wood_packs(crc, p)]]).encode())
         old = memo.get(p, {})
         if old.get('key') == keys[p] and all(OWNER in led.owners(rel) and led.state(rel) == ledger.CURRENT for rel in old['files']):
             done[p] = old
             keep |= {ledger.key(rel) for rel in old['files']}
         else:
-            jobs.append((p, (make, (p, plan, table, donor_mad, donor_mac), p)))
+            jobs.append((p, (_whole, (p, plan, table, donor_mad, donor_mac, (*_ground(ground, p), nav)), p)))
     began, count = time.monotonic(), 0
 
     def remember() -> None:
@@ -219,7 +248,7 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
                                       "{rel} in Mods is another mod's, or was changed after it was installed (not written over)").format(
                                           rel=f'MAP/{MEMO_FILE}'))]
     for (p, _), files in zip(jobs, model_workers.ordered_jobs([j for _, j in jobs], n)):
-        listed = {name: _crc(data) for name, data in files.items()}
+        listed = {name: _crc(data) for name, data in files.items() if not _is_nav(name)}
         listed.update({name: crc[name] for name in _wood_packs(crc, p)})
         rels = {f'MAP/{name}': data for name, data in files.items()}
         rels[f'MAP/{streamworld.place_map(p)}.PACKS'] = pack_list(listed)
