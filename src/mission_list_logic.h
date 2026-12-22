@@ -178,12 +178,13 @@ inline Cursor Chapter(const Item* items,int n,Filter f,Cursor c,int dir,Line* sc
 }
 
 // Typing (WM_CHAR while the map has the input). With nothing typed the map's command letters stay commands (W A S D
-// walk, Q E chapters, R the current mission) and any other printable character starts a search; once a search is on,
-// every printable character is typed (the arrows and the pad still walk). Backspace takes one back.
+// walk, Q E workspaces, R the current mission, Y the medals, F the buttons, [ ] the preset) and any other printable
+// character starts a search; while the search box has the focus every printable character is typed (the arrows and the pad still walk). Backspace takes one back.
 enum class Typed : std::uint8_t { ignore, append, erase, command };
 inline bool CommandLetter(wchar_t c) noexcept {
     const wchar_t u=c>=L'a' && c<=L'z' ? static_cast<wchar_t>(c-L'a'+L'A') : c;
-    return u==L'W' || u==L'A' || u==L'S' || u==L'D' || u==L'Q' || u==L'E' || u==L'R';
+    return u==L'W' || u==L'A' || u==L'S' || u==L'D' || u==L'Q' || u==L'E' || u==L'R' ||
+           u==L'Y' || u==L'F' || u==L'[' || u==L']';
 }
 inline Typed Classify(wchar_t c,bool searching) noexcept {
     if(c==0x08)return searching ? Typed::erase : Typed::ignore;
@@ -221,8 +222,8 @@ inline int ShellTabAt(float x,float y) noexcept {
 // Completion % + Class/All-Class medal scope badge (clickable mirror of Y key)
 inline constexpr Box kMedalToggle{576.f,19.f,896.f,61.f};
 inline constexpr Box kListPanel{48.f,112.f,568.f,944.f};
-inline constexpr Box kChapterPrev{kListPanel.x1-92.f,kListPanel.y0+16.f,kListPanel.x1-56.f,kListPanel.y0+48.f};
-inline constexpr Box kChapterNext{kListPanel.x1-50.f,kListPanel.y0+16.f,kListPanel.x1-14.f,kListPanel.y0+48.f};
+inline constexpr Box kChapterPrev{kListPanel.x1-104.f,kListPanel.y0+12.f,kListPanel.x1-60.f,kListPanel.y0+52.f};
+inline constexpr Box kChapterNext{kListPanel.x1-56.f,kListPanel.y0+12.f,kListPanel.x1-12.f,kListPanel.y0+52.f};
 // All three stock window skins have a decorative left rail inside the unscaled edge.
 // Keep the briefing and its interactive controls together in the stretchable centre.
 inline constexpr auto kWindowEdge=crew::uiskin::GeometryOf(crew::uiskin::Piece::window,0);
@@ -273,14 +274,15 @@ inline float LineTop(const Line* lines,int first,int line) noexcept {
     for(int i=first;i<line;++i)y+=LineHeight(lines[i]);
     return y;
 }
+// The row whose line starts at `top`: what is drawn and what is clicked.
+inline Box RowBox(float top) noexcept { return Box{kListPanel.x0+12.f,top,kListPanel.x1-12.f,top+kRowH-kRowGap}; }
 // The row under the pointer (-1: none, or a heading).
 inline int RowAt(const Line* lines,int count,int first,float x,float y) noexcept {
-    if(x<kListPanel.x0 || x>=kListPanel.x1 || y<kListTop || y>=kListBottom)return -1;
     float top=kListTop;
     for(int i=first;i<count;++i) {
         const float h=LineHeight(lines[i]);
         if(top+h>kListBottom)break;
-        if(y>=top && y<top+h)return lines[i].heading ? -1 : i;
+        if(!lines[i].heading && InBox(RowBox(top),x,y))return i;
         top+=h;
     }
     return -1;
@@ -299,8 +301,8 @@ inline constexpr Box DifficultyBox(int d) noexcept {
     const float x=kSideX0+static_cast<float>(d%3)*(w+kDiffGap),y=kDiffTop+static_cast<float>(d/3)*(kDiffH+kDiffGap);
     return Box{x,y,x+w,y+kDiffH};
 }
-inline constexpr float kPresetTop=kDiffTop+2.f*(kDiffH+kDiffGap)+52.f,kPresetH=38.f,kPresetGap=6.f;
-inline constexpr Box kUnbindPreset{kSideX1-88.f,kPresetTop-34.f,kSideX1,kPresetTop-8.f};
+inline constexpr float kPresetTop=kDiffTop+2.f*(kDiffH+kDiffGap)+62.f,kPresetH=42.f,kPresetGap=6.f;
+inline constexpr Box kUnbindPreset{kSideX1-88.f,kPresetTop-46.f,kSideX1,kPresetTop-6.f};
 inline constexpr int kPresetRow=3;
 inline constexpr Box PresetBox(int i) noexcept {
     const float w=(kSideX1-kSideX0-2.f*kPresetGap)/static_cast<float>(kPresetRow);
@@ -317,6 +319,39 @@ inline int StepDifficulty(int d,int dir,int count) noexcept {
     const int next=d+dir;
     return next<0 ? 0 : next>=count ? count-1 : next;
 }
+
+// What the mouse is on (the pad's buttons too): the index a tab's, chip's, preset's, difficulty's or pack's own, an entry
+// of a row or marker, the lead entry of a gathered marker. list / side / stack / away: a panel with no button there (away:
+// outside the open pack menu). A click is a press and its release on the same spot.
+enum class Spot : std::uint8_t { none, tab, medal, searchBox, searchClear, packChip, chip, chapterPrev, chapterNext, row,
+    difficulty, unbind, preset, launch, stackRow, marker, gathered, map, list, side, stack, pack, away };
+struct On { Spot spot=Spot::none; int index=0; };
+inline bool Same(On a,On b) noexcept { return a.spot==b.spot && a.index==b.index; }
+inline bool OnMap(On a) noexcept { return a.spot==Spot::marker || a.spot==Spot::gathered || a.spot==Spot::map; }
+// The left button on the screen: pressed on a spot, a click when let go on it; on the map (a marker too) moved past
+// kDragStart it drags the map instead.
+inline constexpr float kDragStart=6.f;
+struct Mouse {
+    On pressed{};
+    float x=0.f,y=0.f;   // the press; dragging: where the drag was last taken to
+    bool held=false,dragging=false;
+    // One frame: `down` now, `was` last frame (true: a press before this screen had the input). *dx, *dy: the map dragged
+    // by. The spot clicked (none: nothing).
+    On Step(bool down,bool was,On at,float px,float py,float* dx,float* dy) noexcept {
+        *dx=*dy=0.f;
+        if(down && !was){pressed=at;held=at.spot!=Spot::none;x=px;y=py;dragging=false;return {};}
+        if(!down) {
+            const On hit=held && !dragging && Same(at,pressed) ? pressed : On{};
+            *this=Mouse{};
+            return hit;
+        }
+        if(!held || !OnMap(pressed))return {};
+        const float mx=px-x,my=py-y;
+        if(!dragging && mx*mx+my*my<kDragStart*kDragStart)return {};
+        dragging=true;*dx=mx;*dy=my;x=px;y=py;
+        return {};
+    }
+};
 
 // The camera's target: the row's place centred between the columns.
 inline constexpr float kFocusX=(kListPanel.x1+kSidePanel.x0)/2.f,kFocusY=(kListPanel.y0+kListPanel.y1)/2.f;
@@ -335,12 +370,14 @@ inline constexpr Box PackMenuBox(int rows) noexcept {
                kPackChip.y1+8.f+2.f*kPackMenuPad+kPackRowH*static_cast<float>(shown)};
 }
 inline constexpr float PackRowTop(Box b,int row) noexcept { return b.y0+kPackMenuPad+kPackRowH*static_cast<float>(row); }
+inline constexpr Box PackRowBox(Box b,int row) noexcept {
+    return Box{b.x0+4.f,PackRowTop(b,row),b.x1-4.f,PackRowTop(b,row)+kPackRowH-2.f};
+}
 // The menu's row under the pointer (of `rows` shown), -1 none.
 inline int PackRowAt(Box b,int rows,float x,float y) noexcept {
     if(rows>kPackRows)rows=kPackRows;
-    if(x<b.x0 || x>=b.x1 || y<PackRowTop(b,0))return -1;
-    const int r=static_cast<int>((y-PackRowTop(b,0))/kPackRowH);
-    return r<rows ? r : -1;
+    for(int r=0;r<rows;++r)if(InBox(PackRowBox(b,r),x,y))return r;
+    return -1;
 }
 // The first row shown so the cursor's is in view.
 inline int PackFirst(int cursor,int count) noexcept {

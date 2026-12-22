@@ -640,7 +640,8 @@ inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {
 // group as the view moves and zooms (StackGroup: the group holding its anchor mission), and goes when that group is
 // no longer a gathered one (split to one, spread at ExpandZoom) or is off the map area.
 inline constexpr int kStackRows=7;   // rows shown at once (more: scrolled to keep the cursor's in view)
-inline constexpr float kStackW=396.f,kStackHead=52.f,kStackRowH=40.f,kStackPad=24.f,kStackGap=10.f;
+inline constexpr float kStackW=396.f,kStackHead=52.f,kStackRowH=44.f,kStackPad=24.f,kStackGap=10.f;
+inline constexpr float kStackLeft=40.f,kStackRight=20.f;   // the rows' inset (the window skin's edges)
 struct StackBox { float x0,y0,x1,y1; };
 inline bool InStack(const StackBox& b,float x,float y) noexcept { return x>=b.x0 && x<b.x1 && y>=b.y0 && y<b.y1; }
 // Whether a disc (centre c, radius r) and the box share any point.
@@ -695,11 +696,15 @@ inline int StackFirst(int cursor,int count,int first) noexcept {
     if(first>count-shown)first=count-shown;
     return first>0 ? first : 0;
 }
+// Row `shown` (from the top) of the list at `b`: what is drawn and what is clicked.
+inline StackBox StackRowBox(const StackBox& b,int shown) noexcept {
+    const float y=b.y0+kStackHead+kStackRowH*static_cast<float>(shown);
+    return StackBox{b.x0+kStackLeft,y+2.f,b.x1-kStackRight,y+kStackRowH-2.f};
+}
 // The row (0..count - 1) at (x, y) of the list at `b` scrolled to `first`; -1 none (its head, its foot, outside).
 inline int StackRowAt(const StackBox& b,int count,int first,float x,float y) noexcept {
-    if(!InStack(b,x,y) || y<b.y0+kStackHead)return -1;
-    const int r=static_cast<int>((y-b.y0-kStackHead)/kStackRowH);
-    return r<StackShown(count) && first+r<count ? first+r : -1;
+    for(int r=0;r<StackShown(count) && first+r<count;++r)if(InStack(StackRowBox(b,r),x,y))return first+r;
+    return -1;
 }
 // Row `cursor` stepped by `step` (no wrap); from none (-1): down to the first, up to the last.
 inline int StackStep(int cursor,int step,int count) noexcept {

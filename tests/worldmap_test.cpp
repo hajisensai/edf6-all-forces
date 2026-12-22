@@ -1,10 +1,12 @@
 // src/worldmap_logic.h: the world map's table, projection, view, routes, marker fan and picking (offline).
 #include "../src/worldmap_logic.h"
+#include "../src/focus_nav.h"
 #include "../src/mission_list_logic.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
+#include <iterator>
 
 using namespace worldmap;
 
@@ -510,6 +512,9 @@ void MissionList() {
            ml::Classify(L'大',false)==Typed::append && ml::Classify(L'w',true)==Typed::append &&
            ml::Classify(L' ',false)==Typed::command && ml::Classify(L' ',true)==Typed::append,
            "nothing typed: the command letters stay; else typed");
+    Expect(ml::Classify(L'y',false)==Typed::command && ml::Classify(L'F',false)==Typed::command &&
+           ml::Classify(L'[',false)==Typed::command && ml::Classify(L']',false)==Typed::command,
+           "every key with a job of its own starts no search");
     Expect(ml::Classify(0x08,true)==Typed::erase && ml::Classify(0x08,false)==Typed::ignore && ml::Classify(0x0D,true)==Typed::ignore &&
            ml::Classify(0x1B,true)==Typed::ignore,"Backspace erases; Enter / Esc are no characters");
     wchar_t s[32]{};
@@ -532,6 +537,67 @@ void MissionList() {
     Expect(ml::RowAt(lines,count,0,100.f,rowY)==1 && ml::RowAt(lines,count,0,100.f,ml::kListTop+5.f)==-1 &&
            ml::RowAt(lines,count,0,700.f,rowY)==-1,"the row under the pointer (a heading is none)");
 
+    const ml::Box row=ml::RowBox(ml::LineTop(lines,0,1));
+    Expect(ml::RowAt(lines,count,0,row.x0+1.f,row.y0+1.f)==1 && ml::RowAt(lines,count,0,row.x1-1.f,row.y1-1.f)==1 &&
+           ml::RowAt(lines,count,0,row.x0-1.f,row.y0+1.f)==-1 && ml::RowAt(lines,count,0,row.x0+1.f,row.y1+1.f)==-1,
+           "a row is clicked on exactly its drawn box");
+
+    // Every button at least 40 px high, none over another.
+    const ml::Box buttons[]={ml::ShellTab(0),ml::ShellTab(3),ml::kMedalToggle,ml::kPackChip,ml::FilterChip(0),ml::FilterChip(1),
+        ml::kSearchBox,ml::kSearchClear,ml::kChapterPrev,ml::kChapterNext,row,ml::DifficultyBox(0),ml::DifficultyBox(1),
+        ml::DifficultyBox(3),ml::DifficultyBox(4),ml::kUnbindPreset,ml::PresetBox(0),ml::PresetBox(2),ml::PresetBox(3),
+        ml::PresetBox(7),ml::kLaunchButton};
+    constexpr int kButtons=static_cast<int>(std::size(buttons));
+    bool high=true,apart=true;
+    for(int i=0;i<kButtons;++i) {
+        high=high && buttons[i].y1-buttons[i].y0>=40.f;
+        for(int j=0;j<i;++j)
+            apart=apart && (buttons[i].x1<=buttons[j].x0 || buttons[j].x1<=buttons[i].x0 || buttons[i].y1<=buttons[j].y0 ||
+                            buttons[j].y1<=buttons[i].y0);
+    }
+    Expect(high,"every button 40 px high");
+    Expect(apart,"no button over another");
+    // The focus walks them by where they lie.
+    using crew::focusnav::Dir;
+    const auto next=[&](int from,Dir d){return crew::focusnav::Next(buttons,kButtons,from,d);};
+    Expect(next(20,Dir::up)==19 && next(16,Dir::right)==17 && next(11,Dir::down)==13 && next(8,Dir::right)==9 && next(4,Dir::right)==5 &&
+           next(0,Dir::left)==0 && next(20,Dir::down)==20 && next(-1,Dir::up)==0 && crew::focusnav::Next(buttons,0,0,Dir::up)==-1,
+           "the focus moves to the next button that way, stops at the ends");
+    bool reached=true;
+    for(int want=0;want<kButtons;++want) {
+        bool seen[kButtons]{};
+        seen[20]=true;
+        for(int pass=0;pass<kButtons;++pass)
+            for(int i=0;i<kButtons;++i)
+                if(seen[i])for(Dir d:{Dir::up,Dir::down,Dir::left,Dir::right})seen[next(i,d)]=true;
+        reached=reached && seen[want];
+    }
+    Expect(reached,"every button reached from 出击");
+    Expect(crew::focusnav::Nearest(buttons,kButtons,ml::PresetBox(7))==19 && crew::focusnav::Nearest(buttons,0,buttons[0])==-1,"the nearest button");
+
+    // The mouse: a click is let go where it was pressed; the map drags, from a marker too.
+    {
+        using ml::Spot;
+        ml::Mouse m;
+        float dx=0.f,dy=0.f;
+        const ml::On go{Spot::launch,0},chip{Spot::chip,1},pin{Spot::marker,7};
+        const auto step=[&](bool down,bool was,ml::On at,float x,float y){return m.Step(down,was,at,x,y,&dx,&dy).spot;};
+        Expect(step(true,false,go,5.f,5.f)==Spot::none && step(true,true,go,6.f,5.f)==Spot::none && step(false,true,go,50.f,5.f)==Spot::launch,
+               "clicked at the release, however far on the same button");
+        Expect(step(true,false,go,5.f,5.f)==Spot::none && step(false,true,chip,9.f,5.f)==Spot::none,"let go on another button: nothing");
+        Expect(step(true,true,go,5.f,5.f)==Spot::none && step(false,true,go,5.f,5.f)==Spot::none,"held since before: nothing");
+        Expect(step(true,false,pin,5.f,5.f)==Spot::none && step(true,true,pin,8.f,5.f)==Spot::none && dx==0.f &&
+               step(false,true,pin,8.f,5.f)==Spot::marker,"a marker clicked with a shaky hand");
+        step(true,false,pin,5.f,5.f);
+        step(true,true,ml::On{Spot::map,0},25.f,5.f);
+        Expect(dx==20.f && dy==0.f && m.dragging,"past the threshold the map goes along, from the press on");
+        step(true,true,pin,20.f,5.f);
+        Expect(dx==-5.f && step(false,true,pin,20.f,5.f)==Spot::none && !m.dragging,"a drag ending on a marker chooses nothing");
+        step(true,false,go,5.f,5.f);
+        step(true,true,ml::On{Spot::map,0},90.f,90.f);
+        Expect(dx==0.f && !m.dragging,"a button pressed does not drag the map");
+    }
+
     // The layout: the chips left of the search box, apart; the side column's pieces inside it, in order.
     bool chips=true;
     for(int i=0;i<ml::kFilterCount;++i) {
@@ -539,7 +605,7 @@ void MissionList() {
         chips=chips && ml::FilterAt((b.x0+b.x1)/2,(b.y0+b.y1)/2)==i && b.x1<=ml::kSearchBox.x0 && (i==0 || ml::FilterChip(i-1).x1<b.x0);
     }
     Expect(chips && ml::FilterAt(10.f,40.f)==-1,"the filter chips");
-    Expect(ml::DifficultyBox(4).y1<ml::kPresetTop && ml::PresetBox(5).y1<ml::kLaunchButton.y0 &&
+    Expect(ml::DifficultyBox(4).y1<ml::kPresetTop && ml::PresetBox(7).y1<ml::kLaunchButton.y0-66.f &&
            ml::DifficultyBox(2).x1<=ml::kSideX1+0.01f && ml::kLaunchButton.y1<=ml::kSidePanel.y1,"the side column in order");
     Expect(ml::DifficultyCount(false)==3 && ml::DifficultyCount(true)==5 && ml::StepDifficulty(2,1,3)==2 &&
            ml::StepDifficulty(0,-1,5)==0 && ml::StepDifficulty(1,1,5)==2 && ml::StepDifficulty(4,1,3)==0,"the difficulty steps");
@@ -553,6 +619,9 @@ void MissionList() {
     Expect(ml::PackRowAt(pm,3,pm.x0+10.f,ml::PackRowTop(pm,1)+5.f)==1 && ml::PackRowAt(pm,3,pm.x0+10.f,pm.y0+2.f)==-1 &&
            ml::PackRowAt(pm,3,pm.x0+10.f,ml::PackRowTop(pm,3)+5.f)==-1 && ml::PackRowAt(pm,3,pm.x0-5.f,ml::PackRowTop(pm,0)+5.f)==-1,
            "the pack under the pointer");
+    const ml::Box packRow=ml::PackRowBox(pm,1);
+    Expect(packRow.y1-packRow.y0>=40.f && ml::PackRowAt(pm,3,packRow.x0+1.f,packRow.y1-1.f)==1 &&
+           ml::PackRowAt(pm,3,packRow.x0+1.f,packRow.y1+1.f)==-1,"a pack row is clicked on exactly its drawn box");
     Expect(ml::PackFirst(3,5)==0 && ml::PackFirst(11,20)==0 && ml::PackFirst(12,20)==1 && ml::PackFirst(19,20)==8,
            "the cursor's pack in view");
     Expect(ml::StepPack(0,-1,4)==0 && ml::StepPack(3,1,4)==3 && ml::StepPack(1,1,4)==2 && ml::StepPack(0,1,0)==-1,
@@ -619,6 +688,10 @@ void Stacked() {
     Expect(StackRowAt(b,4,0,150.f,100.f+kStackHead+kStackRowH*1.5f)==1 && StackRowAt(b,4,0,150.f,110.f)==-1 &&
            StackRowAt(b,4,0,50.f,200.f)==-1 && StackRowAt(b,4,0,150.f,b.y1-2.f)==-1,"a row hit; the head, outside, the foot: none");
     Expect(StackRowAt(b,20,5,150.f,100.f+kStackHead+2.f)==5,"a scrolled list's first row");
+    const StackBox stackRow=StackRowBox(b,1);
+    Expect(stackRow.y1-stackRow.y0>=40.f && StackRowAt(b,4,0,stackRow.x0+1.f,stackRow.y1-1.f)==1 &&
+           StackRowAt(b,4,0,stackRow.x0+1.f,stackRow.y1+1.f)==-1 && StackRowAt(b,4,0,stackRow.x0-1.f,stackRow.y0+5.f)==-1,
+           "a stacked row is clicked on exactly its drawn box");
     Expect(StackStep(-1,1,4)==0 && StackStep(-1,-1,4)==3 && StackStep(3,1,4)==3 && StackStep(0,-1,4)==0 &&
            StackStep(1,1,4)==2 && StackStep(0,1,0)==-1,"stepped without wrapping");
     // Following its group: kept while gathered and on the map; gone split, spread, off the map.

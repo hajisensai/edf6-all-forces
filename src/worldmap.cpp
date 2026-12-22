@@ -35,6 +35,8 @@
 #include "weapon_equip.h"
 #include "campaign.h"
 #include "mission_list_logic.h"
+#include "focus_nav.h"
+#include "range_place.h"
 #include "menu_pad.h"
 #include "edf41net.h"
 #include "worldmap_tiles.h"
@@ -737,6 +739,11 @@ struct Shot {
     View view;
     Pixel pointer{-1.f,-1.f};
     bool pointerShown=false;
+    // The buttons lit: the pointer's (hover: the mouse in use and dragging nothing; held: the button down since pressBox)
+    // or the pad's (focusBox, buttons: chosen among with the D-pad).
+    bool pad=false,hover=false,held=false,buttons=false;
+    ml::Box pressBox{},focusBox{};
+    bool chapterPrev=false,chapterNext=false,canLaunch=false;
     hudtext::Lang lang=hudtext::Lang::en;
     // The markers in the order their names are placed (the chosen, the current, open, cleared, locked); the current
     // mission's place and its marker, its routes' places and their ends' markers.
@@ -764,7 +771,6 @@ struct Shot {
     wchar_t listHead[96]{};
     int lineCount=0;
     ShotLine line[kShownLines]{};
-    int hoverLine=-1;
     bool moreAbove=false,moreBelow=false,listEmpty=false;
     // The right column: the cursor's mission.
     bool any=false;
@@ -794,7 +800,7 @@ struct Shot {
     bool stackOn=false,stackKey=false;
     StackBox stackBox{};
     Pixel stackAt{};
-    int stackRows=0,stackFirst=0,stackTotal=0,stackCursor=-1,stackHover=-1;
+    int stackRows=0,stackFirst=0,stackTotal=0,stackCursor=-1;
     wchar_t stackHead[kTitleMost+16]{};
     struct StackRow { int state; bool current; wchar_t title[kTitleMost]; wchar_t place[kPlaceMost]; };
     StackRow stack[kStackRows]{};
@@ -891,13 +897,21 @@ struct Ui {
     View view,from,to;
     bool moving=false;
     float moveT=0.f,moveSeconds=1.f;
-    bool dragging=false,lbWas=false,rbWas=false,r3Was=false,rKeyWas=false;
+    ml::Mouse mouse;               // the left button
+    bool lbWas=false,rbWas=false,r3Was=false,rKeyWas=false,fKeyWas=false;
     bool padLbWas=false,padRbWas=false,padXWas=false,padYWas=false,qWas=false,eWas=false,yWas=false;
     bool slashWas=false,enterWas=false,lbrackWas=false,rbrackWas=false,pgUpWas=false,pgDnWas=false;
     int lastClickEntry=-1;
     ULONGLONG lastClickMs=0;
-    Pixel dragAt{};
-    Pixel pointer{-1.f,-1.f};
+    bool frontWas=false;           // the window in front (and ours to read) last frame
+    rangeplace::Repeat pgUpHeld,pgDnHeld;
+    // The buttons chosen among with the arrows / D-pad (X / F): the one in focus (none: off), its box as last seen. `pad`:
+    // the device used last.
+    ml::On focus{};
+    ml::Box focusBox{};
+    bool pad=false;
+    WORD padWas=0;
+    Pixel pointer{-1.f,-1.f},pointerWas{-1.f,-1.f};
     bool pointerShown=false;
     // The left list (mission_list_logic.h): the filter, the search typed, the cursor (its chapter and entry), the
     // list's first line on screen; the lines as last built (the mouse's hit test).
@@ -1336,13 +1350,11 @@ void FollowPending(unsigned char* self) noexcept {
 bool DifficultyFree(const unsigned char* self) noexcept {
     return difficultyOk && Confirmable(self) && !crew::edf41net::Online();
 }
-void StepDifficultyBy(const unsigned char* self,int dir,bool wrap,const char* how) noexcept {
+void StepDifficultyBy(const unsigned char* self,int dir,const char* how) noexcept {
     if(!DifficultyFree(self))return;
     bool all=false;
     const int d=ReadDifficulty(&all);
-    const int count=ml::DifficultyCount(all);
-    int next=ml::StepDifficulty(d,dir,count);
-    if(wrap && next==d)next=dir>0 ? 0 : count-1;
+    const int next=ml::StepDifficulty(d,dir,ml::DifficultyCount(all));
     if(next<0 || next==d)return;
     SetDifficulty(next);
     Log("WORLDMAP difficulty %d -> %d (%s)",d,next,how);
@@ -1363,42 +1375,85 @@ bool OverMap(Pixel p) noexcept {
 bool OverList(Pixel p) noexcept { return ml::InBox(ml::kListPanel,p.x,p.y); }
 bool OverSide(Pixel p) noexcept { return ml::InBox(ml::kSidePanel,p.x,p.y); }
 
-// A click on the right column: a difficulty, unbind preset, a preset, 出击.
-bool SideClick(unsigned char* self) noexcept {
-    const Pixel p=ui.pointer;
-    if(!ml::InBox(ml::kSidePanel,p.x,p.y))return false;
-    for(int d=0;d<ml::kDifficulties;++d)
-        if(ml::InBox(ml::DifficultyBox(d),p.x,p.y)){PickDifficulty(self,d);return true;}
-    if(Confirmable(self) && ui.cur.entry>=0 && RememberedOf(ui.cur.entry)>=0 && ml::InBox(ml::kUnbindPreset,p.x,p.y)){
-        UnbindPreset(self,ui.cur.entry,"unbind clicked");
-        return true;
-    }
-    if(Confirmable(self)){
-        for(int i=0;i<ui.ps.count && i<crew::armory::kPresetMost;++i)
-            if(ml::InBox(ml::PresetBox(i),p.x,p.y)){Remember(self,ui.cur.entry,i,"clicked");return true;}
-    }
-    if(ml::InBox(ml::kLaunchButton,p.x,p.y) && ui.cur.entry>=0 && Confirmable(self))ui.confirm=ui.cur.entry;
-    return true;
+bool OverStack(Pixel p) noexcept { return stackNow.on && ui.stackOpen && InStack(stackNow.box,p.x,p.y); }
+// The chapter arrow in `dir` has a chapter to go to (none while a search lists them all).
+bool CanStepChapter(int dir) noexcept {
+    return ui.cur.entry>=0 && !ui.search[0] && ml::StepChapter(rows.items,rows.n,ui.filter,ui.cur.chapter,dir)!=ui.cur.chapter;
 }
-// A click on the list: single click selects; double click within 450ms launches (prevents accidental instant launch).
-void ListClick(unsigned char* self) noexcept {
-    const int line=ml::RowAt(lines,lineCount,ui.listFirst,ui.pointer.x,ui.pointer.y);
-    if(line<0)return;
-    const int entry=lines[line].entry;
+bool CanLaunch(const unsigned char* self) noexcept {
+    return Confirmable(self) && ui.cur.entry>=0 && ui.cur.entry<rows.n && Enterable(rows.state[ui.cur.entry]);
+}
+// The buttons that do something now, in no particular order (a disabled one is none).
+struct Pressable { ml::On on; ml::Box box; };
+constexpr int kButtonMost=40;
+int Buttons(const unsigned char* self,Pressable* out) noexcept {
+    using ml::Spot;
+    int n=0;
+    const auto add=[&](Spot spot,int index,ml::Box b){if(n<kButtonMost)out[n++]=Pressable{ml::On{spot,index},b};};
+    for(int i=0;i<3;++i)add(Spot::tab,i,ml::ShellTab(i));
+    add(Spot::medal,0,ml::kMedalToggle);
+    if(!Confirmable(self))return n;   // a room guest: the host chooses
+    if(ui.packCount>0)add(Spot::packChip,0,ml::kPackChip);
+    for(int i=0;i<ml::kFilterCount;++i)
+        if(ml::FilterHasAny(rows.items,rows.n,static_cast<ml::Filter>(i)))add(Spot::chip,i,ml::FilterChip(i));
+    add(Spot::searchBox,0,ml::kSearchBox);
+    if(ui.search[0] || ui.searchFocused)add(Spot::searchClear,0,ml::kSearchClear);
+    if(CanStepChapter(-1))add(Spot::chapterPrev,0,ml::kChapterPrev);
+    if(CanStepChapter(1))add(Spot::chapterNext,0,ml::kChapterNext);
+    if(DifficultyFree(self)) {
+        bool all=false;
+        ReadDifficulty(&all);
+        for(int d=0;d<ml::DifficultyCount(all);++d)add(Spot::difficulty,d,ml::DifficultyBox(d));
+    }
+    if(ui.cur.entry>=0) {
+        if(RememberedOf(ui.cur.entry)>=0)add(Spot::unbind,0,ml::kUnbindPreset);
+        for(int i=0;i<ui.ps.count && i<crew::armory::kPresetMost;++i)add(Spot::preset,i,ml::PresetBox(i));
+    }
+    if(CanLaunch(self))add(Spot::launch,0,ml::kLaunchButton);
+    return n;
+}
+// What the pointer is on, as drawn (topmost first); *box: a button's or row's.
+ml::On SpotAt(const unsigned char* self,Pixel p,ml::Box* box) noexcept {
+    using ml::Spot;
+    *box=ml::Box{};
+    if(!ui.pointerShown)return {};
+    if(ui.menuOpen) {
+        const ml::Box m=ml::PackMenuBox(ui.packCount);
+        const int first=ml::PackFirst(ui.menuCursor,ui.packCount),row=ml::PackRowAt(m,ui.packCount-first,p.x,p.y);
+        if(row>=0){*box=ml::PackRowBox(m,row);return ml::On{Spot::pack,first+row};}
+        return ml::On{ml::InBox(m,p.x,p.y) ? Spot::stack : Spot::away,0};
+    }
+    if(OverStack(p)) {
+        const int r=StackRowAt(stackNow.box,stackNow.count,stackNow.first,p.x,p.y);
+        if(r<0 || !Confirmable(self))return ml::On{Spot::stack,0};
+        const StackBox b=StackRowBox(stackNow.box,r-stackNow.first);
+        *box=ml::Box{b.x0,b.y0,b.x1,b.y1};
+        return ml::On{Spot::stackRow,stackNow.rows[r]};
+    }
+    Pressable b[kButtonMost];
+    const int n=Buttons(self,b);
+    for(int i=0;i<n;++i)if(ml::InBox(b[i].box,p.x,p.y)){*box=b[i].box;return b[i].on;}
+    if(OverList(p)) {
+        const int line=ml::RowAt(lines,lineCount,ui.listFirst,p.x,p.y);
+        if(line<0 || !Confirmable(self))return ml::On{Spot::list,0};
+        *box=ml::RowBox(ml::LineTop(lines,ui.listFirst,line));
+        return ml::On{Spot::row,lines[line].entry};
+    }
+    if(OverSide(p))return ml::On{Spot::side,0};
+    if(!OverMap(p))return {};
+    int entry=-1,group=-1;
+    if(!MarkerAt(p,&entry,&group))return ml::On{Spot::map,0};
+    return entry>=0 ? ml::On{Spot::marker,entry} : ml::On{Spot::gathered,lay.groups[group].lead};
+}
+// A mission clicked (a list row, a marker): chosen; clicked twice within 450 ms, started (prevents accidental instant launch).
+void EntryClick(unsigned char* self,int entry,const char* why) noexcept {
     const ULONGLONG now=GetTickCount64();
-    if(entry==ui.cur.entry){
-        if(ui.lastClickEntry==entry && (now-ui.lastClickMs)<=450ull && Confirmable(self) && entry==CursorIndex(self)){
-            ui.confirm=entry;
-            ui.lastClickEntry=-1;
-        }else{
-            ui.lastClickEntry=entry;
-            ui.lastClickMs=now;
-        }
+    if(entry==ui.cur.entry && ui.lastClickEntry==entry && now-ui.lastClickMs<=450ull && Confirmable(self) && entry==CursorIndex(self)) {
+        ui.confirm=entry;ui.lastClickEntry=-1;
         return;
     }
-    ui.lastClickEntry=entry;
-    ui.lastClickMs=now;
-    SetCursor(self,ml::Cursor{ui.cur.chapter,entry},"a list row clicked");
+    ui.lastClickEntry=entry;ui.lastClickMs=now;
+    if(entry!=ui.cur.entry)ChooseEntry(self,entry,why);
 }
 
 struct Taken { bool used=false; bool chose=false; };
@@ -1427,22 +1482,99 @@ void PickPack(unsigned char* self,int i,const char* how) noexcept {
 }
 // The menu's frame (open, the host's): up / down / the wheel its cursor, a row clicked or A / Enter picks, B / Esc or a
 // click outside closes it. TakeInput handles cancel before dispatching here.
-void PackMenuInput(unsigned char* self,const unsigned char* ctx,bool click,bool confirm,int notches) noexcept {
+void PackMenuInput(unsigned char* self,const unsigned char* ctx,ml::On click,bool confirm,int notches) noexcept {
     const unsigned repeat=RepeatMask(ctx);
     const int step=(repeat&1u) ? -1 : (repeat&2u) ? 1 : 0;
     const int before=ui.menuCursor;
     if(step!=0)ui.menuCursor=ml::StepPack(ui.menuCursor,step,ui.packCount);
     if(notches!=0)ui.menuCursor=ml::StepPack(ui.menuCursor,-notches,ui.packCount);
     if(ui.menuCursor!=before)worldmapui::Sound(worldmapui::Se::move);
-    const int first=ml::PackFirst(ui.menuCursor,ui.packCount);
-    if(click) {
-        const int row=ml::PackRowAt(ml::PackMenuBox(ui.packCount),ui.packCount-first,ui.pointer.x,ui.pointer.y);
-        if(row>=0){worldmapui::Sound(worldmapui::Se::confirm);PickPack(self,first+row,"clicked");}
-        else {worldmapui::Sound(worldmapui::Se::cancel);OpenPackMenu(false,"a click outside it");}
+    if(click.spot==ml::Spot::pack) {
+        worldmapui::Sound(worldmapui::Se::confirm);
+        PickPack(self,click.index,"clicked");
+    } else if(click.spot==ml::Spot::away) {
+        worldmapui::Sound(worldmapui::Se::cancel);
+        OpenPackMenu(false,"a click outside it");
     } else if(confirm) {
         worldmapui::Sound(worldmapui::Se::confirm);
         PickPack(self,ui.menuCursor,"A / Enter");
     }
+}
+
+// The search dropped (its text, its focus).
+void ClearSearch(unsigned char* self,const char* why) noexcept {
+    ui.search[0]=0;ui.searchFocused=false;
+    Refilter(self,why);
+    worldmapui::Sound(worldmapui::Se::cancel);
+}
+void StepChapterBy(unsigned char* self,int dir,const char* why) noexcept {
+    if(!CanStepChapter(dir))return;
+    SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,dir,lines,kLineMost),why);
+}
+// A button pressed or a spot clicked (SpotAt's / Buttons': one that does something now).
+void Act(unsigned char* self,ml::On on,const Screen& s) noexcept {
+    using ml::Spot;
+    switch(on.spot) {
+    case Spot::tab:   // back to [房间] / [装备] / [装配]: the stock Back, then AskOpen
+        ui.leaveTab=on.index==0 ? crew::armory::tabs::kRoom : on.index==1 ? crew::armory::tabs::kPlayer : crew::armory::tabs::kVehicle;
+        ui.leave=1;
+        worldmapui::Sound(worldmapui::Se::confirm);
+        break;
+    case Spot::medal: ui.medalAllClasses=!ui.medalAllClasses;worldmapui::Sound(worldmapui::Se::move);break;
+    case Spot::searchClear: ClearSearch(self,"search cleared by x");break;
+    case Spot::searchBox: ui.searchFocused=true;ui.focus={};worldmapui::Sound(worldmapui::Se::move);break;
+    case Spot::packChip:
+        OpenPackMenu(true,"its chip");
+        worldmapui::Sound(worldmapui::Se::move);
+        CloseStack("the 任务包 menu",false);
+        break;
+    case Spot::chip:
+        if(static_cast<ml::Filter>(on.index)!=ui.filter) {
+            ui.filter=static_cast<ml::Filter>(on.index);
+            Refilter(self,"a filter chip");
+            worldmapui::Sound(worldmapui::Se::move);
+        }
+        break;
+    case Spot::chapterPrev: StepChapterBy(self,-1,"chapter prev");break;
+    case Spot::chapterNext: StepChapterBy(self,1,"chapter next");break;
+    case Spot::difficulty: PickDifficulty(self,on.index);break;
+    case Spot::unbind: UnbindPreset(self,ui.cur.entry,"unbind");break;
+    case Spot::preset: Remember(self,ui.cur.entry,on.index,"its button");break;
+    case Spot::launch: ui.confirm=ui.cur.entry;break;
+    case Spot::row: EntryClick(self,on.index,"a list row clicked");break;
+    case Spot::stackRow:   // (the cursor's again: confirmed)
+        if(on.index!=ui.cur.entry)ChooseEntry(self,on.index,"a stacked list row clicked");
+        else if(on.index==CursorIndex(self))ui.confirm=on.index;
+        break;
+    case Spot::marker: if(Confirmable(self))EntryClick(self,on.index,"a marker clicked");break;
+    case Spot::gathered: {   // several places: zoomed in to split them; one place: its stacked list opened / closed
+        const int group=on.index>=0 && on.index<rows.n ? lay.marks[on.index].group : -1;
+        if(DistinctPlaces(group)>1 && ui.view.zoom<MostZoom(s)*0.92f) {
+            CloseStack("multi-place cluster clicked: zooming in",false);
+            ZoomInto(group,s);
+        } else if(ui.stackOpen && stackNow.on && stackNow.group==group)CloseStack("same marker clicked again",true);
+        else OpenStack(group,"place marker clicked");
+        break;
+    }
+    case Spot::map: CloseStack("a click on the map",true);break;
+    default: break;
+    }
+}
+// The buttons chosen among (ui.focus): kept on one that is there, moved by the arrows / D-pad.
+void FollowFocus(const unsigned char* self,unsigned direction) noexcept {
+    if(ui.focus.spot==ml::Spot::none)return;
+    Pressable b[kButtonMost];
+    ml::Box box[kButtonMost];
+    const int n=Buttons(self,b);
+    int at=-1;
+    for(int i=0;i<n;++i){box[i]=b[i].box;if(ml::Same(b[i].on,ui.focus))at=i;}
+    if(at<0)at=crew::focusnav::Nearest(box,n,ui.focusBox);
+    using crew::focusnav::Dir;
+    const int from=at;
+    if(direction)at=crew::focusnav::Next(box,n,at,direction&1u ? Dir::up : direction&2u ? Dir::down : direction&kLeftBit ? Dir::left : Dir::right);
+    if(at<0)return;
+    if(at!=from)worldmapui::Sound(worldmapui::Se::move);
+    ui.focus=b[at].on;ui.focusBox=b[at].box;
 }
 
 // This frame's input. The stock OnUpdate gets a copy whose up / down / left / right are taken out every frame (the list
@@ -1458,7 +1590,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     const bool overMap=ui.pointerShown && OverMap(ui.pointer);
     const bool overList=ui.pointerShown && OverList(ui.pointer);
     const bool overSide=ui.pointerShown && OverSide(ui.pointer);
-    const bool overStack=ui.pointerShown && stackNow.on && ui.stackOpen && InStack(stackNow.box,ui.pointer.x,ui.pointer.y);
+    const bool overStack=ui.pointerShown && OverStack(ui.pointer);
     const bool active=input && front && !ui.leave;
     const WheelTarget target=!active ? WheelTarget::none : ui.menuOpen ? WheelTarget::packs :
         overStack ? WheelTarget::stack : overSide ? WheelTarget::briefing : overList ? WheelTarget::list :
@@ -1484,20 +1616,45 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     const bool r3=(buttons&XINPUT_GAMEPAD_RIGHT_THUMB)!=0,padLb=(buttons&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0,
                padRb=(buttons&XINPUT_GAMEPAD_RIGHT_SHOULDER)!=0,padX=(buttons&XINPUT_GAMEPAD_X)!=0,
                padY=(buttons&XINPUT_GAMEPAD_Y)!=0,padBack=(buttons&XINPUT_GAMEPAD_BACK)!=0;
-    const bool rKey=front && Down('R'),qKey=front && Down('Q'),eKey=front && Down('E'),yKey=front && Down('Y'),
+    const bool rKey=front && Down('R'),fKey=front && Down('F'),qKey=front && Down('Q'),eKey=front && Down('E'),yKey=front && Down('Y'),
                tabKey=front && Down(VK_TAB),slashKey=front && Down(VK_OEM_2),enterKey=front && Down(VK_RETURN),
                lbrackKey=front && Down(VK_OEM_4),rbrackKey=front && Down(VK_OEM_6),
                pgUpKey=front && Down(VK_PRIOR),pgDnKey=front && Down(VK_NEXT),
                spaceKey=front && Down(VK_SPACE),padL3=(buttons&XINPUT_GAMEPAD_LEFT_THUMB)!=0;
     const bool lb=front && Down(VK_LBUTTON),rb=front && Down(VK_RBUTTON);
-    struct Edges { bool lb,rb,r3,rKey,padLb,padRb,padX,padY,qKey,eKey,yKey,tabKey,padBack,spaceKey,padL3,slashKey,enterKey,lbrackKey,rbrackKey,pgUpKey,pgDnKey; };
-    const Edges was{ui.lbWas,ui.rbWas,ui.r3Was,ui.rKeyWas,ui.padLbWas,ui.padRbWas,ui.padXWas,ui.padYWas,ui.qWas,ui.eWas,ui.yWas,
+    struct Edges { bool lb,rb,r3,rKey,fKey,padLb,padRb,padX,padY,qKey,eKey,yKey,tabKey,padBack,spaceKey,padL3,slashKey,enterKey,lbrackKey,rbrackKey,pgUpKey,pgDnKey; };
+    Edges was{ui.lbWas,ui.rbWas,ui.r3Was,ui.rKeyWas,ui.fKeyWas,ui.padLbWas,ui.padRbWas,ui.padXWas,ui.padYWas,ui.qWas,ui.eWas,ui.yWas,
                     ui.tabWas,ui.padBackWas,ui.spaceWas,ui.padL3Was,ui.slashWas,ui.enterWas,ui.lbrackWas,ui.rbrackWas,ui.pgUpWas,ui.pgDnWas};
-    ui.lbWas=lb;ui.rbWas=rb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.padLbWas=padLb;ui.padRbWas=padRb;ui.padXWas=padX;ui.padYWas=padY;
+    ui.lbWas=lb;ui.rbWas=rb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.fKeyWas=fKey;ui.padLbWas=padLb;ui.padRbWas=padRb;ui.padXWas=padX;ui.padYWas=padY;
     ui.qWas=qKey;ui.eWas=eKey;ui.yWas=yKey;ui.tabWas=tabKey;ui.padBackWas=padBack;ui.spaceWas=spaceKey;ui.padL3Was=padL3;
     ui.slashWas=slashKey;ui.enterWas=enterKey;ui.lbrackWas=lbrackKey;ui.rbrackWas=rbrackKey;ui.pgUpWas=pgUpKey;ui.pgDnWas=pgDnKey;
-    if(!input){ui.dragging=false;return t;}
+    // A key counts alone (Alt+Tab, Ctrl+R are not the screen's), and nothing held as the window came to the front is a press.
+    const bool altEnter=enterKey && Down(VK_MENU);
+    if(!front || !ui.frontWas || Down(VK_CONTROL) || Down(VK_MENU))
+        was.rKey=was.fKey=was.qKey=was.eKey=was.yKey=was.tabKey=was.spaceKey=was.slashKey=was.enterKey=was.lbrackKey=was.rbrackKey=
+            was.pgUpKey=was.pgDnKey=true;
+    if(!ui.frontWas)was.lb=was.rb=true;
+    ui.frontWas=front;
+    // The device used last.
+    {
+        const float mx=ui.pointer.x-ui.pointerWas.x,my=ui.pointer.y-ui.pointerWas.y;
+        const bool moved=ui.pointerShown && mx*mx+my*my>4.f;
+        if(moved)ui.pointerWas=ui.pointer;
+        const bool key=rKey || fKey || qKey || eKey || yKey || tabKey || slashKey || enterKey || lbrackKey || rbrackKey || pgUpKey || pgDnKey ||
+            spaceKey || charCount>0 || (front && (Down(VK_UP) || Down(VK_DOWN) || Down(VK_LEFT) || Down(VK_RIGHT) || Down(VK_ESCAPE) ||
+                                                  Down('W') || Down('S') || Down('A') || Down('D')));
+        const bool stick=havePad && (Stick(pad.Gamepad.sThumbLX)!=0.f || Stick(pad.Gamepad.sThumbLY)!=0.f ||
+                                     Stick(pad.Gamepad.sThumbRX)!=0.f || Stick(pad.Gamepad.sThumbRY)!=0.f ||
+                                     pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD ||
+                                     pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD);
+        if((front && moved) || lb || rb || delta || key)ui.pad=false;
+        else if((buttons & ~ui.padWas)!=0 || stick)ui.pad=true;
+        ui.padWas=buttons;
+    }
+    if(!input || !front)ui.mouse={};
+    if(!input)return t;
     if(ui.leave)return t;   // the select closing (UpdateHook)
+    if(altEnter)t.used=true;
     const bool host=Confirmable(self);   // 0: a room guest, shown the host's choice (nothing chosen here)
     const int stockBefore=CursorIndex(self);
     const int chosenBefore=ui.cur.entry;
@@ -1510,7 +1667,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         OpenPackMenu(!ui.menuOpen,tabKey ? "Tab" : "BACK");
         worldmapui::Sound(ui.menuOpen ? worldmapui::Se::move : worldmapui::Se::cancel);
         CloseStack("the 任务包 menu",false);
-        ui.dragging=false;
+        ui.mouse={};
         t.used=true;
         return t;
     }
@@ -1518,15 +1675,16 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     // Resolve one layer per cancel. Read Esc/B once through the game's pressed mask, so the
     // async keyboard poll cannot clear a search one frame before the same stock press exits.
     if(!was.rb && (rb || BackPressed(ctx))) {
-        ui.dragging=false;
+        ui.mouse={};
         if(ui.menuOpen) {
             OpenPackMenu(false,"cancel");
             worldmapui::Sound(worldmapui::Se::cancel);
+        } else if(ui.focus.spot!=ml::Spot::none) {
+            ui.focus={};
+            worldmapui::Sound(worldmapui::Se::cancel);
         } else if(ui.stackOpen)CloseStack("cancel",true);
         else if(ui.searchFocused || ui.search[0]) {
-            ui.search[0]=0;ui.searchFocused=false;
-            Refilter(self,"the search cleared");
-            worldmapui::Sound(worldmapui::Se::cancel);
+            ClearSearch(self,"the search cleared");
         } else {
             // Do not request the armory here: its own offline Back opens this map.
             ui.leave=1;
@@ -1534,18 +1692,22 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         t.used=true;
         return t;
     }
+    ml::Box spotBox{};
+    const ml::On spot=SpotAt(self,ui.pointer,&spotBox);
+    if(lb && !was.lb)ui.focus={};
+    float dragX=0.f,dragY=0.f;
     if(ui.menuOpen) {
-        ui.dragging=false;
         // A mouse gesture owns press through release. A merged confirm from that gesture
         // must not pick the preselected pack. Keep the hidden layout out of the entire popup.
-        const bool click=lb && !was.lb && ui.pointerShown;
-        const bool confirm=!lb && !was.lb && InputPressed(ctx,kConfirmBit);
+        const ml::On click=ui.mouse.Step(lb,was.lb,spot,ui.pointer.x,ui.pointer.y,&dragX,&dragY);
+        const bool confirm=!lb && !was.lb && !altEnter && InputPressed(ctx,kConfirmBit);
         PackMenuInput(self,ctx,click,confirm,notches);
         t.used=true;
         return t;
     }
     // '/' focuses search box explicitly (unlocks WASDQER even before first char is typed)
     if(host && !ui.searchFocused && slashKey && !was.slashKey){
+        ui.focus={};
         ui.searchFocused=true;
         worldmapui::Sound(worldmapui::Se::move);
         t.used=true;
@@ -1558,17 +1720,18 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         t.used=true;
         return t;
     }
-    // Typing: the search (explicit searchFocused OR non-empty search unlocks WASDQER!).
+    // Typing goes to the search while its box has the focus (a first character that is no command gives it that; Backspace
+    // goes back to a text left there).
     bool searchChanged=false;
     for(int i=0;i<charCount && host;++i) {
         if(!ui.searchFocused && chars[i]==L'/')continue;
-        const ml::Typed k=ml::Classify(chars[i],ui.searchFocused || ui.search[0]!=0);
+        const ml::Typed k=ml::Classify(chars[i],ui.searchFocused || (chars[i]==0x08 && ui.search[0]));
         if(k==ml::Typed::append || k==ml::Typed::erase){
-            if(k==ml::Typed::append)ui.searchFocused=true;
+            ui.searchFocused=true;ui.focus={};
             searchChanged=ml::Apply(ui.search,static_cast<int>(std::size(ui.search)),chars[i],k) || searchChanged;
         }
     }
-    const bool searching=ui.searchFocused || ui.search[0]!=0;
+    const bool searching=ui.searchFocused;
     // Y (gamepad or keyboard when not typing): visibly toggles medal scope between Current Class and All Classes!
     if((padY && !was.padY) || (!searching && yKey && !was.yKey)){
         ui.medalAllClasses=!ui.medalAllClasses;
@@ -1586,6 +1749,26 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     int step=(direction&1u) ? -1 : (direction&2u) ? 1 : 0;
     int side=(direction&kLeftBit) ? -1 : (direction&kRightBit) ? 1 : 0;
     if(lettersHeld){step=0;side=0;}
+    // X / F: the screen's buttons chosen among (on 出击 first); the arrows / D-pad then move from button to button, A / Enter
+    // presses one.
+    if((padX && !was.padX) || (!searching && fKey && !was.fKey)) {
+        if(ui.focus.spot!=ml::Spot::none)ui.focus={};
+        else {
+            ui.searchFocused=false;
+            ui.focus=ml::On{ml::Spot::launch,0};ui.focusBox=ml::kLaunchButton;
+        }
+        worldmapui::Sound(worldmapui::Se::move);
+        FollowFocus(self,0);
+    } else if(ui.focus.spot!=ml::Spot::none) {
+        FollowFocus(self,lettersHeld ? 0u : direction);
+        step=side=0;
+        t.used=true;
+        if(!lb && !was.lb && !altEnter && InputPressed(ctx,kConfirmBit)) {
+            Act(self,ui.focus,s);
+            FollowFocus(self,0);
+            if(ui.leave)return t;
+        }
+    }
     // Space / L3 (Space only while nothing is typed): the cursor's gathered marker's stacked list opened / closed.
     if(host && ((!searching && spaceKey && !was.spaceKey) || (padL3 && !was.padL3))) {
         if(ui.stackOpen)CloseStack("Space / L3",true);
@@ -1601,12 +1784,13 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         if(searchChanged)Refilter(self,"the search typed");
         if(step!=0)SetCursor(self,ml::Move(rows.items,rows.n,ui.filter,ui.search,ui.cur,step,lines,kLineMost),
                              step<0 ? "up" : "down");
-        if(side!=0)StepDifficultyBy(self,side,false,side<0 ? "left" : "right");
-        if(padX && !was.padX)StepDifficultyBy(self,1,true,"X");
+        if(side!=0)StepDifficultyBy(self,side,side<0 ? "left" : "right");
         // PgUp / PgDn: step chapters (Q/E and LB/RB switch top workspaces consistently with Armory!).
-        const int chapter=!searching ? ((pgUpKey && !was.pgUpKey ? -1 : 0)+(pgDnKey && !was.pgDnKey ? 1 : 0)) : 0;
-        if(chapter!=0)
-            SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,chapter<0 ? -1 : 1,lines,kLineMost),"a chapter step");
+        // (held, they repeat)
+        const ULONGLONG now=GetTickCount64();
+        const bool on=!searching && !Down(VK_CONTROL) && !Down(VK_MENU);
+        if(rangeplace::Repeats(ui.pgUpHeld,on && pgUpKey,was.pgUpKey,now))StepChapterBy(self,-1,"PgUp");
+        if(rangeplace::Repeats(ui.pgDnHeld,on && pgDnKey,was.pgDnKey,now))StepChapterBy(self,1,"PgDn");
     }
     // Unified Q / E (LB / RB) workspace switching: Q/LB -> [装配], E/RB -> [房间/加入房间]
     if(!searching){
@@ -1622,95 +1806,17 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     }
     // The mouse.
     const Pixel p=ui.pointer;
-    if(lb && !was.lb && ui.pointerShown) {
+    if(lb && !was.lb) {
         t.used=true;
-        const int shellTab=ml::ShellTabAt(p.x,p.y);
-        const int chip=ml::FilterAt(p.x,p.y);
-        if(shellTab>=0 && shellTab<3){
-            // Switch cleanly back to [房间] / [装备] / [装配] via stock Back + AskOpen
-            ui.leaveTab=shellTab==0 ? crew::armory::tabs::kRoom : shellTab==1 ? crew::armory::tabs::kPlayer : crew::armory::tabs::kVehicle;
-            ui.leave=1;
-            worldmapui::Sound(worldmapui::Se::confirm);
-            return t;
-        } else if(ml::InBox(ml::kMedalToggle,p.x,p.y)) {
-            ui.medalAllClasses=!ui.medalAllClasses;
-            worldmapui::Sound(worldmapui::Se::move);
-        } else if(host && (ui.search[0] || ui.searchFocused) && ml::InBox(ml::kSearchClear,p.x,p.y)) {
-            ui.search[0]=0;ui.searchFocused=false;
-            Refilter(self,"search cleared by x");
-            worldmapui::Sound(worldmapui::Se::cancel);
-        } else if(host && ml::InBox(ml::kSearchBox,p.x,p.y)) {
-            ui.searchFocused=true;
-            worldmapui::Sound(worldmapui::Se::move);
-        } else if(stackNow.on && ui.stackOpen && InStack(stackNow.box,p.x,p.y)) {
-            ui.searchFocused=false;
-            // A row of the stacked list: chosen (the cursor's again: confirmed).
-            const int r=StackRowAt(stackNow.box,stackNow.count,stackNow.first,p.x,p.y);
-            const int entry=r>=0 ? stackNow.rows[r] : -1;
-            if(entry>=0 && host) {
-                if(entry==ui.cur.entry){if(Confirmable(self) && entry==CursorIndex(self))ui.confirm=entry;}
-                else ChooseEntry(self,entry,"a stacked list row clicked");
-            }
-        } else if(host && ui.packCount>0 && ml::InBox(ml::kPackChip,p.x,p.y)) {
-            ui.searchFocused=false;
-            OpenPackMenu(true,"the chip clicked");
-            worldmapui::Sound(worldmapui::Se::move);
-            CloseStack("the 任务包 menu",false);
-        } else if(chip>=0) {
-            ui.searchFocused=false;
-            const ml::Filter f=static_cast<ml::Filter>(chip);
-            if(host && f!=ui.filter && ml::FilterHasAny(rows.items,rows.n,f)){
-                ui.filter=f;Refilter(self,"a filter chip");worldmapui::Sound(worldmapui::Se::move);
-            }
-        } else if(host && !ui.search[0] && ml::InBox(ml::kChapterPrev,p.x,p.y)) {
-            ui.searchFocused=false;
-            SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,-1,lines,kLineMost),"chapter prev clicked");
-        } else if(host && !ui.search[0] && ml::InBox(ml::kChapterNext,p.x,p.y)) {
-            ui.searchFocused=false;
-            SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,1,lines,kLineMost),"chapter next clicked");
-        } else if(overList) {
-            ui.searchFocused=false;
-            if(host)ListClick(self);
-        } else if(SideClick(self)) {
-            ui.searchFocused=false;
-        } else if(overMap) {
-            ui.searchFocused=false;
-            // Multi-place cluster: zoom in to split places; single-place cluster: toggle stacked list; single pin: select (double-click launches).
-            int entry=-1,group=-1;
-            if(!MarkerAt(p,&entry,&group)) {
-                CloseStack("a click on the map",true);
-                ui.dragging=true;ui.dragAt=p;
-            } else if(entry<0) {
-                const int places=DistinctPlaces(group);
-                if(places>1 && ui.view.zoom<MostZoom(s)*0.92f){
-                    CloseStack("multi-place cluster clicked: zooming in",false);
-                    ZoomInto(group,s);
-                }else if(ui.stackOpen && stackNow.on && stackNow.group==group){
-                    CloseStack("same marker clicked again",true);
-                }else{
-                    OpenStack(group,"place marker clicked");
-                }
-            } else if(host) {
-                const ULONGLONG now=GetTickCount64();
-                if(entry==ui.cur.entry){
-                    if(ui.lastClickEntry==entry && (now-ui.lastClickMs)<=450ull && Confirmable(self)){
-                        ui.confirm=entry;ui.lastClickEntry=-1;
-                    }else{
-                        ui.lastClickEntry=entry;ui.lastClickMs=now;
-                    }
-                }else{
-                    ui.lastClickEntry=entry;ui.lastClickMs=now;
-                    ChooseEntry(self,entry,"a marker clicked");
-                }
-            }
-        }
-    } else if(lb && ui.dragging) {
-        if(ui.pointerShown){Pan(ui.view,s,p.x-ui.dragAt.x,p.y-ui.dragAt.y);ui.dragAt=p;ui.moving=false;}
+        if(spot.spot!=ml::Spot::searchBox && spot.spot!=ml::Spot::searchClear)ui.searchFocused=false;
+    } else if(lb)t.used=true;   // a button held (the stock list's buttons are hidden: none of their presses)
+    const ml::On clicked=ui.mouse.Step(lb,was.lb,spot,p.x,p.y,&dragX,&dragY);
+    if(ui.mouse.dragging && (dragX!=0.f || dragY!=0.f)){Pan(ui.view,s,dragX,dragY);ui.moving=false;}
+    if(clicked.spot!=ml::Spot::none) {
         t.used=true;
-    } else if(lb) {
-        t.used=true;   // a button held from a click (the stock list's buttons are hidden: none of their presses)
+        Act(self,clicked,s);
+        if(ui.leave)return t;
     }
-    if(!lb)ui.dragging=false;
     if(rb || was.rb || was.lb)t.used=true;   // keep button releases away from the hidden list
     if(delta && target!=WheelTarget::none) {
         t.used=true;
@@ -1788,6 +1894,19 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
     out.confirmable=Confirmable(self);
     out.online=crew::edf41net::Online();
     const int cursor=ui.cur.entry;
+    // What is lit: the spot under the pointer (while another is held, none), else the focus.
+    ml::Box pressBox{};
+    const ml::On spot=SpotAt(self,ui.pointer,&pressBox);
+    out.pad=ui.pad;
+    out.buttons=ui.focus.spot!=ml::Spot::none;
+    out.focusBox=ui.focusBox;
+    out.hover=!ui.pad && !out.buttons && !ui.mouse.dragging && spot.spot!=ml::Spot::none &&
+        (!ui.mouse.held || ml::Same(spot,ui.mouse.pressed));
+    out.held=out.hover && ui.mouse.held;
+    out.pressBox=pressBox;
+    out.chapterPrev=CanStepChapter(-1) && out.confirmable;
+    out.chapterNext=CanStepChapter(1) && out.confirmable;
+    out.canLaunch=CanLaunch(self);
     // The markers at the shot's view (worldmap_logic.h Gather): a gathered group one (its count; named after its lead's
     // place), a spread group's missions and a lone one each its own (its title); the routes' ends on them.
     Lay(out.view,s);
@@ -1811,7 +1930,8 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
         return false;
     };
     int hoverEntry=-1, hoverGroup=-1;
-    if(ui.pointerShown && OverMap(ui.pointer))MarkerAt(ui.pointer,&hoverEntry,&hoverGroup);
+    if(out.hover && spot.spot==ml::Spot::marker)hoverEntry=spot.index;
+    if(out.hover && (spot.spot==ml::Spot::marker || spot.spot==ml::Spot::gathered))hoverGroup=groupOf(spot.index);
     auto add=[&](Pixel at,int lead,int count,bool spread,bool chosen,bool current,bool matched,bool hovered) {
         if(out.markCount>=kShotMarks || !ml::InBox(ml::kMapArea,at.x,at.y))return;
         ShotMark& m=out.marks[out.markCount++];
@@ -1847,7 +1967,6 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
             const Group& gr=lay.groups[k.group];
             out.stackOn=true;out.stackBox=k.box;out.stackAt=gr.at;out.stackTotal=k.count;out.stackFirst=k.first;
             out.stackCursor=k.cursor;
-            out.stackHover=ui.pointerShown ? StackRowAt(k.box,k.count,k.first,ui.pointer.x,ui.pointer.y) : -1;
             _snwprintf_s(out.stackHead,_TRUNCATE,hudtext::Tr(hudtext::Tx::mapStackHead),PlaceName(rows.place[gr.lead]),k.count);
             for(int i=0;i<kStackRows && k.first+i<k.count;++i) {
                 const int e=k.rows[k.first+i];
@@ -1895,13 +2014,10 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
     }
     out.listEmpty=lineCount==0;
     out.moreAbove=ui.listFirst>0;
-    out.hoverLine=-1;
-    const int hoverRowIdx=ui.pointerShown && OverList(ui.pointer) ? ml::RowAt(lines,lineCount,ui.listFirst,ui.pointer.x,ui.pointer.y) : -1;
     float y=ml::kListTop;
     for(int i=ui.listFirst;i<lineCount && out.lineCount<kShownLines;++i) {
         const float h=ml::LineHeight(lines[i]);
         if(y+h>ml::kListBottom+0.5f){out.moreBelow=true;break;}
-        if(i==hoverRowIdx)out.hoverLine=out.lineCount;
         ShotLine& l=out.line[out.lineCount++];
         l.heading=lines[i].heading;
         l.section=lines[i].section;
@@ -2229,7 +2345,7 @@ const wchar_t* DrawnPlaceName(int place) noexcept {
 
 // The inks (the stock's light text on its dark windows, ui_skin_logic.h) and the map's own marks (the pins' states,
 // the routes); the windows, rows and buttons are the stock pieces in the cursor's mission's colour set (Skinned).
-constexpr std::uint32_t kInk=uiskin::kInk,kInkSoft=0xFFB5AC93u,kInkBrief=0xFFD8D0B8u,kInkLocked=uiskin::kInkLocked,
+constexpr std::uint32_t kInk=uiskin::kInk,kInkSoft=0xFFB5AC93u,kInkBrief=0xFFD8D0B8u,kInkLocked=0xFF968D74u,
     kOrange=0xFFF07A10u,kGreen=0xFF6CC070u,kLockedPin=0xFF5A5440u,kDark=uiskin::kInkDark;
 std::uint32_t PinFill(int state) noexcept {
     switch(state) { case 0: return kGreen; case 1: case 2: return kOrange; default: return kLockedPin; }
@@ -2249,8 +2365,15 @@ void Window(ml::Box b) noexcept {
     renderer->Rect(b.x0+4.f,b.y0+4.f,b.x1-4.f,b.y1-4.f,base);
     Skinned(uiskin::Piece::window,uiskin::State::normal,b);
 }
-bool PtrIn(ml::Box b) noexcept { return drawn.pointerShown && ml::InBox(b,drawn.pointer.x,drawn.pointer.y); }
-void Pill(ml::Box b,uiskin::State st,bool accentBar=false,bool hover=false) noexcept {
+bool SameBox(ml::Box a,ml::Box b) noexcept { return std::fabs(a.x0-b.x0)<0.5f && std::fabs(a.y0-b.y0)<0.5f && std::fabs(a.x1-b.x1)<0.5f; }
+// Button or row `b` lit (the pointer on it, the pad's focus) / held down. (Describe's hit test: a disabled one is neither.)
+bool Lit(ml::Box b) noexcept {
+    if(drawn.buttons && !drawn.menuOpen)return SameBox(b,drawn.focusBox);
+    return drawn.hover && SameBox(b,drawn.pressBox);
+}
+bool Held(ml::Box b) noexcept { return drawn.held && SameBox(b,drawn.pressBox); }
+void Pill(ml::Box b,uiskin::State st,bool accentBar=false) noexcept {
+    const bool hover=Lit(b);
     const uiskin::Palette pal=Pal();
     const std::uint32_t baseRgb=uiskin::ScreenBase(drawn.theme.bg)&0x00FFFFFFu;
     std::uint32_t fill=0, edge=pal.rowEdge;
@@ -2272,12 +2395,14 @@ void Pill(ml::Box b,uiskin::State st,bool accentBar=false,bool hover=false) noex
         edge=hover ? pal.panelEdge : pal.rowEdge;
         break;
     }
-    Frame(b,fill,edge,1.f);
+    Frame(b,fill,hover ? kInk : edge,hover ? 2.f : 1.f);
+    if(Held(b))renderer->Rect(b.x0,b.y0,b.x1,b.y1,0x80000000u);
     if(accentBar)renderer->Rect(b.x0+2.f,b.y1-3.f,b.x1-2.f,b.y1,uiskin::kCursorBar);
 }
-void Button(ml::Box b,uiskin::State st) noexcept { Pill(b,st,st==uiskin::State::focus,st==uiskin::State::normal && PtrIn(b)); }
+void Button(ml::Box b,uiskin::State st) noexcept { Pill(b,st,st==uiskin::State::focus); }
 // A list row: the cell, plus clean highlight bar (no right-end dark notch covering medal pips).
-void Row(ml::Box b,bool cursor,bool hover=false) noexcept {
+void Row(ml::Box b,bool cursor) noexcept {
+    const bool hover=Lit(b);
     Skinned(uiskin::Piece::cell,uiskin::State::normal,b);
     if(cursor) {
         const uiskin::Palette pal=Pal();
@@ -2289,6 +2414,7 @@ void Row(ml::Box b,bool cursor,bool hover=false) noexcept {
     } else if(hover) {
         renderer->Rect(b.x0,b.y0,b.x1,b.y1,0x28FFFFFFu);
     }
+    if(Held(b))renderer->Rect(b.x0,b.y0,b.x1,b.y1,0x60000000u);
 }
 
 // The routes: dashed great circles from the current mission's place to its successors' (under the markers, clear of
@@ -2472,7 +2598,7 @@ void DrawPackMenu() noexcept {
     for(int i=0;i<d.menuCount;++i) {
         const float y=ml::PackRowTop(b,i);
         const bool cursor=d.menuFirst+i==d.menuCursor;
-        Row(ml::Box{b.x0+4.f,y,b.x1-4.f,y+ml::kPackRowH-2.f},cursor);
+        Row(ml::PackRowBox(b,i),cursor);
         if(d.menuCurrent[i])Sprite(labels->Disc(*renderer),Pixel{b.x0+ml::kPackMenuPad+14.f,y+ml::kPackRowH*0.5f-1.f},6.f,kGreen);
         Flat(d.menuName[i],b.x0+ml::kPackMenuPad+32.f,y+(ml::kPackRowH-20.f)*0.5f-2.f,20.f,cursor,d.menuCurrent[i] ? kInkSoft : kInk,
              uitext::Align::left,ml::kPackMenuW-2.f*ml::kPackMenuPad-40.f);
@@ -2483,6 +2609,7 @@ void DrawPackMenu() noexcept {
 
 // The stacked list (docs/worldmap-select-re.md §12.4): a stock window beside its marker joined to it by a line, its head (the
 // place, how many), its rows (the cursor's bar, the pointer's lit, the current mission ringed), more above / below.
+static_assert(kStackLeft==ml::kWindowEdge.left && kStackRight==ml::kWindowEdge.right);
 void DrawStack() noexcept {
     const Shot& d=drawn;
     if(!d.stackOn)return;
@@ -2503,16 +2630,15 @@ void DrawStack() noexcept {
     renderer->Rect(left,b.y0+kStackHead-4.f,right,b.y0+kStackHead-3.f,Pal().rowEdge);
     for(int i=0;i<d.stackRows;++i) {
         const Shot::StackRow& r=d.stack[i];
-        const float y=b.y0+kStackHead+kStackRowH*static_cast<float>(i);
-        const ml::Box row{left,y+2.f,right,y+kStackRowH-2.f};
-        const bool cursor=d.stackFirst+i==d.stackCursor,hover=d.stackFirst+i==d.stackHover;
+        const StackBox at=StackRowBox(d.stackBox,i);
+        const ml::Box row{at.x0,at.y0,at.x1,at.y1};
+        const bool cursor=d.stackFirst+i==d.stackCursor;
         Row(row,cursor);
-        if(hover && !cursor)renderer->Rect(row.x0,row.y0,row.x1,row.y1,0x30FFFFFFu);
         StateMark(r.state,row.x0+20.f,(row.y0+row.y1)*0.5f,18.f);
         if(r.current)Sprite(labels->Ring(*renderer),Pixel{row.x0+20.f,(row.y0+row.y1)*0.5f},12.f,kOrange);
         const bool locked=r.state==3;
-        const float placeW=r.place[0] ? Flat(r.place,row.x1-8.f,row.y0+11.f,14.f,false,locked ? kInkLocked : kInkSoft,uitext::Align::right,110.f) : 0.f;
-        Flat(r.title,row.x0+40.f,row.y0+8.f,18.f,cursor,locked ? kInkLocked : kInk,uitext::Align::left,
+        const float placeW=r.place[0] ? Flat(r.place,row.x1-8.f,row.y0+13.f,14.f,false,locked ? kInkLocked : kInkSoft,uitext::Align::right,110.f) : 0.f;
+        Flat(r.title,row.x0+40.f,row.y0+10.f,18.f,cursor,locked ? kInkLocked : kInk,uitext::Align::left,
              row.x1-row.x0-56.f-placeW);
     }
     if(d.stackFirst>0)Flat(L"\x25B2",b.x1-30.f,b.y0+14.f,12.f,false,kInkSoft);
@@ -2535,7 +2661,7 @@ void DrawTopBar() noexcept {
     for(int i=0;i<ml::kShellTabs;++i){
         const ml::Box tb=ml::ShellTab(i);
         const bool active=i==3;
-        Pill(tb,active ? uiskin::State::focus : uiskin::State::normal,active,!active && PtrIn(tb));
+        Pill(tb,active ? uiskin::State::focus : uiskin::State::normal,active);
         Flat(wsLabels[i],(tb.x0+tb.x1)*0.5f,tb.y0+13.f,20.f,active,kInk,uitext::Align::centre,tb.x1-tb.x0-12.f);
     }
     // Clickable Completion % + Class/All-Class Medal Scope badge (mirrors Y key)
@@ -2565,7 +2691,7 @@ void DrawTopBar() noexcept {
              uitext::Align::centre,b.x1-b.x0-10.f);
     }
     const ml::Box& sb=ml::kSearchBox;
-    Pill(sb,d.searchFocused ? uiskin::State::focus : uiskin::State::normal,d.searchFocused,PtrIn(sb));
+    Pill(sb,d.searchFocused ? uiskin::State::focus : uiskin::State::normal,d.searchFocused);
     if(d.search[0] || d.searchFocused) {
         wchar_t text[ml::kSearchMost+4];
         _snwprintf_s(text,_TRUNCATE,d.searchFocused ? L"%ls|" : L"%ls",d.search);
@@ -2585,12 +2711,14 @@ void DrawList() noexcept {
     const ml::Box& p=ml::kListPanel;
     Window(p);
     const float inner=p.x1-p.x0-40.f;
-    Flat(d.listHead,p.x0+24.f,p.y0+20.f,20.f,true,kInk,uitext::Align::left,d.search[0] ? inner : inner-104.f);
+    Flat(d.listHead,p.x0+24.f,p.y0+20.f,20.f,true,kInk,uitext::Align::left,d.search[0] ? inner-24.f : inner-128.f);
     if(!d.search[0]) {
-        Pill(ml::kChapterPrev,uiskin::State::normal,false,PtrIn(ml::kChapterPrev));
-        Flat(L"\x25C0",(ml::kChapterPrev.x0+ml::kChapterPrev.x1)*0.5f,ml::kChapterPrev.y0+7.f,15.f,true,kInk,uitext::Align::centre);
-        Pill(ml::kChapterNext,uiskin::State::normal,false,PtrIn(ml::kChapterNext));
-        Flat(L"\x25B6",(ml::kChapterNext.x0+ml::kChapterNext.x1)*0.5f,ml::kChapterNext.y0+7.f,15.f,true,kInk,uitext::Align::centre);
+        const auto arrow=[](ml::Box b,const wchar_t* text,bool can) {
+            Button(b,can ? uiskin::State::normal : uiskin::State::disable);
+            Flat(text,(b.x0+b.x1)*0.5f,b.y0+11.f,15.f,true,can ? kInk : Dim(kInk),uitext::Align::centre);
+        };
+        arrow(ml::kChapterPrev,L"\x25C0",d.chapterPrev);
+        arrow(ml::kChapterNext,L"\x25B6",d.chapterNext);
     }
     renderer->Rect(p.x0+12.f,ml::kListTop-8.f,p.x1-12.f,ml::kListTop-7.f,Pal().rowEdge);
     // Matches ml::Section order: next, cleared, locked
@@ -2605,8 +2733,8 @@ void DrawList() noexcept {
             y+=ml::kHeadingH;
             continue;
         }
-        const ml::Box r{p.x0+12.f,y,p.x1-12.f,y+ml::kRowH-ml::kRowGap};
-        Row(r,l.cursor,i==d.hoverLine);
+        const ml::Box r=ml::RowBox(y);
+        Row(r,l.cursor);
         StateMark(l.state,r.x0+24.f,(r.y0+r.y1)*0.5f,18.f);
         const bool locked=l.state==3;
         wchar_t numTitle[kTitleMost+16]{};
@@ -2626,7 +2754,7 @@ void DrawList() noexcept {
     }
     if(d.listEmpty)Flat(hudtext::Tr(hudtext::Tx::mapNoMatch),(p.x0+p.x1)*0.5f,ml::kListTop+40.f,18.f,false,kInkSoft,
                         uitext::Align::centre,inner);
-    if(d.moreAbove)Flat(L"\x25B2",p.x1-28.f,ml::kListTop-30.f,14.f,false,kInkSoft);
+    if(d.moreAbove)Flat(L"\x25B2",d.search[0] ? p.x1-28.f : ml::kChapterPrev.x0-22.f,ml::kListTop-38.f,14.f,false,kInkSoft);
     if(d.moreBelow)Flat(L"\x25BC",p.x1-28.f,ml::kListBottom+2.f,14.f,false,kInkSoft);
     Flat(hudtext::Tr(hudtext::Tx::mapListHint),p.x0+20.f,p.y1-40.f,15.f,false,kInkSoft,uitext::Align::left,inner);
 }
@@ -2665,7 +2793,7 @@ void DrawSide() noexcept {
         const bool open=k<d.difficulties,on=k==d.difficulty;
         const bool medalOn=(d.sideMedals&(1u<<k))!=0;
         std::uint32_t ink=open ? kInk : kInkLocked;
-        if(!d.difficultyFree)ink=Dim(ink);
+        if(!d.difficultyFree && !on)ink=Dim(ink);
         Button(b,!open || !d.difficultyFree ? (on ? uiskin::State::press : uiskin::State::disable) :
                  on ? uiskin::State::focus : uiskin::State::normal);
         Flat(ml::DifficultyName(k),(b.x0+b.x1)*0.5f,b.y0+8.f,15.f,on,ink,uitext::Align::centre,b.x1-b.x0-8.f);
@@ -2682,11 +2810,11 @@ void DrawSide() noexcept {
         wchar_t pHead[64]{};
         _snwprintf_s(pHead,_TRUNCATE,L"%ls \x00B7 %ls",hudtext::Tr(hudtext::Tx::mapPresets),
                      d.remembered ? EDF_TR(L"本关专属") : EDF_TR(L"跟随当前"));
-        Flat(pHead,x,ml::kPresetTop-30.f,16.f,d.remembered,d.remembered ? 0xFFF5C842u : kInkSoft,uitext::Align::left,w-92.f);
+        Flat(pHead,x,ml::kPresetTop-34.f,16.f,d.remembered,d.remembered ? 0xFFF5C842u : kInkSoft,uitext::Align::left,w-92.f);
         if(d.confirmable && d.remembered){
             Button(ml::kUnbindPreset,uiskin::State::normal);
             Flat(EDF_TR(L"取消绑定"),(ml::kUnbindPreset.x0+ml::kUnbindPreset.x1)*0.5f,
-                 ml::kUnbindPreset.y0+5.f,13.f,false,kInk,uitext::Align::centre,ml::kUnbindPreset.x1-ml::kUnbindPreset.x0-6.f);
+                 ml::kUnbindPreset.y0+12.f,13.f,false,kInk,uitext::Align::centre,ml::kUnbindPreset.x1-ml::kUnbindPreset.x0-6.f);
         }
     }
     if(d.presetCount<=0)Flat(hudtext::Tr(hudtext::Tx::mapLaunchNone),x,ml::kPresetTop+4.f,15.f,false,kInkBrief,uitext::Align::left,w);
@@ -2696,7 +2824,7 @@ void DrawSide() noexcept {
         Button(b,!d.confirmable ? uiskin::State::disable : on ? uiskin::State::focus : uiskin::State::normal);
         wchar_t name[32];
         _snwprintf_s(name,_TRUNCATE,L"%d %ls",i+1,d.presetName[i]);
-        Flat(name,(b.x0+b.x1)*0.5f,b.y0+10.f,15.f,on,d.confirmable ? kInk : Dim(kInk),uitext::Align::centre,b.x1-b.x0-8.f);
+        Flat(name,(b.x0+b.x1)*0.5f,b.y0+12.f,15.f,on,d.confirmable ? kInk : Dim(kInk),uitext::Align::centre,b.x1-b.x0-8.f);
     }
     // A start held for the generator / refused: its line over 出击.
     if(d.note[0]) {
@@ -2713,7 +2841,7 @@ void DrawSide() noexcept {
         }
     }
     const ml::Box& go=ml::kLaunchButton;
-    const bool can=d.confirmable && d.any && Enterable(d.state);
+    const bool can=d.canLaunch;
     Button(go,can ? uiskin::State::focus : uiskin::State::disable);
     Flat(hudtext::Tr(hudtext::Tx::mapGo),(go.x0+go.x1)*0.5f,go.y0+17.f,26.f,true,can ? kInk : Dim(kInk),
          uitext::Align::centre,go.x1-go.x0-16.f);
@@ -2727,18 +2855,33 @@ void DrawKeyBar() noexcept {
     using uichrome::Caps;
     uichrome::Key keys[uichrome::kMostKeys];
     int n=0;
-    if(drawn.confirmable) {
-        keys[n++]=Caps(Tr(Tx::mapKeyPick),L"\x271A",nullptr,L"\x2191\x2193",nullptr);
-        keys[n++]=Caps(Tr(Tx::mapKeyGo),L"A",nullptr,L"Enter",nullptr);
-        keys[n++]=Caps(Tr(Tx::mapKeyDiff),L"X",nullptr,L"\x2190\x2192",nullptr);
-        keys[n++]=Caps(EDF_TR(L"切换工作台"),L"LB",L"RB",L"Q",L"E");
-        if(drawn.packShown)keys[n++]=Caps(Tr(Tx::mapKeyPack),L"BACK",nullptr,L"Tab",nullptr);
+    const Shot& d=drawn;
+    const auto key=[&](const wchar_t* label,const wchar_t* pad0,const wchar_t* pad1,const wchar_t* key0,const wchar_t* key1,bool right=false) {
+        if(n>=uichrome::kMostKeys)return;
+        keys[n++]=d.pad ? Caps(label,pad0,pad1,nullptr,nullptr,right) : Caps(label,nullptr,nullptr,key0,key1,right);
+    };
+    if(d.menuOpen || d.buttons) {
+        key(Tr(Tx::armoryLookHintPick),L"\x271A",nullptr,d.buttons && !d.menuOpen ? L"\x2190\x2192" : L"\x2191\x2193",
+            d.buttons && !d.menuOpen ? L"\x2191\x2193" : nullptr);
+        key(Tr(Tx::mapKeyConfirm),L"A",nullptr,L"Enter",nullptr);
+        key(Tr(Tx::mapKeyLayerBack),L"B",nullptr,L"Esc",nullptr,true);
+    } else {
+        if(d.confirmable) {
+            key(Tr(Tx::mapKeyPick),L"\x2191\x2193",nullptr,L"\x2191\x2193",nullptr);
+            if(d.searchFocused && !d.pad)key(Tr(Tx::mapKeyConfirm),nullptr,nullptr,L"Enter",nullptr);
+            else if(d.canLaunch)key(Tr(Tx::mapKeyGo),L"A",nullptr,L"Enter",nullptr);
+            if(d.difficultyFree)key(Tr(Tx::mapKeyDiff),L"\x2190\x2192",nullptr,L"\x2190\x2192",nullptr);
+        }
+        if(d.pad || !d.searchFocused) {
+            key(Tr(Tx::mapKeyButtons),L"X",nullptr,L"F",nullptr);
+            key(EDF_TR(L"切换工作台"),L"LB",L"RB",L"Q",L"E");
+            if(d.stackKey)key(Tr(Tx::mapKeyStack),L"L3",nullptr,L"Space",nullptr);
+            else if(d.packShown)key(Tr(Tx::mapKeyPack),L"BACK",nullptr,L"Tab",nullptr);
+            key(Tr(Tx::mapKeyMedal),L"Y",nullptr,L"Y",nullptr);
+        }
+        const bool layer=d.stackOn || d.searchFocused || d.search[0];
+        key(Tr(layer ? Tx::mapKeyLayerBack : d.online ? Tx::armoryHintLobbyBack : Tx::mapKeyBack),L"B",nullptr,L"Esc",nullptr,true);
     }
-    // (the stacked list's key in the mouse's place while it does something: kMostKeys at most)
-    if(drawn.stackKey)keys[n++]=Caps(Tr(Tx::mapKeyStack),L"L3",nullptr,L"Space",nullptr);
-    else keys[n++]=Caps(Tr(Tx::mapKeyView),nullptr,nullptr,nullptr,nullptr);   // the mouse: no key cap
-    keys[n++]=Caps(Tr(Tx::mapKeyMedal),L"Y",nullptr,nullptr,nullptr);
-    keys[n++]=Caps(Tr(drawn.online ? Tx::armoryHintLobbyBack : Tx::mapKeyBack),L"B",nullptr,L"Esc",nullptr,true);
     uichrome::DrawBottomBar(ChromeCanvas(),keys,n);
 }
 
@@ -2844,7 +2987,7 @@ bool DrawOver(unsigned char* ctx) noexcept {
     DrawKeyBar();
     DrawPackMenu();
     // Subtle tactical crosshair only when hovering over the map canvas itself (not over panels/buttons).
-    if(drawn.pointerShown && ml::InBox(ml::kMapArea,drawn.pointer.x,drawn.pointer.y)) {
+    if(drawn.hover && !drawn.menuOpen && ml::InBox(ml::kMapArea,drawn.pointer.x,drawn.pointer.y)) {
         const float x=drawn.pointer.x,y=drawn.pointer.y;
         renderer->Line(x-9.f,y,x-3.f,y,2.f,0xD0EDE6D2u);
         renderer->Line(x+3.f,y,x+9.f,y,2.f,0xD0EDE6D2u);
