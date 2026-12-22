@@ -7019,7 +7019,7 @@ def map_commands_wired() -> None:
     assert 'src/mapcmd.cpp' in cmake and 'EXCLUDE_FROM_ALL tools/map_cmd_check.cpp' in cmake
     assert re.search(r'EDF6_OFFLINE_CHECKS[^)]*\bmap_cmd_check\b', cmake), 'map_cmd_check is not run by CTest'
     jet, heli, ground = src('src/jet.cpp'), src('src/heli.cpp'), src('src/ground.cpp')
-    assert 'CommandAnchor(*j,follow,follow && !j->launched ? player.pos : j->anchor)' in jet
+    assert 'CommandAnchor(*j,follow,follow && !j->launched && !SteelTideActive() ? player.pos : j->anchor)' in jet   # Steel Tide's jets keep their stations
     assert 'const float* leader=r.cmd.order==Order::guard ? r.cmd.at : hasLeader ? player.pos : nullptr;' in ground
     cmd = heli.split('bool HeliCommand(const void* vehicle,const Command& c,const ObjRef& focus)', 1)[1].split('\n}\n', 1)[0]
     # 守卫指令进入守卫值守、解除放回第一次被指挥前的值守（heli_logic.h 转移表，行为由 heli_command_test / heli_phase_test 核对）
