@@ -2156,7 +2156,16 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     unsigned char* const h=PlayerHuman();
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("straight: the player is gone or aboard something");return;}
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
-    const auto tank=[&](unsigned char* o) { const float* q=reinterpret_cast<const float*>(o+kPosition);for(int i=0;i<3;++i)probe.left[i]=q[i]+(i==0 ? origin.x : i==1 ? origin.y : origin.z); };
+    // Where the tank left at the start stands in the world, and which way it points: it turns on the spot by itself, as an empty tank
+    // does (docs/streamworld-re.md §14.9), so its place alone does not say whether a shift moved it.
+    float yaw=NAN;
+    const auto tank=[&](double* at) {
+        at[0]=at[1]=at[2]=NAN;yaw=NAN;
+        bool there=false;
+        ForEachVehicle([&](unsigned char* o){ there=there || o==probe.tank; });
+        if(there && StreamWorldCarPose(probe.tank,at,&yaw)){at[0]+=origin.x;at[1]+=origin.y;at[2]+=origin.z;}
+        return there;
+    };
     if(probe.stage==0) {
         int row=-1;
         for(int i=0;i<debugspawn::kEntryCount;++i)if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
@@ -2183,10 +2192,9 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
             return;
         }
         if(ms-probe.since<8000)return;   // it settles on its springs
-        bool there=false;
-        ForEachVehicle([&](unsigned char* o){ if(o==probe.tank){there=true;tank(o);} });
-        if(!there){ProbeStop("the tank is gone");return;}
-        Log("SWLINE left x=%.3f y=%.3f z=%.3f surf=%.3f",probe.left[0],probe.left[1],probe.left[2],sw::SurfaceY(*edits,origin.y,probe.left[0],probe.left[2]));
+        if(!tank(probe.left)){ProbeStop("the tank is gone");return;}
+        Log("SWLINE left x=%.3f y=%.3f z=%.3f yaw=%.4f surf=%.3f",probe.left[0],probe.left[1],probe.left[2],yaw,
+            sw::SurfaceY(*edits,origin.y,probe.left[0],probe.left[2]));
         probe.stage=2;probe.since=probe.lastMs=ms;probe.lastSample=0;
     }
     float* const vel=reinterpret_cast<float*>(h+kHumanVel);
@@ -2195,13 +2203,11 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         const bool ground=h[kHumanSupport]!=0;
         if(!(ground && ms-probe.towAt>3000) && ms-probe.towAt<kTowLandMs)return;
         const double wx=p[0]+origin.x,wz=p[2]+origin.z;
-        double was[3];
-        std::memcpy(was,probe.left,sizeof was);
-        bool there=false;
-        ForEachVehicle([&](unsigned char* o){ if(o==probe.tank){there=true;tank(o);} });
+        double now[3];
+        const bool there=tank(now);
         Log("SWLINE landed ground=%d x=%.3f z=%.3f y=%.4f surf=%.4f",ground ? 1 : 0,wx,wz,p[1]+origin.y,sw::SurfaceY(*edits,origin.y,wx,wz));
-        Log("SWLINE tank there=%d x=%.3f y=%.3f z=%.3f moved=%.4f dy=%.4f",there ? 1 : 0,probe.left[0],probe.left[1],probe.left[2],
-            std::hypot(probe.left[0]-was[0],probe.left[2]-was[2]),probe.left[1]-was[1]);
+        Log("SWLINE tank there=%d x=%.3f y=%.3f z=%.3f yaw=%.4f surf=%.3f",there ? 1 : 0,now[0],now[1],now[2],yaw,
+            there ? sw::SurfaceY(*edits,origin.y,now[0],now[2]) : NAN);
         Log("SWRUN straight done flown=%.0f shifts=%u epoch=%u samples=%d",probe.s,originEpoch-probe.shiftsFrom,originEpoch,probe.samples);
         ProbeStop(nullptr);
         return;
@@ -2216,10 +2222,12 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         const float ray=GroundY(wx,wz,&pool);
         int live=0;
         for(const Block& b:blocks)live+=b.live;
+        double left[3];
+        tank(left);
         Log("SWLINE t=%.2f s=%.1f x=%.3f y=%.3f z=%.3f put_x=%.3f put_z=%.3f lx=%.1f lz=%.1f epoch=%u ray=%.4f surf=%.4f pool=%d live=%d ms=%.3f "
-            "tick_ms=%llu commit=%.1f",static_cast<double>(ms-probe.since)*0.001,probe.s,wx,p[1]+origin.y,wz,probe.fx,probe.fz,p[0],p[2],originEpoch,
+            "tick_ms=%llu commit=%.1f left_x=%.3f left_z=%.3f left_yaw=%.4f",static_cast<double>(ms-probe.since)*0.001,probe.s,wx,p[1]+origin.y,wz,probe.fx,probe.fz,p[0],p[2],originEpoch,
             static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,wx,wz),pool ? 1 : 0,live,windowMaxMs,static_cast<unsigned long long>(probe.tickNow),
-            CommittedMb());
+            CommittedMb(),left[0],left[2],yaw);
         windowMaxMs=0.0;probe.tickNow=0;
         ++probe.samples;
     }

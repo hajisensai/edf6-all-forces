@@ -812,13 +812,17 @@ const unsigned char* CreepBody(const unsigned char* tank,void** wrapper) noexcep
     return BodyAt(h,i);
 }
 
+void PoseOf(const unsigned char* body,double* pos,float* yaw) noexcept {
+    for(std::size_t i=0;i<3;++i)pos[i]=double{At<float>(body,kBodyPos+4*i)}+At<float>(body,kBodyShift+4*i);
+    *yaw=std::atan2(At<float>(body,0x20),At<float>(body,0x28));
+}
+
 bool CreepRead(unsigned char* tank,creep::Tick& t) noexcept {
     __try {
         void* wrapper=nullptr;
         const unsigned char* const body=CreepBody(tank,&wrapper);
         if(!body)return false;
-        for(int i=0;i<3;++i)t.pos[i]=double{At<float>(body,kBodyPos+4*static_cast<std::size_t>(i))}+At<float>(body,kBodyShift+4*static_cast<std::size_t>(i));
-        t.yaw=std::atan2(At<float>(body,0x20),At<float>(body,0x28));
+        PoseOf(body,t.pos,&t.yaw);
         std::memcpy(t.lin,reinterpret_cast<const float*(__fastcall*)(void*)>(image+0x11B1300)(wrapper),12);
         alignas(16) float ang[4]{};
         std::memcpy(t.ang,reinterpret_cast<const float*(__fastcall*)(void*,float*)>(image+0x11B1060)(wrapper,ang),12);
@@ -963,6 +967,15 @@ unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcep
     unsigned n=0;
     ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept { if(is){see(ctx,reinterpret_cast<const float*>(o+kPosition));++n;} });
     return n;
+}
+
+bool StreamWorldCarPose(unsigned char* car,double* local,float* yaw) noexcept {
+    __try {
+        void* wrapper=nullptr;
+        const unsigned char* const body=CreepBody(car,&wrapper);
+        if(body)PoseOf(body,local,yaw);
+        return body!=nullptr;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 void StreamWorldShiftTick() noexcept {

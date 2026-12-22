@@ -4,7 +4,10 @@ run's stages, each judged by its own analyzer and, where there is none, by the r
   objects    probe swobj (streamworld_objects_analyze): every unknown, and what the run read of its photos and of building 0's fall
              storey by storey (streamworld_objects_run.judge_shots, handed in);
   track      probe streamworld racetrack tow=1 (streamworld_analyze): the ground, the digs, the far shot, the tanks, the memory;
-  straight   probe streamworld straight over the open ground, the room's origin moving with the player (straight() below);
+  straight   probe streamworld straight over the open ground, the room's origin moving with the player (straight() below). The tank left at
+             the start is an empty one, and those turn on the spot by themselves (docs/streamworld-re.md §14.9; 1.6 m of its body's
+             origin in 47 s on a place, no move of the origin there): judged is the point it turns round, over each move, and over
+             the whole flight against what it drifts with nothing moving it;
   shift      probe swshift (streamworld_shift_analyze): the worlds moved to and fro under a tank at rest;
   creep      probe swshift creep, on this ground and on the stock plain; only when asked for by name (creep() below): which switch
              stops an empty tank's creep, or where alone it creeps;
@@ -43,7 +46,9 @@ MOST_RAY_OFF = 0.0305 + sa.MOST_RAY_SLACK   # half the ground's height step and 
 MOST_ASIDE = 5.0            # m off where the soldier was put, past a tick's travel
 MOST_SHIFT_MS = 50.0        # docs/streamworld-props.md §7: a frame
 MOST_FEET = 0.3             # m the landed soldier's feet are off the ground
-MOST_TANK_OFF = 0.1         # m the tank left at the start moved meanwhile
+MOST_TANK_RISE = 0.1        # m the tank left at the start stands higher or lower over the ground under it than it did
+MOST_TANK_JUMP = 0.05       # m the point it turns round (streamworld_shift_analyze.TANK_ARM) moves over one move of the origin, 250 ms: at the
+                            # 0.09 m/s of the fastest turn seen the point itself goes 5 mm, a float32 at 65 km is 8 mm
 CREEP_S = 240               # one ground's creep probe: the player put down, two tanks, src/creep_probe_logic.h Milliseconds()
 CREEP_MPS, CREEP_DPS = 0.001, 0.1   # a tank faster than either creeps (the shift stage's: 0.009 m/s; one put to rest: 0)
 CREEP_SWITCHES = {'stab': 'stab.cpp / turretcam.cpp 的炮塔稳定与镜头瞄准', 'autoturret': 'EDF6AutoTurret 对 403 / 404 的逐帧接管'}
@@ -164,9 +169,46 @@ def straight(rows: list[str], dist: float, shifts: int) -> tuple[list[str], list
     tank = next((p for p in (sa.parse(r, 'SWLINE tank') for r in rows) if p), None)
     if not tank or tank.get('there') != 1:
         why.append('the tank left at the start is gone')
-    elif not all(_finite(tank.get(k)) and abs(tank[k]) <= MOST_TANK_OFF for k in ('moved', 'dy')):
-        why.append(f'the tank left at the start moved {tank.get("moved")} m, {tank.get("dy")} m up or down')
+    else:
+        bad, note = _tank_left(rows, samples, tank)
+        why += bad
+        notes += note
     return why, notes
+
+
+def _turns_round(x: object, z: object, yaw: object) -> tuple[float, float] | None:
+    """The point an empty tank turns round, from where its hull's origin stands and points."""
+    if not (_finite(x) and _finite(z) and _finite(yaw)):
+        return None
+    return x + ha.TANK_ARM * math.sin(yaw), z + ha.TANK_ARM * math.cos(yaw)
+
+
+def _tank_left(rows: list[str], samples: list[dict], tank: dict) -> tuple[list[str], list[str]]:
+    """(what is wrong, what was measured) of the tank left at the start, there at the end."""
+    began = next(((p, r) for p, r in ((sa.parse(r, 'SWLINE left'), r) for r in rows) if p), None)
+    ended = next(r for r in rows if 'SWLINE tank' in r)
+    left = began[0] if began else {}
+    was, now = (_turns_round(p.get('x'), p.get('z'), p.get('yaw')) for p in (left, tank))
+    if not was or not now or not all(_finite(p.get(k)) for p in (left, tank) for k in ('y', 'surf')):
+        return ['where the tank left at the start stood and stands cannot be read'], []
+    why = []
+    seconds = ha.since(ha.clock(began[1]), ha.clock(ended))
+    off, most = math.dist(was, now), ha.drift_limit(seconds)
+    if off > most:
+        why.append(f'the tank left at the start is {off:.3f} m off (the point it turns round) after {seconds:.0f} s > {most:.3f}, what one drifts by itself')
+    rise = (tank['y'] - tank['surf']) - (left['y'] - left['surf'])
+    if abs(rise) > MOST_TANK_RISE:
+        why.append(f'the tank left at the start stands {rise:+.3f} m over the ground from where it stood')
+    at = [_turns_round(p.get('left_x'), p.get('left_z'), p.get('left_yaw')) for p in samples]
+    if not all(at):
+        why.append(f'{sum(a is None for a in at)} of {len(at)} samples without the tank left at the start')
+    jumps = [(math.dist(a, b), q.get('epoch')) for a, b, p, q in zip(at, at[1:], samples, samples[1:]) if a and b and p.get('epoch') != q.get('epoch')]
+    worst, epoch = max(jumps, default=(0.0, None))
+    if worst > MOST_TANK_JUMP:
+        why.append(f'move {epoch} of the origin moved the tank left at the start {worst:.3f} m > {MOST_TANK_JUMP}')
+    turned = math.degrees(math.remainder(tank['yaw'] - left['yaw'], math.tau))
+    return why, [f'the tank left at the start: its body {math.dist((left["x"], left["z"]), (tank["x"], tank["z"])):.3f} m from where it was after {seconds:.0f} s, '
+                 f'turned {turned:+.1f} deg, the point it turns round {off:.3f} m (most {most:.3f}), at most {worst:.3f} m over a move of the origin']
 
 
 def _creep_verdict(tank: list[dict]) -> str:

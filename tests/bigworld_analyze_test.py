@@ -4,6 +4,7 @@ tests/autopilot/bigworld_run.py that need no game: its missions, options and sta
 python tests/bigworld_analyze_test.py"""
 import ast
 import json
+import math
 import os
 import re
 import sys
@@ -43,7 +44,12 @@ def straight(dist=50000.0, shift=8192.0, half=65636.0, **bad):
     """The rows of one straight flight; `bad` spoils one thing."""
     rows = ['[12:00:00.000] SWRUN request queued: straight', f'[12:00:00.000] SWRUN straight start dist={dist:.0f} speed=400 alt=30 '
             f'shiftat=8192 x=-252.000 z=225.000 epoch=0 half={bad.get("half", half):.0f}',
-            '[12:00:08.000] SWLINE left x=-252.000 y=11.200 z=245.000 surf=10.000']
+            '[12:00:08.000] SWLINE left x=-252.000 y=11.200 z=245.000 yaw=0.0000 surf=10.000']
+
+    def tank(share, epochs, on=False):   # its hull at `share` of the flight: it turns on the spot, 80 deg in all
+        a = math.radians(bad.get('turn', 80.0)) * share
+        off = (0.5 if bad.get('shoved') and epochs >= 2 else 0.0) + (0.5 * share if bad.get('slid') or on else 0.0)
+        return -252.0 - 1.05 * math.sin(a) + off, 245.0 + 1.05 * (1.0 - math.cos(a)), a
     epoch, org, n = 0, 0.0, 1
     for k in range(int(dist / 100) + 1):
         s = k * 100.0
@@ -61,11 +67,12 @@ def straight(dist=50000.0, shift=8192.0, half=65636.0, **bad):
         pool = 0 if bad.get('hole') and k == 7 or bad.get('roof') and k == 5 else 1
         ray = 'nan' if bad.get('hole') and k == 7 else 10.2 if bad.get('off') and k == 11 else 60.0 if bad.get('roof') and k == 5 else 10.01
         rows.append(f'[12:01:00.000] SWLINE t={k * 0.25:.2f} s={s:.1f} x={x:.3f} y=40.000 z=225.000 put_x={put:.3f} put_z=225.000 lx={x - org:.1f} '
-                    f'lz=225.0 epoch={epoch} ray={ray} surf=10.0000 pool={pool} live=60 ms={9.0 if bad.get("tick") else 1.5} tick_ms=17 commit=8000.0')
+                    f'lz=225.0 epoch={epoch} ray={ray} surf=10.0000 pool={pool} live=60 ms={9.0 if bad.get("tick") else 1.5} tick_ms=17 commit=8000.0 ' + 'left_x={:.3f} left_z={:.3f} left_yaw={:.4f}'.format(*((math.nan,) * 3 if bad.get('unseen') and k == 3 else tank(s / dist, epoch))))
         n += 1
     if not bad.get('air'):
         rows.append(f'[12:03:00.000] SWLINE landed ground={0 if bad.get("fell") else 1} x=0.000 z=0.000 y={-400.0 if bad.get("fell") else 10.02} surf=10.0000')
-    rows.append(f'[12:03:00.000] SWLINE tank there={0 if bad.get("no_tank") else 1} x=0 y=0 z=0 moved={0.5 if bad.get("tank") else 0.002} dy=0.001')
+    x, z, a = tank(1.0, epoch, bad.get('tank'))
+    rows.append(f'[12:03:00.000] SWLINE tank there={0 if bad.get("no_tank") else 1} x={x:.3f} y={12.0 if bad.get("lifted") else 13.21} z={z:.3f} yaw={a:.4f} surf=12.000')
     if bad.get('cut'):
         return rows[:len(rows) // 2] + ['[12:03:00.000] SWRUN stop: straight: the player is gone or aboard something']
     return [*rows, f'[12:03:00.000] SWRUN straight done flown={dist * (0.5 if bad.get("short") else 1.0):.0f} shifts={epoch} epoch={epoch} samples={n}']
@@ -73,13 +80,17 @@ def straight(dist=50000.0, shift=8192.0, half=65636.0, **bad):
 
 why, notes = ba.straight(straight(), 50000.0, ba.LEAST_SHIFTS)
 check(why == [] and notes, f'50 km in one line with the origin moving passes: {why}')
-for name in ('half', 'epoch', 'jump', 'no_ground', 'ground', 'out', 'slow', 'late', 'aside', 'hole', 'off', 'tick', 'air', 'fell', 'no_tank', 'tank',
+for name in ('half', 'epoch', 'jump', 'no_ground', 'ground', 'out', 'slow', 'late', 'aside', 'hole', 'off', 'tick', 'air', 'fell', 'no_tank', 'tank', 'slid', 'shoved', 'lifted', 'unseen',
              'cut', 'short'):
     why, _ = ba.straight(straight(**{name: 20580.0 if name == 'half' else True}), 50000.0, ba.LEAST_SHIFTS)
     check(bool(why), f'{name}: {why[:1]}')
-    check(len(why) == 1 or name in ('cut', 'half', 'fell', 'epoch'), f'{name}: said once ({why})')
+    check(len(why) == 1 or name in ('cut', 'half', 'fell', 'epoch', 'shoved'), f'{name}: said once ({why})')
 check(any('moved 0 times' in w for w in ba.straight(straight(shift=0.0), 50000.0, ba.LEAST_SHIFTS)[0]), 'the origin never moved')
 check(bool(ba.straight(straight(roof=True), 50000.0, ba.LEAST_SHIFTS)[0]), 'open ground has no roofs')
+why, notes = ba.straight(straight(), 50000.0, ba.LEAST_SHIFTS)
+check(any('its body 1.350 m from where it was' in n for n in notes), 'its hull 1.35 m off by an 80 deg turn on the spot is no fault (the run of 2026-12-22: 1.44 m)')
+check(any('move 2 of the origin moved the tank left at the start 0.5' in w for w in ba.straight(straight(shoved=True), 50000.0, ba.LEAST_SHIFTS)[0]),
+      'a move of the origin that puts the tank 0.5 m off is told by its number')
 SHORT = {'dist': 3000.0, 'shift': 0.0, 'half': 20580.0}
 check(ba.straight(straight(**SHORT), 3000.0, 0)[0] == [], 'a place: 3 km, no move, landed')
 check(ba.straight(straight(roof=True, **SHORT), 3000.0, 0)[0] == [], 'a place: a roof under the flight')

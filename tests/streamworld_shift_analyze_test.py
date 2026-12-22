@@ -16,19 +16,21 @@ def check(ok, what):
         failures.append(what)
 
 
-def sample(tag, mode, k, tank=(10.0, 5.0, 20.0), h=1.2, vy=0.0, oob=0, bflags=0x0410, ground=True, tank_x=0.0):
+def sample(tag, mode, k, tank=(10.0, 5.0, 20.0), h=1.2, vy=0.0, oob=0, bflags=0x0410, ground=True, turn=0.0, at=0):
     """The probe's sample line now (w0out, aabb lo..hi); bflags 0x0410 / w0f10 as the live runs had them (not judged)."""
     th = f'{h:.3f}' if ground else 'none'
-    return (f'[12:00:00.000] SWSHIFT tag={tag} mode={mode} k={k} d=2000 tank=({tank[0]:.3f},{tank[1]:.3f},{tank[2]:.3f}) '
+    box_x, box_z = tank[0] + sa.TANK_ARM * math.sin(turn), tank[2] + sa.TANK_ARM * math.cos(turn)
+    return (f'[12:{at // 60:02d}:{at % 60:02d}.000] SWSHIFT tag={tag} mode={mode} k={k} d=2000 tank=({tank[0]:.3f},{tank[1]:.3f},{tank[2]:.3f}) '
             f'tank_h={th} vy={vy:.4f} bflags=0x{bflags:04X} aabbi=(1,2,3) '
-            f'aabb=({tank_x - 4:.2f},1.70,16.00..{tank_x + 4:.2f},3.26,24.00) '
+            f'aabb=({box_x - 4:.2f},1.70,{box_z - 4:.2f}..{box_x + 4:.2f},3.26,{box_z + 4:.2f}) '
             f'player=(0.000,0.000,0.000) player_h=1.000 cam=(0.000,2.000,0.000) cam_h=3.000 '
             f'w0min=(-3000.0,-3000.0,-3000.0) w0max=(3000.0,3000.0,3000.0) w0live=900 w0out={oob} w0f10=450 w0or=0x8EBD '
             f'w1min=(-3000.0,-3000.0,-3000.0) w1max=(3000.0,3000.0,3000.0) w1live=0 w1out=0 w1f10=0 w1or=0x0000 isu=00FF')
 
 
 def shift(mode, k, us=900.0):
-    return (f'[12:00:00.000] SWSHIFT tag=shift mode={mode} k={k} d=2000 off=(2000.0,0.0,2000.0) us={us:.0f} us_havok=500 '
+    d = 2000.0 if k % 2 == 0 else -2000.0
+    return (f'[12:00:00.000] SWSHIFT tag=shift mode={mode} k={k} d=2000 off=({d:.1f},0.0,{d:.1f}) us={us:.0f} us_havok=500 '
             f'us_game=300 us_rebuild=0 w0before=(-3000.0,-3000.0,-3000.0..3000.0,3000.0,3000.0) '
             f'w0after=(-1000.0,-3000.0,-1000.0..5000.0,3000.0,5000.0) w0final=(-3000.0,-3000.0,-3000.0..3000.0,3000.0,3000.0) '
             f'w1=none roots=40 others=3 ghostcams=1 eyecams=3 movearea=1 rebuilt=0')
@@ -36,19 +38,25 @@ def shift(mode, k, us=900.0):
 
 def run(modes='A', n=2, **bad):
     """One run's rows; `bad` spoils one thing: h (post600 height), ground, oob, us, ret (A's tank at the -d post600),
-    vy, short (one shift fewer), stop."""
+    vy, short (one shift fewer), stop, move (each +d shift puts it that far off its offset), turn (radians a 10 s wait: on the spot)."""
     rows = ['[12:00:00.000] SWSHIFT request queued: mode=' + modes, '[12:00:00.000] SWSHIFT start: 1 mode(s)']
     for mode in modes:
         shifts = n - 1 if bad.get('short') else n
         for k in range(shifts):
-            at = (10.0, 5.0, 20.0) if k % 2 == 0 else (2010.0, 5.0, 2020.0)
-            back = (2010.0, 5.0, 2020.0) if k % 2 == 0 else (10.0 + bad.get('ret', 0.0), 5.0, 20.0)
-            rows.append(sample('pre', mode, k, tank=at))
+            here, there = (10.0, 2010.0) if k % 2 == 0 else (2010.0, 10.0)
+            slip = 0.0 if k % 2 == 0 else bad.get('ret', 0.0)
+            wrong = bad.get('move', 0.0) if k % 2 == 0 else 0.0
+            turn, less = bad.get('turn', 0.0) * k, bad.get('turn', 0.0) * (k + 1)
+
+            def stands(base, a, aside=0.0):   # its body's origin as it turns round the point ahead of it
+                return base + aside + sa.TANK_ARM * (0.0 - math.sin(a)), 5.0, base + 10.0 + sa.TANK_ARM * (1.0 - math.cos(a))
+            before, after, last = stands(here, turn), stands(there, turn, wrong), stands(there, less, wrong + slip)
+            rows.append(sample('pre', mode, k, tank=before, turn=turn, at=10 * k))
             rows.append(shift(mode, k, us=bad.get('us', 900.0)))
-            rows.append(sample('post0', mode, k, tank=back))
-            rows.append(sample('post1', mode, k, tank=back))
-            rows.append(sample('post60', mode, k, tank=back))
-            rows.append(sample('post600', mode, k, tank=back, h=1.2 + bad.get('h', 0.0), vy=bad.get('vy', 0.0),
+            rows.append(sample('post0', mode, k, tank=after, turn=turn, at=10 * k))
+            rows.append(sample('post1', mode, k, tank=after, turn=turn, at=10 * k))
+            rows.append(sample('post60', mode, k, tank=after, turn=turn, at=10 * k + 1))
+            rows.append(sample('post600', mode, k, tank=last, turn=less, at=10 * k + 10, h=1.2 + bad.get('h', 0.0), vy=bad.get('vy', 0.0),
                                oob=bad.get('oob', 0), ground=not bad.get('ground')))
         rows.append(f'[12:00:00.000] SWSHIFT mode done mode={mode} n={n}')
     rows.append('[12:00:00.000] SWSHIFT stop: the tank is gone' if bad.get('stop') else '[12:00:00.000] SWSHIFT done')
@@ -63,7 +71,7 @@ f = sa.parse(sample('post600', 'B', 3, tank=(1.5, -2.25, 3.0), h=0.75, oob=2, bf
 check(f['tag'] == 'post600' and f['mode'] == 'B' and f['k'] == 3, 'the tag, mode and shift index')
 check(f['tank'] == (1.5, -2.25, 3.0) and f['tank_h'] == 0.75 and f['w0out'] == 2 and f['bflags'] == 0x10,
       'a point, a height, a count and hex flags')
-check(sa.tank_aabb(f) == ((-4.0, 1.7, 16.0), (4.0, 3.26, 24.0)), 'the tank AABB, lo..hi')
+check(sa.tank_aabb(f) == ((-2.5, 1.7, 0.05), (5.5, 3.26, 8.05)), 'the tank AABB, lo..hi')
 g = sa.parse(shift('C', 0))
 check(g['w0before'] == (-3000.0, -3000.0, -3000.0, 3000.0, 3000.0, 3000.0) and g['us'] == 900 and g['w1'] is None,
       'a box (lo..hi) is six numbers; none is None')
@@ -82,7 +90,7 @@ check(not verdict(run('B', ground=True)), 'no ground under the tank fails')
 check(not verdict(run('C', oob=1)), 'a body out of the world fails')
 check(verdict(run('B', n=2)) and verdict([r.replace('bflags=0x0410', 'bflags=0x0638') for r in run('C', n=2)]),
       'body +0x58 bit 0x10 (an AABB rewritten for the broadphase) is not judged')
-spoiled = [r.replace('aabb=(-4.00,', 'aabb=(-3001.00,') if 'tag=post60 ' in r else r for r in run('A', n=2)]
+spoiled = [r.replace('aabb=(2006.00,', 'aabb=(-3001.00,').replace('aabb=(6.00,', 'aabb=(-3001.00,') if 'tag=post60 ' in r else r for r in run('A', n=2)]
 check(not verdict(spoiled), 'the tank AABB past the bounds fails')
 
 # The first live runs (2026-12-14, BigWorld 3000 / 10000; the SWSHIFT rows only, without isu / player / cam): that
@@ -102,9 +110,16 @@ for world in ('3000', '10000'):
     w0oob = [sa.parse(r).get('w0oob') for r in real if 'SWSHIFT tag=pre ' in r]
     check(len(w0oob) == 18 and min(w0oob) > 350, f'the live run at {world}: bit 0x10 on 350+ bodies at every pre')
 check(not verdict(run('A', us=4500.0)), 'a 4.5 ms shift fails the p99')
-check(not verdict(run('A', ret=0.02)), 'pingpong: 2 cm off after the round trip fails')
-check(verdict(run('B', ret=0.02)), 'recentre: the round trip is reported, not judged')
-check(not verdict(run('A', vy=0.1)), 'pingpong: still moving at post600 fails')
+check(not verdict(run('A', ret=0.5)) and not verdict(run('A', n=60, ret=0.5)), 'pingpong: 0.5 m off after the round trip fails, however long it took')
+check(not verdict(run('A', ret=0.2)) and verdict(run('A', ret=0.1)), 'pingpong: 0.2 m in 20 s is more than a tank drifts, 0.1 m is not')
+check(verdict(run('B', ret=0.2)), 'recentre: the round trip is reported, not judged')
+for mode in 'ABC':
+    check(not verdict(run(mode, move=0.5)) and not verdict(run(mode, move=0.02)), f'{mode}: a shift that puts the tank 0.5 m or 2 cm off fails')
+turned = sa.analyze(run('A', n=6, turn=math.radians(6.0)))
+check(turned['modes'][0]['pass'] and turned['modes'][0]['return_miss'] < 0.02, 'a tank turning on the spot, 36 deg in the run, passes')
+check(not verdict(run('A', n=6, turn=math.radians(6.0), ret=0.5)), '... and 0.5 m off besides fails')
+check(verdict(run('A', vy=0.143)), 'pingpong: the tremble of an empty tank')
+check(not verdict(run('A', vy=0.25)), 'pingpong: still moving at post600 fails')
 check(not verdict(run('A', short=True)), 'a shift missing fails')
 check(not verdict(run('A', stop=True)), 'a stopped run fails')
 check(not verdict([]), 'no run fails')

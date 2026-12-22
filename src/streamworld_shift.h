@@ -22,4 +22,6 @@ struct ShiftDone { double us=0;unsigned objects=0,rounds=0,kept=0,out=0,boxes=0;
 bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept;
 // Every GameObject's local position, handed to `see`; how many.
 unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept;
+// Where a car's hull stands in world 0 (its body's origin, local) and which way it points (radians about up): the probes'. False: unread.
+bool StreamWorldCarPose(unsigned char* car,double* local,float* yaw) noexcept;
 }  // namespace crew
