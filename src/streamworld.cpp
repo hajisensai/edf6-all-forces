@@ -268,6 +268,7 @@ double shiftFrom=sw::kShiftFrom;       // the straight flight's probe lowers it
 ULONGLONG noRoomSaidAt=0;
 int lastRounds=0;                      // the last tick's rounds in flight (AddShells)
 struct Field { sw::Extent players;int others=0;bool complete=false; };
+bool playerPut=false;                  // this tick's ShiftOrigin put the player somewhere else (sw::Reading::put)
 Field field;                           // the last tick's (AddUnits)
 std::shared_ptr<const sw::Edits> edits=std::make_shared<sw::Edits>();
 std::uint64_t streamHash=0;              // the loaded STREAM file's FNV-1a (the room's messages carry it: streamworld_net.h)
@@ -2467,11 +2468,12 @@ void WinStep() {
 // The host's decision (offline too), from the last tick's field: the room told, done here and on every guest at the start of
 // their next tick. Not on a place (its whole ground is within one box), nor while a probe other than the straight flight runs.
 void DecideShift() noexcept {
+    const bool put=std::exchange(playerPut,false);
     if(shiftDue || !placeBase.empty() || !WideWorld() || !OnlineHostOnly() || !field.complete || !field.players.any)return;
     if(probe.run!=Run::kIdle && probe.run!=Run::kStraight)return;
     const sw::OriginEpoch now{originEpoch,origin.x,origin.z};
     const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy()};
-    if(!sw::ShiftWanted(f,shiftFrom) || !StreamWorldShiftReady())return;
+    if(put || !sw::ShiftWanted(f,shiftFrom) || !StreamWorldShiftReady())return;
     // everything of the game that is in the box stays in it
     struct All { sw::Extent of;double half; } all{field.players,static_cast<double>(HavokHalf())};
     StreamWorldEachObject(&all,[](void* c,const float* p) {
@@ -2479,7 +2481,7 @@ void DecideShift() noexcept {
         if(std::fabs(p[0])<=a.half && std::fabs(p[2])<=a.half)a.of.Add(p[0]+origin.x,p[2]+origin.z);
     });
     sw::OriginEpoch next;
-    const sw::Shift s=sw::PlanShift(field.players,all.of,now,all.half,shiftFrom,&next);
+    const sw::Shift s=sw::Decide({field.players,field.complete,put},f,all.of,now,all.half,shiftFrom,&next);
     if(s==sw::Shift::kMove){room.Shift(next);return;}
     const ULONGLONG ms=GameMs();
     if(s==sw::Shift::kNoRoom && (!noRoomSaidAt || ms-noRoomSaidAt>=60000)) {
@@ -2561,7 +2563,7 @@ void ShiftOrigin() noexcept {
     bool late=false;
     if(p && !PlayerVehicle(human) && (std::fabs(p[0])>w.half-sw::kShiftRoom || std::fabs(p[2])>w.half-sw::kShiftRoom)) {
         const float at[3]={0.0f,static_cast<float>(sw::SurfaceY(*edits,origin.y,origin.x,origin.z)-origin.y+0.1),0.0f};
-        late=WarpHuman(human,at);
+        late=playerPut=WarpHuman(human,at);
         playerMotion=Motion{};
     }
     Log("SWORIGIN epoch=%u from=(%.0f,%.0f) to=(%.0f,%.0f) player=(%.4f,%.4f,%.4f) now=(%.4f,%.4f,%.4f) ray=%.4f ray_now=%.4f blocks=%d parked=%d "
@@ -3371,7 +3373,7 @@ void ResetStreamWorld() noexcept {
     room.Start(plugin_net::NewOrigin());   // the block state events too (their handlers' clear, DeliverStates below)
     lastHashRound=GetTickCount64();
     origin=sw::Origin{};
-    originEpoch=0;shiftDue=false;shiftTo={};shiftFrom=sw::kShiftFrom;noRoomSaidAt=0;lastRounds=0;field={};
+    originEpoch=0;shiftDue=false;shiftTo={};shiftFrom=sw::kShiftFrom;noRoomSaidAt=0;lastRounds=0;field={};playerPut=false;
     plugin_net::SetOrigin({room.Key().run,0,0,0});
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();lastGround={};lastBattleLog=0;
@@ -3412,8 +3414,9 @@ bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
     AcquireSRWLockExclusive(&lock);
     bool ok=phase==Phase::kLive && placeBase.empty() && WideWorld() && OnlineHostOnly() && StreamWorldShiftReady();
     if(ok && ask) {
-        const sw::OriginEpoch next{originEpoch+1,x,z};
-        ok=!shiftDue && sw::ValidOrigin(next) && room.Shift(next);
+        // from where it is now, and never one the players would stand outside of (ShiftOrigin would put them elsewhere)
+        const sw::OriginEpoch next{originEpoch+1,origin.x+x,origin.z+z};
+        ok=!shiftDue && sw::ValidOrigin(next) && field.complete && sw::KeepsIn(field.players,next.x,next.z,HavokHalf()) && room.Shift(next);
     }
     ReleaseSRWLockExclusive(&lock);
     return ok;

@@ -21,8 +21,8 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
 std::wstring StreamWorldPlaceLoading();
 // Whether the map last loaded is streamed (its STREAM read): what the physics world's size goes by (world.h BigWorldForMap).
 bool StreamWorldStreams() noexcept;
-// The creep probe's (creep_probe.h): the origin asked to (x, z) m, whole blocks, by the room's own way; done at the next tick. False: this
-// map's origin does not move. `ask` false: only whether it could.
+// The creep probe's (creep_probe.h): the origin asked (x, z) m on from where it is, whole blocks, by the room's own way; done at the next
+// tick. False: this map's origin does not move, or a player would stand outside the box there. `ask` false: only whether it could.
 bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept;
 // The base ground under the edit table at a world point, m: a real place's own, or the test range's. Game thread.
 double StreamWorldBaseGround(double x,double z) noexcept;

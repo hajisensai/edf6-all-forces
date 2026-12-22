@@ -785,7 +785,7 @@ void CreepNudge(unsigned char* tank) noexcept {
 
 // The worlds moved so that the tanks stand `to` m along x and z from where they were put, `from` m now.
 bool CreepMove(double from,double to) noexcept {
-    if(creepRun.streamed)return StreamWorldProbeOrigin(-to,-to,true);
+    if(creepRun.streamed)return StreamWorldProbeOrigin(from-to,from-to,true);
     const float d=static_cast<float>(to-from);
     const float by[4]={d,0.0f,d,0.0f};
     ShiftDone done;

@@ -53,6 +53,8 @@ inline bool ShiftWanted(const Field& f,double begin) noexcept {
     if(!(f.reach>begin) || f.calls)return false;
     return (!f.others && !f.rounds) || f.reach>begin*kShiftUrgent;
 }
+// Whether every one of `of` stands inside the box of the origin (x, z), with the room to spare a shift leaves.
+inline bool KeepsIn(const Extent& of,double x,double z,double half) noexcept { return !of.any || of.Reach(x,z)<=half-kShiftRoom; }
 enum class Shift { kStay,kMove,kNoRoom };   // kNoRoom: it would gain, but only by leaving something outside the box
 // `players`: every member's (world); `all`: everything of the game that is not the ground's, the players too (world). `half`:
 // the physics world's. `begin`: kShiftFrom, or a probe's smaller one.
@@ -80,6 +82,15 @@ inline Shift PlanShift(const Extent& players,const Extent& all,const OriginEpoch
     if(players.Reach(to[0],to[1])>enough)return players.Reach(open[0],open[1])>enough ? Shift::kStay : Shift::kNoRoom;
     next->epoch=now.epoch+1;next->x=to[0];next->z=to[1];
     return Shift::kMove;
+}
+// The host's decision from one tick's reading of the players. `complete`: read whole. `put`: a player was put somewhere else
+// after the shift of this same tick (one that stood outside the new box): the character's own place is written by the next
+// step, so this tick's reading still has it where it no longer is, and an origin planned from it would leave the player
+// outside again: put again, planned again, for ever (2026-12-22, 97 shifts in 11 s). The next tick's reading is the first true one.
+struct Reading { Extent players;bool complete=false,put=false; };
+inline Shift Decide(const Reading& r,const Field& f,const Extent& all,const OriginEpoch& now,double half,double begin,OriginEpoch* next) noexcept {
+    if(!r.complete || r.put || !r.players.any || !ShiftWanted(f,begin))return Shift::kStay;
+    return PlanShift(r.players,all,now,half,begin,next);
 }
 // What is added to a local position: old origin - new.
 inline void ShiftOffset(const OriginEpoch& from,const OriginEpoch& to,float out[4]) noexcept {
