@@ -55,6 +55,10 @@ BIRD_PORTS = tuple((side*x, y+.10-12.918637, z) for x, y, z in
                    ((4.427, 9.968, 3.319), (12.225, 9.922, 1.850), (15.988, 10.502, 9.192),
                     (26.876, 10.442, -1.932), (46.961, 12.292, -5.171), (72.877, 16.571, -7.797)) for side in (-1, 1))
 CELLS = tuple(f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(len(BIRD_PORTS)))
+# The movable base with its thinned small batteries (steel_tide.outpost): the hull and one private copy per thinned gun.
+OUTPOST = 'EDF6VC_STEEL_OUTPOST'
+OUTPOST_GUNS = {f'E510_FORTRESS_PARTS_SMALLCANNON{kind}': f'{OUTPOST}_{kind}'
+                for kind in ('1', '1_AA', '1_X', '2', '2_AA', '2_X', '3')}
 PARKED = {'edf6tr_pjet_fighter_mission': 'EDF6VC_STEEL_J20', 'edf6tr_pjet_strike_mission': 'EDF6VC_STEEL_A10'}
 
 
@@ -75,7 +79,7 @@ def private_ground_files(wide=False):
 
 
 WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES, CELLS, private_ground_files(),
-                            {f'OBJECT/{name}.SGO' for name in PARKED.values()}, {'OBJECT/EDF6VC_STEEL_OUTPOST.SGO', f'OBJECT/{BIRD}.SGO'})
+                            {f'OBJECT/{name}.SGO' for name in (*PARKED.values(), OUTPOST, *OUTPOST_GUNS.values(), BIRD)})
 
 
 def mission_script(airlift=True) -> bytes:
@@ -233,7 +237,8 @@ def _hashes(raw: bytes, where) -> dict[str, str]:
     record = json.loads(raw)
     landship_revision.require(record.get('revision'), where)
     if set(record['files']) not in (EXPECTED, *FLEETS):
-        raise ValueError(f'{where}: unexpected resource manifest')
+        raise landship_revision.StalePack(f'{where}: the battle files of another build. Remake them: python '
+                                          'tools/make_land_battleship.py fleet <this pack> --out <empty dir>, then install it')
     return record['files']
 
 
@@ -243,6 +248,17 @@ def read_bundle(folder: Path) -> dict[str, bytes]:
     if manifest(files) != record:
         raise ValueError(f'{MANIFEST}: a resource does not match the build')
     return {**files, MANIFEST: record}
+
+
+def read_ship(folder: Path) -> dict[str, bytes]:
+    """The ship's own files of a pack, whatever battle files came with it: `fleet` makes those anew."""
+    record = json.loads((folder / MANIFEST).read_bytes())
+    landship_revision.require(record.get('revision'), folder / MANIFEST)
+    files = {path: (folder / path).read_bytes() for path in sorted(EXPECTED)}
+    for path, data in files.items():
+        if hashlib.sha256(data).hexdigest() != record['files'].get(path):
+            raise ValueError(f'{path}: does not match the build')
+    return files
 
 
 def require_current(mods) -> None:

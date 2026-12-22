@@ -265,9 +265,7 @@ public:
         if(item<0 || item>=Items(cls,row))return;
         const int section=Section(cls,row);
         if(section==kRowArmor){
-            wchar_t name[kTextMost];
-            std::swprintf(name,kTextMost,item==0 ? texts_->armorMost : L"%d",ArmorHp(armor_[cls],ArmorPoints(armor_[cls],item)));
-            Mark(out->label,item==Current(cls,row),name);
+            std::swprintf(out->label,kTextMost,item==0 ? texts_->armorMost : L"%d",ArmorHp(armor_[cls],ArmorPoints(armor_[cls],item)));
             out->acts=true;
             return;
         }

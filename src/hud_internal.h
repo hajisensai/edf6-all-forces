@@ -177,7 +177,8 @@ struct WorldAt { bool on,back; worldtext::Standee plate; float at[3],w,h,mpp,fd,
 // colour, and whether it stands in the world.
 constexpr int kLineChars=128;   // a line's text, its terminator counted (TextWritten logs a longer one cut)
 struct Line { wchar_t text[kLineChars]; float x,y,w,h,scale; const float* rgba; WorldAt world; };
-constexpr int kMaxLines=256;   // the map's panels, card, support bar (a name and a price a row), the test range's place panel and tooltip on top of its grid labels
+// Reserve the usual HUD space plus a label for every possible commandable squad.
+constexpr int kMaxLines=256+static_cast<int>(mapcmd::kMaxFormationUnits);
 // The frame's lines (HudDraw's lines[kMaxLines], `*at` taken so far) as a panel takes them: Room before a panel lays its
 // lines out, Push for one line. Full: the panel (or the line) is left out and the overflow logged, once a run (which
 // panel, how many it wanted), never dropped in silence. `who`: the panel (__func__).

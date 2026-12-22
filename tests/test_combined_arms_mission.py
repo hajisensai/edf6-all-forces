@@ -334,6 +334,53 @@ class CombinedArmsMissionTest(unittest.TestCase):
         self.assertEqual(script.count('"app:/object/edf6vc_steel_arsenal.sgo"'), 3)
         self.assertNotIn('edf6vc_jet_arsenal_carrier', script)
 
+    def test_outpost_keeps_the_strength_of_the_thinned_batteries(self) -> None:
+        import sgo
+        import fortress_aa
+        from unittest.mock import Mock
+        # (row type, bank, gun, count) of the stock hull. Each gun: 100 durability, 2 damage a round.
+        layout = ((0, 0, 'LARGECANNON', 3), (0, 1, 'MEDIUMCANNON', 9), (1, 2, 'SMALLCANNON1_AA', 20),
+                  (2, 2, 'SMALLCANNON1', 14), (3, 2, 'SMALLCANNON1_X', 8), (1, 3, 'SMALLCANNON2', 8),
+                  (1, 3, 'SMALLCANNON2_AA', 20), (2, 3, 'SMALLCANNON2', 16), (3, 3, 'SMALLCANNON2_X', 8),
+                  (1, 4, 'SMALLCANNON3', 7), (2, 4, 'SMALLCANNON3', 6), (2, 5, 'SMALLCANNON1_G', 3),
+                  (2, 5, 'SMALLCANNON1_P', 3))
+        path = 'app:/object/e510_fortress_parts_{}.sgo'
+        # native columns: rig, type, bank, bone, SGO
+        rows = [[3, kind, bank, f'{gun}{kind}{i}', path.format(gun.lower())] for kind, bank, gun, n in layout for i in range(n)]
+
+        def read(_, name):
+            if name == 'E510_FORTRESS.SGO':
+                return sgo.write_depth_first(258, {'parts_setting': rows, 'resource': sorted({r[4] for r in rows})})
+            spec = fortress_aa.STOCK.get('OBJECT/' + name)
+            return sgo.write_depth_first(258, {
+                'attack': [[300, 1200]], 'attack_target_range': [0, 10000], 'game_object_durability': 100.,
+                'battery_config': ['AIM_TARGET', ['round', 1, 0., 2., 0, 0, 15], 'charge', 300],
+                'round': [spec.factory if spec else 'PlasmaBullet01', [0, [0, 1.5, 1, 1500, 2, 10.], [0]]]})
+
+        files = steel_tide.outpost(Mock(read=read))
+        self.assertEqual(set(files), {f'OBJECT/{n}.SGO' for n in (steel_tide.OUTPOST, *steel_tide.OUTPOST_GUNS.values())})
+        hull = sgo.load(data=files[f'OBJECT/{steel_tide.OUTPOST}.SGO'])
+        left = [row[4] for row in hull['parts_setting']]
+        self.assertEqual(len(left), 41)
+        self.assertLessEqual(set(left), set(hull['resource']))
+        for old, new in steel_tide.OUTPOST_GUNS.items():
+            self.assertNotIn(steel_tide.asset(old.lower()), left + hull['resource'])
+            before, after = sum(r[4] == steel_tide.asset(old.lower()) for r in rows), left.count(steel_tide.asset(new.lower()))
+            self.assertLess(after, before)
+            gun = sgo.load(data=files[f'OBJECT/{new}.SGO'])
+            self.assertAlmostEqual(gun['game_object_durability'] * after, 100 * before, delta=.01)
+            fire, spec = gun['battery_config'][1], fortress_aa.STOCK.get(f'OBJECT/{old}.SGO')
+            if new.endswith('_2_AA'):
+                self.assertEqual((fire[1], fire[3], fire[6]),
+                                 (steel_tide.FLAK_ROUNDS, steel_tide.FLAK_DAMAGE, steel_tide.FLAK_INTERVAL))
+                self.assertEqual(gun['attack'], [list(spec.wait)])
+                self.assertGreater(fire[1] * fire[3] * after, spec.damage * before)
+            else:
+                self.assertAlmostEqual(fire[3] * after, (spec.damage if spec else 2) * before, delta=.01)
+        script = steel_tide.compile_battle(lambda x, z: 0.)[ca.SCRIPT].decode('utf-8-sig')
+        for new in steel_tide.OUTPOST_GUNS.values():
+            self.assertIn(f'Preload("{steel_tide.asset(new.lower())}", -1);', script)
+
     def test_private_ground_covers_the_battle_and_the_airfield(self) -> None:
         import land_battleship_mission as ship
         # Terrain blocks are 3500 m, centred on their record: the first private copies are the battle block's.

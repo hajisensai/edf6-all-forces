@@ -6322,7 +6322,14 @@
   "lock_registry_native": {
    "labels": [
     "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "test-data"
    ],
    "scripts": [
@@ -9949,6 +9956,22 @@
    ],
    "scripts": [
     "tests/soldier_identity_native_audit.py"
+   ]
+  },
+  "soldier_mass": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "soldier_mass_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/soldier_mass_native_audit.py"
    ]
   },
   "soldier_native": {

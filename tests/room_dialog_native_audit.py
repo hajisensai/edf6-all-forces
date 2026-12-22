@@ -58,13 +58,10 @@ def audit_source() -> None:
     logic = open(os.path.join(ROOT, 'src', 'room_dialog_logic.h'), encoding='utf-8').read()
     check('kItemsMost=kPerPage+5' in logic, 'a page: the 对战 entry, its entries, previous, next, one action, back')
     ui = open(os.path.join(ROOT, 'src', 'room_ui.cpp'), encoding='utf-8').read()
-    check('nativedialog::CloseDialog(st.dialog)' in ui.split('void ForgetMenu()', 1)[1].split('}', 1)[0],
-          'a screen forgotten closes the dialog over it')
-    check('nativedialog::CloseDialog(st.dialog)' in ui.split('std::uint64_t Off(', 1)[1].split('}', 1)[0],
-          'the menu switched off closes its dialog')
-    gone = ui.split('void NoteGone(', 1)[1].split(chr(10) + '}', 1)[0]
-    check('nativedialog::CloseDialog(st.dialog)' in gone and 'uiThread' in gone,
-          "the screen's destructor (on the UI thread) closes the dialog over it at once")
+    # The 整备 is the screen and its pages are its own: none of them stands in the game's dialogs any more, so there is
+    # nothing of room_ui.cpp's to close with a screen (room_share.cpp's confirmation closes its own).
+    check('nativedialog::OpenDialog' not in ui and 'nativedialog::Handle' not in ui,
+          'room_ui.cpp opens no dialog of the game')
     check('nativedialog::RequestCloseDialogs()' in ui.split('void ResetRoomUi()', 1)[1].split(chr(10) + '}', 1)[0],
           "a mission starting has the dialog's own frame close it")
     # a fault after the dialog was shown: closed and its weak reference released, never leaked

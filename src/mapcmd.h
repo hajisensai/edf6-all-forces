@@ -56,6 +56,9 @@ struct CommandUnit { const void* v; const char* name; Command now; bool air; flo
     std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};
     bool withdraws=false;   // an aircraft a support call brought (heli.cpp / jet.cpp): WITHDRAW sends it off the field; a
                             // squad paired with a support vehicle (transport.cpp TransportWithdrawable): WITHDRAW sends that
+    // Its squad's number on the map and the roster (npcai.cpp Squad::number: kept through its leader's death); online the
+    // host's, the same on every machine (command protocol v14). 0: a vehicle, or a client the host's has not reached yet.
+    std::uint32_t squadNumber=0;
 };
 bool CommandVehicleLive(const ObjRef& ref) noexcept;
 bool ReadCommandUnit(const ObjRef& ref,const char* name,const Command& cmd,bool air,CommandUnit* out) noexcept;
@@ -84,6 +87,7 @@ struct SquadRow { const void* leader; char name[24]; char status[16]; int alive;
     int rank=1;        // mapcmd::SquadRank: the panel's order (the rows come sorted by it)
     float hp=0.0f,hpMax=0.0f;   // its members' health summed (the roster's bars; hpMax 0: unknown)
     std::uint8_t goal=0; bool goalDrives=false;   // its own goal (CommandUnit::goal): the row's order word when it drives
+    std::uint32_t number=0;   // CommandUnit::squadNumber
 };
 constexpr int kMapSquadRows=48;   // the squads' rows published (MapCommandReadout::squad; the roster groups them)
 // Every squad listed, the ones riding and the ones a script drives (the folded panel's summary row).
@@ -198,6 +202,7 @@ struct CmdMark { float pos[3]; Command now; bool selected,air,locked; std::uint8
     std::int8_t high=-1; float agl=-1.0f; std::uint32_t altSince=0xFFFFFFFFu;
     bool holdFire=false;      // HOLD FIRE on (the selection's cards)
     std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};   // its own goal (CommandUnit::goal; another machine's: its host's)
+    std::uint32_t squadNumber=0;   // CommandUnit::squadNumber
 };
 // The support catalog as the map's bar shows it (copied on the game thread: the draw reads no support state).
 constexpr int kMapSupports=64;

@@ -488,7 +488,7 @@ bool ActivateSupportAircraft(unsigned char* vehicle,const SupportAircraft& spec,
     if(airborne) {   // Launch's start: already flying along its nose at its kind's cruise as its stores let it hold
         // (AirborneStart: never a stall, never a drop, never faster than it flies on)
         const Arms arms=ReadArms(vehicle);
-        entry->burden=BurdenOf(BodyMark(vehicle),arms.stores,arms.storeCount);
+        entry->burden=BurdenOf(BodyMark(vehicle),arms.stores,arms.storeCount,SeatedCrewMass(vehicle));
         AirborneStart(*entry,KindOf(Row(SupportBody(spec)).role),reinterpret_cast<const float*>(vehicle+kMatrix)+8);
     }
     std::memcpy(entry->anchor,target,12);entry->fuelMs=static_cast<ULONGLONG>(spec.fuelSeconds)*1000;

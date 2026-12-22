@@ -41,6 +41,7 @@
 #include "lazy_rows.h"
 #include "memory.h"
 #include "vehicleram.h"
+#include "stores.h"
 #include <cmath>
 #include <cstring>
 
@@ -228,7 +229,8 @@ bool Due(Rammer& r,const void* object,ULONGLONG ms) noexcept {
 void Strike(unsigned char* v,Rammer& r,const Contact& c,ULONGLONG ms) noexcept {
     const Part& part=r.p->parts[c.part];
     const float tier=TierOf(v,*r.p);
-    const float damage=ram::Damage(r.kg*part.share,c.closing,tier,Cfg().vehicleRamDamage);
+    const float kg=r.kg+SeatedCrewMass(v);
+    const float damage=ram::Damage(kg*part.share,c.closing,tier,Cfg().vehicleRamDamage);
     if(damage<kLeastDamage || !Due(r,c.object,ms))return;
     const float radius=ram::BlastRadius(part.box);
     const unsigned char* credit=nullptr;
@@ -238,7 +240,7 @@ void Strike(unsigned char* v,Rammer& r,const Contact& c,ULONGLONG ms) noexcept {
     }
     const bool dealt=ImpactDamage(v,c.at,damage,radius,credit);
     if(Cfg().debug)Log("RAM v=%p %s %s hit %p at (%.0f,%.0f,%.0f): closing %.1f m/s, %.1f t x %.2f, tier %.2f: %.0f damage, %.1f m part%s",
-                       v,r.p->name,part.name,c.object,c.at[0],c.at[1],c.at[2],c.closing,r.kg*0.001f,part.share,tier,damage,radius,
+                       v,r.p->name,part.name,c.object,c.at[0],c.at[1],c.at[2],c.closing,kg*0.001f,part.share,tier,damage,radius,
                        dealt ? "" : " (not dealt: no impact charge this mission)");
 }
 
