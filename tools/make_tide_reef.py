@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
+
 import _paths  # noqa: F401
 import bigmap
 import edf41_maps
@@ -21,6 +23,7 @@ from modfiles import sha256
 OWNER = 'tide_reef'
 MANIFEST = '.edf6vc_tide_reef.json'
 DONOR = 'IG_KAIGAN502'
+PLAYER_DROP, ENEMY_DROP = 1.85, 1.5   # spawn height over the floor, metres
 
 
 def restrict_to_reef(raw):
@@ -36,6 +39,21 @@ def restrict_to_reef(raw):
     return mac.build()
 
 
+def floor_height(model, x, z):
+    """The top of `model`'s collision at x, z (model space)."""
+    a, b, c = np.moveaxis(np.asarray(model.collision, dtype=float).reshape(-1, 3, 3), 1, 0)
+    area = (b[:, 2]-c[:, 2])*(a[:, 0]-c[:, 0]) + (c[:, 0]-b[:, 0])*(a[:, 2]-c[:, 2])
+    flat = np.abs(area) > 1.e-9
+    a, b, c, area = a[flat], b[flat], c[flat], area[flat]
+    u = ((b[:, 2]-c[:, 2])*(x-c[:, 0]) + (c[:, 0]-b[:, 0])*(z-c[:, 2])) / area
+    v = ((c[:, 2]-a[:, 2])*(x-c[:, 0]) + (a[:, 0]-c[:, 0])*(z-c[:, 2])) / area
+    w = 1-u-v
+    y = (u*a[:, 1]+v*b[:, 1]+w*c[:, 1])[np.minimum(np.minimum(u, v), w) >= -1.e-6]
+    if not len(y):
+        raise ValueError(f'no reef floor at {x}, {z}')
+    return float(y.max())
+
+
 def scene(folder):
     spec = map_import.parse_spec({'name':mission.MAP,'label':mission.TITLE['SC'],'donor':DONOR,
                                   'weathers':[mission.WEATHER.upper()]})
@@ -43,14 +61,15 @@ def scene(folder):
     if not sc.models or any(not len(m.collision) for m in sc.models.values()):
         raise ValueError('reef scenery requires collision geometry')
     # The shoal is walked and swum over: terrain in the draw table and in the collision (city_overlay reads .ground).
-    floor, = [p.model for p in sc.placements if p.node=='Reef']
-    sc.models[floor].ground = True
+    reef, = [sc.models[p.model] for p in sc.placements if p.node=='Reef']
+    reef.ground = True
     x,y,z = mission.CENTER
     for p in sc.placements:
         p.pos = tuple(a+b for a,b in zip(p.pos,mission.CENTER))
     for name,(sx,sz) in mission.SITES.items():
         target = mission.SITES['inlet' if name=='player' else 'player']
-        height = y+(4. if name=='player' else 1.5)
+        # Above the floor at that very point: the sandbars rise past a height fixed over the sea level (the flank's did).
+        height = y+floor_height(reef,sx,sz)+(PLAYER_DROP if name=='player' else ENEMY_DROP)
         sc.spawns[name] = ((x+sx,height,z+sz),(x+target[0],height,z+target[1]))
     return sc
 

@@ -170,6 +170,7 @@ class Model:
     collision: object               # (n, 3, 3) model space, empty: none
     from_render: bool               # the collision is the model's own triangles
     hardness: int
+    ground: bool = False            # an overlay's walkable floor: terrain, not scenery (pylib/city_overlay.py)
 
 
 @dataclass
