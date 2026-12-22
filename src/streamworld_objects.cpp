@@ -603,7 +603,7 @@ bool RoofRay(const Slot& s) noexcept {
 
 // How many of the round's buildings a downward / across BuildingRay hits. Down: over the origin (RoofRay) or, when that
 // misses, just inside the wall the across ray met (kRoofInside).
-struct Rays { int down=0,across=0; };
+struct Rays { int down=0,across=0;bool down0=false; };   // down0: slot 0 among `down`
 Rays RaysNow(int count,bool onlyNew) noexcept {
     Rays r;
     for(int i=0;i<count;++i) {
@@ -618,7 +618,7 @@ Rays RaysNow(int count,bool onlyNew) noexcept {
             const float a[3]={hit[0]+kRoofInside,s.pos[1]+kRayUp,hit[2]},b[3]={hit[0]+kRoofInside,s.pos[1]+kRayAcrossHeight,hit[2]};
             down=BuildingRay(a,b,roof)>=0.0f;
         }
-        if(down && !(onlyNew && s.rayBefore))++r.down;
+        if(down && !(onlyNew && s.rayBefore)){++r.down;if(i==0)r.down0=true;}
     }
     return r;
 }
@@ -1192,6 +1192,7 @@ void StartShots(const char* label,int only,void (*then)()) noexcept {
 void SurveyRows(const Slot& s,int slot,const char* label,int from,int to) noexcept {
     for(int j=from;j<to;++j) {
         char h[swobj::kSurveySide+1];
+        float top=0;   // the row's highest hit as measured: SurveyChar stops at 61 m
         const float z=s.pos[2]+static_cast<float>(j-swobj::kSurveyHalf)*swobj::kSurveyStep;
         for(int i=0;i<swobj::kSurveySide;++i) {
             const float x=s.pos[0]+static_cast<float>(i-swobj::kSurveyHalf)*swobj::kSurveyStep;
@@ -1199,10 +1200,11 @@ void SurveyRows(const Slot& s,int slot,const char* label,int from,int to) noexce
             float hit[3];
             const bool got=BuildingRay(a,b,hit)>=0.0f;
             h[i]=swobj::SurveyChar(got,got ? hit[1]-s.pos[1] : 0.0f);
+            if(got && hit[1]-s.pos[1]>top)top=hit[1]-s.pos[1];
         }
         h[swobj::kSurveySide]=0;
-        Log("SWOBJ tag=survey label=%s slot=%d row=%d x0=%.3f z=%.3f step=%.2f h=%s",label,slot,j,
-            s.pos[0]-static_cast<float>(swobj::kSurveyHalf)*swobj::kSurveyStep,z,swobj::kSurveyStep,h);
+        Log("SWOBJ tag=survey label=%s slot=%d row=%d x0=%.3f z=%.3f step=%.2f top=%.1f h=%s",label,slot,j,
+            s.pos[0]-static_cast<float>(swobj::kSurveyHalf)*swobj::kSurveyStep,z,swobj::kSurveyStep,top,h);
     }
 }
 
@@ -1347,6 +1349,7 @@ void Hit() noexcept {
     const Slot& s=run.slots[0];
     const auto o=static_cast<const unsigned char*>(s.object.ptr);
     ms.hpBefore=At<float>(o,kObjHp);
+    ms.storeys=storeyed.added[0] ? storeyed.model[StoreysModel(0)].parts.size() : 0;
     ms.stockDestroyedBefore=StockDestroyed(run.map);
     const bool storey=storeyed.added[0];
     const float radius=storey ? run.req.storeyRadius : run.req.radius,y=storey ? run.req.storeyHitY : run.req.hitY;
@@ -1540,10 +1543,10 @@ void ReleaseStep() noexcept {
     st.bodiesReleased=LiveBodies();
     // The slots' positions stay (the fragments are gone): the rays are on the same points.
     const Rays r=RaysNow(run.req.n,true);
-    st.raysAfterRelease=r.down;
+    st.raysAfterRelease=swobj::RaysLeft(r.down,r.down0,run.round==0 && run.stats[run.m].damaged);
     Line l;
-    l.Add("SWOBJ tag=released model=%s round=%d ray_down=%d own_attached=%d own_left=%d release_removed=%ld bodies_delta=%ld",ModelName(run.m),
-          run.round,r.down,st.ownAttached,st.ownLeft,st.releaseRemoved,st.bodiesReleased-st.bodies0);
+    l.Add("SWOBJ tag=released model=%s round=%d ray_down=%d rays_left=%d own_attached=%d own_left=%d release_removed=%ld bodies_delta=%ld",ModelName(run.m),
+          run.round,r.down,st.raysAfterRelease,st.ownAttached,st.ownLeft,st.releaseRemoved,st.bodiesReleased-st.bodies0);
     AddState(l);
     Log("%s",l.text);
     if(run.cycle==0 && ++run.round<swobj::kRounds){run.phase=Phase::kBegin;return;}

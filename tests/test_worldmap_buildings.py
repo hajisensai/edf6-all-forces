@@ -661,7 +661,7 @@ class Shots(unittest.TestCase):
     def test_parse_pairs_photos(self) -> None:
         bs = self.bs
         rows = ['t SWOBJ tag=survey label=built slot=1 row=0 x0=-27.000 z=-27.000 step=1.00 h=00LL0',
-                't SWOBJ tag=survey label=built slot=1 row=1 x0=-27.000 z=-26.000 step=1.00 h=0L.L0',
+                't SWOBJ tag=survey label=built slot=1 row=1 x0=-27.000 z=-26.000 step=1.00 top=70.5 h=0L.L0',
                 't SWOBJ tag=shot label=empty slot=1 stem=a_0 yaw=30.000 pos=(1.000,2.000,3.000) eye=(1,72,53) look=(1,8,3) vp=none',
                 't CAMERA photo C:\\g\\Captures\\EDF6_1.png (1920x1080)',
                 't SWOBJ tag=shot label=built slot=1 stem=a_0 yaw=30.000 pos=(1.000,2.000,3.000) eye=(1,72,53) look=(1,8,3) vp='
@@ -671,6 +671,7 @@ class Shots(unittest.TestCase):
         h = surveys[('built', 1)].heights()
         self.assertEqual(h.shape, (2, 5))
         self.assertEqual(h[0, 2], 21.0)
+        self.assertEqual(surveys[('built', 1)].top, 70.5)
         self.assertTrue(math.isnan(h[1, 2]))
         self.assertEqual([(s.label, s.photo, s.size) for s in shots],
                          [('empty', 'C:\\g\\Captures\\EDF6_1.png', (1920, 1080)), ('built', 'C:\\g\\Captures\\EDF6_2.png', (1920, 1080))])
