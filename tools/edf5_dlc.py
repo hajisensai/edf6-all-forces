@@ -205,10 +205,24 @@ _FILE_SHA: dict[tuple, str] = {}
 _MEMBER_SHA: dict[tuple, list[tuple[str, str]]] = {}
 
 
-def _file_sha(e6: Edf6, archive: str, rel: str) -> str:
-    key = (*e6.stamp(archive), rel.upper())
+def _whole_file(e6: Edf6, src: dict) -> tuple[bytes, str]:
+    """The registry pins the compact RAB, while some CPKs pad the HD section.
+    Never accept different members: the assembled bytes must match the same digest."""
+    raw = e6.read(src['archive'], src['path'])
+    digest = sha256(raw)
+    if digest != src['sha'] and src['path'].upper().endswith('.RAB'):
+        try:
+            compact = mdb.rab_write(mdb.rab_read(raw))
+        except (AssertionError, ValueError, IndexError, struct.error, UnicodeDecodeError):
+            return raw, digest
+        return compact, sha256(compact)
+    return raw, digest
+
+
+def _file_sha(e6: Edf6, src: dict) -> str:
+    key = (*e6.stamp(src['archive']), src['path'].upper(), src['sha'])
     if key not in _FILE_SHA:
-        _FILE_SHA[key] = sha256(e6.read(archive, rel))
+        _FILE_SHA[key] = _whole_file(e6, src)[1]
     return _FILE_SHA[key]
 
 
@@ -239,7 +253,7 @@ def source_problems(e6: Edf6, rel: str, entry: dict) -> list[str]:
     if entry['kind'] in ('edf6', 'havok'):
         src = entry['donor'] if entry['kind'] == 'havok' else entry
         why = e6.missing(src['archive'], src['path'])
-        if why is None and _file_sha(e6, src['archive'], src['path']) != src['sha']:
+        if why is None and _file_sha(e6, src) != src['sha']:
             why = f"EDF6 的 {src['path']} 不是生成时的那份（游戏更新过？）"
         return [why] if why else []
     if entry['kind'] != 'rab':
@@ -338,7 +352,7 @@ def assemble(rel: str, entry: dict, e6: Edf6, blobs: Mapping[str, dict]) -> byte
     """File `rel`'s final bytes; ValueError when they are not the ones the registry names."""
     kind = entry['kind']
     if kind == 'edf6':
-        data = e6.read(entry['archive'], entry['path'])
+        data, _ = _whole_file(e6, entry)
     elif kind == 'blob':
         data = unpack_blob(entry['sha'], blobs[entry['sha']], _read_data)
     elif kind == 'havok':

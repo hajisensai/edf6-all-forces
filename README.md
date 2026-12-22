@@ -339,7 +339,7 @@ python autoturret\tools\build.py uninstall    （按安装清单恢复，别的 
    - **保留原版的**：激光、光束（Proteus / Nix 的激光步枪）、火焰、酸液、追踪激光；Barga 的巨炮（循环射击声）。直升机旋翼声保留原版（原版旋翼循环是实录、随旋翼转速变化，不算弱）；插件喷气机本来就是插件自己的引擎声。Depth Crawler 的音效表里只有受损 / 爆炸 / 上下车，没有行走声可以替换；机甲的脚步声不在音效表里（没有逆向到出处），插件不另加脚步声，免得和原版叠成两份；Balam、Barga、机器人卡车、皮卡、救援车不在插件每帧处理的车类里，保留原版（这些车上的武器也一样）；Proteus 现在由插件每帧处理（见「普罗透斯」），它的原版炮和导弹发射架换成插件的射击声，行走 / 伺服声保留原版；
    - **音量**：`VehicleEngineVolume`（引擎和履带 / 轮子）、`VehicleTurretVolume`（炮塔和机甲武装转动）、`VehicleReloadVolume`、`VehicleGunVolume`（主炮）、`VehicleMgVolume`（机枪、机炮、弹壳）、`VehicleMissileVolume`（导弹、火箭）各管一组（0~4，乘在游戏音量上）；某一组填 0 就保留这一组的原版声音。`VehicleSound=0` 全部回到原版。原版声音是在每台载具 / 每把主炮自己的音效预设里清掉的（不改游戏文件），关掉时马上还回去。
    - **自定义录音**：在 DLL 旁边放 `EDF6VehicleCrew_veh_<名字>.wav`（16 位 PCM，单声道或立体声，任意采样率）就用它代替对应的合成音，名字：`turret`（炮塔转动，最快转速时，循环）、`turret_stop`、`gun_near`、`gun_far`、`reload_eject`、`reload_load`、`reload_close`、`mg_burst`（机枪连射，每秒 12 发，循环）、`gatling_burst`（加特林连射，每秒 20 发，循环）、`burst_tail`、`autocannon`、`brass`（弹壳落地，循环）、`case_small`、`missile_launch`；按口径的：`gun_medium_near` / `gun_medium_far`（75～105 mm）、`howitzer_near` / `howitzer_far`（155 mm）、`gun_heavy_near` / `gun_heavy_far`（超重型）、`railgun_shot` / `railgun_far` / `railgun_charge`（电容充电，1.5 秒，结束时就绪）/ `railgun_ready`、`grenade_shot`、`rocket_rail_launch` / `rocket_rail_load`、`case_medium` / `case_stub` / `case_grenade`（弹壳落地）、`reload_breech_open` / `reload_shell_ram` / `reload_charge` / `reload_primer`（分装式装填：开闩、推弹丸、推装药、装底火）。`reload_eject` 现在只是开闩抽壳（弹壳落地是各口径的 `case_*`）。引擎和履带不再能用单个 wav 替换（2026-11-26 起是战雷录音）。
-   - 昆虫振翅、足音及攻击音效可替换 `dragon_wings`、`centipede_feet`、`hawk_wings`、`emperor_wings`、`mandible`、`scale_shed`。飞机分层音效可替换 `transport_prop`、`attack_fan`、`fighter_core`、`interceptor_core`、`strike_core`、`carrier_lift`。
+   - 昆虫振翅、足音及攻击音效可替换 `dragon_wings`、`centipede_feet`、`hawk_wings`、`emperor_wings`、`mandible`、`scale_shed`。幻蝶的音效可用 `veil`（常态）、`frenzy`（狂暴）、`rupture`（鸣叫）替换。飞机分层音效可替换 `transport_prop`、`attack_fan`、`fighter_core`、`interceptor_core`、`strike_core`、`carrier_lift`。
    - 固定翼飞机超过音速时，外部视角在冲击波扫过听者时播放双响，自己驾驶时会听到较轻的破音速提示。音量跟随 JetSoundVolume，可用 `sonic_boom` 替换默认声音。
    - 武库鸟的螺旋桨循环声对应 `arsenal_props`，MQ-101 的风扇循环声对应 `m101_fan`。机腹夹具放飞和回收时分别播放 `arsenal_release` 和 `arsenal_capture`，同样可以用上述 WAV 命名方式替换。
    - **录音包**（2026-10-12 用户：「音效太烂了。可以使用 00_win32_audio.zip 这个」）：`python tools/sound_pack.py build <zip> <输出目录>` 从用户自己的素材包裁剪、变速、叠层出 33 段录音（各口径炮声、机枪 / 加特林循环、电磁炮、导弹、沙扎比的光束 / 脚步等），响度对齐到被替换的合成音，再 `install <输出目录> <游戏目录>` 放到 DLL 旁（游戏运行时拒绝；`remove <游戏目录>` 全部撤回，删掉单个 wav 只撤回那一段）。素材是别的游戏的音效、本仓库公开，所以仓库只有配方不含声音。替换清单和每条的理由见 `docs/feedback-2026-10-12-sound.md`。
@@ -1316,9 +1316,7 @@ NPC 驾驶时的单次音效照常能听到，HUD 只在你自己驾驶时显示
 插件日志里都有一行 `SAZABI ... pressed`，方便确认按键有没有被读到。
 
 **移动**：机体离地约 0.15 米悬浮着「走」，跟着脚下地形的高度走（坡、路沿、瓦砾都不会卡住）；走出悬崖就落下。
-**飞控**（`src/sazabi_flight.h`，高达动作游戏式，离线检查 `tools/sazabi_flight_check.cpp`）：一条推进剂（`SazabiThrusterSec` 秒的冲刺或爬升），
-冲刺、爬升持续消耗，起跳和每次冲出各扣一点；空中用光就「过热」：不能冲刺、爬升，自由落下，落地冷却约 0.6 秒后才恢复；
-在地面恢复（`SazabiThrusterRegen`，刚落地 1 秒内三倍速，很快能再起飞）。空中左摇杆 / WASD 带惯性地平移。落地越重，膝盖屈得越深。
+**飞控**：玩家默认无限推进（`SazabiUnlimitedFlight=1`）。按住上升持续爬升，空中按住冲刺保高，松开下落。设为 0 时恢复有限推进剂，耗尽后需落地冷却。
 
 **镜头**：插件自己的第三人称镜头（`src/sazabi_camera.inc`，经 `turretcam.cpp` 的镜头钩子）：在机体右肩后方，跟着转身、跟着瞄准上下俯仰，
 整台机体在画面左侧；**画面正中就是瞄准点**，步枪、粒子炮都朝画面中心对准的地方打（插件把右臂解算到对准它）。
@@ -1330,7 +1328,7 @@ NPC 驾驶时的单次音效照常能听到，HUD 只在你自己驾驶时显示
 
 **辅助瞄准**（`src/sazabi_assist.h`，接在 `sazabi_camera.inc` 的 `Assist`，离线检查 `tools/sazabi_assist_check.cpp`）：准星周围
 `SazabiAssistCone`（默认 8 度）、`SazabiAssistRange`（默认 600 米）以内、没被地形 / 建筑挡住的敌人，离准星最近的那个被「吸住」，
-准星外出现四个粉色锁定角：步枪和粒子炮直接打向它（巨型敌人有多个弱点时，取离准星最近的那个）。选中的敌人在准星稍大一圈
+准星外出现四个绿色锁定角：步枪和粒子炮直接打向它（巨型敌人有多个弱点时，取离准星最近的那个）。选中的敌人在准星稍大一圈
 （1.6 倍）内会一直保持，两个敌人挨着时不会来回跳。用**手柄**时镜头还会把它缓缓拉到准星正中并跟着它移动（手柄锁定手感，
 `SazabiAssistPull` 每秒拉近剩余偏差的比例，最快约 86 度/秒；0 = 只吸子弹不拉镜头）；右摇杆推满往外转随时能挣脱。
 **键鼠**默认只吸子弹、不拉镜头（`SazabiAssistMousePull=1` 也拉）：这是不按键的软辅助，鼠标本身够准，拉镜头会和手抢。挥战斧时不吸。
@@ -1345,13 +1343,13 @@ NPC 驾驶时的单次音效照常能听到，HUD 只在你自己驾驶时显示
 水不是危险：它能涉水（原版直升机碰水会坠毁，这里不会）。速度、爬升、重力、转身速度都在 ini 的 `Sazabi*` 里。
 
 **武器**（`src/sazabi_arms.inc`；原版直升机的两个射击键被插件接管，不再同时打出步枪和导弹）：
-- **光束步枪**（右手，粉色光束，每发 1800，0.5 秒一发）；画面上有粉色准星。
+- **光束步枪**（右手，粉色光束，每发 1800，0.5 秒一发）。
 - **护盾飞弹**（盾上，12 发、一次 3 发，游戏原版锁定：准星对准敌人等锁定完成再按）。
 - **浮游炮**（独立按键）：6 个一齐从背包飞出，各自绕到附近（320 米内）的敌人周围约 28 米处盘旋，机头对着敌人每 1.6 秒左右打一道细光束
   （每发 `SazabiFunnelDamage`）；没有敌人时在机体上方待命；15 秒后飞回背包，冷却 20 秒。飞行时尾部有推进火焰。
 - **扩散米加粒子炮**（胸口，独立按键）：按住粒子炮键蓄力（胸口的光球越来越大，机体下蹲架稳），松开时打出 5 道扇形粗光束，持续 1.5 秒、
   跟着胸口转向扫动（满蓄力每发 `SazabiCannonDamage`，蓄力越少越弱，至少蓄 25%），冷却 6 秒。
-- **光束战斧**：从盾里取出、光刃点亮、举过右肩劈下；劈中时前方约 17 米内的敌人每个受 `SazabiAxeDamage`，前方的建筑也会被劈开。
+- **光束战斧**：起手向前方 32 米内的可见目标突进，连按最多三刀，同一连段不换敌人。每刀按斧刃扫过的轨迹和目标瞄准点判定，触发伤害时挥砍暂停 45 毫秒。没有目标时仍可劈砍建筑。
 - **举盾**：左臂把盾横在胸前、机体下蹲，来自正面的伤害只剩 `SazabiGuardShare`（默认四分之一），背后照常；挡下一发时
   盾被震得往回一缩、机体后仰再弹回，并有金属撞击声。放护盾飞弹时盾竖举在左前方、盾面对准目标，和举盾一眼能分开。
 - 推进时背包两个喷口有火焰；所有动作都有音效（见下面「声音」）。
@@ -1362,27 +1360,12 @@ NPC 驾驶时的单次音效照常能听到，HUD 只在你自己驾驶时显示
 手腕解算让步枪始终正对瞄准方向。动作先在离线工具里看过（`tools/sazabi_pose_check.cpp` 检查、`tools/sazabi_pose_view.py`
 在模型上渲染），实机效果待测试。
 
-**HUD**（`src/hud.cpp` 的 `SazabiHud`，坐进去时显示，数据来自 `sazabi.cpp` 每帧发布的 `SazabiCue`；2026-10-07 用户：「我们自制的hud … 需要做的都要做」）：
-- **准星**：沙扎比自己的镜头下（`SazabiCue.centred`）固定在屏幕正中（屏幕中心就是瞄准点），否则画在瞄准点投影处：粉色圆环、四个刻度、中心点；
-  飞弹锁定完成时变红、加粗并多一圈外环。准星下方是中心射线命中点的距离（`412 m`，射线没碰到东西时 `--- m`）。
-- **准星周围的飞行仪表**（屏幕中心约 120 像素以内不放别的东西）：
-  - 左侧一段弧形**推进器**量条（半径 160，从下往上填充）：蓝色，低于 25% 琥珀色，推进中更亮并带外侧光边，**过热**时整段变红、
-    下方「过热」字样闪烁；弧外侧是剩余百分比；
-  - 右侧对称的细弧框，旁边是**高度**（米）和**速度**（km/h），爬升 / 下降超过 2 m/s 时高度后面有绿色上箭头 / 琥珀色下箭头。
-- **最近使用的特殊武器**（准星右下方的小面板）：名称（护盾飞弹带剩余数量）、就绪条（飞弹下面细条是锁定进度；浮游炮是 6 个格子，
-  实心 = 在背包里、空心 = 已放出，下面细条是下一次放出的冷却；米加粒子炮蓄力时粉色蓄力条，否则冷却条），下面三行是近战、举盾、
-  冲刺的按键（键鼠显示键名，手柄显示按钮）。
-- **左下方面板**（比原来大，原版载具武器栏不再显示，见下）：标题「沙扎比」和状态标签 **防御**、**空中**、**战斧**、**锁定**、**过热**
-  （标题行放不下时标签单独一行），下面每个系统一行，左边名称、右边量条，满即就绪（绿）：推进器、光束步枪、护盾飞弹 N（细条是锁定进度）、
-  米加粒子炮（蓄力粉色 / 冷却）、浮游炮格子；每一行名称后面是它的按键（`[Shift]`、`[E]`…；手柄的原版射击键不标）。屏幕太窄（分屏、`HudScale` 大）
-  放不下时面板贴左边，会碰到推进器弧时移到屏幕最下方。
-- 飞弹锁定的目标上画战斗机同款锁定标记（锁定中黄色方框逐渐收拢，锁定后红色菱形）。
-- **原版载具武器栏**（`Beam Shot Rifle 9999 / Shield Missile 12 / FUEL`）坐沙扎比时隐藏，用的是 `HideStockGauges` 同一套机制
-  （`src/stockgauge.cpp`，`docs/hud-re.md` §9；插件 HUD 画不出文字时照旧显示）。
-- 布局在离线工具里看过（`tools/hud_view.cpp` 的 `sazabi_*` 场景：站立、没命中、非沙扎比镜头、空中推进、推进剂不足、过热、
-  飞弹锁定中 / 已锁定、浮游炮放出、粒子炮蓄力 / 冷却、全部状态；1280x720、3840x2160、分屏、`HudScale` 1.5；四种语言）；
-  `SazabiLayoutChecks` 在 1280x720 ~ 3840x2160、21:9、分屏和 `HudScale` 1.5 下检查：准星正好在屏幕中心、其余部件都在中心
-  120 像素以外、互不重叠、不出屏幕。高度 / 速度 / 爬升 / 推进 / 过热 / 特殊武器 / 中心距离由 `sazabi.cpp` 填写；实机显示效果待确认。
+**驾驶 HUD**（`src/hud_vehicle.cpp` 的 `SazabiHud`）
+
+- 两种视角共用载具自适应武器栏，显示步枪、护盾飞弹、浮游炮和粒子炮。青框标记最近使用的特殊武器，下方显示近战、举盾和冲刺键。挥斧时显示连段，目标框从琥珀色转红表示触发打击。
+- 左侧显示速度，右侧显示高度和升降率。第三人称使用环形准星，第一人称使用十字准星和机体航向带。单眼视角由这套仪表接管，不再叠加遥控武器站界面。
+- 默认键位下，步行时按 V 切换第一人称再上机。驾驶时 V 用于挥斧。要在机内切换视角，可把 `FirstPersonKey` 改为未占用的按键。
+- `tools/hud_view.cpp` 的 `SazabiLayoutChecks` 检查两种视角在 720p、4K、超宽屏、分屏和放大 HUD 下的仪表位置及武器栏边界。
 
 **声音**（`src/sazabi_sound.cpp`、合成在 `src/vsynth.h`，`docs/sound-re.md` §10）：光束步枪（尖锐的电光爆裂 + 低沉余音）、命中、光束战斧的点亮 / 熄灭 / 嗡鸣（带抖动的电流声循环）/ 挥砍风声 / 砍中（噼啪 + 低沉轰响）、胸部扩散炮的蓄能（音调随蓄能升高的电流啸叫循环）和发射（多层轰鸣）、浮游炮的射出 / 射击（更细更高的电光声）/ 收回、盾牌导弹的发射（与载具导弹同一个声音）、25 米机体沉重的金属脚步声和低频隆隆声、落地、冲刺和主推进器的轰鸣（随推力变响变高），都由插件合成、和地面载具音效一样按镜头分左右声道、远处变闷、有多普勒和传播延迟，随 `VehicleSound` 开关；音量：移动类（脚步、落地、冲刺、推进器）跟 `VehicleEngineVolume`，光束 / 光束战斧 / 扩散炮 / 浮游炮跟 `VehicleGunVolume`，导弹跟 `VehicleMissileVolume`。可在 DLL 旁边放 `EDF6VehicleCrew_veh_<名字>.wav` 替换，名字：`sazabi_beam_shot`、`sazabi_beam_hit`、`sazabi_saber_on`、`sazabi_saber_off`、`sazabi_whoosh`、`sazabi_saber_hit`、`sazabi_cannon_shot`、`sazabi_funnel_launch`、`sazabi_funnel_shot`、`sazabi_funnel_dock`、`sazabi_footstep`、`sazabi_land`、`sazabi_dash`、`sazabi_shield_block`（举盾挡下一发）、`sazabi_thrusters`（全推力，循环）、`sazabi_saber_hum`（循环）、`sazabi_cannon_charge`（蓄能开始时的音调，循环）。离线检查 `vsound_check`；游戏里的听感待实机确认。
 

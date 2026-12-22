@@ -35,7 +35,6 @@ const unsigned char kReloadReadSig[]={0x48,0x8B,0x86,0x20,0x01,0x00,0x00,0x48,0x
 const unsigned char kReloadScaleSig[]={0x48,0x6B,0xC9,0x38,0x48,0x8B,0x42,0x38,0xF3,0x0F,0x10,0x74,0x01,0x30};
 // The host sends its state as it changes, no more often than kStateGapMs, and every kStateKeepMs regardless (a message
 // lost is mended by the next); a guest sends a change again while it is not confirmed after kChangeAgainMs.
-constexpr ULONGLONG kStateGapMs=100,kStateKeepMs=1000,kChangeAgainMs=1500;
 constexpr int kGuestsMost=32;
 
 support_points::Pools pools;     // the host's (offline: this machine's)
@@ -101,10 +100,8 @@ const Guest* GuestAt(std::uint32_t peer) noexcept {
 
 // ---- the channel (plugin_net.h: SPTS) ----
 bool SendState(std::uint32_t peer) noexcept {
-    support_points::Msg m;
-    m.kind=support_points::Kind::state;m.most=Cfg().supportPtMost;m.scale=Cfg().supportPtScale;
-    for(int t=0;t<support_points::kTeams;++t)m.points[t]=pools.team[t].points;
-    if(const Guest* g=GuestAt(peer)){m.origin=g->peer.origin;m.serial=g->peer.taken;}
+    const auto* g=GuestAt(peer);
+    const auto m=support_points::StateFor(pools,Settings(),g ? &g->peer : nullptr);
     unsigned char bytes[support_points::kWire];
     if(!support_points::Encode(m,bytes,sizeof(bytes))) {
         if(netLogs++<16)Log("SUPPORT PT NET the state does not encode (most %d, scale %.2f): not sent to peer %u",m.most,m.scale,peer);
@@ -214,8 +211,7 @@ void SupportPointsTick() noexcept {
     }
     const ULONGLONG now=GetTickCount64();
     if(guest) {
-        for(int i=0;i<mirror.count;++i)
-            if(now-mirror.changes[i].sentAt>=kChangeAgainMs){mirror.changes[i].sentAt=now;SendChange(mirror.ChangeMsg(mirror.changes[i]));}
+        support_points::Retry(mirror,now,&SendChange);
     } else {
         if(pools.Cap(Settings())) {
             stateDirty=true;
@@ -231,7 +227,7 @@ void SupportPointsTick() noexcept {
             } __except(EXCEPTION_EXECUTE_HANDLER){}
         }
         if(plugin_net::Ready() && plugin_net::PeerCount() &&
-           ((stateDirty && now-stateAt>=kStateGapMs) || now-stateAt>=kStateKeepMs)){SendStates();stateAt=now;stateDirty=false;}
+           support_points::StateDue(stateDirty,now-stateAt)){SendStates();stateAt=now;stateDirty=false;}
     }
     if(Cfg().debug && SupportPoints()!=loggedPoints && now-loggedAt>=5000) {
         loggedAt=now;loggedPoints=SupportPoints();

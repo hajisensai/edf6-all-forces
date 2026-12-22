@@ -19,6 +19,7 @@
 #include "vehicle_look.h"
 #include "seat_switch_logic.h"
 #include "fp_view.h"
+#include "ride_motion.h"
 #include "memory.h"
 #include "vecmath.h"
 #include <cmath>
@@ -29,11 +30,11 @@ namespace crew {
 namespace {
 constexpr std::size_t kHumanVehicle=0x1548,kStick=0x2D0,kPad=0x2B0,kButtons=0x2E8;
 constexpr float kPi=3.14159265f,kYawLimit=150*kPi/180,kPitchLimit=80*kPi/180;
-constexpr float kReturn=0.22f,kDone=0.001f;
+constexpr float kReturnSeconds=0.31f,kDone=0.001f;
 struct Look {
     ObjRef vehicle,human;
     unsigned seat=0;
-    ULONGLONG frame=~0ULL,seen=0;
+    ULONGLONG frame=~0ULL,seen=0,integrated=0;
     float yaw=0,pitch=0;
     bool held=false,keys=true,offered=false;
 };
@@ -90,6 +91,9 @@ unsigned char* Begin(unsigned char* v,float* saved,int turretLook) noexcept {
         if(!look.offered){look.yaw=look.pitch=0;look.held=false;return nullptr;}
         if(look.frame!=GameFrame()) {
             look.frame=GameFrame();
+            const float elapsed=look.integrated && look.seen>=look.integrated ?
+                static_cast<float>(look.seen-look.integrated)*.001f : 1.0f/60;
+            look.integrated=look.seen;
             const Config& c=Cfg();
             const bool held=look.keys ? (edf::AsyncKey(c.freeLookKey)&0x8000)!=0 :
                 (At<std::uint16_t>(seat,kButtons)&c.freeLookButton)!=0;
@@ -102,7 +106,8 @@ unsigned char* Begin(unsigned char* v,float* saved,int turretLook) noexcept {
                     look.pitch=vec::Clamp(look.pitch-y*rate,-kPitchLimit,kPitchLimit);
                 }
             } else {
-                look.yaw*=1-kReturn;look.pitch*=1-kReturn;
+                const float keep=ride_motion::Remaining(elapsed,kReturnSeconds);
+                look.yaw*=keep;look.pitch*=keep;
                 if(std::fabs(look.yaw)+std::fabs(look.pitch)<kDone)look.yaw=look.pitch=0;
             }
             if(changed && c.debug)Log("VEHICLELOOK v=%p seat %u held=%d yaw=%.2f pitch=%.2f",v,i,held,look.yaw,look.pitch);

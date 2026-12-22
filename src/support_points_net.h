@@ -207,4 +207,25 @@ struct Mirror {
     }
 };
 
+// The game adapter and the in-process room use exactly the same clock and
+// acknowledgment rules. Transport reset does not erase mission balances.
+constexpr std::uint64_t kStateGapMs=100,kStateKeepMs=1000,kChangeAgainMs=1500;
+constexpr bool StateDue(bool dirty,std::uint64_t elapsed) noexcept {
+    return (dirty && elapsed>=kStateGapMs) || elapsed>=kStateKeepMs;
+}
+inline Msg StateFor(const Pools& pools,const Settings& settings,const Peer* peer) noexcept {
+    Msg m;
+    m.most=settings.most;m.scale=settings.scale;
+    for(int t=0;t<kTeams;++t)m.points[t]=pools.team[t].points;
+    if(peer){m.origin=peer->origin;m.serial=peer->taken;}
+    return m;
+}
+template<class Send> inline void Retry(Mirror& mirror,std::uint64_t now,Send send) noexcept {
+    for(int i=0;i<mirror.count;++i) {
+        Change& c=mirror.changes[i];
+        if(now-c.sentAt<kChangeAgainMs)continue;
+        c.sentAt=now;
+        send(mirror.ChangeMsg(c));
+    }
+}
 }  // namespace crew::support_points

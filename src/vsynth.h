@@ -149,6 +149,36 @@ inline Wave AircraftBed(int kind) {
     return Normalized(out,1.0f);
 }
 
+// Six seconds: five long folds or thirteen uneven paired wing strokes.
+// The rupture is a separate downward cry, never part of either loop.
+inline Wave PrismVoice(int mode) {
+    const auto noise=NoiseTable(kRate*6,0x51CFu);
+    const auto silk=Steady(noise,[f=Bp(2350.f,.8f)](float x) mutable {return f.Run(x);});
+    const auto lung=Steady(noise,[f=Bp(124.f,1.6f)](float x) mutable {return f.Run(x);});
+    Wave out(mode==2 ? Samples(1.42f) : noise.size());
+    for(std::size_t i=0;i<out.size();++i) {
+        const float t=static_cast<float>(i)/kRate,w=kTau*t/6.f;
+        const float beat=(mode==0 ? 5.f : 13.f)*w+.32f*std::sin(3.f*w);
+        const float pulse=.5f+.5f*std::cos(beat);
+        const float flap=pulse*pulse*pulse;
+        if(mode==0) {
+            const float chime=std::sin(3960.f*w+.65f*std::sin(2.f*w))+
+                              .48f*std::sin(5934.f*w)+.18f*std::sin(7938.f*w);
+            out[i]=(.06f+flap)*(.36f*silk[i]+.8f*lung[i])+.031f*chime*(1.f-pulse);
+        } else if(mode==1) {
+            const float rasp=std::sin(504.f*w+3.f*std::sin(beat)+.85f*std::sin(1848.f*w));
+            const float doublet=flap+.43f*std::pow(.5f+.5f*std::cos(beat-1.74f),7.f);
+            out[i]=(.12f+doublet)*(4.f*lung[i]+.56f*silk[i]+.16f*rasp);
+        } else {
+            const float throat=kTau*(97.f*t+98.f*(1.f-std::exp(-5.f*t)))+1.8f*std::sin(67.f*t);
+            const float env=(1.f-std::exp(-52.f*t))*std::exp(-2.75f*t)*(1.f-t/1.42f);
+            out[i]=env*(.67f*std::sin(throat)+.29f*std::sin(2.07f*throat)+
+                        .55f*silk[i]+3.6f*lung[i]);
+        }
+    }
+    return Normalized(out,1.f);
+}
+
 inline Wave WingRelease(bool snap) {
     Wave out=NoiseTable(Samples(snap ? .46f : .87f),snap ? 391u : 392u);
     auto high=Bp(snap ? 1250.f : 3200.f,.71f);

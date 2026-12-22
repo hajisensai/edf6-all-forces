@@ -2224,7 +2224,10 @@ def barrage_copies_agree() -> None:
     assert srcscan.has(src('src/airstrike.cpp'), 'BarrageStart(k.barrage,caller,target,heading,k.damage)')
     barrage_cpp = src('src/barrage.cpp')
     # This machine's player's barrage told (tell = IsPlayer(caller)); a peer's played here is never told again.
-    assert srcscan.has(barrage_cpp, 'WarnBarrage(kind,setup.target,heading,s.end);') and srcscan.has(barrage_cpp, 'if(tell)Tell(') and         srcscan.has(barrage_cpp, 'IsPlayer(caller));')
+    assert srcscan.has(barrage_cpp, 'WarnBarrage(kind,setup.target,heading,s.end,steel);')
+    assert srcscan.has(barrage_cpp, 'if(tell)Tell(kind,caller,at,heading,s.damage,steel);')
+    assert srcscan.has(barrage_cpp, 'return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);')
+    assert srcscan.has(barrage_cpp, 'Start(m.kind,by,m.team,m.at,m.heading,damage,false,m.steel);')
     channels = src('src/support_net.cpp')
     assert srcscan.has(channels, 'put(BarrageNetChannel(),plugin_net::laneSupport);')
     assert srcscan.has(channels, 'c.lane=lane;plugin_net::RegisterChannel(c);')
@@ -12259,7 +12262,22 @@ def edf41_outfits_install() -> None:
     inst, rel = src('tools/installer.py'), src('tools/build_release.py')
     assert inst.index('edf41_objects.install(game, objects41)') < inst.index('edf41_outfits.install(game, outfits41)')
     assert 'edf41_outfits.remove' in inst.split('def uninstall(game: str)', 1)[1]
-    assert '"edf41port", "outfits")}{seps}edf41port/outfits' in rel and '"edf41port", "outfits.json")}{seps}edf41port' in rel
+    # The registry stays loose. Outfit files travel in the EXE's RCDATA archive.
+    assert '"edf41port", "outfits.json")}{seps}edf41port' in rel
+    assert '"installer-assets.zip")},10,601,0' in rel
+    import build_release
+    import zipfile
+    from pathlib import Path
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as root, patch.object(build_release, 'ROOT', root), \
+            patch.object(build_release, 'WORK', root), patch.object(build_release.wt_sound, 'out_names', return_value=[]):
+        member = 'edf41port/outfits/fixture/example.sgo'
+        asset = Path(root) / member
+        asset.parent.mkdir(parents=True)
+        asset.write_bytes(b'outfit')
+        build_release.pack_assets()
+        with zipfile.ZipFile(Path(root) / 'installer-assets.zip') as archive:
+            assert archive.read(member) == b'outfit'
     plugin, mission = src('src/plugin.cpp'), src('src/mission.cpp')
     assert installs('InstallOutfit41') and srcscan.has(mission, 'Outfit41SessionPreload(sessionOrig,')
 
@@ -15980,6 +15998,31 @@ def edf5_dlc_edf6_changed() -> None:
     installed with its final bytes needs no source any more."""
     import edf5_dlc
     import mdb
+    import struct
+    # The same two members in a sector-padded source must assemble to the compact registry bytes.
+    with _edf5dlc_game() as (game, made, edf6):
+        source = edf6['Chunk01.cpk']
+        rel = 'MAP/DONOR.RAB'
+        compact = source[rel]
+        entry = dict(kind='edf6', archive='Chunk01.cpk', path=rel, sha=edf5_dlc.sha256(compact))
+        padded = bytearray(compact)
+        count, table = struct.unpack_from('<II', padded, 20)
+        last = table + (count - 1) * 32 + 24
+        offset = struct.unpack_from('<Q', padded, last)[0]
+        padded[offset:offset] = bytes(17)
+        struct.pack_into('<Q', padded, last, offset + 17)
+        source[rel] = bytes(padded)
+        reader = edf5_dlc.Edf6(game)
+        assert not edf5_dlc.source_problems(reader, rel, entry)
+        assert edf5_dlc.assemble(rel, entry, reader, {}) == compact
+        padded[-1] ^= 1
+        source[rel] = bytes(padded)
+        try:
+            edf5_dlc.assemble(rel, entry, reader, {})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('a changed RAB member passed the registry digest')
     with _edf5dlc_game() as (game, made, edf6):
         donor = mdb.rab_read(edf6['Chunk01.cpk']['MAP/DONOR.RAB'])
         donor.files[1].stored = b'patched by an update'

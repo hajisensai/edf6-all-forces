@@ -479,3 +479,33 @@ test('the installer store: anyone reads, a developer writes once', async () => {
   assert.equal((await call(e, `/api/prebuilt/${k}.json`, { method: 'DELETE' })).status, 200);
   assert.equal((await anon(`/prebuilt/${k}.json`)).status, 404);
 });
+
+test('build receipt survives failed retention, metadata errors still fail and the next run prunes', async () => {
+  const e = env();
+  e.KEEP_BUILDS = 1;
+  const put = name => call(e, '/api/build?name=' + name + '.zip&version=test', {
+    method: 'PUT', raw: new Uint8Array([4, 5, 6]),
+  });
+  const prepare = e.DB.prepare;
+  let blocked = /^SELECT id, name FROM builds/;
+  e.DB.prepare = sql => {
+    if (blocked.test(sql)) throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row read limit.");
+    return prepare(sql);
+  };
+  const first = await put('first');
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.match(receipt.warning, /cleanup deferred/);
+  assert.equal(receipt.size, 3);
+  assert.equal(receipt.sha256, e.DB.raw.prepare('SELECT sha256 FROM builds').get().sha256);
+  assert.ok(e.FILES.objects.has('builds/first.zip'));
+  blocked = /^INSERT INTO builds/;
+  const rejected = await put('failed');
+  assert.equal(rejected.status, 503);
+  assert.ok(+rejected.headers.get('retry-after') > 0);
+  assert.equal(e.DB.raw.prepare('SELECT COUNT(*) n FROM builds').get().n, 1);
+  e.DB.prepare = prepare;
+  assert.equal((await put('last')).status, 200);
+  assert.equal(e.DB.raw.prepare('SELECT name FROM builds').get().name, 'last.zip');
+  assert.equal(e.FILES.objects.has('builds/first.zip'), false);
+});

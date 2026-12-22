@@ -2,6 +2,7 @@
 // shells and its cannon, and the impact charges (ImpactDamage) a crash of the plugin's aircraft sets off.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "physical_recoil.h"
 #include "py_consts.inc"
 #include "preload_set.h"
 #include "online_authority.h"
@@ -429,6 +430,7 @@ bool GunShot(Jet& j,SideGun g,const unsigned char* v,const float* pos,const floa
     if(!GunshipClears(j,v,gun.round,muzzle,aim,gun.name,who,c.ownHeld,c.ownHeldAt))return false;
     c.at=ms;
     if(!Shell(gun.sgo,gun.ready,v,muzzle,aim,damage,true,gun.name,by))return false;
+    kick::SideGun(v,muzzle,aim,g==SideGun::gatling ? 0.185f : 0.90f,gun.speed);
     if(Cfg().debug && c.shots%10==0)
         Log("JET v=%p gunship %s round #%d from %s at (%.0f,%.0f,%.0f), %.0f m, %.0f damage",v,gun.name,c.shots+1,who,aim[0],aim[1],
             aim[2],Len(d),damage);
@@ -554,6 +556,7 @@ void GunshipFire(Jet& j,const unsigned char* v,const float* pos,ULONGLONG ms) no
     if(!GunshipClears(j,v,gunmuzzle::kShell,muzzle,j.t.aim,"shell","its NPC crew",j.shells.shellHeld,j.shells.shellHeldAt))return;
     j.shells.gunAt=ms;
     if(!Shell(kGunshipSgo,gunshipReady,v,muzzle,j.t.aim,kGunshipDamage*Tier(v),false,"gunship shell"))return;
+    kick::SideGun(v,muzzle,j.t.aim,15.0f,gunmuzzle::kShell.speed*60.0f);
     ++j.shells.gunShots;
     if(Cfg().debug)Log("JET v=%p gunship shell #%d at %p (%.0f m)",v,j.shells.gunShots,j.t.target,Len(d));
 }
@@ -601,6 +604,7 @@ bool CrewFire(Jet& j,unsigned char* v,const float* at,ULONGLONG ms,const char* w
     if(!GunshipClears(j,v,gunmuzzle::kShell,muzzle,at,"shell",who,j.shells.shellHeld,j.shells.shellHeldAt))return false;
     j.shells.gunAt=ms;
     if(!Shell(kGunshipSgo,gunshipReady,v,muzzle,at,kGunshipDamage*Tier(v),false,"gunship shell",by))return false;
+    kick::SideGun(v,muzzle,at,15.0f,gunmuzzle::kShell.speed*60.0f);
     ++j.shells.gunShots;
     if(Cfg().debug)Log("JET v=%p gunship shell #%d from %s at (%.0f,%.0f,%.0f), %.0f m",v,j.shells.gunShots,who,at[0],at[1],at[2],Len(d));
     return true;

@@ -7,7 +7,7 @@
 // the point and heading to every machine; the call is no weapon any more.
 // A barrage lasts seconds: a peer that joins during one, or loses its message, does not see it (no keep).
 // Wire: fixed size, little-endian (wire.h), plugin_net.h channel BRGS:
-//   magic, version, kind (byte 8), origin @12, serial @16, damage @20, at[3] @24, heading[3] @36, caller[32] @48, team @80;
+//   magic, version, kind (byte 8), Steel Tide profile (byte 9), origin @12, serial @16, damage @20, at[3] @24, heading[3] @36, caller[32] @48, team @80;
 //   zero to kWire.
 // Version 2 (2026-10-31): the caller is its requester ID (net_object_ref.h: its mission slot, the same on every machine; a stock mission numbers the players' NetIds per machine);
 // version 1 sent the NetId, and a guest dropped the host's barrages.
@@ -16,6 +16,7 @@
 // Version 4 (2026-10-31): the caller's team (its +kTeam when it called) rides along, so a peer that has no copy of the caller
 // (left, deleted) still shows the warning and flies the rounds from a stand-in of that side (barrage.cpp), as a peer
 // without an ultimate's caller still plays its effects.
+// Version 6: byte 9 selects the mission footprint, flight timing and damage radii.
 #pragma once
 #include "barrage_plan.h"
 #include "team_native_logic.h"
@@ -25,7 +26,7 @@
 
 namespace crew::barrage_net {
 constexpr std::uint32_t kMagic=0x53475242u;   // "BRGS"
-constexpr std::uint32_t kVersion=5;  // the two peers replay the same revised barrage plan
+constexpr std::uint32_t kVersion=6;  // the two peers replay the same revised barrage plan
 constexpr std::size_t kWire=96;
 constexpr float kMostDamage=1.0e9f;
 
@@ -37,6 +38,7 @@ struct Msg {
     float at[3]{};                   // the point called, as the caller's machine planned from it
     float heading[3]{};              // ...and the heading
     unsigned char caller[32]{};      // the calling player's reference (net_object_ref.h)
+    bool steel=false;                // byte 9, previously reserved
     int team=0;                      // the caller's team when it called (team_native_logic.h: under kTeamCapacity)
 };
 
@@ -58,7 +60,7 @@ inline bool Owned(const void* bytes,std::size_t size) noexcept { return wire::He
 inline bool Encode(const Msg& m,void* bytes,std::size_t size) noexcept {
     if(!bytes || size!=kWire || !detail::Valid(m))return false;
     wire::Writer w(bytes,size);
-    w.U32(kMagic).U32(kVersion).U8(static_cast<std::uint8_t>(m.kind)).Seek(detail::kOrigin).U32(m.origin).U32(m.serial)
+    w.U32(kMagic).U32(kVersion).U8(static_cast<std::uint8_t>(m.kind)).U8(m.steel?1:0).Seek(detail::kOrigin).U32(m.origin).U32(m.serial)
      .F(m.damage).V3(m.at).V3(m.heading).Ref(m.caller,false,true).U32(static_cast<std::uint32_t>(m.team));
     return w.Ok() && w.Used()==detail::kUsed;
 }
@@ -72,6 +74,9 @@ inline bool Decode(const void* bytes,std::size_t size,Msg& out) noexcept {
     r.Skip(4);
     if(r.U32()!=kVersion)return false;
     m.kind=r.U8();
+    const auto profile=r.U8();
+    if(profile>1)return false;
+    m.steel=profile==1;
     r.Seek(detail::kOrigin);
     m.origin=r.U32();m.serial=r.U32();
     m.damage=r.F(kMostDamage);

@@ -19,12 +19,18 @@ import installer
 
 class FrozenCockpitPackageTests(unittest.TestCase):
     def test_package_check_never_selects_game_or_prompts(self) -> None:
+        # The checkout has no embedded DLL. The release build probes the real EXE.
+        samples = ['edf41port/objects/a', 'edf41port/outfits/b', 'edf5port/dlc/c', 'sounds/d']
         with patch.object(sys, 'argv', ['installer.exe', '--check-package']), \
                 patch.object(sys, 'frozen', True, create=True), \
+                patch('install_assets.archive') as archive, \
+                patch('install_tiles.kernel'), patch('install_files.kernel'), \
                 patch.object(installer, 'main', side_effect=AssertionError('game flow entered')), \
                 patch.object(installer, 'ask', side_effect=AssertionError('interactive prompt')), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
+            archive.return_value.namelist.return_value = samples
             self.assertEqual(installer.run(), 0)
+            self.assertCountEqual([args[0] for args, _ in archive.return_value.read.call_args_list], samples)
         self.assertIn('EDF6VC_PACKAGE_OK cockpit families=4', out.getvalue())
 
     def test_frozen_check_failure_aborts_build_from_empty_folder(self) -> None:

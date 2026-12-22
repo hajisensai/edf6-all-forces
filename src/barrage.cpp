@@ -789,11 +789,11 @@ barrage_net::Heard heard;          // the peers' barrages played here
 // This machine's player's barrage told to every peer that has the channel, its caller by its mission slot
 // (net_object_ref.h, a fallen caller's too; a caller that is no player of this mission's: nobody else can find it, nothing
 // sent).
-void Tell(int kind,const unsigned char* caller,const float* at,const float* heading,float damage) noexcept {
+void Tell(int kind,const unsigned char* caller,const float* at,const float* heading,float damage,bool steel) noexcept {
     if(!plugin_net::Ready())return;
     if(!origin)origin=plugin_net::NewOrigin();
     barrage_net::Msg m;
-    m.kind=kind;m.origin=origin;m.serial=++serial;m.damage=damage;
+    m.steel=steel;m.kind=kind;m.origin=origin;m.serial=++serial;m.damage=damage;
     std::memcpy(m.at,at,12);std::memcpy(m.heading,heading,12);
     bool id=false;
     __try {
@@ -815,7 +815,7 @@ namespace {
 // (their owner; nullptr: the warning alone, no rounds: a peer's barrage whose caller and side have no object here).
 // `tell`: this machine's player's own, told to every peer.
 BarrageResult Start(int kind,const unsigned char* caller,std::int32_t team,const float* at,const float* heading,float damage,
-                    bool tell) noexcept {
+                    bool tell,bool steel) noexcept {
     if(kind<0 || kind>=barrage::kKinds || !at || !heading || !std::isfinite(at[0]+at[1]+at[2]+heading[0]+heading[2])) {
         Log("BARRAGE not started: no kind / caller / target");
         return BarrageResult::noTarget;
@@ -845,6 +845,7 @@ BarrageResult Start(int kind,const unsigned char* caller,std::int32_t team,const
     std::memcpy(setup.target,at,12);
     setup.target[1]=Top(at[0],at[2],at[1]);
     std::memcpy(setup.heading,heading,12);
+    setup.steel=steel;
     setup.seed=barrage::Seed(at,heading,kind);
     setup.worldHalf=HavokHalf()<WorldHalf() ? HavokHalf() : WorldHalf();
     // What the plan is made from (online every machine plans its own copy from the call it heard: these must agree from
@@ -873,22 +874,22 @@ BarrageResult Start(int kind,const unsigned char* caller,std::int32_t team,const
         setup.target[1],setup.target[2],s.n,static_cast<float>(s.end)/60.0f,s.damage,
         s.kind==Kind::guided ? (aims.n ? ", aimed at enemies" : ", no enemy near: round the mark") : "");
     if(!s.n)return BarrageResult::noRounds;
-    WarnBarrage(kind,setup.target,heading,s.end);
+    WarnBarrage(kind,setup.target,heading,s.end,steel);
     if(s.kind==Kind::ether)RuneBeaconShow(setup.target,s.rounds,s.n);   // its pillars' light, every machine
     if(!caller)return BarrageResult::noCaller;   // the warning alone (a peer's barrage with nothing here to fire it)
-    if(tell)Tell(kind,caller,at,heading,s.damage);   // this machine's player's: every peer plays it too
+    if(tell)Tell(kind,caller,at,heading,s.damage,steel);   // this machine's player's: every peer plays it too
     return BarrageResult::started;
 }
 }  // namespace
 
-BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,const float* heading,float damage) noexcept {
+BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,const float* heading,float damage,bool steel) noexcept {
     if(!caller) {
         Log("BARRAGE not started: no kind / caller / target");
         return BarrageResult::noTarget;
     }
     std::int32_t team=0;
     __try { team=At<std::int32_t>(caller,kTeam); } __except(EXCEPTION_EXECUTE_HANDLER){return BarrageResult::noCaller;}
-    return Start(kind,caller,team,at,heading,damage,IsPlayer(caller));
+    return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);
 }
 
 void BarrageTick() noexcept {
@@ -951,7 +952,7 @@ bool ReceiveBarrageNetwork(std::uint32_t peer,const char* puid,const void* bytes
             }
         } __except(EXCEPTION_EXECUTE_HANDLER){by=nullptr;}
     }
-    const BarrageResult got=Start(m.kind,by,m.team,m.at,m.heading,damage,false);
+    const BarrageResult got=Start(m.kind,by,m.team,m.at,m.heading,damage,false,m.steel);
     Log("BARRAGE NET peer %u's barrage %08X:%u (%s): %s here, by %s",peer,m.origin,m.serial,barrage::kKindNames[m.kind],
         got==BarrageResult::started ? "played" : got==BarrageResult::noCaller && !by ? "warned" : "not played",how);
     return true;

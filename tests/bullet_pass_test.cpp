@@ -66,7 +66,7 @@ bool InstallSpawn() noexcept { MissingDependency();return false; }
 bool InstallBay(bool) noexcept { MissingDependency();return false; }
 bool InstallDolls() noexcept { MissingDependency();return false; }
 bool InstallFarRender() noexcept { MissingDependency();return false; }
-void PrimerCorpseStep(unsigned char*) noexcept { MissingDependency(); }
+bool PrimerCorpseStep(unsigned char*,float*,float*) noexcept { MissingDependency();return false; }
 }  // namespace jet
 bool AmmoHasTandemSkips() noexcept { return false; }
 bool AmmoShouldSkipBody(const void*,std::uint32_t) noexcept { return false; }

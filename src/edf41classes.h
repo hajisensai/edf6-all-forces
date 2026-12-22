@@ -253,6 +253,7 @@ bool Blast(void* owner,const float* pos,float radius,float damage) noexcept;
 // explosion call 0x264BD9 redirected (InstallQuietBlasts, once at plugin setup) skips the draw for these bullets only.
 // False when the redirect is not in (the code differs: logged once) or the bullet could not be made.
 bool InstallQuietBlasts() noexcept;
+bool QuietBlastsReady() noexcept;
 bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept;
 // The same as a hit of team `team` (>= 0; the owner still its shooter): a stock area hit takes only the game objects
 // hostile (rel 2) to that team; the map's structures regardless (plume_heat.cpp: team 3, no game object at all).

@@ -18,6 +18,7 @@ import collections
 import json
 import math
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -109,7 +110,8 @@ class Types:
             if d is not None:
                 d = dict(d)
                 d['game_object_durability'] = 6500.0
-                d['mission_setup'] = [None, None, [['app:/weapon/V_403TANK_CANNON02.sgo']] * 3 + [['app:/weapon/edf6vc_salvo_1024.sgo']]]
+                d['mission_setup'] = [None, None, [['app:/weapon/V_403TANK_CANNON02.sgo']] * 3 +
+                                      [[f'app:/weapon/edf6vc_salvo_{vc.SALVO_ROUNDS}.sgo']]]
                 notes.append(f'{name}: 陆上战舰，船体血量 6500（land_battleship.build），三座主炮按原版 V_403TANK_CANNON02、'
                              'VLS 按 SALVO 齐射近似（M）')
             return d
@@ -147,6 +149,16 @@ class Types:
         pellets = max(int(n('FireCount', 1.0) or 1), 1)
         accuracy = n('FireAccuracy', 0.0) or 0.0
         blast = n('AmmoExplosion', 0.0) or 0.0
+        if name.startswith('edf6vc_salvo_'):
+            import vcobjects as vc
+            # A trigger releases one volley. The simulator schedules individual splits.
+            rng = vc.STORES['SALVO'].weapon.lock_range
+            speed = vc.SALVO_CHILD_SPEED * FPS
+            pellets = vc.SALVO_VOLLEY
+            magazine //= pellets
+            interval = vc.SALVO_VOLLEY_GAP / FPS
+            accuracy = 0.0
+            notes.append('SALVO 分锁、延迟分裂，末段追踪按锁定位置近似')
         notes.append(f'{name}: FireAccuracy {accuracy:g} 按弧度近似成散布角；爆炸伤害按距离线性衰减到边缘 50%（未核对）')
         w = {'name': name, 'damage': round(damage, 4), 'pellets': pellets, 'magazine': max(magazine, 1),
              'interval': round(interval, 4), 'reload': round(reload_frames / FPS, 3),
@@ -156,6 +168,10 @@ class Types:
         if blast > 0:
             w['blast_radius'] = round(blast, 2)
             w['friendly_fire'] = True
+        if name.startswith('edf6vc_salvo_'):
+            w['salvo'] = dict(children=vc.SALVO_CHILDREN, delay=(vc.SALVO_DROP[0]+vc.SALVO_SPLIT_AFTER)/FPS,
+                              burst=vc.SALVO_ROUNDS//vc.SALVO_VOLLEY, gap=12.0)
+            w['reload'] = 3600.0
         return w
 
     def get(self, path: str, side: str) -> str | None:
@@ -198,7 +214,7 @@ class Types:
             t['vehicle'] = True
             t['radius'] = round(float(d.get('ai_character_radius', 2.0)), 2)
         flying = bool(re.search(r'ufo|dragon|fly|bee|drone|squid|ship|jet|heli', cls + name, re.I))
-        if flying:
+        if flying and name not in ('edf6vc_centipede', 'edf6vc_land_battleship'):
             t['flying'] = True
             t['altitude'] = 30.0
             notes.append('flying / altitude: 按类名猜的')
@@ -631,18 +647,36 @@ def cmd_steel_tide(args) -> None:
             self.route_lines: dict[str, list[list[float]]] = {}
             fields.append(self)
 
-        def route(self, name, x, start, end):
-            first = super().route(name, x, start, end)
-            self.route_lines[first] = [[float(x), float(start + (end - start) * j / 4)] for j in range(5)]
+        def route(self, name, x, start, end, *, patrol=None):
+            first = super().route(name, x, start, end, patrol=patrol)
+            self.route_lines[first] = [[struct.unpack('>f', self.nodes[i]['pos'][axis])[0] for axis in (0, 2)]
+                                       for i in self.routes[-1]['idx']]
             return first
 
-    steel_tide.Field = Recording
-    built = steel_tide.compile_battle(lambda x, z: 0.0)
+    original = steel_tide.Field
+    try:
+        steel_tide.Field = Recording
+        built = steel_tide.compile_battle(lambda x, z: 0.0)
+    finally:
+        steel_tide.Field = original
     field = fields[0]
     src = strip_comments(built[ca.SCRIPT].decode('utf-8-sig'))
     # steel_tide.SCRIPT puts the timeline (@events) in Counterattack(); Main() only adds the rescue vehicles.
     start = src.index('void Counterattack()')
     main = src[start:src.index('\n}', start)]
+    # Resolve the mission's single-player budget before parsing group calls.
+    def group_size(match):
+        base, reserved, weight, divisor = map(int, match.groups())
+        points = base * (9 + DIFFICULTIES.index(args.difficulty)) * 10 // 100
+        return str(max(1, min(steel_tide.order.SWARM, 1 + (points - reserved) * weight // divisor)))
+
+    main = re.sub(r'GroupSize\((\d+), (\d+), (\d+), (\d+)\)', group_size, main)
+    main = re.sub(r'if \(PlayerCount\(\) >= 3\)[^;]*;', '', main)
+    for flag, group, limit, body in re.findall(
+            r'if \((pending\w+) && Survivors\((\w+)\).Count\(\) <= (\d+)\) \{([^}]+)\}', src):
+        lines = [f'if (Survivors({group}).Count() < {int(limit)+1}) {line.strip()}'
+                 for line in body.splitlines() if ' += Create' in line]
+        main = main.replace(flag + ' = true;', '\n'.join(lines))
     game = open_game()
     types = Types(game)
     points = {name: [p[0][0], p[0][2]] for name, p in field.points.items()}
@@ -675,12 +709,12 @@ def cmd_steel_tide(args) -> None:
             if m and m.group(2) in objects:
                 groups_of[objects[m.group(2)]].append(m.group(1))
                 continue
-            m = re.match(r'Advance\((\w+), "(\w+)"\)$', stmt)
+            m = re.match(r'(?:Advance|Launch)\((\w+), "(\w+)"\)$', stmt)
             if m and m.group(1) in objects:
                 commands.append({'time': round(t, 2), 'squad': objects[m.group(1)],
                                  'set_base': {'kind': 'advance', 'route': m.group(2), 'radius': 60}})
                 continue
-        for func, a, _ in calls(stmt, r'CreateFriendSquad|CreateFriend|CreateEnemyGroup|CreateEnemy'):
+        for func, a, _ in calls(stmt, r'CreateFriendSquad|CreateFriend|CreateEnemyGroup|CreateEnemySquad|CreateEnemy'):
             point = a[0].strip('"')
             if point not in points:
                 notes.append(f'{func} at {point}: 点位没记录到，跳过')
@@ -689,11 +723,16 @@ def cmd_steel_tide(args) -> None:
             sg = [x.strip('"') for x in a if x.endswith('.sgo"')]
             if func == 'CreateFriendSquad':
                 spec = [(sg[0], 1), (sg[1], int(float(a[4].rstrip('f'))))]
+            elif func == 'CreateEnemySquad':
+                spec = [(sg[0], 1)]
+                members = int(a[5].split('-')[0]) - 1
+                if members:
+                    spec.append((sg[1], members))
             elif func == 'CreateEnemyGroup':
                 spec = [(sg[0], int(float(a[3].rstrip('f'))))]
             else:
                 spec = [(sg[0], 1)]
-            if 'edf6vc_jet_enemy' in sg[0]:
+            if 'edf6vc_jet_enemy' in sg[0] or stem(sg[0]) in steel_tide.PRIMERS:
                 side = 'enemy'   # the plugin turns these CreateFriend jets hostile (steel_tide.air)
             base = point
             route_m = re.search(r'SetAiRoute\("(\w+)"\)', stmt)
@@ -704,18 +743,28 @@ def cmd_steel_tide(args) -> None:
                     continue
                 name = base if k == 0 else f'{base}_m'
                 p = {'name': name, 'side': side, 'unit': tname, 'count': count, 'at': point,
-                     'spread': 15 if count > 1 else 2, 'squad': base}
-                lvl = a[2] if func in ('CreateFriend', 'CreateEnemy') else a[5] if func == 'CreateFriendSquad' else a[4]
+                     'spread': float(a[1].rstrip('f')) if func == 'CreateEnemyGroup' else 15 if count > 1 else 2,
+                     'squad': base}
+                lvl = a[{'CreateFriend': 2, 'CreateEnemy': 2, 'CreateFriendSquad': 5,
+                         'CreateEnemySquad': 3, 'CreateEnemyGroup': 4}[func]]
                 if 'level' not in lvl:
                     p['level'] = float(lvl.rstrip('fF'))
                 if t > 0 or cond:
                     p['trigger'] = {'time': round(t, 2)}
                     if cond:
                         p['trigger']['group_below'] = cond
+                        if cond['group'].startswith('screen') or cond['group'] in ('fighters', 'raiders'):
+                            p['trigger']['skip_if_full'] = True
                 if groups_of_name:
                     p.setdefault('groups', []).append(groups_of_name)
                 placements.append(p)
-            if side == 'friend' and any(p['squad'] == base for p in placements if 'squad' in p):
+            if side == 'friend' and stem(sg[0]).startswith(('edf6vc_jet_', 'edf6vc_heli_')):
+                # A stationary hold at the airfield leaves even the last
+                # attack wave outside the battle for the entire simulation.
+                x, z = points[point]
+                field.route_lines[base + '_run'] = [[x, z], [x, 650], [x, 1250]]
+                squads[base] = {'goal': {'kind': 'advance', 'route': base + '_run', 'radius': 60}}
+            elif side == 'friend' and any(p['squad'] == base for p in placements if 'squad' in p):
                 squads[base] = {'goal': {'kind': 'advance', 'route': route_m.group(1), 'radius': 60}} if route_m else \
                     {'goal': {'kind': 'hold', 'point': point, 'radius': 60}}
             if var:
@@ -727,20 +776,32 @@ def cmd_steel_tide(args) -> None:
                     placements.append({'name': base + '_gen', 'side': 'enemy', 'unit': gt, 'count': int(gen.group(2)),
                                        'at': point, 'spread': 30, 'trigger': {'time': round(t + 10, 2)},
                                        'repeat': {'interval': float(gen.group(4)), 'times': 8}})
-                    notes.append(f'{base}: 生成器按「每 {gen.group(4)} s 一波、共 8 波」近似（实际持续到它被击毁）')
+                    notes.append(f'{base}: 生成器按 {gen.group(4)} 秒间隔估算，母体阵亡后停止')
     for p in placements:
         for g in groups_of.get(p.get('squad', p['name']), []):
             p.setdefault('groups', []).append(g)
     # Field.route returns the first node's name (<route>_0): the name SetAiRoute and Advance pass.
     used = {g['goal'].get('route') for g in squads.values()} | {c['set_base']['route'] for c in commands}
     routes = {k: v for k, v in field.route_lines.items() if k in used}
-    notes.append('脚本函数 Fortress / Launch / Finale、空袭、陆舰空降、救援车辆没有模拟；高度全按平地')
+    for name, unit in types.types.items():
+        if name.startswith('edf6vc_jet_'):
+            unit.update(speed=100, sight=4200)
+            for w in unit.get('weapons', ()):
+                if w['name'].startswith('edf6vc_mk82_'):
+                    altitudes = [field.points[p['at']][0][1] for p in placements if p['unit'] == name]
+                    unit['altitude'] = sum(altitudes)/len(altitudes)
+                    w.update(free_fall=True, targets='ground', interval=.4, reload=3600)
+            types.uncertain.setdefault(name, []).append('固定翼按 100 m/s、视野 4200 m 估算，友机按直线突入近似')
+    import steel_sim
+    strikes = steel_sim.expand(types, placements, points, notes, src, field.route_lines, routes, commands)
+    for x, z in points.values():
+        bounds = [min(bounds[0], x-10), min(bounds[1], z-10), max(bounds[2], x+10), max(bounds[3], z+10)]
     level = level_block(args)
     curve = support_curve(game)
     if curve:
         level['support_damage_curve'] = curve
     scen = {
-        'version': 1, 'name': 'Steel Tide（导出）',
+        'version': 1, 'name': 'Steel Tide（导出）', 'strikes': strikes,
         'note': '从 tools/steel_tide.py 导出（游戏数据，不入库）。估计字段见同名 .report.json。' + '；'.join(notes[:6]),
         'level': level,
         'intent': {'stance': 'ally_advantage'},

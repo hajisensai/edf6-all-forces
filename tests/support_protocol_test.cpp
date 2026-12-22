@@ -1123,4 +1123,14 @@ void PreparedDroneCancelledBeforeBegin() {
     }
 }
 } // namespace
-int main() { PlanSpecComparison();PvpSupportCodec();PvpSupport();Codec();Arms();FencerHands();Capabilities();Variants();Loadout();RoomBuilds();RescueChannel();MapQueue();TransportResume();LocalOutcomes();Success();Failure();Epoch();Existing();ExistingArms();PreparedTroops();ActivationAndTransport();RequestOutcomes();PreparedDroneAdmission();PreparedDroneResources();PreparedDroneLifecycle();PreparedDroneFailure();PreparedDroneChannels();PreparedDroneRecycling();PreparedDroneCapacity();PreparedDroneFailureIsNotCancellationAck();PreparedDroneCancelledBeforeBegin();std::printf("support protocol: %d checks passed\n",checks); }
+int main() {
+    {
+        Room quiet(3);quiet.history.clear();
+        for(int i=0;i<12;++i)quiet.Step(1100);
+        Check(quiet.history.empty(),"established peers are silent");
+        quiet.With(0);quiet.nodes[0]->session->LinkDown(quiet.Peer(0,1));
+        quiet.Step(1100);quiet.Settle();
+        Check(quiet.nodes[0]->session->RoomReady(),"host alone lost the peer; targeted recovery");
+        for(const auto& p:quiet.history)Check(p.from!=2 || p.message.kind!=Kind::hello,"healthy guest keeps its link");
+    }
+    PlanSpecComparison();PvpSupportCodec();PvpSupport();Codec();Arms();FencerHands();Capabilities();Variants();Loadout();RoomBuilds();RescueChannel();MapQueue();TransportResume();LocalOutcomes();Success();Failure();Epoch();Existing();ExistingArms();PreparedTroops();ActivationAndTransport();RequestOutcomes();PreparedDroneAdmission();PreparedDroneResources();PreparedDroneLifecycle();PreparedDroneFailure();PreparedDroneChannels();PreparedDroneRecycling();PreparedDroneCapacity();PreparedDroneFailureIsNotCancellationAck();PreparedDroneCancelledBeforeBegin();std::printf("support protocol: %d checks passed\n",checks); }

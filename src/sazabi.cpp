@@ -107,7 +107,7 @@ struct Mech {
     sazabi::Anim anim{};                // the animator's own state (sazabi_anim.h: every machine steps its own)
     ULONGLONG animMs=0;                 // the game clock at its last step
     sazabi::Pose posed{};             // this mech's last pose, also used before its next pose is composed
-    float viewBack=0.0f,viewSide=0.0f,viewFloor=0.0f;   // its camera's boom as the map leaves it (sazabi_camera.inc Boom)
+    float viewBack=-1.0f,viewSide=0.0f,viewFloor=0.0f;   // its camera's boom as the map leaves it (sazabi_camera.inc Boom)
     exhaust::BodyTrack track{};         // the body's matrix last frame and now (sz_root's world carried: RootFrame)
     float root[16]{},rootInv[16]{};     // sz_root's world this frame, and its inverse
     bool rootOk=false;
@@ -283,6 +283,7 @@ void Board(Mech& m,unsigned char* v,bool npc) noexcept {
 
 void Leave(Mech& m,unsigned char* v,bool alive,const char* how) noexcept {
     DropArms(m);
+    m.viewBack=-1.0f;
     DropView(v);   // only this mech returns to its stock camera
     m.driven=false;m.npc=false;m.active=false;
     if(m.insetSaved && alive)Put<float>(v,kAreaInset,m.savedInset);
@@ -294,6 +295,7 @@ void Leave(Mech& m,unsigned char* v,bool alive,const char* how) noexcept {
 // the dash's roar on a jump or a burst, the landing's crouch and thud.
 void Fly(Mech& m,unsigned char* v,const Controls& c,float dt) noexcept {
     fl::Params p;
+    p.unlimited=!m.npc && Cfg().sazabiUnlimitedFlight;
     p.walk=Cfg().sazabiWalk;p.run=Cfg().sazabiRun;p.fly=Cfg().sazabiFly;p.boost=Cfg().sazabiDash;p.climb=Cfg().sazabiClimb;
     p.gravity=Cfg().sazabiGravity;p.thrusterSec=Cfg().sazabiThrusterSec;p.regen=Cfg().sazabiThrusterRegen;
     fl::Input in;
@@ -318,9 +320,12 @@ void Animate(Mech& m,float dt,bool driven) noexcept {
     const float strideWant=m.fl.air || !driven ? 0.0f : Clamp(ground/Cfg().sazabiRun,0.0f,1.0f);
     p.stride+=(strideWant-p.stride)*std::fmin(1.0f,4.0f*dt);
     p.air+=((m.fl.air ? 1.0f : 0.0f)-p.air)*std::fmin(1.0f,kAirBlendRate*dt);
-    const float leanWant=m.fl.air ? Clamp(ground/Cfg().sazabiFly,0.0f,1.0f)*28.0f*sazabi::kDeg : 0.0f;
+    const float fwd=std::sin(m.heading)*m.fl.vel[0]+std::cos(m.heading)*m.fl.vel[2];
+    const float left=std::cos(m.heading)*m.fl.vel[0]-std::sin(m.heading)*m.fl.vel[2];
+    const float leanWant=m.fl.air ? Clamp(fwd/Cfg().sazabiFly,-0.45f,1.0f)*28.0f*sazabi::kDeg : 0.0f;
+    const float strafe=m.fl.air ? left/Cfg().sazabiFly*0.22f : 0.0f;
     p.lean+=(leanWant-p.lean)*std::fmin(1.0f,5.0f*dt);   // a boost's own lean: the pose's (PoseInput::boost)
-    p.bank+=(Clamp(m.yawRate*0.12f,-0.3f,0.3f)-p.bank)*std::fmin(1.0f,4.0f*dt);
+    p.bank+=(Clamp(m.yawRate*0.12f+strafe,-0.3f,0.3f)-p.bank)*std::fmin(1.0f,4.0f*dt);
     p.crouch=std::fmax(0.0f,p.crouch-kCrouchDecay*dt);
     p.aimPitch=m.aimPitch;
     p.aimYaw=0.0f;
@@ -398,7 +403,11 @@ void Drive(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
     if(m.heading<-sazabi::kPi)m.heading+=2.0f*sazabi::kPi;
     m.aimPitch=Clamp(m.aimPitch+c.pitch,-kAimMost,kAimMost);
     if(!npc)Boom(m,dt);         // the camera's boom kept out of the ground and the buildings (sazabi_camera.inc)
-    if(!npc)Assist(m,v,dt);     // the lock-on's enemy or the aim assist's, the camera pulled onto it (sazabi_camera.inc)
+    if(!npc) {
+        const float yaw=m.heading,pitch=m.aimPitch;
+        Assist(m,v,dt);
+        if(yaw!=m.heading || pitch!=m.aimPitch)Boom(m,0); // retract on the final ray without easing twice
+    }
     Fly(m,v,c,dt);
     const float nose[3]={std::sin(m.heading),0.0f,std::cos(m.heading)},up[3]={0.0f,1.0f,0.0f};
     BodyAttitude(v,nose,up,kAttitudeGain,kAttitudeMost,m.omega);
@@ -412,6 +421,7 @@ void Drive(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
     Aim(m);                     // the aim point, the arm onto it
     ArmsStep(m,v,arms,dt);
     Pose(m,v);
+    SweepAxe(m,v);
     // the thrusters push while it climbs, dashes or flies on
     const float thrust=m.fl.boosting || m.fl.climbing ? 1.0f : m.fl.air ? Clamp(Len(m.fl.vel)/Cfg().sazabiFly,0.0f,1.0f)*0.4f : 0.0f;
     ArmsFire(m,v,arms,thrust,dt);

@@ -21,6 +21,7 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import installer  # noqa: E402
+import i18n  # noqa: E402
 import ledger  # noqa: E402
 import loadout_generator  # noqa: E402
 import modfiles  # noqa: E402
@@ -275,15 +276,21 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-enospc-') as temp:
 # A worker read data/terrain_hardness.json from sys._MEIPASS and found it gone, and the report's build was '' (its
 # build_info.json gone too): the folder under %TEMP% was emptied while the install ran. That is said plainly, not
 # shown as a trace and reported; an error with the folder whole still is.
-with tempfile.TemporaryDirectory(prefix='edf6vc-meipass-') as meipass:
+with tempfile.TemporaryDirectory(prefix='edf6vc-meipass-') as root_mei:
+    meipass = os.path.join(root_mei, '_MEI_fixture')
     gone = os.path.join(meipass, 'data', 'terrain_hardness.json')
 
-    def run_frozen() -> tuple[int, list[str], str]:
+    def run_frozen(*, remove_bundle=False) -> tuple[int, list[str], str]:
         reported: list[str] = []
         saved = installer.main, installer.offer_error_report, installer.ask, sys.argv
         had_frozen, had_meipass = hasattr(sys, 'frozen'), hasattr(sys, '_MEIPASS')
         try:
-            installer.main = lambda _a: (_ for _ in ()).throw(FileNotFoundError(errno.ENOENT, 'No such file', gone))
+            def interrupted(_args):
+                if remove_bundle:
+                    os.rmdir(meipass)  # only this test's empty directory, after startup
+                raise FileNotFoundError(errno.ENOENT, 'No such file', gone)
+
+            installer.main = interrupted
             installer.offer_error_report = lambda text: reported.append(text)
             installer.ask = lambda _p: ''   # the frozen console's closing "press Enter"
             sys.argv = ['installer.py', '--console', 'install']
@@ -299,9 +306,16 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-meipass-') as meipass:
                 del sys._MEIPASS   # type: ignore[attr-defined]
         return rc, reported, out.getvalue()
 
-    rc, reported, text = run_frozen()
-    check(rc == 1 and not reported and '临时文件夹' in text and meipass in text and 'Traceback' not in text,
-          'unpacked folder gone: a plain message naming the folder, no trace, no error report')
+    previous = i18n.lang()
+    try:
+        for language, message in ((i18n.SOURCE, '临时文件夹'), (i18n.ENGLISH, 'temporary folder')):
+            os.mkdir(meipass)
+            i18n.set_lang(language)
+            rc, reported, text = run_frozen(remove_bundle=True)
+            check(rc == 1 and not reported and message in text and meipass in text and 'Traceback' not in text,
+                  f'{language}: deleted temporary folder named without trace or report')
+    finally:
+        i18n.set_lang(previous)
     os.makedirs(os.path.join(meipass, 'plugin'))
     with open(os.path.join(meipass, 'plugin', 'build_info.json'), 'w', encoding='utf-8') as f:
         json.dump({'name': 'EDF6VehicleCrew-test'}, f)

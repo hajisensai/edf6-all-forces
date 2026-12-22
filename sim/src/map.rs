@@ -82,6 +82,8 @@ pub struct Grid {
     pub version: u32,
     /// 有没有任何格子被障碍占着；没有时视线 / 直线可走直接成立，不逐格走。
     any_occ: bool,
+    components: Vec<u32>,
+    main_component: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -127,6 +129,8 @@ impl Grid {
             epoch: 0,
             heap: BinaryHeap::new(),
             version: 0,
+            components: Vec::new(),
+            main_component: 0,
             any_occ: false,
         };
         g.rasterize();
@@ -152,11 +156,14 @@ impl Grid {
             epoch: 0,
             heap: BinaryHeap::new(),
             version: self.version,
+            components: Vec::new(),
+            main_component: 0,
             any_occ: self.any_occ,
         }
     }
 
     fn rasterize(&mut self) {
+        self.components.clear();
         self.occ.fill(NO_OBSTACLE);
         self.ground.fill(0.0);
         for zone in 0..self.heights.len() {
@@ -355,6 +362,63 @@ impl Grid {
         p
     }
 
+    // A diagonal step requires both adjacent cardinal cells to be free. Four-way
+    // components therefore give exactly the same reachability as this A*.
+    fn connected(&mut self, start: usize, end: usize) -> bool {
+        if self.components.is_empty() {
+            let n = self.occ.len();
+            self.components.resize(n, 0);
+            let mut stack = Vec::new();
+            let mut largest = 0;
+            for root in 0..n {
+                if self.components[root] != 0 || self.occ[root] != NO_OBSTACLE {
+                    continue;
+                }
+                let id = root as u32 + 1;
+                self.components[root] = id;
+                stack.push(root);
+                let mut size = 0;
+                while let Some(i) = stack.pop() {
+                    size += 1;
+                    let x = i % self.w;
+                    for j in [if x > 0 { i - 1 } else { i }, if x + 1 < self.w { i + 1 } else { i },
+                              i.wrapping_sub(self.w), i + self.w] {
+                        if j < n && self.components[j] == 0 && self.occ[j] == NO_OBSTACLE {
+                            self.components[j] = id;
+                            stack.push(j);
+                        }
+                    }
+                }
+                if size > largest { largest = size; self.main_component = id; }
+            }
+        }
+        self.components[start] == self.components[end]
+    }
+
+    /// On projected building maps, a small sealed pocket can result from rounding
+    /// walls onto cells. Only adjust initial placement within the given tolerance.
+    pub fn spawn_site(&mut self, at: V2, tolerance: f32) -> V2 {
+        let free = self.nearest_free(at);
+        if tolerance <= 0.0 || !self.any_occ { return free; }
+        let i = self.index(free);
+        self.connected(i, i);
+        let main = self.main_component;
+        if self.components[i] == main { return free; }
+        let (x,z) = self.cell_of(at);
+        let radius = (tolerance / self.cell).ceil() as usize;
+        let mut best = free;
+        let mut limit = tolerance * tolerance;
+        for j in z.saturating_sub(radius)..=(z+radius).min(self.h-1) {
+            for k in x.saturating_sub(radius)..=(x+radius).min(self.w-1) {
+                if self.components[j*self.w+k] != main { continue; }
+                let q = self.center(k,j);
+                let d = (q[0]-at[0]).powi(2)+(q[1]-at[1]).powi(2);
+                if d < limit { limit = d; best = q; }
+            }
+        }
+        best
+    }
+
     /// 网格 A*（8 邻接，不切角），结果经拉直写进 out（不含起点，含终点）。找不到返回 false（out 清空）。
     pub fn find_path(&mut self, from: V2, to: V2, out: &mut Vec<V2>) -> bool {
         out.clear();
@@ -367,6 +431,9 @@ impl Grid {
             return true;
         }
         let n = self.w * self.h;
+        if self.any_occ && !self.connected(s, goal) {
+            return false;
+        }
         if self.g.len() != n {
             self.g = vec![0.0; n];
             self.parent = vec![0; n];
@@ -453,9 +520,10 @@ impl Grid {
             i = self.parent[i] as usize;
         }
         out.reverse();
-        if let Some(last) = out.last_mut() {
-            *last = to;
-        }
+        // Preserve the centres at both ends. An off-centre endpoint can cut a
+        // blocked corner even when the A* centre-to-centre step is clear.
+        out.insert(0, self.center(s % self.w, s / self.w));
+        out.push(to);
         // 拉直：从当前点能直线走到的最远路点
         let mut write = 0usize;
         let mut cur = from;
@@ -519,6 +587,42 @@ mod tests {
         assert!(g.damage_obstacle(0, 60.0));
         assert!(!g.blocked([0.0, 0.0]));
         assert!(g.los([-20.0, 0.0], 1.5, [20.0, 0.0], 1.5));
+    }
+
+    #[test]
+    fn disconnected_regions_reconnect_after_destruction() {
+        let mut g = Grid::new([-30.0, -30.0, 30.0, 30.0], 2.0, &wall(), &[]);
+        let mut path = Vec::new();
+        assert!(!g.find_path([-20.0, 0.0], [20.0, 0.0], &mut path));
+        assert!(g.damage_obstacle(0, 110.0));
+        assert!(g.find_path([-20.0, 0.0], [20.0, 0.0], &mut path));
+    }
+
+    #[test]
+    fn pocket_adjustment_is_opt_in_and_bounded() {
+        let mut barrier = wall();
+        barrier[0].center = [-8., 0.];
+        let mut g = Grid::new([-16.,-16.,16.,16.], 2., &barrier, &[]);
+        let p = [-13.,1.];
+        assert_eq!(g.spawn_site(p, 0.), p);
+        assert_eq!(g.spawn_site(p, 4.), p);
+        let adjusted = g.spawn_site(p, 10.);
+        assert!(!g.blocked(adjusted) && adjusted[0] > -8. && adjusted[0]-p[0] <= 10.);
+    }
+
+    #[test]
+    fn off_centre_endpoints_never_cut_a_wall() {
+        let mut g = Grid::new([-100.,-100.,100.,100.], 2., &wall(), &[]);
+        let mut path = vec![];
+        for p in [[-2.01,38.1],[-2.01,39.99],[-2.9,39.]] {
+            assert!(g.find_path(p,[2.01,39.99],&mut path));
+            let mut at = p;
+            for &next in &path {
+                assert!(g.walkable(at,next));
+                at = next;
+            }
+            assert_eq!(at,[2.01,39.99]);
+        }
     }
 
     #[test]

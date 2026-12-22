@@ -175,7 +175,7 @@ python tools\sim_export.py missions --scenarios --difficulty hard
 ```
 
 - `types`：从 Root.cpk 的对象 SGO 读耐久、士兵武器（`soldier_load_weapon`）、载具武器（`mission_setup` / `vehicle_setup`），武器 SGO 读 `AmmoDamage`、`AmmoCount`、`FireInterval`、`ReloadTime`、`AmmoSpeed × AmmoAlive`（射程）、`AmmoExplosion`、`FireCount`；顺带导出援军伤害曲线。
-- `steel-tide`：编译 `tools/steel_tide.py` 的脚本（平地），按 `Run()` 时间轴还原每条 CreateFriend / CreateEnemy / CreateEnemyGroup / CreateFriendSquad、`Survivors(组) < N` 补员、`SetAiRoute` / `Advance` 改派、`SetEnemyGenerator`。插件自带模型和移植模型不在 Root.cpk，按安装器的生成方式在内存里取：EDF4.1 移植取仓库 `edf41port/objects/OBJECT/*.SGO`；战机取 `pylib/vcobjects.py` 的 `JETS`（耐久、挂载）和 `jet_guns`（机炮 / 导弹 / 炸弹武器 SGO）；直升机沿用 `tools/make_jets.py` `HELIS` 对应的原版；医疗直升机当靶子（回血不模拟）；陆上战舰按 `pylib/land_battleship.py` 船体耐久 6500、主炮按原版 V_403TANK_CANNON02、VLS 按 SALVO 近似。4.1 怪物（四足 / 迪罗伊 / 机器人 / 赫克托）的攻击还是占位。
+- `steel-tide` 从任务时间轴、模组 SGO 和 C++ 弹道计划导出钢铁洪流。先构建 `steel_fire_plan`。独立炮位随母体移动并可单独损毁，母体摧毁后停止增援。统计项包括 `battery.enemy`、`battery.friend`、`missile.launched`、`missile.children`、`missile.screen_locks`、`air.bombs`、`medic.healed` 和 `support.impacts`。最后一项统计已结算落点，包含落空弹。详见[钢铁洪流](steel-tide.md)。
 - `plan`：测试场配置（`testrange/gen.py` 的 Plan）：小队、带驾驶员的友军载具、地面波次（`max_alive` → `group_below`）、开局敌人。用来和实机同配置对照校准。
 - `missions`：读 MISSIONLIST 的 147 关 EDF6 原版 AC 脚本，统计每关友军 / 敌军的类型、数量、脚本等级倍率；`--scenarios` 再为每关写一个骨架场景（友军全在南点、敌军全在北点、全部 t=0），可以直接 `suite build\sim\missions\scenarios` 出总表。
 

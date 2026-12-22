@@ -70,6 +70,9 @@ bool FirstPersonAimShot(unsigned char*,unsigned,bool,FpShotAim*) noexcept { Miss
 void FirstPersonAimRestore(const FpShotAim&) noexcept { MissingDependency(); }
 void ScopeSpreadShot(unsigned char*,bool,ScopeShot*) noexcept { MissingDependency(); }   // scope_spread.cpp: no medic shot here
 void ScopeSpreadRestore(const ScopeShot&) noexcept { MissingDependency(); }
+namespace insects {
+bool FlameShot(unsigned char*,unsigned,bool,const float*) noexcept { return false; }
+}
 namespace gpufx {   // gpufx.cpp: no medic shot here
 void ShotBegin(unsigned char*,unsigned,PendingShot&) noexcept { MissingDependency(); }
 void ShotEnd(unsigned char*,const PendingShot&,bool) noexcept { MissingDependency(); }

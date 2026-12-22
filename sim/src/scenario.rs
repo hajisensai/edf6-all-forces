@@ -12,6 +12,8 @@ pub const VERSION: u32 = 1;
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Scenario {
+    #[serde(default)]
+    pub strikes: Vec<Strike>,
     pub version: u32,
     pub name: String,
     /// 说明（示例场景在这里注明「数值自拟」）。
@@ -47,6 +49,11 @@ pub struct SimConfig {
     pub dt: f32,
     /// 寻路 / 遮挡网格的格边长（米）。
     pub grid_cell: f32,
+    pub spawn_snap: f32,
+    /// Campaign elimination scenarios only. Allow a free NPC team to seek distant objectives.
+    pub campaign_clearance: bool,
+    /// Optional additional time to follow unfinished fights. Always record the original deadline.
+    pub followup_seconds: f32,
     /// 阵亡热力的格边长（米）。
     pub heat_cell: f32,
     /// 单位重新选目标的间隔（秒）。
@@ -59,7 +66,7 @@ pub struct SimConfig {
 
 impl Default for SimConfig {
     fn default() -> Self {
-        SimConfig { dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0, leash: crate::goal::K_LEASH_EXTRA }
+        SimConfig { campaign_clearance: false, followup_seconds: 0.0, spawn_snap: 0.0, dt: 0.1, grid_cell: 4.0, heat_cell: 50.0, retarget: 0.5, path_refresh: 3.0, leash: crate::goal::K_LEASH_EXTRA }
     }
 }
 
@@ -279,6 +286,8 @@ pub enum Behavior {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct UnitType {
+    #[serde(default)]
+    pub medic: Option<Medic>,
     /// 基础血量（等级 1 / s = 1 时）。
     pub hp: f32,
     /// 移速（米 / 秒）。
@@ -350,7 +359,42 @@ pub enum TargetFilter {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
+pub struct Medic {
+    pub heal: f32,
+    pub ammo: u32,
+    pub range: f32,
+    pub radius: f32,
+    pub interval: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Salvo {
+    pub children: u32,
+    pub delay: f32,
+    pub burst: u32,
+    pub gap: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Strike {
+    pub time: f32,
+    pub source: String,
+    pub point: [f32; 2],
+    pub damage: f32,
+    pub blast: f32,
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Weapon {
+    #[serde(default)]
+    pub free_fall: bool,
+    #[serde(default)]
+    pub salvo: Option<Salvo>,
     #[serde(default)]
     pub name: String,
     /// 每发伤害（等级 1）。
@@ -528,6 +572,12 @@ impl Side {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub mounted: bool,
+    #[serde(default)]
+    pub prefer_group: Option<String>,
     pub name: String,
     pub side: Side,
     pub unit: String,
@@ -566,6 +616,9 @@ pub struct Trigger {
     /// 并且某组存活数低于 count 时才出现。
     #[serde(default)]
     pub group_below: Option<GroupBelow>,
+    /// Evaluate the gate once at the scheduled time instead of waiting for losses.
+    #[serde(default)]
+    pub skip_if_full: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -589,6 +642,8 @@ pub enum PlayerPolicy {
     FollowMain,
     /// 优先集火威胁最高者（血量 × DPS 最大的可见敌人）。
     FocusThreat,
+    /// 按雷达追最近的存活敌群，进入视野后按威胁选目标。雷达只参与移动。
+    Sweep,
     /// 守在出生点。
     Hold,
 }
@@ -928,6 +983,7 @@ impl Scenario {
         if !(b[2] > b[0] && b[3] > b[1]) {
             err("map.bounds".into(), "要写成 [xmin, zmin, xmax, zmax] 且 max > min");
         }
+        if !(0.0..=30.0).contains(&s.spawn_snap) { err("sim.spawn_snap".into(), "expected 0..30 m"); }
         let cells = ((b[2] - b[0]) / s.grid_cell.max(0.5)) as f64 * ((b[3] - b[1]) / s.grid_cell.max(0.5)) as f64;
         if cells > 16.0e6 {
             err("sim.grid_cell".into(), &format!("网格 {cells:.0} 格太多（上限 1600 万），加大格边长"));
@@ -1176,6 +1232,9 @@ impl Scenario {
                     errs.push(format!("{p}.order.at: 引用了不存在的点位"));
                 }
             }
+        }
+        if !(0.0..=7200.0).contains(&s.followup_seconds) {
+            errs.push("sim.followup_seconds: expected 0..7200".into());
         }
         if self.victory.time_limit <= 0.0 {
             errs.push("victory.time_limit: 要 > 0".into());

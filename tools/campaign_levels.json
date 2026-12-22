@@ -1,0 +1,1016 @@
+{
+  "EDF6/M001": {
+    "net1/easy": 0.5,
+    "solo/hard": 0.5
+  },
+  "EDF6/M002": {
+    "net2/normal": 0.92,
+    "solo/hard": 0.73
+  },
+  "EDF6/M003": {
+    "solo/hard": 1.03
+  },
+  "EDF6/M003_5": {
+    "solo/hard": 1.3
+  },
+  "EDF6/M003_5B": {
+    "net7/hardest": 0.92
+  },
+  "EDF6/M004": {
+    "net5/inferno": 0.85,
+    "solo/hard": 0.35
+  },
+  "EDF6/M005": {
+    "net6/easy": 1.28,
+    "solo/hard": 0.76
+  },
+  "EDF6/M006": {
+    "net7/normal": 1.81,
+    "solo/hard": 1.51
+  },
+  "EDF6/M007": {
+    "net8/hard": 1.73,
+    "solo/hard": 0.73
+  },
+  "EDF6/M008": {
+    "net1/hardest": 0.27,
+    "solo/hard": 0.42
+  },
+  "EDF6/M009": {
+    "net2/inferno": [
+      0.35,
+      3
+    ],
+    "solo/hard": 0.5
+  },
+  "EDF6/M009_5": {
+    "solo/hard": 0.39
+  },
+  "EDF6/M011": {
+    "net4/normal": 0.35,
+    "solo/hard": [
+      0.75,
+      5
+    ]
+  },
+  "EDF6/M013_5": {
+    "net7/inferno": [
+      0.75,
+      8
+    ]
+  },
+  "EDF6/M015_5": {
+    "solo/hard": 1.13
+  },
+  "EDF6/M017": {
+    "net2/hard": 0.5,
+    "solo/hard": 0.84
+  },
+  "EDF6/M018_5": {
+    "net3/hardest": [
+      1.15,
+      8
+    ]
+  },
+  "EDF6/M022_5": {
+    "net2/easy": 0.35,
+    "solo/hard": 0.77
+  },
+  "EDF6/M027": {
+    "net4/inferno": 0.92
+  },
+  "EDF6/M027_5": {
+    "solo/hard": 0.45
+  },
+  "EDF6/M028": {
+    "net7/hard": 1.36,
+    "solo/hard": 0.71
+  },
+  "EDF6/M029": {
+    "solo/hard": 2.28
+  },
+  "EDF6/M029_1": {
+    "net4/hard": 1.62,
+    "solo/hard": [
+      0.35,
+      2
+    ]
+  },
+  "EDF6/M029_2": {
+    "net1/hard": 0.41,
+    "solo/hard": 1.05
+  },
+  "EDF6/M029_3": {
+    "net3/hard": 1.02,
+    "solo/hard": 0.71
+  },
+  "EDF6/M029_4": {
+    "net6/inferno": 1.51
+  },
+  "EDF6/M029_5": {
+    "net3/inferno": 0.42,
+    "solo/hard": 0.86
+  },
+  "EDF6/M029_6": {
+    "net5/easy": 1.73,
+    "solo/hard": 0.52
+  },
+  "EDF6/M029_7": {
+    "net3/normal": 0.5,
+    "solo/hard": 0.3
+  },
+  "EDF6/M031B": {
+    "net5/normal": 1.07,
+    "solo/hard": 0.46
+  },
+  "EDF6/M031C": {
+    "net2/hardest": 1.07,
+    "solo/hard": 1.73
+  },
+  "EDF6/M032": {
+    "net6/hard": 1.41,
+    "solo/hard": [
+      0.54,
+      2
+    ]
+  },
+  "EDF6/M033_5": {
+    "net7/inferno": 2.51,
+    "solo/hard": 2.16
+  },
+  "EDF6/M034": {
+    "net8/inferno": 0.29,
+    "solo/hard": [
+      0.14,
+      2
+    ]
+  },
+  "EDF6/M035B": {
+    "solo/hard": 1.07
+  },
+  "EDF6/M036": {
+    "net2/normal": 1.05,
+    "solo/hard": 1.27
+  },
+  "EDF6/M037": {
+    "net3/hard": 2.04,
+    "solo/hard": 1.07
+  },
+  "EDF6/M038": {
+    "net4/hardest": 2.87,
+    "solo/hard": [
+      0.98,
+      5
+    ]
+  },
+  "EDF6/M039": {
+    "solo/hard": 0.5
+  },
+  "EDF6/M045": {
+    "net7/hard": 2.8,
+    "solo/hard": 1.51
+  },
+  "EDF6/M045_5": {
+    "net8/hardest": [
+      3.66,
+      -1
+    ],
+    "solo/hard": [
+      0.57,
+      3
+    ]
+  },
+  "EDF6/M046": {
+    "net8/hard": 2.08,
+    "solo/hard": [
+      0.44,
+      2
+    ]
+  },
+  "EDF6/M046_5": {
+    "net1/inferno": [
+      0.84,
+      4
+    ],
+    "solo/hard": 0.5
+  },
+  "EDF6/M047": {
+    "solo/hard": 0.4
+  },
+  "EDF6/M047_5": {
+    "solo/hard": 1.56
+  },
+  "EDF6/M048": {
+    "net5/hard": 2.95,
+    "solo/hard": 1.64
+  },
+  "EDF6/M048_5": {
+    "solo/hard": 1.58
+  },
+  "EDF6/M049": {
+    "solo/hard": 0.55
+  },
+  "EDF6/M049_5": {
+    "net1/normal": [
+      0.35,
+      3
+    ],
+    "solo/hard": 0.26
+  },
+  "EDF6/M049_6": {
+    "net2/hard": 1.15,
+    "solo/hard": 0.71
+  },
+  "EDF6/M049_7": {
+    "net5/normal": 1.03,
+    "solo/hard": 0.5
+  },
+  "EDF6/M049_8": {
+    "net1/easy": 0.5,
+    "solo/hard": 0.75
+  },
+  "EDF6/M050": {
+    "net3/hardest": 0.84,
+    "solo/hard": 0.42
+  },
+  "EDF6/M051": {
+    "net4/inferno": 0.81,
+    "solo/hard": 0.35
+  },
+  "EDF6/M051_5": {
+    "net7/normal": 0.84,
+    "solo/hard": [
+      0.65,
+      2
+    ]
+  },
+  "EDF6/M052": {
+    "net6/inferno": 0.53,
+    "solo/hard": 0.5
+  },
+  "EDF6/M055": {
+    "net1/hard": [
+      0.61,
+      5
+    ],
+    "solo/hard": [
+      0.5,
+      3
+    ]
+  },
+  "EDF6/M061_5": {
+    "solo/hard": 0.53
+  },
+  "EDF6/M062B": {
+    "net5/normal": 3.0,
+    "solo/hard": 2.62
+  },
+  "EDF6/M063": {
+    "net6/hard": 0.98,
+    "solo/hard": 0.69
+  },
+  "EDF6/M064_5": {
+    "net7/hardest": 1.46
+  },
+  "EDF6/M065": {
+    "net8/inferno": 2.1,
+    "solo/hard": [
+      0.5,
+      3
+    ]
+  },
+  "EDF6/M066": {
+    "net1/easy": 0.5,
+    "solo/hard": 0.73
+  },
+  "EDF6/M070": {
+    "net6/hardest": [
+      1.1,
+      8
+    ],
+    "solo/hard": 2.04
+  },
+  "EDF6/M071": {
+    "net3/inferno": 0.74,
+    "solo/hard": 0.5
+  },
+  "EDF6/M079_2": {
+    "net8/hard": 1.32,
+    "solo/hard": 0.92
+  },
+  "EDF6/M080": {
+    "net2/inferno": 0.39,
+    "solo/hard": 0.35
+  },
+  "EDF6/M081": {
+    "net7/normal": 0.5,
+    "solo/hard": 0.39
+  },
+  "EDF6/M081B": {
+    "net4/inferno": [
+      1.03,
+      -1
+    ]
+  },
+  "EDF6/M082": {
+    "solo/hard": 0.42
+  },
+  "EDF6/M083": {
+    "net6/hard": 4.0,
+    "solo/hard": 1.32
+  },
+  "EDF6/M083_4": {
+    "net5/hard": 0.68,
+    "solo/hard": 0.3
+  },
+  "EDF6/M083_5": {
+    "solo/hard": 2.39
+  },
+  "EDF6/M083_7": {
+    "solo/hard": 0.53
+  },
+  "EDF6/M083_8": {
+    "net7/inferno": 0.84
+  },
+  "EDF6/M092_5": {
+    "net2/easy": 0.84,
+    "solo/hard": 0.76
+  },
+  "EDF6/M093": {
+    "net3/normal": 0.26,
+    "solo/hard": [
+      0.3,
+      2
+    ]
+  },
+  "EDF6/M093_2": {
+    "net1/inferno": [
+      0.52,
+      3
+    ],
+    "solo/hard": 0.35
+  },
+  "EDF6/M093_3": {
+    "net3/easy": 3.0,
+    "solo/hard": 1.88
+  },
+  "EDF6/M094": {
+    "net4/hard": 0.71,
+    "solo/hard": 0.25
+  },
+  "EDF6/M095B": {
+    "net5/hardest": 1.19,
+    "solo/hard": 0.93
+  },
+  "EDF6/M096": {
+    "net6/inferno": 0.58,
+    "solo/hard": 0.37
+  },
+  "EDF6/M097": {
+    "net7/easy": 1.32,
+    "solo/hard": 0.9
+  },
+  "EDF6/M098": {
+    "solo/hard": 0.46
+  },
+  "EDF6/M099": {
+    "net1/hard": [
+      0.5,
+      2
+    ],
+    "solo/hard": 1.15
+  },
+  "EDF6/M103": {
+    "solo/hard": 0.37
+  },
+  "EDF6/M104": {
+    "net2/normal": 0.5,
+    "solo/hard": 0.6
+  },
+  "EDF6/M105": {
+    "net1/normal": 0.42
+  },
+  "EDF6/M107": {
+    "net7/hardest": 0.5,
+    "solo/hard": 0.5
+  },
+  "EDF6/M108": {
+    "solo/hard": 0.77
+  },
+  "EDF6/M112": {
+    "solo/hard": [
+      0.5,
+      5
+    ]
+  },
+  "EDF6/M113": {
+    "net2/hard": 1.15
+  },
+  "EDF6/M114B": {
+    "net3/hardest": 0.84,
+    "solo/hard": 1.32
+  },
+  "EDF6/M115": {
+    "solo/hard": 1.75
+  },
+  "EDF6/M116": {
+    "net2/inferno": [
+      0.37,
+      3
+    ],
+    "solo/hard": 0.35
+  },
+  "EDF6/M117": {
+    "net5/inferno": 0.57,
+    "solo/hard": 0.3
+  },
+  "EDF6/M118": {
+    "net4/normal": [
+      0.6,
+      7
+    ],
+    "solo/hard": [
+      0.6,
+      7
+    ]
+  },
+  "EDF6/M118_5": {
+    "net5/hard": [
+      0.12,
+      7
+    ],
+    "solo/hard": [
+      0.3,
+      7
+    ]
+  },
+  "EDF6/M120": {
+    "net6/hardest": 0.6,
+    "solo/hard": 0.39
+  },
+  "EDF6/M123": {
+    "net7/hard": 1.95,
+    "solo/hard": 1.48
+  },
+  "EDF6/M130C": {
+    "net8/easy": 1.21,
+    "solo/hard": 0.6
+  },
+  "EDF6/M130D": {
+    "net4/normal": 0.5,
+    "solo/hard": 0.77
+  },
+  "EDF6/M131": {
+    "net1/normal": 0.32,
+    "solo/hard": 0.58
+  },
+  "EDF6/M140A": {
+    "net1/hardest": 0.5,
+    "solo/hard": 0.25
+  },
+  "EDF6/M140B": {
+    "net2/hard": 0.3,
+    "solo/hard": 0.3
+  },
+  "EDF6/M148": {
+    "net5/easy": 1.51,
+    "solo/hard": 0.53
+  },
+  "EDF6/M149": {
+    "net6/normal": [
+      0.35,
+      3
+    ],
+    "solo/hard": [
+      0.5,
+      5
+    ]
+  },
+  "EDF6/M152": {
+    "net8/hardest": [
+      1.1,
+      8
+    ],
+    "solo/hard": 0.71
+  },
+  "EDF6/M203": {
+    "net6/hardest": [
+      1.73,
+      6
+    ],
+    "solo/hard": 0.3
+  },
+  "EDF6/M204": {
+    "net4/inferno": 0.77,
+    "solo/hard": 0.5
+  },
+  "EDF6/M205": {
+    "solo/hard": 0.51
+  },
+  "EDF6/M206": {
+    "net1/inferno": [
+      0.26,
+      3
+    ],
+    "solo/hard": 0.3
+  },
+  "EDF6/M207": {
+    "net1/hardest": 0.28,
+    "solo/hard": 0.71
+  },
+  "EDF6/M250": {
+    "net7/easy": 0.5,
+    "solo/hard": 0.35
+  },
+  "EDF6/M252": {
+    "net1/hardest": [
+      0.36,
+      4
+    ],
+    "solo/hard": [
+      0.26,
+      2
+    ]
+  },
+  "EDF6/M253": {
+    "net2/easy": 1.51,
+    "solo/hard": 1.25
+  },
+  "EDF6/M254": {
+    "solo/hard": 0.5
+  },
+  "EDF6/RM000": {
+    "net2/hardest": 0.35
+  },
+  "EDF6/RM003": {
+    "net3/inferno": 0.84,
+    "solo/hard": 0.5
+  },
+  "EDF6/RM005": {
+    "net2/normal": [
+      0.26,
+      4
+    ],
+    "solo/hard": [
+      0.22,
+      4
+    ]
+  },
+  "EDF6/RM006": {
+    "net3/hard": 2.9,
+    "solo/hard": 2.62
+  },
+  "EDF6/RM008": {
+    "net5/inferno": 3.0
+  },
+  "EDF6/RM009": {
+    "net4/hardest": 1.21,
+    "solo/hard": 1.53
+  },
+  "EDF6/RM010": {
+    "net1/normal": 0.5,
+    "solo/hard": 0.96
+  },
+  "EDF6/RM015": {
+    "net5/hard": 2.74,
+    "solo/hard": 1.23
+  },
+  "EDF6/RM015B2": {
+    "net6/easy": 2.44,
+    "solo/hard": 0.95
+  },
+  "EDF6/RM015_3": {
+    "net6/hardest": 1.32,
+    "solo/hard": 1.59
+  },
+  "EDF6/RM015_3B": {
+    "net7/normal": 1.17
+  },
+  "EDF6/RM016B": {
+    "net4/easy": [
+      0.5,
+      7
+    ],
+    "solo/hard": [
+      0.86,
+      5
+    ]
+  },
+  "EDF6/RM019_5": {
+    "solo/hard": 0.65
+  },
+  "EDF6/RM020": {
+    "net7/inferno": 0.84,
+    "solo/hard": 0.5
+  },
+  "EDF6/RM025A": {
+    "net8/hardest": 0.92,
+    "solo/hard": 0.71
+  },
+  "EDF6/RM025B": {
+    "net2/inferno": [
+      0.42,
+      2
+    ],
+    "solo/hard": [
+      0.35,
+      4
+    ]
+  },
+  "EDF6/RM034A": {
+    "net6/normal": [
+      0.27,
+      2
+    ],
+    "solo/hard": [
+      0.26,
+      7
+    ]
+  },
+  "EDF6/RM034B": {
+    "net8/easy": 0.5,
+    "solo/hard": [
+      0.24,
+      4
+    ]
+  },
+  "EDF6/RM041": {
+    "net5/hardest": 1.73,
+    "solo/hard": 1.23
+  },
+  "EDF6/RM044": {
+    "net5/hardest": 2.49,
+    "solo/hard": 2.36
+  },
+  "EDF6/RM058": {
+    "net8/normal": 0.5,
+    "solo/hard": 0.71
+  },
+  "EDF6/RM081": {
+    "net4/easy": 0.62,
+    "solo/hard": 0.27
+  },
+  "EDF6/RM090A": {
+    "net2/hardest": 0.36,
+    "solo/hard": [
+      0.35,
+      2
+    ]
+  },
+  "EDF6/RM090B": {
+    "net8/normal": [
+      0.36,
+      2
+    ],
+    "solo/hard": [
+      0.35,
+      3
+    ]
+  },
+  "EDF6/RM091": {
+    "net3/hardest": 1.73
+  },
+  "EDF6/RM091_4": {
+    "net6/normal": 0.94,
+    "solo/hard": 0.96
+  },
+  "EDF6_DLC/M006": {
+    "net8/hardest": 0.5,
+    "solo/hard": [
+      0.35,
+      5
+    ]
+  },
+  "EDF6_DLC/M007": {
+    "net6/easy": 3.0,
+    "solo/hard": 1.41
+  },
+  "EDF6_DLC/M008": {
+    "solo/hard": [
+      0.48,
+      3
+    ]
+  },
+  "EDF6_DLC/M009": {
+    "net7/easy": 0.5,
+    "solo/hard": 0.3
+  },
+  "EDF6_DLC/M010": {
+    "net1/normal": 0.98,
+    "solo/hard": 1.51
+  },
+  "EDF6_DLC/M011": {
+    "net1/hard": [
+      0.25,
+      4
+    ],
+    "solo/hard": 0.28
+  },
+  "EDF6_DLC/M013": {
+    "net3/inferno": 0.35,
+    "solo/hard": [
+      0.3,
+      4
+    ]
+  },
+  "EDF6_DLC/M014_2": {
+    "solo/hard": 0.84
+  },
+  "EDF6_DLC/M015": {
+    "net1/easy": 0.37,
+    "solo/hard": 0.56
+  },
+  "EDF6_DLC/M016": {
+    "net8/inferno": 0.79,
+    "solo/hard": [
+      0.42,
+      3
+    ]
+  },
+  "EDF6_DLC/M017": {
+    "net6/inferno": 1.21,
+    "solo/hard": 0.31
+  },
+  "EDF6_DLC/M018": {
+    "solo/hard": 0.27
+  },
+  "EDF6_DLC/M019": {
+    "net2/hardest": 0.42,
+    "solo/hard": 0.43
+  },
+  "EDF6_DLC/M020": {
+    "net6/hard": 1.02,
+    "solo/hard": [
+      0.43,
+      3
+    ]
+  },
+  "EDF6_DLC/M021": {
+    "net7/hardest": 0.35,
+    "solo/hard": 0.3
+  },
+  "EDF6_DLC/M050": {
+    "net6/normal": 0.52,
+    "solo/hard": [
+      0.88,
+      5
+    ]
+  },
+  "EDF6_DLC/M051": {
+    "net4/inferno": 2.28,
+    "solo/hard": 1.03
+  },
+  "EDF6_DLC/M052": {
+    "net1/inferno": [
+      0.32,
+      5
+    ],
+    "solo/hard": [
+      0.42,
+      5
+    ]
+  },
+  "EDF6_DLC/M098": {
+    "net2/normal": [
+      0.27,
+      5
+    ],
+    "solo/hard": [
+      0.27,
+      3
+    ]
+  },
+  "EDF6_DLC/M099": {
+    "net3/hard": 0.65,
+    "solo/hard": 0.84
+  },
+  "EDF6_DLC/M101": {
+    "net4/normal": 1.39,
+    "solo/hard": 0.53
+  },
+  "EDF6_DLC/M107": {
+    "net4/hardest": 0.54,
+    "solo/hard": 0.3
+  },
+  "EDF6_DLC/M108": {
+    "net5/inferno": [
+      0.96,
+      3
+    ],
+    "solo/hard": 0.5
+  },
+  "EDF6_DLC/M109": {
+    "net3/normal": 0.96,
+    "solo/hard": 0.55
+  },
+  "EDF6_DLC/M111": {
+    "net4/hard": 0.51,
+    "solo/hard": 0.27
+  },
+  "EDF6_DLC/M112": {
+    "net2/inferno": [
+      0.34,
+      5
+    ],
+    "solo/hard": [
+      0.33,
+      2
+    ]
+  },
+  "EDF6_DLC/M203": {
+    "net5/hardest": 0.46,
+    "solo/hard": [
+      0.35,
+      4
+    ]
+  },
+  "EDF6_DLC/M300": {
+    "net8/easy": 0.71,
+    "solo/hard": [
+      0.5,
+      3
+    ]
+  },
+  "EDF6_DLC/M302": {
+    "net3/hard": 0.5,
+    "solo/hard": 0.25
+  },
+  "EDF6_DLC/M303": {
+    "net2/easy": [
+      0.35,
+      5
+    ],
+    "solo/hard": [
+      0.35,
+      3
+    ]
+  },
+  "EDF6_DLC/M304": {
+    "net7/normal": [
+      0.96,
+      2
+    ],
+    "solo/hard": 1.07
+  },
+  "EDF6_DLC/M305": {
+    "net7/inferno": [
+      0.78,
+      9
+    ],
+    "solo/hard": [
+      0.8,
+      6
+    ]
+  },
+  "EDF6_DLC/M306": {
+    "net1/easy": [
+      0.26,
+      7
+    ],
+    "solo/hard": [
+      0.32,
+      7
+    ]
+  },
+  "EDF6_DLC/M307": {
+    "net2/normal": [
+      0.31,
+      3
+    ],
+    "solo/hard": [
+      0.35,
+      2
+    ]
+  },
+  "EDF6_DLC/M308": {
+    "net7/easy": 0.51,
+    "solo/hard": 0.35
+  },
+  "EDF6_DLC/M309": {
+    "net3/hardest": 0.6,
+    "solo/hard": [
+      0.3,
+      3
+    ]
+  },
+  "EDF6_DLC/M310": {
+    "net1/hardest": 0.42,
+    "solo/hard": 1.15
+  },
+  "EDF6_DLC/M311": {
+    "net5/hard": 1.32,
+    "solo/hard": 0.25
+  },
+  "EDF6_DLC/M312": {
+    "net6/hardest": 0.38,
+    "solo/hard": 0.27
+  },
+  "EDF6_DLC/M313": {
+    "net2/hard": [
+      0.5,
+      5
+    ],
+    "solo/hard": [
+      0.26,
+      4
+    ]
+  },
+  "EDF6_DLC/M314": {
+    "net4/hard": 0.5,
+    "solo/hard": 0.35
+  },
+  "EDF6_DLC/M315": {
+    "net6/hard": 0.5,
+    "solo/hard": 0.35
+  },
+  "EDF6_DLC/M501": {
+    "net8/hard": 3.0
+  },
+  "EDF6_DLC/M503": {
+    "net3/easy": [
+      0.5,
+      4
+    ],
+    "solo/hard": [
+      0.46,
+      3
+    ]
+  },
+  "EDF6_DLC/M504": {
+    "net5/easy": 0.5,
+    "solo/hard": [
+      0.34,
+      5
+    ]
+  },
+  "EDF6_DLC/M507": {
+    "net7/hard": 0.38,
+    "solo/hard": [
+      0.3,
+      2
+    ]
+  },
+  "EDF6_DLC/M509": {
+    "solo/hard": 0.5
+  },
+  "EDF6_DLC/M512": {
+    "net3/inferno": [
+      0.27,
+      2
+    ],
+    "solo/hard": [
+      0.3,
+      4
+    ]
+  },
+  "EDF6_DLC/M515": {
+    "net6/inferno": 1.07,
+    "solo/hard": [
+      0.71,
+      2
+    ]
+  },
+  "EDF6_DLC/M517": {
+    "net8/normal": 0.5,
+    "solo/hard": [
+      0.71,
+      3
+    ]
+  },
+  "EDF6_DLC/M518": {
+    "net5/hardest": [
+      0.16,
+      5
+    ],
+    "solo/hard": 0.35
+  },
+  "EDF6_DLC/M519": {
+    "net5/normal": 0.32,
+    "solo/hard": 0.26
+  },
+  "EDF6_DLC/M520": {
+    "net4/easy": 0.8,
+    "solo/hard": 0.65
+  },
+  "EDF6_DLC/M521": {
+    "net8/inferno": 2.2,
+    "solo/hard": 0.37
+  },
+  "EDF6_DLC/M522": {
+    "net2/hardest": [
+      0.25,
+      7
+    ],
+    "solo/hard": [
+      0.3,
+      7
+    ]
+  },
+  "EDF6_DLC/M523": {
+    "net7/hardest": 0.42,
+    "solo/hard": 0.64
+  },
+  "EDF6_DLC/RM003": {
+    "net1/inferno": 0.67
+  }
+}

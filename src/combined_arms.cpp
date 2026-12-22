@@ -5,6 +5,8 @@
 //  - Rear Airfield CSAR rescue helicopter (HeliFerry out & back) + Forward FARP shuttle transfer.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "combined_arms.h"
+#include "steel_tide_support.h"
+#include "strikes.h"
 #include "edf_layout.h"
 #include "edf/input_source.h"
 #include "layout.h"
@@ -73,6 +75,7 @@ bool active = false;
 bool moveBoxWidened = false;
 bool forwardField = false;
 bool wideField = false;
+SteelSupport steelSupport;
 bool deployOpen = false;
 bool deployed = false;
 bool localReady = false;
@@ -537,6 +540,7 @@ void ResetCombinedArms() noexcept {
     active = false;
     forwardField = false;
     wideField = false;
+    steelSupport = {};
     moveBoxWidened = false;
     deployOpen = false;
     deployed = false;
@@ -606,6 +610,13 @@ void CombinedArmsTick() noexcept {
 
     // Host (or solo) manages the Rear Airfield CSAR rescue helicopter.
     const bool isAuthority = !plugin_net::Ready() || plugin_net::Host();
+    if (deployed && forwardField) {
+        steelSupport.Step(GameMs(), isAuthority, [](barrage::Kind kind, float x, float z) {
+            const float target[] = {x, 0, z}, heading[] = {0, 0, 1};
+            return BarrageStart(static_cast<int>(kind), PlayerHuman(), target, heading,
+                                SteelSupport::Damage(kind), true) == BarrageResult::started;
+        });
+    }
     if (deployed && isAuthority) {
         StepCsarHost(dt);
     }

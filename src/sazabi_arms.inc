@@ -8,8 +8,7 @@
 //  - SazabiCannonKey / Button: the belly's diffuse mega particle cannon (held: it charges, the glow at its muzzle
 //    growing; let go: a fan of kMegaBeams beams for kMegaSec, steered with the chest);
 //  every special on its own key, all usable together (the rifle too; a tomahawk swing holds the guns and the cannon);
-//  - SazabiMeleeKey / Button: the beam tomahawk drawn and swung (its strike a drill charge at each enemy in reach and
-//    one ahead for the buildings); pressed again mid-swing, another follows;
+//  - SazabiMeleeKey / Button: one pinned enemy, a swept blade and a buffered three-cut combo;
 //  - SazabiGuardKey / Button held: the shield up, the damage taken from ahead SazabiGuardShare of itself.
 // Beams are the plugin's rounds (bay_rounds.h EmcRound sz*: DemoIndirectFire objects of the Sazabi's team, jet_bay.cpp).
 // Funnels fly in the world (sazabi_funnels.h, after the games' and the film's) and are drawn there by their bones
@@ -139,7 +138,12 @@ void AssignLockTarget(Arms& a,const ObjRef& next) noexcept {
     const ObjRef old=a.lockOnTarget;a.lockOnTarget=next;
     objref::Release(old.ctrl);
 }
+void ReleaseAxe(Arms& a) noexcept {
+    objref::Release(a.axeTarget.ctrl);
+    a.axeTarget={};a.hitStop=0;a.axeFocus=false;a.bladeReady=false;
+}
 void DropLocalAim(Arms& a) noexcept {
+    ReleaseAxe(a);
     AssignLockTarget(a,{});
     a.hasAssist=false;a.assistObj=nullptr;a.lockOn=false;a.flick=0.0f;a.lockHidden=0.0f;
     a.lockKeyHeld=false;a.flickCool=0.0f;
@@ -154,7 +158,84 @@ void DropArms(Mech& m) noexcept {
     DropLocalAim(a);
 }
 
-// The tomahawk: drawn and swung; its strike half way through.
+// Pin one enemy for the entire chain. Sample its nearest forward aim point again
+// at contact, so a dead target or a replacement at the same address cannot inherit a cut.
+bool SeenFrom(const float* eye,const float* at) noexcept;
+struct AxeScan {
+    const float* root;
+    float forward[3];
+    const void* only;
+    const void* best=nullptr;
+    float point[3]{},score=1e6f;
+};
+void AxePoint(void* ctx,const void* obj,const float* at) {
+    auto& s=*static_cast<AxeScan*>(ctx);
+    if(!obj || !at || (s.only && obj!=s.only))return;
+    const float x=at[0]-s.root[0],z=at[2]-s.root[2],y=at[1]-s.root[1]-9.0f;
+    const float along=x*s.forward[0]+z*s.forward[2],side=x*s.forward[2]-z*s.forward[0];
+    const float score=x*x+z*z+3*side*side+y*y;
+    if(!(along>0 && std::fabs(side)<along*0.8f && std::fabs(y)<12 && x*x+z*z<=32*32 && score<s.score))return;
+    s.best=obj;s.score=score;std::memcpy(s.point,at,12);
+}
+bool TrackAxe(Mech& m,unsigned char* v,bool acquire,float dt) noexcept {
+    Arms& a=m.arms;
+    a.axeFocus=false;
+    if(!acquire && !objref::Alive(a.axeTarget))return false;
+    const float* r=m.root+12;
+    AxeScan s{r,{},acquire ? (a.lockOn ? a.lockOnTarget.obj : nullptr) : a.axeTarget.obj};
+    Forward(m,s.forward);
+    VisitEnemies(v,AxePoint,&s);
+    if(!s.best)return false;
+    const float chest[3]={r[0],r[1]+9,r[2]};
+    if(!SeenFrom(chest,s.point))return false;
+    if(acquire) {
+        const ObjRef target=ObjRef::Of(s.best);
+        if(!objref::Alive(target))return false;
+        objref::Retain(target.ctrl);a.axeTarget=target;
+    } else if(!a.axeTarget.Is(s.best))return false;
+    a.axeFocus=true;std::memcpy(a.axePoint,s.point,12);
+    const float x=s.point[0]-r[0],z=s.point[2]-r[2],d=std::sqrt(x*x+z*z);
+    if(a.swing>=sazabi::WindEnd(a.combo)) {
+        m.fl.vel[0]=m.fl.vel[2]=0;
+        return true;
+    }
+    // Drive only the horizontal body velocity. Never teleport or lift off a ledge.
+    const float remain=(sazabi::WindEnd(a.combo)-a.swing)*sazabi::SwingSec(a.combo);
+    const float speed=Clamp((d-kAxeAhead)/std::fmax(0.04f,std::fmax(dt,remain)),0.0f,64.0f);
+    m.fl.vel[0]=x*speed/d;m.fl.vel[2]=z*speed/d;
+    return true;
+}
+// Sample after Pose, in world space. Enemy aim points approximate the hurt volume.
+void SweepAxe(Mech& m,unsigned char* v) noexcept {
+    Arms& a=m.arms;
+    if(m.npc || !m.rootOk || !m.rigOk || a.swing<0 || a.struck || !a.axeTarget.obj) {
+        a.bladeReady=false;
+        return;
+    }
+    float blade[3],delta[3],nearby[3];
+    BoneAt(m,sazabi::kAxeBlade,nullptr,blade);
+    float dot=0,len2=0;
+    for(int i=0;i<3;++i) {
+        delta[i]=blade[i]-a.lastBlade[i];
+        dot+=(a.axePoint[i]-a.lastBlade[i])*delta[i];
+        len2+=delta[i]*delta[i];
+    }
+    const float t=a.bladeReady ? Clamp(dot/std::fmax(len2,0.001f),0,1) : 1.0f;
+    float dist2=0;
+    for(int i=0;i<3;++i) {
+        nearby[i]=a.lastBlade[i]+t*delta[i];
+        const float gap=nearby[i]-a.axePoint[i];dist2+=gap*gap;
+    }
+    std::memcpy(a.lastBlade,blade,12);a.bladeReady=true;
+    if(a.swing<sazabi::WindEnd(a.combo))return;
+    if(a.axeFocus && dist2<=8*8 && SeenFrom(nearby,a.axePoint) &&
+       DrillCharge(v,nearby,a.axePoint,Cfg().sazabiAxeDamage)) {
+        Sfx(m,SzSfx::saberHit,a.axePoint);
+        a.hitStop=0.045f;a.struck=true;
+    }
+    if(a.swing>=sazabi::StrikeEnd(a.combo))a.struck=true;
+}
+// NPC area strike and scenery damage.
 void Strike(Mech& m,unsigned char* v,const float* blade) noexcept {
     float fwd[3],ahead[3];
     Forward(m,fwd);
@@ -184,21 +265,45 @@ void Tomahawk(Mech& m,unsigned char* v,const ArmsInput& in,float dt) noexcept {
     if(a.swing<0.0f) {
         if(!press || a.charge>0.0f || a.megaLeft>0.0f)return;
         a.swing=0.0f;a.struck=false;a.whooshed=false;a.combo=0;
+        ReleaseAxe(a);
+        if(!m.npc)TrackAxe(m,v,true,dt);
         BoneAt(m,sazabi::kHandR,nullptr,hand);
         Sfx(m,SzSfx::saberOn,hand);
         return;
     }
     if(press && a.combo<2)a.queued=true;   // the next of the combo's three swings
+    if(a.hitStop>0) {
+        const float pause=std::fmin(dt,a.hitStop);
+        dt-=pause;a.hitStop-=pause;
+        m.fl.vel[0]=m.fl.vel[2]=0;
+    }
     a.swing+=dt/sazabi::SwingSec(a.combo);
     float blade[3];
     BoneAt(m,sazabi::kAxeBlade,nullptr,blade);
     if(m.driven && !m.npc)SazabiLoop(SzLoop::saberHum,blade,m.fl.vel,1.0f);
     const float wind=sazabi::WindEnd(a.combo),strike=sazabi::StrikeEnd(a.combo);
     if(!a.whooshed && a.swing>=wind){a.whooshed=true;Sfx(m,SzSfx::whoosh,blade);}
-    if(!a.struck && a.swing>=0.5f*(wind+strike)){a.struck=true;Strike(m,v,blade);}   // the blade through, mid-strike
+    if(!a.struck) {
+        const float contact=0.5f*(wind+strike);
+        const bool now=a.swing>=contact;
+        if(m.npc) {
+            if(now)Strike(m,v,blade);
+        } else if(a.axeTarget.obj) {
+            const bool following=a.axeFocus;
+            if(!TrackAxe(m,v,false,dt) && following)m.fl.vel[0]=m.fl.vel[2]=0;
+            if(a.swing>strike)a.struck=true;
+        } else if(now) {
+            // A deliberate empty swing can still break scenery.
+            float fwd[3],hit[3];Forward(m,fwd);
+            const float* r=m.root+12;
+            const float low[3]={r[0]+fwd[0]*kAxeAhead,r[1]+2,r[2]+fwd[2]*kAxeAhead};
+            if(MapRay(blade,low,hit)>=0)DrillCharge(v,blade,hit,Cfg().sazabiAxeDamage);
+        }
+        if(m.npc || !a.axeTarget.obj)a.struck=now;
+    }
     if(a.swing<1.0f)return;
     if(a.queued){a.queued=false;a.swing=0.0f;a.struck=false;a.whooshed=false;++a.combo;return;}
-    a.swing=-1.0f;
+    ReleaseAxe(a);a.swing=-1.0f;
     Sfx(m,SzSfx::saberOff,blade);
 }
 
@@ -509,6 +614,10 @@ stepfresh::Step cueStep=0;   // the step PublishCue ran in (step_fresh.h): the p
 void PublishCue(const Mech& m) noexcept {
     const Arms& a=m.arms;
     SazabiCue c{};
+    c.firstPerson=m.vehicle && FirstPersonVehicleView(m.vehicle,0);
+    c.heading=m.heading;
+    c.comboStep=a.swing>=0 ? a.combo+1 : 0;
+    c.unlimited=Cfg().sazabiUnlimitedFlight;
     c.thruster=m.fl.gauge;
     c.rifleReady=Clamp(a.rifleSince/kRifleInterval,0.0f,1.0f);
     c.missiles=a.missiles;
@@ -533,5 +642,8 @@ void PublishCue(const Mech& m) noexcept {
     c.aimRange=a.aimRange;c.aimHit=a.aimHit;c.centred=a.centred;
     c.hasAssist=a.hasAssist && (a.hasAim || a.lockOn);std::memcpy(c.assist,a.assist,12);
     c.lockOn=a.lockOn && a.hasAssist;
+    c.impact=a.hitStop>0;
+    c.axeFocus=a.axeFocus && (!a.struck || c.impact);
+    if(c.axeFocus){c.hasAssist=true;std::memcpy(c.assist,a.axePoint,12);}
     cue=c;cueStep=stepfresh::Now();
 }

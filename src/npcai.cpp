@@ -22,6 +22,7 @@
 // one with no identity), as the stock AI writes only theirs; the block goes to the other machines the way the stock AI's
 // does (§2.1).
 #include "host_settings.h"
+#include "commander.h"
 #include "soldier_factory.h"
 #include "edf/input_source.h"
 #include "step_fresh.h"
@@ -5334,6 +5335,11 @@ bool GoalSide(std::int32_t team) noexcept {
     return team==player.team || (friendly(team) && friendly(player.team));
 }
 }  // namespace
+bool CommanderGuardGoal(const unsigned char* requester,const void* top,const float* point) noexcept {
+    if(!Cfg().npcGoals || !CommanderAvatar(requester))return false;
+    return NpcSquadSetGoal(top,npcgoal::HoldBase(point),ObjRef{});
+}
+
 bool NpcSquadSetGoal(const void* top,const npcgoal::Base& base,const ObjRef& escort,const char** why) noexcept {
     const char* unused=nullptr;
     const char*& reason=why ? *why : unused;
@@ -5594,6 +5600,10 @@ NpcCommandResult NpcSquadCommandForRequester(const ObjRef& selected,const mapcmd
             break;
         default:return CommandResult(Reason::unsupported);
         }
+        // Only a validated on-foot guard or hold changes the base. GuardOrder resolved HOLD to
+        // the squad's actual position. Let GoalFrame drive it, leaving the temporary slot free.
+        if((c.order==Order::guard || c.order==Order::hold) && CommanderGuardGoal(caller,top,q->cmd.at))
+            q->cmd={};
         TransportCancel(top);
         // On foot, a move / attack-move walks off at once; a vehicle that gets it there clearly sooner may be given it
         // (transport.cpp TransportAutoRide, weighed with every squad ordered this frame: test site #45 4).

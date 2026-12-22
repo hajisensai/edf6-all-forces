@@ -250,7 +250,7 @@ void Ring() {
     }
     // A short pool: what is unmet is reported, pinned blocks stay, the player's own block is served first.
     {
-        std::vector<Slot> slots(kPoolSlots);
+        std::vector<Slot> slots(kSmallPoolSlots);
         std::set<BlockKey> pinned;
         for(int i=0;i<4;++i) {const BlockKey k{50+i,50};slots[static_cast<std::size_t>(i)]={true,k};pinned.insert(k);}
         const std::vector<Focus> f{{512.0,512.0,3000.0,kPlayer},{-6000.0,-6000.0,600.0,kCamera},{20000.0,0.0,700.0,kShell}};
@@ -264,7 +264,7 @@ void Ring() {
         for(const BlockKey& k:pinned)pins=pins && Assigned(slots,k);
         Check(pins,"a short pool: no pinned block is recycled");
         Check(!r.unmet.empty() && r.ops.empty(),"a short pool: the unmet blocks are listed");
-        Check(CountUsed(slots)==kPoolSlots,"a short pool: every slot in use");
+        Check(CountUsed(slots)==kSmallPoolSlots,"a short pool: every slot in use");
         Check(Assigned(slots,BlockOf(512.0,512.0)),"a short pool: the player's own block is held");
         bool lowest=true;   // what is unmet is not ranked above what is held
         for(const BlockKey& k:r.unmet)lowest=lowest && !(k==BlockOf(512.0,512.0));
@@ -344,9 +344,9 @@ std::vector<unsigned char> StreamBytes() {
         std::snprintf(body,sizeof body,"edf6sw_blk_%02d.edf6sw_blk_%02d_edf6underlay0",k,k);
         b.insert(b.end(),model,model+32);b.insert(b.end(),body,body+64);
         const bool ring=k<25;
-        PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k/5) : -2560.0f+1024.0f*static_cast<float>(k-25));
-        PutF32(b,ring ? -2400.0f : -1800.0f);
-        PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k%5) : -2560.0f);
+        PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k/5) : -2560.0f+1024.0f*static_cast<float>(k%5));
+        PutF32(b,-2400.0f+600.0f*static_cast<float>(k/25));
+        PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k%5) : -2560.0f+1024.0f*static_cast<float>((k%25)/5));
         PutU32(b,0);
     }
     return b;
@@ -356,7 +356,7 @@ void Runtime() {
     // The STREAM file: the installer's layout reads, anything else is refused with a reason.
     std::vector<unsigned char> s=StreamBytes();
     StreamFile f;const char* why="";
-    Check(s.size()==3400 && ParseStream(s.data(),s.size(),f,&why),"the installer's STREAM file reads",why);
+    Check(s.size()==40+112*kPoolSlots && ParseStream(s.data(),s.size(),f,&why),"the installer's STREAM file reads",why);
     Check(f.slots.size()==static_cast<std::size_t>(kPoolSlots) && f.flatQ==8191 && std::strcmp(f.slots[7].model,"edf6sw_blk_07")==0 &&
           f.slots[7].park[0]==-1536.0f && f.slots[7].park[1]==-2400.0f && f.slots[7].park[2]==-512.0f &&
           f.slots[27].park[1]==-1800.0f,"its slots: names and parking places");
@@ -441,6 +441,45 @@ void Runtime() {
     for(const Op& o:pr.ops)allIn=allIn && InWindow(w,o.to);
     Check(allIn && pr.unmet.empty(),"a focus near the edge: only blocks inside the window");
 
+    // Split the players across opposite corners. Fill all other blocks with
+    // live squads, then move both players away, including into a shared block.
+    {
+        Window world;world.half=6000;
+        Occupancy fight;
+        for(int bx=-5;bx<5;++bx)for(int bz=-5;bz<5;++bz) {
+            fight.Add(world,BlockCentreX({bx,bz}),BlockCentreZ({bx,bz}),false);
+        }
+        fight.Add(world,-4900,-4900,true);
+        fight.Add(world,4900,4900,true);
+        fight.Add(world,4901,4901,true);
+        fight.Add(world,NAN,0,true);
+        fight.Add(world,6000,0,true);
+        std::vector<Focus> needs;
+        std::set<BlockKey> held;
+        std::vector<BlockKey> standing;
+        fight.Append(needs,held,standing);
+        Check(standing.size()==100 && held.size()==100 && fight.players.size()==2,"players and swarms share occupied blocks");
+        std::vector<Slot> ground(kPoolSlots);
+        const auto lay=Plan(needs,ground,held,PlanParams{100,512},&world);
+        ApplyOps(ground,lay.ops);
+        Check(lay.unmet.empty() && lay.deferred.empty() && CountUsed(ground)==100,"full physics window remains live");
+        fight.players.clear();
+        fight.Add(world,5,5,true);
+        needs.clear();held.clear();standing.clear();
+        fight.Append(needs,held,standing);
+        const auto away=Plan(needs,ground,held,PlanParams{2,512},&world);
+        Check(away.ops.empty() && away.unmet.empty() && Assigned(ground,{-5,-5}) && Assigned(ground,{4,4}),
+              "distant fights retain both floors after all players move away");
+        Occupancy party;
+        party.Add(world,-4800,3500,true);party.Add(world,4550,-4500,true);party.Add(world,500,500,false);
+        needs.clear();held.clear();standing.clear();
+        party.Append(needs,held,standing);
+        std::vector<Slot> small(3);
+        const auto tight=Plan(needs,small,held,PlanParams{3,512},&world);
+        ApplyOps(small,tight.ops);
+        Check(Assigned(small,{-5,3}) && Assigned(small,{4,-5}) && Assigned(small,{0,0}),
+              "live combat ground beats remote view prefetch on a tight budget");
+    }
     // The racetrack: continuous, a lap is its perimeter.
     double x0,z0,x1,z1;
     TrackAt(1700.0,1000.0,0.0,&x0,&z0);
@@ -467,7 +506,9 @@ void Runtime() {
           !ParseProbe("racetrack tow=2",q,&why) && !ParseProbe("racetrack tow=0.5",q,&why),"racetrack tow: 0 or 1");
     Check(ParseProbe("racetrack dist=20000 speed=300 slots=12 digs=2 xh=1500",q,&why) && q.dist==20000.0 && q.speed==300.0 &&
           q.slots==12 && q.digs==2 && q.xh==1500.0,"racetrack options");
-    Check(!ParseProbe("racetrack slots=40",q,&why) && !ParseProbe("racetrack fast=1",q,&why) && !ParseProbe("racetrack dist",q,&why) &&
+    Check(ParseProbe("racetrack slots=100",q,&why) && q.slots==kPoolSlots &&
+          ParseProbe("away",q,&why) && q.kind==ProbeRequest::kAway,"full pool and offline departure probe");
+    Check(!ParseProbe("racetrack slots=101",q,&why) && !ParseProbe("racetrack fast=1",q,&why) && !ParseProbe("racetrack dist",q,&why) &&
           !ParseProbe("status now",q,&why) && !ParseProbe("fly",q,&why) && !ParseProbe(nullptr,q,&why),"bad requests refused");
     Check(ParseProbe("far",q,&why) && q.kind==ProbeRequest::kFar && q.dist==5000.0 && ParseProbe("far 8000",q,&why) && q.dist==8000.0 &&
           !ParseProbe("far 10",q,&why) && !ParseProbe("far x",q,&why) && !ParseProbe("far 5000 1",q,&why),"probe far: DIST 100..100000");

@@ -121,6 +121,50 @@ class CombinedArmsMissionTest(unittest.TestCase):
         self.assertNotIn(b'CreateEnemySquad(', no_skills[ca.SCRIPT])
         self.assertNotIn(b'Patrol(CreateEnemyGroup', no_skills[ca.SCRIPT])
 
+    def test_steel_support(self):
+        for wide in (False, True):
+            script = steel_tide.compile_battle(lambda x, z: 0., wide)[ca.SCRIPT].decode('utf-8-sig')
+            for key in ('dragonbig401', 'edf41_dragonsmall401', 'dragonsmall401', 'e604_radon'):
+                self.assertIn(f'Preload("{steel_tide.asset(key)}", -1)', script)
+            for kind in steel_tide.PRIMERS:
+                self.assertRegex(script, rf'CreateFriend\("[^"]+", "{steel_tide.asset(kind)}", level, false\)')
+            self.assertEqual(script.count('CreateEnemyGroup("veil'), 66)
+            for i in range(3):
+                self.assertEqual(script.count(f'Survivors(screen{i}).Count() < 17'), 9)
+                self.assertIn(f'Battery(hull, 2, 8, screen{i}, salvoOffset)', script)
+            self.assertEqual(script.count('PointAirStrike("bomb'), 216)
+            self.assertEqual(script.count('CreateFriend("strike'), 18)
+            self.assertEqual(script.count('CreateFriend("support'), 6)
+
+    def test_steel_counterattacks(self):
+        script = steel_tide.compile_battle(lambda x, z: 0.)[ca.SCRIPT].decode('utf-8-sig')
+        for tag, kind in (('redwing', 'edf41_redsmalldragon'), ('lancer', steel_tide.LEADERS[steel_tide.FROG])):
+            for wave in range(4):
+                for lane in range(3):
+                    self.assertIn(f'contacts += CreateEnemyGroup("{tag}{wave}_{lane}", 90.0f, '
+                                  f'"{steel_tide.asset(kind)}", 6, level, true);', script)
+        self.assertEqual(script.count('contacts += CreateEnemy("flank'), 6)
+        self.assertEqual(script.count('contacts += CreateEnemy("rearguard'), 3)
+        self.assertEqual(script.count('priority += citadel'), 5)
+
+    def test_steel_support_restores_profile(self):
+        import contextlib
+        from pathlib import Path
+        import tempfile
+        import steel_support_launch as launch
+
+        with tempfile.TemporaryDirectory() as root, patch.object(launch.drive, 'game_pids', return_value=[]), \
+                patch.object(launch.drive, 'test_mount', return_value=contextlib.nullcontext()):
+            path = Path(root) / 'Mods' / ca.SCRIPT
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'original')
+            with patch.object(launch.os, 'startfile', create=True, side_effect=OSError('test')):
+                with self.assertRaisesRegex(OSError, 'test'):
+                    launch.play(root, {ca.SCRIPT: b'new', ca.POINTS: b'routes'})
+            self.assertEqual(path.read_bytes(), b'original')
+            self.assertFalse((Path(root) / 'Mods' / ca.POINTS).exists())
+            self.assertFalse(launch.drive.anything_left(root))
+
     def test_wide_steel_tide(self):
         import struct
         from types import SimpleNamespace
@@ -222,7 +266,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
         self.assertNotIn('MissionGameOverEvent(', script)
         self.assertNotIn('SetDurabilityMin(', script)
         self.assertNotIn('SetInvincible(', script)
-        for name, count in ((steel_tide.ARGO, 4), (steel_tide.BASE, 2), (steel_tide.WALKER, 2),
+        for name, count in ((steel_tide.ARGO, 7), (steel_tide.BASE, 3), (steel_tide.WALKER, 2),
                             (steel_tide.HULL, 3), ('edf6vc_jet_drone', 18)):
             # One preload and exactly count individual creation sites.
             self.assertEqual(script.count(f'"{steel_tide.asset(name)}"'), count + 1)
@@ -253,7 +297,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
             starts.add(routes['wps'][ids[0]]['name'])
             for idx in ids:
                 self.assertTrue(set(routes['wps'][idx]['links']).issubset(ids))
-        self.assertEqual(len(starts), 130)
+        self.assertEqual(len(starts), 131)
         for start in starts:
             self.assertIn(f'"{start}"', script)
 

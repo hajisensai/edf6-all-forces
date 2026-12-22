@@ -23,6 +23,7 @@
 #include "ultimate_net.h"
 #include "blackhole_net.h"
 #include "barrage_net.h"
+#include "foot_fuze_net.h"
 #include "player_vehicle.h"
 #include "jet_lever_net.h"
 #include "aura.h"
@@ -37,6 +38,8 @@
 #include "net_object_ref.h"
 #include "hudtext.h"
 #include "plugin_net.h"
+#include "auto_snapshot.h"
+#include "gpufx/weather_sync.h"
 #include "disc.h"
 #include "qmark.h"
 #include "qmark_protocol.h"
@@ -294,6 +297,7 @@ void RegisterPluginChannels() noexcept {
     c=Channel{};c.name="carrier drones";c.magic=carrier_drone_net::kMagic;c.receive=&ReceiveCarrierDroneNetwork;
     c.update=&UpdateCarrierDroneNetwork;c.reset=&ResetCarrierDroneNetwork;c.joined=&CarrierDroneNetworkJoined;
     put(c,plugin_net::laneSupport);
+    put(plugin_net::AutoSnapshot<gpufx::WeatherSync>::Describe(),plugin_net::laneOther);
     put(GravityNetChannel(),plugin_net::laneInput);
     put(FloatGunNetChannel(),plugin_net::laneOther);
     put(UltimateNetChannel(),plugin_net::laneOther);
@@ -314,6 +318,7 @@ void RegisterPluginChannels() noexcept {
     put(CombinedArmsNetChannel(),plugin_net::laneVehicle);
     put(disc::Channel(),plugin_net::laneOther);
     put(FortressAAChannel(),plugin_net::laneVehicle);
+    put(FootFuzeNetChannel(),plugin_net::laneInput);
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.

@@ -9,6 +9,7 @@
 //   jet_hooks.cpp   the 506 physics step (body506.cpp hands it here), the bullets' pass-through, install
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #pragma once
+#include "fixed_wing.h"
 #include "edf_layout.h"
 #include "scene.h"
 #include "heli.h"
@@ -74,8 +75,8 @@ constexpr unsigned kPlacedFlight=1;    // the jets a mission places (see jet_hoo
 // it first flew). The stock bombers fly 3 m a frame (180 m/s): the strike jet attacks at that, the fighter
 // is faster and pulls harder. Every distance of an attack scales with the turn radius v^2/(n g).
 enum class Role { strike, fighter, interceptor, multirole, carrier, drone, blast, doll, gunship, primer, centipede,
-                  dragonfly, arsenal, hawkmoth, emperor };
-constexpr int kRoleCount=15;
+                  dragonfly, arsenal, hawkmoth, emperor, butterfly };
+constexpr int kRoleCount=static_cast<int>(Role::butterfly)+1;
 // What a role goes for first: ground or flying targets (the other only with none of its own), or either.
 enum class Prefer { ground, air, any };
 // How it flies: a wing (JetSteer: lift along its up, it banks to turn) or a rotor craft (Hover: it goes
@@ -114,8 +115,8 @@ enum class Body { strike, fighter, bomber401, bomber501_2, interceptor, multirol
                   gunship, blastCarrier, dollCarrier, enemyFighter, primerFighter, centipede, dragonfly, heliMedic,
                   heliTransport, transportPlane, dnFighter, dnDefender, dnBomber, dnInterceptor, xmFighter, xmAttack,
                   xmHeavyAttack, xmBomber, supStrike, supFighter, supInterceptor, supMultirole, c130Gunship, supCarrier,
-                  supBlastCarrier, supDollCarrier, arsenalCarrier, m101Drone, hawkmoth, emperor };
-constexpr int kBodyCount=42;
+                  supBlastCarrier, supDollCarrier, arsenalCarrier, m101Drone, hawkmoth, emperor, butterfly };
+constexpr int kBodyCount=static_cast<int>(Body::butterfly)+1;
 struct BodyRow {
     Body body;
     const wchar_t* sgo;
@@ -228,6 +229,7 @@ inline constexpr BodyRow kBodies[kBodyCount]={
     {Body::m101Drone,L"app:/object/edf6vc_jet_m101.sgo",L"EDF6VC_JET_M101.SGO",7072.0f,Role::drone,Role::drone,"m101Drone"},
     {Body::hawkmoth,L"app:/object/edf6vc_hawkmoth.sgo",L"EDF6VC_HAWKMOTH.SGO",7031.0f,Role::hawkmoth,Role::drone,"hawkmoth",true},
     {Body::emperor,L"app:/object/edf6vc_emperor.sgo",L"EDF6VC_EMPEROR.SGO",7032.0f,Role::emperor,Role::drone,"emperor",true},
+    {Body::butterfly,L"app:/object/edf6vc_butterfly.sgo",L"EDF6VC_BUTTERFLY.SGO",7033.0f,Role::butterfly,Role::drone,"butterfly",true},
 };
 constexpr bool BodiesInOrder() noexcept {
     for(int i=0;i<kBodyCount;++i)if(static_cast<int>(kBodies[i].body)!=i)return false;
@@ -337,6 +339,8 @@ inline constexpr Kind kKinds[kRoleCount]={
      3.0f,2.0f, 60.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::hawkmoth},
     {Role::emperor,"emperor",Prefer::ground,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 46.0f,46.0f,0.0f, 26.0f,26.0f,
      3.0f,2.0f, 60.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::emperor},
+    {Role::butterfly,"butterfly",Prefer::ground,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 92.0f,92.0f,0.0f, 56.0f,56.0f,
+     3.0f,2.0f, 60.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::butterfly},
 };
 constexpr bool KindsInOrder() noexcept {
     for(int i=0;i<kRoleCount;++i) {
@@ -532,8 +536,10 @@ struct DroneState {
 // kTrailStep apart, newest at trailHead-1), its ground orbit. A dragonfly: its hunt (0 hunting, 1 striking,
 // 2 darting off) and where it darts to. Both: their moving parts' bone records and bind locals (Pose), the
 // legs' phase, the abdomen's curl.
-constexpr int kPrimerTrail=24,kPrimerParts=16;
+constexpr int kPrimerTrail=24,kPrimerParts=18;
 struct PrimerState {
+    bool provoked,unfurled;
+    ULONGLONG angerAt;
     bool init;
     const void* ahead;
     const void* behind;
@@ -599,10 +605,7 @@ struct ShellState {
 
 // The targets a jet goes for by what its stores can strike (the user, 2026-10-09: loads made before the battle, "飞机可以
 // 全带炸弹，或者全带导弹"): carrying only air-to-air stores, flying targets first; only ground ones (air-to-ground
-// missiles, bombs, rockets), ground targets first; mixed, none, or all spent: its kind's own (Kind::prefer). The stores
-// carried, not their rounds left (jet.cpp): a mixed load with one side spent stays mixed. Every
-// stock load keeps its kind's (the fighter's and the interceptor's are air-to-air, the strike jet's and the multirole's
-// mixed), so this changes only a load the player chose (a fighter loaded with bombs now goes for the ground).
+// missiles, bombs, rockets), ground targets first; mixed or empty: its kind's own.
 constexpr Prefer LoadoutPrefer(Prefer kind,int airRounds,int groundRounds) noexcept {
     return airRounds>0 && groundRounds<=0 ? Prefer::air : groundRounds>0 && airRounds<=0 ? Prefer::ground : kind;
 }
@@ -641,6 +644,7 @@ struct Sortie {
     sortie::Sweep sweep{};
 };
 struct Jet {
+    fixedwing::Solver flightSolver{};
     ObjRef ref;              // the vehicle: address and weak-this control block, on which a weak reference is
                              // held while the entry is (HoldRef): the block outlives the object, so a destroyed
                              // jet is told by its use count and no other object can take its block's address
@@ -652,8 +656,8 @@ struct Jet {
     bool reap;               // withdrawn: delete from another object's update (JetReap)
     bool loadSet;            // loadPrefer read this frame from its stores (jet.cpp; else its kind's preference)
     Prefer loadPrefer;       // LoadoutPrefer of its stores
-    bool gunless;            // loadSet and no gun on its gun holders (the gunless X-Morph jets, pylib/vcobjects.py
-                             // XM_NO_GUN): the other kind of target than loadPrefer's it cannot hit at all
+    bool gunless;            // known stores, no gun rounds to fall back on
+    bool spentStores;        // autonomous gun jet with no usable rounds
     const char* why;         // why it withdrew
     ULONGLONG emptyFrame;    // the game frame its rider was put off for the reap (JetReap: the delete waits for it), 0 none
     bool launched;           // made at run time (jet_spawn.cpp: a call's, a drone): anchor is its strike point
@@ -961,9 +965,23 @@ struct Arms {
     int rocket;              // the rocket store with rounds left (StoreRole::rocket), or -1
 };
 Arms ReadArms(unsigned char* v) noexcept;
+inline void SetLoadPreference(Jet& j,const Kind& kind,const Arms& arms) noexcept {
+    int air=0,ground=0;
+    for(int i=0;i<arms.storeCount;++i) {
+        const Store& s=arms.stores[i];
+        if(s.ammo<=0)continue;
+        const auto role=s.spec->role;
+        if(role==StoreRole::air)++air;
+        else if(role==StoreRole::ground || role==StoreRole::bomb || role==StoreRole::rocket)++ground;
+    }
+    j.loadSet=true;
+    j.loadPrefer=LoadoutPrefer(kind.prefer,air,ground);
+    j.gunless=arms.guns<=0 && air+ground>0;
+    j.spentStores=kind.weapon==Weapon::guns && arms.storeCount>0 && arms.guns<=0 && air+ground==0;
+}
 inline float GunReach(const Kind& k,const Arms& a) noexcept { return a.gunRange<k.gunOpen ? a.gunRange : k.gunOpen; }
 // The missile for the target: of the stores of its kind (air-to-air at a flyer, else air-to-ground) with rounds,
-// the one whose lock reaches `dist` with the least to spare (a long-range one far out, a short-range one close in),
+// prefer a native lock in range, then the shortest store reaching beyond `dist`,
 // else the longest. The arms' missile counts become that store's.
 void PickStore(Arms& a,bool flyer,float dist) noexcept;
 // The distance a jet fires its missiles from: its role's standoff, within what its missile locks (0: never).
@@ -1103,11 +1121,11 @@ bool InstallFarRender() noexcept;
 void ResetFlights() noexcept;
 
 // --- primer.cpp ---
-inline bool IsMoth(Role r) noexcept { return r==Role::hawkmoth || r==Role::emperor; }
+inline bool IsMoth(Role r) noexcept { return r==Role::hawkmoth || r==Role::emperor || r==Role::butterfly; }
 inline bool IsPrimerRole(Role r) noexcept { return r==Role::centipede || r==Role::dragonfly || IsMoth(r); }
 inline bool IsPrimer(const Jet& j) noexcept { return IsPrimerRole(j.role); }
 // Its dummy pilot and then itself on the enemy's team (a vehicle's team is its riders': primer.cpp's head).
-void PrimerTeam(unsigned char* v) noexcept;
+void PrimerTeam(unsigned char* v,int team=kTeamEnemy) noexcept;
 // A centipede lost the one ahead of it (`front`: it is a front again) or the one behind it, shot down: its head (or
 // tail) grows back from now on (primer.cpp). From its own frame, or from Release when the other's entry goes first.
 void PrimerUnlinked(Jet& j,bool front,ULONGLONG ms) noexcept;
@@ -1115,7 +1133,7 @@ void PrimerUnlinked(Jet& j,bool front,ULONGLONG ms) noexcept;
 // took a reference on its control block); each physics step of a dead jet poses its corpse; a new mission
 // forgets them.
 bool PrimerDied(const Jet& j) noexcept;
-void PrimerCorpseStep(unsigned char* v) noexcept;
+bool PrimerCorpseStep(unsigned char* v,float* lin,float* ang) noexcept;
 void ResetCorpses() noexcept;
 void HoldRef(const ObjRef& r) noexcept;   // jet.cpp: a weak reference on an object's control block
 void DropRef(const ObjRef& r) noexcept;

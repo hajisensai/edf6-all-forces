@@ -8,6 +8,7 @@
 // The tools every owner needs the same way (the body part, the attitude, the ground and ceiling, the bones, the
 // game's step, the death) are here too (body506.h).
 #include "body506.h"
+#include "fixed_wing.h"
 #include "layout.h"
 #include "objref.h"
 #include "step_fresh.h"
@@ -248,13 +249,35 @@ void ReadBody(const unsigned char* v,float* lin,float* ang) noexcept {
     for(int i=0;i<3;++i){lin[i]=l ? l[i] : 0.0f;ang[i]=w ? w[i] : 0.0f;}
 }
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+// Stock slot 57 is rotor dynamics followed by three holder triggers. A live
+// fixed wing owns the dynamics; keep the game's holder/seat/network pipeline.
+bool wingDispatch=false;
+void WingWeapons(unsigned char* v) noexcept {
+    auto* holders=At<unsigned char*>(v,0x638);
+    const auto count=At<std::uint64_t>(v,0x648);
+    if(!holders || count>256)return;
+    const auto pull=reinterpret_cast<void(__fastcall*)(void*)>(image+0x62C000);
+    if(v[0x2020] && count>=2){pull(holders);pull(holders+0x48);}
+    if(v[0x2021] && count>=3)pull(holders+0x90);
+}
+#endif
 void __fastcall PhysicsHook(void* vehicle) {
     alignas(16) float lin[4]{},ang[4]{};
     __try {
         const auto v=static_cast<const unsigned char*>(vehicle);
         if(solverReadOk && StepOf(BodyOf(v)))ReadBody(v,lin,ang);
     } __except(EXCEPTION_EXECUTE_HANDLER) {std::memset(lin,0,sizeof(lin));std::memset(ang,0,sizeof(ang));}
+#if defined(EDF6VehicleCrew_EXPORTS)
+    bool wing=false;
+    __try {
+        auto* v=static_cast<unsigned char*>(vehicle);
+        wing=wingDispatch && fixedwing::Ready() && Cfg().enabled && !v[kDead] && fixedwing::Wing(v);
+    } __except(EXCEPTION_EXECUTE_HANDLER){wing=false;}
+    if(!wing)nextPhysics(vehicle);
+#else
     nextPhysics(vehicle);
+#endif
     __try {
         auto v=static_cast<unsigned char*>(vehicle);
         // Every plugin body has its body part, however it came into the world: a jet a mission script placed (the
@@ -263,11 +286,19 @@ void __fastcall PhysicsHook(void* vehicle) {
         if(At<std::int32_t>(v,kBodyPart)==-1 && BodyOf(v)!=PluginBody::none)FixBodyPart506(v,"BODY506");
         const StepFn step=StepOf(BodyOf(v));
         if(!step)return;
-        if(!step(v,lin,ang))return;
+        if(!step(v,lin,ang)) {
+#if defined(EDF6VehicleCrew_EXPORTS)
+            if(wing)nextPhysics(vehicle); // not under flight control (parked, etc.)
+#endif
+            return;
+        }
         const auto body=At<void*>(v,kBody);
         if(!body)return;
         reinterpret_cast<SetVecFn>(image+kSetLinearVelocity)(body,lin);
         reinterpret_cast<SetVecFn>(image+kSetAngularVelocity)(body,ang);
+#if defined(EDF6VehicleCrew_EXPORTS)
+        if(wing)WingWeapons(v);
+#endif
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         static ULONGLONG at=0;
         const ULONGLONG now=GetTickCount64();
@@ -521,6 +552,11 @@ bool InstallBody506() noexcept {
         void* const current=*slot;
         if(current!=image+kPhysics506)Log("BODY506 physics: chaining onto %p (another plugin)",current);
         nextPhysics=reinterpret_cast<PhysicsFn>(current);
+#if defined(EDF6VehicleCrew_EXPORTS)
+        constexpr unsigned char dispatch[]={0xE8,0x82,0x62,0x03,0,0x80,0xBB,0x20,0x20,0,0,0};
+        wingDispatch=current==image+kPhysics506 && Matches(kPhysics506+9,dispatch,sizeof dispatch);
+        Log("HOOK fixed wing own flight=%d",wingDispatch ? 1 : 0);
+#endif
         solverReadOk=Matches(kGetLinearVelocity,kGetLinSig,sizeof(kGetLinSig)) && Matches(kGetAngularVelocity,kGetAngSig,sizeof(kGetAngSig));
         if(!solverReadOk)Log("BODY506 velocity getters: unexpected EDF.dll code: a player jet on the ground is driven whole, not on its contacts");
         physicsOk=PatchVtableSlot(slot,current,reinterpret_cast<void*>(&PhysicsHook));

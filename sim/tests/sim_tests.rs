@@ -43,6 +43,57 @@ fn run(v: &Value, seed: u64) -> RunResult {
 }
 
 #[test]
+fn timed_strike_destroys_parent_and_stops_reinforcements() {
+    let mut v = tiny();
+    v["unit_types"]["soldier"]["weapons"][0]["range"] = json!(1);
+    v["placements"][1]["count"] = json!(1);
+    v["placements"][1]["spread"] = json!(0);
+    v["placements"].as_array_mut().unwrap().extend([
+        json!({"name":"mount","unit":"bug","side":"enemy","parent":"bugs","mounted":true,"at":[40,60]}),
+        json!({"name":"gen","unit":"bug","side":"enemy","parent":"bugs","at":"b","trigger":{"time":2}})
+    ]);
+    v["strikes"] = json!([{"source":"soldier","time":0.2,"point":[0,60],"target":"bugs",
+                           "blast":2,"damage":9999}]);
+    let r = run(&v, 1);
+    assert_eq!(r.support_hits, 1);
+    assert_eq!(r.spawned[1].iter().sum::<u32>(), 2);
+    assert_eq!(r.lost[1].iter().sum::<u32>(), 2);
+    assert_eq!(r.batteries[1], 0);
+}
+
+#[test]
+fn salvo_splits_after_delay_and_honors_lane() {
+    let mut v = tiny();
+    v["placements"][0]["count"] = json!(1);
+    v["placements"][0]["prefer_group"] = json!("screen");
+    v["placements"][1]["groups"] = json!(["screen"]);
+    v["unit_types"]["soldier"]["weapons"] = json!([{
+        "damage":1,"magazine":1,"pellets":8,"interval":0.05,"reload":100,"range":300,
+        "speed":660,"blast_radius":4,"salvo":{"children":4,"delay":1.0667,"burst":32,"gap":12}
+    }]);
+    v["victory"]["time_limit"] = json!(0.8);
+    let r = run(&v, 1);
+    assert_eq!((r.launches, r.children, r.screen_locks), (8, 0, 8));
+    v["victory"]["time_limit"] = json!(2);
+    let r = run(&v, 1);
+    assert_eq!((r.launches, r.children, r.screen_locks), (8, 32, 8));
+}
+
+#[test]
+fn full_screen_skips_a_wave_instead_of_delaying_it() {
+    let mut v = tiny();
+    v["placements"][1]["count"] = json!(1);
+    v["placements"][1]["groups"] = json!(["screen"]);
+    v["placements"].as_array_mut().unwrap().push(json!({
+        "name":"reinforcement","side":"enemy","unit":"bug",
+        "count":8,"at":"b","trigger":{"group_below":{"group":"screen","count":1}}
+    }));
+    assert_eq!(run(&v, 42).spawned[1].iter().sum::<u32>(), 9);
+    v["placements"][2]["trigger"]["skip_if_full"] = json!(true);
+    assert_eq!(run(&v, 42).spawned[1].iter().sum::<u32>(), 1);
+}
+
+#[test]
 fn same_seed_same_result() {
     for v in [tiny(), example("lane_houses.json")] {
         let a = run(&v, 42);
@@ -311,4 +362,84 @@ fn by_level_errors_name_the_field() {
     let e = scenario::parse_value(v).and_then(|s| s.validate()).unwrap_err();
     assert!(e.contains("unit_types.bug.melee.by_level.pellets"), "{e}");
     assert!(e.contains("unit_types.bug.melee.by_level.damage.k"), "{e}");
+}
+
+#[test]
+fn sweep_closes_on_distant_contacts_without_shooting_beyond_sight() {
+    let mut v = tiny();
+    v["placements"].as_array_mut().unwrap().remove(0);
+    v["placements"][0]["count"] = json!(1);
+    v["placements"][0]["spread"] = json!(0);
+    v["unit_types"]["bug"]["speed"] = json!(0);
+    v["unit_types"]["soldier"]["scaling"] = json!("player");
+    v["unit_types"]["soldier"]["sight"] = json!(40);
+    v["players"] = json!([{"name":"p","unit":"soldier","at":"a","policy":"hold"}]);
+    assert!(run(&v, 1).first_contact.is_none());
+    v["players"][0]["policy"] = json!("sweep");
+    assert!(run(&v, 1).first_contact.unwrap() >= 19.9);
+}
+
+#[test]
+fn player_can_rescue_another_command_squad() {
+    let mut v = tiny();
+    v["victory"]["time_limit"] = json!(8);
+    v["unit_types"]["fragile"] = json!({"hp":1,"speed":0,"scaling":"player","passive":true,"down":{"bleedout":15}});
+    v["unit_types"]["medic"] = json!({"hp":5000,"speed":6,"scaling":"player","melee":{"damage":1,"interval":1,"reach":1},"revives":true});
+    v["unit_types"]["bug"] = json!({"hp":200,"speed":0,"scaling":"enemy","sight":300,
+        "weapons":[{"damage":50,"magazine":5,"interval":0.2,"reload":10,"range":200,"spread_deg":0,"speed":900}]});
+    v["players"] = json!([{"name":"a1","unit":"fragile","at":[0,0]},{"name":"a2","unit":"medic","at":[0,-2]}]);
+    v["placements"] = json!([{"name":"gun","unit":"bug","side":"enemy","at":"b","spread":0}]);
+    assert!(run(&v, 1).revives > 0);
+    v["unit_types"]["medic"]["revives"] = json!(false);
+    assert_eq!(run(&v, 1).revives,0);
+}
+
+#[test]
+fn sweep_reengages_after_disengaging_and_support_takes_over() {
+    let mut v = tiny();
+    v["placements"] = json!([{"name":"nest","unit":"bug","side":"enemy","at":"b","spread":0}]);
+    v["unit_types"]["bug"] = json!({"hp":5,"speed":0,"scaling":"enemy","passive":true});
+    v["unit_types"]["soldier"]["scaling"] = json!("player");
+    v["unit_types"]["soldier"]["sight"] = json!(35);
+    v["players"] = json!([{"name":"scout","unit":"soldier","at":"a","policy":"sweep","retreat_hp":1.0}]);
+    assert!(run(&v,1).first_contact.is_some());
+    v["unit_types"]["ambush"] = json!({"hp":1,"speed":0,"scaling":"enemy","sight":10,
+        "weapons":[{"damage":5000,"magazine":1,"interval":0.1,"reload":60,"range":10,"speed":500}]});
+    v["placements"].as_array_mut().unwrap().push(json!({"name":"ambush","unit":"ambush","side":"enemy","at":[0,-55],"spread":0}));
+    v["unit_types"]["soldier"]["sight"] = json!(15);
+    v["unit_types"]["scout"] = json!({"hp":1,"speed":0,"scaling":"player","passive":true});
+    v["players"][0]["unit"] = json!("scout");
+    v["players"].as_array_mut().unwrap().push(json!({"name":"rear","unit":"soldier","at":[0,-75],"policy":"follow_main"}));
+    assert_eq!(run(&v,1).winner,scenario::Outcome::Friend);
+}
+
+#[test]
+fn campaign_clearance_respects_hold_and_original_window() {
+    let mut v = tiny();
+    v["map"]["bounds"] = json!([-500,-500,500,500]);
+    v["map"]["points"]["b"] = json!([0,300]);
+    v["unit_types"]["bug"] = json!({"hp":5,"speed":0,"scaling":"enemy","passive":true});
+    v["placements"][1]["count"] = json!(1);
+    v["victory"]["time_limit"] = json!(40);
+    v["sim"] = json!({"campaign_clearance":true});
+    let short = run(&v,1);
+    assert!(short.over_window && short.unresolved);
+    v["sim"]["followup_seconds"] = json!(150);
+    let long = run(&v,1);
+    assert!(long.over_window && !long.unresolved && long.duration > 40.);
+    assert_eq!(long.winner,scenario::Outcome::Friend);
+    v["squads"] = json!({"squad":{"goal":{"kind":"hold","point":"a","radius":20}}});
+    assert!(run(&v,1).unresolved);
+}
+
+#[test]
+fn campaign_does_not_wait_for_impossible_reinforcement() {
+    let mut v = tiny();
+    v["sim"] = json!({"campaign_clearance":true});
+    v["placements"][1]["groups"] = json!(["alive"]);
+    v["placements"][0]["trigger"] = json!({"time":10,"group_below":{"group":"alive","count":1}});
+    let blocked = run(&v,1);
+    assert!(!blocked.unresolved && blocked.winner == scenario::Outcome::Enemy);
+    v["placements"][0]["trigger"] = json!({"time":10});
+    assert!(run(&v,1).duration >= 10.);
 }

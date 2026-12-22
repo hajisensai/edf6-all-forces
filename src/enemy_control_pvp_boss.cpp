@@ -1,5 +1,6 @@
 // Steam 678CCB46: typed BigGreyBoss parts and the independent meteor publication edge.
 // Never infer ownership from a team, an SGO string, proximity or a network-id hash.
+#include "gpufx/weather_sync.h"
 #include "enemy_control_pvp_boss.h"
 #include "enemy_control_pvp_native.h"
 #include "enemy_control.h"
@@ -262,6 +263,7 @@ void __fastcall OnMeteor(void* raw,const ObjRef* argument,unsigned kind,unsigned
         const auto* type=TypeOf(root);const auto* born=TypeOf(child);
         Root* state=nullptr;
         bool ok=type && type->root && born && born->meteor && kind==2 && total>=20 && total<=40 && index>=0 && index<total && Sweep();
+        if(ok)gpufx::meteorPublished.store(true,std::memory_order_relaxed);
         if(ok){state=RememberRoot(root);ok=state && !state->unsafe && !globalUnsafe;}
         if(ok && owned) {
             if(index==0) {

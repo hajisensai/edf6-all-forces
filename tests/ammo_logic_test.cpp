@@ -189,6 +189,19 @@ void TestNet() {
     s.head.sender=42;s.head.sequence=1;
     s.holder=0;s.fuze=static_cast<std::uint8_t>(Fuze::airburst);s.seat=0;
     Check(Valid(s),"valid AMFZ state");
+    Foot f{},out{};
+    f.origin=7;f.sequence=1;crew::netref::MakePlayer(3,f.player);
+    Check(!DecodeFoot(&f,sizeof(f),out),"empty snapshot");
+    f.weapon[2]=WeaponKey(L"abc",3);f.mode[2]=2;
+    Check(DecodeFoot(&f,sizeof(f),out) && out.mode[2]==2 && !out.weapon[1],"slot holes preserved");
+    Check(out.weapon[2]!=WeaponKey(L"abd",3) && !WeaponKey(nullptr,0),"weapon replacement");
+    Check(!DecodeFoot(&f,sizeof(f)-1,out),"truncated foot snapshot");
+    f.mode[2]=4;Check(!DecodeFoot(&f,sizeof(f),out),"bad mode");
+    f.mode[2]=0;f.mode[1]=1;Check(!DecodeFoot(&f,sizeof(f),out),"empty slot with mode");
+    f.mode[1]=0;f.player[10]=1;Check(!DecodeFoot(&f,sizeof(f),out),"invalid player identity");
+    crew::object_net::BasicGate<2> gate;
+    Check(gate.AdmitSequence(7,10) && !gate.AdmitSequence(7,9) && !gate.AdmitSequence(7,10) &&
+          gate.AdmitSequence(7,12) && gate.AdmitSequence(8,1),"late join, reorder, duplicate, gap and reconnect");
     State dec{};
     Check(Decode(&s,sizeof(s),dec) && dec.fuze==2 && dec.holder==0,"decode roundtrip");
     State bad=s;bad.head.sender=0;

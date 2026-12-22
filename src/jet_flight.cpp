@@ -183,7 +183,7 @@ void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const fl
     const bool bombing=j.mode==Mode::bomb;
     // Its stores (BurdenOf): the same wing lifts fewer g of a heavier jet, the same engine speeds it up less, and
     // their drag takes off top speed (drag ~ v^2: the speed it can hold falls as the root of 1 + their share).
-    const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f;
+    const float mass=j.flightSolver.Load(j.burden.mass);
     const float maxG=(bombing ? kBombG : k.maxG)/mass,tau=SteerTau(k,maxG,bombing ? kBombTau : kSteerTau);
     speed=HeldSpeed(j.burden,speed);
     float dir[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
@@ -724,7 +724,7 @@ void Ahead(Jet& j,const float* pos,ULONGLONG ms) noexcept {
 // catching up (kAttGain) and a margin. (kReact, 1 s, stays the look-ahead's: Ahead, the walls.)
 constexpr float kPullReact=0.3f;
 PullOutIn PullOutFor(const Jet& j,const Kind& k) noexcept {
-    const float s=Len(j.m.vel),mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f;
+    const float s=Len(j.m.vel),mass=j.flightSolver.Load(j.burden.mass);
     const float top=j.m.top>0.0f ? j.m.top : k.attack*1.3f;
     return PullOutIn{s,s>1.0f ? Clamp(-j.m.vel[1]/s,0.0f,1.0f) : 0.0f,k.maxG/mass,RollToLift(j),k.roll,kAttGain,kPullReact,
                      k.thrust/mass,top<kBodyTop ? top : kBodyTop,kG};
@@ -795,7 +795,7 @@ namespace {
 void SoftEdge(Jet& j,const float* pos,float* want,ULONGLONG ms) noexcept {
     const Kind& k=KindOf(j);
     const float s=std::sqrt(j.m.vel[0]*j.m.vel[0]+j.m.vel[2]*j.m.vel[2]),s3=Len(j.m.vel);
-    const float r=TurnRadiusOf(k,j.burden.mass,s);
+    const float r=TurnRadiusOf(k,j.flightSolver.Load(j.burden.mass),s);
     const float react=kReact+0.5f*kPi*0.5f/(k.roll>0.1f ? k.roll : 0.1f);
     float band=0.0f;
     const airbound::Box own=JetSoftBox(j,&band);

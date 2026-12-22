@@ -38,7 +38,9 @@ constexpr double kBlock=1024.0;                // m, a block's side
 constexpr double kCell=4.0;                    // m, the sample spacing
 constexpr int kCells=256;                      // cells per side
 constexpr int kSamples=kCells+1;               // 257 samples per side
-constexpr int kPoolSlots=30;                   // 5 x 5 ring + 5 spare
+constexpr int kPoolSlots=100;                  // full 10 x 10 window at BigWorld=6000
+constexpr int kSmallPoolSlots=30;             // installed compact range
+constexpr double kRangeOriginY=45875.0/65536.0-0.8;  // authored apron and mission spawn, identical on every peer
 constexpr float kHeightOffset=-500.0f;         // u16 storage: height = q * scale + offset
 constexpr float kHeightScale=4000.0f/65535.0f;
 constexpr double kHeightMin=-500.0,kHeightMax=3500.0;
@@ -285,8 +287,31 @@ inline bool InWindow(const Window& w,const BlockKey& k) noexcept {
     return x0>=-in && x0+kBlock<=in && z0>=-in && z0+kBlock<=in;
 }
 // ---------------------------------------------------------------------------------------------------- the block ring
-enum Priority : int { kPlayer=0,kLive=1,kShell=2,kCamera=3 };
+enum Priority : int { kFooting=-1,kPlayer=0,kLive=1,kShell=2,kCamera=3 };
 struct Focus { double x=0,z=0,radius=0; int priority=kPlayer; };
+// Mission actors keep their actual floor independently of the camera, AI ownership
+// and targetability. Deduplicate by block, not actor: a swarm can have thousands.
+struct Occupancy {
+    std::set<BlockKey> actors,players;
+    void Add(const Window& window,double x,double z,bool player) {
+        if(!std::isfinite(x) || !std::isfinite(z) || std::fabs(x-window.origin.x)>window.half ||
+           std::fabs(z-window.origin.z)>window.half)return;
+        const BlockKey k=BlockOf(x,z);
+        if(!InWindow(window,k))return;
+        actors.insert(k);
+        if(player)players.insert(k);
+    }
+    void Append(std::vector<Focus>& foci,std::set<BlockKey>& held,std::vector<BlockKey>& standing) const {
+        for(const auto& k:actors) {
+            const double x=BlockCentreX(k),z=BlockCentreZ(k);
+            foci.push_back({x,z,0.0,kFooting});
+            held.insert(k);
+            if(std::find(standing.begin(),standing.end(),k)==standing.end())standing.push_back(k);
+            // Preload adjoining ground before a remote rider crosses a seam.
+            if(players.count(k))foci.push_back({x,z,kBlock,kPlayer});
+        }
+    }
+};
 struct Slot { bool used=false; BlockKey key; };
 struct PlanParams {
     int maxOps=2;               // slot changes per frame
@@ -558,7 +583,7 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
     f.offset=detail::GetF32(p+28);f.scale=detail::GetF32(p+32);
     f.flatQ=static_cast<std::uint16_t>(p[36]|p[37]<<8);
     if(f.version!=1)return fail("version is not 1");
-    if(f.count!=static_cast<std::uint32_t>(kPoolSlots) || f.ring>f.count)return fail("slot count is not the runtime's");
+    if((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count)return fail("slot count is not the runtime's");
     if(f.block!=static_cast<float>(kBlock) || f.cell!=static_cast<float>(kCell) || f.samples!=static_cast<std::uint32_t>(kSamples))
         return fail("block / cell / samples are not the runtime's");
     if(f.offset!=kHeightOffset || f.scale!=kHeightScale)return fail("height quantisation is not the runtime's");
@@ -673,7 +698,7 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
 //   far [DIST]                   a shell lobbed from over the player to DIST m (default 5000) along +x, outside the window:
 //                                taken over, its crater in the edit table when it lands, and in its block's build
 struct ProbeRequest {
-    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar } kind=kNone;
+    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway } kind=kNone;
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
@@ -711,6 +736,8 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         r.kind=ProbeRequest::kFar;
         r.dist=5000.0;
         if(number(&r.dist) && !(r.dist>=100.0 && r.dist<=100000.0))return fail("far: DIST out of range (100..100000)");
+    } else if(word("away")) {
+        r.kind=ProbeRequest::kAway;
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;
         for(;;) {
@@ -733,7 +760,7 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
            !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||
            !(r.hold>=0 && r.hold<=120))
             return fail("racetrack: a value out of range");
-    } else return fail("expected status, dig, far or racetrack");
+    } else return fail("expected status, dig, far, away or racetrack");
     while(*args==' ')++args;
     if(*args)return fail("trailing words");
     out=r;

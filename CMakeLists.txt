@@ -73,7 +73,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/floatgun.cpp)
 # The gun stabilizer (its own line, as the Nix's).
 target_sources(EDF6VehicleCrew PRIVATE src/stab.cpp)
 # A remote gunner's recoil on the vehicle's authority (src/gunnerrecoil.cpp, docs/online-re.md §10).
-target_sources(EDF6VehicleCrew PRIVATE src/gunnerrecoil.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/gunnerrecoil.cpp src/physical_recoil.cpp src/fixed_wing.cpp)
 # The Epsilon 403's store holders past its seats on its slot 48 (src/storerecoil.cpp, docs/recoil-re.md §3.1).
 target_sources(EDF6VehicleCrew PRIVATE src/storerecoil.cpp)
 # The map view (src/map.cpp: the overhead camera, the input hold, the marks it gathers).
@@ -117,6 +117,9 @@ add_executable(combined_arms_test tests/combined_arms_test.cpp)
 target_include_directories(combined_arms_test PRIVATE src)
 target_compile_options(combined_arms_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME combined_arms COMMAND combined_arms_test)
+add_executable(steel_fire_plan tools/steel_fire_plan.cpp)
+target_include_directories(steel_fire_plan PRIVATE src)
+target_compile_options(steel_fire_plan PRIVATE /W4 /WX /utf-8 /permissive-)
 # The X-Morph APC's troops let off at its rear door (src/apc_troops.cpp; where they stand in src/apc_troops_logic.h,
 # tests/apc_troops_logic_test.cpp; docs/feature-apc-troops.md).
 target_sources(EDF6VehicleCrew PRIVATE src/apc_troops.cpp)
@@ -1475,6 +1478,8 @@ endforeach()
 # Every generated ground vehicle's seats have their first-person eye: fitted, grafted, rebuilt on a fit change.
 add_test(NAME cockpit_coverage_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cockpit_coverage_guard.py")
 # The compile cache's launcher keeps ninja's header dependencies in this worktree (cmake/compiler_cache.cmake).
+add_test(NAME campaign_rework COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_campaign_rework.py")
+add_test(NAME campaign_matrix COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_campaign_matrix.py")
 add_test(NAME cc_launcher COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cc_launcher_test.py")
 # tools/check.py builds only what the chosen tests run and configures only when build/ is not set up as build.cmd would.
 add_test(NAME check_build_targets COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/check_build_targets_test.py")
@@ -3144,6 +3149,13 @@ target_compile_options(gpufx_gpusim_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_gpusim_test)
 add_test(NAME gpufx_gpusim COMMAND gpufx_gpusim_test)
 set_tests_properties(gpufx_gpusim PROPERTIES TIMEOUT 60)
+add_executable(weather_sync_test EXCLUDE_FROM_ALL tests/weather_sync_test.cpp)
+target_compile_options(weather_sync_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks weather_sync_test)
+add_test(NAME weather_sync COMMAND weather_sync_test)
+add_executable(atmosphere_test EXCLUDE_FROM_ALL tests/atmosphere_test.cpp)
+add_dependencies(offline_checks atmosphere_test)
+add_test(NAME atmosphere COMMAND atmosphere_test)
 add_executable(gpufx_world_test EXCLUDE_FROM_ALL tests/gpufx_world_test.cpp)
 target_include_directories(gpufx_world_test PRIVATE src)
 target_compile_options(gpufx_world_test PRIVATE /W4 /WX /utf-8 /permissive-)

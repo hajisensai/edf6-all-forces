@@ -19,6 +19,7 @@
 #include "../src/fp_view.h"
 #include "../src/cockpit_instruments.h"
 #include "../src/fp_motion.h"
+#include "../src/ride_motion.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -696,6 +697,35 @@ void Sticks() {
 }
 
 int main() {
+    {
+        using namespace crew::ride_motion;
+        auto body=Identity();
+        float eye[]={0,2.45f,0};
+        Suspension a,b;
+        a.Step(body.m,eye,1000,.18f);
+        body.m[12]=.4f;eye[0]=.4f;
+        a.Step(body.m,eye,1016,.18f);
+        Expect(Length(a.correction)==0,"driving sideways adds no suspension lag");
+        body.m[13]=.3f;eye[1]+=.3f;
+        a.Step(body.m,eye,1032,.18f);
+        Expect(Near(a.correction[1],-.18f),"vertical bump limited to cockpit clearance");
+        const float before=a.correction[1];
+        a.Step(body.m,eye,1032,.18f);
+        Expect(a.correction[1]==before,"another render pass cannot integrate twice");
+        b.Step(body.m,eye,1032,.18f);
+        Expect(Length(b.correction)==0,"another local player starts without inherited motion");
+        a.Step(body.m,eye,1112,.18f);
+        Expect(Near(a.correction[1],before*std::exp(-1.f)),"heave settles in game time");
+        body.m[14]=80;a.Step(body.m,eye,1128,.18f);
+        Expect(Length(a.correction)==0,"a teleport resets the ride");
+        body.m[5]=0;body.m[6]=1;a.Step(body.m,eye,1144,.18f);
+        Expect(Length(a.correction)==0,"wall transition resets the local up axis");
+        Expect(Travel("502_GroundRobo")>Travel("505_Tank") && Travel("612_nix")>0 && !Travel("506_Helicopter"),
+               "separate clearance by ground cockpit, aircraft untouched");
+        Expect(Near(Remaining(.31f,.31f),.01f) &&
+               Near(Remaining(.10f,.31f)*Remaining(.21f,.31f),Remaining(.31f,.31f)),
+               "free look returns the same distance across different frame splits");
+    }
     Sticks();
     CameraOwnership();
     GunCamera();

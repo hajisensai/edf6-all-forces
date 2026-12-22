@@ -1,7 +1,7 @@
 // The streamed world's terrain blocks at run time (streamworld.h; docs/streamworld-re.md §1.2, §1.3, §9.4, §9.7, §9.8).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //
-// The pool: 30 Preload_Fmex placed by the installer's records (pylib/streamworld.py) at their STREAM parking places,
+// The pool: up to 100 Preload_Fmex placed by the installer's records (pylib/streamworld.py) at their STREAM parking places,
 // each a flat 1024 m render piece of 8 x 8 leaves (chunks) and one static body whose shape is a compound of one
 // 257 x 257 height field. A block is moved and re-shaped, never made or freed:
 //  - collision: the field's u16 storage (geom +0x18) written, updateRegion 0xE3C530(shape, 0, 0, 256, 256), the body
@@ -40,6 +40,9 @@
 #include "plugin_net.h"
 #include "scene.h"
 #include "scene_object.h"
+#include "layout.h"
+#include "soldier_identity.h"
+#include "team_walk.h"
 #include "world.h"
 #include <Windows.h>
 #include <malloc.h>
@@ -146,7 +149,7 @@ struct Block {
     std::uint32_t bodyId=0;
     unsigned char* shape=nullptr;   // the height field shape (updateRegion's this)
     std::uint16_t* storage=nullptr;
-    std::vector<Leaf> leaves;       // kLeaves once resolved (on the heap: 30 blocks of 64 leaves are no static table)
+    std::vector<Leaf> leaves;       // kLeaves once resolved (on the heap: 100 blocks of 64 leaves are no static table)
     bool live=false;                // shows `at` (else parked)
     sw::BlockKey at,target;         // where it is / where it is to be
     std::uint32_t gen=0,pubGen=0;   // build asked / published
@@ -164,6 +167,7 @@ enum class Phase : std::uint8_t { kOff,kWaiting,kLive,kRefused };
 SRWLOCK lock=SRWLOCK_INIT;
 std::shared_ptr<const sw::StreamFile> stream;   // this map's STREAM, null: not streamed
 std::wstring mapName;
+int poolCount=0;   // installed STREAM count, protected by lock
 unsigned char* poolFmex[sw::kPoolSlots]={};
 std::vector<Retired> retired;
 Block blocks[sw::kPoolSlots];
@@ -610,7 +614,7 @@ void FreeRetired(bool all) noexcept {
 // Everything back as the map made it: blocks parked, the plan and the builds dropped.
 void PutBackAll(const char* why) noexcept {
     int parked=0;
-    for(int s=0;s<sw::kPoolSlots;++s)
+    for(int s=0;s<poolCount;++s)
         if(blocks[s].resolved && (blocks[s].live || blocks[s].leaves[0].pub)){Park(s);++parked;}
     DropJobs();
     for(Block& b:blocks){b.ready.reset();b.live=false;}
@@ -626,7 +630,7 @@ bool ApplyEvent(const sw::Event& e) noexcept {
     auto next=std::make_shared<sw::Edits>(*edits);
     if(!next->Apply(e))return false;
     edits=std::move(next);
-    for(int s=0;s<sw::kPoolSlots;++s) {
+    for(int s=0;s<poolCount;++s) {
         const Block& b=blocks[s];
         if(!planSlots[static_cast<std::size_t>(s)].used)continue;
         const sw::BlockKey& k=planSlots[static_cast<std::size_t>(s)].key;
@@ -641,7 +645,7 @@ bool ApplyEvent(const sw::Event& e) noexcept {
 // The whole table replaced (a guest's table from its host, a new run): every planned block rebuilt.
 void ReplaceEdits(const sw::Edits& all) noexcept {
     edits=std::make_shared<sw::Edits>(all);
-    for(int s=0;s<sw::kPoolSlots;++s)
+    for(int s=0;s<poolCount;++s)
         if(planSlots[static_cast<std::size_t>(s)].used)Enqueue(s,planSlots[static_cast<std::size_t>(s)].key);
 }
 // The block state events' handlers (StreamWorldRegisterState) and what the room handed over under `lock`, delivered after it
@@ -707,12 +711,16 @@ void AddMover(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,const 
     const double ax=wx+m.vx*kLookAheadS,az=wz+m.vz*kLookAheadS;
     if(std::fabs(ax-wx)+std::fabs(az-wz)>1.0)foci.push_back(sw::Focus{ax,az,(std::min)(radius,512.0),sw::kLive});
     pinned.insert(sw::BlockOf(wx,wz));
-    if(priority==sw::kPlayer)standing.push_back(sw::BlockOf(wx,wz));
+    if(priority==sw::kPlayer) {
+        standing.push_back(sw::BlockOf(wx,wz));
+        foci.push_back({wx,wz,0.0,sw::kFooting});
+    }
 }
 // A warp's destination (world): the player stands there before this tick's physics step, so its block is wanted, pinned and
 // laid this tick (LayStanding).
 void Arrive(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,double wx,double wz) {
     foci.push_back(sw::Focus{wx,wz,playerRadius,sw::kPlayer});
+    foci.push_back({wx,wz,0.0,sw::kFooting});
     pinned.insert(sw::BlockOf(wx,wz));
     standing.push_back(sw::BlockOf(wx,wz));
 }
@@ -912,25 +920,85 @@ void FarStep() noexcept {
         static_cast<unsigned long long>(farProbe.dugFrameMs),sameFrame ? 1 : 0);
     farProbe.stage=0;farProbe.result=ok ? 1 : -1;
 }
-// The living units (every side's: heli.cpp VisitLockPoints walks the lock points of every object not dead, the enemies, the
-// NPC soldiers and the vehicles): the block each stands on is wanted (kLive) and, once it has its slot, never recycled while
-// it stands there (`held`: it would fall through). Their blocks are kept apart from the player's own (`pinned`): the probe's
-// latency lines (SWLATE) are about the foci it drives.
-struct UnitWalk { const sw::Origin* origin; const sw::Window* window; std::set<sw::BlockKey>* held; std::vector<sw::Focus>* foci; };
-void SeeUnit(void* ctx,const void*,const float* aim) {
-    UnitWalk& w=*static_cast<UnitWalk*>(ctx);
-    const double wx=aim[0]+w.origin->x,wz=aim[2]+w.origin->z;
-    const sw::BlockKey k=sw::BlockOf(wx,wz);
-    if(!sw::InWindow(*w.window,k) || !w.held->insert(k).second)return;
-    w.foci->push_back(sw::Focus{wx,wz,0.0,sw::kLive});
+// The team's actual actors, including remote riders, infantry without a lock
+// point and enemies which temporarily disable lock-on. Never transfer ownership
+// or spawn/delete an actor when a player changes blocks. Stock AI, projectiles
+// and online damage attribution keep running in the same mission.
+constexpr unsigned kBattleManager=0x20B2978,kBattleWalk=0x5E0C80;
+constexpr unsigned char kBattleSignature[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x56,0x57,0x41,0x56,0x48,0x83};
+struct BattleScan {
+    sw::Window window;
+    sw::Occupancy ground;
+    const unsigned char* local=nullptr;
+    unsigned players=0,foes=0,allies=0;
+    double foeHp=0,allyHp=0;
+    bool failed=false;
+};
+struct BattleVisitor { const void* const* vtable; BattleScan* scan; };
+void __fastcall BattleIgnore(void*) noexcept {}
+void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
+    const auto p=reinterpret_cast<const float*>(o+kPosition);
+    scan.ground.Add(scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
 }
-void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) noexcept {
-    const sw::Window window=CurrentWindow();
-    std::set<sw::BlockKey> units;
-    UnitWalk w{&origin,&window,&units,&foci};
-    VisitLockPoints(&SeeUnit,&w);
-    lastUnits=units.size();
-    held.insert(units.begin(),units.end());
+void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
+    if(!o)return;
+    BattleScan& scan=*visitor->scan;
+    __try {
+        if((o[scene::kObjFlags]&scene::kObjDeleted) || o[kDead])return;
+        const bool participant=o==scan.local || (IsPlayerClassSoldier(o) &&
+            (edf::IsAnyPlayer(o) || At<const void*>(o,0x1ED0)));
+        BattlePoint(scan,o,participant);
+        if(participant) {
+            ++scan.players;
+            if(const auto* v=PlayerVehicle(o))BattlePoint(scan,v,true);
+        } else {
+            const int team=At<int>(o,kTeam);
+            const float hp=At<float>(o,kHp);
+            if(team==1){++scan.foes;if(std::isfinite(hp))scan.foeHp+=hp;}
+            if(team==0 || team==kTeamFriend){++scan.allies;if(std::isfinite(hp))scan.allyHp+=hp;}
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
+}
+const void* const kBattleVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit)};
+bool ScanBattle(BattleScan& scan) noexcept {
+    scan.local=PlayerHuman();
+    auto* mgr=At<unsigned char*>(image,kBattleManager);
+    if(!mgr || !Readable(mgr,0x50) || !team_walk::WalkRows(mgr) ||
+       !Matches(kBattleWalk,kBattleSignature,sizeof kBattleSignature))return false;
+    auto* guard=reinterpret_cast<CRITICAL_SECTION*>(mgr+8);
+    if(!TryEnterCriticalSection(guard))return false;
+    BattleVisitor visitor{kBattleVtable,&scan};
+    __try {
+        reinterpret_cast<void(__fastcall*)(void*,void*)>(image+kBattleWalk)(mgr,&visitor);
+    } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
+    LeaveCriticalSection(guard);
+    return !scan.failed && At<void*>(image,kBattleManager)==mgr;
+}
+sw::Occupancy lastGround;
+ULONGLONG lastBattleLog=0;
+void SeeUnit(void* ctx,const void*,const float* aim) {
+    auto& scan=*static_cast<BattleScan*>(ctx);
+    scan.ground.Add(scan.window,aim[0]+origin.x,aim[2]+origin.z,false);
+}
+void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
+    BattleScan scan{};
+    scan.window=CurrentWindow();
+    const bool complete=ScanBattle(scan);
+    VisitLockPoints(&SeeUnit,&scan); // multi-part targets may span a block edge
+    if(!complete) {
+        scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());
+        scan.ground.players.insert(lastGround.players.begin(),lastGround.players.end());
+    }
+    scan.ground.Append(foci,held,standing);
+    lastGround=std::move(scan.ground);
+    lastUnits=held.size();
+    if(Cfg().debug && GameMs()-lastBattleLog>=2000) {
+        lastBattleLog=GameMs();
+        const auto* h=PlayerHuman();
+        const auto* p=h ? reinterpret_cast<const float*>(h+kPosition) : nullptr;
+        Log("SWBATTLE complete=%d players=%u blocks=%zu player=(%.0f,%.0f) allies=%u hp=%.1f enemies=%u hp=%.1f",
+            complete ? 1 : 0,scan.players,lastUnits,p ? p[0] : 0.0,p ? p[2] : 0.0,scan.allies,scan.allyHp,scan.foes,scan.foeHp);
+    }
 }
 // The view the map's camera hook shows in place of the soldier's (the M map, the Tempest's TV, the camcorder's free flight:
 // map.cpp MapShownView): the ground it looks at is wanted (kCamera, the lowest), so what the view shows far off is laid.
@@ -959,7 +1027,7 @@ void AddHolds(std::vector<sw::Focus>& foci) noexcept {
 SRWLOCK requestLock=SRWLOCK_INIT;
 sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
-enum class Run : std::uint8_t { kIdle,kFill,kHold,kDrop,kJump,kFar,kFly,kPlace,kFind,kSettle };
+enum class Run : std::uint8_t { kIdle,kAway,kFill,kHold,kDrop,kJump,kFar,kFly,kPlace,kFind,kSettle };
 // A warp check: the soldier warped onto the window's block not laid nor wanted farthest from it (kJumps in turn), watched kJumpWatchMs:
 // its block live the tick after the warp (laid before the physics step), the soldier standing on the streamed surface and
 // never more than kJumpDrop m under where it was put.
@@ -1070,6 +1138,7 @@ constexpr ULONGLONG kTowLandMs=20000,kTowStateMs=1000;
 const char* RunName(Run r) noexcept {
     switch(r) {
     case Run::kIdle: return "idle";
+    case Run::kAway: return "away";
     case Run::kFill: return "fill";
     case Run::kHold: return "hold";
     case Run::kDrop: return "drop";
@@ -1117,7 +1186,7 @@ void ProbeStop(const char* why) noexcept {
     DropsGone();
     probe.run=Run::kIdle;
     activeSlots.clear();
-    for(int s=0;s<sw::kPoolSlots;++s)activeSlots.push_back(s);
+    for(int s=0;s<poolCount;++s)activeSlots.push_back(s);
     playerRadius=kPlayerRadius;
 }
 void Status() noexcept {
@@ -1129,7 +1198,7 @@ void Status() noexcept {
         "%u queued (%u refused, the queue full), %u dug, %zu due",
         static_cast<int>(phase),origin.x,origin.y,origin.z,edits->Count(),lastFrameMs,queuedJobs,retired.size(),syncLays,stepLays,lastUnits,
         holds.size(),unmetTicks,farTaken,farQueued,farFull,farDug,farShells.Size());
-    for(int s=0;s<sw::kPoolSlots;++s) {
+    for(int s=0;s<poolCount;++s) {
         const Block& b=blocks[s];
         Log("STREAMWORLD slot %2d %s at (%d,%d) target (%d,%d) gen %u published %u moved %u",s,!b.resolved ? "unresolved" :
             b.live ? "live  " : "parked",b.at.x,b.at.z,planSlots[static_cast<std::size_t>(s)].key.x,
@@ -1174,6 +1243,13 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             areaHi[0],areaLo[2],areaHi[2]);
         return;
     }
+    if(r.kind==sw::ProbeRequest::kAway) {
+        if(!Cfg().debug)return;
+        probe=Probe{};probe.run=Run::kAway;probe.since=GameMs();
+        Log("SWBATTLE offline departure armed");
+        return;
+    }
+    if(r.slots>poolCount){Log("SWRUN refused: %d slots requested, installed %d",r.slots,poolCount);return;}
     if(r.tow) {
         unsigned char* const h=PlayerHuman();
         if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: tow wants the player on foot");return;}
@@ -1189,10 +1265,10 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         keep.insert(sw::BlockOf(p[0]+origin.x,p[2]+origin.z));
     }
     activeSlots.clear();
-    for(int s=0;s<sw::kPoolSlots;++s)if(blocks[s].live && keep.count(blocks[s].at))activeSlots.push_back(s);
-    for(int s=0;s<sw::kPoolSlots && static_cast<int>(activeSlots.size())<r.slots;++s)
+    for(int s=0;s<poolCount;++s)if(blocks[s].live && keep.count(blocks[s].at))activeSlots.push_back(s);
+    for(int s=0;s<poolCount && static_cast<int>(activeSlots.size())<r.slots;++s)
         if(std::find(activeSlots.begin(),activeSlots.end(),s)==activeSlots.end())activeSlots.push_back(s);
-    for(int s=0;s<sw::kPoolSlots;++s)
+    for(int s=0;s<poolCount;++s)
         if(std::find(activeSlots.begin(),activeSlots.end(),s)==activeSlots.end()) {
             Park(s);
             planSlots[static_cast<std::size_t>(s)]=sw::Slot{};
@@ -1215,7 +1291,7 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     Log("SWRUN mode tow=%d",r.tow);
 }
 int SlotHolding(const sw::BlockKey& k) noexcept {
-    for(int s=0;s<sw::kPoolSlots;++s)if(blocks[s].live && blocks[s].at==k)return s;
+    for(int s=0;s<poolCount;++s)if(blocks[s].live && blocks[s].at==k)return s;
     return -1;
 }
 // The drop checks. QueueDrops: `n` live blocks of the run's slots, the newest published first, not already queued.
@@ -1739,16 +1815,16 @@ bool Lay() noexcept {
     if(!human){waitingSince=0;return false;}   // loading: the wait counts from the player's first frame
     if(!waitingSince)waitingSince=GameMs();
     int attached=0;
-    for(int k=0;k<sw::kPoolSlots;++k)attached+=poolFmex[k]!=nullptr;
-    if(attached<sw::kPoolSlots || !human || !MapRayReady() || !device.load()) {
+    for(int k=0;k<poolCount;++k)attached+=poolFmex[k]!=nullptr;
+    if(attached<poolCount || !human || !MapRayReady() || !device.load()) {
         if(GameMs()-waitingSince>kLayWaitMs) {
             Refuse("%d of the pool's %d blocks placed, player %s, map rays %s, render device %s within %llu s: the "
-                "streamed ground is not installed whole (reinstall with the test range's streamed terrain)",attached,sw::kPoolSlots,
+                "streamed ground is not installed whole (reinstall with the test range's streamed terrain)",attached,poolCount,
                 human ? "yes" : "no",MapRayReady() ? "yes" : "no",device.load() ? "seen" : "not seen",kLayWaitMs/1000);
         }
         return false;
     }
-    for(int k=0;k<sw::kPoolSlots;++k) {
+    for(int k=0;k<poolCount;++k) {
         blocks[k].fmex=poolFmex[k];
         const char* why="";
         if(!Resolve(k,s->slots[static_cast<std::size_t>(k)],&why)) {
@@ -1762,10 +1838,11 @@ bool Lay() noexcept {
     sw::Window w=CurrentWindow();
     double lo[2],hi[2];
     if(!sw::WindowRect(w,lo,hi)){Refuse("the physics world (half %.0f m) holds no block",w.half);return false;}
-    // The origin: x / z the world's (no shift yet); y so that the ground under the player is where the player stands.
+    // Do not derive the vertical origin from a peer's current position, or an
+    // edited spawn crater. The range defines its spawn at y=.8 on the level apron.
     const float* p=reinterpret_cast<const float*>(human+kPosition);
     origin=sw::Origin{0.0,0.0,0.0};
-    origin.y=edits->Sample(p[0],p[2])-static_cast<double>(p[1]);
+    origin.y=sw::kRangeOriginY;
     // The player's block, built and laid here and now (the player must not fall); the rest of the ring follows from the
     // worker a block a frame (LiveTick), the player's first.
     const sw::BlockKey under=sw::BlockOf(p[0],p[2]);
@@ -1802,7 +1879,7 @@ bool Lay() noexcept {
     float nowLo[3],nowHi[3];
     if(!MoveAreaBox(nowLo,nowHi)){PutBackAll("refused");Refuse("the move area cannot be read");return false;}
     activeSlots.clear();
-    for(int k=0;k<sw::kPoolSlots;++k)activeSlots.push_back(k);
+    for(int k=0;k<poolCount;++k)activeSlots.push_back(k);
     phase=Phase::kLive;livePhase=2;
     layAt=NowMs();filled=false;
     Log("STREAMWORLD live on %ls: the player's block (%d,%d) laid in %.1f ms under (%.1f, %.1f), origin y %.3f; the window x %.0f..%.0f "
@@ -1852,6 +1929,32 @@ void LayStanding() noexcept {
     }
 }
 
+// Offline autopilot only. Use the native warp and the normal immediate floor
+// path. Never move a soldier in a room, and never intervene in the fight.
+void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    auto* h=PlayerHuman();
+    if(!h || InSession() || PlayerVehicle(h) || h[kDead]){ProbeStop("away: player unavailable");return;}
+    const auto now=GameMs();
+    const bool back=probe.samples!=0;
+    if(now-probe.since<(back ? 30000ull : 14000ull))return;
+    float dst[3]{};
+    if(!back) {
+        std::memcpy(probe.home,h+kPosition,12);
+        double lo[2],hi[2];
+        if(!sw::WindowRect(CurrentWindow(),lo,hi)){ProbeStop("away: no window");return;}
+        dst[0]=static_cast<float>(hi[0]-400.0);dst[2]=static_cast<float>(hi[1]-400.0);
+    } else std::memcpy(dst,probe.home,12);
+    const double x=dst[0]+origin.x,z=dst[2]+origin.z;
+    dst[1]=static_cast<float>(sw::SurfaceY(*edits,origin.y,x,z)-origin.y+0.1);
+    Arrive(foci,pinned,x,z);
+    if(!WarpHuman(h,dst)){ProbeStop("away: warp failed");return;}
+    auto* vel=reinterpret_cast<float*>(h+kHumanVel);
+    vel[0]=vel[1]=vel[2]=0;
+    Log("SWBATTLE %s to (%.1f,%.1f,%.1f)",back ? "return" : "departure",dst[0],dst[1],dst[2]);
+    if(back)ProbeStop(nullptr);
+    else {probe.samples=1;probe.since=now;}
+}
+
 void LiveTick() noexcept {
     std::vector<sw::Focus> foci;
     std::set<sw::BlockKey> pinned;
@@ -1872,7 +1975,8 @@ void LiveTick() noexcept {
     AddHolds(foci);
     for(const sw::Focus& f:extraFoci)foci.push_back(f);
     extraFoci.clear();
-    if(probe.run==Run::kFly)FlyStep(foci,pinned);
+    if(probe.run==Run::kAway)AwayStep(foci,pinned);
+    else if(probe.run==Run::kFly)FlyStep(foci,pinned);
     else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop || probe.run==Run::kJump || probe.run==Run::kFar)
         HoldStep(foci,pinned);
     else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
@@ -1881,7 +1985,9 @@ void LiveTick() noexcept {
     for(int s:activeSlots)slots.push_back(planSlots[static_cast<std::size_t>(s)]);
     const sw::Window w=CurrentWindow();
     held.insert(pinned.begin(),pinned.end());
-    const sw::PlanResult r=sw::Plan(foci,slots,held,sw::PlanParams{kMaxOpsPerFrame,512.0},&w);
+    int urgent=0;
+    for(const auto& k:standing)if(!KeyLive(k))++urgent;
+    const sw::PlanResult r=sw::Plan(foci,slots,held,sw::PlanParams{kMaxOpsPerFrame+urgent,512.0},&w);
     lastFoci=foci;lastHeld=held;
     // Over budget (§7.3): the plan recycled every block no one stands on and no focus needs more, and still some wanted block
     // has no slot. Nothing more is done (no unit is put to sleep): said, with what holds the pool.
@@ -1916,7 +2022,7 @@ void LiveTick() noexcept {
     // Publish: the block under a focus first (the player's, then the rest by the plan's order), kPublishPerFrame a frame.
     int published=0;
     for(int pass=0;pass<2 && published<kPublishPerFrame;++pass)
-        for(int s=0;s<sw::kPoolSlots && published<kPublishPerFrame;++s) {
+        for(int s=0;s<poolCount && published<kPublishPerFrame;++s) {
             Block& b=blocks[s];
             if(!b.ready || b.readyGen!=b.gen)continue;
             if(pass==0 && !pinned.count(b.ready->key))continue;
@@ -1960,7 +2066,7 @@ void LiveTick() noexcept {
     }
     // Settled: every wanted block live (nothing planned, held back, building or waiting to be published).
     bool settled=r.ops.empty() && r.deferred.empty();
-    for(int s=0;s<sw::kPoolSlots && settled;++s) {
+    for(int s=0;s<poolCount && settled;++s) {
         const Block& b=blocks[s];
         const sw::Slot& want=planSlots[static_cast<std::size_t>(s)];
         settled=!(want.used && !(b.live && b.at==want.key && b.pubGen==b.gen));
@@ -1999,18 +2105,25 @@ void BeforeStep() noexcept {
         const auto stand=[&](const float* p) {
             if(!std::isfinite(p[0]+p[1]+p[2]))return;
             const double wx=p[0]+origin.x,wz=p[2]+origin.z;
-            now.push_back(sw::Focus{wx,wz,0.0,sw::kPlayer});
+            now.push_back(sw::Focus{wx,wz,0.0,sw::kFooting});
             standing.push_back(sw::BlockOf(wx,wz));
         };
         if(unsigned char* const human=PlayerHuman()) {
             stand(reinterpret_cast<const float*>(human+kPosition));
             if(unsigned char* const v=PlayerVehicle(human))stand(reinterpret_cast<const float*>(v+kPosition));
         }
+        // Online teleports and seat transitions can occur after the shared tick.
+        // The current actors outrank stale prefetch requests from that tick.
+        if(InSession()) {
+            BattleScan scan{};
+            scan.window=CurrentWindow();
+            ScanBattle(scan);
+            std::set<sw::BlockKey> occupied;
+            scan.ground.Append(now,occupied,standing);
+        }
         int missing=0;
         for(const sw::BlockKey& k:standing)missing+=KeyLive(k) ? 0 : 1;
         if(missing) {
-            std::vector<sw::Focus> foci=lastFoci;
-            foci.insert(foci.end(),now.begin(),now.end());
             std::set<sw::BlockKey> keep=lastHeld;
             keep.insert(standing.begin(),standing.end());
             std::vector<sw::Slot> slots;
@@ -2018,7 +2131,8 @@ void BeforeStep() noexcept {
             const sw::Window w=CurrentWindow();
             // the standing blocks rank first (the player's priority, under their focus, nearest 0): `missing` moves are theirs;
             // the rest of the plan waits for the tick. What a slot gives up is chosen against every focus of the last tick.
-            const sw::PlanResult r=sw::Plan(foci,slots,keep,sw::PlanParams{missing,512.0},&w);
+            now.insert(now.end(),lastFoci.begin(),lastFoci.end());
+            const sw::PlanResult r=sw::Plan(now,slots,keep,sw::PlanParams{missing+static_cast<int>(lastHeld.size()),512.0},&w);
             for(const sw::Op& op:r.ops) {
                 if(std::find(standing.begin(),standing.end(),op.to)==standing.end())continue;
                 const int s=activeSlots[static_cast<std::size_t>(op.slot)];
@@ -2064,6 +2178,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
     }
     AcquireSRWLockExclusive(&lock);
     stream=next;
+    poolCount=next ? static_cast<int>(next->count) : 0;
     streamHash=next ? terraindig::Fnv1a64(bytes.data(),bytes.size()) : 0;
     mapName=name;
     for(auto& p:poolFmex)p=nullptr;
@@ -2100,7 +2215,7 @@ bool StreamWorldFmexAttached(unsigned char* fmex) noexcept {
 
 void StreamWorldFmexGone(unsigned char* fmex) noexcept {
     AcquireSRWLockExclusive(&lock);
-    for(int k=0;k<sw::kPoolSlots;++k) {
+    for(int k=0;k<poolCount;++k) {
         if(poolFmex[k]==fmex)poolFmex[k]=nullptr;
         Block& b=blocks[k];
         if(b.fmex!=fmex)continue;
@@ -2295,7 +2410,7 @@ bool InstallStreamWorld() noexcept {
     SetThreadPriority(t,THREAD_PRIORITY_BELOW_NORMAL);
     CloseHandle(t);
     installed=true;
-    for(int s=0;s<sw::kPoolSlots;++s)activeSlots.push_back(s);
+    for(int s=0;s<poolCount;++s)activeSlots.push_back(s);
     Log("HOOK stream world=1 (enabled=%d; the physics steps %#x %#x hooked)",Cfg().enabled ? 1 : 0,kStepCalls[0],kStepCalls[1]);
     return true;
 }
@@ -2316,12 +2431,12 @@ void ResetStreamWorld() noexcept {
     lastHashRound=GetTickCount64();
     origin=sw::Origin{};
     extraFoci.clear();
-    holds.clear();lastFoci.clear();lastHeld.clear();
+    holds.clear();lastFoci.clear();lastHeld.clear();lastGround={};lastBattleLog=0;
     farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;farCallMs=0;
     unmetTicks=0;unmetSaidAt=0;lastUnits=0;
     playerMotion=vehicleMotion=Motion{};
     activeSlots.clear();
-    for(int s=0;s<sw::kPoolSlots;++s)activeSlots.push_back(s);
+    for(int s=0;s<poolCount;++s)activeSlots.push_back(s);
     waitingSince=0;guestSaid=false;logs=0;
     summaryAt=0;movedCount=rebuiltCount=0;worstMs=0.0;
     const bool on=installed && stream && Cfg().enabled;
@@ -2338,7 +2453,7 @@ void StreamWorldSceneOver() noexcept {
     PutBackAll("scene over");
     entered.clear();
     // The scene's pieces leave with group 2: nothing of theirs is touched again (the retired images are ours alone).
-    for(int k=0;k<sw::kPoolSlots;++k) {
+    for(int k=0;k<poolCount;++k) {
         const std::uint32_t gen=blocks[k].gen+1;
         blocks[k]=Block{};
         blocks[k].gen=gen;

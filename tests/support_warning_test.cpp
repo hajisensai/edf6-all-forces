@@ -20,15 +20,18 @@ int main() {
     const float target[3]={120.0f,35.0f,-40.0f};
     const float headings[2][3]={{0.0f,0.0f,1.0f},{0.6f,0.0f,-0.8f}};
     static barrage::Round rounds[barrage::kMaxRounds];
-    for(const auto& heading:headings)for(int k=0;k<barrage::kKinds;++k) {
+    for(bool steel:{false,true})for(const auto& heading:headings)for(int k=0;k<barrage::kKinds;++k) {
+        if(steel && k!=0 && k!=3 && k!=4)continue;
         warning::BarrageFootprint area;
-        Check(warning::BarrageArea(k,target,heading,&area),"every kind has an area");
+        Check(warning::BarrageArea(k,target,heading,&area,steel),"every kind has an area");
         const bool rectangular=k==static_cast<int>(barrage::Kind::creeping) || k==static_cast<int>(barrage::Kind::mrsi) ||
                                k==static_cast<int>(barrage::Kind::ether);
         Check(area.rectangular==rectangular,"only the aimed barrages (and the ether row) have an oriented rectangle");
         barrage::Setup s;
         for(int i=0;i<3;++i){s.target[i]=target[i];s.heading[i]=heading[i];}
-        s.seed=barrage::Seed(target,heading,k);s.worldHalf=1.0e6f;
+        s.steel=steel;
+        const float mark[3]={target[0],steel ? 0.0f : target[1],target[2]};
+        s.seed=barrage::Seed(mark,heading,k);s.worldHalf=1.0e6f;
         const float y=target[1];
         const int n=barrage::Plan(static_cast<barrage::Kind>(k),s,[y](float,float,float){return y;},rounds,barrage::kMaxRounds);
         Check(n>0,"the plan has rounds");

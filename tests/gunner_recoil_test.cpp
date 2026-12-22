@@ -2,6 +2,8 @@
 // weapon message (slot 52) that updates the shot count the way 0x690420 does, a class slot 48 that records the recoil
 // strength it reads, and the vehicle NetworkObject's operator query. No game, no network.
 #include "../src/gunnerrecoil.cpp"
+#include "../src/physical_recoil.h"
+#include "../src/fixed_wing.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -64,6 +66,39 @@ void Reset(std::int32_t shots) { Put<std::int32_t>(gWeapon,kWeaponShots,shots); 
 }  // namespace
 
 int main() {
+    {
+        using namespace crew::kick;
+        const float dir[]={0,0,2},left[]={-1,0,2},right[]={1,0,2},centre[]={0,0,0};
+        Impulse a,b;
+        Check(kick::Shot(1,1000,dir,left,centre,a) && kick::Shot(1,1000,dir,right,centre,b),"valid muzzle impulse");
+        Check(a.j[2]==-1000 && b.j[2]==-1000 && b.torque[1]==1000 && a.torque[1]+b.torque[1]==0,
+              "opposed arms cancel yaw but add linear impulse");
+        Check(!kick::Shot(1,1000,centre,right,centre,b) && !kick::Shot(NAN,1000,dir,left,centre,a),"invalid shot rejected");
+        Check(Projectile(L"edf6vc_jet_gun_l.sgo",7073)==0.395f && Projectile(L"EDF6VC_JET_GUN_R.SGO",7202)==0.395f,
+              "the player and support A-10 have the same projectile");
+        Check(Projectile(L"EDF6VC_BMPT_ATGM_4.SGO",0)==0 && Projectile(L"EDF6VC_MK82_2.SGO",0)==0,
+              "missiles and released bombs excluded");
+        Check(Projectile(L"V_505_TANK_AI_CANNON01.SGO",0)==Projectile(L"V_505TANK_CANNON01.SGO",0),
+              "player and AI tanks use the same load");
+        fixedwing::Solver state;
+        Check(state.Load(1.2f)==1.2f,"before body creation use planned load");
+        state.kilograms=26886.56f;state.clean=21600;
+        Check(std::fabs(state.Load(1.0f)-26886.56f/21600)<1e-5f,"controller uses solver readback");
+        float v[]={0,0,100},w[]={0,0,0},solved[]={0,0,0},angular[]={0,0,0};
+        state.Feedback(&state,solved,angular,0.245f,v,w);
+        for(int i=0;i<3;++i) {
+            solved[1]=-0.245f;solved[2]=v[2]+a.j[2]/10000.0f;
+            angular[1]=w[1]+0.05f;
+            state.Feedback(&state,solved,angular,0.245f,v,w);
+        }
+        Check(std::fabs(v[2]-99.7f)<0.0001f && v[1]==0 && std::fabs(w[1]-0.15f)<0.0001f,
+              "three shots preserved and solver gravity counted once");
+        state.Feedback(&state,solved,angular,0.245f,v,w);
+        Check(std::fabs(v[2]-99.7f)<0.0001f,"steady solver velocity is not another kick");
+        solved[2]=1;
+        state.Feedback(&a,solved,angular,0.245f,v,w);
+        Check(std::fabs(v[2]-99.7f)<0.0001f,"a replaced body inherits no old residual");
+    }
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,kImageSize,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"stand-in image");
     std::memcpy(image+kWeaponMessage,kWeaponMessageSig,sizeof(kWeaponMessageSig));

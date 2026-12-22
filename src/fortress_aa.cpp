@@ -78,7 +78,7 @@ void Adjust(unsigned char* b) noexcept {
         s=published;
         ReleaseSRWLockShared(&skyLock);
         sampled=now;
-        if(!stepfresh::Fresh(s.step,now,12) || now<s.step)s.sky.count=0;
+        if(!stepfresh::Fresh(s.step,now,fortaa::kFreshSteps) || now<s.step)s.sky.count=0;
         for(unsigned i=0;i<s.sky.count;++i) {
             Plane& p=s.sky.planes[i];
             for(int k=0;k<3;++k)p.pos[k]+=p.delta[k]*static_cast<float>(now-s.step);
@@ -119,13 +119,13 @@ void ResetFortressAA() noexcept {
 void TickFortressAA() noexcept {
     if(plugin_net::Ready() && !plugin_net::Host())return;
     const auto now=stepfresh::Now();
-    if(!stepfresh::Fresh(lastShot.load(std::memory_order_relaxed),now,300) || previous.step==now)return;
+    if(!stepfresh::Fresh(lastShot.load(std::memory_order_relaxed),now,fortaa::kActiveSteps) || previous.step==now)return;
     Samples next{};
     next.step=now;
     VisitEnemiesOf(1,Sample,&next);
     previous=next;
     Publish({next.sky,now});
-    if(!plugin_net::Ready() || (sent && now-sent<6))return;
+    if(!plugin_net::Ready() || !fortaa::Due(now,sent))return;
     unsigned char data[plugin_net::kMaxPayload];
     const auto size=fortaa::Encode(next.sky,data,sizeof(data));
     if(size)plugin_net::BroadcastState(plugin_net::StateKey(plugin_net::StateStream::fortressAA,0),data,size);

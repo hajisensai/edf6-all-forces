@@ -95,6 +95,7 @@ FILES: dict[str, str] = {
     'EDF6VC_CENTIPEDE.SGO': 'edf6tr_centipede_mission',
     'EDF6VC_HAWKMOTH.SGO': 'edf6tr_hawkmoth_mission',
     'EDF6VC_EMPEROR.SGO': 'edf6tr_emperor_mission',
+    'EDF6VC_BUTTERFLY.SGO': 'edf6tr_butterfly_mission',
     'EDF6VC_DRAGONFLY.SGO': 'edf6tr_dragonfly_mission',
 }
 # Their own models (pylib/jet_models.py).

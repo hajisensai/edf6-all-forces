@@ -296,14 +296,16 @@ void HudPublish() noexcept {
     if(s.dreadnought){s.stock=false;s.heliFly=false;s.heli=false;s.heliSight=false;}
     // The stock weapon gauge gives way (stockgauge.cpp, HideStockGauges) where HudDraw lists the vehicle's weapons and
     // their rounds: a plugin aircraft's stores line (CockpitStrip, the old Cockpit, HeliStrip), StockBlock, a stock heli's
-    // HeliStrip (HeliFlightHud), the Sazabi's own HUD (SazabiPanel / SazabiSpecial: its rifle, missiles, cannon, funnels;
+    // HeliStrip (HeliFlightHud), the Sazabi loadout strip (its rifle, missiles, cannon, funnels;
     // the stock gauge listed its seat's beam rifles and shield missiles and the 506 body's FUEL). Its text must draw: the
     // lists are text.
     const bool heliLists=s.stock && s.stockHud.heli && s.heliFly && !s.cockpit && Cfg().heliFlightHud;
     SetStockGaugeCover(textOk && (s.cockpit || (s.stock && !s.cockpit && !s.stockHud.heli) || heliLists || (s.sazabi && !s.cockpit) || s.dreadnought));
     s.armor=PlayerStockArmor(&s.armorRo);   // the stock armor gauge's numbers while that cover hides it (stockgauge.cpp)
     s.proteus=PlayerProteus(&s.proteusRo);   // the Proteus's stance, shield, field, launcher (proteus.cpp)
-    s.screens=FirstPersonScreens(&s.scr,s.owner);    // the cockpit's screens in a vehicle's first person (firstperson.cpp)
+    // The monoeye uses the Sazabi flight display. The generic sensor overlay
+    // would add a second sight and suppress the standard durability readout.
+    s.screens=!s.sazabi && FirstPersonScreens(&s.scr,s.owner);    // the cockpit's screens in a vehicle's first person (firstperson.cpp)
     if(s.screens && s.scr.physical)PublishInstruments(s);
     if(Cfg().vehicleHud)
         for(const auto& w:work)if(w.ref && stepfresh::Fresh(w.seen,s.step,stepfresh::kEveryStep))s.d[s.count++]=w.d;

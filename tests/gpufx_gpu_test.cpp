@@ -759,8 +759,7 @@ RWStructuredBuffer<Element> result:register(u0);
     {
         using namespace shapes;
         const Envelope still{kForever,0.0f,0.0f};
-        auto drawShapes=[&](ShapeSet& set,const float bg[4],float sceneZ){
-            std::vector<ShapePrim> prims;set.Build(prims);
+        auto drawPrims=[&](const std::vector<ShapePrim>& prims,const float bg[4],float sceneZ){
             Batch b{};b.kind=Kind::shape;b.shapes=prims.data();b.count=static_cast<int>(prims.size());
             rig.context->ClearRenderTargetView(rig.rtv.Get(),bg);
             rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,sceneZ,0);
@@ -771,6 +770,47 @@ RWStructuredBuffer<Element> result:register(u0);
             CHECK(st.shapesDrawn==b.count && st.batches==1);
             return rig.Read();
         };
+        auto drawShapes=[&](ShapeSet& set,const float bg[4],float sceneZ){
+            std::vector<ShapePrim> prims;set.Build(prims);
+            return drawPrims(prims,bg,sceneZ);
+        };
+        {
+            const float pos[]={0,-1,-4};
+            auto tile=Blank(ShapeType::liquid,pos,0,1);
+            tile.u[0]=tile.v[2]=2;tile.p[0]=1;tile.p[2]=1;
+            auto wet=drawPrims({tile},clear,1.0f);
+            tile.p[1]=0.65f;
+            auto later=drawPrims({tile},clear,1.0f);
+            tile.color[0]=0;tile.color[1]=-4;tile.color[2]=0.25f;tile.color[3]=1;
+            auto wave=drawPrims({tile},clear,1.0f);
+            CHECK(wave!=later);
+            auto blocked=drawPrims({tile},clear,DepthFromViewZ(vp.proj,-1.0f));
+            int visible=0,changed=0,leaked=0;
+            for(std::size_t j=0;j<wet.size();j+=4){
+                if(wet[j]>0)++visible;
+                if(wet[j]!=later[j])++changed;
+                if(blocked[j]>0)++leaked;
+            }
+            std::printf("water visible %d animated %d occluded leaks %d\n",visible,changed,leaked);
+            CHECK(visible>100 && changed>30 && !leaked);
+            const float anchor[]={-40,0,-80};
+            auto rewind=Blank(ShapeType::history,anchor,0,1);
+            rewind.p[0]=3;rewind.p[1]=rewind.p[2]=-1;
+            auto cue=drawPrims({rewind},clear,1);
+            std::printf("history origin %.4f centre %.4f\n",centre(cue,-24)[0],centre(cue)[0]);
+            CHECK(centre(cue,-24)[0]>0.12f && centre(cue)[0]<0.01f);
+            vp.view[12]=80;
+            auto moved=drawPrims({rewind},clear,1);
+            vp.view[12]=0;
+            CHECK(centre(moved,24)[0]>0.12f && centre(moved,-24)[0]<0.01f);
+            rewind.pos[2]=80; // Camera facing away: the environmental wave still arrives.
+            rewind.p[1]=4;
+            auto away=drawPrims({rewind},clear,1);
+            CHECK(centre(away)[0]>0.45f && centre(away)[0]<0.9f);
+            rewind.p[2]=0.6f;
+            auto story=drawPrims({rewind},clear,1);
+            CHECK(centre(story)[0]>0.97f && std::fabs(centre(story)[3]-0.25f)<0.001f);
+        }
         // A glow 10 m ahead, radius 2 (0.2 of the half screen): lit in the centre, nothing in the corner, alpha kept.
         {
             ShapeSet set;GlowSphere g{};g.center[2]=-10.0f;g.env=still;set.Add(g);

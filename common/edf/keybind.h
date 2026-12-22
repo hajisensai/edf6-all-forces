@@ -117,7 +117,7 @@ inline constexpr Slot kSlots[]={
     // Permanent save IDs, followed by the current menu page and display row.
     {0x4F,11,4,Owner::crew,L"NpcFormationCycleKey",0x55},
     {0x50,11,5,Owner::crew,L"NpcPickupKey",0x59},
-    {0x51,11,7,Owner::crew,L"PlayerJetHailKey",0},
+    {0x51,13,8,Owner::crew,L"PlayerJetHailKey",0},
     {0x52,11,3,Owner::crew,L"FirstPersonKey",0x56},
     {0x53,11,0,Owner::crew,L"MapKey",0x4D},
     {0x54,11,1,Owner::crew,L"DamageStatsKey",0x49},
@@ -173,6 +173,7 @@ inline constexpr Slot kSlots[]={
     {0x86,12,9,Owner::crew,L"CameraPipKey",0x24},
     {0x87,12,10,Owner::crew,L"CameraPhotoKey",0x7A},
     {0x88,12,11,Owner::crew,L"CameraRecordKey",0x13},
+    {0x89,11,7,Owner::crew,L"AmmoFuzeKey",0x50},
 };
 inline constexpr int kSlotCount=static_cast<int>(sizeof(kSlots)/sizeof(kSlots[0]));
 inline constexpr int kFirstAction=0x4F;

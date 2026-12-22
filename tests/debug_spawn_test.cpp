@@ -43,7 +43,13 @@ void Catalog() {
         }
         Expect(RowOf(static_cast<Category>(c),n)==-1,"RowOf past the category: none");
     }
-    Expect(CountIn(Category::lab)==4,"four new creatures in the lab");
+    const char* labIds[]={"EDF6VC_DRAGONFLY","EDF6VC_CENTIPEDE","EDF6VC_HAWKMOTH","EDF6VC_BUTTERFLY","EDF6VC_EMPEROR"};
+    Expect(CountIn(Category::lab)==static_cast<int>(sizeof(labIds)/sizeof(labIds[0])),"lab roster size");
+    for(const char* id:labIds) {
+        bool found=false;
+        for(const auto& e:kEntries)if(e.category==Category::lab && std::strcmp(e.id,id)==0)found=true;
+        Expect(found,id);
+    }
     Expect(total==kEntryCount,"every row in one category");
     const wchar_t* unsafe[]={nullptr,L"",L"../X.SGO",L"OBJECT/../X.SGO",L"WEAPON/../../X.SGO",
         L"C:\\X.SGO",L"/X.SGO",L"\\server\\X.SGO",L"OBJECT/A//B.SGO",L"WEAPON/A:stream",

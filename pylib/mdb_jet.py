@@ -422,7 +422,7 @@ def jet_archive(raw: bytes | None = None) -> tuple[bytes, bytes, Mdb, list[Surfa
     if raw is None:
         raw = _load('BOMBER501.MRAB')
     rab = rab_read(raw)
-    assert rab_write(rab) == raw, 'stock archive does not round-trip'
+    assert rab_write(rab, layout=raw) == raw, 'stock archive does not round-trip'
     entry = next(f for f in rab.files if f.name.lower() == 'bomber501.mdb')
     src = mdb_read(entry.data)
     md, surfaces, stats = build(src)
