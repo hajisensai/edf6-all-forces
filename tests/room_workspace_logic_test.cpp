@@ -72,7 +72,7 @@ void OnlineRoomAndPvpAndChat() {
     d.pvp.host=true;d.pvp.online=true;
     d.pvp.settings.enabled=true;
     d.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
-    d.pvp.settings.relations.rel[0][1]=pm::kFriend;
+    d.pvp.settings.relations.rel[0][1]=d.pvp.settings.relations.rel[1][0]=pm::kFriend;
     d.hasRoomOffer=true;
     d.chatReady=true;d.kickReady=true;
     d.chatCount=1;
@@ -123,12 +123,19 @@ void OnlineRoomAndPvpAndChat() {
     Check(v.TakeAction(&price) && price.kind==rw::ActionKind::priceScale && price.scale==2.f,"right on the price: the next step");
     Check(rw::PriceStep(5.f,1)==5.f && rw::PriceStep(0.f,-1)==0.f && rw::PriceStep(1.1f,1)==1.25f,"the steps' ends, a value between two");
 
-    // Inline PvP 7x7 custom relation matrix click flips ally -> enemy
-    const rw::Action rel=Use(v,V::kRelationId+1);
+    // One cell a pair; a press goes on: ally -> neutral -> enemy -> ally
+    const int pair=V::kRelationId+pm::kFactionCount;
+    Check(!There(v,V::kRelationId+1),"the pair's other half is not there twice");
+    const rw::Action rel=Use(v,pair);
     Check(rel.kind==rw::ActionKind::pvpChange && rel.pvp.change==crew::roompvp::Change::relation &&
-          rel.pvp.fA==0 && rel.pvp.fB==1 && rel.pvp.rel==static_cast<int>(pm::kEnemy),"7x7 PvP matrix flips relation");
+          rel.pvp.fA==1 && rel.pvp.fB==0 && rel.pvp.rel==static_cast<int>(pm::kNeutral),"ally to neutral");
+    auto& table=d.pvp.settings.relations.rel;
+    table[0][1]=table[1][0]=pm::kNeutral;
+    Check(Use(v,pair).pvp.rel==static_cast<int>(pm::kEnemy),"neutral to enemy");
+    table[0][1]=table[1][0]=pm::kEnemy;
+    Check(Use(v,pair).pvp.rel==static_cast<int>(pm::kFriend),"enemy to ally");
     d.pvp.settings.relations.preset=0;
-    Check(!There(v,V::kRelationId+1),"a ready-made preset: no table");
+    Check(!There(v,pair),"a ready-made preset: no table");
     d.pvp.settings.enabled=false;
     Check(!There(v,V::kPresetId) && !There(v,V::kFactionId),"no versus: none of its rows");
     d.pvp.settings.enabled=true;
@@ -161,7 +168,7 @@ void Guest() {
     d.pvp.host=false;d.pvp.online=true;d.pvp.settings.enabled=true;
     d.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
     v.SetData(&d);v.Open(0,0);
-    const int hosts[]={V::kSettingsId,V::kPackId,V::kVersusId,V::kPriceId,V::kPresetId,V::kRelationId+1,V::kKickId+2};
+    const int hosts[]={V::kSettingsId,V::kPackId,V::kVersusId,V::kPriceId,V::kPresetId,V::kRelationId+pm::kFactionCount,V::kKickId+2};
     for(const int id:hosts)Check(!There(v,id),"not a guest's to press");
     Check(There(v,V::kFactionId) && There(v,V::kMapId) && There(v,V::kAcceptId),"his own side is");
     static Layer b;

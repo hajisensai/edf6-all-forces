@@ -96,9 +96,12 @@ constexpr skin::Rect Faction(int i) noexcept { return Across(i,pm::kFactionCount
 constexpr skin::Rect Role(int i) noexcept { return Across(i,pm::kRoleCount,492,ui::kHit); }
 inline constexpr skin::Rect kUnit{kMx,540,kMx1,584};
 inline constexpr float kRelationY=600.f;
+inline constexpr std::uint32_t kAllyFill=0xFF1F4E82u,kFoeFill=0xFF6B2522u;   // blue, red; neither the picked green nor a danger button's edge
+// A pair of factions has one relation, both ways (pvp_match.h Relations::Valid): one cell a pair, `c` < `r`.
 constexpr skin::Rect Relation(int r,int c) noexcept {
-    const float w=84.5f,h=ui::kHit,x=kMx+104.f+(w+4.f)*static_cast<float>(c),y=kRelationY+48.f+(h+4.f)*static_cast<float>(r);
-    return skin::Rect{x,y,x+w,y+h};
+    const float h=ui::kRow,x=kMx+104.f,w=(kMx1-x-4.f*static_cast<float>(pm::kFactionCount-2))/static_cast<float>(pm::kFactionCount-1);
+    const float x0=x+(w+4.f)*static_cast<float>(c),y0=kRelationY+48.f+(h+4.f)*static_cast<float>(r-1);
+    return skin::Rect{x0,y0,x0+w,y0+h};
 }
 // The rules and 方案互传: one panel, in the middle under the versus switch or, with that open, on the right.
 struct Side { float x0,x1,rules,share; int lines; };
@@ -163,7 +166,7 @@ public:
             for(int i=0;i<pm::kRoleCount;++i)out->Add(kRoleId+i,geo::Role(i),kZoneMission,pm::RoleAllowed(d.pvp.mine.faction,i));
             if(PlaysUnit())out->Add(kUnitId,geo::kUnit,kZoneMission);
             for(int c=0;d.host && Custom() && c<pm::kFactionCount*pm::kFactionCount;++c)
-                if(c/pm::kFactionCount!=c%pm::kFactionCount)out->Add(kRelationId+c,geo::Relation(c/pm::kFactionCount,c%pm::kFactionCount),kZoneMission);
+                if(c%pm::kFactionCount<c/pm::kFactionCount)out->Add(kRelationId+c,geo::Relation(c/pm::kFactionCount,c%pm::kFactionCount),kZoneMission);
         }
         const geo::Side side=geo::SideOf(versus);
         const unsigned char zone=versus ? kZoneStart : kZoneMission;
@@ -184,7 +187,7 @@ public:
             const int r=(id-kRelationId)/pm::kFactionCount,c=(id-kRelationId)%pm::kFactionCount;
             Versus(roompvp::Change::relation);
             pending_.pvp.fA=r;pending_.pvp.fB=c;
-            pending_.pvp.rel=static_cast<int>(d.pvp.settings.relations.rel[r][c]==pm::kFriend ? pm::kEnemy : pm::kFriend);
+            pending_.pvp.rel=static_cast<int>(NextRelation(d.pvp.settings.relations.rel[r][c]));
         }
         else if(id>=kKickId)Kick(id-kKickId);
         else if(id>=kRoleId){Versus(roompvp::Change::pick);pending_.pvp.pick=roompvp::WithRole(d.pvp.mine,id-kRoleId);}
@@ -272,6 +275,10 @@ public:
     }
 
 private:
+    // 敌 -> 友 -> 中立 -> 敌.
+    static std::uint8_t NextRelation(std::uint8_t v) noexcept {
+        return static_cast<std::uint8_t>(v==pm::kEnemy ? pm::kFriend : v==pm::kFriend ? pm::kNeutral : pm::kEnemy);
+    }
     // Seven side by side: an EDF army by its number alone.
     static const wchar_t* FactionName(int f) noexcept {
         const wchar_t* name=hudtext::Tr(roompvp::FactionText(f));
@@ -400,18 +407,17 @@ private:
             return;
         }
         ui::Say(b,EDF_TR(L"阵营关系"),geo::kMx,geo::kRelationY+14.f,ui::kLabel,skin::kText,Align::left,400.f);
-        for(int r=0;r<pm::kFactionCount;++r){
-            const skin::Rect head=geo::Relation(0,r),row=geo::Relation(r,0);
-            ui::Say(b,FactionName(r),ui::MidX(head),head.y0-12.f,ui::kSmall,skin::kTextDim,Align::centre,head.W());
+        for(int r=1;r<pm::kFactionCount;++r){
+            const skin::Rect head=geo::Relation(1,r-1),row=geo::Relation(r,0);
+            ui::Say(b,FactionName(r-1),ui::MidX(head),head.y0-12.f,ui::kSmall,skin::kTextDim,Align::centre,head.W());
             ui::Say(b,FactionName(r),geo::kMx,ui::MidY(row),ui::kSmall,skin::kTextDim,Align::left,100.f);
-            for(int c=0;c<pm::kFactionCount;++c){
+            for(int c=0;c<r;++c){
                 const skin::Rect q=geo::Relation(r,c);
-                if(r==c)continue;
-                const bool ally=d.pvp.settings.relations.rel[r][c]==pm::kFriend;
-                const wchar_t* word=ally ? EDF_TR(L"盟") : EDF_TR(L"敌");
-                b.quads.Box(q,ally ? 0xC0285E38u : d.host ? 0x16FFFFFFu : 0x0AFFFFFFu);
-                if(d.host){ui::Frame(b,q,0x34FFFFFFu);ui::Hot(b,q,f.Of(kRelationId+r*pm::kFactionCount+c));}
-                ui::Say(b,word,ui::MidX(q),ui::MidY(q),ui::kLabel,skin::kText,Align::centre,q.W()-8.f);
+                const std::uint8_t v=d.pvp.settings.relations.rel[r][c];
+                b.quads.Box(q,v==pm::kFriend ? geo::kAllyFill : v==pm::kEnemy ? geo::kFoeFill : 0x16FFFFFFu);
+                if(d.host){ui::Frame(b,q,0x4CFFFFFFu);ui::Hot(b,q,f.Of(kRelationId+r*pm::kFactionCount+c));}
+                ui::Say(b,v==pm::kFriend ? EDF_TR(L"友") : v==pm::kEnemy ? EDF_TR(L"敌") : EDF_TR(L"中立"),ui::MidX(q),ui::MidY(q),ui::kLabel,
+                        v==pm::kNeutral ? skin::kTextDim : skin::kText,Align::centre,q.W()-8.f);
             }
         }
     }

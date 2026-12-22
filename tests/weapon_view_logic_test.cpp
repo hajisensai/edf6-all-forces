@@ -231,9 +231,9 @@ bool Said(const View& v,const wchar_t* part) {
 void Opening() {
     Rig r;
     Check(r.view.At().sub==0 && r.view.At().row==0,"on the player's class, slot 1");
-    Check(r.CurName()==L"鹳鸟１" && r.Cur()->equippedHere,"the cursor on the slot's weapon (its series opened)");
+    Check(r.CurName()==L"鹳鸟1" && r.Cur()->equippedHere,"the cursor on the slot's weapon (its series opened)");
     View& v=r.Built();
-    Check(v.open && Said(v,L"武器 1") && Said(v,L"鹳鸟１"),"the slot and its weapon");
+    Check(v.open && Said(v,L"武器 1") && Said(v,L"鹳鸟1"),"the slot and its weapon");
     skin::Rect hole{};
     Check(r.view.Hole(&hole) && hole.x0==ui::kStage.x0 && hole.y1<wview::geo::Slot(0,r.page.Rows(0)).y0 && v.layer[0].hole.W()>0,
           "the player's class: the model shows over his slots");
@@ -249,7 +249,7 @@ void Equipping() {
     Rig r;
     // the Stork series: 鹳鸟 header, 1, 2 (3 not owned: hidden)
     r.Tap(kDown);
-    Check(r.CurName()==L"鹳鸟２","down: the next line");
+    Check(r.CurName()==L"鹳鸟2","down: the next line");
     r.Tap(kConfirm);
     Check(r.game.equipped[0][0]==Row(L"A2"),"A on a weapon line: equipped at once");
     Check(r.Cur() && r.Cur()->equippedHere,"the cursor stays on it, marked equipped");
@@ -257,7 +257,7 @@ void Equipping() {
     r.game.cap=6;
     r.page.Refresh();
     r.Frame();
-    Check(r.Goto(L"ＰＡ－１１"),"to PA-11 (Lv8, over the cap)");
+    Check(r.Goto(L"PA-11"),"to PA-11 (Lv8, over the cap)");
     Check(Said(r.Built(),L"超过等级上限"),"a weapon that cannot be worn says why");
     Check(!r.view.Verb(r.Focus()),"nothing said of Enter");
     r.Tap(kConfirm);
@@ -265,11 +265,11 @@ void Equipping() {
     r.game.cap=-1;
     r.page.Refresh();
     r.Frame();
-    // a click on a row equips it (row 1: 鹳鸟１ under the header)
+    // a click on a row equips it (row 1: 鹳鸟1 under the header)
     r.Goto(L"鹳鸟");
     r.Click(wview::WeaponView::kRowId+r.view.At().item+1);
     Check(r.game.equipped[0][0]==Row(L"A1"),"a click on a weapon row equips it");
-    r.Goto(L"鹳鸟２");
+    r.Goto(L"鹳鸟2");
     r.Click(wview::WeaponView::kEquipId);
     Check(r.game.equipped[0][0]==Row(L"A2"),"the equip button too");
     r.h.focus.id=wview::WeaponView::kRowId+r.view.At().item;

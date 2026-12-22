@@ -8,7 +8,9 @@
 //  - What can be pressed looks it: a button, a choice, a switch has a fill and an edge; a list's rows are told by the
 //    list. What cannot be used now has no fill and a faint edge (Off).
 //  - Orange is where the focus is (armory_focus.h: one for the keys, the pad and the mouse), nowhere else: a bar at a
-//    row's left, a frame round the rest. The set's accent fills what is picked and the page's one primary button.
+//    row's left, a frame round the rest.
+//  - The bright accent with dark words is the page's primary action and nothing else; what is picked is the dark one
+//    with light words and a bright edge.
 //  - What cannot be taken back (移除, 删除, 离开, 恢复默认) is red and asks first.
 //  - Every control is at least kHit tall; its rect is what the pointer hits (Spots).
 //  - Inks: kText to read, kTextDim beside it, both at least 4.5:1 on whatever is under them (tests/armory_walk_test.cpp).
@@ -41,6 +43,8 @@ inline constexpr std::uint32_t kLineInk=0x2EFFFFFFu;      // a divider
 inline constexpr std::uint32_t kGood=0xFF7FD48Au,kBad=0xFFF08C78u,kAmber=0xFFF5B742u;
 constexpr std::uint32_t Alpha(std::uint32_t c,std::uint32_t a) noexcept { return (c&0x00FFFFFFu)|(a<<24); }
 inline std::uint32_t Accent() noexcept { return uiskin::PaletteOf(uiskin::Current().set).accent; }
+inline std::uint32_t Bright() noexcept { return uiskin::Bright(uiskin::Current().set); }
+inline std::uint32_t Picked() noexcept { return uiskin::Picked(uiskin::Current().set,uiskin::Current().bg); }
 inline std::uint32_t Base() noexcept { return uiskin::ScreenBase(uiskin::Current().bg); }
 
 constexpr skin::Rect Inset(const skin::Rect& r,float x,float y) noexcept { return skin::Rect{r.x0+x,r.y0+y,r.x1-x,r.y1-y}; }
@@ -111,10 +115,12 @@ inline void Frame(Layer& b,const skin::Rect& r,std::uint32_t c,float w=1.f) noex
 // --- what the focus and the press add ---
 using Look=focus::Look;
 inline constexpr std::uint32_t kPressed=0x30FFFFFFu;
-// Round a button, a choice, a colour: pressed lighter, focused framed (`onAccent`: the frame light, the fill may be orange).
+// Round a button, a choice, a colour: pressed lighter, focused framed (`onAccent`: the frame light and dark, the fill may be orange).
 inline void Hot(Layer& b,const skin::Rect& r,Look k,bool onAccent=false) noexcept {
     if(k.pressed)b.quads.Box(r,kPressed);
-    if(k.focus)Frame(b,r,onAccent ? skin::kText : skin::kCursor,3.f);
+    if(!k.focus)return;
+    Frame(b,r,onAccent ? skin::kText : skin::kCursor,3.f);
+    if(onAccent)Frame(b,Inset(r,3.f,3.f),kOnAccent,2.f);   // light on bright alone is hard to see
 }
 
 // --- rows ---
@@ -125,7 +131,7 @@ inline void RowFill(Layer& b,const skin::Rect& r,Look k,bool picked=false) noexc
         b.quads.Box(skin::Rect{r.x0,r.y0,r.x0+5.f,r.y1},skin::kCursor);
     }else if(picked){
         b.quads.Box(r,0x24FFFFFFu);
-        b.quads.Box(skin::Rect{r.x0,r.y0,r.x0+4.f,r.y1},Accent());
+        b.quads.Box(skin::Rect{r.x0,r.y0,r.x0+4.f,r.y1},Bright());
     }
     if(k.pressed)b.quads.Box(r,0x18FFFFFFu);
 }
@@ -134,11 +140,11 @@ inline void Mark(Layer& b,float cx,float cy,std::uint32_t c=skin::kText,float s=
     b.quads.Add(cx,cy-s,cx+s,cy,cx-s,cy,cx,cy+s,c,c,c,c);
 }
 
-// --- tabs: words, the one shown under a light line ---
+// --- tabs: words, the one shown filled over a bright line ---
 inline void Tab(Layer& b,const skin::Rect& r,const wchar_t* text,bool on,Look k,float size=kBody) noexcept {
-    if(on)b.quads.Box(r,0x1CFFFFFFu);
+    if(on)b.quads.Box(r,Picked());
     Say(b,text,MidX(r),MidY(r),size,on ? skin::kText : skin::kTextDim,Align::centre,r.W()-12.f);
-    if(on)b.quads.Box(skin::Rect{r.x0,r.y1-4.f,r.x1,r.y1},skin::kText);
+    if(on)b.quads.Box(skin::Rect{r.x0,r.y1-4.f,r.x1,r.y1},Bright());
     Hot(b,r,k);
 }
 
@@ -147,7 +153,7 @@ enum class Kind : std::uint8_t { primary,ghost,danger };
 inline void Button(Layer& b,const skin::Rect& r,const wchar_t* text,Kind kind,Look k={},bool usable=true,float size=kLabel) noexcept {
     std::uint32_t ink=skin::kText;
     if(!usable){Frame(b,r,0x20FFFFFFu);ink=kOff;}
-    else if(kind==Kind::primary){b.quads.Box(r,Accent());ink=kOnAccent;}
+    else if(kind==Kind::primary){b.quads.Box(r,Bright());ink=kOnAccent;}
     else if(kind==Kind::danger){b.quads.Box(r,Alpha(kBad,0x22));Frame(b,r,Alpha(kBad,0x90));ink=kBad;}
     else{b.quads.Box(r,0x1EFFFFFFu);Frame(b,r,0x4CFFFFFFu);}
     if(usable)Hot(b,r,k,kind==Kind::primary);
@@ -160,13 +166,13 @@ inline float SizeFor(const wchar_t* text,float size,float room) noexcept {
     for(const wchar_t* c=text ? text : L"";*c;++c)w+=*c>=0x2E80 ? 1.f : 0.56f;
     return w*size>room && size>kSmall ? kSmall : size;
 }
-// One of several: the picked one filled.
+// One of several: the picked one filled, bright at the edge.
 inline void Chip(Layer& b,const skin::Rect& r,const wchar_t* text,bool on,Look k={},float size=kLabel,bool usable=true) noexcept {
-    if(on)b.quads.Box(r,usable ? Accent() : Alpha(Accent(),0x90));
+    if(on){b.quads.Box(r,Picked());if(usable)Frame(b,r,Bright(),2.f);}
     else if(usable){b.quads.Box(r,0x16FFFFFFu);Frame(b,r,0x34FFFFFFu);}
     else Frame(b,r,0x18FFFFFFu);
-    if(usable)Hot(b,r,k,on);
-    Say(b,text,MidX(r),MidY(r),SizeFor(text,size,r.W()-10.f),on ? kOnAccent : usable ? skin::kText : kOff,Align::centre,r.W()-10.f);
+    if(usable)Hot(b,r,k);
+    Say(b,text,MidX(r),MidY(r),SizeFor(text,size,r.W()-10.f),on || usable ? skin::kText : kOff,Align::centre,r.W()-10.f);
 }
 // On or off: a box ticked.
 inline void Toggle(Layer& b,const skin::Rect& r,const wchar_t* text,bool on,Look k={},float size=kLabel) noexcept {

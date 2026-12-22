@@ -375,11 +375,12 @@ void Badges() {
 
 void Specs() {
     // 格式与 0xD9B80 相同：小数按大小取位数，整数四舍五入，60/值，精度等级。
-    Check(FormatSpecParam(Arr(123.4f,0))==L"123.4" && FormatSpecParam(Arr(0.5f,0))==L"0.50" &&
-          FormatSpecParam(Arr(0.05f,0))==L"0.050","decimals by size");
-    Check(FormatSpecParam(Arr(-2.0f,0))==L"-2.000","negative stays %.3f (the stock compares 0.1 <= v)");
+    Check(FormatSpecParam(Arr(123.4f,0))==L"123.4" && FormatSpecParam(Arr(0.5f,0))==L"0.5" &&
+          FormatSpecParam(Arr(0.05f,0))==L"0.05","decimals by size, no zeros at the end");
+    Check(FormatSpecParam(Arr(120.f,0))==L"120" && FormatSpecParam(Arr(100.f,0))==L"100" && FormatSpecParam(Arr(0.f,0))==L"0" && FormatSpecParam(Arr(1.5f,0))==L"1.5","whole numbers stay whole");
+    Check(FormatSpecParam(Arr(-2.0f,0))==L"-2","negative: no empty decimals either");
     Check(FormatSpecParam(Arr(2.5f,0,0,false))==L"3" && FormatSpecParam(Arr(-2.5f,0,0,false))==L"-3","round half away");
-    Check(FormatSpecParam(Arr(6.0f,1,6))==L"10.0" && FormatSpecParam(Arr(240.4f,1,7))==L"0.25","60/value");
+    Check(FormatSpecParam(Arr(6.0f,1,6))==L"10" && FormatSpecParam(Arr(240.4f,1,7))==L"0.25","60/value");
     Check(FormatSpecParam(Arr(0.0f,1,3))==L"S++" && FormatSpecParam(Arr(0.0005f,1,3))==L"S+" &&
           FormatSpecParam(Arr(0.12f,1,3))==L"C+" && FormatSpecParam(Arr(1.0e8f,1,3))==L"Z","rank upper_bound");
     Check(FormatSpecLine(Spec(L"Damage",L"$0 x $1",{Arr(10,0,0,false),Arr(3,0,0,false)}))==L"10 x 3","$n");
@@ -395,7 +396,7 @@ void Specs() {
                           Spec(L"Ammo",L"$0",{Arr(30,0,0,false)}),Spec(L"New",L"$0",{Arr(5,0)})};
     const auto d=CompareSpecs(&had,&want);
     Check(d.size()==5,"candidate lines, then the equipped-only one");
-    Check(d[0].label==L"Reload" && d[0].better==1 && *d[0].equipped==L"2.0" && *d[0].candidate==L"1.5","lower is better");
+    Check(d[0].label==L"Reload" && d[0].better==1 && *d[0].equipped==L"2" && *d[0].candidate==L"1.5","lower is better");
     Check(d[1].label==L"Damage" && d[1].better==-1,"higher is better");
     Check(d[2].better==0,"equal");
     Check(d[3].label==L"New" && !d[3].equipped && d[3].better==0,"candidate only");

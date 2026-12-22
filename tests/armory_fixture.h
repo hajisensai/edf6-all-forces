@@ -216,6 +216,8 @@ struct Page {
         room.weaponLimit=true;room.panel=&panel;room.hasRoomOffer=true;room.chatReady=room.kickReady=true;
         room.pvp.host=room.pvp.online=true;room.pvp.settings.enabled=true;
         room.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
+        const auto pair=[this](int a,int b,int v){ room.pvp.settings.relations.rel[a][b]=room.pvp.settings.relations.rel[b][a]=static_cast<std::uint8_t>(v); };
+        pair(0,1,pm::kFriend);pair(2,3,pm::kFriend);pair(4,5,pm::kNeutral);pair(5,6,pm::kNeutral);
         room.pvp.count=7;
         for(int i=0;i<7;++i){
             auto& l=room.pvp.lines[i];

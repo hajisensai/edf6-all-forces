@@ -35,6 +35,23 @@ inline void CopyText(wchar_t* to,std::size_t cap,const wchar_t* from) noexcept {
     to[i]=0;
 }
 
+// How a name out of the game's tables is shown: its full-width letters, digits and the signs between them half as wide,
+// the full-width space too ("ＰＡ－１１" is "PA-11"). The Chinese punctuation stays. Only for the screen: what is stored, sent
+// and searched is the name as it is (the search folds both: weapon_list_logic.h).
+constexpr wchar_t HalfWidth(wchar_t c) noexcept {
+    if(c==0x3000)return L' ';
+    if((c>=0xFF10 && c<=0xFF19) || (c>=0xFF21 && c<=0xFF3A) || (c>=0xFF41 && c<=0xFF5A))return static_cast<wchar_t>(c-0xFEE0);
+    switch(c){
+    case 0xFF03: case 0xFF05: case 0xFF06: case 0xFF0A: case 0xFF0B: case 0xFF0D: case 0xFF0E: case 0xFF0F: case 0xFF1D: case 0xFF3F:   // # % & * + - . / = _
+        return static_cast<wchar_t>(c-0xFEE0);
+    default:return c;
+    }
+}
+inline void CopyShown(wchar_t* to,std::size_t cap,const wchar_t* from) noexcept {
+    CopyText(to,cap,from);
+    for(std::size_t i=0;i<cap && to[i];++i)to[i]=HalfWidth(to[i]);
+}
+
 // A line of a column: the label, optionally a value (details: drawn right, with arrows when the field steps).
 struct Line {
     wchar_t label[kTextMost]{};
@@ -61,6 +78,7 @@ struct Text {
     Align align=Align::left;
     bool bold=false;
     bool mid=false;            // y is the line's middle, not its top
+    bool goesOn=false;         // the next row of the text before it (SayWrapped): one font for all of them
     std::int16_t yieldTo=-1;
     float gap=0,size2=0;
     float rowY[2]{};
@@ -136,7 +154,8 @@ private:
                 if(len>=armory::kTextMost)len=armory::kTextMost-1;
                 for(std::size_t i=0;i<len;++i)line[i]=p[i];
                 line[len]=0;
-                to->Say(line,x,y+lineStep*static_cast<float>(rows),size,argb,Align::left,bold,maxW);
+                const int at=to->Say(line,x,y+lineStep*static_cast<float>(rows),size,argb,Align::left,bold,maxW);
+                if(at>0 && p!=s)to->texts[at].goesOn=true;
             }
             ++rows;
             p=end;

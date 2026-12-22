@@ -467,7 +467,7 @@ private:
             b.quads.Box(r,0xF4141A20u);
             ui::Button(b,r,nullptr,ui::Kind::ghost,f.Of(kCalloutId+k));
             wchar_t t[ar::kTextMost];
-            if(mech)ar::CopyText(t,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,s[k].row));
+            if(mech)ar::CopyShown(t,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,s[k].row));
             else detail::Put(t,L"%ls \x00D7%d",roomdialog::StoreName(u->vehicle.store[s[k].row-1]),kRoundCounts[u->vehicle.rounds[s[k].row-1]&0xF]);
             ui::Say(b,t,r.x0+12.f,ui::MidY(r),ui::kSmall,skin::kText,ar::Align::left,r.W()-24.f);
         }

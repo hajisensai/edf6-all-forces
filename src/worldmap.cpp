@@ -2379,11 +2379,11 @@ void Pill(ml::Box b,uiskin::State st,bool accentBar=false) noexcept {
     std::uint32_t fill=0, edge=pal.rowEdge;
     switch(st) {
     case uiskin::State::focus:
-        fill=(pal.accent&0x00FFFFFFu)|0xD4000000u;
-        edge=uiskin::kCursorBar;
+        fill=uiskin::Picked(drawn.theme.set,drawn.theme.bg);
+        edge=uiskin::Bright(drawn.theme.set);
         break;
     case uiskin::State::press:
-        fill=(pal.accent&0x00FFFFFFu)|0xEC000000u;
+        fill=uiskin::Picked(drawn.theme.set,drawn.theme.bg);
         edge=pal.panelEdge;
         break;
     case uiskin::State::disable:
@@ -2397,7 +2397,7 @@ void Pill(ml::Box b,uiskin::State st,bool accentBar=false) noexcept {
     }
     Frame(b,fill,hover ? kInk : edge,hover ? 2.f : 1.f);
     if(Held(b))renderer->Rect(b.x0,b.y0,b.x1,b.y1,0x80000000u);
-    if(accentBar)renderer->Rect(b.x0+2.f,b.y1-3.f,b.x1-2.f,b.y1,uiskin::kCursorBar);
+    if(accentBar)renderer->Rect(b.x0+2.f,b.y1-3.f,b.x1-2.f,b.y1,uiskin::Bright(drawn.theme.set));
 }
 void Button(ml::Box b,uiskin::State st) noexcept { Pill(b,st,st==uiskin::State::focus); }
 // A list row: the cell, plus clean highlight bar (no right-end dark notch covering medal pips).
@@ -2841,8 +2841,13 @@ void DrawSide() noexcept {
     }
     const ml::Box& go=ml::kLaunchButton;
     const bool can=d.canLaunch;
-    Button(go,can ? uiskin::State::focus : uiskin::State::disable);
-    Flat(hudtext::Tr(hudtext::Tx::mapGo),(go.x0+go.x1)*0.5f,go.y0+17.f,26.f,true,can ? kInk : Dim(kInk),
+    Button(go,can ? uiskin::State::normal : uiskin::State::disable);
+    if(can){   // the page's one primary action: bright, dark words (src/armory_ui.h Kind::primary)
+        renderer->Rect(go.x0,go.y0,go.x1,go.y1,uiskin::Bright(drawn.theme.set));
+        if(Lit(go))Frame(go,0,kInk,3.f);
+        if(Held(go))renderer->Rect(go.x0,go.y0,go.x1,go.y1,0x30FFFFFFu);
+    }
+    Flat(hudtext::Tr(hudtext::Tx::mapGo),(go.x0+go.x1)*0.5f,go.y0+17.f,26.f,true,can ? 0xFF0A0806u : Dim(kInk),
          uitext::Align::centre,go.x1-go.x0-16.f);
 }
 

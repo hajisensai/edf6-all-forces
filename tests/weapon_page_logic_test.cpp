@@ -212,10 +212,10 @@ void Basics() {
     r.page.Refresh();
     Line row;
     r.page.RowLine(0,0,&row);
-    Check(std::wcscmp(row.label,L"槽位 1")==0 && std::wcscmp(row.value,L"鹳鸟１")==0,"slot line: number and equipped");
+    Check(std::wcscmp(row.label,L"槽位 1")==0 && std::wcscmp(row.value,L"鹳鸟1")==0,"slot line: number and equipped");
     r.page.RowLine(0,2,&row);
     Check(std::wcscmp(row.value,L"（空）")==0,"empty slot");
-    Check(r.page.Equipped(0,0)==Row(L"A1") && r.page.EquippedName(0,0)==L"鹳鸟１" && r.page.EquippedName(0,2).empty(),
+    Check(r.page.Equipped(0,0)==Row(L"A1") && r.page.EquippedName(0,0)==L"鹳鸟1" && r.page.EquippedName(0,2).empty(),
           "equipped row and name");
     // 打开时光标在槽 1 的装备上：Stork 系列展开，光标在成员 A1
     const wlist::Line* c=r.Cur();
@@ -224,7 +224,7 @@ void Basics() {
     Check(lines[0].kind==wlist::LineKind::series && lines[0].expanded && lines[0].equippedHere,"series open, marked equipped");
     Check(lines[0].owned==2 && lines[0].shown==2 && lines[0].levelMin==5 && lines[0].levelMax==10,
           "series: owned count and level range");
-    Check(r.page.NameOf(lines[0])==L"鹳鸟" && r.page.NameOf(lines[1])==L"鹳鸟１" && r.page.LevelOf(lines[1])==5,
+    Check(r.page.NameOf(lines[0])==L"鹳鸟" && r.page.NameOf(lines[1])==L"鹳鸟1" && r.page.LevelOf(lines[1])==5,
           "line name and level");
     Check(r.Count()==1+2+1+1+1+1,"Stork(2 owned) + PA-11 + Goliath + Slade + Blazer");
     // 折叠：光标到系列行，确认
@@ -295,6 +295,13 @@ void CategoriesSourcesSearch() {
     r.Type(L"ｐａ");
     r.Settle();
     Check(r.page.Search()==L"ｐａ" && r.Count()==1,"search: full-width folded");
+    r.Tap(kBackspace);r.Tap(kBackspace);
+    r.Type(L"pa-11");
+    r.Settle();
+    Check(r.Count()==1,"search: the half-width writing finds the full-width name");
+    for(int i=0;i<5;++i)r.Tap(kBackspace);
+    r.Type(L"ｐａ");
+    r.Settle();
     const int before=r.pos.item;
     const bool took=r.Tap(kDown) || r.Tap(kAltNext) || r.Tap(kJumpNext);
     Check(!took && r.page.Typing() && r.pos.item==before && r.page.Category()==-1,"other keys idle while typing");
@@ -323,7 +330,7 @@ void CategoriesSourcesSearch() {
 
 void Jump() {
     Rig r;
-    // 顶层首字（zhCN）：鹳 Ｐ->p 歌 史 火；排序后循环
+    // 顶层首字（zhCN）：鹳 P->p 歌 史 火；排序后循环
     std::set<int> seen;
     for(int i=0;i<8;++i){
         Check(r.Tap(kJumpNext),"jump key taken");
@@ -351,11 +358,11 @@ void Equipping() {
     // 说明栏属性对比：候选的行序，标签配对，只在装着那把里有的接在后面。
     const std::vector<wlist::SpecDiff> d=r.page.Compare(r.pos);
     Check(d.size()==3 && d[0].label==L"Reload" && d[1].label==L"Damage" && d[2].label==L"Zoom","spec rows in candidate order");
-    Check(d[0].equipped && *d[0].equipped==L"2.0" && d[0].candidate && *d[0].candidate==L"1.5" && d[0].better==1,
+    Check(d[0].equipped && *d[0].equipped==L"2" && d[0].candidate && *d[0].candidate==L"1.5" && d[0].better==1,
           "reload: better");
-    Check(d[1].equipped && *d[1].equipped==L"100.0" && d[1].candidate && *d[1].candidate==L"90.0" && d[1].better==-1,
+    Check(d[1].equipped && *d[1].equipped==L"100" && d[1].candidate && *d[1].candidate==L"90" && d[1].better==-1,
           "damage: worse");
-    Check(!d[2].equipped && d[2].candidate && *d[2].candidate==L"2.0" && d[2].better==0,"candidate-only row");
+    Check(!d[2].equipped && d[2].candidate && *d[2].candidate==L"2" && d[2].better==0,"candidate-only row");
     const int reads=r.game.specReads;
     for(int i=0;i<10;++i)r.page.Compare(r.pos);
     Check(reads>=2 && r.game.specReads==reads,"each row's spec read once (cached)");
@@ -368,7 +375,7 @@ void Equipping() {
     Check(r.game.equipped[0][0]==Row(L"B1"),"written at once");
     Line row;
     r.page.RowLine(0,0,&row);
-    Check(std::wcscmp(row.value,L"ＰＡ－１１")==0,"slot line follows");
+    Check(std::wcscmp(row.value,L"PA-11")==0,"slot line follows");
     Check(r.Cur() && r.Cur()->row==Row(L"B1") && r.Cur()->equippedHere,"cursor stays, marked equipped");
     bool same=true;
     for(const wlist::SpecDiff& x:r.page.Compare(r.pos))same=same && x.better==0;

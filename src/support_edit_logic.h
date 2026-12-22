@@ -523,7 +523,7 @@ public:
         }
         case It::mech:
             ar::CopyText(out->label,ar::kTextMost,roomdialog::PartsRowName(u->body,it.row));
-            ar::CopyText(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
+            ar::CopyShown(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
             break;
         case It::crew:{
             wchar_t name[ar::kTextMost];
@@ -573,7 +573,7 @@ public:
         }
         case It::mech:
             ar::CopyText(out->label,ar::kTextMost,roomdialog::PartsRowName(u->body,it.row));out->steps=true;
-            ar::CopyText(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
+            ar::CopyShown(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
             break;
         case It::crew:
             out->steps=true;
@@ -670,7 +670,7 @@ public:
                     c.usable=c.current || Has(u->body,c.value);
                     if(!c.usable)ar::CopyText(c.note,ar::kTextMost,EDF_TR(L"未持有"));
                 }else if(c.value<0){
-                    ar::CopyText(c.name,ar::kTextMost,roomdialog::PartsValueName(own,it.row));
+                    ar::CopyShown(c.name,ar::kTextMost,roomdialog::PartsValueName(own,it.row));
                     if(comes>=0)ar::CopyText(c.note,ar::kTextMost,EDF_TR(L"原装"));
                 }
                 else{
@@ -771,7 +771,7 @@ private:
     bool Has(VehicleBody body,int request) const noexcept { return !model->env.hasRequest || model->env.hasRequest(body,request); }
     static void CopyLabel(wchar_t* out,VehicleBody body,int row,int value) noexcept {
         const wchar_t* s=rm::PartsValueLabel(body,row,value,static_cast<int>(hudtext::InUse()));
-        ar::CopyText(out,ar::kTextMost,s ? s : L"?");
+        ar::CopyShown(out,ar::kTextMost,s ? s : L"?");
     }
 };
 

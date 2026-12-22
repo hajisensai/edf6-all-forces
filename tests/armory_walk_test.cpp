@@ -236,7 +236,7 @@ void Fires(const Scene& s) {
         for(int q=0;q<l.quads.n;++q){
             const auto& c=l.quads.q[q];
             const bool in=c.xy[0][0]>=a.r.x0-1 && c.xy[0][1]>=a.r.y0-1 && c.xy[3][0]<=a.r.x1+1 && c.xy[3][1]<=a.r.y1+1;
-            inForce=inForce || (in && (c.argb[0]==ui::Accent() || c.argb[0]==skin::kText));
+            inForce=inForce || (in && (c.argb[0]==ui::Picked() || c.argb[0]==ui::Bright() || c.argb[0]==skin::kText));
         }
         for(int t=0;t<l.nt;++t)inForce=inForce || (l.texts[t].s[0]==L'\x25C6' && a.r.Contains(l.texts[t].x,l.texts[t].y));
         Check(did || inForce,"dead",who+" does nothing and does not look chosen");
@@ -520,6 +520,45 @@ void Inks() {
     Check(off>=3.0,"inks","what cannot be used is too faint: "+std::to_string(off));
     Check(dim>=4.5 && dim/off>=1.4,"inks","not chosen "+std::to_string(dim)+" and not usable "+std::to_string(off)+" look alike");
 }
+// 主操作和「已选中」：各自的字都看得清，两种底一眼分得开；三套配色、四种底色都算。
+void Fills() {
+    namespace sk=crew::uiskin;
+    for(int set=0;set<sk::kSets;++set)
+        for(int bg=0;bg<4;++bg){
+            const std::string who="set "+std::to_string(set)+" bg "+std::to_string(bg)+": ";
+            const ck::Rgb go=ck::Of(sk::Bright(set)),on=ck::Of(sk::Picked(set,bg)),base=ck::Of(sk::ScreenBase(bg));
+            const double a=ck::Contrast(ck::Of(ui::kOnAccent),go),b=ck::Contrast(ck::Of(skin::kText),on);
+            Check(a>=4.5,"fills",who+"the primary's words "+std::to_string(a));
+            Check(b>=4.5,"fills",who+"the picked one's words "+std::to_string(b));
+            Check(ck::Contrast(go,on)>=2.0,"fills",who+"primary and picked look alike "+std::to_string(ck::Contrast(go,on)));
+            Check(ck::Contrast(go,base)>=3.0,"fills",who+"the picked one's edge does not show");
+        }
+}
+// 亮底只给主操作；武器和部件的名字没有全角字母、数字、空格；属性没有多余的 .0。
+void OneLook(const Scene& s) {
+    Draw();
+    const focus::Spots all=Spots();
+    const ar::Layer& l=Shown();
+    int primary=0;
+    for(int i=0;i<all.n;++i)
+        for(int q=0;q<l.quads.n;++q){
+            const auto& c=l.quads.q[q];
+            if(c.argb[0]!=ui::Bright() || std::fabs(c.xy[0][0]-all.s[i].r.x0)>1 || std::fabs(c.xy[0][1]-all.s[i].r.y0)>1 || std::fabs(c.xy[3][0]-all.s[i].r.x1)>1 || std::fabs(c.xy[3][1]-all.s[i].r.y1)>1)continue;
+            ++primary;
+            const int id=all.s[i].id;
+            const bool popup=page.h.screen.popup!=ar::Popup::none;
+            Check(popup || id==nav::kPrimaryId || (page.h.drawer==nav::kWeapons && id==ar::wview::WeaponView::kEquipId) || (page.h.drawer==nav::kRoom && id==rwv::kJoinId),
+                  "primary",Title(s,0)+"#"+std::to_string(id)+" is filled like the primary action");
+        }
+    Check(primary<=2,"primary",Title(s,0)+std::to_string(primary)+" of them");
+    for(int i=0;i<l.nt;++i){
+        const wchar_t* t=l.texts[i].s;
+        bool wide=false;
+        for(const wchar_t* p=t;*p;++p)wide=wide || (*p!=0xFF0B && ar::HalfWidth(*p)!=*p);   // ＋ is the add buttons' own sign
+        Check(!wide,"wide",Title(s,0)+ck::Utf8(t));
+        Check(!std::wcsstr(t,L".0 ") && !(std::wcslen(t)>2 && !std::wcscmp(t+std::wcslen(t)-2,L".0")),"decimals",Title(s,0)+ck::Utf8(t));
+    }
+}
 // 没有可撤回的：没有撤回按钮。
 void NoUndo() {
     Fresh(false,nav::kWeapons);
@@ -541,6 +580,7 @@ int main(int argc,char** argv) {
     }
     i18n::Use(i18n::kSource);page.Words();
     each([](const Scene& s){ Resolutions(s); });
+    each([](const Scene& s){ OneLook(s); });
     each([](const Scene& s){ Reach(s,false); });
     each([](const Scene& s){ Reach(s,true); });
     each([](const Scene& s){ Fires(s); });
@@ -550,7 +590,7 @@ int main(int argc,char** argv) {
     each([](const Scene& s){ DragIsNotClick(s); });
     each([](const Scene& s){ HintsWork(s); });
     each([](const Scene& s){ HoldRepeats(s); });
-    if(only.empty()){OneLevelBack();ComesBack();Typing();DeviceFollows();Inks();NoUndo();Monkey();}
+    if(only.empty()){OneLevelBack();ComesBack();Typing();DeviceFollows();Inks();Fills();NoUndo();Monkey();}
     std::printf("armory_walk_test: %d checks, %d failures\n",checks,failures);
     for(const auto& t:tally)std::printf("  %-12s %d\n",t.first.c_str(),t.second);
     return failures ? 1 : 0;

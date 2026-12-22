@@ -242,10 +242,10 @@ public:
     void StartTyping() noexcept { typing_=true; }
     void ClearSearch() noexcept { typing_=false; if(!search_.empty()){search_.clear();++gen_;} }
     std::vector<wlist::SpecDiff> Compare(const Pos& p) const { return Diffs(p); }
-    // 行的名字（系列行是系列名），不带列表的标记。
+    // 行的名字（系列行是系列名），不带列表的标记；名字都是显示用的半角写法。
     std::wstring NameOf(const wlist::Line& ln) const {
         if(!Ready())return {};
-        return std::wstring(ln.kind==wlist::LineKind::series
+        return Shown(ln.kind==wlist::LineKind::series
             ? catalog_->series[ln.series].Label(texts_->lang,catalog_->entries)
             : catalog_->entries[ln.entry].Name(texts_->lang));
     }
@@ -256,7 +256,7 @@ public:
         if(!Ready() || ln.series>=catalog_->series.size() || cls<0 || cls>=kClasses || !have_[cls])return out;
         for(const std::uint32_t i:catalog_->series[ln.series].entries){
             const wlist::Entry& e=catalog_->entries[i];
-            if(e.row>=0)out.push_back({std::wstring(e.Name(texts_->lang)),e.level,loadout_[cls].owned && loadout_[cls].owned(e.row)});
+            if(e.row>=0)out.push_back({Shown(e.Name(texts_->lang)),e.level,loadout_[cls].owned && loadout_[cls].owned(e.row)});
         }
         return out;
     }
@@ -265,7 +265,7 @@ public:
     std::wstring EquippedName(int cls,int slot) const {
         const int r=Equipped(cls,slot);
         const wlist::Entry* e=r>=0 && Ready() ? catalog_->ByRow(r) : nullptr;
-        return e ? std::wstring(e->Name(texts_->lang)) : std::wstring();
+        return e ? Shown(e->Name(texts_->lang)) : std::wstring();
     }
     const Texts* Words() const noexcept { return texts_; }
     bool Loaded() const noexcept { return Ready(); }
@@ -306,9 +306,14 @@ private:
 
     bool Ready() const noexcept { return game_ && catalog_ && texts_ && game_->Ready(); }
 
+    static std::wstring Shown(std::wstring_view s) {
+        std::wstring out(s);
+        for(wchar_t& c:out)c=HalfWidth(c);
+        return out;
+    }
     static void CopyName(wchar_t* to,std::wstring_view s) noexcept {
         std::size_t i=0;
-        for(;i+1<kTextMost && i<s.size();++i)to[i]=s[i];
+        for(;i+1<kTextMost && i<s.size();++i)to[i]=HalfWidth(s[i]);
         to[i]=0;
     }
     const std::vector<wlist::Line>& LinesOf(const Pos& p) const {

@@ -224,7 +224,7 @@ public:
         const int slots=Slots();
         const std::vector<wlist::Line> lines=slots>0 ? page_->Lines(pos_) : std::vector<wlist::Line>{};
         const wlist::Line* ln=pos_.item>=0 && pos_.item<static_cast<int>(lines.size()) ? &lines[static_cast<std::size_t>(pos_.item)] : nullptr;
-        DrawStage(b,t,slots,ln,f);
+        DrawStage(b,t,slots,f);
         if(slots<=0){
             ui::Say(b,page_->Loaded() ? t.noWeapons : t.notReady,geo::kX0,ui::kY0+20.f,ui::kBody,skin::kTextDim,Align::left,geo::kX1-geo::kX0);
             return;
@@ -302,21 +302,19 @@ private:
         const wchar_t* r=page_->Words()->verdict[static_cast<int>(ln.verdict)];
         return r && r[0] ? r : L"!";
     }
-    void DrawStage(Layer& b,const wpage::Texts& t,int slots,const wlist::Line* ln,const focus::Focus& f) const {
+    void DrawStage(Layer& b,const wpage::Texts& t,int slots,const focus::Focus& f) const {
         const bool shown=Hole(nullptr);
         view_.Draw(b,shown,preview_ && slots>0 ? t.previewOther : L"");
         if(slots<=0)return;
-        const std::wstring name=ln && ln->kind!=wlist::LineKind::series ? page_->NameOf(*ln) : page_->EquippedName(pos_.sub,pos_.row);
         wchar_t slot[kTextMost]{};
         SlotName(pos_.row,slot);
-        view_.Title(b,name.empty() ? t.empty : name.c_str(),slot);
+        view_.Title(b,slot,page_->SubName(pos_.sub));   // the weapon is named on the right
         if(shown)view_.DrawCameras(b,f,kCameraId);
         for(int i=0;i<slots;++i){
             const skin::Rect r=geo::Slot(i,slots);
             const bool on=i==pos_.row;
-            b.quads.Box(r,on ? 0x2CFFFFFFu : 0x12FFFFFFu);
-            ui::Frame(b,r,0x34FFFFFFu);
-            if(on)b.quads.Box(skin::Rect{r.x0,r.y1-4.f,r.x1,r.y1},ui::Accent());
+            b.quads.Box(r,on ? ui::Picked() : 0x12FFFFFFu);
+            ui::Frame(b,r,on ? ui::Bright() : 0x34FFFFFFu,on ? 2.f : 1.f);
             Line l;
             page_->RowLine(pos_.sub,i,&l);
             ui::Say(b,l.label,r.x0+14.f,r.y0+22.f,ui::kSmall,skin::kTextDim,Align::left,r.W()-28.f);

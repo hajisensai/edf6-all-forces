@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1130
+inline constexpr Entry kPack_en[]={   // en: 1131
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -57,8 +57,8 @@ inline constexpr Entry kPack_en[]={   // en: 1130
     {0x09EFE1C0561B7350ull,L"Could not load rescue crew weapons"},   // 救援机组的武器无法载入
     {0x0A15B97A080E9921ull,L"Unknown engine: "},   // 未知的引擎：
     {0x0A9C0902C948BDABull,L"Forward airfield repairs and rearming complete."},   // 前线机场装填与维修完成！
+    {0x0ADD6D07B72F77DBull,L"Ally"},   // 友
     {0x0AF471CBB53C40D3ull,L"Target or abilities changed. Select again."},   // 目标或技能列表已变化，请重新选择
-    {0x0B065007B7524BA8ull,L"Ally"},   // 盟
     {0x0B5877330542916Aull,L"Step Forward"},   // 向前踏步
     {0x0B5F4B332C850A95ull,L"Support preload failed. Restart the game."},   // 本进程因支援资源预载异常已停止生成，请重启游戏
     {0x0C0336F11EE2BC6Eull,L"Light Truck·Crewed"},   // 民用轻卡·有人
@@ -300,6 +300,7 @@ inline constexpr Entry kPack_en[]={   // en: 1130
     {0x45505A6E7ABE2075ull,L"Native control available"},   // 可使用该单位的原生操控
     {0x455E91CA11A7EB8Bull,L"Heavy Cosmonaut (Machine Gun)"},   // 重装航天员（重机枪）
     {0x45E1571A82950C23ull,L"Annihilation Cannon"},   // 歼灭炮
+    {0x4609B38F094237E3ull,L"Neutral"},   // 中立
     {0x466437F7F2583E74ull,L"Shotgun"},   // 霰弹
     {0x46DAC4161CA69791ull,L"Engine does not match vehicle type: "},   // 引擎不是这一类载具的：
     {0x46FAD916FCE1222Eull,L"Arsenal Bird"},   // 武库鸟
@@ -1135,7 +1136,7 @@ inline constexpr Entry kPack_en[]={   // en: 1130
     {0xFFC35BDEA71D655Dull,L"Support Aircraft"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1130
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1189,8 +1190,8 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1130
     {0x09EFE1C0561B7350ull,L"救援機組的武器無法載入"},   // 救援机组的武器无法载入
     {0x0A15B97A080E9921ull,L"未知的引擎："},   // 未知的引擎：
     {0x0A9C0902C948BDABull,L"前線機場裝填與維修完成！"},   // 前线机场装填与维修完成！
+    {0x0ADD6D07B72F77DBull,L"友"},   // 友
     {0x0AF471CBB53C40D3ull,L"目標或技能列表已變化，請重新選擇"},   // 目标或技能列表已变化，请重新选择
-    {0x0B065007B7524BA8ull,L"盟"},   // 盟
     {0x0B5877330542916Aull,L"向前踏步"},   // 向前踏步
     {0x0B5F4B332C850A95ull,L"本程序因支援資源預載異常已停止生成，請重啟遊戲"},   // 本进程因支援资源预载异常已停止生成，请重启游戏
     {0x0C0336F11EE2BC6Eull,L"民用輕卡·有人"},   // 民用轻卡·有人
@@ -1432,6 +1433,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1130
     {0x45505A6E7ABE2075ull,L"可使用該單位的原生操控"},   // 可使用该单位的原生操控
     {0x455E91CA11A7EB8Bull,L"重灌航天員（重機槍）"},   // 重装航天员（重机枪）
     {0x45E1571A82950C23ull,L"殲滅炮"},   // 歼灭炮
+    {0x4609B38F094237E3ull,L"中立"},   // 中立
     {0x466437F7F2583E74ull,L"霰彈"},   // 霰弹
     {0x46DAC4161CA69791ull,L"引擎不是這一類載具的："},   // 引擎不是这一类载具的：
     {0x46FAD916FCE1222Eull,L"武庫鳥"},   // 武库鸟
@@ -2267,7 +2269,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1130
     {0xFFC35BDEA71D655Dull,L"支援飛機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1130
+inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2321,8 +2323,8 @@ inline constexpr Entry kPack_ja[]={   // ja: 1130
     {0x09EFE1C0561B7350ull,L"救援クルーの武器を読み込めません"},   // 救援机组的武器无法载入
     {0x0A15B97A080E9921ull,L"不明なエンジン："},   // 未知的引擎：
     {0x0A9C0902C948BDABull,L"前線飛行場の装填と整備が完了しました！"},   // 前线机场装填与维修完成！
+    {0x0ADD6D07B72F77DBull,L"味方"},   // 友
     {0x0AF471CBB53C40D3ull,L"目標またはスキル一覧が変化しました。選び直してください"},   // 目标或技能列表已变化，请重新选择
-    {0x0B065007B7524BA8ull,L"同盟"},   // 盟
     {0x0B5877330542916Aull,L"前へ踏み込み"},   // 向前踏步
     {0x0B5F4B332C850A95ull,L"支援リソースの事前読み込みで異常が発生したため、このプロセスでは生成を停止しました。ゲームを再起動してください"},   // 本进程因支援资源预载异常已停止生成，请重启游戏
     {0x0C0336F11EE2BC6Eull,L"民間軽トラック·有人"},   // 民用轻卡·有人
@@ -2564,6 +2566,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1130
     {0x45505A6E7ABE2075ull,L"このユニットのネイティブ操作が使用できます"},   // 可使用该单位的原生操控
     {0x455E91CA11A7EB8Bull,L"重装コスモノーツ（重機関銃）"},   // 重装航天员（重机枪）
     {0x45E1571A82950C23ull,L"殲滅砲"},   // 歼灭炮
+    {0x4609B38F094237E3ull,L"中立"},   // 中立
     {0x466437F7F2583E74ull,L"ショットガン"},   // 霰弹
     {0x46DAC4161CA69791ull,L"エンジンがこの種類のビークルのものではありません："},   // 引擎不是这一类载具的：
     {0x46FAD916FCE1222Eull,L"アーセナルバード"},   // 武库鸟
@@ -3399,4 +3402,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1130
     {0xFFC35BDEA71D655Dull,L"支援航空機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1130},{kPack_zh_TW,1130},{kPack_ja,1130}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1131},{kPack_zh_TW,1131},{kPack_ja,1131}};

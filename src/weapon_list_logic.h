@@ -480,12 +480,18 @@ inline constexpr SpecRank kSpecRanks[21]={
 
 // 0xD9B80 的四舍五入：|x| 加 0.5 截断，符号跟 x。
 inline int SpecRound(float v) noexcept { return static_cast<int>(v>=0.0f ? v+0.5f : v-0.5f); }
-// 小数按大小取位数：>=1 "%.1f"，>=0.1 "%.2f"，否则 "%.3f"（0x1767FC0 / FB0 / FA0）。
+// 小数按大小取位数：>=1 "%.1f"，>=0.1 "%.2f"，否则 "%.3f"（0x1767FC0 / FB0 / FA0）。原版带着末尾的 0（120.0），这里去掉。
 inline std::wstring SpecDecimal(float v) {
     wchar_t buf[64];
     const wchar_t* fmt=v>=0.1f ? (v>=1.0f ? L"%.1f" : L"%.2f") : L"%.3f";
     std::swprintf(buf,std::size(buf),fmt,static_cast<double>(v));
-    return buf;
+    std::wstring out(buf);
+    if(out.find(L'.')!=std::wstring::npos){
+        out.erase(out.find_last_not_of(L'0')+1);
+        if(out.back()==L'.')out.pop_back();
+        if(out==L"-0")out=L"0";
+    }
+    return out;
 }
 inline std::wstring FormatSpecParam(const SpecParam& p) {
     if(p.type==3){
