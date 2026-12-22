@@ -346,7 +346,7 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 | sendai | 2492 | 548 | 648 | 456 | 1.83 MB |
 | kurobe（45 处中最多） | 16020 | 607 | 821 | 1079 | 4.73 MB |
 
-实测最密的块 829 个对象（shirakawago），低于第 6.1 节荣的楼（1678 栋一块）。楼和树同时装时两者相加。
+实测最密的块 829 个对象（shirakawago），低于 `docs/streamworld-props.md` 第 6.1 节荣的楼（1678 栋一块）。楼和树同时装时两者相加。
 
 ### 10.6 远景
 
