@@ -54,6 +54,11 @@ def _hull(tf, points, frame):
 
 
 def _fit(md, source, blob):
+    return fit_proxies(md, source, blob, _geometry(), ('ms_cap_', 'ms_arm_'))
+
+
+def fit_proxies(md, source, blob, geometry, shared_filter):
+    """Refit GiantAnt proxy shapes, pivots, reference pose and both animation maps."""
     skeleton = rf.Shkt(source)
     tf = skeleton.physics.tf
     version, bindings = sgo.read(blob)
@@ -61,7 +66,7 @@ def _fit(md, source, blob):
     head_filter = skeleton.bodies[skeleton.index['RagDollProxys.kao']].src.filter_info
     head_group = (head_filter >> 5) & 31
     changed = {}
-    for proxy, (name, groups) in _geometry().items():
+    for proxy, (name, groups) in geometry.items():
         key = 'RagDollProxys.' + proxy
         index = skeleton.index[key]
         skeleton.set_position(index, bones[name][0])
@@ -69,7 +74,7 @@ def _fit(md, source, blob):
         children = [(IDENTITY, (0., 0., 0.), _hull(tf, points, body.frame)) for points in groups]
         body.src.set_shape(hkshape.write_compound(tf, children, keep=body.src.shape))
         body.src.value['massDistribution'].set_target(None)
-        if name.startswith(('ms_cap_', 'ms_arm_')):
+        if name.startswith(shared_filter):
             # Folded plates touch the central shell and their telescoping hinges.
             # Give the assembly one internal no-collide subgroup, keeping the
             # actor's group and external hit layers (and all leg filters) intact.
@@ -77,8 +82,7 @@ def _fit(md, source, blob):
             body.src.value['collisionFilterInfo'].set_int(info)
         changed[key] = name
 
-    # The donor's feet retain their existing bindings, constraints and shapes. The ten
-    # upper bodies keep their own orientations/masses and connect at the new hinges.
+    # Preserve each body orientation and mass, and move the pivots with the mesh.
     for joint in skeleton.joints:
         child, parent = skeleton.bodies[joint.child], skeleton.bodies[joint.parent]
         if child.name not in changed:
@@ -108,7 +112,7 @@ def _fit(md, source, blob):
     shkt, bound = skeleton.bytes(), sgo.write_depth_first(version, bindings)
     problems = rf.problems(md, shkt, bound)
     if problems:
-        raise ValueError('mushroom ragdoll: ' + ', '.join(problems))
+        raise ValueError('GiantAnt ragdoll: ' + ', '.join(problems))
     return shkt, bound
 
 

@@ -50,17 +50,21 @@ def build(root: str) -> dict[str, bytes]:
 
 def installed_signature(root: str, *, keep_installed_terrain: bool = False) -> str | None:
     """The verified gameplay digest, including locally built map and donor-derived assets."""
-    marker = Path(root) / 'Mods' / MANIFEST
+    return verify_inventory(root, OWNER, MANIFEST, 'MAP/MI_MUSHROOM_DISTRICT.MAD' if keep_installed_terrain else None)
+
+
+def verify_inventory(root, owner, manifest, preserved_mad=None):
+    marker = Path(root) / 'Mods' / manifest
     if not marker.is_file():
         return None
     led = ledger.Ledger(root)
     raw = marker.read_bytes()
     digest = sha256(raw)
-    if led.files.get(ledger.key(MANIFEST), {}).get('sha') != digest:
+    if led.files.get(ledger.key(manifest), {}).get('sha') != digest:
         return None
     inventory = json.loads(raw)
-    owned = set(led.owned_by(OWNER))
-    if not inventory or set(inventory) | {ledger.key(MANIFEST)} != owned:
+    owned = set(led.owned_by(owner))
+    if not inventory or set(inventory) | {ledger.key(manifest)} != owned:
         return None
     changed = set()
     for rel, expected in inventory.items():
@@ -70,8 +74,8 @@ def installed_signature(root: str, *, keep_installed_terrain: bool = False) -> s
             changed.add(rel)
     # Refreshing the menu for a different mission does not build terrain. The
     # installed map writer's exact final MAD hash survives a change of build cache.
-    if (keep_installed_terrain and changed == {'MAP/MI_MUSHROOM_DISTRICT.MAD'}
-            and led.written_by(OWNER, 'MAP/MI_MUSHROOM_DISTRICT.MAD')):
+    if (preserved_mad and changed == {preserved_mad}
+            and led.written_by(owner, preserved_mad)):
         return digest
     if changed:
         # Terrain underlay can rewrite MADs after the mission is indexed. Accept its
@@ -87,18 +91,22 @@ def installed_signature(root: str, *, keep_installed_terrain: bool = False) -> s
 
 
 def install(root: str, files: dict[str, bytes]) -> list[str]:
+    return install_inventory(root, files, OWNER, MANIFEST)
+
+
+def install_inventory(root, files, owner, manifest):
     led = ledger.Ledger(root)
-    blocked = [path for path in files if led.blocked(OWNER, path)]
+    blocked = [path for path in files if led.blocked(owner, path)]
     if blocked:
-        raise ValueError(f'巨菇城区路径已被占用：{", ".join(blocked)}')
-    previous = set(led.owned_by(OWNER))
+        raise ValueError(f'{owner} 路径已被占用：{", ".join(blocked)}')
+    previous = set(led.owned_by(owner))
     written = []
     # Publish the inventory last. An interrupted install cannot expose a partially built row.
-    for rel in sorted(files, key=lambda rel: (rel == MANIFEST, rel)):
+    for rel in sorted(files, key=lambda rel: (rel == manifest, rel)):
         if ledger.key(rel) in previous and sha256_file(led.disk(rel)) == sha256(files[rel]):
             continue
-        written.append(led.put(OWNER, rel, files[rel]))
-    led.release(OWNER, sorted(previous - {ledger.key(rel) for rel in files}))
+        written.append(led.put(owner, rel, files[rel]))
+    led.release(owner, sorted(previous - {ledger.key(rel) for rel in files}))
     return written
 
 

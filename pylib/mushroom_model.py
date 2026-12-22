@@ -245,7 +245,7 @@ DEBRIS = ('Marked dorsal carapace', 'L marked jaw plate', 'R marked jaw plate',
           'Leaf greave 1 False', 'Tibia 3')
 
 
-def _debris(piece, donor, mushroom):
+def _debris(piece, donor, mushroom, prefix='ms_'):
     from mdb_jet import pack_vertex
 
     host = donor.objects[0]
@@ -255,7 +255,7 @@ def _debris(piece, donor, mushroom):
     vertices = [replace(vertex, pos=tuple(point - origin)) for vertex, point in zip(piece.verts, pos)]
     part = replace(piece, verts=vertices)
     copy = mdb.Mdb(donor.version, list(donor.names), [replace(b) for b in donor.bones], [], [], [])
-    material = 'ms_' + piece.material
+    material = prefix + piece.material
     # ModelDebrisManager draws instanced batches. The live body's damage shader
     # has skinning techniques but no instancing technique for any draw pass.
     fragment_material = donor.materials[layout.material]
