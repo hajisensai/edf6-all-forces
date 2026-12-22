@@ -72,6 +72,8 @@
 #include "nan_watch.h"
 #include "cling_hit.h"
 #include "sync_load_probe.h"
+#include "fixed_wing.h"
+#include "physical_recoil.h"
 #include "loadtime.h"
 #include "frame_rate.h"
 #include "gravity.h"
@@ -320,6 +322,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kCrew,"crew",nullptr) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
+    M(kFixedWing,"fixed wing",kLoadOnly) \
+    M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
     M(kLoadTime,"load time","the launch's load count and the load in progress: a load spans the mission start's reset (loadtime.h)") \
     M(kBarrelRecoil,"barrel recoil",nullptr) \
     M(kCommander,"commander",nullptr) \
@@ -586,6 +590,10 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kBlastWave,&Install<&InstallBlastWave>},   // after sidecar's and damagestats' redirects: chains 0x542FD4 / 0x54301D / 0x23250E / 0x24097A (blast_wave.cpp)
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
+    // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the
+    // stock recoil, store routing and coax motion hooks (the recoil asks fixedwing::Wing)
+    {IP::kLast,Id::kFixedWing,&Install<&fixedwing::Install>},
+    {IP::kLast,Id::kPhysicalRecoil,&Install<&kick::Install>},
 };
 
 // The mission's start: every module's tables of the last mission dropped, before this mission's preloads.
