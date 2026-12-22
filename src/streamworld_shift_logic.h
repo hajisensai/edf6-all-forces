@@ -146,6 +146,8 @@ inline void AabbOf(const float* raw,float* lo,float* hi) noexcept {
     hi[0]=raw[0];hi[1]=raw[1];hi[2]=raw[2];
     lo[0]=raw[4];lo[1]=raw[5];lo[2]=raw[3];
 }
+// A body without a shape has the empty AABB (min > max: FLT_MAX..-FLT_MAX): it is nowhere, not out of the world.
+inline bool Empty(const float* lo,const float* hi) noexcept { return lo[0]>hi[0] || lo[1]>hi[1] || lo[2]>hi[2]; }
 // In the world: the AABB overlaps the bounds (+0x4F0 / +0x500) on every axis, the test 0xE53A97..0xE53ABB makes before it marks
 // the body for the broadphase (one that fails it is not marked: its broadphase entry is left as it was).
 inline bool Inside(const float* lo,const float* hi,const float* boundLo,const float* boundHi) noexcept {

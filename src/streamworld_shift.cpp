@@ -19,6 +19,7 @@
 // fields unconfirmed or not movable; none of them is in the pass criteria).
 #include "streamworld_shift.h"
 #include "streamworld_shift_logic.h"
+#include "mapbounds.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
 #include "edf_layout.h"
@@ -169,7 +170,7 @@ Oob OobOf(const unsigned char* h) noexcept {
             if(f&swshift::kAabbRewritten)++o.f10;
             float lo[3],hi[3];
             swshift::AabbOf(reinterpret_cast<const float*>(b+kBodyAabb),lo,hi);
-            if(swshift::Inside(lo,hi,boundLo,boundHi))continue;
+            if(swshift::Empty(lo,hi) || swshift::Inside(lo,hi,boundLo,boundHi))continue;
             if(!o.out++) {
                 o.first=static_cast<int>(i);
                 std::memcpy(o.firstLo,lo,sizeof lo);
@@ -357,9 +358,8 @@ void MoveGameSide(const float* off,Moved& m,bool withArea) noexcept {
     if(area && Readable(area,kMoveMax+16,true)) {
         const float* lo=reinterpret_cast<const float*>(area+kMoveMin);
         const float* hi=reinterpret_cast<const float*>(area+kMoveMax);
-        alignas(16) float box[8]={(lo[0]+hi[0])*0.5f+off[0],(lo[1]+hi[1])*0.5f+off[1],(lo[2]+hi[2])*0.5f+off[2],1.0f,
-                                  (hi[0]-lo[0])*0.5f,(hi[1]-lo[1])*0.5f,(hi[2]-lo[2])*0.5f,0.0f};
-        reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(area,box);
+        const float nlo[3]={lo[0]+off[0],lo[1]+off[1],lo[2]+off[2]},nhi[3]={hi[0]+off[0],hi[1]+off[1],hi[2]+off[2]};
+        SetMoveBox(area,nlo,nhi);
         m.area=true;
     }
 }

@@ -197,6 +197,17 @@ bool MoveAreaBox(float* lo,float* hi) noexcept {
     return std::isfinite(lo[0]) && std::isfinite(hi[0]) && std::isfinite(lo[2]) && std::isfinite(hi[2]) && lo[0]<hi[0] && lo[2]<hi[2];
 }
 
+// The one way the plugin writes the box. The stock setter 0x5AA5C0 puts the box's bottom at -1000 m whatever it is asked
+// (docs/map-edge-re.md §1), and 0x5A9E50 throws a body under the bottom up to the box's top: a streamed map's ground lies
+// down to -2100 m, so the bottom asked for is written after it. A stock map's box has its -1000 already and keeps it.
+void SetMoveBox(unsigned char* m,const float* lo,const float* hi) noexcept {
+    const float bottom=lo[1];   // lo may be the manager's own corner, which the setter writes
+    alignas(16) const float box[8]={(lo[0]+hi[0])*0.5f,(lo[1]+hi[1])*0.5f,(lo[2]+hi[2])*0.5f,1.0f,
+                                    (hi[0]-lo[0])*0.5f,(hi[1]-lo[1])*0.5f,(hi[2]-lo[2])*0.5f,0.0f};
+    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(m,box);
+    Put<float>(m,kMoveMin+4,bottom);
+}
+
 bool EnsureMoveArea(float minHalf) noexcept {
     float lo[3],hi[3];
     if(!MoveAreaBox(lo,hi) || !std::isfinite(lo[1]) || !std::isfinite(hi[1]) || lo[1]>=hi[1])return false;
@@ -206,9 +217,9 @@ bool EnsureMoveArea(float minHalf) noexcept {
     // The singleton points at the second vtable, eight bytes into the manager.
     auto* const p=At<unsigned char*>(image,kMoveArea);
     if(!p || !Readable(p-8,kMoveMax+16,true))return false;
-    alignas(16) float box[8]={(lo[0]+hi[0])*0.5f,(lo[1]+hi[1])*0.5f,(lo[2]+hi[2])*0.5f,1.0f,
-                              x<minHalf?minHalf:x,(hi[1]-lo[1])*0.5f,z<minHalf?minHalf:z,0.0f};
-    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(p-8,box);
+    const float cx=(lo[0]+hi[0])*0.5f,cz=(lo[2]+hi[2])*0.5f,hx=x<minHalf ? minHalf : x,hz=z<minHalf ? minHalf : z;
+    const float nlo[3]={cx-hx,lo[1],cz-hz},nhi[3]={cx+hx,hi[1],cz+hz};
+    SetMoveBox(p-8,nlo,nhi);
     return true;
 }
 
@@ -227,9 +238,7 @@ bool CoverMoveArea(const float* wantLo,const float* wantHi) noexcept {
     if(!Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig)))return false;
     auto* const p=At<unsigned char*>(image,kMoveArea);
     if(!p || !Readable(p-8,kMoveMax+16,true))return false;
-    alignas(16) float box[8]={(nlo[0]+nhi[0])*0.5f,(nlo[1]+nhi[1])*0.5f,(nlo[2]+nhi[2])*0.5f,1.0f,
-                              (nhi[0]-nlo[0])*0.5f,(nhi[1]-nlo[1])*0.5f,(nhi[2]-nlo[2])*0.5f,0.0f};
-    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(p-8,box);
+    SetMoveBox(p-8,nlo,nhi);
     if(!MoveAreaBox(lo,hi))return false;
     for(int k=0;k<3;++k)if(lo[k]>wantLo[k]+0.5f || hi[k]<wantHi[k]-0.5f) {
         Log("BIGWORLD cover axis %d requested %.2f..%.2f read %.2f..%.2f",k,wantLo[k],wantHi[k],lo[k],hi[k]);
@@ -246,11 +255,10 @@ void WidenMoveArea() noexcept {
     if(!m || !Readable(m,kMoveMax+16))return;
     const float* lo=reinterpret_cast<const float*>(m+kMoveMin);
     const float* hi=reinterpret_cast<const float*>(m+kMoveMax);
-    alignas(16) float box[8]={(lo[0]+hi[0])*0.5f,(lo[1]+hi[1])*0.5f,(lo[2]+hi[2])*0.5f,1.0f,
-                              want,(hi[1]-lo[1])*0.5f,want,0.0f};
-    const float was[2]={hi[0]-lo[0],hi[2]-lo[2]};
-    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(m,box);
-    Log("BIGWORLD move area %.0f x %.0f m -> %.0f x %.0f m (centre %.0f,%.0f)",was[0],was[1],2.0f*want,2.0f*want,box[0],box[2]);
+    const float cx=(lo[0]+hi[0])*0.5f,cz=(lo[2]+hi[2])*0.5f,was[2]={hi[0]-lo[0],hi[2]-lo[2]};
+    const float nlo[3]={cx-want,lo[1],cz-want},nhi[3]={cx+want,hi[1],cz+want};
+    SetMoveBox(m,nlo,nhi);
+    Log("BIGWORLD move area %.0f x %.0f m -> %.0f x %.0f m (centre %.0f,%.0f)",was[0],was[1],2.0f*want,2.0f*want,cx,cz);
 }
 
 // The sky four times as high (the user, 2026-10-05: "the sky still has a limit; raise the stock one four times").
@@ -278,9 +286,8 @@ void RaiseSky() noexcept {
     const float* hi=reinterpret_cast<const float*>(m+kMoveMax);
     const float wantTop=top*kSkyScale,boxTop=hi[1];
     if(boxTop<wantTop && Matches(kSetMoveBox,kSetMoveBoxSig,sizeof(kSetMoveBoxSig))) {
-        alignas(16) float box[8]={(lo[0]+hi[0])*0.5f,(lo[1]+wantTop)*0.5f,(lo[2]+hi[2])*0.5f,1.0f,
-                                  (hi[0]-lo[0])*0.5f,(wantTop-lo[1])*0.5f,(hi[2]-lo[2])*0.5f,0.0f};
-        reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(m,box);
+        const float nhi[3]={hi[0],wantTop,hi[2]};
+        SetMoveBox(m,lo,nhi);
     }
     Log("SKY area top %.0f -> %.0f m, ceiling %.0f -> %.0f m, box top %.0f -> %.0f m; the player's aircraft's top %.0f m",top,
         std::fmax(top*kSkyScale,flyers),ceiling,ceiling*kSkyScale,boxTop,std::fmax(boxTop,wantTop),FlyerTop());
