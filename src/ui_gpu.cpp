@@ -1,5 +1,6 @@
 // See ui_gpu.h.
 #include "ui_gpu.h"
+#include "ui_fit.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -121,6 +122,8 @@ struct Renderer::Impl {
     ComPtr<ID3DDeviceContextState> nativeState;
     ComPtr<ID3D11RenderTargetView> target;
     Viewport viewport{};
+    bool fit=false;
+    uifit::Map map{};   // design units to viewport pixels (Begin)
     bool srgb=false;
     int targetW=0,targetH=0;
 
@@ -198,9 +201,9 @@ struct Renderer::Impl {
         return true;
     }
 
-    // Design units to clip space (the viewport is the screen's: the layout stretched over it).
-    static float ClipX(float x) noexcept { return x/960.f-1.f; }
-    static float ClipY(float y) noexcept { return 1.f-y/540.f; }
+    // Design units to clip space (ui_fit.h: stretched over the viewport, or the centred 16:9 in it).
+    float ClipX(float x) const noexcept { return (map.ox+x*map.sx)/viewport.w*2.f-1.f; }
+    float ClipY(float y) const noexcept { return 1.f-(map.oy+y*map.sy)/viewport.h*2.f; }
 
     void Draw(const float (&xy)[4][2],const float* texels,const std::uint32_t (&argb)[4],ID3D11ShaderResourceView* view,
               bool repeated) noexcept {
@@ -269,6 +272,7 @@ Renderer::Begun Renderer::Begin(ID3D11DeviceContext* context,const Viewport& vie
     s.srgb=SrgbFormat(targetDesc.Format);
     s.target=std::move(target);
     s.viewport=viewport;
+    s.map=s.fit ? uifit::Fit(viewport.w,viewport.h) : uifit::Stretch(viewport.w,viewport.h);
     s.context=context;
     s.context1->SwapDeviceContextState(s.privateState.Get(),&s.nativeState);
     context->ClearState();
@@ -363,8 +367,8 @@ bool Renderer::Srgb() const noexcept { return impl_ && impl_->context && impl_->
 void Renderer::Clip(float x0,float y0,float x1,float y1) noexcept {
     if(!impl_ || !impl_->context)return;
     const Viewport& v=impl_->viewport;
-    auto px=[&](float x) { return v.x+x*v.w/1920.f; };
-    auto py=[&](float y) { return v.y+y*v.h/1080.f; };
+    auto px=[&](float x) { return v.x+impl_->map.ox+x*impl_->map.sx; };
+    auto py=[&](float y) { return v.y+impl_->map.oy+y*impl_->map.sy; };
     const float l=px(x0)>v.x ? px(x0) : v.x,t=py(y0)>v.y ? py(y0) : v.y;
     const float r=px(x1)<v.x+v.w ? px(x1) : v.x+v.w,b=py(y1)<v.y+v.h ? py(y1) : v.y+v.h;
     const D3D11_RECT rect{static_cast<LONG>(l),static_cast<LONG>(t),static_cast<LONG>(r>l ? r : l),static_cast<LONG>(b>t ? b : t)};
@@ -376,6 +380,7 @@ void Renderer::Unclip() noexcept {
     const D3D11_RECT rect{static_cast<LONG>(v.x),static_cast<LONG>(v.y),static_cast<LONG>(v.x+v.w),static_cast<LONG>(v.y+v.h)};
     impl_->context->RSSetScissorRects(1,&rect);
 }
-float Renderer::Scale() const noexcept { return impl_ && impl_->viewport.w>0.f ? impl_->viewport.w/1920.f : 1.f; }
+float Renderer::Scale() const noexcept { return impl_ && impl_->viewport.w>0.f ? impl_->map.sx : 1.f; }
+void Renderer::SetFit(bool on) noexcept { if(impl_)impl_->fit=on; }
 
 }  // namespace crew::uigpu

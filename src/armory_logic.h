@@ -60,6 +60,7 @@ struct Text {
     std::uint32_t argb=skin::kText;
     Align align=Align::left;
     bool bold=false;
+    bool mid=false;            // y is the line's middle, not its top
     std::int16_t yieldTo=-1;
     float gap=0,size2=0;
     float rowY[2]{};
