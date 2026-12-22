@@ -904,7 +904,10 @@ void CardClick(Game& g,std::uint64_t of,bool shift) noexcept {
     if(!card)return;   // gone or no longer selected since it was drawn
     const std::uint8_t owner=CardOwner(card->owner);
     char kind[24];std::snprintf(kind,sizeof(kind),"%s",card->u.name ? card->u.name : "?");
-    const auto same=[&](const Entry& e){ return CardOwner(e.owner)==owner && mapcmd::SameKind(e.u.name ? e.u.name : "?",kind); };
+    const auto same=[&](const Entry& e){
+        if(card->u.squadNumber)return e.id.obj==card->id.obj;
+        return !e.u.squadNumber && CardOwner(e.owner)==owner && mapcmd::SameKind(e.u.name ? e.u.name : "?",kind);
+    };
     const ULONGLONG at=GetTickCount64();
     const bool twice=!shift && g.cardClickOf==of && at-g.cardClickAt<=mapcmd::kDoubleTapMs;
     g.cardClickOf=twice || shift ? 0 : of;g.cardClickAt=at;
@@ -1743,7 +1746,7 @@ void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool poi
         std::snprintf(m.name,sizeof(m.name),"%s",e.u.name ? e.u.name : "?");
         m.of=reinterpret_cast<std::uintptr_t>(e.id.obj);
         m.groups=groups[i];m.ways=0;
-        m.high=high[i];m.agl=agl[i];m.altSince=altSince[i];m.holdFire=e.u.holdFire;
+        m.high=high[i];m.agl=agl[i];m.altSince=altSince[i];m.holdFire=e.u.holdFire;m.squadNumber=e.u.squadNumber;
         m.goal=e.u.goal;m.goalDrives=e.u.goalDrives;std::memcpy(m.goalAt,e.u.goalAt,12);
         if(hostGoal[i]){m.goal=hostGoal[i];m.goalDrives=hostGoalDrives[i] && e.u.now.order==Order::none;std::memcpy(m.goalAt,hostGoalAt[i],12);}
         if(const UnitQueue* q=queues[i])
@@ -2519,7 +2522,7 @@ void ShareQueues() noexcept {
     }
     SyncMapCommandWays(out,n);
 }
-// Host: this machine's units' own goals out to the clients' maps (command_net.cpp SyncMapCommandGoals), every kGoalShareMs.
+// Host: this machine's units' own goals and squad numbers out to the clients' maps (command_net.cpp SyncMapCommandGoals), every kGoalShareMs.
 constexpr ULONGLONG kGoalShareMs=500;
 void ShareGoals() noexcept {
     static ULONGLONG at=0;
@@ -2532,8 +2535,9 @@ void ShareGoals() noexcept {
     unsigned n=0;
     for(int i=0;i<count;++i) {
         const Entry& e=authorityList[i];
-        if(!e.u.goal || !IsOnlineAuthority(e.u.v))continue;
+        if((!e.u.goal && !e.u.squadNumber) || !IsOnlineAuthority(e.u.v))continue;
         MapCommandGoal& o=out[n++];o.obj=e.id.obj;o.ctrl=e.id.ctrl;o.kind=e.u.goal;o.drives=e.u.goalDrives;std::memcpy(o.at,e.u.goalAt,12);
+        o.number=e.u.squadNumber;
     }
     SyncMapCommandGoals(out,n);
 }

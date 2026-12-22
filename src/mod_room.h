@@ -211,7 +211,8 @@ namespace crew {
 // 59: Host weather and meteor phase snapshots.
 // 60: Infantry weapon fuze snapshots (IFFZ).
 // 61: Streamed battlefields use a common vertical origin and keep every occupied block.
-constexpr std::int64_t kAllForcesRoomProtocol=61;
+// 62: The host's squad numbers (command protocol v14); a build of 61 would refuse the messages that carry them.
+constexpr std::int64_t kAllForcesRoomProtocol=62;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

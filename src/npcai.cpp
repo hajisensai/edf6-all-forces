@@ -1671,6 +1671,7 @@ constexpr ULONGLONG kOrderSeenMs=kSquadSeenMs; // same freshness interval as vis
 constexpr std::size_t kAutoFollow=0x540;
 struct Squad {
     ObjRef top;
+    std::uint32_t number=0;   // the map's "Squad 012" (SquadNumberOf); goes with the squad through Retop
     ULONGLONG seen,frame;
     int alive,counting,cls;
     // Its members' health summed as `alive` is counted (the map roster's bars): the last frame's, and this frame's so far.
@@ -1722,6 +1723,7 @@ Command& Exec(Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
 const Command& Exec(const Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
 edf::PtrIndex squadIndex;
 npc::Cooldowns<kCooldowns> cooldowns;
+std::uint32_t lastSquadNumber=0;   // this machine's count of squads seen this mission (Squad::number)
 int dismissedCount=0;   // squads cooling down now (their +0x540 to give back)
 std::uint32_t SquadKey(const void* top) noexcept {
     const auto a=reinterpret_cast<std::uintptr_t>(top);
@@ -1860,6 +1862,7 @@ Squad* SeeSquad(unsigned char* top,const unsigned char* h,int cls,npc::Control c
         Retop(*q,ObjRef{});
         npcmark::Assign(q->commandFocus,{});npcmark::Assign(q->goalEscort,{});*q=Squad{};
         q->top=ObjRef::Of(top);squadIndex.Set(top,static_cast<int>(at));q->cls=cls;
+        q->number=++lastSquadNumber;
         const auto shape=npc::formation::FromInt(Cfg().npcGuardFormation);   // its defence until the player picks one
         if(npc::formation::GuardShape(shape))q->guardShape=shape;
     }
@@ -4034,7 +4037,7 @@ void ResetNpcAi() noexcept {
     ResetGunnerInputs();ResetDriverPayload();ResetVehicleAi();
     soldiers.clear();soldierIndex.Clear();
     for(auto& q:squads){npcmark::Assign(q.commandFocus,{});npcmark::Assign(q.goalEscort,{});}
-    squads.clear();squadIndex.Clear();goalFriends.clear();goalFriendsAt=0;
+    squads.clear();squadIndex.Clear();goalFriends.clear();goalFriendsAt=0;lastSquadNumber=0;
     cooldowns=npc::Cooldowns<kCooldowns>{};
     dismissedCount=0;
     npcmark::Assign(mark.obj,{});mark=MarkState{};ping=NpcPing{};followedLock=nullptr;jetMark=JetMark{};
@@ -4077,6 +4080,11 @@ struct RemoteSquad {
 std::vector<RemoteSquad> remoteSquads;int remoteSquadCount=0;ULONGLONG remoteSquadFrame=~ULONGLONG{0};
 edf::PtrIndex remoteSquadIndex;
 void ResetCommandSnapshots() noexcept {remoteSquadCount=0;remoteSquadIndex.Clear();remoteSquadFrame=~ULONGLONG{0};}
+// The number a squad shows: offline and on the host this machine's own, on a client the host's (a client counts squads
+// in an order of its own, so its count would name another squad than the other players' maps do).
+std::uint32_t SquadNumberOf(const ObjRef& top,std::uint32_t own) noexcept {
+    return !InSession() || OnlineHostOnly() ? own : ReadMapCommandSquadNumber(top);
+}
 struct CommandSquadVisitor { const void* const* vtable; };
 void __fastcall CommandSquadIgnore(void*) noexcept {}
 void __fastcall CommandSquadVisit(CommandSquadVisitor*,unsigned char* human) noexcept {
@@ -4162,6 +4170,7 @@ int SquadCommandUnits(CommandUnit* out,int most) noexcept {
                            SquadRiding(q),SquadRecruitable(q),q.control==npc::Control::recruited,TransportOf(q.top.obj)!=nullptr,
                            SquadRiding(q) ? At<const void*>(q.top.obj,kHumanRiding) : nullptr};
         out[n].joinOnly=joinOnly;
+        out[n].squadNumber=SquadNumberOf(q.top,q.number);
         out[n].withdraws=TransportWithdrawable(q.top.obj);   // WITHDRAW sends its transport off (else it dismisses a recruited one)
         out[n].sprints=true;   // every class: the dashes unrested, the rollers' walk rolled (Mobility)
         out[n].goal=GoalMark(q,&out[n].goalDrives,out[n].goalAt);
@@ -4177,6 +4186,7 @@ int SquadCommandUnits(CommandUnit* out,int most) noexcept {
                 mapcmd::OffersRecruit(q.control==npc::Control::recruited,npc::Scripted(q.control),false,riding,joinOnly),
                 q.control==npc::Control::recruited};
         out[n].joinOnly=joinOnly;
+        out[n].squadNumber=SquadNumberOf(q.top,0);
         out[n].sprints=true;   // its authority's squad sprints there (the order sent: command_net)
         std::memcpy(out[n++].pos,q.pos,12);
     }
@@ -4198,7 +4208,7 @@ int SquadRows(SquadRow* out,int most,SquadTally* tally) noexcept {
         if(!Live(q,ms) || (InSession() && !IsOnlineAuthority(q.top.obj)))continue;
         SquadRow& r=all[n++];r={};
         r.leader=q.top.obj;
-        r.identity=q.top;
+        r.identity=q.top;r.number=SquadNumberOf(q.top,q.number);
         std::snprintf(r.name,sizeof(r.name),"%s",kClassWords[q.cls]);
         char buf[16];
         std::snprintf(r.status,sizeof(r.status),"%s",StatusOf(q,ms,buf,sizeof(buf)));
@@ -4211,7 +4221,7 @@ int SquadRows(SquadRow* out,int most,SquadTally* tally) noexcept {
     }
     for(int i=0;i<remoteSquadCount;++i) {
         const auto& q=remoteSquads[static_cast<std::size_t>(i)];auto& row=all[static_cast<std::size_t>(n++)];row={};
-        row.leader=q.top.obj;row.identity=q.top;row.alive=q.alive;row.hp=q.hp;row.hpMax=q.hpMax;row.locked=npc::Scripted(q.control) && !JoinOnly(q.control,q.top.obj);
+        row.leader=q.top.obj;row.identity=q.top;row.number=SquadNumberOf(q.top,0);row.alive=q.alive;row.hp=q.hp;row.hpMax=q.hpMax;row.locked=npc::Scripted(q.control) && !JoinOnly(q.control,q.top.obj);
         row.riding=!HumanOnFoot(static_cast<const unsigned char*>(q.top.obj));
         {float at[3];if(!ReadMapCommandGoal(q.top,&row.goal,&row.goalDrives,at))row.goal=0;}   // its host's goal (Kind::goal)
         std::snprintf(row.name,sizeof(row.name),"%s",kClassWords[q.cls]);std::snprintf(row.status,sizeof(row.status),"%s",row.locked ? "SCRIPT" : "REMOTE");

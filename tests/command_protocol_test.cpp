@@ -87,7 +87,7 @@ void Codec() {
     Check(static_cast<int>(mapcmd::Order::hold)==13 && static_cast<int>(mapcmd::Order::formation)==14 &&
           static_cast<int>(mapcmd::Order::fastMove)==15 && mapcmd::kLastOrder==mapcmd::Order::decoy,
           "HOLD is appended (13), the formation order after it (14), the Broken Arrow orders after that (15..22)");
-    Check(kVersion==13,"the wire is version 13 (the units' own goals, Kind::goal), the one spoken (net-6: no negotiation)");
+    Check(kVersion==14,"the wire is version 14 (the squad numbers with the goals), the one spoken (net-6: no negotiation)");
     {   // The requester only a player's reference, a unit only a NetId, the focus either (an enemy player in PvP).
         Request r=Make(2,mapcmd::Order::focus);
         Check(ValidRequest(r),"a focus by its NetId");
@@ -153,10 +153,10 @@ void Version8() {
         unsigned char edit[kWireSize];std::memcpy(edit,bytes,sizeof(edit));std::memcpy(edit+4,&old,4);
         Check(Owned(edit,sizeof(edit)) && !Decode(edit,sizeof(edit),copy),"an older build's request is consumed, never read");
     }
-    Check(Encode(m,bytes,sizeof(bytes)) && bytes[4]==kVersion && !bytes[5] && !bytes[6] && !bytes[7],"everything goes out at version 13");
-    {   // A version-12 build (before the goals) is not spoken to either way.
-        unsigned char edit[kWireSize];std::memcpy(edit,bytes,sizeof(edit));const std::uint32_t old=12;std::memcpy(edit+4,&old,4);
-        Check(Owned(edit,sizeof(edit)) && !Decode(edit,sizeof(edit),copy),"a version-12 message is consumed, never read");
+    Check(Encode(m,bytes,sizeof(bytes)) && bytes[4]==kVersion && !bytes[5] && !bytes[6] && !bytes[7],"everything goes out at version 14");
+    for(std::uint32_t old:{12u,13u}) {   // A build before the goals, or before the squad numbers, is not spoken to either way.
+        unsigned char edit[kWireSize];std::memcpy(edit,bytes,sizeof(edit));std::memcpy(edit+4,&old,4);
+        Check(Owned(edit,sizeof(edit)) && !Decode(edit,sizeof(edit),copy),"a version-12 / 13 message is consumed, never read");
     }
 }
 // Version 11: the Broken Arrow orders, a point order's line (a right drag) in its parameter, the switches' params, and
@@ -357,6 +357,12 @@ void GoalMessages() {
     {Message clear=m;clear.request.command.param=0;clear.request.command.at[0]=clear.request.command.at[2]=0;
      Check(Encode(clear,bytes,sizeof(bytes)),"a clearing: no kind, no point");
      clear.request.command.at[0]=1;Check(!Encode(clear,bytes,sizeof(bytes)),"a clearing carries no point");}
+    // The squad's number (version 14), with a goal or alone.
+    {Message n=m;n.request.formationTotal=12;
+     Check(Encode(n,bytes,sizeof(bytes)) && Decode(bytes,sizeof(bytes),copy) && copy.request.formationTotal==12,"a goal's squad number round trips");
+     n.request.command.param=0;n.request.command.at[0]=n.request.command.at[2]=0;
+     Check(Encode(n,bytes,sizeof(bytes)) && Decode(bytes,sizeof(bytes),copy) && copy.request.formationTotal==12,"a number with no goal round trips");
+     n.request.formationTotal=kSquadNumberMost+1;Check(!Encode(n,bytes,sizeof(bytes)),"a number past the most refused");}
 
     Room r(3);
     const unsigned char unit[32]={6};
@@ -383,6 +389,26 @@ void GoalMessages() {
     unsigned char out[4][32];Check(r.nodes[0]->session->PublishedGoals(out,4)==1,"the host lists what is out");
     r.nodes[0]->session->PublishGoal(unit,command_net::Goal{});r.Pump();
     Check(!r.nodes[1]->session->GoalOf(unit,&got) && !r.nodes[0]->session->PublishedGoals(out,4),"cleared on both sides");
+    // The squad's number: published without a goal, kept as its goal comes and goes, the same on every client.
+    {
+        command_net::Goal n;n.number=12;
+        r.nodes[0]->session->PublishGoal(unit,n);r.Pump();
+        Check(r.nodes[1]->session->NumberOf(unit)==12 && r.nodes[2]->session->NumberOf(unit)==12 && !r.nodes[1]->session->GoalOf(unit,&got),
+              "every client gets the host's number for a squad with no goal");
+        Check(!r.nodes[0]->session->NumberOf(unit),"the host asks its own count, not the table");
+        const auto quiet=r.sent.size();r.nodes[0]->session->PublishGoal(unit,n);r.Pump();
+        Check(r.sent.size()==quiet,"an unchanged number is not sent again");
+        n.kind=3;n.at[0]=5;r.nodes[0]->session->PublishGoal(unit,n);r.Pump();
+        Check(r.nodes[1]->session->GoalOf(unit,&got) && got.kind==3 && r.nodes[1]->session->NumberOf(unit)==12,"a goal taken up keeps the number");
+        n.kind=0;r.nodes[0]->session->PublishGoal(unit,n);r.Pump();
+        Check(!r.nodes[1]->session->GoalOf(unit,&got) && r.nodes[1]->session->NumberOf(unit)==12,"the goal gone, the number stays");
+        const auto numbered=goalsTo(1);
+        r.nodes[0]->session->Receive(1,r.Name(1),hello,r.now);r.Pump();
+        Check(goalsTo(1)==numbered+1 && r.nodes[1]->session->NumberOf(unit)==12,"hello: the number sent to it again");
+        n.number=kSquadNumberMost+1;Check(!r.nodes[0]->session->PublishGoal(unit,n),"a number past the most: refused");
+        r.nodes[0]->session->PublishGoal(unit,command_net::Goal{});r.Pump();
+        Check(!r.nodes[1]->session->NumberOf(unit) && !r.nodes[0]->session->PublishedGoals(out,4),"the squad gone: cleared on both sides");
+    }
     // The table full (review 2026-12-14): one more is refused out loud (false, the caller logs it), never dropped silently;
     // a clearing frees its slot for it; a clearing of one never published is done.
     {

@@ -839,11 +839,15 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
     cmdUnit(sq1,false,"RANGER x4",Order::guard,guard,true);
     cmdUnit(sq2,false,"FENCER x2",Order::none,nullptr,false);
     cmdUnit(sq3,false,"RANGER x6",Order::none,nullptr,false);
-    for(int i=sceneCmd.count-3;i<sceneCmd.count;++i)sceneCmd.unit[i].owner=kCmdOwnerGround;
+    for(int i=sceneCmd.count-3;i<sceneCmd.count;++i) {
+        sceneCmd.unit[i].owner=kCmdOwnerGround;
+        sceneCmd.unit[i].squadNumber=static_cast<std::uint32_t>(i-(sceneCmd.count-3)+1);
+    }
     sceneCmd.unit[sceneCmd.count-1].locked=true;
     sceneCmd.pickable=sceneCmd.count-1;   // the script's squad is shown, not picked
     auto row=[](const char* name,int alive,const char* status,Order order,bool locked,bool selected){
         SquadRow& r=sceneCmd.squad[sceneCmd.squads];
+        r.number=static_cast<std::uint32_t>(sceneCmd.squads+1);
         std::snprintf(r.name,sizeof(r.name),"%s",name);std::snprintf(r.status,sizeof(r.status),"%s",status);
         r.alive=alive;r.now.order=order;r.locked=locked;r.rank=mapcmd::SquadRank(std::strcmp(status,"RECRUITED")==0,locked,false);
         // Their health (the roster's bars): full, then lower each row (amber, red) to see the colours.
