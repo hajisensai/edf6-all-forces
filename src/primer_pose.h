@@ -270,4 +270,23 @@ inline bool LobElevation(float across,float up,float speed,float g,float most,fl
     *out=static_cast<float>(angle);
     return true;
 }
+
+// Where a hit's splash of blood comes out of an insect at `pos` and which way (`at` holds the hit's point; a unit `out`).
+// A blast's damage message gives the blast's centre, sometimes the player's own muzzle: a point farther off than the
+// insect's reach `span` (or not a number) is not on it, and the splash rises from its body. Returns its share of size:
+// the splash is metres wide, so it fades out over the last 17..5 m to `eye` (null: nobody looks).
+inline float Splash(const float* pos,float span,const float* eye,float* at,float* out) {
+    float l=0.0f;
+    for(int i=0;i<3;++i){out[i]=at[i]-pos[i];l+=out[i]*out[i];}
+    if(!(l<=span*span)) {
+        for(int i=0;i<3;++i)at[i]=pos[i];
+        l=0.0f;
+    }
+    l=std::sqrt(l);
+    for(int i=0;i<3;++i)out[i]=l>1e-4f ? out[i]/l : i==1 ? 1.0f : 0.0f;
+    if(!eye)return 1.0f;
+    const float x=at[0]-eye[0],y=at[1]-eye[1],z=at[2]-eye[2];
+    const float share=(std::sqrt(x*x+y*y+z*z)-5.0f)/12.0f;
+    return share<0.0f ? 0.0f : share>1.0f ? 1.0f : share;
+}
 }  // namespace primer
