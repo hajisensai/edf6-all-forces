@@ -72,6 +72,11 @@ def is_woods(name: str) -> bool:
     return _is_place(name, building_plan.WOODS_KIND) or _is_pack(name)
 
 
+def is_woods_of(name: str, place: str) -> bool:
+    """is_woods of `place`; the trees every place shares are every place's."""
+    return name == f'{streamworld.place_map(place)}{building_plan.WOODS_KIND}' or is_pack_of(name, place)
+
+
 def _whole(names: set[str]) -> bool:
     """The two world files, a STREAM and a WOODS for every place, the four files of every pack, nothing else."""
     places = {n[:-7] for n in names if _is_place(n, '.STREAM')}

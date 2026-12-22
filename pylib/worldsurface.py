@@ -304,16 +304,18 @@ def cover_at(c: Cover, inp: Inputs, x: np.ndarray, z: np.ndarray) -> np.ndarray:
 def box_mean(im: Imagery, size: int, x: np.ndarray, z: np.ndarray, inp: Inputs) -> tuple[np.ndarray, np.ndarray]:
     """(the mean colour of the size x size pixels round each point, whether the point is on the imagery)."""
     h, w = im.rgb.shape[:2]
-    s = np.zeros((h + 1, w + 1, 3), np.int64)
-    s[1:, 1:] = im.rgb.astype(np.int64).cumsum(0).cumsum(1)
     col = np.floor((inp.e0 - x - im.west) / im.pixel).astype(np.int64)
     row = np.floor((im.north - (inp.n0 + z)) / im.pixel).astype(np.int64)
     on = (col >= 0) & (row >= 0) & (col < w) & (row < h)
     r = size // 2
-    c0, c1 = np.clip(col - r, 0, w), np.clip(col + r + 1, 0, w)
-    r0, r1 = np.clip(row - r, 0, h), np.clip(row + r + 1, 0, h)
-    n = np.maximum((c1 - c0) * (r1 - r0), 1)
-    tot = s[r1, c1] - s[r0, c1] - s[r1, c0] + s[r0, c0]
+    n, tot = np.zeros(col.shape, np.int64), np.zeros((*col.shape, 3), np.int64)
+    for dr in range(-r, r + 1):
+        for dc in range(-r, r + 1):
+            i, j = row + dr, col + dc
+            held = (i >= 0) & (j >= 0) & (i < h) & (j < w)
+            tot[held] += im.rgb[i[held], j[held]]
+            n += held
+    n = np.maximum(n, 1)
     return ((tot + n[..., None] // 2) // n[..., None]).astype(np.uint8), on
 
 

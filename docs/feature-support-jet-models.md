@@ -338,6 +338,7 @@
   分享包 `run_export.py` `EXTERNAL_MODELS` 加 `real_jets`。`data/release-model-inputs.json` 的私有 overlay 换成新包
   （原 44 个文件 + `real_jets` 76 个，sha256 `728dc7eb…56b9`（2026-12-12 补背面、原分辨率贴图后重打，取代 `8d4d9978…` 与 `217ba164…`），本机 `D:\APP\edf6-share\.work\release-models\`）：**合并前须上传到测试站 R2**
   `ci/release-models/<sha256>.zip`，否则 main 的 CI 拉模型失败。
+  2026-12-22 起 overlay 再加上真实地点的两个文件夹（docs/streamworld-buildings.md §4.2），新包见 `data/release-model-inputs.json`。
 
 ### 9.5 验证与待实测
 

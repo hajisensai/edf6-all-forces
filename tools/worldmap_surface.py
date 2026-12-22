@@ -32,6 +32,7 @@ import building_gen as bg  # noqa: E402
 import building_plan  # noqa: E402
 import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
+import worldmap  # noqa: E402
 import worldmap_buildings as wb  # noqa: E402
 import streamworld  # noqa: E402
 import worldhires_pack as wp  # noqa: E402
@@ -244,11 +245,14 @@ def cmd_pack(a: argparse.Namespace) -> int:
 
 
 def cmd_woods(a: argparse.Namespace) -> int:
-    """Every named place's woods anew; the files of an earlier run go first, so the folder holds this run's alone."""
+    """The named places' woods anew. Their files of an earlier run go first, and so do those of a place there is no terrain of,
+    so the folder never holds two runs' of one place."""
     places = _ready(a)
     donor_mad = wb.donor(a.game)
     for n in os.listdir(a.models):
-        if wp.is_woods(n):
+        if wp.is_woods(n) and (any(wp.is_woods_of(n, p) for p in places) or not any(
+                wp.is_woods_of(n, p) and os.path.isfile(os.path.join(a.models, f'{streamworld.place_map(p)}.STREAM'))
+                for p in worldmap.PLACES)):
             os.remove(os.path.join(a.models, n))
     hires, surface = wb._grounds(a.models)
     near = wt.trees_pack(donor_mad)
