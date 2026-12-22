@@ -592,6 +592,11 @@ void Runtime() {
           !ParseProbe("status now",q,&why) && !ParseProbe("fly",q,&why) && !ParseProbe(nullptr,q,&why),"bad requests refused");
     Check(ParseProbe("far",q,&why) && q.kind==ProbeRequest::kFar && q.dist==5000.0 && ParseProbe("far 8000",q,&why) && q.dist==8000.0 &&
           !ParseProbe("far 10",q,&why) && !ParseProbe("far x",q,&why) && !ParseProbe("far 5000 1",q,&why),"probe far: DIST 100..100000");
+    Check(ParseProbe("straight",q,&why) && q.kind==ProbeRequest::kStraight && q.dist==50000.0 && q.alt==30.0 && q.shiftAt==8192.0 &&
+          ParseProbe("straight dist=20000 speed=300 alt=100 shiftat=4096",q,&why) && q.dist==20000.0 && q.speed==300.0 && q.alt==100.0 &&
+          q.shiftAt==4096.0,"probe straight: defaults and options");
+    Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
+          !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }
 // ----------------------------------------------------------------------------------------------- shells leaving the window
 void FarShellTests() {

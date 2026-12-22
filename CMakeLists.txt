@@ -2462,6 +2462,12 @@ target_include_directories(streamworld_net_test PRIVATE src common)
 target_compile_options(streamworld_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks streamworld_net_test)
 add_test(NAME streamworld_net COMMAND streamworld_net_test)
+# The room's origin moved with the players (src/streamworld_origin.h): 500 km in floats, member windows, the room, the epoch gate.
+add_executable(streamworld_origin_test EXCLUDE_FROM_ALL tests/streamworld_origin_test.cpp src/support_protocol.cpp)
+target_include_directories(streamworld_origin_test PRIVATE src common)
+target_compile_options(streamworld_origin_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks streamworld_origin_test)
+add_test(NAME streamworld_origin COMMAND streamworld_origin_test)
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 # The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
 # (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.

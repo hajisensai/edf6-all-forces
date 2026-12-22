@@ -26,6 +26,7 @@
 // Water is no hazard: the 506's ditching message is taken whole (map rays see the seabed under the sea).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "body506.h"
+#include "origin_shift.h"
 #include "py_consts.inc"
 #include "dreadnought_deck.h"
 #include "dreadnought_net.h"
@@ -128,6 +129,7 @@ struct Ship {
 };
 constexpr int kMaxShips=4;
 Ship ships[kMaxShips]{};
+OriginShiftHook originShift([](const float* off) noexcept { for(Ship& s:ships)AddOffset(s.prev,off); });
 bool installed=false;
 bool netReady=false;   // the turrets' blocks (dreadnought_net.h) go over object_net
 

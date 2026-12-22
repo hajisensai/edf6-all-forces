@@ -559,18 +559,23 @@ inline bool WindowRect(const Window& w,double lo[2],double hi[2]) noexcept {
 enum class FarCall : int { kLeave,kWait,kTake };
 // A bursting shell at local `p` (m) with velocity `v` (m/s), `im` its predicted impact (world, PredictImpact against the
 // final ground), `tick` s the frame's step:
-//  - kLeave: no impact predicted, or it lands on the window's ground (the game bursts it there: the stock damage, the dig
+//  - kLeave: no impact predicted, or it lands on the ground of this window or of another member's (`others`) (the game bursts it there: the stock damage, the dig
 //    of terrain_destruct's blast);
 //  - kTake: it lands outside, and either within this step (where there is no ground to stop it) or its next position is
 //    past the Havok world's side (|x| or |z| over w.half: before it leaves);
 //  - kWait: it lands outside, later: it flies on in the window (it may hit something on the way, the game's).
-inline FarCall FarShellCall(const Window& w,const double p[3],const double v[3],const Impact& im,double tick) noexcept {
-    if(!im.hit)return FarCall::kLeave;
+inline bool LandsInside(const Window& w,double x,double z) noexcept {
     double lo[2],hi[2];
-    if(WindowRect(w,lo,hi)) {
-        const double x=im.x-w.origin.x,z=im.z-w.origin.z;
-        if(x>=lo[0] && x<=hi[0] && z>=lo[1] && z<=hi[1])return FarCall::kLeave;
-    }
+    if(!WindowRect(w,lo,hi))return false;
+    x-=w.origin.x;z-=w.origin.z;
+    return x>=lo[0] && x<=hi[0] && z>=lo[1] && z<=hi[1];
+}
+// `others`: the room's other windows now (the members' that have not taken the last origin shift yet, each at the origin it still
+// has): a shell landing on ground one of them has bursts there, for that member, as the game does it.
+inline FarCall FarShellCall(const Window& w,const double p[3],const double v[3],const Impact& im,double tick,
+                            const Window* others=nullptr,std::size_t count=0) noexcept {
+    if(!im.hit || LandsInside(w,im.x,im.z))return FarCall::kLeave;
+    for(std::size_t i=0;i<count;++i)if(LandsInside(others[i],im.x,im.z))return FarCall::kLeave;
     if(im.t<=tick)return FarCall::kTake;
     const double nx=p[0]+v[0]*tick,nz=p[2]+v[2]*tick;
     if(!(std::fabs(nx)<w.half) || !(std::fabs(nz)<w.half))return FarCall::kTake;
@@ -774,14 +779,19 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
 //                                a focus flown round the rectangle |x| <= xh, |z| <= zh (local) for dist m at speed,
 //                                its radius r, the pool capped at `slots` (so blocks are recycled), `digs` events far
 //                                ahead of it on the track; then a tank parked on the first dig's block for 10 s.
-//   far [DIST]                   a shell lobbed from over the player to DIST m (default 5000) along +x, outside the window:
+//   straight [dist=M] [speed=M/S] [alt=M] [shiftat=M]
+//                                the soldier warped along +x from where it stands for dist m, the room's origin moved each
+//                                time it is shiftat m from it (the players' own rule, streamworld_origin.h, with a nearer
+//                                threshold), a parked tank left at the start; then it comes down and lands
+//   far [DIST]                   a shell lobbed from over the player to DIST m along +x, or past the window if that is farther:
 //                                taken over, its crater in the edit table when it lands, and in its block's build
 struct ProbeRequest {
-    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway } kind=kNone;
+    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight } kind=kNone;
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
+    double shiftAt=8192.0;   // straight
     int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
@@ -817,6 +827,23 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(number(&r.dist) && !(r.dist>=100.0 && r.dist<=100000.0))return fail("far: DIST out of range (100..100000)");
     } else if(word("away")) {
         r.kind=ProbeRequest::kAway;
+    } else if(word("straight")) {
+        r.kind=ProbeRequest::kStraight;
+        r.alt=30.0;
+        for(;;) {
+            while(*args==' ')++args;
+            if(!*args)break;
+            const char* eq=std::strchr(args,'=');
+            if(!eq)return fail("straight options are key=value");
+            const std::string key(args,static_cast<std::size_t>(eq-args));
+            args=eq+1;
+            double v=0;
+            if(!number(&v))return fail("straight: a value is not a number");
+            if(key=="dist")r.dist=v;else if(key=="speed")r.speed=v;else if(key=="alt")r.alt=v;else if(key=="shiftat")r.shiftAt=v;
+            else return fail("straight: unknown option (dist speed alt shiftat)");
+        }
+        if(!(r.dist>0 && r.dist<=60000) || !(r.speed>0 && r.speed<=800) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
+            return fail("straight: a value out of range (dist 60000 at most: the tank left at the start stays in the box)");
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;
         for(;;) {
@@ -839,7 +866,7 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
            !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||
            !(r.hold>=0 && r.hold<=120))
             return fail("racetrack: a value out of range");
-    } else return fail("expected status, dig, far, away or racetrack");
+    } else return fail("expected status, dig, far, away, straight or racetrack");
     while(*args==' ')++args;
     if(*args)return fail("trailing words");
     out=r;

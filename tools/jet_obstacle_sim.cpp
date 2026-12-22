@@ -96,6 +96,7 @@ float RayBox(const float* a,const float* d,const Box& b) noexcept {
 }  // namespace
 const Config& Cfg() noexcept { return config; }
 float HavokHalf() noexcept { return config.bigWorld>3000.0f ? config.bigWorld : 3000.0f; }   // bigworld.cpp's
+float HavokTop() noexcept { return HavokHalf(); }
 // The play area (playarea.cpp measures the map's ground in the game): the physics square, or (the edge suite's ground
 // cases) a stock map's ground, `groundHalf` m a side, its walls playarea.h's kVoidMargin inside it.
 float groundHalf=0.0f;

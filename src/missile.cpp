@@ -21,6 +21,7 @@
 //    no blast sound, no fireball (fuze.h HitFlags / HitFireball).
 // Docs: docs/missile-re.md. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf_layout.h"
+#include "origin_shift.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -111,6 +112,10 @@ float Chance() noexcept { decoySeed=decoySeed*1664525u+1013904223u; return stati
 constexpr int kRounds=128;
 constexpr ULONGLONG kStaleFrames=2;
 Round rounds[kRounds]{};
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Round& r:rounds){AddOffset(r.last,off);AddOffset(r.pos,off);}
+    for(Flare& f:flares)AddOffset(f.pos,off);
+});
 
 using UpdateFn=void(__fastcall*)(void*,void*,void*,void*);
 UpdateFn nextUpdate=nullptr;

@@ -914,7 +914,7 @@ bool ReceiveUltimateNetwork(std::uint32_t peer,const char* puid,const void* byte
 
 plugin_net::Channel UltimateNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="ultimate";c.magic=ultimate_net::kMagic;c.version=ultimate_net::kVersion;
+    c.local=true;c.name="ultimate";c.magic=ultimate_net::kMagic;c.version=ultimate_net::kVersion;
     c.minSize=c.maxSize=ultimate_net::kWire;c.takesState=&ultimate_net::KeepState;
     c.receive=&ReceiveUltimateNetwork;c.update=&UpdateUltimateNetwork;c.reset=&ResetUltimateNetwork;c.joined=&UltimateNetworkJoined;
     return c;

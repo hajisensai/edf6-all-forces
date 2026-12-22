@@ -515,6 +515,8 @@ SupportEntry HeliSupportEntry(const void* v,const float* target) noexcept {retur
 bool areaMeasured=true,areaGround=true;
 bool PlayAreaMeasured() noexcept {return areaMeasured;}
 PlayArea MapPlayArea() noexcept {return {{-1500,-1500},{1500,1500},areaGround,0,true};}
+float HavokHalf() noexcept {return 3000.0f;}
+float HavokTop() noexcept {return 3000.0f;}
 bool MapGroundNear(float,float,float,float* y,bool) noexcept {*y=0;return terrain;}
 #ifndef SUPPORT_ROUTE_NATIVE_TEST
 float MapRay(const float*,const float*,float*) noexcept {return -1;}

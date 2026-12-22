@@ -216,7 +216,10 @@ namespace crew {
 //     build of 61 names a building by this machine's record.
 // 63 (2026-12-22): real places on the streamed ground: STREAM v2, AF_TERRAIN (and g=) also over every STREAM, PROPS and PACKS file
 //     and the hi-res / surface packs' tables, a streamed map's physics world +-6000 on every machine. A build of 62 fingerprints *.DESTRUCT alone.
-constexpr std::int64_t kAllForcesRoomProtocol=63;
+// 64 (2026-12-22): the streamed world's origin moves for the whole room (streamworld_net.h kind shift), every message with local
+//     positions goes under its sender's origin (plugin_net_logic.h OriginTag); a streamed map's physics world +-65636 m (a real
+//     place's +-20580 m), its sky 32768 m. A build of 63 reads the positions of another origin as its own.
+constexpr std::int64_t kAllForcesRoomProtocol=64;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -133,7 +133,7 @@ void TickFortressAA() noexcept {
 }
 plugin_net::Channel FortressAAChannel() noexcept {
     plugin_net::Channel c{};
-    c.name="fortress AA";c.magic=fortaa::kMagic;c.version=fortaa::kVersion;
+    c.local=true;c.name="fortress AA";c.magic=fortaa::kMagic;c.version=fortaa::kVersion;
     c.minSize=12;c.receive=Receive;c.reset=ResetFortressAA;
     c.takesState=[](const void*,std::size_t) noexcept {return true;};
     return c;

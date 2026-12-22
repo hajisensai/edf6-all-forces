@@ -450,7 +450,7 @@ void ResetArrivalNet() noexcept { netLogs=0;told.Reset(); }
 
 plugin_net::Channel ArrivalNetChannel() noexcept {
     plugin_net::Channel c{};
-    c.name="arrival";c.magic=arrival_net::kMagic;c.version=arrival_net::kVersion;
+    c.local=true;c.name="arrival";c.magic=arrival_net::kMagic;c.version=arrival_net::kVersion;
     c.minSize=c.maxSize=arrival_net::kSinkWire;
     c.receive=&ReceiveArrival;c.reset=&ResetArrivalNet;c.joined=&ArrivalJoined;
     return c;
@@ -539,7 +539,7 @@ bool ArrivalSkyClear(const float* at) noexcept {
     // Its highest drop inside the Havok world: the broadphase is a cube of HavokHalf() a side from the origin, vertical too
     // (0x11AD395: cinfo+0x90 / +0xA0 = -/+(3000, 3000, 3000), or BigWorld's 10000; docs/map-edge-re.md §3); a body past it
     // is no longer simulated. Never so on the stock maps (their ground well under 2 km); a map that high is not dropped onto.
-    if(at[1]+arrival::kDropHighest>HavokHalf()-kArrivalRoom)return false;
+    if(at[1]+arrival::kDropHighest>HavokTop()-kArrivalRoom)return false;
     const float from[3]={at[0],at[1]+2.0f,at[2]},to[3]={at[0],at[1]+3000.0f,at[2]};
     float hit[3];return MapRay(from,to,hit)<0.0f;
 }

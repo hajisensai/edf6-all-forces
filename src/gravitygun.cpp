@@ -15,6 +15,7 @@
 // damage dealt here alone (this machine's player is the thrower). The player's own Laser Guide Kit is never touched.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -59,6 +60,9 @@ struct Gun {
     int grabs=0;          // logged this mission
 };
 Gun gun;
+OriginShiftHook originShift([](const float* off) noexcept {
+    AddOffset(gun.lastPos,off);AddOffset(gun.held.lastAt,off);AddOffset(gun.rayA,off);AddOffset(gun.rayB,off);AddOffset(gun.hit,off);
+});
 
 bool Ours(const unsigned char* w) noexcept {
     if(!w || !Readable(w,kHitSize+4) || At<const unsigned char*>(w,0)!=image+kLaserMarkerVtable)return false;

@@ -964,7 +964,7 @@ void ResetBarrageNetwork() noexcept {}
 
 plugin_net::Channel BarrageNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="barrage";c.magic=barrage_net::kMagic;c.version=barrage_net::kVersion;
+    c.local=true;c.name="barrage";c.magic=barrage_net::kMagic;c.version=barrage_net::kVersion;
     c.minSize=c.maxSize=barrage_net::kWire;
     c.receive=&ReceiveBarrageNetwork;c.reset=&ResetBarrageNetwork;
     return c;

@@ -17,6 +17,7 @@
 //    sets down there and the courier gets off; an old helicopter is flown out the same way (HeliFerry to the entry).
 //  - The ruin 279 (kZwCaptureCatalog, zw_unlock_logic.h kRuinRow): the host (offline this machine) asks once a mission,
 //    a few seconds in; the hull is ownerless (OwnerOf none: anyone may drive it), its extraction point the plan's target.
+#include "arrival_frame.h"
 #include "zw_vehicle_dispatch.h"
 #include "zw_vehicle_dispatch_logic.h"
 #include "zw_crew_vehicle_logic.h"
@@ -625,7 +626,7 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
         }
     }
     if(!p.entriesMade) {
-        p.entries=support::GroundEntryCandidates(MapPlayArea(),target,target,NearDrawDistance(),[](const float*) noexcept {return false;});
+        p.entries=support::GroundEntryCandidates(FrameFor(target,NearDrawDistance()).area,target,target,NearDrawDistance(),[](const float*) noexcept {return false;});
         p.entriesMade=true;p.edge=0;
         Log("ZW DELIVER plan (%s): %d ground entry candidates round the parking spot",who,p.entries.count);
     }

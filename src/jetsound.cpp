@@ -18,6 +18,7 @@
 // of NPC seats are silenced here (LockSound).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "objref.h"
+#include "origin_shift.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -104,6 +105,7 @@ struct Entry { Sound s; Hearing h; engine::Trail trail; };
 // its entry to the next one, a pointer to one stays good.
 Entry* rows[kMostJets]{};
 int rowCount=0;
+OriginShiftHook originShift([](const float* off) noexcept { for(int i=0;i<rowCount;++i)AddOffset(rows[i]->s.last,off); });
 bool noHeap=false;
 bool sigOk=false,broken=false,started=false;
 float listener[kListenerFloats]{},listenerVel[3]{};

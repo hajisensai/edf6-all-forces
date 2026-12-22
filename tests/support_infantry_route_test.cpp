@@ -191,6 +191,8 @@ bool JetCommand(const void*,const Command&,const ObjRef&,const ObjRef&) noexcept
 SupportEntry JetSupportEntry(const void*,const float*) noexcept{return SupportEntry::flying;}
 SupportEntry HeliSupportEntry(const void*,const float*) noexcept{return SupportEntry::flying;}
 PlayArea MapPlayArea() noexcept{return {{-930,-930},{930,930},true,0,true};}
+float HavokHalf() noexcept {return 3000.0f;}
+float HavokTop() noexcept {return 3000.0f;}
 bool PlayAreaMeasured() noexcept{return true;}
 bool SupportAircraftLeft(const ObjRef&) noexcept{return false;}
 bool MapGroundNear(float,float,float,float* y,bool) noexcept{*y=0;return true;}

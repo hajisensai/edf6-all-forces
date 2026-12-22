@@ -147,6 +147,15 @@ bool ValidMessage(const Message& m) noexcept {
     return m.kind!=Kind::unit || ValidUnit(m.unit,true);
 }
 }
+void MovePositions(Message& m,float x,float z) noexcept {
+    if(m.kind==Kind::request || m.kind==Kind::begin){m.target[0]+=x;m.target[2]+=z;}
+    if(m.kind==Kind::unit && m.unit.resourceId!=kExistingVehicle){m.unit.matrix[12]+=x;m.unit.matrix[14]+=z;}
+}
+void MovePositions(Plan& p,float x,float z) noexcept {
+    p.target[0]+=x;p.target[2]+=z;
+    for(std::uint32_t i=0;i<p.count && i<kMaxUnits;++i)
+        if(p.units[i].resourceId!=kExistingVehicle){p.units[i].matrix[12]+=x;p.units[i].matrix[14]+=z;}
+}
 bool ValidPlan(const Plan& p,bool ids) noexcept {
     if(!p.count || p.count>kMaxUnits || p.catalogId>=1024 || !Point(p.target) || !RequesterMetadata(p.requester,p.team) ||
        !sortie::RunValid(p.run))return false;
@@ -213,6 +222,13 @@ bool Decode(const void* bytes,std::size_t size,Message& out) noexcept {
     else if(high)return false;
     if(!GetTail(p,m) || !ValidMessage(m))return false;
     out=m;return true;
+}
+bool Session::Busy() const noexcept {
+    for(const auto& t:transactions_)if(t.phase!=Phase::empty && t.phase!=Phase::active && t.phase!=Phase::cancelled)return true;
+    return false;
+}
+void Session::MoveOrigin(float x,float z) noexcept {
+    for(auto& t:transactions_)if(t.phase!=Phase::empty)MovePositions(t.plan,x,z);
 }
 void Session::ClearTransactions() noexcept {
     // This machine's requests still waiting for their outcome end here, as Suspend ends them: their transactions (and the

@@ -9,4 +9,17 @@ namespace crew {
 void StreamWorldShiftTick() noexcept;
 // The mission's end: a run in progress is dropped (logged); a queued request stays for the next mission.
 void ResetStreamWorldShift() noexcept;
+
+// The runtime shift's game side (streamworld.cpp ShiftOrigin; the same code the probe measures).
+// Whether this EDF.dll's shift is what this was written for and world 0 is there.
+bool StreamWorldShiftReady() noexcept;
+struct ShiftDone { double us=0;unsigned objects=0,rounds=0,kept=0,out=0; };   // out: bodies outside the box after it (0 is right)
+// Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed
+// body that would leave it stays where it was), the GameObjects, the cameras, the rounds in flight, and every module's own
+// positions (origin_shift.h). Not the move area (it is the box's: the same round every origin), nor what streamworld.cpp draws
+// (its blocks' chunks). Game thread, outside the
+// physics steps. False: nothing was moved.
+bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept;
+// Every GameObject's local position, handed to `see`; how many.
+unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept;
 }  // namespace crew

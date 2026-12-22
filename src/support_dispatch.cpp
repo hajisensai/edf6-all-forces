@@ -1,5 +1,6 @@
 // Support requests select and verify an entry before any object exists. The host sends the resulting
 // matrices to peers. Real soldiers board stationary hulls, then the existing vehicle controllers enter.
+#include "arrival_frame.h"
 #include "flight_plan.h"
 #include "support_arrival.h"
 #include "support_arrival_logic.h"
@@ -843,7 +844,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             "(%.2f,%.2f)",catalog,spec->sgo,route.from[0],route.from[1],route.from[2],route.heading[0],route.heading[2]);
         *out=plan;planning.active=false;return PlanResult::ready;
     }
-    const auto area=MapPlayArea();
+    const auto area=FrameFor(target,NearDrawDistance()).area;
     // The ground entries alone need the measured ground (the air ones plan in the play box, refusing noArea themselves:
     // a map with no ground found round its centre still takes an air call, as before the transports).
     if(!area.ground){Refuse(catalog,"no ground found round the map's centre",EDF_TR(L"无法测定本图的地面范围，无法规划支援入口"));return PlanResult::refused;}

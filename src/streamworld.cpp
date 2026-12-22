@@ -29,6 +29,10 @@
 #include "streamworld_surface.h"
 #include "streamworld_net.h"
 #include "streamworld_props.h"
+#include "streamworld_origin.h"
+#include "streamworld_shift.h"
+#include "support_net.h"
+#include "nav_changes.h"
 #include "config.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
@@ -256,6 +260,16 @@ int logs=0;
 
 // Game thread only.
 sw::Origin origin;
+// The room's origin shift (streamworld_origin.h, docs/streamworld-re.md §14). originEpoch: `origin` is this shift's. The room
+// says where to (NetEnv::Origin: the host's own decision, or what a guest heard); it is done at the start of the next tick.
+std::uint32_t originEpoch=0;
+bool shiftDue=false;
+sw::OriginEpoch shiftTo;
+double shiftFrom=sw::kShiftFrom;       // the straight flight's probe lowers it
+ULONGLONG noRoomSaidAt=0;
+int lastRounds=0;                      // the last tick's rounds in flight (AddShells)
+struct Field { sw::Extent players;int others=0;bool complete=false; };
+Field field;                           // the last tick's (AddUnits)
 std::shared_ptr<const sw::Edits> edits=std::make_shared<sw::Edits>();
 std::uint64_t streamHash=0;              // the loaded STREAM file's FNV-1a (the room's messages carry it: streamworld_net.h)
 ULONGLONG lastHashRound=0;
@@ -684,6 +698,8 @@ sw::Window CurrentWindow() noexcept {
     w.origin=origin;w.half=static_cast<double>(HavokHalf());w.margin=kWindowMargin;
     return w;
 }
+// Where the probe's own warps go: the ground round the origin, however wide the window is.
+sw::Window ProbeWindow() noexcept { sw::Window w=CurrentWindow();w.half=(std::min)(w.half,6000.0);return w; }
 // The block at `key` with `build`'s ground: the field written and moved, each leaf moved and drawn from its new vertices.
 // Takes `built`'s pictures.
 bool Publish(int slot,Built& built) noexcept {
@@ -972,6 +988,7 @@ public:
     void Apply(const sw::Event& e) override { ApplyEvent(e); }
     void Replace(const sw::Edits& all) override { ReplaceEdits(all); }
     void ApplyState(const sw::net::State& st) override { try { stateNotes.push_back(StateNote{false,st}); } catch(...) {} }
+    void Origin(const sw::OriginEpoch& o) override { shiftTo=o;shiftDue=true; }
     void ClearStates() override { try { stateNotes.push_back(StateNote{true,{}}); } catch(...) {} }
 };
 NetEnv netEnv;
@@ -1099,17 +1116,23 @@ double ShellTick() noexcept {
 void AddShells(std::vector<sw::Focus>& foci) noexcept {
     const double tick=ShellTick();
     const sw::Window window=CurrentWindow();
+    // While a shift is on its way the other machines are still (or already) in the other origin's window: a round that lands in
+    // either is left to the game (docs/streamworld-re.md §11.14; with one origin for the room every member's window is this one).
+    sw::Window next=window;
+    next.origin.x=shiftDue ? shiftTo.x : room.Where().x;next.origin.z=shiftDue ? shiftTo.z : room.Where().z;
     const auto sys=At<const unsigned char*>(image,kBulletSystem);
     if(!sys || !Readable(sys+kSystemSentinel,8))return;
     const auto sentinel=At<const unsigned char*>(sys,kSystemSentinel);
     if(!sentinel || !Readable(sentinel,16))return;
     int walked=0,predicted=0;
+    lastRounds=0;
     for(const unsigned char* n=At<const unsigned char*>(sentinel,0);n && n!=sentinel && walked<kMostWalked && predicted<kMostShells;
         n=At<const unsigned char*>(n,0),++walked) {
         if(!Readable(n,kNodeCore+8))break;
         const unsigned char* const core=At<const unsigned char*>(n,kNodeCore);   // the node holds a pointer to the core
         if(!core || !Readable(core+kCoreBurst,4) || !Readable(core+kCoreBlast,4) || !Readable(core+kCoreFlags,4) ||
            !Readable(core+kCorePos,0x30))continue;
+        ++lastRounds;
         if(!Bursts(core))continue;
         const float* p=reinterpret_cast<const float*>(core+kCorePos);
         const float* v=reinterpret_cast<const float*>(core+kCoreVel);
@@ -1122,7 +1145,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         const sw::Impact im=sw::PredictImpact(*edits,pw,vw,aw,kShellTime,0.25);
         ++predicted;
         const double pl[3]={p[0],p[1],p[2]};
-        const sw::FarCall call=sw::FarShellCall(window,pl,vw,im,tick);
+        const sw::FarCall call=sw::FarShellCall(window,pl,vw,im,tick,&next,1);
         if(call==sw::FarCall::kLeave) {
             if(im.hit)foci.push_back(sw::Focus{im.x,im.z,kShellRadius,sw::kShell});
             continue;
@@ -1139,7 +1162,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         for(int i=0;i<3;++i){farProbe.p[i]+=farProbe.v[i]*tick+0.5*farProbe.a[i]*tick*tick;farProbe.v[i]+=farProbe.a[i]*tick;}
         const sw::Impact im=sw::PredictImpact(*edits,farProbe.p,farProbe.v,farProbe.a,kShellTime,0.25);
         const double pl[3]={farProbe.p[0]-origin.x,farProbe.p[1]-origin.y,farProbe.p[2]-origin.z};
-        const sw::FarCall call=sw::FarShellCall(window,pl,farProbe.v,im,tick);
+        const sw::FarCall call=sw::FarShellCall(window,pl,farProbe.v,im,tick,&next,1);
         if(call==sw::FarCall::kTake)TakeShell(nullptr,im,static_cast<float>(kFarRadius),static_cast<float>(kFarDamage),terraindig::kBreakBuilding);
         else if(call==sw::FarCall::kLeave) {
             Log("SWFAR fail: the shot %s (at x=%.1f z=%.1f)",im.hit ? "lands on the window's ground" : "lands nowhere within 30 s",farProbe.p[0],farProbe.p[2]);
@@ -1160,7 +1183,7 @@ bool FarStart(double dist,bool racetrack) noexcept {
     f.p[0]=q[0]+origin.x;f.p[2]=q[2]+origin.z;f.p[1]=edits->Sample(f.p[0],f.p[2])+300.0;
     // The racetrack probe starts after a jump, not at the origin. Its check
     // must cross the actual window even with a larger installed BigWorld.
-    if(racetrack)dist=(std::max)(dist,static_cast<double>(HavokHalf())-q[0]+1500.0);
+    dist=(std::max)(dist,static_cast<double>(HavokHalf())-q[0]+1500.0);
     f.target[0]=f.p[0]+dist;f.target[1]=f.p[2];
     const double ty=edits->Sample(f.target[0],f.target[1]),t=kFarFlightS;
     f.a[1]=-9.8;
@@ -1220,6 +1243,7 @@ struct BattleScan {
     sw::Occupancy ground;
     const unsigned char* local=nullptr;
     unsigned players=0,foes=0,allies=0;
+    sw::Extent where;            // the players and what they ride (world)
     double foeHp=0,allyHp=0;
     bool failed=false;
 };
@@ -1228,6 +1252,7 @@ void __fastcall BattleIgnore(void*) noexcept {}
 void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     const auto p=reinterpret_cast<const float*>(o+kPosition);
     scan.ground.Add(scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
+    if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
 }
 void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
     if(!o)return;
@@ -1278,6 +1303,7 @@ void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
         scan.ground.actors.insert(lastGround.actors.begin(),lastGround.actors.end());
         scan.ground.players.insert(lastGround.players.begin(),lastGround.players.end());
     }
+    field=Field{scan.where,static_cast<int>(scan.foes+scan.allies),complete};
     scan.ground.Append(foci,held,standing);
     lastGround=std::move(scan.ground);
     lastUnits=held.size();
@@ -1316,7 +1342,7 @@ void AddHolds(std::vector<sw::Focus>& foci) noexcept {
 SRWLOCK requestLock=SRWLOCK_INIT;
 sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
-enum class Run : std::uint8_t { kIdle,kAway,kFill,kHold,kDrop,kJump,kFar,kFly,kPlace,kFind,kSettle };
+enum class Run : std::uint8_t { kIdle,kAway,kFill,kHold,kDrop,kJump,kFar,kFly,kPlace,kFind,kSettle,kStraight };
 // A warp check: the soldier warped onto the window's block not laid nor wanted farthest from it (kJumps in turn), watched kJumpWatchMs:
 // its block live the tick after the warp (laid before the physics step), the soldier standing on the streamed surface and
 // never more than kJumpDrop m under where it was put.
@@ -1386,6 +1412,10 @@ struct Probe {
     // the longest tick (GameMs between FlySteps) since the last sample and over the two sample spans before: the camera
     // and the soldier's read position trail by a tick or two, so their offsets scale with it
     ULONGLONG tickNow=0,tickBefore[2]{};
+    // straight: the start (world), its stage (0 the tank placed, 1 found, 2 at rest: the flight, 3 down), the tank's world place
+    double fromX=0,fromZ=0,left[3]{};
+    int stage=0;
+    std::uint32_t shiftsFrom=0;   // the origin's number when it began
 };
 Probe probe;
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
@@ -1433,6 +1463,7 @@ const char* RunName(Run r) noexcept {
     case Run::kDrop: return "drop";
     case Run::kJump: return "jump";
     case Run::kFly: return "fly";
+    case Run::kStraight: return "straight";
     case Run::kPlace: case Run::kFind: case Run::kSettle: return "tank";
     }
     return "?";
@@ -1474,6 +1505,7 @@ void ProbeStop(const char* why) noexcept {
     if(why)Log("SWRUN stop: %s",why);
     DropsGone();
     probe.run=Run::kIdle;
+    shiftFrom=sw::kShiftFrom;
     activeSlots.clear();
     for(int s=0;s<GroundSlots();++s)activeSlots.push_back(s);
     playerRadius=kPlayerRadius;
@@ -1530,6 +1562,18 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     if(areaLo[0]>origin.x-r.xh || areaHi[0]<origin.x+r.xh || areaLo[2]>origin.z-r.zh || areaHi[2]<origin.z+r.zh) {
         Log("SWRUN refused: the track (x +-%.0f z +-%.0f) is not inside the move area (x %.0f..%.0f z %.0f..%.0f)",r.xh,r.zh,areaLo[0],
             areaHi[0],areaLo[2],areaHi[2]);
+        return;
+    }
+    if(r.kind==sw::ProbeRequest::kStraight) {
+        unsigned char* const h=PlayerHuman();
+        if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: straight wants the player on foot");return;}
+        if(!StreamWorldShiftReady() || !placeBase.empty() || !WideWorld()){Log("SWRUN refused: the origin does not move on this map");return;}
+        const float* const p=reinterpret_cast<const float*>(h+kPosition);
+        probe=Probe{};probe.req=r;probe.run=Run::kStraight;probe.since=probe.lastMs=GameMs();
+        probe.fromX=p[0]+origin.x;probe.fromZ=p[2]+origin.z;probe.shiftsFrom=originEpoch;
+        shiftFrom=r.shiftAt;
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f",r.dist,r.speed,r.alt,r.shiftAt,
+            probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()));
         return;
     }
     if(r.kind==sw::ProbeRequest::kAway) {
@@ -1746,7 +1790,7 @@ void QueueJumps() noexcept {
 // The window's block that is not live and not wanted by the plan, the farthest from (px, pz); false: none.
 bool FarUnlaid(double px,double pz,sw::BlockKey* out) noexcept {
     double lo[2],hi[2];
-    if(!sw::WindowRect(CurrentWindow(),lo,hi))return false;
+    if(!sw::WindowRect(ProbeWindow(),lo,hi))return false;
     const sw::BlockKey a=sw::BlockOf(lo[0]+origin.x+1.0,lo[1]+origin.z+1.0),b=sw::BlockOf(hi[0]+origin.x-1.0,hi[1]+origin.z-1.0);
     double best=-1.0;
     for(int x=a.x;x<=b.x;++x)for(int z=a.z;z<=b.z;++z) {
@@ -2028,6 +2072,97 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
         else{probe.run=Run::kPlace;probe.since=ms;}
     }
 }
+// The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
+// moved under it by the players' own rule. A SWLINE row each 250 ms: where the soldier is and was put (world), the ground it
+// draws and the ground the rays hit; SWORIGIN (ShiftOrigin) at each shift; the tank left at the start read at the end.
+void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
+    const ULONGLONG ms=GameMs();
+    unsigned char* const h=PlayerHuman();
+    if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("straight: the player is gone or aboard something");return;}
+    const float* const p=reinterpret_cast<const float*>(h+kPosition);
+    const auto tank=[&](unsigned char* o) { const float* q=reinterpret_cast<const float*>(o+kPosition);for(int i=0;i<3;++i)probe.left[i]=q[i]+(i==0 ? origin.x : i==1 ? origin.y : origin.z); };
+    if(probe.stage==0) {
+        int row=-1;
+        for(int i=0;i<debugspawn::kEntryCount;++i)if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
+        const float a[3]={p[0],1200.0f,p[2]+20.0f},b[3]={p[0],-2000.0f,p[2]+20.0f};
+        float hit[3];
+        if(row<0 || !RangePlaceOn()){ProbeStop("no tank row or the range's 摆放 is off (ini RangePlace=1)");return;}
+        if(MapFixedRay(a,b,hit)<0.0f){ProbeStop("no ground 20 m beside the player");return;}
+        std::memcpy(probe.place,hit,12);
+        ForEachVehicle([&](unsigned char* o){ probe.before.push_back(o); });
+        wchar_t note[96]{};
+        const int st=PlaceRow(row,hit,note,96);
+        if(st!=kDebugSpawnDone && st!=kDebugSpawnLoading){ProbeStop("the tank could not be placed (see DEBUGSPAWN)");return;}
+        probe.stage=1;probe.since=ms;
+        return;
+    }
+    if(probe.stage==1) {
+        if(!probe.tank) {
+            ForEachVehicle([&](unsigned char* o) {
+                for(const void* k:probe.before)if(k==o)return;
+                const float* q=reinterpret_cast<const float*>(o+kPosition);
+                if(std::hypot(q[0]-probe.place[0],q[2]-probe.place[2])<15.0f){probe.tank=o;probe.since=ms;}
+            });
+            if(!probe.tank && ms-probe.since>30000)ProbeStop("the tank did not appear within 30 s");
+            return;
+        }
+        if(ms-probe.since<8000)return;   // it settles on its springs
+        bool there=false;
+        ForEachVehicle([&](unsigned char* o){ if(o==probe.tank){there=true;tank(o);} });
+        if(!there){ProbeStop("the tank is gone");return;}
+        Log("SWLINE left x=%.3f y=%.3f z=%.3f surf=%.3f",probe.left[0],probe.left[1],probe.left[2],sw::SurfaceY(*edits,origin.y,probe.left[0],probe.left[2]));
+        probe.stage=2;probe.since=probe.lastMs=ms;probe.lastSample=0;
+    }
+    float* const vel=reinterpret_cast<float*>(h+kHumanVel);
+    if(probe.stage==3) {
+        vel[0]=vel[2]=0.0f;vel[1]=static_cast<float>(-kTowSink);
+        const bool ground=h[kHumanSupport]!=0;
+        if(!(ground && ms-probe.towAt>3000) && ms-probe.towAt<kTowLandMs)return;
+        const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+        double was[3];
+        std::memcpy(was,probe.left,sizeof was);
+        bool there=false;
+        ForEachVehicle([&](unsigned char* o){ if(o==probe.tank){there=true;tank(o);} });
+        Log("SWLINE landed ground=%d x=%.3f z=%.3f y=%.4f surf=%.4f",ground ? 1 : 0,wx,wz,p[1]+origin.y,sw::SurfaceY(*edits,origin.y,wx,wz));
+        Log("SWLINE tank there=%d x=%.3f y=%.3f z=%.3f moved=%.4f dy=%.4f",there ? 1 : 0,probe.left[0],probe.left[1],probe.left[2],
+            std::hypot(probe.left[0]-was[0],probe.left[2]-was[2]),probe.left[1]-was[1]);
+        Log("SWRUN straight done flown=%.0f shifts=%u epoch=%u samples=%d",probe.s,originEpoch-probe.shiftsFrom,originEpoch,probe.samples);
+        ProbeStop(nullptr);
+        return;
+    }
+    const double dt=(std::min)(0.1,static_cast<double>(ms-probe.lastMs)*0.001);
+    probe.tickNow=(std::max)(probe.tickNow,ms-probe.lastMs);
+    probe.lastMs=ms;
+    if(probe.samples && ms-probe.lastSample>=250) {   // before this tick's warp: what the last one's frame left
+        probe.lastSample=ms;
+        const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+        bool pool=false;
+        const float ray=GroundY(wx,wz,&pool);
+        int live=0;
+        for(const Block& b:blocks)live+=b.live;
+        Log("SWLINE t=%.2f s=%.1f x=%.3f y=%.3f z=%.3f put_x=%.3f put_z=%.3f lx=%.1f lz=%.1f epoch=%u ray=%.4f surf=%.4f pool=%d live=%d ms=%.3f "
+            "tick_ms=%llu commit=%.1f",static_cast<double>(ms-probe.since)*0.001,probe.s,wx,p[1]+origin.y,wz,probe.fx,probe.fz,p[0],p[2],originEpoch,
+            static_cast<double>(ray),sw::SurfaceY(*edits,origin.y,wx,wz),pool ? 1 : 0,live,windowMaxMs,static_cast<unsigned long long>(probe.tickNow),
+            CommittedMb());
+        windowMaxMs=0.0;probe.tickNow=0;
+        ++probe.samples;
+    }
+    if(!probe.samples){probe.samples=1;probe.lastSample=ms;windowMaxMs=0.0;probe.tickNow=0;}
+    probe.s+=probe.req.speed*dt;
+    if(probe.s>=probe.req.dist) {
+        probe.s=probe.req.dist;probe.stage=3;probe.towAt=ms;
+        return;
+    }
+    float* const push=reinterpret_cast<float*>(h+kWalkPush);
+    float* const shove=reinterpret_cast<float*>(h+kDamageShove);
+    push[0]=push[2]=shove[0]=shove[2]=0.0f;
+    probe.fx=probe.fromX+probe.s;probe.fz=probe.fromZ;
+    const float at[3]={static_cast<float>(probe.fx-origin.x),
+                       static_cast<float>(sw::SurfaceY(*edits,origin.y,probe.fx,probe.fz)+probe.req.alt-origin.y),static_cast<float>(probe.fz-origin.z)};
+    Arrive(foci,pinned,probe.fx,probe.fz);
+    if(!WarpHuman(h,at)){ProbeStop("straight: the stock warp is not as read (SIDECAR)");return;}
+    vel[0]=static_cast<float>(probe.req.speed);vel[1]=vel[2]=0.0f;
+}
 // The tank parked by the first dig (its block rebuilt by now), 10 s: it must rest on the streamed surface.
 void TankStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     const double tx=(probe.digs.empty() ? probe.fx : probe.digs[0].x)+40.0,tz=probe.digs.empty() ? probe.fz : probe.digs[0].z;
@@ -2242,7 +2377,7 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     if(!back) {
         std::memcpy(probe.home,h+kPosition,12);
         double lo[2],hi[2];
-        if(!sw::WindowRect(CurrentWindow(),lo,hi)){ProbeStop("away: no window");return;}
+        if(!sw::WindowRect(ProbeWindow(),lo,hi)){ProbeStop("away: no window");return;}
         dst[0]=static_cast<float>(hi[0]-400.0);dst[2]=static_cast<float>(hi[1]-400.0);
     } else std::memcpy(dst,probe.home,12);
     const double x=dst[0]+origin.x,z=dst[2]+origin.z;
@@ -2254,6 +2389,112 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     Log("SWBATTLE %s to (%.1f,%.1f,%.1f)",back ? "return" : "departure",dst[0],dst[1],dst[2]);
     if(back)ProbeStop(nullptr);
     else {probe.samples=1;probe.since=now;}
+}
+
+// --- the room's origin (docs/streamworld-re.md §14) ----------------------------------------------------------------------
+// The host's decision (offline too), from the last tick's field: the room told, done here and on every guest at the start of
+// their next tick. Not on a place (its whole ground is within one box), nor while a probe other than the straight flight runs.
+void DecideShift() noexcept {
+    if(shiftDue || !placeBase.empty() || !WideWorld() || !OnlineHostOnly() || !field.complete || !field.players.any)return;
+    if(probe.run!=Run::kIdle && probe.run!=Run::kStraight)return;
+    const sw::OriginEpoch now{originEpoch,origin.x,origin.z};
+    const sw::Field f{field.players.Reach(now.x,now.z),field.others,lastRounds,SupportNetBusy()};
+    if(!sw::ShiftWanted(f,shiftFrom) || !StreamWorldShiftReady())return;
+    // everything of the game that is in the box stays in it
+    struct All { sw::Extent of;double half; } all{field.players,static_cast<double>(HavokHalf())};
+    StreamWorldEachObject(&all,[](void* c,const float* p) {
+        auto& a=*static_cast<All*>(c);
+        if(std::fabs(p[0])<=a.half && std::fabs(p[2])<=a.half)a.of.Add(p[0]+origin.x,p[2]+origin.z);
+    });
+    sw::OriginEpoch next;
+    const sw::Shift s=sw::PlanShift(field.players,all.of,now,all.half,shiftFrom,&next);
+    if(s==sw::Shift::kMove){room.Shift(next);return;}
+    const ULONGLONG ms=GameMs();
+    if(s==sw::Shift::kNoRoom && (!noRoomSaidAt || ms-noRoomSaidAt>=60000)) {
+        noRoomSaidAt=ms;
+        Log("SWORIGIN stays: a player is %.0f m from it, and moving it would leave something outside the box (x %.0f..%.0f z %.0f..%.0f)",
+            f.reach,all.of.lo[0],all.of.hi[0],all.of.lo[1],all.of.hi[1]);
+    }
+}
+// A block's or a far tile's leaves where they are under the new origin: the matrix's place and the box umbra culls by.
+void MoveLeaves(int slot,double wx,double wz) noexcept {
+    Block& b=blocks[slot];
+    for(Leaf& l:b.leaves) {
+        float world[16],obb[16];
+        std::memcpy(world,l.chunk+kChunkWorld,sizeof world);
+        world[12]=static_cast<float>(wx-origin.x);world[14]=static_cast<float>(wz-origin.z);
+        const float* const box=reinterpret_cast<const float*>(l.chunk+kChunkBox);
+        if(!sw::ObbOf(box,box+4,world,ObbW(),obb))continue;   // it was finite where it was; whole blocks do not change that
+        std::memcpy(l.chunk+kChunkWorld,world,sizeof world);
+        std::memcpy(l.chunk+kChunkObb,obb,sizeof obb);
+        PlaceUmbra(l.chunk);
+    }
+}
+void ShiftOrigin() noexcept {
+    const double t0=NowMs();
+    const sw::OriginEpoch from{originEpoch,origin.x,origin.z},to=shiftTo;
+    shiftDue=false;
+    if(from==to)return;
+    float off[4];
+    sw::ShiftOffset(from,to,off);
+    unsigned char* const human=PlayerHuman();
+    const float* const p=human ? reinterpret_cast<const float*>(human+kPosition) : nullptr;
+    const auto world=[&](double* w) {   // the player, and the ground a ray finds under it
+        for(int i=0;i<4;++i)w[i]=NAN;
+        if(!p)return;
+        w[0]=p[0]+origin.x;w[1]=p[1]+origin.y;w[2]=p[2]+origin.z;
+        w[3]=GroundY(w[0],w[2],nullptr);
+    };
+    double before[4],after[4];
+    world(before);
+    ShiftDone moved;
+    if((off[0]!=0.0f || off[2]!=0.0f) && !StreamWorldMoveLocal(off,&moved)) {
+        Refuse("the room's origin moved to (%.0f, %.0f) and this game's worlds could not be moved with it",to.x,to.z);
+        PutBackAll("refused");
+        return;
+    }
+    flushed=true;
+    originEpoch=to.epoch;origin.x=to.x;origin.z=to.z;
+    navchanges::Changed(-1e8f,-1e8f,1e8f,1e8f);   // the baked graph is not where its ground is any more: every route by the grid
+    // The blocks' bodies went with the world; what is drawn is ours. One outside the new box is parked, its props with it; a
+    // live one's props are laid again under the new origin.
+    const sw::Window w=CurrentWindow();
+    int kept=0,parked=0;
+    for(int s=0;s<GroundSlots();++s) {
+        Block& b=blocks[s];
+        if(!b.live)continue;
+        if(!sw::InWindow(w,b.at)) {
+            Park(s);planSlots[static_cast<std::size_t>(s)]=sw::Slot{};++b.gen;++parked;
+            continue;
+        }
+        MoveLeaves(s,sw::BlockOriginX(b.at),sw::BlockOriginZ(b.at));
+        StreamWorldPropsBlockOut(b.at.x,b.at.z);
+        StreamWorldPropsBlockIn(b.at.x,b.at.z,origin.x,origin.y,origin.z);
+        ++kept;
+    }
+    for(int n=0;n<surface::kFarTiles;++n) {
+        FarSlot& f=farSlots[n];
+        if(!f.have)continue;
+        for(int k=0;k<sw::kLeaves;++k) {
+            f.world[k][12]=static_cast<float>(f.at.x*sw::kBlock-origin.x);f.world[k][14]=static_cast<float>(f.at.z*sw::kBlock-origin.z);
+            sw::ObbOf(f.box[k],f.box[k]+4,f.world[k],ObbW(),f.obb[k]);
+            if(f.shown[k])PlaceLeaf(blocks[GroundSlots()+n].leaves[static_cast<std::size_t>(k)],f.box[k],f.world[k],f.obb[k]);
+        }
+    }
+    plugin_net::SetOrigin({room.Key().run,to.epoch,static_cast<std::int32_t>(to.x/sw::kBlock),static_cast<std::int32_t>(to.z/sw::kBlock)});
+    SupportNetMoveOrigin(off[0],off[2]);
+    world(after);
+    // One that joined late stands at the mission's own start, which may be outside the room's box by now: it is put at the
+    // room's origin instead, on the ground there (laid before the next physics step: BeforeStep).
+    bool late=false;
+    if(p && !PlayerVehicle(human) && (std::fabs(p[0])>w.half-sw::kShiftRoom || std::fabs(p[2])>w.half-sw::kShiftRoom)) {
+        const float at[3]={0.0f,static_cast<float>(sw::SurfaceY(*edits,origin.y,origin.x,origin.z)-origin.y+0.1),0.0f};
+        late=WarpHuman(human,at);
+        playerMotion=Motion{};
+    }
+    Log("SWORIGIN epoch=%u from=(%.0f,%.0f) to=(%.0f,%.0f) player=(%.4f,%.4f,%.4f) now=(%.4f,%.4f,%.4f) ray=%.4f ray_now=%.4f blocks=%d parked=%d "
+        "objects=%u rounds=%u kept=%u out=%u us=%.0f ms=%.3f late=%d",to.epoch,from.x,from.z,to.x,to.z,before[0],before[1],before[2],after[0],
+        after[1],after[2],before[3],after[3],kept,parked,moved.objects,moved.rounds,moved.kept,moved.out,moved.us,NowMs()-t0,late ? 1 : 0);
 }
 
 void LiveTick() noexcept {
@@ -2286,6 +2527,7 @@ void LiveTick() noexcept {
     extraFoci.clear();
     if(probe.run==Run::kAway)AwayStep(foci,pinned);
     else if(probe.run==Run::kFly)FlyStep(foci,pinned);
+    else if(probe.run==Run::kStraight)StraightStep(foci,pinned);
     else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop || probe.run==Run::kJump || probe.run==Run::kFar)
         HoldStep(foci,pinned);
     else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
@@ -3054,6 +3296,8 @@ void ResetStreamWorld() noexcept {
     room.Start(plugin_net::NewOrigin());   // the block state events too (their handlers' clear, DeliverStates below)
     lastHashRound=GetTickCount64();
     origin=sw::Origin{};
+    originEpoch=0;shiftDue=false;shiftTo={};shiftFrom=sw::kShiftFrom;noRoomSaidAt=0;lastRounds=0;field={};
+    plugin_net::SetOrigin({room.Key().run,0,0,0});
     extraFoci.clear();
     holds.clear();lastFoci.clear();lastHeld.clear();lastGround={};lastBattleLog=0;
     farShells.Clear();farProbe=FarProbe{};farTaken=farQueued=farDug=farFull=0;shellTickMs=0;farCallMs=0;
@@ -3096,6 +3340,7 @@ void StreamWorldTick() noexcept {
     flushed=false;
     FreeRetired(false);
     if(phase==Phase::kWaiting)Lay();
+    if(phase==Phase::kLive && shiftDue)ShiftOrigin();
     // A request waits while the ground does, and while the props probe's soldiers walk (not consumed: the next tick sees
     // it again).
     if(phase!=Phase::kWaiting && !StreamWorldPropsWalking() && pending.exchange(false,std::memory_order_acq_rel)) {
@@ -3104,7 +3349,7 @@ void StreamWorldTick() noexcept {
         ReleaseSRWLockExclusive(&requestLock);
         Begin(r);
     }
-    if(phase==Phase::kLive)LiveTick();
+    if(phase==Phase::kLive){LiveTick();DecideShift();}
     // The host's hash round (streamworld_net.h): right after its mission's start, then every ini TerrainDestructHashSeconds.
     {
         const int period=Cfg().terrainDestructHashSeconds;

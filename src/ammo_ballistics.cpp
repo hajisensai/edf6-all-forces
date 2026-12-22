@@ -755,7 +755,7 @@ void StepFootFuzeKey() noexcept {
 
 plugin_net::Channel FootFuzeNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="infantry fuze";c.magic=ammo_net::kFootMagic;c.version=1;
+    c.local=true;c.name="infantry fuze";c.magic=ammo_net::kFootMagic;c.version=1;
     c.minSize=c.maxSize=sizeof(ammo_net::Foot);
     c.receive=&ReceiveFoot;c.reset=&ResetFootNetwork;
     return c;

@@ -68,6 +68,10 @@ struct Message {
 // The v2 fields (176 bytes) and a 24-byte tail: a request's four Fencer second hands (6 bytes each), a unit message's
 // offhand (8 bytes, the rest zero), zero in every other message.
 constexpr std::size_t kWireSize=212;   // v4 adds the requested / authorized attack line to REQUEST and BEGIN
+// A message's (a plan's) positions moved by (x, z) in this machine's origin (plugin_net_logic.h OriginTag): a request's and a
+// BEGIN's target, a unit's place. A mission vehicle's own row (kExistingVehicle) names it, not where it is: untouched.
+void MovePositions(Message&,float x,float z) noexcept;
+void MovePositions(Plan&,float x,float z) noexcept;
 bool Encode(const Message&,void* bytes,std::size_t size) noexcept;
 bool Decode(const void* bytes,std::size_t size,Message&) noexcept;
 
@@ -129,6 +133,10 @@ public:
     }
     std::uint64_t Epoch() const noexcept { return epoch_; }
     std::uint32_t ActiveCount() const noexcept;
+    // Whether a call is on its way (asked for, planned, being made): the host moves the room's origin only between calls.
+    bool Busy() const noexcept;
+    // This machine's game moved to another origin: the plans it holds with it.
+    void MoveOrigin(float x,float z) noexcept;
     // Current authenticated handshake only. Host: all peers; client: its host. Unknown/not ready: false.
     // Host: whether every peer announced all of `ext` (kExtVariants) and, `hash` non-zero, has that variant file by its
     // hello's filter (no peer: true). A client is never asked: true.

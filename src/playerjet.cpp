@@ -34,6 +34,7 @@
 // boarded and flown through this same record and these steps; what is theirs alone is in playerjet_board.inc.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "pad_hold.h"
+#include "origin_shift.h"
 #include "preload_set.h"
 #include "body506.h"
 #include "ground_snap.h"
@@ -355,6 +356,10 @@ void FireSpecial(PJet& j,unsigned char* v,const Store& st,const float* pos) noex
 bool FallsAsBomb(const Store& st) noexcept;
 constexpr int kMaxJets=16;
 PJet jets[kMaxJets]{};
+// The room's origin moved: where each was last frame moves with it (else it flew kilometres in a frame).
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(PJet& j:jets){AddOffset(j.prev,off);AddOffset(j.targetWas,off);AddOffset(j.orbitAt,off);}
+});
 
 bool flyOk=false;
 

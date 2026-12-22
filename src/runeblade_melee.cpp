@@ -603,7 +603,7 @@ void ResetNet() noexcept {
 
 plugin_net::Channel RuneBladeMeleeNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="runeblade melee";c.magic=zwrb::kMagic;c.version=zwrb::kVersion;
+    c.local=true;c.name="runeblade melee";c.magic=zwrb::kMagic;c.version=zwrb::kVersion;
     c.minSize=zwrb::kWire;c.maxSize=zwrb::kWire;
     c.receive=&Receive;c.update=&Update;c.reset=&ResetNet;
     return c;

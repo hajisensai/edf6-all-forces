@@ -3,8 +3,8 @@
 // parked under it; this moves them under whatever needs ground (the player, the player's vehicle, the shells' landing
 // points, other modules' foci), gives each the base ground plus the edit table's craters (render and collision one
 // surface), and takes the map's blasts that land on them. No STREAM file: the map is not streamed (one log line), the
-// rest of the plugin as before. No origin shift yet: the blocks live inside the physics
-// world (world.h HavokHalf). The host orders edits through TDIG.
+// rest of the plugin as before. The blocks live inside the physics world (world.h HavokHalf); on the
+// open map the host moves the room's origin with the players (docs/streamworld-re.md §14). The host orders edits through TDIG.
 #pragma once
 #include "playarea.h"
 #include <cstddef>

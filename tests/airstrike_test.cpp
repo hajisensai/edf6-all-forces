@@ -45,6 +45,7 @@ Sea supportSea=Sea::land;
 Sea SeaAt(float,float,float* surface) noexcept {*surface=1;return supportSea;}
 PlayArea MapPlayArea() noexcept { return {{-1500,-1500},{1500,1500},supportMeasured,0,true}; }
 float HavokHalf() noexcept { return 3000.0f; }   // BigWorld off: the stock world
+float HavokTop() noexcept { return HavokHalf(); }
 float SupportPassTurn(const SupportAircraft& spec) noexcept { return spec.transportPlane ? 266.0f : 0.0f; }   // jet_flight.cpp FerryTurn
 float supportRunIn=0;   // jet_spawn.cpp SupportRunIn: the straight run in a jet gun run needs (set by a check)
 float SupportRunIn(const SupportAircraft&,float) noexcept { return supportRunIn; }

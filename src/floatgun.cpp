@@ -831,7 +831,7 @@ void FloatGunNetworkJoined(std::uint32_t peer) noexcept {
 
 plugin_net::Channel FloatGunNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="float guns";c.magic=gravity_net::kGunMagic;c.version=gravity_net::kVersion;
+    c.local=true;c.name="float guns";c.magic=gravity_net::kGunMagic;c.version=gravity_net::kVersion;
     c.minSize=c.maxSize=gravity_net::kGunWire;
     c.receive=&ReceiveFloatGunNetwork;c.update=&UpdateFloatGunNetwork;c.reset=&ResetFloatGunNetwork;c.joined=&FloatGunNetworkJoined;
     return c;

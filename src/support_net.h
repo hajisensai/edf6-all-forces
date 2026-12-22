@@ -90,6 +90,10 @@ bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::s
 bool SubmitCommanderRequest(const unsigned char* soldier,int kind,const float* target,wchar_t* note,std::size_t noteSize) noexcept;
 void SupportNetTick() noexcept;
 void ResetSupportNet() noexcept;
+// The room's origin moves (streamworld_origin.h): whether a call is on its way (the host waits for it), and the plans this
+// machine holds moved with its game.
+bool SupportNetBusy() noexcept;
+void SupportNetMoveOrigin(float x,float z) noexcept;
 // The player's notice of the online channel not up and why (support_net_notice.h; hud.cpp NetBanner, the draw thread):
 // false while there is none to show.
 bool SupportNetNotice(wchar_t* out,std::size_t capacity) noexcept;

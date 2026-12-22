@@ -3,13 +3,30 @@
 
 namespace crew::bigworld {
 constexpr float kStockHalf=3000.0f;    // EDF.dll's own box, +-3000 m
-constexpr float kStreamHalf=6000.0f;   // a streamed map's: the whole 10 x 10 pool in the window (pylib/streamworld.py WINDOW_HALF)
-// What the map being loaded wants: a streamed one its window whatever the ini says (at +-10000 parked vehicles fell through the
-// ground), any other the stock box, or ini BigWorld's when raised.
-constexpr float HalfFor(bool streamed,float ini) noexcept { return streamed ? kStreamHalf : ini>kStockHalf ? ini : kStockHalf; }
+// A streamed map's box, each side. No physics depends on it but a body's own box having to touch it (0xE53A97: an overlap test;
+// one wholly outside is not updated any more): no grid is spanned over it and nothing in it is quantised, so its size costs
+// neither memory nor precision; precision is a float's at the place (2 mm at 32 km, 4 mm at 65 km). The parked vehicle that fell
+// through the ground at +-10000 (2026-10-04) fell from the origin's own jet box, not from the size (docs/streamworld-re.md §14.1).
+//  - open ground: 64 blocks each way and the margin the flyers' walls stand in: 65 km out before the origin has to move
+//    (streamworld_origin.h);
+//  - a real place: its own data's +-20480 m (tools/worldmap_hires.py PLACE_SIDE_M) and the margin: it has no more ground;
+//  - up: the whole of the layered air (atmosphere.h), 32 km.
+constexpr float kStreamMargin=100.0f;
+constexpr float kStreamHalf=65536.0f+kStreamMargin,kPlaceHalf=20480.0f+kStreamMargin,kStreamTop=32768.0f;
+enum class Map { kStock,kStream,kPlace };
+struct Box { float half,top; };
+constexpr bool operator==(const Box& a,const Box& b) noexcept { return a.half==b.half && a.top==b.top; }
+// What the map being loaded wants: a streamed one its own whatever the ini says, any other the stock box, or ini BigWorld's cube
+// when raised.
+constexpr Box BoxFor(Map map,float ini) noexcept {
+    if(map==Map::kStream)return {kStreamHalf,kStreamTop};
+    if(map==Map::kPlace)return {kPlaceHalf,kStreamTop};
+    const float h=ini>kStockHalf ? ini : kStockHalf;
+    return {h,h};
+}
 // The world is built before its script names the map: what is left to do when the map's half is known.
 enum class Step { kNothing,kNextWorld,kRebuild,kInUse };
-constexpr Step StepFor(float built,float want,bool world,int bodies) noexcept {
+constexpr Step StepFor(const Box& built,const Box& want,bool world,int bodies) noexcept {
     if(want==built)return Step::kNothing;
     if(!world)return Step::kNextWorld;       // none built yet: the box alone, the next world takes it
     return bodies==0 ? Step::kRebuild : Step::kInUse;   // with bodies in it the world cannot be swapped under them

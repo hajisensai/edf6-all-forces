@@ -21,6 +21,7 @@
 // Both die as any 506 (the stock crash). Only the local player is aimed at. Game thread, under the input hook's
 // guard. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "origin_shift.h"
 #include "ground_snap.h"
 #include "primer_pose.h"
 #include <cstdio>
@@ -99,6 +100,7 @@ bool PlayerAim(float* at,ULONGLONG ms) noexcept {
 void PlayerVelocity(float* vel) noexcept {
     static float prev[3]{},v[3]{};
     static ULONGLONG prevAt=0;
+    static OriginShiftHook originShift([](const float* off) noexcept { AddOffset(prev,off); });
     if(player.at && player.at!=prevAt) {
         const float s=prevAt && player.at>prevAt ? static_cast<float>(player.at-prevAt)*0.001f : 0.0f;
         if(s>0.0f && s<0.5f)for(int i=0;i<3;++i)v[i]+=((player.pos[i]-prev[i])/s-v[i])*0.3f;

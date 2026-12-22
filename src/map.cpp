@@ -312,10 +312,16 @@ float GroundAt(float x,float z,float y) noexcept {
     return MapGroundNear(x,z,y,&h) ? h : y;
 }
 // The view's bounds (map_cam.h Keep): the map's real ground (playarea.h: its walls stand kVoidMargin inside where a map
-// ray still finds ground; the physics square until the measure is in), widened to hold the player (`me`).
+// ray still finds ground; the physics square until the measure is in), widened to hold the player (`me`). A streamed map's is
+// kWideView round the player (its world is tens of km a side: world.h WideWorld), and goes with them.
 mapcam::Bounds ViewBounds(const float* me) noexcept {
     const PlayArea a=MapPlayArea();
     const float out=a.ground ? area::kVoidMargin : 0.0f;
+    if(WideWorld() && me && std::isfinite(me[0]+me[2])) {
+        constexpr float kWideView=6000.0f;
+        return mapcam::Around(mapcam::Bounds{{std::fmax(a.lo[0]-out,me[0]-kWideView),std::fmax(a.lo[1]-out,me[2]-kWideView)},
+                                             {std::fmin(a.hi[0]+out,me[0]+kWideView),std::fmin(a.hi[1]+out,me[2]+kWideView)}},me);
+    }
     return mapcam::Around(mapcam::Bounds{{a.lo[0]-out,a.lo[1]-out},{a.hi[0]+out,a.hi[1]+out}},me);
 }
 // The top of the fixed world under (x, z) (the camera stays over it: a ridge, a building's roof, a bridge, a cave's roof

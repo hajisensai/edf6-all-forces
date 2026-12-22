@@ -409,7 +409,7 @@ void InstallFormationFix() noexcept {
 
 plugin_net::Channel AirdropNetChannel() noexcept {
     plugin_net::Channel c{};
-    c.name="airdrop";c.magic=airdrop_net::kMagic;c.version=airdrop_net::kVersion;
+    c.local=true;c.name="airdrop";c.magic=airdrop_net::kMagic;c.version=airdrop_net::kVersion;
     c.minSize=c.maxSize=airdrop_net::kWire;
     c.receive=&ReceiveRelease;c.reset=&ResetAirdropNet;c.joined=&AirdropJoined;
     return c;

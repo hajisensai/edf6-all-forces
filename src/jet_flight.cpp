@@ -2,6 +2,7 @@
 // (Hover, the carrier's nacelles), and what keeps either flying: the ground, the ceiling, the world's walls and
 // the walls it learns.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+#include "arrival_frame.h"
 #include "jet_internal.h"
 #include "plugin_work_probe.h"
 #include "support_arrival.h"
@@ -379,7 +380,7 @@ void Away(Jet& j,const Kind& kind,const float* pos,const float* nose,const float
     Level(pos,away,sortie ? strike::EgressHeight(pos[1],top) : climb<top ? climb : top,want);
     *speed=bomber && j.bay.bombSpeed>kind.attack ? j.bay.bombSpeed : kind.attack;
     if(sortie) {
-        float lo[2],hi[2];support::GroundEdge(MapPlayArea(),lo,hi);
+        float lo[2],hi[2];support::GroundEdge(FrameFor(viewer,0.0f).area,lo,hi);
         // A pass can start off the map. Only the edge it is heading out through ends the flight.
         const bool crossed=(away[0]>0.0f && pos[0]>=hi[0]) || (away[0]<0.0f && pos[0]<=lo[0]) ||
                            (away[2]>0.0f && pos[2]>=hi[1]) || (away[2]<0.0f && pos[2]<=lo[1]);

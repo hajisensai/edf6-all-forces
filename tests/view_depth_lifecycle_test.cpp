@@ -30,6 +30,7 @@ unsigned char* image=nullptr;
 Config testConfig{};
 const Config& Cfg() noexcept { return testConfig; }
 float HavokHalf() noexcept { return 3000.0f; }
+float HavokTop() noexcept { return HavokHalf(); }
 void Log(const char*,...) noexcept {}
 namespace renderrecord {
 bool Install() noexcept { return true; }

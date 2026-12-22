@@ -33,6 +33,7 @@
 // dropped at a new mission (ResetHelis, with the player's track and the rescue) and reused only once its heli
 // has not been flown for kStaleMs: a full table takes on no new heli rather than drop a live one.
 #include "edf/input_source.h"
+#include "origin_shift.h"
 #include "soldier_factory.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
@@ -2934,6 +2935,15 @@ struct Pilot {
     bool flying;                       // the mouse-aim flight wrote its input last frame (logged as it changes)
 };
 Pilot pilots[4];
+// The room's origin moved: where each was last frame, and where it is to be, move with it.
+OriginShiftHook originShift([](const float* off) noexcept {
+    for(Pilot& p:pilots)AddOffset(p.prev,off);
+    for(Heli& h:helis) {
+        for(float* p:{h.prev,h.pos,h.hold,h.extendTo,h.tgtPrev,h.pPrev,h.post,h.orbitCentre,h.ownPost,h.ownHold,h.ferryAt})AddOffset(p,off);
+        AddOffset(h.sortieLine.at,off);AddOffset(h.cmd.at,off);
+    }
+    AddOffset(still,off);AddOffset(trackLast,off);
+});
 void RetirePilot(const unsigned char* v) noexcept {
     for(auto& p:pilots)if(p.ref.Is(v)){p=Pilot{};return;}
 }

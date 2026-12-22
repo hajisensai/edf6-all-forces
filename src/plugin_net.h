@@ -24,6 +24,11 @@ void Update(const Room& room,std::uint64_t now) noexcept;
 bool Receive(std::uint32_t peer,const char* puid,const void* bytes,std::size_t size,std::uint64_t now,bool state=false) noexcept;
 // Every channel's reset (the room gone, a new mission's transport).
 void Reset() noexcept;
+// The room's origin (plugin_net_logic.h OriginTag): this machine's now; a message framed for the transport; what was dropped.
+void SetOrigin(const OriginTag& origin) noexcept;
+const OriginTag& CurrentOrigin() noexcept;
+std::size_t Frame(const void* bytes,std::size_t size,unsigned char (&out)[kMaxPayload],bool* fits) noexcept;
+std::uint64_t StaleOrigin() noexcept;
 
 // For the channels.
 bool Ready() noexcept;                    // the room is up and its peers' indexes are the current ones

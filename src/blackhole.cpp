@@ -483,7 +483,7 @@ bool ReceiveBlackholeNetwork(std::uint32_t peer,const char* puid,const void* byt
 
 plugin_net::Channel BlackholeNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="black hole";c.magic=blackhole_net::kMagic;c.version=blackhole_net::kVersion;
+    c.local=true;c.name="black hole";c.magic=blackhole_net::kMagic;c.version=blackhole_net::kVersion;
     c.minSize=c.maxSize=blackhole_net::kWire;c.takesState=&blackhole_net::KeepState;
     c.receive=&ReceiveBlackholeNetwork;c.update=&UpdateBlackholeNetwork;c.joined=&BlackholeNetworkJoined;
     return c;

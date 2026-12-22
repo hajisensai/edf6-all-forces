@@ -735,7 +735,7 @@ void MapLoading(const wchar_t* path) {
     if(name.empty())return;
     if(std::wstring place=StreamWorldPlaceLoading();!place.empty())name=std::move(place);   // `path` is its base map's
     StreamWorldMapLoading(GameDir().c_str(),name.c_str());
-    BigWorldForMap(StreamWorldStreams());
+    BigWorldForMap(StreamWorldStreams(),!StreamWorldPlaceLoading().empty());
     StreamWorldPropsMapLoading(GameDir().c_str(),name.c_str());
     navchanges::Reset();
     const std::wstring file=GameDir()+L"\\Mods\\MAP\\"+name+L".DESTRUCT";

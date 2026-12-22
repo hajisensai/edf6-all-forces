@@ -21,6 +21,7 @@
 // Water is no hazard: the 506's ditching message is taken whole (map rays see the seabed under the sea: it wades).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "body506.h"
+#include "origin_shift.h"
 #include "py_consts.inc"
 #include "exhaust_pose.h"
 #include "firstperson.h"
@@ -116,6 +117,7 @@ struct Mech {
 };
 constexpr int kMaxMechs=8;
 Mech mechs[kMaxMechs]{};
+OriginShiftHook originShift([](const float* off) noexcept { for(Mech& m:mechs)AddOffset(m.prev,off); });
 bool installed=false;
 bool testBoarded=false;   // SazabiTestBoard: once a mission
 ULONGLONG firstSeenMs=0;

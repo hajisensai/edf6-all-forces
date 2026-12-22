@@ -13,7 +13,8 @@ struct Route { float from[3]{},heading[3]{},to[3]{}; bool beyond=false; };
 // (NearDrawDistance: the mission's FarClipZ raised by ini ViewDistance).
 // `journey`: m the aircraft may fly in at most (its speed times support_arrival_logic.h kEntryMostSec): with it the entry
 // is pushed along its bearing out past the observer's draw distance (never past it); 0: the nearest off the map.
-struct Reach { float half,draw,journey=0.0f; };
+// (cx, cz): that square's middle: the origin, or on a streamed map the call's target (arrival_frame.h).
+struct Reach { float half,draw,journey=0.0f,cx=0.0f,cz=0.0f; };
 constexpr float kEntryInset=30.0f,kMinJourney=600.0f,kObserverClear=800.0f;
 
 inline float FlatDistance(const float* a,const float* b) noexcept {
@@ -42,7 +43,7 @@ inline float ExitAlong(const float* lo,const float* hi,float x,float z,float ux,
 // m from `at` along unit (ux, uz) to a pass's end there (see kPassOut); -1: no room for one past the ground's edge.
 inline float PassEnd(const PlayArea& area,const Reach& reach,const float* at,float ux,float uz,float turn) noexcept {
     float glo[2],ghi[2];GroundEdge(area,glo,ghi);
-    const float plo[2]={-reach.half,-reach.half},phi[2]={reach.half,reach.half};
+    const float plo[2]={reach.cx-reach.half,reach.cz-reach.half},phi[2]={reach.cx+reach.half,reach.cz+reach.half};
     const float ground=ExitAlong(glo,ghi,at[0],at[2],ux,uz),square=ExitAlong(plo,phi,at[0],at[2],ux,uz);
     const float end=std::fmin(ground+kPassOut,square-kTurnRoom*turn-kPassRoom);
     return end>=ground+kPassLeast ? end : -1.0f;
@@ -63,7 +64,7 @@ Refusal AirRoute(const PlayArea& area,const Reach& reach,const float* target,con
        !(area.hi[0]-area.lo[0]>2*kEntryInset && area.hi[1]-area.lo[1]>2*kEntryInset))return Refusal::noArea;
     if(target[0]<area.lo[0] || target[0]>area.hi[0] || target[2]<area.lo[1] || target[2]>area.hi[1])return Refusal::noEntry;
     float glo[2],ghi[2];GroundEdge(area,glo,ghi);
-    const float plo[2]={-reach.half,-reach.half},phi[2]={reach.half,reach.half};
+    const float plo[2]={reach.cx-reach.half,reach.cz-reach.half},phi[2]={reach.cx+reach.half,reach.cz+reach.half};
     bool found=false;float best=-3.0f;
     const float entryLo[2]={glo[0]-kOffMap,glo[1]-kOffMap},entryHi[2]={ghi[0]+kOffMap,ghi[1]+kOffMap};
     // First the bearing straight back along `preferred` itself (the user, 2026-11-26: 「应该直接进入航线才对」): in on the

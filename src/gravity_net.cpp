@@ -304,7 +304,7 @@ void GravityNetworkJoined(std::uint32_t) noexcept { if(out.holding)out.sentFrame
 
 plugin_net::Channel GravityNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="gravity";c.magic=gravity_net::kGrabMagic;c.version=gravity_net::kVersion;
+    c.local=true;c.name="gravity";c.magic=gravity_net::kGrabMagic;c.version=gravity_net::kVersion;
     c.minSize=c.maxSize=gravity_net::kGrabWire;c.takesState=&gravity_net::GrabState;
     c.receive=&ReceiveGravityNetwork;c.update=&UpdateGravityNetwork;c.reset=&ResetGravityNetwork;c.joined=&GravityNetworkJoined;
     return c;

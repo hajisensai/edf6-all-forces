@@ -1,9 +1,8 @@
 // The physics world's size, by map (docs/bigworld-re.md, docs/streamworld-data.md §7):
 //  - the Havok world's broadphase box, hard coded +-3000 m (0x11AD340 loads it from the constant at 0x17BE0E0 at
 //    0x11AD395, for both worlds of every scene reset), is pointed at the plugin's own four floats (the disp32 of that
-//    movaps, 0x11AD398). They hold the stock 3000, or ini BigWorld's; +-6000 for a streamed map (bigworld_logic.h). At
-//    +-10000 a parked vehicle fell through the terrain (2026-10-04); suspected: hknp's 16-bit AABB grid (0.09 m a step
-//    at 3000, 0.31 at 10000).
+//    movaps, 0x11AD398: the ctor takes the box from -v to +v an axis, x y z w). They hold the stock 3000, or ini BigWorld's; a
+//    streamed map's own (bigworld_logic.h BoxFor, and why its size is free).
 //  - the scene's reset 0x1193400 builds both worlds before the mission's script names its map (PreloadMap): when that map
 //    wants another half than they were built with, the box is changed and both are built again the same way
 //    (0x11AD340 releases the one before), while no body is in them yet (BigWorldForMap). A retry's reset builds
@@ -44,6 +43,8 @@ using AttachFn=void(__fastcall*)(void*);
 AttachFn nextAttach=nullptr;
 int logged=0;
 std::atomic<float> boundsHalf{bigworld::kStockHalf};   // the Havok world's half size as built (HavokHalf)
+std::atomic<float> boundsTop{bigworld::kStockHalf};    // ...and its top (HavokTop)
+void Built(const bigworld::Box& b) noexcept { boundsHalf=b.half;boundsTop=b.top; }
 float* boundsPage=nullptr;      // the four floats 0x11AD395 loads, null: the stock constant's (not patched)
 // The two worlds of a scene: System = *(image+0x20B2958), their owners at +0x10 / +0x130, each owner's hknpWorld at +0x58 (its
 // bodies +0x38, 0xB0 bytes each, flags +0x54 bits 0..1 a body in use; the count +0x40), made by 0x11AD340(owner, *0x20B30A0).
@@ -67,7 +68,7 @@ int Bodies(const unsigned char* world) noexcept {
     }
     return used;
 }
-void SetBox(float half) noexcept { for(int i=0;i<4;++i)boundsPage[i]=half; }
+void SetBox(const bigworld::Box& b) noexcept { boundsPage[0]=b.half;boundsPage[1]=b.top;boundsPage[2]=b.half;boundsPage[3]=b.half; }
 
 bool BoundsFour(std::size_t rva,float value) noexcept {
     const float* v=reinterpret_cast<const float*>(image+rva);
@@ -92,7 +93,8 @@ void __fastcall AttachHook(void* fmex) noexcept {
 bool InstallBigWorld() noexcept {
     __try {
         bool bounds=false;
-        const float want=bigworld::HalfFor(false,Cfg().bigWorld);
+        const bigworld::Box box=bigworld::BoxFor(bigworld::Map::kStock,Cfg().bigWorld);
+        const float want=box.half;
         if(!Matches(kBoundsAt,kBoundsSig,sizeof(kBoundsSig)) || !BoundsFour(kStockBounds,bigworld::kStockHalf) ||
            !Matches(kMakeWorld,kMakeWorldSig,sizeof(kMakeWorldSig)))
             Log("BIGWORLD: unexpected EDF.dll code: the physics world stays +-3000 m");
@@ -119,7 +121,7 @@ bool InstallBigWorld() noexcept {
             nextAttach=reinterpret_cast<AttachFn>(current);
             pieces=PatchVtableSlot(slot,current,reinterpret_cast<void*>(&AttachHook));
         }
-        boundsHalf=bounds ? want : bigworld::kStockHalf;
+        Built(bounds ? box : bigworld::BoxFor(bigworld::Map::kStock,0.0f));
         Log("HOOK bigworld bounds=%d (+-%.0f m from the next mission load, +-%.0f m on a streamed map) pieces=%d",bounds,HavokHalf(),
             bounds ? bigworld::kStreamHalf : HavokHalf(),pieces);
         return bounds;
@@ -127,39 +129,42 @@ bool InstallBigWorld() noexcept {
 }
 
 float HavokHalf() noexcept { return boundsHalf.load(std::memory_order_relaxed); }
+float HavokTop() noexcept { return boundsTop.load(std::memory_order_relaxed); }
 
-void BigWorldForMap(bool streamed) noexcept {
+void BigWorldForMap(bool streamed,bool place) noexcept {
     __try {
-        const float built=HavokHalf(),want=bigworld::HalfFor(streamed,Cfg().bigWorld);
+        const bigworld::Box was{HavokHalf(),HavokTop()};
+        const bigworld::Box box=bigworld::BoxFor(!streamed ? bigworld::Map::kStock : place ? bigworld::Map::kPlace : bigworld::Map::kStream,Cfg().bigWorld);
+        const float built=was.half,want=box.half;
         if(!boundsPage) {
-            if(want!=built)Log("BIGWORLD this map's physics world stays +-%.0f m, not +-%.0f: its box was not patched",built,want);
+            if(!(box==was))Log("BIGWORLD this map's physics world stays +-%.0f m, not +-%.0f: its box was not patched",built,want);
             return;
         }
         const auto system=At<unsigned char*>(image,kSystem);
         unsigned char* worlds[2]={};
         int bodies=0;
-        if(want!=built && system && Readable(system,kOwners[1]+kOwnerWorld+8))
+        if(!(box==was) && system && Readable(system,kOwners[1]+kOwnerWorld+8))
             for(int k=0;k<2;++k) {
                 worlds[k]=At<unsigned char*>(system,kOwners[k]+kOwnerWorld);
                 const int n=worlds[k] ? Bodies(worlds[k]) : 0;
                 if(n)bodies=n<0 || bodies<0 ? -1 : bodies+n;
             }
-        switch(bigworld::StepFor(built,want,worlds[0] && worlds[1],bodies)) {
+        switch(bigworld::StepFor(was,box,worlds[0] && worlds[1],bodies)) {
         case bigworld::Step::kNothing: return;
         case bigworld::Step::kInUse:
             Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: %d bodies are in it already",built,want,bodies);
             return;
         case bigworld::Step::kNextWorld:
-            SetBox(want);boundsHalf=want;
+            SetBox(box);Built(box);
             Log("BIGWORLD the next physics world is +-%.0f m (was +-%.0f)",want,built);
             return;
         case bigworld::Step::kRebuild: break;
         }
-        SetBox(want);
+        SetBox(box);
         void* const arg=At<void*>(image,kMakeArg);
         for(const std::size_t owner:kOwners)reinterpret_cast<MakeWorldFn>(image+kMakeWorld)(system+owner,arg);
-        boundsHalf=want;
-        Log("BIGWORLD the physics world built again at +-%.0f m (was +-%.0f): %s",want,built,streamed ? "a streamed map" : "not a streamed map");
+        Built(box);
+        Log("BIGWORLD the physics world built again at +-%.0f m, up to %.0f (was +-%.0f): %s",want,box.top,built,!streamed ? "not a streamed map" : place ? "a streamed place" : "a streamed map");
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD fault while changing the physics world's size");}
 }
 
@@ -263,7 +268,7 @@ void RaiseSky() noexcept {
     if(!m || !Readable(m,kAreaCeiling+4,true))return;
     const float top=At<float>(m,kAreaTop),ceiling=At<float>(m,kAreaCeiling);
     if(!(top>0.0f && top<1.0e5f) || !(ceiling>0.0f && ceiling<1.0e5f))return;
-    const float flyers=HavokHalf();
+    const float flyers=HavokTop();
     Put<float>(m,kAreaTop,std::fmax(top*kSkyScale,flyers));
     Put<float>(m,kAreaCeiling,ceiling*kSkyScale);
     const float* lo=reinterpret_cast<const float*>(m+kMoveMin);
