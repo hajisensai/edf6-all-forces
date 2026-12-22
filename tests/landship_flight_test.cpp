@@ -39,10 +39,12 @@ int main() {
     if(counts[0]!=125 || counts[1]!=61 || counts[2]!=61 || deck.Take(10899u)>=0 || deck.Take(10900u)<0)return 17;
     for(int j=0;j<8;++j) {
         if(cellOpen(touchdown,j%8)<.999f || cellOpen(release,j%8)>0.f)return 14;
-        for(int k=0;k<100;++k) {
-            const auto a=pad(k*.85f,j),b=pad(k*.85f-beltLength,j);
-            if(std::hypot(a.y-b.y,a.z-b.z)>.001f || std::abs(a.c*a.c+a.s*a.s-1.f)>.001f)return 15;
-        }
+    }
+    {
+        // Ten metres ahead, then a pivot of .1 rad: the outer belts turn against each other.
+        const float ahead=roll(0.f,.01f,10.f,0.f,6.7f),left=roll(0.f,.01f,0.f,.1f,31.8f),right=roll(0.f,.01f,0.f,.1f,-31.8f);
+        if(std::abs(ahead-.1f)>1e-5f || std::abs(left+right)>1e-6f || std::abs(right-.0318f)>1e-5f)return 15;
+        if(std::abs(roll(.95f,.01f,10.f,0.f,0.f)-.05f)>1e-4f)return 15;
     }
     if(std::abs(burn.height-40.5f)>.01f || std::abs(touchdown-release-6.f)>.001f)return 9;
     const float dt=1.f/60;

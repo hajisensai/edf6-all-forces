@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import landship_revision
 import modfiles
 import rmpa
 from combined_arms_mission import ENEMY_ANT, ENEMY_BEE, ENEMY_SPIDER
@@ -34,7 +35,8 @@ BRIEF = {
 MISSION_FILES = tuple(f'{DIR}/{leaf}' for leaf in ('MISSION.AC', 'MISSION.RMPA', 'MISSION.JSON'))
 OBJECT_FILES = tuple(f'OBJECT/{name}.{ext}' for name, extensions in (
     (OBJECT, ('SGO', 'MRAB', 'CAS', 'SHKT')),
-    *((f'{OBJECT}_GUN_{i}', ('SGO', 'MRAB', 'SHKT')) for i in range(1, 4)),
+    *((f'{OBJECT}_{kind}_{i}', ('SGO', 'MRAB', 'SHKT')) for kind, count in (('GUN', 3), ('TWIN', 4), ('CIWS', 6))
+      for i in range(1, count + 1)),
     (f'{OBJECT}_VLS', ('MRAB', 'SHKT')),
     (f'{OBJECT}_EDF_ROUND', ('SHKT',)),
     *((f'{OBJECT}_VLS_{i}', ('SGO',)) for i in range(1, 9)),
@@ -98,6 +100,11 @@ void SupportWave(Object ship, ObjectGroup targets)
     for (int i = 0; i < 8; ++i) mounts += ship.GetPartsObject(2, i);
     for (uint i = 0; i < mounts.Count(); ++i) {{
         if (mounts[i].IsAlive()) mounts[i].SetTeamID(TEAM_ID_FRIEND);
+    }}
+    // The secondary guns only need a side. They pick their own targets.
+    for (int i = 0; i < 10; ++i) {{
+        Object mount = ship.GetPartsObject(4, i);
+        if (mount.IsAlive()) mount.SetTeamID(TEAM_ID_FRIEND);
     }}
     while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0) {{
         if (ship.IsAlive()) {{
@@ -211,28 +218,38 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
 
 
 WIDE_FLEET = WITH_FLEET.difference(private_ground_files()).union(private_ground_files(True))
-# Historical manifests may be verified and upgraded. Never infer a file list
-# from untrusted paths or silently mount an incomplete twelve-port bundle.
-LEGACY_FLEET = WITH_FLEET.difference(CELLS[6:])
-FLEETS = (WITH_FLEET, WIDE_FLEET, LEGACY_FLEET, EXPECTED.union(FLEET, PLAIN_FILES))
+FLEETS = (WITH_FLEET, WIDE_FLEET)
 
 
 def manifest(files: dict[str, bytes]) -> bytes:
     if set(files) not in (EXPECTED, *FLEETS):
         raise ValueError(f'{KEY}: mismatching files: {sorted(set(files) ^ EXPECTED)}')
     values = {path: hashlib.sha256(data).hexdigest() for path, data in sorted(files.items())}
-    return (json.dumps({'files': values}, indent=2) + '\n').encode()
+    return (json.dumps({'revision': landship_revision.REVISION, 'files': values}, indent=2) + '\n').encode()
+
+
+def _hashes(raw: bytes, where) -> dict[str, str]:
+    """The files a manifest lists. The revision comes first: an earlier build has another list."""
+    record = json.loads(raw)
+    landship_revision.require(record.get('revision'), where)
+    if set(record['files']) not in (EXPECTED, *FLEETS):
+        raise ValueError(f'{where}: unexpected resource manifest')
+    return record['files']
 
 
 def read_bundle(folder: Path) -> dict[str, bytes]:
     record = (folder / MANIFEST).read_bytes()
-    hashes = json.loads(record)['files']
-    if set(hashes) not in (EXPECTED, *FLEETS):
-        raise ValueError(f'{MANIFEST}: unexpected resource manifest')
-    files = {path: (folder / path).read_bytes() for path in hashes}
+    files = {path: (folder / path).read_bytes() for path in _hashes(record, folder / MANIFEST)}
     if manifest(files) != record:
         raise ValueError(f'{MANIFEST}: a resource does not match the build')
     return {**files, MANIFEST: record}
+
+
+def require_current(mods) -> None:
+    """Raise StalePack for an installed pack of another build. No pack at all is fine."""
+    record = Path(mods) / MANIFEST
+    if record.is_file():
+        landship_revision.require(json.loads(record.read_bytes()).get('revision'), record)
 
 
 def row(root: str) -> dict | None:
@@ -241,9 +258,12 @@ def row(root: str) -> dict | None:
     if not record.is_file():
         return None
     raw = record.read_bytes()
-    hashes = json.loads(raw)['files']
-    if set(hashes) not in (EXPECTED, *FLEETS):
-        raise ValueError(f'{record}: unexpected resource manifest')
+    try:
+        hashes = _hashes(raw, record)
+    except landship_revision.StalePack as e:
+        # The rest of the range installs without it. Neither its row nor its battle is mounted.
+        print(f'NOT MOUNTED {e}')
+        return None
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
         if set(hashes) in FLEETS:
             raise ValueError(f'{record}: Steel Tide installation damaged')

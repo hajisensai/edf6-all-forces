@@ -281,6 +281,15 @@ def launch_and_wait(
                               "The installed All Forces is not this installer's build ({join_stale} "
                               'differ): click Update / Repair first.').format(join_stale=', '.join(stale)))
 
+    # The land battleship pack is installed apart from the plugins, so an update of theirs leaves an old one behind.
+    import land_battleship_mission
+    try:
+        land_battleship_mission.require_current(_install_root(game))
+    except ValueError as e:
+        raise RuntimeError(tr('陆地战舰资源包是旧版本，拒绝启动。重新生成并安装，或用 make_land_battleship.py uninstall 卸载后再启动。\n{detail}',
+                              'The land battleship pack is an old build, not launching. Rebuild and install it, or remove it '
+                              'with make_land_battleship.py uninstall first.\n{detail}').format(detail=e)) from None
+
     report('mounting')
     with mounted(game, for_game=True):
         report('starting')

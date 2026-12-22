@@ -1,14 +1,13 @@
 """Generate a private EDF6 MovingFortress from the supplied static land battleship GLB."""
 
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from io import BytesIO
 import math
 
 import numpy as np
 from landship_motion import DECK_PORTS
 from PIL import Image
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 
 import aircraft_collision
 import c130_model
@@ -17,9 +16,13 @@ import dsgo
 import gltf
 import hkfile
 import hkshape
+import landship_collision
+import landship_layout
+import landship_revision
 import mab_legacy
 import mdb
 import model_lod
+import model_pieces
 import obj_model
 import pbr_maps
 import sgo
@@ -31,7 +34,12 @@ import vcobjects
 KEY = 'EDF6VC_LAND_BATTLESHIP'
 STOCK_HULL = 'E510_FORTRESS'
 STOCK_BATTERY = 'E510_FORTRESS_PARTS_SMALLCANNON1_AA'
+# The bridge: metres above the keel, and its reach before and behind amidships.
+CORE_BAND, CORE_REACH = (42.5, 51.0), 14.0
+STOCK_MOUNT = 'E510_FORTRESS_PARTS_MEDIUMCANNON'  # the stock mount whose moving parts have bodies of their own
 HULL_BONE = 'body'
+BARREL_BONE = 'ls_barrel'
+TRACK_HOST = 'Caterpi_l'  # c130_model's host: the stock tank's scrolling belt material
 CORE_BONE = 'core'
 LOC = mab_legacy.Locator
 IDENTITY = (0.0, 0.0, 0.0, 1.0)
@@ -42,13 +50,9 @@ CONTROLLERS = tuple(LAUNCHERS[i] for i in (0, 61, 125, 186, 32, 93, 155, 216))
 ROUNDS_PER_LAUNCHER = 1
 MISSILE_INTERVAL = 1  # single dispatch, cooldown is per cell in landship_flight.h
 
-# Measurements in the GLB's world coordinates. The two bow turrets share a
-# material and overlap longitudinally, so select their connected shells as units.
-TURRETS = (
-    ((0.07, 29.12, 128.4), 0.0, 115.0, math.inf),
-    ((0.00, 32.73, 88.5), 0.0, 0.0, 115.0),
-    ((0.00, 28.92, -85.8), math.pi, -math.inf, 0.0),
-)
+# Mission part lookup takes a mask, 1 << group: the main turrets, the vertical launchers and the secondary guns.
+MAIN_GROUP, LAUNCH_GROUP, SECONDARY_GROUP = 0, 1, 2
+MAIN_GUNS, SECONDARY_GUNS = 3, 10
 
 
 def _object(name, suffix='SGO'):
@@ -70,93 +74,89 @@ def _open_model(game, animation):
     return archive.version, model
 
 
-def _owners(scene, gun_material):
-    """Assign all three authored gun assemblies by their connected piece bounds."""
-    selected = scene.material == gun_material
+@dataclass
+class Section:
+    """Triangles of one source material on one skeleton. `ids`: the GLB vertex behind each vertex."""
+    material: int
+    part: obj_model.Part
+    ids: np.ndarray
+    belt: int = -1
+    raised: bool = False
+
+
+def _section(scene, material, selected, shift, pivot=(0., 0., 0.), facing=1, **kind):
     faces = scene.triangles[selected]
-    _, inverse = np.unique(np.rint(scene.positions[faces.ravel()] * 200).astype(np.int32),
-                           axis=0, return_inverse=True)
-    corners = inverse.reshape((-1, 3))
-    vertex_count = int(corners.max()) + 1
-    edges = coo_matrix((np.ones(corners.size, dtype=bool),
-                        (corners.ravel(), corners[:, (1, 2, 0)].ravel())),
-                       shape=(vertex_count, vertex_count))
-    count, labels = connected_components(edges, directed=False)
-    island = labels[corners[:, 0]]
-    z = scene.positions[faces, 2]
-    minimum, maximum = np.full(count, np.inf), np.full(count, -np.inf)
-    np.minimum.at(minimum, island, z.min(axis=1))
-    np.maximum.at(maximum, island, z.max(axis=1))
-    centres = (minimum + maximum) / 2
-    by_face = np.zeros(len(scene.triangles), dtype=np.int32)
-    for index, (_, _, lo, hi) in enumerate(TURRETS, start=1):
-        mask = np.logical_and(centres[island] >= lo, centres[island] < hi)
-        by_face[np.flatnonzero(selected)[mask]] = index
-    if not set(by_face[selected]) == {1, 2, 3}:
-        raise ValueError('The main-gun texture does not contain all three turret assemblies')
-    return by_face
+    ids, indices = np.unique(faces.reshape(-1), return_inverse=True)
+    turn = np.array((facing, 1., facing))
+    pos = (scene.positions[ids] - pivot) * turn + shift
+    verts = [obj_model.Vertex(tuple(p), tuple(n), tuple(uv))
+             for p, n, uv in zip(pos, scene.normals[ids] * turn, scene.uvs[ids])]
+    part = obj_model.Part(str(material), str(material), verts, list(map(tuple, indices.reshape(-1, 3).tolist())))
+    return Section(int(material), part, ids, **kind)
 
 
-def _sections(scene, owners, owner, shift, pivot=(0., 0., 0.), yaw=0.0):
-    sin_y, cos_y = math.sin(yaw), math.cos(yaw)
-    rotation = np.array(((cos_y, 0, -sin_y), (0, 1, 0), (sin_y, 0, cos_y)))
+def _hull_sections(scene, layout):
+    belt = np.full(len(scene.triangles), -1)
+    for i, belts in enumerate(layout.belts):
+        belt[belts.faces] = i
     result = []
-    for material in np.unique(scene.material[owners == owner]):
-        faces = scene.triangles[(owners == owner) & (scene.material == material)]
-        ids, indices = np.unique(faces.reshape(-1), return_inverse=True)
-        pos = (scene.positions[ids] - pivot) @ rotation + shift
-        normals = scene.normals[ids] @ rotation
-        verts = [obj_model.Vertex(tuple(p), tuple(n), tuple(uv))
-                 for p, n, uv in zip(pos, normals, scene.uvs[ids])]
-        result.append((int(material), obj_model.Part(str(owner), str(material), verts,
-                                                     list(map(tuple, indices.reshape(-1, 3).tolist())))))
+    for material in np.unique(scene.material[layout.owner == 0]):
+        fixed = (layout.owner == 0) & (scene.material == material)
+        result += [_section(scene, material, chosen, layout.shift, belt=i)
+                   for i in range(-1, len(layout.belts)) if (chosen := fixed & (belt == i)).any()]
     return result
 
 
-def _box(geometry):
-    bounds = np.asarray([part.box() for _, part in geometry])
+def _gun_sections(scene, layout, index):
+    gun = layout.guns[index]
+    mine = layout.owner == index + 1
+    return [_section(scene, material, chosen, 0., gun.pivot, gun.facing, raised=raised)
+            for material in np.unique(scene.material[mine]) for raised in (False, True)
+            if (chosen := mine & (scene.material == material) & (layout.elevates == raised)).any()]
+
+
+def _box(sections):
+    bounds = np.asarray([s.part.box() for s in sections])
     return bounds[:, 0].min(axis=0), bounds[:, 1].max(axis=0)
 
 
-def _encoded_albedo(material, source_dds):
-    if source_dds is not None:
-        uv = material.name.rsplit('_UV', 1)[1].upper()
-        stem = f'T_GR037_ldbs2_UV{uv}' if uv == '10' else f'T_GR036_ldbs1_UV{uv}'
-        if uv == '5':
-            stem += 'L'
-        source = (source_dds / f'{stem}_D.dds').read_bytes()
-    else:
-        source = material.texture
+def _encoded_albedo(material):
+    source = material.texture
     with Image.open(BytesIO(source)) as image:
-        image = image.convert('RGB')
-        # Preserve an authored BC1 base level byte for byte. Only generate
-        # the smaller mip levels required by the game's texture streamer.
-        if source[:4] == b'DDS ' and source[84:88] == b'DXT1':
-            w, h = image.size
-            top = texfile.level_size(texfile.dds_info(source), w, h)
-            if w >= 8 and h >= 8 and not (w % 2 or h % 2) and len(source) >= 128 + top:
-                half = image.reduce(2).convert('RGBA')
-                tail = texfile_accel.dxt1_dds(texfile.Image(*half.size, bytearray(half.tobytes())))
-                header = texfile._header(w, h, texfile.dds_info(tail).mips + 1, b'DXT1', 0, (0, 0, 0, 0), top)
-                return header + source[128:128+top] + tail[128:]
         rgba = image.convert('RGBA')
         return texfile_accel.dxt1_dds(texfile.Image(*rgba.size, bytearray(rgba.tobytes())))
 
 
-def _flat(red, green, blue):
-    return texfile.Image(16, 16, bytearray(bytes((red, green, blue, 255)) * 256))
+MAPS = ('_df.dds', '_nm.dds', '_rm.dds')
 
 
-def _surface_maps(scene, folder, source_dds=None):
+def _slots(count):
+    return {i: dict(zip(c130_model.BODY_SLOTS, (f'edf6vc_landship_{i:02d}{suffix}' for suffix in MAPS)))
+            for i in range(count)}
+
+
+def packed_maps(bundle, count):
+    """The finished surface maps of an earlier build of the same model. The archives keep each file whole."""
+    wanted = {name for slots in _slots(count).values() for name in slots.values()}
+    found = {}
+    for archive in sorted((bundle / 'OBJECT').glob(f'{KEY}*.MRAB')):
+        for member in mdb.rab_read(archive.read_bytes()).files:
+            name = member.name.lower()
+            if name in wanted and found.setdefault(name, member.data) != member.data:
+                raise ValueError(f'{archive.name}: a second, different {name}')
+    if found.keys() != wanted:
+        raise ValueError(f'{bundle}: missing surface maps {sorted(wanted - found.keys())}')
+    return found
+
+
+def _surface_maps(scene, folder):
     path = folder / 'static/Live/Content/Vehicles/Ground/GR036_ldbs1/Model/SM_GR036_ldb1_Body_All.glb'
     source = {mat.name: mat for mat in gltf.read(str(path)).materials}
-    textures, slots = {}, {}
-    for i, material in enumerate(scene.materials):
+    textures = {}
+    for material, slots in zip(scene.materials, _slots(len(scene.materials)).values()):
         mat = source[material.name]
-        stem = f'edf6vc_landship_{i:02d}'
-        names = [stem + suffix for suffix in ('_df.dds', '_nm.dds', '_rm.dds')]
-        slots[i] = dict(zip(c130_model.BODY_SLOTS, names))
-        textures[names[0]] = _encoded_albedo(mat, source_dds)
+        names = list(slots.values())
+        textures[names[0]] = _encoded_albedo(mat)
         with Image.open(BytesIO(mat.normal)) as normal:
             normal = normal.convert('RGBA')
             # Embedded glTF normals are Y-up. EDF samples the DirectX green channel.
@@ -169,42 +169,76 @@ def _surface_maps(scene, folder, source_dds=None):
             occlusion = Image.fromarray(pbr_maps.occlusion_floor(np.asarray(occlusion)))
             rgba = Image.merge('RGB', (roughness, metallic, occlusion)).convert('RGBA')
             textures[names[2]] = texfile_accel.dxt1_dds(texfile.Image(*rgba.size, bytearray(rgba.tobytes())))
-    return textures, slots
+    return textures
 
 
-def _textures(scene, source_dds):
-    def diffuse_name(index):
-        return f'edf6vc_landship_{index:02d}_df.dds'
-
-    shared = {
-        'edf6vc_landship_nm.dds': texfile_accel.bc5_normal_dds(_flat(128, 128, 255)),
-        'edf6vc_landship_rm.dds': texfile_accel.dxt1_dds(_flat(190, 35, 255)),
-    }
-    albedo = {diffuse_name(index): _encoded_albedo(material, source_dds)
-              for index, material in enumerate(scene.materials)}
-    return {**albedo, **shared}, {
-        index: dict(zip(c130_model.BODY_SLOTS, (diffuse_name(index), *shared)))
-        for index, _ in enumerate(scene.materials)
-    }
+def _belt_material(material, slots, textures):
+    """The stock belt shader reads its colour as .xzy, so it gets a copy with green and blue exchanged."""
+    colour, normal, rough = slots[material].values()
+    swapped, open_air = colour.replace('_df', '_belt'), 'edf6vc_landship_belt_occ.dds'
+    if swapped not in textures:
+        with Image.open(BytesIO(textures[colour])) as image:
+            red, green, blue = image.convert('RGB').split()
+            rgba = Image.merge('RGB', (red, blue, green)).convert('RGBA')
+        textures[swapped] = texfile_accel.dxt1_dds(texfile.Image(*rgba.size, bytearray(rgba.tobytes())))
+        textures[open_air] = texfile.solid_dxt1((255, 255, 255))
+    return {'albedo': swapped, 'normal': normal, 'param_r_m_xxx': rough, 'param_occ': open_air}
 
 
-def _mesh(skeleton, bone, host, host_mesh, parts, slots, rig=None, materials=None):
-    md = replace(skeleton, objects=[], materials=[], textures=[], buffer_order=None)
-    if rig:
-        rig.bind(md, bone)
-    meshes = []
-    bone_index = mdb.bone_named(md, bone)
-    extent = obj_model.reach(part for _, part in parts)
-    for material, part in parts:
-        md, index = obj_model.add_material(md, host, c130_model.BODY_HOST[2],
-                                           f'edf6vc_landship_m{material:02d}', slots[material])
-        skins = obj_model.rigid(part, bone_index)
-        if rig:
-            skins = rig.skin(part, materials[material].rsplit('_UV', 1)[1], skins)
-        meshes.extend(obj_model.build_meshes(host_mesh, [(part, skins)], index, extent=extent))
+def _finish(skeleton, md, meshes):
     return replace(md, objects=[replace(skeleton.objects[0], meshes=[
         replace(mesh, mesh_index=i) for i, mesh in enumerate(meshes)
     ])])
+
+
+def _bare(skeleton):
+    return replace(deepcopy(skeleton), objects=[], materials=[], textures=[], buffer_order=None)
+
+
+def _hull_model(skeleton, host, host_mesh, sections, slots, textures, rig, layout, names):
+    md = _bare(skeleton)
+    rig.bind(md, HULL_BONE, layout)
+    meshes = []
+    bone_index = mdb.bone_named(md, HULL_BONE)
+    extent = obj_model.reach(s.part for s in sections)
+    track_mesh = next(m for o in host.objects for m in o.meshes
+                      if host.name_of(host.materials[m.material].name) == TRACK_HOST)
+    for section in sections:
+        belt = section.belt >= 0
+        if belt:
+            md, index = obj_model.add_material(md, host, TRACK_HOST, f'ls_belt_{section.belt}',
+                                               _belt_material(section.material, slots, textures))
+        else:
+            md, index = obj_model.add_material(md, host, c130_model.BODY_HOST[2],
+                                               f'edf6vc_landship_m{section.material:02d}', slots[section.material])
+        skins = rig.skin(section.part, names[section.material].rsplit('_UV', 1)[1],
+                         obj_model.rigid(section.part, bone_index), section.ids, belt)
+        meshes.extend(obj_model.build_meshes(track_mesh if belt else host_mesh, [(section.part, skins)], index,
+                                             extent=extent))
+    return _finish(skeleton, md, meshes)
+
+
+def _gun_model(skeleton, bone, trunnion, host, host_mesh, sections, slots):
+    """The stock mount's bone turns the house. A joint on the trunnions, under it, raises the barrels alone."""
+    md = _bare(skeleton)
+    joint = md.bones[mdb.insert_bone(md, BARREL_BONE, bone)]
+    joint.local[12:15] = [float(v) for v in trunnion]
+    joint.inv_bind = mdb.inverse_affine(mdb.bind_world(md)[joint.index])
+    joint.kind, joint.bounded = 3, 1
+    meshes = []
+    extent = obj_model.reach(s.part for s in sections)
+    for index in {mdb.bone_named(md, bone), joint.index}:
+        points = np.concatenate([s.part.positions() for s in sections if s.raised == (index == joint.index)])
+        local = points - np.array(mdb.bind_world(md)[index][12:15])
+        md.bones[index].centre = [*((local.min(0) + local.max(0)) / 2), 1.]
+        md.bones[index].half = [*(np.ptp(local, axis=0) / 2), 1.]
+    for material in sorted({s.material for s in sections}):
+        md, index = obj_model.add_material(md, host, c130_model.BODY_HOST[2],
+                                           f'edf6vc_landship_m{material:02d}', slots[material])
+        group = [(s.part, obj_model.rigid(s.part, joint.index if s.raised else mdb.bone_named(md, bone)))
+                 for s in sections if s.material == material]
+        meshes.extend(obj_model.build_meshes(host_mesh, group, index, extent=extent))
+    return _finish(skeleton, md, meshes)
 
 
 def _packed_model(rab, name, md):
@@ -233,58 +267,49 @@ def _locator(name, node, point, yaw=0.0, pitch=0.0):
                (pitch, yaw, 0.0, 1.0))
 
 
-def _relocated_physics(game, stock, body_name, boxes, core_position=None):
+def _physics(game, stock, shapes):
+    """The stock ragdoll with fitted shapes: {body name: (its place, or None to keep the stock one, [point sets])}.
+    A body that is not named shrinks to a speck inside the hull."""
     stock_name = stock[0].rsplit('/', 1)[1]
     physical = hkfile.Physics.read(game.read('OBJECT', stock_name))
     tiny = hkshape.write_convex(physical.tf, hkshape.convex_data(
         [(x, y, z) for x in (-0.01, 0.01) for y in (-0.01, 0.01) for z in (-0.01, 0.01)]))
-    body_found = False
-    for body in physical.bodies():
-        if body.name == body_name:
-            position = body.position
-            local = [(tuple(np.asarray(lo) - position), tuple(np.asarray(hi) - position)) for lo, hi in boxes]
-            body.set_shape(aircraft_collision._compound(physical.tf, local))
-            body.value['massDistribution'].set_target(None)
-            body_found = True
-        elif core_position is not None and body.name == f'{STOCK_HULL.lower()}.{CORE_BONE}':
-            centre = np.asarray(core_position) - body.position
-            radii = (5.0, 3.5, 6.0)
-            body.set_shape(aircraft_collision._compound(physical.tf, [
-                (tuple(centre - radii), tuple(centre + radii))
-            ]))
-            body.value['massDistribution'].set_target(None)
-        else:
+    bodies = list(physical.bodies())
+    if not shapes.keys() <= {body.name for body in bodies}:
+        raise ValueError(f'{stock_name}: missing bodies {sorted(shapes.keys() - {b.name for b in bodies})}')
+    for body in bodies:
+        if body.name not in shapes:
             body.set_shape(tiny)
-    if not body_found:
-        raise ValueError(f'{stock_name}: missing body {body_name!r}')
+            continue
+        position, pieces = shapes[body.name]
+        if position is not None:
+            body.set_position(position)
+        local = [np.asarray(points) - body.position for points in pieces]
+        body.set_shape(landship_collision.convex(physical.tf, [list(map(tuple, p.tolist())) for p in local]))
+        body.value['massDistribution'].set_target(None)
     result = physical.write()
-    if len(list(hkfile.Physics.read(result).bodies())) != len(list(physical.bodies())):
+    if len(list(hkfile.Physics.read(result).bodies())) != len(bodies):
         raise ValueError(f'{stock_name}: fitted SHKT failed its body-count round trip')
     return result
 
 
-def _hull_collision(scene, owners, shift):
-    """Fit the outlines of the walkable main deck and a separate raised superstructure."""
-    hull = scene.positions[scene.triangles[owners == 0].ravel()] + shift
-    keep = hull[(hull[:, 1] >= 23.0) & (hull[:, 1] <= 32.0)]
-    minimum, maximum = hull.min(axis=0), hull.max(axis=0)
-    boxes = []
-    edges = np.linspace(minimum[2], maximum[2], 25)
-    for fore, aft in zip(edges, edges[1:]):
-        section = keep[(keep[:, 2] >= fore) & (keep[:, 2] < aft)]
-        if not len(section):
-            continue
-        width = min(37.0, float(np.percentile(np.abs(section[:, 0]), 98)))
-        top = float(np.percentile(section[:, 1], 76))
-        boxes.append(((-width, 4.0, float(fore)), (width, top, float(aft))))
-    for side in (-1, 1):
-        for lo, hi in ((-152.0, -108.0), (-78.0, -33.0), (36.0, 80.0), (108.0, 153.0)):
-            low, high = sorted((side * 3.0, side * 10.5))
-            boxes.append(((low, 0.0, lo + shift[2]), (high, 6.0, hi + shift[2])))
-    boxes.append(((-14.0, 28.0, -28.0 + shift[2]), (14.0, 42.5, 41.0 + shift[2])))
-    if len(boxes) < 25:
-        raise ValueError('Could not fit a collision outline over the full deck')
-    return boxes
+def _corners(box):
+    return [(x, y, z) for x in (box[0][0], box[1][0]) for y in (box[0][1], box[1][1]) for z in (box[0][2], box[1][2])]
+
+
+def _hull_collision(scene, layout):
+    """(hull solids, bridge solids, their error against the mesh). The game takes a fortress's damage on its core. On this ship that is the bridge, so
+    those solids belong to the core body and the hull leaves the place free."""
+    points = landship_collision.surface(scene.positions + layout.shift, scene.triangles[layout.owner == 0])
+    pieces = landship_collision.solids(points)
+
+    def on_bridge(piece):
+        centre = (piece.min(axis=0) + piece.max(axis=0)) / 2
+        return CORE_BAND[0] <= centre[1] < CORE_BAND[1] and abs(centre[2] - layout.shift[2]) < CORE_REACH
+    bridge = [piece for piece in pieces if on_bridge(piece)]
+    if not bridge:
+        raise ValueError('No bridge above the deck house')
+    return [piece for piece in pieces if not on_bridge(piece)], bridge, landship_collision.error(points, pieces)
 
 
 def _animation(game, animation):
@@ -355,7 +380,8 @@ def _edf_salvo(game):
     bindings['ragdoll_from_animation'][0][0][0] = model_name
     bindings['animation_from_ragdoll'][0][0][1] = model_name
     centre, half = np.array(bone.centre[:3]), np.array(bone.half[:3])
-    fitted = _relocated_physics(game, collision, target, [(centre - half, centre + half)])
+    corners = _corners((centre - half, centre + half))
+    fitted = _physics(game, collision, {target: (None, [corners])})
     collision[:] = [_app(KEY + '_EDF_ROUND', 'SHKT'), sgo.write_depth_first(version, bindings)]
     payload = ['EntityMissileBody', [1, fields, [[visual, collision], [child[4], guidance]]], template[2]]
     return {'bullet_edf_salvo': payload, 'resource': [model_path]}, fitted
@@ -366,56 +392,136 @@ def deck_cadence(index):
     return [[108 + index, 130 + index]], 16 + index * 3
 
 
-def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset, shift):
+@dataclass(frozen=True)
+class Battery:
+    """What one class of guns fires. `burst`: rounds one after the other, `interval` steps apart."""
+    durability: float
+    reach: tuple     # least and greatest target distance
+    pause: tuple     # steps between attacks
+    charge: int      # steps from the order to the first round
+    burst: int
+    interval: int
+    together: int    # projectiles in one round
+    spread: float
+    damage: float
+
+
+# The secondary guns are for what gets past the main turrets, so they are quick, short and light. The fleet as a whole
+# stays inside the balance tools/steel_sim.py measures.
+BATTERIES = {
+    'main': Battery(1400., (35, 1850), (20, 90), 120, 1, 4, 3, .004, 60.),
+    'twin': Battery(700., (22, 1100), (70, 160), 60, 2, 20, 1, .003, 7.),
+    'ciws': Battery(350., (6, 420), (50, 120), 20, 8, 4, 1, .012, .8),
+}
+
+
+def _gun_rounds(game, battery):
+    """{class: (projectile, fire sound)}. Main and twin turrets fire EDF's Epsilon rail round, the close-in guns the
+    stock small mount's laser in EDF colours. Both already work from this mount class."""
+    rail = dsgo.parse(game.read('WEAPON', 'V_403TANK_CANNON02.SGO')).root
+    if rail.get('AmmoClass') != 'SolidBullet01Rail' or rail.get('Ammo_CustomParameter').items:
+        raise ValueError('Unexpected EDF Epsilon round')
+
+    def epsilon(blast, size):
+        fields = [0, rail.get('AmmoSpeed'), 1, int(rail.get('AmmoAlive')), 2, blast, 5, 1,
+                  8, size, 9, rail.get('AmmoHitSizeAdjust'),
+                  12, rail.get('AmmoColor').items, 13, rail.get('AmmoGravityFactor'),
+                  14, rail.get('AmmoHitSe').items[1]]
+        return [rail.get('AmmoClass'), [0, fields, []]]
+    laser = battery['bullet_small_1']
+    if laser[0] != 'LaserBullet02' or laser[1][1][-2] != 12:
+        raise ValueError('The stock small mount no longer fires its laser round')
+    sound = rail.get('FireSe').items[1]
+    tracer = ['LaserBullet02', [0, [0, 40.0, 1, 12, 8, .45, 10, .001, 11, .5, 12, [2.6, 1.5, .5, 1.]], [0]]]
+    return {'main': (epsilon(18., rail.get('AmmoSize')), sound), 'twin': (epsilon(5., .9), sound),
+            'ciws': (tracer, battery['battery_config'][1][4])}
+
+
+def _gun_pieces(scene, gun, faces, tolerance):
+    local = (scene.positions[scene.triangles[faces]] - gun.pivot) * (gun.facing, 1., gun.facing)
+    return model_pieces.fit([tuple(map(tuple, t)) for t in local.tolist()], tolerance=tolerance, max_vertices=32,
+                            max_pieces=24, min_size=.12, thickness=.08)
+
+
+def _mount_ragdoll(game, bone):
+    """The medium mount's ragdoll, whose bodies follow two bones, bound to ours: `body` turns, `missile_l` elevates.
+
+    The native update places every keyframed body from its own bone each step (0x6ED800), whatever the class."""
+    ref = sgo.read(_read_object(game, STOCK_MOUNT))[1]['ragdoll']
+    version, bindings = sgo.read(ref[1])
+    joints = {'RagDollProxys.body': bone, 'RagDollProxys.missile_l': BARREL_BONE,
+              'RagDollProxys.missile_r': BARREL_BONE}
+    for key, body_at in (('animation_from_ragdoll', 0), ('ragdoll_from_animation', 1)):
+        rows = [row for row in bindings[key] if 'globalSRT' not in row[0]]
+        if sorted(row[0][body_at] for row in rows) != sorted(joints):
+            raise ValueError('The stock medium mount has other bodies')
+        for row in rows:
+            row[0][1 - body_at] = joints[row[0][body_at]]
+        bindings[key] = rows
+    return [ref[0], sgo.write_depth_first(version, bindings)]
+
+
+def _guns(game, scene, layout, version, battery, archive_version, skeleton, bone, host, host_mesh, slots, textures, body_offset):
+    """Three main turrets, four twin turrets and six close-in mounts, each a native battery of its own."""
+    rounds = _gun_rounds(game, battery)
+    ragdoll = _mount_ragdoll(game, bone)
+    files, settings, locations = {}, [], []
+    kinds = {'main': 'GUN', 'twin': 'TWIN', 'ciws': 'CIWS'}
+    count = dict.fromkeys(kinds, 0)
+    for index, gun in enumerate(layout.guns):
+        count[gun.kind] += 1
+        number, spec = count[gun.kind], BATTERIES[gun.kind]
+        name = f'{KEY}_{gun.name}'
+        if gun.name != f'{kinds[gun.kind]}_{number}':
+            raise ValueError(f'{gun.name}: guns are not in order')
+        sections = _gun_sections(scene, layout, index)
+        bounds = _box(sections)
+        model = _gun_model(skeleton, bone, gun.trunnion, host, host_mesh, sections, slots)
+        member = name.lower() + '.mdb'
+        files[_object(name, 'MRAB')] = _archive(archive_version, [(member, model)], textures)
+        files[_object(name, 'SHKT')] = _physics(game, ragdoll, {
+            'RagDollProxys.body': ((0., 0., 0.), _gun_pieces(scene, gun, gun.house, .25)),
+            'RagDollProxys.missile_l': (tuple(gun.trunnion), _gun_pieces(scene, gun, gun.barrels, .12)),
+        })
+        # The barrels climb about their trunnions, not about the turret's floor, and the muzzle climbs with them.
+        mab = battery['animation_model'][2]
+        for locator in ('AIM_TARGET', 'AIM', 'AIM_AXIS'):
+            mab = mab_legacy.mab_retarget(mab, locator, BARREL_BONE)
+        # One centre muzzle. A twin's rounds leave its two bores in turn (native/land_battleship.cpp).
+        mab = mab_legacy.mab_add_locators(mab, [_locator('landship_muzzle', BARREL_BONE, (0., 0., gun.bores[0][1]))])
+        projectile, sound = rounds[gun.kind]
+        config = dict(battery, animation_model=_animation_ref(name, member, battery['animation_model'], mab, bounds),
+                      ragdoll=[_app(name, 'SHKT'), ragdoll[1]],
+                      edf6vc_gun=index + 1,
+                      aim_config=[[-math.radians(gun.hi), -math.pi, 0.0], [math.radians(-landship_layout.FLOOR), math.pi, 0.0],
+                                  {'main': .009, 'twin': .02, 'ciws': .045}[gun.kind]],
+                      attack=[list(spec.pause)], attack_target_range=list(spec.reach),
+                      game_object_durability=spec.durability,
+                      bullet_landship=projectile,
+                      battery_config=['landship_muzzle',
+                                      ['bullet_landship', spec.burst, 0.0, spec.damage, sound, 0, spec.interval,
+                                       spec.together, spec.spread],
+                                      'charge_effect_std', spec.charge + number * (24 if gun.kind == 'main' else 7)])
+        files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
+        locator = f'landship_{gun.name.lower()}'
+        locations.append(_locator(locator, HULL_BONE, gun.pivot + layout.shift - body_offset,
+                                  yaw=0. if gun.facing > 0 else math.pi))
+        settings.append([3, 0, MAIN_GROUP if gun.kind == 'main' else SECONDARY_GROUP, locator, _app(name)])
+    return files, settings, locations
+
+
+def _weapons(game, scene, layout, host, host_mesh, slots, textures, body_offset):
     version, battery = _battery(game)
     ship_version, skeleton = _open_model(game, battery['animation_model'])
     bone = skeleton.name_of(skeleton.objects[0].name)
     source_physics = battery['ragdoll']
     proxy_name = f'{bone}.{bone}'
-    # Translate the game's Epsilon round into MovingFortress TypeBullet fields.
-    rail = dsgo.parse(game.read('WEAPON', 'V_403TANK_CANNON02.SGO')).root
-    if rail.get('AmmoClass') != 'SolidBullet01Rail' or rail.get('Ammo_CustomParameter').items:
-        raise ValueError('Unexpected EDF Epsilon round')
-    fields = [0, rail.get('AmmoSpeed'), 1, int(rail.get('AmmoAlive')), 2, 18.0, 5, 1,
-              8, rail.get('AmmoSize'), 9, rail.get('AmmoHitSizeAdjust'),
-              12, rail.get('AmmoColor').items, 13, rail.get('AmmoGravityFactor'),
-              14, rail.get('AmmoHitSe').items[1]]
-    projectile = [rail.get('AmmoClass'), [0, fields, []]]
     # Preserve the native effect record, but remove its off-model particle
     # and point-light emitters. The rounds retain their own trails.
     battery['charge_effect_std'] = [[]]
-    files, slots_used = {}, []
-    locations = []
-    for num, (point, yaw, _, _) in enumerate(TURRETS, start=1):
-        name = f'{KEY}_GUN_{num}'
-        parts = _sections(scene, owners, num, (0., 0., 0.), point, yaw)
-        bounds = _box(parts)
-        model = _mesh(skeleton, bone, host, host_mesh, parts, slots)
-        member = name.lower() + '.mdb'
-        files[_object(name, 'MRAB')] = _archive(ship_version, [(member, model)], textures)
-        files[_object(name, 'SHKT')] = _relocated_physics(game, source_physics, proxy_name, [bounds])
-        # The three main turrets have different trunnion heights. Derive
-        # the centre bore from its end ring after rotating the stern assembly.
-        pts = np.concatenate([np.asarray(part.positions()) for _, part in parts])
-        tip = pts[(pts[:, 2] >= bounds[1][2] - .04) & (np.abs(pts[:, 0]) < 1.)]
-        if len(tip) < 4 or np.ptp(tip[:, 1]) < .7:
-            raise ValueError(f'{name}: missing centre muzzle ring')
-        centre = (tip.min(0) + tip.max(0)) * .5
-        muzzle = _locator('landship_muzzle', bone, centre)
-        mab = mab_legacy.mab_add_locators(battery['animation_model'][2], [muzzle])
-        config = dict(battery, animation_model=_animation_ref(name, member, battery['animation_model'], mab, bounds),
-                      ragdoll=[_app(name, 'SHKT'), *source_physics[1:]],
-                      aim_config=[[-0.045, -1.15, 0.0], [0.045, 1.15, 0.0], 0.009],
-                      attack=[[20, 90]], attack_target_range=[35, 1850],
-                      game_object_durability=1400.0,
-                      bullet_landship=projectile,
-                      battery_config=['landship_muzzle',
-                                      ['bullet_landship', 1, 0.0, 60.0, rail.get('FireSe').items[1],
-                                       0, 4, 3, 0.004], 'charge_effect_std', 120 + num * 24])
-        files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
-        locator = f'landship_gun_{num}'
-        locations.append(_locator(locator, HULL_BONE, np.asarray(point) + shift - body_offset + (0, .68, 0), yaw=yaw))
-        slots_used.append([3, 0, 0, locator, _app(name)])
+    shift = layout.shift
+    files, slots_used, locations = _guns(game, scene, layout, version, battery, ship_version, skeleton, bone, host,
+                                         host_mesh, slots, textures, body_offset)
 
     launcher = KEY + '_VLS'
     bounds = ((-0.8, -0.4, -0.8), (0.8, 0.05, 0.8))
@@ -423,7 +529,7 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
                      objects=[replace(o, meshes=[]) for o in skeleton.objects])
     member = launcher.lower() + '.mdb'
     files[_object(launcher, 'MRAB')] = _archive(ship_version, [(member, hidden)], textures)
-    files[_object(launcher, 'SHKT')] = _relocated_physics(game, source_physics, proxy_name, [bounds])
+    files[_object(launcher, 'SHKT')] = _physics(game, source_physics, {proxy_name: (None, [_corners(bounds)])})
     # Keep the standard battery's look-at contract and use a perpendicular
     # authored muzzle on its model bone, so every missile starts upwards.
     mab = mab_legacy.mab_add_locators(battery['animation_model'][2], [
@@ -444,40 +550,37 @@ def _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset,
         files[_object(name)] = sgo.write_depth_first(version, dict(sorted(config.items())))
         locator = f'landship_vls_{num + 1}'
         locations.append(_locator(locator, HULL_BONE, np.asarray(point) + shift - body_offset))
-        slots_used.append([3, 0, 1, locator, _app(name)])
+        slots_used.append([3, 0, LAUNCH_GROUP, locator, _app(name)])
     for i, point in enumerate(LAUNCHERS):
         locations.append(_locator(f'ls_port_{i}', HULL_BONE, np.asarray(point) + shift - body_offset))
     return files, slots_used, locations
 
 
-def build(game, path, source_dds=None, ac8=None):
-    """Return the private Mods paths and a build report. The game is read-only."""
+def build(game, path, ac8, maps=None):
+    """Return the private Mods paths and a build report. The game is read-only. `ac8`: the extracted animation pack.
+    `maps`: an earlier bundle whose finished surface maps to take instead of making them from the pack's body model."""
     scene = gltf.read(str(path))
     material_names = [m.name for m in scene.materials]
     required = {f'MI_GR036_ldbs1_UV{uv}' for uv in (*range(1, 7), '7a', '7B', *range(8, 13))}
     if set(material_names) != required or scene.uvs is None or scene.normals is None:
         raise ValueError('Expected the textured land battleship GLB with its 13 original UV materials')
+    print('Measuring the model', flush=True)
+    layout = landship_layout.measure(scene)
+    landship_layout.require_header(layout)
     lo, hi = scene.positions.min(axis=0), scene.positions.max(axis=0)
-    if not np.allclose(hi - lo, (76.6613, 63.9325, 467.7332), atol=0.03, rtol=0):
-        raise ValueError(f'Unexpected land battleship size: {hi - lo} m')
-    shift = np.asarray((0.0, -lo[1], -(lo[2] + hi[2]) / 2))
-    owners = _owners(scene, material_names.index('MI_GR036_ldbs1_UV1'))
-    geometry = _sections(scene, owners, 0, shift)
+    shift = layout.shift
     version, stock = sgo.read(_read_object(game, STOCK_HULL))
     archive_version, skeleton = _open_model(game, stock['animation_model'])
     host, host_mesh = c130_model._host(game)
-    rig = None
-    if ac8:
-        from landship_motion import Rig
-        rig = Rig(ac8, shift)
-        textures, slots = _surface_maps(scene, ac8, source_dds)
-    else:
-        textures, slots = _textures(scene, source_dds)
+    from landship_motion import Rig
+    import landship_airlift
+    rig = Rig(ac8, shift)
+    slots = _slots(len(scene.materials))
+    textures = packed_maps(maps, len(scene.materials)) if maps else _surface_maps(scene, ac8)
     print('Packing hull meshes', flush=True)
-    hull = _mesh(skeleton, HULL_BONE, host, host_mesh, geometry, slots, rig, material_names)
-    if rig:
-        import landship_airlift
-        hull = landship_airlift.transports(game, hull, host, host_mesh, textures, shift)
+    hull = _hull_model(skeleton, host, host_mesh, _hull_sections(scene, layout), slots, textures, rig, layout,
+                       material_names)
+    hull = landship_airlift.transports(game, hull, host, host_mesh, textures, layout)
     stats = []
     models = model_lod.lods(hull, (model_lod.Level(0.47, 2.0), model_lod.Level(0.16, 5.0)), stats=stats)
     issues = model_lod.check_lods(hull, models)
@@ -487,17 +590,20 @@ def build(game, path, source_dds=None, ac8=None):
     lod_names = [(model_lod.lod_name(member, i), distance) for i, (_, distance) in enumerate(models, start=1)]
     print('Packing fitted physics and battery assets', flush=True)
     body_offset = _bind_position(hull, HULL_BONE)
-    files, settings, locators = _weapons(game, scene, owners, host, host_mesh, slots, textures, body_offset, shift)
-    core = (0.0, 43.0, -0.5 + shift[2])
-    boxes = _hull_collision(scene, owners, shift)
+    if not np.allclose(body_offset, (0., landship_layout.BODY_PIVOT, 0.), atol=.001):
+        raise ValueError(f'The stock hull bone moved to {body_offset}')
+    files, settings, locators = _weapons(game, scene, layout, host, host_mesh, slots, textures, body_offset)
+    solids, bridge, fit = _hull_collision(scene, layout)
     animation = _animation(game, stock['animation_model'])
+    proxy = f'{STOCK_HULL.lower()}.'
     files.update({
         _object(KEY, 'MRAB'): _archive(archive_version, [(member, hull), *[
             (name, md) for (name, _), (md, _) in zip(lod_names, models)
         ]], textures),
-        _object(KEY, 'CAS'): rig.bake(animation) if rig else animation,
-        _object(KEY, 'SHKT'): _relocated_physics(game, stock['ragdoll'],
-                                               f'{STOCK_HULL.lower()}.{HULL_BONE}', boxes, core),
+        _object(KEY, 'CAS'): rig.bake(animation),
+        _object(KEY, 'SHKT'): _physics(game, stock['ragdoll'], {
+            proxy + HULL_BONE: (None, solids),
+            proxy + CORE_BONE: (None, bridge)}),
     })
     for i, z in enumerate((-185.0, -115.0, -45.0, 30.0, 105.0, 185.0), start=1):
         point = np.array((0.0, 15.0, z)) - body_offset
@@ -505,7 +611,8 @@ def build(game, path, source_dds=None, ac8=None):
     old = stock['animation_model']
     mab = mab_legacy.mab_add_locators(old[2], locators)
     stock.update(
-        edf6vc_land_battleship=1,
+        edf6vc_land_battleship=landship_revision.REVISION,
+        edf6vc_airlift=3,
         animation_model=_animation_ref(KEY, member, old, mab, (lo + shift, hi + shift),
                                        lod_names, _app(KEY, 'CAS')),
         parts_setting=settings,
@@ -517,16 +624,20 @@ def build(game, path, source_dds=None, ac8=None):
         game_object_durability=6500.0,
         game_object_camera_setting=[[0.0, 120.0, -175.0], [0.0, 280.0, -430.0]],
     )
-    if rig:
-        stock['edf6vc_airlift'] = 3
     files[_object(KEY)] = sgo.write_depth_first(version, dict(sorted(stock.items())))
     audit(files)
-    return files, {'triangles': int(len(scene.triangles)), 'size_m': (hi - lo).tolist(),
-                   'animated_hatches': len(rig.hatches) if rig else 0,
-                   'suspension_groups': sum(n.startswith('BN_SubCat_') for n in rig.pivots) if rig else 0,
-                   'main_axles': sum(n.startswith('ls_axle_') for n in rig.pivots) if rig else 0,
-                   'hull_lods': stats, 'collision_pieces': len(boxes), 'main_turrets': len(TURRETS),
+    return files, {'revision': landship_revision.REVISION,
+                   'triangles': int(len(scene.triangles)), 'size_m': (hi - lo).tolist(),
+                   'animated_hatches': len(rig.hatches),
+                   'suspension_groups': sum(n.startswith('BN_SubCat_') for n in rig.pivots),
+                   'main_axles': sum(n.startswith('ls_axle_') for n in rig.pivots),
+                   'hull_lods': stats, 'hull_collision': fit,
+                   'main_turrets': MAIN_GUNS, 'secondary_guns': SECONDARY_GUNS,
                    'vls_launchers': len(LAUNCHERS), 'rounds_per_launcher': ROUNDS_PER_LAUNCHER}
+
+
+def require_revision(hull):
+    landship_revision.require(hull.get('edf6vc_land_battleship'), KEY)
 
 
 def audit(files):
@@ -545,11 +656,11 @@ def audit(files):
 
     parent = read_members(_object(KEY))
     require(parent.get('xgs_scene_object_class') == 'MovingFortress', 'Hull must use MovingFortress')
-    require(parent.get('edf6vc_land_battleship') == 1, 'Missing allied battery ownership marker')
+    require_revision(parent)
     parts = parent['parts_setting']
-    require(len(parts) == len(TURRETS) + len(CONTROLLERS), 'Unexpected number of fortress parts')
-    require([p[2] for p in parts] == [0] * len(TURRETS) + [1] * len(CONTROLLERS),
-            'Mission part lookup requires group masks 1 and 2')
+    require([p[2] for p in parts] == [MAIN_GROUP] * MAIN_GUNS + [SECONDARY_GROUP] * SECONDARY_GUNS
+            + [LAUNCH_GROUP] * len(CONTROLLERS), 'Mission part lookup requires three main turrets, ten secondary guns '
+                                                 'and eight launch controllers')
     parent_points = {loc.name for i, loc in mab_legacy.mab_locators(parent['animation_model'][2]) if i == 0}
     ports = [loc for i, loc in mab_legacy.mab_locators(parent['animation_model'][2])
              if i == 0 and loc.name.startswith('ls_port_')]
@@ -563,6 +674,7 @@ def audit(files):
     settings = [(parent, _object(KEY)), *[(read_members(app_key(p[4])), app_key(p[4])) for p in parts]]
     archives = {}
     cell_delays = set()
+    guns = 0
     for config, rel in settings:
         require(bool(config.get('material_animation')), f'{rel}: native material player is missing')
         am = config['animation_model']
@@ -581,24 +693,33 @@ def audit(files):
             md = mdb.mdb_read(next(f.data for f in archive.files if f.name.lower() == ref[1].lower()))
             problems = obj_model.texture_problems(archive, md, ref[1])
             require(not problems, f'{rel}: {problems}')
-            if any(md.name_of(b.name).startswith('BN_') for b in md.bones):
-                from landship_motion import validate
-                validate(files[app_key(am[1])], md)
-            if parent.get('edf6vc_airlift', 0) >= 2:
-                import landship_airlift
-                lifts = parent['edf6vc_airlift'] >= 3
-                landship_airlift.validate(md, lifts)
-                for lod in models[1:]:
-                    landship_airlift.validate(mdb.mdb_read(next(f.data for f in archive.files
-                                                                if f.name.lower() == lod.lower())), lifts)
+            from landship_motion import validate
+            import landship_airlift
+            validate(files[app_key(am[1])], md)
+            for lod in models:
+                landship_airlift.validate(mdb.mdb_read(next(f.data for f in archive.files
+                                                            if f.name.lower() == lod.lower())), True, lod == ref[1])
             continue
         muzzle, fire, effect, _ = config['battery_config']
         locators = {loc.name: loc for i, loc in mab_legacy.mab_locators(am[2]) if i == 0}
         require(muzzle in locators and {'AIM', 'AIM_TARGET', 'AIM_AXIS'} <= locators.keys(),
                 f'{rel}: missing a native battery locator')
         require(fire[0] in config and effect in config, f'{rel}: missing native weapon or charge effect')
-        if '_GUN_' in rel and parent.get('edf6vc_airlift', 0) >= 2:
-            require(config[fire[0]][0] == 'SolidBullet01Rail', f'{rel}: missing Epsilon rail effect')
+        if config.get('edf6vc_gun'):
+            require(config['edf6vc_gun'] == guns + 1, f'{rel}: guns out of order')
+            guns += 1
+            require(config[fire[0]][0] == ('LaserBullet02' if '_CIWS_' in rel else 'SolidBullet01Rail'),
+                    f'{rel}: wrong round')
+            md = mdb.mdb_read(next(f.data for f in archive.files if f.name.lower() == ref[1].lower()))
+            names = {md.name_of(b.name) for b in md.bones}
+            require(all(locators[n].node == BARREL_BONE for n in (muzzle, 'AIM', 'AIM_TARGET')) and BARREL_BONE in names,
+                    f'{rel}: the muzzle does not climb with the barrels')
+            rows = sgo.read(config['ragdoll'][1])[1]['ragdoll_from_animation']
+            require({row[0][0] for row in rows} <= names and BARREL_BONE in {row[0][0] for row in rows},
+                    f'{rel}: a collision body follows no bone')
+            solid = {b.name: b for b in hkfile.Physics.read(files[app_key(config['ragdoll'][0])]).bodies()}
+            for body in ('RagDollProxys.body', 'RagDollProxys.missile_l'):
+                require(len(hkshape.instances(solid[body].shape)) > 0, f'{rel}: {body} has no collision')
         if '_VLS_' in rel:
             require(fire[0] == 'bullet_edf_salvo' and 'bullet_medium_entity' not in config,
                     f'{rel}: expected the EDF guided salvo')

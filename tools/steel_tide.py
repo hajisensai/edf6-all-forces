@@ -479,6 +479,11 @@ void UpdateFleet()
         Object hull = ships[i];
         if (!hull.IsAlive()) continue;
         ++alive;
+        // The secondary guns only need a side. They pick their own targets.
+        for (int j = 0; j < 10; ++j) {
+            Object mount = hull.GetPartsObject(4, j);
+            if (mount.IsAlive()) mount.SetTeamID(TEAM_ID_FRIEND);
+        }
         if (priority.Count() > 0) Battery(hull, 1, 3, priority, i * 3);
         else Battery(hull, 1, 3, contacts, i * 3);
         if (i == 0 && screen0.Count() > 0) Battery(hull, 2, 8, screen0, salvoOffset);

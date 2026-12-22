@@ -12,11 +12,14 @@
 #include "landship_flight.h"
 #include "landship_ground.h"
 #include "landship_deck.h"
+#include "landship_guns.h"
+#include "landship_layout.h"
 #include "edf/aimlink.h"
 #include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <type_traits>
@@ -33,9 +36,36 @@ constexpr int kFriendly=2;
 using SetTeamFn=bool(__fastcall*)(void*,int,bool);
 using KeyFn=const void*(__fastcall*)(void*,const wchar_t*);
 
+bool Log(const char* line) noexcept {
+    using LogFn=void(__cdecl*)(const char*);
+    static LogFn cache=nullptr;
+    static ULONGLONG tried=0;
+    const auto log=edf::aimlink::Resolve(edf::aimlink::kCrewDll,"EDF6VehicleCrew_LandshipLogV1",cache,tried);
+    if(log)log(line);
+    return log!=nullptr;
+}
+
+// The value of a number in the object's own SGO, -1 without one.
+int Setting(unsigned char* object,const wchar_t* key) noexcept {
+    const auto* node=reinterpret_cast<KeyFn>(image+kFindKey)(object+0xA0,key);
+    return node ? edf::At<int>(node,8) : -1;
+}
+
+// The plugin moves parts by the measurements it was built with. A hull from any
+// other build has them elsewhere, so it is left to the game and named in the log.
 bool LandShip(unsigned char* owner) noexcept {
-    return owner && edf::At<void*>(owner,0)==image+kMovingFortress &&
-        reinterpret_cast<KeyFn>(image+kFindKey)(owner+0xA0,L"edf6vc_land_battleship");
+    if(!owner || edf::At<void*>(owner,0)!=image+kMovingFortress)return false;
+    const int revision=Setting(owner,L"edf6vc_land_battleship");
+    if(revision==landship::layout::revision)return true;
+    static bool told=false;
+    if(revision>=0 && !told) {
+        char line[320];
+        std::snprintf(line,sizeof(line),"REFUSED land battleship pack revision %d, this plugin needs %d. Rebuild and install it: "
+            "python tools/make_land_battleship.py build <land-battleship.glb> --ac8 <pack>/ac8 --out <empty dir>, "
+            "then python tools/make_land_battleship.py install <that dir>",revision,landship::layout::revision);
+        told=Log(line);
+    }
+    return false;
 }
 
 void RegisterPort(unsigned char* owner,unsigned char* part);
@@ -129,7 +159,7 @@ bool AxleOrigin(const float* parent,float along,float* pose,float& c,float& s) n
     const float len=std::hypot(parent[8],parent[10]);
     if(!(len>.9f))return false;
     c=parent[10]/len;s=parent[8]/len;
-    constexpr float bodyPivot=152.965f;
+    using landship::layout::bodyPivot;
     pose[15]=1.f;
     for(int k=0;k<3;++k)pose[12+k]=parent[12+k]-bodyPivot*parent[4+k]+along*parent[8+k];
     return true;
@@ -187,14 +217,16 @@ struct Drop {
     unsigned first{};
     unsigned last{};
     float base[16]{};
-    int bones[47]{};
-    int lids[12]{},cells[32]{},pads[4][8]{},axles[4]{};
+    int bones[43]{};
+    int lids[12]{},cells[32]{},axles[4]{};
     landship::Deck rack{};
     unsigned char* dispatch[8]{};
+    landship::guns::Turret guns[landship::layout::gunCount]{};
+    unsigned gunTick[landship::layout::gunCount]{};
     float deckWorld[16]{};
     bool open{};
     FloorSample terrain[4][36]{};
-    float travel{},previousX{},previousZ{};
+    float scroll[4]{},previousX{},previousZ{},heading{};
     bool rolling{};
     int lifts[6]{};
     float deck[6][16]{};
@@ -225,10 +257,24 @@ void RegisterPort(unsigned char* owner,unsigned char* part) {
 // controllers share no ammo timers: the actual 247 deck cells own them.
 // The native update at 0x6CFC60 also runs while charging. Hook its
 // actual emission only, after both the delay and native multiplayer gate.
+int GunOf(unsigned char* part) noexcept;
 constexpr std::size_t kEmit=0x6D05C0,kEmitCalls[]={0x6CFE2A};
 using EmitFn=void(__fastcall*)(unsigned char*,const float*,std::uint64_t*);
 void __fastcall Emit(unsigned char* source,const float* pose,std::uint64_t* seed) {
     const auto original=reinterpret_cast<EmitFn>(image+kEmit);
+    // A twin mount has one muzzle between its bores. Its rounds leave them in turn.
+    auto* mount=source-0xF70;
+    if(edf::At<const void*>(source,0x10)==mount) {
+        const int gun=GunOf(mount);
+        if(gun>=3 && gun<7) {
+            alignas(16) float m[16];
+            std::memcpy(m,pose,sizeof(m));
+            const float side=(edf::At<int>(source,0x34)&1) ? 1.f : -1.f;
+            for(int a=0;a<3;++a)m[12+a]+=side*landship::layout::acrossShip[gun]*m[a];
+            original(source,m,seed);
+            return;
+        }
+    }
     for(auto& d:fleet)if(d.owner)for(auto* slot:d.dispatch) {
         if(!slot || source!=slot+0xF70 || edf::At<const void*>(source,0x10)!=slot)continue;
         if(edf::At<unsigned char*>(slot,kPartOwner)!=d.owner || !edf::Readable(d.owner,0xA8) ||
@@ -336,7 +382,7 @@ void Hangar(Drop& drop,unsigned char* records,float t) {
     }
     constexpr float centres[]={3.67f,-2.49f,-8.64f};
     constexpr float lidZ[]={5.203f,2.123f,-.947f,-4.027f,-7.107f,-10.167f};
-    constexpr float bodyPivot=152.965f;
+    using landship::layout::bodyPivot;
     for(int slot=0;slot<6;++slot) {
         const int pair=slot/2;
         const float side=slot%2?1.f:-1.f;
@@ -368,10 +414,10 @@ void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,
     using Index=int(__fastcall*)(void*,const std::wstring*);
     if(records!=drop.records) {
         static const std::wstring names[]={L"ls_flight",L"ls_sling",L"ls_flame",
-            L"ls_L1_01",L"ls_L1_02",L"ls_L1_03",L"ls_L1_Cover",L"ls_L1_Unit",
-            L"ls_L2_01",L"ls_L2_02",L"ls_L2_03",L"ls_L2_Cover",L"ls_L2_Unit",
-            L"ls_R1_01",L"ls_R1_02",L"ls_R1_03",L"ls_R1_Cover",L"ls_R1_Unit",
-            L"ls_R2_01",L"ls_R2_02",L"ls_R2_03",L"ls_R2_Cover",L"ls_R2_Unit",
+            L"ls_L1_01",L"ls_L1_02",L"ls_L1_03",L"ls_L1_Cover",
+            L"ls_L2_01",L"ls_L2_02",L"ls_L2_03",L"ls_L2_Cover",
+            L"ls_R1_01",L"ls_R1_02",L"ls_R1_03",L"ls_R1_Cover",
+            L"ls_R2_01",L"ls_R2_02",L"ls_R2_03",L"ls_R2_Cover",
             L"ls_prop_0_1",L"ls_prop_0_2",L"ls_prop_0_3",L"ls_prop_0_4",
             L"ls_prop_1_1",L"ls_prop_1_2",L"ls_prop_1_3",L"ls_prop_1_4",
             L"ls_prop_2_1",L"ls_prop_2_2",L"ls_prop_2_3",L"ls_prop_2_4",
@@ -379,7 +425,7 @@ void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,
             L"ls_prop_4_1",L"ls_prop_4_2",L"ls_prop_4_3",L"ls_prop_4_4",
             L"ls_prop_5_1",L"ls_prop_5_2",L"ls_prop_5_3",L"ls_prop_5_4"};
         static_assert(std::size(names)==std::extent_v<decltype(Drop::bones)>);
-        for(int i=0;i<47;++i) {
+        for(int i=0;i<43;++i) {
             const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&names[i]);
             drop.bones[i]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
         }
@@ -402,28 +448,27 @@ void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,
         for(int i=0;i<4;++i) {
             const auto axle=L"ls_axle_"+std::to_wstring(i+1);
             drop.axles[i]=lookup(axle);
-            for(int j=0;j<8;++j)drop.pads[i][j]=lookup(axle+L"_pad"+std::to_wstring(j));
         }
         drop.records=records;
     }
     Hangar(drop,records,t);
-    if(t<landship::touchdown-.15f) {
-        for(int i=0;i<4;++i)if(drop.axles[i]>=0)for(int j=0;j<8;++j) {
-            const auto p=landship::pad(0.f,j);
-            const float local[]={1,0,0,0,0,p.c,p.s,0,0,-p.s,p.c,0,0,p.y,p.z,1};
-            TransformBone(records,drop.pads[i][j],reinterpret_cast<float*>(records+drop.axles[i]*kStride+kWorld),local);
-        }
+    // Everything on the hull hangs on its animated bone, so a nozzle stays in its
+    // bay while the hull settles and rebounds.
+    const float* hull=m;
+    if(drop.bones[3]>=0) {
+        const auto parent=edf::At<std::uint32_t>(records+drop.bones[3]*kStride,0x10);
+        if(parent<static_cast<unsigned>(drop.bones[3]))hull=reinterpret_cast<const float*>(records+parent*kStride+kWorld);
     }
-    for(int i=0;i<47;++i) {
+    for(int i=0;i<43;++i) {
         float local[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         const float* base=m;
-        if(i<2 || i>=23) {
+        if(i<2 || i>=19) {
             base=drop.base;
             local[13]=96.f+landship::altitude;
             local[14]=f.plane;
-            if(i>=23) {
+            if(i>=19) {
                 constexpr float hubs[]={9.82105f,4.92605f,-4.92595f,-9.82095f};
-                const int p=i-23;
+                const int p=i-19;
                 const float angle=33.f*t+.67f*static_cast<float>(p);
                 local[0]=local[5]=std::cos(angle);
                 local[1]=std::sin(angle);local[4]=-local[1];
@@ -437,38 +482,70 @@ void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,
                 local[14]=0.f;
             }
         } else if(i==2) {
-            local[13]=15.55f;
+            base=hull;
+            local[13]=landship::layout::exitY;
             const float reach=(std::min)(1.f,(f.height+15.4f)/28.f);
             local[5]=reach*f.flame*(.95f+.045f*std::sin(28.f*t)+.035f*std::sin(51.f*t));
             if(f.flame==0.f)local[0]=local[10]=0.f;
         } else {
-            const int group=(i-3)/5, part=(i-3)%5;
-            const float side=group<2?1.f:-1.f,dir=group%2?-1.f:1.f;
-            constexpr float x[]={17.5f,17.5f,22.f,14.5f,19.5f};
-            constexpr float z[]={57.5f,66.5f,61.5f,63.f,62.5f};
-            local[12]=side*(x[part]+(part==3?0.f:11.f*f.swing));
-            local[13]=(part==3?17.5f:part==4?24.f:22.f)+.048125f;
-            local[14]=dir*z[part]+(dir<0?.5f:0.f)-28.287f;
+            // Three nozzles and their bay cover, for each corner of the hull. A
+            // nozzle swings down about its own pin. It does not leave its housing.
+            const int corner=(i-3)/4,part=(i-3)%4;
+            base=hull;
             if(part==3) {
-                const float a=-side*1.45f*f.covers;
+                const auto& cover=landship::layout::covers[corner];
+                local[12]=cover.x;local[13]=cover.y;local[14]=cover.z;
+                const float a=-cover.side*1.45f*f.covers;
                 local[0]=local[5]=std::cos(a);
                 local[1]=std::sin(a);local[4]=-local[1];
-            } else if(part<3) {
-                const float a=dir*1.5707963f*f.swing;
+            } else {
+                const auto& nozzle=landship::layout::nozzles[corner*3+part];
+                local[12]=nozzle.x;local[13]=nozzle.y;local[14]=nozzle.z;
+                const float a=nozzle.row*1.5707963f*f.swing;
                 local[5]=local[10]=std::cos(a);
                 local[6]=std::sin(a);local[9]=-local[6];
             }
-            {
-                // Follow the sprung hull during rollout, including retraction.
-                auto* rec=drop.bones[i]<0?nullptr:records+drop.bones[i]*kStride;
-                if(!rec)continue;
-                const auto parent=edf::At<std::uint32_t>(rec,0x10);
-                if(parent>=static_cast<unsigned>(drop.bones[i]))continue;
-                base=reinterpret_cast<const float*>(records+parent*kStride+kWorld);
-                local[13]-=152.965f;
-            }
         }
         TransformBone(records,drop.bones[i],base,local);
+    }
+}
+
+// The four belts are drawn with the stock tank belt shader, which adds a scroll
+// to the texture coordinate. The stock tracks set it through this binding.
+// The materials arrive with the model, so an empty binding is bound again.
+constexpr std::size_t kBindCtor=0x6DCBF0,kBindDtor=0x3799B0,kBind=0x6DCC80,kBindSet=0x6DD2F0,kBindApply=0x6DD420;
+constexpr std::size_t kMaterials=0x740,kBindCount=0x18;
+struct Prints { std::size_t at; unsigned char bytes[8]; };
+constexpr Prints kBindPrints[]={{kBindCtor,{0x33,0xC0,0x48,0x89,0x41,0x08,0x48,0x89}},
+    {kBindDtor,{0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B}},{kBind,{0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41}},
+    {kBindSet,{0x45,0x33,0xC0,0x4C,0x39,0x41,0x38,0x74}},{kBindApply,{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74}}};
+struct Scroll {
+    alignas(16) unsigned char binding[4][0x60]{};
+    const unsigned char* owner{};
+};
+Scroll scrolls[3]{};
+void Unbind(Scroll& state) noexcept {
+    if(state.owner)for(auto& b:state.binding)reinterpret_cast<void(__fastcall*)(void*)>(image+kBindDtor)(b);
+    state.owner=nullptr;
+}
+void Belts(unsigned char* owner,const Drop& drop) noexcept {
+    auto& state=scrolls[&drop-fleet];
+    if(state.owner!=owner) {
+        Unbind(state);
+        for(auto& b:state.binding)reinterpret_cast<void*(__fastcall*)(void*)>(image+kBindCtor)(b);
+        state.owner=owner;
+    }
+    static constexpr const wchar_t* names[]={L"ls_belt_0",L"ls_belt_1",L"ls_belt_2",L"ls_belt_3"};
+    for(int i=0;i<4;++i) {
+        auto* b=state.binding[i];
+        if(!edf::At<std::size_t>(b,kBindCount))
+            reinterpret_cast<void(__fastcall*)(void*,void*,const wchar_t*,const wchar_t*)>(image+kBind)(
+                b,owner+kMaterials,names[i],L"scroll_texture");
+        if(!edf::At<std::size_t>(b,kBindCount))continue;
+        const bool across=landship::layout::belts[i].u!=0.f;
+        alignas(16) const float value[4]={across?drop.scroll[i]:0.f,across?0.f:drop.scroll[i],0.f,0.f};
+        reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kBindSet)(b,value);
+        reinterpret_cast<void(__fastcall*)(void*)>(image+kBindApply)(b);
     }
 }
 
@@ -537,11 +614,16 @@ void PlaceHullImpl(unsigned char* skeleton,float* m,bool live) {
     constexpr float centres[]={-159.616f,-85.016f,28.624f,101.214f};
     if(current) {
         if(current->rolling) {
-            const float ds=(m[12]-current->previousX)*m[8]+(m[14]-current->previousZ)*m[10];
-            current->travel=std::fmod(current->travel+ds,landship::beltLength);
+            const float ahead=(m[12]-current->previousX)*m[8]+(m[14]-current->previousZ)*m[10];
+            const float turn=std::remainder(std::atan2(m[8],m[10])-current->heading,6.2831853f);
+            for(int i=0;i<4;++i) {
+                const auto& belt=landship::layout::belts[i];
+                current->scroll[i]=landship::roll(current->scroll[i],belt.u+belt.v,ahead,turn,belt.across);
+            }
+            Belts(owner,*current);
         }
         current->rolling=true;
-        current->previousX=m[12];current->previousZ=m[14];
+        current->previousX=m[12];current->previousZ=m[14];current->heading=std::atan2(m[8],m[10]);
     }
     namespace terrain=landship::terrain;
     unsigned axles[terrain::kAxles]{},parents[terrain::kAxles]{};
@@ -568,19 +650,156 @@ void PlaceHullImpl(unsigned char* skeleton,float* m,bool live) {
         if(axles[i]>=count || parents[i]>=axles[i])continue;
         FitAxle(physics,world,parentOf(i),records+axles[i]*kStride,centres[i],
                 batched ? samples+i*terrain::kPerAxle : nullptr,current ? current->terrain[i] : nullptr);
-        if(current)for(int j=0;j<8;++j) {
-            const auto p=landship::pad(current->travel,j);
-            const float local[]={1,0,0,0,0,p.c,p.s,0,0,-p.s,p.c,0,0,p.y,p.z,1};
-            TransformBone(records,current->pads[i][j],
-                          reinterpret_cast<const float*>(records+axles[i]*kStride+kWorld),local);
-        }
     }
 }
 void __fastcall PlaceHull(unsigned char* skeleton,float* m) {PlaceHullImpl(skeleton,m,false);}
 void __fastcall UpdateHull(unsigned char* skeleton,float* m) {PlaceHullImpl(skeleton,m,true);}
 void __fastcall BeginHull(unsigned char* skeleton,float* m) {
-    for(auto& drop:fleet)if(drop.owner==skeleton-kSkeleton)drop={};
+    for(auto& drop:fleet)if(drop.owner==skeleton-kSkeleton) {
+        // The new object may stand where an old one stood. Its materials are new.
+        Unbind(scrolls[&drop-fleet]);
+        drop={};
+    }
     PlaceHull(skeleton,m);
+}
+
+// ---- Turrets. The stock battery points its whole model, house and barrels in
+// one piece, through anything in the way. Ours keep the battery's targeting,
+// timing and firing and replace only the pose: yaw on the mount bone, elevation
+// on the trunnions, both inside the arc measured from the mesh.
+constexpr std::size_t kMount=0x60,kAim=0xF00,kAimGoal=0xF10,kAimPoint=0xF20,kPartSkeleton=0x6B0,kLimits=0xED0;
+constexpr std::size_t kAimStep=0x4D4E40,kAimCall=0x4D1BFE,kBlend=0x640D0,kBlendCall=0x4D1CD6;
+constexpr std::size_t kGunPoseCalls[]={0x4D1E42,0x4D1739},kClamp=0x4D0FC0,kClampCall=0x4D1563;
+constexpr std::size_t kMayFire=0x4DB4E0,kStartCall=0x4D491A,kTarget=0x30C0F0,kNearest=0x4D1FD0;
+namespace guns=landship::guns;
+
+int GunOf(unsigned char* part) noexcept {
+    auto* owner=edf::At<unsigned char*>(part,kPartOwner);
+    if(!owner || !edf::Readable(owner,0xA8) || !LandShip(owner))return -1;
+    const int id=Setting(part,L"edf6vc_gun")-1;
+    return id>=0 && id<landship::layout::gunCount ? id : -1;
+}
+guns::Vec Local(const unsigned char* part,const float* point) noexcept {
+    const auto* m=reinterpret_cast<const float*>(part+kMount);
+    const float d[]={point[0]-m[12],point[1]-m[13],point[2]-m[14]};
+    const auto along=[&](int row) {return d[0]*m[row]+d[1]*m[row+1]+d[2]*m[row+2];};
+    return {along(0),along(4),along(8)};
+}
+const float* AimPoint(const unsigned char* target) noexcept {
+    return reinterpret_cast<const float*>(edf::At<std::size_t>(target,0x378)
+        ? edf::At<const unsigned char*>(edf::At<const unsigned char*>(target,0x368),0)+0x10 : target+0x90);
+}
+struct Lock { float point[3]{}; unsigned tick{}; bool have{},ready{}; };
+Lock locks[std::size(fleet)][landship::layout::gunCount]{};
+
+void __fastcall AimGun(unsigned char* part) {
+    reinterpret_cast<void(__fastcall*)(unsigned char*)>(image+kAimStep)(part);
+    const int id=GunOf(part);
+    if(id<0)return;
+    const auto* owner=edf::At<unsigned char*>(part,kPartOwner);
+    const auto* physics=edf::At<unsigned char*>(image,kPhysics);
+    Drop* ship=nullptr;
+    for(auto& d:fleet)if(d.owner==owner)ship=&d;
+    if(!ship || !physics)return;
+    const unsigned tick=edf::At<unsigned>(physics,0xCE0);
+    auto& lock=locks[ship-fleet][id];
+    guns::Pose now=guns::decode(reinterpret_cast<const float*>(part+kAim));
+    guns::Vec at{};
+    bool have=false;
+    if(const auto* target=reinterpret_cast<const unsigned char*(__fastcall*)(void*)>(image+kTarget)(part)) {
+        at=Local(part,AimPoint(target));
+        have=guns::reachable(id,at);
+    }
+    if(have)lock.have=false;
+    else {
+        // The assigned target is behind the superstructure or under the deck.
+        // The other side of the ship will take it. This gun takes the nearest
+        // one it can reach. The search runs a few times a second.
+        if(tick-lock.tick>=15u+static_cast<unsigned>(id)) {
+            lock.tick=tick;lock.have=false;
+            if(const auto* other=reinterpret_cast<const unsigned char*(__fastcall*)(void*)>(image+kNearest)(part)) {
+                std::memcpy(lock.point,AimPoint(other),sizeof(lock.point));
+                lock.have=true;
+            }
+        }
+        if(lock.have) {
+            at=Local(part,lock.point);
+            have=guns::reachable(id,at);
+        }
+    }
+    const guns::Pose want=have ? guns::toward(id,at) : guns::stowed(id);
+    guns::Turret all[landship::layout::gunCount];
+    for(int i=0;i<landship::layout::gunCount;++i) {
+        all[i]=ship->guns[i];
+        all[i].standing=all[i].standing && tick-ship->gunTick[i]<=2u;
+    }
+    now=guns::step(id,now,want,all);
+    ship->guns[id]={now,true};
+    const auto rate=guns::rate(id);
+    lock.ready=have && std::abs(guns::wrap(want.yaw-now.yaw))<=rate.aligned && std::abs(want.up-now.up)<=rate.aligned;
+    guns::encode(now,reinterpret_cast<float*>(part+kAimGoal));
+}
+// The stock battery eases halfway to its goal each step. Ours is already there:
+// a point halfway between two free poses need not be free.
+void* __fastcall BlendAim(float* now,float amount,const float* goal) {
+    auto* part=reinterpret_cast<unsigned char*>(now)-kAim;
+    if(GunOf(part)>=0) {
+        std::memcpy(now,goal,16);
+        return now;
+    }
+    return reinterpret_cast<void*(__fastcall*)(float*,float,const float*)>(image+kBlend)(now,amount,goal);
+}
+void __fastcall PlaceGun(unsigned char* skeleton,float* m) {
+    const auto place=reinterpret_cast<void(__fastcall*)(void*,float*)>(image+kPose);
+    auto* part=skeleton-kPartSkeleton;
+    const int id=GunOf(part);
+    if(id<0) {place(skeleton,m);return;}
+    guns::Pose pose=guns::decode(reinterpret_cast<const float*>(part+kAim));
+    pose.up=std::clamp(pose.up,guns::floorAt(id,pose.yaw),landship::layout::guns[id].high);
+    const auto* owner=edf::At<unsigned char*>(part,kPartOwner);
+    if(const auto* physics=edf::At<unsigned char*>(image,kPhysics))for(auto& d:fleet)if(d.owner==owner) {
+        d.guns[id]={pose,true};
+        d.gunTick[id]=edf::At<unsigned>(physics,0xCE0);
+    }
+    const auto* base=reinterpret_cast<const float*>(part+kMount);
+    const float s=std::sin(pose.yaw*guns::kDegree),c=std::cos(pose.yaw*guns::kDegree);
+    alignas(16) float house[16];
+    std::memcpy(house,base,sizeof(house));
+    for(int k=0;k<3;++k) {
+        house[k]=c*base[k]-s*base[8+k];
+        house[8+k]=s*base[k]+c*base[8+k];
+    }
+    place(skeleton,house);
+    auto* records=edf::At<unsigned char*>(skeleton,0x10);
+    const auto count=edf::At<std::size_t>(skeleton,0x20);
+    if(!records || count>256 || !edf::Readable(records,count*kStride,true))return;
+    static const std::wstring name=L"ls_barrel";
+    const int joint=reinterpret_cast<int(__fastcall*)(void*,const std::wstring*)>(image+kBoneIndex)(skeleton,&name);
+    if(joint<0 || static_cast<std::size_t>(joint)>=count)return;
+    // Physics places each body from its own bone right after this call, so the
+    // barrels' collision and the muzzle climb with them.
+    const auto& g=landship::layout::guns[id];
+    const float up=std::sin(pose.up*guns::kDegree),out=std::cos(pose.up*guns::kDegree);
+    const float local[]={1,0,0,0,0,out,-up,0,0,up,out,0,0,g.up,g.forward,1};
+    TransformBone(records,joint,house,local);
+}
+// The battery's own search asks this whether a candidate lies outside its box
+// of angles. Our box has a lower edge that follows the ship.
+void* __fastcall ClampAim(float* result,const float* point,const float* least,const float* most,unsigned* outside) {
+    void* value=reinterpret_cast<void*(__fastcall*)(float*,const float*,const float*,const float*,unsigned*)>(image+kClamp)(
+        result,point,least,most,outside);
+    auto* part=reinterpret_cast<unsigned char*>(const_cast<float*>(least))-kLimits;
+    const int id=GunOf(part);
+    if(id>=0)*outside=guns::reachable(id,{point[0],point[1],point[2]}) ? 0u : 3u;
+    return value;
+}
+// The idle state starts a salvo as soon as its timer runs out, target or not.
+bool __fastcall MayStart(unsigned char* part) {
+    if(!reinterpret_cast<bool(__fastcall*)(unsigned char*)>(image+kMayFire)(part))return false;
+    const int id=GunOf(part);
+    if(id<0)return true;
+    for(auto& d:fleet)if(d.owner==edf::At<unsigned char*>(part,kPartOwner))return locks[&d-fleet][id].ready;
+    return false;
 }
 } // namespace
 
@@ -605,11 +824,17 @@ extern "C" __declspec(dllexport) void EDF6DeckCounts(unsigned* registered,unsign
     *registered=dispatchCount.load();*fired=launchCount.load();*denied=blockedCount.load();
 }
 
+// The crew plugin asks for this before it deploys the player beside our ships, and the packer looks for the text.
+#define LANDSHIP_TEXT_(x) #x
+#define LANDSHIP_TEXT(x) LANDSHIP_TEXT_(x)
+extern "C" __declspec(dllexport) const char* __cdecl EDF6LandBattleship_RevisionV1() noexcept {
+    return "LANDSHIP_REVISION=" LANDSHIP_TEXT(LANDSHIP_REVISION);
+}
 extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     info->infoVersion=PluginInfo::MaxInfoVer;
     info->name="EDF6 Land Battleship Support";
-    info->version=PLUG_VER(1,7,0,0);
+    info->version=PLUG_VER(1,8,0,0);
     image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
     constexpr unsigned char assignment[]={0xBA,0x01,0x00,0x00,0x00,0x48,0x8B,0xCE};
     if(!image || std::memcmp(image+kPartAssignment-sizeof(assignment),assignment,sizeof(assignment)))return false;
@@ -623,12 +848,23 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
         std::memcpy(&delta,image+call+1,4);
         if(image[call]!=0xE8 || image+call+5+delta!=image+kEmit)return false;
     }
+    for(const auto& p:kBindPrints)if(std::memcmp(image+p.at,p.bytes,sizeof(p.bytes)))return false;
+    const struct { std::size_t call,target; void* ours; } turret[]={
+        {kAimCall,kAimStep,reinterpret_cast<void*>(&AimGun)},{kBlendCall,kBlend,reinterpret_cast<void*>(&BlendAim)},
+        {kGunPoseCalls[0],kPose,reinterpret_cast<void*>(&PlaceGun)},{kGunPoseCalls[1],kPose,reinterpret_cast<void*>(&PlaceGun)},
+        {kClampCall,kClamp,reinterpret_cast<void*>(&ClampAim)},{kStartCall,kMayFire,reinterpret_cast<void*>(&MayStart)}};
+    for(const auto& hook:turret) {
+        std::int32_t delta=0;
+        std::memcpy(&delta,image+hook.call+1,4);
+        if(image[hook.call]!=0xE8 || image+hook.call+5+delta!=image+hook.target)return false;
+    }
     bool changed=false;
     if(!edf::RedirectCall(image+kPartAssignment,image+kSetTeam,reinterpret_cast<void*>(&AssignBattery),changed)
        && !changed)return false;
     // Once the first call is installed the module must remain loaded.
     edf::RedirectCall(image+kFriendPoint,image+kPointMatrix,reinterpret_cast<void*>(&DeckPoint),changed);
     for(auto call:kEmitCalls)edf::RedirectCall(image+call,image+kEmit,reinterpret_cast<void*>(&Emit),changed);
+    for(const auto& hook:turret)edf::RedirectCall(image+hook.call,image+hook.target,hook.ours,changed);
     for(const auto call:kPoseCalls)
         edf::RedirectCall(image+call,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
                           call==kPoseCalls[2]?reinterpret_cast<void*>(&UpdateHull):reinterpret_cast<void*>(&PlaceHull),changed);

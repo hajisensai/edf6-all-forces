@@ -47,6 +47,7 @@ inline constexpr Entry kPack_en[]={   // en: 1081
     {0x0837AE02541F80D1ull,L"Apply colors to squad"},   // 全队应用此配色
     {0x0887C907B5341E5Full,L"; "},   // ；
     {0x08B3DFCF8228861Full,L"4.1 Vegalta VEHICLE406_BEGARUTA_GOLD"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GOLD
+    {0x0901DB19A9F43D0Eull,L"The land battleship pack does not match this plugin, so the mission cannot start. Rebuild and install it with the commands in EDF6VehicleCrew.log."},   // 陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装
     {0x09194307B5AF28CAull,L"Foe"},   // 敌
     {0x095B457FB9D3901Eull,L"Too many soldiers for this unit"},   // 人数超过该单位的座位数
     {0x095F17C9697F9647ull,L"Doll Drone Carrier (Support)"},   // 人偶无人机母舰（支援呼叫）
@@ -571,7 +572,6 @@ inline constexpr Entry kPack_en[]={   // en: 1081
     {0x8B74FF2FC1BF3636ull,L"Use name:count. Counts: 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40: "},   // 挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：
     {0x8CA269F48846EA6Full,L"Legacy Mech 608 (NPC Long Cannon)"},   // 旧型机甲 608 长炮（NPC 型）
     {0x8CB5CBED9B79AA83ull,L"Invalid right arm: "},   // 右臂装不了：
-    {0x8CE5F6EB554D1AE5ull,L"The battlefield files do not match this plugin version. Run the installer again to play this mission."},   // 战场资源与插件版本不一致，任务无法开始：请重新运行安装器
     {0x8D43A1165F89AF49ull,L"Single Shot"},   // 单次发射
     {0x8D55CBA59C91CB98ull,L"Colonist Captain (Laser)"},   // 异星殖民者（激光·队长）
     {0x8DB98D9FA7F1F0BFull,L"Water: Breach"},   // 水中：跃出水面
@@ -1130,6 +1130,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1081
     {0x0837AE02541F80D1ull,L"全隊應用此配色"},   // 全队应用此配色
     {0x0887C907B5341E5Full,L"；"},   // ；
     {0x08B3DFCF8228861Full,L"4.1 步行機 Begaruta VEHICLE406_BEGARUTA_GOLD"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GOLD
+    {0x0901DB19A9F43D0Eull,L"陸地戰艦資源包與外掛版本不一致，任務無法開始：請依 EDF6VehicleCrew.log 裡的指令重新產生並安裝"},   // 陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装
     {0x09194307B5AF28CAull,L"敵"},   // 敌
     {0x095B457FB9D3901Eull,L"人數超過該單位的座位數"},   // 人数超过该单位的座位数
     {0x095F17C9697F9647ull,L"人偶無人機母艦（支援呼叫）"},   // 人偶无人机母舰（支援呼叫）
@@ -1654,7 +1655,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1081
     {0x8B74FF2FC1BF3636ull,L"掛點寫成 名稱:數量，數量可選 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40："},   // 挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：
     {0x8CA269F48846EA6Full,L"舊型機甲 608 長炮（NPC 型）"},   // 旧型机甲 608 长炮（NPC 型）
     {0x8CB5CBED9B79AA83ull,L"右臂裝不了："},   // 右臂装不了：
-    {0x8CE5F6EB554D1AE5ull,L"戰場資源與外掛版本不一致，任務無法開始：請重新執行安裝程式"},   // 战场资源与插件版本不一致，任务无法开始：请重新运行安装器
     {0x8D43A1165F89AF49ull,L"單次發射"},   // 单次发射
     {0x8D55CBA59C91CB98ull,L"異星殖民者（鐳射·隊長）"},   // 异星殖民者（激光·队长）
     {0x8DB98D9FA7F1F0BFull,L"水中：躍出水面"},   // 水中：跃出水面
@@ -2213,6 +2213,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1081
     {0x0837AE02541F80D1ull,L"分隊全員にこの配色を適用"},   // 全队应用此配色
     {0x0887C907B5341E5Full,L"；"},   // ；
     {0x08B3DFCF8228861Full,L"4.1 歩行メカ ベガルタ VEHICLE406_BEGARUTA_GOLD"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GOLD
+    {0x0901DB19A9F43D0Eull,L"陸上戦艦データとプラグインのバージョンが一致しないため、任務を開始できません。EDF6VehicleCrew.log のコマンドで作り直してインストールしてください。"},   // 陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装
     {0x09194307B5AF28CAull,L"敵"},   // 敌
     {0x095B457FB9D3901Eull,L"人数がこのユニットの座席数を超えています"},   // 人数超过该单位的座位数
     {0x095F17C9697F9647ull,L"ドール型ドローン母艦（支援要請）"},   // 人偶无人机母舰（支援呼叫）
@@ -2737,7 +2738,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1081
     {0x8B74FF2FC1BF3636ull,L"マウント点は 名前:数量 の形式で指定します。数量は 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40 から選べます："},   // 挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：
     {0x8CA269F48846EA6Full,L"旧型メカ 608 長砲（NPC型）"},   // 旧型机甲 608 长炮（NPC 型）
     {0x8CB5CBED9B79AA83ull,L"右腕に装備できません："},   // 右臂装不了：
-    {0x8CE5F6EB554D1AE5ull,L"戦場データとプラグインのバージョンが一致しないため、任務を開始できません。インストーラーを再実行してください"},   // 战场资源与插件版本不一致，任务无法开始：请重新运行安装器
     {0x8D43A1165F89AF49ull,L"単発発射"},   // 单次发射
     {0x8D55CBA59C91CB98ull,L"異星コロニスト（レーザー·隊長）"},   // 异星殖民者（激光·队长）
     {0x8DB98D9FA7F1F0BFull,L"水中：水面から跳び出す"},   // 水中：跃出水面

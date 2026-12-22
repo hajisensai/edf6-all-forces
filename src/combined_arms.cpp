@@ -6,6 +6,7 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "combined_arms.h"
 #include "steel_tide_support.h"
+#include "../native/landship_layout.h"
 #include "strikes.h"
 #include "fleet_escort.h"
 #include "config.h"
@@ -34,6 +35,7 @@
 #include "vecmath.h"
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include "i18n.h"
@@ -242,10 +244,24 @@ void* kFindCsarVtable[] = {reinterpret_cast<void*>(&FindCsarHeli::Destroy),
 // parks it elsewhere: deploying anyway left the player on an empty battlefield for good (2026-12-21 log). Refused here.
 void RefusePack(const unsigned char* heli) noexcept {
     const float* p = reinterpret_cast<const float*>(heli + kPosition);
-    Log("COMBINED_ARMS REFUSED: the mission pack is another build's (rescue pad at %.0f, %.0f): run the installer again", p[0], p[2]);
+    Log("COMBINED_ARMS REFUSED: the mission pack is another build's (rescue pad at %.0f, %.0f, land battleship revision %d needed). Rebuild it with "
+        "python tools/make_land_battleship.py build <land-battleship.glb> --ac8 <pack>/ac8 --out <empty dir>, then "
+        "python tools/make_land_battleship.py install <that dir>", p[0], p[2], landship::layout::revision);
     deployOpen = false;
     holdsKeys.store(false, std::memory_order_relaxed);
-    SetBanner(EDF_TR(L"战场资源与插件版本不一致，任务无法开始：请重新运行安装器"), 24ull * 3600 * 1000);
+    SetBanner(EDF_TR(L"陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装"), 24ull * 3600 * 1000);
+}
+
+// The battle's ships are moved by a plugin that comes with their pack, not with this one's installer. It and this
+// plugin must be of the same revision. Packs before 1222 have no such export.
+bool FleetCurrent() noexcept {
+    const HMODULE fleet = GetModuleHandleW(L"EDF6LandBattleship.dll");
+    if (!fleet) return false;
+    const auto revision = reinterpret_cast<const char*(__cdecl*)()>(
+        reinterpret_cast<void*>(GetProcAddress(fleet, "EDF6LandBattleship_RevisionV1")));
+    char wanted[40];
+    std::snprintf(wanted, sizeof(wanted), "LANDSHIP_REVISION=%d", landship::layout::revision);
+    return revision && std::strcmp(revision(), wanted) == 0;
 }
 
 unsigned char* ResolveCsarHeli() noexcept {
@@ -263,6 +279,10 @@ unsigned char* ResolveCsarHeli() noexcept {
         const std::int32_t teams[]{kTeamNeutral, 2};
         for (std::int32_t team : teams) {
             reinterpret_cast<WalkFn>(image + kTeamWalk)(mgr, team, &finder);
+        }
+        if (finder.best && (finder.forward || finder.wide) && deployOpen && !fieldBound && !FleetCurrent()) {
+            RefusePack(finder.best);
+            return nullptr;
         }
         if (finder.best) {
             // Both packs use row 8. Bind the geometry of the actual pad

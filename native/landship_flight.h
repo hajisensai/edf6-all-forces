@@ -18,23 +18,12 @@ inline float ease(float x) noexcept {
 inline float cellOpen(float t,int lid) noexcept {
     return ease((t-touchdown+1.65f-.12f*static_cast<float>(lid/2))/.95f);
 }
-// Closed, arc-length parametrised loop in axle space. Positive travel
-// moves the lower run aft, leaving a contact stationary on the ground.
-constexpr float radius=2.93f,straight=40.28f,arc=3.14159265f*radius,beltLength=2.f*(straight+arc);
-struct Pad { float y,z,c,s; };
-inline Pad pad(float travel,int j) noexcept {
-    float d=std::fmod(travel+beltLength*(1.f+static_cast<float>(j)/8.f),beltLength);
-    constexpr float front=1.19f+straight*.5f,back=front-straight;
-    if(d<straight)return {0.f,front-d,1.f,0.f};
-    d-=straight;
-    if(d<arc) {
-        const float a=d/radius;
-        return {radius*(1.f-std::cos(a)),back-radius*std::sin(a),std::cos(a),std::sin(a)};
-    }
-    d-=arc;
-    if(d<straight)return {2.f*radius,back+d,-1.f,0.f};
-    const float a=(d-straight)/radius;
-    return {radius*(1.f+std::cos(a)),front+radius*std::sin(a),-std::cos(a),-std::sin(a)};
+// Texture travel of one belt while the hull moves `ahead` metres and turns by
+// `turn` radians. The run on the ground keeps its place on the ground: under a
+// belt `across` metres to +X the hull moves ahead-turn*across. A pivot turn
+// drives the two sides against each other.
+inline float roll(float scroll,float rate,float ahead,float turn,float across) noexcept {
+    return std::fmod(scroll+rate*(ahead-turn*across),1.f);
 }
 // A pair of adjacent lids clears the wings of one PD607. The three lifts
 // on each side cycle independently, 0.8 s apart, matching the mission script.

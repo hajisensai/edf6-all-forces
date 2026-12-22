@@ -119,7 +119,7 @@ class Types:
                 d['mission_setup'] = [None, None, [['app:/weapon/V_403TANK_CANNON02.sgo']] * 3 +
                                       [[f'app:/weapon/edf6vc_salvo_{vc.SALVO_ROUNDS}.sgo']]]
                 notes.append(f'{name}: 陆上战舰，船体血量 6500（land_battleship.build），三座主炮按原版 V_403TANK_CANNON02、'
-                             'VLS 按 SALVO 齐射近似（M）')
+                             'VLS 按 SALVO 齐射近似，十座副炮未计入（M）')
             return d
         return None
 

@@ -8,6 +8,7 @@ import subprocess
 import allforces_launch
 import dsgo
 import land_battleship as ship
+import landship_layout
 import make_jets as jets
 import sgo
 import steel_tide as st
@@ -167,13 +168,15 @@ def expand(types, placements, points, notes, src, lines, routes, commands):
                                        trigger=dict(time=t+1, group_below=dict(group=group, count=1), skip_if_full=True),
                                        repeat=dict(interval=gap, times=int(900/gap))))
         parts = read(key)['parts_setting']
+        guns = landship_layout.header_guns()
         for j, part in enumerate(parts):
             gun = part[-1].split('/')[-1].split('.')[0].lower()
             if gun not in types.types:
                 types.types[gun] = battery(read(gun), gun, friendly)
                 types.uncertain[gun] = ['炮位耐久和武器取自 SGO，攻击间隔按等待区间平均值加蓄力估算']
             if friendly:
-                dx, _, dz = ship.CONTROLLERS[j-3] if j>=3 else ship.TURRETS[j][0]
+                family, number = gun.removeprefix('edf6vc_land_battleship_').rsplit('_', 1)
+                dx, _, dz = ship.CONTROLLERS[int(number)-1] if family == 'vls' else guns[f'{family}_{number}'.upper()]
             else:
                 angle = j * 2.399963
                 radius = 65 if key == st.WALKER else 90 + (j % 4)*18
@@ -184,7 +187,7 @@ def expand(types, placements, points, notes, src, lines, routes, commands):
                          spread=0, squad=name, trigger=dict(time=t))
             if friendly:
                 mount['level'] = 1.0
-                if j >= 3:
+                if family == 'vls':
                     mount['prefer_group'] = 'screen' + name[-1]
             placements.append(mount)
     notes.append('要塞炮位按实际数量和耐久独立射击、损毁，敌方挂点按环形估算。生成器随母体停止。')
