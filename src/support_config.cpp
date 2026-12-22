@@ -156,7 +156,7 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         wchar_t key[96],why[160];
         _snwprintf_s(key,_TRUNCATE,L"SupportVehicle_%ls",unit);
         if(!read(context,key,text,std::size(text)))continue;
-        if(!ParseVehicleLoadout(text,VehicleBodyOfKey(unit),&c.vehicle[i],why,std::size(why))) {
+        if(!ParseVehicleSetting(text,VehicleBodyOfKey(unit),&c.vehicle[i],why,std::size(why))) {
             wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"原版挂载（%ls）"),why);
             Problem(c,key,text,fallback);
         }
@@ -167,7 +167,7 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         wchar_t key[96],why[160];
         _snwprintf_s(key,_TRUNCATE,L"SupportVehicle_%ls",kPlayerVehicles[i].key);
         if(!read(context,key,text,std::size(text)))continue;
-        if(!ParseVehicleLoadout(text,kPlayerVehicles[i].body,&c.playerVehicle[i],why,std::size(why))) {
+        if(!ParseVehicleSetting(text,kPlayerVehicles[i].body,&c.playerVehicle[i],why,std::size(why))) {
             wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"原版挂载（%ls）"),why);
             Problem(c,key,text,fallback);
         }

@@ -227,23 +227,23 @@ public:
         if(item<0 || item>=Items(cls,row))return;
         const int section=Section(cls,row);
         if(section>=kRowAccessory){
-            Mark(out->label,item==Current(cls,row),LocalName(section,item));
+            CopyText(out->label,kTextMost,LocalName(section,item));
             out->acts=true;
             return;
         }
         if(row==kRowOutfit){
             Option opts[kOptionMost];
-            const int n=OptionsOf(cls,opts);
+            OptionsOf(cls,opts);
             wchar_t name[kTextMost];
             OptionName(opts[item],name);
-            Mark(out->label,item==OptionIndex(opts,n,outfit_,chosen41_),name);
+            CopyText(out->label,kTextMost,name);
             out->acts=true;
             return;
         }
         const int ch=row-kRowPrimary;
         wchar_t name[kTextMost];
         std::swprintf(name,kTextMost,texts_->colour,item+1);
-        Mark(out->label,palette_[cls].selected[ch]==item,name);
+        CopyText(out->label,kTextMost,name);
         out->chip=Argb(palette_[cls].rgba[ch][item]);
         out->acts=true;
     }
@@ -321,10 +321,6 @@ private:
     void OptionName(const Option& o,wchar_t* out) const noexcept {
         if(o.edf41)CopyText(out,kTextMost,texts_->edf41);
         else NumberedName(o.outfit,out);
-    }
-    static void Mark(wchar_t* out,bool current,const wchar_t* name) noexcept {
-        if(current)std::swprintf(out,kTextMost,L"\x25C6%ls",name);
-        else CopyText(out,kTextMost,name);
     }
 
     Game* game_=nullptr;

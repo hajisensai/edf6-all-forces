@@ -108,6 +108,7 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    bool fit_=false;
 };
 
 }  // namespace crew::uigpu

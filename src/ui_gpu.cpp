@@ -251,6 +251,7 @@ Renderer::Begun Renderer::Begin(ID3D11DeviceContext* context,const Viewport& vie
         if(!impl_->Make(context))return Begun::broken;
     }
     Impl& s=*impl_;
+    s.fit=fit_;
     if(s.broken)return Begun::broken;
     if(s.context)End();
     // The native UI draw's colour target (RTV 0), and its size.
@@ -381,6 +382,6 @@ void Renderer::Unclip() noexcept {
     impl_->context->RSSetScissorRects(1,&rect);
 }
 float Renderer::Scale() const noexcept { return impl_ && impl_->viewport.w>0.f ? impl_->map.sx : 1.f; }
-void Renderer::SetFit(bool on) noexcept { if(impl_)impl_->fit=on; }
+void Renderer::SetFit(bool on) noexcept { fit_=on; }
 
 }  // namespace crew::uigpu

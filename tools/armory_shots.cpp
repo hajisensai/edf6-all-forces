@@ -170,7 +170,7 @@ struct Page {
         wt.verdict[static_cast<int>(wlist::Verdict::duplicate)]=hudtext::Tr(Tx::armoryWpDuplicate);
         wt.verdict[static_cast<int>(wlist::Verdict::absent)]=hudtext::Tr(Tx::armoryWpAbsent);
         wt.typingHint=hudtext::Tr(Tx::armoryWpHintTyping);wt.lang=static_cast<int>(hudtext::InUse());
-        wvw.title=hudtext::Tr(Tx::armoryWvTitle);wvw.source=hudtext::Tr(Tx::armoryWvSource);wvw.ownedOnly=hudtext::Tr(Tx::armoryWvOwnedOnly);
+        wvw.ownedOnly=hudtext::Tr(Tx::armoryWvOwnedOnly);
         wvw.favourites=hudtext::Tr(Tx::armoryWvFavourites);wvw.versus=hudtext::Tr(Tx::armoryWvVersus);wvw.equipTo=hudtext::Tr(Tx::armoryWvEquipTo);
         wvw.equipped=hudtext::Tr(Tx::armoryWvEquipped);wvw.noSpec=hudtext::Tr(Tx::armoryWvNoSpec);
         static constexpr Tx kWv[]={Tx::armoryWvHintAct,Tx::armoryWvHintFav,Tx::armoryWvHintCat,Tx::armoryWvHintSlot,Tx::armoryWvHintSearch,Tx::armoryWvHintClose};
@@ -190,8 +190,7 @@ struct Page {
         w.actions[ar::kActStore]=hudtext::Tr(Tx::armoryActStore);w.actions[ar::kActUndo]=hudtext::Tr(Tx::armoryActUndo);
         w.actions[ar::kActShare]=hudtext::Tr(Tx::armoryActShare);w.actions[ar::kActImport]=hudtext::Tr(Tx::armoryActImport);
         w.actions[ar::kActTakeRoom]=hudtext::Tr(Tx::armoryActTakeRoom);w.confirmDelete=hudtext::Tr(Tx::armoryConfirmDelete);
-        w.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);w.popupHint=hudtext::Tr(Tx::armoryHintPopup);w.renameHint=hudtext::Tr(Tx::armoryHintRename);
-        w.deleteHint=hudtext::Tr(Tx::armoryHintDelete);
+        w.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);w.renameHint=hudtext::Tr(Tx::armoryHintRename);
         hw.sortie=hudtext::Tr(Tx::armoryHubSortie);hw.ready=hudtext::Tr(Tx::armoryRoomReady);hw.unready=hudtext::Tr(Tx::armoryRoomUnready);
         hw.next=hudtext::Tr(Tx::armoryHubNext);hw.hostPick=hudtext::Tr(Tx::armoryHubHostPick);
         rv::Words& r=roomWords;
@@ -221,15 +220,18 @@ struct Page {
         ar::CopyText(room.roomName,std::size(room.roomName),L"全军出击 · 周六开荒房");
         ar::CopyText(room.missionTitle,std::size(room.missionTitle),L"M058 破坏者的巢穴 · 柏林");
         ar::CopyText(room.missionDifficulty,std::size(room.missionDifficulty),L"难度 INFERNO");
-        room.weaponLimit=true;room.panel=&panel;room.hasRoomOffer=true;room.chatReady=room.leaveReady=room.kickReady=true;
+        room.weaponLimit=true;room.panel=&panel;room.hasRoomOffer=true;room.chatReady=room.kickReady=true;
         room.pvp.host=room.pvp.online=true;room.pvp.settings.enabled=true;
         room.pvp.settings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
         static const wchar_t* chat[][2]={{L"StormOne",L"等我换个狙击"},{L"moko",L"支援文件还在生成，再等一下"},{L"第八小队队长",L"这关建议至少两个人带防空，上次地面全被飞的带走了，别都拿火箭筒"},{L"rin",L"好"}};
         room.chatCount=4;
         for(int i=0;i<4;++i){ar::CopyText(room.chat[i].sender,64,chat[i][0]);ar::CopyText(room.chat[i].text,ar::kTextMost,chat[i][1]);}
         roomView.SetData(&room);
-        hub.pvp=online;
-        hub.room=online ? &panel : nullptr;
+        hub.room=online;
+        int n=0;
+        if(online)for(const wchar_t* s:{L"战历",L"选项",L"房间设置",L"离开房间"})hub.system[n++]=s;
+        else for(const wchar_t* s:{L"战历",L"游戏设置、操作说明书",L"系统设置",L"返回标题"})hub.system[n++]=s;
+        hub.systems=n;
     }
     void Setup() {
         classes.g=&weapons;
@@ -259,10 +261,7 @@ struct Page {
         lookEdit.Attach(&lookGame,&lt);lookView.Attach(&lookEdit,true);
         hub.views[nav::kWeapons]=&weaponView;hub.views[nav::kSquads]=&squadView;hub.views[nav::kVehicles]=&hardView;
         hub.views[nav::kLook]=&lookView;hub.views[nav::kRoom]=&roomView;
-        hub.classes=&classes;hub.preview=true;
-#ifdef EDF6_SHOTS_BEFORE
-        hub.flatShell=true;
-#endif
+        hub.classes=&classes;hub.home=true;
         hub.mission=L"破坏者的巢穴 · 柏林";hub.missionDifficulty=L"难度 INFERNO";
         ps.count=3;ps.current=0;ps.modified=true;ps.canUndo=true;
         ar::CopyText(ps.names[0],ar::kTextMost,L"主力");ar::CopyText(ps.names[1],ar::kTextMost,L"对空");ar::CopyText(ps.names[2],ar::kTextMost,L"据守");
@@ -349,23 +348,25 @@ int wmain(int argc,wchar_t** argv) {
             std::printf("font %ls %d\n",f,AddFontResourceExW((std::wstring(fonts)+L"/"+f).c_str(),FR_PRIVATE,nullptr));
     Target t;t.Make(w,h);
     page.Setup();
-    crew::uigpu::Renderer r;crew::uitext::Labels labels;
+    crew::uigpu::Renderer r;r.SetFit(true);crew::uitext::Labels labels;
     const crew::uigpu::Viewport vp{0,0,static_cast<float>(w),static_cast<float>(h)};
     struct Shot { const wchar_t* name;void (*set)();bool machine; };
     static const Shot shots[]={
         {L"weapons",[]{page.Go(nav::kWeapons);page.Tap(ar::kDown,2);},false},
+        {L"popup",[]{page.Room(false);page.Go(nav::kWeapons);page.Tap(ar::kPresetMenu);},false},
+        {L"system",[]{page.Go(nav::kWeapons);page.Tap(ar::kCancel);},false},
         {L"weapons-search",[]{page.Go(nav::kWeapons);page.Tap(ar::kSearch);page.Type(L"雷");},false},
         {L"look",[]{page.Go(nav::kLook);page.Tap(ar::kDown,1);},false},
         {L"squads",[]{page.Go(nav::kSquads);},false},
         {L"vehicles-jet",[]{page.Go(nav::kVehicles);page.Unit(L"STRIKE");},true},
         {L"vehicles-crawler",[]{page.Go(nav::kVehicles);page.Unit(L"OWN_CRAWLER");},true},
-        {L"vehicles-parts",[]{page.Go(nav::kVehicles);page.Unit(L"OWN_CRAWLER");page.Tap(ar::kConfirm);page.Tap(ar::kDown);page.Tap(ar::kConfirm);},true},
+        {L"vehicles-parts",[]{page.Go(nav::kVehicles);page.Unit(L"OWN_CRAWLER");page.Tap(ar::kConfirm);page.Tap(ar::kDown,2);page.Tap(ar::kConfirm);},true},
+        {L"vehicles-pylon",[]{page.Go(nav::kVehicles);page.Unit(L"STRIKE");page.Tap(ar::kConfirm);page.Tap(ar::kDown,2);page.Tap(ar::kConfirm);},true},
+        {L"vehicles-crew",[]{page.Go(nav::kVehicles);page.Unit(L"TANK_CREWED");for(int i=0;i<40 && !rm::IsCrewUnit(*page.vehicle.UnitOfRow(page.hardView.At().row));++i)page.Tap(ar::kDown);page.Tap(ar::kConfirm);page.Tap(ar::kConfirm);},true},
+        {L"squads-edit",[]{page.Go(nav::kSquads);page.Tap(ar::kDown,2);for(int i=0;i<6;++i)page.Click(sp::squadview::geo::kAdd);page.Tap(ar::kConfirm);page.Tap(ar::kDown);},false},
+        {L"weapons-empty",[]{page.Go(nav::kWeapons);page.Tap(ar::kSearch);page.Type(L"zzzz");},false},
         {L"room-offline",[]{page.Room(false);page.Go(nav::kRoom);},false},
         {L"room",[]{page.Room(true);page.Go(nav::kRoom);},false},
-        {L"popup",[]{page.Room(false);page.Go(nav::kWeapons);page.Tap(ar::kPresetMenu);},false},
-#ifndef EDF6_SHOTS_BEFORE
-        {L"system",[]{page.Go(nav::kWeapons);page.Tap(ar::kCancel);},false},
-#endif
     };
     unsigned frame=0;
     for(const Shot& s:shots) {

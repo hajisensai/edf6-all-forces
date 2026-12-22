@@ -528,6 +528,7 @@ int MissionPacks(MissionPack* out,int capacity) noexcept {
     }
     return n;
 }
+bool PackSwitchAsked() noexcept { return mapAsk.load()>=0 || pending.mode.load()>=0; }
 bool AskMissionPack(int mode) noexcept {
     MissionPack packs[kMaxModes];
     const int n=MissionPacks(packs,kMaxModes);

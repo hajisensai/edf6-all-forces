@@ -16,7 +16,7 @@ namespace crew::armoryui {
 // At load (room_ui.cpp InstallRoomUi, RoomLoadout=1): checks the draw contract and chains both Draw slots. False
 // (logged REFUSED): the screen cannot be drawn, room_ui never opens it.
 bool Install() noexcept;
-bool Installed() noexcept;
+bool Installed() noexcept;   // and the device can draw it
 bool InstallSlotDraw(int (*page)() noexcept) noexcept;
 
 // --- The UI thread (room_ui.cpp Frame) ---
@@ -27,8 +27,14 @@ bool InstallSlotDraw(int (*page)() noexcept) noexcept;
 // kPages: 0 武器, 1 支援编成, 2 载具, 3 任务), else at the last one. `waitInput` (asked by the world map's title bar while
 // its select is still closing over the screen: armory_logic.h Arrival): drawn at once, interactive from the first frame
 // the screen has its input.
-void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::IniRead read,void* readContext,bool previewOn,
-          int tab=-1,bool waitInput=false) noexcept;
+// `overMap`: that select is still drawn over the screen (PaintOverSelect), else the screen itself is still coming up.
+enum class Where : unsigned char { hq, room, lobby };   // lobby: the loadout pages alone (no room, no mission yet)
+void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::IniRead read,void* readContext,bool previewOn,
+          int tab=-1,bool waitInput=false,bool overMap=false) noexcept;
+// 整备 is the picture of the HQ and of the room (room_ui.cpp, each frame): their stock layouts are not drawn, 整备 stays
+// open under the game's dialogs and sub-screens, Esc / B opens its system menu instead of closing it.
+void SetHome(bool on) noexcept;
+bool Home() noexcept;
 bool IsOpen() noexcept;
 // One frame. `hasInput`: the screen would read input this frame (nothing of the game's over it); `toggleDown`: the
 // open / close key or pad combination is held (room_ui's KeysDown). Closed when the screen lost its input (a game
@@ -42,13 +48,16 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept;
 // model; with a squad `*spec` is its first soldier (the game's index-0 view, the leftmost column).
 bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,roompreview::ViewCamera* camera,
                    bool* own,roompreview::SquadSpec* squad) noexcept;
-// The 对战设置 row picked (the room's PvP pages, room_ui.cpp's native dialogs): true once per request.
-bool TakePvpRequest() noexcept;
 // The world map asked (the HQ's 任务 tab chosen, or the 任务 page's world map row): true once per request; room_ui
 // presses the screen's own mission select button (closed already).
 bool TakeMapRequest() noexcept;
-// Native room layout button requested from [房间] (e.g. L"Button_Setting", L"Button_DLCSelect"): once per request.
-const wchar_t* TakeRoomButtonRequest() noexcept;
+// A button of the screen's own layout to press (the system menu, 准备, the room's settings / pack / exit): once per
+// request, when the key that asked is up. ButtonRefused: it could not be pressed (said on 整备).
+const wchar_t* TakeButtonRequest() noexcept;
+void ButtonRefused(const wchar_t* name) noexcept;
+// The page open last (armory_tabs.h; -1 none yet), and whether 整备 is open, held for the select, or waits for a press.
+int LastTab() noexcept;
+bool Busy() noexcept;
 // room_ui after it tried the press (true: pressed): 整备, still drawn since it closed for the map, keeps drawn while the
 // select comes (no frame of the screen's own menu between them) or, not pressed, stops.
 void MapPressed(bool pressed) noexcept;

@@ -131,24 +131,14 @@ inline bool TakeInput(Gate& g,bool open,bool anyDown) noexcept {
     return false;
 }
 
-// --- One frame's plan ---
-// `hasInput`: the screen would read input this frame (0x8DAD00 with the real ctx: not covered by a sub-screen, a dialog
-// or a transition). Covered, the menu is hidden and frozen (no key steps it: not even the toggle), its edits kept.
-// The closed page draws nothing of ours (2026-10-25: the old entry line sat in HUiMainFrame's guide band, over EDF6Coop's
-// label): the entry is the native menu button (vcLoad), its shortcut written into the screen's own MenuDescText on focus.
-struct Plan { bool step,show; };
-inline Plan PlanFrame(bool hasInput,bool open) noexcept {
-    return Plan{hasInput,hasInput && open};
-}
-
-// --- The HQ and the room open 出击准备 (整备) by themselves (2026-11-29: 「默认打开房间应该是在出击准备这里，而不是地图」) ---
-// Once per screen object (`tried`: this object was tried already, opened or not; a new object, even at a dead one's
-// address, is untried): Enabled && AutoSortiePrep (`on`), only while the screen itself would read input (`hasInput`:
-// 0x8DAD00 with the real ctx, nothing of the game's over it: the opening, a notice, a sub-screen, a transition) and never
-// while 整备 / the 对战 pages are up or a closing key is still held (`menuBusy`): that frame is simply waited out. Closed
-// by the player, the screen stays on its stock menu (tried): the world map opens from 整备's sortie only.
-inline bool AutoOpenDue(bool on,bool tried,bool hasInput,bool menuBusy) noexcept {
-    return on && !tried && hasInput && !menuBusy;
+// --- 整备 is the picture of the HQ and of the room (AutoSortiePrep; 2026-11-29: 「默认打开房间应该是在出击准备这里，而不是
+// 地图」, 2026-12-22 on the stock menu and its loadout page: 「这个页面还是会出现。」) ---
+// Whether a closed 整备 opens on the screen now. `seen`: it was opened on this screen object already (a new object, even at
+// a dead one's address, was not). Not seen: at once, input or not (it waits). Seen: when the screen has its input back
+// without 整备 (the mission select went some other way than its 返回), never while a pack switch is asked: the HQ's own
+// frame does that, with its input, and closes the HQ.
+inline bool HomeOpenDue(bool hasInput,bool seen,bool packAsked) noexcept {
+    return hasInput ? !packAsked : !seen;
 }
 
 // --- Which screen object the menu follows (room_ui.cpp Follow) ---
@@ -326,7 +316,9 @@ inline CrewColour DefaultCrew(const roommenu::Menu& m) noexcept {
 inline roompreview::PreviewSpec VehiclePreview(const roommenu::Unit& u) noexcept {
     roompreview::PreviewSpec p{};
     p.body=u.body;
-    if(u.vehicle.On() && u.vehicle.body==u.body)p.load=u.vehicle;
+    // The default a body's own file carries: that file, no variant (support_loadout.h kVehicleDefaults).
+    const VehicleDefault* d=DefaultOf(u.body);
+    if(u.vehicle.On() && u.vehicle.body==u.body && !(d && d->base && roommenu::AtDefault(u)))p.load=u.vehicle;
     return p;
 }
 inline roompreview::PreviewSpec CrewPreview(const roommenu::Menu& m,const roommenu::Unit& u,const CrewKinds& kinds) noexcept {

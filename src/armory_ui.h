@@ -10,6 +10,7 @@
 //    and the page's one primary button.
 //  - Three inks: kText what to read, kTextDim what goes with it, Off what cannot be used now.
 #include "armory_logic.h"
+#include "i18n.h"
 #include <cmath>
 
 namespace crew::armory::ui {
@@ -77,7 +78,7 @@ inline void Pair(Layer& b,const skin::Rect& r,const wchar_t* label,const wchar_t
     const int l=Say(b,label,r.x0,MidY(r),size,labelInk,Align::left,r.W());
     if(!value || !*value)return;
     const int v=Say(b,value,r.x1,MidY(r),size,valueInk,Align::right,r.W()*0.72f);
-    b.Yield(l,v,16.f);
+    b.GiveWay(l,v,16.f);
 }
 
 // --- surfaces ---
@@ -145,12 +146,28 @@ inline skin::Rect SegmentAt(const skin::Rect& r,int i,int n) noexcept {
     return skin::Rect{r.x0+w*static_cast<float>(i),r.y0,r.x0+w*static_cast<float>(i+1),r.y1};
 }
 inline void Segments(Layer& b,const skin::Rect& r,const wchar_t* const* text,int n,int on,const Pointer& p) noexcept {
-    b.quads.Box(r,0xA0080C10u);
+    b.quads.Box(r,0xE0080C10u);
     for(int i=0;i<n;++i){
         const skin::Rect s=SegmentAt(r,i,n);
         if(i==on)b.quads.Box(s,0x3CFFFFFFu);
         Say(b,text[i],MidX(s),MidY(s),kSmall,i==on || p.Over(s) ? skin::kText : skin::kTextDim,Align::centre,s.W()-8.f);
     }
+}
+// A colour to pick: `argb`, or (0) the stock one, by name. A mark on the one in force.
+inline void Swatch(Layer& b,const skin::Rect& r,std::uint32_t argb,const wchar_t* stock,bool on,bool hover,bool cursor=false) noexcept {
+    if(argb){
+        b.quads.Box(skin::Rect{r.x0-1.f,r.y0-1.f,r.x1+1.f,r.y1+1.f},hover ? 0xB0FFFFFFu : 0x40FFFFFFu);
+        b.quads.Box(r,argb);
+    }else{
+        b.quads.Box(r,hover ? 0x26FFFFFFu : 0x10FFFFFFu);
+        Say(b,stock,MidX(r)+(on ? 7.f : 0.f),MidY(r),kSmall,on || hover ? skin::kText : skin::kTextDim,Align::centre,r.W()-(on ? 20.f : 6.f));
+    }
+    if(on){
+        const float x=argb ? MidX(r) : r.x0+11.f;
+        if(argb)Mark(b,x,MidY(r),0xE0101418u,12.f);
+        Mark(b,x,MidY(r),argb ? skin::kText : skin::kCursor,argb ? 7.f : 5.f);
+    }
+    if(cursor)b.quads.Box(skin::Rect{r.x0,r.y1+2.f,r.x1,r.y1+6.f},skin::kCursor);
 }
 // A small filled word (新, a level).
 inline void Badge(Layer& b,const skin::Rect& r,const wchar_t* text,std::uint32_t fill,std::uint32_t ink=skin::kTextDark) noexcept {
@@ -218,5 +235,78 @@ inline void StageTitle(Layer& b,const skin::Rect& r,const wchar_t* name,const wc
     Say(b,name,r.x0+kPad,r.y0+32.f,kHead,skin::kText,Align::left,r.W()-2*kPad);
     if(under && *under)Say(b,under,r.x0+kPad,r.y0+62.f,kLabel,skin::kTextDim,Align::left,r.W()-2*kPad);
 }
+// At the stage's top right: what the room says about the thing shown.
+inline void StageNote(Layer& b,const skin::Rect& r,const wchar_t* note,bool refused) noexcept {
+    Say(b,note,r.x1-kPad,r.y0+62.f,kLabel,refused ? kBad : skin::kTextDim,Align::right,r.W()*0.5f);
+}
 
 }  // namespace crew::armory::ui
+
+namespace crew::armory {
+
+// --- over the page: the note, the menus ---
+// The last thing said, at the bottom right over the status line: wrapped, never cut.
+inline void DrawToast(Layer& layer,const wchar_t* text,bool warn) noexcept {
+    if(!text || !*text)return;
+    constexpr float kW=720.f,kX1=ui::kX1,kX0=kX1-kW,kStep=28.f,kPadY=16.f,kBottom=ui::kY1;
+    const float maxW=kW-2.f*ui::kPad-4.f;
+    const int lines=Layer::WrappedRows(text,ui::kBody,maxW,4);
+    const skin::Rect r{kX0,kBottom-kPadY*2.f-kStep*static_cast<float>(lines),kX1,kBottom};
+    layer.quads.Box(r,0xF4141A20u);
+    layer.quads.Box(skin::Rect{r.x0,r.y0,r.x0+4.f,r.y1},warn ? ui::kBad : ui::kGood);
+    layer.SayWrapped(text,r.x0+ui::kPad+4.f,r.y0+kPadY+2.f,ui::kBody,skin::kText,maxW,kStep,4);
+}
+
+namespace ui {
+// The page under a menu dimmed down to the key bar (which names the menu's keys), the menu's box and its title.
+inline skin::Rect MenuFrame(Layer& b,const wchar_t* title,int rows) noexcept {
+    b.quads.Box(skin::Rect{-2000.f,-2000.f,skin::kWidth+2000.f,uichrome::kFootTop},0xA0000000u);
+    const skin::Rect box=armory::detail::MenuBox(rows);
+    b.quads.Box(box,0xFC12181Eu);
+    b.quads.Box(skin::Rect{box.x0,box.y0,box.x1,box.y0+3.f},Accent());
+    Say(b,title,box.x0+armory::detail::kMenuPad+kPad,box.y0+42.f,kTitle,skin::kText,Align::left,box.W()-2*(armory::detail::kMenuPad+kPad));
+    return box;
+}
+inline void MenuRow(Layer& b,int n,int i,const wchar_t* text,bool cursor,bool usable) noexcept {
+    const skin::Rect r=armory::detail::MenuLine(n,i);
+    RowLook k;
+    k.cursor=cursor;
+    RowFill(b,r,k);
+    Say(b,text,r.x0+kPad,MidY(r),kBody,usable ? skin::kText : kOff,Align::left,r.W()-2*kPad);
+}
+}  // namespace ui
+
+// The preset menu, its delete question and its name box (none: nothing) over the page, on their own layer.
+inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* layer) noexcept {
+    using namespace detail;
+    if(s.popup==Popup::none || s.popup==Popup::system)return;
+    Layer& b=*layer;
+    const bool have=s.popupTarget>=0 && s.popupTarget<ps.count;
+    const wchar_t* target=have ? ps.names[s.popupTarget] : L"";
+    if(s.popup==Popup::actions){
+        ui::MenuFrame(b,have ? target : EDF_TR(L"方案"),kActCount);
+        const bool full=ps.count>=kPresetMost;
+        for(int i=0;i<kActCount;++i){
+            const bool off=(i==kActUndo && !ps.canUndo) || (i==kActTakeRoom && (!ps.roomOffer || full))
+                           || ((i==kActStore || i==kActRename || i==kActDelete || i==kActShare) && !have)
+                           || (i==kActCopy && (!have || full)) || ((i==kActNew || i==kActImport) && full);
+            ui::MenuRow(b,kActCount,i,w.actions[i],i==s.popupCursor,!off);
+        }
+        return;
+    }
+    const bool del=s.popup==Popup::confirmDelete;
+    const skin::Rect box=ui::MenuFrame(b,del ? target : w.renameTitle,kAskRows);
+    const float x=box.x0+kMenuPad+ui::kPad,width=box.W()-2*(kMenuPad+ui::kPad);
+    if(del)ui::Say(b,w.confirmDelete,x,ui::MidY(MenuLine(kAskRows,0)),ui::kBody,skin::kText,Align::left,width);
+    else{
+        const skin::Rect r=MenuLine(kAskRows,0);
+        ui::Field(b,skin::Rect{r.x0,r.y0+2.f,r.x1,r.y1-2.f},s.renameText,L"",true,false);
+        ui::Say(b,w.renameHint,x,ui::MidY(MenuLine(kAskRows,1)),ui::kLabel,skin::kTextDim,Align::left,width);
+    }
+    const ui::Pointer at{s.pointerSeen,false,s.pointerX,s.pointerY};
+    ui::Button(b,AskButton(false),EDF_TR(L"取消"),ui::Kind::ghost,true,at.Over(AskButton(false)));
+    ui::Button(b,AskButton(true),del ? EDF_TR(L"删除") : EDF_TR(L"确定"),del ? ui::Kind::danger : ui::Kind::primary,
+               del || s.renameText[0]!=0,at.Over(AskButton(true)));
+}
+
+}  // namespace crew::armory

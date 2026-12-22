@@ -587,6 +587,37 @@ def parse_vehicle(text: str, body: str) -> Loadout | None:
     return out
 
 
+# support_loadout.h kVehicleDefaults: what an unset SupportVehicle_<KEY> means, and whether the body's own file is it.
+DEFAULTS: dict[str, tuple[str, bool]] = {
+    'TANK': ('HE,AP:20,GLM:4', False),
+    'STRIKE': ('AGM:6,RKT:38,MK82:6,AAM_S:2', True),
+    'FIGHTER': ('AAM_M:4,AAM_S:2', True),
+    'INTERCEPTOR': ('AAM_L:4,AAM_M:2,AAM_S:2', True),
+    'MULTIROLE': ('AAM_M:2,AAM_S:2,AGM:2,RKT:19,MK82:4', True),
+    'PFIGHTER': ('AAM_M:4,AAM_S:2', True),
+    'PSTRIKE': ('AGM:6,RKT:38,MK82:6,AAM_S:2', True),
+    'RFIGHTER': ('AAM_M:4,AAM_S:2', True),
+    'RINTERCEPTOR': ('AAM_L:4,AAM_M:2,AAM_S:2', True),
+    'RMULTIROLE': ('AAM_M:2,AAM_S:2,AGM:2,RKT:19,MK82:4', True),
+    'MECH': ('EWEAPON356', False),
+    'GROUND': ('EWEAPON418', False),
+    'CRAWLER': ('GROUNDROBO01', False),
+}
+
+
+def default_vehicle(body: str) -> Loadout:
+    """support_loadout.h DefaultVehicleLoadout."""
+    value = DEFAULTS[body][0]
+    if body == 'MECH':
+        slots = mech_parts.REQUEST_BY[value].slots
+        return Loadout(body, mech=mech_parts.Mech(value, weapons=tuple('' if s == mech_parts.NONE else s for s in slots)))
+    if body in GROUND_FAMILY:
+        return Loadout(body, ground=ground_parts.Ground(value))
+    l = parse_vehicle(value, body)
+    assert l is not None
+    return l
+
+
 def mass_kg(l: Loadout) -> int:
     """support_loadout.h LoadoutMassKg: each pylon's holder as the vehicle weighs it at the start, its rounds and the
     pylons they hang on (pylib/vcobjects.py Store.load_kg; 2026-11-29, the user: 「算挂架，和载具统一」)."""
@@ -734,7 +765,8 @@ def presets(text: str) -> dict[str, list[Soldier]]:
 
 
 def vehicles(text: str) -> dict[str, Loadout]:
-    """Every valid vehicle loadout in the ini, {key: loadout}."""
+    """Every vehicle loadout the plugin uses that needs its own file, {key: loadout}: the ini's valid ones, and for an
+    unset key its body's default when the body's own file does not carry it (support_loadout.h ParseVehicleSetting)."""
     out = {}
     for key in ACTIVE_VEHICLE_KEYS:
         body = VEHICLE_KEYS[key]
@@ -742,6 +774,8 @@ def vehicles(text: str) -> dict[str, Loadout]:
             l = parse_vehicle(get(text, 'SupportVehicle_' + key), body)
         except Invalid:
             continue
+        if l is None and not DEFAULTS[body][1]:
+            l = default_vehicle(body)
         if l is not None:
             out[key] = l
     return out
@@ -1221,7 +1255,8 @@ def summary(text: str) -> str:
     rows.append(tr('  载具挂载（战前配置每个挂点的武器）：', '  Vehicle stores (each pylon\'s weapon, set before the battle):'))
     for i, key in enumerate(ACTIVE_VEHICLE_KEYS, 1):
         try:
-            shown = describe_vehicle(parse_vehicle(get(text, 'SupportVehicle_' + key), VEHICLE_KEYS[key]))
+            l = parse_vehicle(get(text, 'SupportVehicle_' + key), VEHICLE_KEYS[key])
+            shown = describe_vehicle(l) if l else tr('（默认）', '(default) ') + describe_vehicle(default_vehicle(VEHICLE_KEYS[key]))
         except Invalid as e:
             shown = tr(f'（无效，插件按原版挂载：{e}）', f'(not valid, the plugin uses the stock stores: {e})')
         rows.append(f'   v{i}. {vehicle_label(key)} ({key}): {shown}')
@@ -1469,7 +1504,7 @@ def edit_vehicle(text: str, key: str, ask: Callable[[str], str]) -> str:
         return edit_ground(text, key, ask)
     _, most, tank = BODIES[body]
     try:
-        l = parse_vehicle(get(text, 'SupportVehicle_' + key), body) or Loadout(body)
+        l = parse_vehicle(get(text, 'SupportVehicle_' + key), body) or default_vehicle(body)
     except Invalid:
         l = Loadout(body)
     allowed = [(s[1], f'{s[1]}  {store_label(s[1])}') for s in LOAD_STORES if (s[5] if tank else s[4])]
@@ -1477,10 +1512,10 @@ def edit_vehicle(text: str, key: str, ask: Callable[[str], str]) -> str:
     while True:
         print(f'  {vehicle_label(key)}: {describe_vehicle(l)}')
         menu = tr('编号 = 改那个挂点；a 加挂点；d 删最后一个挂点；' + ('g 换主炮（HE / AP）；' if tank else 'g 只带机炮（清空挂点）；') +
-                  's 恢复原版；回车保存并返回：',
+                  's 恢复默认；回车保存并返回：',
                   'A number = change that pylon; a add a pylon; d delete the last pylon; '
                   + ('g switch the main gun (HE / AP); ' if tank else 'g guns only (clear the pylons); ')
-                  + 's back to stock; Enter to save and go back: ')
+                  + 's back to the default; Enter to save and go back: ')
         pick = ask(menu).strip().lower()
         if not pick:
             if changed:

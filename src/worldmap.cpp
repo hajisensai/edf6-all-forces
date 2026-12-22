@@ -2119,7 +2119,11 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
             PressBack(stripped);
             unsigned char* const in=stripped;
             std::memcpy(copy+kCtxInput,&in,sizeof(in));
+            // Plain 返回 too: 整备 is what the HQ and the room show, so the page left comes back over the closing select
+            // (it used to leave the stock menu). A pack asked: the HQ is on its way out instead.
             if(ui.leaveTab>=0)crew::armoryui::AskOpen(ui.leaveTab);
+            else if(crew::armoryui::Home() && !crew::PackSwitchAsked())
+                crew::armoryui::AskOpen(crew::armoryui::LastTab()>=0 ? crew::armoryui::LastTab() : crew::armory::tabs::kPlayer);
             ui.confirm=-1;
             ui.pending=-1;
             ui.leave=2;
