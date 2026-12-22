@@ -77,6 +77,10 @@ constexpr LONGLONG kWait=-10000;   // 1 ms, relative, in 100 ns: the window thre
 using SleepFn=void(WINAPI*)(DWORD);
 void* gameSleep=nullptr;
 bool tickWaitInstalled=false;
+// The render fence's completed waits (FenceWait true: every command recorded before the signal executed) and whether
+// FenceWait is in the loop to count them (RenderFencesPassed).
+std::atomic<std::uint64_t> fencesPassed{0};
+std::atomic<bool> fenceCounted{false};
 
 // EDF6VR loaded already, or beside this plugin to be loaded after it (frame_pacing_logic.h ForeignTickWait).
 bool EdfVrInstalled() noexcept {
@@ -234,7 +238,9 @@ void WINAPI TickWait(DWORD ms) noexcept {
 }
 // 0x50E00's place in the fence loop: whether the render thread has signalled, now waiting for it.
 bool FenceWait(const HANDLE* event) noexcept {
-    return WaitForSingleObject(*event,kFenceWaitMs)==WAIT_OBJECT_0;
+    if(WaitForSingleObject(*event,kFenceWaitMs)!=WAIT_OBJECT_0)return false;
+    fencesPassed.fetch_add(1,std::memory_order_release);
+    return true;
 }
 
 void SetFrameLatency(void* renderer) noexcept {
@@ -262,6 +268,10 @@ bool DeviceInitHook(void* renderer,void* params) {
 }  // namespace
 
 bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
+bool RenderFencesPassed(std::uint64_t& count) noexcept {
+    count=fencesPassed.load(std::memory_order_acquire);
+    return fenceCounted.load(std::memory_order_acquire);
+}
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
 
 WorldFlushStats TakeWorldFlushStats() noexcept {
@@ -275,6 +285,7 @@ bool InstallRenderFence() noexcept {
        !edf::Matches(image,kFencePoll,kFencePollSig,sizeof(kFencePollSig)))
         Log("PACING the render fence loop 0x111CC20 is not as read (another hook?): left as it is");
     else ok=edf::RedirectCall(image+kFenceCall,image+kFencePoll,reinterpret_cast<void*>(&FenceWait),changed);
+    fenceCounted.store(ok,std::memory_order_release);
     Log("PACING render fence wait=%d world flush batching=%d",ok,ok && InstallWorldFlush());
     return ok;
 }

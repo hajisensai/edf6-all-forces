@@ -1,0 +1,326 @@
+"""The streamed props' verdict from one racetrack run's EDF6VehicleCrew.log rows (tests/autopilot/streamworld_props_run.py;
+docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycles the blocks every lap, the props runtime
+(src/streamworld_props.cpp) logs SWPROP, its probe (`probe swprops`) SWPTEST. Passes when:
+
+  - run        SWRUN done, no CRASH, a props table read, the probe armed with every asked destroy (at least one);
+  - pop-in     every `SWPROP ready` (each item its block wants in: the near singles, the far models) within
+               MOST_READY_MS of its publish (MOST_JUMP_SETTLE_MS for one published within 10 s of a jump, jump=1),
+               or within the ticks a 60 fps game has in that time (READY_FPS: a run of stalled frames gives the props
+               few ticks, the ms then the game's: a note), nothing failed;
+  - near       each SWPTEST near window after the first with missing_frames=0: no frame with a buildable single within
+               the near radius of the player not standing (the lead segment's prefetch, scaled with the speed, had it
+               in before the player got there; frames in the 10 s after a jump are not in it); the fastest speed is
+               printed;
+  - jump       each SWPTEST jump (the player warped: SWPROP jump; no prefetch sees one coming): its near singles all
+               standing within MOST_JUMP_SETTLE_MS of it (missing_ms); one cut by the next jump sooner is a note;
+  - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
+               member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
+  - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS, or, when over, not the props':
+               their own tick's p99 at most MOST_TICK_P99_US, at most half the window's slow frames (> 50 ms) with
+               their tick over 4 ms, and the slow frames not all in the build worker's frames while it runs in few
+               (then a note with the split, from the plugin's per-phase tick clock; a window without those fields fails);
+  - teardown   every `SWPROP gone` with own_bodies=0 (the props' bodies all left the world);
+  - obstacles  every SWPROP summary with obstacles_in - obstacles_out = obstacles_live (each one registered let go
+               exactly once, the held ones counted), some registered (the last obstacles_in > 0); each SWPTEST obstacles
+               row (after the first) with in_world >= LEAST_IN_WORLD of held (the AI worlds took them: their own
+               reference beside ours);
+  - destroyed  each SWPTEST destroyed id: the collapse hook saw it fall (SWPROP fell: slot 14 with +0x188 set), its
+               destroyed event posted (SWPROP state kind=3) and, after its block was recycled (a SWPROP teardown of it
+               past the destroy), a replay built destroyed: flag=1 (slot 15 refuses it: no collapse played again), and
+               with a `_gr` its ground drawn (render != 0), without one nothing built (none=1); no object let go by the
+               stock that had not fallen (SWPROP let go fell=0);
+  - broken     each SWPTEST broke id: a later replay with its template part in omit;
+  - memory     the racetrack's SWMEM lap rows: the median of the two-lap commit changes, halved, from the second lap on
+               at most MOST_LAP_MEDIAN_MB, from at least LEAST_LAPS lap-to-lap changes. Robust to a one-time step such
+               as the test range's own ~62 MB (it touches two of them; the largest one-lap step is printed, not judged)
+               and to the heap's lap-to-lap swing (swprops8: +1.7 / -1.3 / +1.3 / -1.2 / +1.7 MB, a median one-lap change
+               of +1.30 MB over a commit that went 9388.7 -> 9390.9 MB in five laps: a two-lap change cancels the swing);
+  - registrations  every SWPROP summary: the structure registrations (regs=) as many as the id index's (reg_ids=), none
+               without its near item (reg_orphans=0), the collapse states (collapse_states=: they go with their
+               registration, BuildingRecordGone) at most regs + probe_regs + STOCK_COLLAPSES (the map's own buildings);
+  - stuck      the last SWPROP summary with stuck=0.
+
+  python tests/autopilot/streamworld_props_analyze.py LOG     (the run script calls analyze() itself)
+"""
+from __future__ import annotations
+
+import sys
+
+import streamworld_analyze as base
+
+MOST_READY_MS = 1500.0
+READY_FPS = 60
+MOST_FRAME_P99_MS = 50
+MOST_TICK_P99_US = 2000.0
+MOST_JUMP_SETTLE_MS = 2500
+LEAST_IN_WORLD = 0.9
+MOST_LAP_MEDIAN_MB = 1.0
+STOCK_COLLAPSES = 64   # the map's own buildings with a collapse state (hit ones; the racetrack hits none of its own)
+LEAST_LAPS = 6
+
+parse = base.parse
+crash = base.crash
+this_run = base.this_run
+rows_since = base.rows_since
+log_size = base.log_size
+read_launch = base.read_launch
+launch_rows = base.launch_rows
+
+
+def _rows(rows: list[str], tag: str, have: str | None = None) -> list[dict]:
+    out = []
+    for r in rows:
+        if have is not None and have not in r:
+            continue
+        p = parse(r, tag)
+        if p is not None:
+            out.append(p)
+    return out
+
+
+def analyze(rows: list[str]) -> dict:
+    why: list[str] = []
+    notes: list[str] = []
+    crashed = crash(rows)
+    why += crashed
+    if not any('SWRUN done' in r for r in rows):
+        why.append('the racetrack not done (no `SWRUN done`)')
+    tables = _rows(rows, 'SWPROP table', 'templates=')
+    if not tables or not tables[-1].get('props'):
+        why.append('no props table read (SWPROP table ... props=)')
+    armed = _rows(rows, 'SWPTEST armed')
+    if not armed:
+        why.append('the probe never armed (SWPTEST armed)')
+    elif not armed[-1].get('destroyed') or armed[-1].get('destroyed') != armed[-1].get('asked_destroy'):
+        why.append(f'the probe destroyed {armed[-1].get("destroyed")} of {armed[-1].get("asked_destroy")} asked')
+
+    # Rows in order with their index, to pair what came after what.
+    indexed = list(enumerate(rows))
+
+    # --- pop-in ---
+    ready = [(i, p) for i, r in indexed for p in [parse(r, 'SWPROP ready')] if p]
+    if not ready:
+        why.append('no block made ready (SWPROP ready)')
+    worst = max((p.get('ms', 0.0) for _, p in ready), default=0.0)
+    stalled = []
+    for _, p in ready:
+        most = MOST_JUMP_SETTLE_MS if p.get('jump', 0) else MOST_READY_MS
+        if p.get('ms', 0.0) <= most:
+            pass
+        elif 'ticks' in p and p['ticks'] <= most * READY_FPS / 1000:
+            stalled.append(f'{p.get("block")} {p.get("ms"):.0f} ms in {p["ticks"]} ticks')
+        else:
+            after = ' after a jump' if p.get('jump', 0) else ''
+            why.append(f'block {p.get("block")} ready {p.get("ms")} ms after its publish{after} > {most:.0f}'
+                       + (f' ({p["ticks"]} ticks)' if 'ticks' in p else ''))
+        if p.get('failed', 0):
+            why.append(f'block {p.get("block")}: {p.get("failed")} items failed to place')
+    notes.append(f'{len(ready)} blocks made ready, the worst {worst:.0f} ms after its publish')
+    if stalled:
+        notes.append(f'{len(stalled)} blocks over the ms but within the ticks (frames stalled): ' + '; '.join(stalled))
+
+    # --- near ---
+    near = _rows(rows, 'SWPTEST near')
+    if len(near) < 2:
+        why.append('fewer than 2 SWPTEST near windows')
+    for n in near[1:]:
+        if n.get('missing_frames', 0):
+            why.append(f'{n.get("missing_frames")} of {n.get("frames")} frames with up to {n.get("missing_max")} buildable singles '
+                       f'within {n.get("r")} m not standing (speed up to {n.get("speed_max")} m/s)')
+    if near:
+        notes.append(f'near radius {near[-1].get("r")} m, the fastest {max(n.get("speed_max", 0.0) for n in near):.0f} m/s')
+
+    # --- far ---
+    far_in = [(i, p) for i, r in indexed for p in [parse(r, 'SWPROP far in')] if p]
+    if tables and tables[-1].get('fars') and not far_in:
+        why.append(f'{tables[-1].get("fars")} far groups in the table, no far model attached (SWPROP far in)')
+    notes.append(f'{len(far_in)} far models attached')
+
+    # --- jumps ---
+    jumps = _rows(rows, 'SWPTEST jump')
+    cut = 0
+    for j in jumps:
+        if j.get('missing_ms', 0) > MOST_JUMP_SETTLE_MS:
+            why.append(f'after a {j.get("d")} m jump near singles missing for {j.get("missing_ms")} ms > {MOST_JUMP_SETTLE_MS}')
+        elif j.get('cut', 0):
+            cut += 1
+    if jumps:
+        notes.append(f'{len(jumps)} jumps, near singles all in at most {max(j.get("missing_ms", 0) for j in jumps)} ms after one'
+                     + (f' ({cut} cut short by the next jump)' if cut else ''))
+
+    # --- frames ---
+    frames = _rows(rows, 'SWPTEST frames')
+    others = []
+    for f in frames[1:]:
+        p99 = f.get('p99', 0.0)
+        if 'tick_p99_us' in f and f.get('tick_p99_us', 0) > MOST_TICK_P99_US:
+            why.append(f'a 10 s window\'s props tick p99 {f.get("tick_p99_us")} us > {MOST_TICK_P99_US}')
+        if p99 <= MOST_FRAME_P99_MS:
+            continue
+        if 'slow' not in f:
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}')
+            continue
+        slow, own, by_worker = f.get('slow', 0), f.get('slow_tick', 0), f.get('slow_worker', 0)
+        worker_share = f.get('worker_frames', 0) / max(1, f.get('n', 1))
+        if own * 2 > slow:
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {own} of its {slow} slow frames in the props\' tick')
+        elif slow >= 4 and by_worker > 0.8 * slow and worker_share < 0.5:
+            why.append(f'a 10 s window\'s frame p99 {p99} ms > {MOST_FRAME_P99_MS:.0f}: {by_worker} of its {slow} slow frames while '
+                       f'the props\' build worker ran (in {worker_share:.0%} of the frames)')
+        else:
+            others.append(f'{p99:.0f} ms ({own}/{slow} slow ours, {by_worker} with the worker)')
+    if others:
+        notes.append(f'{len(others)} windows over {MOST_FRAME_P99_MS:.0f} ms p99 not the props\': ' + '; '.join(others))
+    stalls = _rows(rows, 'SWPTEST stall')
+    if stalls:
+        mine = [x for x in stalls if x.get('tick_us', 0) > 4000]
+        notes.append(f'{len(stalls)} frames over 200 ms, {len(mine)} with the props\' tick over 4 ms')
+    if len(frames) < 2:
+        why.append('fewer than 2 SWPTEST frames windows')
+    else:
+        notes.append(f'frame p99 worst {max(f.get("p99", 0.0) for f in frames[1:]):.2f} ms over {len(frames) - 1} windows')
+
+    # --- teardown ---
+    gone = _rows(rows, 'SWPROP gone')
+    for g in gone:
+        if g.get('own_bodies', 0) != 0:
+            why.append(f'block {g.get("block")} gone with {g.get("own_bodies")} of its props\' bodies still in the world')
+    notes.append(f'{len(gone)} blocks torn down')
+
+    # --- obstacles ---
+    summaries = _rows(rows, 'SWPROP summary')
+    for m in summaries:
+        if m.get('obstacles_in', 0) - m.get('obstacles_out', 0) != m.get('obstacles_live', 0):
+            why.append(f'obstacles in {m.get("obstacles_in")} - out {m.get("obstacles_out")} != held {m.get("obstacles_live")}')
+    # --- registrations ---
+    for m in summaries:
+        if 'regs' not in m:
+            why.append('a SWPROP summary without its registration counts (regs=)')
+            break
+        regs, probe = m.get('regs', 0), m.get('probe_regs', 0)
+        if m.get('reg_ids') != regs:
+            why.append(f'registrations {regs} != the id index\'s {m.get("reg_ids")}')
+        if m.get('reg_orphans') != 0:
+            why.append(f'{m.get("reg_orphans")} registrations without their item (reg_orphans)')
+        if m.get('collapse_states', 0) > regs + probe + STOCK_COLLAPSES:
+            why.append(f'collapse states {m.get("collapse_states")} > registrations {regs} + {probe} + {STOCK_COLLAPSES}')
+    if summaries and 'regs' in summaries[-1]:
+        notes.append(f'registrations at the end {summaries[-1]["regs"]}, collapse states {summaries[-1].get("collapse_states")}')
+    registered = summaries[-1].get('obstacles_in', 0) if summaries else 0
+    if registered <= 0:
+        why.append('no obstacle registered (SWPROP summary obstacles_in=)')
+    seen = _rows(rows, 'SWPTEST obstacles')
+    for o in seen[1:]:
+        if o.get('held', 0) and o.get('in_world', 0) < LEAST_IN_WORLD * o['held']:
+            why.append(f'obstacles in the AI worlds {o.get("in_world")} of {o.get("held")} held')
+    notes.append(f'{registered} obstacles registered')
+
+    # --- destroyed / broken replays ---
+    for i, r in indexed:
+        d = parse(r, 'SWPTEST destroyed')
+        if d:
+            pid = d.get('id')
+            posted = [j for j, rr in indexed[i + 1:] for e in [parse(rr, 'SWPROP state')] if e and e.get('id') == pid and e.get('kind') == 3]
+            if not any(f.get('id') == pid for _, rr in indexed[i + 1:] for f in [parse(rr, 'SWPROP fell')] if f):
+                why.append(f'destroyed id {pid}: the collapse hook never saw it fall (no SWPROP fell)')
+            if not posted:
+                seen = [w for w in _rows(rows, 'SWPTEST watch') if w.get('id') == pid]
+                why.append(f'destroyed id {pid}: no destroyed event posted' + (
+                    f' (last seen: st={seen[-1].get("st")} alive={seen[-1].get("alive")} flag={seen[-1].get("flag")} '
+                    f'records={seen[-1].get("records")})' if seen else ''))
+            elif d.get('group', -1) >= 0:
+                g = d['group']
+                if any(j > posted[0] and p.get('group') == g for j, p in far_in):
+                    why.append(f'destroyed id {pid}: its group {g}\'s far model attached again after the event (a whole block shown)')
+            torn = [j for j, rr in indexed[i + 1:] for t in [parse(rr, 'SWPROP teardown')] if t and t.get('block') == d.get('block')]
+            later = [p for j, rr in indexed[i + 1:] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]
+            if not torn:
+                why.append(f'destroyed id {pid}: its block {d.get("block")} never recycled after the destroy')
+            elif not [p for j, rr in indexed if j > torn[0] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]:
+                # One with a far group is built marked near or not (§8.1); one with none only near: after the recycle it
+                # had to be built again only if it came near (the watch's want=1, or dist= within the near radius:
+                # near then, so wanted). A watch without want=, or whose dist= is not a measurement (negative: the
+                # plugin had no distance to give, e.g. before it measured a recycled block's prop from the table),
+                # cannot tell, so it is not taken as off the way.
+                watch = [w for j, rr in indexed if j > torn[0] for w in [parse(rr, 'SWPTEST watch')] if w and w.get('id') == pid]
+                near_r = next((n.get('r') for n in _rows(rows, 'SWPTEST near') if n.get('r')), 500)
+                came = [w for w in watch if w.get('want') == 1 or (0 <= w.get('dist', -1) <= near_r)]
+                unmeasured = [w for w in watch if 'want' not in w or not isinstance(w.get('dist'), (int, float)) or w['dist'] < 0]
+                if d.get('group', -1) >= 0 or came or not watch or unmeasured:
+                    why.append(f'destroyed id {pid}: never built again after its block was recycled' + (
+                        f' (came near: want={came[0].get("want")} dist={came[0].get("dist")})' if came else
+                        f' (cannot tell it stayed away: {len(unmeasured)} of {len(watch)} watches without a measured '
+                        f'want= / dist=)' if unmeasured else ''))
+                else:
+                    notes.append(f'destroyed id {pid}: not near again after its block was recycled (no far group: built near '
+                                 f'only; nearest {min(w["dist"] for w in watch):.0f} m of {len(watch)} watches), not judged')
+            for p in later:
+                if p.get('none') == 1:
+                    if d.get('gr') == 1:
+                        why.append(f'destroyed id {pid}: built as nothing though its template has a _gr')
+                    continue
+                if p.get('destroyed') != 1 or p.get('flag') != 1:
+                    why.append(f'destroyed id {pid}: replayed destroyed={p.get("destroyed")} flag={p.get("flag")} (a collapse could play)')
+                if d.get('gr') == 1 and not p.get('render'):
+                    why.append(f'destroyed id {pid}: its _gr ground not registered for drawing (render=0)')
+                if d.get('gr') == 0:
+                    why.append(f'destroyed id {pid}: built though its template has no _gr (none=1 expected)')
+        b = parse(r, 'SWPTEST broke')
+        if b:
+            pid, k = b.get('id'), b.get('tpart', -1)
+            later = [p for _, rr in indexed[i + 1:] for p in [parse(rr, 'SWPROP replay')] if p and p.get('id') == pid]
+            if not later:
+                why.append(f'broken id {pid}: never built again')
+            for p in later:
+                omit = p.get('omit', '0x0')
+                bits = int(omit, 16) if isinstance(omit, str) else int(omit)
+                if k < 0 or not bits >> k & 1:
+                    why.append(f'broken id {pid}: replayed with omit {omit}, part {k} not left out')
+
+    for g in _rows(rows, 'SWPROP let go'):
+        if g.get('fell') == 0:
+            why.append(f'prop {g.get("id")} in block {g.get("block")}: its object let go by the stock though it never fell')
+
+    # --- memory ---
+    laps = [m for m in _rows(rows, 'SWMEM') if m.get('phase') == 'lap' and base._finite(m.get('commit'))]
+    commits = [float(m['commit']) for m in laps]
+    deltas = [b - a for a, b in zip(commits[1:], commits[2:])]   # from the second lap on
+    if len(deltas) < LEAST_LAPS:
+        why.append(f'{len(deltas)} lap-to-lap memory changes < {LEAST_LAPS} (fly further: --dist)')
+    else:
+        med = base.median([(b - a) / 2 for a, b in zip(commits[1:], commits[3:])])
+        if not abs(med) <= MOST_LAP_MEDIAN_MB:
+            why.append(f'memory grows {med:.2f} MB a lap (median two-lap change from the second lap, halved) > {MOST_LAP_MEDIAN_MB}')
+        step = max(deltas, key=abs)
+        notes.append(f'memory: median {med:+.2f} MB a lap over {len(deltas)} laps (one-lap median {base.median(deltas):+.2f}), '
+                     f'the largest step {step:+.1f} MB')
+
+    # --- stuck ---
+    if not summaries:
+        why.append('no SWPROP summary')
+    elif summaries[-1].get('stuck', 0) != 0:
+        why.append(f'{summaries[-1].get("stuck")} blocks stuck (objects that would not expire)')
+    return {'ok': not why, 'why': why, 'notes': notes}
+
+
+def table(result: dict, label: str = '') -> tuple[list[str], bool]:
+    lines = [f'streamed props {label}'.rstrip()]
+    lines += ['  ' + n for n in result['notes']]
+    lines += ['  FAIL ' + w for w in result['why']]
+    return lines, result['ok']
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1:
+        print(__doc__)
+        return 2
+    with open(argv[0], encoding='utf-8', errors='replace') as f:
+        rows = this_run(f.read().splitlines())
+    lines, ok = table(analyze(rows))
+    print('\n'.join(lines))
+    print('PASS' if ok else 'FAIL')
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

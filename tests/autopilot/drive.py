@@ -46,6 +46,13 @@ background"). For measurements, e.g. the big map's memory against the stock test
                            or --cmd "probe heap N" with --cycle (what was allocated from the Nth cycle's way out on
                            and is still alive at each later one, by call path: tests/autopilot/heap_probe.cpp; every
                            cycle also logs MEMMAP / HEAPS, where the commit sits)
+                           or --cmd "probe swshift mode=ABC d=2000 n=6 [wait=10]" (in the test range: EDF6VehicleCrew
+                           places a parked tank, then shifts both Havok worlds and the game side +d / -d, one SWSHIFT
+                           line a sample: src/streamworld_shift.cpp; the whole run is streamworld_shift_run.py)
+                           or --cmd "probe swobj [n=4 d=200 models=ab thread=both]" (in the test range: EDF6VehicleCrew
+                           places map buildings mid-mission the map load's way, checks, hits, removes and places them
+                           again, one SWOBJ line a step: src/streamworld_objects.cpp; the whole run is
+                           streamworld_objects_run.py)
           --loadout FILE   the run's forced loadout: FILE copied as <plugins>/EDF6TestRange.loadout.ini (read by the
                            installed EDF6VehicleCrew at the player's creation; the file must not exist already, and
                            is removed again afterwards), e.g. tests/autopilot/loadouts/airraider_grape.ini

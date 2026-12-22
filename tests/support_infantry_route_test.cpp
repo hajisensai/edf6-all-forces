@@ -31,6 +31,7 @@ bool ArrivalWithdrawPoint(const float*,float*) noexcept {return false;}
 void ArrivalTick() noexcept {}
 void ResetArrivals() noexcept {}
 void PlayAreaTick() noexcept {}
+void StreamWorldHoldLocal(const float*,float,unsigned) noexcept {}   // the streamed world (streamworld.cpp, not linked here)
 int PvpSupportTeam(const char*) noexcept {return 0;}
 unsigned routePvpForgotten=0;
 bool PvpAttachSupportPlan(const support_net::Plan& plan,const ObjRef* refs,unsigned count) noexcept {

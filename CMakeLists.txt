@@ -162,6 +162,20 @@ target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_sync.cpp)
+# The origin shift probe, run only on the autopilot's `probe swshift` (src/streamworld_shift.cpp; the pure part
+# src/streamworld_shift_logic.h, tools/streamworld_shift_check.cpp; docs/streamworld-re.md §9.1).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld_shift.cpp)
+# The streamed world's terrain blocks: the pool moved under the player, shaped by the base ground and the edit table
+# (src/streamworld.cpp; the pure part src/streamworld_logic.h, tools/streamworld_check.cpp; docs/streamworld-re.md §9.8).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld.cpp)
+# The map objects probe, run only on the autopilot's `probe swobj` (src/streamworld_objects.cpp; the pure part
+# src/streamworld_objects_logic.h, tools/streamworld_objects_check.cpp; docs/streamworld-objects-re.md §4).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)
+# The streamed world's site props (src/streamworld_props.cpp; the pure part src/streamworld_props_logic.h, the format
+# pylib/streamworld_props.py, docs/streamworld-props.md).
+target_sources(EDF6VehicleCrew PRIVATE src/streamworld_props.cpp)
+# Extra map resource packs mounted mid-mission (src/map_packs.h; docs/streamworld-objects-re.md §5.6).
+target_sources(EDF6VehicleCrew PRIVATE src/map_packs.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
 target_sources(EDF6VehicleCrew PRIVATE src/plume_heat.cpp)
 # The Proteus rework (its own line too).
@@ -170,7 +184,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)
 # The walking mechs' jump (src/mech_jump.cpp, src/mech_jump_logic.h; docs/mech-jump-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/mech_jump.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/boarding.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/primer.cpp src/insect_effects.cpp src/streamworld.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/primer.cpp src/insect_effects.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/sazabi.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/dreadnought.cpp)
 # The fixed emplacements: never driven (src/emplacement.cpp).
@@ -402,6 +416,12 @@ add_executable(pjet_energy_check EXCLUDE_FROM_ALL tools/pjet_energy_check.cpp)
 target_include_directories(pjet_energy_check PRIVATE src common third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")
 target_compile_options(pjet_energy_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(pjet_energy_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# The air by height (src/atmosphere.h: the ISA against its table) and each airframe's ceiling and speeds in it (aero.h,
+# heli_aero.h): cmake --build build --target atmo_check && build\atmo_check.exe
+add_executable(atmo_check EXCLUDE_FROM_ALL tools/atmo_check.cpp)
+target_include_directories(atmo_check PRIVATE src)
+target_compile_options(atmo_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(atmo_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # The fixed wings' turn handling under the player's flight model (tools/pjet_turn_sim.cpp: src/pjet_handling.h against the
 # code before 2026-10-06), and its bounds (--check, in CTest):
 # cmake --build build --target pjet_turn_sim && build\pjet_turn_sim.exe --both
@@ -1517,6 +1537,17 @@ add_test(NAME maptexpool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/te
 # is saving meanwhile (a replace over a file another process holds open: WinError 5).
 add_test(NAME map_underlay_worker_ledger COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_underlay_worker_ledger_test.py")
 add_test(NAME mapcache COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mapcache.py")
+# The streamed terrain's install side (pylib/streamworld.py install_range): the STREAM file, the parking, the
+# fold, the ledger; the pool built from the stock map where the game is. The guard compares the grid with src/streamworld_logic.h.
+add_test(NAME streamworld_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld.py")
+# A map's resource list derived from its records (pylib/map_resources.py): each rule, Marc.build completing externals.sgo,
+# every stock map resolving whole and building back byte for byte where the game is.
+add_test(NAME map_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_resources.py")
+# Real buildings -> map packs (pylib/building_footprints.py, pylib/building_gen.py; docs/streamworld-buildings.md): footprints
+# from an Overpass answer and a mesh, ear clipping, the stock winding, shared models, the mdb read back; where the game and
+# the native DLL are, the built-in three-building pack built and every object resolving in its own pack.
+add_test(NAME worldmap_buildings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_buildings.py")
+add_test(NAME streamworld_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_guard.py")
 add_test(NAME underlay_writer_settled COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_underlay_writer_settled.py")
 add_test(NAME zw_build_groups COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_zw_build_groups.py")
 add_test(NAME jet_extents_once COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_jet_extents_once.py")
@@ -1572,6 +1603,9 @@ set_tests_properties(worldmap_data PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8
 # remove) on synthetic images; with the developer's model folder also that folder.
 add_test(NAME worldmap_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_pack.py")
 set_tests_properties(worldmap_pack PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+# Streaming-world hi-res data (docs/streamworld-data.md): local grid maths, the EDWH file, the 32 m -> 4 m integer upsampling, the COG reader.
+add_test(NAME worldmap_hires COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_hires.py")
+set_tests_properties(worldmap_hires PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The preview's signatures, vtable slots and tables against the game's EDF.dll / Root.cpk (read only; skipped without).
 add_test(NAME room_preview_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_preview_native_audit.py")
 set_tests_properties(room_preview_native PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
@@ -1859,7 +1893,7 @@ target_compile_options(flight_spread_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(flight_spread_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # Run the feature checks in CI as well as locally; these targets remain optional for plugin-only builds.
-set(EDF6_OFFLINE_CHECKS log_test common_host_check save_mode_check pjet_kinds pjet_energy_check heli_aim_check heli_fire_check
+set(EDF6_OFFLINE_CHECKS log_test common_host_check save_mode_check pjet_kinds pjet_energy_check atmo_check heli_aim_check heli_fire_check
     nix_twist_check seat_aim_check rounds_check turret_cam_check turret_lead_check warn_check grape_turret_check vehicle_ram_check gravity_check katyusha_rack_check katyusha_cab_check barga_aim_check stab_check vsound_check map_cam_check map_cmd_check crawl_check hector_ai_check edf41_fortress_check map_marks_check hud_cue_check emc_check ultimate_check barrage_check sortie_check sound_place_check surround_check sound_event_check sound_engine_check jet_mix_check wing_engine_check proteus_check sidecar_board_check map_hud_check pause_clock_check hudtext_check gunship_muzzle_check exhaust_pose_check airbound_check rotor_clear_check hover_lift_check view_clip_check npc_ai_check npc_mobility_check npc_backpack_check sazabi_pose_check sazabi_flight_check sazabi_funnel_check gunsight_check reticle_check formation_check pickup_check map_buttons_check scopeview_check sazabi_assist_check armor_hud_check seat_switch_check ground_contact_check transport_check seat_events_check airdrop_check aim_line_want_check air_chase_check wasted_fire_check rubble_pass_check enemy_points_check body_mark_check hit_predict_check own_round_check exhaust_nozzles_check smoke_trail_check damage_stats_check dmgnum_check fp_view_check fp_flash_check cockpit_canvas_check unlock_ported_check firecontrol_check hash_index_check npc_grid_check frame_pacing_check fp_aim_check frame_rate_check scope_pip_check andryusha_check ride_along_check world_text_check jet_escort_check flight_spread_check)
 add_custom_target(offline_checks DEPENDS ${EDF6_OFFLINE_CHECKS} hud_view jet_obstacle_sim)
 add_dependencies(offline_checks transport_runtime_test edf41fortress_runtime_test npc_backpack_native_check)
@@ -1918,6 +1952,17 @@ target_compile_options(play_area_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(play_area_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks play_area_check)
 add_test(NAME play_area_check COMMAND play_area_check)
+# The streamed world's pure logic (src/streamworld_logic.h, docs/streamworld-re.md): base ground bit-exactness, edit table
+# hash / bytes, block ring scheduling, impact prediction (tools/streamworld_check.cpp). Not part of the plugin build:
+# cmake --build build --target streamworld_check && build\streamworld_check.exe
+add_executable(streamworld_check EXCLUDE_FROM_ALL tools/streamworld_check.cpp)
+target_include_directories(streamworld_check PRIVATE src)
+target_compile_options(streamworld_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_check)
+add_test(NAME streamworld_check COMMAND streamworld_check)
+# The streamed blocks' racetrack verdict (tests/autopilot/streamworld_analyze.py, src/streamworld.cpp) on made-up logs.
+add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_analyze_test.py")
 add_dependencies(offline_checks pjet_turn_sim)
 add_test(NAME pjet_turn_check COMMAND pjet_turn_sim --check)
 # The hail's approach flown offline: the logged crashes (legacy law) against src/hail_glide.h, and a sweep.
@@ -2381,7 +2426,51 @@ add_executable(terrain_destruct_net_test tests/terrain_destruct_net_test.cpp)
 target_include_directories(terrain_destruct_net_test PRIVATE src common)
 target_compile_options(terrain_destruct_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME terrain_destruct_net COMMAND terrain_destruct_net_test)
+# The streamed ground's edit table online (src/streamworld_net.h): a host and its guests through queues.
+add_executable(streamworld_net_test tests/streamworld_net_test.cpp)
+target_include_directories(streamworld_net_test PRIVATE src common)
+target_compile_options(streamworld_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks streamworld_net_test)
+add_test(NAME streamworld_net COMMAND streamworld_net_test)
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
+# The origin shift probe's request parsing and schedule (src/streamworld_shift_logic.h), and its SWSHIFT analyzer
+# (tests/autopilot/streamworld_shift_analyze.py) on made-up logs.
+add_executable(streamworld_shift_check EXCLUDE_FROM_ALL tools/streamworld_shift_check.cpp)
+target_include_directories(streamworld_shift_check PRIVATE src)
+target_compile_options(streamworld_shift_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_shift_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_shift_check)
+add_test(NAME streamworld_shift_check COMMAND streamworld_shift_check)
+add_test(NAME streamworld_shift_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_shift_analyze_test.py")
+# The map objects probe's request parsing, fragment and verdicts (src/streamworld_objects_logic.h), and its SWOBJ
+# analyzer (tests/autopilot/streamworld_objects_analyze.py) on made-up logs.
+add_executable(streamworld_objects_check EXCLUDE_FROM_ALL tools/streamworld_objects_check.cpp)
+target_include_directories(streamworld_objects_check PRIVATE src)
+target_compile_options(streamworld_objects_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_objects_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_objects_check)
+add_test(NAME streamworld_objects_check COMMAND streamworld_objects_check)
+add_test(NAME streamworld_objects_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_objects_analyze_test.py")
+# The extra map pack of one stock model for the streamed-object probe (tools/swobj_pack.py over tools/map_pack.py); the Root.cpk part skips without the game.
+add_test(NAME swobj_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/swobj_pack_test.py")
+# The extra map pack index (pylib/map_pack_index.py): the names a pack answers, read by src/map_packs.cpp.
+add_test(NAME map_pack_index COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_pack_index_test.py")
+# The streamed world's site props (src/streamworld_props_logic.h): the PROPS table's rules, a prop's fragment, the
+# destruction states, the blocks made ready ahead; and the Python writer (pylib/streamworld_props.py) read back by the
+# same parser (tests/streamworld_props_test.py runs the check in --file mode).
+add_executable(streamworld_props_check EXCLUDE_FROM_ALL tools/streamworld_props_check.cpp)
+target_include_directories(streamworld_props_check PRIVATE src)
+target_compile_options(streamworld_props_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_props_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_props_check)
+add_test(NAME streamworld_props_check COMMAND streamworld_props_check)
+add_test(NAME streamworld_props COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_test.py"
+         "$<TARGET_FILE:streamworld_props_check>")
+# Its live run's analyzer (tests/autopilot/streamworld_props_analyze.py) on made-up logs.
+add_test(NAME streamworld_props_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_analyze_test.py")
+# The props' tick counts the near singles after its attaches and replaces a let-go fallen single in the same tick
+# (tests/streamworld_props_frame_order_guard.py).
+add_test(NAME streamworld_props_frame_order_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_props_frame_order_guard.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
 # The test launch of the game without Steam's launch flow (pylib/gamelaunch.py: drive.py, perfrun.py, run_test.py).
@@ -3285,17 +3374,6 @@ add_executable(step_objects_test EXCLUDE_FROM_ALL tests/step_objects_test.cpp)
 target_include_directories(step_objects_test PRIVATE common)
 target_link_libraries(step_objects_test PRIVATE edf6common)
 target_compile_options(step_objects_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_executable(streamworld_check EXCLUDE_FROM_ALL tools/streamworld_check.cpp)
-target_include_directories(streamworld_check PRIVATE src)
-target_compile_options(streamworld_check PRIVATE /W4 /WX /utf-8 /permissive-)
-set_target_properties(streamworld_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-add_dependencies(offline_checks streamworld_check)
-add_test(NAME streamworld_check COMMAND streamworld_check)
-add_executable(streamworld_net_test tests/streamworld_net_test.cpp)
-target_include_directories(streamworld_net_test PRIVATE src common)
-target_compile_options(streamworld_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_test(NAME streamworld_net COMMAND streamworld_net_test)
-add_dependencies(offline_checks streamworld_net_test)
 add_dependencies(offline_checks step_objects_test)
 add_test(NAME step_objects COMMAND step_objects_test)
 # The session, the pause and the host read once a frame; the release / teardown hooks keep stepobj's period order (tests/step_objects_guard.py).

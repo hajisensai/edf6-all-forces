@@ -460,6 +460,7 @@ int protocolTicks=0;
 void SupportNetTick() noexcept {++protocolTicks;}
 void SeeFrame(const void*) noexcept {}
 void PlayAreaTick() noexcept {}
+void StreamWorldHoldLocal(const float*,float,unsigned) noexcept {}   // the streamed world (streamworld.cpp, not linked here)
 void ResetSupportNet() noexcept {creationSeen=false;}
 bool ValidateMissionCrewPlan(const SupportPlan&) noexcept {return false;}
 bool ApplyMissionCrewPlan(std::uint64_t,const SupportPlan&,bool) noexcept {return false;}

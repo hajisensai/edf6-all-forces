@@ -514,3 +514,14 @@ def install_range(root: str) -> list[str]:
     written = book.put_files(OWNER, files)
     book.release(OWNER, sorted(previous - {ledger.key(p) for p in files}), writer=True)
     return written
+
+
+def range_problem(root: str) -> str | None:
+    """Why the installed test range cannot run a streamed-world check (None: it can): its map's files are not this build's."""
+    path = os.path.join(root, 'Mods', 'MAP', RANGE_MAP + '.STREAM')
+    try:
+        with open(path, 'rb') as f:
+            count = parse_stream(f.read()).count
+    except (OSError, ValueError) as e:
+        return f'{path}: {e}; install the test range from this checkout first (testrange/gen.py)'
+    return None if count == POOL else f'{path}: {count} blocks, this build has {POOL}; install the test range again (testrange/gen.py)'

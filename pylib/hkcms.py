@@ -403,34 +403,89 @@ def refresh_simd(tag: Tag, buf: bytearray, simd_item: int,
     return node(1)
 
 
-def _compound_instances(tag: Tag, buf: bytearray, shape_item: int) -> tuple[list[int], str | None]:
-    """(each instance's shape item, why the compound is not one this module reads: None = it is)."""
+@dataclass(frozen=True)
+class Transform:
+    """An hknpShapeInstance's placement of its shape in the compound's space: p = rot @ (scale * v) + translation.
+
+    Compact layout (TBDY, the same 64 bytes as the native record): rotation (hkQuaternion x, y, z, w) +0, translation
+    (vec3) +16 (its w slot holds leafIndex +28 and flags +30), scale (vec3) +32 (w: shapeTag +44, destructionTag +46),
+    shape +48. The order is EDF.dll's 0xDCBD30 (the compound's child query: it composes the instance into the parent
+    context): the instance translation is multiplied by the parent's scale (+0x170) and turned by the parent's rotation
+    before it is added (0xDCBFA3 / 0xDCBFD2..), the instance rotation is the quaternion at +0 turned into a matrix
+    (0x98F400), and the context's scale becomes parent scale * instance scale (0xDCC013..0xDCC052), applied to the
+    child's own vertices: a vertex of the child lands at rot @ (scale * v) + translation in the compound. The flags
+    byte: bit 2 (0x04) rotated, bit 1 (0x02) translated; the contact collector skips what its bit does not announce
+    (docs/destruct-format.md, the builder sets them), the AABB / ray queries use the vectors regardless: here the
+    geometry is the vectors'."""
+    rot: np.ndarray            # (3, 3)
+    translation: np.ndarray    # (3,)
+    scale: np.ndarray          # (3,)
+    flags: int
+
+    @property
+    def identity(self) -> bool:
+        return (np.array_equal(self.rot, np.eye(3)) and not self.translation.any()
+                and np.array_equal(self.scale, np.ones(3)))
+
+    def apply(self, pts: np.ndarray) -> np.ndarray:
+        """`pts` (..., 3) of the child -> the compound's space."""
+        return (np.asarray(pts, np.float64) * self.scale) @ self.rot.T + self.translation
+
+
+def quat_matrix(q: tuple[float, float, float, float]) -> np.ndarray:
+    """The rotation matrix of a unit quaternion (x, y, z, w) (columns = the turned axes; pylib/hkshape.py's)."""
+    return np.array(hkshape.quat_matrix(tuple(float(v) for v in q)), dtype=np.float64)
+
+
+def instance_transform(tag: Tag, buf: bytes | bytearray, at: int) -> Transform:
+    """The Transform of the hknpShapeInstance record at `at`."""
+    I = 'hknpShapeInstance'  # noqa: E741
+    q = struct.unpack_from('<4f', buf, at + tag.offset(I, 'rotation'))
+    t = struct.unpack_from('<3f', buf, at + tag.offset(I, 'translation'))
+    s = struct.unpack_from('<3f', buf, at + tag.offset(I, 'scale'))
+    rot = np.eye(3) if q == (0.0, 0.0, 0.0, 1.0) else quat_matrix(q)
+    return Transform(rot, np.array(t, np.float64), np.array(s, np.float64), buf[at + tag.offset(I, 'flags')])
+
+
+def compound_instances(tag: Tag, buf: bytes | bytearray, shape_item: int) -> list[tuple[int, Transform]]:
+    """(shape item, Transform) of every instance slot of the hknpCompoundShape `shape_item`, in slot order (the simd
+    tree's leaf data); a free slot has shape item 0."""
     _, at, _ = tag.item(shape_item)
-    _, iat, n = tag.item(tag.u32(at + tag.offset('hknpCompoundShape', 'instances')))
-    isz = tag.size('hknpShapeInstance')
-    o_shape, o_scale = tag.offset('hknpShapeInstance', 'shape'), tag.offset('hknpShapeInstance', 'scale')
-    out = []
-    for k in range(n):
-        ia = iat + k * isz
-        rot_tr = struct.unpack_from('<7f', buf, ia)
-        scale = struct.unpack_from('<3f', buf, ia + o_scale)
-        if rot_tr != (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0) or scale != (1.0, 1.0, 1.0):
-            return out, 'compound instance %d has a transform' % k
-        sh = tag.u32(ia + o_shape)
-        if tag.item(sh)[0] != 'hknpCompressedMeshShape':
+    inst = tag.u32(at + tag.offset('hknpCompoundShape', 'instances'))
+    if not inst:
+        return []
+    _, iat, n = tag.item(inst)
+    isz, o_shape = tag.size('hknpShapeInstance'), tag.offset('hknpShapeInstance', 'shape')
+    return [(tag.u32(iat + k * isz + o_shape), instance_transform(tag, buf, iat + k * isz)) for k in range(n)]
+
+
+def _compound_instances(tag: Tag, buf: bytearray, shape_item: int) -> tuple[list[tuple[int, Transform]], str | None]:
+    """(each instance's shape item and transform, why it is not a compound of compressed meshes: None = it is)."""
+    out = compound_instances(tag, buf, shape_item)
+    for k, (sh, _) in enumerate(out):
+        if not sh or tag.item(sh)[0] != 'hknpCompressedMeshShape':
             return out, 'compound instance %d is a %s' % (k, tag.item(sh)[0])
-        out.append(sh)
     return out, None
 
 
 def compound_unsupported(tag: Tag, buf: bytearray, shape_item: int) -> str | None:
-    """Why Compound cannot read this hknpCompoundShape (an instance with a transform / of another shape), None if it can."""
-    return _compound_instances(tag, buf, shape_item)[1]
+    """Why the in-place editors (set_heights, the retile / underlay / split passes that work on `Compound.instances`
+    in the compound's space) cannot take this hknpCompoundShape: an instance of another shape, or one with a transform
+    (its mesh's own space is not the compound's). None if they can. Compound itself reads transformed instances."""
+    shapes, why = _compound_instances(tag, buf, shape_item)
+    if why is not None:
+        return why
+    for k, (_, tr) in enumerate(shapes):
+        if not tr.identity:
+            return 'compound instance %d has a transform' % k
+    return None
 
 
 class Compound:
-    """A body's hknpCompoundShape of compressed meshes (the terrain pieces). Only one with untransformed compressed-mesh
-    instances: check compound_unsupported first, the constructor raises NotImplementedError on any other."""
+    """A body's hknpCompoundShape of compressed meshes (the terrain pieces, a big building). Every instance's mesh is
+    `instances[k]` in its own space, placed by `transforms[k]`; `triangles()` is in the compound's space. A compound
+    with an instance of another shape raises NotImplementedError (shape_triangles reads any). The editors need
+    untransformed instances (compound_unsupported); set_heights refuses the others."""
 
     def __init__(self, tag: Tag, buf: bytearray, shape_item: int) -> None:
         self.tag, self.buf = tag, buf
@@ -439,13 +494,20 @@ class Compound:
         shapes, why = _compound_instances(tag, buf, shape_item)
         if why is not None:
             raise NotImplementedError(why)
-        self.instances: list[Cms] = [Cms(tag, buf, sh) for sh in shapes]
+        self.instances: list[Cms] = [Cms(tag, buf, sh) for sh, _ in shapes]
+        self.transforms: list[Transform] = [tr for _, tr in shapes]
         bvd = self.at + tag.offset(C, 'boundingVolumeData')
         self.simd_item = tag.u32(bvd + tag.offset('hknpCompoundShapeData', 'simdTree')
                                  + tag.offset('hkcdSimdTree', 'nodes'))
         self.aabb_at = self.at + tag.offset(C, 'aabb')
 
+    @property
+    def transformed(self) -> bool:
+        return not all(tr.identity for tr in self.transforms)
+
     def set_heights(self, fn: Callable[[np.ndarray], np.ndarray]) -> int:
+        if self.transformed:
+            raise NotImplementedError('set_heights on a compound with transformed instances')
         n = sum(1 for c in self.instances if c.set_heights(fn))
         if n:
             root = refresh_simd(self.tag, self.buf, self.simd_item, lambda k: self.instances[k].domain)
@@ -457,11 +519,99 @@ class Compound:
         return n
 
     def triangles(self) -> np.ndarray:
-        return np.concatenate([c.triangles() for c in self.instances])
+        """Every instance's triangles placed by its transform (the compound's space), instance by instance."""
+        if not self.instances:
+            return np.zeros((0, 3, 3))
+        return np.concatenate([c.triangles() if tr.identity else tr.apply(c.triangles())
+                               for c, tr in zip(self.instances, self.transforms)])
 
     def triangle_values(self) -> np.ndarray:
         """Each triangle's material value, in the order of `triangles()` (Cms.triangle_values of every instance)."""
+        if not self.instances:
+            return np.zeros(0, dtype=np.uint16)
         return np.concatenate([c.triangle_values() for c in self.instances])
+
+
+def convex_triangles(tag: Tag, buf: bytes | bytearray, shape_item: int) -> np.ndarray | None:
+    """The hull faces (fanned, (n, 3, 3), the shape's space) of a convex shape (hknpConvexShape and its kin: anything
+    with a `hull`), None for a shape without one. The convex radius is not added (the faces are the core hull's)."""
+    ty, at, _ = tag.item(shape_item)
+    if 'hull' not in tag.members(tag.type_index(ty)):
+        return None
+    hull = at + tag.offset(ty, 'hull')
+    H = 'hknpConvexHull'
+    vi, fi, ii = (tag.u32(hull + tag.offset(H, m)) for m in ('vertices', 'faces', 'indices'))
+    if not vi or not fi or not ii:
+        return np.zeros((0, 3, 3))
+    vty, vat, nv = tag.item(vi)
+    vsz = tag.size(vty)
+    verts = np.array([struct.unpack_from('<3f', buf, vat + k * vsz) for k in range(nv)], np.float64)
+    fty, fat, nf = tag.item(fi)
+    fsz = tag.size(fty)
+    _, iat, ni = tag.item(ii)
+    idx = bytes(buf[iat:iat + ni])
+    of, on = tag.offset(fty, 'firstIndex'), tag.offset(fty, 'numIndices')
+    out = []
+    for k in range(nf):
+        first = struct.unpack_from('<H', buf, fat + k * fsz + of)[0]
+        loop = idx[first:first + buf[fat + k * fsz + on]]
+        out += [(verts[loop[0]], verts[loop[j]], verts[loop[j + 1]]) for j in range(1, len(loop) - 1)]
+    return np.array(out, np.float64).reshape(-1, 3, 3)
+
+
+def shape_triangles(tag: Tag, buf: bytearray, shape_item: int,
+                    unknown: dict[str, int] | None = None) -> np.ndarray:
+    """The triangles (n, 3, 3) of any shape in its own space, picked by its type (never by trying one reader after
+    another): a compressed mesh's, a compound's instances placed by their transforms (each instance any shape, read
+    the same way), a convex shape's hull faces. A shape of another type counts in `unknown` and has none."""
+    ty = tag.item(shape_item)[0]
+    if ty == 'hknpCompressedMeshShape':
+        return Cms(tag, buf, shape_item).triangles()
+    if ty == 'hknpCompoundShape':
+        out = [tr.apply(shape_triangles(tag, buf, sh, unknown)) for sh, tr in compound_instances(tag, buf, shape_item)
+               if sh]
+        out = [t for t in out if len(t)]
+        return np.concatenate(out) if out else np.zeros((0, 3, 3))
+    tri = convex_triangles(tag, buf, shape_item)
+    if tri is None:
+        if unknown is not None:
+            unknown[ty] = unknown.get(ty, 0) + 1
+        return np.zeros((0, 3, 3))
+    return tri
+
+
+def body_poses(tag: Tag) -> dict[str, tuple[np.ndarray, tuple[float, float, float, float]]]:
+    """Body name -> (position (3,), orientation quaternion (x, y, z, w)) of its cinfo: where the body's shape space
+    sits in the model (the debris pieces of a `_hk.hkt` stand at their piece's centre)."""
+    scene = tag.root_variant('hknpPhysicsSceneData')
+    out: dict[str, tuple[np.ndarray, tuple[float, float, float, float]]] = {}
+    _, sat, ns = tag.item(tag.u32(scene + tag.offset('hknpPhysicsSceneData', 'systemDatas')))
+    B = 'hknpPhysicsSystemData::bodyCinfoWithAttachment'
+    bsize = tag.size(B)
+    o_name, o_pos, o_rot = tag.offset(B, 'name'), tag.offset(B, 'position'), tag.offset(B, 'orientation')
+    for k in range(ns):
+        _, sys_at, _ = tag.item(tag.u32(sat + 4 * k))
+        bi = tag.u32(sys_at + tag.offset('hknpPhysicsSystemData', 'bodyCinfos'))
+        if not bi:
+            continue
+        _, bat, nb = tag.item(bi)
+        for j in range(nb):
+            at = bat + j * bsize
+            out[tag.cstr(tag.u32(at + o_name))] = (np.array(struct.unpack_from('<3f', tag.b, at + o_pos), np.float64),
+                                                   struct.unpack_from('<4f', tag.b, at + o_rot))
+    return out
+
+
+def body_triangles(tag: Tag, buf: bytearray, name: str, shape_item: int,
+                   poses: dict[str, tuple[np.ndarray, tuple[float, float, float, float]]] | None = None,
+                   unknown: dict[str, int] | None = None) -> np.ndarray:
+    """The body's triangles in the model's space: shape_triangles turned by the cinfo orientation and moved to its
+    position (body_poses; pass it in for many bodies)."""
+    tri = shape_triangles(tag, buf, shape_item, unknown)
+    pos, rot = (poses if poses is not None else body_poses(tag)).get(name, (np.zeros(3), (0.0, 0.0, 0.0, 1.0)))
+    if len(tri) and (pos.any() or tuple(rot) != (0.0, 0.0, 0.0, 1.0)):
+        tri = tri @ quat_matrix(rot).T + pos
+    return tri
 
 
 def bodies(tag: Tag) -> dict[str, int]:
@@ -511,7 +661,7 @@ def bound_problems(tag: Tag, buf: bytes | bytearray, compound_item: int) -> list
                     out.append('%s simd node %d lane %d' % (what, k, l))
     for ci, c in enumerate(comp.instances):
         tris = c.triangles().reshape(-1, 3)
-        if not inside(tris, c.domain) or not inside(tris, cbox):
+        if not inside(tris, c.domain) or not inside(comp.transforms[ci].apply(tris), cbox):
             out.append('mesh %d outside its domain / the compound aabb' % ci)
         sp = c.shared_positions()
         prim_pts: list[np.ndarray] = []
@@ -539,5 +689,5 @@ def bound_problems(tag: Tag, buf: bytes | bytearray, compound_item: int) -> list
                 walk(0, s.domain)
             prim_pts += [pts(p) for p in range(s.num_prims)]
         simd(c.simd_item, lambda key: prim_pts[key >> 1], 'mesh %d' % ci)
-    simd(comp.simd_item, lambda k: comp.instances[k].triangles().reshape(-1, 3), 'compound')
+    simd(comp.simd_item, lambda k: comp.transforms[k].apply(comp.instances[k].triangles().reshape(-1, 3)), 'compound')
     return out

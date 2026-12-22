@@ -36,7 +36,7 @@
 #include "layout.h"
 #include "memory.h"
 #include "sound_place.h"
-#include "aero.h"
+#include "atmosphere.h"
 #include "sound_engine.h"
 #include <new>
 #include "surround.h"
@@ -442,12 +442,13 @@ void SonicPass(Sound& s,const float* pos,bool wing,float dt,ULONGLONG ms) noexce
         s.supersonic=s.insideCone=false;
         return;
     }
-    if(s.speed<aero::kSound-8.0f)s.supersonic=s.insideCone=false;
-    if(s.speed<aero::kSound)return;
+    const float sound=atmo::AtWorld(pos[1]).sound;   // the local one (atmosphere.h), as its wave drag takes it
+    if(s.speed<sound-8.0f)s.supersonic=s.insideCone=false;
+    if(s.speed<sound)return;
     const float delta[3]={pos[0]-listener[0],pos[1]-listener[1],pos[2]-listener[2]};
     const float along=Dot(delta,s.vel)/s.speed;
     const float lateral2=std::fmax(0.0f,Dot(delta,delta)-along*along);
-    const float mach=s.speed/aero::kSound;
+    const float mach=s.speed/sound;
     const bool inside=along>0.0f && along*along>=lateral2*(mach*mach-1.0f);
     const bool crossing=s.own ? !s.supersonic : (inside && !s.insideCone);
     s.supersonic=true;

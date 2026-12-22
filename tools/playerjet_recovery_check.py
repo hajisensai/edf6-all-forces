@@ -103,8 +103,8 @@ def main() -> int:
         # 2026-11-30: the corner lever that held it level at 1 g only (near idle for the F-16): its turn bled it to half
         # its corner speed and it never came round for its pilot
         ('catch-corner-lever-at-1g', 'src/playerjet.cpp',
-         'aero::HoldLever(air,j.kind->corner,speed,j.load,j.flightSolver.Load(j.burden.mass),j.burden.drag)',
-         'aero::LeverFor(air,j.kind->corner)'),
+         'aero::HoldLever(air,CornerHere(j),speed,j.load,j.flightSolver.Load(j.burden.mass),j.burden.drag,j.air)',
+         'aero::LeverFor(air,CornerHere(j),1.0f,1.0f,0.0f,j.air)'),
         # 2026-11-30: going straight on whenever inside its tightest turn's circle, though a full turn still brought the
         # door within kCaptureRange: the F-16 passed its pilot 25 m off, round and round for 45 s
         ('catch-extends-within-capture', 'src/pjet_catch.h',

@@ -30,6 +30,7 @@
 #include "jet.h"
 #include "sound.h"
 #include "strikes.h"
+#include "streamworld.h"
 #include "edf41classes.h"
 #include "far_object.h"
 #include "heli.h"          // MapRay
@@ -767,6 +768,7 @@ bool UltimateStart(const unsigned char* caller,const float* at,float damage,std:
             "(python tools/make_ultimate.py, or the installer)" : "no caller / target");
         return false;
     }
+    StreamWorldHoldLocal(at,256.0f,60000);   // the streamed ground under it while it plays
     if(!origin)origin=plugin_net::NewOrigin();
     const Key k{origin,serial+1};
     const int i=table.Claim(k,false,0);
