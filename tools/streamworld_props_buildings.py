@@ -36,8 +36,8 @@ import map_pack_index  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 
 FORMAT = 'EDF6 building objects'
-VERSION = 4                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair; 3 a part a storey slab + structure;
-                            # 4 `dy`
+VERSION = 5                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair; 3 a part a storey slab + structure;
+                            # 4 `dy`; 5 the debris bones at their bodies
 DONOR_MAP = 'NW_KITAGUNICITY'
 WIDE_GROUP_M = 300.0     # a far group wider than this hands over to its singles late (printed by capacity)
 

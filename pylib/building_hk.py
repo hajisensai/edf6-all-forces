@@ -8,7 +8,9 @@ unit the storey-by-storey collapse drops, docs/building-collapse-re.md §6.6), a
 (a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/streamworld-buildings.md). Every piece is
   * a bone of `<stem>_hk.mdb` (each cell's outline re-chained from the cut triangles and ear-clipped again: one cap and
     one wall quad per straight side, not one per footprint triangle) (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
-    `<stem>_hk`, a kind-2 bounded bone per piece with identity local / inverse bind, one object on the first piece's
+    `<stem>_hk`, a kind-2 bounded bone per piece at its body's position (local; inverse bind the inverse: the CrashModel puts
+    the piece's rigid body at that local transform, 0x12F330, and never reads the body cinfo's position), its bounds in
+    model space, one object on the first piece's
     bone and named after it, a mesh per material, vertices in model space skinned to their piece by BLENDINDICES column 0);
     outside walls carry the building's own facade, the top slab's top its roof; the broken faces carry the same
     textures darkened (building_gen.cut_tex): a cut wall the facade's (laid out as the facade, a storey a texture
@@ -25,7 +27,7 @@ unit the storey-by-storey collapse drops, docs/building-collapse-re.md §6.6), a
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -362,12 +364,21 @@ def debris_mdb(d: Debris, scene, files: map_build.TextureFiles) -> bytes:  # noq
     bones += [mdb.Bone(k, 0, -1, -1, k, 0, 2, 0, 1, 0, 0, list(IDENT), list(IDENT), list(zero), list(zero))
               for k in range(1, len(d.bones) + 1)]
     md = mdb.Mdb(map_build.MDB_VERSION, names, bones, [mdb.Object(1, 1, meshes)], materials, textures)
-    return mdb.mdb_write(graft_pure.recompute_bounds(graft_pure.relink(md)))
+    md = graft_pure.recompute_bounds(graft_pure.relink(md))      # with the identity bind pose: the bounds in model space
+    placed = [replace(b, local=_at(body.position, 1.0), inv_bind=_at(body.position, -1.0))
+              for b, body in zip(md.bones[1:], d.bodies, strict=True)]
+    return mdb.mdb_write(replace(md, bones=md.bones[:1] + placed))
+
+
+def _at(p, sign: float) -> list[float]:  # noqa: ANN001 - 3 floats
+    """The 4x4 (row vectors) moving by sign * p."""
+    return [*IDENT[:12], *(sign * float(v) for v in p), 1.0]
 
 
 def problems(where: str, m: mdb.Mdb, bodies: list, children: list[str] | None) -> list[str]:  # noqa: ANN001 - hkfile.Body
     """A `_hk` set's problems: the mdb in the stock form (a kind-0 root, kind-2 bounded pieces, one object on bone 1,
-    every vertex skinned to a piece), a body per piece named `...|<bone>` and the mapo entry naming them (lower case)."""
+    every vertex skinned to a piece), a body per piece named `...|<bone>`, each bone at its body's position (else the
+    pieces' rigid bodies start elsewhere than they are drawn) and the mapo entry naming them (lower case)."""
     out: list[str] = []
     if not m.bones or m.bones[0].kind != 0 or any(b.kind != 2 or not b.bounded or b.parent != 0 for b in m.bones[1:]):
         out.append(f'{where}: bones not a kind-0 root over kind-2 pieces')
@@ -384,6 +395,12 @@ def problems(where: str, m: mdb.Mdb, bodies: list, children: list[str] | None) -
     names = [b.name.rpartition('|')[2] for b in bodies]
     if names != bones:
         out.append(f'{where}: bodies {names[:4]}... are not the bones {bones[:4]}...')
+    else:
+        off = [bones[k] for k, (b, body) in enumerate(zip(m.bones[1:], bodies))
+               if not (np.allclose(b.local, _at(body.position, 1.0), atol=1e-3) and
+                       np.allclose(b.inv_bind, _at(body.position, -1.0), atol=1e-3))]
+        if off:
+            out.append(f'{where}: bones {off[:4]} are not at their bodies')
     if children != [n.lower() for n in bones]:
         out.append(f'{where}: map.mapo +0x58 entry {None if children is None else children[:4]} is not the pieces')
     return out
