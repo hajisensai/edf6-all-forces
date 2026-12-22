@@ -20,6 +20,8 @@ float AircraftObstacleRay(const float*,const float*,const void*,const void*,floa
 PlayArea MapPlayArea() noexcept { MissingDependency();return PlayArea{}; }
 float GroundClearance(const float*) noexcept { MissingDependency();return 0; }
 float CeilingY() noexcept { MissingDependency();return 0; }
+float HavokHalf() noexcept { MissingDependency();return 0; }
+float HavokTop() noexcept { MissingDependency();return 0; }
 void BodyAttitude(const unsigned char*,const float*,const float*,float,float,float*) noexcept { MissingDependency(); }
 unsigned char* BoneRecord506(const unsigned char*,const wchar_t*) noexcept { MissingDependency();return nullptr; }
 bool BoneBind506(const unsigned char*,const unsigned char*,float*) noexcept { MissingDependency();return false; }

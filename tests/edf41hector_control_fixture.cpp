@@ -1,5 +1,7 @@
 // Exercise the real EDF4.1 Hector callsite wrappers. Fake engine endpoints only;
 // no copied AI rule, no game process or installed game files.
+// The stand-ins below never succeed, so /O2 finds the production code after them unreachable.
+#pragma warning(disable:4702)
 #include <windows.h>
 namespace crew { ULONGLONG GetTickCount64() noexcept; }   // the production file's wall clock, faked below (a long pause)
 #include "../src/edf41ai.cpp"

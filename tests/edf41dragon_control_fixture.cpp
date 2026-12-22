@@ -1,5 +1,7 @@
 // Actual installed DragonSmall hook-chain contract and EDF4.1 flame lifecycle,
 // exercised inside a private fake native image. No game process is touched.
+// The stand-ins below never succeed, so /O2 finds the production code after them unreachable.
+#pragma warning(disable:4702)
 #include <windows.h>
 namespace crew { ULONGLONG GetTickCount64() noexcept; }   // the production file's wall clock, faked below (a long pause)
 #include "../src/edf41dragon.cpp"
