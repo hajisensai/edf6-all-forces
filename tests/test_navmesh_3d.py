@@ -75,6 +75,80 @@ def _reachable(adj: dict[tuple[int, int], list[tuple[int, int]]], start: tuple[i
 
 
 class NavigationInstallTest(unittest.TestCase):
+    def test_steel_tide_uses_its_own_navigation_receipt(self) -> None:
+        import json
+        from pathlib import Path
+        from unittest.mock import Mock
+
+        import ledger
+        import modfiles
+        import rebuild_navigation as nav
+
+        pack = nav.landship
+        name = pack.PLAIN
+        assets = [f'MAP/{name}.MAC', f'MAP/{name}.MAD', *nav._paths(name).values()]
+        files = {path: path.encode() for path in assets}
+        record = json.dumps({'files': {path: modfiles.sha256(data) for path, data in files.items()}}).encode()
+        maps = Mock()
+        maps.names.return_value = [name, 'STOCK']
+        maps.key.return_value = 'geometry'
+        baked = {suffix: suffix.encode() for suffix in nav.FILES}
+        with tempfile.TemporaryDirectory() as root, patch.object(nav.nav_geometry, 'Maps', return_value=maps), \
+                patch.object(nav.model_workers, 'ordered_jobs', return_value=[('STOCK', baked)]) as jobs, \
+                patch.object(nav.mapcache, 'trim'):
+            led = ledger.Ledger(root)
+            led.put_files(pack.OWNER, {**files, pack.MANIFEST: record})
+            nav.install(root)
+            maps.key.assert_called_once_with('STOCK')
+            self.assertEqual([job[2] for job in jobs.call_args.args[0]], ['NAV STOCK'])
+            self.assertEqual(nav.check(root), [])
+            nav.install(root)
+            jobs.assert_called_once()
+            led = ledger.Ledger(root)
+            self.assertFalse(Path(led.disk(nav._receipt(name))).exists())
+            for rel, data in files.items():
+                self.assertEqual(led.owners(rel), [pack.OWNER])
+                self.assertEqual(Path(led.disk(rel)).read_bytes(), data)
+                self.assertFalse(nav.finalized(led, rel))
+            # Even a new digest in the general ledger cannot authorize a
+            # mismatched sidecar under the dedicated package manifest.
+            rel = assets[-1]
+            led.put(pack.OWNER, rel, b'wrong pair')
+            self.assertIn(rel, nav.check(root)[0])
+            maps.key.return_value = 'changed geometry'
+            with self.assertRaisesRegex(ValueError, name):
+                nav.install(root)
+            self.assertEqual(jobs.call_count, 2)
+            self.assertEqual(len(nav.check(root)), 1)
+            self.assertEqual(Path(led.disk(rel)).read_bytes(), b'wrong pair')
+            Path(led.disk(rel)).unlink()
+            with self.assertRaisesRegex(ValueError, name):
+                nav.install(root)
+            self.assertFalse(Path(led.disk(rel)).exists())
+            led.put(pack.OWNER, rel, files[rel])
+            led.need('edf5dlc', rel)
+            with self.assertRaisesRegex(ValueError, name):
+                nav.install(root)
+            self.assertIn(rel, nav.check(root)[0])
+            nav.uninstall(root)
+            self.assertEqual(Path(led.disk(rel)).read_bytes(), files[rel])
+
+    def test_dedicated_owner_is_not_a_general_writer(self) -> None:
+        from unittest.mock import Mock
+        import ledger
+        import rebuild_navigation as nav
+
+        maps = Mock()
+        maps.names.return_value = ['ANOTHER']
+        maps.key.return_value = 'geometry'
+        with tempfile.TemporaryDirectory() as root, patch.object(nav.nav_geometry, 'Maps', return_value=maps):
+            ledger.Ledger(root).put(nav.landship.OWNER, 'MAP/ANOTHER.NAVMESH.HKT', b'private')
+            try:
+                with self.assertRaisesRegex(ValueError, 'ANOTHER'):
+                    nav.install(root)
+            finally:
+                ledger.clear_refused()
+
     def test_final_geometry_and_ownership(self) -> None:
         import ledger
         import mapcache

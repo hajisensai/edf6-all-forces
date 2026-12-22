@@ -14,6 +14,7 @@ import re
 import edf41_maps
 from i18n import tr
 import ledger
+import land_battleship_mission as landship
 import make_map_underlay
 import mapcache
 import model_workers
@@ -85,8 +86,32 @@ def _writer(led: ledger.Ledger, rel: str) -> str:
     return OWNER
 
 
-def _inputs(maps: nav_geometry.Maps) -> dict[str, str]:
-    names = maps.names()
+def _dedicated(led: ledger.Ledger) -> tuple[set[str], list[str]]:
+    """Steel Tide ships a matched collision and navigation set. Its own
+    manifest is the receipt. Never grant the normal baker that writer."""
+    name = landship.PLAIN
+    geometry = [f'MAP/{name}.{ext}' for ext in ('MAC', 'MAD')]
+    assets = [*geometry, *_paths(name).values()]
+    if not any(landship.OWNER in led.owners(rel) for rel in assets):
+        return set(), []
+    record = landship.MANIFEST
+    if led.owners(record) != [landship.OWNER] or led.state(record) != ledger.CURRENT:
+        return {name}, [f'{name}: {record}']
+    try:
+        manifest = modfiles.load_json(led.disk(record), {})
+    except (OSError, ValueError):
+        return {name}, [f'{name}: {record}']
+    hashes = manifest.get('files') if isinstance(manifest, dict) else None
+    if not isinstance(hashes, dict):
+        return {name}, [f'{name}: {record}']
+    faults = [f'{name}: {rel}' for rel in assets
+              if led.owners(rel) != [landship.OWNER] or led.state(rel) != ledger.CURRENT
+              or hashes.get(rel) != led.files[ledger.key(rel)]['sha']]
+    return {name}, faults
+
+
+def _inputs(maps: nav_geometry.Maps, dedicated: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
+    names = [name for name in maps.names() if name.upper() not in dedicated]
     if not names:
         return {}
     recipe = json.dumps(mapcache.context('rebuild_navigation', 'rebuild_navigation'), sort_keys=True)
@@ -115,7 +140,8 @@ def _bake(game: str, name: str, key: str) -> tuple[str, dict[str, bytes]]:
 
 def install(game: str, cache=None) -> None:
     led = ledger.Ledger(game)
-    inputs = _inputs(nav_geometry.Maps(game))
+    dedicated, faults = _dedicated(led)
+    inputs = _inputs(nav_geometry.Maps(game), dedicated)
     wanted: set[str] = set()
     jobs = []
     # Check ownership before scheduling expensive work. Never overwrite a
@@ -146,14 +172,18 @@ def install(game: str, cache=None) -> None:
             led.put(OWNER, _receipt(name), json.dumps(record, sort_keys=True).encode())
             print(f'  NAV {i}/{len(jobs)} {name}', flush=True)
         mapcache.trim(mapcache.folder(), mapcache.CAP_BYTES)
+    if faults:
+        raise ValueError(tr('专用地图导航或归属异常，已保留原文件：', 'Dedicated map navigation or ownership error, originals kept: ')
+                         + ', '.join(faults))
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
 
 
 def check(game: str) -> list[str]:
     led = ledger.Ledger(game)
     try:
-        inputs = _inputs(nav_geometry.Maps(game))
-        return [f'{name}: NAVMESH / NAVMESH_H' for name, key in inputs.items() if not _current(led, name, key)]
+        dedicated, faults = _dedicated(led)
+        inputs = _inputs(nav_geometry.Maps(game), dedicated)
+        return faults + [f'{name}: NAVMESH / NAVMESH_H' for name, key in inputs.items() if not _current(led, name, key)]
     except (OSError, ValueError, KeyError) as e:
         return [f'NAV: {e}']
 

@@ -183,6 +183,23 @@ def weather_case() -> None:
                 'M_CLOUDY.RAB': archive(weather, {'LocalEnv_m_cloudy.dds': ENV_B}, {'cube_sky_sun01_BC7.dds': SKY1, 'Sun02.dds': SUN,
                                                                                    'cube_sky_sun16_BC7.dds': SKY2}, {}),
                 'N_FINE.RAB': archive(weather, {'LocalEnv_n_fine.dds': ENV_A}, {'cube_sky_sun01_BC7.dds': SKY2, 'Sun02.dds': SUN}, {})}
+        # The shared HD member in M_FINE is removed; the one in M_CLOUDY
+        # stays. Both original offsets must survive pooling and uninstall.
+        import struct
+        for name in ('M_FINE.RAB', 'M_CLOUDY.RAB'):
+            padded = bytearray(orig[name])
+            index = len(rab_read(padded).files) - 1
+            field = 40 + 32 * index + 24
+            offset = struct.unpack_from('<Q', padded, field)[0]
+            padded[offset:offset] = bytes(429)
+            struct.pack_into('<Q', padded, field, offset + 429)
+            orig[name] = bytes(padded)
+            padded[offset] = 1
+            expect(not mp.analyse(name, bytes(padded), set()).units, 'opaque gap stays unpooled')
+            padded[offset] = 0
+            padded[offset:offset] = bytes(2048)
+            struct.pack_into('<Q', padded, field, offset + 429 + 2048)
+            expect(not mp.analyse(name, bytes(padded), set()).units, 'oversized gap stays unpooled')
         for name, data in orig.items():
             led.put('edf41maps', f'MAP/{name}', data)
             led.put('edf41maps', f'MAP/{name[:-4]}.MAE', b'MAE\0 cube_sky_sun01_BC7.dds')   # names the texture: still pooled
