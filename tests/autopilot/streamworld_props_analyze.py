@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import sys
 
+import building_shots
 import streamworld_analyze as base
 
 MOST_READY_MS = 1500.0
@@ -116,6 +117,22 @@ def analyze(rows: list[str]) -> dict:
             if n and not p.get('points', 0) > n:
                 why.append(f'{p.get("points")} path points judged for {n} walkers')
             notes.append(f'{p.get("arrived")} of {n} walkers got round a prop, {p.get("inside")} of {p.get("points")} path points in an outline')
+
+    # --- a building of storeys hit in its lowest one ---
+    if any(p.get('storeys') for p in _rows(rows, 'SWPTEST start')):
+        at = next((i for i, r in enumerate(rows) if 'SWPTEST storeys id=' in r), None)
+        h = parse(rows[at], 'SWPTEST storeys') if at is not None else None
+        if at is None or not h:
+            why.append('no building of storeys was hit (no SWPTEST storeys)')
+        elif not h.get('hit') or not h.get('registered'):
+            why.append('no building of storeys was hit: ' + rows[at].partition(' ')[2])
+        else:
+            came = building_shots.fall(rows, at, str(h['record']), h['parts'])
+            why += [f'building id {h["id"]} ({h["parts"]} storeys), its lowest storey hit: {w}' for w in came['why']]
+            if not any(f.get('id') == h['id'] for f in _rows(rows[at:], 'SWPROP state')):
+                why.append(f'building id {h["id"]}: its fall was never recorded (no SWPROP state)')
+            notes.append(f'building id {h["id"]} of {h["parts"]} storeys fell in {came["cracks"]} batches, {came["releases"]} came loose, '
+                         f'{came["debris_pieces"]} native pieces')
 
     # Rows in order with their index, to pair what came after what.
     indexed = list(enumerate(rows))

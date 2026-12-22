@@ -419,6 +419,15 @@ def collapse(rows: list[str]) -> dict | None:
                    'the pack\'s STOREYS file, or its structure refused)')
         out.update(ok=False, why=why)
         return out
+    out.update(fall(rows, hit, record, parts))
+    return out
+
+
+def fall(rows: list[str], hit: int, record: str, parts: int) -> dict:
+    """How the building of `parts` storeys registered as `record` came down after the hit in rows[hit] (collapse's rules): what was
+    counted, `ok` and `why`."""
+    out: dict = {}
+    why: list[str] = []
     t0 = _clock(rows[hit])
     after = []
     for r in rows[hit + 1:]:
@@ -447,7 +456,7 @@ def collapse(rows: list[str]) -> dict | None:
     out.update(cracks=len(cracks), groups=len(groups), releases=len(releases), fx_kinds=sorted(set(fx)),
                debris=len(pieces), debris_pieces=sum(p for p in pieces if p > 0))
     if not cracks:
-        why.append('no storey lost its support (no BUILDING CRACK for building 0)')
+        why.append('no storey lost its support (no BUILDING CRACK of it)')
     elif parts >= 3 and len(cracks) < 2:
         why.append(f'{parts} storeys and the ones above fell in one batch (one BUILDING CRACK)')
     for g in groups:
@@ -455,11 +464,11 @@ def collapse(rows: list[str]) -> dict | None:
         if any(b <= a for a, b in zip(dues, dues[1:])) or any(not b > a for a, b in zip(ys, ys[1:])):
             why.append(f'a group\'s bands do not go lowest first (due {dues}, y {ys})')
     if cracks and not releases:
-        why.append('nothing came loose (no BUILDING RELEASE for building 0)')
+        why.append('nothing came loose (no BUILDING RELEASE of it)')
     elif cracks and releases[0] is not None and cracks[0]['t'] is not None and releases[0] < cracks[0]['t']:
         why.append('a group came loose before any cracked')
     if not fx:
-        why.append('no dust (no BUILDING FX for building 0)')
+        why.append('no dust (no BUILDING FX of it)')
     if not any(p > 0 for p in pieces):
         why.append(f'no native debris (BUILDING DEBRIS spawn with pieces: {pieces or "none"})')
     out.update(ok=not why, why=why)

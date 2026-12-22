@@ -21,6 +21,7 @@
 #include "ai_obstacle.h"
 #include "building_structure_runtime.h"
 #include "config.h"
+#include "edf41classes.h"
 #include "edf_layout.h"
 #include "frame_pacing.h"
 #include "map_packs.h"
@@ -1470,23 +1471,26 @@ void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen; }
 // (slot 15 0x125A30 with the GDI flags 4, as terrain_props.cpp), and M others with a part hidden (its render item's draw
 // bit cleared: what slot 3 0x143680 does to a part broken off), each logged once. The racetrack recycles their blocks;
 // the analyzer then reads what came back (SWPROP replay) and that a marked group's far model stayed away.
-// walk=N: before all of that, soldiers sent across N standing props (streamworld_walk.h, SWPTEST path); the settle time
-// and a racetrack asked with it start once they are done.
+// walk=N: before all of that, soldiers sent across N standing props (streamworld_walk.h, SWPTEST path); storeys=1: then a
+// building of storeys near the player hit in its lowest one (SWPTEST storeys, FallStep). The settle time and a racetrack asked
+// with them start once they are done.
 namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
 constexpr double kSlowFrameMs=50.0,kStallMs=200.0,kOwnTickUs=4000.0;
 constexpr int kStallsMost=400;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
-struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0; };
+struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0,storeys=0; };
 SRWLOCK probeLock=SRWLOCK_INIT;
 ProbeReq probeQueued;
 std::atomic<bool> probeAsked{false};
-std::atomic<bool> walking{false};   // a walk asked for, not over
+std::atomic<bool> walking{false};   // a walk or a building's fall asked for, not over
 constexpr ULONGLONG kWalkCalmMs=3000,kWalkWaitMs=60000;   // the near props all standing this long; at most waited for
 struct ProbeRun {
     bool on=false,acted=false;
     bool walks=false;          // the walk's soldiers are out
     ULONGLONG calmAt=0;        // since when no near prop is missing
+    bool walked=false;         // the walk is over (or none was asked)
+    ULONGLONG hitAt=0;         // the building of storeys was hit then (0: not yet)
     ProbeReq req;
     ULONGLONG began=0,reportAt=0,tryAt=0;
     LARGE_INTEGER last{};
@@ -1519,10 +1523,11 @@ bool ParseProbe(const char* args,ProbeReq& r) noexcept {
         else if(!std::strcmp(key,"break"))r.breaks=value;
         else if(!std::strcmp(key,"settle"))r.settle=value;
         else if(!std::strcmp(key,"walk"))r.walk=value;
+        else if(!std::strcmp(key,"storeys"))r.storeys=value;
         else return false;
         at+=used;
     }
-    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8;
+    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8 && r.storeys>=0 && r.storeys<=1;
 }
 
 // Part j's draw bit cleared (true: it was drawn).
@@ -1715,21 +1720,80 @@ std::vector<swwalk::Prop> WalkProps() {
         }
     return out;
 }
-// The walk, before anything else of the probe. True while it goes on.
+// The nearest standing single of three storeys or more, kFallNear..kFallFar m from the player, hit in the middle of its
+// outline's nearest edge: an area over its foot that its lowest storey alone has (the generator's are 3 m and more), so the
+// storeys above come down for want of it. 3.2 m wide: a smaller blast carries no "breaks buildings" flag (0x2320FF).
+// True once kFallMs have gone since the hit (or no such building stands: said so).
+constexpr double kFallNear=30.0,kFallFar=450.0;
+constexpr float kFallRadius=3.2f,kFallY=-0.5f,kFallDamage=100000.0f;
+constexpr ULONGLONG kFallMs=12000;
+bool FallStep() {
+    const ULONGLONG now=GameMs();
+    if(probe.hitAt) {
+        if(now-probe.hitAt<kFallMs)return false;
+        TraceBuildingCollapse(false);
+        Log("SWPTEST storeys over");
+        return true;
+    }
+    unsigned char* const human=PlayerHuman();
+    if(!human || !Readable(human,kPosition+12))return false;
+    const float* const p=reinterpret_cast<const float*>(human+kPosition);
+    const Item* best=nullptr;
+    double bestD=kFallFar;
+    float at[3]{};
+    for(const auto& kv:blocks)
+        for(const Item& it:kv.second->items) {
+            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.build.omit || it.fell || !ms::Alive(it.object.ctrl))continue;
+            const buildingdata::Model* const m=table->Structure(table->PropAt(it.index).tpl);
+            if(!m || m->parts.size()<3)continue;
+            float pts[sp::kMostHull*3],box[4];
+            const std::uint32_t n=HullOf(it,pts,box);
+            double nearest=kFallFar;
+            float edge[3]{};
+            for(std::uint32_t i=0;i<n;++i) {
+                const float* const a=pts+i*3;
+                const float* const b=pts+(i+1)%n*3;
+                const float mx=(a[0]+b[0])*0.5f,mz=(a[2]+b[2])*0.5f;
+                const double d=std::hypot(static_cast<double>(mx-p[0]),static_cast<double>(mz-p[2]));
+                if(d<nearest){nearest=d;edge[0]=mx;edge[1]=it.pos[1]+kFallY;edge[2]=mz;}
+            }
+            if(nearest<kFallNear || nearest>=bestD)continue;
+            best=&it;bestD=nearest;
+            std::memcpy(at,edge,sizeof at);
+        }
+    if(!best) {
+        Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: no building of three storeys stands %.0f-%.0f m from the player",kFallNear,kFallFar);
+        return true;
+    }
+    const sp::Prop& tp=table->PropAt(best->index);
+    std::uint32_t record=0;
+    StreamPropBuilding seen;
+    const bool known=StreamPropRecordOf(tp.id,record) && StreamPropBuildingOf(record,seen);
+    TraceBuildingCollapse(true);
+    const bool hit=edf41c::Blast(human,at,kFallRadius,kFallDamage);
+    Log("SWPTEST storeys id=%llu parts=%zu record=%u registered=%d hit=%d at=(%.1f,%.1f,%.1f) d=%.0f",static_cast<unsigned long long>(tp.id),
+        table->Structure(tp.tpl)->parts.size(),record,known ? 1 : 0,hit ? 1 : 0,at[0],at[1],at[2],bestD);
+    if(hit)probe.hitAt=now;
+    else TraceBuildingCollapse(false);
+    return !hit;
+}
+// The walk, then the building's fall, before anything else of the probe. True while they go on.
 bool WalkStep() {
     if(!walking.load(std::memory_order_acquire))return false;
     const ULONGLONG now=GameMs();
     bool over=false;
-    if(probe.walks)over=swwalk::Tick();
+    if(probe.walked)over=true;
+    else if(probe.walks)over=swwalk::Tick();
     else {
         if(nearMissing || !lead.have)probe.calmAt=0;
         else if(!probe.calmAt)probe.calmAt=now;
         if(!(probe.calmAt && now-probe.calmAt>=kWalkCalmMs) && now-probe.began<kWalkWaitMs)return true;
-        probe.walks=swwalk::Start(WalkProps(),probe.req.walk);
+        probe.walks=probe.req.walk>0 && swwalk::Start(WalkProps(),probe.req.walk);
         over=!probe.walks;
     }
     if(!over)return true;
-    probe.walks=false;
+    probe.walks=false;probe.walked=true;
+    if(probe.req.storeys && !FallStep())return true;
     probe.began=now;probe.reportAt=now+kProbeEveryMs;   // the settle time from here
     walking.store(false,std::memory_order_release);
     return false;
@@ -1740,7 +1804,7 @@ void ProbeTick() {
         probe.req=probeQueued;
         ReleaseSRWLockShared(&probeLock);
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
-        probe.walks=false;probe.calmAt=0;
+        probe.walks=probe.walked=false;probe.calmAt=0;probe.hitAt=0;
         probe.frames.clear();
         ProbeWindowClear();
         probe.stalls=0;
@@ -1749,7 +1813,8 @@ void ProbeTick() {
         probe.watched.clear();
         probe.jumpOpen=false;probe.jumpSeen=jumpAt;probe.jumpFrames=0;
         QueryPerformanceCounter(&probe.last);
-        Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk);
+        Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d storeys=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk,
+            probe.req.storeys);
         return;
     }
     if(!probe.on)return;
@@ -1805,13 +1870,13 @@ void ProbeTick() {
 bool StreamWorldPropsProbe(const char* args) noexcept {
     ProbeReq r;
     if(!ParseProbe(args,r)) {
-        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8)",args ? args : "");
+        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8 storeys=0..1)",args ? args : "");
         return false;
     }
     AcquireSRWLockExclusive(&probeLock);
     probeQueued=r;
     ReleaseSRWLockExclusive(&probeLock);
-    walking.store(r.walk>0,std::memory_order_release);
+    walking.store(r.walk>0 || r.storeys>0,std::memory_order_release);
     probeAsked.store(true,std::memory_order_release);
     return true;
 }
@@ -1986,7 +2051,7 @@ void StreamPropProbeDrop(std::uint32_t record) noexcept {
 
 void ResetStreamWorldProps() noexcept {
     LetGoAll("mission start");
-    swwalk::Reset();probe.walks=false;probe.calmAt=0;   // a walk asked for starts over on the new map
+    swwalk::Reset();probe.walks=probe.walked=false;probe.calmAt=0;probe.hitAt=0;TraceBuildingCollapse(false);   // a walk asked for starts over on the new map
     AcquireSRWLockExclusive(&hookLock);
     hooks.clear();
     ReleaseSRWLockExclusive(&hookLock);

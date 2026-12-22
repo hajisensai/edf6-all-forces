@@ -20,6 +20,8 @@ bool BuildingRecord(std::uint64_t id,std::uint32_t& record) noexcept;   // false
 std::size_t BuildingModelParts(std::uint64_t id) noexcept;
 // streamworld_props.cpp: the record's object went (its prop let go, or made again): its collapse state goes with it.
 void BuildingRecordGone(std::uint32_t record) noexcept;
+// The collapses' rows (BUILDING CRACK / RELEASE / FX / DEBRIS spawn) logged without ini Debug too: the probe's fall.
+void TraceBuildingCollapse(bool on) noexcept;
 // The records with a collapse state now (game thread; streamworld_props.cpp's summary: its registrations' states go with them).
 std::size_t BuildingCollapseStates() noexcept;
 bool ReplayBuildingGroup(const buildingnet::Group&) noexcept;

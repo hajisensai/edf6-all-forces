@@ -18,7 +18,8 @@ build/streamworld_props_run.log; a crash is reported as its CRASH row.
 
 --place prague: the same on that real place (tests/autopilot/streamworld_place.py): its ground, its real buildings and woods, made
 here as the installer makes them, instead of the generator's props; the place's own rows are judged too
-(streamworld_analyze.place_problems).
+(streamworld_analyze.place_problems), and first a building of storeys near the player is hit in its lowest one: the storeys
+above must come down lowest first in batches, with dust and native debris, and be recorded.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and build/tools/EDF6Autopilot.dll. The game must be closed.
 Exit code: 0 when it passed, else 1.
@@ -93,7 +94,7 @@ def main(argv: list[str]) -> int:
         print('the game is running: close it first (this run never touches a running game)')
         return 1
     track = f'probe streamworld racetrack dist={o["dist"]} speed={o["speed"]} slots=9 digs=0 tow=1'
-    props = f'probe swprops destroy={o["destroy"]} break={o["break"]} settle={o["settle"]} walk={o["walk"]}'
+    props = f'probe swprops destroy={o["destroy"]} break={o["break"]} settle={o["settle"]} walk={o["walk"]}' + (' storeys=1' if o['place'] else '')
     seconds = 560 + o['dist'] // max(1, o['speed'])
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_props_run.log')
     files = {} if o['place'] else gen.build(game)

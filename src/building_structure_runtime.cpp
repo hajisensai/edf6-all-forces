@@ -79,6 +79,8 @@ template<class T> struct ScopedPointer {
     ScopedPointer(const T*& target,const T* value) noexcept : slot(target),saved(target) {slot=value;}
     ~ScopedPointer() noexcept {slot=saved;}
 };
+std::atomic<bool> traced{false};
+bool Traced() noexcept { return Cfg().debug || traced.load(std::memory_order_relaxed); }
 buildingmotion::DebrisQueue debris;
 std::mutex debrisLock;
 
@@ -102,7 +104,7 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
     void* const made=reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
     // The CrashModel made (0x1112F0 -> ctor 0x12C2C0): its pieces' vector +0x228..+0x230, 16 bytes each
     // (docs/building-collapse-re.md §2). None means the stock destruction showed nothing of the part.
-    if(Cfg().debug) {
+    if(Traced()) {
         const auto* crash=static_cast<const Byte*>(made);
         const long long pieces=Readable(crash,0x238) ? (At<const Byte*>(crash,0x230)-At<const Byte*>(crash,0x228))/16 : -1;
         Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
@@ -489,7 +491,7 @@ struct Event {
             p.dueMs=now+crack+(b ? (std::min)(ULONGLONG{600},ULONGLONG{150}*b) : 0);p.sinceMs=p.dueMs;
             for(auto k:p.fragment.parts)state.reserved[k]=1;
             Fx(0,p.fragment,0);
-            if(Cfg().debug) {
+            if(Traced()) {
                 // y: the band's lowest point in the building's frame (pylib/building_shots.py collapse: the bands of a
                 // group go lowest first)
                 float low=(std::numeric_limits<float>::max)();
@@ -532,7 +534,7 @@ struct Event {
         if(DetachBuildingGroup(object,*model,f,native,still,options)) {
             changed=dirty=true;
             if(!ShatterMode())Fx(1,f,0);
-            if(Cfg().debug)Log("BUILDING RELEASE record=%u parts=%zu tips=%d %s",Record(),f.parts.size(),f.tips,
+            if(Traced())Log("BUILDING RELEASE record=%u parts=%zu tips=%d %s",Record(),f.parts.size(),f.tips,
                                ShatterMode() ? "shatter" : "rigid");
             return true;
         }
@@ -541,7 +543,7 @@ struct Event {
         Hit hit{0,0,gdi};
         for(auto k:f.parts)Remove(k,hit);
         Fx(1,f,0);
-        if(Cfg().debug)Log("BUILDING RELEASE record=%u parts=%zu in place",Record(),f.parts.size());
+        if(Traced())Log("BUILDING RELEASE record=%u parts=%zu in place",Record(),f.parts.size());
         return true;
     }
     bool Standing() const {
@@ -912,6 +914,7 @@ bool BuildingRecord(std::uint64_t id,std::uint32_t& record) noexcept {
     record=static_cast<std::uint32_t>(id-1);
     return true;
 }
+void TraceBuildingCollapse(bool on) noexcept { traced.store(on,std::memory_order_relaxed); }
 std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
 
 void BuildingRecordGone(std::uint32_t record) noexcept {
@@ -1071,7 +1074,7 @@ bool PlayCollapseFx(std::uint32_t record,int kind,Vec3 pos,float ground,float we
     fx.footprint[0]=footX;fx.footprint[1]=footZ;
     fx.speed=speed;fx.yaw=yaw;
     gpufx::QueueCollapse(fx);
-    if(Cfg().debug)Log("BUILDING FX record=%u kind=%d at=(%.1f,%.1f,%.1f) mass=%.0f speed=%.1f",record,kind,pos.x,pos.y,pos.z,fx.mass,speed);
+    if(Traced())Log("BUILDING FX record=%u kind=%d at=(%.1f,%.1f,%.1f) mass=%.0f speed=%.1f",record,kind,pos.x,pos.y,pos.z,fx.mass,speed);
     // A hard landing shakes the ground near it, every 0.25 s at most for one building.
     if(kind==2 && (!state.quakeMs || now-state.quakeMs>=250) && weight*speed>=200.f) {
         state.quakeMs=now;

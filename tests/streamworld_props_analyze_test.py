@@ -120,6 +120,37 @@ def replace(old, new):
     return lambda rows: [x.replace(old, new) for x in rows]
 
 
+FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hit=1 at=(80.0,9.5,20.0) d=82',
+        '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=1/2 tips=0 due=+200ms y=3.10',
+        '[00:00:31.100] BUILDING FX record=900 kind=0 at=(80.0,12.0,20.0) mass=900 speed=0.0',
+        '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=2/2 tips=0 due=+350ms y=9.30',
+        '[00:00:31.300] BUILDING RELEASE record=900 parts=2 tips=0 shatter',
+        '[00:00:31.300] BUILDING DEBRIS spawn at=(80.0,12.0,20.0) crash=1234 pieces=14',
+        '[00:00:31.500] SWPROP state id=21 kind=2 hp=0.0 parts=0x1f seq=1',
+        '[00:00:43.000] SWPTEST storeys over']
+
+
+def with_fall(change=lambda rows: rows):
+    rows = [x.replace('settle=60 walk=2', 'settle=60 walk=2 storeys=1') for x in good()]
+    at = next(i for i, x in enumerate(rows) if 'SWPTEST path' in x) + 1
+    return rows[:at] + change(list(FALL)) + rows[at:]
+
+
+fell = verdict(with_fall())
+check(fell['ok'] and any('fell in 2 batches' in n for n in fell['notes']), 'a building of storeys down in batches passes: ' + '; '.join(fell['why']))
+for what, change in (('no building of storeys', lambda rows: ['[00:00:31.000] SWPTEST storeys id=0 parts=0 record=0 hit=0 why: none']),
+                     ('no word of the building', lambda rows: []),
+                     ('a building not registered with the storey collapse', lambda rows: [x.replace('registered=1', 'registered=0') for x in rows]),
+                     ('a hit nothing came of', lambda rows: [x for x in rows if 'BUILDING' not in x]),
+                     ('storeys down in one batch', lambda rows: [x for x in rows if 'band=2/2' not in x]),
+                     ('storeys down the highest first', lambda rows: [x.replace('y=9.30', 'y=1.30') for x in rows]),
+                     ('nothing loose', lambda rows: [x for x in rows if 'RELEASE' not in x]),
+                     ('no dust', lambda rows: [x for x in rows if ' FX ' not in x]),
+                     ('no native pieces', lambda rows: [x.replace('pieces=14', 'pieces=0') for x in rows]),
+                     ('a fall of another building', lambda rows: [x.replace('record=900 parts=2', 'record=901 parts=2') for x in rows]),
+                     ('a fall never recorded', lambda rows: [x for x in rows if 'SWPROP state' not in x])):
+    got = verdict(with_fall(change))
+    check(not got['ok'], f'{what} fails ({"; ".join(got["why"])[:120]})')
 broken('no SWRUN done', lambda rows: [x for x in rows if 'SWRUN done' not in x])
 broken('a crash', lambda rows: rows + ['[00:03:00] CRASH 0xC0000005 at EDF.dll+0x1234'])
 broken('a path through a prop', lambda rows: [
