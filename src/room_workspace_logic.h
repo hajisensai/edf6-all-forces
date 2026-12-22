@@ -240,6 +240,7 @@ public:
         if(id==kChatId)return typing_ ? EDF_TR(L"发送") : EDF_TR(L"输入");
         if(id==kVersusId)return EDF_TR(L"开关");
         if(id==kUnitId || id==kPriceId)return nullptr;   // left / right say it (Steps)
+        if(id==kPresetId+data_->pvp.settings.relations.preset || id==kFactionId+data_->pvp.mine.faction || id==kRoleId+data_->pvp.mine.role)return nullptr;
         if(id>=kKickId && id<kRelationId)return EDF_TR(L"移出");
         return id==kJoinId ? EDF_TR(L"粘贴房间码") : id==kSendId ? EDF_TR(L"发送") : id>=kRelationId ? EDF_TR(L"改关系") : EDF_TR(L"选择");
     }
@@ -367,8 +368,8 @@ private:
         ui::Section(b,geo::kMx,geo::kMx1,geo::kPvpY,EDF_TR(L"对战"),d.host ? nullptr : state);
         if(d.host)ui::Toggle(b,geo::kVersus,state,on,f.Of(kVersusId));
         if(!on)return;
-        const auto chip=[&](int id,const skin::Rect& r,const wchar_t* text,bool picked,bool can) noexcept {
-            ui::Chip(b,r,text,picked,f.Of(id),ui::kLabel,can);
+        const auto chip=[&](int id,const skin::Rect& r,const wchar_t* text,bool picked,bool can,float size=ui::kLabel) noexcept {
+            ui::Chip(b,r,text,picked,f.Of(id),size,can);
         };
         if(d.host)for(int i=0;i<pm::kPresetCount;++i)
             chip(kPresetId+i,geo::Preset(i),hudtext::Tr(roompvp::PresetText(i)),d.pvp.settings.relations.preset==static_cast<std::uint8_t>(i),true);
@@ -377,7 +378,7 @@ private:
         ui::Say(b,EDF_TR(L"我的阵营"),geo::kMx,geo::Faction(0).y0-15.f,ui::kLabel,skin::kTextDim);
         for(int k=0;k<pm::kFactionCount;++k){
             const skin::Rect r=geo::Faction(k);
-            chip(kFactionId+k,r,hudtext::Tr(roompvp::FactionText(k)),d.pvp.mine.faction==k,true);
+            chip(kFactionId+k,r,hudtext::Tr(roompvp::FactionText(k)),d.pvp.mine.faction==k,true,ui::kSmall);
             b.quads.Box(skin::Rect{r.x0,r.y1-3.f,r.x1,r.y1},pm::kFactions[k].color);
         }
         ui::Say(b,EDF_TR(L"我的身份"),geo::kMx,geo::Role(0).y0-15.f,ui::kLabel,skin::kTextDim);

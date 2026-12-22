@@ -144,7 +144,6 @@ struct Texts {
     const wchar_t* secondary=L"Secondary colour";
     const wchar_t* accessory=L"Accessory";
     const wchar_t* accessories[3]{L"None",L"Shared disc",L"HUD badge"};
-    const wchar_t* shareSource=L"";
     const wchar_t* shareRange=L"";
     const wchar_t* receive=L"Nearby discs";
     const wchar_t* reception[2]{L"Off",L"On"};
@@ -161,11 +160,8 @@ struct Texts {
     const wchar_t* previewOther=L"";           // 3D 预览只显示当前兵种（读不到当前兵种时）
     // 抽屉（look_view_logic.h）：标题路径的上一级、底栏各键做什么
     const wchar_t* hub=L"";
-    const wchar_t* hintRow=L"";                // ↑↓：外观 / 主色 / 副色
-    const wchar_t* hintPick=L"";               // ←→：选项
     const wchar_t* hintUse=L"";                // A：换上
     const wchar_t* hintClass=L"";              // LT / RT：兵种
-    const wchar_t* hintBack=L"";               // B：关闭
 };
 
 inline constexpr int kRowOutfit=0, kRowPrimary=1, kRowSecondary=2, kRowAccessory=3, kRowReceive=4, kRowArmor=5;

@@ -60,15 +60,27 @@ inline const Spot* Nearest(const Spots& all,const skin::Rect& at,int zone) noexc
     const int k=focusnav::Nearest(r,n,at);
     return k>=0 ? &all.s[idx[k]] : nullptr;
 }
-// 从 `from` 往一个方向的下一个能用的东西；没有：空。
+// 从 `from` 往一个方向的下一个能用的东西；没有：空。同一栏里正对着的先算：下面隔得远的按钮也先于旁边一栏的。
 inline const Spot* Beside(const Spots& all,int from,int dx,int dy) noexcept {
     skin::Rect r[Spots::kMost];
-    int idx[Spots::kMost],n=0,cur=-1;
-    for(int i=0;i<all.n;++i)if(all.s[i].usable){if(all.s[i].id==from)cur=n;r[n]=all.s[i].r;idx[n++]=i;}
-    if(cur<0)return nullptr;
+    int idx[Spots::kMost];
+    const Spot* const me=all.Find(from);
+    if(!me || !me->usable)return nullptr;
     using focusnav::Dir;
-    const int k=focusnav::Next(r,n,cur,dx<0 ? Dir::left : dx>0 ? Dir::right : dy<0 ? Dir::up : Dir::down);
-    return k>=0 && k!=cur ? &all.s[idx[k]] : nullptr;
+    const Dir dir=dx<0 ? Dir::left : dx>0 ? Dir::right : dy<0 ? Dir::up : Dir::down;
+    for(int pass=0;pass<2;++pass){
+        int n=0,cur=-1;
+        for(int i=0;i<all.n;++i){
+            const Spot& s=all.s[i];
+            const bool facing=dx ? s.r.y0<me->r.y1 && s.r.y1>me->r.y0 : s.r.x0<me->r.x1 && s.r.x1>me->r.x0;
+            if(!s.usable || (pass==0 && (s.zone!=me->zone || !facing)))continue;
+            if(&s==me)cur=n;
+            r[n]=s.r;idx[n++]=i;
+        }
+        const int k=focusnav::Next(r,n,cur,dir);
+        if(k>=0 && k!=cur)return &all.s[idx[k]];
+    }
+    return nullptr;
 }
 // 每帧、画之前：焦点总在一个能用的东西上。
 inline void Settle(Focus& f,const Spots& all,int home) noexcept {

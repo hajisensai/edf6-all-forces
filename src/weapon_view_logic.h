@@ -199,6 +199,12 @@ public:
             if(!CanAct(ln))return nullptr;
             return ln.kind!=wlist::LineKind::series ? EDF_TR(L"装备") : ln.expanded ? page_->Words()->collapse : page_->Words()->expand;
         }
+        if(id==kCameraId+view_.CameraIndex() || (id==kSlotId+pos_.row && Lines()<=0))return nullptr;
+        if(id>=kCategoryId && id<kFilterId){
+            const std::vector<int> cats=page_->Categories(pos_);
+            const std::size_t i=static_cast<std::size_t>(id-kCategoryId);
+            if(i<cats.size() && cats[i]==page_->Category())return nullptr;
+        }
         if(id>=kFilterId && id<kCameraId)return EDF_TR(L"开关");
         return id==kClearId ? EDF_TR(L"清空搜索") : id==kSearchId ? EDF_TR(L"输入") : EDF_TR(L"选择");
     }
@@ -206,7 +212,7 @@ public:
         using uichrome::Caps;
         if(!page_ || !words_ || Slots()<=0)return 0;
         const wchar_t* const* h=words_->hints;
-        const uichrome::Key keys[4]={Caps(Lines()>0 ? h[0] : nullptr,L"X",nullptr,L"R",nullptr),Caps(h[1],nullptr,nullptr,L"PgUp",L"PgDn"),
+        const uichrome::Key keys[4]={Caps(OnWeapon() ? h[0] : nullptr,L"X",nullptr,L"R",nullptr),Caps(h[1],nullptr,nullptr,L"PgUp",L"PgDn"),
                                      Caps(h[2],L"LT",L"RT",L"Z",L"C"),Caps(h[3],nullptr,nullptr,L"/",nullptr)};
         int n=0;
         for(const uichrome::Key& k:keys)if(n<most && k.label && k.label[0])out[n++]=k;
@@ -263,7 +269,14 @@ private:
         Follow();
         if(Lines()>0)want_=kRowId+pos_.item;
     }
-    static bool CanAct(const wlist::Line& ln) noexcept { return ln.kind==wlist::LineKind::series || ln.verdict==wlist::Verdict::ok; }
+    // A search shows every series open: nothing to fold.
+    bool CanAct(const wlist::Line& ln) const noexcept {
+        return ln.kind==wlist::LineKind::series ? page_->Search().empty() : ln.verdict==wlist::Verdict::ok;
+    }
+    bool OnWeapon() const {
+        const std::vector<wlist::Line> lines=page_->Lines(pos_);
+        return pos_.item>=0 && pos_.item<static_cast<int>(lines.size()) && lines[static_cast<std::size_t>(pos_.item)].kind!=wlist::LineKind::series;
+    }
     void StepCategory(int d) {
         const std::vector<int> cats=page_->Categories(pos_);
         int at=0;

@@ -41,9 +41,9 @@ inline constexpr skin::Rect kView=ui::kStage;
 // 复制挂架 and 移除挂架 at the bottom.
 inline constexpr float kLoadY=ui::kY0+44.f,kButtonH=48.f,kBottom=ui::kY1-kButtonH-12.f;
 constexpr float ItemY(bool weighed) noexcept { return weighed ? kLoadY+60.f : ui::kY0+48.f; }
-constexpr float ItemH(bool weighed) noexcept { return weighed ? 60.f : 52.f; }
-constexpr int ItemsShown(bool weighed) noexcept { return static_cast<int>((kBottom-ItemY(weighed))/ItemH(weighed)); }
-constexpr skin::Rect Item(int v,bool weighed) noexcept { return ui::RowAt(skin::Rect{ui::kDetail.x0,0,ui::kDetail.x1-10.f,0},ItemY(weighed),v,ItemH(weighed)); }
+inline constexpr float kItemH=60.f;
+constexpr int ItemsShown(bool weighed) noexcept { return static_cast<int>((kBottom-ItemY(weighed))/kItemH); }
+constexpr skin::Rect Item(int v,bool weighed) noexcept { return ui::RowAt(skin::Rect{ui::kDetail.x0,0,ui::kDetail.x1-10.f,0},ItemY(weighed),v,kItemH); }
 inline constexpr skin::Rect kBack{ui::kDetail.x0,ui::kY0,ui::kDetail.x1,ui::kY0+44.f};
 inline constexpr float kPickY=kBack.y1+12.f,kPickH=56.f;
 constexpr skin::Rect Pick(int v) noexcept { return ui::RowAt(skin::Rect{ui::kDetail.x0,0,ui::kDetail.x1-10.f,0},kPickY,v,kPickH); }
@@ -71,7 +71,7 @@ public:
     int Top() const noexcept { return top_; }
     int PickTop() const noexcept { return pickTop_; }
     const std::vector<Choice>& Picks() const noexcept { return picks_; }
-    struct ListLine { int group=0; int row=-1; };     // row -1: the group's name
+    struct ListLine { int group=0; int row=-1; };     // row -1: the group's name (kGroups: a gap)
     const std::vector<ListLine>& List() const noexcept { return lines_; }
 
     void Open(int row,int) noexcept override {
@@ -224,7 +224,11 @@ public:
         if(id>=kPickId)return picks_[static_cast<std::size_t>(id-kPickId)].current ? nullptr : EDF_TR(L"装上");
         if(id>=kLineId)return lines_[static_cast<std::size_t>(id-kLineId)].row>=0 ? EDF_TR(L"配置") : crews_ ? EDF_TR(L"收起") : EDF_TR(L"展开");
         if(id>=kCalloutId)return EDF_TR(L"更换");
-        if(id>=kPrimaryId)return EDF_TR(L"选择");
+        if(id==kCameraId+vp_.CameraIndex())return nullptr;
+        if(id>=kPrimaryId){
+            const bool first=id<kSecondaryId;
+            return Unit() && Palettes::Colour(*page_->MenuOf(),id-(first ? kPrimaryId : kSecondaryId))==CrewNow(*Unit(),first) ? nullptr : EDF_TR(L"选择");
+        }
         if(const rm::Unit* u=Unit();u && id>=kItemId){
             const It k=VehicleEdit::ItemOf(*u,id-kItemId).kind;
             return k==It::reset ? hudtext::Tr(Tx::spReset) : k==It::addPylon ? EDF_TR(L"添加") : EDF_TR(L"更换");
@@ -270,7 +274,7 @@ private:
             for(int r=0;r<rows;++r){
                 const rm::Unit* u=page_->UnitOfRow(r);
                 if(!u || GroupOf(*u)!=g)continue;
-                if(!header){lines_.push_back({g,-1});header=true;}
+                if(!header){if(g==kGroupCrew && !lines_.empty())lines_.push_back({kGroups,-1});lines_.push_back({g,-1});header=true;}
                 if(g!=kGroupCrew || crews_)lines_.push_back({g,r});
             }
         }
@@ -299,6 +303,10 @@ private:
             out->Add(kItemId+rows,geo::Button(0),kZoneDetail,rm::CanAddPylon(u));
             out->Add(kItemId+rows+1,geo::Button(1),kZoneDetail,VehicleEdit::CanReset(u),true);
         }else out->Add(kItemId+rows,geo::Button(1),kZoneDetail,VehicleEdit::CanReset(u),true);
+    }
+    // The crew's colour as set (its default in force: none of the swatches).
+    static std::int32_t CrewNow(const rm::Unit& u,bool primary) noexcept {
+        return !u.crew.set ? INT32_MIN : primary ? u.crew.look.primary : u.crew.look.secondary;
     }
     int LineOf(int row) const noexcept {
         for(int i=0;i<static_cast<int>(lines_.size());++i)if(lines_[static_cast<std::size_t>(i)].row==row)return i;
@@ -343,7 +351,8 @@ private:
         }
         SetUnit(ln.row);
         const rm::Unit* u=Unit();
-        if(byKey && u)want_=rm::IsCrewUnit(*u) ? kPrimaryId : kItemId+FirstOpen(*u);
+        if(byKey && u && open_)ToOpened();
+        else if(byKey && u)want_=rm::IsCrewUnit(*u) ? kPrimaryId : kItemId+FirstOpen(*u);
     }
     static bool Weighed(const rm::Unit& u) noexcept { return !rm::IsCrewUnit(u) && !rm::IsParts(u) && rm::UnitBudgetKg(u)>0; }
     void Settle() noexcept {
@@ -362,9 +371,13 @@ private:
 
     void Refill() { page_->Choices(pos_,&picks_);pickTop_=Clamped(pickTop_,static_cast<int>(picks_.size()),PicksShown()); }
     void OpenItem() {
-        const rm::Unit* u=Unit();
         open_=true;pickTop_=0;
         Refill();
+        ToOpened();
+    }
+    // The focus on what the open item holds.
+    void ToOpened() {
+        const rm::Unit* u=Unit();
         if(u && ItemAt(*u).kind==It::crew){want_=kPrimaryId;return;}
         want_=kBackId;
         for(std::size_t i=0;i<picks_.size();++i)if(picks_[i].current){ShowPick(static_cast<int>(i));want_=kPickId+static_cast<int>(i);}
@@ -396,6 +409,7 @@ private:
         for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
             const ListLine& ln=lines_[static_cast<std::size_t>(top_+v)];
             const skin::Rect r=geo::Line(v);
+            if(ln.group==kGroups)continue;
             const ar::focus::Look look=f.Of(kLineId+top_+v);
             if(ln.row<0 && ln.group!=kGroupCrew){   // low in its line: the space over it parts the groups
                 ui::Section(b,r.x0,r.x1,r.y0+9.f,GroupName(ln.group));
@@ -499,7 +513,7 @@ private:
                 ui::Say(b,key.value,r.x0+ui::kPad,r.y0+45.f,ui::kSmall,skin::kTextDim,ar::Align::left,x1-r.x0-ui::kPad);
             }else ui::Pair(b,skin::Rect{r.x0+ui::kPad,r.y0,x1,r.y1},l.label,l.value,ui::kLabel,skin::kTextDim,skin::kText);
         }
-        ui::ScrollBar(b,skin::Rect{p.x1-4.f,geo::ItemY(weighed),p.x1,geo::ItemY(weighed)+geo::ItemH(weighed)*static_cast<float>(shown)},itemTop_,shown,rows);
+        ui::ScrollBar(b,skin::Rect{p.x1-4.f,geo::ItemY(weighed),p.x1,geo::ItemY(weighed)+geo::kItemH*static_cast<float>(shown)},itemTop_,shown,rows);
         DrawButtons(b,u,f);
     }
     void DrawHead(ar::Layer& b,const wchar_t* title,const ar::focus::Focus& f) const noexcept {
@@ -517,8 +531,7 @@ private:
             q.field=c;
             ar::Line l;
             page_->FieldLine(q,&l);
-            const std::int32_t now=!u.crew.set ? INT32_MIN : c==0 ? u.crew.look.primary : u.crew.look.secondary;
-            Palettes::Draw(b,PaletteY(c),m,l.label,l.value,now,f,c==0 ? kPrimaryId : kSecondaryId);
+            Palettes::Draw(b,PaletteY(c),m,l.label,l.value,CrewNow(u,c==0),f,c==0 ? kPrimaryId : kSecondaryId);
         }
         if(!open_)DrawButtons(b,u,f);
     }

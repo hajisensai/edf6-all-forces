@@ -142,7 +142,14 @@ public:
     }
     const wchar_t* Verb(int id) const noexcept override {
         if(id==kCallId || id==kKindId || id==kPackId)return nullptr;   // left / right say it (Steps)
-        if(id>=kPrimaryId)return EDF_TR(L"选择");
+        if(id==kCameraId+vp_.CameraIndex())return nullptr;
+        if(id>=kPrimaryId){
+            const rm::Unit* u=Unit();
+            if(!u || !OnSoldier())return nullptr;
+            const bool first=id<kSecondaryId;
+            const SupportLook& l=u->squad.look[pos_.item];
+            return Palettes::Colour(*page_->MenuOf(),id-(first ? kPrimaryId : kSecondaryId))==(first ? l.primary : l.secondary) ? nullptr : EDF_TR(L"选择");
+        }
         if(id>=kActId)return ActText(id-kActId);
         if(id==kAddId)return EDF_TR(L"添加");
         if(id==kResetId)return hudtext::Tr(Tx::spReset);
@@ -190,8 +197,13 @@ private:
     bool HasColours() const noexcept { return Values()>2 && page_->MenuOf(); }
     bool HasPack() const noexcept { return Values()>3; }
     float PaletteY(int which) const noexcept { return geo::kPaletteY+static_cast<float>(which)*Palettes::Height(Palettes::Count(page_->MenuOf())); }
+    bool SameColours(const rm::Unit& u) const noexcept {   // everybody wears this soldier's already
+        for(int k=0;k<u.squad.count;++k)
+            if(u.squad.look[k].primary!=u.squad.look[pos_.item].primary || u.squad.look[k].secondary!=u.squad.look[pos_.item].secondary)return false;
+        return true;
+    }
     bool ActUsable(const rm::Unit& u,int i) const noexcept {
-        return i==kLeader ? pos_.item%rp::kSquadMost!=0 : i==kSameColour ? u.squad.count>1 && HasColours() : i==kCopy ? CanAdd() : true;
+        return i==kLeader ? pos_.item%rp::kSquadMost!=0 : i==kSameColour ? HasColours() && !SameColours(u) : i==kCopy ? CanAdd() : true;
     }
     static const wchar_t* ActText(int i) noexcept {
         return i==kLeader ? EDF_TR(L"设为队长") : i==kSameColour ? EDF_TR(L"全队同色") : hudtext::Tr(i==kCopy ? Tx::spCopy : Tx::spRemove);

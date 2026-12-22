@@ -62,8 +62,19 @@ public:
         return true;
     }
 };
+// 三个在发声的应用。
+struct Discs final : look::Sources {
+    disc_source::List list;
+    Discs() { list.serial=1;for(const wchar_t* n:{L"Fushi",L"Spotify",L"Chrome"}){auto& a=list.apps[list.count++];wcscpy_s(a.name,n);a.live=true;} }
+    void Watch(disc_source::List* out) noexcept override { *out=list; }
+    bool Share(unsigned,int app) noexcept override { list.chosen=app;return true; }
+    void Name(wchar_t (&out)[disc_source::kNameChars]) const noexcept override { wcscpy_s(out,list.chosen<0 ? L"" : list.apps[list.chosen].name); }
+};
 struct Look final : look::Game {
     look::Palette pal{};
+    Discs discs;
+    int accessory=0,outfit=1;
+    bool listening=true,edf41=false;
     Look() {
         static const float base[12][3]={{.86f,.85f,.8f},{.55f,.55f,.52f},{.2f,.21f,.23f},{.7f,.15f,.12f},{.85f,.45f,.1f},{.85f,.75f,.2f},
                                         {.3f,.5f,.22f},{.15f,.4f,.35f},{.15f,.35f,.65f},{.2f,.2f,.5f},{.45f,.25f,.5f},{.75f,.5f,.55f}};
@@ -72,21 +83,22 @@ struct Look final : look::Game {
             for(int i=0;i<look::kSwatches;++i)for(int c=0;c<4;++c)pal.rgba[ch][i][c]=c==3 ? 1.f : base[i%12][c];
         }
     }
-    int Accessory() const noexcept override { return 0; }
-    bool Listening() const noexcept override { return true; }
-    void Equip(int) noexcept override {}
-    void Listen(bool) noexcept override {}
+    int Accessory() const noexcept override { return accessory; }
+    bool Listening() const noexcept override { return listening; }
+    void Equip(int a) noexcept override { accessory=a; }
+    void Listen(bool on) noexcept override { listening=on; }
+    look::Sources* DiscSources() noexcept override { return &discs; }
     bool Ready() const noexcept override { return true; }
     int CurrentClass() const noexcept override { return 0; }
     int Classes() const noexcept override { return 6; }
-    int Outfit() const noexcept override { return 1; }
-    int WornOutfit() const noexcept override { return 1; }
+    int Outfit() const noexcept override { return outfit; }
+    int WornOutfit() const noexcept override { return outfit<0 ? 0 : outfit; }
     bool Unlocked() const noexcept override { return true; }
     bool Edf41Offered(int c) const noexcept override { return c<4; }
-    bool Edf41Chosen() const noexcept override { return false; }
-    bool PickOutfit(const look::Option&) noexcept override { return true; }
+    bool Edf41Chosen() const noexcept override { return edf41; }
+    bool PickOutfit(const look::Option& o) noexcept override { outfit=o.outfit;edf41=o.edf41;return true; }
     bool ReadColours(int,int,look::Palette* o) noexcept override { *o=pal;return true; }
-    bool PickColour(int,int,int,int) noexcept override { return true; }
+    bool PickColour(int,int,int ch,int i) noexcept override { pal.selected[ch]=i;return true; }
     bool ReadArmor(int,look::Armor* o) const noexcept override { *o=armor;return true; }
     bool PickArmor(int,int points,bool fixed) noexcept override { armor.used=points;armor.fixed=fixed;return true; }
     look::Armor armor{1850,1850,false,200.f,.5f};
@@ -162,12 +174,11 @@ struct Page {
         lt.outfit=hudtext::Tr(Tx::armoryLookOutfit);lt.primary=hudtext::Tr(Tx::armoryLookPrimary);lt.secondary=hudtext::Tr(Tx::armoryLookSecondary);
         lt.accessory=hudtext::Tr(Tx::armoryLookAccessory);lt.accessories[0]=hudtext::Tr(Tx::armoryLookEmpty);
         lt.accessories[1]=hudtext::Tr(Tx::armoryLookDisc);lt.accessories[2]=hudtext::Tr(Tx::armoryLookBadge);
-        lt.shareSource=hudtext::Tr(Tx::armoryLookShareSource);lt.shareRange=hudtext::Tr(Tx::armoryLookShareRange);
+        lt.shareRange=hudtext::Tr(Tx::armoryLookShareRange);
         lt.receive=hudtext::Tr(Tx::armoryLookReceive);lt.reception[0]=hudtext::Tr(Tx::armoryLookMute);lt.reception[1]=hudtext::Tr(Tx::armoryLookListen);
         lt.mission=hudtext::Tr(Tx::armoryLookMission);lt.numbered=hudtext::Tr(Tx::armoryLookNumbered);lt.colour=hudtext::Tr(Tx::armoryLookColour);
-        lt.armor=hudtext::Tr(Tx::armoryLookArmor);lt.armorMost=hudtext::Tr(Tx::armoryLookArmorMost);lt.edf41=hudtext::Tr(Tx::outfit41Item);lt.locked=hudtext::Tr(Tx::armoryLookLocked);lt.hintRow=hudtext::Tr(Tx::armoryLookHintRow);
-        lt.hintPick=hudtext::Tr(Tx::armoryLookHintPick);lt.hintUse=hudtext::Tr(Tx::armoryLookHintUse);lt.hintClass=hudtext::Tr(Tx::armoryLookHintClass);
-        lt.hintBack=hudtext::Tr(Tx::armoryUnitHintBack);
+        lt.armor=hudtext::Tr(Tx::armoryLookArmor);lt.armorMost=hudtext::Tr(Tx::armoryLookArmorMost);lt.edf41=hudtext::Tr(Tx::outfit41Item);lt.locked=hudtext::Tr(Tx::armoryLookLocked);
+        lt.hintUse=hudtext::Tr(Tx::armoryLookHintUse);lt.hintClass=hudtext::Tr(Tx::armoryLookHintClass);
         w.actions[ar::kActNew]=hudtext::Tr(Tx::armoryActNew);w.actions[ar::kActCopy]=hudtext::Tr(Tx::armoryActCopy);
         w.actions[ar::kActRename]=hudtext::Tr(Tx::armoryActRename);w.actions[ar::kActDelete]=hudtext::Tr(Tx::armoryActDelete);
         w.actions[ar::kActStore]=hudtext::Tr(Tx::armoryActStore);w.actions[ar::kActUndo]=hudtext::Tr(Tx::armoryActUndo);
@@ -236,7 +247,10 @@ struct Page {
         page.Refresh();
         rm::Load(menu,rm::kDefaultUnits,rm::kDefaultUnitCount,&Ini,nullptr);
         sp::Bind(model,&menu);
-        model.env=sp::Env{};model.env.previewOn=true;model.saver=&Save;
+        model.env=sp::Env{};model.env.previewOn=true;
+        wcscpy_s(model.env.switchKey,L"X / LB");
+        for(int k=sp::kFirstOwnKey;k<=sp::kOwnKeysLast;++k)_snwprintf_s(model.env.ownKey[k],_TRUNCATE,L"%d",k);
+        model.saver=&Save;
         squad.Bind(&model);vehicle.Bind(&model);
         weaponView.Attach(&page,&wvw,true);
         squadView.Attach(&squad,true);hardView.Attach(&vehicle,true);
@@ -265,7 +279,7 @@ struct Page {
     }
     bool Unit(const wchar_t* key) {   // 载具页的光标到这个单位
         for(int r=0;r<vehicle.Rows();++r)
-            if(!_wcsicmp(vehicle.UnitOfRow(r)->key,key)){hardView.Open(r,0);return true;}
+            if(!_wcsicmp(vehicle.UnitOfRow(r)->key,key)){hardView.Open(r,0);h.focus.id=hardView.Home(-1);return true;}
         std::printf("no unit %ls\n",key);return false;
     }
 };

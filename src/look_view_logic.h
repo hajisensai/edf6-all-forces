@@ -91,6 +91,8 @@ public:
     int TakeFocus() noexcept override { const int f=want_;want_=focus::kNone;return f; }
     const wchar_t* Verb(int id) const noexcept override {
         if(id==kSourceBack)return EDF_TR(L"返回");
+        if(id==kCameraId+view_.CameraIndex())return nullptr;
+        if(id<kCameraId && id==Now(id/kRowStep) && id!=Disc())return nullptr;
         return id>=kCameraId ? EDF_TR(L"选择") : Texts() ? Texts()->hintUse : nullptr;
     }
     bool Hole(skin::Rect* out) const noexcept override {
@@ -134,7 +136,7 @@ private:
     const wchar_t* NoteOf(int r) const noexcept {
         const look::Texts* t=Texts();
         if(!t)return nullptr;
-        if(edit_->Section(cls_,r)==look::kRowAccessory)return edit_->Current(cls_,r)==1 ? t->shareRange : t->shareSource;
+        if(edit_->Section(cls_,r)==look::kRowAccessory)return edit_->Current(cls_,r)==1 ? t->shareRange : nullptr;
         return r==look::kRowOutfit && edit_->Locked() ? t->locked : nullptr;
     }
     // The tile of row `r` in force now.

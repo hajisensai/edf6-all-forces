@@ -106,7 +106,7 @@ Texts MakeTexts() {
     t.outfit=L"外观";t.primary=L"主色";t.secondary=L"副色";
     t.mission=L"随任务";t.numbered=L"外观 %d";t.colour=L"颜色 %d";t.edf41=L"EDF4.1 外观";
     t.locked=L"未解锁";t.failed=L"没写成";t.notReady=L"未载入";t.previewOther=L"只显示当前兵种";t.previewOff=L"预览关";
-    t.hub=L"出击准备";t.hintRow=L"行";t.hintPick=L"选项";t.hintUse=L"换上";t.hintClass=L"兵种";t.hintBack=L"关闭";
+    t.hub=L"出击准备";t.hintUse=L"换上";t.hintClass=L"兵种";
     return t;
 }
 
@@ -359,7 +359,6 @@ void Accessories() {
     Rig r;
     Check(!r.edit.Activate(0,kRowAccessory,1),"no local slot for player two");
     r.game.accessory=0;
-    r.texts.shareSource=L"pick a source";
     r.texts.shareRange=L"40 m online";
     r.Frame();
     Check(r.edit.Rows(0)==5,"two local rows more");
@@ -373,7 +372,7 @@ void Accessories() {
     r.Frame();
     static Layer b;
     r.view.Build(&b);
-    Check(r.game.accessory==0 && Said(b,L"Fushi") && !Said(b,r.texts.shareSource),"the disc asks for its source first");
+    Check(r.game.accessory==0 && Said(b,L"Fushi"),"the disc asks for its source first");
     Check(r.Tap(kCancel) && r.game.accessory==0 && r.view.Row()==kRowAccessory,"back leaves the list, not the page, unequipped");
     r.Tap(kConfirm);r.Tap(kConfirm);
     Check(r.game.accessory==1 && r.edit.Current(5,kRowAccessory)==1,"the disc spans classes");

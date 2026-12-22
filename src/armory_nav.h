@@ -63,7 +63,7 @@ public:
     virtual bool Typing() const noexcept { return false; }
     virtual void Type(const wchar_t* /*chars*/,int /*n*/,bool /*erase*/) noexcept {}
     virtual void EndTyping(bool /*enter*/) noexcept {}
-    virtual const wchar_t* Verb(int id) const noexcept=0;           // what Enter / A does to `id`
+    virtual const wchar_t* Verb(int id) const noexcept=0;           // what Enter / A does to `id` (null: nothing, it is in force)
     virtual bool Steps(int /*id*/) const noexcept { return false; } // left / right change its value
     virtual int Hints(uichrome::Key* out,int most) const noexcept=0;// the page's own keys usable now, at most `most`
     virtual void Build(Layer* base,const focus::Focus& f) const noexcept=0;     // the page, armory_ui.h kY0..kY1
@@ -661,7 +661,7 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     }
     const bool page=h.focus.id<kShell;
     if(all.Usable(h.focus.id)){
-        const wchar_t* verb=page ? v.Verb(h.focus.id) : EDF_TR(L"确定");
+        const wchar_t* verb=page ? v.Verb(h.focus.id) : h.focus.id==kClassId+CurrentClass(hub) ? nullptr : EDF_TR(L"确定");
         if(verb && *verb)key(Caps(verb,L"A",nullptr,L"Enter",nullptr));
         if(page && v.Steps(h.focus.id))key(Caps(EDF_TR(L"调整"),L"\x2190",L"\x2192",L"\x2190",L"\x2192"));
         const int del=page ? v.DeleteKey(h.focus.id) : focus::kNone;

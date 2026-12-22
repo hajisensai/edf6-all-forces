@@ -235,7 +235,7 @@ float FrameSeconds() noexcept {
 
 // The frame's input: nothing while the game is not in front or the mission's map holds the keys.
 bool padLast=false;   // the device used last: the key bar names its buttons
-ar::Input ReadInput(bool toggleDown) noexcept {
+ar::Input ReadInput(bool toggleDown,bool typing) noexcept {
     ar::Input in;
     in.pad=padLast;
     in.held[ar::kToggle]=toggleDown;
@@ -256,7 +256,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     in.wheel=wheelRemainder/WHEEL_DELTA;
     wheelRemainder%=WHEEL_DELTA;
     bool* h=in.held;
-    ar::keys::Keyboard(Down,ar::nav::Typing(hub,hubDef),&in);
+    ar::keys::Keyboard(Down,typing,&in);
     for(int k=0;k<ar::kKeyCount;++k)if(h[k] && k!=ar::kToggle)padLast=false;
     XINPUT_STATE pad{};
     if(PadState(&pad)) {
@@ -613,7 +613,7 @@ void FillLookTexts() noexcept {
     t.accessories[0]=hudtext::Tr(Tx::armoryLookEmpty);
     t.accessories[1]=hudtext::Tr(Tx::armoryLookDisc);
     t.accessories[2]=hudtext::Tr(Tx::armoryLookBadge);
-    t.shareSource=hudtext::Tr(Tx::armoryLookShareSource);
+    
     t.shareRange=hudtext::Tr(Tx::armoryLookShareRange);
     t.receive=hudtext::Tr(Tx::armoryLookReceive);
     t.reception[0]=hudtext::Tr(Tx::armoryLookMute);
@@ -1147,7 +1147,7 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
     FillSystem();
     // Online -> [房间], offline -> [装备], unless a page was asked.
     const int startDrawer=(tab>=0 && tab<ar::nav::kKinds) ? tab : (room ? ar::nav::kRoom : ar::nav::kWeapons);
-    ar::nav::Open(hub,ReadInput(true),hubDef,startDrawer);
+    ar::nav::Open(hub,ReadInput(true,ar::nav::Typing(hub,hubDef)),hubDef,startDrawer);
     if(!presetsOn) {
         wchar_t note[ar::kTextMost];
         _snwprintf_s(note,_TRUNCATE,hudtext::Tr(Tx::armoryPresetsOff),why);
@@ -1184,7 +1184,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     }
     if(!state.open) {
         if(!latched)return false;
-        latched=AnyHeld(ReadInput(toggleDown));
+        latched=AnyHeld(ReadInput(toggleDown,ar::nav::Typing(hub,hubDef)));
         return latched;
     }
     hubDef.home=homeOn.load() && !hubDef.lobby;
@@ -1225,7 +1225,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         presets.roomOffer=presetshare::RoomTick(openRoomNow,news,std::size(news));
         if(news[0])ar::Note(state,news);
     }
-    ar::Input in=ReadInput(toggleDown);
+    ar::Input in=ReadInput(toggleDown,ar::nav::Typing(hub,hubDef));
     in.dt=FrameSeconds();
     if(arrived)ar::Latch(state,in);
     const ar::nav::HubEffects he=ar::nav::Step(hub,hubDef,presets,words,hubWords,in);

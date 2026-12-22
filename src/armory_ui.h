@@ -153,13 +153,20 @@ inline void Button(Layer& b,const skin::Rect& r,const wchar_t* text,Kind kind,Lo
     if(usable)Hot(b,r,k,kind==Kind::primary);
     if(text && *text)Say(b,text,MidX(r),MidY(r),size,ink,Align::centre,r.W()-16.f);
 }
+// `size`, or the small one for a word too long for `room` (the ink's width as the layout counts it: a wide character an
+// em, the others 0.56).
+inline float SizeFor(const wchar_t* text,float size,float room) noexcept {
+    float w=0;
+    for(const wchar_t* c=text ? text : L"";*c;++c)w+=*c>=0x2E80 ? 1.f : 0.56f;
+    return w*size>room && size>kSmall ? kSmall : size;
+}
 // One of several: the picked one filled.
 inline void Chip(Layer& b,const skin::Rect& r,const wchar_t* text,bool on,Look k={},float size=kLabel,bool usable=true) noexcept {
     if(on)b.quads.Box(r,usable ? Accent() : Alpha(Accent(),0x90));
     else if(usable){b.quads.Box(r,0x16FFFFFFu);Frame(b,r,0x34FFFFFFu);}
     else Frame(b,r,0x18FFFFFFu);
     if(usable)Hot(b,r,k,on);
-    Say(b,text,MidX(r),MidY(r),size,on ? kOnAccent : usable ? skin::kText : kOff,Align::centre,r.W()-10.f);
+    Say(b,text,MidX(r),MidY(r),SizeFor(text,size,r.W()-10.f),on ? kOnAccent : usable ? skin::kText : kOff,Align::centre,r.W()-10.f);
 }
 // On or off: a box ticked.
 inline void Toggle(Layer& b,const skin::Rect& r,const wchar_t* text,bool on,Look k={},float size=kLabel) noexcept {

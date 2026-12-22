@@ -172,13 +172,15 @@ constexpr std::uint32_t Argb(std::int32_t colour) noexcept {
 
 // A colour's palette on the right of 载具 / 小队: its name, what is in force, the stock colour and the HQ's.
 struct Palettes {
-    static constexpr int kColumns=10,kMost=rm::kPaletteMost+1;
+    static constexpr int kColumns=10,kStockPlaces=3,kMost=rm::kPaletteMost+1;
     static constexpr float kGap=6.f,kSwatchH=ar::ui::kHit;
+    // The stock colour is a word: kStockPlaces wide.
     static skin::Rect Swatch(float y,int i) noexcept {
+        const int at=i ? i+kStockPlaces-1 : 0;
         const skin::Rect& p=ar::ui::kDetail;
         const float w=(p.W()-kGap*static_cast<float>(kColumns-1))/static_cast<float>(kColumns);
-        const float x=p.x0+static_cast<float>(i%kColumns)*(w+kGap),y0=y+ar::ui::kHeadH+4.f+static_cast<float>(i/kColumns)*(kSwatchH+kGap);
-        return skin::Rect{x,y0,x+w,y0+kSwatchH};
+        const float x=p.x0+static_cast<float>(at%kColumns)*(w+kGap),y0=y+ar::ui::kHeadH+4.f+static_cast<float>(at/kColumns)*(kSwatchH+kGap);
+        return skin::Rect{x,y0,x+(i ? w : (w+kGap)*static_cast<float>(kStockPlaces)-kGap),y0+kSwatchH};
     }
     static int Count(const rm::Menu* m) noexcept { return m ? (m->palette.count<kMost ? m->palette.count+1 : kMost) : 0; }
     static std::int32_t Colour(const rm::Menu& m,int i) noexcept { return i==0 ? kStockColour : m.palette.rgb[i-1]; }
@@ -192,7 +194,7 @@ struct Palettes {
         ar::ui::Section(b,ar::ui::kDetail.x0,ar::ui::kDetail.x1,y,name,value);
         for(int i=0;i<Count(&m);++i){
             const std::int32_t c=Colour(m,i);
-            ar::ui::Swatch(b,Swatch(y,i),Argb(c),EDF_TR(L"原版"),c==now,f.Of(id+i));
+            ar::ui::Swatch(b,Swatch(y,i),Argb(c),hudtext::Tr(Tx::roomStockColour),c==now,f.Of(id+i));
         }
     }
 };
