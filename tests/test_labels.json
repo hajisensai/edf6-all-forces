@@ -7103,6 +7103,13 @@
    ],
    "scripts": []
   },
+  "mission_point": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "mission_script_contract": {
    "labels": [
     "cockpit",
@@ -10592,6 +10599,7 @@
     "native-codec",
     "plugin-core",
     "plugin-native",
+    "plugin-support",
     "pylib-model",
     "sim",
     "test-data",
@@ -10629,7 +10637,8 @@
   "streamworld_props_check": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -10644,7 +10653,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data"
+    "test-data",
+    "testrange",
+    "tools-misc"
    ],
    "scripts": [
     "tests/streamworld_props_frame_order_guard.py"

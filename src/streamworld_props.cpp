@@ -29,6 +29,7 @@
 #include "map_spawn.h"
 #include "nav_changes.h"
 #include "memory.h"
+#include "mission_point.h"
 #include "netprobe.h"
 #include "plugin_log.h"
 #include "plugin_net.h"
@@ -819,17 +820,22 @@ bool AskLease(Block& b) {
         table->FarsOf(b.key).count,packs.size(),b.prefetched ? 1 : 0,b.lease<0 ? " refused" : "");
     return b.lease>=0;
 }
-// The packs of the blocks round the start (the world's 0, 0: every streamed map's) opened while the mission still loads:
+// The packs of the blocks round the start (the mission's own player point) opened while the mission still loads:
 // no motion foretells the start, so its blocks waited out the packs' opens with the player already looking at them (5.8 s
 // of the live run's (0,0), of it 5.2 s the open). Held until the blocks themselves have asked (the first tick with a player: Prefetch).
 void LeaseStart() {
+    float at[3];
+    if(!missionpoint::Player(at)) {
+        Log("SWPROP start: the mission names no player point, no packs asked while it loads");
+        return;
+    }
     std::vector<sw::BlockKey> keys;
-    sp::PrefetchBlocks(0.0,0.0,0.0,0.0,sp::LeadParams{},keys);
+    sp::PrefetchBlocks(at[0],at[2],0.0,0.0,sp::LeadParams{},keys);
     std::vector<int> packs;
     for(const sw::BlockKey& k:keys)if(table->Find(k).count)PacksOf(k,packs);
     if(packs.empty())return;
     startLease=mappacks::EnsurePacks(packs.data(),static_cast<int>(packs.size()));
-    Log("SWPROP start packs=%zu asked while the mission loads%s",packs.size(),startLease<0 ? " refused" : "");
+    Log("SWPROP start packs=%zu asked while the mission loads, round (%.0f, %.0f)%s",packs.size(),at[0],at[2],startLease<0 ? " refused" : "");
 }
 void DropStart() noexcept {
     if(startLease>=0)mappacks::ReleaseLease(startLease);
@@ -2197,6 +2203,8 @@ void StreamPropProbeDrop(std::uint32_t record) noexcept {
 
 void StreamWorldPropsSceneOver() noexcept {
     LetGoAll("scene over");
+    LoseLeft("scene over");   // the map is freed next: the next one's may lie at the same addresses
+    laidIn=ms::Map{};
     AcquireSRWLockExclusive(&hookLock);
     hooks.clear();
     ReleaseSRWLockExclusive(&hookLock);

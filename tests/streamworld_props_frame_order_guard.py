@@ -80,6 +80,15 @@ group = srcscan.code(srcscan.function(mission, 'ReleaseGroupHook') or '')
 check(0 < group.find('StreamWorldPropsSceneOver()') < group.find('mappacks::SceneOver()') < group.find('(image+kReleaseGroup)'),
       'the scene\'s end lets the props go, closes their packs, then the stock frees the map')
 
+# --- the packs asked for while the mission loads: round its player's start, under the name its script gives CreatePlayer ---
+lease = srcscan.function(src, 'LeaseStart')
+check(lease and srcscan.order(lease, 'missionpoint::Player', 'PrefetchBlocks'), 'LeaseStart goes by the start point')
+points = open(os.path.join(ROOT, 'src', 'mission_point.h'), encoding='utf-8').read()
+places = open(os.path.join(ROOT, 'tools', 'bigworld_mission.py'), encoding='utf-8').read()
+testground = open(os.path.join(ROOT, 'testrange', 'gen.py'), encoding='utf-8').read()
+check(re.findall(r'CreatePlayer\("([^"]*)"\)', places) == ['player'] and 'L"player"' in points, 'the places start where mission_point.h looks')
+check("p.name == 'プレイヤー'" in testground and 'L"プレイヤー"' in points, 'the test range too')
+
 # --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
 # Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.
 follow = srcscan.function(src, 'FollowStep')
