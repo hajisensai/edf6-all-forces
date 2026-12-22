@@ -488,7 +488,7 @@ O(N)，只在抓取那一刻跑一次就够。
 |---|---|---|---|
 | HumanoidBase（所有 Humanoid 一样） | (0,4.5,0)–(0,20.5,0)，r 4.5 | 100 | 硬编码 0x464EDD..0x464F04（常量 0x17C37C0/0x17C37F0、0x40900000、0x1765A68），H |
 | MonsterBase | (0,20,0)–(0,35,0)，r 20 | 100 | 硬编码 0x4B599A..0x4B59FD，H |
-| HumanBase | 见 SGO | SGO **`human_character_control_mass`** → cinfo+0x34 | 0x56ADF5..0x56AECF，H |
+| HumanBase | 见 SGO | SGO **`human_character_control_mass`** → cinfo+0x34（碰撞设定值，不是体重：剑兵 500000，见 `docs/stores-re.md` §12「乘员」） | 0x56ADF5..0x56AECF，H |
 | InsectBase | 球 r = SGO `insectbase_CollisionSetting[0]`（运行时 obj+0xE00+0xB0） | 无 | H |
 | WalkingEnemyBase | SGO `CollisionSetting`（0x53BA10）→ cling 半径 | 无 | M |
 | GiantDangoLarge | SGO `body_radius` / `body_mass`（0x36108F / 0x36406C） | 有 | M |

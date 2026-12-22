@@ -49,7 +49,7 @@ struct Seen {
     wchar_t turretPath[96]{};
     ObjRef turret;
     bool turretTried=false;
-    float crewKg=0.0f;   // its riders' own mass (stores.h SeatedCrewMass), and the machine carrying them
+    float crewKg=0.0f;   // its riders with their kit (stores.h SeatedCrewMass), and the machine carrying them
     Machine loaded;
 };
 std::unordered_map<const void*,Seen> seen;

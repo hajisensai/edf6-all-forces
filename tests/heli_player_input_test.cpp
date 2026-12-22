@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <limits>
 #include <initializer_list>
+#include "../src/crew_mass.h"
 #include "../src/hud.h"
 
 namespace crew {
@@ -336,6 +337,12 @@ int main() {
     inputCrewKg=200.0f;
     Check(dryMass==1.0f && HeliMass(inputVehicle)>dryMass && FlightNow(inputVehicle).blend<1.0f,
           "two equipped crew make a stock helicopter heavier even without any weapon stores");
+    inputCrewKg=4.0f*crewmass::kFencerKg;
+    const float lift=At<float>(inputVehicle,kLiftPerRotor),liftMass=At<float>(inputVehicle,kLiftMass);
+    Put<float>(inputVehicle,kLiftPerRotor,34.0f/60.0f);Put<float>(inputVehicle,kLiftMass,1.0f);
+    Check(HeliMass(inputVehicle)<1.3f && aim::HoverRotor(FlightNow(inputVehicle).lift,At<float>(inputVehicle,kLiftMass))<0.6f,
+          "four Fencers aboard: the rotor that holds it up stays well below full");
+    Put<float>(inputVehicle,kLiftPerRotor,lift);Put<float>(inputVehicle,kLiftMass,liftMass);
     inputCrewKg=0.0f;
     Check(HeliMass(inputVehicle)==dryMass,"empty seats restore the clean mass");
     Pilot& pilot=pilots[0];pilot=Pilot{};pilot.ref=ObjRef::Of(inputVehicle);pilot.lastMs=inputTime;

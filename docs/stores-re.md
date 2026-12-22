@@ -255,6 +255,21 @@ EDF.dll TimeDateStamp 0x678CCB46，RVA。置信度：H 读代码确认，M 推�
   满挂多了挂架重量（攻击机 21.6 t 满挂多 810 kg）。火箭巢打空后阻力仍有满巢的 87%。
 - 原版直升机：净重按机种取（`kHeliMass506` 5.5 t：N9 Eros 与 602 Heron 同一个运行时类、无字段可区分；`kHeliMass409` 6.8 t；`kHeliMass410` 15 t，Brute 不挂挂载），
   质量比怎么作用到原版飞行律见 `docs/aircraft-re.md` §2「挂载重量」。
+- 乘员（2026-12-22，用户：「不对，应该按实际重量算」）：座位上每个活着的士兵按「人 75 kg + 装具」计入质量比（`src/crew_mass.h`，
+  `stores.cpp` `SeatedCrewMass`；直升机、战机、地面车辆驾驶、撞击共用）。按类（vtable，玩家与 NPC 同类）给值：
+
+  | 兵种（类） | kg | 装具依据 |
+  |---|---|---|
+  | 游骑兵、普通士兵（AssultSoldier） | 100 | 头盔、防弹衣、步枪和弹匣，步兵战斗负荷约 25 |
+  | 飞翼（PaleWing） | 95 | 飞行装置（含能量核心）和武器约 20，无防弹衣 |
+  | 剑兵（HeavyArmor） | 350 | 动力外骨骼约 150、盾约 50、两件重武器带弹约 75 |
+  | 空降兵（Engineer） | 110 | 游骑兵装具 + 电台 / 指示器背包约 10 |
+  | 载具手（ZwVehicler） | 90 | 车组头盔、轻背心、手枪约 15 |
+  | 刻印剑士（ZwRuneBlade） | 95 | 军官制服披风、刀、卡宾枪约 20，靠刻印飞行、无背包 |
+  | 认不出的士兵 | 100 | 同游骑兵 |
+
+  装具数是同类真实装备的估计，不是游戏数据。SGO 的 `human_character_control_mass` 不能当体重：它是行走刚体的碰撞设定值
+  （游骑兵、空降兵 5000，飞翼 1000，剑兵 500000，AISECURITYGUARD 1e8）。剑兵单人上 5.5 t 的直升机约重 6%，四人约 25%。
 - 战前配装（2026-11-29，用户：「算挂架，和载具统一」）：配装菜单 / 整备挂点页的「挂载重量 X / Y kg」、40% 上限判定、
   安装器编辑器和房间里校验别人配置（`LoadoutOfVariant`）都用 `support_loadout.h` `LoadoutMassKg`，它对每个挂点按
   `StoreSpecOfKind(<名称>)`（`src/store_table.h`，与 `stores.cpp` 共用同一份 `stores.inc`）调用 `burden::HolderLoad(spec, 发数, 发数)`，

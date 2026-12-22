@@ -2651,9 +2651,9 @@ bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullpt
 namespace {
 constexpr std::size_t kLiftPerRotor=0x1610,kLiftMass=0x161C;
 // ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/aircraft-re.md §2「挂载重量」) ----
-// Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) over
-// its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
-// craft that is no stock helicopter, or one without stores.
+// Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) and
+// the soldiers aboard (SeatedCrewMass) over its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
+// craft that is no stock helicopter, or an empty one.
 float HeliMass(const unsigned char* v) noexcept {
     const HeliType* const t=TypeOf(v);
     if(!t || !(t->mass>0.0f) || BodyOf(v)!=PluginBody::none)return 1.0f;
