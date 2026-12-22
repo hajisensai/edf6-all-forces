@@ -53,7 +53,7 @@ inline bool ShiftWanted(const Field& f,double begin) noexcept {
     if(!(f.reach>begin) || f.calls)return false;
     return (!f.others && !f.rounds) || f.reach>begin*kShiftUrgent;
 }
-enum class Shift { kStay,kMove,kNoRoom };   // kNoRoom: wanted, but something would be left outside the box
+enum class Shift { kStay,kMove,kNoRoom };   // kNoRoom: it would gain, but only by leaving something outside the box
 // `players`: every member's (world); `all`: everything of the game that is not the ground's, the players too (world). `half`:
 // the physics world's. `begin`: kShiftFrom, or a probe's smaller one.
 inline Shift PlanShift(const Extent& players,const Extent& all,const OriginEpoch& now,double half,double begin,OriginEpoch* next) noexcept {
@@ -61,18 +61,23 @@ inline Shift PlanShift(const Extent& players,const Extent& all,const OriginEpoch
     const double was=players.Reach(now.x,now.z);
     if(was<=begin)return Shift::kStay;
     const double room=half-kShiftRoom;
-    double to[2];
+    double to[2],open[2];   // open: with nothing but the players to keep inside
     const double cur[2]={now.x,now.z};
     for(int a=0;a<2;++a) {
         const double want=std::round(0.5*(players.lo[a]+players.hi[a])/kShiftStep)*kShiftStep;
         const double least=std::ceil((all.hi[a]-room)/kShiftStep)*kShiftStep,most=std::floor((all.lo[a]+room)/kShiftStep)*kShiftStep;
         if(all.any && least>most)return Shift::kNoRoom;
         to[a]=all.any ? std::min(std::max(want,least),most) : want;
+        open[a]=want;
         // an axis already well inside is left alone: only what gains anything moves
         const double before=std::max(std::fabs(players.lo[a]-cur[a]),std::fabs(players.hi[a]-cur[a]));
+        if(before<=begin)open[a]=cur[a];
         if(before<=begin && std::max(std::fabs(all.lo[a]-cur[a]),std::fabs(all.hi[a]-cur[a]))<=room)to[a]=cur[a];
     }
-    if(players.Reach(to[0],to[1])>was-std::min(kShiftGain,0.5*begin))return Shift::kNoRoom;
+    // Too little gained: not yet (the player goes on, or players far apart that no origin brings nearer), unless it is the box
+    // that keeps it from gaining.
+    const double enough=was-std::min(kShiftGain,0.5*begin);
+    if(players.Reach(to[0],to[1])>enough)return players.Reach(open[0],open[1])>enough ? Shift::kStay : Shift::kNoRoom;
     next->epoch=now.epoch+1;next->x=to[0];next->z=to[1];
     return Shift::kMove;
 }

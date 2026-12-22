@@ -1070,7 +1070,7 @@ struct FarProbe {
     std::uint16_t qBefore=0;
 };
 FarProbe farProbe;
-constexpr double kFarFlightS=10.0,kFarRadius=20.0,kFarDamage=100000.0;
+constexpr double kFarRadius=20.0,kFarDamage=100000.0;
 constexpr ULONGLONG kFarMostMs=40000,kFarDugMs=1000;
 // The sample of block `k` nearest (wx, wz) in its build: what its height field will hold there when it is laid.
 std::uint16_t BuiltAt(const sw::BlockKey& k,double wx,double wz) {
@@ -1181,8 +1181,7 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         }
     }
 }
-// The probe's far shot started: from 300 m over the player to `dist` m along +x of it, landing kFarFlightS s later (a lob
-// against gravity). False: refused, said.
+// The probe's far shot started (sw::LobPast). False: refused, said.
 bool FarStart(double dist,bool racetrack) noexcept {
     if(farProbe.stage!=0){Log("SWFAR refused: a shot is out");return false;}
     if(!OnlineHostOnly()){Log("SWFAR refused: a guest (the host digs the far craters)");return false;}
@@ -1191,18 +1190,14 @@ bool FarStart(double dist,bool racetrack) noexcept {
     const float* q=reinterpret_cast<const float*>(h+kPosition);
     FarProbe f;
     f.racetrack=racetrack;
-    f.p[0]=q[0]+origin.x;f.p[2]=q[2]+origin.z;f.p[1]=edits->Sample(f.p[0],f.p[2])+300.0;
-    // The racetrack probe starts after a jump, not at the origin. Its check
-    // must cross the actual window even with a larger installed BigWorld.
-    dist=(std::max)(dist,static_cast<double>(HavokHalf())-q[0]+1500.0);
-    f.target[0]=f.p[0]+dist;f.target[1]=f.p[2];
-    const double ty=edits->Sample(f.target[0],f.target[1]),t=kFarFlightS;
-    f.a[1]=-9.8;
-    f.v[0]=dist/t;f.v[1]=(ty-f.p[1]+0.5*9.8*t*t)/t;f.v[2]=0.0;
+    const sw::FarLob lob=sw::LobPast(*edits,CurrentWindow(),q[0]+origin.x,q[2]+origin.z,dist);
+    if(!lob.ok){Log("SWFAR refused: no path from x=%.1f z=%.1f comes down past the window's ground",lob.p[0],lob.p[2]);return false;}
+    std::memcpy(f.p,lob.p,sizeof f.p);std::memcpy(f.v,lob.v,sizeof f.v);std::memcpy(f.a,lob.a,sizeof f.a);
+    std::memcpy(f.target,lob.target,sizeof f.target);
     f.stage=1;f.since=GameMs();
     farProbe=f;
     Log("SWFAR start from x=%.1f z=%.1f y=%.1f to x=%.1f z=%.1f (%.0f m) in %.0f s, the window's half %.0f m",f.p[0],f.p[2],f.p[1],
-        f.target[0],f.target[1],dist,t,static_cast<double>(HavokHalf()));
+        f.target[0],f.target[1],f.target[0]-f.p[0],sw::kFarFlightS,static_cast<double>(HavokHalf()));
     return true;
 }
 // The probe's far shot judged once its crater was dug (StreamWorldFarShells: the first terrain tick at or past its landing
@@ -2570,8 +2565,8 @@ void ShiftOrigin() noexcept {
         playerMotion=Motion{};
     }
     Log("SWORIGIN epoch=%u from=(%.0f,%.0f) to=(%.0f,%.0f) player=(%.4f,%.4f,%.4f) now=(%.4f,%.4f,%.4f) ray=%.4f ray_now=%.4f blocks=%d parked=%d "
-        "objects=%u rounds=%u kept=%u out=%u us=%.0f ms=%.3f late=%d",to.epoch,from.x,from.z,to.x,to.z,before[0],before[1],before[2],after[0],
-        after[1],after[2],before[3],after[3],kept,parked,moved.objects,moved.rounds,moved.kept,moved.out,moved.us,NowMs()-t0,late ? 1 : 0);
+        "objects=%u rounds=%u kept=%u boxes=%u out=%u us=%.0f ms=%.3f late=%d",to.epoch,from.x,from.z,to.x,to.z,before[0],before[1],before[2],after[0],
+        after[1],after[2],before[3],after[3],kept,parked,moved.objects,moved.rounds,moved.kept,moved.boxes,moved.out,moved.us,NowMs()-t0,late ? 1 : 0);
 }
 
 void LiveTick() noexcept {

@@ -581,6 +581,27 @@ inline FarCall FarShellCall(const Window& w,const double p[3],const double v[3],
     if(!(std::fabs(nx)<w.half) || !(std::fabs(nz)<w.half))return FarCall::kTake;
     return FarCall::kWait;
 }
+// The far probe's shot (streamworld.cpp FarStart): lobbed along +x to `dist` m from the player at (x, z), at least 1.5 km past
+// the window's side, from over the player or, in a window too wide for that, 3.5 km inside the side: what it is to show (a
+// shell that comes down past the window's ground is taken and digs) is all at the side, and a flat shot across the whole
+// window runs into its hills. Started as high as the first path that comes down past the ground. !ok: none up to kFarTop.
+struct FarLob { bool ok=false;double p[3]{},v[3]{},a[3]{},target[2]{}; };
+constexpr double kFarFlightS=10.0,kFarTop=3000.0;
+inline FarLob LobPast(const Edits& ed,const Window& w,double x,double z,double dist) {
+    FarLob f;
+    const double side=w.half+w.origin.x,t=kFarFlightS;
+    f.target[0]=std::max(x+dist,side+1500.0);f.target[1]=z;
+    f.p[0]=std::max(x,side-3500.0);f.p[2]=z;
+    f.a[1]=-9.8;
+    f.v[0]=(f.target[0]-f.p[0])/t;
+    const double from=ed.Sample(f.p[0],z),to=ed.Sample(f.target[0],z);
+    for(double up=300.0;up<=kFarTop && !f.ok;up+=300.0) {
+        f.p[1]=from+up;f.v[1]=(to-f.p[1]+0.5*9.8*t*t)/t;
+        const Impact im=PredictImpact(ed,f.p,f.v,f.a,2.0*t,0.25);
+        f.ok=im.hit && im.t>0.0 && !LandsInside(w,im.x,im.z);
+    }
+    return f;
+}
 // A taken shell's crater: world (x, z), the blast's radius and centre depth (terraindig::CentreDepth), when it would have
 // landed (ms, the caller's clock).
 struct FarShell { double x=0,z=0,radius=0,depth=0; std::uint64_t due=0; };

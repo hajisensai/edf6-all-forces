@@ -641,6 +641,34 @@ void FarShellTests() {
     Impact there;there.hit=true;there.x=5000.0;there.z=0.0;there.t=5.0;
     const double mp[3]={0.0,300.0,0.0},mv[3]={0.0,0.0,0.0};
     Check(FarShellCall(moved,mp,mv,there,1.0/60.0)==FarCall::kLeave,"5 km out is inside a window round x=5120: left");
+    // the probe's shot (LobPast) from anywhere a run may stand, in every size of window: past the window's ground, taken before
+    // it leaves the Havok world. (The live track of 2026-12-22: 71.7 km flat from (-4608, 4608) ran into the window's hills.)
+    int shots=0,past=0;
+    double worstX=0.0,worstZ=0.0;
+    for(const double half:{2148.0,20580.0,65636.0})
+        for(const double ox:{0.0,40960.0})
+            for(const double sx:{-4608.0,0.0,1500.0})
+                for(double sz=-6144.0;sz<=6144.0;sz+=1536.0) {
+                    if(std::fabs(sx)>half-300.0 || std::fabs(sz)>half-300.0)continue;
+                    Window ww;ww.half=half;ww.margin=100.0;ww.origin.x=ox;
+                    ++shots;
+                    FarLob lob=LobPast(ed,ww,ox+sx,sz,5000.0);
+                    Impact land=PredictImpact(ed,lob.p,lob.v,lob.a,30.0,0.25);
+                    bool good=lob.ok && std::fabs(lob.p[0]-ox)<half && land.hit && !LandsInside(ww,land.x,land.z);
+                    if(good) {   // flown at 60 Hz as AddShells does
+                        FarCall fc=FarCall::kWait;
+                        for(int n=0;n<1800 && fc==FarCall::kWait;++n) {
+                            for(int i=0;i<3;++i){lob.p[i]+=lob.v[i]/60.0+0.5*lob.a[i]/3600.0;lob.v[i]+=lob.a[i]/60.0;}
+                            const double pl[3]={lob.p[0]-ox,lob.p[1],lob.p[2]};
+                            land=PredictImpact(ed,lob.p,lob.v,lob.a,30.0,0.25);
+                            fc=FarShellCall(ww,pl,lob.v,land,1.0/60.0);
+                        }
+                        good=fc==FarCall::kTake && !LandsInside(ww,land.x,land.z) && std::fabs(lob.p[0]-ox)<half;
+                    }
+                    if(good)++past;else {worstX=land.x-ox;worstZ=sz;}
+                }
+    std::snprintf(d,sizeof(d),"%d of %d; one lands at local x=%.0f z=%.0f",past,shots,worstX,worstZ);
+    Check(shots>100 && past==shots,"the probe's shot is taken past every window",d);
     // the queue: due in landing order, refused past its size or unusable
     FarShells q;
     Check(q.Push(FarShell{10.0,0.0,20.0,4.0,300}) && q.Push(FarShell{20.0,0.0,20.0,4.0,100}) && q.Push(FarShell{30.0,0.0,20.0,4.0,900}),"queued");
