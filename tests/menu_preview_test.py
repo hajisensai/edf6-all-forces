@@ -357,12 +357,13 @@ def check_real(game: object, game_dir: str) -> None:
               f'jet {name}: its own model and MAB')
     if unchecked:
         print(f'menu_preview_test: {len(unchecked)} X-Morph jets not installed here, their menu CAS not read: {unchecked[:4]}')
-    # A loaded tank (support_loadout's EDF6VC_LO_*): its unified file over the loaded battle file.
+    # Loaded tanks (support_loadout's EDF6VC_LO_*): unified files over the loaded battle files, one picked and the default the
+    # other tank calls carry.
     errors: dict[str, str] = {}
     with contextlib.redirect_stdout(io.StringIO()):
         out = support_loadout.build(game_dir, '[VehicleCrew]\nSupportVehicle_TANK_CREWED=AP\n', game, errors=errors)
     tanks = {k: v for k, v in out.items() if k.startswith('OBJECT/EDF6VC_LO_TANK_')}
-    check(not errors and len(tanks) == 1, f'one loaded tank: {sorted(out)} {errors}')
+    check(not errors and len(tanks) == 2, f'the loaded tank and the default one: {sorted(out)} {errors}')
     for rel, made in tanks.items():
         check(mm.menu_problems(made, read_cas) == [], f'{rel}: unified')
         m = mm.members_of(made)

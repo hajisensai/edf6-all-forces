@@ -334,8 +334,10 @@ void SquadLimits() {
 
 void VehicleLimits() {
     Ini ini;Menu m;
+    Set(ini,L"SupportVehicle_TANK_CREWED",L"HE");
+    Set(ini,L"SupportVehicle_FIGHTER",L"GUNS");
     OpenAt(m,ini,L"TANK_CREWED",false);
-    Expect(Snapshot(m).rows.row[0].text==RowText::stockVehicle,"a stock tank: one stock row");
+    Expect(Snapshot(m).rows.row[0].text==RowText::gunHE,"HE: the gun row alone");
     for(int i=0;i<4;++i)Expect(Tap(m,&Keys::add)==Act::changed,"a tank takes 4 pylons");
     Expect(Tap(m,&Keys::add)==Act::refused,"not a fifth");
     // Each pylon's store goes round AP / HE / GLM only.
@@ -357,7 +359,7 @@ void VehicleLimits() {
     Expect(Tap(m,&Keys::remove)==Act::refused,"the gun row cannot be removed");
     // A jet: 5 pylons, only air stores, none = GUNS.
     OpenAt(m,ini,L"FIGHTER",false);
-    Expect(Tap(m,&Keys::confirm)==Act::changed && m.unit[m.unitAt].vehicle.On(),"confirm on a stock jet: guns alone");
+    Expect(m.unit[m.unitAt].vehicle.On() && m.unit[m.unitAt].vehicle.count==0,"GUNS: the guns alone");
     for(int i=0;i<5;++i)Expect(Tap(m,&Keys::add)==Act::changed,"a jet takes 5 pylons");
     Expect(Tap(m,&Keys::add)==Act::refused,"not a sixth");
     Tap(m,&Keys::confirm);
@@ -369,15 +371,15 @@ void VehicleLimits() {
     TapN(m,&Keys::remove,5);
     Expect(m.unit[m.unitAt].vehicle.count==0 && Snapshot(m).rows.row[0].text==RowText::guns,"all removed: the guns alone");
     SaveSet s;
-    Expect(CollectSave(m,&s) && SaysValue(s,L"SupportVehicle_FIGHTER",L"GUNS"),"guns alone is written GUNS");
+    Expect(CollectSave(m,&s) && !Line(s,L"SupportVehicle_FIGHTER"),"guns alone again, as loaded: nothing to write");
 }
 
 // The weight a jet may carry (support_loadout.h WithinPayload): the menu never makes a loadout its parser refuses.
 void VehicleWeight() {
     Ini ini;
     Menu m;
+    Set(ini,L"SupportVehicle_INTERCEPTOR",L"GUNS");
     OpenAt(m,ini,L"INTERCEPTOR",false);   // 10880 kg
-    Tap(m,&Keys::confirm);                 // guns alone
     Unit& u=m.unit[m.unitAt];
     Expect(Tap(m,&Keys::add)==Act::changed && u.vehicle.store[0]==1 && kRoundCounts[u.vehicle.rounds[0]]==2,"a new pylon: 2 AIM-9X");
     // Pylon 1's rounds stepped right as far as they go: AIM-9X x40 and rails (4800 kg) fits; then AIM-54 keeps what fits of them.
@@ -421,7 +423,7 @@ void ResetAndCancel() {
     Set(ini,L"SupportVehicle_TANK_CREWED",L"HE,AP:25");
     Menu m;
     OpenAt(m,ini,L"TANK_CREWED",false);
-    Expect(Tap(m,&Keys::reset)==Act::changed && !m.unit[m.unitAt].vehicle.On(),"reset: the stock tank");
+    Expect(Tap(m,&Keys::reset)==Act::changed && AtDefault(m.unit[m.unitAt]),"reset: the default tank");
     Tap(m,&Keys::cancel);
     Tap(m,&Keys::up);   // back to the list, onto another unit
     Tap(m,&Keys::reset);
@@ -471,6 +473,8 @@ void CrewColours() {
     Set(ini,L"SupportCrewColour_FIGHTER",L"X:FFFFFF");
     Set(ini,L"SupportCrewColour_STRIKE",L"bogus");
     Set(ini,L"SupportVehicle_FIGHTER",L"MK82:6");
+    Set(ini,L"SupportVehicle_TANK_CREWED",L"HE");
+    Set(ini,L"SupportVehicle_STRIKE",L"GUNS");
     Menu m;Tap(m,&Keys::toggle);Load(m,kDefaultUnits,kDefaultUnitCount,Read,&ini);
     const Unit& all=m.unit[CrewIndex(m,L"")];
     Expect(all.crew.set && all.crew.look.primary==0x1E3A8A && RowCount(all)==1 && FieldCount(all,0)==2,"the default crew colour: one row, two fields");
@@ -484,10 +488,10 @@ void CrewColours() {
     Expect(!Dirty(m) && CollectSave(m,&s) && s.count==0,"nothing changed: nothing written (the refused crew value left alone)");
     // The tank's crew row: default -> X -> the palette, the secondary, then back to the default.
     m.unitAt=UnitIndex(m,L"TANK_CREWED",false);Tap(m,&Keys::confirm);
-    Expect(m.level==Level::rows && RowCount(m.unit[m.unitAt])==2,"a stock tank: its stock row and its crew row");
+    Expect(m.level==Level::rows && RowCount(m.unit[m.unitAt])==2,"a tank with its gun alone: that row and its crew row");
     Tap(m,&Keys::down);
-    Expect(Tap(m,&Keys::confirm)==Act::moved && m.level==Level::fields && !m.unit[m.unitAt].vehicle.On(),
-           "confirm on the crew row opens its fields, the tank stays stock");
+    Expect(Tap(m,&Keys::confirm)==Act::moved && m.level==Level::fields && m.unit[m.unitAt].vehicle.count==0,
+           "confirm on the crew row opens its fields, the tank stays as it is");
     Tap(m,&Keys::right);
     Expect(m.unit[m.unitAt].crew.set && m.unit[m.unitAt].crew.look.primary==kStockColour,"right from the default: X (stock, whatever the default)");
     Tap(m,&Keys::right);
@@ -526,7 +530,7 @@ void CrewColours() {
     // Reset puts the crew back to the default too; cancel restores what was loaded.
     Tap(m,&Keys::toggle);m.unitAt=UnitIndex(m,L"FIGHTER",false);
     Tap(m,&Keys::reset);
-    Expect(!m.unit[m.unitAt].crew.set && !m.unit[m.unitAt].vehicle.On(),"reset: the stock jet, its crew the default's");
+    Expect(!m.unit[m.unitAt].crew.set && AtDefault(m.unit[m.unitAt]),"reset: the default jet, its crew the default's");
     Tap(m,&Keys::cancel);
     Expect(m.unit[UnitIndex(m,L"FIGHTER",false)].crew.set,"cancel: the loaded crew colour is back");
     // The snapshot of a crew row and of a crew unit.
@@ -682,16 +686,12 @@ void MechRows() {
     OpenAt(m,ini,L"OWN_MECH",false);
     Unit& u=m.unit[m.unitAt];
     Expect(IsMech(u) && IsPlayerVehicleUnit(u) && !u.hasCrew && !u.refused,"OWN_MECH: the player's mech, no crew row");
-    Expect(RowCount(u)==1 && Snapshot(m).rows.row[0].text==RowText::stockMech,"a stock mech: one stock row");
-    Expect(Tap(m,&Keys::add)==Act::refused && !u.vehicle.On(),"add refused on a stock mech (and it stays stock)");
-    Expect(Tap(m,&Keys::remove)==Act::refused,"remove refused on a stock mech");
-    Expect(!std::wcscmp(kMechRequests[MechStartRequest()].token,L"EWEAPON356"),"the start request: Nix A");
-    Expect(Tap(m,&Keys::confirm)==Act::changed && u.vehicle.On() && u.vehicle.body==VehicleBody::mech && u.vehicle.count==1 &&
-           u.vehicle.mech==MechStock(MechStartRequest()),"confirm on the stock row: Nix A as it comes");
+    const int start=TokenOf(kMechRequests,L"EWEAPON356");
+    Expect(AtDefault(u) && !Dirty(m) && u.vehicle.On() && u.vehicle.body==VehicleBody::mech && u.vehicle.count==1 &&
+           u.vehicle.mech==MechStock(start),"unset: the default, Nix A as it comes");
     Expect(RowCount(u)==kMechFields && FieldCount(u,0)==1 && FieldCount(u,6)==1 && FieldCount(u,7)==0,"seven rows of one field");
     SaveSet s;
-    Expect(CollectSave(m,&s) && SaysValue(s,L"SupportVehicle_OWN_MECH",L"EWEAPON356,-,MACHINEGUN,ROCKETCANNON,-,-,-"),
-           "its value: the request's own frame and core, its stock weapons");
+    Expect(CollectSave(m,&s) && s.count==0,"the default: nothing to write");
     View v=Snapshot(m);
     bool rows=v.rows.total==kMechFields;
     for(int r=0;r<kMechFields && r<v.rows.count;++r)
@@ -708,7 +708,7 @@ void MechRows() {
     bool seen[64]{};bool valid=true;
     for(int i=0;i<kMechRequestCount;++i){Tap(m,&Keys::right);seen[u.vehicle.mech.request]=true;valid=valid && MechValid(u.vehicle.mech) && MechSaves(u);}
     int requests=0;for(bool b:seen)requests+=b;
-    Expect(requests==kMechRequestCount && valid && u.vehicle.mech.request==MechStartRequest(),"the request goes round all 27 and back");
+    Expect(requests==kMechRequestCount && valid && u.vehicle.mech.request==start,"the request goes round all 27 and back");
     Tap(m,&Keys::left);Tap(m,&Keys::left);
     Expect(u.vehicle.mech.request==kMechRequestCount-1,"left from the second wraps to the last");
     // A new request clears what its level does not allow: Eiren Assault (4.5) -> right wraps to the metal coat (0.1).
@@ -745,7 +745,7 @@ void MechRows() {
     }
     Expect(TokenOf(kMechWeapons,L"PBEAM")>=0 && !MechWeaponFits(TokenOf(kMechWeapons,L"PBEAM"),3),"the particle beam: right shoulder only");
     // The only weapon: its slot never goes empty, the others may.
-    u.vehicle.mech=MechStock(MechStartRequest());
+    u.vehicle.mech=MechStock(start);
     u.vehicle.mech.weapon[1]=-1;
     MechField(m,kMechRowWeapon);
     bool never=true;
@@ -781,7 +781,7 @@ void MechRows() {
     Expect(CollectSave(m,&s) && s.count==1,"the edited mech saves");
     // Reset: stock, the empty value.
     m.level=Level::rows;
-    Expect(Tap(m,&Keys::reset)==Act::changed && !u.vehicle.On() && RowCount(u)==1,"reset: the stock mech");
+    Expect(Tap(m,&Keys::reset)==Act::changed && AtDefault(u),"reset: the default mech");
     Expect(CollectSave(m,&s) && s.count==0,"reset to what the ini held (nothing): nothing to write");
     // From the ini: a loadout loads (and is not rewritten); one the parser refuses is shown stock.
     Set(ini,L"SupportVehicle_OWN_MECH",L"EWEAPON378,NIX_RED,EMLASER,EMLASER,PBEAM,MIRAGE,-");
@@ -793,7 +793,9 @@ void MechRows() {
     Expect(CollectSave(m,&s) && SaysValue(s,L"SupportVehicle_OWN_MECH",L""),"reset writes the empty value");
     Set(ini,L"SupportVehicle_OWN_MECH",L"EWEAPON356,-,HYPERLASER,-,-,-,-");
     OpenAt(m,ini,L"OWN_MECH",false);
-    Expect(m.unit[m.unitAt].refused && !m.unit[m.unitAt].vehicle.On(),"a weapon above its request's level: refused, shown stock");
+    Expect(m.unit[m.unitAt].refused && AtDefault(m.unit[m.unitAt]),"a weapon above its request's level: refused, shown as the default");
+    Tap(m,&Keys::reset);
+    Expect(CollectSave(m,&s) && SaysValue(s,L"SupportVehicle_OWN_MECH",L""),"reset over a refused value: written empty");
     // Round trips: every request's stock loadout and each with every frame serialise to what the parser reads back.
     int trips=0;
     for(int r=0;r<kMechRequestCount;++r)for(int f=-1;f<kMechFrameCount;++f) {
@@ -824,12 +826,10 @@ void GroundRows(VehicleBody body,const wchar_t* key,const wchar_t* start) {
     OpenAt(m,ini,key,false);
     Unit& u=m.unit[m.unitAt];
     Expect(IsGround(u) && IsParts(u) && !IsMech(u) && IsPlayerVehicleUnit(u) && !u.hasCrew && !u.refused,"the player's ground body, no crew row");
-    Expect(RowCount(u)==1 && Snapshot(m).rows.row[0].text==RowText::stockMech,"stock: one stock row");
-    Expect(Tap(m,&Keys::add)==Act::refused && Tap(m,&Keys::remove)==Act::refused && !u.vehicle.On(),"add / remove refused on a stock body");
-    Expect(!std::wcscmp(kGroundRequests[GroundStartRequest(body)].token,start) && GroundFamilyOfRequest(GroundStartRequest(body))==family,
-           "the start request");
-    Expect(Tap(m,&Keys::confirm)==Act::changed && u.vehicle.On() && u.vehicle.body==body && u.vehicle.count==1 &&
-           u.vehicle.ground==GroundStock(GroundStartRequest(body)) && GroundValid(u.vehicle.ground,family),"confirm: the start request as it comes");
+    const int startRequest=TokenOf(kGroundRequests,start);
+    Expect(startRequest>=0 && GroundFamilyOfRequest(startRequest)==family && AtDefault(u) && !Dirty(m) && u.vehicle.On() &&
+           u.vehicle.body==body && u.vehicle.count==1 && u.vehicle.ground==GroundStock(startRequest) && GroundValid(u.vehicle.ground,family),
+           "unset: the default, the start request as it comes");
     Expect(RowCount(u)==kPartsFields && FieldCount(u,0)==1 && FieldCount(u,6)==1 && FieldCount(u,7)==0,"seven rows of one field");
     View v=Snapshot(m);
     bool rows=v.rows.total==kPartsFields;
@@ -909,10 +909,10 @@ void GroundRows(VehicleBody body,const wchar_t* key,const wchar_t* start) {
     std::swprintf(name,64,L"SupportVehicle_%ls",key);
     Expect(CollectSave(m,&s) && s.count==1,"the edited body saves");
     m.level=Level::rows;
-    Expect(Tap(m,&Keys::reset)==Act::changed && !u.vehicle.On() && RowCount(u)==1,"reset: stock");
+    Expect(Tap(m,&Keys::reset)==Act::changed && AtDefault(u),"reset: the default");
     Expect(CollectSave(m,&s) && s.count==0,"reset to what the ini held (nothing): nothing to write");
     // From the ini: a loadout loads (and is not rewritten); a refused one is shown stock.
-    VehicleLoadout made=PartsStart(body);
+    VehicleLoadout made=DefaultVehicleLoadout(body);
     made.ground=GroundStock(top);
     wchar_t text[kValueMost];
     Expect(SerialiseVehicle(made,text,kValueMost)>0,"a loadout serialises");
@@ -926,7 +926,7 @@ void GroundRows(VehicleBody body,const wchar_t* key,const wchar_t* start) {
     // The other family's request is refused by the parser.
     int other=-1;
     for(int i=0;i<kGroundRequestCount && other<0;++i)if(GroundFamilyOfRequest(i)!=family)other=i;
-    VehicleLoadout wrong=PartsStart(body);wrong.ground=GroundStock(other);
+    VehicleLoadout wrong=DefaultVehicleLoadout(body);wrong.ground=GroundStock(other);
     wchar_t why[64];VehicleLoadout back;
     Expect(SerialiseVehicle(wrong,text,kValueMost)==0 || !ParseVehicleLoadout(text,body,&back,why,64),"the other family's request does not parse");
     // Round trips: every request of the family as it comes, with each of its hulls allowed.
@@ -935,12 +935,54 @@ void GroundRows(VehicleBody body,const wchar_t* key,const wchar_t* start) {
         if(GroundFamilyOfRequest(rq)!=family)continue;
         for(int h=-1;h<kGroundHullCount;++h) {
             if(h>=0 && !GroundHullAllowed(h,rq))continue;
-            VehicleLoadout a=PartsStart(body);a.ground=GroundWithHull(GroundStock(rq),h);
+            VehicleLoadout a=DefaultVehicleLoadout(body);a.ground=GroundWithHull(GroundStock(rq),h);
             ++wanted;
             trips+=SerialiseVehicle(a,text,kValueMost)>0 && ParseVehicleLoadout(text,body,&back,why,64) && SameVehicle(a,back);
         }
     }
     Expect(wanted>0 && trips==wanted,"every request with every hull round-trips");
+}
+
+// Every body has a default its parser accepts and that saves as nothing; the list of parts offers the whole family, a part
+// above the request's level moving the build to the lowest request the player has that takes it.
+void Defaults() {
+    for(const VehicleDefault& d:kVehicleDefaults) {
+        const VehicleBody body=d.body;
+        const VehicleLoadout l=DefaultVehicleLoadout(body);
+        wchar_t out[kValueMost],why[64]{};VehicleLoadout back;
+        Expect(l.On() && l.body==body && SerialiseVehicle(l,out,kValueMost)>0 && ParseVehicleLoadout(out,body,&back,why,64) && SameVehicle(l,back),
+               "a default reads back");
+    }
+    const auto on=[](VehicleBody b){return DefaultVehicleLoadout(b).On();};
+    Expect(on(VehicleBody::tank) && on(VehicleBody::strike) && on(VehicleBody::fighter) && on(VehicleBody::interceptor) &&
+           on(VehicleBody::multirole) && on(VehicleBody::mech) && on(VehicleBody::ground) && on(VehicleBody::crawler),"every body has one");
+    // a jet's value emptied by the player is not the unset one
+    Ini ini;Menu m;SaveSet s;
+    Set(ini,L"SupportVehicle_STRIKE",L"GUNS");
+    OpenAt(m,ini,L"STRIKE",false);
+    Expect(!AtDefault(m.unit[m.unitAt]) && m.unit[m.unitAt].vehicle.count==0 && !Dirty(m),"GUNS: the player's empty pylons stay empty");
+    Set(ini,L"SupportVehicle_STRIKE",L"");
+    OpenAt(m,ini,L"STRIKE",false);
+    Unit& u=m.unit[m.unitAt];
+    Expect(AtDefault(u) && u.vehicle.count>0,"an old save's empty value: the default pylons");
+    while(u.vehicle.count>0){m.level=Level::rows;m.rowAt=RowCount(u)-1;for(int i=0;i<RowCount(u);++i){m.rowAt=i;if(Tap(m,&Keys::remove)!=Act::refused)break;}}
+    Expect(CollectSave(m,&s) && SaysValue(s,L"SupportVehicle_STRIKE",L"GUNS"),"all pylons taken off: GUNS, not the unset value");
+    // the crawler of 2026-12-22 「没有装备可以换」
+    VehicleLoadout c=DefaultVehicleLoadout(VehicleBody::crawler);
+    int within[kPartsValuesMost],all[kPartsValuesMost];
+    const int n0=PartsRowValues(c,kPartsRowSlot,within),n1=PartsRowFitting(c,kPartsRowSlot,all);
+    Expect(n0<=2 && n1>=6,"the first request's level takes one weapon, the family fits more");
+    Expect(!PartsRowThere(c,kPartsRowSlot+3) && PartsRowThere(c,kPartsRowSlot),"no fourth mount: no row for it");
+    const auto has=[](int){return true;};
+    for(int i=1;i<n1;++i) {
+        VehicleLoadout t=c;
+        const int level=PartLevel(c.body,kPartsRowSlot,all[i]);
+        const int request=level<=RequestLevel(c.body,PartsRequest(c)) ? PartsRequest(c) : RequestFor(c.body,level,has);
+        Expect(request>=0 && SetPart(t,kPartsRowSlot,all[i],request) && GroundWeaponIn(t.ground,0)==all[i] &&
+               GroundWeaponIn(t.ground,1)==GroundWeaponIn(c.ground,1) && GroundHullOf(t.ground)==GroundHullOf(c.ground),
+               "every weapon of the family can be put on, the rest of the build kept");
+    }
+    Expect(RequestFor(c.body,1,[](int){return false;})==-1,"no request owned: none");
 }
 
 int main() {
@@ -963,6 +1005,7 @@ int main() {
     RandomPresses();
     SnapshotAndScroll();
     MechRows();
+    Defaults();
     GroundRows(VehicleBody::ground,L"OWN_GROUND",L"EWEAPON418");
     GroundRows(VehicleBody::crawler,L"OWN_CRAWLER",L"GROUNDROBO01");
     std::printf("%d checks, %d failed\n",checks,failures);

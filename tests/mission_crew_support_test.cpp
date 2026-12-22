@@ -22,6 +22,11 @@ std::uint64_t submitted=0;
 bool InstallMissionCrewTeam(MissionCrewTeamFn) noexcept {return true;}
 void SetObjectTeam(unsigned char* p,std::int32_t team) noexcept {Put<int>(p,kTeam,team);}
 bool InSession() noexcept {return sessionFlag;}
+bool NpcCanYieldSeat(const unsigned char*) noexcept {return true;}
+bool NpcMoveSeat(unsigned char* v,unsigned i,int to) noexcept {
+ if(to!=-1)return false;
+ Put<void*>(SeatAt(v,i),kSeatRider,nullptr);Put<void*>(SeatAt(v,i),kSeatRiderCtrl,nullptr);return true;
+}
 bool hostHere=true;bool OnlineHostOnly() noexcept {return hostHere;}
 bool SupportTransactionActive(std::uint64_t) noexcept {return active;}
 bool HoldSupportSoldier(const ObjRef&,bool held) noexcept {if(!held)++unholds;return true;}
@@ -77,6 +82,18 @@ int main(){using namespace crew;image=static_cast<unsigned char*>(VirtualAlloc(n
  Check(Build(vehicle,&p) && p.count==3,"one existing vehicle plus two real actor specs");
  Check(Request(vehicle,false) && spawned==2 && boards==2 && releases==1,"offline script crew commits real actors then releases legacy riders");
  Check(Request(vehicle,true) && spawned==2,"snapshot replay reuses committed real actors");
+ for(unsigned s=0;s<2;++s) {
+  Put<void*>(SeatAt(vehicle,s),kSeatRider,people[s]);Put<void*>(SeatAt(vehicle,s),kSeatRiderCtrl,pctrl[s]);
+  Put<void*>(people[s],kRiding,vehicle);
+ }
+ Tick(vehicle);const int beforeRelease=unholds;Tick(vehicle);
+ Check(unholds==beforeRelease,"settled crew not repeatedly released");
+ sessionFlag=true;Check(!RetireFlightCrew(vehicle) && !deleted,"leave online crew untouched");sessionFlag=false;
+ Put<void*>(SeatAt(vehicle,1),kSeatRider,people[2]);
+ Check(!RetireFlightCrew(vehicle) && !deleted,"guest in second seat preserves entire flight");
+ Put<void*>(SeatAt(vehicle,1),kSeatRider,people[1]);
+ Check(RetireFlightCrew(vehicle) && deleted==2,"retire only after checking every rider");
+ Check(!RetireFlightCrew(vehicle) && deleted==2,"retire only once");
  Reset();failAt=2;Check(!Request(vehicle,false) && deleted==1 && releases==0,"partial actor creation rolls back before touching legacy crew");
  Reset();ready=false;Check(!Request(vehicle,false) && spawned==0,"unloaded resources queue without fabricating crew");
  Reset();sessionFlag=true;Build(vehicle,&p);

@@ -9,7 +9,7 @@ import combined_arms_mission as ca
 import formations as order
 import steel_airfield
 import rmpa_legacy
-from land_battleship_mission import OBJECT_FILES, PLAIN
+from land_battleship_mission import BIRD, BIRD_PORTS, CELLS, OBJECT_FILES, PARKED, PLAIN
 
 TITLE = dict(SC='空地联合：钢铁洪流', CN='空地聯合：鋼鐵洪流', EN='Combined Arms: Steel Tide',
              JA='空地合同：鋼鉄の奔流', KR='공지합동: 강철의 물결')
@@ -28,7 +28,7 @@ BRIEF = {
 LANES = (0, -940, 940)
 HULL = 'edf6vc_land_battleship'
 ARGO = 'uforobo401'
-BASE = 'e510_fortress'
+BASE = 'edf6vc_steel_outpost'
 WALKER = 'alien4legtank301'
 JET = 'edf6vc_jet_fighter'
 ENEMY_JET = 'edf6vc_jet_enemy_fighter'
@@ -41,6 +41,11 @@ COLUMN = order.formation('撤退纵队')
 ARMOR_CAP, TEAM_CAP = 10, 4
 PAIR = len(order.formation('双机')[0].aircraft)
 FLIGHT = len(order.formation('小队')[0].aircraft)
+
+
+def landing(i):
+    """The touchdown point of lane i. fleet_escort.h keeps the same."""
+    return -690 if i == 0 else -585
 
 
 def asset(name):
@@ -156,6 +161,9 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
             x, z = steel_airfield.STANDS[name]
             if wide:
                 z += steel_airfield.REAR_SHIFT
+            original = Path(sgo).stem.lower()
+            if original in PARKED:
+                sgo = asset(PARKED[original].lower())
             point(name, x, z, steel_airfield.HEIGHT + 1.5)
         else:
             point(name, x, z)
@@ -168,24 +176,30 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
         declarations.append(f'ObjectGroup column{i}, foot{i};')
         for j, kind in enumerate(first.vehicles):
             side = -1 if j % 2 else 1
-            x = center + side * (255 + (j // 2 % 3) * 62)
+            # The retreat ends at the formation stations read by fleet_escort.h:
+            # the survivors then screen the landed hull all the way forward.
+            row = (j % 9) // 2
+            x = center + side * (166 + 29 * row)
+            station = landing(i) + (164 if j < 9 else -80) - 47 * row
             z = 120 + 96 * (j // 6) + 22 * (j % 3)
             key = f'armor{i}_{j}'
-            retreat = route('out_' + key, x, z, -515 - 92 * (j // 6))
+            retreat = route('out_' + key, x, z, station)
             advance = route('in_' + key, x, -380, 1200)
             unit(.1 * j, key, kind, x, z, ally=True, north=False, level='1.0f',
                  cmd=f'.Vehicle_SetAiAttack(true).SetAiRoute("{retreat}").SetAiEncountRouteCancel(false)',
                  keep=f'Object {key} = ')
-            at(108 + .08 * j, f'Advance({key}, "{advance}");')
+            # Only a lane without its hull goes forward on its own.
+            at(108 + .08 * j, f'if (!hull{i}.IsAlive()) Advance({key}, "{advance}");')
             at(.1 * j, f'column{i} += {key};')
         for j, team in enumerate(first.teams):
-            x = center + (-1 if j % 2 else 1) * (165 + j // 2 * 27)
+            x = center + (-1 if j % 2 else 1) * 126
+            station = landing(i) + 120 - 113 * (j // 2)
             key = point(f'squad{i}_{j}', x, 40 + j * 50, north=False)
-            retreat = route('out_' + key, x, 80, -340)
+            retreat = route('out_' + key, x, 40 + j * 50, station)
             advance = route('in_' + key, x, -285, 1160)
             at(.22 * j, f'Object {key} = CreateFriendSquad("{key}", 15.0f, "{asset(team.leader)}", '
                f'"{asset(team.member)}", {team.size-1}, 1.0f, false).SetAiRoute("{retreat}").SetAiEncountRouteCancel(false);')
-            at(109 + .1 * j, f'Advance({key}, "{advance}");')
+            at(109 + .1 * j, f'if (!hull{i}.IsAlive()) Advance({key}, "{advance}");')
             at(.22 * j, f'foot{i} += {key};')
         for wave, echelon in enumerate(reserves, 1):
             vehicles_in_wave = []
@@ -231,23 +245,19 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
 
     for i, x in enumerate(LANES):
         t = 66 + 5 * i
-        z = -690 if i == 0 else -585
+        z = landing(i)
         height = floor(x, z)
         # A clear 468 m hull lane. Keep the central drop aft of the FARP.
-        unit(t, f'ls{i}', HULL, x, z, height, ally=True, level='1.0f', keep=f'Object hull{i} = ')
-        for j in range(4):
-            dust = point(f'dust{i}_{j}', x + (-32 if j % 2 else 32), z + (-61 if j < 2 else 61))
-            at(t + 16.75, f'Object plume{i}_{j} = CreateEventObject2("{dust}", "{asset("mission_pe_breakroof")}");')
-            at(t + 23, f'DeleteObject(plume{i}_{j});')
+        # The carrier brings it in from beyond the view distance: 44 s of flight
+        # (landship_flight.h approach) before the original descent.
+        unit(t - 44, f'ls{i}', HULL, x, z, height, ally=True, level='1.0f', keep=f'Object hull{i} = ')
         at(t + 18, f'Quake("ls{i}", 0.65f, 900.0f);')
         drive = route(f'fleet{i}', x, z, 935)
         at(t + 18.35, f'Launch(hull{i}, "{drive}");')
         for j in range(6):
             bay = point(f'LS_U{i}{j}', x + (18 if j % 2 else -18), z + 3.67 - 6.16 * (j // 2), height + 39)
             at(t + 20.35 + .8 * (j // 2), f'if (hull{i}.IsAlive()) CreateFriend("{bay}", "{asset("edf6vc_jet_drone")}", 1.0f, false);')
-    at(82.75, 'SceneEffect_FugitiveDust(0.065f, 90, 0.3f, 0.2f, 0.1f, 0.2f);')
-    at(98, 'SceneEffect_FugitiveDust(0.0f, 0, 0.0f, 0.0f, 0.0f, 0.0f);')
-    unit(91, 'birdL', 'edf6vc_jet_arsenal_carrier', -660, -1010, 550, ally=True, level='1.0f')
+    unit(91, 'birdL', BIRD.lower(), -660, -1010, 550, ally=True, level='1.0f')
     radio(104, '全体部队停止撤退。装甲群掉头，跟随舰队反攻！')
     air(108, 'close', 'edf6vc_heli_506', 6, -520, -940, 115)
     air(110, 'east', 'edf6vc_heli_410', 4, 575, -1010, 125)
@@ -265,7 +275,7 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
         if drone_screen:
             swarm(arrival + 4, f'canopy{i}', UFO, 8, x, 1220, 365)
         swarm(arrival + 13 - i, f'guard{i}', MARS if i % 2 else FROG, 14, x, 1110)
-    unit(154, 'birdR', 'edf6vc_jet_arsenal_carrier', 655, -1090, 625, ally=True, level='1.0f')
+    unit(154, 'birdR', BIRD.lower(), 655, -1090, 625, ally=True, level='1.0f')
     air(158, 'escort', JET, 2 * FLIGHT, 680, -1130, 335)
     for i, x in enumerate(LANES):
         major(164 + i * 3, f'anchor{i}', 'e505_generator', x, 1320,
@@ -435,7 +445,7 @@ void Fortress(Object fort, const string &in path, bool fourLeg, float level)
         fort.SetEnemyGenerator(MOVINGFORTRESS_GENERATOR, "app:/object/e507_goldufo.sgo", 6, level, 0.7f, 46.0f, true);
         fort.SetEnemyGenerator(MOVINGFORTRESS_CORE, "app:/object/e651_spider01_light.sgo", 8, level, 0.7f, 35.0f, true);
     }
-    fort.SetAiRoute(path).SetEncount();
+    fort.SetAiRoute(path).SetAiEncountRouteCancel(false).SetEncount();
 }
 
 ObjectGroup Survivors(ObjectGroup units)
@@ -469,6 +479,11 @@ void UpdateFleet()
         Object hull = ships[i];
         if (!hull.IsAlive()) continue;
         ++alive;
+        // The secondary guns only need a side. They pick their own targets.
+        for (int j = 0; j < 10; ++j) {
+            Object mount = hull.GetPartsObject(4, j);
+            if (mount.IsAlive()) mount.SetTeamID(TEAM_ID_FRIEND);
+        }
         if (priority.Count() > 0) Battery(hull, 1, 3, priority, i * 3);
         else Battery(hull, 1, 3, contacts, i * 3);
         if (i == 0 && screen0.Count() > 0) Battery(hull, 2, 8, screen0, salvoOffset);
@@ -560,6 +575,11 @@ def verify_resources(game, mods: Path, script: bytes, bundle):
     stock = {name.upper() for name in game.names('OBJECT')}
     missing = [n for n in sorted(names) if n.upper() not in stock and f'OBJECT/{n.upper()}' not in bundle
                and not (mods / 'OBJECT' / n).is_file()]
+    for model in ('J20', 'A10'):
+        for suffix in ('.MRAB', '_AIRFRAME.SHKT'):
+            file = f'EDF6VC_REALJET_{model}{suffix}'
+            if not (mods / 'OBJECT' / file).is_file():
+                missing.append(file)
     if missing:
         raise ValueError('Steel Tide missing required units: ' + ', '.join(missing))
 
@@ -607,6 +627,126 @@ def build(game, wide=False):
     return compile_battle(floor, wide)
 
 
+def airfield_jets(game):
+    """Regenerate both player aircraft from the range recipes. An installed
+    range can still have the legacy bomber under the same mission name."""
+    import gen
+    import vcobjects as vc
+    return {f'OBJECT/{private}.SGO': vc.jet_sgo(game, key, jet=gen.JETS[key])
+            for key, private in PARKED.items()}
+
+
+def arsenal(game):
+    """Six independently locked holders, each attached to its own dorsal cell."""
+    import dsgo
+    import sgo
+    import struct
+    import vcobjects as vc
+
+    jet = vc.ARSENAL_CARRIER_JET
+    version, body = sgo.read(vc.jet_sgo(game, jet))
+    arms = body['mission_setup'][3]
+    mounts = body['vehicle_weapon_setting']
+    if len(arms) != 5 or mounts[2] != [vc.ARSENAL_VLS_BONE, 0] or mounts[3][1] != -1:
+        raise ValueError('Unexpected carrier hardpoints')
+    source = vc.store_sgo(game, vc.store_file('SALVO', vc.ARSENAL_VLS_ROUNDS))
+    files = {}
+    for i, (path, pos) in enumerate(zip(CELLS, BIRD_PORTS)):
+        # Keep the fuel tank in its original fourth slot. FileOf resolves
+        # the store by leaf name, each directory owns a different emitter.
+        arm = ['app:/' + path.lower(), arms[2][1]]
+        if i == 0:
+            arms[2] = arm
+        else:
+            arms.append(arm)
+            mounts.append([vc.ARSENAL_VLS_BONE, 0])
+        doc = dsgo.parse(source)
+        r = doc.root
+        for k, v in (('AmmoCount', 32.), ('FireBurstCount', 1.), ('FireBurstInterval', 1.),
+                     ('FireInterval', 10800.), ('LockonTime', 24.)):
+            r.set(k, v)
+        model = r.get('animation_model')
+        block = bytearray(model.items[2].data)
+        # EDF cycles the indexed muzzle list on each holder. Every index on
+        # this holder must resolve to that same opening, even after reload.
+        offsets = vc.mab_muzzles(bytes(block))
+        if len(offsets) != 4:
+            raise ValueError('Unexpected dorsal launcher layout')
+        for _, _, offset in offsets:
+            struct.pack_into('<3f', block, offset, *pos)
+        model.items[2] = dsgo.Blob(bytes(block), model.items[2].kind)
+        files[path] = dsgo.write(doc)
+    files[f'OBJECT/{BIRD}.SGO'] = sgo.write_depth_first(version, body)
+    return files
+
+
+def outpost(game):
+    """Mission-only variant. Keep all main, medium and core defences.
+    Sample the many repeated small mounts separately by type and bank.
+    Both hulls retain their original hatches, generators and collision.
+    """
+    import sgo
+    version, data = sgo.read(game.read('OBJECT', 'E510_FORTRESS.SGO'))
+    mounts = data['parts_setting']
+    if len(mounts) != 125 or set(row[2] for row in mounts) != set(range(6)):
+        raise ValueError('Unexpected E510 battery layout')
+    banks = {}
+    for i, row in enumerate(mounts):
+        if row[2] in (2, 3, 4):
+            banks.setdefault((row[1], row[2], row[4]), []).append(i)
+    keep = {i for indices in banks.values() for i in indices[1::5] or indices[:1]}
+    data['parts_setting'] = [row for i, row in enumerate(mounts) if row[2] not in (2, 3, 4) or i in keep]
+    data['ai_move_random_route'] = 0
+    return sgo.write_depth_first(version, data)
+
+
+def isolate_ground(scene, read_map, wide=False):
+    """Provide private near meshes and height fields along the playable corridor.
+    Other tiles keep TerrainShare's single read-only mesh and collision.
+    """
+    import bigmap
+    import map_clone
+    import map_underlay
+    from land_battleship_mission import dig_tiles
+
+    mac_key, mad_key = f'MAP/{PLAIN}.MAC', f'MAP/{PLAIN}.MAD'
+    mac = bigmap.Marc.parse(scene[mac_key])
+    table = bigmap.MapB(mac.get('map.mapb'))
+    changed, counts = {}, {}
+    for stem, z in dig_tiles(wide):
+        matches = [i for i in range(table.rec_n) if table.pos(i) == (0., 0., float(z))
+                   and table.def_name(table.def_index(i)).lower() == stem + '.fmep']
+        if len(matches) != 1:
+            raise ValueError(f'{stem}: {len(matches)} ground tiles at {z}')
+        counts[stem] = counts.get(stem, 0) + 1
+        private = map_clone.clone_name(stem, counts[stem])
+        changed[matches[0]] = private + '.fmep'
+        scene[f'MAP/{private.upper()}.FMB'] = read_map(stem.upper() + '.FMB')
+    # Map loading resolves every .fmep from the MAC's external table.
+    # A loose FMB alone leaves the native loader without a resource.
+    import sgo
+    version, external = sgo.read(mac.get('externals.sgo'))
+    external['resource'].extend(Path(name).with_suffix('.fmb').name for name in changed.values())
+    mac.put('externals.sgo', sgo.write_depth_first(version, external))
+    mac.put('map.mapb', map_clone.clone_mapb(table.raw, changed))
+    scene[mac_key] = mac.build()
+    # Clone before computing the height fields: never alias a writable field
+    # between the battle, the airfield and the background copies.
+    old = scene[mad_key]
+    stripped = map_underlay.strip(old) if map_underlay.underlaid(old) else old
+    mad = map_clone.clone_mad(stripped, counts)
+    lookup = map_underlay.MapLookup.from_mac(scene[mac_key])
+    # The wide map's 20 km surround is one coarse mesh with its own collision, not ground to dig: a height field and
+    # 25 m cells over all of it would be a hundred times the battle's.
+    lookup.blocks = [block for block in lookup.blocks if block != steel_airfield.OUTER]
+    scene[mad_key] = map_underlay.underlay(mad, lookup)
+
+
+def mission_units(game):
+    """The object and weapon variants only this mission uses."""
+    return {**airfield_jets(game), **arsenal(game), f'OBJECT/{BASE.upper()}.SGO': outpost(game)}
+
+
 def private_map(game, source: Path, wide=False):
     """Bake the two AI sizes as one connected section each. Work on the
     installed custom plain without modifying the global map or its routing."""
@@ -639,7 +779,7 @@ def private_map(game, source: Path, wide=False):
     if not {PLAIN.lower() + suffix for suffix in ('_color.dds', '_normal.dds')} <= layers:
         raise ValueError('Missing colour or normal map for the plain')
     scene[f'MAP/{PLAIN}.RAB'] = mdb.rab_write(rab)
-    steel_airfield.overlay(scene, maps, PLAIN, wide)
+    field = steel_airfield.overlay(scene, maps, PLAIN, wide)
 
     def read_map(leaf):
         if f'MAP/{leaf}' in scene:
@@ -647,6 +787,10 @@ def private_map(game, source: Path, wide=False):
         local = source / leaf
         return local.read_bytes() if local.is_file() else maps.read_stock(leaf)
 
+    isolate_ground(scene, read_map, wide)
+    # After the copies: the field's tile must not share its plants with the open grassland's.
+    cleared = steel_airfield.clear_plants(scene, PLAIN, field)
+    print(f'{PLAIN}: plants under the airfield removed: {sum(cleared.values())}')
     # The installed source map may have been produced by an older plugin.
     # Derive destruction data from our own terrain, with this build's schema.
     data, _ = make_destruct_data.build(PLAIN, read_map, make_destruct_data.KIND_MOD,
@@ -676,4 +820,5 @@ def private_map(game, source: Path, wide=False):
         nvmd.verify_pair(data, meta)
         scene[f'MAP/{PLAIN}.{suffix}.HKT'] = data
         scene[f'MAP/{PLAIN}.{suffix}.NVMD'] = meta
+    scene.update(mission_units(game))
     return scene

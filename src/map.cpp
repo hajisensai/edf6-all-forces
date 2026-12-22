@@ -178,6 +178,7 @@ struct Game {
     Keys was;                   // the toggles as last read (a press is the edge)
     LARGE_INTEGER last;         // the last frame (dt)
     stepfresh::Step frameAt;    // the step of the owner's last frame
+    bool enemyMarks;
     ULONGLONG gatherAt;         // wall ms: the last gather (kGatherMs cadence)
     int count;
     MapUnit unit[kMapUnits];
@@ -508,8 +509,12 @@ void Gather(Game& g,const unsigned char* human) noexcept {
     const auto manager=At<void*>(image,kTeamManager);
     Hostile hostile{kHostileVtable,PosOf(body)};
     foeCount=0;
-    if(hostileOk && manager)reinterpret_cast<WalkFn>(image+kHostileWalk)(manager,team,&hostile);
-    else VisitEnemiesOf(team,&EnemyVisit,&hostile);
+    // This overlay has its own walk. The command picker and game radar remain live.
+    g.enemyMarks=MapEnemyMarks();
+    if(g.enemyMarks) {
+        if(hostileOk && manager)reinterpret_cast<WalkFn>(image+kHostileWalk)(manager,team,&hostile);
+        else VisitEnemiesOf(team,&EnemyVisit,&hostile);
+    }
     Enemies(g);
     if(walkOk && manager) {
         const mapmarks::Walks walks=mapmarks::WalksFor(team);
@@ -531,7 +536,7 @@ void Gather(Game& g,const unsigned char* human) noexcept {
         }
         ReleaseSRWLockShared(&markerLock);
     }
-    Locks(g);
+    if(g.enemyMarks)Locks(g);
     if(Cfg().debug && GetTickCount64()-g.loggedAt>=5000) {
         g.loggedAt=GetTickCount64();
         int air=0,empty=0;
@@ -777,7 +782,7 @@ bool Frame(unsigned char* human) noexcept {
     mapcam::Keep(v,bounds);   // the pan, the drag, the turn and the zoom and a unit centred: still over the map
     PumpPayloadUi(human);
     if(!game.watchCommander)placeCamera();
-    if(now-game.gatherAt>=kGatherMs){game.gatherAt=now;Gather(game,human);}
+    if(now-game.gatherAt>=kGatherMs || game.enemyMarks!=MapEnemyMarks()){game.gatherAt=now;Gather(game,human);}
     Publish(game,human,eye,look,commanding);
     if(game.watchCommander)ViewMapClip(false,0.0f,0.0f);
     else ViewMapClip(true,c.mapViewDistance,vec::Clamp(mapcam::Distance(v)*0.004f,0.5f,5.0f));
@@ -815,8 +820,11 @@ bool __fastcall MapHumanFrame(unsigned char* human) noexcept {
         // so they go on with every map shut, the player dead or watching (a vehicle's input ticks it too: crew.cpp).
         MapCommandQueueTick();
         if(!human || !human[kHumanPlayer] || !IsPlayer(human))return false;
-        CommanderFrame(human);   // the commander mode (commander.cpp): before Frame, which reads its map lock
+        const bool deploying=CombinedArmsHoldsKeys();
+        if(!deploying)CommanderFrame(human);   // the commander mode (commander.cpp): before Frame, which reads its map lock
         FrameTick();       // shared scene-clock anchor, including missions with no surviving vehicle
+        // The native no-pad branch also owns look and movement. Keep the confirmation frame.
+        if(deploying || CombinedArmsHoldsKeys())return true;
         TransportTick();   // the squads' transports (transport.cpp), after the deliveries that start them
         NpcRideAlongTick();   // the squads following a player in and out of its vehicle (ride_along.h)
         AirdropTick();     // the transport planes' containers (airdrop.cpp): held under them, let go over their points
@@ -1109,6 +1117,12 @@ bool PlayerMap(MapReadout* out) noexcept {
     if(fresh)*out=readout;
     ReleaseSRWLockShared(&lock);
     return fresh;
+}
+
+bool MapPointerInput(const unsigned char* human,float* dx,float* dy) noexcept {
+    if(!human || !InFront())return false;
+    if(!MouseDelta(human,dx,dy))*dx=*dy=0.f;
+    return true;
 }
 
 bool MapHoldsKeys() noexcept { return holds.load(std::memory_order_relaxed) || TvHoldsKeys() || CamcorderHoldsKeys() || CombinedArmsHoldsKeys(); }

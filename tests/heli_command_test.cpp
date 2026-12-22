@@ -47,6 +47,7 @@ void SuppressBump(bool) noexcept { MissingDependency(); }
 bool LastViewProj(float*) noexcept { MissingDependency();return false; }
 bool CameraRay(float*,float*) noexcept { MissingDependency();return false; }
 void SetObjectTeam(unsigned char*,std::int32_t) noexcept { MissingDependency(); }
+bool SteelTideActive() noexcept { return false; }   // combined_arms.cpp: no Steel Tide here
 bool IsJet(const void*) noexcept { MissingDependency();return false; }
 bool JetFliesItself(const void*) noexcept { MissingDependency();return false; }
 bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependency();return false; }

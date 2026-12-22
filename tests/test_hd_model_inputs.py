@@ -45,7 +45,7 @@ class ModelInputs(unittest.TestCase):
     def test_preserve_bc1_top_and_generate_mips(self):
         image = texfile.Image(4096, 32, bytearray((45, 90, 130, 255)) * (4096 * 32))
         source = texfile_accel.dxt1_dds(image)
-        encoded = land_battleship._encoded_albedo(SimpleNamespace(texture=source), None)
+        encoded = land_battleship._encoded_albedo(SimpleNamespace(texture=source))
         info = texfile.dds_info(encoded)
         self.assertEqual((info.width, info.height, info.mips), (4096, 32, 13))
         end = 128 + texfile.level_size(info, info.width, info.height)

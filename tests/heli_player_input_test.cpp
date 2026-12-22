@@ -95,6 +95,7 @@ void SetObjectTeam(unsigned char*,std::int32_t) noexcept { MissingDependency(); 
 // The plugin's jets: reached only by CheckDroneFrame's HeliFrame (testJets), unavailable elsewhere.
 bool testJets=false,testFliesItself=false;
 int jetFrames=0;
+bool SteelTideActive() noexcept { return false; }   // combined_arms.cpp: no Steel Tide here
 bool IsJet(const void*) noexcept { if(!testJets)MissingDependency();return testJets; }
 bool JetFliesItself(const void*) noexcept { if(!testJets)MissingDependency();return testFliesItself; }
 bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependency();return false; }

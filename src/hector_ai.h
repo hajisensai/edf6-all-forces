@@ -7,8 +7,8 @@
 //    fires. One: that arm. Both: if rand(2) == 0 or the two arms hold the same weapon class (typeid equal) both fire,
 //    otherwise one of them, chosen by another rand(2).
 //  - Back-off cycle: a counter starts at dwellBase + rand(dwellRand) frames and counts down only while the target is
-//    within `near` (150) units, by 2 a frame inside the stop radius (stopMin + rand * (stopMax - stopMin), drawn again
-//    every cycle) and by 1 outside it. At zero the Hector walks backward facing the target for retreatBase +
+//    within `near` (150) units horizontally, by 2 a frame inside the stop radius (stopMin + rand * (stopMax - stopMin),
+//    drawn again every cycle; measured in 3D, 0x223607..0x223634: a target high above it is not near) and by 1 outside it. At zero the Hector walks backward facing the target for retreatBase +
 //    rand(retreatRand) frames, then the cycle starts again. Inside `near` it walks up to the target in a straight line
 //    and stands inside the stop radius.
 //  - Speed (0x223470 / 0x2216F0): the walk command is the object's +0x278 (1.0, GameObjectBase's default, 0x28D0EF),
@@ -84,15 +84,15 @@ inline Cycle Begin(const Config& c,Rng& rng) noexcept {
     return y;
 }
 
-// One frame with the target `dist` away (horizontal). Returns what changed.
-inline Event Step(Cycle& y,const Config& c,Rng& rng,float dist) noexcept {
+// One frame with the target `dist` away horizontally and `reach` away in 3D. Returns what changed.
+inline Event Step(Cycle& y,const Config& c,Rng& rng,float dist,float reach) noexcept {
     if(y.phase==Phase::Retreat) {
         if(--y.retreatLeft>0)return Event::None;
         y=Begin(c,rng);
         return Event::BackoffEnd;
     }
     if(dist>=c.closeIn)return Event::None;
-    y.counter-=dist<y.stopRadius ? 2.0f : 1.0f;
+    y.counter-=reach<y.stopRadius ? 2.0f : 1.0f;
     if(y.counter>0.0f)return Event::None;
     y.phase=Phase::Retreat;
     y.retreatLeft=Roll(c.retreatBase,c.retreatRand,rng);
@@ -106,7 +106,8 @@ constexpr float kRetreatSpeed=kWalkSpeed;  // 4.1 0x2238BB: -1 x the same comman
 // heading is the target itself (its position minus the Hector's; 4.1 has no route), the body turns to it
 // (clamp(10 x angle, -1, 1) x 0.03 rad a frame: EDF6's FaceTarget with limit 0.1 x TurnSpeed 0.3) and the walk command
 // is along the body's own facing only (+0x338, the local z: forward 1, backing off -1 while still facing the
-// target, 0 inside the stop radius). It never walks sideways. EDF6's Berserker in a fight (its follow state 0x34D890)
+// target, 0 inside the stop radius, where 4.1 stops turning too, 0x223649 / 0x2237F9; here it keeps facing the target).
+// It never walks sideways. EDF6's Berserker in a fight (its follow state 0x34D890)
 // faces the target but walks to a point beside it (0x3408D0: a slot plus the target's lead), so the legs walk forward
 // while the body slides up to 90 degrees sideways (2026-10-18 M113: 43 % of the walking frames over 11 degrees off).
 // `takeover` false (no target): the game's own walk. `retreat`: walk backward. `go` false: stand. `speed`: MoveTo's
@@ -118,13 +119,12 @@ struct Walk {
     float speed=kWalkSpeed;
 };
 
-inline Walk Steer(const Cycle& y,const Config& c,float dist,bool haveTarget=true) noexcept {
+inline Walk Steer(const Cycle& y,float reach,bool haveTarget=true) noexcept {
     Walk w;
     if(!haveTarget)return w;
     w.takeover=true;
     if(y.phase==Phase::Retreat) { w.retreat=true; w.speed=kRetreatSpeed; return w; }
-    if(dist>=c.closeIn)return w;
-    w.go=dist>y.stopRadius;
+    w.go=reach>y.stopRadius;
     w.speed=w.go ? kWalkSpeed : 0.0f;
     return w;
 }

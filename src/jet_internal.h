@@ -643,6 +643,7 @@ struct Sortie {
     float mark[3]{};
     sortie::Sweep sweep{};
 };
+constexpr int kNpcStores=16; // native holder limit, independent of player loadouts
 struct Jet {
     fixedwing::Solver flightSolver{};
     ObjRef ref;              // the vehicle: address and weak-this control block, on which a weak reference is
@@ -678,6 +679,9 @@ struct Jet {
     bool farOff;             // its render node is not the one FarRender knows: far rendering left alone
     Motion m;
     Aim t;
+    struct Cell { const void* weapon{}; ULONGLONG ready{}; int pending{}; };
+    Cell cells[kNpcStores]{};
+    ULONGLONG nextCell{};
     Surfaces surf;           // its elevons, or a carrier's thrusters (Elevons, Thrusters)
     CarrierState carrier;
     DroneState drone;
@@ -960,7 +964,8 @@ struct Arms {
     std::int32_t guns,missiles,locked,bombs;
     bool hasGun,hasMissile,hasRocket;   // hasRocket: a rocket store (StoreRole::rocket), spent or not
     bool gunHeld;   // a gun's native weapon update actually latched its trigger on the last frame
-    Store stores[kMostStores];
+    Store stores[kNpcStores];
+    const void* sweepLock[kNpcStores]{};  // first live enemy locked by each air store on this sweep frame
     int storeCount,pick;     // pick: the missile store PickStore chose (-1: none, or no stores: the stock fire byte)
     int rocket;              // the rocket store with rounds left (StoreRole::rocket), or -1
 };
@@ -983,7 +988,8 @@ inline float GunReach(const Kind& k,const Arms& a) noexcept { return a.gunRange<
 // The missile for the target: of the stores of its kind (air-to-air at a flyer, else air-to-ground) with rounds,
 // prefer a native lock in range, then the shortest store reaching beyond `dist`,
 // else the longest. The arms' missile counts become that store's.
-void PickStore(Arms& a,bool flyer,float dist) noexcept;
+// During an air sweep an in-range store already locked on sweepTarget takes precedence.
+void PickStore(Arms& a,bool flyer,float dist,const void* sweepTarget=nullptr) noexcept;
 // The distance a jet fires its missiles from: its role's standoff, within what its missile locks (0: never).
 inline float MissileReach(const Kind& k,const Arms& a) noexcept {
     return k.missileRange<a.missileRange ? k.missileRange : a.missileRange;
@@ -991,7 +997,7 @@ inline float MissileReach(const Kind& k,const Arms& a) noexcept {
 void Lead(const float* from,const float* aim,const float* tv,const Arms& a,float* out) noexcept;
 // The target as the role prefers among the enemies within `range` of `anchor` (the current one counting nearer):
 // j.t gets it and its motion, or none.
-void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,float range,float dt,ULONGLONG ms) noexcept;
+void PickTarget(Jet& j,unsigned char* v,const float* pos,const float* anchor,float range,float dt,ULONGLONG ms,const Arms* sweepArms=nullptr) noexcept;
 // The guns' and missiles' attack (Weapon::guns, with a target): `want`, `speed`; whether the guns and the
 // missile may fire this frame.
 void Attack(Jet& j,const Arms& arms,const float* pos,const float* nose,const float* lead,float height,ULONGLONG ms,float* want,float* speed,

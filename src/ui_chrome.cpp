@@ -1,6 +1,7 @@
 // The plugin screens' chrome: ui_chrome.h. EDF.dll TimeDateStamp 0x678CCB46 RVAs; the RE is
 // docs/worldmap-select-re.md §11.3.
 #include "ui_chrome.h"
+#include "ui_fit.h"
 
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -119,8 +120,9 @@ void DrawTopBar(const Canvas& c,const wchar_t* title,const wchar_t* subtitle,con
 
 void DrawBottomBar(const Canvas& c,const Key* keys,int count) noexcept {
     const uiskin::Palette pal=uiskin::PaletteOf(c.set);
-    c.paint.Rect(0.f,kFootTop,kWidth,kHeight,pal.footBase);
-    c.paint.Rect(0.f,kFootTop,kWidth,kFootTop+kFootEdgeWidth,pal.footEdge);
+    // across the whole viewport, wherever the design space lies in it (ui_fit.h)
+    c.paint.Rect(-uifit::kBleed,kFootTop,kWidth+uifit::kBleed,kHeight+uifit::kBleed,pal.footBase);
+    c.paint.Rect(-uifit::kBleed,kFootTop,kWidth+uifit::kBleed,kFootTop+kFootEdgeWidth,pal.footEdge);
     if(!keys || count<=0)return;
     if(count>kMostKeys)count=kMostKeys;
     Measured measured[kMostKeys]{};

@@ -67,6 +67,22 @@ inline float UnitCullSq(float stockSq,float newFar) noexcept {
     return wantSq>stockSq ? wantSq : stockSq;
 }
 
+// Trees an FMB grows (MapObject_Tree) draw through TreeRenderer_Billboard: past the .trb's last LOD (100-180 m) only a
+// camera-facing card is left, and past the .trb's far distance (1000 m for a tree, 400 for a bush, 80 for a shrub)
+// nothing at all; the MapTreeMgr block that holds them is cut at 1050 m besides (0x176E6C). With the ground drawn for
+// kilometres the woods ended in a circle around the camera. The card is one instance of a shared draw, so keep it until
+// it is about a pixel and a half high (1080 lines, 60 degrees: height / distance * 935).
+constexpr float kTreeCardReach=600.0f;  // metres of distance per metre of card height
+constexpr float kTreeBlockSlack=50.0f;  // the stock block's 1050 m over its trees' 1000 m
+inline float TreeCullFar(float stockFar,float cardHeight,float wantView) noexcept {
+    if(!(wantView>kStockClipBase) || !std::isfinite(stockFar) || !(stockFar>0.0f) ||
+       !std::isfinite(cardHeight) || !(cardHeight>0.0f))return stockFar;
+    float reach=cardHeight*kTreeCardReach;
+    if(reach>wantView)reach=wantView;
+    if(reach>kBuildingCullCap)reach=kBuildingCullCap;
+    return reach>stockFar ? reach : stockFar;
+}
+
 // 0x11B28C0 scales distance checks by tan(fov/2)/tan(baseFov/2). Wide-angle cameras (e.g. mechs/Barga, fovScale > 1)
 // inflate effective distance and prematurely cull distant buildings. Keep zoom-in (< 1) intact and clamp wide-angle
 // (> 1) to 1.0 when extended view distance is enabled.

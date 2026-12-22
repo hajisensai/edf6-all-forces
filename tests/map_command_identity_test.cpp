@@ -178,6 +178,15 @@ int main() {
     unsigned char object[0x100]{},control[1]{},replacement[1]{};
     Put<const void*>(object,kSelfCtrl,control);
     static Game g;g=kNewGame;g.count=1;g.list[0]=Entry{CommandUnit{object,"NPC",{},false,{},false,nullptr},Owner::squad};
+    const float legendRect[4]={100.f,100.f,400.f,130.f};
+    MapCommandLegendButton(legendRect,250.f);
+    const auto fold=UiAt(view,130.f,115.f),marks=UiAt(view,320.f,115.f);
+    Check(!MapEnemyMarks() && !SameUi(fold,marks),"enemy marks off, two independent controls");
+    UiClick(g,marks,false);
+    Check(MapEnemyMarks() && !MapLegendOpen(),"enemy markers enabled without folding legend");
+    UiClick(g,marks,false);
+    Check(!MapEnemyMarks(),"enemy markers disabled again");
+    MapCommandLegendButton(nullptr);
     const void* ids[]={object};g.sel.Add(object);RememberSelection(g);
     KeepSelection(g,ids);Check(g.sel.Has(object),"live selected identity retained");
     Put<const void*>(object,kSelfCtrl,replacement);

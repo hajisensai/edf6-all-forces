@@ -66,7 +66,7 @@ enum class StateStream : std::uint32_t {
     auraVehicles=6,    // the aura trucks' standing auras, the host's (object 0, aura.cpp)
     runeBlade=7,       // a Rune Blade's ether gauge, its own machine's (object: its player slot, runeblade.cpp)
     fortressAA=10,    // latest aircraft samples from the host
-    disc=9,            // AFCD: offer, accept and four interleaved audio packet keys
+    disc=9,            // AFCD: offer, accept and disc_wire::kSoundKeys interleaved audio packet keys
     blackholeKeep=8,   // the black hole call: a playing show's keep (object: its show slot, < blackhole::kMaxShows)
     subSnapshot=11,    // the submarine drones: the host's whole table (object 0, sub_support_net.cpp)
 };

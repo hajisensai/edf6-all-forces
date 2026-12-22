@@ -73,4 +73,7 @@ def convert(rel: str, data: bytes, map_part: bool = False) -> bytes:
         return mdb_legacy.mdb_from_legacy(data, map_part=map_part)
     if ext == '.CAS':
         return _cas(data)
+    if ext == '.CANM':
+        import cas_legacy
+        return cas_legacy.canm_from_legacy(data)
     raise ValueError(f'{rel}: no converter for {ext} files')

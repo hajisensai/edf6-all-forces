@@ -1,7 +1,6 @@
-// 整备的「载具 / 机甲」抽屉（src/hardpoint_view_logic.h，设计稿 Vehicle.dc.html）：从出击准备的载具卡打开，分组列表
-// （机甲提到最前、不再在「我召唤的」里）、LB RB 跳分组、进挂点改值、＋添加挂架 / 移除、载重条，3D 面板的洞与挂点图的说明
-// （机甲按位置示意、战机列在右边、坦克不画在模型上），关抽屉时一次写入（拒绝时留着改动并说原因），联机房间的禁用标记，
-// 以及随机按键下光标总在有效位置、画面装得下。
+// 整备 › 载具（src/hardpoint_view_logic.h）：分组列表（自定义载具在最前）、A / D 跳分组、进挂点打开可换清单并装上、改挂载量、
+// 添加 / 复制 / 移除挂架、载重条，图上的标注能点，清单里没有拥有的载具写明原因，离开时一次写入（拒绝时留着改动并说原因），
+// 联机房间的禁用标记，以及随机按键下光标总在有效位置、画面装得下。
 #include "../src/hardpoint_view_logic.h"
 #include "../src/room_dialog_logic.h"
 #include <cstdio>
@@ -18,6 +17,7 @@ namespace rm=crew::roommenu;
 namespace sp=crew::supportpages;
 namespace hv=crew::supportpages::hardpointview;
 namespace skin=crew::armory::skin;
+namespace ui=crew::armory::ui;
 using hudtext::Tx;
 
 int checks=0;
@@ -48,7 +48,6 @@ rm::Menu loaded;
 
 struct Rig {
     sp::VehicleEdit page;
-    hv::VehicleCards cards;
     hv::HardpointView view;
     FakeClasses classes;
     nav::Hub hub;
@@ -67,12 +66,10 @@ struct Rig {
         saves=savedItems=0;refuse=false;
         page.Bind(&model);
         view.Attach(&page,true);
-        cards.Attach(&page);hub.cards[nav::kVehicles]=&cards;
         hub.views[nav::kVehicles]=&view;
-        hub.classes=&classes;hub.preview=true;
+        hub.classes=&classes;hub.lobby=true;
         ps.count=1;ps.current=0;
-        for(int k=0;k<nav::kHintCount;++k)hw.hint[k]=L"hint";
-        nav::Open(h,ar::Input{},hub);
+        nav::Open(h,ar::Input{},hub,nav::kVehicles);
     }
     nav::HubEffects Frame() { return nav::Step(h,hub,ps,w,hw,in); }
     nav::HubEffects Tap(int k) {
@@ -88,9 +85,14 @@ struct Rig {
         Tap(ar::kMouseLeft);
         in.pointer=false;
     }
-    void OpenDrawer(int card=0) {
-        h.section=nav::kVehicleCards;h.index[nav::kVehicleCards]=card;
-        Tap(ar::kConfirm);
+    void At(int row) { view.Open(row,0); }
+    // Item `kind` (the first) of the vehicle on show, under the cursor.
+    bool Item(sp::It kind) {
+        At(view.At().row);
+        Tap(ar::kRight);
+        for(int i=0;i<page.Items(view.At());++i)
+            if(sp::VehicleEdit::ItemOf(Unit(),i).kind==kind){while(view.At().item<i)Tap(ar::kDown);return true;}
+        return false;
     }
     const rm::Unit& Unit() const { return *page.UnitOfRow(view.At().row); }
     ar::View& Built() {
@@ -115,19 +117,6 @@ bool Jet(const rm::Unit& u) { return !rm::IsCrewUnit(u) && !rm::IsMech(u) && !rm
 bool Mech(const rm::Unit& u) { return rm::IsMech(u); }
 bool Tank(const rm::Unit& u) { return !rm::IsCrewUnit(u) && rm::IsTank(u); }
 
-void Opening() {
-    Rig r;
-    Check(r.page.Rows()>0,"the default units have vehicles");
-    r.OpenDrawer();
-    Check(r.h.drawer==nav::kVehicles,"a vehicle card opens the vehicle drawer");
-    Check(r.view.At().row==0 && r.view.Region()==0,"on the card's vehicle, in the list");
-    ar::View& v=r.Built();
-    Check(v.open && Said(v,L"\x673A\x7532\x4E0E\x81EA\x5B9A\x4E49\x8F7D\x5177"),"the assembly vehicle sub-bar");
-    r.h.drawer=-1;
-    r.OpenDrawer(2);
-    Check(r.view.At().row==2,"another card: its vehicle");
-}
-
 void Groups() {
     Rig r;
     const auto& l=r.view.List();
@@ -144,16 +133,15 @@ void Groups() {
     }
     Check(rows==r.page.Rows(),"every vehicle listed once");
     Check(headers>=3,"mech, own, jets and more");
-    // LB RB jump between groups
-    r.OpenDrawer(l[1].row);
-    Check(r.view.At().row==l[1].row,"on the mech");
-    r.Tap(ar::kTabNext);
+    // A / D jump between groups
+    r.At(l[1].row);
+    r.Tap(ar::kAltNext);
     int nextHeader=1;
     while(nextHeader<n && l[nextHeader].row>=0)++nextHeader;
     Check(nextHeader+1<n && l[nextHeader].group==hv::kGroupJets && r.view.At().row==l[nextHeader+1].row,
-          "RB skips the empty own group and selects the first jet");
-    r.Tap(ar::kTabPrev);
-    Check(r.view.At().row==l[1].row,"LB: back to the mech");
+          "D skips the empty own group and selects the first jet");
+    r.Tap(ar::kAltPrev);
+    Check(r.view.At().row==l[1].row,"A: back to the mech");
     // down walks the list's order (kGroupMech promotes OWN_MECH, OWN_GROUND, OWN_CRAWLER together)
     r.Tap(ar::kDown);
     int nextLine=2;
@@ -165,17 +153,17 @@ void LargeCatalog() {
     std::vector<rm::UnitSpec> specs(90,{L"TEST_CREW",L"Crew",0,true});
     specs.push_back({L"OWN_MECH",L"Mech",0,false});
     Rig r(true,false,specs.data(),static_cast<int>(specs.size()));
-    Check(r.cards.Count(0)==91,"all 91 cards survive menu and editor binding");
+    Check(r.page.Rows()==91,"all 91 vehicles survive menu and editor binding");
     const auto& lines=r.view.List();
     Check(lines.size()==93 && lines[1].row==90 && lines.back().row==89,"late mech is promoted and the final crew is listed");
-    r.OpenDrawer(90);
-    Check(rm::IsMech(r.Unit()),"the card past row 56 opens the mech");
-    r.in.pointer=true;r.in.x=100;r.in.y=240;r.in.wheel=-2;
+    r.At(90);
+    Check(rm::IsMech(r.Unit()),"the vehicle past row 56 opens the mech");
+    r.in.pointer=true;r.in.x=ui::kList.x0+40.f;r.in.y=ui::kList.y0+60.f;r.in.wheel=-2;
     r.Frame();
     r.in.wheel=0;r.Frame();
     Check(r.view.Top()==2 && r.view.At().row==90,"scrolling the list persists without changing the model");
     r.in.pointer=false;
-    r.Tap(ar::kTabNext);
+    r.Tap(ar::kAltNext);
     Check(r.view.At().row==0,"the next group starts on the first crew");
     r.view.Open(88,0);
     r.Tap(ar::kDown);
@@ -195,178 +183,135 @@ void EditPylons() {
     Rig r;
     const int jet=r.RowWhere(&Jet);
     Check(jet>=0,"a jet");
-    r.OpenDrawer(jet);
-    r.view.Open(jet,0);
-    Check(r.view.At().row==jet,"on the jet");
-    // into its items: down to ＋添加挂架
-    r.Tap(ar::kRight);
-    Check(r.view.Region()==1,"right: its hardpoints");
-    const int items=r.page.Items(r.view.At());
-    int add=-1;
-    for(int i=0;i<items;++i)if(sp::VehicleEdit::ItemOf(r.Unit(),i).kind==sp::It::addPylon)add=i;
-    Check(add>=0,"＋添加挂架 listed");
-    for(int i=0;i<add;++i)r.Tap(ar::kDown);
-    Check(r.view.At().item==add,"on ＋添加挂架");
-    const int before=r.Unit().vehicle.count;
+    r.At(jet);
+    Check(r.Unit().vehicle.On() && r.Unit().vehicle.count>0 && !rm::UnitChanged(r.Unit()),"never set: it carries its default");
+    // a pylon opened: everything it can hold, picked, the list still open
+    Check(r.Item(sp::It::pylon),"its pylons listed");
     r.Tap(ar::kConfirm);
-    Check(r.Unit().vehicle.count==before+1,"A adds a pylon");
+    Check(r.view.Region()==2 && r.view.Picks().size()>1,"A on a pylon: what it can hold");
+    const auto store=r.Unit().vehicle.store[0];
+    const int at=r.view.PickAt();
+    bool moved=false;
+    for(int d:{ar::kDown,ar::kUp,ar::kUp}){
+        if(moved)break;
+        r.Tap(d);
+        if(r.view.PickAt()<1)continue;
+        const auto& c=r.view.Picks()[static_cast<std::size_t>(r.view.PickAt()-1)];
+        if(!c.usable || c.current)continue;
+        r.Tap(ar::kConfirm);
+        moved=r.Unit().vehicle.store[0]!=store;
+    }
+    Check(moved && r.view.Region()==2 && at>=1,"A on another: hung, the list stays");
     Check(rm::UnitChanged(r.Unit()),"the jet changed");
-    ar::View& v=r.Built();
-    Check(Said(v,hudtext::Tr(Tx::armoryUnitChanged)),"已改 shown");
     wchar_t load[ar::kTextMost];
     sp::detail::Put(load,hudtext::Tr(Tx::armoryHpLoad),rm::UnitMassKg(r.Unit()),rm::UnitBudgetKg(r.Unit()));
-    Check(rm::UnitBudgetKg(r.Unit())<=0 || Said(v,load),"the payload bar says mass / budget");
-    // the new pylon: its fields, change the store, 移除
-    int pylon=-1;
-    for(int i=0;i<r.page.Items(r.view.At());++i){
-        const sp::ItemRef it=sp::VehicleEdit::ItemOf(r.Unit(),i);
-        if(it.kind==sp::It::pylon && it.row==r.Unit().vehicle.count)pylon=i;
-    }
-    Check(pylon>=0,"the new pylon listed");
-    r.view.Open(jet,0);
-    r.Tap(ar::kRight);
-    for(int i=0;i<pylon;++i)r.Tap(ar::kDown);
-    r.Tap(ar::kConfirm);
-    Check(r.view.Region()==2 && r.view.At().field==0,"A on a pylon: its fields");
-    const auto store=r.Unit().vehicle.store[r.Unit().vehicle.count-1];
-    r.Tap(ar::kRight);
-    Check(r.Unit().vehicle.store[r.Unit().vehicle.count-1]!=store,"right changes its store");
-    const int fields=r.page.Fields(r.view.At());
-    for(int i=0;i<fields;++i)r.Tap(ar::kDown);
+    Check(rm::UnitBudgetKg(r.Unit())<=0 || Said(r.Built(),load),"the payload bar says mass / budget");
+    // removed, down to none: kept as emptied, not taken for never set
     const int had=r.Unit().vehicle.count;
+    r.Click(hv::geo::kRemove);
+    Check(r.Unit().vehicle.count==had-1 && r.view.Region()==1,"移除: gone, back on the items");
+    while(r.Unit().vehicle.count>0){Check(r.Item(sp::It::pylon),"a pylon left");r.Tap(ar::kDelete);}
+    Check(r.Unit().vehicle.On(),"emptied by hand: still a loadout of its own");
+    Check(r.Item(sp::It::addPylon),"添加挂架 listed");
     r.Tap(ar::kConfirm);
-    Check(r.Unit().vehicle.count==had-1,"移除 removes it");
-    Check(r.view.Region()>=1 && r.view.At().item<r.page.Items(r.view.At()),"the cursor kept on an item");
-    // B: fields → items → list → closed, the batch written once
-    for(int i=0;i<3 && r.h.drawer==nav::kVehicles;++i)r.Tap(ar::kCancel);
-    Check(r.h.drawer<0,"B walks back and closes the drawer");
-    Check(saves==1 && savedItems>0 && !r.page.Pending(),"closing writes the edits once");
+    Check(r.Unit().vehicle.count==1,"A adds a pylon");
+    Check(r.Item(sp::It::reset),"恢复默认 listed once changed");
+    r.Tap(ar::kConfirm);
+    Check(r.Unit().vehicle.count>0 && !rm::UnitChanged(r.Unit()),"恢复默认: the default loadout again");
+    // left with edits: written once
+    Check(r.Item(sp::It::pylon),"a pylon");
+    r.Tap(ar::kDelete);
+    for(int i=0;i<4 && r.h.screen.open;++i)r.Tap(ar::kCancel);
+    Check(!r.h.screen.open && saves==1 && savedItems>0 && !r.page.Pending(),"B walks back; leaving writes once");
 }
 
 void RefusedSave() {
     Rig r;
-    const int jet=r.RowWhere(&Jet);
-    r.OpenDrawer(jet);
-    r.view.Open(jet,0);
-    r.Tap(ar::kRight);
-    for(int i=0;i<r.page.Items(r.view.At());++i)
-        if(sp::VehicleEdit::ItemOf(r.Unit(),i).kind==sp::It::addPylon){
-            while(r.view.At().item<i)r.Tap(ar::kDown);
-            break;
-        }
-    r.Tap(ar::kConfirm);
+    r.At(r.RowWhere(&Jet));
+    Check(r.Item(sp::It::pylon),"a pylon");
+    r.Tap(ar::kDelete);
     Check(r.page.Pending(),"an edit pending");
     refuse=true;
+    r.At(r.view.At().row);
     r.Tap(ar::kCancel);
-    r.Tap(ar::kCancel);
-    Check(r.h.drawer==nav::kVehicles && r.page.Pending(),"refused: the drawer stays, the edits kept");
-    ar::View& v=r.Built();
-    Check(Said(v,L"disk full"),"the note says why");
+    Check(r.h.screen.open && r.page.Pending() && Said(r.Built(),L"disk full"),"refused: the page stays, the edits kept, said why");
     refuse=false;
     r.Tap(ar::kCancel);
-    Check(r.h.drawer<0 && !r.page.Pending(),"then it closes and writes");
+    Check(!r.h.screen.open && !r.page.Pending(),"then it closes and writes");
 }
 
-// The ground vehicle and the crawler: own summons (not promoted like the mech), eight items once explicit, no callout boxes,
-// no payload bar.
-void GroundBodies() {
-    for(const wchar_t* key:{L"OWN_GROUND",L"OWN_CRAWLER"}) {
-        Rig r;
-        int row=-1;
-        for(int i=0;i<r.page.Rows();++i)if(r.page.UnitOfRow(i)->key && !std::wcscmp(r.page.UnitOfRow(i)->key,key))row=i;
-        Check(row>=0,"the body is listed");
-        if(row<0)continue;
-        Check(hv::GroupOf(*r.page.UnitOfRow(row))==hv::kGroupMech && rm::IsGround(*r.page.UnitOfRow(row)),
-              "custom parts ground/crawler promoted alongside mech");
-        r.OpenDrawer(row);
-        if(!r.Unit().vehicle.On()){
-            r.Tap(ar::kRight);
-            r.Tap(ar::kConfirm);
-        }
-        Check(r.Unit().vehicle.On() && sp::VehicleEdit::ItemOf(r.Unit(),0).kind==sp::It::mech,"its slots made explicit");
-        const auto previousLang=hudtext::InUse();
-        hudtext::Use(hudtext::Lang::zhCN);
-        const wchar_t* equipment=crew::roomdialog::PartsEquipmentName(r.Unit().body);
-        Check(equipment && std::wcscmp(equipment,r.Unit().body==crew::VehicleBody::ground ?
-              L"自定义·地面载具" : L"自定义·深渊爬行战车")==0,"equipment is named by the loadout category");
-        hudtext::Use(previousLang);
-        sp::CalloutSpot s[sp::kCalloutSpotsMost];
-        Check(sp::CalloutSpots(model.env,r.Unit(),r.view.Hole(nullptr),s,hv::geo::kHole)==0,"no callouts on the model");
-        ar::View& v=r.Built();
-        Check(Said(v,crew::roomdialog::PartsRowName(r.Unit().body,rm::kPartsRowHull)),"the drawer lists the hull row");
-    }
-}
-
-void Captions() {
-    {
-        Rig r(false);
-        r.OpenDrawer();
-        Check(!r.view.Hole(nullptr),"preview off: no hole");
-        Check(Said(r.Built(),hudtext::Tr(Tx::spPreviewOff)),"preview off: said");
-    }
+// Every parts build (the mech, the ground vehicle, the crawler): each slot listed opens onto something to fit.
+void PartsBuilds() {
+    int seen=0;
     Rig r;
-    r.OpenDrawer(r.RowWhere(&Mech));
-    Check(rm::IsMech(r.Unit()),"on the mech");
-    if(!r.Unit().vehicle.On()){
-        r.Tap(ar::kRight);
-        Check(sp::VehicleEdit::ItemOf(r.Unit(),0).kind==sp::It::stock,"a stock mech: its stock line first");
-        r.Tap(ar::kConfirm);
-        Check(r.Unit().vehicle.On() && sp::VehicleEdit::ItemOf(r.Unit(),0).kind==sp::It::mech,"A: its slots made explicit");
+    for(int row=0;row<r.page.Rows();++row){
+        if(!rm::IsParts(*r.page.UnitOfRow(row)))continue;
+        ++seen;
+        r.At(row);
+        Check(hv::GroupOf(r.Unit())==hv::kGroupMech && r.Unit().vehicle.On(),"in the first group, with its default parts");
+        const int items=r.page.Items(r.view.At());
+        int slots=0,choices=0;
+        for(int i=0;i<items;++i){
+            if(sp::VehicleEdit::ItemOf(r.Unit(),i).kind!=sp::It::mech)continue;
+            ++slots;
+            r.At(row);
+            r.Tap(ar::kRight);
+            while(r.view.At().item<i)r.Tap(ar::kDown);
+            r.Tap(ar::kConfirm);
+            Check(r.view.Region()==2 && !r.view.Picks().empty(),"a slot listed can be opened and has a choice");
+            if(r.view.Picks().size()>1)++choices;
+        }
+        Check(slots>1 && choices>=slots-1,"nearly every slot has more than what it wears");
+        r.Built();
     }
-    const bool shown=r.view.Hole(nullptr);
+    Check(seen==3,"the mech, the ground vehicle and the crawler");
+}
+
+void Callouts() {
+    Rig off(false);
+    Check(!off.view.Hole(nullptr) && Said(off.Built(),hudtext::Tr(Tx::spPreviewOff)),"preview off: no hole, said");
+    Rig r;
+    r.At(r.RowWhere(&Mech));
+    const skin::Rect area=r.view.View().area;
     sp::CalloutSpot s[sp::kCalloutSpotsMost];
-    const int spots=sp::CalloutSpots(model.env,r.Unit(),shown,s,hv::geo::kHole);
-    bool anchored=spots>0;
-    for(int k=0;k<spots;++k){
-        anchored=anchored && s[k].anchored;
-        Check(s[k].box.x0>=hv::geo::kHole.x0 && s[k].box.x1<=hv::geo::kHole.x1 && s[k].box.y0>=hv::geo::kHole.y0 &&
-              s[k].box.y1<=hv::geo::kHole.y1,"a callout inside the drawer's 3D panel");
-    }
-    ar::View& v=r.Built();
-    if(!shown)Check(Said(v,hudtext::Tr(Tx::armoryHpNoModel)) || Said(v,hudtext::Tr(Tx::spNotGenerated)),"no model: said");
-    else if(spots>0)Check(Said(v,hudtext::Tr(anchored ? Tx::armoryHpOnModel : Tx::armoryHpSchematic)),
-                          "the mech's map: on the model or by place, said which");
+    const int spots=sp::CalloutSpots(model.env,r.Unit(),r.view.Hole(nullptr),s,area);
     Check(spots>0,"the mech's slots have callouts");
-    // a click on a callout picks its item
-    if(spots>0){
-        r.Click(s[spots-1].box);
-        Check(r.view.Region()==1 && r.view.At().item==s[spots-1].item,"a click on a callout picks its slot");
+    for(int k=0;k<spots;++k){
+        Check(s[k].box.x0>=area.x0 && s[k].box.x1<=area.x1 && s[k].box.y0>=area.y0 && s[k].box.y1<=area.y1,"a callout inside the view");
+        for(int j=0;j<k;++j)
+            Check(s[k].box.x0>=s[j].box.x1 || s[k].box.x1<=s[j].box.x0 || s[k].box.y0>=s[j].box.y1 || s[k].box.y1<=s[j].box.y0,"callouts apart");
     }
-    // the mech has no payload bar; a tank's pylons are said to be off the model
-    const int tank=r.RowWhere(&Tank);
-    if(tank>=0){
-        r.view.Open(tank,0);
-        Check(sp::CalloutSpots(model.env,r.Unit(),true,s,hv::geo::kHole)==0,"a tank: no callouts");
-    }
+    r.Click(s[spots-1].box);
+    Check(r.view.Region()==2 && sp::VehicleEdit::ItemOf(r.Unit(),r.view.At().item).row==s[spots-1].row,"a click on one opens its slot");
+    r.At(r.RowWhere(&Tank));
+    Check(sp::CalloutSpots(model.env,r.Unit(),true,s,r.view.View().area)==0,"a tank: none");
 }
 
 void OnlineRule() {
     Rig r(true,true);
     model.env.rulesKnown=true;
     model.env.rule[r.page.UnitIndex(0)]=sp::HostRule{true,false,120,3000};
-    r.OpenDrawer();
     Check(Said(r.Built(),hudtext::Tr(Tx::armoryUnitDisabled)),"online: the host's refusal shown");
 }
 
 void Fuzz() {
     Rig r;
-    r.OpenDrawer();
     std::mt19937 rng(7);
-    const int keys[]={ar::kUp,ar::kDown,ar::kLeft,ar::kRight,ar::kConfirm,ar::kCancel,ar::kTabNext,ar::kTabPrev,
+    const int keys[]={ar::kUp,ar::kDown,ar::kLeft,ar::kRight,ar::kConfirm,ar::kCancel,ar::kDelete,ar::kAltNext,
                       ar::kSubNext,ar::kSubPrev,ar::kMouseLeft,ar::kKeyW,ar::kKeyS};
     for(int i=0;i<3000;++i){
-        if(r.h.drawer<0){r.OpenDrawer(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows())));continue;}
+        if(!r.h.screen.open){nav::Open(r.h,ar::Input{},r.hub,nav::kVehicles);r.At(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows())));continue;}
         const int k=keys[rng()%std::size(keys)];
         r.in.pointer=(rng()%3)==0;
         r.in.x=static_cast<float>(rng()%1920);r.in.y=static_cast<float>(rng()%1080);
         r.in.wheel=(rng()%9)==0 ? static_cast<int>(rng()%3)-1 : 0;
         r.Tap(k);
         r.in.wheel=0;
-        if(r.h.drawer!=nav::kVehicles)continue;
+        if(!r.h.screen.open)continue;
         const ar::Pos p=r.view.At();
         Check(p.row>=0 && p.row<r.page.Rows(),"the cursor on a vehicle");
         Check(p.item>=0 && p.item<r.page.Items(p),"the cursor on an item");
-        Check(r.view.Region()<2 || (p.field>=0 && p.field<r.page.Fields(p)),"in the fields only on a field");
+        Check(r.view.Region()<2 || (r.view.PickAt()>=0 && r.view.PickTop()>=0),"in an open item, a row of it");
         const rm::Unit& u=r.Unit();
         Check(!u.vehicle.On() || u.vehicle.count<=crew::kPylonsMost,"never past the pylons");
         ar::View& v=r.Built();
@@ -377,13 +322,12 @@ void Fuzz() {
 
 int main() {
     i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts; the game default is en
-    Opening();
     Groups();
     LargeCatalog();
     EditPylons();
     RefusedSave();
-    Captions();
-    GroundBodies();
+    PartsBuilds();
+    Callouts();
     OnlineRule();
     Fuzz();
     std::printf("hardpoint_view_logic_test: %d checks ok\n",checks);

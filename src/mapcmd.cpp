@@ -208,6 +208,7 @@ std::atomic<int> pvpPadSelection{-1};
 std::atomic<bool> placeHoldsPad{false};   // MapPlaceHoldsPad
 std::atomic<bool> armedHoldsPad{false};   // MapPlaceHoldsPad too: a point armed (Q F R U T), the pad's A its click, B off
 std::atomic<bool> pvpOpen{false};         // MapPvpOpen: the PVP panel unfolded by a click on its title
+std::atomic<bool> showEnemyMarks{false};
 std::atomic<bool> legendOpen{false};      // MapLegendOpen: the legend unfolded by a click on its title
 std::atomic<bool> boxingNow{false};
 std::atomic<bool> pointerCaptured{false};
@@ -228,7 +229,7 @@ struct View {
     bool enemyVisible=false;int enemies=0;mapbtn::Rect enemy[kMapEnemyItems]{};int enemyCode[kMapEnemyItems]{};enemy_control::Snapshot enemyStatus{};
     int places=0;mapbtn::Rect place[kMapPlaceItems]{};int placeCode[kMapPlaceItems]{};   // the 「摆放」 panel
     int placeWindow=0;                                     // ...its list's rows drawn (0: shut / not drawn)
-    bool legend=false;mapbtn::Rect legendRow{};            // the legend's title row
+    bool legend=false;mapbtn::Rect legendRow{};float legendSplit{};            // the legend's title row
     ObjRef squadIdentity[kUiItems]{};
     int rosters=0;mapbtn::Rect roster[2*mapcmd::kRosterGroups]{};int rosterCode[2*mapcmd::kRosterGroups]{};   // the roster's headers
     int cards=0;mapbtn::Rect card[kMapCards]{};std::uint64_t cardOf[kMapCards]{};   // the selection's cards
@@ -747,7 +748,11 @@ Game::UiHit UiAt(const View& v,float x,float y) noexcept {
     if(i>=0){hit.kind=Game::UiKind::pvp;hit.entry=v.pvpCode[i];hit.pvp=v.pvpStatus;return hit;}
     i=mapbtn::Hit(v.place,v.places,x,y);
     if(i>=0){hit.kind=Game::UiKind::place;hit.entry=v.placeCode[i];return hit;}
-    if(v.legend && mapbtn::Hit(&v.legendRow,1,x,y)>=0){hit.kind=Game::UiKind::legend;return hit;}
+    if(v.legend && mapbtn::Hit(&v.legendRow,1,x,y)>=0) {
+        hit.kind=Game::UiKind::legend;
+        hit.entry=v.legendSplit>v.legendRow.x0 && x>=v.legendSplit ? 1 : 0;
+        return hit;
+    }
     i=mapbtn::Hit(v.support,v.supports,x,y);
     if(i>=0){hit.kind=Game::UiKind::support;hit.entry=v.supportEntry[i];return hit;}
     if(mapbtn::Hit(v.panel,v.panels,x,y)>=0)hit.kind=Game::UiKind::panel;
@@ -941,7 +946,11 @@ void UiClick(Game& g,const Game::UiHit& hit,bool shift) noexcept {
         return;
     }
     if(hit.kind==Game::UiKind::stats){DamageStatsClick(hit.entry);return;}
-    if(hit.kind==Game::UiKind::legend){legendOpen.store(!legendOpen.load());return;}
+    if(hit.kind==Game::UiKind::legend) {
+        if(hit.entry==1)showEnemyMarks.store(!showEnemyMarks.load());
+        else legendOpen.store(!legendOpen.load());
+        return;
+    }
     if(hit.kind==Game::UiKind::pvp && hit.entry==kPvpFold){pvpOpen.store(!pvpOpen.load());return;}
     if(hit.kind==Game::UiKind::pvp) {
         const auto& snapshot=hit.pvp;
@@ -2283,6 +2292,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
 }
 
 void ResetMapCommands() noexcept {
+    showEnemyMarks.store(false);
     // A new mission (map.cpp ResetMap from MissionStart): no group, selection or queue outlives the world its
     // identities were taken in (an address of the last mission may be another object of this one).
     for(auto& q:unitQueues)q=UnitQueue{};
@@ -2335,9 +2345,10 @@ void MapCommandPlaceButtons(const float* rects,const int* codes,int n,int window
 bool MapPlaceHoldsPad() noexcept { return placeHoldsPad.load() || armedHoldsPad.load() || pvpHoldsPad.load() || enemyHoldsPad.load(); }
 bool MapPvpOpen() noexcept { return pvpOpen.load(); }
 bool MapLegendOpen() noexcept { return legendOpen.load(); }
-void MapCommandLegendButton(const float* rect) noexcept {
+bool MapEnemyMarks() noexcept { return showEnemyMarks.load(); }
+void MapCommandLegendButton(const float* rect,float splitX) noexcept {
     AcquireSRWLockExclusive(&viewLock);
-    view.legend=rect!=nullptr;
+    view.legend=rect!=nullptr;view.legendSplit=splitX;
     if(rect)view.legendRow={rect[0],rect[1],rect[2],rect[3]};
     ReleaseSRWLockExclusive(&viewLock);
 }

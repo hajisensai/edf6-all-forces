@@ -6,6 +6,7 @@ layout byte for byte. The format tables are in docs/edf41-map-rmpa-format.md.
 from __future__ import annotations
 
 import struct
+from collections.abc import Callable
 from typing import Any
 
 import sgo
@@ -547,15 +548,40 @@ def _wp_xyz(wp: Node) -> tuple[float, float, float]:
     return tuple(struct.unpack('>f', c)[0] for c in wp['pos'][:3])
 
 
+# How far above or below its wire point a wire waypoint may stand: NW_SINSUIKOUEN's cable_elec_wire_triple_01 #135 is
+# 0.015625 m (1/64) over point 372, x and z equal, which the centimetre key told apart, so both directions of that wire
+# to the next route were lost.
+WIRE_RISE = 1.0 / 64.0
+
+
+def _wire_keys(pts: list[tuple[float, float, float, int]]) -> Callable[[tuple[float, float, float]], tuple[int, int, int]]:
+    """A waypoint's position -> the key of the wire point it stands for: the one at its centimetre, else the only one
+    within WIRE_RISE straight above or below it, else its own key (no wire point: a waypoint of another kind)."""
+    exact = {_pos_key(p[:3]) for p in pts}
+    column: dict[tuple[int, int], list[tuple[float, tuple[int, int, int]]]] = {}
+    for p in pts:
+        key = _pos_key(p[:3])
+        column.setdefault((key[0], key[2]), []).append((p[1], key))
+
+    def key_of(xyz: tuple[float, float, float]) -> tuple[int, int, int]:
+        key = _pos_key(xyz)
+        if key in exact:
+            return key
+        close = {k for y, k in column.get((key[0], key[2]), []) if abs(y - xyz[1]) <= WIRE_RISE}
+        return close.pop() if len(close) == 1 else key
+    return key_of
+
+
 def _link_targets(sec: Node, cables: Cables | None) -> dict[tuple[int, int, int], list[int]]:
     """Position -> section-wide indices of the waypoints there (for cross-route wire links)."""
     out: dict[tuple[int, int, int], list[int]] = {}
     if cables is None:
         return out
+    key_of = _wire_keys(cables[0])
     base = 0
     for st in sec['sets']:
         for k, wp in enumerate(st['items']):
-            out.setdefault(_pos_key(_wp_xyz(wp)), []).append(base + k)
+            out.setdefault(key_of(_wp_xyz(wp)), []).append(base + k)
         base += len(st['items'])
     return out
 
@@ -566,9 +592,9 @@ def _routes6(secs: list[Node], dropped: list[tuple[str, int, int]], cables: Cabl
     follow route k-1's). The wire routes of a map.rmpa (cable_elec_wire_* / cable_SoudenTettou_*) also link to other
     routes' waypoints, and such a link holds the index of the target in the map's wire point list (the mapb's 0x7C
     block, `cables` = map_legacy.cable_graph), not a route index: every link >= the route's waypoint count of the
-    three 4.1 maps that have them (41 of 41, 22 of 22, 43 of 44) is a wire point whose position is a waypoint the
+    three 4.1 maps that have them (41, 22 and 44) is a wire point whose position is a waypoint the
     block pairs with the linking one, and so are links below the count that do not join two points the block pairs
-    while the wire point of that number does (HILLYCITY 115, SINSUIKOUEN 97, EDF5's NW_DANTI01 28: the reverse
+    while the wire point of that number does (HILLYCITY 117, SINSUIKOUEN 98, EDF5's NW_DANTI01 28: the reverse
     direction of the cross links, which the old reading turned into links to unrelated waypoints of the same route;
     EDF6's re-export of NW_DANTI01 has 56 cross-route wire links, 28 + 28, and so does this conversion of EDF5's
     file). With `cables` such a link is resolved by the wire point's position to the
@@ -582,12 +608,13 @@ def _routes6(secs: list[Node], dropped: list[tuple[str, int, int]], cables: Cabl
     for i, p in enumerate(pts):
         at_pt.setdefault(_pos_key(p[:3]), []).append(i)
     edges = {frozenset(p) for p in pairs}
+    key_of = _wire_keys(pts)
 
     def paired(a: tuple[float, float, float], pt: int) -> bool:
-        return any(frozenset((s, pt)) in edges for s in at_pt.get(_pos_key(a), []))
+        return any(frozenset((s, pt)) in edges for s in at_pt.get(key_of(a), []))
 
     def joined(a: tuple[float, float, float], b: tuple[float, float, float]) -> bool:
-        return any(paired(a, t) for t in at_pt.get(_pos_key(b), []))
+        return any(paired(a, t) for t in at_pt.get(key_of(b), []))
 
     out = []
     for sec in secs:

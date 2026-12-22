@@ -29,6 +29,11 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
                      '= idx, then 0x881F40 (msg 9 / 3 / 8: the view rebuilt from GS)'),
     (0x8817A3, 0x57, 'the colour screen\'s swatch read: the selected index, then the float4 at GS + (player*0x3E6 + 0x6FB + '
                      'idx)*0x10 + ((cls*4+outfit)*2+ch)*0xC4'),
+    (0x87AF46, 0x51, 'the stock armor screen\'s maximum: byte GS+0x6E44 + player*10 + class = 0, int GS+0x6F88 + (player*0xF98 + '
+                     'class)*4 = every pickup'),
+    (0x87B056, 0x51, 'the stock armor screen\'s slider: the same byte = 1, the same int = the chosen pickups'),
+    (0x87A770, 0x3E, 'the stock armor screen\'s read: the pickups owned at GS+0x6E68 + class*4, those used at GS+0x6F88'),
+    (0x0DE250, 0x5A, 'the armor of a pickup count (GS, class, count): base + gain * count; called'),
 )
 
 

@@ -1,7 +1,9 @@
-// An equipped disc offers a stream. Only an authenticated player in range can
+// An equipped disc with a source offers a stream. Only an authenticated player in range can
 // subscribe, and both ends recheck distance against their own world on every frame.
 #include "disc.h"
 #include "disc_capture.h"
+#include "disc_source.h"
+#include "disc_wire.h"
 #include "lazy_rows.h"
 #include "disc_output.h"
 #include "command_identity.h"
@@ -11,9 +13,9 @@
 
 namespace crew::disc {
 namespace {
-constexpr std::uint32_t kMagic=0x44434641u,kVersion=1; // AFCD
-constexpr unsigned kOffer=1,kAccept=2,kSound=3;
-constexpr std::size_t kHeader=44,kPacket=kHeader+320;
+using namespace disc_wire;
+constexpr std::size_t kPacket=kSoundHeader+disc_codec::kMostPacket;
+static_assert(kPacket<=plugin_net::kMaxPayload);
 constexpr std::uint64_t kInterval=500,kLease=1500;
 struct Link {
     WeakRef actor;
@@ -35,25 +37,16 @@ float Gain(const unsigned char* local,const Link& other) noexcept {
     return 0.55f*(d2<=64.f ? 1.f : (40.f-std::sqrt(d2))/32.f);
 }
 
-// Each sample is independent. A dropped or reordered packet cannot spoil subsequent frames.
-unsigned char Pack(short sample) noexcept {
-    const int value=sample;
-    const float magnitude=static_cast<float>(value<0 ? -value : value);
-    return static_cast<unsigned char>((value<0 ? 128 : 0) | static_cast<int>(std::sqrt(magnitude/32768.f)*127.f+0.5f));
-}
-short Unpack(unsigned char sample) noexcept {
-    const int q=sample&127;
-    return static_cast<short>((sample&128 ? -1 : 1)*q*q*32767/(127*127));
-}
 std::uint32_t Key(unsigned kind) noexcept {
     return plugin_net::StateKey(plugin_net::StateStream::disc,kind);
 }
 bool Header(wire::Writer& w,unsigned kind,const unsigned char* local) noexcept {
     unsigned char id[32]{};
     if(!PlayerRequesterOf(local,id))return false;
-    return w.U32(kMagic).U32(kVersion).U16(static_cast<unsigned short>(kind)).U16(sequence).Ref(id,false,true).Ok();
+    return w.U32(kMagic).U32(kVersion).U16(static_cast<unsigned short>(kind)).U16(0).Ref(id,false,true).Ok();
 }
-bool TakesState(const void*,std::size_t n) noexcept { return n==kHeader || n==kPacket; }
+bool Sharing() noexcept { return Equipped()==Item::CD && disc_source::Chosen(); }
+bool TakesState(const void*,std::size_t) noexcept { return true; }   // Receive checks each kind's size
 
 bool Receive(std::uint32_t peer,const char* puid,const void* data,std::size_t n,std::uint64_t now) noexcept {
     if(!connected || !peer || peer>plugin_net::PeerCount() || !plugin_net::ValidPuid(puid))return true;
@@ -61,26 +54,24 @@ bool Receive(std::uint32_t peer,const char* puid,const void* data,std::size_t n,
     r.Skip(8);
     const unsigned kind=r.U16();
     const auto seq=r.U16();
-    unsigned char id[32]{};
-    r.Ref(id,false,true);
-    int slot=-1;
-    if(!r.Ok() || !netref::IsPlayer(id,&slot) || kind<kOffer || kind>kSound ||
-       n!=(kind==kSound ? kPacket : kHeader))return true;
-    if(kind==kAccept ? Equipped()!=Item::CD : !Listening())return true;
-    if(!links.Allocated() && (kind==kSound || !links.Allocate("Fushi CD")))return true;
+    if(!r.Ok() || !SizeFits(kind,n))return true;
+    if(kind==kAccept ? !Sharing() : !Listening())return true;
+    if(!links.Allocated() && (kind==kSound || !links.Allocate("shared disc")))return true;
     Link& link=links[peer];
     if(kind==kSound) {
         // The PUID and live object were authenticated by the offer. Never do a
         // world walk per audio packet, and never accept unsolicited audio.
-        if(now>=link.sourceUntil || link.slot!=slot || std::strcmp(link.puid,puid))return true;
+        if(now>=link.sourceUntil || link.slot<0 || std::strcmp(link.puid,puid))return true;
         const float gain=Gain(PlayerHuman(),link);
         if(gain<=0)return true;
-        short pcm[320];
-        for(auto& sample:pcm)sample=Unpack(r.U8());
-        disc_output::Submit(slot,seq,pcm,gain);
+        disc_output::Submit(link.slot,seq,static_cast<const unsigned char*>(data)+kSoundHeader,n-kSoundHeader,gain);
         playing=true;
         return true;
     }
+    unsigned char id[32]{};
+    r.Ref(id,false,true);
+    int slot=-1;
+    if(!r.Ok() || !netref::IsPlayer(id,&slot))return true;
     // Limit repeated requests before the native identity lookup, per peer and direction.
     auto& check=kind==kOffer ? link.offerCheck : link.acceptCheck;
     if(now<check)return true;
@@ -118,7 +109,7 @@ void Update(const CommandNetworkContext& context,std::uint64_t now) noexcept {
     }
     connected=true;
     if(playing && !Listening()){disc_output::Reset();playing=false;}
-    if(Equipped()!=Item::CD){Capture(false);return;}
+    if(!Sharing()){Capture(false);return;}
     const auto* local=PlayerHuman();
     if(!local){Capture(false);return;}
     if(now>=nextOffer) {
@@ -135,15 +126,14 @@ void Update(const CommandNetworkContext& context,std::uint64_t now) noexcept {
     if(!capturing)return;
     if(now-lastSent>250)onAir.store(false);
     for(int i=0;i<3;++i) {
-        short pcm[320];
-        if(!disc_capture::Pop(pcm))break;
+        disc_codec::Packet sound;
+        if(!disc_capture::Pop(&sound))break;
         unsigned char packet[kPacket];
         wire::Writer w(packet,sizeof(packet));
-        if(!Header(w,kSound,local))break;
-        for(short sample:pcm)w.U8(Pack(sample));
-        if(!w.Ok() || Equipped()!=Item::CD)break;
+        w.U32(kMagic).U32(kVersion).U16(kSound).U16(sequence).Bytes(sound.data,sound.size);
+        if(!w.Ok() || !Sharing())break;
         for(unsigned j=0;j<count;++j) {
-            if(plugin_net::SendState(recipients[j],Key(kSound+sequence%4),packet,sizeof(packet))) {
+            if(plugin_net::SendState(recipients[j],Key(kSound+sequence%kSoundKeys),packet,kSoundHeader+sound.size)) {
                 lastSent=now;onAir.store(true);
             }
         }
@@ -152,6 +142,20 @@ void Update(const CommandNetworkContext& context,std::uint64_t now) noexcept {
 }
 } // namespace
 
+void Equip(Item item) noexcept {
+    if(item==Item::CD && !disc_source::Chosen())return;
+    equipped.store(item);
+    if(item==Item::CD)return;
+    disc_source::Clear();
+    disc_capture::Enable(false);   // now, not on the next frame of a mission
+}
+bool Share(unsigned serial,int app) noexcept {
+    if(!disc_source::Choose(serial,app))return false;
+    disc_capture::Enable(false);   // what was captured of the app before is thrown away
+    onAir.store(false);
+    equipped.store(Item::CD);
+    return true;
+}
 void Stop() noexcept {
     Capture(false);
     if(playing)disc_output::Reset();
@@ -161,7 +165,7 @@ void Stop() noexcept {
 }
 plugin_net::Channel Channel() noexcept {
     plugin_net::Channel c;
-    c.name="Fushi CD";c.magic=kMagic;c.version=kVersion;c.minSize=kHeader;c.maxSize=kPacket;
+    c.name="shared disc";c.magic=kMagic;c.version=kVersion;c.minSize=kSoundHeader+1;c.maxSize=kPacket;
     c.receive=&Receive;c.update=&Update;c.reset=&Stop;c.takesState=&TakesState;
     return c;
 }

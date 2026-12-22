@@ -61,22 +61,24 @@ int main() {
         Check(y.counter>=720.0f && y.counter<2160.0f,"first counter 720..2160",y.counter);
         Check(y.stopRadius>=20.0f && y.stopRadius<=80.0f,"stop radius 20..80",y.stopRadius);
         const float before=y.counter;
-        Check(Step(y,c,rng,400.0f)==Event::None && y.counter==before,"outside near: the counter stands still");
+        Check(Step(y,c,rng,400.0f,400.0f)==Event::None && y.counter==before,"outside near: the counter stands still");
         const float r=y.stopRadius;
-        Step(y,c,rng,r+10.0f > c.closeIn-1.0f ? c.closeIn-1.0f : r+10.0f);
+        Step(y,c,rng,r+10.0f,r+10.0f);
         Check(y.counter==before-1.0f,"inside near, outside the stop radius: 1 a frame",y.counter,before);
-        Step(y,c,rng,r-1.0f);
+        Step(y,c,rng,r-1.0f,r-1.0f);
         Check(y.counter==before-3.0f,"inside the stop radius: 2 a frame",y.counter,before);
+        Step(y,c,rng,1.0f,r+1.0f);
+        Check(y.counter==before-4.0f,"right under a target higher than the stop radius: 1 a frame (4.1 0x223631 is 3D)",y.counter,before);
         // run it down
         y.counter=3.0f;
-        Check(Step(y,c,rng,r-1.0f)==Event::None && y.counter==1.0f,"3 -> 1");
-        Check(Step(y,c,rng,r-1.0f)==Event::BackoffStart && y.phase==Phase::Retreat,"1 -> back-off");
+        Check(Step(y,c,rng,r-1.0f,r-1.0f)==Event::None && y.counter==1.0f,"3 -> 1");
+        Check(Step(y,c,rng,r-1.0f,r-1.0f)==Event::BackoffStart && y.phase==Phase::Retreat,"1 -> back-off");
         Check(y.retreatLeft>=540 && y.retreatLeft<1260,"back-off 540..1260 frames",y.retreatLeft);
         const int len=y.retreatLeft;
         int frames=1;
         Event ev=Event::None;
         while(true) {
-            ev=Step(y,c,rng,500.0f);       // distance does not matter while backing off
+            ev=Step(y,c,rng,500.0f,500.0f);       // distance does not matter while backing off
             if(ev!=Event::None)break;
             ++frames;
         }
@@ -88,28 +90,28 @@ int main() {
         Config c;
         Cycle y;
         y.stopRadius=40.0f;
-        Walk w=Steer(y,c,300.0f);
+        Walk w=Steer(y,300.0f);
         Check(w.takeover && !w.retreat && w.go,"far: 4.1 heads for the target too (no route), forward along its facing");
-        w=Steer(y,c,100.0f);
+        w=Steer(y,100.0f);
         Check(w.takeover && !w.retreat && w.go,"inside near, outside the stop radius: straight at the target");
-        w=Steer(y,c,39.0f);
+        w=Steer(y,39.0f);
         Check(w.takeover && !w.retreat && !w.go,"inside the stop radius: stand");
         y.phase=Phase::Retreat;
-        w=Steer(y,c,10.0f);
+        w=Steer(y,10.0f);
         Check(w.takeover && w.retreat && w.go,"back-off: away from the target");
-        w=Steer(y,c,900.0f);
+        w=Steer(y,900.0f);
         Check(w.takeover && w.retreat && w.go,"back-off at any distance");
         // 4.1's speeds (EDF41.exe 0x2238BB: -1 backing off; the same +0x278 command), not the class's 0.125
         Check(w.speed==kRetreatSpeed && kRetreatSpeed==kWalkSpeed,"back-off uses the same command magnitude as forward (4.1 0x2238BB)",w.speed);
         Check(w.speed*6.0f==6.0f,"back-off at 4.1's 6 units/s (xmm7 is -1, not -0.85)",w.speed*6.0f);
         y.phase=Phase::Approach;
-        w=Steer(y,c,300.0f);
+        w=Steer(y,300.0f);
         Check(w.takeover && w.speed==kWalkSpeed && kWalkSpeed==1.0f,"far: at 4.1's full speed",w.speed);
-        w=Steer(y,c,100.0f);
+        w=Steer(y,100.0f);
         Check(w.speed==1.0f,"closing in at full speed",w.speed);
-        w=Steer(y,c,39.0f);
+        w=Steer(y,39.0f);
         Check(w.speed==0.0f,"inside the stop radius: speed 0",w.speed);
-        w=Steer(y,c,10.0f,false);
+        w=Steer(y,10.0f,false);
         Check(!w.takeover && w.speed==1.0f,"no target: the game's goal at full speed");
     }
     // --- the legs' animation (4.1 0x2220E0 / 0x2224E0)

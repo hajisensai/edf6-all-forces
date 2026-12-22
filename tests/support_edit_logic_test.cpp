@@ -24,6 +24,9 @@ using hudtext::Tx;
 using crew::SupportWeapon;using crew::VehicleBody;using crew::kMechFields;
 
 const skin::Rect kView{600,100,1560,640};   // a drawer's 3D panel
+skin::Rect CamButton(int k,const skin::Rect& view) noexcept {
+    return ar::ui::SegmentAt(sp::Viewport::CameraBar(view),k,rp::kCameraPresetCount);
+}
 
 int failures=0;
 void Expect(bool ok,const char* what) {
@@ -145,7 +148,7 @@ void ExpandedCatalogSave() {
     model.env.rule[vehicles.UnitIndex(0)]=sp::HostRule{true,false,120,3000};
     Expect(vehicles.RuleOfRow(0).price==3000,"the last vehicle has its own call rule");
     for(int i=0;i<squads.Rows();++i)squads.Activate(ar::Pos{0,i,0,0});
-    vehicles.Activate(ar::Pos{0,0,0,0});
+    vehicles.Step(ar::Pos{0,0,rm::kMechRowFrame,0},1);
     wchar_t why[ar::kTextMost]{};
     saved.fail=true;
     Expect(!squads.Commit(why,ar::kTextMost) && squads.Pending() && vehicles.Pending(),"failed large save retains both drawers' edits");
@@ -162,7 +165,7 @@ void Saving() {
     squads.Bind(&model);vehicles.Bind(&model);
     const int s=RowOf(squads,L"SQUAD"),v=RowOf(vehicles,L"FIGHTER");
     squads.Activate(ar::Pos{0,s,0,0});
-    vehicles.Activate(ar::Pos{0,v,0,0});   // stock -> customised
+    vehicles.DeletePylon(ar::Pos{0,v,1,0});
     Expect(squads.Pending() && vehicles.Pending(),"both editors edited");
     wchar_t why[ar::kTextMost]{};
     Expect(squads.Commit(why,ar::kTextMost),"the squad editor saves");
@@ -194,9 +197,11 @@ void Vehicles() {
     // a jet
     const int jet=RowOf(page,L"FIGHTER");
     ar::Pos p{0,jet,0,0};
-    Expect(sp::VehicleEdit::ItemOf(UnitOf(page,jet),0).kind==sp::It::stock,"a stock jet: its stock line first");
-    Expect(page.Fields(p)==0 && page.Activate(p) && UnitOf(page,jet).vehicle.On(),"confirm customises it");
-    Expect(sp::VehicleEdit::ItemOf(UnitOf(page,jet),0).kind==sp::It::gun,"then its guns row");
+    Expect(rm::AtDefault(UnitOf(page,jet)) && UnitOf(page,jet).vehicle.count>0 && !sp::VehicleEdit::CanReset(UnitOf(page,jet)),
+           "an unset jet: its default pylons, nothing to reset");
+    Expect(sp::VehicleEdit::ItemOf(UnitOf(page,jet),0).kind==sp::It::gun && page.Fields(p)==0,"its guns row first");
+    while(UnitOf(page,jet).vehicle.count>0)if(!page.DeletePylon(ar::Pos{0,jet,1,0})){Expect(false,"every pylon comes off");break;}
+    Expect(sp::VehicleEdit::CanReset(UnitOf(page,jet)) && UnitOf(page,jet).vehicle.On(),"emptied by hand: not the default");
     const int addAt=page.Items(p)-2;   // ＋添加挂架 before 恢复默认 (after the crew)
     Expect(sp::VehicleEdit::ItemOf(UnitOf(page,jet),addAt).kind==sp::It::addPylon,"the add pylon line");
     Expect(page.Activate(ar::Pos{0,jet,addAt,0}) && UnitOf(page,jet).vehicle.count==1,"a pylon added");
@@ -218,11 +223,11 @@ void Vehicles() {
     Expect(page.Activate(ar::Pos{0,jet,1,3}) && UnitOf(page,jet).vehicle.count==0,"remove takes the pylon off");
     // a tank
     const int tank=RowOf(page,L"TANK_CREWED");
-    page.Activate(ar::Pos{0,tank,0,0});
     ar::Pos gun{0,tank,0,0};
     Expect(page.Fields(gun)==1,"the tank's main gun steps");
     const bool ap=UnitOf(page,tank).vehicle.apGun;
     Expect(page.Step(gun,1) && UnitOf(page,tank).vehicle.apGun!=ap,"HE / AP");
+    while(UnitOf(page,tank).vehicle.count>0)if(!page.DeletePylon(ar::Pos{0,tank,1,0})){Expect(false,"the rounds come off");break;}
     const int tankAdd=page.Items(gun)-2;
     Expect(page.Activate(ar::Pos{0,tank,tankAdd,0}),"rounds added");
     std::swprintf(want,ar::kTextMost,hudtext::Tr(Tx::spFireWithGun),L"R / LB");
@@ -243,8 +248,7 @@ void Vehicles() {
     // the mech
     const int mech=RowOf(page,L"OWN_MECH");
     ar::Pos m{0,mech,0,0};
-    Expect(page.Items(m)==2,"a stock mech: its stock line and reset");
-    page.Activate(m);
+    Expect(rm::AtDefault(UnitOf(page,mech)),"an unset mech: its default");
     Expect(page.Items(m)==kMechFields+1,"a mech: request, frame, four slots, core, reset");
     for(int r=0;r<kMechFields;++r)
         Expect(sp::VehicleEdit::ItemOf(UnitOf(page,mech),r).kind==sp::It::mech && page.Fields(ar::Pos{0,mech,r,0})==1,"a mech row");
@@ -254,38 +258,70 @@ void Vehicles() {
     Expect(rm::CollectSave(model.menu,&model.set),"every vehicle edit reads back");
     // reset
     const int resetAt=page.Items(m)-1;
-    Expect(page.Activate(ar::Pos{0,mech,resetAt,0}) && !UnitOf(page,mech).vehicle.On(),"reset: the stock mech");
+    Expect(page.Activate(ar::Pos{0,mech,resetAt,0}) && rm::AtDefault(UnitOf(page,mech)),"reset: the default mech");
+    Expect(!page.Activate(ar::Pos{0,mech,resetAt,0}),"already the default: nothing to reset");
     // the ground vehicle and the crawler: the mech's seven rows (request, hull, four slots, engine), no callouts, no pylons
     for(const wchar_t* key:{L"OWN_GROUND",L"OWN_CRAWLER"}) {
         const int gr=RowOf(page,key);
         Expect(gr>=0,"the body is in the vehicle list");
         if(gr<0)continue;
         ar::Pos g{0,gr,0,0};
-        Expect(page.Items(g)==2 && sp::VehicleEdit::ItemOf(UnitOf(page,gr),0).kind==sp::It::stock,"stock: its stock line and reset");
-        page.Activate(g);
         const rm::Unit& gu=UnitOf(page,gr);
-        Expect(page.Items(g)==rm::kPartsFields+1,"request, hull, four slots, engine, reset");
+        int there=0;
+        for(int r=0;r<rm::kPartsFields;++r)there+=rm::PartsRowThere(gu.vehicle,r);
+        Expect(rm::AtDefault(gu) && page.Items(g)==there+1 && (gu.body!=VehicleBody::crawler || there==rm::kPartsFields-1),
+               "the default; request, hull, the slots its hull has (the crawler no fourth), engine, reset");
         bool kinds=true;
-        for(int r=0;r<rm::kPartsFields;++r)
-            kinds=kinds && sp::VehicleEdit::ItemOf(gu,r).kind==sp::It::mech && sp::VehicleEdit::ItemOf(gu,r).row==r && page.Fields(ar::Pos{0,gr,r,0})==1;
+        for(int i=0;i<there;++i)
+            kinds=kinds && sp::VehicleEdit::ItemOf(gu,i).kind==sp::It::mech && page.Fields(ar::Pos{0,gr,i,0})==1;
         Expect(kinds,"every row an item of one field");
         bool named=true;
-        for(int r=0;r<rm::kPartsFields;++r) {
-            const ar::Line l=LineOf(page,ar::Pos{0,gr,r,0},1);
-            named=named && std::wcsstr(l.label,crew::roomdialog::PartsRowName(gu.body,r))!=nullptr;
-            const ar::Line f=LineOf(page,ar::Pos{0,gr,r,0},2);
+        for(int i=0;i<there;++i) {
+            const int r=sp::VehicleEdit::ItemOf(gu,i).row;
+            const ar::Line l=LineOf(page,ar::Pos{0,gr,i,0},1);
+            named=named && !std::wcscmp(l.label,crew::roomdialog::PartsRowName(gu.body,r)) && l.value[0];
+            const ar::Line f=LineOf(page,ar::Pos{0,gr,i,0},2);
             named=named && !std::wcscmp(f.label,crew::roomdialog::PartsRowName(gu.body,r)) && f.steps && f.value[0];
         }
         Expect(named,"each row's line and field name the row and its value");
         const int hull=gu.vehicle.ground.hull;
         const bool stepped=page.Step(ar::Pos{0,gr,rm::kPartsRowHull,0},1);
-        Expect(stepped && gu.vehicle.ground.hull!=hull && GroundValid(gu.vehicle.ground,GroundFamilyOfBody(gu.body)),"the hull steps, still valid");
+        Expect(stepped==(gu.vehicle.ground.hull!=hull) && GroundValid(gu.vehicle.ground,GroundFamilyOfBody(gu.body)),"the hull steps, still valid");
         Expect(!page.Step(ar::Pos{0,gr,page.Items(g)-1,0},1),"reset is no stepper");
         sp::CalloutSpot cs[sp::kCalloutSpotsMost];
         Expect(sp::CalloutSpots(model.env,gu,true,cs,kView)==0 && sp::CalloutSpots(model.env,gu,false,cs,kView)==0,"no callouts (no callouts file)");
         Expect(rm::CollectSave(model.menu,&model.set),"every edit reads back");
-        Expect(page.Activate(ar::Pos{0,gr,page.Items(g)-1,0}) && !gu.vehicle.On(),"reset: the stock body");
+        Expect(page.Activate(ar::Pos{0,gr,page.Items(g)-1,0})==true && rm::AtDefault(gu),"reset: the default body");
     }
+}
+// The lists of what a slot can hold (2026-12-22 「没有装备可以换」): the whole family with what each needs; picking one above
+// the build's request moves the build; what the player does not own is there, grey, with the reason.
+void Lists() {
+    Fresh();
+    sp::VehicleEdit page;page.Bind(&model);
+    const int cr=RowOf(page,L"OWN_CRAWLER");
+    const ar::Pos arm{0,cr,rm::kPartsRowSlot,0};
+    std::vector<sp::Choice> all;
+    page.Choices(arm,&all);
+    int current=0,moves=0;
+    for(const sp::Choice& c:all){current+=c.current;moves+=c.request>=0;Expect(c.usable && c.name[0],"every weapon there and named");}
+    Expect(all.size()>=6 && current==1 && moves>=5,"the crawler's right arm: the whole family, one of them on it");
+    const crew::GroundLoadout was=UnitOf(page,cr).vehicle.ground;
+    for(const sp::Choice& c:all)if(c.request>=0){Expect(page.Pick(arm,c),"one above the request is put on");break;}
+    Expect(UnitOf(page,cr).vehicle.ground.request!=was.request && UnitOf(page,cr).vehicle.ground.weapon[0]>=0 &&
+           crew::GroundWeaponIn(UnitOf(page,cr).vehicle.ground,1)==crew::GroundWeaponIn(was,1),"the build moved up, its other arm kept");
+    Expect(rm::CollectSave(model.menu,&model.set),"it reads back");
+    Fresh();
+    page.Bind(&model);
+    model.env.hasRequest=[](VehicleBody,int) noexcept {return false;};
+    page.Choices(arm,&all);
+    int grey=0;
+    for(const sp::Choice& c:all){grey+=!c.usable;if(!c.usable)Expect(c.note[0] && !page.Pick(arm,c),"not owned: said so, not put on");}
+    Expect(grey>=5,"nothing owned: the higher ones grey");
+    model.env.hasRequest=nullptr;
+    const int jet=RowOf(page,L"STRIKE");
+    page.Choices(ar::Pos{0,jet,1,0},&all);
+    Expect(all.size()>=6 && page.DuplicatePylon(ar::Pos{0,jet,1,0}),"a pylon: every store; copied");
 }
 
 // What the 3D shows: the soldier, the vehicle's unified file, the crew's soldier.
@@ -300,14 +336,14 @@ void PreviewSpecs() {
     Expect(!squads.PreviewOf(ar::Pos{0,s,1,0},&spec),"the add line: no model");
     const int jet=RowOf(vehicles,L"FIGHTER"),tank=RowOf(vehicles,L"TANK_CREWED"),mech=RowOf(vehicles,L"OWN_MECH");
     Expect(vehicles.PreviewOf(ar::Pos{0,jet,0,0},&spec) && spec.body!=VehicleBody::none,"a jet: its unified model");
-    Expect(vehicles.PreviewOf(ar::Pos{0,tank,0,0},&spec) && spec.body==VehicleBody::tank && !spec.load.On(),
-           "a stock tank: its unified base");
+    Expect(vehicles.PreviewOf(ar::Pos{0,tank,0,0},&spec) && spec.body==VehicleBody::tank && spec.load.On(),
+           "the tank with its default rounds: its variant");
     Expect(vehicles.PreviewOf(ar::Pos{0,mech,0,0},&spec) && spec.body==VehicleBody::mech,"the mech: its unified base");
     // A file not there (a loadout edited, not generated yet): no model.
     static const wchar_t* asked=nullptr;
     model.env.fileThere=[](const wchar_t* f) noexcept {asked=f;return false;};
     Expect(!vehicles.PreviewOf(ar::Pos{0,tank,0,0},&spec) && asked && !std::wcscmp(asked,L"OBJECT\\V505_TANK_MISSION.SGO"),
-           "a file not in Mods: no model");
+           "neither the variant nor the base in Mods: no model");
     model.env.fileThere=nullptr;
     const int crewAt=vehicles.Items(ar::Pos{0,tank,0,0})-3;   // stock line, crew, add, reset
     Expect(sp::VehicleEdit::ItemOf(UnitOf(vehicles,tank),crewAt).kind==sp::It::crew,"the tank's crew row");
@@ -348,7 +384,7 @@ void ViewportParts() {
     sp::Viewport v;v.area=kView;
     Expect(v.CameraIndex()==0,"the free view first");
     for(int k=0;k<rp::kCameraPresetCount;++k){
-        const skin::Rect b=sp::CamButton(k,kView);
+        const skin::Rect b=CamButton(k,kView);
         Expect(b.x0>=kView.x0 && b.x1<=kView.x1 && b.y0>=kView.y0 && b.y1<=kView.y1,"a view button inside the viewport");
     }
     v.SetCamera(3);
@@ -362,7 +398,7 @@ void ViewportParts() {
     Expect(r.x==kView.x0 && r.y==kView.y0 && r.w==kView.W() && r.h==kView.H(),"the area as the runtime places the model");
     for(int k=0;k<sp::kMechCallouts;++k){
         const skin::Rect c=sp::SchematicCallout(k,kView);
-        Expect(c.x0>=kView.x0 && c.x1<=kView.x1 && c.y1<sp::CamButton(0,kView).y0,"a callout inside the viewport, over the buttons");
+        Expect(c.x0>=kView.x0 && c.x1<=kView.x1 && c.y1<CamButton(0,kView).y0,"a callout inside the viewport, over the buttons");
     }
 }
 
@@ -394,7 +430,7 @@ void ExpectPlaced(const sp::CalloutSpot* s,int n,const int* tags,const char* wha
         const skin::Rect& b=s[k].box;
         Expect(s[k].anchored,what);
         Expect(b.x0>=kView.x0 && b.x1<=kView.x1 && b.y0>=kView.y0 && b.y1<=kView.y1,what);
-        if(b.x0>=mid)Expect(b.y1<=sp::CamButton(0,kView).y0,what);
+        if(b.x0>=mid)Expect(b.y1<=CamButton(0,kView).y0,what);
         Expect(((b.x0+b.x1)/2<mid)==(s[k].ax<mid),what);
         float xy[2];
         rp::ScreenOf(m,fakeCallouts.p[tags[k]],aspect,xy);
@@ -468,8 +504,7 @@ void Callouts() {
     fakeCalloutsOk=true;
     // a jet: one callout a pylon, its item
     const int jet=RowOf(page,L"FIGHTER");
-    page.Activate(ar::Pos{0,jet,0,0});
-    for(int i=0;i<3;++i)page.Activate(ar::Pos{0,jet,page.Items(ar::Pos{0,jet,0,0})-2,0});
+    for(int i=UnitOf(page,jet).vehicle.count;i<3;++i)page.Activate(ar::Pos{0,jet,page.Items(ar::Pos{0,jet,0,0})-2,0});
     Expect(UnitOf(page,jet).vehicle.count==3,"three pylons");
     Set(mc::kPylon0,0.f,0.2f,0.f);Set(mc::kPylon0+1,3.f,0.6f,0.f);Set(mc::kPylon0+2,-3.f,0.6f,0.f);
     Expect(sp::CalloutSpots(model.env,UnitOf(page,jet),true,s,kView)==3,"a jet: a callout a pylon");
@@ -560,7 +595,7 @@ void LookRound() {
     v.Look(in,true,stand);
     Expect(std::fabs(v.Camera().yaw-c.yaw)<1e-6f,"released: no more turning");
     // a press on a view button does not drag
-    const skin::Rect b=sp::CamButton(2,kView);
+    const skin::Rect b=CamButton(2,kView);
     in.x=(b.x0+b.x1)/2;in.y=(b.y0+b.y1)/2;in.held[ar::kMouseLeft]=true;
     v.Look(in,true,stand);
     in.x-=60;
@@ -580,16 +615,20 @@ void LookRound() {
            "the stick turns it");
     in.lookX=0;
     const rp::ViewCamera left=v.Camera();
-    // another preset: as it always was, nothing taken; back on 自由 the view as left
+    // another preset: as it always was; back on 自由 the view as left; moved by hand 自由 from what it showed
     v.Cycle(1);
-    in.lookX=1.f;in.wheel=1;
-    Expect(v.Look(in,true,stand)==0,"正面: nothing taken");
     const rp::ViewCamera front=v.Camera();
     Expect(front.yaw==rp::kCameraPresets[1].yaw && front.distance==rp::kCameraPresets[1].distance,"正面 as it was");
     v.Cycle(-1);
-    in.lookX=0;in.wheel=0;
     Expect(v.Camera().yaw==left.yaw && v.Camera().distance==left.distance && !v.Camera().followStand,
            "back on 自由: the view left");
+    v.SetCamera(2);
+    in.wheel=1;
+    Expect(v.Look(in,true,stand)==0,"the wheel off the view: the list's");
+    in.x=900;
+    Expect(v.Look(in,true,stand)==ar::kLookWheel && v.CameraIndex()==0 && v.Camera().yaw==rp::kCameraPresets[2].yaw &&
+           v.Camera().distance<rp::kCameraPresets[2].distance,"侧面 zoomed by hand: 自由 from the side view");
+    in.wheel=0;
     // no model shown: nothing taken
     in.lookX=1.f;
     Expect(v.Look(in,false,stand)==0,"no model: the stick left alone");
@@ -616,6 +655,7 @@ int main() {
     Saving();
     ExpandedCatalogSave();
     Vehicles();
+    Lists();
     PreviewSpecs();
     Rules();
     ViewportParts();

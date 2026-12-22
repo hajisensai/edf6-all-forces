@@ -540,6 +540,8 @@ void SettledRubble() {
     Check(!sink.Advance(6000,b,0,2) && Near(b.centre.y,(sink.from+sink.to)*0.5f),"halfway on the game clock");
     Check(sink.Advance(7500,b,0,2) && BoxCentre(b).y+Extent(b.half,b.angles).y<0,"rotated rubble fully submerged");
     Check(sink.Advance(8000,b,0,2) && Near(b.centre.y,sink.to),"no further drift after retirement");
+    Check(PartPresent(false,false,true) && !PartPresent(false,true,false),"live collision survives a stale draw flag");
+    Check(PartPresent(true,true,false) && !PartPresent(true,false,false),"decorations follow the draw flag");
     Check(!ChargesDurability(2,1) && ChargesDurability(3,1),"radius-only hits leave ordinary HP alone");
     for(unsigned k=0;k<8;++k)
         Check(ChargesDurability(2,k)==(k==2 || k==4 || k==5 || k==6),"native durability categories");

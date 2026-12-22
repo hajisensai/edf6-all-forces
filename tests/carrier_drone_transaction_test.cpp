@@ -88,6 +88,7 @@ const JetWeaponRow* JetWeapon(int) noexcept {return nullptr;}   // stores.cpp (n
 const StoreSpec* StoreSpecOfPrefix(const wchar_t*) noexcept {return nullptr;}   // stores.cpp (not linked here): no stores
 unsigned char* image=nullptr;
 const Config& Cfg() noexcept {return fixture::config;}
+bool SteelTideActive() noexcept {return false;}   // combined_arms.cpp: no Steel Tide here
 void Log(const char*,...) noexcept {}
 ULONGLONG GameMs() noexcept {return 100;}
 float BodyMark(const void*) noexcept {return 0;}

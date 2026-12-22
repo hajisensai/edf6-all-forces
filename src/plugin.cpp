@@ -568,6 +568,9 @@ void LogClaimConflict(const edf::ClaimConflict& c) noexcept {
 }
 }  // namespace crew
 
+// One line of the land battleship plugin (native/land_battleship.cpp) in this log. It has none of its own.
+extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_LandshipLogV1(const char* line) { crew::Log("LANDSHIP %s",line); }
+
 // A background host's keyboard, foreground window and pad for this plugin (common/edf/input_source.h); null: its own.
 extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_SetInputSourceV2(edf::AsyncKeyFn key,edf::ForegroundFn window,
                                                                              edf::PadStateFn pad) {

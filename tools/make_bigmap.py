@@ -105,12 +105,15 @@ def build_map(root: str, radius: int) -> bytes:
     return tile_map(stock_file(root, MAP_FILE), radius)
 
 
-def tile_map(stock: bytes, radius: int) -> bytes:
+def tile_map(stock: bytes, radius: int, *, z_radius: int | None = None) -> bytes:
     """Tile only the terrain, retaining any unique non-terrain placements."""
     if not 1 <= radius <= 3:
         raise ValueError('radius 1..3')
+    z_radius = radius if z_radius is None else z_radius
+    if not 1 <= z_radius <= 3:
+        raise ValueError("z_radius 1..3")
     block, ring = pieces(stock)
-    copies = [(i, gx * BLOCK, 0.0, gz * BLOCK) for gx in range(-radius, radius + 1) for gz in range(-radius, radius + 1)
+    copies = [(i, gx * BLOCK, 0.0, gz * BLOCK) for gx in range(-radius, radius + 1) for gz in range(-z_radius, z_radius + 1)
               if (gx, gz) != (0, 0) for i in block]
     out = bigmap.make_tiled(stock, copies)
     problems = bigmap.verify(out, stock)   # every original record as it was, every copy resolving

@@ -4,6 +4,7 @@
 // text, the world map handoff and arrival, and a long random walk over the popup keeping every index in range and
 // every effect well formed. The hub and its drawers are armory_nav_test / *_view_logic_test.
 #include "../src/armory_logic.h"
+#include "../src/armory_ui.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
@@ -21,13 +22,12 @@ using namespace crew::armory;
 
 Words MakeWords() {
     Words w;
-    w.title=L"整备";
     w.actions[kActStore]=L"更新";w.actions[kActNew]=L"新建";w.actions[kActUndo]=L"撤销";
     w.actions[kActCopy]=L"复制";w.actions[kActRename]=L"改名";w.actions[kActDelete]=L"删除";
     w.actions[kActShare]=L"分享";w.actions[kActImport]=L"导入";w.actions[kActTakeRoom]=L"收下";
     w.confirmDelete=L"再按确认删除";
     w.renameTitle=L"名称";
-    w.popupHint=L"popup keys";w.renameHint=L"rename keys";w.deleteHint=L"delete keys";
+    w.renameHint=L"rename keys";
     w.suggest[0]=L"空战";w.suggest[1]=L"地面";w.nsuggest=2;
     return w;
 }
@@ -253,7 +253,11 @@ void Popups() {
     }
 }
 
-// The popup on its own layer: the keys line first, the target, the actions; the name box with its caret.
+bool Has(const Layer& l,const wchar_t* s) {
+    for(int i=0;i<l.nt;++i)if(!std::wcscmp(l.texts[i].s,s))return true;
+    return false;
+}
+// The popup on its own layer: the target, the actions, a dead action grey; the question; the name box with its caret.
 void Drawing() {
     Rig r;
     static Layer layer;
@@ -261,20 +265,21 @@ void Drawing() {
     Check(layer.quads.n==0 && layer.nt==0,"no popup: nothing");
     r.Ask(1);
     BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(layer.quads.n>0 && layer.nt==2+kActCount && !std::wcscmp(layer.texts[0].s,r.w.popupHint) &&
-          !std::wcscmp(layer.texts[1].s,L"方案2"),"the popup's keys, its preset and its actions");
+    Check(layer.quads.n>0 && layer.nt==1+kActCount+1+2*r.ps.count && !std::wcscmp(layer.texts[0].s,L"方案2"),"the popup's preset and its actions");
+    Check(layer.texts[1+kActUndo].argb!=layer.texts[1+kActStore].argb,"nothing to undo: that line is off");
+    for(int i=0;i<kActCount;++i)Check(detail::PopupBox().Contains(layer.texts[1+i].x,layer.texts[1+i].y),"every line inside the box");
+    for(int i=0;i<r.ps.count;++i)Check(Has(layer,r.ps.names[i]) && detail::BookBox().Contains(detail::BookLine(i).x0+1,detail::BookLine(i).y1-1),
+                                       "every preset listed beside them");
     Check(layer.quads.dropped==0 && layer.droppedTexts==0,"within capacity");
     Reset(layer);
     r.s.popup=Popup::confirmDelete;
     BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(layer.nt==3 && !std::wcscmp(layer.texts[0].s,r.w.deleteHint) && !std::wcscmp(layer.texts[2].s,r.w.confirmDelete),
-          "the delete question");
+    Check(Has(layer,L"方案2") && Has(layer,r.w.confirmDelete),"the delete question");
     Reset(layer);
     r.s.popup=Popup::rename;
     CopyText(r.s.renameText,kTextMost,L"ab");
     BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(layer.nt==3 && !std::wcscmp(layer.texts[0].s,r.w.renameHint) && !std::wcscmp(layer.texts[2].s,L"ab_"),
-          "the name box with its caret");
+    Check(Has(layer,r.w.renameTitle) && Has(layer,r.w.renameHint) && Has(layer,L"ab_"),"the name box with its caret");
     layer.nt=Layer::kTextMost-1;
     wchar_t longHint[128];
     for(auto& ch:longHint)ch=L'x';

@@ -5,7 +5,7 @@
 // squad_view_logic.h, hardpoint_view_logic.h, look_view_logic.h) step on it and draw into the View published to the
 // render thread (src/armory_draw.cpp paints it). Here: the lines the edit interfaces hand out (Line / Pos), the View
 // (layers of quads and texts, the shared bars: Chrome), the Input, the screen State (open, the popup, the note, the
-// keys' edges), the preset popup (PopupStep / BuildPopup) and the world map handoff. tests/armory_logic_test.cpp
+// keys' edges), the preset popup's keys (PopupStep; drawn by armory_ui.h BuildPopup) and the world map handoff. tests/armory_logic_test.cpp
 // drives the popup and the handoff offline.
 // Keys are edge-triggered: an action fires on the frame a key goes down, so the key that opened the screen (still
 // held) does nothing until released and pressed again (Pressed / Latch).
@@ -60,6 +60,7 @@ struct Text {
     std::uint32_t argb=skin::kText;
     Align align=Align::left;
     bool bold=false;
+    bool mid=false;            // y is the line's middle, not its top
     std::int16_t yieldTo=-1;
     float gap=0,size2=0;
     float rowY[2]{};
@@ -78,12 +79,13 @@ struct Layer {
             float maxW=0) noexcept {
         if(nt>=kTextMost){++droppedTexts;return -1;}
         Text& t=texts[nt++];
+        t=Text{};   // the last picture's: no yielding, no second row left over
         CopyText(t.s,armory::kTextMost,s);
         t.x=x;t.y=y;t.size=size;t.argb=argb;t.align=a;t.bold=bold;t.maxW=maxW;
         return nt-1;
     }
     // Text `i` gives way to text `to` (both said; `to` first wins its width), `gap` between them.
-    void Yield(int i,int to,float gap) noexcept {
+    void GiveWay(int i,int to,float gap) noexcept {
         if(i<0 || i>=nt || to<0 || to>=nt || to==i)return;
         texts[i].yieldTo=static_cast<std::int16_t>(to);texts[i].gap=gap;
     }
@@ -96,6 +98,15 @@ struct Layer {
     // so notices, host rules, chat lines, and weapon descriptions always display completely. Returns rows emitted.
     int SayWrapped(const wchar_t* s,float x,float y,float size,std::uint32_t argb,float maxW,float lineStep,
                    int maxLines,bool bold=false) noexcept {
+        return Wrap(this,s,x,y,size,argb,maxW,lineStep,maxLines,bold);
+    }
+    // The rows SayWrapped would emit.
+    static int WrappedRows(const wchar_t* s,float size,float maxW,int maxLines) noexcept {
+        return Wrap(nullptr,s,0,0,size,0,maxW,0,maxLines,false);
+    }
+private:
+    static int Wrap(Layer* to,const wchar_t* s,float x,float y,float size,std::uint32_t argb,float maxW,float lineStep,
+                    int maxLines,bool bold) noexcept {
         if(!s || !*s || !(maxW>0.f) || maxLines<=0)return 0;
         const float em=size>0.f ? size : 20.f;
         const auto advance=[em](wchar_t c) noexcept -> float {
@@ -119,12 +130,14 @@ struct Layer {
                 ++end;
             }
             if(*end && *end!=L'\n' && lastSpace && lastSpace>p && rows+1<maxLines)end=lastSpace;
-            wchar_t line[armory::kTextMost]{};
-            std::size_t len=static_cast<std::size_t>(end-p);
-            if(len>=armory::kTextMost)len=armory::kTextMost-1;
-            for(std::size_t i=0;i<len;++i)line[i]=p[i];
-            line[len]=0;
-            Say(line,x,y+lineStep*static_cast<float>(rows),size,argb,Align::left,bold,maxW);
+            if(to){
+                wchar_t line[armory::kTextMost]{};
+                std::size_t len=static_cast<std::size_t>(end-p);
+                if(len>=armory::kTextMost)len=armory::kTextMost-1;
+                for(std::size_t i=0;i<len;++i)line[i]=p[i];
+                line[len]=0;
+                to->Say(line,x,y+lineStep*static_cast<float>(rows),size,argb,Align::left,bold,maxW);
+            }
             ++rows;
             p=end;
             if(*p==L'\n')++p;
@@ -155,7 +168,7 @@ inline float RoomBeside(const Text& t,const Edge& other) noexcept {
 // (what sits on the bars: the chips, the sortie button) and every text of it.
 struct ChromeKey {
     wchar_t pad[2][8]{};
-    wchar_t kbd[2][12]{};
+    wchar_t kbd[2][16]{};
     wchar_t label[kTextMost]{};
     bool right=false, bold=false;
     std::uint32_t ink=0;
@@ -231,6 +244,7 @@ struct Input {
     std::uint64_t stickKeys=0;
     wchar_t typed[8]{};   // characters typed since the last frame (WM_CHAR), for a rename / a page's search
     int ntyped=0;
+    bool pad=false;       // the pad was used last (the key bar names its buttons), else the keyboard / mouse
 };
 
 // The stock UI sound a frame's keys ask for (a key newly down; src/worldmap.h worldmapui::Sound): cancel before confirm
@@ -266,7 +280,6 @@ struct Presets {
 enum class Op : std::uint8_t { none,switchTo,store,add,copy,rename,remove,undo,share,import,takeRoom };
 struct Effects {
     bool close=false;
-    bool backToTasks=false;
     Op op=Op::none;
     int index=-1;                  // the preset (switchTo, store, copy, rename, remove, share)
     wchar_t name[kTextMost]{};     // add / copy / rename
@@ -274,19 +287,15 @@ struct Effects {
 
 // Localized words (hudtext), given by the runtime.
 struct Words {
-    const wchar_t* title=L"";
-    const wchar_t* add=L"+";
     const wchar_t* actions[9]{};      // PopupAction order: 更新方案, 另存为新方案, 撤销, 复制, 改名, 分享, 导入, 收下, 删除
     const wchar_t* confirmDelete=L"";
     const wchar_t* renameTitle=L"";
-    const wchar_t* popupHint=L"";     // the preset popup's keys
-    const wchar_t* renameHint=L"";    // the name box's keys
-    const wchar_t* deleteHint=L"";
+    const wchar_t* renameHint=L"";    // the name box: a pad cycles suggested names
     const wchar_t* suggest[kSuggestMost]{};   // names a pad cycles for a rename / new preset
     int nsuggest=0;
 };
 
-// The status strip under the hint bar (the old room menu's status lines): the start held back and why, the last
+// The status strip over the key bar (the old room menu's status lines): the start held back and why, the last
 // save's result, the variant generator, the host's settings, the room's sync, the PvP wait. The runtime fills it each
 // frame (armory.cpp FillStatus); at most kStatusMost, in the order added, a warning drawn orange-red.
 inline constexpr int kStatusMost=4;
@@ -302,7 +311,8 @@ struct StatusLines {
 };
 inline constexpr std::uint32_t kStatusWarn=0xFFE05A3Cu;
 
-enum class Popup : std::uint8_t { none,actions,confirmDelete,rename };
+// system: the shell's own menu (armory_nav.h Hub::system).
+enum class Popup : std::uint8_t { none,actions,confirmDelete,rename,system };
 // 更新方案 (store into the preset), 另存为新方案 (a new preset of what is in force), 撤销, then the book's own; 分享方案码,
 // 导入方案码, 收下房间分享的方案 (src/preset_share.h; 2026-11-29 "方案支持一键分享"); 删除 last.
 enum PopupAction : int { kActStore,kActNew,kActUndo,kActCopy,kActRename,kActShare,kActImport,kActTakeRoom,kActDelete,kActCount };
@@ -310,7 +320,6 @@ static_assert(kActCount==static_cast<int>(sizeof(Words::actions)/sizeof(Words::a
 
 struct State {
     bool open=false;
-    bool backToTasks=false;
     Popup popup=Popup::none;
     int popupCursor=0;
     int popupTarget=-1;           // the preset the popup acts on
@@ -323,6 +332,8 @@ struct State {
     wchar_t note[kTextMost]{};
     bool noteWarn=true;
     int noteFrames=0;
+    bool pointerSeen=false;       // where a menu last saw the pointer (MenuStep: hover moves its cursor only when it moves)
+    float pointerX=0,pointerY=0;
 };
 
 inline constexpr int kNoteFrames=240;
@@ -357,12 +368,55 @@ inline bool Pressed(const State& s,const Input& in,int k) noexcept {
     return in.held[k] && (!s.prev[k] || s.repeatFire[k]);
 }
 
-// The popup's box and its lines.
-inline skin::Rect PopupBox() noexcept { return skin::Rect{660,300,1260,300+60+kActCount*60.0f+44}; }
-inline skin::Rect PopupLine(int i) noexcept {
+// A menu in the middle of the screen: `n` rows under its head. The preset popup and the system menu (armory_nav.h) are
+// this one box; the delete question and the name box take kAskRows of it, their two buttons on its last row.
+inline constexpr float kMenuW=560.f,kMenuHead=76.f,kMenuRow=52.f,kMenuPad=24.f;
+inline skin::Rect MenuBox(int n) noexcept {
+    const float h=kMenuHead+kMenuRow*static_cast<float>(n)+kMenuPad,x=(skin::kWidth-kMenuW)*0.5f,y=(skin::kHeight-h)*0.5f;
+    return skin::Rect{x,y,x+kMenuW,y+h};
+}
+inline skin::Rect MenuLine(int n,int i) noexcept {
+    const skin::Rect b=MenuBox(n);
+    const float y=b.y0+kMenuHead+kMenuRow*static_cast<float>(i);
+    return skin::Rect{b.x0+kMenuPad,y,b.x1-kMenuPad,y+kMenuRow};
+}
+inline skin::Rect PopupBox() noexcept { return MenuBox(kActCount); }
+inline skin::Rect PopupLine(int i) noexcept { return MenuLine(kActCount,i); }
+// The presets, one under the other, joined to the left side of the preset popup: the one in force is changed here.
+inline constexpr float kBookW=320.f;
+inline skin::Rect BookBox() noexcept {
     const skin::Rect b=PopupBox();
-    const float y=b.y0+60+static_cast<float>(i)*60.0f;
-    return skin::Rect{b.x0+30,y,b.x1-30,y+50};
+    return skin::Rect{b.x0-kBookW,b.y0,b.x0,b.y1};
+}
+inline skin::Rect BookLine(int i) noexcept {
+    const skin::Rect b=BookBox(),r=PopupLine(i);
+    return skin::Rect{b.x0+kMenuPad,r.y0,b.x1,r.y1};
+}
+static_assert(kPresetMost<=kActCount,"every preset has a line");
+inline constexpr int kAskRows=3;
+inline skin::Rect AskButton(bool yes) noexcept {
+    const skin::Rect r=MenuLine(kAskRows,kAskRows-1);
+    const float mid=(r.x0+r.x1)*0.5f;
+    return yes ? skin::Rect{mid+6.f,r.y0+2.f,r.x1,r.y1-2.f} : skin::Rect{r.x0,r.y0+2.f,mid-6.f,r.y1-2.f};
+}
+// The cursor of a menu of `n` rows: the row picked this frame (Enter / A, a click on it), -1 none, -2 closed (Esc / B,
+// a right click, a click outside).
+inline int MenuStep(State& s,const Input& in,int n) noexcept {
+    if(Pressed(s,in,kUp) || Pressed(s,in,kKeyW))s.popupCursor=Wrap(s.popupCursor-1,n);
+    if(Pressed(s,in,kDown) || Pressed(s,in,kKeyS))s.popupCursor=Wrap(s.popupCursor+1,n);
+    if(in.wheel)s.popupCursor=Wrap(s.popupCursor-in.wheel,n);
+    if(in.pointer){
+        const bool moved=!s.pointerSeen || in.x!=s.pointerX || in.y!=s.pointerY;
+        s.pointerSeen=true;s.pointerX=in.x;s.pointerY=in.y;
+        for(int i=0;i<n;++i)
+            if(MenuLine(n,i).Contains(in.x,in.y)){
+                if(moved)s.popupCursor=i;
+                if(Pressed(s,in,kMouseLeft)){s.popupCursor=i;return i;}
+            }
+        if(Pressed(s,in,kMouseLeft) && !MenuBox(n).Contains(in.x,in.y))return -2;
+    }
+    if(Pressed(s,in,kCancel) || Pressed(s,in,kMouseRight))return -2;
+    return Pressed(s,in,kConfirm) ? s.popupCursor : -1;
 }
 inline bool AppendChar(wchar_t* text,wchar_t c) noexcept {
     std::size_t n=0;
@@ -396,6 +450,7 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
         return;
     }
     if(s.popup==Popup::actions && !target)s.popupTarget=-1;
+    if(s.popup!=Popup::actions && in.pointer){s.pointerSeen=true;s.pointerX=in.x;s.pointerY=in.y;}
     if(s.popup==Popup::rename){
         for(int i=0;i<in.ntyped && i<8;++i)AppendChar(s.renameText,in.typed[i]);
         if(Pressed(s,in,kBackspace))PopChar(s.renameText);
@@ -404,8 +459,9 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
             s.suggestCursor=Wrap(s.suggestCursor+(prev ? -1 : 1),w.nsuggest);
             CopyText(s.renameText,kTextMost,w.suggest[s.suggestCursor]);
         }
-        if(Pressed(s,in,kCancel)){s.popup=Popup::none;return;}
-        if(Pressed(s,in,kConfirm) && s.renameText[0]){
+        const bool click=in.pointer && Pressed(s,in,kMouseLeft);
+        if(Pressed(s,in,kCancel) || (click && AskButton(false).Contains(in.x,in.y))){s.popup=Popup::none;return;}
+        if((Pressed(s,in,kConfirm) || (click && AskButton(true).Contains(in.x,in.y))) && s.renameText[0]){
             fx->op=s.renameAction==kActNew ? Op::add : s.renameAction==kActCopy ? Op::copy : Op::rename;
             fx->index=s.popupTarget;
             CopyText(fx->name,kTextMost,s.renameText);
@@ -414,27 +470,29 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
         return;
     }
     if(s.popup==Popup::confirmDelete){
-        if(Pressed(s,in,kCancel)){s.popup=Popup::actions;return;}
-        if(Pressed(s,in,kConfirm)){
+        const bool click=in.pointer && Pressed(s,in,kMouseLeft);
+        if(Pressed(s,in,kCancel) || (click && AskButton(false).Contains(in.x,in.y))){s.popup=Popup::actions;return;}
+        if(Pressed(s,in,kConfirm) || (click && AskButton(true).Contains(in.x,in.y))){
             fx->op=Op::remove;
             fx->index=s.popupTarget;
             s.popup=Popup::none;
         }
         return;
     }
-    // actions
-    int pick=-1;
-    if(Pressed(s,in,kUp) || Pressed(s,in,kKeyW))s.popupCursor=Wrap(s.popupCursor-1,kActCount);
-    if(Pressed(s,in,kDown) || Pressed(s,in,kKeyS))s.popupCursor=Wrap(s.popupCursor+1,kActCount);
-    if(in.wheel)s.popupCursor=Wrap(s.popupCursor-in.wheel,kActCount);
-    if(Pressed(s,in,kConfirm))pick=s.popupCursor;
-    if(Pressed(s,in,kMouseLeft) && in.pointer){
-        pick=-2;
-        for(int i=0;i<kActCount;++i)
-            if(PopupLine(i).Contains(in.x,in.y)){pick=i;s.popupCursor=i;}
-        if(pick==-2 && !PopupBox().Contains(in.x,in.y)){s.popup=Popup::none;return;}
+    // actions; the presets beside them: a click, <- / -> or a number switches, the menu stays for the preset now in force
+    if(in.pointer && Pressed(s,in,kMouseLeft) && BookBox().Contains(in.x,in.y)){
+        for(int i=0;i<ps.count;++i)if(BookLine(i).Contains(in.x,in.y) && i!=ps.current){fx->op=Op::switchTo;fx->index=i;}
+        return;
     }
-    if(Pressed(s,in,kCancel) || Pressed(s,in,kPresetMenu)){s.popup=Popup::none;return;}
+    const auto once=[&](int k) noexcept { return in.held[k] && !s.prev[k]; };   // no repeat: each one rewrites the loadout
+    for(int i=0;i<ps.count;++i)if(once(kDigit1+i) && i!=ps.current){fx->op=Op::switchTo;fx->index=i;return;}
+    if(const int d=(once(kRight) ? 1 : 0)-(once(kLeft) ? 1 : 0);d && ps.count>0 && !(ps.count==1 && ps.current==0)){
+        fx->op=Op::switchTo;
+        fx->index=ps.current<0 ? (d>0 ? 0 : ps.count-1) : Wrap(ps.current+d,ps.count);
+        return;
+    }
+    const int pick=MenuStep(s,in,kActCount);
+    if(pick==-2 || Pressed(s,in,kPresetMenu)){s.popup=Popup::none;return;}
     const bool have=s.popupTarget>=0 && s.popupTarget<ps.count;
     switch(pick){
     case kActNew:
@@ -470,72 +528,6 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
 }
 
 }  // namespace detail
-
-// Floating multi-line toast notification anchored cleanly above the bottom chrome bar (never truncates long messages).
-inline void DrawToast(Layer& layer,const wchar_t* text,bool warn) noexcept {
-    if(!text || !*text)return;
-    constexpr float kW=760.f, kX1=1872.f, kX0=kX1-kW, kPadX=20.f, kPadY=14.f, kSize=20.f, kStep=26.f;
-    // Estimate wrapped line count first to size the panel snugly above y=1004.
-    const float maxW=kW-2.f*kPadX;
-    int lines=1;
-    float curW=0.f;
-    for(const wchar_t* p=text;*p && lines<4;++p){
-        if(*p==L'\n'){++lines;curW=0.f;continue;}
-        const float cw=*p>=0x2E80 ? kSize : kSize*0.56f;
-        if(curW+cw>maxW && curW>0.f){++lines;curW=cw;}
-        else curW+=cw;
-    }
-    const float boxH=kPadY*2.f+kStep*static_cast<float>(lines);
-    const skin::Rect r{kX0,1004.f-boxH,kX1,1004.f};
-    layer.quads.Box(r,warn ? 0xF0281210u : 0xF00E241Au);
-    const std::uint32_t edge=warn ? kStatusWarn : 0xFF5CD070u;
-    layer.quads.Box(skin::Rect{r.x0,r.y0,r.x1,r.y0+2.f},edge);
-    layer.quads.Box(skin::Rect{r.x0,r.y1-2.f,r.x1,r.y1},edge);
-    layer.quads.Box(skin::Rect{r.x0,r.y0,r.x0+4.f,r.y1},edge);
-    layer.quads.Box(skin::Rect{r.x1-2.f,r.y0,r.x1,r.y1},edge);
-    layer.SayWrapped(text,r.x0+kPadX,r.y0+kPadY,kSize,warn ? 0xFFFFD8D0u : 0xFFDFFCE6u,maxW,kStep,4,warn);
-}
-
-// The popup (none: nothing) over the screen, on its own layer: the preset actions (撤销 dim with nothing to undo), the
-// delete question, the name box. The hub (armory_nav.h) draws the same one over its cards.
-inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* layer) noexcept {
-    using namespace detail;
-    if(s.popup==Popup::none)return;
-    Layer& top=*layer;
-    top.quads.Box(skin::Rect{0,0,skin::kWidth,skin::kHeight},0x90000000u);
-    const skin::Rect box=PopupBox();
-    skin::Panel(&top.quads,box);
-    const wchar_t* actions=s.popup==Popup::rename ? w.renameHint : s.popup==Popup::confirmDelete ? w.deleteHint : w.popupHint;
-    top.Say(actions,(box.x0+box.x1)/2,box.y1-34,20,skin::kText,Align::centre,false,box.W()-40);
-    const wchar_t* target=s.popupTarget>=0 && s.popupTarget<ps.count ? ps.names[s.popupTarget] : L"";
-    if(s.popup==Popup::actions){
-        top.Say(target,(box.x0+box.x1)/2,box.y0+16,28,skin::kText,Align::centre,true,box.W()-40);
-        const bool have=s.popupTarget>=0 && s.popupTarget<ps.count;
-        const bool full=ps.count>=kPresetMost;
-        for(int i=0;i<kActCount;++i){
-            const skin::Rect r=PopupLine(i);
-            const bool at=i==s.popupCursor;
-            skin::Button(&top.quads,r,at);
-            const bool dim=(i==kActUndo && !ps.canUndo) || (i==kActTakeRoom && (!ps.roomOffer || full))
-                           || ((i==kActStore || i==kActRename || i==kActDelete || i==kActShare) && !have)
-                           || (i==kActCopy && (!have || full)) || ((i==kActNew || i==kActImport) && full);
-            top.Say(w.actions[i],(r.x0+r.x1)/2,r.y0+12,26,dim ? skin::kTextDim : skin::TextOn(at),Align::centre,at);
-            if(at)skin::Cursor(&top.quads,r);
-        }
-    }else if(s.popup==Popup::confirmDelete){
-        top.Say(target,(box.x0+box.x1)/2,box.y0+16,28,skin::kText,Align::centre,true,box.W()-40);
-        top.Say(w.confirmDelete,(box.x0+box.x1)/2,box.y0+120,28,skin::kCursor,Align::centre,true,box.W()-40);
-    }else{
-        top.Say(w.renameTitle,(box.x0+box.x1)/2,box.y0+16,28,skin::kText,Align::centre,true,box.W()-40);
-        const skin::Rect r=PopupLine(1);
-        skin::Cell(&top.quads,r);
-        skin::Cursor(&top.quads,r);
-        wchar_t shown[kTextMost]{};
-        CopyText(shown,kTextMost-1,s.renameText);
-        AppendChar(shown,L'_');
-        top.Say(shown,r.x0+18,r.y0+12,26,skin::kText,Align::left,false,r.W()-36);
-    }
-}
 
 // 整备 closed for the world map: what it drew stays drawn over its screen until the select is in place (no frame of the
 // HQ / room menu between them; armory.cpp). The select in place (the render thread's word) ends it at once; one UI

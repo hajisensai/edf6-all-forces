@@ -250,6 +250,17 @@ public:
             ? catalog_->series[ln.series].Label(texts_->lang,catalog_->entries)
             : catalog_->entries[ln.entry].Name(texts_->lang));
     }
+    // A series' weapons, by level.
+    struct Member { std::wstring name; int level=0; bool owned=false; };
+    std::vector<Member> MembersOf(int cls,const wlist::Line& ln) const {
+        std::vector<Member> out;
+        if(!Ready() || ln.series>=catalog_->series.size() || cls<0 || cls>=kClasses || !have_[cls])return out;
+        for(const std::uint32_t i:catalog_->series[ln.series].entries){
+            const wlist::Entry& e=catalog_->entries[i];
+            if(e.row>=0)out.push_back({std::wstring(e.Name(texts_->lang)),e.level,loadout_[cls].owned && loadout_[cls].owned(e.row)});
+        }
+        return out;
+    }
     int LevelOf(const wlist::Line& ln) const noexcept { return Ready() ? catalog_->entries[ln.entry].level : 0; }
     int LevelCap(int cls) const noexcept { return cls>=0 && cls<kClasses && have_[cls] ? loadout_[cls].levelCap : -1; }
     std::wstring EquippedName(int cls,int slot) const {

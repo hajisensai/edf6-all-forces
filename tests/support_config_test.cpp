@@ -69,6 +69,25 @@ int main() {
     Check(std::wstring(c.problems).back()==L'…',"a truncated diagnostic is marked");
     ini={{L"SupportPlatoonWeapons",L"rifle,rocket,sniper,flame"}};
     c=Parse();Check(c.problems[0] && c.platoon[2]==SupportWeapon::sniper,"four platoon weapons is invalid, not silently truncated");
+    // An unset vehicle: the default its body's own file does not carry, in the player's ini alone (a member's line says
+    // every loadout its sender uses). A jet's own file is its default; one the player emptied stays empty.
+    const auto parse=[](bool defaults){return ParseSupportConfig(&Read,nullptr,&SupportCallKey,SupportCallCount(),nullptr,defaults);};
+    ini.clear();
+    c=parse(true);
+    Check(!c.problems[0] && LoadoutVariant(c.vehicle[5])==LoadoutVariant(DefaultVehicleLoadout(VehicleBody::tank)) && c.vehicle[5].On(),
+          "an unset tank: its default");
+    Check(!c.vehicle[0].On() && !c.vehicle[1].On() && !c.vehicle[2].On() && !c.vehicle[3].On(),"unset jets: their own file; no body: none");
+    for(int i=0;i<kPlayerVehicleCount;++i) {
+        const VehicleBody body=kPlayerVehicles[i].body;
+        Check(c.playerVehicle[i].On()==kPlayerVehicles[i].Active() &&
+              (!c.playerVehicle[i].On() || LoadoutVariant(c.playerVehicle[i])==LoadoutVariant(DefaultVehicleLoadout(body))),
+              "an unset own mech / ground vehicle / crawler: its default");
+    }
+    c=parse(false);
+    Check(!c.vehicle[5].On() && !c.playerVehicle[PlayerVehicleOfBody(VehicleBody::mech)].On(),"a member's line without one: stock");
+    ini={{L"SupportVehicle_TANK_CREWED",L"HE"},{L"SupportVehicle_FIGHTER",L"GUNS"}};
+    c=parse(true);
+    Check(!c.problems[0] && c.vehicle[5].On() && !c.vehicle[5].count && c.vehicle[1].On() && !c.vehicle[1].count,"emptied by the player: kept empty");
     // The production path: a real ini file, read with GetPrivateProfileStringW, published for the dispatcher.
     wchar_t path[MAX_PATH];GetTempPathW(MAX_PATH,path);wcscat_s(path,L"edf6_support_config_test.ini");
     FILE* f=nullptr;_wfopen_s(&f,path,L"wb");Check(f!=nullptr,"temp ini written");
@@ -79,6 +98,7 @@ int main() {
     LoadSupportConfig(path);
     Check(!SupportCfg().Enabled(3) && SupportCfg().leader==SupportWeapon::rocket && SupportCfg().aircraft[2]==3 &&
           SupportCfg().vehicleCrew==SupportWeapon::rifle && SupportCfg().problems[0],"the ini file is read and published");
+    Check(SupportCfg().vehicle[5].On(),"the player's ini: an unset tank carries its default");
     Check(lastLog.find("CONFIG support")==0 && lastLog.find("INVALID")!=std::string::npos && lastLog.find("nonsense")!=std::string::npos,
           "the load logs the configuration and names the invalid value");
     DeleteFileW(path);

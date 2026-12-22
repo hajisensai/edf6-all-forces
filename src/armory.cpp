@@ -12,7 +12,7 @@
 #include "armory_draw.h"
 #include "armory_edit.h"
 #include "armory_look.h"
-#include "disc.h"
+#include "disc_ui.h"
 #include "armory_logic.h"
 #include "armory_nav.h"
 #include "armory_presets.h"
@@ -59,6 +59,7 @@
 #include "hudtext.h"
 #include "map.h"
 #include "memory.h"
+#include "ui_fit.h"
 #include "ui_gpu.h"
 #include "stores.h"
 #include "ui_text.h"
@@ -85,7 +86,7 @@ namespace sp=crew::supportpages;
 using hudtext::Tx;
 
 // --- The draw contract (docs/armory-re.md §1) ---
-constexpr unsigned kHqDrawSlot=0x1804DE8,kRoomDrawSlot=0x180AC50,kStockDraw=0x7FA970;
+constexpr unsigned kHqDrawSlot=0x1804DE8,kRoomDrawSlot=0x180AC50,kLobbyDrawSlot=0x1809B98,kStockDraw=0x7FA970;
 constexpr std::size_t kDrawDevice=0x8,kDrawViewport=0x398;
 const unsigned char kDrawSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x55,0x57,0x41,0x56,0x48,0x8D};
 const unsigned char kViewportSig[]={0x0F,0x11,0x81,0x98,0x03,0x00,0x00};   // 0x113E90B: movups [rcx+398h],xmm0
@@ -100,7 +101,7 @@ const Sig kSigs[]={{kStockDraw,kDrawSig,sizeof(kDrawSig)},{0x113E90B,kViewportSi
                    {0x113E928,kDeviceSig,sizeof(kDeviceSig)},{0x7FA9A0,kDrawnSig,sizeof(kDrawnSig)}};
 
 using DrawFn=std::uint64_t(__fastcall*)(unsigned char*,unsigned char*);
-DrawFn nextHqDraw=nullptr,nextRoomDraw=nullptr;
+DrawFn nextHqDraw=nullptr,nextRoomDraw=nullptr,nextLobbyDraw=nullptr;
 bool installed=false;
 
 // --- What the render thread paints (published by the UI thread) ---
@@ -113,6 +114,8 @@ std::atomic<bool> holding{false},mapDrawn{false},mapShown{false};
 // Opened from the world map's title bar, waiting for its screen's input under the closing select (armory_logic.h
 // Arrival): the select's draw paints it over itself (PaintOverSelect).
 std::atomic<bool> overSelect{false};
+// 整备 is the HQ's / the room's own picture (armory.h SetHome): their stock layouts are not drawn at all, open or not.
+std::atomic<bool> homeOn{false};
 std::atomic<unsigned char*> gone{nullptr};   // a destructor ran on this object since the UI thread last looked
 
 // The render thread's: the renderer, its labels, the viewport last drawn into (for the pointer).
@@ -205,7 +208,9 @@ void ReadPointer(ar::Input& in) noexcept {
     const ::worldmap::Pixel at=::worldmap::ClientToDesign(static_cast<float>(p.x),static_cast<float>(p.y),
         static_cast<float>(client.right),static_cast<float>(client.bottom),g.targetW,g.targetH,g.vp,screen);
     in.pointer=at.x>=0.f && at.y>=0.f && at.x<screen.w && at.y<screen.h;
-    in.x=at.x;in.y=at.y;
+    // the page keeps 16:9 in the viewport (ui_fit.h Fit)
+    const uifit::Pt page=uifit::FromStretched(at.x,at.y,g.vp[3]>0.f ? g.vp[2]/g.vp[3] : 0.f);
+    in.x=page.x;in.y=page.y;
 }
 
 // A stick axis past the pad's right dead zone, -1..1 (0 inside it).
@@ -228,8 +233,10 @@ float FrameSeconds() noexcept {
 }
 
 // The frame's input: nothing while the game is not in front or the mission's map holds the keys.
+bool padLast=false;   // the device used last: the key bar names its buttons
 ar::Input ReadInput(bool toggleDown) noexcept {
     ar::Input in;
+    in.pad=padLast;
     in.held[ar::kToggle]=toggleDown;
     {
         AcquireSRWLockExclusive(&typedLock);
@@ -242,7 +249,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
         wheelRemainder=0;moveStick={};alternateStick={};in.ntyped=0;
         return in;
     }
-    // AutoOpenArmory can run while the window is in the background. Bind when it first has focus.
+    // KeepArmory (room_ui.cpp) can run while the window is in the background. Bind when it first has focus.
     if(!subclassed)Subclass();
     wheelRemainder+=delta;
     in.wheel=wheelRemainder/WHEEL_DELTA;
@@ -263,6 +270,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     if(Down(VK_CONTROL) && !Down(VK_SHIFT) && h[ar::kSubPrev]){h[ar::kUndo]=true;h[ar::kSubPrev]=false;}   // Ctrl+Z: undo, not the class
     for(int d=0;d<8;++d)h[ar::kDigit1+d]=Down('1'+d);
     h[ar::kMouseLeft]=Down(VK_LBUTTON);h[ar::kMouseRight]=Down(VK_RBUTTON);
+    for(int k=0;k<ar::kKeyCount;++k)if(h[k] && k!=ar::kToggle)padLast=false;
     XINPUT_STATE pad{};
     if(PadState(&pad)) {
         const WORD b=pad.Gamepad.wButtons;
@@ -286,7 +294,10 @@ ar::Input ReadInput(bool toggleDown) noexcept {
         for(int i=0;i<4;++i)
             if(stick[i] && !h[keys[i]]){h[keys[i]]=true;in.stickKeys|=ar::KeyBit(keys[i]);}
         in.lookX=StickAxis(pad.Gamepad.sThumbRX);in.lookY=StickAxis(pad.Gamepad.sThumbRY);
+        if(b || move || in.lookX!=0.f || in.lookY!=0.f || pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD ||
+           pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD)padLast=true;
     }else{moveStick={};alternateStick={};}
+    in.pad=padLast;
     ReadPointer(in);
     return in;
 }
@@ -302,11 +313,6 @@ void Utf16(const std::string& s,wchar_t* out,std::size_t cap) noexcept {
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),out,static_cast<int>(cap)-1);
     out[n>0 ? n : 0]=0;
 }
-void ReadOnly(ar::Line* out) noexcept {
-    ar::CopyText(out->label,ar::kTextMost,hudtext::Tr(Tx::armoryReadOnly));
-    out->dim=true;
-}
-
 // Something was written this frame (a weapon equipped, the class, a support batch): the frame's end captures what is in
 // force for the undo stack (src/armory_edit.h; Frame's Observe).
 bool written=false;
@@ -365,6 +371,8 @@ public:
         if(editingPlayer==0 && item>=0 && item<=2)disc::Equip(static_cast<disc::Item>(item));
     }
     void Listen(bool on) noexcept override { if(editingPlayer==0)disc::Listen(on); }
+    ar::look::Sources* DiscSources() noexcept override { return editingPlayer==0 ? &discSources : nullptr; }
+    disc::LookSources discSources;
     bool Ready() const noexcept override { return armorylook::Ready() && wequip::Ready(); }
     int CurrentClass() const noexcept override { return wequip::CurrentClass(editingPlayer); }
     int Classes() const noexcept override { return wequip::ClassCount(); }
@@ -400,6 +408,14 @@ public:
             ok ? "written" : "not written");
         return ok;
     }
+    bool ReadArmor(int cls,ar::look::Armor* out) const noexcept override { return armorylook::ReadArmor(editingPlayer,cls,out); }
+    bool PickArmor(int cls,int points,bool fixed) noexcept override {
+        const bool ok=armorylook::WriteArmor(editingPlayer,cls,points,fixed);
+        if(ok)written=true;
+        Log("ARMORY the player's armor (class %d) -> %d pickups%s from the look page: %s",cls,points,fixed ? "" : " (all, follows)",
+            ok ? "written" : "not written");
+        return ok;
+    }
 };
 
 // --- The UI thread's state ---
@@ -418,14 +434,11 @@ LookGame lookGame;
 ar::look::Texts lookTexts;
 ar::look::LookEdit lookEdit;
 ar::lookview::LookView lookView;     // the look drawer over lookEdit
-ar::lookview::LookCards lookCards;   // the hub's look card
 ar::roomws::RoomWorkspaceView roomWsView;
 ar::roomws::Data roomWsData;
-const wchar_t* roomButtonAsked=nullptr;
-// The hub's cards (armory_nav.h Cards) over the edit interfaces.
-ar::wview::WeaponCards weaponCards{&weaponsPage};
-sp::squadview::SquadCards squadCards{&squadEdit};
-sp::hardpointview::VehicleCards vehicleCards{&vehicleEdit};
+const wchar_t* buttonAsked=nullptr;   // a button of the screen's own layout to press (TakeButtonRequest)
+bool readyWanted=false;   // Button_Mission asked: the state it is to reach (the button only toggles)
+bool pressing=false;                  // ...taken: room_ui presses it this frame
 // The workspaces (armory_nav.h Kind) in the order of armory_tabs.h's pages.
 static_assert(ar::nav::kKinds==5 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
               ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook && ar::nav::kRoom==ar::tabs::kRoom,
@@ -452,7 +465,6 @@ ar::Words words;
 std::unique_ptr<ar::View> building;          // heap from first Publish (plugin_image_size_guard)
 unsigned char* openOn=nullptr;
 bool latched=false;           // closed with one of its keys still held: the screen's input stays taken until they are up
-bool pvpAsked=false;
 rm::IniRead iniRead=nullptr;  // room_ui's ini reader (a preset switch reloads the support pages through it)
 void* iniContext=nullptr;
 bool openRoomNow=false;       // the screen it is open on is the room (the status strip's room lines)
@@ -467,6 +479,7 @@ GenerateStatus genNow{};
 // A drawer's kept edits the game took the screen away from (a dialog, a transition, the screen ending) and that could
 // not be written then (CommitEdits): why, said at the next open. The edits stay on the page (never thrown away).
 wchar_t editsUnwritten[ar::kTextMost]{};
+wchar_t noteNext[ar::kTextMost]{};   // said at the next open (the mission select it closed for did not open)
 // src/armory_edit.h: what is in force as last seen and the undo stack, across opens.
 ar::edit::Session sessions[wequip::kPlayers];
 ar::edit::Session& History() noexcept { return sessions[editingPlayer]; }
@@ -552,6 +565,11 @@ void FillEnv(bool room,bool previewOn) noexcept {
     e.fileThere=roompreview::PreviewFileThere;
     e.placed=roompreview::PreviewPlacement;
     e.callouts=roompreview::PreviewCallouts;
+    // The calls the player has, by the request items that make them (weapon_equip.h).
+    e.hasRequest=[](VehicleBody body,int request) noexcept {
+        const int row=wequip::FindRow(rm::RequestToken(body,request));
+        return row>=0 && wequip::Owned(row);
+    };
     e.kinds=crew::roomui::CrewKinds{SupportCfg().vehicleCrew,SupportCfg().aircraftCrew};
     unitCatalog.assign(support.menu.unit.size(),-1);
     e.rule.resize(support.menu.unit.size());
@@ -614,6 +632,8 @@ void FillLookTexts() noexcept {
     t.outfit=hudtext::Tr(Tx::armoryLookOutfit);
     t.primary=hudtext::Tr(Tx::armoryLookPrimary);
     t.secondary=hudtext::Tr(Tx::armoryLookSecondary);
+    t.armor=hudtext::Tr(Tx::armoryLookArmor);
+    t.armorMost=hudtext::Tr(Tx::armoryLookArmorMost);
     t.accessory=hudtext::Tr(Tx::armoryLookAccessory);
     t.accessories[0]=hudtext::Tr(Tx::armoryLookEmpty);
     t.accessories[1]=hudtext::Tr(Tx::armoryLookDisc);
@@ -632,12 +652,6 @@ void FillLookTexts() noexcept {
     t.notReady=hudtext::Tr(Tx::armoryLookNotReady);
     t.previewOff=hudtext::Tr(Tx::spPreviewOff);
     t.previewOther=hudtext::Tr(Tx::armoryWpPreviewOther);
-    t.hub=hudtext::Tr(Tx::armoryHubTitle);
-    t.hintRow=hudtext::Tr(Tx::armoryLookHintRow);
-    t.hintPick=hudtext::Tr(Tx::armoryLookHintPick);
-    t.hintUse=hudtext::Tr(Tx::armoryLookHintUse);
-    t.hintClass=hudtext::Tr(Tx::armoryLookHintClass);
-    t.hintBack=hudtext::Tr(Tx::armoryUnitHintBack);
 }
 
 // The favourites ([VehicleCrew] WeaponFavourites, ids comma-separated) as the ini has them now.
@@ -656,25 +670,14 @@ std::set<std::wstring> ReadWeaponFavourites() noexcept {
 // The weapons page's 3D view each frame: the weapon under the cursor in the player's hands (Tick). Where the view goes
 // (the page's hole) is PreviewWanted's: room_ui.cpp DrivePreview is the one caller of SetViewPlacement /
 // ClearViewPlacement, so the pages never undo each other's placement.
-// On the hub: the weapon card under the cursor (the class's slot), else the slot 0 weapon; in the weapons drawer its
-// cursor.
 void WeaponsView(bool active) noexcept {
-    if(active && hub.drawer<0 && state.popup==ar::Popup::none) {
-        ar::Pos at{};
-        at.sub=wequip::CurrentClass(editingPlayer);
-        at.row=hub.section==ar::nav::kWeaponCards ? hub.index[ar::nav::kWeaponCards] : 0;
-        weaponsPage.Tick(at,false,true);
-        return;
-    }
     weaponsPage.Tick(weaponView.At(),true,active && hub.drawer==ar::nav::kWeapons && state.popup==ar::Popup::none);
 }
 bool openRoom=false;   // opened over the room (else the HQ)
-bool mapAsked=false;   // the mission select asked (the hub's sortie, Esc / B on the HQ's hub): room_ui opens it
+bool mapAsked=false;   // the mission select asked: room_ui opens it
 int openTab=-1;        // the world map asked 出击准备 open at this page (armory_tabs.h; the next frame the screen has its input)
 
 void FillWords() noexcept {
-    words.title=hudtext::Tr(Tx::armoryTitle);
-    words.add=L"＋";
     words.actions[ar::kActNew]=hudtext::Tr(Tx::armoryActNew);
     words.actions[ar::kActCopy]=hudtext::Tr(Tx::armoryActCopy);
     words.actions[ar::kActRename]=hudtext::Tr(Tx::armoryActRename);
@@ -686,24 +689,13 @@ void FillWords() noexcept {
     words.actions[ar::kActTakeRoom]=hudtext::Tr(Tx::armoryActTakeRoom);
     words.confirmDelete=hudtext::Tr(Tx::armoryConfirmDelete);
     words.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);
-    words.popupHint=hudtext::Tr(Tx::armoryHintPopup);
     words.renameHint=hudtext::Tr(Tx::armoryHintRename);
-    hubWords.title=hudtext::Tr(Tx::armoryHubTitle);
-    hubWords.presets=hudtext::Tr(Tx::armoryHubPresets);
-    hubWords.modified=hudtext::Tr(Tx::armoryHubModified);
     hubWords.sortie=hudtext::Tr(Tx::armoryHubSortie);
-    hubWords.classes=hudtext::Tr(Tx::armoryHubClasses);
-    hubWords.weapons=hudtext::Tr(Tx::armoryHubWeapons);
-    hubWords.squads=hudtext::Tr(Tx::armoryHubSquads);
-    hubWords.vehicles=hudtext::Tr(Tx::armoryHubVehicles);
-    hubWords.look=hudtext::Tr(Tx::armoryHubLook);
-    hubWords.pvp=hudtext::Tr(Tx::armoryPvp);
     hubWords.ready=hudtext::Tr(Tx::armoryRoomReady);
     hubWords.unready=hudtext::Tr(Tx::armoryRoomUnready);
-    hubWords.hintArm=hudtext::Tr(Tx::armoryRoomHintArm);
-    hubWords.select=hudtext::Tr(Tx::armoryRoomSelect);
     hubWords.next=hudtext::Tr(Tx::armoryHubNext);
     hubWords.hostPick=hudtext::Tr(Tx::armoryHubHostPick);
+    hubWords.classFailed=hudtext::Tr(Tx::armoryWpUseClassFailed);
     roomWords.membersHead=hudtext::Tr(Tx::armoryRoomMembers);
     roomWords.member=hudtext::Tr(Tx::armoryRoomMember);
     roomWords.you=hudtext::Tr(Tx::armoryRoomYou);
@@ -724,25 +716,12 @@ void FillWords() noexcept {
     roomWords.rulesWaiting=hudtext::Tr(Tx::armoryRoomRulesWaiting);
     roomWords.rulesNote=hudtext::Tr(Tx::armoryRoomRulesNote);
     roomWords.rulesHost=hudtext::Tr(Tx::armoryRoomRulesHost);
-    hubWords.empty=hudtext::Tr(Tx::armoryHubEmpty);
-    hubWords.classFailed=hudtext::Tr(Tx::armoryWpUseClassFailed);
-    hubWords.hint[ar::nav::kHintChange]=hudtext::Tr(Tx::armoryHubHintChange);
-    hubWords.hint[ar::nav::kHintUseClass]=hudtext::Tr(Tx::armoryHubHintUseClass);
-    hubWords.hint[ar::nav::kHintPreset]=hudtext::Tr(Tx::armoryHubHintPreset);
-    hubWords.hint[ar::nav::kHintStore]=hudtext::Tr(Tx::armoryHubHintStore);
-    hubWords.hint[ar::nav::kHintSortie]=hudtext::Tr(Tx::armoryHubHintSortie);
-    hubWords.hint[ar::nav::kHintSection]=hudtext::Tr(Tx::armoryHubHintSection);
-    hubWords.hint[ar::nav::kHintClass]=hudtext::Tr(Tx::armoryHubHintClass);
-    hubWords.hint[ar::nav::kHintBack]=hudtext::Tr(openRoomNow ? Tx::armoryHintLobbyBack : Tx::armoryHintMapBack);
-    words.deleteHint=hudtext::Tr(Tx::armoryHintDelete);
     static constexpr Tx kSuggest[]={Tx::armorySuggest1,Tx::armorySuggest2,Tx::armorySuggest3,Tx::armorySuggest4};
     words.nsuggest=static_cast<int>(std::size(kSuggest));
     for(int i=0;i<words.nsuggest;++i)words.suggest[i]=hudtext::Tr(kSuggest[i]);
     FillWeaponTexts();
     FillLookTexts();
     ar::wview::Words& v=weaponViewWords;
-    v.title=hudtext::Tr(Tx::armoryWvTitle);
-    v.source=hudtext::Tr(Tx::armoryWvSource);
     v.ownedOnly=hudtext::Tr(Tx::armoryWvOwnedOnly);
     v.favourites=hudtext::Tr(Tx::armoryWvFavourites);
     v.versus=hudtext::Tr(Tx::armoryWvVersus);
@@ -791,7 +770,7 @@ void FillRoom() noexcept {
     roomWsData.online=openRoomNow;
     roomWsData.protocol=kAllForcesRoomProtocol;
     if(!openRoomNow){
-        hubDef.room=nullptr;hubDef.guest=false;hubDef.armed=false;
+        hubDef.room=hubDef.ready=false;
         roomWsView.SetData(&roomWsData);
         return;
     }
@@ -834,9 +813,8 @@ void FillRoom() noexcept {
         wcsncat_s(disabled,label,_TRUNCATE);
     }
     rv::ComposeRules(r.known,host,r.ptScale,disabled,roomWords,&roomPanel);
-    hubDef.room=&roomPanel;
-    hubDef.guest=!host;
-    hubDef.armed=roomsync::RoomArmed();
+    hubDef.room=true;
+    hubDef.ready=nat.valid && nat.ready;
     roomWsData.host=host;
     if(nat.valid && nat.roomName[0])ar::CopyText(roomWsData.roomName,std::size(roomWsData.roomName),nat.roomName);
     ar::CopyText(roomWsData.missionTitle,std::size(roomWsData.missionTitle),hubMission);
@@ -856,9 +834,28 @@ void FillRoom() noexcept {
         }
     }
     roomWsData.chatReady=roomnative::NativeChatReady();
-    roomWsData.leaveReady=roomnative::NativeLeaveReady();
     roomWsData.kickReady=roomnative::NativeKickReady();
     roomWsView.SetData(&roomWsData);
+}
+
+// The system menu (armory_nav.h Hub::system): what the screen's own menu has beside 出击 and the loadout, each a stock
+// button pressed (room_ui.cpp PressNamedButton): the sub-screen or dialog it opens is the game's.
+struct SystemRow { const wchar_t* text; const wchar_t* button; };
+const SystemRow kHqSystem[]={{N_(L"确认战历"),L"ButtonGotoShowHistory"},{N_(L"游戏设置、操作说明书"),L"ButtonGotoGameSetting"},
+                             {N_(L"系统设置"),L"ButtonGotoSystemSetting"},{N_(L"返回标题"),L"ButtonGotoTitle"}};
+const SystemRow kRoomSystem[]={{N_(L"确认战历"),L"Button_History"},{N_(L"选项"),L"Button_Option"},
+                               {N_(L"房间设置"),L"Button_Setting"},{N_(L"离开房间"),L"Button_Exit"}};
+static_assert(std::size(kHqSystem)<=ar::nav::kSystemMost && std::size(kRoomSystem)<=ar::nav::kSystemMost);
+const SystemRow* systemRow[ar::nav::kSystemMost]{};
+void FillSystem() noexcept {
+    hubDef.systems=0;
+    if(hubDef.lobby)return;
+    const auto add=[](const SystemRow& r) noexcept {
+        systemRow[hubDef.systems]=&r;
+        hubDef.system[hubDef.systems++]=i18n::Tr(r.text);
+    };
+    if(!openRoomNow){for(const SystemRow& r:kHqSystem)add(r);return;}
+    for(const SystemRow& r:kRoomSystem)if(roomWsData.host || std::wcscmp(r.button,L"Button_Setting")!=0)add(r);
 }
 
 // The top bar's mission block (armory_nav.h Hub::mission): what 出击 / the room starts, as the mission select opens on
@@ -895,7 +892,7 @@ void Publish(bool open) noexcept {
     }
     if(open) {
         FillLook();
-        FillRoom();FillMission();FillStatus(&statusLines);
+        FillRoom();FillMission();FillSystem();FillStatus(&statusLines);
         ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,building.get());
     }
     else building->Clear();
@@ -946,6 +943,14 @@ void CommitEdits(const char* why) noexcept {
         ar::CopyText(editsUnwritten,ar::kTextMost,said[0] ? said : L"-");
     }
     if(written){written=false;Observe();}
+}
+
+// A button of the screen's own layout asked (TakeButtonRequest). 整备 stays under what it opens when it is the screen's
+// picture; else it closes for it.
+void AskButton(const wchar_t* name,const char* why) noexcept {
+    CommitEdits(why);
+    buttonAsked=name;
+    if(!hubDef.home)ar::Close(state);
 }
 
 ar::HandoffState handoff;
@@ -1010,6 +1015,7 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
     if(!renderer || !labels)return false;
     const uigpu::Viewport viewport{static_cast<float>(vp[0]),static_cast<float>(vp[1]),static_cast<float>(vp[2]),
                                    static_cast<float>(vp[3])};
+    renderer->SetFit(true);
     const uigpu::Renderer::Begun begun=renderer->Begin(device,viewport);
     if(begun==uigpu::Renderer::Begun::broken) {
         if(gpuBroken.exchange(1)==0)Log("ARMORY the screen cannot be drawn on this device: %s",renderer->Why());
@@ -1019,7 +1025,8 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
     }
     if(begun!=uigpu::Renderer::Begun::ok)return false;
     struct Ender { uigpu::Renderer* r; ~Ender() { r->End(); } } ender{renderer};
-    if(opaque)renderer->Rect(0.f,0.f,ar::skin::kWidth,ar::skin::kHeight,uiskin::ScreenBase(painting->theme.bg));
+    if(opaque)renderer->Rect(-uifit::kBleed,-uifit::kBleed,ar::skin::kWidth+uifit::kBleed,ar::skin::kHeight+uifit::kBleed,
+                             uiskin::ScreenBase(painting->theme.bg));
     {
         AcquireSRWLockExclusive(&geometryLock);
         for(int i=0;i<4;++i)geometry.vp[i]=static_cast<float>(vp[i]);
@@ -1034,16 +1041,23 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
 // 整备 on this screen: the screen's own layout is not drawn under it (the 2026-11-29 feedback: the stock HQ menu 「确认
 // 战历 / 游戏设置、操作说明书 / 系统设置 / 返回标题」 and its info box showed through the 3D preview's hole, which
 // leaves the 3D scene, drawn before every UI layer, uncovered). Of the stock draw only its first step (kDrawnSig): its
-// update reads the same visibility as if it had drawn. Nothing painted this frame: the screen drawn as stock.
-std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx) noexcept {
-    if(!ctx || !self || drawOn.load()!=self || gone.load()==self || gpuBroken.load() || (holding.load() && mapShown.load()))
-        return next(self,ctx);
+// update reads the same visibility as if it had drawn.
+// `home`: the HQ / the room while 整备 is their picture (SetHome). Their stock layout is never drawn then, whatever 整备
+// does this frame: closed for the mission select, waiting under a dialog, the GPU's first frame, a replaced object on
+// its way out. (2026-12-22, the user: 「这个页面还是会出现。」 every such frame used to fall back to the stock menu.)
+// A screen hidden by its own sub-screen (kShown 0: 战历, the settings) draws nothing, as stock.
+std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx,bool homeScreen) noexcept {
+    if(!ctx || !self)return next(self,ctx);
+    const bool home=homeScreen && homeOn.load() && !gpuBroken.load();
+    const bool ours=drawOn.load()==self && gone.load()!=self && !gpuBroken.load() && !(holding.load() && mapShown.load());
+    if(!home && !ours)return next(self,ctx);
     self[kShownDrawn]=self[kShown];
-    if(Paint(ctx))return 0;   // HUiBase::Draw returns nothing (its rax is left over from its last call, unread)
-    return next(self,ctx);
+    const bool painted=ours && (!home || self[kShown]) && Paint(ctx);
+    return painted || home ? 0 : next(self,ctx);   // HUiBase::Draw returns nothing (its rax is left over from its last call, unread)
 }
-std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx); }
-std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx); }
+std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx,true); }
+std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx,true); }
+std::uint64_t __fastcall LobbyDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextLobbyDraw,self,ctx,false); }
 
 bool Chain(unsigned slotRva,void* hook,DrawFn& next,const char* what) noexcept {
     void** const slot=reinterpret_cast<void**>(image+slotRva);
@@ -1065,12 +1079,15 @@ bool Install() noexcept {
         }
     const bool hq=Chain(kHqDrawSlot,reinterpret_cast<void*>(&HqDrawHook),nextHqDraw,"HQ");
     const bool room=Chain(kRoomDrawSlot,reinterpret_cast<void*>(&RoomDrawHook),nextRoomDraw,"room");
-    installed=hq && room;
+    const bool lobby=Chain(kLobbyDrawSlot,reinterpret_cast<void*>(&LobbyDrawHook),nextLobbyDraw,"lobby");
+    installed=hq && room && lobby;
     armorylook::Install();   // its own signatures: refused, the look page says it cannot read (the others stay)
-    Log("HOOK armory Draw chained: HQ=%d room=%d (vtables 0x1804DD8 / 0x180AC40 slot 2)",hq,room);
+    Log("HOOK armory Draw chained: HQ=%d room=%d lobby=%d (vtables 0x1804DD8 / 0x180AC40 / 0x1809B88 slot 2)",hq,room,lobby);
     return installed;
 }
-bool Installed() noexcept { return installed; }
+bool Installed() noexcept { return installed && !gpuBroken.load(); }
+void SetHome(bool on) noexcept { homeOn.store(on); }
+bool Home() noexcept { return homeOn.load(); }
 
 namespace {
 DrawFn nextSlots=nullptr;
@@ -1085,6 +1102,7 @@ std::uint64_t __fastcall DrawSlots(unsigned char* self,unsigned char* ctx) {
     if(!renderer)renderer=new(std::nothrow) uigpu::Renderer();
     if(!labels)labels=new(std::nothrow) uitext::Labels();
     const uigpu::Viewport viewport{static_cast<float>(vp[0]),static_cast<float>(vp[1]),static_cast<float>(vp[2]),static_cast<float>(vp[3])};
+    if(renderer)renderer->SetFit(false);   // over the stock list, which is stretched
     if(!renderer || !labels || renderer->Begin(device,viewport)!=uigpu::Renderer::Begun::ok)return result;
     const auto lang=hudtext::InUse();
     wchar_t text[96]{};
@@ -1105,13 +1123,14 @@ bool InstallSlotDraw(int (*page)() noexcept) noexcept {
     return Chain(0x1807520,reinterpret_cast<void*>(&DrawSlots),nextSlots,"save slots");
 }
 
-void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::IniRead read,void* readContext,bool previewOn,
-          int tab,bool waitInput) noexcept {
+void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::IniRead read,void* readContext,bool previewOn,
+          int tab,bool waitInput,bool overMap) noexcept {
+    const bool room=where==Where::room;
     if(!installed || !self)return;
     wheelRemainder=0;moveStick={};alternateStick={};
     openRoomNow=room;
     editingPlayer=0;
-    hubDef.localPlayer=!room && wequip::SplitScreen() ? 0 : -1;
+    hubDef.localPlayer=where==Where::hq && wequip::SplitScreen() ? 0 : -1;
     roompreview::SelectPlayer(0);
     FillWords();
     iniRead=read;iniContext=readContext;
@@ -1119,7 +1138,6 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     support.saver=&SaveSupport;support.saverContext=nullptr;
     FillEnv(room,previewOn);
     BindSupport();
-    squadView.aspect=previewOn ? roompreview::ScreenAspectNow() : 16.f/9.f;
     try {
         weaponsGame.built=wequip::BuildCatalog(&weaponCatalog);
     } catch(...) { weaponsGame.built=false; }
@@ -1132,23 +1150,17 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     hardpointView.Attach(&vehicleEdit,previewOn);
     lookEdit.Attach(&lookGame,&lookTexts);
     lookView.Attach(&lookEdit,previewOn);
-    lookCards.Attach(&lookEdit);
-    hubDef.cards[ar::nav::kWeapons]=&weaponCards;
-    hubDef.cards[ar::nav::kSquads]=&squadCards;
-    hubDef.cards[ar::nav::kVehicles]=&vehicleCards;
-    hubDef.cards[ar::nav::kLook]=&lookCards;
     hubDef.views[ar::nav::kLook]=&lookView;
     hubDef.views[ar::nav::kWeapons]=&weaponView;
     hubDef.views[ar::nav::kSquads]=&squadView;
     hubDef.views[ar::nav::kVehicles]=&hardpointView;
     hubDef.views[ar::nav::kRoom]=&roomWsView;
     hubDef.classes=&hubClasses;
-    hubDef.pvp=room;
-    hubDef.flatShell=true;
-    hubDef.preview=previewOn;
-    pvpAsked=false;
+    hubDef.room=room;
+    hubDef.lobby=where==Where::lobby;
+    hubDef.home=homeOn.load() && !hubDef.lobby;
     mapAsked=false;
-    roomButtonAsked=nullptr;
+    buttonAsked=nullptr;
     openRoom=room;
     handoff=ar::HandoffState{};
     holding.store(false);
@@ -1163,7 +1175,8 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     latched=true;
     FillMission();
     FillRoom();
-    // Default landing in the unified 4-workspace shell: online -> [房间], offline -> [装备] (unless a specific tab was requested).
+    FillSystem();
+    // Online -> [房间], offline -> [装备], unless a page was asked.
     const int startDrawer=(tab>=0 && tab<ar::nav::kKinds) ? tab : (room ? ar::nav::kRoom : ar::nav::kWeapons);
     ar::nav::Open(hub,ReadInput(true),hubDef,startDrawer);
     if(!presetsOn) {
@@ -1177,13 +1190,14 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
         ar::Note(state,note);
         editsUnwritten[0]=0;
     }
+    if(noteNext[0]){ar::Note(state,noteNext);noteNext[0]=0;}
     // Waiting (the select still closing over the screen): the wheel and typed characters stay the game's until it arrives.
     arrival=waitInput ? ar::Arrival::waiting : ar::Arrival::none;
-    overSelect.store(waitInput);
+    overSelect.store(waitInput && overMap);
     wantText.store(!waitInput);
     Publish(true);
-    Log("ARMORY opened on the %s screen %p (%d presets)%s",room ? "room" : "HQ",static_cast<void*>(self),presets.count,
-        waitInput ? ": drawn, waiting for the screen's input (the select over it closing)" : "");
+    Log("ARMORY opened on the %s screen %p (%d presets)%s",room ? "room" : hubDef.lobby ? "lobby" : "HQ",static_cast<void*>(self),presets.count,
+        waitInput ? ": drawn, waiting for the screen's input" : "");
 }
 bool IsOpen() noexcept { return state.open; }
 
@@ -1204,6 +1218,15 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         latched=AnyHeld(ReadInput(toggleDown));
         return latched;
     }
+    hubDef.home=homeOn.load() && !hubDef.lobby;
+    if(!hasInput && hubDef.home && arrival==ar::Arrival::none) {
+        // Something of the game's over the screen (a dialog, a sub-screen, a transition): 整备 is the screen's picture, so
+        // it stays, reads nothing, and goes on when the screen has its input again.
+        CommitEdits("the screen lost its input");
+        arrival=ar::Arrival::waiting;
+        wantText.store(false);
+        Log("ARMORY the screen %p lost its input: 整备 waits for it",static_cast<void*>(openOn));
+    }
     bool arrived=false;
     switch(ar::ArrivalFrame(arrival,hasInput)) {
         case ar::ArrivalStep::waiting: Publish(true);return false;   // drawn; nothing read, nothing taken
@@ -1211,6 +1234,10 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             arrived=true;
             overSelect.store(false);
             wantText.store(true);
+            if(!weaponsGame.built)try { weaponsGame.built=wequip::BuildCatalog(&weaponCatalog); } catch(...) {}
+            weaponsPage.Refresh();   // read as the screen came up, or a sub-screen of the game's was over it since
+            lookEdit.Refresh();
+            FillPresets();
             Log("ARMORY on the %s screen %p: the screen has its input: 整备 takes it",openRoom ? "room" : "HQ",static_cast<void*>(openOn));
             break;
         case ar::ArrivalStep::open: break;
@@ -1274,25 +1301,9 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             mapAsked=true;
             ar::Close(state);
             break;
-        case ar::roomws::ActionKind::openSettings:
-            CommitEdits("room settings");
-            roomButtonAsked=L"Button_Setting";
-            ar::Close(state);
-            break;
-        case ar::roomws::ActionKind::openPack:
-            CommitEdits("room pack");
-            roomButtonAsked=L"Button_DLCSelect";
-            ar::Close(state);
-            break;
-        case ar::roomws::ActionKind::leaveRoom:
-            CommitEdits("leave room");
-            if(roomnative::LeaveNativeRoom(openOn)){
-                ar::Close(state);
-            }else{
-                roomButtonAsked=L"Button_Exit";
-                ar::Close(state);
-            }
-            break;
+        case ar::roomws::ActionKind::openSettings: AskButton(L"Button_Setting","room settings"); break;
+        case ar::roomws::ActionKind::openPack: AskButton(L"Button_DLCSelect","room pack"); break;
+        case ar::roomws::ActionKind::leaveRoom: AskButton(L"Button_Exit","leave room"); break;   // the game asks to confirm
         case ar::roomws::ActionKind::kickMember:
             if(roomnative::KickNativeMember(openOn,ra.memberIndex))
                 ar::Note(state,EDF_TR(L"已发起踢出请求"),false);
@@ -1314,15 +1325,18 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         default: break;
         }
     }
-    // Esc at the hub of HQ's armory returns to the replacement mission map. The room's own lobby remains its parent.
-    if(fx.backToTasks && !openRoom)mapAsked=true;
     // the sortie (Space / START / its button): the mission select, on the HQ and in the room alike
     if(he.sortie)mapAsked=true;
-    if(he.pvp)pvpAsked=true;
-    if(he.arm)roomsync::SetRoomArmed(!roomsync::RoomArmed());   // the guest's 准备 (≡ / Space / the button)
+    // 准备 / 取消准备: the room's own handshake (HUiRoom Request_ReadyWait), the host's start among them
+    if(he.ready){readyWanted=!hubDef.ready;AskButton(L"Button_Mission","ready");}
+    if(he.system>=0 && he.system<hubDef.systems)AskButton(systemRow[he.system]->button,"system menu");
     if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(editingPlayer));
+    bool unready=false;   // something to take was changed: not what the room was told is ready
     // what this frame wrote (an equip, the class, a drawer's batch committed before the operation below): one step
-    if(written){written=false;Observe();FillPresets();}
+    if(written) {
+        written=false;Observe();FillPresets();
+        unready=true;
+    }
     if(he.nextPlayer && !openRoom && wequip::SplitScreen()){
         WeaponsView(false);    // discard the old drawer's held preview, even for identical classes and slots
         editingPlayer=1-editingPlayer;
@@ -1332,9 +1346,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         lookEdit.Refresh();
         Observe(true);
         FillPresets();
-        const int drawer=hub.drawer==ar::nav::kLook ? ar::nav::kLook : ar::nav::kWeapons;
-        hub.lastEquip=drawer;
-        ar::nav::detail::OpenDrawer(hub,hubDef,drawer,0);
+        ar::nav::detail::OpenPage(hub,hubDef,hub.drawer==ar::nav::kLook ? ar::nav::kLook : ar::nav::kWeapons,0);
         Log("ARMORY editing local player %d",editingPlayer+1);
     }
     bool rewrote=false;   // a switch / an undo wrote the support keys and the player: the pages read them again
@@ -1367,6 +1379,11 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             Observe();   // a switch is a change (undoable); the book's own edits are not
         }
     }
+    if((unready || rewrote) && hubDef.home && hubDef.room && hubDef.ready && !buttonAsked) {
+        readyWanted=false;
+        AskButton(L"Button_Mission","edited while ready");
+        ar::Note(state,EDF_TR(L"装备改了，已取消准备"));
+    }
     if(fx.op!=ar::Op::none) {
         if(rewrote) {
             roomsync::RoomSyncNudge();   // the room's start gate reads the switched-in set's files at once
@@ -1379,11 +1396,12 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     }
     WeaponsView(state.open);
     if(!state.open) {
-        CloseNow(pvpAsked ? "the 对战 pages asked" : mapAsked ? "the world map asked" : "its own keys",mapAsked);
+        CloseNow(mapAsked ? "the world map asked" : buttonAsked ? "a button of the screen asked" : "its own keys",mapAsked);
         latched=AnyHeld(in);
         return true;   // this frame's keys were ours
     }
     Publish(true);
+    pressing=buttonAsked && !AnyHeld(in) && !in.held[ar::kMouseLeft];   // the key that asked is up: the sub-screen it opens does not read it too
     return true;
 }
 
@@ -1392,42 +1410,24 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
     if(own)*own=false;
     if(squad)squad->count=0;
     // held for the world map: the model stays in the drawn view's hole too
-    if((!state.open && handoff.phase==ar::Handoff::none) || !support.env.previewOn)return false;   // as the page's Hole: the popups are drawn over the model
-    if(hub.drawer<0) {
-        // the hub: the player's own model (holding the focused weapon card's / slot 0's weapon) in the preview panel,
-        // the front camera turned by the right stick / a drag
-        if(state.popup!=ar::Popup::none || !hubDef.preview)return false;
-        const ar::skin::Rect& hole=ar::nav::geo::kPreviewHole;
-        if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
-        if(camera) {
-            *camera=roompreview::PresetOf(roompreview::CameraPreset::front);
-            camera->yaw+=hub.spin.yaw;
-            camera->pitch+=hub.spin.pitch;
-        }
-        if(own)*own=true;
+    if((!state.open && handoff.phase==ar::Handoff::none) || !support.env.previewOn || state.popup!=ar::Popup::none)return false;   // the popups are drawn over the model
+    // a sub-screen of the game's hides the screen (and 整备 with it): the view is the game's
+    if(arrival==ar::Arrival::waiting && !overSelect.load() && (gone.load()==openOn || !openOn[kShown]))return false;
+    const auto place=[&](const ar::ui::Viewport& v) noexcept {
+        if(rect)*rect=v.AreaRect();
+        if(camera)*camera=v.Camera();
         return true;
-    }
-    if(hub.drawer==ar::nav::kWeapons) {
-        // the player's own model holding the weapon under the cursor, with rotatable 3D camera
-        ar::skin::Rect hole{};
-        if(state.popup!=ar::Popup::none || !weaponView.Hole(&hole))return false;
-        if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
-        if(camera)*camera=weaponView.Camera();
+    };
+    if(hub.drawer==ar::nav::kWeapons || hub.drawer==ar::nav::kLook) {
+        // the player's own model: holding the weapon under the cursor, or in the outfit and colours written
+        const bool look=hub.drawer==ar::nav::kLook;
+        if(look ? !lookView.Hole(nullptr) : !weaponView.Hole(nullptr))return false;
         if(own)*own=true;
-        return true;
-    }
-    if(hub.drawer==ar::nav::kLook) {
-        // the player's own model (in the outfit and colours written) with rotatable 3D camera
-        ar::skin::Rect hole{};
-        if(state.popup!=ar::Popup::none || !lookView.Hole(&hole))return false;
-        if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
-        if(camera)*camera=lookView.Camera();
-        if(own)*own=true;
-        return true;
+        return place(look ? lookView.View() : weaponView.View());
     }
     if(hub.drawer==ar::nav::kSquads) {
         // the selected soldier's squad side by side (or he alone) in the drawer's 3D panel, the page's camera
-        if(state.popup!=ar::Popup::none || !squadView.Hole(nullptr))return false;
+        if(!squadView.Hole(nullptr))return false;
         const ar::Pos at=squadView.PreviewAt();
         if(!squadEdit.PreviewOf(at,spec))return false;
         if(squad) {
@@ -1435,41 +1435,45 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
             if(squad->count<2)squad->count=0;
             else if(spec)*spec=squad->soldier[0];
         }
-        if(rect)*rect=squadView.View().AreaRect();
-        if(camera)*camera=squadView.View().Camera();
-        return true;
+        return place(squadView.View());
     }
     if(hub.drawer!=ar::nav::kVehicles)return false;
     // the vehicle (or the crew item's soldier) in the drawer's 3D panel, the page's camera
-    if(state.popup!=ar::Popup::none || !hardpointView.Hole(nullptr))return false;
+    if(!hardpointView.Hole(nullptr))return false;
     const ar::Pos at=hardpointView.PreviewAt();
     if(!vehicleEdit.PreviewOf(at,spec))return false;
     if(squad)squad->count=0;
-    if(rect)*rect=hardpointView.View().AreaRect();
-    if(camera)*camera=hardpointView.View().Camera();
-    return true;
+    return place(hardpointView.View());
 }
 
-bool TakePvpRequest() noexcept {
-    const bool asked=pvpAsked;
-    pvpAsked=false;
-    return asked;
-}
 bool TakeMapRequest() noexcept {
     const bool asked=mapAsked;
     mapAsked=false;
     return asked;
 }
-const wchar_t* TakeRoomButtonRequest() noexcept {
-    const wchar_t* btn=roomButtonAsked;
-    roomButtonAsked=nullptr;
-    return btn;
+const wchar_t* TakeButtonRequest() noexcept {
+    if(state.open && !pressing)return nullptr;
+    const wchar_t* const name=buttonAsked;
+    buttonAsked=nullptr;pressing=false;
+    // the game changed the ready state itself while the keys were still down (the host's new mission): a press would undo it
+    if(name && !std::wcscmp(name,L"Button_Mission") && hubDef.ready==readyWanted)return nullptr;
+    return name;
 }
+void ButtonRefused(const wchar_t* name) noexcept {
+    const wchar_t* const said=std::wcscmp(name,L"Button_Mission")==0 ? EDF_TR(L"现在不能准备（还没选任务，或正在开始）") :
+                              EDF_TR(L"现在打不开（可能只有开房者能操作）");
+    if(state.open)ar::Note(state,said);
+    else ar::CopyText(noteNext,ar::kTextMost,said);
+}
+int LastTab() noexcept { return hub.drawer>=0 && hub.drawer<ar::nav::kKinds ? hub.drawer : -1; }
+bool Busy() noexcept { return state.open || handoff.phase!=ar::Handoff::none || mapAsked || buttonAsked; }
 void MapPressed(bool pressed) noexcept {
     if(handoff.phase!=ar::Handoff::asked)return;
     mapDrawn.store(false);
     ar::HandoffPressed(handoff,pressed);
-    if(!pressed)EndHandoff("the select button not pressed");
+    if(pressed)return;
+    EndHandoff("the select button not pressed");
+    ar::CopyText(noteNext,ar::kTextMost,openRoomNow ? EDF_TR(L"只有开房者可以选任务") : EDF_TR(L"现在打不开任务地图"));
 }
 void MapDrawn() noexcept { if(holding.load())mapDrawn.store(true); }
 void MapShown() noexcept { if(holding.load())mapShown.store(true); }
@@ -1490,8 +1494,8 @@ void Forget() noexcept {
     CommitEdits("forgotten");
     CloseNow("forgotten: a mission starting, the screen left or the plugin off");
     latched=false;
-    pvpAsked=false;
     mapAsked=false;
+    buttonAsked=nullptr;
 }
 
 void ScreenGone(unsigned char* self) noexcept {
