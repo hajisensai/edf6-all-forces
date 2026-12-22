@@ -332,9 +332,16 @@ Label Labels::DrawFit(uigpu::Painter& paint,const wchar_t* text,float x,float y,
         if(row.ellipsis)line[n++]=textfit::kEllipsis;
         line[n]=0;
         if(!n)continue;
-        const Label l=Get(paint,line,laid->size,bold,lang,frame);
+        // The shrunk size is a fraction of a pixel and the glyphs are whole ones: rounded up they were wider than the
+        // room and lost their end (960x540, where a pixel is two units). One pixel smaller, until the row is inside.
+        float at=laid->size;
+        Label l=Get(paint,line,at,bold,lang,frame);
+        for(int px=Impl::PixelsOf(at,scale)-1;l.view && l.w-4.f/scale>fit.maxW && px>=6;--px){
+            at=static_cast<float>(px)/scale;
+            l=Get(paint,line,at,bold,lang,frame);
+        }
         // one row shrunk stays centred on the line it was given; two rows at the tops asked
-        const float top=laid->rows==2 ? fit.rowY[k] : y+(size-laid->size)*0.5f;
+        const float top=laid->rows==2 ? fit.rowY[k] : y+(size-at)*0.5f;
         const float w=Row(paint,l,x,top,argb,align,fit.maxW,shadow);
         if(!out.view)out.view=l.view;
         if(w>out.w)out.w=w;
