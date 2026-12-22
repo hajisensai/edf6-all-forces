@@ -565,9 +565,9 @@
     bool vanillaSpot=false;         // the stock spot (原版 Q, SpotEffect): false = the local players' is not cast (turretaim.cpp)
     int npcFormation=11;            // the recruited squads' march round the player (formation.h Shape: 11 follow, 0 stock, 1 column...)
     int npcFormationKey=85;         // ...on foot: cycles it ('U', ini NpcFormationCycleKey: T is the stock Shotcut, plan §3.3; 0: off;
-                                    // the map's T on a selected squad too)
+                                    // in the map: the command card's formation menu)
     float npcFormationSpacing=5.0f; // ...m between soldiers
-    int npcGuardFormation=0;        // a guard order's defence (0 stock radius, 10 perimeter, 5 line, 3 wedge)
+    int npcGuardFormation=0;        // a squad's defence on a guard point until the map's menu sets one (0 stock radius, 10 perimeter, 5 line, 3 wedge)
     int npcPickupKey=89;            // on foot: the recruited squads spread out and fetch the item boxes ('Y'; 0: off)
     float npcPickupRange=80.0f;     // ...the boxes within this many m of the player
     float npcPickupSec=90.0f;       // ...for at most this long
