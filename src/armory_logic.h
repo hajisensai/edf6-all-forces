@@ -5,8 +5,8 @@
 // squad_view_logic.h, hardpoint_view_logic.h, look_view_logic.h) step on it and draw into the View published to the
 // render thread (src/armory_draw.cpp paints it). Here: the lines the edit interfaces hand out (Line / Pos), the View
 // (layers of quads and texts, the shared bars: Chrome), the Input, the screen State (open, the popup, the note, the
-// keys' edges), the preset popup's keys (PopupStep; drawn by armory_ui.h BuildPopup) and the world map handoff. tests/armory_logic_test.cpp
-// drives the popup and the handoff offline.
+// keys' edges) and the world map handoff. tests/armory_logic_test.cpp
+// drives the handoff offline, tests/armory_nav_test.cpp the shell and its menus.
 // Keys are edge-triggered: an action fires on the frame a key goes down, so the key that opened the screen (still
 // held) does nothing until released and pressed again (Pressed / Latch).
 // One save rule (src/armory_edit.h): every change takes effect at once. A drawer that keeps edits before writing them
@@ -218,50 +218,27 @@ struct View {
 };
 
 // ---- input ------------------------------------------------------------------------------------------------------------
-// kAltPrev / kAltNext, kJumpPrev / kJumpNext, kSearch mean nothing to the state itself: a drawer takes them,
-// e.g. the weapons page's category, letter jump and search box.
+// src/armory_keys.h says which key of the keyboard / the pad each is; src/armory_nav.h what it does.
 enum Key : int {
     kUp,kDown,kLeft,kRight,kConfirm,kCancel,kTabPrev,kTabNext,kSubPrev,kSubNext,kStore,kPresetMenu,kBackspace,
     kToggle,kAltPrev,kAltNext,kJumpPrev,kJumpNext,kSearch,kMouseLeft,kMouseRight,kDigit1,kDigit8=kDigit1+7,
-    // the hub's (armory_nav.h): Space / pad START the sortie (the mission select), W / S the cursor up / down
-    kSortie,kKeyW,kKeyS,
-    // Ctrl+Z: undo the last change (src/armory_edit.h); while Ctrl is down Z is not kSubPrev
-    kUndo,
-    // Delete (quick remove pylon/soldier), Slash '/' (focus search), Ctrl+Shift+C / V (room invite copy/paste)
-    kDelete,kSlash,kRoomCopy,kRoomPaste,kNextPlayer,kKeyCount
+    kSortie,kUndo,kDelete,kRoomCopy,kRoomPaste,kNextPlayer,kKeyCount
 };
-static_assert(kKeyCount<=64,"Input::stickKeys holds a bit per key");
-constexpr std::uint64_t KeyBit(int k) noexcept { return std::uint64_t{1}<<k; }
 struct Input {
     bool held[kKeyCount]{};
     bool pointer=false;   // x / y valid (the cursor over the window, design units)
     float x=0,y=0;
     int wheel=0;          // notches since the last frame, + away from the user (up)
     // The right stick past its dead zone, -1..1 (+ right / up), and the seconds since the last frame (0: not known):
-    // a drawer that looks round with it (Viewport::Look). stickKeys: the bits (KeyBit) of kAltPrev / kAltNext / kJumpPrev /
-    // kJumpNext that only the stick holds (a page that takes the stick takes those, not the keyboard's A / D).
+    // the 3D view turns with it (Viewport::Look).
     float lookX=0,lookY=0,dt=0;
-    std::uint64_t stickKeys=0;
-    wchar_t typed[8]{};   // characters typed since the last frame (WM_CHAR), for a rename / a page's search
+    wchar_t typed[8]{};   // characters typed since the last frame (WM_CHAR): only an open text box reads them
     int ntyped=0;
     bool pad=false;       // the pad was used last (the key bar names its buttons), else the keyboard / mouse
 };
 
-// The stock UI sound a frame's keys ask for (a key newly down; src/worldmap.h worldmapui::Sound): cancel before confirm
-// before a cursor move, none when nothing new is down.
+// The stock UI sound of what a frame did (HubEffects::cue; src/worldmap.h worldmapui::Sound): nothing done, none.
 enum class Cue : int { none, move, confirm, cancel };
-inline Cue CueOf(const bool (&prev)[kKeyCount],const Input& in) noexcept {
-    auto down=[&](int k) { return in.held[k] && !prev[k]; };
-    if(down(kCancel) || down(kMouseRight))return Cue::cancel;
-    if(down(kConfirm) || down(kMouseLeft) || down(kSortie))return Cue::confirm;
-    static constexpr int kMoves[]={kUp,kDown,kLeft,kRight,kTabPrev,kTabNext,kSubPrev,kSubNext,kAltPrev,kAltNext,kJumpPrev,
-                                   kJumpNext,kKeyW,kKeyS};
-    for(int k:kMoves)if(down(k))return Cue::move;
-    return in.wheel!=0 ? Cue::move : Cue::none;
-}
-
-// What a drawer's 3D look took this frame (support_edit_logic.h Viewport::Look): the wheel, the right stick.
-inline constexpr int kLookWheel=1,kLookStick=2;
 
 // ---- effects -------------------------------------------------------------------------------------------------------
 // The preset chips as the runtime knows them this frame.
@@ -288,9 +265,7 @@ struct Effects {
 // Localized words (hudtext), given by the runtime.
 struct Words {
     const wchar_t* actions[9]{};      // PopupAction order: 更新方案, 另存为新方案, 撤销, 复制, 改名, 分享, 导入, 收下, 删除
-    const wchar_t* confirmDelete=L"";
     const wchar_t* renameTitle=L"";
-    const wchar_t* renameHint=L"";    // the name box: a pad cycles suggested names
     const wchar_t* suggest[kSuggestMost]{};   // names a pad cycles for a rename / new preset
     int nsuggest=0;
 };
@@ -311,8 +286,9 @@ struct StatusLines {
 };
 inline constexpr std::uint32_t kStatusWarn=0xFFE05A3Cu;
 
-// system: the shell's own menu (armory_nav.h Hub::system).
-enum class Popup : std::uint8_t { none,actions,confirmDelete,rename,system };
+// What is over the page (src/armory_popup.h): the preset menu, its name box, the shell's own menu (armory_nav.h
+// Hub::system), a question before something that cannot be taken back (State::ask).
+enum class Popup : std::uint8_t { none,actions,rename,system,ask };
 // 更新方案 (store into the preset), 另存为新方案 (a new preset of what is in force), 撤销, then the book's own; 分享方案码,
 // 导入方案码, 收下房间分享的方案 (src/preset_share.h; 2026-11-29 "方案支持一键分享"); 删除 last.
 enum PopupAction : int { kActStore,kActNew,kActUndo,kActCopy,kActRename,kActShare,kActImport,kActTakeRoom,kActDelete,kActCount };
@@ -321,19 +297,19 @@ static_assert(kActCount==static_cast<int>(sizeof(Words::actions)/sizeof(Words::a
 struct State {
     bool open=false;
     Popup popup=Popup::none;
-    int popupCursor=0;
     int popupTarget=-1;           // the preset the popup acts on
     int renameAction=kActRename;  // kActNew / kActCopy / kActRename: what the typed name is for
     wchar_t renameText[kTextMost]{};
     int suggestCursor=-1;
+    int ask=-1;                   // Popup::ask: the page's control asked about; -1 the preset popupTarget to delete
+    wchar_t askTitle[kTextMost]{};
+    wchar_t askVerb[kTextMost]{};
     bool prev[kKeyCount]{};
     float holdTime[kKeyCount]{};
     bool repeatFire[kKeyCount]{};
     wchar_t note[kTextMost]{};
     bool noteWarn=true;
     int noteFrames=0;
-    bool pointerSeen=false;       // where a menu last saw the pointer (MenuStep: hover moves its cursor only when it moves)
-    float pointerX=0,pointerY=0;
 };
 
 inline constexpr int kNoteFrames=240;
@@ -359,8 +335,7 @@ namespace detail {
 inline constexpr float kRepeatDelay=0.32f;
 inline constexpr float kRepeatRate=0.055f;
 inline constexpr bool Repeatable(int k) noexcept {
-    return k==kUp || k==kDown || k==kLeft || k==kRight || k==kKeyW || k==kKeyS
-        || k==kAltPrev || k==kAltNext || k==kJumpPrev || k==kJumpNext || k==kBackspace;
+    return k==kUp || k==kDown || k==kLeft || k==kRight || k==kJumpPrev || k==kJumpNext || k==kBackspace;
 }
 inline int Clamp(int v,int lo,int hi) noexcept { return v<lo ? lo : v>hi ? hi : v; }
 inline int Wrap(int v,int n) noexcept { return n<=0 ? 0 : ((v%n)+n)%n; }
@@ -369,7 +344,7 @@ inline bool Pressed(const State& s,const Input& in,int k) noexcept {
 }
 
 // A menu in the middle of the screen: `n` rows under its head. The preset popup and the system menu (armory_nav.h) are
-// this one box; the delete question and the name box take kAskRows of it, their two buttons on its last row.
+// this one box; a question and the name box take kAskRows of it, their two buttons on its last row.
 inline constexpr float kMenuW=560.f,kMenuHead=76.f,kMenuRow=52.f,kMenuPad=24.f;
 inline skin::Rect MenuBox(int n) noexcept {
     const float h=kMenuHead+kMenuRow*static_cast<float>(n)+kMenuPad,x=(skin::kWidth-kMenuW)*0.5f,y=(skin::kHeight-h)*0.5f;
@@ -393,30 +368,11 @@ inline skin::Rect BookLine(int i) noexcept {
     return skin::Rect{b.x0+kMenuPad,r.y0,b.x1,r.y1};
 }
 static_assert(kPresetMost<=kActCount,"every preset has a line");
-inline constexpr int kAskRows=3;
+inline constexpr int kAskRows=3;   // the question / the name box, a line of its own, the two buttons
 inline skin::Rect AskButton(bool yes) noexcept {
     const skin::Rect r=MenuLine(kAskRows,kAskRows-1);
     const float mid=(r.x0+r.x1)*0.5f;
     return yes ? skin::Rect{mid+6.f,r.y0+2.f,r.x1,r.y1-2.f} : skin::Rect{r.x0,r.y0+2.f,mid-6.f,r.y1-2.f};
-}
-// The cursor of a menu of `n` rows: the row picked this frame (Enter / A, a click on it), -1 none, -2 closed (Esc / B,
-// a right click, a click outside).
-inline int MenuStep(State& s,const Input& in,int n) noexcept {
-    if(Pressed(s,in,kUp) || Pressed(s,in,kKeyW))s.popupCursor=Wrap(s.popupCursor-1,n);
-    if(Pressed(s,in,kDown) || Pressed(s,in,kKeyS))s.popupCursor=Wrap(s.popupCursor+1,n);
-    if(in.wheel)s.popupCursor=Wrap(s.popupCursor-in.wheel,n);
-    if(in.pointer){
-        const bool moved=!s.pointerSeen || in.x!=s.pointerX || in.y!=s.pointerY;
-        s.pointerSeen=true;s.pointerX=in.x;s.pointerY=in.y;
-        for(int i=0;i<n;++i)
-            if(MenuLine(n,i).Contains(in.x,in.y)){
-                if(moved)s.popupCursor=i;
-                if(Pressed(s,in,kMouseLeft)){s.popupCursor=i;return i;}
-            }
-        if(Pressed(s,in,kMouseLeft) && !MenuBox(n).Contains(in.x,in.y))return -2;
-    }
-    if(Pressed(s,in,kCancel) || Pressed(s,in,kMouseRight))return -2;
-    return Pressed(s,in,kConfirm) ? s.popupCursor : -1;
 }
 inline bool AppendChar(wchar_t* text,wchar_t c) noexcept {
     std::size_t n=0;
@@ -438,93 +394,6 @@ inline void StartRename(State& s,const Presets& ps,int action,int target) noexce
     s.suggestCursor=-1;
     if(action==kActNew)s.renameText[0]=0;
     else CopyText(s.renameText,kTextMost,target>=0 && target<ps.count ? ps.names[target] : L"");
-}
-
-inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,Effects* fx) noexcept {
-    // the book may have changed under the popup (an operation of the last frame): its target must still be there, a
-    // new / copied preset must still have room
-    const bool target=s.popupTarget>=0 && s.popupTarget<ps.count;
-    const bool adds=s.popup==Popup::rename && s.renameAction!=kActRename;
-    if((s.popup!=Popup::actions && !target && !(adds && s.renameAction==kActNew)) || (adds && ps.count>=kPresetMost)){
-        s.popup=Popup::none;
-        return;
-    }
-    if(s.popup==Popup::actions && !target)s.popupTarget=-1;
-    if(s.popup!=Popup::actions && in.pointer){s.pointerSeen=true;s.pointerX=in.x;s.pointerY=in.y;}
-    if(s.popup==Popup::rename){
-        for(int i=0;i<in.ntyped && i<8;++i)AppendChar(s.renameText,in.typed[i]);
-        if(Pressed(s,in,kBackspace))PopChar(s.renameText);
-        if(w.nsuggest>0 && (Pressed(s,in,kUp) || Pressed(s,in,kDown) || Pressed(s,in,kLeft) || Pressed(s,in,kRight))){
-            const bool prev=Pressed(s,in,kUp) || Pressed(s,in,kLeft);
-            s.suggestCursor=Wrap(s.suggestCursor+(prev ? -1 : 1),w.nsuggest);
-            CopyText(s.renameText,kTextMost,w.suggest[s.suggestCursor]);
-        }
-        const bool click=in.pointer && Pressed(s,in,kMouseLeft);
-        if(Pressed(s,in,kCancel) || (click && AskButton(false).Contains(in.x,in.y))){s.popup=Popup::none;return;}
-        if((Pressed(s,in,kConfirm) || (click && AskButton(true).Contains(in.x,in.y))) && s.renameText[0]){
-            fx->op=s.renameAction==kActNew ? Op::add : s.renameAction==kActCopy ? Op::copy : Op::rename;
-            fx->index=s.popupTarget;
-            CopyText(fx->name,kTextMost,s.renameText);
-            s.popup=Popup::none;
-        }
-        return;
-    }
-    if(s.popup==Popup::confirmDelete){
-        const bool click=in.pointer && Pressed(s,in,kMouseLeft);
-        if(Pressed(s,in,kCancel) || (click && AskButton(false).Contains(in.x,in.y))){s.popup=Popup::actions;return;}
-        if(Pressed(s,in,kConfirm) || (click && AskButton(true).Contains(in.x,in.y))){
-            fx->op=Op::remove;
-            fx->index=s.popupTarget;
-            s.popup=Popup::none;
-        }
-        return;
-    }
-    // actions; the presets beside them: a click, <- / -> or a number switches, the menu stays for the preset now in force
-    if(in.pointer && Pressed(s,in,kMouseLeft) && BookBox().Contains(in.x,in.y)){
-        for(int i=0;i<ps.count;++i)if(BookLine(i).Contains(in.x,in.y) && i!=ps.current){fx->op=Op::switchTo;fx->index=i;}
-        return;
-    }
-    const auto once=[&](int k) noexcept { return in.held[k] && !s.prev[k]; };   // no repeat: each one rewrites the loadout
-    for(int i=0;i<ps.count;++i)if(once(kDigit1+i) && i!=ps.current){fx->op=Op::switchTo;fx->index=i;return;}
-    if(const int d=(once(kRight) ? 1 : 0)-(once(kLeft) ? 1 : 0);d && ps.count>0 && !(ps.count==1 && ps.current==0)){
-        fx->op=Op::switchTo;
-        fx->index=ps.current<0 ? (d>0 ? 0 : ps.count-1) : Wrap(ps.current+d,ps.count);
-        return;
-    }
-    const int pick=MenuStep(s,in,kActCount);
-    if(pick==-2 || Pressed(s,in,kPresetMenu)){s.popup=Popup::none;return;}
-    const bool have=s.popupTarget>=0 && s.popupTarget<ps.count;
-    switch(pick){
-    case kActNew:
-        if(ps.count<kPresetMost)StartRename(s,ps,kActNew,-1);
-        break;
-    case kActCopy:
-        if(have && ps.count<kPresetMost)StartRename(s,ps,kActCopy,s.popupTarget);
-        break;
-    case kActRename:
-        if(have)StartRename(s,ps,kActRename,s.popupTarget);
-        break;
-    case kActDelete:
-        if(have)s.popup=Popup::confirmDelete;
-        break;
-    case kActStore:
-        if(have){fx->op=Op::store;fx->index=s.popupTarget;s.popup=Popup::none;}
-        break;
-    case kActUndo:
-        if(ps.canUndo){fx->op=Op::undo;s.popup=Popup::none;}
-        break;
-    case kActShare:
-        if(have){fx->op=Op::share;fx->index=s.popupTarget;s.popup=Popup::none;}
-        break;
-    case kActImport:   // the book full: the runtime says so
-        fx->op=Op::import;s.popup=Popup::none;
-        break;
-    case kActTakeRoom:
-        if(ps.roomOffer){fx->op=Op::takeRoom;s.popup=Popup::none;}
-        break;
-    default:
-        break;
-    }
 }
 
 }  // namespace detail

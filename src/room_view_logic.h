@@ -30,7 +30,7 @@ struct Row {
     bool self=false;
 };
 
-// The words (hudtext, given by the runtime). `member` / `generating` / `membersHead` take one %d, `rulesLine` two %ls.
+// The words (hudtext, given by the runtime). `member` / `generating` / `membersHead` take one %d, `rulesOff` one %ls.
 struct Words {
     const wchar_t* membersHead=L"%d";
     const wchar_t* member=L"%d";
@@ -44,14 +44,12 @@ struct Words {
     const wchar_t* failed=L"";
     const wchar_t* old=L"";
     const wchar_t* startHead=L"";
-    const wchar_t* startRule=L"";
     const wchar_t* startGo=L"";
     const wchar_t* rulesHead=L"";
-    const wchar_t* rulesLine=L"%ls %ls";
+    const wchar_t* rulesPrice=L"";
+    const wchar_t* rulesOff=L"%ls";
     const wchar_t* rulesNone=L"";
     const wchar_t* rulesWaiting=L"";
-    const wchar_t* rulesNote=L"";
-    const wchar_t* rulesHost=L"";
 };
 
 struct Panel {
@@ -59,14 +57,16 @@ struct Panel {
     wchar_t membersHead[kTextMost]{};
     Row row[kRowsMost];
     const wchar_t* startHead=L"";
-    const wchar_t* startRule=L"";
     bool go=false;
     int needs=0;
     wchar_t need[kNeedsMost][kTextMost]{};
     bool needWarn[kNeedsMost]{};
     const wchar_t* rulesHead=L"";
-    wchar_t rules[kRulesCap]{};
-    const wchar_t* rulesNote=L"";
+    bool rulesKnown=false;
+    float ptScale=1.f;
+    const wchar_t* priceLabel=L"";
+    wchar_t price[16]{};                 // 「×1.5」
+    wchar_t rules[kRulesCap]{};          // the units it disabled
 };
 
 inline constexpr std::uint32_t kDotReady=0xFF6CC070u, kDotBusy=0xFFF0C010u;
@@ -126,7 +126,6 @@ inline void Compose(const Member* m,int n,const wchar_t* const* classNames,int c
     out->shown=0;
     for(int i=0;i<n && out->shown<kRowsMost;++i)out->row[out->shown++]=RowOf(m[i],classNames,classCount,w);
     out->startHead=w.startHead;
-    out->startRule=w.startRule;
     out->go=go;
     out->needs=0;
     if(go){CopyText(out->need[0],kTextMost,w.startGo);out->needWarn[0]=false;out->needs=1;}
@@ -138,17 +137,21 @@ inline void Compose(const Member* m,int n,const wchar_t* const* classNames,int c
     }
 }
 
-// The host's rules, read-only: the price scale and the units it disabled (`disabled`: their names joined, empty: none);
-// a guest before the host's word arrived waits; the host is told where it changes them.
-inline void ComposeRules(bool known,bool host,float ptScale,const wchar_t* disabled,const Words& w,Panel* out) noexcept {
+// The host's rules: the price scale and the units it disabled (`disabled`: their names joined, empty: none); a guest
+// before the host's word arrived waits.
+inline void ComposeRules(bool known,float ptScale,const wchar_t* disabled,const Words& w,Panel* out) noexcept {
     out->rulesHead=w.rulesHead;
-    out->rulesNote=host ? w.rulesHost : w.rulesNote;
+    out->priceLabel=w.rulesPrice;
+    out->rulesKnown=known;
+    out->ptScale=ptScale;
     if(!known){CopyText(out->rules,kRulesCap,w.rulesWaiting);return;}
-    wchar_t scale[16]{};
-    const int tenths=static_cast<int>(ptScale*10.0f+(ptScale>=0 ? 0.5f : -0.5f));
-    if(tenths%10==0)_snwprintf_s(scale,_TRUNCATE,L"%d",tenths/10);
-    else _snwprintf_s(scale,_TRUNCATE,L"%d.%d",tenths/10,(tenths<0 ? -tenths : tenths)%10);
-    _snwprintf_s(out->rules,_TRUNCATE,w.rulesLine,scale,disabled && *disabled ? disabled : w.rulesNone);
+    _snwprintf_s(out->price,_TRUNCATE,L"\x00D7%.2f",static_cast<double>(ptScale));
+    for(std::size_t n=std::wcslen(out->price);n && (out->price[n-1]==L'0' || out->price[n-1]==L'.');--n){   // 1.50: 1.5, 2.00: 2
+        const bool point=out->price[n-1]==L'.';
+        out->price[n-1]=0;
+        if(point)break;
+    }
+    _snwprintf_s(out->rules,_TRUNCATE,w.rulesOff,disabled && *disabled ? disabled : w.rulesNone);
 }
 
 }  // namespace crew::armory::roomview

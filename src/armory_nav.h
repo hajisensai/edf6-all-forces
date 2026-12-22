@@ -1,24 +1,28 @@
 #pragma once
 // The 整备 shell (docs/design-2026-12-22-armory-ui.md), pure: no game, no Windows, no D3D. One workspace is always open
 // under it; the shell owns everything round that workspace:
-//   - the top bar: the workspace tabs (房间 / 装备 / 装配 / 地图), the preset, undo, the next mission, the one primary button
-//     (出击; in a room 准备), the system menu's button;
-//   - the sub-bar: the pair the tab holds (武器 | 外观, 载具 | 小队) and, for the player's own pages, his classes;
-//   - the preset menu and the system menu, the status line over the key bar, the note, the key bar (the keys of the
-//     device used last).
+//   - the top bar: the workspace tabs (房间 / 武器与外观 / 支援 / 地图), the preset, undo (when there is something to), the
+//     next mission, the one primary button (出击; in a room 准备), the system menu's button;
+//   - the sub-bar: the two pages the tab holds (武器 | 护甲与外观, 载具 | 小队) and, for the player's own pages, his classes;
+//   - the menus over a page (armory_popup.h), the status line over the key bar, the note, the key bar (the keys of the
+//     device used last, what they do to the focus).
 // A workspace (DrawerView: weapon_view_logic.h, look_view_logic.h, hardpoint_view_logic.h, squad_view_logic.h,
-// room_workspace_logic.h) lays its page out between the two with armory_ui.h's controls.
+// room_workspace_logic.h) lays its page out between the two with armory_ui.h's controls and says what can be pressed on
+// it (Spots). The shell alone reads the mouse's buttons, the arrows, the confirm and the cancel key: one focus for all
+// devices (armory_focus.h), Use(id) whichever of them fired.
 //
-// Keys, edge-triggered as armory_logic.h's:
+//   arrows, W A S D, the d-pad, the left stick   the focus, by place (a page may step a value with left / right: Arrow)
+//   Enter / A, the left button let go where it was pressed   the control in focus
+//   Esc / B, the right button   one level back; at the page's first level the keys alone: the system menu (home) or closed
 //   Q / E, LB / RB   the previous / next page, all of them in one row: 房间, 武器, 外观, 载具, 小队, 地图
 //   LT / RT, Z / C   what the page says (the weapons' slot, the camera), the class on the look page (StepsClass)
 //   Y / F            the preset menu; X / R 更新方案 unless the page uses it; 1..8 switch; Ctrl+Z undo
 //   Space / START    the primary button
-//   Esc / B          back inside the page; at its first level the system menu (home) or closed (not home)
-//   a character no key uses: the page's search
+//   / or Tab         the page's text box. Characters go nowhere but into an open box, and while it is open no letter,
+//                    digit or space is a shortcut.
 // Every change takes effect at once (src/armory_edit.h): a page that keeps edits writes them (Commit) before anything
 // here leaves it.
-#include "armory_ui.h"
+#include "armory_popup.h"
 #include "ui_chrome_logic.h"
 #include <cwchar>
 #include "i18n.h"
@@ -27,22 +31,44 @@ namespace crew::armory::nav {
 
 enum Kind : int { kWeapons, kSquads, kVehicles, kLook, kRoom, kKinds };   // armory_tabs.h's first five
 
+inline constexpr int kStay=-2,kNoBack=-3;
+
 struct DrawerKeys {
     const Input* in=nullptr;
     bool press[kKeyCount]{};    // went down this frame
     int cls=-1;                 // the player's class now (-1 not known)
+    bool free=true;             // nothing to press is under the pointer: a press there takes hold of the 3D view
 };
 class DrawerView {
 public:
-    virtual void Open(int row,int cls) noexcept=0;
-    // One frame. True: it took the frame's Cancel (its search cleared, a level inside it left).
-    virtual bool Frame(const DrawerKeys& k) noexcept=0;
-    virtual void Build(Layer* base) const noexcept=0;               // the page, armory_ui.h kY0..kY1
+    virtual void Open(int row,int cls) noexcept=0;                  // the first time since 整备 opened
+    // One frame: its data followed, its own keys (LT / RT, X, PgUp / PgDn), the 3D view turned.
+    virtual void Frame(const DrawerKeys& k) noexcept=0;
+    virtual void Spots(focus::Spots* out) const noexcept=0;         // what can be pressed; ids from 0, below kShell
+    // Where the focus starts (zone -1), and where it enters a zone from another (kNone: by place).
+    virtual int Home(int zone) const noexcept=0;
+    virtual void Use(int id,float x,float y) noexcept=0;            // x < 0: by a key
+    // An arrow on `id`: the spot to go to, kStay (used: a value stepped, the list's end), kNone: by place.
+    virtual int Arrow(int /*id*/,int /*dx*/,int /*dy*/) noexcept { return focus::kNone; }
+    virtual void Focused(int /*id*/,bool /*byKey*/) noexcept {}     // the focus of this frame
+    virtual int Back(int /*id*/) noexcept { return kNoBack; }       // one level back: the spot to go to, kStay, kNoBack
+    virtual const wchar_t* BackWord(int /*id*/) const noexcept { return nullptr; }   // Back has a level: what it does
+    virtual int TakeFocus() noexcept { return focus::kNone; }       // the page itself moved it (an item opened, a class changed)
+    // The question before `id` (a danger spot), its button's word.
+    virtual void Ask(int /*id*/,wchar_t* /*text*/,std::size_t /*cap*/,const wchar_t** /*verb*/) const noexcept {}
+    virtual int DeleteKey(int /*id*/) const noexcept { return focus::kNone; }   // Del on `id`: the danger spot it stands for
+    virtual void Wheel(float /*x*/,float /*y*/,int /*n*/) noexcept {}           // the list under the pointer, nothing else
+    // Its text box.
+    virtual int SearchBox() const noexcept { return focus::kNone; }             // what / and Tab open
+    virtual bool Typing() const noexcept { return false; }
+    virtual void Type(const wchar_t* /*chars*/,int /*n*/,bool /*erase*/) noexcept {}
+    virtual void EndTyping(bool /*enter*/) noexcept {}
+    virtual const wchar_t* Verb(int id) const noexcept=0;           // what Enter / A does to `id`
+    virtual bool Steps(int /*id*/) const noexcept { return false; } // left / right change its value
     virtual int Hints(uichrome::Key* out,int most) const noexcept=0;// the page's own keys usable now, at most `most`
+    virtual void Build(Layer* base,const focus::Focus& f) const noexcept=0;     // the page, armory_ui.h kY0..kY1
     virtual bool Commit(wchar_t* /*why*/,std::size_t /*cap*/) noexcept { return true; }
-    virtual bool Typing() const noexcept { return false; }          // its text box: the shell's keys are off
     virtual bool Takes(int /*key*/) const noexcept { return false; }// a shell key it uses itself (X)
-    virtual void Search(const wchar_t* /*chars*/,int /*n*/) noexcept {}
     virtual bool TakeNote(wchar_t* /*out*/,std::size_t /*cap*/) noexcept { return false; }
     // The rect of the screen the 3D preview shows through (false: none now).
     virtual bool Hole(skin::Rect* /*out*/) const noexcept { return false; }
@@ -85,10 +111,19 @@ struct Hub {
 struct HubState {
     State screen;                   // open / keys / popup / note
     int drawer=kWeapons;
-    int lastEquip=kWeapons;         // the page [装备] opens: kWeapons or kLook
-    int lastAssembly=kVehicles;     // the page [装配] opens: kVehicles or kSquads
+    int lastEquip=kWeapons;         // the page [武器与外观] opens: kWeapons or kLook
+    int lastAssembly=kVehicles;     // the page [支援] opens: kVehicles or kSquads
     ui::Pointer at;
     bool pad=false;                 // the key bar names the pad's buttons
+    focus::Focus focus;             // on the page or the bars
+    focus::Focus kept[kKinds];      // where each page left it
+    bool opened[kKinds]{};
+    focus::Focus menu;              // on the menu over it; the page's stays where it was
+    int menuFrom=focus::kNone;      // the preset menu's row a question or the name box came from
+    Popup menuOf=Popup::none;
+    bool outside=false;             // the left button went down beside the menu
+    bool eatSlash=false;            // the / that opened the box is not its first character
+    bool wasTyping=false;
 };
 
 struct HubWords {
@@ -108,24 +143,30 @@ struct HubEffects {
     bool nextPlayer=false;      // edit the other local player (this page's edits written)
     bool roomCopy=false,roomPaste=false;
     int system=-1;              // a row of the system menu
+    Cue cue=Cue::none;          // what the frame did, to hear
 };
 
 // ---- layout ----------------------------------------------------------------------------------------------------------
 namespace geo {
 inline constexpr int kTabs=4;
-constexpr skin::Rect TopTab(int i) noexcept { const float x=48.f+128.f*static_cast<float>(i); return skin::Rect{x,14,x+120.f,72}; }
-inline constexpr skin::Rect kPreset{588,20,888,60};
-inline constexpr skin::Rect kUndo{896,20,976,60};
-inline constexpr skin::Rect kOffer{984,20,1136,60};
-inline constexpr skin::Rect kMission{1152,8,1588,72};
-inline constexpr skin::Rect kPrimary{1612,14,1812,66};
-inline constexpr skin::Rect kSystem{1824,14,1872,66};
-constexpr skin::Rect PairTab(int i) noexcept { const float x=48.f+136.f*static_cast<float>(i); return skin::Rect{x,ui::kSubY0,x+128.f,ui::kSubY1}; }
+inline constexpr skin::Rect kTopTab[kTabs]={{48,14,184,72},{188,14,404,72},{408,14,544,72},{548,14,664,72}};
+inline constexpr skin::Rect kPreset{688,20,928,64};
+inline constexpr skin::Rect kUndo{936,20,1036,64};
+inline constexpr skin::Rect kOffer{1044,20,1184,64};
+inline constexpr skin::Rect kMission{1196,10,1588,72};
+inline constexpr skin::Rect kPrimary{1612,14,1812,68};
+inline constexpr skin::Rect kSystem{1824,14,1872,68};
+constexpr skin::Rect PairTab(int i) noexcept { const float x=48.f+284.f*static_cast<float>(i); return skin::Rect{x,ui::kSubY0,x+276.f,ui::kSubY1}; }
+inline constexpr float kClassX=632.f,kClassTabX=712.f;
 constexpr skin::Rect ClassTab(int i,int n) noexcept {
-    const float w=(ui::kX1-632.f)/static_cast<float>(n>0 ? n : 1),x=632.f+w*static_cast<float>(i);
+    const float w=(ui::kX1-kClassTabX)/static_cast<float>(n>0 ? n : 1),x=kClassTabX+w*static_cast<float>(i);
     return skin::Rect{x,ui::kSubY0,x+w,ui::kSubY1};
 }
 }  // namespace geo
+// The shell's own spots.
+inline constexpr int kShell=10000;
+enum ShellId : int { kTabId=kShell,kPresetId=kShell+10,kUndoId,kOfferId,kMissionId,kPrimaryId,kSystemId,kPairId=kShell+20,kClassId=kShell+30 };
+inline constexpr unsigned char kZoneBar=100,kZoneSub=101;
 
 // The pages in Q / E's order; kMap is the mission select, not a page of ours.
 inline constexpr int kMap=kKinds;
@@ -154,28 +195,13 @@ using armory::detail::Clamp;
 using armory::detail::Pressed;
 using armory::detail::Wrap;
 
-// A key the shell or a page uses: typed, it does not start a search.
-inline bool BoundChar(wchar_t c) noexcept {
-    if(c>=L'A' && c<=L'Z')c=static_cast<wchar_t>(c-L'A'+L'a');
-    if(c==L' ' || (c>=L'1' && c<=L'8'))return true;
-    for(const wchar_t* k=L"qezcrfadws";*k;++k)if(*k==c)return true;
-    return false;
-}
-// The typed characters from the first one no key uses (0: none).
-inline int SearchChars(const Input& in,wchar_t* out) noexcept {
-    int n=0,i=0;
-    const int typed=in.ntyped<8 ? in.ntyped : 8;
-    while(i<typed && BoundChar(in.typed[i]))++i;
-    for(;i<typed;++i)out[n++]=in.typed[i];
-    return n;
-}
-
 inline void OpenPage(HubState& h,const Hub& hub,int kind,int row) noexcept {
     if(kind<0 || kind>=kKinds || !hub.views[kind])return;
     if(OwnPage(kind))h.lastEquip=kind;
     else if(kind==kVehicles || kind==kSquads)h.lastAssembly=kind;
     h.drawer=kind;
-    hub.views[kind]->Open(row,CurrentClass(hub));
+    h.focus=h.kept[kind];
+    if(!h.opened[kind]){hub.views[kind]->Open(row,CurrentClass(hub));h.opened[kind]=true;h.focus=focus::Focus{};}
 }
 // The page's edits written (false: refused, the reason on the note).
 inline bool CommitView(State& s,DrawerView& v) noexcept {
@@ -214,40 +240,164 @@ inline void Primary(HubState& h,const Hub& hub,HubEffects* e) noexcept {
 inline void OpenPresets(HubState& h,const Hub& hub,const Presets& ps) noexcept {
     if(!CommitView(h.screen,*hub.views[h.drawer]))return;
     h.screen.popup=Popup::actions;
-    h.screen.popupCursor=ps.count>0 ? kActStore : kActNew;
     h.screen.popupTarget=ps.current;
 }
 inline void OpenSystem(HubState& h,const Hub& hub) noexcept {
-    if(hub.systems<=0)return;
-    h.screen.popup=Popup::system;
-    h.screen.popupCursor=0;
+    if(hub.systems>0)h.screen.popup=Popup::system;
 }
-// A left click on the two bars.
-inline void ClickBars(HubState& h,const Hub& hub,const Presets& ps,const HubWords& w,const Input& in,HubEffects* e) noexcept {
+// What the two bars have to press.
+inline void BarSpots(const HubState& h,const Hub& hub,const Presets& ps,focus::Spots* out) noexcept {
+    for(int i=0;i<geo::kTabs;++i)
+        if((i!=0 || PageThere(hub,kRoom)) && (i!=3 || PageThere(hub,kMap)))out->Add(kTabId+i,geo::kTopTab[i],kZoneBar);
+    out->Add(kPresetId,geo::kPreset,kZoneBar);
+    if(ps.canUndo || hub.views[h.drawer]->HasPendingEdits())out->Add(kUndoId,geo::kUndo,kZoneBar);
+    if(hub.localPlayer>=0 || ps.roomOffer)out->Add(kOfferId,geo::kOffer,kZoneBar);
+    if(!hub.lobby){
+        if(hub.mission && hub.mission[0])out->Add(kMissionId,geo::kMission,kZoneBar);
+        out->Add(kPrimaryId,geo::kPrimary,kZoneBar);
+    }
+    if(hub.systems>0)out->Add(kSystemId,geo::kSystem,kZoneBar);
+    if(h.drawer==kRoom)return;
+    for(int i=0;i<2;++i)out->Add(kPairId+i,geo::PairTab(i),kZoneSub);
+    if(OwnPage(h.drawer))for(int c=0,n=ClassCount(hub);c<n;++c)out->Add(kClassId+c,geo::ClassTab(c,n),kZoneSub);
+}
+inline void AllSpots(const HubState& h,const Hub& hub,const Presets& ps,focus::Spots* out) noexcept {
+    out->n=out->dropped=0;
+    BarSpots(h,hub,ps,out);
+    hub.views[h.drawer]->Spots(out);
+}
+inline void UndoNow(HubState& h,const Hub& hub,const Presets& ps,HubEffects* e) noexcept {
+    DrawerView& v=*hub.views[h.drawer];
+    if((ps.canUndo || v.HasPendingEdits()) && CommitView(h.screen,v))e->fx.op=Op::undo;
+}
+// The page's own first place for the focus.
+inline void ToPage(HubState& h,const DrawerView& v) noexcept { h.focus.id=v.Home(-1); }
+inline void UseBars(HubState& h,const Hub& hub,const Presets& ps,const HubWords& w,int id,HubEffects* e) noexcept {
     State& s=h.screen;
     DrawerView& v=*hub.views[h.drawer];
-    const auto on=[&](const skin::Rect& r) noexcept { return r.Contains(in.x,in.y); };
-    for(int i=0;i<geo::kTabs;++i)
-        if(on(geo::TopTab(i))){GoTo(h,hub,i==0 ? kRoom : i==1 ? h.lastEquip : i==2 ? h.lastAssembly : kMap,e);return;}
-    if(on(geo::kPreset)){OpenPresets(h,hub,ps);return;}
-    if(on(geo::kUndo)){if((ps.canUndo || v.HasPendingEdits()) && CommitView(s,v))e->fx.op=Op::undo;return;}
-    if(on(geo::kOffer)){
-        if(hub.localPlayer>=0){if(CommitView(s,v))e->nextPlayer=true;}
-        else if(ps.roomOffer && CommitView(s,v))e->fx.op=Op::takeRoom;
+    const auto to=[&](int kind) noexcept { if(kind==h.drawer)ToPage(h,v);else GoTo(h,hub,kind,e); };
+    if(id>=kClassId){UseClass(h,hub,w,id-kClassId,e);return;}
+    if(id>=kPairId){const bool own=OwnPage(h.drawer);to(id==kPairId ? (own ? kWeapons : kVehicles) : own ? kLook : kSquads);return;}
+    if(id<kTabId+geo::kTabs){
+        const int i=id-kTabId;
+        if(i==WorkspaceOf(h.drawer))ToPage(h,v);
+        else to(i==0 ? kRoom : i==1 ? h.lastEquip : i==2 ? h.lastAssembly : kMap);
         return;
     }
-    if(hub.mission && hub.mission[0] && on(geo::kMission)){GoTo(h,hub,kMap,e);return;}
-    if(on(geo::kPrimary)){Primary(h,hub,e);return;}
-    if(on(geo::kSystem)){OpenSystem(h,hub);return;}
-    if(h.drawer==kRoom)return;
-    const int first=OwnPage(h.drawer) ? kWeapons : kVehicles,second=OwnPage(h.drawer) ? kLook : kSquads;
-    if(on(geo::PairTab(0)))GoTo(h,hub,first,e);
-    else if(on(geo::PairTab(1)))GoTo(h,hub,second,e);
-    else if(OwnPage(h.drawer))
-        for(int c=0,n=ClassCount(hub);c<n;++c)if(on(geo::ClassTab(c,n))){UseClass(h,hub,w,c,e);return;}
+    switch(id){
+    case kPresetId:OpenPresets(h,hub,ps);break;
+    case kUndoId:UndoNow(h,hub,ps,e);break;
+    case kOfferId:
+        if(!CommitView(s,v))break;
+        if(hub.localPlayer>=0)e->nextPlayer=true;
+        else e->fx.op=Op::takeRoom;
+        break;
+    case kMissionId:to(kMap);break;
+    case kPrimaryId:Primary(h,hub,e);break;
+    case kSystemId:OpenSystem(h,hub);break;
+    default:break;
+    }
+}
+inline bool Fresh(const State& s,const Input& in,int k) noexcept { return in.held[k] && !s.prev[k]; }
+// The mouse on `all`: the focus follows it while no button is down; the spot pressed and let go on: its id.
+inline int Mouse(focus::Focus& f,const focus::Spots& all,const State& s,const ui::Pointer& at,const Input& in) noexcept {
+    const focus::Spot* under=in.pointer ? all.At(in.x,in.y) : nullptr;
+    if(Fresh(s,in,kMouseLeft)){
+        f.pressed=under && f.To(under) ? under->id : focus::kNone;
+        f.over=f.pressed!=focus::kNone;
+        return focus::kNone;
+    }
+    if(in.held[kMouseLeft]){f.over=f.pressed!=focus::kNone && under && under->id==f.pressed;return focus::kNone;}
+    const int was=f.pressed;
+    f.pressed=focus::kNone;f.over=false;
+    if(was!=focus::kNone)return under && under->usable && under->id==was ? was : focus::kNone;
+    if(at.moved)f.To(under);
+    return focus::kNone;
+}
+// Page control `id` fired: a danger one asks first.
+inline void Fire(HubState& h,const Hub& hub,const Presets& ps,const HubWords& hw,const focus::Spots& all,int id,float x,float y,HubEffects* e) noexcept {
+    const focus::Spot* spot=all.Find(id);
+    if(!spot || !spot->usable)return;
+    DrawerView& v=*hub.views[h.drawer];
+    if(id>=kShell)UseBars(h,hub,ps,hw,id,e);
+    else if(spot->danger){
+        wchar_t text[kTextMost]{};
+        const wchar_t* verb=L"";
+        v.Ask(id,text,kTextMost,&verb);
+        popup::Ask(h.screen,id,text,verb);
+    }else v.Use(id,x,y);
+    e->cue=Cue::confirm;
+}
+// A frame of the menu over the page; the page hears nothing.
+inline void MenuFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const Input& in,HubEffects* e) noexcept {
+    State& s=h.screen;
+    popup::Check(s,ps);
+    if(s.popup==Popup::none)return;
+    DrawerView& v=*hub.views[h.drawer];
+    focus::Focus& f=h.menu;
+    if(s.popup!=h.menuOf){
+        f=focus::Focus{};
+        f.id=s.popup==Popup::actions && h.menuFrom!=focus::kNone ? h.menuFrom : popup::Home(s,ps);
+        if(s.popup==Popup::actions)h.menuFrom=focus::kNone;
+        h.menuOf=s.popup;
+    }
+    focus::Spots all;
+    popup::Spots(s,ps,hub.systems,&all);
+    focus::Settle(f,all,popup::Home(s,ps));
+    if(s.popup==Popup::rename)popup::Type(s,in,Pressed(s,in,kBackspace));
+    int fired=Mouse(f,all,s,h.at,in);
+    const bool beside=in.pointer && !popup::Inside(s,hub.systems,in.x,in.y);
+    bool back=Fresh(s,in,kCancel) || Fresh(s,in,kMouseRight);
+    if(Fresh(s,in,kMouseLeft))h.outside=beside;
+    else if(!in.held[kMouseLeft] && h.outside){h.outside=false;back=back || beside;}
+    const int dx=(Pressed(s,in,kRight) ? 1 : 0)-(Pressed(s,in,kLeft) ? 1 : 0),dy=(Pressed(s,in,kDown) ? 1 : 0)-(Pressed(s,in,kUp) ? 1 : 0);
+    if(dx && f.id==popup::kName){if(popup::Suggest(s,w,dx))e->cue=Cue::move;}
+    else if((dx || dy) && f.To(focus::Beside(all,f.id,dy ? 0 : dx,dy)))e->cue=Cue::move;
+    f.key=in.held[kConfirm];
+    if(fired==focus::kNone && Fresh(s,in,kConfirm))fired=f.id;
+    if(s.popup==Popup::actions)
+        for(int d=0;d<kPresetMost;++d)if(Fresh(s,in,kDigit1+d) && d<ps.count && d!=ps.current)fired=popup::kBook+d;
+    if(back){popup::Back(s);e->cue=Cue::cancel;}
+    else if(all.Usable(fired)){
+        if(s.popup==Popup::actions)h.menuFrom=fired;
+        popup::Result r;
+        popup::Use(s,fired,ps,w,&e->fx,&r);
+        e->cue=Cue::confirm;
+        if(r.system>=0 && r.system<hub.systems && CommitView(s,v))e->system=r.system;
+        if(r.confirmed>=0)v.Use(r.confirmed,-1.f,-1.f);
+    }
+    if(s.popup==Popup::none){h.menuOf=Popup::none;h.menuFrom=focus::kNone;}
+}
+// The open text box: characters, Backspace, Enter / Esc / up / down out of it. True: the frame was its.
+inline bool TypingFrame(HubState& h,DrawerView& v,const focus::Spots& all,const Input& in,HubEffects* e) noexcept {
+    const State& s=h.screen;
+    wchar_t chars[8]{};
+    int n=0;
+    for(int i=0;i<in.ntyped && i<8;++i){
+        const wchar_t c=in.typed[i];
+        const bool slash=c==L'/' || c==L'\x3001' || c==L'\xFF0F';
+        const bool drop=h.eatSlash && slash;
+        if(drop || c>=0x20)h.eatSlash=false;
+        if(!drop)chars[n++]=c;
+    }
+    const bool erase=Pressed(s,in,kBackspace);
+    if(n || erase)v.Type(chars,n,erase);
+    if(Fresh(s,in,kConfirm)){v.EndTyping(true);e->cue=Cue::confirm;return true;}
+    if(Fresh(s,in,kCancel)){v.EndTyping(false);e->cue=Cue::cancel;return true;}
+    if(Pressed(s,in,kUp) || Pressed(s,in,kDown)){v.EndTyping(false);return false;}
+    if(Fresh(s,in,kMouseLeft) || Fresh(s,in,kMouseRight)){
+        const focus::Spot* under=in.pointer ? all.At(in.x,in.y) : nullptr;
+        if(!under || under->id!=h.focus.id){v.EndTyping(false);return Fresh(s,in,kMouseRight);}
+    }
+    return true;
 }
 }  // namespace detail
 
+// A text box is open: the keyboard's letters, digits and space are characters (armory_keys.h Keyboard).
+inline bool Typing(const HubState& h,const Hub& hub) noexcept {
+    return h.screen.open && (h.screen.popup==Popup::rename ||
+        (h.screen.popup==Popup::none && h.drawer>=0 && h.drawer<kKinds && hub.views[h.drawer] && hub.views[h.drawer]->Typing()));
+}
 // Opened on page `kind` (-1: the first): the keys held now count as already down.
 inline void Open(HubState& h,const Input& in,const Hub& hub,int kind=-1) noexcept {
     h=HubState{};
@@ -255,6 +405,11 @@ inline void Open(HubState& h,const Input& in,const Hub& hub,int kind=-1) noexcep
     h.at.See(in);
     h.pad=in.pad;
     detail::OpenPage(h,hub,PageThere(hub,kind) && kind!=kMap ? kind : FirstPage(hub),0);
+}
+// Every page anew (the other local player's now), the one shown kept.
+inline void Reopen(HubState& h,const Hub& hub) noexcept {
+    for(int k=0;k<kKinds;++k){h.opened[k]=false;h.kept[k]=focus::Focus{};}
+    detail::OpenPage(h,hub,h.drawer,0);
 }
 
 // One UI frame. Nothing happens while closed.
@@ -271,67 +426,122 @@ inline HubEffects Step(HubState& h,const Hub& hub,const Presets& ps,const Words&
     if(s.noteFrames>0 && --s.noteFrames==0)s.note[0]=0;
     h.at.See(in);
     h.pad=in.pad;
-    DrawerView& v=*hub.views[h.drawer];
-    // Every way out: the keys latched (the key that opened a page does not fire in it), the page's note said.
+    if(h.wasTyping)   // the box closed: a letter still down does not become a shortcut
+        for(int k=0;k<kKeyCount;++k)s.prev[k]=s.prev[k] || (in.held[k] && !Typing(h,hub));
+    h.wasTyping=Typing(h,hub);
+    // Every way out: the keys latched (the key that opened a page does not fire in it), the page's note said, the focus
+    // on something of what is shown now.
     struct Done {
-        HubState& h;const Hub& hub;const Input& in;
+        HubState& h;const Hub& hub;const Presets& ps;const Input& in;
         ~Done() {
             armory::Latch(h.screen,in);
+            DrawerView& v=*hub.views[h.drawer];
             wchar_t note[kTextMost]{};
-            if(hub.views[h.drawer]->TakeNote(note,kTextMost) && note[0])Note(h.screen,note);
+            if(v.TakeNote(note,kTextMost) && note[0])Note(h.screen,note);
+            focus::Spots all;
+            AllSpots(h,hub,ps,&all);
+            const int to=v.TakeFocus();
+            if(all.Usable(to))h.focus.id=to;
+            focus::Settle(h.focus,all,v.Home(-1));
+            h.focus.key=in.held[kConfirm] && h.screen.popup==Popup::none;
+            if(h.focus.id<kShell)h.kept[h.drawer]=h.focus;
         }
-    } done{h,hub,in};
-    if(Pressed(s,in,kToggle) && s.popup!=Popup::rename){
+    } done{h,hub,ps,in};
+    DrawerView& v=*hub.views[h.drawer];
+    if(Fresh(s,in,kToggle) && s.popup!=Popup::rename){
         const bool menu=s.popup!=Popup::none;
-        s.popup=Popup::none;
+        s.popup=h.menuOf=Popup::none;
         if(hub.home){if(!menu)OpenSystem(h,hub);}
         else if(CommitView(s,v)){e.fx.close=true;Close(s);}
         return e;
     }
-    if(s.popup==Popup::system){
-        const int pick=armory::detail::MenuStep(s,in,hub.systems);
-        if(pick>=0 && pick<hub.systems && CommitView(s,v))e.system=pick;
-        if(pick!=-1)s.popup=Popup::none;
-        return e;
-    }
-    if(s.popup!=Popup::none){
-        if(s.popup==Popup::actions)s.popupTarget=ps.current;   // the menu acts on the preset in force, switched in it or not
-        armory::detail::PopupStep(s,in,ps,w,&e.fx);
-        return e;
-    }
-    Input use=in;   // what the page sees: the characters that started its search not typed twice
+    if(s.popup!=Popup::none){MenuFrame(h,hub,ps,w,in,&e);return e;}
+    focus::Spots all;
+    AllSpots(h,hub,ps,&all);
+    focus::Settle(h.focus,all,v.Home(-1));
+    if(v.Typing() && TypingFrame(h,v,all,in,&e))return e;
     DrawerKeys k;
-    k.in=&use;
+    k.in=&in;
     for(int i=0;i<kKeyCount;++i)k.press[i]=Pressed(s,in,i);
     k.cls=CurrentClass(hub);
-    if(!v.Typing()){
-        if(k.press[kNextPlayer] && hub.localPlayer>=0){if(CommitView(s,v))e.nextPlayer=true;return e;}
-        if(k.press[kRoomCopy]){e.roomCopy=true;return e;}
-        if(k.press[kRoomPaste]){e.roomPaste=true;return e;}
-        if(in.pointer && in.y<ui::kSubY1 && (k.press[kMouseLeft] || k.press[kMouseRight])){
-            if(k.press[kMouseLeft])ClickBars(h,hub,ps,hw,in,&e);
-            else if(geo::kPreset.Contains(in.x,in.y))OpenPresets(h,hub,ps);
-            return e;
-        }
-        if(const int d=(k.press[kTabNext] ? 1 : 0)-(k.press[kTabPrev] ? 1 : 0)){StepPage(h,hub,d,&e);return e;}
-        for(int d=0;d<kPresetMost;++d)
-            if(k.press[kDigit1+d] && d<ps.count && CommitView(s,v)){e.fx.op=Op::switchTo;e.fx.index=d;}
-        if(k.press[kStore] && !v.Takes(kStore) && ps.current>=0 && CommitView(s,v)){e.fx.op=Op::store;e.fx.index=ps.current;}
-        if(k.press[kUndo] && (ps.canUndo || v.HasPendingEdits()) && CommitView(s,v))e.fx.op=Op::undo;
-        if(k.press[kPresetMenu])OpenPresets(h,hub,ps);
-        else if(k.press[kSortie] && e.fx.op==Op::none)Primary(h,hub,&e);
-        if(e.fx.op!=Op::none || s.popup!=Popup::none || !s.open || e.ready)return e;
-        wchar_t chars[8]{};
-        const int nchars=SearchChars(in,chars);
-        if(nchars>0){v.Search(chars,nchars);use.ntyped=0;}
-        if(v.StepsClass()){
-            const int d=(k.press[kSubNext] ? 1 : 0)-(k.press[kSubPrev] ? 1 : 0),n=ClassCount(hub),cur=CurrentClass(hub);
-            k.press[kSubNext]=k.press[kSubPrev]=false;
-            if(d && n>1 && cur>=0)UseClass(h,hub,hw,Wrap(cur+d,n),&e);
-            k.cls=CurrentClass(hub);
+    k.free=!in.pointer || !all.At(in.x,in.y);
+    // --- the shell's keys ---
+    if(k.press[kNextPlayer] && hub.localPlayer>=0){if(CommitView(s,v))e.nextPlayer=true;return e;}
+    if(k.press[kRoomCopy]){e.roomCopy=true;return e;}
+    if(k.press[kRoomPaste]){e.roomPaste=true;return e;}
+    if(const int d=(k.press[kTabNext] ? 1 : 0)-(k.press[kTabPrev] ? 1 : 0)){StepPage(h,hub,d,&e);e.cue=Cue::move;return e;}
+    for(int d=0;d<kPresetMost;++d)
+        if(k.press[kDigit1+d] && d<ps.count && CommitView(s,v)){e.fx.op=Op::switchTo;e.fx.index=d;}
+    if(k.press[kStore] && !v.Takes(kStore) && ps.current>=0 && CommitView(s,v)){e.fx.op=Op::store;e.fx.index=ps.current;}
+    if(k.press[kUndo])UndoNow(h,hub,ps,&e);
+    if(k.press[kPresetMenu])OpenPresets(h,hub,ps);
+    else if(k.press[kSortie] && e.fx.op==Op::none)Primary(h,hub,&e);
+    if(e.fx.op!=Op::none || s.popup!=Popup::none || !s.open || e.ready || e.sortie){e.cue=Cue::confirm;return e;}
+    if(k.press[kSearch] && v.SearchBox()!=focus::kNone){
+        h.focus.To(all.Find(v.SearchBox()));
+        v.Use(v.SearchBox(),-1.f,-1.f);
+        h.eatSlash=true;
+        TypingFrame(h,v,all,in,&e);
+        e.cue=Cue::confirm;
+        return e;
+    }
+    if(v.StepsClass()){
+        const int d=(k.press[kSubNext] ? 1 : 0)-(k.press[kSubPrev] ? 1 : 0),n=ClassCount(hub),cur=CurrentClass(hub);
+        k.press[kSubNext]=k.press[kSubPrev]=false;
+        if(d && n>1 && cur>=0){UseClass(h,hub,hw,Wrap(cur+d,n),&e);e.cue=Cue::move;}
+        k.cls=CurrentClass(hub);
+    }
+    // --- the page's upkeep and own keys; what it shows now ---
+    v.Frame(k);
+    AllSpots(h,hub,ps,&all);
+    if(const int to=v.TakeFocus();all.Usable(to))h.focus.To(all.Find(to));
+    focus::Settle(h.focus,all,v.Home(-1));
+    // --- the wheel: the list under the pointer; the focus stays under the pointer ---
+    if(in.wheel && in.pointer && !in.held[kMouseLeft]){
+        v.Wheel(in.x,in.y,in.wheel);
+        AllSpots(h,hub,ps,&all);
+        const focus::Spot* under=all.At(in.x,in.y);
+        if(under && under->zone==h.focus.zone)h.focus.To(under);
+        focus::Settle(h.focus,all,v.Home(-1));
+    }
+    // --- the focus ---
+    bool byKey=false;
+    const int clicked=Mouse(h.focus,all,s,h.at,in);
+    const int dx=(k.press[kRight] ? 1 : 0)-(k.press[kLeft] ? 1 : 0),dy=(k.press[kDown] ? 1 : 0)-(k.press[kUp] ? 1 : 0);
+    if((dx || dy) && h.focus.id!=focus::kNone){
+        const int ax=dy ? 0 : dx,to=h.focus.id<kShell ? v.Arrow(h.focus.id,ax,dy) : focus::kNone;
+        byKey=true;
+        if(to==kStay)e.cue=Cue::move;
+        else if(to!=focus::kNone){
+            v.Focused(to,true);
+            AllSpots(h,hub,ps,&all);
+            if(h.focus.To(all.Find(to)))e.cue=Cue::move;
+        }else{
+            const bool fresh=(ax && Fresh(s,in,ax>0 ? kRight : kLeft)) || (dy && Fresh(s,in,dy>0 ? kDown : kUp));
+            const focus::Spot* next=focus::Beside(all,h.focus.id,ax,dy);
+            if(next && next->zone!=h.focus.zone){
+                if(!fresh)next=nullptr;   // held: to the end of the column, not on into the next
+                else if(next->id<kShell){
+                    const focus::Spot* home=all.Find(v.Home(next->zone));
+                    const skin::Rect& a=h.focus.at;
+                    if(home && home->usable && home->zone==next->zone &&
+                       (ax>0 ? home->r.x0>=a.x1-1.f : ax<0 ? home->r.x1<=a.x0+1.f : dy>0 ? home->r.y0>=a.y1-1.f : home->r.y1<=a.y0+1.f))next=home;
+                }
+            }
+            if(h.focus.To(next))e.cue=Cue::move;
         }
     }
-    if(!v.Frame(k) && k.press[kCancel] && !v.Typing()){
+    if(h.focus.id<kShell)v.Focused(h.focus.id,byKey);
+    // --- what fired ---
+    if(clicked!=focus::kNone)Fire(h,hub,ps,hw,all,clicked,in.x,in.y,&e);
+    else if(k.press[kConfirm])Fire(h,hub,ps,hw,all,h.focus.id,-1.f,-1.f,&e);
+    else if(k.press[kDelete])Fire(h,hub,ps,hw,all,v.DeleteKey(h.focus.id),-1.f,-1.f,&e);
+    else if(k.press[kCancel] || (k.press[kMouseRight] && in.pointer)){
+        const int to=v.Back(h.focus.id);
+        if(to>=0){h.focus.id=to;h.focus.at=skin::Rect{};}
+        if(to!=kNoBack){e.cue=Cue::cancel;return e;}
+        if(!k.press[kCancel])return e;
+        e.cue=Cue::cancel;
         if(hub.home)OpenSystem(h,hub);
         else if(CommitView(s,v)){e.fx.close=true;Close(s);}
     }
@@ -340,65 +550,65 @@ inline HubEffects Step(HubState& h,const Hub& hub,const Presets& ps,const Words&
 
 // ---- the picture -----------------------------------------------------------------------------------------------------
 namespace detail {
-inline void DrawTopBar(Layer& b,const HubState& h,const Hub& hub,const Presets& ps,const HubWords& hw) noexcept {
+inline void DrawTopBar(Layer& b,const HubState& h,const Hub& hub,const Presets& ps,const HubWords& hw,const focus::Spots& all) noexcept {
+    const focus::Focus& f=h.focus;
     b.quads.Box(skin::Rect{-2000.f,0,skin::kWidth+2000.f,ui::kBar.y1},0xB0080C10u);
     ui::Divider(b,-2000.f,skin::kWidth+2000.f,ui::kBar.y1);
-    const wchar_t* const tab[geo::kTabs]={hub.room ? EDF_TR(L"房间") : EDF_TR(L"加入房间"),EDF_TR(L"装备"),EDF_TR(L"装配"),EDF_TR(L"地图")};
-    for(int i=0;i<geo::kTabs;++i){
-        if((i==0 && !PageThere(hub,kRoom)) || (i==3 && !PageThere(hub,kMap)))continue;
-        ui::Tab(b,geo::TopTab(i),tab[i],i==WorkspaceOf(h.drawer),h.at.Over(geo::TopTab(i)),ui::kHead);
-    }
+    const wchar_t* const tab[geo::kTabs]={EDF_TR(L"房间"),EDF_TR(L"武器与外观"),EDF_TR(L"支援"),EDF_TR(L"地图")};
+    for(int i=0;i<geo::kTabs;++i)
+        if(all.Find(kTabId+i))ui::Tab(b,geo::kTopTab[i],tab[i],i==WorkspaceOf(h.drawer),f.Of(kTabId+i),ui::kHead);
     {
         wchar_t name[kTextMost]{};
         const bool have=ps.current>=0 && ps.current<ps.count;
         if(have)_snwprintf_s(name,kTextMost,_TRUNCATE,L"%d  %ls",ps.current+1,ps.names[ps.current]);
         else CopyText(name,kTextMost,EDF_TR(L"未存为方案"));
         const skin::Rect r=geo::kPreset;
-        const bool over=h.at.Over(r);
-        b.quads.Box(r,over ? 0x26FFFFFFu : 0x12FFFFFFu);
+        ui::Button(b,r,nullptr,ui::Kind::ghost,f.Of(kPresetId));
         const float right=r.x1-34.f;
         int tag=-1;
         if(have && ps.modified)tag=ui::Say(b,EDF_TR(L"已改"),right,ui::MidY(r),ui::kSmall,ui::kAmber,Align::right,80.f);
-        b.GiveWay(ui::Say(b,name,r.x0+14.f,ui::MidY(r),ui::kLabel,have ? skin::kText : skin::kTextDim,Align::left,right-r.x0-14.f),tag,10.f);
+        b.GiveWay(ui::Say(b,name,r.x0+14.f,ui::MidY(r),ui::kLabel,skin::kText,Align::left,right-r.x0-14.f),tag,10.f);
         const float cx=r.x1-18.f,cy=ui::MidY(r);
         b.quads.Add(cx-6.f,cy-3.f,cx+6.f,cy-3.f,cx,cy+4.f,cx,cy+4.f,skin::kTextDim,skin::kTextDim,skin::kTextDim,skin::kTextDim);
     }
-    const bool undo=ps.canUndo || hub.views[h.drawer]->HasPendingEdits();
-    ui::Button(b,geo::kUndo,EDF_TR(L"撤回"),ui::Kind::ghost,undo,undo && h.at.Over(geo::kUndo),false,ui::kLabel);
-    if(hub.localPlayer>=0)
-        ui::Button(b,geo::kOffer,hub.localPlayer==1 ? EDF_TR(L"2P · 换 1P") : EDF_TR(L"1P · 换 2P"),ui::Kind::ghost,true,h.at.Over(geo::kOffer),false,ui::kLabel);
-    else if(ps.roomOffer)
-        ui::Button(b,geo::kOffer,EDF_TR(L"收下队友方案"),ui::Kind::ghost,true,h.at.Over(geo::kOffer),true,ui::kLabel);
-    if(!hub.lobby && hub.mission && hub.mission[0]){
+    if(all.Find(kUndoId))ui::Button(b,geo::kUndo,EDF_TR(L"撤回"),ui::Kind::ghost,f.Of(kUndoId));
+    if(all.Find(kOfferId))
+        ui::Button(b,geo::kOffer,hub.localPlayer==1 ? EDF_TR(L"2P · 换 1P") : hub.localPlayer==0 ? EDF_TR(L"1P · 换 2P") : EDF_TR(L"收下队友方案"),
+                   ui::Kind::ghost,f.Of(kOfferId));
+    if(all.Find(kMissionId)){
         const skin::Rect r=geo::kMission;
+        ui::Button(b,r,nullptr,ui::Kind::ghost,f.Of(kMissionId));
         wchar_t over[kTextMost]{};
         if(hub.missionDifficulty && hub.missionDifficulty[0])
             _snwprintf_s(over,kTextMost,_TRUNCATE,L"%ls · %ls",hub.room ? hw.hostPick : hw.next,hub.missionDifficulty);
         else CopyText(over,kTextMost,hub.room ? hw.hostPick : hw.next);
-        ui::Say(b,over,r.x1,r.y0+16.f,ui::kSmall,skin::kTextDim,Align::right,r.W());
-        ui::Say(b,hub.mission,r.x1,r.y0+43.f,ui::kBody,skin::kText,Align::right,r.W());
+        ui::Say(b,over,r.x0+14.f,r.y0+17.f,ui::kSmall,skin::kTextDim,Align::left,r.W()-28.f);
+        ui::Say(b,hub.mission,r.x0+14.f,r.y0+42.f,ui::kBody,skin::kText,Align::left,r.W()-28.f);
     }
-    if(!hub.lobby)
+    if(all.Find(kPrimaryId))
         ui::Button(b,geo::kPrimary,!hub.room ? hw.sortie : hub.ready ? hw.unready : hw.ready,
-                   hub.room && hub.ready ? ui::Kind::ghost : ui::Kind::primary,true,h.at.Over(geo::kPrimary),false,ui::kHead);
-    if(hub.systems>0){
+                   hub.room && hub.ready ? ui::Kind::ghost : ui::Kind::primary,f.Of(kPrimaryId),true,ui::kHead);
+    if(all.Find(kSystemId)){
         const skin::Rect r=geo::kSystem;
-        const std::uint32_t ink=h.at.Over(r) ? skin::kText : skin::kTextDim;
+        ui::Button(b,r,nullptr,ui::Kind::ghost,f.Of(kSystemId));
         for(int i=-1;i<=1;++i){
             const float cy=ui::MidY(r)+8.f*static_cast<float>(i);
-            b.quads.Box(skin::Rect{ui::MidX(r)-11.f,cy-1.5f,ui::MidX(r)+11.f,cy+1.5f},ink);
+            b.quads.Box(skin::Rect{ui::MidX(r)-11.f,cy-1.5f,ui::MidX(r)+11.f,cy+1.5f},skin::kText);
         }
     }
 }
+// The tab's two pages filled, side by side; the classes words under a line, their name before them: three kinds of tab,
+// three looks.
 inline void DrawSubBar(Layer& b,const HubState& h,const Hub& hub) noexcept {
     if(h.drawer==kRoom)return;
     const bool own=OwnPage(h.drawer);
     const wchar_t* const pair[2]={own ? EDF_TR(L"武器") : EDF_TR(L"载具"),own ? EDF_TR(L"护甲与外观") : EDF_TR(L"小队")};
     const int second=own ? kLook : kSquads;
-    for(int i=0;i<2;++i)ui::Tab(b,geo::PairTab(i),pair[i],(h.drawer==second)==(i==1),h.at.Over(geo::PairTab(i)));
+    for(int i=0;i<2;++i)ui::Chip(b,geo::PairTab(i),pair[i],(h.drawer==second)==(i==1),h.focus.Of(kPairId+i),ui::kBody);
     if(!own)return;
+    ui::Say(b,EDF_TR(L"兵种"),geo::kClassX,(ui::kSubY0+ui::kSubY1)*0.5f,ui::kLabel,skin::kTextDim,Align::left,geo::kClassTabX-geo::kClassX-8.f);
     for(int c=0,n=ClassCount(hub);c<n;++c)
-        ui::Tab(b,geo::ClassTab(c,n),hub.classes->Name(c),c==CurrentClass(hub),h.at.Over(geo::ClassTab(c,n)));
+        ui::Tab(b,geo::ClassTab(c,n),hub.classes->Name(c),c==CurrentClass(hub),h.focus.Of(kClassId+c),ui::kLabel);
 }
 inline void DrawStatus(Layer& b,const StatusLines& st) noexcept {
     if(st.n<=0)return;
@@ -423,34 +633,53 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     out->open=true;
     Layer& b=out->layer[0];
     const DrawerView& v=*hub.views[h.drawer];
+    focus::Spots all;
+    detail::AllSpots(h,hub,ps,&all);
     ui::Backdrop(b);
-    v.Build(&b);
-    detail::DrawTopBar(b,h,hub,ps,hw);
+    v.Build(&b,h.focus);
+    detail::DrawTopBar(b,h,hub,ps,hw,all);
     detail::DrawSubBar(b,h,hub);
     if(status)detail::DrawStatus(b,*status);
     Chrome& c=out->chrome;
     c.bottom=true;
     c.at=b.quads.n;
+    const auto key=[&](const uichrome::Key& k) noexcept { detail::AddKey(c,k,h.pad); };
     if(s.popup!=Popup::none){
-        detail::AddKey(c,Caps(EDF_TR(L"确定"),L"A",nullptr,L"Enter",nullptr),h.pad);
-        if(s.popup==Popup::actions && ps.count>1)detail::AddKey(c,Caps(EDF_TR(L"换方案"),L"←",L"→",L"←",L"→"),h.pad);
-        detail::AddKey(c,Caps(EDF_TR(L"取消"),L"B",nullptr,L"Esc",nullptr,true),h.pad);
-        if(s.popup==Popup::system){
-            ui::MenuFrame(out->layer[1],EDF_TR(L"系统菜单"),hub.systems);
-            for(int i=0;i<hub.systems;++i)ui::MenuRow(out->layer[1],hub.systems,i,hub.system[i],i==s.popupCursor,true);
-        }else BuildPopup(s,ps,w,&out->layer[1]);
+        const bool name=s.popup==Popup::rename && h.menu.id==popup::kName;
+        key(Caps(EDF_TR(L"确定"),L"A",nullptr,L"Enter",nullptr));
+        if(name && w.nsuggest>0)key(Caps(EDF_TR(L"换候选名"),L"\x2190",L"\x2192",L"\x2190",L"\x2192"));
+        if(s.popup==Popup::actions && ps.count>1)key(Caps(EDF_TR(L"换方案"),nullptr,nullptr,L"1\x2013\x38",nullptr));
+        key(Caps(EDF_TR(L"返回"),L"B",nullptr,L"Esc",nullptr,true));
+        popup::Build(s,h.menu,ps,w,hub.system,hub.systems,&out->layer[1]);
         return;
     }
-    uichrome::Key keys[uichrome::kMostKeys];
-    const int nh=v.Hints(keys,uichrome::kMostKeys-3);
-    for(int i=0;i<nh;++i)detail::AddKey(c,keys[i],h.pad);
-    if(!v.Typing()){
-        detail::AddKey(c,Caps(EDF_TR(L"换页"),L"LB",L"RB",L"Q",L"E"),h.pad);
-        detail::AddKey(c,Caps(EDF_TR(L"方案"),L"Y",nullptr,L"F",nullptr),h.pad);
-        bool back=false;   // the page's own way back is the same key
-        for(int i=0;i<nh;++i)back=back || (keys[i].kbd[0] && !std::wcscmp(keys[i].kbd[0],L"Esc"));
-        if(!back)detail::AddKey(c,Caps(hub.home ? EDF_TR(L"系统菜单") : EDF_TR(L"关闭"),L"B",nullptr,L"Esc",nullptr,true),h.pad);
+    if(v.Typing()){
+        key(Caps(v.Verb(h.focus.id),L"A",nullptr,L"Enter",nullptr));
+        key(Caps(EDF_TR(L"取消输入"),L"B",nullptr,L"Esc",nullptr,true));
+        if(s.note[0])DrawToast(out->layer[1],s.note,s.noteWarn);
+        return;
     }
+    const bool page=h.focus.id<kShell;
+    if(all.Usable(h.focus.id)){
+        const wchar_t* verb=page ? v.Verb(h.focus.id) : EDF_TR(L"确定");
+        if(verb && *verb)key(Caps(verb,L"A",nullptr,L"Enter",nullptr));
+        if(page && v.Steps(h.focus.id))key(Caps(EDF_TR(L"调整"),L"\x2190",L"\x2192",L"\x2190",L"\x2192"));
+        const int del=page ? v.DeleteKey(h.focus.id) : focus::kNone;
+        if(all.Usable(del)){
+            wchar_t text[kTextMost]{};
+            const wchar_t* what=L"";
+            v.Ask(del,text,kTextMost,&what);
+            key(Caps(what,nullptr,nullptr,L"Del",nullptr));
+        }
+    }
+    uichrome::Key keys[uichrome::kMostKeys];
+    const int nh=v.Hints(keys,uichrome::kMostKeys-5);
+    for(int i=0;i<nh;++i)key(keys[i]);
+    key(Caps(EDF_TR(L"换页"),L"LB",L"RB",L"Q",L"E"));
+    key(Caps(EDF_TR(L"方案"),L"Y",nullptr,L"F",nullptr));
+    const wchar_t* back=v.BackWord(h.focus.id);
+    if(!back)back=hub.home ? EDF_TR(L"系统菜单") : EDF_TR(L"关闭");
+    key(Caps(back,L"B",nullptr,L"Esc",nullptr,true));
     if(s.note[0])DrawToast(out->layer[1],s.note,s.noteWarn);
 }
 

@@ -13,6 +13,7 @@
 #include "armory_edit.h"
 #include "armory_look.h"
 #include "disc_ui.h"
+#include "armory_keys.h"
 #include "armory_logic.h"
 #include "armory_nav.h"
 #include "armory_presets.h"
@@ -132,7 +133,7 @@ Geometry geometry;
 std::atomic<bool> wantText{false};   // open: the wheel and WM_CHAR are ours
 std::atomic<int> wheel{0};
 int wheelRemainder=0;   // UI thread: high-resolution wheels send fractions of WHEEL_DELTA
-menupad::Stick moveStick,alternateStick;
+menupad::Stick moveStick;
 SRWLOCK typedLock=SRWLOCK_INIT;
 wchar_t typed[8]{};
 int ntyped=0;
@@ -246,7 +247,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     }
     const int delta=wheel.exchange(0,std::memory_order_relaxed);
     if(!InFront() || MapHoldsKeys()){
-        wheelRemainder=0;moveStick={};alternateStick={};in.ntyped=0;
+        wheelRemainder=0;moveStick={};in.ntyped=0;
         return in;
     }
     // KeepArmory (room_ui.cpp) can run while the window is in the background. Bind when it first has focus.
@@ -255,21 +256,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     in.wheel=wheelRemainder/WHEEL_DELTA;
     wheelRemainder%=WHEEL_DELTA;
     bool* h=in.held;
-    h[ar::kUp]=Down(VK_UP);h[ar::kDown]=Down(VK_DOWN);h[ar::kLeft]=Down(VK_LEFT);h[ar::kRight]=Down(VK_RIGHT);
-    h[ar::kConfirm]=Down(VK_RETURN);h[ar::kCancel]=Down(VK_ESCAPE);h[ar::kBackspace]=Down(VK_BACK);
-    h[ar::kTabPrev]=Down('Q');h[ar::kTabNext]=Down('E');h[ar::kSubPrev]=Down('Z');h[ar::kSubNext]=Down('C');
-    h[ar::kStore]=Down('R');h[ar::kPresetMenu]=Down('F');
-    h[ar::kAltPrev]=Down('A');h[ar::kAltNext]=Down('D');h[ar::kJumpPrev]=Down(VK_PRIOR);h[ar::kJumpNext]=Down(VK_NEXT);
-    h[ar::kSearch]=Down(VK_TAB);
-    h[ar::kNextPlayer]=Down(VK_F1);
-    h[ar::kDelete]=Down(VK_DELETE);
-    h[ar::kSlash]=Down(VK_OEM_2);
-    h[ar::kSortie]=Down(VK_SPACE);h[ar::kKeyW]=Down('W');h[ar::kKeyS]=Down('S');
-    if(Down(VK_CONTROL) && Down(VK_SHIFT) && Down('C')){h[ar::kRoomCopy]=true;h[ar::kSubNext]=false;}
-    if(Down(VK_CONTROL) && Down(VK_SHIFT) && Down('V')){h[ar::kRoomPaste]=true;}
-    if(Down(VK_CONTROL) && !Down(VK_SHIFT) && h[ar::kSubPrev]){h[ar::kUndo]=true;h[ar::kSubPrev]=false;}   // Ctrl+Z: undo, not the class
-    for(int d=0;d<8;++d)h[ar::kDigit1+d]=Down('1'+d);
-    h[ar::kMouseLeft]=Down(VK_LBUTTON);h[ar::kMouseRight]=Down(VK_RBUTTON);
+    ar::keys::Keyboard(Down,ar::nav::Typing(hub,hubDef),&in);
     for(int k=0;k<ar::kKeyCount;++k)if(h[k] && k!=ar::kToggle)padLast=false;
     XINPUT_STATE pad{};
     if(PadState(&pad)) {
@@ -277,28 +264,17 @@ ar::Input ReadInput(bool toggleDown) noexcept {
         const unsigned dpad=menupad::Direction(b);
         const unsigned move=moveStick.Read(pad.Gamepad.sThumbLX,pad.Gamepad.sThumbLY);
         const unsigned dir=dpad ? dpad : move;
-        h[ar::kUp]|=dir==menupad::kUp;h[ar::kDown]|=dir==menupad::kDown;
-        h[ar::kLeft]|=dir==menupad::kLeft;h[ar::kRight]|=dir==menupad::kRight;
-        h[ar::kConfirm]|=(b&XINPUT_GAMEPAD_A)!=0;h[ar::kCancel]|=(b&XINPUT_GAMEPAD_B)!=0;
-        h[ar::kStore]|=(b&XINPUT_GAMEPAD_X)!=0;h[ar::kPresetMenu]|=(b&XINPUT_GAMEPAD_Y)!=0;
-        h[ar::kTabPrev]|=(b&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0;h[ar::kTabNext]|=(b&XINPUT_GAMEPAD_RIGHT_SHOULDER)!=0;
-        h[ar::kSubPrev]|=pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
-        h[ar::kSubNext]|=pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
-        h[ar::kSortie]|=(b&XINPUT_GAMEPAD_START)!=0;
-        h[ar::kNextPlayer]|=(b&XINPUT_GAMEPAD_BACK)!=0;
-        // the right stick: left / right a page's alternate (the weapons page's category), up / down its jump; a page
-        // looking round its 3D view takes it whole instead (Page::Look: lookX / lookY, the keys only it holds)
-        const unsigned alt=alternateStick.Read(pad.Gamepad.sThumbRX,pad.Gamepad.sThumbRY);
-        const bool stick[4]={alt==menupad::kLeft,alt==menupad::kRight,alt==menupad::kUp,alt==menupad::kDown};
-        const int keys[4]={ar::kAltPrev,ar::kAltNext,ar::kJumpPrev,ar::kJumpNext};
-        for(int i=0;i<4;++i)
-            if(stick[i] && !h[keys[i]]){h[keys[i]]=true;in.stickKeys|=ar::KeyBit(keys[i]);}
+        using PadDir=ar::keys::PadDir;
+        const bool lt=pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD,rt=pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
+        ar::keys::Pad(b,dir==menupad::kUp ? PadDir::up : dir==menupad::kDown ? PadDir::down : dir==menupad::kLeft ? PadDir::left :
+                        dir==menupad::kRight ? PadDir::right : PadDir::none,lt,rt,&in);
         in.lookX=StickAxis(pad.Gamepad.sThumbRX);in.lookY=StickAxis(pad.Gamepad.sThumbRY);
-        if(b || move || in.lookX!=0.f || in.lookY!=0.f || pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD ||
-           pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD)padLast=true;
-    }else{moveStick={};alternateStick={};}
-    in.pad=padLast;
+        if(b || move || in.lookX!=0.f || in.lookY!=0.f || lt || rt)padLast=true;
+    }else moveStick={};
     ReadPointer(in);
+    static float lastX=0,lastY=0;
+    if(in.pointer && (std::fabs(in.x-lastX)>1.f || std::fabs(in.y-lastY)>1.f)){lastX=in.x;lastY=in.y;padLast=false;}
+    in.pad=padLast;
     return in;
 }
 bool AnyHeld(const ar::Input& in) noexcept {
@@ -620,7 +596,6 @@ void FillWeaponTexts() noexcept {
     t.verdict[static_cast<int>(wlist::Verdict::wrongSlot)]=hudtext::Tr(Tx::armoryWpWrongSlot);
     t.verdict[static_cast<int>(wlist::Verdict::duplicate)]=hudtext::Tr(Tx::armoryWpDuplicate);
     t.verdict[static_cast<int>(wlist::Verdict::absent)]=hudtext::Tr(Tx::armoryWpAbsent);
-    t.typingHint=hudtext::Tr(Tx::armoryWpHintTyping);
     t.lang=static_cast<int>(hudtext::InUse());
 }
 
@@ -687,9 +662,7 @@ void FillWords() noexcept {
     words.actions[ar::kActShare]=hudtext::Tr(Tx::armoryActShare);
     words.actions[ar::kActImport]=hudtext::Tr(Tx::armoryActImport);
     words.actions[ar::kActTakeRoom]=hudtext::Tr(Tx::armoryActTakeRoom);
-    words.confirmDelete=hudtext::Tr(Tx::armoryConfirmDelete);
     words.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);
-    words.renameHint=hudtext::Tr(Tx::armoryHintRename);
     hubWords.sortie=hudtext::Tr(Tx::armoryHubSortie);
     hubWords.ready=hudtext::Tr(Tx::armoryRoomReady);
     hubWords.unready=hudtext::Tr(Tx::armoryRoomUnready);
@@ -708,14 +681,12 @@ void FillWords() noexcept {
     roomWords.failed=hudtext::Tr(Tx::armoryRoomFailed);
     roomWords.old=hudtext::Tr(Tx::armoryRoomOld);
     roomWords.startHead=hudtext::Tr(Tx::armoryRoomStart);
-    roomWords.startRule=hudtext::Tr(Tx::armoryRoomStartRule);
     roomWords.startGo=hudtext::Tr(Tx::armoryRoomStartGo);
     roomWords.rulesHead=hudtext::Tr(Tx::armoryRoomRules);
-    roomWords.rulesLine=hudtext::Tr(Tx::armoryRoomRulesLine);
+    roomWords.rulesPrice=hudtext::Tr(Tx::armoryRoomRulesPrice);
+    roomWords.rulesOff=hudtext::Tr(Tx::armoryRoomRulesOff);
     roomWords.rulesNone=hudtext::Tr(Tx::armoryRoomRulesNone);
     roomWords.rulesWaiting=hudtext::Tr(Tx::armoryRoomRulesWaiting);
-    roomWords.rulesNote=hudtext::Tr(Tx::armoryRoomRulesNote);
-    roomWords.rulesHost=hudtext::Tr(Tx::armoryRoomRulesHost);
     static constexpr Tx kSuggest[]={Tx::armorySuggest1,Tx::armorySuggest2,Tx::armorySuggest3,Tx::armorySuggest4};
     words.nsuggest=static_cast<int>(std::size(kSuggest));
     for(int i=0;i<words.nsuggest;++i)words.suggest[i]=hudtext::Tr(kSuggest[i]);
@@ -728,10 +699,8 @@ void FillWords() noexcept {
     v.equipTo=hudtext::Tr(Tx::armoryWvEquipTo);
     v.equipped=hudtext::Tr(Tx::armoryWvEquipped);
     v.noSpec=hudtext::Tr(Tx::armoryWvNoSpec);
-    static constexpr Tx kWvHints[]={Tx::armoryWvHintAct,Tx::armoryWvHintFav,Tx::armoryWvHintCat,Tx::armoryWvHintSlot,
-                                    Tx::armoryWvHintSearch,Tx::armoryWvHintClose};
+    static constexpr Tx kWvHints[]={Tx::armoryWvHintFav,Tx::armoryWvHintCat,Tx::armoryWvHintSlot,Tx::armoryWvHintSearch};
     for(std::size_t i=0;i<std::size(kWvHints);++i)v.hints[i]=hudtext::Tr(kWvHints[i]);
-    v.filterHint=hudtext::Tr(Tx::armoryWvHintFilter);
 }
 
 // The status strip, in order: the start held (the room's PvP lock), the generator while it runs (first of the plain
@@ -768,7 +737,6 @@ void FillRoom() noexcept {
     namespace rv=ar::roomview;
     roomWsData=ar::roomws::Data{};
     roomWsData.online=openRoomNow;
-    roomWsData.protocol=kAllForcesRoomProtocol;
     if(!openRoomNow){
         hubDef.room=hubDef.ready=false;
         roomWsView.SetData(&roomWsData);
@@ -812,7 +780,7 @@ void FillRoom() noexcept {
         if(disabled[0])wcsncat_s(disabled,EDF_TR(L"、"),_TRUNCATE);
         wcsncat_s(disabled,label,_TRUNCATE);
     }
-    rv::ComposeRules(r.known,host,r.ptScale,disabled,roomWords,&roomPanel);
+    rv::ComposeRules(r.known,r.ptScale,disabled,roomWords,&roomPanel);
     hubDef.room=true;
     hubDef.ready=nat.valid && nat.ready;
     roomWsData.host=host;
@@ -824,6 +792,7 @@ void FillRoom() noexcept {
     roomWsData.hasPassword=nat.valid && nat.hasPassword;
     roomWsData.panel=&roomPanel;
     roomWsData.pvp=RoomPvpView();
+    roomWsData.canShare=presets.current>=0;
     roomWsData.hasRoomOffer=presets.roomOffer;
     roomWsData.chatCount=0;
     if(nat.valid){
@@ -1127,7 +1096,7 @@ void Open(unsigned char* self,Where where,const roommenu::Menu* units,roommenu::
           int tab,bool waitInput,bool overMap) noexcept {
     const bool room=where==Where::room;
     if(!installed || !self)return;
-    wheelRemainder=0;moveStick={};alternateStick={};
+    wheelRemainder=0;moveStick={};
     openRoomNow=room;
     editingPlayer=0;
     hubDef.localPlayer=where==Where::hq && wequip::SplitScreen() ? 0 : -1;
@@ -1259,16 +1228,11 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     ar::Input in=ReadInput(toggleDown);
     in.dt=FrameSeconds();
     if(arrived)ar::Latch(state,in);
-    {   // the stock UI sounds (a key held as the screen arrived is not new)
-        static bool soundPrev[ar::kKeyCount]{};
-        const ar::Cue cue=arrived ? ar::Cue::none : ar::CueOf(soundPrev,in);
-        for(int k=0;k<ar::kKeyCount;++k)soundPrev[k]=in.held[k];
-        if(cue==ar::Cue::move)worldmapui::Sound(worldmapui::Se::move);
-        else if(cue==ar::Cue::confirm)worldmapui::Sound(worldmapui::Se::confirm);
-        else if(cue==ar::Cue::cancel)worldmapui::Sound(worldmapui::Se::cancel);
-    }   // the keys held as the select went (the tab's click, Q / E) do nothing here
     const ar::nav::HubEffects he=ar::nav::Step(hub,hubDef,presets,words,hubWords,in);
     ar::Effects fx=he.fx;
+    if(he.cue==ar::Cue::move)worldmapui::Sound(worldmapui::Se::move);
+    else if(he.cue==ar::Cue::confirm)worldmapui::Sound(worldmapui::Se::confirm);
+    else if(he.cue==ar::Cue::cancel)worldmapui::Sound(worldmapui::Se::cancel);
     // Global room invite copy/paste shortcuts anywhere inside the terminal
     if(he.roomCopy){
         wchar_t msg[ar::kTextMost]{};
@@ -1322,6 +1286,13 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         case ar::roomws::ActionKind::sharePreset:
             if(fx.op==ar::Op::none && presets.current>=0){fx.op=ar::Op::share;fx.index=presets.current;}
             break;
+        case ar::roomws::ActionKind::priceScale:{   // the ini's SupportPtScale; the members hear it with the host's next word
+            char value[16];
+            std::snprintf(value,sizeof(value),"%.2f",static_cast<double>(ra.scale));
+            if(SaveIniFlag("SupportPtScale",value))ReloadConfigNow();
+            else ar::Note(state,EDF_TR(L"没写进 EDF6VehicleCrew.ini，价格没变"),true);
+            break;
+        }
         default: break;
         }
     }
@@ -1346,7 +1317,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         lookEdit.Refresh();
         Observe(true);
         FillPresets();
-        ar::nav::detail::OpenPage(hub,hubDef,hub.drawer==ar::nav::kLook ? ar::nav::kLook : ar::nav::kWeapons,0);
+        ar::nav::Reopen(hub,hubDef);
         Log("ARMORY editing local player %d",editingPlayer+1);
     }
     bool rewrote=false;   // a switch / an undo wrote the support keys and the player: the pages read them again

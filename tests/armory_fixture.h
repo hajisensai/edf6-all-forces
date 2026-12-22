@@ -153,13 +153,12 @@ struct Page {
         wt.verdict[static_cast<int>(wlist::Verdict::wrongSlot)]=hudtext::Tr(Tx::armoryWpWrongSlot);
         wt.verdict[static_cast<int>(wlist::Verdict::duplicate)]=hudtext::Tr(Tx::armoryWpDuplicate);
         wt.verdict[static_cast<int>(wlist::Verdict::absent)]=hudtext::Tr(Tx::armoryWpAbsent);
-        wt.typingHint=hudtext::Tr(Tx::armoryWpHintTyping);wt.lang=static_cast<int>(hudtext::InUse());
+        wt.lang=static_cast<int>(hudtext::InUse());
         wvw.ownedOnly=hudtext::Tr(Tx::armoryWvOwnedOnly);
         wvw.favourites=hudtext::Tr(Tx::armoryWvFavourites);wvw.versus=hudtext::Tr(Tx::armoryWvVersus);wvw.equipTo=hudtext::Tr(Tx::armoryWvEquipTo);
         wvw.equipped=hudtext::Tr(Tx::armoryWvEquipped);wvw.noSpec=hudtext::Tr(Tx::armoryWvNoSpec);
-        static constexpr Tx kWv[]={Tx::armoryWvHintAct,Tx::armoryWvHintFav,Tx::armoryWvHintCat,Tx::armoryWvHintSlot,Tx::armoryWvHintSearch,Tx::armoryWvHintClose};
+        static constexpr Tx kWv[]={Tx::armoryWvHintFav,Tx::armoryWvHintCat,Tx::armoryWvHintSlot,Tx::armoryWvHintSearch};
         for(std::size_t i=0;i<std::size(kWv);++i)wvw.hints[i]=hudtext::Tr(kWv[i]);
-        wvw.filterHint=hudtext::Tr(Tx::armoryWvHintFilter);
         lt.outfit=hudtext::Tr(Tx::armoryLookOutfit);lt.primary=hudtext::Tr(Tx::armoryLookPrimary);lt.secondary=hudtext::Tr(Tx::armoryLookSecondary);
         lt.accessory=hudtext::Tr(Tx::armoryLookAccessory);lt.accessories[0]=hudtext::Tr(Tx::armoryLookEmpty);
         lt.accessories[1]=hudtext::Tr(Tx::armoryLookDisc);lt.accessories[2]=hudtext::Tr(Tx::armoryLookBadge);
@@ -173,8 +172,8 @@ struct Page {
         w.actions[ar::kActRename]=hudtext::Tr(Tx::armoryActRename);w.actions[ar::kActDelete]=hudtext::Tr(Tx::armoryActDelete);
         w.actions[ar::kActStore]=hudtext::Tr(Tx::armoryActStore);w.actions[ar::kActUndo]=hudtext::Tr(Tx::armoryActUndo);
         w.actions[ar::kActShare]=hudtext::Tr(Tx::armoryActShare);w.actions[ar::kActImport]=hudtext::Tr(Tx::armoryActImport);
-        w.actions[ar::kActTakeRoom]=hudtext::Tr(Tx::armoryActTakeRoom);w.confirmDelete=hudtext::Tr(Tx::armoryConfirmDelete);
-        w.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);w.renameHint=hudtext::Tr(Tx::armoryHintRename);
+        w.actions[ar::kActTakeRoom]=hudtext::Tr(Tx::armoryActTakeRoom);
+        w.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);
         hw.sortie=hudtext::Tr(Tx::armoryHubSortie);hw.ready=hudtext::Tr(Tx::armoryRoomReady);hw.unready=hudtext::Tr(Tx::armoryRoomUnready);
         hw.next=hudtext::Tr(Tx::armoryHubNext);hw.hostPick=hudtext::Tr(Tx::armoryHubHostPick);
         rv::Words& r=roomWords;
@@ -182,9 +181,8 @@ struct Page {
         r.hostMark=hudtext::Tr(Tx::armoryRoomHostMark);r.armed=hudtext::Tr(Tx::armoryRoomArmed);r.notArmed=hudtext::Tr(Tx::armoryRoomNotArmed);
         r.hostPicks=hudtext::Tr(Tx::armoryRoomHostPicks);r.checking=hudtext::Tr(Tx::armoryRoomChecking);r.generating=hudtext::Tr(Tx::armoryRoomGenerating);
         r.failed=hudtext::Tr(Tx::armoryRoomFailed);r.old=hudtext::Tr(Tx::armoryRoomOld);r.startHead=hudtext::Tr(Tx::armoryRoomStart);
-        r.startRule=hudtext::Tr(Tx::armoryRoomStartRule);r.startGo=hudtext::Tr(Tx::armoryRoomStartGo);r.rulesHead=hudtext::Tr(Tx::armoryRoomRules);
-        r.rulesLine=hudtext::Tr(Tx::armoryRoomRulesLine);r.rulesNone=hudtext::Tr(Tx::armoryRoomRulesNone);r.rulesWaiting=hudtext::Tr(Tx::armoryRoomRulesWaiting);
-        r.rulesNote=hudtext::Tr(Tx::armoryRoomRulesNote);r.rulesHost=hudtext::Tr(Tx::armoryRoomRulesHost);
+        r.startGo=hudtext::Tr(Tx::armoryRoomStartGo);r.rulesHead=hudtext::Tr(Tx::armoryRoomRules);
+        r.rulesPrice=hudtext::Tr(Tx::armoryRoomRulesPrice);r.rulesOff=hudtext::Tr(Tx::armoryRoomRulesOff);r.rulesNone=hudtext::Tr(Tx::armoryRoomRulesNone);r.rulesWaiting=hudtext::Tr(Tx::armoryRoomRulesWaiting);
     }
     void Room(bool online) {
         room=rw::Data{};
@@ -200,7 +198,7 @@ struct Page {
         const wchar_t* need[]={L"StormOne 还没有完成出击准备",L"moko 正在生成 3 个支援文件"};
         const bool warn[]={true,false};
         rv::Compose(m,7,cn,6,need,warn,2,false,roomWords,&panel);
-        rv::ComposeRules(true,true,1.5f,L"轰炸机编队、卫星炮、自定义机甲",roomWords,&panel);
+        rv::ComposeRules(true,1.5f,L"轰炸机编队、卫星炮、自定义机甲",roomWords,&panel);
         ar::CopyText(room.roomName,std::size(room.roomName),L"全军出击 · 周六开荒房");
         ar::CopyText(room.missionTitle,std::size(room.missionTitle),L"M058 破坏者的巢穴 · 柏林");
         ar::CopyText(room.missionDifficulty,std::size(room.missionDifficulty),L"难度 INFERNO");

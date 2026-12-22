@@ -73,7 +73,6 @@ struct Texts {
     const wchar_t* badgeUp=L"UP";               // 原版 WeaponUp
     const wchar_t* previewOther=L"";            // 不是当前兵种：3D 预览只显示当前兵种
     const wchar_t* verdict[8]{};                // wlist::Verdict 顺序：装备不了的原因（ok / same / header 不用）
-    const wchar_t* typingHint=L"";              // 打字时的提示栏
     int lang=0;                                 // hudtext::Lang（名字的语言）
 };
 

@@ -15,7 +15,9 @@ constexpr float kWidth=1920.0f, kHeight=1080.0f;
 // on every colour set; what changes with the mission's set is drawn from the stock textures (Piece) or read from the
 // current palette (CellFill / CellEdge).
 constexpr std::uint32_t kCursor=uiskin::kCursorBar;
-constexpr std::uint32_t kText=uiskin::kInk, kTextDark=uiskin::kInkDark, kTextDim=uiskin::kInkDim;
+constexpr std::uint32_t kText=uiskin::kInk, kTextDark=uiskin::kInkDark;
+// 次要的字：原版那档（uiskin::kInkDim）压在焦点行和按钮上不到 4.5:1，提亮一档（tests/armory_walk_test.cpp 验）。
+constexpr std::uint32_t kTextDim=0xFFB8AF98u;
 inline std::uint32_t CellFill() noexcept { return uiskin::PaletteOf(uiskin::Current().set).row; }
 inline std::uint32_t CellEdge() noexcept { return uiskin::PaletteOf(uiskin::Current().set).rowEdge; }
 
