@@ -336,11 +336,11 @@ int main() {
     inputCrewKg=200.0f;
     Check(dryMass==1.0f && HeliMass(inputVehicle)>dryMass && FlightNow(inputVehicle).blend<1.0f,
           "two equipped crew make a stock helicopter heavier even without any weapon stores");
-    inputCrewKg=4.0f*550.0f;   // the heaviest kit a Fencer can carry (soldier_mass_test)
+    inputCrewKg=4.0f*640.0f;   // the heaviest kits of the game (soldier_mass_test: a Ranger with 11 sentry guns; a Fencer 572)
     const float lift=At<float>(inputVehicle,kLiftPerRotor),liftMass=At<float>(inputVehicle,kLiftMass);
     Put<float>(inputVehicle,kLiftPerRotor,34.0f/60.0f);Put<float>(inputVehicle,kLiftMass,1.0f);
-    Check(HeliMass(inputVehicle)<1.41f && aim::HoverRotor(FlightNow(inputVehicle).lift,At<float>(inputVehicle,kLiftMass))<0.65f,
-          "four Fencers with the heaviest kit aboard: the rotor that holds it up stays well below full");
+    Check(HeliMass(inputVehicle)<1.47f && aim::HoverRotor(FlightNow(inputVehicle).lift,At<float>(inputVehicle,kLiftMass))<0.65f,
+          "four soldiers with the heaviest kit aboard: the rotor that holds it up stays well below full");
     Put<float>(inputVehicle,kLiftPerRotor,lift);Put<float>(inputVehicle,kLiftMass,liftMass);
     inputCrewKg=0.0f;
     Check(HeliMass(inputVehicle)==dryMass,"empty seats restore the clean mass");

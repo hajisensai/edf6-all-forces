@@ -9,8 +9,16 @@
 //    new body: it appends the weapons one by one to that person's lists and empties nothing; only its branch without
 //    weapons empties the lists, and that one makes no weapon after (the mass stays the stock one). After each weapon the
 //    mass is worked out anew from the body's own stock mass, so nothing adds up twice.
-//  - Refresh only while the person is being made: a charged weapon rewrites its +0x89C as it fires (0x696899), so later the
-//    round's damage is no longer the weapon's.
+//  - A weapon's weight is its model's (crew_mass.h): the boxes of the bones of the model instance at weapon+0xFD0 (in the
+//    AnimationModel at +0xF30). WeaponBase's constructor loads the model and fills the instance before it returns (0x68AE8E ->
+//    0x6BB890 -> 0x11002D0, which copies each bone's box, 0x1110FC0), so the model is there when 0x58F360 is done. Half sizes
+//    in metres, in the bone's own frame: a folded or turned part keeps its size. An accessory has no model: 0 kg.
+//  - Things to throw (Weapon_Sub: grenades, mines, sentry guns, vendors): each round is one more of the thing in the hand, so
+//    the model times the rounds carried (+0x248). But a Weapon_Sub with a series of swings (+0x1650, the swords) keeps
+//    what it holds, its rounds are time: one. So does a drone's capsule (Weapon_SubDrone: the rounds are the drone's), and a call's
+//    designator is what is in the hand, whatever it calls.
+//  - Refresh only while the person is being made: afterwards the game changes a weapon's fields as it is used, and the weight is
+//    the full kit's.
 //  - A seated soldier: boarding (0x57AE3D) takes the body out of the world, not apart. The removal (0xDAE1B0) clears the
 //    body's in-world byte and leaves its id, its mass and its motion's number, so SoldierKg reads the same. Only the
 //    destruction (0xE41C90) breaks the id.
@@ -51,10 +59,12 @@ constexpr std::size_t kWorldWrite=0x18,kWorldBodies=0x38,kWorldBodyCount=0x40,kW
 constexpr std::size_t kWorldMotions=0x178,kWorldMotionCount=0x180;   // the motion manager (world+0x168): +0x10 the array, +0x18 its size
 constexpr std::size_t kNativeSize=0xB0,kNativeId=0x50,kNativeMotion=0x80,kMassSize=8,kMotionSize=0x80,kMotionBody=0x48;
 constexpr unsigned kIndexMask=0x00FFFFFF;
-constexpr std::size_t kWeapons=0x1950,kWeaponCount=0x1960,kBackpacks=0x1A00,kBackpackCount=0x1A10,kBackpackSize=0x20;
-constexpr std::size_t kWeaponRounds=0x248,kWeaponRoundDamage=0x89C;
+constexpr std::size_t kWeapons=0x1950,kWeaponCount=0x1960;
+constexpr std::size_t kWeaponModel=0xFD0,kModelBones=0x10,kModelBoneCount=0x20,kBoneSize=0x110,kBoneBounded=0x09,kBoneHalf=0xF0;
+constexpr unsigned kThrownVtable=0x17E5440;   // Weapon_Sub
+constexpr std::size_t kThrownRounds=0x248,kThrownSwings=0x1650;
 constexpr std::uint64_t kMostWeapons=16;
-constexpr int kMostRounds=100000000;
+constexpr int kMostBones=1024;
 
 using MakeBodyFn=void*(__fastcall*)(void* walk,void* world,const void* cinfo);
 using AddWeaponFn=void*(__fastcall*)(void* human,const void* path,const void* stars);
@@ -116,38 +126,60 @@ bool HasMotion(const Physical& p) noexcept {
     return motions && motion<At<unsigned>(p.world,kWorldMotionCount) && At<unsigned>(motions+motion*kMotionSize,kMotionBody)==p.id;
 }
 
-// One weapon's kilograms; false when its data is not to be read.
-bool WeaponKg(const crewmass::Row& row,const unsigned char* weapon,bool backpack,float* kg) noexcept {
+// How many of the thing in its model a weapon carries (above). Under __try.
+int Pieces(const unsigned char* weapon) noexcept {
+    if(At<const unsigned char*>(weapon,0)!=image+kThrownVtable || At<std::uint64_t>(weapon,kThrownSwings)>1)return 1;
+    return At<int>(weapon,kThrownRounds);
+}
+enum class Weighed { yes, noModel, unreadable };
+// One weapon's kilograms, from its model's boxes.
+Weighed WeaponKg(const unsigned char* weapon,float* kg) noexcept {
     __try {
-        if(!Readable(weapon,kWeaponRoundDamage+4))return false;
-        const int rounds=At<int>(weapon,kWeaponRounds);
-        const float damage=At<float>(weapon,kWeaponRoundDamage);
-        if(rounds<0 || rounds>kMostRounds || !std::isfinite(damage))return false;
-        *kg=crewmass::KitKg(row,rounds,damage,backpack);
-        return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+        const unsigned char* const model=weapon+kWeaponModel;
+        if(!Readable(weapon,kWeaponModel+kModelBoneCount+4))return Weighed::unreadable;
+        const auto* const bones=At<const unsigned char*>(model,kModelBones);
+        const int count=At<int>(model,kModelBoneCount);
+        if(!bones || count==0)return Weighed::noModel;
+        if(count<0 || count>kMostBones || !Readable(bones,static_cast<std::size_t>(count)*kBoneSize))return Weighed::unreadable;
+        float surface=0.0f;
+        for(int i=0;i<count;++i) {
+            const unsigned char* const bone=bones+static_cast<std::size_t>(i)*kBoneSize;
+            if(!bone[kBoneBounded])continue;
+            float half[3];
+            std::memcpy(half,bone+kBoneHalf,sizeof(half));
+            surface+=crewmass::BoxSurface(half);
+        }
+        const int pieces=Pieces(weapon);
+        if(!(surface>=0.0f) || !std::isfinite(surface) || pieces<0)return Weighed::unreadable;
+        *kg=crewmass::KitKg(surface,pieces);
+        return Weighed::yes;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return Weighed::unreadable;}
 }
 void TellUnreadable(const void* human,unsigned slot) noexcept {
     static bool once=false;
     if(!once)Log("SOLDIERMASS %p weapon %u not readable: counted as 0 kg",human,slot);
     once=true;
 }
-// Everything the soldier carries: every weapon of its list (a Fencer's two sets of two hands, its shields), the backpack
-// ones by the records that name them. Under __try.
-float CarriedKg(const unsigned char* human,const crewmass::Row& row) noexcept {
-    const auto count=At<std::uint64_t>(human,kWeaponCount),packs=At<std::uint64_t>(human,kBackpackCount);
+void TellNoModel(const void* human,unsigned slot) noexcept {
+    static bool once=false;
+    if(!once)Log("SOLDIERMASS %p weapon %u has no model (an accessory): 0 kg, as every one without",human,slot);
+    once=true;
+}
+// Everything the soldier carries: every weapon of its list (a Fencer's two sets of two hands, its shields, the backpack
+// ones). Under __try.
+float CarriedKg(const unsigned char* human) noexcept {
+    const auto count=At<std::uint64_t>(human,kWeaponCount);
     if(count==0)return 0.0f;
     const auto* const list=At<const unsigned char* const*>(human,kWeapons);
     if(count>kMostWeapons || !Readable(list,static_cast<std::size_t>(count)*8)){TellUnreadable(human,0);return 0.0f;}
-    const auto* const records=At<const unsigned char*>(human,kBackpacks);
-    const bool packed=packs!=0 && packs<=kMostWeapons && Readable(records,static_cast<std::size_t>(packs)*kBackpackSize);
     float sum=0.0f;
     for(unsigned i=0;i<count;++i) {
-        bool backpack=false;
-        for(std::uint64_t k=0;packed && k<packs;++k)backpack=backpack || At<unsigned>(records,static_cast<std::size_t>(k)*kBackpackSize)==i;
         float kg=0.0f;
-        if(WeaponKg(row,list[i],backpack,&kg))sum+=kg;
-        else TellUnreadable(human,i);
+        switch(WeaponKg(list[i],&kg)) {
+            case Weighed::yes:sum+=kg;break;
+            case Weighed::noModel:TellNoModel(human,i);break;
+            case Weighed::unreadable:TellUnreadable(human,i);break;
+        }
     }
     return sum;
 }
@@ -159,7 +191,7 @@ void Refresh(const unsigned char* human) noexcept {
         if(!Read(At<const unsigned char*>(human,kHumanBody),&p))return;
         const float stock=StockOf(p.id);
         if(!(stock>0.0f))return;   // made before the hook was in: the game's mass stays
-        const float kit=CarriedKg(human,crewmass::RowOf(stock)),mass=crewmass::EffectiveMass(stock,kit);
+        const float kit=CarriedKg(human),mass=crewmass::EffectiveMass(stock,kit);
         if(mass==p.mass)return;
         const bool moves=HasMotion(p);
         void** const write=At<void**>(p.world,kWorldWrite);

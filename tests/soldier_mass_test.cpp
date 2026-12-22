@@ -1,6 +1,7 @@
 // src/soldier_mass.cpp installed over a stand-in EDF.dll: the code it checks and patches at its real places (the body's
 // creation, the weapon load, the game's SetMass behind the world's write table), a Havok world of a few bodies, and
-// soldiers whose bodies and weapons are made through the patched code. The weapons' numbers are the game's own.
+// soldiers whose bodies and weapons are made through the patched code. The weapons' part boxes (metres) and numbers are the
+// game's own (Root.cpk WEAPON).
 #include "../src/soldier_mass.cpp"
 #include <cstdarg>
 #include <cstdio>
@@ -84,13 +85,14 @@ void Destroy(unsigned id) {
 }
 
 // ---- the soldiers ----
-struct Weapon { const char* name; int rounds; float damage; bool backpack=false; };
-struct Gun { unsigned char bytes[0x900]{}; };
+struct Size { float x,y,z; };
+enum class Kind { gun, thrown, sword };   // sword: a Weapon_Sub with a series of swings
+struct Weapon { const char* name; std::vector<Size> parts; Kind kind=Kind::gun; int rounds=1; float damage=0.0f; float stars=5.0f; };
+struct Gun { unsigned char bytes[0x1700]{}; std::vector<unsigned char> bones; };
 struct Soldier {
     unsigned char bytes[0x1D00]{};
     void* list[16]{};
     std::vector<std::unique_ptr<Gun>> guns;
-    unsigned char records[4][0x20]{};
     unsigned id=0;
 };
 // 0x58F360 as the game's: the weapon made and appended. The path here is the stand-in's weapon.
@@ -100,7 +102,21 @@ void* __fastcall StockAddWeapon(void* human,const void* path,const void*) {
     const auto* w=static_cast<const Weapon*>(path);
     s->guns.push_back(std::make_unique<Gun>());
     auto* g=s->guns.back()->bytes;
-    Put<int>(g,0x248,w->rounds);Put<float>(g,0x89C,w->damage);
+    auto& bones=s->guns.back()->bones;
+    // A bone without a box first (the root), then the parts.
+    if(!w->parts.empty()) {
+        bones.resize((w->parts.size()+1)*0x110);
+        for(std::size_t i=0;i<=w->parts.size();++i) {
+            auto* const b=bones.data()+i*0x110;
+            const Size size=i ? w->parts[i-1] : Size{50.0f,50.0f,50.0f};
+            b[8]=1;b[9]=i ? 1 : 0;
+            Put<float>(b,0xF0,size.x/2);Put<float>(b,0xF4,size.y/2);Put<float>(b,0xF8,size.z/2);
+        }
+        Put<void*>(g,0xFD0+0x10,bones.data());Put<int>(g,0xFD0+0x20,static_cast<int>(w->parts.size()+1));
+    }
+    Put<const void*>(g,0,image+(w->kind==Kind::gun ? 0x17E4FB0 : 0x17E5440));
+    Put<std::uint64_t>(g,0x1650,w->kind==Kind::sword ? 3 : 1);
+    Put<int>(g,0x248,w->rounds);Put<float>(g,0x89C,w->damage*w->stars);
     const auto n=At<std::uint64_t>(s->bytes,0x1960);
     s->list[n]=unreadable ? reinterpret_cast<void*>(0x10) : g;
     Put<std::uint64_t>(s->bytes,0x1960,n+1);
@@ -133,26 +149,27 @@ void MakeBody(Soldier& s,unsigned id,float stock) {
     nextId=id;s.id=id;
     reinterpret_cast<void*(__fastcall*)(void*,void*,void*)>(image+kMakeBodyCtx-16)(s.bytes+0x680,world->context,cinfo);
 }
-// The kit's kilograms by the formula alone.
-float Kit(std::initializer_list<Weapon> kit,float stock) {
+// The kit's kilograms by the rule alone: 5.73 kg for each square metre of its parts' boxes, a thing to throw by the piece.
+float Kg(const Weapon& w) {
+    float area=0.0f;
+    for(const Size& p:w.parts)area+=2.0f*(p.x*p.y+p.y*p.z+p.z*p.x);
+    return 5.73f*area*static_cast<float>(w.kind==Kind::thrown ? w.rounds : 1);
+}
+float Kit(std::initializer_list<Weapon> kit) {
     float sum=0.0f;
-    for(const Weapon& w:kit)sum+=crewmass::KitKg(crewmass::RowOf(stock),w.rounds,w.damage,w.backpack);
+    for(const Weapon& w:kit)sum+=Kg(w);
     return sum;
 }
-// 0x5A3F90's branch with weapons, on a person just made (its lists are empty): the backpack records, then each weapon
-// appended. Nothing is emptied.
+// 0x5A3F90's branch with weapons, on a person just made (its lists are empty): each weapon appended. Nothing is emptied.
 void Equip(Soldier& s,std::initializer_list<Weapon> kit) {
     Put<void*>(s.bytes,0x1950,s.list);
-    unsigned packs=0,i=0;
-    for(const Weapon& w:kit){if(w.backpack)Put<unsigned>(s.records[packs++],0,i);++i;}
-    Put<void*>(s.bytes,0x1A00,s.records);Put<std::uint64_t>(s.bytes,0x1A10,packs);
     for(const Weapon& w:kit)
         reinterpret_cast<AddWeaponFn>(image+kAddWeapon)(s.bytes,&w,nullptr);
 }
 // ...and its branch without: the lists emptied, no weapon made.
 void Unarmed(Soldier& s) {
     Put<void*>(s.bytes,0x1950,s.list);
-    Put<std::uint64_t>(s.bytes,0x1960,0);Put<std::uint64_t>(s.bytes,0x1A10,0);
+    Put<std::uint64_t>(s.bytes,0x1960,0);
 }
 // The mass of a new person with the kit.
 float Made(unsigned id,float stock,std::initializer_list<Weapon> kit) {
@@ -160,11 +177,27 @@ float Made(unsigned id,float stock,std::initializer_list<Weapon> kit) {
     return world->Mass(id);
 }
 
-const Weapon kPa11{"PA-11 SLS",120,25.0f},kRaven{"M9 Raven",1000,250.0f},kEmerald{"ME4 Emerald",4,300.0f},kThermite{"M9 Thermite Round",4,15000.0f,true},
-    kHealer{"Aerial Reverser M2",3,-1200.0f,true},kRapier{"Rapier Nova",800,42.0f},kLance{"Power Lance",1,210.0f},kCore{"VZ Plasma Core",0,0.0f},
-    kHammer{"Jackhammer M3",25,500.0f},kGatling{"Fire Blast Gatling",1500,300.0f},kPlanet{"Planet Buster Cannon",24,10000.0f},
-    kShield{"Deflection Shield 5",1600,0.0f},kTower{"Nu Tower Shield",18000,0.0f},kLeviathan{"Lone Leviathan",1,300000.0f},kDash{"Dash Cell 1",0,0.0f},
-    kLimpet{"Limpet Chain Gun ZD",24,375.0f},kGuide{"Guide Beacon Gun M2",5,0.0f};
+const Weapon kPa11{"PA-11",{{0.058f,0.255f,0.996f},{0.031f,0.164f,0.088f}},Kind::gun,120,25.0f},
+    kKff{"KFF 50",{{0.159f,0.307f,1.442f},{0.058f,0.028f,0.235f},{0.037f,0.077f,0.16f}},Kind::gun,5,400.0f},
+    kGoliath{"Goliath D1",{{0.268f,0.343f,1.504f}},Kind::gun,1,900.0f},
+    kEmerald{"ME1 Emerald",{{0.125f,0.492f,0.983f},{0.11f,0.007f,0.11f},{0.11f,0.007f,0.11f}},Kind::gun,2,150.0f},
+    kTortoise{"Air Tortoise ME",{{0.173f,0.408f,1.725f},{0.398f,0.398f,1.966f}},Kind::gun,4,3000.0f},
+    kGrenades{"MG11",{{0.132f,0.188f,0.114f}},Kind::thrown,3,120.0f},
+    kSentries{"ZE-Gun 10",{{0.5f,0.305f,0.283f},{0.236f,0.499f,0.802f},{0.278f,0.413f,0.313f},{0.278f,0.413f,0.313f},{0.278f,0.413f,0.313f},
+        {0.278f,0.413f,0.313f},{0.163f,0.157f,0.027f},{0.163f,0.157f,0.027f},{0.163f,0.157f,0.027f},{0.163f,0.157f,0.027f},{0.18f,0.171f,0.163f},
+        {0.16f,0.16f,0.691f},{0.079f,0.143f,0.125f},{0.115f,0.093f,0.428f},{0.115f,0.074f,0.428f},{0.115f,0.149f,0.128f},{0.115f,0.093f,0.428f},
+        {0.115f,0.074f,0.428f},{0.115f,0.149f,0.128f},{0.115f,0.093f,0.428f},{0.115f,0.074f,0.428f},{0.115f,0.149f,0.128f},{0.115f,0.093f,0.428f},
+        {0.115f,0.074f,0.428f},{0.115f,0.149f,0.128f}},Kind::thrown,11,60.0f},
+    kRapier{"Rapier",{{0.156f,0.285f,1.03f}},Kind::gun,60,20.0f},kLance{"Power Lance",{{0.201f,0.283f,1.418f}},Kind::gun,1,210.0f},
+    kSaber{"Handy Saber",{{0.048f,0.248f,0.071f}},Kind::sword,400,10.0f},kCore{"Plasma Core",{},Kind::gun,0},
+    kLimpet{"Limpet Gun",{{0.138f,0.345f,0.826f},{0.132f,0.126f,0.484f},{0.052f,0.141f,0.236f}},Kind::gun,20,60.0f},
+    kDesignator{"AH Cruise Missiles",{{0.114f,0.226f,0.337f},{0.044f,0.006f,0.133f},{0.013f,0.048f,0.13f},{0.013f,0.048f,0.13f}},Kind::gun,1,8000.0f},
+    kShield{"Deflection Shield",{{0.292f,0.581f,1.427f},{0.066f,0.25f,1.158f},{0.066f,0.25f,1.158f}},Kind::gun,1600},
+    kGatling{"FG7 Hand Gatling",{{0.378f,0.742f,0.865f},{0.181f,0.181f,0.959f},{0.04f,1.445f,0.15f},{0.04f,1.243f,0.571f},{0.159f,1.325f,0.075f}},Kind::gun,600,20.0f},
+    kSpear{"Blasthole Spear",{{0.236f,0.526f,1.585f},{0.106f,0.171f,0.469f},{0.08f,0.08f,0.452f}},Kind::gun,10,500.0f},
+    kCannon{"NC101 Hand Cannon",{{0.308f,0.598f,1.534f},{0.062f,0.186f,0.169f},{0.167f,0.13f,1.486f},{0.138f,0.221f,0.555f}},Kind::gun,6,700.0f},
+    kPlanet{"Planet Cannon",{{0.942f,0.73f,2.748f},{0.223f,0.228f,2.172f},{0.418f,0.363f,0.709f}},Kind::gun,24,10000.0f},
+    kDash{"Dash Cell",{},Kind::gun,0};
 
 void Refused(const char* what,std::size_t rva) {
     const unsigned char was=image[rva];
@@ -192,13 +225,14 @@ void Run() {
     // Every class: the mass the solver has is the game's with the kit in it, the kilograms are read off that mass.
     struct Case { const char* name; unsigned id; float stock,person; std::initializer_list<Weapon> kit; float least,most; };
     const Case cases[]={
-        {"Ranger",0x02000001,5000.0f,80.0f,{kPa11,kEmerald},88.0f,95.0f},
-        {"Ranger, the heaviest",0x02000002,5000.0f,80.0f,{kRaven,kRaven,kThermite},115.0f,130.0f},
-        {"Air Raider",0x02000003,5000.0f,80.0f,{kLimpet,kGuide},86.0f,95.0f},
-        {"Wing Diver",0x02000004,1000.0f,70.0f,{kRapier,kLance,kCore},76.0f,85.0f},
-        {"Fencer",0x02000005,500000.0f,250.0f,{kHammer,kShield,kGatling,kLeviathan,kDash},380.0f,460.0f},
-        {"Fencer, the heaviest",0x02000006,500000.0f,250.0f,{kPlanet,kGatling,kPlanet,kGatling,kDash},480.0f,560.0f},
-        {"security guard",0x02000007,1.0e8f,100.0f,{kPa11},104.0f,110.0f},
+        {"Ranger",0x02000001,5000.0f,80.0f,{kPa11,kEmerald,kGrenades},93.0f,95.0f},
+        {"Ranger, launchers",0x02000002,5000.0f,80.0f,{kTortoise,kTortoise,kGrenades},143.0f,148.0f},
+        {"Ranger, 11 sentry guns",0x02000008,5000.0f,80.0f,{kTortoise,kTortoise,kSentries},620.0f,640.0f},
+        {"Air Raider",0x02000003,5000.0f,80.0f,{kLimpet,kDesignator,kDesignator},89.0f,93.0f},
+        {"Wing Diver",0x02000004,1000.0f,70.0f,{kRapier,kLance,kSaber,kCore},83.0f,86.0f},
+        {"Fencer",0x02000005,500000.0f,250.0f,{kShield,kGatling,kShield,kSpear,kDash,kDash},345.0f,360.0f},
+        {"Fencer, the heaviest",0x02000006,500000.0f,250.0f,{kPlanet,kPlanet,kPlanet,kPlanet,kDash,kDash},565.0f,580.0f},
+        {"security guard",0x02000007,1.0e8f,100.0f,{kPa11},103.9f,104.1f},
     };
     for(const Case& c:cases) {
         Soldier s;
@@ -207,7 +241,7 @@ void Run() {
         Equip(s,c.kit);
         const float mass=w.Mass(c.id),kg=SoldierKg(s.bytes),coefficient=c.person/c.stock;
         std::printf("%-22s %11.0f -> %11.0f   %6.1f kg\n",c.name,c.stock,mass,kg);
-        Check(mass==crewmass::EffectiveMass(c.stock,Kit(c.kit,c.stock)),"every weapon counted once, from the stock mass");
+        Check(Close(mass,crewmass::EffectiveMass(c.stock,Kit(c.kit))),"every weapon counted once, from the stock mass");
         Check(mass>c.stock && kg>=c.least && kg<=c.most,"the weapons are in the collision mass");
         Check(Close(kg,coefficient*mass),"the kilograms are the class's share of that one mass");
         Check(w.MotionMass(c.id)==mass && lastMode==0,"the motion the solver uses goes with the table");
@@ -218,28 +252,44 @@ void Run() {
 
     // A changed kit is a new person: the one before does not count, the same kit gives exactly the same mass.
     const float light=Made(0x04000009,5000.0f,{kPa11,kEmerald});
-    Check(Made(0x05000009,5000.0f,{kRaven,kEmerald})>light,"a heavier rifle, a heavier soldier");
+    Check(Made(0x05000009,5000.0f,{kKff,kEmerald})>light,"a heavier rifle, a heavier soldier");
     Check(Made(0x06000009,5000.0f,{kPa11,kEmerald})==light,"the first kit again: exactly the first mass");
     const float alone=Made(0x07000009,5000.0f,{kPa11});
     Check(alone>5000.0f && alone<light,"every weapon counts");
 
-    // A backpack weapon weighs less than the same thing in the hands; a healing one as a harmful one.
-    Weapon inHand=kThermite;inHand.backpack=false;
-    const float packed=Made(0x08000009,5000.0f,{kPa11,kThermite});
-    Check(packed>alone && packed<Made(0x09000009,5000.0f,{kPa11,inHand}),"a backpack item is lighter than a gun of the same numbers");
-    Check(Made(0x0A000009,5000.0f,{kPa11,kHealer})>alone,"a healing item weighs too");
-    Check(Made(0x0B000009,5000.0f,{kPa11,kDash})==alone,"an accessory weighs nothing");
+    // The gun's numbers have no say in it: its damage (a healing one's too), its magazine, its stars. Its model has.
+    Check(Close(Kg(kPa11),4.0f,0.01f) && Close((alone-5000.0f)*80.0f/5000.0f,4.0f,0.01f),"the rifle the one figure is set by: 4 kg");
+    for(const int rounds:{0,1,120,100000})for(const float damage:{-1200.0f,0.0f,25.0f,300000.0f})for(const float stars:{0.0f,5.0f,10.0f}) {
+        Weapon other=kPa11;other.rounds=rounds;other.damage=damage;other.stars=stars;
+        Check(Made(0x08000009,5000.0f,{other})==alone,"the same model with other damage, magazine and stars: the same weight");
+    }
+    Weapon bigger=kPa11;
+    for(Size& p:bigger.parts){p.x*=1.5f;p.y*=1.5f;p.z*=1.5f;}
+    Check(Close(Made(0x09000009,5000.0f,{bigger})-5000.0f,2.25f*(alone-5000.0f),1e-3f),"half as large again: heavier by its surface");
+    Check(Made(0x0A000009,5000.0f,{kPa11})==alone,"the smaller one again: exactly as before");
+    Check(Kg(kDesignator)<Kg(kPa11) && Kg(kPa11)<Kg(kKff) && Kg(kKff)<Kg(kGoliath) && Kg(kGoliath)<Kg(kShield) && Kg(kShield)<Kg(kPlanet),
+          "designator, rifle, sniper rifle, rocket launcher, a Fencer's shield, its greatest cannon");
+
+    // Things to throw weigh by the piece, a sword and a gun do not, whatever their rounds.
+    const float three=Made(0x0B000009,5000.0f,{kGrenades})-5000.0f;
+    Weapon one=kGrenades;one.rounds=1;
+    Check(three>0.0f && Close(three,3.0f*(Made(0x0C000009,5000.0f,{one})-5000.0f),2e-3f),"three grenades: three times one");
+    Weapon longer=kSaber;longer.rounds=1;
+    Check(Made(0x0D000009,5000.0f,{kSaber})==Made(0x0E000009,5000.0f,{longer}),"a sword's rounds are time: one sword");
+    const int modelLines=logged;
+    Check(Made(0x0F000009,5000.0f,{kPa11,kDash})==alone && Made(0x10000009,5000.0f,{kDash})==5000.0f,"an accessory has no model and weighs nothing");
+    Check(logged<=modelLines+1,"...told once");
 
     // 0x5A3F90's branch without weapons: the lists emptied, nothing made.
     {
         const int before=writes;
-        Soldier bare;MakeBody(bare,0x0C000009,5000.0f);Unarmed(bare);
+        Soldier bare;MakeBody(bare,0x11000009,5000.0f);Unarmed(bare);
         Check(w.Mass(bare.id)==5000.0f && writes==before && Close(SoldierKg(bare.bytes),80.0f),"no weapons: the stock mass, the person alone");
     }
 
     // Boarding takes the body out of the world and leaving puts it back; its destruction ends it.
     {
-        Soldier rider;MakeBody(rider,0x0D000009,500000.0f);Equip(rider,{kHammer,kShield});
+        Soldier rider;MakeBody(rider,0x12000009,500000.0f);Equip(rider,{kSpear,kShield});
         const float standing=SoldierKg(rider.bytes);
         Remove(rider.id);
         Check(standing>250.0f && SoldierKg(rider.bytes)==standing,"seated: the weight it had standing");
@@ -254,7 +304,7 @@ void Run() {
     MakeBody(s,0x0500000A,5000.0f);Equip(s,{kPa11});
     Destroy(s.id);
     Soldier fencer;
-    MakeBody(fencer,0x0600000A,500000.0f);Equip(fencer,{kHammer});
+    MakeBody(fencer,0x0600000A,500000.0f);Equip(fencer,{kSpear});
     Check(w.Mass(fencer.id)>500000.0f && w.Mass(fencer.id)<600000.0f,"an index taken over: the new body's class and stock mass");
     Check(SoldierKg(s.bytes)==0.0f,"a body that is gone is not read as another's");
     const int now=writes;
@@ -265,7 +315,7 @@ void Run() {
     MakeBody(again,0x0500000A,1000.0f);
     Check(Close(SoldierKg(again.bytes),70.0f),"the same id once more: the new body's stock mass");
     Equip(again,{kRapier});
-    Check(w.Mass(again.id)==crewmass::EffectiveMass(1000.0f,Kit({kRapier},1000.0f)),"...and its weapons on that");
+    Check(Close(w.Mass(again.id),crewmass::EffectiveMass(1000.0f,Kit({kRapier}))),"...and its weapons on that");
 
     // Without a motion of its own, or with a number past the world's motions: the table only (the game looks it up unchecked).
     for(const unsigned motion:{0x7FFFFFFFu,kBodies,0x00400000u,0xFFFFFFFFu}) {
@@ -282,6 +332,8 @@ void Run() {
     const float first=Made(0x0800000C,5000.0f,{kPa11}),second=Made(0x0900000C,5000.0f,{kPa11});
     unreadable=false;
     Check(first==5000.0f && second==5000.0f && logged==lines+1,"a weapon not to be read counts nothing and is told once");
+    Weapon broken=kPa11;broken.parts[0].x=INFINITY;
+    Check(Made(0x0A00000C,5000.0f,{broken})==5000.0f,"nor does a model with a broken box");
 
     Soldier civilian;
     MakeBody(civilian,0x0A00000D,100.0f);
@@ -292,7 +344,8 @@ void Run() {
 
     // No kit the game has takes a class into the next one's row.
     for(const auto& r:crewmass::kRows)if(std::isfinite(r.below)) {
-        const float most=crewmass::EffectiveMass(r.stock,4.0f*r.kitScale*60.0f);   // four of the game's heaviest (Galactic Saber: 58.9)
+        // The game's heaviest kit of each: a Ranger's two launchers and 11 sentry guns 555 kg, a Fencer's four cannons 322, a Wing Diver's 65.
+        const float most=crewmass::EffectiveMass(r.stock,r.stock<500.0f ? 0.0f : r.stock<3000.0f ? 65.0f : 555.0f);
         Check(&crewmass::RowOf(most)==&r,"the row read off the loaded mass is the class's too");
     }
 }

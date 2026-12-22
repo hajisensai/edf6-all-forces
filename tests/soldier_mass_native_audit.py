@@ -1,7 +1,8 @@
 """src/soldier_mass.cpp against the real EDF.dll (docs/stores-re.md 12): the bytes it checks and patches, and what it relies on:
   - HumanBase's constructor hands the cinfo it wrote human_character_control_mass into (+0x34) to the body's creation;
   - 0x58F360's two callers are the only weapon loads of a soldier;
-  - the weapon list, the backpack records and the two numbers of a weapon lie where the plugin reads them;
+  - the weapon list lies where the plugin reads it, and a weapon's model is there when its constructor returns: the instance, its
+    bones and their boxes; so do a Weapon_Sub's rounds and swings;
   - a body taken out of the world (boarding) keeps its id, its motion's number and its mass; the motion array's size;
   - SetMass goes through the write table's slot 31, which rewrites the motion through slot 52 unless the mode is 2.
 """
@@ -101,20 +102,30 @@ at(0x58F6E4, f'mov qword ptr [rdi + 0x{count - weapons + 8:x}], rax')
 at(0x58F6E8, 'mov qword ptr [rcx + rdx*8], rbx')
 at(0x5A44E6, f'mov rdx, qword ptr [r14 + 0x{weapons:x}]')
 at(0x58F732, f'mov ecx, dword ptr [rsi + 0x{count:x}]')
-# The backpack records: the array, the count, the stride (shl 5), the first field against the weapon's number.
-at(0x58F6EC, f"mov rdi, qword ptr [rsi + 0x{const('kBackpacks'):x}]")
-at(0x58F6F3, f"mov rcx, qword ptr [rsi + 0x{const('kBackpackCount'):x}]")
-at(0x58F6FD, 'shl r14, 5')
-at(0x58F73A, 'cmp dword ptr [rdi], ecx')
-ok(const('kBackpackSize') == 1 << 5, 'a backpack record is 0x20 bytes')
 # 0x5A3F90's branch without weapons, the only one that empties the lists.
 at(0x5A42D3, f'mov qword ptr [r14 + 0x{count:x}], rdi')
-at(0x5A42DA, f"mov qword ptr [r14 + 0x{const('kBackpackCount'):x}], rdi")
-# A weapon: the magazine (the rounds left start as the same number), the round's damage as loaded and as a charge rewrites it.
-at(0x685F84, f"mov dword ptr [r13 + 0x{const('kWeaponRounds'):x}], eax")
-at(0x685F8B, 'mov dword ptr [r13 + 0xbe8], eax')
-at(0x68D6EC, f"movss dword ptr [rsi + 0x{const('kWeaponRoundDamage'):x}], xmm0")
-at(0x696899, f"movss dword ptr [rdi + 0x{const('kWeaponRoundDamage'):x}], xmm0")
+# A weapon's model: WeaponBase's constructor loads the AnimationModel at +0xF30, the load fills the instance at its +0xA0 from the
+# model resource (its bones 0xD0 each there, 0x110 here), the box and its flag with each bone.
+model, instance = 0xF30, 0xA0
+ok(const('kWeaponModel') == model + instance, "the instance is the weapon's AnimationModel's")
+at(0x68AE87, f'lea rcx, [rsi + 0x{model:x}]')
+ok(target(0x68AE8E) == 0x6BB890 and target(0x6BC244) == 0x11002D0 and target(0x11004BB) == 0x1110FC0,
+   'the weapon constructor loads the model, the load makes the instance, the instance copies each bone')
+at(0x6BC232, f'lea rcx, [r12 + 0x{instance:x}]')
+at(0x11004B4, f"mov rcx, qword ptr [rbx + 0x{const('kModelBones'):x}]")
+at(0x11007D8, f"imul r8, qword ptr [rcx + 0x{const('kModelBoneCount'):x}], 0x{const('kBoneSize'):x}")
+at(0x11004C9, f"add r14, 0x{const('kBoneSize'):x}")
+at(0x1110FEC, 'movzx eax, byte ptr [rdx + 0x16]')
+at(0x1110FF0, f"mov byte ptr [rcx + {const('kBoneBounded')}], al")
+at(0x1111042, 'movups xmm0, xmmword ptr [rdx + 0xa0]')
+at(0x1111049, f"movups xmmword ptr [rcx + 0x{const('kBoneHalf'):x}], xmm0")
+# A thing to throw: Weapon_Sub (the base's constructor, then its own vtable), the rounds, the swings.
+ok(target(0x6AC2D9) == 0x68A920 and 0x6AC2E6 + struct.unpack_from('<i', img, 0x6AC2E2)[0] == const('kThrownVtable'),
+   "Weapon_Sub's constructor and vtable")
+at(0x68C55C, f"lea r13, [rsi + 0x{const('kThrownRounds'):x}]")
+at(0x68C567, 'mov dword ptr [r13], eax')
+at(0x6AC85F, f"mov qword ptr [rbx + 0x{const('kThrownSwings'):x}], rax")
+at(0x6ACEDA, f"div qword ptr [rcx + 0x{const('kThrownSwings'):x}]")
 # The motion manager at world+0x168: its array and the size the game itself checks a motion's number against.
 free = lines(0xDA90F0, 0xDA91C0)
 ok(any(t.startswith('lea') and t.endswith('+ 0x150]') for t in free), 'the motion manager is at world+0x168 (the write interface +0x150)')
