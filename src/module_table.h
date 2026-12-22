@@ -39,8 +39,6 @@
 #include "jet.h"
 #include "launchers.h"
 #include "map.h"
-#include "mushroom_enemy.h"
-#include "mushroom_spores.h"
 #include "missile.h"
 #include "netprobe.h"
 #include "patches.h"
@@ -202,7 +200,6 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSazabi,"sazabi",nullptr) \
     M(kDreadnought,"dreadnought",nullptr) \
     M(kRam,"ram",nullptr) \
-    M(kMushroomDistrict,"mushroom district",nullptr) \
     M(kGravity,"gravity",nullptr) \
     M(kFloatGuns,"float guns",nullptr) \
     M(kDrill,"drill",nullptr) \
@@ -553,7 +550,6 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kAmmoBallistics,&Install<&InstallAmmoBallistics>},   // ammo types, penetration, spall and 'AMFZ' fuze sync (ammo_ballistics.cpp)
     {IP::kFeatures,Id::kPumpReload,&Install<&InstallPumpReload>},           // pump-action shotgun shell-by-shell reload (pump_reload.cpp)
     {IP::kFeatures,Id::kPvp,[](const LoadContext&) noexcept {Log("PVP native hooks=%d",InstallPvp());}},
-    {IP::kFeatures,Id::kMushroomDistrict,&Install<&mushroom::InstallEnemy>},
     {IP::kFeatures,Id::kRoomPvp,&Install<&InstallRoomPvp>},        // the room's start held until every member acknowledged the PvP lock (room_pvp.cpp)
     {IP::kFeatures,Id::kLockon,&Install<&InstallLockon>},          // every lock-on weapon's search order: the player's nearest the view first
     {IP::kFeatures,Id::kSeatSwitch,&Install<&InstallSeatSwitch>},  // the player moving between seats (the stock board button's steps, checked)
@@ -687,7 +683,6 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kMissiles,&Call<&ResetMissiles>},
     {RP::kMissionState,Id::kDrill,&Call<&ResetDrills>},
     {RP::kMissionState,Id::kRam,&Call<&ResetVehicleRams>},
-    {RP::kMissionState,Id::kMushroomDistrict,&Call<&mushroom::ResetSpores>},
     {RP::kMissionState,Id::kGravity,&Call<&gravity::Reset>},
     {RP::kMissionState,Id::kGravityNet,&Call<&gravity::net::Reset>},
     {RP::kMissionState,Id::kGravityGun,&Call<&ResetGravityGun>},
@@ -755,7 +750,6 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kSupportPoints,PROFILE_WRAPPED(Call,SupportPointsTick)},   // the map's support pt from the team score (support_points.cpp)
     {TP::kAfterHudPublish,Id::kSupportWarnings,PROFILE_WRAPPED(Call,SupportWarningTick)},   // the supports' warnings on the ground (support_warning.cpp)
     {TP::kAfterHudPublish,Id::kInsectEffects,PROFILE_WRAPPED(Call,insects::Tick)},
-    {TP::kAfterHudPublish,Id::kMushroomDistrict,PROFILE_WRAPPED(Call,mushroom::TickSpores)},
     {TP::kAfterHudPublish,Id::kGravity,PROFILE_WRAPPED(Call,GravityTick)},         // what is thrown: its impacts and contacts (gravity.cpp)
     // The listener (once a frame: a vehicle's input may have placed it already), then the explosions heard from it: on
     // foot with no vehicle about too (blastsound.cpp).

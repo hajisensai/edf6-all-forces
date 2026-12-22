@@ -160,6 +160,15 @@ def mad(stock, scene):
 
 def rab(stock, overlay):
     city = mdb.rab_read(stock)
+    # IG_KAIGAN502 numbers HD before MODEL but streams MODEL before HD.
+    # Preserve its member sequence and normalize only the folder indices so
+    # insert_member places every new model after its LODs, before HD data.
+    if city.folders == ['TEXTURE', 'HD-TEXTURE', 'MODEL']:
+        city.folders = ['TEXTURE', 'MODEL', 'HD-TEXTURE']
+        for member in city.files:
+            member.folder = (0, 2, 1)[member.folder]
+    if not mdb.folder_order_ok(city):
+        raise ValueError('unsupported overlay archive load order')
     available = {(city.folders[f.folder], f.name.casefold()) for f in city.files}
     extra = mdb.rab_read(overlay)
     for f in extra.files:

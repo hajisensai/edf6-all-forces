@@ -69,6 +69,7 @@ const char* VehicleClassName(const void*) noexcept{return "403_Tank";}
 PluginBody BodyOf(const void*) noexcept{return PluginBody::none;}
 bool ZwRingGunWeapon(const unsigned char*,const unsigned char*) noexcept{return false;}   // no V9 here
 bool IsHelicopter(const void*) noexcept{return false;}
+bool IsPrimerVehicle(const void*) noexcept{return false;}
 bool IsPlayerJet(const void*) noexcept{return false;}
 bool IsSub(const void*) noexcept{return false;}
 bool ReadRound(const unsigned char*,RoundModel* out) noexcept{

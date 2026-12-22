@@ -473,6 +473,89 @@ RANGE_MAP = 'AF_STREAM_RANGE'
 RANGE_PATH = 'app:/Map/' + RANGE_MAP + '.mac'
 
 
+# src/streamworld_logic.h kRangeOriginY / kBodyY; tests/test_stream_range_grass.py and tools/streamworld_check.cpp hold
+# the same digest of the samples these give.
+RANGE_ORIGIN_Y, BODY_Y = 45875/65536 - .8, -1500.
+
+
+def _range_samples(x, z):
+    """The u16 samples the plugin lays at (x, z), 4 m apart (QuantizeNear of Ground less the range's origin)."""
+    def mix(h):
+        h = (h ^ (h >> 16)) * np.uint32(0x85EBCA6B)
+        h = (h ^ (h >> 13)) * np.uint32(0xC2B2AE35)
+        return h ^ (h >> 16)
+
+    def lattice(i, j, octave):
+        h = np.uint32((0x5EED0EDF + octave * 0x9E3779B1) & 0xffffffff)
+        h = mix(h ^ i.astype('u4') * np.uint32(0x27D4EB2F))
+        h = mix(h ^ j.astype('u4') * np.uint32(0x165667B1))
+        h = mix(h ^ (i >> 32).astype('u4') * np.uint32(0x85EBCA77)
+                ^ (j >> 32).astype('u4') * np.uint32(0xC2B2AE3D))
+        return (h >> 8).astype('i8') - (1 << 23)
+
+    def shr(value, bits):
+        # detail::Shr truncates negative terms towards zero.
+        return np.sign(value) * (np.abs(value) >> bits)
+
+    def fade(t):
+        cube = (((t*t) >> 16)*t) >> 16
+        return (cube * (shr(t*(6*t-15*65536), 16) + 10*65536)) >> 16
+
+    def lerp(a, b, t):
+        return a + shr((b-a)*t, 16)
+
+    h = np.zeros(x.shape, dtype='i8')
+    for octave, (cell, amp) in enumerate(((4096, 100), (1024, 38), (256, 12), (64, 2), (16, 1))):
+        i, j = x // cell, z // cell
+        u, v = fade(x % cell * 65536 // cell), fade(z % cell * 65536 // cell)
+        a = lerp(lattice(i, j, octave), lattice(i+1, j, octave), u)
+        b = lerp(lattice(i, j+1, octave), lattice(i+1, j+1, octave), u)
+        h += shr(lerp(a, b, v) * (amp*65536), 23)
+    for x0, z0, x1, z1, feather, level in ((-440, -1400, 440, -1160, 200, 12*65536),
+                                           (-1060, -720, 405, 615, 190, 45875)):
+        d = np.maximum(np.maximum(x0-x, x-x1), np.maximum(z0-z, z-z1))
+        t = np.clip(1.0-d/feather, 0., 1.)
+        h = lerp(h, level, (t*t*(3.-2.*t)*65536).astype('i8'))
+    return np.floor((h/65536-RANGE_ORIGIN_Y-BODY_Y-HEIGHT_OFFSET)/HEIGHT_SCALE + .5)
+
+
+def _range_ground(x, z):
+    """The height those samples store (StoredLocal), in the lab's local coordinates."""
+    q = _range_samples(x, z)
+    return (q.astype('f4') * np.float32(HEIGHT_SCALE) + np.float32(HEIGHT_OFFSET)).astype('f8') + BODY_Y
+
+
+def ground_range_plants(mac: bytes, field: bytes) -> bytes:
+    """MAPO has absolute root heights independent of the sunk donor's placement."""
+    import fmex
+
+    def surface(x, z):
+        # The stream uses the B-C diagonal. Evaluate only occupied cells.
+        i, j = np.floor(x/CELL).astype('i8'), np.floor(z/CELL).astype('i8')
+        u, v = x/CELL-i, z/CELL-j
+        def at(dx, dz):
+            return _range_ground((i+dx)*int(CELL), (j+dz)*int(CELL))
+        a, b, c, d = at(0, 0), at(1, 0), at(0, 1), at(1, 1)
+        return np.where(u+v <= 1, a+u*(b-a)+v*(c-a), d+(1-u)*(c-d)+(1-v)*(b-d)) - .055
+
+    marc = bigmap.Marc.parse(mac)
+    mb = bigmap.MapB(marc.get('map.mapb'))
+    mo = bigmap.MapO(marc.get('map.mapo'))
+    index, = (i for i in range(mb.rec_n) if mb.def_name(mb.def_index(i)).lower() == 'ig_heigen507_2.fmep')
+    ent = mo.ent_off + index * bigmap.ENT
+    table = ent + struct.unpack_from('<i', mo.raw, ent)[0]
+    count, offset = struct.unpack_from('<II', mo.raw, table)
+    start, n = struct.unpack_from('<II', field, 0x18)
+    jitter = field[start:start+n*16]
+    heights = np.concatenate([fmex.plant_heights(g, jitter, surface) for g in fmex.read_table2(field)])
+    if len(heights) != count or offset != 8 or table+8+count*4 > len(mo.raw):
+        raise ValueError('range MAPO plant table does not match the field')
+    data = bytearray(mo.raw)
+    data[table+8:table+8+count*4] = heights.astype('<f4').tobytes()
+    marc.put('map.mapo', bytes(data))
+    return marc.build()
+
+
 def range_assets(root: str) -> dict[str, bytes]:
     import mdb
     from make_map_underlay import Maps
@@ -489,6 +572,7 @@ def range_assets(root: str) -> dict[str, bytes]:
     errors = problems(pool)
     if errors:
         raise ValueError('; '.join(errors[:5]))
+    pool[MAP_FILE] = ground_range_plants(pool[MAP_FILE], stock('IG_HEIGEN507_2.FMB'))
     source = MAP_FILE.removesuffix('.MAC')
     files = {'MAP/' + name.replace(source, RANGE_MAP): data for name, data in pool.items()}
     # Terrain shaders resolve colour and normals by *map* stem, including LODs.
