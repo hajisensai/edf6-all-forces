@@ -45,13 +45,19 @@ def no_prompt(*_args: object) -> str:
 INI = ('﻿; test\r\n[VehicleCrew]\r\nEnabled=1\r\nSupportPreset_SQUAD=lance@1E3A8A*2\r\n'
        'SupportVehicle_TANK_CREWED=HE,AP:25\r\n')
 PENDING_NAME = 'EDF6VC_NPC_SNIPER_X_FFFFFF.SGO'
+# The bodies the ini leaves unset: their default loads are files too (support_loadout.h kVehicleDefaults).
+DEFAULT_FILES = {sl.vehicle_file(l) for key, l in sl.vehicles(INI).items() if key != 'TANK_CREWED'}
+DEFAULT_RELS = {rel for n in DEFAULT_FILES for rel in ['OBJECT/' + n, *sl.menu_files(n)]}
+MADE = 4 + len(DEFAULT_RELS)   # the leader, the pending one, the tank with its rounds, the defaults
 built: list[str] = []
 
 
 def fake_build_one(root: str | None, game: object, file: str, out: dict[str, bytes]) -> dict[str, bytes]:
     built.append(file)
-    if file.startswith('EDF6VC_LO_'):
+    if file.startswith('EDF6VC_LO_TANK_') and file not in DEFAULT_FILES:
         return {'OBJECT/' + file: b'tank ' + file.encode(), 'WEAPON/EDF6VC_AP_25.SGO': b'ap 25'}
+    if file.startswith('EDF6VC_LO_'):
+        return {rel: b'body ' + file.encode() for rel in ['OBJECT/' + file, *sl.menu_files(file)]}
     return {'OBJECT/' + file: b'soldier ' + file.encode()}
 
 
@@ -114,9 +120,12 @@ try:
         code, out = run_generate(game)
         lines = out.strip().splitlines()
         check(code == 0, f'ok: exit 0 (got {code}: {out})')
-        check(lines[-1] == installer.generate_line('ok', 4, 0) == 'EDF6VC_GENERATE state=ok made=4 failed=0',
+        check(lines[-1] == installer.generate_line('ok', MADE, 0) == f'EDF6VC_GENERATE state=ok made={MADE} failed=0',
               'the last line is the machine-readable status')
-        names = set(built)
+        check(any(n.startswith('EDF6VC_LO_MECH_') for n in DEFAULT_FILES) and any(n.startswith('EDF6VC_LO_TANK_') for n in DEFAULT_FILES),
+              f'an unset mech and tank have default files: {DEFAULT_FILES}')
+        check(DEFAULT_FILES < set(built), f'every default file built: {built}')
+        names = set(built) - DEFAULT_FILES
         check(names == {'EDF6VC_NPC_LANCE_L_1E3A8A_X.SGO', PENDING_NAME} | {n for n in names if n.startswith('EDF6VC_LO_TANK_')}
               and len(names) == 3, f'only the missing names built, the existing one not even rebuilt: {built}')
         check(read(kept) == b'already here', 'a file already there is never overwritten')
@@ -125,7 +134,7 @@ try:
         written = {os.path.relpath(dst, os.path.join(game, 'Mods')).replace('\\', '/').upper() for _, dst in renames}
         check({w for w in written if not w.startswith('PLUGINS/')} ==
               {'OBJECT/EDF6VC_NPC_LANCE_L_1E3A8A_X.SGO', 'OBJECT/' + PENDING_NAME, 'WEAPON/EDF6VC_AP_25.SGO'} |
-              {w for w in written if w.startswith('OBJECT/EDF6VC_LO_TANK_')} | set(LAYOUTS),
+              {w for w in written if w.startswith('OBJECT/EDF6VC_LO_TANK_')} | DEFAULT_RELS | set(LAYOUTS),
               f'the new files written: {written}')
         check(not [n for d, _, fs in os.walk(game) for n in fs if '.tmp-' in n], 'no temporary file left')
         check(read(sl.pending_path(game)) == pending_before, 'the pending list is left to the plugin (it appends while running)')
@@ -135,7 +144,7 @@ try:
         check(all('loadout' in led.owners(w) for w in written if not w.startswith(('PLUGINS/', 'UI/'))),
               'the new files are the loadout tool\'s in the ledger: uninstall removes them')
         st = status(game)
-        check(st['state'] == 'ok' and st['made'] == '4' and st['failed'] == '0' and st['message'], f'status ok: {st}')
+        check(st['state'] == 'ok' and st['made'] == str(MADE) and st['failed'] == '0' and st['message'], f'status ok: {st}')
 
         built.clear()
         renames.clear()

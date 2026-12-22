@@ -232,6 +232,8 @@ int SplashAndVoiceTest() {
     std::memcpy(at,near11,12);
     if(std::fabs(primer::Splash(near11,19.0f,muzzle,at,out)-.5f)>1e-5f)return 1;
 
+    // LifecycleTest's bodies are freed: a body made now may get one's address, and FindJet would give its old entry.
+    for(auto& j:jets)j=Jet{};
     config.primer=true;config.primerFire=true;
     config.jetSound=true;config.jetSoundVolume=1.0f;
     const auto heard=[](const wchar_t* cue) {
