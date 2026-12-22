@@ -625,8 +625,27 @@ class Shots(unittest.TestCase):
         for truth, want in ((bs.yaw_matrix(90.0), 'ok'), (bs.yaw_matrix(-90.0), 'wrong')):
             built = empty.copy()
             built[bs.silhouette(tris, truth, pos, shot.vp, size)] = (200, 180, 160)
-            v = bs.verdict(bs.photo_scores(tris, empty, built, shot))
+            v = bs.photo_verdict(bs.photo_scores(tris, empty, built, shot))
             self.assertEqual(v[0], want, v)
+
+    def test_photo_of_a_building_the_ground_s_colour(self) -> None:
+        # 2026-12-22: a grey building on sand, half of its pixels under the old fixed level of 40: IoU 0.46, a lead of 0.03, unclear,
+        # and the building stood right. The ground 0..6 off from one photo to the next; the exposure turned by the building.
+        bs = self.bs
+        tris = self.tris['sample:l']
+        pos = (100.0, 0.0, 50.0)
+        shot = bs.Shot('built', 0, 'x', 90.0, pos, _view_proj(np.array([100.0, 70.0, 100.0]), np.array([100.0, 6.0, 50.0])))
+        size = (640, 360)
+        rng = np.random.default_rng(1)
+        empty = np.full((size[1], size[0], 3), 90, np.uint8)
+        for exposure in (0, 15):
+            for truth, want in ((bs.yaw_matrix(90.0), 'ok'), (bs.yaw_matrix(-90.0), 'wrong'), (None, 'unclear')):
+                built = empty + exposure + rng.integers(0, 7, empty.shape, np.uint8)
+                if truth is not None:
+                    m = bs.silhouette(tris, truth, pos, shot.vp, size)
+                    built[m] = (90 + exposure + rng.integers(16, 60, int(m.sum())))[:, None]
+                v = bs.photo_verdict(bs.photo_scores(tris, empty, built, shot))
+                self.assertEqual(v[0], want, (exposure, v))
 
     def test_roof_overexposure_and_rubble(self) -> None:
         bs = self.bs

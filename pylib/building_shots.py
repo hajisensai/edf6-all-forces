@@ -29,6 +29,10 @@ import numpy as np
 
 OCCUPIED_M = 1.5       # a survey cell over this is a building (the ground and its 1 m skirt below it)
 DIFF_LEVEL = 40        # a pixel changed: its largest channel difference over this (0..255)
+BUILT_LEVEL = 8        # the built photo against the empty one: a pixel this far over the picture's own change (exposure_shift) is the
+                       # building's. The same ground twice is 4..6 apart, 9 at the most in 99.9 %; a grey wall or roof on sand 16 at
+                       # the least in 95 % of its pixels, 39 in the middle: DIFF_LEVEL lost half of every building (2026-12-22)
+LEAST_IOU = 0.6        # ... and the expected silhouette is this much of it (that run: 0.84 at the least)
 MARGIN = 0.05          # the expected hypothesis must beat the next best by this much IoU
 TIE = 0.01             # hypotheses this close to the best tie with it (a symmetric model's own turns)
 EDGE_M = 0.05          # a survey cell this close to the hypothesis's wall (either way) is not counted
@@ -324,10 +328,14 @@ def silhouette(tris: np.ndarray, m2: np.ndarray, pos: tuple[float, float, float]
     return np.asarray(img, bool)
 
 
+def difference(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """A pixel's largest channel difference."""
+    return np.abs(after[..., :3].astype(np.int16) - before[..., :3].astype(np.int16)).max(-1)
+
+
 def changed(before: np.ndarray, after: np.ndarray) -> np.ndarray:
     """The pixels that changed (largest channel difference over DIFF_LEVEL)."""
-    d = np.abs(after[..., :3].astype(np.int16) - before[..., :3].astype(np.int16)).max(-1)
-    return d > DIFF_LEVEL
+    return difference(before, after) > DIFF_LEVEL
 
 
 def photo_scores(tris: np.ndarray, empty: np.ndarray, built: np.ndarray, shot: Shot) -> dict[str, float]:
@@ -338,7 +346,10 @@ def photo_scores(tris: np.ndarray, empty: np.ndarray, built: np.ndarray, shot: S
     roi = np.zeros(built.shape[:2], bool)
     for s in sils.values():
         roi |= s
-    diff = changed(empty, built) & roi
+    d = difference(empty, built)
+    # a large building in view turns the camera's exposure and so the whole picture: what the rest of it changed by is not the building
+    exposure_shift = float(np.median(d[~roi])) if not roi.all() else 0.0
+    diff = (d > exposure_shift + BUILT_LEVEL) & roi
     return {name: iou(s, diff) for name, s in sils.items()}
 
 
@@ -389,6 +400,12 @@ def verdict(scores: dict[str, float]) -> tuple[str, str, float]:
         return ('ok' if lead >= MARGIN else 'unclear'), '|'.join(tied), lead
     gap = top - scores.get(EXPECTED, 0.0)
     return ('wrong' if gap >= MARGIN else 'unclear'), '|'.join(tied), gap
+
+
+def photo_verdict(scores: dict[str, float]) -> tuple[str, str, float]:
+    """verdict of the photo's scores; the expected silhouette must hold most of what changed too."""
+    v = verdict(scores)
+    return ('unclear', *v[1:]) if v[0] == 'ok' and scores[EXPECTED] < LEAST_IOU else v
 
 
 _CLOCK = re.compile(r'^\[(\d+):(\d+):(\d+)\.(\d+)\]')
@@ -590,7 +607,7 @@ def judge(rows: list[str], models: dict[str, np.ndarray], out_dir: str | None = 
         elif shot.photo and empty and empty.photo and os.path.isfile(shot.photo) and os.path.isfile(empty.photo):
             e, b = load_rgb(empty.photo), load_rgb(shot.photo)
             ps = photo_scores(tris, e, b, shot)
-            pv = verdict(ps)
+            pv = photo_verdict(ps)
             entry['photo'] = {'verdict': pv[0], 'best': pv[1], 'lead': round(pv[2], 3), 'expected_iou': round(ps.get(EXPECTED, 0.0), 3),
                               'changed_px': int(changed(e, b).sum())}
             report['ok'] &= pv[0] == 'ok'
