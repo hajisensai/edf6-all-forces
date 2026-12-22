@@ -162,12 +162,14 @@ def main(argv: list[str]) -> int:
         print('\n'.join([f'no SWRUN run in this launch\'s log ({kept}; drive.py rc {rc})', *(analyze.crash(launch) or [
             'the probe never got the request: see PROBE streamworld / swprops in the autopilot log'])]))
         return 1
-    lines, ok = analyze.table(analyze.analyze(rows), f'(drive.py rc {rc})')
+    result = analyze.analyze(rows)
+    lines, ok = analyze.table(result, f'(drive.py rc {rc})')
+    void = result['invalid'] and not result['why']
     print('\n'.join(lines))
     for why in streamworld_analyze.place_problems(launch, o['place']) if o['place'] else ():
         print('  ' + why)
-        ok = False
-    print('PASS' if ok else 'FAIL')
+        ok = void = False
+    print('PASS' if ok else analyze.INVALID if void else 'FAIL')
     return 0 if ok else 1
 
 

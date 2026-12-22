@@ -31,6 +31,7 @@
 #include "streamworld_props.h"
 #include "streamworld_origin.h"
 #include "streamworld_shift.h"
+#include "streamworld_turn_logic.h"
 #include "support_net.h"
 #include "nav_changes.h"
 #include "config.h"
@@ -1365,8 +1366,9 @@ struct JumpCheck {
 // A rigid-body drop check: a tank let go kDropHeight m over a live block's flattest spot (lap 0: before the flight, after the
 // reference drop on the airfield; else at that lap's start), its block pinned meanwhile; judged once it is still: its origin
 // over the streamed surface against the ride height the reference measured. Not still kDropMostMs after it appeared (rocked
-// by something, 2026-12-14 seventh run's reference: 6 cm over 0.5 s at 10 s): not judged, the tank deleted and dropped again,
-// kDropTries times at most (then a SWDROP fail).
+// by something, 2026-12-14 seventh run's reference: 6 cm over 0.5 s at 10 s): judged all the same when all it does is turn on the
+// spot, as an empty tank does (streamworld_turn_logic.h: its poses over the last kDropTurnMs); else not, the tank deleted and
+// dropped again, kDropTries times at most (then a SWDROP fail).
 struct DropCheck {
     sw::BlockKey key;
     int lap=0,slot=-1,stage=0;      // stage: 0 place, 1 find, 2 watch
@@ -1381,6 +1383,7 @@ struct DropCheck {
     double rayOff=NAN;              // the collision's ground (MapFixedRay) under the drop point less SurfaceY there
     struct At { ULONGLONG ms; float p[3]; };
     std::deque<At> path;            // its position over the last kDropStillMs
+    std::deque<swturn::Pose> poses; // its body, world, over the last kDropTurnMs (a sample each kDropSampleMs)
 };
 struct Dig { std::uint32_t seq=0; double x=0,z=0,s=0; bool said=false; int pubSlot=-1; std::uint32_t pubGen=0; float before=NAN;
              double lastS=0; bool gone=false; int visits=0,moves=0; };
@@ -1451,6 +1454,7 @@ constexpr float kDropHeight=3.0f;       // m over the surface it is let go
 // plane's own misfit.
 constexpr double kDropStillM=0.005,kRideLo=0.12,kRideHi=0.17,kDropTol=0.03;
 constexpr ULONGLONG kDropStillMs=500,kDropMostMs=20000,kDropFindMs=30000,kDropLiveMs=20000;
+constexpr ULONGLONG kDropSampleMs=50,kDropTurnMs=10000;
 constexpr int kDropTries=3;
 constexpr double kRefX=200.0,kRefZ=-1280.0;   // world: inside sw::kLevelAreas[0] (the rear airfield, y 12)
 // tow=1: the soldier put on the track point every frame by the stock warp (sidecar.cpp WarpHuman: 0x11B9870 on the
@@ -1811,8 +1815,12 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     ForEachVehicle([&](unsigned char* o){ alive=alive || o==d.obj; });
     if(!alive){d.obj=nullptr;DropOver(d,"the tank is gone");return;}
     const float* p=reinterpret_cast<const float*>(d.obj+kPosition);
-    if(ms-d.lastSample>=50) {
+    if(ms-d.lastSample>=kDropSampleMs) {
         d.lastSample=ms;
+        double at[3];
+        float yaw=0.0f;
+        if(StreamWorldCarPose(d.obj,at,&yaw))d.poses.push_back({at[0]+origin.x,at[2]+origin.z,static_cast<double>(yaw)});
+        while(d.poses.size()>kDropTurnMs/kDropSampleMs)d.poses.pop_front();
         d.path.push_back(DropCheck::At{ms,{p[0],p[1],p[2]}});
         while(!d.path.empty() && ms-d.path.front().ms>kDropStillMs)d.path.pop_front();
     }
@@ -1823,12 +1831,19 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     const bool full=!d.path.empty() && ms-d.path.front().ms>=kDropStillMs-60;
     const bool still=full && moved<kDropStillM;
     if(!still && ms-d.since<kDropMostMs)return;
-    if(!still) {   // never at rest: not a reading of the ride height; the tank deleted, dropped again
-        Log("SWDROP retry key=(%d,%d) lap=%d ref=%d try=%d: not still after %llu ms (moved %.4f m over %llu ms)",d.key.x,d.key.z,
-            d.lap,d.ref ? 1 : 0,d.tries+1,static_cast<unsigned long long>(ms-d.since),moved,static_cast<unsigned long long>(kDropStillMs));
+    const swturn::Turn turn=swturn::Fit(d.poses.begin(),d.poses.end());
+    const bool turning=!still && swturn::OnTheSpot(turn,d.cosine);
+    if(!still && !turning) {   // going somewhere: not a reading of the ride height; the tank deleted, dropped again
+        const swturn::Pose none{NAN,NAN,NAN};
+        const swturn::Pose& from=d.poses.empty() ? none : d.poses.front();
+        const swturn::Pose& to=d.poses.empty() ? none : d.poses.back();
+        Log("SWDROP retry key=(%d,%d) lap=%d ref=%d try=%d: not still after %llu ms (moved %.4f m over %llu ms) cos=%.5f poses=%zu from=(%.4f,%.4f) "
+            "to=(%.4f,%.4f) turned=%.4f pivot_right=%.4f pivot_ahead=%.4f pivot_off=%.4f most_off=%.4f",d.key.x,d.key.z,
+            d.lap,d.ref ? 1 : 0,d.tries+1,static_cast<unsigned long long>(ms-d.since),moved,static_cast<unsigned long long>(kDropStillMs),
+            d.cosine,d.poses.size(),from.x,from.z,to.x,to.z,turn.turned,turn.right,turn.ahead,turn.off,swturn::MostOff(d.cosine));
         if(d.tries+1>=kDropTries){DropOver(d,"never at rest");return;}
         edf41c::DeleteObject(d.obj);   // on the update list: checked above this tick
-        d.obj=nullptr;d.stage=0;d.since=ms;d.lastSample=0;d.path.clear();d.before.clear();++d.tries;
+        d.obj=nullptr;d.stage=0;d.since=ms;d.lastSample=0;d.path.clear();d.poses.clear();d.before.clear();++d.tries;
         return;
     }
     const double wx=p[0]+origin.x,wz=p[2]+origin.z,y=p[1]+origin.y,surf=sw::SurfaceY(*edits,origin.y,wx,wz);
@@ -1843,7 +1858,7 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         if(MapFixedRay(a,b,hit)>=0.0f)rayGap=static_cast<double>(p[1]-hit[1]);
     }
     double expect=NAN;
-    bool ok=still && pool && sw::BlockOf(wx,wz)==d.key;
+    bool ok=pool && sw::BlockOf(wx,wz)==d.key;
     if(d.ref) {   // this run's ride height: the others' expectation, itself only bounded
         probe.ride=gap;
         ok=ok && gap>=kRideLo-d.resid && gap<=kRideHi+d.resid;
@@ -1852,9 +1867,11 @@ void DropStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
         ok=ok && std::isfinite(expect) && std::fabs(gap-expect)<kDropTol+d.resid;
     }
     Log("SWDROP key=(%d,%d) lap=%d ref=%d slot=%d moved_ms=%.0f placed_y=%.4f x=%.2f z=%.2f y=%.4f surf=%.4f gap=%.4f expect=%.4f "
-        "cos=%.5f resid=%.4f ray_off=%.4f ray_gap=%.4f still=%d settle_ms=%llu moved=%.4f pool=%d tries=%d ride_lo=%.3f ride_hi=%.3f ok=%d",d.key.x,d.key.z,d.lap,d.ref ? 1 : 0,d.slot,d.movedMs,
+        "cos=%.5f resid=%.4f ray_off=%.4f ray_gap=%.4f still=%d settle_ms=%llu moved=%.4f pool=%d tries=%d ride_lo=%.3f ride_hi=%.3f "
+        "turning=%d turned=%.4f pivot_right=%.4f pivot_ahead=%.4f pivot_off=%.4f most_off=%.4f ok=%d",d.key.x,d.key.z,d.lap,d.ref ? 1 : 0,d.slot,d.movedMs,
         static_cast<double>(d.place[1])+origin.y,wx,wz,y,surf,gap,expect,d.cosine,d.resid,d.rayOff,rayGap,still ? 1 : 0,
-        static_cast<unsigned long long>(ms-d.since),moved,pool ? 1 : 0,d.tries+1,kRideLo,kRideHi,ok ? 1 : 0);
+        static_cast<unsigned long long>(ms-d.since),moved,pool ? 1 : 0,d.tries+1,kRideLo,kRideHi,
+        turning ? 1 : 0,turn.turned,turn.right,turn.ahead,turn.off,swturn::MostOff(d.cosine),ok ? 1 : 0);
     DropOver(d,nullptr);
 }
 // Before the flight: the focus still at the track's start until every block it wants is live (LiveTick moves the run on to

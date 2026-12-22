@@ -123,7 +123,7 @@ check(srcscan.code(src).count('destroyed=1 none=1') == 1 and 'destroyed=1 none=1
 check(re.search(r'u\.prep\s*=.*PrepNow\(', srcscan.code(wants)), 'Wants works out each unit\'s prep (PrepNow)')
 check('it.prep=u.prep' in srcscan.code(wants), 'Wants hands the unit\'s prep to its singles')
 settle = srcscan.function(src, 'Settle')
-check(re.search(r'kReady\s*:\s*if\s*\(\s*!it\.want\s*&&\s*!it\.prep\s*\)', srcscan.code(settle)),
+check(re.search(r'kReady\s*:\s*if\s*\(\s*!it\.want\s*&&\s*!it\.prep\b', srcscan.code(settle)),
       'Settle keeps a ready item built ahead (frees it only neither wanted nor prep)')
 check(re.search(r'it\.want\s*\|\|\s*it\.prep', srcscan.code(srcscan.function(src, 'StartBatch'))),
       'StartBatch builds the items built ahead, not only the wanted')
@@ -187,8 +187,12 @@ check(srcscan.before(srcscan.code(srcscan.function(src, 'BuildThread') or ''), '
 check(re.search(r'while\s*\(\s*jobsOn\s*\).*JoinFront\(', srcscan.code(srcscan.function(src, 'LetGoAll') or ''), re.S), 'every batch of the ring is waited out at a scene\'s end')
 # A block taken down in one tick was 15 ms (1448 singles): marked here, let go a share a tick.
 check(not srcscan.calls(srcscan.function(src, 'BeginTeardown') or 'TakeDown()', 'TakeDown'), 'BeginTeardown takes nothing down itself')
-check(srcscan.calls(srcscan.function(src, 'TeardownStep'), 'StepMore') and srcscan.calls(srcscan.function(src, 'AttachStep'), 'StepMore'),
+check(srcscan.calls(srcscan.function(src, 'LetGoMore'), 'StepMore') and all(srcscan.calls(srcscan.function(src, f), 'LetGoMore') for f in ('TeardownStep', 'Settle')) and srcscan.calls(srcscan.function(src, 'AttachStep'), 'StepMore'),
       'the teardown and the attaching stop at the tick\'s budget')
+# 1900 let go by a warp were freed in one tick: 11.7 ms (2026-12-22). What nobody sees waits: after the attaches, a share a tick.
+check(srcscan.calls(srcscan.function(src, 'ReleaseRetired'), 'StepMore') and srcscan.calls(srcscan.function(src, 'StartBatch'), 'StepMore'),
+      'the freeing and the laying out stop at the tick\'s budget')
+check(srcscan.order(tick, 'AttachStep', 'TeardownStep', 'ReleaseRetired', 'Summary'), 'what was let go is freed with what the attaches left of the tick')
 check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
       'nothing is built on the worker without its own queue')
 check(not srcscan.calls(srcscan.function(src, 'StartBatch'), 'Gate'), 'StartBatch loads nothing on the game thread')

@@ -108,11 +108,13 @@ def run(**bad):
     for k, lap in enumerate([0, 0, 0, 1, 2, 3, 4, 5][:7 if bad.get('few_drops') else 8]):
         expect = 0.150 / 0.98
         gap = expect + (0.2 if bad.get('drop_off') and k == 4 else 0.004)
-        still = 0 if bad.get('drop_moving') and k == 2 else 1
-        ok = 1 if abs(gap - expect) < 0.03 and still else 0
+        still = 0 if (bad.get('drop_moving') or bad.get('drop_turning')) and k == 2 else 1
+        turning = 1 if bad.get('drop_turning') and k == 2 else 0
+        ok = 1 if abs(gap - expect) < 0.03 else 0
         rows.append(f'[12:00:00.000] SWDROP key=({k},-1) lap={lap} ref=0 slot={k} moved_ms=120 placed_y=103.0000 x=512.00 '
                     f'z=-512.00 y={100.0 + gap:.4f} surf=100.0000 gap={gap:.4f} expect={expect:.4f} cos=0.98000 resid=0.0020 '
-                    f'ray_off=0.0010 ray_gap={gap - 0.002:.4f} still={still} settle_ms=5200 moved=0.0020 pool=1 ok={ok}')
+                    f'ray_off=0.0010 ray_gap={gap - 0.002:.4f} still={still} settle_ms=5200 moved={0.002 if still else 0.055:.4f} pool=1 '
+                    f'turning={turning} turned={0.9 * turning:.4f} pivot_right=0.0010 pivot_ahead=1.0480 pivot_off=0.0007 ok={ok}')
     if bad.get('drop_fail'):
         rows.append('[12:00:00.000] SWDROP fail key=(9,9) lap=2: the tank did not appear within 30 s')
     if bad.get('one_lap'):
@@ -201,6 +203,10 @@ check(not verdict(run(short_hold=True)), 'a hold of 12 s (< 30 s) fails')
 check(not verdict(run(one_lap=True)), 'no lap past the first fails (nothing to judge)')
 check(not verdict(run(drop_off=True)), 'a dropped tank 0.2 m off its ride height over the slope fails')
 check(not verdict(run(drop_moving=True)), 'a dropped tank never still fails')
+r = sa.analyze(sa.this_run(run(drop_turning=True)), dist=1000.0)
+check(r['pass'] and r['turning'] == [0.0007], 'a dropped tank that only turns on the spot is judged by its height like one at rest: ' + '; '.join(r['why']))
+check(any('turning on the spot' in x for x in sa.table(r)[0]), 'and said')
+check(not verdict([*run(), '[12:00:00.000] SWDROP fail key=(-6,5) lap=1: never at rest']), 'a tank that went on sliding through every drop fails')
 check(not verdict(run(no_ref=True)), 'no reference drop fails')
 check(not verdict(run(few_jumps=True)), 'three warps checked of four fails')
 check(not verdict(run(jump_fell=True)), 'a warp onto a block not laid in time (the soldier fell) fails')

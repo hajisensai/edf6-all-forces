@@ -19,7 +19,8 @@ run's stages, each judged by its own analyzer and, where there is none, by the r
   win        probe streamworld win there: every wave came, and the mission itself said it is won.
 
 A stage the run could not begin, or that was not over in its time, fails: it says so in the stages file. One given up because what it
-needs was already known to be missing is `NOT RUN` with that reason, and fails the run as well. A stage red for its times (LATENCY) has
+needs was already known to be missing is `NOT RUN` with that reason, and fails the run as well. A stage whose only trouble is times
+measured while the machine was overloaded (streamworld_props_analyze.overloaded) is `INVALID（无效，需重测）`: no pass, to be run again. A stage red for its times (LATENCY) has
 what the machine did besides printed with it, as has one that was given up: whether something else took the processor or the memory is then read, not guessed.
 
   python tests/autopilot/bigworld_analyze.py LOG STAGES.json      (the run script writes both into build/, and calls judge() itself)
@@ -363,7 +364,10 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
         return sa.battle_problems(rows, plan['place']), []
     run = sa.this_run(rows)
     why, lines = _table(sa.table(sa.analyze(run, dist=float(plan['dist']), place=True), 'racetrack'))
-    bad, more = _table(pa.table(pa.analyze(rows)))   # the whole stage: the props' table is read with the map, before the probe
+    props = pa.analyze(rows)   # the whole stage: the props' table is read with the map, before the probe
+    bad, more = _table(pa.table(props))
+    if props['invalid'] and not props['why']:
+        bad = [f'{pa.INVALID} see the table below']
     return why + bad + sa.place_problems(rows, plan['place']), lines + more
 
 
@@ -392,7 +396,9 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
             if why and plan.get('machine') and (plan.get('why') or any(LATENCY.search(x) for x in (*why, *more))):
                 more += [f'the machine {when} the stage: {machine_load.text(m)}' for when, m in plan['machine'].items()]
         ok = ok and not why
-        lines += [f'{"FAIL" if why else "PASS"} {name}', *('  FAIL ' + w for w in why), *('  ' + m for m in more)]
+        void = bool(why) and all(w.startswith(pa.INVALID) for w in why)
+        lines += [f'{pa.INVALID if void else "FAIL" if why else "PASS"} {name}',
+                  *('  ' + w if w.startswith(pa.INVALID) else '  FAIL ' + w for w in why), *('  ' + m for m in more)]
     took = {n: stages[n]['secs'] for n in asked if stages.get(n, {}).get('secs') is not None}
     if took:
         lines.append(f'seconds each stage took ({sum(took.values()):.0f} in all): ' + ', '.join(f'{n} {s:.0f}' for n, s in took.items()))
@@ -401,6 +407,14 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
         ok = False
         lines += [f'FAIL {c}' for c in crashed]
     return lines, ok
+
+
+def last_line(lines: list[str], ok: bool) -> str:
+    """The run's one word: INVALID when nothing failed and all that keeps it from passing is a stage measured on an overloaded machine."""
+    if ok:
+        return 'PASS'
+    void = [x for x in lines if x.startswith(pa.INVALID)]
+    return pa.INVALID if void and not any(x.startswith(('FAIL', 'NOT RUN')) for x in lines) else 'FAIL'
 
 
 def main(argv: list[str]) -> int:
@@ -413,7 +427,7 @@ def main(argv: list[str]) -> int:
         saved = json.load(f)
     lines, ok = judge(launch, saved['stages'], tuple(saved['asked']))
     print('\n'.join(lines))
-    print('PASS' if ok else 'FAIL')
+    print(last_line(lines, ok))
     return 0 if ok else 1
 
 

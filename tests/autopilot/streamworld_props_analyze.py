@@ -24,6 +24,10 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                their own tick's p99 at most MOST_TICK_P99_US, at most half the window's slow frames (> 50 ms) with
                their tick over 4 ms, and the slow frames not all in the build worker's frames while it runs in few
                (then a note with the split, from the plugin's per-phase tick clock; a window without those fields fails);
+  - tick       each SWPTEST frames window's tick p99 after the first at most MOST_TICK_P99_US by the wall clock. Over it never
+               passes: the props' own when their thread's processor time (tick_cpu_p99_us) is over it too, or was not measured,
+               or the machine was not overloaded (it waited for something of ours); with it under and the machine overloaded
+               in that very window (overloaded()) the window measured the machine: INVALID, the run to be done again;
   - teardown   every `SWPROP gone` with own_bodies=0 (the props' bodies all left the world);
   - obstacles  every SWPROP summary with obstacles_in - obstacles_out = obstacles_live (each one registered let go
                exactly once, the held ones counted), some registered (the last obstacles_in > 0); each SWPTEST obstacles
@@ -59,6 +63,10 @@ READY_FPS = 60
 MOST_FRAME_P99_MS = 50
 MOST_TICK_P99_US = 2000.0
 MOST_JUMP_SETTLE_MS = 2500
+# A machine this loaded takes a ready thread off the processor for milliseconds, or stands it in a page fault or behind the page file's growth.
+MOST_CPU, MOST_CPU_PEAK = 80.0, 90.0   # % of all its processors, over the window / in its busiest second
+LEAST_COMMIT_MB = 2048.0
+INVALID = 'INVALID（无效，需重测）'
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
 STOCK_COLLAPSES = 64   # the map's own buildings with a collapse state (hit ones; the racetrack hits none of its own)
@@ -84,7 +92,20 @@ def _rows(rows: list[str], tag: str, have: str | None = None) -> list[dict]:
     return out
 
 
+def overloaded(f: dict) -> list[str]:
+    """What of a SWPTEST frames window says the machine was overloaded in it."""
+    out = []
+    if f.get('machine_cpu', 0) >= MOST_CPU or f.get('machine_cpu_peak', 0) >= MOST_CPU_PEAK:
+        out.append(f'processors {f.get("machine_cpu")}% busy, {f.get("machine_cpu_peak")}% in the busiest second')
+    if f.get('commit_free_mb', LEAST_COMMIT_MB) < LEAST_COMMIT_MB:
+        out.append(f'{f["commit_free_mb"]} MB of commit left')
+    if f.get('commit_grew_mb', 0) > 0:
+        out.append(f'the page file made {f["commit_grew_mb"]} MB longer')
+    return out
+
+
 def analyze(rows: list[str]) -> dict:
+    invalid: list[str] = []
     why: list[str] = []
     notes: list[str] = []
     crashed = crash(rows)
@@ -203,7 +224,16 @@ def analyze(rows: list[str]) -> dict:
     for f in frames[1:]:
         p99 = f.get('p99', 0.0)
         if 'tick_p99_us' in f and f.get('tick_p99_us', 0) > MOST_TICK_P99_US:
-            why.append(f'a 10 s window\'s props tick p99 {f.get("tick_p99_us")} us > {MOST_TICK_P99_US}')
+            said = f'a 10 s window\'s props tick p99 {f.get("tick_p99_us")} us > {MOST_TICK_P99_US:.0f}'
+            own, load = f.get('tick_cpu_p99_us', -1), overloaded(f)
+            if own < 0:
+                why.append(said + ', the thread\'s own processor time not measured')
+            elif own > MOST_TICK_P99_US:
+                why.append(f'{said}, {own} us of it the thread\'s own work')
+            elif load:
+                invalid.append(f'{said}, but only {own} us of processor time (p99) and the machine overloaded: ' + ', '.join(load))
+            else:
+                why.append(f'{said}, {own} us of processor time (p99) and the machine not overloaded: the tick waited')
         if p99 <= MOST_FRAME_P99_MS:
             continue
         if 'slow' not in f:
@@ -349,13 +379,14 @@ def analyze(rows: list[str]) -> dict:
         why.append('no SWPROP summary')
     elif summaries[-1].get('stuck', 0) != 0:
         why.append(f'{summaries[-1].get("stuck")} blocks stuck (objects that would not expire)')
-    return {'ok': not why, 'why': why, 'notes': notes}
+    return {'ok': not why and not invalid, 'why': why, 'invalid': invalid, 'notes': notes}
 
 
 def table(result: dict, label: str = '') -> tuple[list[str], bool]:
     lines = [f'streamed props {label}'.rstrip()]
     lines += ['  ' + n for n in result['notes']]
     lines += ['  FAIL ' + w for w in result['why']]
+    lines += [f'  {INVALID} {w}' for w in result['invalid']]
     return lines, result['ok']
 
 
@@ -365,9 +396,10 @@ def main(argv: list[str]) -> int:
         return 2
     with open(argv[0], encoding='utf-8', errors='replace') as f:
         rows = this_run(f.read().splitlines())
-    lines, ok = table(analyze(rows))
+    result = analyze(rows)
+    lines, ok = table(result)
     print('\n'.join(lines))
-    print('PASS' if ok else 'FAIL')
+    print('PASS' if ok else 'FAIL' if result['why'] else INVALID)
     return 0 if ok else 1
 
 
