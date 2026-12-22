@@ -179,7 +179,10 @@ double ClockTotal() noexcept {
 struct Job {
     std::vector<Item*> items;
     std::vector<Block*> owners;       // each item's block (inJob)
-    std::vector<mappacks::Ref> held;  // the names' cache hits (Gate, the worker's), held until the Preloads are built
+    // Laid out by StartBatch, so the worker allocates nothing of ours: an exception there ends the process.
+    struct Need { const sp::NeedName* name; std::uint16_t tpl; };
+    std::vector<Need> needs;          // every name its templates ask for
+    std::vector<mappacks::Ref> held;  // their cache hits (Gate, the worker's; room for them all), held until the Preloads are built
     cullqueue::Queue culling;         // what its Preloads register with umbra: the worker's until done, then run (BatchDone)
     ms::Map map;
     std::atomic<bool> done{false};
@@ -375,9 +378,8 @@ void Post(const sp::Prop& p,const sp::StateEvent& e) noexcept {
 }
 
 // --- the items ---
-const sp::TemplateView& ItemTemplate(const Item& it) noexcept {
-    return table->Template(it.isFar ? table->FarAt(it.index).tpl : table->PropAt(it.index).tpl);
-}
+std::uint16_t TemplateOf(const Item& it) noexcept { return it.isFar ? table->FarAt(it.index).tpl : table->PropAt(it.index).tpl; }
+const sp::TemplateView& ItemTemplate(const Item& it) noexcept { return table->Template(TemplateOf(it)); }
 void ItemPlace(const Item& it,double& x,double& dy,double& z,float& yaw) noexcept {
     if(it.isFar){const sp::Far& f=table->FarAt(it.index);x=f.x;dy=f.dy;z=f.z;yaw=f.yaw;return;}
     const sp::Prop& p=table->PropAt(it.index);
@@ -948,25 +950,19 @@ void Settle(Block& b,const ms::Map& map) noexcept {
 // Every name the batch's templates ask for found now (held until the batch is done). False (logged): one missing. On the
 // worker, under its router: a name's first hit loads the model or the collision, the very work the Preloads are built off
 // the game thread for. The batch's blocks hold their packs' leases while it runs (Block::inJob).
-bool Gate(const std::vector<Item*>& items,const ms::Map& map) {
-    std::vector<bool> seen(table->Templates(),false);
-    for(const Item* it:items) {
-        const std::uint16_t t=it->isFar ? table->FarAt(it->index).tpl : table->PropAt(it->index).tpl;
-        if(seen[t])continue;
-        seen[t]=true;
-        for(const sp::NeedName& n:needs[t]) {
-            mappacks::Ref out{};
-            const mappacks::Name asked{n.collision ? mappacks::Kind::kCollision : mappacks::Kind::kModel,reinterpret_cast<const wchar_t*>(n.name.c_str())};
-            const wchar_t* const missing=mappacks::Missing(map.resource+ms::kResourceCache,map.resource,&asked,1,&out);
-            if(missing || !out.ptr) {
-                Log("SWPROP %ls is in no open pack nor the map (template %s; the install is broken): its items not built",asked.name,
-                    table->Template(t).Name());
-                for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
-                job.held.clear();
-                return false;
-            }
-            job.held.push_back(out);
+bool Gate(Job& j) noexcept {
+    for(const Job::Need& n:j.needs) {
+        mappacks::Ref out{};
+        const mappacks::Name asked{n.name->collision ? mappacks::Kind::kCollision : mappacks::Kind::kModel,reinterpret_cast<const wchar_t*>(n.name->name.c_str())};
+        const wchar_t* const missing=mappacks::Missing(j.map.resource+ms::kResourceCache,j.map.resource,&asked,1,&out);
+        if(missing || !out.ptr) {
+            Log("SWPROP %ls is in no open pack nor the map (template %s; the install is broken): its items not built",asked.name,
+                table->Template(n.tpl).Name());
+            for(mappacks::Ref& h:j.held)ms::DropStrong(h.ctrl);
+            j.held.clear();
+            return false;
         }
+        j.held.push_back(out);   // within the room StartBatch made
     }
     return true;
 }
@@ -977,7 +973,7 @@ DWORD WINAPI BuildThread(void* arg) {
     alignas(16) unsigned char router[mappacks::kRouterSize]{};
     j->router=mappacks::RouterUp(router);
     if(j->router) {
-        if(Gate(j->items,j->map))for(Item* it:j->items) {
+        if(Gate(*j))for(Item* it:j->items) {
             LARGE_INTEGER t0;
             QueryPerformanceCounter(&t0);
             it->preload=ms::MakePreload(it->frag+it->layout.mapb,it->frag+it->layout.mapo,j->map.records+it->slot,j->map);
@@ -1003,7 +999,15 @@ void StartBatch(const ms::Map& map) {
     const std::size_t n=(std::min)(want.size(),kJobMost);
     std::partial_sort(want.begin(),want.begin()+static_cast<std::ptrdiff_t>(n),want.end(),
                       [](const auto& a,const auto& c){return a.first<c.first;});
-    job.items.clear();job.owners.clear();job.held.clear();
+    job.items.clear();job.owners.clear();job.held.clear();job.needs.clear();
+    job.items.reserve(n);job.owners.reserve(n);
+    std::vector<std::uint16_t> asked;
+    asked.reserve(n);
+    for(std::size_t i=0;i<n;++i)asked.push_back(TemplateOf(*want[i].second.second));
+    std::sort(asked.begin(),asked.end());
+    asked.erase(std::unique(asked.begin(),asked.end()),asked.end());
+    for(const std::uint16_t t:asked)for(const sp::NeedName& need:needs[t])job.needs.push_back({&need,t});
+    job.held.reserve(job.needs.size());
     for(std::size_t i=0;i<n;++i) {
         Item& it=*want[i].second.second;
         const Laid laid=LayOut(it,map);

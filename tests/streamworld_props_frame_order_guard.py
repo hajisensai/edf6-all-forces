@@ -130,6 +130,19 @@ check(srcscan.masked(packs).count('HeapSummary(') == 1 and re.search(r'if\s*\(\s
       'map_packs walks the process heap only where the leak probe asked (measureHeap)')
 check(re.search(r'\bbool\s+measureHeap\s*=\s*false', srcscan.code(packs)), 'measureHeap is off until asked')
 check(not re.search(r'HeapSummary|HeapWalk|MeasureHeap', srcscan.code(src)), 'the props never ask for the heap walk')
+# A lookup's first hit loads a model: under the list's lock it would hold up the game thread's Add / Remove for as long.
+find = srcscan.function(packs, 'Find')
+check(find and srcscan.order(find, 'Enter', 'lookup', 'Leave') and 'SRWLock' not in srcscan.masked(packs),
+      'Find looks the open packs up outside their list\'s lock (LiveList)')
+check(re.search(r'live\.Idle\(', srcscan.code(srcscan.function(packs, 'TryClose') or '')), 'a pack is not closed under a lookup still in it')
+
+# --- the build thread allocates nothing of ours: a bad_alloc there ends the process ---
+for name in ('Gate', 'BuildThread'):
+    body = srcscan.masked(srcscan.function(src, name) or 'std::vector')
+    check(not re.search(r'std::(vector|string|wstring|map|make_)|\bnew\b|\breserve\(|\bresize\(', body), name + ' allocates on the worker')
+start = srcscan.code(srcscan.function(src, 'StartBatch') or '')
+check(0 < start.find('job.held.reserve(job.needs.size())') < start.find('LayOut('), 'StartBatch makes the room the worker fills, before anything is laid out')
+
 pack_tick = srcscan.code(srcscan.function(packs, 'Tick') or '')
 check(re.search(r'!closed\b.*closed\s*=\s*TryClose\(', pack_tick, re.S), 'at most one pack is closed a tick (its dtor is milliseconds)')
 check('TryClose(' not in srcscan.code(srcscan.function(packs, 'Release') or 'TryClose('), 'a lease let go closes nothing in the props\' own tick')
