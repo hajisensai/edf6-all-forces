@@ -55,8 +55,7 @@ def repack(game, bundle, out, wide=False):
     import land_battleship
     import sgo
 
-    files = mission.read_bundle(bundle)
-    del files[mission.MANIFEST]
+    files = mission.read_ship(bundle)
     land_battleship.audit(files)
     for i in range(8):
         path = f'OBJECT/{mission.OBJECT}_VLS_{i + 1}.SGO'

@@ -109,7 +109,7 @@ class Types:
         import steel_tide
         if name == steel_tide.BASE.upper():
             notes.append(f'{name}: 原版 E510_FORTRESS 精简小炮位（steel_tide.outpost）（H）')
-            return sgo.load(data=steel_tide.outpost(self.game))
+            return sgo.load(data=steel_tide.outpost(self.game)[f'OBJECT/{name}.SGO'])
         import land_battleship as lb
         if name == lb.KEY:
             d = self._load('OBJECT', lb.STOCK_HULL)
