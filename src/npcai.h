@@ -82,6 +82,8 @@ bool NpcSquadSuccessor(const ObjRef& old,ObjRef* now) noexcept;
 // Game thread.
 int NpcSquadMembers(const void* top,ObjRef* out,int most) noexcept;
 bool NpcSquadTopOf(const ObjRef& member,ObjRef* top) noexcept;
+// How near its point a move order is done, m (without a defence formation): the soldier stands there from then on.
+float NpcOrderReach() noexcept;
 // The path a soldier walks now, from where it heads for on: at most `most` points (x, y, z) into `out`, how many; the
 // stock navmesh's corners (`navmesh` true) or the grid route's. 0: it walks none. Game thread.
 int NpcPathPoints(const void* human,float* out,int most,bool* navmesh) noexcept;

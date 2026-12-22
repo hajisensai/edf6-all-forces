@@ -48,7 +48,7 @@ check(len(re.findall(r'\+\+\s*nearMissing', srcscan.masked(src))) == 1, 'nearMis
 # --- a fallen single: its ruin in the same tick ---
 succeed = srcscan.function(src, 'Succeed')
 check(succeed, 'Succeed found (a let-go fallen single replaced)')
-check(srcscan.order(succeed, 'FreeItem', 'LayOut', 'MakePreload', 'Attach'),
+check(srcscan.order(succeed, 'FreeItem', 'LayOut', 'BuildHere', 'Attach'),
       'Succeed: the old pair retired, laid out, its Preload made, attached, in that order')
 check(not srcscan.calls(succeed, 'TakeDown'), 'Succeed takes nothing down (its object is gone already)')
 fall = srcscan.function(src, 'FallStep')
@@ -63,23 +63,49 @@ fell_at = re.search(r'if\s*\(\s*it\.fell\s*\)\s*\{\s*Succeed\s*\(', branch)
 check(fell_at, 'WatchStep hands a fallen let-go single to Succeed')
 check(fell_at and branch.find('TakeDown(') > fell_at.start(), 'WatchStep takes down only the unexplained let-go (fell=0)')
 
-# --- a replay built on the game thread: its render= read after the registration queue's flush ---
-# The Preload ctor only queues its render objects' umbra registration; the next step's OnWorldStepBegin flushes it. Read
-# in the tick that built it, render= is 0 whatever is drawn a step later (the six render=0 ruins of swprops6).
-check(srcscan.before(srcscan.code(succeed), 'MakePreload(', 'it.builtNow=true', 'Attach('), 'Succeed marks its Preload built this step before attaching it')
+# --- a Preload built on the game thread: registered with the culling at once ---
+# The ctor only queues its registration. Left in the stock's queue it would be run after the Preload was let go, and a
+# replay's render= would read 0 whatever is drawn a step later (the six render=0 ruins of swprops6).
 relay = srcscan.function(src, 'Relay')
-check(relay and srcscan.before(srcscan.code(relay), 'MakePreload(', 'it.builtNow=true'), 'Relay marks its Preload built this step')
-attach = srcscan.function(src, 'Attach')
-am = srcscan.masked(attach or '')
-defer = re.search(r'if\s*\(\s*builtNow\s*\)\s*\{[^}]*replayDue\s*=\s*true', am)
-check(defer and am.find('LogReplay(', defer.end()) > defer.end(),
-      'Attach defers the replay line of a Preload built this step (LogReplay only for one built before)')
-replay_step = srcscan.function(src, 'ReplayStep')
-check(replay_step and srcscan.calls(replay_step, 'LogReplay') and srcscan.mentions(replay_step, 'replayDue'),
-      'ReplayStep logs the deferred replays')
-check(srcscan.order(tick, 'ReplayStep', 'FallStep'), 'ReplayStep runs next tick, before FallStep builds this tick\'s')
-free = srcscan.function(src, 'FreeItem')
-check(free and srcscan.mentions(free, 'replayDue'), 'FreeItem drops a deferred replay (nothing placed to say)')
+here = srcscan.function(src, 'BuildHere')
+check(srcscan.calls(succeed, 'BuildHere') and relay and srcscan.calls(relay, 'BuildHere') and srcscan.order(here, 'MakePreload', 'Run'),
+      'Succeed and Relay build through BuildHere, which runs its registrations')
+check(len(re.findall(r'\bMakePreload\s*\(', srcscan.masked(src))) == 2, 'MakePreload only in BuildHere and on the build thread, each with its own queue')
+
+# --- the scene's end: every Preload freed before its map is, or its pack's slot is lost for good ---
+over = srcscan.function(src, 'LetGoAll')
+check(over and srcscan.order(over, 'LeaveBehind', 'LeftStep', 'Settle'), 'LetGoAll frees what has no object any more')
+mission = open(os.path.join(ROOT, 'src', 'mission.cpp'), encoding='utf-8').read()
+group = srcscan.code(srcscan.function(mission, 'ReleaseGroupHook') or '')
+check(0 < group.find('StreamWorldPropsSceneOver()') < group.find('mappacks::SceneOver()') < group.find('(image+kReleaseGroup)'),
+      'the scene\'s end lets the props go, closes their packs, then the stock frees the map')
+
+# --- the packs asked for while the mission loads: round its player's start, under the name its script gives CreatePlayer ---
+lease = srcscan.function(src, 'LeaseStart')
+check(lease and srcscan.order(lease, 'missionpoint::Player', 'PrefetchBlocks'), 'LeaseStart goes by the start point')
+points = open(os.path.join(ROOT, 'src', 'mission_point.h'), encoding='utf-8').read()
+places = open(os.path.join(ROOT, 'tools', 'bigworld_mission.py'), encoding='utf-8').read()
+testground = open(os.path.join(ROOT, 'testrange', 'gen.py'), encoding='utf-8').read()
+check(re.findall(r'CreatePlayer\("([^"]*)"\)', places) == ['player'] and 'L"player"' in points, 'the places start where mission_point.h looks')
+check("p.name == 'プレイヤー'" in testground and 'L"プレイヤー"' in points, 'the test range too')
+
+# --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
+# Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.
+follow = srcscan.function(src, 'FollowStep')
+check(follow and srcscan.calls(follow, 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')
+check(srcscan.calls(srcscan.function(src, 'Marks'), 'NothingOf'), 'Marks asks sp::NothingOf: none of a single that is still here')
+check(srcscan.order(settle_ := srcscan.function(src, 'Settle'), 'FreeItem', 'BackToIdle') and srcscan.order(settle_, 'Expire', 'BackToIdle') and
+      srcscan.calls(succeed, 'BackToIdle'), 'a single let go is marked none once it is gone')
+
+# --- the ground of a destroyed prop, whatever block is loaded here ---
+# The soldiers' AI is the host's: opened only with the block's items, a building felled beside a far guest was gone round for good.
+apply = srcscan.code(srcscan.function(src, 'StreamWorldPropsState') or '')
+check('groundAsk.push_back(' in apply, 'a state event asks for its ground by the prop id')
+check('groundWhole=true' in srcscan.code(srcscan.function(src, 'StreamWorldPropsStatesClear') or '').replace(' ', '') and
+      'groundWhole=true' in srcscan.code(srcscan.function(src, 'TakeTable') or '').replace(' ', ''), 'the whole table told again at a map and after a clear')
+ground = srcscan.function(src, 'GroundStep')
+check(ground and srcscan.calls(ground, 'PropNamed') and srcscan.calls(ground, 'Each'), 'GroundStep goes by the table, not the blocks loaded')
+check(srcscan.order(tick, 'TakeFalls', 'GroundStep'), 'GroundStep runs in the tick')
 
 # --- built ahead (sp::PrepNow): the singles within near + prep of the player made ready whatever the lead ---
 # swprops6: after the racetrack's corner the eased lead pointed the old way; a unit on the new way was first wanted the
@@ -103,5 +129,49 @@ check(watch_at > 0, 'the SWPTEST watch line found')
 loop = report[report.rfind('probe.watched)', 0, watch_at):watch_at]
 check('PropBox(' in loop and 'SegmentBoxDistance(' in loop, 'the watch measures dist= from the table prop\'s footprint to the lead segment')
 check('hit->dist' not in report[watch_at:watch_at + 1200], 'the watch does not print the item\'s dist (none with its block gone)')
+
+# --- what the game thread does not do (the live run of 2026-12-22: 2443 ms, ten frames over 200 ms) ---
+# HeapSummary walks every block of the process heap under its lock: twice for each pack opened and closed, 400 ms a walk.
+packs = open(os.path.join(ROOT, 'src', 'map_packs.cpp'), encoding='utf-8').read()
+memory = srcscan.code(srcscan.function(packs, 'MemoryNow') or '')
+check(srcscan.masked(packs).count('HeapSummary(') == 1 and re.search(r'if\s*\(\s*!measureHeap\s*\)\s*return[^;]*;.*HeapSummary\(', memory, re.S),
+      'map_packs walks the process heap only where the leak probe asked (measureHeap)')
+check(re.search(r'\bbool\s+measureHeap\s*=\s*false', srcscan.code(packs)), 'measureHeap is off until asked')
+check(not re.search(r'HeapSummary|HeapWalk|MeasureHeap', srcscan.code(src)), 'the props never ask for the heap walk')
+# A lookup's first hit loads a model: under the list's lock it would hold up the game thread's Add / Remove for as long.
+find = srcscan.function(packs, 'Find')
+check(find and srcscan.order(find, 'Enter', 'lookup', 'Leave') and 'SRWLock' not in srcscan.masked(packs),
+      'Find looks the open packs up outside their list\'s lock (LiveList)')
+check(re.search(r'live\.Idle\(', srcscan.code(srcscan.function(packs, 'TryClose') or '')), 'a pack is not closed under a lookup still in it')
+
+# --- the build thread allocates nothing of ours: a bad_alloc there ends the process ---
+for name in ('Gate', 'BuildThread'):
+    body = srcscan.masked(srcscan.function(src, name) or 'std::vector')
+    check(not re.search(r'std::(vector|string|wstring|map|make_)|\bnew\b|\breserve\(|\bresize\(', body), name + ' allocates on the worker')
+start = srcscan.code(srcscan.function(src, 'StartBatch') or '')
+check(0 < start.find('job.held.reserve(job.needs.size())') < start.find('LayOut('), 'StartBatch makes the room the worker fills, before anything is laid out')
+
+pack_tick = srcscan.code(srcscan.function(packs, 'Tick') or '')
+check(re.search(r'!closed\b.*closed\s*=\s*TryClose\(', pack_tick, re.S), 'at most one pack is closed a tick (its dtor is milliseconds)')
+check('TryClose(' not in srcscan.code(srcscan.function(packs, 'Release') or 'TryClose('), 'a lease let go closes nothing in the props\' own tick')
+# A name's first hit loads its model or collision: the build worker's, not StartBatch's.
+check(srcscan.order(srcscan.function(src, 'BuildThread') or '', 'RouterUp', 'Gate', 'MakePreload', 'RouterDown'),
+      'the build worker finds the batch\'s names (Gate) under its router, before the Preloads')
+# What the worker's Preloads register with umbra goes into a queue of its own, run once the batch is over: the steps' run of the
+# game's queue reads a command before its writer has filled it, or drops it (src/cull_queue.h, tests/cull_queue_test.cpp).
+for file in ('streamworld_props.cpp', 'streamworld_objects.cpp'):
+    code = srcscan.code(open(os.path.join(ROOT, 'src', file), encoding='utf-8').read())
+    check(srcscan.before(srcscan.code(srcscan.function(code, 'BuildThread') or ''), 'cullqueue::Take own(', 'MakePreload('),
+          f'{file}: the worker queues its culling registrations apart')
+check(srcscan.before(srcscan.code(srcscan.function(src, 'BatchDone') or ''), 'WaitForSingleObject(', 'cullqueue::Run(', 'FreeItem('),
+      'BatchDone registers the batch once the worker is over, before any of it is let go')
+check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
+      'nothing is built on the worker without its own queue')
+check(not srcscan.calls(srcscan.function(src, 'StartBatch'), 'Gate'), 'StartBatch loads nothing on the game thread')
+check(srcscan.calls(watch, 'WatchShare'), 'WatchStep reads a share of the block a tick, not all of it in one')
+# The packs of the start are asked as the mission loads, and let go only once the blocks hold their own.
+check(srcscan.calls(srcscan.function(src, 'TakeTable'), 'LeaseStart'), 'the start\'s packs are asked with the table')
+check(srcscan.order(srcscan.function(src, 'Prefetch'), 'NewBlock', 'DropStart'), 'the start\'s lease goes after the blocks have theirs')
+check(srcscan.calls(srcscan.function(src, 'LetGoAll'), 'DropStart'), 'a map left before its first tick lets the start\'s lease go')
 
 print(f'OK {checks} checks')

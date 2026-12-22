@@ -42,6 +42,15 @@ inline constexpr unsigned char kModelTypeBytes[]={'m',0,'b',0,0,0};
 constexpr unsigned kInWorld=0x17E720;
 inline constexpr unsigned char kInWorldSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9};
 using InWorldFn=bool(__fastcall*)(const void*);
+// The culling (docs/streamworld-objects-re.md §3): a Preload's ctor queues its three render objects' registration in
+// MapMgr +0x1E8 (0x10A230 -> 0x10ACF0, 0x10A830 -> 0x10AEB0: raw pointers); each step's start runs the queue (0x705A60
+// -> 0x11D9C0(MapMgr), under its lock +0x198, not while +0x19C says a load is on); 0x11B2880 takes a render object out
+// (setCell(null), the user pointer cleared, released; nothing when not in), as the Preload's slot 1 does on each.
+constexpr unsigned kCullFlush=0x11D9C0,kCullLeave=0x11B2880;
+inline constexpr unsigned char kCullFlushSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,
+    0x48,0x83,0xEC,0x20,0x48,0x8B,0xF1,0x48,0x8D,0xB9,0x98,0x01,0x00,0x00};
+inline constexpr unsigned char kCullLeaveSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x48,0x8B,0x49,0x10,0x48,0x85,0xC9,0x74,0x28,0x33,0xD2};
+constexpr std::size_t kMgrCullHeld=0x19C;
 // The MapObject (0x125C80): +0x188 destroyed (byte), +0x19C hp (float; the ctor copies def +0x18 there and to +0x198).
 constexpr std::size_t kObjDestroyed=0x188,kObjHp=0x19C,kObjSpan=0x200;
 // The Preload_Structure's parts (+0x310, 0x120 each, +0x320 of them); a part's render object is one of the Preload's
@@ -155,6 +164,7 @@ inline bool PrintsOk(const char* tag) noexcept {
                     Matches(kMapInsert,kMapInsertSig,sizeof kMapInsertSig) && Matches(kMapFind,kMapFindSig,sizeof kMapFindSig) &&
                     Matches(kMapErase,kMapEraseSig,sizeof kMapEraseSig) && Matches(kPropertyRead,kPropertyReadSig,sizeof kPropertyReadSig) &&
                     Matches(kInWorld,kInWorldSig,sizeof kInWorldSig) &&
+                    Matches(kCullFlush,kCullFlushSig,sizeof kCullFlushSig) && Matches(kCullLeave,kCullLeaveSig,sizeof kCullLeaveSig) &&
                     Matches(scene::kDeleteObject,scene::kDeleteObjectEntry,sizeof scene::kDeleteObjectEntry);
     state=code && At<const void*>(image,kPreloadVtbl)==image+kPreloadAttach && At<const void*>(image,kPreloadVtbl+8)==image+kPreloadDetach ? 1 : 2;
     if(state==2)Log("%s refused: EDF.dll's map placement code is not what this was written for",tag);
@@ -184,6 +194,22 @@ inline Shared MakePreload(const unsigned char* mapb,const unsigned char* mapo,st
     return out;
 }
 inline bool IsStructurePreload(const void* p) noexcept { return p && At<const void*>(p,0)==image+kPreloadVtbl; }
+
+// Every Preload built so far in the culling, or not (game thread, once before LeaveCulling): the queue run now, as the
+// next step's start would. Without it a Preload let go as soon as it was built would be registered after it left.
+inline bool CullingSettled(unsigned char* mgr) noexcept {
+    if(!mgr || At<unsigned char>(mgr,kMgrCullHeld))return false;   // a load on: its queue stays put
+    reinterpret_cast<void(__fastcall*)(void*)>(image+kCullFlush)(mgr);
+    return true;
+}
+// A Preload's render objects out of the culling (game thread, after CullingSettled): no draw recorded from now on
+// collects them. What an attached one's dtor already did (slot 1 0x159370) is nothing again. It may be freed once the
+// draw that may be running is done (streamworld_props_logic.h RetireQueue).
+inline void LeaveCulling(void* preload) noexcept {
+    if(!IsStructurePreload(preload))return;
+    for(const std::size_t render:kPreloadRender)
+        reinterpret_cast<void(__fastcall*)(void*)>(image+kCullLeave)(static_cast<unsigned char*>(preload)+render);
+}
 
 // The object made from `preload` (game thread): the cinfo (`cinfo` kCinfoSize bytes the caller keeps while the object
 // lives), the factory, the MapMgr +0xD8 entry, the attach. `object` the weak_ptr (null ptr: the factory made none),

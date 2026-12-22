@@ -616,6 +616,8 @@ public:
         const auto it=byId_.find(id);
         return it==byId_.end() ? State{} : it->second;
     }
+    // f(id, state) for every prop an event named, by id.
+    template<class F> void Each(F&& f) const { for(const auto& kv:byId_)f(kv.first,kv.second); }
     std::size_t Count() const noexcept { return all_.size(); }
     std::uint32_t LastSeq() const noexcept { return all_.empty() ? 0u : all_.rbegin()->first; }
     void Clear() { all_.clear();byId_.clear(); }
@@ -704,6 +706,17 @@ inline int NewEvents(const State& known,const Seen& now,float durability,float h
 // A standing single another machine felled falls here too: the room has it destroyed, and nothing else plays its fall
 // (`managed`: the storey collapse's, whose falls BULD plays).
 inline bool FollowsFall(const State& room,bool managed) noexcept { return room.destroyed && !managed; }
+// Whether a single is marked as one there is nothing of (never built, nothing to follow): its state builds nothing (Build::none)
+// and nothing of it is here (`idle`). One still being built or standing is not: a fall another machine reports has to be played
+// on it first (Fall), and it is asked again once it is gone. `was`: marked already.
+inline bool NothingOf(bool buildsNothing,bool idle,bool was) noexcept { return buildsNothing && (idle || was); }
+// What a single makes of the room's fall of it.
+enum class Fall : std::uint8_t { kNone,kWait,kNow };   // nothing to do; asked again (not standing yet); falls now
+struct Standing { bool nothing=false,fell=false,ruin=false,building=false,placed=false; };   // NothingOf's; fell here; built destroyed; queued or ready
+inline Fall FallOf(const State& room,bool managed,const Standing& s) noexcept {
+    if(s.nothing || s.fell || s.ruin || !(s.building || s.placed) || !FollowsFall(room,managed))return Fall::kNone;
+    return s.placed ? Fall::kNow : Fall::kWait;
+}
 // The template part a built Preload's part `j` is: the j-th part `omit` kept (-1: none, j past them).
 inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) noexcept {
     std::uint32_t seen=0;
@@ -783,6 +796,10 @@ inline Moved TrackMotion(Motion& m,double x,double z,std::uint64_t ms,const Moti
 // The blocks whose props are made ready ahead of their terrain: within `reach` m of the mover now or where it will be
 // `leadS` s from now (its speed capped at `mostSpeed`), nearest to that point first. The terrain ring is the player's
 // kPlayerRadius (1536 m, src/streamworld.cpp); `reach` adds the margin the pack opens and Preload builds need.
+// How many of a block's `n` items its watch reads this tick: all of them every `ticks` ticks, never all in one (every
+// block of a mission's start is published in one tick: 1448 standing singles read together were 2 ms, 4 on a busy machine).
+inline constexpr std::size_t WatchShare(std::size_t n,std::size_t ticks) noexcept { return ticks ? (n+ticks-1)/ticks : n; }
+
 struct LeadParams { double reach=2048.0,leadS=6.0,mostSpeed=400.0; };
 inline void PrefetchBlocks(double px,double pz,double vx,double vz,const LeadParams& lp,std::vector<sw::BlockKey>& out) {
     out.clear();
@@ -906,8 +923,13 @@ inline bool NearMissing(bool none,bool placed,bool givenUp) noexcept { return !n
 // its units' dtors under the draw: a unit's vptr set back to the abstract MapRenderer::ModelRenderer::RenderUnit
 // (0x176B9C0, slot 1 purecall) and its memory freed while 0x175C67 still calls through it (the 4344 m jump's abort).
 // So the Preload, the fragment it was read from and the map record slot it names are kept together until the frame
-// ends have passed `kRetireFences` times after the let-go (each pass: every draw recorded before it done); the first
-// pass ends the draw that may have been running, the second is the margin for the one recorded before the let-go.
+// ends have passed `kRetireFences` times after it left the culling (each pass: every draw recorded before it done); the
+// first pass ends the draw that may have been running, the second is the margin.
+// Out of the culling first: a Preload's three render objects are in it from the build on (its ctor queues them, the
+// next step's start registers them), and only an attached one is taken out by its object's dtor (slot 1 0x159370). One
+// never attached (ready when its block went, or laid out again) stayed in, so every draw collected it anew and no count
+// of frame ends made it free to go: the place run's abort. The queue therefore stamps an entry when `leave` took it out,
+// not when it was let go.
 // `fences` counts the frame end's completed waits (frame_pacing.cpp FenceWait).
 constexpr std::uint64_t kRetireFences=2;
 inline bool RetireDue(std::uint64_t at,std::uint64_t now) noexcept { return now>=at && now-at>=kRetireFences; }
@@ -920,28 +942,69 @@ public:
     std::size_t Capacity() const noexcept { return q_.capacity(); }
     std::size_t Size() const noexcept { return q_.size(); }
     // false: no room (the caller's bound broken): nothing taken.
-    bool Push(const T& v,std::uint64_t at) noexcept {
+    bool Push(const T& v) noexcept {
         if(q_.size()>=q_.capacity())return false;
-        q_.push_back(Entry{v,at});   // within capacity: no allocation
+        q_.push_back(Entry{v,0,false});   // within capacity: no allocation
         return true;
     }
-    // Each one due at `now` handed to free(T&), the rest kept in order; the number freed.
-    template<class F> std::size_t Release(std::uint64_t now,F&& free) noexcept {
+    // Each one not out of the culling yet handed to leave(T&) (true: out now, its fences counted from here; false: not
+    // possible yet, asked again next time); each one out and due at `now` to free(T&). The rest kept in order. The
+    // number freed.
+    template<class L,class F> std::size_t Release(std::uint64_t now,L&& leave,F&& free) noexcept {
         std::size_t out=0,kept=0;
         for(std::size_t i=0;i<q_.size();++i) {
-            if(RetireDue(q_[i].at,now)){free(q_[i].v);++out;continue;}
+            if(!q_[i].left) {
+                if(leave(q_[i].v)){q_[i].left=true;q_[i].at=now;}
+            } else if(RetireDue(q_[i].at,now)){free(q_[i].v);++out;continue;}
             q_[kept++]=q_[i];
         }
         q_.resize(kept);
         return out;
     }
-    // All of them handed to f(T&) whatever the count (the map's end: the caller's rule decides), the queue emptied.
+    // Every one freed now (a scene's end, on the game thread): out of the culling, then `pass()` waits a fence out (false:
+    // it cannot, the rest stay queued). The number freed.
+    template<class L,class P,class F> std::size_t Settle(std::uint64_t now,L&& leave,P&& pass,F&& free) noexcept {
+        std::size_t out=Release(now,leave,free);
+        for(std::uint64_t k=0;k<kRetireFences && Size();++k) {
+            if(!pass())return out;
+            out+=Release(++now,leave,free);
+        }
+        return out;
+    }
+    // All of them handed to f(T&) whatever the count (their map gone already), the queue emptied.
     template<class F> void Drain(F&& f) noexcept {
         for(Entry& e:q_)f(e.v);
         q_.clear();
     }
 private:
-    struct Entry { T v; std::uint64_t at; };
+    struct Entry { T v; std::uint64_t at; bool left; };
     std::vector<Entry> q_;
+};
+// What is still held of the items no block has any more: a block's whose object would not expire, a whole scene's at its
+// end. The stock reads an object's Preload in the object's dtor, so each waits for its object, then goes the way of every
+// other (RetireQueue). None is given up while its map is up: a Preload kept keeps its map pack open for good, and the
+// packs' slots are few. Room made ahead as there (one a live slot).
+template<class T> class Leftovers {
+    static_assert(std::is_trivially_copyable<T>::value,"an entry is copied without throwing");
+public:
+    void Reserve(std::size_t n) { v_.reserve(n); }
+    std::size_t Capacity() const noexcept { return v_.capacity(); }
+    std::size_t Size() const noexcept { return v_.size(); }
+    bool Push(const T& v) noexcept {
+        if(v_.size()>=v_.capacity())return false;
+        v_.push_back(v);
+        return true;
+    }
+    // Each one not alive(T&) handed to letGo(T&) and dropped, the rest kept.
+    template<class A,class G> void Step(A&& alive,G&& letGo) noexcept {
+        std::size_t kept=0;
+        for(std::size_t i=0;i<v_.size();++i) {
+            if(alive(v_[i]))v_[kept++]=v_[i];
+            else letGo(v_[i]);
+        }
+        v_.resize(kept);
+    }
+private:
+    std::vector<T> v_;
 };
 }  // namespace crew::swprops

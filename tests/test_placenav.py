@@ -1,9 +1,14 @@
-"""pylib/placenav.py: a place's navigation mesh is on its ground, whole, without cracks, and off what is too steep."""
+"""pylib/placenav.py: a place's navigation mesh is on its ground, whole, without cracks, off what is too steep, and its paths go
+round what stands on it."""
 from __future__ import annotations
 
+import heapq
+import math
 import os
+import struct
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -12,6 +17,7 @@ sys.dont_write_bytecode = True
 import import_navmesh as nm  # noqa: E402
 import nvmd  # noqa: E402
 import placenav as pn  # noqa: E402
+import streamworld_props as swp  # noqa: E402
 
 N = 256          # a small square: 4 sections a side
 
@@ -84,6 +90,136 @@ class Network(unittest.TestCase):
         self.assertAlmostEqual(length, 2 * (per - 1) * N * 4.0, delta=0.01)       # no gap in any of them
 
 
+def house(w: float, d: float, top: float) -> swp.Template:
+    """A template with the outline tools/streamworld_props_buildings.py gives a box."""
+    pts = tuple((x, y, z) for y in (0.0, top) for x, z in ((-w / 2, -d / 2), (w / 2, -d / 2), (w / 2, d / 2), (-w / 2, d / 2)))
+    return swp.Template(f'h{w:g}x{d:g}', '', 0, 100.0, b'', ('', '', ''), 0.0, (), b'', pts)
+
+
+def path(mesh, meta: bytes, start: tuple[float, float], goal: tuple[float, float], opened: tuple[int, ...] = ()) -> tuple[list, set[int]]:
+    """The cheapest way over the faces as the stock's cost modifier prices it (0xF1440: metres, and a standing group's toll for
+    every edge crossed into its ground), and the records whose ground it crosses."""
+    index = nvmd.read(meta)
+    record = {g: r for r, g in enumerate(index.links) if g != -1}
+    group = [index.face_states[int(v)][1] for s in mesh.sections for v in (np.ones(s.nfaces) if s.face_data is None else s.face_data)]
+    toll = [0.0 if g == 0 or record[g] in opened else struct.unpack('<f', struct.pack('<I', index.groups[g][1]))[0] for g in group]
+    first = np.cumsum([0] + [s.nfaces for s in mesh.sections])
+    edges0 = np.cumsum([0] + [len(s.edge_a) for s in mesh.sections])
+    a = np.concatenate([s.vertices[s.edge_a] for s in mesh.sections])[:, [0, 2]]
+    b = np.concatenate([s.vertices[s.edge_b] for s in mesh.sections])[:, [0, 2]]
+    face = np.concatenate([s.edge_face + first[i] for i, s in enumerate(mesh.sections)])
+    into = np.concatenate([np.where(s.opposite >= 0, s.opposite + edges0[i], -1) for i, s in enumerate(mesh.sections)])
+    for (i, j), links in mesh.mesh_connections.items():
+        for _, ea, _, eb in links:
+            into[edges0[i] + ea], into[edges0[j] + eb] = edges0[j] + eb, edges0[i] + ea
+    of: dict[int, list[int]] = {}
+    for e, f in enumerate(face):
+        of.setdefault(int(f), []).append(e)
+
+    def holding(p: tuple[float, float]) -> int:
+        for f, es in of.items():
+            side = [(b[e][0] - a[e][0]) * (p[1] - a[e][1]) - (b[e][1] - a[e][1]) * (p[0] - a[e][0]) for e in es]
+            if max(side) <= 1e-6 or min(side) >= -1e-6:
+                return f
+        raise AssertionError(f'{p} is on no face')
+    at, end = holding(start), holding(goal)
+    # Several points an edge: a long edge's middle alone is no way round a corner.
+    steps = np.linspace(0.02, 0.98, 13)
+    heap, best, back = [(0.0, 0, at, start, None)], {}, {}
+    n = 1
+    while heap:
+        cost, _, f, p, key = heapq.heappop(heap)
+        if key == 'goal':
+            way, crossed = [goal], set()
+            k = back['goal']
+            while k is not None:
+                way.append(tuple(a[k[0]] + (b[k[0]] - a[k[0]]) * k[1]))
+                g = group[int(face[into[k[0]]])]
+                crossed |= {record[g]} if g else set()
+                k = back[k]
+            return [start, *way[::-1]], crossed
+        if f == end:
+            c = cost + math.dist(p, goal)
+            if c < best.get('goal', 1e30):
+                best['goal'], back['goal'] = c, key
+                heapq.heappush(heap, (c, n, f, goal, 'goal'))
+                n += 1
+        for e in of[f]:
+            if into[e] < 0:
+                continue
+            g = int(face[into[e]])
+            for u in steps:
+                q = tuple(a[e] + (b[e] - a[e]) * u)
+                c = cost + math.dist(p, q) + toll[g]
+                if c < best.get((e, u), 1e30):
+                    best[e, u], back[e, u] = c, key
+                    heapq.heappush(heap, (c, n, g, q, (e, u)))
+                    n += 1
+    raise AssertionError('no way')
+
+
+class Buildings(unittest.TestCase):
+    def baked(self, table: swp.Table, large: bool = False, h: np.ndarray | None = None):
+        h = np.zeros((N + 1, N + 1)) if h is None else h
+        cfg = nm.BakeConfig(large=large).resolved()
+        lo = -N * 2.0
+        cut = pn.tiles(h, pn.network(h, np.zeros((N, N), bool), pn.TOLERANCE[large]), lo)
+        meta = pn.block(cut, pn.buildings(table, h, cfg.agent_radius, lo), cfg.agent_radius)
+        mesh = nm.assemble_tiles(cut, cfg)
+        self.assertEqual(nvmd.validate(meta, len(mesh.sections)), len(mesh.sections))
+        return mesh, meta
+
+    def test_a_path_goes_round_a_house_and_through_its_ground_once_it_fell(self) -> None:
+        """Low houses too: 4 m high, 30 m long (the stock's toll, the height, is less than the way round)."""
+        table = swp.Table((house(10, 30, 4),), {(0, 0): (swp.Prop(1, 20.0, 0.0, 40.0, 0.3, 0),)})
+        for large in (False, True):
+            mesh, meta = self.baked(table, large)
+            self.assertEqual(path(mesh, meta, (5.0, 40.0), (35.0, 40.0))[1], set())
+            self.assertEqual(path(mesh, meta, (5.0, 40.0), (35.0, 40.0), opened=(0,))[1], {0})
+
+    def test_the_records_are_the_places_in_the_file(self) -> None:
+        """src/streamworld_props.cpp Item::index: by block, then by id."""
+        t = (house(8, 8, 6),)
+        props = [swp.Prop(9, 100.0, 0.0, 100.0, 0.0, 0), swp.Prop(3, 60.0, 0.0, 100.0, 0.0, 0), swp.Prop(5, -100.0, 0.0, 100.0, 0.0, 0)]
+        table = swp.Table(t, {(0, 0): (props[1], props[0]), (-1, 0): (props[2],)})
+        mesh, meta = self.baked(table)
+        for record, x in ((0, -100.0), (1, 60.0), (2, 100.0)):
+            self.assertEqual(path(mesh, meta, (x - 12, 100.0), (x + 12, 100.0), opened=(record,))[1], {record})
+
+    def test_one_across_the_edge_is_cut_too(self) -> None:
+        """Its middle is past the network's side, a third of it on it: the ground there is as shut as under any other."""
+        side = N * 2.0
+        long = (house(60, 24, 40),)
+        for prop, a, b in ((swp.Prop(1, side + 10.0, 0.0, 0.0, 0.0, 0), (side - 10.0, -40.0), (side - 10.0, 40.0)),
+                           (swp.Prop(1, 0.0, 0.0, -side - 10.0, math.pi / 2, 0), (-40.0, -side + 10.0), (40.0, -side + 10.0))):
+            mesh, meta = self.baked(swp.Table(long, {(0, 0): (prop,)}))
+            self.assertEqual(path(mesh, meta, a, b)[1], set())
+            self.assertEqual(path(mesh, meta, a, b, opened=(0,))[1], {0})
+        _, meta = self.baked(swp.Table(long, {(0, 0): (swp.Prop(1, side + 40.0, 0.0, 0.0, 0.0, 0),)}))     # wholly off it: no ground of its
+        self.assertEqual(set(nvmd.read(meta).links), {-1})
+
+    def test_a_row_is_gone_round_whole(self) -> None:
+        """Six houses wall to wall: the toll of the one in the way is the way round all six."""
+        row = tuple(swp.Prop(i + 1, 40.0, 0.0, 40.0 + 10.2 * i, 0.0, 0) for i in range(6))
+        mesh, meta = self.baked(swp.Table((house(10, 10, 5),), {(0, 0): row}))
+        self.assertEqual(path(mesh, meta, (28.0, 66.0), (52.0, 66.0))[1], set())
+
+    def test_the_alley_between_two_houses_stays_open(self) -> None:
+        pair = (swp.Prop(1, 40.0, 0.0, 40.0, 0.0, 0), swp.Prop(2, 40.0, 0.0, 53.0, 0.0, 0))          # 3 m between them
+        mesh, meta = self.baked(swp.Table((house(20, 10, 5),), {(0, 0): pair}))
+        way, crossed = path(mesh, meta, (25.0, 46.5), (55.0, 46.5))
+        self.assertEqual(crossed, set())
+        self.assertLess(sum(math.dist(p, q) for p, q in zip(way, way[1:])), 31.0)
+
+    def test_on_a_slope_all_of_it_is_cut(self) -> None:
+        h = np.tile(np.arange(N + 1) * 2.0, (N + 1, 1))                         # 30 m of house over 15 m of rise,
+        h[132:146:2, 128:150:2] += 3.0                                          # rough there: no face from its top to its bottom
+        mesh, meta = self.baked(swp.Table((house(30, 12, 6),), {(0, 0): (swp.Prop(1, 40.0, 0.0, 40.0, 0.0, 0),)}), h=h)
+        for x in (30.0, 50.0):
+            self.assertEqual(path(mesh, meta, (x, 32.0), (x, 48.0))[1], set())
+            self.assertEqual(path(mesh, meta, (x, 32.0), (x, 48.0), opened=(0,))[1], {0})
+
+
 class Files(unittest.TestCase):
     def test_a_place(self) -> None:
         """A prepared place through the serializer (the templates are the game's, the ground the model pack's)."""
@@ -99,13 +235,20 @@ class Files(unittest.TestCase):
         archives = edf41_maps.Archives(game)
         donors = {k: archives.read(f'{wb.NAV_DONOR}.{k}.HKT') for k, _ in pn.KINDS}
         ground = [os.path.join(folder, n) for n in ('AF_PLACE_SAKAE.STREAM', wp.PACK_FILE, wp.SURFACE_FILE)]
-        files = wb.navigation('SAKAE', *ground, donors)
+        # One long box in each quarter: the place's own table needs its buildings made first, which takes a minute.
+        boxes = [swp.Prop(i + 1, x, 0.0, z, 0.4, 0) for i, (x, z) in enumerate(((-90.0, 60.0), (150.0, 90.0), (-60.0, -140.0), (200.0, -70.0)))]
+        table = swp.Table((house(12, 40, 9),), {})
+        for p in boxes:
+            table.buckets[swp.block_of(p.x, p.z)] = (p,)
+        with mock.patch.object(swp, 'read', return_value=table):
+            files = wb.navigation('SAKAE', b'', *ground, donors)
         self.assertEqual(sorted(files), sorted(f'AF_PLACE_SAKAE.{k}' for k in pn.SUFFIXES))
         with open(ground[0], 'rb') as f:
             g = placeground.PlaceGround(f.read(), *ground[1:], pn.CELLS)
         for kind, large in pn.KINDS:
             hkt = files[f'AF_PLACE_SAKAE.{kind}.HKT']
             self.assertGreater(nvmd.verify_pair(hkt, files[f'AF_PLACE_SAKAE.{kind}.NVMD']), 100)
+            self.assertEqual(sum(g != -1 for g in nvmd.read(files[f'AF_PLACE_SAKAE.{kind}.NVMD']).links), len(boxes))
             t = pn.network(g.y, pn.steep(g.y), pn.TOLERANCE[large])
             for x, z in np.random.default_rng(2).integers(0, pn.CELLS + 1, (60, 2)):
                 for y in surface(t, g.y, x, z):

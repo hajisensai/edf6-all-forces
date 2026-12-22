@@ -181,6 +181,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/streamworld_objects.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_props.cpp src/streamworld_walk.cpp)
 # Extra map resource packs mounted mid-mission (src/map_packs.h; docs/streamworld-objects-re.md §5.6).
 target_sources(EDF6VehicleCrew PRIVATE src/map_packs.cpp)
+# A build worker's culling registrations kept apart from the steps' run of them (src/cull_queue.h; tests/cull_queue_test.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/cull_queue.cpp)
 # Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
 target_sources(EDF6VehicleCrew PRIVATE src/plume_heat.cpp)
 # The Proteus rework (its own line too).
@@ -3148,6 +3150,21 @@ target_compile_options(bullet_expand_cull_test PRIVATE /W4 /WX /utf-8 /permissiv
 add_dependencies(offline_checks bullet_expand_cull_test)
 add_test(NAME bullet_expand_cull COMMAND bullet_expand_cull_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(bullet_expand_cull PROPERTIES SKIP_RETURN_CODE 77)
+# A build worker's culling registrations against the game's own writers, run and clear (src/cull_queue.cpp) in a private EDF.dll mapping.
+add_executable(cull_queue_test EXCLUDE_FROM_ALL tests/cull_queue_test.cpp)
+target_include_directories(cull_queue_test PRIVATE src common)
+target_link_libraries(cull_queue_test PRIVATE edf6common)
+target_compile_options(cull_queue_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks cull_queue_test)
+add_test(NAME cull_queue COMMAND cull_queue_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(cull_queue PROPERTIES SKIP_RETURN_CODE 77)
+# Where the mission starts its player, found by the game's own lookup (src/mission_point.h) in a private EDF.dll mapping.
+add_executable(mission_point_test EXCLUDE_FROM_ALL tests/mission_point_test.cpp)
+target_include_directories(mission_point_test PRIVATE src common)
+target_compile_options(mission_point_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks mission_point_test)
+add_test(NAME mission_point COMMAND mission_point_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(mission_point PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(particle_throttle_test EXCLUDE_FROM_ALL tests/particle_throttle_test.cpp)
 target_include_directories(particle_throttle_test PRIVATE src)
 target_compile_options(particle_throttle_test PRIVATE /W4 /WX /utf-8 /permissive-)

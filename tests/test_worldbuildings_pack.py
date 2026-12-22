@@ -37,7 +37,7 @@ def stand_in(place: str, plan: bytes, woods: bytes, mad: bytes, mac: bytes) -> d
             **{f'EDF6BLD_{place}_P00_P00.{k}': place.encode() + plan + k.encode() for k in ('MAC', 'RAB', 'MAD', 'IDX')}}
 
 
-def stand_in_navigation(place: str, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
+def stand_in_navigation(place: str, props: bytes, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
     with open(stream, 'rb') as f:
         ground = f.read()
     return {f'AF_PLACE_{place}.{k}': ground + donors[k.split('.')[0]] + k.encode() for k in placenav.SUFFIXES}

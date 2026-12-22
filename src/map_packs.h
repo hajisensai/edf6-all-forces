@@ -31,6 +31,9 @@ bool Installed() noexcept;
 void PlacePacks(const std::vector<std::string>& packNames) noexcept;
 // TP::kAfterHudPublish (game thread): packs no user holds closed once nothing holds their resources any more.
 void Tick() noexcept;
+// The mission's scene going (game thread, its users' resources let go before): every pack no user holds closed now. Tick does
+// one a tick of a mission; the next place's packs, asked as its map loads, would find the slots still taken by the last one's.
+void SceneOver() noexcept;
 
 // Game thread. Pack `name` ([A-Za-z0-9_], Mods\MAP\<name>.MAC / .RAB / .MAD) asked for by one more user: opened on a
 // worker when it is not open yet (taken back when it was closing). The id, or -1 (logged: the hooks are not in, a file
@@ -44,7 +47,7 @@ void Release(int id) noexcept;
 
 // What the last open / close of `id` cost and left (µs; working set / private / process heap MB before and after the
 // close; the RAB archive's reference count before the MapResource was let go, 1 = the MapResource's own; whether the
-// dtor ran), for the caller's log.
+// dtor ran), for the caller's log. The process heap only while MeasureHeap is on, else -1: reading it walks every block.
 struct Cost {
     double openUs=0.0,warmUs=0.0,closeUs=0.0,wsBefore=0.0,privBefore=0.0,wsAfter=0.0,privAfter=0.0;
     double heapBefore=0.0,heapAfter=0.0,drainMs=0.0;
@@ -53,6 +56,8 @@ struct Cost {
     int models=0;
 };
 Cost CostOf(int id) noexcept;
+// Game thread: the objects' probe while it runs (it measures leaks); the walk stops the game for its time.
+void MeasureHeap(bool on) noexcept;
 
 // The lookup (0x18DD30's own arguments: the map's resource cache, the out shared_ptr, the name, the type L"mb" /
 // L"hkt" / ...): the cache's own answer, else the first open pack's. Any thread.
@@ -72,6 +77,10 @@ LeaseState PollLease(int lease) noexcept;
 // Game thread: the lease's packs let go (map_packs closes each once nothing holds its resources; a Preload whose terrain
 // data is a pack's MAC member reads it raw, so the lease is held until such Preloads are released).
 void ReleaseLease(int lease) noexcept;
+// The same by pack: PackNumber is the number of the pack whose index has the name (-1: none, the open map's own), good
+// until the next PlacePacks. For a caller that asks the same names again and again (a block's thousands).
+int PackNumber(Kind kind,const wchar_t* name) noexcept;
+int EnsurePacks(const int* packs,int count) noexcept;
 // The lease's pack ids (for Poll / CostOf), at most `most`; how many.
 int LeasePacks(int lease,int* ids,int most) noexcept;
 // The hard gate (any thread, the map open): null when every name is found now (the map's cache / members, or an open

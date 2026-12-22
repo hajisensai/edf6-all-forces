@@ -64,7 +64,7 @@ const unsigned char kTickCountSig[]={
     0xEE,0xF5,0x00,0x48,0x83,0xC4,0x20,0x5B,0xC3};
 // The render fence's loop: `xor ecx,ecx; call [Sleep]; lea rcx,[rsp+80h]; call 0x50E00; test al,al; je loop`, and
 // 0x50E00 whole: `WaitForSingleObject([rcx],0); sete al`.
-constexpr unsigned kFenceCall=0x111CD49,kFencePoll=0x50E00,kFenceLoop=0x111CD39;
+constexpr unsigned kFence=0x111CC20,kFenceCall=0x111CD49,kFencePoll=0x50E00,kFenceLoop=0x111CD39;
 const unsigned char kFenceLoopSig[]={0x33,0xC9,0xFF,0x15,0xE7,0x89,0x63,0x00,0x48,0x8D,0x8C,0x24,0x80,0x00,0x00,0x00,
     0xE8,0xB2,0x40,0xF3,0xFE,0x84,0xC0,0x74,0x8E};
 const unsigned char kFencePollSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x09,0x33,0xD2,0xFF,0x15,0xE9,0x48,0x70,0x01,0x85,
@@ -271,6 +271,11 @@ bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
 bool RenderFencesPassed(std::uint64_t& count) noexcept {
     count=fencesPassed.load(std::memory_order_acquire);
     return fenceCounted.load(std::memory_order_acquire);
+}
+bool WaitRenderFence() noexcept {
+    if(!fenceCounted.load(std::memory_order_acquire))return false;
+    reinterpret_cast<void(__fastcall*)(void*)>(image+kFence)(image+kRenderer);
+    return true;
 }
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
 

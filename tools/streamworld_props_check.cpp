@@ -7,8 +7,11 @@
 #include "streamworld_props_logic.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
+#include "ai_ground_logic.h"
+#include "map_packs_logic.h"
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -522,6 +525,23 @@ void EventDataChecks() {
         Check(sp::FollowsFall(room.Of(77),false) && !sp::FollowsFall(room.Of(77),true) && !sp::FollowsFall(room.Of(78),false),
               "the event taken: a standing one falls, a managed or another one does not");
         Check(sp::NewEvents(room.Of(77),{true,0.0f},300.0f,0.05f,fall)==0,"its own fall then: no event again");
+        // The same for a prop with no `_gr` ground and no storeys (a tree, a one-storey house): destroyed it builds nothing,
+        // yet the one standing here has to fall all the same.
+        sp::Table t;
+        t.Parse(TableBytes(Sample(),SampleProps()),nullptr);
+        const sp::TemplateView& tree=t.Template(1);
+        Check(!tree.structureBytes && sp::BuildFor(tree,room.Of(77)).none && !sp::BuildFor(tree,room.Of(78)).none,"a tree felled builds nothing");
+        sp::Standing here;
+        here.placed=true;
+        here.nothing=sp::NothingOf(sp::BuildFor(tree,room.Of(77)).none,false,false);
+        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kNow,"a tree standing here that another machine felled falls here");
+        Check(sp::FallOf(room.Of(77),true,here)==sp::Fall::kNone && sp::FallOf(room.Of(78),false,here)==sp::Fall::kNone,"not a managed one, nor one that stands");
+        here.placed=false;here.building=true;
+        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kWait,"still being built: asked again once it stands");
+        here.building=false;here.placed=true;here.fell=true;
+        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kNone,"fallen here already: not again");
+        Check(sp::NothingOf(true,true,false) && sp::NothingOf(true,false,true) && !sp::NothingOf(false,true,true),
+              "nothing of it: gone or never here; the room's states cleared bring it back");
     }
     Check(sp::NewEvents(known,{false,290.0f},300.0f,0.05f,out)==0,"down 10 of 300 (< 5 %): no event");
     Check(sp::NewEvents(known,{false,200.0f},300.0f,0.05f,out)==1 && out[0].kind==sp::EventKind::kHp && out[0].hp==200.0f,"down 100: an hp event");
@@ -687,8 +707,8 @@ void RetireChecks() {
         for(int i=0;i<kItems;++i)drawing[i]=attached[i];
         // The steps: frame 2 jumps (every item let go at once, detached first); frame 3 its expiries ticked again.
         if(frame==2)
-            for(int i=0;i<kItems;++i){attached[i]=false;Check(q.Push(i,fences),"a let-go item retired");}
-        q.Release(fences,[&](int& i){doubleFree=doubleFree || freed[i];underDraw=underDraw || drawing[i];freed[i]=true;});
+            for(int i=0;i<kItems;++i){attached[i]=false;Check(q.Push(i),"a let-go item retired");}
+        q.Release(fences,[](int&){return true;},[&](int& i){doubleFree=doubleFree || freed[i];underDraw=underDraw || drawing[i];freed[i]=true;});
         ++fences;                                     // the frame's end: its draw done
     }
     Check(!underDraw,"no Preload freed while a draw that holds it runs (the jump's purecall)");
@@ -696,25 +716,127 @@ void RetireChecks() {
     bool all=true;
     for(bool f:freed)all=all && f;
     Check(all && q.Size()==0,"every retired item freed once its fences passed");
+    // The place run's crash: a Preload is in the culling from its build on (its ctor queues its render objects), and only
+    // an attached one is taken out by its object's dtor. Ready ones, never attached, are let go (the player left before
+    // their batch was attached; a ready one laid out again): still culled in, they stay in every draw until taken out.
+    {
+        sp::RetireQueue<int> w;
+        w.Reserve(kItems);
+        bool culled[kItems],gone[kItems]{};
+        for(bool& c:culled)c=true;
+        std::uint64_t at=0;
+        bool under=false;
+        for(int frame=0;frame<8;++frame) {
+            bool drawing[kItems];
+            for(int i=0;i<kItems;++i)drawing[i]=culled[i];
+            if(frame==2)for(int i=0;i<kItems;++i)w.Push(i);
+            // Out of the culling as asked, but every third one only from frame 4 on (the registrations still queued).
+            w.Release(at,[&](int& i){if(i%3==0 && frame<4)return false;culled[i]=false;return true;},
+                      [&](int& i){under=under || drawing[i] || culled[i];gone[i]=true;});
+            ++at;
+        }
+        Check(!under,"no never-attached Preload freed while the culling still has it");
+        bool allGone=true;
+        for(bool g:gone)allGone=allGone && g;
+        Check(allGone && w.Size()==0,"every never-attached one freed in the end");
+    }
     // Not before kRetireFences ends, freed at it, in the order let go.
     sp::RetireQueue<int> r;
     r.Reserve(3);
-    r.Push(7,10);r.Push(8,11);r.Push(9,12);
     std::vector<int> out;
     auto take=[&](int& v){out.push_back(v);};
-    Check(r.Release(10,take)==0 && r.Release(11,take)==0,"not freed before two fences");
-    Check(r.Release(12,take)==1 && out.size()==1 && out[0]==7 && r.Size()==2,"freed at the second fence, the rest kept");
-    Check(r.Release(14,take)==2 && out.size()==3 && out[1]==8 && out[2]==9,"the rest freed in order");
+    auto leave=[](int&){return true;};
+    r.Push(7);
+    Check(r.Release(10,leave,take)==0,"not freed as it leaves the culling");
+    r.Push(8);r.Push(9);
+    Check(r.Release(11,leave,take)==0,"not freed before two fences");
+    Check(r.Release(12,leave,take)==1 && out.size()==1 && out[0]==7 && r.Size()==2,"freed at the second fence, the rest kept");
+    Check(r.Release(14,leave,take)==2 && out.size()==3 && out[1]==8 && out[2]==9,"the rest freed in order");
     Check(!sp::RetireDue(5,3),"a stamp past the count is not due");
     // Full: refused, nothing taken; the map's end drains whatever the count.
     sp::RetireQueue<int> f;
     f.Reserve(1);
     const std::size_t cap=f.Capacity();
-    for(std::size_t i=0;i<cap;++i)f.Push(1,0);
-    Check(!f.Push(2,0) && f.Size()==cap,"a full queue refuses without growing");
+    for(std::size_t i=0;i<cap;++i)f.Push(1);
+    Check(!f.Push(2) && f.Size()==cap,"a full queue refuses without growing");
     std::size_t drained=0;
     f.Drain([&](int&){++drained;});
     Check(drained==cap && f.Size()==0,"drained at the map's end");
+}
+
+// The open packs' list (src/map_packs_logic.h): a lookup loading a model out of one must not hold up the game thread putting
+// another in or taking one out, and none may be closed under it.
+void PackSlotChecks() {
+    using List=crew::mappacks::LiveList<4>;
+    static List list;
+    int caches[4]{};
+    unsigned char resources[4]{};
+    for(int i=0;i<2;++i)list.Add(i,&caches[i],&resources[i]);
+    List::Pass in;
+    Check(!list.Enter(&caches[1],in) && in.n==0 && list.Idle(0),"packs: a pack's own lookup goes to no other");
+    Check(list.Enter(nullptr,in) && in.n==2 && in.caches[1]==&caches[1],"packs: a lookup sees the open packs");
+    // This thread is now inside a slow load; the game thread's list changes go through meanwhile.
+    const HANDLE through=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    std::thread game([&]{list.Add(2,&caches[2],&resources[2]);list.Remove(0);SetEvent(through);});
+    const bool went=WaitForSingleObject(through,5000)==WAIT_OBJECT_0;   // only a hang waits it out
+    Check(went,"packs: the list changes while a lookup loads");
+    const bool busy=!list.Idle(0);
+    list.Leave(in);
+    game.join();
+    CloseHandle(through);
+    Check(busy && list.Idle(0),"packs: one taken out is not closed until the lookup in it is over");
+    Check(list.Enter(nullptr,in) && in.n==2 && in.ids[0]==1 && in.ids[1]==2 && list.Count()==2,"packs: no new lookup in the one taken out");
+    list.Leave(in);
+    int seen=0;
+    Check(list.Any([&](unsigned char* r){++seen;return r==&resources[1];}) && seen==1,"packs: a read stops at its hit");
+    Check(!list.Any([](unsigned char*){return false;}),"packs: a read with no hit");
+}
+
+// Scene after scene (maps changed, missions retried): what a scene leaves is freed at its end, or the packs its Preloads
+// were built from stay open for good and the slots run out (32: map_packs.cpp).
+void SceneEndChecks() {
+    constexpr int kSlots=32,kPerMap=12,kScenes=40;
+    struct Pack { bool used=false,closing=false; int refs=0; } packs[kSlots];
+    struct Held { int pack; int* object; };   // a Preload: its pack, whether its object is still there
+    sp::RetireQueue<Held> retired;
+    sp::Leftovers<Held> left;
+    retired.Reserve(256);left.Reserve(256);
+    std::uint64_t fences=0,waits=0;
+    std::size_t outOfCulling=0;
+    bool refused=false,early=false;
+    auto leave=[&](Held&){++outOfCulling;return true;};
+    auto pass=[&]{++fences;++waits;return true;};
+    auto free=[&](Held& h){early=early || *h.object!=0;--packs[h.pack].refs;};
+    const auto close=[&](int i){if(!packs[i].closing || packs[i].refs)return false;packs[i]=Pack{};return true;};
+    int objects[2]={0,0};   // none / the ones the scene's end takes
+    for(int scene=0;scene<kScenes && !refused;++scene) {
+        int mine[kPerMap];
+        for(int& m:mine) {
+            m=crew::mappacks::SlotFor(kSlots,[&](int i){return !packs[i].used;},close);
+            if(m<0){refused=true;break;}
+            packs[m].used=true;
+        }
+        if(refused)break;
+        objects[1]=1;
+        for(int k=0;k<kPerMap;++k)for(int kind=0;kind<3;++kind) {
+            ++packs[mine[k]].refs;
+            const Held h{mine[k],&objects[kind==1 ? 1 : 0]};
+            if(kind==2)retired.Push(h);   // let go in the last tick, its draw still out
+            else left.Push(h);            // built and never attached; standing
+        }
+        left.Step([](const Held& h){return *h.object!=0;},[&](Held& h){retired.Push(h);});
+        Check(scene || left.Size()==kPerMap,"scene end: one whose object is there waits for it");
+        objects[1]=0;   // the stock's own end of the scene
+        left.Step([](const Held& h){return *h.object!=0;},[&](Held& h){retired.Push(h);});
+        retired.Settle(fences,leave,pass,free);
+        for(int m:mine)packs[m].closing=true;
+    }
+    Check(!refused,"scene end: a map after another never runs out of pack slots");
+    Check(!early && !left.Size() && !retired.Size() && outOfCulling==std::size_t{kScenes}*kPerMap*3 && waits==std::uint64_t{kScenes}*sp::kRetireFences,
+          "scene end: everything freed, out of the culling first, its fences waited out");
+    // No fence to wait on: nothing is freed under a draw, it stays for the ticks.
+    retired.Push(Held{0,&objects[0]});
+    Check(retired.Settle(fences,leave,[]{return false;},free)==0 && retired.Size()==1,"scene end: no fence, nothing freed");
 }
 
 int FileMode(const char* path) {
@@ -787,6 +909,63 @@ void PackListChecks() {
         Check(!parse(s),"list: not one written whole");
 }
 // The probe's walk (streamworld_walk_logic.h): the outline, a path's depth in it, the props crossed and the ends.
+// A block's watch: every item once in the window, a share a tick, a full block's never in one tick.
+void WatchChecks() {
+    for(const std::size_t n:{0,1,29,30,31,496,629}) {
+        std::vector<int> seen(n,0);
+        std::size_t at=0,most=0;
+        for(int tick=0;tick<30;++tick) {
+            const std::size_t share=sp::WatchShare(n,30);
+            most=(std::max)(most,share);
+            for(std::size_t k=0;k<share;++k){if(at>=n)at=0;++seen[at++];}
+        }
+        const bool all=std::all_of(seen.begin(),seen.end(),[](int s){return s>0;});
+        Check(all && most<=n/30+1,"watch: every item within the window, a thirtieth a tick");
+    }
+}
+
+// The navigation graph's metadata, as pylib/nvmd.py writes it: records 1 and 3 of 4 linked.
+void GroundChecks() {
+    namespace g=crew::aiground;
+    unsigned char meta[64]{};
+    const std::uint32_t head[5]={g::kMagic,g::kVersion,4,3,0x30};
+    std::memcpy(meta,head,sizeof head);
+    const std::uint16_t links[4]={0xFFFF,1,0xFFFF,2};
+    std::memcpy(meta+0x30,links,sizeof links);
+    Check(!g::Links(meta,0) && g::Links(meta,1) && !g::Links(meta,2) && g::Links(meta,3),"ground: the graph's own records");
+    Check(!g::Links(meta,4) && !g::Links(meta,0x40000001u) && !g::Links(nullptr,1),"ground: past the table, a streamed record, no graph");
+    meta[4]^=1;
+    Check(!g::Links(meta,1),"ground: another version is not read");
+    // Standing on a graph that has it: nothing said, or every path past every building is the grid router's (the live run's).
+    Check(!g::ChangeOf({true,true},true).open && !g::ChangeOf({true,true},true).recheck,"ground: a baked prop standing changes nothing");
+    Check(g::ChangeOf({true,true},false).open && g::ChangeOf({true,true},false).recheck,"ground: a baked prop fallen opens its ground, the rubble looked at");
+    Check(!g::ChangeOf({},true).open && g::ChangeOf({},true).recheck && !g::ChangeOf({},false).open && g::ChangeOf({},false).recheck,
+          "ground: one the graph does not know is always looked at");
+    // Two graphs, the big agents' without record 1's group.
+    meta[4]^=1;
+    unsigned char big[64];
+    std::memcpy(big,meta,sizeof big);
+    const std::uint16_t none=0xFFFF;
+    std::memcpy(big+0x30+2,&none,2);
+    const unsigned char* const both[2]={meta,big};
+    const g::Baked one=g::BakedIn(both,2,1),two=g::BakedIn(both,2,3),no=g::BakedIn(both,2,0);
+    Check(two.any && two.all && !no.any && !no.all && !g::BakedIn(both,0,1).any,"ground: in both graphs, in none, no graph up");
+    Check(one.any && !one.all && g::ChangeOf(one,false).open && g::ChangeOf(one,true).recheck,"ground: in one graph only: opened there when it falls");
+    g::Ledger l;
+    l.Reset(4);
+    Check(l.Set(2,true) && !l.Set(2,true) && l.IsOpen(2) && !l.IsOpen(1) && !l.Set(4,true),"ground: a record opened once, none past the table");
+    Check(l.Set(2,false) && !l.IsOpen(2) && !l.Set(1,false),"ground: closed again, one never opened left alone");
+    sp::States room;
+    sp::StateEvent e;
+    e.id=9;e.seq=1;e.kind=sp::EventKind::kDestroyed;
+    room.Apply(e);
+    e.id=4;e.seq=2;e.kind=sp::EventKind::kHp;e.hp=5.0f;
+    room.Apply(e);
+    std::vector<std::uint64_t> seen;
+    room.Each([&](std::uint64_t id,const sp::State& s){if(s.destroyed)seen.push_back(id);});
+    Check(seen.size()==1 && seen[0]==9,"the room's states gone through whole");
+}
+
 void WalkChecks() {
     namespace w=crew::swwalk;
     const auto box=[](double x0,double z0,double x1,double z1) {   // a cube's eight points from above, unordered
@@ -801,12 +980,15 @@ void WalkChecks() {
     const w::Outline turned=w::OutlineOf({{50,0},{60,10},{50,20},{40,10}});
     Check(turned.hull.size()==4 && w::Depth(turned,{41,2})<0.0 && w::Depth(turned,{50,10})>7.0,"walk: a turned prop by its own sides, not its box");
     // The nearest first; a trunk, a mall, a row and one by the player are not crossed.
-    const std::vector<w::Outline> all={box(200,0,220,10),a,box(40,40,41,41),box(-300,0,-200,80),box(0,200,20,220),box(22,200,40,220),box(-6,-12,6,0),w::Outline{}};
-    const auto plan=w::Plan(all,{0,0},8);
+    const std::vector<w::Outline> all={box(200,0,220,10),a,box(40,40,41,41),box(-300,0,-200,80),box(0,200,20,220),box(22,200,40,220),box(-6,2,6,12),w::Outline{}};
+    const auto plan=w::Plan(all,{0,0},8,13.0);
     Check(plan.size()==2 && plan[0].prop==1 && plan[1].prop==0,"walk: the free props, the nearest first");
-    Check(plan[0].a.x==110 && plan[0].a.z==-4 && plan[0].b.z==14,"walk: across the shorter way, clear of the outline");
+    Check(plan[0].a.x==110 && plan[0].a.z==-16 && plan[0].b.z==26,"walk: across the shorter way, the order done only past the outline");
     for(const auto& c:plan)Check(w::Depth(all[c.prop],c.a)<0.0 && w::LegDepth(all[c.prop],c.a,c.b)>w::kInset,"walk: straight across is through it");
-    Check(w::Plan(all,{0,0},1).size()==1 && w::Plan({},{0,0},3).empty(),"walk: at most as many as asked");
+    Check(w::Plan(all,{0,0},1,13.0).size()==1 && w::Plan({},{0,0},3,13.0).empty(),"walk: at most as many as asked");
+    // A walker's end in another prop is no end.
+    Check(w::Plan({a,box(90,25.5,130,40)},{0,0},3,13.0).empty() && w::Plan({a,box(90,28,130,40)},{0,0},3,13.0).size()==2,
+          "walk: no end inside or against another prop");
 }
 }  // namespace
 
@@ -824,8 +1006,12 @@ int main(int argc,char** argv) {
     TierChecks();
     CornerChecks();
     RetireChecks();
+    PackSlotChecks();
+    SceneEndChecks();
     StructureChecks();
     PackListChecks();
+    WatchChecks();
+    GroundChecks();
     WalkChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;

@@ -9,7 +9,7 @@ that has its terrain the installer makes, into Mods/MAP as this tool's (ledger o
   AF_PLACE_<ID>.PROPS     the table of both kinds of objects (pylib/streamworld_props.py)
   AF_PLACE_<ID>.PACKS     the names, sizes and CRC-32s of all of these and of the woods' packs (src/streamworld_packs.h): the
                           room's fingerprint, and what a place's load checks the files against
-  AF_PLACE_<ID>.NAVMESH*  the navigation mesh of its ground for both agent sizes (pylib/placenav.py): the host's alone, so in no list
+  AF_PLACE_<ID>.NAVMESH*  the navigation mesh of its ground and what stands on it, for both agent sizes (pylib/placenav.py): the host's alone, so in no list
   MEMO_FILE               what each place was made from: an unchanged place whose files are as written is not made again
 The collision's shell, the objects' record and the navigation files' templates come from the player's own Root.cpk (DONOR_MAD,
 DONOR_MAP, NAV_DONOR), so none is in the model pack. The same inputs give the same bytes on every machine (pylib/detmath.py).
@@ -20,7 +20,7 @@ line says why) and what this tool installed of it before is released.
     python -B tools/worldbuildings_pack.py install GAME [PLACE...] | remove GAME
 
     make(place, plan bytes, woods bytes, donor MAD, donor MAC) -> {file name: bytes}       PROPS and EDF6BLD_* packs
-    navigation(place, STREAM, hi-res pack, surface pack, donors) -> {file name: bytes}       NAVMESH / NAVMESH_H
+    navigation(place, PROPS, STREAM, hi-res pack, surface pack, donors) -> {file name: bytes}       NAVMESH / NAVMESH_H
     install(root, say, places=None, workers=None) -> (written, skipped: [(what, why)])
     remove(root) -> (deleted, kept)
 """
@@ -124,14 +124,15 @@ def make(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: byt
     return files
 
 
-def navigation(place: str, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
-    """A place's navigation files from its installed ground."""
+def navigation(place: str, props: bytes, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
+    """A place's navigation files from its installed ground and its table of objects."""
     ground = placeground.PlaceGround(_read(stream), hires, surface, placenav.CELLS)
-    return {f'{streamworld.place_map(place)}.{kind}': data for kind, data in placenav.bake(ground.y, donors).items()}
+    return {f'{streamworld.place_map(place)}.{kind}': data for kind, data in placenav.bake(ground.y, swp.read(props), donors).items()}
 
 
 def _whole(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: bytes, nav: tuple) -> dict[str, bytes]:
-    return {**make(place, plan, woods, donor_mad, donor_mac), **navigation(place, *nav)}
+    files = make(place, plan, woods, donor_mad, donor_mac)
+    return {**files, **navigation(place, files[f'{streamworld.place_map(place)}.PROPS'], *nav)}
 
 
 def _is_nav(name: str) -> bool:

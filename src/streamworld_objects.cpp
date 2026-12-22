@@ -19,14 +19,17 @@
 #include "streamworld_objects.h"
 #include "streamworld_objects_logic.h"
 #include "building_structure_runtime.h"
+#include "cull_queue.h"
 #include "camcorder.h"
 #include "camcorder_capture.h"
 #include "debug_spawn.h"
 #include "edf41classes.h"
 #include "edf_layout.h"
+#include "frame_pacing.h"
 #include "heli.h"
 #include "hud.h"
 #include "map_packs.h"
+#include "map_spawn.h"
 #include "memory.h"
 #include "netprobe.h"
 #include "plugin_log.h"
@@ -151,7 +154,7 @@ bool Alive(unsigned char* c) noexcept { return c && *Uses(c)>0; }
 bool PrintsOk() noexcept {
     static int state=0;
     if(state)return state==1;
-    const bool code=Matches(kMakePreload,kMakePreloadSig,sizeof kMakePreloadSig) && Matches(kCinfoCtor,kCinfoCtorSig,sizeof kCinfoCtorSig) &&
+    const bool code=mapspawn::PrintsOk("SWOBJ") && Matches(kMakePreload,kMakePreloadSig,sizeof kMakePreloadSig) && Matches(kCinfoCtor,kCinfoCtorSig,sizeof kCinfoCtorSig) &&
                     Matches(kSetSgo,kSetSgoSig,sizeof kSetSgoSig) && Matches(kFactory,kFactorySig,sizeof kFactorySig) &&
                     Matches(kLookup,kLookupSig,sizeof kLookupSig) && mappacks::RouterPrintsOk() &&
                     Matches(kPreloadAttach,kAttachSig,sizeof kAttachSig) && Matches(kPreloadDetach,kDetachSig,sizeof kDetachSig) &&
@@ -376,8 +379,12 @@ bool MakePreload(Slot& s,const Map& map) noexcept {
     return out.ptr!=nullptr;
 }
 
+// What the worker's Preloads register with umbra (cull_queue.h): run once the worker is done, dropped when the run is stopped.
+cullqueue::Queue workerCulling;
+
 DWORD WINAPI BuildThread(void* arg) {
     Job* const job=static_cast<Job*>(arg);
+    const cullqueue::Take own(workerCulling);
     alignas(16) unsigned char router[mappacks::kRouterSize]{};
     job->router=mappacks::RouterUp(router);
     if(job->router) {
@@ -393,7 +400,7 @@ SRWLOCK requestLock=SRWLOCK_INIT;
 Request queued;
 std::atomic<bool> pending{false};
 
-enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kRelease,kDrain,kSettleMemory,kShoot,
+enum class Phase : std::uint8_t { kIdle,kScene,kBegin,kPack,kBuild,kWorker,kPlace,kSettle,kDamage,kDelete,kExpire,kUndraw,kRelease,kDrain,kSettleMemory,kShoot,
                                   kBurst };
 
 // A batch of orientation shots (Request::shot): for each of its slots the survey (kSurveyRowsPerTick rows a tick), then
@@ -424,6 +431,8 @@ struct Run {
     ModelStats stats[2];
     int m=0,round=0;            // the model and round on
     Slot slots[swobj::kMostBuildings];
+    bool culledOut=false;       // kUndraw: the round's Preloads out of the culling, at this fence count
+    std::uint64_t undrawAt=0;
     int next=0;                 // the slot the game thread is at (build / place)
     unsigned char* block=nullptr;
     Job job;
@@ -569,6 +578,7 @@ void Stop(const char* why) noexcept {
     if(run.worker) {
         WaitForSingleObject(run.worker,INFINITE);
         CloseHandle(run.worker);
+        cullqueue::Drop(workerCulling);
     }
     run.worker=nullptr;
     DropHeld();
@@ -1275,6 +1285,7 @@ void WorkerStep() noexcept {
     WaitForSingleObject(run.worker,INFINITE);
     CloseHandle(run.worker);
     run.worker=nullptr;
+    cullqueue::Run(workerCulling);
     if(!run.job.router){Stop("the worker's Havok memory router could not be set up");return;}
     DropHeld();
     LogBuilt("worker");
@@ -1483,6 +1494,7 @@ void Verdict() noexcept {
     Log("%s",l.text);
 }
 
+void UndrawStep() noexcept;
 void ExpireStep() noexcept {
     RoundStats& st=Stats();
     int expired=0,placed=0;
@@ -1503,7 +1515,27 @@ void ExpireStep() noexcept {
           expired,placed,static_cast<unsigned long long>(GameMs()-run.since),umbra,r.down,st.ownLeft,LiveBodies()-st.bodies0);
     AddState(l);
     Log("%s",l.text);
-    // The Preloads released (their objects are gone: nothing reads them any more), then their fragments.
+    run.culledOut=false;
+    run.phase=Phase::kUndraw;
+    UndrawStep();
+}
+
+// The Preloads out of the culling (a slot whose object was never made is still in it from its build), and once the draw
+// that may be running has passed the frame ends' fences (streamworld_props_logic.h RetireQueue), released, then their
+// fragments.
+void UndrawStep() noexcept {
+    std::uint64_t fences=0;
+    if(!RenderFencesPassed(fences)){Stop("the render fence wait is not in (frame_pacing.cpp): the Preloads cannot wait out the draw");return;}
+    if(!run.culledOut) {
+        if(!mapspawn::CullingSettled(run.map.mgr))return;
+        for(int i=0;i<run.req.n;++i)
+            if(!(run.slots[i].object.ctrl && Alive(run.slots[i].object.ctrl)))mapspawn::LeaveCulling(run.slots[i].preload.ptr);
+        run.culledOut=true;
+        run.undrawAt=fences;
+        return;
+    }
+    if(!swprops::RetireDue(run.undrawAt,fences))return;
+    RoundStats& st=Stats();
     const long liveBefore=LiveBodies();
     int released=0,kept=0;
     for(int i=0;i<run.req.n;++i) {
@@ -1604,6 +1636,7 @@ void StreamWorldObjectsTick() noexcept {
     case Phase::kDamage: DamageStep();break;
     case Phase::kDelete: DeleteStep();break;
     case Phase::kExpire: ExpireStep();break;
+    case Phase::kUndraw: UndrawStep();break;
     case Phase::kRelease: ReleaseStep();break;
     case Phase::kDrain: DrainStep();break;
     case Phase::kSettleMemory: MemoryWaitStep();break;
@@ -1612,6 +1645,7 @@ void StreamWorldObjectsTick() noexcept {
     default: break;
     }
     run.inCall=nullptr;
+    mappacks::MeasureHeap(run.phase!=Phase::kIdle);
 }
 
 void ResetStreamWorldObjects() noexcept {
@@ -1622,6 +1656,7 @@ void ResetStreamWorldObjects() noexcept {
         WaitForSingleObject(run.worker,INFINITE);
         CloseHandle(run.worker);
         run.worker=nullptr;
+        cullqueue::Drop(workerCulling);
     }
     // What is still out belongs to the ended map's scene now (Stop's note); a new run starts clean. The preflight's held
     // resources too: their cache may be gone with the map, so they are not let go into it.
@@ -1635,6 +1670,7 @@ void ResetStreamWorldObjects() noexcept {
     run.drain=-1;
     run.block=nullptr;
     run.phase=Phase::kIdle;
+    mappacks::MeasureHeap(false);
 }
 }  // namespace crew
 

@@ -18,7 +18,7 @@
 namespace crew::swwalk {
 namespace {
 constexpr ULONGLONG kMostMs=90000;      // a walker that has not arrived by then did not
-constexpr double kArrived=4.0;          // m from its goal (the order's own stand radius is less)
+constexpr double kArriveSlack=1.0;      // m past the order's reach: the frame it turned to a guard, and its first steps as one
 constexpr float kMostStep=8.0f;         // m between the two ends' heights: more is a cliff, not the prop
 constexpr int kMostPoints=64;
 struct Walker {
@@ -76,7 +76,7 @@ void Step(Walker& w,ULONGLONG ms) noexcept {
     const Point at{pos[0],pos[2]};
     Judge(w,at,at,false);
     w.left=std::hypot(at.x-w.goal[0],at.z-w.goal[2]);
-    if(w.left<=kArrived){w.arrived=true;w.doneAt=ms;return;}
+    if(w.left<=static_cast<double>(NpcOrderReach())+kArriveSlack){w.arrived=true;w.doneAt=ms;return;}
     float path[kMostPoints*3];
     bool navmesh=false;
     const int n=NpcPathPoints(h,path,kMostPoints,&navmesh);
@@ -107,7 +107,7 @@ bool Start(std::vector<Prop> all,int crossings) noexcept {
         std::vector<Outline> outlines;
         for(const Prop& q:props)outlines.push_back(q.outline);
         // More than asked: one whose ends the ground refuses is passed over.
-        const std::vector<Crossing> plan=Plan(outlines,{p[0],p[2]},crossings*8);
+        const std::vector<Crossing> plan=Plan(outlines,{p[0],p[2]},crossings*8,static_cast<double>(NpcOrderReach()));
         planned=plan.size();
         int made=0;
         for(const Crossing& c:plan) {
