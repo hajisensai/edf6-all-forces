@@ -326,6 +326,85 @@ def aligned(mac, wide=False):
     return found == expect.keys()
 
 
+def surface(field):
+    """World triangles of the field's solid ground: what lies under them is buried."""
+    import numpy as np
+    return np.concatenate([field.models[pl.model].collision.astype('f8') + np.asarray(pl.pos) for pl in field.placements])
+
+
+def buried(tris, x, y, z):
+    """Which of the points (x, y, z) have one of the triangles above them."""
+    import numpy as np
+    out = np.zeros(len(x), bool)
+    if not len(x):
+        return out
+    low, high = tris.min(axis=1), tris.max(axis=1)
+    near_by = ((low[:, 0] <= x.max()) & (high[:, 0] >= x.min()) & (low[:, 2] <= z.max()) & (high[:, 2] >= z.min())
+               & (high[:, 1] > y.min()))
+    for a, b, c in tris[near_by]:
+        at = np.flatnonzero((x >= min(a[0], b[0], c[0])) & (x <= max(a[0], b[0], c[0]))
+                            & (z >= min(a[2], b[2], c[2])) & (z <= max(a[2], b[2], c[2])))
+        det = (b[0]-a[0])*(c[2]-a[2]) - (c[0]-a[0])*(b[2]-a[2])
+        if not len(at) or abs(det) < 1e-9:    # a wall covers nothing
+            continue
+        u = ((x[at]-a[0])*(c[2]-a[2]) - (c[0]-a[0])*(z[at]-a[2])) / det
+        v = ((b[0]-a[0])*(z[at]-a[2]) - (x[at]-a[0])*(b[2]-a[2])) / det
+        top = a[1] + u*(b[1]-a[1]) + v*(c[1]-a[1])
+        out[at[(u >= 0) & (v >= 0) & (u+v <= 1) & (top > y[at])]] = True
+    return out
+
+
+def clear_plants(scene, plain, tris):
+    """Empty the plant cells the airfield buries. The field stands 16 m over the grassland: the plain's 20-35 m trees
+    under it stuck out of the runway as cut-off crowns, and kept their trunks' collision there. Only a ground piece the
+    map owns alone may change; the plants' heights in the mapo go with the cells."""
+    import struct
+    import bigmap
+    import fmex
+    import numpy as np
+    mac = bigmap.Marc.parse(scene[f'MAP/{plain}.MAC'])
+    mb, raw = bigmap.MapB(mac.get('map.mapb')), bytearray(mac.get('map.mapo'))
+    mo = bigmap.MapO(bytes(raw))
+    names = [mb.def_name(mb.def_index(i)).lower() for i in range(mb.rec_n)]
+    total = {}
+    for i, name in enumerate(names):
+        at = mo.ent_off + i * bigmap.ENT
+        rel = struct.unpack_from('<i', raw, at)[0]
+        if not name.endswith('.fmep') or not rel:
+            continue
+        count, data = struct.unpack_from('<2i', raw, at + rel)
+        if not count:
+            continue
+        pos = mb.pos(i)
+        if any(struct.unpack_from('<3f', mb.record(i), 16)):
+            raise ValueError(f'{name}: a rotated ground piece')
+        heights = np.frombuffer(bytes(raw), '<f4', count, at + rel + data)
+        local = tris - np.array([pos[0], 0., pos[2]])       # the heights are the world's
+        key = f'MAP/{name[:-5].upper()}.FMB'
+        if key not in scene:
+            # A background tile shares its piece; the field must not reach it.
+            half = 1250
+            near_by = ((tris[:, :, 0].max(1) > pos[0]-half) & (tris[:, :, 0].min(1) < pos[0]+half)
+                       & (tris[:, :, 2].max(1) > pos[2]-half) & (tris[:, :, 2].min(1) < pos[2]+half))
+            if near_by.any():
+                raise ValueError(f'{name} at {pos}: the airfield covers a shared ground tile')
+            continue
+        fmb, left, lost = fmex.clear_plants(scene[key], heights, lambda x, y, z: buried(local, x, y, z))
+        if not any(lost.values()):
+            continue
+        if names.count(name) != 1:
+            raise ValueError(f'{name}: plants to clear on a piece placed more than once')
+        scene[key] = fmb
+        raw.extend(bytes(-len(raw) % 16))
+        struct.pack_into('<i', raw, at, len(raw) - at)
+        raw += struct.pack('<2i', len(left), 8) + left.astype('<f4').tobytes()
+        for group, n in lost.items():
+            total[group] = total.get(group, 0) + n
+    mac.put('map.mapo', bytes(raw))
+    scene[f'MAP/{plain}.MAC'] = mac.build()
+    return total
+
+
 def overlay(scene, maps, plain, wide=False):
     import bigmap
     import city_overlay
@@ -381,3 +460,4 @@ def overlay(scene, maps, plain, wide=False):
     problems = city_overlay.check(plain, files, hashes, field.models)
     if problems:
         raise ValueError(problems[:5])
+    return surface(field)

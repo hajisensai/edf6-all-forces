@@ -251,6 +251,42 @@ class CombinedArmsMissionTest(unittest.TestCase):
                    for p, q, r in mesh.collision)
         self.assertEqual(area, (490-230) * (d-c+steel_airfield.OVERRUN))
 
+    def test_airfield_clears_the_plants_it_buries(self) -> None:
+        # Trees under the raised field stuck out of the runway as cut-off crowns (2026-12-21).
+        import struct
+        import fmex
+        import numpy as np
+        kind = np.full((40, 40), 0xFF, np.uint8)
+        kind[::4, ::4] = 0
+        jitter = np.zeros_like(kind)
+        group = fmex.Group('trees', 1.0, (-20.0, -20.0), [], kind, jitter)
+        jitters = np.zeros((fmex.JITTERS, 4), '<f4')
+        table2 = 0x20
+        name = 'trees'.encode('utf-16-le') + b'\0\0'
+        head = 8 + fmex.GROUP
+        cells = head - 8 + len(name)
+        size = kind.size
+        record = struct.pack('<if2I2f4i', head - 8, 1.0, 40, 40, -20.0, -20.0, 0, cells, cells + size, 0)
+        body = struct.pack('<Ii', 1, 8) + record + name + kind.tobytes() + jitter.tobytes()
+        body += bytes(-len(body) % 4)
+        fmb = bytearray(0x20) + body + jitters.tobytes()
+        struct.pack_into('<2I', fmb, 0x14, table2, table2 + len(body))
+        count = int((group.kind != 0xFF).sum())
+        heights = np.arange(count, dtype='<f4') * 0.1 - 5
+        roof = np.array([[[-10., 0., -10.], [10., 0., -10.], [10., 0., 10.]], [[-10., 0., -10.], [10., 0., 10.], [-10., 0., 10.]]])
+        out, left, lost = fmex.clear_plants(bytes(fmb), heights, lambda x, y, z: steel_airfield.buried(roof, x, y, z))
+        row, col = np.nonzero(kind != 0xFF)
+        gone = (abs(col - 20) <= 10) & (abs(row - 20) <= 10) & (heights < 0)
+        self.assertTrue(gone.any() and (~gone).any())
+        self.assertEqual(lost, {'trees': int(gone.sum())})
+        np.testing.assert_array_equal(left, heights[~gone])
+        after = fmex.read_table2(out)[0].kind
+        self.assertEqual(int((after != 0xFF).sum()), len(left))
+        self.assertTrue((after[row[gone], col[gone]] == 0xFF).all())
+        self.assertEqual(len(out), len(fmb))
+        with self.assertRaises(ValueError):
+            fmex.clear_plants(bytes(fmb), heights[:-1], lambda x, y, z: x > 0)
+
     def test_steel_tide_deployment_and_fleet(self) -> None:
         files = steel_tide.compile_battle(lambda x, z: 0.0)
         script = files[ca.SCRIPT].decode('utf-8-sig')

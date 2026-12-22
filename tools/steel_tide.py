@@ -779,7 +779,7 @@ def private_map(game, source: Path, wide=False):
     if not {PLAIN.lower() + suffix for suffix in ('_color.dds', '_normal.dds')} <= layers:
         raise ValueError('Missing colour or normal map for the plain')
     scene[f'MAP/{PLAIN}.RAB'] = mdb.rab_write(rab)
-    steel_airfield.overlay(scene, maps, PLAIN, wide)
+    field = steel_airfield.overlay(scene, maps, PLAIN, wide)
 
     def read_map(leaf):
         if f'MAP/{leaf}' in scene:
@@ -788,6 +788,9 @@ def private_map(game, source: Path, wide=False):
         return local.read_bytes() if local.is_file() else maps.read_stock(leaf)
 
     isolate_ground(scene, read_map, wide)
+    # After the copies: the field's tile must not share its plants with the open grassland's.
+    cleared = steel_airfield.clear_plants(scene, PLAIN, field)
+    print(f'{PLAIN}: plants under the airfield removed: {sum(cleared.values())}')
     # The installed source map may have been produced by an older plugin.
     # Derive destruction data from our own terrain, with this build's schema.
     data, _ = make_destruct_data.build(PLAIN, read_map, make_destruct_data.KIND_MOD,

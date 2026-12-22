@@ -57,6 +57,7 @@ struct CombinedArmsHudSnapshot {
 
 bool InstallCombinedArms() noexcept;
 void ResetCombinedArms() noexcept;
+bool IsCombinedArmsMission() noexcept;  // the mission picked, from before its map loads
 bool SteelTideActive() noexcept;
 void CombinedArmsTick() noexcept;
 bool CombinedArmsHoldsKeys() noexcept;

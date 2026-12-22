@@ -83,6 +83,16 @@ int main() {
         Check(viewclip::FovCullScale(1.35f,0.0f)==1.35f,"fovScale untouched when ViewDistance off");
         cases+=10;
     }
+    // Trees keep their card until it is about a pixel and a half high, never past the view or below the stock distance.
+    {
+        Check(viewclip::TreeCullFar(1000.0f,20.0f,12000.0f)==12000.0f,"tall tree reaches the view distance");
+        Check(viewclip::TreeCullFar(1000.0f,20.0f,3000.0f)==3000.0f,"tall tree stops at the view distance");
+        Check(viewclip::TreeCullFar(400.0f,1.8f,12000.0f)==1.8f*600.0f,"bush reaches by its height");
+        Check(viewclip::TreeCullFar(1000.0f,1.0f,12000.0f)==1000.0f,"never nearer than stock");
+        Check(viewclip::TreeCullFar(1000.0f,20.0f,0.0f)==1000.0f,"ViewDistance off keeps the stock tree distance");
+        Check(viewclip::TreeCullFar(1000.0f,std::numeric_limits<float>::quiet_NaN(),12000.0f)==1000.0f,"bad height keeps stock");
+        cases+=6;
+    }
     std::printf("view_clip_check: %d cases, %d failures\n",cases,failures);
     return failures ? 1 : 0;
 }

@@ -114,10 +114,6 @@ void SetBanner(const wchar_t* text, ULONGLONG durationMs = 4000) noexcept {
     bannerUntilMs = GetTickCount64() + durationMs;
 }
 
-bool IsCombinedArmsMission() noexcept {
-    return GameContentId() == packs::kRange && worldmapui::CurrentMission() == kMissionRow;
-}
-
 void WidenPlainMoveArea() noexcept {
     const float half = wideField ? 10000.0f : forwardField ? 3800.0f : kPlainMoveHalf;
     if (!moveBoxWidened && EnsureMoveArea(half)) {
@@ -571,6 +567,10 @@ void ResetCombinedArms() noexcept {
     AcquireSRWLockExclusive(&hudLock);
     publishedHud = CombinedArmsHudSnapshot{};
     ReleaseSRWLockExclusive(&hudLock);
+}
+
+bool IsCombinedArmsMission() noexcept {
+    return GameContentId() == packs::kRange && worldmapui::CurrentMission() == kMissionRow;
 }
 
 bool SteelTideActive() noexcept { return active && forwardField && deployed; }
