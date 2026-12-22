@@ -9296,6 +9296,7 @@
   },
   "room_view_logic": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-net"
