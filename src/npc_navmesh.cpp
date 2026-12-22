@@ -169,9 +169,17 @@ bool Give(unsigned char* agent,const float* goal,float* steer) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
     return true;
 }
+// The same goal searched for again (SearchAgain): 0xE65A0 marks a search only for a goal that differs from the one it has, so it
+// is given one beside it first. No step of the world runs in between: the agent only ever searches for its own.
+void Search(unsigned char* agent,const float* goal) noexcept {
+    alignas(16) const float beside[4]={goal[0]+0.25f,goal[1],goal[2],0.0f},g[4]={goal[0],goal[1],goal[2],0.0f};
+    __try { setGoal(agent,beside);setGoal(agent,g); } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
 bool Changed(float x,float z,float endX,float endZ) noexcept {
     return navchanges::Affected(x,z,endX,endZ,npc::navigation::Profile{}.radius);
 }
+}  // namespace
+
 const char* PathName(npc::navmesh::Path p) noexcept {
     switch(p) {
     case npc::navmesh::Path::pending: return "pending";
@@ -181,7 +189,7 @@ const char* PathName(npc::navmesh::Path p) noexcept {
     }
     return "none";
 }
-}  // namespace
+
 
 bool Ready() noexcept { return ready; }
 
@@ -288,6 +296,7 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
         Log("NAVMESH %p: stalled %llu ms %s at %.1f m left (%d corners), the grid router walks %llu ms",h,
             static_cast<unsigned long long>(kStallMs),PathName(path),left,n,static_cast<unsigned long long>(kGridMs));
     }
+    if(SearchAgain(t,path,router==Router::grid,ms))Search(agent,t.sent);
     if(Cfg().debug && ms-t.logAt>=5000) {
         t.logAt=ms;
         Log("NAVMESH %p: %s, %d corners, next %d, %.1f m left, steer %.2f %.2f, %s",h,PathName(path),n,k,left,steer[0],

@@ -310,6 +310,21 @@ void Routers() {
     Check(t.gridUntil==500,"a new goal does not end the grid spell (a followed player is given again every few metres)");
 }
 
+void SearchesAgain() {
+    Track t{};
+    const float g[3]={40,0,0};
+    Retarget(t,&t,g,g,1000);
+    Check(!SearchAgain(t,Path::none,true,1000+kSearchAgainMs-1),"the goal just given: its search is on its way");
+    Check(SearchAgain(t,Path::none,true,1000+kSearchAgainMs),"no path answered the goal: searched for again, the goal standing");
+    Check(!SearchAgain(t,Path::none,true,1000+kSearchAgainMs+1),"...not every frame");
+    Check(SearchAgain(t,Path::partial,true,1000+2*kSearchAgainMs),"...nor given up: a path that came short, the grid walking, too");
+    Check(!SearchAgain(t,Path::partial,false,1000+9*kSearchAgainMs),"a partial path being walked is left alone");
+    Check(!SearchAgain(t,Path::reach,true,1000+9*kSearchAgainMs) && !SearchAgain(t,Path::pending,true,1000+9*kSearchAgainMs),
+          "a path that answered, or one on its way, is not searched for again");
+    Retarget(t,&t,g,g,1000+9*kSearchAgainMs);
+    Check(!SearchAgain(t,Path::none,true,1000+9*kSearchAgainMs+1),"a new goal has its own search first");
+}
+
 void SoldierGoalRadii() {
     Check(Close(SoldierGoalRadius(2.0f),kSoldierGoalRadius),
           "stock 2.0 m goal-reached radius is clamped so scripted waypoints advance");
@@ -333,6 +348,7 @@ int main() {
     ChangedCorridors();
     BlockedLegs();
     Routers();
+    SearchesAgain();
     SoldierGoalRadii();
     std::printf("npc_navmesh_logic: %d checks passed\n",checks);
     return 0;

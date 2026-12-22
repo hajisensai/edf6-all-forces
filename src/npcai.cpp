@@ -5018,6 +5018,13 @@ int NpcPathPoints(const void* human,float* out,int most,bool* onNavmesh) noexcep
     }
     return k;
 }
+bool NpcRouteOf(const void* human,NpcRoute* out) noexcept {
+    const Soldier* const s=FindSoldier(human);
+    if(!s || !out)return false;
+    const npc::navmesh::Track& t=s->navmeshWalk;
+    *out={t.agent ? navmesh::PathName(t.path) : "unasked",t.changedGround,t.searches};
+    return true;
+}
 // The top of a living member's squad now (the native follow tree, which a guest replicates: the host's hand-over seen
 // there too). False when `member` is dead, gone or another object at its address.
 bool NpcSquadTopOf(const ObjRef& member,ObjRef* top) noexcept {

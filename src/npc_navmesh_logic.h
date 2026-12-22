@@ -252,6 +252,8 @@ inline bool StillBlocked(BlockedLeg& leg,Path path,const float* pos,const Corner
     return leg.active;
 }
 
+constexpr std::uint64_t kSearchAgainMs=2000;   // ms between two searches for a goal no path answered
+
 // One soldier's navmesh walk (kept in its entry, value-initialised).
 struct Track {
     float asked[3];           // the goal the caller asked for when the agent was last given one (GoalMoved)
@@ -268,6 +270,8 @@ struct Track {
     std::uint64_t gridUntil;  // ms: the grid router walks until then: a stall's spell (GridUntil)
     std::uint64_t hullAt;     // ms of the last vehicle check of the path ahead
     std::uint64_t blockedAt;  // ms a vehicle's body last blocked the path ahead (0 never): GridUntil
+    std::uint64_t searchedAt; // ms the agent was last made to search again for the same goal (SearchAgain)
+    int searches;             // ...how often
     std::uint64_t logAt;      // ms of its last debug line
     bool changedGround;       // a damaged corridor is being walked on the live grid
     bool usedLast;            // the navmesh walked it last time: a switch to the grid starts its route afresh
@@ -294,6 +298,17 @@ inline Path Judge(Track& t,const Corner* c,int n,std::uint64_t ms) noexcept {
     const Path p=Classify(c,n,t.sent,t.prior,t.hasPrior,waited);
     if(p==Path::reach)t.answered=true;
     return p;
+}
+// Whether the agent is to search again for the goal it has. It searches once for a goal (0xE65A0 marks it only when the goal
+// changes): one that failed, or came short because the walker stood somewhere else then, stays its answer for as long as the
+// goal stands, and the grid router has the walk for good. Only while the grid walks (a navmesh walk is not disturbed), and not
+// for a goal already given a moment ago.
+inline bool SearchAgain(Track& t,Path path,bool onGrid,std::uint64_t ms) noexcept {
+    if(!onGrid || (path!=Path::none && path!=Path::partial))return false;
+    const std::uint64_t last=t.searchedAt>t.sentMs ? t.searchedAt : t.sentMs;
+    if(ms<last || ms-last<kSearchAgainMs)return false;
+    t.searchedAt=ms;++t.searches;
+    return true;
 }
 // The path ahead checked (BlockedCorner >= 0: `blocked`): the grid router walks round while a vehicle's body blocks it
 // and until it has been clear kDetourHold, the navmesh again after. By what the check sees, not a set time: a vehicle
