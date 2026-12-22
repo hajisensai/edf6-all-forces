@@ -219,6 +219,8 @@ int main(int argc,char** argv) {
         Check(voice[0x30]==2 && fade>0.0f && !handle[0] && !handle[1] && control.strong==1,"7A8CD0 fades the voice and lets the handle go");
         reinterpret_cast<void(__fastcall*)(void*,int)>(image+0x7A8CD0)(handle,16);
         Check(control.strong==1,"stopping it again (dead, then deleted) does nothing");
+        // the gatling's spin loop is started only when none plays: a handle with no voice does not
+        Check(!reinterpret_cast<bool(__fastcall*)(const void*)>(image+0x7A8A20)(handle),"7A8A20: an empty handle does not play");
         Check(object_net::Register(hector::kSwayMagic,&SwayReceived) && object_net::ChainClass(s.id),"its receive slot chained");
         Object hector(2);
         Put<void*>(hector.bytes,0x120,image+s.table);

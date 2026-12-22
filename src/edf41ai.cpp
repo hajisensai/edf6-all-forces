@@ -203,7 +203,9 @@ struct Entry {
         int flashLife=0;                 // frames
         std::uint32_t left=0;            // the battery's shots left at the last frame (a drop is a shot)
         std::uint32_t shots=0;
-        bool loop=false;                 // its battery holds a looping fire sound (LoopFireSound)
+        bool loop=false;                 // its battery holds a looping fire sound (FireSound)
+        bool charging=false;             // the cannon's charge state at the last frame (its sound plays once, as it begins)
+        wchar_t chargeSe[32]{},spinSe[32]{};   // 4.1's presets the plugin plays itself ('' none): the cannons' charge, the 401 gatling's spin
     } fx[hector::kArms];
     bool fxRead=false;
     // the weapon objects (SGO edf41_hector_weapons; Weapons below): each arm's weapon SGO, the arms that hold a shield, the objects
@@ -522,14 +524,19 @@ const char* BatteryOf(const void* owner,int i) noexcept {
     return battery && Readable(battery,kBatteryChargeAt+4) ? battery : nullptr;
 }
 
-// The gatlings' fire sound. 4.1 plays one unbounded loop when the weapon enters its firing state and stops it when it leaves (EDF41.exe
-// 0x228F70 / 0x2265A0: started on enter into the weapon's own handle, 0x2291D2 stopped on exit). EDF6's battery does the same with a
-// looping fire.se, but only by an EDF6 SEPRESET name and EDF6 has none for this cue, so its preset is filled here from 4.1's entry
-// (the object's edf41_se). Battery states are every machine's own, so no message is needed online.
-void LoopFireSound(void* self,int i,const Handle& loops,Entry::ArmFx& f) noexcept {
-    const Handle n=At(loops,i);
-    const wchar_t* name=reinterpret_cast<const wchar_t*(__fastcall*)(const Handle*)>(image+kNodeText)(&n);
-    if(!name || !*name)return;
+// A name node's text into `out` ('' when it has none).
+template<std::size_t N> void NameOf(const Handle& n,wchar_t (&out)[N]) noexcept {
+    const wchar_t* text=reinterpret_cast<const wchar_t*(__fastcall*)(const Handle*)>(image+kNodeText)(&n);
+    if(text)wcsncpy_s(out,text,_TRUNCATE);
+}
+
+// The arm's own fire sound. 4.1's gatlings play one unbounded loop when the weapon enters its firing state and stop it when it leaves
+// (EDF41.exe 0x228F70 / 0x2265A0: started on enter into the weapon's own handle, 0x2291D2 stopped on exit); the cannons (0x225C7E,
+// 0x227EAA) and launchers (0x227291; tools/make_edf41_objects.py HECTOR_SE on the 401's) play theirs with each shot and keep no handle. EDF6's battery does both (fire.se, is_loop), but
+// only by an EDF6 SEPRESET name and EDF6 has none for these cues, so its preset is filled here from 4.1's entry (the object's
+// edf41_se). Battery states are every machine's own, so no message is needed online.
+void FireSound(void* self,int i,const wchar_t* name,bool loop,Entry::ArmFx& f) noexcept {
+    if(!*name)return;
     for(const Print& p:kLoopPrints)
         if(!Readable(image+p.rva,sizeof(p.bytes)) || std::memcmp(image+p.rva,p.bytes,sizeof(p.bytes))!=0)return;
     char* battery=const_cast<char*>(BatteryOf(self,i));
@@ -537,9 +544,9 @@ void LoopFireSound(void* self,int i,const Handle& loops,Entry::ArmFx& f) noexcep
         Log("EDF41AI hector %p arm %d: no fire sound %ls",self,i,name);
         return;
     }
-    battery[kBatteryFireLoopsAt]=1;
+    battery[kBatteryFireLoopsAt]=loop ? 1 : 0;
     battery[kBatteryFireLoopsAt+1]=0;
-    f.loop=true;
+    f.loop=loop;
 }
 // The looping fire sounds of a Hector that will fire no more. A SoundHandle destroyed does not stop its voice (docs/sound-re.md) and
 // the battery's destruction does not either: a Hector deleted while it fires would leave the loop playing for good.
@@ -565,10 +572,18 @@ void ReadFx(void* self,Entry& e) noexcept {
     const Handle root{static_cast<char*>(self)+kTreeAt,0,0};
     Handle key{},fx{};
     if(!Child(root,L"edf41_hector",key) || !Child(key,L"fx",fx) || CountOf(fx)!=hector::kArms)return;
-    Handle loops{};
-    const bool sounds=AnimReady() && Child(key,L"loop",loops) && CountOf(loops)==hector::kArms;
+    Handle se{};   // per arm [fire, loops, charge, spin]
+    const bool sounds=AnimReady() && Child(key,L"se",se) && CountOf(se)==hector::kArms;
     for(int i=0;i<hector::kArms;++i) {
-        if(sounds)LoopFireSound(self,i,loops,e.fx[i]);
+        const Handle arm=sounds ? At(se,i) : Handle{};
+        if(sounds && CountOf(arm)==4) {
+            wchar_t fire[32]{};
+            const Handle loops=At(arm,1);
+            NameOf(At(arm,0),fire);
+            NameOf(At(arm,2),e.fx[i].chargeSe);
+            NameOf(At(arm,3),e.fx[i].spinSe);
+            FireSound(self,i,fire,reinterpret_cast<NodeFloatFn>(image+kNodeFloat)(&loops)!=0.0f,e.fx[i]);
+        }
         float v[7];
         if(!Floats(At(fx,i),v,7))continue;
         Entry::ArmFx& f=e.fx[i];
@@ -577,7 +592,8 @@ void ReadFx(void* self,Entry& e) noexcept {
         f.flashLife=static_cast<int>(v[6]);
         if(const char* b=BatteryOf(self,i))f.left=*reinterpret_cast<const std::uint32_t*>(b+kBatteryLeftAt);
     }
-    Log("EDF41AI hector %p fire loops: %d %d",self,e.fx[0].loop ? 1 : 0,e.fx[1].loop ? 1 : 0);
+    Log("EDF41AI hector %p sounds: fire loops %d %d, charge '%ls' '%ls', spin '%ls' '%ls'",self,e.fx[0].loop ? 1 : 0,e.fx[1].loop ? 1 : 0,
+        e.fx[0].chargeSe,e.fx[1].chargeSe,e.fx[0].spinSe,e.fx[1].spinSe);
     Log("EDF41AI hector %p fx: arm 0 kind %d glow %.0f muzzle %.1f flash %d, arm 1 kind %d glow %.0f muzzle %.1f flash %d",self,
         e.fx[0].kind,e.fx[0].glow,e.fx[0].z,e.fx[0].flashLife,e.fx[1].kind,e.fx[1].glow,e.fx[1].z,e.fx[1].flashLife);
 }
@@ -600,12 +616,15 @@ void Effects(void* self,Entry& e) noexcept {
         const std::uint32_t left=*reinterpret_cast<const std::uint32_t*>(battery+kBatteryLeftAt);
         const bool shot=left<f.left;
         f.left=left;
-        const bool ball=f.kind==1 && charge>0 && static_cast<float>(charge)<=f.glow;
+        const bool ball=f.kind==1 && charge>0 && static_cast<float>(charge)<=f.glow;   // 4.1's charge state (301 0x2259A0, 401 0x227DD0)
+        const bool begins=ball && !f.charging;
+        f.charging=ball;
         if(!shot && !ball)continue;
         const float* m=reinterpret_cast<const float*>(recs+static_cast<std::size_t>(e.arm[i])*kBoneSize+kBoneWorldAt);
         if(!Finite16(m))continue;
         const float at[3]={m[12]+m[8]*f.z,m[13]+m[9]*f.z,m[14]+m[10]*f.z};
         const float colour[4]={f.rgb[0]*kBright,f.rgb[1]*kBright,f.rgb[2]*kBright,1.0f};
+        if(begins && f.chargeSe[0])edf41c::PlaySe(self,f.chargeSe,at);   // 4.1 plays it as the state is entered and keeps no handle
         const int dev=Cfg().edf41HectorFxDev;   // development: a part of the look left out (the whiteout A/B)
         const auto trace=[&](const char* part,float size,int life) noexcept {   // development (dev 16): every effect made
             if(!(dev&16))return;
@@ -676,7 +695,9 @@ struct WeaponRec {
     std::vector<float> clip[3];
     hector::OpenClose oc;
     hector::Barrels roll;
+    edf41c::SoundHandle spin;                    // the 401 gatling's drive, an unbounded loop (Spin)
 };
+constexpr int kSpinFade=15;                      // 4.1 fades it over 0.25 s (0x228CF7)
 std::mutex weaponLock;
 std::unordered_map<const void*,WeaponRec> weapons;
 edf41c::Clone weaponClone{"EventAnimationObject (Hector41_Weapon / Hector401_Shield)",edf41c::kEaoVtable,45,edf41c::kEaoSlots,{},{},{}};
@@ -748,11 +769,23 @@ void WeaponPose(WeaponRec& r,char* obj,bool attacking) noexcept {
     }
 }
 
+// The 401 gatling's drive sound (EDF41.exe 0x228CC9..0x228DB4, every frame): none while the barrels turn at their idle speed 1 (4.1
+// plays it above 1.01), a loop that follows the weapon once they have been spun up, for good (hector::Barrels), pitched
+// (speed - 1) * 0.25 = 1 at speed 5, the preset's own pitch. The Hector's death ends it, and the weapon's destructor: a handle
+// destroyed does not stop its voice. `hector`'s SGO holds the preset. Call with weaponLock held.
+void Spin(WeaponRec& r,const void* hector,const wchar_t* name,const float* at,bool dead) noexcept {
+    if(!*name)return;
+    if(dead || !r.roll.fired)edf41c::StopSound(r.spin,kSpinFade);
+    else if(edf41c::SoundPlaying(r.spin))edf41c::MoveSound(r.spin,at);
+    else edf41c::PlaySe(hector,name,at,&r.spin);
+}
+
 std::uint64_t __fastcall WeaponDtor(void* self,unsigned flags) {
     {
         std::lock_guard<std::mutex> hold(weaponLock);
         const auto it=weapons.find(self);
         if(it!=weapons.end()) {
+            edf41c::StopSound(it->second.spin,kSpinFade);
             edf41c::MaterialAnimsFree(it->second.mat);   // before the model it is bound to goes
             it->second.owner.Reset();
             weapons.erase(it);
@@ -803,7 +836,10 @@ void CreateShield(void* info) noexcept { MakeWeapon(info,true); }
 // a weapon destroyed later only drops its record).
 void ShutdownWeapons() noexcept {
     std::lock_guard<std::mutex> hold(weaponLock);
-    for(auto& kv:weapons)edf41c::MaterialAnimsFree(kv.second.mat);
+    for(auto& kv:weapons) {
+        edf41c::StopSound(kv.second.spin,0);
+        edf41c::MaterialAnimsFree(kv.second.mat);
+    }
 }
 
 // Each arm's weapon SGO and the shield arms of edf41_hector_weapons ({sgo: [arms_l's, arms_r's], shield: [entry...]}). A Hector
@@ -905,6 +941,7 @@ void Weapons(void* self,Entry& e) noexcept {
                     Log("EDF41AI hector %p arm %d: weapon %p ragdoll out of the world (%s)",self,i,obj,r.shield ? "its Hector died" : "a gun");
                 }
                 WeaponPose(r,obj,attacking);
+                Spin(r,self,e.fx[i].spinSe,m+12,dead);
             }
         }
         edf41c::ModelMatrix(obj,m);

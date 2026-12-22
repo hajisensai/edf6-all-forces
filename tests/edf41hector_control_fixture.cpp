@@ -47,8 +47,18 @@ ULONGLONG crew::GetTickCount64() noexcept {return fixture::fakeClock;}
 namespace edf {
 bool Readable(const void* value,std::size_t,bool) noexcept {return value!=nullptr;}
 bool RedirectCall(unsigned char*,void*,void*,bool& changed,edf::Claim,const char*) noexcept {changed=true;return true;}
+bool ChainVtableSlot(void**,void*,void**,const char*) noexcept {return false;}
+}
+// the sway's message (tests/edf41net_native_test.cpp has the real transport): offline here
+namespace crew::object_net {
+bool Install() noexcept {return false;}
+bool Register(std::uint32_t,Handler) noexcept {return false;}
+bool ChainClass(Class) noexcept {return false;}
+bool Stamp(void*,std::size_t) noexcept {return false;}
+bool Send(unsigned char*,const void*,std::size_t) noexcept {fixture::Check(false,"nothing is sent offline");return false;}
 }
 namespace crew {
+bool InSession() noexcept {return false;}
 unsigned char* image=nullptr;const Config& Cfg() noexcept{return fixture::config;}void Log(const char*,...) noexcept {}
 bool EnemyControlTargetActive(const void* object) noexcept {return fixture::active && object==fixture::object;}
 bool EnemyControlWeaponAim(const void* object,float* out) noexcept {
@@ -59,6 +69,15 @@ bool EnemyControlWeaponAim(const void* object,float* out) noexcept {
 namespace crew::edf41c {
 int BoneIndex(void*,const wchar_t*) noexcept {return -1;}
 int glows=0,flashes=0;
+// the sounds: a voice per handle that plays until it is stopped, the last preset asked for
+int voice=0,plays=0,stops=0,follows=0;const wchar_t* lastSe=nullptr;const void* lastTable=nullptr;
+bool PlaySe(const void* from,const wchar_t* name,const float*,SoundHandle* handle) noexcept {
+ ++plays;lastTable=from;lastSe=name;if(handle)handle->instance=&voice;return true;
+}
+bool SoundPlaying(const SoundHandle& handle) noexcept {return handle.instance!=nullptr;}
+void MoveSound(SoundHandle&,const float*) noexcept {++follows;}
+void StopSound(SoundHandle& handle,int) noexcept {if(handle.instance)++stops;handle=SoundHandle{};}
+bool FillSePreset(unsigned char*,const void*,const wchar_t*) noexcept {fixture::Check(false,"no sound without its key");return false;}
 bool GlowParticle(const float*,int,float,const float*,const wchar_t* name) noexcept {
  if(std::wcscmp(name,L"Particle3_k.dds")==0)++glows;
  if(std::wcscmp(name,L"マズルフラッシュ01.dds")==0)++flashes;
@@ -143,7 +162,10 @@ int main(){
   *reinterpret_cast<unsigned char**>(gun[0])=battery;
   *reinterpret_cast<int*>(battery+kBatteryChargeAt)=1;
   *reinterpret_cast<unsigned*>(battery+kBatteryLeftAt)=1;
-  Effects(object,visual);
+  wcscpy_s(fx.chargeSe,L"charge");
+  Effects(object,visual);Effects(object,visual);
+  Check(edf41c::plays==1 && edf41c::lastTable==object && std::wcscmp(edf41c::lastSe,L"charge")==0,"the charge sound plays once as the charge state begins, from the Hector's own table");
+  edf41c::glows=1;
   *reinterpret_cast<int*>(battery+kBatteryChargeAt)=0;
   *reinterpret_cast<unsigned*>(battery+kBatteryLeftAt)=0;
   Effects(object,visual);
@@ -151,6 +173,24 @@ int main(){
   Effects(object,visual);
   Check(edf41c::glows==1 && edf41c::flashes==2,"charge and both flashes use additive cards");
   *reinterpret_cast<unsigned char**>(gun[0])=nullptr;
+ }
+ {
+  // the 401 gatling's drive sound: silent until spun up, one voice that follows, ended by the Hector's death and by the
+  // weapon's destructor
+  edf41c::plays=0;const float at[3]={1,2,3};
+  WeaponRec& r=weapons[ghost];
+  Spin(r,object,L"spin",at,false);Check(edf41c::plays==0,"idle barrels are silent");
+  r.roll.fired=true;
+  Spin(r,object,L"",at,false);Check(edf41c::plays==0,"a weapon without a spin preset is silent");
+  Spin(r,object,L"spin",at,false);Spin(r,object,L"spin",at,false);Spin(r,object,L"spin",at,false);
+  Check(edf41c::plays==1 && edf41c::follows==2 && std::wcscmp(edf41c::lastSe,L"spin")==0,"spun up: one voice, then it follows the weapon");
+  Spin(r,object,L"spin",at,true);Spin(r,object,L"spin",at,true);
+  Check(edf41c::stops==1 && edf41c::plays==1 && !r.spin.instance,"the Hector's death stops it once and it stays stopped");
+  Spin(r,object,L"spin",at,false);
+  weaponClone.orig[edf41c::kSlotDtor]=reinterpret_cast<void*>(&fixture::Base);
+  WeaponDtor(ghost,0);
+  Check(edf41c::plays==2 && edf41c::stops==2 && weapons.count(ghost)==0 && bases==2,"a weapon destroyed while its barrels turn stops the voice before its record goes");
+  bases=1;
  }
  entry->weaponsRead=false;entry->bonesTried=true;entry->arm[1]=0;
  animState=1;active=false;entry->pickTick=entry->tick;entry->pickMask=hector::kArmLeft|hector::kArmRight;const int fired=starts;

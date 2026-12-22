@@ -15220,7 +15220,8 @@ def edf41_hector_alias() -> None:
     for c in top['gun_control']:
         battery = c['gun_battery']
         assert 'effect_arc' not in battery and 'effect' not in battery['charge'] and 'effect' not in battery['fire'], battery
-        assert 'se' in battery['charge'], 'a cannon keeps its charge sound'
+        assert 'se' not in battery['charge'] and 'se' not in battery['fire'], battery   # nor its sounds: the plugin plays 4.1's
+    assert top['edf41_hector']['se'] == [['ヘクトルキャノン発射', 0.0, 'ヘクトルキャノンチャージ', '']] * 2
     fx = top['edf41_hector']['fx']
     assert [f[:2] for f in fx] == [[1.0, 180.0]] * 2, fx
     assert all(max(f[3:6]) == 1.0 and f[5] == 1.0 and f[6] == 10.0 for f in fx), fx   # 4.1's blue flash, 10 frames
@@ -15557,6 +15558,15 @@ def edf41_hector_guns() -> None:
         elif isinstance(value, dsgo.Blob):
             evaluate(value, 1.0)
 
+    hector_se = {   # 4.1's SEPRESET: cue, volume, pitch, the three distances
+        'ヘクトルキャノン発射': ('en_Hector_weaponCannon_shot', 0.8913, 1.0, 1.0, 75.0, 50.0),
+        'ヘクトルカノン発射': ('en_Hector_weaponCannon_shot', 0.8913, 1.0, 1.0, 75.0, 50.0),
+        'ヘクトルキャノンチャージ': ('en_Hector301_cannon_charge', 0.7943, 1.0, 1.0, 75.0, 50.0),
+        'ヘクトルビーム発射': ('en_Hector301_beamShot', 0.7943, 2.0, 1.0, 50.0, 50.0),
+        'ヘクトルマシンガン': ('en_Hector_weaponGatling_fire', 0.7079, 1.0, 1.0, 50.0, 50.0),
+        'ヘクトルガトリング発射': ('en_Hector_weaponGatling_fire', 0.7079, 1.0, 1.0, 50.0, 50.0),
+        'ヘクトルガトリング駆動': ('en_Hector_weaponGatlingDrive', 0.5, 1.0, 1.0, 20.0, 50.0),
+    }
     # 21: the 20 the story's missions name and HECTOR401SS (shields on both arms; the story's M202 and DLC pack 1's M203)
     assert len(m.HECTOR_VARIANTS) == 21 and all(r in m.ROOTS and r in m.ALIASES for r in m.HECTOR_VARIANTS)
     for name, (gen, left, right, _missions) in m.HECTOR_VARIANTS.items():
@@ -15583,21 +15593,25 @@ def edf41_hector_guns() -> None:
         assert key.get('ranges').items == [reach[(gen, left)], reach[(gen, right)]], name
         assert key.get('same_weapon') == (1.0 if left == right else 0.0), name
         assert key.get('ai').items == [720.0, 1440.0, 540.0, 720.0, 150.0, 20.0, 80.0], name
-        # the gatlings' looping fire sound, 4.1's own entry (4.1's SEPRESET: one unbounded cue for both), and no EDF6 beam under it
-        loops = [m.HECTOR_FIRE_LOOP.get(m.HECTOR_WEAPONS[(gen, x)].cls, '') for x in (left, right)]
-        assert key.get('loop').items == loops and [bool(x) for x in loops] == [left == 'G', right == 'G'], name
-        se = {e.items[0]: e.items[1:] for e in top.get('edf41_se').items} if any(loops) else {}
-        assert set(se) == {x for x in loops if x} and ('edf41_se' in top.names.values()) == any(loops), name
-        for cue, *rest in se.values():
-            assert cue == 'en_Hector_weaponGatling_fire', name
-            assert all(abs(x - y) < 1e-6 for x, y in zip(rest, [0.7079, 1.0, 1.0, 50.0, 50.0], strict=True)), (name, rest)
+        # the weapons' sounds, 4.1's own names (only the gatlings loop) and entries (4.1's SEPRESET), and no EDF6 beam under them
+        sounds = [m.HECTOR_SE[m.HECTOR_WEAPONS[(gen, x)].cls] for x in (left, right)]
+        assert [e.items for e in key.get('se').items] == [[s.fire, float(s.loops), s.charge, s.spin] for s in sounds], name
+        for s, letter in zip(sounds, (left, right), strict=True):
+            assert (bool(s.fire), s.loops, bool(s.charge), bool(s.spin)) == \
+                (letter != 'S', letter == 'G', letter == 'C', letter == 'G' and gen == '401'), (name, letter)
+        se = {e.items[0]: e.items[1:] for e in top.get('edf41_se').items} if left + right != 'SS' else {}
+        assert set(se) == {x for s in sounds for x in (s.fire, s.charge, s.spin) if x}, name
+        assert ('edf41_se' in top.names.values()) == bool(se), name
+        for preset, (cue, *rest) in se.items():
+            want_cue, *numbers = hector_se[preset]
+            assert cue == want_cue and all(abs(x - y) < 1e-6 for x, y in zip(rest, numbers, strict=True)), (name, preset, cue, rest)
         assert top.get('resource').items, name                     # the weapon objects, preloaded (edf41_hector_weapons)
         for entry, letter in zip(entries, (left, right)):
             w = m.HECTOR_WEAPONS[(gen, letter)]
             battery = entry.get('gun_battery')
             bullet, fire = battery.get('bullet'), battery.get('fire')
             check_expressions(bullet)
-            assert ('se' in fire.names.values()) == (letter != 'G'), (name, letter)
+            assert 'se' not in fire.names.values() and 'se' not in battery.get('charge').names.values(), (name, letter)
             if w.bullet != 'plasma':
                 assert bullet.get('custom_range') == reach[(gen, letter)], (name, letter)
             # 4.1's charge (EDF41.exe 0x225A7A / 0x227E2E): the 301 cannon 3 s, the 401 cannon open 60 + 5 s, the 401
