@@ -3408,6 +3408,17 @@ void StreamWorldSceneOver() noexcept {
     ReleaseSRWLockExclusive(&lock);
 }
 
+bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    bool ok=phase==Phase::kLive && placeBase.empty() && WideWorld() && OnlineHostOnly() && StreamWorldShiftReady();
+    if(ok && ask) {
+        const sw::OriginEpoch next{originEpoch+1,x,z};
+        ok=!shiftDue && sw::ValidOrigin(next) && room.Shift(next);
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return ok;
+}
+
 void StreamWorldTick() noexcept {
     if(livePhase.load(std::memory_order_acquire)==0 && !pending.load(std::memory_order_acquire))return;
     const double t0=NowMs();

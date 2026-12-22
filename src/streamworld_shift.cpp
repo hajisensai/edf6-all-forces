@@ -19,6 +19,8 @@
 // fields unconfirmed or not movable; none of them is in the pass criteria).
 #include "streamworld_shift.h"
 #include "streamworld_shift_logic.h"
+#include "creep_probe.h"
+#include "streamworld.h"
 #include "mapbounds.h"
 #include "debug_spawn.h"
 #include "debug_spawn_api.h"
@@ -92,7 +94,7 @@ constexpr ULONGLONG kSettleMs=5000,kFindMs=30000,kSceneMs=60000;
 // The request the export queued (any thread), taken by the tick.
 SRWLOCK requestLock=SRWLOCK_INIT;
 Request queued;
-std::atomic<bool> pending{false};
+std::atomic<bool> pending{false},creepPending{false};   // creepPending: `probe swshift creep`
 
 enum class Phase : std::uint8_t { kIdle,kScene,kFind,kSettle,kShift,kWait };
 struct Run {
@@ -228,11 +230,12 @@ template<class F> void ForEachGameObject(bool vehicles,F&& f) noexcept {
     }
 }
 
-bool TankLive() noexcept {
+bool VehicleLive(const unsigned char* tank) noexcept {
     bool live=false;
-    if(run.tank)ForEachGameObject(true,[&](unsigned char* o,bool is) noexcept { if(is && o==run.tank)live=true; });
+    if(tank)ForEachGameObject(true,[&](unsigned char* o,bool is) noexcept { if(is && o==tank)live=true; });
     return live;
 }
+bool TankLive() noexcept { return VehicleLive(run.tank); }
 
 // Height of `p` over the fixed world under it (MapFixedRay: past moving bodies); NAN with no ground.
 float HeightOver(const float* p) noexcept {
@@ -535,6 +538,12 @@ void Begin() noexcept {
     Log("SWSHIFT start: %d mode(s), d=%.0f m, n=%d, wait %d ms",run.req.modeCount,run.req.d,run.req.n,run.req.waitMs);
 }
 
+int TankRow() noexcept {
+    for(int i=0;i<debugspawn::kEntryCount;++i)
+        if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0)return i;
+    return -1;
+}
+
 void PlaceStep() noexcept {
     if(InSession()){Stop("a session is on (the probe runs alone)");return;}
     unsigned char* const human=PlayerHuman();
@@ -544,9 +553,7 @@ void PlaceStep() noexcept {
     }
     if(!PrintsOk()){Stop(nullptr);return;}
     if(!Holder(0)){Stop("world 0 is not a live hknpWorld");return;}
-    int row=-1;
-    for(int i=0;i<debugspawn::kEntryCount;++i)
-        if(std::strcmp(debugspawn::kEntries[i].id,kTankRow)==0){row=i;break;}
+    const int row=TankRow();
     if(row<0){Stop("the tank row is not in the catalog");return;}
     float p[3];
     std::memcpy(p,human+kPosition,12);
@@ -564,16 +571,23 @@ void PlaceStep() noexcept {
     run.since=GameMs();
 }
 
-void FindStep() noexcept {
+// The vehicle nearest `place` that was not there before the tank was put in; null when none is within kTankFound.
+unsigned char* NewTank(const std::vector<const void*>& before,const float* place,float& bestD) noexcept {
     unsigned char* best=nullptr;
-    float bestD=kTankFound*kTankFound;
+    bestD=kTankFound*kTankFound;
     ForEachGameObject(true,[&](unsigned char* o,bool is) noexcept {
         if(!is)return;
-        for(const void* known:run.before)if(known==o)return;
+        for(const void* known:before)if(known==o)return;
         const float* p=reinterpret_cast<const float*>(o+kPosition);
-        const float dx=p[0]-run.place[0],dz=p[2]-run.place[2],d=dx*dx+dz*dz;
+        const float dx=p[0]-place[0],dz=p[2]-place[2],d=dx*dx+dz*dz;
         if(d<bestD){bestD=d;best=o;}
     });
+    return best;
+}
+
+void FindStep() noexcept {
+    float bestD=0.0f;
+    unsigned char* const best=NewTank(run.before,run.place,bestD);
     if(!best) {
         if(GameMs()-run.since>kFindMs)Stop("the tank did not appear within 30 s");
         return;
@@ -617,7 +631,9 @@ void WaitStep() noexcept {
 
 bool StreamWorldShiftReady() noexcept { return PrintsOk() && Holder(0)!=nullptr; }
 
-bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept {
+// `keepBox`: the worlds' boxes stay round the new origin (the runtime's); false: they go with everything, the move area too (the
+// probe's, on a map whose box is no wider than its ground).
+static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox) noexcept {
     unsigned char* const holders[2]={Holder(0),Holder(1)};
     if(!PrintsOk() || !holders[0])return false;
     alignas(16) const float by[4]={off[0],off[1],off[2],0.0f};
@@ -628,21 +644,23 @@ bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept {
     std::vector<Kept> kept[2];
     std::vector<WorldBox> boxes[2];
     try {
-        for(int w=0;w<2;++w)if(holders[w]){bounds[w]=BoundsOf(holders[w]);KeepInside(holders[w],by,bounds[w],kept[w]);FindWorldBoxes(holders[w],boxes[w]);}
+        for(int w=0;w<2;++w)if(holders[w]){bounds[w]=BoundsOf(holders[w]);if(keepBox)KeepInside(holders[w],by,bounds[w],kept[w]);FindWorldBoxes(holders[w],boxes[w]);}
     } catch(...) { return false; }   // no memory: nothing moved yet
     const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
     Moved m;
     for(int w=0;w<2;++w) {
         if(!holders[w])continue;
         shift(holders[w]+kWriteIface,by);
-        std::memcpy(holders[w]+kBoundsMin,bounds[w].lo,16);   // the box stays round the new origin
-        std::memcpy(holders[w]+kBoundsMax,bounds[w].hi,16);
+        if(keepBox) {
+            std::memcpy(holders[w]+kBoundsMin,bounds[w].lo,16);   // the box stays round the new origin
+            std::memcpy(holders[w]+kBoundsMax,bounds[w].hi,16);
+        }
         PutBack(holders[w],kept[w]);
         m.kept+=static_cast<unsigned>(kept[w].size());
         MoveWorldBoxes(holders[w],by,boxes[w]);
         m.boxes+=static_cast<unsigned>(boxes[w].size());
     }
-    MoveGameSide(by,m,false);
+    MoveGameSide(by,m,!keepBox);
     TellOriginShifted(by);
     if(done) {
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
@@ -651,6 +669,217 @@ bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept {
     return true;
 }
 
+bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept { return MoveEverything(off,done,true); }
+
+// --- the creeping tank probe (creep_probe_logic.h, docs/streamworld-re.md §14.9) ---
+// The car's own fields (0x673A40; docs/streamworld-re.md §14.9): its body's wrapper (+0xF0 the body's id, +0x100 -> +0x58 its world), the
+// wheels (0xE0 each, +0x80 whether the cast met ground), the grounded share, the gear, the spin its step left, the stick, and slot
+// 0x210: a turret under way keeps it from being put to rest.
+namespace {
+constexpr std::size_t kCarBody=0x1698,kWrapperId=0xF0,kWrapperWorld=0x100,kWrapperHolder=0x58,kCarWheels=0x1720,kCarWheelCount=0x1730,kWheelSize=0xE0,
+                      kWheelHit=0x80,kCarTraction=0x182C,kCarGear=0x1B24,kCarSpin=0x1BD0,kCarStick=0x1BE0,kCarTurretSlot=0x210;
+constexpr unsigned kSetLinVel=0x11B18F0;
+constexpr std::uint32_t kBodyActive=8u;
+constexpr int kCreepTanks=2;
+const char* const kCreepName[kCreepTanks]={"level","slope"};
+enum class CreepPhase : std::uint8_t { kIdle,kScene,kFind,kSettle,kMeasure };
+struct CreepRun {
+    CreepPhase phase=CreepPhase::kIdle;
+    ULONGLONG since=0;
+    int tank=0,condition=0;       // tank: the one being put in
+    bool streamed=false;
+    float place[kCreepTanks][3]{};
+    creep::Spot spot[kCreepTanks];
+    bool have[kCreepTanks]{};     // a spot of its kind found
+    std::vector<const void*> before;
+    unsigned char* tanks[kCreepTanks]{};
+    creep::Sum sum[kCreepTanks];
+};
+CreepRun creepRun;
+
+void CreepStop(const char* why) noexcept {
+    if(why)Log("SWCREEP stop: %s",why);
+    creep::off.store(0,std::memory_order_relaxed);
+    creepRun=CreepRun{};
+}
+
+// The nearest level spot and the nearest sloping one round the player, 16 m from each other and from the player at least.
+void CreepSpots(const float* p) noexcept {
+    const auto ground=[](float x,float y,float z) noexcept {
+        const float a[3]={x,y+400.0f,z},b[3]={x,y-400.0f,z};
+        float hit[3];
+        return MapFixedRay(a,b,hit)>=0.0f ? hit[1] : NAN;
+    };
+    float best[kCreepTanks]={INFINITY,INFINITY};
+    const auto look=[&](float x,float z) noexcept {
+        const float d=std::hypot(x-p[0],z-p[2]);
+        if(d<16.0f || d>=std::fmax(best[0],best[1]))return;
+        const float y=ground(x,p[1],z);
+        const creep::Spot s=creep::SpotOf(y,ground(x+creep::kArm,p[1],z),ground(x-creep::kArm,p[1],z),ground(x,p[1],z+creep::kArm),ground(x,p[1],z-creep::kArm));
+        const int k=creep::Level(s) ? 0 : creep::Slope(s) ? 1 : -1;
+        if(k<0 || d>=best[k])return;
+        const int o=1-k;
+        if(creepRun.have[o] && std::hypot(x-creepRun.place[o][0],z-creepRun.place[o][2])<16.0f)return;
+        best[k]=d;creepRun.have[k]=true;creepRun.spot[k]=s;
+        creepRun.place[k][0]=x;creepRun.place[k][1]=y;creepRun.place[k][2]=z;
+    };
+    for(int i=-20;i<=20;++i)for(int j=-20;j<=20;++j)look(p[0]+static_cast<float>(i)*4.0f,p[2]+static_cast<float>(j)*4.0f);
+    for(int i=-30;i<=30;++i)for(int j=-30;j<=30;++j)look(p[0]+static_cast<float>(i)*30.0f,p[2]+static_cast<float>(j)*30.0f);
+}
+
+void CreepPut() noexcept {
+    const int k=creepRun.tank;
+    creepRun.before.clear();
+    ForEachGameObject(false,[](unsigned char* o,bool is) noexcept { if(is)creepRun.before.push_back(o); });
+    wchar_t note[96]{};
+    const int status=PlaceRow(TankRow(),creepRun.place[k],note,96);
+    if(status!=kDebugSpawnDone && status!=kDebugSpawnLoading){CreepStop("a tank could not be placed (see DEBUGSPAWN)");return;}
+    creepRun.phase=CreepPhase::kFind;creepRun.since=GameMs();
+}
+
+// The tank's hull in world 0, or null; `wrapper`: what the game's own calls on it take.
+const unsigned char* CreepBody(const unsigned char* tank,void** wrapper) noexcept {
+    *wrapper=nullptr;
+    const unsigned char* const h=Holder(0);
+    unsigned char* const w=At<unsigned char*>(tank,kCarBody);
+    if(!h || !w || !Readable(w,kWrapperWorld+8))return nullptr;
+    const auto* const of=At<const unsigned char*>(w,kWrapperWorld);
+    if(!of || !Readable(of,kWrapperHolder+8) || At<const unsigned char*>(of,kWrapperHolder)!=h)return nullptr;
+    const std::uint32_t i=At<std::uint32_t>(w,kWrapperId)&0xFFFFFFu;
+    if(i>=BodyCount(h))return nullptr;
+    *wrapper=w;
+    return BodyAt(h,i);
+}
+
+bool CreepRead(unsigned char* tank,creep::Tick& t) noexcept {
+    __try {
+        void* wrapper=nullptr;
+        const unsigned char* const body=CreepBody(tank,&wrapper);
+        if(!body)return false;
+        for(int i=0;i<3;++i)t.pos[i]=double{At<float>(body,kBodyPos+4*static_cast<std::size_t>(i))}+At<float>(body,kBodyShift+4*static_cast<std::size_t>(i));
+        t.yaw=std::atan2(At<float>(body,0x20),At<float>(body,0x28));
+        std::memcpy(t.lin,reinterpret_cast<const float*(__fastcall*)(void*)>(image+0x11B1300)(wrapper),12);
+        alignas(16) float ang[4]{};
+        std::memcpy(t.ang,reinterpret_cast<const float*(__fastcall*)(void*,float*)>(image+0x11B1060)(wrapper,ang),12);
+        std::memcpy(t.set,tank+kCarSpin,12);
+        t.awake=(At<std::uint32_t>(body,kBodyFlags)&kBodyActive)!=0;
+        t.turret=reinterpret_cast<bool(__fastcall*)(void*)>(At<void*>(At<const unsigned char*>(tank,0),kCarTurretSlot))(tank);
+        for(std::size_t i=0;i<3;++i)t.input=t.input || At<float>(tank,kCarStick+4*i)!=0.0f;
+        const auto* const wheels=At<const unsigned char*>(tank,kCarWheels);
+        const std::uint64_t n=At<std::uint64_t>(tank,kCarWheelCount);
+        if(wheels && n<64 && Readable(wheels,static_cast<std::size_t>(n)*kWheelSize))
+            for(std::size_t i=0;i<n;++i)t.wheels+=wheels[i*kWheelSize+kWheelHit]!=0;
+        t.gear=At<std::int32_t>(tank,kCarGear);t.traction=At<float>(tank,kCarTraction);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void CreepNudge(unsigned char* tank) noexcept {
+    __try {
+        void* wrapper=nullptr;
+        if(!CreepBody(tank,&wrapper))return;
+        alignas(16) const float up[4]={0.0f,creep::kNudge,0.0f,0.0f};
+        reinterpret_cast<std::uintptr_t(__fastcall*)(void*,const float*)>(image+kSetLinVel)(wrapper,up);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// The worlds moved so that the tanks stand `to` m along x and z from where they were put, `from` m now.
+bool CreepMove(double from,double to) noexcept {
+    if(creepRun.streamed)return StreamWorldProbeOrigin(-to,-to,true);
+    const float d=static_cast<float>(to-from);
+    const float by[4]={d,0.0f,d,0.0f};
+    ShiftDone done;
+    if(!MoveEverything(by,&done,false))return false;
+    Log("SWCREEP moved off=(%.0f,0,%.0f) objects=%u boxes=%u out=%u us=%.0f",d,d,done.objects,done.boxes,done.out,done.us);
+    return true;
+}
+
+void CreepBegin() noexcept {
+    const creep::Condition& c=creep::kConditions[creepRun.condition];
+    const double was=creep::AwayBefore(creepRun.condition);
+    if(c.away!=was && !CreepMove(was,c.away)){CreepStop("the worlds could not be moved");return;}
+    creep::off.store(c.off,std::memory_order_relaxed);
+    for(unsigned char* t:creepRun.tanks)if(t)CreepNudge(t);
+    creepRun.phase=CreepPhase::kSettle;creepRun.since=GameMs();
+}
+
+void CreepScene() noexcept {
+    if(InSession()){CreepStop("a session is on (the probe runs alone)");return;}
+    unsigned char* const human=PlayerHuman();
+    const bool waiting=StreamWorldStreams() && !StreamWorldProbeOrigin(0,0,false);
+    if(!RangePlaceOn() || !human || !MapRayReady() || waiting) {
+        if(GameMs()-creepRun.since>kSceneMs)CreepStop(waiting ? "the streamed ground was not laid within 60 s" : "no test range mission with a player and map rays within 60 s");
+        return;
+    }
+    if(!PrintsOk() || !Holder(0)){CreepStop("world 0 is not a live hknpWorld");return;}
+    if(TankRow()<0){CreepStop("the tank row is not in the catalog");return;}
+    if(GameMs()-creepRun.since<kSettleMs)return;   // the player on the ground
+    creepRun.streamed=StreamWorldStreams();
+    float p[3];
+    std::memcpy(p,human+kPosition,12);
+    CreepSpots(p);
+    Log("SWCREEP ground=%s player=(%.1f,%.2f,%.1f)",creepRun.streamed ? "streamed" : "stock",p[0],p[1],p[2]);
+    for(int k=0;k<kCreepTanks;++k) {
+        if(creepRun.have[k])
+            Log("SWCREEP spot=%s at=(%.1f,%.2f,%.1f) slope=%.2f rough=%.3f",kCreepName[k],creepRun.place[k][0],creepRun.place[k][1],creepRun.place[k][2],
+                creepRun.spot[k].slope,creepRun.spot[k].rough);
+        else Log("SWCREEP spot=%s none",kCreepName[k]);
+    }
+    creepRun.tank=creepRun.have[0] ? 0 : 1;
+    if(!creepRun.have[creepRun.tank]){CreepStop("no spot for a tank round the player");return;}
+    CreepPut();
+}
+
+void CreepFind() noexcept {
+    float d=0.0f;
+    unsigned char* const t=NewTank(creepRun.before,creepRun.place[creepRun.tank],d);
+    if(!t) {
+        if(GameMs()-creepRun.since>kFindMs)CreepStop("a tank did not appear within 30 s");
+        return;
+    }
+    creepRun.tanks[creepRun.tank]=t;
+    if(creepRun.tank==0 && creepRun.have[1]){creepRun.tank=1;CreepPut();return;}
+    CreepBegin();
+}
+
+void CreepRow(int k) noexcept {
+    const creep::Condition& c=creep::kConditions[creepRun.condition];
+    const creep::Sum& s=creepRun.sum[k];
+    if(s.n<2){Log("SWCREEP n=%d cond=%s tank=%s unread",creepRun.condition,c.name,kCreepName[k]);return;}
+    const double n=s.n;
+    Log("SWCREEP n=%d cond=%s tank=%s off=0x%X away=%.0f ticks=%d ms=%u x=%.4f y=%.4f z=%.4f moved=%.5f rose=%.5f path=%.5f turned=%.4f lin=%.5f ang=%.5f "
+        "physics=%.6f step=%.6f awake=%d turret=%d input=%d wheels=%d..%d gear=%d traction=%.3f",creepRun.condition,c.name,kCreepName[k],c.off,c.away,s.n,
+        creep::kMeasureMs,s.first.pos[0],s.first.pos[1],s.first.pos[2],s.Moved(),s.Rose(),s.path,s.turned*57.295779513,s.lin,s.ang,s.physics/n,
+        s.step/(n-1),s.awake,s.turret,s.input,s.leastWheels,s.mostWheels,s.gear,s.traction/n);
+}
+
+void CreepTick() noexcept {
+    if(creepRun.phase>=CreepPhase::kSettle)
+        for(const unsigned char* t:creepRun.tanks)if(t && !VehicleLive(t)){CreepStop("a tank is gone");return;}
+    switch(creepRun.phase) {
+    case CreepPhase::kScene: CreepScene();break;
+    case CreepPhase::kFind: CreepFind();break;
+    case CreepPhase::kSettle:
+        if(GameMs()-creepRun.since<(creepRun.condition ? creep::kSettleMs : creep::kFirstMs))break;
+        for(creep::Sum& s:creepRun.sum)s=creep::Sum{};
+        creepRun.phase=CreepPhase::kMeasure;creepRun.since=GameMs();
+        break;
+    case CreepPhase::kMeasure:
+        for(int k=0;k<kCreepTanks;++k) {
+            creep::Tick t;
+            if(creepRun.tanks[k] && CreepRead(creepRun.tanks[k],t))creepRun.sum[k].Add(t);
+        }
+        if(GameMs()-creepRun.since<creep::kMeasureMs)break;
+        for(int k=0;k<kCreepTanks;++k)if(creepRun.tanks[k])CreepRow(k);
+        if(++creepRun.condition<creep::kConditionCount){CreepBegin();break;}
+        Log("SWCREEP done conditions=%d",creep::kConditionCount);
+        CreepStop(nullptr);
+        break;
+    default: break;
+    }
+}
+}  // namespace
+
 unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcept {
     unsigned n=0;
     ForEachGameObject(false,[&](unsigned char* o,bool is) noexcept { if(is){see(ctx,reinterpret_cast<const float*>(o+kPosition));++n;} });
@@ -658,6 +887,12 @@ unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*)) noexcep
 }
 
 void StreamWorldShiftTick() noexcept {
+    if(run.phase==Phase::kIdle && creepRun.phase==CreepPhase::kIdle && creepPending.load(std::memory_order_acquire)) {
+        creepPending.store(false,std::memory_order_release);
+        creepRun.phase=CreepPhase::kScene;creepRun.since=GameMs();
+        Log("SWCREEP start: %d conditions, %u s",creep::kConditionCount,creep::Milliseconds()/1000u);
+    }
+    if(creepRun.phase!=CreepPhase::kIdle){CreepTick();return;}
     if(run.phase==Phase::kIdle) {
         if(!pending.load(std::memory_order_acquire))return;
         Begin();
@@ -678,12 +913,18 @@ void StreamWorldShiftTick() noexcept {
 void ResetStreamWorldShift() noexcept {
     if(run.phase!=Phase::kIdle)Log("SWSHIFT stop: the mission ended during the run");
     run=Run{};
+    CreepStop(creepRun.phase!=CreepPhase::kIdle ? "the mission ended during the run" : nullptr);
 }
 }  // namespace crew
 
 // The autopilot's `probe swshift <args>` (tests/autopilot/autopilot.cpp): any thread. False when the arguments do not
 // parse (logged); a request already queued is replaced.
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldShiftV1(const char* args) {
+    if(args && !std::strcmp(args,"creep")) {   // the creeping tank probe
+        crew::creepPending.store(true,std::memory_order_release);
+        crew::Log("SWCREEP request queued");
+        return true;
+    }
     swshift::Request r;
     const char* why="";
     if(!swshift::ParseRequest(args,r,&why)) {

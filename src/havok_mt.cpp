@@ -3,6 +3,7 @@
 // 挂接与复位由游戏线程执行。原生查询任务还可计算战舰地面采样，worker 只读物理世界，写独立结果。
 // 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/havok-mt-re.md §1、§3、§11。
 #include "havok_mt.h"
+#include "creep_probe.h"
 #include "object_update_mt.h"
 #include "edf/step_prefetch.h"
 #include "edf/patch.h"
@@ -159,7 +160,7 @@ bool resizeRefused=false;
 // 不经 WorkerCap（逻辑核数 − 1）截断后再去调 setNumThreads（例如物理核数 − 1 超过逻辑核数 − 1 的亲和受限进程）。
 bool resized=false;
 void ApplyWorkerCount(unsigned char* pool,int current) noexcept {
-    const int want=Cfg().havokWorkers;
+    const int want=creep::Off(creep::kWorkers) ? 1 : Cfg().havokWorkers;
     if(want<=0 && !resized)return;
     int target=want>0 ? want : StockHavokWorkers();
     const int logical=static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));

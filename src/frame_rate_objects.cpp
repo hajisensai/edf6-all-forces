@@ -58,6 +58,7 @@
 // frame without ticks that does not fit leaves the rest as stepped and asks for more at the next tick. Online: only what
 // is drawn changes, on frames that send nothing.
 #include "frame_rate_objects.h"
+#include "creep_probe.h"
 #include "soldier_factory.h"
 #include "fp_view.h"
 #include "thermal_models.h"
@@ -686,7 +687,7 @@ void Sample(bool unticked) noexcept {
 }
 
 void Pose(float alpha,const void* rootHuman,const void* rootVehicle,const float* rootD) noexcept {
-    if(!on || !(alpha>=0.0f && alpha<1.0f))return;
+    if(!on || !(alpha>=0.0f && alpha<1.0f) || creep::Off(creep::kPose))return;
     PoseAll(alpha,rootHuman,rootVehicle,rootD);
 }
 

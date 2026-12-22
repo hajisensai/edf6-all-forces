@@ -192,6 +192,60 @@ with tempfile.TemporaryDirectory() as d:
         json.dump({'asked': ba.STAGES, 'stages': stages}, f)
     check(ba.main([log, saved]) == 0, 'judged again from what the run kept')
 
+# --- creep: a diagnosis, only when asked for ---
+def creep(stock=True, slope=True, cut=0, unmoved=False, **moving):
+    """The rows of a creep run on both grounds; `moving`: ground_tank -> does it creep(condition, how many before it of that name)."""
+    rows = ['1 SWCREEP request queued']
+    for ground in ('streamed', 'stock') if stock else ('streamed',):
+        rows += [f'2 SWCREEP ground={ground} player=(-252.0,1.00,225.0)', '2 SWCREEP spot=level at=(-236.0,1.00,225.0) slope=0.10 rough=0.010',
+                 '2 SWCREEP spot=slope at=(300.0,9.00,725.0) slope=8.20 rough=0.050' if slope else '2 SWCREEP spot=slope none']
+        for i, cond in enumerate(ba.CREEP_ORDER):
+            for tank, x in (('level', -236.0), ('slope', 300.0)):
+                if tank == 'slope' and not slope:
+                    continue
+                on = moving.get(f'{ground}_{tank}', lambda c, n: False)(cond, ba.CREEP_ORDER[:i].count(cond))
+                away = 0.0 if unmoved else ba.CREEP_AWAY.get(cond, 9216.0)
+                rows.append(f'3 SWCREEP n={i} cond={cond} tank={tank} off=0x0 away={away:.0f} ticks=360 ms=6000 x={x + away:.4f} y=1.0000 z=1.0000 '
+                            f'moved={0.054 if on else 0.0:.5f} rose=0.00000 path={0.3 if on else 0.0:.5f} turned={-2.0 if on else 0.0:.4f} '
+                            f'lin=0.04000 ang=0.01000 physics=0.000100 step=-0.000100 awake={360 if on else 5} turret=0 input=0 wheels=8..8 gear=0 traction=1.000')
+        rows.append('4 SWCREEP done conditions=14')
+    return rows[:len(rows) - cut]
+
+
+def said(ground, **k):
+    why, lines = ba.creep(creep(**k))
+    return why, next((x for x in lines if x.startswith(f'=> {ground}')), '')
+
+
+AWAY = lambda c, n: not c.startswith('home')   # noqa: E731
+why, got = said('streamed level')
+check(why == [] and 'no creep here' in got, f'nothing creeps: {got}')
+why, got = said('streamed level', streamed_level=AWAY)
+check(why == [] and 'at rest where it was put' in got and 'float32' in got, f'the distance alone: {got}')
+for switch in ba.CREEP_SWITCHES:
+    why, got = said('stock slope', stock_slope=lambda c, n, s=switch: c not in (s, 'all', 'home_all'))
+    check(why == [] and f'STOPPED BY switching off {switch} (' in got and got.count('(') == 1, f'{switch}: {got}')
+why, got = said('streamed slope', streamed_slope=lambda c, n: not c.endswith('all'))
+check(why == [] and 'all of them together' in got, f'only all together: {got}')
+why, got = said('streamed slope', streamed_slope=lambda c, n: True)
+check(why == [] and 'none of the switches' in got and 'float32' not in got, f'everywhere, everything off: {got}')
+why, got = said('streamed slope', streamed_slope=lambda c, n: c == 'base' and n == 1)
+check(why == [] and 'comes and goes' in got and 'STOPPED' not in got, f'one base of three: {got}')
+why, got = said('streamed level', streamed_level=lambda c, n: c == 'further')
+check(why == [] and 'creeps 27 km off' in got, f'only further off: {got}')
+check(said('streamed level', slope=False)[0] == [], 'no slope round the player is no failure')
+for what, k in (('no stock ground', {'stock': False}), ('cut short', {'cut': 3}), ('the worlds never moved', {'unmoved': True})):
+    check(bool(ba.creep(creep(**k))[0]), f'creep: {what}')
+check(bool(ba.creep([*creep(), '5 SWCREEP stop: a tank is gone'])[0]), 'creep: stopped')
+rows = creep(streamed_level=AWAY)
+lines, ok = ba.judge(rows, {'creep': {'rows': [0, len(rows)], 'why': None}}, ('creep',))
+check(ok and lines[0] == 'PASS creep' and any(x.lstrip().startswith('=> streamed level') for x in lines), 'the creep stage judged')
+with open(os.path.join(HERE, '..', 'src', 'creep_probe_logic.h'), encoding='utf-8') as f:
+    header = f.read()
+table = re.findall(r'\{"(\w+)",\w+,(\w+)\}', header)
+metres = {'0': 0.0, **{k: float(v) for k, v in re.findall(r'(kAway|kFurther)=([\d.]+)', header)}}
+check([n for n, _ in table] == list(ba.CREEP_ORDER) and all(metres[a] == ba.CREEP_AWAY.get(n, 9216.0) for n, a in table), 'the conditions are the plugin\'s')
+
 # --- the run script, no game ---
 import bigworld_mission
 import bigworld_run as run
@@ -199,13 +253,14 @@ import streamworld
 
 for place in bigworld_mission.plans():
     files = run.missions(place)
-    if len(files) != 6 or not all(files.values()):
-        check(False, f'{place}: three missions of two files')
+    if len(files) != 8 or not all(files.values()):
+        check(False, f'{place}: four missions of two files')
 files = run.missions('sakae')
-check(sorted({k.rsplit('/', 1)[0] for k in files}) == [f'MISSION/EDF6/{n}' for n in ('EDF6TR_PVP_HELI', 'EDF6TR_PVP_JET', 'EDF6TR_RANGE')], 'in the first three rows')
+check(sorted({k.rsplit('/', 1)[0] for k in files}) == [f'MISSION/EDF6/{n}' for n in ('EDF6TR_PVP_HELI', 'EDF6TR_PVP_JET', 'EDF6TR_PVP_TANK', 'EDF6TR_RANGE')], 'in the first four rows')
 scripts = [files[f'MISSION/{k}/MISSION.AC'].decode('utf-8-sig') for k in run.ROWS]
-check(streamworld.RANGE_PATH in scripts[0] and all(streamworld.place_path('sakae') in s and streamworld.RANGE_PATH not in s for s in scripts[1:]), 'one on open ground, two on the place')
-check('CreateEnemy' not in scripts[0] + scripts[1] and len(scripts[2]) > len(scripts[1]) * 2, 'the first two empty, the third the place\'s own')
+check(streamworld.RANGE_PATH in scripts[0] and all(streamworld.place_path('sakae') in s and streamworld.RANGE_PATH not in s for s in scripts[1:3]), 'one on open ground, two on the place')
+check('ig_Heigen601' in scripts[3] and streamworld.RANGE_PATH not in scripts[3], 'the fourth on the stock plain')
+check('CreateEnemy' not in scripts[0] + scripts[1] + scripts[3] and len(scripts[2]) > len(scripts[1]) * 2, 'the first two empty, the third the place\'s own')
 check(run.options(['--stages', 'win,objects'])['stages'] == ('objects', 'win'), 'the stages in their order')
 for bad in (['--stages', 'nope'], ['--place', 'nowhere'], ['--what']):
     try:
@@ -213,7 +268,8 @@ for bad in (['--stages', 'nope'], ['--place', 'nowhere'], ['--what']):
         check(False, f'{bad} taken')
     except SystemExit:
         check(True, f'{bad} refused')
-check(set(run.MISSION_OF) == set(ba.STAGES) == set(ba.FIRST) and list(run.MISSION_OF.values()) == sorted(run.MISSION_OF.values()), 'every stage has its mission, in order')
+check(run.options([])['stages'] == ba.STAGES and run.options(['--stages', 'creep'])['stages'] == ('creep',), 'creep only when named')
+check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and list(run.MISSION_OF.values()) == sorted(run.MISSION_OF.values()), 'every stage has its mission, in order')
 
 print(f'bigworld_analyze: {checks} checks, {len(failures)} failed')
 sys.exit(1 if failures else 0)

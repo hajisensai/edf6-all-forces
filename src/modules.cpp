@@ -1,6 +1,7 @@
 // The module registry's frame passes (module.h): the ticks and the vehicle steps of module_table.h, each under its
 // module's fault guard, and the fault policy (module_logic.h FaultStreak; docs/module-registry.md).
 #include "module_table.h"
+#include "creep_probe.h"
 #include "plugin_work_probe.h"
 #include "hudtext.h"
 #include <cstring>
@@ -115,6 +116,7 @@ void RunVehicle(VehiclePhase phase,unsigned char* v,int cls,bool enabled) noexce
         const auto& e=kVehicleSteps[i];
         const auto m=static_cast<std::size_t>(e.id);
         if(!(enabled || (e.flags & kRunsWhenDisabled)) || off[m])continue;
+        if(creep::Off(creep::kSteps) && e.id!=Id::kGroundDrive)continue;   // the probe's (creep_probe.h)
         const LONGLONG start=timed ? perfprobe::work::Now() : 0;
         if(stepStreaks[i].Run(frame,GuardedVehicle(e,v,cls)))Disable(m,"kVehicleSteps",i);
         if(timed)vehicleCosts[i].Add(perfprobe::work::Now()-start);

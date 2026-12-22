@@ -6,6 +6,8 @@ run's stages, each judged by its own analyzer and, where there is none, by the r
   track      probe streamworld racetrack tow=1 (streamworld_analyze): the ground, the digs, the far shot, the tanks, the memory;
   straight   probe streamworld straight over the open ground, the room's origin moving with the player (straight() below);
   shift      probe swshift (streamworld_shift_analyze): the worlds moved to and fro under a tank at rest;
+  creep      probe swshift creep, on this ground and on the stock plain; only when asked for by name (creep() below): which switch
+             stops an empty tank's creep, or where alone it creeps;
   place      the same racetrack and `probe swprops` over a real place's ground, buildings and woods (streamworld_analyze,
              streamworld_props_analyze with the walk round buildings, a building's fall and what came back after a recycle), its
              load (streamworld_analyze.place_problems);
@@ -31,6 +33,7 @@ import streamworld_props_analyze as pa
 import streamworld_shift_analyze as ha
 
 STAGES = ('objects', 'track', 'straight', 'shift', 'place', 'landing', 'battle', 'win')
+ALL = (*STAGES[:4], 'creep', *STAGES[4:])       # creep: a diagnosis, no part of the acceptance
 STRAIGHT_M = 50000.0        # docs/streamworld-re.md §9.6 E1
 LANDING_M = 3000.0
 OPEN_HALF = 65000.0         # m: src/bigworld_logic.h, a streamed map's physics world (docs/streamworld-re.md §14)
@@ -41,10 +44,16 @@ MOST_ASIDE = 5.0            # m off where the soldier was put, past a tick's tra
 MOST_SHIFT_MS = 50.0        # docs/streamworld-props.md §7: a frame
 MOST_FEET = 0.3             # m the landed soldier's feet are off the ground
 MOST_TANK_OFF = 0.1         # m the tank left at the start moved meanwhile
+CREEP_S = 240               # one ground's creep probe: the player put down, two tanks, src/creep_probe_logic.h Milliseconds()
+CREEP_MPS, CREEP_DPS = 0.001, 0.1   # a tank faster than either creeps (the shift stage's: 0.009 m/s; one put to rest: 0)
+CREEP_SWITCHES = {'drive': 'ground_drive.cpp 的履带档位 k', 'steps': 'modules.cpp RunVehicle 的各模块逐车步骤', 'heavy': 'physics.cpp 的车体 HEAVY 材质',
+                  'quality': 'body_quality.cpp 的车体碰撞质量', 'workers': 'havok_mt.cpp 的多线程物理', 'pose': 'frame_rate_objects.cpp 的插帧摆位'}
+CREEP_ORDER = ('home', 'home_all', 'base', 'drive', 'steps', 'heavy', 'quality', 'base', 'workers', 'pose', 'all', 'base', 'further', 'home')
+CREEP_AWAY = {'home': 0.0, 'home_all': 0.0, 'further': 27648.0}   # m; every other: 9216
 LEAST_WAVES = 4             # tools/bigworld_mission.py: a, b and c, the transports, d
 FIRST = {'objects': 'SWOBJ request queued', 'track': 'SWRUN request queued', 'straight': 'SWRUN request queued',
          'shift': 'SWSHIFT request queued', 'place': 'SWRUN request queued', 'landing': 'SWRUN request queued',
-         'battle': 'SWRUN request queued', 'win': 'SWRUN request queued'}
+         'creep': 'SWCREEP request queued', 'battle': 'SWRUN request queued', 'win': 'SWRUN request queued'}
 
 
 def _vec(row: str, name: str) -> tuple[float, ...] | None:
@@ -161,6 +170,73 @@ def straight(rows: list[str], dist: float, shifts: int) -> tuple[list[str], list
     return why, notes
 
 
+def _creep_verdict(tank: list[dict]) -> str:
+    """What one tank's conditions say of its creep."""
+    def creeps(p: dict) -> bool:
+        return p['mps'] > CREEP_MPS or p['dps'] > CREEP_DPS
+    of: dict[str, list[bool]] = {}
+    for p in tank:
+        of.setdefault(p['cond'], []).append(creeps(p))
+    if not any(any(v) for v in of.values()):
+        return 'still under every condition: no creep here'
+    home = 'also where it was put' if all(of['home']) else 'at rest where it was put' if not any(of['home']) else 'where it was put only once of twice'
+    if not any(of['base']):
+        return f'at rest 9 km off, {home}; ' + ('creeps 27 km off: the distance' if of['further'][0] else 'no switch can be judged')
+    if not all(of['base']):
+        return f'comes and goes 9 km off with nothing off ({"/".join("creeps" if b else "rests" for b in of["base"])}), {home}: no switch can be judged'
+    stops = [n for n in CREEP_SWITCHES if not of[n][0]]
+    if stops:
+        return f'creeps, {home}; STOPPED BY switching off ' + ', '.join(f'{n} ({CREEP_SWITCHES[n]})' for n in stops)
+    if not of['all'][0]:
+        return f'creeps, {home}; no switch stops it by itself, all of them together do'
+    return f'creeps with everything of ours off, {home}: ' + ('the distance from the origin (float32), not a switch' if not any(of['home']) else
+                                                              'none of the switches')
+
+
+def creep(rows: list[str]) -> tuple[list[str], list[str]]:
+    """(what kept the diagnosis from being made, the table and each tank's verdict). A creep itself is no failure: this stage asks why."""
+    why = [r.partition(' ')[2] for r in rows if 'SWCREEP stop' in r]
+    lines: list[str] = []
+    starts = [i for i, r in enumerate(rows) if 'SWCREEP ground=' in r]
+    parts = {}
+    for i, end in zip(starts, [*starts[1:], len(rows)]):
+        parts[re.search(r'ground=(\w+)', rows[i])[1]] = rows[i:end]
+    said = {}
+    for ground in ('streamed', 'stock'):
+        part = parts.get(ground)
+        if part is None:
+            why.append(f'nothing measured on the {ground} ground')
+            continue
+        if not any('SWCREEP done' in r for r in part):
+            why.append(f'{ground}: not done')
+        for name in ('level', 'slope'):
+            if any(f'SWCREEP spot={name} none' in r for r in part):
+                lines.append(f'{ground} {name}: no such spot round the player')
+                if name == 'level':
+                    why.append(f'{ground}: no level spot for the tank')
+                continue
+            slope = next((p.get('slope') for p in (sa.parse(r, 'SWCREEP') for r in part if f'SWCREEP spot={name} at=' in r) if p), None)
+            tank = [p for p in (sa.parse(r, 'SWCREEP') for r in part if 'SWCREEP n=' in r and f' tank={name} ' in r) if p]
+            if [p.get('cond') for p in tank] != list(CREEP_ORDER) or not all(
+                    _finite(p.get(k)) for p in tank for k in ('moved', 'turned', 'ms', 'x', 'path', 'lin', 'ang', 'ticks', 'awake', 'physics', 'step')):
+                why.append(f'{ground} {name}: {len(tank)} readable conditions, not the {len(CREEP_ORDER)} of the run in their order')
+                continue
+            lost = [p['cond'] for p in tank[1:] if abs(p['x'] - tank[0]['x'] - CREEP_AWAY.get(p['cond'], 9216.0)) > 50.0]
+            if lost:
+                why.append(f'{ground} {name}: the tank did not stand where {", ".join(lost)} wants it (the worlds were not moved)')
+                continue
+            lines.append(f'{ground} {name} (slope {slope} deg)')
+            for p in tank:
+                p['mps'], p['dps'] = p['moved'] * 1000.0 / p['ms'], abs(p['turned']) * 1000.0 / p['ms']
+                lines.append(f'  {p["cond"]:9}{CREEP_AWAY.get(p["cond"], 9216.0) / 1000:5.1f} km {p["mps"] * 1000:9.3f} mm/s {p["dps"]:8.3f} deg/s  '
+                             f'path {p["path"] * 1000:8.2f} mm  max {p["lin"]:.4f} m/s {p["ang"]:.4f} rad/s  awake {p["awake"]}/{p["ticks"]} '
+                             f'turret {p.get("turret")} stick {p.get("input")} wheels {p.get("wheels")} traction {p.get("traction")} '
+                             f'spin/tick physics {p["physics"]:+.5f} step {p["step"]:+.5f}')
+            said[ground, name] = _creep_verdict(tank)
+    lines += [f'=> {g} {n}: {v}' for (g, n), v in said.items()]
+    return why, lines
+
+
 def win(rows: list[str], pilot: list[str]) -> tuple[list[str], list[str]]:
     """The battle fought to its end: `rows` the plugin's, `pilot` the autopilot's of the stage."""
     # (the mission it won ends under the probe: `SWRUN stop: the scene ended during the run` is how it stops)
@@ -204,6 +280,8 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
         return straight(sa.this_run(rows), float(plan.get('dist', STRAIGHT_M)), LEAST_SHIFTS)
     if name == 'shift':
         return _table(ha.table(ha.analyze(ha.this_run(rows))))
+    if name == 'creep':
+        return creep(rows)
     if name == 'landing':
         return straight(sa.this_run(rows), float(plan.get('dist', LANDING_M)), 0)
     if name == 'win':
