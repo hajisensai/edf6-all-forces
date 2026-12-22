@@ -1,9 +1,12 @@
 """Drives EDF6 in the background through the test-only EDF6Autopilot plugin (tests/autopilot/autopilot.cpp): no key goes
 to the desktop and the game window stays off screen, below the others (the user, 2026-10-07: "let it run in the
 background"). For measurements, e.g. the big map's memory against the stock test range.
+Every run is silent (the user, 2026-12-22: "测试的时候不要放出来声音，很吵"): the plugin marks all of the game's and the
+plugins' audio silent (audio_mute.h) and reads the process's peak all along; a run whose peak was not 0 throughout, or
+that cannot show it, fails. --audible (install, run, and every script that goes through run) plays: ask the user first.
 
   python tests/autopilot/live.py [CASE.json]        stay in one launch and rerun on save (docs/live-tests.md)
-  python tests/autopilot/drive.py install            copy build/tools/EDF6Autopilot.dll into <game>/Mods/Plugins
+  python tests/autopilot/drive.py install [--audible]  copy build/tools/EDF6Autopilot.dll into <game>/Mods/Plugins
   python tests/autopilot/drive.py launch             start the game (LaunchGame.exe from its folder, never through Steam's
                                                      launch: pylib/gamelaunch.py), its window off screen, at the back
   python tests/autopilot/drive.py key VK[+VK] [ms]   hold the keys (hex virtual-key codes, or names: enter esc up ...;
@@ -57,6 +60,7 @@ background"). For measurements, e.g. the big map's memory against the stock test
                            installed one, or an SGO the build needs); the original bytes are kept and put back
                            byte for byte afterwards (repeatable)
           --ini KEY=VALUE  KEY set in EDF6VehicleCrew.ini [VehicleCrew] for the run, the ini put back afterwards
+          --audible        the run plays its sound (default: silent, checked at the end); ask the user first
           --hq             the mission's pack and row made current, then the HQ (sortie) menu itself instead of the
                            mission: SECONDS there (its pictures with --shots), quit the same way; the HQ menu as stock
                            (--ini AutoSortiePrep=0 added: the plugin would open 出击准备 over it), unless
@@ -290,7 +294,9 @@ def process_name(pid: int) -> str:
         kernel.CloseHandle(handle)
 
 
-SESSION_EXTS = ('.dll', '.keys', '.log', '.cmd', '.keys.tmp', '.cmd.tmp')
+SESSION_EXTS = ('.dll', '.keys', '.log', '.cmd', '.keys.tmp', '.cmd.tmp', '.audible')
+AUDIBLE = '.audible'   # beside the DLL: the plugin does not mute (its default, without the file, is silence)
+MUTED = 'AUDIO muted peak='   # the plugin's row (audio_mute.cpp Watch)
 LOADOUT = 'EDF6TestRange.loadout.ini'   # EDF6VehicleCrew's forced loadout (src/loadout.cpp), next to the plugins
 
 
@@ -320,12 +326,36 @@ def test_mount(game: str):
             allforces_launch.unmount(game)
 
 
-def install(game: str, binary: str | None = None) -> None:
+def silence_fault(game: str) -> str | None:
+    """Why the installed session is not known to have been silent all along, by the plugin's log; None when it was, or
+    when it was asked to play (--audible)."""
+    if os.path.lexists(os.path.join(plugins(game), NAME + AUDIBLE)):
+        return None
+    log = rows(game)
+    for row in log:
+        if 'AUDIO LEAK' in row or 'AUDIO mute FAILED' in row:
+            return row.strip()
+    muted = [row for row in log if MUTED in row]
+    if not muted:
+        return 'the plugin never said it was muted'
+    for row in muted:
+        if not row.split(MUTED)[1].startswith('0.000 '):   # what the plugin writes for exactly 0
+            return row.strip()
+    seen = dict(re.findall(r'(sessions|reads|packets)=(\d+)', muted[-1]))
+    if any(int(seen.get(k, 0)) == 0 for k in ('sessions', 'reads', 'packets')):
+        return 'nothing was measured, so silence is not shown: ' + muted[-1].strip()
+    return None
+
+
+def install(game: str, binary: str | None = None, *, audible: bool = False) -> None:
     require_closed()
     directory = plugins(game)
     src = binary or os.path.join(ROOT, 'build', 'tools', NAME + '.dll')
     with open(src, 'rb') as f:
         payload = f.read()
+    if MUTED.encode() not in payload:
+        raise RuntimeError(f'{src} was built before the test runs were muted: '
+                           'cmake --build build --target EDF6Autopilot')
     marker = os.path.join(directory, NAME + '.session.json')
     # No files from a previous/manual installation may be adopted or overwritten.
     if os.path.lexists(placed_dir(game)):
@@ -343,6 +373,8 @@ def install(game: str, binary: str | None = None) -> None:
         with open(dll, 'xb') as f:
             created = True
             f.write(payload)
+        if audible:
+            open(os.path.join(directory, NAME + AUDIBLE), 'x').close()
     except BaseException:
         if created:
             os.remove(dll)
@@ -840,7 +872,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
         quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
-        probe_dll: str | None = None, nudge: bool = True) -> int:
+        probe_dll: str | None = None, nudge: bool = True, audible: bool = False) -> int:
     """`during`: called on a thread of its own once the mission has started (tools/perfrun.py samples the game there);
     the run quits as soon as it returns, SECONDS then only the longest stay. `gate`: what `during` writes into the game
     folder goes through it (command / key with gate=, the range's files under gate.writing()): the run's `quit` ends it
@@ -848,6 +880,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
     waiting on a sampler) cannot overwrite the quit nor leave a file behind after the restore.
     `cycle` (N, STAY, REBOOT): the plugin's `cycle` command handed with the mission; the run quits once it logs
     CYCLE done, and fails when SECONDS pass first or the cycle failed.
+    `audible`: the game plays its sound; otherwise it is muted and the run fails unless it was silent throughout.
     Everything placed is put back at the end (restore_placed); non-zero too when anything is left (the game still
     running, or restore_placed left a file), which placed_dir on disk then records for `drive.py restore`."""
     try:
@@ -858,23 +891,21 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
     if row < 0:
         print(f'Invalid negative mission row: {mission}')
         return 1
-    put_back = [False]
-    rc = _session(game, mission, difficulty, seconds, keep, put_back, extra=extra, loadout=loadout, shots=shots,
+    put_back, silent = [False], [False]
+    rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,
                   keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
-                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge)
-    return rc if put_back[0] else rc or 1
+                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible)
+    return rc if put_back[0] and silent[0] else rc or 1
 
 
-def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str | None, put_back: list[bool], *,
-             extra: tuple[str, ...], loadout: str | None, shots: str | None, keys: tuple[tuple[str, float, int], ...],
+def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str | None, put_back: list[bool],
+             silent: list[bool], *, extra: tuple[str, ...], loadout: str | None, shots: str | None, keys: tuple[tuple[str, float, int], ...],
              place: tuple[str, ...], ini: tuple[str, ...], hq: bool, every: float,
              during: Callable[[], None] | None, quit_wait: int, cycle: tuple[int, float, bool] | None,
-             gate: Gate, probe_dll: str | None = None, nudge: bool = True) -> int:
-    """run's launch and stay; put_back[0] set once everything placed is put back (its finally)."""
-    if probe_dll:
-        install(game, probe_dll)
-    else:
-        install(game)
+             gate: Gate, probe_dll: str | None = None, nudge: bool = True, audible: bool = False) -> int:
+    """run's launch and stay; put_back[0] set once everything placed is put back, silent[0] when the run was silent (or
+    asked to be audible), both in its finally."""
+    install(game, probe_dll, audible=audible)
     watch = DesktopWatch().start()
     try:
         if loadout:
@@ -964,6 +995,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         gate.end(Gate.CLOSED)
         watch.stop()
         print(watch.report())
+        fault = silence_fault(game)   # before the log is removed below
+        silent[0] = fault is None
+        print(f'AUDIO FAIL: {fault}' if fault else 'audio: audible, as asked' if audible else 'audio: silent throughout')
         try:
             if keep and os.path.exists(os.path.join(plugins(game), NAME + '.log')):
                 shutil.copyfile(os.path.join(plugins(game), NAME + '.log'), keep)
@@ -1196,14 +1230,15 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     keys: list[tuple[str, float, int]] = []
     place: list[str] = []
     ini: list[str] = []
-    options: dict = {'extra': (), 'loadout': None, 'shots': None, 'keys': (), 'place': (), 'ini': (), 'hq': False, 'every': 15.0}
+    options: dict = {'extra': (), 'loadout': None, 'shots': None, 'keys': (), 'place': (), 'ini': (), 'hq': False, 'every': 15.0,
+                     'audible': False}
     cycle_count, cycle_stay, cycle_reboot = 0, 20.0, False
     tour: dict = {'missions': [], 'count': 20, 'stay': 20.0, 'loadouts': []}
     i = 0
     while i < len(argv):
-        if argv[i] in ('--hq', '--cycle-reboot'):
-            if argv[i] == '--hq':
-                options['hq'] = True
+        if argv[i] in ('--hq', '--audible', '--cycle-reboot'):
+            if argv[i] != '--cycle-reboot':
+                options[argv[i][2:]] = True
             else:
                 cycle_reboot = True
             i += 1
@@ -1319,9 +1354,15 @@ def command_main(argv: list[str]) -> int:
     game = gamedir.find_or_dev()
     cmd = argv[0] if argv else ''
     if cmd == 'install':
-        install(game)
+        if argv[1:] not in ([], ['--audible']):
+            raise SystemExit('install takes only --audible')
+        install(game, audible=len(argv) > 1)
     elif cmd == 'uninstall':
+        fault = silence_fault(game) if rows(game) else None   # no log: never launched
         uninstall(game)
+        if fault:
+            print('AUDIO FAIL:', fault)
+            return 1
     elif cmd == 'restore':
         with test_mount(game):
             return 0 if restore_placed(game) else 1

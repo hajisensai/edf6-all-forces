@@ -209,6 +209,7 @@ def main():
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
     parser.add_argument('--shots', action='store_true')
     parser.add_argument('--burrow', action='store_true')
+    parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
     args = parser.parse_args()
     crew = (args.crew_build or Path(perfrun.DEFAULT_DLL)).resolve()
     if crew.name != 'EDF6VehicleCrew.dll' or not crew.is_file():
@@ -294,7 +295,7 @@ def main():
             marks['drive_rc'] = drive.run(game, 'range:8', 1, args.warm+args.seconds+args.stacks+320,
                 str(out / 'autopilot.log'), place=tuple(place), extra=('running', 'cycle 1 800'), during=measure, gate=gate,
                 ini=('Debug=1', 'PerfProbe=1', *args.ini), shots=str(out/'shots') if args.shots else None,
-                every=.45 if args.burrow else 15., nudge=False)
+                every=.45 if args.burrow else 15., nudge=False, audible=args.audible)
         finally:
             (out/'vehiclecrew.log').write_bytes(perfrun.run_log(log, start) or b'')
             marks['unrestored'] = [p for p in touched if digest(mods/p) != before[p]]
