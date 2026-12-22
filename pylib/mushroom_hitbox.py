@@ -7,11 +7,11 @@ import numpy as np
 
 import gltf
 import hkshape
-import mab_legacy
-import mdb
+import jet_models
 import mushroom_model as model
 import ragdoll_fit as rf
 import sgo
+import shkt_check
 
 
 FILE = 'EDF6VC_MUSHROOM.SHKT'
@@ -30,8 +30,10 @@ def _geometry():
         'kosi': ('kosi', [stem[height < 2.85]]),
         'hara': ('ms_stem_low', [stem[(height > 2.50) & (height < 4.85)]]),
         'siri': ('ms_stem_high', [stem[height > 4.50]]),
+        # Keep the mouth separate so its forward reach does not inflate the entire cap.
         'kao': ('ms_head', [np.vstack([parts[n] for n in ('Marked dorsal carapace',
-                'Dark tissue below carapace', 'Radial underside', 'Rim bridge 0', 'Rim bridge 1')])]),
+                'Dark tissue below carapace', 'Radial underside', 'Rim bridge 0', 'Rim bridge 1')]),
+                np.vstack([parts[n] for n in ('Mouth pad', 'Mouth throat', 'Mouth rim')])]),
     }
     for suffix, sign in [('l', '-1'), ('r', '1')]:
         plate = parts[suffix.upper() + ' marked jaw plate']
@@ -117,28 +119,45 @@ def fit_proxies(md, source, blob, geometry, shared_filter):
     return shkt, bound
 
 
-def configure(root, game):
-    """Update only the generated mushroom SGO and return its private Havok asset."""
-    rag = root.get('ragdoll')
-    if rag.items[0].rsplit('/', 1)[-1].lower() != DONOR.lower():
-        raise ValueError('unexpected GiantAnt physics donor')
-    archive = mdb.rab_read(game.read('OBJECT', 'GIANTANT.MRAB'))
-    donor = mdb.mdb_read(next(f.data for f in archive.files if f.name == 'ari.mdb'))
-    donor.objects = []
-    model._custom_bones(donor, 'kosi')
-    shkt, rag.items[1].data = _fit(donor, game.read('OBJECT', DONOR), rag.items[1].data)
-    rag.items[0] = 'app:/Object/' + FILE
+def enlarge(md, source, blob, factor):
+    """The fitted ragdoll grown about the actor's origin: bodies, hulls, joint pivots, reference pose and the bindings'
+    offsets. Masses stay the donor's."""
+    def grown(v):
+        return tuple(x*factor for x in v)
 
-    animation = root.get('animation_model')
-    mab = animation.items[2]
-    _, records = mab_legacy._records(mab.data)
-    targets = [r for (kind,r), (_,loc) in zip(records, mab_legacy.mab_locators(mab.data))
-               if kind == 1 and loc.name == 'ターゲット' and loc.node == 'kosi']
-    if len(targets) != 1:
-        raise ValueError('expected one native GiantAnt lock-on point')
-    mab.data = mab_legacy.mab_set_strings(mab.data, {targets[0] + 4: 'ms_head'})
-    # Preserve the lower ant's reach and expand the broad-phase box for both cap sweeps.
-    bounds = animation.items[3].items
-    bounds[1].items = [min(a,b) for a,b in zip(bounds[1].items, (-9., -1., -8.))]
-    bounds[2].items = [max(a,b) for a,b in zip(bounds[2].items, (9., 22., 8.))]
-    return {'OBJECT/' + FILE: shkt}
+    skeleton = rf.Shkt(source)
+    tf = skeleton.physics.tf
+    for i, body in enumerate(skeleton.bodies):
+        skeleton.set_position(i, grown(body.frame.t))
+        children = []
+        for rotation, offset, _, shape in hkshape.instances(body.src.shape):
+            radius, _, _ = hkshape.convex_hull(shape)
+            hull = hkshape.read_hull(shape)
+            hull.vertices[:] = [grown(v) for v in hull.vertices]
+            hull.planes[:] = [(*plane[:3], plane[3]*factor) for plane in hull.planes]
+            radius *= factor
+            data = hkshape.ConvexData(hull, radius, hkshape.PENETRATION_FACTOR*(hull.min_width()+2*radius),
+                                      hkshape.from_hull(hull, radius))
+            children.append((rotation, grown(offset), hkshape.write_convex(tf, data, keep=shape)))
+        body.src.set_shape(hkshape.write_compound(tf, children, keep=body.src.shape))
+        body.src.value['massDistribution'].set_target(None)
+    for joint in skeleton.joints:
+        for side in 'AB':
+            skeleton.set_pivot(joint, side, grown(skeleton.pivot(joint, side)))
+    for i in range(len(skeleton.ref)):
+        skeleton.set_ref_t(i, grown(skeleton.ref_t(i)))
+    version, bindings = sgo.read(blob)
+    for key in ('ragdoll_from_animation', 'animation_from_ragdoll'):
+        for link in rf.links(bindings, key):
+            link.entry[1] = list(grown(link.off.t))
+    shkt, bound = skeleton.bytes(), sgo.write_depth_first(version, bindings)
+    problems = rf.problems(jet_models.scale_mdb(md, factor), shkt, bound) + shkt_check.problems(shkt)
+    if problems:
+        raise ValueError('giant mushroom ragdoll: ' + ', '.join(problems))
+    return shkt, bound
+
+
+def ragdoll(game, blob):
+    """(the giant mushroom's Havok ragdoll, its binding), fitted from the ant's own and its binding `blob`."""
+    md = model.skeleton(game)
+    return enlarge(md, *_fit(md, game.read('OBJECT', DONOR), blob), model.GIANT)

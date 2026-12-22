@@ -51,11 +51,7 @@ def surface(name, mat, rows, cols, point, reverse=False):
     tri = np.asarray(faces)
     if reverse:
         tri = tri[:, ::-1]
-    normals = np.zeros_like(pos)
-    face = np.cross(pos[tri[:, 1]]-pos[tri[:, 0]], pos[tri[:, 2]]-pos[tri[:, 0]])
-    for k in tri.T:
-        np.add.at(normals, k, face)
-    normals /= np.maximum(1.e-12, np.linalg.norm(normals, axis=1)[:, None])
+    normals = mushroom_model.vertex_normals(pos, tri)
     verts = [obj_model.Vertex(tuple(p), tuple(n), (i//(cols+1)/rows * max(1, rows//24), (i%(cols+1))/cols))
              for i, (p, n) in enumerate(zip(pos, normals))]
     return obj_model.Part(name, mat, verts, list(map(tuple, tri.tolist())))

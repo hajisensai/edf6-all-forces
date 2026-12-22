@@ -1,6 +1,6 @@
 """Build and own the complete Mushroom District map, mission placement and enemy resources.
 
-The map's weather, navigation and enemy animation templates are read from the player's game.
+The map's weather and navigation, and the enemy's Berserker and ant donors, are read from the player's game.
 The campaign generator publishes the mission row only after installed_signature verifies its dependencies.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ def build(root: str) -> dict[str, bytes]:
     import mushroom_map
     import mushroom_model
 
-    if obj_model.model_dir(MODEL_DIR) is None:
+    if any(obj_model.model_dir(folder) is None for folder in (MODEL_DIR, mushroom_model.SOURCE_DIR)):
         print(tr('缺少巨菇城区模型包，跳过本关。', 'Mushroom District model pack missing; skipping its mission.'))
         return {}
 
