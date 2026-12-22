@@ -49,6 +49,12 @@
 //    which the battle swaps for walk_battle_*, 0x53F230), and the rate 4.1's (v_walk_animation_speed: +0xFD4 x 60,
 //    v_turn_animation_speed: +0xFD8, 0x53CFB1 / 0x53CFD1). Without it a Hector turning on the spot plays `stand`
 //    (the stand state turns only past the clamp the walking states give FaceTarget) and slides round on its feet.
+//  - The Large's slot 18 (OnDamaged(this, GameDamageInfo*) 0x343B10, called by ApplyDamage 0x5485F9 after the HP change), chained:
+//    a hit sways the Hector as 4.1's did (hector_sway.h; docs/edf41-hector-sway.md). ApplyDamage runs on the shooter's machine
+//    only, so that machine sends what the hit added on the Hector's own NetworkObject (kind SWHY of object_net.h, at most one
+//    message in 6 frames, the hits between added up) and the others add the same. The pose goes on after the arms are aimed
+//    and before the weapons take their bones: it writes world matrices only, and the aimed worlds under it are kept, so a frame
+//    whose skeleton the game does not rebuild (0x317B54..0x317B62) is not swayed twice.
 // The gun object is {GunBattery*, ...} with its owner at +0x10; the owner's guns are the vector of 16-byte
 // {gun*, control} at +0x1AA8 (count +0x1AB8), in gun_control's order. The target is 0x30C0F0(owner) (null: none), its
 // position the vec4 at +0x90 (the vec4 at *(*(+0x368)) + 0x10 when +0x378 is set), the owner's at +0x90.
@@ -64,6 +70,9 @@
 #include "edf41classes.h"
 #include "enemy_control.h"
 #include "hector_ai.h"
+#include "hector_sway.h"
+#include "object_net_transport.h"
+#include "netprobe.h"
 #include "memory.h"
 
 #include <algorithm>
@@ -124,6 +133,17 @@ constexpr std::size_t kBoneParentAt=0x10,kBoneLocalAt=0x70,kBoneWorldAt=0xB0;
 // the gun battery's attack state, as 0x34F913..0x34F94E reads it: GunControl {GunBattery*, ...}
 constexpr std::size_t kBatteryFlagsAt=0x2C0,kBatteryLeftAt=0x2E0,kBatteryCountAt=0x30;
 constexpr std::size_t kBatteryChargeAt=0x2E8;  // frames of charge left (0x6D547A sets it from charge.time, 0x6D556A counts down)
+// Its fire sound: the SoundHandle at +0 (kept at the first muzzle every frame, 0x6D5441), the SePreset at +0xB0 it plays with the
+// first shot, +0x130 is_loop: the one voice is started when none plays and stopped (0x7A8CD0, 16 frames) with the attack's last
+// shot (0x6D577D), or when a battery update sees its owner dead (0x6D53FE). +0x131 is_one_shot. The constructor (0x6D0D90) leaves
+// an empty preset and zero flags where the SGO has no fire.se.
+constexpr std::size_t kBatterySoundAt=0,kBatteryFireSeAt=0xB0,kBatteryFireLoopsAt=0x130;
+constexpr int kLoopFade=16;
+constexpr Print kLoopPrints[]={
+    {0x6D56DB,{0x80,0xBF,0x30,0x01,0x00,0x00,0x00,0x74}},   // cmp byte [battery+0x130], 0 at a shot
+    {0x6D5709,{0x48,0x8D,0x8F,0xB0,0x00,0x00,0x00,0xE8}},   // lea rcx, [battery+0xB0]: the preset it plays
+    {0x6D577D,{0x80,0xBF,0x30,0x01,0x00,0x00,0x00,0x74}},   // cmp byte [battery+0x130], 0 after the last shot
+};
 // the CAS players (0x53BB17: +0xBD0, main player [+0xFD0]); each player 0x160 bytes at [+0x60], count [+0x70] (0x1166FB0
 // reads them so); a player's clip clock +0xE8, length +0xF0 (edf41classes ClipNow, real-run with the dragon)
 constexpr std::size_t kCasAt=0xBD0,kCasPlayers=0x60,kCasPlayerCount=0x70,kCasPlayerSize=0x160,kClipTime=0xE8,kClipLength=0xF0;
@@ -183,6 +203,7 @@ struct Entry {
         int flashLife=0;                 // frames
         std::uint32_t left=0;            // the battery's shots left at the last frame (a drop is a shot)
         std::uint32_t shots=0;
+        bool loop=false;                 // its battery holds a looping fire sound (LoopFireSound)
     } fx[hector::kArms];
     bool fxRead=false;
     // the weapon objects (SGO edf41_hector_weapons; Weapons below): each arm's weapon SGO, the arms that hold a shield, the objects
@@ -191,6 +212,17 @@ struct Entry {
     wchar_t weaponPath[hector::kArms][128]{};
     bool weaponMade[hector::kArms]{};
     WeakRef weapon[hector::kArms];
+    // the sway (hector_sway.h; Sway below): its state, what this machine's hits added since the last message, the bones, and the
+    // worlds it was put on (`under`) and wrote (`swayed`), 16 floats a bone
+    hector::Sway sway;
+    hector::Impulse toSend;
+    std::uint64_t sentTick=0;
+    object_net::Gate gate;
+    bool legsTried=false;
+    int waist=-1;
+    int leg[hector::kLegs][hector::kLegBones]{};
+    int toe[hector::kLegs]{-1,-1};
+    std::vector<float> under,swayed;
 };
 
 std::atomic<int> animState{0};          // 0 unchecked, 1 the functions are this build's, 2 they are not: no animation
@@ -490,12 +522,53 @@ const char* BatteryOf(const void* owner,int i) noexcept {
     return battery && Readable(battery,kBatteryChargeAt+4) ? battery : nullptr;
 }
 
+// The gatlings' fire sound. 4.1 plays one unbounded loop when the weapon enters its firing state and stops it when it leaves (EDF41.exe
+// 0x228F70 / 0x2265A0: started on enter into the weapon's own handle, 0x2291D2 stopped on exit). EDF6's battery does the same with a
+// looping fire.se, but only by an EDF6 SEPRESET name and EDF6 has none for this cue, so its preset is filled here from 4.1's entry
+// (the object's edf41_se). Battery states are every machine's own, so no message is needed online.
+void LoopFireSound(void* self,int i,const Handle& loops,Entry::ArmFx& f) noexcept {
+    const Handle n=At(loops,i);
+    const wchar_t* name=reinterpret_cast<const wchar_t*(__fastcall*)(const Handle*)>(image+kNodeText)(&n);
+    if(!name || !*name)return;
+    for(const Print& p:kLoopPrints)
+        if(!Readable(image+p.rva,sizeof(p.bytes)) || std::memcmp(image+p.rva,p.bytes,sizeof(p.bytes))!=0)return;
+    char* battery=const_cast<char*>(BatteryOf(self,i));
+    if(!battery || !edf41c::FillSePreset(reinterpret_cast<unsigned char*>(battery)+kBatteryFireSeAt,self,name)) {
+        Log("EDF41AI hector %p arm %d: no fire sound %ls",self,i,name);
+        return;
+    }
+    battery[kBatteryFireLoopsAt]=1;
+    battery[kBatteryFireLoopsAt+1]=0;
+    f.loop=true;
+}
+// The looping fire sounds of a Hector that will fire no more. A SoundHandle destroyed does not stop its voice (docs/sound-re.md) and
+// the battery's destruction does not either: a Hector deleted while it fires would leave the loop playing for good.
+void StopFireLoops(void* self,Entry& e) noexcept {
+    for(int i=0;i<hector::kArms;++i) {
+        if(!e.fx[i].loop)continue;
+        if(const char* battery=BatteryOf(self,i))
+            edf41c::StopSound(*reinterpret_cast<edf41c::SoundHandle*>(const_cast<char*>(battery)+kBatterySoundAt),kLoopFade);
+    }
+}
+void* nextDtor=nullptr;
+std::uint64_t __fastcall DtorHook(void* self,unsigned flags) {
+    {
+        std::lock_guard<std::mutex> hold(tableLock);
+        const auto it=table.find(self);        // the guns are still there: the class's destructor frees them
+        if(it!=table.end())StopFireLoops(self,it->second);
+    }
+    return reinterpret_cast<edf41c::DtorFn>(nextDtor)(self,flags);
+}
+
 // The object's edf41_hector fx: per arm [kind, glow frames, muzzle z, r, g, b, flash frames]. An arm without it: no look.
 void ReadFx(void* self,Entry& e) noexcept {
     const Handle root{static_cast<char*>(self)+kTreeAt,0,0};
     Handle key{},fx{};
     if(!Child(root,L"edf41_hector",key) || !Child(key,L"fx",fx) || CountOf(fx)!=hector::kArms)return;
+    Handle loops{};
+    const bool sounds=AnimReady() && Child(key,L"loop",loops) && CountOf(loops)==hector::kArms;
     for(int i=0;i<hector::kArms;++i) {
+        if(sounds)LoopFireSound(self,i,loops,e.fx[i]);
         float v[7];
         if(!Floats(At(fx,i),v,7))continue;
         Entry::ArmFx& f=e.fx[i];
@@ -504,6 +577,7 @@ void ReadFx(void* self,Entry& e) noexcept {
         f.flashLife=static_cast<int>(v[6]);
         if(const char* b=BatteryOf(self,i))f.left=*reinterpret_cast<const std::uint32_t*>(b+kBatteryLeftAt);
     }
+    Log("EDF41AI hector %p fire loops: %d %d",self,e.fx[0].loop ? 1 : 0,e.fx[1].loop ? 1 : 0);
     Log("EDF41AI hector %p fx: arm 0 kind %d glow %.0f muzzle %.1f flash %d, arm 1 kind %d glow %.0f muzzle %.1f flash %d",self,
         e.fx[0].kind,e.fx[0].glow,e.fx[0].z,e.fx[0].flashLife,e.fx[1].kind,e.fx[1].glow,e.fx[1].z,e.fx[1].flashLife);
 }
@@ -837,17 +911,162 @@ void Weapons(void* self,Entry& e) noexcept {
     }
 }
 
+// ---- the sway (hector_sway.h) ----------------------------------------------------------------------------------------------------
+constexpr std::size_t kLargeVtable=0x17ADA78,kOnDamagedSlot=18,kMaxDurabilityAt=0x2F4;
+// GameDamageInfo (docs/explosion-re.md 1): where it lands, a bullet's impulse, the damage, the blast's radius, the flags (0x40:
+// it came over the network, 0x53E670 reads it so), the hit records {point, +0x10 normal, +0x20 body}
+constexpr std::size_t kGdiAt=0x30,kGdiImpulse=0x40,kGdiDamage=0x50,kGdiBlast=0x58,kGdiFlags=0x60,kGdiRecords=0x78,kGdiRecordCount=0x88;
+constexpr std::uint8_t kGdiFromNetwork=0x40;
+using OnDamagedFn=void(__fastcall*)(void* self,void* gdi);
+void* nextOnDamaged=nullptr;
+std::atomic<std::uint64_t> swaySender{0};   // this process's sender id once it has sent one
+
+// The Hector's bone records and their count, or null.
+char* Bones(void* self,std::int64_t* count) noexcept {
+    char* skel=static_cast<char*>(self)+kSkeletonAt;
+    if(!Readable(skel,0x28))return nullptr;
+    char* recs=*reinterpret_cast<char**>(skel+0x10);
+    *count=*reinterpret_cast<const std::int64_t*>(skel+0x20);
+    return recs && *count>0 && *count<=1024 && Readable(recs,static_cast<std::size_t>(*count)*kBoneSize) ? recs : nullptr;
+}
+float* WorldOf(char* recs,int bone) noexcept { return reinterpret_cast<float*>(recs+static_cast<std::size_t>(bone)*kBoneSize+kBoneWorldAt); }
+
+// The bones 4.1's Hector SGO names (hector_ik_foot, hector_ik_fixed_parts; the reaction centre's node), the same in every variant.
+void FindLegs(void* self,Entry& e) noexcept {
+    e.legsTried=true;
+    static constexpr const wchar_t* names[hector::kLegs][hector::kLegBones]={
+        {L"thigh_l",L"shin_l1",L"shin_l2",L"shin_l3",L"shin_l4",L"foot_l1"},
+        {L"thigh_r",L"shin_r1",L"shin_r2",L"shin_r3",L"shin_r4",L"foot_r1"}};
+    static constexpr const wchar_t* toes[hector::kLegs]={L"foot_l2",L"foot_r2"};
+    char* skel=static_cast<char*>(self)+kSkeletonAt;
+    bool all=true;
+    for(int i=0;i<hector::kLegs;++i) {
+        for(int b=0;b<hector::kLegBones;++b)all=(e.leg[i][b]=edf41c::BoneIndex(skel,names[i][b]))>=0 && all;
+        all=(e.toe[i]=edf41c::BoneIndex(skel,toes[i]))>=0 && all;
+    }
+    e.waist=all ? edf41c::BoneIndex(skel,L"waist") : -1;
+    if(e.waist<0)Log("EDF41AI hector %p: its model lacks a leg bone or the waist (a broken install): no sway",self);
+}
+
+// The bones back to where the sway found them, where the game has not built them anew. Call with tableLock held, before AimArms.
+void Unsway(void* self,Entry& e) noexcept {
+    std::int64_t count=0;
+    char* recs=e.swayed.empty() ? nullptr : Bones(self,&count);
+    if(recs && e.swayed.size()==static_cast<std::size_t>(count)*16)
+        for(int b=0;b<count;++b) {
+            float* w=WorldOf(recs,b);
+            if(std::memcmp(w,e.swayed.data()+b*16,16*sizeof(float))==0)std::memcpy(w,e.under.data()+b*16,16*sizeof(float));
+        }
+    e.swayed.clear();
+}
+
+// This frame's sway on every bone's world. Call with tableLock held, after AimArms.
+void Sway(void* self,Entry& e) noexcept {
+    if(!e.legsTried)FindLegs(self,e);
+    if(e.waist<0)return;
+    if(*reinterpret_cast<const std::uint8_t*>(static_cast<char*>(self)+kDestroyedAt)) { e.sway=hector::Sway{}; return; }   // the ragdoll has it
+    hector::StepSway(e.sway);
+    if(hector::AtRest(e.sway))return;
+    std::int64_t count=0;
+    char* recs=Bones(self,&count);
+    if(!recs)return;
+    const std::size_t floats=static_cast<std::size_t>(count)*16;
+    e.under.resize(floats);
+    for(int b=0;b<count;++b) {
+        const float* w=WorldOf(recs,b);
+        if(!Finite16(w))return;
+        std::memcpy(e.under.data()+b*16,w,16*sizeof(float));
+    }
+    e.swayed=e.under;
+    const auto at=[&](int b) noexcept { return e.swayed.data()+static_cast<std::size_t>(b)*16; };
+    float centre[16],r[9];
+    hector::ReactionCentre(at(e.waist),centre);
+    hector::SwayRotation(e.sway,r);
+    for(int b=0;b<count;++b)hector::MoveBone(at(b),r,centre,e.sway.offset);
+    for(int i=0;i<hector::kLegs;++i) {
+        float* bone[hector::kLegBones];
+        for(int b=0;b<hector::kLegBones;++b)bone[b]=at(e.leg[i][b]);
+        hector::SolveLeg(bone,e.under.data()+static_cast<std::size_t>(e.leg[i][hector::kLegBones-1])*16);
+        std::memcpy(at(e.toe[i]),e.under.data()+static_cast<std::size_t>(e.toe[i])*16,16*sizeof(float));
+    }
+    for(const float x:e.swayed)if(!std::isfinite(x)) { e.swayed.clear(); e.sway=hector::Sway{}; return; }
+    for(int b=0;b<count;++b)std::memcpy(WorldOf(recs,b),at(b),16*sizeof(float));
+}
+
+void SwayHit(void* self,const char* gdi) noexcept {
+    std::lock_guard<std::mutex> hold(tableLock);
+    Entry* e=Find(self);
+    if(!e || !Readable(gdi,kGdiRecordCount+8))return;
+    const char* me=static_cast<const char*>(self);
+    // a hit another machine judged: that machine sends its sway
+    if(*reinterpret_cast<const std::uint8_t*>(me+kDestroyedAt) || (*reinterpret_cast<const std::uint8_t*>(gdi+kGdiFlags)&kGdiFromNetwork))return;
+    if(!e->legsTried)FindLegs(self,*e);
+    std::int64_t count=0;
+    char* recs=e->waist<0 ? nullptr : Bones(self,&count);
+    const float full=*reinterpret_cast<const float*>(me+kMaxDurabilityAt);
+    if(!recs || !(full>0.0f))return;
+    hector::SwayHit h;
+    h.share=*reinterpret_cast<const float*>(gdi+kGdiDamage)/full;
+    h.blast=*reinterpret_cast<const float*>(gdi+kGdiBlast);
+    std::memcpy(h.at,gdi+kGdiAt,sizeof(h.at));
+    std::memcpy(h.impulse,gdi+kGdiImpulse,sizeof(h.impulse));
+    const char* record=*reinterpret_cast<const char* const*>(gdi+kGdiRecords);
+    if(*reinterpret_cast<const std::uint64_t*>(gdi+kGdiRecordCount) && Readable(record,0x20)) {
+        std::memcpy(h.surface,record,sizeof(h.surface));
+        std::memcpy(h.normal,record+0x10,sizeof(h.normal));
+    }
+    float centre[16];
+    hector::ReactionCentre(WorldOf(recs,e->waist),centre);
+    const hector::Impulse add=hector::HitImpulse(h,centre);
+    if(hector::Nothing(add))return;
+    hector::Add(e->sway,add);
+    if(InSession())hector::Add(e->toSend,add);
+}
+void __fastcall OnDamagedHook(void* self,void* gdi) {
+    reinterpret_cast<OnDamagedFn>(nextOnDamaged)(self,gdi);
+    SwayHit(self,static_cast<const char*>(gdi));
+}
+
+// What this machine's hits added since the last message, when it is time for one. Call with tableLock held; the caller sends it
+// after letting go (a message the room gives back would wait for the lock).
+bool TakeSway(Entry& e,hector::SwayMessage* m) noexcept {
+    if(hector::Nothing(e.toSend) || e.tick-e.sentTick<hector::kSwaySendEvery)return false;
+    m->add=e.toSend;
+    e.toSend=hector::Impulse{};
+    e.sentTick=e.tick;
+    return hector::Sane(m->add) && object_net::Stamp(m,sizeof(*m));
+}
+void SwayReceived(unsigned char* object,const void* block,std::size_t size) noexcept {
+    hector::SwayMessage m;
+    if(!InSession() || !hector::DecodeSway(block,size,&m) || m.head.sender==swaySender.load())return;
+    std::lock_guard<std::mutex> hold(tableLock);
+    Entry* e=Find(object);
+    if(!e || *reinterpret_cast<const std::uint8_t*>(object+kDestroyedAt) || !e->gate.AdmitSequence(m.head.sender,m.head.sequence))return;
+    hector::Add(e->sway,m.add);
+}
+
 std::uint64_t __fastcall BaseUpdateHook(void* self,void* dt) {
     Tick(self);
     const std::uint64_t result=reinterpret_cast<BaseUpdateFn>(image+kBaseUpdate)(self,dt);
-    std::lock_guard<std::mutex> hold(tableLock);
-    if(Entry* e=Find(self)) {
-        AimArms(self,*e);
-        Weapons(self,*e);
-        if(!*reinterpret_cast<const std::uint8_t*>(static_cast<char*>(self)+kDestroyedAt)) {
-            Effects(self,*e);
-            if(AnimReady())StepHead(self,*e);
+    hector::SwayMessage message;
+    bool send=false;
+    {
+        std::lock_guard<std::mutex> hold(tableLock);
+        if(Entry* e=Find(self)) {
+            Unsway(self,*e);
+            AimArms(self,*e);
+            Sway(self,*e);
+            Weapons(self,*e);
+            if(!*reinterpret_cast<const std::uint8_t*>(static_cast<char*>(self)+kDestroyedAt)) {
+                Effects(self,*e);
+                if(AnimReady())StepHead(self,*e);
+            } else StopFireLoops(self,*e);
+            send=TakeSway(*e,&message);
         }
+    }
+    if(send) {
+        swaySender=message.head.sender;
+        object_net::Send(static_cast<unsigned char*>(self),&message,sizeof(message));
     }
     return result;
 }
@@ -998,8 +1217,15 @@ bool InstallEdf41Ai() noexcept {
         weaponClasses=edf41c::AddFactory(L"Hector41_Weapon",&CreateWeapon) && edf41c::AddFactory(L"Hector401_Shield",&CreateShield);
         edf41c::AtGameShutdown(&ShutdownWeapons);
     }
+    const bool sway=edf::ChainVtableSlot(reinterpret_cast<void**>(image+kLargeVtable)+kOnDamagedSlot,reinterpret_cast<void*>(&OnDamagedHook),
+                                         &nextOnDamaged);
+    const bool dtor=edf::ChainVtableSlot(reinterpret_cast<void**>(image+kLargeVtable)+edf41c::kSlotDtor,reinterpret_cast<void*>(&DtorHook),
+                                         &nextDtor);
+    const bool swayNet=object_net::Install() && object_net::Register(hector::kSwayMagic,&SwayReceived) &&
+                       object_net::ChainClass(object_net::Class::berserkerLarge);
+    Log("EDF41AI sway: hits=%d network=%d, deletion=%d",sway ? 1 : 0,swayNet ? 1 : 0,dtor ? 1 : 0);
     Log("EDF41AI hooked: update=%d walk=%d/3 face=%d/3 gun start=%d/2 gait state=%d/4 rate=%d/2 weapon classes=%d",ok ? 1 : 0,walks,faces,
         guns,gaits,rates,weaponClasses ? 1 : 0);
-    return ok && walks==3 && faces==3 && guns==2 && gaits==4 && rates==2;
+    return ok && sway && swayNet && dtor && walks==3 && faces==3 && guns==2 && gaits==4 && rates==2;
 }
 }  // namespace crew

@@ -330,6 +330,12 @@ HECTOR_FX: dict[str, tuple[int, float]] = {
     'Hector401_Shield': (0, 0.0),
 }
 
+# The gatlings' fire sound, 4.1's SEPRESET name (EDF41.exe's weapon constructors: 301 0x2260A8, 401 0x22869E): both the unbounded cue
+# en_Hector_weaponGatling_fire of the Hector's bank, which 4.1 starts when the weapon starts firing and stops when it ends (0x2265A0,
+# 0x228F70). EDF6's SEPRESET has no entry for the cue, so no fire.se can name it: src/edf41ai.cpp puts 4.1's entry (edf41_se) into
+# the battery's own looping fire sound (edf41_hector loop).
+HECTOR_FIRE_LOOP: dict[str, str] = {'Hector301_Gatling': 'ヘクトルマシンガン', 'Hector401_Gatling': 'ヘクトルガトリング発射'}
+
 # The Hector variants 4.1's missions name (root SGO -> (generation, left arm, right arm, missions)). The letters are
 # what the SGO's hector_weapon holds (arms_l then arms_r), not the file name: HECTOR401SG holds the gatling on the
 # left and the shield on the right. alias_dsgo checks the table against the file.
@@ -3680,6 +3686,7 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
     reach = 0.0
     ranges: list[float] = []
     fx: list[list[float]] = []
+    loops: list[str] = []
     for gun, arm, entry, z in zip(a.guns, arms, entries, muzzles, strict=True):
         w = gun.fire
         if rel_of(arm[3]) != 'OBJECT/' + w.sgo:
@@ -3698,6 +3705,9 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         if kind != 1:
             remove_key(battery.get('charge'), 'se')     # 4.1's launcher opens and its gatling spins up silently
         remove_key(battery.get('fire'), 'effect')
+        loops.append(HECTOR_FIRE_LOOP.get(w.cls, ''))
+        if loops[-1]:
+            remove_key(battery.get('fire'), 'se')       # the template's beam; the plugin gives the battery 4.1's
         if kind:
             flash = weapon['muzzle_flash_param']
             if weapon.get('muzzle_flash_class') != 'MuzzleFlash01' or len(flash) < 9 or len(flash[8]) != 4:
@@ -3715,14 +3725,21 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         reach = max(reach, weapon_range)
     set_path(out, 'AiSettings/gun_attack/range', reach)
     # What Berserker's keys cannot say, for the plugin (src/edf41ai.cpp reads this key through the game's SGO accessors;
-    # the class never looks it up): each arm's own range (4.1 starts only the arms that reach the target), whether the
+    # the class never looks it up): each arm's looping fire sound (HECTOR_FIRE_LOOP; '' none), its own
+    # range (4.1 starts only the arms that reach the target), whether the
     # two arms hold the same weapon class (4.1 then always fires both), 4.1's hector_ai_setting (back-off cycle), and each
     # arm's charge and fire look (HECTOR_FX).
     ai = [num(x) for x in mine['hector_ai_setting']]
     if len(ai) != 7:
         raise ValueError(f'hector_ai_setting has {len(ai)} numbers, not 7')
     out.set('edf41_hector', dsgo_value({'ranges': ranges, 'same_weapon': float(a.guns[0].fire.cls == a.guns[1].fire.cls),
-                                        'ai': ai, 'fx': fx}))
+                                        'ai': ai, 'fx': fx, 'loop': loops}))
+    played = sorted({n for n in loops if n})
+    if played:
+        table = [e for e in se41_table(games, tuple(played)) if e[0] in played]
+        if [e[0] for e in table] != played:
+            raise ValueError(f'4.1 SEPRESET: {[e[0] for e in table]}, not {played}')
+        out.set('edf41_se', dsgo_value(table))
 
 
 # The 4.1 Hector's weapons as the objects 4.1 makes of them (EDF41.exe, H; docs/edf41-hector-shield-re.md,

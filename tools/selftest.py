@@ -13016,6 +13016,9 @@ def edf41_maps_cover_the_scripts() -> None:
     for name, (_donor, weathers) in edf41_maps.MAPS.items():
         assert used[name] <= set(weathers), (name, sorted(used[name] - set(weathers)))
     assert {n for n in used if n not in edf41_maps.MAPS} <= {'NW_TESTMAP'}, sorted(n for n in used if n not in edf41_maps.MAPS)
+    # the maps the plugin draws with 4.1's matte leaves (src/edf41leaf.cpp) are these
+    header = open(os.path.join(ROOT, 'src', 'edf41_leaf.h'), encoding='utf-8').read()
+    assert re.findall(r'L"(\w+)"', header.split('kMaps[]={')[1].split('};')[0]) == list(edf41_maps.MAPS)
 
 
 def _edf41_friend_spawns() -> dict[tuple[str, str], list]:
@@ -15580,12 +15583,21 @@ def edf41_hector_guns() -> None:
         assert key.get('ranges').items == [reach[(gen, left)], reach[(gen, right)]], name
         assert key.get('same_weapon') == (1.0 if left == right else 0.0), name
         assert key.get('ai').items == [720.0, 1440.0, 540.0, 720.0, 150.0, 20.0, 80.0], name
+        # the gatlings' looping fire sound, 4.1's own entry (4.1's SEPRESET: one unbounded cue for both), and no EDF6 beam under it
+        loops = [m.HECTOR_FIRE_LOOP.get(m.HECTOR_WEAPONS[(gen, x)].cls, '') for x in (left, right)]
+        assert key.get('loop').items == loops and [bool(x) for x in loops] == [left == 'G', right == 'G'], name
+        se = {e.items[0]: e.items[1:] for e in top.get('edf41_se').items} if any(loops) else {}
+        assert set(se) == {x for x in loops if x} and ('edf41_se' in top.names.values()) == any(loops), name
+        for cue, *rest in se.values():
+            assert cue == 'en_Hector_weaponGatling_fire', name
+            assert all(abs(x - y) < 1e-6 for x, y in zip(rest, [0.7079, 1.0, 1.0, 50.0, 50.0], strict=True)), (name, rest)
         assert top.get('resource').items, name                     # the weapon objects, preloaded (edf41_hector_weapons)
         for entry, letter in zip(entries, (left, right)):
             w = m.HECTOR_WEAPONS[(gen, letter)]
             battery = entry.get('gun_battery')
             bullet, fire = battery.get('bullet'), battery.get('fire')
             check_expressions(bullet)
+            assert ('se' in fire.names.values()) == (letter != 'G'), (name, letter)
             if w.bullet != 'plasma':
                 assert bullet.get('custom_range') == reach[(gen, letter)], (name, letter)
             # 4.1's charge (EDF41.exe 0x225A7A / 0x227E2E): the 301 cannon 3 s, the 401 cannon open 60 + 5 s, the 401
