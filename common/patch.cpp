@@ -98,4 +98,27 @@ const unsigned char* RedirectToCode(unsigned char* site,const unsigned char* exp
     return nullptr;
 }
 
+bool DetourEntry(unsigned char* entry,const unsigned char* expected,std::size_t copied,void* hook,void** next,
+                 const char* owner) noexcept {
+    *next=nullptr;
+    if(copied<14 || copied>kMostRedirectBytes || !Readable(entry,copied) || std::memcmp(entry,expected,copied)!=0)return false;
+    const unsigned char jump[6]={0xFF,0x25,0,0,0,0};   // jmp [rip+0], the address after it
+    unsigned char code[kMostRedirectBytes+14],patch[kMostRedirectBytes];
+    std::memcpy(code,entry,copied);
+    std::memcpy(code+copied,jump,6);
+    const auto back=reinterpret_cast<std::uintptr_t>(entry+copied);
+    std::memcpy(code+copied+6,&back,8);
+    void* const page=AllocateNearCode(entry,code,copied+14);
+    if(!page)return false;
+    std::memset(patch,0x90,copied);
+    std::memcpy(patch,jump,6);
+    const auto to=reinterpret_cast<std::uintptr_t>(hook);
+    std::memcpy(patch+6,&to,8);
+    *next=page;
+    if(PatchCode(entry,code,patch,copied,Claim::kSole,owner))return true;
+    *next=nullptr;
+    VirtualFree(page,0,MEM_RELEASE);
+    return false;
+}
+
 }  // namespace edf

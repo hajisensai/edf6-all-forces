@@ -5,7 +5,8 @@
 #include "../src/stores.h"
 #include "../src/store_table.h"
 #include "../src/store_burden.h"
-#include "../src/soldier_factory.h"
+#include "../src/soldier_mass.h"
+#include "../src/crew_mass.h"
 #include <string>
 #include "seat_net_fake.inc"
 #include <cstdio>
@@ -216,53 +217,51 @@ void CheckCatalogue() {
     }
 }
 
-// Every class aboard weighs what the person and the kit do (src/crew_mass.h). Each stand-in soldier also carries what the
-// real one does in Havok's per-body table: its SGO's human_character_control_mass (Root.cpk OBJECT), a collision
-// setting. A reader of that table fails here with the game's own numbers.
+// A soldier aboard weighs what its body's mass in the physics says (soldier_mass.cpp puts its weapons in that mass:
+// soldier_mass_test), converted by its class (crew_mass.h). The masses here: the game's own of each class (Root.cpk
+// OBJECT) with a kit's kilograms in it. A reader that takes the collision mass for kilograms fails here.
 void CheckSeatedCrewMass() {
     constexpr unsigned kSeatsHere=6;
     unsigned char vehicle[0x700]{},seats[kSeatsHere][kSeatStride]{};
     unsigned char humans[kSeatsHere][0x690]{},controls[kSeatsHere][16]{},bodies[kSeatsHere][0x108]{};
     unsigned char context[0x60]{},world[0x98]{},native[kSeatsHere][0xB0]{};
-    struct BodyProperties { float kg; unsigned other; } properties[kSeatsHere]{};
+    struct BodyProperties { float mass; unsigned other; } properties[kSeatsHere]{};
     Put<void*>(vehicle,kSeats,seats);Put<std::uint64_t>(vehicle,kSeatCount,kSeatsHere);
     Put<void*>(context,0x58,world);Put<const void*>(world,0x18,image+0x18BC740);
     Put<void*>(world,0x38,native);Put<unsigned>(world,0x40,kSeatsHere);Put<void*>(world,0x90,properties);
     Check(SeatedCrewMass(vehicle)==0.0f,"empty seats contribute no mass");
 
-    // The plugin's classes: clones of AssultSoldier's vtable with its locator at -8 (soldier_factory.cpp).
-    static const unsigned char locator=0;
-    Put<const void*>(image,0x17CDF28-8,&locator);
-    const void* vehicler[2]={&locator,nullptr};const void* runeBlade[2]={&locator,nullptr};const void* otherClone[2]={&locator,nullptr};
-    soldier::zwVtables[0]=&vehicler[1];soldier::zwVtables[1]=&runeBlade[1];
-    struct Kind { const char* name; const void* vtable; float control,kg; };
-    const Kind ranger{"Ranger",image+0x17CDF28,5000.0f,100.0f},wing{"Wing Diver",image+0x17D0FF8,1000.0f,95.0f},
-        fencer{"Fencer",image+0x17CF5B8,500000.0f,350.0f},raider{"Air Raider",image+0x17CF100,5000.0f,110.0f},
-        guard{"AISECURITYGUARD",image+0x17CDF28,1.0e8f,100.0f},crewman{"Vehicler",&vehicler[1],5000.0f,90.0f},
-        blade{"Rune Blade",&runeBlade[1],5000.0f,95.0f},unknown{"unknown soldier",&otherClone[1],5000.0f,100.0f};
+    struct Kind { const char* name; std::size_t vtable; float stock,kitKg,kg; };
+    const Kind ranger{"Ranger",0x17CDF28,5000.0f,10.0f,90.0f},wing{"Wing Diver",0x17D0FF8,1000.0f,8.0f,78.0f},
+        fencer{"Fencer",0x17CF5B8,500000.0f,150.0f,400.0f},raider{"Air Raider",0x17CF100,5000.0f,8.0f,88.0f},
+        guard{"AISECURITYGUARD",0x17CDF28,1.0e8f,5.0f,105.0f},
+        loaded{"Fencer, the heaviest kit",0x17CF5B8,500000.0f,300.0f,550.0f};
+    const auto near1=[](float a,float b){return std::fabs(a-b)<=1e-4f*b;};
     const auto seat=[&](unsigned i,const Kind& k,bool local){
         const unsigned handle=0x02000000u|i;
-        Put<const void*>(humans[i],0,k.vtable);Put<float>(humans[i],0x2F8,200.0f);humans[i][kDead]=0;
+        Put<const void*>(humans[i],0,image+k.vtable);Put<float>(humans[i],0x2F8,200.0f);humans[i][kDead]=0;
         humans[i][kHumanPlayer]=local ? 1 : 0;Put<void*>(humans[i],kHumanPad,local ? humans[i] : nullptr);
         Put<void*>(humans[i],0x688,bodies[i]);Put<void*>(bodies[i],0x100,context);Put<unsigned>(bodies[i],0xF0,handle);
-        Put<unsigned>(native[i],0x50,handle);properties[i].kg=k.control;Put<int>(controls[i],8,1);
+        Put<unsigned>(native[i],0x50,handle);properties[i].mass=crewmass::EffectiveMass(k.stock,k.kitKg);Put<int>(controls[i],8,1);
         Put<void*>(seats[i],kSeatRider,humans[i]);Put<void*>(seats[i],kSeatRiderCtrl,controls[i]);
     };
     const auto leave=[&](unsigned i){Put<void*>(seats[i],kSeatRiderCtrl,nullptr);};
-    for(const Kind* k:{&ranger,&wing,&fencer,&raider,&guard,&crewman,&blade,&unknown})for(const bool local:{true,false}) {
+    for(const Kind* k:{&ranger,&wing,&fencer,&raider,&guard,&loaded})for(const bool local:{true,false}) {
         seat(0,*k,local);
         const float kg=SeatedCrewMass(vehicle);
-        if(kg!=k->kg)std::printf("%s (%s): %.1f kg, not %.1f\n",k->name,local ? "player" : "AI",kg,k->kg);
-        Check(kg==k->kg,"a soldier aboard weighs its class's person and kit, a player's and an AI's alike");
+        if(!near1(kg,k->kg))std::printf("%s (%s): %.1f kg, not %.1f\n",k->name,local ? "player" : "AI",kg,k->kg);
+        Check(near1(kg,k->kg) && kg==SoldierKg(humans[0]),"a soldier aboard weighs its body's mass, converted, a player and an AI alike");
     }
     seat(0,ranger,true);seat(1,fencer,false);
-    Check(SeatedCrewMass(vehicle)==450.0f,"player and NPC add up");
+    Check(near1(SeatedCrewMass(vehicle),490.0f),"player and NPC add up");
     leave(0);
-    Check(SeatedCrewMass(vehicle)==350.0f,"leaving removes only that rider's mass");
+    Check(near1(SeatedCrewMass(vehicle),400.0f),"leaving removes only that rider's mass");
     humans[1][kDead]=1;
     Check(SeatedCrewMass(vehicle)==0.0f,"dead riders do not contribute mass");
     seat(1,fencer,false);Put<const void*>(humans[1],0,image+edf::kDummyRiderVtable);
     Check(SeatedCrewMass(vehicle)==0.0f,"dummy vehicle riders contribute no mass");
+    seat(1,fencer,false);Put<unsigned>(native[1],0x50,0x03000001u);
+    Check(SeatedCrewMass(vehicle)==0.0f,"a body gone and its index taken over is not read");
 
     // Fully crewed: every helicopter still flies (the rotor that needs: heli_player_input_test), every full-size jet barely notices.
     const auto fill=[&](unsigned n,const Kind& k){
@@ -270,17 +269,15 @@ void CheckSeatedCrewMass() {
         return SeatedCrewMass(vehicle);
     };
     for(const float clean:{burden::kHeliMass506,burden::kHeliMass409,burden::kHeliMass410}) {
-        const Burden one=BurdenOver(clean,nullptr,0,fill(1,fencer)),four=BurdenOver(clean,nullptr,0,fill(4,fencer));
-        Check(one.mass>1.0f && one.mass<1.07f && four.mass>one.mass && four.mass<1.26f && four.drag==0.0f,
-              "a Fencer weighs a helicopter down by a few percent, four of them by a quarter at most");
+        const Burden one=BurdenOver(clean,nullptr,0,fill(1,fencer)),four=BurdenOver(clean,nullptr,0,fill(4,loaded));
+        Check(one.mass>1.0f && one.mass<1.08f && four.mass>one.mass && four.mass<=1.41f && four.drag==0.0f,
+              "a Fencer weighs a helicopter down by a few percent, four with the heaviest kit by two fifths at most");
     }
     for(const float mark:{7001.0f,7002.0f,7003.0f,7004.0f,7011.0f,7201.0f,7202.0f}) {
-        const float crewed=BurdenOf(mark,nullptr,0,fill(2,fencer)).mass;
-        Check(crewed>1.0f && crewed<1.04f,"two Fencers in a jet: under 4 % over its clean mass");
+        const float crewed=BurdenOf(mark,nullptr,0,fill(2,loaded)).mass;
+        Check(crewed>1.0f && crewed<1.07f,"two Fencers with the heaviest kit in a jet: under 7 % over its clean mass");
     }
     fill(0,ranger);
-    soldier::zwVtables[0]=soldier::zwVtables[1]=nullptr;
-    Put<const void*>(image,0x17CDF28-8,nullptr);
 }
 void Run() {
     CheckCatalogue();

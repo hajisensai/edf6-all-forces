@@ -1,35 +1,56 @@
-// What a soldier aboard weighs: the person and the kit worn, kg (stores.cpp SeatedCrewMass adds it to the craft's load;
-// the user: 「应该按实际重量算」). By class, from comparable real kit. The game has no such figure: its SGO's
-// human_character_control_mass is a collision setting (how hard the walking body is to shove: Ranger and Air Raider 5000,
-// Wing Diver 1000, Fencer 500000, AISECURITYGUARD 1e8), dozens of times a 5.5 t helicopter for a single Fencer.
-// Every human SGO of the game that can ride, a player's or an AI's, is made by one of the four stock classes (EDF.dll's
-// RTTI: SoldierBase has no other subclass), so the class's vtable names the kit. Pure (stores.cpp, tests).
+// A soldier's weight, one figure for everything: the collision mass its body has in the physics, the kit included, and
+// the kilograms read off it (soldier_mass.cpp writes the one and reads the other; docs/stores-re.md §12). The user:
+// 「原版碰撞质量 也要加上武器之类的重量。可以重写原版逻辑」.
+//
+//   effective mass  m' = m0 + kit kg / c        (m0: the SGO's human_character_control_mass, as the game made the body)
+//   kilograms       kg = c x m'                 (= the person c x m0, plus the kit)
+//
+// The game's masses are per class and orders of magnitude apart (how hard the body is to shove), so c is the class's: it
+// is set by what the person with all that is worn, but no weapon, weighs. A class is known by m0 itself: the body is made
+// and the weapons are loaded inside the soldier's constructor, before the object has its class's vtable. Ranger and Air
+// Raider share a mass and so a row; so do the plugin's classes (made on the Ranger's constructor and SGO data).
+// Pure (soldier_mass.cpp, tests/soldier_mass_test.cpp).
 #pragma once
-#include <cstddef>
-#include <cstdint>
-#include <iterator>
-#include "soldier_identity_logic.h"
+#include <cmath>
 
 namespace crew::crewmass {
-constexpr float kPersonKg=75.0f;                  // an adult soldier without kit
-constexpr float kRangerKg=kPersonKg+25.0f;        // helmet, body armour, rifle and magazines: an infantryman's fighting load
-constexpr float kWingDiverKg=kPersonKg+20.0f;     // the flight unit with its energy core (a light jet pack's) and a weapon, no body armour
-constexpr float kFencerKg=kPersonKg+275.0f;       // the powered exoskeleton (~150), the shield (~50), two heavy weapons with ammunition (~75)
-constexpr float kAirRaiderKg=kPersonKg+35.0f;     // a Ranger's kit and the radio / designator backpack (~10)
-constexpr float kVehiclerKg=kPersonKg+15.0f;      // a vehicle crewman's: helmet, light vest, pistol
-constexpr float kRuneBladeKg=kPersonKg+20.0f;     // an officer's uniform and cape, a blade, a carbine; it flies by its runes, no pack
-constexpr float kUnknownKg=kRangerKg;             // a soldier of no class known here
-
-// In the order of soldier_identity::kStockVtables.
-constexpr float kStockKg[]={kRangerKg,kWingDiverKg,kFencerKg,kAirRaiderKg};
-static_assert(std::size(kStockKg)==std::size(soldier_identity::kStockVtables));
-
-// `vtable`: the soldier's vptr as an EDF.dll RVA (anything else for the plugin's own); `newClass`: 4 / 5 for the
-// plugin's classes (soldier_factory.h ZwTypeSelf), else -1.
-constexpr float SoldierKg(std::uintptr_t vtable,int newClass) noexcept {
-    if(newClass==4)return kVehiclerKg;
-    if(newClass==5)return kRuneBladeKg;
-    for(std::size_t i=0;i<std::size(kStockKg);++i)if(vtable==soldier_identity::kStockVtables[i])return kStockKg[i];
-    return kUnknownKg;
+struct Row {
+    const char* name;
+    float stock;        // the game's own mass of the class (Root.cpk OBJECT/*.SGO, all 126 human files)
+    float below;        // m0 under this is this row's (a mod's own value goes to the nearest class by order of magnitude)
+    float bodyKg;       // the person and what is worn, at `stock`
+    float kitScale;     // KitKg's factor: how heavily the class's weapons are built
+    constexpr float C() const noexcept { return bodyKg/stock; }
+};
+constexpr Row kRows[]={
+    // no value in the SGO: the constructor's own 100 (EDF.dll+0x56AD8F). A civilian carries nothing.
+    {"civilian",100.0f,400.0f,75.0f,0.8f},
+    // light build, no body armour, and the flight unit (it holds the plasma core)
+    {"Wing Diver",1000.0f,3000.0f,70.0f,0.5f},
+    // 70 kg and helmet, clothes, body armour (~10 kg)
+    {"Ranger / Air Raider / Vehicler / Rune Blade",5000.0f,50000.0f,80.0f,0.8f},
+    // the person and the powered exoskeleton (~175 kg); weapons no man without one could lift
+    {"Fencer",500000.0f,1.0e7f,250.0f,3.0f},
+    // AISECURITYGUARD: a Ranger the game made immovable (1e8), in heavier armour
+    {"security guard",1.0e8f,INFINITY,100.0f,0.8f},
+};
+constexpr const Row& RowOf(float stock) noexcept {
+    for(const Row& r:kRows)if(stock<r.below)return r;
+    return kRows[sizeof(kRows)/sizeof(*kRows)-1];
 }
+
+// One carried weapon with its ammunition, from its own data as loaded: `rounds` its magazine (AmmoCount, +0x248), `damage`
+// one round's (AmmoDamage, +0x89C; both with the stars applied, without the difficulty's factor). A weapon weighs with
+// what it can deliver in a magazine, but far less than in proportion: the fourth root brings the game's 1e1 .. 1e7 to
+// about 2 .. 60 before the class's factor. A weapon whose rounds do no damage (a shield: AmmoCount is what it can take) goes by the count alone;
+// no magazine at all (the accessories) weighs nothing. The full magazine, not what is left in it: reloads are endless,
+// so firing takes nothing off the soldier, and every machine of a room reads the same number.
+constexpr float kBackpackShare=0.35f;   // a backpack item: a handful of grenades, drones or a kit, no gun round it
+inline float KitKg(const Row& row,int rounds,float damage,bool backpack) noexcept {
+    if(rounds<=0 || !std::isfinite(damage))return 0.0f;
+    const float each=damage!=0.0f ? std::fabs(damage) : 1.0f;
+    return row.kitScale*std::sqrt(std::sqrt(static_cast<float>(rounds)*each))*(backpack ? kBackpackShare : 1.0f);
+}
+inline float EffectiveMass(float stock,float kitKg) noexcept { return stock+kitKg/RowOf(stock).C(); }
+inline float Kilograms(float stock,float effective) noexcept { return RowOf(stock).C()*effective; }
 }  // namespace crew::crewmass

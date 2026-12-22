@@ -97,7 +97,7 @@ struct Burden { float mass,drag; };
 Burden BurdenOf(float mark,const Store* stores,int count,float crewKg=0.0f) noexcept;
 // The same over a clean mass of `cleanKg` (a stock helicopter's, heli.cpp HeliType::mass).
 Burden BurdenOver(float cleanKg,const Store* stores,int count,float crewKg=0.0f) noexcept;
-// What this vehicle's living seated soldiers weigh with their kit, kg, by class (crew_mass.h).
+// What this vehicle's living seated soldiers weigh with their weapons, kg (soldier_mass.h SoldierKg).
 float SeatedCrewMass(const unsigned char* vehicle) noexcept;
 // The kind of mark `mark` (pylib/vcobjects.py JET_MASSES: every jet's), or nullptr.
 const JetMass* JetMassOf(float mark) noexcept;

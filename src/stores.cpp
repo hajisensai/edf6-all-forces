@@ -8,8 +8,7 @@
 //  - A weapon's SGO: weapon +0x08 is its resource node (shared by every weapon from that file), node +0x20 its key,
 //    an MSVC std::wstring of the upper-cased path (inline under 8 characters' capacity, +0x38).
 #include "stores.h"
-#include "crew_mass.h"
-#include "soldier_factory.h"
+#include "soldier_mass.h"
 #include "store_burden.h"
 #include "store_table.h"
 #include "edf_layout.h"
@@ -146,28 +145,6 @@ void __fastcall MarkDrawHook(unsigned char* slot,void* ctx,void* camera) {
         if(w && IsStoreWeapon(w)){Put<std::uint64_t>(slot,kSlotMarkCount,0);slot[kSlotLocking]=0;slot[kSlotFrame]=0;}
     } __except(EXCEPTION_EXECUTE_HANDLER){}
     markNext(slot,ctx,camera);
-}
-
-// `copied` first bytes of `rva` into a trampoline (they, then jmp [rip] back past them) and a jmp [rip] to `hook` over
-// them, the rest nop'd. The trampoline, or nullptr (nothing patched).
-void* Detour(std::size_t rva,const unsigned char* sig,std::size_t sigSize,std::size_t copied,void* hook) noexcept {
-    if(copied<14 || copied>32 || !Matches(rva,sig,sigSize))return nullptr;
-    unsigned char tramp[32+14];
-    std::memcpy(tramp,image+rva,copied);
-    const unsigned char jmp[6]={0xFF,0x25,0,0,0,0};
-    std::memcpy(tramp+copied,jmp,6);
-    const auto back=reinterpret_cast<std::uintptr_t>(image+rva+copied);
-    std::memcpy(tramp+copied+6,&back,8);
-    void* const t=edf::AllocateNearCode(image+rva,tramp,copied+14);
-    if(!t)return nullptr;
-    unsigned char patch[32];
-    std::memset(patch,0x90,copied);
-    std::memcpy(patch,jmp,6);
-    const auto to=reinterpret_cast<std::uintptr_t>(hook);
-    std::memcpy(patch+6,&to,8);
-    if(edf::PatchCode(image+rva,image+rva,patch,copied))return t;
-    VirtualFree(t,0,MEM_RELEASE);
-    return nullptr;
 }
 
 void* BuildLoopCave() noexcept {
@@ -349,8 +326,7 @@ float SeatedCrewMass(const unsigned char* vehicle) noexcept {
     for(unsigned i=0,n=SeatCount(vehicle);i<n;++i) {
         const auto* seat=SeatAt(const_cast<unsigned char*>(vehicle),i);
         if(!edf::LivingSoldierInSeat(image,seat))continue;
-        const auto* rider=At<const unsigned char*>(seat,kSeatRider);
-        kg+=crewmass::SoldierKg(At<std::uintptr_t>(rider,0)-reinterpret_cast<std::uintptr_t>(image),soldier::ZwTypeSelf(rider));
+        kg+=SoldierKg(At<const unsigned char*>(seat,kSeatRider));
     }
     return kg;
 }
@@ -384,8 +360,9 @@ bool InstallStores() noexcept {
         std::memcpy(jump+1,&rel,4);
         storesOk=edf::PatchCode(image+kLoopEnd,kLoopCode,jump,sizeof(jump));
         if(!storesOk)VirtualFree(cave,0,MEM_RELEASE);
-        markNext=reinterpret_cast<MarkDrawFn>(Detour(kMarkDraw,kMarkDrawSig,sizeof(kMarkDrawSig),kMarkCopied,
-                                                     reinterpret_cast<void*>(&MarkDrawHook)));
+        if(Matches(kMarkDraw,kMarkDrawSig,sizeof(kMarkDrawSig)))
+            edf::DetourEntry(image+kMarkDraw,kMarkDrawSig,kMarkCopied,reinterpret_cast<void*>(&MarkDrawHook),
+                             reinterpret_cast<void**>(&markNext));
         nodesOk=Matches(kNodeChild,kNodeChildSig,sizeof(kNodeChildSig)) && Matches(kNodeCount,kNodeCountSig,sizeof(kNodeCountSig));
         const int builds=nodesOk ? InstallBuilds() : 0;
         Log("HOOK stores=%d (the 506 builds a weapon for every holder; %zu store kinds) stockMarks=%s builds=%d/%d (the stock "

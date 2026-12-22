@@ -103,7 +103,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。全部是静态分析，
   `0x17DF958` 指向它。
 - 函数内 `+0x1610` 只在 `0x651D93`（悬停 = g·M/(60·L)）和 `0x651F29`（`[rsi+0x90]`，`rsi = veh+0x1580`，`vy' += rotor·L`）读，
   `+0x1630` 只在 `0x651E91` / `0x651EB0`（`[rsi+0xB0]`，水平混合）读，都不写（H）。
-- 原版飞行律没有质量项。插件在该函数入口（`heli.cpp` `HeliPhysicsHook`）按挂载和乘员的质量比 m（`store_burden.h`、`crew_mass.h`）把 L 和 b 都除以 m，
+- 原版飞行律没有质量项。插件在该函数入口（`heli.cpp` `HeliPhysicsHook`）按挂载和乘员的质量比 m（`store_burden.h`、`soldier_mass.h`）把 L 和 b 都除以 m，
   调用原函数后写回原值；其它读写这两个字段的地方（`Tune`、`PlayerAssist`、起飞提示）看到的仍是原值，插件自己的估算
   （悬停转速、极速）改读 `FlightNow`（加重后的值）。
   - L / m：同样的旋翼转速升力变小，悬停所需转速 ×m，最大爬升 `(L/m − g·M/60)/(1 − vdamp)` 下降（风神满挂约 6.5 → 4.6 m/s，按插件实测的悬停转速 0.42 换算；悬停转速 0.42 → 0.51）。
