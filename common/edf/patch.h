@@ -42,6 +42,11 @@ const unsigned char* RedirectToCode(unsigned char* site,const unsigned char* exp
                                     const unsigned char* code,std::size_t codeSize,Branch branch=Branch::kCall,
                                     unsigned char* written=nullptr,Claim kind=Claim::kSole,
                                     const char* owner=__builtin_FILE()) noexcept;
+// Hooks a function's entry: its first `copied` bytes (14..kMostRedirectBytes, whole instructions that do not depend on their
+// place) go into a page near it with a jump back past them, `*next` (written before the entry, the hook may run at once),
+// and `entry` jumps to `hook`. Only while the entry holds `expected`. False: nothing is patched, `*next` is null.
+bool DetourEntry(unsigned char* entry,const unsigned char* expected,std::size_t copied,void* hook,void** next,
+                 const char* owner=__builtin_FILE()) noexcept;
 // Turns an import call (FF 15 rel32, 6 bytes, `sig`) at `site` into a direct call to `hook` (E8 rel32 to a near
 // thunk, then a nop). `*slotValue` gets what the import slot holds (the hook calls through it) before the site is
 // patched; when it is already set (several sites of one import), the slot must hold the same.

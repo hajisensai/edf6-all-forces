@@ -132,7 +132,7 @@ void SyncMapCommandGoals(const MapCommandGoal* list,unsigned count) noexcept {
     static unsigned char ids[mapcmd::kMaxFormationUnits][32];
     unsigned listed=0,unmatched=0,refused=0;
     for(unsigned i=0;i<count;++i) {
-        if(!list[i].kind || list[i].kind>command_net::kGoalKinds)continue;
+        if((!list[i].kind && !list[i].number) || list[i].kind>command_net::kGoalKinds)continue;
         if(listed>=mapcmd::kMaxFormationUnits){++refused;continue;}
         if(!Id(ObjRef{list[i].obj,list[i].ctrl},ids[listed],true)){++unmatched;continue;}   // no native identity: nothing a client can match
         ++listed;
@@ -146,10 +146,10 @@ void SyncMapCommandGoals(const MapCommandGoal* list,unsigned count) noexcept {
         if(!now)commands.PublishGoal(out[i],command_net::Goal{});   // its goal gone (or its unit): cleared on every map
     }
     for(unsigned i=0,k=0;i<count && k<listed;++i) {
-        if(!list[i].kind || list[i].kind>command_net::kGoalKinds)continue;
+        if((!list[i].kind && !list[i].number) || list[i].kind>command_net::kGoalKinds)continue;
         unsigned char id[32];
         if(!Id(ObjRef{list[i].obj,list[i].ctrl},id,true))continue;
-        command_net::Goal g;g.kind=list[i].kind;g.drives=list[i].drives;std::memcpy(g.at,list[i].at,12);
+        command_net::Goal g;g.kind=list[i].kind;g.drives=list[i].drives;std::memcpy(g.at,list[i].at,12);g.number=list[i].number;
         if(!commands.PublishGoal(id,g))++refused;
         ++k;
     }
@@ -167,6 +167,10 @@ bool ReadMapCommandGoal(const ObjRef& unit,std::uint8_t* kind,bool* drives,float
     if(!Id(unit,id,true) || !commands.GoalOf(id,&goal))return false;
     *kind=static_cast<std::uint8_t>(goal.kind);*drives=goal.drives;std::memcpy(at,goal.at,12);
     return true;
+}
+std::uint32_t ReadMapCommandSquadNumber(const ObjRef& unit) noexcept {
+    unsigned char id[32];
+    return context.ready && !context.host && Id(unit,id,true) ? commands.NumberOf(id) : 0;
 }
 bool SendMapPing(const ObjRef& requester,const float* at,unsigned kind) noexcept {
     SupportNetTick();

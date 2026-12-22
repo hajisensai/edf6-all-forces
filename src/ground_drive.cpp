@@ -41,7 +41,7 @@ enum class Kind : std::uint8_t { none, tracked, legged };
 struct Seen {
     ObjRef ref;
     Kind kind=Kind::none;   // none: not one of ours (remembered so it is asked once)
-    Machine m;
+    float dryMass=0.0f;
     float top=0.0f;
     ULONGLONG frame=~0ULL;
     // Runtime composite turret (Hector EAO pattern): spawned when slot 0 weapon belongs to another stock tank turret.
@@ -49,6 +49,8 @@ struct Seen {
     wchar_t turretPath[96]{};
     ObjRef turret;
     bool turretTried=false;
+    float crewKg=0.0f;   // its riders with their kit (stores.h SeatedCrewMass), and the machine carrying them
+    Machine loaded;
 };
 std::unordered_map<const void*,Seen> seen;
 ULONGLONG lastSweep=0;
@@ -110,7 +112,7 @@ Seen* Take(unsigned char* v) noexcept {
             kGroundHulls[hull].token,VehicleClassName(v));
         return free;
     }
-    free->m=m;
+    free->dryMass=m.massKg;free->loaded=m;
     if(kind==Kind::tracked) {
         free->top=grounddrive::TrackTop(m);
         if(!ScaleRows(v,free->top)) {
@@ -177,7 +179,7 @@ void UpdateTurret(unsigned char* v,Seen& s) noexcept {
     }
 }
 
-void Tracked(unsigned char* v,const Seen& s) noexcept {
+void Tracked(unsigned char* v,const Machine& m) noexcept {
     const int gear=At<std::int32_t>(v,kGearIndex);
     if(gear==-2)return;   // neutral: the stock coast
     unsigned char* row=nullptr;
@@ -193,14 +195,14 @@ void Tracked(unsigned char* v,const Seen& s) noexcept {
     const float* h=reinterpret_cast<const float*>(v+kHeading);
     const float speed=lin[0]*h[0]+lin[1]*h[1]+lin[2]*h[2];
     const float* nose=reinterpret_cast<const float*>(v+kMatrix);
-    const float k=grounddrive::TrackLerp(s.m,speed,At<float>(row,0),nose[9]);
+    const float k=grounddrive::TrackLerp(m,speed,At<float>(row,0),nose[9]);
     if(std::isfinite(k))Put<float>(row,0xC,k);
 }
 
-void Legged(unsigned char* v,const Seen& s) noexcept {
+void Legged(unsigned char* v,const Machine& m) noexcept {
     const float* vel=reinterpret_cast<const float*>(v+kLegVelocity);
     const float speed=std::sqrt(vel[0]*vel[0]+vel[2]*vel[2]);
-    const float setting=grounddrive::LegSetting(s.m,speed);
+    const float setting=grounddrive::LegSetting(m,speed);
     if(std::isfinite(setting))Put<float>(v,kLegSpeed,setting);
 }
 }  // namespace
@@ -216,8 +218,14 @@ void GroundDriveInput(unsigned char* v) noexcept {
         Seen* s=Take(v);
         if(!s || s->kind==Kind::none || s->frame==GameFrame())return;
         s->frame=GameFrame();
-        if(s->kind==Kind::tracked){Tracked(v,*s);UpdateTurret(v,*s);}
-        else Legged(v,*s);
+        const float crewKg=SeatedCrewMass(v);
+        if(crewKg!=s->crewKg) {
+            s->loaded.massKg=s->dryMass+crewKg;
+            if(s->kind==Kind::tracked)ScaleRows(v,grounddrive::TrackTop(s->loaded));
+            s->crewKg=crewKg;
+        }
+        if(s->kind==Kind::tracked){Tracked(v,s->loaded);UpdateTurret(v,*s);}
+        else Legged(v,s->loaded);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 

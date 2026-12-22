@@ -112,7 +112,7 @@ struct Flight {
 // radius (its cling controller's, from its SGO) at kClingDensity (a sphere round a leggy body is mostly air: a giant ant of
 // r 1.5 m comes to about 2 t). The walkers' are fixed per family (the game's own capsule mass is 100 for every humanoid
 // and monster alike, which tells nothing): a colonist (EDF5's Primer infantry, three times a man's height) 1.5 t, a
-// kaiju (Monster501/504) past kMostLiftKg, a human the SGO's or 100 kg.
+// kaiju (Monster501/504) past kMostLiftKg. A human is not here: its body has a mass, its weapons included (soldier_mass.h).
 constexpr float kClingDensity=150.0f;   // kg/m^3 of the bounding sphere (L: a feel, docs/gravity-re.md §4)
 constexpr float kPi=3.14159265f;
 inline float ClingKg(float radius) noexcept {
@@ -128,7 +128,7 @@ inline float FamilyKg(Family f,float clingRadius) noexcept {
     case Family::humanoid:return 1500.0f;
     case Family::humanoidBoss:return 3000.0f;
     case Family::monster:return 2.0e6f;      // a kaiju: past kMostLiftKg, never lifted
-    case Family::human:return 100.0f;
+    case Family::human:return 0.0f;          // soldier_mass.h SoldierKg
     case Family::walker:return 2000.0f;      // the other walking characters (mermen, flying dinos, squids)
     }
     return 1000.0f;

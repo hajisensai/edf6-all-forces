@@ -9914,6 +9914,22 @@
     "tests/soldier_identity_native_audit.py"
    ]
   },
+  "soldier_mass": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "soldier_mass_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/soldier_mass_native_audit.py"
+   ]
+  },
   "soldier_native": {
    "labels": [
     "plugin-core",

@@ -33,9 +33,11 @@ namespace crew::command_net {
 // Version 13 (2026-12-14, docs/feature-2026-12-14-npc-goal.md): the squads' and the ground vehicles' own goals for the
 // clients' maps (Kind::goal: what a unit does of its own when no order of the player's is on it). An older build would
 // not decode the kind and draw no goal: it is not spoken to.
+// Version 14 (2026-12-22): the host's squad numbers (the map's label and roster: "Squad 012") with the goals
+// (Goal::number): every map of the room shows a squad under one number. An older build would refuse the message.
 // One version, not negotiated (net-6, 2026-11-24: the v6 / v7 negotiation removed): every machine of the room runs
 // this build (mod_room.h kAllForcesRoomProtocol), every message goes out at kVersion and one of another does not decode.
-constexpr std::uint32_t kMagic=0x444D434Eu,kVersion=13,kMaxPeers=1024;
+constexpr std::uint32_t kMagic=0x444D434Eu,kVersion=14,kMaxPeers=1024;
 constexpr std::uint32_t kQueued=1u;   // Request::flags: after the points the unit is on its way to (Shift)
 constexpr std::size_t kWireSize=828;
 // ways (version 7): the host's Shift queue of one unit, for a client's map to draw (the queue itself is the host's:
@@ -49,11 +51,13 @@ constexpr std::size_t kWireSize=828;
 // it to the host, the host shows it and sends it on to every other member (at most one a peer every kPingGapMs).
 // goal (version 13): the host's unit's own goal (npc_goal_logic.h), for a client's map: units[0] the unit's native ID,
 // sequence the host's revision (newest wins), request.command.param its kind (npcgoal::Kind 1..7) with kGoalDrives when
-// it drives the unit now (no order of the player's on it), request.command.at its point; order none, nothing else. A
-// clearing: param and point zero. Sent like the ways (each change, all of them again to a peer saying hello).
+// it drives the unit now (no order of the player's on it), request.command.at its point; the unit's squad number (version 14,
+// 0: none; mapcmd.h CommandUnit::squadNumber) in formationTotal, with or without a goal (param and point then zero); order
+// none, nothing else. A clearing: param, point and number zero. Sent like the ways (each change, all of them again to a peer saying hello).
 enum class Kind : std::uint32_t { hello=1,capability,request,result,ways,ping,goal };
 constexpr std::uint32_t kGoalKinds=7,kGoalDrives=0x100u;
-struct Goal { std::uint32_t kind=0; bool drives=false; float at[3]{}; };
+constexpr std::uint32_t kSquadNumberMost=999999;
+struct Goal { std::uint32_t kind=0; bool drives=false; float at[3]{}; std::uint32_t number=0; };
 constexpr std::uint32_t kPingKinds=4;
 constexpr std::uint64_t kPingGapMs=250;
 struct Ping { unsigned char requester[32]{}; float at[3]{}; std::uint32_t kind=0; };
@@ -111,13 +115,14 @@ public:
     bool SendPing(const Ping&,std::uint64_t now) noexcept;
     bool TakePing(Ping* out) noexcept;
     // The units' own goals the host publishes for the clients' maps (Kind::goal), kept as the ways are: host `unit`'s goal
-    // now (kind 0: none), sent to every peer when it differs from the last sent; client: the host's for `unit`.
+    // now and its squad number (kind and number 0: none), sent to every peer when it differs from the last sent; client: the host's for `unit`.
     // PublishGoal false: not taken (the table full, or not the host / a bad goal): the caller says so, never silently.
     // The table holds every unit the map lists (command_net.cpp static_assert); the caller clears the gone first.
     static constexpr unsigned kGoalUnits=96;
     bool PublishGoal(const unsigned char* unit,const Goal& goal) noexcept;
     unsigned PublishedGoals(unsigned char (*out)[32],unsigned most) const noexcept;
     bool GoalOf(const unsigned char* unit,Goal* out) const noexcept;
+    std::uint32_t NumberOf(const unsigned char* unit) const noexcept;   // client: the host's squad number for `unit` (0: none)
 private:
     struct GoalEntry { bool used=false; unsigned char unit[32]{}; std::uint32_t revision=0; Goal goal{}; };
     std::array<GoalEntry,kGoalUnits> goals_{};

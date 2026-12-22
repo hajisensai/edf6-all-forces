@@ -62,13 +62,13 @@ bool NpcMarkReadout(float* at) noexcept;
 // The mark for qmark.cpp (game thread): the marked enemy (alive, the same object) and its last lock point.
 bool NpcMarkOwn(const void** object,float* at) noexcept;
 // The squads' formations (formation.h): the map's T on a selected squad cycles a guarding squad's defence
-// (CycleGuardFormation: the new shape, -1 when it guards nothing, -2 when it takes no orders) or the march of the
+// (CycleGuardFormation: the new shape, -1 when it is on no point, -2 when it takes no orders) or the march of the
 // player's recruited squads (CycleMarchFormation: the new shape). The HUD's banner: the march's shape, shown a
 // moment after it changes (wall clock), and the key that cycles it.
 int CycleGuardFormation(const void* leader) noexcept;
 // The map's formation menu (the user, 2026-10-09: "这个编队应该点击以后展开选择里面的东西"): a guarding squad's defence
-// set to `shape` (formation.h kGuard; -1 it guards nothing, -2 it takes no orders / no such defence), its defence now
-// (the same codes); the march set to `shape` (formation.h kMarch; -2 no such march).
+// set to `shape` (formation.h kGuard; -1 it is on no point, -2 it takes no orders / no such defence), its defence now or
+// for its next point order (NpcGuardShape: -1 it takes no orders); the march set to `shape` (formation.h kMarch; -2 no such march).
 int SetGuardFormation(const void* leader,int shape) noexcept;
 int NpcGuardShape(const void* leader) noexcept;
 int SetMarchFormation(int shape) noexcept;

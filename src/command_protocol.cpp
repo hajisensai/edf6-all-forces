@@ -18,11 +18,11 @@ bool Same(const Request& a,const Request& b) noexcept {
 }
 bool Valid(const Message& m) noexcept {
     if(!m.epoch || m.kind<Kind::hello || m.kind>Kind::goal || m.rpc>=Rpc::count)return false;
-    if(m.kind==Kind::goal) {   // one unit's goal: its kind and point, nothing else (a clearing: both zero)
+    if(m.kind==Kind::goal) {   // one unit's goal: its kind and point and its squad number, nothing else (a clearing: all zero)
         const Request& r=m.request;
         const std::uint32_t kind=r.command.param&~kGoalDrives;
         if(m.rpc!=Rpc::none || !m.sequence || r.count!=1 || !CanonicalId(r.units[0]) || r.flags || r.command.order!=mapcmd::Order::none ||
-           kind>kGoalKinds || (!kind && r.command.param) || !Empty(r.requester) || !Empty(r.focus) || r.formationTotal)return false;
+           kind>kGoalKinds || (!kind && r.command.param) || !Empty(r.requester) || !Empty(r.focus) || r.formationTotal>kSquadNumberMost)return false;
         for(float f:r.command.at)if(kind ? (!std::isfinite(f) || std::fabs(f)>1.0e6f) : f!=0.0f)return false;
         for(unsigned i=0;i<kCommandNetUnits;++i)
             if((i && !Empty(r.units[i])) || r.formationSlots[i] || m.results[i].reason || m.results[i].affected)return false;
@@ -240,12 +240,12 @@ void Session::SendGoal(std::uint32_t peer,const GoalEntry& e) noexcept {
     Message m;m.kind=Kind::goal;m.epoch=epoch_;m.sequence=e.revision;
     m.request.count=1;std::memcpy(m.request.units[0],e.unit,32);
     m.request.command.param=e.goal.kind ? e.goal.kind|(e.goal.drives ? kGoalDrives : 0u) : 0u;
-    std::memcpy(m.request.command.at,e.goal.at,12);
+    std::memcpy(m.request.command.at,e.goal.at,12);m.request.formationTotal=e.goal.number;
     Send(peer,m);
 }
 bool Session::PublishGoal(const unsigned char* unit,const Goal& goal) noexcept {
-    if(!ready_ || !host_ || !unit || !CanonicalId(unit) || goal.kind>kGoalKinds || goalsRevision_==UINT32_MAX)return false;
-    Goal next{};
+    if(!ready_ || !host_ || !unit || !CanonicalId(unit) || goal.kind>kGoalKinds || goal.number>kSquadNumberMost || goalsRevision_==UINT32_MAX)return false;
+    Goal next{};next.number=goal.number;
     if(goal.kind) {
         next.kind=goal.kind;next.drives=goal.drives;
         for(unsigned c=0;c<3;++c) {
@@ -253,12 +253,12 @@ bool Session::PublishGoal(const unsigned char* unit,const Goal& goal) noexcept {
             next.at[c]=goal.at[c];
         }
     }
-    GoalEntry* e=GoalSlot(unit,next.kind!=0);
-    if(!e)return !next.kind;   // a clearing of none out: done; a goal with the table full: not taken
-    if(e->goal.kind==next.kind && e->goal.drives==next.drives && !std::memcmp(e->goal.at,next.at,sizeof(next.at)))return true;
+    GoalEntry* e=GoalSlot(unit,next.kind || next.number);
+    if(!e)return !next.kind && !next.number;   // a clearing of none out: done; a goal with the table full: not taken
+    if(e->goal.kind==next.kind && e->goal.drives==next.drives && e->goal.number==next.number && !std::memcmp(e->goal.at,next.at,sizeof(next.at)))return true;
     e->goal=next;e->revision=++goalsRevision_;
     for(std::uint32_t peer=1;peer<=peers_;++peer)SendGoal(peer,*e);
-    if(!next.kind)e->used=false;   // its clearing sent: forgotten
+    if(!next.kind && !next.number)e->used=false;   // its clearing sent: forgotten
     return true;
 }
 unsigned Session::PublishedGoals(unsigned char (*out)[32],unsigned most) const noexcept {
@@ -270,6 +270,11 @@ bool Session::GoalOf(const unsigned char* unit,Goal* out) const noexcept {
     if(!unit || !out || host_)return false;
     for(const auto& e:goals_)if(e.used && !std::memcmp(e.unit,unit,32) && e.goal.kind){*out=e.goal;return true;}
     return false;
+}
+std::uint32_t Session::NumberOf(const unsigned char* unit) const noexcept {
+    if(!unit || host_)return 0;
+    for(const auto& e:goals_)if(e.used && !std::memcmp(e.unit,unit,32))return e.goal.number;
+    return 0;
 }
 bool Session::Ready() const noexcept {return ready_ && epoch_ && (host_ ? backend_.execute!=nullptr : hostCapable_);}
 bool Session::Send(std::uint32_t to,const Message& message) noexcept {return backend_.send && backend_.send(backend_.context,to,message);}
@@ -366,12 +371,13 @@ void Session::Receive(std::uint32_t peer,const char* puid,const Message& message
         }
         else if(message.kind==Kind::goal) {
             const std::uint32_t kind=message.request.command.param&~kGoalDrives;
-            GoalEntry* e=GoalSlot(message.request.units[0],kind!=0);
+            GoalEntry* e=GoalSlot(message.request.units[0],kind || message.request.formationTotal);
             if(e && message.sequence>e->revision) {   // newest wins
                 e->revision=message.sequence;
                 e->goal=Goal{kind,(message.request.command.param&kGoalDrives)!=0,
-                             {message.request.command.at[0],message.request.command.at[1],message.request.command.at[2]}};
-                if(!kind)e->used=false;
+                             {message.request.command.at[0],message.request.command.at[1],message.request.command.at[2]},
+                             message.request.formationTotal};
+                if(!kind && !e->goal.number)e->used=false;
             }
         }
         else if(message.kind==Kind::result && result_.state==CommandNetworkState::pending &&

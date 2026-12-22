@@ -102,7 +102,7 @@ bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependen
 void JetFrame(unsigned char*) noexcept { if(!testJets)MissingDependency();++jetFrames; }
 void JetPropellers(unsigned char*) noexcept { if(!testJets)MissingDependency(); }
 bool SupportRescueAt(const float*,wchar_t*,std::size_t) noexcept { MissingDependency();return false; }
-PluginBody BodyOf(const void*) noexcept { MissingDependency();return PluginBody{}; }
+PluginBody BodyOf(const void*) noexcept { return PluginBody::none; }   // the input fixture models a stock heli
 bool IsSub(const void*) noexcept { MissingDependency();return false; }
 bool SubDeck(const float*,float*) noexcept { MissingDependency();return false; }
 bool SupportAircraftOwned(const void*) noexcept { return false; }   // no support deployment in this test
@@ -126,9 +126,13 @@ float CeilingY() noexcept { MissingDependency();return 0.0f; }
 float GameStep(ULONGLONG) noexcept { MissingDependency();return 1.0f/60.0f; }
 float ClosureIn(const float*,const float*,float,float,float,float,bool*) noexcept { MissingDependency();return 0.0f; }
 Gpws GpwsOf(float,bool) noexcept { MissingDependency();return Gpws::none; }
-// stores.cpp: the stand-in helicopters carry no stores (HeliMass: x1, their own lift and blend).
+// stores.cpp: the stand-in helicopters carry no external stores.
 int ReadStores(unsigned char*,Store*,int) noexcept { return 0; }
-Burden BurdenOver(float,const Store*,int) noexcept { MissingDependency();return Burden{1.0f,0.0f}; }
+float inputCrewKg=0.0f;
+Burden BurdenOver(float dryKg,const Store*,int,float crewKg) noexcept {
+    return Burden{1.0f+crewKg/dryKg,0.0f};
+}
+float SeatedCrewMass(const unsigned char*) noexcept { return inputCrewKg; }
 }
 
 namespace {
@@ -329,6 +333,18 @@ int main() {
     Put<float>(inputVehicle,0x1620,0.15f);Put<float>(inputVehicle,kYawSmooth,0.005f);
     Put<float>(inputVehicle,kSpeedGain,20.0f);Put<float>(inputVehicle,kBlend,1.0f);Put<float>(inputVehicle,kDamp,0.99f);
     Put<float>(inputVehicle,kRotor,0.424f);
+    const float dryMass=HeliMass(inputVehicle);
+    inputCrewKg=200.0f;
+    Check(dryMass==1.0f && HeliMass(inputVehicle)>dryMass && FlightNow(inputVehicle).blend<1.0f,
+          "two equipped crew make a stock helicopter heavier even without any weapon stores");
+    inputCrewKg=4.0f*572.0f;   // the heaviest kit of the game, a Fencer's (soldier_mass_test)
+    const float lift=At<float>(inputVehicle,kLiftPerRotor),liftMass=At<float>(inputVehicle,kLiftMass);
+    Put<float>(inputVehicle,kLiftPerRotor,34.0f/60.0f);Put<float>(inputVehicle,kLiftMass,1.0f);
+    Check(HeliMass(inputVehicle)<1.42f && aim::HoverRotor(FlightNow(inputVehicle).lift,At<float>(inputVehicle,kLiftMass))<0.65f,
+          "four Fencers with the heaviest kit aboard: the rotor that holds it up stays well below full");
+    Put<float>(inputVehicle,kLiftPerRotor,lift);Put<float>(inputVehicle,kLiftMass,liftMass);
+    inputCrewKg=0.0f;
+    Check(HeliMass(inputVehicle)==dryMass,"empty seats restore the clean mass");
     Pilot& pilot=pilots[0];pilot=Pilot{};pilot.ref=ObjRef::Of(inputVehicle);pilot.lastMs=inputTime;
     pilot.aim[2]=1.0f;pilot.hover=0.424f;
     const float pos[3]={0.0f,0.0f,0.0f},forward[3]={0.0f,0.0f,1.0f},right[3]={-1.0f,0.0f,0.0f};
@@ -477,6 +493,19 @@ int main() {
     PlayerAttitudeHook(inputVehicle+kHeadRight,inputVehicle,movement,&contact);
     Check(pilot.aim[1]>0.0f && recordedInput[2]>0.0f && pilot.hold.speed>0.0f && movement[2]>0.0f,
           "W lowers the nose and flies forward even when mouse aims up");
+    Put<float>(inputSeat,kSeatLY,0.0f);Put<float>(inputSeat,kSeatRY,0.0f);
+    pitchAim(0.0f);
+    for(const float rawLX : {-1.0f,1.0f}) {
+        Put<float>(inputSeat,kSeatLX,rawLX);
+        pilot.tilt={};
+        for(int frame=0;frame<20;++frame)
+            AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
+        PlayerAttitudeHook(inputVehicle+kHeadRight,inputVehicle,movement,&contact);
+        Check(movement[0]*rawLX<0.0f && recordedInput[0]*rawLX<0.0f,
+              "A and D translate and bank along the same axis as the stock seat mapping");
+    }
+    Put<float>(inputSeat,kSeatLX,0.0f);
+    Put<float>(inputSeat,kSeatLY,-1.0f);
     // A coordinated turn: flying forward with the nose turning toward row 0 (a slide's way), the roll the attitude gets is
     // the bank into the turn (the model's disk, heli_wt.h Wanted); the movement's lateral stays the velocity law's.
     Put<float>(inputSeat,kSeatRY,0.0f);
