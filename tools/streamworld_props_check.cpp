@@ -5,6 +5,7 @@
 //   build\streamworld_props_check.exe --file T.PROPS    a table pylib/streamworld_props.py wrote: one summary line
 //                                                       (tests/streamworld_props_test.py compares it with Python's)
 #include "streamworld_props_logic.h"
+#include "thread_cpu.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
 #include "ai_ground_logic.h"
@@ -764,6 +765,24 @@ void RetireChecks() {
     Check(r.Release(12,leave,take)==1 && out.size()==1 && out[0]==7 && r.Size()==2,"freed at the second fence, the rest kept");
     Check(r.Release(14,leave,take)==2 && out.size()==3 && out[1]==8 && out[2]==9,"the rest freed in order");
     Check(!sp::RetireDue(5,3),"a stamp past the count is not due");
+    // The live run of 2026-12-22: a 6.5 km warp let go of 1900 in one step, all freed in one tick two frames later: 11.7 ms of it.
+    {
+        constexpr int kBurst=1900;
+        constexpr std::size_t kShare=16;
+        sp::RetireQueue<int> b;
+        b.Reserve(kBurst);
+        for(int i=0;i<kBurst;++i)b.Push(i);
+        std::size_t most=0,went=0;
+        int next=0,ticks=0;
+        bool order=true;
+        for(std::uint64_t at=100;b.Size() && ticks<1000;++at,++ticks) {
+            std::size_t did=0;
+            went+=b.Release(at,[&](int&){++did;return true;},[&](int& v){++did;order=order && v==next++;},[](std::size_t n){return sp::StepMore(n,kShare,9999.0,1500.0);});
+            most=(std::max)(most,did);
+        }
+        Check(most==kShare,"a tick over its budget lets go of its least share only");
+        Check(went==kBurst && order && !b.Size(),"all of them freed in the end, in order");
+    }
     // Full: refused, nothing taken; the map's end drains whatever the count.
     sp::RetireQueue<int> f;
     f.Reserve(1);
@@ -773,6 +792,31 @@ void RetireChecks() {
     std::size_t drained=0;
     f.Drain([&](int&){++drained;});
     Check(drained==cap && f.Size()==0,"drained at the map's end");
+}
+
+// The thread's own processor time (src/thread_cpu.h): what it stood waiting is not in it.
+void ThreadCpuChecks() {
+    double few[]={3000.0,2100.0,2990.0},apart[]={3000.0,2100.0,2500.0},none[]={0.0,0.0};
+    Check(crew::threadcpu::Agreed(few,3)==3000.0 && crew::threadcpu::Agreed(apart,3)==0.0 && crew::threadcpu::Agreed(none,2)==0.0,
+          "the rate two undisturbed spins agree on, else none");
+    double rate=0.0;
+    for(int i=0;i<200 && rate<=0.0;++i)rate=crew::threadcpu::Rate();   // on a machine this busy no two spins may be left alone
+    Check(rate>0.0,"the cycles a microsecond measured");
+    LARGE_INTEGER f,a,b;
+    QueryPerformanceFrequency(&f);
+    const auto wall=[&]{return static_cast<double>(b.QuadPart-a.QuadPart)*1.0e6/static_cast<double>(f.QuadPart);};
+    std::uint64_t c=crew::threadcpu::Cycles();
+    QueryPerformanceCounter(&a);
+    Sleep(50);
+    QueryPerformanceCounter(&b);
+    const double slept=static_cast<double>(crew::threadcpu::Cycles()-c)/rate;
+    Check(slept<wall()*0.2,"a wait is on the wall clock alone");
+    c=crew::threadcpu::Cycles();
+    QueryPerformanceCounter(&a);
+    do QueryPerformanceCounter(&b); while(static_cast<double>(crew::threadcpu::Cycles()-c)/rate<5000.0 && wall()<1.0e7);
+    const double worked=static_cast<double>(crew::threadcpu::Cycles()-c)/rate;
+    QueryPerformanceCounter(&b);
+    Check(worked>=5000.0 && worked<=wall()*1.02,"work is on both");
 }
 
 // The open packs' list (src/map_packs_logic.h): a lookup loading a model out of one must not hold up the game thread putting
@@ -1051,6 +1095,7 @@ int main(int argc,char** argv) {
     TierChecks();
     CornerChecks();
     RetireChecks();
+    ThreadCpuChecks();
     PackSlotChecks();
     SceneEndChecks();
     StructureChecks();

@@ -1157,6 +1157,8 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 | battle | 414 s，全是空等 | 正常约 100 s（载入 45 s、离开 44 s、之后 10 s） |
 | win | 1200 s，全是空等 | 还没有真实数据 |
 
+**INVALID（无效，需重测）**：`place` 段只剩「墙钟超时、处理器时间没超、机器过载」这一种问题时，该段和整轮给这个结论，退出码仍为 1；同时有别的失败就是 FAIL。规则见 `docs/streamworld-props.md` §7。
+
 ### 14.8 双机联机验收（未做，逐条）
 
 两台机器装同一版本和同一份数据，EDF6Coop 建房。A 是房主，B 是客人。每条都看两台的 `EDF6VehicleCrew.log`。

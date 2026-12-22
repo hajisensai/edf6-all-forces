@@ -18,6 +18,7 @@
 #include "streamworld_props.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "streamworld_props_logic.h"
+#include "thread_cpu.h"
 #include "ai_obstacle.h"
 #include "building_structure_runtime.h"
 #include "config.h"
@@ -38,6 +39,7 @@
 #include "streamworld.h"
 #include "streamworld_walk.h"
 #include <Windows.h>
+#include <Psapi.h>
 #include <malloc.h>
 #include <algorithm>
 #include <atomic>
@@ -66,7 +68,8 @@ constexpr double kDropMargin=512.0;                // m past the prefetch reach 
 constexpr std::size_t kMostTableBytes=std::size_t{256}<<20;
 constexpr std::size_t kJobMost=32;                 // items a worker batch builds at most (the nearest first)
 constexpr std::size_t kJobs=2;                     // batches out at once: one being built, the next behind it (no wait for a tick between)
-constexpr std::size_t kTakeDownLeast=16;           // items a tearing block takes down a tick at least (about 10 us each)
+constexpr std::size_t kTakeDownLeast=16;           // items let go a tick at least, whatever the time, all blocks together (about 10 us each)
+constexpr std::size_t kLayLeast=4;                 // items a batch lays out at least
 constexpr double kFarAway=1.0e30;
 constexpr std::size_t kObjRecord=0x1A8;              // MapObject +0x1A8: cinfo +0x58, the record (ours 0x40000000 | slot)
 constexpr std::uint32_t kOurRecord=0x40000000u,kRecordTag=0xC0000000u;
@@ -147,17 +150,23 @@ struct Block {
 };
 
 // The tick's own time by phase (this frame's; the probe reads it to tell its slow frames from the rest of the game's).
-enum Phase { kPhSetup, kPhPrefetch, kPhBatch, kPhLeases, kPhAttach, kPhBlocks, kPhSummary, kPhases };
-const char* const kPhaseName[kPhases]={"setup","prefetch","batch","leases","attach","blocks","summary"};
+enum Phase { kPhSetup, kPhPrefetch, kPhBatch, kPhLeases, kPhAttach, kPhBlocks, kPhRetire, kPhSummary, kPhases };
+const char* const kPhaseName[kPhases]={"setup","prefetch","batch","leases","attach","blocks","retire","summary"};
 struct TickClock {
     LARGE_INTEGER start{},at{};
     double us[kPhases]{};
+    // While the probe runs (`rate`, cycles a us; 0: not measured): this thread's own processor time in each (thread_cpu.h).
+    double rate=0.0;
+    std::uint64_t cycles=0;
+    double cpu[kPhases]{};
     bool worker=false;   // the build worker was running when the frame's tick began (it ran in the frame before)
 } tickClock;
 void ClockStart(bool workerOn) noexcept {
     QueryPerformanceCounter(&tickClock.start);
     tickClock.at=tickClock.start;
     for(double& u:tickClock.us)u=0.0;
+    for(double& u:tickClock.cpu)u=0.0;
+    if(tickClock.rate>0.0)tickClock.cycles=crew::threadcpu::Cycles();
     tickClock.worker=workerOn;
 }
 void Lap(Phase p) noexcept {
@@ -167,12 +176,19 @@ void Lap(Phase p) noexcept {
     QueryPerformanceFrequency(&f);
     tickClock.us[p]+=static_cast<double>(now.QuadPart-tickClock.at.QuadPart)*1.0e6/static_cast<double>(f.QuadPart);
     tickClock.at=now;
+    if(tickClock.rate>0.0) {
+        const std::uint64_t c=crew::threadcpu::Cycles();
+        tickClock.cpu[p]+=static_cast<double>(c-tickClock.cycles)/tickClock.rate;
+        tickClock.cycles=c;
+    }
 }
-double ClockTotal() noexcept {
+double SumOf(const double (&us)[kPhases]) noexcept {
     double t=0.0;
-    for(const double u:tickClock.us)t+=u;
+    for(const double u:us)t+=u;
     return t;
 }
+// The dearest single attach since the probe's last report.
+struct WorstAttach { double us=0.0,cpu=0.0; std::uint16_t tpl=0; bool isFar=false; } worstAttach;
 
 struct Job {
     std::vector<Item*> items;
@@ -293,10 +309,15 @@ bool LeaveNow(Retired& r) noexcept {
     ms::LeaveCulling(r.preload.ptr);
     return true;
 }
+// A share a tick: at least kTakeDownLeast, then what the frame's budget has left.
+double TickBudget() noexcept;
+double TickUs() noexcept;
 void ReleaseRetired() noexcept {
+    if(!retired.Size())return;
     std::uint64_t fences=0;
     RenderFencesPassed(fences);
-    if(retired.Size())retiredFreed+=retired.Release(fences,LeaveNow,FreeRetired);
+    const double budget=TickBudget();
+    retiredFreed+=retired.Release(fences,LeaveNow,FreeRetired,[budget](std::size_t did){return sp::StepMore(did,kTakeDownLeast,TickUs(),budget);});
 }
 // The items no block has any more (sp::Leftovers), each until its object has expired.
 struct Left { ms::Shared preload,object; unsigned char* frag; unsigned char* node; std::uint32_t slot; };
@@ -990,13 +1011,17 @@ void CountNearMissing(const Block& b,const sp::NearParams& np) noexcept {
     }
 }
 
-// The items not wanted taken down or let go; the going ones waited for.
+// Whether the tick lets go of one more item (freed, or its object's Delete asked), all its steps and blocks counted together.
+std::size_t letGo=0;
+bool LetGoMore() noexcept { return sp::StepMore(letGo,kTakeDownLeast,TickUs(),TickBudget()); }
+// The items not wanted taken down or let go; the going ones waited for. One taken down leaves with the frame the far model or the
+// singles in its place came in, however many: only what nobody sees waits for the next tick's share.
 void Settle(Block& b,const ms::Map& map) noexcept {
     for(Item& it:b.items) {
         switch(it.st) {
-        case St::kReady: if(!it.want && !it.prep){FreeItem(it,map);BackToIdle(b,it);}break;
+        case St::kReady: if(!it.want && !it.prep && LetGoMore()){FreeItem(it,map);++letGo;BackToIdle(b,it);}break;
         case St::kPlaced: if(!it.want)TakeDown(it);break;
-        case St::kGoing: if(Expire(b,it,map))BackToIdle(b,it);break;
+        case St::kGoing: if(LetGoMore() && Expire(b,it,map)){++letGo;BackToIdle(b,it);}break;
         default: break;
         }
     }
@@ -1069,7 +1094,8 @@ void StartBatch(const ms::Map& map) {
     asked.erase(std::unique(asked.begin(),asked.end()),asked.end());
     for(const std::uint16_t t:asked)for(const sp::NeedName& need:needs[t])job.needs.push_back({&need,t});
     job.held.reserve(job.needs.size());
-    for(std::size_t i=0;i<n;++i) {
+    const double budget=TickBudget();
+    for(std::size_t i=0;i<n && sp::StepMore(i,kLayLeast,TickUs(),budget);++i) {
         Item& it=*want[i].second;
         const Laid laid=LayOut(it,map);
         if(laid==Laid::kNoSlot)break;   // none for the rest either
@@ -1142,8 +1168,13 @@ void AttachStep(const ms::Map& map) noexcept {
     for(std::size_t i=0;i<want.size() && sp::StepMore(i,1,TickUs(),budget);++i) {
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
+        const std::uint64_t c1=tickClock.rate>0.0 ? crew::threadcpu::Cycles() : 0;
+        const Item& it=*want[i].second.second;
         Attach(*want[i].second.first,*want[i].second.second,map);
-        if(!want[i].second.first->readySaid)want[i].second.first->attachUs+=UsSince(t1);
+        const double us=UsSince(t1);
+        if(!want[i].second.first->readySaid)want[i].second.first->attachUs+=us;
+        if(tickClock.rate>0.0 && us>worstAttach.us)
+            worstAttach={us,static_cast<double>(crew::threadcpu::Cycles()-c1)/tickClock.rate,TemplateOf(it),it.isFar};
     }
     sumWorstFrameUs=(std::max)(sumWorstFrameUs,UsSince(t0));
 }
@@ -1397,19 +1428,20 @@ void BeginTeardown(Block& b) noexcept {
 
 // True once the block's record can go (every item let go or stuck); false: still waiting (the worker, an object).
 bool TeardownStep(Block& b,const ms::Map& map) noexcept {
-    const double budget=TickBudget();
-    for(std::size_t done=0;b.tornTo<b.items.size() && sp::StepMore(done,kTakeDownLeast,TickUs(),budget);++b.tornTo) {
+    for(;b.tornTo<b.items.size() && LetGoMore();++b.tornTo) {
         Item& it=b.items[b.tornTo];
         if(it.st==St::kPlaced)TakeDown(it);
         else if(it.st==St::kReady)FreeItem(it,map);
         else continue;
-        ++done;
+        ++letGo;
     }
     if(b.inJob)return false;
     bool waiting=b.tornTo<b.items.size();
     const long long leakedBefore=leakedBodies;
     for(Item& it:b.items) {
-        if(it.st==St::kGoing && !Expire(b,it,map))waiting=true;
+        if(it.st!=St::kGoing)continue;
+        if(LetGoMore() && Expire(b,it,map))++letGo;
+        else waiting=true;
     }
     if(waiting)return false;
     for(Item& it:b.items)if(it.st!=St::kStuck && it.st!=St::kIdle)FreeItem(it,map);
@@ -1668,6 +1700,8 @@ void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen;groundA
 namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
 constexpr double kSlowFrameMs=50.0,kStallMs=200.0,kOwnTickUs=4000.0;
+constexpr double kDearTickUs=2000.0;             // a tick or an attach said by itself: the analyzer's MOST_TICK_P99_US
+constexpr ULONGLONG kMachineMemMs=250,kMachineCpuMs=1000;
 constexpr int kStallsMost=400;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
 struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0,storeys=0; };
@@ -1692,7 +1726,13 @@ struct ProbeRun {
     std::vector<float> frames;   // ms
     std::vector<float> ticks;    // µs: the props' own tick in each of those frames
     int slow=0,slowTick=0,slowWorker=0,workerFrames=0,stalls=0;
-    double worstTick=0.0,worstUs[kPhases]{};
+    std::vector<float> cpus;     // µs: the processor time this thread had in each of those ticks (thread_cpu.h)
+    double worstTick=0.0,worstUs[kPhases]{},worstCpu[kPhases]{};       // the longest tick, by phase
+    double dearTick=0.0,dearUs[kPhases]{},dearCpu[kPhases]{};          // the one with the most processor time
+    // What else the machine did in the window: whether a long tick with little processor time was pushed aside is read, not guessed.
+    ULONGLONG cpuAt=0,memAt=0,idle0=0,busy0=0,idle1=0,busy1=0;         // GetSystemTimes at the window's start, at the last second's
+    double cpuPeak=0.0,commitFree=0.0,commitLimit=0.0,commitGrew=0.0;  // %, MB
+    DWORD faults=0;
     int nearFrames=0,nearMissFrames=0,nearMissMost=0;
     // the window after a jump (kJumpWindowMs): its frames with near singles missing counted apart (no prefetch can see
     // a warp coming), and how long after the jump the last of them was
@@ -1815,30 +1855,92 @@ bool ProbeAct() noexcept {
     return true;
 }
 
+// The machine's processors since it started: idle, and not (100 ns; the kernel's count has the idle in it).
+void SystemTimes(ULONGLONG& idle,ULONGLONG& busy) noexcept {
+    FILETIME i{},k{},u{};
+    GetSystemTimes(&i,&k,&u);
+    const auto of=[](const FILETIME& t){return static_cast<ULONGLONG>(t.dwHighDateTime)<<32 | t.dwLowDateTime;};
+    idle=of(i);busy=of(k)+of(u)-of(i);
+}
+double BusyShare(ULONGLONG idle,ULONGLONG busy) noexcept {
+    return idle+busy ? static_cast<double>(busy)*100.0/static_cast<double>(idle+busy) : 0.0;
+}
+DWORD PageFaults() noexcept {
+    PROCESS_MEMORY_COUNTERS m{};
+    return K32GetProcessMemoryInfo(GetCurrentProcess(),&m,sizeof m) ? m.PageFaultCount : 0;
+}
+// The commit left (its least in the window) and its limit's growth: the page file made longer holds up whoever asked for memory.
+void MachineMemory(bool first) noexcept {
+    MEMORYSTATUSEX m{};
+    m.dwLength=sizeof m;
+    if(!GlobalMemoryStatusEx(&m))return;
+    const double avail=static_cast<double>(m.ullAvailPageFile)/1048576.0,limit=static_cast<double>(m.ullTotalPageFile)/1048576.0;
+    probe.commitFree=first ? avail : (std::min)(probe.commitFree,avail);
+    probe.commitGrew=first ? 0.0 : probe.commitGrew+(std::max)(0.0,limit-probe.commitLimit);
+    probe.commitLimit=limit;
+}
+void MachineStep() noexcept {
+    const ULONGLONG now=GameMs();
+    if(now-probe.memAt>=kMachineMemMs){probe.memAt=now;MachineMemory(false);}
+    if(now-probe.cpuAt<kMachineCpuMs)return;
+    ULONGLONG idle=0,busy=0;
+    SystemTimes(idle,busy);
+    probe.cpuPeak=(std::max)(probe.cpuPeak,BusyShare(idle-probe.idle1,busy-probe.busy1));
+    probe.cpuAt=now;probe.idle1=idle;probe.busy1=busy;
+}
+void LogTick(const char* what,double total,const double (&us)[kPhases],const double (&cpu)[kPhases]) noexcept {
+    char text[512];
+    std::size_t at=0;
+    for(int part=0;part<2;++part)
+        for(int i=0;i<kPhases && at<sizeof text;++i)
+            at+=static_cast<std::size_t>((std::max)(0,std::snprintf(text+at,sizeof text-at," %s%s=%.0f",part ? "cpu_" : "",kPhaseName[i],part ? cpu[i] : us[i])));
+    Log("SWPTEST tick %s us=%.0f cpu_us=%.0f%s",what,total,SumOf(cpu),text);
+}
 void ProbeWindowClear() noexcept {
+    probe.cpus.clear();
+    probe.dearTick=0.0;
+    worstAttach={};
+    probe.cpuPeak=0.0;
+    probe.cpuAt=probe.memAt=GameMs();
+    SystemTimes(probe.idle0,probe.busy0);
+    probe.idle1=probe.idle0;probe.busy1=probe.busy0;
+    probe.faults=PageFaults();
+    MachineMemory(true);
     probe.ticks.clear();
     probe.slow=probe.slowTick=probe.slowWorker=probe.workerFrames=0;
     probe.worstTick=0.0;
     for(double& u:probe.worstUs)u=0.0;
+    for(double& u:probe.dearCpu)u=0.0;
 }
 void ProbeReport() noexcept {
-    std::vector<float> f,t;
+    std::vector<float> f,t,own;
     f.swap(probe.frames);
     t.swap(probe.ticks);
+    own.swap(probe.cpus);
     if(!f.empty()) {
         std::sort(f.begin(),f.end());
         std::sort(t.begin(),t.end());
+        std::sort(own.begin(),own.end());
+        ULONGLONG idle=0,busy=0;
+        SystemTimes(idle,busy);
+        probe.cpuPeak=(std::max)(probe.cpuPeak,BusyShare(idle-probe.idle0,busy-probe.busy0));
+        MachineMemory(false);
         const auto at=[](const std::vector<float>& v,double q){
             return static_cast<double>(v[(std::min)(v.size()-1,static_cast<std::size_t>(q*static_cast<double>(v.size())))]);};
         // slow: frames > kSlowFrameMs; slow_tick: those whose own tick took > kOwnTickUs; slow_worker: those the build
-        // worker ran in; worker_frames: all frames it ran in.
-        Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f tick_p99_us=%.0f tick_max_us=%.0f slow=%d slow_tick=%d slow_worker=%d worker_frames=%d",
+        // worker ran in; worker_frames: all frames it ran in. tick_cpu_*: the ticks' own processor time (-1: not measured); the rest is
+        // the machine over the window: its processors busy (all of it, the busiest second), the least commit left, the page file's
+        // growth, this process's page faults.
+        Log("SWPTEST frames n=%zu p50=%.2f p99=%.2f max=%.2f tick_p99_us=%.0f tick_max_us=%.0f slow=%d slow_tick=%d slow_worker=%d worker_frames=%d "
+            "tick_cpu_p99_us=%.0f tick_cpu_max_us=%.0f machine_cpu=%.0f machine_cpu_peak=%.0f commit_free_mb=%.0f commit_grew_mb=%.0f faults=%lu",
             f.size(),at(f,0.5),at(f,0.99),static_cast<double>(f.back()),at(t,0.99),static_cast<double>(t.back()),probe.slow,probe.slowTick,
-            probe.slowWorker,probe.workerFrames);
-        if(probe.worstTick>kOwnTickUs)
-            Log("SWPTEST tick worst us=%.0f setup=%.0f prefetch=%.0f batch=%.0f leases=%.0f attach=%.0f blocks=%.0f summary=%.0f",probe.worstTick,
-                probe.worstUs[kPhSetup],probe.worstUs[kPhPrefetch],probe.worstUs[kPhBatch],probe.worstUs[kPhLeases],probe.worstUs[kPhAttach],
-                probe.worstUs[kPhBlocks],probe.worstUs[kPhSummary]);
+            probe.slowWorker,probe.workerFrames,tickClock.rate>0.0 ? at(own,0.99) : -1.0,tickClock.rate>0.0 ? static_cast<double>(own.back()) : -1.0,
+            BusyShare(idle-probe.idle0,busy-probe.busy0),probe.cpuPeak,probe.commitFree,probe.commitGrew,PageFaults()-probe.faults);
+        if(probe.worstTick>kOwnTickUs)LogTick("worst",probe.worstTick,probe.worstUs,probe.worstCpu);
+        if(SumOf(probe.dearCpu)>kDearTickUs && probe.dearTick!=probe.worstTick)LogTick("dearest",probe.dearTick,probe.dearUs,probe.dearCpu);
+        if(worstAttach.us>kDearTickUs)
+            Log("SWPTEST attach worst us=%.0f cpu_us=%.0f far=%d template=%s",worstAttach.us,worstAttach.cpu,worstAttach.isFar ? 1 : 0,
+                table->Template(worstAttach.tpl).Name());
     }
     ProbeWindowClear();
     int held=0,inWorld=0;
@@ -2015,6 +2117,7 @@ void ProbeTick() {
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
         probe.walks=probe.walked=false;probe.calmAt=0;probe.hitAt=0;
         probe.frames.clear();
+        if(tickClock.rate<=0.0)tickClock.rate=crew::threadcpu::Rate();
         ProbeWindowClear();
         probe.stalls=0;
         probe.nearFrames=probe.nearMissFrames=probe.nearMissMost=0;
@@ -2032,10 +2135,12 @@ void ProbeTick() {
     if(WalkStep()){probe.last=now;return;}
     QueryPerformanceFrequency(&f);
     const double frameMs=static_cast<double>(now.QuadPart-probe.last.QuadPart)*1000.0/static_cast<double>(f.QuadPart);
-    const double tickUs=ClockTotal();
+    const double tickUs=SumOf(tickClock.us),cpuUs=SumOf(tickClock.cpu);
+    MachineStep();
     if(probe.frames.size()<100000) {
         probe.frames.push_back(static_cast<float>(frameMs));
         probe.ticks.push_back(static_cast<float>(tickUs));
+        probe.cpus.push_back(static_cast<float>(cpuUs));
     }
     probe.last=now;
     // A frame's interval runs from the last tick's end to this one's: this tick's work is in it. Slow (> kSlowFrameMs):
@@ -2046,7 +2151,16 @@ void ProbeTick() {
         if(tickUs>kOwnTickUs)++probe.slowTick;
         if(tickClock.worker)++probe.slowWorker;
     }
-    if(tickUs>probe.worstTick){probe.worstTick=tickUs;std::memcpy(probe.worstUs,tickClock.us,sizeof tickClock.us);}
+    if(tickUs>probe.worstTick) {
+        probe.worstTick=tickUs;
+        std::memcpy(probe.worstUs,tickClock.us,sizeof tickClock.us);
+        std::memcpy(probe.worstCpu,tickClock.cpu,sizeof tickClock.cpu);
+    }
+    if(cpuUs>SumOf(probe.dearCpu)) {
+        probe.dearTick=tickUs;
+        std::memcpy(probe.dearUs,tickClock.us,sizeof tickClock.us);
+        std::memcpy(probe.dearCpu,tickClock.cpu,sizeof tickClock.cpu);
+    }
     if(frameMs>kStallMs && probe.stalls<kStallsMost) {
         ++probe.stalls;
         int top=0;
@@ -2096,12 +2210,16 @@ void StreamWorldPropsTick() noexcept {
     ClockStart(jobsOn!=0);
     ++tickNo;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
-    if(left.Size() || retired.Size()) {   // first: what was let go is freed even with the props refused or turned off since
+    letGo=0;
+    bool open=false;
+    if(left.Size() || retired.Size()) {
         const ms::Map map=ms::MapNow();
-        if(LaidInOpen(map)){LeftStep(map);ReleaseRetired();}
+        open=LaidInOpen(map);
+        if(open)LeftStep(map);
         else if(map.mgr)LoseLeft("a new map");
     }
     if(!table || refused || !Cfg().streamWorldProps) {
+        if(open)ReleaseRetired();   // what was let go is freed even with the props refused or turned off since
         // No props here: a walk asked for has nothing to cross (the racetrack must not wait for it for ever).
         if(PlayerHuman() && walking.exchange(false,std::memory_order_acq_rel))
             Log("SWPTEST path asked=%d walkers=0 arrived=0 lost=0 points=0 inside=0 why: no props on this map",probeQueued.walk);
@@ -2137,7 +2255,7 @@ void StreamWorldPropsTick() noexcept {
         Lap(kPhSetup);
         Prefetch();
         Lap(kPhPrefetch);
-        while(jobsOn && jobs[jobFront].done.load(std::memory_order_acquire))BatchDone(map);
+        for(std::size_t i=0;jobsOn && jobs[jobFront].done.load(std::memory_order_acquire) && sp::StepMore(i,1,TickUs(),TickBudget());++i)BatchDone(map);
         if(jobsOn && !workerSlowSaid && GameMs()-jobs[jobFront].since>kWorkerMs) {
             workerSlowSaid=true;
             Log("SWPROP the worker has run past %llu s (still waited for)",kWorkerMs/1000);
@@ -2185,6 +2303,8 @@ void StreamWorldPropsTick() noexcept {
             ++it;
         }
         Lap(kPhBlocks);
+        ReleaseRetired();   // last: what can wait a tick takes only what the frame has left
+        Lap(kPhRetire);
         Summary();
         Lap(kPhSummary);
         ProbeTick();

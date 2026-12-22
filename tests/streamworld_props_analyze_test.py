@@ -179,7 +179,25 @@ broken('slow frames in the props\' tick', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_tick=0', 'slow_tick=3') for x in rows])
 broken('slow frames with the worker', lambda rows: [
     x.replace('p99=30.0', 'p99=90.0').replace('slow_worker=1', 'slow_worker=4').replace('worker_frames=200', 'worker_frames=100') for x in rows])
+OVER, LOADED = 'tick_p99_us=8793', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0 faults=9000'
+
+
+def window(tick: str, cpu: str, machine: str = 'machine_cpu=46 machine_cpu_peak=60 commit_free_mb=12000 commit_grew_mb=0 faults=900'):
+    return lambda rows: [x.replace('tick_p99_us=900', tick).replace('worker_frames=200', f'worker_frames=200 {cpu} {machine}') for x in rows]
+
+
 broken('the props\' tick p99 over', replace('tick_p99_us=900', 'tick_p99_us=2500'))
+broken('the props\' tick p99 over by its own work', window(OVER, 'tick_cpu_p99_us=2100'))
+broken('the props\' tick p99 over by its own work on an overloaded machine', window(OVER, 'tick_cpu_p99_us=2100', LOADED))
+broken('the props\' tick waiting on a machine not overloaded', window(OVER, 'tick_cpu_p99_us=700'))
+broken('the props\' processor time not measured on an overloaded machine', window(OVER, 'tick_cpu_p99_us=-1', LOADED))
+for name, machine in (('processors', 'machine_cpu=61 machine_cpu_peak=97 commit_free_mb=9000 commit_grew_mb=0'),
+                      ('commit', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=430 commit_grew_mb=0'),
+                      ('page file', 'machine_cpu=40 machine_cpu_peak=50 commit_free_mb=9000 commit_grew_mb=4096')):
+    r = pa.analyze(pa.this_run(window(OVER, 'tick_cpu_p99_us=700', machine)(good())))
+    check(not r['ok'] and not r['why'] and len(r['invalid']) == 1, f'pushed aside on an overloaded machine ({name}): neither passed nor failed, {r}')
+r = pa.analyze(pa.this_run(window('tick_p99_us=900', 'tick_cpu_p99_us=700', LOADED)(good())))
+check(r['ok'] and not r['invalid'], 'within the limit on an overloaded machine passes')
 broken('bodies left after teardown', replace('props=10 ms=300 own_bodies=0', 'props=10 ms=300 own_bodies=3'))
 broken('obstacles not released', replace('obstacles_live=11 obstacles_in=32', 'obstacles_live=10 obstacles_in=32'))
 broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))

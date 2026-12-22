@@ -958,18 +958,26 @@ public:
         return true;
     }
     // Each one not out of the culling yet handed to leave(T&) (true: out now, its fences counted from here; false: not
-    // possible yet, asked again next time); each one out and due at `now` to free(T&). The rest kept in order. The
-    // number freed.
-    template<class L,class F> std::size_t Release(std::uint64_t now,L&& leave,F&& free) noexcept {
-        std::size_t out=0,kept=0;
+    // possible yet, asked again next time); each one out and due at `now` to free(T&), while more(how many of either so far):
+    // a jump lets go of 2000 at once, and all of them freed in one tick took it 12 ms. The rest kept in order. The number freed.
+    template<class L,class F,class M> std::size_t Release(std::uint64_t now,L&& leave,F&& free,M&& more) noexcept {
+        std::size_t out=0,kept=0,did=0;
+        bool on=true;
         for(std::size_t i=0;i<q_.size();++i) {
+            const bool work=!q_[i].left || RetireDue(q_[i].at,now);
+            on=on && (!work || more(did));
+            if(!on || !work){q_[kept++]=q_[i];continue;}
+            ++did;
             if(!q_[i].left) {
                 if(leave(q_[i].v)){q_[i].left=true;q_[i].at=now;}
-            } else if(RetireDue(q_[i].at,now)){free(q_[i].v);++out;continue;}
+            } else {free(q_[i].v);++out;continue;}
             q_[kept++]=q_[i];
         }
         q_.resize(kept);
         return out;
+    }
+    template<class L,class F> std::size_t Release(std::uint64_t now,L&& leave,F&& free) noexcept {
+        return Release(now,leave,free,[](std::size_t){return true;});
     }
     // Every one freed now (a scene's end, on the game thread): out of the culling, then `pass()` waits a fence out (false:
     // it cannot, the rest stay queued). The number freed.

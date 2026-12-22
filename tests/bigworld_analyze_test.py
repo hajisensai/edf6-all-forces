@@ -377,6 +377,17 @@ b = {**a, 'at': 10.0, 'processes': {(0, 0): ('idle', 9.0), (4, 1): ('game', 15.0
 check(machine_load.between(a, b, 2)['top'] == [['game', 1, 50.0], ['cl.exe', 2, 40.0]], f'who took the processor: {machine_load.between(a, b, 2)}')
 lines, ok = ba.judge([], {'win': {'rows': [0, 0], 'skipped': 'its map never came'}}, ('win',))
 check(not ok and lines == ['NOT RUN（未跑） win: its map never came'], f'a stage not run is no pass: {lines}')
+def loaded(rows):   # a window whose ticks were pushed aside
+    return [x.replace('tick_p99_us=900', 'tick_p99_us=8793').replace('worker_frames=200', 'worker_frames=200 tick_cpu_p99_us=700 machine_cpu=61 '
+            'machine_cpu_peak=97 commit_free_mb=430 commit_grew_mb=0') for x in rows]
+
+
+lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track())))
+check(not ok and f'{ba.pa.INVALID} place' in lines and failed(lines) == [] and ba.last_line(lines, ok) == ba.pa.INVALID, f'times of an overloaded machine: to be run again {lines}')
+lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track()), win=WIN[:4]))
+check(not ok and failed(lines) == ['win'] and ba.last_line(lines, ok) == 'FAIL', 'beside a failure the run failed')
+lines, ok = ba.judge(*launch(place=loaded(PLACE + props_and_track(hole=True))))
+check(failed(lines) == ['place'], 'and one that fails otherwise too is a failure')
 OWN = {'before': machine_load.between(a, b, 2), 'over': machine_load.between(a, b, 2)}
 for text, says in (('SWRUN stop: a tick p99 9.1 ms > 4.0', True), ('SWRUN stop: the player is gone', False)):
     lines, ok = ba.judge([QUEUED, 'x ' + text], {'straight': {'rows': [0, 2], 'why': None, 'machine': OWN, 'secs': 12.0}}, ('straight',))

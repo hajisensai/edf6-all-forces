@@ -435,9 +435,9 @@ def main(argv: list[str]) -> int:
         print(f'FAIL drive.py rc {rc} (said above)')
     for why in left:
         print('FAIL ' + why)
-    ok = ok and not rc and not left
-    print('PASS' if ok else 'FAIL')
-    return 0 if ok else 1
+    broke = bool(rc or left)
+    print('FAIL' if broke else analyze.last_line(lines, ok))
+    return 0 if ok and not broke else 1
 
 
 if __name__ == '__main__':
