@@ -1,6 +1,8 @@
 """Steel Tide. Compile the test-range combined-arms slot and its waypoint graph together."""
 from __future__ import annotations
 
+import collections
+import dataclasses
 import hashlib
 import re
 from pathlib import Path
@@ -9,7 +11,7 @@ import combined_arms_mission as ca
 import formations as order
 import steel_airfield
 import rmpa_legacy
-from land_battleship_mission import BIRD, BIRD_PORTS, CELLS, OBJECT_FILES, PARKED, PLAIN
+from land_battleship_mission import BIRD, BIRD_PORTS, CELLS, OBJECT_FILES, OUTPOST, OUTPOST_GUNS, PARKED, PLAIN
 
 TITLE = dict(SC='空地联合：钢铁洪流', CN='空地聯合：鋼鐵洪流', EN='Combined Arms: Steel Tide',
              JA='空地合同：鋼鉄の奔流', KR='공지합동: 강철의 물결')
@@ -28,7 +30,7 @@ BRIEF = {
 LANES = (0, -940, 940)
 HULL = 'edf6vc_land_battleship'
 ARGO = 'uforobo401'
-BASE = 'edf6vc_steel_outpost'
+BASE = OUTPOST.lower()
 WALKER = 'alien4legtank301'
 JET = 'edf6vc_jet_fighter'
 ENEMY_JET = 'edf6vc_jet_enemy_fighter'
@@ -388,6 +390,7 @@ def compile_battle(floor, wide=False, *, heavy_squads=True, drone_screen=True, b
     # first activation. Include those dependencies in the loading screen.
     paths.extend('app:/' + p.lower() for p in OBJECT_FILES if p.endswith('.SGO') and p.lower() != f'object/{HULL}.sgo')
     paths.extend(asset(WALKER + '_' + part) for part in ('cannon', 'gatling', 'bit'))
+    paths.extend(asset(gun.lower()) for gun in OUTPOST_GUNS.values())
     loads = '\n    '.join(f'Preload("{sgo}", -1);' for sgo in paths)
     if wide:
         source = '// AF_STEELTIDE_WIDE\n' + source
@@ -680,11 +683,19 @@ def arsenal(game):
     return files
 
 
+# A flak mount left on the movable base fires a burst: rounds, damage each, steps between two. The rest of its cadence is
+# fortress_aa's. The 60 single-shot mounts of three stock bases put up as many rounds. Each hits harder, 80
+# for 24, because the thinned base also lost targets: the friendly missiles spread over what they see (docs/steel-tide.md).
+FLAK_ROUNDS, FLAK_DAMAGE, FLAK_INTERVAL = 6, 80., 6
+
+
 def outpost(game):
-    """Mission-only variant. Keep all main, medium and core defences.
-    Sample the many repeated small mounts separately by type and bank.
+    """The movable base of this mission: the hull and the guns of its thinned batteries.
+    Keep all main, medium and core defences. Sample the many repeated small mounts separately by type and bank, and
+    give the ones that stay the durability and fire of the ones they stand for.
     Both hulls retain their original hatches, generators and collision.
     """
+    import fortress_aa
     import sgo
     version, data = sgo.read(game.read('OBJECT', 'E510_FORTRESS.SGO'))
     mounts = data['parts_setting']
@@ -695,9 +706,35 @@ def outpost(game):
         if row[2] in (2, 3, 4):
             banks.setdefault((row[1], row[2], row[4]), []).append(i)
     keep = {i for indices in banks.values() for i in indices[1::5] or indices[:1]}
-    data['parts_setting'] = [row for i, row in enumerate(mounts) if row[2] not in (2, 3, 4) or i in keep]
+    left = [row for i, row in enumerate(mounts) if row[2] not in (2, 3, 4) or i in keep]
+    stock, kept = (collections.Counter(row[4] for row in rows) for rows in (mounts, left))
+    private = {asset(old.lower()): asset(new.lower()) for old, new in OUTPOST_GUNS.items()}
+    if set(private) != {path for path in stock if stock[path] != kept[path]}:
+        raise ValueError('Unexpected E510 small batteries')
+    data['parts_setting'] = [[*row[:4], private.get(row[4], row[4])] for row in left]
+    data['resource'] = [private.get(path, path) for path in data['resource']]
     data['ai_move_random_route'] = 0
-    return sgo.write_depth_first(version, data)
+    files = {f'OBJECT/{OUTPOST}.SGO': sgo.write_depth_first(version, data)}
+    for old, new in OUTPOST_GUNS.items():
+        path = f'OBJECT/{old}.SGO'
+        raw, spec = game.read('OBJECT', f'{old}.SGO'), fortress_aa.STOCK.get(path)
+        share = stock[asset(old.lower())] / kept[asset(old.lower())]
+        flak = spec is fortress_aa.OUTER
+        if flak:
+            spec = dataclasses.replace(spec, damage=FLAK_DAMAGE, interval=FLAK_INTERVAL)
+        gun_version, gun = sgo.read(fortress_aa.tune(raw, spec) if spec else raw)
+        fire = gun['battery_config'][1]
+        if flak:
+            fire[1] = FLAK_ROUNDS
+        else:
+            fire[3] = _number(fire[3]) * share
+        gun['game_object_durability'] = _number(gun['game_object_durability']) * share
+        files[f'OBJECT/{new}.SGO'] = sgo.write_depth_first(gun_version, gun)
+    return files
+
+
+def _number(value):
+    return float(getattr(value, 'value', value))
 
 
 def isolate_ground(scene, read_map, wide=False):
@@ -744,7 +781,7 @@ def isolate_ground(scene, read_map, wide=False):
 
 def mission_units(game):
     """The object and weapon variants only this mission uses."""
-    return {**airfield_jets(game), **arsenal(game), f'OBJECT/{BASE.upper()}.SGO': outpost(game)}
+    return {**airfield_jets(game), **arsenal(game), **outpost(game)}
 
 
 def private_map(game, source: Path, wide=False):

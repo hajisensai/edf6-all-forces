@@ -1,5 +1,6 @@
 """The land battleship pack: old builds are refused by name, and the measured header agrees with itself."""
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -56,6 +57,26 @@ class LandshipPackTest(unittest.TestCase):
             self.assertEqual(mission.row(folder)['key'], mission.KEY)
             mission.require_current(Path(folder) / 'Mods')
             mission.require_current(Path(folder))  # none installed
+
+    def test_battle_files_of_another_build(self) -> None:
+        # Same ship revision, a different list of battle files: not mounted, and `fleet` still takes the ship from it.
+        with TemporaryDirectory() as folder:
+            mods = Path(folder) / 'Mods'
+            pack(mods, landship_revision.REVISION)
+            record = json.loads((mods / mission.MANIFEST).read_bytes())
+            gun = f'OBJECT/{next(iter(mission.OUTPOST_GUNS.values()))}.SGO'
+            del record['files'][gun]
+            for path in mission.EXPECTED:
+                record['files'][path] = hashlib.sha256((mods / path).read_bytes()).hexdigest()
+            (mods / mission.MANIFEST).write_text(json.dumps(record))
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                self.assertIsNone(mission.row(folder))
+            self.assertIn('make_land_battleship.py fleet', said.getvalue())
+            self.assertEqual(set(mission.read_ship(mods)), mission.EXPECTED)
+            (mods / next(iter(mission.EXPECTED))).write_bytes(b'edited')
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                mission.read_ship(mods)
 
     def test_header(self) -> None:
         text = HEADER.read_text(encoding='utf-8')
