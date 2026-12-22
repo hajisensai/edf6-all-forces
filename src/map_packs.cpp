@@ -119,6 +119,7 @@ struct Pack {
     std::atomic<bool> done{false};
     bool opened=false,router=false; // the worker's
     bool published=false;
+    bool kept=false;                // the loaded place's own: open until its scene ends, whoever let go (map_packs.h)
     ULONGLONG closingSince=0,lastCount=0,lastNote=0;
     wchar_t mac[64]{},rab[64]{};
     Cost cost;
@@ -174,41 +175,28 @@ void DropStrong(unsigned char* c) noexcept {
 }
 
 // The references held on a pack's resources from outside it: over its cache's two loaded tables, per distinct control
-// block, its use count less the table entries holding it. -1 when the cache is busy (asked again next time).
+// block, its use count less the table entries holding it (OutsideRefs). -1 when the cache is busy (asked again next time).
 int Referencers(unsigned char* cache) noexcept {
-    constexpr int kMost=2048;
-    // 24 KB of scratch made on first use, not in the image's .data (tests/plugin_image_size_guard.py)
-    struct Scratch { unsigned char* ctrl[kMost]; int held[kMost]; };
-    static Scratch* const scratch=new(std::nothrow) Scratch;
-    if(!scratch)return -1;
-    unsigned char** const ctrl=scratch->ctrl;
-    int* const held=scratch->held;
+    static std::vector<unsigned char*> entries;   // the game thread's; its room kept
     auto* const cs=reinterpret_cast<CRITICAL_SECTION*>(cache);
     if(!TryEnterCriticalSection(cs))return -1;
-    int n=0;
-    bool over=false;
-    for(const std::size_t head:kLoadedHeads) {
-        unsigned char* const h=At<unsigned char*>(cache,head);
-        if(!h)continue;
-        for(unsigned char* node=At<unsigned char*>(h,0);node && node!=h;node=At<unsigned char*>(node,0)) {
-            unsigned char* const c=At<unsigned char*>(node,kNodeCtrl);
-            if(!c || !At<void*>(node,kNodeValue))continue;
-            int k=0;
-            while(k<n && ctrl[k]!=c)++k;
-            if(k==n) {
-                if(n==kMost){over=true;break;}
-                ctrl[n]=c;held[n]=0;++n;
+    int refs=-1;
+    try {
+        entries.clear();
+        for(const std::size_t head:kLoadedHeads) {
+            unsigned char* const h=At<unsigned char*>(cache,head);
+            if(!h)continue;
+            for(unsigned char* node=At<unsigned char*>(h,0);node && node!=h;node=At<unsigned char*>(node,0)) {
+                unsigned char* const c=At<unsigned char*>(node,kNodeCtrl);
+                if(c && At<void*>(node,kNodeValue))entries.push_back(c);
             }
-            ++held[k];
         }
-    }
-    int refs=0;
-    for(int k=0;k<n;++k) {
-        const LONG uses=*reinterpret_cast<volatile LONG*>(ctrl[k]+8);
-        if(uses>held[k])refs+=uses-held[k];
+        refs=OutsideRefs(entries,[](unsigned char* c){return *reinterpret_cast<volatile LONG*>(c+8);});
+    } catch(...) {
+        Log("MAPPACK count: out of memory");
     }
     LeaveCriticalSection(cs);
-    return over ? -1 : refs;
+    return refs;
 }
 int ArchiveRefs(const unsigned char* res) noexcept {
     const unsigned char* const node=At<const unsigned char*>(res,kArchive);
@@ -599,6 +587,12 @@ void ReadIndexes() noexcept {
     }
 }
 
+// `name` is one of the loaded place's own packs (PlacePacks).
+bool OfPlace(const char* name) noexcept {
+    for(std::size_t i=always;i<known.size();++i)if(std::strcmp(known[i].name,name)==0)return true;
+    return false;
+}
+
 int PackIndexOf(Kind kind,const wchar_t* name) noexcept {
     try {
         const auto& map=byName[static_cast<int>(kind)];
@@ -681,6 +675,7 @@ void PlacePacks(const std::vector<std::string>& packNames) noexcept {
             }
             known.resize(always);
         }
+        for(Pack& p:packs)p.kept=false;   // another place's: closed as any other now
         wchar_t folder[MAX_PATH];
         if(packNames.empty() || !PackFolder(folder))return;
         int read=0;
@@ -706,7 +701,8 @@ int Request(const char* name) noexcept {
             p.users=1;
             p.state=State::kOpen;
             p.closingSince=0;
-            Log("MAPPACK request name=%s taken back while closing",name);
+            p.kept=OfPlace(name);
+            Log("MAPPACK request name=%s taken back while %s",name,p.kept ? "kept for the scene" : "closing");
             return static_cast<int>(&p-packs);
         }
     }
@@ -727,6 +723,7 @@ int Request(const char* name) noexcept {
     p.block=MakeResource();
     if(!p.block){Log("MAPPACK request %s: no memory for its MapResource",name);p.state=State::kFailed;return -1;}
     p.users=1;
+    p.kept=OfPlace(name);
     p.opened=false;p.router=false;p.published=false;
     p.closingSince=0;p.lastCount=0;p.lastNote=0;
     p.done.store(false,std::memory_order_relaxed);
@@ -746,7 +743,7 @@ int Request(const char* name) noexcept {
 State Poll(int id) noexcept {
     if(id<0 || id>=kSlots)return State::kNone;
     Finish(packs[id]);
-    if(packs[id].state==State::kClosing)TryClose(packs[id],false);
+    if(packs[id].state==State::kClosing && !packs[id].kept)TryClose(packs[id],false);
     return packs[id].state;
 }
 
@@ -764,12 +761,10 @@ void Release(int id) noexcept {
 }
 
 void Tick() noexcept {
-    // One close a tick: a MapResource's dtor takes milliseconds, and a jump lets go every pack of the place left at once.
-    bool closed=false;
-    for(Pack& p:packs) {
-        Finish(p);
-        if(!closed && p.state==State::kClosing)closed=TryClose(p,false);
-    }
+    for(Pack& p:packs)Finish(p);
+    const int next=NextToClose(kSlots,[](int i){return Closing{packs[i].state==State::kClosing,packs[i].kept,packs[i].lastCount};},
+                               GetTickCount64(),kCountEveryMs);
+    if(next>=0)TryClose(packs[next],true);
 }
 
 void SceneOver() noexcept {
@@ -777,8 +772,12 @@ void SceneOver() noexcept {
     for(Pack& p:packs) {
         if(p.state==State::kOpening && p.users<=0 && p.worker)WaitForSingleObject(p.worker,INFINITE);
         Finish(p);
-        if(p.state==State::kClosing && TryClose(p,true))++closed;
-        if(p.state!=State::kNone && p.state!=State::kFailed)++left;
+        p.kept=false;
+        if(p.state==State::kClosing && TryClose(p,true)){++closed;continue;}
+        if(p.state==State::kNone || p.state==State::kFailed)continue;
+        ++left;
+        Log("MAPPACK scene over: %s still open, users=%d referencers=%d (-1: its cache busy) base=%d",p.name,p.users,
+            p.state==State::kOpening ? 0 : Referencers(p.block+kObject+kCache),p.cost.baseRefs);
     }
     if(closed || left)Log("MAPPACK scene over: closed=%d still_open=%d of %d slots",closed,left,kSlots);
 }

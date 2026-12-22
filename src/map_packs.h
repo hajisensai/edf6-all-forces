@@ -9,7 +9,9 @@
 // lease; Missing(names) is the hard gate before a Preload is built (every name found now: the open map's or an open
 // pack's). A pack whose last lease / user let go is closed only once nothing outside it holds any of its resources (its
 // cache entries' shared_ptr counts back to what the open left: Preloads, objects and debris built from it hold them),
-// polled by Tick; it stays found meanwhile. Nothing of it runs while no pack is open but one atomic load a lookup.
+// polled by Tick; it stays found meanwhile. A place's own packs (PlacePacks; 14 at most of the 45 places') are not closed in
+// play at all: letting one of 15000 resources go is the game thread's work, and coming back to it a wait of seconds for the
+// open. They go with the scene (SceneOver), or for a slot when none is free. Nothing of it runs while no pack is open but one atomic load a lookup.
 #pragma once
 #include <cstddef>
 #include <cstdint>

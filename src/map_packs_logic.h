@@ -4,7 +4,10 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <algorithm>
 #include <atomic>
+#include <functional>
+#include <vector>
 
 namespace crew::mappacks {
 // The open packs a lookup falls back on. A lookup's first hit in a pack loads the model, tens of milliseconds: it runs outside
@@ -56,6 +59,35 @@ private:
     std::atomic<int> passes_[N]{};
     std::atomic<int> count_{0};
 };
+
+// The references held on resources from outside the tables listing them: over the distinct entries, uses(entry) less the times it
+// is listed. However many there are (a real place's block of buildings has 7000-15000). Sorts `entries`.
+template<class T,class F> int OutsideRefs(std::vector<T*>& entries,F&& uses) {
+    std::sort(entries.begin(),entries.end(),std::less<T*>());
+    int refs=0;
+    for(std::size_t i=0;i<entries.size();) {
+        std::size_t end=i+1;
+        while(end<entries.size() && entries[end]==entries[i])++end;
+        const int more=static_cast<int>(uses(entries[i]))-static_cast<int>(end-i);
+        if(more>0)refs+=more;
+        i=end;
+    }
+    return refs;
+}
+
+// The pack a tick looks at: of the closing ones not kept for the scene, whose last count is everyMs old, the one counted
+// longest ago. One a tick, for a count walks all a pack has and a close takes milliseconds. -1: none.
+struct Closing { bool closing=false,kept=false; unsigned long long counted=0; };
+template<class F> int NextToClose(int slots,F&& at,unsigned long long now,unsigned long long everyMs) noexcept {
+    int next=-1;
+    unsigned long long oldest=0;
+    for(int i=0;i<slots;++i) {
+        const Closing c=at(i);
+        if(!c.closing || c.kept || now-c.counted<everyMs || (next>=0 && c.counted>=oldest))continue;
+        next=i;oldest=c.counted;
+    }
+    return next;
+}
 
 // The slot a new pack takes: a free one, else one whose pack no user holds, closed for it. free(i) / close(i) (true: closed
 // now, nothing held its resources). -1: every pack is held.

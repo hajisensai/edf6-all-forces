@@ -801,6 +801,29 @@ void PackSlotChecks() {
     int seen=0;
     Check(list.Any([&](unsigned char* r){++seen;return r==&resources[1];}) && seen==1,"packs: a read stops at its hit");
     Check(!list.Any([](unsigned char*){return false;}),"packs: a read with no hit");
+
+    // Who holds a pack's resources from outside, over as many as a real block of buildings has (2026-12-23: a count that
+    // stopped at 2048 never closed one of them, and they stayed open for good).
+    std::vector<int> uses(15000,1);
+    std::vector<int*> entries;
+    for(int& u:uses)entries.push_back(&u);
+    for(int i=0;i<4000;++i){++uses[static_cast<std::size_t>(i)];entries.push_back(&uses[static_cast<std::size_t>(i)]);}   // under two names
+    const auto count=[](const int* u){return *u;};
+    Check(crew::mappacks::OutsideRefs(entries,count)==0,"packs: 15000 resources, none held outside");
+    uses[0]+=2;uses[14999]+=1;
+    Check(crew::mappacks::OutsideRefs(entries,count)==3,"packs: three references from outside");
+    entries.clear();
+    Check(crew::mappacks::OutsideRefs(entries,count)==0,"packs: an empty one");
+
+    // Which a tick looks at: one, the longest unseen, none of the loaded place's own.
+    using crew::mappacks::Closing;
+    Closing c[4]={{false,false,0},{true,true,0},{true,false,900},{true,false,700}};
+    const auto at=[&](int i){return c[i];};
+    Check(crew::mappacks::NextToClose(4,at,1200,250)==3,"packs: the one counted longest ago");
+    c[3].counted=1200;
+    Check(crew::mappacks::NextToClose(4,at,1200,250)==2,"packs: then the next");
+    c[2].counted=1200;
+    Check(crew::mappacks::NextToClose(4,at,1200,250)==-1,"packs: a kept one is left until its scene ends");
 }
 
 // Scene after scene (maps changed, missions retried): what a scene leaves is freed at its end, or the packs its Preloads

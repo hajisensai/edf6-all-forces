@@ -154,6 +154,11 @@ check(find and srcscan.order(find, 'Enter', 'lookup', 'Leave') and 'SRWLock' not
       'Find looks the open packs up outside their list\'s lock (LiveList)')
 check(re.search(r'live\.Idle\(', srcscan.code(srcscan.function(packs, 'TryClose') or '')), 'a pack is not closed under a lookup still in it')
 
+# The place's own packs stay open in play and go with the scene (one of 15000 resources let go is the game thread's work).
+over = srcscan.code(srcscan.function(packs, 'SceneOver') or '')
+check(re.search(r'p\.kept=false;.*TryClose\(', over, re.S) and 'NextToClose(' in srcscan.code(srcscan.function(packs, 'Tick') or ''),
+      'a tick closes one pack, never the loaded place\'s own; the scene\'s end closes them all')
+
 # --- the build thread allocates nothing of ours: a bad_alloc there ends the process ---
 for name in ('Gate', 'BuildThread'):
     body = srcscan.masked(srcscan.function(src, name) or 'std::vector')
@@ -162,7 +167,7 @@ start = srcscan.code(srcscan.function(src, 'StartBatch') or '')
 check(0 < start.find('job.held.reserve(job.needs.size())') < start.find('LayOut('), 'StartBatch makes the room the worker fills, before anything is laid out')
 
 pack_tick = srcscan.code(srcscan.function(packs, 'Tick') or '')
-check(re.search(r'!closed\b.*closed\s*=\s*TryClose\(', pack_tick, re.S), 'at most one pack is closed a tick (its dtor is milliseconds)')
+check(pack_tick.count('TryClose(') == 1 and re.search(r'if\(next>=0\)TryClose\(', pack_tick), 'at most one pack is closed a tick (its dtor is milliseconds)')
 check('TryClose(' not in srcscan.code(srcscan.function(packs, 'Release') or 'TryClose('), 'a lease let go closes nothing in the props\' own tick')
 # A name's first hit loads its model or collision: the build worker's, not StartBatch's.
 check(srcscan.order(srcscan.function(src, 'BuildThread') or '', 'RouterUp', 'Gate', 'MakePreload', 'RouterDown'),
