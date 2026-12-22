@@ -336,7 +336,7 @@ void PutF32(std::vector<unsigned char>& b,float f) { std::uint32_t v;std::memcpy
 // pylib/streamworld.py pack_stream's layout, written here by hand.
 std::vector<unsigned char> StreamBytes() {
     std::vector<unsigned char> b={'E','D','S','W'};
-    PutU32(b,1);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
+    PutU32(b,kStreamVersion);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
     PutF32(b,kHeightOffset);PutF32(b,kHeightScale);b.push_back(0xFF);b.push_back(0x1F);b.push_back(0);b.push_back(0);
     for(int k=0;k<kPoolSlots;++k) {
         char model[32]={},body[64]={};
@@ -350,6 +350,55 @@ std::vector<unsigned char> StreamBytes() {
         PutU32(b,0);
     }
     return b;
+}
+
+// A place's file (pack_place's layout): 40 bytes with the place kind, then the 360 byte binding.
+std::vector<unsigned char> PlaceBytes(std::uint32_t slots=0) {
+    std::vector<unsigned char> b=StreamBytes();
+    b.resize(kStreamHeader);
+    for(int s=0;s<4;++s){b[8+s]=static_cast<unsigned char>(slots>>(8*s));b[12+s]=0;}
+    b[38]=1;
+    for(const char* name:{"AF_STREAM_RANGE","chiyoda","shinjuku"}){char f[32]={};std::snprintf(f,sizeof f,"%s",name);b.insert(b.end(),f,f+32);}
+    PutU32(b,static_cast<std::uint32_t>(-4096));PutU32(b,128);
+    const auto f64=[&](double d) { std::uint64_t v;std::memcpy(&v,&d,8);PutU32(b,static_cast<std::uint32_t>(v));PutU32(b,static_cast<std::uint32_t>(v>>32)); };
+    f64(41.0);PutU32(b,0x76543210u);PutU32(b,0xFEDCBA98u);
+    for(int k=0;k<2*kGeoTerms;++k)f64(k<kGeoTerms ? k/8.0 : -(k-kGeoTerms)/4.0);
+    return b;
+}
+void PlaceFile() {
+    const std::vector<unsigned char> s=PlaceBytes();
+    StreamFile f;const char* why="";
+    Check(s.size()==kStreamHeader+kPlaceBindingBytes && ParseStream(s.data(),s.size(),f,&why) && f.kind==kStreamPlace && f.slots.empty(),"a place's file reads",why);
+    Check(std::strcmp(f.place.base,"AF_STREAM_RANGE")==0 && std::strcmp(f.place.site,"chiyoda")==0 && std::strcmp(f.place.place,"shinjuku")==0 &&
+          f.place.e0==-4096 && f.place.n0==128 && f.place.originY==41.0 && f.place.dataHash==0xFEDCBA9876543210ull && f.place.col[3]==0.375 &&
+          f.place.row[2]==-0.5,"its binding");
+    const auto refused=[&](std::vector<unsigned char> b,const char* what) { StreamFile g;Check(!ParseStream(b.data(),b.size(),g,&why),what); };
+    refused(PlaceBytes(30),"a place's file with slots is refused");
+    std::vector<unsigned char> b=s;b.push_back(0);refused(b,"another size is refused");
+    b=s;b[4]=1;refused(b,"version 1 is refused");
+    b=s;b[38]=2;refused(b,"an unknown kind is refused");
+    b=s;std::memset(b.data()+40,0,32);refused(b,"no base map is refused");
+    b=s;b[40]='.';refused(b,"a base map that is a path is refused");
+    b=s;std::memset(b.data()+40+120,0xFF,8);refused(b,"a polynomial that is not a number is refused");
+}
+// A map's own ground under the edit table: it survives what the room does to the table and is no part of it.
+void OwnGround() {
+    struct Slope final : Terrain { double At(double x,double z) const noexcept override { return 100.0+x*0.25-z*0.125; } };
+    Edits ed;
+    ed.SetBase(std::make_shared<Slope>());
+    Check(ed.Sample(400.0,80.0)==190.0 && ed.Base(400.0,80.0)==190.0,"the table reads the map's ground");
+    Edits plain;
+    Check(ed.Apply(Ev(1,400.0,80.0,20.0,6.0)) && plain.Apply(Ev(1,400.0,80.0,20.0,6.0)) && ed.Hash()==plain.Hash(),"the ground is no part of the hash");
+    Check(ed.Sample(400.0,80.0)==184.0,"digs come off it");
+    const Edits copy=ed;
+    Check(copy.Sample(400.0,80.0)==184.0,"a copy keeps it");
+    const std::vector<unsigned char> bytes=ed.Serialize();
+    ed.Clear();
+    Check(ed.Sample(400.0,80.0)==190.0 && ed.Deserialize(bytes.data(),bytes.size()) && ed.Sample(400.0,80.0)==184.0,"a cleared and refilled table too");
+    BlockBuild b;
+    BuildBlock(ed,{0,0},100.0,b);
+    Check(b.q[0]==QuantizeNear(0.0) && b.q[kCells]==QuantizeNear(256.0),"a block is built from it");
+    Check(Same(Edits{}.Sample(1234.0,-567.0),Ground(1234.0,-567.0)),"no map ground: the test range's");
 }
 
 void Runtime() {
@@ -591,6 +640,8 @@ int main(int argc,char** argv) {
     Impacts();
     FarShellTests();
     Runtime();
+    PlaceFile();
+    OwnGround();
     std::printf("streamworld_check: %d assertions, %d failures\n",asserts,failures);
     return failures?1:0;
 }

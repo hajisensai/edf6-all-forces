@@ -81,9 +81,12 @@ BODY_FMT = '{m}.{m}' + map_underlay.TAG + '0'
 
 # IG_HEIGEN601.STREAM (docs/streamworld-re.md "安装数据格式"), little-endian
 MAGIC = b'EDSW'
-VERSION = 1
-HEAD = struct.Struct('<4sIIIffIffHH')     # magic, version, count, ring, block, cell, samples, offset, scale, flat q, 0
+VERSION = 2
+HEAD = struct.Struct('<4sIIIffIffHH')     # magic, version, count, ring, block, cell, samples, offset, scale, flat q, kind
 ENTRY = struct.Struct('<32s64s3fI')       # model, body, park x y z, 0
+KIND_POOL, KIND_PLACE = 0, 1
+# a place's file: base map, site id, place id, e0, n0, origin y, the site's data hash, column / row polynomials
+PLACE = struct.Struct('<32s32s32s2idQ15d15d')
 NAME_MODEL = 32
 NAME_BODY = 64
 
@@ -292,7 +295,7 @@ def pack_stream(s: Stream | None = None) -> bytes:
     s = s or default_stream()
     if s.count != len(s.slots):
         raise ValueError('count does not match the slots')
-    out = bytearray(HEAD.pack(MAGIC, VERSION, s.count, s.ring, s.block, s.cell, s.samples, s.offset, s.scale, s.flat_q, 0))
+    out = bytearray(HEAD.pack(MAGIC, VERSION, s.count, s.ring, s.block, s.cell, s.samples, s.offset, s.scale, s.flat_q, KIND_POOL))
     for sl in s.slots:
         out += ENTRY.pack(_name(sl.model, NAME_MODEL), _name(sl.body, NAME_BODY), sl.x, sl.y, sl.z, 0)
     return bytes(out)
@@ -301,9 +304,9 @@ def pack_stream(s: Stream | None = None) -> bytes:
 def parse_stream(data: bytes) -> Stream:
     if len(data) < HEAD.size:
         raise ValueError('STREAM: shorter than its header')
-    magic, version, count, ring, block, cell, samples, offset, scale, flat_q, pad = HEAD.unpack_from(data, 0)
-    if magic != MAGIC or version != VERSION or pad:
-        raise ValueError(f'STREAM: magic {magic!r} version {version}')
+    magic, version, count, ring, block, cell, samples, offset, scale, flat_q, kind = HEAD.unpack_from(data, 0)
+    if magic != MAGIC or version != VERSION or kind != KIND_POOL:
+        raise ValueError(f'STREAM: magic {magic!r} version {version} kind {kind}')
     if len(data) != HEAD.size + count * ENTRY.size:
         raise ValueError(f'STREAM: {len(data)} bytes for {count} slots')
     slots = []
@@ -313,6 +316,69 @@ def parse_stream(data: bytes) -> Stream:
             raise ValueError(f'STREAM: slot {k} reserved word {pad}')
         slots.append(Slot(model.rstrip(b'\0').decode('ascii'), body.rstrip(b'\0').decode('ascii'), x, y, z))
     return Stream(count, ring, block, cell, samples, offset, scale, flat_q, tuple(slots))
+
+
+# ------------------------------------------------------------------------------------------------ a place's file
+# Every real place runs on ONE base map and its one pool (RANGE_MAP): a copy a place would be 289 MB of the same bytes each
+# (measured 2026-12-22: the 100 pool FMBs 160 MB, the map's own files 129 MB). What differs is only the ground, and that is
+# this file (400 bytes) plus the hi-res pack. A mission script names the place's map (place_path); the plugin hands the game
+# the base map's path instead and streams the place's ground (src/streamworld.cpp StreamWorldRedirect).
+PLACE_PREFIX = 'AF_PLACE_'
+STORED_HALF = 2000.0        # m: a block stores origin y -2000 .. +2000 (src/streamworld_logic.h kBodyY)
+STORED_ROOM = 100.0         # m of it kept for digs
+WINDOW_HALF = 6000.0        # m: the physics window of a streamed map (src/bigworld_logic.h kStreamHalf)
+
+
+@dataclass(frozen=True)
+class Place:
+    base: str
+    site: str
+    place: str
+    e0: int
+    n0: int
+    origin_y: float
+    data_hash: int
+    col: tuple[float, ...]
+    row: tuple[float, ...]
+
+
+def place_map(place: str) -> str:
+    return PLACE_PREFIX + place.upper()
+
+
+def place_path(place: str) -> str:
+    """The map a mission script preloads and places for `place` (testrange/gen.py Site.map, PreloadMap / Map)."""
+    return f'app:/Map/{place_map(place)}.mac'
+
+
+def pack_place(p: Place) -> bytes:
+    return HEAD.pack(MAGIC, VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE) + PLACE.pack(
+        _name(p.base, 32), _name(p.site, 32), _name(p.place, 32), p.e0, p.n0, p.origin_y, p.data_hash, *p.col, *p.row)
+
+
+def parse_place(data: bytes) -> Place:
+    if len(data) != HEAD.size + PLACE.size or HEAD.unpack_from(data, 0) != HEAD.unpack(
+            HEAD.pack(MAGIC, VERSION, 0, 0, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, KIND_PLACE)):
+        raise ValueError('not a place STREAM of this version')
+    base, site, place, e0, n0, y, h, *poly = PLACE.unpack_from(data, HEAD.size)
+    names = [b.rstrip(b'\0').decode('ascii') for b in (base, site, place)]
+    return Place(*names, e0, n0, y, h, tuple(poly[:15]), tuple(poly[15:]))
+
+
+def place_of(pack, place: str) -> Place:
+    """The STREAM of `place` over an open hires_format.Pack. The origin's y is the place's own altitude, whole metres, moved as
+    little as the window's highest and lowest ground needs to be storable (a mountain top: the valley under it)."""
+    import hires_format as hf
+    site, e0, n0 = hf.place_origin(pack, place)
+    g = hf.SiteGround(pack, site, e0, n0)
+    half = int(WINDOW_HALF / CELL)
+    h = g.grid16(-half, -half, 2 * half + 1, 2 * half + 1)
+    lo, hi = float(h.min()) / 65536.0, float(h.max()) / 65536.0
+    room = STORED_HALF - STORED_ROOM
+    if hi - lo > 2 * room:
+        raise ValueError(f'{place}: the ground spans {hi - lo:.0f} m in the window, a block stores {2 * STORED_HALF:.0f} m')
+    y = min(max(float(math.floor(g.height(0.0, 0.0) + 0.5)), math.ceil(hi - room)), math.floor(lo + room))
+    return Place(RANGE_MAP, pack.sites[site]['id'], place, e0, n0, float(y), g.hash, tuple(g.col), tuple(g.row))
 
 
 # ------------------------------------------------------------------------------------------------ the whole

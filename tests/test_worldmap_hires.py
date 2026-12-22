@@ -18,6 +18,7 @@ import numpy as np
 sys.dont_write_bytecode = True
 
 import cogread  # noqa: E402
+import dsm_filter  # noqa: E402
 import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
 import worldmap  # noqa: E402
@@ -135,6 +136,32 @@ class HeightMathTest(unittest.TestCase):
         self.assertEqual(hf.feather_weight_q16(hf.FEATHER_M // 2), 32768)
         ws = [hf.feather_weight_q16(d) for d in range(0, hf.FEATHER_M + 1, 16)]
         self.assertEqual(ws, sorted(ws))
+
+
+class DsmFilterTest(unittest.TestCase):
+    """The surface model's roofs and trees go, the land stays (pylib/dsm_filter.py)."""
+
+    def test_town_on_a_gentle_slope(self):
+        rng = np.random.default_rng(4)
+        y, x = np.mgrid[0:120, 0:120]
+        land = 20.0 + 0.02 * 32 * x                              # 2 % up to the east
+        roofs = np.zeros(land.shape)
+        for _ in range(60):
+            r, c, s = rng.integers(8, 108, 2).tolist() + [int(rng.integers(1, 5))]
+            roofs[r:r + s, c:c + s] = rng.uniform(6, 45)
+        got = dsm_filter.ground(land + roofs + rng.normal(0, 0.5, land.shape))
+        err = np.abs(got - land)[8:-8, 8:-8]
+        self.assertGreater(float(roofs[8:-8, 8:-8].max()), 40.0)
+        self.assertLess(float(np.percentile(err, 99)), 6.0)      # what is left on a slope: STEP_M and the slope's own rise
+        self.assertLess(float(np.median(err)), 1.0)
+
+    def test_mountains_stay(self):
+        y, x = np.mgrid[0:160, 0:160]
+        ridge = 900.0 - 32 * 0.6 * np.abs(x - 80)                # a sharp ridge, 31 degrees both sides
+        cone = np.maximum(0.0, 1200.0 - 32 * 0.5 * np.hypot(x - 80, y - 80))
+        for land in (ridge, cone):
+            got = dsm_filter.ground(land)
+            self.assertLess(float(np.abs(got - land)[12:-12, 12:-12].max()), 24.0)   # a crest's one node, rounded
 
 
 class ChunkCodecTest(unittest.TestCase):

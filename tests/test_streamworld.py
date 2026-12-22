@@ -49,7 +49,7 @@ class Stream(unittest.TestCase):
     def test_fixed_layout(self) -> None:
         data = sw.pack_stream()
         self.assertEqual(data[:4], b'EDSW')
-        self.assertEqual(struct.unpack_from('<I', data, 4)[0], 1)
+        self.assertEqual(struct.unpack_from('<I', data, 4)[0], sw.VERSION)
         self.assertEqual(struct.unpack_from('<2I', data, 8), (sw.POOL, 25))
         first = data[sw.HEAD.size:sw.HEAD.size + sw.ENTRY.size]
         self.assertTrue(first.startswith(b'edf6sw_blk_00\0'))
@@ -58,10 +58,30 @@ class Stream(unittest.TestCase):
 
     def test_refusals(self) -> None:
         data = sw.pack_stream()
-        for bad in (b'XXXX' + data[4:], data[:4] + struct.pack('<I', 2) + data[8:], data[:-1], data + b'\0',
+        for bad in (b'XXXX' + data[4:], data[:4] + struct.pack('<I', 1) + data[8:], data[:-1], data + b'\0',
                     data[:sw.HEAD.size - 1], data[:sw.HEAD.size - 2] + struct.pack('<H', 7) + data[sw.HEAD.size:]):
             with self.assertRaises(ValueError):
                 sw.parse_stream(bad)
+
+
+class PlaceFile(unittest.TestCase):
+    PLACE = sw.Place(sw.RANGE_MAP, 'chiyoda', 'shinjuku', -4096, 128, 41.0, 0xFEDCBA9876543210,
+                     tuple(k / 8 for k in range(15)), tuple(-k / 4 for k in range(15)))
+
+    def test_round_trip_and_size(self) -> None:
+        data = sw.pack_place(self.PLACE)
+        self.assertEqual(len(data), 400)
+        self.assertEqual(sw.parse_place(data), self.PLACE)
+        self.assertEqual(struct.unpack_from('<2H', data, 36), (sw.FLAT_Q, sw.KIND_PLACE))
+
+    def test_neither_kind_reads_as_the_other(self) -> None:
+        with self.assertRaises(ValueError):
+            sw.parse_stream(sw.pack_place(self.PLACE))
+        with self.assertRaises(ValueError):
+            sw.parse_place(sw.pack_stream())
+
+    def test_a_script_names_the_places_own_map(self) -> None:
+        self.assertEqual(sw.place_path('shinjuku'), 'app:/Map/AF_PLACE_SHINJUKU.mac')
 
 
 class Layout(unittest.TestCase):

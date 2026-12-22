@@ -1,0 +1,438 @@
+// A real place's ground out of the hi-res pack (EDWH v1: docs/streamworld-data.md section 4, pylib/hires_format.py): no Windows,
+// no game, standard library only. The reference is pylib/hires_format.py SiteGround; tests/test_streamworld_site.py compares the
+// two bit for bit through tools/streamworld_site_check.cpp. Everything is integers and IEEE + - * / on doubles: no libm (its last
+// bit differs between processors, so between the machines of a room), no projection (the pack tool fitted it once, the place's
+// STREAM carries the polynomials).
+//  - Inflate: raw zlib streams (RFC 1950 / 1951), the output's size known, Adler-32 checked;
+//  - LoadSite: one site's height blocks and the coarse chunks round it, through a (offset, size) reader: the 240 MB file is
+//    never read whole. Refused, with the reason, when anything is not what the place's STREAM was made for (the data hash);
+//  - SiteTerrain: the ground (streamworld_logic.h Terrain) in the world frame: the place at (0, 0), x = -(east - e0),
+//    z = north - n0, 4 m samples by the integer Catmull-Rom of the 32 m nodes, eased to the coarse world over the rectangle's rim.
+#pragma once
+#include "streamworld_logic.h"
+
+#include <array>
+#include <cstdarg>
+#include <cstdio>
+#include <functional>
+#include <memory>
+
+namespace crew::streamworld::site {
+
+// ---------------------------------------------------------------------------------------------------- bytes
+inline std::uint32_t Crc32(const unsigned char* p,std::size_t n) noexcept {
+    static const std::array<std::uint32_t,256> table=[] {
+        std::array<std::uint32_t,256> t{};
+        for(std::uint32_t i=0;i<256;++i) {
+            std::uint32_t c=i;
+            for(int k=0;k<8;++k)c=c&1 ? 0xEDB88320u^(c>>1) : c>>1;
+            t[i]=c;
+        }
+        return t;
+    }();
+    std::uint32_t c=0xFFFFFFFFu;
+    for(std::size_t i=0;i<n;++i)c=table[(c^p[i])&0xFF]^(c>>8);
+    return ~c;
+}
+inline std::uint64_t Fnv(std::uint64_t v,const void* p,std::size_t n) noexcept {
+    for(std::size_t i=0;i<n;++i){v^=static_cast<const unsigned char*>(p)[i];v*=1099511628211ull;}
+    return v;
+}
+
+// RFC 1951, one canonical-Huffman table: symbols by code length.
+class Inflater {
+public:
+    Inflater(const unsigned char* p,std::size_t n,unsigned char* out,std::size_t size) noexcept : p_(p),n_(n),out_(out),size_(size) {}
+    // The whole deflate stream; false when malformed or not exactly `size` bytes.
+    bool Run() noexcept {
+        for(bool last=false;!last;) {
+            last=Bits(1)!=0;
+            const unsigned type=Bits(2);
+            if(bad_)return false;
+            if(type==0) {
+                bits_=0;have_=0;
+                if(n_-at_<4)return false;
+                const unsigned len=p_[at_]|p_[at_+1]<<8,inv=p_[at_+2]|p_[at_+3]<<8;
+                at_+=4;
+                if((len^0xFFFFu)!=inv || n_-at_<len || size_-made_<len)return false;
+                std::memcpy(out_+made_,p_+at_,len);at_+=len;made_+=len;
+            } else if(type==1) {
+                std::uint8_t l[320];
+                for(int i=0;i<288;++i)l[i]=static_cast<std::uint8_t>(i<144 ? 8 : i<256 ? 9 : i<280 ? 7 : 8);
+                for(int i=288;i<320;++i)l[i]=5;
+                if(!Build(lit_,l,288) || !Build(dist_,l+288,32) || !Codes())return false;
+            } else if(type==2) {
+                if(!Tables() || !Codes())return false;
+            } else return false;
+        }
+        return made_==size_;
+    }
+    std::size_t Used() const noexcept { return at_; }   // whole bytes taken (the bits left of the last one are its padding)
+private:
+    struct Huff { std::uint16_t count[16]={},symbol[288]={}; };
+    unsigned Bits(int need) noexcept {
+        while(have_<need) {
+            if(at_>=n_){bad_=true;return 0;}
+            bits_|=static_cast<std::uint32_t>(p_[at_++])<<have_;have_+=8;
+        }
+        const unsigned v=bits_&((1u<<need)-1u);
+        bits_>>=need;have_-=need;
+        return v;
+    }
+    static bool Build(Huff& h,const std::uint8_t* len,int n) noexcept {
+        h=Huff{};
+        for(int i=0;i<n;++i)++h.count[len[i]];
+        h.count[0]=0;
+        int left=1;
+        for(int l=1;l<16;++l){left=(left<<1)-h.count[l];if(left<0)return false;}   // over-subscribed
+        std::uint16_t at[16]={};
+        for(int l=1;l<15;++l)at[l+1]=static_cast<std::uint16_t>(at[l]+h.count[l]);
+        for(int i=0;i<n;++i)if(len[i])h.symbol[at[len[i]]++]=static_cast<std::uint16_t>(i);
+        return true;
+    }
+    int Decode(const Huff& h) noexcept {
+        int code=0,first=0,index=0;
+        for(int l=1;l<16;++l) {
+            code|=static_cast<int>(Bits(1));
+            if(bad_)return -1;
+            const int count=h.count[l];
+            if(code-count<first)return h.symbol[index+(code-first)];
+            index+=count;first=(first+count)<<1;code<<=1;
+        }
+        return -1;
+    }
+    bool Tables() noexcept {
+        static constexpr std::uint8_t kOrder[19]={16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+        const int nl=static_cast<int>(Bits(5))+257,nd=static_cast<int>(Bits(5))+1,nc=static_cast<int>(Bits(4))+4;
+        std::uint8_t l[320]={};
+        if(bad_ || nl>286 || nd>30)return false;
+        for(int i=0;i<nc;++i)l[kOrder[i]]=static_cast<std::uint8_t>(Bits(3));
+        Huff code;
+        if(bad_ || !Build(code,l,19))return false;
+        std::uint8_t lens[320]={};
+        for(int i=0;i<nl+nd;) {
+            const int s=Decode(code);
+            if(s<0)return false;
+            if(s<16){lens[i++]=static_cast<std::uint8_t>(s);continue;}
+            if(s==16 && i==0)return false;
+            const std::uint8_t v=s==16 ? lens[i-1] : std::uint8_t{0};
+            int run=s==16 ? 3+static_cast<int>(Bits(2)) : s==17 ? 3+static_cast<int>(Bits(3)) : 11+static_cast<int>(Bits(7));
+            if(bad_ || i+run>nl+nd)return false;
+            while(run--)lens[i++]=v;
+        }
+        return lens[256] && Build(lit_,lens,nl) && Build(dist_,lens+nl,nd);
+    }
+    bool Codes() noexcept {
+        static constexpr std::uint16_t kLen[29]={3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+        static constexpr std::uint8_t kLenBits[29]={0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+        static constexpr std::uint16_t kDist[30]={1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,
+                                                  6145,8193,12289,16385,24577};
+        static constexpr std::uint8_t kDistBits[30]={0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+        for(;;) {
+            const int s=Decode(lit_);
+            if(s<0)return false;
+            if(s<256){if(made_>=size_)return false;out_[made_++]=static_cast<unsigned char>(s);continue;}
+            if(s==256)return true;
+            if(s>285)return false;
+            std::size_t len=kLen[s-257]+Bits(kLenBits[s-257]);
+            const int d=Decode(dist_);
+            if(d<0 || d>29)return false;
+            const std::size_t back=kDist[d]+Bits(kDistBits[d]);
+            if(bad_ || back>made_ || size_-made_<len)return false;
+            for(;len;--len,++made_)out_[made_]=out_[made_-back];
+        }
+    }
+    const unsigned char* p_;std::size_t n_,at_=0;
+    unsigned char* out_;std::size_t size_,made_=0;
+    std::uint32_t bits_=0;int have_=0;
+    bool bad_=false;
+    Huff lit_,dist_;
+};
+// A zlib stream of exactly `size` bytes unpacked.
+inline bool Inflate(const unsigned char* p,std::size_t n,unsigned char* out,std::size_t size) noexcept {
+    if(n<6 || (p[0]&15)!=8 || (p[0]>>4)>7 || (p[0]*256+p[1])%31 || (p[1]&0x20))return false;
+    Inflater z(p+2,n-2,out,size);
+    if(!z.Run())return false;
+    const std::size_t at=2+z.Used();
+    if(n-at<4)return false;
+    std::uint32_t a=1,b=0;
+    for(std::size_t i=0;i<size;) {
+        const std::size_t to=std::min(size,i+5552);
+        for(;i<to;++i){a+=out[i];b+=a;}
+        a%=65521;b%=65521;
+    }
+    return ((b<<16)|a)==(static_cast<std::uint32_t>(p[at])<<24|static_cast<std::uint32_t>(p[at+1])<<16|
+                         static_cast<std::uint32_t>(p[at+2])<<8|static_cast<std::uint32_t>(p[at+3]));
+}
+
+// ---------------------------------------------------------------------------------------------------- the maths
+constexpr std::int32_t kBlockM=5120,kNodeM=32,kBlockCells=kBlockM/kNodeM,kChunkNodes=kBlockCells+3;
+constexpr std::int32_t kMaxSiteBlocks=20;
+constexpr double kGeoScale=131072.0;
+
+// 4 * the Catmull-Rom weights * 256 at k / 8 of a cell (they sum to 1024).
+inline void CatmullRom(int k,std::int64_t w[4]) noexcept {
+    const std::int64_t k1=k,k2=k1*k1,k3=k2*k1;
+    w[0]=-k3+16*k2-64*k1;w[1]=3*k3-40*k2+1024;w[2]=-3*k3+32*k2+64*k1;w[3]=k3-8*k2;
+}
+// The bicubic's sum at 4 m position (px, py) from node (0, 0), 2^-20 of a q.
+inline std::int64_t UpsampleSum(const std::uint16_t* q,std::int32_t w,std::int32_t h,std::int64_t px,std::int64_t py) noexcept {
+    std::int64_t wx[4],wy[4];
+    CatmullRom(static_cast<int>(px&7),wx);CatmullRom(static_cast<int>(py&7),wy);
+    const std::int64_t cx=px>>3,cy=py>>3;
+    std::int64_t t=0;
+    for(int m=0;m<4;++m) {
+        const std::int64_t r=std::clamp<std::int64_t>(cy+m-1,0,h-1);
+        const std::uint16_t* row=q+r*w;
+        std::int64_t s=0;
+        for(int k=0;k<4;++k)s+=wx[k]*row[std::clamp<std::int64_t>(cx+k-1,0,w-1)];
+        t+=wy[m]*s;
+    }
+    return t;
+}
+inline std::uint16_t Upsample(const std::uint16_t* q,std::int32_t w,std::int32_t h,std::int64_t px,std::int64_t py) noexcept {
+    return static_cast<std::uint16_t>(std::clamp<std::int64_t>((UpsampleSum(q,w,h,px,py)+(1<<19))>>20,0,65535));
+}
+inline std::int64_t Upsample16(const std::uint16_t* q,std::int32_t w,std::int32_t h,std::int64_t px,std::int64_t py) noexcept {   // 2^-16 m
+    const std::int64_t t=std::clamp<std::int64_t>(UpsampleSum(q,w,h,px,py),0,static_cast<std::int64_t>(65535)<<20);
+    return ((t+32)>>6)-(static_cast<std::int64_t>(500)<<16);
+}
+inline std::int64_t FeatherWeight(std::int64_t d,std::int64_t feather) noexcept {   // 0 at the rim .. 65536
+    const std::int64_t t=std::clamp<std::int64_t>((std::max<std::int64_t>(d,0)<<16)/feather,0,65536);
+    return (t*t*((3ll<<16)-2*t))>>32;
+}
+// pylib/hires_format.py eval_geo, in its order of operations.
+inline double EvalGeo(const double c[kGeoTerms],double e,double n) noexcept {
+    const double x=e/kGeoScale,y=n/kGeoScale;
+    double out=0.0;
+    int k=kGeoTerms;
+    for(int d=4;d>=0;--d) {
+        k-=d+1;
+        double form=0.0;
+        for(int j=0;j<=d;++j) {
+            double t=c[k+j];
+            for(int i=0;i<d-j;++i)t=t*x;
+            for(int i=0;i<j;++i)t=t*y;
+            form=form+t;
+        }
+        out=out+form;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------------------- the terrain
+// (heights under 0 are the sea's floor in the file: kept as its surface, 0)
+struct Coarse { std::int32_t c0=0,r0=0,cols=0,rows=0; std::vector<std::int16_t> m; };   // cells, their first cell's place
+
+class SiteTerrain final : public Terrain {
+public:
+    // [the pack's site] east / north of its south-west corner, blocks, blend band, bias (q)
+    std::int32_t eMin=0,nMin=0,nx=0,ny=0,feather=0,rimBias=0;
+    std::int32_t e0=0,n0=0;                  // the place, site frame
+    double col[kGeoTerms]={},row[kGeoTerms]={};
+    std::vector<std::uint16_t> q;            // (ny * 160 + 3) x (nx * 160 + 3) nodes
+    Coarse coarse;
+    std::uint64_t hash=0;
+
+    std::int32_t Width() const noexcept { return nx*kBlockCells+3; }
+    std::int32_t Height() const noexcept { return ny*kBlockCells+3; }
+    // The coarse world at whole metres (e, n), with the rim bias, 2^-16 m.
+    std::int64_t Coarse16(std::int64_t e,std::int64_t n) const noexcept {
+        const auto at=[&](const double c[],std::int32_t first,std::int32_t count) {
+            const std::int64_t v=static_cast<std::int64_t>(std::floor(EvalGeo(c,static_cast<double>(e),static_cast<double>(n))*65536.0));
+            return std::clamp<std::int64_t>(v-(static_cast<std::int64_t>(first)<<16),0,static_cast<std::int64_t>(count-1)<<16);
+        };
+        const std::int64_t u=at(col,coarse.c0,coarse.cols),v=at(row,coarse.r0,coarse.rows);
+        const std::int64_t cx=std::min<std::int64_t>(u>>16,coarse.cols-2),cy=std::min<std::int64_t>(v>>16,coarse.rows-2);
+        const std::int64_t fx=u-(cx<<16),fy=v-(cy<<16);
+        const std::int16_t* a=coarse.m.data()+cy*coarse.cols+cx;
+        const std::int16_t* b=a+coarse.cols;
+        const std::int64_t top=a[0]*(65536-fx)+a[1]*fx,low=b[0]*(65536-fx)+b[1]*fx;
+        return ((top*(65536-fy)+low*fy)>>16)+static_cast<std::int64_t>(rimBias)*16384;
+    }
+    // The ground at the world's 4 m grid point (gx, gz), 2^-16 m.
+    std::int64_t Grid16(std::int64_t gx,std::int64_t gz) const noexcept {
+        const std::int64_t nMax=static_cast<std::int64_t>(nMin)+static_cast<std::int64_t>(ny)*kBlockM;
+        const std::int64_t px=(static_cast<std::int64_t>(e0)-eMin)/4-gx,py=(nMax-n0)/4-gz;   // 4 m steps east / south of the corner
+        const std::int64_t w4=static_cast<std::int64_t>(nx)*(kBlockM/4),h4=static_cast<std::int64_t>(ny)*(kBlockM/4);
+        const std::int64_t w=FeatherWeight(4*std::min(std::min(px,w4-px),std::min(py,h4-py)),feather);
+        if(w==65536)return Upsample16(q.data(),Width(),Height(),px+8,py+8);   // node 1 is the corner
+        const std::int64_t c=Coarse16(eMin+4*px,nMax-4*py);
+        return w==0 ? c : (c*(65536-w)+Upsample16(q.data(),Width(),Height(),px+8,py+8)*w)>>16;
+    }
+    double At(double wx,double wz) const noexcept override {
+        const double gx=std::floor(wx/kCell),gz=std::floor(wz/kCell),fx=wx/kCell-gx,fz=wz/kCell-gz;
+        const std::int64_t i=static_cast<std::int64_t>(gx),j=static_cast<std::int64_t>(gz);
+        const auto h=[&](std::int64_t a,std::int64_t b) { return static_cast<double>(Grid16(a,b))*(1.0/65536.0); };
+        if(fx==0.0 && fz==0.0)return h(i,j);
+        return FoldHeight(h(i,j),h(i+1,j),h(i,j+1),h(i+1,j+1),fx,fz);
+    }
+};
+
+// ---------------------------------------------------------------------------------------------------- the file
+// `read(offset, size, out)`: exactly those bytes, or false. Everything read is checked against `fileSize` first.
+using Reader=std::function<bool(std::uint64_t,std::size_t,unsigned char*)>;
+constexpr std::size_t kPackHeader=64,kSiteBytes=104,kPlaceBytes=64,kIndexBytes=12,kCoarseBytes=32;
+
+struct Loaded { std::shared_ptr<const SiteTerrain> terrain; std::string why; std::size_t bytes=0; };   // bytes read of the pack
+
+// The tables the room must agree on without reading the payloads (the whole room fingerprint is over every machine's own copy):
+// FNV-1a over the header, the site and the place tables, and every site's height index and the coarse index. The offsets in them
+// are the pack's layout, so any two packs of other sizes differ; the payload bytes are checked at a place's load by its hash.
+inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint64_t* out) {
+    unsigned char h[kPackHeader];
+    if(fileSize<kPackHeader || !read(0,sizeof h,h) || std::memcmp(h,"EDWH",4)!=0 || detail::GetU32(h+4)!=1)return false;
+    const auto u64=[](const unsigned char* p) { return static_cast<std::uint64_t>(detail::GetU32(p))|static_cast<std::uint64_t>(detail::GetU32(p+4))<<32; };
+    std::uint64_t v=Fnv(14695981039346656037ull,h,sizeof h);
+    v=Fnv(v,&fileSize,8);
+    std::vector<unsigned char> b;
+    const auto mix=[&](std::uint64_t off,std::uint64_t size) {
+        if(size>(1u<<24) || off>fileSize || fileSize-off<size)return false;
+        b.resize(static_cast<std::size_t>(size));
+        if(size && !read(off,b.size(),b.data()))return false;
+        v=Fnv(v,b.data(),b.size());
+        return true;
+    };
+    const std::uint32_t sites=detail::GetU32(h+8),places=detail::GetU32(h+12);
+    if(sites>4096 || places>4096)return false;
+    if(!mix(u64(h+32),places*static_cast<std::uint64_t>(kPlaceBytes)) || !mix(u64(h+24),sites*static_cast<std::uint64_t>(kSiteBytes)))return false;
+    const std::vector<unsigned char> table=b;
+    for(std::uint32_t i=0;i<sites;++i) {
+        const unsigned char* s=table.data()+i*kSiteBytes;
+        const std::uint64_t n=static_cast<std::uint64_t>(detail::GetU32(s+56))*detail::GetU32(s+60);
+        if(n>static_cast<std::uint64_t>(kMaxSiteBlocks)*kMaxSiteBlocks || !mix(u64(s+96),n*kIndexBytes))return false;
+    }
+    if(!mix(u64(h+40),kCoarseBytes) || !(detail::GetU32(h+16)&1))return false;
+    const std::uint64_t cols=detail::GetU32(b.data()),rows=detail::GetU32(b.data()+4),chunk=detail::GetU32(b.data()+8);
+    if(!chunk || cols>(1u<<20) || rows>(1u<<20) || !mix(u64(h+40)+kCoarseBytes,(cols+chunk-1)/chunk*((rows+chunk-1)/chunk)*kIndexBytes))return false;
+    *out=v;
+    return true;
+}
+
+inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBinding& place) {
+    Loaded r;
+    const auto fail=[&](const char* format,...) {
+        char b[256];
+        va_list a;
+        va_start(a,format);
+        std::vsnprintf(b,sizeof b,format,a);
+        va_end(a);
+        r.why=b;
+        r.terrain.reset();
+        return r;
+    };
+    const auto take=[&](std::uint64_t off,std::size_t size,std::vector<unsigned char>& b) {
+        if(off>fileSize || fileSize-off<size)return false;
+        b.resize(size);
+        r.bytes+=size;
+        return size==0 || read(off,size,b.data());
+    };
+    const auto u64=[](const unsigned char* p) { return static_cast<std::uint64_t>(detail::GetU32(p))|static_cast<std::uint64_t>(detail::GetU32(p+4))<<32; };
+    const auto i32=[](const unsigned char* p) { return static_cast<std::int32_t>(detail::GetU32(p)); };
+    std::vector<unsigned char> h,s,b;
+    if(!take(0,kPackHeader,h) || std::memcmp(h.data(),"EDWH",4)!=0 || detail::GetU32(h.data()+4)!=1)return fail("not an EDWH v1 file");
+    const std::uint32_t sites=detail::GetU32(h.data()+8);
+    if(sites>4096 || !take(u64(h.data()+24),sites*kSiteBytes,s))return fail("its site table cannot be read");
+    const unsigned char* rec=nullptr;
+    for(std::uint32_t i=0;i<sites && !rec;++i)
+        if(std::memcmp(s.data()+i*kSiteBytes,place.site,32)==0)rec=s.data()+i*kSiteBytes;
+    if(!rec)return fail("no site %s in it",place.site);
+    auto t=std::make_shared<SiteTerrain>();
+    t->eMin=i32(rec+48);t->nMin=i32(rec+52);t->nx=i32(rec+56);t->ny=i32(rec+60);
+    t->feather=i32(rec+76);t->rimBias=i32(rec+80);
+    if(t->nx<1 || t->ny<1 || t->nx>kMaxSiteBlocks || t->ny>kMaxSiteBlocks || i32(rec+68)!=kNodeM || i32(rec+72)!=kBlockM || t->feather<=0 ||
+       std::abs(static_cast<std::int64_t>(t->eMin))>1000000 || std::abs(static_cast<std::int64_t>(t->nMin))>1000000)
+        return fail("site %s's record is not this layout's",place.site);
+    t->e0=place.e0;t->n0=place.n0;
+    if((t->e0-t->eMin)%4 || (t->n0-t->nMin)%4 || t->e0<t->eMin || t->n0<t->nMin || t->e0>t->eMin+t->nx*kBlockM || t->n0>t->nMin+t->ny*kBlockM)
+        return fail("place %s's origin is not on site %s's 4 m grid",place.place,place.site);
+    std::memcpy(t->col,place.col,sizeof t->col);std::memcpy(t->row,place.row,sizeof t->row);
+
+    std::uint64_t v=Fnv(14695981039346656037ull,rec,kSiteBytes-16);
+    const std::uint32_t blocks=static_cast<std::uint32_t>(t->nx*t->ny);
+    std::vector<unsigned char> index;
+    if(!take(u64(rec+96),blocks*kIndexBytes,index))return fail("site %s's height index cannot be read",place.site);
+    const std::int32_t w=t->Width(),hh=t->Height();
+    t->q.assign(static_cast<std::size_t>(w)*hh,0);
+    std::vector<char> seen(t->q.size(),0);
+    std::vector<unsigned char> raw(static_cast<std::size_t>(kChunkNodes)*kChunkNodes*2);
+    const auto part=[&](std::uint32_t size) {
+        unsigned char m[8];
+        const std::uint32_t crc=Crc32(b.data(),b.size());
+        for(int k=0;k<4;++k){m[k]=static_cast<unsigned char>(size>>(8*k));m[4+k]=static_cast<unsigned char>(crc>>(8*k));}
+        v=Fnv(v,m,8);
+    };
+    for(std::uint32_t k=0;k<blocks;++k) {
+        const std::uint64_t off=u64(index.data()+k*kIndexBytes);
+        const std::uint32_t size=detail::GetU32(index.data()+k*kIndexBytes+8);
+        const int bx=static_cast<int>(k)%t->nx,by=static_cast<int>(k)/t->nx;
+        if(!size || size>(1u<<20) || !take(off,size,b))return fail("site %s's height block (%d, %d) is missing",place.site,bx,by);
+        part(size);
+        if(!Inflate(b.data(),b.size(),raw.data(),raw.size()))return fail("site %s's height block (%d, %d) does not unpack",place.site,bx,by);
+        for(std::int32_t y=0;y<kChunkNodes;++y) {
+            std::uint16_t sum=0;
+            for(std::int32_t x=0;x<kChunkNodes;++x) {
+                const unsigned char* d=raw.data()+(static_cast<std::size_t>(y)*kChunkNodes+x)*2;
+                sum=static_cast<std::uint16_t>(sum+(d[0]|d[1]<<8));
+                const std::size_t at=static_cast<std::size_t>(by*kBlockCells+y)*w+bx*kBlockCells+x;
+                if(seen[at] && t->q[at]!=sum)return fail("site %s's height block (%d, %d) disagrees with its neighbour on a shared node",place.site,bx,by);
+                t->q[at]=sum;seen[at]=1;
+            }
+        }
+    }
+
+    if(!(detail::GetU32(h.data()+16)&1) || !take(u64(h.data()+40),kCoarseBytes,s))return fail("it has no coarse heights");
+    const std::int32_t cols=i32(s.data()),rows=i32(s.data()+4),chunk=i32(s.data()+8);
+    if(cols<2 || rows<2 || cols>(1<<20) || rows>(1<<20) || chunk<2 || chunk>1024)return fail("its coarse record is not this layout's");
+    // the chunks the rectangle reaches (pylib/hires_format.py coarse_rect)
+    std::int64_t lo[2]={INT64_MAX,INT64_MAX},hi[2]={INT64_MIN,INT64_MIN};
+    for(int k=0;k<9;++k)
+        for(int m=0;m<9;++m) {
+            const double e=static_cast<double>(t->eMin+static_cast<std::int64_t>(t->nx)*kBlockM*k/8);
+            const double n=static_cast<double>(t->nMin+static_cast<std::int64_t>(t->ny)*kBlockM*m/8);
+            const double c[2]={EvalGeo(t->col,e,n),EvalGeo(t->row,e,n)};
+            for(int a=0;a<2;++a) {
+                if(!(std::fabs(c[a])<1e7))return fail("place %s's map polynomial is not usable",place.place);
+                lo[a]=std::min(lo[a],static_cast<std::int64_t>(std::floor(c[a])));hi[a]=std::max(hi[a],static_cast<std::int64_t>(std::floor(c[a])));
+            }
+        }
+    const auto cut=[&](std::int64_t c,std::int32_t most) { return static_cast<std::int32_t>(std::clamp<std::int64_t>(c,0,most-1)/chunk); };
+    const std::int32_t x0=cut(lo[0]-1,cols),y0=cut(lo[1]-1,rows),x1=cut(hi[0]+2,cols),y1=cut(hi[1]+2,rows);
+    if((x1-x0+1)*(y1-y0+1)>16)return fail("place %s's map polynomial reaches over %d x %d coarse chunks",place.place,x1-x0+1,y1-y0+1);
+    unsigned char words[32];
+    const std::int32_t head[8]={cols,rows,chunk,i32(s.data()+12),x0,y0,x1,y1};
+    for(int k=0;k<8;++k)for(int m=0;m<4;++m)words[k*4+m]=static_cast<unsigned char>(static_cast<std::uint32_t>(head[k])>>(8*m));
+    v=Fnv(v,words,sizeof words);
+    const std::int32_t per=(cols+chunk-1)/chunk;
+    Coarse& c=t->coarse;
+    c.c0=x0*chunk;c.r0=y0*chunk;
+    c.cols=std::min((x1+1)*chunk,cols)-c.c0;c.rows=std::min((y1+1)*chunk,rows)-c.r0;
+    if(c.cols<2 || c.rows<2)return fail("its coarse chunk is too narrow");
+    c.m.assign(static_cast<std::size_t>(c.cols)*c.rows,0);
+    for(std::int32_t cy=y0;cy<=y1;++cy)
+        for(std::int32_t cx=x0;cx<=x1;++cx) {
+            if(!take(u64(h.data()+40)+kCoarseBytes+static_cast<std::uint64_t>(cy*per+cx)*kIndexBytes,kIndexBytes,index))return fail("its coarse index cannot be read");
+            const std::uint32_t size=detail::GetU32(index.data()+8);
+            if(!size || size>(1u<<22) || !take(u64(index.data()),size,b))return fail("coarse chunk (%d, %d) is missing",cx,cy);
+            part(size);
+            const std::int32_t cw=std::min(chunk,cols-cx*chunk),ch=std::min(chunk,rows-cy*chunk);
+            raw.resize(static_cast<std::size_t>(cw)*ch*2);
+            if(!Inflate(b.data(),b.size(),raw.data(),raw.size()))return fail("coarse chunk (%d, %d) does not unpack",cx,cy);
+            for(std::int32_t y=0;y<ch;++y) {
+                std::uint16_t sum=0;
+                for(std::int32_t x=0;x<cw;++x) {
+                    const unsigned char* d=raw.data()+(static_cast<std::size_t>(y)*cw+x)*2;
+                    sum=static_cast<std::uint16_t>(sum+(d[0]|d[1]<<8));
+                    c.m[static_cast<std::size_t>((cy-y0)*chunk+y)*c.cols+(cx-x0)*chunk+x]=std::max<std::int16_t>(static_cast<std::int16_t>(sum),0);
+                }
+            }
+        }
+    if(v!=place.dataHash)
+        return fail("site %s's data is %016llX, place %s was made for %016llX: the pack and the place files are of two installs",place.site,
+                    static_cast<unsigned long long>(v),place.place,static_cast<unsigned long long>(place.dataHash));
+    t->hash=v;
+    r.terrain=std::move(t);
+    return r;
+}
+
+}  // namespace crew::streamworld::site

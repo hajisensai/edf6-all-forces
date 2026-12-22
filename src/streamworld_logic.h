@@ -3,8 +3,9 @@
 //    minus the origin;
 //  - Height(wx, wz): the base ground (Ground: with the level areas, what everything reads), a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
 //    it is the same bit for bit on every machine (no <random>, no libm, no float rounding mode in the way; the sum of the
-//    octaves is an integer count of 2^-16 m, converted by one exact multiply). It stands in for real elevation data later:
-//    keep the signature;
+//    octaves is an integer count of 2^-16 m, converted by one exact multiply). It is the test range's ground; a real place's
+//    is a Terrain (streamworld_site.h SiteTerrain), carried by the edit table (Edits::SetBase) so that whatever reads
+//    the final ground reads the same one;
 //  - the block grid: 257 x 257 samples 4 m apart; neighbours' shared edges are the same world points, so the same bits;
 //    the u16 height-field quantisation (heightOffset -500, heightScale 4000/65535, terraindig::Quantize);
 //  - Edits: the sparse table of digs keyed by world block, the final height (base - digs), a stable hash for the room's
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -154,6 +156,15 @@ inline double Ground(double wx,double wz) noexcept {
     return static_cast<double>(Level16(Height16(wx,wz),wx,wz))*(1.0/65536.0);
 }
 
+// A map's own ground in place of the test range's (Ground): world heights in m, the same bit for bit on every machine,
+// immutable (the block worker and the game thread read one object).
+class Terrain {
+public:
+    virtual ~Terrain()=default;
+    virtual double At(double wx,double wz) const noexcept=0;
+};
+inline double GroundOf(const Terrain* t,double wx,double wz) noexcept { return t ? t->At(wx,wz) : Ground(wx,wz); }
+
 // ---------------------------------------------------------------------------------------------------- quantisation
 inline std::uint16_t Quantize(double h) noexcept { return terraindig::Quantize(static_cast<float>(h),kHeightScale,kHeightOffset); }
 inline float Dequantize(std::uint16_t q) noexcept { return static_cast<float>(q)*kHeightScale+kHeightOffset; }
@@ -197,6 +208,11 @@ inline bool ValidEvent(const Event& e) noexcept {
 
 class Edits {
 public:
+    // The ground the digs are taken off (null: the test range's). The map's, not the room's: Clear and Deserialize keep it,
+    // Serialize and Hash leave it out (the room's messages carry the map's own hash, streamworld_net.h).
+    void SetBase(std::shared_ptr<const Terrain> t) noexcept { base_=std::move(t); }
+    const std::shared_ptr<const Terrain>& BaseTerrain() const noexcept { return base_; }
+    double Base(double wx,double wz) const noexcept { return GroundOf(base_.get(),wx,wz); }
     // Registers the event in every block its box touches. False (nothing done) when invalid or its seq was applied.
     bool Apply(const Event& e) {
         if(!ValidEvent(e) || all_.count(e.seq))return false;
@@ -234,7 +250,7 @@ public:
         return static_cast<double>(sum)*(1.0/65536.0);
     }
     // The final ground: base - digs.
-    double Sample(double wx,double wz) const { return Ground(wx,wz)-Dig(wx,wz); }
+    double Sample(double wx,double wz) const { return Base(wx,wz)-Dig(wx,wz); }
     void FinalGrid(const BlockKey& k,std::vector<double>& out) const {
         out.resize(static_cast<std::size_t>(kSamples)*kSamples);
         const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
@@ -275,6 +291,7 @@ public:
         return terraindig::Fnv1a64(b.data(),b.size());
     }
 private:
+    std::shared_ptr<const Terrain> base_;
     std::map<std::uint32_t,Event> all_;
     std::map<BlockKey,std::vector<Event>> byBlock_;
 };
@@ -560,11 +577,27 @@ private:
     std::vector<FarShell> q_;
 };
 // ---------------------------------------------------------------------------------------------------- the STREAM file
-// pylib/streamworld.py (docs/streamworld-re.md §11): a 40-byte header '<4sIIIffIffHH' and 112 bytes a slot '<32s64s3fI'.
-constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112;
+// pylib/streamworld.py (docs/streamworld-re.md §11, docs/streamworld-data.md §4.10), two kinds behind one 40-byte header
+// '<4sIIIffIffHH' (version kStreamVersion, the last word the kind):
+//  - kPool, a map's own: 112 bytes a slot '<32s64s3fI', the ground the test range's;
+//  - kPlace, a real place: no slots; the base map whose pool and files it uses, the hi-res pack's site, the place's world origin
+//    in the site's frame, the origin's height, the hash of the site's data, the coarse grid's polynomials.
+constexpr std::uint32_t kStreamVersion=2;
+constexpr std::uint16_t kStreamPool=0,kStreamPlace=1;
+constexpr int kGeoTerms=15;
+constexpr std::size_t kStreamHeader=40,kStreamSlotBytes=112,kPlaceBindingBytes=360;
+struct PlaceBinding {
+    char base[33]={},site[33]={},place[33]={};
+    std::int32_t e0=0,n0=0;
+    double originY=0;
+    std::uint64_t dataHash=0;
+    double col[kGeoTerms]={},row[kGeoTerms]={};
+};
 struct StreamSlot { char model[33]={},body[65]={}; float park[3]={}; };
 struct StreamFile {
     std::uint32_t version=0,count=0,ring=0,samples=0;
+    std::uint16_t kind=kStreamPool;
+    PlaceBinding place;   // kStreamPlace
     float block=0,cell=0,offset=0,scale=0;
     std::uint16_t flatQ=0;
     std::vector<StreamSlot> slots;
@@ -582,11 +615,33 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
     f.block=detail::GetF32(p+16);f.cell=detail::GetF32(p+20);f.samples=detail::GetU32(p+24);
     f.offset=detail::GetF32(p+28);f.scale=detail::GetF32(p+32);
     f.flatQ=static_cast<std::uint16_t>(p[36]|p[37]<<8);
-    if(f.version!=1)return fail("version is not 1");
-    if((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count)return fail("slot count is not the runtime's");
+    f.kind=static_cast<std::uint16_t>(p[38]|p[39]<<8);
+    if(f.version!=kStreamVersion)return fail("version is not the runtime's");
+    if(f.kind>kStreamPlace)return fail("neither a pool's nor a place's");
+    if(f.kind==kStreamPool && ((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count))return fail("slot count is not the runtime's");
     if(f.block!=static_cast<float>(kBlock) || f.cell!=static_cast<float>(kCell) || f.samples!=static_cast<std::uint32_t>(kSamples))
         return fail("block / cell / samples are not the runtime's");
     if(f.offset!=kHeightOffset || f.scale!=kHeightScale)return fail("height quantisation is not the runtime's");
+    if(f.kind==kStreamPlace) {
+        if(f.count || f.ring || n!=kStreamHeader+kPlaceBindingBytes)return fail("a place's file has another size or slots");
+        const unsigned char* q=p+kStreamHeader;
+        PlaceBinding& b=f.place;
+        char* const names[3]={b.base,b.site,b.place};
+        for(int k=0;k<3;++k) {
+            std::memcpy(names[k],q+32*k,32);
+            if(!names[k][0])return fail("a place's file without its base map, site or place");
+            for(const char* c=names[k];*c;++c)
+                if(!((*c>='A' && *c<='Z') || (*c>='a' && *c<='z') || (*c>='0' && *c<='9') || *c=='_'))return fail("a place's file with a name that is not one");
+        }
+        b.e0=static_cast<std::int32_t>(detail::GetU32(q+96));b.n0=static_cast<std::int32_t>(detail::GetU32(q+100));
+        b.originY=detail::GetF64(q+104);
+        b.dataHash=static_cast<std::uint64_t>(detail::GetU32(q+112))|static_cast<std::uint64_t>(detail::GetU32(q+116))<<32;
+        for(int k=0;k<kGeoTerms;++k){b.col[k]=detail::GetF64(q+120+8*k);b.row[k]=detail::GetF64(q+120+8*(kGeoTerms+k));}
+        if(!(std::fabs(b.originY)<=10000.0))return fail("a place's origin height is not usable");
+        for(int k=0;k<kGeoTerms;++k)if(!std::isfinite(b.col[k]) || !std::isfinite(b.row[k]))return fail("a place's map polynomial is not usable");
+        out=std::move(f);
+        return true;
+    }
     if(n!=kStreamHeader+static_cast<std::size_t>(f.count)*kStreamSlotBytes)return fail("size is not header + slots");
     for(std::uint32_t i=0;i<f.count;++i) {
         const unsigned char* s=p+kStreamHeader+static_cast<std::size_t>(i)*kStreamSlotBytes;

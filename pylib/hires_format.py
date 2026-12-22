@@ -1,6 +1,6 @@
 """The hi-res world data container (EDWH) and the integer maths the runtime must repeat bit for bit.
 The byte-level specification is docs/streamworld-data.md section 5; this file is its reference implementation
-(tests/worldmap_hires_test.py).
+(tests/test_worldmap_hires.py).
 
 Everything is little-endian. Geometry, per SITE (one or several overlapping mission places merged):
   frame     local transverse Mercator (pylib/geoproj.py) centred on (lat0, lon0): east / north in metres.
@@ -81,6 +81,18 @@ def upsample(q: np.ndarray, p0x: int, p0y: int, nx: int, ny: int) -> np.ndarray:
     Bicubic Catmull-Rom on integers: with c = p >> 3, k = p & 7: horizontally s = sum W[k][m] * q[row][c + m]
     (m = -1..2), then vertically t = sum W[k'][m] * s[r + m]; the result is clamp((t + 2^19) >> 20, 0, 65535)
     (arithmetic shift, i.e. floor). No intermediate rounding. Identical on every machine: pure int64."""
+    return np.clip((_upsample_sum(q, p0x, p0y, nx, ny) + (1 << 19)) >> 20, 0, 65535).astype(np.uint16)
+
+
+def upsample16(q: np.ndarray, p0x: int, p0y: int, nx: int, ny: int) -> np.ndarray:
+    """The same bicubic in 2^-16 m (int64), what the running game's ground uses: upsample()'s sum t (2^-20 of a q, so
+    2^-22 m) clamped to [0, 65535 * 2^20], then ((t + 32) >> 6) - 500 * 65536. A u16 q is 0.25 m: at 4 m between samples its
+    steps would show and tip a wheel; the sum itself has no steps."""
+    t = np.clip(_upsample_sum(q, p0x, p0y, nx, ny), 0, 65535 << 20)
+    return ((t + 32) >> 6) - (500 << 16)
+
+
+def _upsample_sum(q: np.ndarray, p0x: int, p0y: int, nx: int, ny: int) -> np.ndarray:
     q = np.asarray(q, dtype=np.int64)
     h, w = q.shape
     px = np.arange(p0x, p0x + nx, dtype=np.int64)
@@ -96,7 +108,7 @@ def upsample(q: np.ndarray, p0x: int, p0y: int, nx: int, ny: int) -> np.ndarray:
     t = np.zeros((ny, nx), dtype=np.int64)
     for m in range(-1, 3):
         t += CR_WEIGHTS[ky, m + 1][:, None] * s[cy + m - r0]
-    return np.clip((t + (1 << 19)) >> 20, 0, 65535).astype(np.uint16)
+    return t
 
 
 def feather_weight_q16(d_m: int, feather_m: int = FEATHER_M) -> int:
@@ -352,3 +364,193 @@ class Pack:
 
     def close(self) -> None:
         self.f.close()
+
+    def _blob(self, off: int, size: int) -> bytes:
+        self.f.seek(off)
+        return self.f.read(size)
+
+    def _index(self, off: int, n: int) -> list[tuple[int, int]]:
+        raw = self._blob(off, INDEX.size * n)
+        return [INDEX.unpack_from(raw, INDEX.size * k) for k in range(n)]
+
+
+# ---------------------------------------------------------------------------------- the running game's ground (reference)
+# src/streamworld_site.h computes the same heights; tests/test_streamworld_site.py compares the two bit for bit.
+GEO_SCALE_M = 131072.0      # the polynomial's argument is metres / 2^17 (exact)
+GEO_TERMS = 15              # every e^i n^j with i + j <= 4, in geo_terms() order
+GEO_MARGIN_M = 40960        # the fit covers the site rectangle and this much around it
+FNV_OFFSET, FNV_PRIME = 0xCBF29CE484222325, 0x100000001B3
+
+
+def geo_terms() -> list[tuple[int, int]]:
+    """(power of east, power of north) of each coefficient: by total degree, then falling power of east."""
+    return [(d - j, j) for d in range(5) for j in range(d + 1)]
+
+
+def fit_geo(site: dict, coarse: dict) -> tuple[list[float], list[float]]:
+    """(column polynomial, row polynomial): the coarse grid's cell coordinates of a point of the site frame. The game must
+    not run a map projection: sin / atanh of the C run time differ in the last bit between processors, so between the
+    machines of a room. The pack tool fits the projection once instead, the coefficients travel in the place's STREAM, and
+    the game evaluates them with + and * only. Column c is the cell's centre at 180 W + (c + 0.5) * arcsec."""
+    from geoproj import site_to_geo
+    x0, x1 = site['e_min'] - GEO_MARGIN_M, site['e_min'] + site['nx'] * BLOCK_M + GEO_MARGIN_M
+    y0, y1 = site['n_min'] - GEO_MARGIN_M, site['n_min'] + site['ny'] * BLOCK_M + GEO_MARGIN_M
+    e, n = (a.ravel() for a in np.meshgrid(np.linspace(x0, x1, 41), np.linspace(y0, y1, 41)))
+    lat, lon = site_to_geo(e, n, site['lat0'], site['lon0'])
+    per = 3600.0 / coarse['arcsec']
+    a = np.stack([(e / GEO_SCALE_M) ** i * (n / GEO_SCALE_M) ** j for i, j in geo_terms()], axis=1)
+    col = np.linalg.lstsq(a, (lon + 180.0) * per - 0.5, rcond=None)[0]
+    row = np.linalg.lstsq(a, (90.0 - lat) * per - 0.5, rcond=None)[0]
+    return [float(v) for v in col], [float(v) for v in row]
+
+
+def eval_geo(c: list[float], e, n):
+    """The polynomial at (e, n) metres, in the one order of operations both sides use (IEEE doubles, no fused multiply-add)."""
+    x, y = np.asarray(e, dtype=np.float64) / GEO_SCALE_M, np.asarray(n, dtype=np.float64) / GEO_SCALE_M
+    out = np.zeros(np.broadcast(x, y).shape)
+    k = GEO_TERMS
+    for d in range(4, -1, -1):          # each degree's form, the highest first
+        k -= d + 1
+        form = np.zeros_like(out)
+        for j in range(d + 1):
+            t = np.full_like(out, c[k + j])
+            for _ in range(d - j):
+                t = t * x
+            for _ in range(j):
+                t = t * y
+            form = form + t
+        out = out + form
+    return out
+
+
+def coarse_rect(col: list[float], row: list[float], site: dict, coarse: dict) -> tuple[int, int, int, int]:
+    """(cx0, cy0, cx1, cy1), inclusive: the coarse chunks the rectangle needs (its corners' and sides' cells and one more). Past
+    them the ground is their edge's."""
+    e0, n0, w, h = site['e_min'], site['n_min'], site['nx'] * BLOCK_M, site['ny'] * BLOCK_M
+    cs, rs = [], []
+    for k in range(9):
+        for m in range(9):
+            e, n = float(e0 + w * k // 8), float(n0 + h * m // 8)
+            cs.append(math.floor(float(eval_geo(col, e, n))))
+            rs.append(math.floor(float(eval_geo(row, e, n))))
+    chunk = coarse['chunk']
+
+    def cut(v: int, most: int) -> int:
+        return min(max(v, 0), most - 1) // chunk
+    return (cut(min(cs) - 1, coarse['cols']), cut(min(rs) - 1, coarse['rows']),
+            cut(max(cs) + 2, coarse['cols']), cut(max(rs) + 2, coarse['rows']))
+
+
+def _fnv(v: int, data: bytes) -> int:
+    for b in data:
+        v = ((v ^ b) * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
+    return v
+
+
+def site_hash(pack: Pack, site: int, rect: tuple[int, int, int, int]) -> int:
+    """The site's height data in one number, what the game recomputes from the bytes it loads: FNV-1a 64 over the site record
+    without its two file offsets, then <II> (size, CRC-32) of every height block's compressed bytes in index order, then the
+    coarse record, the chunk rectangle and <II> of each of its chunks. The offsets are left out: the same data packed beside
+    other sites is the same data. `rect` is coarse_rect(). A missing height block is not a site the game can stand on:
+    ValueError."""
+    s, c = pack.sites[site], pack.coarse
+    rec = SITE.pack(_id32(s['id']), s['lat0'], s['lon0'], s['e_min'], s['n_min'], s['nx'], s['ny'], s['img_m'], s['cell_m'],
+                    s['block_m'], s['feather_m'], s['rim_bias_q'], 0, 0, 0)
+    v = _fnv(FNV_OFFSET, rec[:SITE.size - 16])
+    for off, size in pack._index(s['hgt_off'], s['nx'] * s['ny']):
+        if size == 0:
+            raise ValueError(f"site {s['id']}: a height block is missing")
+        v = _fnv(v, struct.pack('<II', size, zlib.crc32(pack._blob(off, size))))
+    v = _fnv(v, struct.pack('<8I', c['cols'], c['rows'], c['chunk'], c['arcsec'], *rect))
+    per = -(-c['cols'] // c['chunk'])
+    for cy in range(rect[1], rect[3] + 1):
+        for cx in range(rect[0], rect[2] + 1):
+            off, size = c['index'][cy * per + cx]
+            v = _fnv(v, struct.pack('<II', size, zlib.crc32(pack._blob(off, size))))
+    return v
+
+
+def coarse_bilinear16(m: np.ndarray, c0: int, r0: int, col: list[float], row: list[float], e, n) -> np.ndarray:
+    """The coarse cells `m` (int64 metres, its first cell column c0, row r0) at (e, n), 2^-16 m: bilinear between the cells'
+    centres with 16.16 weights; past `m` its edge."""
+    u = np.floor(eval_geo(col, e, n) * 65536.0).astype(np.int64) - (c0 << 16)
+    v = np.floor(eval_geo(row, e, n) * 65536.0).astype(np.int64) - (r0 << 16)
+    h, w = m.shape
+    u, v = np.clip(u, 0, (w - 1) << 16), np.clip(v, 0, (h - 1) << 16)
+    cx, cy = np.minimum(u >> 16, w - 2), np.minimum(v >> 16, h - 2)
+    fx, fy = u - (cx << 16), v - (cy << 16)
+    top = m[cy, cx] * (65536 - fx) + m[cy, cx + 1] * fx
+    low = m[cy + 1, cx] * (65536 - fx) + m[cy + 1, cx + 1] * fx
+    return (top * (65536 - fy) + low * fy) >> 16
+
+
+class SiteGround:
+    """A place's ground as the game has it. The world frame (docs/streamworld-data.md section 3): the place at world (0, 0),
+    x = -(east - e0), z = north - n0 (the game's north is +z, its east -x), y the real altitude in metres. (e0, n0) are whole
+    multiples of 4 m from the rectangle's corner, so the world's 4 m grid falls on the upsampling's."""
+
+    def __init__(self, pack: Pack, site: int, e0: int, n0: int, geo: tuple[list[float], list[float]] | None = None):
+        s, c = pack.sites[site], pack.coarse
+        if c is None:
+            raise ValueError('the pack has no coarse heights')
+        if (e0 - s['e_min']) % 4 or (n0 - s['n_min']) % 4:
+            raise ValueError('a place origin sits on the 4 m grid')
+        self.s, self.e0, self.n0 = s, e0, n0
+        self.n_max = s['n_min'] + s['ny'] * BLOCK_M
+        self.col, self.row = geo or fit_geo(s, c)
+        self.rect = coarse_rect(self.col, self.row, s, c)
+        self.hash = site_hash(pack, site, self.rect)
+        q = np.zeros((s['ny'] * BLOCK_CELLS + 3, s['nx'] * BLOCK_CELLS + 3), np.uint16)
+        seen = np.zeros(q.shape, bool)
+        for by in range(s['ny']):
+            for bx in range(s['nx']):
+                b = pack.heights(site, bx, by)
+                y, x = by * BLOCK_CELLS, bx * BLOCK_CELLS
+                cut = (slice(y, y + CHUNK_NODES), slice(x, x + CHUNK_NODES))
+                if (seen[cut] & (q[cut] != b)).any():
+                    raise ValueError(f"site {s['id']}: block ({bx}, {by}) disagrees with its neighbour on a shared node")
+                q[cut], seen[cut] = b, True
+        self.q = q
+        chunk = c['chunk']
+        self.c0, self.r0 = self.rect[0] * chunk, self.rect[1] * chunk
+        self.coarse = np.concatenate([np.concatenate([pack.coarse_chunk(cx, cy) for cx in range(self.rect[0], self.rect[2] + 1)],
+                                                     axis=1) for cy in range(self.rect[1], self.rect[3] + 1)]).astype(np.int64)
+        self.coarse = np.maximum(self.coarse, 0)       # the layer keeps the sea's floor; the ground the game shows is its surface
+
+    def coarse16(self, e, n) -> np.ndarray:
+        """The coarse heights at whole metres (e, n) with the rim bias, 2^-16 m."""
+        return coarse_bilinear16(self.coarse, self.c0, self.r0, self.col, self.row, e, n) + self.s['rim_bias_q'] * 16384
+
+    def grid16(self, gx0: int, gz0: int, nx: int, nz: int) -> np.ndarray:
+        """The ground at world (4 * (gx0 + i), 4 * (gz0 + j)) in 2^-16 m, [j][i]."""
+        s = self.s
+        px = (self.e0 - s['e_min']) // 4 - np.arange(gx0, gx0 + nx, dtype=np.int64)     # 4 m steps east of the rectangle's edge
+        py = (self.n_max - self.n0) // 4 - np.arange(gz0, gz0 + nz, dtype=np.int64)     # 4 m steps south of its north edge
+        # node 1 is the rectangle's corner; the rows / columns come out reversed (x runs west, z north)
+        up = upsample16(self.q, int(px[-1]) + 8, int(py[-1]) + 8, nx, nz)[::-1, ::-1]
+        w4, h4 = s['nx'] * (BLOCK_M // 4), s['ny'] * (BLOCK_M // 4)
+        d = 4 * np.minimum(np.minimum(px, w4 - px)[None, :], np.minimum(py, h4 - py)[:, None])
+        t = np.clip((np.maximum(d, 0) << 16) // s['feather_m'], 0, 65536)
+        wgt = (t * t * ((3 << 16) - 2 * t)) >> 32
+        out = up
+        if (wgt < 65536).any():
+            e, n = np.broadcast_arrays((s['e_min'] + 4 * px)[None, :], (self.n_max - 4 * py)[:, None])
+            out = np.where(wgt < 65536, (self.coarse16(e, n) * (65536 - wgt) + up * wgt) >> 16, up)
+        return out
+
+    def height(self, wx: float, wz: float) -> float:
+        """The ground at any world point: the 4 m cell's two triangles, cut as the game's height field cuts them
+        (src/streamworld_logic.h FoldHeight), so what is set on it stands on the ground the game shows."""
+        gx, gz = math.floor(wx / 4), math.floor(wz / 4)
+        g = self.grid16(gx, gz, 2, 2).astype(np.float64) / 65536.0
+        a, b, c, d = float(g[0, 0]), float(g[0, 1]), float(g[1, 0]), float(g[1, 1])
+        fx, fz = wx / 4 - gx, wz / 4 - gz
+        if fx + fz <= 1.0:
+            return a + fx * (b - a) + fz * (c - a)
+        return d + (1.0 - fx) * (c - d) + (1.0 - fz) * (b - d)
+
+
+def place_origin(pack: Pack, place: str) -> tuple[int, int, int]:
+    """(site index, e0, n0): the place's world origin, its position rounded to the 4 m grid of its site."""
+    p = pack.places[place]
+    return p['site'], 4 * math.floor(p['east'] / 4 + 0.5), 4 * math.floor(p['north'] / 4 + 0.5)

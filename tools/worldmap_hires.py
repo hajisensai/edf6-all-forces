@@ -4,8 +4,11 @@
   python -B tools/worldmap_hires.py coarse                     download ETOPO 2022 (60 arc-second) and cut the coarse heights
   python -B tools/worldmap_hires.py build SITE_OR_PLACE ...    download + project one site: Sentinel-2 cloud-free
                                                                composite (10 m) and Copernicus DEM GLO-30 (-> 32 m nodes)
-  python -B tools/worldmap_hires.py rim SITE ...               recompute the rim height bias of built sites (after coarse)
-  python -B tools/worldmap_hires.py pack [OUT]                 every built site (+ coarse) in one EF6 .worldhires.bin
+  python -B tools/worldmap_hires.py ground SITE ... | all      the surface heights of built sites filtered to the ground
+                                                               (pylib/dsm_filter.py), their rim bias (after coarse)
+  python -B tools/worldmap_hires.py pack [OUT]                 the model pack's folder (default hires_pack.MODEL_DIR beside
+                                                               --dir's parent): every site's imagery and ground heights + the
+                                                               coarse layer in one file, a STREAM a place, their index
   python -B tools/worldmap_hires.py preview SITE [DIR]         a PNG: imagery with contour lines
 
 Sources (no account, no key; licences in docs/streamworld-data.md):
@@ -36,8 +39,11 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import cogread  # noqa: E402
+import dsm_filter  # noqa: E402
 import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
+import streamworld  # noqa: E402
+import worldhires_pack  # noqa: E402
 import worldmap  # noqa: E402
 
 DEFAULT_DIR = r'D:\APP\edf6-models\worldmap\hires'
@@ -52,7 +58,8 @@ CREDIT = ('Contains modified Copernicus Sentinel data (Sentinel-2 L2A, ESA / Eur
           'Copernicus DEM GLO-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018, provided under '
           'COPERNICUS by the European Union and ESA; all rights reserved. '
           'NOAA National Centers for Environmental Information. 2022: ETOPO 2022 60 Arc-Second Global Relief Model. '
-          'DOI: 10.25921/fd45-gt74.')
+          'DOI: 10.25921/fd45-gt74. The heights are altered: resampled, buildings and trees filtered out of the surface model, '
+          'rounded.')
 SCL_VALID = (2, 4, 5, 6, 11)       # dark area, vegetation, bare soil, water, snow
 MAX_SCENES = 5
 TILE_WORKERS = 4
@@ -540,26 +547,12 @@ def load_coarse(root: str) -> hf.Coarse | None:
     return c
 
 
-def coarse_sample(t: cogread.Tiff, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
-    """Nearest ETOPO cell (the 1.85 km heights), for the rim bias only."""
-    c = np.clip(np.floor((lon + 180.0) * 60).astype(int), 0, t.width - 1)
-    r = np.clip(np.floor((90.0 - lat) * 60).astype(int), 0, t.height - 1)
-    out = np.zeros(lat.shape, np.float32)
-    for ty, tx in sorted({(a // t.tile_h, b // t.tile_w) for a, b in zip(r.ravel(), c.ravel())}):
-        sel = (r // t.tile_h == ty) & (c // t.tile_w == tx)
-        off, size = t.tile_range(tx, ty)
-        tile = t.decode_tile(t.fetch(off, off + size - 1))
-        out[sel] = tile[r[sel] - ty * t.tile_h, c[sel] - tx * t.tile_w]
-    return out
-
-
 # --------------------------------------------------------------------------------------------- commands
 def build_site(root: str, net: Net, plan: hf.SitePlan, log) -> dict:
     t0 = time.time()
     b0, r0 = net.bytes_down, net.requests
     d = site_dir(root, plan)
     os.makedirs(os.path.join(d, 'img'), exist_ok=True)
-    os.makedirs(os.path.join(d, 'hgt'), exist_ok=True)
     log(f'site {plan.id}: {plan.nx} x {plan.ny} blocks ({plan.nx * 5.12:.1f} x {plan.ny * 5.12:.1f} km), '
         f'places {[m.place for m in plan.members]}')
     scenes = choose_scenes(net, plan, log)
@@ -578,57 +571,80 @@ def build_site(root: str, net: Net, plan: hf.SitePlan, log) -> dict:
     log(f'  imagery: {img_bytes / 1e6:.1f} MB JPEG')
     dem = Dem(net)
     q = height_nodes(plan, dem)
-    hgt_bytes = 0
-    for by in range(plan.ny):
-        for bx in range(plan.nx):
-            data = hf.encode_heights(q[by * 160:by * 160 + 163, bx * 160:bx * 160 + 163])
-            hgt_bytes += len(data)
-            with open(os.path.join(d, 'hgt', f'{bx}_{by}.bin'), 'wb') as f:
-                f.write(data)
-    bias = 0
-    if os.path.isfile(etopo_path(root)) and os.path.getsize(etopo_path(root)) == ETOPO_SIZE:
-        bias = rim_bias(root, plan, q)
     np.save(os.path.join(d, 'nodes.npy'), q)
     np.save(os.path.join(d, 'preview_rgb.npy'), np.asarray(
         __import__('PIL.Image', fromlist=['Image']).fromarray(img).resize((img.shape[1] // 4, img.shape[0] // 4), 1)))
     info = dict(id=plan.id, lat0=plan.lat0, lon0=plan.lon0, e_min=plan.e_min, n_min=plan.n_min, nx=plan.nx, ny=plan.ny,
-                members=[m.__dict__ for m in plan.members], scenes=[s.id for s in scenes], rim_bias_q=bias,
-                img_bytes=img_bytes, hgt_bytes=hgt_bytes, dem_tiles=sorted(
+                members=[m.__dict__ for m in plan.members], scenes=[s.id for s in scenes],
+                img_bytes=img_bytes, dem_tiles=sorted(
                     k for k, v in dem.tiles.items() if v is not None), dem_missing=sorted(
                     k for k, v in dem.tiles.items() if v is None),
                 downloaded_bytes=net.bytes_down - b0, requests=net.requests - r0, seconds=round(time.time() - t0, 1),
                 imagery_seconds=round(t1 - t0, 1))
     with open(os.path.join(d, 'site.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(info, f, indent=1)
-    log(f'  heights: {hgt_bytes / 1e6:.2f} MB; downloaded {info["downloaded_bytes"] / 1e6:.1f} MB in '
+    log(f'  surface heights done (next: ground {plan.id}); downloaded {info["downloaded_bytes"] / 1e6:.1f} MB in '
         f'{info["requests"]} requests, {info["seconds"]} s; DEM tiles {info["dem_tiles"]} missing {info["dem_missing"]}')
     return info
 
 
-def rim_bias(root: str, plan: hf.SitePlan, q: np.ndarray) -> int:
-    t = etopo_open(root)
+def rim_bias(coarse: hf.Coarse, plan: hf.SitePlan, q: np.ndarray) -> int:
+    """Mean (ground - coarse) round the rectangle's edge, q units: against the very heights the game blends to there."""
+    site = dict(e_min=plan.e_min, n_min=plan.n_min, nx=plan.nx, ny=plan.ny, lat0=plan.lat0, lon0=plan.lon0)
+    grid = dict(cols=coarse.cols, rows=coarse.rows, chunk=hf.COARSE_CHUNK, arcsec=coarse.arcsec)
+    col, row = hf.fit_geo(site, grid)
+    x0, y0, x1, y1 = hf.coarse_rect(col, row, site, grid)
+    k = hf.COARSE_CHUNK
+    m = np.concatenate([np.concatenate([hf.decode_coarse(coarse.chunks[(cx, cy)], min(k, coarse.rows - cy * k), min(k, coarse.cols - cx * k))
+                                        for cx in range(x0, x1 + 1)], axis=1) for cy in range(y0, y1 + 1)]).astype(np.int64)
+    m = np.maximum(m, 0)      # the sea's surface, as hires_format.SiteGround has it
     rows, cols = q.shape
     rim = np.zeros((rows, cols), bool)
-    rim[1, 1:-2] = rim[-3, 1:-2] = True
-    rim[1:-2, 1] = rim[1:-2, -3] = True
+    rim[1, 1:-1] = rim[-2, 1:-1] = True
+    rim[1:-1, 1] = rim[1:-1, -2] = True
     rr, cc = np.nonzero(rim)
-    e = plan.e_min + (cc - 1) * hf.CELL_M
-    n = plan.n_max - (rr - 1) * hf.CELL_M
-    lat, lon = geoproj.tm_inverse(e, n, plan.lat0, plan.lon0)
-    coarse_q = hf.quantize_height(coarse_transform(coarse_sample(t, lat, lon)))
-    return int(round(float(np.mean(q[rr, cc].astype(np.int64) - coarse_q.astype(np.int64)))))
+    c16 = hf.coarse_bilinear16(m, x0 * k, y0 * k, col, row, (plan.e_min + (cc - 1) * hf.CELL_M).astype(np.float64),
+                               (plan.n_max - (rr - 1) * hf.CELL_M).astype(np.float64))
+    return int(round(float(np.mean(hf.dequantize_height(q[rr, cc]) - c16 / 65536.0)) / hf.H_STEP))
+
+
+def build_ground(root: str, coarse: hf.Coarse, plan: hf.SitePlan, log) -> None:
+    """sites/ID/ground.npy, gnd/*.bin and ground.json from the surface nodes `build` saved."""
+    d = site_dir(root, plan)
+    surface = np.load(os.path.join(d, 'nodes.npy'))
+    if plan.id in dsm_filter.BARE_SITES:
+        q = surface
+    else:
+        q = hf.quantize_height(dsm_filter.ground(hf.dequantize_height(surface)))
+    os.makedirs(os.path.join(d, 'gnd'), exist_ok=True)
+    size = 0
+    for by in range(plan.ny):
+        for bx in range(plan.nx):
+            data = hf.encode_heights(q[by * 160:by * 160 + 163, bx * 160:bx * 160 + 163])
+            size += len(data)
+            with open(os.path.join(d, 'gnd', f'{bx}_{by}.bin'), 'wb') as f:
+                f.write(data)
+    np.save(os.path.join(d, 'ground.npy'), q)
+    bias = rim_bias(coarse, plan, q)
+    cut = (surface.astype(np.float64) - q) * hf.H_STEP
+    info = dict(rim_bias_q=bias, hgt_bytes=size, filtered=plan.id not in dsm_filter.BARE_SITES,
+                cut_mean_m=round(float(cut.mean()), 2), cut_p99_m=round(float(np.percentile(cut, 99)), 1))
+    with open(os.path.join(d, 'ground.json'), 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(info, f, indent=1)
+    log(f'{plan.id}: {info}')
 
 
 def load_site(root: str, plan: hf.SitePlan) -> hf.SiteData | None:
     d = site_dir(root, plan)
     if not os.path.isfile(os.path.join(d, 'site.json')):
         return None
-    info = json.load(open(os.path.join(d, 'site.json'), encoding='utf-8'))
+    with open(os.path.join(d, 'ground.json'), encoding='utf-8') as f:      # no ground yet: run `ground` first
+        info = json.load(f)
     imgs, hgts = {}, {}
     for by in range(plan.ny):
         for bx in range(plan.nx):
             imgs[(bx, by)] = open(os.path.join(d, 'img', f'{bx}_{by}.jpg'), 'rb').read()
-            hgts[(bx, by)] = open(os.path.join(d, 'hgt', f'{bx}_{by}.bin'), 'rb').read()
+            hgts[(bx, by)] = open(os.path.join(d, 'gnd', f'{bx}_{by}.bin'), 'rb').read()
     return hf.SiteData(plan, imgs, hgts, info['rim_bias_q'])
 
 
@@ -670,7 +686,7 @@ def preview(root: str, plan: hf.SitePlan, out_dir: str, name: str | None = None)
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('cmd', choices=('plan', 'coarse', 'build', 'rim', 'pack', 'preview'))
+    ap.add_argument('cmd', choices=('plan', 'coarse', 'build', 'ground', 'pack', 'preview'))
     ap.add_argument('args', nargs='*')
     ap.add_argument('--dir', default=DEFAULT_DIR)
     a = ap.parse_args(argv)
@@ -698,15 +714,13 @@ def main(argv: list[str]) -> int:
         for key in a.args:
             build_site(root, net, find_site(plans, key), log)
         return 0
-    if a.cmd == 'rim':            # recompute rim_bias_q of built sites (after `coarse`, or after coarse_transform changed)
-        for key in a.args:
-            plan = find_site(plans, key)
-            sj = os.path.join(site_dir(root, plan), 'site.json')
-            info = json.load(open(sj, encoding='utf-8'))
-            info['rim_bias_q'] = rim_bias(root, plan, np.load(os.path.join(site_dir(root, plan), 'nodes.npy')))
-            with open(sj, 'w', encoding='utf-8') as f:
-                json.dump(info, f, ensure_ascii=False, indent=1)
-            log(f'{plan.id}: rim_bias_q {info["rim_bias_q"]}')
+    if a.cmd == 'ground':
+        coarse = load_coarse(root)
+        if coarse is None:
+            raise SystemExit('no coarse layer: run `coarse` first')
+        built = [p for p in plans if os.path.isfile(os.path.join(site_dir(root, p), 'nodes.npy'))]
+        for plan in (built if a.args == ['all'] else [find_site(plans, key) for key in a.args]):
+            build_ground(root, coarse, plan, log)
         return 0
     if a.cmd == 'preview':
         out = a.args[1] if len(a.args) > 1 else os.path.join(root, 'preview')
@@ -715,11 +729,24 @@ def main(argv: list[str]) -> int:
     if a.cmd == 'pack':
         sites = [s for s in (load_site(root, p) for p in plans) if s]
         coarse = load_coarse(root)
-        data = hf.pack(sites, coarse, CREDIT)
-        out = a.args[0] if a.args else os.path.join(root, 'EDF6VehicleCrew.worldhires.bin')
-        with open(out, 'wb') as f:
-            f.write(data)
-        log(f'{out}: {len(data) / 1e6:.1f} MB, {len(sites)} sites, sha256 {hashlib.sha256(data).hexdigest()}')
+        if coarse is None:
+            raise SystemExit('no coarse layer: run `coarse` first')
+        out = a.args[0] if a.args else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(root))), worldhires_pack.MODEL_DIR)
+        os.makedirs(out, exist_ok=True)
+        path = os.path.join(out, worldhires_pack.PACK_FILE)
+        with open(path, 'wb') as f:
+            f.write(hf.pack(sites, coarse, CREDIT))
+        pack = hf.Pack(path)
+        try:
+            for place in sorted(pack.places):
+                p = streamworld.place_of(pack, place)
+                with open(os.path.join(out, streamworld.place_map(place) + '.STREAM'), 'wb') as f:
+                    f.write(streamworld.pack_place(p))
+                log(f'  {place}: site {p.site}, origin ({p.e0}, {p.n0}) y {p.origin_y:.0f}, data {p.data_hash:016X}')
+        finally:
+            pack.close()
+        worldhires_pack.write_index(out)
+        log(f'{out}: {os.path.getsize(path) / 1e6:.1f} MB, {len(sites)} sites')
         return 0
     return 1
 
