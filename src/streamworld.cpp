@@ -39,6 +39,7 @@
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "fuze.h"
+#include "game_message.h"
 #include "heli.h"
 #include "sidecar.h"
 #include "hud.h"
@@ -1245,6 +1246,7 @@ struct BattleScan {
     unsigned players=0,foes=0,allies=0;
     sw::Extent where;            // the players and what they ride (world)
     double foeHp=0,allyHp=0;
+    std::vector<unsigned char*>* living=nullptr;   // wanted: the foes alive
     bool failed=false;
 };
 struct BattleVisitor { const void* const* vtable; BattleScan* scan; };
@@ -1268,7 +1270,7 @@ void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexc
         } else {
             const int team=At<int>(o,kTeam);
             const float hp=At<float>(o,kHp);
-            if(team==1){++scan.foes;if(std::isfinite(hp))scan.foeHp+=hp;}
+            if(team==1){++scan.foes;if(std::isfinite(hp))scan.foeHp+=hp;if(scan.living && hp>0.0f)scan.living->push_back(const_cast<unsigned char*>(o));}
             if(team==0 || team==kTeamFriend){++scan.allies;if(std::isfinite(hp))scan.allyHp+=hp;}
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
@@ -1342,7 +1344,7 @@ void AddHolds(std::vector<sw::Focus>& foci) noexcept {
 SRWLOCK requestLock=SRWLOCK_INIT;
 sw::ProbeRequest queued;
 std::atomic<bool> pending{false};
-enum class Run : std::uint8_t { kIdle,kAway,kFill,kHold,kDrop,kJump,kFar,kFly,kPlace,kFind,kSettle,kStraight };
+enum class Run : std::uint8_t { kIdle,kAway,kFill,kHold,kDrop,kJump,kFar,kFly,kPlace,kFind,kSettle,kStraight,kWin };
 // A warp check: the soldier warped onto the window's block not laid nor wanted farthest from it (kJumps in turn), watched kJumpWatchMs:
 // its block live the tick after the warp (laid before the physics step), the soldier standing on the streamed surface and
 // never more than kJumpDrop m under where it was put.
@@ -1394,6 +1396,7 @@ struct Probe {
     unsigned char* tank=nullptr;
     bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
+    bool win=false;             // WinStep due this tick
     // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start; the
     // settling window (its first reading and when)
     double memFilled=0,memHeld=0,memLap=0,memWin=0;
@@ -1464,6 +1467,7 @@ const char* RunName(Run r) noexcept {
     case Run::kJump: return "jump";
     case Run::kFly: return "fly";
     case Run::kStraight: return "straight";
+    case Run::kWin: return "win";
     case Run::kPlace: case Run::kFind: case Run::kSettle: return "tank";
     }
     return "?";
@@ -1580,6 +1584,12 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         if(!Cfg().debug)return;
         probe=Probe{};probe.run=Run::kAway;probe.since=GameMs();
         Log("SWBATTLE offline departure armed");
+        return;
+    }
+    if(r.kind==sw::ProbeRequest::kWin) {
+        if(!Cfg().debug)return;
+        probe=Probe{};probe.run=Run::kWin;
+        Log("SWWIN armed");
         return;
     }
     if(r.slots>GroundSlots()){Log("SWRUN refused: %d slots requested, %d of the installed %d are the ground's",r.slots,GroundSlots(),poolCount);return;}
@@ -2391,6 +2401,48 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     else {probe.samples=1;probe.since=now;}
 }
 
+// Offline autopilot only (tests/autopilot/bigworld_run.py): the place's mission played to its end by its own script. Each
+// wave stands kWinWaveMs, then every foe alive is given the stock's death (SendMessage 0x1DA480, a GameDamageInfo with the
+// forced flag 0x40, as commander.cpp KillLocalPlayer) once a second until none is left: the stock counts them and the
+// script decides. The soldier is kept at full HP meanwhile. Ends with the mission.
+constexpr ULONGLONG kWinWaveMs=20000,kWinHitMs=1000;
+constexpr std::size_t kSendMessage=0x1DA480;
+const unsigned char kSendMessageHead[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
+void WinStep() {
+    auto* const h=PlayerHuman();
+    if(InSession()){ProbeStop("win: online");return;}
+    if(!Matches(kSendMessage,kSendMessageHead,sizeof kSendMessageHead)){ProbeStop("win: the stock SendMessage is not as read");return;}
+    if(h && !h[kDead])Put<float>(h,kHp,At<float>(h,kHpMax));
+    const ULONGLONG now=GameMs();
+    if(now-probe.lastMs<kWinHitMs)return;
+    BattleScan scan{};
+    std::vector<unsigned char*> living;
+    scan.window=CurrentWindow();
+    scan.living=&living;
+    if(!ScanBattle(scan))return;   // the actor lists held by another thread: the next tick
+    probe.lastMs=now;
+    if(living.empty()){probe.since=0;return;}
+    if(!probe.since) {
+        probe.since=now;
+        Log("SWWIN wave=%d foes=%zu hp=%.0f allies=%u",++probe.samples,living.size(),scan.foeHp,scan.allies);
+        return;
+    }
+    if(now-probe.since<kWinWaveMs)return;
+    for(unsigned char* o:living) {
+        alignas(16) unsigned char gdi[0x90]{};
+        alignas(16) float hit[12]{};   // the one hit record: +0 the point, +0x10 (0,1,0,0)
+        std::memcpy(hit,o+kPosition,12);
+        hit[3]=1.0f;hit[5]=1.0f;
+        std::memcpy(gdi+0x30,hit,16);
+        Put<int>(gdi,0x24,-1);
+        Put<float>(gdi,0x50,At<float>(o,kHpMax)*1000.0f);
+        Put<std::uint16_t>(gdi,0x60,0x40);
+        Put<void*>(gdi,0x78,hit);
+        reinterpret_cast<bool(__fastcall*)(void*,std::uint32_t,void*)>(image+kSendMessage)(o,kMsgDamage,gdi);
+    }
+    Log("SWWIN hit wave=%d foes=%zu",probe.samples,living.size());
+}
+
 // --- the room's origin (docs/streamworld-re.md §14) ----------------------------------------------------------------------
 // The host's decision (offline too), from the last tick's field: the room told, done here and on every guest at the start of
 // their next tick. Not on a place (its whole ground is within one box), nor while a probe other than the straight flight runs.
@@ -2526,6 +2578,7 @@ void LiveTick() noexcept {
     for(const sw::Focus& f:extraFoci)foci.push_back(f);
     extraFoci.clear();
     if(probe.run==Run::kAway)AwayStep(foci,pinned);
+    else if(probe.run==Run::kWin)probe.win=true;   // after the tick's lock (StreamWorldTick): a death runs the game's own code
     else if(probe.run==Run::kFly)FlyStep(foci,pinned);
     else if(probe.run==Run::kStraight)StraightStep(foci,pinned);
     else if(probe.run==Run::kFill || probe.run==Run::kHold || probe.run==Run::kDrop || probe.run==Run::kJump || probe.run==Run::kFar)
@@ -3360,6 +3413,10 @@ void StreamWorldTick() noexcept {
         }
     }
     ReleaseSRWLockExclusive(&lock);
+    if(probe.win) {
+        probe.win=false;
+        try { WinStep(); } catch(...) { ProbeStop("win: out of memory"); }
+    }
     lastFrameMs=NowMs()-t0;
     windowMaxMs=(std::max)(windowMaxMs,lastFrameMs);
     worstMs=(std::max)(worstMs,lastFrameMs);

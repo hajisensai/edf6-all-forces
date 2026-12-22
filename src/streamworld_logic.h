@@ -786,7 +786,7 @@ inline void TrackAt(double xh,double zh,double s,double* x,double* z) noexcept {
 //   far [DIST]                   a shell lobbed from over the player to DIST m along +x, or past the window if that is farther:
 //                                taken over, its crater in the edit table when it lands, and in its block's build
 struct ProbeRequest {
-    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight } kind=kNone;
+    enum Kind : int { kNone,kStatus,kDig,kTrack,kFar,kAway,kStraight,kWin } kind=kNone;
     double x=0,z=0,radius=20.0,depth=6.0;
     double dist=50000.0,speed=400.0,alt=150.0,xh=1700.0,zh=1000.0,r=600.0;
     int slots=9,digs=3;
@@ -827,6 +827,8 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(number(&r.dist) && !(r.dist>=100.0 && r.dist<=100000.0))return fail("far: DIST out of range (100..100000)");
     } else if(word("away")) {
         r.kind=ProbeRequest::kAway;
+    } else if(word("win")) {
+        r.kind=ProbeRequest::kWin;
     } else if(word("straight")) {
         r.kind=ProbeRequest::kStraight;
         r.alt=30.0;
@@ -866,7 +868,7 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
            !(r.zh>=100) || !(r.r>=0 && r.r<=4096) || r.slots<2 || r.slots>kPoolSlots || r.digs<0 || r.digs>8 ||
            !(r.hold>=0 && r.hold<=120))
             return fail("racetrack: a value out of range");
-    } else return fail("expected status, dig, far, away, straight or racetrack");
+    } else return fail("expected status, dig, far, away, win, straight or racetrack");
     while(*args==' ')++args;
     if(*args)return fail("trailing words");
     out=r;

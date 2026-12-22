@@ -588,6 +588,7 @@ void Runtime() {
           q.slots==12 && q.digs==2 && q.xh==1500.0,"racetrack options");
     Check(ParseProbe("racetrack slots=100",q,&why) && q.slots==kPoolSlots &&
           ParseProbe("away",q,&why) && q.kind==ProbeRequest::kAway,"full pool and offline departure probe");
+    Check(ParseProbe("win",q,&why) && q.kind==ProbeRequest::kWin && !ParseProbe("win now",q,&why),"the battle's forced win");
     Check(!ParseProbe("racetrack slots=101",q,&why) && !ParseProbe("racetrack fast=1",q,&why) && !ParseProbe("racetrack dist",q,&why) &&
           !ParseProbe("status now",q,&why) && !ParseProbe("fly",q,&why) && !ParseProbe(nullptr,q,&why),"bad requests refused");
     Check(ParseProbe("far",q,&why) && q.kind==ProbeRequest::kFar && q.dist==5000.0 && ParseProbe("far 8000",q,&why) && q.dist==8000.0 &&
