@@ -19,7 +19,7 @@ real object.
 script names AF_PLACE_PRAGUE instead of the range's map, its points are moved to the place's ground, and the place's STREAM and the
 hi-res pack come from the model pack's worldmap_hires folder (tools/worldhires_pack.py); all put back after. The verdict then
 also wants the place's own rows (streamworld_analyze.place_problems): the name redirected, the heights read, the physics world at
-+-6000 with the ini off, live on the place.
++-20580 with the ini off, live on the place.
 
 --battle sakae runs that place's own mission (tools/bigworld_mission.py) as the installer put it in, nothing of it replaced: no
 racetrack, `probe streamworld away` instead (after 14 s the player is put in the window's corner, 30 s later back at the start).
@@ -178,7 +178,7 @@ def main(argv: list[str]) -> int:
         why = analyze.battle_problems(launch, o['battle'])
         print('\n'.join([f'battle of {o["battle"]} (drive.py rc {rc})', *('  ' + w for w in why), 'FAIL' if why else 'PASS']))
         return 1 if why else 0
-    lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist'])), f'racetrack (drive.py rc {rc})')
+    lines, ok = analyze.table(analyze.analyze(rows, dist=float(o['dist']), place=bool(o['place'])), f'racetrack (drive.py rc {rc})')
     print('\n'.join(lines))
     for why in analyze.place_problems(launch, o['place']) if o['place'] else ():
         print('  ' + why)

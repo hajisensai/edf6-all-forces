@@ -1,5 +1,5 @@
 """One command for the origin shift probe (docs/streamworld-re.md §9.1 step 0; src/streamworld_shift.cpp): for each
-world size (ini BigWorld, one launch each; the test range is streamed, its world always +-6000 (src/bigworld_logic.h), so any
+world size (ini BigWorld, one launch each; the test range is streamed, its world always +-65636 (src/bigworld_logic.h), so any
 other size wants a mission on a map that is not: --mission) it mounts All Forces
 (tools/allforces_launch.py), puts this build's EDF6VehicleCrew.dll in, enters the empty test range in the background
 (tests/autopilot/drive.py run) and asks `probe swshift mode=ABC d=D n=N`: the plugin places a parked tank 20 m beside
@@ -7,7 +7,7 @@ the player, lets it settle 5 s, then runs modes A (pingpong), B (recentre) and C
 each, +D / -D along x and z. Once it logs `SWSHIFT done` (or stops) the game is quit, everything put back, and
 tests/autopilot/streamworld_shift_analyze.py prints a PASS / FAIL row a mode for each world size.
 
-  python tests/autopilot/streamworld_shift_run.py [--worlds 6000] [--d 2000] [--n 6] [--wait 10] [--mission range]
+  python tests/autopilot/streamworld_shift_run.py [--worlds 65636] [--d 2000] [--n 6] [--wait 10] [--mission range]
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -29,10 +29,11 @@ import launch_log  # noqa: E402
 import streamworld_shift_analyze as analyze  # noqa: E402
 
 ENDED = ('SWSHIFT done', 'SWSHIFT stop:', 'SWSHIFT request refused', 'SWSHIFT refused')
+RANGE_WORLD = 65636     # m: streamed ground's (src/bigworld_logic.h), no ini
 
 
 def options(argv: list[str]) -> dict:
-    o = {'worlds': [6000], 'd': 2000, 'n': 6, 'wait': 10, 'mission': 'range'}
+    o = {'worlds': [RANGE_WORLD], 'd': 2000, 'n': 6, 'wait': 10, 'mission': 'range'}
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -44,8 +45,8 @@ def options(argv: list[str]) -> dict:
             o['mission'] = rest.pop(0)
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
-    if o['mission'] == 'range' and o['worlds'] != [6000]:
-        raise SystemExit('the test range\'s world is +-6000 whatever BigWorld says: --worlds wants another --mission')
+    if o['mission'] == 'range' and o['worlds'] != [RANGE_WORLD]:
+        raise SystemExit('the test range\'s world is +-65636 whatever BigWorld says: --worlds wants another --mission')
     return o
 
 
@@ -94,7 +95,7 @@ def main(argv: list[str]) -> int:
                 try:
                     rc = drive.run(game, o['mission'], 1, seconds, None,
                                    place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
-                                   ini=(f'BigWorld={world}', 'RangePlace=1'), extra=(probe,),
+                                   ini=('RangePlace=1',) if o['mission'] == 'range' else (f'BigWorld={world}', 'RangePlace=1'), extra=(probe,),
                                    during=until_ended(log, start))
                 finally:
                     with open(kept, 'w', encoding='utf-8', newline='\n') as f:

@@ -1,0 +1,219 @@
+"""tests/autopilot/bigworld_analyze.py on a made-up launch: every stage passing, then each rule of the whole run broken on its own
+(a stage's own analyzer has its own test; here one breakage of each, to see its verdict counts). Also the parts of
+tests/autopilot/bigworld_run.py that need no game: its missions, options and stage limits.
+python tests/bigworld_analyze_test.py"""
+import ast
+import json
+import os
+import re
+import sys
+import tempfile
+
+import bigworld_analyze as ba
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+failures = []
+checks = 0
+
+
+def check(ok, what):
+    global checks
+    checks += 1
+    print(('ok   ' if ok else 'FAIL ') + what)
+    if not ok:
+        failures.append(what)
+
+
+def maker(file: str) -> dict:
+    """The row makers of another analyzer's test: its imports, constants and functions, without running its checks."""
+    with open(os.path.join(HERE, file), encoding='utf-8') as f:
+        tree = ast.parse(f.read())
+    keep = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef)) or
+            isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)]
+    space = {'__name__': file}
+    exec(compile(ast.Module(keep, []), file, 'exec'), space)
+    return space
+
+
+TRACK, SHIFT = maker('streamworld_analyze_test.py'), maker('streamworld_shift_analyze_test.py')
+OBJECTS, PROPS = maker('streamworld_objects_analyze_test.py'), maker('streamworld_props_analyze_test.py')
+
+
+def straight(dist=50000.0, shift=8192.0, half=65636.0, **bad):
+    """The rows of one straight flight; `bad` spoils one thing."""
+    rows = ['[12:00:00.000] SWRUN request queued: straight', f'[12:00:00.000] SWRUN straight start dist={dist:.0f} speed=400 alt=30 '
+            f'shiftat=8192 x=-252.000 z=225.000 epoch=0 half={bad.get("half", half):.0f}',
+            '[12:00:08.000] SWLINE left x=-252.000 y=11.200 z=245.000 surf=10.000']
+    epoch, org, n = 0, 0.0, 1
+    for k in range(int(dist / 100) + 1):
+        s = k * 100.0
+        x = -252.0 + s
+        if shift and x - org > shift:
+            epoch += 2 if bad.get('epoch') and epoch == 1 else 1
+            was, org = org, float(int((x - org) / 1024) * 1024) + org
+            hit = epoch == 2
+            rows.append(f'[12:01:00.000] SWORIGIN epoch={epoch} from=({was:.0f},0) to=({org:.0f},0) player=({x:.4f},40.0000,225.0000) '
+                        f'now=({x + (0.1 if bad.get("jump") and hit else 0.0):.4f},40.0000,225.0000) ray=10.0100 '
+                        f'ray_now={"nan" if bad.get("no_ground") and hit else "10.2100" if bad.get("ground") and hit else "10.0100"} blocks=20 parked=5 '
+                        f'objects=60 rounds=2 kept=1 out={3 if bad.get("out") and hit else 0} us=900 ms={80.0 if bad.get("slow") and hit else 6.0} '
+                        f'late={1 if bad.get("late") and hit else 0}')
+        put = x + (30.0 if bad.get('aside') and k == 9 else 0.0)
+        pool = 0 if bad.get('hole') and k == 7 or bad.get('roof') and k == 5 else 1
+        ray = 'nan' if bad.get('hole') and k == 7 else 10.2 if bad.get('off') and k == 11 else 60.0 if bad.get('roof') and k == 5 else 10.01
+        rows.append(f'[12:01:00.000] SWLINE t={k * 0.25:.2f} s={s:.1f} x={x:.3f} y=40.000 z=225.000 put_x={put:.3f} put_z=225.000 lx={x - org:.1f} '
+                    f'lz=225.0 epoch={epoch} ray={ray} surf=10.0000 pool={pool} live=60 ms={9.0 if bad.get("tick") else 1.5} tick_ms=17 commit=8000.0')
+        n += 1
+    if not bad.get('air'):
+        rows.append(f'[12:03:00.000] SWLINE landed ground={0 if bad.get("fell") else 1} x=0.000 z=0.000 y={-400.0 if bad.get("fell") else 10.02} surf=10.0000')
+    rows.append(f'[12:03:00.000] SWLINE tank there={0 if bad.get("no_tank") else 1} x=0 y=0 z=0 moved={0.5 if bad.get("tank") else 0.002} dy=0.001')
+    if bad.get('cut'):
+        return rows[:len(rows) // 2] + ['[12:03:00.000] SWRUN stop: straight: the player is gone or aboard something']
+    return [*rows, f'[12:03:00.000] SWRUN straight done flown={dist * (0.5 if bad.get("short") else 1.0):.0f} shifts={epoch} epoch={epoch} samples={n}']
+
+
+why, notes = ba.straight(straight(), 50000.0, ba.LEAST_SHIFTS)
+check(why == [] and notes, f'50 km in one line with the origin moving passes: {why}')
+for name in ('half', 'epoch', 'jump', 'no_ground', 'ground', 'out', 'slow', 'late', 'aside', 'hole', 'off', 'tick', 'air', 'fell', 'no_tank', 'tank',
+             'cut', 'short'):
+    why, _ = ba.straight(straight(**{name: 20580.0 if name == 'half' else True}), 50000.0, ba.LEAST_SHIFTS)
+    check(bool(why), f'{name}: {why[:1]}')
+    check(len(why) == 1 or name in ('cut', 'half', 'fell', 'epoch'), f'{name}: said once ({why})')
+check(any('moved 0 times' in w for w in ba.straight(straight(shift=0.0), 50000.0, ba.LEAST_SHIFTS)[0]), 'the origin never moved')
+check(bool(ba.straight(straight(roof=True), 50000.0, ba.LEAST_SHIFTS)[0]), 'open ground has no roofs')
+SHORT = {'dist': 3000.0, 'shift': 0.0, 'half': 20580.0}
+check(ba.straight(straight(**SHORT), 3000.0, 0)[0] == [], 'a place: 3 km, no move, landed')
+check(ba.straight(straight(roof=True, **SHORT), 3000.0, 0)[0] == [], 'a place: a roof under the flight')
+check(bool(ba.straight(straight(hole=True, **SHORT), 3000.0, 0)[0]), 'a place: a hole under the flight')
+check(bool(ba.straight(straight(dist=3000.0, shift=1024.0, half=20580.0), 3000.0, 0)[0]), 'a place\'s origin that moved')
+check(bool(ba.straight([], 50000.0, 4)[0]) and bool(ba.straight(['x SWRUN refused: a run is going'], 50000.0, 4)[0]), 'nothing flown')
+
+WIN = ['1 SWRUN request queued: win', '2 SWWIN armed', *(x for n in range(1, 6) for x in (f'3 SWWIN wave={n} foes=12 hp=9000 allies=9', f'3 SWWIN hit wave={n} foes=12')),
+       '4 SWRUN stop: the scene ended during the run']
+CLEAR = ['1 CYCLE armed: x', '2 CYCLE result=1 CLEAR']
+check(ba.win(WIN, CLEAR)[0] == [], 'won')
+check(bool(ba.win(WIN, CLEAR[:1])[0]), 'never ended')
+check(bool(ba.win(WIN, ['2 CYCLE result=2 ABORT'])[0]) and bool(ba.win(WIN, ['2 CYCLE result=0 NON_CLEAR'])[0]), 'ended, not won')
+check(bool(ba.win([WIN[0], *WIN[2:]], CLEAR)[0]) and bool(ba.win(WIN[:6], CLEAR)[0]), 'never armed; two waves')
+check(bool(ba.win([*WIN, '5 SWRUN stop: win: x'], CLEAR)[0]), 'the probe gave up')
+
+PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
+         ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
+          "1 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
+          '1 BIGWORLD the physics world built again at +-20580 m, up to 32768 (was +-65636): a streamed place',
+          '1 STREAMWORLD place prague: site prague\'s heights and cover read in 25 ms', "1 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
+          *(f'1 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
+          '1 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
+          '1 SWPROP table AF_PLACE_PRAGUE templates=690 buckets=30 props=3533 fars=670 (on=1 near=500 frame_us=800)',
+          '1 SWPROP ready block=(0,0) props=90 singles=90 fars=20 skipped=0 failed=0 ms=40']]
+FIGHT = '2 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
+BATTLE = ['2 SWRUN request queued: away', *(f'2 STREAMWORLD navigation ({s} agents): app:/Map/AF_PLACE_SAKAE' for s in ('small', 'big')),
+          FIGHT.format(0, 13, 30), '2 SWBATTLE departure to (1.0,3.0,1.0)', FIGHT.format(9, 13, 30), '2 SWBATTLE return to (0.0,3.0,0.0)', FIGHT.format(0, 12, 21)]
+
+
+def props_and_track(**bad):
+    """One run of the track with the props' probe in it: the props' rows before the track's end, the laps' memory the track's own."""
+    laps = [r for r in PROPS['good']() if 'SWMEM' in r]
+    props = [r for r in PROPS['good']()[1:] if 'SWMEM' not in r and 'SWRUN' not in r and 'SWPROP table' not in r]
+    track = TRACK['run'](tow=1, **bad)
+    first = next(i for i, r in enumerate(track) if 'phase=lap n=1 ' in r)
+    head = [r for r in track if 'phase=lap' not in r and 'phase=flown' not in r]
+    return head[:first] + laps + head[first:-1] + props + head[-1:]
+
+
+GOOD_OBJECTS = OBJECTS['run']()
+at = next(i for i, r in enumerate(GOOD_OBJECTS) if ' verdict ' in r)
+GOOD_OBJECTS[1] += ' pack=EDF6BLDPK_SAMPLE cycles=20'
+GOOD_OBJECTS[at:at] = ['[12:01:42.000] SWOBJ tag=settle stable=1 waited_ms=42000 samples=43 span_priv=1.2 span_heap=0.4 ws=1890.0 priv=2100.0 heap=1698.0',
+                       *(f'[12:02:00.000] SWOBJ tag=cycle i={i} t_ms={i * 9000} built=4 placed=4 expired=4 closed=1 dtor=1 opened=1 '
+                       f'priv_before=2100.0 priv_after=2100.0 heap_before=1700.3 heap_after=1699.8' for i in range(1, 21))]
+
+
+def launch(**bad):
+    """(the launch's rows, its stages): `bad` maps a stage to the rows it has instead, or None: never begun."""
+    parts = {'objects': GOOD_OBJECTS, 'track': TRACK['run'](tow=1), 'straight': straight(), 'shift': SHIFT['run']('ABC', n=2),
+             'place': PLACE + props_and_track(), 'landing': straight(**SHORT), 'battle': PLACE + BATTLE, 'win': WIN, **bad}
+    rows, stages = ['0 BIGWORLD x'], {}
+    for name in ba.STAGES:
+        part = parts[name]
+        if part is None:
+            continue
+        stages[name] = {'rows': [len(rows), len(rows) + len(part)], 'why': None, 'place': 'sakae', 'dist': {'track': 1000.0, 'place': 1000.0}.get(name, None) or
+                        {'straight': 50000.0, 'landing': 3000.0}.get(name)}
+        rows += part
+    stages.get('objects', {})['shots'] = True
+    stages.get('win', {})['pilot'] = CLEAR
+    return rows, stages
+
+
+def failed(lines):
+    return [m[1] for m in (re.match(r'FAIL (\w+)$', x) for x in lines) if m]
+
+
+rows, stages = launch()
+lines, ok = ba.judge(rows, stages)
+check(ok and [x for x in lines if x.startswith('PASS ')] == [f'PASS {n}' for n in ba.STAGES], 'every stage passes')
+if not ok:
+    print('\n'.join(x for x in lines if 'FAIL' in x))
+
+BROKEN = {'objects': OBJECTS['run'](u3='doubled'), 'track': TRACK['run'](tow=1, hole=True), 'straight': straight(jump=True),
+          'shift': SHIFT['run']('ABC', n=2, h=1.0), 'landing': straight(fell=True, **SHORT), 'battle': PLACE + BATTLE[:-1],
+          'win': WIN[:4], 'place': PLACE + props_and_track(hole=True)}
+for name, part in BROKEN.items():
+    lines, ok = ba.judge(*launch(**{name: part}))
+    check(not ok and failed(lines) == [name], f'{name} broken: it alone fails ({failed(lines)})')
+    lines, ok = ba.judge(*launch(**{name: []}))
+    check(not ok and failed(lines) == [name] and any('never got the request' in x for x in lines), f'{name}: no request in its rows')
+    lines, ok = ba.judge(*launch(**{name: None}))
+    check(not ok and failed(lines) == [name] and any('never begun' in x for x in lines), f'{name} never begun')
+    rows, stages = launch()
+    stages[name]['why'] = 'not over in 300 s'
+    check(failed(ba.judge(rows, stages)[0]) == [name], f'{name} not over in its time')
+for what, part in (('a hole', PLACE + props_and_track(hole=True)), ('its load', PLACE[1:] + props_and_track()), ('a soldier through a building', PLACE + [
+        r.replace('points=3600 inside=0', 'points=3600 inside=9') for r in props_and_track()]),
+        ('nothing came back after a recycle', PLACE + [r for r in props_and_track() if 'SWPROP replay' not in r])):
+    check(failed(ba.judge(*launch(place=part))[0]) == ['place'], f'place: {what}')
+check(failed(ba.judge(*launch(objects=OBJECTS['run']()))[0]) == ['objects'], 'the pack cycles not run: an unknown skipped')
+for shots in (None, False):
+    rows, stages = launch()
+    stages['objects']['shots'] = shots
+    check(failed(ba.judge(rows, stages)[0]) == ['objects'], f'the photos {shots}')
+rows, stages = launch()
+rows.append('18:38:55.001 CRASH unhandled exception: at EDF.dll+0x1170B7')
+check(not ba.judge(rows, stages)[1], 'a crash after the last stage')
+rows, stages = launch()
+check(not ba.judge([ba.launch_log.LOST + ' x', *rows], stages)[1], 'rows lost: no verdict')
+check(ba.judge(*launch(win=None), ba.STAGES[:-1])[1] and not ba.judge(*launch(win=None))[1], 'only what was asked')
+with tempfile.TemporaryDirectory() as d:
+    rows, stages = launch()
+    log, saved = os.path.join(d, 'a.log'), os.path.join(d, 'a.json')
+    with open(log, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(rows) + '\n')
+    with open(saved, 'w', encoding='utf-8') as f:
+        json.dump({'asked': ba.STAGES, 'stages': stages}, f)
+    check(ba.main([log, saved]) == 0, 'judged again from what the run kept')
+
+# --- the run script, no game ---
+import bigworld_mission
+import bigworld_run as run
+import streamworld
+
+for place in bigworld_mission.plans():
+    files = run.missions(place)
+    if len(files) != 6 or not all(files.values()):
+        check(False, f'{place}: three missions of two files')
+files = run.missions('sakae')
+check(sorted({k.rsplit('/', 1)[0] for k in files}) == [f'MISSION/EDF6/{n}' for n in ('EDF6TR_PVP_HELI', 'EDF6TR_PVP_JET', 'EDF6TR_RANGE')], 'in the first three rows')
+scripts = [files[f'MISSION/{k}/MISSION.AC'].decode('utf-8-sig') for k in run.ROWS]
+check(streamworld.RANGE_PATH in scripts[0] and all(streamworld.place_path('sakae') in s and streamworld.RANGE_PATH not in s for s in scripts[1:]), 'one on open ground, two on the place')
+check('CreateEnemy' not in scripts[0] + scripts[1] and len(scripts[2]) > len(scripts[1]) * 2, 'the first two empty, the third the place\'s own')
+check(run.options(['--stages', 'win,objects'])['stages'] == ('objects', 'win'), 'the stages in their order')
+for bad in (['--stages', 'nope'], ['--place', 'nowhere'], ['--what']):
+    try:
+        run.options(bad)
+        check(False, f'{bad} taken')
+    except SystemExit:
+        check(True, f'{bad} refused')
+check(set(run.MISSION_OF) == set(ba.STAGES) == set(ba.FIRST) and list(run.MISSION_OF.values()) == sorted(run.MISSION_OF.values()), 'every stage has its mission, in order')
+
+print(f'bigworld_analyze: {checks} checks, {len(failures)} failed')
+sys.exit(1 if failures else 0)

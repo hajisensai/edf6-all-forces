@@ -1512,6 +1512,7 @@ void ProbeStop(const char* why) noexcept {
     shiftFrom=sw::kShiftFrom;
     activeSlots.clear();
     for(int s=0;s<GroundSlots();++s)activeSlots.push_back(s);
+    coreDue=!placeBase.empty();
     playerRadius=kPlayerRadius;
 }
 void Status() noexcept {
@@ -1571,8 +1572,11 @@ void Begin(const sw::ProbeRequest& r) noexcept {
     if(r.kind==sw::ProbeRequest::kStraight) {
         unsigned char* const h=PlayerHuman();
         if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){Log("SWRUN refused: straight wants the player on foot");return;}
-        if(!StreamWorldShiftReady() || !placeBase.empty() || !WideWorld()){Log("SWRUN refused: the origin does not move on this map");return;}
         const float* const p=reinterpret_cast<const float*>(h+kPosition);
+        if(!placeBase.empty()) {   // a place's origin never moves: the line has to end inside its box
+            const double in=static_cast<double>(HavokHalf())-kWindowMargin-sw::kBlock;
+            if(p[0]+r.dist>in){Log("SWRUN refused: %.0f m from here leaves the place (%.0f m at most)",r.dist,in-p[0]);return;}
+        } else if(!StreamWorldShiftReady() || !WideWorld()){Log("SWRUN refused: the origin does not move on this map");return;}
         probe=Probe{};probe.req=r;probe.run=Run::kStraight;probe.since=probe.lastMs=GameMs();
         probe.fromX=p[0]+origin.x;probe.fromZ=p[2]+origin.z;probe.shiftsFrom=originEpoch;
         shiftFrom=r.shiftAt;
@@ -2085,6 +2089,7 @@ void FlyStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexce
 // The straight flight (`probe streamworld straight`): out along +x past where any window from the start would reach, the origin
 // moved under it by the players' own rule. A SWLINE row each 250 ms: where the soldier is and was put (world), the ground it
 // draws and the ground the rays hit; SWORIGIN (ShiftOrigin) at each shift; the tank left at the start read at the end.
+// On a place: the same without a shift, down onto its ground.
 void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexcept {
     const ULONGLONG ms=GameMs();
     unsigned char* const h=PlayerHuman();
@@ -2567,7 +2572,9 @@ void LiveTick() noexcept {
     AddUnits(foci,held);
     AddCamera(foci);
     AddHolds(foci);
-    if(!placeBase.empty()) {
+    // Not under a racetrack's capped pool: that run is to see blocks recycled (the core alone is more than its slots). ProbeStop
+    // lays it again.
+    if(!placeBase.empty() && static_cast<int>(activeSlots.size())>=GroundSlots()) {
         sw::AppendCore(foci,held,coreDue ? &standing : nullptr);
         // Due until every one of it is laid: the player's own ring goes first in a frame's slot changes.
         if(coreDue) {

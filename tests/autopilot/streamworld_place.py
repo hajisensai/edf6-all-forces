@@ -29,9 +29,22 @@ def seated(points: bytes, ground) -> bytes:  # noqa: ANN001 - ground(x, z) -> m 
 
 
 def scenario(game: str, place: str, work: str) -> list[str]:
-    """SRC=DEST for each file: the place's STREAM, the hi-res and the surface pack, the map packs its woods are in, its
-    buildings' packs, PROPS and PACKS made here as the installer makes them (tools/worldbuildings_pack.py), the range mission's
-    script and points on the place."""
+    """SRC=DEST for each file: the place's (ground_files), the range mission's script and points on it."""
+    files, ground = ground_files(game, place, work)
+    mission = gen.mission_dir(game, gen.RANGE_MISSION)
+    out = []
+    for name, change in (('MISSION.AC', lambda b: on_place(b, place)), ('MISSION.RMPA', lambda b: seated(b, ground))):
+        with open(os.path.join(mission, name), 'rb') as f:
+            data = change(f.read())
+        with open(os.path.join(work, name), 'wb') as f:
+            f.write(data)
+        out.append(f'{os.path.join(work, name)}=MISSION/EDF6/{gen.RANGE_MISSION}/{name}')
+    return files + out
+
+
+def ground_files(game: str, place: str, work: str):  # noqa: ANN201 - (SRC=DEST list, ground(x, z) -> m above the scene's y 0)
+    """SRC=DEST for each file of the place itself: its STREAM, the hi-res and the surface pack, the map packs its woods are in, its
+    buildings' packs, PROPS, PACKS and navigation made here as the installer makes them (tools/worldbuildings_pack.py)."""
     folder = obj_model.model_dir(worldhires_pack.MODEL_DIR)
     stream = folder and os.path.join(folder, streamworld.place_map(place) + '.STREAM')
     if not stream or not os.path.isfile(stream):
@@ -58,19 +71,11 @@ def scenario(game: str, place: str, work: str) -> list[str]:
         pack.close()
     if g.hash != bound.data_hash:
         raise SystemExit(f'{stream} is of another {worldhires_pack.PACK_FILE}: pack again (tools/worldmap_hires.py pack)')
-    mission = gen.mission_dir(game, gen.RANGE_MISSION)
     os.makedirs(work, exist_ok=True)
     out = []
-    for name, change in (('MISSION.AC', lambda b: on_place(b, place)),
-                         ('MISSION.RMPA', lambda b: seated(b, lambda x, z: g.height(x, z) - bound.origin_y))):
-        with open(os.path.join(mission, name), 'rb') as f:
-            data = change(f.read())
-        with open(os.path.join(work, name), 'wb') as f:
-            f.write(data)
-        out.append(f'{os.path.join(work, name)}=MISSION/EDF6/{gen.RANGE_MISSION}/{name}')
     for name, data in worldbuildings_pack.place_files(game, place, plan, woods, folder).items():
         with open(os.path.join(work, name), 'wb') as f:
             f.write(data)
         out.append(f'{os.path.join(work, name)}=MAP/{name}')
     return [f'{packed}={worldhires_pack.PACK_REL}', f'{stream}=MAP/{os.path.basename(stream)}',
-            *(f'{os.path.join(folder, n)}={worldhires_pack._rel(n)}' for n in own), *out]
+            *(f'{os.path.join(folder, n)}={worldhires_pack._rel(n)}' for n in own), *out], lambda x, z: g.height(x, z) - bound.origin_y

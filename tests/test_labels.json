@@ -597,6 +597,12 @@
     "tests/begaruta_family_native_profile_test.py"
    ]
   },
+  "bigworld_analyze": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "bigworld_mission": {
    "labels": [
     "autoturret-tools",
@@ -10285,6 +10291,17 @@
    ],
    "scripts": []
   },
+  "streamworld_origin": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "streamworld_props": {
    "labels": [
     "autoturret-tools",
@@ -10310,10 +10327,17 @@
   },
   "streamworld_props_analyze": {
    "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
     "pylib-model",
     "test-data",
     "testrange",
-    "tools-misc"
+    "tools-misc",
+    "worldmap"
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",

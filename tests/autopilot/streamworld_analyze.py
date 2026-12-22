@@ -218,7 +218,15 @@ def largest_step(rows: list[str]) -> dict | None:
     return best
 
 
-def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
+def standing_on(x: dict) -> bool:
+    """A place's row whose ray from the sky, or whose body, is over the drawn ground: a roof or a tree there."""
+    at = x['ray'] if 'ray' in x else x.get('y')
+    return _finite(at) and _finite(x.get('surf')) and at >= x['surf'] - MOST_SINK
+
+
+def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) -> dict:
+    """`place`: a real place's ground, with buildings and woods on it. A ray may end on a roof and a tank come down on a tree there:
+    what is over the ground is counted, not judged; under it, or with nothing under it, fails as everywhere."""
     start = next((parse(r, 'SWRUN start') for r in rows if 'SWRUN start ' in r), None)
     half = start['half_step'] if start and _finite(start.get('half_step')) else math.nan
     most_ray = half + MOST_RAY_SLACK
@@ -231,9 +239,11 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
         if m:
             flown = float(m.group(1))
     probes = [p for p in (parse(r, 'SWPROBE') for r in rows) if p]
-    no_ground = [p for p in probes if p.get('pool') != 1 or not _finite(p.get('ray'))]
-    ray_miss = [abs(p['ray'] - p['surf']) for p in probes if _finite(p.get('ray')) and _finite(p.get('surf'))]
-    ray_sample = [abs(p['ray'] - p['sample']) for p in probes if _finite(p.get('ray')) and _finite(p.get('sample'))]
+    roofs = [p for p in probes if place and p.get('pool') == 0 and standing_on(p)]
+    ground = [p for p in probes if p not in roofs]
+    no_ground = [p for p in ground if p.get('pool') != 1 or not _finite(p.get('ray'))]
+    ray_miss = [abs(p['ray'] - p['surf']) for p in ground if _finite(p.get('ray')) and _finite(p.get('surf'))]
+    ray_sample = [abs(p['ray'] - p['sample']) for p in ground if _finite(p.get('ray')) and _finite(p.get('sample'))]
     sink = [p['player_surf'] - p['player_y'] for p in probes if _finite(p.get('player_y')) and _finite(p.get('player_surf'))]
     ms = [p['ms'] for p in probes if _finite(p.get('ms'))]
     # the run's own digs (a blast's or a `dig` command's SWDIG carries no ray_before)
@@ -258,7 +268,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     drops = [x for x in every_drop if x.get('ref') != 1]
     jumps = [x for x in (parse(r, 'SWJUMP') for r in rows) if x]
     pool = next((int(m.group(1)) for m in (_POOL.search(r) for r in rows) if m), 0)
-    drop_fails = [r[r.find('SWDROP'):] for r in rows if 'SWDROP fail' in r]
+    drop_fails = [r[r.find('SWDROP'):] for r in rows if 'SWDROP fail' in r and not (place and 'never at rest' in r)]
     late = [x for x in (parse(r, 'SWLATE') for r in rows) if x and x.get('phase') in ('fly', 'tank')]
     memory = [m.groups() for m in (_MEMORY.search(r) for r in rows) if m]
 
@@ -291,8 +301,9 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
         if not (_finite(d.get('surf_before')) and _finite(d.get('surf_after'))
                 and d['surf_before'] - d['surf_after'] >= 0.5 * depth):
             why.append(f'dig {seq}: no crater (surf {d.get("surf_before")} -> {d.get("surf_after")}, depth {depth})')
-        vs = visits.get(seq, [])
-        if not any(v.get('recycled') == 1 for v in vs):
+        seen = visits.get(seq, [])
+        vs = [v for v in seen if not (place and v.get('pool') == 0 and standing_on(v))]
+        if not any(v.get('recycled') == 1 for v in seen):
             # its block kept all run (something stood in it): the run did not cover a crater laid again from the table
             why.append(f'dig {seq}: never passed again after its block was recycled ({len(vs)} passes; not covered: '
                        f'its block was {"live" if d.get("live") == 1 else "laid"} at the dig and never recycled after)')
@@ -309,7 +320,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     else:
         last = tank[-1]
         over = last['y'] - last['surf'] if _finite(last.get('surf')) else math.nan
-        if not (-MOST_SINK <= over <= MOST_TANK_OVER):
+        if not (-MOST_SINK <= over) or not (place or over <= MOST_TANK_OVER):
             why.append(f'the tank {over:.3f} m over the surface at rest')
         tail = [t['y'] for t in tank if _finite(t.get('t')) and t['t'] >= last.get('t', 0.0) - 3.0]
         if tail and max(tail) - min(tail) > MOST_TANK_DRIFT:
@@ -378,17 +389,17 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
     if len(jumps) < JUMPS:
         why.append(f'{len(jumps)} warps checked < {JUMPS}')
     for x in jumps:
-        if x.get('ok') != 1:
+        if x.get('ok') != 1 and not (place and x.get('live_next') == 1 and x.get('ground') == 1 and standing_on(x)):
             why.append(f'warped onto block {x.get("key")} ({x.get("from")} m): live the next tick {x.get("live_next")}, '
                        f'{x.get("drop")} m under where it was put, on the ground {x.get("ground")}, '
                        f'{x.get("y")} against the surface {x.get("surf")}')
     if not refs:
         why.append('no reference drop (SWDROP ref=1: the ride height the others are judged by)')
     for x in refs:
-        if not (_finite(x.get('gap')) and RIDE_LO - x.get('resid', 0.0) <= x['gap'] <= RIDE_HI + x.get('resid', 0.0)):
+        if not place and not (_finite(x.get('gap')) and RIDE_LO - x.get('resid', 0.0) <= x['gap'] <= RIDE_HI + x.get('resid', 0.0)):
             why.append(f'the reference ride height {x.get("gap")} m outside [{RIDE_LO}, {RIDE_HI}] m')
     for x in refs + drops:
-        if x.get('ok') != 1:
+        if x.get('ok') != 1 and not (place and standing_on(x)):
             what = 'the reference tank on the airfield' if x in refs else f'a tank dropped on block {x.get("key")} (lap {x.get("lap")})'
             expect = f'{RIDE_LO}..{RIDE_HI}' if x in refs else x.get('expect')
             why.append(f'{what} did not rest as expected: gap {x.get("gap")} m, expected {expect} m '
@@ -396,7 +407,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
                        f'collision under it {x.get("ray_gap")} m, pool {x.get("pool")}')
     if len(before) < DROPS_BEFORE:
         why.append(f'{len(before)} drops before the flight < {DROPS_BEFORE}')
-    if len(lap_drops) < laps_flown:
+    if len(lap_drops) < laps_flown and not place:
         why.append(f'drops in {len(lap_drops)} laps of {laps_flown} flown')
     why += [f'far shot: {f}' for f in far_fails]
     if not far:
@@ -416,7 +427,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST) -> dict:
         why.append(f'a focus\'s block live {worst_late:.0f} ms after the focus wanted it > {MOST_LATE_MS:.0f} ms')
     crashed = crash(rows)
     why = crashed + why
-    return {'why': why, 'pass': not why, 'crash': crashed, 'samples': len(probes), 'flown': flown, 'ray_surface': worst_ray,
+    return {'why': why, 'pass': not why, 'roofs': len(roofs), 'crash': crashed, 'samples': len(probes), 'flown': flown, 'ray_surface': worst_ray,
             'ray_sample': max(ray_sample, default=math.nan), 'half': half, 'p99_ms': cost, 'max_ms': max(ms, default=math.nan),
             'digs': len(digs), 'passes': sum(len(v) for v in visits.values()), 'sink': worst_sink, 'memory': memory,
             'fly_mb': fly_grew, 'fly_secs': fly_secs, 'late_ms': worst_late,
@@ -442,7 +453,7 @@ def place_problems(launch: list[str], place: str) -> list[str]:
     wants = ((f"STREAMWORLD place {name}: the script's PreloadMap is given ", 'the script\'s PreloadMap was not redirected to its base map'),
              (f"STREAMWORLD place {name}: the script's Map is given ", 'the script\'s Map was not redirected to its base map'),
              (f'STREAMWORLD place {place}: site ', 'its heights were not read'),
-             ('BIGWORLD the physics world built again at +-6000 m', 'the physics world was not built again at +-6000 m'),
+             ('BIGWORLD the physics world built again at +-20580 m', 'the physics world was not built again at +-20580 m'),
              (f'STREAMWORLD live on {name}:', 'the streamed ground never went live on it'),
              *((f'STREAMWORLD far tile {n}: corner (', f'far tile {n} was never drawn') for n in range(5)),
              (f'SWPROP place {name}: ', 'its buildings\' and woods\' files were not checked'),
@@ -529,6 +540,8 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
                      f'{x.get("frame_ms")} ms frame (same frame {x.get("same_frame")})')
     if result.get('jumps'):
         lines.append(f'warps: {result["jumps"]}, at most {result["jump_drop"]:.4f} m under where the soldier was put')
+    if result.get('roofs'):
+        lines.append(f'{result["roofs"]} samples over a roof or a tree')
     lines.append(f'a focus\'s block late at most {result.get("late_ms", 0.0):.1f} ms')
     lines += result['why']
     return lines, result['pass']

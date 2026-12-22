@@ -229,8 +229,21 @@ before = ['18:38:53.834 STREAMWORLD map IG_HEIGEN601: 30 blocks (25 in the ring)
 c = sa.crash(before)
 check(len(c) == 2 and 'EDF.dll+0x1170B7' in c[0] and 'STREAMWORLD map IG_HEIGEN601' in c[1] and sa.crash(run()) == [],
       'crash(): the CRASH row and the last STREAMWORLD / SWRUN row before it; none without a crash')
+def on_place(rows, **kw):
+    return sa.analyze(sa.this_run(rows), dist=1000.0, place=True, **kw)
+
+
+probe = next(i for i, r in enumerate(run()) if 'SWPROBE' in r)
+roof = run()
+roof[probe] = re.sub(r'ray=\S+', 'ray=131.5', roof[probe]).replace('pool=1', 'pool=0')
+under = [*roof]
+under[probe] = under[probe].replace('ray=131.5', 'ray=80.0')
+check(on_place(roof)['pass'] and on_place(roof)['roofs'] == 1 and not sa.analyze(sa.this_run(roof), dist=1000.0)['pass'], 'a roof under the flight: a place\'s, not the open ground\'s')
+check(not on_place(under)['pass'] and not on_place(run(hole=True))['pass'] and not on_place(run(off=True))['pass'], 'a place: under the ground, no ground, or off it fails')
+check(on_place(run(ref_off=True))['pass'] == on_place(run())['pass'], 'a place: the reference tank on something')
+check(not on_place(run(jump_fell=True))['pass'], 'a place: a soldier warped through the ground')
 place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
-         '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD the physics world built again at +-6000 m (was +-3000): a streamed map',
+         '2 STREAMWORLD map AF_PLACE_PRAGUE: x.STREAM, 100 blocks', '3 BIGWORLD the physics world built again at +-20580 m, up to 32768 (was +-3000): a streamed place',
          "4 STREAMWORLD place prague: site prague's heights and cover read in 25 ms (0.9 MB + 2.2 MB of the packs)",
          "5 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
          "6 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",

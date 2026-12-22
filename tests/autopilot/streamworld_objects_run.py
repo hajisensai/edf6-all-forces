@@ -258,21 +258,8 @@ def until_ended(log: str, start: int):
     return watch
 
 
-def main(argv: list[str]) -> int:
-    if any(a in ('-h', '--help') for a in argv):
-        print(__doc__)
-        return 0
-    o = options(argv)
-    crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
-    pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
-    for path, how in ((crew, 'build.cmd'), (pilot, 'cmake --build build --target EDF6Autopilot')):
-        if not os.path.isfile(path):
-            print(f'{path} is missing: {how} first')
-            return 1
-    game = gamedir.find_or_dev()
-    if drive.game_pids():
-        print('the game is running: close it first (this run never touches a running game)')
-        return 1
+def request(o: dict, game: str) -> tuple[str, dict[str, bytes]]:
+    """(the probe's line, the extra pack's files by name) for options() `o`; the game's Root.cpk read only."""
     probe = f'probe swobj n={o["n"]} d={o["d"]} models=ab thread={o["thread"]} b={o["b"]}'
     if o['pack_dir'] and not o['row'] and o['b'] in pack_parts(o['pack_dir']):
         probe += f' bparts={len(pack_parts(o["pack_dir"])[o["b"]])}'   # a generated building: its slab parts
@@ -292,10 +279,33 @@ def main(argv: list[str]) -> int:
             pack_name, files = swobj_pack.NAME, swobj_pack.build(game, model=o['b'])
         probe += f' pack={pack_name} cycles={o["cycles"]}'
     check_probe(probe)
-    # launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready), then 2 models x 2
-    # rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the memory wait up to 180 s and each cycle's round
-    # (the same) and the pack's close (its debris gone)
-    seconds = 180 + 2 * 2 * 25 + (180 + o['cycles'] * 45 if o['pack'] else 0) + (90 if o['shots'] else 0)
+    return probe, files
+
+
+def longest(o: dict) -> int:
+    """Seconds the probe may take: launch and load, the scene (waits up to 60 s for the player, rays and camera, then 3 s ready),
+    then 2 models x 2 rounds of settle 1.5 s, the hit 3 s, expiry up to 15 s, release 0.5 s; the memory wait up to 180 s and each
+    cycle's round (the same) and the pack's close (its debris gone)."""
+    return 180 + 2 * 2 * 25 + (180 + o['cycles'] * 45 if o['pack'] else 0) + (90 if o['shots'] else 0)
+
+
+def main(argv: list[str]) -> int:
+    if any(a in ('-h', '--help') for a in argv):
+        print(__doc__)
+        return 0
+    o = options(argv)
+    crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
+    pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
+    for path, how in ((crew, 'build.cmd'), (pilot, 'cmake --build build --target EDF6Autopilot')):
+        if not os.path.isfile(path):
+            print(f'{path} is missing: {how} first')
+            return 1
+    game = gamedir.find_or_dev()
+    if drive.game_pids():
+        print('the game is running: close it first (this run never touches a running game)')
+        return 1
+    probe, files = request(o, game)
+    seconds = longest(o)
     kept = os.path.join(drive.ROOT, 'build', 'streamworld_objects.log')
     # the autopilot's log (drive.run removes it with the autopilot): its PROBE rows say what became of the request
     pilot_log = os.path.join(drive.ROOT, 'build', 'streamworld_objects_autopilot.log')

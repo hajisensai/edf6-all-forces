@@ -15,6 +15,9 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                standing within MOST_JUMP_SETTLE_MS of it (missing_ms); one cut by the next jump sooner is a note;
   - walk       asked for (`probe swprops walk=N`, the runner's default): soldiers were sent across standing props, all of them
                got to the other side, and no point of a path they followed, nor they, came inside an outline (inside=0);
+  - storeys    asked for (`probe swprops storeys=1`, the runners' with a real place): one standing building of storeys hit in its
+               lowest one falls storey by storey (building_shots.fall: the batches from the lowest up, dust, the stock's own
+               pieces) and its state is recorded for the room (SWPROP state); no building to hit fails;
   - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
                member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
   - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS, or, when over, not the props':
