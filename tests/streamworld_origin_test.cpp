@@ -37,9 +37,19 @@ void Plans() {
     CHECK(PlanShift(f,all,now,kHalf,kShiftFrom,&next)==Shift::kMove && next.x<=2048.0+1024.0+500.0 ? all.Reach(next.x,next.z)<=kHalf-kShiftRoom : true);
     Extent wide=f;wide.Add(-90000,0);
     CHECK(PlanShift(f,wide,now,kHalf,kShiftFrom,&next)==Shift::kNoRoom);
-    // two players far apart either side: no origin brings them nearer
+    // two players far apart either side: no origin brings them nearer (nothing would be outside the box)
     Extent two;two.Add(40000,0);two.Add(-40000,0);
-    CHECK(PlanShift(two,two,now,kHalf,kShiftFrom,&next)==Shift::kNoRoom);
+    CHECK(PlanShift(two,two,now,kHalf,kShiftFrom,&next)==Shift::kStay);
+    // the live straight flight (2026-12-22, begin 8192): 4608 m off along z, left alone, keeps the gain too small until 8704:
+    // not yet, and nothing is in the way
+    Extent fly;fly.Add(8198,4608);
+    Extent left=fly;left.Add(-4608,4629);
+    CHECK(PlanShift(fly,left,now,kHalf,8192.0,&next)==Shift::kStay);
+    Extent on;on.Add(8710.8,4608);left.Add(8710.8,4608);
+    CHECK(PlanShift(on,left,now,kHalf,8192.0,&next)==Shift::kMove && next.x==9216.0 && next.z==0.0);
+    // something at the other end of the box holds the origin where it gains nothing: that is no room
+    Extent held=f;held.Add(-63000,0);
+    CHECK(PlanShift(f,held,now,kHalf,kShiftFrom,&next)==Shift::kNoRoom);
     // both axes
     Extent d;d.Add(-50000.5,45000.25);
     CHECK(PlanShift(d,d,now,kHalf,kShiftFrom,&next)==Shift::kMove && d.Reach(next.x,next.z)<=512.0);
