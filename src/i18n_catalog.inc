@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1111
+inline constexpr Entry kPack_en[]={   // en: 1133
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -28,7 +28,9 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x055198426E8EB26Cull,L"Step and Chop Right"},   // 踏步右劈
     {0x0562EDEAFEB9FE62ull,L"The room's mission pack is \"%ls\". It is installed here, but %d of its missions have missing assets and the mission-select hook that locks them is not installed (log: HOOK ported missions=0), so this mission pack cannot be used.\n\nPlease send the log to the author."},   // 房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上（日志 HOOK porte...
     {0x058A0EC6688FE829ull,L"Leaping Strike"},   // 跃击
+    {0x059A2E8F460FE783ull,L"Clear search"},   // 清空搜索
     {0x05E19B40DED97B51ull,L"Cosmonaut Captain"},   // 异星航天员（队长）
+    {0x05E71AF0BC702C2Cull,L"Remove mount %d?"},   // 移除挂架 %d？
     {0x0651FDF013DA5F71ull,L"Kruul Captain GGSS"},   // 库鲁鲁队长 GGSS
     {0x06746AD114AC881Cull,L"Sidestep"},   // 侧步回避
     {0x068F91F0C9EC79E8ull,L"Object or input version mismatch"},   // 原生对象或输入版本不匹配
@@ -90,6 +92,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x11AB24250FCF77B2ull,L"Double Stomp"},   // 双脚践踏
     {0x11F1F9B98D583059ull,L"Kick requested"},   // 已发起踢出请求
     {0x11F79B18E5C03452ull,L"Eros 506 Helicopter"},   // 直升机 506 Eros
+    {0x121923E8FF8EB3ACull,L"Collapse"},   // 收起
     {0x122FABBB87B65E71ull,L"No new shared preset in this room"},   // 房间里没有新的分享
     {0x1240176518510E5Aull,L"APFSDS Penetrator"},   // APFSDS 穿甲弹
     {0x1341E00CAA13B753ull,L" (Support setup error: %ls)"},   // （支援配置有误：%ls）
@@ -99,6 +102,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x13BF7204B3E09E05ull,L"Could not encode preset for sharing"},   // 这个方案编不成分享码
     {0x13CEC0125C925C91ull,L"C-130 Airlift·Squad (4)"},   // C-130 运输机·小队（4人）
     {0x13EDEC4E7ADBF4F4ull,L"Toggle High-Power Shield"},   // 切换高功率护盾
+    {0x14197ADC84DF6700ull,L"Weapons & Look"},   // 武器与外观
     {0x1443B7EA45A4B86Cull,L"Armored Gamma (Large)"},   // 重装侵略生物γ（大）
     {0x1473370EB70A51C6ull,L"Deployment timed out. Support points refunded."},   // 支援安排超时，已取消并退还支援点数
     {0x14AABE490A59C5E2ull,L"4.1 Giant Ant GIANTANT04SBMP02"},   // 4.1 巨蚁 GIANTANT04SBMP02
@@ -114,10 +118,10 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x166987E8922FAE8Aull,L"Flying Giant Bee"},   // 巨蜂（飞）
     {0x1670A83B81F1AC9Full,L"Enable crew piloting and boarding for air transport"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"Your \"%ls\" mission pack has %d missions with missing assets (mission %d and others), and the host can pick those missions.\n\nPlease complete the assets and rerun the installer (EDF4.1 packs need EDF4.1 or the EDF4.1 asset pack)."},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
-    {0x174D4E5B4F7C6D3Dull,L"Default"},   // 原版
     {0x1786DB03C1A5FB70ull,L"Emperor moth - heavy scales"},   // 皇蛾 · 重型撒粉
     {0x179D88D1B9CDF1B1ull,L"Aircraft assets missing. Install the model pack and rerun the installer."},   // 这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装
     {0x17AF338B5EED4D18ull,L"Support sync paused. Restart the mission to request more."},   // 联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫
+    {0x17C7727DCD024AA8ull,L"On / Off"},   // 开关
     {0x184B9B95CAB68771ull,L"Brute 410 Sea Rescue"},   // Brute 410 海上救援型
     {0x18D3965B50C78E2Aull,L"Stock"},   // 原装
     {0x18EB5594498D3DFAull,L"Loadout"},   // 装配
@@ -179,6 +183,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x24F48454244301C0ull,L"Kraken CCSS"},   // 海怪克拉肯 CCSS（飞）
     {0x2542961BAAAE7A9Eull,L"More than 12 soldiers"},   // 超过 12 人
     {0x2565D675E6E05C1Bull,L"Double Arm Smash"},   // 双臂重击
+    {0x258C722A84EEB0ACull,L"Change"},   // 改关系
     {0x25C8FBE02A9E6C16ull,L"Dive"},   // 俯冲
     {0x26007E38369ED531ull,L"Attack Jet (Parked)"},   // 对地攻击机·停放
     {0x262F605C9BD16D6Dull,L"Out of memory"},   // 内存不足
@@ -195,6 +200,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x28421875C792E97Cull,L"4.1 Giant Ant GIANTANT04"},   // 4.1 巨蚁 GIANTANT04
     {0x28E560300C1D59EDull,L"Medium Cannon: Disable"},   // 停用中型炮
     {0x2923200A04321BE3ull,L"Transport plane assets missing. Rerun the installer."},   // 运输机资源未安装：请用安装器重新安装
+    {0x298C587E0BB52353ull,L"Remove soldier %d?"},   // 移除 %d 号士兵？
     {0x299ED555F308005Cull,L"Helicarrier·Follow"},   // Helicarrier 空中航母·跟随
     {0x29AC8E683DA3D5BDull,L"X-Morph Missile Support Vehicle"},   // X-Morph 移动导弹支援车
     {0x2A2F26516F5E177Cull,L"Yellow Tadpole"},   // 蝌蚪（黄，飞）
@@ -221,11 +227,11 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x31022F8E8B3A625Aull,L"APC·Crewed"},   // 装甲运兵车·有人
     {0x310C4123A749F281ull,L"Vehicle expired or lacks a network ID. Select again."},   // 要上的载具已失效或没有联机身份，请重新选择
     {0x311C6B6F72DC78C7ull,L"This room runs an older All Forces (room protocol %lld); this copy uses room protocol %lld.\n\nOnline play requires everyone in the room to run the same version of All Forces, so older versions cannot join. Ask the host to update to the same version as yours, then join again."},   // 这个房间是旧版本的全军出击（房间协议 %lld），本机是房间协议 %lld。\n\n联机要求房间内所有人使用同一版本的全...
+    {0x3286D0E28AC65AE3ull,L"Ground Vehicle"},   // 地面载具
     {0x32BD454761B2EEBFull,L"The table has %u rows but the game can track only %u weapons%ls. Exceeding this limit can cause crashes or corrupt saves.\n\nRerun the installer, or send the WEAPONREC lines from EDF6VehicleCrew.log to the author."},   // 武器表有 %u 行，但游戏只能记录 %u 把武器的拥有状态%ls。超出的武器会写坏内存，可能导致闪退或存档损坏。\n\n...
     {0x32C95F247008A811ull,L"Last generation incomplete. Generate again."},   // 上次生成没有完成，请重新生成
     {0x330413214DF26ECAull,L"Forward runway"},   // 前线机场跑道
     {0x330435354BD5DBF2ull,L"Golden Alpha"},   // 金色侵略生物α
-    {0x3339535C10E6D127ull,L"Crew"},   // 乘员
     {0x3490ACD083A9BC2Dull,L"Fire Cannon"},   // 炮口射击
     {0x34D6468614BD43F8ull,L"Remove"},   // 移出
     {0x34E38EEE86491702ull,L"Colonist Captain (Shotgun)"},   // 异星殖民者（霰弹·队长）
@@ -236,6 +242,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x3622B221F74EC5F6ull,L"EDF5 DLC Fortress E510"},   // EDF5 DLC 要塞 E510_DLC_FORTRESS
     {0x363668D16B948300ull,L"Arsenal Bird M101 Drone (Sortie)"},   // 武库鸟·M101 无人机（支援呼叫·出击）
     {0x3658BE087A97F50Eull,L"Request queued for host confirmation"},   // 本机支援请求已排队，等待开房者确认
+    {0x36E27D86167B5EC3ull,L"Remove"},   // 移除
     {0x37455E39A8412859ull,L"Extinction Cannon: Native Charge and Fire"},   // 灭绝炮：原生蓄力与发射
     {0x3760489F327876E1ull,L"Cyclops (Fists)"},   // 独眼巨人（拳）
     {0x376203E615C77E29ull,L"Chat"},   // 聊天
@@ -258,6 +265,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x3AEA76F229A7E250ull,L"AIM-9X Short-Range AAM"},   // AIM-9X 近程空空导弹
     {0x3B009E0B43CE3A9Aull,L"4.1 Nereid Helicopter VEHICLE302_HELI"},   // 4.1 直升机 Nereid VEHICLE302_HELI
     {0x3B1AF0D1B1AD1E20ull,L"Warp Away (End Control)"},   // 跃迁撤离（结束操控）
+    {0x3BB98796F5CB2B17ull,L"Copy"},   // 复制
     {0x3BE639269893F9F5ull,L"Squad only. Use SupportPreset_ for its colors."},   // 该单位没有乘员，只有小队（颜色用 SupportPreset_）
     {0x3D336483B38C9B24ull,L"Room data full. Preset copied to clipboard."},   // 房间属性空间不够，没有发给房间（剪贴板里有）
     {0x3DBFABF32840B41Cull,L"Unknown unit"},   // 未知编队
@@ -362,7 +370,6 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x556D24AB70924040ull,L"Configure"},   // 配置
     {0x55A8B3C553F53B9Eull,L"Crew colors: RRGGBB or RRGGBB:RRGGBB (X = stock): "},   // 乘员颜色应为 RRGGBB 或 RRGGBB:RRGGBB（X = 原色）：
     {0x55BC6D7D5BC57C07ull,L"My Ground Vehicle"},   // 我召唤的·地面载具
-    {0x562E32E146738401ull,L"Paste room code"},   // 粘贴房间码加入
     {0x5657E5F4C3C2DE22ull,L"Super Android"},   // 超级机械生命体
     {0x5671AC31D9FC8EB7ull,L"Roar 2"},   // 咆哮二
     {0x56C5A32EEDFEC0B2ull,L"Cannot verify \"%ls\"."},   // 无法核对「%ls」。
@@ -381,6 +388,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x5A9E9B4829933853ull,L"Railgun Emplacement"},   // 电磁炮炮台
     {0x5AB0DF90D91FD937ull,L"Two-Handed Slam"},   // 双手重砸
     {0x5AB681050DB03C0Cull,L"4.1 Quadruped Fortress ALIEN4LEGTANK301"},   // 4.1 四足步行要塞 ALIEN4LEGTANK301
+    {0x5ABA71A183B62C05ull,L"Rules"},   // 规则
     {0x5B534BF12CE2E86Dull,L"Aggressor Alpha (Red)"},   // 侵略生物α（红）
     {0x5B56A5D355FA3C5Aull,L"All Forces: Weapon Tracking Recovery Failed"},   // 全军出击：武器记录补丁回滚失败
     {0x5B864BB82301E137ull,L"Centipede - place several to link"},   // 百足龙虫 · 连放合体
@@ -415,6 +423,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x62971C3E4D77246Cull,L"Send"},   // 发送
     {0x62A57F51759CBA9Cull,L"Roll Left"},   // 左侧翻滚
     {0x62C10AE26727FA72ull,L"Order sent. Waiting for host response."},   // 已请求开房者执行，等待真实指挥结果
+    {0x630A8221B89C5B00ull,L"Support Crew Colours"},   // 支援乘员配色
     {0x632527FDE2BC23F4ull,L"Rapid Cannon: Charge and Sustained Sweep"},   // 速射炮：蓄力与持续扫射
     {0x632C742717C0BD44ull,L"Air Superiority Fighter"},   // 制空战斗机
     {0x6345A4AD7FB6C0FBull,L"Dismount before taking control"},   // 请先下车：只有步行时才能操控敌方单位
@@ -429,7 +438,6 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x65B74D4E43B71023ull,L"Leg %u Gun %u: Resume Auto"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"Motorbike 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"Soldier assets not loaded for this mission"},   // 本关尚未预载支援士兵
-    {0x669EB2545C27591Eull,L"Clear"},   // 清空
     {0x6760EAB91CA4836Full,L"Rescue APC 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"Generator missing. Rerun the installer."},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"Another generator is running"},   // 另一个生成器正在运行
@@ -493,7 +501,6 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x74A2B7E212E4E9F8ull,L"Andryusha Incendiary Rocket Launcher"},   // 安德柳沙燃烧子母火箭炮车
     {0x74AC5F76794B65A6ull,L"4.1 Transforming Robot UFOROBO401"},   // 4.1 UFO 机器人（飞船 / 机器人形态） UFOROBO401
     {0x758A25604D789592ull,L"Rifle"},   // 步枪
-    {0x75EB293752F55497ull,L"AF v%d · %ls%ls"},   // 协议 AF v%d · %ls%ls
     {0x7656568D0BC59E72ull,L"Target Command"},   // 目标指令
     {0x7658FBE3A7771B97ull,L"Heavy Mech 407 (Prototype)"},   // 大型机甲 407（原型）
     {0x7660C042E3670099ull,L"Doll Drone Carrier·Follow"},   // Helicarrier 空中航母（人偶无人机型）·跟随
@@ -539,6 +546,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x7F66F7F0287A8C84ull,L"Kruul GG"},   // 库鲁鲁 GG
     {0x7FF097D436B5A201ull,L"4.1 Ant Nest ANTHILL301UGMP02"},   // 4.1 蚁巢 ANTHILL301UGMP02
     {0x80168F0DD7DFD5CEull,L"4.1 Tank VEHICLE301_TANK_DCZERO"},   // 4.1 坦克 VEHICLE301_TANK_DCZERO
+    {0x801A40D43B4BD522ull,L"Unit played"},   // 扮演的单位
     {0x8033B29086CE5394ull,L"%ls,%ls,%ls (exactly three required)"},   // %ls,%ls,%ls（需正好三个）
     {0x80699383BCCA73A8ull,L"Ranger·Rifle"},   // 突击兵·步枪
     {0x80777FC4E998F632ull,L"Attack target expired or lacks a network ID. Mark again."},   // 攻击目标已失效或没有联机身份，请重新标记
@@ -565,11 +573,11 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x85E2AD3B98C661E0ull,L"Copy Invite Code"},   // 复制邀请码
     {0x85F2D3EB517E48CCull,L"Medium Cannon: Toggle Beam Attack"},   // 切换中型炮束流攻击
     {0x8618EC9516DAD7CFull,L"Class has no paint or backpack: "},   // 该兵种没有涂装与背包：
-    {0x86334D7343A731EDull,L"Delete"},   // 删除
     {0x866965653654C09Eull,L"A player failed to spawn the unit. Spawn rolled back."},   // 成员生成失败，本次生成已回滚
     {0x866FDA7BC7B6D49Bull,L"Cosmonaut (Assault)"},   // 异星航天员（突击）
     {0x86A718BCF91CBCD4ull,L"Elite Blue Type 3 Drone"},   // 高阶第３类无人机（蓝，飞）
     {0x87CDEC503FA41EB7ull,L"Dreadnought Turret (Short Barrel)"},   // 无畏舰副炮炮台·短管
+    {0x87CE1E4E264296E3ull,L"Mech"},   // 机甲
     {0x87DC8F2F853C2C71ull,L"The mission map is not available now"},   // 现在打不开任务地图
     {0x880024EA6FE7781Bull,L"Cluster Rockets"},   // 子母火箭
     {0x8800BCC7DBF5FFB1ull,L"At the forward base. Advance to the central plains!"},   // 已部署至前线集结地：向中央平原推进！
@@ -577,6 +585,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x880F1BE0D5D26237ull,L"Room settings"},   // 房间设置
     {0x8828CB6B4B5CCF5Bull,L"Import failed: %ls"},   // 导入失败：%ls
     {0x8843B9EB5A730351ull,L"4.1 Balam VEHICLE501_FORTRESSROBO"},   // 4.1 巨型机甲 Balam VEHICLE501_FORTRESSROBO
+    {0x8896F2C975A406C4ull,L"Depth Crawler"},   // 深渊爬行战车
     {0x88FFCDA05368208Cull,L"Mother Monster (Queen Ant)"},   // 母体（女王巨蚁）
     {0x891C31C7FA943F26ull,L"A player lacks %ls. Using stock equipment. Run installer menu 7 after exiting."},   // 房间里有人还没有 %ls：本次按原版出动；对方退出游戏后运行安装器菜单 7 即可自动生成
     {0x8948C0BA6D0C13E8ull,L"OK"},   // 确定
@@ -591,6 +600,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x8C1CB10506D40485ull,L"Only the host can choose the mission"},   // 只有开房者可以选任务
     {0x8CA269F48846EA6Full,L"Legacy Mech 608 (NPC Long Cannon)"},   // 旧型机甲 608 长炮（NPC 型）
     {0x8CB5CBED9B79AA83ull,L"Invalid right arm: "},   // 右臂装不了：
+    {0x8CF24C6249A859C3ull,L"Remove %ls from the room?"},   // 把「%ls」移出房间？
     {0x8D43A1165F89AF49ull,L"Single Shot"},   // 单次发射
     {0x8D55CBA59C91CB98ull,L"Colonist Captain (Laser)"},   // 异星殖民者（激光·队长）
     {0x8DB98D9FA7F1F0BFull,L"Water: Breach"},   // 水中：跃出水面
@@ -619,6 +629,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x90F10CA74C00E8F4ull,L"No valid player ID for this mission"},   // 当前玩家缺少有效的本关联机身份
     {0x911877D0C150518Full,L"Weapon table still loading. Try again shortly."},   // 武器表还没载入，稍后再导入
     {0x9119B736EF293D1Full,L"Underground support is infantry by drill transport. Air Raiders can request the drill tank."},   // 地下只能呼叫步兵支援（由钻地坦克运送）；钻地战车请用空袭兵的载具请求呼叫
+    {0x912BC0F53044CA92ull,L"Edit"},   // 编辑
     {0x9148F8B4A3530553ull,L"C-130 Gunship·Follow"},   // C-130 炮艇机·跟随
     {0x91616FC2BF91139Dull,L"Weapon tracking could not be installed or fully restored. Exit without saving and send EDF6VehicleCrew.log to the author."},   // 扩展武器记录的补丁写入失败，而且没能完全撤回。请不要存档，立即退出游戏，并把 EDF6VehicleCrew.log 发...
     {0x917BA6896103A9B1ull,L"Soldier creation unavailable"},   // 士兵创建接口不可用
@@ -672,6 +683,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0x9D2D59130FBE23A4ull,L"Warp In (Style 2)"},   // 跃迁再现（原版样式二）
     {0x9D81F94D0095CDC8ull,L"Proteus 614 (NPC Flamer)"},   // 机甲 Proteus 614 火焰（NPC 型）
     {0x9D9D8432B5001479ull,L"4.1 Hector HECTOR301GG"},   // 4.1 赫克托 HECTOR301GG
+    {0x9DA8A33B1BC9CDC5ull,L"Type"},   // 输入
     {0x9DAB1C32B50BA11Dull,L"4.1 Hector HECTOR301GC"},   // 4.1 赫克托 HECTOR301GC
     {0x9DBC1A32B51A10EAull,L"4.1 Hector HECTOR301GL"},   // 4.1 赫克托 HECTOR301GL
     {0x9DBC3CAFF2ECDB71ull,L"Fencer (Pile Driver)"},   // 剑兵（打桩）
@@ -754,6 +766,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xAE05FD536FB42346ull,L"Forward base repairs and resupply complete."},   // 前线 FARP 补给与维修完成！
     {0xAE2A31D0EF1CAFCDull,L"Spiked Roll 2"},   // 刺弹翻滚二
     {0xAE505FEDF6B8EC68ull,L"No entries to save"},   // 没有要保存的项
+    {0xAE554551564318EEull,L"Delete preset \"%ls\"?"},   // 删除方案「%ls」？
     {0xAEEFE7FC3FB010DDull,L"Forward base: repairing and resupplying... %.0f%%"},   // 前线 FARP 维修与补给中... %.0f%%
     {0xAF1376A097DA2259ull,L"Meteor Strike"},   // 陨石攻击
     {0xAFAFDA533F69670Eull,L"Sent to teammates. Clipboard busy."},   // 已发给房间里的队友（剪贴板被占用，没复制成）
@@ -772,7 +785,6 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xB3560E28AF831270ull,L"Outpost Base"},   // 前哨基地
     {0xB3727ABCAD7D054Dull,L"Online features unavailable: this machine's EDF6Coop is too old or its extension channel is off (EDF6Coop 2.11.0 or newer needed)"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"Ignore unknown units"},   // 忽略这些未知单位
-    {0xB44C628031C1A83Full,L"Confirm Remove"},   // 确认移出
     {0xB45C9DDD11A33720ull,L"Prism butterfly - enrages when hurt"},   // 幻蝶 · 受伤激怒
     {0xB48BF66B80D60601ull,L"Fire Onboard Weapon"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"Unfinished support deployment canceled"},   // 支援部署取消，已撤销未完成的部署
@@ -780,6 +792,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xB5053AD790B3CF26ull,L"Rocket"},   // 火箭
     {0xB562D93806E57AC2ull,L"Gunner"},   // 炮舰炮手
     {0xB5C5FD6B15D31E85ull,L"Distress call received. Rescue helicopter en route!"},   // 收到飞行员求救：搜救直升机已起飞！
+    {0xB5C70438D48EA92Eull,L"Support Ground Vehicles"},   // 支援地面载具
     {0xB66D39D791E57679ull,L"Fireball"},   // 火球
     {0xB688F9AC86379A3Cull,L"Variant has unverified abilities"},   // 该变种仍有未验证的技能，暂不开放操控
     {0xB6934B8A76EF2A0Dull,L"Infantry Squad"},   // 步兵小队
@@ -885,6 +898,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xC947E1FE2F441A84ull,L"MSN-04 Sazabi"},   // 沙扎比 MSN-04
     {0xC9790E3BBC842C20ull,L"Host declined rescue: conditions or resources unavailable"},   // 开房者拒绝了救援请求：环境、资源或当前部署条件不满足
     {0xC9847A158A032CC1ull,L"Scroll Members"},   // 翻成员
+    {0xC9C5CDD07987AA1Dull,L"Cancel"},   // 取消输入
     {0xCA0BD4D8AB488A20ull,L"Route blocked. Crew proceeding on foot."},   // 支援车辆无法继续前进：乘员就地下车步行前往
     {0xCA9991389D0A6FD8ull,L"Choose unit"},   // 选择出击编队
     {0xCAADB0BB2CA833ECull,L"Fencer (Shotgun)"},   // 剑兵（霰弹）
@@ -898,6 +912,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xCC4A34F183FFBFE6ull,L"Preset Sharing"},   // 方案互传
     {0xCC6757371585B493ull,L"Crawling: Roll Left"},   // 爬行：左翻滚
     {0xCC88E8A5DCFE1D75ull,L"Unbind"},   // 取消绑定
+    {0xCC9F77C6B3B2F453ull,L"Next suggestion"},   // 换候选名
     {0xCCD6AF6A3F739A96ull,L"Hydra 70 Rocket Pod"},   // Hydra 70 火箭巢
     {0xCD05B176A762E293ull,L"Arm Cannon Volley"},   // 臂炮齐射
     {0xCD5BD04D69204A0Cull,L"%d selected"},   // %d 人已选
@@ -939,6 +954,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xD7ABED065D5C79D4ull,L"First tank item must be HE or AP"},   // 坦克的第一项是主炮 HE 或 AP
     {0xD7BCD55788DD3CC2ull,L"4.1 Hector HECTOR401SG"},   // 4.1 赫克托 HECTOR401SG
     {0xD7CA6D5788E8C966ull,L"4.1 Hector HECTOR401SC"},   // 4.1 赫克托 HECTOR401SC
+    {0xD7CC81CFB220D9DAull,L"My Vehicles"},   // 我召唤的载具
     {0xD8235EE628E694EEull,L"Support vehicle parachuting in with crew aboard"},   // 支援载具正在伞降，机组已在车内
     {0xD871FC265C086167ull,L"Invalid right shoulder: "},   // 右肩装不了：
     {0xD875304A74748A9Cull,L"Leg %u Gun %u: Aim and Fire"},   // 腿 %u 炮位 %u：准星射击
@@ -971,6 +987,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xDDBB64CA62522E24ull,L"[F8] Transfer to forward airfield   |   [F7] Call rescue helicopter"},   // [F8] 从前线 FARP 转运回前线机场   |   [F7] 呼叫搜救直升机
     {0xDE0672F45B4166FAull,L"4.1 Giant Spider NEPHILA02L"},   // 4.1 巨型蜘蛛 NEPHILA02L
     {0xDE7E27A374CDA2C0ull,L"Copy / Paste code"},   // 复制 / 粘贴房间码
+    {0xDE90F7EF91EC4C29ull,L"Expand"},   // 展开
     {0xDE966284B628DCC4ull,L"Mech Truck 607 (NPC)"},   // 机器人卡车 607（NPC 型）
     {0xDEA3B8AD9B465421ull,L"Tail Sweep"},   // 甩尾
     {0xDEE3A79B083CD269ull,L"Crawling: Slide"},   // 爬行：滑铲
@@ -997,6 +1014,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xE27DD676DB9670D7ull,L"Wing Diver (Laser)"},   // 飞翼潜行兵（激光）
     {0xE2B03BFE2DCBD985ull,L"Unit disabled in EDF6VehicleCrew.ini (SupportDisabled)"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled）
     {0xE2F858B7D3DFCB45ull,L"Options"},   // 选项
+    {0xE338458677D5ADC7ull,L"Add"},   // 添加
     {0xE3428CC70F407964ull,L"Max %d"},   // 最多 %d
     {0xE36B3E22F0F219DDull,L"J-16 Multirole Fighter"},   // 歼-16 多用途战斗机
     {0xE38857EC3106CA17ull,L"The Ring"},   // 圆环（飞）
@@ -1018,6 +1036,7 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xE8EB5B78BB607336ull,L"Launch Bay %d: Summon Mission-Configured Enemies"},   // 发进舱 %d：召唤任务配置的敌人
     {0xE8F92B2AD18723BFull,L"Unit disabled in SupportDisabled (installer menu 7)"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled / 安装器菜单 7）
     {0xE900DE9E77792BACull,L"Fly Right"},   // 向右飞步
+    {0xE984C3949AF76F5Full,L"Reset \"%ls\" to default?"},   // 「%ls」恢复默认？
     {0xEA4ED4AC7E26196Eull,L"Armored Kraken BB"},   // 装甲克拉肯 BB（飞）
     {0xEA75B6E7790A434Dull,L"Local player character required"},   // 需要当前本地玩家角色
     {0xEAAC6AA5370115F9ull,L"Barga Cannon 605"},   // 巴尔加炮 605
@@ -1112,11 +1131,14 @@ inline constexpr Entry kPack_en[]={   // en: 1111
     {0xFEB35F065D212327ull,L"All players registered. Native sync active."},   // 全员已创建并登记，已启用原生联机同步
     {0xFEC61EF32C8D3703ull,L"Special 7"},   // 特殊动作七
     {0xFEC91CF32C8F6974ull,L"Special 1"},   // 特殊动作一
+    {0xFEE54385B9AC67DDull,L"Adjust"},   // 调整
     {0xFEE81EF32CAA1D69ull,L"Special 3"},   // 特殊动作三
+    {0xFF59EC8AC4D6E105ull,L"Could not save, price unchanged"},   // 没写进配置文件，价格没变
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
+    {0xFFC35BDEA71D655Dull,L"Support Aircraft"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1133
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1141,7 +1163,9 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x055198426E8EB26Cull,L"踏步右劈"},   // 踏步右劈
     {0x0562EDEAFEB9FE62ull,L"房間的任務包是「%ls」。本機裝了它，但它有 %d 關缺資源，而鎖住這些關的選關鉤子沒有裝上（日誌 HOOK ported missions=0），所以不能使用這個任務包。\n\n請把日誌發給作者。"},   // 房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上（日志 HOOK porte...
     {0x058A0EC6688FE829ull,L"躍擊"},   // 跃击
+    {0x059A2E8F460FE783ull,L"清空搜尋"},   // 清空搜索
     {0x05E19B40DED97B51ull,L"異星航天員（隊長）"},   // 异星航天员（队长）
+    {0x05E71AF0BC702C2Cull,L"移除掛架 %d？"},   // 移除挂架 %d？
     {0x0651FDF013DA5F71ull,L"庫魯魯隊長 GGSS"},   // 库鲁鲁队长 GGSS
     {0x06746AD114AC881Cull,L"側步迴避"},   // 侧步回避
     {0x068F91F0C9EC79E8ull,L"原生物件或輸入版本不匹配"},   // 原生对象或输入版本不匹配
@@ -1203,6 +1227,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x11AB24250FCF77B2ull,L"雙腳踐踏"},   // 双脚践踏
     {0x11F1F9B98D583059ull,L"已發起踢出請求"},   // 已发起踢出请求
     {0x11F79B18E5C03452ull,L"直升機 506 Eros"},   // 直升机 506 Eros
+    {0x121923E8FF8EB3ACull,L"收起"},   // 收起
     {0x122FABBB87B65E71ull,L"房間裡沒有新的分享"},   // 房间里没有新的分享
     {0x1240176518510E5Aull,L"APFSDS 穿甲彈"},   // APFSDS 穿甲弹
     {0x1341E00CAA13B753ull,L"（支援配置有誤：%ls）"},   // （支援配置有误：%ls）
@@ -1212,6 +1237,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x13BF7204B3E09E05ull,L"這個方案編不成分享碼"},   // 这个方案编不成分享码
     {0x13CEC0125C925C91ull,L"C-130 運輸機·小隊（4人）"},   // C-130 运输机·小队（4人）
     {0x13EDEC4E7ADBF4F4ull,L"切換高功率護盾"},   // 切换高功率护盾
+    {0x14197ADC84DF6700ull,L"武器與外觀"},   // 武器与外观
     {0x1443B7EA45A4B86Cull,L"重灌侵略生物γ（大）"},   // 重装侵略生物γ（大）
     {0x1473370EB70A51C6ull,L"支援安排超時，已取消並退還支援點數"},   // 支援安排超时，已取消并退还支援点数
     {0x14AABE490A59C5E2ull,L"4.1 巨蟻 GIANTANT04SBMP02"},   // 4.1 巨蚁 GIANTANT04SBMP02
@@ -1227,10 +1253,10 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x166987E8922FAE8Aull,L"巨蜂（飛）"},   // 巨蜂（飞）
     {0x1670A83B81F1AC9Full,L"真實機組駕駛或登乘功能未啟用，無法空運"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"本機的「%ls」任務包有 %d 關缺資源（第 %d 關等），開房者可以選這些關。\n\n請補齊資源後重新執行安裝器（EDF4.1 的任務包需要 EDF4.1 或 EDF4.1 素材包）。"},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
-    {0x174D4E5B4F7C6D3Dull,L"原版"},   // 原版
     {0x1786DB03C1A5FB70ull,L"皇蛾 · 重型撒粉"},   // 皇蛾 · 重型撒粉
     {0x179D88D1B9CDF1B1ull,L"這架支援飛機的資源未安裝（模型包缺失？）：請裝好模型包後用安裝器重新安裝"},   // 这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装
     {0x17AF338B5EED4D18ull,L"聯機參與者同步已暫停，現有支援保留；重新開始關卡後可再呼叫"},   // 联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫
+    {0x17C7727DCD024AA8ull,L"開關"},   // 开关
     {0x184B9B95CAB68771ull,L"Brute 410 海上救援型"},   // Brute 410 海上救援型
     {0x18D3965B50C78E2Aull,L"原裝"},   // 原装
     {0x18EB5594498D3DFAull,L"裝配"},   // 装配
@@ -1292,6 +1318,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x24F48454244301C0ull,L"海怪克拉肯 CCSS（飛）"},   // 海怪克拉肯 CCSS（飞）
     {0x2542961BAAAE7A9Eull,L"超過 12 人"},   // 超过 12 人
     {0x2565D675E6E05C1Bull,L"雙臂重擊"},   // 双臂重击
+    {0x258C722A84EEB0ACull,L"改關係"},   // 改关系
     {0x25C8FBE02A9E6C16ull,L"俯衝"},   // 俯冲
     {0x26007E38369ED531ull,L"對地攻擊機·停放"},   // 对地攻击机·停放
     {0x262F605C9BD16D6Dull,L"記憶體不足"},   // 内存不足
@@ -1308,6 +1335,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x28421875C792E97Cull,L"4.1 巨蟻 GIANTANT04"},   // 4.1 巨蚁 GIANTANT04
     {0x28E560300C1D59EDull,L"停用中型炮"},   // 停用中型炮
     {0x2923200A04321BE3ull,L"運輸機資源未安裝：請用安裝器重新安裝"},   // 运输机资源未安装：请用安装器重新安装
+    {0x298C587E0BB52353ull,L"移除 %d 號士兵？"},   // 移除 %d 号士兵？
     {0x299ED555F308005Cull,L"Helicarrier 空中航母·跟隨"},   // Helicarrier 空中航母·跟随
     {0x29AC8E683DA3D5BDull,L"X-Morph 移動導彈支援車"},   // X-Morph 移动导弹支援车
     {0x2A2F26516F5E177Cull,L"蝌蚪（黃，飛）"},   // 蝌蚪（黄，飞）
@@ -1334,11 +1362,11 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x31022F8E8B3A625Aull,L"裝甲運兵車·有人"},   // 装甲运兵车·有人
     {0x310C4123A749F281ull,L"要上的載具已失效或沒有聯機身份，請重新選擇"},   // 要上的载具已失效或没有联机身份，请重新选择
     {0x311C6B6F72DC78C7ull,L"這個房間是舊版本的全軍出擊（房間協議 %lld），本機是房間協議 %lld。\n\n聯機要求房間內所有人使用同一版本的全軍出擊，舊版本不能進房。請讓開房者更新到與本機相同的版本後再加入。"},   // 这个房间是旧版本的全军出击（房间协议 %lld），本机是房间协议 %lld。\n\n联机要求房间内所有人使用同一版本的全...
+    {0x3286D0E28AC65AE3ull,L"地面載具"},   // 地面载具
     {0x32BD454761B2EEBFull,L"武器表有 %u 行，但遊戲只能記錄 %u 把武器的擁有狀態%ls。超出的武器會寫壞記憶體，可能導致閃退或存檔損壞。\n\n請重新執行安裝器，或把日誌（EDF6VehicleCrew.log 裡 WEAPONREC 開頭的行）發給作者。"},   // 武器表有 %u 行，但游戏只能记录 %u 把武器的拥有状态%ls。超出的武器会写坏内存，可能导致闪退或存档损坏。\n\n...
     {0x32C95F247008A811ull,L"上次生成沒有完成，請重新生成"},   // 上次生成没有完成，请重新生成
     {0x330413214DF26ECAull,L"前線機場跑道"},   // 前线机场跑道
     {0x330435354BD5DBF2ull,L"金色侵略生物α"},   // 金色侵略生物α
-    {0x3339535C10E6D127ull,L"乘員"},   // 乘员
     {0x3490ACD083A9BC2Dull,L"炮口射擊"},   // 炮口射击
     {0x34D6468614BD43F8ull,L"移出"},   // 移出
     {0x34E38EEE86491702ull,L"異星殖民者（霰彈·隊長）"},   // 异星殖民者（霰弹·队长）
@@ -1349,6 +1377,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x3622B221F74EC5F6ull,L"EDF5 DLC 要塞 E510_DLC_FORTRESS"},   // EDF5 DLC 要塞 E510_DLC_FORTRESS
     {0x363668D16B948300ull,L"武庫鳥·M101 無人機（支援呼叫·出擊）"},   // 武库鸟·M101 无人机（支援呼叫·出击）
     {0x3658BE087A97F50Eull,L"本機支援請求已排隊，等待開房者確認"},   // 本机支援请求已排队，等待开房者确认
+    {0x36E27D86167B5EC3ull,L"移除"},   // 移除
     {0x37455E39A8412859ull,L"滅絕炮：原生蓄力與發射"},   // 灭绝炮：原生蓄力与发射
     {0x3760489F327876E1ull,L"獨眼巨人（拳）"},   // 独眼巨人（拳）
     {0x376203E615C77E29ull,L"聊天"},   // 聊天
@@ -1371,6 +1400,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x3AEA76F229A7E250ull,L"AIM-9X 近程空空導彈"},   // AIM-9X 近程空空导弹
     {0x3B009E0B43CE3A9Aull,L"4.1 直升機 Nereid VEHICLE302_HELI"},   // 4.1 直升机 Nereid VEHICLE302_HELI
     {0x3B1AF0D1B1AD1E20ull,L"躍遷撤離（結束操控）"},   // 跃迁撤离（结束操控）
+    {0x3BB98796F5CB2B17ull,L"複製"},   // 复制
     {0x3BE639269893F9F5ull,L"該單位沒有乘員，只有小隊（顏色用 SupportPreset_）"},   // 该单位没有乘员，只有小队（颜色用 SupportPreset_）
     {0x3D336483B38C9B24ull,L"房間屬性空間不夠，沒有發給房間（剪貼簿裡有）"},   // 房间属性空间不够，没有发给房间（剪贴板里有）
     {0x3DBFABF32840B41Cull,L"未知編隊"},   // 未知编队
@@ -1475,7 +1505,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x556D24AB70924040ull,L"配置"},   // 配置
     {0x55A8B3C553F53B9Eull,L"乘員顏色應為 RRGGBB 或 RRGGBB:RRGGBB（X = 原色）："},   // 乘员颜色应为 RRGGBB 或 RRGGBB:RRGGBB（X = 原色）：
     {0x55BC6D7D5BC57C07ull,L"我召喚的·地面載具"},   // 我召唤的·地面载具
-    {0x562E32E146738401ull,L"貼上房間碼加入"},   // 粘贴房间码加入
     {0x5657E5F4C3C2DE22ull,L"超級機械生命體"},   // 超级机械生命体
     {0x5671AC31D9FC8EB7ull,L"咆哮二"},   // 咆哮二
     {0x56C5A32EEDFEC0B2ull,L"無法核對「%ls」。"},   // 无法核对「%ls」。
@@ -1494,6 +1523,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x5A9E9B4829933853ull,L"電磁炮炮臺"},   // 电磁炮炮台
     {0x5AB0DF90D91FD937ull,L"雙手重砸"},   // 双手重砸
     {0x5AB681050DB03C0Cull,L"4.1 四足步行要塞 ALIEN4LEGTANK301"},   // 4.1 四足步行要塞 ALIEN4LEGTANK301
+    {0x5ABA71A183B62C05ull,L"規則"},   // 规则
     {0x5B534BF12CE2E86Dull,L"侵略生物α（紅）"},   // 侵略生物α（红）
     {0x5B56A5D355FA3C5Aull,L"全軍出擊：武器記錄補丁回滾失敗"},   // 全军出击：武器记录补丁回滚失败
     {0x5B864BB82301E137ull,L"百足龍蟲 · 連放合體"},   // 百足龙虫 · 连放合体
@@ -1528,6 +1558,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x62971C3E4D77246Cull,L"傳送"},   // 发送
     {0x62A57F51759CBA9Cull,L"左側翻滾"},   // 左侧翻滚
     {0x62C10AE26727FA72ull,L"已請求開房者執行，等待真實指揮結果"},   // 已请求开房者执行，等待真实指挥结果
+    {0x630A8221B89C5B00ull,L"支援乘員配色"},   // 支援乘员配色
     {0x632527FDE2BC23F4ull,L"速射炮：蓄力與持續掃射"},   // 速射炮：蓄力与持续扫射
     {0x632C742717C0BD44ull,L"制空戰鬥機"},   // 制空战斗机
     {0x6345A4AD7FB6C0FBull,L"請先下車：只有步行時才能操控敵方單位"},   // 请先下车：只有步行时才能操控敌方单位
@@ -1542,7 +1573,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x65B74D4E43B71023ull,L"腿 %u 炮位 %u：恢復自動"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"摩托 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"本關尚未預載支援士兵"},   // 本关尚未预载支援士兵
-    {0x669EB2545C27591Eull,L"清空"},   // 清空
     {0x6760EAB91CA4836Full,L"救援裝甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"找不到生成器（請用安裝器重新安裝）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"另一個生成器正在執行"},   // 另一个生成器正在运行
@@ -1606,7 +1636,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x74A2B7E212E4E9F8ull,L"安德柳沙燃燒子母火箭炮車"},   // 安德柳沙燃烧子母火箭炮车
     {0x74AC5F76794B65A6ull,L"4.1 UFO 機器人（飛船 / 機器人形態） UFOROBO401"},   // 4.1 UFO 机器人（飞船 / 机器人形态） UFOROBO401
     {0x758A25604D789592ull,L"步槍"},   // 步枪
-    {0x75EB293752F55497ull,L"協議 AF v%d · %ls%ls"},   // 协议 AF v%d · %ls%ls
     {0x7656568D0BC59E72ull,L"目標指令"},   // 目标指令
     {0x7658FBE3A7771B97ull,L"大型機甲 407（原型）"},   // 大型机甲 407（原型）
     {0x7660C042E3670099ull,L"Helicarrier 空中航母（人偶無人機型）·跟隨"},   // Helicarrier 空中航母（人偶无人机型）·跟随
@@ -1652,6 +1681,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x7F66F7F0287A8C84ull,L"庫魯魯 GG"},   // 库鲁鲁 GG
     {0x7FF097D436B5A201ull,L"4.1 蟻巢 ANTHILL301UGMP02"},   // 4.1 蚁巢 ANTHILL301UGMP02
     {0x80168F0DD7DFD5CEull,L"4.1 坦克 VEHICLE301_TANK_DCZERO"},   // 4.1 坦克 VEHICLE301_TANK_DCZERO
+    {0x801A40D43B4BD522ull,L"扮演的單位"},   // 扮演的单位
     {0x8033B29086CE5394ull,L"%ls,%ls,%ls（需正好三個）"},   // %ls,%ls,%ls（需正好三个）
     {0x80699383BCCA73A8ull,L"突擊兵·步槍"},   // 突击兵·步枪
     {0x80777FC4E998F632ull,L"攻擊目標已失效或沒有聯機身份，請重新標記"},   // 攻击目标已失效或没有联机身份，请重新标记
@@ -1678,11 +1708,11 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x85E2AD3B98C661E0ull,L"複製邀請碼"},   // 复制邀请码
     {0x85F2D3EB517E48CCull,L"切換中型炮束流攻擊"},   // 切换中型炮束流攻击
     {0x8618EC9516DAD7CFull,L"該兵種沒有塗裝與揹包："},   // 该兵种没有涂装与背包：
-    {0x86334D7343A731EDull,L"刪除"},   // 删除
     {0x866965653654C09Eull,L"成員生成失敗，本次生成已回滾"},   // 成员生成失败，本次生成已回滚
     {0x866FDA7BC7B6D49Bull,L"異星航天員（突擊）"},   // 异星航天员（突击）
     {0x86A718BCF91CBCD4ull,L"高階第３類無人機（藍，飛）"},   // 高阶第３类无人机（蓝，飞）
     {0x87CDEC503FA41EB7ull,L"無畏艦副砲炮臺·短管"},   // 无畏舰副炮炮台·短管
+    {0x87CE1E4E264296E3ull,L"機甲"},   // 机甲
     {0x87DC8F2F853C2C71ull,L"現在打不開任務地圖"},   // 现在打不开任务地图
     {0x880024EA6FE7781Bull,L"子母火箭"},   // 子母火箭
     {0x8800BCC7DBF5FFB1ull,L"已部署至前線集結地：向中央平原推進！"},   // 已部署至前线集结地：向中央平原推进！
@@ -1690,6 +1720,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x880F1BE0D5D26237ull,L"房間設定"},   // 房间设置
     {0x8828CB6B4B5CCF5Bull,L"匯入失敗：%ls"},   // 导入失败：%ls
     {0x8843B9EB5A730351ull,L"4.1 巨型機甲 Balam VEHICLE501_FORTRESSROBO"},   // 4.1 巨型机甲 Balam VEHICLE501_FORTRESSROBO
+    {0x8896F2C975A406C4ull,L"深淵爬行戰車"},   // 深渊爬行战车
     {0x88FFCDA05368208Cull,L"母體（女王巨蟻）"},   // 母体（女王巨蚁）
     {0x891C31C7FA943F26ull,L"房間裡有人還沒有 %ls：本次按原版出動；對方退出遊戲後執行安裝器選單 7 即可自動生成"},   // 房间里有人还没有 %ls：本次按原版出动；对方退出游戏后运行安装器菜单 7 即可自动生成
     {0x8948C0BA6D0C13E8ull,L"確定"},   // 确定
@@ -1704,6 +1735,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x8C1CB10506D40485ull,L"只有開房者可以選任務"},   // 只有开房者可以选任务
     {0x8CA269F48846EA6Full,L"舊型機甲 608 長炮（NPC 型）"},   // 旧型机甲 608 长炮（NPC 型）
     {0x8CB5CBED9B79AA83ull,L"右臂裝不了："},   // 右臂装不了：
+    {0x8CF24C6249A859C3ull,L"把「%ls」移出房間？"},   // 把「%ls」移出房间？
     {0x8D43A1165F89AF49ull,L"單次發射"},   // 单次发射
     {0x8D55CBA59C91CB98ull,L"異星殖民者（鐳射·隊長）"},   // 异星殖民者（激光·队长）
     {0x8DB98D9FA7F1F0BFull,L"水中：躍出水面"},   // 水中：跃出水面
@@ -1732,6 +1764,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x90F10CA74C00E8F4ull,L"當前玩家缺少有效的本關聯機身份"},   // 当前玩家缺少有效的本关联机身份
     {0x911877D0C150518Full,L"武器表還沒載入，稍後再匯入"},   // 武器表还没载入，稍后再导入
     {0x9119B736EF293D1Full,L"地下只能呼叫步兵支援（由鑽地坦克運送）；鑽地戰車請用空襲兵的載具請求呼叫"},   // 地下只能呼叫步兵支援（由钻地坦克运送）；钻地战车请用空袭兵的载具请求呼叫
+    {0x912BC0F53044CA92ull,L"編輯"},   // 编辑
     {0x9148F8B4A3530553ull,L"C-130 炮艇機·跟隨"},   // C-130 炮艇机·跟随
     {0x91616FC2BF91139Dull,L"擴充套件武器記錄的補丁寫入失敗，而且沒能完全撤回。請不要存檔，立即退出遊戲，並把 EDF6VehicleCrew.log 發給作者。"},   // 扩展武器记录的补丁写入失败，而且没能完全撤回。请不要存档，立即退出游戏，并把 EDF6VehicleCrew.log 发...
     {0x917BA6896103A9B1ull,L"士兵建立介面不可用"},   // 士兵创建接口不可用
@@ -1785,6 +1818,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0x9D2D59130FBE23A4ull,L"躍遷再現（原版樣式二）"},   // 跃迁再现（原版样式二）
     {0x9D81F94D0095CDC8ull,L"機甲 Proteus 614 火焰（NPC 型）"},   // 机甲 Proteus 614 火焰（NPC 型）
     {0x9D9D8432B5001479ull,L"4.1 赫克託 HECTOR301GG"},   // 4.1 赫克托 HECTOR301GG
+    {0x9DA8A33B1BC9CDC5ull,L"輸入"},   // 输入
     {0x9DAB1C32B50BA11Dull,L"4.1 赫克託 HECTOR301GC"},   // 4.1 赫克托 HECTOR301GC
     {0x9DBC1A32B51A10EAull,L"4.1 赫克託 HECTOR301GL"},   // 4.1 赫克托 HECTOR301GL
     {0x9DBC3CAFF2ECDB71ull,L"劍兵（打樁）"},   // 剑兵（打桩）
@@ -1867,6 +1901,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xAE05FD536FB42346ull,L"前線 FARP 補給與維修完成！"},   // 前线 FARP 补给与维修完成！
     {0xAE2A31D0EF1CAFCDull,L"刺彈翻滾二"},   // 刺弹翻滚二
     {0xAE505FEDF6B8EC68ull,L"沒有要儲存的項"},   // 没有要保存的项
+    {0xAE554551564318EEull,L"刪除方案「%ls」？"},   // 删除方案「%ls」？
     {0xAEEFE7FC3FB010DDull,L"前線 FARP 維修與補給中... %.0f%%"},   // 前线 FARP 维修与补给中... %.0f%%
     {0xAF1376A097DA2259ull,L"隕石攻擊"},   // 陨石攻击
     {0xAFAFDA533F69670Eull,L"已發給房間裡的隊友（剪貼簿被佔用，沒複製成）"},   // 已发给房间里的队友（剪贴板被占用，没复制成）
@@ -1885,7 +1920,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xB3560E28AF831270ull,L"前哨基地"},   // 前哨基地
     {0xB3727ABCAD7D054Dull,L"連線功能無法使用：本機的 EDF6Coop 過舊或擴充通道未開啟（需要 EDF6Coop 2.11.0 或更新版本）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"忽略這些未知單位"},   // 忽略这些未知单位
-    {0xB44C628031C1A83Full,L"確認移出"},   // 确认移出
     {0xB45C9DDD11A33720ull,L"幻蝶 · 受傷激怒"},   // 幻蝶 · 受伤激怒
     {0xB48BF66B80D60601ull,L"機載武器開火"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"支援部署取消，已撤銷未完成的部署"},   // 支援部署取消，已撤销未完成的部署
@@ -1893,6 +1927,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xB5053AD790B3CF26ull,L"火箭"},   // 火箭
     {0xB562D93806E57AC2ull,L"炮艦炮手"},   // 炮舰炮手
     {0xB5C5FD6B15D31E85ull,L"收到飛行員求救：搜救直升機已起飛！"},   // 收到飞行员求救：搜救直升机已起飞！
+    {0xB5C70438D48EA92Eull,L"支援地面載具"},   // 支援地面载具
     {0xB66D39D791E57679ull,L"火球"},   // 火球
     {0xB688F9AC86379A3Cull,L"該變種仍有未驗證的技能，暫不開放操控"},   // 该变种仍有未验证的技能，暂不开放操控
     {0xB6934B8A76EF2A0Dull,L"步兵小隊"},   // 步兵小队
@@ -1998,6 +2033,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xC947E1FE2F441A84ull,L"沙扎比 MSN-04"},   // 沙扎比 MSN-04
     {0xC9790E3BBC842C20ull,L"開房者拒絕了救援請求：環境、資源或當前部署條件不滿足"},   // 开房者拒绝了救援请求：环境、资源或当前部署条件不满足
     {0xC9847A158A032CC1ull,L"翻成員"},   // 翻成员
+    {0xC9C5CDD07987AA1Dull,L"取消輸入"},   // 取消输入
     {0xCA0BD4D8AB488A20ull,L"支援車輛無法繼續前進：乘員就地下車步行前往"},   // 支援车辆无法继续前进：乘员就地下车步行前往
     {0xCA9991389D0A6FD8ull,L"選擇出擊編隊"},   // 选择出击编队
     {0xCAADB0BB2CA833ECull,L"劍兵（霰彈）"},   // 剑兵（霰弹）
@@ -2011,6 +2047,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xCC4A34F183FFBFE6ull,L"方案互傳"},   // 方案互传
     {0xCC6757371585B493ull,L"爬行：左翻滾"},   // 爬行：左翻滚
     {0xCC88E8A5DCFE1D75ull,L"取消繫結"},   // 取消绑定
+    {0xCC9F77C6B3B2F453ull,L"換候選名"},   // 换候选名
     {0xCCD6AF6A3F739A96ull,L"Hydra 70 火箭巢"},   // Hydra 70 火箭巢
     {0xCD05B176A762E293ull,L"臂炮齊射"},   // 臂炮齐射
     {0xCD5BD04D69204A0Cull,L"%d 人已選"},   // %d 人已选
@@ -2052,6 +2089,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xD7ABED065D5C79D4ull,L"坦克的第一項是主砲 HE 或 AP"},   // 坦克的第一项是主炮 HE 或 AP
     {0xD7BCD55788DD3CC2ull,L"4.1 赫克託 HECTOR401SG"},   // 4.1 赫克托 HECTOR401SG
     {0xD7CA6D5788E8C966ull,L"4.1 赫克託 HECTOR401SC"},   // 4.1 赫克托 HECTOR401SC
+    {0xD7CC81CFB220D9DAull,L"我召喚的載具"},   // 我召唤的载具
     {0xD8235EE628E694EEull,L"支援載具正在傘降，乘員已在車內"},   // 支援载具正在伞降，机组已在车内
     {0xD871FC265C086167ull,L"右肩裝不了："},   // 右肩装不了：
     {0xD875304A74748A9Cull,L"腿 %u 炮位 %u：準星射擊"},   // 腿 %u 炮位 %u：准星射击
@@ -2084,6 +2122,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xDDBB64CA62522E24ull,L"[F8] 從前線 FARP 轉運回前線機場   |   [F7] 呼叫搜救直升機"},   // [F8] 从前线 FARP 转运回前线机场   |   [F7] 呼叫搜救直升机
     {0xDE0672F45B4166FAull,L"4.1 巨型蜘蛛 NEPHILA02L"},   // 4.1 巨型蜘蛛 NEPHILA02L
     {0xDE7E27A374CDA2C0ull,L"複製 / 貼上房間碼"},   // 复制 / 粘贴房间码
+    {0xDE90F7EF91EC4C29ull,L"展開"},   // 展开
     {0xDE966284B628DCC4ull,L"機器人卡車 607（NPC 型）"},   // 机器人卡车 607（NPC 型）
     {0xDEA3B8AD9B465421ull,L"甩尾"},   // 甩尾
     {0xDEE3A79B083CD269ull,L"爬行：滑鏟"},   // 爬行：滑铲
@@ -2110,6 +2149,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xE27DD676DB9670D7ull,L"飛翼潛行兵（鐳射）"},   // 飞翼潜行兵（激光）
     {0xE2B03BFE2DCBD985ull,L"該支援單位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled）"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled）
     {0xE2F858B7D3DFCB45ull,L"選項"},   // 选项
+    {0xE338458677D5ADC7ull,L"新增"},   // 添加
     {0xE3428CC70F407964ull,L"最多 %d"},   // 最多 %d
     {0xE36B3E22F0F219DDull,L"殲-16 多用途戰鬥機"},   // 歼-16 多用途战斗机
     {0xE38857EC3106CA17ull,L"圓環（飛）"},   // 圆环（飞）
@@ -2131,6 +2171,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xE8EB5B78BB607336ull,L"發進艙 %d：召喚任務配置的敵人"},   // 发进舱 %d：召唤任务配置的敌人
     {0xE8F92B2AD18723BFull,L"該支援單位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled / 安裝器選單 7）"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled / 安装器菜单 7）
     {0xE900DE9E77792BACull,L"向右飛步"},   // 向右飞步
+    {0xE984C3949AF76F5Full,L"「%ls」恢復預設？"},   // 「%ls」恢复默认？
     {0xEA4ED4AC7E26196Eull,L"裝甲克拉肯 BB（飛）"},   // 装甲克拉肯 BB（飞）
     {0xEA75B6E7790A434Dull,L"需要當前本地玩家角色"},   // 需要当前本地玩家角色
     {0xEAAC6AA5370115F9ull,L"巴爾加炮 605"},   // 巴尔加炮 605
@@ -2225,11 +2266,14 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1111
     {0xFEB35F065D212327ull,L"全員已建立並登記，已啟用原生聯機同步"},   // 全员已创建并登记，已启用原生联机同步
     {0xFEC61EF32C8D3703ull,L"特殊動作七"},   // 特殊动作七
     {0xFEC91CF32C8F6974ull,L"特殊動作一"},   // 特殊动作一
+    {0xFEE54385B9AC67DDull,L"調整"},   // 调整
     {0xFEE81EF32CAA1D69ull,L"特殊動作三"},   // 特殊动作三
+    {0xFF59EC8AC4D6E105ull,L"沒寫進設定檔，價格沒變"},   // 没写进配置文件，价格没变
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
+    {0xFFC35BDEA71D655Dull,L"支援飛機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1111
+inline constexpr Entry kPack_ja[]={   // ja: 1133
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2254,7 +2298,9 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x055198426E8EB26Cull,L"踏み込み右チョップ"},   // 踏步右劈
     {0x0562EDEAFEB9FE62ull,L"ルームのミッションパックは「%ls」です。このPCにはインストールされていますが、%d ステージでリソースが不足しており、それらをロックするステージ選択フックが組み込まれていません（ログ HOOK ported missions=0）。そのためこのミッションパックは使用できません。\n\nログを作者に送ってください。"},   // 房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上（日志 HOOK porte...
     {0x058A0EC6688FE829ull,L"跳躍攻撃"},   // 跃击
+    {0x059A2E8F460FE783ull,L"検索をクリア"},   // 清空搜索
     {0x05E19B40DED97B51ull,L"異星コスモノーツ（隊長）"},   // 异星航天员（队长）
+    {0x05E71AF0BC702C2Cull,L"パイロン %d を外しますか？"},   // 移除挂架 %d？
     {0x0651FDF013DA5F71ull,L"クルール隊長 GGSS"},   // 库鲁鲁队长 GGSS
     {0x06746AD114AC881Cull,L"サイドステップ回避"},   // 侧步回避
     {0x068F91F0C9EC79E8ull,L"ネイティブオブジェクトまたは入力のバージョンが一致しません"},   // 原生对象或输入版本不匹配
@@ -2316,6 +2362,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x11AB24250FCF77B2ull,L"両足踏みつけ"},   // 双脚践踏
     {0x11F1F9B98D583059ull,L"キック要請を送信しました"},   // 已发起踢出请求
     {0x11F79B18E5C03452ull,L"ヘリコプター 506 エロス"},   // 直升机 506 Eros
+    {0x121923E8FF8EB3ACull,L"閉じる"},   // 收起
     {0x122FABBB87B65E71ull,L"ルームに新しい共有はありません"},   // 房间里没有新的分享
     {0x1240176518510E5Aull,L"APFSDS 徹甲弾"},   // APFSDS 穿甲弹
     {0x1341E00CAA13B753ull,L"（支援設定エラー：%ls）"},   // （支援配置有误：%ls）
@@ -2325,6 +2372,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x13BF7204B3E09E05ull,L"このプリセットは共有コードに変換できません"},   // 这个方案编不成分享码
     {0x13CEC0125C925C91ull,L"C-130 輸送機·小隊（4人）"},   // C-130 运输机·小队（4人）
     {0x13EDEC4E7ADBF4F4ull,L"高出力シールドを切り替え"},   // 切换高功率护盾
+    {0x14197ADC84DF6700ull,L"武器と外観"},   // 武器与外观
     {0x1443B7EA45A4B86Cull,L"重装巨大生物γ（大）"},   // 重装侵略生物γ（大）
     {0x1473370EB70A51C6ull,L"支援の手配がタイムアウトしたため取り消し、支援ポイントを返還しました"},   // 支援安排超时，已取消并退还支援点数
     {0x14AABE490A59C5E2ull,L"4.1 巨大アリ GIANTANT04SBMP02"},   // 4.1 巨蚁 GIANTANT04SBMP02
@@ -2340,10 +2388,10 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x166987E8922FAE8Aull,L"巨大蜂（飛行）"},   // 巨蜂（飞）
     {0x1670A83B81F1AC9Full,L"実クルーの操縦または搭乗の機能が有効でないため、空輸できません"},   // 真实机组驾驶或登乘功能未启用，无法空运
     {0x16B0C84A623967E1ull,L"このPCの「%ls」ミッションパックには、リソースが不足しているステージが %d 個あります（第 %d ステージなど）。ホストはそれらのステージを選べます。\n\nリソースを補ってからインストーラーを再実行してください（EDF4.1 のミッションパックには EDF4.1 または EDF4.1 素材パックが必要です）。"},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
-    {0x174D4E5B4F7C6D3Dull,L"原作"},   // 原版
     {0x1786DB03C1A5FB70ull,L"ヤママユ・鱗粉散布"},   // 皇蛾 · 重型撒粉
     {0x179D88D1B9CDF1B1ull,L"この支援機のリソースが未インストールです（モデルパックがない？）：モデルパックを入れてからインストーラーで再インストールしてください"},   // 这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装
     {0x17AF338B5EED4D18ull,L"オンライン参加者の同期が一時停止されました。既存の支援は維持されます。ステージをやり直すと再び要請できます"},   // 联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫
+    {0x17C7727DCD024AA8ull,L"オン / オフ"},   // 开关
     {0x184B9B95CAB68771ull,L"ブルート410 海上救援型"},   // Brute 410 海上救援型
     {0x18D3965B50C78E2Aull,L"標準"},   // 原装
     {0x18EB5594498D3DFAull,L"装備構成"},   // 装配
@@ -2405,6 +2453,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x24F48454244301C0ull,L"クラーケン CCSS（飛行）"},   // 海怪克拉肯 CCSS（飞）
     {0x2542961BAAAE7A9Eull,L"12人を超えています"},   // 超过 12 人
     {0x2565D675E6E05C1Bull,L"両腕強打"},   // 双臂重击
+    {0x258C722A84EEB0ACull,L"関係を変更"},   // 改关系
     {0x25C8FBE02A9E6C16ull,L"急降下"},   // 俯冲
     {0x26007E38369ED531ull,L"対地攻撃機·駐機"},   // 对地攻击机·停放
     {0x262F605C9BD16D6Dull,L"メモリ不足"},   // 内存不足
@@ -2421,6 +2470,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x28421875C792E97Cull,L"4.1 巨大アリ GIANTANT04"},   // 4.1 巨蚁 GIANTANT04
     {0x28E560300C1D59EDull,L"中型砲を停止"},   // 停用中型炮
     {0x2923200A04321BE3ull,L"輸送機のリソースが未インストールです：インストーラーで再インストールしてください"},   // 运输机资源未安装：请用安装器重新安装
+    {0x298C587E0BB52353ull,L"隊員 %d を外しますか？"},   // 移除 %d 号士兵？
     {0x299ED555F308005Cull,L"ヘリキャリア（空中母艦）·追従"},   // Helicarrier 空中航母·跟随
     {0x29AC8E683DA3D5BDull,L"X-Morph 移動ミサイル支援車"},   // X-Morph 移动导弹支援车
     {0x2A2F26516F5E177Cull,L"オタマジャクシ（黄、飛行）"},   // 蝌蚪（黄，飞）
@@ -2447,11 +2497,11 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x31022F8E8B3A625Aull,L"装甲兵員輸送車·有人"},   // 装甲运兵车·有人
     {0x310C4123A749F281ull,L"搭乗する車両が無効、またはオンライン識別がありません。選び直してください"},   // 要上的载具已失效或没有联机身份，请重新选择
     {0x311C6B6F72DC78C7ull,L"このルームは旧バージョンの全軍出撃です（ルームプロトコル %lld）。このPCはルームプロトコル %lld です。\n\nオンラインでは、ルーム内の全員が同じバージョンの全軍出撃を使う必要があり、旧バージョンは参加できません。ホストにこのPCと同じバージョンへ更新してもらってから、参加し直してください。"},   // 这个房间是旧版本的全军出击（房间协议 %lld），本机是房间协议 %lld。\n\n联机要求房间内所有人使用同一版本的全...
+    {0x3286D0E28AC65AE3ull,L"地上ビークル"},   // 地面载具
     {0x32BD454761B2EEBFull,L"武器テーブルは %u 行ありますが、ゲームが所持状況を記録できる武器は %u 個までです%ls。超過した武器はメモリを破壊し、クラッシュやセーブ破損の原因になります。\n\nインストーラーを再実行するか、ログ（EDF6VehicleCrew.log の WEAPONREC で始まる行）を作者に送ってください。"},   // 武器表有 %u 行，但游戏只能记录 %u 把武器的拥有状态%ls。超出的武器会写坏内存，可能导致闪退或存档损坏。\n\n...
     {0x32C95F247008A811ull,L"前回の生成が完了していません。もう一度生成してください"},   // 上次生成没有完成，请重新生成
     {0x330413214DF26ECAull,L"前線飛行場の滑走路"},   // 前线机场跑道
     {0x330435354BD5DBF2ull,L"金色巨大生物α"},   // 金色侵略生物α
-    {0x3339535C10E6D127ull,L"乗員"},   // 乘员
     {0x3490ACD083A9BC2Dull,L"砲口射撃"},   // 炮口射击
     {0x34D6468614BD43F8ull,L"退出させる"},   // 移出
     {0x34E38EEE86491702ull,L"異星コロニスト（ショットガン·隊長）"},   // 异星殖民者（霰弹·队长）
@@ -2462,6 +2512,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x3622B221F74EC5F6ull,L"EDF5 DLC 要塞 E510_DLC_FORTRESS"},   // EDF5 DLC 要塞 E510_DLC_FORTRESS
     {0x363668D16B948300ull,L"アーセナルバード·M101 ドローン（支援要請·出撃）"},   // 武库鸟·M101 无人机（支援呼叫·出击）
     {0x3658BE087A97F50Eull,L"このPCの支援要請をキューに入れました。ホストの確認を待っています"},   // 本机支援请求已排队，等待开房者确认
+    {0x36E27D86167B5EC3ull,L"削除"},   // 移除
     {0x37455E39A8412859ull,L"絶滅砲：ネイティブのチャージと発射"},   // 灭绝炮：原生蓄力与发射
     {0x3760489F327876E1ull,L"サイクロプス（拳）"},   // 独眼巨人（拳）
     {0x376203E615C77E29ull,L"チャット"},   // 聊天
@@ -2484,6 +2535,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x3AEA76F229A7E250ull,L"AIM-9X 短距離空対空ミサイル"},   // AIM-9X 近程空空导弹
     {0x3B009E0B43CE3A9Aull,L"4.1 ヘリコプター ネレイド VEHICLE302_HELI"},   // 4.1 直升机 Nereid VEHICLE302_HELI
     {0x3B1AF0D1B1AD1E20ull,L"ワープ離脱（操作終了）"},   // 跃迁撤离（结束操控）
+    {0x3BB98796F5CB2B17ull,L"コピー"},   // 复制
     {0x3BE639269893F9F5ull,L"このユニットには搭乗員がなく、分隊のみです（色は SupportPreset_ を使用）"},   // 该单位没有乘员，只有小队（颜色用 SupportPreset_）
     {0x3D336483B38C9B24ull,L"ルーム属性の容量が足りず、ルームに送信されませんでした（クリップボードにあります）"},   // 房间属性空间不够，没有发给房间（剪贴板里有）
     {0x3DBFABF32840B41Cull,L"不明な編隊"},   // 未知编队
@@ -2588,7 +2640,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x556D24AB70924040ull,L"設定"},   // 配置
     {0x55A8B3C553F53B9Eull,L"クルーの色は RRGGBB または RRGGBB:RRGGBB（X = 原色）で指定してください："},   // 乘员颜色应为 RRGGBB 或 RRGGBB:RRGGBB（X = 原色）：
     {0x55BC6D7D5BC57C07ull,L"自分が召喚した·地上ビークル"},   // 我召唤的·地面载具
-    {0x562E32E146738401ull,L"ルームコードを貼り付けて参加"},   // 粘贴房间码加入
     {0x5657E5F4C3C2DE22ull,L"スーパー機械生命体"},   // 超级机械生命体
     {0x5671AC31D9FC8EB7ull,L"咆哮2"},   // 咆哮二
     {0x56C5A32EEDFEC0B2ull,L"「%ls」を照合できません。"},   // 无法核对「%ls」。
@@ -2607,6 +2658,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x5A9E9B4829933853ull,L"電磁砲砲台"},   // 电磁炮炮台
     {0x5AB0DF90D91FD937ull,L"両手叩きつけ"},   // 双手重砸
     {0x5AB681050DB03C0Cull,L"4.1 四脚歩行要塞 ALIEN4LEGTANK301"},   // 4.1 四足步行要塞 ALIEN4LEGTANK301
+    {0x5ABA71A183B62C05ull,L"ルール"},   // 规则
     {0x5B534BF12CE2E86Dull,L"巨大生物α（赤）"},   // 侵略生物α（红）
     {0x5B56A5D355FA3C5Aull,L"全軍出撃：武器記録パッチのロールバックに失敗しました"},   // 全军出击：武器记录补丁回滚失败
     {0x5B864BB82301E137ull,L"ムカデ・複数配置で合体"},   // 百足龙虫 · 连放合体
@@ -2641,6 +2693,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x62971C3E4D77246Cull,L"送信"},   // 发送
     {0x62A57F51759CBA9Cull,L"左ローリング"},   // 左侧翻滚
     {0x62C10AE26727FA72ull,L"ホストに実行を要請しました。実際の指揮結果を待っています"},   // 已请求开房者执行，等待真实指挥结果
+    {0x630A8221B89C5B00ull,L"支援乗員カラー"},   // 支援乘员配色
     {0x632527FDE2BC23F4ull,L"速射砲：チャージと継続掃射"},   // 速射炮：蓄力与持续扫射
     {0x632C742717C0BD44ull,L"制空戦闘機"},   // 制空战斗机
     {0x6345A4AD7FB6C0FBull,L"先に降車してください：徒歩のときだけ敵ユニットを操作できます"},   // 请先下车：只有步行时才能操控敌方单位
@@ -2655,7 +2708,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x65B74D4E43B71023ull,L"脚 %u 砲位 %u：自動に戻す"},   // 腿 %u 炮位 %u：恢复自动
     {0x65BAABC6BCE4EF28ull,L"バイク 503"},   // 摩托 503
     {0x6689910609D06AA9ull,L"このステージでは支援兵士がまだ事前読み込みされていません"},   // 本关尚未预载支援士兵
-    {0x669EB2545C27591Eull,L"クリア"},   // 清空
     {0x6760EAB91CA4836Full,L"救援装甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"ジェネレーターが見つかりません（インストーラーで再インストールしてください）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"別のジェネレーターが実行中です"},   // 另一个生成器正在运行
@@ -2719,7 +2771,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x74A2B7E212E4E9F8ull,L"アンドリューシャ焼夷子母ロケット砲車"},   // 安德柳沙燃烧子母火箭炮车
     {0x74AC5F76794B65A6ull,L"4.1 UFOロボ（飛行船 / ロボット形態） UFOROBO401"},   // 4.1 UFO 机器人（飞船 / 机器人形态） UFOROBO401
     {0x758A25604D789592ull,L"ライフル"},   // 步枪
-    {0x75EB293752F55497ull,L"プロトコル AF v%d · %ls%ls"},   // 协议 AF v%d · %ls%ls
     {0x7656568D0BC59E72ull,L"目標指令"},   // 目标指令
     {0x7658FBE3A7771B97ull,L"大型メカ 407（試作型）"},   // 大型机甲 407（原型）
     {0x7660C042E3670099ull,L"ヘリキャリア（空中母艦・ドール型ドローン）·追従"},   // Helicarrier 空中航母（人偶无人机型）·跟随
@@ -2765,6 +2816,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x7F66F7F0287A8C84ull,L"クルール GG"},   // 库鲁鲁 GG
     {0x7FF097D436B5A201ull,L"4.1 アリの巣 ANTHILL301UGMP02"},   // 4.1 蚁巢 ANTHILL301UGMP02
     {0x80168F0DD7DFD5CEull,L"4.1 戦車 VEHICLE301_TANK_DCZERO"},   // 4.1 坦克 VEHICLE301_TANK_DCZERO
+    {0x801A40D43B4BD522ull,L"操作するユニット"},   // 扮演的单位
     {0x8033B29086CE5394ull,L"%ls,%ls,%ls（ちょうど3つ必要）"},   // %ls,%ls,%ls（需正好三个）
     {0x80699383BCCA73A8ull,L"レンジャー·ライフル"},   // 突击兵·步枪
     {0x80777FC4E998F632ull,L"攻撃目標が無効、またはオンライン識別がありません。マークし直してください"},   // 攻击目标已失效或没有联机身份，请重新标记
@@ -2791,11 +2843,11 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x85E2AD3B98C661E0ull,L"招待コードをコピー"},   // 复制邀请码
     {0x85F2D3EB517E48CCull,L"中型砲のビーム攻撃を切り替え"},   // 切换中型炮束流攻击
     {0x8618EC9516DAD7CFull,L"この兵科には塗装とバックパックがありません："},   // 该兵种没有涂装与背包：
-    {0x86334D7343A731EDull,L"削除"},   // 删除
     {0x866965653654C09Eull,L"メンバーの生成に失敗したため、今回の生成をロールバックしました"},   // 成员生成失败，本次生成已回滚
     {0x866FDA7BC7B6D49Bull,L"異星コスモノーツ（突撃）"},   // 异星航天员（突击）
     {0x86A718BCF91CBCD4ull,L"上位第3類ドローン（青、飛行）"},   // 高阶第３类无人机（蓝，飞）
     {0x87CDEC503FA41EB7ull,L"ドレッドノート副砲砲台·短砲身"},   // 无畏舰副炮炮台·短管
+    {0x87CE1E4E264296E3ull,L"メカ"},   // 机甲
     {0x87DC8F2F853C2C71ull,L"今はミッションマップを開けません"},   // 现在打不开任务地图
     {0x880024EA6FE7781Bull,L"子母ロケット"},   // 子母火箭
     {0x8800BCC7DBF5FFB1ull,L"前線集結地に配置されました：中央平原へ進軍せよ！"},   // 已部署至前线集结地：向中央平原推进！
@@ -2803,6 +2855,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x880F1BE0D5D26237ull,L"ルーム設定"},   // 房间设置
     {0x8828CB6B4B5CCF5Bull,L"インポート失敗：%ls"},   // 导入失败：%ls
     {0x8843B9EB5A730351ull,L"4.1 巨大メカ バラム VEHICLE501_FORTRESSROBO"},   // 4.1 巨型机甲 Balam VEHICLE501_FORTRESSROBO
+    {0x8896F2C975A406C4ull,L"ディープクロウラー"},   // 深渊爬行战车
     {0x88FFCDA05368208Cull,L"マザーモンスター（クイーンアリ）"},   // 母体（女王巨蚁）
     {0x891C31C7FA943F26ull,L"ルームに %ls をまだ持っていない人がいます：今回は原作の装備で出動します。その人がゲーム終了後にインストーラーのメニュー7を実行すると自動生成されます"},   // 房间里有人还没有 %ls：本次按原版出动；对方退出游戏后运行安装器菜单 7 即可自动生成
     {0x8948C0BA6D0C13E8ull,L"決定"},   // 确定
@@ -2817,6 +2870,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x8C1CB10506D40485ull,L"ミッションを選べるのはホストだけです"},   // 只有开房者可以选任务
     {0x8CA269F48846EA6Full,L"旧型メカ 608 長砲（NPC型）"},   // 旧型机甲 608 长炮（NPC 型）
     {0x8CB5CBED9B79AA83ull,L"右腕に装備できません："},   // 右臂装不了：
+    {0x8CF24C6249A859C3ull,L"「%ls」をルームから外しますか？"},   // 把「%ls」移出房间？
     {0x8D43A1165F89AF49ull,L"単発発射"},   // 单次发射
     {0x8D55CBA59C91CB98ull,L"異星コロニスト（レーザー·隊長）"},   // 异星殖民者（激光·队长）
     {0x8DB98D9FA7F1F0BFull,L"水中：水面から跳び出す"},   // 水中：跃出水面
@@ -2845,6 +2899,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x90F10CA74C00E8F4ull,L"現在のプレイヤーにこのステージ有効なオンライン識別がありません"},   // 当前玩家缺少有效的本关联机身份
     {0x911877D0C150518Full,L"武器テーブルがまだ読み込まれていません。しばらくしてからインポートしてください"},   // 武器表还没载入，稍后再导入
     {0x9119B736EF293D1Full,L"地下では歩兵支援（ドリル戦車で輸送）のみ要請できます。ドリル戦車はエアレイダーのビークル要請で呼び出してください"},   // 地下只能呼叫步兵支援（由钻地坦克运送）；钻地战车请用空袭兵的载具请求呼叫
+    {0x912BC0F53044CA92ull,L"編集"},   // 编辑
     {0x9148F8B4A3530553ull,L"C-130 ガンシップ·追従"},   // C-130 炮艇机·跟随
     {0x91616FC2BF91139Dull,L"拡張武器記録のパッチの書き込みに失敗し、完全には元に戻せませんでした。セーブせずに直ちにゲームを終了し、EDF6VehicleCrew.log を作者に送ってください。"},   // 扩展武器记录的补丁写入失败，而且没能完全撤回。请不要存档，立即退出游戏，并把 EDF6VehicleCrew.log 发...
     {0x917BA6896103A9B1ull,L"兵士作成インターフェースが利用できません"},   // 士兵创建接口不可用
@@ -2898,6 +2953,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0x9D2D59130FBE23A4ull,L"ワープ再出現（原作スタイル2）"},   // 跃迁再现（原版样式二）
     {0x9D81F94D0095CDC8ull,L"メカ プロテウス 614 火炎（NPC型）"},   // 机甲 Proteus 614 火焰（NPC 型）
     {0x9D9D8432B5001479ull,L"4.1 ヘクトル HECTOR301GG"},   // 4.1 赫克托 HECTOR301GG
+    {0x9DA8A33B1BC9CDC5ull,L"入力"},   // 输入
     {0x9DAB1C32B50BA11Dull,L"4.1 ヘクトル HECTOR301GC"},   // 4.1 赫克托 HECTOR301GC
     {0x9DBC1A32B51A10EAull,L"4.1 ヘクトル HECTOR301GL"},   // 4.1 赫克托 HECTOR301GL
     {0x9DBC3CAFF2ECDB71ull,L"フェンサー（パイルドライバー）"},   // 剑兵（打桩）
@@ -2980,6 +3036,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xAE05FD536FB42346ull,L"前線FARPの補給と整備が完了しました！"},   // 前线 FARP 补给与维修完成！
     {0xAE2A31D0EF1CAFCDull,L"棘弾ローリング2"},   // 刺弹翻滚二
     {0xAE505FEDF6B8EC68ull,L"保存する項目がありません"},   // 没有要保存的项
+    {0xAE554551564318EEull,L"プリセット「%ls」を削除しますか？"},   // 删除方案「%ls」？
     {0xAEEFE7FC3FB010DDull,L"前線FARP 整備・補給中... %.0f%%"},   // 前线 FARP 维修与补给中... %.0f%%
     {0xAF1376A097DA2259ull,L"隕石攻撃"},   // 陨石攻击
     {0xAFAFDA533F69670Eull,L"ルームの仲間に送信しました（クリップボードが使用中のためコピーできませんでした）"},   // 已发给房间里的队友（剪贴板被占用，没复制成）
@@ -2998,7 +3055,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xB3560E28AF831270ull,L"前哨基地"},   // 前哨基地
     {0xB3727ABCAD7D054Dull,L"オンライン機能は使えません：この PC の EDF6Coop が古いか、拡張チャンネルが無効です（EDF6Coop 2.11.0 以降が必要です）"},   // 联机功能不可用：本机的 EDF6Coop 过旧或扩展通道未开启（需要 EDF6Coop 2.11.0 或更新版本）
     {0xB413EB65464E16BDull,L"これらの不明なユニットを無視する"},   // 忽略这些未知单位
-    {0xB44C628031C1A83Full,L"退出を確定"},   // 确认移出
     {0xB45C9DDD11A33720ull,L"幻蝶 · 被弾で激怒"},   // 幻蝶 · 受伤激怒
     {0xB48BF66B80D60601ull,L"機載武器を発射"},   // 机载武器开火
     {0xB4C7EC0AA1D1EA5Dull,L"支援展開を取り消し、未完了の展開を撤回しました"},   // 支援部署取消，已撤销未完成的部署
@@ -3006,6 +3062,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xB5053AD790B3CF26ull,L"ロケット"},   // 火箭
     {0xB562D93806E57AC2ull,L"ガンシップ砲手"},   // 炮舰炮手
     {0xB5C5FD6B15D31E85ull,L"パイロットの救難要請を受信：救助ヘリが離陸しました！"},   // 收到飞行员求救：搜救直升机已起飞！
+    {0xB5C70438D48EA92Eull,L"支援地上ビークル"},   // 支援地面载具
     {0xB66D39D791E57679ull,L"火球"},   // 火球
     {0xB688F9AC86379A3Cull,L"このバリアントには未検証のスキルがあるため、操作は未対応です"},   // 该变种仍有未验证的技能，暂不开放操控
     {0xB6934B8A76EF2A0Dull,L"歩兵小隊"},   // 步兵小队
@@ -3111,6 +3168,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xC947E1FE2F441A84ull,L"サザビー MSN-04"},   // 沙扎比 MSN-04
     {0xC9790E3BBC842C20ull,L"ホストが救援要請を拒否しました：環境、リソース、または現在の展開条件を満たしていません"},   // 开房者拒绝了救援请求：环境、资源或当前部署条件不满足
     {0xC9847A158A032CC1ull,L"メンバー送り"},   // 翻成员
+    {0xC9C5CDD07987AA1Dull,L"入力をやめる"},   // 取消输入
     {0xCA0BD4D8AB488A20ull,L"支援車両が前進できません：乗員がその場で降車し徒歩で向かいます"},   // 支援车辆无法继续前进：乘员就地下车步行前往
     {0xCA9991389D0A6FD8ull,L"出撃編隊を選択"},   // 选择出击编队
     {0xCAADB0BB2CA833ECull,L"フェンサー（ショットガン）"},   // 剑兵（霰弹）
@@ -3124,6 +3182,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xCC4A34F183FFBFE6ull,L"プリセット共有"},   // 方案互传
     {0xCC6757371585B493ull,L"這い：左ローリング"},   // 爬行：左翻滚
     {0xCC88E8A5DCFE1D75ull,L"バインド解除"},   // 取消绑定
+    {0xCC9F77C6B3B2F453ull,L"候補を変更"},   // 换候选名
     {0xCCD6AF6A3F739A96ull,L"Hydra 70 ロケットポッド"},   // Hydra 70 火箭巢
     {0xCD05B176A762E293ull,L"腕砲一斉射撃"},   // 臂炮齐射
     {0xCD5BD04D69204A0Cull,L"%d 人が選択済み"},   // %d 人已选
@@ -3165,6 +3224,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xD7ABED065D5C79D4ull,L"戦車の最初の項目は主砲の HE または AP です"},   // 坦克的第一项是主炮 HE 或 AP
     {0xD7BCD55788DD3CC2ull,L"4.1 ヘクトル HECTOR401SG"},   // 4.1 赫克托 HECTOR401SG
     {0xD7CA6D5788E8C966ull,L"4.1 ヘクトル HECTOR401SC"},   // 4.1 赫克托 HECTOR401SC
+    {0xD7CC81CFB220D9DAull,L"自分が呼ぶビークル"},   // 我召唤的载具
     {0xD8235EE628E694EEull,L"搭乗員を乗せた支援ビークルがパラシュートで降下中"},   // 支援载具正在伞降，机组已在车内
     {0xD871FC265C086167ull,L"右肩に装備できません："},   // 右肩装不了：
     {0xD875304A74748A9Cull,L"脚 %u 砲位 %u：照準射撃"},   // 腿 %u 炮位 %u：准星射击
@@ -3197,6 +3257,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xDDBB64CA62522E24ull,L"[F8] 前線FARPから前線飛行場へ転送   |   [F7] 救助ヘリを要請"},   // [F8] 从前线 FARP 转运回前线机场   |   [F7] 呼叫搜救直升机
     {0xDE0672F45B4166FAull,L"4.1 巨大蜘蛛 NEPHILA02L"},   // 4.1 巨型蜘蛛 NEPHILA02L
     {0xDE7E27A374CDA2C0ull,L"ルームコードをコピー / 貼り付け"},   // 复制 / 粘贴房间码
+    {0xDE90F7EF91EC4C29ull,L"開く"},   // 展开
     {0xDE966284B628DCC4ull,L"ロボットトラック 607（NPC型）"},   // 机器人卡车 607（NPC 型）
     {0xDEA3B8AD9B465421ull,L"尻尾振り"},   // 甩尾
     {0xDEE3A79B083CD269ull,L"這い：スライディング"},   // 爬行：滑铲
@@ -3223,6 +3284,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xE27DD676DB9670D7ull,L"ウイングダイバー（レーザー）"},   // 飞翼潜行兵（激光）
     {0xE2B03BFE2DCBD985ull,L"このユニットは設定で停止されています（EDF6VehicleCrew.ini SupportDisabled）"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled）
     {0xE2F858B7D3DFCB45ull,L"オプション"},   // 选项
+    {0xE338458677D5ADC7ull,L"追加"},   // 添加
     {0xE3428CC70F407964ull,L"最大 %d"},   // 最多 %d
     {0xE36B3E22F0F219DDull,L"J-16 多用途戦闘機"},   // 歼-16 多用途战斗机
     {0xE38857EC3106CA17ull,L"リング（飛行）"},   // 圆环（飞）
@@ -3244,6 +3306,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xE8EB5B78BB607336ull,L"発進ベイ %d：ミッション設定の敵を召喚"},   // 发进舱 %d：召唤任务配置的敌人
     {0xE8F92B2AD18723BFull,L"このユニットは設定で停止されています（EDF6VehicleCrew.ini SupportDisabled / インストーラーのメニュー7）"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled / 安装器菜单 7）
     {0xE900DE9E77792BACull,L"右へ飛行ステップ"},   // 向右飞步
+    {0xE984C3949AF76F5Full,L"「%ls」を既定に戻しますか？"},   // 「%ls」恢复默认？
     {0xEA4ED4AC7E26196Eull,L"装甲クラーケン BB（飛行）"},   // 装甲克拉肯 BB（飞）
     {0xEA75B6E7790A434Dull,L"現在のローカルプレイヤーキャラクターが必要です"},   // 需要当前本地玩家角色
     {0xEAAC6AA5370115F9ull,L"バルガ砲 605"},   // 巴尔加炮 605
@@ -3338,8 +3401,11 @@ inline constexpr Entry kPack_ja[]={   // ja: 1111
     {0xFEB35F065D212327ull,L"全員の作成と登録が完了し、ネイティブのオンライン同期を有効にしました"},   // 全员已创建并登记，已启用原生联机同步
     {0xFEC61EF32C8D3703ull,L"特殊アクション7"},   // 特殊动作七
     {0xFEC91CF32C8F6974ull,L"特殊アクション1"},   // 特殊动作一
+    {0xFEE54385B9AC67DDull,L"調整"},   // 调整
     {0xFEE81EF32CAA1D69ull,L"特殊アクション3"},   // 特殊动作三
+    {0xFF59EC8AC4D6E105ull,L"保存できず、価格は変わっていません"},   // 没写进配置文件，价格没变
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
+    {0xFFC35BDEA71D655Dull,L"支援航空機"},   // 支援飞机
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1111},{kPack_zh_TW,1111},{kPack_ja,1111}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1133},{kPack_zh_TW,1133},{kPack_ja,1133}};

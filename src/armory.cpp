@@ -613,7 +613,6 @@ void FillLookTexts() noexcept {
     t.accessories[0]=hudtext::Tr(Tx::armoryLookEmpty);
     t.accessories[1]=hudtext::Tr(Tx::armoryLookDisc);
     t.accessories[2]=hudtext::Tr(Tx::armoryLookBadge);
-    
     t.shareRange=hudtext::Tr(Tx::armoryLookShareRange);
     t.receive=hudtext::Tr(Tx::armoryLookReceive);
     t.reception[0]=hudtext::Tr(Tx::armoryLookMute);
@@ -1290,7 +1289,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             char value[16];
             std::snprintf(value,sizeof(value),"%.2f",static_cast<double>(ra.scale));
             if(SaveIniFlag("SupportPtScale",value))ReloadConfigNow();
-            else ar::Note(state,EDF_TR(L"没写进 EDF6VehicleCrew.ini，价格没变"),true);
+            else ar::Note(state,EDF_TR(L"没写进配置文件，价格没变"),true);
             break;
         }
         default: break;
