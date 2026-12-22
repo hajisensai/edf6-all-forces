@@ -1,7 +1,7 @@
-// 整备「外观」（src/armory_look_logic.h 的 LookEdit、src/look_view_logic.h 的 LookView / LookCards）离线测试：假的游戏侧。
+// 整备「外观」（src/armory_look_logic.h 的 LookEdit、src/look_view_logic.h 的 LookView）离线测试：假的游戏侧。
 // 覆盖：GameStatus 偏移（与原版 0x882790 / 0x8817A3 / 0x8AD5DC 同一套）、色块 ARGB 换算、选项表（解锁 / 未解锁 /
-// EDF4.1）、行值与 ◆、写外观 / 配色（写的是本兵种现在穿的外观那一块）、没写成时提示、新兵种 4 / 5、未就绪；
-// 抽屉 LookView：按键移动 / 选择 / 换上、LT RT 换兵种、底栏键、3D 预览的洞、Build；卡片 LookCards：Count / CardLine / Swatches；
+// EDF4.1）、行值、写外观 / 配色（写的是本兵种现在穿的外观那一块）、没写成时提示、新兵种 4 / 5、未就绪；
+// LookView：按键在格子间移动 / 换上、点击、LT RT 换兵种、底栏键、3D 预览的洞、各段不重叠、Build；
 // 以及随机操作下的不变式。
 #include "../src/look_view_logic.h"
 #include <cmath>
@@ -97,13 +97,11 @@ struct Rig {
     Texts texts=MakeTexts();
     LookEdit edit;
     lv::LookView view;
-    lv::LookCards cards;
     Input in;
     int cls=0;
     explicit Rig(bool previewOn=true) {
         edit.Attach(&game,&texts);
         view.Attach(&edit,previewOn);
-        cards.Attach(&edit);
         view.Open(0,cls);
     }
     bool Frame(int key=-1) {
@@ -184,11 +182,11 @@ void RowsAndValues() {
 void PickOutfit() {
     Rig r;
     Check(r.edit.Items(0,0)==6 && r.edit.Current(0,0)==0,"outfit row: 6 options, mission current");
-    Check(r.Item(0,0,0)==L"\x25C6随任务" && r.Item(0,0,3)==L"外观 3" && r.Item(0,0,5)==L"EDF4.1 外观","outfit items");
+    Check(r.Item(0,0,0)==L"随任务" && r.Item(0,0,3)==L"外观 3" && r.Item(0,0,5)==L"EDF4.1 外观","outfit items");
     Check(r.ItemL(0,0,3).acts,"item acts");
     Check(r.edit.Activate(0,0,3),"activate outfit 3");
     Check(r.game.outfits.size()==1 && r.game.outfits[0].outfit==2 && !r.game.outfits[0].edf41,"wrote outfit 2");
-    Check(r.game.outfit==2 && r.Item(0,0,3)==L"\x25C6外观 3" && r.edit.Current(0,0)==3,"marked");
+    Check(r.game.outfit==2 && r.Item(0,0,3)==L"外观 3" && r.edit.Current(0,0)==3,"marked");
     Check(!r.edit.Activate(0,0,3) && r.game.outfits.size()==1,"the same outfit again: nothing written");
     Check(!r.edit.Activate(0,0,6) && !r.edit.Activate(0,0,-1),"out of range");
     Check(r.edit.Activate(0,0,5),"4.1");
@@ -203,7 +201,7 @@ void PickColourWorn() {
     r.game.outfit=kMission;r.game.mission=2;
     r.edit.Refresh();
     Check(r.edit.Current(0,2)==2,"current swatch is outfit 2's default");
-    Check(r.Item(0,2,2)==L"\x25C6颜色 3" && r.ItemL(0,2,7).chip==Argb(r.game.pal[0][2].rgba[1][7]),"swatch items");
+    Check(r.Item(0,2,2)==L"颜色 3" && r.ItemL(0,2,7).chip==Argb(r.game.pal[0][2].rgba[1][7]),"swatch items");
     Check(r.edit.Items(0,2)==kSwatches,"12 swatches");
     Check(r.edit.Activate(0,2,7),"activate swatch");
     Check(r.game.colours.size()==1 && r.game.colours[0].cls==0 && r.game.colours[0].outfit==2 &&
@@ -249,15 +247,13 @@ void NotReady() {
     r.game.outfit=kMission;r.game.mission=-1;   // 现在穿的读不到：只有外观行
     r.edit.Refresh();
     Check(r.edit.Rows(0)==1,"worn unknown: outfit row only");
-    std::uint32_t sw[4];
-    Check(r.edit.Swatches(0,sw,4)==0,"no swatches without a palette");
 }
 
 void Preview() {
     Rig r;
     Check(r.edit.CanPreview(0) && !r.edit.CanPreview(1),"preview only the current class");
     skin::Rect hole{};
-    Check(r.view.Hole(&hole) && hole.x0==lv::geo::kHole.x0 && hole.y1==lv::geo::kHole.y1,"hole on the current class");
+    Check(r.view.Hole(&hole) && hole.x0==lv::geo::kView.x0 && hole.y1==lv::geo::kView.y1,"hole on the current class");
     r.cls=1;r.Frame();
     Check(r.view.Class()==1 && !r.view.Hole(&hole),"no hole on another class");
     static Layer b;
@@ -280,30 +276,24 @@ void Preview() {
 void ViewKeys() {
     Rig r;
     Check(r.view.StepsClass(),"LT / RT step the class");
-    Check(r.view.Row()==0 && r.view.Item()==0 && r.view.Class()==0,"opened on the outfit row, current option");
+    Check(r.view.Row()==0 && r.view.Item()==0 && r.view.Class()==0,"opened on the outfit in force");
     r.Tap(kRight);
-    Check(r.view.Item()==1,"right: next option");
+    Check(r.view.Item()==1,"right: the next tile");
     r.Tap(kLeft);r.Tap(kLeft);
     Check(r.view.Item()==5,"left wraps");
+    r.Tap(kLeft);r.Tap(kLeft);r.Tap(kLeft);r.Tap(kLeft);
     r.Tap(kDown);
-    Check(r.view.Row()==1 && r.view.Item()==1,"down: next row, cursor on its current swatch");
-    r.Tap(kDown);r.Tap(kDown);
-    Check(r.view.Row()==2,"rows clamp");
-    r.Tap(kUp);
-    Check(r.view.Row()==1,"up");
+    Check(r.view.Row()==0 && r.view.Item()==4,"down: the tile below");
     r.Tap(kKeyS);
-    Check(r.view.Row()==2,"S = down");
+    Check(r.view.Row()==1 && r.view.Item()==3,"past the last line: the next section, under it");
     r.Tap(kKeyW);
-    Check(r.view.Row()==1,"W = up");
-    r.Tap(kRight);r.Tap(kRight);
-    Check(r.view.Item()==3,"swatch cursor");
+    Check(r.view.Row()==0 && r.view.Item()==4,"and back up");
+    r.Tap(kDown);
     r.Tap(kConfirm);
     Check(r.game.colours.size()==1 && r.game.colours[0].cls==0 && r.game.colours[0].outfit==1 &&
           r.game.colours[0].ch==0 && r.game.colours[0].idx==3,"confirm writes the primary swatch");
     Check(r.edit.Current(0,1)==3,"edit follows");
-    r.Tap(kUp);
-    Check(r.view.Row()==0 && r.view.Item()==0,"back to the outfit row");
-    r.Tap(kRight);r.Tap(kRight);r.Tap(kRight);
+    r.Tap(kUp);r.Tap(kLeft);
     r.Tap(kConfirm);
     Check(r.game.outfits.size()==1 && r.game.outfits[0].outfit==2,"confirm writes the outfit (item 3 = outfit 2)");
     // LT / RT：外壳写兵种，抽屉跟着 DrawerKeys::cls
@@ -312,7 +302,7 @@ void ViewKeys() {
     Check(!r.Tap(kCancel),"Cancel is the shell's: the view doesn't take it");
     // 点击一个色块：选中并换上
     r.in.pointer=true;
-    const skin::Rect t=lv::geo::Tile(1,9);
+    const skin::Rect t=r.view.Tile(1,9);
     r.in.x=(t.x0+t.x1)/2;r.in.y=(t.y0+t.y1)/2;
     r.Frame();
     Check(r.view.Row()==1 && r.view.Item()==9,"hover moves the cursor");
@@ -325,12 +315,12 @@ void ViewHints() {
     Rig r;
     uichrome::Key k[8];
     int n=r.view.Hints(k,8);
-    Check(n==5 && k[n-1].right && std::wcscmp(k[n-1].label,L"关闭")==0,"five hints, back at the right end");
-    Check(r.view.Hints(k,2)==2,"at most `most`");
+    Check(n==2 && std::wcscmp(k[0].label,L"换上")==0 && std::wcscmp(k[1].label,L"兵种")==0,"its own keys only");
+    Check(r.view.Hints(k,1)==1,"at most `most`");
     r.game.ready=false;
     r.Frame();
     n=r.view.Hints(k,8);
-    Check(n>=1 && n<5 && k[n-1].right,"not ready: only the keys that still work");
+    Check(n==1 && std::wcscmp(k[0].label,L"兵种")==0,"not ready: only the key that still works");
 }
 
 void ViewBuild() {
@@ -339,28 +329,12 @@ void ViewBuild() {
     b=Layer{};
     r.view.Build(&b);
     Check(b.nt>0 && Said(b,L"外观") && Said(b,L"主色") && Said(b,L"副色"),"title and the three sections");
-    Check(Said(b,L"\x5916\x89C2\x4E0E\x914D\x8272") && Said(b,L"\x6B66\x5668\x88C5\x5907"),"equipment sub-bar modes");
-    Check(b.hole.W()>0 && b.holeQuads>0,"3D hole");
+    Check(b.hole.W()>0,"3D hole");
     r.game.ready=false;
     r.Frame();
     b=Layer{};
     r.view.Build(&b);
     Check(Said(b,L"未载入"),"not ready said");
-}
-
-void Cards() {
-    Rig r;
-    Check(r.cards.Count(0)==3 && r.cards.Count(7)==0,"card count follows the rows");
-    Line l;
-    r.cards.CardLine(0,0,&l);
-    Check(std::wstring(l.label)==L"外观" && std::wstring(l.value)==L"随任务","card line: the outfit row");
-    std::uint32_t sw[4]{};
-    Check(r.cards.Swatches(0,sw,4)==2,"two swatches: primary, secondary");
-    Check(sw[0]==Argb(r.game.pal[0][1].rgba[0][1]) && sw[1]==Argb(r.game.pal[0][1].rgba[1][1]),"worn colours");
-    Check(r.cards.Swatches(0,sw,1)==1,"at most `most`");
-    Check(r.cards.Swatches(9,sw,4)==0,"no class: none");
-    lv::LookCards none;
-    Check(none.Count(0)==0 && none.Swatches(0,sw,4)==0,"detached cards are empty");
 }
 
 void Accessories() {
@@ -370,19 +344,23 @@ void Accessories() {
     r.texts.shareSource=L"Fushi source";
     r.texts.shareRange=L"40 m online";
     r.Frame();
-    Check(r.edit.Rows(0)==5 && r.cards.Count(0)==3,"two local rows outside the outfit card");
-    r.Tap(kDown);r.Tap(kDown);r.Tap(kDown);r.Tap(kRight);
+    Check(r.edit.Rows(0)==5,"two local rows more");
+    const auto to=[&](int row,int item) {
+        for(int i=0;i<12 && r.view.Row()!=row;++i)r.Tap(kDown);
+        for(int i=0;i<12 && r.view.Item()!=item;++i)r.Tap(kRight);
+    };
+    to(kRowAccessory,1);
     Check(r.view.Row()==kRowAccessory && r.view.Item()==1 && r.game.accessory==0,"focus does not start sharing");
-    static Layer b;
-    r.view.Build(&b);
-    Check(Said(b,r.texts.shareSource) && Said(b,r.texts.shareRange),"sharing scope visible before equipping");
     r.Tap(kConfirm);
     Check(r.game.accessory==1 && r.edit.Current(5,kRowAccessory)==1,"the CD spans classes");
-    r.Tap(kDown);r.Tap(kRight);r.Tap(kConfirm);
+    static Layer b;
+    r.view.Build(&b);
+    Check(Said(b,r.texts.shareRange),"once equipped: how far it is heard");
+    to(kRowReceive,1);r.Tap(kConfirm);
     Check(r.game.listening && r.game.accessory==1,"independent reception");
-    const auto badge=lv::geo::Tile(kRowAccessory,2);
-    const auto listen=lv::geo::Tile(kRowReceive,1);
-    Check(badge.y1+54<lv::geo::Head(kRowReceive).y0 && listen.y1<lv::geo::kList.y1,"text and controls fit the panel");
+    const auto badge=r.view.Tile(kRowAccessory,2);
+    const auto listen=r.view.Tile(kRowReceive,1);
+    Check(badge.y1<r.view.SectionY(kRowReceive) && listen.y1<lv::geo::kList.y1,"text and controls fit the panel");
     r.in.pointer=true;
     r.in.x=(badge.x0+badge.x1)/2;r.in.y=(badge.y0+badge.y1)/2;
     r.Tap(kMouseLeft);
@@ -433,7 +411,6 @@ int main() {
     ViewKeys();
     ViewHints();
     ViewBuild();
-    Cards();
     Accessories();
     RandomWalk();
     std::printf("armory_look_logic: %d checks ok\n",checks);

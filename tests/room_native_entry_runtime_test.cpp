@@ -30,6 +30,7 @@ void HostSettingsRoomTick() noexcept {UnexpectedRoomDependency();}
 int HostSettingsLines(roomsync::SyncLine*,int) noexcept {UnexpectedRoomDependency();return 0;}
 const wchar_t* ConfigPath() noexcept {UnexpectedRoomDependency();return nullptr;}
 void UseTextLanguage() noexcept {UnexpectedRoomDependency();}
+bool PackSwitchAsked() noexcept {UnexpectedRoomDependency();return false;}
 bool MapHoldsKeys() noexcept {UnexpectedRoomDependency();return false;}
 int SupportCallCount() noexcept {UnexpectedRoomDependency();return 0;}
 const wchar_t* SupportCallName(int) noexcept {UnexpectedRoomDependency();return nullptr;}
@@ -46,6 +47,7 @@ void RoomShareTick(bool,bool) noexcept {}
 }
 namespace roomnative {
 bool InstallRoomNative() noexcept {return true;}
+bool NativeReady(const unsigned char*) noexcept {UnexpectedRoomDependency();return false;}
 }
 namespace roompreview {
 bool InstallPreviewHooks() noexcept {UnexpectedRoomDependency();return false;}
@@ -56,17 +58,24 @@ void HideSquad() noexcept {UnexpectedRoomDependency();}
 void TickPreview(bool) noexcept {UnexpectedRoomDependency();}
 void SetViewPlacement(const ViewRect&,const ViewCamera&) noexcept {UnexpectedRoomDependency();}
 void ClearViewPlacement() noexcept {}
+float ScreenAspectNow() noexcept {UnexpectedRoomDependency();return 16.f/9.f;}
 }
 // The 整备 menu (armory.cpp): never opened by this fixture, so dropping / forgetting it is a no-op.
 namespace armoryui {
 bool Install() noexcept {UnexpectedRoomDependency();return false;}
-void Open(unsigned char*,bool,const roommenu::Menu*,roommenu::IniRead,void*,bool,int,bool) noexcept {UnexpectedRoomDependency();}
+bool Installed() noexcept {UnexpectedRoomDependency();return false;}
+void Open(unsigned char*,Where,const roommenu::Menu*,roommenu::IniRead,void*,bool,int,bool,bool) noexcept {UnexpectedRoomDependency();}
+void SetHome(bool) noexcept {}
+bool Home() noexcept {return false;}
+int LastTab() noexcept {return -1;}
+bool Busy() noexcept {return false;}
+void AskOpen(int) noexcept {UnexpectedRoomDependency();}
+void ButtonRefused(const wchar_t*) noexcept {UnexpectedRoomDependency();}
 bool IsOpen() noexcept {return false;}
 bool Frame(unsigned char*,bool,bool) noexcept {UnexpectedRoomDependency();return false;}
 bool PreviewWanted(roompreview::PreviewSpec*,roompreview::ViewRect*,roompreview::ViewCamera*,bool*,roompreview::SquadSpec*) noexcept {UnexpectedRoomDependency();return false;}
-bool TakePvpRequest() noexcept {UnexpectedRoomDependency();return false;}
 bool TakeMapRequest() noexcept {UnexpectedRoomDependency();return false;}
-const wchar_t* TakeRoomButtonRequest() noexcept {return nullptr;}
+const wchar_t* TakeButtonRequest() noexcept {return nullptr;}
 void MapPressed(bool) noexcept {UnexpectedRoomDependency();}
 int TakeOpenAsk() noexcept {UnexpectedRoomDependency();return -1;}
 void Forget() noexcept {}
@@ -88,6 +97,7 @@ void ForgetDialog(Handle& h) noexcept {h=Handle{};}
 }
 namespace roomsync {
 void TickRoomSync() noexcept {UnexpectedRoomDependency();}
+void SetRoomArmed(bool) noexcept {UnexpectedRoomDependency();}
 void LeaveRoomSync() noexcept {++nativeSyncLeaves;}
 int RoomSyncLines(SyncLine*,int) noexcept {UnexpectedRoomDependency();return 0;}
 void ForgetRoomList() noexcept {UnexpectedRoomDependency();}
@@ -461,16 +471,16 @@ void ScreenLifecycle() {
     fixture.Reset();EnsureNativeEntry(fixture.screen);NativeEntryDisplay(fixture.screen,true);
     const wchar_t* caption=st.nativeLabel;
     NativeEntryDisplay(fixture.screen,false);
-    st.menu.open=true;st.previewShown=true;st.switches.syncing=true;
+    st.previewShown=true;st.switches.syncing=true;
     st.gate.latched=true;
     st.nativeEntry.requested=true;
     ForgetMenu();
     Check(st.self==fixture.screen && followed.load()==fixture.screen && st.nativeEntry.attempted &&
           st.nativeEntry.ready && st.nativeLabel==caption,
           "mission reset preserves a retained native room's button and weak action identity");
-    Check(!st.menu.open && !st.previewShown && !st.nativeEntry.enabled && !st.nativeEntry.requested &&
+    Check(!st.previewShown && !st.nativeEntry.enabled && !st.nativeEntry.requested &&
           !st.gate.latched,
-          "mission reset drops menu, preview, input and queued requests without extending native state");
+          "mission reset drops preview, input and queued requests without extending native state");
     Check(nativePreviewHides==1 && nativeSyncLeaves==1,"mission reset releases active preview and room synchronization once");
     EnsureNativeEntry(fixture.screen);ForgetMenu();EnsureNativeEntry(fixture.screen);
     Check(fixture.createCalls==1 && fixture.makeCalls==3 && fixture.addCalls==3 &&
@@ -510,9 +520,8 @@ void ClickLifetime() {
     fixture.Dispatch(L"Click");NativeEntryInput(st.nativeEntry,false);
     Check(!st.nativeEntry.requested && !TakeNativeEntry(st.nativeEntry,true),
           "screen input loss discards a click before deferred opening");
-    NativeEntryInput(st.nativeEntry,true);st.menu.open=true;fixture.Dispatch(L"Click");
-    Check(!st.nativeEntry.requested,"already-open menu refuses native reentry");
-    st.menu.open=false;nativeEntryConfig.enabled=false;fixture.Dispatch(L"Click");
+    NativeEntryInput(st.nativeEntry,true);
+    nativeEntryConfig.enabled=false;fixture.Dispatch(L"Click");
     Check(!st.nativeEntry.requested,"global disable prevents delayed native menu opens");
     nativeEntryConfig.enabled=true;nativeEntryConfig.roomLoadout=false;fixture.Dispatch(L"Click");
     Check(!st.nativeEntry.requested,"RoomLoadout disable prevents delayed native menu opens");

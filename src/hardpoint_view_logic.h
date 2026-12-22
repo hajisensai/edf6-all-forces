@@ -83,7 +83,7 @@ public:
         at_.See(in);
         if(!page_ || page_->Rows()<=0)return false;
         Settle();
-        const int looked=preview_ ? vp_.Look(in,Hole(nullptr),page_->StandYaw()) : 0;
+        const int looked=preview_ ? vp_.Look(in,Hole(nullptr),page_->StandYaw(),!in.pointer || CalloutUnder(in.x,in.y)<0) : 0;
         const int wheel=looked&ar::kLookWheel || !in.pointer ? 0 : in.wheel;
         if(const int d=(press[ar::kSubNext] ? 1 : 0)-(press[ar::kSubPrev] ? 1 : 0))vp_.Cycle(d);
         const auto key=[&](int which) noexcept { return press[which] && !(in.stickKeys&ar::KeyBit(which)); };
@@ -216,6 +216,18 @@ private:
     }
     int Spots(const rm::Unit& u,CalloutSpot* s) const noexcept { return CalloutSpots(*page_->EnvOf(),u,Hole(nullptr),s,vp_.area); }
 
+    // The row (room_menu.h) of the callout, or of its point on the model, under the pointer; -1 none.
+    int CalloutUnder(float x,float y) const noexcept {
+        const rm::Unit* u=Unit();
+        CalloutSpot s[kCalloutSpotsMost];
+        const int spots=u ? Spots(*u,s) : 0;
+        for(int k=0;k<spots;++k){
+            const skin::Rect dot{s[k].ax-18,s[k].ay-18,s[k].ax+18,s[k].ay+18};
+            if(s[k].box.Contains(x,y) || (s[k].anchored && dot.Contains(x,y)))return s[k].row;
+        }
+        return -1;
+    }
+
     // --- an item opened: rows before the choices (a pylon's rounds, a crew's two colours), then the choices ---
     int Lead() const noexcept {
         const rm::Unit* u=Unit();
@@ -270,12 +282,9 @@ private:
         if(vp_.Click(x,y))return true;
         const rm::Unit* u=Unit();
         if(u){
-            CalloutSpot s[kCalloutSpotsMost];
-            const int spots=Spots(*u,s);
-            for(int k=0;k<spots;++k){
-                const skin::Rect dot{s[k].ax-18,s[k].ay-18,s[k].ax+18,s[k].ay+18};
-                if(!s[k].box.Contains(x,y) && !(s[k].anchored && dot.Contains(x,y)))continue;
-                if(SelectRow(*u,s[k].row))OpenItem();
+            const int row=CalloutUnder(x,y);
+            if(row>=0){
+                if(SelectRow(*u,row))OpenItem();
                 return true;
             }
         }

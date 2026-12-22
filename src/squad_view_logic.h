@@ -98,6 +98,7 @@ public:
             }
         }
         Settle();
+        if(vp_.tapped)PickInView(vp_.dragX,vp_.dragY);
         if(in.pointer && !vp_.dragging){
             const int step=in.wheel>0 ? 1 : -1;
             if(in.wheel && !(looked&ar::kLookWheel) && OnSoldier())
@@ -231,12 +232,12 @@ private:
                     return true;
                 }
         }
-        const int together=Together();
-        if(together>=2){
-            const int c=rp::SquadSlotAt(vp_.AreaRect(),together,x,y);
-            if(c>=0){Soldier(PreviewAt().item/rp::kSquadMost*rp::kSquadMost+c);region_=0;return true;}
-        }
         return false;
+    }
+    // A soldier of the picture clicked (not a turn of the view).
+    void PickInView(float x,float y) noexcept {
+        const int together=Together(),c=together>=2 ? rp::SquadSlotAt(vp_.AreaRect(),together,x,y) : -1;
+        if(c>=0){Soldier(PreviewAt().item/rp::kSquadMost*rp::kSquadMost+c);region_=0;}
     }
 
     void DrawStage(ar::Layer& b,const rm::Unit& u,bool shown) const noexcept {

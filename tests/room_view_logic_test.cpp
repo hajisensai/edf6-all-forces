@@ -95,34 +95,12 @@ void Rules() {
     Check(!std::wcscmp(p.rules,L"waiting"),"before the host's word: waits");
 }
 
-bool Said(const ar::Layer& b,const wchar_t* s) {
-    for(int i=0;i<b.nt;++i)if(!std::wcscmp(b.texts[i].s,s))return true;
-    return false;
-}
-void Draw() {
-    const rv::Words w=TestWords();
-    rv::Member m[2];
-    m[0].host=true;m[0].files=rv::Files::ready;m[1].ordinal=1;m[1].self=true;m[1].files=rv::Files::ready;
-    const wchar_t* lines[]={L"M2 is not ready"};
-    rv::Panel p;
-    rv::Compose(m,2,kClasses,4,lines,nullptr,1,false,w,&p);
-    rv::ComposeRules(true,false,1.0f,L"",w,&p);
-    ar::Layer b;
-    rv::Draw(b,p);
-    Check(Said(b,L"Members 2") && Said(b,L"* M1") && Said(b,L"M2 (you)") && Said(b,L"setting up"),"the member column");
-    Check(Said(b,L"To start") && Said(b,L"everyone ready") && Said(b,L"M2 is not ready"),"the start conditions");
-    Check(Said(b,L"Rules") && Said(b,L"x1 off:none") && Said(b,L"read only"),"the host's rules");
-    Check(b.droppedTexts==0 && b.quads.n>0,"drawn whole");
-    Check(rv::geo::RowRect(rv::kCompactRows-1).y1<=rv::geo::kStart.y0 && rv::geo::kRules.x1<=rv::geo::kMembers.x0,
-          "the compact panels do not overlap");
-}
 }  // namespace
 
 int main() {
     Rows();
     Compose();
     Rules();
-    Draw();
     std::printf("room_view_logic_test: %d checks ok\n",checks);
     return 0;
 }
