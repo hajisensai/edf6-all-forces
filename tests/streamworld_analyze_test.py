@@ -154,17 +154,22 @@ def over(**f):
     rows = run()
     i = [k for k, r in enumerate(rows) if 'SWPROBE' in r][7]
     rows[i] = rows[i].replace('ray=100.0070', 'ray=116.1900').replace('pool=1', 'pool=0')
-    x = {'slot': -1, 'under': 100.007, 'under_pool': 1, **f}
+    x = {'slot': -1, 'under': 100.007, 'under_pool': 1, 'fixed': 0, 'object': '0x1799220', 'object_box': 0.0, **f}
     if f.get('said', True):
-        rows.insert(i + 1, f'[12:00:00.700] SWOVER x=280.00 z=0.00 slot={x["slot"]} body=77 flags=0x1 top=116.1900 '
-                           f'box=(270.00,99.00,-9.00..290.00,116.19,9.00) object=0x1799220 object_off=3.10 bodies=1 '
+        rows.insert(i + 1, f'[12:00:00.700] SWOVER x=280.00 z=0.00 slot={x["slot"]} body=77 flags=0x2 fixed={x["fixed"]} top=116.1900 '
+                           f'box=(270.00,99.00,-9.00..290.00,116.19,9.00) object={x["object"]} object_off=3.10 object_box={x["object_box"]} bodies=1 '
                            f'under={x["under"]:.4f} under_pool={x["under_pool"]}')
-    return sa.analyze(sa.this_run(rows), dist=1000.0)
+    return sa.analyze(sa.this_run(rows), dist=1000.0, place=f.get('place', False))
 
 
 r = over()
 check(r['pass'] and len(r['over']) == 1 and r['over'][0]['body'] == 77 and any('body 77' in li for li in sa.table(r)[0]),
       'something standing over the ground is listed, the block under it judged')
+for f in ({'fixed': 1}, {'object': '0x0'}, {'object_box': 40.0}, {'object_box': 'inf'}, {'fixed': 'gone'}):
+    r = over(**f)
+    check(not r['pass'] and len(r['over']) == 1 and any('no business there' in w for w in r['why']),
+          f'a fixed body, or one that is no object\'s, over open ground fails: {f}')
+check(over(fixed=1, place=True)['why'] == over(place=True)['why'], 'a real place\'s building is fixed and may stand there')
 check(not over(said=False)['pass'], 'a ray off the ground with nothing said fails')
 check(not over(under=100.057)['pass'], 'the block under it 5 cm off fails as anywhere')
 check(not over(under_pool=0)['pass'] and not over(under=math.nan)['pass'], 'no block under it fails')

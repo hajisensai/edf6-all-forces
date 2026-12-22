@@ -62,6 +62,7 @@ import sys
 
 MOST_RAY_SLACK = 0.01      # m: a float32 ray's error at a few km plus the hit's own
 MOST_SINK = 0.5            # m under the surface a body's origin may be (its contact)
+MOST_OBJECT_OFF = 1.0        # m from a body's box to the object standing in it (SWOVER object_box)
 MOST_TANK_OVER = 5.0       # m: the tank's origin over the ground at rest
 MOST_TANK_DRIFT = 0.1      # m: its height change over its last 3 s
 MOST_P99_MS = 6.0
@@ -241,12 +242,17 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
     probes = [p for p in (parse(r, 'SWPROBE') for r in rows) if p]
     # A sample whose ray met something else first (its SWOVER row, right after it: the body, and the rays' next hits under it): what the
     # ray met is listed, and the ground is judged by the hit under it, by the same rule. No row, or no block under it: no ground.
-    standing = []
+    # On open ground what it met must be something of the game's that may stand there: a body that moves, with its object in it. A
+    # fixed one, or one no object owns, is ground or a wall left where none is drawn (a real place has its buildings: `standing_on`).
+    standing, stray = [], []
     for i, r in enumerate(rows):
         p = parse(r, 'SWPROBE')
         x = parse(rows[i + 1], 'SWOVER') if p and p.get('pool') == 0 and i + 1 < len(rows) else None
         if x and x.get('slot') == -1 and x.get('under_pool') == 1 and _finite(x.get('under')) and (x.get('x'), x.get('z')) == (p.get('x'), p.get('z')):
             standing.append((p, x))
+            if not (place and standing_on(p)) and not (x.get('fixed') == 0 and x.get('object') not in (None, 0, '0x0') and _finite(x.get('object_box'))
+                                                       and x['object_box'] <= MOST_OBJECT_OFF):
+                stray.append(x)
     for p, x in standing:
         for q in probes:
             if (q.get('t'), q.get('s')) == (p.get('t'), p.get('s')):
@@ -297,6 +303,11 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         p = no_ground[0]
         why.append(f'{len(no_ground)} samples without a pool block under the focus (first at s={p.get("s")} '
                    f'x={p.get("x")} z={p.get("z")})')
+    if stray:
+        x = stray[0]
+        why.append(f'{len(stray)} samples met something over the ground that has no business there (first body {x.get("body")} at '
+                   f'x={x.get("x")} z={x.get("z")} top={x.get("top")}: fixed={x.get("fixed")} object={x.get("object")} '
+                   f'object_box={x.get("object_box")})')
     worst_ray = max(ray_miss, default=0.0)
     if not (worst_ray <= most_ray):
         why.append(f'ray against the surface {worst_ray:.4f} m > {most_ray:.4f} m')

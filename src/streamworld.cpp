@@ -1496,7 +1496,8 @@ float GroundY(double wx,double wz,bool* pool) noexcept {
     return static_cast<float>(static_cast<double>(hit[1])+origin.y);
 }
 // What stands over the streamed ground at (wx, wz), a ray from the sky having met a body that is no pool block: the body, its box (the
-// expanded one, local), the object nearest its middle (its vtable names its class), and what the ray meets under it, the bodies that are
+// expanded one, local) and whether it is a fixed one, the object nearest that box (its vtable names its class; `object_box` m off it,
+// 0 inside: the body's own object stands in it) and how far it is from the hit, and what the ray meets under it, the bodies that are
 // no pool block passed one after another: the ground itself is still to be there.
 constexpr std::size_t kWorldBodies=0x38,kWorldBodyCount=0x40,kBodyStride=0xB0,kBodyBox=0x60,kBodyFlagsAt=0x54;
 constexpr int kMostOver=8;
@@ -1519,7 +1520,7 @@ void SayOver(double wx,double wz) noexcept {
     float lo[3]={NAN,NAN,NAN},hi[3]={NAN,NAN,NAN};
     std::uint32_t flags=0;
     std::uintptr_t vt=0;
-    float away=INFINITY;
+    float away=INFINITY,apart=INFINITY;
     __try {
         const auto* const g=At<const unsigned char*>(image,0x20B2958);
         const auto* const h=g && Readable(g,0x70) ? At<const unsigned char*>(g,0x68) : nullptr;
@@ -1539,14 +1540,16 @@ void SayOver(double wx,double wz) noexcept {
                 if(!o || !Readable(o,kPosition+12))continue;
                 const float* const p=reinterpret_cast<const float*>(o+kPosition);
                 const float d=std::hypot(p[0]-lx,std::hypot(p[1]-top,p[2]-lz));
-                if(d<away){away=d;vt=At<std::uintptr_t>(o,0)-reinterpret_cast<std::uintptr_t>(image);}
+                const auto out=[&](int k){return (std::max)(0.0f,(std::max)(lo[k]-p[k],p[k]-hi[k]));};
+                const float e=std::isfinite(lo[0]) ? std::hypot(out(0),std::hypot(out(1),out(2))) : INFINITY;   // no box read: none is its own
+                if(e<apart || (e==apart && d<away)){apart=e;away=d;vt=At<std::uintptr_t>(o,0)-reinterpret_cast<std::uintptr_t>(image);}
             }
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     int slot=-1;   // a pool block after all, its body not (or no longer) held as resolved
     for(std::size_t k=0;k<std::size(blocks);++k)if(first!=0xFFFFFFFFu && (blocks[k].bodyId&0xFFFFFFu)==first)slot=static_cast<int>(k);
-    Log("SWOVER x=%.2f z=%.2f slot=%d body=%u flags=0x%X top=%.4f box=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f) object=0x%llX object_off=%.2f bodies=%d under=%.4f under_pool=%d",
-        wx,wz,slot,first,flags,static_cast<double>(top)+origin.y,lo[0],lo[1],lo[2],hi[0],hi[1],hi[2],static_cast<unsigned long long>(vt),away,over,
+    Log("SWOVER x=%.2f z=%.2f slot=%d body=%u flags=0x%X fixed=%d top=%.4f box=(%.2f,%.2f,%.2f..%.2f,%.2f,%.2f) object=0x%llX object_off=%.2f object_box=%.2f bodies=%d under=%.4f under_pool=%d",
+        wx,wz,slot,first,flags,(flags&3u) && !(flags&1u) ? 0 : 1,static_cast<double>(top)+origin.y,lo[0],lo[1],lo[2],hi[0],hi[1],hi[2],static_cast<unsigned long long>(vt),away,apart,over,
         id==0xFFFFFFFFu ? NAN : static_cast<double>(hit[1])+origin.y,pool ? 1 : 0);
 }
 template<class F> void ForEachVehicle(F&& f) noexcept {
