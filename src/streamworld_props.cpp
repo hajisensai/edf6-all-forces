@@ -208,6 +208,7 @@ int startLease=-1;                                 // the start's packs' (LeaseS
 sp::States states;
 std::uint32_t statesGen=1;                         // bumped with every state applied or cleared (the marks redone)
 aiground::Ledger ground;                           // the props whose ground the AI's graphs have opened
+aiground::Told<aiobstacle::kWorlds> groundTold;    // ...and which graphs those are
 bool groundWhole=false;                            // the graphs are to be told of the whole table (a map's start, the states cleared)
 std::vector<std::uint64_t> groundAsk;              // the ids whose state changed since the graphs were last told (GroundStep)
 bool registered=false;                             // the objects channel taken (StreamWorldRegisterState, once)
@@ -656,20 +657,24 @@ const aiobstacle::Graphs& GraphsOf() noexcept {   // this tick's
 // One record's ground as the graphs that have it are to take it; `again` said even when it was said before (graphs new since).
 void TellGround(std::uint32_t record,bool open,bool again) noexcept {
     if(!GraphsOf().Have(record).any)return;
-    const bool changed=ground.Set(record,open);
-    if(!changed && !(open && again))return;
-    if(aiobstacle::Open(record,open) && open)++groundOpened;
+    const auto said=ground.Set(record,open,again,aiobstacle::Open);
+    if(said==aiground::Ledger::Said::failed)groundWhole=true;   // still owed: the whole table gone through again next tick
+    else if(said==aiground::Ledger::Said::told && open)++groundOpened;
 }
 void GroundUnder(const Item& it,bool standing) noexcept {
-    const aiground::Change c=aiground::ChangeOf(onPlace ? GraphsOf().Have(it.index) : aiground::Baked{},standing);
+    const aiground::Change c=aiground::ChangeOf(onPlace ? GraphsOf().Have(it.index) : aiground::Baked{},standing,!onPlace || GraphsOf().n>0);
     if(c.open)TellGround(it.index,true,false);
     if(c.recheck)navchanges::Changed(it.box[0],it.box[1],it.box[2],it.box[3]);
 }
 // The room's destroyed props to the graphs, by their records, whatever block is loaded here: the soldiers' AI is the host's, and
 // the building may have fallen beside a guest far from it. The whole table once a map's graphs are up and after the states
-// were cleared (a retry's buildings stand again), then what changed.
+// were cleared (a retry's buildings stand again), then what changed. Other graphs than those last told (every group shut) are
+// told all of it too, and what stands is asked of them (GroundUnder says nothing before they are up).
 void GroundStep() {
-    if(!onPlace || (!groundWhole && groundAsk.empty()) || !GraphsOf().n)return;
+    if(!onPlace)return;
+    const bool fresh=groundTold.Fresh(GraphsOf().meta,GraphsOf().n);
+    if(fresh){ground.Reset(table->Props());groundWhole=true;}
+    if((!groundWhole && groundAsk.empty()) || !GraphsOf().n)return;
     const auto felled=[](std::int64_t i,const sp::State& s){return sp::BuildFor(table->Template(table->PropAt(static_cast<std::size_t>(i)).tpl),s).destroyed;};
     if(groundWhole) {
         std::vector<std::uint8_t> open(table->Props(),0);
@@ -678,8 +683,16 @@ void GroundStep() {
             if(i>=0 && felled(i,s))open[static_cast<std::size_t>(i)]=1;
         });
         for(const auto& kv:blocks)for(const Item& it:kv.second->items)if(!it.isFar && it.fell)open[it.index]=1;   // a guest's own, the room's event on its way
-        for(std::uint32_t i=0;i<open.size();++i)TellGround(i,open[i]!=0,true);
         groundWhole=false;
+        int felledNow=0;
+        for(std::uint32_t i=0;i<open.size();++i){felledNow+=open[i];TellGround(i,open[i]!=0,true);}
+        int standing=0,unknown=0;
+        if(fresh)for(const auto& kv:blocks)for(const Item& it:kv.second->items) {
+            if(it.isFar || it.st!=St::kPlaced || it.fell || it.build.destroyed)continue;
+            ++standing;unknown+=GraphsOf().Have(it.index).all ? 0 : 1;
+            GroundUnder(it,true);
+        }
+        if(fresh)Log("SWPROP ground graphs=%d opened=%d standing=%d not_in_every_graph=%d",GraphsOf().n,felledNow,standing,unknown);
     } else for(const std::uint64_t id:groundAsk) {
         const std::int64_t i=table->PropNamed(id);
         if(i>=0 && felled(i,states.Of(id)))TellGround(static_cast<std::uint32_t>(i),true,false);
@@ -692,12 +705,13 @@ void ObstacleGone(Item& it,bool standing) noexcept {
     GroundUnder(it,standing);
 }
 // A single whose state builds nothing: destroyed before it was ever here.
-void NothingStands(Item& it) noexcept {
+void NothingStands(const Block& b,Item& it) noexcept {
     float world[sp::kMostHull*3];
     it.none=true;
     LocalPos(it,it.pos);
     HullOf(it,world,it.box);
     GroundUnder(it,false);
+    Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
 }
 
 // The object made and attached; a single's state written when it is not the def's, and standing its hull put in the
@@ -754,9 +768,8 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
     if(!it.isFar) {
         const sp::Build now=BuildNow(it);
         if(now.none) {
-            NothingStands(it);
+            NothingStands(b,it);
             FreeItem(it,map);
-            Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
             return;
         }
         if(now.omit!=it.build.omit || std::memcmp(it.laid,origin,sizeof origin)!=0)Relay(it,map,table->PropAt(it.index).yaw,now.omit);
@@ -911,8 +924,8 @@ Block& NewBlock(const sw::BlockKey& key,bool published) {
 
 // A single let go while its block lives: one its state now builds nothing of is marked so (Marks passed it over while it
 // was here).
-void BackToIdle(Item& it) noexcept {
-    if(!it.isFar && !it.none && it.st==St::kIdle && BuildNow(it).none)NothingStands(it);
+void BackToIdle(const Block& b,Item& it) noexcept {
+    if(!it.isFar && !it.none && it.st==St::kIdle && BuildNow(it).none)NothingStands(b,it);
 }
 
 // The marks (a far group's member destroyed or broken: §8.3) and the singles that build nothing, from the states.
@@ -926,7 +939,7 @@ void Marks(Block& b) {
             const sp::State s=StateOf(it);
             u.marked=u.marked || sp::Marked(s);
             const bool none=sp::NothingOf(sp::BuildFor(ItemTemplate(it),s).none,it.st==St::kIdle,it.none);
-            if(none && !it.none)NothingStands(it);
+            if(none && !it.none)NothingStands(b,it);
             it.none=none;   // one still here: the room's fall is played on it first (FollowStep), then BackToIdle
         }
     }
@@ -978,9 +991,9 @@ void CountNearMissing(const Block& b,const sp::NearParams& np) noexcept {
 void Settle(Block& b,const ms::Map& map) noexcept {
     for(Item& it:b.items) {
         switch(it.st) {
-        case St::kReady: if(!it.want && !it.prep){FreeItem(it,map);BackToIdle(it);}break;
+        case St::kReady: if(!it.want && !it.prep){FreeItem(it,map);BackToIdle(b,it);}break;
         case St::kPlaced: if(!it.want)TakeDown(it);break;
-        case St::kGoing: if(Expire(b,it,map))BackToIdle(it);break;
+        case St::kGoing: if(Expire(b,it,map))BackToIdle(b,it);break;
         default: break;
         }
     }
@@ -1291,12 +1304,8 @@ void Succeed(Block& b,Item& it,const ms::Map& map) {
     ObstacleGone(it,false);
     leakedBodies+=ms::OwnBodies(it.preload.ptr);   // as Expire: its own bodies still in the world (the dtor detached them: 0)
     FreeItem(it,map);
-    BackToIdle(it);
-    if(!it.want)return;
-    if(it.none) {
-        Log("SWPROP replay id=%llu block=(%d,%d) destroyed=1 none=1",static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
-        return;
-    }
+    BackToIdle(b,it);
+    if(!it.want || it.none)return;
     const Laid laid=LayOut(it,map);
     if(laid==Laid::kNoSlot)return;   // idle: the batch takes it once a slot is free
     if(laid==Laid::kBroken){it.st=St::kFailed;return;}
@@ -1669,6 +1678,10 @@ struct ProbeRun {
     ULONGLONG calmAt=0;        // since when no near prop is missing
     bool walked=false;         // the walk is over (or none was asked)
     ULONGLONG hitAt=0;         // the building of storeys was hit then (0: not yet)
+    bool hitInside=false;      // ...and again inside its outline, nothing having come of the wall's
+    std::uint64_t hitId=0;
+    std::size_t hitStates=0;   // the collapse states before the hit
+    float hitMid[3]{};         // under the middle of its outline
     ProbeReq req;
     ULONGLONG began=0,reportAt=0,tryAt=0;
     LARGE_INTEGER last{};
@@ -1901,13 +1914,23 @@ std::vector<swwalk::Prop> WalkProps() {
 // The nearest standing single of three storeys or more, kFallNear..kFallFar m from the player, hit in the middle of its
 // outline's nearest edge: an area over its foot that its lowest storey alone has (the generator's are 3 m and more), so the
 // storeys above come down for want of it. 3.2 m wide: a smaller blast carries no "breaks buildings" flag (0x2320FF).
-// True once kFallMs have gone since the hit (or no such building stands: said so).
+// A wall's hit nothing came of (kInsideAfterMs, no collapse of any building begun) is followed by the same one under the middle of
+// the outline: whether these buildings do not fall at all, or only not to a blast on their wall. The first is the one judged.
+// True once kFallMs have gone since the last hit (or no such building stands: said so).
 constexpr double kFallNear=30.0,kFallFar=450.0;
 constexpr float kFallRadius=3.2f,kFallY=-0.5f,kFallDamage=100000.0f;
-constexpr ULONGLONG kFallMs=12000;
+constexpr ULONGLONG kFallMs=12000,kInsideAfterMs=3000;
 bool FallStep() {
     const ULONGLONG now=GameMs();
     if(probe.hitAt) {
+        if(!probe.hitInside && now-probe.hitAt>=kInsideAfterMs && BuildingCollapseStates()<=probe.hitStates) {
+            probe.hitInside=true;
+            probe.hitAt=now;
+            unsigned char* const by=PlayerHuman();
+            const bool hit=by && edf41c::Blast(by,probe.hitMid,kFallRadius,kFallDamage);
+            Log("SWPTEST storeys inside id=%llu hit=%d at=(%.1f,%.1f,%.1f): nothing came of the wall's",
+                static_cast<unsigned long long>(probe.hitId),hit ? 1 : 0,probe.hitMid[0],probe.hitMid[1],probe.hitMid[2]);
+        }
         if(now-probe.hitAt<kFallMs)return false;
         TraceBuildingCollapse(false);
         Log("SWPTEST storeys over");
@@ -1919,6 +1942,7 @@ bool FallStep() {
     const Item* best=nullptr;
     double bestD=kFallFar;
     float at[3]{};
+    probe.hitInside=false;
     for(const auto& kv:blocks)
         for(const Item& it:kv.second->items) {
             if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.build.omit || it.fell || !ms::Alive(it.object.ctrl))continue;
@@ -1938,6 +1962,7 @@ bool FallStep() {
             if(nearest<kFallNear || nearest>=bestD)continue;
             best=&it;bestD=nearest;
             std::memcpy(at,edge,sizeof at);
+            probe.hitMid[0]=(box[0]+box[2])*0.5f;probe.hitMid[1]=edge[1];probe.hitMid[2]=(box[1]+box[3])*0.5f;
         }
     if(!best) {
         Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: no building of three storeys stands %.0f-%.0f m from the player",kFallNear,kFallFar);
@@ -1948,6 +1973,8 @@ bool FallStep() {
     StreamPropBuilding seen;
     const bool known=StreamPropRecordOf(tp.id,record) && StreamPropBuildingOf(record,seen);
     TraceBuildingCollapse(true);
+    probe.hitId=tp.id;
+    probe.hitStates=BuildingCollapseStates();
     const bool hit=edf41c::Blast(human,at,kFallRadius,kFallDamage);
     Log("SWPTEST storeys id=%llu parts=%zu record=%u registered=%d hit=%d at=(%.1f,%.1f,%.1f) d=%.0f",static_cast<unsigned long long>(tp.id),
         table->Structure(tp.tpl)->parts.size(),record,known ? 1 : 0,hit ? 1 : 0,at[0],at[1],at[2],bestD);

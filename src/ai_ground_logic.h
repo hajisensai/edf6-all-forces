@@ -34,9 +34,27 @@ inline Baked BakedIn(const unsigned char* const* nvmd,int n,std::uint32_t record
     for(int i=0;i<n;++i)in+=Links(nvmd[i],record) ? 1 : 0;
     return {in>0,in>0 && in==n};
 }
-inline constexpr Change ChangeOf(const Baked& baked,bool standing) noexcept {
-    return {baked.any && !standing,!baked.all || !standing};
+// `up`: the map's graphs are there to ask. Not yet, a standing one says nothing (a mark of nav_changes.h stays for the mission):
+// asked again once they are (streamworld_props.cpp GroundStep).
+inline constexpr Change ChangeOf(const Baked& baked,bool standing,bool up=true) noexcept {
+    return {baked.any && !standing,(up && !baked.all) || !standing};
 }
+// The graphs last told, by their metadata: true when they are not those (a map's own come up, or replaced under the same props).
+// Gone in between is told again even at the same address.
+template<int kMost> class Told {
+public:
+    bool Fresh(const unsigned char* const* meta,int n) noexcept {
+        bool same=n==n_;
+        for(int i=0;same && i<n;++i)same=meta_[i]==meta[i];
+        if(same)return false;
+        n_=n;
+        for(int i=0;i<n;++i)meta_[i]=meta[i];
+        return n>0;
+    }
+private:
+    const unsigned char* meta_[kMost]{};
+    int n_=0;
+};
 // The records whose ground is opened, for the whole table: a prop felled where no block is loaded here (the host runs the
 // soldiers' AI, the building fell beside a guest far away) is opened by its record too, and all of the room's once a map's
 // graphs are up; a new run's empty states close them again.
@@ -45,11 +63,15 @@ public:
     void Reset(std::size_t records) { open_.assign(records,0); }   // new graphs: every group shut
     std::size_t Records() const noexcept { return open_.size(); }
     bool IsOpen(std::uint32_t record) const noexcept { return record<open_.size() && open_[record]; }
-    // True: it was not so yet (the graphs to be told).
-    bool Set(std::uint32_t record,bool open) noexcept {
-        if(record>=open_.size() || (open_[record]!=0)==open)return false;
+    enum class Said : std::uint8_t { nothing, told, failed };
+    // `tell(record,open)` where it is not so yet (`again`: an open one all the same), noted only once it took: a failed one is
+    // still owed.
+    template<class Tell>
+    Said Set(std::uint32_t record,bool open,bool again,Tell&& tell) noexcept {
+        if(record>=open_.size() || ((open_[record]!=0)==open && !(open && again)))return Said::nothing;
+        if(!tell(record,open))return Said::failed;
         open_[record]=open ? 1 : 0;
-        return true;
+        return Said::told;
     }
 private:
     std::vector<std::uint8_t> open_;

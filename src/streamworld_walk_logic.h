@@ -51,14 +51,17 @@ inline double Depth(const Outline& o,Point p) noexcept {
     }
     return least;
 }
-// The deepest point of the leg a-b (every half metre of it at most apart, both ends).
-inline double LegDepth(const Outline& o,Point a,Point b) noexcept {
+// The deepest point of the leg a-b (every half metre of it at most apart, both ends) with some of the prop over it: `over(p, u)`
+// is asked, u of the way along the leg, only of a point past kInset. The outline is convex: the yard of an L is in it, open.
+template<class Over> double LegDepth(const Outline& o,Point a,Point b,Over&& over) {
     const double len=std::hypot(b.x-a.x,b.z-a.z);
     const int n=(std::min)(4096,(std::max)(1,static_cast<int>(std::ceil(len*2.0))));
     double most=-1e30;
     for(int i=0;i<=n;++i) {
         const double u=static_cast<double>(i)/n;
-        most=(std::max)(most,Depth(o,{a.x+(b.x-a.x)*u,a.z+(b.z-a.z)*u}));
+        const Point p{a.x+(b.x-a.x)*u,a.z+(b.z-a.z)*u};
+        const double d=Depth(o,p);
+        if(d>most && (d<=kInset || over(p,u)))most=d;
     }
     return most;
 }

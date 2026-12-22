@@ -178,13 +178,14 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
 | 寻路障碍 | 每条 summary：`obstacles_in − obstacles_out = obstacles_live`（每个登记的恰好撤一次）；最后一条 obstacles_in > 0；`in_world` ≥ 90% `held` |
 | 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
+| 地面开关 | 不判，只供定位：地图的导航图到位或换了一张时记一行 `SWPROP ground graphs= opened= standing= not_in_every_graph=`，此时按状态表整张重放。导航图没到位时站着的楼不标「地面变了」（那个标记整个任务不撤，会让士兵一直走栅格）；开地成功了才记账，失败的下次再开 |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
-| 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state` |
+| 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state`。贴墙那一发 3 s 内没有新的塌落状态时，在轮廓中心下方再打一发并记 `SWPTEST storeys inside`；判据仍按墙上那发判，只多说明楼内那发塌没塌 |
 | 走位 | `SWPTEST path` 的 walkers > 0、arrived = walkers、inside = 0（下文） |
 | 卡住 | 最后一条 summary 的 stuck = 0 |
 
-走位判据（`probe swprops walk=N`，跑法默认 3；`src/streamworld_walk.cpp`，纯逻辑 `src/streamworld_walk_logic.h`）：跑道开始前，等近处物件挂齐，在离玩家最近的 N 栋独立物件（轮廓短边 ≥ 6 m、长边 ≤ 60 m，四周 5 m 内没有别的物件）两侧各造一名支援兵（离轮廓 = 移动命令的到达半径 `NpcOrderReach`（6 m + NpcGuardRadius / 2，默认约 13 m）+ 3 m，两端也不落在别的物件里；2026-12-22 之前只有 4 m，人还没过楼命令就算完成、在楼前站岗，6 人里 5 个这样停下被判成没到；到达判据同一个半径 + 1 m），用地图面板的移动命令让他走到对面。直线必然穿过轮廓。每帧判他跟着的路径（原版导航网格的拐点，或插件栅格寻路的路点，取当时在用的那个）每一段和他的站位；深入轮廓超过 1 m 算 inside（轮廓是可见部件的外盒，屋檐和招牌会伸到人行道上方）。最多 90 s，走完撤掉士兵，跑道才开始。日志是每人一行 `SWPTEST walker id= arrived= left= points= inside= deepest= navmesh= grid=`（后两项是各走法的帧数）和汇总 `SWPTEST path asked= walkers= arrived= lost= points= inside=`。这条只判士兵；敌人没有单独造来走：它们用同一套原版寻路代理和同两个 ai::World，障碍是否进了 world 由上表 `in_world` 判。
+走位判据（`probe swprops walk=N`，跑法默认 3；`src/streamworld_walk.cpp`，纯逻辑 `src/streamworld_walk_logic.h`）：跑道开始前，等近处物件挂齐，在离玩家最近的 N 栋独立物件（轮廓短边 ≥ 6 m、长边 ≤ 60 m，四周 5 m 内没有别的物件）两侧各造一名支援兵（离轮廓 = 移动命令的到达半径 `NpcOrderReach`（6 m + NpcGuardRadius / 2，默认约 13 m）+ 3 m，两端也不落在别的物件里；2026-12-22 之前只有 4 m，人还没过楼命令就算完成、在楼前站岗，6 人里 5 个这样停下被判成没到；到达判据同一个半径 + 1 m），用地图面板的移动命令让他走到对面。直线必然穿过轮廓。每帧判他跟着的路径（原版导航网格的拐点，或插件栅格寻路的路点，取当时在用的那个）每一段和他的站位；深入轮廓超过 1 m、且该点头顶有楼（地图射线从楼顶往下打，停在脚下高度 + 1.5 m 以上）算 inside。轮廓是可见部件的外盒：屋檐和招牌会伸到人行道上方，L 形楼的凹口也在盒里而那里是空地，所以盒内还要问头顶（2026-12-23 前只看盒子）。最多 90 s，走完撤掉士兵，跑道才开始。日志是每人一行 `SWPTEST walker id= arrived= left= points= inside= deepest= navmesh= grid= body= at= goal= path= changed= searches=`（navmesh / grid 是各走法的帧数；body 是人自己站得最深的一次，与路径线段分开；path 是原版寻路最后的答复，searches 是搜路失败后插件让它重搜的次数），第一次进轮廓时另记 `SWPTEST leg inside`（人在哪、是哪一段、当时走的哪套）和汇总 `SWPTEST path asked= walkers= arrived= lost= points= inside=`。这条只判士兵；敌人没有单独造来走：它们用同一套原版寻路代理和同两个 ai::World，障碍是否进了 world 由上表 `in_world` 判。
 
 ## 8. 分级：近处单栋 + 远景合并低模（SWPR v3）
 

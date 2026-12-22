@@ -106,6 +106,11 @@ check('groundWhole=true' in srcscan.code(srcscan.function(src, 'StreamWorldProps
 ground = srcscan.function(src, 'GroundStep')
 check(ground and srcscan.calls(ground, 'PropNamed') and srcscan.calls(ground, 'Each'), 'GroundStep goes by the table, not the blocks loaded')
 check(srcscan.order(tick, 'TakeFalls', 'GroundStep'), 'GroundStep runs in the tick')
+check(srcscan.order(ground, 'Fresh', 'Reset', 'TellGround', 'GroundUnder'), 'other graphs than those told are told all of it, what stands asked of them')
+# The analyzer's proof that a destroyed prop came back as nothing: said wherever that is settled, not by Attach alone (a block
+# built again settles it in Marks, before anything is attached).
+check(srcscan.code(src).count('destroyed=1 none=1') == 1 and 'destroyed=1 none=1' in srcscan.code(srcscan.function(src, 'NothingStands') or ''),
+      'NothingStands says the replay of a prop that builds nothing')
 
 # --- built ahead (sp::PrepNow): the singles within near + prep of the player made ready whatever the lead ---
 # swprops6: after the racetrack's corner the eased lead pointed the old way; a unit on the new way was first wanted the

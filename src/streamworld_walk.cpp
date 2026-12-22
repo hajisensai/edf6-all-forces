@@ -20,6 +20,7 @@ namespace {
 constexpr ULONGLONG kMostMs=90000;      // a walker that has not arrived by then did not
 constexpr double kArriveSlack=1.0;      // m past the order's reach: the frame it turned to a guard, and its first steps as one
 constexpr float kMostStep=8.0f;         // m between the two ends' heights: more is a cliff, not the prop
+constexpr float kOver=1.5f;             // m: a roof over a point of the path, not the ground's own rise
 constexpr int kMostPoints=64;
 struct Walker {
     ObjRef who;
@@ -29,6 +30,10 @@ struct Walker {
     ULONGLONG doneAt=0;
     int points=0,inside=0,navmesh=0,grid=0;   // path points judged, those inside; frames by router
     double deepest=-1e30,left=0.0;
+    double body=-1e30;                        // the deepest it stood itself
+    float at[3]{};
+    NpcRoute route{"unasked",false,0};
+    bool insideSaid=false;
 };
 std::vector<Prop> props;
 std::vector<Walker> walkers;
@@ -56,8 +61,14 @@ bool Make(std::size_t prop,const float* from,const float* to) noexcept {
     walkers.push_back(w);
     return true;
 }
-void Judge(Walker& w,Point a,Point b,bool leg) noexcept {
-    const double d=leg ? LegDepth(props[w.prop].outline,a,b) : Depth(props[w.prop].outline,b);
+// The prop stands over the point: the map's ray down from above it stops well over the foot that is to stand at height y there.
+bool Over(const Prop& p,Point at,float y) noexcept {
+    float hit[3];
+    return Ground(p,at,hit) && hit[1]>y+kOver;
+}
+void Judge(Walker& w,Point a,float ya,Point b,float yb) noexcept {
+    const Prop& p=props[w.prop];
+    const double d=LegDepth(p.outline,a,b,[&p,ya,yb](Point at,double u){return Over(p,at,ya+(yb-ya)*static_cast<float>(u));});
     ++w.points;
     if(d>kInset)++w.inside;
     w.deepest=(std::max)(w.deepest,d);
@@ -74,7 +85,10 @@ void Step(Walker& w,ULONGLONG ms) noexcept {
     }
     const auto pos=reinterpret_cast<const float*>(h+edf::kPosition);
     const Point at{pos[0],pos[2]};
-    Judge(w,at,at,false);
+    Judge(w,at,pos[1],at,pos[1]);
+    w.body=(std::max)(w.body,Depth(props[w.prop].outline,at));
+    std::memcpy(w.at,pos,sizeof w.at);
+    NpcRouteOf(h,&w.route);
     w.left=std::hypot(at.x-w.goal[0],at.z-w.goal[2]);
     if(w.left<=static_cast<double>(NpcOrderReach())+kArriveSlack){w.arrived=true;w.doneAt=ms;return;}
     float path[kMostPoints*3];
@@ -83,10 +97,17 @@ void Step(Walker& w,ULONGLONG ms) noexcept {
     if(n<=0)return;
     ++(navmesh ? w.navmesh : w.grid);
     Point last=at;
+    float lastY=pos[1];
     for(int i=0;i<n;++i) {
         const Point next{path[i*3],path[i*3+2]};
-        Judge(w,last,next,true);
-        last=next;
+        Judge(w,last,lastY,next,path[i*3+1]);
+        if(w.inside && !w.insideSaid) {
+            w.insideSaid=true;
+            Log("SWPTEST leg inside id=%llu ms=%llu at=(%.1f,%.1f,%.1f) leg=(%.1f,%.1f)-(%.1f,%.1f) router=%s path=%s changed=%d body=%.2f",
+                static_cast<unsigned long long>(props[w.prop].id),static_cast<unsigned long long>(ms-began),pos[0],pos[1],pos[2],
+                last.x,last.z,next.x,next.z,navmesh ? "navmesh" : "grid",w.route.path,w.route.changed ? 1 : 0,w.body);
+        }
+        last=next;lastY=path[i*3+1];
     }
 }
 }  // namespace
@@ -135,9 +156,10 @@ bool Tick() noexcept {
     int arrived=0,lost=0,points=0,inside=0;
     for(const Walker& w:walkers) {
         arrived+=w.arrived;lost+=w.lost;points+=w.points;inside+=w.inside;
-        Log("SWPTEST walker id=%llu arrived=%d lost=%d ordered=%d ms=%llu left=%.1f points=%d inside=%d deepest=%.2f navmesh=%d grid=%d",
+        Log("SWPTEST walker id=%llu arrived=%d lost=%d ordered=%d ms=%llu left=%.1f points=%d inside=%d deepest=%.2f navmesh=%d grid=%d body=%.2f at=(%.1f,%.1f,%.1f) goal=(%.1f,%.1f) path=%s changed=%d searches=%d",
             static_cast<unsigned long long>(props[w.prop].id),w.arrived,w.lost,w.ordered,
-            static_cast<unsigned long long>((w.doneAt ? w.doneAt : ms)-began),w.left,w.points,w.inside,w.deepest,w.navmesh,w.grid);
+            static_cast<unsigned long long>((w.doneAt ? w.doneAt : ms)-began),w.left,w.points,w.inside,w.deepest,w.navmesh,w.grid,
+            w.body,w.at[0],w.at[1],w.at[2],w.goal[0],w.goal[2],w.route.path,w.route.changed ? 1 : 0,w.route.searches);
         if(!w.lost)DeleteSupportSoldier(w.who);
     }
     Log("SWPTEST path asked=%d walkers=%zu arrived=%d lost=%d points=%d inside=%d",asked,walkers.size(),arrived,lost,points,inside);
