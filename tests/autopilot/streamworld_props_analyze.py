@@ -112,7 +112,7 @@ def analyze(rows: list[str]) -> dict:
                 why.append('no soldier was sent across a prop: ' + next((r for r in rows if 'SWPTEST walk start' in r), 'no SWPTEST walk start'))
             if p.get('inside', 0):
                 why.append(f'{p["inside"]} of {p.get("points")} path points inside an outline: ' + '; '.join(
-                    f'id {w.get("id")} {w.get("inside")} up to {w.get("deepest")} m deep' for w in _rows(rows, 'SWPTEST walker') if w.get('inside')))
+                    f'id {w.get("id")} {w.get("inside")} up to {w.get("deepest")} m deep (itself {w.get("body")}, at {w.get("at")})' for w in _rows(rows, 'SWPTEST walker') if w.get('inside')))
             if p.get('arrived', 0) != n:
                 why.append(f'{p.get("arrived")} of {n} walkers got round their prop: ' + '; '.join(
                     f'id {w.get("id")} lost={w.get("lost")} ordered={w.get("ordered")} left={w.get("left")} m'
@@ -130,7 +130,13 @@ def analyze(rows: list[str]) -> dict:
         elif not h.get('hit') or not h.get('registered'):
             why.append('no building of storeys was hit: ' + rows[at].partition(' ')[2])
         else:
-            came = building_shots.fall(rows, at, str(h['record']), h['parts'])
+            # The probe hits again inside the outline when nothing came of the wall's hit: what follows is not the wall's fall.
+            second = next((i for i in range(at + 1, len(rows)) if 'SWPTEST storeys inside' in rows[i]), None)
+            came = building_shots.fall(rows[:second], at, str(h['record']), h['parts'])
+            if second is not None:
+                inner = building_shots.fall(rows, second, str(h['record']), h['parts'])
+                why.append(f'building id {h["id"]}: nothing came of the hit on its wall, hit again under its middle it '
+                           + ('fell' if inner['cracks'] else 'did not fall either') + ' (BLAST / BUILDING HIT rows say where the hit went)')
             why += [f'building id {h["id"]} ({h["parts"]} storeys), its lowest storey hit: {w}' for w in came['why']]
             if not any(f.get('id') == h['id'] for f in _rows(rows[at:], 'SWPROP state')):
                 why.append(f'building id {h["id"]}: its fall was never recorded (no SWPROP state)')

@@ -14,6 +14,7 @@ import zlib
 from unittest import mock
 
 import numpy as np
+import shapely
 
 sys.dont_write_bytecode = True
 
@@ -37,7 +38,8 @@ def stand_in(place: str, plan: bytes, woods: bytes, mad: bytes, mac: bytes) -> d
             **{f'EDF6BLD_{place}_P00_P00.{k}': place.encode() + plan + k.encode() for k in ('MAC', 'RAB', 'MAD', 'IDX')}}
 
 
-def stand_in_navigation(place: str, props: bytes, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
+def stand_in_navigation(place: str, plan: bytes, props: bytes, stream: str, hires: str, surface: str,
+                        donors: dict[str, bytes]) -> dict[str, bytes]:
     with open(stream, 'rb') as f:
         ground = f.read()
     return {f'AF_PLACE_{place}.{k}': ground + donors[k.split('.')[0]] + k.encode() for k in placenav.SUFFIXES}
@@ -186,6 +188,12 @@ class Plan(unittest.TestCase):
             ring = building_plan.outline(q) * (-1.0, 1.0)
             self.assertLess(np.abs(ring.min(0) - f.outer.min(0)).max(), 0.3)
             self.assertLess(np.abs(ring.max(0) - f.outer.max(0)).max(), 0.3)
+            a, b = shapely.Polygon(ring), shapely.Polygon(f.outer)              # not turned half round: an L's box is the same then
+            self.assertGreater(a.intersection(b).area / a.union(b).area, 0.95)
+        rings = building_plan.outlines(p)
+        self.assertEqual(len(rings), len(p.placed))
+        twice = building_plan.outlines(building_plan.Plan('sakae', 'osm', 600.0, '', [*p.placed, p.placed[0]], []))
+        self.assertEqual(len(twice), len(p.placed) - 1)                         # which of the two is whose is not known
 
     @unittest.skipUnless(shared.GAME and shared._native(), 'needs the game (the donors) and edf6cmpl.dll')
     def test_a_real_place(self) -> None:
@@ -199,6 +207,7 @@ class Plan(unittest.TestCase):
         files = wb.make('SAKAE', plan, woods, *wb._donors(shared.GAME)[:2])
         table = swp.read(files['AF_PLACE_SAKAE.PROPS'])
         self.assertEqual((len(list(table.props())), len(table.fars) > 0), (len(gen.placed), True))
+        self.assertEqual({(round(p.x, 2), round(p.z, 2)) for p in table.props()}, set(building_plan.outlines(building_plan.load(plan))))
         self.assertTrue([n for n in files if n.startswith('EDF6BLD_SAKAE_') and n.endswith('.MAC')])
         empty = wb.make('SAKAE', none, woods, *wb._donors(shared.GAME)[:2])
         self.assertEqual(list(empty), ['AF_PLACE_SAKAE.PROPS'])

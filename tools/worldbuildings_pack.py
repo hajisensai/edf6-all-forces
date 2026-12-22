@@ -124,15 +124,17 @@ def make(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: byt
     return files
 
 
-def navigation(place: str, props: bytes, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
-    """A place's navigation files from its installed ground and its table of objects."""
+def navigation(place: str, plan: bytes, props: bytes, stream: str, hires: str, surface: str, donors: dict[str, bytes]) -> dict[str, bytes]:
+    """A place's navigation files from its installed ground, its table of objects and the outlines its plan gives the buildings."""
+    outlines = building_plan.outlines(building_plan.load(plan))
     ground = placeground.PlaceGround(_read(stream), hires, surface, placenav.CELLS)
-    return {f'{streamworld.place_map(place)}.{kind}': data for kind, data in placenav.bake(ground.y, swp.read(props), donors).items()}
+    made = placenav.bake(ground.y, swp.read(props), donors, outlines)
+    return {f'{streamworld.place_map(place)}.{kind}': data for kind, data in made.items()}
 
 
 def _whole(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: bytes, nav: tuple) -> dict[str, bytes]:
     files = make(place, plan, woods, donor_mad, donor_mac)
-    return {**files, **navigation(place, files[f'{streamworld.place_map(place)}.PROPS'], *nav)}
+    return {**files, **navigation(place, plan, files[f'{streamworld.place_map(place)}.PROPS'], *nav)}
 
 
 def _is_nav(name: str) -> bool:

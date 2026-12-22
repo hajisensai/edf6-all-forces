@@ -40,4 +40,5 @@ bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept;
 // The corners of the path the soldier's agent has now, from the one `pos` heads for on: at most `most` (x, y, z) into
 // `out`, how many; 0 with none. Read only (the props probe's walk, streamworld_walk.cpp). Game thread.
 int PathAhead(const unsigned char* h,const float* pos,float* out,int most) noexcept;
+const char* PathName(npc::navmesh::Path p) noexcept;   // for the logs
 }  // namespace crew::navmesh

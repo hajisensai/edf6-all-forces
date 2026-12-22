@@ -114,7 +114,7 @@ PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
           '1 STREAMWORLD place prague: site prague\'s heights and cover read in 25 ms', "1 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
           *(f'1 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
           '1 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
-          '1 SWPROP table AF_PLACE_PRAGUE templates=690 buckets=30 props=3533 fars=670 (on=1 near=500 frame_us=800)',
+          '1 SWPROP table AF_PLACE_PRAGUE templates=690 buckets=30 props=3533 fars=670 (on=1 near=500 tick_us=800)',
           '1 SWPROP ready block=(0,0) props=90 singles=90 fars=20 skipped=0 failed=0 ms=40']]
 FIGHT = '2 SWBATTLE complete=1 players=1 blocks=9 player=({0},{0}) allies={1} hp=900.0 enemies={2} hp=5000.0'
 BATTLE = ['2 SWRUN request queued: away', *(f'2 STREAMWORLD navigation ({s} agents): app:/Map/AF_PLACE_SAKAE' for s in ('small', 'big')),

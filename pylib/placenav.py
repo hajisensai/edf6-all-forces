@@ -8,12 +8,13 @@ within TOLERANCE of it, and at every middle below; what the levels add up to sta
 Water is walked in: every bed is at most 1.2 m down (pylib/worldsurface.py MAX_DEPTH_CM).
 
 The buildings and trees of the place's PROPS are in it the way the stock's are in a stock map's: the ground under each is cut along
-its outline (the hull its runtime obstacle has, grown by the agent's radius) and marked with a group of its own, and a path pays the
+its outline (a building's own, else the hull its runtime obstacle has; grown by the agent's radius) and marked with a group of its
+own, and a path pays the
 group's toll to enter it (docs/aiworld-re.md). The group's record is the object's place in PROPS (src/streamworld_props.cpp); the
 runtime opens it when the object falls (src/ai_obstacle.h Open). The stock's toll is the building's height; here it is never less
 than the way round the row the building stands in, or a path would go through a low house that is long.
 
-    bake(cells' corner heights, the place's PROPS table, donor hkt of each agent size) -> {'NAVMESH.HKT': bytes, ...}
+    bake(cells' corner heights, the place's PROPS table, donor hkt of each agent size, outlines) -> {'NAVMESH.HKT': bytes, ...}
 """
 from __future__ import annotations
 
@@ -139,12 +140,37 @@ def tiles(h: np.ndarray, t: np.ndarray, lo: float = -HALF) -> list[dict]:
     return out
 
 
-def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF) -> list[nav_buildings.Building]:
+def convex(shape) -> tuple[np.ndarray, ...]:  # noqa: ANN001 - shapely.Polygon
+    """Convex rings (counter-clockwise, unclosed) that make up a polygon, triangles joined while what they make stays convex."""
+    import shapely
+
+    def whole(p) -> bool:  # noqa: ANN001
+        return p.geom_type == 'Polygon' and not p.interiors and shapely.convex_hull(p).area - p.area < 1e-6
+    out = []
+    todo = [shape] if whole(shape) else list(shapely.constrained_delaunay_triangles(shape).geoms)
+    while todo:
+        at = todo.pop(0)
+        k = 0
+        while k < len(todo):
+            if shapely.intersection(at, todo[k]).length > 1e-6 and whole(both := shapely.union(at, todo[k])):
+                del todo[k]
+                at, k = both, 0
+            else:
+                k += 1
+        out.append(np.asarray(shapely.orient_polygons(at).exterior.coords)[:-1])
+    return tuple(sorted(out, key=lambda r: -shapely.Polygon(r).area))
+
+
+def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF, outlines: dict | None = None) -> list[nav_buildings.Building]:
     """The objects of a PROPS table over the network's square as nav_obstacles.partition's buildings: `record` the object's place in
-    the file, `hulls` its outline from above, `height` its toll for an agent of `radius`."""
+    the file, `hulls` its ground grown by the agent's `radius` in convex pieces, `height` its toll.
+
+    outlines (building_plan.outlines): a building's own ring by where it stands. Its hull is only the box round it: with that cut
+    out, the yard of an L is the building's ground, and a soldier in it gets a path through the wall he stands at (one out of a
+    group's ground costs nothing)."""
     import shapely
     side = (h.shape[0] - 1) * CELL
-    out = []
+    out, shapes = [], []
     for i, p in enumerate(table.props()):
         pts = np.asarray(table.templates[p.template].hull, np.float64).reshape(-1, 3)
         if len(pts) < 3:
@@ -158,29 +184,33 @@ def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF) -> list[na
         lo_xz, hi_xz = xz.min(0), xz.max(0)
         if lo_xz.max() - radius >= lo + side or hi_xz.min() + radius <= lo:       # its ground (grown by the agent) wholly off the square
             continue
-        ring = np.asarray(shapely.orient_polygons(hull).exterior.coords)[:-1]
+        own = (outlines or {}).get((round(p.x, 2), round(p.z, 2)))
+        shape = shapely.buffer(hull if own is None else shapely.Polygon(own), radius, join_style='mitre')
+        shape = shapely.Polygon(shape.exterior)                                  # a closed court is as shut as the walls round it
         # Its middle may be off the square: the ground at the nearest of it then.
         row, col = (min(max(int((v - lo) / CELL + 0.5), 0), h.shape[0] - 1) for v in (p.z, p.x))
         base = float(h[row, col]) + p.dy
         top = float(pts[:, 1].max())
-        out.append(nav_buildings.Building(i, base, max(top, 1.0), np.array([*lo_xz, 0.0]), np.array([*hi_xz, top]), (ring,), (),
+        out.append(nav_buildings.Building(i, base, max(top, 1.0), np.array([*lo_xz, 0.0]), np.array([*hi_xz, top]), convex(shape), (),
                                           np.eye(3), np.zeros(3)))
+        shapes.append(shape)
     if out:
-        # A row: buildings no agent of this size gets between. The way round one is at most half the length of the string round it.
-        grown = shapely.buffer(shapely.polygons([shapely.linearrings(b.hulls[0]) for b in out]), radius, join_style='mitre')
+        # A row: buildings no agent of this size gets between. The way round one is at most half its outline.
+        grown = np.array(shapes)
         a, b = shapely.STRtree(grown).query(grown, predicate='intersects')
         count, row = nm.components(len(out), a, b)
         order = np.argsort(row, kind='stable')
         for part in np.split(order, np.searchsorted(row[order], np.arange(1, count))):
-            around = float(shapely.convex_hull(shapely.union_all(grown[part])).length) / 2.0
+            row_ = shapely.union_all(grown[part])
+            around = max([float(shapely.convex_hull(row_).length), *(float(g.exterior.length) for g in shapely.get_parts(row_))]) / 2.0
             for k in part:
                 out[k].height = max(out[k].height, around)
     return out
 
 
-def block(cut: list[dict], standing: list[nav_buildings.Building], radius: float) -> bytes:
+def block(cut: list[dict], standing: list[nav_buildings.Building]) -> bytes:
     """The tiles cut and marked under the buildings; the NVMD of the groups."""
-    nav_obstacles.partition(cut, standing, radius, reach=np.inf)          # one ground, on however steep a slope the building stands
+    nav_obstacles.partition(cut, standing, 0.0, reach=np.inf)          # one ground, on however steep a slope the building stands
     tolls = {b.record: b.height for b in standing}
     used = sorted({int(v) for t in cut if 'records' in t for v in np.unique(t['records']) if v >= 0})
     meta, states = nvmd.obstacles(len(cut), {i: tolls[i] for i in used})
@@ -191,7 +221,7 @@ def block(cut: list[dict], standing: list[nav_buildings.Building], radius: float
     return meta
 
 
-def bake(h: np.ndarray, table, donors: dict[str, bytes]) -> dict[str, bytes]:
+def bake(h: np.ndarray, table, donors: dict[str, bytes], outlines: dict | None = None) -> dict[str, bytes]:
     """The four files of both agent sizes over the corner heights h[z][x] (CELLS + 1 a side), scene metres."""
     if h.shape != (CELLS + 1, CELLS + 1) or not np.isfinite(h).all():
         raise ValueError(f'a place\'s navigation takes {CELLS + 1} x {CELLS + 1} heights')
@@ -201,7 +231,7 @@ def bake(h: np.ndarray, table, donors: dict[str, bytes]) -> dict[str, bytes]:
         blocked = _grown(steep(h)) if large else steep(h)
         cfg = nm.BakeConfig(large=large).resolved()
         cut = tiles(h, network(h, blocked, TOLERANCE[large]))
-        meta = block(cut, buildings(table, h, cfg.agent_radius), cfg.agent_radius)
+        meta = block(cut, buildings(table, h, cfg.agent_radius, outlines=outlines))
         mesh = nm.assemble_tiles(cut, cfg)
         hkt = nm.hkt(donors[kind], mesh)
         nvmd.validate(meta, expected_sections=len(mesh.sections))

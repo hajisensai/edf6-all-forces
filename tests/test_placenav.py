@@ -159,12 +159,12 @@ def path(mesh, meta: bytes, start: tuple[float, float], goal: tuple[float, float
 
 
 class Buildings(unittest.TestCase):
-    def baked(self, table: swp.Table, large: bool = False, h: np.ndarray | None = None):
+    def baked(self, table: swp.Table, large: bool = False, h: np.ndarray | None = None, outlines: dict | None = None):
         h = np.zeros((N + 1, N + 1)) if h is None else h
         cfg = nm.BakeConfig(large=large).resolved()
         lo = -N * 2.0
         cut = pn.tiles(h, pn.network(h, np.zeros((N, N), bool), pn.TOLERANCE[large]), lo)
-        meta = pn.block(cut, pn.buildings(table, h, cfg.agent_radius, lo), cfg.agent_radius)
+        meta = pn.block(cut, pn.buildings(table, h, cfg.agent_radius, lo, outlines))
         mesh = nm.assemble_tiles(cut, cfg)
         self.assertEqual(nvmd.validate(meta, len(mesh.sections)), len(mesh.sections))
         return mesh, meta
@@ -211,6 +211,33 @@ class Buildings(unittest.TestCase):
         self.assertEqual(crossed, set())
         self.assertLess(sum(math.dist(p, q) for p, q in zip(way, way[1:])), 31.0)
 
+    def test_out_of_the_yard_of_an_l_not_through_its_wing(self) -> None:
+        """The box round an L has its yard in it: ground of the group's, from which out through the wing costs nothing."""
+        import shapely
+        ring = np.array([(30.0, 30.0), (50.0, 30.0), (50.0, 50.0), (40.0, 50.0), (40.0, 40.0), (30.0, 40.0)])      # the yard: x 30..40, z 40..50
+        table = swp.Table((house(20, 20, 9),), {(0, 0): (swp.Prop(1, 40.0, 0.0, 40.0, 0.0, 0),)})
+        walls = shapely.Polygon(ring).buffer(-0.05)
+        for large in (False, True):
+            mesh, meta = self.baked(table, large, outlines={(40.0, 40.0): ring})
+            r = nm.BakeConfig(large=large).resolved().agent_radius * 1.2                # pressed into the yard's corner
+            for a, b in (((40.0 - r, 44.0), (60.0, 44.0)), ((40.0 - r, 40.0 + r), (60.0, 35.0)), ((36.0, 44.0), (60.0, 44.0)), ((37.0, 43.0), (37.0, 20.0)), ((20.0, 35.0), (60.0, 35.0))):
+                way, crossed = path(mesh, meta, a, b)
+                self.assertEqual((crossed, shapely.LineString(way).intersection(walls).length), (set(), 0.0), (large, a, b))
+            self.assertEqual(path(mesh, meta, (20.0, 35.0), (60.0, 35.0), opened=(0,))[1], {0})
+
+    def test_a_ring_in_convex_pieces(self) -> None:
+        import shapely
+        for ring in ([(0, 0), (9, 0), (9, 9), (0, 9)], [(0, 0), (20, 0), (20, 5), (12, 5), (12, 12), (8, 12), (8, 5), (0, 5)],
+                     [(0, 0), (9, 1), (12, 8), (6, 4), (1, 9)]):
+            whole = shapely.Polygon(ring)
+            pieces = [shapely.Polygon(p) for p in pn.convex(whole)]
+            self.assertAlmostEqual(sum(p.area for p in pieces), whole.area)
+            self.assertAlmostEqual(shapely.union_all(pieces).area, whole.area)
+            for p in pieces:
+                self.assertTrue(p.exterior.is_ccw)
+                self.assertAlmostEqual(p.convex_hull.area, p.area)
+        self.assertEqual(len(pn.convex(shapely.Polygon([(0, 0), (9, 0), (9, 9), (0, 9)]))), 1)
+
     def test_on_a_slope_all_of_it_is_cut(self) -> None:
         h = np.tile(np.arange(N + 1) * 2.0, (N + 1, 1))                         # 30 m of house over 15 m of rise,
         h[132:146:2, 128:150:2] += 3.0                                          # rough there: no face from its top to its bottom
@@ -223,6 +250,7 @@ class Buildings(unittest.TestCase):
 class Files(unittest.TestCase):
     def test_a_place(self) -> None:
         """A prepared place through the serializer (the templates are the game's, the ground the model pack's)."""
+        import building_plan
         import edf41_maps
         import gamedir
         import obj_model
@@ -241,7 +269,8 @@ class Files(unittest.TestCase):
         for p in boxes:
             table.buckets[swp.block_of(p.x, p.z)] = (p,)
         with mock.patch.object(swp, 'read', return_value=table):
-            files = wb.navigation('SAKAE', b'', *ground, donors)
+            none = building_plan.dump(building_plan.Plan('sakae', '', 1000.0, 'boxes only', [], []))
+            files = wb.navigation('SAKAE', none, b'', *ground, donors)
         self.assertEqual(sorted(files), sorted(f'AF_PLACE_SAKAE.{k}' for k in pn.SUFFIXES))
         with open(ground[0], 'rb') as f:
             g = placeground.PlaceGround(f.read(), *ground[1:], pn.CELLS)

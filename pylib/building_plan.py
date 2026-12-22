@@ -83,10 +83,19 @@ def load(data: bytes) -> Plan:
 
 
 def outline(q: bg.Placed) -> np.ndarray:
-    """A placed building's outer ring in the world's (x = -east, z = north)."""
+    """A placed building's outer ring in the world's (x = -east, z = north): its model's (a, -b) turned by its yaw, as the game does."""
     c, s = detmath.turn(q.yaw)
     r = q.shape.outer()
-    return np.stack([-(q.centre[0] + c * r[:, 0] - s * r[:, 1]), q.centre[1] + s * r[:, 0] + c * r[:, 1]], 1)
+    return np.stack([-q.centre[0] + c * r[:, 0] - s * r[:, 1], q.centre[1] - s * r[:, 0] - c * r[:, 1]], 1)
+
+
+def outlines(p: Plan) -> dict[tuple[float, float], np.ndarray]:
+    """Each building's outer ring (outline) by where its model stands, to the centimetre; none for two on one spot."""
+    out: dict[tuple[float, float], np.ndarray | None] = {}
+    for q in p.placed:
+        key = (round(-float(q.centre[0]), 2), round(float(q.centre[1]), 2))
+        out[key] = None if key in out else outline(q)
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def write_sources(folder: str) -> None:

@@ -773,7 +773,7 @@ void FinishEvent(Event& e) {
     e.Publish(buildingnet::kFoundation,Hit{-1,0,e.gdi});
 }
 
-// The held hits of one building since its last HOLD line (debug log only).
+// The held hits of one building since its last HOLD line (Traced only).
 struct Held { ULONGLONG ms=0;unsigned hits=0;float sum=0,most=0; };
 std::unordered_map<unsigned,Held> holds;
 void LogHold(unsigned record,std::size_t part,float amount,unsigned flags,float hp,float full,Byte* object,const Byte* gdi) {
@@ -802,6 +802,13 @@ void __fastcall DamageHook(Byte* object,Byte* damage) {
         FinishEvent(e);
         e.KeepDurability();
     }
+    if(Traced() && At<float>(damage,0x58)>0.0f) {   // an explosion's, whatever came of it
+        const Byte* p=At<Byte*>(object,0x190);
+        Log("BUILDING HIT record=%u damage=%.1f flags=0x%x radius=%.2f hits=%llu managed=%s hp=%.0f/%.0f destroyed=%d changed=%d",
+            Readable(p,0x40) ? At<unsigned>(p,0x3c) : 0u,At<float>(damage,0x50),At<unsigned short>(damage,0x60),At<float>(damage,0x58),
+            static_cast<unsigned long long>(At<std::uint64_t>(damage,0x88)),!e.initialized ? "not asked" : e.model ? "yes" : "no",
+            At<float>(object,0x19c),At<float>(object,0x198),At<Byte>(object,0x188),e.changed ? 1 : 0);
+    }
     firing=outer;
 }
 
@@ -828,7 +835,7 @@ void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final
                     // Contacts without damage (bodies brushing the wall, zero-damage hits) are held silently. Beam
                     // weapons hit every frame for a fraction of a point each (the NPCs' laser rifles, about 0.3): one
                     // line a building a second, with what was held since the last one.
-                    if(Cfg().debug && amount>0)
+                    if(Traced() && amount>0)
                         LogHold(firing->Record(),k,amount,flags,At<float>(object,0x19c),At<float>(object,0x198),object,hit->damage);
                     return;
                 }

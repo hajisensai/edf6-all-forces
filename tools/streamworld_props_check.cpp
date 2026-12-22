@@ -398,11 +398,22 @@ void TierChecks() {
     Check(std::fabs(pb[0]-95.0)<1e-4 && std::fabs(pb[2]-105.0)<1e-4 && std::fabs(pb[1]-95.0)<1e-4 && std::fabs(pb[3]-105.0)<1e-4,
           "a prop's box: its 10 m hull about its position");
     // Handing over (hasFar, near, marked, singlesIn, farIn).
-    auto show=[](bool f,bool n,bool m,bool si,bool fi){const sp::Show s=sp::UnitShow(f,n,m,si,fi);return (s.singles ? 1 : 0)|(s.farModel ? 2 : 0);};
+    auto show=[](bool f,bool n,bool m,bool si,bool fi){const sp::Show s=sp::UnitShow(f,n,m,si,fi);return (s.singles ? 1 : 0)|(s.farModel ? 2 : 0)|(s.keep ? 4 : 0);};
     Check(show(true,false,false,false,true)==2,"far and clean: the far model only");
     Check(show(true,true,false,false,true)==3,"coming near: the far model stays until the singles are in");
     Check(show(true,true,false,true,true)==1,"near and the singles in: the far model goes");
-    Check(show(true,false,false,true,false)==3,"going far: the singles stay until the far model is in");
+    // The live run of 2026-12-22: every far group's singles built and attached for want of its far model, then taken down (922 of
+    // the 2549 attaches of the start, and again every lap).
+    Check(show(true,false,false,true,false)==6 && show(true,false,false,false,false)==6,
+          "far, the far model not in: the singles that stand stay, none is built for it");
+    Check(sp::ItemWant(false,true,true) && !sp::ItemWant(false,true,false) && sp::ItemWant(true,false,false) && !sp::ItemWant(false,false,true),
+          "kept: only what is placed; wanted: placed or not; neither: goes");
+    // The worker's order: what is wanted now before what is built ahead, the nearest first.
+    Check(sp::BuildFirst(true,900.0,false,10.0) && !sp::BuildFirst(false,10.0,true,900.0) && sp::BuildFirst(true,1.0,true,2.0) &&
+          !sp::BuildFirst(false,2.0,false,1.0),"the wanted built before the ones built ahead");
+    // A frame's share of a list: the budget, never less than the least.
+    Check(sp::StepMore(0,1,9999.0,1500.0) && !sp::StepMore(1,1,1500.0,1500.0) && sp::StepMore(40,1,1499.0,1500.0) &&
+          sp::StepMore(15,16,9999.0,1500.0) && !sp::StepMore(16,16,9999.0,1500.0),"a step goes on to the frame's budget, its least done whatever the time");
     Check(show(true,false,true,false,false)==1,"far but a member destroyed: the singles, not the far model");
     Check(show(true,false,true,false,true)==3,"a member destroyed while the far model stands: it stays until the singles are in");
     Check(show(false,false,false,true,false)==0 && show(false,true,false,false,false)==1,"no far group: the single near only");
@@ -951,10 +962,28 @@ void GroundChecks() {
     const g::Baked one=g::BakedIn(both,2,1),two=g::BakedIn(both,2,3),no=g::BakedIn(both,2,0);
     Check(two.any && two.all && !no.any && !no.all && !g::BakedIn(both,0,1).any,"ground: in both graphs, in none, no graph up");
     Check(one.any && !one.all && g::ChangeOf(one,false).open && g::ChangeOf(one,true).recheck,"ground: in one graph only: opened there when it falls");
+    // Before the graphs are up a standing one is not marked: the mark is the mission's, every path past it the grid router's.
+    Check(!g::ChangeOf({},true,false).recheck && !g::ChangeOf({},true,false).open && g::ChangeOf({},false,false).recheck,
+          "ground: no graph up yet: standing nothing said, fallen looked at");
+    using Said=g::Ledger::Said;
     g::Ledger l;
     l.Reset(4);
-    Check(l.Set(2,true) && !l.Set(2,true) && l.IsOpen(2) && !l.IsOpen(1) && !l.Set(4,true),"ground: a record opened once, none past the table");
-    Check(l.Set(2,false) && !l.IsOpen(2) && !l.Set(1,false),"ground: closed again, one never opened left alone");
+    int calls=0;
+    bool takes=true;
+    const auto tell=[&](std::uint32_t,bool){++calls;return takes;};
+    Check(l.Set(2,true,false,tell)==Said::told && l.Set(2,true,false,tell)==Said::nothing && calls==1 && l.IsOpen(2) && !l.IsOpen(1) &&
+          l.Set(4,true,false,tell)==Said::nothing && calls==1,"ground: a record opened once, none past the table");
+    Check(l.Set(2,true,true,tell)==Said::told && calls==2,"ground: said again to new graphs");
+    Check(l.Set(2,false,false,tell)==Said::told && !l.IsOpen(2) && l.Set(1,false,true,tell)==Said::nothing,"ground: closed again, one never opened left alone");
+    takes=false;
+    Check(l.Set(3,true,false,tell)==Said::failed && !l.IsOpen(3),"ground: one the game did not take is not noted open");
+    takes=true;
+    Check(l.Set(3,true,false,tell)==Said::told && l.IsOpen(3),"ground: ...so the next asking opens it");
+    g::Told<4> told;
+    const unsigned char* const other[2]={meta,meta};
+    Check(!told.Fresh(both,0) && told.Fresh(both,2) && !told.Fresh(both,2),"ground: the graphs come up are new once");
+    Check(told.Fresh(other,2) && told.Fresh(other,1) && !told.Fresh(other,1),"ground: one of them replaced, or one fewer: new");
+    Check(!told.Fresh(other,0) && told.Fresh(other,1),"ground: gone and back at the same address: new");
     sp::States room;
     sp::StateEvent e;
     e.id=9;e.seq=1;e.kind=sp::EventKind::kDestroyed;
@@ -974,8 +1003,12 @@ void WalkChecks() {
     const w::Outline a=box(100,0,120,10);
     Check(a.hull.size()==4 && a.box[0]==100 && a.box[3]==10,"walk: a cube's outline is its four corners");
     Check(std::fabs(w::Depth(a,{110,5})-5.0)<1e-9 && w::Depth(a,{110,-3})<0.0 && w::Depth(a,{121,5})<0.0,"walk: the depth in the outline");
-    Check(w::LegDepth(a,{110,-4},{110,14})>4.7,"walk: a leg through the prop is as deep as its middle");
-    Check(w::LegDepth(a,{98,-4},{98,14})<0.0 && w::LegDepth(a,{100.5,-4},{100.5,14})<=w::kInset,"walk: a leg past it, or under its eaves, is not in it");
+    const auto walls=[](w::Point,double){return true;};
+    const auto yard=[](w::Point p,double){return p.x>106.0;};      // an L: the outline's west 6 m are open
+    Check(w::LegDepth(a,{104,-4},{104,14},walls)>3.9 && w::LegDepth(a,{104,-4},{104,14},yard)<=w::kInset,"walk: a leg through the yard of an L is not in it");
+    Check(w::LegDepth(a,{98,5},{122,5},yard)>4.7,"walk: one on through its wing is");
+    Check(w::LegDepth(a,{110,-4},{110,14},walls)>4.7,"walk: a leg through the prop is as deep as its middle");
+    Check(w::LegDepth(a,{98,-4},{98,14},walls)<0.0 && w::LegDepth(a,{100.5,-4},{100.5,14},walls)<=w::kInset,"walk: a leg past it, or under its eaves, is not in it");
     Check(w::OutlineOf({{0,0},{1,1}}).hull.empty() && w::Depth(w::OutlineOf({}),{0,0})<0.0,"walk: no outline, nothing inside");
     const w::Outline turned=w::OutlineOf({{50,0},{60,10},{50,20},{40,10}});
     Check(turned.hull.size()==4 && w::Depth(turned,{41,2})<0.0 && w::Depth(turned,{50,10})>7.0,"walk: a turned prop by its own sides, not its box");
@@ -984,7 +1017,7 @@ void WalkChecks() {
     const auto plan=w::Plan(all,{0,0},8,13.0);
     Check(plan.size()==2 && plan[0].prop==1 && plan[1].prop==0,"walk: the free props, the nearest first");
     Check(plan[0].a.x==110 && plan[0].a.z==-16 && plan[0].b.z==26,"walk: across the shorter way, the order done only past the outline");
-    for(const auto& c:plan)Check(w::Depth(all[c.prop],c.a)<0.0 && w::LegDepth(all[c.prop],c.a,c.b)>w::kInset,"walk: straight across is through it");
+    for(const auto& c:plan)Check(w::Depth(all[c.prop],c.a)<0.0 && w::LegDepth(all[c.prop],c.a,c.b,walls)>w::kInset,"walk: straight across is through it");
     Check(w::Plan(all,{0,0},1,13.0).size()==1 && w::Plan({},{0,0},3,13.0).empty(),"walk: at most as many as asked");
     // A walker's end in another prop is no end.
     Check(w::Plan({a,box(90,25.5,130,40)},{0,0},3,13.0).empty() && w::Plan({a,box(90,28,130,40)},{0,0},3,13.0).size()==2,

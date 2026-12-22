@@ -106,6 +106,11 @@ check('groundWhole=true' in srcscan.code(srcscan.function(src, 'StreamWorldProps
 ground = srcscan.function(src, 'GroundStep')
 check(ground and srcscan.calls(ground, 'PropNamed') and srcscan.calls(ground, 'Each'), 'GroundStep goes by the table, not the blocks loaded')
 check(srcscan.order(tick, 'TakeFalls', 'GroundStep'), 'GroundStep runs in the tick')
+check(srcscan.order(ground, 'Fresh', 'Reset', 'TellGround', 'GroundUnder'), 'other graphs than those told are told all of it, what stands asked of them')
+# The analyzer's proof that a destroyed prop came back as nothing: said wherever that is settled, not by Attach alone (a block
+# built again settles it in Marks, before anything is attached).
+check(srcscan.code(src).count('destroyed=1 none=1') == 1 and 'destroyed=1 none=1' in srcscan.code(srcscan.function(src, 'NothingStands') or ''),
+      'NothingStands says the replay of a prop that builds nothing')
 
 # --- built ahead (sp::PrepNow): the singles within near + prep of the player made ready whatever the lead ---
 # swprops6: after the racetrack's corner the eased lead pointed the old way; a unit on the new way was first wanted the
@@ -163,8 +168,17 @@ for file in ('streamworld_props.cpp', 'streamworld_objects.cpp'):
     code = srcscan.code(open(os.path.join(ROOT, 'src', file), encoding='utf-8').read())
     check(srcscan.before(srcscan.code(srcscan.function(code, 'BuildThread') or ''), 'cullqueue::Take own(', 'MakePreload('),
           f'{file}: the worker queues its culling registrations apart')
-check(srcscan.before(srcscan.code(srcscan.function(src, 'BatchDone') or ''), 'WaitForSingleObject(', 'cullqueue::Run(', 'FreeItem('),
+check(srcscan.before(srcscan.code(srcscan.function(src, 'BatchDone') or ''), 'JoinFront()', 'cullqueue::Run(', 'FreeItem(') and
+      srcscan.calls(srcscan.function(src, 'JoinFront'), 'WaitForSingleObject'),
       'BatchDone registers the batch once the worker is over, before any of it is let go')
+# Two batches overlap: the second's thread starts building once the first's is over (the ring's order is the build order).
+check(srcscan.before(srcscan.code(srcscan.function(src, 'BuildThread') or ''), 'WaitForSingleObject(j->after', 'RouterUp('),
+      'a batch builds after the one before it')
+check(re.search(r'while\s*\(\s*jobsOn\s*\).*JoinFront\(', srcscan.code(srcscan.function(src, 'LetGoAll') or ''), re.S), 'every batch of the ring is waited out at a scene\'s end')
+# A block taken down in one tick was 15 ms (1448 singles): marked here, let go a share a tick.
+check(not srcscan.calls(srcscan.function(src, 'BeginTeardown') or 'TakeDown()', 'TakeDown'), 'BeginTeardown takes nothing down itself')
+check(srcscan.calls(srcscan.function(src, 'TeardownStep'), 'StepMore') and srcscan.calls(srcscan.function(src, 'AttachStep'), 'StepMore'),
+      'the teardown and the attaching stop at the tick\'s budget')
 check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') or ''), 'cullqueue::Installed()', 'StartBatch('),
       'nothing is built on the worker without its own queue')
 check(not srcscan.calls(srcscan.function(src, 'StartBatch'), 'Gate'), 'StartBatch loads nothing on the game thread')

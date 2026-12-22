@@ -19,7 +19,7 @@ def check(ok, what):
 def good() -> list[str]:
     rows = ['[00:00:01] old run SWPROP gone block=(9,9) own_bodies=5',
             '[00:00:02] SWRUN request queued: racetrack',
-            '[00:00:03] SWPROP table IG_HEIGEN601 templates=13 buckets=20 props=360 fars=120 (on=1 near=500 frame_us=3000)',
+            '[00:00:03] SWPROP table IG_HEIGEN601 templates=13 buckets=20 props=360 fars=120 (on=1 near=500 tick_us=1500)',
             '[00:00:04] SWPTEST start destroy=2 break=1 settle=60 walk=2',
             '[00:00:05] SWPTEST walk start props=90 free=12 walkers=4',
             '[00:00:30] SWPTEST walker id=11 arrived=1 lost=0 ordered=1 ms=21000 left=3.9 points=900 inside=0 deepest=0.30 navmesh=700 grid=20',
@@ -151,6 +151,12 @@ for what, change in (('no building of storeys', lambda rows: ['[00:00:31.000] SW
                      ('a fall never recorded', lambda rows: [x for x in rows if 'SWPROP state' not in x])):
     got = verdict(with_fall(change))
     check(not got['ok'], f'{what} fails ({"; ".join(got["why"])[:120]})')
+# Hit again inside after a wall's hit that did nothing: its fall is not the wall's.
+INSIDE = '[00:00:31.050] SWPTEST storeys inside id=21 hit=1 at=(70.0,9.5,20.0): nothing came of the wall\'s'
+again = verdict(with_fall(lambda rows: rows[:1] + [INSIDE] + rows[1:]))
+check(not again['ok'] and any('under its middle it fell' in w for w in again['why']), 'a fall only the hit inside made fails, and says so')
+neither = verdict(with_fall(lambda rows: [rows[0], INSIDE, rows[-1]]))
+check(not neither['ok'] and any('did not fall either' in w for w in neither['why']), 'no fall of either hit fails, and says so')
 broken('no SWRUN done', lambda rows: [x for x in rows if 'SWRUN done' not in x])
 broken('a crash', lambda rows: rows + ['[00:03:00] CRASH 0xC0000005 at EDF.dll+0x1234'])
 broken('a path through a prop', lambda rows: [
