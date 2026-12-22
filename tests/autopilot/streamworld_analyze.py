@@ -30,8 +30,10 @@ The run passes when:
     origin over the ground at rest, within 0.03 m of the same row's on the stock ground), then over a live block's
     flattest spot comes to rest (its path over 0.5 s within 5 mm) at that ride height over the streamed plane there
     (SWDROP ok=1: gap within 0.03 m of expect = ride / cos(slope), plus the plane's misfit; a pool block under it, still
-    in that block); the reference's ride height is this run's own, only bounded to [RIDE_LO, RIDE_HI]. A tank not at rest
-    in time is not judged but dropped again (SWDROP retry, reported); the reference and DROPS_BEFORE more before the
+    in that block); the reference's ride height is this run's own, only bounded to [RIDE_LO, RIDE_HI]. A tank not still in
+    time that only turns on the spot, as an empty one does, is judged the same (still=0 turning=1: one point of its hull,
+    1.05 m ahead, stayed within 5 mm over 10 s: src/streamworld_turn_logic.h); one that goes anywhere is not judged but dropped
+    again (SWDROP retry, reported); the reference and DROPS_BEFORE more before the
     flight (lap=0, the newest published blocks), one every lap flown (lap>=1), no SWDROP fail;
   - warps (SWJUMP, before the flight): the soldier warped JUMPS times onto the window's farthest block not laid stands
     on it: the block live the tick after the warp (laid before the physics step), never more than 0.1 m under where it
@@ -422,11 +424,13 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
         if not place and not (_finite(x.get('gap')) and RIDE_LO - x.get('resid', 0.0) <= x['gap'] <= RIDE_HI + x.get('resid', 0.0)):
             why.append(f'the reference ride height {x.get("gap")} m outside [{RIDE_LO}, {RIDE_HI}] m')
     for x in refs + drops:
-        if x.get('ok') != 1 and not (place and standing_on(x)):
+        moving = x.get('still') != 1 and x.get('turning') != 1
+        if (x.get('ok') != 1 or moving) and not (place and standing_on(x)):
             what = 'the reference tank on the airfield' if x in refs else f'a tank dropped on block {x.get("key")} (lap {x.get("lap")})'
             expect = f'{RIDE_LO}..{RIDE_HI}' if x in refs else x.get('expect')
             why.append(f'{what} did not rest as expected: gap {x.get("gap")} m, expected {expect} m '
                        f'(plane misfit {x.get("resid")}), still {x.get("still")} (moved {x.get("moved")} m), '
+                       f'turning on the spot {x.get("turning")} (the point it turns round {x.get("pivot_off")} m off), '
                        f'collision under it {x.get("ray_gap")} m, pool {x.get("pool")}')
     if len(before) < DROPS_BEFORE:
         why.append(f'{len(before)} drops before the flight < {DROPS_BEFORE}')
@@ -457,7 +461,7 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
             'settle_secs': hold.get('secs') if hold else math.nan, 'worst_lap_mb': worst_lap['grew'] if worst_lap else math.nan,
             'worst_lap': worst_lap.get('n') if worst_lap else None, 'worst_lap_pubs': worst_lap.get('pubs') if worst_lap else None,
             'worst_lap_pub_mb': worst_pub_mb, 'again_mean': again_mean, 'lap_median_mb': lap_median, 'rest_mb': rest_mb,
-            'step': step, 'retries': retries, 'far': far,
+            'step': step, 'retries': retries, 'turning': [x['pivot_off'] for x in refs + drops if x.get('turning') == 1], 'far': far,
             'tow': tow, 'tow_lag': p99(lags), 'tow_slip': p99(slips), 'cam': max(cams, default=math.nan),
             'cam_over': max(cam_over, default=math.nan), 'worst_tick_ms': worst_tick,
             'first_pubs': firsts, 'again_pubs': again, 'pool': pool, 'drops': len(drops), 'jumps': len(jumps),
@@ -553,6 +557,8 @@ def table(result: dict, label: str = '') -> tuple[list[str], bool]:
                      f'tick\'s travel); the longest tick {result["worst_tick_ms"]} ms')
     if result.get('retries'):
         lines.append(f'drops not at rest in time, dropped again: {len(result["retries"])} ({result["retries"][0]})')
+    if result.get('turning'):
+        lines.append(f'drops judged turning on the spot, the point they turn round at most {max(result["turning"]):.4f} m off: {len(result["turning"])}')
     if result.get('drops'):
         lines.append(f'rigid-body drops: {result["drops"]}, the ride height on the airfield {result["ride"]:.4f} m, at rest at most '
                      f'{result["drop_off"]:.4f} m off ride / cos(slope), the origin over the collision at most '

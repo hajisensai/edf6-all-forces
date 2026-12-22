@@ -3,7 +3,11 @@
 //   cmake --build build --target streamworld_shift_check && build\streamworld_shift_check.exe
 #include "streamworld_shift_logic.h"
 #include "creep_probe_logic.h"
+#include "streamworld_turn_logic.h"
+#include <algorithm>
 #include <cstdio>
+#include <iterator>
+#include <vector>
 
 namespace {
 int failures=0,checks=0;
@@ -145,6 +149,38 @@ int main() {
         Check(s.awake==50 && s.leastWheels==7 && s.mostWheels==8,"awake ticks, wheels on the ground");
     }
 
+    {   // a drop that is not still: turning on the spot, or going somewhere
+        using swturn::Pose;
+        const Pose landing[]={   // the empty tank of the run of 2026-12-22 (SWLINE left_*), half a second apart
+            {-97.074,-978.421,-2.1768}, {-97.100,-978.385,-2.2192}, {-97.128,-978.350,-2.2616}, {-97.156,-978.318,-2.3025},
+            {-97.186,-978.286,-2.3447}, {-97.214,-978.258,-2.3829}, {-97.237,-978.236,-2.4128}, {-97.271,-978.208,-2.4548},
+            {-97.304,-978.182,-2.4955}, {-97.341,-978.155,-2.5387}, {-97.377,-978.131,-2.5806}, {-97.414,-978.109,-2.6209},
+            {-97.452,-978.089,-2.6626}, {-97.490,-978.070,-2.7027}, {-97.523,-978.055,-2.7375},};
+        const swturn::Turn seen=swturn::Fit(std::begin(landing),std::end(landing));
+        double step=0;
+        for(std::size_t i=1;i<std::size(landing);++i)step=(std::max)(step,std::hypot(landing[i].x-landing[i-1].x,landing[i].z-landing[i-1].z));
+        Check(step>0.03 && swturn::OnTheSpot(seen,1.0),"the empty tank whose origin goes 3 cm and more in half a second turns on the spot");
+        Check(std::fabs(seen.right)<0.02 && std::fabs(seen.ahead-1.05)<0.02 && seen.off<0.002,"round the point 1.05 m ahead, within 2 mm");
+        // 10 s, 20 a second: `spin` rad/s round a point (right, ahead) of the hull that itself goes `slide` m/s; `cosine` narrows one way
+        const auto go=[](double spin,double right,double ahead,double slide,double cosine) {
+            std::vector<Pose> v;
+            for(int i=0;i<=200;++i) {
+                const double t=i*0.05,yaw=3.0+spin*t,s=std::sin(yaw),c=std::cos(yaw);
+                v.push_back({4000.0+slide*t-right*c-ahead*s,(-500.0+right*s-ahead*c)*cosine,std::remainder(yaw,6.283185307179586)});
+            }
+            return swturn::Fit(v.begin(),v.end());
+        };
+        Check(swturn::OnTheSpot(go(0.1,0,1.05,0,1.0),1.0) && std::fabs(go(0.1,0,1.05,0,1.0).turned-1.0)<1e-9,"5.7 deg/s round it, through pi");
+        Check(swturn::OnTheSpot(go(-0.1,0,1.05,0,1.0),1.0),"the other way");
+        Check(!swturn::OnTheSpot(go(0.0,0,1.05,0.11,1.0),1.0),"a slide of 0.055 m in half a second without a turn is one");
+        Check(!swturn::OnTheSpot(go(0.1,0,1.05,0.11,1.0),1.0),"and with one");
+        Check(!swturn::OnTheSpot(go(0.1,0,1.05,0.01,1.0),1.0),"1 cm/s of it, the least `still` calls moving");
+        Check(!swturn::OnTheSpot(go(0.01,0,1.05,0,1.0),1.0),"too little of a turn to tell");
+        Check(!swturn::OnTheSpot(go(0.1,1.6,2.5,0,1.0),1.0),"pushed round something beside it");
+        Check(swturn::OnTheSpot(go(0.1,0,1.05,0,0.9932),0.9932),"on a slope of 6.7 degrees");
+        const Pose bad[]={{0,0,0},{NAN,0,1},{0,0,2},{0,0,3}};
+        Check(!swturn::OnTheSpot(swturn::Fit(std::begin(bad),std::end(bad)),1.0) && !swturn::OnTheSpot(swturn::Fit(bad,bad+1),1.0),"no pose, no verdict");
+    }
     std::printf("streamworld_shift_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }
