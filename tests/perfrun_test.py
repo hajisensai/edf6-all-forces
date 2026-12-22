@@ -959,7 +959,7 @@ def outlived_runs() -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2))
+                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2, audible=False))
         check(rc != 0 and 'perfrun.py --restore' in out.getvalue() and 'placed plugins' in out.getvalue(),
               'a stock mission the game outlived: not put back, said so, with the one command that does')
         with open(os.path.join(d, 'out', 'run.json'), encoding='utf-8') as f:
@@ -988,7 +988,7 @@ def outlived_runs() -> None:
         drive.run = late_exit
         with contextlib.redirect_stdout(io.StringIO()):
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out2'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2))
+                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2, audible=False))
         check(rc == 1 and calls == [('placed', game)], 'the game gone after drive.run: one_run puts back what is left')
         calls.clear()
         drive.restore_placed = lambda g: calls.append(('placed', g)) and False
@@ -996,7 +996,7 @@ def outlived_runs() -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out3'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2))
+                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2, audible=False))
         check(rc == 1 and calls == [('placed', game)] and 'perfrun.py --restore' in out.getvalue(),
               'a placed file left over: the run fails, with the command that puts it back')
     finally:

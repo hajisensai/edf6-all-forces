@@ -146,6 +146,7 @@ EVERYTHING = {
 # game's folder). tools/test_domains.py --check finds every such listing in the tests' scripts and tools/selftest.py
 # (blind_scans): one neither declared here nor run only by EVERYTHING's tests fails it.
 SCANNED: dict[str, tuple[str, ...]] = {
+    'tests/autopilot/building_scenario.py::saves': (),          # the user's save folder
     'tests/perfrun_test.py::scenario_files': (),                # a temporary game folder's mission
     'tests/save_backup_test.py::<module>': (),                  # a temporary save folder
     'tests/test_worldmap_pack.py::DeveloperFolder': (),         # the developer's model folder (not tracked)

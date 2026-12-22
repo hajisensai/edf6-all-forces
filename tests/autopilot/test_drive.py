@@ -1,4 +1,5 @@
 """Offline driver regressions: no game process, window or installation is touched."""
+import ast
 import ctypes
 import io
 import builtins
@@ -17,6 +18,7 @@ drive = importlib.util.module_from_spec(spec)
 with patch.object(ctypes, 'WinDLL', side_effect=lambda *a, **k: Mock()):
     spec.loader.exec_module(drive)
 REAL_WATCH = drive.DesktopWatch
+SILENT = f'[ 200.0 s] {drive.MUTED}0.000 sessions=1 reads=900 packets=4000'   # the plugin's row of a silent run
 
 
 @contextmanager
@@ -52,10 +54,10 @@ class QuietWatch:
 class DriverTest(unittest.TestCase):
     def test_install_explicit_probe_snapshot(self):
         snapshot = self.root / 'pinned.dll'
-        snapshot.write_bytes(b'known probe')
+        snapshot.write_bytes(b'known probe ' + drive.MUTED.encode())
         drive.install(self.game, str(snapshot))
         installed = self.plugins / (drive.NAME + '.dll')
-        self.assertEqual(installed.read_bytes(), b'known probe')
+        self.assertEqual(installed.read_bytes(), snapshot.read_bytes())
         drive.uninstall(self.game)
         self.assertFalse(installed.exists())
 
@@ -68,7 +70,7 @@ class DriverTest(unittest.TestCase):
         self.plugins.mkdir(parents=True)
         src = self.root / 'build' / 'tools'
         src.mkdir(parents=True)
-        (src / (drive.NAME + '.dll')).write_bytes(b'test plugin')
+        (src / (drive.NAME + '.dll')).write_bytes(b'test plugin ' + drive.MUTED.encode())
         self.root_patch = patch.object(drive, 'ROOT', str(self.root))
         self.root_patch.start()
         self.addCleanup(self.root_patch.stop)
@@ -314,12 +316,87 @@ class DriverTest(unittest.TestCase):
         with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
              patch.object(drive, 'run', return_value=0) as run:
             self.assertEqual(drive.main(['run']), 0)
-        none = {'extra': (), 'loadout': None, 'shots': None, 'keys': (), 'place': (), 'ini': (), 'hq': False, 'every': 15.0}
+        none = {'extra': (), 'loadout': None, 'shots': None, 'keys': (), 'place': (), 'ini': (), 'hq': False, 'every': 15.0, 'audible': False}
         run.assert_called_once_with(self.game, 'range', 1, 45, None, **none)
         with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
              patch.object(drive, 'run', return_value=0) as run:
             self.assertEqual(drive.main(['run', 'RM015', '2']), 0)
         run.assert_called_once_with(self.game, 'RM015', 2, 45, None, **none)
+
+    def audio_run(self, *said, audible=False):
+        """A run that goes well but for what the plugin logged about the sound: its code, what it printed, whether the
+        plugin was told to play."""
+        told = []
+
+        def launch(game):
+            told.append(self.path('.audible').exists())
+            self.path('.log').write_text(''.join(f'[ 1.0 s] {row}\n' for row in said))
+            self.pids.return_value = [7]
+
+        def command(game, text, gate=None):
+            if text == 'quit':
+                self.pids.return_value = []
+
+        out = io.StringIO()
+        with patch.object(drive, 'launch', side_effect=launch), patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'command', side_effect=command), redirect_stdout(out):
+            rc = drive.run(self.game, 'RM015', 1, 0, None, audible=audible)
+        self.assertEqual(list(self.plugins.iterdir()), [])
+        return rc, out.getvalue(), told
+
+    def test_a_run_is_silent_and_shows_it(self):
+        good = SILENT
+        rc, out, told = self.audio_run(drive.MUTED + '0.000 sessions=1 reads=1 packets=0', good)
+        self.assertEqual((rc, told), (0, [False]))
+        self.assertIn('audio: silent throughout', out)
+        for said in ((), (good, 'AUDIO LEAK peak=1.000e-06: sound got past the mute, the game is ended'),
+                     ('AUDIO mute FAILED: no default audio output',), (drive.MUTED + '0.001 sessions=1 reads=9 packets=9', good),
+                     (drive.MUTED + '0.000 sessions=0 reads=0 packets=9',), (drive.MUTED + '0.000 sessions=1 reads=9 packets=0',)):
+            with self.subTest(said=said):
+                rc, out, _ = self.audio_run(*said)
+                self.assertEqual(rc, 1)
+                self.assertIn('AUDIO FAIL', out)
+
+    def test_audible_is_asked_for(self):
+        rc, _, told = self.audio_run('AUDIO audible: asked for with --audible', audible=True)
+        self.assertEqual((rc, told), (0, [True]))
+        self.assertTrue(drive.run_options(['--audible', '--cmd', 'mem'])[1]['audible'])
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game):
+            for argv, plays in ((['install'], False), (['install', '--audible'], True)):
+                self.assertEqual(drive.main(argv), 0)
+                self.assertEqual(self.path('.audible').exists(), plays)
+                self.assertEqual(drive.main(['uninstall']), 0)
+                self.assertEqual(list(self.plugins.iterdir()), [])
+            drive.main(['install'])   # by hand, a launch that was heard
+            self.path('.log').write_text('[ 1.0 s] AUDIO LEAK peak=1.000e-06\n')
+            self.assertEqual(drive.main(['uninstall']), 1)
+        self.assertEqual(list(self.plugins.iterdir()), [])
+
+    def test_every_script_hands_audible_on(self):
+        with use_test_drive():
+            import perfrun
+            import smokecap_run
+            for argv, plays in ((['M001', '--dll', 'installed'], False), (['M001', '--dll', 'installed', '--audible'], True)):
+                self.assertEqual(perfrun.options(argv)[1]['audible'], plays)
+            self.assertEqual(smokecap_run.options([])[3], False)
+            self.assertEqual(smokecap_run.options(['range:1', '--audible']), ('range:1', 480, [], True))
+        root = Path(__file__).resolve().parents[2]
+        for name, calls in (('tests/autopilot/live.py', 1), ('tests/autopilot/smokecap_run.py', 1),
+                            ('tests/autopilot/building_scenario.py', 1), ('tools/combined_bench.py', 1),
+                            ('tools/perfrun.py', 2)):
+            tree = ast.parse((root / name).read_text(encoding='utf-8'))
+            runs = [c for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) == 'drive.run']
+            self.assertEqual(len(runs), calls, name)
+            for c in runs:
+                self.assertIn(next((ast.unparse(k.value) for k in c.keywords if k.arg == 'audible'), None),
+                              ('args.audible', 'audible', "opts['audible']"), name)
+
+    def test_a_plugin_from_before_the_mute_is_not_installed(self):
+        old = self.root / 'old.dll'
+        old.write_bytes(b'plays')
+        with self.assertRaisesRegex(RuntimeError, 'before the test runs were muted'):
+            drive.install(self.game, str(old))
+        self.assertEqual(list(self.plugins.iterdir()), [])
 
     def test_run_options_after_the_positional_ones(self):
         with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
@@ -329,7 +406,7 @@ class DriverTest(unittest.TestCase):
                                          '--key', '57@25:5000', '--key', 'enter@30']), 0)
         run.assert_called_once_with(self.game, 'RM015', 1, 90, 'out.log', extra=('probe airdrop', 'mem'),
                                     loadout='x.ini', shots='shots', keys=(('57', 25.0, 5000), ('enter', 30.0, 1000)),
-                                    place=(), ini=(), hq=False, every=15.0)
+                                    place=(), ini=(), hq=False, every=15.0, audible=False)
         self.assertEqual(drive.run_options(['--every', '1.5'])[1]['every'], 1.5)
         with self.assertRaises(SystemExit):
             drive.run_options(['--every', '0'])
@@ -345,7 +422,7 @@ class DriverTest(unittest.TestCase):
                                          '--cycle-stay', '30', '--cycle-reboot']), 0)
         run.assert_called_once_with(self.game, 'RM015', 1, 1800, None, extra=(), loadout=None, shots=None, keys=(),
                                     place=(), ini=('HavokMultithread=1',), hq=False, every=15.0,
-                                    cycle=(20, 30.0, True))
+                                    audible=False, cycle=(20, 30.0, True))
         self.assertEqual(drive.run_options(['--cycle', '5'])[1]['cycle'], (5, 20.0, False))
         self.assertNotIn('cycle', drive.run_options([])[1])
         for bad in (['--cycle', '0'], ['--cycle', 'x'], ['--cycle', '10001'], ['--cycle'],
@@ -415,7 +492,7 @@ class DriverTest(unittest.TestCase):
             clock[0] += s
 
         def log(_game):
-            return later if clock[0] >= 1030.0 else ['[   1.0 s] CYCLE armed: leave and enter again 3 times']
+            return [SILENT, *later] if clock[0] >= 1030.0 else ['[   1.0 s] CYCLE armed: leave and enter again 3 times']
         launched: list[bool] = []
         self.pids.side_effect = lambda: [42] if launched and not quit_at else []
         def launch(*_):
@@ -853,7 +930,7 @@ class DuringRaceTest(DriverTest):
         self.pids.side_effect = lambda: pids() if launched else []   # closed for the install, running once launched
         gate = drive.Gate()
         with patch.object(drive, 'launch', side_effect=lambda *_: launched.append(1)), \
-             patch.object(drive, 'wait_for', return_value=True), \
+             patch.object(drive, 'wait_for', return_value=True), patch.object(drive, 'rows', return_value=[SILENT]), \
              patch.object(drive, 'command', side_effect=command), \
              patch.object(drive, 'restore_placed', side_effect=restore), redirect_stdout(io.StringIO()):
             rc = drive.run(self.game, 'range', 1, seconds, None, every=0.02, quit_wait=5,

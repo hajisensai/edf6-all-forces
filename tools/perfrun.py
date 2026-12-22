@@ -88,6 +88,7 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
                     in the same launch; startup-only switches require separate launches. e.g. perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"
   --normal-priority the game at normal priority (default below normal: tests/autopilot/drive.py BELOW_NORMAL, so the
                     desktop stays usable under a bench of thousands)
+  --audible         the game plays its sound (default: silent, tests/autopilot/drive.py; ask the user first)
 
 What it saves over doing the steps by hand: the range scenarios rewrite only the range mission's four files (gen.
 write_scenario) on the installed range, never the full install that regenerates every vehicle and touches Mods; the run
@@ -625,7 +626,7 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
                        extra=() if cycle else ('running',), keys=tuple(opts.get('keys', ())) if cycle else (),
                        during=None if cycle else during, gate=gate,
                        quit_wait=600,   # stress:100 at 8 fps was still leaving the mission after drive's 90 s
-                       cycle=(cycle, stay, False) if cycle else None)
+                       cycle=(cycle, stay, False) if cycle else None, audible=opts['audible'])
     finally:
         # What drive.run left is on disk (drive.placed_dir), not in which way its own look at the game went: the game
         # closed by now, it is put back here (restore_placed does nothing when drive.run already did).
@@ -946,7 +947,7 @@ def multi_run(game: str, legs: list[dict], out: str, dll: str | None, opts: dict
                        shots=os.path.join(out, 'shots') if opts['shots'] else None,
                        during=lambda: run_legs(game, legs, plans, warms, difficulties, dirs, legmarks, skipped, state,
                                                opts),
-                       quit_wait=600, extra=('running',), gate=state['gate'])
+                       quit_wait=600, extra=('running',), gate=state['gate'], audible=opts['audible'])
     finally:
         state['gate'].end(drive.Gate.CLOSED)   # drive.run did already, unless it never got that far
         if drive.game_pids():
@@ -1049,12 +1050,12 @@ def options(argv: list[str]) -> tuple[str, dict]:
     opts = {'dll': DEFAULT_DLL, 'ab': None, 'rounds': 2, 'warm': None, 'cpu': 20, 'stacks': 20, 'interval': 2,
             'difficulty': 1, 'out': None, 'shots': False, 'restore': False, 'ini': [], 'presentmon': None,
             'cycle': 0, 'cycle_stay': 20.0, 'keys': [], 'legs': [], 'leg_timeout': 900.0, 'next_reboot': False,
-            'flip': None, 'normal_priority': False}
+            'flip': None, 'normal_priority': False, 'audible': False}
     pos = []
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ('--shots', '--restore', '--next-reboot', '--normal-priority'):
+        if a in ('--shots', '--restore', '--next-reboot', '--normal-priority', '--audible'):
             opts[a[2:].replace('-', '_')] = True
             i += 1
         elif a == '--ab':

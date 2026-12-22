@@ -460,6 +460,12 @@
    ],
    "scripts": []
   },
+  "audio_mute": {
+   "labels": [
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "aura_logic": {
    "labels": [
     "plugin-core",
@@ -527,8 +533,11 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/building_scenario.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/live.py",
+    "tests/autopilot/smokecap_analyze.py",
+    "tests/autopilot/smokecap_run.py",
     "tests/autopilot/test_drive.py",
     "tools/terrain_check.py"
    ]
