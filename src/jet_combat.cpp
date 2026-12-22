@@ -4,6 +4,7 @@
 #include "jet_internal.h"
 #include "edf/enemy_points.h"
 #include "lockon.h"
+#include "salvo_volley.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "mapbounds.h"
@@ -24,7 +25,7 @@ constexpr std::int32_t kHoming=1;
 // range (MissileReach) only once the game has a target in its lock list (kWeaponLocked), which it keeps
 // HoldTime (600 frames) nose or not. (Until 2026-10-04 the plugin raised the stock 500 m lock at run time to
 // each role's missileRange: the weapon's own settings said one thing and the jets did another.)
-constexpr std::size_t kWeaponLockRange=0x6D0,kWeaponLocked=0xC68;
+constexpr std::size_t kWeaponLockRange=0x6D0,kWeaponLocked=0xC68,kWeaponInterval=0x36C;   // FireInterval, frames
 constexpr std::size_t kWeaponBlast=0x830+0x80;   // AmmoExplosion (InitParam +0x80; core +0xA20 = 0x9A0 + 0x80)
 // The guns are seat weapons 0 and 1 (what 0x2020 fires, testrange/gen.py); after the missile gen.py puts
 // the 506's fuel tank (v_fuel01, its "ammo" ~1e6 burnt by the throttle), which is no gun.
@@ -664,8 +665,9 @@ void VlsFire(Jet& j,const Kind& k,const float* pos,const Arms& a,ULONGLONG ms) n
         if(cell.weapon!=s.weapon)cell={s.weapon,j.bornAt+5000ull,0};
         if(cell.pending && s.ammo<cell.pending) {
             cell.pending=0;
-            cell.ready=ms+180000ull;
-            if(Cfg().debug)Log("JET v=%p VLS cell %d fired, %d left, reloading 180 s",j.Vehicle(),i,s.ammo);
+            const ULONGLONG reload=salvo::ReloadMs(At<std::int32_t>(s.weapon,kWeaponInterval));
+            cell.ready=ms+reload;
+            if(Cfg().debug)Log("JET v=%p VLS cell %d fired, %d left, again in %llu s",j.Vehicle(),i,s.ammo,reload/1000);
         }
         if(ms<j.nextCell || ms<cell.ready || s.ammo<=0 || s.locked<=0 || !t.target || !WeaponsFree(j))continue;
         const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};

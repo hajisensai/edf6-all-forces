@@ -20,6 +20,16 @@ static_assert(kVolley%kMuzzles==0,"a volley leaves from every rail alike");
 constexpr int VolleyFrames(int rounds) noexcept { return rounds>0 ? ((rounds+kVolley-1)/kVolley-1)*kVolleyGap : 0; }
 static_assert(VolleyFrames(kRounds)*1000/60>=1500 && VolleyFrames(kRounds)*1000/60<=2000,"the salvo goes in 1.5 to 2 s");
 
+// ms before a carrier's launcher that has just fired is triggered again. A launcher with a load for several salvos (the
+// called Arsenal Bird) keeps kLeastGapMs between them; a single cell whose weapon waits longer (Steel Tide's twelve,
+// FireInterval 10800) waits that long, so its weapon is not asked for a round it cannot give.
+constexpr unsigned long long kLeastGapMs=12000;
+constexpr unsigned long long ReloadMs(int fireIntervalFrames) noexcept {
+    const unsigned long long own=fireIntervalFrames>0 ? static_cast<unsigned long long>(fireIntervalFrames)*1000/60 : 0;
+    return own>kLeastGapMs ? own : kLeastGapMs;
+}
+static_assert(ReloadMs(0)==12000 && ReloadMs(60)==12000 && ReloadMs(10800)==180000,"the call's rhythm and the deck cells'");
+
 // Numbers the nodes' enemies: enemyOf[i] = the index of objects[i] among the distinct non-null objects in the order
 // first seen, -1 for a null one (a dead lock). Returns how many distinct enemies.
 inline int NumberEnemies(const void* const* objects,int nodes,int* enemyOf) noexcept {
