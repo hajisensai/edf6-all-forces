@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+import detmath
 import hkfile
 from hkfile import Block, Tagfile
 
@@ -420,7 +421,7 @@ class Builder:
         v['instances']['numAllocated'].set_int(n)
         v['aabb']['min'].set_vec((*lo, 0.0))
         v['aabb']['max'].set_vec((*hi, 0.0))
-        v['boundingRadius'].set_f32(float(np.float32(np.linalg.norm(hi - lo) * 0.5)))
+        v['boundingRadius'].set_f32(float(np.float32(detmath.norm(hi - lo) * 0.5)))
         v['estimatedNumShapeKeys'].set_int(sum(1 << b for b in bits))
         bvd = v['boundingVolumeData']
         bvd['simdTree']['nodes'].set_target(tf.new('hkcdSimdTree::Node', len(simd_bytes) // 128, simd_bytes))

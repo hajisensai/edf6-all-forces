@@ -24,6 +24,8 @@ import struct
 
 import numpy as np
 
+import detmath
+
 HDR_INTS = 24
 HDR_BYTES = HDR_INTS * 4
 TABLE = 22                      # header int index of the table (+0x58 offset, +0x5C count)
@@ -46,7 +48,7 @@ def support_points(hull: np.ndarray, radius: float = 0.0) -> tuple[np.ndarray, f
             p[axis] += sign * radius
             pts.append(p)
     pts = np.array(pts)
-    half_diag = 0.5 * float(np.linalg.norm(pts.max(0) - pts.min(0)))
+    half_diag = 0.5 * detmath.norm(pts.max(0) - pts.min(0))
     return pts, half_diag
 
 

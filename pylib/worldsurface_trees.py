@@ -293,8 +293,11 @@ def far_mesh(group: SimpleNamespace, height) -> list[SimpleNamespace]:  # noqa: 
     return _joined(parts)
 
 
-def place_woods(place: str, trees: list[ws.Tree], height, donor_mad: bytes) -> tuple[list[bg.Pack], dict]:  # noqa: ANN001
-    """(the place's far packs, its table); the near models are trees_pack's. height(x, z): the ground's metres in the frame."""
+def place_woods(place: str, trees: list[ws.Tree], height, donor_mad: bytes,  # noqa: ANN001
+                bed=None) -> tuple[list[bg.Pack], dict]:  # noqa: ANN001
+    """(the place's far packs, its table); the near models are trees_pack's. height(x, z): the ground's metres in the frame; bed(x, z):
+    the same with the water's bed under the water, what the runtime stands a far group on."""
+    bed = bed or height
     objs = [_Object(t, height(t.x, t.z)) for t in sorted(trees, key=lambda t: (t.key[1], t.key[0]))]
     blocks: dict[tuple[int, int], list[dict]] = {}
     oid: dict[int, str] = {}
@@ -302,7 +305,7 @@ def place_woods(place: str, trees: list[ws.Tree], height, donor_mad: bytes) -> t
         rows = blocks.setdefault(bg.block_of(o), [])
         oid[id(o)] = f'{bg.stable_id(*bg.block_of(o), TREE_ID_BASE + len(rows)):016x}'
         rows.append({'id': oid[id(o)], 'model': stem_of(o.t.kind, o.t.slope), 'pack': TREES_PACK,
-                     'pos': [o.t.x, round(o.y, 3), o.t.z], 'yaw_deg': o.yaw_deg(), 'durability': durability(o.t.kind),
+                     'pos': [o.t.x, round(o.y, 3), o.t.z], 'yaw_deg': o.yaw_deg(), 'dy': 0.0, 'durability': durability(o.t.kind),
                      'source': f'wood {o.source}'})
     models = {s: r for s, r in model_rows().items() if any(o['model'] == s for rows in blocks.values() for o in rows)}
     packs: list[bg.Pack] = []
@@ -318,7 +321,7 @@ def place_woods(place: str, trees: list[ws.Tree], height, donor_mad: bytes) -> t
                                sum(len(p.tris) for _, ps in waiting for p in ps)))
             waiting, held = [], 0
     index: dict[tuple[int, int], int] = {}
-    for g in building_far.groups(objs, bg.block_of, lambda e, n: np.array([height(-float(e[0]), float(n[0]))])):
+    for g in building_far.groups(objs, bg.block_of, lambda e, n: np.array([bed(-float(e[0]), float(n[0]))])):
         if g.block != at and held > FAR_PACK_BYTES:
             close()
         at = g.block
@@ -330,7 +333,7 @@ def place_woods(place: str, trees: list[ws.Tree], height, donor_mad: bytes) -> t
         models[stem] = {'pack': name, 'mdb': f'{stem}.mdb', 'lod': '', 'hkt': ''}
         k = index[at] = index.get(at, -1) + 1
         far.append({'id': f'{bg.stable_id(*at, WOOD_FAR_BASE + k):016x}', 'model': stem, 'pos': [round(v, 3) for v in g.pos],
-                    'yaw_deg': 0.0, 'members': [oid[id(m)] for m in g.members]})
+                    'yaw_deg': 0.0, 'dy': g.dy, 'members': [oid[id(m)] for m in g.members]})
     close()
     table = {'format': bg.FORMAT, 'version': bg.VERSION, 'data_version': bg.DATA_VERSION, 'site': place, 'block_m': bg.BLOCK,
              'packs': sorted({TREES_PACK, *(p.name for p in packs)}), 'models': models,

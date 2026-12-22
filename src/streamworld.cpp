@@ -23,6 +23,7 @@
 // and logs. Everything the game owns is touched only on the game thread under `lock` (the attach / destructor hooks
 // take it too: they may run on the loader's threads).
 #include "streamworld.h"
+#include "streamworld_packs.h"
 #include "streamworld_logic.h"
 #include "streamworld_site.h"
 #include "streamworld_surface.h"
@@ -2640,10 +2641,18 @@ bool StreamWorldStreams() noexcept {
 
 double StreamWorldBaseGround(double x,double z) noexcept { return edits->Base(x,z); }
 
+bool StreamWorldIsPlace(const wchar_t* name) noexcept { return std::wcsncmp(name,kPlacePrefix,std::size(kPlacePrefix)-1)==0; }
+
+void StreamWorldObjectsBad() noexcept {
+    AcquireSRWLockExclusive(&lock);
+    if(streamHash)streamHash=~streamHash;
+    ReleaseSRWLockExclusive(&lock);
+}
+
 std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir) {
     std::map<std::wstring,std::uint64_t> files;
     const std::wstring folder=std::wstring(dir)+L"\\Mods\\MAP\\";
-    for(const wchar_t* pattern:{L"*.STREAM",L"*.PROPS"}) {      // the grounds, and the objects standing on them
+    for(const wchar_t* pattern:{L"*.STREAM",L"*.PROPS",L"*.PACKS"}) {   // the grounds, the objects on them, their packs' lists
         WIN32_FIND_DATAW fd{};
         const HANDLE h=FindFirstFileW((folder+pattern).c_str(),&fd);
         if(h==INVALID_HANDLE_VALUE)continue;
@@ -2651,7 +2660,17 @@ std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir) {
             if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
             std::wstring name=fd.cFileName;
             for(wchar_t& c:name)c=static_cast<wchar_t>(std::towupper(c));
-            files[name]=HashWhole(folder+fd.cFileName);
+            std::uint64_t hash=HashWhole(folder+fd.cFileName);
+            std::vector<sw::packs::File> packs;                     // the listed packs' bytes are checked when their place loads
+            if(name.size()>6 && name.compare(name.size()-6,6,L".PACKS")==0 && sw::packs::ReadList(folder+fd.cFileName,packs)) {
+                for(const sw::packs::File& p:packs) {
+                    WIN32_FILE_ATTRIBUTE_DATA a{};
+                    const bool there=GetFileAttributesExW((folder+std::wstring(p.name.begin(),p.name.end())).c_str(),GetFileExInfoStandard,&a)!=0;
+                    const std::uint64_t size=there ? static_cast<std::uint64_t>(a.nFileSizeHigh)<<32|a.nFileSizeLow : ~0ull;
+                    hash=sw::site::Fnv(hash,&size,8);
+                }
+            }
+            files[name]=hash;
         } while(FindNextFileW(h,&fd));
         FindClose(h);
     }

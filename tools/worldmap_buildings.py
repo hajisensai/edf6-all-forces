@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""真实建筑轮廓 -> 游戏能按需挂载的建筑模型包（安装期生成器；docs/streamworld-buildings.md）。
+"""真实建筑轮廓 -> 各地点的建筑数据（开发者工具；docs/streamworld-buildings.md）。
 
-  python -I tools/worldmap_buildings.py fetch osm PLACE        [--root DIR] [--half M]
-  python -I tools/worldmap_buildings.py fetch plateau PLACE    [--root DIR] [--half M] [--ward URL]
-  python -I tools/worldmap_buildings.py build PLACE --source osm|plateau --out DIR [--root DIR] [--half M]
-                                              [--game DIR] [--hires FILE] [--preview DIR]
+  python -I tools/worldmap_buildings.py fetch PLACE...|all       [--root DIR] [--half M]
+  python -I tools/worldmap_buildings.py pack PLACE...|all        [--root DIR] [--osm DIR] [--models DIR] [--out DIR]
+  python -I tools/worldmap_buildings.py build PLACE --out DIR    [--source osm|plateau] [--half M] [--game DIR] [--preview DIR] ...
   python -I tools/worldmap_buildings.py sample --out DIR [--game DIR] [--preview DIR]   (实机探针用的 3 座生成楼小包)
 
-fetch：下载建筑轮廓原始数据到仓库外（默认 D:\\APP\\edf6-models\\worldmap\\buildings\\<源>\\<地点>\\）。OSM 走 Overpass
-（建筑 way + relation，out geom），PLATEAU 走 3D Tiles（无贴图 b3dm）。请求里只有通用 User-Agent。
-build：读原始数据 -> pylib/building_footprints.py 得轮廓 -> pylib/building_gen.py 生成模型、切包、写站点物件表，
-打印统计并离线校验（每个物件要的资源都能在某个包的索引里解析到；mdb / hkt 读回核对）。需要玩家游戏目录的
-IG_HEIGEN601.MAD（碰撞的 donor，只读 Root.cpk）。
+fetch：下载 PLATEAU 的 3D Tiles（无贴图 b3dm）到仓库外（默认 D:\\APP\\edf6-models\\worldmap\\buildings\\plateau\\<地点>\\）。
+OSM 的建筑轮廓由 tools/worldmap_surface.py fetch 下载（<osm>/<地点>/buildings.json）。请求里只有通用 User-Agent。
+pack：轮廓 + 地面滤波后的高度（worldmap_hires 的高度包）+ 水深（同处的地表包）-> 每个地点一份 AF_PLACE_<ID>.BLDG
+（pylib/building_plan.py：楼的形状、位置、裙边、远景分组），写进模型包目录 worldmap_buildings 并重写索引。地点取
+PLATEAU 还是 OSM 看哪个在方框里更全（plan_of）；一座楼都没有的地点也写一份，带原因。模型不在这里生成：玩家的安装器
+按地点生成（tools/worldbuildings_pack.py）。要先跑 tools/worldmap_hires.py pack 和 tools/worldmap_surface.py pack，
+之后跑 tools/worldmap_surface.py woods（树要避开这些楼）。
+build：一个地点直接生成成品模型包到 --out（看样子、量体积），打印统计并离线校验（每个物件要的资源都能在某个包的
+索引里解析到；mdb / hkt 读回核对）。需要玩家游戏目录的 IG_HEIGEN601.MAD（碰撞的 donor，只读 Root.cpk）。
 sample：不需要下载数据，用内置的 3 个轮廓（L 形、矩形坡顶、带内院）生成一个小包 EDF6BLDPK_SAMPLE，给
 tests/autopilot/streamworld_objects_run.py --pack-dir 用。
 
@@ -27,26 +30,41 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: E402,F401  直接运行时补上 PYTHONPATH 的目录
 
 import argparse  # noqa: E402
+import copy  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
+import re  # noqa: E402
 import time  # noqa: E402
+import urllib.error  # noqa: E402
 import urllib.parse  # noqa: E402
 import urllib.request  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import numpy as np  # noqa: E402
 
 import building_footprints as bf  # noqa: E402
 import building_gen as bg  # noqa: E402
+import building_plan  # noqa: E402
 import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
+import streamworld  # noqa: E402
+import worldbuildings_pack  # noqa: E402
+import worldhires_pack  # noqa: E402
 import worldmap  # noqa: E402
+import worldsurface as ws  # noqa: E402
 
 DEFAULT_ROOT = r'D:\APP\edf6-models\worldmap\buildings'
-OVERPASS = 'https://overpass-api.de/api/interpreter'
-PLATEAU = 'https://gic-plateau-op.s3.ap-northeast-1.amazonaws.com/main/data/3d-tiles/bldg/'
-DEFAULT_WARD = {'sakae': '23100_nagoya/23106_naka-ku/notexture/'}
+OSM_ROOT = r'D:\APP\edf6-models\worldmap\surface\osm'       # tools/worldmap_surface.py fetch
+GROUND_DIR = r'D:\APP\edf6-models\worldmap_hires'           # the hi-res and the surface pack
+OUT_DIR = r'D:\APP\edf6-models\worldmap_buildings'          # the model pack's folder (tools/worldbuildings_pack.py)
+PLATEAU_BUCKET = 'https://gic-plateau-op.s3.ap-northeast-1.amazonaws.com/'
+PLATEAU_PREFIX = 'main/data/3d-tiles/bldg/'
+PLATEAU = PLATEAU_BUCKET + PLATEAU_PREFIX
 UA = 'worldmap-fetch/1 (python-urllib)'          # 通用客户端名，不带任何个人 / 项目信息
-HALF_M = 1000.0
+HALF_M = 1000.0           # m: a place's buildings stand within this of its origin, at most
+HALF_STEP, HALF_MIN = 50.0, 200.0
+MOST = 2000               # buildings of a place, at most: where the box holds more it is narrowed (the packs' size, 32 mounts)
+ABROAD = ('ergchebbi', 'prague')      # places outside Japan: European roofs and walls (building_gen region 'eu')
 SAMPLE_PACK = 'EDF6BLDPK_SAMPLE'
 
 
@@ -72,99 +90,127 @@ def _get(url: str, data: bytes | None = None, attempts: int = 4) -> bytes:
             with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=180) as r:
                 return r.read()
         except Exception as e:  # noqa: BLE001 - 网络错误重试，最后一次照抛
+            if isinstance(e, urllib.error.HTTPError) and e.code in (403, 404):   # 没有这个对象：再问也一样
+                raise
             err = e
             print(f'  {url[:80]}: {e}; retry in {5 * 2 ** k} s', flush=True)
             time.sleep(5 * 2 ** k)
     raise RuntimeError(f'{url}: giving up ({err})')
 
 
-def bbox(place: str, half: float) -> tuple[float, float, float, float]:
-    """(south, west, north, east) 度：地点周围 2*half 米见方（站点投影下的方框外接）。"""
-    plan, ce, cn = site_of(place)
-    es = [ce - half, ce + half, ce - half, ce + half]
-    ns = [cn - half, cn - half, cn + half, cn + half]
-    lat, lon = geoproj.site_to_geo(es, ns, plan.lat0, plan.lon0)
-    return float(min(lat)), float(min(lon)), float(max(lat)), float(max(lon))
+def _prefixes(prefix: str) -> list[str]:
+    """PLATEAU 公开桶里 prefix 下的子目录名（S3 ListObjectsV2；只取匹配安全字符的名字）。"""
+    page = _get(f'{PLATEAU_BUCKET}?list-type=2&delimiter=/&prefix={urllib.parse.quote(prefix, safe="")}').decode('utf-8')
+    if '<IsTruncated>false</IsTruncated>' not in page:
+        raise RuntimeError(f'{prefix}: more than one page of folders')
+    return [m for m in re.findall(r'<CommonPrefixes><Prefix>' + re.escape(prefix) + r'([0-9A-Za-z_-]+)/</Prefix>', page)]
 
 
-def fetch_osm(root: str, place: str, half: float) -> str:
-    d = os.path.join(root, 'osm', place)
-    os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, 'overpass.json')
-    s, w, n, e = bbox(place, half)
-    bb = f'{s:.6f},{w:.6f},{n:.6f},{e:.6f}'
-    q = f'[out:json][timeout:180];(way["building"]({bb});relation["building"]({bb}););out geom;'
-    raw = _get(OVERPASS, ('data=' + urllib.parse.quote(q)).encode())
-    json.loads(raw)                                  # 只认 JSON：不是就不落盘
-    with open(path + '.part', 'wb') as f:
-        f.write(raw)
-    os.replace(path + '.part', path)
-    with open(os.path.join(d, 'query.txt'), 'w', encoding='utf-8', newline='\n') as f:
-        f.write(f'{OVERPASS}\n{q}\nfetched {time.strftime("%Y-%m-%d %H:%M:%S")} {len(raw)} bytes\n'
-                'data (c) OpenStreetMap contributors, ODbL 1.0\n')
-    print(f'{path}: {len(raw)} bytes')
-    return path
+def plateau_sets() -> list[str]:
+    """公开桶里每一套无贴图建筑瓦片（市，或政令市的区）相对 PLATEAU 的目录。"""
+    out = []
+    for city in _prefixes(PLATEAU_PREFIX):
+        subs = _prefixes(f'{PLATEAU_PREFIX}{city}/')
+        if 'notexture' in subs:
+            out.append(f'{city}/notexture/')
+        out += [f'{city}/{w}/notexture/' for w in subs if re.match(r'\d{5}_', w)]
+    return out
 
 
-def fetch_plateau(root: str, place: str, half: float, ward: str | None) -> str:
-    import worldmap_bldg_sample as ws
-    plan, ce, cn = site_of(place)
-    lat, lon = geoproj.site_to_geo(ce, cn, plan.lat0, plan.lon0)
-    base = PLATEAU + (ward or DEFAULT_WARD[place])
-    d = os.path.join(root, 'plateau', place)
-    os.makedirs(d, exist_ok=True)
+def _touches(volume: dict, lat: float, lon: float, half: float) -> bool:
+    """瓦片的包围体（region：经纬度；box：地心直角坐标的中心加三个半轴）碰不碰地点方框。"""
+    import worldmap_bldg_sample
+    if 'region' in volume:
+        return worldmap_bldg_sample.intersects(volume['region'], lat, lon, half)
+    b = np.array(volume['box'], np.float64).reshape(4, 3)
+    la, lo, a, e2 = math.radians(lat), math.radians(lon), 6378137.0, 0.00669438002290
+    n = a / math.sqrt(1 - e2 * math.sin(la) ** 2)
+    d = np.array([n * math.cos(la) * math.cos(lo), n * math.cos(la) * math.sin(lo), n * (1 - e2) * math.sin(la)]) - b[0]
+    near = half * math.sqrt(2) + 500.0                       # 方框的角，加上高程（瓦片的高度不在这里算）
+    return all(abs(float((d * ax).sum())) <= size * (size + near) for ax in b[1:]
+               for size in [float(np.sqrt((ax * ax).sum()))])
 
-    def get(rel: str) -> bytes:
-        path = os.path.join(d, rel.replace('/', '_'))
+
+def fetch_plateau(root: str, places: list[str], half: float) -> dict[str, list[str]]:
+    """各地点方框碰到的瓦片，每套一个子目录；返回 {地点: 取到的套}（空：PLATEAU 公开桶没有这里）。"""
+    index = os.path.join(root, 'plateau', '_tilesets')
+    os.makedirs(index, exist_ok=True)
+
+    def cached(path: str, url: str) -> bytes:
         if os.path.exists(path):
             with open(path, 'rb') as f:
                 return f.read()
-        data = _get(base + rel)
+        data = _get(url)
         with open(path + '.part', 'wb') as f:
             f.write(data)
         os.replace(path + '.part', path)
         return data
 
-    ts = json.loads(get('tileset.json').decode('utf-8'))
-    leaves: list[str] = []
+    sets_file = os.path.join(index, 'sets.json')
+    listed = json.loads(cached(sets_file, '') if os.path.exists(sets_file)
+                        else json.dumps(plateau_sets()))
+    with open(sets_file, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(listed, f, indent=1)
+    got: dict[str, list[str]] = {p: [] for p in places}
+    at = {}
+    for p in places:
+        plan, ce, cn = site_of(p)
+        lat, lon = geoproj.site_to_geo(ce, cn, plan.lat0, plan.lon0)
+        at[p] = float(lat), float(lon)
+    for rel in listed:
+        name = rel.replace('/notexture/', '').replace('/', '_')
+        try:
+            ts = json.loads(cached(os.path.join(index, name + '.json'), PLATEAU + rel + 'tileset.json').decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            if e.code not in (403, 404):
+                raise
+            print(f'  {rel}: no tileset ({e.code})')
+            continue
+        for p in places:
+            leaves: list[str] = []
 
-    def walk(nd: dict) -> None:
-        for c in nd.get('children', []):
-            walk(c)
-        if 'content' in nd and ws.intersects(nd['boundingVolume']['region'], float(lat), float(lon), half):
-            leaves.append(nd['content']['uri'])
+            def walk(nd: dict) -> None:
+                if not _touches(nd['boundingVolume'], *at[p], half):
+                    return
+                for c in nd.get('children', []):
+                    walk(c)
+                uri = nd.get('content', {}).get('uri') or nd.get('content', {}).get('url')
+                if uri:
+                    if not re.fullmatch(r'[0-9A-Za-z_./-]+\.b3dm', uri) or '..' in uri:
+                        raise ValueError(f'{rel}: tile name {uri!r}')
+                    leaves.append(uri)
 
-    walk(ts['root'])
-    total = 0
-    for k, uri in enumerate(leaves):
-        total += len(get(uri))
-        if k % 10 == 0:
-            print(f'  {k + 1}/{len(leaves)} tiles, {total / 1e6:.1f} MB', flush=True)
-    with open(os.path.join(d, 'source.txt'), 'w', encoding='utf-8', newline='\n') as f:
-        f.write(f'{base}tileset.json\n{len(leaves)} tiles, {total} bytes, fetched {time.strftime("%Y-%m-%d %H:%M:%S")}\n'
-                '出典：国土交通省 PLATEAU（3D 都市モデル）、政府標準利用規約 2.0（CC BY 4.0 互換）\n')
-    print(f'{d}: {len(leaves)} tiles, {total} bytes')
-    return d
+            walk(ts['root'])
+            if not leaves:
+                continue
+            d = os.path.join(root, 'plateau', p, name)
+            os.makedirs(d, exist_ok=True)
+            total = sum(len(cached(os.path.join(d, u.replace('/', '_')), PLATEAU + rel + u)) for u in leaves)
+            with open(os.path.join(d, 'source.txt'), 'w', encoding='utf-8', newline='\n') as f:
+                f.write(f'{PLATEAU}{rel}tileset.json\n{len(leaves)} tiles, {total} bytes, fetched {time.strftime("%Y-%m-%d %H:%M:%S")}\n'
+                        '出典：国土交通省 PLATEAUウェブサイト（https://www.mlit.go.jp/plateau/）、公共データ利用規約（第1.0版、CC BY 4.0 互換）\n')
+            print(f'  {p}: {rel} {len(leaves)} tiles, {total / 1e6:.1f} MB', flush=True)
+            got[p].append(name)
+    return got
 
 
 # ------------------------------------------------------------------------------------------------ reading
-def osm_footprints(root: str, place: str, plan: hf.SitePlan, stats: bf.Stats) -> list[bf.Footprint]:
-    path = os.path.join(root, 'osm', place, 'overpass.json')
-    with open(path, 'rb') as f:
+def osm_footprints(osm: str, place: str, plan: hf.SitePlan, stats: bf.Stats) -> list[bf.Footprint]:
+    with open(os.path.join(osm, place, 'buildings.json'), 'rb') as f:
         doc = json.loads(f.read().decode('utf-8'))
     return bf.from_overpass(doc, plan.lat0, plan.lon0, stats)
 
 
 def plateau_footprints(root: str, place: str, plan: hf.SitePlan, stats: bf.Stats) -> list[bf.Footprint]:
-    import worldmap_bldg_sample as ws
+    import worldmap_bldg_sample
     d = os.path.join(root, 'plateau', place)
     out: list[bf.Footprint] = []
     seen: set[str] = set()
-    for fn in sorted(os.listdir(d)):
-        if not fn.endswith('.b3dm'):
-            continue
+    tiles = [os.path.join(city, fn) for city in sorted(os.listdir(d)) if os.path.isdir(os.path.join(d, city))
+             for fn in sorted(os.listdir(os.path.join(d, city))) if fn.endswith('.b3dm')] if os.path.isdir(d) else []
+    for fn in tiles:
         with open(os.path.join(d, fn), 'rb') as f:
-            res, tile = ws.load_tile(f.read(), plan.lat0, plan.lon0)
+            res, tile = worldmap_bldg_sample.load_tile(f.read(), plan.lat0, plan.lon0)
         batch = tile['batch']
         hs, fl, ids = batch.get('計測高さ'), batch.get('地上階数'), batch.get('_gml_id')
         for b, parts in res.items():
@@ -188,18 +234,102 @@ def plateau_footprints(root: str, place: str, plan: hf.SitePlan, stats: bf.Stats
     return out
 
 
-class HiresGround:
-    """The ground the game shows around a place (pylib/hires_format.py SiteGround), at metres (east, north) of its origin."""
+class PlaceGround:
+    """The ground the game shows around a place (hires_format.SiteGround), at metres (east, north) of its origin; `bed`: the
+    same less the water's depth, what the runtime stands objects on (src/streamworld_surface.h)."""
 
-    def __init__(self, path: str, place: str, origin: tuple[int, int]):
-        self.pack = hf.Pack(path)
-        site, e0, n0 = hf.place_origin(self.pack, place)
-        if (e0, n0) != origin:
-            raise SystemExit(f'{path}: {place} has its origin at {(e0, n0)}, not {origin}: built from another place table')
-        self.ground = hf.SiteGround(self.pack, site, e0, n0)
+    def __init__(self, hires: hf.Pack, surface: ws.Pack, place: str, half: float):
+        site, self.e0, self.n0 = hf.place_origin(hires, place)
+        self.dry = ws.GroundGrid(hf.SiteGround(hires, site, self.e0, self.n0), half)
+        n = ws.NEAR_BLOCKS * (ws.NODES - 1)
+        depth = np.zeros((n + 1, n + 1), np.uint8)
+        for bz in range(ws.NEAR_BLOCKS):
+            for bx in range(ws.NEAR_BLOCKS):
+                y, x = bz * (ws.NODES - 1), bx * (ws.NODES - 1)
+                depth[y:y + ws.NODES, x:x + ws.NODES] = surface.block(place, bx + ws.NEAR_FIRST, bz + ws.NEAR_FIRST).depth
+        k = np.arange(-self.dry.n, self.dry.n + 1)
+        self.wet = copy.copy(self.dry)
+        self.wet.g = self.dry.g - ws.depth_at(SimpleNamespace(depth=depth), k[None, :], k[:, None]) / 65536.0
 
     def __call__(self, e, n):  # noqa: ANN001, ANN204
-        return np.array([self.ground.height(-float(x), float(y)) for x, y in zip(np.atleast_1d(e), np.atleast_1d(n))])
+        return self.dry.heights(-np.asarray(e, np.float64), np.asarray(n, np.float64))
+
+    def bed(self, e, n):  # noqa: ANN001, ANN201
+        return self.wet.heights(-np.asarray(e, np.float64), np.asarray(n, np.float64))
+
+
+# ------------------------------------------------------------------------------------------------ a place's plan
+def _within(fps: list[bf.Footprint], ce: float, cn: float, half: float) -> list[bf.Footprint]:
+    return [f for f in fps if abs(f.outer[:, 0].mean() - ce) <= half and abs(f.outer[:, 1].mean() - cn) <= half]
+
+
+def region_of(place: str) -> str:
+    return 'eu' if place in ABROAD else 'jp'
+
+
+def plan_of(root: str, osm: str, place: str, ground: PlaceGround, source: str | None = None, half: float | None = None,
+            most: int = MOST, say=print) -> tuple[building_plan.Plan, list[bf.Footprint], bg.Generator]:  # noqa: ANN001
+    """The place's buildings placed on its ground: (the plan, the footprints used, the generator that placed them)."""
+    site, ce, cn = site_of(place)
+    e0, n0 = hf.grid_origin(ce, cn)
+    if (e0, n0) != (ground.e0, ground.n0):
+        raise SystemExit(f'{place} has its origin at {(ground.e0, ground.n0)}, not {(e0, n0)}: a pack of another place table')
+    found = {}
+    if source in (None, 'osm'):
+        found['osm'] = _within(osm_footprints(osm, place, site, bf.Stats()), e0, n0, half or HALF_M)
+    if source in (None, 'plateau'):
+        found['plateau'] = _within(plateau_footprints(root, place, site, bf.Stats()), e0, n0, half or HALF_M)
+    # PLATEAU's heights are measured, OSM's mostly guessed: PLATEAU, but where its city's edge runs through the box
+    pick = source or ('plateau' if 2 * len(found['plateau']) >= len(found['osm']) and found['plateau'] else 'osm')
+    fps, r = found[pick], half or HALF_M
+    while half is None and len(fps) > most and r > HALF_MIN:
+        r -= HALF_STEP
+        fps = _within(fps, e0, n0, r)
+    say(f'{place}: ' + ', '.join(f'{k} {len(v)}' for k, v in found.items()) + f' in +-{half or HALF_M:.0f} m; {pick}, '
+        f'{len(fps)} in +-{r:.0f} m')
+    for f in fps:                                    # 地点坐标：流式地面的世界原点（docs/streamworld-data.md §3）
+        f.outer = f.outer - (e0, n0)
+        f.holes = [h - (e0, n0) for h in f.holes]
+    gen = bg.Generator(place, f'EDF6BLD_{place.upper()}', region_of(place), {'place': place}, ground, far=True, log=say)
+    for f in fps:
+        gen.add(f)
+    why = '' if gen.placed else f'no building outline within {r:.0f} m in OpenStreetMap' + (' or PLATEAU' if source is None else '')
+    groups = bg.building_far.groups(gen.placed, bg.block_of, ground.bed)
+    return building_plan.Plan(place, pick if gen.placed else '', r, why, gen.placed, groups), fps, gen
+
+
+def _grounds(models: str) -> tuple[hf.Pack, ws.Pack]:
+    with open(os.path.join(models, worldhires_pack.SURFACE_FILE), 'rb') as f:
+        return hf.Pack(os.path.join(models, worldhires_pack.PACK_FILE)), ws.Pack(f.read())
+
+
+def _places(names: list[str]) -> list[str]:
+    out = sorted(worldmap.PLACES) if names == ['all'] else names
+    for p in out:
+        if p not in worldmap.PLACES:
+            raise SystemExit(f'unknown place {p}')
+    return out
+
+
+def cmd_pack(a: argparse.Namespace) -> int:
+    """The named places' plans anew, the index over all the folder holds."""
+    hires, surface = _grounds(a.models)
+    os.makedirs(a.out, exist_ok=True)
+    try:
+        for p in _places(a.places):
+            t = time.time()
+            plan, _, gen = plan_of(a.root, a.osm, p, PlaceGround(hires, surface, p, HALF_M + 512.0), say=lambda *_: None)
+            data = building_plan.dump(plan)
+            path = os.path.join(a.out, f'{streamworld.place_map(p)}{building_plan.KIND}')
+            with open(path, 'wb') as f:
+                f.write(data)
+            print(f'  {p}: {len(plan.placed)} buildings ({plan.source or plan.why}), +-{plan.half:.0f} m, {len({q.shape for q in plan.placed})} '
+                  f'shapes, {gen.rejected} rejected, {len(plan.groups)} far groups, {len(data) / 1e3:.0f} KB, {time.time() - t:.0f} s',
+                  flush=True)
+    finally:
+        hires.close()
+    worldbuildings_pack.write_index(a.out)
+    return 0
 
 
 # ------------------------------------------------------------------------------------------------ commands
@@ -242,29 +372,19 @@ def report(res: bg.Result, out: str) -> int:
 
 
 def cmd_build(a: argparse.Namespace) -> int:
-    plan, ce, cn = site_of(a.place)
-    stats = bf.Stats()
-    if a.source == 'osm':
-        fps = osm_footprints(a.root, a.place, plan, stats)
-    else:
-        fps = plateau_footprints(a.root, a.place, plan, stats)
-    fps = [f for f in fps if abs(f.outer[:, 0].mean() - ce) <= a.half and abs(f.outer[:, 1].mean() - cn) <= a.half]
-    print(f'{a.place}: {len(fps)} footprints in the {2 * a.half:.0f} m box; {stats.line()}')
-    e0, n0 = hf.grid_origin(ce, cn)
-    for f in fps:                                    # 地点坐标：流式地面的世界原点（docs/streamworld-data.md §3）
-        f.outer = f.outer - (e0, n0)
-        f.holes = [h - (e0, n0) for h in f.holes]
-    ground = HiresGround(a.hires, a.place, (e0, n0)) if a.hires else None
-    frame = {'site': plan.id, 'place': a.place, 'lat0': plan.lat0, 'lon0': plan.lon0, 'projection': 'geoproj local TM',
-             'e0': e0, 'n0': n0}
-    region = 'jp' if a.source == 'plateau' else 'eu'
-    gen = bg.Generator(plan.id, f'EDF6BLD_{a.place.upper()}', region, frame, ground, donor(a.game), log=print,
-                       far=a.far, merge=a.merge)
+    hires, surface = _grounds(a.models)
+    try:
+        plan, fps, gen = plan_of(a.root, a.osm, a.place, PlaceGround(hires, surface, a.place, (a.half or HALF_M) + 512.0), a.source, a.half)
+    finally:
+        hires.close()
+    if not plan.placed:
+        print(f'{a.place}: {plan.why}')
+        return 0
     t = time.time()
-    for fp in fps:
-        gen.add(fp)
-    res = gen.build()
-    print(f'generated in {time.time() - t:.0f} s')
+    res = building_plan.build(building_plan.load(building_plan.dump(plan)), donor(a.game))
+    errs = np.array(gen.errors)
+    print(f'generated in {time.time() - t:.0f} s; outline error (Hausdorff) p50 {np.percentile(errs[:, 0], 50):.2f} / p95 '
+          f'{np.percentile(errs[:, 0], 95):.2f} / max {errs[:, 0].max():.2f} m, wall height p95 {np.percentile(errs[:, 2], 95):.2f} m')
     write_result(res, a.out)
     if a.preview:
         import building_preview
@@ -297,38 +417,34 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     f = sub.add_parser('fetch')
-    f.add_argument('source', choices=('osm', 'plateau'))
-    f.add_argument('place')
-    f.add_argument('--root', default=DEFAULT_ROOT)
+    f.add_argument('places', nargs='+')
     f.add_argument('--half', type=float, default=HALF_M)
-    f.add_argument('--ward')
+    pk = sub.add_parser('pack')
+    pk.add_argument('places', nargs='+')
+    pk.add_argument('--out', default=OUT_DIR)
     bp = sub.add_parser('build')
     bp.add_argument('place')
-    bp.add_argument('--source', choices=('osm', 'plateau'), required=True)
+    bp.add_argument('--source', choices=('osm', 'plateau'))
     bp.add_argument('--out', required=True)
-    bp.add_argument('--root', default=DEFAULT_ROOT)
-    bp.add_argument('--half', type=float, default=HALF_M)
+    bp.add_argument('--half', type=float)
     bp.add_argument('--game')
-    bp.add_argument('--hires', help='the hi-res pack (EDF6VehicleCrew.worldhires.bin) for the ground heights')
     bp.add_argument('--preview')
-    bp.add_argument('--far', action='store_true', help='far groups and their merged low models (SWPR v3 far)')
-    bp.add_argument('--merge', type=float, metavar='M', help='coarser models for more sharing: sides in M m, walls in storeys')
+    for q in (f, pk, bp):
+        q.add_argument('--root', default=DEFAULT_ROOT)
+    for q in (pk, bp):
+        q.add_argument('--osm', default=OSM_ROOT)
+        q.add_argument('--models', default=GROUND_DIR, help='the folder of the hi-res and the surface pack')
     sp = sub.add_parser('sample')
     sp.add_argument('--out', required=True)
     sp.add_argument('--game')
     sp.add_argument('--preview')
     sp.add_argument('--far', action='store_true')
     a = ap.parse_args(argv)
-    if a.cmd == 'build':
-        return cmd_build(a)
-    if a.cmd == 'sample':
-        return cmd_sample(a)
     if a.cmd == 'fetch':
-        if a.source == 'osm':
-            fetch_osm(a.root, a.place, a.half)
-        else:
-            fetch_plateau(a.root, a.place, a.half, a.ward)
-    return 0
+        got = fetch_plateau(a.root, _places(a.places), a.half)
+        print('no PLATEAU tiles: ' + ' '.join(p for p, sets in got.items() if not sets))
+        return 0
+    return {'build': cmd_build, 'pack': cmd_pack, 'sample': cmd_sample}[a.cmd](a)
 
 
 if __name__ == '__main__':

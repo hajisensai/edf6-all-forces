@@ -4,10 +4,11 @@ The model pack's folder MODEL_DIR (the developer's tools/worldmap_hires.py pack)
   PACK_FILE               the hi-res world data (EDWH): every site's imagery and ground heights, the coarse world
   AF_PLACE_<ID>.STREAM    a mission place's binding (pylib/streamworld.py Place): base map, site, origin, data hash
   SURFACE_FILE            what covers the ground there (EDWS, tools/worldmap_surface.py pack): classes, water, colours, roads
-  AF_PLACE_<ID>.PROPS     a place's objects (pylib/streamworld_props.py): its woods, its buildings where they are made
-  EDF6WOOD_*, EDF6BLD_*   the map packs those name (MAC / RAB / MAD / IDX, all four)
+  AF_PLACE_<ID>.WOODS     a place's woods as an object table (pylib/building_plan.py): tools/worldbuildings_pack.py makes the
+                          place's PROPS of it and of its buildings, this tool only checks it
+  EDF6WOOD_*              the map packs the woods are in (MAC / RAB / MAD / IDX, all four)
   INDEX_FILE              {'version': VERSION, 'files': {name: {'sha256', 'size'}}}: every file of the kinds above
-The installer copies PACK_FILE and SURFACE_FILE to Mods/Plugins and the others to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
+The installer copies PACK_FILE and SURFACE_FILE to Mods/Plugins and the others but the WOODS to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
 the one base map all places stand on (pylib/streamworld.py range_assets). Nothing is computed here: the numbers every machine of a
 room must share were made once, by the developer's pack run.
 
@@ -27,6 +28,7 @@ import sys
 from typing import Callable
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import building_plan  # noqa: E402
 import ledger  # noqa: E402
 import obj_model  # noqa: E402
 import streamworld  # noqa: E402
@@ -39,8 +41,8 @@ PACK_FILE = 'EDF6VehicleCrew.worldhires.bin'
 PACK_REL = 'Plugins/' + PACK_FILE         # under Mods (src/streamworld.cpp kSitePackFile)
 SURFACE_FILE = 'EDF6VehicleCrew.worldsurface.bin'
 INDEX_FILE = 'worldmap_hires.json'
-VERSION = 2               # 2: the surface pack and the places' objects
-PACK_PREFIXES = ('EDF6WOOD_', 'EDF6BLD_')
+VERSION = 3               # 2: the surface pack and the places' objects; 3: the woods as tables, not PROPS
+WOOD_PREFIX = 'EDF6WOOD_'
 PACK_KINDS = ('.MAC', '.RAB', '.MAD', '.IDX')
 
 
@@ -57,24 +59,24 @@ def _is_place(name: str, kind: str) -> bool:
 
 
 def _is_pack(name: str) -> bool:
-    return name.startswith(PACK_PREFIXES) and name.endswith(PACK_KINDS)
+    return name.startswith(WOOD_PREFIX) and name.endswith(PACK_KINDS)
 
 
 def is_pack_of(name: str, place: str) -> bool:
-    """A map pack `place`'s objects are in: its own woods and buildings, and the trees every place shares."""
-    return _is_pack(name) and any(name[:-4] == p + 'TREES' or name.startswith(f'{p}{place.upper()}_') for p in PACK_PREFIXES)
+    """A map pack `place`'s woods are in: its own far ones, and the trees every place shares."""
+    return _is_pack(name) and (name[:-4] == WOOD_PREFIX + 'TREES' or name.startswith(f'{WOOD_PREFIX}{place.upper()}_'))
 
 
 def is_woods(name: str) -> bool:
-    """A file tools/worldmap_surface.py pack writes a place's woods in."""
-    return _is_place(name, '.PROPS') or (name.startswith('EDF6WOOD_') and name.endswith(PACK_KINDS))
+    """A file tools/worldmap_surface.py woods writes a place's woods in."""
+    return _is_place(name, building_plan.WOODS_KIND) or _is_pack(name)
 
 
 def _whole(names: set[str]) -> bool:
-    """The two world files, a STREAM and a PROPS for every place, the four files of every pack, nothing else."""
+    """The two world files, a STREAM and a WOODS for every place, the four files of every pack, nothing else."""
     places = {n[:-7] for n in names if _is_place(n, '.STREAM')}
     packs = {n[:-4] for n in names if _is_pack(n)}
-    return bool(places) and names == {PACK_FILE, SURFACE_FILE, *(p + k for p in places for k in ('.STREAM', '.PROPS')),
+    return bool(places) and names == {PACK_FILE, SURFACE_FILE, *(p + k for p in places for k in ('.STREAM', building_plan.WOODS_KIND)),
                                       *(p + k for p in packs for k in PACK_KINDS)}
 
 
@@ -82,19 +84,19 @@ def write_index(folder: str) -> None:
     """The developer's side: INDEX_FILE over what `folder` holds. A place file of a place that is gone is deleted first by the caller.
     Between the hi-res pack's run and the surface's the set is not whole: no index then, so nothing half made is installed."""
     names = sorted(n for n in os.listdir(folder)
-                   if n in (PACK_FILE, SURFACE_FILE) or _is_place(n, '.STREAM') or _is_place(n, '.PROPS') or _is_pack(n))
+                   if n in (PACK_FILE, SURFACE_FILE) or _is_place(n, '.STREAM') or _is_place(n, building_plan.WOODS_KIND) or _is_pack(n))
     path = os.path.join(folder, INDEX_FILE)
     if not _whole(set(names)):
         if os.path.isfile(path):
             os.remove(path)
-        print(f'{path}: not written, the places are not whole yet (tools/worldmap_surface.py pack all)')
+        print(f'{path}: not written, the places are not whole yet (tools/worldmap_buildings.py pack all, then tools/worldmap_surface.py woods all)')
         return
     files = {n: {'sha256': sha256_file(os.path.join(folder, n)), 'size': os.path.getsize(os.path.join(folder, n))} for n in names}
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         json.dump({'version': VERSION, 'files': files}, f, indent=1)
 
 
-def _checked(folder: str | None) -> tuple[dict[str, str], str | None]:
+def checked(folder: str | None) -> tuple[dict[str, str], str | None]:
     """({name: path}, None), every file of the index checked, or ({}, why not)."""
     where = f'{MODEL_DIR}/{INDEX_FILE}'
     if folder is None or not os.path.isfile(os.path.join(folder, INDEX_FILE)):
@@ -120,7 +122,7 @@ def _checked(folder: str | None) -> tuple[dict[str, str], str | None]:
 
 def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], list[tuple[str, str]]]:
     led = ledger.Ledger(root)
-    found, why = _checked(obj_model.model_dir(MODEL_DIR))
+    found, why = checked(obj_model.model_dir(MODEL_DIR))
     if why is None:
         taken = next((n for n in found if led.blocked(OWNER, _rel(n))), None)
         if taken:
@@ -134,6 +136,8 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
         written += led.put_files(OWNER, base)
         keep |= {ledger.key(rel) for rel in base}
         for name, path in found.items():
+            if _is_place(name, building_plan.WOODS_KIND):
+                continue
             rel = _rel(name)
             keep.add(ledger.key(rel))
             if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256_file(path):

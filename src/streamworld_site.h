@@ -20,7 +20,8 @@
 namespace crew::streamworld::site {
 
 // ---------------------------------------------------------------------------------------------------- bytes
-inline std::uint32_t Crc32(const unsigned char* p,std::size_t n) noexcept {
+// `state`: 0xFFFFFFFF before the first piece; the CRC is its complement after the last.
+inline std::uint32_t Crc32Part(std::uint32_t c,const unsigned char* p,std::size_t n) noexcept {
     static const std::array<std::uint32_t,256> table=[] {
         std::array<std::uint32_t,256> t{};
         for(std::uint32_t i=0;i<256;++i) {
@@ -30,10 +31,10 @@ inline std::uint32_t Crc32(const unsigned char* p,std::size_t n) noexcept {
         }
         return t;
     }();
-    std::uint32_t c=0xFFFFFFFFu;
     for(std::size_t i=0;i<n;++i)c=table[(c^p[i])&0xFF]^(c>>8);
-    return ~c;
+    return c;
 }
+inline std::uint32_t Crc32(const unsigned char* p,std::size_t n) noexcept { return ~Crc32Part(0xFFFFFFFFu,p,n); }
 inline std::uint64_t Fnv(std::uint64_t v,const void* p,std::size_t n) noexcept {
     for(std::size_t i=0;i<n;++i){v^=static_cast<const unsigned char*>(p)[i];v*=1099511628211ull;}
     return v;

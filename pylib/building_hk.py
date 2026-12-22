@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import detmath
 import graft_pure
 import hkcms_build
 import map_build
@@ -112,7 +113,7 @@ def clip(poly: np.ndarray, axis: int, value: float, keep_above: bool) -> np.ndar
 
 def _area(p: np.ndarray) -> float:
     x, y = p[:, 0], p[:, 1]
-    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+    return 0.5 * float((x * np.roll(y, -1) - y * np.roll(x, -1)).sum())
 
 
 def _cells(lo: float, hi: float, size: float) -> np.ndarray:
@@ -272,13 +273,13 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
             cut_slab.mesh(np.array([_p3(a, y0, b) for a, b in flat2]), down, flat2 / 8.0, [t[::-1] for t in cap_tris], bone)
             for p, q in edges:
                 d = q - p
-                ln = math.hypot(*d)
+                ln = detmath.length(*d)
                 n = _p3(d[1] / ln, 0.0, -d[0] / ln)          # outward: right of the counter-clockwise edge
                 cut = (p[0] == q[0] and float(p[0]) in inner_x) or (p[1] == q[1] and float(p[1]) in inner_z)
                 # (a merged side keeps its kind: its corners were collinear, so a cut side stays on its grid line)
                 quad = np.array([_p3(p[0], y0, p[1]), _p3(q[0], y0, q[1]), _p3(q[0], y1, q[1]), _p3(p[0], y1, p[1])])
                 u = (d / ln)
-                up_, uq = float(np.dot(p, u)), float(np.dot(q, u))
+                up_, uq = detmath.dot(p, u), detmath.dot(q, u)
                 uv = np.array([[up_ / bg.BAY_M, v_of(y0)], [uq / bg.BAY_M, v_of(y0)], [uq / bg.BAY_M, v_of(y1)],
                                [up_ / bg.BAY_M, v_of(y1)]])
                 (cut_wall if cut else facade).poly(quad, n, uv, bone)

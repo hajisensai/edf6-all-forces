@@ -1082,6 +1082,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import make_xm_maps
     import map_import
     import make_mushroom_district
+    import worldbuildings_pack
     import worldhires_pack
     import worldmap_pack
     import edf41_menu_bg
@@ -1350,6 +1351,15 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for name, why in skipped_wh:
         print(tr('  跳过', '  Skipped'), name, why)
     clock.lap(tr('真实地点的地形', 'Real places\' terrain'))
+    print(tr('按地点生成真实地点的建筑和树林（模型包的 worldmap_buildings；首次约几分钟，未变的地点跳过）……',
+             'Making the real places\' buildings and woods (the model pack\'s worldmap_buildings; some minutes the first time, unchanged '
+             'places skipped)...'))
+    written_wb, skipped_wb = worldbuildings_pack.install(game)
+    for path in written_wb:
+        print(tr('写入', 'Writing'), path)
+    for name, why in skipped_wb:
+        print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap(tr('真实地点的建筑和树林', 'Real places\' buildings and woods'))
     # The pack's rows may name only what is on disk now: objects and maps left out (a shared file's owner only known
     # after the weapons' install, a map whose conversion failed) take their missions out of the pack, rebuilt here.
     left_out41 = {**dict(skipped41), **dict(skipped_maps)}
@@ -1603,6 +1613,7 @@ def uninstall(game: str) -> None:
     import map_import
     import make_mushroom_district
     import make_destruct_data
+    import worldbuildings_pack
     import worldhires_pack
     import worldmap_pack
     import edf41_menu_bg
@@ -1673,7 +1684,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, fortress_aa.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, worldhires_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, fortress_aa.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, worldbuildings_pack.remove, worldhires_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:

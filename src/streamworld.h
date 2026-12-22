@@ -23,8 +23,13 @@ std::wstring StreamWorldPlaceLoading();
 bool StreamWorldStreams() noexcept;
 // The base ground under the edit table at a world point, m: a real place's own, or the test range's. Game thread.
 double StreamWorldBaseGround(double x,double z) noexcept;
+// Whether `name` (upper case) is a real place's map.
+bool StreamWorldIsPlace(const wchar_t* name) noexcept;
+// The loaded place's objects are not what the installer wrote (StreamWorldPropsMapLoading): the hash the room compares this
+// machine's ground by is no longer the others', so the host refuses its digs and states.
+void StreamWorldObjectsBad() noexcept;
 // The real places' data installed, one number for the room (terrain_destruct.cpp's fingerprint): every Mods\MAP\*.STREAM and
-// *.PROPS file, and the tables of the height and the surface pack (PackFingerprint; their payloads are checked when a place
+// *.PROPS / *.PACKS file and the sizes of what the lists name, and the tables of the height and the surface pack (PackFingerprint; their payloads are checked when a place
 // loads). 0: none.
 std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir);
 // A Preload_Fmex attached (slot 0, loader threads): true when it is one of the pool's blocks (the dig leaves it alone).

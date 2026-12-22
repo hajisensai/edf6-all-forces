@@ -520,6 +520,16 @@ class GroundGrid:
         a, b, c, d = (float(v) for v in (self.g[j, i], self.g[j, i + 1], self.g[j + 1, i], self.g[j + 1, i + 1]))
         return a + fx * (b - a) + fz * (c - a) if fx + fz <= 1.0 else d + (1.0 - fx) * (c - d) + (1.0 - fz) * (b - d)
 
+    def heights(self, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+        """The same at arrays."""
+        x, z = x / 4 + self.n, z / 4 + self.n
+        i, j = np.floor(x).astype(np.int64), np.floor(z).astype(np.int64)
+        if not ((i >= 0) & (i < 2 * self.n) & (j >= 0) & (j < 2 * self.n)).all():
+            raise ValueError('outside the grid')
+        fx, fz = x - i, z - j
+        a, b, c, d = self.g[j, i], self.g[j, i + 1], self.g[j + 1, i], self.g[j + 1, i + 1]
+        return np.where(fx + fz <= 1.0, a + fx * (b - a) + fz * (c - a), d + (1.0 - fx) * (c - d) + (1.0 - fz) * (b - d))
+
 
 def trees_of(t: Tree) -> list[tuple[float, float, int]]:
     """Its trees' trunks (world x, z) and kinds. A clump turns as the props runtime turns a model: local (x, z) to

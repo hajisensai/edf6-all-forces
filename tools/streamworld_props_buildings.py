@@ -11,12 +11,11 @@
              src/streamworld_objects.cpp ReadStockModel); the hull the model's `size` box (origin at the footprint's
              centre on the ground: x +-w/2, z +-d/2, y 0..h);
   props      one per object: id its hex, x / z its position, yaw its yaw_deg in radians (the same right-handed R_y the
-             props runtime's YawMatrix turns by), dy 0: the object's y is the highest ground under its footprint on the
-             site's own terrain, the runtime puts a prop on the streamed base ground under its position, which is that
-             terrain (docs/streamworld-props.md §6);
+             props runtime's YawMatrix turns by), dy its dy: the object stands on the highest ground under its footprint,
+             the runtime puts a prop dy over the streamed base ground under its position (docs/streamworld-props.md §6);
   far groups the JSON's optional `far` list (docs/streamworld-props.md §8): one group per entry, its `model` a far
              model of `models` (`<stem>.mdb`, optional `<stem>_lod.mdb`, no `hkt`: no collision), one far template per
-             far model (the donor's part with the model alone: no hull, no `_gr`), the group at its `pos` (dy 0) turned
+             far model (the donor's part with the model alone: no hull, no `_gr`), the group at its `pos` (its dy) turned
              by its `yaw_deg`, its `members` the object ids it stands in for (each in one group at most, all in the
              group's 1024 m block).
 
@@ -37,7 +36,8 @@ import map_pack_index  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 
 FORMAT = 'EDF6 building objects'
-VERSION = 3                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair; 3 a part a storey slab + structure
+VERSION = 4                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair; 3 a part a storey slab + structure;
+                            # 4 `dy`
 DONOR_MAP = 'NW_KITAGUNICITY'
 WIDE_GROUP_M = 300.0     # a far group wider than this hands over to its singles late (printed by capacity)
 
@@ -134,7 +134,7 @@ def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], lis
                                               parts=parts, sgo=donor_t.sgo, hull=_hull(m['size']),
                                               structure=_structure(stem, m, parts)))
             x, _, z = (float(v) for v in o['pos'])
-            props.append(swp.Prop(id=int(o['id'], 16), x=x, dy=0.0, z=z, yaw=_yaw(float(o['yaw_deg'])), template=index[key]))
+            props.append(swp.Prop(id=int(o['id'], 16), x=x, dy=float(o['dy']), z=z, yaw=_yaw(float(o['yaw_deg'])), template=index[key]))
     fars = _far_groups(table, base, donor_t, templates, props)
     return templates, props, fars
 
@@ -165,7 +165,7 @@ def _far_groups(table: dict, base: swp.Part, donor_t: swp.Template, templates: l
                                           entry_c=donor_t.entry_c, parts=(part,), sgo=donor_t.sgo))
         x, _, z = (float(v) for v in g['pos'])
         k = len(fars)
-        fars.append(swp.Far(x=x, dy=0.0, z=z, yaw=_yaw(float(g.get('yaw_deg', 0.0))), template=far_tpl[stem]))
+        fars.append(swp.Far(x=x, dy=float(g['dy']), z=z, yaw=_yaw(float(g['yaw_deg'])), template=far_tpl[stem]))
         for mid in g['members']:
             i = at.get(int(mid, 16))
             if i is None:

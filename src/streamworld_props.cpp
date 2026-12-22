@@ -16,6 +16,7 @@
 // parts broken off and its hp written. A prop destroyed while placed goes through the stock destruction (its collapse,
 // debris, sound); only its end state is recorded.
 #include "streamworld_props.h"
+#include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "streamworld_props_logic.h"
 #include "ai_obstacle.h"
 #include "building_structure_runtime.h"
@@ -182,6 +183,7 @@ struct Job {
 
 // --- state ---
 SRWLOCK pendingLock=SRWLOCK_INIT;
+std::vector<std::string> pendingPacks;              // its place's own map packs (PlaceWhole)
 std::shared_ptr<sp::Table> pendingTable;           // MapLoading's (the loader's thread), taken on the game thread
 std::wstring pendingName;
 std::atomic<bool> pendingFresh{false};              // the mission's reset may run before or after the preload
@@ -298,6 +300,30 @@ std::shared_ptr<sp::Table> ReadTable(const std::wstring& file,bool* there) {
         return nullptr;
     }
     return t;
+}
+
+// A place's objects as they were installed (streamworld_packs.h): its list there and every file on it, its table among them,
+// byte for byte; `packs` the map packs they are in. False (logged): none of them is placed.
+bool PlaceWhole(const std::wstring& folder,const wchar_t* name,std::vector<std::string>& packs) {
+    const ULONGLONG began=GetTickCount64();
+    std::vector<sw::packs::File> files;
+    if(!sw::packs::ReadList(folder+name+L".PACKS",files)) {
+        Log("SWPROP place %ls: its list %ls.PACKS is missing or not whole: no props (install All Forces again)",name,name);
+        return false;
+    }
+    std::uint64_t bytes=0;
+    const sw::packs::File* const bad=sw::packs::Bad(files,[&](const std::string& n,std::uint64_t* size,std::uint32_t* crc) {
+        const bool ok=sw::packs::FileCrc(folder+std::wstring(n.begin(),n.end()),size,crc);
+        bytes+=ok ? *size : 0;
+        return ok;
+    });
+    if(bad) {
+        Log("SWPROP place %ls: %s is not the file that was installed: no props (install All Forces again)",name,bad->name.c_str());
+        return false;
+    }
+    packs=sw::packs::Packs(files);
+    Log("SWPROP place %ls: %zu files, %.1f MB checked in %llu ms",name,files.size(),static_cast<double>(bytes)/1e6,GetTickCount64()-began);
+    return true;
 }
 
 // --- state events ---
@@ -1308,7 +1334,10 @@ void TakeTable() noexcept {
     AcquireSRWLockExclusive(&pendingLock);
     table=pendingTable;
     mapName=pendingName;
+    const std::vector<std::string> packs=std::move(pendingPacks);
+    pendingPacks.clear();
     ReleaseSRWLockExclusive(&pendingLock);
+    mappacks::PlacePacks(packs);
     needs.clear();
     originKnown=false;
     refused=false;
@@ -1333,9 +1362,14 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
     RegisterChannel();
     try {
         bool there=false;
-        auto t=ReadTable(std::wstring(dir)+L"\\Mods\\MAP\\"+name+L".PROPS",&there);
+        const std::wstring folder=std::wstring(dir)+L"\\Mods\\MAP\\";
+        std::vector<std::string> packs;
+        std::shared_ptr<sp::Table> t;
+        if(StreamWorldIsPlace(name) && !PlaceWhole(folder,name,packs))StreamWorldObjectsBad();
+        else t=ReadTable(folder+name+L".PROPS",&there);
         AcquireSRWLockExclusive(&pendingLock);
         pendingTable=std::move(t);
+        pendingPacks=std::move(packs);
         pendingName=name;
         ReleaseSRWLockExclusive(&pendingLock);
         pendingFresh.store(true,std::memory_order_release);

@@ -25,7 +25,7 @@ class Install(unittest.TestCase):
         os.makedirs(os.path.join(self.game, 'Mods'))
         os.makedirs(self.folder)
         for name, data in ((wp.PACK_FILE, b'EDWH' * 100), (wp.SURFACE_FILE, b'EDWS' * 50), ('AF_PLACE_SAKAE.STREAM', b'one'),
-                           ('AF_PLACE_SAKAE.PROPS', b'trees'), ('AF_PLACE_PRAGUE.STREAM', b'two'), ('AF_PLACE_PRAGUE.PROPS', b'more'),
+                           ('AF_PLACE_SAKAE.WOODS', b'trees'), ('AF_PLACE_PRAGUE.STREAM', b'two'), ('AF_PLACE_PRAGUE.WOODS', b'more'),
                            ('EDF6WOOD_TREES.MAC', b'a'), ('EDF6WOOD_TREES.RAB', b'b'), ('EDF6WOOD_TREES.MAD', b'c'),
                            ('EDF6WOOD_TREES.IDX', b'd'), ('note.txt', b'x')):
             with open(os.path.join(self.folder, name), 'wb') as f:
@@ -43,12 +43,12 @@ class Install(unittest.TestCase):
             out |= {os.path.relpath(os.path.join(d, n), os.path.join(self.game, 'Mods')).replace('\\', '/').upper() for n in names}
         return {n for n in out if not n.startswith('.')}
 
-    WANT = {n.upper() for n in (wp.PACK_REL, 'Plugins/' + wp.SURFACE_FILE, *(f'MAP/AF_PLACE_{p}.{k}' for p in ('SAKAE', 'PRAGUE') for k in ('STREAM', 'PROPS')),
+    WANT = {n.upper() for n in (wp.PACK_REL, 'Plugins/' + wp.SURFACE_FILE, *(f'MAP/AF_PLACE_{p}.{k}' for p in ('SAKAE', 'PRAGUE') for k in ('STREAM',)),
                                 *(f'MAP/EDF6WOOD_TREES.{k}' for k in ('MAC', 'RAB', 'MAD', 'IDX')), *BASE)}
 
     def test_installs_once_and_removes(self) -> None:
         written, skipped = self.install()
-        self.assertEqual((len(written), skipped), (12, []))
+        self.assertEqual((len(written), skipped), (10, []))
         self.assertEqual(self.mods(), self.WANT)
         self.assertEqual(self.install(), ([], []))
         wp.remove(self.game)
@@ -72,7 +72,7 @@ class Install(unittest.TestCase):
         self.assertEqual(len(self.install(None)[1]), 1)
 
     def test_a_set_that_is_not_whole_has_no_index(self) -> None:
-        for gone in ('AF_PLACE_SAKAE.PROPS', 'EDF6WOOD_TREES.MAD', wp.SURFACE_FILE):
+        for gone in ('AF_PLACE_SAKAE.WOODS', 'EDF6WOOD_TREES.MAD', wp.SURFACE_FILE):
             path = os.path.join(self.folder, gone)
             with open(path, 'rb') as f:
                 kept = f.read()

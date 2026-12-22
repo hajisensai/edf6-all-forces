@@ -2,7 +2,7 @@
 
 A footprint (pylib/building_footprints.py: rings in the site frame, heights, roof) becomes
   * a MODEL: walls (one quad per ring edge, a concrete skirt below the ground line for slopes), a roof (flat: the polygon
-    ear-clipped with its holes; gabled / hipped on rectangles), procedural facade / roof textures (one tile = one bay x
+    ear-clipped with its holes; gabled / hipped on rectangles, hipped on the other outlines without a hole: building_roof), procedural facade / roof textures (one tile = one bay x
     one storey), as map_build writes X-Morph's static models (one kind-2 bone, one object, a mesh per material);
     a LOD (`<stem>_lod.mdb`: the outer ring at 1 m, no skirt, no holes, one facade and one roof material);
     a collision body `<stem>.<stem>` (hknpCompressedMeshShape of the main mesh, hkcms_build, like the stock buildings'
@@ -37,6 +37,8 @@ import bigmap
 import building_far
 import building_footprints as bf
 import building_hk
+import building_roof
+import detmath
 import hkcms_build
 import map_build
 import map_pack_index
@@ -47,15 +49,16 @@ import texfile
 import texfile_accel
 
 FORMAT = 'EDF6 building objects'
-VERSION = 3                       # 2: the models' `_hk` debris pair; 3: a model is a part a storey slab (+ its structure)
-DATA_VERSION = 3                  # in every stable id: bump when the same input would place different objects
+VERSION = 4                       # 2: the models' `_hk` debris pair; 3: a model is a part a storey slab (+ its structure);
+                                  # 4: `dy`, an object's and a far group's height over the runtime's ground at its pos
+DATA_VERSION = 4                  # in every stable id: bump when the same input would place different objects
 BLOCK = 1024.0                    # the stream block (pylib/streamworld.py BLOCK)
 QUANT = 0.25                      # m: ring vertices in their rectangle frame
 BOX_QUANT = 0.5                   # m: rectangles' sides (more sharing)
 H_QUANT = 0.5                     # m: wall / roof heights
 SKIRT_QUANT = 1.0                 # m
 SKIRT_MIN = 1.0                   # m below the highest ground under the footprint, always
-SKIRT_MAX = 24.0
+SKIRT_MAX = 40.0
 BAY_M = 4.0                       # facade tile width
 STOREY_M = 3.2                    # facade tile height
 TEX = 256                         # px, every texture square
@@ -67,6 +70,7 @@ MERGE_CORNERS = 8
 MERGE_ROOF = 1.0                  # m: roof heights with merge
 MERGE_SKIRTS = (4.0, 12.0, SKIRT_MAX)  # m: deeper is free (the same quads, under ground)
 ID_MASK = (1 << 63) - 1
+ROOF_CORNERS = 16                 # an outline of more is flat
 FAR_ID_BASE = 0x40000000           # far group ids: stable_id(cx, cz, FAR_ID_BASE + k), apart from the objects'
 LOD_TOL = 1.0
 DONOR_MAD = map_build.DONOR_MAD
@@ -98,9 +102,13 @@ ROOF_LIT = 3.35                   # the measured lift of an upward face (the tes
 
 # ------------------------------------------------------------------------------------------------ textures
 def _noise(rng: np.random.Generator, amp: float) -> np.ndarray:
-    n = rng.normal(0.0, 1.0, (TEX // 8, TEX // 8))
-    n = np.kron(n, np.ones((8, 8)))
-    n = 0.5 * n + 0.5 * rng.normal(0.0, 1.0, (TEX, TEX))
+    def normal(n: int) -> np.ndarray:                   # out of uniforms, additions only: the same on every machine
+        total = np.zeros((n, n))
+        for _ in range(12):
+            total += rng.random((n, n))
+        return total - 6.0
+    n = np.kron(normal(TEX // 8), np.ones((8, 8)))
+    n = 0.5 * n + 0.5 * normal(TEX)
     return n * amp
 
 
@@ -172,7 +180,7 @@ def texture_pixels(name: str) -> np.ndarray:
         _rect(img, 0.30, 0.86, 0.70, 0.89, wall * 0.75)          # sill
     elif style == 'industrial':
         x = np.arange(TEX)
-        img *= (0.9 + 0.1 * np.sin(x * 2 * math.pi / 16))[None, :, None]
+        img *= (0.9 + 0.1 * np.array([detmath.turn(22.5 * (k % 16))[1] for k in x.tolist()]))[None, :, None]
         _rect(img, 0.05, 0.10, 0.95, 0.24, frame)
         _rect(img, 0.07, 0.12, 0.93, 0.22, glass)
     else:
@@ -357,7 +365,7 @@ def _walls(part: Part, ring: np.ndarray, y0: float, y1: float, storeys: float, v
     for i in range(n):
         a, b = ring[i], ring[(i + 1) % n]
         d = b - a
-        ln = math.hypot(*d)
+        ln = detmath.length(*d)
         if ln < 1e-6:
             continue
         nrm = _p3(d[1] / ln, 0.0, -d[0] / ln)      # outward (right of the CCW edge)
@@ -386,8 +394,8 @@ def _pitched(roof: Part, facade: Part, w: float, d: float, y: float, rh: float, 
     def face(pts: list, ref: np.ndarray, uvs: np.ndarray, part: Part) -> None:
         p = np.array(pts)
         n = np.cross(p[1] - p[0], p[2] - p[0])
-        n /= max(np.linalg.norm(n), 1e-9)
-        if np.dot(n, ref) < 0:
+        n /= max(detmath.norm(n), 1e-9)
+        if detmath.dot(n, ref) < 0:
             p = p[::-1]
             uvs = uvs[::-1]
             n = -n
@@ -399,7 +407,7 @@ def _pitched(roof: Part, facade: Part, w: float, d: float, y: float, rh: float, 
     hl, hs = L / 2, S / 2
     ridge = hl if kind == 'gabled' else max(hl - hs, 0.0)     # half the ridge's length
     top = y + rh
-    slope = math.hypot(hs, rh) / 4.0
+    slope = detmath.length(hs, rh) / 4.0
     for sgn in (1, -1):        # the two long faces
         out = P(0.0, sgn, 0.0) - P(0.0, 0.0, 0.0)
         out = out + np.array([0.0, 1.0, 0.0])
@@ -420,6 +428,30 @@ def _pitched(roof: Part, facade: Part, w: float, d: float, y: float, rh: float, 
             pts = [P(sgn * hl, -hs, y), P(sgn * hl, hs, y), P(sgn * ridge, 0.0, top)]
             uvs = np.array([[-hs / 4, slope], [hs / 4, slope], [0.0, 0.0]])
             face(pts, out, uvs, roof)
+
+
+def _roof(roof: Part, facade: Part, s: Shape, outer: np.ndarray, v_of) -> None:  # noqa: ANN001
+    """The roof on the top: a flat one, a gabled / hipped rectangle, or any other outline's hipped one (building_roof)."""
+    if s.roof == 'flat':
+        _flat_roof(roof, outer, s.holes(), s.height)
+        return
+    if len(outer) == 4 and len({float(a) for a, _ in outer}) == 2 and len({float(b) for _, b in outer}) == 2:
+        lo, hi = outer.min(0), outer.max(0)
+        _pitched(roof, facade, float(hi[0] - lo[0]), float(hi[1] - lo[1]), s.height, s.roof_height, s.roof, v_of)
+        return
+    got = building_roof.faces(outer)
+    if got is None:
+        raise ValueError(f'no hipped roof on {s.rings[0]}: place() makes such an outline flat')
+    k = s.roof_height / got[1]                                  # m up a metre in
+    run = detmath.length(1.0, k)
+    for side, poly in got[0]:
+        a, b = outer[side], outer[(side + 1) % len(outer)]
+        d = (b - a) / detmath.length(*(b - a))
+        n = _p3(d[1] * k / run, 1.0 / run, -d[0] * k / run)      # outwards and up
+        p = np.array([_p3(x, s.height + k * t, y) for x, y, t in poly])
+        uv = np.array([[detmath.dot((x - a[0], y - a[1]), d) / 4.0, (got[1] - t) * run / 4.0] for x, y, t in poly])
+        for i in range(1, len(poly) - 1):
+            roof.tri(p[[0, i, i + 1]], n, uv[[0, i, i + 1]])
 
 
 @dataclass(frozen=True)
@@ -469,13 +501,10 @@ def model_parts(s: Shape, lod: bool = False) -> list[SimpleNamespace]:
         _walls(facade, r, 0.0, s.height, storeys, v_of)
         if not lod:
             _walls(base, r, -s.skirt, 0.0, storeys, lambda y: -y / STOREY_M)
-    if s.roof == 'flat':
-        _flat_roof(roof, outer, holes, s.height)
-    elif lod:
+    if lod:
         _flat_roof(roof, outer, [], s.height + s.roof_height / 2)
     else:
-        lo, hi = outer.min(0), outer.max(0)
-        _pitched(roof, facade, float(hi[0] - lo[0]), float(hi[1] - lo[1]), s.height, s.roof_height, s.roof, v_of)
+        _roof(roof, facade, s, outer, v_of)
     return [p.arrays() for p in (facade, roof, base) if p.tris]
 
 
@@ -510,11 +539,7 @@ def slab_parts(s: Shape, ys: list[float], k: int) -> list[SimpleNamespace]:
     if k > 0:
         _flat_cap(cap, outer, holes, ys[k], False)
     if k == last:
-        if s.roof == 'flat':
-            _flat_roof(roof, outer, holes, s.height)
-        else:
-            lo, hi = outer.min(0), outer.max(0)
-            _pitched(roof, facade, float(hi[0] - lo[0]), float(hi[1] - lo[1]), s.height, s.roof_height, s.roof, v_of)
+        _roof(roof, facade, s, outer, v_of)
     return [p.arrays() for p in (facade, roof, base, cap) if p.tris]
 
 
@@ -588,21 +613,24 @@ class Placed:
     source: str                   # the footprint's key
     shape: Shape
     centre: np.ndarray            # (e, n) of the frame's origin
-    angle: float                  # rad, CCW (east towards north)
+    angle: float                  # rad, CCW (east towards north), of the outline (nothing after the placement uses it)
     ground: float                 # the model origin's height (the highest ground under the footprint)
     area: float
     height: float                 # walls + roof (the real top above the origin)
+    yaw: float                    # degrees, to 0.001: what everything after the placement turns by
+    dy: float = 0.0               # `ground` over the ground the runtime stands an object at the origin on
 
     def pos(self) -> tuple[float, float, float]:
         """EDF position (x = -east, y = up, z = north)."""
         return float(-self.centre[0]), float(self.ground), float(self.centre[1])
 
     def yaw_deg(self) -> float:
-        return math.degrees(math.remainder(self.angle + math.pi, 2 * math.pi))
+        return self.yaw
 
 
 def place(fp: bf.Footprint, region: str, ground, merge: float | None = None) -> Placed:  # noqa: ANN001 - ground(e, n) -> heights
-    """The model and placement of a footprint. `ground(e, n)` gives terrain heights (arrays) or None (flat 0).
+    """The model and placement of a footprint. `ground(e, n)` gives terrain heights (arrays) or None (flat 0);
+    its attribute `bed`, where it has one, the ground the runtime stands objects on (a water's bed under the water).
     merge (m): coarser models for more sharing (MERGE_*): ring vertices and rectangle sides in `merge`, a near-rectangle
     (its rectangle within MERGE_BOX_DIST of the outline, at most MERGE_CORNERS corners, no hole) boxed, walls in whole storeys, roof heights
     and skirts in coarser steps."""
@@ -647,12 +675,16 @@ def place(fp: bf.Footprint, region: str, ground, merge: float | None = None) -> 
     style = style_of(fp, region)
     roof = fp.roof
     rh = fp.roof_height
-    if not is_rect:
+    if fp.holes or (not is_rect and len(rings[0]) > ROOF_CORNERS):
         roof, rh = 'flat', 0.0
-    elif roof == 'flat' and fp.source == 'plateau' and style == 'house':
+    elif roof == 'flat' and region == 'jp' and style == 'house':          # PLATEAU's LOD1 boxes and OSM have no roofs there
         roof, rh = 'hipped', min(2.5, 0.3 * min(w0, d0))
     elif roof == 'flat' and region == 'eu' and style in ('old_eu', 'house') and max(w0, d0) <= 40 and fp.height <= 16:
         roof, rh = 'gabled', min(6.0, 0.35 * min(w0, d0))
+    if roof != 'flat' and not is_rect:
+        sk = building_roof.faces(shape_rings[0] * unit)
+        # as steep as the rectangle's: `rh` over half its short side, the outline's own ridge at most
+        roof, rh = ('flat', 0.0) if sk is None else ('hipped', rh * min(1.0, 2.0 * sk[1] / min(w0, d0)))
     if roof != 'flat':
         rq = MERGE_ROOF if merge else H_QUANT
         rh = max(rq, round(rh / rq) * rq)
@@ -661,18 +693,36 @@ def place(fp: bf.Footprint, region: str, ground, merge: float | None = None) -> 
     tint = int(hashlib.sha1((repr(rings) if merge else fp.key).encode()).hexdigest()[:4], 16) % 3
     gz = 0.0
     skirt = SKIRT_MIN
+    dy = 0.0
     if ground is not None:
-        pts = np.vstack([fp.outer, centre[None, :]])
-        hs = np.asarray(ground(pts[:, 0], pts[:, 1]), np.float64)
-        gz = float(hs.max())
-        skirt = min(SKIRT_MAX, max(SKIRT_MIN, math.ceil((hs.max() - hs.min() + 0.5) / SKIRT_QUANT) * SKIRT_QUANT))
+        bed = getattr(ground, 'bed', ground)
+        pts = np.vstack([_densify(fp.outer, 1.0), _lattice(fp.outer), centre[None, :]])
+        gz = round(float(np.asarray(ground(pts[:, 0], pts[:, 1]), np.float64).max()), 3)
+        lows = np.asarray(bed(pts[:, 0], pts[:, 1]), np.float64)
+        skirt = min(SKIRT_MAX, max(SKIRT_MIN, math.ceil((gz - float(lows.min()) + 0.5) / SKIRT_QUANT) * SKIRT_QUANT))
+        dy = round(gz - float(np.asarray(bed(np.round(centre[:1], 3), np.round(centre[1:], 3)), np.float64)[0]), 3)
     if merge:
         skirt = next(k for k in MERGE_SKIRTS if k >= skirt)
         height = STOREY_M * max(1, round(fp.height / STOREY_M))
     else:
         height = max(H_QUANT * 4, round(fp.height / H_QUANT) * H_QUANT)
     s = Shape(rings, unit, height, roof, rh if roof != 'flat' else 0.0, style, tint, skirt, roof_tex)
-    return Placed(fp.key, s, np.asarray(centre, np.float64), angle, gz, s.area(), height + s.roof_height)
+    yaw = round(math.degrees(math.remainder(angle + math.pi, 2 * math.pi)), 3)
+    return Placed(fp.key, s, np.round(np.asarray(centre, np.float64), 3), angle, gz, s.area(), height + s.roof_height, yaw, dy)
+
+
+def _lattice(ring: np.ndarray) -> np.ndarray:
+    """The ground's 4 m grid points inside the outline: with the outline, everywhere its highest can be."""
+    lo, hi = np.ceil(ring.min(0) / 4.0), np.floor(ring.max(0) / 4.0)
+    if (lo > hi).any():
+        return np.zeros((0, 2))
+    p = np.stack(np.meshgrid(np.arange(lo[0], hi[0] + 1), np.arange(lo[1], hi[1] + 1)), -1).reshape(-1, 2) * 4.0
+    a, b = ring, np.roll(ring, -1, 0)
+    y = p[:, 1:]
+    up = (a[:, 1] > y) != (b[:, 1] > y)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        x = a[:, 0] + (y - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1])
+    return p[(up & (p[:, :1] < x)).sum(1) % 2 == 1]
 
 
 def _ring_dist(pts: np.ndarray, ring: np.ndarray) -> np.ndarray:
@@ -865,6 +915,7 @@ class Generator:
         self.site, self.base, self.region, self.frame = site, pack_base, region, frame
         self.ground, self.donor_mad, self.log = ground, donor_mad, log
         self.placed: list[Placed] = []
+        self.groups: list[SimpleNamespace] | None = None         # the far groups where they are given (worldmap_buildings pack)
         self.rejected = 0
         self.errors: list[tuple[float, float, float]] = []       # placement_error of each placed
 
@@ -913,8 +964,8 @@ class Generator:
             x, y, z = p.pos()
             oid[id(p)] = f'{stable_id(cx, cz, len(objs)):016x}'
             objs.append({'id': oid[id(p)], 'model': stem, 'pack': pk,
-                         'pos': [round(x, 3), round(y, 3), round(z, 3)], 'yaw_deg': round(p.yaw_deg(), 3),
-                         'durability': durability(p), 'source': p.source})
+                         'pos': [round(x, 3), round(y, 3), round(z, 3)], 'yaw_deg': p.yaw_deg(),
+                         'dy': p.dy, 'durability': durability(p), 'source': p.source})
         models = {}
         for pk in packs:
             for stem, s in pk.models.items():
@@ -961,7 +1012,9 @@ class Generator:
     def _far(self, packs: list[Pack], models: dict, oid: dict[int, str]) -> tuple[list[dict], list[float]]:
         """The far groups (building_far): a low-model pack per block appended to `packs`, each low model's row added to
         `models`; returns the table's `far` rows and each group's diagonal."""
-        gs = building_far.groups(self.placed, block_of, self.ground)
+        gs = self.groups
+        if gs is None:
+            gs = building_far.groups(self.placed, block_of, getattr(self.ground, 'bed', self.ground))
         by_pack: dict[str, list] = {}
         for g in gs:
             cx, cz = g.block
@@ -981,7 +1034,7 @@ class Generator:
                 k = index[g.block] = index.get(g.block, -1) + 1
                 x, y, z = g.pos
                 rows.append({'id': f'{stable_id(*g.block, FAR_ID_BASE + k):016x}', 'model': stem_of[key],
-                             'pos': [round(x, 3), round(y, 3), round(z, 3)], 'yaw_deg': 0.0,
+                             'pos': [round(x, 3), round(y, 3), round(z, 3)], 'yaw_deg': 0.0, 'dy': g.dy,
                              'members': [oid[id(m)] for m in g.members]})
                 diag.append(building_far.diagonal(g))
             pack, _ = build_pack(name, [], self.donor_mad, self.log, far=far)

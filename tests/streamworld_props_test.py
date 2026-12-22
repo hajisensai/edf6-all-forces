@@ -283,12 +283,12 @@ site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs'
         'models': {'bm_0': building_row('bm_0', 3, 10.0), 'bm_1': building_row('bm_1', 1, 11.0),
                    'bm_2': building_row('bm_2', 2, 12.0)},
         'blocks': [{'cx': 0, 'cz': -1, 'objects': [
-            {'id': '00000000000000a1', 'model': 'bm_0', 'pos': [10.0, 5.0, -20.0], 'yaw_deg': 90.0, 'durability': 500.0},
-            {'id': '7fffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'durability': 600.0},
-            {'id': '00000000000000a3', 'model': 'bm_0', 'pos': [50.0, 0.0, -60.0], 'yaw_deg': 180.0, 'durability': 500.0},
-            {'id': '00000000000000a4', 'model': 'bm_0', 'pos': [70.0, 0.0, -80.0], 'yaw_deg': 0.0, 'durability': 700.0}]},
+            {'id': '00000000000000a1', 'model': 'bm_0', 'pos': [10.0, 5.0, -20.0], 'yaw_deg': 90.0, 'dy': 1.25, 'durability': 500.0},
+            {'id': '7fffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'dy': 0.0, 'durability': 600.0},
+            {'id': '00000000000000a3', 'model': 'bm_0', 'pos': [50.0, 0.0, -60.0], 'yaw_deg': 180.0, 'dy': 0.0, 'durability': 500.0},
+            {'id': '00000000000000a4', 'model': 'bm_0', 'pos': [70.0, 0.0, -80.0], 'yaw_deg': 0.0, 'dy': 0.0, 'durability': 700.0}]},
                    {'cx': -1, 'cz': 0, 'objects': [
-            {'id': '00000000000000b1', 'model': 'bm_2', 'pos': [-5.0, 0.0, 5.0], 'yaw_deg': 359.0, 'durability': 800.0}]}]}
+            {'id': '00000000000000b1', 'model': 'bm_2', 'pos': [-5.0, 0.0, 5.0], 'yaw_deg': 359.0, 'dy': 0.0, 'durability': 800.0}]}]}
 bts, bps, bfs = bld.convert(site, donor_t)
 check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
 check(all(t.entry_names == ('', '', '') and t.sgo == donor_t.sgo and t.record == donor_t.record for t in bts),
@@ -312,7 +312,7 @@ refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**sit
 refused(lambda: bld.convert({**site, 'version': 2}, donor_t), 'convert refuses an older table')
 check(abs(bps[0].yaw - math.pi / 2) < 1e-9 and abs(bps[1].yaw - math.pi / 2) < 1e-9 and abs(abs(bps[2].yaw) - math.pi) < 1e-9
       and abs(bps[4].yaw + math.radians(1)) < 1e-9, 'yaw in radians, wrapped into [-pi, pi]')
-check(all(p.dy == 0.0 for p in bps), 'dy 0: on the streamed ground')
+check([p.dy for p in bps] == [1.25, 0.0, 0.0, 0.0, 0.0], 'dy the object\'s own')
 bdata = swp.write(bts, bps)
 check(swp.problems(bdata) == [] and sorted(swp.read(bdata).buckets) == [(-1, 0), (0, -1)], 'a valid table, by block')
 refused(lambda: bld.convert({**site, 'block_m': 512}, donor_t), 'convert refuses another block size')
@@ -320,7 +320,7 @@ cap = bld.capacity(bts, bps)
 check(cap[1].startswith('  block (0, -1): 4 props, 3 templates, 0 far groups, 4 props with none'), 'capacity per block')
 check(bfs == [], 'no far list: no far groups')
 far_site = {**site, 'models': {**site['models'], 'fm_0': {'pack': 'P', 'mdb': 'fm_0.mdb', 'lod': '', 'hkt': ''}},
-            'far': [{'id': 'f1', 'model': 'fm_0', 'pos': [40.0, 0.0, -50.0], 'yaw_deg': 0.0,
+            'far': [{'id': 'f1', 'model': 'fm_0', 'pos': [40.0, 0.0, -50.0], 'yaw_deg': 0.0, 'dy': 0.0,
                      'members': ['00000000000000a1', '7fffffff00000002', '00000000000000a3']}]}
 fts, fps, ffs = bld.convert(far_site, donor_t)
 check(len(fts) == len(bts) + 1 and fts[-1].name == 'fm_0' and swp.resources(fts[-1]) == {'mb': ['fm_0.mdb'], 'hkt': []}

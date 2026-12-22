@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import tempfile
 import unittest
 
@@ -184,13 +185,66 @@ class Geometry(unittest.TestCase):
         self.assertAlmostEqual(p.ground, hi)
         self.assertGreaterEqual(p.shape.skirt, hi - lo + 0.5)
 
+    def test_on_a_slope(self) -> None:
+        """A long building across a ridge between its corners, half over a river: nowhere under the ground, its skirt down
+        to the lowest, and `dy` what puts the runtime's `bed + dy` at the height it was made for."""
+        def ground(e, n):  # noqa: ANN001, ANN202
+            return 50.0 - 0.4 * np.abs(np.asarray(e) - 20.0)
+
+        def bed(e, n):  # noqa: ANN001, ANN202
+            return ground(e, n) - np.where(np.asarray(e) > 30.0, 1.2, 0.0)
+        ground.bed = bed
+        fp = _row_fp(1, 0.0, 0.0, w=60.0)
+        p = bg.place(fp, 'jp', ground)
+        self.assertAlmostEqual(p.ground, 50.0, places=2, msg='the ridge is under the middle, not under a corner')
+        self.assertGreaterEqual(p.ground - p.shape.skirt, 40.0 - 40.0 * 0.4 + 0.5 - 16.0)
+        self.assertGreaterEqual(p.shape.skirt, 50.0 - (50.0 - 16.0 - 1.2))
+        self.assertAlmostEqual(float(bed(p.centre[:1], p.centre[1:])[0]) + p.dy, p.ground, places=3)
+        import building_far
+        g = building_far.groups([p], bg.block_of, bed)[0]
+        low = building_far.merged_parts(g, lambda s: bg.model_parts(s, lod=True))
+        self.assertAlmostEqual(min(float(q.pos[:, 1].min()) for q in low), -p.shape.skirt, places=4,
+                               msg='the far model reaches as deep as the near one')
+
+    def test_hipped_roof_on_any_outline(self) -> None:
+        import building_roof
+        rings = {'L': [(0, 0), (12, 0), (12, 6), (6, 6), (6, 11), (0, 11)],
+                 'T': [(0, 0), (16, 0), (16, 6), (11, 6), (11, 14), (5, 14), (5, 6), (0, 6)],
+                 'skew': [(0, 0), (11, 1), (13, 8), (5, 11), (-1, 6)]}
+        for name, r in rings.items():
+            fp = bf.normalise(bf.Footprint(f'osm:{name}', np.array(r, np.float64), [], 6.0, 'flat', 0.0, 2, 'house', None, 'osm'),
+                              bf.Stats())
+            s = bg.place(fp, 'jp', None).shape
+            self.assertEqual(s.roof, 'hipped', name)
+            roof = [q for q in bg.model_parts(s) if q.tex == 'roof_grey'][0]
+            P, T = roof.pos.astype(float), roof.tris
+            c = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+            self.assertTrue((np.einsum('ij,ij->i', c, roof.nrm[T[:, 0]].astype(float)) > 0).all(), name)
+            self.assertAlmostEqual(float(c[:, 1].sum()) / 2, s.area(), places=1, msg=f'{name}: the roof covers the outline once')
+            self.assertAlmostEqual(float(P[:, 1].min()), s.height, places=4)
+            self.assertAlmostEqual(float(P[:, 1].max()), s.height + s.roof_height, places=4)
+        self.assertEqual(bg.place(bg.sample_footprints()[2], 'jp', None).shape.roof, 'flat', 'a courtyard stays flat')
+        rng = np.random.default_rng(5)
+        done = 0
+        for _ in range(300):                                    # star-shaped outlines, inner corners and all
+            n = int(rng.integers(4, 12))
+            a = np.sort(rng.random(n)) * 2 * math.pi
+            r = np.round(np.stack([np.cos(a), np.sin(a)], 1) * (5 + 9 * rng.random((n, 1))) * 4) / 4
+            if max(np.diff(np.append(a, a[0] + 2 * math.pi))) > 2.8 or np.hypot(*(r - np.roll(r, 1, 0)).T).min() < 0.3:
+                continue
+            got = building_roof.faces(r)
+            done += got is not None
+            if got:
+                self.assertAlmostEqual(sum(bf.area(np.array([q[:2] for q in f])) for _, f in got[0]), bf.area(r), delta=1e-3 * bf.area(r))
+        self.assertGreater(done, 150)
+
     def test_ids_and_textures(self) -> None:
         self.assertEqual(bg.stable_id(0, 0, 0), bg.stable_id(0, 0, 0))
         self.assertEqual(len({bg.stable_id(cx, cz, k) for cx in (-1, 0, 1) for cz in (-1, 0, 1) for k in range(5)}), 45)
         # the top bit of an object id marks a streamed building online (pylib/streamworld_props.py ID_TOP): never set
         ids = [bg.stable_id(cx, cz, k) for cx in range(-20, 20) for cz in range(-20, 20) for k in (0, 1, bg.FAR_ID_BASE)]
         self.assertTrue(all(i < 1 << 63 for i in ids))
-        self.assertEqual(bg.DATA_VERSION, 3)
+        self.assertEqual(bg.DATA_VERSION, 4)
         cut = bg.texture_pixels(bg.cut_tex('old_eu_1')).astype(np.float64)
         self.assertAlmostEqual(cut.mean() / bg.texture_pixels('old_eu_1').mean(), bg.CUT_SHADE, delta=0.02)
         a = bg.texture_pixels('old_eu_1')
@@ -242,13 +296,12 @@ class Far(unittest.TestCase):
         self.assertEqual(len(gs), 1)
         g = gs[0]
         xs = np.array([p.pos() for p in ps])
-        self.assertAlmostEqual(g.pos[0], xs[:, 0].mean())
-        self.assertAlmostEqual(g.pos[2], xs[:, 2].mean())
-        self.assertEqual(g.pos[1], 4.0, 'y is the ground at the centroid')
+        self.assertAlmostEqual(g.pos[0], xs[:, 0].mean(), places=3)
+        self.assertAlmostEqual(g.pos[2], xs[:, 2].mean(), places=3)
+        self.assertEqual((g.pos[1], g.dy), (5.0, 1.0), "y is the lowest member's, dy it over the ground at the centroid")
         parts = building_far.merged_parts(g, lambda s: bg.model_parts(s, lod=True))
         pos = np.concatenate([q.pos for q in parts]).astype(np.float64)
-        self.assertAlmostEqual(float(pos[:, 1].min()), 1.0 - building_far.FAR_SKIRT, places=4,
-                               msg='members at y 5 over a group ground of 4: bottoms at 1 - FAR_SKIRT')
+        self.assertAlmostEqual(float(pos[:, 1].min()), -building_far.FAR_SKIRT, places=4)
         for p in ps:                     # every member's footprint corner is a vertex of the low model (world - group)
             x, _, z = p.pos()
             yaw = math.radians(p.yaw_deg())
@@ -335,6 +388,48 @@ class Packs(unittest.TestCase):
         bad = dict(t, far=t['far'] + [dict(t['far'][0], id='x')])
         got = bg.validate(bg.Result(self.far.site, self.far.frame, self.far.packs, bad, self.far.placed, {}))
         self.assertTrue(any(' in ' in p and p.startswith('far: object') for p in got), got)
+
+    def test_same_bytes_without_the_machines_own_arithmetic(self) -> None:
+        """What the installer runs may use nothing whose last bit is the machine's (pylib/detmath.py): neither the C runtime's
+        nor BLAS's functions are called, and another CPU's code paths give the same files."""
+        import subprocess
+        from unittest import mock
+        fps = [*bg.sample_footprints(), *(_row_fp(k, 15.0 * k, 40.0, 13.7 * k) for k in range(4))]
+
+        def ground(e, n):  # noqa: ANN001, ANN202
+            return 9.0 + 0.13 * np.asarray(e) - 0.07 * np.asarray(n)
+        import edf41_maps
+        donor = edf41_maps.Archives(GAME).read(bg.DONOR_MAD)
+        gen = bg.Generator('sample', 'EDF6BLD_DET', 'jp', {}, ground, donor, log=lambda *_: None, far=True)
+        for fp in fps:
+            gen.add(fp)
+        want = {n: d for p in gen.build().packs for n, d in p.files.items()}
+
+        def no(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+            raise AssertionError('not the same on every machine')
+        norm = np.linalg.norm
+        with mock.patch.multiple(math, sin=no, cos=no, atan2=no, hypot=no, pow=no), \
+             mock.patch.multiple(np, dot=no, matmul=no, sin=no, cos=no, hypot=no, einsum=no, power=no), \
+             mock.patch.object(np.linalg, 'norm', lambda x, *a, **k: norm(x, *a, **k) if 'axis' in k else no()):
+            again = {n: d for p in gen.build().packs for n, d in p.files.items()}
+        self.assertEqual(again, want)
+        code = ('import sys, pickle, hashlib; sys.path[:0] = sys.argv[3:]; import test_worldmap_buildings as t\n'
+                'placed, groups, donor = pickle.load(open(sys.argv[1], "rb"))\n'
+                'g = t.bg.Generator("sample", "EDF6BLD_DET", "jp", {}, None, donor, log=lambda *_: None, far=True)\n'
+                'g.placed = placed; g.groups = groups\n'
+                'pickle.dump({n: d for p in g.build().packs for n, d in p.files.items()}, open(sys.argv[2], "wb"))\n')
+        import pickle
+
+
+        import building_far
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, 'a'), os.path.join(d, 'b')
+            with open(a, 'wb') as f:
+                pickle.dump((gen.placed, building_far.groups(gen.placed, bg.block_of, ground), donor), f)
+            env = {**os.environ, 'OPENBLAS_CORETYPE': 'Nehalem', 'NPY_DISABLE_CPU_FEATURES': 'AVX2 FMA3 AVX512F AVX512_SKX'}
+            subprocess.run([sys.executable, '-B', '-W', 'ignore', '-c', code, a, b, *sys.path], env=env, check=True, cwd=d)
+            with open(b, 'rb') as f:
+                self.assertEqual(pickle.load(f), want)
 
     def test_index(self) -> None:
         pk = self.res.packs[0]

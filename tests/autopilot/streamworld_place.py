@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import os
 
+import building_plan
 import gen
 import hires_format as hf
 import obj_model
 import rmpa
 import streamworld
+import worldbuildings_pack
 import worldhires_pack
 
 
@@ -27,19 +29,25 @@ def seated(points: bytes, ground) -> bytes:  # noqa: ANN001 - ground(x, z) -> m 
 
 
 def scenario(game: str, place: str, work: str) -> list[str]:
-    """SRC=DEST for each file: the place's STREAM and PROPS, the hi-res and the surface pack, the map packs its woods (and
-    buildings) are in, the range mission's script and points on the place."""
+    """SRC=DEST for each file: the place's STREAM, the hi-res and the surface pack, the map packs its woods are in, its
+    buildings' packs, PROPS and PACKS made here as the installer makes them (tools/worldbuildings_pack.py), the range mission's
+    script and points on the place."""
     folder = obj_model.model_dir(worldhires_pack.MODEL_DIR)
     stream = folder and os.path.join(folder, streamworld.place_map(place) + '.STREAM')
     if not stream or not os.path.isfile(stream):
         raise SystemExit(f'the model pack has no {worldhires_pack.MODEL_DIR}/{streamworld.place_map(place)}.STREAM '
                          '(tools/worldmap_hires.py pack)')
     packed = os.path.join(folder, worldhires_pack.PACK_FILE)
-    own = [worldhires_pack.SURFACE_FILE, f'{streamworld.place_map(place)}.PROPS',
-           *sorted(n for n in os.listdir(folder) if worldhires_pack.is_pack_of(n, place))]
+    own = [worldhires_pack.SURFACE_FILE, *sorted(n for n in os.listdir(folder) if worldhires_pack.is_pack_of(n, place.upper()))]
+    plans = obj_model.model_dir(worldbuildings_pack.MODEL_DIR)
+    plan = plans and os.path.join(plans, streamworld.place_map(place) + building_plan.KIND)
+    woods = os.path.join(folder, streamworld.place_map(place) + building_plan.WOODS_KIND)
+    if not plan or not os.path.isfile(plan) or not os.path.isfile(woods):
+        raise SystemExit(f'the model pack has no buildings or woods of {place} (tools/worldmap_buildings.py pack, then '
+                         'tools/worldmap_surface.py woods)')
     gone = [n for n in own if not os.path.isfile(os.path.join(folder, n))]
     if gone:
-        raise SystemExit(f'the model pack has no {", ".join(gone)} (tools/worldmap_surface.py pack)')
+        raise SystemExit(f'the model pack has no {", ".join(gone)} (tools/worldmap_surface.py woods)')
     with open(stream, 'rb') as f:
         bound = streamworld.parse_place(f.read())
     pack = hf.Pack(packed)
@@ -60,5 +68,9 @@ def scenario(game: str, place: str, work: str) -> list[str]:
         with open(os.path.join(work, name), 'wb') as f:
             f.write(data)
         out.append(f'{os.path.join(work, name)}=MISSION/EDF6/{gen.RANGE_MISSION}/{name}')
+    for name, data in worldbuildings_pack.place_files(game, place, plan, woods, folder).items():
+        with open(os.path.join(work, name), 'wb') as f:
+            f.write(data)
+        out.append(f'{os.path.join(work, name)}=MAP/{name}')
     return [f'{packed}={worldhires_pack.PACK_REL}', f'{stream}=MAP/{os.path.basename(stream)}',
             *(f'{os.path.join(folder, n)}={worldhires_pack._rel(n)}' for n in own), *out]

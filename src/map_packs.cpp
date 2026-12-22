@@ -20,6 +20,7 @@
 // (the externals table, then its MAC members by 0x1198D0, which the stock path asks next), else an open pack's MAC
 // member, handed back as an entry whose +8 is the member's data (what 0x11708E reads of a 0x18F720 hit).
 #include "map_packs.h"
+#include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "edf_layout.h"
 #include "memory.h"
 #include "plugin_log.h"
@@ -31,6 +32,7 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -104,7 +106,7 @@ using MemorySlotFn=void(__fastcall*)(void*,void*,int);
 using TerrainFindFn=const void*(__fastcall*)(unsigned char*,const void*);
 using MacFindFn=const int*(__fastcall*)(const unsigned char*,const wchar_t*);
 
-constexpr int kSlots=8;
+constexpr int kSlots=32;       // a real place's middle: 4 blocks' buildings, their far groups, the trees and the woods' far packs
 constexpr std::size_t kNameMost=40;
 constexpr ULONGLONG kCountEveryMs=250,kNoteEveryMs=10000;
 struct Pack {
@@ -133,6 +135,7 @@ bool hooked=false;
 // The packs' indexes (<name>.IDX beside each, read once at install): per kind, a name -> the pack answering it.
 struct Known { char name[kNameMost+1]{}; };
 std::vector<Known> known;
+std::size_t always=0;           // the first of them: every map's (the rest are the loaded place's, PlacePacks)
 // Keyed by the name ASCII-folded to lower case: the cache lookup 0x18DD30 matches regardless of case (a stock record asks
 // for ktg_yy_tvtower.mdb, the stock RAB's member is ktg_yy_TVTower.mdb), so the index must too.
 std::unordered_map<std::wstring,int> byName[4];
@@ -559,6 +562,24 @@ IndexRead ReadIndex(const wchar_t* path,const char* pack) {
     return IndexRead::kPack;
 }
 
+// The packs some place's list (<map>.PACKS) has: a place's own, not read until its map loads. 45 places' names together are
+// about a million; a mission uses one's.
+std::set<std::string> ListedPacks(const wchar_t* folder) {
+    std::set<std::string> out;
+    wchar_t pattern[MAX_PATH];
+    if(_snwprintf_s(pattern,_TRUNCATE,L"%ls\\*.PACKS",folder)<0)return out;
+    WIN32_FIND_DATAW fd;
+    const HANDLE h=FindFirstFileW(pattern,&fd);
+    if(h==INVALID_HANDLE_VALUE)return out;
+    do {
+        std::vector<streamworld::packs::File> files;
+        if(!streamworld::packs::ReadList(std::wstring(folder)+L"\\"+fd.cFileName,files)){Log("MAPPACK list %ls: not a place's pack list",fd.cFileName);continue;}
+        for(std::string& p:streamworld::packs::Packs(files))out.insert(std::move(p));
+    } while(FindNextFileW(h,&fd));
+    FindClose(h);
+    return out;
+}
+
 void ReadIndexes() noexcept {
     try {
         known.clear();
@@ -568,6 +589,7 @@ void ReadIndexes() noexcept {
         WIN32_FIND_DATAW fd;
         HANDLE h=FindFirstFileW(pattern,&fd);
         if(h==INVALID_HANDLE_VALUE){Log("MAPPACK indexes=0 (no Mods\\MAP\\*.IDX)");return;}
+        const std::set<std::string> listed=ListedPacks(folder);
         int others=0;
         do {
             if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
@@ -576,14 +598,17 @@ void ReadIndexes() noexcept {
             char* const dot=n>0 ? std::strrchr(pack,'.') : nullptr;
             if(!dot)continue;
             *dot=0;
+            if(listed.count(pack))continue;
             wchar_t path[MAX_PATH];
             if(_snwprintf_s(path,_TRUNCATE,L"%ls\\%ls",folder,fd.cFileName)<0)continue;
             if(ReadIndex(path,pack)==IndexRead::kOther)++others;
         } while(FindNextFileW(h,&fd));
         FindClose(h);
-        Log("MAPPACK indexes=%zu other_idx=%d (not pack indexes, e.g. the texture pool's _SHARED.IDX)",known.size(),others);
+        always=known.size();
+        Log("MAPPACK indexes=%zu other_idx=%d (not pack indexes, e.g. the texture pool's _SHARED.IDX) places' packs=%zu (read with their maps)",
+            known.size(),others,listed.size());
     } catch(...) {
-        known.clear();
+        known.clear();always=0;
         for(auto& map:byName)map.clear();
         Log("MAPPACK indexes dropped: out of memory reading them");
     }
@@ -663,6 +688,28 @@ bool InstallMapPacks() noexcept {
     return true;
 }
 bool Installed() noexcept { return hooked; }
+
+void PlacePacks(const std::vector<std::string>& packNames) noexcept {
+    if(!hooked)return;
+    try {
+        if(known.size()>always) {
+            for(auto& map:byName) {
+                for(auto it=map.begin();it!=map.end();)it=static_cast<std::size_t>(it->second)>=always ? map.erase(it) : std::next(it);
+            }
+            known.resize(always);
+        }
+        wchar_t folder[MAX_PATH];
+        if(packNames.empty() || !PackFolder(folder))return;
+        int read=0;
+        for(const std::string& p:packNames) {
+            const std::wstring path=std::wstring(folder)+L"\\"+std::wstring(p.begin(),p.end())+L".IDX";
+            if(ReadIndex(path.c_str(),p.c_str())==IndexRead::kPack)++read;
+        }
+        Log("MAPPACK the place's packs read=%d listed=%zu",read,packNames.size());
+    } catch(...) {
+        Log("MAPPACK the place's packs: out of memory reading their indexes");
+    }
+}
 
 int Request(const char* name) noexcept {
     if(!hooked){Log("MAPPACK request %s refused: the lookup calls are not redirected",name ? name : "?");return -1;}

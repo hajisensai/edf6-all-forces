@@ -5,6 +5,7 @@
 //   build\streamworld_props_check.exe --file T.PROPS    a table pylib/streamworld_props.py wrote: one summary line
 //                                                       (tests/streamworld_props_test.py compares it with Python's)
 #include "streamworld_props_logic.h"
+#include "streamworld_packs.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -744,6 +745,33 @@ int FileMode(const char* path) {
     }
     return 0;
 }
+// A place's pack list (streamworld_packs.h).
+void PackListChecks() {
+    namespace pk=sw::packs;
+    std::vector<pk::File> f;
+    const auto parse=[&f](const char* s) { return pk::Parse(reinterpret_cast<const unsigned char*>(s),std::strlen(s),f); };
+    Check(parse("EDF6 place packs 1\nA.IDX\t12\t0000000a\nA.MAC\t5\tcbf43926\nP.PROPS\t9\tcbf43926\n") && f.size()==3 && f[0].size==12 &&
+          f[0].crc==10 && f[2].name=="P.PROPS" && f[2].crc==0xCBF43926u,"list: three files");
+    Check(pk::Packs(f)==std::vector<std::string>{"A"},"list: a pack once");
+    const char nine[]="123456789";
+    Check(static_cast<std::uint32_t>(~sw::site::Crc32Part(sw::site::Crc32Part(0xFFFFFFFFu,reinterpret_cast<const unsigned char*>(nine),4),
+          reinterpret_cast<const unsigned char*>(nine)+4,5))==0xCBF43926u,"crc in pieces is the whole's");
+    const auto same=[&f](const std::string& n,std::uint64_t* size,std::uint32_t* crc) {
+        for(const pk::File& e:f)if(e.name==n){*size=e.size;*crc=e.crc;return true;}
+        return false;
+    };
+    Check(!pk::Bad(f,same),"list: every file as listed");
+    const auto changed=[&same](const std::string& n,std::uint64_t* size,std::uint32_t* crc) { const bool ok=same(n,size,crc);if(n=="A.MAC")*crc^=1;return ok; };
+    const pk::File* bad=pk::Bad(f,changed);
+    Check(bad && bad->name=="A.MAC","list: a changed byte is found");
+    const auto gone=[&same](const std::string& n,std::uint64_t* size,std::uint32_t* crc) { return n!="P.PROPS" && same(n,size,crc); };
+    bad=pk::Bad(f,gone);
+    Check(bad && bad->name=="P.PROPS","list: a missing file is found");
+    for(const char* s:{"","EDF6 place packs 1\n","EDF6 place packs 2\nA\t1\t00000000\n","EDF6 place packs 1\nA\t1\t00000000","EDF6 place packs 1\nA\t\t00000000\n",
+                       "EDF6 place packs 1\nA\t1\t0000000\n","EDF6 place packs 1\nA\t1\t0000000G\n","EDF6 place packs 1\n..\\A\t1\t00000000\n",
+                       "EDF6 place packs 1\nB\t1\t00000000\nA\t1\t00000000\n","EDF6 place packs 1\nA\t1\t00000000\nA\t1\t00000000\n"})
+        Check(!parse(s),"list: not one written whole");
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -761,6 +789,7 @@ int main(int argc,char** argv) {
     CornerChecks();
     RetireChecks();
     StructureChecks();
+    PackListChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

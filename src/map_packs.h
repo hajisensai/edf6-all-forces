@@ -13,6 +13,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace crew::mappacks {
 // A shared_ptr as the game lays it out.
@@ -24,6 +26,9 @@ enum class State : std::uint8_t { kNone,kOpening,kOpen,kClosing,kFailed };
 // (logged) when any is not what this was written for.
 bool InstallMapPacks() noexcept;
 bool Installed() noexcept;
+// Game thread: the loaded map's own packs (its <map>.PACKS list, streamworld_packs.h; empty: none). Only the packs no list
+// has are indexed at install; the last map's own are forgotten here (their leases were let go before).
+void PlacePacks(const std::vector<std::string>& packNames) noexcept;
 // TP::kAfterHudPublish (game thread): packs no user holds closed once nothing holds their resources any more.
 void Tick() noexcept;
 

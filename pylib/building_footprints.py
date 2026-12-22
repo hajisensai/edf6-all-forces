@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+import detmath
 import geoproj
 
 MIN_AREA = 12.0          # m2: smaller outlines (sheds, kiosks, mapping noise) are not buildings worth a model
@@ -61,10 +62,14 @@ class Stats:
 
 
 # ------------------------------------------------------------------------------------------------ ring maths
+def _lengths(v: np.ndarray) -> np.ndarray:
+    return np.sqrt((v * v).sum(-1))
+
+
 def area(ring: np.ndarray) -> float:
     """Signed area (CCW positive) of a closed ring given without its repeated last point."""
     x, y = ring[:, 0], ring[:, 1]
-    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
+    return 0.5 * float((x * np.roll(y, -1) - np.roll(x, -1) * y).sum())
 
 
 def _dp(pts: np.ndarray, tol: float) -> list[int]:
@@ -77,10 +82,10 @@ def _dp(pts: np.ndarray, tol: float) -> list[int]:
             continue
         p, q = pts[a], pts[b]
         d = q - p
-        ln = math.hypot(d[0], d[1])
+        ln = detmath.length(d[0], d[1])
         seg = pts[a + 1:b] - p
         if ln < 1e-9:
-            dist = np.hypot(seg[:, 0], seg[:, 1])
+            dist = _lengths(seg)
         else:
             dist = np.abs(seg[:, 0] * d[1] - seg[:, 1] * d[0]) / ln
         k = int(np.argmax(dist))
@@ -96,7 +101,7 @@ def simplify(ring: np.ndarray, tol: float = SIMPLIFY_M) -> np.ndarray:
     n = len(ring)
     if n <= 4:
         return ring
-    far = int(np.argmax(np.hypot(*(ring - ring[0]).T)))
+    far = int(np.argmax(_lengths(ring - ring[0])))
     a = np.vstack([ring[:far + 1]])
     b = np.vstack([ring[far:], ring[:1]])
     ia = _dp(a, tol)
@@ -108,20 +113,20 @@ def simplify(ring: np.ndarray, tol: float = SIMPLIFY_M) -> np.ndarray:
 def clean_ring(ring: np.ndarray) -> np.ndarray:
     """Closing point, repeated points (< 2 cm) and collinear points (< 2 cm off the line) removed."""
     r = np.asarray(ring, dtype=np.float64).reshape(-1, 2)
-    if len(r) > 1 and np.hypot(*(r[0] - r[-1])) < 0.02:
+    if len(r) > 1 and detmath.norm(r[0] - r[-1]) < 0.02:
         r = r[:-1]
     changed = True
     while changed and len(r) >= 3:
         changed = False
         nxt = np.roll(r, -1, 0)
-        keep = np.hypot(*(nxt - r).T) >= 0.02
+        keep = _lengths(nxt - r) >= 0.02
         if not keep.all():
             r = r[keep]
             changed = True
             continue
         prv, nxt = np.roll(r, 1, 0), np.roll(r, -1, 0)
         d = nxt - prv
-        ln = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-9)
+        ln = np.maximum(_lengths(d), 1e-9)
         off = np.abs((r - prv)[:, 0] * d[:, 1] - (r - prv)[:, 1] * d[:, 0]) / ln
         k = int(np.argmin(off))
         if off[k] < 0.02:
