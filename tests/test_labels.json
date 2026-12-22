@@ -806,9 +806,13 @@
   },
   "building_wreck_group_guard": {
    "labels": [
+    "plugin-core",
+    "pylib-model",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/building_wreck_group_guard.py"
+   ]
   },
   "bullet_expand_cull": {
    "labels": [
