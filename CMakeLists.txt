@@ -1540,6 +1540,7 @@ add_test(NAME mapcache COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test
 # The streamed terrain's install side (pylib/streamworld.py install_range): the STREAM file, the parking, the
 # fold, the ledger; the pool built from the stock map where the game is. The guard compares the grid with src/streamworld_logic.h.
 add_test(NAME streamworld_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld.py")
+add_test(NAME streamworld_layers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld_layers.py")
 add_test(NAME worldhires_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldhires_pack.py")
 # A map's resource list derived from its records (pylib/map_resources.py): each rule, Marc.build completing externals.sgo,
 # every stock map resolving whole and building back byte for byte where the game is.

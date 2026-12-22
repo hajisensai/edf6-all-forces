@@ -6,9 +6,10 @@ One block (its model `edf6sw_blk_NN`, NN = 00..POOL-1) is
   * a flat FMB render piece `EDF6SW_BLK_NN.FMB` (def type 3 `edf6sw_blk_NN.fmep`): a SAMPLES x SAMPLES vertex lattice
     of CELL metres, model space [0, BLOCK] on both axes (the placement's position is the block's origin), cut in
     LEAF_CELLS-cell leaves (33 x 33 vertices, 64 per block), every quad cut along B-C as the height field's fold 0
-    cuts it (fmb_build fold_bc), one layer (the test range ground's first: colour slice 0 tiled every 7 m, multiplier
-    slice 1 every 100 m), the texture in model space: the plugin moves the block, so the texture slides with it, and
-    only a block side that both tile sizes divide would keep it still (1024 / 7 does not: not kept);
+    cuts it (fmb_build fold_bc), the layers and layer lists of pylib/streamworld_layers.py, whose tile sizes divide the
+    block's side (the texture lies in model space: the ground keeps still when its block moves). Its own splat grid is
+    three cells, the roads' (streamworld_layers.road_splat): what the ground itself shows is the plugin's, a block's own
+    grid (src/streamworld_surface.h);
   * a height-field collision body `edf6sw_blk_NN.edf6sw_blk_NN_edf6underlay0` (filter info 0x11, a hknpCompoundShape of
     one instance holding the hknpHeightFieldShape, as map_underlay.wrap writes it): the same lattice, flat, its u16
     storage quantised as src/streamworld_logic.h (offset HEIGHT_OFFSET, scale HEIGHT_SCALE = 4000 / 65535), the
@@ -38,6 +39,7 @@ import map_clone
 import map_resources
 import map_underlay
 import sgo
+import streamworld_layers
 
 OWNER = 'streamworld'
 MAP_FILE = 'IG_HEIGEN601.MAC'
@@ -66,7 +68,6 @@ HEIGHT_SCALE = float(np.float32(4000.0) / np.float32(65535.0))
 HEIGHT_MIN = -500.0
 HEIGHT_MAX = 3500.0
 LEAF_CELLS = 32                           # 128 m leaves: 8 x 8 per block
-LAYER = fmb_build.Layer(color=0, multip=1, tile_color=7.0, tile_multip=100.0, normal=0)
 
 # parking: inside the +-3000 m cube with the block's whole [HEIGHT_MIN, HEIGHT_MAX] box (y in [-2500, -500]);
 # the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers starting at SPARE_Y
@@ -144,7 +145,10 @@ def flat_fmb(donor: bytes) -> bytes:
     """The one FMB every block has (they differ by nothing but their file name)."""
     heights = np.full((SAMPLES, SAMPLES), FLAT_H, dtype=np.float64)
     weights = np.ones((SAMPLES, SAMPLES, 1), dtype=np.float64)
-    return fmb_build.build(donor, heights, weights, 0.0, 0.0, CELL, [LAYER], LEAF_CELLS, fold_bc=True)
+    size = streamworld_layers.ROAD_CELL
+    mass = fmb_build.Mass(streamworld_layers.road_splat(), (len(streamworld_layers.ROAD_LOOK), 1), size, (-2.5 * size, -0.5 * size),
+                          streamworld_layers.lists(), streamworld_layers.SHADER_COUNTS[0], tuple(streamworld_layers.SHADER_COUNTS))
+    return fmb_build.build(donor, heights, weights, 0.0, 0.0, CELL, streamworld_layers.layers(), LEAF_CELLS, fold_bc=True, mass=mass)
 
 
 def field_of_flat(tf: hkfile.Tagfile) -> hkfile.Block:
@@ -529,6 +533,9 @@ def fmb_problems(data: bytes) -> list[str]:
         if not (tri[:, 0] == a).all() or not (tri[:, 1] == a + 1).all() or not (tri[:, 2] == a + per).all() \
                 or not (tri[:, 3] == a + per + 1).all() or not (tri[:, 4] == a + per).all() or not (tri[:, 5] == a + 1).all():
             out.append(f'FMB: leaf {lf.index} is not cut along B-C')
+        m = lf.meshes[0]
+        if (m.grid[2:4], m.weight_count, m.layermap_count, m.grid[6]) != ((3, 1), 3, streamworld_layers.LISTS, 0x404):
+            out.append(f'FMB: leaf {lf.index} has not the roads\' three splat cells and every layer list')
     if sorted(xs) != [CELL * i for i in range(SAMPLES)]:
         out.append('FMB: the vertex columns are not the 4 m grid from 0')
     return out
@@ -559,11 +566,14 @@ def range_assets(root: str) -> dict[str, bytes]:
     files = {'MAP/' + name.replace(source, RANGE_MAP): data for name, data in pool.items()}
     # Terrain shaders resolve colour and normals by *map* stem, including LODs.
     rab = mdb.rab_read(stock(source + '.RAB'))
-    layers = {source.lower()+suffix for suffix in ('_color.dds', '_normal.dds', '_color.lod.dds', '_normal.lod.dds')}
+    ours = streamworld_layers.textures()
+    layers = {source.lower()+suffix for suffix in ours}
     for entry in rab.files:
         if entry.name.lower() in layers:
             layers.remove(entry.name.lower())
-            entry.name = RANGE_MAP.lower() + entry.name[len(source):]
+            suffix = entry.name[len(source):].lower()
+            entry.name = RANGE_MAP.lower() + suffix
+            entry.stored = mdb.cmpl_compress(ours[suffix])
     if layers:
         raise ValueError(f'Missing terrain layers: {sorted(layers)}')
     files['MAP/'+RANGE_MAP+'.RAB'] = mdb.rab_write(rab)

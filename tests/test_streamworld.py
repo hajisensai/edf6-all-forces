@@ -25,6 +25,7 @@ import sgo
 import streamworld as sw
 
 GAME = gamedir.find()
+LAYER = fmb_build.Layer(color=0, multip=1, tile_color=8.0, tile_multip=128.0)
 
 
 def fake_files() -> dict[str, bytes]:
@@ -145,7 +146,7 @@ class Fold(unittest.TestCase):
         normals = fmb_build.lattice_normals(h, sw.CELL)
         w = np.ones((n, n, 1))
         blob, _ = fmb_build.leaf_blob(h, normals, w, 0.0, 0.0, sw.CELL, 0, 0, (sw.LEAF_CELLS, sw.LEAF_CELLS),
-                                      [sw.LAYER], [0], fold_bc=True)
+                                      [LAYER], [0], fold_bc=True)
         leaf = fmb._parse_leaf_blob(0, blob)
         v = np.array(leaf.verts, dtype=np.float64)
         tris = np.array(leaf.meshes[0].indices).reshape(-1, 3)
@@ -174,11 +175,11 @@ class Fold(unittest.TestCase):
         h = np.zeros((n, n))
         h[2, 1] = 10.0
         blob = fmb_build.leaf_blob(h, fmb_build.lattice_normals(h, 4.0), np.ones((n, n, 1)), 0.0, 0.0, 4.0, 0, 0, (4, 4),
-                                   [sw.LAYER], [0])[0]
+                                   [LAYER], [0])[0]
         tris = np.array(fmb._parse_leaf_blob(0, blob).meshes[0].indices).reshape(-1, 6)
         self.assertEqual(tuple(tris[0]), (0, 1, 6, 0, 6, 5))      # the default (SK maps): A B D, A D C
         blob = fmb_build.leaf_blob(h, fmb_build.lattice_normals(h, 4.0), np.ones((n, n, 1)), 0.0, 0.0, 4.0, 0, 0, (4, 4),
-                                   [sw.LAYER], [0], fold_bc=True)[0]
+                                   [LAYER], [0], fold_bc=True)[0]
         tris = np.array(fmb._parse_leaf_blob(0, blob).meshes[0].indices).reshape(-1, 6)
         self.assertEqual(tuple(tris[0]), (0, 1, 5, 6, 5, 1))      # A B C, D C B
 

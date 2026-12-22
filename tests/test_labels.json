@@ -10315,11 +10315,28 @@
   },
   "streamworld_surface": {
    "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
     "plugin-core",
     "plugin-native",
-    "test-data"
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_streamworld_surface.py",
+    "tools/terrain_check.py"
+   ]
   },
   "strike_path": {
    "labels": [

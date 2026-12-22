@@ -53,6 +53,20 @@ class Layer:
     normal: int = 0
 
 
+@dataclass(frozen=True)
+class Mass:
+    """A splat grid given whole (the streamed pool's: pylib/streamworld_layers.py), the same for every leaf, in place of the
+    one the weights make: `records` (0x50 each) of `cells` (x, z) cells of `size` m from `origin`, the layer `lists` (16 ids
+    each), the layers the leaves are drawn with, the counts the file's shader table has."""
+    records: bytes
+    cells: tuple[int, int]
+    size: float
+    origin: tuple[float, float]
+    lists: bytes
+    drawn: int
+    counts: tuple[int, ...]
+
+
 # ----------------------------------------------------------------------------------------------- CMPL, fast
 
 
@@ -151,7 +165,7 @@ def shader_index(counts: list[int], n: int) -> int:
 
 def leaf_blob(heights: np.ndarray, normals: np.ndarray, weights: np.ndarray, x0: float, z0: float, step: float,
               r0: int, c0: int, cells: tuple[int, int], layers: list[Layer], list_ids: list[int],
-              fold_bc: bool = False) -> tuple[bytes, list[int]]:
+              fold_bc: bool = False, mass: Mass | None = None) -> tuple[bytes, list[int]]:
     """One leaf (the lattice cells r0.. , c0.. of the given size) as its decompressed payload, and its layer list.
     `fold_bc`: cut each quad along B-C (the height field's fold 0: A B C and D C B) instead of A-D."""
     nr, nc = cells
@@ -190,8 +204,12 @@ def leaf_blob(heights: np.ndarray, normals: np.ndarray, weights: np.ndarray, x0:
     rec[:, :, 2] = corner[:-1, 1:]
     rec[:, :, 3] = corner[1:, :-1]
     rec[:, :, 4] = corner[1:, 1:]
-    splat = rec.reshape(-1, 5 * 16)
+    grid = (step, step, nc, nr, x0 + c0 * step, z0 + r0 * step)
+    splat = rec.tobytes()
     layermap = bytes(used + [0xFF] * (SLOTS - len(used)))
+    if mass:
+        grid = (mass.size, mass.size, *mass.cells, *mass.origin)
+        splat, layermap, used = mass.records, mass.lists, list(range(mass.drawn))
     flags = mesh_flags(used)
     mn = verts[:, :3].min(0)
     mx = verts[:, :3].max(0)
@@ -199,16 +217,16 @@ def leaf_blob(heights: np.ndarray, normals: np.ndarray, weights: np.ndarray, x0:
     base = 0x30
     idx_at = base + MESH_SIZE
     w_at = idx_at + idx.nbytes
-    lm_at = w_at + SPLAT_SIZE * nr * nc
+    lm_at = w_at + len(splat)
     v_at = lm_at + len(layermap)
     out = bytearray()
     out += struct.pack('<I6fIIiIi', 1, *box, ntri, len(verts), v_at, 1, base)
-    mesh = struct.pack('<IIi2f2I2f2I2I2i', len(used), len(idx), idx_at - base, step, step, nc, nr,
-                       x0 + c0 * step, z0 + r0 * step, flags, 0, nr * nc, 1, w_at - base, lm_at - base)
+    mesh = struct.pack('<IIi2f2I2f2I2I2i', len(used), len(idx), idx_at - base, *grid,
+                       flags, 0, len(splat) // SPLAT_SIZE, len(layermap) // SLOTS, w_at - base, lm_at - base)
     assert len(mesh) == MESH_SIZE, len(mesh)
     out += mesh
     out += idx.tobytes()
-    out += splat.tobytes()
+    out += splat
     out += layermap
     out += verts.tobytes()
     return bytes(out), used
@@ -272,7 +290,7 @@ def _aligned(n: int) -> int:
 
 
 def build(donor: bytes, heights: np.ndarray, weights: np.ndarray, x0: float, z0: float, step: float,
-          layers: list[Layer], leaf_cells: int = LEAF_CELLS, fold_bc: bool = False) -> bytes:
+          layers: list[Layer], leaf_cells: int = LEAF_CELLS, fold_bc: bool = False, mass: Mass | None = None) -> bytes:
     """The FMB of the lattice (see the module doc). `donor` is a stock single-layer piece with the two constant
     trailing tables (IG_HAIKYOPLANE01.FMB). `fold_bc`: the quads cut along B-C as hkheightfield's fold 0 does
     (pylib/streamworld.py: render and collision share one surface)."""
@@ -281,12 +299,12 @@ def build(donor: bytes, heights: np.ndarray, weights: np.ndarray, x0: float, z0:
         raise ValueError('the lattice does not divide into leaves')
     normals = lattice_normals(heights, step)
     ny, nx = (rows - 1) // leaf_cells, (cols - 1) // leaf_cells
-    all_layers = list(range(len(layers)))
+    all_layers = list(range(weights.shape[2]))   # with a mass given: whatever one, nothing is read of them
     blobs: dict[tuple[int, int], tuple[bytes, list[int], tuple]] = {}
     for i in range(ny):
         for j in range(nx):
             blob, used = leaf_blob(heights, normals, weights, x0, z0, step, i * leaf_cells, j * leaf_cells,
-                                   (leaf_cells, leaf_cells), layers, all_layers, fold_bc)
+                                   (leaf_cells, leaf_cells), layers, all_layers, fold_bc, mass)
             lo = (x0 + j * leaf_cells * step, float(heights[i * leaf_cells:(i + 1) * leaf_cells + 1,
                                                               j * leaf_cells:(j + 1) * leaf_cells + 1].min()),
                   z0 + i * leaf_cells * step)
@@ -322,7 +340,7 @@ def build(donor: bytes, heights: np.ndarray, weights: np.ndarray, x0: float, z0:
 
     emit(0, ny, 0, nx)
     count = len(chunks)
-    counts = [len(b[1]) for b in blobs.values()]
+    counts = list(mass.counts) if mass else [len(b[1]) for b in blobs.values()]
     for key, (blob, used, lo) in blobs.items():      # each leaf's shader record (mesh +0x28), now that all are known
         b = bytearray(blob)
         struct.pack_into('<I', b, 0x30 + SHADER_AT, shader_index(counts, len(used)))
