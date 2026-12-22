@@ -11035,7 +11035,8 @@ def edf41_objects_shipped() -> None:
         assert hashlib.sha256(data).hexdigest() == reg['files'][rel], rel
         if rel.endswith('.SGO'):
             assert not legacy_sgo.mab_blocks(data), f'{rel}: a MAB block still in 4.1\'s form'
-            assert sgo.load(data=data).get('xgs_scene_object_class'), rel
+            # a soldier's talk file is a table of lines, not an object
+            assert ('合流' if rel.endswith('_TALK.SGO') else 'xgs_scene_object_class') in sgo.load(data=data), rel
         elif rel.endswith(('.RAB', '.MRAB')):
             models = [f for f in mdb.rab_read(data).files if f.name.lower().endswith('.mdb')]
             assert models and all(f.data[4:8] == (0x20).to_bytes(4, 'little') for f in models), rel
@@ -13135,11 +13136,12 @@ def _rotation_degrees(rot: list) -> float:
 
 # The EDF4.1 friends' shipped-file contracts live in tools/edf41_friend_checks.py: the edf41 ctest tests call them
 # without importing this whole suite (pr438-e14ec079).
-from edf41_friend_checks import (edf41_friend_climb_shipped, edf41_friend_grip_matches_weapons,  # noqa: E402
-                                 edf41_friend_grip_shipped)
+from edf41_friend_checks import (edf41_friend_climb_shipped, edf41_friend_gestures_shipped,  # noqa: E402
+                                 edf41_friend_grip_matches_weapons, edf41_friend_grip_shipped)
 
 test(edf41_friend_grip_shipped)
 test(edf41_friend_climb_shipped)
+test(edf41_friend_gestures_shipped)
 test(edf41_friend_grip_matches_weapons)
 
 
@@ -13591,6 +13593,14 @@ def rmpa_wire_links_offline() -> None:
     links = [w['links'] for w in out['wps']]
     assert links == [[1, 4], [0, 2], [1], [4], [3, 0]], links      # A0 -> B1 (section index 4), B1 -> A0 (0)
     assert dropped == [] and sorted(r[3] for r in remapped) == [0, 4]
+    # A0 stands 1/64 m over its wire point (NW_SINSUIKOUEN): the same links; further off, or between two, it is none
+    for y, found in ((5.0 + 1 / 64, True), (5.0 - 1 / 128, True), (5.05, False)):
+        sec['sets'][0]['items'][0]['pos'] = wp(0, [], (0.0, y, 0.0))['pos']
+        dropped = []
+        near = rmpa_legacy._routes6([sec], dropped, (pts, pairs))[0]
+        assert ([w['links'] for w in near['wps']] == links) is found and (dropped == []) is found, (y, near['wps'], dropped)
+    assert rmpa_legacy._wire_keys([(0.0, 5.0, 0.0, 0), (0.0, 5.02, 0.0, 0)])((0.0, 5.01, 0.0)) == (0, 501, 0)
+    sec['sets'][0]['items'][0]['pos'] = wp(0, [], a[0])['pos']
     dropped = []
     old = rmpa_legacy._routes6([sec], dropped)[0]
     assert [w['links'] for w in old['wps']] == [[1, 2], [0, 2], [1], [4], [3]] and dropped == [('cable_elec_wire_twin_01', 1, 3)]
@@ -13713,7 +13723,7 @@ def edf41_sk_grass_real() -> None:
 def edf41_map_wires_real() -> None:
     """The wires of EDF4.1's maps on the real files: every wire route link of NW_HILLYCITY_LIGHT / NW_KASENJIKI01 /
     NW_SINSUIKOUEN that the old conversion dropped (41 / 22 / 44) or took for a route index while it named a wire point
-    is resolved through the mapb's wire points (156 / 22 / 140), each to a waypoint the wire block pairs with the linking
+    is resolved through the mapb's wire points (158 / 22 / 142), each to a waypoint the wire block pairs with the linking
     one; and with_wire_textures puts the textures of NW_UNDERGROUND01's wire types (wire_test, nw_wire_black) into its
     MAC as the RAB's DDS bytes before map.mapo, and nothing into SK_HEIGEN02's (no wire pairs)."""
     import bigmap
@@ -13726,7 +13736,7 @@ def edf41_map_wires_real() -> None:
         print('skip  edf41_map_wires_real: no EDF4.1 / EDF5 / EDF6 here')
         return
     g41 = games[0]
-    for name, fixed, left in (('NW_HILLYCITY_LIGHT', 156, 0), ('NW_KASENJIKI01', 22, 0), ('NW_SINSUIKOUEN', 140, 2)):
+    for name, fixed, left in (('NW_HILLYCITY_LIGHT', 158, 0), ('NW_KASENJIKI01', 22, 0), ('NW_SINSUIKOUEN', 142, 0)):
         mac = bigmap.Marc.parse(map_legacy.mac_from_legacy(_game_read(g41, f'MAP/{name}.MAC')))
         cables = map_legacy.cable_graph(mac.get('map.mapb'))
         t5, _ = rmpa_legacy.decode5(mac.get('map.rmpa'))
@@ -13738,12 +13748,14 @@ def edf41_map_wires_real() -> None:
         for i, p in enumerate(pts):
             at.setdefault(rmpa_legacy._pos_key(p[:3]), []).append(i)
         edges = {frozenset(p) for p in pairs}
+        key_of = rmpa_legacy._wire_keys(pts)
         wps = tree['routes']['list'][0]['wps']
         by_index = {w['index']: w for w in wps}
         for route, index, link, target in tree['remapped_links']:
             base = [r for r in tree['routes']['list'][0]['routes'] if r['name'] == route][0]['idx'][0]
-            a = at[rmpa_legacy._pos_key(rmpa_legacy._wp_xyz(by_index[base + index]))]
-            b = at[rmpa_legacy._pos_key(rmpa_legacy._wp_xyz(wps[target]))]
+            a = at[key_of(rmpa_legacy._wp_xyz(by_index[base + index]))]
+            b = at[key_of(rmpa_legacy._wp_xyz(wps[target]))]
+            assert base + index in wps[target]['links'], (name, route, index, link)   # both ways
             assert any(frozenset((x, y)) in edges for x in a for y in b), (name, route, index, link)
         assert rmpa_legacy.is_edf6(rmpa_legacy.encode6(tree))
     mac = bigmap.Marc.parse(map_legacy.mac_from_legacy(_game_read(g41, 'MAP/NW_UNDERGROUND01.MAC')))
@@ -15037,6 +15049,25 @@ def edf41_shipped_textures_load_before_models() -> None:
 
 
 @test
+def edf41_hector_bleeds_nothing_shipped() -> None:
+    """No shipped Hector keeps the android template's green blood, hit sparks or tinted death explosion (test site report
+    #47); its own death explosion stays (make_edf41_objects, the DamageEffectScale .. DeadExplosionColor keys)."""
+    import edf41_objects as eo
+    import sgo
+    hectors = 0
+    for rel in sorted(r for r in eo.registry()['files'] if r.endswith('.SGO') and r.startswith('OBJECT/')):
+        d = sgo.load(data=eo.read(rel))
+        if d.get('xgs_scene_object_class') != 'EDF6_Berserker_Large':
+            continue
+        b = d['BerserkerSettings']
+        assert (b['DamageEffectScale'], b['DeadBloodScale']) == (0.0, 0.0), (rel, b)
+        assert b['DamageBloodColor'] == b['DeadBloodColor'] == [0.0] * 4 and b['DeadExplosionColor'] == [1.0] * 3, (rel, b)
+        assert b['DeadExplosionScale'] > 0.0, (rel, b)
+        hectors += 1
+    assert hectors >= 20, hectors
+
+
+@test
 def edf41_hector_alias() -> None:
     """HECTOR301CC under EDF6_Berserker_Large, built from the games (tools/make_edf41_objects.py build, only that
     root): not skipped; and every name the class looks up that is unchecked in EDF.dll (jobs/4bf89026/tmp/hector41
@@ -15234,7 +15265,8 @@ def edf41_hector_gait() -> None:
     assert moves == [0x34D8D8, 0x34D955, 0x34DA65] and faces == [0x34D8FD, 0x34D96A, 0x34DA7A], (moves, faces)
     assert 'walks==3 && faces==3' in install
     steer = head.split('inline Walk Steer(', 1)[1].split('\n}\n', 1)[0]
-    assert steer.index('w.takeover=true;') < steer.index('if(dist>=c.closeIn)return w;'), 'far away too: 4.1 has no route'
+    assert steer.index('w.takeover=true;') < steer.index('w.go=reach>y.stopRadius;') and 'closeIn' not in steer, \
+        'far away too: 4.1 has no route'
     face = code.split('void __fastcall FaceHook(', 1)[1].split('\n}\n', 1)[0]
     assert 'e->haveTarget' in face and 'aim[0]=e->target[0]' in face
     move = code.split('bool __fastcall MoveToHook(', 1)[1].split('\n}\n', 1)[0]

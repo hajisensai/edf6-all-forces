@@ -15,9 +15,11 @@
 //  - It wanders as 4.1's does. 4.1 picks each step (one whole clip) at random when its gait is idle and it is clear of the
 //    map's edge: walk 3 in 5, turn left (its turn_l, the class's walk_fwd_l) 1 in 5, turn right 1 in 5 (4.1 0x1cc845,
 //    r = rand(5): 0..2 walk, 3 turn_l, 4 turn_r). The class steers away from the edge the same way (0x4CBC00) and otherwise
-//    takes the step's sideways input from [+0x1970] (0x4C3244: 0 / 1 left, 3 / 4 right, anything else straight), which only
-//    its network sync writes (0x4C41D2 / 0x4C9D72): offline it never changes. When the main player starts a new clip the
-//    next step is drawn as 4.1 draws it and written there (2 straight, 0 left, 3 right).
+//    takes the step's sideways input from [+0x1970] (0x4C3244: 0 / 1 left, 3 / 4 right, anything else straight), which
+//    nothing in the class changes. When the main player starts a new clip the next step is drawn as 4.1 draws it and
+//    written there (2 straight, 0 left, 3 right). Online every machine draws, but only the owner's draw walks: on a remote
+//    copy ([+0x128] bit 0) 0x4C85A0 takes the gait the owner sent ([+0x1AAD..]) and never looks at the walk command.
+//    (0x4C41D2 / 0x4C9D72 are the sync's own state at [+0x1A90]: their base is the network interface at +0x120.)
 //    Only this optional step choice follows Edf41Ai; standing and the script message contract are required even with it off.
 //  - The script's ObjectAction (0x1000000D) means what it means to 4.1 (src/edf41fortress_action.h): 0..5 switch one part
 //    group on / off through the class's own 0x4CA7E0, 6 destroys it through the class's own death (0x4CB6D0: HP 0, the

@@ -375,6 +375,16 @@ HECTOR_COMMON: tuple[tuple[str, object], ...] = (
       'RagDollProxys.thigh_l', 'RagDollProxys.thigh_r', 'RagDollProxys.shin_l1', 'RagDollProxys.shin_r1']),
     ('BerserkerSettings/NoSeparationBodies', ['RagDollProxys.head_2', 'RagDollProxys.head_3']),
     ('BerserkerSettings/DamageReactionAdjust/min', 0.05),
+    # no blood and no tint (test site report #47: green blood and explosions): the template is a giant android, whose hits
+    # and death spray green blood (0x33EE40; 0x33F4A0 / 0x33FA40, 10 times the size) and whose explosion is blue. 4.1's
+    # Hector is a robot: a hit moves it and plays a sound (EDF41.exe 0x221230), its death is small explosions and a big one
+    # at three times the death scale, in no colour (0x222ACD..0x222CB9). A Hector has no fracture model, so whether a hit is
+    # `spark` or `blood` is left unset by the caller (0x317458): both are 0.
+    ('BerserkerSettings/DamageEffectScale', 0.0),
+    ('BerserkerSettings/DamageBloodColor', [0.0, 0.0, 0.0, 0.0]),
+    ('BerserkerSettings/DeadBloodScale', 0.0),
+    ('BerserkerSettings/DeadBloodColor', [0.0, 0.0, 0.0, 0.0]),
+    ('BerserkerSettings/DeadExplosionColor', [1.0, 1.0, 1.0]),
     # no explosion knocks it down: 4.1's Hector has no down / get-up (its CAS states, EDF41.exe 0x21E9A4: sleep, wakeup,
     # stand, walk_*, turn_*, head, open). The class knocks down on an explosion whose damage / the SGO durability (not
     # level-scaled, +0x182C = +0x2EC) passes this (0x33F068..0x33F0EE), lets the DownRagdollBodies fall, and at the get-up
@@ -1205,8 +1215,8 @@ PATCHES.update(DLC_INSECT_PATCHES)
 # Not: game_object_camera_setting (4.1's one camera pair, EDF6 reads a list of four, EDF+0x54DDF0), soldier_config
 # (4.1's second number is 0 / 1, EDF6's 0.35 in every stock soldier: not known to mean the same), soldier_weapon_grab_
 # adjust (EDF6 only: re-expressed for 4.1's hand instead, weapon_grip_adjust), human_climb_settings (4.1 has none;
-# EDF6's is then dropped, as 4.1's CAS cannot play a climb: drop_climb), human_character_control_mass, the grip offsets (EDF6 only), appeal_animation (EDF6's folder of emotes exists; 4.1's
-# names OBJECT/ARMYSOLDIER/APPEAL/*.CANM, which EDF6 lacks).
+# EDF6's is then dropped, as 4.1's CAS cannot play a climb: drop_climb), human_character_control_mass, the grip offsets
+# (EDF6 only). appeal_animation and the talk file's gestures go together: soldier_gestures.
 FRIEND_KEYS = ('ragdoll', 'ragdoll_contact', 'soldier_color', 'soldier_spotlight', 'game_object_talk_setting',
                'human_voice', 'human_se_table', 'game_object_durability', 'soldier_load_weapon', 'soldier_weapon_slot',
                'heavy_booster_setting', 'pale_wing_streamer_setting', 'human_direction_adjust')
@@ -1654,6 +1664,75 @@ def friend_weapon_contract(games: 'Games', files: dict[str, bytes], rel: str) ->
         raise ValueError(f'{rel}: migrated HOLD states missing from its actual CAS: {sorted(new_missing - old_missing)}')
 
 
+# --- The gestures a soldier plays while it talks (feedback 2026-10-19 「NPC有的会立正」 left this one open). A talk row
+# (game_object_talk_setting's SGO: {line: [who, .., .., .., [[cue, gesture, ...], ...]]}) names a gesture, and so do the
+# mission scripts' AppealAnimation calls (message 0x1000001B -> 0x59A880). EDF6 plays it at 0x577180: a state of the CAS
+# player `appeal` when there is one (0x11664F0), else the file <appeal_animation[1]><gesture>.canm (0x578850), whose
+# bone rotations replace the soldier's own; a file that is not there ends the gesture at once (0x5A7900). EDF6's files are
+# made for its own skeletons: 4.1's shares the bone names, but its body bones' bind frames are turned 90..120 degrees
+# from EDF6's, so a 4.1 soldier playing EDF6's npc_ap029_merge (joining the player) folds up; and 4.1's scripts name
+# 4.1's gestures (ap001 ..), which EDF6's folder has on EDF6's skeleton or not at all. So a 4.1 soldier keeps 4.1's
+# appeal_animation and folder, and reads a copy of EDF6's talk file (the voice lines are EDF6's, whose cues its banks
+# hold) that names, line by line, the gestures 4.1's talk file has there.
+TALK_ENTRIES, TALK_GESTURE = 4, 1   # a talk row's list of entries; an entry's gesture
+APPEAL_PLAYER = 'appeal'
+
+
+def talk_entries(row: object) -> list:
+    """The entries of a talk row (sgo.load form), [] for a member that is not a row."""
+    return row[TALK_ENTRIES] if isinstance(row, list) and len(row) > TALK_ENTRIES and isinstance(row[TALK_ENTRIES], list) else []
+
+
+def talk_with_gestures(talk6: bytes, talk41: dict) -> bytes:
+    """EDF6's talk file with every entry's gesture replaced by the one 4.1's row of the same line gives: its entries in
+    turn (the two games count different numbers of takes), none ('') on a line 4.1 has no row or no entry for."""
+    doc = dsgo.parse(talk6)
+    for i, line in doc.root.names.items():
+        row = doc.root.items[i]
+        if not isinstance(row, dsgo.Node) or len(row.items) <= TALK_ENTRIES or not isinstance(row.items[TALK_ENTRIES], dsgo.Node):
+            continue
+        own = [e[TALK_GESTURE] or '' for e in talk_entries(talk41.get(line))]
+        for n, entry in enumerate(row.items[TALK_ENTRIES].items):
+            if not isinstance(entry, dsgo.Node) or not isinstance(entry.items[TALK_GESTURE], str):
+                raise ValueError(f'talk line {line!r}: entry {n} names no gesture')
+            entry.items[TALK_GESTURE] = own[n % len(own)] if own else ''
+    return dsgo.compact(doc)
+
+
+def talk_rel(path: str) -> str:
+    """app:/sound/ranger_talk.sgo -> OBJECT/EDF41/RANGER_TALK.SGO, the Mods path of the 4.1 soldiers' copy."""
+    return f'OBJECT/{edf41friends.LOOK_FOLDER}/{rel_of(path).rsplit("/", 1)[-1]}'
+
+
+def script_gestures(games: 'Games') -> set[str]:
+    """Every name like a 4.1 gesture's (ap001, ap016b) in a 4.1 mission script, lower case."""
+    return {m.group(1).decode('utf-16le').lower() for s in mission_scripts(games, False)
+            for m in re.finditer(rb'((?:[aA]\x00[pP]\x00)(?:[0-9]\x00){3}(?:[a-zA-Z]\x00)?)\x00\x00', s)}
+
+
+def soldier_gestures(games: 'Games', files: dict[str, bytes], rel: str) -> None:
+    """Give the 4.1 soldier `rel` (a DSGO in `files`) 4.1's gestures (above): its appeal_animation, its talk file and the
+    CANMs of its folder that file or a 4.1 script names. A name 4.1 has nowhere (the fencers' ap010b) stays one: the
+    line is spoken without a gesture, as in 4.1."""
+    source = sgo.read(convert(games, rel))[1]
+    folder = source['appeal_animation'][1]
+    talk41 = sgo.load(data=games.read4(rel_of(source['game_object_talk_setting'][0])))
+    talk = talk_rel(source['game_object_talk_setting'][0])
+    files[talk] = talk_with_gestures(games.read6(rel_of(source['game_object_talk_setting'][0])), talk41)
+    doc = dsgo.parse(files[rel])
+    doc.root.set('appeal_animation', dsgo_value(source['appeal_animation']))
+    doc.root.get('game_object_talk_setting').items[0] = 'app:/' + talk.lower()
+    files[rel] = dsgo.compact(doc)
+    cas = files_reader(games, files)(sgo.load(data=files[rel])['animation_model'][1])
+    states = {s.lower() for s in cas_graft.states(cas).get(APPEAL_PLAYER, set())}
+    prefix = rel_of(folder).rstrip('/') + '/'
+    said = {e[TALK_GESTURE].lower() for row in sgo.load(data=files[talk]).values() for e in talk_entries(row) if e[TALK_GESTURE]}
+    for name in sorted((said | script_gestures(games)) - states):
+        clip = f'{prefix}{name.upper()}.CANM'
+        if games.has4(clip):
+            files[clip] = convert(games, clip)
+
+
 def friend_look(games: 'Games', root: str) -> dict[str, bytes]:
     """The files of 4.1's soldier `root` (AIARMYSOLDIER_AF.SGO) as it ships: its SGO at look_rel (FRIEND_LOOKS, above)
     and the files of its closure EDF6 lacks (model, CAS with FRIEND_CAS's grafts, ragdoll) at their story paths.
@@ -1699,6 +1778,7 @@ def friend_look(games: 'Games', root: str) -> dict[str, bytes]:
     out[dst] = dsgo.compact(dsgo.Document(root_node, doc.pool))
     drop_climb(games, out, dst)
     friend_weapon_contract(games, out, dst)
+    soldier_gestures(games, out, dst)
     members = sgo.load(data=out[dst])
     friend_names(games, out, dst, members, mab)
     check_class_keys(games.stock_by_class(), dst, out[dst])
@@ -2185,7 +2265,7 @@ def convert(games: Games, rel: str) -> bytes:
         return retarget(rel, legacy_sgo.convert(data), games.moved)
     if ext == '.CAS' and rel in FRIEND_CAS:   # every object naming it ships the same bytes (build's clash check)
         return friend_cas(games, rel, legacy_assets.convert(rel, data))
-    if ext in ('.RAB', '.MRAB', '.CAS'):
+    if ext in ('.RAB', '.MRAB', '.CAS', '.CANM'):
         return legacy_assets.convert(rel, data)
     if ext == '.SHKT':
         return data
@@ -4182,6 +4262,7 @@ def build(edf41: str, edf6: str, only: tuple[str, ...] = ()) -> tuple[dict, dict
                 if str(sgo.load(data=out[rel]).get('xgs_scene_object_class')) in FRIEND_OVERRIDE:
                     root_soldier_grip(games, out, rel, filled)   # the Omega team: 4.1's soldiers kept whole
                     drop_climb(games, out, rel)
+                    soldier_gestures(games, out, rel)
                 check_class_keys(stock, rel, out[rel])
                 check_model_mab(stock, rel, out[rel])
                 check_fracture(sgo.load(data=out[rel]), out, rel)

@@ -2757,6 +2757,30 @@
     "tools/terrain_check.py"
    ]
   },
+  "edf41_npc_gesture": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/edf41_npc_gesture_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "edf41_npc_visual_contract": {
    "labels": [
     "autoturret-tools",
@@ -14406,6 +14430,33 @@
     "edf41_friend_climb_shipped"
    ]
   },
+  "edf41_friend_gestures_shipped": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py",
+    "tools/terrain_check.py"
+   ],
+   "uses": [
+    "edf41_friend_gestures_shipped"
+   ]
+  },
   "edf41_friend_grip_matches_weapons": {
    "labels": [
     "autoturret-tools",
@@ -14598,6 +14649,39 @@
     "_edf41_root",
     "edf41_hector_alias",
     "os"
+   ]
+  },
+  "edf41_hector_bleeds_nothing_shipped": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py",
+    "tools/terrain_check.py"
+   ],
+   "uses": [
+    "ROOT",
+    "edf41_hector_bleeds_nothing_shipped",
+    "os",
+    "re",
+    "src",
+    "srcscan"
    ]
   },
   "edf41_hector_gait": {
