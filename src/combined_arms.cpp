@@ -19,6 +19,7 @@
 #include "campaign.h"
 #include "worldmap.h"
 #include "map.h"
+#include "range_place.h"
 #include "mapbounds.h"
 #include "sidecar.h"
 #include "seats.h"
@@ -73,6 +74,12 @@ std::atomic<bool> holdsKeys{false};
 std::atomic<float> hudScreenW{0.f}, hudScreenH{0.f}, hudScreenScale{1.f};
 DeployPointer pointer{};
 bool drainClick=false;
+// The pad on the pre-deployment panel (XInput bits): its focus, shown while it is the device used last.
+constexpr unsigned kPadUp=0x0001,kPadDown=0x0002,kPadA=0x1000;
+std::uint16_t prevPad=0;
+bool usingPad=false;
+int padFocus=0;
+rangeplace::Repeat padUp{},padDown{};
 
 // Game-thread mission state.
 bool active = false;
@@ -376,29 +383,47 @@ void StepPreDeployInput(unsigned char* human) noexcept {
     float dx=0.f,dy=0.f;
     const bool front=MapPointerInput(human,&dx,&dy);
     const bool left=front && (edf::AsyncKey(VK_LBUTTON)&0x8000)!=0;
-    const bool click=pointer.Move(layout,width,height,front,dx,dy,left);
-    bool changed = false;
+    int target=pointer.Move(layout,host,width,height,front,dx,dy,left);
     // Keyboard shortcuts 1..6 pick roles; Space/Enter toggles ready / deploys.
+    const auto down=[](int vk){return (edf::AsyncKey(vk)&0x8000)!=0;};
+    const bool keys=ShortcutKeys(front,down(VK_CONTROL),down(VK_MENU));
+    bool keyed=false;
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
-        if (KeyPressedEdge(i, '1' + i)) {
-            localRole = static_cast<Role>(i);
-            localReady = false;
-            changed = true;
-        }
+        if (KeyPressedEdge(i, '1' + i) && keys) { target = i; keyed = true; }
     }
-    const bool enter = KeyPressedEdge(6, VK_RETURN);
-    const bool space = KeyPressedEdge(7, VK_SPACE);
-    const int hit=click ? HitRole(layout,pointer.x,pointer.y) : -1;
-    if(hit>=0) {
-        localRole=static_cast<Role>(hit);
-        localReady=false;
-        changed=true;
+    const bool enter = KeyPressedEdge(6, VK_RETURN) && keys;
+    const bool space = KeyPressedEdge(7, VK_SPACE) && keys;
+    if (enter || space) {
+        target = host && enter && down(VK_SHIFT) ? kTargetForce : kTargetReady;
+        keyed = true;
     }
-    const bool readyClick=click && InRect(layout.readyBtn,pointer.x,pointer.y);
-    const bool wantForce=host && ((enter && (edf::AsyncKey(VK_SHIFT)&0x8000)!=0) ||
-                                         (click && InRect(layout.forceBtn,pointer.x,pointer.y)));
-    if(click && Cfg().debug)Log("COMBINED_ARMS pointer %.1f %.1f role=%d ready=%d force=%d",pointer.x,pointer.y,hit,readyClick,wantForce);
-    if ((enter || space || readyClick) && !wantForce) {
+    // The pad (the D-pad or the left stick moves the focus, A takes it); the device used last is the one shown.
+    std::uint16_t pad=0;
+    if(!front)prevPad=0xFFFF;   // held while the window is away: no press when it is back
+    if(!front || !MapPadMenuButtons(&pad))pad=0;
+    const unsigned fresh=pad & ~static_cast<unsigned>(prevPad);
+    const std::uint64_t now=GetTickCount64();
+    const bool up=rangeplace::Repeats(padUp,(pad&kPadUp)!=0,(prevPad&kPadUp)!=0,now);
+    const bool below=rangeplace::Repeats(padDown,(pad&kPadDown)!=0,(prevPad&kPadDown)!=0,now);
+    if(front)prevPad=pad;
+    if(keyed || (front && (dx!=0.f || dy!=0.f || left)))usingPad=false;
+    else if(fresh&(kPadUp|kPadDown|kPadA)) {
+        if(!usingPad)padFocus=static_cast<int>(localRole);
+        usingPad=true;
+    }
+    if(usingPad) {
+        padFocus=StepFocus(padFocus,below && !up ? 1 : up && !below ? -1 : 0,host);
+        if(fresh&kPadA)target=padFocus;
+    }
+    const bool wantForce=target==kTargetForce && host;
+    if(target>=0 && Cfg().debug)Log("COMBINED_ARMS pointer %.1f %.1f pad=%d target=%d",pointer.x,pointer.y,usingPad,target);
+    bool changed = false;
+    if (target >= 0 && target < static_cast<int>(Role::count) && static_cast<Role>(target) != localRole) {
+        localRole = static_cast<Role>(target);
+        localReady = false;
+        changed = true;
+    }
+    if (target == kTargetReady) {
         localReady = link == DeployLink::solo || !localReady;
         changed = true;
     }
@@ -558,6 +583,7 @@ void ResetCombinedArms() noexcept {
     trackedVehRef = ObjRef{};
     trackedVehMs = 0;
     pointer={};drainClick=false;
+    prevPad=0;usingPad=false;padFocus=0;padUp=padDown={};
     std::memset(prevKeys, 0, sizeof(prevKeys));
     lastTickMs = 0;
     lastBroadcastMs = 0;
@@ -594,6 +620,7 @@ void CombinedArmsTick() noexcept {
         UpsertMember(roster, localPuid, localRole, false);
         // A key still down from the briefing is no choice here.
         for (int i = 0; i < 10; ++i) prevKeys[i] = true;
+        prevPad = 0xFFFF;
         holdsKeys.store(true, std::memory_order_relaxed);
         Log("COMBINED_ARMS mission started: opening pre-deployment tactical minimap");
     }
@@ -652,7 +679,9 @@ void CombinedArmsTick() noexcept {
             lastBroadcastMs = now;
         }
     } else {
-        drainClick=drainClick && ((edf::AsyncKey(VK_LBUTTON)|edf::AsyncKey(VK_RETURN)|edf::AsyncKey(VK_SPACE))&0x8000)!=0;
+        std::uint16_t pad=0;
+        drainClick=drainClick && (((edf::AsyncKey(VK_LBUTTON)|edf::AsyncKey(VK_RETURN)|edf::AsyncKey(VK_SPACE))&0x8000)!=0 ||
+                                  (MapPadButtons(&pad) && (pad&kPadA)!=0));
         holdsKeys.store(drainClick, std::memory_order_relaxed);
     }
 
@@ -673,8 +702,11 @@ void CombinedArmsTick() noexcept {
     snap.active = true;
     snap.forwardField = forwardField;
     snap.wide = wideField;
-    snap.cursorX = pointer.x;
-    snap.cursorY = pointer.y;
+    snap.pad = usingPad;
+    snap.cursorX = usingPad ? -1.0f : pointer.x;
+    snap.cursorY = usingPad ? -1.0f : pointer.y;
+    snap.hot = usingPad ? padFocus : pointer.pressed >= 0 ? (pointer.hot == pointer.pressed ? pointer.hot : -1) : pointer.hot;
+    snap.pressed = usingPad ? ((prevPad & kPadA) != 0 ? padFocus : -1) : pointer.hot == pointer.pressed ? pointer.pressed : -1;
     snap.deployOpen = deployOpen;
     snap.linked = plugin_net::Ready();
     snap.online = Link() != DeployLink::solo;

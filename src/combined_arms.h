@@ -26,8 +26,11 @@ struct CombinedArmsHudSnapshot {
     bool localReady = false;
     combined_arms::Roster roster{};
 
-    // Cursor position in HUD screen space while deployOpen (for hover highlights)
+    // The pointer in HUD screen space while deployOpen (< 0: not drawn, the pad in use), the target lit and the one held
+    // down (combined_arms_logic.h HitTarget, -1 none)
     float cursorX = -1.0f, cursorY = -1.0f;
+    bool pad = false;
+    int hot = -1, pressed = -1;
 
     // In-mission Airfield / FARP rearm & repair indicator
     combined_arms::RearmStatus rearmStatus = combined_arms::RearmStatus::idle;

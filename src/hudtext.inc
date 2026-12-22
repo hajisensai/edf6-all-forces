@@ -900,6 +900,7 @@ HUDTEXT(statsSideTeammate,L"Other players",L"其他玩家",L"其他玩家",L"他
 HUDTEXT(statsSideAlly,L"Other allies",L"其他友军",L"其他友軍",L"その他の味方")
 HUDTEXT(statsSideEnemy,L"Enemy",L"敌人",L"敵人",L"敵")
 HUDTEXT(statsSideWorld,L"Mission / world",L"任务 / 环境",L"任務 / 環境",L"ミッション / 環境")
+HUDTEXT(deployPadHint,L"D-pad: choose   A: confirm",L"十字键 选择   A 确认",L"十字鍵 選擇   A 確認",L"十字キー 選択   A 決定")
 HUDTEXT(statsPadHint,L"LB / RB: tab   D-pad: scroll   Y: scope   B: close",L"LB / RB 切换页签   十字键 翻页   Y 切换范围   B 关闭",
         L"LB / RB 切換頁籤   十字鍵 翻頁   Y 切換範圍   B 關閉",L"LB / RB タブ切替   十字キー スクロール   Y 範囲切替   B 閉じる")
 HUDTEXT(statsGroupMe,L"Me",L"我",L"我",L"自分")
@@ -1423,6 +1424,9 @@ HUDTEXT(mapKeyPack,L"Mission pack",L"换任务包",L"換任務包",L"パック�
 HUDTEXT(mapKeyView,L"Drag / wheel: view the map",L"拖动·滚轮 看地图",L"拖動·滾輪 看地圖",L"ドラッグ・ホイール 地図")
 HUDTEXT(mapKeyBack,L"HQ menu",L"返回总部菜单",L"返回總部選單",L"本部メニューへ")
 HUDTEXT(mapKeyMedal,L"Change medal",L"变换勋章",L"變換勳章",L"勲章切替")
+HUDTEXT(mapKeyButtons,L"Buttons",L"选按钮",L"選按鈕",L"ボタン選択")
+HUDTEXT(mapKeyConfirm,L"Confirm",L"确认",L"確認",L"決定")
+HUDTEXT(mapKeyLayerBack,L"Back",L"返回",L"返回",L"戻る")
 HUDTEXT(mapKeyStack,L"Missions here",L"同点任务",L"同點任務",L"同地点の任務")
 HUDTEXT(mapStackHead,L"%ls: %d missions",L"%ls：%d 个任务",L"%ls：%d 個任務",L"%ls：任務 %d 件")
 HUDTEXT(mapLaunchNone,L"As equipped (no presets: make them in the armory)",L"当前装备（还没有方案：在整备里新建）",L"目前裝備（還沒有方案：在整備裡新建）",L"現在の装備（プリセットなし：整備で作成）")

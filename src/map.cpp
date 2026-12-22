@@ -1185,6 +1185,18 @@ bool MapPadButtons(std::uint16_t* buttons) noexcept {
     *buttons=s.Gamepad.wButtons;
     return true;
 }
+bool MapPadMenuButtons(std::uint16_t* buttons) noexcept {
+    XINPUT_STATE s{};
+    if(!PadState(&s))return false;
+    constexpr SHORT kHalf=16384;
+    unsigned b=s.Gamepad.wButtons;
+    if(s.Gamepad.sThumbLY>kHalf)b|=XINPUT_GAMEPAD_DPAD_UP;
+    if(s.Gamepad.sThumbLY<-kHalf)b|=XINPUT_GAMEPAD_DPAD_DOWN;
+    if(s.Gamepad.sThumbLX<-kHalf)b|=XINPUT_GAMEPAD_DPAD_LEFT;
+    if(s.Gamepad.sThumbLX>kHalf)b|=XINPUT_GAMEPAD_DPAD_RIGHT;
+    *buttons=static_cast<std::uint16_t>(b);
+    return true;
+}
 bool MapPadState(std::uint16_t* buttons,std::uint8_t* leftTrigger,std::uint8_t* rightTrigger) noexcept {
     XINPUT_STATE s{};
     if(!PadState(&s))return false;
