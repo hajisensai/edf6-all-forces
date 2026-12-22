@@ -101,7 +101,7 @@ bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependen
 void JetFrame(unsigned char*) noexcept { if(!testJets)MissingDependency();++jetFrames; }
 void JetPropellers(unsigned char*) noexcept { if(!testJets)MissingDependency(); }
 bool SupportRescueAt(const float*,wchar_t*,std::size_t) noexcept { MissingDependency();return false; }
-PluginBody BodyOf(const void*) noexcept { MissingDependency();return PluginBody{}; }
+PluginBody BodyOf(const void*) noexcept { return PluginBody::none; }   // the input fixture models a stock heli
 bool IsSub(const void*) noexcept { MissingDependency();return false; }
 bool SubDeck(const float*,float*) noexcept { MissingDependency();return false; }
 bool SupportAircraftOwned(const void*) noexcept { return false; }   // no support deployment in this test
@@ -125,9 +125,13 @@ float CeilingY() noexcept { MissingDependency();return 0.0f; }
 float GameStep(ULONGLONG) noexcept { MissingDependency();return 1.0f/60.0f; }
 float ClosureIn(const float*,const float*,float,float,float,float,bool*) noexcept { MissingDependency();return 0.0f; }
 Gpws GpwsOf(float,bool) noexcept { MissingDependency();return Gpws::none; }
-// stores.cpp: the stand-in helicopters carry no stores (HeliMass: x1, their own lift and blend).
+// stores.cpp: the stand-in helicopters carry no external stores.
 int ReadStores(unsigned char*,Store*,int) noexcept { return 0; }
-Burden BurdenOver(float,const Store*,int) noexcept { MissingDependency();return Burden{1.0f,0.0f}; }
+float inputCrewKg=0.0f;
+Burden BurdenOver(float dryKg,const Store*,int,float crewKg) noexcept {
+    return Burden{1.0f+crewKg/dryKg,0.0f};
+}
+float SeatedCrewMass(const unsigned char*) noexcept { return inputCrewKg; }
 }
 
 namespace {
@@ -328,6 +332,12 @@ int main() {
     Put<float>(inputVehicle,0x1620,0.15f);Put<float>(inputVehicle,kYawSmooth,0.005f);
     Put<float>(inputVehicle,kSpeedGain,20.0f);Put<float>(inputVehicle,kBlend,1.0f);Put<float>(inputVehicle,kDamp,0.99f);
     Put<float>(inputVehicle,kRotor,0.424f);
+    const float dryMass=HeliMass(inputVehicle);
+    inputCrewKg=200.0f;
+    Check(dryMass==1.0f && HeliMass(inputVehicle)>dryMass && FlightNow(inputVehicle).blend<1.0f,
+          "two equipped crew make a stock helicopter heavier even without any weapon stores");
+    inputCrewKg=0.0f;
+    Check(HeliMass(inputVehicle)==dryMass,"empty seats restore the clean mass");
     Pilot& pilot=pilots[0];pilot=Pilot{};pilot.ref=ObjRef::Of(inputVehicle);pilot.lastMs=inputTime;
     pilot.aim[2]=1.0f;pilot.hover=0.424f;
     const float pos[3]={0.0f,0.0f,0.0f},forward[3]={0.0f,0.0f,1.0f},right[3]={-1.0f,0.0f,0.0f};

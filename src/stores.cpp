@@ -341,8 +341,44 @@ const JetWeaponRow* JetWeapon(int i) noexcept {
     return i>=0 && i<static_cast<int>(std::size(kJetWeapons)) ? &kJetWeapons[i] : nullptr;
 }
 
-Burden BurdenOver(float cleanKg,const Store* stores,int count) noexcept {
-    float kg=0.0f,drag=0.0f;
+namespace {
+// HumanBase's walk body comes from human_character_control_mass (0x56ADF5..0x56AEEC).
+// Body creation writes the authored kg to hknpWorld's per-body properties (0xE421C7..0xE421D5).
+// Boarding removes the body from simulation (0x57AE3D), so inverse mass on its motion can be zero.
+float SoldierMassKg(const unsigned char* soldier) noexcept {
+    constexpr std::size_t kWalkBody=0x688,kBodyContext=0x100,kContextWorld=0x58,kBodyHandle=0xF0;
+    constexpr std::size_t kWorldWrite=0x18,kWorldBodies=0x38,kWorldBodyCount=0x40,kWorldBodyProperties=0x90;
+    constexpr std::size_t kBodySize=0xB0,kNativeHandle=0x50,kBodyPropertySize=8;
+    constexpr unsigned kWriteVtable=0x18BC740,kBodyIndexMask=0x00FFFFFF;
+    __try {
+        const auto* body=At<const unsigned char*>(soldier,kWalkBody);
+        if(!body)return 0.0f;
+        const auto* context=At<const unsigned char*>(body,kBodyContext);
+        const auto* world=context ? At<const unsigned char*>(context,kContextWorld) : nullptr;
+        if(!world || At<const unsigned char*>(world,kWorldWrite)!=image+kWriteVtable)return 0.0f;
+        const unsigned handle=At<unsigned>(body,kBodyHandle),index=handle&kBodyIndexMask;
+        if(index==kBodyIndexMask || index>=At<unsigned>(world,kWorldBodyCount))return 0.0f;
+        const auto* bodies=At<const unsigned char*>(world,kWorldBodies);
+        const auto* properties=At<const unsigned char*>(world,kWorldBodyProperties);
+        if(!bodies || !properties || At<unsigned>(bodies+index*kBodySize,kNativeHandle)!=handle)return 0.0f;
+        const float kg=At<float>(properties,index*kBodyPropertySize);
+        return std::isfinite(kg) && kg>0.0f ? kg : 0.0f;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {return 0.0f;}
+}
+}  // namespace
+
+float SeatedCrewMass(const unsigned char* vehicle) noexcept {
+    if(!vehicle)return 0.0f;
+    float kg=0.0f;
+    for(unsigned i=0,n=SeatCount(vehicle);i<n;++i) {
+        const auto* seat=SeatAt(const_cast<unsigned char*>(vehicle),i);
+        if(edf::LivingSoldierInSeat(image,seat))kg+=SoldierMassKg(At<const unsigned char*>(seat,kSeatRider));
+    }
+    return kg;
+}
+
+Burden BurdenOver(float cleanKg,const Store* stores,int count,float crewKg) noexcept {
+    float kg=crewKg,drag=0.0f;
     for(int i=0;i<count;++i) {
         if(!stores[i].spec)continue;
         const burden::Load l=burden::HolderLoad(*stores[i].spec,stores[i].rounds,stores[i].ammo);
@@ -351,9 +387,9 @@ Burden BurdenOver(float cleanKg,const Store* stores,int count) noexcept {
     return burden::Ratio(cleanKg,kg,drag);
 }
 
-Burden BurdenOf(float mark,const Store* stores,int count) noexcept {
+Burden BurdenOf(float mark,const Store* stores,int count,float crewKg) noexcept {
     const JetMass* const kind=JetMassOf(mark);
-    return BurdenOver(kind ? kind->mass : 0.0f,stores,count);
+    return BurdenOver(kind ? kind->mass : 0.0f,stores,count,crewKg);
 }
 
 bool InstallStores() noexcept {

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <limits>
 #include <vector>
 #include "../src/plugin_body.h"
 #include "../src/hud.h"
@@ -213,12 +214,54 @@ void CheckCatalogue() {
         }
     }
 }
+
+void CheckSeatedCrewMass() {
+    unsigned char vehicle[0x700]{},seats[2][kSeatStride]{};
+    unsigned char humans[2][0x690]{},controls[2][16]{},bodies[2][0x108]{};
+    unsigned char context[0x60]{},world[0x98]{},native[2][0xB0]{};
+    struct BodyProperties { float kg; unsigned other; } properties[]={{72.5f,0},{126.25f,0}};
+    Put<void*>(vehicle,kSeats,seats);Put<std::uint64_t>(vehicle,kSeatCount,2);
+    Put<void*>(context,0x58,world);Put<const void*>(world,0x18,image+0x18BC740);
+    Put<void*>(world,0x38,native);Put<unsigned>(world,0x40,2);Put<void*>(world,0x90,properties);
+    Check(SeatedCrewMass(vehicle)==0.0f,"empty seats contribute no mass");
+    for(unsigned i=0;i<2;++i) {
+        const unsigned handle=0x02000000u|i;
+        Put<const void*>(humans[i],0,image+(i==0 ? 0x17CDF28 : 0x17CF5B8));
+        Put<float>(humans[i],0x2F8,200.0f);Put<void*>(humans[i],0x688,bodies[i]);
+        Put<void*>(bodies[i],0x100,context);Put<unsigned>(bodies[i],0xF0,handle);
+        Put<unsigned>(native[i],0x50,handle);Put<int>(controls[i],8,1);
+        Put<void*>(seats[i],kSeatRider,humans[i]);Put<void*>(seats[i],kSeatRiderCtrl,controls[i]);
+        if(i==0) {
+            humans[i][kHumanPlayer]=1;Put<void*>(humans[i],kHumanPad,humans[i]);
+            Check(SeatedCrewMass(vehicle)==72.5f,"a player in the driver seat contributes the configured body mass");
+        }
+    }
+    // No live motion is assigned to these bodies: boarded soldiers use the retained per-body properties.
+    Check(SeatedCrewMass(vehicle)==198.75f,"player and NPC masses add while their walking bodies are out of simulation");
+    Put<void*>(seats[0],kSeatRiderCtrl,nullptr);
+    Check(SeatedCrewMass(vehicle)==126.25f,"leaving removes only that rider's mass");
+    const float original=properties[1].kg;
+    properties[1].kg=143.625f;
+    const Burden loaded=BurdenOver(5000.0f,nullptr,0,SeatedCrewMass(vehicle));
+    Check(SeatedCrewMass(vehicle)==143.625f && std::fabs(loaded.mass-1.028725f)<1.0e-6f && loaded.drag==0.0f,
+          "the current native mass feeds the aircraft weight calculation without adding external drag");
+    properties[1].kg=std::numeric_limits<float>::infinity();
+    Check(SeatedCrewMass(vehicle)==0.0f,"an invalid native mass contributes nothing");
+    properties[1].kg=original;Put<unsigned>(native[1],0x50,0x03000001u);
+    Check(SeatedCrewMass(vehicle)==0.0f,"a recycled physics body index cannot contribute a different body's mass");
+    Put<unsigned>(native[1],0x50,0x02000001u);
+    humans[1][kDead]=1;
+    Check(SeatedCrewMass(vehicle)==0.0f,"dead riders do not contribute mass");
+    humans[1][kDead]=0;Put<const void*>(humans[1],0,image+edf::kDummyRiderVtable);
+    Check(SeatedCrewMass(vehicle)==0.0f,"dummy vehicle riders contribute no mass");
+}
 void Run() {
     CheckCatalogue();
     config.enabled=true;config.stockStores=true;config.debug=false;config.playerJetSwitchKey=0;config.freeLookKey=0;config.freeLookButton=0;
     std::vector<unsigned char> module(0x20B2960);image=module.data();
     unsigned char world[0x80]{},physics[0x30]{};void* gravityTable[]={reinterpret_cast<void*>(&Gravity)};
     Put<void*>(image,0x20B2958,world);Put<void*>(world,0x68,physics);Put<void*>(physics,0x20,gravityTable);
+    CheckSeatedCrewMass();
     CheckNativeLifecycle(0x17DADB0,L"WEAPON\\EDF6VC_DRILL_BIT.SGO",false);
     CheckNativeLifecycle(0x17D8B50,L"WEAPON/EDF6VC_KATYUSHA_ROCKETS.SGO",true);
     CheckNativeLifecycle(0x17DEC40,L"WEAPON/EDF6VC_PROTEUS_NATIVE_CANNON.SGO",false);

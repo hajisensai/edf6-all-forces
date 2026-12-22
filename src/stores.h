@@ -94,9 +94,11 @@ bool StoreLands(const Store& s,float reach,float* at,float* sec) noexcept;
 // share over clean (>= 0), their rounds left and the pylons they were loaded on (store_burden.h). A mark without a mass:
 // none.
 struct Burden { float mass,drag; };
-Burden BurdenOf(float mark,const Store* stores,int count) noexcept;
+Burden BurdenOf(float mark,const Store* stores,int count,float crewKg=0.0f) noexcept;
 // The same over a clean mass of `cleanKg` (a stock helicopter's, heli.cpp HeliType::mass).
-Burden BurdenOver(float cleanKg,const Store* stores,int count) noexcept;
+Burden BurdenOver(float cleanKg,const Store* stores,int count,float crewKg=0.0f) noexcept;
+// Sum of the native body masses in kilograms for this vehicle's living seated soldiers.
+float SeatedCrewMass(const unsigned char* vehicle) noexcept;
 // The kind of mark `mark` (pylib/vcobjects.py JET_MASSES: every jet's), or nullptr.
 const JetMass* JetMassOf(float mark) noexcept;
 // The `i`th of the NPC jets' weapon SGOs (stores.inc kJetWeapons): its jet's mark and its path (app:/weapon/...); nullptr
