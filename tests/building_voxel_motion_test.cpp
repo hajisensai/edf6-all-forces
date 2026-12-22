@@ -119,7 +119,7 @@ void RotationBounds() {
 void EccentricSupport() {
     constexpr float yaw=1.19f;
     for(float side : {-1.0f,1.0f}) {
-        Body part=Detach({0,50,0},{3,4,1},{},yaw,17,{side*2.8f,-4,0});
+        Body part=Detach({0,50,0},{3,4,1},{},yaw,{side*2.8f,-4,0});
         const Vec3 towardSupport=Rotate({side,0,0},{0,yaw,0});
         for(int i=0;i<12;++i) {
             int budget=2;
@@ -135,7 +135,7 @@ void EccentricSupport() {
 }
 
 struct Run {
-    Body body=Detach({0,3,0},{0.5f,0.8f,0.4f},{1.1f,-2.0f,0},0.3f,91);
+    Body body=Detach({0,3,0},{0.5f,0.8f,0.4f},{1.1f,-2.0f,0},0.3f);
     float strongest=0;
     int steps=0;
 };
@@ -164,7 +164,7 @@ void FrameRates() {
 }
 
 void Landing() {
-    Body body=Detach({0,8,0},{0.6f,1.8f,0.9f},{1.5f,0,0},0.4f,37,{0.5f,-1.8f,0});
+    Body body=Detach({0,8,0},{0.6f,1.8f,0.9f},{1.5f,0,0},0.4f,{0.5f,-1.8f,0});
     float strongest=0;
     for(int frame=0;frame<1800 && !body.sleeping;++frame) {
         int budget=2;
@@ -185,7 +185,7 @@ void Landing() {
 
 void SideWall() {
     constexpr float wall=2.0f;
-    Body body=Detach({0,8,0},{0.2f,0.5f,1.0f},{180,0,0},1.5707963f,4);
+    Body body=Detach({0,8,0},{0.2f,0.5f,1.0f},{180,0,0},1.5707963f);
     body.spin={};
     auto wallSweep=[wall](const Query& q,Contact& hit) {
         const float free=wall-q.from.x-q.Half().x;
@@ -214,11 +214,11 @@ void SideWall() {
 // The mass of a storey with a heavy slab sits far below the middle of its bounds. The box must still be the
 // real bounds: a box centred on the mass would reach below the true bottom and float the part above the floor.
 void LowMassCentre() {
-    Body fall=Detach({0,6,0},{1,2,1},{},0.2f,91,{},{0,1.5f,0});
+    Body fall=Detach({0,6,0},{1,2,1},{},0.2f,{},{0,1.5f,0});
     Settle(fall,Floor);
     Check(fall.sleeping && Near(Bottom(fall),0,0.01f),"a group whose mass sits low lands with its real bottom on the floor");
 
-    Body standing=Detach({0,0.5f,0},{1,2,1},{},0,5,{},{0,1.5f,0});
+    Body standing=Detach({0,0.5f,0},{1,2,1},{},0,{},{0,1.5f,0});
     standing.spin={};
     Check(Near(Bottom(standing),0),"the test group starts with its real bottom on the floor");
     for(int frame=0;frame<60;++frame) {
@@ -229,7 +229,7 @@ void LowMassCentre() {
     Check(standing.sleeping,"a group released on the ground settles where it is");
 
     // A wall it was joined to overlaps its bounds by 0.2 m. That joint must not shove the group sideways.
-    Body joined=Detach({0,0.5f,0},{1,2,1},{},0,5,{},{0,1.5f,0});
+    Body joined=Detach({0,0.5f,0},{1,2,1},{},0,{},{0,1.5f,0});
     joined.spin={};
     auto room=[](const Query& q,Contact& out) {
         Contact c{};
@@ -259,13 +259,13 @@ void YawedColumn() {
         bool found=Floor(q,out);
         return Earliest(found,out,SweepBox({0,2,0},{0.5f,2,0.5f},q,c,yaw,{}),c,4);
     };
-    Body plate=Detach({0,8,0},{0.45f,0.2f,0.45f},{},yaw,3);
+    Body plate=Detach({0,8,0},{0.45f,0.2f,0.45f},{},yaw);
     plate.spin={};
     Settle(plate,world);
     Check(plate.sleeping && Near(Bottom(plate),4,0.05f) && plate.restingOn==4,
           "a plate of a 45 degree building lands on the column top");
     // Clear of the column itself, but inside the column's world box inflated by the yaw.
-    Body beside=Detach(Rotate({0.85f,8,0},{0,yaw,0}),{0.3f,0.2f,0.3f},{},yaw,3);
+    Body beside=Detach(Rotate({0.85f,8,0},{0,yaw,0}),{0.3f,0.2f,0.3f},{},yaw);
     beside.spin={};
     Settle(beside,world);
     Check(beside.sleeping && Near(Bottom(beside),0,0.01f),"a plate beside the column falls past it to the floor");
@@ -274,9 +274,9 @@ void YawedColumn() {
 // A rests on B, C rests on A. When B goes, both wake and A reaches the floor promptly.
 void RestingWake() {
     bool columnStands=true;
-    Body a=Detach({0,4,0},{0.5f,0.5f,0.5f},{},0,11),c=Detach({0,7,0},{0.3f,0.3f,0.3f},{},0,12);
+    Body a=Detach({0,4,0},{0.5f,0.5f,0.5f},{},0),c=Detach({0,7,0},{0.3f,0.3f,0.3f},{},0);
     a.spin={};c.spin={};
-    Body ground=Detach({5,0.5f,0},{0.5f,0.5f,0.5f},{},0,13);
+    Body ground=Detach({5,0.5f,0},{0.5f,0.5f,0.5f},{},0);
     ground.sleeping=true;
     auto sweepA=[&](const Query& q,Contact& out) {
         Contact hit{};
@@ -316,7 +316,7 @@ void RestingWake() {
 // A slab that comes down on one edge does not stay balanced on it: it turns about that edge until a face lies flat,
 // at its own yaw (nothing snaps it to the building's axes). Leaning on a wall it stays leaning.
 void SlantedRest() {
-    Body slab=Detach({0,1.2f,0},{1.5f,0.1f,0.8f},{},0.3f,21);
+    Body slab=Detach({0,1.2f,0},{1.5f,0.1f,0.8f},{},0.3f);
     slab.spin={};slab.angles.z=0.5f;
     const Vec3 lowEdge=BoxCentre(slab)+Rotate({-1.5f,-0.1f,0},slab.angles);
     Settle(slab,Floor);
@@ -327,7 +327,7 @@ void SlantedRest() {
     Check(std::fabs(edgeNow.x-lowEdge.x)<0.3f && std::fabs(edgeNow.z-lowEdge.z)<0.3f,
           "the slab turns about the edge it landed on, not about its middle");
 
-    Body leaning=Detach({0.1f,1.2f,0},{1.5f,0.1f,0.8f},{0.5f,0,0},0,22);
+    Body leaning=Detach({0.1f,1.2f,0},{1.5f,0.1f,0.8f},{0.5f,0,0},0);
     leaning.spin={};leaning.angles.z=0.5f;
     auto room=[](const Query& q,Contact& out) {
         Contact c{};
@@ -360,8 +360,8 @@ void HangingStorey() {
         }
         return found;
     };
-    Body top=Detach(place+Rotate(mass,{0,yaw,0}),(hi-lo)*0.5f,{},yaw,13+4,{},(hi+lo)*0.5f-mass);
-    Check(Near(top.spin.x,0.8f,0.01f),"the test group tumbles as the live one did");
+    Body top=Detach(place+Rotate(mass,{0,yaw,0}),(hi-lo)*0.5f,{},yaw,{},(hi+lo)*0.5f-mass);
+    top.spin={0.8f,0.05f,0};   // as the live one tumbled (a look of the time: nothing turns a centred group now)
     Settle(top,world);
     const Axes m=Orientation(top.angles);
     Check(top.sleeping && top.restingOn==2 && std::fabs(m.y.y)>0.999f,
@@ -376,12 +376,12 @@ void OverTheRim() {
         bool found=Floor(q,out);
         return Earliest(found,out,SweepBox({0,1,0},{2,1,2},q,c),c,6);
     };
-    Body slab=Detach({2.6f,2.5f,0},{1.5f,0.2f,1},{},0,5);
+    Body slab=Detach({2.6f,2.5f,0},{1.5f,0.2f,1},{},0);
     slab.spin={};
     Settle(slab,world);
     Check(slab.sleeping && Near(Bottom(slab),0,0.05f),"a slab hanging over a ledge tips off it to the floor");
     Check(!(slab.restingOn==6 && slab.centre.y>2.f),"it is not left lying on the ledge with its weight over nothing");
-    Body held=Detach({1.f,2.5f,0},{1.5f,0.2f,1},{},0,5);
+    Body held=Detach({1.f,2.5f,0},{1.5f,0.2f,1},{},0);
     held.spin={};
     Settle(held,world);
     Check(held.sleeping && Near(Bottom(held),2,0.01f) && held.restingOn==6 && Near(held.centre.x,1.f,0.01f),
@@ -482,7 +482,7 @@ void VisualContacts() {
 }
 
 void Budget() {
-    Body a=Detach({0,20,0},{1,1,1},{},0,1),b=a;
+    Body a=Detach({0,20,0},{1,1,1},{},0),b=a;
     int calls=0,budget=2;
     auto air=[&](const Query&,Contact&){++calls;return false;};
     const auto first=Step(a,1000,budget,air);
@@ -497,7 +497,7 @@ void Budget() {
 // the round robin reaches everyone within a few frames, and distant pieces cover two intervals per step.
 void FrameBudget() {
     constexpr std::size_t count=200;
-    std::vector<Body> crowd(count,Detach({0,500,0},{1,1,1},{},0,1));
+    std::vector<Body> crowd(count,Detach({0,500,0},{1,1,1},{},0));
     std::vector<float> distance2(count,25.f);
     for(std::size_t k=0;k<count;k+=4)distance2[k]=kFarDistance*kFarDistance*4;
     std::vector<int> stepped(count);
