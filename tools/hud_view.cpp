@@ -62,6 +62,9 @@
 #include "../src/qmark.h"
 #include "../src/infantryscope.h"
 
+// The shared disc's source (disc_source.cpp, not linked here): a long name of an app.
+void disc_source::Name(wchar_t (&out)[kNameChars]) noexcept { wcscpy_s(out,L"Media Player Classic - Home Cinema x64"); }
+
 namespace crew {
 namespace combined_arms { void PublishHudGeometry(float, float, float) noexcept {} }
 bool CombinedArmsHudState(CombinedArmsHudSnapshot*) noexcept { return false; }
@@ -1911,6 +1914,10 @@ int FixedFireScenes(const std::wstring& dir,const float* ground) {
     for(int i=0;i<2;++i){auto& a=sceneStock.arm[i];a.aimed=a.physicalOnly=a.coFired=true;a.bore[2]=1;a.paths=1;
         a.path[0]={{ground[0]+(i ? 6.f : -6.f),ground[1],ground[2]+450.f},450,3,true};}
     strcpy_s(sceneStock.kind,"Twin artillery");Scene(dir,L"fixed_artillery_two_impacts_mock",ground);
+    // The shared disc worn, then on air: its strip above the heading tape names the app.
+    disc::equipped.store(disc::Item::CD);Scene(dir,L"stock_shared_disc",ground);
+    disc::onAir.store(true);Scene(dir,L"stock_shared_disc_on_air",ground);
+    disc::onAir.store(false);disc::equipped.store(disc::Item::None);
     sceneStock.arm[1].path[0].hit=false;sceneStock.arm[1].path[0].at[1]+=12;
     Scene(dir,L"fixed_artillery_one_miss_mock",ground);
     sceneStock.arms=1;strcpy_s(sceneStock.kind,"Fixed gun");strcpy_s(sceneStock.arm[0].label,"MG");

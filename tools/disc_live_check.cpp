@@ -2,9 +2,12 @@
 //   disc_live_check                  the check. It plays the game's part (its process id is the one never shared).
 //   disc_live_check tone HZ SECONDS  a quiet tone player in its own process: the source.
 //   disc_live_check host HZ SECONDS  a silent process that starts a `tone` under it (an app that sounds from a helper).
+//   disc_live_check radio HZ SECONDS  a listener: a tone encoded, sent at a game's uneven frames with one packet in 25
+//                                    lost, played by disc_output.cpp. The check listens to it as it does to any app.
 //   disc_live_check launch HZ SECONDS  starts a `host` and ends: its exit code is the host's process id.
 // The players run from a copy of the exe, as an app is found by its file. 0 passed, 1 failed, 77 no audio output.
 #include "../src/disc_capture.h"
+#include "../src/disc_output.h"
 #include "../src/disc_source.h"
 #include <audioclient.h>
 #include <mmdeviceapi.h>
@@ -60,6 +63,27 @@ HRESULT Play(double hz,const std::atomic<bool>& stop,ULONGLONG until) {
     return hr;
 }
 
+int Radio(double hz,ULONGLONG until) {
+    disc_codec::Encoder encoder;
+    if(FAILED(encoder.Open()))return 1;
+    unsigned random=1;
+    unsigned short seq=0;
+    long long at=0;
+    const ULONGLONG began=GetTickCount64();
+    while(GetTickCount64()<until) {
+        // What the sender's clock has captured by now, all of it at once: 5..45 ms a game frame.
+        while(at*1000/disc_codec::kRate<static_cast<long long>(GetTickCount64()-began)) {
+            disc_codec::Pcm pcm;
+            for(int i=0;i<disc_codec::kSamples;++i,++at)pcm[i*2]=pcm[i*2+1]=static_cast<short>(32767*kLevel*2*std::sin(2*kPi*hz*at/48000));
+            encoder.Put(pcm);
+            for(disc_codec::Packet p;encoder.Take(&p)==S_OK;++seq)if(seq%25!=24)disc_output::Submit(3,seq,p.data,p.size,0.5f);
+        }
+        random=random*1103515245u+12345u;
+        Sleep(5+(random>>16)%41);
+    }
+    return 0;
+}
+
 PROCESS_INFORMATION Run(const std::wstring& exe,const wchar_t* mode,int hz,int seconds) {
     wchar_t line[1200];
     swprintf_s(line,L"\"%ls\" %ls %d %d",exe.c_str(),mode,hz,seconds);
@@ -72,9 +96,9 @@ PROCESS_INFORMATION Run(const std::wstring& exe,const wchar_t* mode,int hz,int s
 // The player, not under this process: what the game started is never a source. Another process starts it and is gone;
 // its exit code is the player's id.
 struct App { DWORD pid=0; HANDLE process=nullptr; };
-App Launch(const std::wstring& exe,int hz,int seconds) {
+App Launch(const std::wstring& exe,int hz,int seconds,const wchar_t* how=L"launch") {
     App app;
-    PROCESS_INFORMATION p=Run(exe,L"launch",hz,seconds);
+    PROCESS_INFORMATION p=Run(exe,how,hz,seconds);
     if(!p.hProcess)return app;
     WaitForSingleObject(p.hProcess,10000);
     GetExitCodeProcess(p.hProcess,&app.pid);
@@ -141,6 +165,8 @@ int wmain(int argc,wchar_t** argv) {
         const int hz=_wtoi(argv[2]),seconds=_wtoi(argv[3]);
         const std::atomic<bool> never{false};
         if(!std::wcscmp(argv[1],L"tone"))return FAILED(Play(hz,never,GetTickCount64()+seconds*1000ull));
+        if(!std::wcscmp(argv[1],L"radio"))return Radio(hz,GetTickCount64()+seconds*1000ull);
+        if(!std::wcscmp(argv[1],L"launchradio"))return static_cast<int>(Run(self,L"radio",hz,seconds).dwProcessId);
         if(!std::wcscmp(argv[1],L"launch"))return static_cast<int>(Run(self,L"host",hz,seconds).dwProcessId);
         // The helper ends with its host, as an app's does.
         const HANDLE job=CreateJobObjectW(nullptr,nullptr);
@@ -205,6 +231,23 @@ int wmain(int argc,wchar_t** argv) {
     tone=Level(h,1500);
     std::printf("restarted as another process (%d): %d packets, 1500 Hz %.5f, 1000 Hz %.6f\n",app.pid!=before,h.packets,tone,Level(h,1000));
     Check(h.packets>120 && tone>kLevel*0.5,"the restarted app is captured without picking it again");
+
+    // The other end: what a listener's machine plays.
+    End(app);
+    app=Launch(player,2000,600,L"launchradio");
+    Listen(decoder,2500);
+    Listen(decoder,10000,1);
+    Listen(decoder,1000);
+    h=Listen(decoder,5000);
+    double least=1;
+    for(std::size_t i=8*2048;i+2048<=h.pcm.size();i+=2048) {   // 21 ms at a time
+        Heard part;
+        part.pcm.assign(h.pcm.begin()+static_cast<std::ptrdiff_t>(i),h.pcm.begin()+static_cast<std::ptrdiff_t>(i+2048));
+        least=std::fmin(least,Level(part,2000));
+    }
+    std::printf("playback heard as an app: %d packets, 2000 Hz %.5f, the quietest 21 ms %.5f\n",h.packets,Level(h,2000),least);
+    Check(h.packets>200 && Level(h,2000)>kLevel*0.5,"a listener hears it");
+    Check(least>kLevel*0.25,"without holes, one packet in 25 lost and uneven frames");
 
     disc_source::Clear();
     disc_capture::Enable(false);

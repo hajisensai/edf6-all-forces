@@ -2298,6 +2298,20 @@
     "tools/terrain_check.py"
    ]
   },
+  "disc_codec": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "disc_source": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "dmgnum_check": {
    "labels": [
     "plugin-core",
@@ -6231,6 +6245,14 @@
   },
   "log_test": {
    "labels": [
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "look_source": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
     "plugin-native"
    ],
    "scripts": []
