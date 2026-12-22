@@ -6,7 +6,10 @@ import ast
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -115,6 +118,23 @@ class SceneTests(unittest.TestCase):
                     reach = np.hypot(corners[:, 0], corners[:, 2]).max()
                     gap = min(math.hypot(a-pl.pos[0], b-pl.pos[2]) for a, b in body) - reach
                     self.assertGreater(gap, 0., f'{name}: {pl.node}')
+
+
+    def test_geometry_does_not_depend_on_the_cpu(self):
+        """The installed files' hashes are part of the definition a room compares, and each member builds its own:
+        OpenBLAS picks its kernel (and its rounding) by the CPU."""
+        code = ('import hashlib, sys, make_tide_reef as r\n'
+                'h = hashlib.sha256()\n'
+                'for m in r.scene(sys.argv[1]).models.values():\n'
+                '    for a in (m.collision, *(x for p in m.parts for x in (p.pos, p.nrm))): h.update(a.tobytes())\n'
+                'print(h.hexdigest())')
+        digests = set()
+        for core in ('Nehalem', 'Haswell'):
+            env = {**os.environ, 'PYTHONPATH': os.pathsep.join(p for p in sys.path if p), 'OPENBLAS_CORETYPE': core,
+                   'PYTHONIOENCODING': 'utf-8'}
+            run = subprocess.run([sys.executable, '-c', code, str(MODELS)], env=env, capture_output=True, encoding='utf-8', check=True)
+            digests.add(run.stdout.split()[-1])
+        self.assertEqual(len(digests), 1)
 
 
 class InventoryTests(unittest.TestCase):
