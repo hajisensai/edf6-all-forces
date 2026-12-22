@@ -3125,7 +3125,9 @@ float SeatAxis(const unsigned char* seat,std::size_t at) noexcept {
 // The mouse-aim flight's frame (see the top): the aim moved, the attitude wanted, the attitude controller, the input block.
 void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos,const float* fwd,const float* right,bool grounded,
             float clear,float dt,ULONGLONG ms) noexcept {
-    const float ly=SeatAxis(seat,kSeatLY),ry=SeatAxis(seat,kSeatRY),side=SeatAxis(seat,kSeatLX);
+    const float ly=SeatAxis(seat,kSeatLY),ry=SeatAxis(seat,kSeatRY);
+    // The stock seat negates LX to get movement along heading row 0. The model uses that same axis.
+    const float side=-SeatAxis(seat,kSeatLX);
     // W/S are cyclic pitch. Only Space and the brake key change collective/height.
     const float fore=Clamp(-ly,-1.0f,1.0f);
     const float vert=Clamp((At<float>(seat,kSeatAscend)>0.5f ? 1.0f : 0.0f)-

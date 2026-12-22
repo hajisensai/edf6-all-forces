@@ -476,6 +476,19 @@ int main() {
     PlayerAttitudeHook(inputVehicle+kHeadRight,inputVehicle,movement,&contact);
     Check(pilot.aim[1]>0.0f && recordedInput[2]>0.0f && pilot.hold.speed>0.0f && movement[2]>0.0f,
           "W lowers the nose and flies forward even when mouse aims up");
+    Put<float>(inputSeat,kSeatLY,0.0f);Put<float>(inputSeat,kSeatRY,0.0f);
+    pitchAim(0.0f);
+    for(const float rawLX : {-1.0f,1.0f}) {
+        Put<float>(inputSeat,kSeatLX,rawLX);
+        pilot.tilt={};
+        for(int frame=0;frame<20;++frame)
+            AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
+        PlayerAttitudeHook(inputVehicle+kHeadRight,inputVehicle,movement,&contact);
+        Check(movement[0]*rawLX<0.0f && recordedInput[0]*rawLX<0.0f,
+              "A and D translate and bank along the same axis as the stock seat mapping");
+    }
+    Put<float>(inputSeat,kSeatLX,0.0f);
+    Put<float>(inputSeat,kSeatLY,-1.0f);
     // A coordinated turn: flying forward with the nose turning toward row 0 (a slide's way), the roll the attitude gets is
     // the bank into the turn (the model's disk, heli_wt.h Wanted); the movement's lateral stays the velocity law's.
     Put<float>(inputSeat,kSeatRY,0.0f);
