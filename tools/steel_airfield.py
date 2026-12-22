@@ -1,4 +1,4 @@
-"""Steel Tide's forward air station. EDF metres, north is +Z.
+"""Steel Tide's rear air station. EDF metres, north is +Z.
 The surface mesh is also the source for Havok and both navigation grids.
 Markings are paint, never collision triangles or destructible building parts.
 """
@@ -268,6 +268,9 @@ def edge_profiles(mad):
     return seams.Field(np.concatenate(edges))
 
 
+OUTER = 'st36_outer'
+
+
 def outer_ground(mesh, edge):
     """One low-poly annulus, with identical triangles in the render and collision."""
     import seams
@@ -341,7 +344,7 @@ def overlay(scene, maps, plain, wide=False):
         field.placements.append(SimpleNamespace(model=name, pos=(x, HEIGHT, placed_z), node=name, yaw=0.0))
     if wide:
         for name, fn, origin in [('st36_forward', forward_runway, (320, 0, -3000)),
-                                 ('st36_outer', lambda m: outer_ground(m, edge_profiles(scene[f'MAP/{plain}.MAD'])), (0, 0, 0))]:
+                                 (OUTER, lambda m: outer_ground(m, edge_profiles(scene[f'MAP/{plain}.MAD'])), (0, 0, 0))]:
             mesh = Mesh()
             fn(mesh)
             field.models[name] = mesh.finish(name, origin)

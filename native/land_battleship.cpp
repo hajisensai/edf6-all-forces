@@ -11,7 +11,9 @@
 #include "../src/map_floor.h"
 #include "landship_flight.h"
 #include "landship_ground.h"
+#include "landship_deck.h"
 #include "edf/aimlink.h"
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -36,11 +38,13 @@ bool LandShip(unsigned char* owner) noexcept {
         reinterpret_cast<KeyFn>(image+kFindKey)(owner+0xA0,L"edf6vc_land_battleship");
 }
 
+void RegisterPort(unsigned char* owner,unsigned char* part);
 bool __fastcall AssignBattery(unsigned char* part,int team,bool registered) {
     // EDF has a strong reference to this part and is updating its parent here.
     auto* parent=edf::At<unsigned char*>(part,kPartOwner);
     if(LandShip(parent) && edf::At<int>(parent,edf::kTeam)==kFriendly) {
         team=kFriendly;
+        RegisterPort(parent,part);
     }
     return reinterpret_cast<SetTeamFn>(image+kSetTeam)(part,team,registered);
 }
@@ -102,6 +106,23 @@ void GroundHull(unsigned char* physics,const unsigned char* world,float* m) noex
     m[13]=(sumY-pitch*sumZ)/count;
 }
 
+// Cache only successful fixed-terrain queries. Keep the fitted transforms
+// live during braking and suspension movement. Each contact has its own
+// world-space key so a pivot turn invalidates the outer samples first.
+struct FloorSample {
+    float x{},z{},y{};
+    bool valid{};
+    bool Read(unsigned char* physics,const unsigned char* world,float wx,float top,float wz,float& h) noexcept {
+        if(valid && std::abs(wx-x)<.12f && std::abs(wz-z)<.12f && std::abs(top-y)<8.f) {
+            h=y;
+            return true;
+        }
+        valid=Ground(physics,world,wx,top,wz,h);
+        if(valid){x=wx;z=wz;y=h;}
+        return valid;
+    }
+};
+
 // Each axle carries two linked shoes. Fit its own tangent, then raise that
 // plane to its upper support point so it cannot cut through a change of grade.
 bool AxleOrigin(const float* parent,float along,float* pose,float& c,float& s) noexcept {
@@ -115,7 +136,7 @@ bool AxleOrigin(const float* parent,float along,float* pose,float& c,float& s) n
 }
 
 void FitAxle(unsigned char* physics,const unsigned char* world,const float* parent,
-             unsigned char* record,float along,const landship::terrain::Sample* samples) noexcept {
+             unsigned char* record,float along,const landship::terrain::Sample* samples,FloorSample* cache) noexcept {
     float pose[16]{},c,s;
     if(!AxleOrigin(parent,along,pose,c,s))return;
     struct Contact { float x,z,y; };
@@ -126,10 +147,12 @@ void FitAxle(unsigned char* physics,const unsigned char* world,const float* pare
         const float z=4.375f*i;
         for(float x:{-10.7f,-2.72f,2.72f,10.7f}) {
             float y;
+            const float wx=pose[12]+c*x+s*z,wz=pose[14]-s*x+c*z;
             if(samples) {
                 if(!samples[count].hit)return;
                 y=samples[count].height;
-            } else if(!Ground(physics,world,pose[12]+c*x+s*z,pose[13],pose[14]-s*x+c*z,y))return;
+            } else if(cache ? !cache[count].Read(physics,world,wx,pose[13],wz,y)
+                            : !Ground(physics,world,wx,pose[13],wz,y))return;
             contacts[count++]={x,z,y};
             xx+=x*x;zz+=z*z;xy+=x*y;zy+=z*y;
         }
@@ -165,7 +188,14 @@ struct Drop {
     unsigned last{};
     float base[16]{};
     int bones[47]{};
-    int lids[12]{};
+    int lids[12]{},cells[32]{},pads[4][8]{},axles[4]{};
+    landship::Deck rack{};
+    unsigned char* dispatch[8]{};
+    float deckWorld[16]{};
+    bool open{};
+    FloorSample terrain[4][36]{};
+    float travel{},previousX{},previousZ{};
+    bool rolling{};
     int lifts[6]{};
     float deck[6][16]{};
     bool released[6]{};
@@ -177,6 +207,56 @@ struct Drop {
 // One animation clock and one set of cached bone indices per live hull. Never
 // follow an old owner pointer: tick and owner are only identity information.
 Drop fleet[3]{};
+std::atomic<unsigned> dispatchCount{},launchCount{},blockedCount{};
+void RegisterPort(unsigned char* owner,unsigned char* part) {
+    for(auto& d:fleet)if(d.owner==owner) {
+        for(auto* slot:d.dispatch)if(slot==part)return;
+        if(!reinterpret_cast<KeyFn>(image+kFindKey)(part+0xA0,L"edf6vc_deck_dispatch"))return;
+        for(auto& slot:d.dispatch)if(!slot) {
+            slot=part;
+            ++dispatchCount;
+            return;
+        }
+    }
+}
+
+// A native dispatcher still owns targeting and all projectile creation.
+// Only adjust the copy of this shot's world transform. The eight native
+// controllers share no ammo timers: the actual 247 deck cells own them.
+// The native update at 0x6CFC60 also runs while charging. Hook its
+// actual emission only, after both the delay and native multiplayer gate.
+constexpr std::size_t kEmit=0x6D05C0,kEmitCalls[]={0x6CFE2A};
+using EmitFn=void(__fastcall*)(unsigned char*,const float*,std::uint64_t*);
+void __fastcall Emit(unsigned char* source,const float* pose,std::uint64_t* seed) {
+    const auto original=reinterpret_cast<EmitFn>(image+kEmit);
+    for(auto& d:fleet)if(d.owner)for(auto* slot:d.dispatch) {
+        if(!slot || source!=slot+0xF70 || edf::At<const void*>(source,0x10)!=slot)continue;
+        if(edf::At<unsigned char*>(slot,kPartOwner)!=d.owner || !edf::Readable(d.owner,0xA8) ||
+           !LandShip(d.owner))continue;
+        const auto physics=edf::At<unsigned char*>(image,kPhysics);
+        const bool ready=physics && d.open && edf::At<unsigned>(physics,0xCE0)-d.last<=2u;
+        const int id=ready ? d.rack.Take(d.last) : -1;
+        if(id<0) {
+            // A refused dispatch must still end the one-shot action. The
+            // native completion test compares sent (+34) and wanted (+3c).
+            // Otherwise it resubmits a dry battery on every simulation tick.
+            edf::Put<int>(source,0x34,edf::At<int>(source,0x3C));
+            ++blockedCount;
+            return;
+        }
+        const auto& cell=landship::ports[id];
+        alignas(16) float m[16];
+        std::memcpy(m,pose,sizeof(m));
+        for(int a=0;a<3;++a)
+            m[12+a]=d.deckWorld[12+a]+d.deckWorld[a]*cell.x+
+                    d.deckWorld[4+a]*(landship::deckY(cell.row)+.12f)+d.deckWorld[8+a]*landship::deckZ(cell.row);
+        ++launchCount;
+        original(source,m,seed);
+        return;
+    }
+    original(source,pose,seed);
+}
+
 Drop& HullDrop(unsigned char* owner,unsigned tick) noexcept {
     Drop* oldest=&fleet[0];
     for(auto& state:fleet) {
@@ -242,6 +322,18 @@ void Hangar(Drop& drop,unsigned char* records,float t) {
     const auto parent=edf::At<std::uint32_t>(records+drop.lifts[0]*kStride,0x10);
     if(parent>=static_cast<unsigned>(drop.lifts[0]))return;
     const auto* hull=reinterpret_cast<const float*>(records+parent*kStride+kWorld);
+    std::memcpy(drop.deckWorld,hull,sizeof(drop.deckWorld));
+    drop.open=t>=landship::touchdown;
+    for(int i=0;i<32;++i) {
+        if(drop.cells[i]<0){drop.open=false;continue;}
+        const float sign=i%2==0?1.f:-1.f;
+        const float fraction=landship::cellOpen(t,i%8);
+        if(fraction<.999f)drop.open=false;
+        const float angle=sign*fraction*1.5707963f;
+        const float c=std::cos(angle),s=std::sin(angle);
+        const float hinge[]={1,0,0,0,0,c,s,0,0,-s,c,0,0,landship::deckY(i),landship::deckZ(i)+sign*.358f,1};
+        TransformBone(records,drop.cells[i],hull,hinge);
+    }
     constexpr float centres[]={3.67f,-2.49f,-8.64f};
     constexpr float lidZ[]={5.203f,2.123f,-.947f,-4.027f,-7.107f,-10.167f};
     constexpr float bodyPivot=152.965f;
@@ -302,9 +394,26 @@ void Visuals(Drop& drop,void* skeleton,unsigned char* records,std::size_t count,
             const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&name);
             drop.lifts[j]=(n>=0 && static_cast<std::size_t>(n)<count)?n:-1;
         }
+        const auto lookup=[&](const std::wstring& name) {
+            const int n=reinterpret_cast<Index>(image+kBoneIndex)(skeleton,&name);
+            return n>=0 && static_cast<std::size_t>(n)<count ? n : -1;
+        };
+        for(int i=0;i<32;++i)drop.cells[i]=lookup(L"ls_row_"+std::to_wstring(i));
+        for(int i=0;i<4;++i) {
+            const auto axle=L"ls_axle_"+std::to_wstring(i+1);
+            drop.axles[i]=lookup(axle);
+            for(int j=0;j<8;++j)drop.pads[i][j]=lookup(axle+L"_pad"+std::to_wstring(j));
+        }
         drop.records=records;
     }
     Hangar(drop,records,t);
+    if(t<landship::touchdown-.15f) {
+        for(int i=0;i<4;++i)if(drop.axles[i]>=0)for(int j=0;j<8;++j) {
+            const auto p=landship::pad(0.f,j);
+            const float local[]={1,0,0,0,0,p.c,p.s,0,0,-p.s,p.c,0,0,p.y,p.z,1};
+            TransformBone(records,drop.pads[i][j],reinterpret_cast<float*>(records+drop.axles[i]*kStride+kWorld),local);
+        }
+    }
     for(int i=0;i<47;++i) {
         float local[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         const float* base=m;
@@ -386,7 +495,7 @@ void PlaceHullImpl(unsigned char* skeleton,float* m,bool live) {
             if(norm>.001f)SetSlope(drop.base,m[10]/norm,m[8]/norm,0.f,0.f);
         }
         drop.last=tick;
-        t=static_cast<float>(tick-drop.first)/60.f;
+        t=static_cast<float>(tick-drop.first)/60.f-landship::approach;
         flight=landship::sample(t);
         if(t<=landship::touchdown+.05f) {
             std::memcpy(m,drop.base,sizeof(drop.base));
@@ -426,10 +535,18 @@ void PlaceHullImpl(unsigned char* skeleton,float* m,bool live) {
     const auto index=reinterpret_cast<IndexFn>(image+kBoneIndex);
     static const std::wstring names[]={L"ls_axle_1",L"ls_axle_2",L"ls_axle_3",L"ls_axle_4"};
     constexpr float centres[]={-159.616f,-85.016f,28.624f,101.214f};
+    if(current) {
+        if(current->rolling) {
+            const float ds=(m[12]-current->previousX)*m[8]+(m[14]-current->previousZ)*m[10];
+            current->travel=std::fmod(current->travel+ds,landship::beltLength);
+        }
+        current->rolling=true;
+        current->previousX=m[12];current->previousZ=m[14];
+    }
     namespace terrain=landship::terrain;
     unsigned axles[terrain::kAxles]{},parents[terrain::kAxles]{};
     for(unsigned i=0;i<terrain::kAxles;++i) {
-        axles[i]=static_cast<unsigned>(index(skeleton,&names[i]));
+        axles[i]=static_cast<unsigned>(current ? current->axles[i] : index(skeleton,&names[i]));
         if(axles[i]<count)parents[i]=edf::At<unsigned>(records+axles[i]*kStride,0x10);
     }
     const auto parentOf=[&](unsigned i) {return reinterpret_cast<const float*>(records+parents[i]*kStride+kWorld);};
@@ -450,7 +567,13 @@ void PlaceHullImpl(unsigned char* skeleton,float* m,bool live) {
     for(unsigned i=0;i<terrain::kAxles;++i) {
         if(axles[i]>=count || parents[i]>=axles[i])continue;
         FitAxle(physics,world,parentOf(i),records+axles[i]*kStride,centres[i],
-                batched ? samples+i*terrain::kPerAxle : nullptr);
+                batched ? samples+i*terrain::kPerAxle : nullptr,current ? current->terrain[i] : nullptr);
+        if(current)for(int j=0;j<8;++j) {
+            const auto p=landship::pad(current->travel,j);
+            const float local[]={1,0,0,0,0,p.c,p.s,0,0,-p.s,p.c,0,0,p.y,p.z,1};
+            TransformBone(records,current->pads[i][j],
+                          reinterpret_cast<const float*>(records+axles[i]*kStride+kWorld),local);
+        }
     }
 }
 void __fastcall PlaceHull(unsigned char* skeleton,float* m) {PlaceHullImpl(skeleton,m,false);}
@@ -461,11 +584,32 @@ void __fastcall BeginHull(unsigned char* skeleton,float* m) {
 }
 } // namespace
 
+// Called from the same simulation thread as the hull updates. Only copy
+// fresh transforms, indexed by landing lane even when a hull was destroyed.
+extern "C" __declspec(dllexport) void EDF6LandedFleetV1(float* out) {
+    const auto physics=edf::At<unsigned char*>(image,kPhysics);
+    if(!physics)return;
+    const unsigned tick=edf::At<unsigned>(physics,0xCE0);
+    for(const auto& d:fleet) {
+        if(!d.owner || !d.rolling || tick-d.last>2u)continue;
+        const float* m=d.deckWorld;
+        const float length=std::hypot(m[8],m[10]);
+        if(!(length>.01f) || !std::isfinite(m[12]+m[14]+length))continue;
+        const int lane=d.base[12]<-470.f ? 1 : d.base[12]>470.f ? 2 : 0;
+        float* p=out+4*lane;
+        p[0]=m[12];p[1]=m[14];p[2]=m[8]/length;p[3]=m[10]/length;
+    }
+}
+
+extern "C" __declspec(dllexport) void EDF6DeckCounts(unsigned* registered,unsigned* fired,unsigned* denied) {
+    *registered=dispatchCount.load();*fired=launchCount.load();*denied=blockedCount.load();
+}
+
 extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     info->infoVersion=PluginInfo::MaxInfoVer;
     info->name="EDF6 Land Battleship Support";
-    info->version=PLUG_VER(1,6,0,0);
+    info->version=PLUG_VER(1,7,0,0);
     image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
     constexpr unsigned char assignment[]={0xBA,0x01,0x00,0x00,0x00,0x48,0x8B,0xCE};
     if(!image || std::memcmp(image+kPartAssignment-sizeof(assignment),assignment,sizeof(assignment)))return false;
@@ -474,11 +618,17 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(std::memcmp(image+kCast,cast,sizeof(cast)) || std::memcmp(image+kBoneIndex,lookup,sizeof(lookup)) ||
        edf::At<void*>(image+kCollector,0x10)!=image+kReset ||
        edf::At<void*>(image+kCollector,0x20)!=image+0x208850)return false;
+    for(auto call:kEmitCalls) {
+        std::int32_t delta=0;
+        std::memcpy(&delta,image+call+1,4);
+        if(image[call]!=0xE8 || image+call+5+delta!=image+kEmit)return false;
+    }
     bool changed=false;
     if(!edf::RedirectCall(image+kPartAssignment,image+kSetTeam,reinterpret_cast<void*>(&AssignBattery),changed)
        && !changed)return false;
     // Once the first call is installed the module must remain loaded.
     edf::RedirectCall(image+kFriendPoint,image+kPointMatrix,reinterpret_cast<void*>(&DeckPoint),changed);
+    for(auto call:kEmitCalls)edf::RedirectCall(image+call,image+kEmit,reinterpret_cast<void*>(&Emit),changed);
     for(const auto call:kPoseCalls)
         edf::RedirectCall(image+call,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
                           call==kPoseCalls[2]?reinterpret_cast<void*>(&UpdateHull):reinterpret_cast<void*>(&PlaceHull),changed);

@@ -30,6 +30,7 @@ import sgo  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / 'build' / 'sim'
 FPS = 60.0
+JET_STEMS = ('edf6vc_jet_', 'edf6vc_steel_arsenal')
 DIFFICULTIES = ('easy', 'normal', 'hard', 'hardest', 'inferno')
 
 
@@ -95,6 +96,7 @@ class Types:
             return d
         jets = dict(make_jets.FILES)
         jets[vc.ARSENAL_CARRIER_OBJECT] = vc.ARSENAL_CARRIER_JET
+        jets['EDF6VC_STEEL_ARSENAL.SGO'] = vc.ARSENAL_CARRIER_JET   # steel_tide.arsenal: the same airframe
         jets[make_jets.GUNSHIP_FILE] = 'edf6tr_jet_strike_mission'
         key = jets.get(name + '.SGO')
         if key in vc.JETS:
@@ -104,6 +106,10 @@ class Types:
                 notes.append(f'{name}: 炮舰的侧炮（make_jets 的 GUNSHIP_CANNON / GATLING）没接，按攻击机的挂载算（占位）')
             return {'xgs_scene_object_class': 'EDF6VC_Jet', 'game_object_durability': jet.durability,
                     'mission_setup': [None, None, [[w] for w in jet.weapons]], 'ai_character_radius': 6.0}
+        import steel_tide
+        if name == steel_tide.BASE.upper():
+            notes.append(f'{name}: 原版 E510_FORTRESS 精简小炮位（steel_tide.outpost）（H）')
+            return sgo.load(data=steel_tide.outpost(self.game))
         import land_battleship as lb
         if name == lb.KEY:
             d = self._load('OBJECT', lb.STOCK_HULL)
@@ -709,7 +715,8 @@ def cmd_steel_tide(args) -> None:
             if m and m.group(2) in objects:
                 groups_of[objects[m.group(2)]].append(m.group(1))
                 continue
-            m = re.match(r'(?:Advance|Launch)\((\w+), "(\w+)"\)$', stmt)
+            # A lane without its hull advances by the order, the others with the hull (src/fleet_escort.h): the same run here.
+            m = re.match(r'(?:if \(!\w+\.IsAlive\(\)\) )?(?:Advance|Launch)\((\w+), "(\w+)"\)$', stmt)
             if m and m.group(1) in objects:
                 commands.append({'time': round(t, 2), 'squad': objects[m.group(1)],
                                  'set_base': {'kind': 'advance', 'route': m.group(2), 'radius': 60}})
@@ -758,7 +765,7 @@ def cmd_steel_tide(args) -> None:
                 if groups_of_name:
                     p.setdefault('groups', []).append(groups_of_name)
                 placements.append(p)
-            if side == 'friend' and stem(sg[0]).startswith(('edf6vc_jet_', 'edf6vc_heli_')):
+            if side == 'friend' and stem(sg[0]).startswith((*JET_STEMS, 'edf6vc_heli_')):
                 # A stationary hold at the airfield leaves even the last
                 # attack wave outside the battle for the entire simulation.
                 x, z = points[point]
@@ -784,7 +791,7 @@ def cmd_steel_tide(args) -> None:
     used = {g['goal'].get('route') for g in squads.values()} | {c['set_base']['route'] for c in commands}
     routes = {k: v for k, v in field.route_lines.items() if k in used}
     for name, unit in types.types.items():
-        if name.startswith('edf6vc_jet_'):
+        if name.startswith(JET_STEMS):
             unit.update(speed=100, sight=4200)
             for w in unit.get('weapons', ()):
                 if w['name'].startswith('edf6vc_mk82_'):

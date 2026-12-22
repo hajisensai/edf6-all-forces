@@ -1,6 +1,7 @@
 #include "../native/landship_flight.h"
 #include "../native/landship_ground.h"
 #include <cmath>
+#include "../native/landship_deck.h"
 #include <cstdio>
 
 int main() {
@@ -28,6 +29,21 @@ int main() {
         std::puts("Axle dependencies and 2628 terrain sample coordinates verified.");
     }
     const auto burn=sample(ignition);
+    Deck deck{};
+    int counts[3]{};
+    for(int i=0;i<247;++i) {
+        const auto id=deck.Take(100u);
+        if(id<0)return 16;
+        ++counts[ports[id].row<16?0:ports[id].row<24?1:2];
+    }
+    if(counts[0]!=125 || counts[1]!=61 || counts[2]!=61 || deck.Take(10899u)>=0 || deck.Take(10900u)<0)return 17;
+    for(int j=0;j<8;++j) {
+        if(cellOpen(touchdown,j%8)<.999f || cellOpen(release,j%8)>0.f)return 14;
+        for(int k=0;k<100;++k) {
+            const auto a=pad(k*.85f,j),b=pad(k*.85f-beltLength,j);
+            if(std::hypot(a.y-b.y,a.z-b.z)>.001f || std::abs(a.c*a.c+a.s*a.s-1.f)>.001f)return 15;
+        }
+    }
     if(std::abs(burn.height-40.5f)>.01f || std::abs(touchdown-release-6.f)>.001f)return 9;
     const float dt=1.f/60;
     for(int pair=0;pair<3;++pair) {

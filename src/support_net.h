@@ -98,6 +98,8 @@ bool SupportTransactionActive(std::uint64_t transaction) noexcept;
 // Whether SubmitSupportRequest would take a request now: the session running, its handshake done, not paused for the
 // mission (the same gate it refuses by). A request made at a mission's start waits on this (vehicler_start.cpp).
 bool SupportRequestsOpen() noexcept;
+// The plugin's room is shut until the next mission (its members changed): no channel message comes or goes any more.
+bool SupportNetShut() noexcept;
 // Host: whether every peer applies plan unit variants (support_protocol.h kExtVariants) and has the variant file of
 // hash `hash` (support_loadout.h VariantHash) preloaded, by its last hello; offline / no peer: true.
 bool SupportPeersHaveVariantFile(std::uint64_t hash) noexcept;

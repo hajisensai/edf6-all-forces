@@ -44,8 +44,19 @@ def repack(game, bundle, out, wide=False):
     """Recompile mission logic and replace the DLL without re-exporting meshes."""
     if out.exists() and any(out.iterdir()):
         raise ValueError('--out must be empty')
-    files = check(bundle)
+    import land_battleship
+    import sgo
+
+    files = mission.read_bundle(bundle)
     del files[mission.MANIFEST]
+    land_battleship.audit(files)
+    for i in range(8):
+        path = f'OBJECT/{mission.OBJECT}_VLS_{i + 1}.SGO'
+        version, node = sgo.read(files[path])
+        if node.get('edf6vc_deck_dispatch') != 1:
+            raise ValueError(f'{path}: rebuild from source for independent deck cells')
+        node['attack'], node['battery_config'][3] = land_battleship.deck_cadence(i)
+        files[path] = sgo.write_depth_first(version, dict(sorted(node.items())))
     files[mission.PLUGIN] = (Path(__file__).resolve().parents[1] / 'build/tools/EDF6LandBattleship.dll').read_bytes()
     add_fleet(game, files, wide)
     write_bundle(files, out, json.loads((bundle / 'land-battleship-build.json').read_bytes()))
@@ -124,6 +135,40 @@ def check(bundle):
     if mission.FLEET[0] in files:
         import make_destruct_data
         import nvmd
+        import dsgo
+        import sgo
+        import struct
+        import vcobjects
+        import bigmap
+        mac = bigmap.Marc.parse(files[f'MAP/{mission.PLAIN}.MAC'])
+        _, external = sgo.read(mac.get('externals.sgo'))
+        terrain = {f'MAP/{name.upper()}' for name in external['resource']}
+        wide = files[mission.FLEET[0]].startswith(b'\xef\xbb\xbf// AF_STEELTIDE_WIDE\n')
+        if not set(mission.private_ground_files(wide)) <= terrain:
+            raise ValueError('Private terrain missing from the map preload table')
+        _, bird = sgo.read(files[f'OBJECT/{mission.BIRD}.SGO'])
+        for i in range(8):
+            path = f'OBJECT/{mission.OBJECT}_VLS_{i + 1}.SGO'
+            _, node = sgo.read(files[path])
+            if (node['attack'], node['battery_config'][3]) != land_battleship.deck_cadence(i):
+                raise ValueError(f'{path}: wrong deck cadence, repack the mission')
+        ports = set()
+        arms = bird['mission_setup'][3]
+        mounts = bird['vehicle_weapon_setting']
+        if len(mission.CELLS) != 12 or len(arms) != len(mounts) or len(arms) > 16:
+            raise ValueError('Carrier weapon and mount counts differ')
+        for path in mission.CELLS:
+            refs = [mount for arm, mount in zip(arms, mounts) if arm[0] == 'app:/' + path.lower()]
+            if refs != [[vcobjects.ARSENAL_VLS_BONE, 0]]:
+                raise ValueError(f'{path}: expected one independent dorsal holder')
+            cell = dsgo.parse(files[path]).root
+            if (cell.get('FireBurstCount'), cell.get('FireInterval'), cell.get('AmmoCount')) != (1, 10800, 32):
+                raise ValueError(f'{path}: wrong VLS cadence')
+            block = cell.get('animation_model').items[2].data
+            points = {struct.unpack_from('<3f', block, i) for _, _, i in vcobjects.mab_muzzles(block)}
+            if len(points) != 1 or ports.intersection(points):
+                raise ValueError(f'{path}: overlapping cell or wandering emitter')
+            ports.update(points)
         make_destruct_data.unpack(files[f'MAP/{mission.PLAIN}.DESTRUCT'])
         for suffix in ('NAVMESH', 'NAVMESH_H'):
             path = f'MAP/{mission.PLAIN}.{suffix}'

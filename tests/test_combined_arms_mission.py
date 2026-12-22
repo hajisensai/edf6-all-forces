@@ -238,7 +238,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
             pos, face = (struct.unpack('>4f', b''.join(pts[key][tag])) for tag in ('pos', 'face'))
             self.assertEqual(pos[:3], (x, steel_airfield.HEIGHT + 1.5, z))
             self.assertEqual(face[0], x)
-            self.assertGreater(face[2], z)
+            self.assertGreater(face[2], pos[2])
             self.assertTrue(x0 < x < x1 and z0 < z < z1)
         a, b, c, d = steel_airfield.RUNWAY
         self.assertEqual((b-a, d-c, c), (104, 1600, z1))
@@ -272,13 +272,82 @@ class CombinedArmsMissionTest(unittest.TestCase):
             self.assertEqual(script.count(f'"{steel_tide.asset(name)}"'), count + 1)
         self.assertEqual(set(re.findall(r'(argo\d)\.Action\(0\)', script)), {'argo0', 'argo3'})
         self.assertIn('MOVINGFORTRESS_CORE', script)
+        # The formation escorts its landed hull. A timed order only sends the lanes that lost theirs.
+        self.assertEqual(script.count('.IsAlive()) Advance(armor'), 30)
+        self.assertEqual(script.count('.IsAlive()) Advance(squad'), 9)
         self.assertEqual(script.count('Advance(armor'), 30)
         self.assertEqual(script.count('Advance(squad'), 9)
+        self.assertEqual(script.count('SetAiRoute("out_armor'), 30)
+        self.assertEqual(script.count('SetAiRoute("out_squad'), 9)
+        for token in ('mission_pe_breakroof', 'FugitiveDust'):
+            self.assertNotIn(token, script)
         self.assertEqual(script.count('Survivors(column'), 6)
         self.assertEqual(script.count('Survivors(foot'), 3)
         self.assertEqual(script.count('MissionClear();'), 1)
         self.assertEqual(set(re.findall(r'"(app:/object/[^"]+)"', script)),
                          set(re.findall(r'Preload\("(app:/object/[^"]+)"', script)))
+
+    def test_steel_tide_private_units(self) -> None:
+        script = steel_tide.compile_battle(lambda x, z: 0.0)[ca.SCRIPT].decode('utf-8-sig')
+        for model in ('j20', 'a10'):
+            self.assertEqual(script.count(f'"app:/object/edf6vc_steel_{model}.sgo"'), 3)
+        self.assertNotIn('edf6tr_pjet_', script)
+        self.assertEqual(len(set(steel_tide.BIRD_PORTS)), 12)
+        for x, y, z in steel_tide.BIRD_PORTS:
+            self.assertIn((-x, y, z), steel_tide.BIRD_PORTS)
+        self.assertEqual(script.count('"app:/object/edf6vc_steel_arsenal.sgo"'), 3)
+        self.assertNotIn('edf6vc_jet_arsenal_carrier', script)
+
+    def test_private_ground_covers_the_battle_and_the_airfield(self) -> None:
+        import land_battleship_mission as ship
+        # Terrain blocks are 3500 m, centred on their record: the first private copies are the battle block's.
+        for wide in (False, True):
+            blocks = [z for name, z in ship.dig_tiles(wide) if name == 'ig_heigen507_2']
+            self.assertEqual(blocks[0], 0)
+            self.assertEqual(len(ship.dig_tiles(wide)), len(set(ship.private_ground_files(wide))))
+            self.assertLessEqual(set(ship.private_ground_files(wide)), ship.WIDE_FLEET if wide else ship.WITH_FLEET)
+        near = [z for name, z in ship.dig_tiles() if name == 'ig_heigen507_2']
+        for z in (0, steel_airfield.RUNWAY[2], steel_airfield.RUNWAY[3], steel_airfield.APRON[2], steel_airfield.PAD[1]):
+            self.assertTrue(any(abs(z - centre) <= 1750 for centre in near), z)
+
+    def test_escort_stations_match_the_plugin(self) -> None:
+        # src/fleet_escort.h recognises a unit by the last point of its retreat: the same lanes, ranks and files.
+        import struct
+        from pathlib import Path
+        header = (Path(__file__).resolve().parents[1] / 'src/fleet_escort.h').read_text(encoding='utf-8')
+        self.assertIn('i==0 ? -690.f : -585.f', header)
+        self.assertEqual([steel_tide.landing(i) for i in range(3)], [-690, -585, -585])
+        decoded, _ = rmpa_legacy.decode6(steel_tide.compile_battle(lambda x, z: 0.)[ca.POINTS])
+        routes = decoded['routes']['list'][0]
+        ends = {}
+        for route in routes['routes']:
+            last = routes['wps'][route['idx'][-1]]
+            ends[route['name']] = struct.unpack('>4f', b''.join(last['pos']))[::2]
+        for i, center in enumerate(steel_tide.LANES):
+            for j in range(10):
+                side, row = -1 if j % 2 else 1, (j % 9) // 2
+                self.assertEqual(ends[f'out_armor{i}_{j}'],
+                                 (center + side * (166 + 29*row), steel_tide.landing(i) + (164 if j < 9 else -80) - 47*row))
+            for j in range(3):
+                self.assertEqual(ends[f'out_squad{i}_{j}'],
+                                 (center + (-126 if j % 2 else 126), steel_tide.landing(i) + 120 - 113*(j // 2)))
+
+    def test_old_airfield_pack_is_not_mounted(self) -> None:
+        # The 2026-12-13 pack kept every file name with its rescue pad 2100 m away: the plugin never found it and the
+        # battle never began.
+        import json
+        import land_battleship_mission as ship
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            mods = Path(folder) / 'Mods'
+            for path in (*ship.FLEET, f'MAP/{ship.PLAIN}.MAC', ship.MANIFEST):
+                (mods / path).parent.mkdir(parents=True, exist_ok=True)
+                (mods / path).write_bytes(b'x')
+            (mods / ship.MANIFEST).write_text(json.dumps({'files': dict.fromkeys(ship.WITH_FLEET, '')}))
+            for fits in (False, True):
+                with patch.object(steel_airfield, 'aligned', return_value=fits):
+                    self.assertEqual(ship.fleet_files(folder, {'key': ship.KEY}) is not None, fits)
 
     def test_steel_tide_waypoints(self) -> None:
         files = steel_tide.compile_battle(lambda x, z: x * .005 + z * .003)

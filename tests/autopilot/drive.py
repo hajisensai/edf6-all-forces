@@ -682,6 +682,13 @@ def replace_open(src: str, dst: str) -> None:
         kernel.CloseHandle(handle)
 
 
+def move_pointer(game: str, dx: int, dy: int, gate: Gate | None = None) -> None:
+    """Move only the background game's virtual cursor once, without a desktop input event."""
+    if not (-2048 <= dx < 2048 and -2048 <= dy < 2048):
+        raise ValueError('virtual cursor delta exceeds signed 12-bit range')
+    key(game, f'{0x2800 + dx:x}+{0x3800 + dy:x}', 200, gate)
+
+
 def key(game: str, spec: str, ms: int, gate: Gate | None = None) -> None:
     """Holds `spec` `ms` ms (the autopilot's keys file). With `gate` (a run's `during`): pressed only before the run's
     end began, released unless everything is already being put back (then uninstall removes the keys file)."""

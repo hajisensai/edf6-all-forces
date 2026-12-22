@@ -935,8 +935,10 @@ void ResetBuildingMotion(bool restore) noexcept {
     std::lock_guard<std::recursive_mutex> lock(stateLock);
     navAreas.clear();
     for(auto& group:islands) {
-        if(restore && Valid(group))
-            for(const auto& p:group.parts)for(const auto& b:p.bodies)WriteBody(b,Delta{});
+        // A partly released group can contain a missing wrapper. Retire
+        // visual overrides only after restoring its remaining live bodies.
+        if(restore && objref::ExistsHeld(group.owner.Ref()) && At<Byte*>(group.owner.Obj(),0x190)==group.preload)
+            for(const auto& p:group.parts)for(const auto& b:p.bodies)if(Raw(b))WriteBody(b,Delta{});
         for(const auto& p:group.parts)RemoveVisual(p);
         for(const auto& p:group.attachments)RemoveVisual(p);
     }

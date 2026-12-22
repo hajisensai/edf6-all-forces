@@ -387,9 +387,14 @@ void AimLines(unsigned char* vehicle) noexcept {
     if(!st)return;
     const unsigned count=SeatCount(vehicle);
     const bool enabled=Cfg().enabled;
-    // Only the local player's line depends on the three HUDs.
+    // Only the local player's line depends on the three HUDs, and one vehicle needs the answer once.
+    bool checkedSight=false,sight=false;
     const auto ownSight=[&] {
-        return PlayerJetOwnSight(vehicle) || PlayerHeliOwnSight(vehicle) || PlayerStockOwnSight(vehicle);
+        if(!checkedSight) {
+            sight=PlayerJetOwnSight(vehicle) || PlayerHeliOwnSight(vehicle) || PlayerStockOwnSight(vehicle);
+            checkedSight=true;
+        }
+        return sight;
     };
     for(unsigned i=0;i<count && i<16;++i) {
         auto seat=SeatAt(vehicle,i);
