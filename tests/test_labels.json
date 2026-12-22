@@ -2738,9 +2738,27 @@
   },
   "edf41_npc_gesture": {
    "labels": [
-    "test-data"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/edf41_npc_gesture_test.py",
+    "tools/terrain_check.py"
+   ]
   },
   "edf41_npc_visual_contract": {
    "labels": [
