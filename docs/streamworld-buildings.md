@@ -2,7 +2,7 @@
 
 用户原话：「不一定一定要用卫星图吧，可以部分换成真的那种建模？」「真实建筑只能在安装时按地点生成好 我们直接改掉就是，非得限制于原版干什么」。
 
-实现：`pylib/building_footprints.py`（读轮廓）、`pylib/building_gen.py`（生成模型、切包、物件表、校验）、`pylib/building_preview.py`（预览图），入口是 `tools/worldmap_buildings.py`，测试是 `tests/test_worldmap_buildings.py`。运行时怎么挂载附加包见 [streamworld-objects-re.md](streamworld-objects-re.md) §5.6–5.8。
+实现：`pylib/building_footprints.py`（读轮廓）、`pylib/building_gen.py`（生成模型、切包、物件表、校验）、`pylib/building_preview.py`（预览图），开发者工具是 `tools/worldmap_buildings.py`，安装步骤是 `tools/worldbuildings_pack.py`，测试是 `tests/test_worldmap_buildings.py`、`tests/test_worldbuildings_pack.py`。运行时怎么挂载附加包见 [streamworld-objects-re.md](streamworld-objects-re.md) §5.6–5.8。
 
 标记：（实）已离线验证；（推）推测，未实机验证。
 
@@ -64,9 +64,12 @@
 
 | 源 | 地点 | 原始数据（仓库外） | 许可与署名 |
 |---|---|---|---|
-| OpenStreetMap（Overpass `out geom`，建筑 way 加 relation） | prague | `D:\APP\edf6-models\worldmap\buildings\osm\prague\overpass.json`，旁边的 `query.txt` 记录查询语句 | ODbL 1.0。必须署名「© OpenStreetMap contributors」。生成的包属于衍生数据库，若公开分发需同样以 ODbL 提供 |
-| PLATEAU 3D Tiles（notexture，LOD1） | sakae（名古屋中区） | `D:\APP\edf6-models\worldmap\buildings\plateau\sakae\`（81 个 b3dm 加 tileset.json，`source.txt`） | 国土交通省 PLATEAU，政府標準利用規約 2.0（与 CC BY 4.0 兼容）。署名「出典：国土交通省 PLATEAU」 |
+| OpenStreetMap（Overpass `out geom`，建筑 way 加 relation，±2560 m） | 45 处全部取到，没有失败的 | `D:\APP\edf6-models\worldmap\surface\osm\<地点>\buildings.json`（`tools/worldmap_surface.py fetch`），旁边的 `.query.txt` 记录查询语句 | ODbL 1.0，见 `docs/streamworld-data.md` §1、§9.1 |
+| PLATEAU 3D Tiles（公开 S3 桶的 notexture，LOD1） | 桶里有的城市，见 §5 | `D:\APP\edf6-models\worldmap\buildings\plateau\<地点>\<市_区>\`（b3dm 加 `source.txt`） | 公共データ利用規約（第 1.0 版），与 CC BY 4.0 兼容；要写出典并注明经加工 |
 
+- 用哪个源：方框（±1000 m）里 PLATEAU 的楼数不少于 OSM 的一半就用 PLATEAU（高度是实测的，OSM 大多只能按类型猜），否则用 OSM（市界穿过方框、或这个城市没有公开瓦片）。
+- 取多大：一个地点至多 `MOST` = 2000 栋。±1000 m 里更多时方框每次收 50 m，直到不超过。所以密集城区的真实建筑只到几百米，外面是地面颜色和道路；各地点的半径见 §5。
+- 乡村、山区在这个范围里没有建筑轮廓的，就没有楼：数据文件照样有，里面写明原因（`why`），安装时只有树。
 - 下载只带通用 User-Agent（`worldmap-fetch/1 (python-urllib)`），不带任何个人或项目信息。
 - 下载物按不可信数据处理：
   - 只按 JSON / b3dm 解析；每个字段都做类型和范围检查，不合格就丢弃并计数（`Stats`）。
@@ -103,11 +106,24 @@
 ### 网格
 
 - 墙：每条边出一个 quad。u 方向按开间计（4 m 一格，取整），v 方向按层计（层高 ≈ 3.2 m，取整）。
-- 裙边：从 −skirt 到 0，用混凝土材质。原点放在足迹下**最高**的地面上；skirt = ceil(地面高差 + 0.5)，最少 1 m，最多 24 m，用来盖住坡地缺口。
+- 裙边：从 −skirt 到 0，用混凝土材质。见下面「坡地」。
 - 屋顶：
   - 平顶用耳切三角化，洞先桥接进外环。
-  - 只有矩形能做双坡（gabled）或四坡（hipped）：日本的小楼默认四坡；欧洲 ≤ 16 m、边长 ≤ 40 m 的 old_eu / house 默认双坡；OSM 写明形状的按标签。
+  - 矩形做双坡（gabled）或四坡（hipped）：日本的小楼默认四坡；欧洲 ≤ 16 m、边长 ≤ 40 m 的 old_eu / house 默认双坡；OSM 写明形状的按标签。
+  - 其他轮廓（无洞、≤ 16 角）该有坡顶时做四坡：直骨架（`pylib/building_roof.py`，波前收缩，处理边消失和凹角劈开），坡度同矩形的。算出的各面投影面积要正好盖住轮廓（误差 1/1000），否则这栋用平顶；随机星形多边形 2360 个里有 1 个这样。
 - 绕序与原版建筑一致：cross(b − a, c − a) 沿法线方向（实，读 ksm_ym_parkbridge01 统计 2740 / 0，测试逐三角形核对）。
+
+### 坡地
+
+- 地面用运行时同一份：地面滤波后的高度按 4 m 格三角形插值（`GroundGrid`），水面处再减去水深（`bed`，物件立在水底上）。
+- 楼的原点放在足迹下**最高**的地面上；采样点是轮廓每 1 m 一点加足迹内全部 4 m 格点，格内是平面，最高点不会漏。
+- 裙边从足迹下最低的地面（水底）算：ceil(高差 + 0.5)，最少 1 m，最多 40 m。
+- `.PROPS` 的 `dy` = 楼的原点高 − 运行时在楼中心处的地面高。原来恒为 0，坡地上的楼会陷进去一截。
+- 远景组：y 取成员里最低的楼底，`dy` 按组中心处的地面算；每个成员的底边至少下移 2 m，且不少于它自己的裙边。
+
+### 每台机器同一份字节
+
+模型在玩家机器上生成，房间要求各机的文件逐字节相同，所以安装时跑的代码只用 IEEE 754 规定了结果的运算（加减乘除、开方、比较）：numpy 的 sin / cos / hypot / linalg.norm / 矩阵乘走各机 CPU 的实现，末位会不同，改用 `pylib/detmath.py`。朝向、位置、高度这些在开发机上算好，以三位小数写进数据。测试 `test_same_bytes_without_the_machines_own_arithmetic` 把这些函数换成一调用就报错的桩，再换一套 CPU 指令集设置重跑，比对字节。
 
 ### 风格、耐久与命名
 
@@ -123,7 +139,7 @@
 
 ### 物件表 `<site>.buildings.json`（v3）
 
-- 字段：`format`、`version`（3）、`data_version`（3）、`site`、`frame`、`block_m` = 1024、`packs`、`models`。建筑的模型行：`pack`、`lod`（恒为 `''`）、`parts[{mdb, hkt, hk_mdb, hk_hkt, y0, y1}]`（每层一个，y 范围首尾相接、从 0 起）、`structure`（`{storeys[{lo, hi, centre, mass}], contacts[{spot, poly, area}]}`，1 层的楼为 `null`）、尺寸 / 顶点数 / 屋顶 / 风格。远景低模的行不变（`pack / mdb / lod / hkt`，无 `parts`）。v2 加了 `hk_mdb` / `hk_hkt`；v3 把整栋的一套文件改成每部件一套。
+- 字段：`format`、`version`（4，物件和远景组加了 `dy`）、`data_version`（4）、`site`、`frame`、`block_m` = 1024、`packs`、`models`。建筑的模型行：`pack`、`lod`（恒为 `''`）、`parts[{mdb, hkt, hk_mdb, hk_hkt, y0, y1}]`（每层一个，y 范围首尾相接、从 0 起）、`structure`（`{storeys[{lo, hi, centre, mass}], contacts[{spot, poly, area}]}`，1 层的楼为 `null`）、尺寸 / 顶点数 / 屋顶 / 风格。远景低模的行不变（`pack / mdb / lod / hkt`，无 `parts`）。v2 加了 `hk_mdb` / `hk_hkt`；v3 把整栋的一套文件改成每部件一套。
 - 物件按块存：`blocks[{cx, cz, objects[{id, model, pack, pos, yaw_deg, durability, source}]}]`。
 - `id` 按 §3.6 计算：FNV-1a64(数据版本, cx, cz, 块内序号)。
 - 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = −东，y = 上，z = 北，原点是地点原点（`docs/streamworld-data.md` §3，与地面同一条；`frame` 里记 e0 / n0）；yaw = 轮廓角 + 180°，从上方看逆时针，对应右手 R_y。
@@ -137,9 +153,9 @@
   - 每个 1024 m 流式块内按 160 m 网格分组，组不跨块。
   - 成员 > 64 或成员足迹包围盒对角线 > 300 m 时，沿较长方向在中位数处对半切，直到满足为止。单栋楼自成一组，不论多大。
   - 每栋楼正好属于一组。
-- 组位置：x、z 取成员位置的形心；y 取该点的站点地形高（hires），没有地形时取成员最低的 y。`yaw_deg` 为 0。
+- 组位置：x、z 取成员位置的形心；y 取成员最低的楼底，`dy` 见「坡地」。`yaw_deg` 为 0。
 - 合并低模：每组一个 `.mdb`，坐标系就是组的坐标系。
-  - 每栋取 LOD 网格（外环简化、无洞、无裙边），按自己的 yaw 转过去，平移到「楼位置 − 组位置」处，底边顶点再下移 2 m。
+  - 每栋取 LOD 网格（外环简化、无洞、无裙边），按自己的 yaw 转过去，平移到「楼位置 − 组位置」处，底边顶点下移（见「坡地」）。
   - 网格按贴图合成一个部件；单个 bone、单个 object。
   - 不出碰撞，不出 `_lod`。
 - 命名与共用：
@@ -191,7 +207,31 @@
   - 最差帧 1716 ms 出现在 `tag=begin round=0` 行：那一行统计的是任务载入后的头几帧（start → ready 之间，waited 3157 ms），在开包和截图之前。开包那段 `open_us=288950`，帧最差 ≤ 172 ms；截图 / 放置阶段最差 223 ms（verify 行）。现在 `tag=ready` 行单列 `load_frame_ms_max` 并清零，载入期不再算进探针各段的 cost。
 - 输出：照片从游戏的 `Captures` 移到 `--shots` 目录，`judged-<槽>-<stem>.png` 叠画期望轮廓（绿）与最佳其他假设（红），`report.json`，`swobj.log`。
 
-## 5. 样例统计（2 km × 2 km，地面高度取自 hires 包）
+### 4.2 安装
+
+开发机出数据，玩家的安装器出模型：
+
+1. `tools/worldmap_buildings.py pack` 给每个地点写一份 `AF_PLACE_<ID>.BLDG`（`pylib/building_plan.py`：形状、位置、裙边、`dy`、远景分组），放在模型包目录 `worldmap_buildings`，索引带每个文件的 SHA-256。
+2. 安装器在地形（`tools/worldhires_pack.py`）之后跑 `tools/worldbuildings_pack.py`，对每个地形已装上的地点生成：
+   - `EDF6BLD_<ID>_*` 建筑包和远景包；碰撞外壳和物件记录取自玩家自己的 `Root.cpk`，不进模型包；
+   - `AF_PLACE_<ID>.PROPS`：楼和树合成一份表；
+   - `AF_PLACE_<ID>.PACKS`：以上全部文件和这个地点用到的树包的名字、大小、CRC-32（`src/streamworld_packs.h`）。
+3. 台账归属 `worldbuildings`。同名文件是别的 MOD 的，或装后被改过时，这个地点整个不装，说明是哪个文件，不覆盖。卸载选 1 时全部删除。
+4. 重装：输入（数据、树表、donor、生成器代码）和已装文件都没变的地点跳过；缺了或坏了的地点重新生成，只写变了的文件；数据里不再有的地点删掉。中途关掉安装器，下次从没做完的地点继续。
+5. 数据缺失或哈希不符时一个地点都不装，说一行原因，没有替代内容。
+
+联机：`.PACKS` 和里面各文件的大小进房间指纹（`StreamWorldDataFingerprint`），不一致进不了房。载入地点时按清单逐个核对大小和 CRC-32（写在日志 `SWPROP place ...`），有一个不对就不挂任何物件，并把本机的地形数据哈希取反，房主据此拒收这台机器的挖地和状态报告。
+
+同时挂载的包上限由 8 提到 32（`src/map_packs.cpp` `kSlots`），开局索引不再扫所有地点的包，进哪个地点才读哪个地点的（`PlacePacks`）。
+
+## 5. 统计
+
+### 5.0 45 处（2026-12-22，正式数据）
+
+@@STATS@@
+
+以下是 v3 时期的两处样例（2 km × 2 km，不限栋数），留作归并量化的依据。
+
 
 | 站点 | 建筑 | 不同形状 | 模型（各包之和） | 包 | 磁盘 | 常驻（解压后的 mdb + HD 贴图 + MAD） | 三角形 |
 |---|---|---|---|---|---|---|---|
@@ -228,11 +268,14 @@
 ## 6. 命令
 
 ```
-python -I tools/worldmap_buildings.py fetch osm prague          # 或 fetch plateau sakae
-python -I tools/worldmap_buildings.py build prague --source osm --hires D:\APP\edf6-models\worldmap\hires\EDF6VehicleCrew.worldhires.bin --out DIR --preview DIR
+python -B tools/worldmap_surface.py fetch all                   # OSM（道路、水、建筑轮廓）
+python -I tools/worldmap_buildings.py fetch all                 # PLATEAU，可中断续跑；最后一行列出没有瓦片的地点
+python -I tools/worldmap_buildings.py pack all                  # 各地点的 BLDG（要先有 worldmap_surface.py pack 的地表包）
+python -B tools/worldmap_surface.py woods all                   # 树要避开这些楼，所以在后面
+python -B tools/worldbuildings_pack.py install GAME [地点...]    # 单独跑安装这一步；remove GAME 卸载
+python -I tools/worldmap_buildings.py build prague --out DIR --preview DIR   # 一个地点的成品包、校验和预览图
 python -I tools/worldmap_buildings.py sample --out DIR          # 内置 3 座楼的单包 EDF6BLDPK_SAMPLE
-python -I tools/worldmap_buildings.py build sakae --source plateau --hires ... --far [--merge 1] --out DIR   # 带远景组（§3）、可选归并量化
-python tools/streamworld_props_buildings.py --json DIR/sakae.buildings.json --map BLD_SAKAE --out PROPS_DIR   # 转 SWPR v3 并打印 capacity
+python tools/streamworld_props_buildings.py --json DIR/sakae.buildings.json --map BLD_SAKAE --out PROPS_DIR   # 转 SWPR 并打印 capacity
 python tests/autopilot/streamworld_objects_run.py --b edf6bldpk_sample_0002 --pack-dir DIR --n 3   # 实机：探针放 3 栋生成楼
 python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --shots OUT --cycles 0   # 实机：定向截图（§4.1）
 ```
@@ -241,8 +284,8 @@ python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --
 
 1. 实机已跑通挂载、查名、建出、炸毁、拆除、关包（样例包第一次实机）。首轮 `ray_down=0` 是探针只在放置原点打竖直射线，而 L 形与内院楼的原点落在缺口 / 内院里（离线读回 MAD：屋顶三角形在、朝上、绕序同原版），已改探针。轴向与 yaw 的渲染 / 碰撞落地待 §4.1 的定向截图跑一次。
 2. 碎块（v2）和每层一个部件 + 结构数据（v3，§1「部件」）已生成；逐层连锁坍塌的运行时在插件侧（docs/building-collapse-re.md §6.6）。SWOBJ 探针已按部件名工作，见 §4。
-3. 非矩形轮廓一律平顶。布拉格老城多为坡顶，要做直骨架（straight skeleton）屋顶。
-4. 运行时还没有读物件表的代码。现在的探针只能把同一个 stem 放 N 份，还不能按表放置。
+3. 带内院的和超过 16 角的轮廓仍是平顶（直骨架没做带洞的）；非矩形的双坡顶按四坡做。
+4. 密集城区真实建筑只到几百米（§2 的栋数上限）。模板号是 u16，上限 65535；45 处里最多的见 §5.0，超出时 `streamworld_props.write` 拒绝，安装报错，不截断。
 5. 贴图只有一个开间 × 一层的平铺，底层没有店面，屋顶没有设备。
 6. 「耐久」和「风格」的阈值是粗估，要在实机调手感。
-7. 联机（「所有功能都要支持联机」）：物件表与包都是安装期确定性产物，同一版本同一输入应得到逐字节相同的包（实：内置样例两次生成的 MAC / RAB / MAD / IDX / 物件表逐字节相同），所以客户端各自生成即可对齐。被毁状态的同步要走流式物件的 id（§3.6），在运行时那一侧实现，本生成器不涉及。
+7. 联机：数据与文件的一致性见 §4.2；被毁状态的同步在运行时那一侧（docs/streamworld-props.md §9）。都还没有双机实测。

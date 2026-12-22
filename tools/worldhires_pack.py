@@ -83,6 +83,7 @@ def _whole(names: set[str]) -> bool:
 def write_index(folder: str) -> None:
     """The developer's side: INDEX_FILE over what `folder` holds. A place file of a place that is gone is deleted first by the caller.
     Between the hi-res pack's run and the surface's the set is not whole: no index then, so nothing half made is installed."""
+    building_plan.write_sources(folder)
     names = sorted(n for n in os.listdir(folder)
                    if n in (PACK_FILE, SURFACE_FILE) or _is_place(n, '.STREAM') or _is_place(n, building_plan.WOODS_KIND) or _is_pack(n))
     path = os.path.join(folder, INDEX_FILE)

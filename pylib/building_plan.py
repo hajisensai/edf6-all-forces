@@ -15,6 +15,8 @@ collision, debris and the props table out of it. Everything a machine could roun
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import zlib
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -85,6 +87,12 @@ def outline(q: bg.Placed) -> np.ndarray:
     c, s = detmath.turn(q.yaw)
     r = q.shape.outer()
     return np.stack([-(q.centre[0] + c * r[:, 0] - s * r[:, 1]), q.centre[1] + s * r[:, 0] + c * r[:, 1]], 1)
+
+
+def write_sources(folder: str) -> None:
+    """The developer's side: SOURCE.txt, the data's sources and licences, beside what is made of them."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    shutil.copyfile(os.path.join(root, 'data', 'worldmap-sources.txt'), os.path.join(folder, 'SOURCE.txt'))
 
 
 def dump_woods(table: dict) -> bytes:

@@ -55,8 +55,9 @@ ETOPO_URL = ('https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s
              'ETOPO_2022_v1_60s_N90W180_surface.tif')
 ETOPO_SIZE = 465969062
 CREDIT = ('Contains modified Copernicus Sentinel data (Sentinel-2 L2A, ESA / European Union). '
-          'Copernicus DEM GLO-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018, provided under '
-          'COPERNICUS by the European Union and ESA; all rights reserved. '
+          'Heights: produced using Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018 '
+          'provided under COPERNICUS by the European Union and ESA; all rights reserved. The organisations in charge of the '
+          'Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30. '
           'NOAA National Centers for Environmental Information. 2022: ETOPO 2022 60 Arc-Second Global Relief Model. '
           'DOI: 10.25921/fd45-gt74. The heights are altered: resampled, buildings and trees filtered out of the surface model, '
           'rounded.')

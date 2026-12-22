@@ -31,6 +31,7 @@ import _paths  # noqa: E402,F401  直接运行时补上 PYTHONPATH 的目录
 
 import argparse  # noqa: E402
 import copy  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import re  # noqa: E402
@@ -62,6 +63,7 @@ PLATEAU_PREFIX = 'main/data/3d-tiles/bldg/'
 PLATEAU = PLATEAU_BUCKET + PLATEAU_PREFIX
 UA = 'worldmap-fetch/1 (python-urllib)'          # 通用客户端名，不带任何个人 / 项目信息
 HALF_M = 1000.0           # m: a place's buildings stand within this of its origin, at most
+FETCHES = 6               # downloads at a time
 HALF_STEP, HALF_MIN = 50.0, 200.0
 MOST = 2000               # buildings of a place, at most: where the box holds more it is narrowed (the packs' size, 32 mounts)
 ABROAD = ('ergchebbi', 'prague')      # places outside Japan: European roofs and walls (building_gen region 'eu')
@@ -157,14 +159,22 @@ def fetch_plateau(root: str, places: list[str], half: float) -> dict[str, list[s
         plan, ce, cn = site_of(p)
         lat, lon = geoproj.site_to_geo(ce, cn, plan.lat0, plan.lon0)
         at[p] = float(lat), float(lon)
-    for rel in listed:
-        name = rel.replace('/notexture/', '').replace('/', '_')
+    def name_of(rel: str) -> str:
+        return rel.replace('/notexture/', '').replace('/', '_')
+
+    def tileset(rel: str) -> dict | None:
         try:
-            ts = json.loads(cached(os.path.join(index, name + '.json'), PLATEAU + rel + 'tileset.json').decode('utf-8'))
+            return json.loads(cached(os.path.join(index, name_of(rel) + '.json'), PLATEAU + rel + 'tileset.json').decode('utf-8'))
         except urllib.error.HTTPError as e:
             if e.code not in (403, 404):
                 raise
-            print(f'  {rel}: no tileset ({e.code})')
+            return None
+    with ThreadPoolExecutor(FETCHES) as pool:
+        tilesets = list(pool.map(tileset, listed))
+    for rel, ts in zip(listed, tilesets):
+        name = name_of(rel)
+        if ts is None:
+            print(f'  {rel}: no tileset')
             continue
         for p in places:
             leaves: list[str] = []
@@ -185,7 +195,8 @@ def fetch_plateau(root: str, places: list[str], half: float) -> dict[str, list[s
                 continue
             d = os.path.join(root, 'plateau', p, name)
             os.makedirs(d, exist_ok=True)
-            total = sum(len(cached(os.path.join(d, u.replace('/', '_')), PLATEAU + rel + u)) for u in leaves)
+            with ThreadPoolExecutor(FETCHES) as pool:
+                total = sum(pool.map(lambda u: len(cached(os.path.join(d, u.replace('/', '_')), PLATEAU + rel + u)), leaves))   # noqa: B023
             with open(os.path.join(d, 'source.txt'), 'w', encoding='utf-8', newline='\n') as f:
                 f.write(f'{PLATEAU}{rel}tileset.json\n{len(leaves)} tiles, {total} bytes, fetched {time.strftime("%Y-%m-%d %H:%M:%S")}\n'
                         '出典：国土交通省 PLATEAUウェブサイト（https://www.mlit.go.jp/plateau/）、公共データ利用規約（第1.0版、CC BY 4.0 互換）\n')

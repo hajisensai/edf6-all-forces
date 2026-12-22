@@ -423,7 +423,10 @@ def from_mesh(key: str, v: np.ndarray, tris: np.ndarray, measured: float | None,
     # the downward faces seen from above run clockwise: the outer ring is the one of largest |area|
     rings.sort(key=lambda r: -abs(area(r)))
     outer = rings[0]
-    holes = [r for r in rings[1:] if point_in_ring(r.mean(0), outer)]
+    # a courtyard's boundary runs against the outer ring; a ring running with it is another block's own underside (an
+    # overhang, a second shell stacked in the same solid), under the same roof
+    way = area(outer) > 0
+    holes = [r for r in rings[1:] if (area(r) > 0) != way and point_in_ring(r.mean(0), outer)]
     up = ok & (nz > 0.2)
     up_area = ln[up] / 2
     sloped = float(up_area[nz[up] < 0.97].sum()) / max(float(up_area.sum()), 1e-9)

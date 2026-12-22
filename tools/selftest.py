@@ -787,6 +787,32 @@ def release_models_whole_folders() -> None:
 
 
 @test
+def real_places_in_model_pack() -> None:
+    """The real places' data rides the model pack (docs/streamworld-buildings.md "安装"): both folders are RELEASE_MODELS
+    folders, each with its own ledger owner, installed terrain first and removed; the exe carries every module that makes a
+    place's buildings; the sources' notices the licences ask for are in the zip."""
+    import build_release
+    import worldbuildings_pack
+    import worldhires_pack
+    inst, rel = src('tools/installer.py'), src('tools/build_release.py')
+    for tool in (worldhires_pack, worldbuildings_pack):
+        assert tool.MODEL_DIR in build_release.RELEASE_MODELS and tool.OWNER in ledger.OWNERS, tool.MODEL_DIR
+        assert f'{tool.__name__}.remove,' in inst, tool.__name__
+    assert 0 < inst.index('worldhires_pack.install(game)') < inst.index('worldbuildings_pack.install(game)')
+    hidden = set(re.findall(r"'(\w+)'", rel.split("for mod in ('call_weapons'", 1)[1].split('):', 1)[0]))
+    want = {'worldbuildings_pack', 'building_plan', 'building_gen', 'building_far', 'building_hk', 'building_roof', 'detmath',
+            'worldsurface_trees', 'streamworld_props', 'streamworld_props_buildings'}
+    assert want <= hidden, sorted(want - hidden)
+    text = build_release.notices()
+    for notice in ('produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018',
+                   'do not incur any liability for any use of the', 'https://doi.org/10.25921/fd45-gt74',
+                   '© ESA WorldCover project 2021', '© OpenStreetMap contributors', 'https://opendatacommons.org/licenses/odbl/1-0/',
+                   '出典：国土交通省 PLATEAUウェブサイト', 'を加工して作成'):
+        assert notice in text, notice
+    assert 'OpenStreetMap contributors' in build_release.README and 'OpenStreetMap contributors' in build_release.README_EN
+
+
+@test
 def worldmap_textures_in_model_pack() -> None:
     """The world map's base map rides the model pack (docs/plan-2026-11-10-worldmap.md §2): its folder is a
     RELEASE_MODELS folder (so pylib/modelpack.py's models/ part and its version cover it), the installer copies it under

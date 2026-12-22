@@ -69,6 +69,7 @@ def place_of(name: str) -> str:
 
 def write_index(folder: str) -> None:
     """The developer's side: INDEX_FILE over the plans `folder` holds."""
+    building_plan.write_sources(folder)
     files = {n: {'sha256': sha256_file(os.path.join(folder, n)), 'size': os.path.getsize(os.path.join(folder, n))}
              for n in sorted(os.listdir(folder)) if place_of(n)}
     with open(os.path.join(folder, INDEX_FILE), 'w', encoding='utf-8', newline='\n') as f:

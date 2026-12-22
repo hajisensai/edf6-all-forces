@@ -1,0 +1,45 @@
+EDF 全军出击 / EDF6 All Forces: the real places' terrain, ground cover, woods and buildings - sources and licences
+真实地点的地形、地表、树林和建筑：数据来源与许可
+
+The files of models/worldmap_hires and models/worldmap_buildings, and what the installer makes of them in Mods, are derived from
+the public data below; all of it was processed (resampled, filtered, simplified, merged) by this project. None of the
+organisations named here made, checked or endorses this mod or the processed data. Not to be used for navigation.
+这两个文件夹里的文件，以及安装器据此在 Mods 里生成的内容，都由下列公开数据加工而成（重采样、滤波、简化、合并）。
+下列机构没有制作、审核或认可本 MOD 和加工后的数据。不得用于导航。
+
+Heights (fine) / 高度（细）: Copernicus DEM GLO-30
+  produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under
+  COPERNICUS by the European Union and ESA; all rights reserved
+  The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the
+  Copernicus WorldDEM-30.
+  Licence / 许可: "Licence for Copernicus DEM instance COP-DEM-GLO-30-F Global 30m Full, Free & Open"
+  https://docs.sentinel-hub.com/api/latest/static/files/data/dem/resources/license/License-COPDEM-30.pdf
+  Whoever passes the heights on passes these notices on with them (Article 6). 再分发者须连同上述声明一起提供（第 6 条）。
+
+Heights (coarse) / 高度（粗）: ETOPO 2022, NOAA (CC0 1.0)
+  NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global Relief Model (its 60 arc-second grid).
+  https://doi.org/10.25921/fd45-gt74
+  https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ngdc.mgg.dem:etopo_2022
+
+Imagery / 影像: Copernicus Sentinel-2
+  Contains modified Copernicus Sentinel data (Sentinel-2 L2A).
+  https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice
+
+Land cover / 土地覆盖: ESA WorldCover 10 m 2021 v200 (CC BY 4.0)
+  © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium
+  https://doi.org/10.5281/zenodo.7254221   https://creativecommons.org/licenses/by/4.0/
+
+Roads, water, building outlines / 道路、水面、建筑轮廓: OpenStreetMap (ODbL 1.0)
+  © OpenStreetMap contributors   https://www.openstreetmap.org/copyright
+  The road and water records of EDF6VehicleCrew.worldsurface.bin and every AF_PLACE_*.BLDG whose "source" is "osm" are databases
+  derived from OpenStreetMap. They are made available here under the Open Database License (ODbL) 1.0:
+  https://opendatacommons.org/licenses/odbl/1-0/
+  You may extract, change and share them under the same licence. A BLDG file is zlib-compressed JSON; the formats and the
+  programs that made both files (tools/worldmap_surface.py, tools/worldmap_buildings.py) are published at
+  https://github.com/hajisensai/edf6-all-forces
+  其中的道路、水面记录和 source 为 osm 的建筑数据是 OpenStreetMap 的派生数据库，按 ODbL 1.0 提供，可按同一许可提取、修改、分享。
+
+Buildings in Japan / 日本的建筑: Project PLATEAU (公共データ利用規約 第1.0版, compatible with CC BY 4.0)
+  出典：国土交通省 PLATEAUウェブサイト（https://www.mlit.go.jp/plateau/）
+  「3D都市モデル（Project PLATEAU）」（国土交通省）を加工して作成。国土交通省が作成したものではありません。
+  https://www.mlit.go.jp/plateau/site-policy/

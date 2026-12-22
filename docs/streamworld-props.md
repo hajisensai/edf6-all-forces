@@ -131,7 +131,7 @@ python tools/streamworld_props_buildings.py --json DIR/prague.buildings.json --m
 ```
 
 - **模板**：每个（模型, 耐久）一个（生成器的耐久按形状和面积算，同模型同值；不同时分开，名字加 `.d<n>`）。def 名 `<stem>.mosb`，一个部件：模型 `<stem>.mdb`、碰撞键 `<stem>.hkt`、LOD `<stem>_lod.mdb`；`_hk` 与条目名全空（生成器不出碎块和废墟地面，被毁整栋消失，§1）。def 类型、SGO、记录和部件其余字段借供体：NW_KITAGUNICITY 第一个「`.mosb`、单部件、无链接」的记录（与 `streamworld_objects.cpp` `ReadStockModel` 同规则）。轮廓是 `size` 的盒（原点在占地矩形中心、地面上：x ±w/2，z ±d/2，y 0..h）。
-- **物件**：id 取 JSON 的 16 进制 id；x / z 原样；yaw = `radians(yaw_deg)` 折回 [-π, π]（JSON 的 R_y 右手系与运行时 `YawMatrix` 同向）；**dy = 0**：JSON 的 y 是站点地形在占地下的最高点，运行时把物件放在该位置的流式基础地面上，基础地面就是同一份地形。坡地上两者差的是「占地内最高点 − 中心点」，最多几米；要精确时生成器另出 dy（用同一份高程按中心点采样），表格式不用改。
+- **物件**：id 取 JSON 的 16 进制 id；x / z 原样；yaw = `radians(yaw_deg)` 折回 [-π, π]（JSON 的 R_y 右手系与运行时 `YawMatrix` 同向）；dy 取 JSON 的 `dy`（v4）：楼立在占地内最高的地面上，运行时把物件放在中心点的基础地面（水面处是水底）上再加 dy，生成器用同一份高程算出两者之差（docs/streamworld-buildings.md「坡地」）。
 - 转换时核对每个模板要的名字恰好由 JSON 同目录的一个包索引应答。
 
 ### 6.1 容量（布拉格 / 名古屋荣样例实测）
@@ -152,8 +152,10 @@ python tools/streamworld_props_buildings.py --json DIR/prague.buildings.json --m
 一条命令（父会话排队跑，子代理不排）：
 
 ```
-python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60]
+python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [--destroy 6] [--break 4] [--settle 60] [--place PLACE]
 ```
+
+`--place sakae` 在那个真实地点上跑同一套（`tests/autopilot/streamworld_place.py` 现场生成它的楼和树，跑完还原），不用测试生成器的物件；另外判地点自己的那些行。
 
 - 装：测试场（`testrange/gen.py`，地图 `AF_STREAM_RANGE`）须先装好；测试生成器的 `AF_STREAM_RANGE.PROPS` 和 `EDF6SWP_TR_0..2` 包（运行时现切，测前备份同名文件、测后逐字节还原或删除）；ini `BigWorld=6000 StreamWorldProps=1`（近处半径用默认 500 m）。
 - 驱动：`probe streamworld racetrack ... digs=0 tow=1`（拖着玩家绕跑道，物件预取跟着玩家走，每圈回收块）+ `probe swprops destroy= break= settle=`（插件导出 `EDF6VehicleCrew_StreamWorldPropsV1`，autopilot 转交）。探针在 settle 秒后：只挑**跑道回收过的块**里的单栋（一直在场的中心块不会再回收，被毁的楼就没有重放可看；不够 N + M 个单位时每秒再试，最多等 180 s，`SWPTEST armed ... waited_ms= candidates=`），对 N 个不同单位里已挂上的站立单栋（离玩家远的先挑）走原版强制破坏（槽 15 `0x125A30`，GDI flags 4，先核槽位与函数头），对 M 个物件清最后一个部件的绘制位（模拟被打掉）；每 10 s 记 `SWPTEST frames n= p50= p99= max= tick_p99_us= tick_max_us= slow= slow_tick= slow_worker= worker_frames=`（ms，每帧 tick 间隔；插件 tick 按阶段 setup / prefetch / batch / leases / attach / blocks / summary 计时，slow＝> 50 ms 的帧，slow_tick＝其中本插件 tick 超 4 ms 的，slow_worker＝其中构建线程在跑的；tick 超 4 ms 时另记 `SWPTEST tick worst` 各阶段 µs；> 200 ms 的帧逐帧记 `SWPTEST stall ms= tick_us= worker= top=`）、`SWPTEST obstacles held= in_world=`（控制块 use_count ≥ 2＝AI world 已收下自己那份引用）与 `SWPTEST near r= speed_max= frames= missing_frames= missing_max= jump_frames=`（这一窗里有多少帧在玩家近处半径内有能建的单栋没挂上，以及最高速度；在这一 tick 的挂接之后数，和这一帧的绘制一致——发布当 tick 就挂齐的预取块不算缺；跳跃后 10 s 内的帧不算在内，另记）、`SWPTEST watch id= st= ... fell= want= dist=`（探针打过的每个 id：所在项的状态、本帧是否想挂、物件自己的占地盒到前瞻线段的距离——按表里的物件量，块记录不在（st=-1）也量；只有没有玩家时 dist=-1）；每次跳跃 10 s 后（或下一次跳跃时）记 `SWPTEST jump d= missing_frames= missing_ms= cut=`（missing_ms：跳跃到最后一帧缺栋的时间；cut＝下一跳时仍缺）。
@@ -211,7 +213,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
   - `pos` 用成员的形心（必在块内），y 取该点的站点地形高。
 - **表**：`tools/streamworld_props_buildings.py` 每个低模出一个远景模板：
   - 供体的单部件 def / SGO / 记录，部件只点名低模，无轮廓，无 `_gr`。
-  - 每个组一条远景组记录（dy 0），成员物件的组号指向它。
+  - 每个组一条远景组记录（dy 取 JSON 的），成员物件的组号指向它。
   - 两边都校验：远景模板无轮廓、无条目名、部件无碰撞 / `_hk` 名，且不被物件用；成员数相符；成员与组同块；组按块排序。
 
 ### 8.3 远景低模如何反映破坏

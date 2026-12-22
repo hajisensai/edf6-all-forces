@@ -96,6 +96,24 @@ class Footprints(unittest.TestCase):
         self.assertEqual((fp.height, fp.roof, fp.ground), (14.0, 'flat', 40.0))
         self.assertIsNone(bf.from_mesh('plateau:y', v, np.zeros((0, 3), int), None, None))
 
+    def test_mesh_of_stacked_blocks_has_no_false_court(self) -> None:
+        """PLATEAU solids stack several blocks: a second block's underside is not a courtyard (a hole of 90 % of the
+        building, or two overlapping holes no triangulation can join). A real court runs against the outer ring."""
+        v, t = box_mesh(12.0, 8.0, 15.0, 40.0)
+        w, u = box_mesh(11.0, 7.0, 5.0, 60.0)
+        w = w + (0.5, 0.5, 0.0)
+        fp = bf.from_mesh('plateau:x', np.concatenate([v, w, w + (0.1, 0.0, 9.0)]),
+                          np.concatenate([t, u + 8, u + 16]), 14.0, 4)
+        self.assertEqual((len(fp.outer), len(fp.holes)), (4, 0))
+        o, i = [(0, 0), (12, 0), (12, 10), (0, 10)], [(4, 3), (8, 3), (8, 7), (4, 7)]
+        ring = np.array([(x, y, 0.0) for x, y in o + i])
+        under = [q for k in range(4) for n in [(k + 1) % 4] for q in ((k, k + 4, n), (n, k + 4, n + 4))]
+        roof = ring + (0.0, 0.0, 9.0)
+        court = bf.from_mesh('plateau:c', np.concatenate([ring, roof]),
+                             np.concatenate([under, np.array(under)[:, ::-1] + 8]), 9.0, 2)
+        self.assertEqual(len(court.holes), 1)
+        self.assertAlmostEqual(bf.area(court.holes[0]), -16.0, places=3)
+
     def test_ring_tools(self) -> None:
         r = np.array([[0, 0], [5, 0], [5, 0.001], [10, 0], [10, 10], [0, 10], [0, 0]], np.float64)
         c = bf.clean_ring(r)

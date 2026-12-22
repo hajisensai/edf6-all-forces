@@ -12,8 +12,8 @@
 | 用途 | 数据源 | 取用方式 | 分辨率 / 投影 | 许可结论 |
 |---|---|---|---|---|
 | 影像 | Sentinel-2 L2A（AWS Open Data `sentinel-cogs`，us-west-2） | STAC `https://earth-search.aws.element84.com/v1/search`，取 `visual`（TCI，8 位 RGB COG）和 `scl`（场景分类，20 m），HTTP Range 只读用到的 1024 px 瓦片 | 10 m，UTM | Copernicus Sentinel 数据法律声明：免费、完整、开放，允许复制、分发、改编（读自声明 PDF）。署名 "Contains modified Copernicus Sentinel data [年份]"。AWS 登记页写 "free, full and open" |
-| 高度（细） | Copernicus DEM GLO-30（AWS `copernicus-dem-30m`） | `https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N35_00_E139_00_DEM/Copernicus_DSM_COG_10_N35_00_E139_00_DEM.tif`，1° 一块约 37 MB（3600×3600 float32，COG） | 1 角秒（约 30 m），WGS84 经纬度，EGM2008 高程 | 许可原文 PDF 抓取超时：**原文未核实**。AWS 登记页写 "free basis for general public"。署名 "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved" |
-| 高度（粗） | ETOPO 2022 60 角秒（NOAA NCEI） | `https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif`，465,969,062 字节，21600×10800 float32 | 1 角秒的 60 倍（约 1.85 km），含海底 | 公有领域一说**未核实**（数据手册 PDF 404）；NOAA 数据一般无使用限制，但没拿到原文。引用 "NOAA National Centers for Environmental Information. 2022: ETOPO 2022 60 Arc-Second Global Relief Model. DOI: 10.25921/fd45-gt74" |
+| 高度（细） | Copernicus DEM GLO-30（AWS `copernicus-dem-30m`） | `https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N35_00_E139_00_DEM/Copernicus_DSM_COG_10_N35_00_E139_00_DEM.tif`，1° 一块约 37 MB（3600×3600 float32，COG） | 1 角秒（约 30 m），WGS84 经纬度，EGM2008 高程 | 原文已读（2026-12-22）：[License-COPDEM-30.pdf](https://docs.sentinel-hub.com/api/latest/static/files/data/dem/resources/license/License-COPDEM-30.pdf)（"Licence for Copernicus DEM instance COP-DEM-GLO-30-F Global 30m Full, Free & Open"）。第 4 条允许复制、分发、公开传播、改编，第 5 条免费；第 6 条要求改编品带规定的声明和免责句、不得暗示获得认可，再分发者同样受约束。**可以进正式包**，声明全文见第 6 节 |
+| 高度（粗） | ETOPO 2022 60 角秒（NOAA NCEI） | `https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif`，465,969,062 字节，21600×10800 float32 | 1 角秒的 60 倍（约 1.85 km），含海底 | 原文已读（2026-12-22）：[NCEI 元数据](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ngdc.mgg.dem:etopo_2022)：美国境内不受版权保护，全球按 CC0-1.0 放弃权利；注明 "Not to be used for navigation"；要求引用条目。**可以进正式包** |
 
 下载文件的 sha256 逐个写进 `manifest.jsonl`；ETOPO 整文件 sha256 `9d27d4b8ea8e76977e2988bca667d7c8fa68b927355feffcddd6b4875a7fd08e`。
 
@@ -22,7 +22,7 @@
 - **EOX Sentinel-2 cloudless**（拼好的无云图，本来最省事）：许可是 CC BY-NC-SA 4.0，商用另需 EOX 许可（RestrictedUse），且不允许再授权；逐年条款没找到。免费 mod 里再分发「改编后的数据」与 NC/SA 的关系说不清，不用。我们自己对 Sentinel-2 L2A 做云过滤合成，来源是 Copernicus 本身。
 - NASA GIBS / Landsat：分辨率 30 m 以下或服务端渲染的瓦片，没有深入研究，未选。SRTM / GEBCO：Copernicus DEM 更新更准且已有 COG；GEBCO 与 ETOPO 同类，未选。均「未核实」，不依赖。
 
-许可方面总的判断：三个数据源都是官方开放数据，署名即可；Copernicus DEM 与 ETOPO 的原文没取到，**发布前需要有人读一遍原文再放进正式版**（记在 8 节）。署名文本见第 6 节。
+许可方面总的判断：三个数据源的许可原文都读过，允许在免费 mod 里再分发加工后的数据，条件是带上规定的声明。声明全文只有一份：`data/worldmap-sources.txt`（中英文），打包工具把它复制成两个数据文件夹里的 `SOURCE.txt`，`tools/build_release.py` 把它放进发布包的 `THIRD-PARTY-NOTICES.txt`，README 和发布包说明各有一段摘要。
 
 ## 2. 规格与取舍
 
@@ -159,21 +159,24 @@ STREAM v2 在 v1 头后加 `kind`：0 = 地块池（`AF_STREAM_RANGE`），1 = �
 
 ## 6. 署名文本（README / 关于页）
 
+全文在 `data/worldmap-sources.txt`。各许可要求的原句：
+
 ```
-Contains modified Copernicus Sentinel data (Sentinel-2 L2A, ESA / European Union).
-Copernicus DEM GLO-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018,
-provided under COPERNICUS by the European Union and ESA; all rights reserved.
-NOAA National Centers for Environmental Information. 2022: ETOPO 2022 60 Arc-Second Global Relief Model.
-DOI: 10.25921/fd45-gt74.
+produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved
+The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.
+Contains modified Copernicus Sentinel data (Sentinel-2 L2A).
+NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global Relief Model. https://doi.org/10.25921/fd45-gt74
+© OpenStreetMap contributors（ODbL 1.0，https://www.openstreetmap.org/copyright）
+出典：国土交通省 PLATEAUウェブサイト（https://www.mlit.go.jp/plateau/）「3D都市モデル」を加工して作成
 ```
 
-用了第 9 节的数据时另加：OpenStreetMap 的 "© OpenStreetMap contributors, ODbL 1.0"；PLATEAU 的 "出典：国土交通省 PLATEAUウェブサイト"，并注明「经加工」（见 9 节）；ESA WorldCover 的署名（第 10 节的地表一律用到它）2026-12-22 对过官方页 `https://esa-worldcover.org/en/data-access`：许可 CC BY 4.0，页面要求的原文是
+ESA WorldCover 的署名（第 10 节的地表一律用到它）2026-12-22 对过官方页 `https://esa-worldcover.org/en/data-access`：许可 CC BY 4.0，页面要求的原文是
 
 ```
 © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium
 ```
 
-引用条目：ESA WorldCover 10 m 2021 v200，DOI `https://doi.org/10.5281/zenodo.7254221`。它和 OSM 的署名写在地表包自己的署名段（`tools/worldmap_surface.py` `CREDIT`），安装器安装时也打印（`tools/worldhires_pack.py`）。
+引用条目：ESA WorldCover 10 m 2021 v200，DOI `https://doi.org/10.5281/zenodo.7254221`。它和 OSM 的署名写在地表包自己的署名段（`tools/worldmap_surface.py` `CREDIT`），安装器安装时也打印（`tools/worldhires_pack.py`、`tools/worldbuildings_pack.py`）。
 
 ## 7. 运行命令
 
@@ -203,7 +206,7 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 5. **极地 / 高纬**：投影、UTM 区在 ±84° 以外失效；45 处里没有。高纬 DEM 的东西向分辨率下降，同样不涉及。
 6. **瓦片接缝**：Sentinel 景之间不同日期的色差、UTM 区交界处两景拼接会留下细缝；DEM 1° 瓦片边界各复制 1 像素，边缘节点会有 ≤1 个 30 m 像元的平移。
 7. **ETOPO 的海岸**：粗层 1.85 km 一格，海岸线、狭长湾和岛会被抹掉，只用于远处和过渡带，不用于近景。
-8. **粗层许可、Copernicus DEM 许可原文**：未取到原文，**发正式版前要有人读原文核实**。
+8. 粗层与 Copernicus DEM 的许可原文：已读（第 1 节），数据进正式包（`RELEASE_MODELS` 的 `worldmap_hires`、`worldmap_buildings`）。
 9. z 轴朝向：已定死并有测试，见第 3 节。
 10. 站点合并导致的巨站（chiyoda 19×20 = 380 块）一次 `build` 时间长；`build` 对已存在的块可续跑，但没做并发多站点。
 
@@ -213,7 +216,7 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 
 **PLATEAU（日本国土交通省 3D 都市模型）**
 
-- 许可：站点政策 `https://www.mlit.go.jp/plateau/site-policy/`：内容适用政府标准利用规约第 2.0 版（PDL 1.0），「与 CC BY 4.0 兼容」（原文：「クリエイティブ・コモンズ・ライセンスの表示4.0 国際ライセンス…と互換性があります」）。必须注明出处，示例「出典：国土交通省 PLATEAUウェブサイト（当該ページのURL）」；**加工后必须写明是加工物、不得说成国交省作成**；G 空间信息中心上的 3D 都市模型，著作权归各自治体；有的数据可能适用测量法。我读到的是政策页本体，条文细节（测量法对再分发的影响）**未逐条核实**。
+- 许可：站点政策 `https://www.mlit.go.jp/plateau/site-policy/`：内容适用公共データ利用規約（第 1.0 版，PDL 1.0；2026-12-22 重读），「与 CC BY 4.0 兼容」（原文：「クリエイティブ・コモンズ・ライセンスの表示4.0 国際ライセンス…と互換性があります」）。必须注明出处，示例「出典：国土交通省 PLATEAUウェブサイト（当該ページのURL）」；**加工后必须写明是加工物、不得说成国交省作成**；G 空间信息中心上的 3D 都市模型，著作权归各自治体；有的数据可能适用测量法。我读到的是政策页本体，条文细节（测量法对再分发的影响）**未逐条核实**。
 - 获取：匿名 S3 `https://gic-plateau-op.s3.ap-northeast-1.amazonaws.com/main/data/3d-tiles/bldg/<市code>/<区code>/{notexture,texture,low_resolution}/tileset.json` + `data/dataN.b3dm`；目录 API（无需 key）`https://api.plateauview.mlit.go.jp/datacatalog/citygml/m:<6 位 3 次メッシュ>` 列出该网格里的城市、年度、CityGML zip 和每个 3 次メッシュ的建物文件（`maxLod`、`features`、`lod0…4`、`fileSize`；字段可能缺）。
 - 内容：建物 LOD1（拉伸体）/ LOD2（带屋顶形状，部分有壁面），有的城市有贴图；属性里有计测高度、地上层数、用途、建物 ID。
 - 体量（名古屋市中区实测，含 sakae）：无贴图 3D Tiles 47.9 MB（约 13 km2，约 3.6 MB/km2），带贴图 161.1 MB，低精度 64.7 MB。其他城市的贴图有无**未核实**。
@@ -222,8 +225,8 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 **OpenStreetMap（全球）**
 
 - 建筑轮廓 `building=*`，高度 `height` / `building:levels`，另有道路、水体、林地、草地。Overpass API 匿名可取（要克制频率）。
-- 许可 ODbL 1.0，署名 "© OpenStreetMap contributors"。**对 mod 里发行的生成模型的真实含义**（非法律意见）：osmfoundation 的 Produced Work 指引：成品「以提取原始数据为目的」的是数据库，否则是 Produced Work；Produced Work 可用任意许可，但「底层数据库也必须公开」（ODbL 4.6）；基于 OSM 改造出的派生数据库要在 ODbL 下提供，改动要公开（share-alike）。3D 模型是否算 Produced Work 指引里没提，**属灰区，未核实**。实际做法：署名 + 在公开仓库里放生成脚本和加工后的提取文件（派生数据库），并说明是 ODbL；不把 OSM 数据夹带进别的许可。
-- 本仓库是公开的，可满足「公开派生数据库」；但要注意：打进 mod 安装包的建筑**不要再声明成自家独占许可**。
+- 许可 ODbL 1.0，署名 "© OpenStreetMap contributors"。**对 mod 里发行的生成模型的真实含义**（非法律意见）：osmfoundation 的 Produced Work 指引：成品「以提取原始数据为目的」的是数据库，否则是 Produced Work；Produced Work 可用任意许可，但「底层数据库也必须公开」（ODbL 4.6）；基于 OSM 改造出的派生数据库要在 ODbL 下提供，改动要公开（share-alike）。3D 模型是否算 Produced Work 指引里没提。实际做法按两种解释都满足（2026-12-22 对过 [ODbL 原文](https://opendatacommons.org/licenses/odbl/1-0/) 4.2–4.6 条）：随包发的不是模型，而是加工后的派生数据库本身（`AF_PLACE_*.BLDG` 和地表包里的道路、水面），文件和 `SOURCE.txt` 都写明按 ODbL 1.0 提供；格式和生成脚本在公开仓库；模型由玩家的安装器在本机生成。大体积数据不进公开仓库，派生数据库的公开位置就是发布包 / 模型包本身。
+- 要注意：打进 mod 安装包的建筑**不要再声明成自家独占许可**。
 
 **ESA WorldCover 10 m（v200，2021）**
 
@@ -336,6 +339,7 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 - WorldCover 树类里每 36 m 一处，范围是地点周围 ±2400 m。能放下时是 4–5 棵的树丛，放不下时是单棵；阔叶、针叶各三种单棵和两种树丛。
 - 树丛按坡度分三档模型，树脚离地面不超过 2.5 m（树干向下多留了一截）。坡度超过约 41° 只有单棵。
 - 每根树干都不在水里，离路边和楼墙至少 3 m。
+- 模型包里是每个地点一份对象表 `AF_PLACE_<ID>.WOODS`；安装器把它和建筑合成一份 `.PROPS`（docs/streamworld-buildings.md「安装」）。
 - 走 `.PROPS` 的单栋 / 远景合并管线（`docs/streamworld-props.md` 第 8 节），树干有碰撞，轮廓登记成 AI 障碍。一个树丛是一个对象，打倒时整丛一起倒。
 - 近处的树模型所有地点共用一个包 `EDF6WOOD_TREES`；远景合并包每个地点一份 `EDF6WOOD_<地点>_<nn>`。
 
@@ -346,7 +350,7 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 | sendai | 2492 | 548 | 648 | 456 | 1.83 MB |
 | kurobe（45 处中最多） | 16020 | 607 | 821 | 1079 | 4.73 MB |
 
-实测最密的块 829 个对象（shirakawago），低于 `docs/streamworld-props.md` 第 6.1 节荣的楼（1678 栋一块）。楼和树同时装时两者相加。
+实测最密的块 829 个对象（shirakawago），低于 `docs/streamworld-props.md` 第 6.1 节荣的楼（1678 栋一块）。楼和树装在同一份表里，两者相加：各地点合计见 docs/streamworld-buildings.md §5。
 
 ### 10.6 远景
 
@@ -379,7 +383,9 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 
 ```
 python -B tools/worldmap_surface.py fetch all                  # 下载 WorldCover 和 OSM，可中断续跑
-python -B tools/worldmap_surface.py pack all                   # 地表包、植被和索引，写进模型包目录
+python -B tools/worldmap_surface.py pack all                   # 地表包，写进模型包目录
+python -I tools/worldmap_buildings.py pack all                 # 各地点的建筑数据（docs/streamworld-buildings.md §2）
+python -B tools/worldmap_surface.py woods all                  # 植被（避开上一步的楼）、远景合并包和索引
 python -B tools/worldmap_surface.py preview prague sakae sendai --out DIR   # 每处四张图
 ```
 

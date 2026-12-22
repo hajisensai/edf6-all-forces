@@ -621,6 +621,23 @@ EDF6AutoTurret 时，键仍按 ini。
 。装了它，任务选择（本部、联机房间、房间搜索、建房）就换成全屏卫星世界地图：每个有任务的地点一枚图钉（数字为该地任务数，黄 = 可进入、橙 = 分支、灰 = 已通关、暗红 = 未开放），右侧面板列出该地任务，虚线是从当前任务到下一关的航线；↑↓ 按剧情顺序选关（地图跟随），←→ 跳到相邻地点，A 确认，R3 / R 回到当前任务，LB / LT（键盘 Z / C）缩放，键盘 Q / E 切整备页签（Q 去载具页，与整备里一样两端不回绕），右摇杆或鼠标拖动平移，滚轮缩放，鼠标点图钉 / 面板行选择、再点一次确认（计划 §5）。瓦片布局与文件格式只在 `pylib/worldmap.py`（`TILE*` / `tile_table`），
 插件侧经 `src/worldmap.inc` 的 `kTile*` 取得，由插件自己解码（WIC）绘制（D3D11），不经游戏的贴图加载。
 
+真实地点（流式大世界）的数据随模型包发，两个文件夹都在 `RELEASE_MODELS`：`worldmap_hires`（高度、影像、地表、树）和 `worldmap_buildings`
+（各地点建筑的轮廓、位置和高度，`AF_PLACE_<ID>.BLDG`）。安装器先装地形，再在本机按地点生成建筑模型包和物件表，装进 `Mods/MAP`（台账归属
+`worldhires`、`worldbuildings`；首次几分钟，没变的地点重装时跳过；卸载选 1 时全部删除）。做法、各地点清单和体积见
+`docs/streamworld-buildings.md`。目前还没有进入这些地点的任务入口，**也没有在游戏里实测过**。
+
+数据来源（都经过加工；完整的声明和许可链接见 `data/worldmap-sources.txt`，它也随发布包和两个文件夹的 `SOURCE.txt` 分发）：
+
+- produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the
+  European Union and ESA; all rights reserved. The organisations in charge of the Copernicus programme by law or by delegation do not incur any
+  liability for any use of the Copernicus WorldDEM-30.
+- NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global Relief Model. https://doi.org/10.25921/fd45-gt74
+- Contains modified Copernicus Sentinel data (Sentinel-2 L2A).
+- © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium（CC BY 4.0）
+- © OpenStreetMap contributors（https://www.openstreetmap.org/copyright）。随包发的道路、水面和 OSM 建筑数据是它的派生数据库，按
+  [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。
+- 出典：国土交通省 PLATEAUウェブサイト（https://www.mlit.go.jp/plateau/）「3D都市モデル」を加工して作成
+
 - 与 `EDF6AutoTurret` 共存：两边都 hook 了坦克的第 55 槽，本插件会串在它后面，也就是先执行它、再执行本插件，所以加载顺序无所谓。
 - 炮塔的锁定框和自动瞄准提示（ini `TurretAimHud=1`）：坐在 EDF6AutoTurret 瞄准的炮位上（克卜勒、玻尔斯、自行榴弹炮的炮塔，泰坦和游骑兵坦克的炮手座 / 驾驶座）时，本插件画出它的锁定（黄色收缩方框、红色菱形，和战斗机一样），屏幕下方一行 `自动瞄准：开   [J] 关闭   [Q] 锁定（长按：清除）`（锁定后写「下一个」、变红；泰坦 / 游骑兵坦克驾驶座把锁定交给炮手时写「炮手：自动瞄准」）。**自动瞄准默认关闭**（2026-10-25 用户：「怎么自动开启自动瞄准了，而且也没啥提示欸……自动瞄准不要开启，开启以后应该有被瞄准敌人的高亮圈之类的？」，`docs/feedback-2026-10-25-autoaim.md`）：关闭时这一行写 `自动瞄准：关   [J] 开启`，炮完全归你；按 J（EDF6AutoTurret 的 `AutoAimKey`，不用 V：V 是本插件的第一人称键，炮塔座位上会同时切换）切换时屏幕中间大字显示新状态（瞄具放大、高视角、第一人称里也显示）；每个任务开始回到 ini 默认（关）；开启后没锁定时，炮正转向的敌人（炮塔镜头下是此刻按 Q 会锁定的那个）画绿色高亮圈。炮塔座位上本插件的 Q 标记一律按锁定的规则拾取（视线 20° 内、看得见的第一个），不再另用 8°、不判遮挡的拾取，也不再对已框住的敌人提示「对准敌人才能标记」：自动瞄准关时 Q 标记 / 取消这个敌人，视线内没有敌人照旧标地面点派小队；自动瞄准开且用键鼠时 Q 是锁定，锁到谁就标记谁；用手柄时锁定是 X，键盘 Q 仍是标记。**只有一种自动瞄准**（2026-10-25 用户：「这个自动瞄准是不是多余了一个版本，删掉一个」）：原来 EDF6AutoTurret 还有按 V 切换的「预瞄圈」模式，屏幕下方同时写「自动瞄准 开」和「[Z] 自动瞄准 关」、切到预瞄圈又是另一套圈和十字；它的「往哪打」和本插件载具 HUD 自己的提前量标记（`docs/hud-re.md` §7.3）重复，炮塔镜头下「炮塔归你」也和不锁定时炮塔跟镜头走一样，所以连同 `AimMode` / `AimModeKey` / `AimModeButton`、开 / 关两行、切换横幅、瞄具 Z 与模式键的冲突提示一起删掉。坐在 EDF6AutoTurret 管的炮位上、或驾驶任何由炮塔镜头接管的地面载具时有这一行（2026-10-09 起所有地面载具驾驶座同一套自瞄：`common/edf/aimlink.h` V4，见 `docs/feedback-2026-10-09-aim.md`）（用法见 [autoturret/README.zh-CN.md](autoturret/README.zh-CN.md)「玩家的炮塔」）。反过来，本插件把镜头视线和地图射线提供给它，它的「锁定离屏幕中心最近、看得见的敌人」靠这两样。两个插件互相按导出函数名查找（`common/edf/aimlink.h`），缺哪个都不影响另一个。
 
