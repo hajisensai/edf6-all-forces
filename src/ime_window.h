@@ -44,9 +44,10 @@ private:
     static UINT Switch() noexcept { static const UINT m=RegisterWindowMessageW(L"EDF6VehicleCrew.TextInput");return m; }
     void Associate(HWND w,bool on) noexcept {   // 窗口线程
         if(on==on_)return;
+        on_=on;
         if(on){
-            on_=true;
-            was_=ImmAssociateContext(w,nullptr);   // 先摘再接：重新收一次 WM_IME_SETCONTEXT，输入法的窗口才显示
+            const HIMC was=ImmAssociateContext(w,nullptr);   // 先摘再接：重新收一次 WM_IME_SETCONTEXT，输入法的窗口才显示
+            if(boxes_++==0)was_=was;
             ImmAssociateContextEx(w,nullptr,IACE_DEFAULT);
             if(const HIMC c=ImmGetContext(w)){
                 COMPOSITIONFORM f{};
@@ -60,15 +61,18 @@ private:
             ImmNotifyIME(c,NI_COMPOSITIONSTR,CPS_CANCEL,0);
             ImmReleaseContext(w,c);
         }
+        if(--boxes_>0)return;   // 另一个框还开着：输入法留给它
         ImmAssociateContext(w,was_);
-        was_=nullptr;on_=false;
+        was_=nullptr;
     }
     State state_;
     Hold hold_;                      // 界面线程
     std::atomic<bool> open_{false};
     std::atomic<long> x_{0},y_{0};
     bool on_=false;                  // 窗口线程：接上了
-    HIMC was_=nullptr;
+    // 窗口线程，两个框共用（同一个游戏窗口）：接上了几个；窗口原来的上下文，最后一个关的还回去。
+    static inline int boxes_=0;
+    static inline HIMC was_=nullptr;
     SRWLOCK lock_=SRWLOCK_INIT;
     Queue queue_;
 };

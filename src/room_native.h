@@ -54,7 +54,8 @@ bool NativeReady(const unsigned char* room) noexcept;
 // UI thread: sends a text chat line directly to the current room via 0x722AD0.
 bool SendNativeChat(const wchar_t* text) noexcept;
 
-// UI thread (host only): puts member `id` out, found in the room's list as it is now. False: not there, or not the host.
+// UI thread (host only): puts member `id` out, found in the room's list as it is now. False: not there, or the
+// sortie is locked in. Who hosts is the caller's to know (CanKick); a guest's call the game drops without a word (0x12BE580).
 bool KickNativeMember(unsigned char* room,const char* id) noexcept;
 
 }  // namespace crew::roomnative

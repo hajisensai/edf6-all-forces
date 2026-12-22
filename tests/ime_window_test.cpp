@@ -7,12 +7,12 @@
 namespace {
 int failures=0,checks=0;
 void Check(bool ok,const char* what) { ++checks;if(!ok){++failures;std::printf("FAIL %s\n",what);} }
-crew::ime::TextInput input;
+crew::ime::TextInput input,other;   // armory.cpp's and worldmap.cpp's
 bool taking=false;       // the box is open: WM_CHAR is ours (armory.cpp WindowProc)
 int swallowed=0;
 LRESULT CALLBACK Proc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     LRESULT answer=0;
-    if(input.Message(w,msg,wp,lp,&answer))return answer;
+    if(input.Message(w,msg,wp,lp,&answer) || other.Message(w,msg,wp,lp,&answer))return answer;
     if(taking && msg==WM_CHAR){input.Put(static_cast<wchar_t>(wp));return 0;}
     if((msg>=WM_IME_STARTCOMPOSITION && msg<=WM_IME_COMPOSITION) || msg==WM_IME_CHAR){++swallowed;return 0;}   // the game's hook 0x7D2C40
     return DefWindowProcW(w,msg,wp,lp);
@@ -63,6 +63,14 @@ int main() {
     Set(w,true);
     Check(!input.Holds(true,true),"opened again: not composing");
     Set(w,false);
+    if(imm){   // two boxes that overlap, the first closed last: the window is given back once, by the last of them
+        other.Open(w,true);Pump();
+        Set(w,true);
+        other.Open(w,false);Pump();
+        Check(Has(w),"the other box closed: this one keeps the input method");
+        Set(w,false);
+        Check(!Has(w),"both closed: the window is as it was");
+    }
     DestroyWindow(w);
     std::printf("ime_window_test: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;

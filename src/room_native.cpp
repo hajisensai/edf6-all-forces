@@ -20,7 +20,7 @@ constexpr std::size_t kEosChatRoom=0xE0;
 
 constexpr std::size_t kRoomChatLog=0x788;
 constexpr std::size_t kRoomReady=0x9D0;          // int, not 0: this member is ready (Request_ReadyWait 0x8FD8F0 reads it at 0x8FD923)
-constexpr std::size_t kRoomHosting=0x9D4;        // byte: this machine hosts (0x73D960); the game's own kick asks it (0x8F6C23)
+constexpr std::size_t kRoomKickOpen=0x9D4;        // byte: the sortie is not locked in yet (cleared at 0x73E828, 0x73DD6F; guests have it too); the game's own kick asks it (0x8F6C23)
 constexpr std::size_t kRoomMembers=0x900;        // the member list: +0 data (shared_ptr<MemberInfo>, 16 bytes each), +8 capacity, +0x10 count
 constexpr std::size_t kRoomLock=0xA88;           // CRITICAL_SECTION
 constexpr std::size_t kMemberNameValid=0x10,kMemberName=0x18,kMemberUser=0x98;   // std::optional<std::wstring>; weak_ptr<User>
@@ -207,7 +207,7 @@ bool KickNativeMember(unsigned char* room,const char* id) noexcept {
     if(!kickOk || !image || !room || !id || !*id || !Readable(room,kRoomLock+sizeof(CRITICAL_SECTION)))return false;
     __try {
         const std::uintptr_t anchor=Peek<std::uintptr_t>(image+kEosCoreGlobal);
-        if(anchor<kEosCoreOffset || !Peek<unsigned char>(room+kRoomHosting))return false;
+        if(anchor<kEosCoreOffset || !Peek<unsigned char>(room+kRoomKickOpen))return false;
         unsigned char* const roomImpl=Peek<unsigned char*>(reinterpret_cast<const unsigned char*>(anchor-kEosCoreOffset)+kEosRoomImpl);
         if(!roomImpl)return false;
         SharedUser user{};

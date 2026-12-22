@@ -95,7 +95,7 @@ int main() {
     longName.userCtrl.uses=0;
     Check(!KickNativeMember(room,"0002dddd") && kicks==0 && longName.userCtrl.uses==0,"his User is gone: not brought back");
     room[0x9D4]=0;
-    Check(!KickNativeMember(room,"0002cccc") && kicks==0,"not the host");
+    Check(!KickNativeMember(room,"0002cccc") && kicks==0,"the sortie is locked in");
     Poke<std::size_t>(room+0x910,99);
     ReadNativeRoom(room,&st);
     Check(st.memberCount==0,"a count past the list's room is not read");
