@@ -1,7 +1,6 @@
 """Resolve the frozen installer's EDF4.1 source when no local installation or supplied pack exists.
 
-Use the public, pinned model ZIP that release CI already consumes. Only its edf41/ members are
-needed. Keep the verified pack across builds, independent of Setup's disposable version folders.
+Use the public, pinned ZIP that tools/export_edf41_assets.py --zip makes. Keep the verified pack across builds, independent of Setup's disposable version folders.
 """
 from __future__ import annotations
 
@@ -22,14 +21,14 @@ import installer_update
 from i18n import tr
 
 INDEX = 'edf41-input.json'
-# The ZIP includes models too. A model update need not invalidate the installed 4.1 files.
-MANIFEST_SHA = '43172520eac45ae0e875ba2cc66f4afa4a9dd992c259d9461926d2972e1d88ab'
-ARCHIVE_SHA = 'b6d1a863653f0752f52f00078919da814d60531af5db8bfd34d5b9c0774ce7a9'
+# What tools/export_edf41_assets.py --zip printed for the ZIP data/edf41-asset-pack.json indexes.
+MANIFEST_SHA = 'f1e0b583d5ee57087d8950dbdcd565e32bbf7ade8d4a53df4703eb45d479352a'
+ARCHIVE_SHA = 'ab4f865ff98cc7862380c07505bf53a1134bb36b8a594be348d51372eeaf6744'
 
 
 def source(bundle: str) -> tuple[dict, str]:
     archive = json.loads((Path(bundle) / INDEX).read_bytes())
-    if archive['sha256'] != ARCHIVE_SHA or archive['part_base_urls'] != ['/share/models/29dd59bd53ca/0']:
+    if archive['sha256'] != ARCHIVE_SHA or archive['part_base_urls'] != [f'/share/models/edf41-{MANIFEST_SHA[:12]}/0']:
         raise ValueError('EDF4.1 source changed. Verify the pack and update its pins before packaging.')
     return archive, archive['part_base_urls'][0]
 

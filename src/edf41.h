@@ -29,5 +29,7 @@ bool InstallEdf41Robo() noexcept;      // edf41robo.cpp: EDF4.1's UfoRobo (ini E
 bool InstallEdf41Mother401() noexcept;   // edf41mother401.cpp
 // edf41deiroi.cpp: a falling Deiroi's landing ray, cast by EDF6 against a null Havok world (crash in EDF4.1's M412), goes through the map ray.
 bool InstallEdf41Deiroi() noexcept;
+// edf41leaf.cpp: a map is about to load (its name in upper case): EDF4.1's maps draw their leaves matte, as 4.1 does.
+void Edf41LeafMapLoading(const wchar_t* name) noexcept;
 void Edf41Mother401DevTick() noexcept;   // development (Edf41Mother401Dev bit 32768): Edf41DevShoot at the mission's ordinary enemies, once a frame
 }  // namespace crew

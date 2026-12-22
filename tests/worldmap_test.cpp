@@ -19,7 +19,7 @@ void Expect(bool ok,const char* what) {
 bool Near(float a,float b,float eps=1e-3f) { return std::fabs(a-b)<=eps; }
 
 void Table() {
-    Expect(kPlaceCount>=40 && kMissionCount==483,"45 places, 483 missions (EDF6 206, EDF5 139, EDF4.1 138)");
+    Expect(kPlaceCount>=40 && kMissionCount==492,"45 places, 492 missions (EDF6 206, EDF5 139, EDF4.1 147)");
     bool ranges=true,names=true;
     for(const Place& p:kPlaces) {
         const bool japan=p.region!=Region::europe && p.region!=Region::africa;

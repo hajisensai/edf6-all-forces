@@ -152,6 +152,45 @@ class Models(unittest.TestCase):
                 self.assertEqual(assets.subtitles(), captions)
                 self.assertEqual(requests, before)
 
+    def test_edf41_pack_zip_is_what_the_installer_reads(self):
+        """export_edf41_assets --zip: the same bytes each time, an index PinnedZip and the pins' path take; and the committed
+        index is the one installer_edf41 pins."""
+        import edf41src
+        import export_edf41_assets
+        import installer_edf41 as assets
+        pack = self.root / 'pack'
+        files = {name: b'asset-' + name.encode() for name in export_edf41_assets.wanted()}
+        for name, data in files.items():
+            (pack / name).parent.mkdir(parents=True, exist_ok=True)
+            (pack / name).write_bytes(data)
+        (pack / export_edf41_assets.README).write_text('x')
+        manifest = json.dumps({'kind': edf41src.KIND, 'format': edf41src.FORMAT, 'files': {
+            name: {'size': len(data), 'sha256': fingerprint(data)['sha256'], 'source': [1, 2]}
+            for name, data in files.items()}}).encode()
+        (pack / edf41src.MANIFEST).write_bytes(manifest)
+        with patch.object(export_edf41_assets, 'PART', 1024):
+            index, digest = export_edf41_assets.pack_zip(str(pack), str(self.root / 'one.zip'))
+            again, _ = export_edf41_assets.pack_zip(str(pack), str(self.root / 'two.zip'))
+        self.assertEqual((again['sha256'], again['parts']), (index['sha256'], index['parts']))
+        self.assertEqual(digest, fingerprint(manifest)['sha256'])
+        packed = (self.root / 'one.zip').read_bytes()
+        (self.root / assets.INDEX).write_text(json.dumps(index), encoding='utf-8')
+        with patch.object(assets, 'MANIFEST_SHA', digest), patch.object(assets, 'ARCHIVE_SHA', index['sha256']):
+            read, base = assets.source(str(self.root))
+
+            def fetch(url, path, length, sha):
+                at = index['parts'][int(url.rsplit('-', 1)[-1])]['offset']
+                with io.BytesIO(packed[at:at + length]) as src, path.open('wb') as dst:
+                    hydrate.check_file(src, length, sha, dst)
+
+            with patch.object(hydrate, 'fetch', side_effect=fetch), \
+                    hydrate.PinnedZip(read, base, self.root / 'fetched') as stream, zipfile.ZipFile(stream) as z:
+                self.assertEqual(assets._manifest(z), manifest)
+                self.assertEqual({n[len('edf41/'):]: z.read(n) for n in z.namelist()[2:]}, files)
+        (self.root / assets.INDEX).write_bytes((hydrate.ROOT / 'data/edf41-asset-pack.json').read_bytes())
+        committed, base = assets.source(str(self.root))
+        hydrate.PinnedZip(committed, base, self.root / 'committed')
+
     def test_public_parts_and_private_scope(self):
         calls = []
         routes = {**self.parts, self.private: self.overlay}

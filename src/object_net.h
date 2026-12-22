@@ -2,7 +2,8 @@
 // the same object's copy on every machine; no connection of our own). One layer (object_net.cpp) carries every kind under
 // one tag: the drill's flight (drill_net.h), the Proteus's control and shield (proteus_net.h), the Sazabi's pose
 // (sazabi_net.h), the Dreadnought's turrets (dreadnought_net.h), the Andryusha's fuse (andryusha_net.h), a vehicle's own
-// turrets (seat_turret_net.h), a seat's weapon pick (seat_net.h) and the EDF4.1 classes' events (edf41net.h). Each kind's
+// turrets (seat_turret_net.h), a seat's weapon pick (seat_net.h), the EDF4.1 classes' events (edf41net.h) and the EDF4.1
+// Hector's sway (hector_sway.h). Each kind's
 // block starts with the same Head: its magic names the kind (the receiver dispatches on it through the kinds' registry),
 // its sender and sequence order one machine's messages (one sender identity and one sequence counter for every kind), and
 // its controller is the control epoch (the seat rider's ReferenceId; -1 for the host's NPC, an empty seat or an object
@@ -157,7 +158,7 @@ constexpr std::size_t kMostKinds=16;
 // send 0x773DA0 on each. docs/drill-re.md section 8.5 and docs/edf41-classes.md 联机 have the readings; the native tests
 // (tests/drill_net_native_test.cpp, proteus_net_native_test.cpp, sazabi_net_native_test.cpp, edf41net_native_test.cpp)
 // check every row on the real EDF.dll.
-enum class Class : std::uint8_t { drill505, bigBegaruta, v506, eventAnimationObject, ufoCarrier508 };
+enum class Class : std::uint8_t { drill505, bigBegaruta, v506, eventAnimationObject, ufoCarrier508, berserkerLarge };
 constexpr unsigned kVehicleReceive=0x6325B0,kObjectReceive=0x54D770,kStockSend=0x773DA0;
 constexpr unsigned kSendSlot=16,kReceiveSlot=17;
 struct ClassSlot { Class id; unsigned table; unsigned stockReceive; const char* name; };
@@ -167,6 +168,7 @@ constexpr ClassSlot kClasses[]={
     {Class::v506,0x17DB440,kVehicleReceive,"506 (Sazabi, Dreadnought)"},
     {Class::eventAnimationObject,0x17D4E90,kObjectReceive,"EventAnimationObject (EDF4.1 parts, UfoRobo)"},
     {Class::ufoCarrier508,0x17C9F50,kObjectReceive,"UfoCarrier508 (UfoMother301 / 401)"},
+    {Class::berserkerLarge,0x17ADCF8,kObjectReceive,"EDF6_Berserker_Large (EDF4.1 Hector)"},
 };
 constexpr std::size_t kClassCount=sizeof(kClasses)/sizeof(kClasses[0]);
 constexpr const ClassSlot* ClassOf(Class c) noexcept {

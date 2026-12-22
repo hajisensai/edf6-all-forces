@@ -31,7 +31,7 @@ Cloudflare Worker + D1（测试版、测试项、反馈的元数据）+ R2（安
 玩家写关卡意见、排关卡大纲的地方，还没到写脚本的阶段，所以只收文字。
 
 - **意见**：「新关卡」或「修改原版关卡」（选是哪一关），标题 + 正文，可以回复；开发者给意见标状态（待讨论 / 采纳 / 已做 / 不做）。
-- **大纲**：每个组一份，开始时预填原版关卡，依次为 EDF4.1 本篇（89 关）、DLC1（26 关）、DLC2（23 关）、EDF5 战役（139 关）、EDF6（147 关）。已有大纲缺少的关卡补在末尾，保留用户排好的顺序。
+- **大纲**：每个组一份，开始时预填原版关卡，依次为 EDF4.1 本篇（98 关，含 9 个原版仅联机的任务）、DLC1（26 关）、DLC2（23 关）、EDF5 战役（139 关）、EDF6（147 关）。已有大纲缺少的关卡补在末尾，保留用户排好的顺序。
   4.1 使用 `edf41port/**/missions.json` 的标题和顺序，显示各独立任务包内的位置，需安装对应 4.1 内容；其他关卡显示在 EDF6/EDF5 合并列表中的位置（游戏列表是 EDF6 在前；`src/missions.json`，由 `tools/make_level_list.py` 从本机游戏导出；
   若生成目录时有缺资源装不进游戏的关卡，也列出并标「游戏里没有」）。可以把「新关卡」意见插到任意两关之间、插轮回分隔线、移动任意一行；原版关卡不能删。
   只是策划：游戏里原版 147 关的列表顺序动不了（存档按行号记录，见 `docs/mission-list-re.md`）。
@@ -178,6 +178,8 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 正式 tag 的 CI 从同一次构建生成这两份资源与清单。镜像工作流从 GitHub 下载、核对每项资产和清单内容，再按 64 MiB 分片传到 R2；全部校验通过后，Worker 切换公开版本。手动重新运行 Mirror stable installer 工作流可续传 GitHub 最新正式版。首次启用时部署 Worker 并配置 GitHub Actions secret `EDF6_TESTHUB_AUTH`（本站开发者账号）。
 
 正式构建从 `data/release-model-inputs.json` 固定的内容恢复模型。仓库提供一部分文件，已有公开模型包提供按哈希选取的文件，余下文件从私有 R2 对象 `ci/release-models/<sha256>.zip` 读取。`ci/release-models/pins/<模型包版本>` 标志保留该公开版本的分片供以后重新构建，玩家下载页仍显示最新版本。
+没装 EDF4.1 的玩家用的素材包也在 `models` 槽位，版本名 `edf41-<清单哈希前 12 位>`（索引 `data/edf41-asset-pack.json`，由 `tools/export_edf41_assets.py --zip` 生成）。
+这个槽位每次发布都会删掉没有 pins 标志的其他版本：发布前先给还要用的版本（模型包 `base_version`、已发布安装器用的素材包）各放一个标志，发布后给新版本也放一个。
 
 将同一个随机只读凭据配置为 Worker secret 和 GitHub Actions secret `EDF6_MODEL_INPUT_TOKEN`。它只允许对 `/api/ci/release-models/<sha256>.zip` 发起 GET 或 HEAD。tag 与默认分支验证通过后，CI 恢复模型并校验每个文件。完整安装器封包后，CI 再从 ZIP 核对清单中的全部模型。
 

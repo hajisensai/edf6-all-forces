@@ -2655,6 +2655,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "edf41_leaf_native": {
+   "labels": [
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
   "edf41_maps_parallel": {
    "labels": [
     "autoturret-tools",
@@ -2835,6 +2842,30 @@
    ],
    "scripts": [
     "tests/edf41_object_camera_contract_test.py"
+   ]
+  },
+  "edf41_online": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_edf41_online.py",
+    "tools/terrain_check.py"
    ]
   },
   "edf41_sound_bank": {
@@ -3064,6 +3095,7 @@
     "plugin-core",
     "plugin-enemy",
     "plugin-native",
+    "plugin-net",
     "plugin-ports",
     "plugin-support",
     "test-data"
@@ -15011,7 +15043,14 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support",
     "pylib-model",
     "sim",
@@ -15026,6 +15065,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
+    "ROOT",
     "edf41_maps_cover_the_scripts",
     "os"
    ]

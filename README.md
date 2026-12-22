@@ -609,7 +609,9 @@ EDF6AutoTurret 时，键仍按 ini。
 制作分享包时，先用当前版本的 `python tools/export_edf41_assets.py <素材目录>` 增量导出 EDF4.1 素材，
 再运行 `python tools/export_edf41_assets.py --check <素材目录> --full`。检查会核对当前安装器所需的地图、声音和
 `MENU/MENU_BG01.SGO` / `.RAB` / `.CAS` 本部背景素材及全部清单文件的 SHA-256；旧清单漏掉新增必需素材也会失败。
-字幕插件文本仍可选。启用战役时，发布安装器会校验本地素材包，缺失或损坏时会保留原包并自动获取完整副本。源码工具仍按资源组跳过缺失项。
+字幕插件文本仍可选。没装 EDF4.1 的玩家下载的是单独的素材包：必需素材变了就运行
+`python tools/export_edf41_assets.py <素材目录> --zip <素材包.zip>`，它写出分片索引 `data/edf41-asset-pack.json`，并打印要填进
+`tools/installer_edf41.py` 的两个哈希和上传命令；素材包传到测试站之后才能发安装器。启用战役时，发布安装器会校验本地素材包，缺失或损坏时会保留原包并自动获取完整副本。源码工具仍按资源组跳过缺失项。
 
 世界地图的卫星底图（NASA Blue Marble 全球 500 m，`docs/plan-2026-11-10-worldmap.md` §2）随模型包发：模型包文件夹 `worldmap_tex`
 （`tools/build_release.py` `RELEASE_MODELS`）只放 `EDF6VehicleCrew.worldmap.bin`（全球 JPEG 瓦片金字塔，7 级、每块 1350 px、

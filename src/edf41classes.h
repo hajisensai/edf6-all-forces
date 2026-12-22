@@ -201,6 +201,7 @@ bool PlayCue(const wchar_t* cue,const float* pos,SoundHandle* handle=nullptr,con
 // whose SGO holds it (a part plays from its hull's table).
 bool PlaySe(const void* table,const wchar_t* name,const float* pos,SoundHandle* handle=nullptr) noexcept;
 // (FillSePreset: below, shared by UfoMother301's Bullet::hitSe and UfoRobo's FireSe.)
+bool SoundPlaying(const SoundHandle& handle) noexcept;   // 0x7A8A20
 void MoveSound(SoundHandle& handle,const float* pos) noexcept;
 void StopSound(SoundHandle& handle,int fadeFrames=4) noexcept;
 

@@ -1518,7 +1518,8 @@ int RunSupportDispatch() {
                            mission=L"EDF6VC_NPC_RIFLE_FFFFFF_X.SGO",missionLead=L"EDF6VC_NPC_RIFLE_L_FFFFFF_X.SGO",
                            lance=L"EDF6VC_NPC_LANCE_L_C0272D_X.SGO",lance2=L"EDF6VC_NPC_LANCE_C0272D_X.SGO";
         const std::wstring memberPath=L"app:/object/edf6vc_npc_rifle_1e3a8a_x.sgo";
-        variantFiles={member,tankCrew,mission,missionLead,lance,lance2};missingNoted.clear();
+        const std::wstring tankStock=L"EDF6VC_LO_TANK_400000000003AB82.SGO";   // an unset tank's default pylons (kVehicleDefaults)
+        variantFiles={member,tankCrew,mission,missionLead,lance,lance2,tankStock};missingNoted.clear();
         peersApplyVariants=true;peersHaveFiles=true;testOnline=false;routeResult=npc::navigation::Result::moving;
         // An aircraft (the strike jet): its pilot made aboard from the coloured file.
         ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;
@@ -1545,7 +1546,8 @@ int RunSupportDispatch() {
         // A tank: its own crew colour on every crew seat (the driver and the call's own crew), the hull no look.
         ResetSupportDispatch();SupportPlan plan{};
         check(Plan(static_cast<std::uint32_t>(tankEntry),target,0,&plan)==support_net::PlanResult::ready && plan.count>=2,"a tank planned");
-        bool crewLooks=plan.units[0].resourceId==kVehicle && !plan.units[0].variant;
+        bool crewLooks=plan.units[0].resourceId==kVehicle && c.vehicle[tankEntry].On() &&   // an unset tank: its default pylons
+                       plan.units[0].variant==(LoadoutVariant(c.vehicle[tankEntry])|kVariantApplied);
         SupportLook look;
         for(unsigned i=1;i<plan.count;++i)
             crewLooks=crewLooks && (plan.units[i].variant&kVariantApplied) && LookOfVariant(plan.units[i].variant,&look) &&
@@ -1600,8 +1602,8 @@ int RunSupportDispatch() {
         LoadSupportConfig(L"Z:\\nonexistent\\edf6_none.ini");
         ResetSupportDispatch();plan={};
         Plan(static_cast<std::uint32_t>(tankEntry),target,0,&plan);
-        bool none=plan.count>=2;for(unsigned i=0;i<plan.count;++i)none=none && !plan.units[i].variant;
-        check(none,"no crew colour configured: no variant anywhere (the plan as it always was)");
+        bool none=plan.count>=2;for(unsigned i=1;i<plan.count;++i)none=none && !plan.units[i].variant;
+        check(none,"no crew colour configured: no variant on any crew seat (the plan as it always was)");
         ResetSupportDispatch();
     }
     // 2026-11-21 (docs/feature-npc-weapon-tier.md 2.5): a Fencer's two hands. Offline, a soldier whose preset names them
