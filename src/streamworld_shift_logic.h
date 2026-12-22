@@ -156,6 +156,18 @@ inline bool Inside(const float* lo,const float* hi,const float* boundLo,const fl
     return true;
 }
 
+// The bodies whose shape is a box in world coordinates (docs/streamworld-re.md §3.1): an xgs InstanceGroup's (a vehicle's, a
+// soldier's, an enemy's: the broadphase box of its parts that are not in the world) stays at the origin, and the game writes
+// the parts' world box into the shape every update (0x109B80 -> 0xDA08E0). shiftWorld adds the offset to the body, the next
+// update to the box as well: twice, and once more each shift. So such a body goes back to where it was, its box moved instead.
+// False: the box was never written (the made one's, all 0) and is nowhere.
+inline bool ShiftWorldBox(const float* box,const float* off,float* out) noexcept {
+    bool written=false;
+    for(int i=0;i<8;++i)written=written || (i%4!=3 && box[i]!=0.0f);
+    for(int i=0;i<8;++i)out[i]=written && i%4!=3 ? box[i]+off[i%4] : box[i];
+    return written;
+}
+
 inline bool HeightOk(float pre,float now) noexcept {
     return std::isfinite(pre) && std::isfinite(now) && std::fabs(now-pre)<=kMostHeightChange;
 }

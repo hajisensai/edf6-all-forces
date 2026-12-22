@@ -67,6 +67,32 @@ int main() {
     Check(!Inside(lo,nanHi,b3,B3),"a NaN AABB is out");
     Check(HeightOk(1.20f,1.24f) && !HeightOk(1.20f,1.26f) && !HeightOk(1.2f,NAN),"the height threshold is 5 cm");
 
+    // The live run's (2026-12-22) group body of the tank through four shifts: the game writes the parts' world box into the
+    // shape each update, the body's AABB is its position and that box. At -78336 it was out of the world.
+    {
+        float at[3]={0.0f,0.0f,0.0f};
+        float part[3]={-4608.0f,0.0f,4630.0f},box[8]{};
+        const auto update=[&]{for(int i=0;i<3;++i){box[i]=part[i]-3.0f;box[4+i]=part[i]+3.0f;}};
+        update();
+        bool once=true;
+        for(int k=0;k<4;++k) {
+            const float by[4]={-9216.0f,0.0f,0.0f,0.0f};
+            const float was[3]={at[0],at[1],at[2]};
+            for(int i=0;i<3;++i){at[i]+=by[i];part[i]+=by[i];}   // shiftWorld, the game side
+            float moved[8];
+            const bool wrote=ShiftWorldBox(box,by,moved);
+            for(int i=0;i<3;++i)at[i]=was[i];
+            std::memcpy(box,moved,sizeof box);
+            once=once && wrote && at[0]+box[0]==part[0]-3.0f && at[0]+box[4]==part[0]+3.0f && at[2]+box[2]==part[2]-3.0f;   // before the next update
+            update();
+            once=once && at[0]+box[0]==part[0]-3.0f && at[2]+box[6]==part[2]+3.0f;                                         // and after it
+        }
+        Check(once && part[0]==-41472.0f,"a world-coordinate box moves by each shift once");
+        const float made[8]{},by[4]={100.0f,0.0f,100.0f,0.0f};
+        float out[8];
+        Check(!ShiftWorldBox(made,by,out) && out[0]==0.0f && out[4]==0.0f,"a box never written stays where it is made");
+    }
+
     std::printf("streamworld_shift_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

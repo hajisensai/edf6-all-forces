@@ -79,6 +79,10 @@ constexpr int kCameraCount=4;
 constexpr unsigned kGhostCameraVtbl=0x1768C10;
 constexpr std::size_t kMoveArea=0x20B2998,kMoveMin=0x10,kMoveMax=0x20;
 constexpr unsigned kSetMoveBox=0x5AA5C0;
+// hknp's dynamic AABB shape (made by 0xDA0690): its vtable, its box (min, max: 8 floats), what writes it and tells its bodies.
+constexpr std::size_t kBodyShape=0x78,kBodyShift=0x40,kShapeBox=0x40;
+constexpr unsigned kBoxShapeVtbl=0x18B78C0,kSetShapeBox=0xDA08E0;
+const unsigned char kSetShapeBoxSig[]={0x0F,0x10,0x49,0x50,0x4C,0x8B,0xC2,0x48,0x8B,0xD1,0x41,0x0F,0x10,0x10,0x41,0x0F,0xC2,0x48,0x10,0x00};
 const unsigned char kSetMoveBoxSig[]={0x48,0x83,0xEC,0x18,0x0F,0x10,0x12,0x0F,0x28,0xDA,0x0F,0xC6,0xD2,0xFF};
 // The run's scene.
 const char kTankRow[]="VEHICLE403_TANK_MISSION";
@@ -113,6 +117,7 @@ bool PrintsOk() noexcept {
     if(state)return state==1;
     state=Matches(kShiftWorld,kShiftWorldSig,sizeof kShiftWorldSig) && Matches(kShiftWorldBody,kShiftBodySig,sizeof kShiftBodySig) &&
           Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) && Matches(kSetMoveBox,kSetMoveBoxSig,sizeof kSetMoveBoxSig) &&
+          Matches(kSetShapeBox,kSetShapeBoxSig,sizeof kSetShapeBoxSig) &&
           Readable(image+kWriteVtbl+kShiftSlot*8,8) &&
           At<const void*>(image,kWriteVtbl+kShiftSlot*8)==image+kShiftWorld &&
           At<const void*>(image,kWriteVtbl+kRebuildSlot*8)==image+kRebuildBody &&
@@ -151,9 +156,15 @@ Bounds BoundsOf(const unsigned char* h) noexcept {
     return b;
 }
 
+// A body whose shape is a box in world coordinates (swshift::ShiftWorldBox): the shape, or null.
+unsigned char* WorldBoxOf(const unsigned char* body) noexcept {
+    unsigned char* const shape=At<unsigned char*>(body,kBodyShape);
+    return shape && Readable(shape,kShapeBox+32,true) && At<const void*>(shape,0)==image+kBoxShapeVtbl ? shape : nullptr;
+}
+
 // Bodies out of the world (their expanded AABB not overlapping the bounds: swshift::Inside), the first of them, the bodies
 // with +0x58 bit 0x10 (an AABB rewritten for the broadphase: not judged) and the OR of every live body's +0x58.
-struct Oob { unsigned out=0,f10=0,live=0; std::uint16_t flagsOr=0; int first=-1; float firstLo[3]{},firstHi[3]{}; };
+struct Oob { unsigned out=0,f10=0,live=0; std::uint16_t flagsOr=0; int first=-1; std::uint32_t firstFlags=0; bool firstBox=false; float firstLo[3]{},firstHi[3]{}; };
 Oob OobOf(const unsigned char* h) noexcept {
     Oob o;
     if(!h)return o;
@@ -173,6 +184,8 @@ Oob OobOf(const unsigned char* h) noexcept {
             if(swshift::Empty(lo,hi) || swshift::Inside(lo,hi,boundLo,boundHi))continue;
             if(!o.out++) {
                 o.first=static_cast<int>(i);
+                o.firstFlags=At<std::uint32_t>(b,kBodyFlags);
+                o.firstBox=WorldBoxOf(b)!=nullptr;
                 std::memcpy(o.firstLo,lo,sizeof lo);
                 std::memcpy(o.firstHi,hi,sizeof hi);
             }
@@ -268,8 +281,8 @@ void AddWorlds(Line& l) noexcept {
         l.Add(" w%dmin=(%.1f,%.1f,%.1f) w%dmax=(%.1f,%.1f,%.1f) w%dlive=%u w%dout=%u w%df10=%u w%dor=0x%04X",w,b.lo[0],b.lo[1],b.lo[2],w,
               b.hi[0],b.hi[1],b.hi[2],w,o.live,w,o.out,w,o.f10,w,static_cast<unsigned>(o.flagsOr));
         if(o.first>=0)
-            l.Add(" w%dfirstout=%d:(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f)",w,o.first,o.firstLo[0],o.firstLo[1],o.firstLo[2],o.firstHi[0],
-                  o.firstHi[1],o.firstHi[2]);
+            l.Add(" w%dfirstout=%d:(%.1f,%.1f,%.1f..%.1f,%.1f,%.1f) w%dfirstflags=0x%X w%dfirstbox=%d",w,o.first,o.firstLo[0],o.firstLo[1],o.firstLo[2],o.firstHi[0],
+                  o.firstHi[1],o.firstHi[2],w,static_cast<unsigned>(o.firstFlags),w,o.firstBox ? 1 : 0);
     }
     if(const unsigned char* h=Holder(0)) {
         l.Add(" isu=");
@@ -314,7 +327,7 @@ void Sample(Tag tag) noexcept {
 }
 
 // --- the shift ---
-struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0,rounds=0,kept=0; bool area=false; };
+struct Moved { unsigned roots=0,others=0,ghostCams=0,eyeCams=0,rebuilt=0,rounds=0,kept=0,boxes=0; bool area=false; };
 
 // `withArea`: the move area too (the probe's: its scene comes back). The runtime's stays: it is the box's, not the ground's.
 void MoveGameSide(const float* off,Moved& m,bool withArea) noexcept {
@@ -393,7 +406,7 @@ void KeepInside(const unsigned char* h,const float* off,const Bounds& b,std::vec
     const std::uint32_t n=BodyCount(h);
     for(std::uint32_t i=0;i<n;++i) {
         const unsigned char* const body=BodyAt(h,i);
-        if(!body || !(At<std::uint32_t>(body,kBodyFlags)&1u))continue;
+        if(!body || !(At<std::uint32_t>(body,kBodyFlags)&1u) || WorldBoxOf(body))continue;
         const float* const p=reinterpret_cast<const float*>(body+kBodyPos);
         const float x=p[0]+off[0],z=p[2]+off[2];
         if(x>=b.lo[0]+kRoom && x<=b.hi[0]-kRoom && z>=b.lo[2]+kRoom && z<=b.hi[2]-kRoom)continue;
@@ -411,8 +424,36 @@ void PutBack(unsigned char* h,const std::vector<Kept>& kept) noexcept {
     }
 }
 
+// The bodies whose shape is a box in world coordinates, with where they are now: after shiftWorld the body goes back there and
+// its box is moved instead (swshift::ShiftWorldBox).
+struct WorldBox { std::uint32_t id;unsigned char* shape;double at[4];float box[8]; };
+void FindWorldBoxes(const unsigned char* h,std::vector<WorldBox>& out) {
+    const std::uint32_t n=BodyCount(h);
+    for(std::uint32_t i=0;i<n;++i) {
+        const unsigned char* const body=BodyAt(h,i);
+        unsigned char* const shape=body ? WorldBoxOf(body) : nullptr;
+        if(!shape)continue;
+        const float* const p=reinterpret_cast<const float*>(body+kBodyPos);
+        const float* const q=reinterpret_cast<const float*>(body+kBodyShift);
+        WorldBox b{At<std::uint32_t>(body,kBodyId),shape,{double{p[0]}+q[0],double{p[1]}+q[1],double{p[2]}+q[2],0.0},{}};
+        std::memcpy(b.box,shape+kShapeBox,sizeof b.box);
+        out.push_back(b);
+    }
+}
+void MoveWorldBoxes(unsigned char* h,const float* off,const std::vector<WorldBox>& boxes) noexcept {
+    const auto set=reinterpret_cast<void(__fastcall*)(void*,std::uint32_t,const double*,int)>(image+kSetBodyPosition);
+    const auto setBox=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetShapeBox);
+    for(const WorldBox& b:boxes) {
+        alignas(32) double at[4];
+        std::memcpy(at,b.at,sizeof at);
+        set(h+kWriteIface,b.id,at,0);
+        alignas(16) float box[8];
+        if(swshift::ShiftWorldBox(b.box,off,box))setBox(b.shape,box);
+    }
+}
+
 // One shift of both worlds and the game side; false (logged) when a world is not there.
-bool Shift() noexcept {
+bool Shift(const std::vector<WorldBox>* boxes) noexcept {
     const Mode mode=run.req.modes[run.mode];
     unsigned char* holders[2]={Holder(0),Holder(1)};
     if(!holders[0]){Log("SWSHIFT stop: world 0 is not a live hknpWorld");return false;}
@@ -420,7 +461,6 @@ bool Shift() noexcept {
     swshift::Offset(run.req.d,run.k,off);
     Bounds before[2]{},after[2]{},final_[2]{};
     for(int w=0;w<2;++w)if(holders[w])before[w]=BoundsOf(holders[w]);
-    FlushObjectUpdates();
     Moved m;
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
@@ -437,6 +477,8 @@ bool Shift() noexcept {
                 std::memcpy(holders[w]+kBoundsMax,before[w].hi,16);
             }
             final_[w]=BoundsOf(holders[w]);
+            MoveWorldBoxes(holders[w],off,boxes[w]);
+            m.boxes+=static_cast<unsigned>(boxes[w].size());
         }
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
@@ -463,7 +505,7 @@ bool Shift() noexcept {
               w,after[w].lo[0],after[w].lo[1],after[w].lo[2],after[w].hi[0],after[w].hi[1],after[w].hi[2],
               w,final_[w].lo[0],final_[w].lo[1],final_[w].lo[2],final_[w].hi[0],final_[w].hi[1],final_[w].hi[2]);
     }
-    l.Add(" rounds=%u roots=%u others=%u ghostcams=%u eyecams=%u movearea=%d rebuilt=%u",m.rounds,m.roots,m.others,m.ghostCams,m.eyeCams,m.area?1:0,m.rebuilt);
+    l.Add(" rounds=%u roots=%u others=%u ghostcams=%u eyecams=%u movearea=%d rebuilt=%u boxes=%u",m.rounds,m.roots,m.others,m.ghostCams,m.eyeCams,m.area?1:0,m.rebuilt,m.boxes);
     Log("%s",l.text);
     return true;
 }
@@ -546,7 +588,11 @@ void ShiftStep() noexcept {
     if(!run.haveFirst){std::memcpy(run.firstPre,run.tank+kPosition,12);run.haveFirst=true;}
     if(run.k==0)run.preHeight=HeightOver(reinterpret_cast<const float*>(run.tank+kPosition));
     Sample(Tag::kPre);
-    if(!Shift()){Stop(nullptr);return;}
+    FlushObjectUpdates();   // the boxes as the last update left them
+    std::vector<WorldBox> boxes[2];
+    try { for(int w=0;w<2;++w)if(unsigned char* const h=Holder(w))FindWorldBoxes(h,boxes[w]); }
+    catch(...) { Stop("no memory");return; }
+    if(!Shift(boxes)){Stop(nullptr);return;}
     Sample(Tag::kPost0);
     run.phase=Phase::kWait;
     run.ticks=0;
@@ -580,8 +626,9 @@ bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept {
     FlushObjectUpdates();
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
+    std::vector<WorldBox> boxes[2];
     try {
-        for(int w=0;w<2;++w)if(holders[w]){bounds[w]=BoundsOf(holders[w]);KeepInside(holders[w],by,bounds[w],kept[w]);}
+        for(int w=0;w<2;++w)if(holders[w]){bounds[w]=BoundsOf(holders[w]);KeepInside(holders[w],by,bounds[w],kept[w]);FindWorldBoxes(holders[w],boxes[w]);}
     } catch(...) { return false; }   // no memory: nothing moved yet
     const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
     Moved m;
@@ -592,11 +639,13 @@ bool StreamWorldMoveLocal(const float* off,ShiftDone* done) noexcept {
         std::memcpy(holders[w]+kBoundsMax,bounds[w].hi,16);
         PutBack(holders[w],kept[w]);
         m.kept+=static_cast<unsigned>(kept[w].size());
+        MoveWorldBoxes(holders[w],by,boxes[w]);
+        m.boxes+=static_cast<unsigned>(boxes[w].size());
     }
     MoveGameSide(by,m,false);
     TellOriginShifted(by);
     if(done) {
-        done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;
+        done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
         done->out=OobOf(holders[0]).out;
     }
     return true;
