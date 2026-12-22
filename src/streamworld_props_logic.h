@@ -701,6 +701,9 @@ inline int NewEvents(const State& known,const Seen& now,float durability,float h
     if(was-hp>=hpStep*durability && hp<was){out[n]=StateEvent{};out[n].kind=EventKind::kHp;out[n].hp=hp;++n;}
     return n;
 }
+// A standing single another machine felled falls here too: the room has it destroyed, and nothing else plays its fall
+// (`managed`: the storey collapse's, whose falls BULD plays).
+inline bool FollowsFall(const State& room,bool managed) noexcept { return room.destroyed && !managed; }
 // The template part a built Preload's part `j` is: the j-th part `omit` kept (-1: none, j past them).
 inline int TemplatePart(std::uint32_t parts,std::uint64_t omit,std::uint32_t j) noexcept {
     std::uint32_t seen=0;

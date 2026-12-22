@@ -510,6 +510,19 @@ void EventDataChecks() {
     sp::StateEvent out[2];
     sp::State known;
     Check(sp::NewEvents(known,{false,300.0f},300.0f,0.05f,out)==0,"untouched: no event");
+    {
+        // A guest fells a prop: it reports the fall; the host takes the event and its standing one follows; the one that
+        // reported has nothing more to say; the storey collapse's are BULD's.
+        sp::States room;
+        sp::StateEvent fall[2];
+        Check(sp::NewEvents(room.Of(77),{true,0.0f},300.0f,0.05f,fall)==1,"a guest's fall: one event");
+        fall[0].id=77;fall[0].seq=9;
+        Check(!sp::FollowsFall(room.Of(77),false),"the host's stands until the event");
+        room.Apply(fall[0]);
+        Check(sp::FollowsFall(room.Of(77),false) && !sp::FollowsFall(room.Of(77),true) && !sp::FollowsFall(room.Of(78),false),
+              "the event taken: a standing one falls, a managed or another one does not");
+        Check(sp::NewEvents(room.Of(77),{true,0.0f},300.0f,0.05f,fall)==0,"its own fall then: no event again");
+    }
     Check(sp::NewEvents(known,{false,290.0f},300.0f,0.05f,out)==0,"down 10 of 300 (< 5 %): no event");
     Check(sp::NewEvents(known,{false,200.0f},300.0f,0.05f,out)==1 && out[0].kind==sp::EventKind::kHp && out[0].hp==200.0f,"down 100: an hp event");
     known.hp=200.0f;

@@ -105,9 +105,9 @@
 - **被毁当场记**：插件把 `MapObject_Structure` vtable `0x176B818` 的槽 14 链上 `CollapseHook`（`edf::ChainVtableSlot`，换前核对是 `0x143530`）。调用时 +0x188 已置、且记录号 +0x1A8 是插件的（`0x40000000 | slot`）就记下（任意线程，256 项环形表加锁），游戏线程的 tick 取出：该项标 fell、放 AI 障碍、记 `SWPROP fell id=`，房主（或离线）发 destroyed 事件。fell 的项被原版放掉后记 `SWPROP let go ... fell=1`，按终态（已毁＝`_gr` 废墟）当场重建：每个 tick 在算 want 之前查 fell 且对象已失效的项（`FallStep`），旧的 Preload / 碎片 / 槽位进退役队列，在游戏线程上铺新碎片、建 Preload、挂上（`Succeed`），和原版放掉在同一 tick，这一帧的绘制里废墟已在原处（以前走 TakeDown → 下一 tick 过期 → 构建线程批构建 → 挂接，中间约 2 帧这栋楼什么都没有）；客人房主事件到达前也按本机 fell 重建。没 fell 却被放掉的记 `fell=0`，分析器判 FAIL。
 - 在场物件每 500 ms 读一次 +0x188 / +0x19C，与状态表比较（`NewEvents`）：hp 与被打掉的部件靠它（destroyed 也会兜到，但已由槽 14 先记）；hp 比表里低出耐久的 5% 以上一条 hp 事件。事件数据 22 B（`EncodeEventData`：版本、kind、id、hp、部件位）。部件被打掉：读 Preload 每个部件的渲染项可见位（下条），隐藏的按 `TemplatePart`（第 j 个保留部件 → 模板部件号）映射成模板部件位，表里没有的发一条 broken 事件（带已知位的并集）。
 - 部件可见位（H）：槽 13 `0x142E70` 对命中的部件调 `0x1432E0`（请求 CrashModel，部件入 obj+0x1E0 队列），下一帧槽 3 `0x143680` 对队列里每个部件调 `0x171E30(渲染对象, 部件+0x118, 0)` 清可见位；`0x171E30` 全 DLL 只有 `0x14371F` 这一处调用，所以「位清了」就是「被打掉了」。渲染对象由 `0x1594E0` 按 `[部件+0x110]` 的字节选（空 / 其它 +0xC0，3 → +0x180，1 → +0x240），项在 `[渲染对象+0x78] + 项号×0x50`，标志 u16 在项 +0x24，bit0 = 绘制（`0x170B50` 读它）。项号 −1 的部件没有渲染项，不判。
-- 只有房主（或离线）发事件：客人那边的伤害由原版转给房主，房主那栋同样会塌，客人再报一次只是重复。
+- 掉血和掉部件只由房主（或离线）发。**倒塌由看见它的机器报**：流式件不在原版网络组里，原版不发它的击杀消息，别的机器又会丢掉远端攻击者的伤害，所以只有开枪那台倒（docs/streamworld-objects-re.md §6 第 5 条）。客人倒的走 `report` 给房主编号，其它机器上还站着的由 `FollowStep` 用槽 15 跟着倒一次，日志 `SWPROP follows the room's fall`。带结构的楼仍由房主判定、BULD 回放。
 - 房主给事件编号（`StateEvent.seq`），与地形挖坑走同一条房间通道：块状态事件（`streamworld.h` `StreamWorldRegisterState` / `StreamWorldPostState`，channel objects = 1）。首次读地图时登记 `(1, StreamWorldPropsState, StreamWorldPropsStatesClear)`；房主（离线也是）发事件时由房间编号、本机应用并广播。新一局（新 run）由房间调 clear 清表，任务 reset 不另清。
-- 客人只应用房主的事件。在场物件的伤害由原版联机同步（`0x774260` 转发伤害），状态表只在重建时用。
+- 客人只应用房主的事件。状态表用于重建，也让还站着的同一件跟着倒（上条）。血量不合并（原版也只同步击杀）。
 - 晚进房的客人随房间的表收到全部事件（逐条回调 apply），哈希轮次一并覆盖；`States::Serialize` / `Hash`（`SWPS`）留给离线检查对账。
 
 ## 5. 与原版系统的关系

@@ -140,6 +140,7 @@ struct Block {
     std::vector<std::uint32_t> members;
     int inJob=0;                      // items in the worker's batch (the record stays until 0)
     std::uint32_t statesSeen=0;       // statesGen the marks were worked out at (0: never)
+    std::uint32_t followed=0;         // statesGen its standing singles were last held against (FollowStep)
     ULONGLONG watchAt=0;
     double attachUs=0.0;              // since the publish, until ready
 };
@@ -341,9 +342,8 @@ void RegisterChannel() noexcept {
 std::uint32_t PostState(double x,double z,const unsigned char* data,std::size_t size) noexcept {
     return StreamWorldPostState(kObjectsChannel,x,z,data,size);
 }
-// Only the host (or offline) records what it sees: the stock forwards a guest's hits to the host, whose objects fall the
-// same; a guest's own reading would only repeat it (the table would take it: the states are order-free, but each is an
-// event of the room's).
+// Only the host (or offline) records what its watch reads (parts broken off, the hp): the per-part path 0x142E70 runs on
+// every machine alike. A fall is recorded by the machine that sees it (TakeFalls) and followed by the others (FollowStep).
 bool Records() noexcept { return !InSession() || plugin_net::Host(); }
 
 void Post(const sp::Prop& p,const sp::StateEvent& e) noexcept {
@@ -485,8 +485,8 @@ void LocalPos(const Item& it,float pos[3]) noexcept {
     pos[1]=static_cast<float>(StreamWorldBaseGround(x,z)+dy-origin[1]);
     pos[2]=static_cast<float>(z-origin[2]);
 }
-// A single's state: the room's, destroyed too when it fell here (the stock plays the fall on every machine; a guest's
-// table takes the host's event a little later).
+// A single's state: the room's, destroyed too when it fell here (a guest's table takes the host's event a
+// little later).
 sp::State StateOf(const Item& it) noexcept {
     sp::State s=states.Of(table->PropAt(it.index).id);
     if(it.fell){s.destroyed=true;s.hp=0.0f;}
@@ -1058,8 +1058,40 @@ bool HookCollapse() noexcept {
     if(!collapseHooked)Log("SWPROP refused: MapObject_Structure slot 14 could not be hooked (the destruction could not be recorded)");
     return collapseHooked;
 }
-// The falls noted since the last tick: each item (its slot, its object) marked fell, its obstacle let go and, recording
-// here, its destroyed event posted.
+// The stock's forced destruction (slot 15 0x125A30 with the GDI flags 4, as terrain_props.cpp).
+constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
+const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
+// The destroyed's GDI (terrain_props.cpp Impact: centre +0x30, direction +0x40, damage +0x50, radius +0x58, flags +0x60,
+// contacts +0x78, count +0x80 / +0x88; a contact: position, +0xC 1, +0x20 its id).
+void ForceDestroy(unsigned char* o,const float* at) noexcept {
+    alignas(16) unsigned char gdi[0x90]{};
+    alignas(16) unsigned char contact[0x30]{};
+    std::memcpy(gdi+0x30,at,12);
+    Put<float>(gdi,0x3C,1.0f);
+    const float down[3]={0.0f,-1.0f,0.0f};
+    std::memcpy(gdi+0x40,down,12);
+    Put<float>(gdi,0x50,1.0f);
+    Put<float>(gdi,0x58,1.0f);
+    Put<std::uint16_t>(gdi,0x60,4);
+    std::memcpy(contact,at,12);
+    Put<float>(contact,0xC,1.0f);
+    Put<std::uint32_t>(contact,0x20,0xFFFFFFFFu);
+    Put<unsigned char*>(gdi,0x78,contact);
+    Put<std::size_t>(gdi,0x80,1);
+    Put<std::size_t>(gdi,0x88,1);
+    using ForcedFn=void(__fastcall*)(unsigned char*,int,unsigned char*);
+    reinterpret_cast<ForcedFn>(At<void**>(o,0)[kForcedSlot])(o,At<std::int32_t>(o,kObjRecord),gdi);
+    Put<float>(o,kObjDurability,0.0f);
+}
+
+// The storey collapse (building_structure_runtime) runs this single: the host decides its falls and BULD plays them here.
+bool Managed(const Item& it) noexcept {
+    return !it.isFar && table->Structure(table->PropAt(it.index).tpl) && BuildingModeInEffect();
+}
+// The falls noted since the last tick: each item (its slot, its object) marked fell, its obstacle let go and its destroyed
+// event posted: the host's numbered, a guest's reported to the host. A streamed prop is not in the stock's net group, so
+// its kill message is never sent (0x7746C0 wants the net descriptor +0x18) and every other machine drops the damage of an
+// attacker it does not own (0x1267E6..0x126803): the machine whose shot felled it is the only one that saw it fall.
 void TakeFalls() noexcept {
     Fell got[kFellMost];
     std::size_t n=0;
@@ -1087,7 +1119,7 @@ void TakeFalls() noexcept {
         const bool held=aiobstacle::Held(hit->obstacle);
         ObstacleGone(*hit);
         Log("SWPROP fell id=%llu block=(%d,%d) obstacle=%d",static_cast<unsigned long long>(tp.id),in->key.x,in->key.z,held ? 1 : 0);
-        if(!records)continue;
+        if(!records && Managed(*hit))continue;   // the host's own fall, played here
         sp::StateEvent ev[2];
         const int k=sp::NewEvents(states.Of(tp.id),sp::Seen{true,0.0f,0},ItemTemplate(*hit).durability,kHpStep,ev);
         for(int j=0;j<k;++j){ev[j].id=tp.id;Post(tp,ev[j]);}
@@ -1131,6 +1163,31 @@ void ReplayStep(Block& b) noexcept {
 void FallStep(Block& b,const ms::Map& map) {
     for(Item& it:b.items)
         if(!it.isFar && it.fell && it.st==St::kPlaced && !ms::Alive(it.object.ctrl))Succeed(b,it,map);
+}
+
+// The room holds a standing single destroyed (another machine's shot felled it): it falls here too, the stock way, once.
+// Each block looked at when the states changed, and again until its singles still being built are placed.
+void FollowStep(Block& b) noexcept {
+    if(b.followed==statesGen)return;
+    static const bool code=Matches(kForced,kForcedHead,sizeof kForcedHead);
+    bool wait=false;
+    for(Item& it:b.items) {
+        if(it.isFar || it.fell || it.build.destroyed || it.none)continue;
+        if(it.st!=St::kPlaced && it.st!=St::kReady && it.st!=St::kQueued)continue;
+        const sp::Prop& tp=table->PropAt(it.index);
+        if(!sp::FollowsFall(states.Of(tp.id),Managed(it)))continue;
+        if(it.st!=St::kPlaced){wait=true;continue;}
+        if(!ms::Alive(it.object.ctrl))continue;
+        auto o=static_cast<unsigned char*>(it.object.ptr);
+        if(!Readable(o,ms::kObjSpan) || At<unsigned char>(o,ms::kObjDestroyed))continue;
+        if(!code || At<void**>(o,0)[kForcedSlot]!=image+kForced) {
+            Log("SWPROP id=%llu stands though the room has it destroyed: slot 15 is not 0x125A30",static_cast<unsigned long long>(tp.id));
+            continue;
+        }
+        Log("SWPROP follows the room's fall id=%llu block=(%d,%d)",static_cast<unsigned long long>(tp.id),b.key.x,b.key.z);
+        ForceDestroy(o,it.pos);
+    }
+    if(!wait)b.followed=statesGen;
 }
 
 // The published block's placed singles read (all of them every kWatchMs) and the changes posted. A prop fallen here
@@ -1420,8 +1477,6 @@ constexpr ULONGLONG kProbeEveryMs=10000;
 constexpr double kSlowFrameMs=50.0,kStallMs=200.0,kOwnTickUs=4000.0;
 constexpr int kStallsMost=400;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
-constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
-const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
 struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0; };
 SRWLOCK probeLock=SRWLOCK_INIT;
 ProbeReq probeQueued;
@@ -1468,29 +1523,6 @@ bool ParseProbe(const char* args,ProbeReq& r) noexcept {
         at+=used;
     }
     return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8;
-}
-
-// The destroyed's GDI (terrain_props.cpp Impact: centre +0x30, direction +0x40, damage +0x50, radius +0x58, flags +0x60,
-// contacts +0x78, count +0x80 / +0x88; a contact: position, +0xC 1, +0x20 its id).
-void ForceDestroy(unsigned char* o,const float* at) noexcept {
-    alignas(16) unsigned char gdi[0x90]{};
-    alignas(16) unsigned char contact[0x30]{};
-    std::memcpy(gdi+0x30,at,12);
-    Put<float>(gdi,0x3C,1.0f);
-    const float down[3]={0.0f,-1.0f,0.0f};
-    std::memcpy(gdi+0x40,down,12);
-    Put<float>(gdi,0x50,1.0f);
-    Put<float>(gdi,0x58,1.0f);
-    Put<std::uint16_t>(gdi,0x60,4);
-    std::memcpy(contact,at,12);
-    Put<float>(contact,0xC,1.0f);
-    Put<std::uint32_t>(contact,0x20,0xFFFFFFFFu);
-    Put<unsigned char*>(gdi,0x78,contact);
-    Put<std::size_t>(gdi,0x80,1);
-    Put<std::size_t>(gdi,0x88,1);
-    using ForcedFn=void(__fastcall*)(unsigned char*,int,unsigned char*);
-    reinterpret_cast<ForcedFn>(At<void**>(o,0)[kForcedSlot])(o,At<std::int32_t>(o,kObjRecord),gdi);
-    Put<float>(o,kObjDurability,0.0f);
 }
 
 // Part j's draw bit cleared (true: it was drawn).
@@ -1856,7 +1888,7 @@ void StreamWorldPropsTick() noexcept {
         Lap(kPhAttach);
         for(auto it=blocks.begin();it!=blocks.end();) {
             Block& b=*it->second;
-            if(b.stage==Stage::kActive && b.published){ReadyCheck(b);WatchStep(b,map);}
+            if(b.stage==Stage::kActive && b.published){ReadyCheck(b);FollowStep(b);WatchStep(b,map);}
             else if(b.stage==Stage::kFailed && !b.published)BeginTeardown(b,map);
             if(b.stage==Stage::kTearing && TeardownStep(b,map)) {
                 bool stuckOnes=false;
