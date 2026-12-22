@@ -401,6 +401,26 @@ void OwnGround() {
     Check(Same(Edits{}.Sample(1234.0,-567.0),Ground(1234.0,-567.0)),"no map ground: the test range's");
 }
 
+// The win probe's waves: the script makes the next within the second the last one falls in.
+void WinWaveChecks() {
+    int o[8]{};
+    WinWaves w;
+    std::vector<int*> hit;
+    using Do=WinWaves::Do;
+    const std::vector<int*> a{&o[0],&o[1]},b{&o[2],&o[3],&o[4]},boss{&o[5]};
+    Check(w.Look(1000,20000,{},hit)==Do::kNothing && w.Look(2000,20000,a,hit)==Do::kBegan && w.n==1,"win: a wave begins when it is seen");
+    Check(w.Look(21000,20000,a,hit)==Do::kNothing && w.Look(22000,20000,a,hit)==Do::kStrike && hit==a,"win: it stands its time, then is struck");
+    Check(w.Look(23000,20000,b,hit)==Do::kBegan && w.n==2 && hit.empty(),"win: the next, never having seen nobody between");
+    Check(w.Look(24000,20000,b,hit)==Do::kNothing && w.Look(43000,20000,b,hit)==Do::kStrike && hit==b,"win: it stands its own time");
+    Check(w.Look(44000,20000,{&o[4],&o[5]},hit)==Do::kStrike && w.n==2 && hit==std::vector<int*>{&o[4]},"win: one that lived is struck again alone");
+    Check(w.Look(45000,20000,boss,hit)==Do::kBegan && w.n==3,"win: then the ones that came meanwhile are the next");
+    Check(w.Look(65000,20000,boss,hit)==Do::kStrike && w.Look(66000,20000,{},hit)==Do::kNothing && w.Look(67000,20000,a,hit)==Do::kBegan && w.n==4,
+          "win: and after nobody, another");
+    std::vector<int*> more=a;
+    more.push_back(&o[6]);
+    Check(w.Look(80000,20000,more,hit)==Do::kNothing && w.n==4,"win: more landed by a transport in a standing wave is the same wave");
+}
+
 void Runtime() {
     // The STREAM file: the installer's layout reads, anything else is refused with a reason.
     std::vector<unsigned char> s=StreamBytes();
@@ -573,6 +593,7 @@ void Runtime() {
     Check(jump<=1.0+1e-9,"the track has no jump");
 
     // The probe's requests.
+    WinWaveChecks();
     ProbeRequest q;
     Check(ParseProbe("status",q,&why) && q.kind==ProbeRequest::kStatus,"probe status");
     Check(ParseProbe(" dig 100.5 -2000",q,&why) && q.kind==ProbeRequest::kDig && q.x==100.5 && q.z==-2000.0 && q.radius==20.0 &&

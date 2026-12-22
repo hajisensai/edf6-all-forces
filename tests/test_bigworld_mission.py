@@ -13,6 +13,7 @@ from unittest.mock import patch
 import bigworld_mission as bm
 import building_plan
 import combined_arms_mission as ca
+import formations as order
 import gamedir
 import gen
 import make_edf5_campaign as packs
@@ -231,6 +232,31 @@ class Battles(unittest.TestCase):
             # lost when all are dead: AsCommon's own event, which this set-up starts
             self.assertLess(text.index('internal_InitEventThread('), text.index('CreatePlayer('))
             self.assertLess(text.index('Online_WaitStart();'), text.index('    Map(map'))
+
+    def test_every_wave_has_its_enemies(self) -> None:
+        """All the places: no group of a wave comes to nothing whoever plays and however hard, and what the live judge wants of each wave
+        (wave_sizes) is what the script makes."""
+        call = re.compile(r'^    (CreateEnemy(?:Group)?)\("(\w+)".*$', re.M)
+        for place, p in PLANS.items():
+            text = bm.script(place, p).decode('utf-8-sig')
+            # cut at the script's own waits: a | a_air | b and c | transports | leaders
+            parts = re.split(r'^    (?:Wait\(20\.0\)|Fight\(\d+\));$', text[text.index('// Site a'):], flags=re.M)[:5]
+            for players in range(1, 5):
+                for difficulty in range(5):
+                    want = bm.wave_sizes(p['theme'], players, difficulty)
+                    self.assertEqual(list(want), ['a', 'a_air', 'bc', 'carriers', 'boss'])
+                    for name, part in zip(want, parts):
+                        singles = sum(m[1] == 'CreateEnemy' for m in call.finditer(part))
+                        groups = [order.group_size(*map(int, m), players, difficulty) for m in re.findall(r'GroupSize\((\d+), (\d+), (\d+), (\d+)\)', part)]
+                        self.assertEqual(len(groups) + singles, len(call.findall(part)), (place, name))
+                        for g in re.findall(r'GroupSize\((\d+), (\d+), (\d+), (\d+)\)', part):
+                            base, reserved = int(g[0]), int(g[1])
+                            self.assertGreaterEqual(base * (9 + difficulty) * (9 + players) // 100, reserved, (place, name))
+                        self.assertEqual(singles + sum(groups), want[name], (place, name))
+            self.assertEqual(parts[3].count('e508_carrier'), bm.CARRIERS, place)
+            self.assertTrue(all(k in parts[4] for k, _ in bm.THEMES[p['theme']].boss), place)
+        # the live run of 2026-12-23 (sakae, one player): struck 32, 22, 27
+        self.assertEqual(list(bm.wave_sizes(PLANS['sakae']['theme'], 1, 1).values()), [30, 12, 32, 22, 27])
 
     def test_sites_are_apart(self) -> None:
         for place, p in PLANS.items():

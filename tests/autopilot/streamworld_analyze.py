@@ -470,19 +470,42 @@ def analyze(rows: list[str], dist: float = DEFAULT_DIST, place: bool = False) ->
             'laps': [(m.get('n'), m.get('grew'), m.get('pubs')) for m in fly_mem]}
 
 
+PLACE_HALF = 20580.0           # m: src/bigworld_logic.h kPlaceHalf
+
+
+def packs_left(rows: list[str]) -> list[str]:
+    """The map packs a mission left open: a scene's end lets every one go (src/map_packs.cpp SceneOver; the game calls it several times on
+    the way out, so the last count before the next mission asks for its own), else each place played keeps its buildings' in memory for good."""
+    out, left = [], None
+    for r in [*rows, 'MAPPACK request']:
+        if (m := re.search(r'MAPPACK scene over: closed=\d+ still_open=(\d+)', r)):
+            left = int(m[1])
+        elif 'MAPPACK request' in r:
+            if left:
+                out.append(f'{left} map packs were still open when the mission was over (MAPPACK scene over: <pack> still open)')
+            left = None
+    return out
+
+
 def place_problems(launch: list[str], place: str) -> list[str]:
     """What this launch's rows (the whole launch's: the load comes before the run) do not show of a real place's load."""
     name = 'AF_PLACE_' + place.upper()
     wants = ((f"STREAMWORLD place {name}: the script's PreloadMap is given ", 'the script\'s PreloadMap was not redirected to its base map'),
              (f"STREAMWORLD place {name}: the script's Map is given ", 'the script\'s Map was not redirected to its base map'),
              (f'STREAMWORLD place {place}: site ', 'its heights were not read'),
-             ('BIGWORLD the physics world built again at +-20580 m', 'the physics world was not built again at +-20580 m'),
              (f'STREAMWORLD live on {name}:', 'the streamed ground never went live on it'),
              *((f'STREAMWORLD far tile {n}: corner (', f'far tile {n} was never drawn') for n in range(5)),
              (f'SWPROP place {name}: ', 'its buildings\' and woods\' files were not checked'),
              (f'SWPROP table {name} templates=', 'its buildings and woods were not read'),
              ('SWPROP ready block=', 'no block of its buildings and woods was ever laid out'))
     out = [f'{name}: {why}' for text, why in wants if not any(text in r for r in launch)]
+    # The size the worlds themselves have: built again for it, or the last mission's already (then no `built again` row).
+    stood = [p for p in (parse(r, 'BIGWORLD standing') for r in launch if 'BIGWORLD standing half=' in r) if p]
+    if not stood:
+        out.append(f'{name}: the physics world\'s own size was never read back (BIGWORLD standing)')
+    elif stood[-1].get('half') != PLACE_HALF:
+        out.append(f'{name}: the physics world is +-{stood[-1].get("half")} m, not +-{PLACE_HALF:.0f}')
+    out += packs_left(launch)
     bad = ('STREAMWORLD refused', 'umbra box is not finite', 'is in no open pack nor the map', 'no props (install All Forces again)')
     lost = [r for r in launch if 'SWPROP ready block=' in r and ' failed=0 ' not in r]
     return out + [r.partition(' ')[2] for r in launch if any(b in r for b in bad)] + [r.partition(' ')[2] for r in lost]

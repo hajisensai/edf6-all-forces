@@ -31,6 +31,7 @@ import math
 import re
 import sys
 
+import bigworld_mission
 import launch_log
 import machine_load
 import streamworld_analyze as sa
@@ -294,7 +295,19 @@ def creep(rows: list[str]) -> tuple[list[str], list[str]]:
     return why, lines
 
 
-def win(rows: list[str], pilot: list[str]) -> tuple[list[str], list[str]]:
+def scripted_waves(seen: list[int], theme: str) -> str | None:
+    """What is not right of the waves `seen` (their enemies, as they came) against the script's (tools/bigworld_mission.py), of one player at
+    some difficulty: sites b and c, the transports and the leaders came in that order, each of exactly its own number. (Site a's may have
+    lost some before the probe looked, and what a falling transport still dropped may stand between two.)"""
+    want = [[sizes[n] for n in ('bc', 'carriers', 'boss')] for sizes in (bigworld_mission.wave_sizes(theme, 1, d) for d in range(5))]
+    for w in want:
+        left = iter(seen)
+        if all(n in left for n in w):
+            return None
+    return f'the waves are of {seen} enemies, without the script\'s ' + ' or '.join(map(str, want))
+
+
+def win(rows: list[str], pilot: list[str], place: str) -> tuple[list[str], list[str]]:
     """The battle fought to its end: `rows` the plugin's, `pilot` the autopilot's of the stage."""
     # (the mission it won ends under the probe: `SWRUN stop: the scene ended during the run` is how it stops)
     why = [r.partition(' ')[2] for r in rows if 'SWRUN stop: win' in r or 'SWRUN refused' in r or 'SWRUN request refused' in r]
@@ -303,11 +316,14 @@ def win(rows: list[str], pilot: list[str]) -> tuple[list[str], list[str]]:
     waves = [p for p in (sa.parse(r, 'SWWIN') for r in rows if 'SWWIN wave=' in r) if p]
     if len(waves) < LEAST_WAVES or any(not p.get('foes', 0) for p in waves):
         why.append(f'{len(waves)} waves of enemies came < {LEAST_WAVES}')
+    elif bad := scripted_waves([int(p['foes']) for p in waves], bigworld_mission.plans()[place]['theme']):
+        why.append(bad)
     ends = [r[r.index('CYCLE result='):].split() for r in pilot if 'CYCLE result=' in r]
     if not ends:
         why.append('the mission never ended by itself (no CYCLE result=)')
     elif ends[0][1:] != ['result=1', 'CLEAR']:
         why.append(f'the mission ended {" ".join(ends[0][1:])}, not CLEAR')
+    why += sa.packs_left(rows)
     return why, [f'{len(waves)} waves ({", ".join(str(p.get("foes")) for p in waves)} enemies), then {" ".join(ends[0][1:]) if ends else "nothing"}']
 
 
@@ -342,7 +358,7 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
     if name == 'landing':
         return straight(sa.this_run(rows), float(plan.get('dist', LANDING_M)), 0)
     if name == 'win':
-        return win(sa.this_run(rows), plan.get('pilot', []))
+        return win(sa.this_run(rows), plan.get('pilot', []), plan['place'])
     if name == 'battle':
         return sa.battle_problems(rows, plan['place']), []
     run = sa.this_run(rows)

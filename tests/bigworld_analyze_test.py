@@ -98,19 +98,32 @@ check(bool(ba.straight(straight(hole=True, **SHORT), 3000.0, 0)[0]), 'a place: a
 check(bool(ba.straight(straight(dist=3000.0, shift=1024.0, half=20580.0), 3000.0, 0)[0]), 'a place\'s origin that moved')
 check(bool(ba.straight([], 50000.0, 4)[0]) and bool(ba.straight(['x SWRUN refused: a run is going'], 50000.0, 4)[0]), 'nothing flown')
 
-WIN = ['1 SWRUN request queued: win', '2 SWWIN armed', *(x for n in range(1, 6) for x in (f'3 SWWIN wave={n} foes=12 hp=9000 allies=9', f'3 SWWIN hit wave={n} foes=12')),
+WIN = ['1 SWRUN request queued: win', '2 SWWIN armed', *(x for n, foes in enumerate((38, 32, 22, 27), 1) for x in (f'3 SWWIN wave={n} foes={foes} hp=9000 allies=9', f'3 SWWIN hit wave={n} foes={foes} of {foes}')),
        '4 SWRUN stop: the scene ended during the run']
 CLEAR = ['1 CYCLE armed: x', '2 CYCLE result=1 CLEAR']
-check(ba.win(WIN, CLEAR)[0] == [], 'won')
-check(bool(ba.win(WIN, CLEAR[:1])[0]), 'never ended')
-check(bool(ba.win(WIN, ['2 CYCLE result=2 ABORT'])[0]) and bool(ba.win(WIN, ['2 CYCLE result=0 NON_CLEAR'])[0]), 'ended, not won')
-check(bool(ba.win([WIN[0], *WIN[2:]], CLEAR)[0]) and bool(ba.win(WIN[:6], CLEAR)[0]), 'never armed; two waves')
-check(bool(ba.win([*WIN, '5 SWRUN stop: win: x'], CLEAR)[0]), 'the probe gave up')
+check(ba.win(WIN, CLEAR, 'sakae')[0] == [], 'won')
+check(bool(ba.win(WIN, CLEAR[:1], 'sakae')[0]), 'never ended')
+check(bool(ba.win(WIN, ['2 CYCLE result=2 ABORT'], 'sakae')[0]) and bool(ba.win(WIN, ['2 CYCLE result=0 NON_CLEAR'], 'sakae')[0]), 'ended, not won')
+check(bool(ba.win([WIN[0], *WIN[2:]], CLEAR, 'sakae')[0]) and bool(ba.win(WIN[:6], CLEAR, 'sakae')[0]), 'never armed; two waves')
+check(bool(ba.win([*WIN, '5 SWRUN stop: win: x'], CLEAR, 'sakae')[0]), 'the probe gave up')
+
+def waves_of(*foes):
+    return [*WIN[:2], *(f'3 SWWIN wave={n} foes={k} hp=9000 allies=9' for n, k in enumerate(foes, 1)), WIN[-1]]
+
+
+# 2026-12-23: 38, 32, 22, 27 were struck; the probe called the first three one wave.
+check(bool(ba.win(waves_of(38, 27), CLEAR, 'sakae')[0]), 'the transports\' wave unseen')
+check(ba.win(waves_of(38, 32, 22, 3, 27), CLEAR, 'sakae')[0] == [], 'what a transport dropped as it fell is no wave missing')
+check(all(ba.win(waves_of(*w), CLEAR, 'sakae')[0] for w in ((30, 12, 32, 27), (38, 32, 22, 23), (38, 32, 20, 27), (38, 22, 32, 27))),
+      'four waves, one of them not the script\'s: no transports, no leaders, the wrong order')
+check(ba.win([*WIN, '5 MAPPACK scene over: closed=6 still_open=4 of 32 slots'], CLEAR, 'sakae')[0] != [], 'packs still open when it was over')
+check(ba.win([*WIN, '5 MAPPACK scene over: closed=9 still_open=1 of 32 slots', '5 MAPPACK scene over: closed=1 still_open=0 of 32 slots',
+              '6 MAPPACK request name=X opening'], CLEAR, 'sakae')[0] == [], 'the last one closed by the scene\'s next release')
 
 PLACE = [r.replace('PRAGUE', 'SAKAE').replace('prague', 'sakae') for r in
          ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given app:/Map/AF_STREAM_RANGE.mac",
           "1 STREAMWORLD place AF_PLACE_PRAGUE: the script's Map is given app:/Map/AF_STREAM_RANGE.mac",
-          '1 BIGWORLD the physics world built again at +-20580 m, up to 32768 (was +-65636): a streamed place',
+          '1 BIGWORLD standing half=20580 top=32768 want=20580 rebuilt=0: a streamed place',
           '1 STREAMWORLD place prague: site prague\'s heights and cover read in 25 ms', "1 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
           *(f'1 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
           '1 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
@@ -152,7 +165,7 @@ def launch(**bad):
                         {'straight': 50000.0, 'landing': 3000.0}.get(name)}
         rows += part
     stages.get('objects', {})['shots'] = True
-    stages.get('win', {})['pilot'] = CLEAR
+    stages.get('win', {}).update(pilot=CLEAR, place='sakae')
     return rows, stages
 
 

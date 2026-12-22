@@ -1403,6 +1403,7 @@ struct Probe {
     bool tankSaid=false;        // its first sample checked against where it was placed
     int samples=0;
     bool win=false;             // WinStep due this tick
+    sw::WinWaves waves;
     // memory: committed MB when the ring was filled, at the hold's end, at each lap's end; publishes since the start; the
     // settling window (its first reading and when)
     double memFilled=0,memHeld=0,memLap=0,memWin=0;
@@ -2489,8 +2490,8 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
 }
 
 // Offline autopilot only (tests/autopilot/bigworld_run.py): the place's mission played to its end by its own script. Each
-// wave stands kWinWaveMs, then every foe alive is given the stock's death (SendMessage 0x1DA480, a GameDamageInfo with the
-// forced flag 0x40, as commander.cpp KillLocalPlayer) once a second until none is left: the stock counts them and the
+// wave (WinWaves) stands kWinWaveMs, then its foes are given the stock's death (SendMessage 0x1DA480, a GameDamageInfo with the
+// forced flag 0x40, as commander.cpp KillLocalPlayer) once a second until none of them is left: the stock counts them and the
 // script decides. The soldier is kept at full HP meanwhile. Ends with the mission.
 constexpr ULONGLONG kWinWaveMs=20000,kWinHitMs=1000;
 constexpr std::size_t kSendMessage=0x1DA480;
@@ -2508,14 +2509,11 @@ void WinStep() {
     scan.living=&living;
     if(!ScanBattle(scan))return;   // the actor lists held by another thread: the next tick
     probe.lastMs=now;
-    if(living.empty()){probe.since=0;return;}
-    if(!probe.since) {
-        probe.since=now;
-        Log("SWWIN wave=%d foes=%zu hp=%.0f allies=%u",++probe.samples,living.size(),scan.foeHp,scan.allies);
-        return;
-    }
-    if(now-probe.since<kWinWaveMs)return;
-    for(unsigned char* o:living) {
+    std::vector<unsigned char*> targets;
+    const auto next=probe.waves.Look(now,kWinWaveMs,living,targets);
+    if(next==sw::WinWaves::Do::kBegan)Log("SWWIN wave=%d foes=%zu hp=%.0f allies=%u",probe.waves.n,living.size(),scan.foeHp,scan.allies);
+    if(next!=sw::WinWaves::Do::kStrike)return;
+    for(unsigned char* o:targets) {
         alignas(16) unsigned char gdi[0x90]{};
         alignas(16) float hit[12]{};   // the one hit record: +0 the point, +0x10 (0,1,0,0)
         std::memcpy(hit,o+kPosition,12);
@@ -2527,7 +2525,7 @@ void WinStep() {
         Put<void*>(gdi,0x78,hit);
         reinterpret_cast<bool(__fastcall*)(void*,std::uint32_t,void*)>(image+kSendMessage)(o,kMsgDamage,gdi);
     }
-    Log("SWWIN hit wave=%d foes=%zu",probe.samples,living.size());
+    Log("SWWIN hit wave=%d foes=%zu of %zu",probe.waves.n,targets.size(),living.size());
 }
 
 // --- the room's origin (docs/streamworld-re.md §14) ----------------------------------------------------------------------

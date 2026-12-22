@@ -49,6 +49,8 @@ float* boundsPage=nullptr;      // the four floats 0x11AD395 loads, null: the st
 // The two worlds of a scene: System = *(image+0x20B2958), their owners at +0x10 / +0x130, each owner's hknpWorld at +0x58 (its
 // bodies +0x38, 0xB0 bytes each, flags +0x54 bits 0..1 a body in use; the count +0x40), made by 0x11AD340(owner, *0x20B30A0).
 constexpr std::size_t kSystem=0x20B2958,kMakeWorld=0x11AD340,kMakeArg=0x20B30A0,kOwners[2]={0x10,0x130},kOwnerWorld=0x58;
+// An hknpWorld's own bounds, written by its ctor from the box (0xDA2A63) and moved with it by a shift (docs/streamworld-re.md §3.1).
+constexpr std::size_t kWorldLo=0x4F0,kWorldHi=0x500;
 constexpr std::size_t kWorldBodies=0x38,kWorldCount=0x40,kWorldBodySize=0xB0,kWorldBodyFlags=0x54;
 const unsigned char kMakeWorldSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0x90,
                                      0x48,0x81,0xEC,0x70,0x01,0x00,0x00};
@@ -67,6 +69,21 @@ int Bodies(const unsigned char* world) noexcept {
         used+=(At<std::uint32_t>(b,kWorldBodyFlags)&3u)!=0;
     }
     return used;
+}
+// The scene's two worlds, null each: none built.
+void Worlds(unsigned char* (&worlds)[2]) noexcept {
+    const auto system=At<unsigned char*>(image,kSystem);
+    worlds[0]=worlds[1]=nullptr;
+    if(system && Readable(system,kOwners[1]+kOwnerWorld+8))for(int k=0;k<2;++k)worlds[k]=At<unsigned char*>(system,kOwners[k]+kOwnerWorld);
+}
+// The size they have themselves. False: none, or unreadable.
+bool Standing(unsigned char* const (&worlds)[2],bigworld::Box& out) noexcept {
+    float lo[2][3],hi[2][3];
+    for(int k=0;k<2;++k) {
+        if(!worlds[k] || !Readable(worlds[k],kWorldHi+16))return false;
+        std::memcpy(lo[k],worlds[k]+kWorldLo,12);std::memcpy(hi[k],worlds[k]+kWorldHi,12);
+    }
+    return bigworld::BoxOf(lo,hi,out);
 }
 void SetBox(const bigworld::Box& b) noexcept { boundsPage[0]=b.half;boundsPage[1]=b.top;boundsPage[2]=b.half;boundsPage[3]=b.half; }
 
@@ -131,38 +148,49 @@ float HavokTop() noexcept { return boundsTop.load(std::memory_order_relaxed); }
 
 void BigWorldForMap(bool streamed,bool place) noexcept {
     __try {
-        const bigworld::Box was{HavokHalf(),HavokTop()};
         const bigworld::Box box=bigworld::BoxFor(!streamed ? bigworld::Map::kStock : place ? bigworld::Map::kPlace : bigworld::Map::kStream,Cfg().bigWorld);
+        const char* const map=!streamed ? "not a streamed map" : place ? "a streamed place" : "a streamed map";
+        unsigned char* worlds[2]={};
+        Worlds(worlds);
+        // What the worlds have, not what the plugin last wrote: with none standing, what the next will be built with.
+        bigworld::Box was{HavokHalf(),HavokTop()};
+        Standing(worlds,was);
         const float built=was.half,want=box.half;
         if(!boundsPage) {
             if(!(box==was))Log("BIGWORLD this map's physics world stays +-%.0f m, not +-%.0f: its box was not patched",built,want);
             return;
         }
-        const auto system=At<unsigned char*>(image,kSystem);
-        unsigned char* worlds[2]={};
         int bodies=0;
-        if(!(box==was) && system && Readable(system,kOwners[1]+kOwnerWorld+8))
-            for(int k=0;k<2;++k) {
-                worlds[k]=At<unsigned char*>(system,kOwners[k]+kOwnerWorld);
-                const int n=worlds[k] ? Bodies(worlds[k]) : 0;
+        if(!(box==was))
+            for(const unsigned char* w:worlds) {
+                const int n=w ? Bodies(w) : 0;
                 if(n)bodies=n<0 || bodies<0 ? -1 : bodies+n;
             }
         switch(bigworld::StepFor(was,box,worlds[0] && worlds[1],bodies)) {
-        case bigworld::Step::kNothing: return;
+        case bigworld::Step::kNothing: break;
         case bigworld::Step::kInUse:
+            Built(was);
             Log("BIGWORLD the physics world stays +-%.0f m, not +-%.0f: %d bodies are in it already",built,want,bodies);
             return;
         case bigworld::Step::kNextWorld:
             SetBox(box);Built(box);
             Log("BIGWORLD the next physics world is +-%.0f m (was +-%.0f)",want,built);
             return;
-        case bigworld::Step::kRebuild: break;
+        case bigworld::Step::kRebuild: {
+            SetBox(box);
+            void* const arg=At<void*>(image,kMakeArg);
+            for(const std::size_t owner:kOwners)reinterpret_cast<MakeWorldFn>(image+kMakeWorld)(At<unsigned char*>(image,kSystem)+owner,arg);
+            Log("BIGWORLD the physics world built again at +-%.0f m, up to %.0f (was +-%.0f): %s",want,box.top,built,map);
+            break;
         }
-        SetBox(box);
-        void* const arg=At<void*>(image,kMakeArg);
-        for(const std::size_t owner:kOwners)reinterpret_cast<MakeWorldFn>(image+kMakeWorld)(system+owner,arg);
+        }
         Built(box);
-        Log("BIGWORLD the physics world built again at +-%.0f m, up to %.0f (was +-%.0f): %s",want,box.top,built,!streamed ? "not a streamed map" : place ? "a streamed place" : "a streamed map");
+        if(!streamed)return;
+        // Read back from the worlds themselves, built again or not: what the tests judge (streamworld_analyze.place_problems).
+        bigworld::Box now{};
+        Worlds(worlds);
+        if(Standing(worlds,now))Log("BIGWORLD standing half=%.0f top=%.0f want=%.0f rebuilt=%d: %s",now.half,now.top,want,box==was ? 0 : 1,map);
+        else Log("BIGWORLD standing half=-1 top=-1 want=%.0f: the worlds' own bounds cannot be read: %s",want,map);
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("BIGWORLD fault while changing the physics world's size");}
 }
 

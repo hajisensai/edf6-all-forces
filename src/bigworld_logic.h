@@ -24,6 +24,20 @@ constexpr Box BoxFor(Map map,float ini) noexcept {
     const float h=ini>kStockHalf ? ini : kStockHalf;
     return {h,h};
 }
+// The box of two worlds read back from their own bounds (lo, hi: x y z each): that of the first when both have it; false: they
+// differ or are no box about a point.
+inline bool BoxOf(const float (&lo)[2][3],const float (&hi)[2][3],Box& out) noexcept {
+    Box b[2]{};
+    for(int k=0;k<2;++k) {
+        float half[3];
+        for(int i=0;i<3;++i){half[i]=(hi[k][i]-lo[k][i])*0.5f;if(!(half[i]>0.0f && half[i]<1e7f))return false;}
+        if(half[0]!=half[2])return false;
+        b[k]={half[0],half[1]};
+    }
+    if(!(b[0]==b[1]))return false;
+    out=b[0];
+    return true;
+}
 // The world is built before its script names the map: what is left to do when the map's half is known.
 enum class Step { kNothing,kNextWorld,kRebuild,kInUse };
 constexpr Step StepFor(const Box& built,const Box& want,bool world,int bodies) noexcept {

@@ -817,6 +817,30 @@ struct ProbeRequest {
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
 };
+// The `win` probe's waves (streamworld.cpp WinStep): each stands standMs from when it is seen, then is struck down. The script
+// makes the next within a second of the last one's fall, before a look ever finds nobody: the next is the foes that were not
+// struck, once none of the struck is left. A foe that lives through it is struck again alone.
+struct WinWaves {
+    enum class Do { kNothing,kBegan,kStrike };
+    int n=0;
+    std::uint64_t since=0;
+    std::vector<const void*> struck;     // the last strike's
+    template<class T> Do Look(std::uint64_t now,std::uint64_t standMs,const std::vector<T*>& living,std::vector<T*>& targets) {
+        targets.clear();
+        const auto was=[&](const void* o){return std::find(struck.begin(),struck.end(),o)!=struck.end();};
+        if(living.empty()){since=0;struck.clear();return Do::kNothing;}
+        for(T* o:living)if(was(o))targets.push_back(o);
+        if(!since || (!struck.empty() && targets.empty())) {
+            ++n;since=now ? now : 1;struck.clear();targets.clear();
+            return Do::kBegan;
+        }
+        if(!targets.empty())return Do::kStrike;
+        if(now-since<standMs)return Do::kNothing;
+        targets=living;
+        struck.assign(living.begin(),living.end());
+        return Do::kStrike;
+    }
+};
 inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
     const auto fail=[&](const char* w){ if(why)*why=w;return false; };
     if(!args)return fail("no arguments");

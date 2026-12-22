@@ -28,6 +28,14 @@ int main() {
     check(map(Map::kStock)==3000.0f && rebuilt==3,"the next stock map has the stock world back");
     check(StepFor(BoxFor(Map::kStock,0.0f),BoxFor(Map::kStream,0.0f),true,3)==Step::kInUse,"a world with bodies is not swapped");
     check(StepFor(BoxFor(Map::kStock,0.0f),BoxFor(Map::kStream,0.0f),false,0)==Step::kNextWorld,"no world yet: the next one takes the box");
+    // Two worlds' own bounds read back (one of them moved with the origin): what they are, not what was last asked for.
+    Box is{};
+    const float lo[2][3]={{-20580.0f,-32768.0f,-20580.0f},{-20580.0f+8192.0f,-32768.0f,-20580.0f}},hi[2][3]={{20580.0f,32768.0f,20580.0f},{20580.0f+8192.0f,32768.0f,20580.0f}};
+    check(BoxOf(lo,hi,is) && is==BoxFor(Map::kPlace,0.0f),"the worlds' own size read back");
+    check(StepFor(is,BoxFor(Map::kPlace,0.0f),true,40)==Step::kNothing,"a place after a place: they serve");
+    check(StepFor(is,BoxFor(Map::kStream,0.0f),true,0)==Step::kRebuild,"their own size decides");
+    const float otherLo[2][3]={{-20580.0f,-32768.0f,-20580.0f},{-65636.0f,-32768.0f,-65636.0f}},other[2][3]={{20580.0f,32768.0f,20580.0f},{65636.0f,32768.0f,65636.0f}},none[2][3]={};
+    check(!BoxOf(otherLo,other,is) && !BoxOf(none,none,is),"two sizes, or none: no answer");
     std::printf("bigworld_window: %s\n",bad ? "failed" : "ok");
     return bad ? 1 : 0;
 }

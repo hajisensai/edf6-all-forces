@@ -116,23 +116,45 @@ def side(p: dict) -> int:
     return round(math.degrees(math.atan2(-(d[0] - s[0]), d[2] - s[2])) / 45.0) % 8
 
 
+CARRIERS = 2                                    # the transports' wave: over c and over b
+_Group = tuple[str, str, int, bool]             # point, kind, weight, comes at once
+
+
+def waves(theme: Theme) -> dict[str, tuple[str, list[_Group], int, int]]:
+    """The battle's waves in their order: name -> (tier, groups, the threat of the single ones that come with them, how many those are)."""
+    g, air = theme.ground, theme.air
+    return {
+        'a': ('标准', [('a1', g[0], 12, False), ('a2', g[1], 8, False), ('a3', g[0], 10, False)], 0, 0),
+        'a_air': ('小关', [('a_air', air[0], 8, True)], 0, 0),
+        'bc': ('标准', [('b1', g[1], 10, False), ('b2', g[2], 6, False), ('c1', g[0], 12, False), ('c2', g[1], 8, False), ('b_air', air[1], 8, True)], 0, 0),
+        'carriers': ('标准', [('c1', g[2], 6, False), ('c3', g[1], 8, False), ('a_air', air[0], 8, True)], CARRIERS * order.THREAT['e508_carrier'], CARRIERS),
+        'boss': ('标准', [('d2', g[2], 6, False), ('d3', g[1], 8, False), ('d_air', air[1], 8, True)],
+                 sum(order.THREAT[k] * n for k, n in theme.boss), sum(n for _, n in theme.boss)),
+    }
+
+
+def wave_sizes(theme: str, players: int, difficulty: int) -> dict[str, int]:
+    """How many enemies each wave of a place of this theme is when it comes."""
+    return {name: singles + sum(order.group_size(*t, players, difficulty) for t in order.wave_terms(tier, [(k, w) for _, k, w, _ in groups], cost))
+            for name, (tier, groups, cost, singles) in waves(THEMES[theme]).items()}
+
+
 def script(place: str, p: dict) -> bytes:
     theme = THEMES[p['theme']]
     team, = order.formation('巡逻队')
-    g, air = theme.ground, theme.air
-    path = asset
+    g, path = theme.ground, asset
     used = sorted({*theme.enemies(), *(v for _, v in VEHICLES), team.vehicles[0], *(k for t in team.teams for k in (t.leader, t.member))})
     preload = '\n'.join(f'    Preload("{path(k)}", -1);' for k in used)
     vehicles = '\n'.join(f'    CreateVehicle2("{pt}", "{path(k)}", 1.0);' for pt, k in VEHICLES)
     squads = '\n'.join(f'    CreateFriendSquad("squad_{i}", {p["points"][f"squad_{i}"][3]:.1f}, "{path(t.leader)}", "{path(t.member)}", '
                        f'{t.size - 1}, 1.0, true);' for i, t in enumerate(team.teams, 1))
 
-    def wave(tier: str, groups: list[tuple[str, str, int, bool]], leader_cost: int = 0) -> str:
-        counts = order.wave_counts(tier, [(k, w) for _, k, w, _ in groups], leader_cost)
+    def wave(name: str) -> str:
+        tier, groups, cost, _ = waves(theme)[name]
+        counts = order.wave_counts(tier, [(k, w) for _, k, w, _ in groups], cost)
         return '\n'.join(f'    CreateEnemyGroup("{pt}", {p["points"][pt][3]:.1f}, "{path(k)}", {n}, 1.0, {"true" if at_once else "false"});'
                          for (pt, k, _, at_once), n in zip(groups, counts))
 
-    boss_cost = sum(order.THREAT[k] * n for k, n in theme.boss)
     boss = '\n'.join(f'    CreateEnemy("d{1 + (i + sum(m for _, m in theme.boss[:j])) % GROUPS}", "{path(k)}", 1.0, false);'
                      for j, (k, n) in enumerate(theme.boss) for i in range(n))
     text = f'''#include "app:/Mission/AsCommon.h"
@@ -178,27 +200,27 @@ void Main()
     Bgm("{MUSIC[0]}");
 
     // Site a: the first position.
-{wave('标准', [('a1', g[0], 12, False), ('a2', g[1], 8, False), ('a3', g[0], 10, False)])}
+{wave('a')}
     Wait(20.0);
-{wave('小关', [('a_air', air[0], 8, True)])}
+{wave('a_air')}
     Fight({LEFT});
 
     // Sites b and c at once.
     CrossFadeBgm("{MUSIC[1]}", 5.0);
-{wave('标准', [('b1', g[1], 10, False), ('b2', g[2], 6, False), ('c1', g[0], 12, False), ('c2', g[1], 8, False), ('b_air', air[1], 8, True)])}
+{wave('bc')}
     Fight({LEFT});
 
     // The transports over c, and what holds it meanwhile.
     CrossFadeBgm("{MUSIC[2]}", 5.0);
     CreateEnemy("c_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(theme.brood)}", 6, 1.0, 12.0, 18.0, true);
     CreateEnemy("b_air", "{path('e508_carrier')}", 1.0, false).SetEnemyGenerator(0, "{path(g[0])}", 6, 1.0, 14.0, 20.0, true);
-{wave('标准', [('c1', g[2], 6, False), ('c3', g[1], 8, False), ('a_air', air[0], 8, True)], 2 * order.THREAT['e508_carrier'])}
+{wave('carriers')}
     Fight(0);
 
     // Site d: the leaders and their escort.
     CrossFadeBgm("{MUSIC[3]}", 5.0);
 {boss}
-{wave('标准', [('d2', g[2], 6, False), ('d3', g[1], 8, False), ('d_air', air[1], 8, True)], boss_cost)}
+{wave('boss')}
     Fight(0);
     Wait(3.0);
     MissionClear();
