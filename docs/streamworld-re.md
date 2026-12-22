@@ -327,7 +327,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
   - 相机 +0x3B0 插值块（M）：这次只移了眼睛 +0x250 和 ghost 相机 +0x630 / +0x640，第一轮没有发现镜头跳（未截图）。下一轮截搬移前后各两帧量化镜头位置，不跳就不补。
 - **下一轮探针要测**（攒进下一次开游戏的同一批）：新字段 `w0out` 全程为 0（全部 body，不只坦克）；坦克放到 ±9000 附近停 5 分钟，不搬与搬回中各一次（直接对应 §10 第 1 条）；搬移瞬间坦克在开动 / 有接触时 B 与 C 的对比；上一条列的弹体、渲染块、任务点、相机项。
 
-- **触发**：`tests/autopilot/drive.py --cmd "probe shiftworld <mode> <D> <N>"`，同时支持 ini `StreamWorldShiftProbe=<mode>,<D>,<N>`。探针只在测试场任务、单人时启用，代码放在 `src/streamworld_probe.cpp`（插件内，ini 开关），autopilot 只负责发命令。
+- **触发**：`tests/autopilot/drive.py --cmd "probe shiftworld <mode> <D> <N>"`，同时支持 ini `StreamWorldShiftProbe=<mode>,<D>,<N>`。探针只在测试场任务、单人时启用，代码放在 `src/streamworld_shift.cpp`（插件内，ini 开关），autopilot 只负责发命令。
 - **场景**：测试场 `range:N`。插件在出生点旁 20 m 处生成一辆坦克（停着，不加油门），玩家站在原地。等 5 s 让物体落稳。
 - **mode**：
   - `pingpong`：每 2 s 搬一次，+D 和 −D 交替，共 N 次（净位移 0）。游戏侧对象不动，只看 Havok 能否来回。
@@ -355,16 +355,16 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 | 文件 | 内容 |
 |---|---|
 | `src/streamworld_logic.h` | 无 Windows 依赖：`double Height(double wx,double wz)`（种子化的值噪声 / fBm，整数哈希）；`SurfaceY`（与渲染、高度场同折向的分段线性，含改动表重放）；改动表（键 = 块坐标，事件序列，压实）；关注点收集后的块需求和钉住；回收和预算（§7.3 的顺序）；弹道外推求落点（§7.2）；原点搬移判定和 epoch / offset 的累计（double） |
-| `src/bullet_list.h` | 从 blastsound / gpufx 抽出的子弹链表遍历（只读），三处共用 |
+| bullet_list.h（设计，未建） | 从 blastsound / gpufx 抽出的子弹链表遍历（只读），三处共用 |
 | `tools/streamworld_check.cpp` | ctest 离线检查：`Height` 确定性哈希、`SurfaceY` 与高度场量化一致（误差 ≤ heightScale/2）、事件重放的顺序无关性（同一组事件在不同块回收顺序下结果逐位相同）、压实前后一致、预算和钉住规则、外推落点和逐步积分一致、`ETA ≥ Tpub` 不变量、OBB 不越界 / 无 NaN |
 
 ### 9.3 第 2 步：安装侧数据
 
 | 文件 | 内容 |
 |---|---|
-| `pylib/streamworld_data.py` | 块和远景件的生成函数（纯函数，工具和测试共用） |
-| `tools/make_streamworld.py` | 生成 K 个块的 FMB（复用 `fmb_build`）、MAD（复用 `hkheightfield` + `map_underlay` 的写法，只有高度场）、远景件；用 `pylib/bigmap.py` 往测试场 MAC 追加 K+1 条摆放记录；写 ini 开关。接入 `installer.py` 的地图安装步骤 |
-| `tests/streamworld_data_test.py` | 安装数据往返：叶块顶点数、MAD 高度场 `verify` 无问题、摆放记录数 |
+| streamworld_data.py（设计名，实际是 `pylib/streamworld.py`） | 块和远景件的生成函数（纯函数，工具和测试共用） |
+| make_streamworld.py（已删） | 生成 K 个块的 FMB（复用 `fmb_build`）、MAD（复用 `hkheightfield` + `map_underlay` 的写法，只有高度场）、远景件；用 `pylib/bigmap.py` 往测试场 MAC 追加 K+1 条摆放记录；写 ini 开关。接入 `installer.py` 的地图安装步骤 |
+| streamworld_data_test.py（设计名） | 安装数据往返：叶块顶点数、MAD 高度场 `verify` 无问题、摆放记录数 |
 
 ### 9.4 第 3 步：运行时（块生成 / 回收，不搬移）
 
@@ -463,7 +463,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 8. 近景和远景两个 pass 在 500–1000 m 重叠带的合成方式（L）；远景件怎么表现小坑。
 9. 岛的方案选 (I) 还是 (II)，以及联机拴绳：要上拍板台。
 
-## 11. 安装数据格式（安装侧，`pylib/streamworld.py`、`tools/make_streamworld.py`）
+## 11. 安装数据格式（安装侧，`pylib/streamworld.py`、make_streamworld.py（已删））
 
 安装把 `ig_Heigen601`（测试场地图）改成「一个 30 块的块池」，只改 `Mods\MAP` 下的文件，owner 登记为 `streamworld`。与大地图（`bigmap`）互斥：已装大地图时 `make_streamworld` 拒绝并提示先 `make_bigmap --remove`；安装器在测试场模式（环境变量 `EDF6_STREAMWORLD=1`，正式包永不设）下不装大地图、改装块池，卸载时一并移除。`make_streamworld.py --check` 只在内存里建并校验，不写游戏目录。
 
@@ -949,7 +949,7 @@ M045 的 48 个点位（x、z 取整；原 y、`Height`、差，单位 m）：
 
 ## 12. 现状：试炼场的流式地形（2026-12-21）
 
-第 9–11 节里的 30 块、`IG_HEIGEN601`、`tools/make_streamworld.py`、`EDF6_STREAMWORLD=1` 和 ini `StreamWorld` 是当时的做法，已由本节取代。
+第 9–11 节里的 30 块、`IG_HEIGEN601`、make_streamworld.py、`EDF6_STREAMWORLD=1` 和 ini `StreamWorld` 是当时的做法，已由本节取代。
 
 ### 12.1 地图与安装
 
