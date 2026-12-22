@@ -2495,6 +2495,13 @@ add_executable(building_voxel_motion_test tests/building_voxel_motion_test.cpp)
 target_compile_options(building_voxel_motion_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks building_voxel_motion_test)
 add_test(NAME building_voxel_motion COMMAND building_voxel_motion_test)
+# How a collapse's storeys move from their release into the native's pieces, and what a blast gives the part it breaks off
+# (src/building_voxel_motion.h SweepGroup / DebrisMotion, src/building_blast_push.h; docs/building-collapse-re.md §6.9).
+add_executable(building_collapse_motion_test tests/building_collapse_motion_test.cpp)
+target_include_directories(building_collapse_motion_test PRIVATE src)
+target_compile_options(building_collapse_motion_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks building_collapse_motion_test)
+add_test(NAME building_collapse_motion COMMAND building_collapse_motion_test)
 # One building's wreck in one collision group (src/building_wreck_group_logic.h, docs/building-collapse-re.md §6.8).
 add_executable(building_wreck_group_test tests/building_wreck_group_test.cpp)
 target_compile_options(building_wreck_group_test PRIVATE /W4 /WX /utf-8 /permissive-)

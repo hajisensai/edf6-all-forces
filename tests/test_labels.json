@@ -770,6 +770,13 @@
    ],
    "scripts": []
   },
+  "building_collapse_motion": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "building_preload_modes_native": {
    "labels": [
     "plugin-core",
@@ -806,9 +813,13 @@
   },
   "building_wreck_group_guard": {
    "labels": [
+    "plugin-core",
+    "pylib-model",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/building_wreck_group_guard.py"
+   ]
   },
   "bullet_expand_cull": {
    "labels": [

@@ -11,6 +11,7 @@
 //  - a group that cannot move (no movable collision binding) breaks in place instead.
 #include "building_structure_runtime.h"
 #include "blast_effects.h"
+#include "building_blast_push.h"
 #include "building_index.h"
 #include "building_motion_runtime.h"
 #include "building_sync.h"
@@ -87,6 +88,44 @@ bool Traced() noexcept { return Cfg().debug || traced.load(std::memory_order_rel
 buildingmotion::DebrisQueue debris;
 std::mutex debrisLock;
 
+// The probe's trace (TraceBuildingCollapse; not ini Debug: every piece, every frame): each CrashModel of ours followed for
+// kWatchMs from its making, so a run's log says where a storey's speed came from (its start, or a jump on a later frame).
+constexpr std::size_t kCrashPieces=0x228,kPieceBody=0x8;   // CrashModel: a vector of shared_ptr<piece>; piece: its body's wrapper
+constexpr std::size_t kBodyPosition=0x11b15b0,kBodyVelocity=0x11b1300,kBodyMass=0x11b13d0,kBodyFilter=0x11b1240;
+constexpr ULONGLONG kWatchMs=4000;
+constexpr std::size_t kWatchPieces=4,kMostWatched=32;
+struct Watched { WeakRef crash;ULONGLONG since=0; };
+std::vector<Watched> watched;
+void WatchDebris(void* crash) {
+    if(!traced.load(std::memory_order_relaxed) || watched.size()>=kMostWatched)return;
+    Watched w;w.crash=ObjRef::Of(crash);w.since=GameMs();
+    watched.push_back(std::move(w));
+}
+void TraceDebris() {
+    if(watched.empty())return;
+    const auto now=GameMs();
+    watched.erase(std::remove_if(watched.begin(),watched.end(),[&](const Watched& w){
+        return now-w.since>kWatchMs || !objref::ExistsHeld(w.crash.Ref());}),watched.end());
+    for(const auto& w:watched) {
+        const auto* crash=static_cast<const Byte*>(w.crash.Obj());
+        if(!Readable(crash,kCrashPieces+16))continue;
+        const auto* begin=At<const Byte*>(crash,kCrashPieces);
+        const auto count=static_cast<std::size_t>(At<const Byte*>(crash,kCrashPieces+8)-begin)/16;
+        for(std::size_t k=0;k<(std::min)(count,kWatchPieces) && Readable(begin+16*k,16);++k) {
+            const auto* piece=At<const Byte*>(begin+16*k,0);
+            void* body=Readable(piece,kPieceBody+8) ? At<void*>(piece,kPieceBody) : nullptr;
+            if(!Readable(body,0x108) || !At<const Byte*>(body,0x100))continue;
+            using Vector=const float*(__fastcall*)(void*);
+            const float* p=reinterpret_cast<Vector>(image+kBodyPosition)(body);
+            const float* v=reinterpret_cast<Vector>(image+kBodyVelocity)(body);
+            const float kg=reinterpret_cast<float(__fastcall*)(void*)>(image+kBodyMass)(body);
+            const unsigned filter=reinterpret_cast<std::uint32_t(__fastcall*)(void*)>(image+kBodyFilter)(body);
+            if(p && v)Log("BUILDING PIECE crash=%p piece=%zu body=%p t=%llu y=%.2f at=(%.2f,%.2f) v=(%.2f,%.2f,%.2f) kg=%.0f filter=%08x",crash,k,
+                          body,now-w.since,p[1],p[0],p[2],v[0],v[1],v[2],kg,filter);
+        }
+    }
+}
+
 // The ctor is delayed. Match the actual copy in the queue, never the closest placement or the preceding frame.
 void* __fastcall CopyDebrisInit(void* dst,const void* src) {
     using Copy=void*(__fastcall*)(void*,const void*);
@@ -104,7 +143,16 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
         std::lock_guard<std::mutex> lock(debrisLock);
         motion=debris.Take(params,matrix);
     }
-    ScopedPointer<buildingmotion::DebrisMotion> scope(activeMotion,motion.Moving() ? &motion : nullptr);
+    ScopedPointer<buildingmotion::DebrisMotion> scope(activeMotion,motion.Ours() ? &motion : nullptr);
+    if(Traced()) {
+        // What the native's own start would come from (0x12CAFD): the area hit's centre and radius, or its direction.
+        const auto* p=static_cast<const Byte*>(params);
+        const bool ok=Readable(p,0x1b4);
+        const auto c=ok ? At<Vec3>(p,0xa0) : Vec3{},d=ok ? At<Vec3>(p,0xb0) : Vec3{};
+        Log("BUILDING DEBRIS start type=%u flags=0x%x hit=(%.1f,%.1f,%.1f) r=%.2f dir=(%.2f,%.2f,%.2f) ours=%d v=(%.2f,%.2f,%.2f) w=(%.2f,%.2f,%.2f)",
+            ok ? At<unsigned>(p,0x90) : 0u,ok ? At<unsigned>(p,0x94) : 0u,c.x,c.y,c.z,ok ? At<float>(p,0x98) : 0.f,d.x,d.y,d.z,
+            motion.Ours() ? 1 : 0,motion.velocity.x,motion.velocity.y,motion.velocity.z,motion.omega.x,motion.omega.y,motion.omega.z);
+    }
     const std::uint32_t group=BuildingWreckTake(params);
     const BuildingWreckScope wreck(group);
     void* const made=reinterpret_cast<Spawn>(image+0x112010)(manager,matrix,params);
@@ -115,26 +163,30 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
         const long long pieces=Readable(crash,0x238) ? (At<const Byte*>(crash,0x230)-At<const Byte*>(crash,0x228))/16 : -1;
         Log("BUILDING DEBRIS spawn at=(%.1f,%.1f,%.1f) crash=%p pieces=%lld group=%u",matrix ? matrix[12] : 0.f,matrix ? matrix[13] : 0.f,
             matrix ? matrix[14] : 0.f,made,pieces,group);
+        if(pieces>0)WatchDebris(made);
     }
     return made;
 }
 using SetMotion=void(__fastcall*)(void*,const float*);
-void ApplyDebrisVelocity(void* body,const float* velocity,Vec3 inherited,SetMotion write) {
-    const Vec3 sum=Vec3{velocity[0],velocity[1],velocity[2]}+inherited;
-    alignas(16) const float out[]={sum.x,sum.y,sum.z,velocity[3]};
-    write(body,buildingmotion::Finite(sum) ? out : velocity);
+// Ours in place of the native's, never on top: its start speeds are a look (0x13B490: 20..30 m/s away from any blast,
+// whatever the piece weighs), what a part of ours does next is its own motion and the blast's push (building_blast_push.h).
+void WriteDebris(const char* what,void* body,const float* stock,Vec3 value,SetMotion write) {
+    alignas(16) const float out[]={value.x,value.y,value.z,stock[3]};
+    write(body,out);
+    if(Traced())Log("BUILDING DEBRIS %s body=%p stock=(%.2f,%.2f,%.2f) written=(%.2f,%.2f,%.2f)",what,body,stock[0],stock[1],stock[2],
+                    value.x,value.y,value.z);
 }
 void __fastcall DebrisSpin(void* body,const float* velocity) {
     auto write=reinterpret_cast<SetMotion>(image+0x11b1760);
     if(!activeMotion){write(body,velocity);return;}
-    ApplyDebrisVelocity(body,velocity,activeMotion->omega,write);
+    WriteDebris("spin",body,velocity,activeMotion->Angular({velocity[0],velocity[1],velocity[2]}),write);
 }
 void __fastcall DebrisVelocity(void* body,const float* velocity) {
     auto write=reinterpret_cast<SetMotion>(image+0x11b18f0);
     if(!activeMotion){write(body,velocity);return;}
     using Position=const float*(__fastcall*)(void*);
     const float* p=reinterpret_cast<Position>(image+0x11b15b0)(body);
-    ApplyDebrisVelocity(body,velocity,activeMotion->VelocityAt({p[0],p[1],p[2]}),write);
+    WriteDebris("velocity",body,velocity,activeMotion->Linear({velocity[0],velocity[1],velocity[2]},{p[0],p[1],p[2]}),write);
 }
 // 0x118CD0 (`list` is the MapMgr: +0x10 mapb, +0x18 mapo) points the request's InitParam +0x68 at the record's entry of
 // the mapo +0x50 table (mapo + [mapo+0x50] + record*0xC, 0x118D91..0x118DAE), never checking the record against the map;
@@ -465,13 +517,28 @@ struct Event {
         }
         buildingnet::Group own;
         if(matrix && !moving && BuildingGroupState(object,static_cast<unsigned>(id),own))moving=&own;
-        const auto motion=moving && !moving->sleeping ?
-            buildingmotion::DebrisMotion::Of(moving->centre,moving->velocity,moving->angles,moving->spin) : buildingmotion::DebrisMotion{};
+        // How its pieces go on: with a loose group, as the group moves; blown off, by the explosion model's push for its
+        // mass as well. A direct hit on a standing part (no area) alone keeps the native's small start (0x13BB20).
+        const auto* world=matrix ? matrix : reinterpret_cast<const float*>(object+0x60);
+        const auto& part=model->parts[id];
+        const float radius=At<float>(gdi,0x58);
+        buildingmotion::DebrisMotion motion{};
+        if((moving || radius>0) && Readable(world,64)) {
+            if(moving)motion=buildingmotion::DebrisMotion::Of(moving->centre,moving->velocity,moving->angles,moving->spin);
+            if(moving && moving->sleeping)motion.velocity=motion.omega={};
+            const auto burst=At<Vec3>(gdi,0x30);
+            const float centre[3]={burst.x,burst.y,burst.z};
+            motion=buildingblast::MotionOf({V(part.lo),V(part.hi),V(part.centre),part.mass},world,motion,burst,
+                                           radius>0 ? BlastModelAirRadius(centre,radius) : 0.f);
+            if(Traced())Log("BUILDING BREAK record=%u part=%zu t=%.0f r=%.2f loose=%d v=(%.2f,%.2f,%.2f) w=(%.2f,%.2f,%.2f)",Record(),id,
+                            part.mass*blastfx::kPartDensity*0.001,radius,moving ? 1 : 0,motion.velocity.x,motion.velocity.y,motion.velocity.z,
+                            motion.omega.x,motion.omega.y,motion.omega.z);
+        }
         present[id]=0;changed=dirty=true;
         ForgetBuildingPart(object,static_cast<unsigned>(id));
-        const buildingmotion::CrashPose pose{reinterpret_cast<const float*>(object+0x60),matrix,V(model->parts[id].centre),motion};
+        const buildingmotion::CrashPose pose{reinterpret_cast<const float*>(object+0x60),motion.owned ? world : matrix,V(part.centre),motion};
         {
-            ScopedPointer<buildingmotion::CrashPose> scope(crashPose,matrix ? &pose : nullptr);
+            ScopedPointer<buildingmotion::CrashPose> scope(crashPose,pose.moved ? &pose : nullptr);
             reinterpret_cast<Release>(image+kRelease)(object,&hit,native[id],false,false);
         }
         BuildingCollisionRemoved(Record(),model->parts[id],matrix ? matrix : reinterpret_cast<const float*>(object+0x60));
@@ -581,7 +648,8 @@ struct Event {
         // It cannot move (no movable collision binding): the native breaks it where it stands.
         if(!force && !BuildingDebrisRoom(f.parts.size()))return false;
         Hit hit{0,0,gdi};
-        for(auto k:f.parts)Remove(k,hit);
+        const buildingnet::Group rest{};
+        for(auto k:f.parts)Remove(k,hit,nullptr,&rest);
         Fx(1,f,0);
         if(Traced())Log("BUILDING RELEASE record=%u parts=%zu in place",Record(),f.parts.size());
         return true;
@@ -974,7 +1042,8 @@ bool BuildingRecord(std::uint64_t id,std::uint32_t& record) noexcept {
     record=static_cast<std::uint32_t>(id-1);
     return true;
 }
-void TraceBuildingCollapse(bool on) noexcept { traced.store(on,std::memory_order_relaxed); }
+void TraceBuildingCollapse(bool on) noexcept { traced.store(on,std::memory_order_relaxed);if(!on)watched.clear(); }
+bool BuildingCollapseTraced() noexcept { return traced.load(std::memory_order_relaxed); }
 std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
 
 void BuildingRecordGone(std::uint32_t record) noexcept {
@@ -1010,7 +1079,8 @@ bool BuildingStruck(Byte* object,std::uint32_t ordinal,Vec3 point,Vec3 direction
     const auto result=buildingdata::ImpactLoad(*e.model,attached,state.broken,state.ground,ordinal,load,
                                                Cfg().buildingBearingStrength,Cfg().buildingCrushRatio);
     if(result.crush) {
-        e.Remove(ordinal,impact.hit);
+        const buildingnet::Group rest{};
+        e.Remove(ordinal,impact.hit,nullptr,&rest);
     } else if(!result.broken.empty()) {
         for(auto k:result.broken)state.broken[k]=1;
         // What gives way moves on with the shared momentum of the falling group and what it carried.
@@ -1159,6 +1229,7 @@ void ReplayBuildingCollapseFx(const buildingnet::Fx& f) noexcept {
 }
 
 void BuildingCollapseTick() noexcept {
+    TraceDebris();
     if(pending.empty())return;
     if(InSession() && !buildingnet::Authoritative()) {   // the room's host decides from now on
         pending.clear();
@@ -1187,6 +1258,7 @@ void ResetBuildingCollapse() noexcept {
         std::lock_guard<std::mutex> lock(debrisLock);
         debris.Clear();
     }
+    watched.clear();
     pending.clear();
     collapses.clear();
     holds.clear();

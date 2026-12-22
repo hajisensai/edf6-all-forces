@@ -45,4 +45,7 @@ blast::PropagationSample BlastGroundCoupled(const float centre[3],float stockRad
 // its solid volume m^3) breaks under the reflected pressure and impulse there.
 bool BlastModelJudgesParts(const unsigned char* gdi) noexcept;
 bool BlastModelBreaksPart(const float centre[3],float stockRadius,float range,const float lo[3],const float hi[3],float mass) noexcept;
+// The stock radius of the charge its air blast is left with against a building (a buried one's less), for the push on a
+// part it breaks off (building_blast_push.h).
+float BlastModelAirRadius(const float centre[3],float stockRadius) noexcept;
 }  // namespace crew

@@ -22,6 +22,7 @@ std::size_t BuildingModelParts(std::uint64_t id) noexcept;
 void BuildingRecordGone(std::uint32_t record) noexcept;
 // The collapses' rows (BUILDING CRACK / RELEASE / FX / DEBRIS spawn) logged without ini Debug too: the probe's fall.
 void TraceBuildingCollapse(bool on) noexcept;
+bool BuildingCollapseTraced() noexcept;   // on: the falling groups log each step as well (building_motion_runtime.cpp)
 // The records with a collapse state now (game thread; streamworld_props.cpp's summary: its registrations' states go with them).
 std::size_t BuildingCollapseStates() noexcept;
 bool ReplayBuildingGroup(const buildingnet::Group&) noexcept;

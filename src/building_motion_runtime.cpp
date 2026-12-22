@@ -863,7 +863,7 @@ static void AdvanceBuildingMotion() noexcept {
                 const auto& body=islands[other].motion;
                 Query relative=q;relative.to=q.to-body.velocity*dt;
                 Contact c{};
-                if(SweepBox(BoxCentre(body),Extent(body.half,body.angles),relative,c) &&
+                if(SweepGroup(body,islands[other].record==group.record,relative,c) &&
                    (!found || c.fraction<out.fraction)) {
                     c.object=Key(islands[other]);c.velocity=body.velocity;found=true;out=c;
                 }
@@ -876,6 +876,11 @@ static void AdvanceBuildingMotion() noexcept {
         if(!step.steps)return;
         ++group.steps;
         Show(group);
+        if(BuildingCollapseTraced())
+            Log("BUILDING ISLAND record=%u part=%u y=%.2f at=(%.2f,%.2f) v=(%.2f,%.2f,%.2f) spin=(%.2f,%.2f,%.2f) hit=%08x speed=%.2f",group.record,
+                group.parts.empty() ? 0u : group.parts.front().ordinal,group.motion.centre.y,group.motion.centre.x,group.motion.centre.z,
+                group.motion.velocity.x,group.motion.velocity.y,group.motion.velocity.z,group.motion.spin.x,group.motion.spin.y,
+                group.motion.spin.z,step.impact.object,step.impact.speed);
         if(!group.visualFall) {
             if(step.impact.speed>3.f)after.fx.push_back(Effect(group,2,step.impact.point,step.impact.speed));
             if(!wasAsleep && group.motion.sleeping) {
