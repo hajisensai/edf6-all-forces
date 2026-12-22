@@ -356,6 +356,15 @@ class Place(unittest.TestCase):
         self.assertEqual({t.kind for t in trees if t.kind >= ws.TREE_KINDS}, {ws.TREE_KINDS + k for k in range(len(ws.CLUMPS))})
         self.assertEqual({t.kind // 3 for t in trees if t.kind < ws.TREE_KINDS}, {0, 1})
 
+    def test_no_tree_where_outlines_overlap(self) -> None:
+        """A mapped building and the generated one on its spot (woods_of gives both): inside both is inside."""
+        t = next(t for t in self.trees() if t.kind < ws.TREE_KINDS)
+        ring = np.array([[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]]) + (t.x, t.z)
+        for twice in ([ring], [ring, ring * 1.0], [ring, ring + 1.0, ring - 1.0, ring + 0.5]):
+            self.assertTrue(ws.dist_to_rings(t.x, t.z, twice)[1], len(twice))
+            trees = ws.woods(self.s, [*self.inp.buildings, *twice], self.ground)
+            self.assertFalse([k for k in trees for x, z, _ in ws.trees_of(k) if abs(x - t.x) < 14 and abs(z - t.z) < 14])
+
     def test_a_clump_faces_the_slope(self) -> None:
         for gx, gz in ((0.35, 0.0), (0.0, 0.35), (-0.5, 0.5), (0.0, -0.7)):
             t = next(t for t in ws.woods(self.s, self.inp.buildings, lambda x, z, a=gx, b=gz: a * x + b * z) if t.kind >= ws.TREE_KINDS)

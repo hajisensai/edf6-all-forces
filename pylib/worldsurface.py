@@ -466,7 +466,7 @@ TREE_CLEAR = 3.0           # m from a road's edge and a building's wall
 
 
 def dist_to_rings(px: float, pz: float, rings: list[np.ndarray]) -> tuple[float, bool]:
-    """(the distance to the nearest outline, inside any)."""
+    """(the distance to the nearest outline, inside any): outer rings, each by itself; they may lie over one another."""
     best, inside = math.inf, False
     for r in rings:
         a, b = r, np.roll(r, -1, axis=0)
@@ -477,7 +477,7 @@ def dist_to_rings(px: float, pz: float, rings: list[np.ndarray]) -> tuple[float,
         up = (a[:, 1] > pz) != (b[:, 1] > pz)
         if up.any():
             cx = a[up, 0] + (pz - a[up, 1]) * d[up, 0] / d[up, 1]
-            inside ^= bool((cx > px).sum() & 1)
+            inside |= bool((cx > px).sum() & 1)
     return best, inside
 
 

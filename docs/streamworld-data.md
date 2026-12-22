@@ -339,6 +339,7 @@ python -B tools/worldmap_bldg_sample.py osm prague            # 同上（OSM, Ov
 - WorldCover 树类里每 36 m 一处，范围是地点周围 ±2400 m。能放下时是 4–5 棵的树丛，放不下时是单棵；阔叶、针叶各三种单棵和两种树丛。
 - 树丛按坡度分三档模型，树脚离地面不超过 2.5 m（树干向下多留了一截）。坡度超过约 41° 只有单棵。
 - 每根树干都不在水里，离路边和楼墙至少 3 m。
+- **现有数据里有 41 处树在楼里**（2026-12-23 查明，生成器已改，数据没重做）：40 处是地图上的楼和计划里的楼叠在一起，`dist_to_rings` 把几个外环合起来数奇偶，进了两个等于没进；剩 1 处（futako）是计划轮廓当时转了 180°（同日已修）。现在逐环判断。重做见 10.8。
 - 模型包里是每个地点一份对象表 `AF_PLACE_<ID>.WOODS`；安装器把它和建筑合成一份 `.PROPS`（docs/streamworld-buildings.md「安装」）。
 - 走 `.PROPS` 的单栋 / 远景合并管线（`docs/streamworld-props.md` 第 8 节），树干有碰撞，轮廓登记成 AI 障碍。一个树丛是一个对象，打倒时整丛一起倒。
 - 近处的树模型所有地点共用一个包 `EDF6WOOD_TREES`；远景合并包每个地点一份 `EDF6WOOD_<地点>_<nn>`。
@@ -388,6 +389,17 @@ python -I tools/worldmap_buildings.py pack all                 # 各地点的建
 python -B tools/worldmap_surface.py woods all                  # 植被（避开上一步的楼）、远景合并包和索引
 python -B tools/worldmap_surface.py preview prague sakae sendai --out DIR   # 每处四张图
 ```
+
+只重做树（10.5 那 41 处，等下次重打模型包时一起做；地表包和建筑数据不用动）：
+
+```
+python -B tools/worldmap_surface.py woods all                  # 全部地点的 .WOODS、EDF6WOOD_* 远景包和索引
+python tools/bigworld_plan.py plan                             # 任务点位避开新的树，写 edf5campaign/places.json
+python tools/bigworld_plan.py thumb                            # 地点图片，写 edf5campaign/places.rab（要 build/streamworld_surface_check.exe）
+python tools/pack_release_overlays.py                          # 只有 world-woods 和装索引的那份会变；新 zip 上传后再合并清单
+```
+
+然后重新安装地点：`.PROPS`、导航网格和任务脚本都是安装时按 `.WOODS` 生成的。
 
 预览用插件同一份网格代码（`build/streamworld_surface_check.exe`）生成几何，再离线光栅化：全图、斜视、地面视角、远处大坑。颜色取每格平均色，不含细节纹理和游戏光照；楼只是示意的方盒。
 
