@@ -1,11 +1,13 @@
 // Detached building components in a small test world. The sweeps use game world metres, Y up.
 #include "../src/building_voxel_motion.h"
 #include "../src/building_visual_contacts.h"
+#include "../src/building_index.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <random>
 #include <vector>
 
 namespace {
@@ -574,7 +576,45 @@ void ShatterBands() {
 }
 } // namespace
 
+// The break events' lookups (building_index.h) answer what the scans they replaced did: a record's part, a descriptor's
+// ordinal (the lowest of two that share one), and which parts move.
+void BuildingLookups() {
+    using buildingdata::AddressIndex;
+    std::mt19937 random(7);
+    for(int round=0;round<200;++round) {
+        const unsigned count=random()%64;
+        std::vector<unsigned char> memory(256);
+        std::vector<const unsigned char*> table;
+        AddressIndex index;
+        for(unsigned k=0;k<count;++k) {
+            table.push_back(memory.data()+random()%(round%2 ? 256 : 48));   // even rounds: many share an address
+            if(round%4==3)std::sort(table.begin(),table.end());
+        }
+        for(unsigned k=0;k<count;++k)index.Add(table[k],k);
+        index.Close();
+        for(const auto& byte:memory) {
+            std::uint32_t scan=AddressIndex::kNone,odd=AddressIndex::kNone;
+            for(unsigned k=0;k<count && scan==AddressIndex::kNone;++k)if(table[k]==&byte)scan=k;
+            for(unsigned k=0;k<count && odd==AddressIndex::kNone;++k)if(table[k]==&byte && (k&1u))odd=k;
+            Check(index.First(&byte)==scan,"an address's first number is the scan's");
+            Check(index.FirstOf(&byte,[](std::uint32_t k){return (k&1u)!=0;})==odd,"the first number taken is the scan's");
+        }
+    }
+    AddressIndex none;none.Close();
+    int here=0;
+    Check(none.First(&here)==AddressIndex::kNone,"an empty table has none");
+
+    struct Member { unsigned ordinal; };
+    struct Island { int owner; std::vector<Member> parts; };
+    const std::vector<Island> islands{{1,{{0},{3}}},{2,{{1}}},{1,{{5},{99}}},{1,{}}};
+    std::vector<std::uint8_t> parts{1,1,0,1,1,1};
+    buildingdata::ExcludeMoving(islands,[](const Island& g){return g.owner==1;},parts);
+    Check(parts==std::vector<std::uint8_t>{0,1,0,0,1,0},
+          "the building's moving parts are cleared, another building's and an ordinal past the end are not its own");
+}
+
 int main() {
+    BuildingLookups();
     FragmentMotion();
     CrashSound();
     RotationBounds();
