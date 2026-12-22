@@ -461,6 +461,7 @@ inline Ready OwnReady(const GenPlan& p,std::uint64_t missingHash,int missing,Gen
 // --- What the menu says ---
 enum class MemberStatus : std::uint8_t { none, stale, ready, missing };
 struct MemberReady {
+    char id[65]{};
     std::uint32_t ordinal=0;
     bool isHost=false,isSelf=false;
     MemberStatus status=MemberStatus::none;
@@ -471,6 +472,7 @@ struct MemberReady {
 };
 inline MemberReady ReadyOf(const EDF6CoopMemberValue& m,std::uint64_t listHash) noexcept {
     MemberReady r;
+    if(m.memberId)std::snprintf(r.id,sizeof(r.id),"%s",m.memberId);
     r.ordinal=m.ordinal;r.isHost=m.isHost!=0;r.isSelf=m.isSelf!=0;
     Have h;
     if(!m.hasValue || !ParseHave(m.value,&h))return r;
@@ -494,6 +496,7 @@ struct Situation {
     Ready own=Ready::noList;
     const wchar_t* genMessage=L"";  // the generator's last message
     std::uint32_t selfOrdinal=0;
+    char selfId[65]{};
     bool selfArmed=false;           // this machine's 准备 (Engine::SetArmed)
     int selfCls=-1;
     int others=0;
@@ -626,12 +629,14 @@ inline int MembersOf(const Situation& s,RoomMember* out,int capacity) noexcept {
     if(!out || capacity<=0 || !s.api || !s.inRoom)return 0;
     int n=0;
     RoomMember self;
+    std::memcpy(self.id,s.selfId,sizeof(self.id));
     self.ordinal=s.selfOrdinal;self.host=s.isHost;self.self=true;self.armed=s.selfArmed;self.cls=s.selfCls;
     self.files=OwnFilesOf(s);self.missing=self.files==MemberFiles::generating ? s.ownMissing-s.ownCapped : 0;
     out[n++]=self;
     for(int i=0;i<s.others && n<capacity;++i) {
         const MemberReady& m=s.other[i];
         RoomMember r;
+        std::memcpy(r.id,m.id,sizeof(r.id));
         r.ordinal=m.ordinal;r.host=m.isHost;r.armed=m.armed;r.cls=m.cls;
         r.files=FilesOf(m,s.list);r.missing=r.files==MemberFiles::generating ? m.missing : 0;
         out[n++]=r;
@@ -1016,7 +1021,11 @@ private:
         auto* self=static_cast<Engine*>(context);
         Situation& s=self->situation_;
         if(!m)return;
-        if(m->isSelf){s.selfOrdinal=m->ordinal;return;}
+        if(m->isSelf){
+            s.selfOrdinal=m->ordinal;
+            if(m->memberId)std::snprintf(s.selfId,sizeof(s.selfId),"%s",m->memberId);
+            return;
+        }
         if(s.others>=kMembersMost)return;
         s.other[s.others++]=ReadyOf(*m,self->listHash_);
     }

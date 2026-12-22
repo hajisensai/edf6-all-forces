@@ -647,7 +647,7 @@ bool AuraViewNow(AuraView* out) noexcept {
 
 plugin_net::Channel AuraNetChannel() noexcept {
     plugin_net::Channel c;
-    c.name="aura vehicles";c.magic=aura::kMagic;c.version=aura::kVersion;
+    c.local=true;c.name="aura vehicles";c.magic=aura::kMagic;c.version=aura::kVersion;
     c.minSize=c.maxSize=aura::kWire;c.takesState=&aura::TakesState;
     c.receive=&Receive;c.update=&Update;c.reset=&NetReset;c.joined=&Joined;
     return c;

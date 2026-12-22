@@ -90,7 +90,8 @@ int ReadStores(unsigned char*,Store* out,int most) noexcept {
     const int n=payloadCount<most ? payloadCount : most;for(int i=0;i<n;++i)out[i]=payloadStores[i];return n;
 }
 void TriggerStore(const Store&) noexcept { if(payloadScenario){++payloadTriggers;return;}MissingRecoveryDependency(); }
-Burden BurdenOf(float,const Store*,int) noexcept { if(!payloadScenario)MissingRecoveryDependency();return Burden{1.0f,0.0f}; }
+float SeatedCrewMass(const unsigned char*) noexcept { return 0.0f; }
+Burden BurdenOf(float,const Store*,int,float) noexcept { if(!payloadScenario)MissingRecoveryDependency();return Burden{1.0f,0.0f}; }
 const JetMass* JetMassOf(float) noexcept { if(!ramScenario)MissingRecoveryDependency();return &ramMass; }
 bool IsStoreWeapon(const unsigned char*) noexcept { MissingRecoveryDependency();return false; }
 bool LevelVehicle(unsigned char*) noexcept { MissingRecoveryDependency();return false; }

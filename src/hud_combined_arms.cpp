@@ -5,9 +5,6 @@
 #include "i18n.h"
 
 namespace crew {
-namespace combined_arms {
-void PublishHudGeometry(float width, float height, float scale) noexcept;
-}
 
 namespace hudi {
 namespace {
@@ -22,8 +19,10 @@ alignas(16) const float kEnemyZone[4] = {0.75f, 0.18f, 0.15f, 0.22f};
 alignas(16) const float kCardNormal[4] = {0.06f, 0.12f, 0.18f, 0.85f};
 alignas(16) const float kCardHover[4] = {0.10f, 0.22f, 0.32f, 0.92f};
 alignas(16) const float kCardSelected[4] = {0.14f, 0.34f, 0.48f, 0.96f};
-alignas(16) const float kReadyOff[4] = {0.12f, 0.42f, 0.26f, 0.94f};
-alignas(16) const float kReadyOn[4] = {0.20f, 0.68f, 0.38f, 0.98f};
+alignas(16) const float kCardPressed[4] = {0.03f, 0.06f, 0.10f, 0.98f};
+alignas(16) const float kReadyOff[4] = {0.08f, 0.28f, 0.17f, 0.96f};
+alignas(16) const float kReadyOn[4] = {0.13f, 0.47f, 0.28f, 0.98f};
+alignas(16) const float kReadyHover[4] = {0.10f, 0.37f, 0.35f, 0.98f};
 alignas(16) const float kCaWhite[4] = {0.95f, 0.98f, 1.0f, 1.0f};
 alignas(16) const float kCaMuted[4] = {0.65f, 0.78f, 0.86f, 0.90f};
 
@@ -37,6 +36,15 @@ const wchar_t* RoleTitle(Role r) noexcept {
     case Role::gunshipGunner: return EDF_TR(L"[6] 炮舰机 · 侧炮手（前线机场）");
     default:                  return EDF_TR(L"未知编队");
     }
+}
+
+// A button's text with its key for the device in use: "[1] ..." without its number with a pad, "... [Enter]" as "... [A]".
+void Caption(const wchar_t* word, bool pad, wchar_t* out, std::size_t size) noexcept {
+    const wchar_t* lead = word[0] == L'[' ? std::wcsstr(word, L"] ") : nullptr;
+    if (pad && lead) word = lead + 2;
+    const wchar_t* tail = std::wcsstr(word, L" [");
+    if (pad && tail) _snwprintf_s(out, size, _TRUNCATE, L"%.*ls [A]", static_cast<int>(tail - word), word);
+    else _snwprintf_s(out, size, _TRUNCATE, L"%ls", word);
 }
 
 const wchar_t* RoleShort(Role r) noexcept {
@@ -73,6 +81,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     Label(text, lines, at, L.panel.x0 + 20.0f * s, L.panel.y0 + 14.0f * s, 0, kTitleScale, kTitle,
           EDF_TR(L"选择出击编队"));
     Label(text, lines, at, L.panel.x1 - 20.0f * s, L.panel.y0 + 18.0f * s, 2, kLineScale * 0.92f, kCaMuted,
+          st.pad ? Tr(Tx::deployPadHint) :
           st.online ? EDF_TR(L"点击地图节点或右侧卡片选择编队（1-6 键），全员确认后出击")
                     : EDF_TR(L"点击地图节点或右侧卡片选择编队（1-6 键），按 Enter / 点击确认出击"));
 
@@ -136,7 +145,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     } else {
         Seg(drawer, ctx, rx0 + 8.0f * s, (ry0 + ry1) * 0.5f, rx1 - 8.0f * s, (ry0 + ry1) * 0.5f, 1.5f * s, kCaWhite);
     }
-    Label(text, lines, at, (ax0 + ax1) * 0.5f, ay1 + 6.0f * s, 1, kLineScale * 0.88f, kCyan, EDF_TR(L"前线机场（跑道起降 / 降落维修装填 / 搜救直升机）"));
+    Label(text, lines, at, (ax0 + ax1) * 0.5f, L.map.y1 - 26.0f * s, 1, kLineScale * 0.88f, kCyan, EDF_TR(L"前线机场（跑道起降 / 降落维修装填 / 搜救直升机）"));
 
     // Count players per role for live badges on map pins & cards
     int roleCounts[static_cast<int>(Role::count)]{};
@@ -152,10 +161,12 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
         const Role r = static_cast<Role>(i);
         const bool picked = st.localRole == r;
         const float px = L.pinX[i], py = L.pinY[i];
-        const float rad = picked ? L.pinRadius * 0.95f : L.pinRadius * 0.72f;
+        const auto pin = PinRect(L, i);
+        const bool lit = st.hot == i;
         const float* col = picked ? kAmber : (IsAirRole(r) ? kCyan : kGreen);
-        Rect(drawer, ctx, px - rad, py - rad * 0.65f, px + rad, py + rad * 0.65f, picked ? kCardSelected : kCardNormal);
-        FrameBox(drawer, ctx, {px - rad, py - rad * 0.65f, px + rad, py + rad * 0.65f}, picked ? 2.5f * s : 1.5f * s, col);
+        Rect(drawer, ctx, pin.x0, pin.y0, pin.x1, pin.y1,
+             st.pressed == i ? kCardPressed : picked ? kCardSelected : lit ? kCardHover : kCardNormal);
+        FrameBox(drawer, ctx, pin, picked || lit ? 2.5f * s : 1.5f * s, lit ? kCaWhite : col);
         if (roleCounts[i] > 0) {
             Label(text, lines, at, px, py - 8.0f * s, 1, kLineScale * 0.82f, col, L"%s(%d)", RoleShort(r), roleCounts[i]);
         } else {
@@ -171,13 +182,15 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
         const Role r = static_cast<Role>(i);
         const bool picked = st.localRole == r;
-        const bool hover = InRect(L.roleBtn[i], st.cursorX, st.cursorY);
+        const bool hover = st.hot == i;
         Rect(drawer, ctx, L.roleBtn[i].x0, L.roleBtn[i].y0, L.roleBtn[i].x1, L.roleBtn[i].y1,
-             picked ? kCardSelected : (hover ? kCardHover : kCardNormal));
-        FrameBox(drawer, ctx, L.roleBtn[i], picked ? 2.0f * s : 1.0f * s,
-                 picked ? kAmber : (IsAirRole(r) ? kCyan : kGreen));
+             st.pressed == i ? kCardPressed : picked ? kCardSelected : (hover ? kCardHover : kCardNormal));
+        FrameBox(drawer, ctx, L.roleBtn[i], hover ? 3.0f * s : picked ? 2.0f * s : 1.0f * s,
+                 hover ? kCaWhite : picked ? kAmber : (IsAirRole(r) ? kCyan : kGreen));
+        wchar_t title[96];
+        Caption(RoleTitle(r), st.pad, title, _countof(title));
         Label(text, lines, at, L.roleBtn[i].x0 + 10.0f * s, L.roleBtn[i].y0 + 12.0f * s, 0, kLineScale * 0.88f,
-              picked ? kAmber : kCaWhite, L"%s", RoleTitle(r));
+              picked ? kAmber : kCaWhite, L"%ls", title);
         if (*at > 0) FitLine(text, lines[*at - 1], L.roleBtn[i].x0 + 10.0f * s, L.roleBtn[i].x1 - 10.0f * s);
         if (roleCounts[i] > 0) {
             Label(text, lines, at, L.roleBtn[i].x1 - 10.0f * s, L.roleBtn[i].y1 - 12.0f * s, 2, kLineScale * 0.80f,
@@ -188,19 +201,33 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     // 6. Ready / Deploy button (+ host Force Deploy in multiplayer)
     if (st.online && st.host) {
-        const bool hoverForce = InRect(L.forceBtn, st.cursorX, st.cursorY);
-        Rect(drawer, ctx, L.forceBtn.x0, L.forceBtn.y0, L.forceBtn.x1, L.forceBtn.y1, hoverForce ? kCardHover : kCardNormal);
-        FrameBox(drawer, ctx, L.forceBtn, 1.5f * s, kAmber);
-        Label(text, lines, at, (L.forceBtn.x0 + L.forceBtn.x1) * 0.5f, L.forceBtn.y0 + 9.0f * s, 1, kLineScale * 0.86f,
-              kAmber, EDF_TR(L"房主：立即全员出击"));
+        const bool hoverForce = st.hot == kTargetForce;
+        Rect(drawer, ctx, L.forceBtn.x0, L.forceBtn.y0, L.forceBtn.x1, L.forceBtn.y1,
+             st.pressed == kTargetForce ? kCardPressed : hoverForce ? kCardHover : kCardNormal);
+        FrameBox(drawer, ctx, L.forceBtn, hoverForce ? 3.0f * s : 1.5f * s, hoverForce ? kCaWhite : kAmber);
+        wchar_t word[96];
+        Caption(EDF_TR(L"房主立即出击 [Shift+Enter]"), st.pad, word, _countof(word));
+        Label(text, lines, at, (L.forceBtn.x0 + L.forceBtn.x1) * 0.5f, L.forceBtn.y0 + 11.0f * s, 1, kLineScale * 0.86f,
+              kAmber, L"%ls", word);
     }
 
-    const bool hoverReady = InRect(L.readyBtn, st.cursorX, st.cursorY);
+    const bool hoverReady = st.hot == kTargetReady;
     Rect(drawer, ctx, L.readyBtn.x0, L.readyBtn.y0, L.readyBtn.x1, L.readyBtn.y1,
-         st.localReady ? kReadyOn : (hoverReady ? kReadyOn : kReadyOff));
-    FrameBox(drawer, ctx, L.readyBtn, 2.0f * s, kCaWhite);
+         st.pressed == kTargetReady ? kCardPressed : hoverReady ? kReadyHover : st.localReady ? kReadyOn : kReadyOff);
+    FrameBox(drawer, ctx, L.readyBtn, hoverReady ? 3.5f * s : 2.0f * s, hoverReady ? kCaWhite : st.localReady ? kGreen : kTeal);
+    wchar_t ready[96];
+    Caption(st.online ? (st.localReady ? (st.linked ? EDF_TR(L"已就绪（点击取消）") : EDF_TR(L"已就绪，等待联机同步…")) : EDF_TR(L"确认就绪 [Enter]")) : EDF_TR(L"确认出击 [Enter]"),
+            st.pad, ready, _countof(ready));
     Label(text, lines, at, (L.readyBtn.x0 + L.readyBtn.x1) * 0.5f, L.readyBtn.y0 + 13.0f * s, 1, kTitleScale * 0.92f,
-          kCaWhite, st.online ? (st.localReady ? EDF_TR(L"已就绪（点击取消）") : EDF_TR(L"确认就绪")) : EDF_TR(L"确认出击 [Enter]"));
+          kCaWhite, L"%ls", ready);
+
+    // Topmost, with a dark outline even over sky and active cards.
+    if(st.cursorX>=0.f && st.cursorY>=0.f) {
+        const float x=st.cursorX,y=st.cursorY;
+        Tri(drawer,ctx,x+9*s,y+14*s,x,y,7*s,kBgMap);
+        Tri(drawer,ctx,x+8*s,y+12*s,x+1*s,y+1*s,5*s,kCaWhite);
+        Seg(drawer,ctx,x+7*s,y+10*s,x+13*s,y+20*s,3*s,kCaWhite);
+    }
 }
 
 void DrawWorldWaypoint(void* drawer, void* ctx, Text* text, const float* vp, float width, float height, float s,

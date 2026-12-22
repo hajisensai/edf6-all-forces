@@ -23,6 +23,8 @@
 // off its HP as the stock handler does; at 0 HP it is down. The player:
 // stand (at the origin), walk (a 60 m circle at 5 m/s), fly (a 300 m circle 80 m up at 40 m/s: flying prey), land
 // (flies until half time, then stands on the ground).
+#include <string>
+#include <vector>
 #include "../src/jet_internal.h"
 #include "../src/primer_pose.h"
 #include "../src/edf41classes.h"
@@ -41,6 +43,8 @@ bool Shed(unsigned char*,const float*,const float*,const float* target,bool,bool
 }
 namespace edf41c {
 bool Ready() noexcept {return true;}
+std::vector<std::wstring> cues;   // the native cues played, in order
+bool PlayCue(const wchar_t* cue,const float*,SoundHandle*,const SeParams&) noexcept {cues.emplace_back(cue);return true;}
 bool QuietBlast(void*,const float*,float,float) noexcept {return true;}
 void AimMatrix(const float* from,const float* dir,float* m) noexcept {
     for(int i=0;i<3;++i){m[8+i]=dir[i];m[12+i]=from[i];}
@@ -215,6 +219,67 @@ void Player(const char* how,float t,float total) {
 }
 }  // namespace
 
+// The blood stays on the insect and out of the player's face, and its own voice is heard once for each thing it does.
+int SplashAndVoiceTest() {
+    const float pos[3]={100.0f,10.0f,0.0f},muzzle[3]={0.0f,1.2f,0.0f};
+    float out[4]{},at[4]={103.0f,14.0f,0.0f,1.0f};
+    if(primer::Splash(pos,19.0f,muzzle,at,out)!=1.0f || at[0]!=103.0f || std::fabs(out[0]-.6f)>1e-5f || std::fabs(out[1]-.8f)>1e-5f)return 1;
+    std::memcpy(at,muzzle,12);   // a blast at the player's muzzle: the splash is the insect's
+    if(primer::Splash(pos,19.0f,muzzle,at,out)!=1.0f || at[0]!=100.0f || at[1]!=10.0f || out[1]!=1.0f || out[0]!=0.0f)return 1;
+    at[0]=NAN;
+    if(primer::Splash(pos,19.0f,nullptr,at,out)!=1.0f || at[0]!=100.0f || out[1]!=1.0f)return 1;
+    const float close[3]={3.0f,1.2f,0.0f},near11[3]={11.0f,1.2f,0.0f};
+    std::memcpy(at,close,12);
+    if(primer::Splash(close,19.0f,muzzle,at,out)!=0.0f)return 1;
+    std::memcpy(at,near11,12);
+    if(std::fabs(primer::Splash(near11,19.0f,muzzle,at,out)-.5f)>1e-5f)return 1;
+
+    // LifecycleTest's bodies are freed: a body made now may get one's address, and FindJet would give its old entry.
+    for(auto& j:jets)j=Jet{};
+    config.primer=true;config.primerFire=true;
+    config.jetSound=true;config.jetSoundVolume=1.0f;
+    const auto heard=[](const wchar_t* cue) {
+        int n=0;
+        for(const auto& c:edf41c::cues)n+=c==cue;
+        return n;
+    };
+    SimBody one{};
+    const float start[3]={-180.0f,54.0f,0.0f};
+    unsigned char* const v=Make(one,Role::hawkmoth,start,600.0f,0.0f);
+    Jet* const moth=FindJet(v);
+    if(!moth)return 2;
+    nowMs+=5000;
+    edf41c::cues.clear();
+    const auto step=[&] {
+        nowMs+=17;player.at=nowMs;
+        PrimerFrame(*moth,v,reinterpret_cast<const float*>(v+kPosition),kDt,nowMs);
+    };
+    for(int i=0;i<10;++i){if(i==2 || i==5)moth->primer.bloodDamage=5.0f;step();}
+    if(heard(L"en_Bee_flap_start")!=1 || heard(L"en_Bee_v_damage")!=1 || heard(L"en_Bee_flap_L")!=1 || edf41c::cues.size()!=3)return 1;
+    nowMs+=400;moth->primer.bloodDamage=5.0f;step();
+    if(heard(L"en_Bee_v_damage")!=2)return 1;
+    config.jetSound=false;
+    nowMs+=400;moth->primer.bloodDamage=5.0f;step();
+    config.jetSound=true;
+    if(edf41c::cues.size()!=4)return 1;
+    // The butterfly provoked by the hit: the prism's cry alone (PrismCry), no second voice over it.
+    SimBody two{};
+    unsigned char* const b=Make(two,Role::butterfly,start,1450.0f,0.0f);
+    Jet* const prism=FindJet(b);
+    if(!prism)return 2;
+    nowMs+=17;player.at=nowMs;
+    PrimerFrame(*prism,b,reinterpret_cast<const float*>(b+kPosition),kDt,nowMs);
+    edf41c::cues.clear();
+    prism->primer.bloodDamage=5.0f;
+    for(int i=0;i<20;++i) {
+        nowMs+=17;player.at=nowMs;
+        PrimerFrame(*prism,b,reinterpret_cast<const float*>(b+kPosition),kDt,nowMs);
+    }
+    if(!prism->primer.provoked || !edf41c::cues.empty())return 1;
+    std::puts("primer splash and voice: passed");
+    return 0;
+}
+
 int LifecycleTest() {
     using namespace primer;
     // Check actual foot travel, since mirrored hip offsets reverse the rotation.
@@ -340,7 +405,10 @@ int LifecycleTest() {
 }
 
 int main(int argc,char** argv) {
-    if(argc==2 && std::strcmp(argv[1],"--selftest")==0)return LifecycleTest();
+    if(argc==2 && std::strcmp(argv[1],"--selftest")==0) {
+        const int bad=LifecycleTest();   // first: it counts on an empty table
+        return bad ? bad : SplashAndVoiceTest();
+    }
     int centipedes=6,dragonflies=2,moths=0,friendly=0;
     float seconds=90.0f;
     const char* how="stand";

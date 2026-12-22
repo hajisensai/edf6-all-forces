@@ -9,7 +9,7 @@
 
 namespace crew::buildingnet {
 // v2 (room protocol 45): a group's motion (velocity, spin, acceleration, clearance), the pushed effect and shatter
-// messages. v3 (room protocol 62): the building as a u64 id the room shares (building_structure_runtime.h BuildingId: a
+// messages. v3 (room protocol 64): the building as a u64 id the room shares (building_structure_runtime.h BuildingId: a
 // map record + 1, or 2^63 | a streamed prop's id), not this machine's record. An older build is kept out of the room by the
 // room protocol; this one refuses its v1 / v2 messages.
 constexpr std::uint32_t kMagic=0x444c5542u,kVersion=3; // BULD

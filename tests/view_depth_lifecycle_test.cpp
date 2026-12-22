@@ -32,6 +32,8 @@ const Config& Cfg() noexcept { return testConfig; }
 float HavokHalf() noexcept { return 3000.0f; }
 float HavokTop() noexcept { return HavokHalf(); }
 void Log(const char*,...) noexcept {}
+bool SteelTideActive() noexcept { return false; }   // combined_arms.cpp: no Steel Tide here
+bool IsCombinedArmsMission() noexcept { return false; }
 namespace renderrecord {
 bool Install() noexcept { return true; }
 void Set(Slot,Before) noexcept {}

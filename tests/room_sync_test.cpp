@@ -901,6 +901,7 @@ void Arming() {
     Situation s;
     s.api=true;s.inRoom=true;s.isHost=true;s.members=3;s.others=2;s.list=ListState::ok;s.own=Ready::ready;
     s.selfOrdinal=1;s.selfArmed=false;s.selfCls=0;
+    strcpy_s(s.selfId,"0002self");strcpy_s(s.other[0].id,"0002four");strcpy_s(s.other[1].id,"0002zero");
     s.other[0].ordinal=4;s.other[0].status=MemberStatus::ready;s.other[0].state=Ready::ready;s.other[0].armed=true;
     s.other[0].cls=2;
     s.other[1].ordinal=0;s.other[1].status=MemberStatus::missing;s.other[1].state=Ready::generating;
@@ -908,6 +909,7 @@ void Arming() {
     RoomMember m[kMembersMost];
     const int n=MembersOf(s,m,kMembersMost);
     Expect(n==3 && m[0].ordinal==0 && m[1].ordinal==1 && m[2].ordinal==4,"by ordinal, this machine among them");
+    Expect(!std::strcmp(m[0].id,"0002zero") && !std::strcmp(m[1].id,"0002self") && !std::strcmp(m[2].id,"0002four"),"each with its own id");
     Expect(m[1].self && m[1].host && m[1].cls==0 && m[1].files==MemberFiles::ready,"this machine: host, its class, ready");
     Expect(!m[0].self && !m[0].armed && m[0].files==MemberFiles::generating && m[0].missing==5,"a guest generating");
     Expect(m[2].armed && m[2].cls==2 && m[2].files==MemberFiles::ready,"a guest armed");

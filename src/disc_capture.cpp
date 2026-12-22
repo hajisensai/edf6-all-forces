@@ -1,11 +1,13 @@
-// The CD accessory. Windows process loopback is the only source allowed here.
+// The shared disc. Windows process loopback of the one app picked (disc_source.h) is the only source allowed here.
 // There is no default endpoint, system-wide loopback or microphone fallback.
 #include "disc_capture.h"
+#include "disc_source.h"
 #include "plugin_log.h"
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
+#include <mferror.h>
 #include <wrl.h>
 #include <atomic>
 #include <cstring>
@@ -14,10 +16,13 @@
 namespace disc_capture {
 namespace {
 using Microsoft::WRL::ComPtr;
-using Frame=short[320];
-constexpr unsigned kCapacity=4; // drop old music when the game falls behind
+using disc_codec::Packet;
+using disc_codec::Pcm;
+constexpr unsigned kCapacity=8;          // drop old music when the game falls behind
+constexpr ULONGLONG kKeepMs=200;
+constexpr int kTail=4;                   // silent frames still sent: the codec's own delay, and no click at a rest
 SRWLOCK lock=SRWLOCK_INIT;
-Frame frames[kCapacity]{};
+Packet frames[kCapacity]{};
 ULONGLONG recorded[kCapacity]{};
 std::atomic<ULONGLONG> expires{0}; // renewed by a game frame with a nearby subscriber
 unsigned first=0,count=0;
@@ -35,11 +40,11 @@ void ClearLocked() noexcept {
     SecureZeroMemory(frames,sizeof(frames));
 }
 
-void Push(unsigned stream,const Frame& data) noexcept {
+void Push(unsigned stream,const Packet& data) noexcept {
     AcquireSRWLockExclusive(&lock);
     if(stream==epoch.load()) {
         recorded[(first+count)%kCapacity]=GetTickCount64();
-        std::memcpy(frames[(first+count)%kCapacity],data,sizeof(Frame));
+        frames[(first+count)%kCapacity]=data;
         if(count==kCapacity)first=(first+1)%kCapacity;
         else ++count;
     }
@@ -53,25 +58,6 @@ struct Handle {
     Handle& operator=(const Handle&)=delete;
     ~Handle(){if(value)CloseHandle(value);}
 };
-
-// Match both the installed player's main window (also when hidden in the tray)
-// and its executable. Keep the process handle open through activation and stop
-// on exit. Do not choose a development instance, a CLI helper or another user.
-HANDLE Fushi() noexcept {
-    const HWND window=FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW",L"Fushi");
-    DWORD pid=0;
-    if(!window || !GetWindowThreadProcessId(window,&pid) || !pid)return nullptr;
-    HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);
-    if(!process)return nullptr;
-    wchar_t path[MAX_PATH]{};
-    DWORD length=MAX_PATH,owner=0;
-    if(QueryFullProcessImageNameW(process,0,path,&length) && GetWindowThreadProcessId(window,&owner) && owner==pid) {
-        const auto name=std::wcsrchr(path,L'\\');
-        if(name && !_wcsicmp(name+1,L"fushi.exe"))return process;
-    }
-    CloseHandle(process);
-    return nullptr;
-}
 
 // A cancelled activation can still call back. The operation owns a reference
 // to this COM object and only the worker may start its returned audio client.
@@ -93,11 +79,23 @@ struct Activation final : Microsoft::WRL::RuntimeClass<
 };
 
 struct Packets {
-    Frame data{};
-    unsigned used=0;
+    Pcm data{};
+    Packet packet;
+    disc_codec::Encoder encoder;
+    int used=0,silent=kTail;
     bool audible=false;
-    ~Packets(){SecureZeroMemory(data,sizeof(data));}
+    ~Packets(){SecureZeroMemory(data,sizeof(data));SecureZeroMemory(packet.data,sizeof(packet.data));}
 
+    HRESULT Encode(unsigned stream) noexcept {
+        HRESULT hr=encoder.Put(data);
+        if(FAILED(hr))return hr;
+        while((hr=encoder.Take(&packet))!=S_FALSE) {
+            if(hr==MF_E_BUFFERTOOSMALL)continue;   // over a message: that frame is lost, as a dropped packet's would be
+            if(FAILED(hr))return hr;
+            if(packet.size)Push(stream,packet);
+        }
+        return S_OK;
+    }
     HRESULT Drain(IAudioCaptureClient* input,unsigned stream) noexcept {
         while(Active(stream)) {
             BYTE* bytes=nullptr;
@@ -106,19 +104,22 @@ struct Packets {
             HRESULT hr=input->GetBuffer(&bytes,&n,&flags,nullptr,nullptr);
             if(hr==AUDCLNT_S_BUFFER_EMPTY)return S_OK;
             if(FAILED(hr))return hr;
-            if(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY){used=0;audible=false;}
             const auto pcm=reinterpret_cast<const short*>(bytes);
-            for(UINT32 i=0;i<n;++i) {
+            HRESULT coded=S_OK;
+            for(UINT32 i=0;i<n*disc_codec::kChannels && SUCCEEDED(coded);++i) {
                 const short sample=(flags&AUDCLNT_BUFFERFLAGS_SILENT) || !pcm ? short{} : pcm[i];
                 data[used++]=sample;
                 audible=audible || sample!=0;
-                if(used==320) {
-                    if(audible)Push(stream,data);
+                if(used==disc_codec::kSamples*disc_codec::kChannels) {
+                    silent=audible ? 0 : silent+1;
+                    if(silent<=kTail)coded=Encode(stream);
+                    else silent=kTail+1;   // a pause sends nothing
                     used=0;
                     audible=false;
                 }
             }
             hr=input->ReleaseBuffer(n);
+            if(FAILED(coded))return coded;
             if(FAILED(hr) || !n)return hr;
         }
         return S_OK;
@@ -147,7 +148,8 @@ HRESULT Capture(HANDLE process,unsigned stream) noexcept {
     if(WaitForMultipleObjects(3,waits,FALSE,1500)!=WAIT_OBJECT_0+2 || !Active(stream))return S_FALSE;
     if(FAILED(activation->result))return activation->result;
     auto* client=activation->client.Get();
-    WAVEFORMATEX format{WAVE_FORMAT_PCM,1,16000,32000,2,16,0};
+    WAVEFORMATEX format{WAVE_FORMAT_PCM,disc_codec::kChannels,disc_codec::kRate,disc_codec::kRate*disc_codec::kChannels*2,
+                        disc_codec::kChannels*2,16,0};
     constexpr DWORD flags=AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_EVENTCALLBACK|
                           AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     hr=client->Initialize(AUDCLNT_SHAREMODE_SHARED,flags,0,0,&format,nullptr);
@@ -157,11 +159,13 @@ HRESULT Capture(HANDLE process,unsigned stream) noexcept {
     ComPtr<IAudioCaptureClient> input;
     hr=client->GetService(IID_PPV_ARGS(&input));
     if(FAILED(hr))return hr;
+    Packets packets;
+    hr=packets.encoder.Open();
+    if(FAILED(hr))return hr;
     if(!Active(stream) || WaitForSingleObject(process,0)!=WAIT_TIMEOUT)return S_FALSE;
     hr=client->Start();
     if(FAILED(hr))return hr;
     waits[2]=samples.value;
-    Packets packets;
     while(Active(stream)) {
         const DWORD result=WaitForMultipleObjects(3,waits,FALSE,100);
         if(result==WAIT_TIMEOUT)continue;
@@ -175,6 +179,8 @@ HRESULT Capture(HANDLE process,unsigned stream) noexcept {
 
 DWORD WINAPI Worker(void*) {
     unsigned reported=0;
+    const HRESULT com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    if(FAILED(com)){crew::Log("DISC capture: COM failed (0x%08lX)",static_cast<unsigned long>(com));return 0;}
     for(;;) {
         AcquireSRWLockShared(&lock);
         const unsigned stream=epoch.load();
@@ -182,22 +188,18 @@ DWORD WINAPI Worker(void*) {
         ReleaseSRWLockShared(&lock);
         if(!(stream&1)){WaitForSingleObject(changed,INFINITE);continue;}
         if(!Active(stream)){WaitForSingleObject(changed,250);continue;}
-        Handle process{Fushi()};
+        Handle process{disc_source::Open()};
         if(process.value) {
-            HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-            if(SUCCEEDED(hr)) {
-                hr=Capture(process.value,stream);
-                CoUninitialize();
-            }
+            const HRESULT hr=Capture(process.value,stream);
             AcquireSRWLockExclusive(&lock);
             ClearLocked();
             ReleaseSRWLockExclusive(&lock);
             if(FAILED(hr) && reported!=stream) {
-                crew::Log("CD Fushi process loopback unavailable (0x%08lX)",static_cast<unsigned long>(hr));
+                crew::Log("DISC the app's sound cannot be captured (0x%08lX)",static_cast<unsigned long>(hr));
                 reported=stream;
             }
         }
-        // A player can start or restart Fushi while the CD is equipped.
+        // The app can be started again while the disc is equipped.
         if(epoch.load()==stream)WaitForSingleObject(changed,2000);
     }
 }
@@ -230,18 +232,18 @@ void Enable(bool enabled) noexcept {
     ReleaseSRWLockExclusive(&lock);
 }
 
-bool Pop(short (&samples)[320]) noexcept {
+bool Pop(disc_codec::Packet* out) noexcept {
     if(!TryAcquireSRWLockExclusive(&lock))return false;
     const auto now=GetTickCount64();
-    while(count && now-recorded[first]>100) {
-        SecureZeroMemory(frames[first],sizeof(Frame));
+    while(count && now-recorded[first]>kKeepMs) {
+        SecureZeroMemory(&frames[first],sizeof(Packet));
         first=(first+1)%kCapacity;
         --count;
     }
     const bool available=count!=0;
     if(available) {
-        std::memcpy(samples,frames[first],sizeof(Frame));
-        SecureZeroMemory(frames[first],sizeof(Frame));
+        *out=frames[first];
+        SecureZeroMemory(&frames[first],sizeof(Packet));
         first=(first+1)%kCapacity;
         --count;
     }

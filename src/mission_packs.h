@@ -32,7 +32,7 @@ struct LayoutMap {
     int rows=0;
     std::int16_t row[kMaxRows]{};
 };
-constexpr int kMaxFrom=4;      // the older layouts a pack moves saves from (the installer keeps the most recent ones)
+constexpr int kMaxFrom=8;      // the older layouts a pack moves saves from (the installer keeps the most recent ones)
 struct Pack {
     int id=0;                  // 0: no pack
     char tag[16]{};

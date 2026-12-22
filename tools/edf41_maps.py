@@ -67,7 +67,7 @@ import terrain_check  # noqa: E402
 from modfiles import load_json, sha256  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
-VERSION = 7           # raise when a converter's output changes: installed maps are converted again
+VERSION = 8           # raise when a converter's output changes: installed maps are converted again
 # 2: wire textures in the MAC, cross-route wire links kept, SK grass, SK leaf shader records (docs/feedback-2026-10-17-edf41-maps.md)
 # 3: .trb in EDF6's form, SK trees / bushes / small objects as plant groups
 # 4: optional SHFB multipliers use an explicit identity; all positive leaf layers retained (up to native 15)
@@ -92,10 +92,10 @@ MAPS: dict[str, tuple[str, tuple[str, ...]]] = {
     'NW_SINSUIKOUEN': ('NW_DANTI01', ('FINECLOUD', 'CLOUDY', 'CLOUDY2', 'EVENING', 'FINE', 'SUNSET')),
     'NW_SOUKOGAI01': ('NW_DANTI01', ('FINECLOUD', 'CLOUDY2', 'EVENING', 'FINE')),
     'SK_HEIGEN02': ('IG_HEIGEN507', ('CLOUDY', 'CLOUDY2', 'SUNSET')),                        # a plain
-    'SK_VALLEY01': ('IG_TERRACEMOUNTAIN', ('CLOUDY', 'FINE', 'FINECLOUD')),
+    'SK_VALLEY01': ('IG_TERRACEMOUNTAIN', ('CLOUDY', 'CLOUDY2', 'FINE', 'FINECLOUD')),
     'SK_KAIGAN01': ('IG_KAIGAN502', ('CLOUDY', 'CLOUDY2', 'FINE', 'SUNSET')),                           # a coast
     'SK_SANGAKU01': ('IG_SANGAKU506', ('CLOUDY2', 'EVENING', 'FINE', 'FINECLOUD', 'SUNSET')),
-    'SK_SANGAKU02': ('IG_SANGAKU506', ('CLOUDY', 'CLOUDY2', 'FINECLOUD', 'SUNSET')),
+    'SK_SANGAKU02': ('IG_SANGAKU506', ('CLOUDY', 'CLOUDY2', 'EVENING', 'FINE', 'FINECLOUD', 'SUNSET')),
     'SK_STEPMOUNTAIN01': ('IG_TERRACEMOUNTAIN', ('CLOUDY2', 'EVENING', 'FINE', 'FINECLOUD', 'SUNSET')),
     'SK_CRATER01': ('IG_CRATER601', ('CLOUDY2', 'SUNSET')),
 }

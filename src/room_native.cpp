@@ -3,6 +3,7 @@
 #include "edf_layout.h"
 #include "memory.h"
 #include "plugin_log.h"
+#include "puid_text.h"
 #include <Windows.h>
 #include <cstring>
 #include <cwchar>
@@ -18,31 +19,25 @@ constexpr std::size_t kEosRoomImpl=0xC0;
 constexpr std::size_t kEosChatRoom=0xE0;
 
 constexpr std::size_t kRoomChatLog=0x788;
-constexpr std::size_t kRoomMembersVec=0x900;     // std::vector<shared_ptr<MemberInfo>>: +0 data, +0x10 size (or +8 end)
+constexpr std::size_t kRoomReady=0x9D0;          // int, not 0: this member is ready (Request_ReadyWait 0x8FD8F0 reads it at 0x8FD923)
+constexpr std::size_t kRoomKickOpen=0x9D4;        // byte: the sortie is not locked in yet (cleared at 0x73E828, 0x73DD6F; guests have it too); the game's own kick asks it (0x8F6C23)
+constexpr std::size_t kRoomMembers=0x900;        // the member list: +0 data (shared_ptr<MemberInfo>, 16 bytes each), +8 capacity, +0x10 count
+constexpr std::size_t kRoomLock=0xA88;           // CRITICAL_SECTION
+constexpr std::size_t kMemberNameValid=0x10,kMemberName=0x18,kMemberUser=0x98;   // std::optional<std::wstring>; weak_ptr<User>
+constexpr std::size_t kUserPuid=0x18;            // EOS_ProductUserId
 constexpr std::size_t kRoomNameValid=0x960, kRoomNameStr=0x968;
 constexpr std::size_t kRoomDiffValid=0x988, kRoomDiffVal=0x98C;
 constexpr std::size_t kRoomArmorValid=0x990, kRoomArmorVal=0x991;
 constexpr std::size_t kRoomWeaponValid=0x992, kRoomWeaponVal=0x993;
 constexpr std::size_t kRoomPassValid=0x9A8, kRoomPassStr=0x9B0;
-constexpr std::size_t kRoomLeaving=0x770;
 
 // Functions
 constexpr unsigned kSendTextChat=0x722AD0;        // bool(Chat_Room*, const int32* senderId, const int32* targetId, const wchar_t* text)
 constexpr unsigned kGetLocalUser=0x12BCF50;       // shared_ptr<User>*(RoomImpl*, shared_ptr<User>* out)
-constexpr unsigned kRoomKick=0x8FB620;            // void(HUiRoom*, weak_ptr<User>*)
-constexpr unsigned kSetExitCode=0x7E3180;
-constexpr unsigned kCloseScreen=0x7E2EB0;
-constexpr unsigned kTransition=0x84B950;
-constexpr unsigned kCloseTransition=0x17FDC10;
-
-// Compact entry byte signatures verified against EDF.dll 0x678CCB46
-const unsigned char kSetExitCodeSig[]={0x48,0x83,0xEC,0x28,0x89,0x0D,0x4E,0x08,0x8D,0x01};
-const unsigned char kCloseScreenSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xD9,0xFF,0x50,0x38};
-const unsigned char kTransitionSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7C,0x24,0x20,0x41,0x56};
-const wchar_t kCloseTransitionText[]=L"CLOSE_TRANSITION";
+constexpr unsigned kKick=0x12BE770;               // void(RoomImpl*, shared_ptr<User>* taken over, 0): EOS_Lobby_KickMember, what the game's
+                                                  // own kick (0x8FB620, which asks with its Room_KickAsk) does once answered (0x8F6B60)
 
 bool chatOk=false;
-bool leaveOk=false;
 bool kickOk=false;
 
 template<class T> T Peek(const unsigned char* at) noexcept {
@@ -74,26 +69,55 @@ bool HasMsvcString(const unsigned char* s) noexcept {
     return len>0 && len<256;
 }
 
+struct SharedUser { unsigned char* ptr=nullptr; unsigned char* ctrl=nullptr; };
+// The members (0 when the list does not read).
+int MemberList(const unsigned char* room,const unsigned char** list) noexcept {
+    *list=Peek<const unsigned char*>(room+kRoomMembers);
+    const std::size_t capacity=Peek<std::size_t>(room+kRoomMembers+8),count=Peek<std::size_t>(room+kRoomMembers+0x10);
+    if(!*list || count>capacity || count>static_cast<std::size_t>(kMaxNativeMembers) || !Readable(*list,count*16))return 0;
+    return static_cast<int>(count);
+}
+const unsigned char* MemberAt(const unsigned char* list,int i) noexcept {
+    const unsigned char* info=Peek<const unsigned char*>(list+static_cast<std::size_t>(i)*16);
+    return info && Readable(info,kMemberUser+16) ? info : nullptr;
+}
+void* UserPuid(const unsigned char* info) noexcept {
+    const unsigned char* user=Peek<const unsigned char*>(info+kMemberUser);
+    const unsigned char* ctrl=Peek<const unsigned char*>(info+kMemberUser+8);
+    if(!user || !ctrl || !Readable(ctrl,16) || Peek<long>(ctrl+8)<=0 || !Readable(user,kUserPuid+8))return nullptr;
+    return Peek<void*>(user+kUserPuid);
+}
+// weak_ptr::lock (the count goes up only while it is not 0).
+SharedUser LockUser(const unsigned char* info) noexcept {
+    SharedUser s{Peek<unsigned char*>(info+kMemberUser),Peek<unsigned char*>(info+kMemberUser+8)};
+    if(!s.ptr || !s.ctrl || !Readable(s.ctrl,16))return SharedUser{};
+    auto* const uses=reinterpret_cast<volatile long*>(s.ctrl+8);
+    for(long n=*uses;n!=0;){
+        const long was=InterlockedCompareExchange(uses,n+1,n);
+        if(was==n)return s;
+        n=was;
+    }
+    return SharedUser{};
+}
+
 }  // namespace
 
 bool InstallRoomNative() noexcept {
     if(!image)return false;
-    leaveOk=Matches(kSetExitCode,kSetExitCodeSig,sizeof kSetExitCodeSig) &&
-            Matches(kCloseScreen,kCloseScreenSig,sizeof kCloseScreenSig) &&
-            Matches(kTransition,kTransitionSig,sizeof kTransitionSig) &&
-            Readable(image+kCloseTransition,sizeof kCloseTransitionText) &&
-            std::memcmp(image+kCloseTransition,kCloseTransitionText,sizeof kCloseTransitionText)==0;
     // Chat and kick entry points verified present inside EDF.dll code section
     chatOk=Readable(image+kSendTextChat,16) && Readable(image+kGetLocalUser,16);
-    kickOk=Readable(image+kRoomKick,16);
-    Log("ROOMNATIVE installed: chat=%d leave=%d kick=%d",chatOk ? 1 : 0,leaveOk ? 1 : 0,kickOk ? 1 : 0);
-    return leaveOk || chatOk;
+    kickOk=Readable(image+kKick,16);
+    Log("ROOMNATIVE installed: chat=%d kick=%d",chatOk ? 1 : 0,kickOk ? 1 : 0);
+    return chatOk;
 }
 
 bool NativeChatReady() noexcept { return chatOk; }
-bool NativeLeaveReady() noexcept { return leaveOk; }
 bool NativeKickReady() noexcept { return kickOk; }
 
+bool NativeReady(const unsigned char* room) noexcept {
+    if(!room || !Readable(room,0x9E0))return false;
+    __try { return Peek<std::uint32_t>(room+kRoomReady)!=0; } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
+}
 void ReadNativeRoom(unsigned char* room,NativeRoomState* out) noexcept {
     if(!out)return;
     *out=NativeRoomState{};
@@ -106,20 +130,17 @@ void ReadNativeRoom(unsigned char* room,NativeRoomState* out) noexcept {
         if(Peek<unsigned char>(room+kRoomWeaponValid))out->weaponLimit=Peek<unsigned char>(room+kRoomWeaponVal)!=0;
         if(Peek<unsigned char>(room+kRoomPassValid))out->hasPassword=HasMsvcString(room+kRoomPassStr);
 
-        // Real member display names from HUiRoom + 0x900 (std::vector<shared_ptr<MemberInfo>>)
-        const unsigned char* vecBegin=Peek<const unsigned char*>(room+kRoomMembersVec);
-        const unsigned char* vecEnd=Peek<const unsigned char*>(room+kRoomMembersVec+8);
-        if(vecBegin && vecEnd>vecBegin){
-            const std::size_t bytes=static_cast<std::size_t>(vecEnd-vecBegin);
-            const std::size_t count=bytes/16;
-            if(count<=static_cast<std::size_t>(kMaxNativeMembers) && Readable(vecBegin,bytes)){
-                for(std::size_t i=0;i<count;++i){
-                    const unsigned char* info=Peek<const unsigned char*>(vecBegin+i*16);
-                    if(info && Readable(info,0x40))
-                        ReadMsvcWString(info+0x10,out->memberName[out->memberCount],kNameCap);
-                    ++out->memberCount;
-                }
-            }
+        out->ready=Peek<std::uint32_t>(room+kRoomReady)!=0;
+
+        const unsigned char* list=nullptr;
+        const int count=MemberList(room,&list);
+        for(int i=0;i<count;++i){
+            const unsigned char* info=MemberAt(list,i);
+            char id[kIdCap];
+            if(!info || !PuidText(UserPuid(info),id))continue;   // a member nobody can name by its id: not shown by its name
+            NativeMember& m=out->member[out->memberCount++];
+            std::memcpy(m.id,id,sizeof(m.id));
+            if(Peek<unsigned char>(info+kMemberNameValid))ReadMsvcWString(info+kMemberName,m.name,kNameCap);
         }
 
         // Formatted recent chat lines from [room + 0x788] (std::deque<ChatLogEntry>, entry size 0x70, max 20)
@@ -157,7 +178,6 @@ bool SendNativeChat(const wchar_t* text) noexcept {
         unsigned char* chatRoom=Peek<unsigned char*>(eosCore+kEosChatRoom);
         if(!roomImpl || !chatRoom)return false;
 
-        struct SharedUser { unsigned char* ptr=nullptr; unsigned char* ctrl=nullptr; };
         SharedUser local{};
         using GetLocalFn=SharedUser*(__fastcall*)(unsigned char*,SharedUser*);
         reinterpret_cast<GetLocalFn>(image+kGetLocalUser)(roomImpl,&local);
@@ -183,39 +203,28 @@ bool SendNativeChat(const wchar_t* text) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
 
-bool LeaveNativeRoom(unsigned char* room) noexcept {
-    if(!leaveOk || !image || !room || !Readable(room,kRoomLeaving+1))return false;
+bool KickNativeMember(unsigned char* room,const char* id) noexcept {
+    if(!kickOk || !image || !room || !id || !*id || !Readable(room,kRoomLock+sizeof(CRITICAL_SECTION)))return false;
     __try {
-        room[kRoomLeaving]=1;
-        using SetExitFn=void(__fastcall*)(int);
-        using CloseFn=void(__fastcall*)(unsigned char*);
-        using TransFn=void(__fastcall*)(unsigned char*,const wchar_t*);
-        reinterpret_cast<SetExitFn>(image+kSetExitCode)(1);
-        reinterpret_cast<CloseFn>(image+kCloseScreen)(room);
-        reinterpret_cast<TransFn>(image+kTransition)(room,reinterpret_cast<const wchar_t*>(image+kCloseTransition));
-        return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
-}
-
-bool KickNativeMember(unsigned char* room,int memberIndex) noexcept {
-    if(!kickOk || !image || !room || memberIndex<0 || !Readable(room,kRoomMembersVec+16))return false;
-    __try {
-        const unsigned char* vecBegin=Peek<const unsigned char*>(room+kRoomMembersVec);
-        const unsigned char* vecEnd=Peek<const unsigned char*>(room+kRoomMembersVec+8);
-        if(!vecBegin || vecEnd<=vecBegin)return false;
-        const int count=static_cast<int>((vecEnd-vecBegin)/16);
-        if(memberIndex>=count)return false;
-        const unsigned char* info=Peek<const unsigned char*>(vecBegin+static_cast<std::size_t>(memberIndex)*16);
-        if(!info || !Readable(info,0xB0))return false;
-        struct WeakUser { void* ptr=nullptr; unsigned char* ctrl=nullptr; };
-        WeakUser w{};
-        w.ptr=Peek<void*>(info+0x98);
-        w.ctrl=Peek<unsigned char*>(info+0xA0);
-        if(!w.ptr || !w.ctrl)return false;
-        // HUiRoom::Kick (0x8FB620) takes ownership of the passed weak_ptr; bump weak refcount first.
-        InterlockedIncrement(reinterpret_cast<volatile long*>(w.ctrl+12));
-        using KickFn=void(__fastcall*)(unsigned char*,WeakUser*);
-        reinterpret_cast<KickFn>(image+kRoomKick)(room,&w);
+        const std::uintptr_t anchor=Peek<std::uintptr_t>(image+kEosCoreGlobal);
+        if(anchor<kEosCoreOffset || !Peek<unsigned char>(room+kRoomKickOpen))return false;
+        unsigned char* const roomImpl=Peek<unsigned char*>(reinterpret_cast<const unsigned char*>(anchor-kEosCoreOffset)+kEosRoomImpl);
+        if(!roomImpl)return false;
+        SharedUser user{};
+        const auto lock=reinterpret_cast<CRITICAL_SECTION*>(room+kRoomLock);
+        EnterCriticalSection(lock);
+        __try {
+            const unsigned char* list=nullptr;
+            const int count=MemberList(room,&list);
+            for(int i=0;i<count && !user.ptr;++i){
+                const unsigned char* info=MemberAt(list,i);
+                char his[kIdCap];
+                if(info && PuidText(UserPuid(info),his) && !std::strcmp(his,id))user=LockUser(info);
+            }
+        } __finally { LeaveCriticalSection(lock); }
+        if(!user.ptr)return false;
+        using KickFn=void(__fastcall*)(unsigned char*,SharedUser*,unsigned char);
+        reinterpret_cast<KickFn>(image+kKick)(roomImpl,&user,0);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }

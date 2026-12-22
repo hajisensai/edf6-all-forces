@@ -133,7 +133,7 @@ STREAM v2 在 v1 头后加 `kind`：0 = 地块池（`AF_STREAM_RANGE`），1 = �
 - 任务脚本照常写 `PreloadMap("app:/Map/AF_PLACE_PRAGUE.mac", ...)` / `Map(...)`；插件在这两个原生函数入口把名字换成基础地图（`src/streamworld.cpp` `StreamWorldRedirect`）。
 - 高度由后台线程按块从包里读（单地点约 0.85–1.2 MB、25 ms），不整份载入；读完才铺地。数据哈希覆盖该站点的全部高度块和用到的粗块，对不上就拒绝，不出地面，日志写原因。
 - 粗层经纬度换算在安装侧拟合成多项式（最大误差 2.3e-7 格，约 0.4 mm），运行时只用加乘，各机结果相同。
-- 联机：TDIG 的房间数据哈希 = 地点 STREAM + 基础 STREAM；房间指纹 `AF_TERRAIN` 覆盖全部 `*.STREAM` 和包的各表，不同就进不了房（房间协议 63 起，现为 64）。
+- 联机：TDIG 的房间数据哈希 = 地点 STREAM + 基础 STREAM；房间指纹 `AF_TERRAIN` 覆盖全部 `*.STREAM` 和包的各表，不同就进不了房（房间协议 64）。
 - 物理世界：流式地图载入时自动按 ±65636 m、真实地点按 ±20580 m（数据范围加余量）重建（`src/bigworld.cpp` `BigWorldForMap`），其它地图回到原版 ±3000 m。
 - 安装：`tools/worldhires_pack.py`，数据来自模型包的 `worldmap_hires` 目录（不在仓库里）。索引第 2 版起还列出地表包和各地点的植被（第 10 节）；缺任何一个地点的 PROPS 就不写索引。
 

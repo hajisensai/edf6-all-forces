@@ -128,6 +128,7 @@ struct ViewParams {
     const SimFrame* sim=nullptr;
     // The aerial perspective (gpufx_world.h Preset): x extinction at the height z (1/m), y 1 / scale height, w the
     // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
+    float cloud[4]{}; // layer base, depth, coverage, feature size
     float haze[4]{};
     float hazeColor[3]{};
     // The heat haze (gpufx_heat.h Table::Build): its capsules (nearest first, at most heat::kMostSources), drawn last

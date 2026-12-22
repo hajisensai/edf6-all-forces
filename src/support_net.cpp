@@ -1,4 +1,5 @@
 #define _CRT_RAND_S
+#include "puid_text.h"
 #include "support_protocol.h"
 #include "coop_extension_api.h"
 #include "objref.h"
@@ -115,18 +116,7 @@ void NoteTransport(const char* state,net_notice::Down cause) noexcept {
     Log("SUPPORT NET transport: %s",state);
 }
 
-bool PuidText(void* puid,EDF6CoopPeer& out) noexcept {
-    out={};
-    const HMODULE eos=GetModuleHandleW(L"EOSSDK-Win64-Shipping.dll");
-    if(!puid || !eos)return false;
-    using Convert=int(__cdecl*)(void*,char*,std::int32_t*);
-    const auto convert=reinterpret_cast<Convert>(GetProcAddress(eos,"EOS_ProductUserId_ToString"));
-    if(!convert)return false;
-    std::int32_t length=sizeof(out.id);
-    __try {return convert(puid,out.id,&length)==0 && length>1 && length<=sizeof(out.id) &&
-        out.id[0] && std::memchr(out.id,0,sizeof(out.id));}
-    __except(EXCEPTION_EXECUTE_HANDLER){out={};return false;}
-}
+bool PuidText(void* puid,EDF6CoopPeer& out) noexcept { return crew::PuidText(puid,out.id); }
 void ResetWorld() noexcept {
     AcquireSRWLockExclusive(&worldLock);
     world={};world.size=sizeof(world);worldFrozen=false;worldCreationSeen=false;worldPhase=2;
@@ -741,6 +731,7 @@ void ReportSupportFailure(std::uint64_t transaction) noexcept {
     }
 }
 bool SupportTransactionActive(std::uint64_t transaction) noexcept { return session.IsActive(transaction); }
+bool SupportNetShut() noexcept { return blockedUntilMission; }
 bool SupportRequestsOpen() noexcept { return !blockedUntilMission && running && session.Ready(); }
 bool SupportPeersHaveVariantFile(std::uint64_t hash) noexcept {
     return !running || session.PeersHaveVariant(support_net::kExtVariants,hash);

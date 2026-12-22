@@ -91,8 +91,6 @@
 #include "pad_hold.h"
 #include "aura.h"
 #include "module.h"
-#include "physical_recoil.h"
-#include "fixed_wing.h"
 #include "hud.h"
 #include "i18n.h"
 
@@ -570,6 +568,9 @@ void LogClaimConflict(const edf::ClaimConflict& c) noexcept {
 }
 }  // namespace crew
 
+// One line of the land battleship plugin (native/land_battleship.cpp) in this log. It has none of its own.
+extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_LandshipLogV1(const char* line) { crew::Log("LANDSHIP %s",line); }
+
 // A background host's keyboard, foreground window and pad for this plugin (common/edf/input_source.h); null: its own.
 extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_SetInputSourceV2(edf::AsyncKeyFn key,edf::ForegroundFn window,
                                                                              edf::PadStateFn pad) {
@@ -628,8 +629,6 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     // stays loaded whatever fails after (true below): the loader unloading the DLL would leave patched slots pointing at
     // unloaded code.
     modules::InstallAll({heli,ground,iniPath});
-    fixedwing::Install();
-    kick::Install();   // outside the stock recoil, store routing and coax motion hooks
     Log("LOAD complete (build %s)",EDF6_BUILD_ID);
     if(const unsigned n=edf::ProtectRestoreFailures())Log("PATCH %u code writes left their pages writable (the protection restore failed)",n);
     const edf::ClaimStats claims=edf::GetClaimStats();

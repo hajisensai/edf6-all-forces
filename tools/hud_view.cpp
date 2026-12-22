@@ -62,9 +62,13 @@
 #include "../src/qmark.h"
 #include "../src/infantryscope.h"
 
+// The shared disc's source (disc_source.cpp, not linked here): a long name of an app.
+void disc_source::Name(wchar_t (&out)[kNameChars]) noexcept { wcscpy_s(out,L"Media Player Classic - Home Cinema x64"); }
+
 namespace crew {
 namespace combined_arms { void PublishHudGeometry(float, float, float) noexcept {} }
 bool CombinedArmsHudState(CombinedArmsHudSnapshot*) noexcept { return false; }
+bool CombinedArmsHoldsKeys() noexcept { return false; }
 bool VehicleLookHint(bool*) noexcept { return false; }
 unsigned char* image=nullptr;
 PlayerFix player{};
@@ -458,10 +462,15 @@ void MapCommandPvpButtons(const float* rects,const int* codes,int n,const PvpSta
 int MapPvpPadSelection() noexcept { return scenePvpPadPick; }
 bool scenePvpOpen=false;   // the PVP panel unfolded by a click on its title (mapcmd.cpp MapPvpOpen)
 bool MapPvpOpen() noexcept { return scenePvpOpen; }
+const float scenePadUiAt[4]={96.0f,292.0f,177.0f,332.0f};
+bool scenePadUi=false;   // the pad's focus among the buttons (mapcmd.cpp uiHoldsPad)
+bool MapPadOnButtons() noexcept { return scenePadUi; }
+bool MapPadArmed() noexcept { return false; }
 // The legend at the dock's foot (hud.cpp MapLegend): unfolded or not, its title row as drawn.
 bool sceneLegendOpen=false,sceneLegendOn=false;float sceneLegendRow[4]{};
 bool MapLegendOpen() noexcept { return sceneLegendOpen; }
-void MapCommandLegendButton(const float* r) noexcept { sceneLegendOn=r!=nullptr;if(r)std::memcpy(sceneLegendRow,r,16); }
+bool MapEnemyMarks() noexcept { return true; }
+void MapCommandLegendButton(const float* r,float) noexcept { sceneLegendOn=r!=nullptr;if(r)std::memcpy(sceneLegendRow,r,16); }
 thermal::Status sceneThermal{};
 namespace thermal { Status GetStatus(const void*) noexcept { return sceneThermal; } }
 VehicleSensorReadout sceneSensor{};bool sceneSensorOn=false;
@@ -616,13 +625,15 @@ template<class F> void Record(const wchar_t* name,F draw,int width,int height=10
         t.texts.push_back(a.text);
         if(a.text.find_first_not_of(L' ')==std::wstring::npos)continue;   // nothing drawn (a line emptied: under a panel)
         // A line on a panel (its middle in it) stays inside it across (the panels are sized to their text).
-        for(const PanelBox& q:panels) {
+        // The last one drawn there: a tip's box lies over the panel under the pointer.
+        for(auto it=panels.rbegin();it!=panels.rend();++it) {
+            const PanelBox& q=*it;
             const float mx=(a.x0+a.x1)*0.5f,my=(a.y0+a.y1)*0.5f;
             if(mx<q.x0 || mx>q.x1 || my<q.y0 || my>q.y1)continue;
-            if(a.x0>=q.x0-0.5f && a.x1<=q.x1+0.5f)continue;
+            if(a.x0>=q.x0-0.5f && a.x1<=q.x1+0.5f)break;
             std::printf("FAIL  %s %ls: out of its panel: \"%s\" (%.0f-%.0f), panel (%.0f-%.0f)\n",hudtext::Name(hudtext::InUse()),name,
                         Narrow(a.text).c_str(),a.x0,a.x1,q.x0,q.x1);
-            ++textFailed;
+            ++textFailed;break;
         }
         if(a.x0<-0.5f || a.y0<-0.5f || a.x1>w+0.5f || a.y1>h+0.5f) {
             std::printf("FAIL  %s %ls: off the screen: \"%s\" (%.0f,%.0f)-(%.0f,%.0f)\n",hudtext::Name(hudtext::InUse()),name,
@@ -801,6 +812,10 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
     sceneCmd.allowed=true;sceneCmd.allowedOrders=(1u<<(static_cast<unsigned>(mapcmd::kLastOrder)+1))-1;sceneCmd.selectedSquads=1;sceneCmd.pointOk=true;sceneCmd.pointer=!pad;
     sceneCmd.px=1250.0f;sceneCmd.py=560.0f;sceneCmd.boxing=!pad;sceneCmd.bx=820.0f;sceneCmd.by=360.0f;
     if(scenePointerAt[0]>=0.0f){sceneCmd.px=scenePointerAt[0];sceneCmd.py=scenePointerAt[1];sceneCmd.boxing=false;}   // a hover scene's pointer
+    if(scenePadUi){   // on the first tab's row: as the pointer there
+        sceneCmd.padUi=true;for(int i=0;i<4;++i)sceneCmd.focus[i]=scenePadUiAt[i];
+        sceneCmd.pointer=true;sceneCmd.px=(scenePadUiAt[0]+scenePadUiAt[2])*0.5f;sceneCmd.py=(scenePadUiAt[1]+scenePadUiAt[3])*0.5f;
+    }
     auto cmdUnit=[](const float* pos,bool air,const char* name,Order order,const float* at,bool selected){
         CmdMark& c=sceneCmd.unit[sceneCmd.count++];
         c.of=0x10000u+static_cast<std::uint64_t>(sceneCmd.count);   // a unit's identity (the cards' buttons)
@@ -839,11 +854,15 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
     cmdUnit(sq1,false,"RANGER x4",Order::guard,guard,true);
     cmdUnit(sq2,false,"FENCER x2",Order::none,nullptr,false);
     cmdUnit(sq3,false,"RANGER x6",Order::none,nullptr,false);
-    for(int i=sceneCmd.count-3;i<sceneCmd.count;++i)sceneCmd.unit[i].owner=kCmdOwnerGround;
+    for(int i=sceneCmd.count-3;i<sceneCmd.count;++i) {
+        sceneCmd.unit[i].owner=kCmdOwnerGround;
+        sceneCmd.unit[i].squadNumber=static_cast<std::uint32_t>(i-(sceneCmd.count-3)+1);
+    }
     sceneCmd.unit[sceneCmd.count-1].locked=true;
     sceneCmd.pickable=sceneCmd.count-1;   // the script's squad is shown, not picked
     auto row=[](const char* name,int alive,const char* status,Order order,bool locked,bool selected){
         SquadRow& r=sceneCmd.squad[sceneCmd.squads];
+        r.number=static_cast<std::uint32_t>(sceneCmd.squads+1);
         std::snprintf(r.name,sizeof(r.name),"%s",name);std::snprintf(r.status,sizeof(r.status),"%s",status);
         r.alive=alive;r.now.order=order;r.locked=locked;r.rank=mapcmd::SquadRank(std::strcmp(status,"RECRUITED")==0,locked,false);
         // Their health (the roster's bars): full, then lower each row (amber, red) to see the colours.
@@ -1000,12 +1019,9 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
         if(found!=1){++textFailed;std::printf("FAIL squad text missing or repeated: %s\n",Narrow(wanted).c_str());}
     };
     shown(Tr(pad ? Tx::squadTitle : Tx::squadTitleKeys),true);
-    // The command buttons (mouse only): the ones the selection takes placed, on the screen, and no text but its own
+    // The command buttons (the pointer's, and the pad's focus's): the ones the selection takes placed, on the screen, and no text but its own
     // label in it.
-    if(pad) {
-        if(sceneButtons){++textFailed;std::printf("FAIL map buttons with a pad: %d\n",sceneButtons);}
-        if(sceneSupportHitCount){++textFailed;std::printf("FAIL support bar clickable with a pad: %d\n",sceneSupportHitCount);}
-    } else {
+    {
         int wanted=0;
         for(int i=0;i<mapbtn::kCount;++i)
             wanted+=mapbtn::Shown(static_cast<mapbtn::Id>(i),sceneCmd.allowed ? sceneCmd.card : mapbtn::CardSelection{});
@@ -1084,11 +1100,11 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
                 if(inside)++own;
                 else{++textFailed;std::printf("FAIL map button %d covers %s\n",sceneButtonId[i],Narrow(d.text).c_str());}
             }
-            // Its word, and its key's badge in its corner when it has a key (hud_map.cpp MapButtons, Broken Arrow's).
+            // Its word, and with a keyboard its key's badge in its corner when it has a key (hud_map.cpp MapButtons, Broken Arrow's).
             const mapbtn::Id id=static_cast<mapbtn::Id>(sceneButtonId[i]);
-            const bool keyed=id==mapbtn::Id::attackMove || id==mapbtn::Id::release || id==mapbtn::Id::withdraw ||
+            const bool keyed=!pad && (id==mapbtn::Id::attackMove || id==mapbtn::Id::release || id==mapbtn::Id::withdraw ||
                 id==mapbtn::Id::reverseMove || id==mapbtn::Id::dismount || id==mapbtn::Id::holdFire ||
-                id==mapbtn::Id::altitude || id==mapbtn::Id::sprint || id==mapbtn::Id::decoy;
+                id==mapbtn::Id::altitude || id==mapbtn::Id::sprint || id==mapbtn::Id::decoy);
             if(own!=(keyed ? 2 : 1)){++textFailed;std::printf("FAIL map button %d: %d labels in it\n",sceneButtonId[i],own);}
         }
     }
@@ -1111,9 +1127,9 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
         }
     } else if(scenePlaceHitCount){++textFailed;std::printf("FAIL place panel in a mission without it: %d\n",scenePlaceHitCount);}
     // The legend (the user, 2026-10-19: 「操作区域和图例冲突了」): its title row at the dock's foot, clickable with the
-    // mouse, clear of the command card, the support bar, the payload panel, PVP and every 「摆放」 target; open, none of
+    // mouse or a pad, clear of the command card, the support bar, the payload panel, PVP and every 「摆放」 target; open, none of
     // its words under any of those targets either.
-    if(pad ? sceneLegendOn : !sceneLegendOn){++textFailed;std::printf("FAIL legend title clickable %d with pad %d\n",sceneLegendOn,pad);}
+    if(!sceneLegendOn){++textFailed;std::printf("FAIL legend title clickable %d with pad %d\n",sceneLegendOn,pad);}
     {
         std::vector<std::array<float,4>> targets;
         for(int k=0;k<sceneButtons;++k)targets.push_back({sceneButton[k][0],sceneButton[k][1],sceneButton[k][2],sceneButton[k][3]});
@@ -1137,7 +1153,7 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
         for(const Drew& d:drew)for(const Tx w:kLegendWords)if(d.text==Tr(w)) {
             ++words;
             const float a[4]={d.x0,d.y0,d.x1,d.y1};
-            for(const auto& q:targets)if(hits(a,q)){++textFailed;std::printf("FAIL legend word %s under a target\n",Narrow(d.text).c_str());break;}
+            for(const auto& q:targets)if(hits(a,q)){++textFailed;std::printf("FAIL legend word %s under a target (%.0f %.0f %.0f %.0f)\n",Narrow(d.text).c_str(),q[0],q[1],q[2],q[3]);break;}
         }
         if(sceneLegendOpen && !pad && words!=static_cast<int>(sizeof(kLegendWords)/sizeof(kLegendWords[0])))
             {++textFailed;std::printf("FAIL open legend: %d words drawn\n",words);}
@@ -1164,12 +1180,12 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
         if(sceneCmd.squadTally.scripted>0) {
             Line count{};Format(count,Tr(Tx::rosterScripted),sceneCmd.squadTally.scripted);shown(count.text);
         }
-        if(sceneSquadButtonCount!=(pad ? 0 : rows) || sceneRosterButtonCount!=(pad ? 0 : 2*heads))
+        if(sceneSquadButtonCount!=rows || sceneRosterButtonCount!=2*heads)
             {++textFailed;std::printf("FAIL roster buttons: %d rows %d headers drawn, %d / %d published\n",rows,heads,sceneSquadButtonCount,sceneRosterButtonCount);}
         if(squadCount==9 && heads!=4){++textFailed;std::printf("FAIL roster: %d groups, want 4\n",heads);}
     }
-    // The selection's cards are buttons (mouse): one a card, by its first unit, inside the bottom band.
-    if(!pad && sceneCmd.selected>0) {
+    // The selection's cards are buttons: one a card, by its first unit, inside the bottom band.
+    if(sceneCmd.selected>0) {
         bool ok=sceneCardCount>0;
         for(int i=0;i<sceneCardCount;++i) {
             bool unit=false;for(int k=0;k<sceneCmd.count;++k)unit=unit || (sceneCmd.unit[k].of==sceneCardOf[i] && sceneCmd.unit[k].selected);
@@ -1177,7 +1193,7 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
         }
         if(!ok){++textFailed;std::printf("FAIL selection cards not clickable (%d)\n",sceneCardCount);}
     }
-    if(online && !pad) {
+    if(online) {
         // net-6 (2026-11-24): every peer is of this build (the room protocol), so the squad tools are no longer hidden
         // online; only the basic boarding command is held here.
         bool board=false;
@@ -1911,6 +1927,10 @@ int FixedFireScenes(const std::wstring& dir,const float* ground) {
     for(int i=0;i<2;++i){auto& a=sceneStock.arm[i];a.aimed=a.physicalOnly=a.coFired=true;a.bore[2]=1;a.paths=1;
         a.path[0]={{ground[0]+(i ? 6.f : -6.f),ground[1],ground[2]+450.f},450,3,true};}
     strcpy_s(sceneStock.kind,"Twin artillery");Scene(dir,L"fixed_artillery_two_impacts_mock",ground);
+    // The shared disc worn, then on air: its strip above the heading tape names the app.
+    disc::equipped.store(disc::Item::CD);Scene(dir,L"stock_shared_disc",ground);
+    disc::onAir.store(true);Scene(dir,L"stock_shared_disc_on_air",ground);
+    disc::onAir.store(false);disc::equipped.store(disc::Item::None);
     sceneStock.arm[1].path[0].hit=false;sceneStock.arm[1].path[0].at[1]+=12;
     Scene(dir,L"fixed_artillery_one_miss_mock",ground);
     sceneStock.arms=1;strcpy_s(sceneStock.kind,"Fixed gun");strcpy_s(sceneStock.arm[0].label,"MG");
@@ -2967,6 +2987,7 @@ int Scenes(const std::wstring& dir) {
         failed+=WorldTextAgainstFlat(L"map_mid",world,worldN,layersN,restored,drew,worldDraws);
     }
     MapScene(dir,L"map_high_pad",3000.0f,85.0f,-40.0f,true);
+    scenePadUi=true;MapScene(dir,L"map_pad_buttons",700.0f,60.0f,20.0f,true);scenePadUi=false;
     MapScene(dir,L"map_low",200.0f,32.0f,0.0f,false);
     MapScene(dir,L"map_nine_squads",700.0f,60.0f,20.0f,false,9);
     MapScene(dir,L"map_nine_squads_narrow",700.0f,60.0f,20.0f,false,9,1280);

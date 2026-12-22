@@ -645,6 +645,50 @@ inline bool ParseVehicleLoadout(const wchar_t* text,VehicleBody body,VehicleLoad
     return parsed;
 }
 
+// --- What an unset SupportVehicle_<KEY> (absent or empty) means ---
+// Each body's default loadout. `base`: the body's own file already carries exactly it (the jets: pylib/vcobjects.py _FIGHTER /
+// _INTERCEPTOR / _MULTIROLE / _STRIKE), so an unset key needs no variant file. The others are made like any loadout: the
+// tank's is the stock Blacker's own ammunition mix (tools/make_stock_stores.py _MBT); a parts body's is the request named,
+// as it comes, the first of its family every player has. tools/support_loadout.py DEFAULTS is the same table
+// (tests/support_loadout_ini_test.py). A player who wants nothing hung says so (GUNS, HE): that is never the default.
+struct VehicleDefault { VehicleBody body; const wchar_t* value; bool base; };
+inline constexpr VehicleDefault kVehicleDefaults[]={
+    {VehicleBody::tank,L"HE,AP:20,GLM:4",false},
+    {VehicleBody::strike,L"AGM:6,RKT:38,MK82:6,AAM_S:2",true},
+    {VehicleBody::fighter,L"AAM_M:4,AAM_S:2",true},
+    {VehicleBody::interceptor,L"AAM_L:4,AAM_M:2,AAM_S:2",true},
+    {VehicleBody::multirole,L"AAM_M:2,AAM_S:2,AGM:2,RKT:19,MK82:4",true},
+    {VehicleBody::pfighter,L"AAM_M:4,AAM_S:2",true},
+    {VehicleBody::pstrike,L"AGM:6,RKT:38,MK82:6,AAM_S:2",true},
+    {VehicleBody::rfighter,L"AAM_M:4,AAM_S:2",true},
+    {VehicleBody::rinterceptor,L"AAM_L:4,AAM_M:2,AAM_S:2",true},
+    {VehicleBody::rmultirole,L"AAM_M:2,AAM_S:2,AGM:2,RKT:19,MK82:4",true},
+    {VehicleBody::mech,L"EWEAPON356",false},        // Powered Exoskeleton Nix A
+    {VehicleBody::ground,L"EWEAPON418",false},      // Blacker E1
+    {VehicleBody::crawler,L"GROUNDROBO01",false},   // Depth Crawler I
+};
+constexpr const VehicleDefault* DefaultOf(VehicleBody body) noexcept {
+    for(const auto& d:kVehicleDefaults)if(d.body==body)return &d;
+    return nullptr;
+}
+inline VehicleLoadout DefaultVehicleLoadout(VehicleBody body) noexcept {
+    VehicleLoadout l{};
+    const VehicleDefault* d=DefaultOf(body);
+    if(!d)return l;
+    const wchar_t* const end=d->value+std::wcslen(d->value);
+    if(body==VehicleBody::mech){l.body=body;l.count=1;l.mech=MechStock(MechIndexOf(kMechRequests,d->value,end));}
+    else if(IsGroundBody(body)){l.body=body;l.count=1;l.ground=GroundStock(GroundIndexOf(kGroundRequests,d->value,end));}
+    else ParseVehicleLoadout(d->value,body,&l,nullptr,0);
+    return l;
+}
+// A SupportVehicle_<KEY> as a mission uses it: unset, the default, as no loadout where the body's own file is it.
+inline bool ParseVehicleSetting(const wchar_t* text,VehicleBody body,VehicleLoadout* out,wchar_t* why,std::size_t whyCapacity) noexcept {
+    if(!ParseVehicleLoadout(text,body,out,why,whyCapacity))return false;
+    const VehicleDefault* d=out->On() ? nullptr : DefaultOf(body);
+    if(d && !d->base)*out=DefaultVehicleLoadout(body);
+    return true;
+}
+
 // --- The 64-bit variant of a plan unit (support_net.h Unit::variant) ---
 // Bit 63: applied (the unit is made from the variant's file; clear: the host only tells what it wanted, the unit is
 // stock, a peer without the file writes it to its pending list). Bit 62: a vehicle loadout (else a soldier look).

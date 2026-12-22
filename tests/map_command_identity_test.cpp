@@ -92,6 +92,7 @@ void SyncMapCommandWays(const MapCommandWays*,unsigned) noexcept {}
 unsigned ReadMapCommandWays(const ObjRef&,Command*,float (*)[3],unsigned) noexcept {return 0;}
 void SyncMapCommandGoals(const MapCommandGoal*,unsigned) noexcept {}
 bool ReadMapCommandGoal(const ObjRef&,std::uint8_t*,bool*,float*) noexcept {return false;}
+std::uint32_t ReadMapCommandSquadNumber(const ObjRef&) noexcept {return 0;}
 bool SendMapPing(const ObjRef&,const float*,unsigned) noexcept {return false;}
 bool SupportWithdrawVehicle(const void*) noexcept {return false;}
 
@@ -147,6 +148,7 @@ const Config& Cfg() noexcept { static const Config c{};return c; }
 int DamageStatsUiAt(float,float) noexcept { return 0; }
 void DamageStatsClick(int) noexcept {}
 bool DamageStatsShown() noexcept { return false; }
+bool DamageStatsTab(float*) noexcept { return false; }
 float MapRay(const float*,const float*,float*) noexcept { return -1; }
 float MapFloorRay(const float*,const float*,float*) noexcept { return -1; }
 bool MapGroundNear(float,float,float,float*,bool) noexcept { return false; }
@@ -177,6 +179,15 @@ int main() {
     unsigned char object[0x100]{},control[1]{},replacement[1]{};
     Put<const void*>(object,kSelfCtrl,control);
     static Game g;g=kNewGame;g.count=1;g.list[0]=Entry{CommandUnit{object,"NPC",{},false,{},false,nullptr},Owner::squad};
+    const float legendRect[4]={100.f,100.f,400.f,130.f};
+    MapCommandLegendButton(legendRect,250.f);
+    const auto fold=UiAt(view,130.f,115.f),marks=UiAt(view,320.f,115.f);
+    Check(!MapEnemyMarks() && !SameUi(fold,marks),"enemy marks off, two independent controls");
+    UiClick(g,marks,false);
+    Check(MapEnemyMarks() && !MapLegendOpen(),"enemy markers enabled without folding legend");
+    UiClick(g,marks,false);
+    Check(!MapEnemyMarks(),"enemy markers disabled again");
+    MapCommandLegendButton(nullptr);
     const void* ids[]={object};g.sel.Add(object);RememberSelection(g);
     KeepSelection(g,ids);Check(g.sel.Has(object),"live selected identity retained");
     Put<const void*>(object,kSelfCtrl,replacement);

@@ -338,6 +338,7 @@
   },
   "armory_logic": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native"
    ],
@@ -347,8 +348,7 @@
    "labels": [
     "plugin-core",
     "plugin-hud",
-    "plugin-native",
-    "plugin-net"
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -388,8 +388,7 @@
    "labels": [
     "plugin-core",
     "plugin-hud",
-    "plugin-native",
-    "plugin-net"
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -599,9 +598,49 @@
   },
   "bigworld_analyze": {
    "labels": [
-    "test-data"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/bigworld_analyze.py",
+    "tests/autopilot/bigworld_run.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/autopilot/streamworld_objects_run.py",
+    "tests/autopilot/streamworld_place.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/bigworld_analyze_test.py",
+    "tests/streamworld_analyze_test.py",
+    "tests/streamworld_objects_analyze_test.py",
+    "tests/streamworld_props_analyze_test.py",
+    "tests/streamworld_shift_analyze_test.py",
+    "tools/terrain_check.py"
+   ]
   },
   "bigworld_mission": {
    "labels": [
@@ -3053,6 +3092,7 @@
     "plugin-core",
     "plugin-enemy",
     "plugin-native",
+    "plugin-net",
     "plugin-ports",
     "plugin-support",
     "test-data"
@@ -6246,7 +6286,14 @@
   "lock_registry_native": {
    "labels": [
     "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "test-data"
    ],
    "scripts": [
@@ -7073,24 +7120,44 @@
   },
   "mushroom_rig": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
     "installer",
     "misc",
     "native-codec",
+    "plugin-native",
+    "plugin-support",
     "pylib-model",
+    "sim",
     "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tests/test_mushroom_rig.py"
+    "tests/test_mushroom_rig.py",
+    "tools/terrain_check.py"
    ]
   },
   "mushroom_spores": {
    "labels": [
+    "misc",
+    "native-codec",
+    "plugin-air",
     "plugin-core",
-    "plugin-native"
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "sim",
+    "test-data",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -8277,7 +8344,6 @@
   },
   "plugin_image_size_guard": {
    "labels": [
-    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -8441,7 +8507,6 @@
   },
   "profile_native_plugin_refusal": {
    "labels": [
-    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -9228,6 +9293,7 @@
   },
   "room_view_logic": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-net"
@@ -9957,7 +10023,6 @@
     "edf41",
     "edf5",
     "installer",
-    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -10999,7 +11064,6 @@
     "edf5",
     "installer",
     "misc",
-    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -11841,6 +11905,7 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []
@@ -12020,8 +12085,7 @@
    "labels": [
     "plugin-core",
     "plugin-hud",
-    "plugin-native",
-    "plugin-net"
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -12263,7 +12327,6 @@
     "edf41",
     "edf5",
     "installer",
-    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -14772,6 +14835,33 @@
     "edf41_friend_climb_shipped"
    ]
   },
+  "edf41_friend_gestures_shipped": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py",
+    "tools/terrain_check.py"
+   ],
+   "uses": [
+    "edf41_friend_gestures_shipped"
+   ]
+  },
   "edf41_friend_grip_matches_weapons": {
    "labels": [
     "autoturret-tools",
@@ -14964,6 +15054,39 @@
     "_edf41_root",
     "edf41_hector_alias",
     "os"
+   ]
+  },
+  "edf41_hector_bleeds_nothing_shipped": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py",
+    "tools/terrain_check.py"
+   ],
+   "uses": [
+    "ROOT",
+    "edf41_hector_bleeds_nothing_shipped",
+    "os",
+    "re",
+    "src",
+    "srcscan"
    ]
   },
   "edf41_hector_gait": {
@@ -15219,7 +15342,14 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support",
     "pylib-model",
     "sim",
@@ -15234,6 +15364,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
+    "ROOT",
     "edf41_maps_cover_the_scripts",
     "os"
    ]

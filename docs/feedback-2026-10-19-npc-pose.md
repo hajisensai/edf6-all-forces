@@ -101,3 +101,9 @@ left_hand_target = soldier_weapon_grab_adjust * weapon_MAB_IK * weapon_node_worl
 - 其他候选（未核实，沿用上面的清单）：原生 appeal 姿态、插件转身意图 `d64` 与原版增益不同导致的 `v_turn_speed` 突变。
 
 现在做的：`npcai.cpp StuckClimb` 的诊断日志（对本机运行 AI 的每名 NPC，原生的也在内）多记一项：卡住时主轨编号、它正在播的状态、`+0x100` / `+0xE8` 与结束 `+0xF0`。下一次原生 NPC 卡住时，日志 `held in the climb state ... main track N plays state S ... end E` 能直接说明是缺状态（-1）、是循环动作顶掉了翻越（E < 0），还是根本不在翻越里（没有这条日志）。需要实机回传带这条日志的 `EDF6VehicleCrew.log`。
+
+## 2026-12-22：4.1 士兵的手势换成 4.1 自己的
+
+4.1 士兵此前用 EDF6 的手势目录和语音表。两代骨骼同名但绑定朝向不同，加入小队、说话时的全身手势会把 4.1 身体折起来。
+现在随包带 4.1 的手势 CANM 和换成 4.1 手势名的语音表副本（`tools/make_edf41_objects.py soldier_gestures`，未实机）。
+这只影响 4.1 士兵，不是上面「NPC有的会立正」那张截图（原生 EDF6 NPC）的修复，那一条仍未定位。

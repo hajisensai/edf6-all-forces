@@ -40,6 +40,7 @@
 #include "damagestats.h"
 #include "mapcmd.h"
 #include "npcai.h"
+#include "fleet_escort.h"
 #include "qmark.h"
 #include "playarea.h"
 #include "scopereticle.h"
@@ -90,6 +91,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <unordered_map>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -1671,6 +1673,10 @@ constexpr ULONGLONG kOrderSeenMs=kSquadSeenMs; // same freshness interval as vis
 constexpr std::size_t kAutoFollow=0x540;
 struct Squad {
     ObjRef top;
+    std::uint32_t number=0;   // the map's "Squad 012" (SquadNumberOf); goes with the squad through Retop
+    fleetescort::Slot formation{};
+    float fleetGoal[3]{};
+    bool screening=false,wasRouted=false;
     ULONGLONG seen,frame;
     int alive,counting,cls;
     // Its members' health summed as `alive` is counted (the map roster's bars): the last frame's, and this frame's so far.
@@ -1714,14 +1720,15 @@ std::deque<Squad> squads;
 // support call's, a dismissal's guard) while it has one, else its goal's; on a support route neither (the route's).
 // An arrival's change (Pursue: a move become a guard) lands on whichever it is. A goal made under another lead (the
 // squad recruited, dismissed or taken by a script since its last goal frame: GoalFrame resets the base on its next) is
-// none of its own now: the squad's order.
+// none of its own now: the squad's order. Escorting a landship (screening) its moving station stands in for the goal.
 bool GoalRuns(const Squad& q) noexcept {
-    return q.cmd.order==Order::none && !q.routeActive && q.goalLeadSet && q.goalLead==npc::LeadOf(q.control);
+    return q.cmd.order==Order::none && !q.routeActive && !q.screening && q.goalLeadSet && q.goalLead==npc::LeadOf(q.control);
 }
 Command& Exec(Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
 const Command& Exec(const Squad& q) noexcept { return GoalRuns(q) ? q.goalCmd : q.cmd; }
 edf::PtrIndex squadIndex;
 npc::Cooldowns<kCooldowns> cooldowns;
+std::uint32_t lastSquadNumber=0;   // this machine's count of squads seen this mission (Squad::number)
 int dismissedCount=0;   // squads cooling down now (their +0x540 to give back)
 std::uint32_t SquadKey(const void* top) noexcept {
     const auto a=reinterpret_cast<std::uintptr_t>(top);
@@ -1787,13 +1794,11 @@ void GoalFriends(ULONGLONG ms) noexcept {
     }
 }
 // The goal's command taken up afresh (a new goal, or the player's order released): an attack-move's stand and a move's
-// pace judged anew, a guard's formation as GuardOrder sets one, facing from the top towards the point.
+// pace judged anew, the squad's defence kept (its own shape, SeeSquad), facing from the top towards the point.
 void GoalArm(Squad& q,const unsigned char* top) noexcept {
     q.attackSeenFrame=q.attackHoldAt=q.attackShotAt=0;
     q.moveJudgedAt=0;q.moveRushes=true;
     if(q.goalCmd.order==Order::none)return;
-    const auto g=npc::formation::FromInt(Cfg().npcGuardFormation);
-    if(q.guardShape==npc::formation::Shape::stock)q.guardShape=npc::formation::GuardShape(g) ? g : npc::formation::Shape::stock;
     float dir[3];
     if(npc::HorizDir(Pos(top),q.goalCmd.at,dir)){q.guardFwd[0]=dir[0];q.guardFwd[1]=dir[2];}
     else if(!q.guardFwd[0] && !q.guardFwd[1]){q.guardFwd[0]=0.0f;q.guardFwd[1]=1.0f;}
@@ -1862,6 +1867,9 @@ Squad* SeeSquad(unsigned char* top,const unsigned char* h,int cls,npc::Control c
         Retop(*q,ObjRef{});
         npcmark::Assign(q->commandFocus,{});npcmark::Assign(q->goalEscort,{});*q=Squad{};
         q->top=ObjRef::Of(top);squadIndex.Set(top,static_cast<int>(at));q->cls=cls;
+        q->number=++lastSquadNumber;
+        const auto shape=npc::formation::FromInt(Cfg().npcGuardFormation);   // its defence until the player picks one
+        if(npc::formation::GuardShape(shape))q->guardShape=shape;
     }
     if(h==top)q->cls=cls;
     const float hp=At<float>(h,kHumanHp),hpMax=At<float>(h,kHumanHpMax);
@@ -1885,6 +1893,17 @@ Squad* SeeSquad(unsigned char* top,const unsigned char* h,int cls,npc::Control c
         // The script let it go (its route ended, it was unfollowed, its position freed) and has not taken it back
         // within ScriptNpcSettleSec: a squad of the plugin's now; with ScriptNpcRecruit the player may recruit it.
         const bool held=Routed(top) || (root && !IsAnyPlayer(root) && Routed(root)) || (At<std::uint32_t>(top,kObjectFlags)&kFixPosition);
+        if(fleetescort::enabled && !held && q->wasRouted && !root) {
+            q->formation=fleetescort::Station(Pos(top),true);
+            if(Cfg().debug && q->formation.lane>=0)
+                Log("STEEL squad %p lane=%d offset=(%.0f,%.0f)",top,q->formation.lane,q->formation.across,q->formation.along);
+        }
+        q->wasRouted=held;
+        q->screening=false;
+        if(fleetescort::enabled && !held && !root && !q->dismissed && !q->routeActive && q->cmd.order==Order::none) {
+            q->fleetGoal[1]=Pos(top)[1];
+            q->screening=fleetescort::Goal(q->formation,q->fleetGoal);
+        }
         if(npc::Step(q->script,held,ms,static_cast<std::uint64_t>(Cfg().scriptNpcSettleSec*1000.0f))) {
             const bool open=!InSession() && IsOnlineAuthority(top) &&
                             Cfg().scriptNpcRecruit && !q->dismissed && !top[kAutoFollow];
@@ -1907,6 +1926,7 @@ Orders OrdersOf(const Squad* q,const float* anchor) noexcept {
     Orders o{anchor,Cfg().npcLeash,false};
     if(!q)return o;
     if(q->routeActive){o.anchor=Pos(static_cast<const unsigned char*>(q->top.obj));return o;}
+    if(q->screening && Exec(*q).order==Order::none)return {q->fleetGoal,28.f,true};
     const Command& c=Exec(*q);   // the player's order, else its goal's
     if(mapcmd::PointOrder(c.order)){o.anchor=c.at;o.leash=Cfg().npcGuardRadius;o.hold=true;}
     else if(c.order==Order::engage || c.order==Order::focus){o.anchor=c.at;o.leash=Cfg().npcFreeRange;}
@@ -4034,7 +4054,7 @@ void ResetNpcAi() noexcept {
     ResetGunnerInputs();ResetDriverPayload();ResetVehicleAi();
     soldiers.clear();soldierIndex.Clear();
     for(auto& q:squads){npcmark::Assign(q.commandFocus,{});npcmark::Assign(q.goalEscort,{});}
-    squads.clear();squadIndex.Clear();goalFriends.clear();goalFriendsAt=0;
+    squads.clear();squadIndex.Clear();goalFriends.clear();goalFriendsAt=0;lastSquadNumber=0;
     cooldowns=npc::Cooldowns<kCooldowns>{};
     dismissedCount=0;
     npcmark::Assign(mark.obj,{});mark=MarkState{};ping=NpcPing{};followedLock=nullptr;jetMark=JetMark{};
@@ -4077,6 +4097,11 @@ struct RemoteSquad {
 std::vector<RemoteSquad> remoteSquads;int remoteSquadCount=0;ULONGLONG remoteSquadFrame=~ULONGLONG{0};
 edf::PtrIndex remoteSquadIndex;
 void ResetCommandSnapshots() noexcept {remoteSquadCount=0;remoteSquadIndex.Clear();remoteSquadFrame=~ULONGLONG{0};}
+// The number a squad shows: offline and on the host this machine's own, on a client the host's (a client counts squads
+// in an order of its own, so its count would name another squad than the other players' maps do).
+std::uint32_t SquadNumberOf(const ObjRef& top,std::uint32_t own) noexcept {
+    return !InSession() || OnlineHostOnly() ? own : ReadMapCommandSquadNumber(top);
+}
 struct CommandSquadVisitor { const void* const* vtable; };
 void __fastcall CommandSquadIgnore(void*) noexcept {}
 void __fastcall CommandSquadVisit(CommandSquadVisitor*,unsigned char* human) noexcept {
@@ -4162,6 +4187,7 @@ int SquadCommandUnits(CommandUnit* out,int most) noexcept {
                            SquadRiding(q),SquadRecruitable(q),q.control==npc::Control::recruited,TransportOf(q.top.obj)!=nullptr,
                            SquadRiding(q) ? At<const void*>(q.top.obj,kHumanRiding) : nullptr};
         out[n].joinOnly=joinOnly;
+        out[n].squadNumber=SquadNumberOf(q.top,q.number);
         out[n].withdraws=TransportWithdrawable(q.top.obj);   // WITHDRAW sends its transport off (else it dismisses a recruited one)
         out[n].sprints=true;   // every class: the dashes unrested, the rollers' walk rolled (Mobility)
         out[n].goal=GoalMark(q,&out[n].goalDrives,out[n].goalAt);
@@ -4177,6 +4203,7 @@ int SquadCommandUnits(CommandUnit* out,int most) noexcept {
                 mapcmd::OffersRecruit(q.control==npc::Control::recruited,npc::Scripted(q.control),false,riding,joinOnly),
                 q.control==npc::Control::recruited};
         out[n].joinOnly=joinOnly;
+        out[n].squadNumber=SquadNumberOf(q.top,0);
         out[n].sprints=true;   // its authority's squad sprints there (the order sent: command_net)
         std::memcpy(out[n++].pos,q.pos,12);
     }
@@ -4198,7 +4225,7 @@ int SquadRows(SquadRow* out,int most,SquadTally* tally) noexcept {
         if(!Live(q,ms) || (InSession() && !IsOnlineAuthority(q.top.obj)))continue;
         SquadRow& r=all[n++];r={};
         r.leader=q.top.obj;
-        r.identity=q.top;
+        r.identity=q.top;r.number=SquadNumberOf(q.top,q.number);
         std::snprintf(r.name,sizeof(r.name),"%s",kClassWords[q.cls]);
         char buf[16];
         std::snprintf(r.status,sizeof(r.status),"%s",StatusOf(q,ms,buf,sizeof(buf)));
@@ -4211,7 +4238,7 @@ int SquadRows(SquadRow* out,int most,SquadTally* tally) noexcept {
     }
     for(int i=0;i<remoteSquadCount;++i) {
         const auto& q=remoteSquads[static_cast<std::size_t>(i)];auto& row=all[static_cast<std::size_t>(n++)];row={};
-        row.leader=q.top.obj;row.identity=q.top;row.alive=q.alive;row.hp=q.hp;row.hpMax=q.hpMax;row.locked=npc::Scripted(q.control) && !JoinOnly(q.control,q.top.obj);
+        row.leader=q.top.obj;row.identity=q.top;row.number=SquadNumberOf(q.top,0);row.alive=q.alive;row.hp=q.hp;row.hpMax=q.hpMax;row.locked=npc::Scripted(q.control) && !JoinOnly(q.control,q.top.obj);
         row.riding=!HumanOnFoot(static_cast<const unsigned char*>(q.top.obj));
         {float at[3];if(!ReadMapCommandGoal(q.top,&row.goal,&row.goalDrives,at))row.goal=0;}   // its host's goal (Kind::goal)
         std::snprintf(row.name,sizeof(row.name),"%s",kClassWords[q.cls]);std::snprintf(row.status,sizeof(row.status),"%s",row.locked ? "SCRIPT" : "REMOTE");
@@ -5010,7 +5037,7 @@ Squad* GuardingSquad(const void* leader,int* why) noexcept {
     // Online only the squad's authority keeps its defence (the order reaches it as Order::formation, v7).
     if(!q || npc::Scripted(q->control) || (InSession() && !IsOnlineAuthority(q->top.obj)))return nullptr;
     *why=-1;
-    return Exec(*q).order==Order::guard ? q : nullptr;   // the player's guard, or its own goal's hold
+    return mapcmd::PointOrder(Exec(*q).order) ? q : nullptr;   // the player's guard / move, or its own goal's hold
 }
 int SetGuardFormation(const void* leader,int shape) noexcept {
     int why;
@@ -5028,9 +5055,8 @@ int CycleGuardFormation(const void* leader) noexcept {
     return q ? SetGuardFormation(leader,static_cast<int>(npc::formation::Next(q->guardShape,true))) : why;
 }
 int NpcGuardShape(const void* leader) noexcept {
-    int why;
-    const Squad* const q=GuardingSquad(leader,&why);
-    return q ? static_cast<int>(q->guardShape) : why;
+    const Squad* const q=FindSquad(leader);
+    return q && !npc::Scripted(q->control) ? static_cast<int>(q->guardShape) : -1;
 }
 
 // The march of the player's recruited squads: `shape` (formation.h kMarch), the shape now; -2 when it is no march.
@@ -5145,8 +5171,6 @@ void GuardOrder(Squad& q,const Command& c,const unsigned char* requester=nullptr
     q.cmd=c;q.cmdLead=npc::LeadOf(q.control);
     q.attackSeenFrame=q.attackHoldAt=q.attackShotAt=0;
     q.moveJudgedAt=0;q.moveRushes=true;
-    const auto g=npc::formation::FromInt(Cfg().npcGuardFormation);
-    if(q.guardShape==npc::formation::Shape::stock)q.guardShape=npc::formation::GuardShape(g) ? g : npc::formation::Shape::stock;
     float dir[3];const auto* me=requester ? requester : PlayerHuman();
     if(me && npc::HorizDir(Pos(me),c.at,dir)){q.guardFwd[0]=dir[0];q.guardFwd[1]=dir[2];}
     else{q.guardFwd[0]=0;q.guardFwd[1]=1;}
@@ -5590,11 +5614,15 @@ NpcCommandResult NpcSquadCommandForRequester(const ObjRef& selected,const mapcmd
             // The map's T / formation menu (command protocol v7): a guarding squad's defence, or the march of the
             // requester's own recruited squads. Nothing else of the squad's changes (its trip, its boarding, its route).
             if(!mapcmd::FormationParamValid(c.param))return CommandResult(Reason::unsupported);
-            if(Exec(*q).order==Order::guard) {
-                const int shape=mapcmd::FormationCycles(c.param) ? static_cast<int>(npc::formation::Next(q->guardShape,true)) :
-                                mapcmd::FormationGuardShape(c.param);
-                if(shape<0 || SetGuardFormation(top,shape)<0)return CommandResult(Reason::unsupported);
-            } else if(Exec(*q).order==Order::none && recruited && caller && root==caller) {
+            if(!HumanOnFoot(top))return CommandResult(Reason::riding);
+            const bool cycle=mapcmd::FormationCycles(c.param);
+            const int guard=mapcmd::FormationGuardShape(c.param);
+            if(guard>=0 || (cycle && (mapcmd::PointOrder(Exec(*q).order) || !recruited))) {
+                const auto shape=cycle ? npc::formation::Next(q->guardShape,true) : npc::formation::FromInt(guard);
+                if(!npc::formation::GuardShape(shape) || (!cycle && static_cast<int>(shape)!=guard))
+                    return CommandResult(Reason::unsupported);
+                q->guardShape=shape;
+            } else if(recruited && caller && root==caller) {
                 // The march of the requester's own squads (MarchRoster round that player: this machine's player's, or
                 // online another player's whose squads this machine runs).
                 const int marchShape=mapcmd::FormationMarchShape(c.param);

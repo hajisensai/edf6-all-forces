@@ -2,6 +2,7 @@
 #include "building_structure_runtime.h"
 #include "terrain_destruct.h"
 #include "building_structure_data.h"
+#include "building_index.h"
 #include "building_sync_logic.h"
 #include "building_voxel_motion.h"
 #include "building_visual_contacts.h"
@@ -368,11 +369,9 @@ bool InstallBuildingMotion() noexcept {
     return installed;
 }
 
-bool BuildingPartMoving(const unsigned char* object,std::uint32_t ordinal) noexcept {
+void ExcludeMovingBuildingParts(const unsigned char* object,std::vector<std::uint8_t>& parts) noexcept {
     std::lock_guard<std::recursive_mutex> lock(stateLock);
-    for(const auto& island:islands)if(island.owner.Is(object))
-        for(const auto& p:island.parts)if(p.ordinal==ordinal)return true;
-    return false;
+    buildingdata::ExcludeMoving(islands,[&](const Island& g){return g.owner.Is(object);},parts);
 }
 void ForgetBuildingPart(const unsigned char* object,std::uint32_t ordinal) noexcept {
     std::lock_guard<std::recursive_mutex> lock(stateLock);
@@ -427,8 +426,10 @@ bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const bui
     const Vec3 yaw{0,island.yaw,0},centre=V(fragment.centre);
     Vec3 lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};
     std::vector<bool> members(model.parts.size());
+    std::vector<std::uint8_t> still(model.parts.size(),1);
+    ExcludeMovingBuildingParts(object,still);
     for(unsigned k:fragment.parts) {
-        if(k>=native.size() || !present[k] || model.VisualOnly(k) || BuildingPartMoving(object,k))return false;
+        if(k>=native.size() || !present[k] || model.VisualOnly(k) || !still[k])return false;
         members[k]=true;
         Part p;
         if(!CapturePart(p,island.preload,native[k],k)) {
@@ -511,11 +512,11 @@ void UpdateBuildingVisualParts(Byte* object,const buildingdata::Model& model,con
             if(!hadSolidLink)continue;
         }
         const int destIsland=target.contacts ? target.island : -2;
+        if(destIsland==old)continue;
         if(Cfg().debug)
             Log("BUILDING VISUAL record=%u part=%u support=%s anchor=%d contacts=%u",record,id,
                 destIsland==-1 ? "standing" : destIsland==-2 ? "fall" : "group",
                 destIsland==-2 ? -1 : static_cast<int>(target.ordinal),target.contacts);
-        if(destIsland==old)continue;
         Part p;
         if(!CapturePart(p,preload,native[id],id,true))continue;
         SetGeometry(p,model.parts[id]);
@@ -607,22 +608,24 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
         Island remote{};remote.owner=ObjRef::Of(object);if(!remote.owner)return false;
         remote.remote=true;remote.record=state.record;remote.preload=preload;remote.origin=state.origin;remote.yaw=state.yaw;
         remote.placement=At<Vec3>(object,0x90);
+        // Another hit may have divided a cluster since the previous packet. Reuse the original
+        // fixed-body bindings, otherwise a second delta would be applied on top of its first.
+        std::vector<const Part*> held(model.parts.size(),nullptr);
+        for(const auto& previous:islands)if(previous.remote && previous.owner.Is(object))
+            for(const auto& part:previous.parts)if(part.ordinal<held.size())held[part.ordinal]=&part;
+        buildingdata::AddressIndex byDescriptor;   // the placement's records by their part descriptor
+        byDescriptor.Reserve(count);
+        for(size_t j=0;j<count;++j)byDescriptor.Add(At<Byte*>(records+j*0x120,0x110),static_cast<std::uint32_t>(j));
+        byDescriptor.Close();
         for(auto ordinal:state.parts) {
             if(ordinal>=built)return false;
-            // Another hit may have divided a cluster since the previous packet. Reuse the original
-            // fixed-body bindings, otherwise a second delta would be applied on top of its first.
-            const Part* old=nullptr;
-            for(const auto& previous:islands)if(previous.remote && previous.owner.Is(object))
-                for(const auto& part:previous.parts)if(part.ordinal==ordinal)old=&part;
-            if(old){remote.parts.push_back(*old);continue;}
+            if(const Part* old=held[ordinal]){remote.parts.push_back(*old);continue;}
             const Byte* slot=descriptors+4*ordinal;
             const auto* descriptor=slot+At<int>(slot,0);
-            Part p{};bool matched=false;
-            for(size_t j=0;j<count;++j) {
-                auto* rec=records+j*0x120;
-                if(At<Byte*>(rec,0x110)==descriptor && CapturePart(p,preload,rec,ordinal,model.VisualOnly(ordinal))){matched=true;break;}
-            }
-            if(!matched)return false;
+            Part p{};
+            if(byDescriptor.FirstOf(descriptor,[&](std::uint32_t j){
+                   return CapturePart(p,preload,records+std::size_t{j}*0x120,ordinal,model.VisualOnly(ordinal));
+               })==buildingdata::AddressIndex::kNone)return false;
             SetGeometry(p,model.parts[ordinal]);
             remote.parts.push_back(std::move(p));
         }
@@ -801,6 +804,7 @@ static void AdvanceBuildingMotion() noexcept {
     for(size_t a=0;a<ranges.size();++a)for(size_t b=a+1;b<ranges.size();++b) {
         const auto& x=ranges[a];const auto& y=ranges[b];
         if(y.p.x-y.radius>x.p.x+x.radius)break;
+        if(islands[x.index].motion.sleeping && islands[y.index].motion.sleeping)continue;   // settled rubble asks nothing
         const float reach=x.radius+y.radius;
         if(Dot(x.p-y.p,x.p-y.p)>reach*reach)continue;
         if(!islands[x.index].motion.sleeping)nearby[x.index].push_back(y.index);
@@ -935,8 +939,10 @@ void ResetBuildingMotion(bool restore) noexcept {
     std::lock_guard<std::recursive_mutex> lock(stateLock);
     navAreas.clear();
     for(auto& group:islands) {
-        if(restore && Valid(group))
-            for(const auto& p:group.parts)for(const auto& b:p.bodies)WriteBody(b,Delta{});
+        // A partly released group can contain a missing wrapper. Retire
+        // visual overrides only after restoring its remaining live bodies.
+        if(restore && objref::ExistsHeld(group.owner.Ref()) && At<Byte*>(group.owner.Obj(),0x190)==group.preload)
+            for(const auto& p:group.parts)for(const auto& b:p.bodies)if(Raw(b))WriteBody(b,Delta{});
         for(const auto& p:group.parts)RemoveVisual(p);
         for(const auto& p:group.attachments)RemoveVisual(p);
     }

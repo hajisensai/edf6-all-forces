@@ -488,7 +488,7 @@ O(N)，只在抓取那一刻跑一次就够。
 |---|---|---|---|
 | HumanoidBase（所有 Humanoid 一样） | (0,4.5,0)–(0,20.5,0)，r 4.5 | 100 | 硬编码 0x464EDD..0x464F04（常量 0x17C37C0/0x17C37F0、0x40900000、0x1765A68），H |
 | MonsterBase | (0,20,0)–(0,35,0)，r 20 | 100 | 硬编码 0x4B599A..0x4B59FD，H |
-| HumanBase | 见 SGO | SGO **`human_character_control_mass`** → cinfo+0x34 | 0x56ADF5..0x56AECF，H |
+| HumanBase | 见 SGO | SGO **`human_character_control_mass`** → cinfo+0x34（剑兵 500000；插件再把武器重量加进去，公斤由它按兵种换算，见 `docs/stores-re.md` §12「乘员与士兵体重」） | 0x56ADF5..0x56AECF，H |
 | InsectBase | 球 r = SGO `insectbase_CollisionSetting[0]`（运行时 obj+0xE00+0xB0） | 无 | H |
 | WalkingEnemyBase | SGO `CollisionSetting`（0x53BA10）→ cling 半径 | 无 | M |
 | GiantDangoLarge | SGO `body_radius` / `body_mass`（0x36108F / 0x36406C） | 有 | M |
@@ -982,7 +982,7 @@ const wchar_t* dir = get(gs + 0x130, row);   // 先拷进插件自己的 std::ws
   没有可抓的就找射线附近 2 米（或距离的 4%）内的敌人锁定点（准星辅助：活角色的刚体不一定在层 15 上）。射线不穿过地图（先打一条地图射线截断）。
 - 移动：一律设速度（`gravity_logic.h` HoldVelocity：τ = 0.12 s 的速度弹簧，限速随质量：2 吨以内 60 m/s，再重按 √ 降，60 吨以上不动）；
   虫类 Launch 每帧给 2 帧离地，行走类写 +0x30 再 Detach，尸体 / 车辆整具布娃娃设速度，其它动态刚体设刚体速度。没有用硬关键帧移动 `0x11B0A40`。
-- 质量：刚体 / 布娃娃的物理质量（车辆用 `veh+0x1710`，读不到时各部件之和）；角色按 §4 的估计（`gravity_logic.h` FamilyKg）。
+- 质量：刚体 / 布娃娃的物理质量（车辆用 `veh+0x1710`，读不到时各部件之和）；人类用 `soldier_mass.h` SoldierKg（带武器，死后和倒地时同一个数）；其它角色按 §4 的估计（`gravity_logic.h` FamilyKg）。
 - 撞击：每帧 Δv 判撞（`gravity_logic.h` Flight：扣除 2·g·dt 后 ≥ 6 m/s；角色落地时取落下的速度），加上飞行中经过敌人锁定点的接触；
   伤害 = ½ m v² ÷ 287 kJ × `GravityDamage` × 调用方倍率（重力枪：武器 AmmoDamage），经撞击装药投送（`jet_bay.cpp ImpactDamage`）。没挂 hknp 接触回调（§8.2 的理由）。
 - 重力枪的武器行：`tools/calls.py` `EDF6VC_CALL_GRAVITY_GUN`（brings `gravity`，模板 `eLockonMarkerL01`），标记 AmmoHitSizeAdjust 位 `0x3F800E01`；

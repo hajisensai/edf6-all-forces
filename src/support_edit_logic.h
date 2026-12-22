@@ -13,9 +13,11 @@
 //    (Env::rulesKnown false) that it waits for them, never its own ini's in their place.
 #pragma once
 #include "armory_logic.h"
+#include "armory_viewport.h"
 #include "armory_skin.h"
 #include "hudtext.h"
 #include "menu_callouts.h"
+#include "ui_fit.h"
 #include "preview_camera.h"
 #include "room_dialog_logic.h"
 #include "room_menu.h"
@@ -44,12 +46,7 @@ inline constexpr std::uint32_t kRingOther=0x80C8C8C8u;         // the squad's ot
 inline constexpr std::uint32_t kNoteColour=0xFFF0B060u;
 inline constexpr std::uint32_t kRuleOffColour=0xFFE05A3Cu;     // the host refuses the call
 
-// ---- the 3D viewport's buttons and callouts (design units, inside the drawer's 3D panel `v`) --------------------------
-inline constexpr float kCamW=86,kCamH=34;                      // the view buttons, bottom right inside the viewport
-inline skin::Rect CamButton(int k,const skin::Rect& v) noexcept {
-    const float x1=v.x1-8-static_cast<float>(rp::kCameraPresetCount-1-k)*(kCamW+6);
-    return skin::Rect{x1-kCamW,v.y1-8-kCamH,x1,v.y1-8};
-}
+// ---- the callouts over the 3D (design units, inside the page's view `v`) ------------------------------------------------
 // The callouts in the viewport (docs/room-3d-preview-re.md section 6.3): a mech's six (its four slots, frame, core), a
 // jet's pylons. On the model (the preview drawn and its callouts file read: CalloutSpots) each box sits in the column on
 // its point's side, as near the point's height as the others allow, a leader line to the point; else a mech's stand
@@ -57,10 +54,11 @@ inline skin::Rect CamButton(int k,const skin::Rect& v) noexcept {
 inline constexpr int kMechCallouts=6;
 inline constexpr int kCalloutRow[kMechCallouts]={rm::kMechRowWeapon+3,rm::kMechRowWeapon+2,rm::kMechRowWeapon+1,
                                                  rm::kMechRowWeapon,rm::kMechRowFrame,rm::kMechRowCore};
-inline constexpr float kCalloutW=220,kCalloutH=36,kPylonCalloutW=200,kPylonCalloutH=30,kCalloutGap=6,kCalloutInset=10;
+inline constexpr float kCalloutW=220,kCalloutH=40,kPylonCalloutW=200,kPylonCalloutH=40,kCalloutGap=6,kCalloutInset=12;
+inline constexpr float kCalloutTop=12;
 inline skin::Rect SchematicCallout(int k,const skin::Rect& v) noexcept {   // 左肩 右肩 / 左臂 右臂 / 机体 核心
     const float x=k%2==0 ? v.x0+kCalloutInset : v.x1-kCalloutInset-kCalloutW;
-    const float y=v.y0+14+static_cast<float>(k/2)*(kCalloutH+60);
+    const float y=v.y0+kCalloutTop+static_cast<float>(k/2)*(kCalloutH+60);
     return skin::Rect{x,y,x+kCalloutW,y+kCalloutH};
 }
 // The callout tag (menu_callouts.h) of mech row `row`.
@@ -93,6 +91,9 @@ struct Env {
     // alone) the main gun's cycle. A jet's stores (jet_combat.cpp: no StoreSpec::fireKey there) always the main weapon's
     // cycle. By LoadStore code.
     unsigned char storeKey[kLoadStoreCount+1]{};
+    // Whether the player has request `request` (a kMechRequests / kGroundRequests index of `body`'s table): a build on one he
+    // lacks cannot be called. Null: every one.
+    bool (*hasRequest)(VehicleBody body,int request) noexcept=nullptr;
     wchar_t switchKey[kKeyNameMost]{};                 // the main weapon's cycle: PlayerJetSwitchKey / LB, named
     wchar_t ownKey[kOwnKeysLast+1][kKeyNameMost]{};    // VehicleFire<n>Key / -Button, named, by n
 };
@@ -162,46 +163,39 @@ inline void RuleText(const Env& e,const HostRule& r,wchar_t* out,std::size_t cap
     _snwprintf_s(out,cap,_TRUNCATE,L"%ls  %ls",hudtext::Tr(r.enabled ? Tx::spRuleOn : Tx::spRuleOff),pt);
 }
 
-// ---- the 3D viewport (a drawer's own: its camera button, 自由 turned by hand) ----------------------------------------
-struct Viewport {
-    // The panel the 3D shows in: Look turns the model from inside it, the runtime places the model in it (AreaRect).
-    skin::Rect area{};
-    int camera=0;
-    rp::FreeLook look{};   // 自由 turned by hand (Look)
-    bool dragging=false,lookDown=false;
-    float dragX=0,dragY=0;
+using Viewport=ar::ui::Viewport;
 
-    bool Cycle(int delta) noexcept { camera=ar::detail::Wrap(camera+delta,rp::kCameraPresetCount); return true; }
-    void SetCamera(int k) noexcept { camera=ar::detail::Wrap(k,rp::kCameraPresetCount); }
-    int CameraIndex() const noexcept { return camera; }
-    rp::ViewCamera Camera() const noexcept { return camera==0 ? rp::CameraOf(look) : rp::kCameraPresets[camera]; }
-    rp::ViewRect AreaRect() const noexcept { return rp::ViewRect{area.x0,area.y0,area.W(),area.H()}; }
-    // 自由 by hand while the model shows (`shown`): the left button dragged from inside the viewport (not from its
-    // buttons) turns it, the wheel over it zooms, the right stick turns it, from `standYaw` (where the view drew it).
-    // Returns what it took (ar::kLookWheel / kLookStick).
-    int Look(const ar::Input& in,bool shown,float standYaw) noexcept {
-        const bool down=in.held[ar::kMouseLeft];
-        const bool on=camera==0 && shown;
-        const bool wasDown=lookDown;
-        lookDown=down;
-        if(!on){dragging=false;return 0;}
-        const bool over=in.pointer && area.Contains(in.x,in.y);
-        bool onButton=false;
-        for(int k=0;k<rp::kCameraPresetCount;++k)onButton=onButton || (in.pointer && CamButton(k,area).Contains(in.x,in.y));
-        if(down && !wasDown && over && !onButton){dragging=true;dragX=in.x;dragY=in.y;}
-        if(!down || !in.pointer)dragging=false;
-        int took=0;
-        if(dragging && (in.x!=dragX || in.y!=dragY)) {
-            rp::Turn(&look,(in.x-dragX)*rp::kLookRadPerUnit,(in.y-dragY)*rp::kLookRadPerUnit,standYaw);
-            dragX=in.x;dragY=in.y;
+// A look's colour (0xRRGGBB) as the picture takes it; 0 the stock one (room_menu.h Rgba is the HUD's own byte order).
+constexpr std::uint32_t Argb(std::int32_t colour) noexcept {
+    return colour==kStockColour ? 0u : 0xFF000000u|static_cast<std::uint32_t>(colour&0xFFFFFF);
+}
+
+// A colour's palette on the right of 载具 / 小队: its name, what is in force, the stock colour and the HQ's.
+struct Palettes {
+    static constexpr int kColumns=10,kStockPlaces=3,kMost=rm::kPaletteMost+1;
+    static constexpr float kGap=6.f,kSwatchH=ar::ui::kHit;
+    // The stock colour is a word: kStockPlaces wide.
+    static skin::Rect Swatch(float y,int i) noexcept {
+        const int at=i ? i+kStockPlaces-1 : 0;
+        const skin::Rect& p=ar::ui::kDetail;
+        const float w=(p.W()-kGap*static_cast<float>(kColumns-1))/static_cast<float>(kColumns);
+        const float x=p.x0+static_cast<float>(at%kColumns)*(w+kGap),y0=y+ar::ui::kHeadH+4.f+static_cast<float>(at/kColumns)*(kSwatchH+kGap);
+        return skin::Rect{x,y0,x+(i ? w : (w+kGap)*static_cast<float>(kStockPlaces)-kGap),y0+kSwatchH};
+    }
+    static int Count(const rm::Menu* m) noexcept { return m ? (m->palette.count<kMost ? m->palette.count+1 : kMost) : 0; }
+    static std::int32_t Colour(const rm::Menu& m,int i) noexcept { return i==0 ? kStockColour : m.palette.rgb[i-1]; }
+    // From a palette's top to the next one's.
+    static float Height(int n) noexcept { return Swatch(0.f,n-1).y1+14.f; }
+    static void Spots(ar::focus::Spots* out,float y,int n,int id,unsigned char zone) noexcept {
+        for(int i=0;i<n;++i)out->Add(id+i,Swatch(y,i),zone);
+    }
+    static void Draw(ar::Layer& b,float y,const rm::Menu& m,const wchar_t* name,const wchar_t* value,std::int32_t now,
+                     const ar::focus::Focus& f,int id) noexcept {
+        ar::ui::Section(b,ar::ui::kDetail.x0,ar::ui::kDetail.x1,y,name,value);
+        for(int i=0;i<Count(&m);++i){
+            const std::int32_t c=Colour(m,i);
+            ar::ui::Swatch(b,Swatch(y,i),Argb(c),hudtext::Tr(Tx::roomStockColour),c==now,f.Of(id+i));
         }
-        if(in.wheel && over){rp::Zoom(&look,in.wheel,standYaw);took|=ar::kLookWheel;}
-        if(in.lookX!=0.f || in.lookY!=0.f) {
-            const float dt=in.dt>0.f && in.dt<0.1f ? in.dt : 1.f/60.f;
-            rp::Turn(&look,in.lookX*rp::kLookStickRad*dt,in.lookY*rp::kLookStickRad*dt,standYaw);
-            took|=ar::kLookStick;
-        }
-        return took;
     }
 };
 
@@ -319,7 +313,7 @@ public:
         const int s=Soldiers(*u);
         if(p.item<s && u->squad.count>0){
             roomdialog::SoldierLine(*u,p.item,out->label,ar::kTextMost);
-            out->chip=rm::Rgba(u->squad.look[p.item].primary);
+            out->chip=Argb(u->squad.look[p.item].primary);
             return;
         }
         if(p.item<s){detail::Say(out,Tx::roomOwnLoad);out->acts=true;return;}
@@ -340,13 +334,13 @@ public:
         if(p.field>values){detail::Say(out,Tx::spRemove);out->acts=true;return;}
         out->steps=true;
         switch(p.field){
-        case 0:detail::Say(out,Tx::roomFieldKind);
+        case 0:ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"兵种"));
             ar::CopyText(out->value,ar::kTextMost,roomdialog::KindName(static_cast<int>(u->squad.kind[p.item])));break;
-        case 1:detail::Say(out,Tx::roomFieldPrimary);roomdialog::ColourName(model->menu.palette,l.primary,out->value,ar::kTextMost);
-            out->chip=rm::Rgba(l.primary);break;
-        case 2:detail::Say(out,Tx::roomFieldSecondary);roomdialog::ColourName(model->menu.palette,l.secondary,out->value,ar::kTextMost);
-            out->chip=rm::Rgba(l.secondary);break;
-        default:detail::Say(out,Tx::roomFieldPack);ar::CopyText(out->value,ar::kTextMost,roomdialog::PackName(l.pack));break;
+        case 1:ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"主色"));roomdialog::ColourName(model->menu.palette,l.primary,out->value,ar::kTextMost);
+            out->chip=Argb(l.primary);break;
+        case 2:ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"副色"));roomdialog::ColourName(model->menu.palette,l.secondary,out->value,ar::kTextMost);
+            out->chip=Argb(l.secondary);break;
+        default:ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"背包武器"));ar::CopyText(out->value,ar::kTextMost,roomdialog::PackName(l.pack));break;
         }
     }
     bool Step(const ar::Pos& p,int delta) noexcept {
@@ -426,7 +420,7 @@ inline constexpr int kCalloutSpotsMost=kMechCallouts>crew::menucallouts::kPylonC
 // Unit `u`'s callouts (`shown`: its model drawn in viewport `view`): a mech's six (item = its row), a jet's pylons
 // (item 1+i: after the gun row). Placed by the model (the view's matrix, Env::placed, and every point of its callouts
 // file, Env::callouts): each box in the column on its point's side, stacked near the point's height (menu_callouts.h
-// Stack; the right column above the view buttons). Else a mech's in their schematic places, none for a jet (its pylons
+// Stack). Else a mech's in their schematic places, none for a jet (its pylons
 // listed). None for a tank (its rounds leave from the main gun: nothing hangs on it) or a stock vehicle. Returns the
 // count written to `out` (kCalloutSpotsMost).
 inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* out,const skin::Rect& view) noexcept {
@@ -451,7 +445,8 @@ inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* o
     for(int k=0;on && k<n;++k) {
         float xy[2]{};
         on=c.have[tag[k]] && mc::Project(m,c.p[tag[k]],aspect,xy);
-        out[k].ax=xy[0];out[k].ay=xy[1];
+        const uifit::Pt at=uifit::FromStretched(xy[0],xy[1],aspect);   // the page is fitted, the matrix spans the screen
+        out[k].ax=at.x;out[k].ay=at.y;
     }
     if(!on) {
         if(!mech)return 0;
@@ -463,8 +458,7 @@ inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* o
         int idx[kCalloutSpotsMost]{},k2=0;
         float want[kCalloutSpotsMost]{},y0[kCalloutSpotsMost]{};
         for(int k=0;k<n;++k)if((out[k].ax<mid)==(side==0)){idx[k2]=k;want[k2]=out[k].ay;++k2;}
-        const float bottom=side==0 ? view.y1-kCalloutInset : CamButton(0,view).y0-kCalloutGap;
-        mc::Stack(want,k2,h,kCalloutGap,view.y0+kCalloutInset,bottom,y0);
+        mc::Stack(want,k2,h,kCalloutGap,view.y0+kCalloutTop,view.y1-kCalloutInset,y0);
         const float x0=side==0 ? view.x0+kCalloutInset : view.x1-kCalloutInset-w;
         for(int j=0;j<k2;++j) {
             CalloutSpot& s=out[idx[j]];
@@ -474,22 +468,28 @@ inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* o
     }
     return n;
 }
-enum class It : std::uint8_t { gun, stock, pylon, mech, crew, addPylon, reset };
+enum class It : std::uint8_t { gun, pylon, mech, crew, addPylon, reset };
 struct ItemRef { It kind=It::reset; int row=0; };   // row: the room_menu.h row it edits
+// One thing item `p` can hold (VehicleEdit::Choices): its value (a table index, -1 as it comes / empty; a store's code; the
+// tank's gun 0 HE 1 AP) and, for a part above the build's request, the request it moves to.
+struct Choice {
+    int value=-1,request=-1;
+    bool current=false,usable=true;
+    wchar_t name[ar::kTextMost]{},note[ar::kTextMost]{};
+};
 
 // Positions are ar::Pos{0,row,item,field}: row the vehicle unit (not a squad), item ItemsOf's, field the item's
 // (a tank's gun: AP / HE; a pylon: 挂载, 弹数, 开火键 (shown), 移除; a mech row: its value; a crew: 主色, 副色).
 class VehicleEdit final : public Units {
 public:
     void Bind(Model* m) noexcept { BindIf(m,[](const rm::Unit& u) noexcept { return !rm::IsSquad(u); }); }
-    // The items of unit `u`: a crew unit its crew row; a mech its seven rows (or the stock line); a vehicle its gun row
-    // and pylons (or the stock line), ＋添加挂架; the crew's colours; 恢复默认.
+    // The items of unit `u`: a crew unit its crew row; a parts build its rows (those its hull has); a vehicle its gun row
+    // and pylons, ＋添加挂架; the crew's colours; 恢复默认.
     static int ItemsOf(const rm::Unit& u,ItemRef* out) noexcept {
         int k=0;
         const auto add=[&](It kind,int row) noexcept { if(out)out[k]=ItemRef{kind,row}; ++k; };
         if(!rm::IsCrewUnit(u)){
-            if(!u.vehicle.On())add(It::stock,0);
-            else if(rm::IsParts(u))for(int r=0;r<rm::kPartsFields;++r)add(It::mech,r);
+            if(rm::IsParts(u)){for(int r=0;r<rm::kPartsFields;++r)if(rm::PartsRowThere(u.vehicle,r))add(It::mech,r);}
             else {add(It::gun,0);for(int i=0;i<u.vehicle.count;++i)add(It::pylon,i+1);}
         }
         if(u.hasCrew)add(It::crew,rm::CrewRow(u));
@@ -511,32 +511,34 @@ public:
         if(!u)return;
         const ItemRef it=ItemOf(*u,p.item);
         switch(it.kind){
-        case It::stock:detail::Say(out,u->body==VehicleBody::crawler ? Tx::roomStockCrawler : u->body==VehicleBody::ground ? Tx::roomStockGround :
-                                       rm::IsMech(*u) ? Tx::roomStockMech : Tx::roomStockVehicle);out->acts=true;break;
         case It::gun:
             detail::Say(out,rm::IsTank(*u) ? Tx::spMainGun : Tx::spGuns);
             if(rm::IsTank(*u))ar::CopyText(out->value,ar::kTextMost,u->vehicle.apGun ? L"AP" : L"HE");
             break;
         case It::pylon:{
             const int i=it.row-1;
-            detail::Put(out->label,L"#%d %ls",i+1,roomdialog::StoreName(u->vehicle.store[i]));
+            detail::Put(out->label,L"%d  %ls",i+1,roomdialog::StoreName(u->vehicle.store[i]));
             detail::Put(out->value,L"×%d",kRoundCounts[u->vehicle.rounds[i]&0xF]);
             break;
         }
-        case It::mech:roomdialog::PartsLine(u->vehicle,it.row,out->label,ar::kTextMost);break;
+        case It::mech:
+            ar::CopyText(out->label,ar::kTextMost,roomdialog::PartsRowName(u->body,it.row));
+            ar::CopyShown(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
+            break;
         case It::crew:{
             wchar_t name[ar::kTextMost];
             roomdialog::CrewPrimaryName(model->menu.palette,u->crew,roomdialog::OwnDefault(*u),name,ar::kTextMost);
-            detail::Put(out->label,hudtext::Tr(Tx::roomCrewRow),name);
-            out->chip=u->crew.set ? rm::Rgba(u->crew.look.primary) : 0;
+            ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"乘员配色"));
+            ar::CopyText(out->value,ar::kTextMost,name);
+            out->chip=u->crew.set ? Argb(u->crew.look.primary) : 0;
             break;
         }
         case It::addPylon:
             if(rm::IsTank(*u))detail::Say(out,Tx::spAddRounds);
-            else detail::Put(out->label,hudtext::Tr(Tx::spAddPylon),rm::UnitMassKg(*u),rm::UnitBudgetKg(*u));
+            else ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"＋ 添加挂架"));
             out->acts=true;out->dim=!rm::CanAddPylon(*u);
             break;
-        case It::reset:detail::Say(out,Tx::spReset);out->acts=true;out->dim=!u->vehicle.On() && !u->crew.set;break;
+        case It::reset:detail::Say(out,Tx::spReset);out->acts=true;out->dim=!CanReset(*u);break;
         }
     }
     int Fields(const ar::Pos& p) const noexcept {
@@ -571,19 +573,20 @@ public:
         }
         case It::mech:
             ar::CopyText(out->label,ar::kTextMost,roomdialog::PartsRowName(u->body,it.row));out->steps=true;
-            ar::CopyText(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
+            ar::CopyShown(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
             break;
         case It::crew:
             out->steps=true;
             if(p.field==0){
-                detail::Say(out,Tx::roomFieldPrimary);
+                ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"主色"));
                 roomdialog::CrewPrimaryName(model->menu.palette,u->crew,roomdialog::OwnDefault(*u),out->value,ar::kTextMost);
-                out->chip=u->crew.set ? rm::Rgba(u->crew.look.primary) : 0;
+                out->chip=u->crew.set ? Argb(u->crew.look.primary) : 0;
             } else {
-                detail::Say(out,Tx::roomFieldSecondary);
+                ar::CopyText(out->label,ar::kTextMost,EDF_TR(L"副色"));
                 const std::int32_t c=u->crew.set ? u->crew.look.secondary : kStockColour;
-                roomdialog::ColourName(model->menu.palette,c,out->value,ar::kTextMost);
-                out->chip=rm::Rgba(c);
+                if(u->crew.set)roomdialog::ColourName(model->menu.palette,c,out->value,ar::kTextMost);
+                else roomdialog::CrewPrimaryName(model->menu.palette,u->crew,roomdialog::OwnDefault(*u),out->value,ar::kTextMost);   // the default's too
+                out->chip=Argb(c);
             }
             break;
         default:break;
@@ -612,12 +615,97 @@ public:
         const ItemRef it=ItemOf(*u0,p.item);
         rm::Unit* u=Aim(p.row,it.row,0);
         switch(it.kind){
-        case It::stock:rm::detail::Materialise(*u);return u->vehicle.On();
         case It::pylon:return p.field==3 && rm::detail::RemovePylon(model->menu,*u)==rm::Act::changed;
         case It::addPylon:return rm::detail::AddPylon(model->menu,*u)==rm::Act::changed;
         case It::reset:
-            if(!u->vehicle.On() && !u->crew.set)return false;
+            if(!CanReset(*u))return false;
             return rm::ResetUnit(model->menu,*u)==rm::Act::changed;
+        default:return false;
+        }
+    }
+    // 恢复默认 has something to do: the loadout is not the body's default, the crew wears its own colours.
+    static bool CanReset(const rm::Unit& u) noexcept {
+        return (!rm::IsCrewUnit(u) && (!rm::AtDefault(u) || u.refused)) || u.crew.set;
+    }
+    // Everything item `p` may hold, in table order: every part that fits its slot (one above the build's request with the
+    // request it moves to, one no request the player has allows not usable), every store the body takes within its weight.
+    void Choices(const ar::Pos& p,std::vector<Choice>* out) const {
+        out->clear();
+        const rm::Unit* u=UnitAt(p.row);
+        if(!u)return;
+        const ItemRef it=ItemOf(*u,p.item);
+        if(it.kind==It::gun && rm::IsTank(*u)){
+            for(int g=0;g<2;++g){
+                Choice c;
+                c.value=g;c.current=u->vehicle.apGun==(g==1);
+                ar::CopyText(c.name,ar::kTextMost,hudtext::Tr(g ? Tx::roomGunAp : Tx::roomGunHe));
+                out->push_back(c);
+            }
+        }else if(it.kind==It::pylon){
+            const int i=it.row-1;
+            std::uint8_t allowed[kLoadStoreCount];
+            const int n=rm::AllowedStores(*u,allowed);
+            for(int k=0;k<n;++k){
+                Choice c;
+                c.value=allowed[k];c.current=allowed[k]==u->vehicle.store[i];
+                ar::CopyText(c.name,ar::kTextMost,roomdialog::StoreName(allowed[k]));
+                const int most=rm::MostRoundsFitting(*u,i,allowed[k]);
+                c.usable=most>=0;
+                if(!c.usable)ar::CopyText(c.note,ar::kTextMost,EDF_TR(L"超重"));
+                else if(!rm::IsTank(*u))detail::Put(c.note,EDF_TR(L"最多 %d"),kRoundCounts[most]);
+                out->push_back(c);
+            }
+        }else if(it.kind==It::mech){
+            int values[rm::kPartsValuesMost];
+            const int n=rm::PartsRowFitting(u->vehicle,it.row,values),now=rm::PartsRowValue(u->vehicle,it.row);
+            const int request=rm::PartsRequest(u->vehicle);
+            VehicleLoadout own=u->vehicle;   // the row as it comes: named by the part it is, that part not listed twice
+            const int comes=n>0 && values[0]==-1 && rm::SetPart(own,it.row,-1,-1) ? rm::PartsShownValue(own,it.row) : -1;
+            for(int k=0;k<n;++k){
+                if(values[k]>=0 && values[k]==comes)continue;
+                Choice c;
+                c.value=values[k];c.current=values[k]==now || (c.value<0 && comes>=0 && now==comes);
+                if(it.row==rm::kPartsRowRequest){
+                    CopyLabel(c.name,u->body,it.row,c.value);
+                    c.usable=c.current || Has(u->body,c.value);
+                    if(!c.usable)ar::CopyText(c.note,ar::kTextMost,EDF_TR(L"未持有"));
+                }else if(c.value<0){
+                    ar::CopyShown(c.name,ar::kTextMost,roomdialog::PartsValueName(own,it.row));
+                    if(comes>=0)ar::CopyText(c.note,ar::kTextMost,EDF_TR(L"原装"));
+                }
+                else{
+                    CopyLabel(c.name,u->body,it.row,c.value);
+                    const int level=rm::PartLevel(u->body,it.row,c.value);
+                    if(level>rm::RequestLevel(u->body,request)){
+                        const int to=rm::RequestFor(u->body,level,[&](int r) noexcept { return Has(u->body,r); });
+                        const int least=to>=0 ? to : rm::RequestFor(u->body,level,[](int) noexcept { return true; });
+                        c.request=to;c.usable=to>=0;
+                        wchar_t name[ar::kTextMost]{};
+                        CopyLabel(name,u->body,rm::kPartsRowRequest,least);
+                        detail::Put(c.note,to>=0 ? EDF_TR(L"模板换成 %ls") : EDF_TR(L"需要持有 %ls"),name);
+                    }
+                }
+                out->push_back(c);
+            }
+        }
+    }
+    // Item `p` set to choice `c`.
+    bool Pick(const ar::Pos& p,const Choice& c) noexcept {
+        rm::Unit* u=UnitAt(p.row);
+        if(!u || !c.usable || c.current)return false;
+        const ItemRef it=ItemOf(*u,p.item);
+        switch(it.kind){
+        case It::gun:if(!rm::IsTank(*u))return false;u->vehicle.apGun=c.value==1;return true;
+        case It::pylon:{
+            const int i=it.row-1;
+            const auto store=static_cast<std::uint8_t>(c.value);
+            const int most=rm::MostRoundsFitting(*u,i,store);
+            if(most<0)return false;
+            u->vehicle.store[i]=store;
+            if(!rm::PylonFits(*u,i,store,u->vehicle.rounds[i]))u->vehicle.rounds[i]=static_cast<std::uint8_t>(most);
+            return true;
+        }
+        case It::mech:return rm::SetPart(u->vehicle,it.row,c.value,c.request);
         default:return false;
         }
     }
@@ -678,6 +766,12 @@ public:
             }
         }
         return false;
+    }
+private:
+    bool Has(VehicleBody body,int request) const noexcept { return !model->env.hasRequest || model->env.hasRequest(body,request); }
+    static void CopyLabel(wchar_t* out,VehicleBody body,int row,int value) noexcept {
+        const wchar_t* s=rm::PartsValueLabel(body,row,value,static_cast<int>(hudtext::InUse()));
+        ar::CopyShown(out,ar::kTextMost,s ? s : L"?");
     }
 };
 

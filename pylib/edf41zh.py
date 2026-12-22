@@ -105,10 +105,10 @@ def merge_rows(orig: list, patch: list, where: str) -> list[tuple[str, str]]:
     return out
 
 
-def mission_texts(zh: str, orig: list, app_id: int | None = None) -> tuple[list[tuple[str, str]], str]:
-    """The patch's mission texts for 4.1's MISSIONTEXT table `orig` (the story's, or DLC pack `app_id`'s), and the
-    note of the file they came from."""
-    parts = ((str(app_id),) if app_id else ()) + ('mission', 'MISSIONTEXT.SGO')
+def mission_texts(zh: str, orig: list, app_id: int | None = None, file: str = 'MISSIONTEXT.SGO') -> tuple[list[tuple[str, str]], str]:
+    """The patch's mission texts for 4.1's MISSIONTEXT table `orig` (the story's, or DLC pack `app_id`'s; `file`
+    ONLINEMISSIONTEXT.SGO: the online list's), and the note of the file they came from."""
+    parts = ((str(app_id),) if app_id else ()) + ('mission', file)
     path = locate(zh, *parts)
     with open(path, 'rb') as f:
         patch = sgo.plain(sgo.read(f.read())[1])['table']

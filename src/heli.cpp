@@ -44,6 +44,7 @@
 #include "dreadnought.h"
 #include "heli.h"
 #include "insect_effects.h"
+#include "combined_arms.h"
 #include "continuous_laser.h"
 #include "jet.h"
 #include "map.h"
@@ -116,6 +117,8 @@ constexpr std::size_t kTargetObject=enemypoints::kTargetObject,kTargetAim=enemyp
 constexpr std::size_t kTargetValid=enemypoints::kTargetValid;
 constexpr std::int32_t kMaxTeam=enemypoints::kMaxTeam;
 constexpr float kPi=3.14159265f;
+constexpr std::size_t kLiftPerRotor=0x1610,kLiftMass=0x161C;
+burden::HeliFlight FlightNow(const unsigned char* v) noexcept;
 constexpr float kBoardRange=25.0f;   // a landed heli stays down while the player is this close
 constexpr float kLandDistance=20.0f; // it lands this far from a player standing still
 constexpr float kRotorGain=4.0f;     // throttle per unit the rotor is off the wanted rotor
@@ -497,12 +500,11 @@ struct Heli {
     const HeliType* type; // what its flight is made of
     ULONGLONG crewedAt,seen,loggedAt,missileAt,targetAt,groundAt;
     ULONGLONG seenFrame;  // the game frame it was last flown in (HeliReap deletes only a heli flown just now)
-    LARGE_INTEGER last;
     float prev[3],vel[3];
     float hover;          // learned rotor speed that holds height
-    float prevHeading,lastYaw,yawRate;
-    int yawSign,votes;    // +1: a positive yaw input increases atan2(fwd.x, fwd.z)
-    bool yawLocked,started;
+    float prevHeading,yawRate;
+    int yawSign;    // +1: a positive yaw input increases atan2(fwd.x, fwd.z)
+    bool started;
     ObjRef target;
     float hold[3];        // where it holds when it has nobody to follow
     float pos[3];         // last position, for the other helis' formation and separation
@@ -542,7 +544,7 @@ struct Heli {
     // A guard heli's orbit (GuardOrbit): the centre it flies round (eased toward where it should be), whether
     // it orbits now (for the log of each change), and its last orbit log.
     float orbitCentre[3];
-    bool orbitSet,orbiting;
+    bool orbitSet,orbiting,sector;
     ULONGLONG orbitLogAt;
     // A map command (HeliCommand, mapcmd.cpp) is the same post as a call's: guard / post / hold written as HeliCalled
     // writes them; what they were before the first command kept here to put back on its release.
@@ -1027,7 +1029,7 @@ bool PickTarget(Heli& h,const unsigned char* v,const float* around,const float* 
         if(h.focus.Is(object)){if(held())return;focusSeen=true;bestObject=object;std::memcpy(bestAim,a,12);return;}
         const float d[3]={a[0]-around[0],a[1]-around[1],a[2]-around[2]};
         const bool current=h.target.Is(object);
-        if((!current || h.cmd.order!=Order::none) && d[0]*d[0]+d[1]*d[1]+d[2]*d[2]>range*range)return;
+        if((!current || h.sector || h.cmd.order!=Order::none) && d[0]*d[0]+d[1]*d[1]+d[2]*d[2]>range*range)return;
         const float f[3]={a[0]-from[0],a[1]-from[1],a[2]-from[2]};
         float score=std::sqrt(f[0]*f[0]+f[1]*f[1]+f[2]*f[2])+extra;
         if(current)score-=circler ? kCircleKeep : kKeepTarget;
@@ -2070,7 +2072,6 @@ bool CommandMoving(Heli& h,const float* pos,const float* anchor) noexcept {
 
 // The first frame (false): it only starts its state. Else (true) the frame's sensing in `s`.
 bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
-    LARGE_INTEGER now,freq;QueryPerformanceCounter(&now);QueryPerformanceFrequency(&freq);
     s.v=v;s.type=h.type;
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
     s.pos=pos;
@@ -2079,15 +2080,33 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     s.heading=std::atan2(fwd[0],fwd[2]);
     std::memcpy(h.pos,pos,12);
     if(!h.started) {
-        h.started=true;h.last=now;std::memcpy(h.prev,pos,12);
+        h.started=true;std::memcpy(h.prev,pos,12);
+        // Steel Tide's two attack flights (steel_tide.py 'close' and 'east') enter on the flanks at z -940 / -1010 and
+        // hold the front from there. The medics between them keep following the wounded.
+        if(!h.called && !playerAboard && !Ferrying(h) && h.cmd.order==Order::none && SteelTideActive()
+           && std::fabs(pos[0])>250.f && pos[2]>-1300.f && pos[2]<-700.f && pos[1]>60.f) {
+            h.sector=Enter(h,heliphase::Event::guard);
+            if(h.sector) {
+                // Mission-created aircraft enter airborne with cold rotors.
+                const float lift=FlightNow(v).lift,mass=At<float>(v,kLiftMass);
+                if(lift>1e-3f && mass>0.f && std::isfinite(lift+mass) && At<float>(v,kRotor)<.2f)
+                    Put<float>(v,kRotor,aim::HoverRotor(lift,mass));
+                h.post[0]=pos[0];h.post[1]=0.f;
+                h.post[2]=h.type->attack==Attack::gunship ? -180.f : 180.f;
+                std::memcpy(h.hold,h.post,12);
+                h.hold[1]=HeliHeightOf(h)+(pos[0]>0.f ? 12.f : 0.f);
+            }
+        }
         if(!Guard(h))std::memcpy(h.hold,pos,12);   // a guard heli's is its post (HeliCalled)
         const float rotor=At<float>(v,kRotor);
         h.hover=std::isfinite(rotor) && rotor>0.2f && rotor<1.0f ? rotor : 0.5f;
         h.prevHeading=s.heading;h.yawSign=1;
         return false;
     }
-    const float dt=Clamp(static_cast<float>(now.QuadPart-h.last.QuadPart)/static_cast<float>(freq.QuadPart),0.004f,0.1f);
-    s.dt=dt;h.last=now;
+    // This hook runs once per physics step. A catch-up frame advances two
+    // or three fixed steps, even when their wall-clock gaps differ wildly.
+    constexpr float dt=1.f/60.f;
+    s.dt=dt;
     if(h.tuned) {   // see Tune
         Put<float>(v,kSpeedGain,h.params[0]);Put<float>(v,kBlend,h.params[1]);
         Put<float>(v,kMaxYaw,h.params[2]);Put<float>(v,kYawSmooth,h.params[3]);
@@ -2100,14 +2119,11 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     s.grounded=OnGround(contact,probed,probed ? CastRay(pos,down) : -1.0f);
     s.perched=contact && !s.grounded;
 
-    // Learn the yaw sign from the turn the last input produced.
+    // Rotor lag and banking can reverse the observed turn for several frames. Use
+    // the same signed control convention as the player, never invert from feedback.
+    h.yawSign=static_cast<int>(aim::YawSign(At<float>(v,kMaxYaw)));
     const float turned=Wrap(s.heading-h.prevHeading);h.prevHeading=s.heading;
     h.yawRate+=(turned/dt-h.yawRate)*0.3f;
-    if(!s.grounded && !h.yawLocked && std::fabs(h.lastYaw)>0.3f && std::fabs(turned)>0.0005f) {
-        h.votes+=(turned>0)==(h.lastYaw*static_cast<float>(h.yawSign)>0) ? 1 : -1;   // did it turn the way we meant?
-        if(h.votes<=-15){h.yawSign=-h.yawSign;h.votes=0;Log("HELI v=%p yaw sign flipped to %d",v,h.yawSign);}
-        else if(h.votes>=30){h.yawLocked=true;Log("HELI v=%p yaw sign locked at %d",v,h.yawSign);}
-    }
     // The nose (the guns are fixed along it), pitch included.
     const float* noseRow=reinterpret_cast<const float*>(v+kMatrix+0x20);
     const float noseLen=std::sqrt(noseRow[0]*noseRow[0]+noseRow[1]*noseRow[1]+noseRow[2]*noseRow[2]);
@@ -2143,7 +2159,8 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     const bool medic=Medic(v);
     if(medic!=h.medic)Log("HELI v=%p %s",v,medic ? "medic: its door guns heal, it aims at hurt friends" : "no longer a medic");
     h.medic=medic;
-    const bool moving=!h.focus && CommandMoving(h,pos,anchor);   // a focus order: at it first
+    const bool transit=h.sector && h.cmd.order==Order::none && Dist2(pos,h.post)>350.f;
+    const bool moving=!h.focus && (transit || CommandMoving(h,pos,anchor));   // a focus order: at it first
     s.arms=Arms(h,v,ms);   // before the pick: an unarmed heli (Unarmed) takes on nothing
     LandingCheck landing;
     s.engage=!moving && !Ferrying(h) && !s.rescuing && !Leaving(h) && !Unarmed(h,s.arms) &&
@@ -2242,6 +2259,7 @@ Mode SelectMode(const Heli& h,const Sense& s) noexcept {
         return s.dist<s.aimRange && std::fabs(s.bearingOff)<kAimOff ? Mode::aim : Mode::run;
     }
     if(s.follow)return roaming ? Mode::escort : Mode::orbit;
+    if(h.sector && h.cmd.order==Order::none)return Mode::hold;
     return s.guardOrbit ? Mode::guard : Mode::hold;
 }
 
@@ -2408,6 +2426,15 @@ Control Steer(Heli& h,const Sense& s,Mode mode,Want& w) noexcept {
     const float dy=w.height-pos[1];
     const float climb=Clamp(dy*0.25f,-3.0f,3.0f);
     c.rotor=At<float>(s.v,kRotor);
+    // A transient climb used to freeze a biased hover integral outside
+    // +/-6 m (observed rotor .56, learned .86 at 400 m above station).
+    // Bound trim by current mass and lift, and unwind outside the capture band.
+    const float lift=FlightNow(s.v).lift,mass=At<float>(s.v,kLiftMass);
+    if(lift>1e-3f && mass>0.f && std::isfinite(lift+mass)) {
+        const float trim=aim::HoverRotor(lift,mass);
+        const float slack=std::fabs(dy)<6.f ? .06f : .015f;
+        h.hover=Clamp(h.hover,trim-slack,trim+slack);
+    }
     c.throttle=aim::StockThrottle(climb,h.vel[1],c.rotor,&h.hover,std::fabs(dy)<6.0f,s.dt,kRotorGains);
     c.stickF=forward;c.stickL=lateral;
     if(s.grounded)h.groundAt=s.ms;
@@ -2426,7 +2453,7 @@ Control Steer(Heli& h,const Sense& s,Mode mode,Want& w) noexcept {
         c.offYaw=Wrap(std::atan2(face[0],face[2])-s.heading);
         c.yaw=aim::StockYaw(c.offYaw,h.yawRate,faceRate,kYawDamp,kYawFeed)*static_cast<float>(h.yawSign);
     }
-    h.lastYaw=c.yaw;
+    else c.yaw=aim::StockYaw(0.f,h.yawRate,0.f,kYawDamp,kYawFeed)*static_cast<float>(h.yawSign);
 
     Put<float>(s.v,kInLateral,c.stickL);Put<float>(s.v,kInForward,c.stickF);Put<float>(s.v,kInThrottle,c.throttle);
     Put<float>(s.v,kInW,1.0f);Put<float>(s.v,kInYaw,c.yaw);
@@ -2525,10 +2552,10 @@ void FlyLog(Heli& h,const Sense& s,Mode mode,const Want& w,const Control& c,cons
     h.loggedAt=ms;
     const float speed=std::sqrt(Dot2(h.vel,h.vel)),aimedLead=Dist2(s.aim,s.lead);
     const Avoidance& a=c.avoid;
-    Log("HELI v=%p %s%s flight=%d.%d ammo=%d/%d/%d y=%.1f goal=%.1f vy=%.2f thr=%.3f hover=%.3f rotor=%.3f fwd=%.2f lat=%.2f yaw=%.2f rate=%.0fdeg/s sign=%d%s votes=%d dGoal=%.0f ground=%d target=%p dist=%.0f off=%.0fdeg miss=%.1fdeg pitch=%.0fdeg gun=%d msl=%d spd=%.1f want=%.1f dipWant=%.0fdeg cone=%.1fdeg lead=%.1f tv=%.1f los=%.0fdeg/s ahead=%.0f clear=%.0f roof=%.0f any=%.0f/%X rotorWall=%.1f/%d over=%.0f lift=%.0f%s%s",
+    Log("HELI v=%p %s%s flight=%d.%d ammo=%d/%d/%d y=%.1f goal=%.1f vy=%.2f thr=%.3f hover=%.3f rotor=%.3f fwd=%.2f lat=%.2f yaw=%.2f rate=%.0fdeg/s sign=%d dGoal=%.0f ground=%d target=%p dist=%.0f off=%.0fdeg miss=%.1fdeg pitch=%.0fdeg gun=%d msl=%d spd=%.1f want=%.1f dipWant=%.0fdeg cone=%.1fdeg lead=%.1f tv=%.1f los=%.0fdeg/s ahead=%.0f clear=%.0f roof=%.0f any=%.0f/%X rotorWall=%.1f/%d over=%.0f lift=%.0f%s%s",
         v,s.perched ? "perched " : "",kModeNames[static_cast<int>(mode)],
         s.flight.group,s.flight.wing,s.arms.ammo[0],s.arms.ammo[1],s.arms.ammo[2],pos[1],w.height,h.vel[1],c.throttle,h.hover,c.rotor,
-        c.stickF,c.stickL,c.yaw,h.yawRate*180.0f/kPi,h.yawSign,h.yawLocked ? "(locked)" : "",h.votes,w.off,s.grounded,
+        c.stickF,c.stickL,c.yaw,h.yawRate*180.0f/kPi,h.yawSign,w.off,s.grounded,
         s.engage ? h.target.obj : nullptr,s.dist,c.offYaw*180.0f/kPi,shot.miss,-s.dip*180.0f/kPi,shot.gun,shot.missile,
         speed,std::sqrt(Dot2(w.vel,w.vel)),s.dipWant*180.0f/kPi,shot.cone,aimedLead,std::sqrt(Dot2(h.tgtVel,h.tgtVel)),s.losRate*180.0f/kPi,
         a.ahead,a.clear,a.roof,a.anyRoof,a.anyFlags,a.rotor.nearest,a.rotor.walls,a.rotor.roof,h.losLift,s.hidden ? " hidden" : "",s.wallAhead ? " wall" : "");
@@ -2650,18 +2677,18 @@ bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullpt
 // lifts it (aim::HoverRotor: 0.424 for the 506's 34 / 60; the cue was missing for the 506 and stuck at 1% for the 602
 // while it took +0x1610 for 70).
 namespace {
-constexpr std::size_t kLiftPerRotor=0x1610,kLiftMass=0x161C;
+
 // ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/aircraft-re.md §2「挂载重量」) ----
-// Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) over
-// its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
-// craft that is no stock helicopter, or one without stores.
+// Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) and
+// the soldiers aboard (SeatedCrewMass) over its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
+// craft that is no stock helicopter, or an empty one.
 float HeliMass(const unsigned char* v) noexcept {
     const HeliType* const t=TypeOf(v);
-    if(!t || !(t->mass>0.0f))return 1.0f;
+    if(!t || !(t->mass>0.0f) || BodyOf(v)!=PluginBody::none)return 1.0f;
     Store st[kMostStores];
     const int n=ReadStores(const_cast<unsigned char*>(v),st,kMostStores);
-    if(n<=0 || BodyOf(v)!=PluginBody::none)return 1.0f;
-    return BurdenOver(t->mass,st,n).mass;
+    const float crewKg=SeatedCrewMass(v);
+    return n>0 || crewKg>0.0f ? BurdenOver(t->mass,st,n,crewKg).mass : 1.0f;
 }
 // Its lift per rotor speed and horizontal blend as its physics step reads them (HeliPhysicsHook weighs them for the step
 // alone: every other reader and writer of +0x1610 / +0x1630 (Tune, the assists, the cue) sees and keeps its own).
@@ -2925,6 +2952,7 @@ struct Pilot {
     aim::Hold hold;
     aim::HoverMode mode;
     float hover;                       // the rotor that holds its height (learned, StockThrottle)
+    float hoverMass;
     float prevHeading,yawRate;
     float pitchIn,rollIn;              // the attitude the controller asks this frame (PlayerAttitudeHook's pitch / roll input)
     heliwt::Tilt tilt;                 // the rotor disk's tilt (heli_wt.h: eased toward the one wanted as the nose is)
@@ -3066,7 +3094,7 @@ void __fastcall HeliPhysicsHook(unsigned char* v) {
                 Put<float>(v,kLiftPerRotor,use.lift);Put<float>(v,kBlend,use.blend);
                 weighed=true;
                 if(mass>1.0f && weighedSaid.fetch_add(1)<kWeighedSaid)
-                    Log("HELI v=%p its stores weigh it x%.3f: lift %.4f -> %.4f a rotor, blend %.5f -> %.5f",v,mass,own.lift,
+                    Log("HELI v=%p its crew and stores weigh it x%.3f: lift %.4f -> %.4f a rotor, blend %.5f -> %.5f",v,mass,own.lift,
                         use.lift,own.blend,use.blend);
             }
         }
@@ -3110,6 +3138,7 @@ Pilot* PilotOf(unsigned char* v,const float* fwd,ULONGLONG ms) noexcept {
     std::memcpy(p->aim,fwd,12);
     const float lift=FlightNow(v).lift,mass=At<float>(v,kLiftMass);   // the takeoff cue's hover speed (its stores' weight in it)
     p->hover=aim::HoverRotor(lift,mass);
+    p->hoverMass=HeliMass(v);
     p->prevHeading=std::atan2(fwd[0],fwd[2]);
     return p;
 }
@@ -3167,7 +3196,9 @@ float SeatAxis(const unsigned char* seat,std::size_t at) noexcept {
 // The mouse-aim flight's frame (see the top): the aim moved, the attitude wanted, the attitude controller, the input block.
 void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos,const float* fwd,const float* right,bool grounded,
             float clear,float dt,ULONGLONG ms) noexcept {
-    const float ly=SeatAxis(seat,kSeatLY),ry=SeatAxis(seat,kSeatRY),side=SeatAxis(seat,kSeatLX);
+    const float ly=SeatAxis(seat,kSeatLY),ry=SeatAxis(seat,kSeatRY);
+    // The stock seat negates LX to get movement along heading row 0. The model uses that same axis.
+    const float side=-SeatAxis(seat,kSeatLX);
     // W/S are cyclic pitch. Only Space and the brake key change collective/height.
     const float fore=Clamp(-ly,-1.0f,1.0f);
     const float vert=Clamp((At<float>(seat,kSeatAscend)>0.5f ? 1.0f : 0.0f)-
@@ -3177,12 +3208,16 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     if(mx!=0.0f || my!=0.0f)aim::Move(p.aim,mx,my,k);
     const heliaero::Rotorcraft& craft=AirframeOf(v);
     const float mass=HeliMass(v),maxTilt=At<float>(v,kPlayerMaxTilt);
+    const auto flight=burden::Weighed(burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)},mass);
+    if(p.hoverMass>0.0f && p.hoverMass!=mass)p.hover=Clamp(p.hover*mass/p.hoverMass,0.1f,1.0f);
+    p.hoverMass=mass;
+    const float top=heliwt::TopOf(craft,mass,p.air);
     if(grounded)p.groundAt=ms;
     const bool lifting=ms-p.groundAt<kLiftOffMs;   // the NPC's lift-off: straight up, nothing horizontal
     const bool level=grounded || lifting;   // the disk level, nothing horizontal
     // 1. The attitude wanted: the heading and the climb (the instructor), the disk's tilt (the War Thunder model).
     float pitch=0.0f;
-    aim::Want w=aim::Instructor(p.hold,p.aim,fwd,pos,p.vel,vert,side,ModelTop(v,p.air),kPlayerClimb,maxTilt,grounded,lifting,clear,fore,
+    aim::Want w=aim::Instructor(p.hold,p.aim,fwd,pos,p.vel,vert,side,top,kPlayerClimb,maxTilt,grounded,lifting,clear,fore,
                                 &pitch,p.mode.on);
     // 2. The attitude controller. The native yaw channel is a lagged heading offset, not a rate: compensate its current
     // state and the native spring conversion (aim::PlayerYawInput). The disk banks for the turn the course commands (not
@@ -3206,7 +3241,7 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     float forward=0.0f,lateral=0.0f,acc[3]={0.0f,0.0f,0.0f};
     if(!level) {
         heliwt::Accel(craft,mass,p.tilt,p.vel,fwd,right,acc,p.air);
-        heliwt::NativeStick(p.vel,acc,At<float>(v,kDamp),FlightNow(v).blend,At<float>(v,kSpeedGain),fwd,right,&forward,&lateral);
+        heliwt::NativeStick(p.vel,acc,At<float>(v,kDamp),flight.blend,At<float>(v,kSpeedGain),fwd,right,&forward,&lateral);
     }
     // The HUD's speed set: where the tilt is taking it (W / S), 0 the hover mode's brake, else (coasting) the speed it has.
     const float along=p.vel[0]*fwd[0]+p.vel[2]*fwd[2];
@@ -3245,7 +3280,7 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     }
     if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor, War Thunder model) as %s: top %.1f m/s (x%.3f stores), hover "
                      "rotor %.3f, max tilt %.0f deg; at %.0f m the air leaves it %.2f of the stock lift (hover ceiling %.0f m, "
-                     "forward flight %.0f m)",v,craft.type,ModelTop(v,p.air),mass,p.hover,maxTilt*180.0f/kPi,p.air.h,p.airLift,
+                     "forward flight %.0f m)",v,craft.type,top,mass,p.hover,maxTilt*180.0f/kPi,p.air.h,p.airLift,
                      heliaero::HoverCeiling(craft,mass),heliaero::FlightCeiling(craft,mass));
     if(Cfg().debug && ms-p.inputLogAt>=1000) {
         p.inputLogAt=ms;

@@ -622,6 +622,15 @@ int DamageStatsUiAt(float x,float y) noexcept {
     return code;
 }
 
+bool DamageStatsTab(float* rect) noexcept {
+    if(!On() || DamageStatsShown())return false;
+    AcquireSRWLockShared(&lock);
+    const bool drawn=uiCount>0;
+    if(drawn)std::memcpy(rect,uiRect,sizeof(float)*4);
+    ReleaseSRWLockShared(&lock);
+    return drawn;
+}
+
 void DamageStatsClick(int code) noexcept {
     AcquireSRWLockExclusive(&lock);
     dmgstat::Click(view,code,uiRows,uiVisible);

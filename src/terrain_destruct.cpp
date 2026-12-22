@@ -33,6 +33,7 @@
 #include "blast_effects.h"
 #include "streamworld.h"
 #include "streamworld_props.h"
+#include "edf41.h"
 #include "terrain_destruct_logic.h"
 #include "terrain_grass.h"
 #include "terrain_destruct_net.h"
@@ -737,6 +738,7 @@ void MapLoading(const wchar_t* path) {
     StreamWorldMapLoading(GameDir().c_str(),name.c_str());
     BigWorldForMap(StreamWorldStreams(),!StreamWorldPlaceLoading().empty());
     StreamWorldPropsMapLoading(GameDir().c_str(),name.c_str());
+    Edf41LeafMapLoading(name.c_str());
     navchanges::Reset();
     const std::wstring file=GameDir()+L"\\Mods\\MAP\\"+name+L".DESTRUCT";
     std::vector<unsigned char> bytes;

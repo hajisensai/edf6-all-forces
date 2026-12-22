@@ -35,6 +35,7 @@ bool DamageStatsRead(dmgstat::Book* book,bool* fresh,dmgstat::View* view,std::ui
 void DamageStatsUi(const float* rects,const int* codes,int n,int rows,int visible) noexcept;
 // mapcmd.cpp, the game thread: the page's target under (x, y) (0: none), a click on one, the page shown.
 int DamageStatsUiAt(float x,float y) noexcept;
+bool DamageStatsTab(float* rect) noexcept;   // the map's STATS tab (x0,y0,x1,y1): false with the page shown or no tab drawn
 void DamageStatsClick(int code) noexcept;
 bool DamageStatsShown() noexcept;
 // map.cpp: the wheel's notches while the page is shown (they scroll its bars, not the map's zoom); the page shown or not

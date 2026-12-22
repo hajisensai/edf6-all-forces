@@ -37,6 +37,7 @@
 #include "../view.h"
 #include "../cannon_fx.h"
 #include "edf/memory.h"
+#include "edf/step_objects.h"
 #include "edf/patch.h"
 #include <d3d11.h>
 #include "gpufx_efs_d3d.h"
@@ -100,6 +101,13 @@ float spawnDebt=0.0f;
 ULONGLONG ticked=~ULONGLONG(0);
 std::vector<SpawnRecord> recordStaging;   // this tick's records (reserved for every slot: no allocation after)
 Disturber airStaging[kMostDisturbers];
+// Body wakes are visual only. Reuse the immutable shapes across catch-up
+// steps of a presentation frame. Shock waves and particle time still run
+// on every step. No native pointers cross a frame in this cache.
+Disturber bodyWakes[kMostDisturbers];
+std::uint64_t wakePeriod=0;
+int wakeCount=0;
+float contactElapsed=0.f;
 // The blasts' shock waves (gpufx_disturb.h MakeBlast), kept while their air lives.
 constexpr int kMostBlastAir=32;
 struct BlastAir { Disturber d;bool live; };
@@ -172,6 +180,7 @@ std::vector<GpuDesc> renderDescs;
 unsigned renderDescVersion=~0u;
 std::vector<Disturber> renderAir;
 SimFrame renderSim{};
+float renderCloud[4]{};
 float renderHaze[4]{},renderHazeColor[3]{};
 heat::Prim renderHeat[heat::kMostSources]{};
 int renderHeatCount=0;
@@ -1799,7 +1808,7 @@ void SpawnModelPuffs() noexcept {
         const ModelPuffEvent& e=taken[i];
         float d=0.0f;
         if(haveEye){const float x=e.pos[0]-eye[0],y=e.pos[1]-eye[1],z=e.pos[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
-        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget)));
+        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),haveEye ? eye : nullptr));
     }
     layerParticles.fetch_add(made,std::memory_order_relaxed);
 }
@@ -1827,7 +1836,12 @@ void SpawnJetWashes(float dt) noexcept {
     AcquireSRWLockExclusive(&eventLock);
     for(int k=0;k<kMostImpacts;++k)if(impacts[k].live && now[k].live)impacts[k].debt=now[k].debt;
     ReleaseSRWLockExclusive(&eventLock);
-    made+=static_cast<unsigned>(air::SpawnContacts(*pool,jetDescs,jetRng,dt,LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget)));
+    contactElapsed=(std::min)(.1f,contactElapsed+dt);
+    if(!wakePeriod || wakePeriod!=stepobj::Period()) {
+        made+=static_cast<unsigned>(air::SpawnContacts(*pool,jetDescs,jetRng,contactElapsed,
+                                     LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget)));
+        contactElapsed=0.f;
+    }
     jetParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
@@ -2234,6 +2248,7 @@ const world::Preset* worldPresetHere=&world::kGeneric;   // game thread
 world::GroundLevel worldGround;                          // game thread: the haze's ground
 std::atomic<const world::Preset*> worldPreset{nullptr};  // GpuFxCloudCover's (null: the world off)
 std::atomic<float> worldCloudScale{1.0f};
+float publishedCloud[4]{};
 float publishedHaze[4]{},publishedHazeColor[3]{};       // under publishLock
 int WorldLive() noexcept { return worldStream ? worldStream->Clouds()+worldStream->Fog() : 0; }
 
@@ -2253,6 +2268,7 @@ void WorldTick(float dt) noexcept {
             worldPreset.store(nullptr,std::memory_order_release);
             AcquireSRWLockExclusive(&publishLock);
             for(float& h:publishedHaze)h=0.0f;
+            publishedCloud[2]=0.f;
             ReleaseSRWLockExclusive(&publishLock);
             return;
         }
@@ -2294,6 +2310,11 @@ void WorldTick(float dt) noexcept {
     // The haze waits for the map's ground (none drawn before its first sample).
     const float k=worldGround.set ? p.haze*sc.haze*0.001f : 0.0f;
     AcquireSRWLockExclusive(&publishLock);
+    const bool volume=&p==&world::PresetFor("AF_STEELTIDE") && p.cloudThick>0.f;
+    publishedCloud[0]=p.cloudBase;publishedCloud[1]=p.cloudThick;
+    publishedCloud[2]=volume ? p.cloudCover*sc.cloud : 0.f;
+    publishedCloud[3]=p.cloudFeature;
+    if(volume)sc.cloud=0.f; // the GPU draws the layer, the gameplay query keeps its density
     publishedHaze[0]=k;publishedHaze[1]=1.0f/(std::max)(p.hazeHeight,1.0f);publishedHaze[2]=worldGround.y;
     publishedHaze[3]=k>0.0f ? 8000.0f : 0.0f;
     std::memcpy(publishedHazeColor,p.hazeColor,sizeof(publishedHazeColor));
@@ -2327,7 +2348,18 @@ int GatherAir() noexcept {
         if(optAir.load(std::memory_order_relaxed))airStaging[n++]=b.d;
     }
     float eye[3];
-    if(optAir.load(std::memory_order_relaxed) && ListenerPosition(eye))n+=air::Gather(eye,now,airStaging+n,kMostDisturbers-n);
+    if(optAir.load(std::memory_order_relaxed) && ListenerPosition(eye)) {
+        const auto period=stepobj::Period();
+        if(!period || period!=wakePeriod) {
+            wakeCount=air::Gather(eye,now,bodyWakes,kMostDisturbers);
+            wakePeriod=period;
+        }
+        const int bodies=(std::min)(wakeCount,kMostDisturbers-n);
+        std::memcpy(airStaging+n,bodyWakes,sizeof(Disturber)*static_cast<std::size_t>(bodies));
+        n+=bodies;
+    } else {
+        wakePeriod=0;wakeCount=0;
+    }
     return n;
 }
 
@@ -2673,6 +2705,7 @@ void Reset() noexcept {
     lightPool.Clear();
     ReleaseSRWLockExclusive(&eventLock);
     air::Reset();
+    wakePeriod=0;wakeCount=0;contactElapsed=0.f;
     poolDropped.store(0,std::memory_order_relaxed);
     anchored=false;spawnDebt=0.0f;lastMs=0;ticked=~ULONGLONG(0);
     bench.started=false;bench.efsTried=false;for(bool& r:bench.efsReady)r=false;stressFired=0;
@@ -2813,6 +2846,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         renderSim.highWater=publishedHighWater;renderLive=publishedLive;
         std::memcpy(renderHeat,publishedHeat,sizeof(heat::Prim)*static_cast<std::size_t>(publishedHeatCount));
         renderHeatCount=publishedHeatCount;
+        std::memcpy(renderCloud,publishedCloud,sizeof(renderCloud));
         std::memcpy(renderHaze,publishedHaze,sizeof(renderHaze));std::memcpy(renderHazeColor,publishedHazeColor,sizeof(renderHazeColor));
         renderGlow.assign(publishedGlow.begin(),publishedGlow.end());
         renderGlowIds.assign(publishedGlowIds.begin(),publishedGlowIds.end());
@@ -2858,6 +2892,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         // Ours: the GPU particles (simulated in the Draw: vp.sim), culled, thinned to the fill budget and sorted there.
         vp.sim=&renderSim;
         vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.clock=renderSim.now;
+        std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
             Batch b{};b.gpu=true;
@@ -2918,7 +2953,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         Stats st{};
         bool drew=false;
         vp.profile=optProbe.load(std::memory_order_relaxed);
-        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f) && depth)
+        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f || vp.cloud[2]>0.f) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
         laser.idle=beforeLasers==renderShapes.size() && depth.Get()!=nullptr;

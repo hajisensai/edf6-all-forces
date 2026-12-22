@@ -70,6 +70,10 @@ public:
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
 
+    // The design space keeps its proportions, centred in the viewport (ui_fit.h Fit), from the next Begin; off (the
+    // default): stretched over it as the stock UI is.
+    void SetFit(bool on) noexcept;
+
     enum class Begun { ok, skip, broken };
     // The private pipeline on `context` (an immediate context; its device's resources made once), drawing into the
     // bound colour target within `viewport`. ok: drawing until End. skip: nothing changed this frame (no colour target
@@ -104,6 +108,7 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    bool fit_=false;
 };
 
 }  // namespace crew::uigpu

@@ -47,6 +47,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "plugin_body.h"
+#include "jet.h"
 #include "heli.h"
 #include "sound.h"
 #include "subcarrier.h"
@@ -744,7 +745,9 @@ void Step(unsigned char* v) noexcept {
         EngineStep(v,*s,frames/60.0f);
         TurretStep(v,*s);
     }
-    GunStep(v,*s,frames);
+    // A Primer's 506 holders are not guns. Its fuel counter drops under
+    // wing power; treating that as ammunition made a machine-gun loop.
+    if(!IsPrimerVehicle(v))GunStep(v,*s,frames);
 }
 }  // namespace
 

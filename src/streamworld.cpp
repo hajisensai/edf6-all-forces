@@ -88,9 +88,8 @@ constexpr std::size_t kHavokGlobal=0x20B2958,kHolder=0x68;
 constexpr std::size_t kWriteIface=0x18,kWorldIface=0x20,kWriteVtbl=0x18BC740,kWorldVtbl=0x18BC9C0,kHolderSpan=0x580;
 constexpr std::size_t kBodies=0x38,kBodyCount=0x40,kBodySize=0xB0,kBodyPos=0x30,kBodyId=0x50,kBodyFlags=0x54,kBodyShape=0x78;
 constexpr std::uint32_t kMostBodies=1u<<20;
-constexpr unsigned kSetPosition=0x11B1A00,kBodyActive=0x17E720,kRebuildBody=0xE4F1D0,kUpdateRegion=0xE3C530;
+constexpr unsigned kSetPosition=0x11B1A00,kRebuildBody=0xE4F1D0,kUpdateRegion=0xE3C530;
 const unsigned char kSetPositionSig[]={0x40,0x55,0x48,0x83,0xEC,0x70,0x48,0x8D,0x6C,0x24,0x40,0x48,0x83,0xE5,0xE0,0x48};
-const unsigned char kBodyActiveSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9,0x48,0x8B,0x48,0x58};
 const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
 const unsigned char kUpdateRegionSig[]={0x48,0x8B,0xC4,0x48,0x81,0xEC,0x08,0x01,0x00,0x00};
 // The game's Body (the Preload_Fmex's havok_Body list's entries, +0x80 a shared_ptr<Body>): +0xF0 its Havok id, +0x100
@@ -130,7 +129,6 @@ const unsigned char kVbBuildSig[]={0x40,0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55}
 const unsigned char kWrapperFreeSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x83,0x79,0x18,0x00,0x48,0x8B,0xD9,0x74,0x1A,0x48,0x8B,0x01};
 const unsigned char kUmbraPlaceSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
 using SetPositionFn=void(__fastcall*)(void*,const float*);
-using BodyActiveFn=bool(__fastcall*)(void*);
 using RebuildFn=void(__fastcall*)(void*,std::uint32_t,int);
 using UpdateRegionFn=void(__fastcall*)(void*,int,int,int,int);
 using VbBuildFn=void(__fastcall*)(void*,void*,int,int,const void*);
@@ -443,11 +441,15 @@ FmexBodies BodiesOf(unsigned char* fmex) noexcept {
 }
 // The body's Havok id when it is in world 0 now (SetPosition writes through its own holder).
 bool BodyLive(unsigned char* body,const unsigned char* h,std::uint32_t* id) noexcept {
+    if(!body || !Readable(body,kGameBodyOwner+8))return false;
     const auto owner=At<unsigned char*>(body,kGameBodyOwner);
     if(!owner || !Readable(owner+kOwnerHolder,8) || At<const unsigned char*>(owner,kOwnerHolder)!=h)return false;
-    if(!reinterpret_cast<BodyActiveFn>(image+kBodyActive)(body))return false;
+    // RETRY keeps the Fmex but clears the pending-add table (+138).
+    // 17E720 falls through to that table when the body has left the world.
+    // Only accept the live case (DAC150), including the generation and in-world byte.
     *id=At<std::uint32_t>(body,kGameBodyId);
-    return HkBody(h,*id)!=nullptr;
+    const auto hk=HkBody(h,*id);
+    return hk && At<std::uint32_t>(hk,kBodyId)==*id && hk[0x88]!=0;
 }
 // One Havok body for a refusal line: its id, place, shape (vtable RVA) and broadphase box (hkAabb16 at +0x40, grid units).
 void LogHkBody(const char* what,int slot,const unsigned char* hk,const float* park) noexcept {
@@ -764,11 +766,19 @@ void Park(int slot) noexcept {
     if(!s)return;
     unsigned char* const h=Holder();
     std::uint32_t id=0;
-    if(h && BodyLive(b.body,h,&id) && id==b.bodyId) {
-        Flush();
-        std::fill(b.storage,b.storage+static_cast<std::size_t>(sw::kSamples)*sw::kSamples,s->flatQ);
+    const bool attached=h && BodyLive(b.body,h,&id) && id==b.bodyId;
+    // RETRY detaches the body but retains the map's height field. Restore
+    // its samples before the spawn ray can hit a parked block's old hills.
+    // FmexGone invalidates the block under this same lock.
+    const auto geom=Readable(b.shape,0xC0) ? At<unsigned char*>(b.shape,kShapeGeom) : nullptr;
+    constexpr int count=sw::kSamples*sw::kSamples;
+    if(geom && Readable(geom,0x50) && At<const void*>(geom,0)==image+kFieldGeomVtbl &&
+       At<int>(geom,kGeomStorageSize)==count && At<std::uint16_t*>(geom,kGeomStorage)==b.storage &&
+       Readable(b.storage,count*sizeof(*b.storage),true)) {
+        if(attached)Flush();
+        std::fill(b.storage,b.storage+count,s->flatQ);
         reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(b.shape,0,0,sw::kCells,sw::kCells);
-        MoveBody(b.body,h,id,s->slots[static_cast<std::size_t>(slot)].park);
+        if(attached)MoveBody(b.body,h,id,s->slots[static_cast<std::size_t>(slot)].park);
     }
     for(Leaf& l:b.leaves) {
         std::memcpy(l.chunk+kChunkBox,l.box0,sizeof l.box0);
@@ -2273,6 +2283,16 @@ bool Lay() noexcept {
         }
         return false;
     }
+    // A made body may still be in the pending-add table: it enters the world a physics step later. BodyLive takes only
+    // the live case, so the whole pool (30 or 100 blocks) is waited for; past the wait Resolve refuses, naming the block.
+    if(GameMs()-waitingSince<=kLayWaitMs) {
+        const auto h=Holder();
+        for(int k=0;k<poolCount;++k) {
+            const auto found=BodiesOf(poolFmex[k]);
+            std::uint32_t id=0;
+            if(!h || (found.bodies.size()==1 && !BodyLive(found.bodies[0],h,&id)))return false;
+        }
+    }
     for(int k=0;k<poolCount;++k) {
         blocks[k].fmex=poolFmex[k];
         const char* why="";
@@ -3300,7 +3320,7 @@ StreamArea StreamWorldPlayArea(PlayArea* out) noexcept {
 }
 
 bool InstallStreamWorld() noexcept {
-    const bool sigs=Matches(kSetPosition,kSetPositionSig,sizeof kSetPositionSig) && Matches(kBodyActive,kBodyActiveSig,sizeof kBodyActiveSig) &&
+    const bool sigs=Matches(kSetPosition,kSetPositionSig,sizeof kSetPositionSig) &&
                     Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) && Matches(kUpdateRegion,kUpdateRegionSig,sizeof kUpdateRegionSig) &&
                     Matches(kVbBuild,kVbBuildSig,sizeof kVbBuildSig) && Matches(kWrapperFree,kWrapperFreeSig,sizeof kWrapperFreeSig) &&
                     Matches(kUmbraPlace,kUmbraPlaceSig,sizeof kUmbraPlaceSig) && Matches(kStructuredBuild,kStructuredBuildSig,sizeof kStructuredBuildSig) &&

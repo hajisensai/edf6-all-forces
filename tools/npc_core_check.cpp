@@ -53,6 +53,8 @@ bool AnnounceNpcDismount(unsigned char*) noexcept { return true; }
 #ifndef NPC_CORE_EXTERNAL_COMMAND_NETWORK
 NpcCommandExecutor configuredExecutor=nullptr;
 void ConfigureNpcCommandNetwork(NpcCommandExecutor execute) noexcept {configuredExecutor=execute;}
+std::uint32_t hostSquadNumber=0;   // command_net.cpp: the host's number for a squad (a client)
+std::uint32_t ReadMapCommandSquadNumber(const ObjRef&) noexcept { return hostSquadNumber; }
 bool ReadMapCommandGoal(const ObjRef&,std::uint8_t*,bool*,float*) noexcept { return false; }   // command_net.cpp: no host's goal
 #endif
 #ifndef NPC_CORE_EXTERNAL_COMMAND_IDENTITY
@@ -806,9 +808,31 @@ int main() {
         CommandUnit units[2]{};SquadRow rows[2]{};
         Expect(SquadCommandUnits(units,2)==1 && units[0].v==human && SquadRows(rows,2)==1 && rows[0].identity.ctrl==ctrl,
             "read-only remote snapshot publishes actual native squad identity without local Think");
+#ifndef NPC_CORE_EXTERNAL_COMMAND_NETWORK
+        Expect(!units[0].squadNumber && !rows[0].number,"a client numbers no squad of its own before the host's number is here");
+        hostSquadNumber=12;
+        Expect(SquadCommandUnits(units,2)==1 && units[0].squadNumber==12 && SquadRows(rows,2)==1 && rows[0].number==12,
+            "a client's map and roster show the host's squad number");
+        hostSquadNumber=0;
+#endif
         Expect(!FindSquad(human) && follows==previousFollows && At<float>(human,kMoveX)==0.37f && human[kTrigger]==1,
             "remote listing never creates local AI state or changes move/fire/follow intents");
         ResetNpcAi();Expect(remoteSquadCount==0,"mission reset drops the replica selection snapshot");
+    }
+    // This machine's own squads are numbered as they are first seen, and a number stays with its squad through its
+    // leader's death.
+    {
+        Reset();Put<void*>(human,kLeader,nullptr);
+        CommandUnit units[2]{};SquadRow rows[2]{};
+        auto* first=SeeSquad(human,human,0,npc::Control::free,now);
+        Expect(first && first->number==1 && SquadCommandUnits(units,2)==1 && units[0].squadNumber==1 &&
+            SquadRows(rows,2)==1 && rows[0].number==1,"the mission's first squad is number 1 on the map and the roster");
+        auto* second=SeeSquad(other,other,0,npc::Control::free,now);
+        Expect(second && second->number==2,"the next squad seen gets the next number");
+        first=FindSquad(human);Retop(*first,ObjRef::Of(dead));
+        Expect(FindSquad(dead)==first && first->number==1,"a squad keeps its number under its new leader");
+        Retop(*first,ObjRef{});ResetNpcAi();
+        Expect(SeeSquad(human,human,0,npc::Control::free,now)->number==1,"a new mission counts from 1 again");
     }
     // Commands use physical ownership and one consistent visible/dispatch freshness window.
     {

@@ -43,8 +43,6 @@
 #include "jet.h"
 #include "launchers.h"
 #include "map.h"
-#include "mushroom_enemy.h"
-#include "mushroom_spores.h"
 #include "missile.h"
 #include "netprobe.h"
 #include "patches.h"
@@ -78,6 +76,8 @@
 #include "nan_watch.h"
 #include "cling_hit.h"
 #include "sync_load_probe.h"
+#include "fixed_wing.h"
+#include "physical_recoil.h"
 #include "loadtime.h"
 #include "frame_rate.h"
 #include "gravity.h"
@@ -134,6 +134,7 @@
 #include "enemy_control_pvp_native.h"
 #include "pvp_controlled_spawn.h"
 #include "scope_spread.h"
+#include "soldier_mass.h"
 #include "blast_wave.h"
 #include "blast_effects.h"
 #include "blast_present.h"
@@ -203,7 +204,6 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSazabi,"sazabi",nullptr) \
     M(kDreadnought,"dreadnought",nullptr) \
     M(kRam,"ram",nullptr) \
-    M(kMushroomDistrict,"mushroom district",nullptr) \
     M(kGravity,"gravity",nullptr) \
     M(kFloatGuns,"float guns",nullptr) \
     M(kDrill,"drill",nullptr) \
@@ -277,6 +277,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSupportUnitOnAllies,"support unit on allies",kLoadOnly) \
     M(kRouteGuide,"route guide",kLoadOnly) \
     M(kGuidance,"guidance",kLoadOnly) \
+    M(kSoldierMass,"soldier mass","the stock mass of each human's body by the body's id, written when the game makes the body: never another's") \
     M(kStores,"stores",kLoadOnly) \
     M(kEdf41Bike,"edf41 bike",kLoadOnly) \
     M(kVulcanRotor,"vulcan rotor",nullptr) \
@@ -331,6 +332,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kCrew,"crew",nullptr) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
+    M(kFixedWing,"fixed wing",kLoadOnly) \
+    M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
     M(kLoadTime,"load time","the launch's load count and the load in progress: a load spans the mission start's reset (loadtime.h)") \
     M(kBarrelRecoil,"barrel recoil",nullptr) \
     M(kCommander,"commander",nullptr) \
@@ -546,6 +549,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kSupportUnitOnAllies,&Install<&InstallSupportUnitOnAllies>},   // support units stick to allies (ini SupportUnitOnAllies, live)
     {IP::kFeatures,Id::kRouteGuide,&Install<&InstallRouteGuide>},  // the stock route guide strip along the navmesh route's corners
     {IP::kFeatures,Id::kGuidance,&Install<&InstallGuidance>},      // the stock homing rounds by proportional navigation
+    {IP::kFeatures,Id::kSoldierMass,&Install<&InstallSoldierMass>},   // a soldier's collision mass with its weapons: before any soldier is made (its body, each weapon loaded)
     {IP::kFeatures,Id::kStores,&Install<&InstallStores>},          // before any mission builds a jet: the 506 builds a weapon for every holder, the others their extras
     {IP::kFeatures,Id::kEdf41Bike,[](const LoadContext&) noexcept {Log("EDF41 original sidecar hooks=%d",InstallEdf41Bike());}},
     {IP::kFeatures,Id::kVulcanRotor,[](const LoadContext&) noexcept {Log("M163 visual rotor=%d",InstallVulcanRotor());}},
@@ -554,7 +558,6 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kAmmoBallistics,&Install<&InstallAmmoBallistics>},   // ammo types, penetration, spall and 'AMFZ' fuze sync (ammo_ballistics.cpp)
     {IP::kFeatures,Id::kPumpReload,&Install<&InstallPumpReload>},           // pump-action shotgun shell-by-shell reload (pump_reload.cpp)
     {IP::kFeatures,Id::kPvp,[](const LoadContext&) noexcept {Log("PVP native hooks=%d",InstallPvp());}},
-    {IP::kFeatures,Id::kMushroomDistrict,&Install<&mushroom::InstallEnemy>},
     {IP::kFeatures,Id::kRoomPvp,&Install<&InstallRoomPvp>},        // the room's start held until every member acknowledged the PvP lock (room_pvp.cpp)
     {IP::kFeatures,Id::kLockon,&Install<&InstallLockon>},          // every lock-on weapon's search order: the player's nearest the view first
     {IP::kFeatures,Id::kSeatSwitch,&Install<&InstallSeatSwitch>},  // the player moving between seats (the stock board button's steps, checked)
@@ -599,6 +602,10 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kBlastWave,&Install<&InstallBlastWave>},   // after sidecar's and damagestats' redirects: chains 0x542FD4 / 0x54301D / 0x23250E / 0x24097A (blast_wave.cpp)
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
+    // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the
+    // stock recoil, store routing and coax motion hooks (the recoil asks fixedwing::Wing)
+    {IP::kLast,Id::kFixedWing,&Install<&fixedwing::Install>},
+    {IP::kLast,Id::kPhysicalRecoil,&Install<&kick::Install>},
 };
 
 // The mission's start: every module's tables of the last mission dropped, before this mission's preloads.
@@ -685,7 +692,6 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kMissiles,&Call<&ResetMissiles>},
     {RP::kMissionState,Id::kDrill,&Call<&ResetDrills>},
     {RP::kMissionState,Id::kRam,&Call<&ResetVehicleRams>},
-    {RP::kMissionState,Id::kMushroomDistrict,&Call<&mushroom::ResetSpores>},
     {RP::kMissionState,Id::kGravity,&Call<&gravity::Reset>},
     {RP::kMissionState,Id::kGravityNet,&Call<&gravity::net::Reset>},
     {RP::kMissionState,Id::kGravityGun,&Call<&ResetGravityGun>},
@@ -756,7 +762,6 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kSupportPoints,PROFILE_WRAPPED(Call,SupportPointsTick)},   // the map's support pt from the team score (support_points.cpp)
     {TP::kAfterHudPublish,Id::kSupportWarnings,PROFILE_WRAPPED(Call,SupportWarningTick)},   // the supports' warnings on the ground (support_warning.cpp)
     {TP::kAfterHudPublish,Id::kInsectEffects,PROFILE_WRAPPED(Call,insects::Tick)},
-    {TP::kAfterHudPublish,Id::kMushroomDistrict,PROFILE_WRAPPED(Call,mushroom::TickSpores)},
     {TP::kAfterHudPublish,Id::kGravity,PROFILE_WRAPPED(Call,GravityTick)},         // what is thrown: its impacts and contacts (gravity.cpp)
     // The listener (once a frame: a vehicle's input may have placed it already), then the explosions heard from it: on
     // foot with no vehicle about too (blastsound.cpp).

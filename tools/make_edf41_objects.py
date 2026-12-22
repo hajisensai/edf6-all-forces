@@ -308,8 +308,8 @@ HECTOR_PLASMA_COLOR: tuple[float, float, float, float] = (0.8, 0.2, 3.0, 1.0)
 # for the clip's end, 0x227D75) and then its charge state 0x227DD0 waits 5.0 s (0x227E2E) = 360 frames; 401 launcher: `open`
 # (120 frames, 0x229B00) and it fires. The gatlings and 301's launcher fire at once (their first state is the firing one,
 # 0x2265A0 / 0x228F70 / 0x2270E0: those waits, 10 / 10 / 4 s, are how long they fire). EDF6's battery charges for
-# charge.time frames (+0x140 -> +0x2E8, counted down to the first shot, 0x6D5474..0x6D556A) and plays the class's charge
-# sound meanwhile (no effect: HECTOR_FX).
+# charge.time frames (+0x140 -> +0x2E8, counted down to the first shot, 0x6D5474..0x6D556A) and plays no sound or
+# effect of its own meanwhile (HECTOR_SE, HECTOR_FX).
 HECTOR_CHARGE: dict[str, float] = {'Hector301_Cannon': 180.0, 'Hector401_Cannon': 360.0, 'Hector401_Launcher': 120.0}
 
 # The weapons' look when they charge and fire, drawn by the plugin (src/edf41ai.cpp Effects), not by the battery: the battery's
@@ -328,6 +328,36 @@ HECTOR_FX: dict[str, tuple[int, float]] = {
     'Hector301_Launcher': (2, 0.0), 'Hector401_Launcher': (2, 0.0),
     'Hector301_Gatling': (3, 0.0), 'Hector401_Gatling': (3, 0.0),
     'Hector401_Shield': (0, 0.0),
+}
+
+# The weapons' sounds, 4.1's SEPRESET names as EDF41.exe's weapon constructors give them (301 cannon 0x225882 / 0x22589C, gatling
+# 0x2260A5, launcher 0x226B4B; 401 cannon 0x2277C0 / 0x2277DD, gatling 0x22869B / 0x2286B8, launcher 0x22964B), every cue in the
+# Hector's bank (tikyuu4_en_Hector.acb, HECTOR_COMMON's game_sound):
+#   fire    played with each shot (301 / 401 cannon 0x225C7E, 0x227EAA, 301 launcher 0x227291; 401's launcher fires at 0x229C70 with the
+#           same code but for the sound: its constructor loads the same preset and nothing plays it, a slip of 4.1's that the port
+#           does not copy); the gatlings' is an unbounded cue, started when the weapon starts
+#           firing and stopped when it ends (0x2265A0, 0x228F70): `loops`
+#   charge  the cannons', once as their charge state begins (0x2259EE, 0x227DE1)
+#   spin    the 401 gatling's drive, an unbounded cue: silent until its barrels are spun up by its first attack, then for good
+#           (0x228CC9..0x228DB4)
+# EDF6's SEPRESET has no entry for these cues, so no fire.se / charge.se can name them: src/edf41ai.cpp puts 4.1's entry
+# (edf41_se) into the battery's own fire sound and plays the other two itself (edf41_hector se).
+@dataclass(frozen=True)
+class HectorSound:
+    fire: str = ''
+    loops: bool = False
+    charge: str = ''
+    spin: str = ''
+
+
+HECTOR_SE: dict[str, HectorSound] = {
+    'Hector301_Cannon': HectorSound('ヘクトルキャノン発射', charge='ヘクトルキャノンチャージ'),
+    'Hector401_Cannon': HectorSound('ヘクトルカノン発射', charge='ヘクトルキャノンチャージ'),
+    'Hector301_Launcher': HectorSound('ヘクトルビーム発射'),
+    'Hector401_Launcher': HectorSound('ヘクトルビーム発射'),
+    'Hector301_Gatling': HectorSound('ヘクトルマシンガン', loops=True),
+    'Hector401_Gatling': HectorSound('ヘクトルガトリング発射', loops=True, spin='ヘクトルガトリング駆動'),
+    'Hector401_Shield': HectorSound(),
 }
 
 # The Hector variants 4.1's missions name (root SGO -> (generation, left arm, right arm, missions)). The letters are
@@ -375,6 +405,16 @@ HECTOR_COMMON: tuple[tuple[str, object], ...] = (
       'RagDollProxys.thigh_l', 'RagDollProxys.thigh_r', 'RagDollProxys.shin_l1', 'RagDollProxys.shin_r1']),
     ('BerserkerSettings/NoSeparationBodies', ['RagDollProxys.head_2', 'RagDollProxys.head_3']),
     ('BerserkerSettings/DamageReactionAdjust/min', 0.05),
+    # no blood and no tint (test site report #47: green blood and explosions): the template is a giant android, whose hits
+    # and death spray green blood (0x33EE40; 0x33F4A0 / 0x33FA40, 10 times the size) and whose explosion is blue. 4.1's
+    # Hector is a robot: a hit moves it and plays a sound (EDF41.exe 0x221230), its death is small explosions and a big one
+    # at three times the death scale, in no colour (0x222ACD..0x222CB9). A Hector has no fracture model, so whether a hit is
+    # `spark` or `blood` is left unset by the caller (0x317458): both are 0.
+    ('BerserkerSettings/DamageEffectScale', 0.0),
+    ('BerserkerSettings/DamageBloodColor', [0.0, 0.0, 0.0, 0.0]),
+    ('BerserkerSettings/DeadBloodScale', 0.0),
+    ('BerserkerSettings/DeadBloodColor', [0.0, 0.0, 0.0, 0.0]),
+    ('BerserkerSettings/DeadExplosionColor', [1.0, 1.0, 1.0]),
     # no explosion knocks it down: 4.1's Hector has no down / get-up (its CAS states, EDF41.exe 0x21E9A4: sleep, wakeup,
     # stand, walk_*, turn_*, head, open). The class knocks down on an explosion whose damage / the SGO durability (not
     # level-scaled, +0x182C = +0x2EC) passes this (0x33F068..0x33F0EE), lets the DownRagdollBodies fall, and at the get-up
@@ -1205,8 +1245,8 @@ PATCHES.update(DLC_INSECT_PATCHES)
 # Not: game_object_camera_setting (4.1's one camera pair, EDF6 reads a list of four, EDF+0x54DDF0), soldier_config
 # (4.1's second number is 0 / 1, EDF6's 0.35 in every stock soldier: not known to mean the same), soldier_weapon_grab_
 # adjust (EDF6 only: re-expressed for 4.1's hand instead, weapon_grip_adjust), human_climb_settings (4.1 has none;
-# EDF6's is then dropped, as 4.1's CAS cannot play a climb: drop_climb), human_character_control_mass, the grip offsets (EDF6 only), appeal_animation (EDF6's folder of emotes exists; 4.1's
-# names OBJECT/ARMYSOLDIER/APPEAL/*.CANM, which EDF6 lacks).
+# EDF6's is then dropped, as 4.1's CAS cannot play a climb: drop_climb), human_character_control_mass, the grip offsets
+# (EDF6 only). appeal_animation and the talk file's gestures go together: soldier_gestures.
 FRIEND_KEYS = ('ragdoll', 'ragdoll_contact', 'soldier_color', 'soldier_spotlight', 'game_object_talk_setting',
                'human_voice', 'human_se_table', 'game_object_durability', 'soldier_load_weapon', 'soldier_weapon_slot',
                'heavy_booster_setting', 'pale_wing_streamer_setting', 'human_direction_adjust')
@@ -1654,6 +1694,75 @@ def friend_weapon_contract(games: 'Games', files: dict[str, bytes], rel: str) ->
         raise ValueError(f'{rel}: migrated HOLD states missing from its actual CAS: {sorted(new_missing - old_missing)}')
 
 
+# --- The gestures a soldier plays while it talks (feedback 2026-10-19 「NPC有的会立正」 left this one open). A talk row
+# (game_object_talk_setting's SGO: {line: [who, .., .., .., [[cue, gesture, ...], ...]]}) names a gesture, and so do the
+# mission scripts' AppealAnimation calls (message 0x1000001B -> 0x59A880). EDF6 plays it at 0x577180: a state of the CAS
+# player `appeal` when there is one (0x11664F0), else the file <appeal_animation[1]><gesture>.canm (0x578850), whose
+# bone rotations replace the soldier's own; a file that is not there ends the gesture at once (0x5A7900). EDF6's files are
+# made for its own skeletons: 4.1's shares the bone names, but its body bones' bind frames are turned 90..120 degrees
+# from EDF6's, so a 4.1 soldier playing EDF6's npc_ap029_merge (joining the player) folds up; and 4.1's scripts name
+# 4.1's gestures (ap001 ..), which EDF6's folder has on EDF6's skeleton or not at all. So a 4.1 soldier keeps 4.1's
+# appeal_animation and folder, and reads a copy of EDF6's talk file (the voice lines are EDF6's, whose cues its banks
+# hold) that names, line by line, the gestures 4.1's talk file has there.
+TALK_ENTRIES, TALK_GESTURE = 4, 1   # a talk row's list of entries; an entry's gesture
+APPEAL_PLAYER = 'appeal'
+
+
+def talk_entries(row: object) -> list:
+    """The entries of a talk row (sgo.load form), [] for a member that is not a row."""
+    return row[TALK_ENTRIES] if isinstance(row, list) and len(row) > TALK_ENTRIES and isinstance(row[TALK_ENTRIES], list) else []
+
+
+def talk_with_gestures(talk6: bytes, talk41: dict) -> bytes:
+    """EDF6's talk file with every entry's gesture replaced by the one 4.1's row of the same line gives: its entries in
+    turn (the two games count different numbers of takes), none ('') on a line 4.1 has no row or no entry for."""
+    doc = dsgo.parse(talk6)
+    for i, line in doc.root.names.items():
+        row = doc.root.items[i]
+        if not isinstance(row, dsgo.Node) or len(row.items) <= TALK_ENTRIES or not isinstance(row.items[TALK_ENTRIES], dsgo.Node):
+            continue
+        own = [e[TALK_GESTURE] or '' for e in talk_entries(talk41.get(line))]
+        for n, entry in enumerate(row.items[TALK_ENTRIES].items):
+            if not isinstance(entry, dsgo.Node) or not isinstance(entry.items[TALK_GESTURE], str):
+                raise ValueError(f'talk line {line!r}: entry {n} names no gesture')
+            entry.items[TALK_GESTURE] = own[n % len(own)] if own else ''
+    return dsgo.compact(doc)
+
+
+def talk_rel(path: str) -> str:
+    """app:/sound/ranger_talk.sgo -> OBJECT/EDF41/RANGER_TALK.SGO, the Mods path of the 4.1 soldiers' copy."""
+    return f'OBJECT/{edf41friends.LOOK_FOLDER}/{rel_of(path).rsplit("/", 1)[-1]}'
+
+
+def script_gestures(games: 'Games') -> set[str]:
+    """Every name like a 4.1 gesture's (ap001, ap016b) in a 4.1 mission script, lower case."""
+    return {m.group(1).decode('utf-16le').lower() for s in mission_scripts(games, False)
+            for m in re.finditer(rb'((?:[aA]\x00[pP]\x00)(?:[0-9]\x00){3}(?:[a-zA-Z]\x00)?)\x00\x00', s)}
+
+
+def soldier_gestures(games: 'Games', files: dict[str, bytes], rel: str) -> None:
+    """Give the 4.1 soldier `rel` (a DSGO in `files`) 4.1's gestures (above): its appeal_animation, its talk file and the
+    CANMs of its folder that file or a 4.1 script names. A name 4.1 has nowhere (the fencers' ap010b) stays one: the
+    line is spoken without a gesture, as in 4.1."""
+    source = sgo.read(convert(games, rel))[1]
+    folder = source['appeal_animation'][1]
+    talk41 = sgo.load(data=games.read4(rel_of(source['game_object_talk_setting'][0])))
+    talk = talk_rel(source['game_object_talk_setting'][0])
+    files[talk] = talk_with_gestures(games.read6(rel_of(source['game_object_talk_setting'][0])), talk41)
+    doc = dsgo.parse(files[rel])
+    doc.root.set('appeal_animation', dsgo_value(source['appeal_animation']))
+    doc.root.get('game_object_talk_setting').items[0] = 'app:/' + talk.lower()
+    files[rel] = dsgo.compact(doc)
+    cas = files_reader(games, files)(sgo.load(data=files[rel])['animation_model'][1])
+    states = {s.lower() for s in cas_graft.states(cas).get(APPEAL_PLAYER, set())}
+    prefix = rel_of(folder).rstrip('/') + '/'
+    said = {e[TALK_GESTURE].lower() for row in sgo.load(data=files[talk]).values() for e in talk_entries(row) if e[TALK_GESTURE]}
+    for name in sorted((said | script_gestures(games)) - states):
+        clip = f'{prefix}{name.upper()}.CANM'
+        if games.has4(clip):
+            files[clip] = convert(games, clip)
+
+
 def friend_look(games: 'Games', root: str) -> dict[str, bytes]:
     """The files of 4.1's soldier `root` (AIARMYSOLDIER_AF.SGO) as it ships: its SGO at look_rel (FRIEND_LOOKS, above)
     and the files of its closure EDF6 lacks (model, CAS with FRIEND_CAS's grafts, ragdoll) at their story paths.
@@ -1699,6 +1808,7 @@ def friend_look(games: 'Games', root: str) -> dict[str, bytes]:
     out[dst] = dsgo.compact(dsgo.Document(root_node, doc.pool))
     drop_climb(games, out, dst)
     friend_weapon_contract(games, out, dst)
+    soldier_gestures(games, out, dst)
     members = sgo.load(data=out[dst])
     friend_names(games, out, dst, members, mab)
     check_class_keys(games.stock_by_class(), dst, out[dst])
@@ -2185,7 +2295,7 @@ def convert(games: Games, rel: str) -> bytes:
         return retarget(rel, legacy_sgo.convert(data), games.moved)
     if ext == '.CAS' and rel in FRIEND_CAS:   # every object naming it ships the same bytes (build's clash check)
         return friend_cas(games, rel, legacy_assets.convert(rel, data))
-    if ext in ('.RAB', '.MRAB', '.CAS'):
+    if ext in ('.RAB', '.MRAB', '.CAS', '.CANM'):
         return legacy_assets.convert(rel, data)
     if ext == '.SHKT':
         return data
@@ -3587,7 +3697,8 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
     """gun_control's entries made to fire what 4.1's arms hold, and the AI's gun range their longest: each entry
     gets the bullet of its HectorWeapon, fire.count / interval / accuracy, and 4.1's time to the first shot as its
     charge (HECTOR_CHARGE; one frame for the weapons that fire at once). No battery effect (no effect_arc, no
-    charge / fire effect; the charge sound only on a cannon): the plugin draws 4.1's look (HECTOR_FX) at the muzzle,
+    charge / fire effect) and no sound of the template's: the plugin gives it 4.1's look (HECTOR_FX) at the muzzle and 4.1's
+    sounds (HECTOR_SE),
     `muzzles` (each gun's locator z on its arm bone).
     The weapon SGOs (in `files`: the closure holds them until prune) are checked against the table and give
     hector_weapon_range and bullet_custom_param. Damage is scaled to this object's HP / 4.1's HP. Node V11 in
@@ -3600,6 +3711,7 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
     reach = 0.0
     ranges: list[float] = []
     fx: list[list[float]] = []
+    sounds: list[HectorSound] = []
     for gun, arm, entry, z in zip(a.guns, arms, entries, muzzles, strict=True):
         w = gun.fire
         if rel_of(arm[3]) != 'OBJECT/' + w.sgo:
@@ -3615,9 +3727,10 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         kind, glow = HECTOR_FX[w.cls]
         remove_key(battery, 'effect_arc')
         remove_key(battery.get('charge'), 'effect')
-        if kind != 1:
-            remove_key(battery.get('charge'), 'se')     # 4.1's launcher opens and its gatling spins up silently
+        remove_key(battery.get('charge'), 'se')         # the template's beam sounds; the plugin plays 4.1's
+        remove_key(battery.get('fire'), 'se')
         remove_key(battery.get('fire'), 'effect')
+        sounds.append(HECTOR_SE[w.cls])
         if kind:
             flash = weapon['muzzle_flash_param']
             if weapon.get('muzzle_flash_class') != 'MuzzleFlash01' or len(flash) < 9 or len(flash[8]) != 4:
@@ -3635,14 +3748,22 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         reach = max(reach, weapon_range)
     set_path(out, 'AiSettings/gun_attack/range', reach)
     # What Berserker's keys cannot say, for the plugin (src/edf41ai.cpp reads this key through the game's SGO accessors;
-    # the class never looks it up): each arm's own range (4.1 starts only the arms that reach the target), whether the
+    # the class never looks it up): each arm's sounds ([fire, loops, charge, spin], HECTOR_SE; '' none), its own
+    # range (4.1 starts only the arms that reach the target), whether the
     # two arms hold the same weapon class (4.1 then always fires both), 4.1's hector_ai_setting (back-off cycle), and each
     # arm's charge and fire look (HECTOR_FX).
     ai = [num(x) for x in mine['hector_ai_setting']]
     if len(ai) != 7:
         raise ValueError(f'hector_ai_setting has {len(ai)} numbers, not 7')
     out.set('edf41_hector', dsgo_value({'ranges': ranges, 'same_weapon': float(a.guns[0].fire.cls == a.guns[1].fire.cls),
-                                        'ai': ai, 'fx': fx}))
+                                        'ai': ai, 'fx': fx,
+                                        'se': [[s.fire, float(s.loops), s.charge, s.spin] for s in sounds]}))
+    played = sorted({n for s in sounds for n in (s.fire, s.charge, s.spin) if n})
+    if played:
+        table = [e for e in se41_table(games, tuple(played)) if e[0] in played]
+        if [e[0] for e in table] != played:
+            raise ValueError(f'4.1 SEPRESET: {[e[0] for e in table]}, not {played}')
+        out.set('edf41_se', dsgo_value(table))
 
 
 # The 4.1 Hector's weapons as the objects 4.1 makes of them (EDF41.exe, H; docs/edf41-hector-shield-re.md,
@@ -4182,6 +4303,7 @@ def build(edf41: str, edf6: str, only: tuple[str, ...] = ()) -> tuple[dict, dict
                 if str(sgo.load(data=out[rel]).get('xgs_scene_object_class')) in FRIEND_OVERRIDE:
                     root_soldier_grip(games, out, rel, filled)   # the Omega team: 4.1's soldiers kept whole
                     drop_climb(games, out, rel)
+                    soldier_gestures(games, out, rel)
                 check_class_keys(stock, rel, out[rel])
                 check_model_mab(stock, rel, out[rel])
                 check_fracture(sgo.load(data=out[rel]), out, rel)

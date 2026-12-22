@@ -18,6 +18,8 @@ int MissionPacks(MissionPack* out,int capacity) noexcept;
 // world map's select closes over the HQ with its stock 返回 first. False (nothing asked) when it is not such a pack or a
 // switch is already asked. The ask lives until that HQ frame or the HQ's next routine start, whichever comes first.
 bool AskMissionPack(int mode) noexcept;
+// A pack switch asked and not done yet: the HQ needs its own input for it and closes.
+bool PackSwitchAsked() noexcept;
 // Whether the mission-pack dialog would let the player pick content `id` (mgr: the GameDataMgr; edf5campaign.cpp).
 bool MissionPackSelectable(std::uintptr_t mgr,int id) noexcept;
 bool InstallPortedMissions() noexcept;   // PortedMissionsUnlocked: the packs' mission select (edf5campaign.cpp)

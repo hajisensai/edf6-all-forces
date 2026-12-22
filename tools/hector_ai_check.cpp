@@ -4,6 +4,7 @@
 // at what speed (4.1's, not the class's), and the arms' aim (angles, limits, easing, and the bones below an arm following it).
 //   cmake --build build --target hector_ai_check && build\hector_ai_check.exe      (exit code 1 on a failure)
 #include "../src/hector_ai.h"
+#include "../src/hector_sway.h"
 #include <cmath>
 #include <cstdio>
 
@@ -61,22 +62,24 @@ int main() {
         Check(y.counter>=720.0f && y.counter<2160.0f,"first counter 720..2160",y.counter);
         Check(y.stopRadius>=20.0f && y.stopRadius<=80.0f,"stop radius 20..80",y.stopRadius);
         const float before=y.counter;
-        Check(Step(y,c,rng,400.0f)==Event::None && y.counter==before,"outside near: the counter stands still");
+        Check(Step(y,c,rng,400.0f,400.0f)==Event::None && y.counter==before,"outside near: the counter stands still");
         const float r=y.stopRadius;
-        Step(y,c,rng,r+10.0f > c.closeIn-1.0f ? c.closeIn-1.0f : r+10.0f);
+        Step(y,c,rng,r+10.0f,r+10.0f);
         Check(y.counter==before-1.0f,"inside near, outside the stop radius: 1 a frame",y.counter,before);
-        Step(y,c,rng,r-1.0f);
+        Step(y,c,rng,r-1.0f,r-1.0f);
         Check(y.counter==before-3.0f,"inside the stop radius: 2 a frame",y.counter,before);
+        Step(y,c,rng,1.0f,r+1.0f);
+        Check(y.counter==before-4.0f,"right under a target higher than the stop radius: 1 a frame (4.1 0x223631 is 3D)",y.counter,before);
         // run it down
         y.counter=3.0f;
-        Check(Step(y,c,rng,r-1.0f)==Event::None && y.counter==1.0f,"3 -> 1");
-        Check(Step(y,c,rng,r-1.0f)==Event::BackoffStart && y.phase==Phase::Retreat,"1 -> back-off");
+        Check(Step(y,c,rng,r-1.0f,r-1.0f)==Event::None && y.counter==1.0f,"3 -> 1");
+        Check(Step(y,c,rng,r-1.0f,r-1.0f)==Event::BackoffStart && y.phase==Phase::Retreat,"1 -> back-off");
         Check(y.retreatLeft>=540 && y.retreatLeft<1260,"back-off 540..1260 frames",y.retreatLeft);
         const int len=y.retreatLeft;
         int frames=1;
         Event ev=Event::None;
         while(true) {
-            ev=Step(y,c,rng,500.0f);       // distance does not matter while backing off
+            ev=Step(y,c,rng,500.0f,500.0f);       // distance does not matter while backing off
             if(ev!=Event::None)break;
             ++frames;
         }
@@ -88,28 +91,28 @@ int main() {
         Config c;
         Cycle y;
         y.stopRadius=40.0f;
-        Walk w=Steer(y,c,300.0f);
+        Walk w=Steer(y,300.0f);
         Check(w.takeover && !w.retreat && w.go,"far: 4.1 heads for the target too (no route), forward along its facing");
-        w=Steer(y,c,100.0f);
+        w=Steer(y,100.0f);
         Check(w.takeover && !w.retreat && w.go,"inside near, outside the stop radius: straight at the target");
-        w=Steer(y,c,39.0f);
+        w=Steer(y,39.0f);
         Check(w.takeover && !w.retreat && !w.go,"inside the stop radius: stand");
         y.phase=Phase::Retreat;
-        w=Steer(y,c,10.0f);
+        w=Steer(y,10.0f);
         Check(w.takeover && w.retreat && w.go,"back-off: away from the target");
-        w=Steer(y,c,900.0f);
+        w=Steer(y,900.0f);
         Check(w.takeover && w.retreat && w.go,"back-off at any distance");
         // 4.1's speeds (EDF41.exe 0x2238BB: -1 backing off; the same +0x278 command), not the class's 0.125
         Check(w.speed==kRetreatSpeed && kRetreatSpeed==kWalkSpeed,"back-off uses the same command magnitude as forward (4.1 0x2238BB)",w.speed);
         Check(w.speed*6.0f==6.0f,"back-off at 4.1's 6 units/s (xmm7 is -1, not -0.85)",w.speed*6.0f);
         y.phase=Phase::Approach;
-        w=Steer(y,c,300.0f);
+        w=Steer(y,300.0f);
         Check(w.takeover && w.speed==kWalkSpeed && kWalkSpeed==1.0f,"far: at 4.1's full speed",w.speed);
-        w=Steer(y,c,100.0f);
+        w=Steer(y,100.0f);
         Check(w.speed==1.0f,"closing in at full speed",w.speed);
-        w=Steer(y,c,39.0f);
+        w=Steer(y,39.0f);
         Check(w.speed==0.0f,"inside the stop radius: speed 0",w.speed);
-        w=Steer(y,c,10.0f,false);
+        w=Steer(y,10.0f,false);
         Check(!w.takeover && w.speed==1.0f,"no target: the game's goal at full speed");
     }
     // --- the legs' animation (4.1 0x2220E0 / 0x2224E0)
@@ -274,6 +277,84 @@ int main() {
         Check(st && st[0]==L'c' && frames>=kHeadWaitBase,"then close",frames);
         StepHead(h,hr,true);
         Check(h.phase==Head::Phase::ClosedWait,"and round again");
+    }
+    // --- the sway (hector_sway.h)
+    {
+        const auto Dist=[](const float* a,const float* b) { const float d[3]={a[0]-b[0],a[1]-b[1],a[2]-b[2]}; return std::sqrt(Dot3(d,d)); };
+        float r[9],v[3];
+        const float ax[3]={1,2,3},bx[3]={-2,0.5f,1},neg[3]={-1,-2,-3};
+        ArcRotation(ax,bx,r); Turn3(ax,r,v);
+        const float k=std::sqrt(Dot3(ax,ax)/Dot3(bx,bx)),want[3]={bx[0]*k,bx[1]*k,bx[2]*k};
+        Check(Dist(v,want)<1e-4f,"the shortest arc turns a onto b",Dist(v,want));
+        ArcRotation(ax,neg,r); Turn3(ax,r,v);
+        Check(Dist(v,neg)<1e-3f,"and onto its opposite",Dist(v,neg));
+        // a bullet flying along +x: at the front of the chest, on the body's right (+z forward)
+        float centre[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,20,0,1};
+        SwayHit h;
+        h.share=0.01f; h.at[1]=25.0f; h.at[2]=5.0f; h.impulse[0]=3.0f;
+        Impulse d=HitImpulse(h,centre);
+        Check(std::fabs(d.offset[0]-2.0f)<1e-5f && std::fabs(d.up[0]-0.16f)<1e-5f && std::fabs(d.lean[0]-0.04f)<1e-5f && d.velocity[0]==0.0f &&
+              std::fabs(d.spin-0.04f)<1e-5f,"1 % of its HP by a bullet: 2 units, tilted and turned with it",d.offset[0],d.spin);
+        h.at[2]=-5.0f;
+        Check(HitImpulse(h,centre).spin<0.0f,"on its back: turned the other way");
+        h.at[1]=10.0f; d=HitImpulse(h,centre);
+        Check(d.offset[0]>0.0f && d.up[0]==0.0f && d.lean[0]==0.0f,"below the waist: pushed, not tilted");
+        h.share=0.0f; Check(Nothing(HitImpulse(h,centre)),"no damage, no sway");
+        // a blast beside it, whichever way the record's normal faces
+        SwayHit b;
+        b.share=0.01f; b.blast=10.0f; b.at[0]=-6.0f; b.at[1]=25.0f; b.surface[0]=-3.0f; b.surface[1]=25.0f; b.normal[0]=-1.0f;
+        d=HitImpulse(b,centre);
+        Check(std::fabs(d.velocity[0]-0.24f)<1e-5f && std::fabs(d.lean[0]-0.04f)<1e-5f && d.offset[0]==0.0f && d.spin==0.0f,"a blast: a speed away from it",d.velocity[0],d.lean[0]);
+        b.normal[0]=1.0f; Check(HitImpulse(b,centre).velocity[0]>0.0f,"away from it whichever way the normal faces");
+        // the pose at its worst, then back to rest
+        Sway s;
+        Impulse big; big.offset[0]=900.0f; big.up[0]=40.0f; big.spin=9.0f; Add(s,big);
+        StepSway(s);
+        Check(std::sqrt(s.offset[0]*s.offset[0]+(s.offset[1]+kSwaySink)*(s.offset[1]+kSwaySink))<kSwayReach+1e-3f && s.yaw==kPi &&
+              std::fabs(Dot3(s.up,s.up)-1.0f)<1e-4f,"a huge hit stays within 4.1's reach",s.offset[0],s.yaw);
+        int frames=0;
+        while(!AtRest(s) && frames<2000) { StepSway(s); ++frames; }
+        Check(frames>30 && frames<600,"and settles",frames);
+        // two machines: the shooter's hits at once, the other's as sums later: the same sway in the end
+        Sway mine,other; Impulse sum;
+        for(int i=0;i<60;++i) {
+            if(i<30) { Impulse one; one.offset[2]=0.02f; one.lean[2]=0.0005f; one.spin=0.001f; Add(mine,one); Add(sum,one); }
+            if(i%6==5) { Add(other,sum); sum=Impulse{}; }
+            StepSway(mine); StepSway(other);
+        }
+        Check(Dist(mine.offset,other.offset)<0.05f && Dist(mine.up,other.up)<0.02f && std::fabs(mine.yaw-other.yaw)<0.02f,"both machines sway alike",
+              Dist(mine.offset,other.offset),std::fabs(mine.yaw-other.yaw));
+        // a leg: hip pushed 2 units and tilted, the foot stays, the segments keep their lengths
+        float bone[kLegBones][16]{};
+        float* leg[kLegBones];
+        const float y[kLegBones]={19.0f,15.0f,11.0f,8.0f,5.0f,1.5f},z[kLegBones]={0.0f,2.0f,-1.0f,-2.5f,-1.0f,0.0f};
+        for(int i=0;i<kLegBones;++i) {
+            leg[i]=bone[i];
+            for(int j=0;j<4;++j)bone[i][j*5]=1.0f;
+            bone[i][12]=3.0f; bone[i][13]=y[i]; bone[i][14]=z[i];
+        }
+        float length[kLegBones-1],foot[16];
+        for(int i=0;i+1<kLegBones;++i)length[i]=Dist(bone[i]+12,bone[i+1]+12);
+        std::memcpy(foot,bone[kLegBones-1],sizeof(foot));
+        Sway t; t.offset[0]=1.5f; t.offset[1]=-1.0f; t.up[0]=0.1f; t.up[1]=0.995f; t.yaw=0.2f;
+        float rot[9]; SwayRotation(t,rot);
+        for(auto& m:bone)MoveBone(m,rot,centre,t.offset);
+        float hip[3]; std::memcpy(hip,bone[0]+12,sizeof(hip));
+        SolveLeg(leg,foot);
+        Check(std::memcmp(foot,bone[kLegBones-1],sizeof(foot))==0 && Dist(hip,bone[0]+12)<1e-5f,"the foot where it was, the hip where the sway puts it");
+        float worst=0.0f,square=0.0f;
+        for(int i=0;i+1<kLegBones;++i) {
+            worst=std::fmax(worst,std::fabs(Dist(bone[i]+12,bone[i+1]+12)-length[i]));
+            for(int a=0;a<3;++a)for(int c=0;c<3;++c)square=std::fmax(square,std::fabs(Dot3(bone[i]+a*4,bone[i]+c*4)-(a==c ? 1.0f : 0.0f)));
+        }
+        Check(worst<0.25f,"four passes keep the segments near their lengths",worst);
+        Check(square<1e-4f,"and their bones stay unscaled",square);
+        // the message
+        SwayMessage m,got; m.head.sender=7; m.head.sequence=1; m.add=d;
+        Check(DecodeSway(&m,sizeof(m),&got) && std::memcmp(&m,&got,sizeof(m))==0,"a message reads back");
+        Check(!DecodeSway(&m,sizeof(m)-1,&got),"a short one refused");
+        m.add.up[1]=std::nanf(""); Check(!DecodeSway(&m,sizeof(m),&got),"one with a bad number refused");
+        m.add=d; m.head.version=2; Check(!DecodeSway(&m,sizeof(m),&got),"another version refused");
     }
     std::printf("hector_ai_check: %d cases, %d failures\n",cases,failures);
     return failures ? 1 : 0;

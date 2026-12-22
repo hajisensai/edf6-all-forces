@@ -9,6 +9,7 @@
 namespace crew {
 // Extra transit time only for mission aircraft on the extended map.
 unsigned CombinedArmsTransitSeconds() noexcept;
+namespace combined_arms { void PublishHudGeometry(float width,float height,float scale) noexcept; }
 
 // HUD snapshot published once per frame on the game thread, read lock-free via SRWLOCK on the draw thread.
 struct CombinedArmsHudSnapshot {
@@ -18,14 +19,18 @@ struct CombinedArmsHudSnapshot {
     bool fuelOnly = false;
     combined_arms::Guidance guidance{};
     bool deployOpen = false;             // pre-deployment tactical minimap is open
-    bool online = false;
+    bool online = false;                 // in a room with others (their handshake may still be running: !linked)
+    bool linked = false;
     bool host = false;
     combined_arms::Role localRole = combined_arms::Role::ground;
     bool localReady = false;
     combined_arms::Roster roster{};
 
-    // Cursor position in HUD screen space while deployOpen (for hover highlights)
+    // The pointer in HUD screen space while deployOpen (< 0: not drawn, the pad in use), the target lit and the one held
+    // down (combined_arms_logic.h HitTarget, -1 none)
     float cursorX = -1.0f, cursorY = -1.0f;
+    bool pad = false;
+    int hot = -1, pressed = -1;
 
     // In-mission Airfield / FARP rearm & repair indicator
     combined_arms::RearmStatus rearmStatus = combined_arms::RearmStatus::idle;
@@ -55,6 +60,8 @@ struct CombinedArmsHudSnapshot {
 
 bool InstallCombinedArms() noexcept;
 void ResetCombinedArms() noexcept;
+bool IsCombinedArmsMission() noexcept;  // the mission picked, from before its map loads
+bool SteelTideActive() noexcept;
 void CombinedArmsTick() noexcept;
 bool CombinedArmsHoldsKeys() noexcept;
 bool CombinedArmsHudState(CombinedArmsHudSnapshot* out) noexcept;

@@ -6,7 +6,10 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "combined_arms.h"
 #include "steel_tide_support.h"
+#include "../native/landship_layout.h"
 #include "strikes.h"
+#include "fleet_escort.h"
+#include "config.h"
 #include "edf_layout.h"
 #include "edf/input_source.h"
 #include "layout.h"
@@ -16,6 +19,7 @@
 #include "campaign.h"
 #include "worldmap.h"
 #include "map.h"
+#include "range_place.h"
 #include "mapbounds.h"
 #include "sidecar.h"
 #include "seats.h"
@@ -26,19 +30,18 @@
 #include "playerjet.h"
 #include "vhud.h"
 #include "online_authority.h"
+#include "support_net.h"
 #include "plugin_net.h"
 #include "netprobe.h"
 #include "vecmath.h"
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include "i18n.h"
 
 namespace crew {
-namespace combined_arms {
-void PublishHudGeometry(float width, float height, float scale) noexcept;
-}
 
 namespace {
 using namespace combined_arms;
@@ -68,7 +71,15 @@ bool teamWalkOk = false;
 SRWLOCK hudLock = SRWLOCK_INIT;
 CombinedArmsHudSnapshot publishedHud{};
 std::atomic<bool> holdsKeys{false};
-std::atomic<float> hudScreenW{1920.0f}, hudScreenH{1080.0f}, hudScreenScale{1.0f};
+std::atomic<float> hudScreenW{0.f}, hudScreenH{0.f}, hudScreenScale{1.f};
+DeployPointer pointer{};
+bool drainClick=false;
+// The pad on the pre-deployment panel (XInput bits): its focus, shown while it is the device used last.
+constexpr unsigned kPadUp=0x0001,kPadDown=0x0002,kPadA=0x1000;
+std::uint16_t prevPad=0;
+bool usingPad=false;
+int padFocus=0;
+rangeplace::Repeat padUp{},padDown{};
 
 // Game-thread mission state.
 bool active = false;
@@ -79,6 +90,10 @@ SteelSupport steelSupport;
 bool deployOpen = false;
 bool deployed = false;
 bool localReady = false;
+bool forceDeploy = false;   // the host's order to go without the rest
+bool loneHost = false;      // hosting a room with nobody else in it (NetUpdate)
+bool fieldBound = false;    // the pack's rescue pad found: the field's geometry is known, the script can be started
+bool deployFailed = false;  // the last placement failed (said once)
 Role localRole = Role::ground;
 char localPuid[65]{"LOCAL"};
 Roster roster{};
@@ -93,8 +108,7 @@ ObjRef trackedVehRef{};
 float trackedVehPos[3]{};
 ULONGLONG trackedVehMs = 0;
 
-// Edge-detection for mouse / keyboard while overlay or mission is active.
-bool prevLButton = false;
+// Edge-detection for keyboard while overlay or mission is active.
 bool prevKeys[10]{};
 ULONGLONG lastTickMs = 0;
 ULONGLONG lastBroadcastMs = 0;
@@ -105,10 +119,6 @@ void SetBanner(const wchar_t* text, ULONGLONG durationMs = 4000) noexcept {
     if (!text) return;
     wcsncpy_s(bannerText, text, _TRUNCATE);
     bannerUntilMs = GetTickCount64() + durationMs;
-}
-
-bool IsCombinedArmsMission() noexcept {
-    return GameContentId() == packs::kRange && worldmapui::CurrentMission() == kMissionRow;
 }
 
 void WidenPlainMoveArea() noexcept {
@@ -209,6 +219,7 @@ struct FindCsarHeli {
     bool forward = false;
     bool wide = false;
     unsigned char* best = nullptr;
+    unsigned char* stray = nullptr;   // the neutral rescue crew parked where no pad of this build is
     float bestDist = 180.0f;
     static void __fastcall Destroy(void*, unsigned) noexcept {}
     static void __fastcall Visit(void* self, unsigned char* o) noexcept {
@@ -225,12 +236,34 @@ struct FindCsarHeli {
             f->forward = f->wide || field < base;
             f->bestDist = d;
             f->best = o;
-        }
+        } else if (d >= 180.0f && At<int>(o, kTeam) == kTeamNeutral) f->stray = o;
     }
 };
 
 void* kFindCsarVtable[] = {reinterpret_cast<void*>(&FindCsarHeli::Destroy),
                            reinterpret_cast<void*>(&FindCsarHeli::Visit)};
+
+// The mission script waits for the neutral rescue crew to change sides before its first wave. A pack of another build
+// parks it elsewhere: deploying anyway left the player on an empty battlefield for good (2026-12-21 log). Refused here.
+void RefusePack(const unsigned char* heli) noexcept {
+    const float* p = reinterpret_cast<const float*>(heli + kPosition);
+    Log("COMBINED_ARMS REFUSED: the mission pack is another build's (rescue pad at %.0f, %.0f, land battleship revision %d needed). " LANDSHIP_REBUILD, p[0], p[2], landship::layout::revision);
+    deployOpen = false;
+    holdsKeys.store(false, std::memory_order_relaxed);
+    SetBanner(EDF_TR(L"陆地战舰资源包与插件版本不一致，任务无法开始：请按 EDF6VehicleCrew.log 里的命令重新生成并安装"), 24ull * 3600 * 1000);
+}
+
+// The battle's ships are moved by a plugin that comes with their pack, not with this one's installer. It and this
+// plugin must be of the same revision. Packs before 1222 have no such export.
+bool FleetCurrent() noexcept {
+    const HMODULE fleet = GetModuleHandleW(L"EDF6LandBattleship.dll");
+    if (!fleet) return false;
+    const auto revision = reinterpret_cast<const char*(__cdecl*)()>(
+        reinterpret_cast<void*>(GetProcAddress(fleet, "EDF6LandBattleship_RevisionV1")));
+    char wanted[40];
+    std::snprintf(wanted, sizeof(wanted), "LANDSHIP_REVISION=%d", landship::layout::revision);
+    return revision && std::strcmp(revision(), wanted) == 0;
+}
 
 unsigned char* ResolveCsarHeli() noexcept {
     if (csarHeliPtr && csarHeliRef.Is(csarHeliPtr)) {
@@ -248,6 +281,10 @@ unsigned char* ResolveCsarHeli() noexcept {
         for (std::int32_t team : teams) {
             reinterpret_cast<WalkFn>(image + kTeamWalk)(mgr, team, &finder);
         }
+        if (finder.best && (finder.forward || finder.wide) && deployOpen && !fieldBound && !FleetCurrent()) {
+            RefusePack(finder.best);
+            return nullptr;
+        }
         if (finder.best) {
             // Both packs use row 8. Bind the geometry of the actual pad
             // before the pilot leaves, and keep it after the helicopter dies.
@@ -257,11 +294,12 @@ unsigned char* ResolveCsarHeli() noexcept {
                 moveBoxWidened = false;
                 WidenPlainMoveArea();
             }
+            fieldBound = true;
             csarHeliPtr = finder.best;
             csarHeliRef = ObjRef::Of(finder.best);
             HeliKeep(finder.best);
             Log("COMBINED_ARMS bound CSAR %p forwardField=%d", finder.best, forwardField);
-        }
+        } else if (deployOpen && !fieldBound && finder.stray) RefusePack(finder.stray);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return csarHeliPtr;
 }
@@ -295,11 +333,12 @@ void SendLocalPick() noexcept {
 }
 
 void CommitDeploy(unsigned char* human) noexcept {
-    if (deployed) return;
+    if (deployed || !fieldBound) return;   // the choice stands: asked again every frame until the field is there
     const int slot = RoleSlotIndex(roster, localPuid, localRole);
     const SpawnPoint sp = DeployPoint(localRole, slot, forwardField, wideField);
     if (!TeleportHumanTo(human, sp.x, sp.z)) {
-        Log("COMBINED_ARMS could not place player at (%.0f, %.0f)", sp.x, sp.z);
+        if (!deployFailed) Log("COMBINED_ARMS could not place player at (%.0f, %.0f) yet", sp.x, sp.z);
+        deployFailed = true;
         return;
     }
     if (auto* rescue = ResolveCsarHeli(); rescue && At<int>(rescue, kTeam) == kTeamNeutral) {
@@ -308,7 +347,8 @@ void CommitDeploy(unsigned char* human) noexcept {
     }
     deployed = true;
     deployOpen = false;
-    holdsKeys.store(false, std::memory_order_relaxed);
+    drainClick=true;
+    holdsKeys.store(drainClick, std::memory_order_relaxed);
     roster.deployed = true;
     if (IsAirRole(localRole)) {
         SetBanner(EDF_TR(L"已部署至前线机场停机坪：登机后沿跑道滑跑起飞"), 5000);
@@ -322,21 +362,6 @@ void CommitDeploy(unsigned char* human) noexcept {
     if (plugin_net::Ready() && plugin_net::Host()) BroadcastRoster();
 }
 
-bool ReadHudCursor(float* outX, float* outY) noexcept {
-    const HWND w = edf::ForegroundWindow();
-    DWORD pid = 0;
-    if (!w || !GetWindowThreadProcessId(w, &pid) || pid != GetCurrentProcessId()) return false;
-    POINT p{};
-    RECT rc{};
-    if (!GetCursorPos(&p) || !ScreenToClient(w, &p) || !GetClientRect(w, &rc)) return false;
-    if (rc.right <= 0 || rc.bottom <= 0) return false;
-    const float hw = hudScreenW.load(std::memory_order_relaxed);
-    const float hh = hudScreenH.load(std::memory_order_relaxed);
-    *outX = static_cast<float>(p.x) * (hw / static_cast<float>(rc.right));
-    *outY = static_cast<float>(p.y) * (hh / static_cast<float>(rc.bottom));
-    return true;
-}
-
 bool KeyPressedEdge(int idx, int vk) noexcept {
     const bool down = (edf::AsyncKey(vk) & 0x8000) != 0;
     const bool edge = down && !prevKeys[idx];
@@ -344,60 +369,62 @@ bool KeyPressedEdge(int idx, int vk) noexcept {
     return edge;
 }
 
-void StepPreDeployInput(unsigned char* human, float* cursorX, float* cursorY) noexcept {
+DeployLink Link() noexcept { return LinkOf(InSession(), plugin_net::Ready(), loneHost, SupportNetShut()); }
+
+void StepPreDeployInput(unsigned char* human) noexcept {
     // MapHoldsKeys includes this very overlay. Its owner must still read input.
-    const bool online = plugin_net::Ready();
-    if (!online && InSession()) return;
-    const bool host = !online || plugin_net::Host();
-    const float hw = hudScreenW.load(std::memory_order_relaxed);
-    const float hh = hudScreenH.load(std::memory_order_relaxed);
-    const float hs = hudScreenScale.load(std::memory_order_relaxed);
-    const MinimapLayout L = ComputeLayout(hw, hh, hs, forwardField, wideField);
-
-    float mx = -1.0f, my = -1.0f;
-    const bool hasCursor = ReadHudCursor(&mx, &my);
-    *cursorX = mx;
-    *cursorY = my;
-
-    bool changed = false;
+    const DeployLink link = Link();
+    const bool online = link == DeployLink::online;
+    const bool host = online && plugin_net::Host();
+    const float width=hudScreenW.load(std::memory_order_relaxed);
+    const float height=hudScreenH.load(std::memory_order_relaxed);
+    const float scale=hudScreenScale.load(std::memory_order_relaxed);
+    const auto layout=ComputeLayout(width,height,scale,forwardField,wideField);
+    float dx=0.f,dy=0.f;
+    const bool front=MapPointerInput(human,&dx,&dy);
+    const bool left=front && (edf::AsyncKey(VK_LBUTTON)&0x8000)!=0;
+    int target=pointer.Move(layout,host,width,height,front,dx,dy,left);
     // Keyboard shortcuts 1..6 pick roles; Space/Enter toggles ready / deploys.
+    const auto down=[](int vk){return (edf::AsyncKey(vk)&0x8000)!=0;};
+    const bool keys=ShortcutKeys(front,down(VK_CONTROL),down(VK_MENU));
+    bool keyed=false;
     for (int i = 0; i < static_cast<int>(Role::count); ++i) {
-        if (KeyPressedEdge(i, '1' + i)) {
-            localRole = static_cast<Role>(i);
-            localReady = false;
-            changed = true;
-        }
+        if (KeyPressedEdge(i, '1' + i) && keys) { target = i; keyed = true; }
     }
-    const bool confirmKey = KeyPressedEdge(6, VK_RETURN) || KeyPressedEdge(7, VK_SPACE);
-
-    const bool lDown = (edf::AsyncKey(VK_LBUTTON) & 0x8000) != 0;
-    const bool lClick = lDown && !prevLButton;
-    prevLButton = lDown;
-
-    bool wantForce = false;
-    bool wantConfirm = confirmKey;
-
-    if (lClick && hasCursor) {
-        const int hitRole = HitRole(L, mx, my);
-        if (hitRole >= 0 && hitRole < static_cast<int>(Role::count)) {
-            localRole = static_cast<Role>(hitRole);
-            localReady = false;
-            changed = true;
-        } else if (InRect(L.readyBtn, mx, my)) {
-            wantConfirm = true;
-        } else if (online && host && InRect(L.forceBtn, mx, my)) {
-            wantForce = true;
-        }
+    const bool enter = KeyPressedEdge(6, VK_RETURN) && keys;
+    const bool space = KeyPressedEdge(7, VK_SPACE) && keys;
+    if (enter || space) {
+        target = host && enter && down(VK_SHIFT) ? kTargetForce : kTargetReady;
+        keyed = true;
     }
-
-    if (wantConfirm) {
-        if (!online) {
-            localReady = true;
-            UpsertMember(roster, localPuid, localRole, true);
-            CommitDeploy(human);
-            return;
-        }
-        localReady = !localReady;
+    // The pad (the D-pad or the left stick moves the focus, A takes it); the device used last is the one shown.
+    std::uint16_t pad=0;
+    if(!front)prevPad=0xFFFF;   // held while the window is away: no press when it is back
+    if(!front || !MapPadMenuButtons(&pad))pad=0;
+    const unsigned fresh=pad & ~static_cast<unsigned>(prevPad);
+    const std::uint64_t now=GetTickCount64();
+    const bool up=rangeplace::Repeats(padUp,(pad&kPadUp)!=0,(prevPad&kPadUp)!=0,now);
+    const bool below=rangeplace::Repeats(padDown,(pad&kPadDown)!=0,(prevPad&kPadDown)!=0,now);
+    if(front)prevPad=pad;
+    if(keyed || (front && (dx!=0.f || dy!=0.f || left)))usingPad=false;
+    else if(fresh&(kPadUp|kPadDown|kPadA)) {
+        if(!usingPad)padFocus=static_cast<int>(localRole);
+        usingPad=true;
+    }
+    if(usingPad) {
+        padFocus=StepFocus(padFocus,below && !up ? 1 : up && !below ? -1 : 0,host);
+        if(fresh&kPadA)target=padFocus;
+    }
+    const bool wantForce=target==kTargetForce && host;
+    if(target>=0 && Cfg().debug)Log("COMBINED_ARMS pointer %.1f %.1f pad=%d target=%d",pointer.x,pointer.y,usingPad,target);
+    bool changed = false;
+    if (target >= 0 && target < static_cast<int>(Role::count) && static_cast<Role>(target) != localRole) {
+        localRole = static_cast<Role>(target);
+        localReady = false;
+        changed = true;
+    }
+    if (target == kTargetReady) {
+        localReady = link == DeployLink::solo || !localReady;
         changed = true;
     }
 
@@ -406,13 +433,9 @@ void StepPreDeployInput(unsigned char* human, float* cursorX, float* cursorY) no
         SendLocalPick();
     }
 
-    if (online && host) {
-        if (wantForce || (static_cast<unsigned>(roster.count) == plugin_net::PeerCount()+1u && AllReady(roster))) {
-            CommitDeploy(human);
-        }
-    } else if (online && roster.deployed) {
-        CommitDeploy(human);
-    }
+    if (wantForce) forceDeploy = true;
+    const bool everyone = online && static_cast<unsigned>(roster.count) == plugin_net::PeerCount()+1u && AllReady(roster);
+    if (DeployNow(link, host, localReady, forceDeploy, everyone, roster.deployed)) CommitDeploy(human);
 }
 
 void StepCsarHost(float dt) noexcept {
@@ -457,6 +480,7 @@ void StepCsarHost(float dt) noexcept {
 
 // --- plugin_net channel callbacks ('AFCA') ---
 void NetUpdate(const CommandNetworkContext& c, std::uint64_t) noexcept {
+    loneHost = c.ready && c.host && !c.peerCount;
     if (c.ready && c.localPuid && c.localPuid[0]) {
         const bool changed = std::strcmp(localPuid, c.localPuid) != 0;
         const int index = FindMember(roster, localPuid);
@@ -514,6 +538,7 @@ void NetJoined(std::uint32_t peer) noexcept {
 
 void NetReset() noexcept {
     // Keep local solo state untouched; online roster refreshes on next mission tick.
+    loneHost = false;
 }
 
 }  // namespace
@@ -537,6 +562,8 @@ bool InstallCombinedArms() noexcept {
 }
 
 void ResetCombinedArms() noexcept {
+    fleetescort::enabled=false;
+    for(auto& h:fleetescort::hulls)h={};
     active = false;
     forwardField = false;
     wideField = false;
@@ -545,6 +572,7 @@ void ResetCombinedArms() noexcept {
     deployOpen = false;
     deployed = false;
     localReady = false;
+    forceDeploy = fieldBound = deployFailed = false;
     localRole = Role::ground;
     roster = Roster{};
     rearm = RearmState{};
@@ -554,7 +582,8 @@ void ResetCombinedArms() noexcept {
     csarHeliPtr = nullptr;
     trackedVehRef = ObjRef{};
     trackedVehMs = 0;
-    prevLButton = false;
+    pointer={};drainClick=false;
+    prevPad=0;usingPad=false;padFocus=0;padUp=padDown={};
     std::memset(prevKeys, 0, sizeof(prevKeys));
     lastTickMs = 0;
     lastBroadcastMs = 0;
@@ -565,6 +594,12 @@ void ResetCombinedArms() noexcept {
     publishedHud = CombinedArmsHudSnapshot{};
     ReleaseSRWLockExclusive(&hudLock);
 }
+
+bool IsCombinedArmsMission() noexcept {
+    return GameContentId() == packs::kRange && worldmapui::CurrentMission() == kMissionRow;
+}
+
+bool SteelTideActive() noexcept { return active && forwardField && deployed; }
 
 void CombinedArmsTick() noexcept {
     const bool inMission = IsCombinedArmsMission();
@@ -583,18 +618,57 @@ void CombinedArmsTick() noexcept {
         deployed = false;
         localReady = false;
         UpsertMember(roster, localPuid, localRole, false);
+        // A key still down from the briefing is no choice here.
+        for (int i = 0; i < 10; ++i) prevKeys[i] = true;
+        prevPad = 0xFFFF;
         holdsKeys.store(true, std::memory_order_relaxed);
         Log("COMBINED_ARMS mission started: opening pre-deployment tactical minimap");
     }
 
     WidenPlainMoveArea();
 
-    float cursorX = -1.0f, cursorY = -1.0f;
+    if(SteelTideActive()) {
+        using ReadFleet=void(*)(float*);
+        static const auto read=[] {
+            const auto module=GetModuleHandleW(L"EDF6LandBattleship.dll");
+            const auto proc=module ? GetProcAddress(module,"EDF6LandedFleetV1") : nullptr;
+            ReadFleet fn{};
+            std::memcpy(&fn,&proc,sizeof(fn));
+            return fn;
+        }();
+        fleetescort::enabled=read!=nullptr;
+        float poses[12]{};
+        if(read)read(poses);
+        for(int lane=0;lane<3;++lane) {
+            auto& h=fleetescort::hulls[lane];
+            const float* p=poses+4*lane;
+            if(Cfg().debug && !h.fx && !h.fz && (p[2] || p[3]))
+                Log("STEEL escort lane %d landed (%.0f,%.0f)",lane,p[0],p[1]);
+            h={p[0],p[1],p[2],p[3]};
+        }
+    }
+    if(deployed && forwardField && Cfg().debug) {
+        using Counts=void(*)(unsigned*,unsigned*,unsigned*);
+        static const auto counts=[] {
+            const auto module=GetModuleHandleW(L"EDF6LandBattleship.dll");
+            const auto proc=module ? GetProcAddress(module,"EDF6DeckCounts") : nullptr;
+            Counts fn{};
+            std::memcpy(&fn,&proc,sizeof(fn));
+            return fn;
+        }();
+        static unsigned last=0;
+        unsigned registered=0,fired=0,denied=0;
+        if(counts)counts(&registered,&fired,&denied);
+        if(last!=registered+fired+denied) {
+            last=registered+fired+denied;
+            if(last<40 || last%20==0)Log("STEEL deck controllers=%u launches=%u blocked=%u",registered,fired,denied);
+        }
+    }
     if (deployOpen && human) {
         holdsKeys.store(true, std::memory_order_relaxed);
         // Bind the parked crew before it can drift out of the apron search.
         if (auto* parked = ResolveCsarHeli()) HeliKeep(parked);
-        StepPreDeployInput(human, &cursorX, &cursorY);
+        if (deployOpen) StepPreDeployInput(human);
         if (plugin_net::Ready() && plugin_net::Host() && now - lastBroadcastMs >= 500) {
             lastBroadcastMs = now;
             BroadcastRoster();
@@ -605,7 +679,10 @@ void CombinedArmsTick() noexcept {
             lastBroadcastMs = now;
         }
     } else {
-        holdsKeys.store(false, std::memory_order_relaxed);
+        std::uint16_t pad=0;
+        drainClick=drainClick && (((edf::AsyncKey(VK_LBUTTON)|edf::AsyncKey(VK_RETURN)|edf::AsyncKey(VK_SPACE))&0x8000)!=0 ||
+                                  (MapPadButtons(&pad) && (pad&kPadA)!=0));
+        holdsKeys.store(drainClick, std::memory_order_relaxed);
     }
 
     // Host (or solo) manages the Rear Airfield CSAR rescue helicopter.
@@ -625,14 +702,18 @@ void CombinedArmsTick() noexcept {
     snap.active = true;
     snap.forwardField = forwardField;
     snap.wide = wideField;
+    snap.pad = usingPad;
+    snap.cursorX = usingPad ? -1.0f : pointer.x;
+    snap.cursorY = usingPad ? -1.0f : pointer.y;
+    snap.hot = usingPad ? padFocus : pointer.pressed >= 0 ? (pointer.hot == pointer.pressed ? pointer.hot : -1) : pointer.hot;
+    snap.pressed = usingPad ? ((prevPad & kPadA) != 0 ? padFocus : -1) : pointer.hot == pointer.pressed ? pointer.pressed : -1;
     snap.deployOpen = deployOpen;
-    snap.online = plugin_net::Ready();
-    snap.host = isAuthority;
+    snap.linked = plugin_net::Ready();
+    snap.online = Link() != DeployLink::solo;
+    snap.host = !snap.online || plugin_net::Host();
     snap.localRole = localRole;
     snap.localReady = localReady;
     snap.roster = roster;
-    snap.cursorX = cursorX;
-    snap.cursorY = cursorY;
     snap.csarPhase = csar.phase;
     if (csarHeliPtr && csarHeliRef.Is(csarHeliPtr) && Readable(csarHeliPtr, kPosition + 12) && !csarHeliPtr[kDead]) {
         snap.csarHeliAlive = true;

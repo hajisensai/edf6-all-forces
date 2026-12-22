@@ -65,11 +65,44 @@ for path, lists, walks in (('src/heli.cpp', 2, 1), ('autoturret/src/plugin.cpp',
     text = (ROOT / path).read_text(encoding='utf-8')
     check(text.count('edf::LockList(image,head,nodes)') == lists and
           len(re.findall(r'node!=head && n<nodes;', text)) == walks, f'{path}: every registry walk bounded by the count')
-plugin = (ROOT / 'autoturret/src/plugin.cpp').read_text(encoding='utf-8')
-check('enemypoints::Collect(head,nullptr,worldPoints,nodes)' in plugin, 'autoturret/src/plugin.cpp: the snapshot given the count')
+# The shared walks take the bound as an argument that defaults to none, so every call in the plugins must hand over the
+# count LockList filled in. The other arguments (which list the points land in) are the caller's business: matching them
+# word for word failed on a rename (2026-12-22).
+BOUND = {'Collect': 3, 'Walk': 4, 'WalkTeams': 4}   # the position of `nodes`
+
+
+def arguments(text: str, start: int) -> list[str]:
+    """The top-level arguments of the call whose opening bracket is just before `start`."""
+    out, depth, last = [], 0, start
+    for i in range(start, len(text)):
+        c = text[i]
+        if c in '([{':
+            depth += 1
+        elif c in ')]}' and depth:
+            depth -= 1
+        elif c == ')':
+            return [*out, text[last:i].strip()]
+        elif c == ',' and not depth:
+            out.append(text[last:i].strip())
+            last = i + 1
+    return out
+
+
+calls = {}
+for folder in ('src', 'autoturret/src'):
+    for file in sorted((ROOT / folder).rglob('*')):
+        if file.suffix not in ('.cpp', '.h'):
+            continue
+        text = file.read_text(encoding='utf-8')
+        path = file.relative_to(ROOT).as_posix()
+        for call in re.finditer(r'enemypoints::(Collect|Walk|WalkTeams)\(', text):
+            args = arguments(text, call.end())
+            check(args[BOUND[call[1]]:][:1] == ['nodes'], f'{path}: enemypoints::{call[1]} given the registry count')
+            check('edf::LockList(image,head,nodes)' in text, f'{path}: the count read by LockList')
+            calls.setdefault(path, []).append(call[1])
+check(sorted(calls.get('src/heli.cpp', [])) == ['Collect', 'Walk'], 'src/heli.cpp: one shared walk and one snapshot')
+check(calls.get('autoturret/src/plugin.cpp') == ['Collect'], 'autoturret/src/plugin.cpp: one snapshot')
 heli = (ROOT / 'src/heli.cpp').read_text(encoding='utf-8')
-check(heli.count('enemypoints::Walk(') == 1 and 'enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes,stop);' in heli,
-      'src/heli.cpp: the shared walk given the registry count and stop flag')
-check('enemypoints::Collect(head,relation,s.points,nodes);' in heli, 'src/heli.cpp: the snapshot given the registry count')
+check('static_cast<F&&>(f),nodes,stop);' in heli, 'src/heli.cpp: the shared walk given the stop flag')
 
 print(f'lock_registry_native_audit: {checks} checks passed')

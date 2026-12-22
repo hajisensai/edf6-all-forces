@@ -70,12 +70,14 @@ import cpk  # noqa: E402
 import dsgo  # noqa: E402
 from i18n import is_zh, tr  # noqa: E402
 import edf41kills  # noqa: E402
+import edf41online  # noqa: E402
 import make_zw_classes  # noqa: E402
 import mdb  # noqa: E402
 import modfiles  # noqa: E402
 import bigworld_mission  # noqa: E402
 import combined_arms_mission  # noqa: E402
 import mushroom_mission  # noqa: E402
+import tide_mission  # noqa: E402
 import land_battleship_mission  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
@@ -102,7 +104,7 @@ LEGACY_FILE = '.edf5campaign-legacy.json'
 # save marked by any release moves straight to the rows now. A change of a pack's rows appends its new layout here
 # (tests/test_edf5_campaign_lifecycle.py checks that the definition's layout is the last one).
 LAYOUTS = os.path.join(os.path.dirname(TEXT), 'pack_layouts.json')
-MAX_FROM = 4   # src/mission_packs.h kMaxFrom: the older layouts (Legacy included) a pack's ini section may name
+MAX_FROM = 8   # src/mission_packs.h kMaxFrom: the older layouts (Legacy included) a pack's ini section may name
 INI = os.path.join('Plugins', 'EDF6VehicleCrew.ini')
 INI_KEY = 'EDF5CampaignContent'
 RANGE_INI_KEY = 'TestRangeContent'
@@ -377,7 +379,7 @@ def managed(rel: str) -> bool:
     """A file this tool writes: FILES, or one of the EDF4.1 story's (only with EDF4.1: its pack's lists and texts,
     its missions' scripts)."""
     return (rel in FILES or rel in (combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
-                                   mushroom_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
+                                   mushroom_mission.SCRIPT, tide_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
             or rel.upper().startswith(f'MISSION/{worldmap.PLACE_KEY_PREFIX}')
             or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41))
 
@@ -612,7 +614,9 @@ def plan41(root: str, maps: set[str], root41: str | None,
     EDF4.1 (None), none. `skip41` names what the install will NOT write after all (edf41_objects.unavailable /
     edf41_maps.unavailable, a map whose conversion failed): object rels like 'OBJECT/VEHICLE301_TANK_AI.SGO', map
     names like 'NW_KOUSOUBLD01' (a dict gives the reason of each). A mission naming any of them, in MISSION.BVM or
-    BEFORE.BVM, is a placeholder, and says why."""
+    BEFORE.BVM, is a placeholder, and says why. The nine missions 4.1 lists only online ('online' in missions.json)
+    have nothing committed but their hashes: their scripts, briefing and picture are made from the 4.1 at `root41`
+    here (pylib/edf41online.py: the row's 'scripts', 'thumb_file')."""
     import edf41_maps
     import edf41_objects
     if not root41:
@@ -629,16 +633,22 @@ def plan41(root: str, maps: set[str], root41: str | None,
         missions = text41['missions']
         # a mission its converter refused (a 4.1 script native EDF6's script runtime has no entry for: pylib/bvm41.py)
         skipped += [(p41.pack.group, r['id'], f'脚本没法转换：{r["why"]}') for r in text41.get('refused', [])]
+        online, unmade = edf41online.load(root41, missions)
         for i, m in enumerate(missions):
-            bvm = edf41_script(m['id'], 'MISSION.BVM', p41.data)
-            gone = missing_assets(names, maps41, bvm)
-            if 'BEFORE.BVM' in m['files']:   # loads maps and objects too; not every mission has one
-                gone += missing_assets(names, maps41, edf41_script(m['id'], 'BEFORE.BVM', p41.data))
+            made = online.get(m['id'])
+            scripts = made.files if made else {} if m['id'] in unmade else \
+                {n: edf41_script(m['id'], n, p41.data) for n in m['files']}
+            gone = [ref for n in ('MISSION.BVM', 'BEFORE.BVM') if n in scripts   # not every mission has a BEFORE
+                    for ref in missing_assets(names, maps41, scripts[n])]
             row = {'group': p41.pack.group, 'path': m['id'], 'key': f'{p41.folder}/{m["id"]}', 'bgm': p41.pack.bgm,
-                   'ui': UI_EDF41, 'flags': FLAGS, 'progress': round(i / len(missions), 4), 'map': first_map(bvm),
-                   'title': m['title'], 'brief': m['brief'], 'files': m['files'], 'sha': m.get('sha', {})}
-            if gone:
-                reason = '缺少 ' + ', '.join(sorted({_gone41(ref, why) for ref in gone}))
+                   'ui': UI_EDF41, 'flags': FLAGS, 'progress': round(i / len(missions), 4),
+                   'map': f'{m["map"].upper()}.MAC' if m.get('online') else first_map(scripts['MISSION.BVM']),
+                   'title': m['title'], 'brief': {**m['brief'], **(made.brief if made else {})}, 'files': m['files'],
+                   'sha': m.get('sha', {}), 'scripts': scripts}
+            if made:
+                row['thumb_file'] = made.thumb
+            if gone or m['id'] in unmade:
+                reason = unmade.get(m['id']) or '缺少 ' + ', '.join(sorted({_gone41(ref, why) for ref in gone}))
                 skipped.append((p41.pack.group, m['id'], reason))
                 row = placeholder(row, reason)
             rows.append(row)
@@ -700,13 +710,14 @@ def own_thumbs() -> dict[str, mdb.RabFile]:
 def pick_thumbs(rows: list[dict], own: dict[str, mdb.RabFile], stock: dict[str, mdb.RabFile],
                 by_map: dict[str, str]) -> list[mdb.RabFile]:
     """A thumbnail per row, named by its key (EDF.dll 0xE0D80): a row with a stock 'thumb' (the range) shows that one;
-    a mission its own (`own`: EDF5's THUMBS, EDF4.1's EDF41_THUMBS, 440x220 DXT1 like EDF6's), else a stock mission's
+    a mission its own ('thumb_file', made at install, else `own`: EDF5's THUMBS, EDF4.1's EDF41_THUMBS, 440x220 DXT1 like EDF6's), else a stock mission's
     on its map, else M046's. `own` by '<group>:<NAME>' (own_thumbs), `stock` by upper-case name, `by_map` map file ->
     stock key (stock_maps)."""
     fallback = stock.get(thumb_name('EDF6/M046').upper()) or next(iter(stock.values()))
     out = []
     for r in rows:
-        mine = None if r.get('thumb') else own.get(f"{r.get('group')}:{thumb_name(r.get('path', '')).upper()}")
+        mine = r.get('thumb_file') or (None if r.get('thumb') else
+                                       own.get(f"{r.get('group')}:{thumb_name(r.get('path', '')).upper()}"))
         src = mine or stock.get(thumb_name(r.get('thumb') or by_map.get(r['map'] or '', '')).upper(), fallback)
         out.append(mdb.RabFile(thumb_name(r['key']), src.folder, src.flag, src.stored, src.unk))
     return out
@@ -722,6 +733,9 @@ def pack_image(game: rootcpk.Game, rows: list[dict], kind: str = OFFLINE) -> byt
     if any(r['key'] == mushroom_mission.KEY for r in rows):
         name = thumb_name(mushroom_mission.KEY)
         images[name.upper()] = mdb.RabFile(name, 0, 0, mdb.cmpl_compress(mushroom_mission.thumbnail()))
+    if any(r['key'] == tide_mission.KEY for r in rows):
+        name = thumb_name(tide_mission.KEY)
+        images[name.upper()] = mdb.RabFile(name, 0, 0, mdb.cmpl_compress(tide_mission.thumbnail()))
     if any(r['key'].startswith(worldmap.PLACE_KEY_PREFIX) for r in rows):
         with open(bigworld_mission.THUMBS, 'rb') as f:
             images.update({x.name.upper(): x for x in mdb.rab_read(f.read()).files})
@@ -730,7 +744,7 @@ def pack_image(game: rootcpk.Game, rows: list[dict], kind: str = OFFLINE) -> byt
 
 
 def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dict | None = None,
-               fleet: dict | None = None, places: list[dict] | None = None) -> list[dict]:
+               fleet: dict | None = None, reef: dict | None = None, places: list[dict] | None = None) -> list[dict]:
     """The test range pack's rows: RANGE_ROW, then the PvP presets (PVP_ROWS), the missions of its own and the real places'
     (place_rows) last, with RANGE_LIKE's music, progress and flags as the game has them."""
     table = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
@@ -743,7 +757,7 @@ def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dic
         combined = steel_tide.row(fleet)
     else:
         combined = combined_arms_mission.row()
-    extra = tuple(row for row in (district, battleship, combined_arms_mission.lab_row(), *(places or ())) if row)
+    extra = tuple(row for row in (district, battleship, combined_arms_mission.lab_row(), reef, *(places or ())) if row)
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
              'stable': row not in (combined, *extra)}
             for row in (RANGE_ROW, *PVP_ROWS, combined, *extra)]
@@ -904,7 +918,8 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     district = mushroom_mission.row(root) if test_range else None
     battleship = land_battleship_mission.row(root) if test_range else None
     fleet = land_battleship_mission.fleet_files(root, battleship)
-    by_pack[RANGE.group] = range_rows(game, district, battleship, fleet, place_rows(root)) if test_range else []
+    reef = tide_mission.row(root) if test_range else None
+    by_pack[RANGE.group] = range_rows(game, district, battleship, fleet, reef, place_rows(root)) if test_range else []
     for p41 in PACKS41:
         by_pack[p41.pack.group] = [r for r in p['rows'] if r['group'] == p41.pack.group]
     with41 = [p41 for p41 in PACKS41 if campaign and any(available(r) for r in by_pack[p41.pack.group])]
@@ -922,7 +937,7 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     for p41 in with41:
         for r in by_pack[p41.pack.group]:
             for name in r['files'] if available(r) else ():   # a placeholder's mission is not installed
-                out[f'MISSION/{p41.folder}/{r["path"]}/{name}'] = edf41_script(r['path'], name, p41.data)
+                out[f'MISSION/{p41.folder}/{r["path"]}/{name}'] = r['scripts'][name]
     if fleet:
         out.update(fleet)
     elif test_range:
@@ -931,6 +946,8 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     if test_range:
         out.update(combined_arms_mission.lab_files())
         out.update(place_files(by_pack[RANGE.group]))
+    if reef:
+        out[tide_mission.SCRIPT] = tide_mission.mission_script()
     if district:
         out[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     p['legacy'] = legacy_layouts(root, manifest, packs, by_pack)
@@ -989,7 +1006,7 @@ def definition_keys(pack: Pack) -> list[str]:
     included, are these)."""
     if pack is RANGE:
         return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)] + [
-            combined_arms_mission.KEY, mushroom_mission.KEY, land_battleship_mission.KEY, combined_arms_mission.LAB_KEY,
+            combined_arms_mission.KEY, mushroom_mission.KEY, combined_arms_mission.LAB_KEY, tide_mission.KEY,
             *(worldmap.place_key(p) for p in bigworld_mission.plans())]
     for p41 in PACKS41:
         if p41.pack is pack:
@@ -1249,10 +1266,13 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
                 if preserve_scenarios else mushroom_mission.row(root))
     battleship = land_battleship_mission.row(root)
     fleet = land_battleship_mission.fleet_files(root, battleship)
-    rows = range_rows(game, district, battleship, fleet, place_rows(root))
+    reef = tide_mission.row(root, keep_installed_terrain=preserve_scenarios)
+    rows = range_rows(game, district, battleship, fleet, reef, place_rows(root))
     scenario_files = fleet or {combined_arms_mission.SCRIPT: combined_arms_mission.mission_script(),
                       combined_arms_mission.POINTS: combined_arms_mission.mission_rmpa()}
     scenario_files.update(combined_arms_mission.lab_files())
+    if reef:
+        scenario_files[tide_mission.SCRIPT] = tide_mission.mission_script()
     scenario_files.update(place_files(rows))
     if district:
         scenario_files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
@@ -1261,7 +1281,7 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
         if previous is None or set(previous) - {land_battleship_mission.KEY} - {r['key'] for r in rows}:
             raise Refused('无法保留现有测试场关卡，已取消更新。')
         for row in rows:
-            if row['key'] not in (combined_arms_mission.KEY, mushroom_mission.KEY):
+            if row['key'] not in (combined_arms_mission.KEY, mushroom_mission.KEY, tide_mission.KEY):
                 continue
             for name in ('MISSION.AC', 'MISSION.RMPA'):
                 path = f"MISSION/{row['key']}/{name}"
@@ -1287,7 +1307,8 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
     content = Contents(manifest.get('content', 0), manifest['range'], manifest.get('edf41', 0))
     return install(root, (files, content, {'legacy': legacy}),
                    scope={*RANGE.files(), PACKS_FILE, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS,
-                          mushroom_mission.SCRIPT, combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
+                          mushroom_mission.SCRIPT, tide_mission.SCRIPT,
+                          combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
                           *(f for f in manifest['files'] if f.startswith(f'MISSION/{worldmap.PLACE_KEY_PREFIX}'))})
 
 
@@ -1413,13 +1434,15 @@ def check(root: str) -> bool:
     # (a pack taken out, what it replaced kept to put back) is reported, not a fault.
     current = {CONFIG, PACKS_FILE, *TEXTS.values(), ACHIEVEMENT, *(f for p in PACKS if enabled(root) for f in p.files()),
                *(RANGE.files() if range_installed(root) else ()),
-               *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f != mushroom_mission.SCRIPT)}
+               *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f not in (mushroom_mission.SCRIPT, tide_mission.SCRIPT))}
     if range_installed(root):   # the combined-arms row is the range's own (range_rows): its files come with it
         current |= {combined_arms_mission.SCRIPT, combined_arms_mission.POINTS}
     if range_installed(root) and combined_arms_mission.LAB_KEY in (installed_keys(root, RANGE.list, manifest) or []):
         current.update((combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS))
     if range_installed(root) and mushroom_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
         current.add(mushroom_mission.SCRIPT)
+    if range_installed(root) and tide_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
+        current.add(tide_mission.SCRIPT)
     if range_installed(root):
         current.update(f for f in files if f.startswith(f'MISSION/{worldmap.PLACE_KEY_PREFIX}'))
 

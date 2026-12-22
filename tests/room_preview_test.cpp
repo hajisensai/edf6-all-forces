@@ -8,6 +8,7 @@
 #include "../src/room_preview_logic.h"
 #include <cstdio>
 #include <cwchar>
+#include <string>
 #include <cwctype>
 
 namespace {
@@ -203,6 +204,18 @@ void Vehicles() {
         const int shown=GroundHullOf(g.ground);
         Expect(VehicleFileOf(gb,g,true,b,96)>0 && !std::wcsncmp(b,L"app:/object/",12) && !std::wcsncmp(b+12,L"edf6vc_menu_",12) && !_wcsicmp(b+24,kGroundHulls[shown].file),
                "the picked hull's file, as the path");
+        if(fam==GroundFamily::crawler) {
+            // An arm model has its own base -> joint step: hung on the hull's node, not on the joint past that step.
+            CompositeSpec c{};
+            VehicleCompositeOf(gb,g,&c);
+            for(int i=0;i<c.count;++i) {
+                const std::wstring file=c.part[i].file, bone=c.part[i].bone;
+                const wchar_t* at=file.find(L"_R.SGO")!=std::wstring::npos ? L"weapon_node_r" :
+                                  file.find(L"_L.SGO")!=std::wstring::npos ? L"weapon_node_l" : L"gatling_joint";
+                Expect(bone==at,"a crawler's part hangs on the bone its vehicle_weapon_setting names");
+            }
+            Expect(c.count>=2,"both arms are in the picture");
+        }
         Expect(VehicleFileOf(gb,false,b,96)>0 && !std::wcsncmp(b+7,L"EDF6VC_MENU_",12) && !std::wcscmp(b+19,VehicleBodyOf(gb)->base) && !VehicleJet(gb),"stock: the body's base, not a jet");
     }
     Expect(VehicleFileOf(VehicleBody::strike,tank,false,b,96)==0 && b[0]==0,"a loadout of another body: none");

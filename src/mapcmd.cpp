@@ -77,10 +77,12 @@
 #include <cstdarg>
 #include "map_pvp_input.h"
 #include "map_enemy_ui.h"
+#include "focus_nav.h"
 #include "march_pace.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace crew {
 bool SupportWithdrawVehicle(const void* vehicle) noexcept;   // support_dispatch.cpp: a support vehicle sent off the field
@@ -102,7 +104,7 @@ struct DispatchFlags { bool queue=false,paced=false; };      // Dispatch: Shift 
 
 // The orders' keys are Broken Arrow's (map_keys.h, ini Map<name>Key; the user, 2026-11-27: 「把指挥改成断箭的操作方式吧，全照
 // 抄」): `order[mapkeys::Key]`. The rest of the old letters (J H B N K U T Y O P Z V X C) went to the card's buttons.
-struct Keys { bool shift,ctrl,left,right,middle,padNext,padGuard,padFollow,padRelease,
+struct Keys { bool shift,ctrl,alt,left,right,middle,padNext,padGuard,padFollow,padRelease,
              order[mapkeys::count],all,digit[9],supportPrev,supportNext,
              // The test range's 「摆放」 panel (range_place.h): , . / Enter Backspace; the pad's D-pad, A, B.
              placePrev,placeNext,placeCategory,placeEnter,placeClose,padUp,padDown,padLeft,padRight,padA,padB,padPvp,padEnemy,
@@ -177,6 +179,11 @@ struct Game {
     mapcmd::UnitRef group[mapcmd::kGroups][mapcmd::kMaxSel]{};int groupN[mapcmd::kGroups]{};
     mapcmd::Tap tap{};
     mapcmd::Held padY{},padDir[4]{};
+    // The pad's focus among the buttons (X held: in and out; the D-pad walks them, A clicks): the pointer stands on it.
+    mapcmd::Held padX{};
+    rangeplace::Repeat uiDir[4]{};
+    bool padUi=false,uiPressed=false;
+    mapbtn::Rect padUiAt{};
     const void* clickUnit=nullptr;ULONGLONG clickAt=0;   // the last click's unit and when (a second one: its kind)
     NpcCommandReason failure=NpcCommandReason::none;
     unsigned affected=0;
@@ -207,7 +214,9 @@ std::atomic<bool> enemyHoldsPad{false};
 std::atomic<int> pvpPadSelection{-1};
 std::atomic<bool> placeHoldsPad{false};   // MapPlaceHoldsPad
 std::atomic<bool> armedHoldsPad{false};   // MapPlaceHoldsPad too: a point armed (Q F R U T), the pad's A its click, B off
+std::atomic<bool> uiHoldsPad{false};      // MapPlaceHoldsPad too: the pad's focus among the buttons, until its A / B is let go
 std::atomic<bool> pvpOpen{false};         // MapPvpOpen: the PVP panel unfolded by a click on its title
+std::atomic<bool> showEnemyMarks{false};
 std::atomic<bool> legendOpen{false};      // MapLegendOpen: the legend unfolded by a click on its title
 std::atomic<bool> boxingNow{false};
 std::atomic<bool> pointerCaptured{false};
@@ -228,7 +237,7 @@ struct View {
     bool enemyVisible=false;int enemies=0;mapbtn::Rect enemy[kMapEnemyItems]{};int enemyCode[kMapEnemyItems]{};enemy_control::Snapshot enemyStatus{};
     int places=0;mapbtn::Rect place[kMapPlaceItems]{};int placeCode[kMapPlaceItems]{};   // the 「摆放」 panel
     int placeWindow=0;                                     // ...its list's rows drawn (0: shut / not drawn)
-    bool legend=false;mapbtn::Rect legendRow{};            // the legend's title row
+    bool legend=false;mapbtn::Rect legendRow{};float legendSplit{};            // the legend's title row
     ObjRef squadIdentity[kUiItems]{};
     int rosters=0;mapbtn::Rect roster[2*mapcmd::kRosterGroups]{};int rosterCode[2*mapcmd::kRosterGroups]{};   // the roster's headers
     int cards=0;mapbtn::Rect card[kMapCards]{};std::uint64_t cardOf[kMapCards]{};   // the selection's cards
@@ -413,7 +422,7 @@ bool GroundAlong(const float* eye,const float* dir,float level,float* point) noe
 Keys ReadKeys(const MapCmdInput& in,bool placeKeys) noexcept {
     Keys k{};
     if(in.front) {
-        k.shift=Down(VK_SHIFT);k.ctrl=Down(VK_CONTROL);
+        k.shift=Down(VK_SHIFT);k.ctrl=Down(VK_CONTROL);k.alt=Down(VK_MENU);
         k.left=Down(VK_LBUTTON);k.right=Down(VK_RBUTTON);k.middle=Down(VK_MBUTTON);
         // The orders (map_keys.h): WASD stay the camera's pan (map.cpp Steer), Ctrl+A every unit (the map does not pan
         // with Ctrl held).
@@ -747,11 +756,40 @@ Game::UiHit UiAt(const View& v,float x,float y) noexcept {
     if(i>=0){hit.kind=Game::UiKind::pvp;hit.entry=v.pvpCode[i];hit.pvp=v.pvpStatus;return hit;}
     i=mapbtn::Hit(v.place,v.places,x,y);
     if(i>=0){hit.kind=Game::UiKind::place;hit.entry=v.placeCode[i];return hit;}
-    if(v.legend && mapbtn::Hit(&v.legendRow,1,x,y)>=0){hit.kind=Game::UiKind::legend;return hit;}
+    if(v.legend && mapbtn::Hit(&v.legendRow,1,x,y)>=0) {
+        hit.kind=Game::UiKind::legend;
+        hit.entry=v.legendSplit>v.legendRow.x0 && x>=v.legendSplit ? 1 : 0;
+        return hit;
+    }
     i=mapbtn::Hit(v.support,v.supports,x,y);
     if(i>=0){hit.kind=Game::UiKind::support;hit.entry=v.supportEntry[i];return hit;}
     if(mapbtn::Hit(v.panel,v.panels,x,y)>=0)hit.kind=Game::UiKind::panel;
     return hit;
+}
+// What the pad's focus can stand on: an open menu's rows alone, else every button that does something now (a greyed one,
+// a kind with no seat left: not). The PVP, enemy and 「摆放」 panels have the pad's keys of their own.
+constexpr int kPadTargets=mapbtn::kCount+2*kUiItems+2*mapcmd::kRosterGroups+kMapCards+mapbtn::kComposeItems+
+    maploadout::kRowsMost+3+kMapSupportHits+kMapFormationEntries;
+int PadTargets(const Game& g,const View& v,mapbtn::Rect* at) noexcept {
+    int n=0;
+    const auto add=[&](const mapbtn::Rect* r,int count){for(int i=0;i<count;++i)at[n++]=r[i];};
+    if(v.menus && (g.formationMenu || g.dismountMenu)){add(v.menu,v.menus);return n;}
+    const mapbtn::CardSelection card=CardOf(g);
+    for(int i=0;i<v.buttons;++i)
+        if(mapbtn::StateOf(static_cast<mapbtn::Id>(v.id[i]),card)==mapbtn::Why::none)at[n++]=v.button[i];
+    add(v.squad,v.squads);add(v.roster,v.rosters);add(v.card,v.cards);add(v.payload,v.payloads);
+    const bool room=g.composeEntry>=0 && mapbtn::ComposeRoom(g.compose,SupportCallSeats(g.composeEntry));
+    for(int i=0;i<v.composes;++i)if(v.composeCode[i]<0 || room)at[n++]=v.compose[i];
+    add(v.loadout,v.loadouts);
+    if(v.legend) {
+        mapbtn::Rect fold=v.legendRow,marks=v.legendRow;
+        if(v.legendSplit>fold.x0 && v.legendSplit<fold.x1){fold.x1=marks.x0=v.legendSplit;at[n++]=marks;}
+        at[n++]=fold;
+    }
+    float tab[4];
+    if(DamageStatsTab(tab))at[n++]={tab[0],tab[1],tab[2],tab[3]};
+    add(v.support,v.supports);
+    return n;
 }
 bool SameEnemy(const enemy_control::Snapshot& a,const enemy_control::Snapshot& b) noexcept {
     return a.revision==b.revision && a.lease==b.lease && a.request==b.request && a.ownerHumanKey==b.ownerHumanKey &&
@@ -829,7 +867,7 @@ void PickLoadout(Game& g,int row) noexcept {
 // The formation menu's pick (map_buttons.h MenuEntry): a defence for the selected squads on a guard point, or the march
 // of the player's squads; the menu closed.
 int Dispatch(Game& g,const Command& cmd,int* skipped,DispatchFlags flags) noexcept;
-void FormationNote(Game& g,int given,int shape) noexcept;
+void FormationNote(Game& g,int given,int shape,bool defence) noexcept;
 void Health(Game& g) noexcept;
 void PickFormation(Game& g,int entry) noexcept {
     using hudtext::Tr;using hudtext::Tx;
@@ -852,7 +890,7 @@ void PickFormation(Game& g,int entry) noexcept {
     const int given=Dispatch(g,c,&skipped,{});
     // Sent to another machine's squads: this machine's own march follows the shape asked (the next T steps from it).
     if(g.networkQueued && !mapbtn::MenuGuard(entry))SetMarchFormation(shape);
-    FormationNote(g,given,shape);
+    FormationNote(g,given,shape,mapbtn::MenuGuard(entry));
     Log("MAPCMD formation menu: %s %s, %d given, %d not",mapbtn::MenuGuard(entry) ? "defence" : "march",
         npc::formation::Name(npc::formation::FromInt(shape)),given,skipped);
 }
@@ -904,7 +942,10 @@ void CardClick(Game& g,std::uint64_t of,bool shift) noexcept {
     if(!card)return;   // gone or no longer selected since it was drawn
     const std::uint8_t owner=CardOwner(card->owner);
     char kind[24];std::snprintf(kind,sizeof(kind),"%s",card->u.name ? card->u.name : "?");
-    const auto same=[&](const Entry& e){ return CardOwner(e.owner)==owner && mapcmd::SameKind(e.u.name ? e.u.name : "?",kind); };
+    const auto same=[&](const Entry& e){
+        if(card->u.squadNumber)return e.id.obj==card->id.obj;
+        return !e.u.squadNumber && CardOwner(e.owner)==owner && mapcmd::SameKind(e.u.name ? e.u.name : "?",kind);
+    };
     const ULONGLONG at=GetTickCount64();
     const bool twice=!shift && g.cardClickOf==of && at-g.cardClickAt<=mapcmd::kDoubleTapMs;
     g.cardClickOf=twice || shift ? 0 : of;g.cardClickAt=at;
@@ -938,7 +979,11 @@ void UiClick(Game& g,const Game::UiHit& hit,bool shift) noexcept {
         return;
     }
     if(hit.kind==Game::UiKind::stats){DamageStatsClick(hit.entry);return;}
-    if(hit.kind==Game::UiKind::legend){legendOpen.store(!legendOpen.load());return;}
+    if(hit.kind==Game::UiKind::legend) {
+        if(hit.entry==1)showEnemyMarks.store(!showEnemyMarks.load());
+        else legendOpen.store(!legendOpen.load());
+        return;
+    }
     if(hit.kind==Game::UiKind::pvp && hit.entry==kPvpFold){pvpOpen.store(!pvpOpen.load());return;}
     if(hit.kind==Game::UiKind::pvp) {
         const auto& snapshot=hit.pvp;
@@ -1062,7 +1107,7 @@ void Pointer(Game& g,const MapCmdInput& in,const Keys& k,const View* v) noexcept
     pointerCaptured.store(g.uiLeft || g.uiRight || (g.suppressLeft && k.left) || (g.suppressRight && k.right));
     if(k.left || !g.was.left)return;
     if(g.uiLeft) {
-        if(g.moved<kClickMove && SameUi(g.uiPress,UiAt(*v,g.pointer.x,g.pointer.y)))UiClick(g,g.uiPress,k.shift);
+        if(SameUi(g.uiPress,UiAt(*v,g.pointer.x,g.pointer.y)))UiClick(g,g.uiPress,k.shift);
         g.uiLeft=false;g.uiPress={};g.boxing=g.pressing=false;pointerCaptured.store(g.uiRight || (g.suppressRight && k.right));return;
     }
     mapcmd::Mark marks[kCmdUnits];const int n=Marks(g,*v,marks);
@@ -1389,6 +1434,7 @@ const UnitQueue* QueueOfListed(const ObjRef& id) noexcept {
 template<class GiveFn> NpcCommandResult Authority(const Entry& e,const Command& c,const ObjRef& requester,bool queue,
                                                   bool* stored,GiveFn give) noexcept {
     *stored=false;
+    if(c.order==Order::formation)return give();  // changing a shape preserves the active order and its queue
     const mapcmd::UnitKey top=Key(e.id);
     UnitQueue* q=QueueFor(top,queue && mapcmd::PointOrder(c.order));
     if(queue && mapcmd::PointOrder(c.order) && !q) {   // no slot left (one a listed unit: not expected): refused, not given at once
@@ -1490,8 +1536,7 @@ int Dispatch(Game& g,const Command& cmd,int* skipped,DispatchFlags flags) noexce
             ++g.skipFailed;++*skipped;continue;
         }
         g.affected+=result.affected;
-        e.u.now=c;
-        Pace(e,c,group);
+        if(c.order!=Order::formation){e.u.now=c;Pace(e,c,group);}
         ++given;
     }
     return given;
@@ -1500,15 +1545,12 @@ int Dispatch(Game& g,const Command& cmd,int* skipped,DispatchFlags flags) noexce
 
 // The formation order's word (T, the menu): the shape this machine's squads have now (a guard's defence, else the
 // march), the request's when another machine's are waiting for their authority.
-void FormationNote(Game& g,int given,int shape) noexcept {
+void FormationNote(Game& g,int given,int shape,bool defence) noexcept {
     using hudtext::Tr;using hudtext::Tx;
     if(g.networkQueued){Note(g,Tr(Tx::cmdNpcNetworkQueued),OrderText(Order::formation),g.networkQueued,given);return;}
     if(!given){Note(g,L"%ls",g.networkMessage[0] ? g.networkMessage : g.failure!=NpcCommandReason::none ?
                               CommandFailureText(g.failure) : Tr(Tx::cmdNoUnit));return;}
-    for(int i=0;i<g.count && shape<0;++i)if(g.sel.Has(g.list[i].u.v) && g.list[i].owner==Owner::squad)shape=NpcGuardShape(g.list[i].u.v);
-    const bool guard=shape>=0;
-    if(shape<0)shape=NpcMarchShape();
-    Note(g,Tr(Tx::cmdFormationResult),FormationText(shape,guard),given);
+    Note(g,Tr(Tx::cmdFormationResult),FormationText(shape,defence),given);
 }
 // T (the map open): the selected squads' formation. A squad guarding a point cycles its own defence; the others
 // (the player's recruited squads following them) the march, to the one after this machine's march now however many are
@@ -1656,20 +1698,15 @@ void Place(Game& g,int row,bool pointOk,const float* point) noexcept {
 void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool pointer) noexcept {
     // The game's memory is read before the lock is taken: a fault in a read (a unit gone between its listing and here)
     // must not leave the lock held, which would block the draw thread for good.
-    // The formation menu's sections: the defences when a selected squad guards a point (its shape lit), the march when
-    // one follows the player; no squad selected: closed.
-    // Its switches' rows (the paced march, the health boxes) whenever it is open on a squad on foot.
+    // An on-foot commandable squad can set its defence ahead of the next order. A recruited
+    // squad can also set its player's march, even while operating away from the player.
     struct { bool open,guard,march;int guardShape; } menu{false,false,false,-1};
     for(int i=0;i<g.count && g.formationMenu;++i) {
         const Entry& e=g.list[i];
-        if(!g.sel.Has(e.u.v) || e.owner!=Owner::squad || e.u.locked || e.u.riding)continue;
-        menu.open=true;
-        // Another machine's squad (online): whether it guards or marches is its authority's (this machine lists it
-        // with no order): both sections offered, the authority applies the one that fits it (else says unsupported).
-        if(!IsOnlineAuthority(e.u.v)){menu.guard=menu.march=true;continue;}
-        const int shape=NpcGuardShape(e.u.v);
-        if(shape>=0){if(!menu.guard)menu.guardShape=shape;menu.guard=true;}
-        else if(shape==-1)menu.march=true;
+        if(!Active(g,e) || !Takes(e,Order::formation))continue;
+        menu.open=menu.guard=true;
+        menu.march=menu.march || e.u.recruited;
+        if(menu.guardShape<0 && IsOnlineAuthority(e.u.v))menu.guardShape=NpcGuardShape(e.u.v);
     }
     SquadRow rows[kMapSquadRows]{};
     SquadTally tally{};
@@ -1740,7 +1777,7 @@ void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool poi
     r.card=card;
     r.dismountMenu=g.dismountMenu && mapbtn::Available(mapbtn::Id::dismount,card);
     std::memcpy(r.point,point,12);
-    r.pointer=pointer;r.px=g.pointer.x;r.py=g.pointer.y;r.boxing=pointer && g.boxing;r.bx=g.bx;r.by=g.by;
+    r.pointer=pointer;r.pressed=g.uiPressed;r.padUi=g.padUi;r.focus[0]=g.padUiAt.x0;r.focus[1]=g.padUiAt.y0;r.focus[2]=g.padUiAt.x1;r.focus[3]=g.padUiAt.y1;r.px=g.pointer.x;r.py=g.pointer.y;r.boxing=pointer && g.boxing;r.bx=g.bx;r.by=g.by;
     r.count=g.count;
     for(int i=0;i<g.count;++i) {
         const Entry& e=g.list[i];
@@ -1751,7 +1788,7 @@ void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool poi
         std::snprintf(m.name,sizeof(m.name),"%s",e.u.name ? e.u.name : "?");
         m.of=reinterpret_cast<std::uintptr_t>(e.id.obj);
         m.groups=groups[i];m.ways=0;
-        m.high=high[i];m.agl=agl[i];m.altSince=altSince[i];m.holdFire=e.u.holdFire;
+        m.high=high[i];m.agl=agl[i];m.altSince=altSince[i];m.holdFire=e.u.holdFire;m.squadNumber=e.u.squadNumber;
         m.goal=e.u.goal;m.goalDrives=e.u.goalDrives;std::memcpy(m.goalAt,e.u.goalAt,12);
         if(hostGoal[i]){m.goal=hostGoal[i];m.goalDrives=hostGoalDrives[i] && e.u.now.order==Order::none;std::memcpy(m.goalAt,hostGoalAt[i],12);}
         if(const UnitQueue* q=queues[i])
@@ -1829,6 +1866,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
         g.place.armed=-1;   // the 「摆放」 panel stays as it was, nothing armed
         npcmark::Assign(g.hover,{});
         g.pointer=mapcmd::PointerPosition{};
+        g.padUi=false;uiHoldsPad.store(false);g.padX.down=g.padX.fired=true;
     }
     g.frameAt=stepfresh::Now();
     const bool mouseOrKey=(in.mouse && (in.dx!=0.0f || in.dy!=0.0f)) || (k.left && !g.was.left) || (k.right && !g.was.right) ||
@@ -1842,12 +1880,12 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
                         (k.padRight && !g.was.padRight))) ||
         (placeKeys && ((k.padUp && !g.was.padUp) || (k.padDown && !g.was.padDown) || (k.padLeft && !g.was.padLeft) ||
                        (k.padRight && !g.was.padRight) || (g.place.open && k.padA && !g.was.padA))) ||
-        (armedHoldsPad.load() && ((k.padA && !g.was.padA) || (k.padB && !g.was.padB)));
+        ((armedHoldsPad.load() || uiHoldsPad.load()) && ((k.padA && !g.was.padA) || (k.padB && !g.was.padB)));
     in.usingPad=mapcmd::UsingPad(in.usingPad,mouseOrKey,padPress);
     // A point armed with the pad (no pointer to click with): A is its click at the screen's centre (TargetPoint), B
     // leaves it as the right button does. Read before the PVP / enemy cards take A / B (armedHoldsPad: theirs wait).
-    const bool padArmedClick=armedHoldsPad.load() && in.usingPad && k.padA && !g.was.padA;
-    const bool padArmedCancel=armedHoldsPad.load() && in.usingPad && k.padB && !g.was.padB;
+    const bool padArmedClick=armedHoldsPad.load() && !g.padUi && in.usingPad && k.padA && !g.was.padA;
+    const bool padArmedCancel=armedHoldsPad.load() && !g.padUi && in.usingPad && k.padB && !g.was.padB;
     EnemyControlCard(g);
     const bool enemyToggle=k.padEnemy && !g.was.padEnemy;
     const bool pvpToggle=k.padPvp && !g.was.padPvp;
@@ -1890,12 +1928,49 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     }
     // A pad button a side panel took is not let go as a tap of Y / the D-pad's groups either (its release is swallowed).
     if(enemyInput.consumed || pvpInput.consumed) {
-        for(mapcmd::Held* h:{&g.padY,&g.padDir[0],&g.padDir[1],&g.padDir[2],&g.padDir[3]}){h->down=true;h->fired=true;}
+        for(mapcmd::Held* h:{&g.padX,&g.padY,&g.padDir[0],&g.padDir[1],&g.padDir[2],&g.padDir[3]}){h->down=true;h->fired=true;}
     }
     const void* ids[kCmdUnits];
     Refresh(g,ids);
     g.button=-1;g.armedClick=g.rightClick=g.rightOnUi=g.rightLine=false;g.rowPicked=false;g.placePress={};g.boardInto={};
     Pointer(g,in,k,haveView ? &v : nullptr);
+    // The pad's X: tapped the next unit, held the focus among the buttons in or out.
+    const mapcmd::TapHold padX=mapcmd::StepHeld(g.padX,k.padNext,now,mapcmd::kPadHoldMs);
+    const bool nextUnit=padX==mapcmd::TapHold::tap && !g.padUi;
+    if(mouseOrKey || enemyInput.consumed || pvpInput.consumed || !haveView || DamageStatsShown())g.padUi=false;
+    else if(padX==mapcmd::TapHold::hold)g.padUi=!g.padUi;
+    const bool wasOrder=g.armedOrder;const Order wasArmed=g.armed;const int wasSupport=g.armedSupport;
+    if(g.padUi) {
+        mapbtn::Rect at[kPadTargets];
+        const int n=PadTargets(g,v,at);
+        int cur=focusnav::Nearest(at,n,g.padUiAt);
+        const bool dir[4]={k.padUp,k.padDown,k.padLeft,k.padRight},was[4]={g.was.padUp,g.was.padDown,g.was.padLeft,g.was.padRight};
+        for(int d=0;d<4 && cur>=0;++d) {
+            if(!rangeplace::Repeats(g.uiDir[d],dir[d],was[d],now))continue;
+            const auto way=static_cast<focusnav::Dir>(d);
+            const int to=focusnav::Next(at,n,cur,way);
+            const auto row=[&](int i){const auto h=UiAt(v,(at[i].x0+at[i].x1)*0.5f,(at[i].y0+at[i].y1)*0.5f);
+                return h.kind==Game::UiKind::support && mapbtn::SupportTabOfHit(h.entry)<0;};
+            const int step=way==focusnav::Dir::up || way==focusnav::Dir::down ?
+                mapbtn::ScrollStep(row(cur),to!=cur && row(to),way==focusnav::Dir::down,v.supportTop,v.supportRows,v.supportFit) : 0;
+            if(step){g.supportTop=mapbtn::ColumnWindow(v.supportRows,v.supportFit,v.supportTop+step,-1);g.supportReveal=false;}
+            else cur=to;
+        }
+        if(cur<0)g.padUi=false;
+        else {
+            g.padUiAt=at[cur];
+            g.pointer.x=(at[cur].x0+at[cur].x1)*0.5f;g.pointer.y=(at[cur].y0+at[cur].y1)*0.5f;
+            if(k.padA && !g.was.padA)UiClick(g,UiAt(v,g.pointer.x,g.pointer.y),false);
+            else if(k.padB && !g.was.padB) {
+                if(g.formationMenu || g.dismountMenu)g.formationMenu=g.dismountMenu=false;
+                else g.padUi=false;
+            }
+        }
+        // The whole pad but its sticks is the focus's: none of these buttons orders anything, nor its release.
+        k.padNext=k.padGuard=k.padFollow=k.padRelease=k.padUp=k.padDown=k.padLeft=k.padRight=k.padA=k.padB=false;
+        for(mapcmd::Held* h:{&g.padY,&g.padDir[0],&g.padDir[1],&g.padDir[2],&g.padDir[3]}){h->down=true;h->fired=true;}
+    }
+    uiHoldsPad.store(g.padUi || (uiHoldsPad.load() && in.pad && (in.buttons&(XINPUT_GAMEPAD_A|XINPUT_GAMEPAD_B))));
     if(padArmedClick && (g.armedOrder || g.armedSupport>=0))g.armedClick=true;
     using mapbtn::Id;
     // Each button's state for the selection (map_buttons.h StateOf): a click on one greyed does nothing but say why.
@@ -1923,7 +1998,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     if(g.rightClick && (g.formationMenu || g.dismountMenu)){g.formationMenu=g.dismountMenu=false;g.rightClick=false;}   // ...and closes the formation menu
     const int supportCount=SupportMenuCount();
     if(supportCount>0) {
-        const bool previous=k.supportPrev && !g.was.supportPrev,following=k.supportNext && !g.was.supportNext;
+        const bool previous=mapcmd::PlainPress(k.supportPrev,g.was.supportPrev,k.ctrl,k.alt),following=mapcmd::PlainPress(k.supportNext,g.was.supportNext,k.ctrl,k.alt);
         if(previous || following) {
             g.supportPick=(g.supportPick+(previous ? -1 : 1)+supportCount)%supportCount;
             Note(g,hudtext::Tr(hudtext::Tx::cmdSupportPicked),SupportCallName(g.supportPick));
@@ -1947,9 +2022,9 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     }
     EnemyControlHoldAbility(g.enemy.snapshot,heldAbility);
     boxingNow.store(g.boxing);
-    const auto edge=[&](mapkeys::Key key){return k.order[key] && !g.was.order[key];};
+    const auto edge=[&](mapkeys::Key key){return mapcmd::PlainPress(k.order[key],g.was.order[key],k.ctrl,k.alt);};
     // The pad's X steps through the units one at a time; Tab is the keyboard's sub-selection (StepSub).
-    const bool next=k.padNext && !g.was.padNext,prev=false;
+    const bool next=nextUnit,prev=false;
     bool picked=g.rowPicked;
     if(next || prev) {
         const void* pickable[kCmdUnits];
@@ -1960,13 +2035,13 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     // selects group N (Shift: added), N twice centres the map on it; Ctrl+A every unit. The pad's D-pad: groups 1-4
     // (a tap selects, twice centres, held it keeps the selection), not on the test range (its 「摆放」 panel has it).
     bool centred=false;float centreAt[3]{};
-    if(k.all && !g.was.all) {
+    if(k.all && !g.was.all && !k.alt) {
         const void* pickable[kCmdUnits];const int n=PickedIds(g,pickable);
         g.sel.Clear();for(int i=0;i<n;++i)g.sel.Add(pickable[i]);
         Note(g,hudtext::Tr(hudtext::Tx::cmdSelectedAll),g.sel.n);
     }
     for(int d=0;d<mapcmd::kGroups;++d) {
-        if(!k.digit[d] || g.was.digit[d])continue;
+        if(!mapcmd::PlainPress(k.digit[d],g.was.digit[d],false,k.alt))continue;
         const bool again=mapcmd::DoubleTap(g.tap,d,now);
         centred=GroupAct(g,d,mapcmd::GroupKey(k.ctrl,k.shift,again),ids,centreAt) || centred;
     }
@@ -2039,7 +2114,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     const bool queue=k.shift;
     // G turns the armed flown call's way in by 45 deg (Shift+G back), kept for its click (which disarms it); a ground-fired
     // barrage's the same (the user, 2026-11-30: 「地面轰炸也应该支持调整来袭方向」: its launchers and its rounds' way in).
-    if(k.entryTurn && !g.was.entryTurn && g.armedSupport>=0 &&
+    if(mapcmd::PlainPress(k.entryTurn,g.was.entryTurn,k.ctrl,k.alt) && g.armedSupport>=0 &&
        (SupportCatalogFlown(g.armedSupport) || SupportStrikeBarrage(SupportCatalogStrike(g.armedSupport))>=0)) {
         g.entryTurn=(g.entryTurn+(k.shift ? 7 : 1))%8;
         Note(g,hudtext::Tr(hudtext::Tx::cmdEntryTurn),g.entryTurn*45);
@@ -2069,13 +2144,13 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     if(g.placeOn) {
         if(haveView && v.placeWindow>0)g.place.window=v.placeWindow;   // a page is what the HUD has room for
         rangeplace::Press& pk=g.placePress;   // the clicks (UiClick) as they are; the keys and the pad only when it works
-        const bool pad=placeKeys;
-        pk.prev=rangeplace::Repeats(g.placeUp,k.placePrev || (pad && k.padUp),g.was.placePrev || (pad && g.was.padUp),now);
-        pk.next=rangeplace::Repeats(g.placeDown,k.placeNext || (pad && k.padDown),g.was.placeNext || (pad && g.was.padDown),now);
+        const bool pad=placeKeys,mod=k.ctrl || k.alt;
+        pk.prev=rangeplace::Repeats(g.placeUp,(k.placePrev && !mod) || (pad && k.padUp),g.was.placePrev || (pad && g.was.padUp),now);
+        pk.next=rangeplace::Repeats(g.placeDown,(k.placeNext && !mod) || (pad && k.padDown),g.was.placeNext || (pad && g.was.padDown),now);
         pk.catPrev=pad && k.padLeft && !g.was.padLeft;
-        pk.catNext=(k.placeCategory && !g.was.placeCategory) || (pad && k.padRight && !g.was.padRight);
-        pk.close=(k.placeClose && !g.was.placeClose) || (pad && k.padB && !g.was.padB);
-        pk.place=(k.placeEnter && !g.was.placeEnter) || (pad && k.padA && !g.was.padA);
+        pk.catNext=mapcmd::PlainPress(k.placeCategory,g.was.placeCategory,k.ctrl,k.alt) || (pad && k.padRight && !g.was.padRight);
+        pk.close=mapcmd::PlainPress(k.placeClose,g.was.placeClose,k.ctrl,k.alt) || (pad && k.padB && !g.was.padB);
+        pk.place=mapcmd::PlainPress(k.placeEnter,g.was.placeEnter,k.ctrl,k.alt) || (pad && k.padA && !g.was.padA);
         const rangeplace::Result r=rangeplace::Step(g.place,pk);
         using hudtext::Tx;
         if(r.act==rangeplace::Act::armed) {
@@ -2087,6 +2162,9 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
         if(g.armedClick && g.place.armed>=0 && !g.armedOrder && g.armedSupport<0)placeAt=g.place.armed;
     } else g.place=rangeplace::Panel{};
     placeHoldsPad.store(placeKeys && g.placeOn && (g.place.open || (placeHoldsPad.load() && (k.padA || k.padB))));
+    // A point armed from the focus: the pad's A is its click on the map (a load still to compose: the focus stays for it).
+    if(g.padUi && (g.armedOrder || g.armedSupport>=0) && g.composeEntry<0 &&
+       (g.armedOrder!=wasOrder || g.armed!=wasArmed || g.armedSupport!=wasSupport))g.padUi=false;
     // Held from the arming until A / B is let go after it (the map's A centring, B shutting wait the while).
     armedHoldsPad.store(g.armedOrder || g.armedSupport>=0 || (armedHoldsPad.load() && (k.padA || k.padB)));
     // The right button let go on the map (RTS, by what is under it): focus fire on an enemy, FOLLOW on the player's own
@@ -2122,7 +2200,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     if(clicked(Id::formation)){g.formationMenu=!g.formationMenu;if(g.formationMenu){Arm(g,false,Order::none,-1);g.dismountMenu=false;}}
     if(g.formationMenu) {   // no squad that takes orders selected any more: nothing to arrange
         bool squads=false;
-        for(int i=0;i<g.count && !squads;++i)squads=g.sel.Has(g.list[i].u.v) && g.list[i].owner==Owner::squad && Picked(g.list[i]);
+        for(int i=0;i<g.count && !squads;++i)squads=Active(g,g.list[i]) && Takes(g.list[i],Order::formation);
         g.formationMenu=squads;
     }
     const bool sweep=clicked(Id::sweep);
@@ -2277,7 +2355,9 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     if(sweep)Sweep(g);
     RememberSelection(g);
     LoadoutRows(g);
-    Publish(g,allowed,pointOk,point,haveView && !in.usingPad);
+    g.uiPressed=haveView && ((g.uiLeft && SameUi(g.uiPress,UiAt(v,g.pointer.x,g.pointer.y))) ||
+                             (g.padUi && in.pad && (in.buttons&XINPUT_GAMEPAD_A)));
+    Publish(g,allowed,pointOk,point,haveView && (!in.usingPad || g.padUi));
     if(g.cardCentre){g.cardCentre=false;centred=true;std::memcpy(centreAt,g.cardCentreAt,12);}   // a card double-clicked
     if(centred){std::memcpy(centre,centreAt,12);return std::isfinite(centre[0]+centre[1]+centre[2]);}
     if(!picked)return false;
@@ -2288,6 +2368,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
 }
 
 void ResetMapCommands() noexcept {
+    showEnemyMarks.store(false);
     // A new mission (map.cpp ResetMap from MissionStart): no group, selection or queue outlives the world its
     // identities were taken in (an address of the last mission may be another object of this one).
     for(auto& q:unitQueues)q=UnitQueue{};
@@ -2300,7 +2381,7 @@ void ResetMapCommands() noexcept {
     static const Game kFresh{};   // the state is large (its UnitRefs): copied from here, no temporary on the stack
     game=kFresh;
     ResetMapSignals();
-    boxingNow.store(false);pointerCaptured.store(false);placeHoldsPad.store(false);armedHoldsPad.store(false);pvpHoldsPad.store(false);pvpPadSelection.store(-1);enemyHoldsPad.store(false);
+    boxingNow.store(false);pointerCaptured.store(false);placeHoldsPad.store(false);armedHoldsPad.store(false);uiHoldsPad.store(false);pvpHoldsPad.store(false);pvpPadSelection.store(-1);enemyHoldsPad.store(false);
     AcquireSRWLockExclusive(&lock);
     readoutAt=0;
     ReleaseSRWLockExclusive(&lock);
@@ -2337,12 +2418,25 @@ void MapCommandPlaceButtons(const float* rects,const int* codes,int n,int window
     for(int i=0;i<n;++i){view.place[i]={rects[i*4],rects[i*4+1],rects[i*4+2],rects[i*4+3]};view.placeCode[i]=codes[i];}
     ReleaseSRWLockExclusive(&viewLock);
 }
-bool MapPlaceHoldsPad() noexcept { return placeHoldsPad.load() || armedHoldsPad.load() || pvpHoldsPad.load() || enemyHoldsPad.load(); }
+bool MapPlaceHoldsPad() noexcept { return placeHoldsPad.load() || armedHoldsPad.load() || pvpHoldsPad.load() || enemyHoldsPad.load() || uiHoldsPad.load(); }
+bool MapCommandEscape() noexcept {
+    Game& g=game;
+    if(g.formationMenu || g.dismountMenu){g.formationMenu=g.dismountMenu=false;return true;}
+    if(g.armedOrder || g.armedSupport>=0 || g.place.armed>=0) {
+        Arm(g,false,Order::none,-1);g.place.armed=-1;
+        Note(g,L"%ls",hudtext::Tr(hudtext::Tx::cmdArmCancelled));
+        return true;
+    }
+    return std::exchange(g.padUi,false);
+}
+bool MapPadOnButtons() noexcept { return uiHoldsPad.load(); }
+bool MapPadArmed() noexcept { return armedHoldsPad.load(); }
 bool MapPvpOpen() noexcept { return pvpOpen.load(); }
 bool MapLegendOpen() noexcept { return legendOpen.load(); }
-void MapCommandLegendButton(const float* rect) noexcept {
+bool MapEnemyMarks() noexcept { return showEnemyMarks.load(); }
+void MapCommandLegendButton(const float* rect,float splitX) noexcept {
     AcquireSRWLockExclusive(&viewLock);
-    view.legend=rect!=nullptr;
+    view.legend=rect!=nullptr;view.legendSplit=splitX;
     if(rect)view.legendRow={rect[0],rect[1],rect[2],rect[3]};
     ReleaseSRWLockExclusive(&viewLock);
 }
@@ -2366,9 +2460,7 @@ static bool SupportWheel(Game& g,int delta) noexcept {
     if(notches){g.supportTop=mapbtn::ColumnWindow(rows,fit,top-notches,-1);g.supportReveal=false;}   // away from the user: up
     return true;
 }
-bool MapCommandWheel(int delta) noexcept {
-    Game& g=game;
-    if(SupportWheel(g,delta))return true;
+static bool PlaceWheel(Game& g,int delta) noexcept {
     static int part=0;   // a fine wheel's part-notches, kept until they make one
     if(!delta || !g.placeOn || !g.place.open || !g.pointer.placed){part=0;return false;}
     // Over the list the HUD drew (its click targets' bounds: the title, the tabs, the rows and the arrows).
@@ -2390,6 +2482,15 @@ bool MapCommandWheel(int delta) noexcept {
         rangeplace::Step(g.place,k);
     }
     return true;
+}
+bool MapCommandWheel(int delta) noexcept {
+    Game& g=game;
+    if(SupportWheel(g,delta) || PlaceWheel(g,delta))return true;
+    if(!delta || !g.pointer.placed)return false;
+    AcquireSRWLockShared(&viewLock);
+    const bool onUi=UiAt(view,g.pointer.x,g.pointer.y).kind!=Game::UiKind::none;   // a panel under it: the map stays as it is
+    ReleaseSRWLockShared(&viewLock);
+    return onUi;
 }
 void MapCommandPvpButtons(const float* rects,const int* codes,int n,const PvpStatus* snapshot) noexcept {
     n=rects && codes && snapshot ? (std::max)(0,(std::min)(n,kMapPvpItems)) : 0;
@@ -2476,7 +2577,7 @@ void SuspendMapCommands() noexcept {
     g.button=-1;g.uiLeft=g.uiRight=false;g.uiPress={};g.formationMenu=false;g.dismountMenu=false;
     boxingNow.store(false);pointerCaptured.store(false);
     AcquireSRWLockExclusive(&viewLock);view.at=0;view.buttons=view.squads=view.payloads=view.panels=view.supports=view.menus=view.composes=view.loadouts=view.places=view.placeWindow=view.pvps=view.enemies=0;view.rosters=view.cards=0;view.legend=false;view.pvpVisible=view.enemyVisible=false;ReleaseSRWLockExclusive(&viewLock);
-    g.place.armed=-1;g.pvpPad={};placeHoldsPad.store(false);armedHoldsPad.store(false);pvpHoldsPad.store(false);pvpPadSelection.store(-1);
+    g.padUi=false;g.place.armed=-1;g.pvpPad={};placeHoldsPad.store(false);armedHoldsPad.store(false);uiHoldsPad.store(false);pvpHoldsPad.store(false);pvpPadSelection.store(-1);
     AcquireSRWLockExclusive(&lock);readoutAt=0;ReleaseSRWLockExclusive(&lock);
 }
 
@@ -2504,12 +2605,13 @@ NpcCommandResult MapCommandAuthority(const ObjRef& unit,const Command& c,const O
         // Not one of this machine's commandable units now: a queued point has no order now to go after (refused, never
         // given at once instead); any other order is the executor's to judge.
         if(queued && mapcmd::PointOrder(c.order))return NpcCommandResult{NpcCommandReason::stale,0};
-        for(auto& q:unitQueues)if(q.w.active && mapcmd::SameKey(q.unit.top,Key(unit)))q.w=mapcmd::Waypoints{};
+        if(c.order!=Order::formation)
+            for(auto& q:unitQueues)if(q.w.active && mapcmd::SameKey(q.unit.top,Key(unit)))q.w=mapcmd::Waypoints{};
         return give();
     }
     bool stored=false;
     const auto result=Authority(*e,c,requester,queued,&stored,give);
-    if(!stored && result.Accepted())Pace(*e,c,queued ? 0 : paceGroup);
+    if(!stored && result.Accepted() && c.order!=Order::formation)Pace(*e,c,queued ? 0 : paceGroup);
     if(stored)Log("MAPCMD queued for %p by a network request: %s (%.0f,%.0f,%.0f)",unit.obj,OrderName(c.order),c.at[0],c.at[1],c.at[2]);
     return result;
 }
@@ -2526,7 +2628,7 @@ void ShareQueues() noexcept {
     }
     SyncMapCommandWays(out,n);
 }
-// Host: this machine's units' own goals out to the clients' maps (command_net.cpp SyncMapCommandGoals), every kGoalShareMs.
+// Host: this machine's units' own goals and squad numbers out to the clients' maps (command_net.cpp SyncMapCommandGoals), every kGoalShareMs.
 constexpr ULONGLONG kGoalShareMs=500;
 void ShareGoals() noexcept {
     static ULONGLONG at=0;
@@ -2539,8 +2641,9 @@ void ShareGoals() noexcept {
     unsigned n=0;
     for(int i=0;i<count;++i) {
         const Entry& e=authorityList[i];
-        if(!e.u.goal || !IsOnlineAuthority(e.u.v))continue;
+        if((!e.u.goal && !e.u.squadNumber) || !IsOnlineAuthority(e.u.v))continue;
         MapCommandGoal& o=out[n++];o.obj=e.id.obj;o.ctrl=e.id.ctrl;o.kind=e.u.goal;o.drives=e.u.goalDrives;std::memcpy(o.at,e.u.goalAt,12);
+        o.number=e.u.squadNumber;
     }
     SyncMapCommandGoals(out,n);
 }

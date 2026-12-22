@@ -56,6 +56,9 @@ struct CommandUnit { const void* v; const char* name; Command now; bool air; flo
     std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};
     bool withdraws=false;   // an aircraft a support call brought (heli.cpp / jet.cpp): WITHDRAW sends it off the field; a
                             // squad paired with a support vehicle (transport.cpp TransportWithdrawable): WITHDRAW sends that
+    // Its squad's number on the map and the roster (npcai.cpp Squad::number: kept through its leader's death); online the
+    // host's, the same on every machine (command protocol v14). 0: a vehicle, or a client the host's has not reached yet.
+    std::uint32_t squadNumber=0;
 };
 bool CommandVehicleLive(const ObjRef& ref) noexcept;
 bool ReadCommandUnit(const ObjRef& ref,const char* name,const Command& cmd,bool air,CommandUnit* out) noexcept;
@@ -84,6 +87,7 @@ struct SquadRow { const void* leader; char name[24]; char status[16]; int alive;
     int rank=1;        // mapcmd::SquadRank: the panel's order (the rows come sorted by it)
     float hp=0.0f,hpMax=0.0f;   // its members' health summed (the roster's bars; hpMax 0: unknown)
     std::uint8_t goal=0; bool goalDrives=false;   // its own goal (CommandUnit::goal): the row's order word when it drives
+    std::uint32_t number=0;   // CommandUnit::squadNumber
 };
 constexpr int kMapSquadRows=48;   // the squads' rows published (MapCommandReadout::squad; the roster groups them)
 // Every squad listed, the ones riding and the ones a script drives (the folded panel's summary row).
@@ -198,6 +202,7 @@ struct CmdMark { float pos[3]; Command now; bool selected,air,locked; std::uint8
     std::int8_t high=-1; float agl=-1.0f; std::uint32_t altSince=0xFFFFFFFFu;
     bool holdFire=false;      // HOLD FIRE on (the selection's cards)
     std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};   // its own goal (CommandUnit::goal; another machine's: its host's)
+    std::uint32_t squadNumber=0;   // CommandUnit::squadNumber
 };
 // The support catalog as the map's bar shows it (copied on the game thread: the draw reads no support state).
 constexpr int kMapSupports=64;
@@ -220,6 +225,7 @@ struct MapCommandReadout {
     float point[3];            // where G sends them (the pointer's ground point; the screen centre's with a pad)
     bool pointer;              // the mouse pointer shown at (px, py)
     float px,py;
+    bool pressed=false,padUi=false;float focus[4]{};   // the button under the pointer held down; the pointer is the pad's focus among the buttons (its button: `focus`)
     bool boxing;               // a box being dragged from (bx, by) to the pointer
     float bx,by;
     int count;
@@ -297,7 +303,9 @@ void MapCommandPlaceButtons(const float* rects,const int* codes,int n,int window
 bool MapCommandWheel(int delta) noexcept;
 // The legend's title row as drawn (hud.cpp MapLegend; null: none, a pad), and whether it is open (a click on it turns
 // it). Any thread.
-void MapCommandLegendButton(const float* rect) noexcept;
+// Right of splitX toggles the enemy overlay independently of the legend.
+void MapCommandLegendButton(const float* rect,float splitX=0.f) noexcept;
+bool MapEnemyMarks() noexcept;
 bool MapLegendOpen() noexcept;
 struct PvpStatus;
 // The panel's rows (map_pvp_input.h): the host's mode and relation preset, one row per faction; kPvpFold: the panel's
@@ -309,5 +317,8 @@ void MapCommandPvpButtons(const float* rects,const int* codes,int n,const PvpSta
 int MapPvpPadSelection() noexcept; // selected code, -1 when R3 has not focused the panel
 // map.cpp ReadToggles: the 「摆放」 panel takes the pad's A and B (placing, shutting it) while it is open, and until both
 // are let go after it shut: the map's own A (centre on the player) and B (close the map) wait. Any thread.
+bool MapCommandEscape() noexcept;   // Esc: one layer shut (an open menu, a point armed, the pad's button focus); false: none was
+bool MapPadOnButtons() noexcept;     // the pad's focus is among the map's buttons (its key line)
+bool MapPadArmed() noexcept;         // the pad's A gives the armed point, its B leaves it
 bool MapPlaceHoldsPad() noexcept;
 }  // namespace crew

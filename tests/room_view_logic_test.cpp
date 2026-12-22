@@ -20,9 +20,8 @@ rv::Words TestWords() {
     w.membersHead=L"Members %d";w.member=L"M%d";w.you=L" (you)";w.hostMark=L"* ";
     w.armed=L"ready";w.notArmed=L"setting up";w.hostPicks=L"host picks";w.checking=L"checking";
     w.generating=L"making %d";w.failed=L"failed";w.old=L"old";
-    w.startHead=L"To start";w.startRule=L"everyone ready";w.startGo=L"GO";
-    w.rulesHead=L"Rules";w.rulesLine=L"x%ls off:%ls";w.rulesNone=L"none";w.rulesWaiting=L"waiting";
-    w.rulesNote=L"read only";w.rulesHost=L"you host";
+    w.startHead=L"To start";w.startGo=L"GO";
+    w.rulesHead=L"Rules";w.rulesPrice=L"price";w.rulesOff=L"off:%ls";w.rulesNone=L"none";w.rulesWaiting=L"waiting";
     return w;
 }
 const wchar_t* const kClasses[]={L"Ranger",L"Wing",L"Air",L"Fencer"};
@@ -85,44 +84,24 @@ void Compose() {
 void Rules() {
     const rv::Words w=TestWords();
     rv::Panel p;
-    rv::ComposeRules(true,false,1.5f,L"Jets、Tanks",w,&p);
-    Check(!std::wcscmp(p.rules,L"x1.5 off:Jets、Tanks") && !std::wcscmp(p.rulesNote,L"read only"),"a guest: the host's scale and the disabled");
-    rv::ComposeRules(true,true,2.0f,L"",w,&p);
-    Check(!std::wcscmp(p.rules,L"x2 off:none") && !std::wcscmp(p.rulesNote,L"you host"),"the host: none disabled, where it changes them");
-    rv::ComposeRules(true,false,0.25f,nullptr,w,&p);
-    Check(!std::wcscmp(p.rules,L"x0.3 off:none"),"one decimal");
-    rv::ComposeRules(false,false,1.0f,L"Jets",w,&p);
-    Check(!std::wcscmp(p.rules,L"waiting"),"before the host's word: waits");
+    rv::ComposeRules(true,1.5f,L"Jets、Tanks",w,&p);
+    Check(p.rulesKnown && !std::wcscmp(p.price,L"\x00D7\x31.5") && !std::wcscmp(p.rules,L"off:Jets、Tanks"),"the host's scale and the disabled");
+    rv::ComposeRules(true,2.0f,L"",w,&p);
+    Check(!std::wcscmp(p.price,L"\x00D7\x32") && !std::wcscmp(p.rules,L"off:none"),"none disabled; no zeros after the point");
+    rv::ComposeRules(true,0.25f,nullptr,w,&p);
+    Check(!std::wcscmp(p.price,L"\x00D7\x30.25"),"two decimals where there are");
+    rv::ComposeRules(true,10.f,nullptr,w,&p);
+    Check(!std::wcscmp(p.price,L"\x00D7\x31\x30"),"a whole ten stays ten");
+    rv::ComposeRules(false,1.0f,L"Jets",w,&p);
+    Check(!p.rulesKnown && !std::wcscmp(p.rules,L"waiting"),"before the host's word: waits");
 }
 
-bool Said(const ar::Layer& b,const wchar_t* s) {
-    for(int i=0;i<b.nt;++i)if(!std::wcscmp(b.texts[i].s,s))return true;
-    return false;
-}
-void Draw() {
-    const rv::Words w=TestWords();
-    rv::Member m[2];
-    m[0].host=true;m[0].files=rv::Files::ready;m[1].ordinal=1;m[1].self=true;m[1].files=rv::Files::ready;
-    const wchar_t* lines[]={L"M2 is not ready"};
-    rv::Panel p;
-    rv::Compose(m,2,kClasses,4,lines,nullptr,1,false,w,&p);
-    rv::ComposeRules(true,false,1.0f,L"",w,&p);
-    ar::Layer b;
-    rv::Draw(b,p);
-    Check(Said(b,L"Members 2") && Said(b,L"* M1") && Said(b,L"M2 (you)") && Said(b,L"setting up"),"the member column");
-    Check(Said(b,L"To start") && Said(b,L"everyone ready") && Said(b,L"M2 is not ready"),"the start conditions");
-    Check(Said(b,L"Rules") && Said(b,L"x1 off:none") && Said(b,L"read only"),"the host's rules");
-    Check(b.droppedTexts==0 && b.quads.n>0,"drawn whole");
-    Check(rv::geo::RowRect(rv::kCompactRows-1).y1<=rv::geo::kStart.y0 && rv::geo::kRules.x1<=rv::geo::kMembers.x0,
-          "the compact panels do not overlap");
-}
 }  // namespace
 
 int main() {
     Rows();
     Compose();
     Rules();
-    Draw();
     std::printf("room_view_logic_test: %d checks ok\n",checks);
     return 0;
 }

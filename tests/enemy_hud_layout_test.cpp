@@ -82,7 +82,7 @@ void InspectCase(int width,int height) {
     MapTargetsNone();MapCommandReadout command{};float end=0,foldedH=0;
     // Folded, the card is its measured title row plus a 2px rule (MapEnemyPanel sizes rows by AdaptiveRowH).
     RecordBegin();Measured([&](Text* text,Line* lines,int* at){
-        foldedH=AdaptiveRowH(text,kLineScale*0.68f,s,8.0f,24.0f)+2.0f*s;
+        foldedH=AdaptiveRowH(text,kLineScale*0.68f,s,8.0f,40.0f)+2.0f*s;
         end=MapEnemyPanel(image,nullptr,text,w,s,top,bottom,false,command,lines,at);},s);recording=false;
     CheckDrawing(w,h);Check(sceneEnemyVisible && sceneEnemyCount==1 && sceneEnemyCodes[0]==enemyui::kFold && std::fabs(end-top-foldedH)<0.2f,
         "folded idle card is one clickable title without permanently consuming source loadout space");

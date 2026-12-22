@@ -110,7 +110,7 @@ void PrintCases() {
     const Case cases[]={
         {"giant ant (r 1.5 m) thrown, into the ground",ClingKg(1.5f),ThrowSpeed(ClingKg(1.5f),base)},
         {"colonist (1.5 t) thrown, into a wall",FamilyKg(Family::humanoid,0.0f),ThrowSpeed(1500.0f,base)},
-        {"EDF soldier (100 kg) thrown",FamilyKg(Family::human,0.0f),ThrowSpeed(100.0f,base)},
+        {"EDF soldier (85 kg, armed) thrown",85.0f,ThrowSpeed(85.0f,base)},
         {"car (1.5 t) thrown",1500.0f,ThrowSpeed(1500.0f,base)},
         {"Grape (17 t) thrown",17000.0f,ThrowSpeed(17000.0f,base)},
         {"Titan (227.5 t): past the lift",227500.0f,ThrowSpeed(227500.0f,base)},

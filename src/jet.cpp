@@ -37,6 +37,7 @@
 #include "jet_internal.h"
 #include "plugin_work_probe.h"
 #include "combined_arms.h"
+#include "mission_crew_support.h"
 #include "flight_plan.h"
 #include "online_authority.h"
 #include "support_aircraft.h"
@@ -50,6 +51,7 @@
 #include "booster.h"
 #include "playerjet.h"
 #include "missile.h"
+#include "lockon.h"
 #include "view.h"
 #include <initializer_list>
 
@@ -139,6 +141,12 @@ Jet* CrewPlaced(unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
         Log("JET v=%p is the enemy's: team %d",v,At<std::int32_t>(v,kTeam));
     }
     std::memcpy(j->anchor,pos,12);j->mode=Mode::takeoff;
+    if(SteelTideActive()) {
+        // A placed squadron has a sector even when the pilot starts 9 km away.
+        // Retain its lateral station. Do not add cruising altitude to spawn Y.
+        j->anchor[1]=0.f;
+        j->anchor[2]=j->role==Role::arsenal ? -1350.f : 390.f;
+    }
     JoinFlight(*j,kPlacedFlight);
     j->fuelMs=static_cast<ULONGLONG>(static_cast<float>(Cfg().jetFuelSec+CombinedArmsTransitSeconds())*KindOf(*j).fuel*1000.0f);
     Log("JET v=%p crewed: %s, hp=%.0f, ceiling=%.0f",v,KindOf(*j).name,At<float>(v,kHp),CeilingY());
@@ -846,7 +854,7 @@ void JetFrame(unsigned char* v) noexcept {
     const Kind& kind=KindOf(*j);
     timer.Mark(Air::JetStart);
     Arms arms=ReadArms(v);
-    j->burden=BurdenOf(BodyMark(v),arms.stores,arms.storeCount);
+    j->burden=BurdenOf(BodyMark(v),arms.stores,arms.storeCount,SeatedCrewMass(v));
     SetLoadPreference(*j,kind,arms);
     timer.Mark(Air::Stores);
     const bool follow=player.at && ms-player.at<10000;
@@ -864,7 +872,7 @@ void JetFrame(unsigned char* v) noexcept {
     // The Arsenal Bird's escorts (EscortsMother) work round it, wherever it flies.
     const float* anchor=gunner ? GunnerAnchor(*j,crewOrder) : ordered ? mother->carrier.order :
                         mother ? (EscortsMother(*j,*mother) ? reinterpret_cast<const float*>(mother->Vehicle()+kPosition) : j->anchor) :
-                        CommandAnchor(*j,follow,follow && !j->launched ? player.pos : j->anchor);
+                        CommandAnchor(*j,follow,follow && !j->launched && !SteelTideActive() ? player.pos : j->anchor);
     const float* viewer=follow ? player.pos : mother ? reinterpret_cast<const float*>(mother->Vehicle()+kPosition) : anchor;
     // Worked round from inside its soft edge (airbound.h): a strike point, a guard post or a commanded point out past it
     // is taken in by its patrol circle, so the circle and the fight round it stay in.
@@ -896,10 +904,21 @@ void JetFrame(unsigned char* v) noexcept {
         targetAnchor=runAnchor;
     }
     const bool moving=j->sortie.pass==SortiePass::none && !j->focus && MapCommandMoving(*j,pos,anchor,targetRange);
+    const bool sweep=j->sortie.pass==SortiePass::airSweep && !j->sortie.done;
+    if(sweep) {
+        for(int i=0;i<arms.storeCount;++i) {
+            const Store& store=arms.stores[i];
+            if(store.spec->role==StoreRole::air && store.ammo>0 && store.locked>0)
+                arms.sweepLock[i]=WeaponLockObject(store.weapon);
+        }
+    }
     if(!moving && j->phase==jetphase::Phase::fly && j->mode!=Mode::takeoff)
-        PickTarget(*j,v,pos,targetAnchor,targetRange,dt,ms);
+        PickTarget(*j,v,pos,targetAnchor,targetRange,dt,ms,sweep ? &arms : nullptr);
     else j->t.target=nullptr;
-    if(j->t.target){const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};PickStore(arms,j->t.flyer,Len(to));}
+    if(j->t.target) {
+        const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};
+        PickStore(arms,j->t.flyer,Len(to),sweep ? j->t.target : nullptr);
+    }
     if(kind.weapon==Weapon::charge && j->t.target && !jetphase::Leaving(j->phase)) {
         // Its run at the target (airchase::Step): within its trigger it goes off; held off it (by its body, from any side)
         // within its charge's blast, as well; farther out it keeps after it.
@@ -996,6 +1015,11 @@ void JetReap(const void* self) noexcept {
             // (see kReapSettleFrames); never with the player in any of its seats.
             const Rider aboard=Aboard(v);
             if(aboard!=Rider::none) {
+                if(aboard==Rider::other && SteelTideActive() && j.phase==jetphase::Phase::withdraw &&
+                   RetireFlightCrew(v)) {
+                    j.emptyFrame=f;
+                    if(Cfg().debug)Log("JET v=%p retired mission crew, waiting for empty hull",v);
+                }
                 if(aboard==Rider::dummy && !j.emptyFrame) {
                     for(unsigned i=0;i<SeatCount(v);++i)
                         if(SeatRider(SeatAt(v,i))==Rider::dummy)reinterpret_cast<KickFn>(image+kSeatKick)(v,SeatAt(v,i));

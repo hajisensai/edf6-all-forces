@@ -1,6 +1,6 @@
-// 整备的「小队编队」抽屉（src/squad_view_logic.h，设计稿 Squad.dc.html）：从出击准备的小队卡打开，卡片间移动、进字段改值、
-// 复制 / 移除 / ＋添加 / 恢复默认，A / D 换小队、LB RB 换小队呼叫，3D 面板的洞与说明（并排同屏或只显示所选士兵），
-// 关抽屉时一次写入（拒绝时留着改动并说原因），联机房间的禁用标记，以及随机按键下光标总在有效位置、画面装得下。
+// 整备 › 小队（src/squad_view_logic.h）：列表里移动、进所选士兵改值、复制 / 移除 / 添加 / 恢复默认（危险的先问）、设为队长、换呼叫，
+// 3D 的洞与点人选人，离开时一次写入（拒绝时留着改动并说原因），联机房间的禁用标记，控件互不重叠，以及随机按键下光标总在
+// 有效位置、画面装得下。
 #include "../src/squad_view_logic.h"
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +16,8 @@ namespace rm=crew::roommenu;
 namespace sp=crew::supportpages;
 namespace sv=crew::supportpages::squadview;
 namespace skin=crew::armory::skin;
+namespace ui=crew::armory::ui;
+using S=sv::SquadView;
 using hudtext::Tx;
 
 int checks=0;
@@ -46,7 +48,6 @@ rm::Menu loaded;
 
 struct Rig {
     sp::SquadEdit page;
-    sv::SquadCards cards;
     sv::SquadView view;
     FakeClasses classes;
     nav::Hub hub;
@@ -65,12 +66,10 @@ struct Rig {
         saves=savedItems=0;refuse=false;
         page.Bind(&model);
         view.Attach(&page,true);
-        cards.Attach(&page);hub.cards[nav::kSquads]=&cards;
         hub.views[nav::kSquads]=&view;
-        hub.classes=&classes;hub.preview=true;
+        hub.classes=&classes;hub.lobby=true;
         ps.count=1;ps.current=0;
-        for(int k=0;k<nav::kHintCount;++k)hw.hint[k]=L"hint";
-        nav::Open(h,ar::Input{},hub);
+        nav::Open(h,ar::Input{},hub,nav::kSquads);
     }
     nav::HubEffects Frame() { return nav::Step(h,hub,ps,w,hw,in); }
     nav::HubEffects Tap(int k) {
@@ -80,16 +79,42 @@ struct Rig {
         Frame();
         return e;
     }
-    void Click(const skin::Rect& r) {
-        in.pointer=true;in.x=(r.x0+r.x1)/2;in.y=(r.y0+r.y1)/2;
+    // One of the page's controls clicked (a danger one's question answered yes).
+    void Click(int id) {
+        ar::focus::Spots all;
+        view.Spots(&all);
+        const ar::focus::Spot* p=all.Find(id);
+        Check(p!=nullptr,"the control is on the page");
+        in.pointer=true;in.x=ui::MidX(p->r);in.y=ui::MidY(p->r);
+        Frame();
+        Tap(ar::kMouseLeft);
+        if(p->danger && p->usable){
+            Check(h.screen.popup==ar::Popup::ask,"a danger control asks first");
+            Yes();
+        }
+        in.pointer=false;
+    }
+    void Yes() {
+        const skin::Rect y=ar::popup::AskButton(true);
+        in.pointer=true;in.x=ui::MidX(y);in.y=ui::MidY(y);
         Frame();
         Tap(ar::kMouseLeft);
         in.pointer=false;
     }
-    void OpenDrawer(int card=0) {
-        h.section=nav::kSquadCards;h.index[nav::kSquadCards]=card;
-        Tap(ar::kConfirm);
+    void Drop(float x0,float x1,float y) {   // pressed at x0, let go at x1
+        in.pointer=true;in.x=x0;in.y=y;
+        Frame();
+        in.held[ar::kMouseLeft]=true;
+        Frame();
+        in.x=x1;
+        Frame();
+        in.held[ar::kMouseLeft]=false;
+        Frame();
+        in.pointer=false;
     }
+    int Focus() const { return h.focus.id; }
+    void At(int row) { view.Open(row,0);h.focus.id=view.Home(-1); }
+    int Soldiers() const { return Unit().squad.count; }
     const rm::Unit& Unit() const { return model.menu.unit[page.UnitIndex(view.At().row)]; }
     ar::View& Built() {
         static ar::View v;
@@ -105,216 +130,164 @@ bool Said(const ar::View& v,const wchar_t* part) {
     for(int i=0;i<v.chrome.keys;++i)if(std::wcsstr(v.chrome.key[i].label,part))return true;   // the bottom bar
     return false;
 }
-// A unit row whose squad has soldiers set (count > 0), else -1.
-int RowWithSoldiers(const sp::SquadEdit& page) {
-    for(int r=0;r<page.Rows();++r)if(model.menu.unit[page.UnitIndex(r)].squad.count>0)return r;
+// A call with two soldiers set and seats left.
+int Roomy(Rig& r) {
+    for(int row=0;row<r.page.Rows();++row){
+        if(r.page.UnitOfRow(row)->seats<4)continue;
+        r.At(row);
+        while(r.Soldiers()<2)r.Click(S::kAddId);
+        r.At(row);
+        return row;
+    }
     return -1;
-}
-
-void Opening() {
-    Rig r;
-    Check(r.page.Rows()>0,"the default units have squads");
-    r.OpenDrawer();
-    Check(r.h.drawer==nav::kSquads,"a squad card opens the squad drawer");
-    Check(r.view.At().row==0 && r.view.At().item==0 && r.view.Region()==0,"on the card's unit, its first card");
-    ar::View& v=r.Built();
-    Check(v.open && Said(v,L"\x652F\x63F4\x5C0F\x961F\x7F16\x6210"),"the assembly squad sub-bar");
-    Check(Said(v,hudtext::Tr(Tx::armorySqNote)),"the note: shown at once, saved when the drawer closes");
-    wchar_t tab[ar::kTextMost];
-    sp::detail::Put(tab,hudtext::Tr(Tx::spSquadTab),1);
-    Check(Said(v,tab),"the first squad panel");
-    r.h.drawer=-1;
-    r.OpenDrawer(r.page.Rows()>1 ? 1 : 0);
-    Check(r.view.At().row==(r.page.Rows()>1 ? 1 : 0),"another card: its unit");
 }
 
 void AddEditRemove() {
     Rig r;
-    r.OpenDrawer();
-    const int start=r.Unit().squad.count;
-    // to ＋添加 and add one
-    for(int i=0;i<16;++i)r.Tap(ar::kRight);
-    const int s=start>0 ? start : 1;
-    Check(r.view.At().item==s,"right runs to ＋添加 (never accidentally jumping to 恢复默认)");
-    // back onto ＋添加
-    r.view.Open(0,0);
-    for(int i=0;i<s;++i)r.Tap(ar::kRight);
-    Check(r.view.At().item==s,"＋添加 after the soldiers");
-    r.Tap(ar::kConfirm);
-    Check(r.Unit().squad.count==start+1,"＋添加 adds a soldier");
-    const int count=r.Unit().squad.count;
-    Check(count>0,"soldiers now");
-    // the 3D: a soldier has a model
-    r.view.Open(0,0);
+    Check(r.page.Rows()>1 && r.view.At().row==0,"opens on the first call");
+    const int row=Roomy(r);
+    Check(row>=0,"a call with room for one more");
+    const int start=r.Soldiers();
+    r.Click(S::kAddId);
+    Check(r.Soldiers()==start+1 && r.view.At().item==start,"添加: one more, picked");
+    r.At(row);
     skin::Rect hole{};
-    Check(r.view.Hole(&hole) && hole.x0==sv::geo::kHole.x0,"a soldier: the 3D shows through the panel");
-    Check(r.view.View().area.x0==sv::geo::kHole.x0 && r.view.View().AreaRect().w==sv::geo::kHole.W(),"the drawer's viewport is its hole");
-    // into his fields, change his kind
+    Check(r.view.Hole(&hole) && hole.x0==sv::geo::kView.x0 && r.view.View().AreaRect().w==hole.W(),"the squad's 3D in its view");
+    Check(r.Focus()==S::kSoldierId,"on the first soldier");
     r.Tap(ar::kConfirm);
-    Check(r.view.Region()==1 && r.view.At().field==0,"A on a soldier: his fields");
+    Check(r.Focus()==S::kKindId,"A on a soldier: his values");
     const auto kind=r.Unit().squad.kind[0];
     r.Tap(ar::kRight);
-    Check(r.Unit().squad.kind[0]!=kind,"right changes his kind");
-    Check(rm::UnitChanged(r.Unit()),"the unit changed");
-    ar::View& v=r.Built();
-    Check(Said(v,hudtext::Tr(Tx::armoryUnitChanged)),"已改 in the top bar");
-    // B: back to the cards, the drawer stays
+    Check(r.Unit().squad.kind[0]!=kind && rm::UnitChanged(r.Unit()),"right changes his kind");
     r.Tap(ar::kCancel);
-    Check(r.h.drawer==nav::kSquads && r.view.Region()==0,"B in the fields: back to the cards");
-    // 复制 then 移除: the last two fields
-    r.Tap(ar::kConfirm);
-    const int fields=r.page.Fields(r.view.At());
-    for(int i=0;i<fields;++i)r.Tap(ar::kDown);
-    Check(r.view.At().field==fields-1,"down to 移除");
-    const int before=r.Unit().squad.count;
-    r.Tap(ar::kUp);
-    r.Tap(ar::kConfirm);
-    Check(before<r.Unit().seats && r.Unit().squad.count==before+1,"复制 copies him");
-    const int now=r.Unit().squad.count;
-    for(int i=0;i<fields;++i)r.Tap(ar::kDown);
-    r.Tap(ar::kConfirm);
-    Check(r.Unit().squad.count==now-1,"移除 removes him");
-    Check(r.view.At().item>=0 && r.view.At().item<=r.Unit().squad.count+1,"the cursor kept on a card");
-    // closing writes the batch
+    Check(r.h.screen.open && r.Focus()==S::kSoldierId,"B: back to the list");
+    const int before=r.Soldiers();
+    if(before<r.Unit().seats){
+        r.Click(S::kActId+S::kCopy);
+        Check(r.Soldiers()==before+1,"复制 copies him");
+    }
+    const int now=r.Soldiers();
+    r.Click(S::kActId+S::kRemove);
+    Check(r.Soldiers()==now-1,"移除 removes him");
+    r.At(row);
+    r.Tap(ar::kDelete);
+    Check(r.h.screen.popup==ar::Popup::ask && r.Soldiers()==now-1,"Del asks");
     r.Tap(ar::kCancel);
-    if(r.view.Region()==0 && r.h.drawer==nav::kSquads)r.Tap(ar::kCancel);
-    Check(r.h.drawer<0,"B closes the drawer");
-    Check(saves==1 && savedItems>0 && !r.page.Pending(),"closing writes the squad's edits once");
+    Check(r.h.screen.popup==ar::Popup::none && r.Soldiers()==now-1 && r.Focus()==S::kSoldierId,"no: kept, the focus where it was");
+    if(r.Soldiers()>1){
+        r.Click(S::kSoldierId+1);
+        Check(r.view.At().item==1 && r.Focus()==S::kSoldierId+1,"a click on a soldier picks him");
+        const auto second=r.Unit().squad.kind[1],first=r.Unit().squad.kind[0];
+        r.Click(S::kActId+S::kLeader);
+        Check(r.view.At().item==0 && r.Unit().squad.kind[0]==second && r.Unit().squad.kind[1]==first,"设为队长 swaps him with the leader");
+        r.Click(S::kPrimaryId+2);
+        Check(r.Unit().squad.look[0].primary!=r.Unit().squad.look[1].primary,"a colour of his own");
+        r.Click(S::kActId+S::kSameColour);
+        Check(r.Unit().squad.look[0].primary==r.Unit().squad.look[1].primary,"全队同色");
+        ar::focus::Spots all;
+        r.view.Spots(&all);
+        Check(!all.Usable(S::kActId+S::kSameColour),"all the same already: nothing to press");
+    }
+    r.Click(S::kResetId);
+    Check(!rm::UnitChanged(r.Unit()),"恢复默认");
+    // written once when the page is left
+    r.At(row);
+    r.Click(S::kAddId);
+    r.At(row);
+    Check(r.Tap(ar::kCancel).fx.close && !r.h.screen.open,"B in the list: closed");
+    Check(saves==1 && savedItems>0 && !r.page.Pending(),"leaving writes the edits once");
 }
 
 void RefusedSave() {
     Rig r;
-    r.OpenDrawer();
-    const int s=r.Unit().squad.count>0 ? r.Unit().squad.count : 1;
-    for(int i=0;i<s;++i)r.Tap(ar::kRight);
-    r.Tap(ar::kConfirm);   // ＋添加
+    const int row=Roomy(r);
+    r.At(row);
+    r.Click(S::kAddId);
     Check(r.page.Pending(),"an edit pending");
+    r.At(row);
     refuse=true;
     r.Tap(ar::kCancel);
-    Check(r.h.drawer==nav::kSquads && r.page.Pending(),"refused: the drawer stays, the edits kept");
-    ar::View& v=r.Built();
-    Check(Said(v,L"disk full"),"the note says why");
+    Check(r.h.screen.open && r.page.Pending(),"refused: the page stays, the edits kept");
+    Check(Said(r.Built(),L"disk full"),"the note says why");
     refuse=false;
     r.Tap(ar::kCancel);
-    Check(r.h.drawer<0 && !r.page.Pending(),"then it closes and writes");
+    Check(!r.h.screen.open && !r.page.Pending(),"then it closes and writes");
 }
 
-void SquadsAndUnits() {
+void CallsAndView() {
     Rig r;
     int most=0;
-    for(int row=1;row<r.page.Rows();++row)
-        if(model.menu.unit[r.page.UnitIndex(row)].seats>model.menu.unit[r.page.UnitIndex(most)].seats)most=row;
-    r.OpenDrawer(most);
-    Check(r.Unit().seats>4,"a default squad has more than four seats");
-    // fill the unit to twelve: three squad panels
-    for(int i=0;i<16;++i){
-        const int s=r.Unit().squad.count>0 ? r.Unit().squad.count : 1;
-        if(r.Unit().squad.count>=r.Unit().seats)break;
-        r.view.Open(most,0);
-        for(int k=0;k<s;++k)r.Tap(ar::kRight);
-        r.Tap(ar::kConfirm);
-    }
+    for(int row=1;row<r.page.Rows();++row)if(r.page.UnitOfRow(row)->seats>r.page.UnitOfRow(most)->seats)most=row;
+    r.At(most);
     const int seats=r.Unit().seats;
-    Check(r.Unit().squad.count==seats,"filled to its seats");
-    r.view.Open(most,0);
-    {
-        r.Tap(ar::kAltNext);
-        Check(r.view.At().item==4,"D: the second squad's leader");
-        Check(r.view.PreviewAt().item==4,"the 3D on the second squad");
-        r.Tap(ar::kAltPrev);
-        Check(r.view.At().item==0,"A: back to the first");
-        const int together=r.view.Together();
-        Check(together==(seats>=4 ? 4 : seats),"the squad side by side (four at most)");
-        ar::View& v=r.Built();
-        wchar_t cap[ar::kTextMost];
-        sp::detail::Put(cap,hudtext::Tr(Tx::armorySqTogether),1,together);
-        Check(Said(v,cap),"the caption says how many stand side by side");
-        // a click on the third soldier's column in the 3D picks him
-        const crew::roompreview::ViewRect c=crew::roompreview::SquadRectOf(sv::geo::HoleRect(),together,2);
-        r.Click(skin::Rect{c.x,c.y+c.h/2,c.x+c.w,c.y+c.h/2+2});
-        Check(r.view.At().item==2,"a click on his column picks him");
-    }
-    // full: no ＋添加 card, right stays safely on last soldier; clicking 恢复默认 button resets the unit
-    r.view.Open(most,0);
-    for(int i=0;i<seats+4;++i)r.Tap(ar::kRight);
-    Check(r.view.At().item==seats-1,"full: right stops safely on last soldier (never jumping to 恢复默认)");
-    r.Click(sv::geo::kReset);
-    Check(!rm::UnitChanged(r.Unit()),"clicking 恢复默认 resets the unit");
-    // another squad call
-    Check(r.page.Rows()>1,"more than one squad call");
-    r.Tap(ar::kTabNext);
-    Check(r.view.At().row==(most+1)%r.page.Rows() && r.view.At().item==0 && r.view.Region()==0,"RB: the next squad call");
-    r.Tap(ar::kTabPrev);
-    Check(r.view.At().row==most,"LB: back");
+    Check(seats>4,"a call with more than one squad");
+    for(int i=0;i<16 && r.Soldiers()<seats;++i)r.Click(S::kAddId);
+    Check(r.Soldiers()==seats,"filled to its seats");
+    r.Click(S::kAddId);
+    Check(r.Soldiers()==seats,"full: 添加 does nothing");
+    r.At(most);
+    const int together=r.view.Together();
+    Check(together==4,"the squad side by side");
+    const crew::roompreview::ViewRect c=crew::roompreview::SquadRectOf(r.view.View().AreaRect(),together,2);
+    r.Drop(c.x+c.w/2,c.x+c.w/2,c.y+c.h/2);
+    r.Frame();
+    Check(r.view.At().item==2,"a click on a soldier of the picture picks him");
+    r.At(most);
+    r.Drop(c.x+c.w/2,c.x-c.w*1.5f,c.y+c.h/2);
+    r.Frame();
+    Check(r.view.At().item==0 && r.view.View().look.moved,"a drag turns the view and picks nobody");
+    r.Click(S::kSoldierId+4);
+    Check(r.view.PreviewAt().item==4,"the second squad's leader: the 3D on that squad");
+    // up from the first soldier: which call; left / right, PgUp / PgDn and a click step it
+    r.At(most);
+    r.Tap(ar::kUp);
+    Check(r.Focus()==S::kCallId,"up past the first soldier: the call");
+    r.Tap(ar::kRight);
+    Check(r.view.At().row==(most+1)%r.page.Rows(),"right: the next call");
+    r.Tap(ar::kJumpPrev);
+    Check(r.view.At().row==most,"PgUp: the one before");
+    const skin::Rect call=sv::geo::kCall;
+    r.Drop(call.x1-20.f,call.x1-20.f,ui::MidY(call));
+    Check(r.view.At().row==(most+1)%r.page.Rows(),"a click on its arrow");
+    Rig off(false);
+    Check(!off.view.Hole(nullptr) && Said(off.Built(),hudtext::Tr(Tx::spPreviewOff)),"preview off: no hole, said");
 }
 
-void OnlySelectedAndOff() {
-    {
-        Rig r(false);
-        r.OpenDrawer();
-        Check(!r.view.Hole(nullptr),"preview off: no hole");
-        ar::View& v=r.Built();
-        Check(Said(v,hudtext::Tr(Tx::spPreviewOff)),"preview off: said");
-    }
-    Rig r;
-    const int with=RowWithSoldiers(r.page);
-    if(with<0){
-        // no default squad with soldiers: the own load says so
-        r.OpenDrawer();
-        ar::View& v=r.Built();
-        Check(!r.view.Hole(nullptr) && Said(v,hudtext::Tr(Tx::armorySqNoSoldier)),"no soldiers: no model, said");
-    }
-    // one soldier: the selected soldier alone, said honestly
-    Rig one;
-    one.OpenDrawer();
-    if(one.Unit().squad.count==0){
-        one.Tap(ar::kConfirm);   // the own load: one more, a copy
-    }
-    while(one.Unit().squad.count>1){
-        one.view.Open(0,0);
-        one.Tap(ar::kConfirm);
-        const int fields=one.page.Fields(one.view.At());
-        for(int i=0;i<fields;++i)one.Tap(ar::kDown);
-        one.Tap(ar::kConfirm);
-        one.Tap(ar::kCancel);
-    }
-    one.view.Open(0,0);
-    Check(one.Unit().squad.count==1 && one.view.Together()==1,"one soldier: shown alone");
-    ar::View& v=one.Built();
-    Check(Said(v,hudtext::Tr(Tx::spOnlySelected)),"the caption: the selected soldier only");
+void Layout() {
+    namespace g=sv::geo;
+    Check(g::Soldier(11).y1<=g::kAdd.y0,"twelve soldiers over the buttons");
+    Check(g::kAdd.x1<=g::kReset.x0,"the buttons apart");
+    Check(g::Field(1).y1<=g::kPaletteY && g::kPaletteY+2.f*sp::Palettes::Height(rm::kHqColourCount+1)<=g::Act(0).y0,"values, palette, buttons");
+    Check(g::Act(1).y1<=g::Act(2).y0 && g::Act(3).y1<=ui::kY1+0.5f,"inside the page");
 }
 
 void OnlineRule() {
     Rig r(true,true);
     model.env.rulesKnown=true;
     model.env.rule[r.page.UnitIndex(0)]=sp::HostRule{true,false,120,3000};
-    r.OpenDrawer();
     ar::View& v=r.Built();
-    Check(Said(v,hudtext::Tr(Tx::armoryUnitDisabled)),"online: the host's refusal shown in the top bar");
+    Check(Said(v,hudtext::Tr(Tx::spRuleOff)),"online: the host's refusal said");
 }
 
 void Fuzz() {
     Rig r;
-    r.OpenDrawer();
     std::mt19937 rng(11);
-    const int keys[]={ar::kUp,ar::kDown,ar::kLeft,ar::kRight,ar::kConfirm,ar::kCancel,ar::kTabNext,ar::kTabPrev,
-                      ar::kSubNext,ar::kSubPrev,ar::kAltPrev,ar::kAltNext,ar::kMouseLeft};
+    const int keys[]={ar::kUp,ar::kDown,ar::kLeft,ar::kRight,ar::kConfirm,ar::kCancel,ar::kDelete,
+                      ar::kSubNext,ar::kSubPrev,ar::kJumpPrev,ar::kJumpNext,ar::kMouseLeft};
     for(int i=0;i<3000;++i){
-        if(r.h.drawer<0){r.OpenDrawer(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows())));continue;}
+        if(!r.h.screen.open){nav::Open(r.h,ar::Input{},r.hub,nav::kSquads);r.At(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows())));continue;}
         const int k=keys[rng()%std::size(keys)];
         r.in.pointer=(rng()%3)==0;
         r.in.x=static_cast<float>(rng()%1920);r.in.y=static_cast<float>(rng()%1080);
         r.in.wheel=(rng()%9)==0 ? static_cast<int>(rng()%3)-1 : 0;
         r.Tap(k);
         r.in.wheel=0;
-        if(r.h.drawer!=nav::kSquads)continue;
+        if(!r.h.screen.open)continue;
         const rm::Unit& u=r.Unit();
         const ar::Pos p=r.view.At();
         Check(p.row>=0 && p.row<r.page.Rows(),"the cursor on a unit");
-        Check(p.item>=0 && p.item<=(u.squad.count>0 ? u.squad.count : 1)+1,"the cursor on a card");
+        Check(p.item>=0 && p.item<(u.squad.count>0 ? u.squad.count : 1),"the cursor on a card");
         Check(u.squad.count<=u.seats,"never past the seats");
-        Check(r.view.Region()==0 || (p.item<u.squad.count && p.field>=0 && p.field<r.page.Fields(p)),
-              "in the fields only on a soldier's field");
         ar::View& v=r.Built();
         Check(v.layer[0].droppedTexts==0 && v.layer[0].quads.n<skin::Quads::kMost,"the layer holds it");
     }
@@ -323,11 +296,10 @@ void Fuzz() {
 
 int main() {
     i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts; the game default is en
-    Opening();
     AddEditRemove();
     RefusedSave();
-    SquadsAndUnits();
-    OnlySelectedAndOff();
+    CallsAndView();
+    Layout();
     OnlineRule();
     Fuzz();
     std::printf("squad_view_logic_test: %d checks ok\n",checks);

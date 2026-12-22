@@ -50,6 +50,7 @@ void MapSetCommander(bool on) noexcept;
 // mission's reset). A flag of its own: the PvP tick sets its own every frame. Any thread.
 void MapSetCommanderMode(bool on) noexcept;
 // The map holds the player's input (every key the plugin reads gives way: KeyHeld helpers test this).
+bool MapPointerInput(const unsigned char* human,float* dx,float* dy) noexcept;
 bool MapHoldsKeys() noexcept;
 // Published map/TV input ownership for this exact soldier, including closing-key drain.
 bool MapHoldsHumanKeys(const unsigned char* human) noexcept;
@@ -73,6 +74,8 @@ namespace crew {
 // swallowed and counted, up +; the count since the last call), and the first XInput pad's buttons now (false: none).
 int TakeScopeWheel(bool hold) noexcept;
 bool MapPadButtons(std::uint16_t* buttons) noexcept;
+// ...with the left stick past halfway as its D-pad: a menu's buttons.
+bool MapPadMenuButtons(std::uint16_t* buttons) noexcept;
 // The same pad with its analog triggers (0..255), for the controlled enemy's attack keys.
 bool MapPadState(std::uint16_t* buttons,std::uint8_t* leftTrigger,std::uint8_t* rightTrigger) noexcept;
 }  // namespace crew

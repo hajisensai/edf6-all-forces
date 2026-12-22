@@ -416,14 +416,17 @@ inline constexpr Mission kMissions[]={
     {L"EDF41/M116",16},   // nw_underground01
     {L"EDF41/M126",28},   // ig_cave01
     {L"EDF41/M131",7},   // nw_kousoubld01
+    {L"EDF41/M410",41},   // sk_stepmountain01
     {L"EDF41/M130",39},   // sk_sangaku02
     {L"EDF41/M405",17},   // nw_hillycity_light
     {L"EDF41/M120",33},   // sk_kaigan01
     {L"EDF41/MP001",18},   // nw_kasenjiki01
     {L"EDF41/M150",18},   // nw_kasenjiki01
+    {L"EDF41/M407",39},   // sk_sangaku02
     {L"EDF41/M119",31},   // sk_heigen02
     {L"EDF41/M124",16},   // nw_underground01
     {L"EDF41/M147",28},   // ig_cave01
+    {L"EDF41/M504",16},   // nw_underground01
     {L"EDF41/M127",28},   // ig_cave01
     {L"EDF41/M603",17},   // nw_hillycity_light
     {L"EDF41/M309",7},   // nw_kousoubld01
@@ -441,6 +444,7 @@ inline constexpr Mission kMissions[]={
     {L"EDF41/M205",19},   // nw_sinsuikouen
     {L"EDF41/M129",18},   // nw_kasenjiki01
     {L"EDF41/M135",39},   // sk_sangaku02
+    {L"EDF41/M512",7},   // nw_kousoubld01
     {L"EDF41/M516",39},   // sk_sangaku02
     {L"EDF41/M133",18},   // nw_kasenjiki01
     {L"EDF41/M121",42},   // sk_valley01
@@ -461,6 +465,7 @@ inline constexpr Mission kMissions[]={
     {L"EDF41/M517",41},   // sk_stepmountain01
     {L"EDF41/MP004",26},   // ig_wrecktown01
     {L"EDF41/M305",7},   // nw_kousoubld01
+    {L"EDF41/M302",39},   // sk_sangaku02
     {L"EDF41/M414",18},   // nw_kasenjiki01
     {L"EDF41/M417",42},   // sk_valley01
     {L"EDF41/M007",17},   // nw_hillycity_light
@@ -478,9 +483,13 @@ inline constexpr Mission kMissions[]={
     {L"EDF41/M138",7},   // nw_kousoubld01
     {L"EDF41/M166",18},   // nw_kasenjiki01
     {L"EDF41/M149",26},   // ig_wrecktown01
+    {L"EDF41/M310",42},   // sk_valley01
     {L"EDF41/M411",33},   // sk_kaigan01
+    {L"EDF41/M204",7},   // nw_kousoubld01
     {L"EDF41/M152",26},   // ig_wrecktown01
     {L"EDF41/M207",26},   // ig_wrecktown01
+    {L"EDF41/M208",17},   // nw_hillycity_light
+    {L"EDF41/M209",18},   // nw_kasenjiki01
     {L"EDF41/M018",7},   // nw_kousoubld01
     {L"EDF41MP01/M710",19},   // nw_sinsuikouen
     {L"EDF41MP01/M404",17},   // nw_hillycity_light

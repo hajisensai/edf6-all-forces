@@ -10,8 +10,8 @@
 //    (Ragdoll SetLinearVelocityAll 0x6ECF20, under the world's lock); its place and speed read off one of them.
 //  - anything else the physics simulates (a container, a map object, a debris piece): the rigid body the ray hit,
 //    SetLinearVelocity 0x11B18F0, when its motion type (0x11B14A0) is dynamic (a static body shares motion 0: never).
-// Its mass: a body's or a ragdoll's own (0x11B13D0, the bodies' sum; a CarBase's veh+0x1710), the characters' estimates
-// (gravity_logic.h FamilyKg). Setting a velocity wakes a sleeping body (docs/gravity-re.md §2.2).
+// Its mass: a body's or a ragdoll's own (0x11B13D0, the bodies' sum; a CarBase's veh+0x1710), a human's with its weapons
+// (soldier_mass.h SoldierKg); the other characters' estimates (gravity_logic.h FamilyKg). Setting a velocity wakes a sleeping body (docs/gravity-re.md §2.2).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "gravity.h"
 #include "body506.h"   // GameStep
@@ -25,6 +25,7 @@
 #include "bay_rounds.h"
 #include "plugin_body.h"
 #include "heli.h"
+#include "soldier_mass.h"
 #include "edf/world_tables.h"
 #include "edf/host.h"
 
@@ -208,7 +209,7 @@ Target Controller(const unsigned char* o,Kind kind,std::size_t ctrl,Family f) no
     t.obj=ObjRef::Of(o);t.kind=kind;t.ctrl=ctrl;t.family=f;
     float r=0.0f;
     if(kind==Kind::cling && Readable(o+ctrl,kClingRadius+4))r=At<float>(o,ctrl+kClingRadius);
-    t.kg=::gravmath::FamilyKg(f,r);
+    t.kg=f==Family::human ? SoldierKg(o) : ::gravmath::FamilyKg(f,r);
     switch(f) {
     case Family::insect:case Family::berserker:t.radius=::gravmath::Clamp(r>0.0f ? r : 1.5f,0.5f,20.0f);break;
     case Family::humanoid:t.radius=2.5f;break;
@@ -226,7 +227,7 @@ bool CorpseTarget(const unsigned char* o,std::uint32_t hit,Target* out) noexcept
     if(VtIs(o,kVtNephila))return RagdollTarget(o,0xB00,false,hit,0.0f,out);
     if(IsA(o,kTdHumanoid))return RagdollTarget(o,kHumanoidRagdollPtr,true,hit,0.0f,out);
     if(IsA(o,kTdMonster))return RagdollTarget(o,0xDA0,false,hit,0.0f,out);
-    if(IsA(o,kTdHuman))return RagdollTarget(o,0xD90,false,hit,0.0f,out);
+    if(IsA(o,kTdHuman))return RagdollTarget(o,0xD90,false,hit,SoldierKg(o),out);   // as when it stood (0: its bodies' sum)
     return false;
 }
 
@@ -407,7 +408,7 @@ bool DownedTarget(const void* object,Target* out) noexcept {
     __try {
         const auto* o=static_cast<const unsigned char*>(object);
         if(!o || !Readable(o,kHumanDowned+1) || o[kDead] || !IsA(o,kTdHuman) || !o[kHumanDowned])return false;
-        return RagdollTarget(o,0xD90,false,kNoBody,0.0f,out);
+        return RagdollTarget(o,0xD90,false,kNoBody,SoldierKg(o),out);
     } __except(EXCEPTION_EXECUTE_HANDLER){*out=Target{};return false;}
 }
 

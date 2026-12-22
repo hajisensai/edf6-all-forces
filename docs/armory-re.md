@@ -32,7 +32,8 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
   - 画面失去输入（`GetInput 0x8DAD00` 用真实 ctx 返回空：游戏弹窗、子画面、过场）——此时各页 `Commit` 后关闭；M
   - 画面对象换了或其析构函数跑了（`RoomGoneHook` / `HqGoneHook` 调 `armoryui::ScreenGone`，Draw 侧立刻不再画在它上面，并释放 GPU 资源）；H（析构钩子本身见 `docs/room-ui-re.md`）
   - 任务开始（`ResetRoomUi` → 下一帧 `ForgetMenu` → `armoryui::Forget`，不提交）；`Enabled` / `RoomLoadout` 运行中改成 0（`Off`）。H（代码路径）
-- 进本部 / 建房 / 进房自动打开出击准备（`AutoSortiePrep`，2026-11-29 取代 HQ 自动打开选关 `HqAutoMissionSelect`：「默认打开房间应该是在出击准备这里，而不是地图」）：每个画面对象一次（`room_ui.cpp AutoOpenArmory`，析构清标记），只在画面可操作、整备 / 对战页没开、没有键按着时；整备被别的路径先打开也算开过，玩家关掉后停在原版菜单不再自动开。世界地图只从整备的「出击」打开。H（代码路径，`tests/room_ui_wiring_guard.py`）；实机 L
+- 整备是本部和房间自己的画面（`AutoSortiePrep=1`，2026-12-22 取代「每个画面对象自动打开一次」）：玩家反馈「这个页面还是会出现。」，原因是旧做法只开一次，地图按普通返回、关掉整备之后就露出原版本部。现在 `room_ui.cpp KeepArmory` 从画面第一帧起保持打开，原版布局不画（`armory.cpp` 的 Draw 链）也收不到输入；首层返回开系统菜单，由插件替玩家按下原版按钮；弹窗和子画面盖上来时整备在下面等。H（代码路径，`tests/room_ui_wiring_guard.py`）；实机 L
+- 原版整备页（`lyt_HUiHQSoldierSelect.sgo`）的创建处只有三类：本部布局 `LYT_HUIHQMAIN` 的 `ButtonGotoSelectArmy` 与分屏的 `ButtonGotoSelectArmy2P_1/_2`；`HUiRoom::OnRequest_Equipment` `0x8FC020`（注册处 lea `0x8F2F9B`）；`HUiLobby::OnRequest_Equip` `0x8EC020`（lea `0x8E3C9A`）。`lyt_HUiHQWeaponSelect.sgo` 只从兵种页里面进。本部的按钮不画不响应，房间和大厅的两处 lea 改指整备。任务失败、重试、暂停的布局里没有整备入口。H（静态）
 
 ## 4. 整备方案：写玩家装备与支援配置
 
@@ -42,6 +43,12 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
   2. 联机：`room_sync.cpp` 每次 tick 编码 `SupportCfg()` 发布本机成员配置，重载后下一次 tick 自然带上新配置，不需要额外调用。**M**（代码路径，未实机看房间里其他成员收到）
   3. 玩家兵种与武器：`player_slots.h PlanWrites` 先按名字筛（武器表里**按名字找得到**：`FindRow 0xE1BA0`，表 = `GS+0x130`，`+0x188` 非零表示已载入；**已拥有**：武器记录 flags bit 0；**该槽接受该类别**），再逐兵种交给 `wequip::SetClassSlots`（`weapon_equip.cpp`，GS+0x6E98 的唯一写入者，按原版规则再判等级上限与重复，重复按写完以后判）写 `GS+0x6E98 + 兵种*0x18 + 槽*4`，最后 `wequip::SetClass` 写 `GS(0x20B2890)+0x6E90`；被拒的槽保持原值并记日志。然后对新兵种的槽 0..3 调 `roompreview::ShowPlayerWeapon`（消息 4 的唯一发送者）。行号写入位置与原版武器选择 `0x7DD8AB` 写的是同一处。H（地址 / 代码）；写入后 HQ / 房间里的玩家模型是否立即反映：**M**（消息 4 只在视图正显示该兵种时发；兵种变了视图是否重建未知，L）；存档脏标记：原版确认路径上没有（`weapon-select-re.md` §3.6），装备随游戏自己的下一次存档写盘。M
 - 全部在 UI 线程（OnUpdate 帧内）执行，与原版武器选择写这些字段的线程相同。M
+
+### 4.1 护甲（出击时用多少点）
+
+- 原版界面 `HUiHQArmorLimit`（vtable `0x18005C8`）的入口在原版选兵种界面里，那个界面的入口去掉后就没有地方能调护甲。「护甲与外观」抽屉最后一行补上：最大 / 80 / 60 / 40 / 20% / 最低。
+- 与原版写同样两格：`GS+0x6E44 + 玩家*10 + 兵种`（1 = 固定点数，0 = 用最大）和 `GS+0x6F88 + (玩家*0xF98 + 兵种)*4`（点数），对照 `0x87AF40` / `0x87B050`。拥有的点数在 `GS+0x6E68 + 兵种*4`，血量由 `0xDE250(GS, 兵种, 点数)` 算。H（汇编）；实机 L
+- 联机时点数随出击装备记录 `0x78EC3D` 发出，房间的护甲上限照旧再截一次。M
 
 ## 5. 未验证 / 待办
 

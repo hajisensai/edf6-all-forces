@@ -42,6 +42,7 @@ void SetRoomClass(int cls) noexcept;   // the player's class as the members' lis
 // A member as 整备's room panel shows it (room_view_logic.h): its files as the start gate reads them.
 enum class MemberFiles : std::uint8_t { checking, ready, generating, failed, old };
 struct RoomMember {
+    char id[65]{};                  // EDF6Coop's memberId: the EOS ProductUserId text
     std::uint32_t ordinal=0;        // the order of joining (0 the earliest): the lines' "member N" is ordinal + 1
     bool host=false,self=false,armed=false;
     int cls=-1;                     // its class (-1: not said yet)

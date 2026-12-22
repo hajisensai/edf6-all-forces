@@ -43,8 +43,9 @@ cbuffer Frame : register(b0) {
     float4 Haze;       // the aerial perspective (gpufx_world.h): x extinction at y = z (1/m), y 1 / scale height, w the
                        // distance the sky counts as (0: no haze)
     float4 HazeColor;  // rgb: the scattered light's tint
-    float4 HeatTime;   // x: seconds (the heat haze's noise)
+    float4 HeatTime;   // x: seconds (the heat haze's noise), yz: inverse cloud viewport
     float4 ViewPort;   // the bound viewport: x, y, width, height (target pixels; split screen: this view's rectangle)
+    float4 Clouds;
 };
 cbuffer BatchConstants : register(b1) {
     uint Base;
@@ -564,15 +565,112 @@ float4 HazeVs(uint id : SV_VertexID) : SV_Position {
     float2 c = float2((id << 1) & 2u, id & 2u);
     return float4(c * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
+)hlsl"
+R"hlsl(// Match gpufx_world.h's xz field. Height and erosion live in world space so
+// ground, cockpit and tactical views cross the same banks from either side.
+float CloudHash(int2 cell, uint salt) {
+    uint h = uint(cell.x)*0x8DA6B343u ^ uint(cell.y)*0xD8163841u ^ salt*0xCB1AB31Fu;
+    h ^= h>>16; h *= 0x7FEB352Du; h ^= h>>15; h *= 0x846CA68Bu; h ^= h>>16;
+    return float(h>>8) / 16777216.0;
+}
+float CloudNoise(float2 p, uint salt) {
+    int2 i = int2(floor(p));
+    float2 f = frac(p);
+    f = f*f*(3.0-2.0*f);
+    return lerp(lerp(CloudHash(i,salt),CloudHash(i+int2(1,0),salt),f.x),
+                lerp(CloudHash(i+int2(0,1),salt),CloudHash(i+int2(1,1),salt),f.x),f.y);
+}
+float Billow(float3 p) {
+    uint slice = uint(int(floor(p.y)));
+    float t = frac(p.y);
+    return lerp(CloudNoise(p.xz,slice),CloudNoise(p.xz,slice+1u),t*t*(3.0-2.0*t));
+}
+// `detail` 0..1: how much of the fine erosion (three more noises); a distant bank keeps its broad shape only.
+float CloudMass(float3 p, float detail) {
+    float y = (p.y-Clouds.x)/Clouds.y;
+    float2 q = p.xz/Clouds.w;
+    float n = .68*CloudNoise(q,0xC10D5u)+.32*CloudNoise(q*2.7+float2(17.3,-5.1),0xC10D6u);
+    float edge = 1.0-saturate(Clouds.z);
+    float bank = smoothstep(edge-.08,edge+.12,n);
+    if (bank<=0.0 || y>=1.0) return 0.0;
+    float b = Billow(p/203.0);
+    [branch] if (detail > 0.0) {
+        // Vary the cap on several scales without disturbing the large CPU field.
+        float3 q3 = p+float3(51,32,-43)*(b-.5);
+        b = lerp(b,.46*b+.27*Billow(q3/77.0)+.18*Billow(q3/31.0)+.09*Billow(q3/13.0),detail);
+    }
+    float cap = .35+.65*bank + .78*(b-.60);
+    float shape = min(bank+.95*(b-.60), (cap-y)*2.9);
+    return smoothstep(.0,.115,y+.046*(b-.5))*smoothstep(.0,.58,shape);
+}
+float3 SkyRay(float2 uv) {
+    float2 ndc = uv*float2(2,-2)+float2(-1,1);
+    return float3(ndc.x/Proj._11,ndc.y/Proj._22,Proj._34<0.0 ? -1.0 : 1.0);
+}
+float2 CloudSpan(float eyeY, float dy, float limit) {
+    float2 hit = (Clouds.x+float2(0,Clouds.y)-eyeY)/(abs(dy)<1e-5 ? 1e-5 : dy);
+    return float2(max(0.0,min(hit.x,hit.y)),min(limit,max(hit.x,hit.y)));
+}
+// The layer stays whole over everything the game draws (its far camera ends at 20 km) and dissolves into the air past
+// that. A pixel nothing was drawn on (the depth at the far plane) is open sky: the near camera's far clip is not a wall.
+static const float kCloudSolid = 20000.0, kCloudEnd = 36000.0;
+float CloudReach(float2 px, float scale) {
+    float d = Depth.Load(int3(int2(px), 0));
+    bool sky = Proj._33/Proj._34 > .5 ? d >= 1.0 : d <= 0.0;
+    float scene = SceneDistance(px)*scale;
+    return !sky && scene < kCloudEnd ? scene : kCloudEnd;
+}
+float4 PsCloud(float4 pos : SV_Position) : SV_Target0 {
+    float2 uv = pos.xy*HeatTime.yz;
+    float3 ray = SkyRay(uv);
+    float3x3 invR = transpose((float3x3)View);
+    float3 eye = mul(-View[3].xyz,invR);
+    float3 dir = mul(normalize(ray),invR);
+    float3 sun = mul(SunView.xyz,invR);
+    float2 span = CloudSpan(eye.y,dir.y,CloudReach(ViewPort.xy+uv*ViewPort.zw,length(ray)));
+    if (span.y<=span.x) return 0;
+    // Bounded work even when looking along the layer. Stop in the opaque core.
+    // Steps grow with the distance: fine round the eye, a few hundred metres towards the horizon.
+    float grow = log((span.y+300.0)/(span.x+300.0));
+    int steps = clamp(int(grow*14.0),abs(dir.y)<.24 ? 32 : 20,56);
+    // A fixed interleaved offset breaks up distant horizontal slices without
+    // temporal shimmer when stationary or a history buffer for each camera.
+    float jitter = frac(52.982*frac(dot(pos.xy,float2(.06711056,.00583715))));
+    float4 sum = 0;
+    float rim = pow(saturate(dot(dir,sun)),8.0);
+    float3 sky = HazeLight(normalize(ray));
+    [loop] for (int i=0; i<steps && sum.a<.992; ++i) {
+        float d = (span.x+300.0)*exp(grow*(i+.15+.7*jitter)/steps)-300.0;
+        float stepLen = (d+300.0)*grow/steps;
+        float plain = saturate((d-7000.0)/2000.0);   // the cheap far look
+        float3 p = eye+d*dir;
+        float mass = CloudMass(p,1.0-plain);
+        if (mass<=0) continue;
+        float shade = CloudMass(p+sun*85.0,0.0), deep = shade;
+        [branch] if (plain < 1.0) deep = lerp(CloudMass(p+sun*185.0,0.0),shade,plain);
+        float light = exp(-1.45*shade-.95*deep);
+        float height = saturate((p.y-Clouds.x)/Clouds.y);
+        float3 radiance = (Ambient.rgb*float3(.80,.88,1.0)*(.63+.65*height)
+                        + SunColor.rgb*(.13+light*(.55+.20*rim)))*SunColor.w;
+        float a = (1.0-sum.a)*(1.0-exp(-mass*.023*min(stepLen,220.0)))
+                * (1.0-smoothstep(kCloudSolid,kCloudEnd,d));
+        sum += a*float4(lerp(radiance,sky,1.0-exp(-d*Haze.x*.52)),1.0);
+    }
+    return sum;
+}
 float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
+    float2 uv = (pos.xy-ViewPort.xy)/ViewPort.zw;
+    float3 ray = SkyRay(uv);
     float d = SceneDistance(pos.xy);
-    if (!(d < Haze.w)) d = Haze.w;   // the sky (the far plane) and beyond: the sky's distance
-    // NDC within this view's viewport (split screen: its own rectangle, not the whole target)
-    float2 ndc = (pos.xy - ViewPort.xy) / ViewPort.zw * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    float zs = Proj._34 < 0.0 ? -1.0 : 1.0;   // which way the view looks (-z: the engine's)
-    float3 vp = float3(ndc.x * d / Proj._11, ndc.y * d / Proj._22, zs * d);
-    float a = HazeAlpha(vp);
-    return float4(HazeLight(normalize(vp)) * a, a);
+    float a = HazeAlpha(ray*(d<Haze.w ? d : Haze.w));
+    float4 air = float4(HazeLight(normalize(ray))*a,a);
+    if (Clouds.z<=0.0) return air;
+    // Recheck the full-resolution depth along silhouettes before upsampling.
+    float3 up = View[1].xyz;
+    float2 hit = CloudSpan(-dot(View[3].xyz,up),dot(ray,up),CloudReach(pos.xy,1.0));
+    if (hit.y<=hit.x) return air;
+    float4 cloud = Tex.SampleLevel(Linear,uv,0);
+    return cloud + (1.0-cloud.a)*air;
 }
 float4 PsStock(V i) : SV_Target0 { return PsGroup(i, 1u); }
 float4 PsStockLit(V i) : SV_Target0 { return PsGroup(i, 2u); }
@@ -1155,9 +1253,10 @@ struct FrameConstants {
     float haze[4],hazeColor[4];
     float heatTime[4];
     float viewport[4];
+    float clouds[4];
 };
-// The HLSL cbuffer Frame: two float4x4 and nine float4, the same order.
-static_assert(sizeof(FrameConstants)==2*64+9*16,"FrameConstants is the HLSL cbuffer Frame");
+// The HLSL cbuffer Frame: two float4x4 and ten float4, the same order.
+static_assert(sizeof(FrameConstants)==2*64+10*16,"FrameConstants is the HLSL cbuffer Frame");
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
     float cornerScale,uInset;
@@ -1255,7 +1354,10 @@ struct Renderer::Impl final {
     // the colour target a dark lens bends (made at the first lens of a Draw).
     ComPtr<ID3D11VertexShader> shapeVs;
     ComPtr<ID3D11VertexShader> hazeVs;
-    ComPtr<ID3D11PixelShader> hazePs;
+    ComPtr<ID3D11PixelShader> hazePs,cloudPs;
+    ComPtr<ID3D11RenderTargetView> cloudTarget;
+    ComPtr<ID3D11ShaderResourceView> cloudView;
+    static constexpr UINT cloudW=640,cloudH=360;
     ComPtr<ID3D11VertexShader> heatVs;
     ComPtr<ID3D11PixelShader> heatPs;
     ComPtr<ID3D11Buffer> heatBuffer;
@@ -1386,7 +1488,17 @@ struct Renderer::Impl final {
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
         }
         {
-            ComPtr<ID3DBlob> hazeVsCode,hazePsCode;
+            ComPtr<ID3DBlob> hazeVsCode,hazePsCode,cloudCode;
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=cloudW;desc.Height=cloudH;desc.MipLevels=1;desc.ArraySize=1;
+            desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;desc.SampleDesc.Count=1;
+            desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> tex;
+            if(!Compile("PsCloud","ps_5_0",cloudCode) ||
+               FAILED(device->CreatePixelShader(cloudCode->GetBufferPointer(),cloudCode->GetBufferSize(),nullptr,&cloudPs)) ||
+               FAILED(device->CreateTexture2D(&desc,nullptr,&tex)) ||
+               FAILED(device->CreateRenderTargetView(tex.Get(),nullptr,&cloudTarget)) ||
+               FAILED(device->CreateShaderResourceView(tex.Get(),nullptr,&cloudView)))return false;
             if(!Compile("HazeVs","vs_5_0",hazeVsCode) || !Compile("PsHaze","ps_5_0",hazePsCode) ||
                FAILED(device->CreateVertexShader(hazeVsCode->GetBufferPointer(),hazeVsCode->GetBufferSize(),nullptr,&hazeVs)) ||
                FAILED(device->CreatePixelShader(hazePsCode->GetBufferPointer(),hazePsCode->GetBufferSize(),nullptr,&hazePs)))return false;
@@ -1876,6 +1988,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     f.screen[2]=1.0f/f.screen[0];f.screen[3]=1.0f/f.screen[1];
     std::memcpy(f.haze,view.haze,sizeof(f.haze));std::memcpy(f.hazeColor,view.hazeColor,12);
     f.heatTime[0]=view.clock;
+    f.heatTime[1]=1.f/s.cloudW;f.heatTime[2]=1.f/s.cloudH;
+    std::memcpy(f.clouds,view.cloud,sizeof(f.clouds));
     f.viewport[0]=vp.TopLeftX;f.viewport[1]=vp.TopLeftY;f.viewport[2]=vp.Width;f.viewport[3]=vp.Height;
     if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("constant map failed");
     std::memcpy(map.pData,&f,sizeof(f));
@@ -1950,12 +2064,28 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         context->PSSetShaderResources(2,1,&dv);
         if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
         // The aerial perspective over the scene (and its scars), before any particle: one triangle, no depth test.
-        if(view.haze[3]>0.0f && view.haze[0]>0.0f) {
+        if((view.haze[3]>0.0f && view.haze[0]>0.0f) || view.cloud[2]>0.f) {
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context->VSSetShader(s.hazeVs.Get(),nullptr,0);
-            context->PSSetShader(s.hazePs.Get(),nullptr,0);
             context->OMSetDepthStencilState(s.noDepth.Get(),0);
+            ID3D11ShaderResourceView* empty=nullptr;
+            if(view.cloud[2]>0.f) {
+                D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};
+                context->PSSetShaderResources(1,1,&empty);
+                context->OMSetRenderTargets(1,s.cloudTarget.GetAddressOf(),nullptr);
+                context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
+                context->RSSetViewports(1,&low);
+                context->PSSetShader(s.cloudPs.Get(),nullptr,0);
+                context->Draw(3,0);
+                context->RSSetViewports(1,&vp);
+                context->OMSetRenderTargets(1,&target,s.testView.Get());
+                context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
+                context->PSSetShaderResources(1,1,s.cloudView.GetAddressOf());
+                context->PSSetSamplers(0,1,s.sampler.GetAddressOf());
+            }
+            context->PSSetShader(s.hazePs.Get(),nullptr,0);
             context->Draw(3,0);
+            if(view.cloud[2]>0.f)context->PSSetShaderResources(1,1,&empty);
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             context->VSSetShader(s.vs.Get(),nullptr,0);
             context->PSSetShader(nullptr,nullptr,0);

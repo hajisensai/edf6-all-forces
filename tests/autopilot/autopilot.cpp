@@ -19,7 +19,7 @@
 //    Debug_StartOffline() skips the logo, title, Epic login and slot choice, and the first HQMain() becomes
 //    PlayMission_Offline() with the mission row / difficulty set (GS+0x48 / +0x4C, GS = *(EDF+0x20B2890)); for "range"
 //    the mode is switched first the way the script's SetMode(int) does it (EnterRangeMode).
-//  - "cycle N [STAY] [reboot]" (with the mission, or once in it): withdraw from the mission STAY seconds (default 20)
+//  - "cycle N [STAY] [reboot|retry]" (with the mission, or once in it): withdraw from the mission STAY seconds (default 20)
 //    after it runs, the pause menu's way, and enter the same mission again, N times in one launch (CYCLE rows; for
 //    the Havok worker reset on the way out: docs/mission-cycle-re.md).
 //    Each entry and way out also logs MEMMAP / HEAPS (where the commit sits); "probe heap N" adds the live allocations
@@ -763,7 +763,7 @@ bool EnterRangeMode(unsigned char* gs) noexcept {
     return true;
 }
 
-// --- "cycle N [STAY] [reboot]": leave the mission and enter the same one again, N times in one launch, the way a
+// --- "cycle N [STAY] [reboot|retry]": leave the mission and enter the same one again, N times in one launch, the way a
 // player withdraws (docs/mission-cycle-re.md). For the Havok worker reset (EDF6VehicleCrew's HavokMultithread): the
 // mission's end frees the scene's resource group (MAINSCRIPT.AS PlayMission_Common: FreeGroup(RESOURCE_GROUP_SCENE)
 // -> FreeResourceGroup(2), EDF+0x70E330), which rebuilds Havok's thread pool (0x118F0A0 at 0x70E38E).
@@ -776,7 +776,7 @@ bool EnterRangeMode(unsigned char* gs) noexcept {
 //    (SystemReset 0x70FE00, its Havok reset at 0x70FEC6; then Boot, the title and HQMain the "mission" way again).
 constexpr std::size_t kMissionMgr=0x20B28A8,kMissionEnd=0x1F67F0,kMissionRunning=0x1F68B0,kWorldStepSlot=0x17E91E0,
                       kWorldStep=0x705A60;
-constexpr int kMissionAbort=2;   // MAINSCRIPT COMMONTYPES.INNER.H MissionResult: UNKNOWN, CLEAR, ABORT, RETRY, ...
+constexpr int kMissionAbort=2,kMissionRetry=3;   // MAINSCRIPT COMMONTYPES.INNER.H MissionResult: UNKNOWN, CLEAR, ABORT, RETRY, ...
 // sub rsp,28h; mov rax,rcx; mov rcx,[rcx+40h]; test rcx,rcx; je; mov [rax+54h],edx; mov rax,[rcx]; call [rax+18h];
 // mov ecx,2
 const unsigned char kMissionEndSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0xC1,0x48,0x8B,0x49,0x40,0x48,0x85,0xC9,0x74,0x17,
@@ -793,7 +793,7 @@ enum CyclePhase : LONG { kCycleOff, kCycleEntering, kCycleStaying, kCycleLeaving
 volatile LONG cyclePhase=kCycleOff,cycleTotal=0,cycleLeft=0,cycleStayMs=20000,cycleReboot=0,cycleRebooting=0;
 // "next": the cycle is a single leave at once, back into the mission AskMission set (not the one left); nextCount the
 // legs entered so far ("NEXT k entered").
-volatile LONG cycleNext=0,nextCount=0;
+volatile LONG cycleNext=0,nextCount=0,cycleRetry=0;
 ULONGLONG cycleSince=0;   // the game thread's: when the current mission was first seen running
 
 void* MissionMgr() noexcept {return *reinterpret_cast<void**>(image+kMissionMgr);}
@@ -844,6 +844,13 @@ void CycleStep() noexcept {
         return;
     }
     if(!running || now-cycleSince<static_cast<ULONGLONG>(cycleStayMs))return;   // (ended on its own: Result_Offline next)
+    if(cycleRetry && !cycleNext) {
+        Log("CYCLE %ld/%ld MissionMgr::End(RETRY)",cycleLeft+1,cycleTotal);
+        InterlockedIncrement(&cycleLeft);
+        InterlockedExchange(&cyclePhase,kCycleEntering);
+        reinterpret_cast<MissionEndFn>(image+kMissionEnd)(mgr,kMissionRetry);
+        return;
+    }
     InterlockedExchange(&cyclePhase,kCycleLeaving);
     Log("CYCLE %ld/%ld leaving: MissionMgr::End(ABORT), as the pause menu's withdraw, after %.1f s (game thread %lu)",
         cycleLeft+1,cycleTotal,(now-cycleSince)/1000.0,GetCurrentThreadId());
@@ -912,17 +919,18 @@ void AskRunning() noexcept {
 void AskCycle(const char* text) noexcept {
     int count=0;double stay=20.0;char how[16]{};
     const int got=sscanf_s(text,"%*s %d %lf %15s",&count,&stay,how,static_cast<unsigned>(sizeof(how)));
-    if(got<1 || count<1 || count>10000 || !(stay>=1.0 && stay<=3600.0) || (got>=3 && _stricmp(how,"reboot"))) {
-        Log("CYCLE refused: \"%s\" (cycle N [STAY 1-3600 s] [reboot], N 1-10000)",text);
+    if(got<1 || count<1 || count>10000 || !(stay>=1.0 && stay<=3600.0) || (got>=3 && _stricmp(how,"reboot") && _stricmp(how,"retry"))) {
+        Log("CYCLE refused: \"%s\" (cycle N [STAY 1-3600 s] [reboot|retry], N 1-10000)",text);
         return;
     }
     if(cyclePhase!=kCycleOff && cyclePhase!=kCycleDone){Log("CYCLE refused: a cycle is already running");return;}
     if(!HookWorldStep("CYCLE"))return;
     cycleNext=0;
-    cycleTotal=count;cycleLeft=0;cycleStayMs=static_cast<LONG>(stay*1000.0);cycleReboot=got>=3;cycleRebooting=0;
+    cycleRetry=got>=3 && !_stricmp(how,"retry");
+    cycleTotal=count;cycleLeft=0;cycleStayMs=static_cast<LONG>(stay*1000.0);cycleReboot=got>=3 && !cycleRetry;cycleRebooting=0;
     InterlockedExchange(&cyclePhase,kCycleEntering);
     Log("CYCLE armed: leave and enter again %d times, %.1f s in each mission, back in by %s",count,stay,
-        cycleReboot ? "ReBoot (SystemReset)" : "PlayMission_Offline");
+        cycleRetry ? "RETRY" : cycleReboot ? "ReBoot (SystemReset)" : "PlayMission_Offline");
 }
 
 // The script's next routine while a cycle runs: Result_Offline after a withdraw becomes the same mission again
@@ -1267,6 +1275,12 @@ DWORD WINAPI Loop(void*) {
                 const unsigned long vk=std::strtoul(p,&end,16);
                 if(end==p){++p;continue;}
                 if(vk<kInputCodes)next[vk]=1;
+                // One relative movement per changed command, in the game's
+                // virtual desktop only. Signed 12-bit offset biased by 2048.
+                if(cursorSet && vk>=0x2000 && vk<0x4000) {
+                    const LONG delta=static_cast<LONG>(vk&0xfff)-2048;
+                    InterlockedExchangeAdd(vk<0x3000 ? &cursorX : &cursorY,delta);
+                }
                 p=end;
             }
             const std::uint64_t reads=static_cast<std::uint64_t>(InterlockedCompareExchange64(&keyboardReads,0,0));

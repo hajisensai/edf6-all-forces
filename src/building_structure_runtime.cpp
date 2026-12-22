@@ -11,6 +11,7 @@
 //  - a group that cannot move (no movable collision binding) breaks in place instead.
 #include "building_structure_runtime.h"
 #include "blast_effects.h"
+#include "building_index.h"
 #include "building_motion_runtime.h"
 #include "building_sync.h"
 #include "host_settings.h"
@@ -315,6 +316,20 @@ bool Placement(Byte* object,Vec3& pos,float& yaw) {
 }
 Vec3 V(const float (&v)[3]) {return {v[0],v[1],v[2]};}
 
+constexpr std::size_t kRecord=0x120;
+constexpr std::uint32_t kNoPart=buildingdata::AddressIndex::kNone;
+// A building's part descriptors by address: the entry's table (0x1B8: +4 its offset, +8 its count), each slot's own offset.
+buildingdata::AddressIndex DescriptorIndex(const Byte* slots,std::size_t count) {
+    buildingdata::AddressIndex index;
+    index.Reserve(count);
+    for(std::size_t k=0;k<count;++k) {
+        const Byte* slot=slots+k*4;
+        index.Add(slot+At<int>(slot,0),static_cast<std::uint32_t>(k));
+    }
+    index.Close();
+    return index;
+}
+
 struct Event {
     Byte* object;
     Byte* gdi;
@@ -323,6 +338,8 @@ struct Event {
     const buildingdata::Model* model=nullptr;
     std::size_t built=0;              // the model's parts laid out (0..built-1; a streamed prop's fallen storeys above)
     std::vector<Byte*> native;
+    const Byte* records=nullptr;            // the placement's record table (stride kRecord)
+    std::vector<std::uint32_t> partOf;      // ...and the part each of them is (kNoPart: none of the installed ones)
     std::vector<std::uint8_t> present;
     std::shared_ptr<const terraindig::Destruct> map;
     Vec3 velocity{};   // what an impact gives the groups it releases
@@ -348,7 +365,7 @@ struct Event {
         if(!candidate || Rejected(map,candidate))return;
         built=found.built;
         if(const char* why=Match(*candidate)) {
-            native.clear();present.clear();
+            native.clear();present.clear();partOf.clear();
             Reject(map,candidate,At<unsigned>(preload,0x3c),why);
             return;
         }
@@ -361,36 +378,46 @@ struct Event {
         if(!Readable(entry,0x1c) || At<int>(entry,8)!=static_cast<int>(built))return "descriptor count differs";
         Byte* descriptors=entry+At<int>(entry,4);
         if(!Readable(descriptors,built*4))return "descriptors unreadable";
-        Byte* records=At<Byte*>(preload,0x310);
+        Byte* table=At<Byte*>(preload,0x310);
         const auto count=At<std::size_t>(preload,0x320);
-        if(count>8192 || !Readable(records,count*0x120))return "records unreadable";
+        if(count>8192 || !Readable(table,count*kRecord))return "records unreadable";
+        records=table;partOf.assign(count,kNoPart);
         native.assign(candidate.parts.size(),nullptr);
         present.assign(native.size(),0);
+        const auto ordinals=DescriptorIndex(descriptors,built);
         for(std::size_t i=0;i<count;++i) {
-            Byte* rec=records+i*0x120;
+            Byte* rec=table+i*kRecord;
             Byte* desc=At<Byte*>(rec,0x110);
             if(!desc || rec==At<Byte*>(preload,0x300))continue;
-            for(std::size_t k=0;k<built;++k) {
-                Byte* slot=descriptors+k*4;
-                if(slot+At<int>(slot,0)!=desc)continue;
-                if(native[k])return "two records share a part";
-                native[k]=rec;
-                const int index=At<int>(rec,0x118);
-                Byte* group=reinterpret_cast<Byte*(__fastcall*)(Byte*,Byte*)>(image+0x1594e0)(preload,rec);
-                if(!Readable(group,0x90) || index<0 || static_cast<std::size_t>(index)>=At<std::size_t>(group,0x88))
-                    return "a part has no draw slot";
-                const Byte* draw=At<Byte*>(group,0x78)+static_cast<std::size_t>(index)*0x50;
-                if(!Readable(draw,0x26))return "a part's draw slot is unreadable";
-                // The draw flag is consumed next render. The native body is removed at once.
-                const bool body=reinterpret_cast<bool(__fastcall*)(Byte*)>(image+0x17e7a0)(rec);
-                if(candidate.VisualOnly(k) && body)return "a visual part has a body (other physics installed)";
-                present[k]=(At<unsigned short>(draw,0x24)&1u) && (body || candidate.VisualOnly(k));
-                break;
+            const std::uint32_t k=ordinals.First(desc);
+            if(k==kNoPart)continue;
+            if(native[k])return "two records share a part";
+            native[k]=rec;partOf[i]=k;
+            const int index=At<int>(rec,0x118);
+            Byte* group=reinterpret_cast<Byte*(__fastcall*)(Byte*,Byte*)>(image+0x1594e0)(preload,rec);
+            if(!Readable(group,0x90) || index<0 || static_cast<std::size_t>(index)>=At<std::size_t>(group,0x88))
+                return "a part has no draw slot";
+            const Byte* draw=At<Byte*>(group,0x78)+static_cast<std::size_t>(index)*0x50;
+            if(!Readable(draw,0x26))return "a part's draw slot is unreadable";
+            // The draw flag is consumed next render. The native body is removed at once.
+            const bool body=reinterpret_cast<bool(__fastcall*)(Byte*)>(image+0x17e7a0)(rec);
+            if(candidate.VisualOnly(k) && body)return "a visual part has a body (other physics installed)";
+            const bool drawn=(At<unsigned short>(draw,0x24)&1u)!=0;
+            present[k]=buildingmotion::PartPresent(candidate.VisualOnly(k),drawn,body);
+            if(!drawn && body && Cfg().debug) {
+                static unsigned reports=0;
+                if(reports++<16)Log("BUILDING live collision with hidden draw record=%u part=%u",Record(),k);
             }
         }
         if(std::find(native.begin(),native.begin()+static_cast<std::ptrdiff_t>(built),nullptr)!=native.begin()+static_cast<std::ptrdiff_t>(built))
             return "a part has no record";
         return nullptr;
+    }
+    // The part the native record `rec` is (kNoPart: the root's, or no installed part's).
+    std::uint32_t PartOf(const Byte* rec) const {
+        if(!rec || rec<records || partOf.empty())return kNoPart;
+        const auto offset=static_cast<std::size_t>(rec-records);
+        return offset%kRecord==0 && offset/kRecord<partOf.size() ? partOf[offset/kRecord] : kNoPart;
     }
     unsigned Record() const { return At<unsigned>(preload,0x3c); }
 
@@ -441,7 +468,7 @@ struct Event {
     // Present and not moving: what a fragment may take, and what a moving group collides with.
     std::vector<std::uint8_t> Still() const {
         auto still=present;
-        for(unsigned k=0;k<still.size();++k)if(still[k] && BuildingPartMoving(object,k))still[k]=0;
+        ExcludeMovingBuildingParts(object,still);
         return still;
     }
     // Still, and not already on its way down: what the support check counts as standing.
@@ -546,9 +573,9 @@ struct Event {
         if(Traced())Log("BUILDING RELEASE record=%u parts=%zu in place",Record(),f.parts.size());
         return true;
     }
-    bool Standing() const {
-        for(unsigned k=0;k<present.size();++k)
-            if(present[k] && !model->VisualOnly(k) && !BuildingPartMoving(object,k))return true;
+    bool Standing() const { return Standing(Still()); }
+    bool Standing(const std::vector<std::uint8_t>& still) const {
+        for(std::size_t k=0;k<still.size();++k)if(still[k] && !model->VisualOnly(k))return true;
         return false;
     }
     // 0x1267A0's charge, once per hit: HP (+0x19C) less the damage, within [0, +0x198], for a hit with flag 0x01 or a
@@ -566,36 +593,59 @@ struct Event {
     // 0x127710 refuses every later hit at zero HP. A building the hit left standing keeps the durability of its
     // surviving mass, so the next hit is weighed again.
     void KeepDurability() {
-        if(!model || At<Byte>(object,0x188) || At<float>(object,0x19c)>0 || !Standing())return;
+        if(!model || At<Byte>(object,0x188) || At<float>(object,0x19c)>0)return;
+        const auto still=Still();
+        if(!Standing(still))return;
         float whole=0,left=0;
         for(unsigned k=0;k<present.size();++k){
             if(model->VisualOnly(k))continue;
             whole+=model->parts[k].mass;
-            if(present[k] && !BuildingPartMoving(object,k))left+=model->parts[k].mass;
+            if(still[k])left+=model->parts[k].mass;
         }
         if(whole>0)Put<float>(object,0x19c,(std::max)(0.001f,At<float>(object,0x198)*left/whole));
     }
 };
 thread_local Event* firing=nullptr;
-thread_local Byte* finishing=nullptr;
+// A building's native finish on this thread, from its root's release or its whole-building job. Its own pieces are known
+// once for the whole of it (the native asks piece by piece, a wreck piece a descriptor): nothing of ours comes loose or
+// lands while the native finishes a building.
+struct Finishing {
+    Byte* object;
+    Finishing* outer;
+    bool read=false;
+    buildingdata::AddressIndex ordinals;
+    std::vector<std::uint8_t> native;   // a part: the native makes its wreck (0: only drawn, or moving as ours)
+    explicit Finishing(Byte* building) noexcept;
+    ~Finishing();
+    Finishing(const Finishing&)=delete;
+    Finishing& operator=(const Finishing&)=delete;
+    void Read() {
+        read=true;
+        const auto* entry=At<Byte*>(object,0x1b8);
+        const auto count=At<unsigned>(entry,8);
+        ordinals=DescriptorIndex(entry+At<int>(entry,4),count);
+        native.assign(count,1);
+        ExcludeMovingBuildingParts(object,native);
+        // A visual attachment can keep drawing after its last support falls.
+        // Never manufacture an additional physical wreck for it during native finalization.
+        const auto* model=ModelOf(currentMap ? currentMap() : nullptr,At<unsigned>(At<Byte*>(object,0x190),0x3c)).model;
+        if(model)for(std::size_t k=0;k<native.size();++k)if(model->VisualOnly(k))native[k]=0;
+    }
+    bool Ours(const Byte* descriptor) {
+        if(!read)Read();
+        const auto k=ordinals.First(descriptor);
+        return k!=kNoPart && !native[k];
+    }
+};
+thread_local Finishing* finishing=nullptr;
+Finishing::Finishing(Byte* building) noexcept : object(building),outer(finishing) {finishing=this;}
+Finishing::~Finishing() {finishing=outer;}
 
 // The native root job enumerates two MAPO descriptor lists. The building's own original
 // meshes are already removed or represented by moving islands. Keep the root/foundation
 // and secondary wreck effects, without removing those islands from a second callback.
 void __fastcall AddWreckPiece(Byte* context,void* transform,Byte* descriptor,void* colour) {
-    if(finishing && At<Byte*>(context,0)==finishing) {
-        const auto* entry=At<Byte*>(finishing,0x1b8);
-        const auto* slots=entry+At<int>(entry,4);
-        for(unsigned k=0;k<At<unsigned>(entry,8);++k){
-            const Byte* slot=slots+4*k;
-            if(slot+At<int>(slot,0)!=descriptor)continue;
-            // A visual attachment can keep drawing after its last support falls.
-            // Never manufacture an additional physical wreck for it during native finalization.
-            const auto* model=ModelOf(currentMap(),At<unsigned>(At<Byte*>(finishing,0x190),0x3c)).model;
-            if((model && model->VisualOnly(k)) || BuildingPartMoving(finishing,k))return;
-            break;
-        }
-    }
+    if(finishing && At<Byte*>(context,0)==finishing->object && finishing->Ours(descriptor))return;
     using Add=void(__fastcall*)(Byte*,void*,Byte*,void*);
     reinterpret_cast<Add>(image+0x1422c0)(context,transform,descriptor,colour);
 }
@@ -627,9 +677,8 @@ void RootOnly(Byte* object,Byte* gdi) {
     Hit hit{};
     reinterpret_cast<FindHit>(image+0x197a20)(&hit,gdi,root);
     RemovedFoundation(object);
-    Byte* outer=finishing;finishing=object;
+    Finishing scope(object);
     reinterpret_cast<Release>(image+kRelease)(object,&hit,root,true,true);
-    finishing=outer;
 }
 void FinishEvent(Event& e) {
     if(!e.changed || !e.model || At<Byte>(e.object,0x188))return;
@@ -679,9 +728,7 @@ void __fastcall DamageHook(Byte* object,Byte* damage) {
 // alone: it goes through Event::Remove whatever the damage, so the support check always sees it.
 void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final) {
     if(firing && firing->object==object && firing->gdi==hit->damage && firing->Bind(false)) {
-        const auto it=std::find(firing->native.begin(),firing->native.end(),part);
-        if(it!=firing->native.end()) {
-            const auto k=static_cast<std::size_t>(it-firing->native.begin());
+        if(const std::size_t k=firing->PartOf(part);k!=kNoPart) {
             if(firing->model->VisualOnly(k))return;
             const unsigned flags=At<unsigned short>(hit->damage,0x60);
             const float amount=At<float>(hit->damage,0x50);
@@ -738,8 +785,8 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     // The explosion model: a part breaks by the reflected overpressure and impulse at it against its thickness
     // (blast_effects.h), not by lying within the stock radius.
     const bool model=BlastModelJudgesParts(gdi);
-    for(std::size_t k=0;k<e.present.size();++k)if(e.present[k] && !e.model->VisualOnly(k) &&
-                                                    !BuildingPartMoving(object,static_cast<unsigned>(k))) {
+    const auto still=e.Still();
+    for(std::size_t k=0;k<still.size();++k)if(still[k] && !e.model->VisualOnly(k)) {
         const auto& p=e.model->parts[k];
         float dist=0;
         for(int a=0;a<3;++a) {
@@ -780,7 +827,7 @@ bool __fastcall PartPathHook(Byte* object,Byte* gdi) {
 }
 
 bool __fastcall FanoutDecision(Byte* object,Byte* gdi) {
-    if(finishing==object || (firing && firing->object==object && firing->gdi==gdi && firing->partial))return false;
+    if((finishing && finishing->object==object) || (firing && firing->object==object && firing->gdi==gdi && firing->partial))return false;
     return reinterpret_cast<Decision>(image+kDecision)(object,gdi);
 }
 
@@ -926,9 +973,10 @@ void BuildingRecordGone(std::uint32_t record) noexcept {
 void FinishMovingBuilding(Byte* object,Byte* gdi) noexcept {
     if(At<Byte>(object,0x188))return;
     RootOnly(object,gdi);
-    Byte* outer=finishing;finishing=object;
-    reinterpret_cast<void(__fastcall*)(Byte*,int,Byte*)>(image+0x125a30)(object,0,gdi);
-    finishing=outer;
+    {
+        Finishing scope(object);
+        reinterpret_cast<void(__fastcall*)(Byte*,int,Byte*)>(image+0x125a30)(object,0,gdi);
+    }
     Put<float>(object,0x19c,0);
     reinterpret_cast<void(__fastcall*)(Byte*,int,bool)>(image+0xec160)(At<Byte*>(image,0x20b2ab8),
                                                                        At<int>(object,0x1a8),true);
@@ -1136,10 +1184,10 @@ namespace {
 void DestroyWhole(Byte* object,ImpactBuffer& impact,unsigned flags) {
     RemovedFoundation(object);
     Put<unsigned short>(impact.gdi,0x60,static_cast<unsigned short>(flags|4));
-    Byte* outer=finishing;
-    finishing=object;
-    reinterpret_cast<void(__fastcall*)(Byte*,int,Byte*)>(image+0x125a30)(object,0,impact.gdi);
-    finishing=outer;
+    {
+        Finishing scope(object);
+        reinterpret_cast<void(__fastcall*)(Byte*,int,Byte*)>(image+0x125a30)(object,0,impact.gdi);
+    }
     Put<float>(object,0x19c,0);
     reinterpret_cast<void(__fastcall*)(Byte*,int,bool)>(image+0xec160)(At<Byte*>(image,0x20b2ab8),At<int>(object,0x1a8),true);
 }

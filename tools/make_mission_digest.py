@@ -17,6 +17,7 @@ string pool shows: maps, objects, music, and the voice lines in string-pool orde
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -26,6 +27,8 @@ from dataclasses import dataclass, field
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import dsgo  # noqa: E402
+import edf41online  # noqa: E402
+import edf41src  # noqa: E402
 import make_edf5_campaign as edf5  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
@@ -528,11 +531,22 @@ def header(m: dict) -> str:
     return title + '\n' + '=' * 40 + '\n\n'
 
 
+@functools.lru_cache(maxsize=1)
+def online_source() -> edf41online.Source:
+    root41 = edf41src.find(near=rootcpk.DEFAULT_GAME)
+    if not root41:
+        raise SystemExit('EDF4.1 not found: its nine online missions are read from it (set EDF41_DIR)')
+    return edf41online.Source(root41)
+
+
 def script(game: rootcpk.Game, key: str) -> str | bytes | None:
-    """EDF6's AC, EDF5's BVM, or a committed 4.1 pack's BVM; None when the script is absent."""
+    """EDF6's AC, EDF5's BVM, or a 4.1 pack's BVM (committed, or for an online mission converted from the developer's
+    4.1: pylib/edf41online.py); None when the script is absent."""
     series, rel = key.split('/', 1)
     for p41 in edf5.PACKS41:
         if series == p41.folder:
+            if p41.pack is edf5.PACK41 and rel in edf41online.IDS:
+                return edf41online.convert(online_source(), rel)['MISSION.BVM']
             try:
                 return edf5.edf41_script(rel, 'MISSION.BVM', p41.data)
             except FileNotFoundError:

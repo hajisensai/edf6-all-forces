@@ -79,7 +79,26 @@ check(refused(sl.parse_preset, 'xminfantry@1E3A8A', 12) and refused(sl.parse_pre
       refused(sl.parse_preset, 'xminfantry@X', 12), 'a colour or a backpack on xminfantry is refused')
 check(sl.decode_name('EDF6VC_NPC_XMINFANTRY_1E3A8A_X.SGO') is None, 'no variant file is decoded for xminfantry')
 check(refused(sl.soldier_file, None, 'xminfantry', False, (0x1E3A8A, -1)), 'no variant SGO is generated for xminfantry (no template is read)')
-check(sl.wanted_files('[VehicleCrew]\r\nSupportPreset_SQUAD=xminfantry*4\r\n') == [], 'a preset of xminfantry wants no generated file')
+# What an unset SupportVehicle_<KEY> means: the same table (support_loadout.h kVehicleDefaults), valid on its body, and a
+# file of its own wanted exactly where the body's own file does not carry it.
+cpp_defaults = {b.upper(): (v, base == 'true')
+                for b, v, base in re.findall(r'\{VehicleBody::(\w+),L"([^"]+)",(true|false)\}', header)}
+check(cpp_defaults == sl.DEFAULTS and set(sl.DEFAULTS) >= {sl.VEHICLE_KEYS[k] for k in sl.ACTIVE_VEHICLE_KEYS},
+      'every configurable body has a default, the plugin\'s and the tool\'s the same')
+DEFAULT_FILES = sl.wanted_files('')
+check(sorted(DEFAULT_FILES) == sorted({sl.vehicle_file(sl.default_vehicle(sl.VEHICLE_KEYS[k])) for k in sl.ACTIVE_VEHICLE_KEYS
+                                       if not sl.DEFAULTS[sl.VEHICLE_KEYS[k]][1]}),
+      'an empty ini wants the defaults\' files the bodies do not carry themselves')
+check(sl.vehicles('[VehicleCrew]\r\nSupportVehicle_FIGHTER=GUNS\r\n')['FIGHTER'] == sl.Loadout('FIGHTER'),
+      'emptied by the player (GUNS): kept empty, not the default')
+
+
+def wanted(text: str, pending: list[str] = ()) -> list[str]:
+    """wanted_files without the defaults' files every ini wants."""
+    return [f for f in sl.wanted_files(text, pending) if f not in DEFAULT_FILES]
+
+
+check(wanted('[VehicleCrew]\r\nSupportPreset_SQUAD=xminfantry*4\r\n') == [], 'a preset of xminfantry wants no generated file')
 stores = re.findall(r'\{(\d+),L"(\w+)",(?:N_\()?L"([^"]+)"\)?,LoadRole::(\w+),(true|false),(true|false)\}', header)
 check([(int(c), n, label, role, j == 'true', t == 'true') for c, n, label, role, j, t in stores] == list(sl.LOAD_STORES),
       'pylon stores equal the plugin\'s')
@@ -220,7 +239,7 @@ check(sl.look_file('rifle', True, (-1, -1), 'aHandGrenade01') == 'EDF6VC_NPC_RIF
       'L"EDF6VC_NPC_RIFLE_L_X_X_AHANDGRENADE01.SGO"' in read('tools/npc_backpack_check.cpp'), 'a pack\'s file name as the plugin\'s')
 check(sl.decode_name('edf6vc_npc_thunderbow_l_1e3a8a_x_pweapon216.sgo') == ('npc', 'thunderbow', True, (0x1E3A8A, -1), 'pWeapon216'),
       'a pack\'s name decodes back')
-check(sl.wanted_files('[VehicleCrew]\r\nSupportPreset_SQUAD=rifle+aHandGrenade01*4,lance+pWeapon216\r\n') ==
+check(wanted('[VehicleCrew]\r\nSupportPreset_SQUAD=rifle+aHandGrenade01*4,lance+pWeapon216\r\n') ==
       ['EDF6VC_NPC_RIFLE_L_X_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_RIFLE_X_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_LANCE_L_X_X_PWEAPON216.SGO'],
       'a pack alone wants its file (a leader every four)')
 # A Fencer's two hands (#R:L, 2026-11-21; docs/feature-npc-weapon-tier.md 2.5): the same rows, grammar and verdicts as the
@@ -237,15 +256,16 @@ for bad in ('rifle#715:773', 'lance#715:773', 'pilebanker#715', 'pilebanker#715:
             'pilebanker#¹:773', 'pilebanker#715:773*²', 'pilebanker#715:773*２',
             'pilebanker#715:773@FFFFFF', 'xminfantry#715:773', 'pilebanker#715:773+aHandGrenade01'):
     check(refused(sl.parse_preset, bad, 4), f'preset {bad!r} refused as in the plugin')
-check(sl.wanted_files('[VehicleCrew]\r\nSupportPreset_SQUAD=pilebanker#715:773*4\r\n') == [], 'hands alone want no file')
-check(sl.wanted_files('[VehicleCrew]\r\nSupportPreset_SQUAD=cannon@1E3A8A#715:773\r\n') == ['EDF6VC_NPC_CANNON_L_1E3A8A_X.SGO'],
+check(wanted('[VehicleCrew]\r\nSupportPreset_SQUAD=pilebanker#715:773*4\r\n') == [], 'hands alone want no file')
+check(wanted('[VehicleCrew]\r\nSupportPreset_SQUAD=cannon@1E3A8A#715:773\r\n') == ['EDF6VC_NPC_CANNON_L_1E3A8A_X.SGO'],
       'coloured hands want the colour\'s file alone')
 packed_ini = '[VehicleCrew]\r\nSupportPreset_SQUAD=rifle@1E3A8A+aHandGrenade01*4\r\n'
 packed_names = ['EDF6VC_NPC_RIFLE_L_1E3A8A_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_RIFLE_L_1E3A8A_X.SGO',
                 'EDF6VC_NPC_RIFLE_1E3A8A_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_RIFLE_1E3A8A_X.SGO']
-check(sl.wanted_files(packed_ini) == packed_names, 'a coloured pack also generates its old-peer colour resources')
+check(wanted(packed_ini) == packed_names, 'a coloured pack also generates its old-peer colour resources')
 with tempfile.TemporaryDirectory() as root:
     made = {'OBJECT/' + n: b'test resource' for n in packed_names}
+    made.update({rel: b'test resource' for n in DEFAULT_FILES for rel in ['OBJECT/' + n, *sl.menu_files(n)]})
     sl.install_new(root, made)
     os.makedirs(os.path.dirname(sl.pending_path(root)), exist_ok=True)
     with open(sl.pending_path(root), 'w', encoding='utf-8') as f:
@@ -259,7 +279,7 @@ check('NpcBackpack=1' in read('EDF6VehicleCrew.ini') and '+背包武器' in read
 # The editor: menu 7 -> l. Soldiers, then a vehicle's pylons (载具 → 挂点 → 武器); only values the plugin accepts.
 ini = '[VehicleCrew]\r\nEnabled=1\r\n'
 answers = iter(['l', '6', 'lance@1E3A8A*4,cannon*4', '1', 'rifle*13',
-                'v1', 'a', '1', '25', '', 'v4', 'a', '6', '6', 'a', '6', '6', '2', '4', '2', '', '', ''])
+                'v1', 'd', 'd', 'a', '1', '25', '', 'v4', 'd', 'd', 'a', '6', '6', 'a', '6', '6', '2', '4', '2', '', '', ''])
 out = sc.edit(ini, lambda _prompt: next(answers))
 check(sl.get(out, 'SupportPreset_PLATOON_HELI') == 'lance@1E3A8A*4,cannon*4' and sl.get(out, 'SupportPreset_SQUAD') == '',
       'a preset written, a refused one not')
@@ -267,10 +287,11 @@ check(sl.get(out, 'SupportVehicle_TANK_CREWED') == 'HE,AP:25', 'tank: an AP pylo
 check(sl.get(out, 'SupportVehicle_FIGHTER') == 'MK82:6,AGM:2', 'fighter: pylon 1 a bomb load, pylon 2 changed to Mavericks')
 check(out.endswith('\r\n') and '\n' not in out.replace('\r\n', ''), 'CRLF kept')
 cleared = sl.edit(out, lambda _p, a=iter(['v1', 's', '']): next(a))
-check(sl.get(cleared, 'SupportVehicle_TANK_CREWED') == '' and 'TANK_CREWED' not in sl.vehicles(cleared), 's restores the stock')
+check(sl.get(cleared, 'SupportVehicle_TANK_CREWED') == '' and
+      sl.vehicles(cleared)['TANK_CREWED'] == sl.default_vehicle('TANK'), 's restores the default')
 untouched = sl.edit(out, lambda _p, a=iter(['v3', '', '']): next(a))
 check(sl.get(untouched, 'SupportVehicle_STRIKE') == '', 'opening a vehicle and leaving it writes nothing')
-check(sl.wanted_files(out, ['EDF6VC_NPC_RIFLE_X_FFFFFF.SGO', 'junk']) ==
+check(wanted(out, ['EDF6VC_NPC_RIFLE_X_FFFFFF.SGO', 'junk']) ==
       ['EDF6VC_NPC_LANCE_L_1E3A8A_X.SGO', 'EDF6VC_NPC_LANCE_1E3A8A_X.SGO', 'EDF6VC_LO_TANK_4000000000000C81.SGO',
        sl.vehicle_file(sl.parse_vehicle('MK82:6,AGM:2', 'FIGHTER')), 'EDF6VC_NPC_RIFLE_X_FFFFFF.SGO'],
       'the files wanted: the presets\' looks, the loadouts, the pending list\'s decodable names')
@@ -370,10 +391,10 @@ def fake_soldier_file(game, kind, leader, look, carried=''):
 sl.soldier_file = fake_soldier_file
 try:
     errors: dict[str, str] = {}
-    files = sl.build(None, '', object(), pending=[bad_name, good_name], errors=errors)
+    files = sl.build_named(None, [bad_name, good_name], object(), errors)
     check(files == {'OBJECT/' + good_name: b'made'} and list(errors) == [bad_name] and 'not installed' in errors[bad_name],
           'one file that cannot be made: left out and reported, the other made')
-    check(refused_with(ValueError, sl.build, None, '', object(), [bad_name, good_name]), 'without errors given: it raises')
+    check(refused_with(ValueError, sl.build_named, None, [bad_name, good_name], object()), 'without errors given: it raises')
 finally:
     sl.soldier_file = real_soldier_file
 with tempfile.TemporaryDirectory(prefix='edf6vc-keep-') as root:
@@ -436,7 +457,7 @@ if game is not None:
         made = sgo.load(data=crew_made['OBJECT/' + name])
         stock = sgo.load(data=game.read('OBJECT', 'N601_COMMON_RANGER_AF.SGO'))
         check({k for k in stock if made[k] != stock[k]} == {'soldier_color'}, 'a coloured crew member: only soldier_color differs')
-    check(set(crew_made) == {'OBJECT/EDF6VC_NPC_RIFLE_1E3A8A_FFFFFF.SGO', 'OBJECT/EDF6VC_NPC_RIFLE_L_1E3A8A_FFFFFF.SGO'},
+    check({f for f in crew_made if '_NPC_' in f} == {'OBJECT/EDF6VC_NPC_RIFLE_1E3A8A_FFFFFF.SGO', 'OBJECT/EDF6VC_NPC_RIFLE_L_1E3A8A_FFFFFF.SGO'},
           'the default crew colour: the rifle crew member and the mission crews\' rifle leader')
     made = sgo.load(data=files['OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO'])
     check([w[0] for w in made['mission_setup'][2]] == [sl.HE_GUN, 'app:/weapon/edf6vc_ap_25.sgo'] and

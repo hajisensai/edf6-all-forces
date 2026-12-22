@@ -664,6 +664,20 @@ void FarShellTests() {
     BuildBlock(ed,k,0.0,b0);BuildBlock(dug,k,0.0,b1);
     Check(b0.q!=b1.q,"the block built there has the crater");
 }
+// The range's laid samples, which the installer's grass is set on (pylib/streamworld.py _range_samples): the same digest
+// is in tests/test_stream_range_grass.py.
+constexpr std::uint64_t kRangeGrass=0x2FBDB435FCF309D6ull;
+void RangeGrass() {
+    std::vector<unsigned char> bytes;
+    for(int z=-1252;z<=1252;z+=4)for(int x=-1252;x<=1252;x+=4) {
+        const std::uint16_t q=QuantizeNear(Ground(x,z)-kRangeOriginY);
+        bytes.push_back(static_cast<unsigned char>(q&0xFF));bytes.push_back(static_cast<unsigned char>(q>>8));
+    }
+    const std::uint64_t h=terraindig::Fnv1a64(bytes.data(),bytes.size());
+    if(h!=kRangeGrass)std::printf("range samples: 0x%016llX\n",static_cast<unsigned long long>(h));
+    Check(h==kRangeGrass,"the range's samples are those its grass is set on");
+}
+
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -679,6 +693,7 @@ int main(int argc,char** argv) {
     Runtime();
     PlaceFile();
     OwnGround();
+    RangeGrass();
     std::printf("streamworld_check: %d assertions, %d failures\n",asserts,failures);
     return failures?1:0;
 }

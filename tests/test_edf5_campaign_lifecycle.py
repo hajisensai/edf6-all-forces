@@ -119,8 +119,12 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertTrue(campaign.range_installed(self.root))
         self.assertTrue(campaign.check(self.root))
 
-    def test_district_refresh_preserves_other_packs_and_retires_its_script(self) -> None:
-        district = campaign.mushroom_mission
+    def test_scenario_refresh_preserves_other_packs_and_retires_its_script(self) -> None:
+        for mission in (campaign.mushroom_mission, campaign.tide_mission):
+            with self.subTest(mission=mission.KEY):
+                self.refresh_scenario(mission)
+
+    def refresh_scenario(self, district) -> None:
         prior_rows = [campaign.RANGE_ROW, *campaign.PVP_ROWS]
         other = b'[Pack65]\r\nTag=EDF5\r\nKey=preserved\r\n'
         self.files[campaign.PACKS_FILE] = campaign.packs_ini((campaign.RANGE,), {'range': prior_rows}) + other
@@ -129,9 +133,9 @@ class CampaignLifecycleTests(unittest.TestCase):
         initial = campaign.load_manifest(self.root)
         new_row = {'key': district.KEY, 'group': 'range'}
         with (patch.object(campaign.rootcpk, 'Game'),
-              patch.object(campaign, 'range_rows', side_effect=lambda _, row, ship, fleet, places: prior_rows + ([row] if row else [])
-                           + ([ship] if ship else [])),
+              patch.object(campaign, 'range_rows', side_effect=lambda _, *rows: prior_rows + [r for r in rows if r]),
               patch.object(campaign, 'pack_files', side_effect=lambda *_: {k: self.files[k] for k in campaign.RANGE.files()}),
+              patch.object(campaign, 'place_rows', return_value=[]),
               patch.object(district, 'row', return_value=new_row) as select):
             written = campaign.refresh_range(self.root)
             self.assertIn(str(archive), written)
@@ -155,8 +159,8 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertLess(script.index('Quake('), script.index('battleship.SetAiRoute('))
         self.assertLess(script.index('battleship.SetAiRoute('), script.index('ObjectGroup first'))
         self.assertNotIn('SceneEffect_FugitiveDust', mission.mission_script(False).decode())
-        self.assertEqual(script.count('CreateEventObject2('), len(mission.FOOTPRINTS))
-        self.assertEqual(script.count('DeleteObject(dust'), len(mission.FOOTPRINTS))
+        self.assertNotIn('CreateEventObject2(', script)
+        self.assertNotIn('FugitiveDust', script)
         self.assertEqual(script.count(f'"{mission.DRONE}", 1.0f, false'), 6)
         self.assertNotIn(mission.DRONE, mission.mission_script(False).decode())
         self.assertLess(script.index('battleship.SetAiRoute('), script.index('CreateFriend("LS_U00"'))
@@ -823,7 +827,7 @@ class PacksFileTests(unittest.TestCase):
             self.assertIn(f'\r\nFrom{m1}=4:0,1,3,4\r\n', text)
             self.assertIn(f'\r\nFrom{m2}=5:0,2,1,3,4\r\n', text)
             self.assertIn(f'\r\nLayout={campaign.layout_id("EDF41", now)}\r\n', text)
-            many = [['EDF41/M0', f'X{j}'] for j in range(6)] + [now]
+            many = [['EDF41/M0', f'X{j}'] for j in range(campaign.MAX_FROM + 2)] + [now]
             with patch.object(campaign, 'released_layouts', return_value=many):
                 plain = campaign.older_layouts(campaign.PACK41, rows, False)
                 self.assertEqual(len(plain), campaign.MAX_FROM)

@@ -223,7 +223,7 @@
 
 联机：`.PACKS` 和里面各文件的大小进房间指纹（`StreamWorldDataFingerprint`），不一致进不了房。载入地点时按清单逐个核对大小和 CRC-32（写在日志 `SWPROP place ...`），有一个不对就不挂任何物件，并把本机的地形数据哈希取反，房主据此拒收这台机器的挖地和状态报告。
 
-发版：两个数据文件夹进 `RELEASE_MODELS`，`data/release-model-inputs.json` 的私有 overlay 换成 `14c9526e…d146`（490 MB：原来的 120 个文件加这两个文件夹 521 个），本机 `D:\APP\edf6-models\release-models\`。**合并前要上传到测试站 R2 `ci/release-models/<sha256>.zip`**，否则 main 的 CI 拉模型失败；`wrangler r2 object put` 单文件上限 300 MB，要走 S3 接口分段上传。
+发版：两个数据文件夹进 `RELEASE_MODELS`，`data/release-model-inputs.json` 的私有 overlay 换成 `d0ce9232…cc7c`（499 MB：main 的 121 个文件加这两个文件夹 521 个），本机 `D:\APP\edf6-models\release-models\`。**合并前要上传到测试站 R2 `ci/release-models/<sha256>.zip`**，否则 main 的 CI 拉模型失败；`wrangler r2 object put` 单文件上限 300 MB，要走 S3 接口分段上传。
 
 同时挂载的包上限由 8 提到 32（`src/map_packs.cpp` `kSlots`），开局索引不再扫所有地点的包，进哪个地点才读哪个地点的（`PlacePacks`）。
 

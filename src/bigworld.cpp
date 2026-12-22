@@ -231,7 +231,10 @@ bool CoverMoveArea(const float* wantLo,const float* wantHi) noexcept {
                               (nhi[0]-nlo[0])*0.5f,(nhi[1]-nlo[1])*0.5f,(nhi[2]-nlo[2])*0.5f,0.0f};
     reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kSetMoveBox)(p-8,box);
     if(!MoveAreaBox(lo,hi))return false;
-    for(int k=0;k<3;++k)if(lo[k]>wantLo[k]+0.5f || hi[k]<wantHi[k]-0.5f)return false;
+    for(int k=0;k<3;++k)if(lo[k]>wantLo[k]+0.5f || hi[k]<wantHi[k]-0.5f) {
+        Log("BIGWORLD cover axis %d requested %.2f..%.2f read %.2f..%.2f",k,wantLo[k],wantHi[k],lo[k],hi[k]);
+        return false;
+    }
     return true;
 }
 

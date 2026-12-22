@@ -47,6 +47,7 @@ void SuppressBump(bool) noexcept { MissingDependency(); }
 bool LastViewProj(float*) noexcept { MissingDependency();return false; }
 bool CameraRay(float*,float*) noexcept { MissingDependency();return false; }
 void SetObjectTeam(unsigned char*,std::int32_t) noexcept { MissingDependency(); }
+bool SteelTideActive() noexcept { return false; }   // combined_arms.cpp: no Steel Tide here
 bool IsJet(const void*) noexcept { MissingDependency();return false; }
 bool JetFliesItself(const void*) noexcept { MissingDependency();return false; }
 bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependency();return false; }
@@ -95,7 +96,9 @@ float ClosureIn(const float*,const float*,float,float,float,float,bool*) noexcep
 Gpws GpwsOf(float,bool) noexcept { MissingDependency();return Gpws::none; }
 // stores.cpp: the stand-in helicopters carry no stores (HeliMass: x1, their own lift and blend).
 int ReadStores(unsigned char*,Store*,int) noexcept { return 0; }
-Burden BurdenOver(float,const Store*,int) noexcept { MissingDependency();return Burden{1.0f,0.0f}; }
+Burden BurdenOver(float,const Store*,int,float) noexcept { MissingDependency();return Burden{1.0f,0.0f}; }
+float SeatedCrewMass(const unsigned char*) noexcept { return 0.0f; }
+
 }
 
 int main() {

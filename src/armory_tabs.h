@@ -1,7 +1,6 @@
 #pragma once
-// The names of 出击准备's pages: the hub's drawers (armory_nav.h Kind, armory.cpp kPages, in this order), then 任务 (the
-// mission select). There is no tab strip any more (docs/plan-2026-11-28-armory-redesign.md): the index is what
-// armory.h AskOpen takes, a drawer opened over the hub, or kMission: the hub bare (the world map's B / Esc).
+// The names of 整备's pages in the bar's order (armory_nav.h, armory.cpp kPages), then 任务 (the mission select): the index
+// armory.h AskOpen takes, kMission standing for the page open last (the world map's B / Esc).
 #include "hudtext.h"
 
 namespace crew::armory::tabs {

@@ -71,7 +71,7 @@ def check_missions() -> None:
 def check_generated() -> None:
     with open(os.path.join(ROOT, 'src', 'worldmap.inc'), encoding='utf-8') as f:
         check(f.read() == gen_worldmap.render(), 'src/worldmap.inc current (python tools/gen_worldmap.py)')
-    check(len(gen_worldmap.missions()) == 483 + len(worldmap.PLACES), '483 distinct keys and a big-world mission a place')
+    check(len(gen_worldmap.missions()) == 492 + len(worldmap.PLACES), '492 distinct keys and a big-world mission a place')
 
 
 def check_geometry() -> None:

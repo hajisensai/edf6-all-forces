@@ -8,6 +8,7 @@
 #include "../src/edf41net.cpp"
 #include "../src/object_net.cpp"
 #include "../src/seat_net.h"
+#include "../src/hector_sway.h"
 #include "edf/host.h"
 
 #include <cstdarg>
@@ -155,6 +156,15 @@ crew::seat_net::Pick heardPick{};
 void PickReceived(unsigned char*,const void* block,std::size_t size) noexcept {
     if(crew::seat_net::Decode(block,size,heardPick))++picks;
 }
+
+int sways=0;
+const void* swayFor=nullptr;
+hector::SwayMessage heardSway;
+void SwayReceived(unsigned char* object,const void* block,std::size_t size) noexcept {
+    if(!hector::DecodeSway(block,size,&heardSway))return;
+    ++sways;
+    swayFor=object;
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -185,6 +195,42 @@ int main(int argc,char** argv) {
         Check(entry>=0 && At<void*>(image,object_net::SlotRva(s,object_net::kReceiveSlot))==reinterpret_cast<void*>(transport::HookAt(entry)) &&
               transport::nextReceive[entry]==image+0x54D770,"the class's own slot 17 chained, GameObjectBase's receiver next");
         ++chainedClasses;
+    }
+    // the EDF4.1 Hector's class (edf41ai.cpp's sway): OnDamaged is slot 18 of its own table, its NetworkObject GameObjectBase's
+    {
+        const object_net::ClassSlot& s=*object_net::ClassOf(object_net::Class::berserkerLarge);
+        Check(At<void*>(image,0x17ADA78+18*8)==image+0x343B10,"EDF6_Berserker_Large slot 18 is OnDamaged 343B10");
+        Check(At<void*>(image,object_net::SlotRva(s,object_net::kSendSlot))==image+object_net::kStockSend &&
+              At<void*>(image,object_net::SlotRva(s,object_net::kReceiveSlot))==image+s.stockReceive && s.stockReceive==0x54D770,
+              "EDF6_Berserker_Large NetworkObject: the stock send and receive");
+        Check(At<void*>(image,0x17ADA78+1*8)==image+0x34D780,"EDF6_Berserker_Large slot 1 is its deleting destructor 34D780");
+        // the looping fire sound edf41ai.cpp gives a gatling's battery: what the battery update reads, and the stop it and the Hector's
+        // destructor call: the voice fades out (state 2, 16 frames) and the handle lets go of it (no sound is made here)
+        static const unsigned char loopAtShot[]={0x80,0xBF,0x30,0x01,0,0,0,0x74},preset[]={0x48,0x8D,0x8F,0xB0,0,0,0,0xE8};
+        Check(std::memcmp(image+0x6D56DB,loopAtShot,8)==0 && std::memcmp(image+0x6D577D,loopAtShot,8)==0 &&
+              std::memcmp(image+0x6D5709,preset,8)==0,"the battery update reads is_loop at +130 (shot, last shot) and the preset at +B0");
+        struct { std::int32_t strong=2,weak=2; void* voice=nullptr; } control;
+        alignas(16) unsigned char voice[0x70]={};
+        control.voice=voice;
+        void* handle[2]={&control,voice};
+        reinterpret_cast<void(__fastcall*)(void*,int)>(image+0x7A8CD0)(handle,16);
+        float fade=0.0f;
+        std::memcpy(&fade,voice+0x34,4);
+        Check(voice[0x30]==2 && fade>0.0f && !handle[0] && !handle[1] && control.strong==1,"7A8CD0 fades the voice and lets the handle go");
+        reinterpret_cast<void(__fastcall*)(void*,int)>(image+0x7A8CD0)(handle,16);
+        Check(control.strong==1,"stopping it again (dead, then deleted) does nothing");
+        // the gatling's spin loop is started only when none plays: a handle with no voice does not
+        Check(!reinterpret_cast<bool(__fastcall*)(const void*)>(image+0x7A8A20)(handle),"7A8A20: an empty handle does not play");
+        Check(object_net::Register(hector::kSwayMagic,&SwayReceived) && object_net::ChainClass(s.id),"its receive slot chained");
+        Object hector(2);
+        Put<void*>(hector.bytes,0x120,image+s.table);
+        hector::SwayMessage m;
+        for(int i=0;i<3;++i) { m.add.offset[i]=1.5f*i; m.add.lean[i]=-0.25f*i; }
+        m.add.spin=0.125f;
+        Check(object_net::Stamp(&m,sizeof(m)) && object_net::Loopback(hector.bytes,&m,sizeof(m)) && sways==1 && swayFor==hector.bytes &&
+              std::memcmp(&heardSway,&m,sizeof(m))==0,"a sway through the game's writer and reader into the Hector's slot 17, unchanged");
+        m.add.spin=std::nanf("");
+        Check(object_net::Loopback(hector.bytes,&m,sizeof(m)) && sways==1,"a sway with a bad number is refused");
     }
     const int entries=transport::chained.load();
     Check(chainedClasses==2 && edf41net::Install() && transport::chained.load()==entries,"a second install chains nothing again");

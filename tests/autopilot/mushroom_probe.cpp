@@ -1,5 +1,6 @@
 #include "mushroom_probe.h"
 #include "../../src/edf41classes.h"
+#include "../../src/ifc_model.h"
 #include "edf/layout.h"
 #include "edf/patch.h"
 #include "edf/step_objects.h"
@@ -10,9 +11,8 @@
 namespace autopilot {
 namespace {
 namespace actor=crew::edf41c;
-constexpr std::size_t kSystem=0x20B2958,kAntTable=0x17BB798,kSend=0x1DA480;
+constexpr std::size_t kSystem=0x20B2958,kBerserkerMiddle=0x17AE088,kSend=0x1DA480;
 constexpr unsigned char kSendSig[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
-constexpr char kName[]="AF_MushroomEnemy";
 struct Snapshot {
     unsigned char* items[16]{}; // The three district waves contain two actors each.
     unsigned count=0;
@@ -30,15 +30,15 @@ bool IsPlayerZero(const unsigned char* obj,const unsigned char* image) noexcept 
 
 bool IsMushroom(const unsigned char* obj,const unsigned char* image) noexcept {
     if(!obj || (obj[stepobj::kObjectFlags]&stepobj::kRemoved))return false;
-    const auto* table=edf::At<const unsigned char*>(obj,0);
-    const auto* ant=image+kAntTable;
-    if(!table || table==ant || !edf::Readable(table-sizeof(void*),sizeof(void*)) ||
-       edf::At<const void*>(table-sizeof(void*),0)!=edf::At<const void*>(ant-sizeof(void*),0))return false;
-    // CloneObject publishes &Clone::block[1], with the stock RTTI in block[0]. Several
-    // classes can share it. Match the factory clone's own tag before reading any actor fields.
-    const auto* clone=reinterpret_cast<const actor::Clone*>(table-sizeof(void*)-offsetof(actor::Clone,block));
-    return edf::Readable(clone,sizeof(*clone)) && clone->vtable==kAntTable && edf::Readable(clone->tag,sizeof(kName)) &&
-           !std::memcmp(clone->tag,kName,sizeof(kName)) && !obj[edf::kDead];
+    if(edf::At<const unsigned char*>(obj,0)!=image+kBerserkerMiddle || obj[edf::kDead])return false;
+    // Only the district's object file has this key (pylib/mushroom_enemy.py MARK); the stock Berserkers share its class.
+    const auto* root=obj+0x100;
+    if(crew::ifcmodel::AlternativeOf(root)!=2)return false;
+    const auto find=crew::ifcmodel::Visitor(image,crew::ifcmodel::kVariantFind,2);
+    if(reinterpret_cast<const void*>(find)!=image+0x239060)return false;
+    crew::ifcmodel::Find tag{L"af_mushroom_district",-1};
+    find(root,&tag);
+    return tag.index>=0;
 }
 
 bool Gather(const unsigned char* sys,std::size_t list,Snapshot& out,const unsigned char* image) noexcept {

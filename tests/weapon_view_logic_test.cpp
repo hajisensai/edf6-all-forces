@@ -1,7 +1,7 @@
-// 整备「换武器」抽屉（src/weapon_view_logic.h）离线测试：经 hub 外壳（armory_nav.h）驱动，假的游戏侧接小表。
-// 覆盖：打开落在本槽装备上、标题与兵种 · 槽、3D 留洞、装备（键 / 点击）、灰行直接写原因、系列折叠、LT RT 换槽、
-// LB RB 换类别、开关行（只看持有、来源芯片）、搜索（hub 上打字、Enter 保留、Esc 清空）、R 收藏不当预设存、外壳的键
-// （Ctrl+Z、数字、Y、出击）、新 / 提升标记、随机操作下的不变式与 View 容量。
+// 整备 › 武器（src/weapon_view_logic.h）离线测试：经外壳（armory_nav.h）驱动，假的游戏侧接小表。
+// 覆盖：打开落在本槽装备上、3D 留洞、装备（键 / 点击 / 按钮）、灰行直接写原因、系列折叠、LT RT 与点击换槽、PgUp PgDn 与点击换
+// 类别、开关行（只看持有、来源）、搜索框（/ 打开才打字、Enter 保留、Esc 清空）、R 收藏不当方案存、新 / 提升标记、滚轮、
+// 每种槽数与类别数下控件互不重叠、随机操作下的不变式与 View 容量。
 #include "../src/weapon_view_logic.h"
 #include <cstdio>
 #include <cstdlib>
@@ -140,7 +140,6 @@ struct Rig {
     wpage::WeaponsPage page;
     wview::Words words;
     wview::WeaponView view;
-    wview::WeaponCards cards;
     FakeClasses classes;
     nav::Hub hub;
     nav::HubState h;
@@ -149,15 +148,14 @@ struct Rig {
     nav::HubWords hw;
     Input in;
     Rig() {
-        texts.cls[0]=L"突击兵";texts.slotFormat=L"武器 %d";texts.all=L"全部";texts.search=L"直接打字就搜索";
-        texts.noWeapons=L"没有武器";texts.owned=L"持有";texts.typingHint=L"typing";
+        texts.cls[0]=L"突击兵";texts.slotFormat=L"武器 %d";texts.all=L"全部";texts.search=L"搜索";
+        texts.noWeapons=L"没有武器";texts.owned=L"持有";
         for(int i=0;i<8;++i)texts.verdict[i]=L"?";
         texts.verdict[static_cast<int>(wlist::Verdict::capped)]=L"超过等级上限";
         texts.verdict[static_cast<int>(wlist::Verdict::notOwned)]=L"尚未持有";
         texts.lang=1;
-        words.title=L"换武器";words.subtitle=L"%ls · %ls";words.versus=L"对比当前：%ls";words.equipTo=L"装备到%ls";
-        for(int i=0;i<6;++i)words.hints[i]=L"hint";
-        words.filterHint=L"filter";
+        words.versus=L"对比当前：%ls";words.equipTo=L"装备到%ls";
+        for(int i=0;i<4;++i)words.hints[i]=L"hint";
         catalog=wlist::Catalog::Build(kRows,std::size(kRows),kSeries,std::size(kSeries),kRules,std::size(kRules),
                                      [](const wchar_t* id){ return Row(id); });
         game.catalog=&catalog;
@@ -168,16 +166,14 @@ struct Rig {
         page.Attach(&game,&catalog,&texts);
         view.Attach(&page,&words);
         classes.game=&game;
-        cards.Attach(&page);hub.cards[nav::kWeapons]=&cards;
         hub.views[nav::kWeapons]=&view;
-        hub.classes=&classes;hub.preview=true;
+        hub.classes=&classes;hub.home=true;hub.lobby=true;
         ps.count=2;ps.current=0;ps.canUndo=true;
-        for(int k=0;k<nav::kHintCount;++k)hw.hint[k]=L"hint";
-        nav::Open(h,Input{},hub);
+        nav::Open(h,Input{},hub,nav::kWeapons);
     }
     nav::HubEffects Frame() {
         const nav::HubEffects e=nav::Step(h,hub,ps,w,hw,in);
-        page.Tick(view.At(),1,h.drawer==nav::kWeapons);
+        page.Tick(view.At(),1,h.screen.open);
         return e;
     }
     nav::HubEffects Tap(int k) {
@@ -187,16 +183,21 @@ struct Rig {
         Frame();
         return e;
     }
-    nav::HubEffects Click(const skin::Rect& r,int key=kMouseLeft) {
-        in.pointer=true;in.x=(r.x0+r.x1)/2;in.y=(r.y0+r.y1)/2;
+    // One of the page's controls clicked.
+    void Click(int id) {
+        focus::Spots all;
+        view.Spots(&all);
+        const focus::Spot* p=all.Find(id);
+        Check(p!=nullptr,"the control is on the page");
+        in.pointer=true;in.x=ui::MidX(p->r);in.y=ui::MidY(p->r);
         Frame();
-        const nav::HubEffects e=Tap(key);
+        Tap(kMouseLeft);
         in.pointer=false;
-        return e;
     }
+    int Focus() const { return h.focus.id; }
     void Type(const wchar_t* t) {
         in.ntyped=0;
-        for(;*t && in.ntyped<8;++t)in.typed[in.ntyped++]=*t;
+        for(;*t && in.ntyped<crew::ime::kTypedMost;++t)in.typed[in.ntyped++]=*t;
         Frame();
         in.ntyped=0;
     }
@@ -207,7 +208,6 @@ struct Rig {
         return i>=0 && i<static_cast<int>(keep.size()) ? &keep[static_cast<std::size_t>(i)] : nullptr;
     }
     std::wstring CurName() { const wlist::Line* l=Cur(); return l ? page.NameOf(*l) : std::wstring(); }
-    void OpenDrawer() { Tap(kConfirm); }
     bool Goto(const wchar_t* name) {
         for(int i=0;i<20 && CurName()!=name;++i)Tap(kUp);
         for(int i=0;i<40 && CurName()!=name;++i)Tap(kDown);
@@ -230,33 +230,26 @@ bool Said(const View& v,const wchar_t* part) {
 
 void Opening() {
     Rig r;
-    r.OpenDrawer();
-    Check(r.h.drawer==nav::kWeapons,"the first weapon card opens the weapons drawer");
     Check(r.view.At().sub==0 && r.view.At().row==0,"on the player's class, slot 1");
-    Check(r.CurName()==L"鹳鸟１" && r.Cur()->equippedHere,"the cursor on the slot's weapon (its series opened)");
+    Check(r.CurName()==L"鹳鸟1" && r.Cur()->equippedHere,"the cursor on the slot's weapon (its series opened)");
     View& v=r.Built();
-    Check(v.open && Said(v,L"\x6B66\x5668\x88C5\x5907") && Said(v,L"突击兵 · 武器 1"),"sub-bar mode and class · slot");
-    Check(Said(v,L"/ \x641C\x7D22\x6B66\x5668..."),"the search box's placeholder");
-    Check(Said(v,L"对比当前：鹳鸟１"),"the compare panel names the weapon equipped");
+    Check(v.open && Said(v,L"武器 1") && Said(v,L"鹳鸟1"),"the slot and its weapon");
     skin::Rect hole{};
-    Check(r.view.Hole(&hole) && hole.x0==wview::geo::kPreviewHole.x0 && v.layer[0].hole.W()>0,
-          "the player's class: the model shows through the left panel");
+    Check(r.view.Hole(&hole) && hole.x0==ui::kStage.x0 && hole.y1<wview::geo::Slot(0,r.page.Rows(0)).y0 && v.layer[0].hole.W()>0,
+          "the player's class: the model shows over his slots");
     Check(v.layer[0].droppedTexts==0 && v.layer[1].droppedTexts==0,"the layers hold the drawer");
     r.game.current=1;   // a class without weapon slots in the table
     r.Frame();
     Check(r.view.At().sub==1,"a class written elsewhere: the drawer follows");
     r.game.current=0;
     r.Frame();
-    r.Tap(kCancel);
-    Check(r.h.drawer<0 && r.h.screen.open,"B: back to the hub");
 }
 
 void Equipping() {
     Rig r;
-    r.OpenDrawer();
     // the Stork series: 鹳鸟 header, 1, 2 (3 not owned: hidden)
     r.Tap(kDown);
-    Check(r.CurName()==L"鹳鸟２","down: the next line");
+    Check(r.CurName()==L"鹳鸟2","down: the next line");
     r.Tap(kConfirm);
     Check(r.game.equipped[0][0]==Row(L"A2"),"A on a weapon line: equipped at once");
     Check(r.Cur() && r.Cur()->equippedHere,"the cursor stays on it, marked equipped");
@@ -264,18 +257,22 @@ void Equipping() {
     r.game.cap=6;
     r.page.Refresh();
     r.Frame();
-    Check(Said(r.Built(),L"超过等级上限"),"a greyed row says why on the row");
-    Check(r.Goto(L"ＰＡ－１１"),"to PA-11 (Lv8, over the cap)");
+    Check(r.Goto(L"PA-11"),"to PA-11 (Lv8, over the cap)");
+    Check(Said(r.Built(),L"超过等级上限"),"a weapon that cannot be worn says why");
+    Check(!r.view.Verb(r.Focus()),"nothing said of Enter");
     r.Tap(kConfirm);
     Check(r.game.equipped[0][0]==Row(L"A2"),"refused: the slot keeps its weapon");
-    Check(std::wcscmp(r.h.screen.note,L"超过等级上限")==0,"the reason on the note");
     r.game.cap=-1;
     r.page.Refresh();
     r.Frame();
-    // a click on a row equips it (row 1: 鹳鸟１ under the header)
+    // a click on a row equips it (row 1: 鹳鸟1 under the header)
     r.Goto(L"鹳鸟");
-    r.Click(wview::geo::Row(1));
+    r.Click(wview::WeaponView::kRowId+r.view.At().item+1);
     Check(r.game.equipped[0][0]==Row(L"A1"),"a click on a weapon row equips it");
+    r.Goto(L"鹳鸟2");
+    r.Click(wview::WeaponView::kEquipId);
+    Check(r.game.equipped[0][0]==Row(L"A2"),"the equip button too");
+    r.h.focus.id=wview::WeaponView::kRowId+r.view.At().item;
     int guard=0;
     while(r.Cur() && r.Cur()->kind!=wlist::LineKind::series && guard++<10)r.Tap(kUp);
     Check(r.Cur() && r.Cur()->kind==wlist::LineKind::series,"up to the series header");
@@ -286,39 +283,53 @@ void Equipping() {
 
 void SlotsCategoriesFilters() {
     Rig r;
-    r.OpenDrawer();
     r.Tap(kSubNext);
     Check(r.view.At().row==1 && r.CurName()==L"歌利亚","RT: slot 2, the cursor on its weapon");
     r.Tap(kSubPrev);
     Check(r.view.At().row==0,"LT: back");
     const int cat=r.page.Category();
-    r.Tap(kTabNext);
-    Check(r.page.Category()!=cat,"RB: the next category");
-    r.Tap(kTabPrev);
-    Check(r.page.Category()==cat,"LB: back");
+    r.Click(wview::WeaponView::kSlotId+1);
+    Check(r.view.At().row==1,"a click on a slot");
+    r.Tap(kSubPrev);
+    r.Tap(kJumpNext);
+    Check(r.page.Category()!=cat,"PgDn: the next category");
+    r.Tap(kJumpPrev);
+    Check(r.page.Category()==cat,"PgUp: back");
+    r.Click(wview::WeaponView::kCategoryId+1);
+    Check(r.page.Category()==r.page.Categories(r.view.At())[1],"a click on a category");
+    r.Tap(kJumpPrev);
     // up from the first line: the filter row
-    for(int i=0;i<10;++i)r.Tap(kUp);
-    Check(r.view.FilterFocus()==0,"up past the first line: the filters");
-    r.Tap(kRight);r.Tap(kRight);r.Tap(kRight);
-    Check(r.view.FilterFocus()==3,"right: along the filters");
+    r.h.focus.id=r.view.Home(-1);
+    for(int i=0;i<10 && r.Focus()>=wview::WeaponView::kRowId;++i)r.Tap(kUp);
+    Check(r.Focus()>=wview::WeaponView::kFilterId && r.Focus()<wview::WeaponView::kCameraId,"up past the first line: the filters");
+    while(r.Focus()<wview::WeaponView::kFilterId+3)r.Tap(kRight);
+    Check(r.Focus()==wview::WeaponView::kFilterId+3,"right: along the filters");
     Check(!r.page.ShowUnowned(),"owned only by default");
     r.Tap(kConfirm);
     Check(r.page.ShowUnowned(),"A: 只看持有 off");
     bool hasA3=false;
     for(const wlist::Line& l:r.page.Lines(r.view.At()))if(l.row==Row(L"A3"))hasA3=true;
     Check(hasA3,"the unowned weapon listed");
-    r.Tap(kCancel);
-    Check(r.h.drawer==nav::kWeapons && r.view.FilterFocus()<0,"B on the filters: back to the list, still open");
+    r.Tap(kDown);
+    Check(r.Focus()==wview::WeaponView::kRowId+r.view.At().item,"down: back in the list, where it was");
     // a click on the EDF5 chip: that source off
-    r.Click(wview::geo::Filter(1));
+    r.Click(wview::WeaponView::kFilterId+1);
     Check((r.page.Sources()&wpage::kSourceBits[1])==0,"a click on EDF5: off");
     Check((r.page.Sources()&wpage::kSourceBits[0])!=0,"EDF6 still on");
 }
 
 void SearchAndFavourite() {
     Rig r;
-    r.Type(L"Go");   // typed on the hub: the drawer with its search
-    Check(r.h.drawer==nav::kWeapons && r.page.Typing() && r.page.Search()==L"Go","typing on the hub searches");
+    r.Type(L"Go");
+    Check(!r.page.Typing() && r.page.Search().empty(),"characters with the box closed go nowhere");
+    r.in.typed[0]=L'/';r.in.ntyped=1;
+    r.in.held[kSearch]=true;
+    r.Frame();
+    r.in.held[kSearch]=false;r.in.ntyped=0;
+    r.Frame();
+    Check(r.page.Typing() && r.page.Search().empty() && r.Focus()==wview::WeaponView::kSearchId,"/: the box open, empty");
+    r.Type(L"Go");
+    Check(r.h.drawer==nav::kWeapons && r.page.Search()==L"Go","typing in it searches");
     r.Type(L"l");
     Check(r.page.Search()==L"Gol","typed once each");
     r.Tap(kConfirm);
@@ -326,7 +337,9 @@ void SearchAndFavourite() {
     r.Tap(kSearch);
     Check(r.page.Typing(),"Tab: typing again");
     r.Tap(kCancel);
-    Check(!r.page.Typing() && r.page.Search().empty() && r.h.drawer==nav::kWeapons,"Esc clears it, the drawer stays");
+    Check(!r.page.Typing() && r.page.Search()==L"Gol","Esc closes the box");
+    r.Tap(kCancel);
+    Check(r.page.Search().empty() && r.h.drawer==nav::kWeapons && r.h.screen.popup==Popup::none,"Esc again clears it");
     // R / X: favourite, not the preset store
     r.view.Open(0,0);
     r.Frame();
@@ -334,17 +347,6 @@ void SearchAndFavourite() {
     Check(e.fx.op==Op::none,"R in the weapons drawer is not the preset store");
     Check(r.page.Favourites().count(L"A1")==1 && r.game.saves==1,"R: the weapon a favourite");
     Check(Said(r.Built(),L"\x2605"),"the favourite marked");
-    // the shell's keys: Ctrl+Z, 1..8, Y, the sortie
-    const nav::HubEffects u=r.Tap(kUndo);
-    Check(u.fx.op==Op::undo,"Ctrl+Z in a view drawer: undo");
-    const nav::HubEffects d=r.Tap(kDigit1+1);
-    Check(d.fx.op==Op::switchTo && d.fx.index==1,"2: the second preset");
-    r.Tap(kPresetMenu);
-    Check(r.h.screen.popup==Popup::actions,"Y: the preset popup");
-    r.Tap(kCancel);
-    Check(r.h.screen.popup==Popup::none && r.h.drawer==nav::kWeapons,"B closes the popup only");
-    const nav::HubEffects s=r.Tap(kSortie);
-    Check(s.sortie && !r.h.screen.open,"Space: the sortie from the drawer");
 }
 
 void Badges() {
@@ -352,7 +354,6 @@ void Badges() {
     r.game.badges[Row(L"A2")]=wlist::Badge::fresh;
     r.game.badges[Row(L"B1")]=wlist::Badge::up;
     r.page.Refresh();
-    r.OpenDrawer();
     View& v=r.Built();
     Check(Said(v,r.texts.badgeNew) && Said(v,r.texts.badgeUp),"NEW / UP badges on the rows");
 }
@@ -364,25 +365,41 @@ void WheelAndPreview() {
         r.game.owned.insert(100+i);
     }
     r.page.Refresh();
-    r.OpenDrawer();
-    r.in.pointer=true;r.in.x=800;r.in.y=250;r.in.wheel=-1;
+    const skin::Rect first=wview::geo::Row(0,static_cast<int>(r.page.Categories(r.view.At()).size()));
+    r.in.pointer=true;r.in.x=first.x0+100.f;r.in.y=ui::MidY(first);r.in.wheel=-1;
     r.Frame();
-    Check(r.view.Top()==1 && r.view.At().item==1,"the first notch scrolls the list under the pointer");
+    Check(r.view.Top()==1,"the first notch scrolls the list under the pointer");
     r.in.wheel=-3;r.Frame();
-    Check(r.view.Top()==4 && r.view.At().item==4,"multiple notches in one frame");
-    r.in.wheel=0;r.in.lookY=-1.f;r.in.stickKeys=KeyBit(kJumpNext);
-    r.Tap(kJumpNext);
-    Check(r.view.At().item==4,"turning the preview does not jump the list");
+    Check(r.view.Top()==4,"multiple notches in one frame");
+    r.in.wheel=0;r.in.lookY=-1.f;
+    const int item=r.view.At().item,top=r.view.Top();
+    r.Frame();
+    Check(r.view.At().item==item && r.view.Top()==top,"turning the preview does not move the list");
+}
+
+// Every count of slots and categories the classes have: nothing over anything else.
+void Layout() {
+    namespace g=wview::geo;
+    for(int slots=1;slots<=6;++slots){
+        Check(g::StageOf(slots).H()>300.f,"the 3D keeps the middle");
+        for(int i=0;i<slots;++i){
+            const skin::Rect a=g::Slot(i,slots);
+            Check(a.y0>=g::StageOf(slots).y1 && a.y1<=ui::kY1+0.5f && a.x1<=ui::kStage.x1+0.5f,"a slot under the 3D, inside the page");
+            for(int k=0;k<i;++k){const skin::Rect b=g::Slot(k,slots);Check(a.x0>=b.x1 || a.y0>=b.y1,"the slots apart");}
+        }
+    }
+    for(int cats=1;cats<=g::kCategoriesShown;++cats){
+        Check(g::Category(cats-1).y1<=g::FilterY(cats) && g::Filter(0,cats).y1<=g::ListY(cats),"categories, switches, list");
+        Check(g::RowsShown(cats)>=10 && g::Row(g::RowsShown(cats)-1,cats).y1<=ui::kY1+0.5f,"the list inside the page");
+    }
 }
 
 void Fuzz() {
     Rig r;
-    r.OpenDrawer();
     std::mt19937 rng(7);
-    const int keys[]={kUp,kDown,kLeft,kRight,kConfirm,kTabNext,kTabPrev,kSubNext,kSubPrev,kStore,kSearch,kJumpNext,
+    const int keys[]={kUp,kDown,kLeft,kRight,kConfirm,kSubNext,kSubPrev,kStore,kSearch,kJumpNext,
                       kBackspace,kMouseLeft};
     for(int i=0;i<3000;++i){
-        if(r.h.drawer<0){r.OpenDrawer();continue;}
         const int k=keys[rng()%std::size(keys)];
         r.in.pointer=(rng()%3)==0;
         r.in.x=static_cast<float>(rng()%1920);r.in.y=static_cast<float>(rng()%1080);
@@ -394,7 +411,7 @@ void Fuzz() {
         Check(r.h.screen.open,"the screen stays open");
         Check(n==0 || (r.view.At().item>=0 && r.view.At().item<n),"the cursor on a line");
         Check(r.view.Top()>=0 && r.view.Top()<=r.view.At().item+1,"the list scrolled to the cursor");
-        Check(r.view.At().item<r.view.Top()+wview::geo::kRowsShown,"the cursor shown");
+        Check(r.view.At().item<r.view.Top()+wview::geo::RowsShown(static_cast<int>(r.page.Categories(r.view.At()).size())),"the cursor shown");
         View& v=r.Built();
         Check(v.layer[0].droppedTexts==0 && v.layer[0].quads.n<skin::Quads::kMost,"the layer holds it");
     }
@@ -409,6 +426,7 @@ int main() {
     SearchAndFavourite();
     Badges();
     WheelAndPreview();
+    Layout();
     Fuzz();
     std::printf("weapon_view_logic_test: %d checks ok\n",checks);
     return 0;

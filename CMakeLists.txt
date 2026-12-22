@@ -20,7 +20,7 @@ set(EDF6_GAME_DIR "" CACHE PATH "Optional EDF6 game directory for read-only gene
 set(EDF6_NATIVE_DLL "" CACHE FILEPATH "Optional supported EDF.dll for isolated native checks (tools/check.py sets it from pylib/gamedir)")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_library(EDF6VehicleCrew SHARED src/plugin.cpp src/crew.cpp src/modules.cpp src/modules_load.cpp src/heli.cpp src/ground.cpp src/jet.cpp src/jet_flight.cpp src/jet_combat.cpp src/jet_carrier.cpp src/jet_bay.cpp src/jet_spawn.cpp src/jet_hooks.cpp src/airstrike.cpp src/loadout.cpp src/subcarrier.cpp src/carrierlaser.cpp src/hud.cpp src/hud_text.cpp src/hud_vehicle.cpp src/hud_air.cpp src/hud_map.cpp src/hud_scope.cpp src/launcher.cpp src/barga_aim.cpp src/katyusha.cpp src/highcam.cpp src/helisight.cpp src/jetsound.cpp src/jetaudio.cpp src/playerjet.cpp src/missile.cpp src/stores.cpp src/bigworld.cpp src/edf41sound.cpp src/edf41ai.cpp src/edf41classes.cpp src/edf41_persist.cpp src/edf41mother.cpp src/edf41fortress.cpp src/edf41dragon.cpp src/fieldshare.cpp src/jetprops.cpp src/booster.cpp src/shield.cpp src/body_box.cpp src/view.cpp src/mission.cpp src/mission_watch.cpp src/crash_dump.cpp src/body506.cpp src/physics.cpp src/drill.cpp src/gear.cpp src/netprobe.cpp src/glyphs.cpp src/edf5campaign.cpp src/edf5online.cpp src/turretaim.cpp src/rounds.cpp src/vhud.cpp src/stockgauge.cpp src/warn.cpp src/payload.cpp src/seatswitch.cpp src/sidecar.cpp src/turretcam.cpp src/vehsound.cpp src/blastsound.cpp src/sightzoom.cpp src/drivegear.cpp src/ground_drive.cpp)
+add_library(EDF6VehicleCrew SHARED src/plugin.cpp src/crew.cpp src/modules.cpp src/modules_load.cpp src/heli.cpp src/ground.cpp src/jet.cpp src/jet_flight.cpp src/jet_combat.cpp src/jet_carrier.cpp src/jet_bay.cpp src/jet_spawn.cpp src/jet_hooks.cpp src/airstrike.cpp src/loadout.cpp src/subcarrier.cpp src/carrierlaser.cpp src/hud.cpp src/hud_text.cpp src/hud_vehicle.cpp src/hud_air.cpp src/hud_map.cpp src/hud_scope.cpp src/launcher.cpp src/barga_aim.cpp src/katyusha.cpp src/highcam.cpp src/helisight.cpp src/jetsound.cpp src/jetaudio.cpp src/playerjet.cpp src/missile.cpp src/stores.cpp src/bigworld.cpp src/edf41sound.cpp src/edf41ai.cpp src/edf41leaf.cpp src/edf41classes.cpp src/edf41_persist.cpp src/edf41mother.cpp src/edf41fortress.cpp src/edf41dragon.cpp src/fieldshare.cpp src/jetprops.cpp src/booster.cpp src/shield.cpp src/body_box.cpp src/view.cpp src/mission.cpp src/mission_watch.cpp src/crash_dump.cpp src/body506.cpp src/physics.cpp src/drill.cpp src/gear.cpp src/netprobe.cpp src/glyphs.cpp src/edf5campaign.cpp src/edf5online.cpp src/turretaim.cpp src/rounds.cpp src/vhud.cpp src/stockgauge.cpp src/warn.cpp src/payload.cpp src/seatswitch.cpp src/sidecar.cpp src/turretcam.cpp src/vehsound.cpp src/blastsound.cpp src/sightzoom.cpp src/drivegear.cpp src/ground_drive.cpp)
 # The sources the vehicles' sounds are made by (src/trace_rec.cpp records a run of them, tests/vehsound_replay_test.cpp
 # plays it back): their hash in a recording's header and in the replay, which holds a recording made from the same sources
 # to exactly what the game did (docs/trace-replay.md).
@@ -47,6 +47,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/fsbudget.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/vehicleram.cpp)
 # The gravity operations (src/gravity.cpp, the pure part src/gravity_logic.h checked by tools/gravity_check.cpp; its own line).
 target_sources(EDF6VehicleCrew PRIVATE src/gravity.cpp)
+# The soldiers' weight: their collision mass with their weapons in it (src/crew_mass.h; tests/soldier_mass_test.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/soldier_mass.cpp)
 # The unified explosion model (src/blast_wave.cpp; the physics src/blast_physics_logic.h, tests/blast_physics_logic_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/blast_wave.cpp)
 # Its propagation over the real ground (src/blast_propagation.cpp; the model src/blast_propagation_logic.h, tests/blast_propagation_logic_test.cpp).
@@ -66,8 +68,11 @@ target_sources(EDF6VehicleCrew PRIVATE src/gravitygun.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/gravity_net.cpp src/gravity_net_protocol.cpp)
 # The plugin's online message channels (src/plugin_net.cpp: the registry every plugin-to-plugin message goes through, the
 # host's roster of the peers' features; the pure part src/plugin_net_logic.h and src/wire.h, tests/plugin_net_test.cpp).
-target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp src/disc.cpp src/disc_capture.cpp src/disc_output.cpp)
-target_link_libraries(EDF6VehicleCrew PRIVATE mmdevapi)
+target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp)
+# The shared disc (src/disc.cpp): a sounding app the player picks (disc_source.cpp), its process loopback (disc_capture.cpp),
+# AAC on the wire (disc_codec.cpp), what the others in range share played back (disc_output.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/disc.cpp src/disc_source.cpp src/disc_capture.cpp src/disc_codec.cpp src/disc_output.cpp)
+target_link_libraries(EDF6VehicleCrew PRIVATE mmdevapi wmcodecdspuuid version)
 # The float guns (src/floatgun.cpp: EDF5's last mission's dropped colonist guns and vehicle guns that float round the player).
 target_sources(EDF6VehicleCrew PRIVATE src/floatgun.cpp)
 # The gun stabilizer (its own line, as the Nix's).
@@ -743,6 +748,25 @@ target_include_directories(vsound_check PRIVATE src common third_party/EDFModLoa
 target_link_libraries(vsound_check PRIVATE edf6common xaudio2 sapi ole32)
 target_compile_options(vsound_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(vsound_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# The shared disc: its codec (budget, loss, damaged packets; 77 without Windows' AAC transforms) and which process tree a
+# source is (the game and its launcher never).
+add_executable(disc_codec_test tests/disc_codec_test.cpp src/disc_codec.cpp)
+target_link_libraries(disc_codec_test PRIVATE ole32 mfplat mfuuid wmcodecdspuuid)
+add_executable(disc_source_test tests/disc_source_test.cpp)
+foreach(disc_test disc_codec disc_source)
+    target_compile_options(${disc_test}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+    add_test(NAME ${disc_test} COMMAND ${disc_test}_test)
+endforeach()
+set_tests_properties(disc_codec PROPERTIES SKIP_RETURN_CODE 77)
+# The same against this machine's sound (tools/disc_live_check.cpp): starts itself as a quiet tone player, finds it among
+# the sounding apps, captures it through a restart, and nothing of its own. Needs an audio output, no ctest:
+# cmake --build build --target disc_live_check && build\disc_live_check.exe --audible   (plays tones aloud: ask first)
+add_executable(disc_live_check EXCLUDE_FROM_ALL tools/disc_live_check.cpp src/disc_source.cpp src/disc_capture.cpp src/disc_codec.cpp
+    src/disc_output.cpp)
+target_include_directories(disc_live_check PRIVATE src common)
+target_link_libraries(disc_live_check PRIVATE edf6common ole32 xaudio2 mmdevapi mfplat mfuuid wmcodecdspuuid version)
+target_compile_options(disc_live_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(disc_live_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # How many engine voices XAudio2 carries and at what CPU (tools/jet_voice_bench.cpp): needs an audio output, no ctest.
 # cmake --build build --target jet_voice_bench && build\jet_voice_bench.exe
 add_executable(jet_voice_bench EXCLUDE_FROM_ALL tools/jet_voice_bench.cpp)
@@ -1309,9 +1333,21 @@ add_test(NAME armory_logic COMMAND armory_logic_test)
 add_executable(armory_nav_test tests/armory_nav_test.cpp)
 target_compile_options(armory_nav_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME armory_nav COMMAND armory_nav_test)
+# 整备界面逐控件遍历（tests/armory_walk_test.cpp）：每一页每个能点的，鼠标 / 键盘 / 手柄都到得了、触发同一件事；命中区不重叠、
+# 至少 40 高；文字不越界、不互相压、对比度够；四种语言。
+add_executable(armory_walk_test tests/armory_walk_test.cpp)
+target_compile_options(armory_walk_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME armory_walk COMMAND armory_walk_test)
+# 同一批假页面离线出图（docs/design-2026-12-22-armory-ui.md），不是用例。
+add_executable(armory_shots EXCLUDE_FROM_ALL tools/armory_shots.cpp src/armory_draw.cpp src/ui_gpu.cpp src/ui_text.cpp src/ui_skin.cpp src/ui_chrome.cpp)
+target_compile_options(armory_shots PRIVATE /W4 /WX /utf-8 /permissive-)
+target_link_libraries(armory_shots PRIVATE edf6common d3d11 d3dcompiler dxgi gdi32 user32)
 add_executable(armory_edit_test tests/armory_edit_test.cpp)
 target_compile_options(armory_edit_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME armory_edit COMMAND armory_edit_test)
+add_executable(armory_ui_test tests/armory_ui_test.cpp)
+target_compile_options(armory_ui_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME armory_ui COMMAND armory_ui_test)
 add_executable(text_fit_test tests/text_fit_test.cpp)
 target_compile_options(text_fit_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME text_fit COMMAND text_fit_test)
@@ -1349,6 +1385,10 @@ add_test(NAME room_workspace_logic COMMAND room_workspace_logic_test)
 add_executable(armory_look_logic_test tests/armory_look_logic_test.cpp)
 target_compile_options(armory_look_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME armory_look_logic COMMAND armory_look_logic_test)
+# Its shared disc's source list (src/look_source.h).
+add_executable(look_source_test tests/look_source_test.cpp)
+target_compile_options(look_source_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME look_source COMMAND look_source_test)
 # It waits for its stand-in children however long a busy machine takes (they run at normal priority; only the
 # plugin's own generator is below normal, VariantGenerator): the hang guard is here.
 set_tests_properties(loadout_writer PROPERTIES TIMEOUT 900)
@@ -1498,6 +1538,8 @@ endforeach()
 # Every generated ground vehicle's seats have their first-person eye: fitted, grafted, rebuilt on a fit change.
 add_test(NAME cockpit_coverage_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cockpit_coverage_guard.py")
 # The compile cache's launcher keeps ninja's header dependencies in this worktree (cmake/compiler_cache.cmake).
+# The streamed range's grass is set on the samples the plugin lays (streamworld_check holds the same digest).
+add_test(NAME stream_range_grass COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_stream_range_grass.py")
 add_test(NAME campaign_rework COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_campaign_rework.py")
 add_test(NAME campaign_matrix COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_campaign_matrix.py")
 add_test(NAME cc_launcher COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cc_launcher_test.py")
@@ -2021,7 +2063,7 @@ target_compile_options(map_command_runtime_check PRIVATE /W4 /WX /utf-8 /permiss
 add_dependencies(offline_checks map_command_runtime_check)
 add_dependencies(offline_checks support_dispatch_test)
 add_dependencies(offline_checks lazy_rows_test preload_set_test zw_dispatch_test zw_v4v9_test)
-add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test ground_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test room_workspace_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
+add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test ground_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_walk_test armory_shots armory_edit_test armory_ui_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test room_workspace_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
 add_dependencies(offline_checks support_infantry_route_test)
 add_dependencies(offline_checks support_vehicle_route_test)
 add_dependencies(offline_checks support_policy_test)
@@ -2068,7 +2110,7 @@ set_target_properties(ground_snap_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 add_dependencies(offline_checks ground_snap_check)
 add_test(NAME ground_snap_check COMMAND ground_snap_check)
 
-foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test landship_flight_test)
+foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test landship_flight_test landship_guns_test)
     add_executable(${check} EXCLUDE_FROM_ALL tests/${check}.cpp)
     target_include_directories(${check} PRIVATE src common)
     target_compile_options(${check} PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
@@ -2109,6 +2151,7 @@ add_test(NAME proteus_text COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/
 add_test(NAME proteus_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/proteus_install_test.py")
 add_test(NAME proteus_range COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/proteus_range_test.py")
 add_test(NAME combined_arms_mission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_combined_arms_mission.py")
+add_test(NAME landship_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_landship_pack.py")
 add_test(NAME range_tracked_reuse COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/range_tracked_reuse_test.py")
 add_test(NAME perfrun COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/perfrun_test.py")
 add_test(NAME test_domains COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_domains_test.py")
@@ -2395,7 +2438,7 @@ target_link_libraries(rip_sampler PRIVATE dbghelp psapi winmm)
 target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
 
 # Optional companion of the locally built land battleship mission.
-add_library(EDF6LandBattleship MODULE EXCLUDE_FROM_ALL native/land_battleship.cpp)
+add_library(EDF6LandBattleship MODULE native/land_battleship.cpp)
 target_include_directories(EDF6LandBattleship PRIVATE third_party/EDFModLoader)
 target_link_libraries(EDF6LandBattleship PRIVATE edf6common psapi)
 target_compile_options(EDF6LandBattleship PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -2850,7 +2893,18 @@ target_compile_options(launcher_owner_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks launcher_owner_test)
 add_test(NAME launcher_owner COMMAND launcher_owner_test)
 
-add_executable(camera_payload_lifecycle_test EXCLUDE_FROM_ALL tests/camera_payload_lifecycle_test.cpp src/payload.cpp src/stores.cpp src/rounds.cpp src/launcher.cpp)
+# The soldiers' collision mass with their weapons in it, installed over a stand-in game (src/soldier_mass.cpp).
+add_executable(soldier_mass_test EXCLUDE_FROM_ALL tests/soldier_mass_test.cpp)
+target_include_directories(soldier_mass_test PRIVATE src common)
+target_link_libraries(soldier_mass_test PRIVATE edf6common)
+target_compile_options(soldier_mass_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks soldier_mass_test)
+add_test(NAME soldier_mass COMMAND soldier_mass_test)
+# The code it patches and calls, in the real EDF.dll.
+add_test(NAME soldier_mass_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/soldier_mass_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(soldier_mass_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
+
+add_executable(camera_payload_lifecycle_test EXCLUDE_FROM_ALL tests/camera_payload_lifecycle_test.cpp src/payload.cpp src/stores.cpp src/soldier_mass.cpp src/rounds.cpp src/launcher.cpp)
 target_include_directories(camera_payload_lifecycle_test PRIVATE src common)
 target_link_libraries(camera_payload_lifecycle_test PRIVATE edf6common user32)
 target_compile_options(camera_payload_lifecycle_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
@@ -3200,11 +3254,6 @@ add_test(NAME outfit41_color COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR
 add_test(NAME as_registration COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_as_registration.py")
 add_test(NAME mission_script_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mission_script.py")
 add_test(NAME bvm41_dataflow COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_bvm41_dataflow.py")
-target_sources(EDF6VehicleCrew PRIVATE src/mushroom_enemy.cpp src/mushroom_spores.cpp)
-add_executable(mushroom_spores_test tests/mushroom_spores_test.cpp)
-target_include_directories(mushroom_spores_test PRIVATE src)
-target_compile_options(mushroom_spores_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_test(NAME mushroom_spores COMMAND mushroom_spores_test)
 target_sources(EDF6VehicleCrew PRIVATE src/sight_contacts.cpp src/pvp.cpp src/pvp_native.cpp src/team_native.cpp src/room_pvp.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/havok_props.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/havok_mt.cpp)
@@ -3233,6 +3282,13 @@ target_compile_options(decal_depth_native_test PRIVATE /W4 /WX /utf-8 /permissiv
 add_dependencies(offline_checks decal_depth_native_test)
 add_test(NAME decal_depth_native COMMAND decal_depth_native_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(decal_depth_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+# EDF4.1 maps' matte leaves (src/edf41_leaf.h) on the real EDF.dll: the two Deferred pixel shaders differ in one instruction.
+add_executable(edf41_leaf_native_test EXCLUDE_FROM_ALL tests/edf41_leaf_native_test.cpp)
+target_link_libraries(edf41_leaf_native_test PRIVATE d3d11 d3dcompiler)
+target_compile_options(edf41_leaf_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks edf41_leaf_native_test)
+add_test(NAME edf41_leaf_native COMMAND edf41_leaf_native_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(edf41_leaf_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 target_sources(EDF6VehicleCrew PRIVATE src/thermal.cpp src/native_pad.cpp src/thermal_models.cpp src/thermal_gpu.cpp src/scope_pip_gpu.cpp
     src/scope_lens.cpp src/continuous_laser.cpp src/gpufx/gpufx.cpp src/gpufx/gpufx_gpu.cpp src/gpufx/gpufx_compute.cpp src/gpufx/gpufx_air.cpp)
 target_link_libraries(EDF6VehicleCrew PRIVATE d3d11 d3dcompiler windowscodecs)
@@ -3571,6 +3627,7 @@ set_tests_properties(camera_frame_native PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME edf41_npc_visual_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_visual_contract_test.py")
 add_test(NAME edf41_object_camera_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_object_camera_contract_test.py")
 add_test(NAME edf41_npc_climb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_climb_test.py")
+add_test(NAME edf41_npc_gesture COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_gesture_test.py")
 add_test(NAME npc_climb_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_climb_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(npc_climb_native PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(room_native_entry_runtime_test EXCLUDE_FROM_ALL tests/room_native_entry_runtime_test.cpp)
@@ -3590,6 +3647,20 @@ add_dependencies(offline_checks room_pack_runtime_test)
 add_test(NAME room_pack_runtime COMMAND room_pack_runtime_test)
 add_test(NAME room_pack_runtime_partial COMMAND room_pack_runtime_test partial)
 add_test(NAME room_pack_runtime_hosting COMMAND room_pack_runtime_test hosting)
+# The room's own member list and kick (src/room_native.cpp) over a room laid out as the game's.
+add_executable(room_native_test EXCLUDE_FROM_ALL tests/room_native_test.cpp)
+target_include_directories(room_native_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(room_native_test PRIVATE edf6common user32)
+target_compile_options(room_native_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
+target_link_options(room_native_test PRIVATE /OPT:REF)
+add_dependencies(offline_checks room_native_test)
+add_test(NAME room_native COMMAND room_native_test)
+# The text boxes' input method (src/ime_window.h) on a window that is never shown.
+add_executable(ime_window_test EXCLUDE_FROM_ALL tests/ime_window_test.cpp)
+target_link_libraries(ime_window_test PRIVATE user32)
+target_compile_options(ime_window_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks ime_window_test)
+add_test(NAME ime_window COMMAND ime_window_test)
 
 add_executable(npc_action_look_test EXCLUDE_FROM_ALL tests/npc_action_look_test.cpp $<TARGET_OBJECTS:test_ground_navigation>)
 target_include_directories(npc_action_look_test PRIVATE src common third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")
@@ -3613,6 +3684,8 @@ add_test(NAME nvmd COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/te
 add_test(NAME navmesh_3d COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_navmesh_3d.py")
 add_test(NAME city_overlay COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_city_overlay.py")
 add_test(NAME mushroom_rig COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mushroom_rig.py")
+add_test(NAME mushroom_enemy COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mushroom_enemy.py")
+add_test(NAME tide_reef COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_tide_reef.py")
 # Separate the five full stock-map builds. The synthetic cases run even on CI without a game.
 set(DESTRUCT_DATA_SHARDS 5)
 math(EXPR _destruct_last "${DESTRUCT_DATA_SHARDS} - 1")
@@ -3631,6 +3704,7 @@ endforeach()
 # the hull cut always, the conversion and its invariant check on real files with the game (both need scipy).
 add_test(NAME hkp_legacy COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_hkp_legacy.py")
 add_test(NAME level_list COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_level_list.py")
+add_test(NAME edf41_online COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_edf41_online.py")
 # The generated vehicles' mesh merge and LODs (pylib/model_lod.py, pylib/mesh_simplify.py) on synthetic meshes.
 add_test(NAME model_lod COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_lod.py")
 # The M163 / BMPT from their War Thunder model folders (pylib/wt_tracked.py): prep rules always, the assets with the game.
