@@ -194,7 +194,6 @@ inline constexpr Entry kPack_en[]={   // en: 1081
     {0x299ED555F308005Cull,L"Helicarrier·Follow"},   // Helicarrier 空中航母·跟随
     {0x29AC8E683DA3D5BDull,L"X-Morph Missile Support Vehicle"},   // X-Morph 移动导弹支援车
     {0x29C3AEF40449C948ull,L"Secondary color (Esc to close)"},   // 选择副色 (Esc 关闭)
-    {0x2A0A20FF1962F82Bull,L"Appearance"},   // 外观与配色
     {0x2A2F26516F5E177Cull,L"Yellow Tadpole"},   // 蝌蚪（黄，飞）
     {0x2A4C4068FB74BD23ull,L"The host switched the room's mission pack to \"%ls\", which this copy cannot follow. You have left the room.\n\n%ls"},   // 开房者把房间的任务包换成了「%ls」，本机不能跟随，已退出房间。\n\n%ls
     {0x2B33179640918E81ull,L"Could not allocate support assets, crew or seats"},   // 支援资源、真实机组或席位分配失败
@@ -421,6 +420,7 @@ inline constexpr Entry kPack_en[]={   // en: 1081
     {0x6760EAB91CA4836Full,L"Rescue APC 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"Generator missing. Rerun the installer."},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"Another generator is running"},   // 另一个生成器正在运行
+    {0x67DD6BABD5562C5Eull,L"Armor & Look"},   // 护甲与外观
     {0x67DE8DA530020588ull,L"Golden UFO"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC Yellow Dragon YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"Wing Diver (Sniper)"},   // 飞翼潜行兵（狙击）
@@ -1277,7 +1277,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1081
     {0x299ED555F308005Cull,L"Helicarrier 空中航母·跟隨"},   // Helicarrier 空中航母·跟随
     {0x29AC8E683DA3D5BDull,L"X-Morph 移動導彈支援車"},   // X-Morph 移动导弹支援车
     {0x29C3AEF40449C948ull,L"選擇副色 (Esc 關閉)"},   // 选择副色 (Esc 关闭)
-    {0x2A0A20FF1962F82Bull,L"外觀與配色"},   // 外观与配色
     {0x2A2F26516F5E177Cull,L"蝌蚪（黃，飛）"},   // 蝌蚪（黄，飞）
     {0x2A4C4068FB74BD23ull,L"開房者把房間的任務包換成了「%ls」，本機不能跟隨，已退出房間。\n\n%ls"},   // 开房者把房间的任务包换成了「%ls」，本机不能跟随，已退出房间。\n\n%ls
     {0x2B33179640918E81ull,L"支援資源、真實機組或席位分配失敗"},   // 支援资源、真实机组或席位分配失败
@@ -1504,6 +1503,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1081
     {0x6760EAB91CA4836Full,L"救援裝甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"找不到生成器（請用安裝器重新安裝）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"另一個生成器正在執行"},   // 另一个生成器正在运行
+    {0x67DD6BABD5562C5Eull,L"護甲與外觀"},   // 护甲与外观
     {0x67DE8DA530020588ull,L"金色 UFO（飛）"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC 小龍（黃，飛） YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"飛翼潛行兵（狙擊）"},   // 飞翼潜行兵（狙击）
@@ -2360,7 +2360,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1081
     {0x299ED555F308005Cull,L"ヘリキャリア（空中母艦）·追従"},   // Helicarrier 空中航母·跟随
     {0x29AC8E683DA3D5BDull,L"X-Morph 移動ミサイル支援車"},   // X-Morph 移动导弹支援车
     {0x29C3AEF40449C948ull,L"サブカラーを選択 (Escで閉じる)"},   // 选择副色 (Esc 关闭)
-    {0x2A0A20FF1962F82Bull,L"外観と配色"},   // 外观与配色
     {0x2A2F26516F5E177Cull,L"オタマジャクシ（黄、飛行）"},   // 蝌蚪（黄，飞）
     {0x2A4C4068FB74BD23ull,L"ホストがルームのミッションパックを「%ls」に切り替えましたが、このPCは追従できないため、ルームから退出しました。\n\n%ls"},   // 开房者把房间的任务包换成了「%ls」，本机不能跟随，已退出房间。\n\n%ls
     {0x2B33179640918E81ull,L"支援リソース、実クルー、または座席の割り当てに失敗しました"},   // 支援资源、真实机组或席位分配失败
@@ -2587,6 +2586,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1081
     {0x6760EAB91CA4836Full,L"救援装甲車 507"},   // 救援装甲车 507
     {0x678E270D6FAC3A37ull,L"ジェネレーターが見つかりません（インストーラーで再インストールしてください）"},   // 找不到生成器（请用安装器重新安装）
     {0x67BF0245A6EDF192ull,L"別のジェネレーターが実行中です"},   // 另一个生成器正在运行
+    {0x67DD6BABD5562C5Eull,L"アーマーと外観"},   // 护甲与外观
     {0x67DE8DA530020588ull,L"金色UFO（飛行）"},   // 金色 UFO（飞）
     {0x67F88F601C4E32DCull,L"4.1 DLC 小型ドラゴン（黄、飛行） YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
     {0x6858A4E66213DC7Bull,L"ウイングダイバー（スナイパー）"},   // 飞翼潜行兵（狙击）

@@ -13,9 +13,11 @@ namespace lk=crew::armory::look;
 constexpr std::size_t kGameStatus=0x20B2890;   // GS*
 constexpr std::size_t kPlayerOutfit=0xD8700;   // (GS, player) -> 现在穿的外观
 constexpr std::size_t kGsUnlocked=0x300;       // 字节：外观切换解锁（0x8AB300）
+constexpr std::size_t kArmorHp=0xDE250;        // (GS, class, points) -> 生命值
 constexpr int kLocalPlayers=2;
 
 using OutfitFn=std::int32_t(__fastcall*)(void*,std::int32_t);
+using ArmorHpFn=float(__fastcall*)(void*,std::int32_t,std::uint32_t);
 using Signature=CodeSignature;
 #include "armory_look_signatures.inc"
 
@@ -79,6 +81,39 @@ bool WriteColour(int who,int cls,int outfit,int ch,int idx) noexcept {
     unsigned char* at=gs+lk::SelectedOffset(who,cls,outfit,ch);
     if(!Readable(at,4,true))return false;
     Put<std::int32_t>(at,0,idx);
+    return true;
+}
+namespace {
+std::size_t ArmorUsedAt(int who,int cls) noexcept {
+    return lk::kGsArmorUsed+static_cast<std::size_t>(who)*lk::kPlayerStride+static_cast<std::size_t>(cls)*4;
+}
+std::size_t ArmorFixedAt(int who,int cls) noexcept {
+    return lk::kGsArmorFixed+static_cast<std::size_t>(who)*lk::kArmorFixedStride+static_cast<std::size_t>(cls);
+}
+}  // namespace
+bool ReadArmor(int who,int cls,lk::Armor* out) noexcept {
+    unsigned char* gs=Gs();
+    if(!gs || !ValidWho(who) || !lk::ValidClass(cls))return false;
+    __try {
+        out->owned=At<std::int32_t>(gs,lk::kGsArmorOwned+static_cast<std::size_t>(cls)*4);
+        out->used=At<std::int32_t>(gs,ArmorUsedAt(who,cls));
+        out->fixed=At<unsigned char>(gs,ArmorFixedAt(who,cls))!=0;
+        const auto hp=reinterpret_cast<ArmorHpFn>(image+kArmorHp);
+        out->base=hp(gs,cls,0);
+        out->gain=hp(gs,cls,1)-out->base;
+        return out->owned>=0 && out->used>=0 && out->gain>0.0f;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool WriteArmor(int who,int cls,int points,bool fixed) noexcept {
+    unsigned char* gs=Gs();
+    if(!gs || !ValidWho(who) || !lk::ValidClass(cls))return false;
+    unsigned char* used=gs+ArmorUsedAt(who,cls);
+    unsigned char* flag=gs+ArmorFixedAt(who,cls);
+    if(!Readable(used,4,true) || !Readable(flag,1,true))return false;
+    const int owned=At<std::int32_t>(gs,lk::kGsArmorOwned+static_cast<std::size_t>(cls)*4);
+    if(points<0 || points>owned)return false;
+    Put<unsigned char>(flag,0,fixed ? 1 : 0);
+    Put<std::int32_t>(used,0,points);
     return true;
 }
 }  // namespace crew::armorylook

@@ -30,7 +30,7 @@ struct Words {
 };
 
 namespace geo {
-// Sub-bar under unified shell top bar (y = 84..128): 6 class chips + [武器装备] / [外观与配色] toggle
+// Sub-bar under unified shell top bar (y = 84..128): 6 class chips + [武器装备] / [护甲与外观] toggle
 inline constexpr skin::Rect kSubBar{48,84,1872,128};
 inline constexpr skin::Rect kModeWeapons{1524,86,1692,126};
 inline constexpr skin::Rect kModeLook{1700,86,1872,126};
@@ -238,7 +238,7 @@ public:
         Layer& b=*base;
         const wpage::Texts& t=*page_->Words();
         auto hovered=[&](const skin::Rect& r) noexcept { return hoverKnown_ && r.Contains(hoverX_,hoverY_); };
-        // Sub-bar: 6 Class buttons + [武器装备] / [外观与配色] toggle
+        // Sub-bar: 6 Class buttons + [武器装备] / [护甲与外观] toggle
         const int classes=page_->Subs();
         for(int i=0;i<classes && i<wpage::kClasses;++i){
             const skin::Rect r=geo::ClassBtn(i,classes);
@@ -250,7 +250,7 @@ public:
         b.Say(EDF_TR(L"武器装备"),(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+9,19,
               skin::TextOn(true),Align::centre,true,geo::kModeWeapons.W()-10);
         skin::Pill(&b.quads,geo::kModeLook,false,false,hovered(geo::kModeLook));
-        b.Say(EDF_TR(L"外观与配色"),(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
+        b.Say(EDF_TR(L"护甲与外观"),(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
               skin::TextOn(false),Align::centre,false,geo::kModeLook.W()-10);
 
         // Left: rotatable 3D preview panel

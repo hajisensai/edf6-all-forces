@@ -35,6 +35,15 @@ struct FakeGame final : Game {
     bool Listening() const noexcept override { return listening; }
     void Equip(int item) noexcept override { accessory=item; }
     void Listen(bool on) noexcept override { listening=on; }
+    bool armorKnown=false;
+    Armor armor{100,100,false,200.0f,8.0f};
+    std::vector<Armor> armors;
+    bool ReadArmor(int,Armor* out) const noexcept override { if(armorKnown)*out=armor;return armorKnown; }
+    bool PickArmor(int,int points,bool fixed) noexcept override {
+        if(fail)return false;
+        armor.used=points;armor.fixed=fixed;armors.push_back(armor);
+        return true;
+    }
     int current=0, classes=6, outfit=kMission, mission=1;
     bool unlocked=true, chosen41=false, fail=false;
     bool offered41[kClasses]{true,true,true,true,false,false};
@@ -339,7 +348,7 @@ void ViewBuild() {
     b=Layer{};
     r.view.Build(&b);
     Check(b.nt>0 && Said(b,L"外观") && Said(b,L"主色") && Said(b,L"副色"),"title and the three sections");
-    Check(Said(b,L"\x5916\x89C2\x4E0E\x914D\x8272") && Said(b,L"\x6B66\x5668\x88C5\x5907"),"equipment sub-bar modes");
+    Check(Said(b,L"护甲与外观") && Said(b,L"\x6B66\x5668\x88C5\x5907"),"equipment sub-bar modes");
     Check(b.hole.W()>0 && b.holeQuads>0,"3D hole");
     r.game.ready=false;
     r.Frame();
@@ -395,6 +404,34 @@ void Accessories() {
     Check(r.game.colours.empty() && r.game.outfits.empty(),"local controls never write GameStatus");
 }
 
+void ArmorRow() {
+    Rig r;
+    r.game.armorKnown=true;r.game.accessory=0;
+    r.Frame();
+    const int row=r.edit.Rows(0)-1;
+    Check(row==5 && r.edit.Section(0,row)==kRowArmor && r.edit.Items(0,row)==kArmorItems,"the armor is the last row");
+    Check(r.edit.Current(0,row)==0,"all the pickups: the maximum");
+    Line l;
+    r.edit.RowLine(0,row,&l);
+    Check(std::wstring(l.value)==L"1000 / 1000","the row says the HP");
+    Check(r.edit.Activate(0,row,2) && r.game.armor.fixed && r.game.armor.used==50 && r.edit.Current(0,row)==2,"60% of the HP: 600");
+    Check(!r.edit.Activate(0,row,2) && r.game.armors.size()==1,"already it: not written");
+    Check(r.edit.Activate(0,row,kArmorItems-1) && r.game.armor.used==0,"the class's own HP");
+    Check(r.edit.Activate(0,row,0) && r.game.armor.used==100 && !r.game.armor.fixed,"the maximum follows the pickups again");
+    r.game.armor.fixed=true;r.game.armor.used=33;r.Frame();
+    Check(r.edit.Current(0,row)==-1,"the stock slider's own value stays");
+    r.game.fail=true;
+    Check(!r.edit.Activate(0,row,1),"not written");
+    r.game.fail=false;
+    const auto last=lv::geo::Tile(kRowArmor,kArmorItems-1);
+    Check(last.y1<lv::geo::kList.y1 && last.x1<=lv::geo::kX1+0.5f,"the row fits the panel");
+    r.in.pointer=true;r.in.x=(last.x0+last.x1)/2;r.in.y=(last.y0+last.y1)/2;
+    r.Tap(kMouseLeft);
+    Check(r.game.armor.used==0 && r.game.armor.fixed,"clicked");
+    r.game.accessory=-1;r.Frame();
+    Check(r.edit.Section(0,r.edit.Rows(0)-1)==kRowArmor,"player two has it too");
+}
+
 void RandomWalk() {
     std::mt19937 rng(20261128u);
     Rig r;
@@ -435,6 +472,7 @@ int main() {
     ViewBuild();
     Cards();
     Accessories();
+    ArmorRow();
     RandomWalk();
     std::printf("armory_look_logic: %d checks ok\n",checks);
     return 0;

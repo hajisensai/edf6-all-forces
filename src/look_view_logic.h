@@ -31,10 +31,11 @@ inline skin::Rect CamBtn(int k) noexcept {
     return skin::Rect{x1-w,952,x1,986};
 }
 inline constexpr skin::Rect kList{1016,136,1872,996};
-inline constexpr float kX0=1040,kX1=1848,kHeadH=42,kTileH=46,kTileGap=6,kSectionGap=16;
+inline constexpr float kX0=1040,kX1=1848,kHeadH=36,kTileH=40,kTileGap=6,kSectionGap=12;
 inline constexpr int kOutfitColumns=3,kSwatchColumns=6;
 inline constexpr int Columns(int row) noexcept {
     if(row==look::kRowReceive)return 2;
+    if(row==look::kRowArmor)return look::kArmorItems;
     return row==look::kRowOutfit || row==look::kRowAccessory ? kOutfitColumns : kSwatchColumns;
 }
 inline constexpr int TileRows(int row) noexcept { return row>=look::kRowAccessory ? 1 : 2; }
@@ -168,7 +169,7 @@ public:
     void Build(Layer* base) const noexcept override {
         Layer& b=*base;
         const look::Texts* t=Texts();
-        // Sub-bar: 6 Class buttons + [武器装备] / [外观与配色] toggle
+        // Sub-bar: 6 Class buttons + [武器装备] / [护甲与外观] toggle
         const int classes=edit_->Classes();
         for(int i=0;i<classes && i<look::kClasses;++i){
             const skin::Rect r=geo::ClassBtn(i,classes);
@@ -180,7 +181,7 @@ public:
         b.Say(EDF_TR(L"武器装备"),(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+9,19,
               skin::TextOn(false),Align::centre,false,geo::kModeWeapons.W()-10);
         skin::Pill(&b.quads,geo::kModeLook,true,true,hoverKnown_ && geo::kModeLook.Contains(hoverX_,hoverY_));
-        b.Say(EDF_TR(L"外观与配色"),(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
+        b.Say(EDF_TR(L"护甲与外观"),(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
               skin::TextOn(true),Align::centre,true,geo::kModeLook.W()-10);
 
         skin::Rect hole{};
@@ -262,9 +263,9 @@ private:
         Line l;
         edit_->RowLine(cls_,r,&l);
         const bool here=r==row_;
-        b.Say(l.label,h.x0,h.y0+10,24,here ? skin::kCursor : skin::kText,Align::left,true,320);
-        if(l.chip)b.quads.Box(skin::Rect{h.x1-300,h.y0+10,h.x1-272,h.y0+38},l.chip);
-        b.Say(l.value,h.x1,h.y0+12,22,skin::kTextDim,Align::right,false,260);
+        b.Say(l.label,h.x0,h.y0+6,24,here ? skin::kCursor : skin::kText,Align::left,true,320);
+        if(l.chip)b.quads.Box(skin::Rect{h.x1-300,h.y0+5,h.x1-272,h.y0+33},l.chip);
+        b.Say(l.value,h.x1,h.y0+8,22,skin::kTextDim,Align::right,false,260);
         const int n=edit_->Items(cls_,r);
         for(int i=0;i<n;++i){
             const skin::Rect c=geo::Tile(section,i);
@@ -274,11 +275,11 @@ private:
             const bool current=i==edit_->Current(cls_,r);
             if(section==look::kRowOutfit || section>=look::kRowAccessory){
                 skin::Button(&b.quads,c,current);
-                b.Say(it.label,(c.x0+c.x1)*0.5f,c.y0+10,22,skin::TextOn(current),Align::centre,at,c.W()-12);
+                b.Say(it.label,(c.x0+c.x1)*0.5f,c.y0+8,22,skin::TextOn(current),Align::centre,at,c.W()-12);
             }else{
                 skin::Cell(&b.quads,c);
                 b.quads.Box(skin::Rect{c.x0+6,c.y0+6,c.x1-6,c.y1-6},it.chip);
-                if(current)b.Say(L"\x25C6",(c.x0+c.x1)*0.5f,c.y0+9,24,skin::kText,Align::centre,true);
+                if(current)b.Say(L"\x25C6",(c.x0+c.x1)*0.5f,c.y0+6,24,skin::kText,Align::centre,true);
             }
             if(at)skin::Cursor(&b.quads,c);
         }

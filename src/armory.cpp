@@ -400,6 +400,14 @@ public:
             ok ? "written" : "not written");
         return ok;
     }
+    bool ReadArmor(int cls,ar::look::Armor* out) const noexcept override { return armorylook::ReadArmor(editingPlayer,cls,out); }
+    bool PickArmor(int cls,int points,bool fixed) noexcept override {
+        const bool ok=armorylook::WriteArmor(editingPlayer,cls,points,fixed);
+        if(ok)written=true;
+        Log("ARMORY the player's armor (class %d) -> %d pickups%s from the look page: %s",cls,points,fixed ? "" : " (all, follows)",
+            ok ? "written" : "not written");
+        return ok;
+    }
 };
 
 // --- The UI thread's state ---
@@ -614,6 +622,8 @@ void FillLookTexts() noexcept {
     t.outfit=hudtext::Tr(Tx::armoryLookOutfit);
     t.primary=hudtext::Tr(Tx::armoryLookPrimary);
     t.secondary=hudtext::Tr(Tx::armoryLookSecondary);
+    t.armor=hudtext::Tr(Tx::armoryLookArmor);
+    t.armorMost=hudtext::Tr(Tx::armoryLookArmorMost);
     t.accessory=hudtext::Tr(Tx::armoryLookAccessory);
     t.accessories[0]=hudtext::Tr(Tx::armoryLookEmpty);
     t.accessories[1]=hudtext::Tr(Tx::armoryLookDisc);
