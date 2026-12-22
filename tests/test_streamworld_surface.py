@@ -7,11 +7,13 @@ A made-up place: hills, a lake and a river from OpenStreetMap shapes, a sea and 
 crossing roads, a bridge, a wood with a house in it."""
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -21,6 +23,8 @@ import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
 import streamworld as sw  # noqa: E402
 import worldsurface as ws  # noqa: E402
+import worldsurface_preview as wv  # noqa: E402
+import worldsurface_trees as wt  # noqa: E402
 
 EXE = ''
 LAT0, LON0 = 35.170, 136.908
@@ -93,47 +97,7 @@ def site_pack() -> bytes:
     return hf.pack([hf.SiteData(plan, img, hgt, rim_bias_q=0)], c, 'credit')
 
 
-class Built:
-    """streamworld_surface_check's Dump."""
-
-    def __init__(self, path: str):
-        b = read(path)
-        self.cells = int(np.frombuffer(b, '<i4', 1)[0])
-        self.cell, *self.corner = np.frombuffer(b, '<f8', 4, 4).tolist()
-        at = 36
-        self.ground = np.frombuffer(b, '<f4', LEAVES * LEAF_VERTS * 6, at).reshape(LEAVES, LEAF_VERTS, 6)
-        at += self.ground.nbytes
-        n = self.cells * self.cells
-        self.splat = np.frombuffer(b, np.uint8, n * 0x50, at).reshape(self.cells, self.cells, 0x50)
-        at += n * 0x50
-        self.mixed = np.frombuffer(b, np.uint8, LEAVES, at).astype(bool)
-        at += LEAVES
-        self.box = np.frombuffer(b, '<f4', 2 * LEAVES, at).reshape(LEAVES, 2)
-        at += 8 * LEAVES
-        self.own, self.index = [], []
-        for _ in range(LEAVES):
-            head = np.frombuffer(b, '<u4', 5, at)
-            at += 20
-            self.own.append(np.frombuffer(b, '<f4', int(head[0]) * 6, at).reshape(-1, 6))
-            at += int(head[0]) * 24
-            idx = []
-            for k in head[1:]:
-                idx.append(np.frombuffer(b, '<u2', int(k), at).reshape(-1, 3).astype(np.int64))
-                at += 2 * int(k)
-            self.index.append(idx)
-        assert at == len(b), (at, len(b))
-
-    def list(self) -> np.ndarray:
-        return self.splat[..., :4].copy().view('<u4')[..., 0]
-
-    def weights(self) -> np.ndarray:
-        return self.splat[..., 16:].reshape(self.cells, self.cells, 4, 16).astype(np.int64)
-
-    def triangles(self, leaf: int, kind: int) -> np.ndarray:
-        """(n, 3, 3) world corners of a leaf's own mesh."""
-        v = np.concatenate([self.ground[leaf], self.own[leaf]])[:, :3].astype(np.float64) + self.corner
-        return v[self.index[leaf][kind]]
-
+class Built(wv.Built):
     def height(self, x: np.ndarray, z: np.ndarray) -> np.ndarray:
         """The drawn ground under world points (its own fold)."""
         step = 4.0
@@ -149,7 +113,7 @@ class Built:
         return np.where(fx + fz <= 1, low, top) + self.corner[1]
 
 
-SPLAT, ASPHALT, DIRT, PAINT = range(4)
+SPLAT, ASPHALT, DIRT, PAINT = wv.SPLAT, wv.ASPHALT, wv.DIRT, wv.PAINT
 
 
 class Place(unittest.TestCase):
@@ -168,6 +132,7 @@ class Place(unittest.TestCase):
         _, e0, n0 = hf.place_origin(pack, 'gamma')
         assert (e0, n0) == (E0, N0)
         cls.g = hf.SiteGround(pack, 0, e0, n0)
+        cls.ground = ws.GroundGrid(cls.g, 2560.0)
         cls.stream = cls.write('gamma.STREAM', sw.pack_place(
             sw.Place(sw.RANGE_MAP, 'gamma', 'gamma', e0, n0, ORIGIN_Y, cls.g.hash, tuple(cls.g.col), tuple(cls.g.row))))
 
@@ -189,6 +154,9 @@ class Place(unittest.TestCase):
         r = run('far', self.site, self.stream, self.cover, n, 0, 0, out, *digs)
         self.assertEqual(r.returncode, 0, r.stdout)
         return Built(out)
+
+    def trees(self) -> list[ws.Tree]:
+        return ws.woods(self.s, self.inp.buildings, self.ground)
 
     def base(self, x, z) -> np.ndarray:
         """The site's own ground at 4 m grid points, m."""
@@ -245,7 +213,7 @@ class Place(unittest.TestCase):
     def test_the_same_input_gives_the_same_bytes(self) -> None:
         again = ws.build(inputs())
         self.assertEqual(ws.pack({'gamma': again}, 'credit'), self.data)
-        self.assertEqual(ws.woods(again, self.inp.buildings), ws.woods(self.s, self.inp.buildings))
+        self.assertEqual(ws.woods(again, self.inp.buildings, self.ground), self.trees())
         a, b = os.path.join(self.dir, 'one.bin'), os.path.join(self.dir, 'two.bin')
         for out in (a, b):
             run('block', self.site, self.stream, self.cover, 0, -1, out, 500, -300, 40, 6)
@@ -366,23 +334,74 @@ class Place(unittest.TestCase):
 
     # --- the woods
     def test_trees_stand_clear(self) -> None:
-        trees = ws.woods(self.s, self.inp.buildings)
+        trees = self.trees()
         self.assertGreater(len(trees), 200)
         lat = ws.near_lattice()
-        for t in trees:
-            i, j = round((t.x - lat.lo) / 8), round((t.z - lat.lo) / 8)
+        trunks = [(t, x, z, up) for t in trees for (x, z, _), up in zip(ws.trees_of(t), ws.feet(t))]
+        self.assertGreater(len(trunks), 2 * len(trees))
+        for t, x, z, up in trunks:
+            self.assertLessEqual(abs(self.g.height(x, z) - self.g.height(t.x, t.z) - up), ws.FOOT_MISS + 1e-6)
+            i, j = math.floor((x - lat.lo) / 8 + 0.5), math.floor((z - lat.lo) / 8 + 0.5)
             self.assertEqual(int(self.s.cls[j, i]), ws.TREE)
             self.assertFalse((self.s.cls[j - 1:j + 2, i - 1:i + 2] == ws.WATER).any())
             for r in self.s.roads:
                 a, d = r.pts[:-1], r.pts[1:] - r.pts[:-1]
-                q = np.array([t.x, t.z]) - a
+                q = np.array([x, z]) - a
                 s = np.clip((q * d).sum(1) / (d * d).sum(1), 0, 1)
                 self.assertGreaterEqual(np.hypot(*(q - s[:, None] * d).T).min(), r.width / 2 + ws.TREE_CLEAR - 0.05)
-            dist, inside = ws.dist_to_rings(t.x, t.z, self.inp.buildings)
+            dist, inside = ws.dist_to_rings(x, z, self.inp.buildings)
             self.assertFalse(inside)
             self.assertGreaterEqual(dist, ws.TREE_CLEAR)
         self.assertEqual(len({t.key for t in trees}), len(trees))
-        self.assertEqual({t.kind for t in trees}, set(range(ws.TREE_KINDS)))
+        self.assertEqual({t.kind for t in trees if t.kind >= ws.TREE_KINDS}, {ws.TREE_KINDS + k for k in range(len(ws.CLUMPS))})
+        self.assertEqual({t.kind // 3 for t in trees if t.kind < ws.TREE_KINDS}, {0, 1})
+
+    def test_a_clump_faces_the_slope(self) -> None:
+        for gx, gz in ((0.35, 0.0), (0.0, 0.35), (-0.5, 0.5), (0.0, -0.7)):
+            t = next(t for t in ws.woods(self.s, self.inp.buildings, lambda x, z, a=gx, b=gz: a * x + b * z) if t.kind >= ws.TREE_KINDS)
+            self.assertGreater(t.slope, 0)
+            for (x, z, _), up in zip(ws.trees_of(t), ws.feet(t)):
+                self.assertLess(abs(gx * (x - t.x) + gz * (z - t.z) - up), 2.0)
+        self.assertTrue(all(t.kind < ws.TREE_KINDS for t in ws.woods(self.s, self.inp.buildings, lambda x, z: 1.2 * x)))
+
+    def test_the_woods_as_props(self) -> None:
+        """Every name answered by one pack, the props' ids their own, each in a far group whose mesh stands on its members' ground."""
+        import streamworld_props_buildings as spb
+        rows = []
+        with mock.patch.object(wt.bg, 'pack_files', side_effect=lambda name, meshes, bodies, debris, donor, tex: (
+                rows.append((name, meshes, bodies, debris)) or {}, [], 0)):
+            wt.trees_pack(b'')
+            packs, table = wt.place_woods('gamma', self.trees(), self.ground, b'')
+        near = {n for n, _ in rows[0][1]}
+        self.assertEqual(near, {p['mdb'][:-4] for m in wt.model_rows().values() for p in m['parts']})
+        self.assertEqual({b.name for b in rows[0][2]}, {f'{n}.{n}' for n in near})
+        self.assertEqual({d.name for d in rows[0][3]}, {f'{n}_hk' for n in near})
+        for d in rows[0][3]:
+            self.assertEqual({int(b) for p in d.parts for b in p.bone}, set(range(1, len(d.bones) + 1)))
+        far = {n: parts for _, meshes, _, _ in rows[1:] for n, parts in meshes}
+        self.assertEqual(set(far), {g['model'] for g in table['far']})
+        ids = [o['id'] for blk in table['blocks'] for o in blk['objects']]
+        self.assertEqual(len(set(ids)), len(self.trees()))
+        self.assertEqual(sorted(m for g in table['far'] for m in g['members']), sorted(ids))
+        self.assertTrue(all(len(g['members']) <= 64 for g in table['far']))
+        for g in table['far']:
+            v = np.concatenate([p.pos for p in far[g['model']]]).astype(np.float64) + g['pos']
+            up = v[:, 1] - np.array([self.ground(float(x), float(z)) for x, _, z in v])
+            self.assertGreater(float(up.min()), -4.0)
+            self.assertLess(float(up.max()), 25.0)
+        other = {**table, 'models': {'house': {}}, 'packs': ['EDF6BLD_X'], 'far': [],
+                 'blocks': [{'cx': 0, 'cz': 0, 'objects': [{'id': '1'}]}]}
+        both = wt.merged(other, table)
+        self.assertEqual(sum(len(b['objects']) for b in both['blocks']), len(ids) + 1)
+        self.assertEqual(spb.VERSION, table['version'])
+
+    def test_the_trees_are_closed_and_face_out(self) -> None:
+        for kind in range(ws.TREE_KINDS):
+            for near in (True, False):
+                for p in wt.tree_parts(kind, near):
+                    t = p.pos[p.tris].astype(np.float64)
+                    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+                    self.assertTrue((np.einsum('ij,ij->i', n, p.nrm[p.tris].mean(1)) > 0).all(), (kind, near, p.tex))
 
     # --- the far ground
     def test_the_far_ground_shows_the_edit_table(self) -> None:

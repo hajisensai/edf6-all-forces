@@ -24,7 +24,10 @@ class Install(unittest.TestCase):
         self.game, self.folder = os.path.join(self.tmp.name, 'game'), os.path.join(self.tmp.name, 'models')
         os.makedirs(os.path.join(self.game, 'Mods'))
         os.makedirs(self.folder)
-        for name, data in ((wp.PACK_FILE, b'EDWH' * 100), ('AF_PLACE_SAKAE.STREAM', b'one'), ('AF_PLACE_PRAGUE.STREAM', b'two'), ('note.txt', b'x')):
+        for name, data in ((wp.PACK_FILE, b'EDWH' * 100), (wp.SURFACE_FILE, b'EDWS' * 50), ('AF_PLACE_SAKAE.STREAM', b'one'),
+                           ('AF_PLACE_SAKAE.PROPS', b'trees'), ('AF_PLACE_PRAGUE.STREAM', b'two'), ('AF_PLACE_PRAGUE.PROPS', b'more'),
+                           ('EDF6WOOD_TREES.MAC', b'a'), ('EDF6WOOD_TREES.RAB', b'b'), ('EDF6WOOD_TREES.MAD', b'c'),
+                           ('EDF6WOOD_TREES.IDX', b'd'), ('note.txt', b'x')):
             with open(os.path.join(self.folder, name), 'wb') as f:
                 f.write(data)
         wp.write_index(self.folder)
@@ -40,11 +43,12 @@ class Install(unittest.TestCase):
             out |= {os.path.relpath(os.path.join(d, n), os.path.join(self.game, 'Mods')).replace('\\', '/').upper() for n in names}
         return {n for n in out if not n.startswith('.')}
 
-    WANT = {n.upper() for n in (wp.PACK_REL, 'MAP/AF_PLACE_SAKAE.STREAM', 'MAP/AF_PLACE_PRAGUE.STREAM', *BASE)}
+    WANT = {n.upper() for n in (wp.PACK_REL, 'Plugins/' + wp.SURFACE_FILE, *(f'MAP/AF_PLACE_{p}.{k}' for p in ('SAKAE', 'PRAGUE') for k in ('STREAM', 'PROPS')),
+                                *(f'MAP/EDF6WOOD_TREES.{k}' for k in ('MAC', 'RAB', 'MAD', 'IDX')), *BASE)}
 
     def test_installs_once_and_removes(self) -> None:
         written, skipped = self.install()
-        self.assertEqual((len(written), skipped), (5, []))
+        self.assertEqual((len(written), skipped), (12, []))
         self.assertEqual(self.mods(), self.WANT)
         self.assertEqual(self.install(), ([], []))
         wp.remove(self.game)
@@ -66,6 +70,20 @@ class Install(unittest.TestCase):
         self.assertEqual((written, len(skipped)), ([], 1))
         self.assertEqual(self.mods(), set())
         self.assertEqual(len(self.install(None)[1]), 1)
+
+    def test_a_set_that_is_not_whole_has_no_index(self) -> None:
+        for gone in ('AF_PLACE_SAKAE.PROPS', 'EDF6WOOD_TREES.MAD', wp.SURFACE_FILE):
+            path = os.path.join(self.folder, gone)
+            with open(path, 'rb') as f:
+                kept = f.read()
+            os.remove(path)
+            wp.write_index(self.folder)
+            self.assertFalse(os.path.exists(os.path.join(self.folder, wp.INDEX_FILE)))
+            self.assertEqual((len(self.install()[1]), self.mods()), (1, set()))
+            with open(path, 'wb') as f:
+                f.write(kept)
+            wp.write_index(self.folder)
+            self.assertEqual(self.install()[1], [])
 
     def test_an_index_naming_other_files_is_refused(self) -> None:
         path = os.path.join(self.folder, wp.INDEX_FILE)

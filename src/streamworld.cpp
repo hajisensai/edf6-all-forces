@@ -2481,6 +2481,17 @@ std::vector<unsigned char> ReadSmall(const std::wstring& file) {
     }
     return bytes;
 }
+// A whole file's Fnv1a64, read in pieces; 1 for a file that cannot be read to its end.
+std::uint64_t HashWhole(const std::wstring& file) {
+    FILE* f=nullptr;
+    if(_wfopen_s(&f,file.c_str(),L"rb") || !f)return 1;
+    std::vector<unsigned char> part(std::size_t{1}<<18);
+    std::uint64_t v=1469598103934665603ull;
+    for(std::size_t n;(n=fread(part.data(),1,part.size(),f))>0;)v=sw::site::Fnv(v,part.data(),n);
+    const bool ok=ferror(f)==0;
+    fclose(f);
+    return ok ? v : 1;
+}
 // The hi-res pack open for reads by offset; ReadFile with an offset: no shared cursor, never the file whole.
 class PackFile {
 public:
@@ -2631,16 +2642,16 @@ double StreamWorldBaseGround(double x,double z) noexcept { return edits->Base(x,
 
 std::uint64_t StreamWorldDataFingerprint(const wchar_t* dir) {
     std::map<std::wstring,std::uint64_t> files;
-    WIN32_FIND_DATAW fd{};
     const std::wstring folder=std::wstring(dir)+L"\\Mods\\MAP\\";
-    const HANDLE h=FindFirstFileW((folder+L"*.STREAM").c_str(),&fd);
-    if(h!=INVALID_HANDLE_VALUE) {
+    for(const wchar_t* pattern:{L"*.STREAM",L"*.PROPS"}) {      // the grounds, and the objects standing on them
+        WIN32_FIND_DATAW fd{};
+        const HANDLE h=FindFirstFileW((folder+pattern).c_str(),&fd);
+        if(h==INVALID_HANDLE_VALUE)continue;
         do {
             if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
             std::wstring name=fd.cFileName;
             for(wchar_t& c:name)c=static_cast<wchar_t>(std::towupper(c));
-            const std::vector<unsigned char> bytes=ReadSmall(folder+fd.cFileName);
-            files[name]=terraindig::Fnv1a64(bytes.data(),bytes.size());
+            files[name]=HashWhole(folder+fd.cFileName);
         } while(FindNextFileW(h,&fd));
         FindClose(h);
     }

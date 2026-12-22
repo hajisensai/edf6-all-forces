@@ -5,6 +5,8 @@ imagery's colours, water, roads and woods, packed for the game's streamed world.
                                                                roads, water and building outlines round each place
   python -B tools/worldmap_surface.py pack PLACE ... | all          every place in one file beside the hi-res pack (PACK_FILE), its
                                                                woods (AF_PLACE_<ID>.PROPS, the tree packs), the index anew
+                                                               (--buildings DIR: a DIR/<place>.buildings.json, the products of
+                                                               tools/worldmap_buildings.py, goes into its PROPS too)
   python -B tools/worldmap_surface.py preview PLACE ... --out DIR  PNGs of what the game would draw (pylib/worldsurface_preview.py)
 
 Sources (no account, no key; licences in docs/streamworld-data.md section 6):
@@ -26,11 +28,17 @@ import urllib.parse
 import numpy as np
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import building_gen as bg  # noqa: E402
 import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
 import worldmap_buildings as wb  # noqa: E402
+import streamworld  # noqa: E402
+import streamworld_props as swp  # noqa: E402
+import streamworld_props_buildings as spb  # noqa: E402
+import worldhires_pack as wp  # noqa: E402
 import worldmap_hires as wh  # noqa: E402
 import worldsurface as ws  # noqa: E402
+import worldsurface_trees as wt  # noqa: E402
 
 DEFAULT_ROOT = r'D:\APP\edf6-models\worldmap\surface'
 MODEL_DIR = r'D:\APP\edf6-models\worldmap_hires'      # the model pack's folder (tools/worldhires_pack.py)
@@ -197,6 +205,83 @@ def cmd_fetch(a: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def woods_of(inp: ws.Inputs, s: ws.Surface, pack: hf.Pack, place: str) -> tuple[list[ws.Tree], ws.GroundGrid]:
+    site, e0, n0 = hf.place_origin(pack, place)
+    ground = ws.GroundGrid(hf.SiteGround(pack, site, e0, n0), ws.WOODS_HALF + 64.0)
+    return ws.woods(s, inp.buildings, ground), ground
+
+
+def _put(folder: str, files: dict[str, bytes]) -> None:
+    for n, data in files.items():
+        with open(os.path.join(folder, n), 'wb') as f:
+            f.write(data)
+
+
+def cmd_pack(a: argparse.Namespace) -> int:
+    """Every named place anew; the places' files of an earlier run go first, so the folder holds this run's alone."""
+    places = places_of(a.places)
+    late = [p for p in places if not fetched(a.root, p)]
+    if late:
+        raise SystemExit(f'not fetched: {" ".join(late)}')
+    donor_mad, donor = wb.donor(a.game), spb.donor(a.game or _game())
+    for n in os.listdir(a.models):
+        if wp.is_woods(n) or n == wp.SURFACE_FILE:
+            os.remove(os.path.join(a.models, n))
+    hires = hf.Pack(os.path.join(a.models, wp.PACK_FILE))
+    held = {}
+    near = wt.trees_pack(donor_mad)
+    _put(a.models, near.files)
+    try:
+        for p in places:
+            t0 = time.monotonic()
+            inp = inputs(a.root, hires, p)
+            s = ws.build(inp)
+            trees, ground = woods_of(inp, s, hires, p)
+            packs, table = wt.place_woods(p, trees, ground, donor_mad)
+            bad = bg.validate(bg.Result(p, {}, [near, *packs], table, [], {}))
+            if bad:
+                raise SystemExit(f'{p}: ' + '; '.join(bad[:5]))
+            built = os.path.join(a.buildings, f'{p}.buildings.json') if a.buildings else ''
+            if os.path.isfile(built):
+                with open(built, encoding='utf-8') as f:
+                    table = wt.merged(json.load(f), table)
+            rows = spb.convert(table, donor)
+            for k in packs:
+                _put(a.models, k.files)
+            props = swp.write(*rows)
+            _put(a.models, {f'{streamworld.PLACE_PREFIX}{p.upper()}.PROPS': props})
+            held[p] = (ws.Surface(s.e0, s.n0, *([None] * 6)), ws.blobs(s))
+            print(f'  {p}: {len(trees)} trees and clumps, {len(rows[1])} props, {len(rows[2])} far groups, {len(packs)} far packs '
+                  f'{sum(len(d) for k in packs for d in k.files.values()) / 1e6:.1f} MB, {time.monotonic() - t0:.0f} s', flush=True)
+        _put(a.models, {wp.SURFACE_FILE: ws.pack(held, CREDIT)})
+    finally:
+        hires.close()
+    wp.write_index(a.models)
+    print(f'{a.models}: {len(places)} places')
+    return 0
+
+
+def _game() -> str:
+    import gamedir
+    return gamedir.find_or_dev()
+
+
+def cmd_preview(a: argparse.Namespace) -> int:
+    import worldsurface_preview as wv
+    hires = hf.Pack(os.path.join(a.models, wp.PACK_FILE))
+    os.makedirs(a.out, exist_ok=True)
+    try:
+        for p in places_of(a.places):
+            inp = inputs(a.root, hires, p)
+            s = ws.build(inp)
+            trees, ground = woods_of(inp, s, hires, p)
+            for path in wv.write(p, s, inp, trees, ground, a.models, a.check, a.out):
+                print(path, flush=True)
+    finally:
+        hires.close()
+    return 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--root', default=DEFAULT_ROOT)
@@ -204,6 +289,18 @@ def main(argv: list[str]) -> int:
     f = sub.add_parser('fetch')
     f.add_argument('places', nargs='+')
     f.set_defaults(run=cmd_fetch)
+    k = sub.add_parser('pack')
+    k.add_argument('places', nargs='+')
+    k.add_argument('--models', default=MODEL_DIR)
+    k.add_argument('--buildings', help='the folder of <place>.buildings.json')
+    k.add_argument('--game')
+    k.set_defaults(run=cmd_pack)
+    v = sub.add_parser('preview')
+    v.add_argument('places', nargs='+')
+    v.add_argument('--models', default=MODEL_DIR)
+    v.add_argument('--check', default=os.path.join(_paths.ROOT, 'build', 'streamworld_surface_check.exe'))
+    v.add_argument('--out', required=True)
+    v.set_defaults(run=cmd_preview)
     a = ap.parse_args(argv)
     return a.run(a)
 

@@ -3,8 +3,11 @@
 The model pack's folder MODEL_DIR (the developer's tools/worldmap_hires.py pack) holds
   PACK_FILE               the hi-res world data (EDWH): every site's imagery and ground heights, the coarse world
   AF_PLACE_<ID>.STREAM    a mission place's binding (pylib/streamworld.py Place): base map, site, origin, data hash
-  INDEX_FILE              {'version': VERSION, 'files': {name: {'sha256', 'size'}}}: every file of the two kinds above
-The installer copies the first to Mods/Plugins and the second to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
+  SURFACE_FILE            what covers the ground there (EDWS, tools/worldmap_surface.py pack): classes, water, colours, roads
+  AF_PLACE_<ID>.PROPS     a place's objects (pylib/streamworld_props.py): its woods, its buildings where they are made
+  EDF6WOOD_*, EDF6BLD_*   the map packs those name (MAC / RAB / MAD / IDX, all four)
+  INDEX_FILE              {'version': VERSION, 'files': {name: {'sha256', 'size'}}}: every file of the kinds above
+The installer copies PACK_FILE and SURFACE_FILE to Mods/Plugins and the others to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
 the one base map all places stand on (pylib/streamworld.py range_assets). Nothing is computed here: the numbers every machine of a
 room must share were made once, by the developer's pack run.
 
@@ -34,8 +37,11 @@ OWNER = 'worldhires'      # pylib/ledger.py OWNERS
 MODEL_DIR = 'worldmap_hires'
 PACK_FILE = 'EDF6VehicleCrew.worldhires.bin'
 PACK_REL = 'Plugins/' + PACK_FILE         # under Mods (src/streamworld.cpp kSitePackFile)
+SURFACE_FILE = 'EDF6VehicleCrew.worldsurface.bin'
 INDEX_FILE = 'worldmap_hires.json'
-VERSION = 1
+VERSION = 2               # 2: the surface pack and the places' objects
+PACK_PREFIXES = ('EDF6WOOD_', 'EDF6BLD_')
+PACK_KINDS = ('.MAC', '.RAB', '.MAD', '.IDX')
 
 
 def label() -> str:
@@ -43,15 +49,43 @@ def label() -> str:
 
 
 def _rel(name: str) -> str:
-    return PACK_REL if name == PACK_FILE else 'MAP/' + name
+    return ('Plugins/' if name in (PACK_FILE, SURFACE_FILE) else 'MAP/') + name
+
+
+def _is_place(name: str, kind: str) -> bool:
+    return name.startswith(streamworld.PLACE_PREFIX) and name.endswith(kind)
+
+
+def _is_pack(name: str) -> bool:
+    return name.startswith(PACK_PREFIXES) and name.endswith(PACK_KINDS)
+
+
+def is_woods(name: str) -> bool:
+    """A file tools/worldmap_surface.py pack writes a place's woods in."""
+    return _is_place(name, '.PROPS') or (name.startswith('EDF6WOOD_') and name.endswith(PACK_KINDS))
+
+
+def _whole(names: set[str]) -> bool:
+    """The two world files, a STREAM and a PROPS for every place, the four files of every pack, nothing else."""
+    places = {n[:-7] for n in names if _is_place(n, '.STREAM')}
+    packs = {n[:-4] for n in names if _is_pack(n)}
+    return bool(places) and names == {PACK_FILE, SURFACE_FILE, *(p + k for p in places for k in ('.STREAM', '.PROPS')),
+                                      *(p + k for p in packs for k in PACK_KINDS)}
 
 
 def write_index(folder: str) -> None:
-    """The developer's side: INDEX_FILE over what `folder` holds. A place file of a place that is gone is deleted first by the caller."""
-    names = [PACK_FILE] + sorted(n for n in os.listdir(folder)
-                                 if n.startswith(streamworld.PLACE_PREFIX) and n.endswith('.STREAM'))
+    """The developer's side: INDEX_FILE over what `folder` holds. A place file of a place that is gone is deleted first by the caller.
+    Between the hi-res pack's run and the surface's the set is not whole: no index then, so nothing half made is installed."""
+    names = sorted(n for n in os.listdir(folder)
+                   if n in (PACK_FILE, SURFACE_FILE) or _is_place(n, '.STREAM') or _is_place(n, '.PROPS') or _is_pack(n))
+    path = os.path.join(folder, INDEX_FILE)
+    if not _whole(set(names)):
+        if os.path.isfile(path):
+            os.remove(path)
+        print(f'{path}: not written, the places are not whole yet (tools/worldmap_surface.py pack all)')
+        return
     files = {n: {'sha256': sha256_file(os.path.join(folder, n)), 'size': os.path.getsize(os.path.join(folder, n))} for n in names}
-    with open(os.path.join(folder, INDEX_FILE), 'w', encoding='utf-8', newline='\n') as f:
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
         json.dump({'version': VERSION, 'files': files}, f, indent=1)
 
 
@@ -66,9 +100,8 @@ def _checked(folder: str | None) -> tuple[dict[str, str], str | None]:
     except (OSError, ValueError) as e:
         return {}, f'{where}: {type(e).__name__}: {e}'
     files = index.get('files') if isinstance(index, dict) else None
-    if not isinstance(files, dict) or index.get('version') != VERSION or PACK_FILE not in files or len(files) < 2 or any(
-            n != PACK_FILE and not (n.startswith(streamworld.PLACE_PREFIX) and n.endswith('.STREAM') and os.path.basename(n) == n)
-            for n in files):
+    if not isinstance(files, dict) or index.get('version') != VERSION or not _whole(set(files)) or any(
+            os.path.basename(n) != n for n in files):
         return {}, tr('{where} 与安装器不配套', '{where} does not match the installer').format(where=where)
     out = {}
     for name, entry in files.items():
@@ -105,8 +138,12 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     led.release(OWNER, sorted(mine - keep), writer=True)
     if why is not None:
         return written, [(label(), why)]
-    say(tr('  {label}：{n} 个地点（Copernicus DEM / Sentinel-2，经加工；NOAA ETOPO 2022）',
-           '  {label}: {n} places (Copernicus DEM / Sentinel-2, altered; NOAA ETOPO 2022)').format(label=label(), n=len(found) - 1))
+    say(tr('  {label}：{n} 个地点（Copernicus DEM / Sentinel-2，经加工；NOAA ETOPO 2022；'
+           '© ESA WorldCover project 2021 / 含经 ESA WorldCover consortium 处理的 Copernicus Sentinel 数据（2021），CC BY 4.0，经改动；'
+           '© OpenStreetMap contributors，ODbL 1.0）',
+           '  {label}: {n} places (Copernicus DEM / Sentinel-2, altered; NOAA ETOPO 2022; © ESA WorldCover project 2021 / Contains '
+           'modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium, CC BY 4.0, altered; '
+           '© OpenStreetMap contributors, ODbL 1.0)').format(label=label(), n=sum(_is_place(n, '.STREAM') for n in found)))
     return written, []
 
 

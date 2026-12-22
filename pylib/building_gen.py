@@ -759,17 +759,11 @@ def _prefix(pack: str) -> str:
     return p
 
 
-def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # noqa: ANN001
-               far: dict[str, list[SimpleNamespace]] | None = None) -> tuple[Pack, dict[int, str]]:
-    """The four files of one pack holding `placed`'s models; returns the pack and {index in placed: stem}. With `far`
-    ({stem: merged parts}, building_far) the pack holds those low models instead (no collision bodies)."""
+def pack_files(name: str, meshes: list[tuple[str, list[SimpleNamespace]]], bodies: list, debris: list, donor_mad: bytes,
+               texture) -> tuple[dict[str, bytes], list[str], int]:  # noqa: ANN001 - texture(name) -> DDS bytes
+    """A map pack's four files ({file name: bytes}) out of its models, collision bodies and debris; and the textures' names
+    and the pack's resident bytes."""
     prefix = _prefix(name)
-    stems: dict[Shape, str] = {}
-    of: dict[int, str] = {}
-    for i, p in enumerate(placed):
-        if p.shape not in stems:
-            stems[p.shape] = f'{prefix}_{len(stems):04d}'
-        of[i] = stems[p.shape]
     files = map_build.TextureFiles(prefix)
     rab = mdb.Rab(272, ['TEXTURE', 'MODEL', 'HD-TEXTURE'], [])
     resident = 0
@@ -783,6 +777,41 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
 
     add_texture(files.normal, texfile.solid_bc5())
     add_texture(files.rmo, texfile.solid_dxt1(map_build.FLAT_RMO, 16))
+    used = sorted({pt.tex for _, parts in meshes for pt in parts} | {pt.tex for d in debris for pt in d.parts})
+    scene = SimpleNamespace(textures={t: SimpleNamespace(name=f'{prefix}_{t}', mode='opaque') for t in used})
+    for t in used:
+        add_texture(files.albedo(f'{prefix}_{t}'), texture(t))
+    for nm, parts in meshes:
+        data = map_build.model_mdb(SimpleNamespace(name=nm, parts=parts), scene, files)
+        resident += len(data)
+        mdb.insert_member(rab, mdb.RabFile(f'{nm}.mdb', 1, 0, mdb.cmpl_compress(data)))
+    for d in debris:
+        data = building_hk.debris_mdb(d, scene, files)
+        resident += len(data)
+        mdb.insert_member(rab, mdb.RabFile(f'{d.name}.mdb', 1, 0, mdb.cmpl_compress(data)))
+    rab_bytes = mdb.rab_write(rab)
+    donor = bigmap.Marc.parse(donor_mad).get('collision.hkt')
+    mad = hkcms_build.write_mad(hkcms_build.build_collision(donor, prefix, None, 0.0, 0.0, 1.0, bodies,
+                                                            pieces=[b for d in debris for b in d.bodies]))
+    resident += len(mad)
+    mapo = mapo_hk.write([d.mapo for d in debris]) if debris else empty_mapo()
+    mac = bigmap.Marc(5, [('map.mapo', mapo)]).build()
+    out = {f'{name}.MAC': mac, f'{name}.RAB': rab_bytes, f'{name}.MAD': mad,
+           f'{name}.IDX': map_pack_index.write(map_pack_index.entries(mac, rab_bytes, mad))}
+    return out, used, resident
+
+
+def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # noqa: ANN001
+               far: dict[str, list[SimpleNamespace]] | None = None) -> tuple[Pack, dict[int, str]]:
+    """The four files of one pack holding `placed`'s models; returns the pack and {index in placed: stem}. With `far`
+    ({stem: merged parts}, building_far) the pack holds those low models instead (no collision bodies)."""
+    prefix = _prefix(name)
+    stems: dict[Shape, str] = {}
+    of: dict[int, str] = {}
+    for i, p in enumerate(placed):
+        if p.shape not in stems:
+            stems[p.shape] = f'{prefix}_{len(stems):04d}'
+        of[i] = stems[p.shape]
     meshes: list[tuple[str, list[SimpleNamespace]]] = []       # (mdb name, parts)
     bodies = []
     debris: list[building_hk.Debris] = []
@@ -806,27 +835,7 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
         for stem, parts in far.items():
             tris += sum(len(pt.tris) for pt in parts)
             meshes.append((stem, parts))
-    used = sorted({pt.tex for _, parts in meshes for pt in parts} | {pt.tex for d in debris for pt in d.parts})
-    scene = SimpleNamespace(textures={t: SimpleNamespace(name=f'{prefix}_{t}', mode='opaque') for t in used})
-    for t in used:
-        add_texture(files.albedo(f'{prefix}_{t}'), texture_dds(t))
-    for nm, parts in meshes:
-        data = map_build.model_mdb(SimpleNamespace(name=nm, parts=parts), scene, files)
-        resident += len(data)
-        mdb.insert_member(rab, mdb.RabFile(f'{nm}.mdb', 1, 0, mdb.cmpl_compress(data)))
-    for d in debris:
-        data = building_hk.debris_mdb(d, scene, files)
-        resident += len(data)
-        mdb.insert_member(rab, mdb.RabFile(f'{d.name}.mdb', 1, 0, mdb.cmpl_compress(data)))
-    rab_bytes = mdb.rab_write(rab)
-    donor = bigmap.Marc.parse(donor_mad).get('collision.hkt')
-    mad = hkcms_build.write_mad(hkcms_build.build_collision(donor, prefix, None, 0.0, 0.0, 1.0, bodies,
-                                                            pieces=[b for d in debris for b in d.bodies]))
-    resident += len(mad)
-    mapo = mapo_hk.write([d.mapo for d in debris]) if debris else empty_mapo()
-    mac = bigmap.Marc(5, [('map.mapo', mapo)]).build()
-    out = {f'{name}.MAC': mac, f'{name}.RAB': rab_bytes, f'{name}.MAD': mad,
-           f'{name}.IDX': map_pack_index.write(map_pack_index.entries(mac, rab_bytes, mad))}
+    out, used, resident = pack_files(name, meshes, bodies, debris, donor_mad, texture_dds)
     what = f'{len(placed)} objects, {len(stems)} models' if far is None else f'{len(far)} far models'
     log(f'  {name}: {what}, {sum(map(len, out.values())) / 1e6:.2f} MB')
     return Pack(name, prefix, out, {v: k for k, v in stems.items()}, used, resident, len(placed), tris, slabs), of

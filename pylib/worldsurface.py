@@ -447,8 +447,19 @@ def build(inp: Inputs) -> Surface:
 
 # ---------------------------------------------------------------------------------------------------------- the woods
 WOODS_HALF = 2400.0
-WOODS_CELL = 26.0
-TREE_KINDS = 6
+WOODS_CELL = 36.0
+TREE_KINDS = 6             # 0..2 broadleaf, 3..5 conifer: one tree
+# A clump is one object of several trees (a wood of single ones would be 1200 live objects round the player): the place of
+# each in its frame, and its kind. Clump k stands in the table as kind TREE_KINDS + k.
+CLUMPS = (((-7.0, -6.0, 0), (6.5, -4.5, 2), (-4.0, 7.5, 1), (7.0, 6.5, 0)),
+          ((-6.5, 5.0, 2), (1.0, -7.5, 0), (8.0, 1.5, 1), (0.5, 8.5, 2)),
+          ((-6.0, -6.5, 3), (5.5, -5.0, 5), (-6.5, 5.5, 4), (5.0, 7.0, 3), (0.0, 0.5, 4)),
+          ((-7.0, 1.0, 4), (0.5, -7.0, 3), (7.0, 0.0, 4), (1.0, 6.5, 5), (-0.5, 0.0, 5)))
+SLOPE_STEP = 0.35          # a clump model per step of the ground's slope along its local +x: 0, 1, 2 (steeper: a single tree)
+SLOPES = 3
+SLOPE_ARM = 9.0            # m: the slope is measured this far either way
+FOOT_MISS = 2.5            # m: a trunk's foot is this far off the ground at most (it reaches further down)
+CLUMP_JITTER = 12.0        # m its middle is moved at most, across: neighbours' trunks stay apart
 TREE_CLEAR = 3.0           # m from a road's edge and a building's wall
 
 
@@ -489,54 +500,94 @@ class Tree:
     z: float
     kind: int
     yaw_deg: int
-    key: tuple[int, int]       # its cell of the jittered grid (its id comes from it)
+    key: tuple[int, int]       # its cell of the jittered grid
+    slope: int = 0             # a clump's: its feet rise SLOPE_STEP * slope a metre along its local +x
 
 
-def woods(s: Surface, buildings: list[np.ndarray], half: float = WOODS_HALF, cell: float = WOODS_CELL) -> list[Tree]:
-    """One tree a grid cell at most, moved off the cell's middle by its own noise, where the ground is the tree class and
-    no water, road or building is near. Conifers and broadleaves stand in patches."""
+class GroundGrid:
+    """A place's ground (hires_format.SiteGround) round its origin, taken once: height(x, z) as SiteGround.height, fast."""
+
+    def __init__(self, ground, half: float):  # noqa: ANN001
+        self.n = int(half // 4) + 1
+        self.g = ground.grid16(-self.n, -self.n, 2 * self.n + 1, 2 * self.n + 1).astype(np.float64) / 65536.0
+
+    def __call__(self, x: float, z: float) -> float:
+        i, j = math.floor(x / 4), math.floor(z / 4)
+        fx, fz = x / 4 - i, z / 4 - j
+        i, j = i + self.n, j + self.n
+        if not (0 <= i < 2 * self.n and 0 <= j < 2 * self.n):
+            raise ValueError(f'({x}, {z}) is outside the grid')
+        a, b, c, d = (float(v) for v in (self.g[j, i], self.g[j, i + 1], self.g[j + 1, i], self.g[j + 1, i + 1]))
+        return a + fx * (b - a) + fz * (c - a) if fx + fz <= 1.0 else d + (1.0 - fx) * (c - d) + (1.0 - fz) * (b - d)
+
+
+def trees_of(t: Tree) -> list[tuple[float, float, int]]:
+    """Its trees' trunks (world x, z) and kinds. A clump turns as the props runtime turns a model: local (x, z) to
+    (c x + s z, -s x + c z)."""
+    if t.kind < TREE_KINDS:
+        return [(t.x, t.z, t.kind)]
+    c, s = math.cos(math.radians(t.yaw_deg)), math.sin(math.radians(t.yaw_deg))
+    return [(t.x + c * x + s * z, t.z - s * x + c * z, k) for x, z, k in CLUMPS[t.kind - TREE_KINDS]]
+
+
+def feet(t: Tree) -> list[float]:
+    """The heights of its trunks' feet over its own."""
+    return [0.0] if t.kind < TREE_KINDS else [SLOPE_STEP * t.slope * x for x, _, _ in CLUMPS[t.kind - TREE_KINDS]]
+
+
+def woods(s: Surface, buildings: list[np.ndarray], height, half: float = WOODS_HALF,  # noqa: ANN001 - height(x, z) -> m
+          cell: float = WOODS_CELL) -> list[Tree]:
+    """One object a grid cell at most, moved off the cell's middle by its own noise: a clump where every trunk of it stands on
+    the tree class with no water, road or building near, a single tree where only its middle does. Conifers and broadleaves
+    stand in patches. On a slope a clump is turned to face it and takes the model whose feet follow it."""
     lat = near_lattice()
-    wet = grow(s.cls == WATER)
+    grounds = (s.cls == TREE) & ~grow(s.cls == WATER)
     roads, walls = _Bins(), _Bins()
     segs = [(r.pts[k], r.pts[k + 1], r.width / 2.0 + TREE_CLEAR) for r in s.roads for k in range(len(r.pts) - 1)]
     for k, (a, b, reach) in enumerate(segs):
         roads.add(k, np.minimum(a, b) - reach, np.maximum(a, b) + reach)
     for k, r in enumerate(buildings):
         walls.add(k, r.min(0) - TREE_CLEAR, r.max(0) + TREE_CLEAR)
+
+    def free(x: float, z: float) -> bool:
+        i, j = math.floor((x - lat.lo) / lat.step + 0.5), math.floor((z - lat.lo) / lat.step + 0.5)
+        if not (0 <= i < grounds.shape[1] and 0 <= j < grounds.shape[0] and grounds[j, i]):
+            return False
+        for k in roads.near(x, z):
+            a, b, reach = segs[k]
+            dx, dz = float(b[0] - a[0]), float(b[1] - a[1])
+            t = min(1.0, max(0.0, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)))
+            if (x - a[0] - t * dx) ** 2 + (z - a[1] - t * dz) ** 2 < reach * reach:
+                return False
+        near = [buildings[k] for k in walls.near(x, z)]
+        if near:
+            dist, inside = dist_to_rings(x, z, near)
+            return not inside and dist >= TREE_CLEAR
+        return True
     n = int(half // cell)
     gj, gi = np.meshgrid(np.arange(-n, n), np.arange(-n, n), indexing='ij')
     h1, h2 = _hash2(gi, gj, 0x7EE1), _hash2(gi, gj, 0x7EE2)
     unit = 1.0 / 65536.0
-    jitter = 0.7 * cell
-    xs = (gi + 0.5) * cell + ((h1 & np.uint32(0xFFFF)).astype(np.float64) * unit - 0.5) * jitter
-    zs = (gj + 0.5) * cell + ((h1 >> np.uint32(16)).astype(np.float64) * unit - 0.5) * jitter
+    xs = (gi + 0.5) * cell + ((h1 & np.uint32(0xFFFF)).astype(np.float64) * unit - 0.5) * CLUMP_JITTER
+    zs = (gj + 0.5) * cell + ((h1 >> np.uint32(16)).astype(np.float64) * unit - 0.5) * CLUMP_JITTER
     xs, zs = np.floor(xs * 16.0) / 16.0, np.floor(zs * 16.0) / 16.0
-    i = np.floor((xs - lat.lo) / lat.step + 0.5).astype(np.int64)
-    j = np.floor((zs - lat.lo) / lat.step + 0.5).astype(np.int64)
-    ok = (s.cls[j, i] == TREE) & ~wet[j, i]
-    patch = _hash2(gi // 8, gj // 8, 0x7EE3) % np.uint32(3)
+    patch = _hash2(gi // 6, gj // 6, 0x7EE3) % np.uint32(3)
     out = []
-    for r, c in zip(*np.nonzero(ok)):
-        x, z = float(xs[r, c]), float(zs[r, c])
-        blocked = False
-        for k in roads.near(x, z):
-            a, b, reach = segs[k]
-            d = b - a
-            t = min(1.0, max(0.0, float(((x - a[0]) * d[0] + (z - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]))))
-            if (x - a[0] - t * d[0]) ** 2 + (z - a[1] - t * d[1]) ** 2 < reach * reach:
-                blocked = True
-                break
-        if not blocked:
-            near = [buildings[k] for k in walls.near(x, z)]
-            if near:
-                dist, inside = dist_to_rings(x, z, near)
-                blocked = inside or dist < TREE_CLEAR
-        if blocked:
-            continue
-        v = int(h2[r, c])
+    for r, c in np.ndindex(*xs.shape):
+        x, z, v, key = float(xs[r, c]), float(zs[r, c]), int(h2[r, c]), (int(gi[r, c]), int(gj[r, c]))
         conifer = (v & 7) < (6 if patch[r, c] == 0 else 1)
-        kind = (3 if conifer else 0) + (v >> 3) % 3
-        out.append(Tree(x, z, kind, 15 * ((v >> 8) % 24), (int(gi[r, c]), int(gj[r, c]))))
+        yaw = 15 * ((v >> 8) % 24)
+        if not free(x, z):
+            continue
+        gx = (height(x + SLOPE_ARM, z) - height(x - SLOPE_ARM, z)) / (2 * SLOPE_ARM)
+        gz = (height(x, z + SLOPE_ARM) - height(x, z - SLOPE_ARM)) / (2 * SLOPE_ARM)
+        slope = math.floor(math.hypot(gx, gz) / SLOPE_STEP + 0.5)
+        turn = 15 * math.floor(math.degrees(math.atan2(-gz, gx)) / 15.0 + 0.5) % 360 if slope else yaw   # local +x uphill
+        t = Tree(x, z, TREE_KINDS + (2 if conifer else 0) + (v >> 4) % 2, turn, key, slope)
+        if slope >= SLOPES or not all(free(a, b) and abs(height(a, b) - height(x, z) - up) <= FOOT_MISS
+                                      for (a, b, _), up in zip(trees_of(t), feet(t))):
+            t = Tree(x, z, (3 if conifer else 0) + (v >> 3) % 3, yaw, key)
+        out.append(t)
     return out
 
 

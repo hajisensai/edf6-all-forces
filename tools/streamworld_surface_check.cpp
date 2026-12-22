@@ -8,6 +8,7 @@
 //   streamworld_surface_check far SITE STREAM SURFACE N PX PZ OUT [X Z R D ...]     far tile N round the player
 //   streamworld_surface_check range BX BZ OUT [X Z R D ...]                     the test range's block
 //   streamworld_surface_check time SITE STREAM SURFACE                          ms and bytes of every near block and far tile
+//   streamworld_surface_check raster TRIS VIEW W H OUT                          the preview's picture: Raster below
 // Exit 0 done, 1 refused (the reason on stdout), 2 usage.
 #define _CRT_SECURE_NO_WARNINGS
 #include "streamworld_surface.h"
@@ -90,6 +91,68 @@ Place Open(const char* site_,const char* stream,const char* cover) {
     p.ground=std::make_shared<sf::SurfaceTerrain>(l.terrain,v.surface);
     return p;
 }
+// TRIS: triangles of 3 x (f32 x, y, z, r, g, b), wound counter-clockwise from outside (the others are not drawn); VIEW: 13 f64,
+// the eye, the right / up / forward axes, the focal length in pixels. OUT: W x H x (f32 r, g, b, distance), the distance 0 where
+// nothing is.
+int Raster(const char* tris,const char* view,int w,int h,const char* out) {
+    File f(tris),v(view);
+    double c[13];
+    if(!f.f || !v.f || w<1 || h<1 || w>8192 || h>8192 || f.size%72 || v.size!=sizeof c || !v.Read()(0,sizeof c,reinterpret_cast<unsigned char*>(c)))
+        return Refused("no triangles or view");
+    struct Px { float r,g,b,d; };
+    std::vector<Px> img(static_cast<std::size_t>(w)*static_cast<std::size_t>(h),Px{0,0,0,0});
+    struct P { double x,y,z,c[3]; };
+    float raw[18];
+    std::setvbuf(f.f,nullptr,_IOFBF,1<<20);
+    std::fseek(f.f,0,SEEK_SET);
+    constexpr double kNearCut=0.5;
+    while(std::fread(raw,sizeof raw,1,f.f)==1) {
+        P p[3];
+        for(int k=0;k<3;++k) {
+            const double d[3]={raw[6*k]-c[0],raw[6*k+1]-c[1],raw[6*k+2]-c[2]};
+            p[k]={d[0]*c[3]+d[1]*c[4]+d[2]*c[5],d[0]*c[6]+d[1]*c[7]+d[2]*c[8],d[0]*c[9]+d[1]*c[10]+d[2]*c[11],
+                  {raw[6*k+3],raw[6*k+4],raw[6*k+5]}};
+        }
+        P q[4];int n=0;
+        for(int k=0;k<3;++k) {
+            const P &a=p[k],&b=p[(k+1)%3];
+            if(a.z>=kNearCut)q[n++]=a;
+            if((a.z>=kNearCut)!=(b.z>=kNearCut)) {
+                const double t=(kNearCut-a.z)/(b.z-a.z);
+                P m{a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,kNearCut,{}};
+                for(int i=0;i<3;++i)m.c[i]=a.c[i]+(b.c[i]-a.c[i])*t;
+                q[n++]=m;
+            }
+        }
+        for(int k=2;k<n;++k) {
+            const P* t[3]={&q[0],&q[k-1],&q[k]};
+            double sx[3],sy[3];
+            for(int i=0;i<3;++i){sx[i]=w*0.5+c[12]*t[i]->x/t[i]->z;sy[i]=h*0.5-c[12]*t[i]->y/t[i]->z;}
+            const double area=(sx[1]-sx[0])*(sy[2]-sy[0])-(sx[2]-sx[0])*(sy[1]-sy[0]);
+            if(!(area<-1e-9))continue;
+            const int x0=std::max(0,static_cast<int>(std::floor(std::min({sx[0],sx[1],sx[2]})))),y0=std::max(0,static_cast<int>(std::floor(std::min({sy[0],sy[1],sy[2]}))));
+            const int x1=std::min(w-1,static_cast<int>(std::ceil(std::max({sx[0],sx[1],sx[2]})))),y1=std::min(h-1,static_cast<int>(std::ceil(std::max({sy[0],sy[1],sy[2]}))));
+            for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x) {
+                double e[3];bool in=true;
+                for(int i=0;i<3 && in;++i) {
+                    const int a=(i+1)%3,b=(i+2)%3;
+                    e[i]=((sx[b]-sx[a])*(y+0.5-sy[a])-(sy[b]-sy[a])*(x+0.5-sx[a]))/area;
+                    in=e[i]>=0;
+                }
+                if(!in)continue;
+                double iz=0,col[3]={0,0,0};
+                for(int i=0;i<3;++i){const double k_=e[i]/t[i]->z;iz+=k_;for(int j=0;j<3;++j)col[j]+=k_*t[i]->c[j];}
+                const double d=1.0/iz;
+                Px& o=img[static_cast<std::size_t>(y)*static_cast<std::size_t>(w)+static_cast<std::size_t>(x)];
+                if(o.d>0 && o.d<=d)continue;
+                o={static_cast<float>(col[0]*d),static_cast<float>(col[1]*d),static_cast<float>(col[2]*d),static_cast<float>(d)};
+            }
+        }
+    }
+    Out o(out);
+    o.Put(img.data(),img.size()*sizeof img[0]);
+    return o.ok ? 0 : 2;
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -122,6 +185,7 @@ int main(int argc,char** argv) {
         std::printf("%016llX\n",static_cast<unsigned long long>(v));
         return 0;
     }
+    if(cmd=="raster" && argc==7)return Raster(argv[2],argv[3],n(4),n(5),argv[6]);
     const bool range=cmd=="range";
     if(!((range && argc>=5) || (cmd=="block" && argc>=8) || (cmd=="far" && argc>=9) || (cmd=="time" && argc==5)))return 2;
     Edits ed;
