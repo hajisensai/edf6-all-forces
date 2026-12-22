@@ -147,7 +147,7 @@ def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF) -> list[na
     out = []
     for i, p in enumerate(table.props()):
         pts = np.asarray(table.templates[p.template].hull, np.float64).reshape(-1, 3)
-        if len(pts) < 3 or not (lo <= p.x <= lo + side and lo <= p.z <= lo + side):
+        if len(pts) < 3:
             continue
         # src/streamworld_props.cpp HullOf.
         c, s = np.cos(p.yaw), np.sin(p.yaw)
@@ -155,10 +155,15 @@ def buildings(table, h: np.ndarray, radius: float, lo: float = -HALF) -> list[na
         hull = shapely.MultiPoint(xz).convex_hull
         if hull.geom_type != 'Polygon' or hull.area < 0.05:
             continue
+        lo_xz, hi_xz = xz.min(0), xz.max(0)
+        if lo_xz.max() - radius >= lo + side or hi_xz.min() + radius <= lo:       # its ground (grown by the agent) wholly off the square
+            continue
         ring = np.asarray(shapely.orient_polygons(hull).exterior.coords)[:-1]
-        base = float(h[int((p.z - lo) / CELL + 0.5), int((p.x - lo) / CELL + 0.5)]) + p.dy
+        # Its middle may be off the square: the ground at the nearest of it then.
+        row, col = (min(max(int((v - lo) / CELL + 0.5), 0), h.shape[0] - 1) for v in (p.z, p.x))
+        base = float(h[row, col]) + p.dy
         top = float(pts[:, 1].max())
-        out.append(nav_buildings.Building(i, base, max(top, 1.0), np.array([*xz.min(0), 0.0]), np.array([*xz.max(0), top]), (ring,), (),
+        out.append(nav_buildings.Building(i, base, max(top, 1.0), np.array([*lo_xz, 0.0]), np.array([*hi_xz, top]), (ring,), (),
                                           np.eye(3), np.zeros(3)))
     if out:
         # A row: buildings no agent of this size gets between. The way round one is at most half the length of the string round it.

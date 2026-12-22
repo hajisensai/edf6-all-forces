@@ -186,6 +186,18 @@ class Buildings(unittest.TestCase):
         for record, x in ((0, -100.0), (1, 60.0), (2, 100.0)):
             self.assertEqual(path(mesh, meta, (x - 12, 100.0), (x + 12, 100.0), opened=(record,))[1], {record})
 
+    def test_one_across_the_edge_is_cut_too(self) -> None:
+        """Its middle is past the network's side, a third of it on it: the ground there is as shut as under any other."""
+        side = N * 2.0
+        long = (house(60, 24, 40),)
+        for prop, a, b in ((swp.Prop(1, side + 10.0, 0.0, 0.0, 0.0, 0), (side - 10.0, -40.0), (side - 10.0, 40.0)),
+                           (swp.Prop(1, 0.0, 0.0, -side - 10.0, math.pi / 2, 0), (-40.0, -side + 10.0), (40.0, -side + 10.0))):
+            mesh, meta = self.baked(swp.Table(long, {(0, 0): (prop,)}))
+            self.assertEqual(path(mesh, meta, a, b)[1], set())
+            self.assertEqual(path(mesh, meta, a, b, opened=(0,))[1], {0})
+        _, meta = self.baked(swp.Table(long, {(0, 0): (swp.Prop(1, side + 40.0, 0.0, 0.0, 0.0, 0),)}))     # wholly off it: no ground of its
+        self.assertEqual(set(nvmd.read(meta).links), {-1})
+
     def test_a_row_is_gone_round_whole(self) -> None:
         """Six houses wall to wall: the toll of the one in the way is the way round all six."""
         row = tuple(swp.Prop(i + 1, 40.0, 0.0, 40.0 + 10.2 * i, 0.0, 0) for i in range(6))
