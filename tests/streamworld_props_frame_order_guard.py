@@ -48,7 +48,7 @@ check(len(re.findall(r'\+\+\s*nearMissing', srcscan.masked(src))) == 1, 'nearMis
 # --- a fallen single: its ruin in the same tick ---
 succeed = srcscan.function(src, 'Succeed')
 check(succeed, 'Succeed found (a let-go fallen single replaced)')
-check(srcscan.order(succeed, 'FreeItem', 'LayOut', 'MakePreload', 'Attach'),
+check(srcscan.order(succeed, 'FreeItem', 'LayOut', 'BuildHere', 'Attach'),
       'Succeed: the old pair retired, laid out, its Preload made, attached, in that order')
 check(not srcscan.calls(succeed, 'TakeDown'), 'Succeed takes nothing down (its object is gone already)')
 fall = srcscan.function(src, 'FallStep')
@@ -63,23 +63,22 @@ fell_at = re.search(r'if\s*\(\s*it\.fell\s*\)\s*\{\s*Succeed\s*\(', branch)
 check(fell_at, 'WatchStep hands a fallen let-go single to Succeed')
 check(fell_at and branch.find('TakeDown(') > fell_at.start(), 'WatchStep takes down only the unexplained let-go (fell=0)')
 
-# --- a replay built on the game thread: its render= read after the registration queue's flush ---
-# The Preload ctor only queues its render objects' umbra registration; the next step's OnWorldStepBegin flushes it. Read
-# in the tick that built it, render= is 0 whatever is drawn a step later (the six render=0 ruins of swprops6).
-check(srcscan.before(srcscan.code(succeed), 'MakePreload(', 'it.builtNow=true', 'Attach('), 'Succeed marks its Preload built this step before attaching it')
+# --- a Preload built on the game thread: registered with the culling at once ---
+# The ctor only queues its registration. Left in the stock's queue it would be run after the Preload was let go, and a
+# replay's render= would read 0 whatever is drawn a step later (the six render=0 ruins of swprops6).
 relay = srcscan.function(src, 'Relay')
-check(relay and srcscan.before(srcscan.code(relay), 'MakePreload(', 'it.builtNow=true'), 'Relay marks its Preload built this step')
-attach = srcscan.function(src, 'Attach')
-am = srcscan.masked(attach or '')
-defer = re.search(r'if\s*\(\s*builtNow\s*\)\s*\{[^}]*replayDue\s*=\s*true', am)
-check(defer and am.find('LogReplay(', defer.end()) > defer.end(),
-      'Attach defers the replay line of a Preload built this step (LogReplay only for one built before)')
-replay_step = srcscan.function(src, 'ReplayStep')
-check(replay_step and srcscan.calls(replay_step, 'LogReplay') and srcscan.mentions(replay_step, 'replayDue'),
-      'ReplayStep logs the deferred replays')
-check(srcscan.order(tick, 'ReplayStep', 'FallStep'), 'ReplayStep runs next tick, before FallStep builds this tick\'s')
-free = srcscan.function(src, 'FreeItem')
-check(free and srcscan.mentions(free, 'replayDue'), 'FreeItem drops a deferred replay (nothing placed to say)')
+here = srcscan.function(src, 'BuildHere')
+check(srcscan.calls(succeed, 'BuildHere') and relay and srcscan.calls(relay, 'BuildHere') and srcscan.order(here, 'MakePreload', 'Run'),
+      'Succeed and Relay build through BuildHere, which runs its registrations')
+check(len(re.findall(r'\bMakePreload\s*\(', srcscan.masked(src))) == 2, 'MakePreload only in BuildHere and on the build thread, each with its own queue')
+
+# --- the scene's end: every Preload freed before its map is, or its pack's slot is lost for good ---
+over = srcscan.function(src, 'LetGoAll')
+check(over and srcscan.order(over, 'LeaveBehind', 'LeftStep', 'Settle'), 'LetGoAll frees what has no object any more')
+mission = open(os.path.join(ROOT, 'src', 'mission.cpp'), encoding='utf-8').read()
+group = srcscan.code(srcscan.function(mission, 'ReleaseGroupHook') or '')
+check(0 < group.find('StreamWorldPropsSceneOver()') < group.find('mappacks::SceneOver()') < group.find('(image+kReleaseGroup)'),
+      'the scene\'s end lets the props go, closes their packs, then the stock frees the map')
 
 # --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
 # Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.

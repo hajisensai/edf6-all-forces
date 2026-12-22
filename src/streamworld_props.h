@@ -21,6 +21,9 @@ void StreamWorldPropsBlockOut(std::int32_t bx,std::int32_t bz) noexcept;
 void StreamWorldPropsTick() noexcept;
 // RP::kMissionState after ResetStreamWorld: the run's props let go (their objects are the ended map's scene's), the
 // state table cleared, the new map's table taken.
+// The mission's scene over (mission.cpp ReleaseGroupHook, its objects gone, before the map is freed): every Preload, fragment
+// and pack lease let go, the draws waited out. Kept, a Preload would hold its map pack open for good.
+void StreamWorldPropsSceneOver() noexcept;
 void ResetStreamWorldProps() noexcept;
 // Whether the probe's walk (streamworld_walk.h) was asked for and is not over: the racetrack waits for it (the player
 // and the props near them stay where they are meanwhile). Any thread.

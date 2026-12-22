@@ -80,7 +80,7 @@ const char* StageName(Stage s) noexcept {
 }
 // An item's life: idle (nothing laid out) -> queued (laid out, in the worker's batch) -> ready (its Preload built) ->
 // placed (its object attached) -> going (Delete asked, waited for to expire) -> idle. failed: not tried again while the
-// block lives; stuck: its object would not expire (kept, never freed).
+// block lives; stuck: its object would not expire (what it holds waits for that among the leftovers).
 enum class St : std::uint8_t { kIdle,kQueued,kReady,kPlaced,kGoing,kFailed,kStuck };
 
 struct Item {
@@ -93,12 +93,6 @@ struct Item {
     bool prep=false;                  // this frame's: built ahead though not wanted (its unit's prep), kept ready
     bool fell=false;                  // the stock destroyed it here (CollapseHook): built destroyed again on this machine
                                       // even before the room's event comes (a guest's), while the block's record lives
-    // Its Preload built on the game thread this step (Relay, Succeed): the ctor only queues its render objects' umbra
-    // registration (0x157580 -> 0x173460 -> 0x10A230, queue [0x20B2990]+0x1E8), which the next step's OnWorldStepBegin
-    // flushes (0x705A60 -> 0x11D9C0 -> 0x10ACF0 -> 0x11B27D0). A replay so built is logged next tick (ReplayStep), when
-    // render= reads what was registered, not the queue still waiting.
-    bool builtNow=false;
-    bool replayDue=false,replayOk=false;
     double dist=kFarAway;            // its unit's to the lead segment (the build / attach order)
     std::uint32_t slot=0;             // 0: none (kSlotBase + k)
     unsigned char* frag=nullptr;      // the fragment, then the cinfo after it
@@ -215,7 +209,6 @@ bool originKnown=false;
 double origin[3]{};
 std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
 std::map<sw::BlockKey,int> recycles;               // per key: the times a published block of it was recycled (the probe)
-std::vector<std::unique_ptr<Block>> stuck;         // torn down but an object would not expire: kept, never freed
 std::vector<std::uint8_t> slotUsed(kMostLive,0);
 bool slotsOutSaid=false;
 Job job;
@@ -284,20 +277,40 @@ void Retire(const ms::Shared& preload,unsigned char* frag,std::uint32_t slot) no
     // The bound broken: kept for good (freeing it now is the draw's purecall), its slot with it.
     if(!retireFullSaid){retireFullSaid=true;Log("SWPROP the retire queue is full (%zu): a Preload kept, never freed",retired.Size());}
 }
+// Out of the culling (one never attached is still in it from its build), then the fences count. Nothing of a Preload's waits
+// in the stock's registration queue: ours are run as soon as they are built (BuildHere, BatchDone).
+bool LeaveNow(Retired& r) noexcept {
+    if(!r.preload.ptr)return true;
+    if(ms::RenderRegistered(r.preload.ptr))++retiredCulled;
+    ms::LeaveCulling(r.preload.ptr);
+    return true;
+}
 void ReleaseRetired() noexcept {
     std::uint64_t fences=0;
     RenderFencesPassed(fences);
-    if(!retired.Size())return;
-    // Out of the culling here, all of them (one never attached is still in it from its build), then the fences count.
-    const bool settled=ms::CullingSettled(ms::MapNow().mgr);
-    auto leave=[settled](Retired& r) noexcept {
-        if(!r.preload.ptr)return true;
-        if(!settled)return false;
-        if(ms::RenderRegistered(r.preload.ptr))++retiredCulled;
-        ms::LeaveCulling(r.preload.ptr);
-        return true;
-    };
-    retiredFreed+=retired.Release(fences,leave,FreeRetired);
+    if(retired.Size())retiredFreed+=retired.Release(fences,LeaveNow,FreeRetired);
+}
+// The items no block has any more (sp::Leftovers), each until its object has expired.
+struct Left { ms::Shared preload,object; unsigned char* frag; unsigned char* node; std::uint32_t slot; };
+sp::Leftovers<Left> left;
+// The map the items are laid out in: only while it is the open one are its MapMgr entries and its resources there to let go of.
+ms::Map laidIn;
+bool LaidInOpen(const ms::Map& now) noexcept { return now.mgr && now.mgr==laidIn.mgr && now.mapb==laidIn.mapb && now.resource==laidIn.resource; }
+// Their map went before them (an object outlived its scene's end): its MapMgr entries and models with it, so nothing of
+// theirs can be touched any more. Kept for good, said: a map pack among them stays open.
+void LoseLeft(const char* why) noexcept {
+    if(!left.Size() && !retired.Size())return;
+    Log("SWPROP %s: %zu Preloads of a map already gone are lost",why,left.Size()+retired.Size());
+    left.Step([](const Left&){return false;},[](Left&){});
+    retired.Drain([](Retired&) noexcept {});
+    std::fill(slotUsed.begin(),slotUsed.end(),std::uint8_t{0});
+}
+void LeftStep(const ms::Map& map) noexcept {
+    left.Step([](const Left& l){return ms::Alive(l.object.ctrl);},[&map](Left& l) {
+        ms::DropWeak(l.object.ctrl);
+        if(!ms::Unregister(map,l.node,l.preload.ptr))Log("SWPROP slot %u: its MapMgr entry changed (left alone)",l.slot);
+        Retire(l.preload,l.frag,l.slot);
+    });
 }
 
 // --- the table ---
@@ -565,7 +578,29 @@ void FreeItem(Item& it,const ms::Map& map) noexcept {
     it.frag=nullptr;
     it.slot=0;
     it.st=St::kIdle;
-    it.builtNow=it.replayDue=false;
+}
+
+// What the item holds handed on to the leftovers, to go once its object has.
+void LeaveBehind(Item& it) noexcept {
+    RegDrop(it.slot);
+    if(!it.preload.ctrl && !it.object.ctrl && !it.frag && !it.slot)return;
+    if(!left.Push(Left{it.preload,it.object,it.frag,it.node,it.slot}))Log("SWPROP slot %u: no room among the leftovers: kept, never freed",it.slot);
+    it.preload=it.object=ms::Shared{};
+    it.frag=it.node=nullptr;
+    it.slot=0;
+}
+
+// A Preload built on the game thread: registered with the culling at once, not left to the next step's start in the stock's
+// queue, so nothing of ours is ever in there when it is let go.
+ms::Shared BuildHere(const Item& it,const ms::Map& map) noexcept {
+    static cullqueue::Queue culling;
+    ms::Shared out{};
+    {
+        const cullqueue::Take own(culling);
+        out=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,map.records+it.slot,map);
+    }
+    cullqueue::Run(culling);
+    return out;
 }
 
 // A ready item laid out again (the origin moved, or other parts omitted): a fresh fragment and Preload in the item's
@@ -584,10 +619,7 @@ void Relay(Item& it,const ms::Map& map,float yaw,std::uint64_t omit) noexcept {
     pl.yaw=yaw;
     pl.omit=omit;
     RegLay(it,map,omit);
-    if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout)) {
-        it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,pl.local,map);
-        it.builtNow=true;
-    }
+    if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))it.preload=BuildHere(it,map);
 }
 
 // The single's hull in game coordinates (n points, xyz) and its footprint box; n 0: no hull (the box the position's).
@@ -727,8 +759,6 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
         Relay(it,map,table->FarAt(it.index).yaw,0);
     }
     const bool ok=PlaceOne(it,map);
-    const bool builtNow=it.builtNow;
-    it.builtNow=false;
     ++sumAttached;
     if(it.st!=St::kPlaced) {
         FreeItem(it,map);
@@ -738,10 +768,7 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
         return;
     }
     if(it.isFar){++sumFarIn;Log("SWPROP far in group=%u block=(%d,%d) ok=%d",it.index,b.key.x,b.key.z,ok ? 1 : 0);}
-    else if(it.build.destroyed || it.build.omit || it.build.hp>=0.0f) {
-        if(builtNow){it.replayDue=true;it.replayOk=ok;}   // its registration still queued: ReplayStep, next tick
-        else LogReplay(b,it,ok);
-    }
+    else if(it.build.destroyed || it.build.omit || it.build.hp>=0.0f)LogReplay(b,it,ok);
 }
 
 // Delete asked (its obstacle let go first); freed once its object expired.
@@ -755,7 +782,7 @@ void TakeDown(Item& it) noexcept {
     scene::DeleteSceneObject(o);
 }
 
-// A going item's object expired: let go (true); past kExpireMs still alive: stuck (true, kept); else false.
+// A going item's object expired: let go (true); past kExpireMs still alive: stuck (true, left behind); else false.
 bool Expire(Block& b,Item& it,const ms::Map& map) noexcept {
     if(!ms::Alive(it.object.ctrl)) {
         leakedBodies+=ms::OwnBodies(it.preload.ptr);   // its own bodies still in the world (the dtor detached them: 0)
@@ -764,8 +791,9 @@ bool Expire(Block& b,Item& it,const ms::Map& map) noexcept {
     }
     if(GameMs()-it.goneAt<kExpireMs)return false;
     it.st=St::kStuck;
-    Log("SWPROP block=(%d,%d) slot %u: its object still alive %llu s after Delete: kept (never freed)",b.key.x,b.key.z,it.slot,
+    Log("SWPROP block=(%d,%d) slot %u: its object still alive %llu s after Delete: kept until it goes",b.key.x,b.key.z,it.slot,
         static_cast<unsigned long long>(kExpireMs/1000));
+    LeaveBehind(it);
     return true;
 }
 
@@ -1240,19 +1268,9 @@ void Succeed(Block& b,Item& it,const ms::Map& map) {
     const Laid laid=LayOut(it,map);
     if(laid==Laid::kNoSlot)return;   // idle: the batch takes it once a slot is free
     if(laid==Laid::kBroken){it.st=St::kFailed;return;}
-    it.preload=ms::MakePreload(it.frag+it.layout.mapb,it.frag+it.layout.mapo,map.records+it.slot,map);
-    it.builtNow=true;   // its render registration flushed at the next step's start: the replay logged then
+    it.preload=BuildHere(it,map);
     it.st=St::kReady;
     Attach(b,it,map);   // no Preload: not attached, failed (logged)
-}
-// Every tick, before anything else of the block's: the replays built on the game thread last tick logged, their render
-// registration flushed since (Item::builtNow). One taken down / freed meanwhile has nothing to say.
-void ReplayStep(Block& b) noexcept {
-    for(Item& it:b.items) {
-        if(!it.replayDue)continue;
-        it.replayDue=false;
-        if(it.st==St::kPlaced)LogReplay(b,it,it.replayOk);
-    }
 }
 // Every tick: the published block's fallen singles the stock let go since the last, replaced (Succeed).
 void FallStep(Block& b,const ms::Map& map) {
@@ -1444,42 +1462,49 @@ void Summary() noexcept {
         "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%lld "
         "obstacles_out=%lld ground_opened=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d retired=%zu retired_freed=%zu retired_culled=%zu regs=%zu reg_ids=%zu "
         "reg_orphans=%zu probe_regs=%zu collapse_states=%zu",
-        counts[0],counts[1],counts[2],counts[3],stuck.size(),singles,fars,going,sumAttached,sumFarIn,sumReady,sumWorstReadyMs,
+        counts[0],counts[1],counts[2],counts[3],left.Size(),singles,fars,going,sumAttached,sumFarIn,sumReady,sumWorstReadyMs,
         sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,groundOpened,leakedBodies,sumNearMissFrames,sumNearMissMost,retired.Size(),retiredFreed,retiredCulled,rc.live,rc.ids,rc.orphans,rc.probe,BuildingCollapseStates());
     sumReady=sumTorn=sumEvents=sumAttached=sumFarIn=sumNearMissFrames=sumNearMissMost=0;
     sumWorstReadyMs=sumWorstFrameUs=0.0;
 }
 
+// Everything let go (game thread, no step on): a scene's end before the map is freed, a retry on the same map. What has no
+// object any more is freed here and now, the draws that may hold it waited out; the rest once its object went (LeftStep).
 void LetGoAll(const char* why) noexcept {
+    const ms::Map map=ms::MapNow();
+    const bool open=LaidInOpen(map);
     if(worker) {
         WaitForSingleObject(worker,INFINITE);
         CloseHandle(worker);
         worker=nullptr;
         cullqueue::Drop(job.culling);
         job.items.clear();job.owners.clear();
-        for(mappacks::Ref& h:job.held)h=mappacks::Ref{};
+        if(open)for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
         job.held.clear();
     }
     DropStart();
     RegClearAll();
-    // The objects are the ended map's scene's: nothing here is let go into a cache that may be gone with the map (the
-    // probe's rule). The leases are map_packs' (across missions): released.
-    std::size_t left=0;
+    std::size_t held=0;
     for(auto& kv:blocks) {
         Block& b=*kv.second;
-        for(const Item& it:b.items)left+=it.st!=St::kIdle ? 1 : 0;
+        for(Item& it:b.items) {
+            held+=it.preload.ctrl ? 1 : 0;
+            if(aiobstacle::Held(it.obstacle))aiobstacle::Release(it.obstacle);   // it owns its own hull alone: the AI's world may be gone
+            LeaveBehind(it);
+        }
         if(b.lease>=0)mappacks::ReleaseLease(b.lease);
     }
-    if(!blocks.empty())Log("SWPROP %s: %zu blocks, %zu items left to the ended map",why,blocks.size(),left);
-    for(auto& kv:blocks)stuck.push_back(std::move(kv.second));
+    const std::size_t had=blocks.size();
     blocks.clear();
-    // The retired too: their Preloads are the ended map's (its models let go with its scene), so kept like the stuck
-    // ones, never freed; their slots go with the table below.
-    if(retired.Size())Log("SWPROP %s: %zu retired Preloads left to the ended map",why,retired.Size());
-    retired.Drain([](Retired&) noexcept {});
+    if(open) {
+        LeftStep(map);
+        std::uint64_t fences=0;
+        RenderFencesPassed(fences);
+        retiredFreed+=retired.Settle(fences,LeaveNow,WaitRenderFence,FreeRetired);
+    } else LoseLeft(why);
+    if(had)Log("SWPROP %s: %zu blocks, %zu Preloads let go, waiting for their objects=%zu for the draw=%zu",why,had,held,left.Size(),retired.Size());
     retiredFreed=retiredCulled=0;
     retireFullSaid=false;
-    std::fill(slotUsed.begin(),slotUsed.end(),std::uint8_t{0});
     slotsOutSaid=false;
     obstaclesIn=obstaclesOut=groundOpened=leakedBodies=0;
     recycles.clear();
@@ -2000,7 +2025,11 @@ void StreamWorldPropsTick() noexcept {
     ClockStart(worker!=nullptr);
     ++tickNo;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
-    ReleaseRetired();   // first: what was let go is freed even with the props refused or turned off since
+    if(left.Size() || retired.Size()) {   // first: what was let go is freed even with the props refused or turned off since
+        const ms::Map map=ms::MapNow();
+        if(LaidInOpen(map)){LeftStep(map);ReleaseRetired();}
+        else if(map.mgr)LoseLeft("a new map");
+    }
     if(!table || refused || !Cfg().streamWorldProps) {
         // No props here: a walk asked for has nothing to cross (the racetrack must not wait for it for ever).
         if(PlayerHuman() && walking.exchange(false,std::memory_order_acq_rel))
@@ -2030,6 +2059,8 @@ void StreamWorldPropsTick() noexcept {
             return;
         }
         if(retired.Capacity()<2*static_cast<std::size_t>(kMostLive))retired.Reserve(2*static_cast<std::size_t>(kMostLive));
+        if(left.Capacity()<kMostLive)left.Reserve(kMostLive);
+        laidIn=map;
         TakeFalls();
         GroundStep();
         Lap(kPhSetup);
@@ -2058,7 +2089,6 @@ void StreamWorldPropsTick() noexcept {
                 b.since=GameMs();
             }
             if(b.stage!=Stage::kActive)continue;
-            ReplayStep(b);
             if(b.published)FallStep(b,map);
             Wants(b,np);
             Settle(b,map);
@@ -2075,11 +2105,8 @@ void StreamWorldPropsTick() noexcept {
             if(b.stage==Stage::kActive && b.published){ReadyCheck(b);FollowStep(b);WatchStep(b,map);}
             else if(b.stage==Stage::kFailed && !b.published)BeginTeardown(b,map);
             if(b.stage==Stage::kTearing && TeardownStep(b,map)) {
-                bool stuckOnes=false;
-                for(const Item& x:b.items)stuckOnes=stuckOnes || x.st==St::kStuck;
                 const bool again=b.again;
                 const sw::BlockKey key=b.key;
-                if(stuckOnes)stuck.push_back(std::move(it->second));
                 it=blocks.erase(it);
                 if(again)NewBlock(key,true);
                 continue;
@@ -2166,6 +2193,14 @@ void StreamPropProbeDrop(std::uint32_t record) noexcept {
     if(Reg* r=ProbeAt(record)){*r=Reg{};gone=true;}
     ReleaseSRWLockExclusive(&regLock);
     if(gone)BuildingRecordGone(record);
+}
+
+void StreamWorldPropsSceneOver() noexcept {
+    LetGoAll("scene over");
+    AcquireSRWLockExclusive(&hookLock);
+    hooks.clear();
+    ReleaseSRWLockExclusive(&hookLock);
+    originKnown=false;   // nothing built again until the next map's blocks are in
 }
 
 void ResetStreamWorldProps() noexcept {

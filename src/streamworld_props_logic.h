@@ -961,7 +961,17 @@ public:
         q_.resize(kept);
         return out;
     }
-    // All of them handed to f(T&) whatever the count (the map's end: the caller's rule decides), the queue emptied.
+    // Every one freed now (a scene's end, on the game thread): out of the culling, then `pass()` waits a fence out (false:
+    // it cannot, the rest stay queued). The number freed.
+    template<class L,class P,class F> std::size_t Settle(std::uint64_t now,L&& leave,P&& pass,F&& free) noexcept {
+        std::size_t out=Release(now,leave,free);
+        for(std::uint64_t k=0;k<kRetireFences && Size();++k) {
+            if(!pass())return out;
+            out+=Release(++now,leave,free);
+        }
+        return out;
+    }
+    // All of them handed to f(T&) whatever the count (their map gone already), the queue emptied.
     template<class F> void Drain(F&& f) noexcept {
         for(Entry& e:q_)f(e.v);
         q_.clear();
@@ -969,5 +979,32 @@ public:
 private:
     struct Entry { T v; std::uint64_t at; bool left; };
     std::vector<Entry> q_;
+};
+// What is still held of the items no block has any more: a block's whose object would not expire, a whole scene's at its
+// end. The stock reads an object's Preload in the object's dtor, so each waits for its object, then goes the way of every
+// other (RetireQueue). None is given up while its map is up: a Preload kept keeps its map pack open for good, and the
+// packs' slots are few. Room made ahead as there (one a live slot).
+template<class T> class Leftovers {
+    static_assert(std::is_trivially_copyable<T>::value,"an entry is copied without throwing");
+public:
+    void Reserve(std::size_t n) { v_.reserve(n); }
+    std::size_t Capacity() const noexcept { return v_.capacity(); }
+    std::size_t Size() const noexcept { return v_.size(); }
+    bool Push(const T& v) noexcept {
+        if(v_.size()>=v_.capacity())return false;
+        v_.push_back(v);
+        return true;
+    }
+    // Each one not alive(T&) handed to letGo(T&) and dropped, the rest kept.
+    template<class A,class G> void Step(A&& alive,G&& letGo) noexcept {
+        std::size_t kept=0;
+        for(std::size_t i=0;i<v_.size();++i) {
+            if(alive(v_[i]))v_[kept++]=v_[i];
+            else letGo(v_[i]);
+        }
+        v_.resize(kept);
+    }
+private:
+    std::vector<T> v_;
 };
 }  // namespace crew::swprops

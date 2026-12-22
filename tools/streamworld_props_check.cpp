@@ -792,6 +792,53 @@ void PackSlotChecks() {
     Check(!list.Any([](unsigned char*){return false;}),"packs: a read with no hit");
 }
 
+// Scene after scene (maps changed, missions retried): what a scene leaves is freed at its end, or the packs its Preloads
+// were built from stay open for good and the slots run out (32: map_packs.cpp).
+void SceneEndChecks() {
+    constexpr int kSlots=32,kPerMap=12,kScenes=40;
+    struct Pack { bool used=false,closing=false; int refs=0; } packs[kSlots];
+    struct Held { int pack; int* object; };   // a Preload: its pack, whether its object is still there
+    sp::RetireQueue<Held> retired;
+    sp::Leftovers<Held> left;
+    retired.Reserve(256);left.Reserve(256);
+    std::uint64_t fences=0,waits=0;
+    std::size_t outOfCulling=0;
+    bool refused=false,early=false;
+    auto leave=[&](Held&){++outOfCulling;return true;};
+    auto pass=[&]{++fences;++waits;return true;};
+    auto free=[&](Held& h){early=early || *h.object!=0;--packs[h.pack].refs;};
+    const auto close=[&](int i){if(!packs[i].closing || packs[i].refs)return false;packs[i]=Pack{};return true;};
+    int objects[2]={0,0};   // none / the ones the scene's end takes
+    for(int scene=0;scene<kScenes && !refused;++scene) {
+        int mine[kPerMap];
+        for(int& m:mine) {
+            m=crew::mappacks::SlotFor(kSlots,[&](int i){return !packs[i].used;},close);
+            if(m<0){refused=true;break;}
+            packs[m].used=true;
+        }
+        if(refused)break;
+        objects[1]=1;
+        for(int k=0;k<kPerMap;++k)for(int kind=0;kind<3;++kind) {
+            ++packs[mine[k]].refs;
+            const Held h{mine[k],&objects[kind==1 ? 1 : 0]};
+            if(kind==2)retired.Push(h);   // let go in the last tick, its draw still out
+            else left.Push(h);            // built and never attached; standing
+        }
+        left.Step([](const Held& h){return *h.object!=0;},[&](Held& h){retired.Push(h);});
+        Check(scene || left.Size()==kPerMap,"scene end: one whose object is there waits for it");
+        objects[1]=0;   // the stock's own end of the scene
+        left.Step([](const Held& h){return *h.object!=0;},[&](Held& h){retired.Push(h);});
+        retired.Settle(fences,leave,pass,free);
+        for(int m:mine)packs[m].closing=true;
+    }
+    Check(!refused,"scene end: a map after another never runs out of pack slots");
+    Check(!early && !left.Size() && !retired.Size() && outOfCulling==std::size_t{kScenes}*kPerMap*3 && waits==std::uint64_t{kScenes}*sp::kRetireFences,
+          "scene end: everything freed, out of the culling first, its fences waited out");
+    // No fence to wait on: nothing is freed under a draw, it stays for the ticks.
+    retired.Push(Held{0,&objects[0]});
+    Check(retired.Settle(fences,leave,[]{return false;},free)==0 && retired.Size()==1,"scene end: no fence, nothing freed");
+}
+
 int FileMode(const char* path) {
     std::FILE* f=nullptr;
     if(fopen_s(&f,path,"rb") || !f){std::printf("cannot open %s\n",path);return 2;}
@@ -960,6 +1007,7 @@ int main(int argc,char** argv) {
     CornerChecks();
     RetireChecks();
     PackSlotChecks();
+    SceneEndChecks();
     StructureChecks();
     PackListChecks();
     WatchChecks();
