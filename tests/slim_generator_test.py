@@ -24,6 +24,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 import loadout_generator as lg  # noqa: E402
 import menu_preview  # noqa: E402
 import room_layout  # noqa: E402
+import support_loadout  # noqa: E402
 import installer  # noqa: E402
 import build_release  # noqa: E402
 
@@ -103,6 +104,9 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-slim-') as root:
     for rel in menu_preview.rels():   # the preview's menu SGOs already there (the empty Root.cpk cannot make them)
         os.makedirs(os.path.dirname(os.path.join(root, 'Mods', rel)), exist_ok=True)
         open(os.path.join(root, 'Mods', rel), 'wb').close()
+    for name in support_loadout.wanted_files('[VehicleCrew]\r\nEnabled=1\r\n'):   # the unset bodies' default loads already there
+        for rel in ['OBJECT/' + name, *support_loadout.menu_files(name)]:
+            open(os.path.join(root, 'Mods', *rel.split('/')), 'wb').close()
     os.makedirs(os.path.join(root, 'Mods', 'UI'))
     for name in room_layout.LAYOUTS:   # the room / HQ layouts already there (the empty Root.cpk cannot make them)
         open(os.path.join(root, 'Mods', 'UI', name), 'wb').close()
