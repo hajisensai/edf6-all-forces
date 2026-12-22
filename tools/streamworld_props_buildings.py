@@ -7,8 +7,7 @@
              far away), no `_gr` ground (the generator makes none); a model of several slabs carries the
              SWPR v4 `structure` (the storeys' boxes / masses and the contacts, swp.storey_structure) for the plugin's
              storey-by-storey collapse; the def type, SGO, record and the part's other fields are the DONOR's
-             (the first `.mosb` record of DONOR_MAP with one part and no links: the stream objects' rule,
-             src/streamworld_objects.cpp ReadStockModel); the hull the model's `size` box (origin at the footprint's
+             (the first building of DONOR_MAP; a model row marked `small`, the trees': its first small object); the hull the model's `size` box (origin at the footprint's
              centre on the ground: x +-w/2, z +-d/2, y 0..h);
   props      one per object: id its hex, x / z its position, yaw its yaw_deg in radians (the same right-handed R_y the
              props runtime's YawMatrix turns by), dy its dy: the object stands on the highest ground under its footprint,
@@ -19,7 +18,7 @@
              by its `yaw_deg`, its `members` the object ids it stands in for (each in one group at most, all in the
              group's 1024 m block).
 
-  convert(table: dict, donor: swp.Template) -> (templates, props, fars)
+  convert(table: dict, donors: Donors) -> (templates, props, fars)
   python tools/streamworld_props_buildings.py --json SITE.buildings.json --map MAP --out DIR [--game DIR]
       writes DIR/<MAP>.PROPS, checks every template's names against the packs' indexes beside the JSON, prints the
       capacity per block (props, templates, far groups)
@@ -30,6 +29,7 @@ import argparse
 import math
 import os
 import sys
+from typing import NamedTuple
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import map_pack_index  # noqa: E402
@@ -39,27 +39,41 @@ FORMAT = 'EDF6 building objects'
 VERSION = 5                 # pylib/building_gen.py VERSION: 2 the models' _hk debris pair; 3 a part a storey slab + structure;
                             # 4 `dy`; 5 the debris bones at their bodies
 DONOR_MAP = 'NW_KITAGUNICITY'
+BUILDING_TYPE = 1           # map def types: layer 15; small objects (cars, poles, trees) layer 20
+SMALL_TYPES = (2, 4, 5, 6)
 WIDE_GROUP_M = 300.0     # a far group wider than this hands over to its singles late (printed by capacity)
 
 
-def donor_of(mac) -> swp.Template:  # noqa: ANN001 - bigmap.Marc or MAC bytes
-    """The first `.mosb` record with one part and no linked records."""
+class Donors(NamedTuple):
+    building: swp.Template
+    small: swp.Template
+
+
+def donors_of(mac) -> Donors:  # noqa: ANN001 - bigmap.Marc or MAC bytes
+    """The first `.mosb` records with no linked records whose def is a building's / a small object's, each with its first
+    plain shell (kind 0) as its only part. The def type is the collision layer the game gives the parts (0x157BD3)."""
     import bigmap
     marc = mac if isinstance(mac, bigmap.Marc) else bigmap.Marc.parse(mac)
     mb = bigmap.MapB(marc.get('map.mapb'))
-    for r in range(mb.rec_n):
-        if not mb.def_name(mb.def_index(r)).lower().endswith('.mosb') or bigmap.children(mb, r):
-            continue
-        t = swp.template_of(marc, r, 'donor')
-        if len(t.parts) == 1:
-            return t
-    raise ValueError('no single-part .mosb record in the donor map')
+
+    def first(types: tuple[int, ...]) -> swp.Template:
+        for r in range(mb.rec_n):
+            k = mb.def_index(r)
+            if mb.def_type(k) not in types or not mb.def_name(k).lower().endswith('.mosb') or bigmap.children(mb, r):
+                continue
+            t = swp.template_of(marc, r, 'donor')
+            shell = next((p for p in t.parts if p.kind == 0), None)
+            if shell is not None:
+                return swp.Template(**{**t.__dict__, 'parts': (shell,)})
+        raise ValueError(f'no .mosb record of type {types} with a shell in the donor map')
+
+    return Donors(first((BUILDING_TYPE,)), first(SMALL_TYPES))
 
 
-def donor(game: str) -> swp.Template:
+def donor(game: str) -> Donors:
     import bigmap
     import edf41_maps
-    return donor_of(bigmap.Marc.parse(edf41_maps.Archives(game).read(f'{DONOR_MAP}.MAC')))
+    return donors_of(bigmap.Marc.parse(edf41_maps.Archives(game).read(f'{DONOR_MAP}.MAC')))
 
 
 def _yaw(deg: float) -> float:
@@ -108,14 +122,13 @@ def _structure(stem: str, m: dict, parts: tuple[swp.Part, ...]) -> bytes:
     return swp.storey_structure(storeys, contacts, [p.kind for p in parts])
 
 
-def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], list[swp.Prop], list[swp.Far]]:
+def convert(table: dict, donors: Donors) -> tuple[list[swp.Template], list[swp.Prop], list[swp.Far]]:
     if table.get('format') != FORMAT:
         raise ValueError(f'not a buildings table: format {table.get("format")!r}')
     if table.get('version') != VERSION:
         raise ValueError(f'buildings table version {table.get("version")!r}, not {VERSION}: generate it again')
     if table.get('block_m') != swp.BLOCK:
         raise ValueError(f'block_m {table.get("block_m")} is not the props table\'s {swp.BLOCK}')
-    base = donor_t.parts[0]
     models = table['models']
     templates: list[swp.Template] = []
     index: dict[tuple[str, float], int] = {}
@@ -124,9 +137,10 @@ def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], lis
         for o in blk['objects']:
             stem, dur = o['model'], float(o['durability'])
             m = models[stem]
+            donor_t = donors.small if m.get('small') else donors.building
             key = (stem, dur)
             if key not in index:
-                parts = _parts(stem, m, base)
+                parts = _parts(stem, m, donor_t.parts[0])
                 name = stem if not any(k[0] == stem for k in index) else f'{stem}.d{len(index)}'
                 index[key] = len(templates)
                 templates.append(swp.Template(name=name, def_name=f'{stem}.mosb', def_type=donor_t.def_type, durability=dur,
@@ -135,7 +149,7 @@ def convert(table: dict, donor_t: swp.Template) -> tuple[list[swp.Template], lis
                                               structure=_structure(stem, m, parts)))
             x, _, z = (float(v) for v in o['pos'])
             props.append(swp.Prop(id=int(o['id'], 16), x=x, dy=float(o['dy']), z=z, yaw=_yaw(float(o['yaw_deg'])), template=index[key]))
-    fars = _far_groups(table, base, donor_t, templates, props)
+    fars = _far_groups(table, donors.building.parts[0], donors.building, templates, props)
     return templates, props, fars
 
 

@@ -120,7 +120,7 @@ def make(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: byt
         table = worldsurface_trees.merged(res.table, table)
         for k in res.packs:
             files.update(k.files)
-    files[f'{streamworld.place_map(place)}.PROPS'] = swp.write(*spb.convert(table, spb.donor_of(donor_mac)))
+    files[f'{streamworld.place_map(place)}.PROPS'] = swp.write(*spb.convert(table, spb.donors_of(donor_mac)))
     return files
 
 
