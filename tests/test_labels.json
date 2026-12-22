@@ -10054,6 +10054,30 @@
    ],
    "scripts": []
   },
+  "stream_range_grass": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_stream_range_grass.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "streamworld_check": {
    "labels": [
     "plugin-core",
