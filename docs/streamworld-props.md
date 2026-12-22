@@ -178,7 +178,7 @@ python tests/autopilot/streamworld_props_run.py [--dist 100000] [--speed 200] [-
 | 拆除 | 每个 `SWPROP gone` 的 own_bodies = 0（碰撞体全部离开物理世界） |
 | 寻路障碍 | 每条 summary：`obstacles_in − obstacles_out = obstacles_live`（每个登记的恰好撤一次）；最后一条 obstacles_in > 0；`in_world` ≥ 90% `held` |
 | 破坏重放 | 被毁 id 有 `SWPROP fell`（槽 14 当场记到）和 destroyed 事件；它的块在破坏之后有 `SWPROP teardown`（探针只挑回收过的块），且之后的 replay 为 destroyed=1、flag=1（槽 15 拒绝，不再播倒塌）——没有远景组的物件只在近处出现（§8.1），回收后只有 watch 行显示它又进了近处（want=1 或 dist ≤ 近处半径）才要求重放，没再进近处的记一条 note 不判；有组的回收后一律要重放；watch 行没有 want= 或 dist 为负（没量到，旧日志里块记录不在时就是 -1）的不当作「没再进近处」，判失败；有 `_gr` 时 render ≠ 0（地面模型已登记绘制；游戏线程当 tick 重建的废墟（Succeed / Relay）其 replay 行在下一 tick 记：Preload 构造只把 umbra 注册入队，`0x11D9C0` 在下一步 `OnWorldStepBegin 0x705A60` 才冲刷，当 tick 读必为 0），无 `_gr` 时 none=1；没有 `SWPROP let go ... fell=0`（没倒的对象被原版放掉） |
-| 地面开关 | 不判，只供定位：地图的导航图到位或换了一张时记一行 `SWPROP ground graphs= opened= standing= not_in_every_graph=`，此时按状态表整张重放。导航图没到位时站着的楼不标「地面变了」（那个标记整个任务不撤，会让士兵一直走栅格）；开地成功了才记账，失败的下次再开 |
+| 地面开关 | 不判，只供定位：地图的导航图到位或换了一张时记一行 `SWPROP ground graphs= opened= standing= not_in_every_graph=`，此时按状态表整张重放。导航图没到位时站着的楼不标「地面变了」（那个标记整个任务不撤，会让士兵一直走栅格）；开地成功了才记账，AI 管理器不在时下次再开。换图按元数据指针加一个局序号（取新表、任务重置各加一）认，同一地址上的新图也认得出；开过的记录不忘，同一张图留到下一局时会关回去。`0xEC160` 特征不符时只记一行 `AIGROUND refused`，开地从此关闭，不再逐 tick 重试 |
 | 部件 | 被打掉的部件在之后的 replay 的 omit 里 |
 | 内存 | racetrack 的 `SWMEM phase=lap` commit：第 2 圈起逐圈差的中位数 ≤ 1 MB，至少 6 个差；最大单步只报告不判（测试场自己有一次性约 62 MB 台阶） |
 | 逐层坍塌 | `storeys=1`（带 `--place` 时默认）：玩家附近一栋至少 3 层的楼被打掉最下层，`BUILDING` 日志按裂开、从低到高分批放下、粉尘、原版碎块判，终态记进 `SWPROP state`。贴墙那一发 3 s 内没有新的塌落状态时，在轮廓中心下方再打一发并记 `SWPTEST storeys inside`；判据仍按墙上那发判，只多说明楼内那发塌没塌 |

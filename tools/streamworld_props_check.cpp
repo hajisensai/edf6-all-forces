@@ -981,9 +981,21 @@ void GroundChecks() {
     Check(l.Set(3,true,false,tell)==Said::told && l.IsOpen(3),"ground: ...so the next asking opens it");
     g::Told<4> told;
     const unsigned char* const other[2]={meta,meta};
-    Check(!told.Fresh(both,0) && told.Fresh(both,2) && !told.Fresh(both,2),"ground: the graphs come up are new once");
-    Check(told.Fresh(other,2) && told.Fresh(other,1) && !told.Fresh(other,1),"ground: one of them replaced, or one fewer: new");
-    Check(!told.Fresh(other,0) && told.Fresh(other,1),"ground: gone and back at the same address: new");
+    Check(!told.Fresh(both,0,1) && told.Fresh(both,2,1) && !told.Fresh(both,2,1),"ground: the graphs come up are new once");
+    Check(told.Fresh(other,2,1) && told.Fresh(other,1,1) && !told.Fresh(other,1,1),"ground: one of them replaced, or one fewer: new");
+    Check(!told.Fresh(other,0,1) && told.Fresh(other,1,1),"ground: gone and back at the same address: new");
+    Check(told.Fresh(other,1,2) && !told.Fresh(other,1,2),"ground: another run's at the same address, never seen gone: new, once");
+    // The same graph in the next run, what the last opened standing again: closed, the ledger kept over it.
+    calls=0;
+    Check(l.IsOpen(3) && l.Set(3,false,true,tell)==Said::told && calls==1 && !l.IsOpen(3),"ground: a new run on the same graph closes what the last opened");
+    // Another EDF.dll: looked at and said once, nothing owed.
+    g::Print print;
+    int looked=0,said=0;
+    bool off=true;
+    for(int tick=0;tick<100;++tick)off=off && !print.Ok([&]{++looked;return false;},[&]{++said;});
+    Check(off && looked==1 && said==1,"ground: code that is not the one written for: one line, off for good");
+    g::Print good;
+    Check(good.Ok([]{return true;},[&]{++said;}) && good.Ok([]{return false;},[&]{++said;}) && said==1,"ground: ...and the one it is: on, nothing said");
     sp::States room;
     sp::StateEvent e;
     e.id=9;e.seq=1;e.kind=sp::EventKind::kDestroyed;

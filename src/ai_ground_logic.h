@@ -39,28 +39,41 @@ inline Baked BakedIn(const unsigned char* const* nvmd,int n,std::uint32_t record
 inline constexpr Change ChangeOf(const Baked& baked,bool standing,bool up=true) noexcept {
     return {baked.any && !standing,(up && !baked.all) || !standing};
 }
-// The graphs last told, by their metadata: true when they are not those (a map's own come up, or replaced under the same props).
-// Gone in between is told again even at the same address.
+// Whether the game's code is the one a call was written for: looked at once, said once when it is not, off from then on.
+class Print {
+public:
+    template<class Match,class Say>
+    bool Ok(Match&& match,Say&& say) noexcept {
+        if(!state_){state_=match() ? 1 : 2;if(state_==2)say();}
+        return state_==1;
+    }
+private:
+    int state_=0;
+};
+// The graphs last told, by their metadata and the run they were told in: true when they are not those (a map's own come up, or
+// replaced under the same props). A new map's or mission's may lie at the last one's address with every group shut: the run tells
+// them apart. Gone in between is told again even within a run.
 template<int kMost> class Told {
 public:
-    bool Fresh(const unsigned char* const* meta,int n) noexcept {
-        bool same=n==n_;
+    bool Fresh(const unsigned char* const* meta,int n,std::uint32_t run) noexcept {
+        bool same=n==n_ && run==run_;
         for(int i=0;same && i<n;++i)same=meta_[i]==meta[i];
         if(same)return false;
-        n_=n;
+        n_=n;run_=run;
         for(int i=0;i<n;++i)meta_[i]=meta[i];
         return n>0;
     }
 private:
     const unsigned char* meta_[kMost]{};
     int n_=0;
+    std::uint32_t run_=0;
 };
 // The records whose ground is opened, for the whole table: a prop felled where no block is loaded here (the host runs the
 // soldiers' AI, the building fell beside a guest far away) is opened by its record too, and all of the room's once a map's
 // graphs are up; a new run's empty states close them again.
 class Ledger {
 public:
-    void Reset(std::size_t records) { open_.assign(records,0); }   // new graphs: every group shut
+    void Reset(std::size_t records) { open_.assign(records,0); }   // another table's records
     std::size_t Records() const noexcept { return open_.size(); }
     bool IsOpen(std::uint32_t record) const noexcept { return record<open_.size() && open_[record]; }
     enum class Said : std::uint8_t { nothing, told, failed };

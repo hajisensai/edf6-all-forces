@@ -21,6 +21,7 @@
 #include "ai_ground_logic.h"
 #include "edf_layout.h"
 #include "memory.h"
+#include "nav_changes.h"
 #include "plugin_log.h"
 #include <Windows.h>
 #include <cstddef>
@@ -54,9 +55,9 @@ inline Graphs GraphsNow() noexcept {
     if(!head || !Readable(head,8))return {};
     for(const unsigned char* node=At<unsigned char*>(head,0);node && node!=head;node=At<unsigned char*>(node,0)) {
         if(g.n==kWorlds || !Readable(node,kNodeWorld+8))return {};
-        const unsigned char* const world=At<unsigned char*>(node,kNodeWorld);
-        if(!world || !Readable(world,kWorldMeta+8))return {};
-        const unsigned char* const meta=At<unsigned char*>(world,kWorldMeta);
+        const unsigned char* const graph=At<unsigned char*>(node,kNodeWorld);   // the ai::World
+        if(!graph || !Readable(graph,kWorldMeta+8))return {};
+        const unsigned char* const meta=At<unsigned char*>(graph,kWorldMeta);
         if(!meta || !Readable(meta,0x14))return {};
         g.meta[g.n++]=meta;
     }
@@ -66,11 +67,20 @@ inline Graphs GraphsNow() noexcept {
 // stock's own destruction queues it, for every world's next step.
 constexpr unsigned kMarkDestroyed=0xEC160;
 inline constexpr unsigned char kMarkDestroyedHead[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
+// The game's code is what this was written for: asked once, one line when it is not, and no ground is opened then.
+inline bool OpenOk() noexcept {
+    static aiground::Print print;
+    return print.Ok([]{return Matches(kMarkDestroyed,kMarkDestroyedHead,sizeof kMarkDestroyedHead);},
+                    []{Log("AIGROUND refused: EDF.dll's destroyed-object call (0xEC160) is not what this was written for: the paths keep going round fallen buildings");});
+}
+// A record's ground was opened: the walkers whose search failed on the graph as it was search again.
+inline void Opened(std::uint32_t record) noexcept { if(GraphsNow().Have(record).any)navchanges::GraphChanged(); }
+// False: not taken (no AI manager now, or OpenOk refuses).
 inline bool Open(std::uint32_t record,bool open) noexcept {
-    static const bool code=Matches(kMarkDestroyed,kMarkDestroyedHead,sizeof kMarkDestroyedHead);
     unsigned char* const mgr=At<unsigned char*>(image,kAiMgr);
-    if(!code || !mgr)return false;
+    if(!mgr || !OpenOk())return false;
     reinterpret_cast<void(__fastcall*)(unsigned char*,int,bool)>(image+kMarkDestroyed)(mgr,static_cast<int>(record),open);
+    if(open)Opened(record);
     return true;
 }
 
@@ -90,12 +100,9 @@ struct Handle { unsigned char* ptr[kWorlds]{}; unsigned char* ctrl[kWorlds]{}; }
 inline bool Held(const Handle& h) noexcept { for(int w=0;w<kWorlds;++w)if(h.ctrl[w])return true; return false; }
 
 inline bool PrintsOk() noexcept {
-    static int state=0;
-    if(!state) {
-        state=Matches(kRegister,kRegisterSig,sizeof kRegisterSig) ? 1 : 2;
-        if(state==2)Log("AIOBSTACLE refused: EDF.dll's obstacle registration (0xEBCE0) is not what this was written for");
-    }
-    return state==1;
+    static aiground::Print print;
+    return print.Ok([]{return Matches(kRegister,kRegisterSig,sizeof kRegisterSig);},
+                    []{Log("AIOBSTACLE refused: EDF.dll's obstacle registration (0xEBCE0) is not what this was written for");});
 }
 
 // Registers the hull `pts` (n x xyz, the object's own frame) under `matrix` in every world there is. The worlds it went

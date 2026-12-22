@@ -209,6 +209,7 @@ sp::States states;
 std::uint32_t statesGen=1;                         // bumped with every state applied or cleared (the marks redone)
 aiground::Ledger ground;                           // the props whose ground the AI's graphs have opened
 aiground::Told<aiobstacle::kWorlds> groundTold;    // ...and which graphs those are
+std::uint32_t groundRun=0;                         // the map or mission they were told in: a map's table taken, a mission's reset
 bool groundWhole=false;                            // the graphs are to be told of the whole table (a map's start, the states cleared)
 std::vector<std::uint64_t> groundAsk;              // the ids whose state changed since the graphs were last told (GroundStep)
 bool registered=false;                             // the objects channel taken (StreamWorldRegisterState, once)
@@ -656,7 +657,7 @@ const aiobstacle::Graphs& GraphsOf() noexcept {   // this tick's
 }
 // One record's ground as the graphs that have it are to take it; `again` said even when it was said before (graphs new since).
 void TellGround(std::uint32_t record,bool open,bool again) noexcept {
-    if(!GraphsOf().Have(record).any)return;
+    if(!GraphsOf().Have(record).any || !aiobstacle::OpenOk())return;   // no such call in this EDF.dll: off, not owed
     const auto said=ground.Set(record,open,again,aiobstacle::Open);
     if(said==aiground::Ledger::Said::failed)groundWhole=true;   // still owed: the whole table gone through again next tick
     else if(said==aiground::Ledger::Said::told && open)++groundOpened;
@@ -668,12 +669,14 @@ void GroundUnder(const Item& it,bool standing) noexcept {
 }
 // The room's destroyed props to the graphs, by their records, whatever block is loaded here: the soldiers' AI is the host's, and
 // the building may have fallen beside a guest far from it. The whole table once a map's graphs are up and after the states
-// were cleared (a retry's buildings stand again), then what changed. Other graphs than those last told (every group shut) are
+// were cleared (a retry's buildings stand again), then what changed. Other graphs than those last told, or a new run's, are
 // told all of it too, and what stands is asked of them (GroundUnder says nothing before they are up).
 void GroundStep() {
     if(!onPlace)return;
-    const bool fresh=groundTold.Fresh(GraphsOf().meta,GraphsOf().n);
-    if(fresh){ground.Reset(table->Props());groundWhole=true;}
+    // `ground` is kept: the same graph may still be up in a new run, and what the last one opened in it is closed below; on a graph
+    // that is new, closing what is shut writes what is there.
+    const bool fresh=groundTold.Fresh(GraphsOf().meta,GraphsOf().n,groundRun);
+    if(fresh){groundWhole=true;navchanges::GraphChanged();}
     if((!groundWhole && groundAsk.empty()) || !GraphsOf().n)return;
     const auto felled=[](std::int64_t i,const sp::State& s){return sp::BuildFor(table->Template(table->PropAt(static_cast<std::size_t>(i)).tpl),s).destroyed;};
     if(groundWhole) {
@@ -1573,6 +1576,7 @@ void TakeTable() noexcept {
     needs.clear();
     groundAsk.clear();
     groundWhole=true;
+    ++groundRun;
     originKnown=false;
     refused=false;
     if(!table)return;
@@ -2280,6 +2284,7 @@ void ResetStreamWorldProps() noexcept {
     ReleaseSRWLockExclusive(&hookLock);
     // The states are the room's: a new run clears them through the channel (StreamWorldPropsStatesClear), not the reset.
     groundWhole=true;   // a retry on the same map: what the last run opened is told again or closed
+    ++groundRun;
     originKnown=false;
     refused=false;
     motion=sp::Motion{};

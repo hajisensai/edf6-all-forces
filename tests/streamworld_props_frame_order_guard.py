@@ -106,7 +106,12 @@ check('groundWhole=true' in srcscan.code(srcscan.function(src, 'StreamWorldProps
 ground = srcscan.function(src, 'GroundStep')
 check(ground and srcscan.calls(ground, 'PropNamed') and srcscan.calls(ground, 'Each'), 'GroundStep goes by the table, not the blocks loaded')
 check(srcscan.order(tick, 'TakeFalls', 'GroundStep'), 'GroundStep runs in the tick')
-check(srcscan.order(ground, 'Fresh', 'Reset', 'TellGround', 'GroundUnder'), 'other graphs than those told are told all of it, what stands asked of them')
+check(srcscan.order(ground, 'Fresh', 'TellGround', 'GroundUnder') and not srcscan.calls(ground, 'Reset'),
+      'other graphs than those told are told all of it, what stands asked of them; what a kept graph has open is not forgotten')
+check(all('++groundRun' in srcscan.code(srcscan.function(src, f) or '') for f in ('TakeTable', 'ResetStreamWorldProps')) and
+      'groundRun' in srcscan.code(ground or ''), 'a map and a mission are another run to the graphs told')
+tell = srcscan.function(src, 'TellGround')
+check(srcscan.order(tell, 'OpenOk', 'Set'), 'an EDF.dll without the call is asked for nothing: no table gone through tick after tick')
 # The analyzer's proof that a destroyed prop came back as nothing: said wherever that is settled, not by Attach alone (a block
 # built again settles it in Marks, before anything is attached).
 check(srcscan.code(src).count('destroyed=1 none=1') == 1 and 'destroyed=1 none=1' in srcscan.code(srcscan.function(src, 'NothingStands') or ''),

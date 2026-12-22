@@ -51,6 +51,12 @@ struct Bounds {
 };
 } // namespace detail
 
+// The baked graph itself: ground opened in it (0xEC160, a building fell) or another graph in its place. Not a crater's or rubble's:
+// the graph does not know of those. An agent whose search failed on it may find a way now (npc_navmesh_logic.h SearchAgain).
+inline std::atomic<std::uint64_t> graph{1};
+inline std::uint64_t Graph() noexcept { return graph.load(std::memory_order_acquire); }
+inline void GraphChanged() noexcept { graph.fetch_add(1,std::memory_order_acq_rel); }
+
 inline bool Any() noexcept { return detail::Data().any.load(std::memory_order_acquire); }
 inline std::uint64_t Latest() noexcept { return detail::Data().latest.load(std::memory_order_acquire); }
 
