@@ -491,7 +491,7 @@ class Packs(unittest.TestCase):
         tpls, props, _ = bld.convert(t, bld.donor(GAME))
         self.assertEqual(sorted(len(x.parts) for x in tpls), sorted(len(m['parts']) for m in t['models'].values()))
         for x in tpls:
-            self.assertTrue(all(pt.v3 == bld.donor(GAME).parts[0].v3 and not pt.names[swp.P_LOD1] for pt in x.parts))
+            self.assertTrue(all(pt.v3 == bld.donor(GAME).building.parts[0].v3 and not pt.names[swp.P_LOD1] for pt in x.parts))
             self.assertEqual(bool(x.structure), len(x.parts) > 1)
             if x.structure:
                 self.assertEqual(swp.structure_problems(x.structure, x.parts), [])
@@ -1042,6 +1042,83 @@ class Debris(unittest.TestCase):
                 self.assertTrue(np.allclose(pts.max(0), (p.max(0) - p.min(0)) / 2, atol=0.02))
             self.assertEqual(d.mapo[0], 'x_0000_hk.hkt')
             self.assertEqual(mapo_hk.read(mapo_hk.write([d.mapo]))[0][0], 'x_0000_hk.hkt')
+
+    @staticmethod
+    def _model(d):  # noqa: ANN001, ANN205
+        """debris_mdb of `d`, read back."""
+        from types import SimpleNamespace
+        import building_hk as bh
+        scene = SimpleNamespace(textures={pt.tex: SimpleNamespace(name=f'x_{pt.tex}', mode='opaque') for pt in d.parts})
+        files = SimpleNamespace(normal='x_n.dds', rmo='x_rmo.dds', albedo=lambda n: f'{n}.dds')
+        return mdb.mdb_read(bh.debris_mdb(d, scene, files))
+
+    def _on_bodies(self, d) -> None:  # noqa: ANN001
+        """The CrashModel puts piece k's rigid body at its bone's local transform (0x12F330; the cinfo's position is not
+        read) with the shape round it: that box must be where the piece is drawn, and the bind pose undo it."""
+        import graft_pure
+        m = self._model(d)
+        drawn = graft_pure.skinned_points(m)
+        for k, body in enumerate(d.bodies):
+            b = m.bones[k + 1]
+            local, inv = np.array(b.local).reshape(4, 4), np.array(b.inv_bind).reshape(4, 4)
+            self.assertTrue(np.allclose(local[3, :3], body.position, atol=1e-4), (d.name, k, local[3], body.position))
+            self.assertTrue(np.allclose(local[:3, :3], np.eye(3)))
+            self.assertTrue(np.allclose(local @ inv, np.eye(4), atol=1e-4), (d.name, k))
+            p = np.array(drawn[k + 1])
+            hull = np.asarray(body.points, np.float64) + local[3, :3]
+            self.assertTrue(np.all(hull.min(0) >= p.min(0) - 0.05) and np.all(hull.max(0) <= p.max(0) + 0.05),
+                            (d.name, k, hull.min(0), hull.max(0), p.min(0), p.max(0)))
+            if k:                                    # (bone 1's bounds are the whole mesh's, as the stock's)
+                self.assertTrue(np.allclose(b.centre[:3], (p.min(0) + p.max(0)) / 2, atol=1e-3), 'the box: model space')
+
+    def test_a_piece_s_body_is_where_it_is_drawn(self) -> None:
+        import building_hk as bh
+        import worldsurface_trees as wt
+        for fp in bg.sample_footprints():
+            d = bh.pieces(bg.place(fp, 'eu', None).shape, 'x_0000')
+            self._on_bodies(d)
+            for one in bh.slab_debris(d, 'x_0000'):
+                self._on_bodies(one)
+        for kind, slope in wt.variants():
+            self._on_bodies(wt._debris(kind, slope))
+
+    def test_a_bone_off_its_body_is_a_problem(self) -> None:
+        import dataclasses
+        from types import SimpleNamespace
+        import building_hk as bh
+        d = bh.pieces(bg.place(bg.sample_footprints()[0], 'eu', None).shape, 'x_0000')
+        m = self._model(d)
+        bodies = [SimpleNamespace(name=b.name, position=b.position) for b in d.bodies]
+        kids = [n.lower() for n in d.bones]
+        self.assertEqual(bh.problems('x', m, bodies, kids), [])
+        m.bones[1] = dataclasses.replace(m.bones[1], local=mdb.ident(), inv_bind=mdb.ident())
+        self.assertEqual(len(bh.problems('x', m, bodies, kids)), 1)
+
+    @unittest.skipUnless(GAME, 'needs the game (a stock map with _hk debris)')
+    def test_stock_bones_sit_on_their_bodies(self) -> None:
+        import bigmap
+        import edf41_maps
+        import hkfile
+        read = edf41_maps.Archives(GAME).read
+        at = {}
+        for b in hkfile.Physics(hkfile.read(bigmap.Marc.parse(read('NW_DANTI01.MAD')).get('collision.hkt'))).bodies():
+            if b.name and '|' in b.name:
+                at[(b.name.lower().split('.', 1)[0], b.name.lower().rsplit('|', 1)[1])] = b.position
+        same = other = 0
+        for f in mdb.rab_read(read('NW_DANTI01.RAB')).files:
+            if not f.name.lower().endswith('_hk.mdb'):
+                continue
+            m = mdb.mdb_read(f.data)
+            for b in m.bones:
+                p = at.get((f.name.lower()[:-4], (m.names[b.name] or '').lower()))
+                if p is None or max(map(abs, p)) < 0.3:
+                    continue
+                if np.allclose(b.local[12:15], p, atol=0.05):
+                    same += 1
+                else:
+                    other += 1
+        self.assertGreater(same, 1000)
+        self.assertLess(other, 0.02 * same)
 
     def test_tall_building_stays_in_budget(self) -> None:
         import building_hk as bh

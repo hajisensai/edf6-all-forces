@@ -44,7 +44,7 @@ struct World {
 void StoreyIntoWreck() {
     using namespace buildingmotion;
     // A 3 m storey let go falls 0.35 s before it breaks: by then it is deep in the place of the storey under it.
-    Body b=Detach({0,4.5f,0},{12,1.5f,11},{},0,7,{0,0,0});
+    Body b=Detach({0,4.5f,0},{12,1.5f,11},{},0,{0,0,0});
     for(int i=0;i<21;++i) {
         int budget=2;
         Step(b,1.f/60,budget,[](const Query&,Contact&){return false;});

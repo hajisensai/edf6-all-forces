@@ -455,7 +455,7 @@ bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const bui
     }
     island.lastStepMs=GameMs();
     // Collide with the group's real bounds; the mass centre (fragment.centre) is only the turning point.
-    island.motion=Detach(island.origin,(hi-lo)*0.5f,options.velocity,island.yaw,island.record+fragment.parts.front(),
+    island.motion=Detach(island.origin,(hi-lo)*0.5f,options.velocity,island.yaw,
                          fragment.tips ? V(fragment.pivot)-centre : Vec3{},(hi+lo)*0.5f-centre);
     if(island.motion.sleeping)return false;
     for(unsigned k=0;k<model.parts.size();++k)if(present[k] && !members[k] && !model.VisualOnly(k)) {

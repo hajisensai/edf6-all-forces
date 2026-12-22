@@ -45,7 +45,7 @@
   - 足迹先耳切成三角形，再逐个三角形对网格线做 Sutherland–Hodgman 裁剪；交点按端点排序后计算，共享边两侧得到逐位相同的点，块内部的边因此成对抵消，只剩外墙和切面。
   - 材质沿用这栋楼自己的贴图：外墙贴它的立面，最顶一板的顶面贴它的屋顶；断面用同一张贴图暗化（`building_gen.cut_tex`，`cut_<贴图>` = 原图 × 0.55）：切开的墙用立面的（排布同立面），层板的上下面用屋顶的。坡屋顶不进碎块（碎块到檐口为止），未做。
 - 文件（形态照 NW_KOUSOUBLD601 `ksm_ym_parkbridge01_hk` 实读）：
-  - `<stem>_hk.mdb`：根 bone `<stem>_hk`（kind 0、不 bounded），每块一根 kind 2 bounded bone `<stem>_hkNNN`（local / inv_bind 为单位阵）；只有 1 个 object，挂在第 1 块的 bone 上并以它命名，每种材质一个 mesh；顶点在模型空间，用 BLENDINDICES 第 0 列蒙皮到所属块。块 bone 的 half / centre 是该块顶点的包围盒，第 1 块的是整个网格的（原版同样如此）。
+  - `<stem>_hk.mdb`：根 bone `<stem>_hk`（kind 0、不 bounded），每块一根 kind 2 bounded bone `<stem>_hkNNN`（local 平移 = 该块 body 的位置，inv_bind = 其逆；CrashModel 只按骨骼摆刚体，见 docs/building-collapse-re.md §6.10）；只有 1 个 object，挂在第 1 块的 bone 上并以它命名，每种材质一个 mesh；顶点在模型空间，用 BLENDINDICES 第 0 列蒙皮到所属块。块 bone 的 half / centre 是该块顶点的包围盒，第 1 块的是整个网格的（原版同样如此）。
   - `<stem>_hk.hkt`：每块一个 body `<stem>_hk.<stem>_hk_col|<stem>_hkNNN`，位置是该块包围盒中心，无旋转；形状是包围盒 8 角点的 hknpConvexShape（凸半径 0.01 m，`hkshape.write_convex`，带质量属性）。cinfo 从 donor IG_HEIGEN601 的第一个 `_hk` body 复制（motionType 0、mass 0、dragProperties、速度 w 等），没有 palette 命名变体（原版 `_hk` body 也没有）。
   - mapo +0x58：每个 `<stem>_hk.hkt` 一项，每块一个子项（名字是 `|` 之后的部分小写），点和 float 用 `mapo_hk.support_points` 算，即运行时自己会算出的值；这张表只是缓存。
 - bone 按名字绑到 body：bone 名与 body 名 `|` 之后的部分逐字相同。

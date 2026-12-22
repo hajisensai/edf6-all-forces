@@ -90,7 +90,9 @@ std::mutex debrisLock;
 
 // The probe's trace (TraceBuildingCollapse; not ini Debug: every piece, every frame): each CrashModel of ours followed for
 // kWatchMs from its making, so a run's log says where a storey's speed came from (its start, or a jump on a later frame).
-constexpr std::size_t kCrashPieces=0x228,kPieceBody=0x8;   // CrashModel: a vector of shared_ptr<piece>; piece: its body's wrapper
+// CrashModel +0x240..+0x248: a vector of shared_ptr<piece> (0x12C2C0 starts each one's body from it; +0x228, which the
+// spawn line counts, holds no bodies: read as pieces it never gave a line); piece +8: its body's wrapper.
+constexpr std::size_t kCrashPieces=0x240,kPieceBody=0x8;
 constexpr std::size_t kBodyPosition=0x11b15b0,kBodyVelocity=0x11b1300,kBodyMass=0x11b13d0,kBodyFilter=0x11b1240;
 constexpr ULONGLONG kWatchMs=4000;
 constexpr std::size_t kWatchPieces=4,kMostWatched=32;

@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 import map_pack_index
+import sgo
 import streamworld_props as swp
 import streamworld_props_buildings as bld
 import streamworld_props_gen as gen
@@ -289,7 +290,12 @@ site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs'
             {'id': '00000000000000a4', 'model': 'bm_0', 'pos': [70.0, 0.0, -80.0], 'yaw_deg': 0.0, 'dy': 0.0, 'durability': 700.0}]},
                    {'cx': -1, 'cz': 0, 'objects': [
             {'id': '00000000000000b1', 'model': 'bm_2', 'pos': [-5.0, 0.0, 5.0], 'yaw_deg': 359.0, 'dy': 0.0, 'durability': 800.0}]}]}
-bts, bps, bfs = bld.convert(site, donor_t)
+small_t = swp.Template(**{**donor_t.__dict__, 'def_type': bld.SMALL_TYPES[0], 'sgo': donor_t.sgo + b'small'})
+donors = bld.Donors(donor_t, small_t)
+wood = {**site, 'models': {k: {**m, 'small': True} for k, m in site['models'].items()}}
+check(all(t.def_type == small_t.def_type and t.sgo == small_t.sgo for t in bld.convert(wood, donors)[0]), 'a small object\'s row: the small donor\'s type and SGO')
+bts, bps, bfs = bld.convert(site, donors)
+check(all(t.def_type == donor_t.def_type for t in bts), 'a building\'s row: the building donor\'s type')
 check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
 check(all(t.entry_names == ('', '', '') and t.sgo == donor_t.sgo and t.record == donor_t.record for t in bts),
       'no _gr, the donor\'s SGO and record')
@@ -305,24 +311,24 @@ check(swp.resources(bts[0]) == {'mb': [f'bm_0_s{k}{h}.mdb' for k in range(3) for
 check(bts[1].hull[2] == (5.5, 0.0, 4.0) and bts[1].hull[4][1] == 3.0, 'the hull the size box round the origin')
 check([p.id for p in bps] == [0xa1, 0x7fffffff00000002, 0xa3, 0xa4, 0xb1] and all(p.id < swp.ID_TOP for p in bps),
       'ids the hex, the top bit clear')
-refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'lod': 'bm_0_lod.mdb'}}}, donor_t),
+refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'lod': 'bm_0_lod.mdb'}}}, donors),
         'convert refuses a LOD on a slab model')
-refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'structure': None}}}, donor_t),
+refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'structure': None}}}, donors),
         'convert refuses a many-slab model without structure')
-refused(lambda: bld.convert({**site, 'version': 2}, donor_t), 'convert refuses an older table')
+refused(lambda: bld.convert({**site, 'version': 2}, donors), 'convert refuses an older table')
 check(abs(bps[0].yaw - math.pi / 2) < 1e-9 and abs(bps[1].yaw - math.pi / 2) < 1e-9 and abs(abs(bps[2].yaw) - math.pi) < 1e-9
       and abs(bps[4].yaw + math.radians(1)) < 1e-9, 'yaw in radians, wrapped into [-pi, pi]')
 check([p.dy for p in bps] == [1.25, 0.0, 0.0, 0.0, 0.0], 'dy the object\'s own')
 bdata = swp.write(bts, bps)
 check(swp.problems(bdata) == [] and sorted(swp.read(bdata).buckets) == [(-1, 0), (0, -1)], 'a valid table, by block')
-refused(lambda: bld.convert({**site, 'block_m': 512}, donor_t), 'convert refuses another block size')
+refused(lambda: bld.convert({**site, 'block_m': 512}, donors), 'convert refuses another block size')
 cap = bld.capacity(bts, bps)
 check(cap[1].startswith('  block (0, -1): 4 props, 3 templates, 0 far groups, 4 props with none'), 'capacity per block')
 check(bfs == [], 'no far list: no far groups')
 far_site = {**site, 'models': {**site['models'], 'fm_0': {'pack': 'P', 'mdb': 'fm_0.mdb', 'lod': '', 'hkt': ''}},
             'far': [{'id': 'f1', 'model': 'fm_0', 'pos': [40.0, 0.0, -50.0], 'yaw_deg': 0.0, 'dy': 0.0,
                      'members': ['00000000000000a1', '7fffffff00000002', '00000000000000a3']}]}
-fts, fps, ffs = bld.convert(far_site, donor_t)
+fts, fps, ffs = bld.convert(far_site, donors)
 check(len(fts) == len(bts) + 1 and fts[-1].name == 'fm_0' and swp.resources(fts[-1]) == {'mb': ['fm_0.mdb'], 'hkt': []}
       and fts[-1].hull == () and fts[-1].entry_names == ('', '', ''), 'a far model: a template of the model alone')
 check([p.far for p in fps] == [0, 0, 0, -1, -1] and ffs == [swp.Far(40.0, 0.0, -50.0, 0.0, len(bts))], 'the group and its members')
@@ -330,10 +336,10 @@ fdata2 = swp.write(fts, fps, ffs)
 check(swp.problems(fdata2) == [], 'the converted far table is valid')
 check(bld.capacity(fts, fps, ffs)[1].startswith('  block (0, -1): 4 props, 3 templates, 1 far groups, 1 props with none'),
       'capacity counts the far groups')
-refused(lambda: bld.convert({**far_site, 'models': {**far_site['models'], 'fm_0': {'mdb': 'fm_0.mdb', 'hkt': 'fm_0.hkt'}}}, donor_t),
+refused(lambda: bld.convert({**far_site, 'models': {**far_site['models'], 'fm_0': {'mdb': 'fm_0.mdb', 'hkt': 'fm_0.hkt'}}}, donors),
         'convert refuses a far model with collision')
-refused(lambda: bld.convert({**far_site, 'far': far_site['far'] * 2}, donor_t), 'convert refuses a member in two groups')
-refused(lambda: bld.convert({**far_site, 'far': [{**far_site['far'][0], 'members': ['ab']}]}, donor_t),
+refused(lambda: bld.convert({**far_site, 'far': far_site['far'] * 2}, donors), 'convert refuses a member in two groups')
+refused(lambda: bld.convert({**far_site, 'far': [{**far_site['far'][0], 'members': ['ab']}]}, donors),
         'convert refuses a member that is no object')
 if CHECKER:
     rc, out = cpp(bdata)
@@ -349,8 +355,12 @@ if game is None:
     print('streamworld_props: no game here, the stock templates skipped')
 else:
     real = gen.templates(game)
-    dn = bld.donor(game)
-    check(len(dn.parts) == 1 and dn.def_name.lower().endswith('.mosb'), f'the buildings\' donor: {dn.def_name}, one part')
+    dn, sm = bld.donor(game)
+    check(len(dn.parts) == 1 and dn.def_name.lower().endswith('.mosb') and dn.parts[0].kind == 0, f'the buildings\' donor: {dn.def_name}, its shell')
+    # The def type picks the collision layer (EDF.dll 0x157BD3: 1 = a building, layer 15; 2, 4, 5, 6 = small objects, layer
+    # 20, which debris (24) and layers 2, 3, 4, 9, 21 pass through) and the SGO the sounds and effects.
+    check(dn.def_type == 1 and sgo.plain(sgo.read(dn.sgo)[1]['Type']) == 'ビル', f'the buildings\' donor is a building: type {dn.def_type}')
+    check(len(sm.parts) == 1 and sm.def_type in bld.SMALL_TYPES, f'the trees\' donor: {sm.def_name}, a small object')
     check(len(real) == len(gen.TEMPLATES) and all(1 <= len(t.parts) <= swp.MOST_PARTS for t in real),
           f'{len(real)} stock templates, 1..{swp.MOST_PARTS} parts each')
     check(all(t.sgo[:4] == b'SGO\0' and t.entry_names[0] for t in real), 'each has its SGO and a _gr ground')

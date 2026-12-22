@@ -8,6 +8,7 @@
 #include "thread_cpu.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
+#include "streamworld_fall_logic.h"
 #include "ai_ground_logic.h"
 #include "map_packs_logic.h"
 #include <cstdio>
@@ -1102,6 +1103,55 @@ void WalkChecks() {
     Check(w::Plan({a,box(90,25.5,130,40)},{0,0},3,13.0).empty() && w::Plan({a,box(90,28,130,40)},{0,0},3,13.0).size()==2,
           "walk: no end inside or against another prop");
 }
+// The storeys probe's burst: before a wall, never on it nor in the middle. The house of the run where nothing came of
+// either hit: 19 x 13.5 m turned 85 degrees, 3.2 m of reach; its walls a shell.
+void FallShotChecks() {
+    namespace w=crew::swwalk;
+    namespace f=crew::swfall;
+    constexpr double kReach=3.2;
+    const auto gap=[](const std::vector<w::Point>& walls,w::Point p) {   // m to the nearest wall
+        double least=1e30;
+        for(std::size_t i=0;i<walls.size();++i) {
+            const auto a=walls[i],b=walls[(i+1)%walls.size()];
+            const double ex=b.x-a.x,ez=b.z-a.z,s=std::clamp(((p.x-a.x)*ex+(p.z-a.z)*ez)/(ex*ex+ez*ez),0.0,1.0);
+            least=(std::min)(least,std::hypot(p.x-a.x-s*ex,p.z-a.z-s*ez));
+        }
+        return least;
+    };
+    const auto rayAt=[](const std::vector<w::Point>& walls) {
+        return [&walls](w::Point a,w::Point b) {
+            const double len=std::hypot(b.x-a.x,b.z-a.z),dx=(b.x-a.x)/len,dz=(b.z-a.z)/len;
+            double first=-1.0;
+            for(std::size_t i=0;i<walls.size();++i) {
+                const auto p=walls[i],q=walls[(i+1)%walls.size()];
+                const double ex=q.x-p.x,ez=q.z-p.z,det=ex*dz-ez*dx;
+                if(std::fabs(det)<1e-9)continue;
+                const double t=(ex*(p.z-a.z)-ez*(p.x-a.x))/det,u=(dx*(p.z-a.z)-dz*(p.x-a.x))/det;
+                if(t>=0.0 && t<=len && u>=0.0 && u<=1.0 && (first<0.0 || t<first))first=t;
+            }
+            return first;
+        };
+    };
+    const double c=std::cos(-1.478),s=std::sin(-1.478);
+    std::vector<w::Point> house;
+    for(const auto& p:{w::Point{-9.5,-6.75},w::Point{9.5,-6.75},w::Point{9.5,6.75},w::Point{-9.5,6.75}})
+        house.push_back({p.x*c+p.z*s-27.925,-p.x*s+p.z*c+57.255});
+    const auto o=w::OutlineOf(house);
+    Check(gap(house,{-27.925,57.255})>kReach,"storeys: under the middle of the house no wall is in reach");
+    const auto one=f::Before(o,{0,10},static_cast<std::size_t>(-1),rayAt(house));
+    Check(one.found && std::fabs(gap(house,one.at)-f::kStandOff)<1e-6 && w::Depth(o,one.at)<0.0 && std::fabs(one.wall)<1e-6,
+          "storeys: the first burst is a metre before the nearest wall");
+    const auto two=f::Before(o,{0,10},one.side,rayAt(house));
+    Check(two.found && two.side!=one.side && std::fabs(gap(house,two.at)-f::kStandOff)<1e-6 && w::Depth(o,two.at)<0.0,
+          "storeys: the second before another one");
+    // An L: the outline's slanted side stands before an open corner; the burst goes to the wall behind it.
+    const std::vector<w::Point> ell={{0,0},{20,0},{20,8},{8,8},{8,20},{0,20}};
+    const auto lo=w::OutlineOf(ell);
+    const auto in=f::Before(lo,{40,40},static_cast<std::size_t>(-1),rayAt(ell));
+    Check(in.found && in.wall>1.0 && gap(ell,in.at)>0.5 && gap(ell,in.at)<=f::kStandOff+1e-6,"storeys: a wall behind the outline is the one hit");
+    Check(!f::Before(o,{0,10},static_cast<std::size_t>(-1),[](w::Point,w::Point){return -1.0;}).found &&
+          !f::Before(w::Outline{},{0,0},0,rayAt(house)).found,"storeys: no wall found, no burst");
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -1126,6 +1176,7 @@ int main(int argc,char** argv) {
     WatchChecks();
     GroundChecks();
     WalkChecks();
+    FallShotChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

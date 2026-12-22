@@ -49,8 +49,10 @@ import texfile
 import texfile_accel
 
 FORMAT = 'EDF6 building objects'
-VERSION = 4                       # 2: the models' `_hk` debris pair; 3: a model is a part a storey slab (+ its structure);
-                                  # 4: `dy`, an object's and a far group's height over the runtime's ground at its pos
+VERSION = 5                       # 2: the models' `_hk` debris pair; 3: a model is a part a storey slab (+ its structure);
+                                  # 4: `dy`, an object's and a far group's height over the runtime's ground at its pos;
+                                  # 5: a debris bone at its body's position (all at the model's origin before: the
+                                  # pieces' rigid bodies started in the ground, off what was drawn)
 DATA_VERSION = 4                  # in every stable id: bump when the same input would place different objects
 BLOCK = 1024.0                    # the stream block (pylib/streamworld.py BLOCK)
 QUANT = 0.25                      # m: ring vertices in their rectangle frame

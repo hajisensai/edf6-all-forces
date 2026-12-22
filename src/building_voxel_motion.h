@@ -318,8 +318,9 @@ inline bool SweepGroup(const Body& other,bool sameBuilding,const Query& q,Contac
 
 // localSupportOffset points FROM the mass centre TO its former support; boxOffset FROM the mass centre TO
 // the middle of the collision box, both in the building frame. An off-centre piece starts tipping towards its
-// overhang; a centred piece receives a smaller, reproducible tumble.
-inline Body Detach(Vec3 centre,Vec3 half,Vec3 velocity,float yaw,std::uint32_t seed,Vec3 localSupportOffset={},
+// overhang. A centred one starts without a turn: nothing gives it one (a made-up 0.8 rad/s had whole storeys 16 degrees
+// askew by the time their pieces were made).
+inline Body Detach(Vec3 centre,Vec3 half,Vec3 velocity,float yaw,Vec3 localSupportOffset={},
                    Vec3 boxOffset={}) noexcept {
     Body b{};
     if(!Finite(centre) || !Finite(half) || !Finite(velocity) || !Finite(localSupportOffset) || !Finite(boxOffset) ||
@@ -331,17 +332,12 @@ inline Body Detach(Vec3 centre,Vec3 half,Vec3 velocity,float yaw,std::uint32_t s
     const float x=localSupportOffset.x/half.x,z=localSupportOffset.z/half.z;
     const float lever=(std::max)(std::fabs(x),std::fabs(z));
     // Principal axis of the eccentric load. It still points along the correct side after applying the building yaw.
-    const std::uint32_t bits=(seed^(seed>>16))*0x9e3779b9u;
     if(lever>0.08f) {
         b.tipAxis=std::fabs(x)>=std::fabs(z) ? Vec3{0,0,x>0 ? 1.f : -1.f} : Vec3{z>0 ? -1.f : 1.f,0,0};
         b.tipRemaining=kQuarterTurn;
         b.pinned=true;b.pivotArm=localSupportOffset;
         b.pivotWorld=centre+Rotate(localSupportOffset,b.angles);
-    } else {
-        const float sign=(bits&0x10000u) ? 1.f : -1.f;
-        b.spin=(bits&0x20000u) ? Vec3{sign*0.8f,0,0} : Vec3{0,0,sign*0.8f};
     }
-    if(!b.pinned)b.spin.y=(static_cast<float>((bits>>24)&255u)/255.f-0.5f)*0.45f;
     return b;
 }
 

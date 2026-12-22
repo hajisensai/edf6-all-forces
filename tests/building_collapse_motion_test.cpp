@@ -40,13 +40,13 @@ std::vector<Storey> Storeys() {
 void StoreysComeDown() {
     auto s=Storeys();
     const Vec3 off{2.3f,0,-2.3f};   // the box's middle from the mass centre
-    bool never=true;
+    bool never=true,level=true;
     for(int frame=0;frame<90;++frame) {
         const float now=frame*kDt;
         for(auto& a:s) {
             if(!a.in && now>=a.release) {
                 a.in=true;
-                a.body=Detach({-2.3f,a.placed,2.3f},{12,a.part==1 ? 3.f : 1.5f,11},{},0,325u+a.part,{},off);
+                a.body=Detach({-2.3f,a.placed,2.3f},{12,a.part==1 ? 3.f : 1.5f,11},{},0,{},off);
             }
             if(!a.in || a.out)continue;
             if(now>=a.release+0.35f) {
@@ -74,14 +74,16 @@ void StoreysComeDown() {
                 return found;
             });
             never=never && a.body.centre.y<=a.placed+0.01f;
+            level=level && std::fabs(a.body.angles.x)+std::fabs(a.body.angles.y)+std::fabs(a.body.angles.z)<1e-4f;
         }
     }
     Check(never,"no storey rises while it falls");
+    Check(level,"a storey nothing turned comes down level");
     Check(std::all_of(s.begin(),s.end(),[](const Storey& a){return a.out;}),"every storey is handed over");
 }
 
 void Groups() {
-    Body under=Detach({0,5,0},{5,1,5},{},0,1);
+    Body under=Detach({0,5,0},{5,1,5},{},0);
     Query q;q.from={0,6.5f,0};q.to={0,6.4f,0};q.size={5,1,5};
     Contact c{};
     Check(!SweepGroup(under,true,q,c),"two falling storeys of one building pass");
