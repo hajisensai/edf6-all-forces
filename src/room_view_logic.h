@@ -1,17 +1,15 @@
 #pragma once
-// 整备的房间版（设计稿 Room.dc.html，docs/plan-2026-11-28-armory-redesign.md 阶段 5）：右边成员列（每人一行：名字、兵种、
-// 准备 / 模型生成中 / 还在配，点的颜色同稿：绿已准备、琥珀忙、灰还在配、红坏了；本机一行描橙边），下面「开始条件」面板
-// （开房者开始闸门 room_sync_logic.h HoldOf 的原话，缺谁写谁），中间卡片下面「开房者规则」只读面板（价格倍率、禁用的支援）。
-// 纯数据与画法：成员由 room_sync.h RoomMembers 给（运行时转成这里的 Member），文字由运行时给（hudtext），这里不碰
-// 游戏、不碰 Coop。准备键本身在 armory_nav.h（HubEffects::arm，客人的 ≡ / Space / 顶栏按钮）。
+// 整备 › 房间 的数据：成员每人一行（名字、兵种、准备 / 模型生成中 / 还在配；点的颜色绿已准备、琥珀忙、灰还在配、红坏了）、
+// 开始条件（开房者开始闸门 room_sync_logic.h HoldOf 的原话，缺谁写谁）、开房者的规则（价格倍率、禁用的支援）。纯数据：成员由
+// room_sync.h RoomMembers 给（运行时转成这里的 Member），文字由运行时给（hudtext），不碰游戏、不碰 Coop。画在
+// room_workspace_logic.h。
 #include "armory_logic.h"
 #include <cstdint>
 #include <cwchar>
 
 namespace crew::armory::roomview {
 
-inline constexpr int kRowsMost=64;    // full Coop room member list (scrollable in Room workspace; compact hub shows 4)
-inline constexpr int kCompactRows=4;
+inline constexpr int kRowsMost=64;    // every member of a full room
 inline constexpr int kNeedsMost=8;    // the start panel's lines
 inline constexpr std::size_t kRulesCap=512;   // full unwrapped disabled-units list (never truncated at 64 chars)
 
@@ -151,53 +149,6 @@ inline void ComposeRules(bool known,bool host,float ptScale,const wchar_t* disab
     if(tenths%10==0)_snwprintf_s(scale,_TRUNCATE,L"%d",tenths/10);
     else _snwprintf_s(scale,_TRUNCATE,L"%d.%d",tenths/10,(tenths<0 ? -tenths : tenths)%10);
     _snwprintf_s(out->rules,_TRUNCATE,w.rulesLine,scale,disabled && *disabled ? disabled : w.rulesNone);
-}
-
-// ---- the picture (design units 1920 x 1080) ---------------------------------------------------------------------------
-namespace geo {
-inline constexpr skin::Rect kMembers{1452,128,1872,500};
-inline constexpr float kRowY0=166,kRowH=72,kRowPitch=82;
-inline constexpr skin::Rect kStart{1452,520,1872,940};
-inline constexpr skin::Rect kRules{792,764,1420,940};
-constexpr skin::Rect RowRect(int i) noexcept {
-    return skin::Rect{kMembers.x0,kRowY0+kRowPitch*static_cast<float>(i),kMembers.x1,
-                      kRowY0+kRowPitch*static_cast<float>(i)+kRowH};
-}
-}  // namespace geo
-
-inline void Draw(Layer& b,const Panel& p) noexcept {
-    // members (compact hub column shows up to kCompactRows; full Room workspace shows scrollable 64)
-    b.Say(p.membersHead,geo::kMembers.x0,geo::kMembers.y0,26,skin::kText,Align::left,true,geo::kMembers.W());
-    const int compact=p.shown<kCompactRows ? p.shown : kCompactRows;
-    for(int i=0;i<compact;++i){
-        const Row& r=p.row[i];
-        const skin::Rect c=geo::RowRect(i);
-        skin::Cell(&b.quads,c);
-        if(r.self){
-            constexpr float e=2;
-            b.quads.Box(skin::Rect{c.x0,c.y0,c.x1,c.y0+e},skin::kCursor);
-            b.quads.Box(skin::Rect{c.x0,c.y1-e,c.x1,c.y1},skin::kCursor);
-            b.quads.Box(skin::Rect{c.x0,c.y0,c.x0+e,c.y1},skin::kCursor);
-            b.quads.Box(skin::Rect{c.x1-e,c.y0,c.x1,c.y1},skin::kCursor);
-        }
-        b.quads.Box(skin::Rect{c.x0+16,c.y0+29,c.x0+30,c.y0+43},DotColour(r.dot));
-        b.Say(r.name,c.x0+44,c.y0+8,24,skin::kText,Align::left,true,c.W()-60);
-        b.Say(r.detail,c.x0+44,c.y0+40,20,r.dot==Dot::warn ? kStatusWarn : skin::kTextDim,Align::left,false,c.W()-60);
-    }
-    // the start conditions
-    skin::Panel(&b.quads,geo::kStart);
-    b.Say(p.startHead,geo::kStart.x0+18,geo::kStart.y0+14,24,skin::kText,Align::left,true,geo::kStart.W()-36);
-    b.Say(p.startRule,geo::kStart.x0+18,geo::kStart.y0+50,20,skin::kTextDim,Align::left,false,geo::kStart.W()-36);
-    for(int i=0;i<p.needs;++i){
-        const std::uint32_t c=p.go && i==0 ? kDotReady : p.needWarn[i] ? kStatusWarn : skin::kText;
-        b.Say(p.need[i],geo::kStart.x0+18,geo::kStart.y0+92+46*static_cast<float>(i),20,c,Align::left,p.go && i==0,
-              geo::kStart.W()-36);
-    }
-    // the host's rules (wrapped cleanly so long disabled lists never clip)
-    skin::Panel(&b.quads,geo::kRules);
-    b.Say(p.rulesHead,geo::kRules.x0+18,geo::kRules.y0+12,24,skin::kText,Align::left,true,geo::kRules.W()-36);
-    b.SayWrapped(p.rules,geo::kRules.x0+18,geo::kRules.y0+48,20,skin::kText,geo::kRules.W()-36,24,3,false);
-    b.Say(p.rulesNote,geo::kRules.x0+18,geo::kRules.y1-34,18,skin::kTextDim,Align::left,false,geo::kRules.W()-36);
 }
 
 }  // namespace crew::armory::roomview

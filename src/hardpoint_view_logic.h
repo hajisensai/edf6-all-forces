@@ -1,17 +1,17 @@
 #pragma once
-// 装配工作区 — 载具 / 自定义机甲与载具 / 乘员子页（统一顶栏 y=0..80 下方：装配子模式次栏 + 左分组列表 + 中3D挂点图与分段载重条 + 右明细与字段）。
-// 数据与规则全在 support_edit_logic.h 的 VehicleEdit。
+// 整备 › 载具: left the vehicles by kind, middle the picked one with its slots called out, right what it carries; a slot
+// opened there lists everything it can hold (docs/design-2026-12-22-armory-ui.md). Data and rules: support_edit_logic.h's
+// VehicleEdit.
 #include "armory_nav.h"
 #include "support_edit_logic.h"
 #include <vector>
-#include "hudtext.h"
-#include "i18n.h"
 
 namespace crew::supportpages::hardpointview {
 namespace nav=crew::armory::nav;
+namespace ui=crew::armory::ui;
 
 enum Group : int { kGroupMech, kGroupOwn, kGroupJets, kGroupGround, kGroupCrew, kGroups };
-// The list's group of unit `u`: ALL custom parts builds (OWN_MECH, OWN_GROUND, OWN_CRAWLER) promoted first!
+// The list's group of unit `u`: the parts builds (OWN_MECH, OWN_GROUND, OWN_CRAWLER) first.
 inline int GroupOf(const rm::Unit& u) noexcept {
     if(rm::IsParts(u))return kGroupMech;
     if(rm::IsCrewUnit(u))return kGroupCrew;
@@ -25,37 +25,32 @@ inline Tx GroupName(int g) noexcept {
 }
 
 namespace geo {
-inline constexpr skin::Rect kTitleBar=nav::kHeadingBar;
-// [装配] Sub-bar (y = 84..128): 4 sub-modes
-inline constexpr int kSubTabs=4;
-inline skin::Rect SubTab(int i) noexcept {
-    const float w=240.f, gap=10.f, x=48.f+static_cast<float>(i)*(w+gap);
-    return skin::Rect{x,86,x+w,126};
+inline constexpr float kLineH=40.f;
+inline constexpr int kLinesShown=static_cast<int>(ui::kList.H()/kLineH);
+constexpr skin::Rect Line(int v) noexcept { return ui::RowAt(skin::Rect{ui::kList.x0,0,ui::kList.x1-10.f,0},ui::kY0,v,kLineH); }
+inline constexpr float kLoadH=56.f;   // under the view: what it weighs of what it may
+inline constexpr skin::Rect kView=ui::kStage;
+constexpr skin::Rect ViewOf(bool weighed) noexcept {
+    return weighed ? skin::Rect{kView.x0,kView.y0,kView.x1,kView.y1-kLoadH-8.f} : kView;
 }
-
-inline constexpr skin::Rect kList{48,136,560,996};
-inline constexpr float kLineX0=64,kLineX1=544,kLineY0=152,kLinePitch=44,kLineH=40;
-inline constexpr int kLinesShown=18;
-inline constexpr skin::Rect kView3D{584,136,1344,864};
-inline constexpr skin::Rect kHole{592,176,1336,856};
-inline constexpr skin::Rect kWeight{584,878,1344,996};
-inline constexpr skin::Rect kDetails{1368,136,1872,996};
-inline constexpr float kItemX0=1384,kItemX1=1856,kItemY0=214,kItemPitch=44,kItemH=40;
-inline constexpr int kItemsShown=10;
-inline constexpr skin::Rect kBtnDupPylon{1384,650,1614,686};
-inline constexpr skin::Rect kBtnDelPylon{1626,650,1856,686};
-inline constexpr float kFieldY0=698,kFieldPitch=52,kFieldH=48;
-inline skin::Rect Line(int v) noexcept {
-    const float y=kLineY0+kLinePitch*static_cast<float>(v);
-    return skin::Rect{kLineX0,y,kLineX1,y+kLineH};
-}
-inline skin::Rect Item(int i) noexcept {
-    const float y=kItemY0+kItemPitch*static_cast<float>(i);
-    return skin::Rect{kItemX0,y,kItemX1,y+kItemH};
-}
-inline skin::Rect Field(int f) noexcept {
-    const float y=kFieldY0+kFieldPitch*static_cast<float>(f);
-    return skin::Rect{kItemX0,y,kItemX1,y+kFieldH};
+inline constexpr skin::Rect kLoad{kView.x0,kView.y1-kLoadH,kView.x1,kView.y1};
+// Right: the items; an item opened, the way back over what it can hold.
+inline constexpr float kItemY=ui::kY0+48.f,kItemH=48.f;
+inline constexpr int kItemsShown=static_cast<int>((ui::kY1-kItemY)/kItemH);
+constexpr skin::Rect Item(int v) noexcept { return ui::RowAt(ui::kDetail,kItemY,v,kItemH); }
+inline constexpr skin::Rect kBack{ui::kDetail.x0,ui::kY0,ui::kDetail.x1,ui::kY0+44.f};
+inline constexpr float kPickY=ui::kY0+60.f,kPickH=52.f;
+constexpr skin::Rect Pick(int v) noexcept { return ui::RowAt(skin::Rect{ui::kDetail.x0,0,ui::kDetail.x1-10.f,0},kPickY,v,kPickH); }
+constexpr int PicksShown(bool buttons) noexcept { return static_cast<int>((ui::kY1-kPickY-(buttons ? 60.f : 0.f))/kPickH); }
+inline constexpr skin::Rect kCopy{ui::kDetail.x0,ui::kY1-48.f,ui::kDetail.x0+242.f,ui::kY1};
+inline constexpr skin::Rect kRemove{ui::kDetail.x1-242.f,ui::kY1-48.f,ui::kDetail.x1,ui::kY1};
+inline constexpr float kPaletteY=kPickY+2.f*kPickH+12.f,kSwatchH=34.f,kSwatchGap=6.f;
+inline constexpr int kSwatchColumns=7,kSwatchesMost=42;
+constexpr skin::Rect Swatch(int i) noexcept {
+    const float w=(ui::kDetail.W()-kSwatchGap*static_cast<float>(kSwatchColumns-1))/static_cast<float>(kSwatchColumns);
+    const float x=ui::kDetail.x0+static_cast<float>(i%kSwatchColumns)*(w+kSwatchGap);
+    const float y=kPaletteY+ui::kHeadH+4.f+static_cast<float>(i/kSwatchColumns)*(kSwatchH+kSwatchGap);
+    return skin::Rect{x,y,x+w,y+kSwatchH};
 }
 }  // namespace geo
 
@@ -64,156 +59,100 @@ public:
     void Attach(VehicleEdit* edit,bool preview=true) noexcept {
         page_=edit;preview_=preview;
         BuildList();
-        vp_.area=geo::kHole;   // the view's Look and the runtime's placement use this drawer's 3D panel
+        vp_.area=geo::kView;
     }
     const Viewport& View() const noexcept { return vp_; }
     const ar::Pos& At() const noexcept { return pos_; }
     const ar::Pos& PreviewAt() const noexcept { return pos_; }
-    int Region() const noexcept { return region_; }   // 0 the list, 1 the unit's items, 2 the item's fields
+    int Region() const noexcept { return region_; }   // 0 the list, 1 the unit's items, 2 what the item can hold
     int Top() const noexcept { return top_; }
+    int PickAt() const noexcept { return pick_; }     // region 2's row
+    int PickTop() const noexcept { return pickTop_; }
+    const std::vector<Choice>& Picks() const noexcept { return picks_; }
     struct ListLine { int group=0; int row=-1; };
     const std::vector<ListLine>& List() const noexcept { return lines_; }
 
     void Open(int row,int) noexcept override {
         pos_=ar::Pos{0,row,0,0};
-        region_=0;top_=0;browsing_=false;hoverKnown_=false;hoverListRow_=-1;reqSwitch_=-1;
+        region_=top_=itemTop_=0;browsing_=false;at_=ui::Pointer{};
         Settle();
     }
     bool Frame(const nav::DrawerKeys& k) noexcept override {
         const ar::Input& in=*k.in;
         const bool* press=k.press;
-        if(!page_ || page_->Rows()<=0){
-            if(in.pointer && press[ar::kMouseLeft])return ClickSubBar(in.x,in.y);
-            return false;
-        }
+        at_.See(in);
+        if(!page_ || page_->Rows()<=0)return false;
         Settle();
-        bool took=false;
-        const int looked=preview_ ? vp_.Look(in,Hole(nullptr),page_->StandYaw()) : 0;
-        const int wheel=looked&ar::kLookWheel ? 0 : in.wheel;
-        const int dcam=(press[ar::kSubNext] ? 1 : 0)-(press[ar::kSubPrev] ? 1 : 0);
-        if(dcam)vp_.Cycle(dcam);
-        const int dgroup=(press[ar::kTabNext] ? 1 : 0)-(press[ar::kTabPrev] ? 1 : 0);
-        if(dgroup)JumpGroup(dgroup);
+        const int looked=preview_ ? vp_.Look(in,Hole(nullptr),page_->StandYaw(),!in.pointer || CalloutUnder(in.x,in.y)<0) : 0;
+        const int wheel=looked&ar::kLookWheel || !in.pointer ? 0 : in.wheel;
+        if(const int d=(press[ar::kSubNext] ? 1 : 0)-(press[ar::kSubPrev] ? 1 : 0))vp_.Cycle(d);
+        const auto key=[&](int which) noexcept { return press[which] && !(in.stickKeys&ar::KeyBit(which)); };
+        if(const int d=(key(ar::kAltNext) ? 1 : 0)-(key(ar::kAltPrev) ? 1 : 0))JumpGroup(d);
         const int dy=(press[ar::kDown] || press[ar::kKeyS] ? 1 : 0)-(press[ar::kUp] || press[ar::kKeyW] ? 1 : 0);
         const int dx=(press[ar::kRight] ? 1 : 0)-(press[ar::kLeft] ? 1 : 0);
-        const bool overList=in.pointer && geo::kList.Contains(in.x,in.y);
-        const bool overDetails=in.pointer && geo::kDetails.Contains(in.x,in.y);
-        const bool overItems=overDetails && in.y>=geo::kItemY0 && in.y<geo::kBtnDupPylon.y0;
-        // Scrolling the catalog never changes the model or abandons the edit on the right.
-        // Selecting a row or moving the keyboard / pad focus returns to following the selection.
-        if(wheel && overList){
-            browsing_=true;
-            top_-=wheel;
-        }
-        if(wheel && overItems && Items()>0){
-            region_=1;
-            itemTop_=ar::detail::Clamp(itemTop_-wheel,0,MaxItemTop());
-        }
-        // 1-key Delete on a pylon (when in item or field region)
-        if(press[ar::kDelete] && region_>=1){
-            if(page_->DeletePylon(pos_)){took=true;Settle();}
-        }
-        if(region_==0){
+        bool took=false;
+        // Scrolling the list never changes the unit or leaves the edit on the right.
+        if(wheel && ui::kList.Contains(in.x,in.y)){browsing_=true;top_-=wheel;}
+        if(press[ar::kDelete] && region_>=1 && page_->DeletePylon(pos_)){region_=1;took=true;}
+        else if(region_==0){
             if(dy){browsing_=false;StepUnit(dy);}
             if(dx>0 || press[ar::kConfirm]){region_=1;pos_.item=0;}
         }else if(region_==1){
-            const int n=Items();
-            if(dy && n>0)pos_.item=ar::detail::Clamp(pos_.item+dy,0,n-1);
-            if(wheel && overDetails && n>0)pos_.item=ar::detail::Clamp(pos_.item-wheel,0,n-1);
+            if(dy)pos_.item=ar::detail::Clamp(pos_.item+dy,0,Items()-1);
+            if(wheel && ui::kDetail.Contains(in.x,in.y))itemTop_=ar::detail::Clamp(itemTop_-wheel,0,Most(Items(),geo::kItemsShown));
             if(dx<0 || press[ar::kCancel]){region_=0;took=press[ar::kCancel];}
-            else if(dx>0 && Fields()>0){region_=2;pos_.field=0;}
-            else if(press[ar::kConfirm]){
-                if(Fields()>0){region_=2;pos_.field=0;}
-                else page_->Activate(pos_);
-            }
-        }else{
-            const int n=Fields();
-            if(dy && n>0)pos_.field=ar::detail::Clamp(pos_.field+dy,0,n-1);
-            if(dx)page_->Step(pos_,dx);
-            if(wheel && overDetails)page_->Step(pos_,wheel>0 ? 1 : -1);
-            if(press[ar::kConfirm])page_->Activate(pos_);
-            if(press[ar::kCancel]){region_=1;took=true;}
-        }
+            else if(dx>0){if(Opens())OpenItem();}
+            else if(press[ar::kConfirm])Enter();
+        }else took=PickFrame(k,dx,dy,wheel);
         Settle();
-        if(in.pointer){
-            const bool moved=!hoverKnown_ || in.x!=hoverX_ || in.y!=hoverY_;
-            hoverKnown_=true;hoverX_=in.x;hoverY_=in.y;
-            if((moved && !wheel) || (wheel && overList))Hover(in.x,in.y);
-            if(press[ar::kMouseLeft])took=Click(in.x,in.y) || took;
-            Settle();
-        }
+        if(in.pointer && press[ar::kMouseLeft] && !vp_.dragging){took=Click(in.x,in.y) || took;Settle();}
         return took;
     }
     bool Commit(wchar_t* why,std::size_t cap) noexcept override { return !page_ || page_->Commit(why,cap); }
     bool HasPendingEdits() const noexcept override { return page_ && page_->Pending(); }
-    int TakeSwitch() noexcept override { const int r=reqSwitch_;reqSwitch_=-1;return r; }
-    bool Hole(ar::skin::Rect* out) const noexcept override {
+    bool Hole(skin::Rect* out) const noexcept override {
         const Env* e=page_ ? page_->EnvOf() : nullptr;
         if(!preview_ || !e || !e->previewOn || !page_->PreviewOf(pos_,nullptr))return false;
-        if(out)*out=geo::kHole;
+        if(out)*out=vp_.area;
         return true;
     }
     int Hints(uichrome::Key* out,int most) const noexcept override {
         using uichrome::Caps;
-        const Tx first=region_==0 ? Tx::armoryHpHintUnit : region_==1 ? Tx::armoryHpHintPoint : Tx::armoryUnitHintStep;
-        const uichrome::Key keys[5]={
-            region_==2 ? Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2190\x2192",nullptr)
-                       : Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2191\x2193",nullptr),
-            Caps(hudtext::Tr(Tx::armoryHpHintEnter),L"A",nullptr,L"Enter",nullptr),
-            Caps(EDF_TR(L"删除挂架"),nullptr,nullptr,L"Del",nullptr),
-            Caps(hudtext::Tr(Tx::armoryUnitHintCam),L"LT",L"RT",L"Z",L"C"),
-            Caps(hudtext::Tr(Tx::armoryUnitHintBack),L"B",nullptr,L"Esc",nullptr,true)};
+        const rm::Unit* u=Unit();
+        const bool pylon=region_>=1 && u && ItemAt(*u).kind==It::pylon;
+        const bool steps=region_==2 && Lead()>0 && pick_<Lead();
+        const uichrome::Key keys[4]={
+            steps ? Caps(hudtext::Tr(Tx::armoryUnitHintStep),L"\x271A",nullptr,L"\x2190\x2192",nullptr)
+                  : Caps(region_==0 ? EDF_TR(L"配置") : region_==1 ? EDF_TR(L"更换") : EDF_TR(L"装上"),L"A",nullptr,L"Enter",nullptr),
+            Caps(region_==0 ? EDF_TR(L"换类别") : EDF_TR(L"返回"),region_==0 ? nullptr : L"B",nullptr,region_==0 ? L"A" : L"Esc",region_==0 ? L"D" : nullptr),
+            Caps(pylon ? EDF_TR(L"移除挂架") : nullptr,nullptr,nullptr,L"Del",nullptr),
+            Caps(hudtext::Tr(Tx::armoryUnitHintCam),L"LT",L"RT",L"Z",L"C")};
         int n=0;
-        for(int i=0;i<5 && n<most;++i)out[n++]=keys[i];
+        for(const uichrome::Key& k:keys)if(n<most && k.label)out[n++]=k;
         return n;
     }
     void Build(ar::Layer* base) const noexcept override {
         ar::Layer& b=*base;
-        // [装配] Sub-bar
-        const rm::Unit* curU=Unit();
-        const int curGroup=curU ? GroupOf(*curU) : kGroupMech;
-        const int activeSub=curGroup==kGroupMech ? 0 : curGroup==kGroupCrew ? 3 : 1;
-        static constexpr const wchar_t* kSubNames[geo::kSubTabs]={
-            N_(L"机甲与自定义载具"),
-            N_(L"战机与坦克挂载"),
-            N_(L"支援小队编成"),
-            N_(L"支援乘员配色")};
-        for(int i=0;i<geo::kSubTabs;++i){
-            const skin::Rect r=geo::SubTab(i);
-            const bool on=i==activeSub;
-            skin::Pill(&b.quads,r,on,on,hoverKnown_ && r.Contains(hoverX_,hoverY_));
-            b.Say(i18n::Tr(kSubNames[i]),(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
-        }
-
-        skin::Rect hole{};
-        const bool shown=Hole(&hole);
-        if(shown){
-            skin::PanelAround(&b.quads,geo::kView3D,hole);
-            b.hole=hole;
-            b.holeQuads=b.quads.n;
-        }else{
-            skin::PanelSolid(&b.quads,geo::kView3D);
-        }
+        const rm::Unit* u=Unit();
+        DrawStage(b,u);
         DrawList(b);
-        if(!curU)return;
-        DrawView(b,*curU,shown);
-        DrawWeight(b,*curU);
-        DrawDetails(b,*curU);
+        if(!u)return;
+        DrawLoad(b,*u);
+        if(region_==2)DrawPicks(b,*u);
+        else DrawItems(b,*u);
     }
 
 private:
     VehicleEdit* page_=nullptr;
     std::vector<ListLine> lines_;
+    std::vector<Choice> picks_;   // region 2: what the open item can hold
     Viewport vp_{};
-    bool preview_=true;
+    bool preview_=true,browsing_=false;
     ar::Pos pos_{};
-    int region_=0,top_=0,itemTop_=0;
-    bool hoverKnown_=false,browsing_=false;
-    float hoverX_=0,hoverY_=0;
-    int hoverListRow_=-1;
-    int reqSwitch_=-1;
+    int region_=0,top_=0,itemTop_=0,pick_=0,pickTop_=0,colour_=0;   // colour_: a crew's (0 primary, 1 secondary)
+    ui::Pointer at_;
 
-    // The catalog stays in the same order while attached. Loadout edits only change row content.
+    // The list stays in the same order while attached. Loadout edits only change what a row says.
     void BuildList() {
         lines_.clear();
         if(!page_)return;
@@ -229,33 +168,25 @@ private:
             }
         }
     }
-
+    static constexpr int Most(int n,int shown) noexcept { return n>shown ? n-shown : 0; }
     const rm::Unit* Unit() const noexcept { return page_ ? page_->UnitOfRow(pos_.row) : nullptr; }
+    ItemRef ItemAt(const rm::Unit& u) const noexcept { return VehicleEdit::ItemOf(u,pos_.item); }
     int Items() const noexcept { return page_ ? page_->Items(pos_) : 0; }
-    int MaxItemTop() const noexcept {
-        const int n=Items();
-        return n>geo::kItemsShown ? n-geo::kItemsShown : 0;
-    }
-    int Fields() const noexcept { return page_ ? page_->Fields(pos_) : 0; }
     int LineOf(int row) const noexcept {
-        for(int i=0;i<static_cast<int>(lines_.size());++i)if(lines_[i].row==row)return i;
+        for(int i=0;i<static_cast<int>(lines_.size());++i)if(lines_[static_cast<std::size_t>(i)].row==row)return i;
         return -1;
     }
     void StepUnit(int d) noexcept {
         for(int i=LineOf(pos_.row)+d;i>=0 && i<static_cast<int>(lines_.size());i+=d)
-            if(lines_[i].row>=0){SetUnit(lines_[i].row);return;}
-    }
-    void JumpToGroup(int g) noexcept {
-        for(const auto& line:lines_)if(line.group==g && line.row>=0){SetUnit(line.row);return;}
+            if(lines_[static_cast<std::size_t>(i)].row>=0){SetUnit(lines_[static_cast<std::size_t>(i)].row);return;}
     }
     void JumpGroup(int d) noexcept {
-        const int n=static_cast<int>(lines_.size());
-        const int at=LineOf(pos_.row);
+        const int n=static_cast<int>(lines_.size()),at=LineOf(pos_.row);
         if(n<=0 || at<0)return;
         int heads[kGroups]{},k=0,mine=0;
-        for(int i=0;i<n;++i)if(lines_[i].row<0){if(i<=at)mine=k;heads[k++]=i;}
+        for(int i=0;i<n;++i)if(lines_[static_cast<std::size_t>(i)].row<0){if(i<=at)mine=k;heads[k++]=i;}
         const int to=heads[ar::detail::Wrap(mine+d,k)];
-        if(to+1<n)SetUnit(lines_[to+1].row);
+        if(to+1<n)SetUnit(lines_[static_cast<std::size_t>(to)+1].row);
     }
     void SetUnit(int row) noexcept {
         browsing_=false;
@@ -264,356 +195,303 @@ private:
         region_=0;
         Settle();
     }
+    bool Weighed(const rm::Unit& u) const noexcept { return !rm::IsCrewUnit(u) && !rm::IsParts(u) && rm::UnitBudgetKg(u)>0; }
     void Settle() noexcept {
-        if(!page_ || page_->Rows()<=0){pos_=ar::Pos{};region_=0;top_=0;return;}
+        if(!page_ || page_->Rows()<=0){pos_=ar::Pos{};region_=top_=0;return;}
         pos_.row=ar::detail::Clamp(pos_.row,0,page_->Rows()-1);
+        const rm::Unit* u=Unit();
+        vp_.area=geo::ViewOf(u && Weighed(*u));
         const int items=Items();
         pos_.item=items>0 ? ar::detail::Clamp(pos_.item,0,items-1) : 0;
-        if(region_==2){
-            const int n=Fields();
-            if(n<=0)region_=1;
-            else pos_.field=ar::detail::Clamp(pos_.field,0,n-1);
-        }
-        if(region_<2)pos_.field=0;
+        pos_.field=0;
         if(region_==0)pos_.item=0;
-        if(pos_.item<itemTop_)itemTop_=pos_.item;
-        if(pos_.item>=itemTop_+geo::kItemsShown)itemTop_=pos_.item-geo::kItemsShown+1;
-        itemTop_=ar::detail::Clamp(itemTop_,0,MaxItemTop());
-        // the list scrolled to the cursor
-        const int n=static_cast<int>(lines_.size());
-        const int at=LineOf(pos_.row);
-        if(!browsing_){
-            if(at>=0 && at<top_+1)top_=at>0 && lines_[at-1].row<0 ? at-1 : at;   // its group's header shown with the first
-            if(at>=top_+geo::kLinesShown)top_=at-geo::kLinesShown+1;
+        if(region_==1 && !at_.on)itemTop_=ui::Scrolled(itemTop_,pos_.item,geo::kItemsShown,items);
+        itemTop_=ar::detail::Clamp(itemTop_,0,Most(items,geo::kItemsShown));
+        const int n=static_cast<int>(lines_.size()),at=LineOf(pos_.row);
+        if(!browsing_ && at>=0){
+            top_=ui::Scrolled(top_,at,geo::kLinesShown,n);
+            if(at>0 && at-1<top_ && lines_[static_cast<std::size_t>(at)-1].row<0)top_=at-1;   // its group's name with the first
         }
-        top_=ar::detail::Clamp(top_,0,n>geo::kLinesShown ? n-geo::kLinesShown : 0);
+        top_=ar::detail::Clamp(top_,0,Most(n,geo::kLinesShown));
     }
-    int Spots(const rm::Unit& u,CalloutSpot* s) const noexcept {
-        return CalloutSpots(*page_->EnvOf(),u,Hole(nullptr),s,geo::kHole);
+    int Spots(const rm::Unit& u,CalloutSpot* s) const noexcept { return CalloutSpots(*page_->EnvOf(),u,Hole(nullptr),s,vp_.area); }
+
+    // The row (room_menu.h) of the callout, or of its point on the model, under the pointer; -1 none.
+    int CalloutUnder(float x,float y) const noexcept {
+        const rm::Unit* u=Unit();
+        CalloutSpot s[kCalloutSpotsMost];
+        const int spots=u ? Spots(*u,s) : 0;
+        for(int k=0;k<spots;++k){
+            const skin::Rect dot{s[k].ax-18,s[k].ay-18,s[k].ax+18,s[k].ay+18};
+            if(s[k].box.Contains(x,y) || (s[k].anchored && dot.Contains(x,y)))return s[k].row;
+        }
+        return -1;
     }
-    int NumberOf(const CalloutSpot* s,int spots,int item) const noexcept {
-        for(int k=0;k<spots;++k)if(s[k].item==item)return k+1;
-        return 0;
+
+    // --- an item opened: rows before the choices (a pylon's rounds, a crew's two colours), then the choices ---
+    int Lead() const noexcept {
+        const rm::Unit* u=Unit();
+        const It k=u ? ItemAt(*u).kind : It::reset;
+        return k==It::pylon ? 1 : k==It::crew ? 2 : 0;
     }
-    // Hover NEVER steals selected unit from left list (only highlights visually); clicking selects unit!
-    void Hover(float x,float y) noexcept {
-        hoverListRow_=-1;
-        for(int v=0;v<geo::kLinesShown && top_+v<static_cast<int>(lines_.size());++v){
-            const int row=lines_[top_+v].row;
-            if(geo::Line(v).Contains(x,y) && row>=0){
-                hoverListRow_=row;
-                return;
+    bool Opens() const noexcept {
+        const rm::Unit* u=Unit();
+        if(!u)return false;
+        const It k=ItemAt(*u).kind;
+        return k==It::pylon || k==It::mech || k==It::crew || (k==It::gun && rm::IsTank(*u));
+    }
+    int PickRows() const noexcept { return Lead()+static_cast<int>(picks_.size()); }
+    bool PylonOpen() const noexcept { const rm::Unit* u=Unit(); return u && ItemAt(*u).kind==It::pylon; }
+    void Refill() { page_->Choices(pos_,&picks_); }
+    void OpenItem() {
+        region_=2;pickTop_=0;colour_=0;
+        Refill();
+        pick_=Lead()==2 ? 0 : Lead();
+        for(std::size_t i=0;i<picks_.size();++i)if(picks_[i].current)pick_=Lead()+static_cast<int>(i);
+        pickTop_=ui::Scrolled(0,pick_,geo::PicksShown(PylonOpen()),PickRows());
+    }
+    void Enter() {
+        if(Opens())OpenItem();
+        else page_->Activate(pos_);
+    }
+    // Row `lead` of the open item stepped.
+    void StepLead(int lead,int d) noexcept {
+        ar::Pos p=pos_;
+        p.field=PylonOpen() ? 1 : lead;
+        page_->Step(p,d);
+        colour_=lead;
+    }
+    void PickRow(int i) {
+        if(i<Lead())return;
+        page_->Pick(pos_,picks_[static_cast<std::size_t>(i-Lead())]);
+        Refill();
+    }
+    bool PickFrame(const nav::DrawerKeys& k,int dx,int dy,int wheel) {
+        const ar::Input& in=*k.in;
+        const int rows=PickRows(),vis=geo::PicksShown(PylonOpen());
+        pick_=ar::detail::Clamp(pick_,0,rows>0 ? rows-1 : 0);
+        if(dy){pick_=ar::detail::Clamp(pick_+dy,0,rows-1);pickTop_=ui::Scrolled(pickTop_,pick_,vis,rows);}
+        if(wheel && ui::kDetail.Contains(in.x,in.y))pickTop_=ar::detail::Clamp(pickTop_-wheel,0,Most(rows,vis));
+        if(pick_<Lead())colour_=pick_;
+        if(dx && pick_<Lead())StepLead(pick_,dx);
+        else if(k.press[ar::kConfirm])PickRow(pick_);
+        if(k.press[ar::kCancel] || (dx<0 && pick_>=Lead())){region_=1;return k.press[ar::kCancel];}
+        return false;
+    }
+    bool Click(float x,float y) {
+        if(vp_.Click(x,y))return true;
+        const rm::Unit* u=Unit();
+        if(u){
+            const int row=CalloutUnder(x,y);
+            if(row>=0){
+                if(SelectRow(*u,row))OpenItem();
+                return true;
             }
         }
+        for(int v=0;v<geo::kLinesShown && top_+v<static_cast<int>(lines_.size());++v){
+            const int row=lines_[static_cast<std::size_t>(top_+v)].row;
+            if(row<0 || !geo::Line(v).Contains(x,y))continue;
+            const int keep=top_;
+            SetUnit(row);
+            region_=0;top_=keep;browsing_=true;   // the row stays under the pointer
+            return true;
+        }
+        if(region_==2)return ClickPicks(x,y);
         const int items=Items();
-        for(int i=itemTop_;i<items && i<itemTop_+geo::kItemsShown;++i)
-            if(geo::Item(i-itemTop_).Contains(x,y)){if(pos_.item!=i || region_==0)region_=1;pos_.item=i;return;}
-        const int fields=region_>=1 ? Fields() : 0;
-        for(int f=0;f<fields;++f)if(geo::Field(f).Contains(x,y)){region_=2;pos_.field=f;return;}
-    }
-    bool ClickSubBar(float x,float y) noexcept {
-        for(int i=0;i<geo::kSubTabs;++i){
-            if(!geo::SubTab(i).Contains(x,y))continue;
-            if(i==0)JumpToGroup(kGroupMech);
-            else if(i==1){
-                JumpToGroup(kGroupJets);
-                if(const rm::Unit* u=Unit();!u || GroupOf(*u)==kGroupMech)JumpToGroup(kGroupGround);
-            }else if(i==2){reqSwitch_=nav::kSquads;}
-            else if(i==3)JumpToGroup(kGroupCrew);
+        for(int v=0;v<geo::kItemsShown && itemTop_+v<items;++v){
+            if(!geo::Item(v).Contains(x,y))continue;
+            pos_.item=itemTop_+v;region_=1;
+            Enter();
             return true;
         }
         return false;
     }
-    bool Click(float x,float y) noexcept {
-        if(ClickSubBar(x,y))return true;
-        for(int c=0;c<rp::kCameraPresetCount;++c)
-            if(CamButton(c,geo::kHole).Contains(x,y)){vp_.SetCamera(c);return true;}
-        if(const rm::Unit* u=Unit()){
-            CalloutSpot s[kCalloutSpotsMost];
-            const int spots=Spots(*u,s);
-            for(int k=0;k<spots;++k){
-                const skin::Rect dot{s[k].ax-18,s[k].ay-18,s[k].ax+18,s[k].ay+18};
-                if(s[k].box.Contains(x,y) || (s[k].anchored && dot.Contains(x,y))){
-                    pos_.item=s[k].item;region_=1;pos_.field=0;
-                    return true;
-                }
-            }
-            // Quick Pylon Duplicate / Delete buttons
-            if(region_>=1 && ItemAt(*u).kind==It::pylon){
-                if(geo::kBtnDupPylon.Contains(x,y)){page_->DuplicatePylon(pos_);return true;}
-                if(geo::kBtnDelPylon.Contains(x,y)){page_->DeletePylon(pos_);return true;}
-            }
+    bool ClickPicks(float x,float y) {
+        if(geo::kBack.Contains(x,y)){region_=1;return true;}
+        if(PylonOpen()){
+            if(geo::kCopy.Contains(x,y)){if(page_->DuplicatePylon(pos_))Refill();return true;}
+            if(geo::kRemove.Contains(x,y)){page_->DeletePylon(pos_);region_=1;return true;}
         }
-        {
-            for(int v=0;v<geo::kLinesShown && top_+v<static_cast<int>(lines_.size());++v){
-                const int row=lines_[top_+v].row;
-                if(geo::Line(v).Contains(x,y) && row>=0){
-                    SetUnit(row);
-                    region_=0;
-                    return true;
-                }
-            }
-        }
-        const int items=Items();
-        for(int i=itemTop_;i<items && i<itemTop_+geo::kItemsShown;++i){
-            if(!geo::Item(i-itemTop_).Contains(x,y))continue;
-            pos_.item=i;
-            if(Fields()>0){region_=2;pos_.field=0;}
-            else{region_=1;page_->Activate(pos_);}
+        const int rows=PickRows(),vis=geo::PicksShown(PylonOpen());
+        for(int v=0;v<vis && pickTop_+v<rows;++v){
+            const skin::Rect r=geo::Pick(v);
+            if(!r.Contains(x,y))continue;
+            pick_=pickTop_+v;
+            if(pick_>=Lead())PickRow(pick_);
+            else if(x>=ui::StepAt(r,false).x0)StepLead(pick_,x<(ui::StepAt(r,false).x1+ui::StepAt(r,true).x0)*0.5f ? -1 : 1);
+            else colour_=pick_;
             return true;
         }
-        const int fields=Fields();
-        for(int f=0;f<fields;++f){
-            if(!geo::Field(f).Contains(x,y))continue;
-            region_=2;pos_.field=f;
-            ar::Line l;
-            page_->FieldLine(pos_,&l);
-            if(l.acts)page_->Activate(pos_);
-            else if(l.steps)page_->Step(pos_,x<geo::Field(f).x0+geo::Field(f).W()*0.5f ? -1 : 1);
-            return true;
-        }
-        return geo::kTitleBar.Contains(x,y) || geo::kDetails.Contains(x,y) || geo::kList.Contains(x,y);
+        const rm::Menu* m=Lead()==2 ? page_->MenuOf() : nullptr;
+        for(int i=0;m && i<=m->palette.count && i<geo::kSwatchesMost;++i)
+            if(geo::Swatch(i).Contains(x,y)){
+                page_->SetCrewColour(pos_,colour_==0,i==0 ? kStockColour : m->palette.rgb[i-1]);
+                return true;
+            }
+        return false;
+    }
+    // The item that edits room_menu.h row `row`.
+    bool SelectRow(const rm::Unit& u,int row) noexcept {
+        ItemRef all[rm::kPartsFields+kPylonsMost+4];
+        const int n=VehicleEdit::ItemsOf(u,all);
+        for(int i=0;i<n;++i)if((all[i].kind==It::mech || all[i].kind==It::pylon) && all[i].row==row){pos_.item=i;return true;}
+        return false;
     }
 
-    void Tags(ar::Layer& b,const rm::Unit& u,int row,float x1,float y) const noexcept {
-        const Env& e=*page_->EnvOf();
-        const HostRule& r=page_->RuleOfRow(row);
-        float x=x1;
-        if(e.online && e.rulesKnown && r.listed && !r.enabled){
-            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,y,17,kRuleOffColour,ar::Align::right,true,150);
-            x-=160;
-        }
-        if(rm::UnitChanged(u)){
-            b.quads.Box(skin::Rect{x-66,y-2,x,y+22},0xFFF0C010u);
-            b.Say(hudtext::Tr(Tx::armoryUnitChanged),x-33,y,17,skin::kTextDark,ar::Align::centre,true,62);
-        }
-    }
     void DrawList(ar::Layer& b) const noexcept {
-        skin::PanelSolid(&b.quads,geo::kList);
+        const Env& e=*page_->EnvOf();
         const int n=static_cast<int>(lines_.size());
         for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
-            const ListLine& ln=lines_[top_+v];
+            const ListLine& ln=lines_[static_cast<std::size_t>(top_+v)];
             const skin::Rect r=geo::Line(v);
-            if(ln.row<0){
-                b.Say(hudtext::Tr(GroupName(ln.group)),r.x0+4,r.y0+10,19,skin::kCursor,ar::Align::left,true,r.W()-8);
-                continue;
-            }
+            if(ln.row<0){ui::Section(b,r.x0,r.x1,r.y0,hudtext::Tr(GroupName(ln.group)));continue;}
             const rm::Unit* u=page_->UnitOfRow(ln.row);
             if(!u)continue;
             const bool at=ln.row==pos_.row;
-            const bool hovered=ln.row==hoverListRow_ && !at;
-            skin::Cell(&b.quads,r);
-            if(hovered)skin::RowHighlight(&b.quads,r,true);
+            ui::RowLook look;
+            look.cursor=at && region_==0;look.picked=at && region_!=0;look.hover=at_.Over(r);
+            ui::RowFill(b,r,look);
             wchar_t name[ar::kTextMost]{};
             roomdialog::UnitPlainName(*u,name,ar::kTextMost);
-            const HostRule& hr=page_->RuleOfRow(ln.row);
-            const Env& e=*page_->EnvOf();
-            const bool dim=e.online && e.rulesKnown && hr.listed && !hr.enabled;
-            b.Say(name,r.x0+14,r.y0+9,20,dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-190);
-            Tags(b,*u,ln.row,r.x1-10,r.y0+9);
-            if(at && region_==0)skin::RowHighlight(&b.quads,r);
-            else if(at)detail::Frame(&b.quads,r,skin::kCursor);
+            const HostRule& rule=page_->RuleOfRow(ln.row);
+            const bool off=e.online && e.rulesKnown && rule.listed && !rule.enabled;
+            const wchar_t* tag=off ? hudtext::Tr(Tx::armoryUnitDisabled) : VehicleEdit::CanReset(*u) ? EDF_TR(L"自定义") : nullptr;
+            const int right=tag ? ui::Say(b,tag,r.x1-14.f,ui::MidY(r),ui::kSmall,off ? kRuleOffColour : ui::kAmber,ar::Align::right,150.f) : -1;
+            b.GiveWay(ui::Say(b,name,r.x0+ui::kPad,ui::MidY(r),ui::kBody,off ? ui::kOff : skin::kText,ar::Align::left,r.W()-34.f),right,12.f);
         }
-        if(top_>0)b.Say(L"\x25B2",(geo::kLineX0+geo::kLineX1)*0.5f,geo::kList.y0-2,16,skin::kTextDim,ar::Align::centre);
-        if(top_+geo::kLinesShown<n)
-            b.Say(L"\x25BC",(geo::kLineX0+geo::kLineX1)*0.5f,geo::kList.y1-22,16,skin::kTextDim,ar::Align::centre);
+        ui::ScrollBar(b,skin::Rect{ui::kList.x1-4.f,ui::kY0,ui::kList.x1,ui::kY0+geo::kLineH*static_cast<float>(geo::kLinesShown)},
+                      top_,geo::kLinesShown,n);
     }
-    void DrawView(ar::Layer& b,const rm::Unit& u,bool shown) const noexcept {
-        const Env& e=*page_->EnvOf();
-        const skin::Rect& v=geo::kView3D;
-        const float x=v.x0+42,w=v.W()-60;
-        CalloutSpot s[kCalloutSpotsMost];
-        const int spots=Spots(u,s);
-        bool anchored=spots>0;
-        for(int k=0;k<spots;++k)anchored=anchored && s[k].anchored;
+    void DrawStage(ar::Layer& b,const rm::Unit* u) const noexcept {
+        const bool shown=u && Hole(nullptr);
+        const Env* e=page_ ? page_->EnvOf() : nullptr;
+        if(!u || !e){vp_.Draw(b,false,L"");return;}
         bool there=false;
-        const bool model=VehicleModelOf(e,u,nullptr,&there);
-        const bool crewShown=ItemAt(u).kind==It::crew;
-        Tx caption=Tx::armoryHpOnModel;
-        if(!preview_ || !e.previewOn)caption=Tx::spPreviewOff;
-        else if(!shown)caption=model && !there ? Tx::spNotGenerated : Tx::armoryHpNoModel;
-        else if(crewShown)caption=Tx::armoryHpNoModel;
-        else if(rm::IsTank(u))caption=Tx::spPylonsOffModel;
-        else if(spots>0 && !anchored)caption=Tx::armoryHpSchematic;
-        else if(spots==0)caption=Tx::armoryHpListed;
-        if(!(shown && crewShown))
-            b.Say(hudtext::Tr(caption),x,v.y0+10,20,caption==Tx::armoryHpOnModel ? skin::kText : skin::kTextDim,
-                  ar::Align::left,false,w);
-        if(shown){
-            detail::Frame(&b.quads,geo::kHole,skin::CellEdge());
-            // Amber corner pill when showing base fallback model while edited variant builds in background
-            if(page_->ModelPending(pos_)){
-                const skin::Rect badge{geo::kHole.x1-310,geo::kHole.y0+10,geo::kHole.x1-10,geo::kHole.y0+42};
-                b.quads.Box(badge,0xE8382808u);
-                detail::Frame(&b.quads,badge,0xFFF0C010u,1.5f);
-                b.Say(EDF_TR(L"配置已改 · 后台生成模型中"),
-                      (badge.x0+badge.x1)*0.5f,badge.y0+7,16,0xFFF5D060u,ar::Align::centre,true,badge.W()-12);
-            }
-            static constexpr Tx kCams[rp::kCameraPresetCount]={Tx::spCamFree,Tx::spCamFront,Tx::spCamSide,Tx::spCamTop,
-                                                               Tx::spCamClose};
-            for(int c=0;c<rp::kCameraPresetCount;++c){
-                const skin::Rect r=CamButton(c,geo::kHole);
-                const bool at=c==vp_.CameraIndex();
-                skin::Pill(&b.quads,r,at,at,hoverKnown_ && r.Contains(hoverX_,hoverY_));
-                b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)*0.5f,r.y0+6,17,skin::TextOn(at),ar::Align::centre,at,r.W()-8);
-            }
+        const bool model=VehicleModelOf(*e,*u,nullptr,&there),crew=ItemAt(*u).kind==It::crew;
+        vp_.Draw(b,shown,hudtext::Tr(!preview_ || !e->previewOn ? Tx::spPreviewOff : model && !there ? Tx::spNotGenerated : Tx::armoryHpNoModel));
+        wchar_t name[ar::kTextMost]{};
+        if(const wchar_t* own=roomdialog::PartsEquipmentName(u->body))ar::CopyText(name,ar::kTextMost,own);
+        else roomdialog::UnitPlainName(*u,name,ar::kTextMost);
+        const bool pending=shown && page_->ModelPending(pos_);
+        ui::StageTitle(b,vp_.area,name,pending ? EDF_TR(L"模型生成中，先显示原来的外形") : nullptr);
+        if(page_->EnvOf()->online){
+            bool refused=false;
+            wchar_t rule[ar::kTextMost]{};
+            RuleText(*page_->EnvOf(),page_->RuleOfRow(pos_.row),rule,ar::kTextMost,&refused);
+            ui::StageNote(b,vp_.area,rule,refused);
         }
-        if(shown && crewShown)return;
-        const ItemRef at=ItemAt(u);
-        const bool mech=rm::IsMech(u);
+        if(shown)vp_.DrawCameras(b,at_);
+        if(shown && crew)return;
+        CalloutSpot s[kCalloutSpotsMost];
+        const int spots=Spots(*u,s);
+        const ItemRef at=ItemAt(*u);
+        const bool mech=rm::IsMech(*u);
         for(int k=0;k<spots;++k){
             const bool sel=region_>=1 && at.kind==(mech ? It::mech : It::pylon) && at.row==s[k].row;
-            const std::uint32_t c=sel ? skin::kCursor : skin::CellEdge();
             const skin::Rect& r=s[k].box;
+            const std::uint32_t c=sel ? skin::kCursor : 0xA0FFFFFFu;
             if(s[k].anchored){
-                const float ex=r.x0<(geo::kHole.x0+geo::kHole.x1)*0.5f ? r.x1 : r.x0;
-                detail::Leader(&b.quads,ex,(r.y0+r.y1)*0.5f,s[k].ax,s[k].ay,sel ? 2.5f : 1.5f,c);
-                b.quads.Box(skin::Rect{s[k].ax-14,s[k].ay-14,s[k].ax+14,s[k].ay+14},sel ? skin::kCursor : 0xE0141310u);
-                detail::Frame(&b.quads,skin::Rect{s[k].ax-14,s[k].ay-14,s[k].ax+14,s[k].ay+14},c);
-                wchar_t num[ar::kTextMost];
-                detail::Put(num,L"%d",mech ? k+1 : s[k].row);
-                b.Say(num,s[k].ax,s[k].ay-11,18,sel ? skin::kTextDark : skin::kText,ar::Align::centre,true);
+                detail::Leader(&b.quads,r.x0<ui::MidX(vp_.area) ? r.x1 : r.x0,ui::MidY(r),s[k].ax,s[k].ay,sel ? 2.5f : 1.f,c);
+                ui::Mark(b,s[k].ax,s[k].ay,c,7.f);
             }
-            b.quads.Box(r,0xC0141310u);
-            detail::Frame(&b.quads,r,c,sel ? 3.f : 1.f);
+            b.quads.Box(r,at_.Over(r) ? 0xE0242A30u : 0xB8080C10u);
+            if(sel)b.quads.Box(skin::Rect{r.x0,r.y0,r.x0+3.f,r.y1},skin::kCursor);
             wchar_t t[ar::kTextMost];
-            if(mech)detail::Put(t,EDF_TR(L"%d %ls：%ls"),k+1,roomdialog::PartsRowName(u.body,s[k].row),
-                                roomdialog::PartsValueName(u.vehicle,s[k].row));
-            else {
-                const int i=s[k].row-1;
-                detail::Put(t,L"#%d %ls \x00D7%d",i+1,roomdialog::StoreName(u.vehicle.store[i]),kRoundCounts[u.vehicle.rounds[i]&0xF]);
-            }
-            b.Say(t,r.x0+8,r.y0+(r.H()-20)*0.5f,mech ? 18.f : 16.f,skin::kText,ar::Align::left,false,r.W()-16);
+            if(mech)ar::CopyText(t,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,s[k].row));
+            else detail::Put(t,L"%ls \x00D7%d",roomdialog::StoreName(u->vehicle.store[s[k].row-1]),kRoundCounts[u->vehicle.rounds[s[k].row-1]&0xF]);
+            ui::Say(b,t,r.x0+12.f,ui::MidY(r),ui::kSmall,skin::kText,ar::Align::left,r.W()-20.f);
         }
     }
-    void DrawWeight(ar::Layer& b,const rm::Unit& u) const noexcept {
+    void DrawLoad(ar::Layer& b,const rm::Unit& u) const noexcept {
+        if(!Weighed(u))return;
         const int budget=rm::UnitBudgetKg(u),mass=rm::UnitMassKg(u);
-        if(rm::IsCrewUnit(u) || rm::IsParts(u) || budget<=0)return;
-        const skin::Rect& p=geo::kWeight;
-        skin::PanelSolid(&b.quads,p);
+        const skin::Rect& p=geo::kLoad;
         wchar_t t[ar::kTextMost];
-        const int remain=budget-mass;
-        // Format mass/budget into armoryHpLoad first
-        wchar_t base[ar::kTextMost];
-        detail::Put(base,hudtext::Tr(Tx::armoryHpLoad),mass,budget);
-        detail::Put(t,EDF_TR(L"%ls  ·  剩余 %d kg"),base,remain>0 ? remain : 0);
-        const bool over=mass>budget;
-        b.Say(t,p.x0+20,p.y0+14,20,over ? ar::kStatusWarn : skin::kText,ar::Align::left,true,p.W()-240);
-        // Explicit cap reason right-aligned when cannot add pylon
-        if(!rm::CanAddPylon(u)){
-            const wchar_t* reason=u.vehicle.count>=kPylonsMost
-                ? EDF_TR(L"挂架已满 (上限 8)")
-                : EDF_TR(L"剩余载重不足");
-            b.Say(reason,p.x1-20,p.y0+16,18,ar::kStatusWarn,ar::Align::right,true,220);
-        }
-        // Segmented weight bar (each pylon gets its proportional colored segment)
-        const skin::Rect bar{p.x0+20,p.y0+56,p.x1-20,p.y0+86};
-        b.quads.Box(bar,skin::CellFill());
-        static constexpr std::uint32_t kSegCol[8]={
-            0xFFE8A430u,0xFF56B4E9u,0xFF6CC070u,0xFFE07A5Fu,0xFFB48EEAu,0xFFF0D040u,0xFF4ECDC4u,0xFFFF6B6Bu};
-        if(u.vehicle.count>0 && budget>0){
-            float xCur=bar.x0;
-            const ItemRef at=ItemAt(u);
-            for(int i=0;i<u.vehicle.count && xCur<bar.x1;++i){
-                const StoreSpec* sp=LoadSpecOf(u.vehicle.store[i]);
-                const std::int32_t rnds=kRoundCounts[u.vehicle.rounds[i]&0xF];
-                const float wkg=sp ? burden::HolderLoad(*sp,rnds,rnds).kg : 0.f;
-                const float segW=bar.W()*wkg/static_cast<float>(budget);
-                const float xEnd=(xCur+segW)<bar.x1 ? (xCur+segW) : bar.x1;
-                const bool sel=region_>=1 && at.kind==It::pylon && at.row==i+1;
-                b.quads.Box(skin::Rect{xCur,bar.y0,xEnd-1.5f>xCur ? xEnd-1.5f : xEnd,bar.y1},
-                            over ? ar::kStatusWarn : kSegCol[i%8]);
-                if(sel)detail::Frame(&b.quads,skin::Rect{xCur,bar.y0-2,xEnd,bar.y1+2},0xFFFFFFFFu,2.f);
-                xCur=xEnd;
-            }
-        }
-        detail::Frame(&b.quads,bar,skin::CellEdge());
+        detail::Put(t,hudtext::Tr(Tx::armoryHpLoad),mass,budget);
+        const wchar_t* why=rm::CanAddPylon(u) ? nullptr : u.vehicle.count>=rm::MostRows(u) ? EDF_TR(L"挂架已满") : EDF_TR(L"载重已满");
+        ui::Pair(b,skin::Rect{p.x0,p.y0,p.x1,p.y0+32.f},t,why,ui::kLabel,skin::kText,ui::kAmber);
+        ui::Meter(b,skin::Rect{p.x0,p.y0+38.f,p.x1,p.y0+48.f},static_cast<float>(mass)/static_cast<float>(budget));
     }
-    ItemRef ItemAt(const rm::Unit& u) const noexcept { return VehicleEdit::ItemOf(u,pos_.item); }
-    void DrawDetails(ar::Layer& b,const rm::Unit& u) const noexcept {
-        const skin::Rect& d=geo::kDetails;
-        skin::PanelSolid(&b.quads,d);
-        const float x=d.x0+24,w=d.W()-44;
-        wchar_t headName[ar::kTextMost]{};
-        if(const wchar_t* equipment=roomdialog::PartsEquipmentName(u.body))
-            ar::CopyText(headName,ar::kTextMost,equipment);
-        else roomdialog::UnitPlainName(u,headName,ar::kTextMost);
-        b.Say(headName,x,d.y0+16,24,skin::kText,ar::Align::left,true,w);
-        Tags(b,u,pos_.row,d.x1-16,d.y0+50);
-        const Env& e=*page_->EnvOf();
-        if(e.online){
-            wchar_t rule[ar::kTextMost]{};
-            bool refused=false;
-            RuleText(e,page_->RuleOfRow(pos_.row),rule,ar::kTextMost,&refused);
-            b.Say(rule,x,d.y1-64,19,refused ? kRuleOffColour : skin::kText,ar::Align::left,true,w);
-            b.Say(hudtext::Tr(e.host ? Tx::spHostRules : Tx::spGuestRules),x,d.y1-36,15,skin::kTextDim,ar::Align::left,
-                  false,w);
-        }
-        CalloutSpot s[kCalloutSpotsMost];
-        const int spots=Spots(u,s);
+    void DrawItems(ar::Layer& b,const rm::Unit& u) const noexcept {
+        const skin::Rect& p=ui::kDetail;
+        ui::Say(b,rm::IsCrewUnit(u) ? EDF_TR(L"乘员") : EDF_TR(L"配置"),p.x0,p.y0+18.f,ui::kHead,skin::kText,ar::Align::left,p.W());
         const int items=Items();
-        for(int i=itemTop_;i<items && i<itemTop_+geo::kItemsShown;++i){
-            const skin::Rect r=geo::Item(i-itemTop_);
-            ar::Pos p=pos_;
-            p.item=i;p.field=0;
+        ItemRef all[rm::kPartsFields+kPylonsMost+4];
+        VehicleEdit::ItemsOf(u,all);
+        for(int v=0;v<geo::kItemsShown && itemTop_+v<items;++v){
+            const int i=itemTop_+v;
+            const skin::Rect r=geo::Item(v);
+            ar::Pos q=pos_;
+            q.item=i;q.field=0;
             ar::Line l;
-            page_->ItemLine(p,&l);
-            const bool at=region_>=1 && pos_.item==i;
-            skin::Cell(&b.quads,r);
-            wchar_t label[ar::kTextMost];
-            const int number=rm::IsMech(u) ? NumberOf(s,spots,i) : 0;
-            if(number>0)detail::Put(label,L"%d  %ls",number,l.label);
-            else ar::CopyText(label,ar::kTextMost,l.label);
-            b.Say(label,r.x0+12,r.y0+9,19,l.dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-140);
-            if(l.chip)b.quads.Box(skin::Rect{r.x1-136,r.y0+8,r.x1-110,r.y0+32},l.chip);
-            if(l.value[0])b.Say(l.value,r.x1-12,r.y0+10,19,skin::kTextDim,ar::Align::right,false,100);
-            if(at && region_==1)skin::RowHighlight(&b.quads,r);
-            else if(at)detail::Frame(&b.quads,r,skin::kCursor);
+            page_->ItemLine(q,&l);
+            const It kind=all[i].kind;
+            ui::RowLook look;
+            look.cursor=region_==1 && pos_.item==i;look.hover=at_.Over(r);
+            ui::RowFill(b,r,look);
+            const bool opens=kind==It::pylon || kind==It::mech || kind==It::crew || (kind==It::gun && rm::IsTank(u));
+            float x1=r.x1-14.f;
+            if(opens){ui::Arrow(b,x1-4.f,ui::MidY(r),true,skin::kTextDim,6.f);x1-=24.f;}
+            if(l.chip){b.quads.Box(skin::Rect{x1-20.f,ui::MidY(r)-10.f,x1,ui::MidY(r)+10.f},l.chip);x1-=30.f;}
+            const bool slot=kind==It::mech || kind==It::crew;   // label small, value the thing; else the label is the thing
+            ui::Pair(b,skin::Rect{r.x0+ui::kPad,r.y0,x1,r.y1},l.label,l.value,slot ? ui::kLabel : ui::kBody,
+                     l.dim ? ui::kOff : slot ? skin::kTextDim : skin::kText,slot ? skin::kText : skin::kTextDim);
         }
-        if(region_<1)return;
-        // Quick Pylon Duplicate / Delete bar when on a pylon item
-        if(ItemAt(u).kind==It::pylon){
-            const bool canDup=rm::CanAddPylon(u);
-            skin::Pill(&b.quads,geo::kBtnDupPylon,canDup ? uiskin::State::normal : uiskin::State::disable,false,canDup && hoverKnown_ && geo::kBtnDupPylon.Contains(hoverX_,hoverY_));
-            b.Say(EDF_TR(L"复制挂架"),(geo::kBtnDupPylon.x0+geo::kBtnDupPylon.x1)*0.5f,geo::kBtnDupPylon.y0+7,18,
-                  canDup ? skin::kText : skin::kTextDim,ar::Align::centre,true);
-            skin::Pill(&b.quads,geo::kBtnDelPylon,uiskin::State::normal,false,hoverKnown_ && geo::kBtnDelPylon.Contains(hoverX_,hoverY_));
-            b.Say(EDF_TR(L"移除挂架 (Del)"),(geo::kBtnDelPylon.x0+geo::kBtnDelPylon.x1)*0.5f,geo::kBtnDelPylon.y0+7,18,
-                  ar::kStatusWarn,ar::Align::centre,true);
-        }
-        const int fields=Fields();
-        for(int f=0;f<fields;++f){
-            const skin::Rect r=geo::Field(f);
-            ar::Pos p=pos_;
-            p.field=f;
-            ar::Line l;
-            page_->FieldLine(p,&l);
-            const bool at=region_==2 && pos_.field==f;
-            skin::Cell(&b.quads,r);
-            if(l.acts){
-                b.Say(l.label,(r.x0+r.x1)*0.5f,r.y0+12,20,l.dim ? skin::kTextDim : skin::kText,ar::Align::centre,at,r.W()-24);
-            }else{
-                b.Say(l.label,r.x0+12,r.y0+12,19,skin::kTextDim,ar::Align::left,false,150);
-                wchar_t value[ar::kTextMost];
-                if(l.steps)detail::Put(value,L"\x25C0  %ls  \x25B6",l.value);
-                else ar::CopyText(value,ar::kTextMost,l.value);
-                if(l.chip)b.quads.Box(skin::Rect{r.x0+160,r.y0+10,r.x0+186,r.y0+36},l.chip);
-                b.Say(value,r.x1-12,r.y0+12,19,skin::kText,ar::Align::right,at,r.W()-210);
+        ui::ScrollBar(b,skin::Rect{p.x1+6.f,geo::kItemY,p.x1+10.f,geo::kItemY+geo::kItemH*static_cast<float>(geo::kItemsShown)},
+                      itemTop_,geo::kItemsShown,items);
+    }
+    void DrawPicks(ar::Layer& b,const rm::Unit& u) const noexcept {
+        const skin::Rect& p=ui::kDetail;
+        const ItemRef it=ItemAt(u);
+        ar::Line head;
+        page_->ItemLine(pos_,&head);
+        const bool over=at_.Over(geo::kBack);
+        ui::Arrow(b,p.x0+10.f,p.y0+20.f,false,over ? skin::kText : skin::kTextDim,8.f);
+        wchar_t title[ar::kTextMost]{};
+        if(it.kind==It::pylon)detail::Put(title,EDF_TR(L"挂架 %d"),it.row);
+        else ar::CopyText(title,ar::kTextMost,head.label);
+        ui::Say(b,title,p.x0+32.f,p.y0+20.f,ui::kHead,skin::kText,ar::Align::left,p.W()-32.f);
+        ui::Divider(b,p.x0,p.x1,p.y0+46.f);
+        const int lead=Lead(),rows=PickRows(),vis=geo::PicksShown(it.kind==It::pylon);
+        for(int v=0;v<vis && pickTop_+v<rows;++v){
+            const int i=pickTop_+v;
+            const skin::Rect r=geo::Pick(v);
+            ui::RowLook look;
+            look.cursor=i==pick_;look.hover=at_.Over(r);
+            if(i<lead){
+                ar::Pos q=pos_;
+                q.field=it.kind==It::pylon ? 1 : i;
+                ar::Line l;
+                page_->FieldLine(q,&l);
+                ui::Stepper(b,r,l.label,l.value,look,true,l.chip);
+                continue;
             }
-            if(at)skin::RowHighlight(&b.quads,r);
+            const Choice& c=picks_[static_cast<std::size_t>(i-lead)];
+            ui::RowFill(b,r,look);
+            if(c.current)ui::Mark(b,r.x0+20.f,ui::MidY(r));
+            const float x=r.x0+36.f,w=r.x1-14.f-x;
+            const std::uint32_t ink=c.usable ? skin::kText : ui::kOff;
+            // A note that names a template is long: under the name; a short one at the row's end.
+            const bool under=c.note[0] && std::wcslen(c.note)>7;
+            ui::Say(b,c.name,x,under ? r.y0+18.f : ui::MidY(r),ui::kBody,ink,ar::Align::left,under || !c.note[0] ? w : w-110.f);
+            if(under)ui::Say(b,c.note,x,r.y0+39.f,ui::kSmall,c.usable ? skin::kTextDim : ui::kOff,ar::Align::left,w);
+            else if(c.note[0])ui::Say(b,c.note,r.x1-14.f,ui::MidY(r),ui::kSmall,c.usable ? skin::kTextDim : ui::kOff,ar::Align::right,100.f);
+        }
+        ui::ScrollBar(b,skin::Rect{p.x1-4.f,geo::kPickY,p.x1,geo::kPickY+geo::kPickH*static_cast<float>(vis)},pickTop_,vis,rows);
+        if(it.kind==It::pylon){
+            ui::Button(b,geo::kCopy,EDF_TR(L"复制挂架"),ui::Kind::ghost,rm::CanAddPylon(u),at_.Over(geo::kCopy),false,ui::kLabel);
+            ui::Button(b,geo::kRemove,EDF_TR(L"移除挂架"),ui::Kind::danger,true,at_.Over(geo::kRemove),false,ui::kLabel);
+        }
+        const rm::Menu* m=lead==2 ? page_->MenuOf() : nullptr;
+        if(!m)return;
+        ui::Section(b,p.x0,p.x1,geo::kPaletteY,colour_==0 ? EDF_TR(L"主色") : EDF_TR(L"副色"));
+        const std::int32_t now=!u.crew.set ? INT32_MIN : colour_==0 ? u.crew.look.primary : u.crew.look.secondary;
+        for(int i=0;i<=m->palette.count && i<geo::kSwatchesMost;++i){
+            const skin::Rect r=geo::Swatch(i);
+            const std::int32_t c=i==0 ? kStockColour : m->palette.rgb[i-1];
+            ui::Swatch(b,r,Argb(c),EDF_TR(L"原版"),c==now,at_.Over(r));
         }
     }
-};
-
-// The hub's vehicle cards: VehicleEdit's units.
-class VehicleCards final : public nav::Cards {
-public:
-    explicit VehicleCards(const VehicleEdit* edit=nullptr) noexcept : edit_(edit) {}
-    void Attach(const VehicleEdit* edit) noexcept { edit_=edit; }
-    int Count(int) const noexcept override { return edit_ ? edit_->Rows() : 0; }
-    void CardLine(int,int row,ar::Line* out) const noexcept override { if(edit_)edit_->RowLine(row,out); }
-private:
-    const VehicleEdit* edit_=nullptr;
 };
 
 }  // namespace crew::supportpages::hardpointview

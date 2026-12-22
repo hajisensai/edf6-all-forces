@@ -66,8 +66,11 @@ target_sources(EDF6VehicleCrew PRIVATE src/gravitygun.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/gravity_net.cpp src/gravity_net_protocol.cpp)
 # The plugin's online message channels (src/plugin_net.cpp: the registry every plugin-to-plugin message goes through, the
 # host's roster of the peers' features; the pure part src/plugin_net_logic.h and src/wire.h, tests/plugin_net_test.cpp).
-target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp src/disc.cpp src/disc_capture.cpp src/disc_output.cpp)
-target_link_libraries(EDF6VehicleCrew PRIVATE mmdevapi)
+target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp)
+# The shared disc (src/disc.cpp): a sounding app the player picks (disc_source.cpp), its process loopback (disc_capture.cpp),
+# AAC on the wire (disc_codec.cpp), what the others in range share played back (disc_output.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/disc.cpp src/disc_source.cpp src/disc_capture.cpp src/disc_codec.cpp src/disc_output.cpp)
+target_link_libraries(EDF6VehicleCrew PRIVATE mmdevapi wmcodecdspuuid version)
 # The float guns (src/floatgun.cpp: EDF5's last mission's dropped colonist guns and vehicle guns that float round the player).
 target_sources(EDF6VehicleCrew PRIVATE src/floatgun.cpp)
 # The gun stabilizer (its own line, as the Nix's).
@@ -723,6 +726,25 @@ target_include_directories(vsound_check PRIVATE src common third_party/EDFModLoa
 target_link_libraries(vsound_check PRIVATE edf6common xaudio2 sapi ole32)
 target_compile_options(vsound_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(vsound_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# The shared disc: its codec (budget, loss, damaged packets; 77 without Windows' AAC transforms) and which process tree a
+# source is (the game and its launcher never).
+add_executable(disc_codec_test tests/disc_codec_test.cpp src/disc_codec.cpp)
+target_link_libraries(disc_codec_test PRIVATE ole32 mfplat mfuuid wmcodecdspuuid)
+add_executable(disc_source_test tests/disc_source_test.cpp)
+foreach(disc_test disc_codec disc_source)
+    target_compile_options(${disc_test}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+    add_test(NAME ${disc_test} COMMAND ${disc_test}_test)
+endforeach()
+set_tests_properties(disc_codec PROPERTIES SKIP_RETURN_CODE 77)
+# The same against this machine's sound (tools/disc_live_check.cpp): starts itself as a quiet tone player, finds it among
+# the sounding apps, captures it through a restart, and nothing of its own. Needs an audio output, no ctest:
+# cmake --build build --target disc_live_check && build\disc_live_check.exe --audible   (plays tones aloud: ask first)
+add_executable(disc_live_check EXCLUDE_FROM_ALL tools/disc_live_check.cpp src/disc_source.cpp src/disc_capture.cpp src/disc_codec.cpp
+    src/disc_output.cpp)
+target_include_directories(disc_live_check PRIVATE src common)
+target_link_libraries(disc_live_check PRIVATE edf6common ole32 xaudio2 mmdevapi mfplat mfuuid wmcodecdspuuid version)
+target_compile_options(disc_live_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(disc_live_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # How many engine voices XAudio2 carries and at what CPU (tools/jet_voice_bench.cpp): needs an audio output, no ctest.
 # cmake --build build --target jet_voice_bench && build\jet_voice_bench.exe
 add_executable(jet_voice_bench EXCLUDE_FROM_ALL tools/jet_voice_bench.cpp)
@@ -1292,6 +1314,9 @@ add_test(NAME armory_nav COMMAND armory_nav_test)
 add_executable(armory_edit_test tests/armory_edit_test.cpp)
 target_compile_options(armory_edit_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME armory_edit COMMAND armory_edit_test)
+add_executable(armory_ui_test tests/armory_ui_test.cpp)
+target_compile_options(armory_ui_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME armory_ui COMMAND armory_ui_test)
 add_executable(text_fit_test tests/text_fit_test.cpp)
 target_compile_options(text_fit_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME text_fit COMMAND text_fit_test)
@@ -1329,6 +1354,10 @@ add_test(NAME room_workspace_logic COMMAND room_workspace_logic_test)
 add_executable(armory_look_logic_test tests/armory_look_logic_test.cpp)
 target_compile_options(armory_look_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME armory_look_logic COMMAND armory_look_logic_test)
+# Its shared disc's source list (src/look_source.h).
+add_executable(look_source_test tests/look_source_test.cpp)
+target_compile_options(look_source_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME look_source COMMAND look_source_test)
 # It waits for its stand-in children however long a busy machine takes (they run at normal priority; only the
 # plugin's own generator is below normal, VariantGenerator): the hang guard is here.
 set_tests_properties(loadout_writer PROPERTIES TIMEOUT 900)
@@ -1946,7 +1975,7 @@ target_compile_options(map_command_runtime_check PRIVATE /W4 /WX /utf-8 /permiss
 add_dependencies(offline_checks map_command_runtime_check)
 add_dependencies(offline_checks support_dispatch_test)
 add_dependencies(offline_checks lazy_rows_test preload_set_test zw_dispatch_test zw_v4v9_test)
-add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test ground_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test room_workspace_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
+add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test ground_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test armory_ui_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test room_workspace_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
 add_dependencies(offline_checks support_infantry_route_test)
 add_dependencies(offline_checks support_vehicle_route_test)
 add_dependencies(offline_checks support_policy_test)
@@ -1993,7 +2022,7 @@ set_target_properties(ground_snap_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 add_dependencies(offline_checks ground_snap_check)
 add_test(NAME ground_snap_check COMMAND ground_snap_check)
 
-foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test landship_flight_test)
+foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test landship_flight_test landship_guns_test)
     add_executable(${check} EXCLUDE_FROM_ALL tests/${check}.cpp)
     target_include_directories(${check} PRIVATE src common)
     target_compile_options(${check} PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
@@ -2034,6 +2063,7 @@ add_test(NAME proteus_text COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/
 add_test(NAME proteus_install COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/proteus_install_test.py")
 add_test(NAME proteus_range COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/proteus_range_test.py")
 add_test(NAME combined_arms_mission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_combined_arms_mission.py")
+add_test(NAME landship_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_landship_pack.py")
 add_test(NAME range_tracked_reuse COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/range_tracked_reuse_test.py")
 add_test(NAME perfrun COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/perfrun_test.py")
 add_test(NAME test_domains COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_domains_test.py")
@@ -2320,7 +2350,7 @@ target_link_libraries(rip_sampler PRIVATE dbghelp psapi winmm)
 target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
 
 # Optional companion of the locally built land battleship mission.
-add_library(EDF6LandBattleship MODULE EXCLUDE_FROM_ALL native/land_battleship.cpp)
+add_library(EDF6LandBattleship MODULE native/land_battleship.cpp)
 target_include_directories(EDF6LandBattleship PRIVATE third_party/EDFModLoader)
 target_link_libraries(EDF6LandBattleship PRIVATE edf6common psapi)
 target_compile_options(EDF6LandBattleship PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -3452,6 +3482,7 @@ set_tests_properties(camera_frame_native PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME edf41_npc_visual_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_visual_contract_test.py")
 add_test(NAME edf41_object_camera_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_object_camera_contract_test.py")
 add_test(NAME edf41_npc_climb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_climb_test.py")
+add_test(NAME edf41_npc_gesture COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_npc_gesture_test.py")
 add_test(NAME npc_climb_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_climb_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(npc_climb_native PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(room_native_entry_runtime_test EXCLUDE_FROM_ALL tests/room_native_entry_runtime_test.cpp)

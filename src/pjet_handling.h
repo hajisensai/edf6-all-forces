@@ -61,6 +61,20 @@ inline float AimSpeed(float speed,float corner) noexcept {
     const float cap=kAimSpeedCap*(corner>1.0f ? corner : 1.0f);
     return speed<cap ? speed : cap;
 }
+// Mouse instructor: bank only for a lateral command. A downward aim
+// needs negative pitch, never a 180-degree roll through the horizon.
+// Compute the angle relative to level, not the aircraft's previous bank.
+inline float MouseBank(float lateral,float hold,float available) noexcept {
+    const float limit=std::fmin(available,2.25f*kG);
+    return std::atan2(Clamp(lateral,-limit,limit),std::fmax(hold,kG));
+}
+// A parked aircraft on solid ground may settle or get knocked over, but
+// do not integrate minute alternating contact torques into the seat camera.
+// Never suppress the contact normal velocity, even on a disappearing floor.
+inline void RestingSpin(float* angular) noexcept {
+    const float sq=angular[0]*angular[0]+angular[1]*angular[1]+angular[2]*angular[2];
+    if(sq<.04f*.04f)for(int i=0;i<3;++i)angular[i]*=sq/(.04f*.04f);
+}
 // The rudder's share at `off` rad from the aim: 1 within kRudderFull, 0 past kRudderFade, smooth between.
 inline float RudderShare(float off) noexcept {
     const float x=Clamp((off-kRudderFull)/(kRudderFade-kRudderFull),0.0f,1.0f);

@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import landship_revision
 import modfiles
 import rmpa
 from combined_arms_mission import ENEMY_ANT, ENEMY_BEE, ENEMY_SPIDER
@@ -20,14 +21,9 @@ MAP = 'ig_Heigen601'
 SPAWN = '歩行要塞'
 PLAYER = 'プレイヤー'
 ROUTE = '歩行要塞ルート1'
-# Unused starts in M045 at the four exhaust footprints. Heights are from the
-# collision triangles of ig_Heigen601, independent of the airborne hull.
-DUST = 'app:/object/mission_pe_BreakRoof.sgo'
 DRONE = 'app:/object/edf6vc_jet_drone.sgo'
 # Six private names let the plugin resolve the actual moving lift transforms.
 UAV_STARTS = [(f'LS_U{i:02}', f'LS_U{i+1:02}') for i in (0, 2, 4)]
-FOOTPRINTS = {'歩兵1': (-717.93,-8.99,-620.37), '歩兵2': (-663.02,-13.85,-649.15),
-              '歩兵3': (-659.90,-8.15,-509.65), '歩兵4': (-604.99,-7.68,-538.44)}
 TITLE = dict(SC='陆地战舰支援', CN='陸地戰艦支援', EN='Land Battleship Support', JA='陸上戦艦の支援', KR='육상 전함 지원')
 BRIEF = {
     'SC': '我方陆地战舰将沿平原推进，以主炮和 EDF 导弹齐射掩护你。与战舰协同，消灭三波入侵者。',
@@ -39,7 +35,8 @@ BRIEF = {
 MISSION_FILES = tuple(f'{DIR}/{leaf}' for leaf in ('MISSION.AC', 'MISSION.RMPA', 'MISSION.JSON'))
 OBJECT_FILES = tuple(f'OBJECT/{name}.{ext}' for name, extensions in (
     (OBJECT, ('SGO', 'MRAB', 'CAS', 'SHKT')),
-    *((f'{OBJECT}_GUN_{i}', ('SGO', 'MRAB', 'SHKT')) for i in range(1, 4)),
+    *((f'{OBJECT}_{kind}_{i}', ('SGO', 'MRAB', 'SHKT')) for kind, count in (('GUN', 3), ('TWIN', 4), ('CIWS', 6))
+      for i in range(1, count + 1)),
     (f'{OBJECT}_VLS', ('MRAB', 'SHKT')),
     (f'{OBJECT}_EDF_ROUND', ('SHKT',)),
     *((f'{OBJECT}_VLS_{i}', ('SGO',)) for i in range(1, 9)),
@@ -51,15 +48,34 @@ PLAIN = 'AF_STEELTIDE'
 PLAIN_FILES = tuple(f'MAP/{PLAIN}.{ext}' for ext in (
     'MAC', 'MAD', 'RAB', 'DESTRUCT', 'NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD',
 )) + (f'MAP/{PLAIN}_CLOUDY.MAE', f'MAP/{PLAIN}_CLOUDY.RAB')
-WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES)
-# The extended Steel Tide installation owns the terrain layers and fleet variants too.
-# Refreshing an unrelated range row must preserve the entire verified scenario.
-EXTENDED_FLEET = WITH_FLEET.union(
-    (f'MAP/IG_HEIGEN507_2_EDF6DIG{i}.FMB' for i in (1, 2, 3)),
-    (f'MAP/IG_HEIGEN601_ENKEI{side}_EDF6DIG1.FMB' for side in ('BOTTOM', 'LEFT', 'RIGHT', 'UP')),
-    (f'OBJECT/EDF6VC_STEEL_{unit}.SGO' for unit in ('A10', 'ARSENAL', 'J20', 'OUTPOST')),
-    (f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(12)),
-)
+BIRD = 'EDF6VC_STEEL_ARSENAL'
+# Dorsal panel centres on the supplied 200 m model, in ab_vls space.
+# The twelve matching 66-triangle islands, relative to the ab_vls bone.
+BIRD_PORTS = tuple((side*x, y+.10-12.918637, z) for x, y, z in
+                   ((4.427, 9.968, 3.319), (12.225, 9.922, 1.850), (15.988, 10.502, 9.192),
+                    (26.876, 10.442, -1.932), (46.961, 12.292, -5.171), (72.877, 16.571, -7.797)) for side in (-1, 1))
+CELLS = tuple(f'WEAPON/STEEL_VLS_{i}/EDF6VC_SALVO_32.SGO' for i in range(len(BIRD_PORTS)))
+PARKED = {'edf6tr_pjet_fighter_mission': 'EDF6VC_STEEL_J20', 'edf6tr_pjet_strike_mission': 'EDF6VC_STEEL_A10'}
+
+
+def dig_tiles(wide=False):
+    """The terrain records on the playable corridor: the battle block with its edge pieces, then the airfield's and the
+    enemy's copies. The wide map has the battle block alone, with its own ground around it."""
+    blocks = (0,) if wide else (0, -3500, 3500)
+    return (*(('ig_heigen507_2', z) for z in blocks),
+            *((f'ig_heigen601_enkei{side}', 0) for side in ('bottom', 'left', 'right', 'up')))
+
+
+def private_ground_files(wide=False):
+    import map_clone
+    counts = {}
+    for name, _ in dig_tiles(wide):
+        counts[name] = counts.get(name, 0) + 1
+        yield f'MAP/{map_clone.clone_name(name, counts[name]).upper()}.FMB'
+
+
+WITH_FLEET = EXPECTED.union(FLEET, PLAIN_FILES, CELLS, private_ground_files(),
+                            {f'OBJECT/{name}.SGO' for name in PARKED.values()}, {'OBJECT/EDF6VC_STEEL_OUTPOST.SGO', f'OBJECT/{BIRD}.SGO'})
 
 
 def mission_script(airlift=True) -> bytes:
@@ -68,20 +84,12 @@ def mission_script(airlift=True) -> bytes:
         '\n'.join(f'        CreateFriend("{point}", "{DRONE}", 1.0f, false);' for point in pair)
         + '\n    }'
         for pair in UAV_STARTS)
-    dust = '\n    '.join(f'Object dust{i} = CreateEventObject2("{p}", "{DUST}");'
-                          for i,p in enumerate(FOOTPRINTS))
-    end_dust = '\n    '.join(f'DeleteObject(dust{i});' for i in range(len(FOOTPRINTS)))
-    arrival = f'''Wait(16.75f);
-    {dust}
-    SceneEffect_FugitiveDust(0.065f, 90, 0.3f, 0.2f, 0.1f, 0.2f);
-    Wait(1.25f);
+    arrival = '''Wait(62.0f);
     Quake("歩行要塞", 0.65f, 800.0f);
     Wait(0.35f);''' if airlift else ''
     departure = f'''Wait(2.0f);
     {launches}
-    SceneEffect_FugitiveDust(0.0f, 0, 0.0f, 0.0f, 0.0f, 0.0f);
-    Wait(1.05f);
-    {end_dust}''' if airlift else ''
+    Wait(1.05f);''' if airlift else ''
     return f'''#include "app:/Mission/AsCommon.h"
 
 void SupportWave(Object ship, ObjectGroup targets)
@@ -92,6 +100,11 @@ void SupportWave(Object ship, ObjectGroup targets)
     for (int i = 0; i < 8; ++i) mounts += ship.GetPartsObject(2, i);
     for (uint i = 0; i < mounts.Count(); ++i) {{
         if (mounts[i].IsAlive()) mounts[i].SetTeamID(TEAM_ID_FRIEND);
+    }}
+    // The secondary guns only need a side. They pick their own targets.
+    for (int i = 0; i < 10; ++i) {{
+        Object mount = ship.GetPartsObject(4, i);
+        if (mount.IsAlive()) mount.SetTeamID(TEAM_ID_FRIEND);
     }}
     while (GetTeamObjectCount(TEAM_ID_ENEMY) > 0) {{
         if (ship.IsAlive()) {{
@@ -123,7 +136,6 @@ void Main()
     Preload("app:/ui/UiResourceGroup_MissionCleared.sgo", -1);
     Preload("app:/ui/UiResourceGroup_MissionFailed.sgo", -1);
     Preload(shipResource, -1);
-    {f'Preload("{DUST}", -1);' if airlift else ''}
     {f'Preload("{DRONE}", -1);' if airlift else ''}
     Preload("{ENEMY_ANT}", -1);
     Preload("{ENEMY_SPIDER}", -1);
@@ -182,7 +194,6 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
     if other:
         starts[other.name] = ((overlook[0] - 3.0, overlook[1], overlook[2] + 3.0), face)
     if airlift:
-        starts.update({key:(p,(p[0],p[1],p[2]+1)) for key,p in FOOTPRINTS.items()})
         # Reuse unused M045 points with equal-length names. Keep a fallback
         # position above the deck for installations without the pose plugin.
         for i, pair in enumerate(UAV_STARTS, 1):
@@ -206,22 +217,39 @@ def mission_files(game, airlift=True) -> dict[str, bytes]:
     }
 
 
+WIDE_FLEET = WITH_FLEET.difference(private_ground_files()).union(private_ground_files(True))
+FLEETS = (WITH_FLEET, WIDE_FLEET)
+
+
 def manifest(files: dict[str, bytes]) -> bytes:
-    if set(files) not in (EXPECTED, WITH_FLEET):
+    if set(files) not in (EXPECTED, *FLEETS):
         raise ValueError(f'{KEY}: mismatching files: {sorted(set(files) ^ EXPECTED)}')
     values = {path: hashlib.sha256(data).hexdigest() for path, data in sorted(files.items())}
-    return (json.dumps({'files': values}, indent=2) + '\n').encode()
+    return (json.dumps({'revision': landship_revision.REVISION, 'files': values}, indent=2) + '\n').encode()
+
+
+def _hashes(raw: bytes, where) -> dict[str, str]:
+    """The files a manifest lists. The revision comes first: an earlier build has another list."""
+    record = json.loads(raw)
+    landship_revision.require(record.get('revision'), where)
+    if set(record['files']) not in (EXPECTED, *FLEETS):
+        raise ValueError(f'{where}: unexpected resource manifest')
+    return record['files']
 
 
 def read_bundle(folder: Path) -> dict[str, bytes]:
     record = (folder / MANIFEST).read_bytes()
-    hashes = json.loads(record)['files']
-    if set(hashes) not in (EXPECTED, WITH_FLEET):
-        raise ValueError(f'{MANIFEST}: unexpected resource manifest')
-    files = {path: (folder / path).read_bytes() for path in hashes}
+    files = {path: (folder / path).read_bytes() for path in _hashes(record, folder / MANIFEST)}
     if manifest(files) != record:
         raise ValueError(f'{MANIFEST}: a resource does not match the build')
     return {**files, MANIFEST: record}
+
+
+def require_current(mods) -> None:
+    """Raise StalePack for an installed pack of another build. No pack at all is fine."""
+    record = Path(mods) / MANIFEST
+    if record.is_file():
+        landship_revision.require(json.loads(record.read_bytes()).get('revision'), record)
 
 
 def row(root: str) -> dict | None:
@@ -230,11 +258,14 @@ def row(root: str) -> dict | None:
     if not record.is_file():
         return None
     raw = record.read_bytes()
-    hashes = json.loads(raw)['files']
-    if set(hashes) not in (EXPECTED, WITH_FLEET, EXTENDED_FLEET):
-        raise ValueError(f'{record}: unexpected resource manifest')
+    try:
+        hashes = _hashes(raw, record)
+    except landship_revision.StalePack as e:
+        # The rest of the range installs without it. Neither its row nor its battle is mounted.
+        print(f'NOT MOUNTED {e}')
+        return None
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
-        if set(hashes) in (WITH_FLEET, EXTENDED_FLEET):
+        if set(hashes) in FLEETS:
             raise ValueError(f'{record}: Steel Tide installation damaged')
         return None
     return {'group': 'range', 'key': KEY, 'map': MAP, 'thumb': 'EDF6/M045',
@@ -248,6 +279,13 @@ def fleet_files(root, battleship):
         return None
     import combined_arms_mission as ca
     mods = Path(root) / 'Mods'
-    if set(json.loads((mods / MANIFEST).read_bytes())['files']) not in (WITH_FLEET, EXTENDED_FLEET):
+    if set(json.loads((mods / MANIFEST).read_bytes())['files']) not in FLEETS:
+        return None
+    import steel_airfield
+    mac = (mods / f'MAP/{PLAIN}.MAC').read_bytes()
+    if not any(steel_airfield.aligned(mac, wide) for wide in (False, True)):
+        # The plugin places the players and starts the script by this airfield. Never mount a pack made for another one.
+        print(f'{KEY}: Steel Tide was built for another airfield layout, not mounted. Rebuild it with '
+              'make_land_battleship.py fleet, then install it')
         return None
     return {dst: (mods / src).read_bytes() for src, dst in zip(FLEET, (ca.SCRIPT, ca.POINTS))}

@@ -1,10 +1,12 @@
 """EDF4.1 friendly soldiers' shipped-file contracts (tools/make_edf41_objects.py's output in edf41port/): the weapons they
-hold, the climb they may enter, and, where EDF4.1 and EDF6 are installed, the source frames carried over exactly.
+hold, the climb they may enter, the gestures they play, and, where EDF4.1 and EDF6 are installed, the source frames
+carried over exactly.
 
-tools/selftest.py runs these as its tests; tests/edf41_npc_visual_contract_test.py and tests/edf41_npc_climb_test.py call
-them (and mutate eo.read under them) without importing tools/selftest.py. That import pulled the whole selftest suite's
-closure (the installer, every generator, autoturret's tools: every test domain) into two edf41 tests, so a half-saved edit
-anywhere in it failed exactly these two in a batch while they passed alone (2026-11-29 PR #438, pr438-e14ec079).
+tools/selftest.py runs these as its tests; tests/edf41_npc_visual_contract_test.py, edf41_npc_climb_test.py and
+edf41_npc_gesture_test.py call them (and mutate eo.read under them) without importing tools/selftest.py. That import
+pulled the whole selftest suite's closure (the installer, every generator, autoturret's tools: every test domain) into two
+edf41 tests, so a half-saved edit anywhere in it failed exactly these two in a batch while they passed alone (2026-11-29
+PR #438, pr438-e14ec079).
 """
 from __future__ import annotations
 
@@ -75,6 +77,47 @@ def edf41_friend_climb_shipped() -> None:
     units = [ef.look_rel(r) for r in ef.LOOKS] + list(EDF41_SOLDIERS)
     assert all(m.SOLDIER_CLIMB_KEY not in sgo.load(data=eo.read(r)) for r in units)
     assert soldiers >= len(units) == 28, (soldiers, len(units))
+
+
+def edf41_friend_gestures_shipped() -> None:
+    """Each of the 28 4.1 soldiers gestures as 4.1 does (make_edf41_objects soldier_gestures): its appeal_animation names a
+    4.1 folder, its talk file is the private copy whose every gesture is an `ap...` of 4.1 that is a state of its CAS or a
+    shipped CANM of that folder (the fencers' ap010b, which 4.1 has nowhere, aside), joining the player makes a ranger
+    gesture, and every shipped CANM is EDF6's version and moves bones its soldier's model has."""
+    import cas_graft
+    import cas_legacy
+    import edf41_objects as eo
+    import edf41friends as ef
+    import make_edf41_objects as m
+    import sgo
+    files = set(eo.registry()['files'])
+    folders: dict[str, set[str]] = {}
+    for rel in [ef.look_rel(r) for r in ef.LOOKS] + list(EDF41_SOLDIERS):
+        d = sgo.load(data=eo.read(rel))
+        folder = m.rel_of(d['appeal_animation'][1]) + '/'
+        assert folder in ('OBJECT/ARMYSOLDIER/APPEAL/', 'OBJECT/HEAVYARMOR/APPEAL/', 'OBJECT/PALEWING/APPEAL/'), (rel, folder)
+        talk_file = m.rel_of(d['game_object_talk_setting'][0])
+        assert talk_file.startswith('OBJECT/EDF41/') and talk_file in files, (rel, talk_file)
+        talk = sgo.load(data=eo.read(talk_file))
+        states = {s.lower() for s in cas_graft.states(eo.read(m.rel_of(d['animation_model'][1]))).get(m.APPEAL_PLAYER, set())}
+        said = {e[m.TALK_GESTURE] for row in talk.values() for e in m.talk_entries(row)} - {''}
+        lost = {g for g in said if g.lower() not in states and f'{folder}{g.upper()}.CANM' not in files}
+        assert lost <= ({'ap010b'} if folder.startswith('OBJECT/HEAVYARMOR') else set()), (rel, lost)
+        if folder.startswith('OBJECT/ARMYSOLDIER'):
+            assert all(e[m.TALK_GESTURE] for e in m.talk_entries(talk['合流'])), (rel, talk_file)
+        folders.setdefault(folder, set()).update(m.model_bones(lambda r: eo.read(m.rel_of(r)), d['animation_model']))
+    clips = 0
+    for rel in sorted(files):
+        if not rel.endswith('.CANM'):
+            continue
+        folder = rel.rsplit('/', 1)[0] + '/'
+        canm = cas_legacy._parse_canm(eo.read(rel), 0)
+        assert canm.version == cas_legacy.CANM_6, (rel, hex(canm.version))
+        # 4.1's clips also name the scene and the rig above the skeleton (Scene_Root, Asl_Rig), which no model has
+        extra = {n for n in canm.names if n != 'Scene_Root' and not n.endswith('_Rig')} - folders.get(folder, set())
+        assert folder in folders and not extra, (rel, extra)
+        clips += 1
+    assert len(folders) == 3 and clips >= 20, (sorted(folders), clips)
 
 
 def edf41_friend_grip_matches_weapons() -> None:

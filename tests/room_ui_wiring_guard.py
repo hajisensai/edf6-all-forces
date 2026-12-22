@@ -53,11 +53,15 @@ check('return Frame(screens[1],self,ctx);' in hq_hook and 'Auto' not in hq_hook,
       'the HQ hook is the frame alone')
 for hook in ('void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags)', 'void* __fastcall HqGoneHook(unsigned char* self,unsigned flags)'):
     check('AutoGone(self)' in body(src, hook), f"{hook}: the destructor ends its 'tried' mark (a new screen at its address opens again)")
-auto = body(src, 'void AutoOpenArmory(unsigned char* self,bool hasInput,bool menuBusy) noexcept')
-check(0 <= auto.find('autoTried.load()==self') < auto.find('armoryui::IsOpen()') < auto.find('AutoOpenDue(') <
-      auto.rfind('autoTried.store(self);') < auto.find('OpenArmory(self)') and
-      'Cfg().enabled && Cfg().autoSortiePrep' in auto,
-      'tried once per screen object (opened another way counts), before opening, with both switches')
+# 2026-12-22 「这个页面还是会出现。」: 整备 is the picture of the HQ and the room, kept open; the stock layout neither drawn nor read.
+keep = body(src, 'void KeepArmory(unsigned char* self,bool hasInput) noexcept')
+check(0 <= keep.find('HomeOpenDue(hasInput,autoTried.load()==self,PackSwitchAsked())') < keep.find('autoTried.store(self);') <
+      keep.find('OpenArmory(self'), 'open from the first frame of a screen, again whenever it has its input')
+home = re.search(r'bool HomeOn\(\) noexcept \{ return ([^;]*);', src)
+check(home is not None and all(w in home.group(1) for w in ('Cfg().enabled', 'Cfg().roomLoadout', 'Cfg().autoSortiePrep', 'armoryui::Installed()')),
+      'with both switches, and only when it can be drawn')
+for site in ('kRoomEquip', 'kLobbyEquip'):
+    check(f'image+{site}' in src, f"the stock equipment page's other way in is redirected ({site})")
 check('bool autoSortiePrep=true;' in crew and 'n.autoSortiePrep=ReadBool(L"AutoSortiePrep",n.autoSortiePrep);' in plugin,
       'AutoSortiePrep read, default 1')
 check(re.search(r'^AutoSortiePrep=1\r?$', ini, re.M) is not None and re.search(r'^HqAutoMissionSelect=', ini, re.M) is None,
@@ -66,7 +70,7 @@ check(re.search(r'^AutoSortiePrep=1\r?$', ini, re.M) is not None and re.search(r
 frame = body(src, 'std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept')
 pass_at = frame.find('if(sw.pass)return Off(screen,self,ctx);')
 check(pass_at >= 0, 'an off frame goes to Off')
-for call in ('ReadRaw(', 'kGetInput', 'TickRoomSync', 'armoryui::Frame(', 'TakeInput', 'OpenArmory(', 'DriveDialog('):
+for call in ('ReadRaw(', 'kGetInput', 'TickRoomSync', 'armoryui::Frame(', 'TakeInput', 'OpenArmory('):
     at = frame.find(call)
     check(at > pass_at, f'{call} only after the off frame has returned')
 check(frame.find('PlanSwitches(st.switches,on,Cfg().roomPreSync,screen.room)') < pass_at, 'the switches planned first')
@@ -81,8 +85,8 @@ check('screen.next(self,ctx)' in off and 'armoryui::Forget();' in off,
       'an off frame chains with the real ctx and closes 整备 (nothing committed)')
 # 整备 (armory.h): its input claim joins the gate's, its screen identity follows the destructors and the forgetting.
 check(frame.find('st.armoryTake=armoryui::Frame(self,hasInput,down.toggle);') < frame.find('const bool take=') and
-      'TakeInput(st.gate,st.menu.open,AnyDown(down)) || st.armoryTake' in frame,
-      "整备's frame before the input decision; its claim takes the screen's input")
+      'TakeInput(st.gate,false,AnyDown(down)) || st.armoryTake || mapAsked ||' in frame and 'armoryui::Home() && !(PackSwitchAsked()' in frame,
+      "整备's frame before the input decision; its claim, the select's press and home take the screen's input")
 check(frame.find('const bool take=') < frame.find('screen.next(self,copy)'), 'the input decided before the screen updates')
 for hook in ('void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags)', 'void* __fastcall HqGoneHook(unsigned char* self,unsigned flags)'):
     check('armoryui::ScreenGone(self);' in body(src, hook), f'{hook}: 整备 never draws on a destroyed screen')
@@ -102,7 +106,7 @@ check(re.search(r'case Track::Stale:[^}]*?return false;', follow) is not None an
 follow_at = frame.find('if(!Follow(self,screen.room))return screen.next(self,ctx);')
 check(follow_at >= 0 and all(follow_at < frame.find(c) for c in ('PvpRoomTick();', 'PlanSwitches(', 'EnsureNativeEntry(self);')),
       "a retired screen's frame chains straight to its own update before anything of the menu")
-auto_at = frame.find('AutoOpenArmory(self,hasInput,st.menu.open || st.dialog.control || st.gate.latched || st.armoryTake || AnyDown(down));')
+auto_at = frame.find('KeepArmory(self,hasInput);')
 check(0 <= follow_at < frame.find('armoryui::TakeOpenAsk()') < auto_at < frame.find('st.armoryTake=armoryui::Frame('),
       "a retired screen never opens 出击准备 by itself; it opens after the toggle / the map's ask, before 整备's frame")
 gone = body(src, 'void NoteGone(unsigned char* self) noexcept')
@@ -110,10 +114,6 @@ check(gone.find('Unretire(track,self)') < gone.find('followed.load()!=self)retur
       'the destructor forgets a retired screen (a new object at its address is a new screen)')
 check('followed.load()!=self)return;' in gone and 'followedGone.store(true);' in gone,
       'the destructor hook marks the followed screen gone')
-# 2026-10-20 (#218 review): the dialog hangs on the global UI, so the destructor closes it at once, but only on the UI
-# thread (the menu's state is that thread's) and nothing else of the menu (preview, room sync: the next frame's Forget)
-check(gone.find('GetCurrentThreadId()!=uiThread.load())return;') < gone.find('nativedialog::CloseDialog(st.dialog);') and
-      'nativedialog::CloseDialog(st.dialog);' in gone, 'on the UI thread the destructor closes the dialog over the screen')
 check('HidePreview' not in gone and 'Forget(' not in gone and 'LeaveRoomSync' not in gone,
       'the destructor touches nothing else of the menu')
 check('uiThread.store(GetCurrentThreadId());' in body(src, 'std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept'),

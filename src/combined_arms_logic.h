@@ -101,8 +101,8 @@ inline SpawnPoint DeployPoint(Role r, int slot, bool forward = false, bool wide 
     if (forward && IsAirRole(r)) {
         // Stand beside each aircraft's boarding locator, outside the wing.
         const float queue = 2.5f * static_cast<float>(slot / 2) - Shift(wide);
-        if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 8.65f, -3386.5f - queue};
-        if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 13.0f, -3385.6f - queue};
+        if (r == Role::fighter) return {(slot % 2 ? 366.0f : 320.0f) + 7.2f, -3386.5f - queue};
+        if (r == Role::strike) return {(slot % 2 ? 218.0f : 270.0f) + 9.5f, -3386.5f - queue};
         return {461.5f, -3388.2f + Shift(wide) - 2.5f*s - (r == Role::gunshipGunner ? 1.25f : 0.0f)};
     }
     switch (r) {
@@ -177,7 +177,7 @@ inline MinimapLayout ComputeLayout(float screenW, float screenH, float s, bool f
         const float spread = (L.map.x1 - L.map.x0) * 0.16f;
         L.pinX[i] = (L.map.x0 + L.map.x1) * 0.5f +
                     (i < 2 ? 0.5f - static_cast<float>(i) : 3.5f - static_cast<float>(i)) * spread;
-        if (i >= 2) L.pinY[i] = L.map.y1 - 1.3f * L.pinRadius;
+        if (i >= 2) L.pinY[i] = L.map.y1 - 3.2f * L.pinRadius;
     }
     return L;
 }
@@ -195,6 +195,47 @@ inline int HitRole(const MinimapLayout& L, float mx, float my) noexcept {
         if (d2 <= bestD2) { bestD2 = d2; best = i; }
     }
     return best;
+}
+
+// The game captures and recentres the system cursor. Use its own relative
+// movement in HUD pixels, just like the command map. Initial press and
+// focus regain cannot accidentally select a role.
+struct DeployPointer {
+    float x=-1.f,y=-1.f,w=0.f,h=0.f;
+    bool held=false,focused=false;
+    bool Move(const MinimapLayout& layout,float width,float height,bool front,float dx,float dy,bool left) noexcept {
+        if(!front || width<=100.f || height<=100.f) { focused=false;held=false;return false; }
+        if(!w || !h) {
+            x=(layout.readyBtn.x0+layout.readyBtn.x1)*.5f;
+            y=(layout.readyBtn.y0+layout.readyBtn.y1)*.5f;
+        } else if(w!=width || h!=height) {
+            x*=width/w;y*=height/h;
+        }
+        w=width;h=height;
+        if(focused && std::isfinite(dx) && std::isfinite(dy)) {
+            const float gain=h/1080.f;
+            x=std::fmax(0.f,std::fmin(w-1.f,x+gain*dx));
+            y=std::fmax(0.f,std::fmin(h-1.f,y+gain*dy));
+        }
+        const bool clicked=focused && left && !held;
+        held=left;focused=true;
+        return clicked;
+    }
+};
+
+// Who the deployment is agreed with. plugin_net::Ready() alone cannot tell: it is false offline, for a host alone in
+// its online room (no peer to send to), and while the room's handshake is still running.
+enum class DeployLink : std::uint8_t {
+    solo,      // nobody to wait for: this player's confirmation deploys
+    waiting,   // others in the room, not heard yet: the panel works, the pick goes out once they are
+    online     // the host's roster decides
+};
+constexpr DeployLink LinkOf(bool inSession, bool ready, bool loneHost, bool shut) noexcept {
+    return ready ? DeployLink::online : !inSession || loneHost || shut ? DeployLink::solo : DeployLink::waiting;
+}
+// Whether this machine deploys now. `everyone`: the roster holds every member of the room, all ready.
+constexpr bool DeployNow(DeployLink link, bool host, bool localReady, bool force, bool everyone, bool told) noexcept {
+    return link == DeployLink::solo ? localReady : link == DeployLink::online && (host ? force || everyone : told);
 }
 
 // --- Rearm & Repair state machine ---

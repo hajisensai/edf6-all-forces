@@ -158,8 +158,8 @@ plugin_net::Channel FortressAAChannel() noexcept {
     return c;
 }
 plugin_net::Channel disc::Channel() noexcept {
-    plugin_net::Channel c;c.name="Fushi CD";c.magic=0x44434641u;c.version=1;
-    c.minSize=44;c.maxSize=364;c.receive=&ReceiveCombinedArms;return c;
+    plugin_net::Channel c;c.name="shared disc";c.magic=0x44434641u;c.version=2;
+    c.minSize=13;c.maxSize=1020;c.receive=&ReceiveCombinedArms;return c;
 }
 // The barrages' (barrage.cpp): BRGS, not under test here.
 bool ReceiveBarrage(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}

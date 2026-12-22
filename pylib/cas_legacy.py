@@ -610,6 +610,20 @@ def _fix_cas_structs(area: bytearray, kinds: dict[int, str], ops: dict[int, int]
                 struct.pack_into('<I', area, at + 0x1C, 0)        # only type 1 uses +0x1C
 
 
+def canm_from_legacy(b: bytes) -> bytes:
+    """A CANM 0x200 file of its own (EDF4.1's OBJECT/<soldier>/APPEAL/*.CANM, the gestures a soldier's appeal_animation
+    folder holds) as EDF6's 0x300: the conversion a CAS's embedded CANM gets. Its strings end the file, right after the
+    bone-name table, as in a CAS; ValueError on anything else."""
+    old = _parse_canm(b, 0)
+    if old.version != CANM_OLD:
+        raise ValueError(f'not a CANM 0x200: {old.version:#x}')
+    strings_at = old.names_at + 4 * len(old.names)
+    if min(old.name_ats + [c.name_at for c in old.clips], default=len(b)) != strings_at:
+        raise ValueError('CANM strings do not start right after its bone-name table')
+    out, _strings = _canm_300(b, old, strings_at)
+    return bytes(out + b[strings_at:])
+
+
 def cas_from_legacy(b: bytes) -> bytes:
     """A CAS 0x203 (EDF5) or 0x200 (EDF4.1) as EDF6's 0x204; ValueError on anything not laid out as documented."""
     lay = cas_layout(b)

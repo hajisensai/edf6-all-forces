@@ -98,10 +98,12 @@ Every named object carries an int "refs" list that is empty in every file of bot
 * `map.rmpa` only: the wire routes' links to another route hold the index of the target in the map's wire
   point list (the mapb's 0x7C block), not a route index: every link >= the route's waypoint count (107 in 3 EDF4.1
   maps) is such a point, paired by the block with the linking one, and so are links below the count that the block
-  does not pair as route indices while it pairs the wire point of that number (HILLYCITY 115, SINSUIKOUEN 97, EDF5's
+  does not pair as route indices while it pairs the wire point of that number (HILLYCITY 117, SINSUIKOUEN 98, EDF5's
   NW_DANTI01 28; EDF6's re-export of NW_DANTI01 has those 28 + 28 as cross-route links). With the wires given
   (`rmpa_from_legacy(old, map_legacy.cable_graph(mapb))`, tools/edf41_maps.py) they are resolved by position to the
-  waypoint there (`remapped_links`); without (mission RMPAs) links past the route's end are dropped (`dropped_links`).
+  waypoint there (`remapped_links`; a waypoint up to 1/64 m straight above or below its wire point counts as at it:
+  SINSUIKOUEN's cable_elec_wire_triple_01 #135 and HILLYCITY's cable_elec_wire_twin_01 #8, 1/64 and 1/128 m off);
+  without (mission RMPAs) links past the route's end are dropped (`dropped_links`).
 
 ## Results (the study, 2026-10-10)
 

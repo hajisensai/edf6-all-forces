@@ -8,6 +8,8 @@ import subprocess
 import allforces_launch
 import dsgo
 import land_battleship as ship
+import land_battleship_mission as mission
+import landship_layout
 import make_jets as jets
 import sgo
 import steel_tide as st
@@ -15,23 +17,15 @@ import vcobjects as vc
 
 
 def launchers(mods):
-    """Normalize legacy single-shot batteries to the current fleet load.
-
-    Keep the installed locator, native EntityMissileBody, model and guidance.
-    A battery launches daughters directly, unlike a jet's MissileBullet02.
-    """
+    """The eight deck controllers with this build's cadence. Each dispatch leaves from the next of the 247 cells."""
     out = {}
-    for i in range(len(ship.LAUNCHERS)):
+    for i in range(len(ship.CONTROLLERS)):
         path = f'OBJECT/EDF6VC_LAND_BATTLESHIP_VLS_{i+1}.SGO'
         version, d = sgo.read((mods / path).read_bytes())
-        cfg = d['battery_config']
-        if d[cfg[1][0]][0] != 'EntityMissileBody':
-            raise ValueError(f'Unexpected VLS payload: {path}')
-        cfg[1][1] = ship.ROUNDS_PER_LAUNCHER
-        cfg[1][6] = ship.MISSILE_INTERVAL
-        cfg[3] = 75 + (i % 4)*10
-        d['attack'] = [[720, 810]]
-        out[path] = sgo.write_depth_first(version, d)
+        if d.get('edf6vc_deck_dispatch') != 1 or d[d['battery_config'][1][0]][0] != 'EntityMissileBody':
+            raise ValueError(f'{path}: not a deck controller, rebuild the land battleship from source')
+        d['attack'], d['battery_config'][3] = ship.deck_cadence(i)
+        out[path] = sgo.write_depth_first(version, dict(sorted(d.items())))
     return out
 
 
@@ -50,6 +44,10 @@ def battery(d, name, friendly):
              min_range=lo, speed=max(1, speed*60), blast_radius=max(0, fields.get(2, 0)),
              spread_deg=math.degrees(gun[8]) if len(gun)>8 else 1.0,
              targets='air' if name.endswith('_aa') else 'any')
+    if d.get('edf6vc_deck_dispatch') == 1:
+        # Each of the ship's cells takes 180..188 s to reload (native/landship_deck.h): this controller's share of them.
+        cells = len(ship.LAUNCHERS) // len(ship.CONTROLLERS)
+        w.update(magazine=cells, interval=cooldown, reload=max(cooldown, 184 - (cells - 1)*cooldown))
     if '_vls_' in name:
         w.update(range=hi, speed=vc.SALVO_CHILD_SPEED*60, spread_deg=0,
                  salvo=dict(children=1, delay=vc.SALVO_DROP[0]/60, burst=count, gap=0))
@@ -126,16 +124,20 @@ def equipment(types, read):
             types.uncertain[key] = ['估算攻击循环。巨神船按炮组，赫克托按重型脉冲炮，巨兽按近战，盾兵只计本体']
 
 
-def expand(types, placements, points, notes, src, lines, routes, commands):
+def expand(types, placements, points, notes, src, lines, routes, commands, fleet=None):
+    """`fleet`: a land battleship bundle that is not installed. The ship and its guns are read from it."""
     game = types.game
     mods = Path(allforces_launch.plugins_dir(game.root)).parent
-    overlay = launchers(mods)
+    fleet = Path(fleet) if fleet else mods
+    mission.require_current(fleet)   # an old pack has no secondary guns
+    overlay = {**launchers(fleet), **st.mission_units(game)}   # this source tree, not the installed pack
     cache = {}
 
     def read(name):
         path = 'OBJECT/' + name.upper() + '.SGO'
         if name not in cache:
             cache[name] = (sgo.load(data=overlay[path]) if path in overlay else
+                           sgo.load(data=(fleet/path).read_bytes()) if (fleet/path).is_file() else
                            sgo.load(data=(mods/path).read_bytes()) if (mods/path).is_file() else
                            types._load('OBJECT', name))
         return cache[name]
@@ -171,13 +173,15 @@ def expand(types, placements, points, notes, src, lines, routes, commands):
                                        trigger=dict(time=t+1, group_below=dict(group=group, count=1), skip_if_full=True),
                                        repeat=dict(interval=gap, times=int(900/gap))))
         parts = read(key)['parts_setting']
+        guns = landship_layout.header_guns()
         for j, part in enumerate(parts):
             gun = part[-1].split('/')[-1].split('.')[0].lower()
             if gun not in types.types:
                 types.types[gun] = battery(read(gun), gun, friendly)
                 types.uncertain[gun] = ['炮位耐久和武器取自 SGO，攻击间隔按等待区间平均值加蓄力估算']
             if friendly:
-                dx, _, dz = ship.LAUNCHERS[j-3] if j>=3 else ship.TURRETS[j][0]
+                family, number = gun.removeprefix('edf6vc_land_battleship_').rsplit('_', 1)
+                dx, _, dz = ship.CONTROLLERS[int(number)-1] if family == 'vls' else guns[f'{family}_{number}'.upper()]
             else:
                 angle = j * 2.399963
                 radius = 65 if key == st.WALKER else 90 + (j % 4)*18
@@ -188,7 +192,7 @@ def expand(types, placements, points, notes, src, lines, routes, commands):
                          spread=0, squad=name, trigger=dict(time=t))
             if friendly:
                 mount['level'] = 1.0
-                if j >= 3:
+                if family == 'vls':
                     mount['prefer_group'] = 'screen' + name[-1]
             placements.append(mount)
     notes.append('要塞炮位按实际数量和耐久独立射击、损毁，敌方挂点按环形估算。生成器随母体停止。')

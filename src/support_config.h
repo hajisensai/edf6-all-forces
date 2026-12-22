@@ -54,8 +54,11 @@ bool ParseSupportWeapon(const wchar_t* text,SupportWeapon* out) noexcept;
 const wchar_t* SupportWeaponName(SupportWeapon weapon) noexcept;     // the ini spelling
 const wchar_t* SupportWeaponLabel(SupportWeapon weapon) noexcept;    // the HUD's
 // Pure parse and validation (tests/support_config_test.cpp). `units`: catalog entries with keys (SupportCallCount);
-// `seatsOf` nullptr: every entry takes a preset of up to 12.
-SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf keyOf,int units,SupportSeatsOf seatsOf=nullptr) noexcept;
+// `seatsOf` nullptr: every entry takes a preset of up to 12. `vehicleDefaults`: an unset SupportVehicle_<key> is its
+// body's default (support_loadout.h ParseVehicleSetting), as this player's ini means it; without (a member's line,
+// member_config.h, which says every loadout its sender uses) it stays stock.
+SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf keyOf,int units,SupportSeatsOf seatsOf=nullptr,
+                                 bool vehicleDefaults=false) noexcept;
 // Production: parse `iniPath` and publish it (plugin.cpp LoadConfig); the published copy (never freed, as Cfg).
 void LoadSupportConfig(const wchar_t* iniPath) noexcept;
 const SupportConfig& SupportCfg() noexcept;

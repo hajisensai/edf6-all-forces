@@ -211,7 +211,8 @@ namespace crew {
 // 59: Host weather and meteor phase snapshots.
 // 60: Infantry weapon fuze snapshots (IFFZ).
 // 61: Streamed battlefields use a common vertical origin and keep every occupied block.
-constexpr std::int64_t kAllForcesRoomProtocol=61;
+// 62 (2026-12-22): the shared disc's sound is 48 kHz stereo AAC (disc_wire.h version 2).
+constexpr std::int64_t kAllForcesRoomProtocol=62;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

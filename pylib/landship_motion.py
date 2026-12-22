@@ -16,6 +16,49 @@ import mushroom_animation
 MAIN_TRACKS = {'ls_axle_1': -159.616, 'ls_axle_2': -85.016, 'ls_axle_3': 28.624, 'ls_axle_4': 101.214}
 
 
+DECK_X = ((-2.880, -2.147, -1.397, -.662, .638, 1.371, 2.121, 2.856),
+          (-7.600, -6.865, -6.115, -5.382, -4.082, -3.347, -2.597, -1.864),
+          (1.874, 2.606, 3.357, 4.092, 5.392, 6.124, 6.874, 7.610))
+BOW_Z = (168.025, 169.040, 170.170, 171.185, 172.452, 173.468, 174.595, 175.611,
+         176.773, 177.789, 178.912, 179.927, 181.239, 182.254, 183.382, 184.398)
+STERN_Z = (-154.342, -153.326, -152.203, -151.188, -149.876, -148.861, -147.733, -146.718)
+DECK_Z = BOW_Z + STERN_Z * 2
+DECK_Y = (29.431, 29.428, 29.424, 29.422, 29.414, 29.411, 29.406, 29.404,
+          29.396, 29.394, 29.387, 29.385, 29.382, 29.380, 29.369, 29.367) + (
+          29.112, 29.109, 29.103, 29.101, 29.098, 29.095, 29.085, 29.082) * 2
+# The three service panels replace three square covers each.
+OMITTED = {13: {1, 2, 3}, 21: {4, 5, 6}, 29: {1, 2, 3}}
+DECK_PORTS = [(row, x, DECK_Y[row], z) for row, z in enumerate(DECK_Z)
+              for j, x in enumerate(DECK_X[0 if row < 16 else 1 + (row-16)//8]) if j not in OMITTED.get(row, ())]
+
+
+def lid_shells(points, triangles):
+    """Weld only UV3 seams. Hinges, hinges' feet and service covers stay on the deck."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    _, idx = np.unique(np.rint(points[triangles.ravel()] * 10000).astype('i'), axis=0, return_inverse=True)
+    idx = idx.reshape(-1, 3)
+    _, labels = connected_components(coo_matrix((np.ones(idx.size), (idx.ravel(), idx[:, (1, 2, 0)].ravel()))),
+                                     directed=False)
+    owner = labels[idx[:, 0]]
+    sizes = np.bincount(owner)
+    found = {}
+    for i in np.flatnonzero(sizes == 198):
+        ids = np.unique(triangles[owner == i])
+        corners = points[ids]
+        if not np.allclose(np.ptp(corners, axis=0), (.716, .076, .716), atol=.003):
+            continue
+        centre = (corners.min(0) + corners.max(0)) * .5
+        port, = [k for k, (_, x, y, z) in enumerate(DECK_PORTS) if abs(centre[0]-x)<.003
+                 and abs(centre[2]-z)<.003 and abs(centre[1]-y)<.004]
+        if port in found:
+            raise ValueError('Two deck covers at a single port')
+        found[port] = ids
+    if len(found) != len(DECK_PORTS) or len(found) != 247:
+        raise ValueError(f'UV3 deck covers: {len(found)} of 247')
+    return found
+
+
 @dataclass
 class Clip:
     names: list[str]
@@ -87,25 +130,55 @@ class Rig:
                 hinge = clips['OPEN'].keys[0, i, [2, 1, 0]] / 100.
                 self.hatches[name] = (hinge, clips)
 
-    def bind(self, md, body):
+    def bind(self, md, body, layout):
         self.model = md
         self.body = body
+        self.layout = layout
         self.origin = np.array(mdb.bind_world(md)[mdb.bone_named(md, body)][12:15])
         self.pivots = {name: point + self.shift for name, (point, _) in self.hatches.items()}
         for i, name in enumerate(self.suspension.names):
             if name.startswith('BN_SubCat_') and 'Suspension' not in name:
                 self.pivots[name] = self.suspension.keys[0, i, [2, 1, 0]] / 100. + self.shift
         self.pivots.update({name: np.array((0., 0., z)) for name, z in MAIN_TRACKS.items()})
-        for name, pivot in self.pivots.items():
+
+        def joint(name, pivot):
             bone = md.bones[mdb.insert_bone(md, name, body)]
             bone.local[12:15] = list(pivot - self.origin)
             bone.inv_bind = mdb.inverse_affine(mdb.bind_world(md)[bone.index])
             bone.kind, bone.bounded = 3, 1
+            return bone
+        for name, pivot in self.pivots.items():
+            joint(name, pivot)
         import landship_airlift
-        landship_airlift.bind(md, body, self.shift)
+        landship_airlift.bind(md, body, layout)
+        # Each of the 247 separate square covers follows its actual hinge
+        # line. Shared row animation needs 32 bones, independent of firing.
+        for row, z in enumerate(DECK_Z):
+            pivot = np.asarray((0., DECK_Y[row], z + (.358 if row % 2 == 0 else -.358))) + self.shift
+            bone = joint(f'ls_row_{row}', pivot)
+            bone.centre, bone.half = [0., 0., 0., 1.], [8.2, .8, .8, 1.]
+        if len(md.bones) > 256:
+            raise ValueError('Ship exceeds native skin palette')
+        # Every insertion renumbers the bones behind it, so no index is read before the last one.
         self.indices = {name: mdb.bone_named(md, name) for name in self.pivots}
+        self.rows = [mdb.bone_named(md, f'ls_row_{row}') for row in range(len(DECK_Z))]
+        self.boxes = {}
 
-    def skin(self, part, uv, default):
+    def _bound(self, name, local):
+        """Grow the bone's culling box by the vertices it carries. Several materials share a track."""
+        lo, hi = self.boxes.get(name, (np.full(3, np.inf), np.full(3, -np.inf)))
+        lo, hi = self.boxes[name] = np.minimum(lo, local.min(0)), np.maximum(hi, local.max(0))
+        bone = self.model.bones[self.indices[name]]
+        bone.centre, bone.half = [*((lo + hi) / 2), 1.], [*((hi - lo) / 2), 1.]
+
+    def skin(self, part, uv, default, ids, belt=False):
+        """`ids`: the GLB vertex behind each vertex of the part."""
+        if uv == '3':
+            lids = lid_shells(np.asarray(part.positions())-self.shift, np.asarray(part.tris))
+            for port, own in lids.items():
+                for idx in own:
+                    default[idx] = ((self.rows[DECK_PORTS[port][0]], 1.),)
+            return default
         if uv not in ('2', '4', '5'):
             return default
         points = np.asarray(part.positions())
@@ -126,68 +199,45 @@ class Rig:
                 mask = np.abs(centres[:, 2] - z) < 27.
             else:
                 mask = (np.sign(centres[:, 0]) == np.sign(x)) & (np.abs(centres[:, 2] - z) < 13.78)
+                if belt and not mask.any():
+                    continue  # the other side's belts are their own material
             selected = np.unique(triangles[mask])
             if not len(selected) or np.any(assigned[selected] != -1):
                 raise ValueError(f'{name}: empty or overlapping movable section')
-            index = self.indices[name]
-            assigned[selected] = index
-            local = points[selected] - pivot
-            b = self.model.bones[index]
-            b.centre = [*((local.min(0) + local.max(0)) / 2), 1.]
-            b.half = [*(np.ptp(local, axis=0) / 2), 1.]
-        if uv == '4' and np.any(assigned < 0):
-            raise ValueError('Unbound main track geometry')
+            assigned[selected] = self.indices[name]
+            self._bound(name, points[selected] - pivot)
+        if (uv == '4' or belt) and np.any(assigned < 0):
+            raise ValueError('Unbound track geometry')
         skins = [((int(idx), 1.0),) if idx >= 0 else rest for idx, rest in zip(assigned, default)]
         if uv == '2':
             import landship_airlift
-            return landship_airlift.skin_thrusters(part, skins, self.model, self.folder, self.shift)
+            return landship_airlift.skin_thrusters(part, ids, skins, self.model, self.layout)
         return skins
 
-    def _lids(self, tracks, phase, state):
-        for name, (pivot, clips) in self.hatches.items():
-            if state == 'cycle':
-                # An open-to-open loop: close, hold, then play the actual opening take.
-                close = np.clip((phase - .20) / .28, 0, 1)
-                opening = np.clip((phase - .62) / .32, 0, 1)
-                q = clips['Close'].sample(name, close)[1].as_quat()
-                holding = phase < .20
-                q[holding] = clips['Idle'].sample(name, phase[holding] / .20)[1].as_quat()
-                later = phase >= .55
-                q[later] = clips['OPEN'].sample(name, opening[later])[1].as_quat()
-            else:
-                q = clips[state].sample(name, phase)[1].as_quat()
-            # Both banks have a different rest orientation. Recover the opening
-            # angle about the long hinge, relative to each leaf's closed pose.
-            rest = Rotation.from_quat(clips['OPEN'].keys[0, clips['OPEN'].names.index(name), 3:7])
-            angle = (Rotation.from_quat(q) * rest.inv()).magnitude() * np.sign(pivot[0])
-            tracks[name] = _rows(Rotation.from_euler('z', angle[:, None]).as_quat())
-
     def bake(self, data):
-        motion = {}
+        motion = steer(data)
         for clip in cas_legacy.cas_layout(data).canm.clips:
             walk = clip.name.startswith(('walk_', 'turn_'))
             if not walk and clip.name not in ('move_start', 'move_end', 'destroy', 'stand'):
                 continue
-            tracks = motion[clip.name] = {}
+            tracks = motion.setdefault(clip.name, {})
             phase = np.linspace(0., 1., clip.frames)
+            # Only the launch sequencer owns doors. No locomotion clip
+            # opens a bay, including turning, braking and standing.
+            for name in self.hatches:
+                tracks[name] = [(0., 0., 0., 1.)] * clip.frames
             if clip.name == 'stand':
-                # The supplied Idle clip holds the lid fully open. Stand between
-                # movement cycles at the closed endpoint, ready to open again.
-                self._lids(tracks, np.zeros_like(phase), 'OPEN')
                 continue
             seconds = clip.duration / 60.
             if walk:
                 source = self.travel['Gongza_rush1_lp' if clip.name == 'walk_f' else 'Gongza_rush2_lp']
                 samples = _repeat(phase, seconds, source)
-                self._lids(tracks, phase, 'cycle')
             elif clip.name == 'destroy':
                 source = self.travel['Destroy']
                 samples = phase
-                self._lids(tracks, np.minimum(phase * 3., 1.), 'Close')
             else:
                 source = self.travel['Gongza_start']
                 samples = phase if clip.name == 'move_start' else 1. - phase
-                self._lids(tracks, phase, 'OPEN' if clip.name == 'move_start' else 'Close')
             location, rotation = source.sample('BN_Body', samples)
             # Boss sequences use a world-space, Z-up root. Rotate about the
             # source origin while keeping the EDF skeleton's high body pivot.
@@ -218,6 +268,57 @@ class Rig:
         return mushroom_animation.bake_channels(data, motion)
 
 
+def steer(data):
+    """Root motion a tracked vehicle can make.
+
+    The stock fortress walks: its turning clips move along a straight line 15 degrees off the bow while the hull is
+    still turning towards it, and its side steps move square to the hull. Under tracks both are a slide. The hull
+    keeps the clip's own heading and speed and always moves along its own axis. A side step becomes the same turn."""
+    pose = cas_pose.CasPose(data)
+    clips = {clip.name: clip for clip in pose.clips}
+
+    def root(clip):
+        track = next(t for t in clip.tracks if t.name == 'globalSRT')
+        frames = cas_pose.clip_info(pose, clip)[2]
+        turn = np.array([cas_pose.rotation(pose, track.rotation, f) for f in range(frames)])
+        return turn, np.array([pose.translation(track.translation, f)[:3] for f in range(frames)])
+    result = {}
+    for side in 'lr':
+        turn, moved = root(clips[f'walk_f_turn_{side}'])
+        ahead = Rotation.from_quat(turn).apply((0., 0., 1.))
+        heading = np.unwrap(np.arctan2(ahead[:, 0], ahead[:, 2]))
+        pace = np.linalg.norm(np.diff(moved, axis=0), axis=1)
+        middle = (heading[1:] + heading[:-1]) / 2
+        path = np.zeros_like(moved)
+        path[1:, 0], path[1:, 2] = np.cumsum(pace * np.sin(middle)), np.cumsum(pace * np.cos(middle))
+        if abs(heading[-1]) < .2 or np.sign(heading[-1]) != np.sign(moved[-1, 0]):
+            raise ValueError('The stock turn no longer steers towards its own heading')
+        for name in (f'walk_f_turn_{side}', f'walk_{side}'):
+            frames = cas_pose.clip_info(pose, clips[name])[2]
+            at = np.linspace(0, len(turn) - 1, frames)
+            result[name] = {
+                'globalSRT': _rows(Slerp(np.arange(len(turn)), Rotation.from_quat(turn))(at).as_quat()),
+                'globalSRT_translation': _rows(np.column_stack([np.interp(at, np.arange(len(path)), c) for c in path.T]))}
+    return result
+
+
+def slip(data, name):
+    """Largest angle (degrees) between the hull's axis and its actual motion over a clip."""
+    pose = cas_pose.CasPose(data)
+    clip = next(c for c in pose.clips if c.name == name)
+    track = next(t for t in clip.tracks if t.name == 'globalSRT')
+    frames = cas_pose.clip_info(pose, clip)[2]
+    turn = Rotation.from_quat([cas_pose.rotation(pose, track.rotation, f) for f in range(frames)])
+    step = np.diff([pose.translation(track.translation, f)[:3] for f in range(frames)], axis=0)
+    pace = np.linalg.norm(step, axis=1)
+    ahead = Slerp(np.arange(frames), turn)(np.arange(frames - 1) + .5).apply((0., 0., 1.))
+    moving = pace > 1e-4
+    if not moving.any():
+        return 0.
+    along = np.abs((step * ahead).sum(1)[moving] / pace[moving])
+    return float(np.degrees(np.arccos(np.clip(along, -1., 1.))).max())
+
+
 def validate(data, md):
     """Verify packed keyframes and the two hinge directions against the named skin bones."""
     pose = cas_pose.CasPose(data)
@@ -227,6 +328,9 @@ def validate(data, md):
         bone = md.bones[mdb.bone_named(md, name)]
         if bone.kind != 3 or bone.half[2] < 20.:
             raise ValueError(f'{name}: missing track bounds')
+    for name in ('walk_f', 'walk_b', 'walk_l', 'walk_r', 'walk_f_turn_l', 'walk_f_turn_r'):
+        if name in {c.name for c in pose.clips} and slip(data, name) > .5:
+            raise ValueError(f'{name}: the hull slides {slip(data, name):.1f} degrees off its tracks')
     lids = {name for name in names if 'hatch' in name.lower()}
     if len(lids) != 28 or len(names - lids) != 8:
         raise ValueError('Incomplete moving deck or suspension')
@@ -236,14 +340,9 @@ def validate(data, md):
             raise ValueError(f'{clip}: missing or duplicate ship animation track')
         for name in lids:
             index = tracks[name].rotation
-            side = 1 if '_R_' in name else -1
-            if index < 0:
-                raise ValueError(f'{clip}: no motion for {name}')
-            if clip in ('move_start', 'move_end'):
-                opened, closed = (99999, 0) if clip == 'move_start' else (0, 99999)
-                tip = np.asarray((side, 0, 0)) @ cas_pose.quat_rows(cas_pose.rotation(pose, index, opened))
-                if tip[1] < .98 or abs(cas_pose.rotation(pose, index, closed)[2]) > .02:
-                    raise ValueError(f'{clip}: wrong hinge direction for {name}')
+            if index < 0 or any(abs(cas_pose.rotation(pose, index, t)[2]) > .001
+                                for t in (0, 10, 99999)):
+                raise ValueError(f'{clip}: locomotion controls {name}')
         if clip == 'walk_f':
             for name in names - lids:
                 channel = tracks[name].translation

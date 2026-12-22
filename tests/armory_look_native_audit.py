@@ -42,7 +42,8 @@ def audit_source() -> dict[str, int]:
     cpp = read('src/armory_look.cpp')
     want = {'kPlayerStride': 0x3E60, 'kGsClass': 0x6E90, 'kGsOutfit': 0x6E94, 'kGsColours': 0x6FB0,
             'kChannelStride': 0xC4, 'kSelected': 0xC0, 'kSwatchStride': 0x10, 'kSwatches': 12, 'kChannels': 2,
-            'kOutfits': 4, 'kColourClasses': 10}
+            'kOutfits': 4, 'kColourClasses': 10, 'kGsArmorUsed': 0x6F88, 'kGsArmorFixed': 0x6E44, 'kArmorFixedStride': 10,
+            'kGsArmorOwned': 0x6E68}
     got = {}
     for name, value in want.items():
         got[name] = logic_constant(logic, name)
@@ -53,6 +54,8 @@ def audit_source() -> dict[str, int]:
     rvas = {rva for rva, _, _ in sigs.SIGNATURES}
     m = re.search(r'kPlayerOutfit=0x([0-9A-F]+)', cpp)
     check(bool(m) and int(m.group(1), 16) in rvas, 'armory_look.cpp kPlayerOutfit is a signed function')
+    m = re.search(r'kArmorHp=0x([0-9A-F]+)', cpp)
+    check(bool(m) and int(m.group(1), 16) in rvas, 'armory_look.cpp kArmorHp is a signed function')
     check('kGsUnlocked=0x300' in cpp, 'armory_look.cpp kGsUnlocked=0x300')
     check('kGameStatus=0x20B2890' in cpp, 'armory_look.cpp kGameStatus=0x20B2890')
     check('CheckSignatures(kSignatures,"ARMORY look")' in cpp, 'armory_look.cpp checks its signatures')
@@ -82,6 +85,13 @@ def audit_code(img: bytes) -> None:
     # 0x8817A3: (player*0x3E6 + 0x6FB + idx)*0x10 + block*0xC4
     check(has(0x8817A3, 0x57, 'e6030000') and has(0x8817A3, 0x57, 'fb060000') and has(0x8817A3, 0x57, '48c1e204') and
           has(0x8817A3, 0x57, 'c4000000'), 'swatch read: (player*0x3E6 + 0x6FB + idx)*0x10 + block*0xC4')
+    # 0x87AF40 / 0x87B050: byte [GS + class + (player*5)*2 + 0x6E44] = 0 / 1; int [GS + (player*0xF98 + class)*4 + 0x6F88]
+    for at, flag in ((0x87AF46, '00'), (0x87B056, '01')):
+        check(has(at, 0x51, '4c8d0480') and has(at, 0x51, '42c68442446e0000' + flag) and has(at, 0x51, '4869d0980f0000') and
+              has(at, 0x51, '90886f0000'), f'stock armor write {at:#x}: GS+0x6E44 = {flag}, GS+0x6F88')
+    check(rip(0x87B098, 7) == 0x20B2890, 'stock armor write: GS at EDF+0x20B2890')
+    check(has(0x87A770, 0x3E, '8bbc91686e0000') and has(0x87A770, 0x3E, '428b9c81886f0000'),
+          'stock armor read: owned GS+0x6E68 + class*4, used GS+0x6F88')
 
 
 def main() -> int:

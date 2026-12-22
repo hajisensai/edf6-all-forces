@@ -141,14 +141,6 @@ void GateAndPlan() {
     Expect(TakeInput(g,false,true),"...still down: taken");
     Expect(!TakeInput(g,false,false),"released: the room reads again");
     Expect(!TakeInput(g,false,true),"a later press after release: the room's");
-    Plan p=PlanFrame(true,true);
-    Expect(p.step && p.show,"input, open: stepped and shown");
-    p=PlanFrame(false,true);
-    Expect(!p.step && !p.show,"covered: hidden and frozen");
-    p=PlanFrame(true,false);
-    Expect(p.step && !p.show,"shut: stepped (the toggle), nothing of ours drawn (the entry is the native button)");
-    p=PlanFrame(false,false);
-    Expect(!p.step && !p.show,"covered closed page: nothing stepped, nothing drawn");
     // A whole close sequence through the menu: Esc on the unit list closes, the room gets nothing while Esc is held.
     roommenu::Menu m;Gate gate;Keys held{};
     Raw r;r.foreground=true;r.toggleKey=true;
@@ -334,7 +326,9 @@ void Preview() {
            VehiclePreview(m.unit[2]).body==VehicleBody::mech && VehiclePreview(m.unit[3]).body==VehicleBody::ground &&
            VehiclePreview(m.unit[4]).body==VehicleBody::crawler,"a vehicle's preview: its body");
     // A loadout: its own file (room_preview_logic.h VehicleFileOf), so the preview carries it; stock (no loadout) is the base.
-    Expect(!VehiclePreview(m.unit[0]).load.On(),"a stock tank: no loadout, the base file");
+    Expect(VehiclePreview(m.unit[0]).load.On() && VehiclePreview(m.unit[0]).load.count==2,"an unset tank: its default rounds");
+    m.unit[0].vehicle=VehicleLoadout{};
+    Expect(!VehiclePreview(m.unit[0]).load.On(),"no loadout: the base file");
     m.unit[0].vehicle.body=VehicleBody::tank;m.unit[0].vehicle.apGun=true;
     const roompreview::PreviewSpec loaded=VehiclePreview(m.unit[0]);
     Expect(loaded.load.On() && loaded.load.apGun,"a loaded tank: its loadout with it");
@@ -350,7 +344,7 @@ void Save() {
     int tank=-1;
     for(int i=0;i<m.unitCount;++i)if(!roommenu::IsSquad(m.unit[i]) && Same(m.unit[i].key,L"TANK_CREWED"))tank=i;
     Expect(tank>=0,"tank unit");
-    m.unit[tank].vehicle.body=VehicleBody::tank;m.unit[tank].vehicle.apGun=true;
+    m.unit[tank].vehicle=VehicleLoadout{};m.unit[tank].vehicle.body=VehicleBody::tank;m.unit[tank].vehicle.apGun=true;
     roommenu::SaveSet set;
     Expect(roommenu::CollectSave(m,&set) && set.count==2,"two changed");
     SaveItem items[2];
@@ -374,7 +368,7 @@ void Save() {
         if(Same(m.unit[i].key,L"SQUAD_HELI") && roommenu::IsCrewUnit(m.unit[i]))heliCrew=i;
     }
     Expect(def>=0 && mission>=0 && heliCrew>=0,"the crew units");
-    m.unit[tank].vehicle.body=VehicleBody::tank;m.unit[tank].vehicle.apGun=true;
+    m.unit[tank].vehicle=VehicleLoadout{};m.unit[tank].vehicle.body=VehicleBody::tank;m.unit[tank].vehicle.apGun=true;
     m.unit[tank].crew=CrewColour{true,SupportLook{0x1E3A8A,0xFFFFFF}};
     m.unit[heliCrew].crew=CrewColour{true,SupportLook{}};
     m.unit[def].crew=CrewColour{true,SupportLook{0xC0272D,kStockColour}};
@@ -413,14 +407,12 @@ void Save() {
 }
 }  // namespace
 
-// 出击准备 opened by itself (AutoSortiePrep): once per HQ / room object, only with the screen the input owner and nothing of ours up.
+// 整备 as the screens' picture: open from a screen object's first frame, back whenever the screen reads input without it.
 void AutoOpen() {
-    Expect(AutoOpenDue(true,false,true,false),"a fresh HQ / room the input owner, nothing of ours up: opened");
-    Expect(!AutoOpenDue(false,false,true,false),"AutoSortiePrep / Enabled off: never");
-    Expect(!AutoOpenDue(true,true,true,false),"this screen object tried already (opened, then closed by the player): never again");
-    Expect(!AutoOpenDue(true,false,false,false),"something of the game's over the screen (opening, notice, sub-screen, transition): waited");
-    Expect(!AutoOpenDue(true,false,true,true),"整备 / the 对战 pages up or a key still held: waited");
-    Expect(!AutoOpenDue(true,false,false,true) && !AutoOpenDue(false,true,false,true),"nothing due: never");
+    Expect(HomeOpenDue(false,false,false) && HomeOpenDue(true,false,false),"a fresh HQ / room: opened at once, its input or not");
+    Expect(HomeOpenDue(true,true,false),"the screen has its input back without 整备 (the map left some other way): opened");
+    Expect(!HomeOpenDue(false,true,false),"seen, something of the game's over it (the map, a sub-screen): not");
+    Expect(!HomeOpenDue(true,true,true) && !HomeOpenDue(true,false,true),"a pack switch asked: the HQ's own frame does that");
 }
 
 // room_ui.cpp Follow over the HQ's pack switch, as the 2026-11-27 run logged it: after each switch the old HQ and the new

@@ -18,31 +18,20 @@ constexpr std::size_t kEosRoomImpl=0xC0;
 constexpr std::size_t kEosChatRoom=0xE0;
 
 constexpr std::size_t kRoomChatLog=0x788;
+constexpr std::size_t kRoomReady=0x9D0;          // int, not 0: this member is ready (Request_ReadyWait 0x8FD8F0 reads it at 0x8FD923)
 constexpr std::size_t kRoomMembersVec=0x900;     // std::vector<shared_ptr<MemberInfo>>: +0 data, +0x10 size (or +8 end)
 constexpr std::size_t kRoomNameValid=0x960, kRoomNameStr=0x968;
 constexpr std::size_t kRoomDiffValid=0x988, kRoomDiffVal=0x98C;
 constexpr std::size_t kRoomArmorValid=0x990, kRoomArmorVal=0x991;
 constexpr std::size_t kRoomWeaponValid=0x992, kRoomWeaponVal=0x993;
 constexpr std::size_t kRoomPassValid=0x9A8, kRoomPassStr=0x9B0;
-constexpr std::size_t kRoomLeaving=0x770;
 
 // Functions
 constexpr unsigned kSendTextChat=0x722AD0;        // bool(Chat_Room*, const int32* senderId, const int32* targetId, const wchar_t* text)
 constexpr unsigned kGetLocalUser=0x12BCF50;       // shared_ptr<User>*(RoomImpl*, shared_ptr<User>* out)
 constexpr unsigned kRoomKick=0x8FB620;            // void(HUiRoom*, weak_ptr<User>*)
-constexpr unsigned kSetExitCode=0x7E3180;
-constexpr unsigned kCloseScreen=0x7E2EB0;
-constexpr unsigned kTransition=0x84B950;
-constexpr unsigned kCloseTransition=0x17FDC10;
-
-// Compact entry byte signatures verified against EDF.dll 0x678CCB46
-const unsigned char kSetExitCodeSig[]={0x48,0x83,0xEC,0x28,0x89,0x0D,0x4E,0x08,0x8D,0x01};
-const unsigned char kCloseScreenSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xD9,0xFF,0x50,0x38};
-const unsigned char kTransitionSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7C,0x24,0x20,0x41,0x56};
-const wchar_t kCloseTransitionText[]=L"CLOSE_TRANSITION";
 
 bool chatOk=false;
-bool leaveOk=false;
 bool kickOk=false;
 
 template<class T> T Peek(const unsigned char* at) noexcept {
@@ -78,22 +67,20 @@ bool HasMsvcString(const unsigned char* s) noexcept {
 
 bool InstallRoomNative() noexcept {
     if(!image)return false;
-    leaveOk=Matches(kSetExitCode,kSetExitCodeSig,sizeof kSetExitCodeSig) &&
-            Matches(kCloseScreen,kCloseScreenSig,sizeof kCloseScreenSig) &&
-            Matches(kTransition,kTransitionSig,sizeof kTransitionSig) &&
-            Readable(image+kCloseTransition,sizeof kCloseTransitionText) &&
-            std::memcmp(image+kCloseTransition,kCloseTransitionText,sizeof kCloseTransitionText)==0;
     // Chat and kick entry points verified present inside EDF.dll code section
     chatOk=Readable(image+kSendTextChat,16) && Readable(image+kGetLocalUser,16);
     kickOk=Readable(image+kRoomKick,16);
-    Log("ROOMNATIVE installed: chat=%d leave=%d kick=%d",chatOk ? 1 : 0,leaveOk ? 1 : 0,kickOk ? 1 : 0);
-    return leaveOk || chatOk;
+    Log("ROOMNATIVE installed: chat=%d kick=%d",chatOk ? 1 : 0,kickOk ? 1 : 0);
+    return chatOk;
 }
 
 bool NativeChatReady() noexcept { return chatOk; }
-bool NativeLeaveReady() noexcept { return leaveOk; }
 bool NativeKickReady() noexcept { return kickOk; }
 
+bool NativeReady(const unsigned char* room) noexcept {
+    if(!room || !Readable(room,0x9E0))return false;
+    __try { return Peek<std::uint32_t>(room+kRoomReady)!=0; } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
+}
 void ReadNativeRoom(unsigned char* room,NativeRoomState* out) noexcept {
     if(!out)return;
     *out=NativeRoomState{};
@@ -105,6 +92,8 @@ void ReadNativeRoom(unsigned char* room,NativeRoomState* out) noexcept {
         if(Peek<unsigned char>(room+kRoomArmorValid))out->armorLimit=Peek<unsigned char>(room+kRoomArmorVal)!=0;
         if(Peek<unsigned char>(room+kRoomWeaponValid))out->weaponLimit=Peek<unsigned char>(room+kRoomWeaponVal)!=0;
         if(Peek<unsigned char>(room+kRoomPassValid))out->hasPassword=HasMsvcString(room+kRoomPassStr);
+
+        out->ready=Peek<std::uint32_t>(room+kRoomReady)!=0;
 
         // Real member display names from HUiRoom + 0x900 (std::vector<shared_ptr<MemberInfo>>)
         const unsigned char* vecBegin=Peek<const unsigned char*>(room+kRoomMembersVec);
@@ -180,20 +169,6 @@ bool SendNativeChat(const wchar_t* text) noexcept {
             }
         }
         return ok;
-    } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
-}
-
-bool LeaveNativeRoom(unsigned char* room) noexcept {
-    if(!leaveOk || !image || !room || !Readable(room,kRoomLeaving+1))return false;
-    __try {
-        room[kRoomLeaving]=1;
-        using SetExitFn=void(__fastcall*)(int);
-        using CloseFn=void(__fastcall*)(unsigned char*);
-        using TransFn=void(__fastcall*)(unsigned char*,const wchar_t*);
-        reinterpret_cast<SetExitFn>(image+kSetExitCode)(1);
-        reinterpret_cast<CloseFn>(image+kCloseScreen)(room);
-        reinterpret_cast<TransFn>(image+kTransition)(room,reinterpret_cast<const wchar_t*>(image+kCloseTransition));
-        return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
 

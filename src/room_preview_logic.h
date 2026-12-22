@@ -104,7 +104,7 @@ static_assert(kExtraMost>=kSquadMost,"extra view pool holds both squad and vehic
 struct AttachSpec {
     wchar_t file[96]{};   // Mods-relative: e.g. OBJECT\EDF6VC_TURRET_EPSILON.SGO
     wchar_t path[96]{};   // app:/ path:    e.g. app:/object/edf6vc_turret_epsilon.sgo
-    wchar_t bone[32]{};   // hull bone name to follow, e.g. cannon_main / Rocketcannon_base / weapon_joint_r
+    wchar_t bone[32]{};   // hull bone name to follow, e.g. cannon_main / Rocketcannon_base / weapon_node_r
 };
 struct CompositeSpec {
     wchar_t hideBone[32]{};   // non-empty: zero-scale this hull bone subtree (hides stock baked tank turret)
@@ -182,7 +182,10 @@ inline void VehicleCompositeOf(VehicleBody body,const VehicleLoadout& load,Compo
         return;
     }
     if(fam==GroundFamily::crawler) {
-        static constexpr const wchar_t* kBones[3]={L"weapon_joint_r",L"weapon_joint_l",L"gatling_joint"};
+        // The bones VEHICLE502_GROUNDROBO.SGO vehicle_weapon_setting names. Not weapon_joint_r / _l: an arm model brings its own
+        // base -> joint step (0.31 out, 0.13 up), the same step the hull has from weapon_node_* to weapon_joint_*, so an
+        // arm hung on weapon_joint_* stands off the hull by it.
+        static constexpr const wchar_t* kBones[3]={L"weapon_node_r",L"weapon_node_l",L"gatling_joint"};
         static constexpr const wchar_t* kSuffix[3]={L"_R",L"_L",L""};
         for(int s=0;s<3 && out->count<kAttachMost;++s) {
             const int w=GroundWeaponIn(load.ground,s);

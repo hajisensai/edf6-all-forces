@@ -1,4 +1,5 @@
 #include "mission_crew.h"
+#include "combined_arms.h"
 #include "real_driver_native.h"
 #include "objref.h"
 #include "edf_layout.h"
@@ -97,12 +98,14 @@ bool InstallMissionCrewHooks(const unsigned* tables,std::size_t count) noexcept 
 void MissionCrewVehicleFrame(unsigned char* v) noexcept {
     if(!installed || !Cfg().enabled || !v || v[kDead])return;
     Entry* e=Observe(v);if(!e)return;
+    if(CombinedArmsHoldsKeys())return;   // leave the request pending until deployment
     if(tick)tick(v);
+    if(e->dispatched)return;
     // Handles a mission already running when the plugin initialized, without disturbing its route.
     bool legacy=false;
     for(unsigned i=0;i<SeatCount(v);++i)legacy=legacy || SeatRider(SeatAt(v,i))==Rider::dummy;
     if(legacy)e->requested=true;
-    if(!e->requested || e->dispatched || !PrepareIntent(*e,v))return;
+    if(!e->requested || !PrepareIntent(*e,v))return;
     if(!legacy && NpcDriver(v)){e->dispatched=true;return;}
     if(factory && OnlineMaySeatNpc(v))e->dispatched=factory(v,e->restored);
 }

@@ -172,6 +172,39 @@ def with_plants(fmb: bytes, groups: list[Group], jitters: bytes) -> bytes:
     return bytes(out)
 
 
+def plant_positions(group: Group, jitters: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(row, col, x, z) of the occupied cells, row major, in the ground piece's own frame (`jitters`: table 3 as (0x100, 4))."""
+    row, col = np.nonzero(group.kind != 0xFF)
+    j = jitters[group.jitter[row, col]].astype(np.float64)
+    return row, col, (col + j[:, 1]) * group.cell + group.origin[0], (row + j[:, 2]) * group.cell + group.origin[1]
+
+
+def clear_plants(fmb: bytes, heights: np.ndarray,
+                 covered: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]) -> tuple[bytes, np.ndarray, dict[str, int]]:
+    """`fmb` with the cells whose plant `covered(x, y, z)` says is buried emptied in place, the mapo heights of the
+    plants that remain (one per occupied cell, so the two change together) and how many each group lost."""
+    t2, t3 = struct.unpack_from('<2I', fmb, 0x14)
+    jitters = np.frombuffer(fmb, '<f4', count=4 * JITTERS, offset=t3).reshape(-1, 4)
+    n, off = struct.unpack_from('<Ii', fmb, t2)
+    out, keep, lost, start = bytearray(fmb), [], {}, 0
+    for g, group in enumerate(read_table2(fmb)):
+        row, col, x, z = plant_positions(group, jitters)
+        y = np.asarray(heights[start:start + len(row)], dtype='<f4')
+        start += len(row)
+        if len(y) != len(row):
+            raise ValueError('fewer plant heights than occupied cells')
+        gone = np.asarray(covered(x, y, z), dtype=bool)
+        keep.append(y[~gone])
+        lost[group.name] = int(gone.sum())
+        rec = t2 + off + GROUP * g
+        cells = rec + struct.unpack_from('<i', fmb, rec + 0x1C)[0]
+        for at in cells + row[gone] * group.kind.shape[1] + col[gone]:
+            out[at] = 0xFF
+    if start != len(heights):
+        raise ValueError('more plant heights than occupied cells')
+    return bytes(out), np.concatenate(keep) if keep else np.zeros(0, '<f4'), lost
+
+
 def heights_at(lattice: np.ndarray, x0: float, z0: float, step: float, x: np.ndarray, z: np.ndarray) -> np.ndarray:
     """The height of pylib/fmb_build.py's ground mesh at (x, z): the lattice's quad (r, c) is the triangles A B D and
     A D C (A = (r, c), B = (r, c + 1), C = (r + 1, c), D = (r + 1, c + 1)), so a point is interpolated in the triangle
