@@ -399,6 +399,26 @@
    ],
    "scripts": []
   },
+  "armory_ui": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "armory_walk": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "arsenal_bay": {
    "labels": [
     "autoturret-tools",
@@ -2383,6 +2403,20 @@
     "tools/terrain_check.py"
    ]
   },
+  "disc_codec": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "disc_source": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "dmgnum_check": {
    "labels": [
     "plugin-core",
@@ -2707,6 +2741,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "edf41_leaf_native": {
+   "labels": [
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
   "edf41_maps_parallel": {
    "labels": [
     "autoturret-tools",
@@ -2821,6 +2862,30 @@
     "tools/terrain_check.py"
    ]
   },
+  "edf41_npc_gesture": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/edf41_npc_gesture_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "edf41_npc_visual_contract": {
    "labels": [
     "autoturret-tools",
@@ -2863,6 +2928,30 @@
    ],
    "scripts": [
     "tests/edf41_object_camera_contract_test.py"
+   ]
+  },
+  "edf41_online": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_edf41_online.py",
+    "tools/terrain_check.py"
    ]
   },
   "edf41_sound_bank": {
@@ -5666,6 +5755,13 @@
     "tests/ifc_model_native_audit.py"
    ]
   },
+  "ime_window": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "infantry_scope_pip": {
    "labels": [
     "plugin-air",
@@ -6104,6 +6200,44 @@
    ],
    "scripts": []
   },
+  "landship_guns_test": {
+   "labels": [
+    "native-codec",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "landship_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_landship_pack.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "launcher_owner": {
    "labels": [
     "plugin-air",
@@ -6324,6 +6458,14 @@
   },
   "log_test": {
    "labels": [
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "look_source": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
     "plugin-native"
    ],
    "scripts": []
@@ -7118,6 +7260,30 @@
     "tests/module_registry_guard.py"
    ]
   },
+  "mushroom_enemy": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_mushroom_enemy.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "mushroom_rig": {
    "labels": [
     "autoturret-tools",
@@ -7141,25 +7307,6 @@
     "tests/test_mushroom_rig.py",
     "tools/terrain_check.py"
    ]
-  },
-  "mushroom_spores": {
-   "labels": [
-    "misc",
-    "native-codec",
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
-    "sim",
-    "test-data",
-    "tools-misc"
-   ],
-   "scripts": []
   },
   "nan_watch": {
    "labels": [
@@ -8344,6 +8491,7 @@
   },
   "plugin_image_size_guard": {
    "labels": [
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -8507,6 +8655,7 @@
   },
   "profile_native_plugin_refusal": {
    "labels": [
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -9106,6 +9255,14 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "room_native": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },
@@ -9956,6 +10113,22 @@
     "tests/soldier_identity_native_audit.py"
    ]
   },
+  "soldier_mass": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "soldier_mass_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/soldier_mass_native_audit.py"
+   ]
+  },
   "soldier_native": {
    "labels": [
     "plugin-core",
@@ -10023,6 +10196,7 @@
     "edf41",
     "edf5",
     "installer",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -10217,6 +10391,30 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "stream_range_grass": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_stream_range_grass.py",
+    "tools/terrain_check.py"
+   ]
   },
   "streamworld_analyze": {
    "labels": [
@@ -11064,6 +11262,7 @@
     "edf5",
     "installer",
     "misc",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -11235,6 +11434,37 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "tide_reef": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_tide_reef.py",
+    "tools/terrain_check.py"
+   ]
   },
   "tracked_collision": {
    "labels": [
@@ -12327,6 +12557,7 @@
     "edf41",
     "edf5",
     "installer",
+    "native-codec",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",

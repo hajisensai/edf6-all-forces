@@ -177,9 +177,18 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 
 正式 tag 的 CI 从同一次构建生成这两份资源与清单。镜像工作流从 GitHub 下载、核对每项资产和清单内容，再按 64 MiB 分片传到 R2；全部校验通过后，Worker 切换公开版本。手动重新运行 Mirror stable installer 工作流可续传 GitHub 最新正式版。首次启用时部署 Worker 并配置 GitHub Actions secret `EDF6_TESTHUB_AUTH`（本站开发者账号）。
 
-正式构建从 `data/release-model-inputs.json` 固定的内容恢复模型。仓库提供一部分文件，已有公开模型包提供按哈希选取的文件，余下文件从私有 R2 对象 `ci/release-models/<sha256>.zip` 读取。`ci/release-models/pins/<模型包版本>` 标志保留该公开版本的分片供以后重新构建，玩家下载页仍显示最新版本。
+正式构建从 `data/release-model-inputs.json` 固定的内容恢复模型。仓库提供一部分文件，已有公开模型包提供按哈希选取的文件，余下文件从清单 `overlays` 列出的几个私有 R2 对象 `ci/release-models/<sha256>.zip` 读取。`ci/release-models/pins/<模型包版本>` 标志保留该公开版本的分片供以后重新构建，玩家下载页仍显示最新版本。
 没装 EDF4.1 的玩家用的素材包也在 `models` 槽位，版本名 `edf41-<清单哈希前 12 位>`（索引 `data/edf41-asset-pack.json`，由 `tools/export_edf41_assets.py --zip` 生成）。
 这个槽位每次发布都会删掉没有 pins 标志的其他版本：发布前先给还要用的版本（模型包 `base_version`、已发布安装器用的素材包）各放一个标志，发布后给新版本也放一个。
+
+私有包的规则：
+
+- 每个文件行用 `overlay` 指明自己在哪个包，一个路径只在一个包里；包里的文件必须恰好是清单写给它的那些。下载失败、大小或 SHA-256 不符时恢复直接报错，不留半套模型。
+- 每个包 ≤ 250,000,000 字节（`wrangler r2 object put` 单文件上限 300 MB）。
+- `units` 是手工打的旧包，原样保留。其余的由 `python tools/pack_release_overlays.py` 从开发者的模型目录打包并写进清单，同样的文件总得到同样的字节；`--check` 只核对。新加一个模型时在它的 `PACKS` 里加一行，单独成包，已上传的包不用重传。
+- **合并前**在 `testhub/` 里逐个上传新包，否则 main 的 CI 恢复模型时报 404：
+  `wrangler r2 object put edf6-testhub/ci/release-models/<sha256>.zip --file <包> --remote --config wrangler.toml`。
+- 离线恢复：`python tools/hydrate_release_models.py --output <新目录>/models --archives <公开模型包目录> --overlays <私有包目录>`（目录里是 `<sha256>.zip`）。
 
 将同一个随机只读凭据配置为 Worker secret 和 GitHub Actions secret `EDF6_MODEL_INPUT_TOKEN`。它只允许对 `/api/ci/release-models/<sha256>.zip` 发起 GET 或 HEAD。tag 与默认分支验证通过后，CI 恢复模型并校验每个文件。完整安装器封包后，CI 再从 ZIP 核对清单中的全部模型。
 

@@ -223,7 +223,14 @@
 
 联机：`.PACKS` 和里面各文件的大小进房间指纹（`StreamWorldDataFingerprint`），不一致进不了房。载入地点时按清单逐个核对大小和 CRC-32（写在日志 `SWPROP place ...`），有一个不对就不挂任何物件，并把本机的地形数据哈希取反，房主据此拒收这台机器的挖地和状态报告。
 
-发版：两个数据文件夹进 `RELEASE_MODELS`，`data/release-model-inputs.json` 的私有 overlay 换成 `d0ce9232…cc7c`（499 MB：main 的 121 个文件加这两个文件夹 521 个），本机 `D:\APP\edf6-models\release-models\`。**合并前要上传到测试站 R2 `ci/release-models/<sha256>.zip`**，否则 main 的 CI 拉模型失败；`wrangler r2 object put` 单文件上限 300 MB，要走 S3 接口分段上传。
+发版：两个数据文件夹进 `RELEASE_MODELS`，由 `python tools/pack_release_overlays.py` 打成 4 个私有包，记在 `data/release-model-inputs.json` 的 `overlays`，本机在 `D:\APP\edf6-models\release-models\`：
+
+- `world-terrain`：地形高度（1 个文件），236,460,409 字节，`da1a08f6…`
+- `world-surface`：地表（1 个文件），90,965,578 字节，`48cceba6…`
+- `world-woods`：树包和树表，152,473,870 字节，`d9ca9a8a…`
+- `world-places`：建筑、地点参数、索引和出处，2,849,310 字节，`934a6a5a…`
+
+改了数据重跑一次，只有变了的包换名字。**合并前要逐个上传到测试站 R2**（命令和规则见 [testhub/README.md](../testhub/README.md)「公开下载页」），否则 main 的 CI 拉模型失败。`world-terrain` 只有一个文件，离单包上限 2.5 亿字节还剩约 1350 万（平均约 2.6 个地点）：再加地点前先让 `tools/worldmap_hires.py` 把它按地点拆成多个文件。
 
 同时挂载的包上限由 8 提到 32（`src/map_packs.cpp` `kSlots`），开局索引不再扫所有地点的包，进哪个地点才读哪个地点的（`PlacePacks`）。
 
