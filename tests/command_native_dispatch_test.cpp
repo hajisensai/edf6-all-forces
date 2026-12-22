@@ -167,7 +167,26 @@ int main() {
         MarchRoster(now,*gm,other);MarchRoster(now);
         Check(gm->n>=1 && gm->member[0]==human && !march.n,"the guest's march takes its own squad's soldiers; the host's has none of them");
     }
-    rpc_fixture::wall+=1000;marchReq.sequence=2;marchReq.request.command.param=mapcmd::FormationParam(-1,200);
+    {   // The defence picked ahead: a squad under no order takes it, keeps it under its next guard, and a new shape under
+        // a move leaves the move as it is.
+        q=FindSquad(human);
+        const auto defence=[&](int shape,unsigned sequence){
+            rpc_fixture::wall+=1000;auto r=Request(Order::formation,sequence);r.request.command.at[0]=0;
+            r.request.command.param=mapcmd::FormationParam(shape,-1);return Dispatch(r);
+        };
+        reply=defence(static_cast<int>(npc::formation::Shape::perimeter),12);
+        Check(reply.results[0].reason==0 && q->cmd.order==Order::none && NpcGuardShape(human)==static_cast<int>(npc::formation::Shape::perimeter),
+              "a squad guarding nothing takes its defence ahead of the order");
+        rpc_fixture::wall+=1000;reply=Dispatch(Request(Order::guard,13));
+        Check(reply.results[0].reason==0 && q->cmd.order==Order::guard && q->guardShape==npc::formation::Shape::perimeter,
+              "the guard that follows takes up the defence picked before it");
+        rpc_fixture::wall+=1000;reply=Dispatch(Request(Order::move,14));
+        const Command moving=q->cmd;
+        reply=defence(static_cast<int>(npc::formation::Shape::line),15);
+        Check(reply.results[0].reason==0 && q->cmd.order==Order::move && !std::memcmp(q->cmd.at,moving.at,12) &&
+              q->guardShape==npc::formation::Shape::line,"a new defence under a move leaves the move as it is");
+    }
+    rpc_fixture::wall+=1000;marchReq.sequence=16;marchReq.request.command.param=mapcmd::FormationParam(-1,200);
     reply=Dispatch(marchReq);
     Check(reply.rpc==command_net::Rpc::none && reply.results[0].reason==static_cast<unsigned>(NpcCommandReason::unsupported),
           "no such march: refused");

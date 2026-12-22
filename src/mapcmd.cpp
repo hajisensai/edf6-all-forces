@@ -829,7 +829,7 @@ void PickLoadout(Game& g,int row) noexcept {
 // The formation menu's pick (map_buttons.h MenuEntry): a defence for the selected squads on a guard point, or the march
 // of the player's squads; the menu closed.
 int Dispatch(Game& g,const Command& cmd,int* skipped,DispatchFlags flags) noexcept;
-void FormationNote(Game& g,int given,int shape) noexcept;
+void FormationNote(Game& g,int given,int shape,bool defence) noexcept;
 void Health(Game& g) noexcept;
 void PickFormation(Game& g,int entry) noexcept {
     using hudtext::Tr;using hudtext::Tx;
@@ -852,7 +852,7 @@ void PickFormation(Game& g,int entry) noexcept {
     const int given=Dispatch(g,c,&skipped,{});
     // Sent to another machine's squads: this machine's own march follows the shape asked (the next T steps from it).
     if(g.networkQueued && !mapbtn::MenuGuard(entry))SetMarchFormation(shape);
-    FormationNote(g,given,shape);
+    FormationNote(g,given,shape,mapbtn::MenuGuard(entry));
     Log("MAPCMD formation menu: %s %s, %d given, %d not",mapbtn::MenuGuard(entry) ? "defence" : "march",
         npc::formation::Name(npc::formation::FromInt(shape)),given,skipped);
 }
@@ -1389,6 +1389,7 @@ const UnitQueue* QueueOfListed(const ObjRef& id) noexcept {
 template<class GiveFn> NpcCommandResult Authority(const Entry& e,const Command& c,const ObjRef& requester,bool queue,
                                                   bool* stored,GiveFn give) noexcept {
     *stored=false;
+    if(c.order==Order::formation)return give();  // changing a shape preserves the active order and its queue
     const mapcmd::UnitKey top=Key(e.id);
     UnitQueue* q=QueueFor(top,queue && mapcmd::PointOrder(c.order));
     if(queue && mapcmd::PointOrder(c.order) && !q) {   // no slot left (one a listed unit: not expected): refused, not given at once
@@ -1490,8 +1491,7 @@ int Dispatch(Game& g,const Command& cmd,int* skipped,DispatchFlags flags) noexce
             ++g.skipFailed;++*skipped;continue;
         }
         g.affected+=result.affected;
-        e.u.now=c;
-        Pace(e,c,group);
+        if(c.order!=Order::formation){e.u.now=c;Pace(e,c,group);}
         ++given;
     }
     return given;
@@ -1500,15 +1500,12 @@ int Dispatch(Game& g,const Command& cmd,int* skipped,DispatchFlags flags) noexce
 
 // The formation order's word (T, the menu): the shape this machine's squads have now (a guard's defence, else the
 // march), the request's when another machine's are waiting for their authority.
-void FormationNote(Game& g,int given,int shape) noexcept {
+void FormationNote(Game& g,int given,int shape,bool defence) noexcept {
     using hudtext::Tr;using hudtext::Tx;
     if(g.networkQueued){Note(g,Tr(Tx::cmdNpcNetworkQueued),OrderText(Order::formation),g.networkQueued,given);return;}
     if(!given){Note(g,L"%ls",g.networkMessage[0] ? g.networkMessage : g.failure!=NpcCommandReason::none ?
                               CommandFailureText(g.failure) : Tr(Tx::cmdNoUnit));return;}
-    for(int i=0;i<g.count && shape<0;++i)if(g.sel.Has(g.list[i].u.v) && g.list[i].owner==Owner::squad)shape=NpcGuardShape(g.list[i].u.v);
-    const bool guard=shape>=0;
-    if(shape<0)shape=NpcMarchShape();
-    Note(g,Tr(Tx::cmdFormationResult),FormationText(shape,guard),given);
+    Note(g,Tr(Tx::cmdFormationResult),FormationText(shape,defence),given);
 }
 // T (the map open): the selected squads' formation. A squad guarding a point cycles its own defence; the others
 // (the player's recruited squads following them) the march, to the one after this machine's march now however many are
@@ -1656,20 +1653,15 @@ void Place(Game& g,int row,bool pointOk,const float* point) noexcept {
 void Publish(const Game& g,bool allowed,bool pointOk,const float* point,bool pointer) noexcept {
     // The game's memory is read before the lock is taken: a fault in a read (a unit gone between its listing and here)
     // must not leave the lock held, which would block the draw thread for good.
-    // The formation menu's sections: the defences when a selected squad guards a point (its shape lit), the march when
-    // one follows the player; no squad selected: closed.
-    // Its switches' rows (the paced march, the health boxes) whenever it is open on a squad on foot.
+    // An on-foot commandable squad can set its defence ahead of the next order. A recruited
+    // squad can also set its player's march, even while operating away from the player.
     struct { bool open,guard,march;int guardShape; } menu{false,false,false,-1};
     for(int i=0;i<g.count && g.formationMenu;++i) {
         const Entry& e=g.list[i];
-        if(!g.sel.Has(e.u.v) || e.owner!=Owner::squad || e.u.locked || e.u.riding)continue;
-        menu.open=true;
-        // Another machine's squad (online): whether it guards or marches is its authority's (this machine lists it
-        // with no order): both sections offered, the authority applies the one that fits it (else says unsupported).
-        if(!IsOnlineAuthority(e.u.v)){menu.guard=menu.march=true;continue;}
-        const int shape=NpcGuardShape(e.u.v);
-        if(shape>=0){if(!menu.guard)menu.guardShape=shape;menu.guard=true;}
-        else if(shape==-1)menu.march=true;
+        if(!Active(g,e) || !Takes(e,Order::formation))continue;
+        menu.open=menu.guard=true;
+        menu.march=menu.march || e.u.recruited;
+        if(menu.guardShape<0 && IsOnlineAuthority(e.u.v))menu.guardShape=NpcGuardShape(e.u.v);
     }
     SquadRow rows[kMapSquadRows]{};
     SquadTally tally{};
@@ -2122,7 +2114,7 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     if(clicked(Id::formation)){g.formationMenu=!g.formationMenu;if(g.formationMenu){Arm(g,false,Order::none,-1);g.dismountMenu=false;}}
     if(g.formationMenu) {   // no squad that takes orders selected any more: nothing to arrange
         bool squads=false;
-        for(int i=0;i<g.count && !squads;++i)squads=g.sel.Has(g.list[i].u.v) && g.list[i].owner==Owner::squad && Picked(g.list[i]);
+        for(int i=0;i<g.count && !squads;++i)squads=Active(g,g.list[i]) && Takes(g.list[i],Order::formation);
         g.formationMenu=squads;
     }
     const bool sweep=clicked(Id::sweep);
@@ -2504,12 +2496,13 @@ NpcCommandResult MapCommandAuthority(const ObjRef& unit,const Command& c,const O
         // Not one of this machine's commandable units now: a queued point has no order now to go after (refused, never
         // given at once instead); any other order is the executor's to judge.
         if(queued && mapcmd::PointOrder(c.order))return NpcCommandResult{NpcCommandReason::stale,0};
-        for(auto& q:unitQueues)if(q.w.active && mapcmd::SameKey(q.unit.top,Key(unit)))q.w=mapcmd::Waypoints{};
+        if(c.order!=Order::formation)
+            for(auto& q:unitQueues)if(q.w.active && mapcmd::SameKey(q.unit.top,Key(unit)))q.w=mapcmd::Waypoints{};
         return give();
     }
     bool stored=false;
     const auto result=Authority(*e,c,requester,queued,&stored,give);
-    if(!stored && result.Accepted())Pace(*e,c,queued ? 0 : paceGroup);
+    if(!stored && result.Accepted() && c.order!=Order::formation)Pace(*e,c,queued ? 0 : paceGroup);
     if(stored)Log("MAPCMD queued for %p by a network request: %s (%.0f,%.0f,%.0f)",unit.obj,OrderName(c.order),c.at[0],c.at[1],c.at[2]);
     return result;
 }

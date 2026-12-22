@@ -445,6 +445,13 @@ void FormationKey() noexcept {
     const void* who[4]={a,b,c,d};
     for(int i=0;i<4;++i){g.list[i]=Entry{CommandUnit{who[i],"squad",Command{}},Owner::squad};}
     g.sel.Add(a);g.sel.Add(b);g.sel.Add(c);   // d not selected
+    Put<void*>(a,kSelfCtrl,a);
+    g.list[0].id=ObjRef::Of(a);
+    const Command route{Order::move,{90.0f,0.0f,0.0f}};
+    g.list[0].u.now=route;
+    UnitQueue* path=QueueFor(Key(g.list[0].id),true);
+    path->w.active=true;path->w.issued=route;path->w.n=1;
+    path->w.next[0]={Order::attackMove,{120.0f,0.0f,0.0f}};
     guardLeader=a;guardCalls=marchCalls=0;marchSet=-1;
     // One formation order (Order::formation, through Dispatch as every order).
     const int next=static_cast<int>(npc::formation::Next(npc::formation::FromInt(NpcMarchShape()),false));
@@ -453,6 +460,9 @@ void FormationKey() noexcept {
     guardCalls=marchCalls=0;marchSet=-1;
     PickFormation(g,mapbtn::MenuEntry(true,5));
     Check(guardCalls==1 && guardSet==5 && marchCalls==0,"a defence row: the guard squad's defence set, the march untouched");
+    Check(path->w.active && path->w.n==1 && path->w.next[0].order==Order::attackMove && g.list[0].u.now.order==Order::move,
+          "setting either formation preserves the current move and queued waypoints, even when a squad refuses one");
+    path->w={};
     guardCalls=marchCalls=0;
     config.enabled=false;
     PickFormation(g,mapbtn::MenuEntry(false,next));

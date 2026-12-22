@@ -1787,13 +1787,11 @@ void GoalFriends(ULONGLONG ms) noexcept {
     }
 }
 // The goal's command taken up afresh (a new goal, or the player's order released): an attack-move's stand and a move's
-// pace judged anew, a guard's formation as GuardOrder sets one, facing from the top towards the point.
+// pace judged anew, the squad's defence kept (its own shape, SeeSquad), facing from the top towards the point.
 void GoalArm(Squad& q,const unsigned char* top) noexcept {
     q.attackSeenFrame=q.attackHoldAt=q.attackShotAt=0;
     q.moveJudgedAt=0;q.moveRushes=true;
     if(q.goalCmd.order==Order::none)return;
-    const auto g=npc::formation::FromInt(Cfg().npcGuardFormation);
-    if(q.guardShape==npc::formation::Shape::stock)q.guardShape=npc::formation::GuardShape(g) ? g : npc::formation::Shape::stock;
     float dir[3];
     if(npc::HorizDir(Pos(top),q.goalCmd.at,dir)){q.guardFwd[0]=dir[0];q.guardFwd[1]=dir[2];}
     else if(!q.guardFwd[0] && !q.guardFwd[1]){q.guardFwd[0]=0.0f;q.guardFwd[1]=1.0f;}
@@ -1862,6 +1860,8 @@ Squad* SeeSquad(unsigned char* top,const unsigned char* h,int cls,npc::Control c
         Retop(*q,ObjRef{});
         npcmark::Assign(q->commandFocus,{});npcmark::Assign(q->goalEscort,{});*q=Squad{};
         q->top=ObjRef::Of(top);squadIndex.Set(top,static_cast<int>(at));q->cls=cls;
+        const auto shape=npc::formation::FromInt(Cfg().npcGuardFormation);   // its defence until the player picks one
+        if(npc::formation::GuardShape(shape))q->guardShape=shape;
     }
     if(h==top)q->cls=cls;
     const float hp=At<float>(h,kHumanHp),hpMax=At<float>(h,kHumanHpMax);
@@ -4997,7 +4997,7 @@ Squad* GuardingSquad(const void* leader,int* why) noexcept {
     // Online only the squad's authority keeps its defence (the order reaches it as Order::formation, v7).
     if(!q || npc::Scripted(q->control) || (InSession() && !IsOnlineAuthority(q->top.obj)))return nullptr;
     *why=-1;
-    return Exec(*q).order==Order::guard ? q : nullptr;   // the player's guard, or its own goal's hold
+    return mapcmd::PointOrder(Exec(*q).order) ? q : nullptr;   // the player's guard / move, or its own goal's hold
 }
 int SetGuardFormation(const void* leader,int shape) noexcept {
     int why;
@@ -5015,9 +5015,8 @@ int CycleGuardFormation(const void* leader) noexcept {
     return q ? SetGuardFormation(leader,static_cast<int>(npc::formation::Next(q->guardShape,true))) : why;
 }
 int NpcGuardShape(const void* leader) noexcept {
-    int why;
-    const Squad* const q=GuardingSquad(leader,&why);
-    return q ? static_cast<int>(q->guardShape) : why;
+    const Squad* const q=FindSquad(leader);
+    return q && !npc::Scripted(q->control) ? static_cast<int>(q->guardShape) : -1;
 }
 
 // The march of the player's recruited squads: `shape` (formation.h kMarch), the shape now; -2 when it is no march.
@@ -5132,8 +5131,6 @@ void GuardOrder(Squad& q,const Command& c,const unsigned char* requester=nullptr
     q.cmd=c;q.cmdLead=npc::LeadOf(q.control);
     q.attackSeenFrame=q.attackHoldAt=q.attackShotAt=0;
     q.moveJudgedAt=0;q.moveRushes=true;
-    const auto g=npc::formation::FromInt(Cfg().npcGuardFormation);
-    if(q.guardShape==npc::formation::Shape::stock)q.guardShape=npc::formation::GuardShape(g) ? g : npc::formation::Shape::stock;
     float dir[3];const auto* me=requester ? requester : PlayerHuman();
     if(me && npc::HorizDir(Pos(me),c.at,dir)){q.guardFwd[0]=dir[0];q.guardFwd[1]=dir[2];}
     else{q.guardFwd[0]=0;q.guardFwd[1]=1;}
@@ -5577,11 +5574,15 @@ NpcCommandResult NpcSquadCommandForRequester(const ObjRef& selected,const mapcmd
             // The map's T / formation menu (command protocol v7): a guarding squad's defence, or the march of the
             // requester's own recruited squads. Nothing else of the squad's changes (its trip, its boarding, its route).
             if(!mapcmd::FormationParamValid(c.param))return CommandResult(Reason::unsupported);
-            if(Exec(*q).order==Order::guard) {
-                const int shape=mapcmd::FormationCycles(c.param) ? static_cast<int>(npc::formation::Next(q->guardShape,true)) :
-                                mapcmd::FormationGuardShape(c.param);
-                if(shape<0 || SetGuardFormation(top,shape)<0)return CommandResult(Reason::unsupported);
-            } else if(Exec(*q).order==Order::none && recruited && caller && root==caller) {
+            if(!HumanOnFoot(top))return CommandResult(Reason::riding);
+            const bool cycle=mapcmd::FormationCycles(c.param);
+            const int guard=mapcmd::FormationGuardShape(c.param);
+            if(guard>=0 || (cycle && (mapcmd::PointOrder(Exec(*q).order) || !recruited))) {
+                const auto shape=cycle ? npc::formation::Next(q->guardShape,true) : npc::formation::FromInt(guard);
+                if(!npc::formation::GuardShape(shape) || (!cycle && static_cast<int>(shape)!=guard))
+                    return CommandResult(Reason::unsupported);
+                q->guardShape=shape;
+            } else if(recruited && caller && root==caller) {
                 // The march of the requester's own squads (MarchRoster round that player: this machine's player's, or
                 // online another player's whose squads this machine runs).
                 const int marchShape=mapcmd::FormationMarchShape(c.param);
