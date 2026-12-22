@@ -1928,8 +1928,8 @@ constexpr double kFallNear=30.0,kFallFar=450.0;
 constexpr float kFallRadius=3.2f,kFallY=-0.5f,kFallDamage=100000.0f;
 constexpr float kWallRayY=1.0f;   // m over the foot the wall is looked for: over the ground, in the lowest storey
 constexpr ULONGLONG kFallMs=12000,kAgainAfterMs=3000;
-swfall::Shot WallShot(const swwalk::Outline& o,const float* player,std::size_t skip,float foot) {
-    return swfall::Before(o,{player[0],player[2]},skip,[&](swwalk::Point a,swwalk::Point b) {
+swfall::Shot WallShot(const swwalk::Outline& o,const float* by,std::size_t skip,float foot) {
+    return swfall::Before(o,{by[0],by[2]},skip,[&](swwalk::Point a,swwalk::Point b) {
         const float from[3]={static_cast<float>(a.x),foot+kWallRayY,static_cast<float>(a.z)},to[3]={static_cast<float>(b.x),foot+kWallRayY,static_cast<float>(b.z)};
         float hit[3];
         return MapFixedRay(from,to,hit)<0.0f ? -1.0 : std::hypot(static_cast<double>(hit[0]-from[0]),static_cast<double>(hit[2]-from[2]));
