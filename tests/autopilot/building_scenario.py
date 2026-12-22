@@ -182,6 +182,7 @@ def main():
     ap.add_argument('--ground', action='store_true', help='dig under grounded stock building 10992 without firing a weapon')
     ap.add_argument('--compat', choices=('enabled','disabled'), help='compare 0.5 and 3 m weapon impacts at the same collision surface')
     ap.add_argument('--run', action='store_true')
+    ap.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
     args = ap.parse_args()
     game = drive.gamedir.find_or_dev()
     out = args.out.resolve()
@@ -358,7 +359,7 @@ def main():
                                         place=tuple(f'{path}={dest}' for dest,path in places.items()),
                                         ini=('Debug=1','TerrainDestruction='+str(int(args.compat!='disabled')),
                                              'TerrainDestructDebugKey=121'),during=during,gate=gate,
-                                        probe_dll=str(args.autopilot.resolve()))
+                                        probe_dll=str(args.autopilot.resolve()),audible=args.audible)
         result['files_restored'] = before == {k: digest(Path(game, 'Mods', k)) for k in files}
         result['save_files_checked'] = len(pre_saves)
         result['saves_unchanged'] = pre_saves == saves()

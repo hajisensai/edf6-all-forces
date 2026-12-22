@@ -243,6 +243,7 @@ def main() -> int:
     p.add_argument('--loadout', type=Path)
     p.add_argument('--seconds', type=int, default=1800)
     p.add_argument('--rounds', type=int, default=0, help='exit after N rounds (default: keep watching)')
+    p.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
     args = p.parse_args()
     if args.rounds < 0:
         p.error('--rounds cannot be negative')
@@ -266,7 +267,7 @@ def main() -> int:
         try:
             rc = drive.run(game, live.case['mission'], live.case['difficulty'], args.seconds, str(out / 'autopilot.log'),
                            extra=('running',), nudge=False, gate=live.gate, during=live.watch, ini=settings(live.case),
-                           place=(f'{dll}=Plugins/{dll.name}',), loadout=str(args.loadout) if args.loadout else None)
+                           place=(f'{dll}=Plugins/{dll.name}',), loadout=str(args.loadout) if args.loadout else None, audible=args.audible)
             return rc or int(not live.ok or live.round < live.limit)
         finally:
             signal.signal(signal.SIGINT, previous)

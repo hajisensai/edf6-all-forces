@@ -59,6 +59,7 @@
 #include "players_probe.h"
 #include "umbra_probe.h"
 #include "heap_probe.h"
+#include "audio_mute.h"
 #include "physics_probe.h"
 #include "mushroom_probe.h"
 
@@ -1344,6 +1345,13 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     dot=wcsrchr(logPath,L'.');wcscpy_s(dot,MAX_PATH-(dot-logPath),L".log");
     dot=wcsrchr(cmdPath,L'.');wcscpy_s(dot,MAX_PATH-(dot-cmdPath),L".cmd");
     info->infoVersion=PluginInfo::MaxInfoVer;info->name="EDF6 Autopilot (test only)";info->version=PLUG_VER(0,1,0,0);
+    // Silent before anything else, in every run this plugin is in (audio_mute.h); only drive.py --audible, which leaves
+    // <dll>.audible beside it, plays. Not silenced: the run ends here, before the game has made a sound.
+    wchar_t audiblePath[MAX_PATH]{};
+    wcscpy_s(audiblePath,logPath);
+    dot=wcsrchr(audiblePath,L'.');wcscpy_s(dot,MAX_PATH-(dot-audiblePath),L".audible");
+    if(!autopilot::StartAudioMute(GetFileAttributesW(audiblePath)!=INVALID_FILE_ATTRIBUTES,&Log))
+        TerminateProcess(GetCurrentProcess(),1);
     const HMODULE edf=GetModuleHandleW(L"EDF.dll");
     if(!edf){Log("no EDF.dll");return false;}
     image=reinterpret_cast<unsigned char*>(edf);

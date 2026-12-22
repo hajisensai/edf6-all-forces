@@ -2450,9 +2450,10 @@ set_target_properties(EDF6LandBattleship PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${
 add_library(EDF6Autopilot MODULE EXCLUDE_FROM_ALL tests/autopilot/autopilot.cpp tests/autopilot/airdrop_probe.cpp
             tests/autopilot/wdenergy_probe.cpp tests/autopilot/hector_probe.cpp tests/autopilot/players_probe.cpp
             tests/autopilot/plasma_probe.cpp tests/autopilot/building_probe.cpp tests/autopilot/mushroom_probe.cpp
-            tests/autopilot/umbra_probe.cpp tests/autopilot/heap_probe.cpp tests/autopilot/physics_probe.cpp)
+            tests/autopilot/umbra_probe.cpp tests/autopilot/heap_probe.cpp tests/autopilot/physics_probe.cpp
+            tests/autopilot/audio_mute.cpp)
 target_include_directories(EDF6Autopilot PRIVATE third_party/EDFModLoader)
-target_link_libraries(EDF6Autopilot PRIVATE edf6common psapi)
+target_link_libraries(EDF6Autopilot PRIVATE edf6common psapi ole32)
 target_include_directories(EDF6Autopilot PRIVATE common)
 target_compile_options(EDF6Autopilot PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(EDF6Autopilot PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
@@ -2468,6 +2469,12 @@ add_executable(key_hold_test tests/key_hold_test.cpp)
 target_include_directories(key_hold_test PRIVATE tests/autopilot)
 target_compile_options(key_hold_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME key_hold COMMAND key_hold_test)
+# The autopilot's silence offline, on made-up audio devices (no real one is opened, nothing is played).
+add_executable(audio_mute_test tests/audio_mute_test.cpp tests/autopilot/audio_mute.cpp)
+target_include_directories(audio_mute_test PRIVATE tests/autopilot)
+target_link_libraries(audio_mute_test PRIVATE ole32)
+target_compile_options(audio_mute_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME audio_mute COMMAND audio_mute_test)
 
 add_executable(fieldshare_test tests/fieldshare_test.cpp)
 target_include_directories(fieldshare_test PRIVATE src common)

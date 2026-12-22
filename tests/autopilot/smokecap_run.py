@@ -10,8 +10,9 @@ disk: quitting at "all steps done" lost the pictures still queued) the game is q
 and tests/autopilot/smokecap_analyze.py prints each step's table, the beam's length per picture and the steps side by
 side.
 
-  python tests/autopilot/smokecap_run.py [MISSION] [--seconds N] [--crops] [--profile]
+  python tests/autopilot/smokecap_run.py [MISSION] [--seconds N] [--crops] [--profile] [--audible]
 
+Silent like every autopilot run; --audible plays the sound (ask the user first).
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
 wait). The game must be closed. Exit code: 0 when every step was captured and analysed, else 1.
@@ -37,20 +38,22 @@ STOPPED = ('cannot be hooked', ': no pictures')   # SMOKECAP lines of a capture 
 INI = ('SmokeProbe=1', 'SmokeProbeCapture=1', 'SmokeProbeHide=0', 'SmokeProbeKey=0')
 
 
-def options(argv: list[str]) -> tuple[str, int, list[str]]:
-    mission, seconds, extra = DEFAULT_MISSION, 480, []
+def options(argv: list[str]) -> tuple[str, int, list[str], bool]:
+    mission, seconds, extra, audible = DEFAULT_MISSION, 480, [], False
     rest = list(argv)
     while rest:
         a = rest.pop(0)
         if a == '--seconds':
             seconds = int(rest.pop(0))
+        elif a == '--audible':
+            audible = True
         elif a in ('--crops', '--profile'):
             extra.append(a)
         elif a.startswith('-'):
             raise SystemExit(f'unknown option {a}\n{__doc__}')
         else:
             mission = a
-    return mission, seconds, extra
+    return mission, seconds, extra, audible
 
 
 def smokecap_rows(game: str) -> list[str]:
@@ -83,7 +86,7 @@ def main(argv: list[str]) -> int:
     if any(a in ('-h', '--help') for a in argv):
         print(__doc__)
         return 0
-    mission, seconds, extra = options(argv)
+    mission, seconds, extra, audible = options(argv)
     crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
     pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
     for path, how in ((crew, 'build.cmd'), (pilot, 'cmake --build build --target EDF6Autopilot')):
@@ -101,7 +104,7 @@ def main(argv: list[str]) -> int:
         log = None
         try:
             rc = drive.run(game, mission, 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',), ini=INI,
-                           during=until_done(game, result))
+                           during=until_done(game, result), audible=audible)
             rows = smokecap_rows(game)
             new = sorted(captures(game) - before)
             if new:

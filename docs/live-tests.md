@@ -10,6 +10,16 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build --target EDF6VehicleCrew EDF6Autopilot rip_sampler
 ```
 
+## 声音
+
+默认静音，加 `--audible` 才出声，出声前先问用户。`drive.py run`、`live.py`、`smokecap_run.py`、`building_scenario.py`、`tools/perfrun.py`、`tools/combined_bench.py` 都是同一个开关；分步跑用 `drive.py install --audible`。
+
+- 做法（`tests/autopilot/audio_mute.cpp`）：Autopilot 加载时接管本进程的 `IAudioRenderClient::ReleaseBuffer`，给每个音频包加 `AUDCLNT_BUFFERFLAGS_SILENT`。游戏和插件的播放时序不变；不碰会话音量、系统音量和存档里的音量设置，所以不会影响之后正常玩。
+- 自证：每 50 毫秒读一次本进程音频会话的峰值，每 10 秒写一行 `AUDIO muted peak=0.000 sessions=… reads=… packets=…`。
+- 判定：装不上（`AUDIO mute FAILED`）或峰值不为 0（`AUDIO LEAK`）时插件立刻结束游戏；结束时日志里没有静音行、峰值不为 0、或三个计数有 0（没量到东西），打印 `AUDIO FAIL` 并返回非 0。
+- 旧的 `EDF6Autopilot.dll`（没有静音）会被拒绝安装，重新编译即可。
+- 管不到别的进程（Steam 界面的提示音）。`testrange/run_test.py` 和 `tools/steel_support_launch.py` 不装 Autopilot，会正常出声。
+
 ## 保存后重跑
 
 例如在已安装的测试场看帧率，改 `FrameRateCap` 或 `ObjectUpdateMT` 后保存。控制台输出每轮的内存和帧率。
