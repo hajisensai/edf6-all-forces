@@ -1179,7 +1179,7 @@
     {"name":"part-306","offset":1283457024,"length":2493276,"sha256":"dab8da0bfa552835677fdbb3d9cb7c40900e2f9ac2b14a7a2ba39ab63a096d1c"}
   ]}
   ],
-  "overlay": {"sha256":"728dc7eb1d7936100cc4ca7e9d196441cf45463a9ce5ba157de04e2e9b7d56b9","size_bytes":39610174,"url":"/api/ci/release-models/728dc7eb1d7936100cc4ca7e9d196441cf45463a9ce5ba157de04e2e9b7d56b9.zip"},
+  "overlay": {"sha256":"45faa821322c9201b2b335f93534df9c63b5771f28f200add22db24dec9f5643","size_bytes":48602707,"url":"/api/ci/release-models/45faa821322c9201b2b335f93534df9c63b5771f28f200add22db24dec9f5643.zip"},
   "files": [
     {"path":"models/arsenal_bird/SOURCE.txt","size_bytes":1069,"sha256":"d7b2a3d22c71457df9604ef865a5821112b21530357c3be0000f6e213b41886e","source":"overlay"},
     {"path":"models/arsenal_bird/arsb_df.png","size_bytes":1532289,"sha256":"3d324a597dfa50be5c895d8322da98166133a707cf703c1951912d593fb3afc4","source":"overlay"},
@@ -1485,7 +1485,7 @@
     {"path":"models/mushroom_district/district.glb","size_bytes":2936884,"sha256":"011d4b3feccf7793c32515986a8861990bdac9655db7afdf4ed61daa1a3cb454","source":"repo"},
     {"path":"models/mushroom_district/map.json","size_bytes":882,"sha256":"3018294011d4ccf18a840f8b415696f5d57d98819d33fd14058b93e519295ce2","source":"repo"},
     {"path":"models/mushroom_district/mission.dds","size_bytes":48528,"sha256":"381ea22c2f660bf9c731828c5f0ae694288581a34f3b5229d7c92a53e977ac68","source":"repo"},
-    {"path":"models/mushroom_district/mushroom.glb","size_bytes":9894208,"sha256":"dd14e79b32bcfba377894c21c53bf935176d12e7a920332be753d5c4aea680e2","source":"repo"},
+    {"path":"models/mushroom_giant/mushroom.glb","size_bytes":10417308,"sha256":"59c82a1c06b8803273e0f67b710f0add00c152626a124fb9001e2c49d02a64ea","source":"overlay"},
     {"path":"models/real_jets/SOURCE.txt","size_bytes":2441,"sha256":"3b0cc3b4b8fd0ab0637592d3084be961d4f7153f9fff9af987190870e8173466","source":"overlay"},
     {"path":"models/real_jets/a10.mtl","size_bytes":78,"sha256":"ccc2c66e9c355853352c52ab2fa9d130dd891708e56f6eff4e57ecbb2aecb5b1","source":"overlay"},
     {"path":"models/real_jets/a10.obj","size_bytes":4362112,"sha256":"03bc88a003356ebb1c11536479605890e83c3e3954121883123d06cd831dd870","source":"overlay"},
@@ -1569,6 +1569,8 @@
     {"path":"models/sazabi/sazabi_rifle.json","size_bytes":47,"sha256":"4f6203bd527738b7dab7d0207554bbd2170cf4d084b72b0577e24866dbc304d4","source":"shared","archive":0,"entry":"models/sazabi/sazabi_rifle.json"},
     {"path":"models/sazabi/sazabi_rifle.obj","size_bytes":2397514,"sha256":"bfd208e1fb5c1d0a5f7d9060bce36bd9ee8eb46a1a63ef5c60c025bbb0756a97","source":"shared","archive":0,"entry":"models/sazabi/sazabi_rifle.obj"},
     {"path":"models/sazabi/sazabi_skeleton.json","size_bytes":3109,"sha256":"eaa4439af4929185bfb7abb955a1bcc220e5bc38d71f4498a7f2d9282e41a850","source":"shared","archive":0,"entry":"models/sazabi/sazabi_skeleton.json"},
+    {"path":"models/tide_reef/mission.dds","size_bytes":65088,"sha256":"8bebb7befd1d2532c73f5f493dabc2cfa749d464561e0e91aa13532db96ff115","source":"repo"},
+    {"path":"models/tide_reef/reef.glb","size_bytes":3265192,"sha256":"c16ccb46da0244c7eba909968ad3f3bae275dc7ff3b088e7494fad847ee4605a","source":"repo"},
     {"path":"models/twin_tank/Vehicle504_tankdf02.dds","size_bytes":1398248,"sha256":"f64cc8491888f467ac3021b7067fa3ffa4e6be98493e75cb770a27739c6ababa","source":"shared","archive":0,"entry":"models/twin_tank/Vehicle504_tankdf02.dds"},
     {"path":"models/twin_tank/Vehicle504_tankdf03.dds","size_bytes":174904,"sha256":"76487172d5af8b3458ba1a22a2ddff4b71212b009495bfcc69974334b90572bd","source":"shared","archive":0,"entry":"models/twin_tank/Vehicle504_tankdf03.dds"},
     {"path":"models/twin_tank/fortressx_02df.dds","size_bytes":2796344,"sha256":"1db082c8a3159ea86dc319e33b30301574869b31a32b55dbba45af86a155e55e","source":"shared","archive":0,"entry":"models/twin_tank/fortressx_02df.dds"},

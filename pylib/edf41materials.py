@@ -12,11 +12,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections import OrderedDict
 import hashlib
-import math
 import os
 import struct
 
 import goldcoat
+from dxbc import code as dxbc_code, dxbc_checksum
 import mdb
 import rootcpk
 import sgo
@@ -64,83 +64,6 @@ _PATCHES = {
     '5bd78aeeb621c220f9221a8061813e56bd24bc87cdfee7f3ece020de89a7685b': (0x9000032, 0x102072, 0, 0x100006, 0, 0x100796, 0, 0x100246, 2),
     'd04f24a2e7d9b3837b357d90ccef6232807e3af3bb7175a47921635b55933b27': (0x9000032, 0x100072, 2, 0x100006, 1, 0x100246, 2, 0x100246, 4),
 }
-_MASK = 0xFFFFFFFF
-_MD5_K = tuple(int(abs(math.sin(i + 1)) * 2**32) for i in range(64))
-_MD5_S = (7, 12, 17, 22) * 4 + (5, 9, 14, 20) * 4 + (4, 11, 16, 23) * 4 + (6, 10, 15, 21) * 4
-
-
-def _compress(state: tuple[int, ...], block: bytes) -> tuple[int, ...]:
-    """RFC1321 MD5 compression; DXBC has a different final-block layout."""
-    words = struct.unpack('<16I', block)
-    a, b, c, d = state
-    for i in range(64):
-        if i < 16:
-            f, at = (b & c) | (~b & d), i
-        elif i < 32:
-            f, at = (d & b) | (~d & c), (5 * i + 1) % 16
-        elif i < 48:
-            f, at = b ^ c ^ d, (3 * i + 5) % 16
-        else:
-            f, at = c ^ (b | ~d), (7 * i) % 16
-        value = (a + f + _MD5_K[i] + words[at]) & _MASK
-        shift = _MD5_S[i]
-        value = ((value << shift) | (value >> (32 - shift))) & _MASK
-        a, b, c, d = d, (b + value) & _MASK, b, c
-    return tuple((x + y) & _MASK for x, y in zip(state, (a, b, c, d)))
-
-
-def dxbc_checksum(data: bytes) -> bytes:
-    """DXBC checksum of bytes after the 20-byte magic/checksum prefix.
-
-    Independent MD5 compression implementation; the DXBC final-block layout is
-    documented by AMD's DXBCChecksum and corroborated against stock containers.
-    This is an integrity checksum, not a security primitive.
-    """
-    if len(data) < 32 or data[:4] != b'DXBC':
-        raise ValueError('not a DXBC container')
-    payload = data[20:]
-    length = len(payload) * 8
-    if length > _MASK:
-        raise ValueError('DXBC exceeds the checksum length range')
-    end = len(payload) // 64 * 64
-    blocks = bytearray(payload[:end])
-    tail = payload[end:]
-    if len(tail) >= 56:
-        blocks += tail + b'\x80' + bytes(63 - len(tail))
-        final = bytearray(64)
-        struct.pack_into('<I', final, 0, length)
-    else:
-        final = bytearray(struct.pack('<I', length) + tail + b'\x80')
-        final += bytes(64 - len(final))
-    struct.pack_into('<I', final, 60, (length >> 2) | 1)
-    blocks += final
-    state = (0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476)
-    for offset in range(0, len(blocks), 64):
-        state = _compress(state, blocks[offset:offset + 64])
-    return struct.pack('<4I', *state)
-
-
-def _code(data: bytes) -> tuple[int, int]:
-    if (len(data) < 36 or data[:4] != b'DXBC' or
-            struct.unpack_from('<I', data, 24)[0] != len(data)):
-        raise ValueError('invalid DXBC header/size')
-    count = struct.unpack_from('<I', data, 28)[0]
-    if not 0 < count <= (len(data) - 32) // 4:
-        raise ValueError('invalid DXBC chunk table')
-    chunks = []
-    code = []
-    for offset in struct.unpack_from(f'<{count}I', data, 32):
-        if offset < 32 + count * 4 or offset + 8 > len(data):
-            raise ValueError('DXBC chunk outside container')
-        length = struct.unpack_from('<I', data, offset + 4)[0]
-        if offset + 8 + length > len(data):
-            raise ValueError('truncated DXBC chunk')
-        chunks.append((offset, offset + 8 + length))
-        if data[offset:offset + 4] in (b'SHDR', b'SHEX'):
-            code.append((offset + 8, length))
-    if any(a[1] > b[0] for a, b in zip(sorted(chunks), sorted(chunks)[1:])) or len(code) != 1:
-        raise ValueError('overlapping DXBC chunks or ambiguous shader program')
-    return code[0]
 
 
 def patch_pixel_shader(data: bytes) -> bytes:
@@ -148,7 +71,7 @@ def patch_pixel_shader(data: bytes) -> bytes:
     pattern = _PATCHES.get(hashlib.sha256(data).hexdigest())
     if pattern is None or data[4:20] != dxbc_checksum(data):
         raise ValueError('EDF6 pixel shader differs from the reviewed material contract')
-    offset, size = _code(data)
+    offset, size = dxbc_code(data)
     if size < 8 or size % 4 or struct.unpack_from('<I', data, offset + 4)[0] * 4 != size:
         raise ValueError('invalid tokenized shader size')
     words = struct.unpack_from(f'<{size // 4}I', data, offset)

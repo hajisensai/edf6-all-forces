@@ -240,8 +240,8 @@ void SaveMigration(){
           && !AddFrom(bad,0x11,"2:0,-2") && !AddFrom(bad,0x11,"x") && !AddFrom(bad,p.layout,"1:0") && bad.fromCount==1
           && AddFrom(bad,0x11,"") && bad.fromCount==1,
           "a layout twice, a count off, a row past the pack, a bad row, the pack's own layout: refused; empty: none");
-    Check(AddFrom(bad,0x11,"1:0") && AddFrom(bad,0x12,"1:0") && AddFrom(bad,0x13,"1:0") && !AddFrom(bad,0x14,"1:0")
-          && bad.fromCount==kMaxFrom,"at most kMaxFrom layouts");
+    while(bad.fromCount<kMaxFrom && AddFrom(bad,0x10u+static_cast<std::uint32_t>(bad.fromCount),"1:0")){}
+    Check(bad.fromCount==kMaxFrom && !AddFrom(bad,0x40,"1:0") && bad.fromCount==kMaxFrom,"at most kMaxFrom layouts");
     Check(!SetLayout(bad,"00000000",0) && !SetLayout(bad,"3e12cdf",0) && !SetLayout(bad,"3e12cdfg",0)
           && !SetLayout(bad,"3e12cdf5",7) && !SetLayout(bad,"3e12cdf5",-1) && !SetLayout(bad,"00000011",0)
           && bad.layout==0x3e12cdf5u,"a zero, short, non-hex layout, stable rows past the pack, an older one's id: refused");

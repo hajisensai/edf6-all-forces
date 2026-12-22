@@ -75,6 +75,7 @@ import mdb  # noqa: E402
 import modfiles  # noqa: E402
 import combined_arms_mission  # noqa: E402
 import mushroom_mission  # noqa: E402
+import tide_mission  # noqa: E402
 import land_battleship_mission  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
@@ -100,7 +101,7 @@ LEGACY_FILE = '.edf5campaign-legacy.json'
 # save marked by any release moves straight to the rows now. A change of a pack's rows appends its new layout here
 # (tests/test_edf5_campaign_lifecycle.py checks that the definition's layout is the last one).
 LAYOUTS = os.path.join(os.path.dirname(TEXT), 'pack_layouts.json')
-MAX_FROM = 4   # src/mission_packs.h kMaxFrom: the older layouts (Legacy included) a pack's ini section may name
+MAX_FROM = 8   # src/mission_packs.h kMaxFrom: the older layouts (Legacy included) a pack's ini section may name
 INI = os.path.join('Plugins', 'EDF6VehicleCrew.ini')
 INI_KEY = 'EDF5CampaignContent'
 RANGE_INI_KEY = 'TestRangeContent'
@@ -375,7 +376,7 @@ def managed(rel: str) -> bool:
     """A file this tool writes: FILES, or one of the EDF4.1 story's (only with EDF4.1: its pack's lists and texts,
     its missions' scripts)."""
     return (rel in FILES or rel in (combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS,
-                                   mushroom_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
+                                   mushroom_mission.SCRIPT, tide_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
             or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41))
 
 
@@ -719,12 +720,15 @@ def pack_image(game: rootcpk.Game, rows: list[dict], kind: str = OFFLINE) -> byt
     if any(r['key'] == mushroom_mission.KEY for r in rows):
         name = thumb_name(mushroom_mission.KEY)
         images[name.upper()] = mdb.RabFile(name, 0, 0, mdb.cmpl_compress(mushroom_mission.thumbnail()))
+    if any(r['key'] == tide_mission.KEY for r in rows):
+        name = thumb_name(tide_mission.KEY)
+        images[name.upper()] = mdb.RabFile(name, 0, 0, mdb.cmpl_compress(tide_mission.thumbnail()))
     rab.files = pick_thumbs(rows, own, images, by_map)
     return mdb.rab_write(rab)
 
 
 def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dict | None = None,
-               fleet: dict | None = None) -> list[dict]:
+               fleet: dict | None = None, reef: dict | None = None) -> list[dict]:
     """The test range pack's rows: RANGE_ROW, then the PvP presets (PVP_ROWS), with RANGE_LIKE's music, progress and
     flags as the game has them."""
     table = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
@@ -737,7 +741,7 @@ def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dic
         combined = steel_tide.row(fleet)
     else:
         combined = combined_arms_mission.row()
-    extra = tuple(row for row in (district, battleship, combined_arms_mission.lab_row()) if row)
+    extra = tuple(row for row in (district, battleship, combined_arms_mission.lab_row(), reef) if row)
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
              'stable': row not in (combined, *extra)}
             for row in (RANGE_ROW, *PVP_ROWS, combined, *extra)]
@@ -882,7 +886,8 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     district = mushroom_mission.row(root) if test_range else None
     battleship = land_battleship_mission.row(root) if test_range else None
     fleet = land_battleship_mission.fleet_files(root, battleship)
-    by_pack[RANGE.group] = range_rows(game, district, battleship, fleet) if test_range else []
+    reef = tide_mission.row(root) if test_range else None
+    by_pack[RANGE.group] = range_rows(game, district, battleship, fleet, reef) if test_range else []
     for p41 in PACKS41:
         by_pack[p41.pack.group] = [r for r in p['rows'] if r['group'] == p41.pack.group]
     with41 = [p41 for p41 in PACKS41 if campaign and any(available(r) for r in by_pack[p41.pack.group])]
@@ -908,6 +913,8 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
         out[combined_arms_mission.POINTS] = combined_arms_mission.mission_rmpa()
     if test_range:
         out.update(combined_arms_mission.lab_files())
+    if reef:
+        out[tide_mission.SCRIPT] = tide_mission.mission_script()
     if district:
         out[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     p['legacy'] = legacy_layouts(root, manifest, packs, by_pack)
@@ -965,7 +972,8 @@ def definition_keys(pack: Pack) -> list[str]:
     """`pack`'s rows' mission keys from its committed definition alone (no game: every machine's rows, placeholders
     included, are these)."""
     if pack is RANGE:
-        return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)] + [combined_arms_mission.KEY, mushroom_mission.KEY]
+        return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)] + [
+            combined_arms_mission.KEY, mushroom_mission.KEY, combined_arms_mission.LAB_KEY, tide_mission.KEY]
     for p41 in PACKS41:
         if p41.pack is pack:
             return [f'{p41.folder}/{m["id"]}' for m in edf41_text(p41.data)['missions']]
@@ -1224,10 +1232,13 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
                 if preserve_scenarios else mushroom_mission.row(root))
     battleship = land_battleship_mission.row(root)
     fleet = land_battleship_mission.fleet_files(root, battleship)
-    rows = range_rows(game, district, battleship, fleet)
+    reef = tide_mission.row(root, keep_installed_terrain=preserve_scenarios)
+    rows = range_rows(game, district, battleship, fleet, reef)
     scenario_files = fleet or {combined_arms_mission.SCRIPT: combined_arms_mission.mission_script(),
                       combined_arms_mission.POINTS: combined_arms_mission.mission_rmpa()}
     scenario_files.update(combined_arms_mission.lab_files())
+    if reef:
+        scenario_files[tide_mission.SCRIPT] = tide_mission.mission_script()
     if district:
         scenario_files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     if preserve_scenarios:
@@ -1235,7 +1246,7 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
         if previous is None or set(previous) - {land_battleship_mission.KEY} - {r['key'] for r in rows}:
             raise Refused('无法保留现有测试场关卡，已取消更新。')
         for row in rows:
-            if row['key'] not in (combined_arms_mission.KEY, mushroom_mission.KEY):
+            if row['key'] not in (combined_arms_mission.KEY, mushroom_mission.KEY, tide_mission.KEY):
                 continue
             for name in ('MISSION.AC', 'MISSION.RMPA'):
                 path = f"MISSION/{row['key']}/{name}"
@@ -1261,7 +1272,8 @@ def refresh_range(root: str, *, preserve_scenarios: bool = False, replace_combin
     content = Contents(manifest.get('content', 0), manifest['range'], manifest.get('edf41', 0))
     return install(root, (files, content, {'legacy': legacy}),
                    scope={*RANGE.files(), PACKS_FILE, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS,
-                          mushroom_mission.SCRIPT, combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS})
+                          mushroom_mission.SCRIPT, tide_mission.SCRIPT,
+                          combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS})
 
 
 def remove(root: str, *, remember_disabled: bool = False) -> tuple[list[str], list[str]]:
@@ -1386,13 +1398,15 @@ def check(root: str) -> bool:
     # (a pack taken out, what it replaced kept to put back) is reported, not a fault.
     current = {CONFIG, PACKS_FILE, *TEXTS.values(), ACHIEVEMENT, *(f for p in PACKS if enabled(root) for f in p.files()),
                *(RANGE.files() if range_installed(root) else ()),
-               *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f != mushroom_mission.SCRIPT)}
+               *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f not in (mushroom_mission.SCRIPT, tide_mission.SCRIPT))}
     if range_installed(root):   # the combined-arms row is the range's own (range_rows): its files come with it
         current |= {combined_arms_mission.SCRIPT, combined_arms_mission.POINTS}
     if range_installed(root) and combined_arms_mission.LAB_KEY in (installed_keys(root, RANGE.list, manifest) or []):
         current.update((combined_arms_mission.LAB_SCRIPT, combined_arms_mission.LAB_POINTS))
     if range_installed(root) and mushroom_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
         current.add(mushroom_mission.SCRIPT)
+    if range_installed(root) and tide_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
+        current.add(tide_mission.SCRIPT)
 
     def foreign(rel: str, entry: dict) -> bool:   # a retired file someone changed since: kept, its record with it
         data = on_disk(root, rel)

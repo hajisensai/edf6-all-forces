@@ -254,13 +254,13 @@ def fungus(height, cap_radius, lean, variant, cap_material, giant=False, low=Fal
 
 
 class Glb:
-    def __init__(self):
+    def __init__(self, palette=None):
         self.data = bytearray()
         self.doc = {'asset':{'version':'2.0','generator':Path(__file__).name},
                     'scene':0,'scenes':[{'nodes':[]}], 'nodes':[], 'meshes':[], 'materials':[],
                     'textures':[], 'images':[], 'accessors':[], 'bufferViews':[]}
         self.materials = {}
-        for name,image in surfaces().items():
+        for name,image in (surfaces() if palette is None else palette).items():
             raw = BytesIO()
             image.save(raw,format='PNG')
             index = len(self.materials)

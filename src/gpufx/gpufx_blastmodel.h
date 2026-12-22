@@ -48,7 +48,7 @@ inline int CountModelPuff(const ModelPuffEvent& e,float lod) noexcept {
 }
 
 template<class P>
-int SpawnModelPuff(P& pool,const LayerDescs& l,Rng& rng,const ModelPuffEvent& e,float lod) noexcept {
+int SpawnModelPuff(P& pool,const LayerDescs& l,Rng& rng,const ModelPuffEvent& e,float lod,const float* viewer=nullptr) noexcept {
     const int layer=ModelPuffLayer(l,e.kind);
     const auto* d=pool.DescAt(layer);
     const int n=CountModelPuff(e,lod);
@@ -67,6 +67,14 @@ int SpawnModelPuff(P& pool,const LayerDescs& l,Rng& rng,const ModelPuffEvent& e,
         for(int k=0;k<3;++k) {
             p[k]=e.pos[k]+(e.spread>0.0f ? rng.Range(-e.spread,e.spread) : 0.0f);
             v[k]=e.vel[k]+(i ? rng.Range(-jitter,jitter) : 0.0f);
+        }
+        // Test the jittered particle, not just its parent cloud. Keep the
+        // surrounding trail visible without putting large cards over the player.
+        if(viewer && (e.kind==ModelPuff::pollen || e.kind==ModelPuff::amber || e.kind==ModelPuff::crimson ||
+                      e.kind==ModelPuff::mist || e.kind==ModelPuff::fleck)) {
+            const float x=p[0]-viewer[0],y=p[1]-viewer[1]-1.5f,z=p[2]-viewer[2];
+            const float clearance=e.kind==ModelPuff::fleck ? 2.8f : 5.f+e.size*grow;
+            if(x*x+y*y+z*z<clearance*clearance)continue;
         }
         made+=pool.Spawn(layer,p,v,rng,scale)>=0;
     }
