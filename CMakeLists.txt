@@ -738,7 +738,7 @@ endforeach()
 set_tests_properties(disc_codec PROPERTIES SKIP_RETURN_CODE 77)
 # The same against this machine's sound (tools/disc_live_check.cpp): starts itself as a quiet tone player, finds it among
 # the sounding apps, captures it through a restart, and nothing of its own. Needs an audio output, no ctest:
-# cmake --build build --target disc_live_check && build\disc_live_check.exe
+# cmake --build build --target disc_live_check && build\disc_live_check.exe --audible   (plays tones aloud: ask first)
 add_executable(disc_live_check EXCLUDE_FROM_ALL tools/disc_live_check.cpp src/disc_source.cpp src/disc_capture.cpp src/disc_codec.cpp
     src/disc_output.cpp)
 target_include_directories(disc_live_check PRIVATE src common)

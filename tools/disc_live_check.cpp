@@ -1,11 +1,13 @@
 // The shared disc against this machine's real sound (src/disc_source.cpp, disc_capture.cpp, disc_codec.cpp): no game.
-//   disc_live_check                  the check. It plays the game's part (its process id is the one never shared).
+//   disc_live_check --audible        the check, HEARD on the default device for about a minute: only when whoever sits at
+//                                    the machine agreed to it. Without the flag nothing is played (77).
+//                                    It plays the game's part (its process id is the one never shared).
 //   disc_live_check tone HZ SECONDS  a quiet tone player in its own process: the source.
 //   disc_live_check host HZ SECONDS  a silent process that starts a `tone` under it (an app that sounds from a helper).
 //   disc_live_check radio HZ SECONDS  a listener: a tone encoded, sent at a game's uneven frames with one packet in 25
 //                                    lost, played by disc_output.cpp. The check listens to it as it does to any app.
 //   disc_live_check launch HZ SECONDS  starts a `host` and ends: its exit code is the host's process id.
-// The players run from a copy of the exe, as an app is found by its file. 0 passed, 1 failed, 77 no audio output.
+// The players run from a copy of the exe, as an app is found by its file. 0 passed, 1 failed, 77 not run (no --audible, no output).
 #include "../src/disc_capture.h"
 #include "../src/disc_output.h"
 #include "../src/disc_source.h"
@@ -178,6 +180,7 @@ int wmain(int argc,wchar_t** argv) {
         WaitForSingleObject(child.hProcess,seconds*1000u);
         return 0;
     }
+    if(argc!=2 || std::wcscmp(argv[1],L"--audible")){std::printf("not run: it plays test tones aloud, pass --audible\n");return 77;}
     {
         ComPtr<IMMDeviceEnumerator> devices;
         ComPtr<IMMDevice> device;
