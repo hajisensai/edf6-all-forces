@@ -44,13 +44,18 @@ Value = list | int | Float | float | str | bytes
 
 
 def _utf16z(buf: bytes, off: int, codec: str) -> str:
+    if not 0 <= off < len(buf):
+        raise ValueError('SGO 字符串偏移越界')
     end = off
     while buf[end:end + 2] != b'\0\0':
         end += 2
+        if end + 2 > len(buf):
+            raise ValueError('SGO 字符串没有结束符')
     return buf[off:end].decode(codec)
 
 
-def read(data: bytes) -> tuple[int, dict[str, Value]]:
+def read(data: bytes, *, node_offsets: dict[tuple[str | int, ...], int] | None = None
+         ) -> tuple[int, dict[str, Value]]:
     """(version, members in file order), from an SGO of either byte order."""
     if data[:4] == b'SGO\0':
         e, codec = '<', 'utf-16le'
@@ -59,10 +64,14 @@ def read(data: bytes) -> tuple[int, dict[str, Value]]:
     else:
         raise ValueError(f'不是 SGO（magic {data[:4]!r}）')
 
-    def node(pos: int) -> Value:
+    def node(pos: int, path: tuple[str | int, ...]) -> Value:
+        if node_offsets is not None:
+            node_offsets[path] = pos
         typ, a, b = struct.unpack_from(e + 'iiI', data, pos)
         if typ == 0:
-            return [node(pos + b + i * 12) for i in range(a)]
+            if a < 0 or (a and (b < 12 or pos + b + a * 12 > len(data))):
+                raise ValueError(f'SGO 数组范围无效 @ {pos:#x}')
+            return [node(pos + b + i * 12, (*path, i)) for i in range(a)]
         if typ == 1:
             return struct.unpack_from(e + 'i', data, pos + 8)[0]
         if typ == 2:
@@ -82,7 +91,9 @@ def read(data: bytes) -> tuple[int, dict[str, Value]]:
         names[idx] = _utf16z(data, p + rel, codec)
     if sorted(names) != list(range(count)):
         raise ValueError('SGO 名表与成员数不符')
-    return version, {names[i]: node(data_off + i * 12) for i in range(count)}
+    if len(set(names.values())) != count:
+        raise ValueError('SGO 名表有重复成员')
+    return version, {names[i]: node(data_off + i * 12, (names[i],)) for i in range(count)}
 
 
 def _scalar(buf: bytearray, pos: int, v: Value) -> bool:

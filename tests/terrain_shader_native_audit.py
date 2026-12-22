@@ -22,7 +22,7 @@ import mdb  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 import sk_map  # noqa: E402
-from edf41_material_shader_contract_audit import disassemble  # noqa: E402
+from dxbc import disassemble  # noqa: E402
 
 # Reviewed complete programs, not guessed opcodes. An engine update needs a fresh audit.
 CURRENT_PS_SHA = '38c06e615c108e1a39010bc5b6facfa8aae642cc60fd3a3a6a08c361b42218ef'
