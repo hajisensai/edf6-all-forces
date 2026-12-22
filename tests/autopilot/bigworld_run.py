@@ -13,8 +13,9 @@ judges each):
                          straight   50 km in one line, the room's origin moving with the player (docs §9.6 E1)
                          shift      the worlds moved under a tank at rest, three ways
                          creep      only when named: why an empty tank does not come to rest. A tank on the level and one on a slope,
-                                    here and then on the stock plain (a fourth mission), the worlds moved 9 and 27 km off, each
-                                    thing of ours that could move them switched off by itself (src/creep_probe_logic.h)
+                                    here and then on the stock plain (a fourth mission): what of ours writes the turret switched off,
+                                    then everything of ours, then the turret's say in the game's own test for rest; the worlds
+                                    moved 9 and 27 km off (src/creep_probe_logic.h)
   PLACE's own ground     place      soldiers round real buildings, one building's fall storey by storey, then 8 laps of the track over
                                     ground, buildings and woods: what was destroyed comes back destroyed; frames, memory
                          landing    3 km in one line and down onto the ground

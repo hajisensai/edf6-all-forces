@@ -42,6 +42,7 @@
 // then holds the gun), for every seat it holds, the player's or not; a gun it holds is steered from where it holds it
 // (Steer: stab.cpp StabHeld). All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "frame_rate_view.h"
+#include "creep_probe.h"
 #include "edf/input_source.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
@@ -727,6 +728,7 @@ void Aim(unsigned char* seat,const float* in,float* cmd) noexcept {
 }
 
 void __fastcall AimHook(void* aim,const float* in) {
+    if(creep::Off(creep::kStab)){nextAim(aim,in);return;}   // the probe's (creep_probe.h)
     alignas(16) float cmd[4];
     std::memcpy(cmd,in,sizeof(cmd));
     if(Cfg().enabled && lookOk && aim==(shared.seat ? shared.seat+kSeatAim : nullptr)) {

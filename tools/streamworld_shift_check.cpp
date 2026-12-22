@@ -96,15 +96,23 @@ int main() {
 
     {   // the creeping tank probe (creep_probe_logic.h)
         using namespace creep;
-        unsigned alone=0;
+        unsigned all=0;
+        int first=-1,homes=0;
         bool ends=kConditions[0].away==0.0 && kConditions[kConditionCount-1].away==0.0 && kConditions[kConditionCount-1].off==0;
         for(int i=0;i<kConditionCount;++i) {
             const Condition& c=kConditions[i];
-            if(c.off && !(c.off&(c.off-1)) && c.away==kAway)alone|=c.off;
+            homes+=!c.off && c.away==0.0;
+            if(c.off==kAll && first<0)first=i;
+            if(c.off==(kAll|kRest))all|=1u;
+            if(c.off==kRest)all|=2u;
+            if(c.off==kStab)all|=4u;
+            if(c.off==kAutoTurret)all|=8u;
+            if(c.off)Check(c.away==0.0,"every switch is thrown where the tanks were put");
             Check(std::fmod(c.away,1024.0)==0.0,"the origin moves by whole blocks");
             Check(AwayBefore(i)==(i ? kConditions[i-1].away : 0.0),"a move is from where the last condition stood");
         }
-        Check(alone==kAll,"every switch is thrown by itself, away from the origin");
+        Check(all==15u && first>0 && !(kAll&kRest),"the turret's writers each alone, all of ours together, the game's own test with and without them");
+        Check(homes>=4,"nothing off four times between");
         Check(ends,"it begins and ends where the tanks were put, nothing off");
         Check(Milliseconds()<=150000,"one ground within two and a half minutes");
         const float slope=std::tan(8.0f/57.29578f)*kArm;
@@ -121,6 +129,19 @@ int main() {
         }
         Check(s.n==101 && std::fabs(s.turned-1.0)<1e-4 && std::fabs(s.Moved()-0.1)<1e-9 && std::fabs(s.path-0.1)<1e-9,"turned through pi, moved, path");
         Check(std::fabs(s.physics/s.n-0.1)<1e-6 && std::fabs(s.step/(s.n-1)+0.1)<1e-6,"the physics' and the step's share of the spin");
+        {   // what keeps a hull up, by the car's own thresholds
+            Sum q;
+            Tick u;
+            u.awake=u.turret=true;u.hinges=2;u.hinge[1].type=2;u.hinge[1].moving=true;u.hinge[1].off=-0.002f;u.hinge[1].rate=-0.5f;
+            q.Add(u);                         // still, but for the turret
+            u.setLin[1]=0.02f;q.Add(u);       // and its speed
+            u.setLin[1]=0.009f;u.set[1]=0.008f;q.Add(u);
+            u.set[1]=0.0f;u.input=true;q.Add(u);
+            u.input=false;u.awake=false;q.Add(u);
+            Check(q.blocked==1 && q.fast==1 && q.spinning==1,"the ticks only the turret keeps it awake");
+            Check(q.hinge[1].n==5 && q.hinge[1].moving==5 && std::fabs(q.hinge[1].most-0.002)<1e-8 && std::fabs(q.hinge[1].off/5-0.002)<1e-8 &&
+                  q.hinge[1].rate==0.5 && q.hinge[0].moving==0 && q.hinge[2].n==0,"each hinge's way to its target");
+        }
         Check(s.awake==50 && s.leastWheels==7 && s.mostWheels==8,"awake ticks, wheels on the ground");
     }
 
