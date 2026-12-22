@@ -45,14 +45,14 @@ constexpr const Row& RowOf(float stock) noexcept {
 //
 // One wall for every weapon of the game: kKgPerSquareMetre is its thickness times its density, set by the PA-11, an assault
 // rifle of 4 kg whose parts' boxes have 0.698 m^2 (0.73 mm of steel). No class, no weapon and none of a weapon's numbers
-// (damage, magazine, stars) has a say. docs/stores-re.md §12 has the figures of the game's weapons.
+// (damage, magazine, stars) has a say: a weapon or a backpack item is the one model to be seen, once, however many rounds
+// of it there are to throw or place. docs/stores-re.md §12 has the figures of the game's weapons.
 constexpr float kKgPerSquareMetre=5.73f;
 // The surface of a part's box, m^2; `half`: its half sizes, m.
 inline float BoxSurface(const float* half) noexcept {
     return 8.0f*(half[0]*half[1]+half[1]*half[2]+half[2]*half[0]);
 }
-// `pieces` of a thing of `surface` m^2 carried: 1 of a gun, as many as there are to throw of a grenade.
-inline float KitKg(float surface,int pieces) noexcept { return kKgPerSquareMetre*surface*static_cast<float>(pieces); }
+inline float KitKg(float surface) noexcept { return kKgPerSquareMetre*surface; }
 inline float EffectiveMass(float stock,float kitKg) noexcept { return stock+kitKg/RowOf(stock).C(); }
 inline float Kilograms(float stock,float effective) noexcept { return RowOf(stock).C()*effective; }
 }  // namespace crew::crewmass

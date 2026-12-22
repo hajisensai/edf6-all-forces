@@ -13,12 +13,9 @@
 //    AnimationModel at +0xF30). WeaponBase's constructor loads the model and fills the instance before it returns (0x68AE8E ->
 //    0x6BB890 -> 0x11002D0, which copies each bone's box, 0x1110FC0), so the model is there when 0x58F360 is done. Half sizes
 //    in metres, in the bone's own frame: a folded or turned part keeps its size. An accessory has no model: 0 kg.
-//  - Things to throw (Weapon_Sub: grenades, mines, sentry guns, vendors): each round is one more of the thing in the hand, so
-//    the model times the rounds carried (+0x248). But a Weapon_Sub with a series of swings (+0x1650, the swords) keeps
-//    what it holds, its rounds are time: one. So does a drone's capsule (Weapon_SubDrone: the rounds are the drone's), and a call's
-//    designator is what is in the hand, whatever it calls.
-//  - Refresh only while the person is being made: afterwards the game changes a weapon's fields as it is used, and the weight is
-//    the full kit's.
+//  - Every weapon and backpack item counts once, as the one model in the hand or on the back. No field of its magazine is
+//    read: how many grenades or sentry guns it has to place is a number of the game, not a load on the back.
+//  - Refresh only while the person is being made: that is the only time weapons are added, and their models stay the same.
 //  - A seated soldier: boarding (0x57AE3D) takes the body out of the world, not apart. The removal (0xDAE1B0) clears the
 //    body's in-world byte and leaves its id, its mass and its motion's number, so SoldierKg reads the same. Only the
 //    destruction (0xE41C90) breaks the id.
@@ -61,8 +58,6 @@ constexpr std::size_t kNativeSize=0xB0,kNativeId=0x50,kNativeMotion=0x80,kMassSi
 constexpr unsigned kIndexMask=0x00FFFFFF;
 constexpr std::size_t kWeapons=0x1950,kWeaponCount=0x1960;
 constexpr std::size_t kWeaponModel=0xFD0,kModelBones=0x10,kModelBoneCount=0x20,kBoneSize=0x110,kBoneBounded=0x09,kBoneHalf=0xF0;
-constexpr unsigned kThrownVtable=0x17E5440;   // Weapon_Sub
-constexpr std::size_t kThrownRounds=0x248,kThrownSwings=0x1650;
 constexpr std::uint64_t kMostWeapons=16;
 constexpr int kMostBones=1024;
 
@@ -126,11 +121,6 @@ bool HasMotion(const Physical& p) noexcept {
     return motions && motion<At<unsigned>(p.world,kWorldMotionCount) && At<unsigned>(motions+motion*kMotionSize,kMotionBody)==p.id;
 }
 
-// How many of the thing in its model a weapon carries (above). Under __try.
-int Pieces(const unsigned char* weapon) noexcept {
-    if(At<const unsigned char*>(weapon,0)!=image+kThrownVtable || At<std::uint64_t>(weapon,kThrownSwings)>1)return 1;
-    return At<int>(weapon,kThrownRounds);
-}
 enum class Weighed { yes, noModel, unreadable };
 // One weapon's kilograms, from its model's boxes.
 Weighed WeaponKg(const unsigned char* weapon,float* kg) noexcept {
@@ -149,9 +139,8 @@ Weighed WeaponKg(const unsigned char* weapon,float* kg) noexcept {
             std::memcpy(half,bone+kBoneHalf,sizeof(half));
             surface+=crewmass::BoxSurface(half);
         }
-        const int pieces=Pieces(weapon);
-        if(!(surface>=0.0f) || !std::isfinite(surface) || pieces<0)return Weighed::unreadable;
-        *kg=crewmass::KitKg(surface,pieces);
+        if(!(surface>=0.0f) || !std::isfinite(surface))return Weighed::unreadable;
+        *kg=crewmass::KitKg(surface);
         return Weighed::yes;
     } __except(EXCEPTION_EXECUTE_HANDLER){return Weighed::unreadable;}
 }

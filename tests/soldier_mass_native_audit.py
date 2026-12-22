@@ -2,7 +2,7 @@
   - HumanBase's constructor hands the cinfo it wrote human_character_control_mass into (+0x34) to the body's creation;
   - 0x58F360's two callers are the only weapon loads of a soldier;
   - the weapon list lies where the plugin reads it, and a weapon's model is there when its constructor returns: the instance, its
-    bones and their boxes; so do a Weapon_Sub's rounds and swings;
+    bones and their boxes;
   - a body taken out of the world (boarding) keeps its id, its motion's number and its mass; the motion array's size;
   - SetMass goes through the write table's slot 31, which rewrites the motion through slot 52 unless the mode is 2.
 """
@@ -119,13 +119,6 @@ at(0x1110FEC, 'movzx eax, byte ptr [rdx + 0x16]')
 at(0x1110FF0, f"mov byte ptr [rcx + {const('kBoneBounded')}], al")
 at(0x1111042, 'movups xmm0, xmmword ptr [rdx + 0xa0]')
 at(0x1111049, f"movups xmmword ptr [rcx + 0x{const('kBoneHalf'):x}], xmm0")
-# A thing to throw: Weapon_Sub (the base's constructor, then its own vtable), the rounds, the swings.
-ok(target(0x6AC2D9) == 0x68A920 and 0x6AC2E6 + struct.unpack_from('<i', img, 0x6AC2E2)[0] == const('kThrownVtable'),
-   "Weapon_Sub's constructor and vtable")
-at(0x68C55C, f"lea r13, [rsi + 0x{const('kThrownRounds'):x}]")
-at(0x68C567, 'mov dword ptr [r13], eax')
-at(0x6AC85F, f"mov qword ptr [rbx + 0x{const('kThrownSwings'):x}], rax")
-at(0x6ACEDA, f"div qword ptr [rcx + 0x{const('kThrownSwings'):x}]")
 # The motion manager at world+0x168: its array and the size the game itself checks a motion's number against.
 free = lines(0xDA90F0, 0xDA91C0)
 ok(any(t.startswith('lea') and t.endswith('+ 0x150]') for t in free), 'the motion manager is at world+0x168 (the write interface +0x150)')

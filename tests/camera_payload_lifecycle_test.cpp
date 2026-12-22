@@ -236,7 +236,7 @@ void CheckSeatedCrewMass() {
         fencer{"Fencer",0x17CF5B8,500000.0f,103.0f,353.0f},raider{"Air Raider",0x17CF100,5000.0f,8.0f,88.0f},
         guard{"AISECURITYGUARD",0x17CDF28,1.0e8f,5.0f,105.0f},
         loaded{"Fencer, the heaviest kit",0x17CF5B8,500000.0f,322.0f,572.0f},
-        sentries{"Ranger, 11 sentry guns",0x17CDF28,5000.0f,555.0f,635.0f};
+        launchers{"Ranger, the heaviest kit",0x17CDF28,5000.0f,109.0f,189.0f};
     const auto near1=[](float a,float b){return std::fabs(a-b)<=1e-4f*b;};
     const auto seat=[&](unsigned i,const Kind& k,bool local){
         const unsigned handle=0x02000000u|i;
@@ -247,7 +247,7 @@ void CheckSeatedCrewMass() {
         Put<void*>(seats[i],kSeatRider,humans[i]);Put<void*>(seats[i],kSeatRiderCtrl,controls[i]);
     };
     const auto leave=[&](unsigned i){Put<void*>(seats[i],kSeatRiderCtrl,nullptr);};
-    for(const Kind* k:{&ranger,&wing,&fencer,&raider,&guard,&loaded,&sentries})for(const bool local:{true,false}) {
+    for(const Kind* k:{&ranger,&wing,&fencer,&raider,&guard,&loaded,&launchers})for(const bool local:{true,false}) {
         seat(0,*k,local);
         const float kg=SeatedCrewMass(vehicle);
         if(!near1(kg,k->kg))std::printf("%s (%s): %.1f kg, not %.1f\n",k->name,local ? "player" : "AI",kg,k->kg);
@@ -270,14 +270,13 @@ void CheckSeatedCrewMass() {
         return SeatedCrewMass(vehicle);
     };
     for(const float clean:{burden::kHeliMass506,burden::kHeliMass409,burden::kHeliMass410}) {
-        const Burden one=BurdenOver(clean,nullptr,0,fill(1,fencer)),four=BurdenOver(clean,nullptr,0,fill(4,loaded)),
-            most=BurdenOver(clean,nullptr,0,fill(4,sentries));
-        Check(one.mass>1.0f && one.mass<1.08f && four.mass>one.mass && four.mass<=1.42f && most.mass<=1.47f && four.drag==0.0f,
+        const Burden one=BurdenOver(clean,nullptr,0,fill(1,fencer)),four=BurdenOver(clean,nullptr,0,fill(4,loaded));
+        Check(one.mass>1.0f && one.mass<1.08f && four.mass>one.mass && four.mass<=1.42f && four.drag==0.0f,
               "a Fencer weighs a helicopter down by a few percent, four with the heaviest kit by under a half");
     }
     for(const float mark:{7001.0f,7002.0f,7003.0f,7004.0f,7011.0f,7201.0f,7202.0f}) {
-        const float crewed=BurdenOf(mark,nullptr,0,fill(2,sentries)).mass;
-        Check(crewed>1.0f && crewed<1.08f,"two soldiers with the heaviest kit in a jet: under 8 % over its clean mass");
+        const float crewed=BurdenOf(mark,nullptr,0,fill(2,loaded)).mass;
+        Check(crewed>1.0f && crewed<1.07f,"two Fencers with the heaviest kit in a jet: under 7 % over its clean mass");
     }
     fill(0,ranger);
 }

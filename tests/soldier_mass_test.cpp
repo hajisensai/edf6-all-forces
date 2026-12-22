@@ -86,7 +86,7 @@ void Destroy(unsigned id) {
 
 // ---- the soldiers ----
 struct Size { float x,y,z; };
-enum class Kind { gun, thrown, sword };   // sword: a Weapon_Sub with a series of swings
+enum class Kind { gun, thrown };   // thrown: a Weapon_Sub (grenades, sentry guns, swords)
 struct Weapon { const char* name; std::vector<Size> parts; Kind kind=Kind::gun; int rounds=1; float damage=0.0f; float stars=5.0f; };
 struct Gun { unsigned char bytes[0x1700]{}; std::vector<unsigned char> bones; };
 struct Soldier {
@@ -115,7 +115,6 @@ void* __fastcall StockAddWeapon(void* human,const void* path,const void*) {
         Put<void*>(g,0xFD0+0x10,bones.data());Put<int>(g,0xFD0+0x20,static_cast<int>(w->parts.size()+1));
     }
     Put<const void*>(g,0,image+(w->kind==Kind::gun ? 0x17E4FB0 : 0x17E5440));
-    Put<std::uint64_t>(g,0x1650,w->kind==Kind::sword ? 3 : 1);
     Put<int>(g,0x248,w->rounds);Put<float>(g,0x89C,w->damage*w->stars);
     const auto n=At<std::uint64_t>(s->bytes,0x1960);
     s->list[n]=unreadable ? reinterpret_cast<void*>(0x10) : g;
@@ -149,11 +148,11 @@ void MakeBody(Soldier& s,unsigned id,float stock) {
     nextId=id;s.id=id;
     reinterpret_cast<void*(__fastcall*)(void*,void*,void*)>(image+kMakeBodyCtx-16)(s.bytes+0x680,world->context,cinfo);
 }
-// The kit's kilograms by the rule alone: 5.73 kg for each square metre of its parts' boxes, a thing to throw by the piece.
+// The kit's kilograms by the rule alone: 5.73 kg for each square metre of its parts' boxes, once.
 float Kg(const Weapon& w) {
     float area=0.0f;
     for(const Size& p:w.parts)area+=2.0f*(p.x*p.y+p.y*p.z+p.z*p.x);
-    return 5.73f*area*static_cast<float>(w.kind==Kind::thrown ? w.rounds : 1);
+    return 5.73f*area;
 }
 float Kit(std::initializer_list<Weapon> kit) {
     float sum=0.0f;
@@ -189,7 +188,7 @@ const Weapon kPa11{"PA-11",{{0.058f,0.255f,0.996f},{0.031f,0.164f,0.088f}},Kind:
         {0.115f,0.074f,0.428f},{0.115f,0.149f,0.128f},{0.115f,0.093f,0.428f},{0.115f,0.074f,0.428f},{0.115f,0.149f,0.128f},{0.115f,0.093f,0.428f},
         {0.115f,0.074f,0.428f},{0.115f,0.149f,0.128f}},Kind::thrown,11,60.0f},
     kRapier{"Rapier",{{0.156f,0.285f,1.03f}},Kind::gun,60,20.0f},kLance{"Power Lance",{{0.201f,0.283f,1.418f}},Kind::gun,1,210.0f},
-    kSaber{"Handy Saber",{{0.048f,0.248f,0.071f}},Kind::sword,400,10.0f},kCore{"Plasma Core",{},Kind::gun,0},
+    kSaber{"Handy Saber",{{0.048f,0.248f,0.071f}},Kind::thrown,400,10.0f},kCore{"Plasma Core",{},Kind::gun,0},
     kLimpet{"Limpet Gun",{{0.138f,0.345f,0.826f},{0.132f,0.126f,0.484f},{0.052f,0.141f,0.236f}},Kind::gun,20,60.0f},
     kDesignator{"AH Cruise Missiles",{{0.114f,0.226f,0.337f},{0.044f,0.006f,0.133f},{0.013f,0.048f,0.13f},{0.013f,0.048f,0.13f}},Kind::gun,1,8000.0f},
     kShield{"Deflection Shield",{{0.292f,0.581f,1.427f},{0.066f,0.25f,1.158f},{0.066f,0.25f,1.158f}},Kind::gun,1600},
@@ -225,9 +224,9 @@ void Run() {
     // Every class: the mass the solver has is the game's with the kit in it, the kilograms are read off that mass.
     struct Case { const char* name; unsigned id; float stock,person; std::initializer_list<Weapon> kit; float least,most; };
     const Case cases[]={
-        {"Ranger",0x02000001,5000.0f,80.0f,{kPa11,kEmerald,kGrenades},93.0f,95.0f},
-        {"Ranger, launchers",0x02000002,5000.0f,80.0f,{kTortoise,kTortoise,kGrenades},143.0f,148.0f},
-        {"Ranger, 11 sentry guns",0x02000008,5000.0f,80.0f,{kTortoise,kTortoise,kSentries},620.0f,640.0f},
+        {"Ranger",0x02000001,5000.0f,80.0f,{kPa11,kEmerald,kGrenades},92.0f,94.0f},
+        {"Ranger, launchers",0x02000002,5000.0f,80.0f,{kTortoise,kTortoise,kGrenades},143.0f,146.0f},
+        {"Ranger, the heaviest",0x02000008,5000.0f,80.0f,{kTortoise,kTortoise,kSentries},187.0f,190.0f},
         {"Air Raider",0x02000003,5000.0f,80.0f,{kLimpet,kDesignator,kDesignator},89.0f,93.0f},
         {"Wing Diver",0x02000004,1000.0f,70.0f,{kRapier,kLance,kSaber,kCore},83.0f,86.0f},
         {"Fencer",0x02000005,500000.0f,250.0f,{kShield,kGatling,kShield,kSpear,kDash,kDash},345.0f,360.0f},
@@ -270,12 +269,15 @@ void Run() {
     Check(Kg(kDesignator)<Kg(kPa11) && Kg(kPa11)<Kg(kKff) && Kg(kKff)<Kg(kGoliath) && Kg(kGoliath)<Kg(kShield) && Kg(kShield)<Kg(kPlanet),
           "designator, rifle, sniper rifle, rocket launcher, a Fencer's shield, its greatest cannon");
 
-    // Things to throw weigh by the piece, a sword and a gun do not, whatever their rounds.
-    const float three=Made(0x0B000009,5000.0f,{kGrenades})-5000.0f;
-    Weapon one=kGrenades;one.rounds=1;
-    Check(three>0.0f && Close(three,3.0f*(Made(0x0C000009,5000.0f,{one})-5000.0f),2e-3f),"three grenades: three times one");
-    Weapon longer=kSaber;longer.rounds=1;
-    Check(Made(0x0D000009,5000.0f,{kSaber})==Made(0x0E000009,5000.0f,{longer}),"a sword's rounds are time: one sword");
+    // What is thrown or placed weighs as the one to be seen, however many there are.
+    for(const Weapon& thing:{kGrenades,kSentries,kSaber}) {
+        const float once=Made(0x0B000009,5000.0f,{thing});
+        Check(Close(once,crewmass::EffectiveMass(5000.0f,Kg(thing))) && once>5000.0f,"a thing to throw or place: its model, once");
+        for(const int rounds:{0,1,2,30,100000}) {
+            Weapon other=thing;other.rounds=rounds;
+            Check(Made(0x0C000009,5000.0f,{other})==once,"...with any number of them: the same weight");
+        }
+    }
     const int modelLines=logged;
     Check(Made(0x0F000009,5000.0f,{kPa11,kDash})==alone && Made(0x10000009,5000.0f,{kDash})==5000.0f,"an accessory has no model and weighs nothing");
     Check(logged<=modelLines+1,"...told once");
@@ -344,8 +346,8 @@ void Run() {
 
     // No kit the game has takes a class into the next one's row.
     for(const auto& r:crewmass::kRows)if(std::isfinite(r.below)) {
-        // The game's heaviest kit of each: a Ranger's two launchers and 11 sentry guns 555 kg, a Fencer's four cannons 322, a Wing Diver's 65.
-        const float most=crewmass::EffectiveMass(r.stock,r.stock<500.0f ? 0.0f : r.stock<3000.0f ? 65.0f : 555.0f);
+        // The game's heaviest kit of each: a Ranger's two launchers and a sentry gun 109 kg, a Fencer's four cannons 322, a Wing Diver's 62.
+        const float most=crewmass::EffectiveMass(r.stock,r.stock<500.0f ? 0.0f : r.stock<3000.0f ? 62.0f : r.stock<50000.0f ? 109.0f : 322.0f);
         Check(&crewmass::RowOf(most)==&r,"the row read off the loaded mass is the class's too");
     }
 }
