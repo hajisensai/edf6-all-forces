@@ -25,6 +25,7 @@
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "frame_pacing.h"
+#include "heli.h"
 #include "map_packs.h"
 #include "map_spawn.h"
 #include "nav_changes.h"
@@ -37,6 +38,7 @@
 #include "scene_object.h"
 #include "streamworld.h"
 #include "streamworld_walk.h"
+#include "streamworld_fall_logic.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -1682,10 +1684,11 @@ struct ProbeRun {
     ULONGLONG calmAt=0;        // since when no near prop is missing
     bool walked=false;         // the walk is over (or none was asked)
     ULONGLONG hitAt=0;         // the building of storeys was hit then (0: not yet)
-    bool hitInside=false;      // ...and again inside its outline, nothing having come of the wall's
+    bool hitAgain=false;       // ...and again before another wall, nothing having come of the first
     std::uint64_t hitId=0;
     std::size_t hitStates=0;   // the collapse states before the hit
-    float hitMid[3]{};         // under the middle of its outline
+    swfall::Shot hitNext;      // before that other wall
+    float hitY=0.0f;
     ProbeReq req;
     ULONGLONG began=0,reportAt=0,tryAt=0;
     LARGE_INTEGER last{};
@@ -1915,25 +1918,34 @@ std::vector<swwalk::Prop> WalkProps() {
         }
     return out;
 }
-// The nearest standing single of three storeys or more, kFallNear..kFallFar m from the player, hit in the middle of its
-// outline's nearest edge: an area over its foot that its lowest storey alone has (the generator's are 3 m and more), so the
-// storeys above come down for want of it. 3.2 m wide: a smaller blast carries no "breaks buildings" flag (0x2320FF).
-// A wall's hit nothing came of (kInsideAfterMs, no collapse of any building begun) is followed by the same one under the middle of
-// the outline: whether these buildings do not fall at all, or only not to a blast on their wall. The first is the one judged.
+// The nearest standing single of three storeys or more, kFallNear..kFallFar m from the player, a burst a metre before one of its
+// walls (streamworld_fall_logic.h), kFallY from its foot: an area its lowest storey alone is in (the generator's are 3 m and
+// more), so the storeys above come down for want of it. 3.2 m wide: a smaller blast carries no "breaks buildings" flag (0x2320FF).
+// A hit nothing came of (kAgainAfterMs, no collapse of any building begun) is followed by the same one before another wall:
+// whether these buildings do not fall at all, or only that wall was missed. The first is the one judged.
 // True once kFallMs have gone since the last hit (or no such building stands: said so).
 constexpr double kFallNear=30.0,kFallFar=450.0;
 constexpr float kFallRadius=3.2f,kFallY=-0.5f,kFallDamage=100000.0f;
-constexpr ULONGLONG kFallMs=12000,kInsideAfterMs=3000;
+constexpr float kWallRayY=1.0f;   // m over the foot the wall is looked for: over the ground, in the lowest storey
+constexpr ULONGLONG kFallMs=12000,kAgainAfterMs=3000;
+swfall::Shot WallShot(const swwalk::Outline& o,const float* player,std::size_t skip,float foot) {
+    return swfall::Before(o,{player[0],player[2]},skip,[&](swwalk::Point a,swwalk::Point b) {
+        const float from[3]={static_cast<float>(a.x),foot+kWallRayY,static_cast<float>(a.z)},to[3]={static_cast<float>(b.x),foot+kWallRayY,static_cast<float>(b.z)};
+        float hit[3];
+        return MapFixedRay(from,to,hit)<0.0f ? -1.0 : std::hypot(static_cast<double>(hit[0]-from[0]),static_cast<double>(hit[2]-from[2]));
+    });
+}
 bool FallStep() {
     const ULONGLONG now=GameMs();
     if(probe.hitAt) {
-        if(!probe.hitInside && now-probe.hitAt>=kInsideAfterMs && BuildingCollapseStates()<=probe.hitStates) {
-            probe.hitInside=true;
+        if(!probe.hitAgain && now-probe.hitAt>=kAgainAfterMs && BuildingCollapseStates()<=probe.hitStates) {
+            probe.hitAgain=true;
             probe.hitAt=now;
             unsigned char* const by=PlayerHuman();
-            const bool hit=by && edf41c::Blast(by,probe.hitMid,kFallRadius,kFallDamage);
-            Log("SWPTEST storeys inside id=%llu hit=%d at=(%.1f,%.1f,%.1f): nothing came of the wall's",
-                static_cast<unsigned long long>(probe.hitId),hit ? 1 : 0,probe.hitMid[0],probe.hitMid[1],probe.hitMid[2]);
+            const float at[3]={static_cast<float>(probe.hitNext.at.x),probe.hitY,static_cast<float>(probe.hitNext.at.z)};
+            const bool hit=by && probe.hitNext.found && edf41c::Blast(by,at,kFallRadius,kFallDamage);
+            Log("SWPTEST storeys again id=%llu hit=%d at=(%.1f,%.1f,%.1f) side=%zu wall=%.2f: nothing came of the first",
+                static_cast<unsigned long long>(probe.hitId),hit ? 1 : 0,at[0],at[1],at[2],probe.hitNext.side,probe.hitNext.wall);
         }
         if(now-probe.hitAt<kFallMs)return false;
         TraceBuildingCollapse(false);
@@ -1945,8 +1957,8 @@ bool FallStep() {
     const float* const p=reinterpret_cast<const float*>(human+kPosition);
     const Item* best=nullptr;
     double bestD=kFallFar;
-    float at[3]{};
-    probe.hitInside=false;
+    swwalk::Outline outline;
+    probe.hitAgain=false;
     for(const auto& kv:blocks)
         for(const Item& it:kv.second->items) {
             if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.build.omit || it.fell || !ms::Alive(it.object.ctrl))continue;
@@ -1955,18 +1967,18 @@ bool FallStep() {
             float pts[sp::kMostHull*3],box[4];
             const std::uint32_t n=HullOf(it,pts,box);
             double nearest=kFallFar;
-            float edge[3]{};
             for(std::uint32_t i=0;i<n;++i) {
                 const float* const a=pts+i*3;
                 const float* const b=pts+(i+1)%n*3;
                 const float mx=(a[0]+b[0])*0.5f,mz=(a[2]+b[2])*0.5f;
                 const double d=std::hypot(static_cast<double>(mx-p[0]),static_cast<double>(mz-p[2]));
-                if(d<nearest){nearest=d;edge[0]=mx;edge[1]=it.pos[1]+kFallY;edge[2]=mz;}
+                nearest=(std::min)(nearest,d);
             }
             if(nearest<kFallNear || nearest>=bestD)continue;
             best=&it;bestD=nearest;
-            std::memcpy(at,edge,sizeof at);
-            probe.hitMid[0]=(box[0]+box[2])*0.5f;probe.hitMid[1]=edge[1];probe.hitMid[2]=(box[1]+box[3])*0.5f;
+            std::vector<swwalk::Point> flat;
+            for(std::uint32_t i=0;i<n;++i)flat.push_back({pts[i*3],pts[i*3+2]});
+            outline=swwalk::OutlineOf(std::move(flat));
         }
     if(!best) {
         Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: no building of three storeys stands %.0f-%.0f m from the player",kFallNear,kFallFar);
@@ -1979,9 +1991,14 @@ bool FallStep() {
     TraceBuildingCollapse(true);
     probe.hitId=tp.id;
     probe.hitStates=BuildingCollapseStates();
-    const bool hit=edf41c::Blast(human,at,kFallRadius,kFallDamage);
-    Log("SWPTEST storeys id=%llu parts=%zu record=%u registered=%d hit=%d at=(%.1f,%.1f,%.1f) d=%.0f",static_cast<unsigned long long>(tp.id),
-        table->Structure(tp.tpl)->parts.size(),record,known ? 1 : 0,hit ? 1 : 0,at[0],at[1],at[2],bestD);
+    const swfall::Shot shot=WallShot(outline,p,static_cast<std::size_t>(-1),best->pos[1]);
+    probe.hitNext=shot.found ? WallShot(outline,p,shot.side,best->pos[1]) : swfall::Shot{};
+    probe.hitY=best->pos[1]+kFallY;
+    const float at[3]={static_cast<float>(shot.at.x),probe.hitY,static_cast<float>(shot.at.z)};
+    const bool hit=shot.found && edf41c::Blast(human,at,kFallRadius,kFallDamage);
+    Log("SWPTEST storeys id=%llu parts=%zu record=%u registered=%d hit=%d at=(%.1f,%.1f,%.1f) d=%.0f type=%d side=%zu wall=%.2f%s",static_cast<unsigned long long>(tp.id),
+        table->Structure(tp.tpl)->parts.size(),record,known ? 1 : 0,hit ? 1 : 0,at[0],at[1],at[2],bestD,ItemTemplate(*best).defType,
+        shot.side,shot.wall,shot.found ? "" : " why: the map's ray found no wall behind any side of its outline");
     if(hit)probe.hitAt=now;
     else TraceBuildingCollapse(false);
     return !hit;

@@ -130,12 +130,12 @@ def analyze(rows: list[str]) -> dict:
         elif not h.get('hit') or not h.get('registered'):
             why.append('no building of storeys was hit: ' + rows[at].partition(' ')[2])
         else:
-            # The probe hits again inside the outline when nothing came of the wall's hit: what follows is not the wall's fall.
-            second = next((i for i in range(at + 1, len(rows)) if 'SWPTEST storeys inside' in rows[i]), None)
+            # The probe hits again before another wall when nothing came of the first hit: what follows is not the first's fall.
+            second = next((i for i in range(at + 1, len(rows)) if 'SWPTEST storeys again' in rows[i]), None)
             came = building_shots.fall(rows[:second], at, str(h['record']), h['parts'])
             if second is not None:
                 inner = building_shots.fall(rows, second, str(h['record']), h['parts'])
-                why.append(f'building id {h["id"]}: nothing came of the hit on its wall, hit again under its middle it '
+                why.append(f'building id {h["id"]}: nothing came of the hit at its wall, hit again at another it '
                            + ('fell' if inner['cracks'] else 'did not fall either') + ' (BLAST / BUILDING HIT rows say where the hit went)')
             why += [f'building id {h["id"]} ({h["parts"]} storeys), its lowest storey hit: {w}' for w in came['why']]
             if not any(f.get('id') == h['id'] for f in _rows(rows[at:], 'SWPROP state')):
