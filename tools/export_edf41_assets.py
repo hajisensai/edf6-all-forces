@@ -1,7 +1,8 @@
 """Exports an EDF4.1 asset pack (pylib/edf41src.py) from an EDF4.1 install: exactly the EDF4.1 files the install-time
 converters read (tools/edf41_maps.py sources: every map's MAC / MAD / RAB, unpacked from 4.1's archives;
 tools/edf41_sounds.py sources41: the weapon sound bank, the two voice banks and their lists, the subtitle plugin's text
-when that 4.1 has it; tools/edf41_menu_bg.py SOURCES: the HQ background, unpacked from Root.cpk), laid out as EDF4.1 lays them out, and the manifest with each file's size, SHA-256 and EDF4.1
+when that 4.1 has it; tools/edf41_menu_bg.py SOURCES: the HQ background, unpacked from Root.cpk;
+pylib/edf41online.py SOURCES: the nine missions 4.1 has only online, from Root.cpk), laid out as EDF4.1 lays them out, and the manifest with each file's size, SHA-256 and EDF4.1
 fingerprint. A player without EDF4.1 then gets the 4.1 maps and sounds from it: the share package carries it as the
 folder `edf41` next to the installer (or $EDF41_ASSETS names it).
 
@@ -28,13 +29,14 @@ import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import edf41_maps  # noqa: E402
 import edf41_menu_bg  # noqa: E402
 import edf41_sounds  # noqa: E402
+import edf41online  # noqa: E402
 import edf41src  # noqa: E402
 import gamedir  # noqa: E402
 
 README = '说明.txt'
 README_TEXT = """EDF4.1 素材包（EDF6 全军出击安装器用）
 
-这是从 EDF4.1 里抽出的、安装器转换 4.1 任务地图、4.1 音效 / 语音 / 字幕和 4.1 本部背景所需的原始文件（{count} 个，{size}）。
+这是从 EDF4.1 里抽出的、安装器转换 4.1 任务地图、4.1 音效 / 语音 / 字幕、4.1 本部背景和 9 个联机任务所需的原始文件（{count} 个，{size}）。
 放法：整个 {folder} 文件夹和「EDF6VehicleCrew安装器.exe」放在同一个文件夹里（不要改名，不要只拷一部分）。
 没装 EDF4.1 时，安装器会从这里转换；装了 EDF4.1 时，安装器优先用已安装的 EDF4.1。
 文件清单与 SHA-256 在 {manifest}；缺文件或文件被改过时，用到它的那张地图或那组声音不会安装，安装器会说明原因。
@@ -44,7 +46,7 @@ README_TEXT = """EDF4.1 素材包（EDF6 全军出击安装器用）
 def wanted() -> list[str]:
     """Every rel the pack holds (subtitle files only when the EDF4.1 has them: export decides)."""
     return [rel for name in edf41_maps.MAPS for rel in edf41_maps.sources(name)] + edf41_sounds.sources41() + \
-        list(edf41_menu_bg.SOURCES)
+        list(edf41_menu_bg.SOURCES) + list(edf41online.SOURCES)
 
 
 def optional_subtitles() -> set[str]:
@@ -53,18 +55,28 @@ def optional_subtitles() -> set[str]:
 
 
 def check(out: str, full: bool = False) -> list[str]:
-    """A complete export for this installer, not just an internally consistent manifest. The installer can use a
-    partial pack group by group (edf41src.check keeps that contract); a release pack must also list every currently
-    required source, including files added since it was exported. Unlisted subtitle text alone is optional."""
+    """A pack this installer installs from: internally consistent, listing every source of the maps, sounds and HQ
+    background. The online missions' files are a group of their own (without_online): a pack exported before them still
+    installs, those nine missions as placeholder rows. Unlisted subtitle text is optional."""
     faults = edf41src.check(out, full=full)
     try:
         pack = edf41src.pack(out)
     except ValueError:
         return faults
-    optional = {edf41src.key(rel) for rel in optional_subtitles()}
+    optional = {edf41src.key(rel) for rel in (*optional_subtitles(), *edf41online.SOURCES)}
     faults += [f'素材包清单里没有当前安装器必需的 {rel}，请重新导出素材包'
                for rel in wanted() if edf41src.key(rel) not in optional and edf41src.key(rel) not in pack.files]
     return faults
+
+
+def without_online(out: str) -> list[str]:
+    """The online missions' files the pack at `out` does not list: a new export must have them all (--check)."""
+    try:
+        pack = edf41src.pack(out)
+    except ValueError:
+        return []   # check says why
+    return [f'素材包清单里没有联机任务用的 {rel}，请重新导出素材包' for rel in edf41online.SOURCES
+            if edf41src.key(rel) not in pack.files]
 
 
 def _sha_file(path: str) -> str:
@@ -113,6 +125,8 @@ def export(root41: str, out: str, say=print) -> dict:  # noqa: ANN001 - say(str)
     os.makedirs(out, exist_ok=True)
     archives = edf41_maps.Archives(root41)
     menu = edf41_menu_bg.Source(root41)
+    online = edf41online.Source(root41)
+    unpacked = {**{rel: menu for rel in edf41_menu_bg.SOURCES}, **{rel: online for rel in edf41online.SOURCES}}
     files: dict[str, dict] = {}
     reused = 0
     for rel in wanted():
@@ -121,8 +135,8 @@ def export(root41: str, out: str, say=print) -> dict:  # noqa: ANN001 - say(str)
         if rel.startswith('MAP/'):
             name = rel.split('/', 1)[1]
             source = archives.fingerprint(name)
-        elif rel in edf41_menu_bg.SOURCES:
-            source = menu.fingerprint(rel)
+        elif rel in unpacked:
+            source = unpacked[rel].fingerprint(rel)
         else:
             src = os.path.join(root41, *rel.split('/'))
             if not os.path.isfile(src):
@@ -138,8 +152,8 @@ def export(root41: str, out: str, say=print) -> dict:  # noqa: ANN001 - say(str)
             reused += 1
             continue
         say(f'  导出 {rel}')
-        if rel.startswith('MAP/') or rel in edf41_menu_bg.SOURCES:
-            data = archives.read(name) if rel.startswith('MAP/') else menu.read(rel)
+        if rel.startswith('MAP/') or rel in unpacked:
+            data = archives.read(name) if rel.startswith('MAP/') else unpacked[rel].read(rel)
             _write(dst, data)
             files[rel] = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'source': source}
             del data
@@ -175,7 +189,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument('--full', action='store_true', help='with --check: every SHA-256 too')
     args = ap.parse_args(argv)
     if args.check:
-        faults = check(args.out, full=args.full)
+        faults = check(args.out, full=args.full) + without_online(args.out)
         for why in faults:
             print(why)
         print(f'{len(faults)} 个问题' if faults else '素材包完整' + ('（含 SHA-256）' if args.full else '（大小）'))

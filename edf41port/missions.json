@@ -1,5 +1,5 @@
 {
- "source": "scripts: EDF5 MISSION/EDF4.1 (RMPA in EDF6 format); text, pictures: EDF4.1 MISSION/MISSION*. SC: 4.1 简中汉化补丁 (EDF4.1 Simplified Chinese community patch) mods/mission/MISSIONTEXT.SGO (sha256 f671215f25a68a45); CN its OpenCC s2tw (pylib/edf41zh.py); KR English.",
+ "source": "scripts: EDF5 MISSION/EDF4.1 (RMPA in EDF6 format); text, pictures: EDF4.1 MISSION/MISSION*. SC: 4.1 简中汉化补丁 (EDF4.1 Simplified Chinese community patch) mods/mission/MISSIONTEXT.SGO (sha256 f671215f25a68a45); CN its OpenCC s2tw (pylib/edf41zh.py); KR English. Online missions: made at install (pylib/edf41online.py); names mods/mission/ONLINEMISSIONTEXT.SGO (sha256 574a9504e231ad5c).",
  "missions": [
   {
    "id": "M190",
@@ -593,6 +593,31 @@
    }
   },
   {
+   "id": "M410",
+   "online": true,
+   "map": "sk_StepMountain01",
+   "weather": "Fine",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "山頂的飛船",
+    "EN": "Summit Ship",
+    "JA": "頂の飛船",
+    "KR": "Summit Ship",
+    "SC": "山顶的飞船"
+   },
+   "brief": {
+    "CN": "山頂上空發現敵方運輸船，已投下護盾裝置。趕在敵軍站穩之前，把運輸船打下來。",
+    "SC": "山顶上空发现敌方运输船，已投下护盾装置。赶在敌军站稳之前，把运输船打下来。"
+   },
+   "sha": {
+    "MISSION.BVM": "30f4bc1a60fd80863a6f4349731e0880e8a90fc08772e0d0edd3e513ebd9081b",
+    "MISSION.RMPA": "6f05e1306e0685cdd9f6ee5e38419511efaec8b9972edc5d1e6a5284834e3f1c"
+   }
+  },
+  {
    "id": "M130",
    "files": [
     "MISSION.BVM",
@@ -718,6 +743,31 @@
    }
   },
   {
+   "id": "M407",
+   "online": true,
+   "map": "sk_sangaku02",
+   "weather": "Fine",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "染紅的山",
+    "EN": "Bloody Mountain",
+    "JA": "赤く染まる山",
+    "KR": "Bloody Mountain",
+    "SC": "染红的山"
+   },
+   "brief": {
+    "CN": "山裡有多處互相連通的巢穴入口，攻打一處，敵人就從另一處湧出。儘快把所有入口全部摧毀。",
+    "SC": "山里有多处互相连通的巢穴入口，攻打一处，敌人就从另一处涌出。尽快把所有入口全部摧毁。"
+   },
+   "sha": {
+    "MISSION.BVM": "5429df4416cce418135f0bdf63fd98e7dba22ad9df6585b38ad58d151207a034",
+    "MISSION.RMPA": "177300bc82cbd1e09de6d21153b7ef9a260cb7640507a66e2da498389870cdaf"
+   }
+  },
+  {
    "id": "M119",
    "files": [
     "MISSION.BVM",
@@ -790,6 +840,31 @@
    "sha": {
     "MISSION.BVM": "e01d7be1975b0eb9c2384a1d5710127e7b8abc1d5a8fc512ba3425976a82af6f",
     "MISSION.RMPA": "f1c1b6665cbcf661471a14b4800d46048c9e854c72bf0657fe80c21097b7b1b3"
+   }
+  },
+  {
+   "id": "M504",
+   "online": true,
+   "map": "nw_UnderGround01",
+   "weather": "fine",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "黑暗囚徒",
+    "EN": "Dark Prisoner",
+    "JA": "闇の捕縛者",
+    "KR": "Dark Prisoner",
+    "SC": "黑暗囚徒"
+   },
+   "brief": {
+    "CN": "數支小隊在地下同一片區域失去聯絡，救援隊也沒有回來。那裡有敵人佈下的陷阱，小心推進。",
+    "SC": "数支小队在地下同一片区域失去联络，救援队也没有回来。那里有敌人布下的陷阱，小心推进。"
+   },
+   "sha": {
+    "MISSION.BVM": "732afcc64f8bc1bd9d45227511b7178d1d339c42eae0971fb158b21f46c36cec",
+    "MISSION.RMPA": "3ea93683155e7520280cbc3502bad99603e9bafbc2648ab5a3a00b5f98f79645"
    }
   },
   {
@@ -1215,6 +1290,31 @@
    "sha": {
     "MISSION.BVM": "d6edfdcffeebe93486b3f119b8bd354f017a64c82d680117ae6858979ab90545",
     "MISSION.RMPA": "562837cbc63718ac5e9b5b9a74a4d25aa0e2f56525e7919470b9e03ad382ef02"
+   }
+  },
+  {
+   "id": "M512",
+   "online": true,
+   "map": "nw_KousouBld01",
+   "weather": "sunset",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "艦隊襲擊",
+    "EN": "Fleet Attack",
+    "JA": "船団奇襲作戦",
+    "KR": "Fleet Attack",
+    "SC": "舰队袭击"
+   },
+   "brief": {
+    "CN": "敵方運輸船已抵達，由裝備火砲的赫克託護衛。從防守最薄弱的公路一側接近，突襲船團。",
+    "SC": "敌方运输船已抵达，由装备火炮的赫克托护卫。从防守最薄弱的公路一侧接近，突袭船团。"
+   },
+   "sha": {
+    "MISSION.BVM": "80a79cb947ce483a8f02c00a28870a73a1123ddd5e5de9f3960f252bcda2e60f",
+    "MISSION.RMPA": "08fe610086465d9a92e517a42c2f3af6c6be5c61c11a91bba8f7b82842c51d49"
    }
   },
   {
@@ -1718,6 +1818,31 @@
    }
   },
   {
+   "id": "M302",
+   "online": true,
+   "map": "sk_Sangaku02",
+   "weather": "evening",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "山上的巨人",
+    "EN": "Mountain Giants",
+    "JA": "魔山の巨人",
+    "KR": "Mountain Giants",
+    "SC": "山上的巨人"
+   },
+   "brief": {
+    "CN": "清剿山中的巨大生物，巢穴入口不止一處。被擊落的運輸直升機在附近投下了四人操縱的步行要塞普羅透斯，找到它就能使用。",
+    "SC": "清剿山中的巨大生物，巢穴入口不止一处。被击落的运输直升机在附近投下了四人操纵的步行要塞普罗透斯，找到它就能使用。"
+   },
+   "sha": {
+    "MISSION.BVM": "6a55d8a492523895fc15e2321b07c03ebd4bff88de540c2c7e3fbd34e1b9b06d",
+    "MISSION.RMPA": "1b0f8f269024d8cc21bfab64392bd959eaa4928d18914f477392c19f5010609f"
+   }
+  },
+  {
    "id": "M414",
    "files": [
     "MISSION.BVM",
@@ -2143,6 +2268,31 @@
    }
   },
   {
+   "id": "M310",
+   "online": true,
+   "map": "sk_Valley01",
+   "weather": "cloudy2",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "動盪山谷",
+    "EN": "Troubled Valley",
+    "JA": "糸編みの谷",
+    "KR": "Troubled Valley",
+    "SC": "动荡山谷"
+   },
+   "brief": {
+    "CN": "山谷上空的運輸船正在投放蛛網兵。船體似乎有新型裝甲，此前幾支部隊都沒能打穿。",
+    "SC": "山谷上空的运输船正在投放蛛网兵。船体似乎有新型装甲，此前几支部队都没能打穿。"
+   },
+   "sha": {
+    "MISSION.BVM": "78020adf1662bf26e3f1106a9c2b85af2c1df15e14d3fd5655229764c841cde6",
+    "MISSION.RMPA": "b1cc419a395b9fa11127272ed856be7122a308ccc8fb1bbd42848bb34e9cb9dd"
+   }
+  },
+  {
    "id": "M411",
    "files": [
     "MISSION.BVM",
@@ -2165,6 +2315,31 @@
    "sha": {
     "MISSION.BVM": "ec7d8379428c9808e91176ed44be79c1b678c49da2ed67414a7a75f8157e39eb",
     "MISSION.RMPA": "5390586cb925b48db79febda65778374b593c9fc8e67238bf4c3f3605ed683ab"
+   }
+  },
+  {
+   "id": "M204",
+   "online": true,
+   "map": "nw_KousouBld01",
+   "weather": "cloudy",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "怪物軍團",
+    "EN": "Legion of Monsters",
+    "JA": "巨獣の群れ",
+    "KR": "Legion of Monsters",
+    "SC": "怪物军团"
+   },
+   "brief": {
+    "CN": "大群巨大生物正在逼近，其中有數只體長超過五十米的巨獸，可能還有女王。全力迎擊。",
+    "SC": "大群巨大生物正在逼近，其中有数只体长超过五十米的巨兽，可能还有女王。全力迎击。"
+   },
+   "sha": {
+    "MISSION.BVM": "2d22c302d0d317a8e851cca7d1d869aa4730d815d6b7c0c61b8226055d96b1a8",
+    "MISSION.RMPA": "b0af41097d9ff8c7fe88787175d6cb3a1fd41452e513eafcfef251c9edf84d16"
    }
   },
   {
@@ -2215,6 +2390,56 @@
    "sha": {
     "MISSION.BVM": "f9809a687dd74b5080e127567ff8505ebd8be4dfe81006ddc0f4b3088bf395d4",
     "MISSION.RMPA": "dc4d2a2cba5abc5620a4a91e43440b409c4f12b2b6fc04ef0926762dd32e5f1e"
+   }
+  },
+  {
+   "id": "M208",
+   "online": true,
+   "map": "nw_Hillycity_light",
+   "weather": "cloudy",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "魔軍",
+    "EN": "Demon Army",
+    "JA": "魔軍",
+    "KR": "Demon Army",
+    "SC": "魔军"
+   },
+   "brief": {
+    "CN": "敵方飛船和大量巨大生物同時攻入住宅區。這是一次全面進攻，把它們打回去。",
+    "SC": "敌方飞船和大量巨大生物同时攻入住宅区。这是一次全面进攻，把它们打回去。"
+   },
+   "sha": {
+    "MISSION.BVM": "198dc152b9e59defc578a2b20813220d7fc45d542d5568bbea1079e114166835",
+    "MISSION.RMPA": "10b708e6e8405a12b1678bdb023abdb7f7c50aff5757e9f373d62612712cc5c5"
+   }
+  },
+  {
+   "id": "M209",
+   "online": true,
+   "map": "nw_Kasenjiki01",
+   "weather": "sunset",
+   "files": [
+    "MISSION.BVM",
+    "MISSION.RMPA"
+   ],
+   "title": {
+    "CN": "被包圍了！",
+    "EN": "Surrounded!",
+    "JA": "絶対包囲",
+    "KR": "Surrounded!",
+    "SC": "被包围了！"
+   },
+   "brief": {
+    "CN": "部隊損失慘重，殘存各隊被敵軍分割包圍。援軍無望，堅持戰鬥到最後。",
+    "SC": "部队损失惨重，残存各队被敌军分割包围。援军无望，坚持战斗到最后。"
+   },
+   "sha": {
+    "MISSION.BVM": "21dd2f1a62f1bcf945731369e0bf82a824ac4c3ff76200f6ffec871779a62d7a",
+    "MISSION.RMPA": "2e62081423192a2b5d14469ed672adca4d938f239e0c005978731ebadef70261"
    }
   },
   {

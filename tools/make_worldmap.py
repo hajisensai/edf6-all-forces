@@ -81,6 +81,9 @@ def edf41() -> list[dict]:
             listed = json.load(f)['missions']
         missions = []
         for m in listed:
+            if m.get('online'):   # its script is made at install (pylib/edf41online.py)
+                missions.append({'key': f'{folder}/{m["id"]}', 'map': m['map'].lower()})
+                continue
             with open(os.path.join(base, 'missions', m['id'], 'MISSION.BVM'), 'rb') as f:
                 missions.append({'key': f'{folder}/{m["id"]}', 'map': bvm_map(f.read())})
         out.append({'pack': pack, 'missions': missions})

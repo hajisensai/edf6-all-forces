@@ -2825,6 +2825,12 @@
     "tests/edf41_object_camera_contract_test.py"
    ]
   },
+  "edf41_online": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "edf41_sound_bank": {
    "labels": [
     "plugin-core",

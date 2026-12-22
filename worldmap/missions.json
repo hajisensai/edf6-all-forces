@@ -1507,6 +1507,10 @@
      "map": "nw_kousoubld01"
     },
     {
+     "key": "EDF41/M410",
+     "map": "sk_stepmountain01"
+    },
+    {
      "key": "EDF41/M130",
      "map": "sk_sangaku02"
     },
@@ -1527,6 +1531,10 @@
      "map": "nw_kasenjiki01"
     },
     {
+     "key": "EDF41/M407",
+     "map": "sk_sangaku02"
+    },
+    {
      "key": "EDF41/M119",
      "map": "sk_heigen02"
     },
@@ -1537,6 +1545,10 @@
     {
      "key": "EDF41/M147",
      "map": "ig_cave01"
+    },
+    {
+     "key": "EDF41/M504",
+     "map": "nw_underground01"
     },
     {
      "key": "EDF41/M127",
@@ -1605,6 +1617,10 @@
     {
      "key": "EDF41/M135",
      "map": "sk_sangaku02"
+    },
+    {
+     "key": "EDF41/M512",
+     "map": "nw_kousoubld01"
     },
     {
      "key": "EDF41/M516",
@@ -1687,6 +1703,10 @@
      "map": "nw_kousoubld01"
     },
     {
+     "key": "EDF41/M302",
+     "map": "sk_sangaku02"
+    },
+    {
      "key": "EDF41/M414",
      "map": "nw_kasenjiki01"
     },
@@ -1755,8 +1775,16 @@
      "map": "ig_wrecktown01"
     },
     {
+     "key": "EDF41/M310",
+     "map": "sk_valley01"
+    },
+    {
      "key": "EDF41/M411",
      "map": "sk_kaigan01"
+    },
+    {
+     "key": "EDF41/M204",
+     "map": "nw_kousoubld01"
     },
     {
      "key": "EDF41/M152",
@@ -1765,6 +1793,14 @@
     {
      "key": "EDF41/M207",
      "map": "ig_wrecktown01"
+    },
+    {
+     "key": "EDF41/M208",
+     "map": "nw_hillycity_light"
+    },
+    {
+     "key": "EDF41/M209",
+     "map": "nw_kasenjiki01"
     },
     {
      "key": "EDF41/M018",

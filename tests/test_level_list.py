@@ -14,7 +14,7 @@ class LevelListTest(unittest.TestCase):
     def test_committed_catalog_matches_pack_sources(self):
         catalog = json.loads((ROOT / 'testhub/src/missions.json').read_text(encoding='utf-8'))
         self.assertEqual(levels.edf41_rows(), [m for m in catalog if m.get('pack_n')])
-        self.assertEqual(len(levels.edf41_rows()), 138)
+        self.assertEqual(len(levels.edf41_rows()), 147)
 
     def test_build_preserves_existing_numbers_and_adds_packs(self):
         six = [{'key': 'EDF6/M001', 'n': 1}]

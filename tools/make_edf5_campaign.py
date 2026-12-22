@@ -70,6 +70,7 @@ import cpk  # noqa: E402
 import dsgo  # noqa: E402
 from i18n import is_zh, tr  # noqa: E402
 import edf41kills  # noqa: E402
+import edf41online  # noqa: E402
 import make_zw_classes  # noqa: E402
 import mdb  # noqa: E402
 import modfiles  # noqa: E402
@@ -610,7 +611,9 @@ def plan41(root: str, maps: set[str], root41: str | None,
     EDF4.1 (None), none. `skip41` names what the install will NOT write after all (edf41_objects.unavailable /
     edf41_maps.unavailable, a map whose conversion failed): object rels like 'OBJECT/VEHICLE301_TANK_AI.SGO', map
     names like 'NW_KOUSOUBLD01' (a dict gives the reason of each). A mission naming any of them, in MISSION.BVM or
-    BEFORE.BVM, is a placeholder, and says why."""
+    BEFORE.BVM, is a placeholder, and says why. The nine missions 4.1 lists only online ('online' in missions.json)
+    have nothing committed but their hashes: their scripts, briefing and picture are made from the 4.1 at `root41`
+    here (pylib/edf41online.py: the row's 'scripts', 'thumb_file')."""
     import edf41_maps
     import edf41_objects
     if not root41:
@@ -627,16 +630,22 @@ def plan41(root: str, maps: set[str], root41: str | None,
         missions = text41['missions']
         # a mission its converter refused (a 4.1 script native EDF6's script runtime has no entry for: pylib/bvm41.py)
         skipped += [(p41.pack.group, r['id'], f'脚本没法转换：{r["why"]}') for r in text41.get('refused', [])]
+        online, unmade = edf41online.load(root41, missions)
         for i, m in enumerate(missions):
-            bvm = edf41_script(m['id'], 'MISSION.BVM', p41.data)
-            gone = missing_assets(names, maps41, bvm)
-            if 'BEFORE.BVM' in m['files']:   # loads maps and objects too; not every mission has one
-                gone += missing_assets(names, maps41, edf41_script(m['id'], 'BEFORE.BVM', p41.data))
+            made = online.get(m['id'])
+            scripts = made.files if made else {} if m['id'] in unmade else \
+                {n: edf41_script(m['id'], n, p41.data) for n in m['files']}
+            gone = [ref for n in ('MISSION.BVM', 'BEFORE.BVM') if n in scripts   # not every mission has a BEFORE
+                    for ref in missing_assets(names, maps41, scripts[n])]
             row = {'group': p41.pack.group, 'path': m['id'], 'key': f'{p41.folder}/{m["id"]}', 'bgm': p41.pack.bgm,
-                   'ui': UI_EDF41, 'flags': FLAGS, 'progress': round(i / len(missions), 4), 'map': first_map(bvm),
-                   'title': m['title'], 'brief': m['brief'], 'files': m['files'], 'sha': m.get('sha', {})}
-            if gone:
-                reason = '缺少 ' + ', '.join(sorted({_gone41(ref, why) for ref in gone}))
+                   'ui': UI_EDF41, 'flags': FLAGS, 'progress': round(i / len(missions), 4),
+                   'map': f'{m["map"].upper()}.MAC' if m.get('online') else first_map(scripts['MISSION.BVM']),
+                   'title': m['title'], 'brief': {**m['brief'], **(made.brief if made else {})}, 'files': m['files'],
+                   'sha': m.get('sha', {}), 'scripts': scripts}
+            if made:
+                row['thumb_file'] = made.thumb
+            if gone or m['id'] in unmade:
+                reason = unmade.get(m['id']) or '缺少 ' + ', '.join(sorted({_gone41(ref, why) for ref in gone}))
                 skipped.append((p41.pack.group, m['id'], reason))
                 row = placeholder(row, reason)
             rows.append(row)
@@ -698,13 +707,14 @@ def own_thumbs() -> dict[str, mdb.RabFile]:
 def pick_thumbs(rows: list[dict], own: dict[str, mdb.RabFile], stock: dict[str, mdb.RabFile],
                 by_map: dict[str, str]) -> list[mdb.RabFile]:
     """A thumbnail per row, named by its key (EDF.dll 0xE0D80): a row with a stock 'thumb' (the range) shows that one;
-    a mission its own (`own`: EDF5's THUMBS, EDF4.1's EDF41_THUMBS, 440x220 DXT1 like EDF6's), else a stock mission's
+    a mission its own ('thumb_file', made at install, else `own`: EDF5's THUMBS, EDF4.1's EDF41_THUMBS, 440x220 DXT1 like EDF6's), else a stock mission's
     on its map, else M046's. `own` by '<group>:<NAME>' (own_thumbs), `stock` by upper-case name, `by_map` map file ->
     stock key (stock_maps)."""
     fallback = stock.get(thumb_name('EDF6/M046').upper()) or next(iter(stock.values()))
     out = []
     for r in rows:
-        mine = None if r.get('thumb') else own.get(f"{r.get('group')}:{thumb_name(r.get('path', '')).upper()}")
+        mine = r.get('thumb_file') or (None if r.get('thumb') else
+                                       own.get(f"{r.get('group')}:{thumb_name(r.get('path', '')).upper()}"))
         src = mine or stock.get(thumb_name(r.get('thumb') or by_map.get(r['map'] or '', '')).upper(), fallback)
         out.append(mdb.RabFile(thumb_name(r['key']), src.folder, src.flag, src.stored, src.unk))
     return out
@@ -905,7 +915,7 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     for p41 in with41:
         for r in by_pack[p41.pack.group]:
             for name in r['files'] if available(r) else ():   # a placeholder's mission is not installed
-                out[f'MISSION/{p41.folder}/{r["path"]}/{name}'] = edf41_script(r['path'], name, p41.data)
+                out[f'MISSION/{p41.folder}/{r["path"]}/{name}'] = r['scripts'][name]
     if fleet:
         out.update(fleet)
     elif test_range:

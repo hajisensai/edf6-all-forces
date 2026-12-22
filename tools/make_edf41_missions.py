@@ -18,13 +18,16 @@ Per mission, in 4.1's story order (MISSION/MISSIONLIST.SGO):
                  EN title, EN brief, ...]): JA, EN its own; SC the Simplified Chinese community patch's (--zh: its
                  mods folder, default <EDF4.1>/mods; pylib/edf41zh.py, rows checked against 4.1's), CN that in
                  Traditional (OpenCC; EN's without it); KR EN's (4.1 has no Korean). 'source' names the patch file.
+                 The nine missions 4.1 lists only online ('online': true, pylib/edf41online.py) stand at their online
+                 place with their names, map, weather, the converted files' SHA-256 and a short Chinese briefing of
+                 ours only: the repository is public, so their scripts, texts and pictures are read from the player's
+                 own 4.1 (or asset pack) when installing.
   thumbnails.rab: 4.1's picture of the mission (MISSIONIMAGE.RAB, 660x330 RGBA) at EDF6's 440x220 DXT1, as <id>.dds
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import sys
@@ -33,30 +36,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import bvm41  # noqa: E402
 import edf41dlc  # noqa: E402
+import edf41online  # noqa: E402
 import edf41zh  # noqa: E402
 import gamedir  # noqa: E402
 import mdb  # noqa: E402
 import rmpa_legacy  # noqa: E402
 import sgo  # noqa: E402
+from edf41online import thumbnail  # noqa: E402
 from make_edf41_objects import archives  # noqa: E402
 
 OUT = os.path.join(HERE, '..', 'edf41port')
 LANGS = ('CN', 'EN', 'JA', 'KR', 'SC')
 SCRIPTS = ('MISSION.BVM', 'MISSION.RMPA', 'BEFORE.BVM', 'BEFORE.RMPA')
-THUMB_SIZE = (440, 220)
 
 
 def _read(games: dict, rel: str) -> bytes:
     return games[rel.upper()].read(*rel.rsplit('/', 1))
-
-
-def thumbnail(dds: bytes) -> bytes:
-    """4.1's mission picture as EDF6's: 440x220 DXT1 (MISSIONLIST.OFFLINE.IMAGE.RAB's)."""
-    from PIL import Image
-    img = Image.open(io.BytesIO(dds)).convert('RGB').resize(THUMB_SIZE, Image.LANCZOS)
-    out = io.BytesIO()
-    img.save(out, 'DDS', pixel_format='DXT1')
-    return out.getvalue()
 
 
 def texts_of(text: list, zh: tuple[str, str]) -> tuple[dict[str, str], dict[str, str]]:
@@ -69,6 +64,40 @@ def texts_of(text: list, zh: tuple[str, str]) -> tuple[dict[str, str], dict[str,
     if cn[0] is not None and cn[1] is not None:
         title['CN'], brief['CN'] = cn
     return title, brief
+
+
+# Our own short briefings of the online missions; 4.1's JA / EN ones are read at install (pylib/edf41online.py).
+ONLINE_BRIEF = {
+    'M410': '山顶上空发现敌方运输船，已投下护盾装置。赶在敌军站稳之前，把运输船打下来。',
+    'M407': '山里有多处互相连通的巢穴入口，攻打一处，敌人就从另一处涌出。尽快把所有入口全部摧毁。',
+    'M504': '数支小队在地下同一片区域失去联络，救援队也没有回来。那里有敌人布下的陷阱，小心推进。',
+    'M512': '敌方运输船已抵达，由装备火炮的赫克托护卫。从防守最薄弱的公路一侧接近，突袭船团。',
+    'M302': '清剿山中的巨大生物，巢穴入口不止一处。被击落的运输直升机在附近投下了四人操纵的步行要塞普罗透斯，找到它就能使用。',
+    'M310': '山谷上空的运输船正在投放蛛网兵。船体似乎有新型装甲，此前几支部队都没能打穿。',
+    'M204': '大群巨大生物正在逼近，其中有数只体长超过五十米的巨兽，可能还有女王。全力迎击。',
+    'M208': '敌方飞船和大量巨大生物同时攻入住宅区。这是一次全面进攻，把它们打回去。',
+    'M209': '部队损失惨重，残存各队被敌军分割包围。援军无望，坚持战斗到最后。',
+}
+
+
+def online_missions(edf41: str, zh: str, story: set[str]) -> tuple[list[str], dict[str, dict], str]:
+    """(4.1's online order, {id: missions.json entry} of the missions only it lists, the Chinese texts' note)."""
+    source = edf41online.Source(edf41)
+    rows = edf41online.rows(source)
+    if tuple(m for m in rows if m not in story) != edf41online.IDS:
+        raise SystemExit(f'4.1 lists other online-only missions than {edf41online.IDS}')
+    chinese, note = edf41zh.mission_texts(zh, list(rows.values()), file='ONLINEMISSIONTEXT.SGO')
+    out = {}
+    for (mid, text), zh_text in zip(rows.items(), chinese):
+        if mid in story:
+            continue
+        files = edf41online.convert(source, mid)
+        title, brief = texts_of(text, (zh_text[0], ONLINE_BRIEF[mid]))
+        at, weather = edf41online.first_map(files['MISSION.BVM'])
+        out[mid] = {'id': mid, 'online': True, 'map': at, 'weather': weather, 'files': list(edf41online.SCRIPTS),
+                    'title': title, 'brief': {k: brief[k] for k in ('CN', 'SC')},
+                    'sha': {n: hashlib.sha256(files[n]).hexdigest() for n in edf41online.SCRIPTS}}
+    return list(rows), out, note
 
 
 def source_zh(note: str) -> str:
@@ -109,8 +138,12 @@ def build(edf5: str, edf41: str, zh: str) -> tuple[dict, dict[str, bytes], bytes
         thumbs.append(mdb.RabFile(f'{mid}.dds', 0, 0, mdb.cmpl_compress(thumbnail(pictures[f'{mid}.DDS'.upper()].data))))
     rab = mdb.rab_read(_read(g41, 'MISSION/MISSIONIMAGE.RAB'))
     rab.files = thumbs
+    order, online, online_note = online_missions(edf41, zh, {m['id'] for m in missions})
+    missions = sorted(missions + list(online.values()), key=lambda m: order.index(m['id']))   # the story's order kept
+    if [m['id'] for m in missions if 'online' not in m] != [mid for _path, mid in rows]:
+        raise SystemExit("4.1's online list has the story in another order")
     data = {'source': 'scripts: EDF5 MISSION/EDF4.1 (RMPA in EDF6 format); text, pictures: EDF4.1 MISSION/MISSION*. '
-                      + source_zh(note),
+                      + source_zh(note) + f' Online missions: made at install (pylib/edf41online.py); names {online_note}.',
             'missions': missions}
     return data, files, mdb.rab_write(rab)
 
