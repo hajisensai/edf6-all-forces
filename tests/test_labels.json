@@ -5669,6 +5669,13 @@
     "tests/ifc_model_native_audit.py"
    ]
   },
+  "ime_window": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "infantry_scope_pip": {
    "labels": [
     "plugin-air",
@@ -9109,6 +9116,14 @@
     "plugin-native",
     "plugin-net",
     "plugin-support"
+   ],
+   "scripts": []
+  },
+  "room_native": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },
