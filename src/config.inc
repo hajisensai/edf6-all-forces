@@ -685,8 +685,8 @@
     bool roomPreSync=true;          // ...and the room pre-sync with it (room_sync.h: generate what the host lists; 0: none)
     int roomLoadoutKey=0x71;        // ...its key (F2; a Windows virtual-key code, 0: none)
     int roomLoadoutButton=192;      // ...and pad combination (XInput button bits, all held: 0xC0 L3 + R3; 0 none)
-    bool autoSortiePrep=true;       // the offline HQ and the online room open 出击准备 (整备) once per screen object (room_ui.cpp AutoOpenArmory;
-                                    // needs RoomLoadout; 0: the stock menu, 出击准备 from its button / the toggle)
+    bool autoSortiePrep=true;       // the offline HQ and the online room are drawn as 整备 from their first frame (room_ui.cpp HomeOn / KeepArmory;
+                                    // needs RoomLoadout; 0: the stock menu, 整备 from its button / the toggle)
     bool auraVehicles=true;         // aura.cpp: the command / repair / ammo trucks' auras (docs/feature-aura-vehicles.md)
     float auraRadius=60.0f;         // ...an aura's radius (m)
     float auraCommandAttack=0.3f;   // ...the command truck: the attack bonus (0.3 = +30%)

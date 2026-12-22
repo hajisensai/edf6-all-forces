@@ -32,7 +32,8 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
   - 画面失去输入（`GetInput 0x8DAD00` 用真实 ctx 返回空：游戏弹窗、子画面、过场）——此时各页 `Commit` 后关闭；M
   - 画面对象换了或其析构函数跑了（`RoomGoneHook` / `HqGoneHook` 调 `armoryui::ScreenGone`，Draw 侧立刻不再画在它上面，并释放 GPU 资源）；H（析构钩子本身见 `docs/room-ui-re.md`）
   - 任务开始（`ResetRoomUi` → 下一帧 `ForgetMenu` → `armoryui::Forget`，不提交）；`Enabled` / `RoomLoadout` 运行中改成 0（`Off`）。H（代码路径）
-- 进本部 / 建房 / 进房自动打开出击准备（`AutoSortiePrep`，2026-11-29 取代 HQ 自动打开选关 `HqAutoMissionSelect`：「默认打开房间应该是在出击准备这里，而不是地图」）：每个画面对象一次（`room_ui.cpp AutoOpenArmory`，析构清标记），只在画面可操作、整备 / 对战页没开、没有键按着时；整备被别的路径先打开也算开过，玩家关掉后停在原版菜单不再自动开。世界地图只从整备的「出击」打开。H（代码路径，`tests/room_ui_wiring_guard.py`）；实机 L
+- 整备是本部和房间自己的画面（`AutoSortiePrep=1`，2026-12-22 取代「每个画面对象自动打开一次」）：玩家反馈「这个页面还是会出现。」，原因是旧做法只开一次，地图按普通返回、关掉整备之后就露出原版本部。现在 `room_ui.cpp KeepArmory` 从画面第一帧起保持打开，原版布局不画（`armory.cpp` 的 Draw 链）也收不到输入；首层返回开系统菜单，由插件替玩家按下原版按钮；弹窗和子画面盖上来时整备在下面等。H（代码路径，`tests/room_ui_wiring_guard.py`）；实机 L
+- 原版整备页（`lyt_HUiHQSoldierSelect.sgo`）的创建处只有三类：本部布局 `LYT_HUIHQMAIN` 的 `ButtonGotoSelectArmy` 与分屏的 `ButtonGotoSelectArmy2P_1/_2`；`HUiRoom::OnRequest_Equipment` `0x8FC020`（注册处 lea `0x8F2F9B`）；`HUiLobby::OnRequest_Equip` `0x8EC020`（lea `0x8E3C9A`）。`lyt_HUiHQWeaponSelect.sgo` 只从兵种页里面进。本部的按钮不画不响应，房间和大厅的两处 lea 改指整备。任务失败、重试、暂停的布局里没有整备入口。H（静态）
 
 ## 4. 整备方案：写玩家装备与支援配置
 

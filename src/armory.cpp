@@ -249,7 +249,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
         wheelRemainder=0;moveStick={};alternateStick={};in.ntyped=0;
         return in;
     }
-    // AutoOpenArmory can run while the window is in the background. Bind when it first has focus.
+    // KeepArmory (room_ui.cpp) can run while the window is in the background. Bind when it first has focus.
     if(!subclassed)Subclass();
     wheelRemainder+=delta;
     in.wheel=wheelRemainder/WHEEL_DELTA;

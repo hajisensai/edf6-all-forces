@@ -406,7 +406,7 @@ private:
         ui::Say(b,EDF_TR(L"阵营关系"),geo::kMx,geo::kRelationY+10.f,ui::kLabel,skin::kTextDim);
         for(int r=0;r<pm::kFactionCount;++r){
             const skin::Rect head=geo::Relation(0,r),row=geo::Relation(r,0);
-            ui::Say(b,hudtext::Tr(roompvp::FactionText(r)),ui::MidX(head),head.y0-12.f,ui::kSmall,skin::kTextDim,Align::centre,head.W());
+            ui::Say(b,hudtext::Tr(roompvp::FactionText(r)),ui::MidX(head),head.y0-12.f,14.f,skin::kTextDim,Align::centre,head.W()-4.f);
             ui::Say(b,hudtext::Tr(roompvp::FactionText(r)),geo::kMx,ui::MidY(row),ui::kSmall,skin::kTextDim,Align::left,104.f);
             for(int c=0;c<pm::kFactionCount;++c){
                 const skin::Rect q=geo::Relation(r,c);

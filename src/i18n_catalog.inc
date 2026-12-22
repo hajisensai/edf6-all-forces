@@ -3,7 +3,7 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 1108
+inline constexpr Entry kPack_en[]={   // en: 1109
     {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
     {0x001848E784C383FEull,L"Online channel error: the member list or the host's identity does not match; online features are off this mission"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -263,6 +263,7 @@ inline constexpr Entry kPack_en[]={   // en: 1108
     {0x3DBFABF32840B41Cull,L"Unknown unit"},   // 未知编队
     {0x3DC4E1C502F9529Aull,L"Ranger (Rifle)"},   // 突击兵（步枪）
     {0x3DFBF43EEB4B81A9ull,L"APC·Empty delivery"},   // 装甲运兵车·空车交付
+    {0x3E08DC1C1A8D5E5Cull,L"Switch Preset"},   // 换方案
     {0x3E7D3ABBB157575Eull,L"Game settings, manual"},   // 游戏设置、操作说明书
     {0x3EC5AFF8D2B4F9FFull,L"Colonist Captain"},   // 青蛙兵（队长）
     {0x3ED5B5E07544061Aull,L"[4] Attack aircraft (forward airfield)"},   // [4] 对地攻击机（前线机场）
@@ -1113,7 +1114,7 @@ inline constexpr Entry kPack_en[]={   // en: 1108
     {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1108
+inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1109
     {0x0004CEA07C81668Aull,L"輕卡車 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"迪洛伊"},   // 迪洛伊
     {0x001848E784C383FEull,L"連線通道異常：成員列表或房主身分對不上，本局連線功能無法使用"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -1373,6 +1374,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1108
     {0x3DBFABF32840B41Cull,L"未知編隊"},   // 未知编队
     {0x3DC4E1C502F9529Aull,L"突擊兵（步槍）"},   // 突击兵（步枪）
     {0x3DFBF43EEB4B81A9ull,L"裝甲運兵車·空車交付"},   // 装甲运兵车·空车交付
+    {0x3E08DC1C1A8D5E5Cull,L"換方案"},   // 换方案
     {0x3E7D3ABBB157575Eull,L"遊戲設定、操作說明書"},   // 游戏设置、操作说明书
     {0x3EC5AFF8D2B4F9FFull,L"青蛙兵（隊長）"},   // 青蛙兵（队长）
     {0x3ED5B5E07544061Aull,L"[4] 對地攻擊機（前線機場）"},   // [4] 对地攻击机（前线机场）
@@ -2223,7 +2225,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1108
     {0xFF8AD709FE861DE1ull,L"未知的機甲請求："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊動作四"},   // 特殊动作四
 };
-inline constexpr Entry kPack_ja[]={   // ja: 1108
+inline constexpr Entry kPack_ja[]={   // ja: 1109
     {0x0004CEA07C81668Aull,L"軽トラック 512（BGP）"},   // 轻卡车 512（BGP）
     {0x0007AE6FC5C323F9ull,L"デロイ"},   // 迪洛伊
     {0x001848E784C383FEull,L"オンラインチャネル異常：メンバー一覧またはホストの識別情報が一致しません。このミッションではオンライン機能を使えません"},   // 联机通道异常：成员列表或房主身份对不上，本局联机功能不可用
@@ -2483,6 +2485,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1108
     {0x3DBFABF32840B41Cull,L"不明な編隊"},   // 未知编队
     {0x3DC4E1C502F9529Aull,L"レンジャー（ライフル）"},   // 突击兵（步枪）
     {0x3DFBF43EEB4B81A9ull,L"装甲兵員輸送車·無人で引き渡し"},   // 装甲运兵车·空车交付
+    {0x3E08DC1C1A8D5E5Cull,L"プリセット切替"},   // 换方案
     {0x3E7D3ABBB157575Eull,L"ゲーム設定、操作説明書"},   // 游戏设置、操作说明书
     {0x3EC5AFF8D2B4F9FFull,L"コロニスト（隊長）"},   // 青蛙兵（队长）
     {0x3ED5B5E07544061Aull,L"[4] 対地攻撃機（前線飛行場）"},   // [4] 对地攻击机（前线机场）
@@ -3333,4 +3336,4 @@ inline constexpr Entry kPack_ja[]={   // ja: 1108
     {0xFF8AD709FE861DE1ull,L"不明なメカ要請："},   // 未知的机甲请求：
     {0xFFF0C6F32D8A9C63ull,L"特殊アクション4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1108},{kPack_zh_TW,1108},{kPack_ja,1108}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1109},{kPack_zh_TW,1109},{kPack_ja,1109}};

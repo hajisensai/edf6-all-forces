@@ -168,7 +168,7 @@ inline float RoomBeside(const Text& t,const Edge& other) noexcept {
 // (what sits on the bars: the chips, the sortie button) and every text of it.
 struct ChromeKey {
     wchar_t pad[2][8]{};
-    wchar_t kbd[2][12]{};
+    wchar_t kbd[2][16]{};
     wchar_t label[kTextMost]{};
     bool right=false, bold=false;
     std::uint32_t ink=0;
@@ -382,6 +382,17 @@ inline skin::Rect MenuLine(int n,int i) noexcept {
 }
 inline skin::Rect PopupBox() noexcept { return MenuBox(kActCount); }
 inline skin::Rect PopupLine(int i) noexcept { return MenuLine(kActCount,i); }
+// The presets, one under the other, joined to the left side of the preset popup: the one in force is changed here.
+inline constexpr float kBookW=320.f;
+inline skin::Rect BookBox() noexcept {
+    const skin::Rect b=PopupBox();
+    return skin::Rect{b.x0-kBookW,b.y0,b.x0,b.y1};
+}
+inline skin::Rect BookLine(int i) noexcept {
+    const skin::Rect b=BookBox(),r=PopupLine(i);
+    return skin::Rect{b.x0+kMenuPad,r.y0,b.x1,r.y1};
+}
+static_assert(kPresetMost<=kActCount,"every preset has a line");
 inline constexpr int kAskRows=3;
 inline skin::Rect AskButton(bool yes) noexcept {
     const skin::Rect r=MenuLine(kAskRows,kAskRows-1);
@@ -468,7 +479,18 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
         }
         return;
     }
-    // actions
+    // actions; the presets beside them: a click, <- / -> or a number switches, the menu stays for the preset now in force
+    if(in.pointer && Pressed(s,in,kMouseLeft) && BookBox().Contains(in.x,in.y)){
+        for(int i=0;i<ps.count;++i)if(BookLine(i).Contains(in.x,in.y) && i!=ps.current){fx->op=Op::switchTo;fx->index=i;}
+        return;
+    }
+    const auto once=[&](int k) noexcept { return in.held[k] && !s.prev[k]; };   // no repeat: each one rewrites the loadout
+    for(int i=0;i<ps.count;++i)if(once(kDigit1+i) && i!=ps.current){fx->op=Op::switchTo;fx->index=i;return;}
+    if(const int d=(once(kRight) ? 1 : 0)-(once(kLeft) ? 1 : 0);d && ps.count>0 && !(ps.count==1 && ps.current==0)){
+        fx->op=Op::switchTo;
+        fx->index=ps.current<0 ? (d>0 ? 0 : ps.count-1) : Wrap(ps.current+d,ps.count);
+        return;
+    }
     const int pick=MenuStep(s,in,kActCount);
     if(pick==-2 || Pressed(s,in,kPresetMenu)){s.popup=Popup::none;return;}
     const bool have=s.popupTarget>=0 && s.popupTarget<ps.count;

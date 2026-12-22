@@ -24,7 +24,7 @@ bool InstallSlotDraw(int (*page)() noexcept) noexcept;
 // the 支援编成 / 载具 pages edit the copy and save their own lines, src/support_edit_logic.h). `read` reloads them after a
 // preset switch; `previewOn`: the 3D preview's hooks are in (room_preview.h InstallPreviewHooks). The keys held now
 // count as already down (the key that opened it does nothing inside). `tab` >= 0: opened at that page (armory.cpp
-// kPages: 0 武器, 1 支援编成, 2 载具, 3 任务), else at the last one. `waitInput` (asked by the world map's title bar while
+// kPages, armory_tabs.h), else at the last one. `waitInput` (asked by the world map's title bar while
 // its select is still closing over the screen: armory_logic.h Arrival): drawn at once, interactive from the first frame
 // the screen has its input.
 // `overMap`: that select is still drawn over the screen (PaintOverSelect), else the screen itself is still coming up.
@@ -38,7 +38,7 @@ bool Home() noexcept;
 bool IsOpen() noexcept;
 // One frame. `hasInput`: the screen would read input this frame (nothing of the game's over it); `toggleDown`: the
 // open / close key or pad combination is held (room_ui's KeysDown). Closed when the screen lost its input (a game
-// dialog, a sub-screen) or by its own keys. Returns true while the screen's input must be taken away: open, or one of
+// dialog, a sub-screen; not while Home: it waits under it) or by its own keys. Returns true while the screen's input must be taken away: open, or one of
 // its keys still held after it closed (the room / HQ would read the key that closed it).
 bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept;
 // What the 3D viewport of the page open now shows, where and from which camera (room_preview.h ShowPreview /
@@ -72,7 +72,7 @@ bool WaitingOverSelect() noexcept;
 bool PaintOverSelect(unsigned char* ctx) noexcept;
 // The world map (worldmap.cpp, B / Esc): 出击准备 asked back; the select is closed the stock way and
 // the next frame its screen (the HQ / the room) has its input, room_ui opens 整备 at `tab` (armory_tabs.h: a drawer, or
-// kMission the hub bare; TakeOpenAsk: once, -1 none).
+// kMission: the page open last; TakeOpenAsk: once, -1 none).
 void AskOpen(int tab) noexcept;
 int TakeOpenAsk() noexcept;
 // Closed at once, nothing committed (a mission starting, the screen forgotten, the plugin turned off).

@@ -294,7 +294,11 @@ inline HubEffects Step(HubState& h,const Hub& hub,const Presets& ps,const Words&
         if(pick!=-1)s.popup=Popup::none;
         return e;
     }
-    if(s.popup!=Popup::none){armory::detail::PopupStep(s,in,ps,w,&e.fx);return e;}
+    if(s.popup!=Popup::none){
+        if(s.popup==Popup::actions)s.popupTarget=ps.current;   // the menu acts on the preset in force, switched in it or not
+        armory::detail::PopupStep(s,in,ps,w,&e.fx);
+        return e;
+    }
     Input use=in;   // what the page sees: the characters that started its search not typed twice
     DrawerKeys k;
     k.in=&use;
@@ -429,6 +433,7 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     c.at=b.quads.n;
     if(s.popup!=Popup::none){
         detail::AddKey(c,Caps(EDF_TR(L"确定"),L"A",nullptr,L"Enter",nullptr),h.pad);
+        if(s.popup==Popup::actions && ps.count>1)detail::AddKey(c,Caps(EDF_TR(L"换方案"),L"←",L"→",L"←",L"→"),h.pad);
         detail::AddKey(c,Caps(EDF_TR(L"取消"),L"B",nullptr,L"Esc",nullptr,true),h.pad);
         if(s.popup==Popup::system){
             ui::MenuFrame(out->layer[1],EDF_TR(L"系统菜单"),hub.systems);

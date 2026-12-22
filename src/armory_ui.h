@@ -292,6 +292,21 @@ inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* la
                            || (i==kActCopy && (!have || full)) || ((i==kActNew || i==kActImport) && full);
             ui::MenuRow(b,kActCount,i,w.actions[i],i==s.popupCursor,!off);
         }
+        const skin::Rect book=BookBox();
+        b.quads.Box(book,0xFC0C1116u);
+        b.quads.Box(skin::Rect{book.x0,book.y0,book.x1,book.y0+3.f},ui::Accent());
+        ui::Say(b,EDF_TR(L"方案"),book.x0+kMenuPad+ui::kPad,book.y0+42.f,ui::kHead,skin::kTextDim);
+        for(int i=0;i<ps.count && i<kPresetMost;++i){
+            const skin::Rect r=BookLine(i);
+            ui::RowLook k;
+            k.picked=i==ps.current;
+            k.hover=s.pointerSeen && r.Contains(s.pointerX,s.pointerY);
+            ui::RowFill(b,r,k);
+            if(k.picked)ui::Mark(b,r.x0+9.f,ui::MidY(r));
+            wchar_t n[2]{static_cast<wchar_t>(L'1'+i),0};
+            ui::Say(b,n,r.x0+ui::kPad,ui::MidY(r),ui::kLabel,skin::kTextDim);
+            ui::Say(b,ps.names[i],r.x0+ui::kPad+26.f,ui::MidY(r),ui::kBody,skin::kText,Align::left,r.W()-ui::kPad-40.f);
+        }
         return;
     }
     const bool del=s.popup==Popup::confirmDelete;

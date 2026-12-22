@@ -1,5 +1,5 @@
 #pragma once
-// How the 1920 x 1080 design space of a plugin page lies in the screen's viewport. Pure; tests/ui_fit_test.cpp.
+// How the 1920 x 1080 design space of a plugin page lies in the screen's viewport. Pure; tests/armory_ui_test.cpp.
 //  - The stock UI and the world map stretch it over the whole viewport (Stretch).
 //  - The 整备 screen keeps its proportions (Fit): the largest centred 16:9, so an ultrawide or a 16:10 screen has round
 //    pictures and unstretched letters; what is left at the sides (or above and below) is covered by the parts a page

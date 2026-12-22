@@ -265,9 +265,11 @@ void Drawing() {
     Check(layer.quads.n==0 && layer.nt==0,"no popup: nothing");
     r.Ask(1);
     BuildPopup(r.s,r.ps,r.w,&layer);
-    Check(layer.quads.n>0 && layer.nt==1+kActCount && !std::wcscmp(layer.texts[0].s,L"方案2"),"the popup's preset and its actions");
+    Check(layer.quads.n>0 && layer.nt==1+kActCount+1+2*r.ps.count && !std::wcscmp(layer.texts[0].s,L"方案2"),"the popup's preset and its actions");
     Check(layer.texts[1+kActUndo].argb!=layer.texts[1+kActStore].argb,"nothing to undo: that line is off");
     for(int i=0;i<kActCount;++i)Check(detail::PopupBox().Contains(layer.texts[1+i].x,layer.texts[1+i].y),"every line inside the box");
+    for(int i=0;i<r.ps.count;++i)Check(Has(layer,r.ps.names[i]) && detail::BookBox().Contains(detail::BookLine(i).x0+1,detail::BookLine(i).y1-1),
+                                       "every preset listed beside them");
     Check(layer.quads.dropped==0 && layer.droppedTexts==0,"within capacity");
     Reset(layer);
     r.s.popup=Popup::confirmDelete;

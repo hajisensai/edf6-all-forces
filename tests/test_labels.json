@@ -338,6 +338,7 @@
   },
   "armory_logic": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native"
    ],
@@ -347,8 +348,7 @@
    "labels": [
     "plugin-core",
     "plugin-hud",
-    "plugin-native",
-    "plugin-net"
+    "plugin-native"
    ],
    "scripts": []
   },
@@ -388,13 +388,20 @@
    "labels": [
     "plugin-core",
     "plugin-hud",
-    "plugin-native",
-    "plugin-net"
+    "plugin-native"
    ],
    "scripts": []
   },
   "armory_skin": {
    "labels": [
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "armory_ui": {
+   "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native"
    ],
@@ -11623,8 +11630,7 @@
    "labels": [
     "plugin-core",
     "plugin-hud",
-    "plugin-native",
-    "plugin-net"
+    "plugin-native"
    ],
    "scripts": []
   },
