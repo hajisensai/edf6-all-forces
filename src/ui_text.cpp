@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <string>
@@ -110,6 +111,50 @@ struct Labels::Impl {
         ring.Reset();
         for(int i=0;i<uiskin::kPieces*uiskin::kSets;++i){skin[i].Reset();skinTried[i]=false;}
         device=d;
+    }
+
+    // Whether the font GDI selected is the asked one and not a stand-in: the name is among those of its own `name` table
+    // (UTF-16BE). GetTextFace answers with the name in Windows' language, and a font loaded from memory is not enumerable.
+    static bool IsFace(HDC dc,const wchar_t* name) {
+        constexpr DWORD kNameTable=0x656D616Eu;   // "name"
+        const DWORD bytes=GetFontData(dc,kNameTable,0,nullptr,0);
+        if(bytes==GDI_ERROR || !bytes)return false;
+        std::string table(bytes,'\0'),want;
+        if(GetFontData(dc,kNameTable,0,table.data(),bytes)==GDI_ERROR)return false;
+        for(const wchar_t* p=name;*p;++p){want+=static_cast<char>(*p>>8);want+=static_cast<char>(*p&0xFF);}
+        return table.find(want)!=std::string::npos;
+    }
+    // The characters a face has (none when it is not installed), read once.
+    struct Cover { bool read=false; std::vector<std::uint8_t> has; };
+    Cover cover[4];
+    bool Has(hudtext::Lang lang,const wchar_t* text) noexcept {
+        Cover& c=cover[static_cast<int>(lang)];
+        if(!c.read) {
+            c.read=true;
+            HDC dc=CreateCompatibleDC(nullptr);
+            HFONT font=dc ? CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,
+                                        ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_DONTCARE,FaceFor(lang)) : nullptr;
+            if(font) {
+                HGDIOBJ was=SelectObject(dc,font);
+                try {
+                    const DWORD bytes=IsFace(dc,FaceFor(lang)) ? GetFontUnicodeRanges(dc,nullptr) : 0;
+                    std::vector<std::uint32_t> raw(bytes/4+1);
+                    auto* const set=reinterpret_cast<GLYPHSET*>(raw.data());
+                    if(bytes && GetFontUnicodeRanges(dc,set)) {
+                        c.has.assign(0x10000,0);
+                        for(DWORD i=0;i<set->cRanges;++i)
+                            for(unsigned k=0;k<set->ranges[i].cGlyphs;++k)c.has[(set->ranges[i].wcLow+k)&0xFFFFu]=1;
+                    }
+                } catch(...) { c.has.clear(); }
+                SelectObject(dc,was);
+                DeleteObject(font);
+            }
+            if(dc)DeleteDC(dc);
+        }
+        if(c.has.empty())return false;
+        for(const wchar_t* p=text;*p;++p)
+            if(*p>=0x3040 && *p<0xFE00 && !(*p>=0xD800 && *p<0xF900) && !c.has[static_cast<std::uint16_t>(*p)])return false;   // signs and marks do not decide it
+        return true;
     }
 
     // The partial extents of text[0, n) in a font `px` target pixels tall, in pixels; false when GDI fails.
@@ -226,9 +271,22 @@ struct Labels::Impl {
 Labels::Labels() noexcept : impl_(new(std::nothrow) Impl()) {}
 Labels::~Labels() noexcept=default;
 
+hudtext::Lang Labels::LangFor(const wchar_t* text,hudtext::Lang lang) noexcept {
+    using L=hudtext::Lang;
+    if(!impl_ || !text)return lang;
+    bool cjk=false;
+    for(const wchar_t* p=text;*p && !cjk;++p)cjk=*p>=0x3040;
+    if(!cjk || impl_->Has(lang,text))return lang;
+    static constexpr L kNext[3][2]={{L::zhTW,L::zhCN},{L::zhTW,L::ja},{L::zhCN,L::ja}};
+    for(const L next:kNext[lang==L::zhCN ? 1 : lang==L::zhTW ? 2 : 0])
+        if(impl_->Has(next,text))return next;
+    return lang;
+}
+
 Label Labels::Get(uigpu::Painter& paint,const wchar_t* text,float size,bool bold,hudtext::Lang lang,unsigned frame) noexcept {
     ID3D11Device* const device=paint.Device();
     if(!impl_ || !device || !text || !*text)return Label{};
+    lang=LangFor(text,lang);
     Impl& s=*impl_;
     s.Bind(device);
     const float scale=paint.Scale();
@@ -313,6 +371,7 @@ float Row(uigpu::Painter& paint,const Label& l,float x,float y,std::uint32_t arg
 Label Labels::DrawFit(uigpu::Painter& paint,const wchar_t* text,float x,float y,float size,std::uint32_t argb,Align align,
                       bool bold,hudtext::Lang lang,unsigned frame,const Fit& fit,bool shadow) noexcept {
     if(!impl_ || !text || !*text)return Label{};
+    lang=LangFor(text,lang);
     const Label whole=Get(paint,text,size,bold,lang,frame);
     // no width asked, or it fits as it is (the texture's 2-pixel margins aside): the line as it is
     const float scale=paint.Scale()>0.f ? paint.Scale() : 1.f;
