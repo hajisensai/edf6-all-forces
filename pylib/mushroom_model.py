@@ -408,10 +408,6 @@ def _archive(game, donor, original, md, scene, pieces):
     return mdb.rab_write(rab)
 
 
-def build_archive(game):
-    return _archive(game, *_prepare(game))
-
-
 def _sole_tracks(template, original, md, pieces):
     """Keep the actor's native stride and plant its visual claw tips on the local surface."""
     import cas_pose
