@@ -1,0 +1,202 @@
+"""The big-world missions (tools/bigworld_mission.py): rows after the range's own, each under its place's key and pin; the
+scripts and their points; with the game or the model packs here, every file named exists and every point stands on the
+place's own ground."""
+from __future__ import annotations
+
+import os
+import re
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bigworld_mission as bm
+import building_plan
+import combined_arms_mission as ca
+import gamedir
+import gen
+import make_edf5_campaign as packs
+import mdb
+import obj_model
+import placenav
+import rmpa_legacy
+import streamworld
+import worldhires_pack as wp
+import worldmap
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+PLANS = bm.plans()
+MODELS = obj_model.model_dir(wp.MODEL_DIR)
+BUILDINGS = obj_model.model_dir('worldmap_buildings')
+HALF_LEVEL = streamworld.HEIGHT_SCALE / 2      # m: half a step of the stored heights, 0.0305
+
+
+def points(data: bytes) -> dict[str, tuple[float, float, float]]:
+    doc, _ = rmpa_legacy.decode6(data)
+    return {p['name']: struct.unpack('>3f', b''.join(p['pos'][:3]))
+            for sec in doc['points']['list'] for group in sec['items'] for p in group['items']}
+
+
+class Rows(unittest.TestCase):
+    def test_old_rows_stay_where_they_were(self) -> None:
+        now = packs.definition_keys(packs.RANGE)
+        own = [k for k in now if not k.startswith(worldmap.PLACE_KEY_PREFIX)]
+        self.assertEqual(now[:len(own)], own)
+        self.assertEqual(now[len(own):], [worldmap.place_key(p) for p in PLANS])
+        layouts = packs.released_layouts(packs.RANGE.tag)
+        self.assertIn(own, layouts)                 # the saves from before the places are mapped from it
+        self.assertEqual(layouts[-1], now)
+        self.assertEqual(len(set(map(str.upper, now))), len(now))
+
+    def test_every_row_has_its_name_text_picture_and_digest(self) -> None:
+        with open(bm.THUMBS, 'rb') as f:
+            pictures = {x.name.upper(): x for x in mdb.rab_read(f.read()).files}
+        rows = bm.rows()
+        self.assertEqual([r['place'] for r in rows], list(PLANS))
+        for r in rows:
+            for field in ('title', 'brief'):
+                self.assertEqual(set(r[field]), set(bm.LANGS))
+                self.assertTrue(all(r[field].values()), r['key'])
+            for text in r['brief'].values():
+                self.assertIn('OpenStreetMap', text)
+                self.assertIn('Copernicus', text)
+                self.assertIn('WorldCover', text)
+            self.assertEqual(set(r['sha']), {'DATA', 'MISSION.AC', 'MISSION.RMPA'})
+            dds = mdb.cmpl_decompress(pictures[packs.thumb_name(r['key']).upper()].data)
+            self.assertEqual((dds[:4], struct.unpack_from('<2I', dds, 12), dds[84:88]), (b'DDS ', (220, 440), b'DXT1'), r['key'])
+        self.assertEqual(len(pictures), len(rows))
+
+    def test_a_place_without_its_data_is_locked_and_keeps_its_row(self) -> None:
+        with tempfile.TemporaryDirectory() as root, patch.object(obj_model, 'model_dir', return_value=None):
+            rows = packs.place_rows(root)
+            self.assertEqual([r['key'] for r in rows], [worldmap.place_key(p) for p in PLANS])
+            self.assertFalse(any(packs.available(r) for r in rows))
+            self.assertEqual(packs.place_files(rows), {})
+            place = next(iter(PLANS))
+            folder = os.path.join(root, 'Mods', 'MAP')
+            os.makedirs(folder)
+            path = os.path.join(folder, f'{streamworld.place_map(place)}.STREAM')
+            for value, playable in ((int(PLANS[place]['data'], 16), True), (int(PLANS[place]['data'], 16) ^ 1, False)):
+                with open(path, 'wb') as f:
+                    f.write(b'x')
+                with patch.object(streamworld, 'parse_place') as parsed:
+                    parsed.return_value.data_hash = value
+                    rows = packs.place_rows(root)
+                self.assertEqual([r['place'] for r in rows if packs.available(r)], [place] if playable else [])
+                self.assertEqual(set(packs.place_files(rows)),
+                                 {f'{bm.folder(place)}/MISSION.AC', f'{bm.folder(place)}/MISSION.RMPA'} if playable else set())
+
+    def test_the_pin_is_the_place(self) -> None:
+        with open(os.path.join(ROOT, 'src', 'worldmap.inc'), encoding='utf-8') as f:
+            text = f.read()
+        at = [(float(a), float(b)) for a, b in re.findall(r'^    \{(-?[\d.]+)f?,\s*(-?[\d.]+)f?,', text, re.M)]
+        self.assertEqual(len(at), len(worldmap.PLACES))
+        order = list(worldmap.PLACES)
+        for place in PLANS:
+            row = re.search(rf'\{{L"{re.escape(worldmap.place_key(place))}",(\d+)\}}', text)
+            self.assertIsNotNone(row, place)
+            i = int(row.group(1))  # type: ignore[union-attr]
+            self.assertEqual(order[i], place)
+            p = worldmap.PLACES[place]
+            self.assertAlmostEqual(at[i][0], p.lat, places=3)
+            self.assertAlmostEqual(at[i][1], p.lon, places=3)
+
+
+class Battles(unittest.TestCase):
+    def test_script_and_points_agree(self) -> None:
+        for place, p in PLANS.items():
+            with self.subTest(place):
+                files = bm.files(place, p)
+                text = files[f'{bm.folder(place)}/MISSION.AC'].decode('utf-8-sig')
+                at = points(files[f'{bm.folder(place)}/MISSION.RMPA'])
+                used = set(re.findall(r'Create\w+\("([^"]+)"', text))
+                self.assertLessEqual(used, set(at))
+                for name, (x, y, z, _) in p['points'].items():
+                    self.assertEqual(tuple(round(v, 2) for v in at[name]), (x, y, z))
+                    self.assertLess(max(abs(x), abs(z)), placenav.HALF)
+                self.assertIn(f'"app:/Map/{streamworld.place_map(place)}.mac"', text)
+                self.assertEqual(text.count('{'), text.count('}'))
+                self.assertNotIn('None', text)
+                made = set(re.findall(r'"(app:/object/[^"]+)"', '\n'.join(s for s in text.splitlines() if 'Preload(' not in s)))
+                loaded = set(re.findall(r'Preload\("(app:/object/[^"]+)"', text))
+                self.assertLessEqual(made, loaded)
+
+    def test_waves_vehicles_friends_win_and_lose(self) -> None:
+        for place, p in PLANS.items():
+            text = bm.script(place, p).decode('utf-8-sig')
+            self.assertEqual(text.count('CreateVehicle2('), len(bm.VEHICLES))
+            self.assertGreaterEqual(text.count('CreateFriendSquad('), 2)
+            self.assertIn('CreateFriend("patrol"', text)
+            for site in bm.SITES:
+                self.assertRegex(text, rf'CreateEnemyGroup\("{site}\d"', place)
+                self.assertRegex(text, rf'CreateEnemy\w*\("{site}_air"', place)
+            self.assertEqual(len(re.findall(r'^    Fight\(', text, re.M)), 4)
+            self.assertLess(text.rindex('Fight(0);'), text.index('MissionClear();'))
+            # lost when all are dead: AsCommon's own event, which this set-up starts
+            self.assertLess(text.index('internal_InitEventThread('), text.index('CreatePlayer('))
+            self.assertLess(text.index('Online_WaitStart();'), text.index('    Map(map'))
+
+    def test_sites_are_apart(self) -> None:
+        for place, p in PLANS.items():
+            q = p['points']
+            far = [((q[a][0] - q[b][0]) ** 2 + (q[a][2] - q[b][2]) ** 2) ** 0.5
+                   for a, b in (('player', 'a1'), ('a1', 'b1'), ('b1', 'c1'), ('c1', 'd1'), ('a1', 'd1'), ('b1', 'd1'), ('a1', 'c1'))]
+            self.assertGreater(min(far), 400, place)
+
+    def test_generated_vehicles_are_ones_the_range_always_writes(self) -> None:
+        names = {v for _, v in bm.VEHICLES if v.startswith('edf6tr_')}
+        self.assertLessEqual(names, ca.spawned())
+        self.assertLessEqual(names, set(gen.always_spawned()))
+
+    @unittest.skipUnless(gamedir.find() is not None, 'needs the game')
+    def test_every_file_named_is_in_the_game(self) -> None:
+        import rootcpk
+        game = rootcpk.Game(gamedir.find())
+        have = {n.upper() for n in game.names('OBJECT')}
+        for place, p in PLANS.items():
+            for name in set(re.findall(r'app:/object/([^"]+)', bm.script(place, p).decode('utf-8-sig'))):
+                if not name.startswith('edf6tr_'):
+                    self.assertIn(name.upper(), have, place)
+
+
+@unittest.skipUnless(MODELS and BUILDINGS, 'needs the places\' model packs')
+class Grounds(unittest.TestCase):
+    def test_points_stand_on_open_dry_ground(self) -> None:
+        """Every place: a point's height is the running game's ground, within half a height level."""
+        import placeground
+        import numpy as np
+        for place, p in PLANS.items():
+            with self.subTest(place):
+                name = streamworld.place_map(place)
+                with open(os.path.join(MODELS, f'{name}.STREAM'), 'rb') as f:
+                    stream = f.read()
+                self.assertEqual(streamworld.parse_place(stream).data_hash, int(p['data'], 16))
+                g = placeground.PlaceGround(stream, os.path.join(MODELS, wp.PACK_FILE), os.path.join(MODELS, wp.SURFACE_FILE), placenav.CELLS)
+                with open(os.path.join(BUILDINGS, f'{name}{building_plan.KIND}'), 'rb') as f:
+                    walls = [building_plan.outline(q) for q in building_plan.load(f.read()).placed]
+                for point, (x, y, z, clear) in p['points'].items():
+                    ground = g.height(x, z)
+                    if point.endswith('_air'):
+                        self.assertGreater(y - ground, bm.AIR - 60, point)
+                        continue
+                    self.assertLessEqual(abs(y - ground), HALF_LEVEL, point)
+                    self.assertEqual(g.water(x, z), 0.0, point)
+                    for w in walls:
+                        if np.abs(w - (x, z)).max(axis=1).min() < 200:
+                            self.assertGreater(gap(w, x, z), clear, point)
+
+
+def gap(ring, x: float, z: float) -> float:
+    """From (x, z) to a building's outline, m; negative inside it."""
+    least, inside = 1e9, False
+    for (ax, az), (bx, bz) in zip(ring, [*ring[1:], ring[0]]):
+        dx, dz = bx - ax, bz - az
+        u = max(0.0, min(1.0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz or 1.0)))
+        least = min(least, ((x - ax - u * dx) ** 2 + (z - az - u * dz) ** 2) ** 0.5)
+        if (az > z) != (bz > z) and x < ax + (z - az) * dx / dz:
+            inside = not inside
+    return -least if inside else least
+
+
+if __name__ == '__main__':
+    unittest.main()

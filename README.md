@@ -624,7 +624,7 @@ EDF6AutoTurret 时，键仍按 ini。
 真实地点（流式大世界）的数据随模型包发，两个文件夹都在 `RELEASE_MODELS`：`worldmap_hires`（高度、影像、地表、树）和 `worldmap_buildings`
 （各地点建筑的轮廓、位置和高度，`AF_PLACE_<ID>.BLDG`）。安装器先装地形，再在本机按地点生成建筑模型包和物件表，装进 `Mods/MAP`（台账归属
 `worldhires`、`worldbuildings`；首次几分钟，没变的地点重装时跳过；卸载选 1 时全部删除）。做法、各地点清单和体积见
-`docs/streamworld-buildings.md`。目前还没有进入这些地点的任务入口，**也没有在游戏里实测过**。
+`docs/streamworld-buildings.md`。进入方式见「大世界任务」，**还没有在游戏里实测过**。
 
 数据来源（都经过加工；完整的声明和许可链接见 `data/worldmap-sources.txt`，它也随发布包和两个文件夹的 `SOURCE.txt` 分发）：
 
@@ -855,11 +855,24 @@ EDF5 任务的引导线改为跟随脚本点名的目标。转角会比原版的
   不用时取消勾选再点安装，或点卸载（两者都会删掉这个 ini）。日志里每次生效有一行 `LOADOUT preload/create class=...`。
   勾「开局补满」时，进关建人后再把所有武器弹药和空袭兵的载具呼叫次数补满（`LOADOUT refill weapons=N`），不用先攒点数。
 
+### 大世界任务
+
+45 个真实地点各有一关，排在「EDF6VehicleCrew 测试场」任务包的最后，默认就有，不用开关，也不顶替任何原版关卡。
+
+- **进入**：离线或建房时选任务包「EDF6VehicleCrew 测试场」，任务选择就是世界地图；这些关的图钉落在真实地点（东京、名古屋荣、京都、札幌、布拉格等），点图钉选关。标题、简介有五种语言，每关有自己的缩略图。
+- **怎么打**：出生点旁有两辆坦克、一辆运兵车、一架直升机和三个友军小队。先夺回第一处阵地，再同时应付两处，接着是敌方运输船，最后击破主力；四处在出生点外约 450–1700 米。消灭全部敌人为胜，全员阵亡为负。每处的敌人先守在原地，约 100 秒后主动来攻。
+- **范围**：地点中心两轴各约 5 公里可以活动（物理世界 ±6000 米，自动切换）。中央 ±2048 米的地块常驻，并有按真实地面生成的寻路数据，敌人和友军会绕开建筑和树；更远处的地面单位用插件自己的寻路。
+- **联机**：刷怪、胜负和寻路由房主负责；弹坑、道路、塌掉的楼在各机一致，中途加入会补齐。地形、建筑或任务包不一样的机器进不了房。
+- **锁着的关**：安装包的地点数据缺失或与任务不符时，那一关显示为锁定并写明原因，重装即可。
+- 高度来自 Copernicus DEM，海底以外的远处高度来自 ETOPO，地表类别来自 ESA WorldCover，道路和部分建筑来自 OpenStreetMap，日本多数地点的建筑来自 PLATEAU；声明全文见 `data/worldmap-sources.txt`。
+
+生成器是 `tools/bigworld_mission.py`；出生点、阵地和缩略图由开发机用 `tools/bigworld_plan.py` 定好（`edf5campaign/places.json`、`places.rab`）。**还没有在游戏里实测过**，难度和路线要等实机再调。
+
 ### 流式大世界地形
 
 测试场选 M045 平原时用独立地图 `AF_STREAM_RANGE`（`testrange/gen.py` 从玩家自己的游戏归档生成），带 `Mods/MAP/AF_STREAM_RANGE.STREAM`。插件（`src/streamworld.cpp`）进关时把 100 块 1 km 地形块铺到人物、载具和落点周围，按程序地形加弹坑表重建渲染和碰撞，块回收后再来坑还在，改动随房间同步。
 
-地图带 `Mods/MAP/<地图名>.PROPS` 时，建筑随地形块进出：近处逐栋可破坏，远处是合并低模，被毁的回来时仍是毁的，生成的楼逐层坍塌（`src/streamworld_props.cpp`，ini `StreamWorldProps` 默认开）。真实地形与楼的数据工具链见 [docs/streamworld-data.md](docs/streamworld-data.md)、[docs/streamworld-buildings.md](docs/streamworld-buildings.md)；目前还没有接进安装器和选关。
+地图带 `Mods/MAP/<地图名>.PROPS` 时，建筑随地形块进出：近处逐栋可破坏，远处是合并低模，被毁的回来时仍是毁的，生成的楼逐层坍塌（`src/streamworld_props.cpp`，ini `StreamWorldProps` 默认开）。真实地形与楼的数据工具链见 [docs/streamworld-data.md](docs/streamworld-data.md)、[docs/streamworld-buildings.md](docs/streamworld-buildings.md)。
 
 设计、协议和验证见 [docs/streamworld-re.md](docs/streamworld-re.md) §12 与 [docs/streamworld-props.md](docs/streamworld-props.md)。
 

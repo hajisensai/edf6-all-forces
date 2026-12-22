@@ -597,6 +597,12 @@
     "tests/begaruta_family_native_profile_test.py"
    ]
   },
+  "bigworld_mission": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "bigworld_window": {
    "labels": [
     "plugin-native",
@@ -8012,6 +8018,30 @@
    ],
    "scripts": []
   },
+  "placenav": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_placenav.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "play_area_check": {
    "labels": [
     "plugin-core",
@@ -10129,7 +10159,8 @@
   "streamworld_check": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -11993,9 +12024,29 @@
   },
   "worldbuildings_pack": {
    "labels": [
-    "test-data"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_map_retile.py",
+    "tests/test_worldbuildings_pack.py",
+    "tests/test_worldmap_buildings.py",
+    "tools/terrain_check.py"
+   ]
   },
   "worldhires_pack": {
    "labels": [
@@ -21385,6 +21436,45 @@
     "calls",
     "os",
     "readme_counts",
+    "src"
+   ]
+  },
+  "real_places_in_model_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py",
+    "tools/terrain_check.py"
+   ],
+   "uses": [
+    "ROOT",
+    "ledger",
+    "os",
+    "re",
+    "real_places_in_model_pack",
     "src"
    ]
   },

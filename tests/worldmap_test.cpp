@@ -2,6 +2,7 @@
 #include "../src/worldmap_logic.h"
 #include "../src/mission_list_logic.h"
 
+#include <string>
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
@@ -17,7 +18,7 @@ void Expect(bool ok,const char* what) {
 bool Near(float a,float b,float eps=1e-3f) { return std::fabs(a-b)<=eps; }
 
 void Table() {
-    Expect(kPlaceCount>=40 && kMissionCount==483,"45 places, 483 missions (EDF6 206, EDF5 139, EDF4.1 138)");
+    Expect(kPlaceCount==45 && kMissionCount==528,"45 places, 528 missions (EDF6 206, EDF5 139, EDF4.1 138, a big-world one a place)");
     bool ranges=true,names=true;
     for(const Place& p:kPlaces) {
         const bool japan=p.region!=Region::europe && p.region!=Region::africa;
@@ -37,6 +38,9 @@ void Table() {
            "EDF5, EDF4.1 and mission pack keys");
     Expect(PlaceOfKey(L"EDF6/EDF6TR_RANGE")==kRangePlace && PlaceOfKey(L"EDF6/EDF6TR_PVP_X")==kRangePlace,
            "the test range rows at the training ground");
+    bool own=true;
+    for(int i=0;i<kPlaceCount;++i)own=own && PlaceOfKey((std::wstring(L"EDF6/AF_PLACE_")+kPlaces[i].id).c_str())==i;
+    Expect(own,"every place's big-world mission at the place itself");
     Expect(PlaceOfKey(L"EDF6/NOPE")==-1 && PlaceOfKey(nullptr)==-1 && PlaceOfKey(L"")==-1,"unknown: -1");
 }
 

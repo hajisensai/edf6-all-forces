@@ -275,7 +275,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 
 | 功能 | 现在怎么取地面 / 位置 | 流式地形下要怎么改 |
 |---|---|---|
-| 寻路（原版） | hkai 导航网格每张图一份，安装期烘好；hkai 对象挂在 `[0x20B2AB8]`（子代理核 M；插件 `src/terrain_props.cpp:46` 也用这个全局和 `0xEC160` 登记被毁物件，说明这是 AI 世界的一部分）；士兵用 `h+0x850` 的 ai::Character，`0xE7C80` 每帧步进（`src/npc_navmesh.cpp`）；没路时直线走 `0xE5B50` | 流式块上没有导航网格。第一步只有飞行器，不受影响。地面单位以后要用插件自己的栅格寻路（`src/ground_navigation.cpp` + `src/nav_changes.h` 已经有稀疏 XZ 覆盖层），在 `SurfaceY` 上算可走性 |
+| 寻路（原版） | hkai 导航网格每张图一份，安装期烘好；hkai 对象挂在 `[0x20B2AB8]`（子代理核 M；插件 `src/terrain_props.cpp:46` 也用这个全局和 `0xEC160` 登记被毁物件，说明这是 AI 世界的一部分）；士兵用 `h+0x850` 的 ai::Character，`0xE7C80` 每帧步进（`src/npc_navmesh.cpp`）；没路时直线走 `0xE5B50` | （2026-12-22：真实地点的中央 ±2048 m 已有导航网格，见 §12.5；以下是当时的判断）流式块上没有导航网格。第一步只有飞行器，不受影响。地面单位以后要用插件自己的栅格寻路（`src/ground_navigation.cpp` + `src/nav_changes.h` 已经有稀疏 XZ 覆盖层），在 `SurfaceY` 上算可走性 |
 | 雷达 | `0x82B4D0` 只读单位 `+0x90`（H） | 读的是局部坐标，原点搬移后自然一致；不用改。量程外的休眠单位不会显示，这和原版「看不到就不画」一致 |
 | 炮兵 / 空袭落点的地面高度 | 插件模块用地图射线（见下方清单），落点取射线命中 | 改成先查 `SurfaceY`（基础 + 改动），只有在需要碰到建筑 / 物件时再打地图射线。窗口外的目标只能用 `SurfaceY` |
 | `src/playarea.cpp` 边界测量 | 任务开始 5 s 后从 MoveArea 中心向四个方向打竖直地图射线（±3000），测出「有地面的范围」 | 流式世界没有边界，这个模块在流式任务里不运行（流式任务的 MoveArea 由流式世界按窗口设置） |
@@ -965,10 +965,27 @@ M045 的 48 个点位（x、z 取整；原 y、`Height`、差，单位 m）：
 
 ### 12.4 验证
 
+- `tests/test_bigworld_mission.py`：45 关的脚本、点位、任务行和图钉（见 §12.5）。
+- `tests/autopilot/streamworld_run.py --battle <地点>`：进该地点自己的任务，离开战区再回来，自动判定。
+
 - `tools/streamworld_check.cpp` 验证高度、接缝、地块调度、地形改动和重复生成。
 - `tests/streamworld_net_test.cpp` 验证房间内的同步、重传和中途加入。
 - `tests/autopilot/drive.py` 在新品测试场运行 `probe streamworld racetrack dist=21500 speed=375 slots=16 digs=2 tow=1`，检查日志中的 STREAMWORLD、SWDROP、SWJUMP、SWTOW 和 SWRUN。跑道里程是累计路程。
 - 日志中的物理窗口、地块加载延迟和现场落地检查需结合具体机器判读。
+
+### 12.5 真实地点的任务（2026-12-22，离线验证，未实机）
+
+**进入**：任务包「EDF6VehicleCrew 测试场」最后 45 行，键 `EDF6/AF_PLACE_<ID>`，脚本地图名 `app:/Map/AF_PLACE_<ID>.mac`。世界地图按这个键把图钉放在真实地点（`pylib/worldmap.py` `place_key`、`src/worldmap.cpp`）；其它 `EDF6TR_` 键仍在东富士。行只往后追加：`edf5campaign/pack_layouts.json` 记着上一版的行，数据缺失的地点保留一行锁定的占位，后面地点的行号不会因此移动。
+
+**内容**：点位和敌人类型由 `tools/bigworld_plan.py plan` 在真实地面、楼的轮廓和树上选定，写进 `edf5campaign/places.json`；各机安装时由 `tools/bigworld_mission.py` 生成同样的脚本和 RMPA。点离水面、墙和树的净空见该文件的 `START` / `GROUP_CLEAR`，空中点在周围最高地面以上 110 m。四处阵地在 ±2048 m 以内。胜：敌人全灭；负：全员阵亡（AsCommon 的事件）。
+
+**常驻的中央**：真实地点载入时，中央 16 块（±2048 m，`kCoreLo..kCoreHi`）在活动开始的头几帧同步铺完（玩家脚下的先铺），之后一直占着槽位，所以脚本刷出的敌人和载具脚下总有地面。其余槽位照旧按关注点分配。中央以外新出现的单位，由物理步前的铺块负责（`standing`）。
+
+**寻路**：每个地点有自己的 `AF_PLACE_<ID>.NAVMESH.HKT` / `NAVMESH_H.HKT`（`docs/streamworld-data.md` §11）。插件在原版取导航文件名的函数（EDF.dll+0x18F9A0 的四个调用点）把基础地图的名字换成地点的，日志 `STREAMWORLD navigation (small|big agents)`。楼和树不挖进网格，而是运行时障碍，倒了就让开。只有房主跑 AI，所以它不进房间指纹。走位判据 `SWPTEST path inside=0` 见 `docs/streamworld-props.md` §7。
+
+**联机**：房主按脚本刷怪，单位走原版同步；地形改动和塌楼走 TDIG。客人发出的挖地和状态报告带自己那份地面的数据哈希，与房主不同就被拒收；正常情况下这种机器在进房时就被指纹和任务包摘要拦下了。
+
+**数据出处**：`docs/streamworld-data.md` §1、§6、§9.1，声明全文 `data/worldmap-sources.txt`；每关简介末尾也写了来源。
 
 #### 离开战区再返回
 

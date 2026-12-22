@@ -215,7 +215,8 @@
 2. 安装器在地形（`tools/worldhires_pack.py`）之后跑 `tools/worldbuildings_pack.py`，对每个地形已装上的地点生成：
    - `EDF6BLD_<ID>_*` 建筑包和远景包；碰撞外壳和物件记录取自玩家自己的 `Root.cpk`，不进模型包；
    - `AF_PLACE_<ID>.PROPS`：楼和树合成一份表；
-   - `AF_PLACE_<ID>.PACKS`：以上全部文件和这个地点用到的树包的名字、大小、CRC-32（`src/streamworld_packs.h`）。
+   - `AF_PLACE_<ID>.NAVMESH*`：该地点地面的导航网格（`docs/streamworld-data.md` §11），只有房主用，不进清单；
+   - `AF_PLACE_<ID>.PACKS`：以上建筑和物件文件和这个地点用到的树包的名字、大小、CRC-32（`src/streamworld_packs.h`）。
 3. 台账归属 `worldbuildings`。同名文件是别的 MOD 的，或装后被改过时，这个地点整个不装，说明是哪个文件，不覆盖。卸载选 1 时全部删除。
 4. 重装：输入（数据、树表、donor、生成器代码）和已装文件都没变的地点跳过；缺了或坏了的地点重新生成，只写变了的文件；数据里不再有的地点删掉。中途关掉安装器，下次从没做完的地点继续。
 5. 数据缺失或哈希不符时一个地点都不装，说一行原因，没有替代内容。

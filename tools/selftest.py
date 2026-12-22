@@ -801,8 +801,10 @@ def real_places_in_model_pack() -> None:
     assert 0 < inst.index('worldhires_pack.install(game)') < inst.index('worldbuildings_pack.install(game)')
     hidden = set(re.findall(r"'(\w+)'", rel.split("for mod in ('call_weapons'", 1)[1].split('):', 1)[0]))
     want = {'worldbuildings_pack', 'building_plan', 'building_gen', 'building_far', 'building_hk', 'building_roof', 'detmath',
-            'worldsurface_trees', 'streamworld_props', 'streamworld_props_buildings'}
+            'worldsurface_trees', 'streamworld_props', 'streamworld_props_buildings', 'placenav', 'placeground', 'hires_format',
+            'bigworld_mission'}
     assert want <= hidden, sorted(want - hidden)
+    assert "for name in ('places.json', 'places.rab'):" in rel   # the battles, bundled with the exe
     text = build_release.notices()
     for notice in ('produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018',
                    'do not incur any liability for any use of the', 'https://doi.org/10.25921/fd45-gt74',
@@ -8587,7 +8589,9 @@ def pvp_presets_agree() -> None:
     import gen
     assert list(gen.PVP_PLANS) == list(e5c.PVP_MISSIONS) == list(gen.PVP_MISSIONS)
     assert e5c.definition_keys(e5c.RANGE) == [*(f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)),
-                                             'EDF6/EDF6TR_COMBINED_ARMS', e5c.mushroom_mission.KEY]
+                                             'EDF6/EDF6TR_COMBINED_ARMS', e5c.mushroom_mission.KEY,
+                                             e5c.land_battleship_mission.KEY, e5c.combined_arms_mission.LAB_KEY,
+                                             *(f'EDF6/AF_PLACE_{p.upper()}' for p in e5c.bigworld_mission.plans())]
     assert e5c.released_layouts(e5c.RANGE.tag)[-1] == e5c.definition_keys(e5c.RANGE)
     sites = {x.source for x in gen.SITES}
     for row, (mission, plan) in zip(e5c.PVP_ROWS, gen.PVP_PLANS.items()):
