@@ -10121,6 +10121,7 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/launch_log.py",
     "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_place.py",
     "tests/streamworld_analyze_test.py",
     "tools/terrain_check.py"
    ]
@@ -10311,6 +10312,14 @@
     "tests/test_streamworld_site.py",
     "tools/terrain_check.py"
    ]
+  },
+  "streamworld_surface": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
   },
   "strike_path": {
    "labels": [

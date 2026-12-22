@@ -1975,6 +1975,14 @@ target_compile_options(streamworld_site_check PRIVATE /W4 /WX /utf-8 /permissive
 set_target_properties(streamworld_site_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_site_check)
 add_test(NAME streamworld_site COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld_site.py" "$<TARGET_FILE:streamworld_site_check>")
+# What covers the streamed ground (src/streamworld_surface.h): classes and tints, water, roads, craters, the far ground, on made-up
+# packs (tests/test_streamworld_surface.py, tools/streamworld_surface_check.cpp).
+add_executable(streamworld_surface_check EXCLUDE_FROM_ALL tools/streamworld_surface_check.cpp)
+target_include_directories(streamworld_surface_check PRIVATE src)
+target_compile_options(streamworld_surface_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(streamworld_surface_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks streamworld_surface_check)
+add_test(NAME streamworld_surface COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld_surface.py" "$<TARGET_FILE:streamworld_surface_check>")
 # The streamed blocks' racetrack verdict (tests/autopilot/streamworld_analyze.py, src/streamworld.cpp) on made-up logs.
 add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/streamworld_analyze_test.py")
 add_dependencies(offline_checks pjet_turn_sim)

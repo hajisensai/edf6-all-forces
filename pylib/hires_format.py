@@ -376,6 +376,7 @@ class Pack:
 
 # ---------------------------------------------------------------------------------- the running game's ground (reference)
 # src/streamworld_site.h computes the same heights; tests/test_streamworld_site.py compares the two bit for bit.
+BIAS_FULL_M = 16            # m: coarse16 (the shift by 20 is this and the 16.16)
 GEO_SCALE_M = 131072.0      # the polynomial's argument is metres / 2^17 (exact)
 GEO_TERMS = 15              # every e^i n^j with i + j <= 4, in geo_terms() order
 GEO_MARGIN_M = 40960        # the fit covers the site rectangle and this much around it
@@ -484,6 +485,13 @@ def coarse_bilinear16(m: np.ndarray, c0: int, r0: int, col: list[float], row: li
     return (top * (65536 - fy) + low * fy) >> 16
 
 
+def biased16(c: np.ndarray, bias_q: int) -> np.ndarray:
+    """The coarse world (2^-16 m) with the rim bias on its land: in full from BIAS_FULL_M up, less with the height below it,
+    none at the sea. The bias is the mean over the whole rim; added to the sea too it stood a wall of its size along every
+    coast (src/streamworld_site.h Coarse16)."""
+    return np.maximum(c + ((bias_q * 16384 * np.minimum(c, BIAS_FULL_M << 16)) >> 20), 0)
+
+
 class SiteGround:
     """A place's ground as the game has it. The world frame (docs/streamworld-data.md section 3): the place at world (0, 0),
     x = -(east - e0), z = north - n0 (the game's north is +z, its east -x), y the real altitude in metres. (e0, n0) are whole
@@ -519,7 +527,7 @@ class SiteGround:
 
     def coarse16(self, e, n) -> np.ndarray:
         """The coarse heights at whole metres (e, n) with the rim bias, 2^-16 m."""
-        return coarse_bilinear16(self.coarse, self.c0, self.r0, self.col, self.row, e, n) + self.s['rim_bias_q'] * 16384
+        return biased16(coarse_bilinear16(self.coarse, self.c0, self.r0, self.col, self.row, e, n), self.s['rim_bias_q'])
 
     def grid16(self, gx0: int, gz0: int, nx: int, nz: int) -> np.ndarray:
         """The ground at world (4 * (gx0 + i), 4 * (gz0 + j)) in 2^-16 m, [j][i]."""

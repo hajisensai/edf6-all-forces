@@ -236,7 +236,7 @@ public:
 
     std::int32_t Width() const noexcept { return nx*kBlockCells+3; }
     std::int32_t Height() const noexcept { return ny*kBlockCells+3; }
-    // The coarse world at whole metres (e, n), with the rim bias, 2^-16 m.
+    // The coarse world at whole metres (e, n), with the rim bias on its land, 2^-16 m.
     std::int64_t Coarse16(std::int64_t e,std::int64_t n) const noexcept {
         const auto at=[&](const double c[],std::int32_t first,std::int32_t count) {
             const std::int64_t v=static_cast<std::int64_t>(std::floor(EvalGeo(c,static_cast<double>(e),static_cast<double>(n))*65536.0));
@@ -248,7 +248,9 @@ public:
         const std::int16_t* a=coarse.m.data()+cy*coarse.cols+cx;
         const std::int16_t* b=a+coarse.cols;
         const std::int64_t top=a[0]*(65536-fx)+a[1]*fx,low=b[0]*(65536-fx)+b[1]*fx;
-        return ((top*(65536-fy)+low*fy)>>16)+static_cast<std::int64_t>(rimBias)*16384;
+        // the bias in full on land from 16 m up, less with the height below it, none at the sea (no wall along a coast)
+        const std::int64_t h=(top*(65536-fy)+low*fy)>>16;
+        return std::max<std::int64_t>(h+((static_cast<std::int64_t>(rimBias)*16384*std::min<std::int64_t>(h,16ll<<16))>>20),0);
     }
     // The ground at the world's 4 m grid point (gx, gz), 2^-16 m.
     std::int64_t Grid16(std::int64_t gx,std::int64_t gz) const noexcept {
