@@ -292,11 +292,13 @@ Label Labels::Draw(uigpu::Painter& paint,const wchar_t* text,float x,float y,flo
 
 namespace {
 // One row: `l` drawn with its anchor at (x, y), cut at `maxW` (0: not) from the anchor's side; its width as drawn.
+// The texture's 2-pixel margins are not text: a row inside but for them keeps its last letter.
 float Row(uigpu::Painter& paint,const Label& l,float x,float y,std::uint32_t argb,Align align,float maxW,bool shadow) noexcept {
     if(!l.view || !(l.w>0.f))return 0.f;
     float x0=align==Align::left ? x : align==Align::centre ? x-l.w*0.5f : x-l.w;
     float cx0=-1e9f,cx1=1e9f;
-    if(maxW>0.f && l.w>maxW) {
+    const bool cut=maxW>0.f && l.w-4.f/(paint.Scale()>0.f ? paint.Scale() : 1.f)>maxW;
+    if(cut) {
         if(align==Align::left)cx1=x+maxW;
         else if(align==Align::right)cx0=x-maxW;
         else{cx0=x-maxW*0.5f;cx1=x+maxW*0.5f;x0=x-l.w*0.5f;}
@@ -304,7 +306,7 @@ float Row(uigpu::Painter& paint,const Label& l,float x,float y,std::uint32_t arg
     if(shadow)paint.ImageClipped(l.view,x0+1.5f,y+1.5f,x0+1.5f+l.w,y+1.5f+l.h,0.f,0.f,1.f,1.f,
                                  ((argb>>24)*3/4)<<24,cx0+1.5f,-1e9f,cx1+1.5f,1e9f);
     paint.ImageClipped(l.view,x0,y,x0+l.w,y+l.h,0.f,0.f,1.f,1.f,argb,cx0,-1e9f,cx1,1e9f);
-    return maxW>0.f && l.w>maxW ? maxW : l.w;
+    return cut ? maxW : l.w;
 }
 }  // namespace
 
