@@ -398,11 +398,22 @@ void TierChecks() {
     Check(std::fabs(pb[0]-95.0)<1e-4 && std::fabs(pb[2]-105.0)<1e-4 && std::fabs(pb[1]-95.0)<1e-4 && std::fabs(pb[3]-105.0)<1e-4,
           "a prop's box: its 10 m hull about its position");
     // Handing over (hasFar, near, marked, singlesIn, farIn).
-    auto show=[](bool f,bool n,bool m,bool si,bool fi){const sp::Show s=sp::UnitShow(f,n,m,si,fi);return (s.singles ? 1 : 0)|(s.farModel ? 2 : 0);};
+    auto show=[](bool f,bool n,bool m,bool si,bool fi){const sp::Show s=sp::UnitShow(f,n,m,si,fi);return (s.singles ? 1 : 0)|(s.farModel ? 2 : 0)|(s.keep ? 4 : 0);};
     Check(show(true,false,false,false,true)==2,"far and clean: the far model only");
     Check(show(true,true,false,false,true)==3,"coming near: the far model stays until the singles are in");
     Check(show(true,true,false,true,true)==1,"near and the singles in: the far model goes");
-    Check(show(true,false,false,true,false)==3,"going far: the singles stay until the far model is in");
+    // The live run of 2026-12-22: every far group's singles built and attached for want of its far model, then taken down (922 of
+    // the 2549 attaches of the start, and again every lap).
+    Check(show(true,false,false,true,false)==6 && show(true,false,false,false,false)==6,
+          "far, the far model not in: the singles that stand stay, none is built for it");
+    Check(sp::ItemWant(false,true,true) && !sp::ItemWant(false,true,false) && sp::ItemWant(true,false,false) && !sp::ItemWant(false,false,true),
+          "kept: only what is placed; wanted: placed or not; neither: goes");
+    // The worker's order: what is wanted now before what is built ahead, the nearest first.
+    Check(sp::BuildFirst(true,900.0,false,10.0) && !sp::BuildFirst(false,10.0,true,900.0) && sp::BuildFirst(true,1.0,true,2.0) &&
+          !sp::BuildFirst(false,2.0,false,1.0),"the wanted built before the ones built ahead");
+    // A frame's share of a list: the budget, never less than the least.
+    Check(sp::StepMore(0,1,9999.0,1500.0) && !sp::StepMore(1,1,1500.0,1500.0) && sp::StepMore(40,1,1499.0,1500.0) &&
+          sp::StepMore(15,16,9999.0,1500.0) && !sp::StepMore(16,16,9999.0,1500.0),"a step goes on to the frame's budget, its least done whatever the time");
     Check(show(true,false,true,false,false)==1,"far but a member destroyed: the singles, not the far model");
     Check(show(true,false,true,false,true)==3,"a member destroyed while the far model stands: it stays until the singles are in");
     Check(show(false,false,false,true,false)==0 && show(false,true,false,false,false)==1,"no far group: the single near only");

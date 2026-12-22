@@ -2065,10 +2065,11 @@ K('StreamWorldPropsNear', 'streamWorldPropsNear', INT, '500',
   note=('metres around the player (and the way ahead) inside which the buildings stand one by one, with collision; '
         'past it a street block shows as one merged far model (streamworld_props.cpp, docs/streamworld-props.md §8)',),
   ini=('; 近处半径（米）：玩家周围（高速时含前方预判段）这个距离内的建筑逐栋挂上、有碰撞；更远的街区只显示合并的远景低模。默认 500',)),
-K('StreamWorldPropsFrameUs', 'streamWorldPropsFrameUs', INT, '3000',
+K('StreamWorldPropsTickUs', 'streamWorldPropsTickUs', INT, '1500',
   lo='200', hi='50000',
-  note=('microseconds a frame the attaching may take, the nearest first (at least one building a frame goes in)',),
-  ini=('; 每帧挂建筑最多用多少微秒，近的先挂（至少挂一栋）。默认 3000',)),
+  note=("microseconds a frame the streamed buildings may take in all: attaching (the nearest first) and taking down get what the "
+        'frame has left of it (at least one building a frame goes in)',),
+  ini=('; 流式建筑每帧总共最多用多少微秒：挂上（近的先挂，至少一栋）和拆下都只用这一帧剩下的部分。默认 1500',)),
 K('TerrainDestructHashSeconds', 'terrainDestructHashSeconds', INT, '10',
   lo='0', hi='600',
   note=("online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)",),
@@ -3372,6 +3373,7 @@ RETIRED = (
     ('SazabiCannonKey', 'superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)'),
     ('PlayerJetGearButton', 'superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)'),
     ('HqAutoMissionSelect', 'superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)'),
+    ('StreamWorldPropsFrameUs', 'superseded by StreamWorldPropsTickUs (the whole tick of the buildings, not the attaching alone)'),
     ('HudLanguage', "superseded by Language (2026-12-11: one language for all the plugin's text, docs/i18n.md)"),
 )
 

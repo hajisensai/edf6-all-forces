@@ -902,15 +902,25 @@ inline bool Marked(const State& s) noexcept { return s.destroyed || s.broken; }
 // What a unit shows (placed, or being placed): singles its members as props, far its far group's model. Handing over
 // (near to far or back) the outgoing side stays until the incoming one is in: `singlesIn` every member that can be
 // built placed, `farIn` the far model placed.
-struct Show { bool singles=false,farModel=false; };
+// `keep`: the singles already placed stay (the far model not in yet), none more is built for it.
+struct Show { bool singles=false,farModel=false,keep=false; };
 inline Show UnitShow(bool hasFar,bool isNear,bool marked,bool singlesIn,bool farIn) noexcept {
     Show s;
     const bool wantSingles=isNear || (hasFar && marked);
     const bool wantFar=hasFar && !wantSingles;
-    s.singles=wantSingles || (wantFar && !farIn);
+    s.singles=wantSingles;
+    s.keep=wantFar && !farIn;
     s.farModel=wantFar || (hasFar && farIn && !singlesIn);
     return s;
 }
+inline bool ItemWant(bool singles,bool keep,bool placed) noexcept { return singles || (keep && placed); }
+// The worker's order: the wanted before what is only built ahead (PrepNow), the nearest first.
+inline bool BuildFirst(bool want,double dist,bool otherWant,double otherDist) noexcept {
+    return want!=otherWant ? want : dist<otherDist;
+}
+// Whether a step of the tick takes its next item: `done` so far, `least` whatever the time (it always gets on), else while the
+// tick, all its steps together, is within the frame's budget.
+inline bool StepMore(std::size_t done,std::size_t least,double tickUs,double budgetUs) noexcept { return done<least || tickUs<budgetUs; }
 
 // A single within `near` of the player missing from the frame's draw: one that builds something, not placed, not given
 // up on (failed / stuck). Counted after the frame's attaches (streamworld_props.cpp CountNearMissing).

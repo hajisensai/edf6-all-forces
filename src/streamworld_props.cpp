@@ -6,7 +6,7 @@
 //   kActive    the lease ready: its items (a single per prop, a far model per far group) shown by tier (§8:
 //              streamworld_props_logic.h UnitShow), each on its own: laid out and its Preload built on the worker
 //              (the nearest first, a batch at a time), attached once the block is published (the nearest first, within
-//              ini StreamWorldPropsFrameUs a frame), taken down when its unit no longer shows it (Delete, its object
+//              what the frame has left of ini StreamWorldPropsTickUs), taken down when its unit no longer shows it (Delete, its object
 //              waited for to expire, its entry, Preload and fragment let go); the placed singles watched (destroyed / hp
 //              / parts read every kWatchTicks, a change posted as a block state event, the host's or offline);
 //   kTearing   the block parked (or out of reach before it was ever published): every item taken down; then the record
@@ -65,6 +65,8 @@ constexpr float kHpStep=0.05f;                     // an hp event per 5 % of the
 constexpr double kDropMargin=512.0;                // m past the prefetch reach before an unpublished block's record goes
 constexpr std::size_t kMostTableBytes=std::size_t{256}<<20;
 constexpr std::size_t kJobMost=32;                 // items a worker batch builds at most (the nearest first)
+constexpr std::size_t kJobs=2;                     // batches out at once: one being built, the next behind it (no wait for a tick between)
+constexpr std::size_t kTakeDownLeast=16;           // items a tearing block takes down a tick at least (about 10 us each)
 constexpr double kFarAway=1.0e30;
 constexpr std::size_t kObjRecord=0x1A8;              // MapObject +0x1A8: cinfo +0x58, the record (ours 0x40000000 | slot)
 constexpr std::uint32_t kOurRecord=0x40000000u,kRecordTag=0xC0000000u;
@@ -139,6 +141,7 @@ struct Block {
     int inJob=0;                      // items in the worker's batch (the record stays until 0)
     std::uint32_t statesSeen=0;       // statesGen the marks were worked out at (0: never)
     std::uint32_t followed=0;         // statesGen its standing singles were last held against (FollowStep)
+    std::size_t tornTo=0;             // tearing: the items before it are taken down
     std::size_t watchNext=0;          // the item its watch reads next (WatchStep)
     double attachUs=0.0;              // since the publish, until ready
 };
@@ -182,7 +185,9 @@ struct Job {
     ms::Map map;
     std::atomic<bool> done{false};
     bool router=false;
-    ULONGLONG since=0;
+    ULONGLONG since=0;                // GameMs it was the front one from (nothing before it to wait for)
+    HANDLE thread=nullptr;
+    HANDLE after=nullptr;             // the batch before it: its own handle of that thread, waited for first
 };
 
 // --- state ---
@@ -212,8 +217,8 @@ std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
 std::map<sw::BlockKey,int> recycles;               // per key: the times a published block of it was recycled (the probe)
 std::vector<std::uint8_t> slotUsed(kMostLive,0);
 bool slotsOutSaid=false;
-Job job;
-HANDLE worker=nullptr;
+Job jobs[kJobs];                                   // a ring in the order started: jobsOn from jobFront, built one after the other
+std::size_t jobFront=0,jobsOn=0;
 bool workerSlowSaid=false;
 bool refused=false;
 ULONGLONG summaryAt=0;
@@ -949,7 +954,7 @@ void Wants(Block& b,const sp::NearParams& np) {
         const sp::Show s=sp::UnitShow(hasFar,u.isNear,u.marked,singlesIn,farIn);
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             Item& it=b.items[b.members[m]];
-            it.want=s.singles;
+            it.want=sp::ItemWant(s.singles,s.keep,it.st==St::kPlaced);
             it.prep=u.prep;
             it.dist=u.dist;
         }
@@ -1003,6 +1008,10 @@ bool Gate(Job& j) noexcept {
 
 DWORD WINAPI BuildThread(void* arg) {
     Job* const j=static_cast<Job*>(arg);
+    if(j->after) {   // one build at a time, in the order asked
+        WaitForSingleObject(j->after,INFINITE);
+        CloseHandle(j->after);
+    }
     const cullqueue::Take own(j->culling);
     alignas(16) unsigned char router[mappacks::kRouterSize]{};
     j->router=mappacks::RouterUp(router);
@@ -1019,57 +1028,71 @@ DWORD WINAPI BuildThread(void* arg) {
     return 0;
 }
 
-// The next batch: the wanted idle items of the leased blocks, the nearest first, laid out, their names held, built on
-// the worker.
+// The next batch: the wanted idle items of the leased blocks, then those to be ready ahead, the nearest first, laid out,
+// built on the worker once the batch before it is over.
 void StartBatch(const ms::Map& map) {
-    std::vector<std::pair<double,std::pair<Block*,Item*>>> want;
+    if(jobsOn==kJobs)return;
+    Job& job=jobs[(jobFront+jobsOn)%kJobs];
+    std::vector<std::pair<Block*,Item*>> want;
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         if(b.stage!=Stage::kActive)continue;
         for(Item& it:b.items)
-            if(it.st==St::kIdle && (it.want || it.prep) && !it.none)want.push_back({it.dist,{&b,&it}});
+            if(it.st==St::kIdle && (it.want || it.prep) && !it.none)want.push_back({&b,&it});
     }
     if(want.empty())return;
     const std::size_t n=(std::min)(want.size(),kJobMost);
     std::partial_sort(want.begin(),want.begin()+static_cast<std::ptrdiff_t>(n),want.end(),
-                      [](const auto& a,const auto& c){return a.first<c.first;});
+                      [](const auto& a,const auto& c){return sp::BuildFirst(a.second->want,a.second->dist,c.second->want,c.second->dist);});
     job.items.clear();job.owners.clear();job.held.clear();job.needs.clear();
     job.items.reserve(n);job.owners.reserve(n);
     std::vector<std::uint16_t> asked;
     asked.reserve(n);
-    for(std::size_t i=0;i<n;++i)asked.push_back(TemplateOf(*want[i].second.second));
+    for(std::size_t i=0;i<n;++i)asked.push_back(TemplateOf(*want[i].second));
     std::sort(asked.begin(),asked.end());
     asked.erase(std::unique(asked.begin(),asked.end()),asked.end());
     for(const std::uint16_t t:asked)for(const sp::NeedName& need:needs[t])job.needs.push_back({&need,t});
     job.held.reserve(job.needs.size());
     for(std::size_t i=0;i<n;++i) {
-        Item& it=*want[i].second.second;
+        Item& it=*want[i].second;
         const Laid laid=LayOut(it,map);
         if(laid==Laid::kNoSlot)break;   // none for the rest either
         if(laid==Laid::kBroken){it.st=St::kFailed;continue;}
         job.items.push_back(&it);
-        job.owners.push_back(want[i].second.first);
+        job.owners.push_back(want[i].first);
     }
     if(job.items.empty())return;
     job.map=map;
     job.router=false;
     job.since=GameMs();
     job.done.store(false,std::memory_order_relaxed);
-    worker=CreateThread(nullptr,0,&BuildThread,&job,0,nullptr);
-    if(!worker) {
+    job.after=nullptr;
+    const HANDLE self=GetCurrentProcess();
+    const bool behind=!jobsOn || DuplicateHandle(self,jobs[(jobFront+jobsOn-1)%kJobs].thread,self,&job.after,0,FALSE,DUPLICATE_SAME_ACCESS);
+    job.thread=behind ? CreateThread(nullptr,0,&BuildThread,&job,0,nullptr) : nullptr;
+    if(!job.thread) {
         Log("SWPROP CreateThread failed");
+        if(job.after)CloseHandle(job.after);
         for(Item* it:job.items)FreeItem(*it,map);
         job.items.clear();job.owners.clear();
         return;
     }
-    workerSlowSaid=false;
+    if(!jobsOn++)workerSlowSaid=false;
     for(std::size_t i=0;i<job.items.size();++i){job.items[i]->st=St::kQueued;++job.owners[i]->inJob;}
 }
 
+// The front batch off the ring, its thread over.
+Job& JoinFront() noexcept {
+    Job& job=jobs[jobFront];
+    WaitForSingleObject(job.thread,INFINITE);
+    CloseHandle(job.thread);
+    job.thread=nullptr;
+    jobFront=(jobFront+1)%kJobs;
+    if(--jobsOn){jobs[jobFront].since=GameMs();workerSlowSaid=false;}
+    return job;
+}
 void BatchDone(const ms::Map& map) noexcept {
-    WaitForSingleObject(worker,INFINITE);
-    CloseHandle(worker);
-    worker=nullptr;
+    Job& job=JoinFront();
     cullqueue::Run(job.culling);   // before any of them is attached or let go: a Preload retired is one registered
     for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
     job.held.clear();
@@ -1084,7 +1107,10 @@ void BatchDone(const ms::Map& map) noexcept {
     job.owners.clear();
 }
 
-// The wanted ready items of the published blocks attached, the nearest first, within the frame's budget (one at least).
+// The tick's budget (all its steps together) and the time it has taken so far.
+double TickBudget() noexcept { return static_cast<double>(Cfg().streamWorldPropsTickUs); }
+double TickUs() noexcept { return UsSince(tickClock.start); }
+// The wanted ready items of the published blocks attached, the nearest first, in what the frame has left (one at least).
 void AttachStep(const ms::Map& map) noexcept {
     std::vector<std::pair<double,std::pair<Block*,Item*>>> want;
     for(auto& kv:blocks) {
@@ -1094,10 +1120,10 @@ void AttachStep(const ms::Map& map) noexcept {
     }
     if(want.empty())return;
     std::sort(want.begin(),want.end(),[](const auto& a,const auto& c){return a.first<c.first;});
-    const double budget=static_cast<double>((std::max)(200,Cfg().streamWorldPropsFrameUs));
+    const double budget=TickBudget();
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
-    for(std::size_t i=0;i<want.size() && (i==0 || UsSince(t0)<budget);++i) {
+    for(std::size_t i=0;i<want.size() && sp::StepMore(i,1,TickUs(),budget);++i) {
         LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
         Attach(*want[i].second.first,*want[i].second.second,map);
@@ -1343,24 +1369,34 @@ void WatchStep(Block& b,const ms::Map& map) {
     }
 }
 
-void BeginTeardown(Block& b,const ms::Map& map) noexcept {
-    int asked=0,obstacles=0;
-    for(Item& it:b.items) {
-        if(it.st==St::kPlaced){obstacles+=aiobstacle::Held(it.obstacle) ? 1 : 0;TakeDown(it);++asked;}
-        else if(it.st==St::kReady)FreeItem(it,map);
+// The block's items are let go from the next step on, a share a tick (TeardownStep): a block of 1448 singles in one took 15 ms.
+void BeginTeardown(Block& b) noexcept {
+    int placed=0,obstacles=0;
+    for(const Item& it:b.items) {
+        if(it.st!=St::kPlaced)continue;
+        ++placed;
+        obstacles+=aiobstacle::Held(it.obstacle) ? 1 : 0;
     }
-    Log("SWPROP teardown block=(%d,%d) from=%s deleted=%d obstacles_released=%d",b.key.x,b.key.z,StageName(b.stage),asked,obstacles);
+    Log("SWPROP teardown block=(%d,%d) from=%s deleted=%d obstacles_released=%d",b.key.x,b.key.z,StageName(b.stage),placed,obstacles);
     b.stage=Stage::kTearing;
     b.since=GameMs();
+    b.tornTo=0;
 }
 
 // True once the block's record can go (every item let go or stuck); false: still waiting (the worker, an object).
 bool TeardownStep(Block& b,const ms::Map& map) noexcept {
+    const double budget=TickBudget();
+    for(std::size_t done=0;b.tornTo<b.items.size() && sp::StepMore(done,kTakeDownLeast,TickUs(),budget);++b.tornTo) {
+        Item& it=b.items[b.tornTo];
+        if(it.st==St::kPlaced)TakeDown(it);
+        else if(it.st==St::kReady)FreeItem(it,map);
+        else continue;
+        ++done;
+    }
     if(b.inJob)return false;
-    bool waiting=false;
+    bool waiting=b.tornTo<b.items.size();
     const long long leakedBefore=leakedBodies;
     for(Item& it:b.items) {
-        if(it.st==St::kReady)FreeItem(it,map);
         if(it.st==St::kGoing && !Expire(b,it,map))waiting=true;
     }
     if(waiting)return false;
@@ -1375,7 +1411,7 @@ bool TeardownStep(Block& b,const ms::Map& map) noexcept {
 }
 
 // --- the tick's parts ---
-void TakeHooks(const ms::Map& map) noexcept {
+void TakeHooks() noexcept {
     std::vector<Hook> got;
     AcquireSRWLockExclusive(&hookLock);
     got.swap(hooks);
@@ -1401,14 +1437,14 @@ void TakeHooks(const ms::Map& map) noexcept {
             if(b.published)++recycles[h.key];
             b.published=false;
             b.again=false;
-            if(b.stage!=Stage::kTearing)BeginTeardown(b,map);
+            if(b.stage!=Stage::kTearing)BeginTeardown(b);
         }
     }
 }
 
 // The player (world) and the lead segment; the blocks ahead made ready; the records of blocks never published, now out
 // of reach, let go.
-void Prefetch(const ms::Map& map) noexcept {
+void Prefetch() noexcept {
     lead.have=false;
     unsigned char* const human=PlayerHuman();
     if(!human || !originKnown || !Readable(human,kPosition+12))return;
@@ -1442,7 +1478,7 @@ void Prefetch(const ms::Map& map) noexcept {
         if(b.published || b.stage==Stage::kTearing)continue;
         if(std::find(keep.begin(),keep.end(),kv.first)!=keep.end()){b.out=false;continue;}
         if(!b.out){b.out=true;b.outAt=now;}
-        if(moved==sp::Moved::kJump || now-b.outAt>=kDropMs)BeginTeardown(b,map);   // a jump left it behind for good
+        if(moved==sp::Moved::kJump || now-b.outAt>=kDropMs)BeginTeardown(b);   // a jump left it behind for good
     }
 }
 
@@ -1479,10 +1515,8 @@ void Summary() noexcept {
 void LetGoAll(const char* why) noexcept {
     const ms::Map map=ms::MapNow();
     const bool open=LaidInOpen(map);
-    if(worker) {
-        WaitForSingleObject(worker,INFINITE);
-        CloseHandle(worker);
-        worker=nullptr;
+    while(jobsOn) {
+        Job& job=JoinFront();
         cullqueue::Drop(job.culling);
         job.items.clear();job.owners.clear();
         if(open)for(mappacks::Ref& h:job.held)ms::DropStrong(h.ctrl);
@@ -1551,9 +1585,9 @@ void TakeTable() noexcept {
         Log("SWPROP out of memory taking the table: no props");
         return;
     }
-    Log("SWPROP table %ls templates=%zu buckets=%zu props=%zu fars=%zu (on=%d near=%d frame_us=%d)",mapName.c_str(),table->Templates(),
+    Log("SWPROP table %ls templates=%zu buckets=%zu props=%zu fars=%zu (on=%d near=%d tick_us=%d)",mapName.c_str(),table->Templates(),
         table->Buckets().size(),table->Props(),table->Fars(),Cfg().streamWorldProps ? 1 : 0,Cfg().streamWorldPropsNear,
-        Cfg().streamWorldPropsFrameUs);
+        Cfg().streamWorldPropsTickUs);
 }
 }  // namespace
 
@@ -2028,7 +2062,7 @@ bool StreamWorldPropsProbe(const char* args) noexcept {
 bool StreamWorldPropsWalking() noexcept { return walking.load(std::memory_order_acquire); }
 
 void StreamWorldPropsTick() noexcept {
-    ClockStart(worker!=nullptr);
+    ClockStart(jobsOn!=0);
     ++tickNo;
     if(pendingFresh.load(std::memory_order_acquire))TakeTable();
     if(left.Size() || retired.Size()) {   // first: what was let go is freed even with the props refused or turned off since
@@ -2044,7 +2078,7 @@ void StreamWorldPropsTick() noexcept {
     }
     try {
         const ms::Map map=ms::MapNow();
-        TakeHooks(map);
+        TakeHooks();
         if(!originKnown || !map.mgr)return;
         if(!ms::PrintsOk("SWPROP") || !mappacks::Installed()) {
             refused=true;
@@ -2070,10 +2104,10 @@ void StreamWorldPropsTick() noexcept {
         TakeFalls();
         GroundStep();
         Lap(kPhSetup);
-        Prefetch(map);
+        Prefetch();
         Lap(kPhPrefetch);
-        if(worker && job.done.load(std::memory_order_acquire))BatchDone(map);
-        if(worker && !workerSlowSaid && GameMs()-job.since>kWorkerMs) {
+        while(jobsOn && jobs[jobFront].done.load(std::memory_order_acquire))BatchDone(map);
+        if(jobsOn && !workerSlowSaid && GameMs()-jobs[jobFront].since>kWorkerMs) {
             workerSlowSaid=true;
             Log("SWPROP the worker has run past %llu s (still waited for)",kWorkerMs/1000);
         }
@@ -2100,7 +2134,7 @@ void StreamWorldPropsTick() noexcept {
             Settle(b,map);
         }
         Lap(kPhLeases);
-        if(!worker)StartBatch(map);
+        StartBatch(map);
         Lap(kPhBatch);
         AttachStep(map);
         for(auto& kv:blocks)if(kv.second->stage==Stage::kActive && kv.second->published)CountNearMissing(*kv.second,np);
@@ -2109,7 +2143,7 @@ void StreamWorldPropsTick() noexcept {
         for(auto it=blocks.begin();it!=blocks.end();) {
             Block& b=*it->second;
             if(b.stage==Stage::kActive && b.published){ReadyCheck(b);FollowStep(b);WatchStep(b,map);}
-            else if(b.stage==Stage::kFailed && !b.published)BeginTeardown(b,map);
+            else if(b.stage==Stage::kFailed && !b.published)BeginTeardown(b);
             if(b.stage==Stage::kTearing && TeardownStep(b,map)) {
                 const bool again=b.again;
                 const sw::BlockKey key=b.key;

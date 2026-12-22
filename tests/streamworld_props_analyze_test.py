@@ -19,7 +19,7 @@ def check(ok, what):
 def good() -> list[str]:
     rows = ['[00:00:01] old run SWPROP gone block=(9,9) own_bodies=5',
             '[00:00:02] SWRUN request queued: racetrack',
-            '[00:00:03] SWPROP table IG_HEIGEN601 templates=13 buckets=20 props=360 fars=120 (on=1 near=500 frame_us=3000)',
+            '[00:00:03] SWPROP table IG_HEIGEN601 templates=13 buckets=20 props=360 fars=120 (on=1 near=500 tick_us=1500)',
             '[00:00:04] SWPTEST start destroy=2 break=1 settle=60 walk=2',
             '[00:00:05] SWPTEST walk start props=90 free=12 walkers=4',
             '[00:00:30] SWPTEST walker id=11 arrived=1 lost=0 ordered=1 ms=21000 left=3.9 points=900 inside=0 deepest=0.30 navmesh=700 grid=20',

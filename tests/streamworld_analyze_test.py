@@ -271,7 +271,7 @@ place = ["1 STREAMWORLD place AF_PLACE_PRAGUE: the script's PreloadMap is given 
          "6 STREAMWORLD live on AF_PLACE_PRAGUE: the player's block (0,0) laid",
          *(f'7 STREAMWORLD far tile {n}: corner (-8,-8), 32 m cells, built in 8.0 ms' for n in range(5)),
          '8 SWPROP place AF_PLACE_PRAGUE: 93 files, 120.4 MB checked in 400 ms',
-         '8 SWPROP table AF_PLACE_PRAGUE templates=690 buckets=30 props=3533 fars=670 (on=1 near=500 frame_us=800)',
+         '8 SWPROP table AF_PLACE_PRAGUE templates=690 buckets=30 props=3533 fars=670 (on=1 near=500 tick_us=800)',
          '9 SWPROP ready block=(0,0) props=90 singles=90 fars=20 skipped=0 failed=0 ms=40']
 check(sa.place_problems(place, 'prague') == [], 'a place loaded: nothing missing')
 check(all(len(sa.place_problems(place[:i] + place[i + 1:], 'prague')) == 1 for i in (0, *range(2, len(place)))), 'each missing row is said')
