@@ -377,7 +377,7 @@ inline Body InsectBody(Shape s,float r) noexcept {
     b.push=PushClass::insect;
     return b;
 }
-// A man (the human soldiers, the NPCs): `kg` its SGO mass (100 when it has none), 0.8 m^2 standing, 1.2, 0.3 m deep.
+// A man (the human soldiers, the NPCs): `kg` with its weapons (soldier_mass.h SoldierKg; 100 when not read), 0.8 m^2 standing, 1.2, 0.3 m deep.
 // A colonist / walker of the game's fixed family mass `kg` (gravity_logic.h FamilyKg): a man scaled to that mass (area
 // with the mass's two-thirds power: a 1.5 t colonist, three times a man's height, shows about 7 m^2).
 inline Body HumanBody(float kg) noexcept {

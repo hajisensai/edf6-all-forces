@@ -841,7 +841,7 @@ void JetFrame(unsigned char* v) noexcept {
     const Kind& kind=KindOf(*j);
     timer.Mark(Air::JetStart);
     Arms arms=ReadArms(v);
-    j->burden=BurdenOf(BodyMark(v),arms.stores,arms.storeCount);
+    j->burden=BurdenOf(BodyMark(v),arms.stores,arms.storeCount,SeatedCrewMass(v));
     SetLoadPreference(*j,kind,arms);
     timer.Mark(Air::Stores);
     const bool follow=player.at && ms-player.at<10000;

@@ -229,13 +229,16 @@ inline int Cards(int n,float cardW,float cardH,float left,float right,float top,
 }
 
 // The selection's cards (Cards): the selected units grouped by kind (mapcmd::SameKind) and owner, in the order first
-// seen; each group's first unit `first` and its count. Returns the groups (at most `most`).
+// seen; a numbered squad (`squadNumbers`, may be null) has a card of its own; each group's first unit `first` and its count. Returns the groups (at most `most`).
 struct CardGroup { int first; int count; };
-inline int GroupCards(const char* const* kind,const int* owner,int n,CardGroup* out,int most) noexcept {
+inline int GroupCards(const char* const* kind,const int* owner,int n,CardGroup* out,int most,const std::uint32_t* squadNumbers=nullptr) noexcept {
     int k=0;
     for(int i=0;i<n;++i) {
         int at=-1;
-        for(int j=0;j<k && at<0;++j)if(owner[out[j].first]==owner[i] && mapcmd::SameKind(kind[out[j].first],kind[i]))at=j;
+        if(!squadNumbers || !squadNumbers[i])for(int j=0;j<k && at<0;++j) {
+            const int first=out[j].first;
+            if((!squadNumbers || !squadNumbers[first]) && owner[first]==owner[i] && mapcmd::SameKind(kind[first],kind[i]))at=j;
+        }
         if(at>=0)++out[at].count;
         else if(k<most)out[k++]=CardGroup{i,1};
     }

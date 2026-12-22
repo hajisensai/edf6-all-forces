@@ -1118,7 +1118,7 @@ void Stores(PJet& j,unsigned char* v,const Stick& s,const float* pos) noexcept {
     const int real=ReadStores(v,st,j.board ? kMostStores-SpecialRoom(j) : kMostStores);
     const int n=real+SpecialStore(j,v,st+real);   // the aircraft's own weapons as more stores (playerjet_board.inc)
     j.stores=n;j.bomb=j.hasImpact=false;j.lock=0;j.lockWeapon=nullptr;
-    j.burden=BurdenOf(static_cast<float>(j.kind->mark),st,real);
+    j.burden=BurdenOf(static_cast<float>(j.kind->mark),st,real,SeatedCrewMass(v));
     if(n==0){ForgetAircraftPayload(v);return;}   // no clickable aircraft stores
     if(j.store>=n || j.store<0)j.store=0;
     const bool held=AircraftSwitchHeld(v,s.switchStore);

@@ -475,7 +475,10 @@ void MapRosterRow(const MapCommandReadout& c,int i,wchar_t* out,std::size_t size
     const SquadRow& r=c.squad[i];
     wchar_t key[16],status[32];MapGroupDigits(c.squadGroups[i],key,_countof(key));MapSquadStatus(r,status,_countof(status));
     const wchar_t* goal=r.now.order==Order::none && r.goalDrives ? MapGoalWord(r.goal) : nullptr;   // no order of the player's: its own goal
-    _snwprintf_s(out,size,_TRUNCATE,L"%ls x%d  %ls  %ls",key,r.alive,status,goal ? goal : MapOrderWord(r.now.order));
+    const wchar_t* does=goal ? goal : MapOrderWord(r.now.order);
+    if(!r.number){_snwprintf_s(out,size,_TRUNCATE,L"%ls x%d  %ls  %ls",key,r.alive,status,does);return;}
+    wchar_t squad[32];_snwprintf_s(squad,_countof(squad),_TRUNCATE,Tr(Tx::squadNumber),r.number);
+    _snwprintf_s(out,size,_TRUNCATE,L"%ls %ls x%d  %ls  %ls",key,squad,r.alive,status,does);
 }
 // A health bar from x0 to x1 about y: dark, filled by hp / hpMax green, amber under 60 %, red under 30 %; none unknown.
 alignas(16) const float kRosterBarBack[4]={0.0f,0.0f,0.0f,0.6f};
@@ -964,9 +967,12 @@ float mapCardRects[mapbtn::kCount*4]{};int mapCardIds[mapbtn::kCount]{};int mapC
 void MapSelectionCards(void* drawer,void* ctx,Text* text,float s,float rowH,const MapCommandReadout& c,float left,float right,float top,
                        float bottom,Line* lines,int* at) noexcept {
     const char* kind[kCmdUnits];int owner[kCmdUnits],index[kCmdUnits],n=0;
-    for(int i=0;i<c.count && i<kCmdUnits;++i)if(c.unit[i].selected){kind[n]=c.unit[i].name;owner[n]=c.unit[i].owner;index[n++]=i;}
+    std::uint32_t squadNumbers[kCmdUnits];
+    for(int i=0;i<c.count && i<kCmdUnits;++i)if(c.unit[i].selected){
+        kind[n]=c.unit[i].name;owner[n]=c.unit[i].owner;squadNumbers[n]=c.unit[i].squadNumber;index[n++]=i;
+    }
     mapbtn::CardGroup group[kCmdUnits];
-    const int groups=mapbtn::GroupCards(kind,owner,n,group,kCmdUnits);
+    const int groups=mapbtn::GroupCards(kind,owner,n,group,kCmdUnits,squadNumbers);
     mapbtn::Rect card[kCmdUnits]{};
     const float cardH=2.0f*rowH+kBtnGap*s;
     int placed=mapbtn::Cards(groups,kCardW*s,cardH,left,right,top,bottom,kCardGap*s,card);
@@ -996,7 +1002,11 @@ void MapSelectionCards(void* drawer,void* ctx,Text* text,float s,float rowH,cons
         if(char* cut=std::strstr(base," x"))*cut=0;
         wchar_t word[48],name[64];
         hudtext::WordTo(base,word,_countof(word));
-        if(u.owner==kCmdOwnerHeli || u.owner==kCmdOwnerJet)
+        if(u.squadNumber) {
+            wchar_t squad[32];_snwprintf_s(squad,_countof(squad),_TRUNCATE,Tr(Tx::squadNumber),u.squadNumber);
+            _snwprintf_s(name,_countof(name),_TRUNCATE,L"%ls  %ls",squad,word);
+        }
+        else if(u.owner==kCmdOwnerHeli || u.owner==kCmdOwnerJet)
             _snwprintf_s(name,_countof(name),_TRUNCATE,Tr(u.owner==kCmdOwnerHeli ? Tx::unitHeli : Tx::unitJet),word);
         else _snwprintf_s(name,_countof(name),_TRUNCATE,L"%ls",word);
         const float* ink=dim ? kMapLocked : kWhite;
@@ -2143,11 +2153,14 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
     wchar_t one[64]{};
     for(int i=0;i<c.count && i<kCmdUnits;++i) {
         const CmdMark& u=c.unit[i];
-        if(u.riding && !u.selected)continue;   // its vehicle's mark stands for it (picked only from its panel row)
         // On the unit's body (mapcmd_logic.h BodyPoint; the user, 2026-10-09: "直接在npc身上不好吗"), where a click takes it.
         float body[3],ux=0.0f,uy=0.0f,ud=0.0f;
         mapcmd::BodyPoint(u.pos,u.air,body);
         const bool shown=Project(vp,body,width,height,&ux,&uy,&ud);
+        if(shown && u.squadNumber)
+            WorldLabel(text,lines,at,vp,width,height,body,WorldKey(kWorldMapUnit,u.of),0.0f,-24.0f*s,1,kLineScale*0.65f,
+                       u.selected ? kWhite : (u.locked || u.riding) ? kMapLocked : kMapOrder,Tr(Tx::squadNumber),u.squadNumber);
+        if(u.riding && !u.selected)continue;   // its vehicle's mark stands for it (picked only from its panel row); its number still shows
         if(mapcmd::PointOrder(u.now.order)) {
             // The ring round its point (MapPathColour: the order's own colour, the legend's), its line from the unit.
             const float* order=MapPathColour(u.now.order);
@@ -2207,7 +2220,7 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
             if(u.owner==kCmdOwnerHeli || u.owner==kCmdOwnerJet)
                 _snwprintf_s(one,_countof(one),_TRUNCATE,Tr(u.owner==kCmdOwnerHeli ? Tx::unitHeli : Tx::unitJet),kind);
             else _snwprintf_s(one,_countof(one),_TRUNCATE,L"%ls",kind);
-            WorldLabel(text,lines,at,vp,width,height,body,WorldKey(kWorldMapUnit,u.of),0.0f,-32.0f*s,1,kLineScale*0.7f,kWhite,L"%ls",one);
+            if(!u.squadNumber)WorldLabel(text,lines,at,vp,width,height,body,WorldKey(kWorldMapUnit,u.of),0.0f,-32.0f*s,1,kLineScale*0.7f,kWhite,L"%ls",one);
         }
     }
     const float squadTop=topBandH+10.0f*s;

@@ -19,7 +19,8 @@ bool DetachBuildingGroup(unsigned char* object,const buildingdata::Model& model,
                          const DetachOptions& options={}) noexcept;
 void UpdateBuildingVisualParts(unsigned char* object,const buildingdata::Model& model,
                                const std::vector<unsigned char*>& native,const std::vector<std::uint8_t>& present) noexcept;
-bool BuildingPartMoving(const unsigned char* object,std::uint32_t part) noexcept;
+// Which parts move, for all of a building's at once: the moving parts of `object` cleared from `parts` (a byte an ordinal).
+void ExcludeMovingBuildingParts(const unsigned char* object,std::vector<std::uint8_t>& parts) noexcept;
 // Where a moving part is now: the rigid move of its island from the part's placed pose.
 bool BuildingPartPose(const unsigned char* object,std::uint32_t part,buildingmotion::RigidMove& out) noexcept;
 void ForgetBuildingPart(const unsigned char* object,std::uint32_t part) noexcept;

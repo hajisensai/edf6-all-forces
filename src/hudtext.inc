@@ -444,6 +444,7 @@ HUDTEXT(whyNoWithdraw,L"nothing to send off (a support's aircraft or transport, 
         L"没有可撤离的（支援飞机、支援运输载具或已招募的小队）",L"沒有可撤離的（支援飛機、支援運輸載具或已招募的小隊）",
         L"撤収できるものがない（支援機・支援輸送車両・加入済みの分隊）")
 HUDTEXT(cmdSubAll,L"SUB-SELECTION: ALL SELECTED",L"子选择：全部选中单位",L"子選擇：全部選中單位",L"サブ選択：選択中の全ユニット")
+HUDTEXT(squadNumber,L"Squad %03u",L"小队 %03u",L"小隊 %03u",L"第%03u分隊")
 HUDTEXT(cmdSubKind,L"SUB-SELECTION: %hs (%d)",L"子选择：%hs（%d）",L"子選擇：%hs（%d）",L"サブ選択：%hs（%d）")
 HUDTEXT(cmdSubShown,L"ORDERS TO: %ls",L"指令对象：%ls",L"指令對象：%ls",L"命令対象：%ls")
 HUDTEXT(cmdPing,L"PING %d",L"信号 %d",L"信號 %d",L"ピン %d")

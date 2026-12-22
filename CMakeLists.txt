@@ -47,6 +47,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/fsbudget.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/vehicleram.cpp)
 # The gravity operations (src/gravity.cpp, the pure part src/gravity_logic.h checked by tools/gravity_check.cpp; its own line).
 target_sources(EDF6VehicleCrew PRIVATE src/gravity.cpp)
+# The soldiers' weight: their collision mass with their weapons in it (src/crew_mass.h; tests/soldier_mass_test.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/soldier_mass.cpp)
 # The unified explosion model (src/blast_wave.cpp; the physics src/blast_physics_logic.h, tests/blast_physics_logic_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/blast_wave.cpp)
 # Its propagation over the real ground (src/blast_propagation.cpp; the model src/blast_propagation_logic.h, tests/blast_propagation_logic_test.cpp).
@@ -2755,7 +2757,18 @@ target_compile_options(launcher_owner_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks launcher_owner_test)
 add_test(NAME launcher_owner COMMAND launcher_owner_test)
 
-add_executable(camera_payload_lifecycle_test EXCLUDE_FROM_ALL tests/camera_payload_lifecycle_test.cpp src/payload.cpp src/stores.cpp src/rounds.cpp src/launcher.cpp)
+# The soldiers' collision mass with their weapons in it, installed over a stand-in game (src/soldier_mass.cpp).
+add_executable(soldier_mass_test EXCLUDE_FROM_ALL tests/soldier_mass_test.cpp)
+target_include_directories(soldier_mass_test PRIVATE src common)
+target_link_libraries(soldier_mass_test PRIVATE edf6common)
+target_compile_options(soldier_mass_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks soldier_mass_test)
+add_test(NAME soldier_mass COMMAND soldier_mass_test)
+# The code it patches and calls, in the real EDF.dll.
+add_test(NAME soldier_mass_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/soldier_mass_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(soldier_mass_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
+
+add_executable(camera_payload_lifecycle_test EXCLUDE_FROM_ALL tests/camera_payload_lifecycle_test.cpp src/payload.cpp src/stores.cpp src/soldier_mass.cpp src/rounds.cpp src/launcher.cpp)
 target_include_directories(camera_payload_lifecycle_test PRIVATE src common)
 target_link_libraries(camera_payload_lifecycle_test PRIVATE edf6common user32)
 target_compile_options(camera_payload_lifecycle_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)

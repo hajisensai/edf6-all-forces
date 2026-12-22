@@ -130,6 +130,7 @@
 #include "enemy_control_pvp_native.h"
 #include "pvp_controlled_spawn.h"
 #include "scope_spread.h"
+#include "soldier_mass.h"
 #include "blast_wave.h"
 #include "blast_effects.h"
 #include "blast_present.h"
@@ -272,6 +273,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSupportUnitOnAllies,"support unit on allies",kLoadOnly) \
     M(kRouteGuide,"route guide",kLoadOnly) \
     M(kGuidance,"guidance",kLoadOnly) \
+    M(kSoldierMass,"soldier mass","the stock mass of each human's body by the body's id, written when the game makes the body: never another's") \
     M(kStores,"stores",kLoadOnly) \
     M(kEdf41Bike,"edf41 bike",kLoadOnly) \
     M(kVulcanRotor,"vulcan rotor",nullptr) \
@@ -539,6 +541,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kSupportUnitOnAllies,&Install<&InstallSupportUnitOnAllies>},   // support units stick to allies (ini SupportUnitOnAllies, live)
     {IP::kFeatures,Id::kRouteGuide,&Install<&InstallRouteGuide>},  // the stock route guide strip along the navmesh route's corners
     {IP::kFeatures,Id::kGuidance,&Install<&InstallGuidance>},      // the stock homing rounds by proportional navigation
+    {IP::kFeatures,Id::kSoldierMass,&Install<&InstallSoldierMass>},   // a soldier's collision mass with its weapons: before any soldier is made (its body, each weapon loaded)
     {IP::kFeatures,Id::kStores,&Install<&InstallStores>},          // before any mission builds a jet: the 506 builds a weapon for every holder, the others their extras
     {IP::kFeatures,Id::kEdf41Bike,[](const LoadContext&) noexcept {Log("EDF41 original sidecar hooks=%d",InstallEdf41Bike());}},
     {IP::kFeatures,Id::kVulcanRotor,[](const LoadContext&) noexcept {Log("M163 visual rotor=%d",InstallVulcanRotor());}},

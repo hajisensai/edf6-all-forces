@@ -92,7 +92,8 @@ bool SteelTideActive() noexcept {return false;}   // combined_arms.cpp: no Steel
 void Log(const char*,...) noexcept {}
 ULONGLONG GameMs() noexcept {return 100;}
 float BodyMark(const void*) noexcept {return 0;}
-Burden BurdenOf(float,const Store*,int) noexcept {return Burden{1.0f,0.0f};}   // stores.cpp (not linked here): no stores' burden
+float SeatedCrewMass(const unsigned char*) noexcept {return 0.0f;}
+Burden BurdenOf(float,const Store*,int,float) noexcept {return Burden{1.0f,0.0f};}   // stores.cpp (not linked here): no stores' burden
 bool IsHelicopter(const void*) noexcept {return false;}
 float MapFixedRay(const float*,const float*,float*) noexcept {++fixture::terrain;return -1;}
 void HeliCalled(unsigned char*,bool,const float*,DWORD) noexcept {}

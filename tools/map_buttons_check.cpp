@@ -355,6 +355,11 @@ void Broken() {
     Check(groups==4,"groups: rangers of one owner stacked, another owner's apart",groups);
     Check(g[0].first==0 && g[0].count==2 && g[1].first==2 && g[2].first==3 && g[3].first==4,"groups: in the order first seen");
     Check(GroupCards(kind,owner,5,g,2)==2,"groups: at most `most`");
+    const char* squads[]={"RANGER x4","RANGER x4","tank","tank"};
+    const int squadOwners[]={0,0,0,0};
+    const std::uint32_t squadNumbers[]={9,10,0,0};
+    Check(GroupCards(squads,squadOwners,4,g,8,squadNumbers)==3 && g[0].count==1 && g[1].count==1 && g[2].count==2,
+          "named squads get individual cards while identical vehicles stack");
 }
 
 // The M map's loadout panel's rows (map_loadout.h): variant file names decoded back, the rows built from them.

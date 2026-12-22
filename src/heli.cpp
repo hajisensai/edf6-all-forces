@@ -2678,16 +2678,16 @@ bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullpt
 namespace {
 
 // ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/aircraft-re.md §2「挂载重量」) ----
-// Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) over
-// its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
-// craft that is no stock helicopter, or one without stores.
+// Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) and
+// the soldiers aboard (SeatedCrewMass) over its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
+// craft that is no stock helicopter, or an empty one.
 float HeliMass(const unsigned char* v) noexcept {
     const HeliType* const t=TypeOf(v);
-    if(!t || !(t->mass>0.0f))return 1.0f;
+    if(!t || !(t->mass>0.0f) || BodyOf(v)!=PluginBody::none)return 1.0f;
     Store st[kMostStores];
     const int n=ReadStores(const_cast<unsigned char*>(v),st,kMostStores);
-    if(n<=0 || BodyOf(v)!=PluginBody::none)return 1.0f;
-    return BurdenOver(t->mass,st,n).mass;
+    const float crewKg=SeatedCrewMass(v);
+    return n>0 || crewKg>0.0f ? BurdenOver(t->mass,st,n,crewKg).mass : 1.0f;
 }
 // Its lift per rotor speed and horizontal blend as its physics step reads them (HeliPhysicsHook weighs them for the step
 // alone: every other reader and writer of +0x1610 / +0x1630 (Tune, the assists, the cue) sees and keeps its own).
@@ -2944,6 +2944,7 @@ struct Pilot {
     aim::Hold hold;
     aim::HoverMode mode;
     float hover;                       // the rotor that holds its height (learned, StockThrottle)
+    float hoverMass;
     float prevHeading,yawRate;
     float pitchIn,rollIn;              // the attitude the controller asks this frame (PlayerAttitudeHook's pitch / roll input)
     heliwt::Tilt tilt;                 // the rotor disk's tilt (heli_wt.h: eased toward the one wanted as the nose is)
@@ -3072,7 +3073,7 @@ void __fastcall HeliPhysicsHook(unsigned char* v) {
                 Put<float>(v,kLiftPerRotor,use.lift);Put<float>(v,kBlend,use.blend);
                 weighed=true;
                 if(mass>1.0f && weighedSaid.fetch_add(1)<kWeighedSaid)
-                    Log("HELI v=%p its stores weigh it x%.3f: lift %.4f -> %.4f a rotor, blend %.5f -> %.5f",v,mass,own.lift,
+                    Log("HELI v=%p its crew and stores weigh it x%.3f: lift %.4f -> %.4f a rotor, blend %.5f -> %.5f",v,mass,own.lift,
                         use.lift,own.blend,use.blend);
             }
         }
@@ -3116,6 +3117,7 @@ Pilot* PilotOf(unsigned char* v,const float* fwd,ULONGLONG ms) noexcept {
     std::memcpy(p->aim,fwd,12);
     const float lift=FlightNow(v).lift,mass=At<float>(v,kLiftMass);   // the takeoff cue's hover speed (its stores' weight in it)
     p->hover=aim::HoverRotor(lift,mass);
+    p->hoverMass=HeliMass(v);
     p->prevHeading=std::atan2(fwd[0],fwd[2]);
     return p;
 }
@@ -3152,7 +3154,9 @@ float SeatAxis(const unsigned char* seat,std::size_t at) noexcept {
 // The mouse-aim flight's frame (see the top): the aim moved, the attitude wanted, the attitude controller, the input block.
 void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos,const float* fwd,const float* right,bool grounded,
             float clear,float dt,ULONGLONG ms) noexcept {
-    const float ly=SeatAxis(seat,kSeatLY),ry=SeatAxis(seat,kSeatRY),side=SeatAxis(seat,kSeatLX);
+    const float ly=SeatAxis(seat,kSeatLY),ry=SeatAxis(seat,kSeatRY);
+    // The stock seat negates LX to get movement along heading row 0. The model uses that same axis.
+    const float side=-SeatAxis(seat,kSeatLX);
     // W/S are cyclic pitch. Only Space and the brake key change collective/height.
     const float fore=Clamp(-ly,-1.0f,1.0f);
     const float vert=Clamp((At<float>(seat,kSeatAscend)>0.5f ? 1.0f : 0.0f)-
@@ -3162,12 +3166,16 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     if(mx!=0.0f || my!=0.0f)aim::Move(p.aim,mx,my,k);
     const heliaero::Rotorcraft& craft=AirframeOf(v);
     const float mass=HeliMass(v),maxTilt=At<float>(v,kPlayerMaxTilt);
+    const auto flight=burden::Weighed(burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)},mass);
+    if(p.hoverMass>0.0f && p.hoverMass!=mass)p.hover=Clamp(p.hover*mass/p.hoverMass,0.1f,1.0f);
+    p.hoverMass=mass;
+    const float top=heliwt::TopOf(craft,mass);
     if(grounded)p.groundAt=ms;
     const bool lifting=ms-p.groundAt<kLiftOffMs;   // the NPC's lift-off: straight up, nothing horizontal
     const bool level=grounded || lifting;   // the disk level, nothing horizontal
     // 1. The attitude wanted: the heading and the climb (the instructor), the disk's tilt (the War Thunder model).
     float pitch=0.0f;
-    aim::Want w=aim::Instructor(p.hold,p.aim,fwd,pos,p.vel,vert,side,ModelTop(v),kPlayerClimb,maxTilt,grounded,lifting,clear,fore,
+    aim::Want w=aim::Instructor(p.hold,p.aim,fwd,pos,p.vel,vert,side,top,kPlayerClimb,maxTilt,grounded,lifting,clear,fore,
                                 &pitch,p.mode.on);
     // 2. The attitude controller. The native yaw channel is a lagged heading offset, not a rate: compensate its current
     // state and the native spring conversion (aim::PlayerYawInput). The disk banks for the turn the course commands (not
@@ -3191,7 +3199,7 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     float forward=0.0f,lateral=0.0f,acc[3]={0.0f,0.0f,0.0f};
     if(!level) {
         heliwt::Accel(craft,mass,p.tilt,p.vel,fwd,right,acc);
-        heliwt::NativeStick(p.vel,acc,At<float>(v,kDamp),FlightNow(v).blend,At<float>(v,kSpeedGain),fwd,right,&forward,&lateral);
+        heliwt::NativeStick(p.vel,acc,At<float>(v,kDamp),flight.blend,At<float>(v,kSpeedGain),fwd,right,&forward,&lateral);
     }
     // The HUD's speed set: where the tilt is taking it (W / S), 0 the hover mode's brake, else (coasting) the speed it has.
     const float along=p.vel[0]*fwd[0]+p.vel[2]*fwd[2];
@@ -3229,7 +3237,7 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
         if(vert>0.0f)Put<float>(v,kInThrottle,1.0f);
     }
     if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor, War Thunder model) as %s: top %.1f m/s (x%.3f stores), hover "
-                     "rotor %.3f, max tilt %.0f deg",v,craft.type,ModelTop(v),mass,p.hover,maxTilt*180.0f/kPi);
+                     "rotor %.3f, max tilt %.0f deg",v,craft.type,top,mass,p.hover,maxTilt*180.0f/kPi);
     if(Cfg().debug && ms-p.inputLogAt>=1000) {
         p.inputLogAt=ms;
         Log("HELI INPUT v=%p mouse=(%.3f,%.3f) vert=%.0f side=%.2f set=%.2f climb=%.2f aim=(%.3f,%.3f,%.3f) pitch=%.3f roll=%.3f "
