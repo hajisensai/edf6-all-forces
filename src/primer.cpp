@@ -84,6 +84,46 @@ constexpr float kPreyRange=1500.0f,kAirborne=6.0f;  // m: prey taken from this f
 
 bool IsCentipede(const Jet& j) noexcept { return j.role==Role::centipede; }
 
+// The native insects' own voices, from the bank each creature's game_sound already loads (pylib/vcobjects.py
+// CREATURE_SOUNDS). Only what nothing else plays: the wings and legs, the shed scales and the bite are jetsound.cpp's
+// (InsectCue, PrismCry), and the death cry is the body's own (heli_se_table's 8th row).
+enum class Call { arrive, warn, spit, hurt, link, emerge, count };
+void Voice(const Jet& j,const float* pos,Call event,ULONGLONG ms) noexcept {
+    if(!Cfg().jetSound || !(Cfg().jetSoundVolume>0.0f) || !edf41c::Ready())return;
+    const bool crawler=IsCentipede(j),hawk=j.role==Role::hawkmoth;
+    const bool queen=j.role==Role::emperor || j.role==Role::butterfly;
+    const wchar_t* cue=nullptr;
+    float volume=.60f;
+    ULONGLONG gap=185;
+    switch(event) {
+    case Call::arrive:
+        cue=crawler ? L"en_AntQueen_v_call" : queen ? L"en_BeeQueen_flapStart" : L"en_Bee_flap_start";
+        break;
+    case Call::warn:
+        cue=crawler ? L"en_Ant_v_ikaku" : queen ? L"en_BeeQueen_flapL" : hawk ? L"en_Bee_flap_L" : L"en_Bee_body_move_C";
+        volume=.82f;
+        break;
+    case Call::spit:cue=L"en_AntQueen_acidHassha";volume=.64f;gap=470;break;
+    case Call::hurt:
+        cue=crawler ? L"en_Ant_v_damage" : queen ? L"en_BeeQueen_v_damage" : L"en_Bee_v_damage";
+        volume=.43f;gap=340;
+        break;
+    case Call::link:cue=L"en_AntQueen_body_A";break;
+    case Call::emerge:cue=L"en_AntQueen_v_ikaku";break;
+    default:return;
+    }
+    // One of a species' calls at a time: a swarm hit or born together is not a wall of the same cue.
+    static ULONGLONG last[4][static_cast<int>(Call::count)]{};
+    auto& at=last[crawler ? 0 : queen ? 1 : hawk ? 2 : 3][static_cast<int>(event)];
+    if(at && ms>=at && ms-at<gap)return;
+    at=ms;
+    const float pitch=crawler ? .72f : queen ? .63f : hawk ? .76f : .84f;
+    const edf41c::SeParams params{volume*Cfg().jetSoundVolume,
+                                  pitch+.032f*std::sin(j.primer.seed+static_cast<float>(ms%2000)*.004f),4.0f,queen ? 145.0f : 95.0f,5.0f};
+    const bool played=edf41c::PlayCue(cue,pos,nullptr,params);
+    if(Cfg().primerTrace)Log("PRIMER voice %s cue=%ls played=%d",KindOf(j).name,cue,played);
+}
+
 bool OnSide(const unsigned char* o,int team) noexcept {
     return At<std::int32_t>(o,kTeam)==team && At<std::int32_t>(o,kOwnTeam)==team;
 }
@@ -214,10 +254,14 @@ void BleedHits(Jet& j,unsigned char* v,const float* pos) noexcept {
     s.bloodDamage=0.0f;
     void* const fx=damage>0.0f ? BloodFx() : nullptr;
     if(!fx)return;
-    const float scale=std::fmin(kBloodHitMax,damage*kBloodHitPerDamage)*Cfg().primerBlood;
+    float scale=std::fmin(kBloodHitMax,damage*kBloodHitPerDamage)*Cfg().primerBlood;
     if(scale<kBloodHitMin)return;
-    alignas(16) float at[4]={s.bloodAt[0],s.bloodAt[1],s.bloodAt[2],1.0f},out[4]={at[0]-pos[0],at[1]-pos[1],at[2]-pos[2],0.0f};
-    if(!Normalize(out)){out[0]=0.0f;out[1]=1.0f;out[2]=0.0f;}
+    alignas(16) float at[4]={s.bloodAt[0],s.bloodAt[1],s.bloodAt[2],1.0f},out[4]={};
+    // its own reach: a point past it is not on it (primer::Splash)
+    const float span=j.role==Role::emperor ? 36.0f : j.role==Role::butterfly ? 30.0f : IsCentipede(j) ? 12.0f : 19.0f;
+    const float eye[3]={player.pos[0],player.pos[1]+kChest,player.pos[2]};
+    scale*=primer::Splash(pos,span,player.at ? eye : nullptr,at,out);
+    if(scale<kBloodHitMin)return;
     const BloodHitParams p{1.0f,1,0,{0,0},500.0f};
     reinterpret_cast<BloodHitFn>(image+kBloodHit)(fx,at,out,out,reinterpret_cast<const float*>(v+kMatrix),BloodColour(j),scale,&p);
 }
@@ -974,21 +1018,33 @@ void PrimerFrame(Jet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms)
         v[kFireGun]=0;v[kFireMissile]=0;
         return;
     }
-    if(!j.primer.init)Init(j,v,pos,ms);
+    const bool born=!j.primer.init;
+    if(born)Init(j,v,pos,ms);
     auto& state=j.primer;
+    bool cried=false;
+    if(born)Voice(j,pos,Call::arrive,ms);
     if(j.role==Role::butterfly && !state.provoked &&
        (state.bloodDamage>0.f || At<float>(v,kHp)<At<float>(v,kHpMax))) {
         state.provoked=true;
         state.angerAt=ms;
         state.hunt=0;
         PrismCry(pos);
+        cried=true;
     }
     PrimerTeam(v,j.role==Role::butterfly && !state.provoked ? kTeamNeutral : kTeamEnemy);
     j.m.ready=true;
+    if(state.bloodDamage>0.0f && !cried)Voice(j,pos,Call::hurt,ms);
+    const int hunt=state.hunt;
+    const bool linked=state.ahead!=nullptr,regrowing=state.regrowAt!=0;
     BleedHits(j,v,pos);
     if(IsCentipede(j))CentipedeFrame(j,v,pos,dt,ms);
     else if(IsMoth(j.role))MothFrame(j,v,pos,dt,ms);
     else DragonflyFrame(j,v,pos,dt,ms);
+    if(IsCentipede(j)) {
+        if(!linked && state.ahead)Voice(j,pos,Call::link,ms);
+        if(regrowing && !state.regrowAt)Voice(j,pos,Call::emerge,ms);
+        if(state.fired&1)Voice(j,pos,Call::spit,ms);
+    } else if(j.role!=Role::butterfly && state.hunt==1 && hunt!=1)Voice(j,pos,Call::warn,ms);   // the butterfly's: PrismCry
     Trace(j,pos,v,ms);
 }
 
