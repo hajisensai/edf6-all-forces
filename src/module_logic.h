@@ -29,7 +29,7 @@ enum class InstallPhase : std::uint8_t {
     kHeliProfile,        // flown from the heli pilot's frame: installed only with the heli profile (plugin.cpp CheckHeliProfile)
     kFeatures,           // the features' own hooks (their order among themselves: the table's)
     kMission,            // the mission's start and the per-frame hooks it triggers; the crews' seat hook
-    kLast,               // the probes that chain call sites other hooks redirect at load
+    kLast,               // what chains call sites and slots other hooks take at load (the probes, the recoil outermost)
 };
 // The mission's start (mission.cpp MissionStart), before the mission's preloads.
 enum class ResetPhase : std::uint8_t {
