@@ -80,7 +80,7 @@ static int KeyIndexOf(SupportKeyOf keyOf,int units,const wchar_t* key) noexcept 
     return -1;
 }
 
-SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf keyOf,int units,SupportSeatsOf seatsOf) noexcept {
+SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf keyOf,int units,SupportSeatsOf seatsOf,bool vehicleDefaults) noexcept {
     SupportConfig c;
     if(!read)return c;
     if(units>kSupportConfigUnits)units=kSupportConfigUnits;
@@ -155,7 +155,8 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         if(!unit)continue;
         wchar_t key[96],why[160];
         _snwprintf_s(key,_TRUNCATE,L"SupportVehicle_%ls",unit);
-        if(!read(context,key,text,std::size(text)))continue;
+        text[0]=0;
+        if(!read(context,key,text,std::size(text)) && !vehicleDefaults)continue;   // unset: ParseVehicleSetting has the default
         if(!ParseVehicleSetting(text,VehicleBodyOfKey(unit),&c.vehicle[i],why,std::size(why))) {
             wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"原版挂载（%ls）"),why);
             Problem(c,key,text,fallback);
@@ -166,7 +167,8 @@ SupportConfig ParseSupportConfig(SupportIniRead read,void* context,SupportKeyOf 
         if(!kPlayerVehicles[i].Active())continue;
         wchar_t key[96],why[160];
         _snwprintf_s(key,_TRUNCATE,L"SupportVehicle_%ls",kPlayerVehicles[i].key);
-        if(!read(context,key,text,std::size(text)))continue;
+        text[0]=0;
+        if(!read(context,key,text,std::size(text)) && !vehicleDefaults)continue;
         if(!ParseVehicleSetting(text,kPlayerVehicles[i].body,&c.playerVehicle[i],why,std::size(why))) {
             wchar_t fallback[192];_snwprintf_s(fallback,_TRUNCATE,EDF_TR(L"原版挂载（%ls）"),why);
             Problem(c,key,text,fallback);
@@ -208,7 +210,7 @@ std::size_t ReadIni(void* context,const wchar_t* key,wchar_t* out,std::size_t ca
 void LoadSupportConfig(const wchar_t* iniPath) noexcept {
     if(!iniPath)return;
     IniFile ini{iniPath};
-    auto* next=new(std::nothrow) SupportConfig(ParseSupportConfig(&ReadIni,&ini,&SupportCallKey,SupportCallCount(),&SupportCallSeats));
+    auto* next=new(std::nothrow) SupportConfig(ParseSupportConfig(&ReadIni,&ini,&SupportCallKey,SupportCallCount(),&SupportCallSeats,true));
     if(!next)return;
     char problems[3*std::size(next->problems)]{};   // UTF-8: up to three bytes per UTF-16 code unit
     if(next->problems[0])WideCharToMultiByte(CP_UTF8,0,next->problems,-1,problems,sizeof(problems),nullptr,nullptr);

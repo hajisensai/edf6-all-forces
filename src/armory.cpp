@@ -427,6 +427,7 @@ ar::lookview::LookView lookView;     // the look drawer over lookEdit
 ar::roomws::RoomWorkspaceView roomWsView;
 ar::roomws::Data roomWsData;
 const wchar_t* buttonAsked=nullptr;   // a button of the screen's own layout to press (TakeButtonRequest)
+bool readyWanted=false;   // Button_Mission asked: the state it is to reach (the button only toggles)
 bool pressing=false;                  // ...taken: room_ui presses it this frame
 // The workspaces (armory_nav.h Kind) in the order of armory_tabs.h's pages.
 static_assert(ar::nav::kKinds==5 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
@@ -1315,7 +1316,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     // the sortie (Space / START / its button): the mission select, on the HQ and in the room alike
     if(he.sortie)mapAsked=true;
     // 准备 / 取消准备: the room's own handshake (HUiRoom Request_ReadyWait), the host's start among them
-    if(he.ready)AskButton(L"Button_Mission","ready");
+    if(he.ready){readyWanted=!hubDef.ready;AskButton(L"Button_Mission","ready");}
     if(he.system>=0 && he.system<hubDef.systems)AskButton(systemRow[he.system]->button,"system menu");
     if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(editingPlayer));
     bool unready=false;   // something to take was changed: not what the room was told is ready
@@ -1367,6 +1368,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         }
     }
     if((unready || rewrote) && hubDef.home && hubDef.room && hubDef.ready && !buttonAsked) {
+        readyWanted=false;
         AskButton(L"Button_Mission","edited while ready");
         ar::Note(state,EDF_TR(L"装备改了，已取消准备"));
     }
@@ -1441,6 +1443,8 @@ const wchar_t* TakeButtonRequest() noexcept {
     if(state.open && !pressing)return nullptr;
     const wchar_t* const name=buttonAsked;
     buttonAsked=nullptr;pressing=false;
+    // the game changed the ready state itself while the keys were still down (the host's new mission): a press would undo it
+    if(name && !std::wcscmp(name,L"Button_Mission") && hubDef.ready==readyWanted)return nullptr;
     return name;
 }
 void ButtonRefused(const wchar_t* name) noexcept {

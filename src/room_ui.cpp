@@ -611,6 +611,7 @@ void NativeEntryDisplay(unsigned char* self,bool shown) noexcept {
 // the next time the screen is built it has them.
 void HideStockEntries(unsigned char* self) noexcept {
     if(!nativeEntryOk || !armoryui::Installed())return;   // no 整备 (its contracts refused): the stock entries are the way in
+    if(!armoryui::Home() && !st.nativeEntry.ready)return;   // AutoSortiePrep=0 and no 整备 button bound: the same
     static constexpr const wchar_t* kRoom[]={L"Button_Weapon"};
     static constexpr const wchar_t* kHq[]={L"ButtonGotoSelectArmy",L"ButtonGotoSelectArmy2P_1",L"ButtonGotoSelectArmy2P_2"};
     const wchar_t* const* const names=st.room ? kRoom : kHq;
