@@ -5,6 +5,7 @@
 // room_workspace_logic.h。
 #include "armory_logic.h"
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 
 namespace crew::armory::roomview {
@@ -14,7 +15,9 @@ inline constexpr int kNeedsMost=8;    // the start panel's lines
 inline constexpr std::size_t kRulesCap=512;   // full unwrapped disabled-units list (never truncated at 64 chars)
 
 enum class Files : std::uint8_t { checking, ready, generating, failed, old };   // room_sync.h MemberFiles
+inline constexpr std::size_t kIdMost=65;   // the member's EOS ProductUserId text (coop_member_attribute_api.h memberId)
 struct Member {
+    char id[kIdMost]{};               // who it is, whatever its place in the list or its name; empty: not known
     std::uint32_t ordinal=0;
     bool host=false,self=false,armed=false;
     int cls=-1;                       // -1: not said
@@ -24,6 +27,7 @@ struct Member {
 };
 enum class Dot : std::uint8_t { idle, busy, ready, warn };
 struct Row {
+    char id[kIdMost]{};
     wchar_t name[kTextMost]{};
     wchar_t detail[kTextMost]{};
     Dot dot=Dot::idle;
@@ -93,6 +97,7 @@ inline void Append(wchar_t* out,const wchar_t* s) noexcept {
 inline Row RowOf(const Member& m,const wchar_t* const* classNames,int classCount,const Words& w) noexcept {
     Row r;
     r.self=m.self;
+    std::memcpy(r.id,m.id,sizeof(r.id));
     wchar_t name[kTextMost]{};
     if(m.displayName[0])CopyText(name,kTextMost,m.displayName);
     else _snwprintf_s(name,_TRUNCATE,w.member,static_cast<int>(m.ordinal)+1);

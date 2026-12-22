@@ -107,7 +107,7 @@ inline void Use(State& s,int id,const Presets& ps,const Words& w,Effects* fx,Res
 }
 // The name box's text: always typed into, whatever has the focus.
 inline void Type(State& s,const Input& in,bool erase) noexcept {
-    for(int i=0;i<in.ntyped && i<8;++i)AppendChar(s.renameText,in.typed[i]);
+    for(int i=0;i<in.ntyped && i<ime::kTypedMost;++i)AppendChar(s.renameText,in.typed[i]);
     if(erase)PopChar(s.renameText);
 }
 // Left / right on the name: a suggested one.

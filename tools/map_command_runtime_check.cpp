@@ -704,6 +704,37 @@ void PadButtons() noexcept {
     Check(!game.padUi && !MapPlaceHoldsPad(),"B leaves them");
     frame(XINPUT_GAMEPAD_X);game.padX.since-=700;frame(XINPUT_GAMEPAD_X);frame(0);
     Check(MapCommandEscape() && !MapCommandEscape(),"Esc leaves them once, then it is the map's");
+    // X held is the way out as well as in, once a hold; tapped among the buttons it chooses no unit and leaves nothing.
+    const auto hold=[&]{frame(XINPUT_GAMEPAD_X);game.padX.since-=700;frame(XINPUT_GAMEPAD_X);const bool on=game.padUi;frame(XINPUT_GAMEPAD_X);
+        Check(game.padUi==on,"X still held: it does not turn back");frame(0);Check(game.padUi==on,"let go: as the hold left it");};
+    hold();Check(game.padUi,"X held: in");
+    const int picked=game.supportPick;
+    pad(XINPUT_GAMEPAD_X);Check(game.padUi && game.supportPick==picked,"X tapped among the buttons: nothing");
+    hold();Check(!game.padUi && !MapPlaceHoldsPad(),"X held again: out, the pad the map's");
+    // A on a support arms it; still down, let go, and the frames after place nothing: only a new press does.
+    hold();
+    frame(XINPUT_GAMEPAD_A);
+    Check(game.armedSupport>=0 && !game.padUi && !supportCalls,"A down: armed, not placed");
+    for(int i=0;i<5;++i)frame(XINPUT_GAMEPAD_A);
+    Check(!supportCalls && game.armedSupport>=0,"A still down: not placed");
+    frame(0);frame(0);
+    Check(!supportCalls && game.armedSupport>=0,"A let go: not placed");
+    pad(XINPUT_GAMEPAD_A);
+    Check(supportCalls==1 && game.armedSupport<0,"A pressed again: placed, once");
+    supportCalls=0;
+    // One layer a press, by B and by Esc: the menu, the armed point, the focus, then the map's own.
+    for(const bool esc:{false,true}) {
+        const auto back=[&]{ if(esc)return MapCommandEscape();pad(XINPUT_GAMEPAD_B);return true; };
+        hold();
+        game.dismountMenu=true;frame(0);
+        Check(back() && !game.dismountMenu && game.padUi,"the menu first, the focus stays");
+        Check(back() && !game.padUi,"then the focus");
+        hold();pad(XINPUT_GAMEPAD_A);
+        Check(game.armedSupport>=0,"armed");
+        Check(back() && game.armedSupport<0 && !game.padUi && !supportCalls,"the armed point, nothing placed");
+        if(esc)Check(!MapCommandEscape(),"then Esc is the map's");
+        else Check(!MapPlaceHoldsPad() && !MapPadOnButtons(),"then B is the map's");
+    }
     MapCommandSupportButtons(nullptr,nullptr,0);ResetMapCommands();
 }
 void SupportInput() noexcept {

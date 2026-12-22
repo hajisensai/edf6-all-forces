@@ -201,6 +201,7 @@ struct Page {
         rv::Member m[7]{};
         static const wchar_t* names[]={L"hajimi",L"StormOne",L"夜航_西瓜",L"Commander-Of-The-Fourth-Fleet",L"moko",L"第八小队队长",L"rin"};
         for(int i=0;i<7;++i){
+            _snprintf_s(m[i].id,_TRUNCATE,"0002%012d",i);
             m[i].ordinal=i;m[i].host=i==0;m[i].self=i==0;m[i].armed=i%3!=1;m[i].cls=i%4;
             m[i].files=i==4 ? rv::Files::generating : rv::Files::ready;m[i].missing=i==4 ? 3 : 0;
             ar::CopyText(m[i].displayName,std::size(m[i].displayName),names[i]);
@@ -278,7 +279,7 @@ struct Page {
             nav::Step(h,hub,ps,w,hw,ar::Input{});
         }
     }
-    void Type(const wchar_t* t) { ar::Input in;for(;*t && in.ntyped<8;++t)in.typed[in.ntyped++]=*t;nav::Step(h,hub,ps,w,hw,in); }
+    void Type(const wchar_t* t) { ar::Input in;for(;*t && in.ntyped<crew::ime::kTypedMost;++t)in.typed[in.ntyped++]=*t;nav::Step(h,hub,ps,w,hw,in); }
     void Click(const ar::skin::Rect& r) {
         ar::Input in;in.pointer=true;in.x=(r.x0+r.x1)/2;in.y=(r.y0+r.y1)/2;
         nav::Step(h,hub,ps,w,hw,in);

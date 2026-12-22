@@ -56,6 +56,7 @@ public:
     virtual int TakeFocus() noexcept { return focus::kNone; }       // the page itself moved it (an item opened, a class changed)
     // The question before `id` (a danger spot), its button's word.
     virtual void Ask(int /*id*/,wchar_t* /*text*/,std::size_t /*cap*/,const wchar_t** /*verb*/) const noexcept {}
+    virtual bool AskStands(int /*id*/) const noexcept { return true; }           // what that question is about is still there
     virtual int DeleteKey(int /*id*/) const noexcept { return focus::kNone; }   // Del on `id`: the danger spot it stands for
     virtual void Wheel(float /*x*/,float /*y*/,int /*n*/) noexcept {}           // the list under the pointer, nothing else
     // Its text box.
@@ -201,6 +202,7 @@ inline void OpenPage(HubState& h,const Hub& hub,int kind,int row) noexcept {
     else if(kind==kVehicles || kind==kSquads)h.lastAssembly=kind;
     h.drawer=kind;
     h.focus=h.kept[kind];
+    h.focus.Let();
     if(!h.opened[kind]){hub.views[kind]->Open(row,CurrentClass(hub));h.opened[kind]=true;h.focus=focus::Focus{};}
 }
 // The page's edits written (false: refused, the reason on the note).
@@ -331,15 +333,17 @@ inline void Fire(HubState& h,const Hub& hub,const Presets& ps,const HubWords& hw
 // A frame of the menu over the page; the page hears nothing.
 inline void MenuFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const Input& in,HubEffects* e) noexcept {
     State& s=h.screen;
-    popup::Check(s,ps);
-    if(s.popup==Popup::none)return;
     DrawerView& v=*hub.views[h.drawer];
+    popup::Check(s,ps);
+    if(s.popup==Popup::ask && s.ask>=0 && !v.AskStands(s.ask))s.popup=Popup::none;   // what it was about is gone: so is the question
+    if(s.popup==Popup::none){h.menuOf=Popup::none;return;}
     focus::Focus& f=h.menu;
     if(s.popup!=h.menuOf){
         f=focus::Focus{};
         f.id=s.popup==Popup::actions && h.menuFrom!=focus::kNone ? h.menuFrom : popup::Home(s,ps);
         if(s.popup==Popup::actions)h.menuFrom=focus::kNone;
         h.menuOf=s.popup;
+        h.outside=false;
     }
     focus::Spots all;
     popup::Spots(s,ps,hub.systems,&all);
@@ -371,9 +375,9 @@ inline void MenuFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
 // The open text box: characters, Backspace, Enter / Esc / up / down out of it. True: the frame was its.
 inline bool TypingFrame(HubState& h,DrawerView& v,const focus::Spots& all,const Input& in,HubEffects* e) noexcept {
     const State& s=h.screen;
-    wchar_t chars[8]{};
+    wchar_t chars[ime::kTypedMost]{};
     int n=0;
-    for(int i=0;i<in.ntyped && i<8;++i){
+    for(int i=0;i<in.ntyped && i<ime::kTypedMost;++i){
         const wchar_t c=in.typed[i];
         const bool slash=c==L'/' || c==L'\x3001' || c==L'\xFF0F';
         const bool drop=h.eatSlash && slash;
@@ -443,12 +447,13 @@ inline HubEffects Step(HubState& h,const Hub& hub,const Presets& ps,const Words&
             const int to=v.TakeFocus();
             if(all.Usable(to))h.focus.id=to;
             focus::Settle(h.focus,all,v.Home(-1));
-            h.focus.key=in.held[kConfirm] && h.screen.popup==Popup::none;
+            if(h.screen.popup!=Popup::none)h.focus.Let();
+            else h.focus.key=in.held[kConfirm];
             if(h.focus.id<kShell)h.kept[h.drawer]=h.focus;
         }
     } done{h,hub,ps,in};
     DrawerView& v=*hub.views[h.drawer];
-    if(Fresh(s,in,kToggle) && s.popup!=Popup::rename){
+    if(Fresh(s,in,kToggle) && !Typing(h,hub)){
         const bool menu=s.popup!=Popup::none;
         s.popup=h.menuOf=Popup::none;
         if(hub.home){if(!menu)OpenSystem(h,hub);}
@@ -535,7 +540,11 @@ inline HubEffects Step(HubState& h,const Hub& hub,const Presets& ps,const Words&
     // --- what fired ---
     if(clicked!=focus::kNone)Fire(h,hub,ps,hw,all,clicked,in.x,in.y,&e);
     else if(k.press[kConfirm])Fire(h,hub,ps,hw,all,h.focus.id,-1.f,-1.f,&e);
-    else if(k.press[kDelete])Fire(h,hub,ps,hw,all,v.DeleteKey(h.focus.id),-1.f,-1.f,&e);
+    else if(k.press[kDelete]){
+        const int del=v.DeleteKey(h.focus.id);
+        if(del!=focus::kNone)v.Focused(h.focus.id,true);   // the one in focus is the one it is about, the pointer having put it there too
+        Fire(h,hub,ps,hw,all,del,-1.f,-1.f,&e);
+    }
     else if(k.press[kCancel] || (k.press[kMouseRight] && in.pointer)){
         const int to=v.Back(h.focus.id);
         if(to>=0){h.focus.id=to;h.focus.at=skin::Rect{};}

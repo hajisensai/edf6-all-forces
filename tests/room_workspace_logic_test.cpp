@@ -57,6 +57,7 @@ void OnlineRoomAndPvpAndChat() {
     rv::Member m[12]{};
     for(int i=0;i<12;++i){
         m[i].ordinal=i;m[i].host=(i==0);m[i].self=(i==0);m[i].armed=(i%2==0);m[i].files=rv::Files::ready;
+        _snprintf_s(m[i].id,_TRUNCATE,"id%d",i);
         _snwprintf_s(m[i].displayName,64,_TRUNCATE,L"Soldier_%d",i+1);
     }
     rv::Panel panel{};
@@ -107,14 +108,17 @@ void OnlineRoomAndPvpAndChat() {
     v.Ask(V::kKickId+1,text,kTextMost,&verb);
     Check(std::wcsstr(text,L"Soldier_2") && *verb,"the question says whom");
     rw::Action kick=Use(v,V::kKickId+1);
-    Check(kick.kind==rw::ActionKind::kickMember && kick.memberIndex==1,"移出 targets him");
+    Check(kick.kind==rw::ActionKind::kickMember && !std::strcmp(kick.memberId,"id1"),"移出 targets him");
     // asked about member 1, who moves to another row before the answer, or leaves
     v.Ask(V::kKickId+1,text,kTextMost,&verb);
     const rv::Row him=panel.row[1];
     panel.row[1]=panel.row[2];panel.row[2]=him;
     kick=Use(v,V::kKickId+1);
-    Check(kick.kind==rw::ActionKind::kickMember && kick.memberIndex==2,"his row moved: still him");
+    Check(kick.kind==rw::ActionKind::kickMember && !std::strcmp(kick.memberId,"id1") && v.AskStands(V::kKickId+1),"his row moved: still him");
+    // another of the same name is not him
+    std::memcpy(panel.row[3].name,him.name,sizeof(him.name));
     panel.row[2]=panel.row[3];
+    Check(!v.AskStands(V::kKickId+1),"gone: the question goes too");
     Check(Use(v,V::kKickId+1).kind==rw::ActionKind::none,"gone: nobody else is put out");
     panel.row[2]=panel.row[1];panel.row[1]=him;
     // the price, on the page itself
@@ -159,7 +163,7 @@ void Guest() {
     rv::Words w{};
     w.membersHead=L"Members %d";w.member=L"Member %d";
     rv::Member m[14]{};
-    for(int i=0;i<14;++i){m[i].ordinal=i;m[i].host=i==0;m[i].self=i==1;}
+    for(int i=0;i<14;++i){_snprintf_s(m[i].id,_TRUNCATE,"id%d",i);m[i].ordinal=i;m[i].host=i==0;m[i].self=i==1;}
     rv::Panel panel{};
     rv::Compose(m,14,nullptr,0,nullptr,nullptr,0,true,w,&panel);
     rv::ComposeRules(true,1.f,L"",w,&panel);

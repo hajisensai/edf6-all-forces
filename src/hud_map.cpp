@@ -1753,9 +1753,11 @@ float MapPvpPanel(void* drawer,void* ctx,Text* text,float width,float s,float to
     constexpr int kButtons=pvpmenu::kItems,kFactionRows=(pvp_match::kFactionCount+1)/2,kRows=pvpmenu::kFaction0+kFactionRows;
     const float titleH=AdaptiveRowH(text,kLineScale*0.7f,s,8.0f,DockRowPx(c));
     const float footH=AdaptiveRowH(text,kLineScale*0.56f,s,4.0f,16.0f);
-    // Rows as high as the dock has room for, up to the 43 px that make a 40 px button.
-    const float rowH=std::fmax(AdaptiveRowH(text,kLineScale*0.64f,s,8.0f,22.0f),
-                               std::fmin(43.0f*s,(bottom-top-titleH-2.0f*footH-8.0f*s)/static_cast<float>(kRows)));
+    // Rows as high as the dock has room for, up to the 43 px that make a 40 px button; the 「摆放」 panel under them keeps its
+    // own (folded: its title; open: its list, these at their text's height).
+    const float under=c.placeOn ? 56.0f*s : 0.0f,textRowH=AdaptiveRowH(text,kLineScale*0.64f,s,8.0f,22.0f);
+    const float rowH=c.placeOn && c.placeOpen ? textRowH :
+        std::fmax(textRowH,std::fmin(43.0f*s,(bottom-under-top-titleH-2.0f*footH-8.0f*s)/static_cast<float>(kRows)));
     if(!LineSink{lines,at}.Room(kButtons+4,__func__) || top+titleH>bottom){MapCommandPvpButtons(nullptr,nullptr,0,nullptr);return top;}
     const float x1=width-12.0f*s,x0=x1-std::fmin(420.0f*s,width*0.32f);
     const float expandedBottom=top+titleH+static_cast<float>(kRows)*rowH+2.0f*footH+8.0f*s;
@@ -1764,7 +1766,7 @@ float MapPvpPanel(void* drawer,void* ctx,Text* text,float width,float s,float to
     const bool overTitle=pointer && c.px>=x0 && c.px<x1 && c.py>=top && c.py<top+titleH;
     // Opened and folded by a click on its title (kPvpFold) or R3's focus, never by the pointer passing over it: the
     // panels under it in the dock stay where they are while the pointer moves (MapDock).
-    const bool open=(MapPvpOpen() || padPick>=0) && expandedBottom<=bottom;
+    const bool open=(MapPvpOpen() || padPick>=0) && expandedBottom<=bottom+0.5f;   // rowH may fill the room exactly
     const float panelBottom=open ? expandedBottom : top+titleH;
     MapUiBox(drawer,ctx,x0,top,x1,panelBottom,lines,*at);
     Rect(drawer,ctx,x0,top,x1,top+titleH,BtnFillOf(c,overTitle,kBtnFill));
@@ -2287,7 +2289,7 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
     if(!c.allowed)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kAmber,L"%ls",Tr(Tx::npcOfflineOnly));
     else if(!c.pickable)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,L"%ls",Tr(Tx::npcNone));
     else if(!c.selected && !m.pad)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,L"%ls",Tr(Tx::cmdHintSelect));
-    else if(m.pad)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,Tr(c.padUi ? Tx::mapPadSelection : Tx::npcPadKeys),sel);
+    else if(m.pad)Label(text,lines,at,width*0.5f,y,1,kLineScale*0.75f,kWhite,c.padUi ? L"%ls" : Tr(Tx::npcPadKeys),sel);
     else {
         wchar_t key[6][24];
         const mapkeys::Key shown[6]={mapkeys::attackMove,mapkeys::back,mapkeys::reverse,mapkeys::stop,mapkeys::holdFire,mapkeys::subgroup};

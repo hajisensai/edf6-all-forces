@@ -61,6 +61,7 @@
 #include "map.h"
 #include "memory.h"
 #include "ui_fit.h"
+#include "ime_window.h"
 #include "ui_gpu.h"
 #include "stores.h"
 #include "ui_text.h"
@@ -134,19 +135,17 @@ std::atomic<bool> wantText{false};   // open: the wheel and WM_CHAR are ours
 std::atomic<int> wheel{0};
 int wheelRemainder=0;   // UI thread: high-resolution wheels send fractions of WHEEL_DELTA
 menupad::Stick moveStick;
-SRWLOCK typedLock=SRWLOCK_INIT;
-wchar_t typed[8]{};
-int ntyped=0;
+ime::TextInput textInput;   // the open text box: its characters, the input method
 HWND subclassed=nullptr;
 WNDPROC prevProc=nullptr;
 bool unicodeProc=true;
 LRESULT CALLBACK WindowProc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
+    LRESULT answer=0;
+    if(textInput.Message(w,msg,wp,lp,&answer))return answer;
     if(wantText.load(std::memory_order_relaxed)) {
         if(msg==WM_MOUSEWHEEL){wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wp),std::memory_order_relaxed);return 0;}
         if(msg==WM_CHAR && wp>=0x20 && wp!=0x7F) {
-            AcquireSRWLockExclusive(&typedLock);
-            if(ntyped<static_cast<int>(std::size(typed))-1)typed[ntyped++]=static_cast<wchar_t>(wp);
-            ReleaseSRWLockExclusive(&typedLock);
+            textInput.Put(static_cast<wchar_t>(wp));
             return 0;
         }
     }
@@ -214,6 +213,20 @@ void ReadPointer(ar::Input& in) noexcept {
     in.x=page.x;in.y=page.y;
 }
 
+ar::skin::Rect textBox{};   // UI thread: the box typed into (the focus is on it), from Frame
+// It in the window's client area: where the input method's own window goes.
+POINT TextBoxAt() noexcept {
+    const ar::skin::Rect r=textBox;
+    RECT client{};
+    AcquireSRWLockShared(&geometryLock);
+    const Geometry g=geometry;
+    ReleaseSRWLockShared(&geometryLock);
+    if(!subclassed || !GetClientRect(subclassed,&client) || !(g.targetW>0.f) || !(g.targetH>0.f))return POINT{};
+    const uifit::Map m=uifit::Fit(g.vp[2],g.vp[3]);
+    return POINT{static_cast<LONG>((g.vp[0]+m.ox+r.x0*m.sx)*static_cast<float>(client.right)/g.targetW),
+                 static_cast<LONG>((g.vp[1]+m.oy+r.y1*m.sy)*static_cast<float>(client.bottom)/g.targetH)};
+}
+
 // A stick axis past the pad's right dead zone, -1..1 (0 inside it).
 float StickAxis(SHORT v) noexcept {
     constexpr float kStickDead=XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE,kFull=32767.f;
@@ -239,24 +252,21 @@ ar::Input ReadInput(bool toggleDown,bool typing) noexcept {
     ar::Input in;
     in.pad=padLast;
     in.held[ar::kToggle]=toggleDown;
-    {
-        AcquireSRWLockExclusive(&typedLock);
-        for(int i=0;i<ntyped;++i)in.typed[i]=typed[i];
-        in.ntyped=ntyped;ntyped=0;
-        ReleaseSRWLockExclusive(&typedLock);
-    }
+    in.ntyped=textInput.Take(in.typed,typing);
     const int delta=wheel.exchange(0,std::memory_order_relaxed);
     if(!InFront() || MapHoldsKeys()){
-        wheelRemainder=0;moveStick={};in.ntyped=0;
+        wheelRemainder=0;moveStick={};textInput.Open(subclassed,false);textInput.Drop();in.ntyped=0;
         return in;
     }
     // KeepArmory (room_ui.cpp) can run while the window is in the background. Bind when it first has focus.
     if(!subclassed)Subclass();
+    textInput.Open(subclassed,typing && wantText.load(),TextBoxAt());
     wheelRemainder+=delta;
     in.wheel=wheelRemainder/WHEEL_DELTA;
     wheelRemainder%=WHEEL_DELTA;
     bool* h=in.held;
     ar::keys::Keyboard(Down,typing,&in);
+    if(textInput.Holds(typing,ar::keys::KeyboardDown(in)))ar::keys::Masked(&in);
     for(int k=0;k<ar::kKeyCount;++k)if(h[k] && k!=ar::kToggle)padLast=false;
     XINPUT_STATE pad{};
     if(PadState(&pad)) {
@@ -756,8 +766,10 @@ void FillRoom() noexcept {
     for(int i=0;i<n;++i){
         m[i].ordinal=got[i].ordinal;m[i].host=got[i].host;m[i].self=got[i].self;m[i].armed=got[i].armed;
         m[i].cls=got[i].cls;m[i].files=static_cast<rv::Files>(got[i].files);m[i].missing=got[i].missing;
-        if(nat.valid && i<nat.memberCount && nat.memberName[i][0])
-            ar::CopyText(m[i].displayName,std::size(m[i].displayName),nat.memberName[i]);
+        static_assert(sizeof(m[i].id)==sizeof(got[i].id));
+        std::memcpy(m[i].id,got[i].id,sizeof(m[i].id));
+        for(int k=0;nat.valid && k<nat.memberCount;++k)
+            if(m[i].id[0] && !std::strcmp(nat.member[k].id,m[i].id))ar::CopyText(m[i].displayName,std::size(m[i].displayName),nat.member[k].name);
         if(got[i].self)host=got[i].host;
     }
     const wchar_t* names[ar::nav::kClassMost]{};
@@ -930,7 +942,7 @@ void CloseNow(const char* why,bool hold=false) noexcept {
     overSelect.store(false);
     ar::Close(state);
     WeaponsView(false);
-    wantText.store(false);
+    wantText.store(false);textInput.Open(subclassed,false);
     if(hold && openOn && drawOn.load()==openOn) {
         ar::HandoffAsk(handoff);
         mapDrawn.store(false);mapShown.store(false);
@@ -1192,7 +1204,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         // it stays, reads nothing, and goes on when the screen has its input again.
         CommitEdits("the screen lost its input");
         arrival=ar::Arrival::waiting;
-        wantText.store(false);
+        wantText.store(false);textInput.Open(subclassed,false);
         Log("ARMORY the screen %p lost its input: 整备 waits for it",static_cast<void*>(openOn));
     }
     bool arrived=false;
@@ -1224,6 +1236,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         presets.roomOffer=presetshare::RoomTick(openRoomNow,news,std::size(news));
         if(news[0])ar::Note(state,news);
     }
+    textBox=state.popup==ar::Popup::rename ? hub.menu.at : hub.focus.at;
     ar::Input in=ReadInput(toggleDown,ar::nav::Typing(hub,hubDef));
     in.dt=FrameSeconds();
     if(arrived)ar::Latch(state,in);
@@ -1268,7 +1281,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         case ar::roomws::ActionKind::openPack: AskButton(L"Button_DLCSelect","room pack"); break;
         case ar::roomws::ActionKind::leaveRoom: AskButton(L"Button_Exit","leave room"); break;   // the game asks to confirm
         case ar::roomws::ActionKind::kickMember:
-            if(roomnative::KickNativeMember(openOn,ra.memberIndex))
+            if(roomnative::KickNativeMember(openOn,ra.memberId))
                 ar::Note(state,EDF_TR(L"已发起踢出请求"),false);
             else ar::Note(state,EDF_TR(L"无法踢出该成员"),true);
             break;
@@ -1475,7 +1488,7 @@ void ScreenGone(unsigned char* self) noexcept {
         overSelect.store(false);
         // open on it: the window procedure stops taking the wheel / WM_CHAR now, not at the next HQ / room frame (none
         // runs in a mission: a screen ended under an open 整备 would otherwise eat them through the whole mission)
-        wantText.store(false);
+        wantText.store(false);textInput.Open(subclassed,false);
         std::lock_guard<std::mutex> hold(gpuLock);
         if(renderer)renderer->Reset();
         if(labels)labels->Reset();

@@ -17,6 +17,7 @@
 // lines (Layer::holeQuads) is painted clipped round it (src/armory_draw.cpp).
 #include "armory_skin.h"
 #include "ui_chrome_logic.h"
+#include "ime_gate.h"
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
@@ -251,7 +252,7 @@ struct Input {
     // The right stick past its dead zone, -1..1 (+ right / up), and the seconds since the last frame (0: not known):
     // the 3D view turns with it (Viewport::Look).
     float lookX=0,lookY=0,dt=0;
-    wchar_t typed[8]{};   // characters typed since the last frame (WM_CHAR): only an open text box reads them
+    wchar_t typed[ime::kTypedMost]{};   // characters typed since the last frame (WM_CHAR): only an open text box reads them
     int ntyped=0;
     bool pad=false;       // the pad was used last (the key bar names its buttons), else the keyboard / mouse
 };

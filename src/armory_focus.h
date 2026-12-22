@@ -45,6 +45,8 @@ struct Focus {
     bool over=false;       // 指针还在按着的东西上
     bool key=false;        // 确认键按着
     Look Of(int which) const noexcept { return Look{which==id,(which==pressed && over) || (which==id && key)}; }
+    // 按下的不算了：开了弹窗、换了页，在那边松开手不是点了这里的东西。
+    void Let() noexcept { pressed=kNone;over=key=false; }
     bool To(const Spot* s) noexcept {
         if(!s || !s->usable)return false;
         id=s->id;at=s->r;zone=s->zone;

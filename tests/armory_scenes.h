@@ -39,9 +39,9 @@ inline void Frame(const ar::Input& in) {
 }
 inline std::string Effects() {
     char b[256];
-    std::snprintf(b,sizeof(b),"op%d#%d close%d sortie%d ready%d class%d next%d copy%d paste%d sys%d room%d/%d/%d.%d.%d.%d.%d.%d.%d/%.2f",static_cast<int>(last.fx.op),
+    std::snprintf(b,sizeof(b),"op%d#%d close%d sortie%d ready%d class%d next%d copy%d paste%d sys%d room%d/%s/%d.%d.%d.%d.%d.%d.%d/%.2f",static_cast<int>(last.fx.op),
         last.fx.index,last.fx.close,last.sortie,last.ready,last.classChanged,last.nextPlayer,last.roomCopy,last.roomPaste,last.system,
-        static_cast<int>(act.kind),act.memberIndex,static_cast<int>(act.pvp.change),act.pvp.fA,act.pvp.fB,act.pvp.rel,act.pvp.preset,act.pvp.pick.faction,act.pvp.pick.role,
+        static_cast<int>(act.kind),act.memberId,static_cast<int>(act.pvp.change),act.pvp.fA,act.pvp.fB,act.pvp.rel,act.pvp.preset,act.pvp.pick.faction,act.pvp.pick.role,
         static_cast<double>(act.scale));
     return b;
 }

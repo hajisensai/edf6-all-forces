@@ -309,7 +309,6 @@ HUDTEXT(mapPadUiKeys,L"D-pad choose   A press   B back   L stick pan",L"十字�
 HUDTEXT(mapPadArmedKeys,L"L stick aim   R stick turn / tilt   RT / LT zoom   A here   B cancel",
         L"左摇杆 瞄准   右摇杆 旋转 / 俯仰   RT / LT 缩放   A 落点   B 取消",L"左搖桿 瞄準   右搖桿 旋轉 / 俯仰   RT / LT 縮放   A 落點   B 取消",
         L"左スティック 照準   右スティック 回転 / 傾き   RT / LT ズーム   A ここに   B 取消")
-HUDTEXT(mapPadSelection,L"%ls",L"%ls",L"%ls",L"%ls")
 HUDTEXT(mapMouseKeys,L"WASD pan   middle drag turn / tilt   wheel / + - zoom   Space centre   F1-F4 ping   %ls / Esc close",
         L"WASD 平移   中键拖动 旋转 / 俯仰   滚轮 / + - 缩放   空格 居中   F1-F4 信号   %ls / Esc 关闭",
         L"WASD 平移   中鍵拖曳 旋轉 / 俯仰   滾輪 / + - 縮放   空白鍵 置中   F1-F4 信號   %ls / Esc 關閉",

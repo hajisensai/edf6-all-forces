@@ -36,15 +36,16 @@ void PvpCase(int width,int height,bool payload,int kind) {
     hasMapPayload=payload;sceneMapPayload=PayloadReadout{};
     if(payload){sceneMapPayload.count=kMostPayload;sceneMapPayload.selectionToken=111;
         for(auto& entry:sceneMapPayload.entry){entry.selectable=true;wcscpy_s(entry.name,L"Payload");}}
+    constexpr int kRows=pvpmenu::kFaction0+(crew::pvp_match::kFactionCount+1)/2;
     float pvpTop=206.0f*scale,pvpBottom=0,titleH=0,rowH=0,footH=0;
     const float bottom=h-180.0f*scale;
     Measured([&](Text* text,Line* lines,int* at){
         // The panel's rows are sized by the measured text (MapPvpPanel, AdaptiveRowH), not fixed boxes.
-        titleH=AdaptiveRowH(text,kLineScale*0.7f,scale,8.0f,24.0f);
-        rowH=AdaptiveRowH(text,kLineScale*0.64f,scale,8.0f,22.0f);
+        titleH=AdaptiveRowH(text,kLineScale*0.7f,scale,8.0f,DockRowPx(command));
         footH=AdaptiveRowH(text,kLineScale*0.56f,scale,4.0f,16.0f);
         const float payloadBottom=MapPayloadPanel(image,nullptr,text,w,scale,216.0f*scale,command,lines,at);
         pvpTop=std::fmax(pvpTop,payloadBottom+10.0f*scale);
+        rowH=AdaptiveRowH(text,kLineScale*0.64f,scale,8.0f,22.0f);   // the 「摆放」 list open under it: its text's height
         command.px=w-200.0f*scale;command.py=pvpTop+12.0f*scale;
         pvpBottom=MapPvpPanel(image,nullptr,text,w,scale,pvpTop,bottom,pad,command,lines,at);
         const int pvpLast=*at;
@@ -61,9 +62,8 @@ void PvpCase(int width,int height,bool payload,int kind) {
     },scale);
     // The expanded panel: the host's two rows, then the factions two to a row (a guest's buttons are the factions' only);
     // it fits only when the dock has the room, else it stays a title (MapPvpPanel).
-    constexpr int kRows=pvpmenu::kFaction0+(crew::pvp_match::kFactionCount+1)/2;
     const float expandedH=titleH+static_cast<float>(kRows)*rowH+2.0f*footH+8.0f*scale;
-    const bool open=kind!=0 && pvpTop+expandedH<=bottom;
+    const bool open=kind!=0 && pvpTop+expandedH<=bottom+0.5f;
     openPanels+=open ? 1 : 0;
     const int rowsExpected=!open || kind==2 || kind==4 ? 0 : kind==3 || kind==6 ? crew::pvp_match::kFactionCount : pvpmenu::kItems;
     const int expected=rowsExpected+(command.pointer ? 1 : 0);   // with the pointer the title row folds it (kPvpFold)

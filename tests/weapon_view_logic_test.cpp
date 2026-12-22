@@ -197,7 +197,7 @@ struct Rig {
     int Focus() const { return h.focus.id; }
     void Type(const wchar_t* t) {
         in.ntyped=0;
-        for(;*t && in.ntyped<8;++t)in.typed[in.ntyped++]=*t;
+        for(;*t && in.ntyped<crew::ime::kTypedMost;++t)in.typed[in.ntyped++]=*t;
         Frame();
         in.ntyped=0;
     }

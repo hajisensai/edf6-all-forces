@@ -61,7 +61,7 @@ struct Rig {
     Effects Yes() { return Use(popup::kYes); }
     void Type(const wchar_t* t) {
         Input in;
-        for(;*t && in.ntyped<8;++t)in.typed[in.ntyped++]=*t;
+        for(;*t && in.ntyped<crew::ime::kTypedMost;++t)in.typed[in.ntyped++]=*t;
         popup::Type(s,in,false);
     }
     void Erase() { popup::Type(s,Input{},true); }

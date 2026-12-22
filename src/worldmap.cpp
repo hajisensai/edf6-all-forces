@@ -28,6 +28,7 @@
 // on this device (the list is hidden only once the map has been drawn).
 #include "worldmap.h"
 #include "ui_text.h"
+#include "ime_window.h"
 #include "ui_chrome.h"
 #include "armory.h"
 #include "armory_presets.h"
@@ -425,33 +426,20 @@ bool WheelToMap() noexcept { return GetTickCount64()<wheelToMapUntil.load(std::m
 // The same for the typed characters (WM_CHAR: the list's search) while the select owns the input in front; they go
 // on to the game as well.
 std::atomic<unsigned long long> keysToMapUntil{0};
-constexpr int kTypedMost=32;
-SRWLOCK typedLock=SRWLOCK_INIT;
-wchar_t typed[kTypedMost];
-int typedCount=0;
-void PutTyped(wchar_t c) noexcept {
-    AcquireSRWLockExclusive(&typedLock);
-    if(typedCount<kTypedMost)typed[typedCount++]=c;
-    ReleaseSRWLockExclusive(&typedLock);
-}
-int TakeTyped(wchar_t* out) noexcept {
-    AcquireSRWLockExclusive(&typedLock);
-    const int n=typedCount;
-    for(int i=0;i<n;++i)out[i]=typed[i];
-    typedCount=0;
-    ReleaseSRWLockExclusive(&typedLock);
-    return n;
-}
+ime::TextInput textInput;   // the search box: its characters, the input method
 HWND subclassed=nullptr;
 WNDPROC prevProc=nullptr;
 bool unicodeProc=true;
 LRESULT CALLBACK WheelProc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
+    const bool keysToMap=GetTickCount64()<keysToMapUntil.load(std::memory_order_relaxed);
+    if(!keysToMap && textInput.Opened())textInput.Open(w,false);   // the select's frames stopped with its box open
+    LRESULT answer=0;
+    if(textInput.Message(w,msg,wp,lp,&answer))return answer;
     if(msg==WM_MOUSEWHEEL && WheelToMap()) {
         wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wp),std::memory_order_relaxed);
         return 0;   // the map's zoom, not the hidden list's scroll
     }
-    if(msg==WM_CHAR && wp<0x10000 && GetTickCount64()<keysToMapUntil.load(std::memory_order_relaxed))
-        PutTyped(static_cast<wchar_t>(wp));
+    if(msg==WM_CHAR && wp<0x10000 && keysToMap)textInput.Put(static_cast<wchar_t>(wp));
     return unicodeProc ? CallWindowProcW(prevProc,w,msg,wp,lp) : CallWindowProcA(prevProc,w,msg,wp,lp);
 }
 // The game's window (in front) subclassed for the wheel, once (map.cpp does the same for its own; the two chain).
@@ -1042,6 +1030,15 @@ void Start(unsigned char* self,const Screen& s) noexcept {
     ui.started=true;
 }
 
+// The search box in the window's client area: where the input method's own window goes.
+POINT SearchBoxAt() noexcept {
+    const Geometry g=ReadGeometry();
+    RECT client{};
+    if(!subclassed || !GetClientRect(subclassed,&client) || !(g.targetW>0.f) || !(g.targetH>0.f))return POINT{};
+    const ml::Box& b=ml::kSearchBox;
+    return POINT{static_cast<LONG>((g.vp[0]+b.x0*g.vp[2]/1920.f)*static_cast<float>(client.right)/g.targetW),
+                 static_cast<LONG>((g.vp[1]+b.y1*g.vp[3]/1080.f)*static_cast<float>(client.bottom)/g.targetH)};
+}
 // The pointer in design units (the game in front, over its client area).
 void ReadPointer(const Screen& s) noexcept {
     ui.pointer=Pixel{-1.f,-1.f};
@@ -1581,6 +1578,20 @@ void FollowFocus(const unsigned char* self,unsigned direction) noexcept {
 // is ours: its cursor moves through Choose), its confirm too on a frame that chose (the focus lands in that OnUpdate);
 // *used: none of it at all this frame (a click, a drag, the wheel, a stick, a zoom: the ctx's input null).
 // ui.leave: UpdateHook passes only a stock 返回 to the select; explicit workspace changes also set leaveTab.
+// Typing goes to the search while its box has the focus (a first character that is no command gives it that; Backspace
+// goes back to a text left there). True: the text changed.
+bool TypeSearch(const wchar_t* chars,int count,bool host) noexcept {
+    bool changed=false;
+    for(int i=0;i<count && host;++i) {
+        if(!ui.searchFocused && chars[i]==L'/')continue;
+        const ml::Typed k=ml::Classify(chars[i],ui.searchFocused || (chars[i]==0x08 && ui.search[0]));
+        if(k==ml::Typed::append || k==ml::Typed::erase){
+            ui.searchFocused=true;ui.focus={};
+            changed=ml::Apply(ui.search,static_cast<int>(std::size(ui.search)),chars[i],k) || changed;
+        }
+    }
+    return changed;
+}
 Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,float dt,bool input) noexcept {
     Taken t;
     const bool front=InFront() && !MapHoldsKeys();   // (the mission's map view is never open over the select; the census)
@@ -1608,8 +1619,14 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         notches=static_cast<int>(sum/WHEEL_DELTA);
         ui.wheelRemainder=static_cast<int>(sum%WHEEL_DELTA);
     }
-    wchar_t chars[kTypedMost];
-    const int charCount=TakeTyped(chars);
+    wchar_t chars[ime::kTypedMost];
+    const int charCount=textInput.Take(chars,true);
+    const bool boxOpen=active && ui.searchFocused && !ui.menuOpen;
+    textInput.Open(subclassed,boxOpen,SearchBoxAt());
+    bool keyDown=false;
+    for(const int vk:{VK_RETURN,VK_ESCAPE,VK_BACK,VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,VK_TAB,VK_OEM_2,VK_PRIOR,VK_NEXT,VK_DELETE,VK_SPACE})
+        keyDown=keyDown || (front && Down(vk));
+    const bool imeKeys=textInput.Holds(boxOpen,keyDown);   // the keyboard is the input method's (ime_gate.h)
     XINPUT_STATE pad{};
     const bool havePad=(front || edf::PadSource()) && PadState(&pad);
     const WORD buttons=havePad ? pad.Gamepad.wButtons : 0;
@@ -1630,7 +1647,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     ui.slashWas=slashKey;ui.enterWas=enterKey;ui.lbrackWas=lbrackKey;ui.rbrackWas=rbrackKey;ui.pgUpWas=pgUpKey;ui.pgDnWas=pgDnKey;
     // A key counts alone (Alt+Tab, Ctrl+R are not the screen's), and nothing held as the window came to the front is a press.
     const bool altEnter=enterKey && Down(VK_MENU);
-    if(!front || !ui.frontWas || Down(VK_CONTROL) || Down(VK_MENU))
+    if(!front || !ui.frontWas || imeKeys || Down(VK_CONTROL) || Down(VK_MENU))
         was.rKey=was.fKey=was.qKey=was.eKey=was.yKey=was.tabKey=was.spaceKey=was.slashKey=was.enterKey=was.lbrackKey=was.rbrackKey=
             was.pgUpKey=was.pgDnKey=true;
     if(!ui.frontWas)was.lb=was.rb=true;
@@ -1660,6 +1677,12 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     const int chosenBefore=ui.cur.entry;
     bool allBefore=false;
     const int difficultyBefore=ReadDifficulty(&allBefore);
+    // The input method has the keyboard: what it gives goes into the box, and none of its keys does anything else.
+    if(imeKeys && !lb && !was.lb && !rb && !was.rb) {
+        if(TypeSearch(chars,charCount,host))Refilter(self,"the search typed");
+        t.used=true;
+        return t;
+    }
     // Tab / BACK: the 任务包 menu (the one who picks, out of a room: MissionPacks offers none in one). While it is open
     // it has the input (PackMenuInput).
     const bool packKey=(tabKey && !was.tabKey) || (padBack && !was.padBack);
@@ -1720,17 +1743,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         t.used=true;
         return t;
     }
-    // Typing goes to the search while its box has the focus (a first character that is no command gives it that; Backspace
-    // goes back to a text left there).
-    bool searchChanged=false;
-    for(int i=0;i<charCount && host;++i) {
-        if(!ui.searchFocused && chars[i]==L'/')continue;
-        const ml::Typed k=ml::Classify(chars[i],ui.searchFocused || (chars[i]==0x08 && ui.search[0]));
-        if(k==ml::Typed::append || k==ml::Typed::erase){
-            ui.searchFocused=true;ui.focus={};
-            searchChanged=ml::Apply(ui.search,static_cast<int>(std::size(ui.search)),chars[i],k) || searchChanged;
-        }
-    }
+    const bool searchChanged=TypeSearch(chars,charCount,host);
     const bool searching=ui.searchFocused;
     // Y (gamepad or keyboard when not typing): visibly toggles medal scope between Current Class and All Classes!
     if((padY && !was.padY) || (!searching && yKey && !was.yKey)){

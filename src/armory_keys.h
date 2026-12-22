@@ -29,6 +29,14 @@ template<class Down> void Keyboard(Down&& down,bool typing,Input* in) noexcept {
     h[kRoomCopy]=ctrl && shift && down('C');h[kRoomPaste]=ctrl && shift && down('V');
     h[kMouseLeft]=down(vk::kLeftButton);h[kMouseRight]=down(vk::kRightButton);
 }
+// 键盘归输入法（ime_gate.h Hold）的一帧：键盘的动作都不算；鼠标、开关键照旧，手柄在它之后才写。
+inline bool KeyboardDown(const Input& in) noexcept {
+    for(int k=0;k<kKeyCount;++k)if(k!=kToggle && k!=kMouseLeft && k!=kMouseRight && in.held[k])return true;
+    return false;
+}
+inline void Masked(Input* in) noexcept {
+    for(int k=0;k<kKeyCount;++k)if(k!=kToggle && k!=kMouseLeft && k!=kMouseRight)in->held[k]=false;
+}
 // XInput 的按钮位；方向（十字键或左摇杆，一次一个）由调用方定好。
 namespace pad {
 inline constexpr unsigned kStart=0x10,kBack=0x20,kLb=0x100,kRb=0x200,kA=0x1000,kB=0x2000,kX=0x4000,kY=0x8000;

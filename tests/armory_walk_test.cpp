@@ -559,6 +559,187 @@ void OneLook(const Scene& s) {
         Check(!std::wcsstr(t,L".0 ") && !(std::wcslen(t)>2 && !std::wcscmp(t+std::wcslen(t)-2,L".0")),"decimals",Title(s,0)+ck::Utf8(t));
     }
 }
+// 中文输入法组字：Enter、Esc、退格、方向键都是输入法的，直到松开；输入框照旧开着、字不少。
+struct Ime {
+    crew::ime::State state;
+    crew::ime::Hold hold;
+    void Frame(std::initializer_list<int> down) {
+        ar::Input in=Keys(down);
+        if(hold.Frame(nav::Typing(page.h,page.hub),state,ar::keys::KeyboardDown(in)))ar::keys::Masked(&in);
+        ::Frame(in);
+    }
+    void Compose() { state.Message(crew::ime::kStart,0,0);state.Message(crew::ime::kComposition,0,crew::ime::kCompStr); }
+};
+void Composing() {
+    struct Box { const char* name;std::function<void()> open;std::function<std::wstring()> text; };
+    const Box boxes[]={
+        {"chat",[]{Fresh(true,nav::kRoom);Kbd({vk::kSlash});},[]{ return std::wstring(page.roomView.ChatText()); }},
+        {"search",[]{Fresh(false,nav::kWeapons);Kbd({vk::kSlash});},[]{ return std::wstring(page.page.Search()); }},
+        {"name",[]{Fresh(false,nav::kWeapons);Kbd({'F'});UseSpot(popup::kAct+ar::kActRename);},[]{ return std::wstring(page.h.screen.renameText); }},
+    };
+    for(const Box& b:boxes)for(const int k:{vk::kReturn,vk::kEscape,vk::kBack,vk::kUp,vk::kDown,vk::kLeft,vk::kRight,vk::kDelete}){
+        const std::string who=std::string(b.name)+" key "+std::to_string(k);
+        b.open();
+        page.Type(L"雷");
+        const std::wstring text=b.text();
+        const std::string shown=Texts();
+        const int focus=page.h.focus.id,menu=page.h.menu.id;
+        const auto same=[&]{ return !Did() && b.text()==text && Texts()==shown && nav::Typing(page.h,page.hub) && page.h.focus.id==focus && page.h.menu.id==menu; };
+        const bool idle=k==vk::kLeft || k==vk::kRight || k==vk::kDelete || (k==vk::kUp && b.name[0]=='n');   // does nothing in that box anyway
+        Clear();
+        Ime ime;
+        ime.Frame({});
+        ime.Compose();
+        ime.Frame({k});ime.Frame({k});
+        Check(same(),"ime",who+" gets through while composing");
+        ime.state.Message(crew::ime::kEnd,0,0);   // 这一下结束了组字：还按着
+        for(int i=0;i<40;++i)ime.Frame({k});
+        Check(same(),"ime",who+" that ended the composition gets through");
+        ime.Frame({});ime.Frame({k});ime.Frame({});
+        Check(!same() || idle,"ime",who+" is dead after the composition");
+        // 开始和结束都在两帧之间
+        b.open();page.Type(L"雷");Clear();
+        Ime quick;
+        quick.Frame({});quick.Compose();quick.state.Message(crew::ime::kEnd,0,0);
+        quick.Frame({k});quick.Frame({});
+        Check(same(),"ime",who+" that ended a composition between two frames gets through");
+        // 组字时失焦：不卡在组字里
+        quick.Compose();quick.state.Message(crew::ime::kKillFocus,0,0);
+        quick.Frame({});quick.Frame({});quick.Frame({k});quick.Frame({});
+        Check(!same() || idle,"ime",who+" is dead after the focus was lost");
+    }
+    // 一次上屏很长：一个字不丢
+    crew::ime::Queue q;
+    std::wstring phrase,got;
+    for(int i=0;i<100;++i)phrase+=static_cast<wchar_t>(0x4E00+i);
+    for(const wchar_t c:phrase)q.Put(c);
+    Fresh(false,nav::kWeapons);Kbd({vk::kSlash});
+    for(int i=0;i<10;++i){ ar::Input in;in.ntyped=q.Take(in.typed,true);got.append(in.typed,in.ntyped);Frame(in); }
+    Check(got==phrase,"ime","a long phrase loses characters: "+std::to_string(got.size()));
+    const std::wstring text=page.page.Search();
+    Check(!text.empty() && phrase.compare(0,text.size(),text)==0,"ime","the box did not take them in order");
+    q.Put(L'a');for(int i=0;i<40;++i)q.Put(L'b');
+    wchar_t out[crew::ime::kTypedMost];
+    q.Take(out,false);
+    Check(q.Take(out,true)==0,"ime","characters kept with no box open");
+}
+// 鼠标按着的时候开了弹窗、换了页：回来松开手也不算点。
+void HeldMouse() {
+    Fresh(false,nav::kWeapons);
+    const auto at=[](int id){ const focus::Spots all=Spots();const skin::Rect r=all.Find(id)->r;return std::pair<float,float>{(r.x0+r.x1)/2,(r.y0+r.y1)/2}; };
+    using wv=ar::wview::WeaponView;
+    int row=focus::kNone;
+    const focus::Spots shown=Spots();
+    for(int i=0;i<shown.n;++i)if(shown.s[i].usable && shown.s[i].id>=wv::kRowId && shown.s[i].id<nav::kShell && shown.s[i].id!=page.h.focus.id)row=shown.s[i].id;
+    const auto start=Now();
+    const auto with=[](ar::Input in,int key){ const ar::Input k=Keys({key});for(int i=0;i<ar::kKeyCount;++i)in.held[i]=in.held[i] || k.held[i];return in; };
+    const auto quiet=[&](const char* who,int id){
+        const auto [x,y]=at(id);
+        Clear();
+        const std::string values=Values();
+        for(int i=0;i<3;++i)Frame(At(x,y));
+        Check(page.h.focus.pressed==focus::kNone && !Did() && Values()==values && page.h.screen.popup==ar::Popup::none,"held",std::string(who)+": #"+std::to_string(id)+" fires");
+    };
+    for(const int id:{static_cast<int>(nav::kSystemId),static_cast<int>(nav::kUndoId),static_cast<int>(nav::kPrimaryId),row}){
+        start->Put();
+        const auto [x,y]=at(id);
+        Frame(At(x,y));Frame(At(x,y,true));
+        Frame(with(At(x,y,true),'F'));
+        Check(page.h.screen.popup==ar::Popup::actions,"held","F with the button down opens the menu");
+        Frame(At(x,y));                      // 在弹窗里松开
+        Frame(with(At(x,y),vk::kEscape));     // 指针一直停在原处
+        Check(page.h.screen.popup==ar::Popup::none,"held","Esc closes it");
+        quiet("a popup",id);
+    }
+    // 按着换页，再换回来
+    for(const int id:{static_cast<int>(nav::kUndoId),row}){
+        start->Put();
+        const auto [x,y]=at(id);
+        Frame(At(x,y));Frame(At(x,y,true));
+        Frame(with(At(x,y,true),'E'));
+        Check(page.h.drawer!=nav::kWeapons,"held","E with the button down turns the page");
+        Check(page.h.focus.pressed==focus::kNone,"held","the new page has a button held it never saw pressed");
+        Frame(At(5,1070));
+        for(int i=0;i<8 && page.h.drawer!=nav::kWeapons;++i){if(i)Frame(At(5,1070));Frame(with(At(x,y),'Q'));}
+        Check(page.h.drawer==nav::kWeapons,"held","back on the page");
+        quiet("a page",id);
+    }
+}
+// Del：问的就是焦点所在的那名士兵（鼠标移过去的也是）。
+void DeletesTheFocused() {
+    Fresh(false,nav::kSquads);
+    for(int i=0;i<3;++i)UseSpot(sqv::kAddId);
+    Idle();
+    for(const bool confirm:{false,true})for(int who=0;who<3;++who){
+        const auto start=Now();
+        const focus::Spots all=Spots();
+        const focus::Spot* s=all.Find(sqv::kSoldierId+who);
+        Check(s!=nullptr,"delete","soldier there");
+        if(!s)return;
+        Frame(At(5,5));Frame(At((s->r.x0+s->r.x1)/2,(s->r.y0+s->r.y1)/2));
+        Check(page.h.focus.id==s->id,"delete","the pointer moves the focus");
+        Kbd({vk::kDelete});
+        const std::wstring number=std::to_wstring(who+1);
+        Check(page.h.screen.popup==ar::Popup::ask && std::wcsstr(page.h.screen.askTitle,number.c_str()),"delete",
+              "the focus on "+std::to_string(who+1)+", asked: "+ck::Utf8(page.h.screen.askTitle));
+        Check(page.squadView.At().item==who,"delete","another soldier is the one shown");
+        if(confirm){Kbd({vk::kRight});Kbd({vk::kReturn});Check(page.h.screen.popup==ar::Popup::none,"delete","answered");}
+        start->Put();
+    }
+}
+// 踢人按成员的号：同名的、换了行的都不会错；问着的时候他走了，这一问也就没了。
+void KicksById() {
+    const auto ask=[](int i){ Fresh(true,nav::kRoom);std::memcpy(page.panel.row[4].name,page.panel.row[2].name,sizeof(page.panel.row[4].name));UseSpot(rwv::kKickId+i);Clear(); };
+    const auto yes=[]{ Kbd({vk::kRight});Kbd({vk::kReturn}); };
+    ask(4);
+    const std::string id=page.panel.row[4].id;
+    Check(!id.empty() && page.h.screen.popup==ar::Popup::ask,"kick","asked");
+    std::swap(page.panel.row[4],page.panel.row[5]);   // 换了行；他原来那行往前还有个同名的
+    Idle();
+    Check(page.h.screen.popup==ar::Popup::ask,"kick","he is still here: still asked");
+    yes();
+    Check(act.kind==rw::ActionKind::kickMember && id==act.memberId,"kick",std::string("another one is put out: ")+act.memberId);
+    ask(4);
+    for(int i=4;i+1<page.panel.shown;++i)page.panel.row[i]=page.panel.row[i+1];
+    --page.panel.shown;--page.panel.members;
+    Idle();
+    Check(page.h.screen.popup==ar::Popup::none && !Did(),"kick","he left: the question stays");
+    yes();
+    Check(act.kind!=rw::ActionKind::kickMember,"kick","he left: another one is put out");
+}
+// 写死的清单：这些一定先问，不看页面有没有把它标成危险动作。
+constexpr int kVehicleReset=-7;   // 载具的「恢复默认」是部件列表后面的第二个按钮
+void AlwaysAsks() {
+    struct Act { const char* name;std::function<void()> set;int id; };
+    const Act acts[]={
+        {"kick",[]{Fresh(true,nav::kRoom);},rwv::kKickId+3},
+        {"squad reset",[]{Fresh(false,nav::kSquads);UseSpot(sqv::kAddId);Idle();},sqv::kResetId},
+        {"soldier remove",[]{Fresh(false,nav::kSquads);UseSpot(sqv::kAddId);UseSpot(sqv::kAddId);UseSpot(sqv::kSoldierId+1);Idle();},sqv::kActId+sqv::kRemove},
+        {"pylon remove",[]{OnUnit(L"STRIKE");UseSpot(hpv::kItemId+2);},hpv::kRemoveId},
+        {"vehicle reset",[]{OnUnit(L"STRIKE");UseSpot(hpv::kItemId+2);UseSpot(hpv::kRemoveId);Kbd({vk::kRight});Kbd({vk::kReturn});Idle();},kVehicleReset},
+        {"preset delete",[]{Fresh(false,nav::kWeapons);Kbd({'F'});},popup::kAct+ar::kActDelete},
+    };
+    for(const Act& a:acts)for(int how=0;how<3;++how){
+        a.set();
+        const focus::Spots all=Spots();
+        int id=a.id;
+        const skin::Rect button=crew::supportpages::hardpointview::geo::Button(1);
+        for(int i=0;id==kVehicleReset && i<all.n;++i)
+            if(all.s[i].id>=hpv::kItemId && all.s[i].id<hpv::kPrimaryId && all.s[i].r.x0==button.x0 && all.s[i].r.y0==button.y0)id=all.s[i].id;
+        const focus::Spot* s=all.Find(id);
+        const std::string who=std::string(a.name)+(how==0 ? " click" : how==1 ? " Enter" : " A");
+        Check(s && s->usable,"asks",who+": not on the page");
+        if(!s || !s->usable)continue;
+        const skin::Rect r=s->r;
+        F().To(s);Idle();
+        const std::string values=Values();
+        Clear();
+        if(how==0)ClickAt((r.x0+r.x1)/2,(r.y0+r.y1)/2);
+        else if(how==1)Kbd({vk::kReturn});
+        else PadTap(pad::kA);
+        Check(page.h.screen.popup==ar::Popup::ask && !Did() && Values()==values,"asks",who+" does it without asking");
+    }
+}
 // 没有可撤回的：没有撤回按钮。
 void NoUndo() {
     Fresh(false,nav::kWeapons);
@@ -590,7 +771,9 @@ int main(int argc,char** argv) {
     each([](const Scene& s){ DragIsNotClick(s); });
     each([](const Scene& s){ HintsWork(s); });
     each([](const Scene& s){ HoldRepeats(s); });
-    if(only.empty()){OneLevelBack();ComesBack();Typing();DeviceFollows();Inks();Fills();NoUndo();Monkey();}
+    if(only.empty()){OneLevelBack();ComesBack();Typing();DeviceFollows();Inks();Fills();NoUndo();}
+    if(only.empty() || only=="fixes"){Composing();HeldMouse();DeletesTheFocused();KicksById();AlwaysAsks();}
+    if(only.empty())Monkey();
     std::printf("armory_walk_test: %d checks, %d failures\n",checks,failures);
     for(const auto& t:tally)std::printf("  %-12s %d\n",t.first.c_str(),t.second);
     return failures ? 1 : 0;

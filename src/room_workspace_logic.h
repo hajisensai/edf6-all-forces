@@ -56,7 +56,7 @@ enum class ActionKind : std::uint8_t {
 };
 struct Action {
     ActionKind kind=ActionKind::none;
-    int memberIndex=-1;
+    char memberId[roomview::kIdMost]{};   // kickMember: whom
     wchar_t chatText[kTextMost]{};
     roompvp::Action pvp{};
     float scale=1.f;   // priceScale
@@ -189,7 +189,7 @@ public:
             pending_.pvp.fA=r;pending_.pvp.fB=c;
             pending_.pvp.rel=static_cast<int>(NextRelation(d.pvp.settings.relations.rel[r][c]));
         }
-        else if(id>=kKickId)Kick(id-kKickId);
+        else if(id>=kKickId)Kick();
         else if(id>=kRoleId){Versus(roompvp::Change::pick);pending_.pvp.pick=roompvp::WithRole(d.pvp.mine,id-kRoleId);}
         else if(id>=kFactionId){Versus(roompvp::Change::pick);pending_.pvp.pick=roompvp::WithFaction(d.pvp.mine,id-kFactionId);}
         else if(id>=kPresetId){Versus(roompvp::Change::preset);pending_.pvp.preset=id-kPresetId;}
@@ -222,10 +222,11 @@ public:
     void Ask(int id,wchar_t* text,std::size_t cap,const wchar_t** verb) const noexcept override {
         const int i=id-kKickId;
         if(i<0 || i>=Members())return;
-        CopyText(kickName_,kTextMost,data_->panel->row[i].name);
-        _snwprintf_s(text,cap,_TRUNCATE,EDF_TR(L"把「%ls」移出房间？"),kickName_);
+        std::memcpy(kickId_,data_->panel->row[i].id,sizeof(kickId_));
+        _snwprintf_s(text,cap,_TRUNCATE,EDF_TR(L"把「%ls」移出房间？"),data_->panel->row[i].name);
         *verb=EDF_TR(L"移出");
     }
+    bool AskStands(int id) const noexcept override { return id<kKickId || id>=kRelationId || Asked()>=0; }
     int DeleteKey(int id) const noexcept override { return id>=kKickId && id<kRelationId ? id : focus::kNone; }
     void Wheel(float x,float y,int n) noexcept override {
         if(ui::kList.Contains(x,y))Scroll(-n);
@@ -286,13 +287,13 @@ private:
     }
     const Data* data_=nullptr;
     int memTop_=0,chatBack_=0;   // chatBack_: how many of the newest lines are scrolled away
-    mutable wchar_t kickName_[kTextMost]{};   // who was asked about: his row may be another's when it is answered
+    mutable char kickId_[roomview::kIdMost]{};   // who was asked about: his row may be another's when it is answered
     bool typing_=false;
     wchar_t chatBuf_[kTextMost]{};
     Action pending_{};
 
     int Members() const noexcept { return data_ && data_->panel ? data_->panel->shown : 0; }
-    bool CanKick(int i) const noexcept { return data_->host && data_->kickReady && !data_->panel->row[i].self; }
+    bool CanKick(int i) const noexcept { return data_->host && data_->kickReady && !data_->panel->row[i].self && data_->panel->row[i].id[0]; }
     void Scroll(int d) noexcept { memTop_=detail::Clamp(memTop_+d,0,Members()>kMembersShown ? Members()-kMembersShown : 0); }
     bool Custom() const noexcept { return data_->pvp.settings.relations.preset==static_cast<std::uint8_t>(pm::Preset::custom); }
     bool PlaysUnit() const noexcept { return data_->pvp.mine.role==static_cast<std::uint8_t>(pm::Role::unit); }
@@ -304,11 +305,13 @@ private:
     }
     void Versus(roompvp::Change c) noexcept { pending_.kind=ActionKind::pvpChange;pending_.pvp=roompvp::Action{};pending_.pvp.change=c; }
     // The member asked about, wherever his row is now; gone: nobody.
-    void Kick(int i) noexcept {
-        const auto him=[&](int k) noexcept { return k>=0 && k<Members() && CanKick(k) && !std::wcscmp(data_->panel->row[k].name,kickName_); };
-        if(!him(i))for(i=0;i<Members() && !him(i);)++i;
-        if(i>=Members())return;
-        pending_.kind=ActionKind::kickMember;pending_.memberIndex=i;
+    int Asked() const noexcept {
+        for(int i=0;i<Members();++i)if(CanKick(i) && !std::strcmp(data_->panel->row[i].id,kickId_))return i;
+        return -1;
+    }
+    void Kick() noexcept {
+        if(Asked()<0)return;
+        pending_.kind=ActionKind::kickMember;std::memcpy(pending_.memberId,kickId_,sizeof(pending_.memberId));
     }
     void StepUnit(int d) noexcept {
         if(!d)return;
